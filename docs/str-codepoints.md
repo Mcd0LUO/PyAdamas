@@ -1,7 +1,8 @@
 # 字符串码点语义设计（UTF-8 字节存储 + nchars 缓存）
 
 - 状态：**S1+S2 已实现（0.185，分支 str-codepoints）**，S3 未做；实施偏差见文末 §8
-- 定案前提（[roadmap.md](roadmap.md)（第 141 行））：内部继续按 UTF-8 字节存储（不做 CPython 的
+- 定案前提（原 roadmap.md 待决策表「字符串语义」；该表已随 2026-11-27 文档重整归档到
+  [archive/roadmap-through-0.470.md](archive/roadmap-through-0.470.md)）：内部继续按 UTF-8 字节存储（不做 CPython 的
   PEP 393 定宽 1/2/4 字节表示），对外语义按码点：`len("中文") == 2`，下标/切片/迭代
   都按码点；`bytes` 类型语义不变（`len(b"中文") == 6`）。
 - 本文覆盖：现状盘点（全部假设「字节 == 字符」的点，带 file:line）、表示方案、API 面、
@@ -682,7 +683,7 @@ S1 之后、S2 之前：`len("中文")==2` 但 `"中文"[0]` 仍是第一个字�
 | `docs/runtime.md:154-162` | 切片段「str 结果新建字节串，按字节复制」 | 改为「str 按码点切片（内部先换算字节偏移），bytes 按字节切片」 |
 | `docs/runtime.md:638-639` | pa_str_char_at 表「返回驻留的单字节串」；pa_char_str「256 个」 | 改为「负索引加 nchars；返回单码点串（ASCII 驻留）」；pa_char_str「128 个 ASCII」+ 新增 pa_cp_str |
 | `docs/runtime.md:669` | pa_print_str 表「原样写出 len 个字节」 | 不变（仍写字节），可补一句 len 是字节数 |
-| `docs/roadmap.md:141` | 待决策表里「字符串语义」 | 移到「已完成」，并更新链接指向本文件的实施版本 |
+| `docs/archive/roadmap-through-0.470.md` | 待决策表里「字符串语义」 | 归档后改为指向本文件的实施版本（S1+S2 已实现，见 [str-codepoints.md](str-codepoints.md)） |
 | `docs/index.md:9-19` | 文档地图 | 加一行 str-codepoints.md（本次任务范围外，实施时补） |
 | `docs/development.md:63` | 「运行 158 个」等规模数字 | 新用例落地后更新计数 |
 
@@ -772,7 +773,8 @@ S1 之后、S2 之前：`len("中文")==2` 但 `"中文"[0]` 仍是第一个字�
   代码；Win64 只改 TargetABI（实参寄存器/影子空间/callee-saved/setjmp 符号），
   `backend/call.cpp:600-617` 里取 data 的偏移是硬编码 16→24，与 ABI 无关。
 - 运行时（`runtime/rt_*.c`）是同一份源码，平台层差异只在 poll/clock/mkdir 等
-  （`rt_internal.h:16-195`），不碰字符串。现有 Win64 已验证（roadmap.md:112-116）。
+  （`rt_internal.h:16-195`），不碰字符串。现有 Win64 已验证（见
+  [archive/roadmap-through-0.470.md](archive/roadmap-through-0.470.md) §当前状态（0.470）的 Windows 目标记录）。
 - 唯一注意点：cimport 边界上 C 的 char* 在 Windows 上仍是字节指针，UTF-8 内容无差异；
   wchar_t/_UNICODE 不在当前 cdecl 子集里，不用管。
 
@@ -862,10 +864,11 @@ S1 之后、S2 之前：`len("中文")==2` 但 `"中文"[0]` 仍是第一个字�
 
 - bytes*int 的降级缺口（类型层允许、降级层漏了 Bytes，§1.4）——S2 顺手补。
 - str 字面量 \xNN 与 bytes 八进制转义的语义错误（§7.4）——S1 顺带修。
-- re 每次 findall/split 重新编译模式（roadmap.md:169 技术债）——与本设计无关，不动。
+- re 每次 findall/split 重新编译模式（[roadmap.md](roadmap.md) 技术债第 15 条）——与本设计无关，不动。
 - bytes 没有运行期种类导致 isinstance(b"x", bytes) 对 unknown 保守返回 false
   （compatibility.md:287）——本设计不引入新 kind，维持现状。
-- unknown 裸值表示（roadmap.md:143「维持裸 i64」）——不做 shadow tag，本设计不依赖
+- unknown 裸值表示（原 roadmap.md 待决策「值表示：维持裸 i64」，见
+  [archive/roadmap-through-0.470.md](archive/roadmap-through-0.470.md)）——不做 shadow tag，本设计不依赖
   运行期类型标签。
 
 ---

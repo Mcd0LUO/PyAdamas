@@ -1,27 +1,32 @@
-# 实验开关结账表（0.481 起；表内最新条目 0.531）
+# 实验开关结账表（0.481 起；表内最新条目 0.711）
 
-> 2026-11-24 收尾（[next-round-plan.md](next-round-plan.md) §8.2-3）。每个开关只允许三种结论：
-> **默认开** / **保持 opt-in**（写清理由与触发条件）/ **删代码**。本表是唯一清单：
-> 新开关必须在这里登记，结账后不许留「挂着当待办」的条目。
+> 2026-11-24 收尾（[archive/round-0.471-0.518.md](archive/round-0.471-0.518.md) §8.2–8.3；该计划已从 next-round-plan.md 整体归档）。
+> 每个开关只允许三种结论：**默认开** / **保持 opt-in**（写清理由与触发条件）/ **删代码**。
+> 本表是唯一清单：新开关必须在这里登记，结账后不许留「挂着当待办」的条目。
 >
-> 口径：「默认」列是**不设任何环境变量**时的行为；「证据」列的数字都必须能用本页 §2 的命令复现。
+> 口径：「默认」列是**不设任何环境变量**时的行为（`TYPE_TAGS` 的按需自动开是唯一例外，已在行内注明）；
+> 「证据」列的数字都必须能用本页 §2 的命令复现。各条的落地/结账版本集中列在表后。
 
 ## 1. 结账表
 
 | 开关 | 默认 | 读取位置 | 结论 | 证据 / 理由 |
-| `PYADAMAS_VECT_FASTFLOAT=1` | 浮点归约用 packed 累加（`addpd`），**不保序**：与标量逐位结果可能差最后几位。默认关（0.522）。 | 热循环归约 **28ms → 23ms（−18%）**；内存受限场景 ~3% | 需要与 `-O0` 逐位一致时**不要开**（difftest 会红） |
 |---|---|---|---|---|
-| `PYADAMAS_RA_OPT` | **关** | `main.cpp`（`prog.ra_opt`；manifest 行 `raopt`） | **保持 opt-in** | 0.475 两窗各 15 轮：realistic 合计 −0.2%（逐例 \|Δ\|<0.7%，obj_dispatch +0.2%）、classic 合计 +1.8%（**反号**）。asm 真正变化的只有 3 例：nqueens **+8.5%**（p25 +7.0%，回退方向）、fasta +4.8%（p25 +20.9%）、dict_wordfreq −0.7%；其余 15 例 asm 逐字节相同。0.470 的入口私有全局提升之后 obj_dispatch 上收益已归零。**触发条件**：出现「同块跨调用、活跃区间长」的新热循环，或 call graph 分析落地后重测；`docs/ra-opt-design.md` §6 |
-| ~~`PYADAMAS_RA_SPLIT`~~ | **已删除** | `main.cpp`：设了非 0 值直接 `error` 退出（rc=2） | **删代码（已完成）** | `docs/regalloc.md` §已否决：三轮实现均 +27~28%。已按清单删除 `assign_slot_regs_split`、`slot_loc_/slot_reload_in_/slot_spill_out_` 及其在 `block.cpp` 的 5 处使用、`spill_placement.{cpp,h}`、`Program.rc_split` 与 manifest 行 `rcsplit`。**验收**：默认路径 12 基准 asm 逐字节不变（删前/删后 `cmp` 全同）；只剩一条 rc=2 报错文案，防止 A/B 脚本误以为在跑另一条分配路径 |
-| `PYADAMAS_RA_GRAPH` | **已删除** | `main.cpp`：残留一条报错（rc=2） | **删代码（已完成）** | 图着色分配器整段删除（0.3xx）。只剩报错文案，防止 A/B 脚本误以为在跑另一条分配路径；无死代码。`docs/regalloc.md` |
-| `PYADAMAS_LOOP_OPT` | **3**（默认开：bit0 跳转线程化 + bit1 仿射 BCE） | `main.cpp`；`1`→3、`0`→0、数字掩码 4–7 开发期 A/B | **默认开（现状）** | bit0 纯 CFG 等价变换（nqueens −2.9%，其余中性；含单块直线循环体的函数由 pass 内部跳过，避免破坏向量化）；bit1 仿射 BCE。**bit2（同块 load 去重）实测负收益**，只能显式掩码开。`docs/intloop-design.md` §2 |
-| `PYADAMAS_BORROW_OPT` | **关** | `main.cpp`（`prog.borrow_opt`；manifest 行 `borrowopt`） | **保持 opt-in** | 命中即纯赢、不命中 asm 逐字节不变：12 基准里 obj_dispatch 300.59→202.24 ms（**−32.7%**，指令数 −43.2%）、dict_wordfreq −6.5%、sort_struct −2.6%，其余 15 例产物不变。**但日常语料没有可测收益**：`bench/daily` 23 例（其中 5 例命中借用）BURST=20 × 15 轮聚合 **−0.1%**（全在 ±1% 噪声带内；`bench/daily` 的命中用例都 <30ms）。命中 5 例：a5_todo_cli / b1_log_parse / b2_normalize / b3_template / b5_re_extract。**缺的证据**：①一个 ≥100ms、借用能命中的真实语料用例，测得 ≥2% 且 p25 同向；②或 3 倍长的日常语料集上聚合越过 ±1% 噪声带。在此之前默认化 = 用所有权正确性风险换一个量不出来的收益。`docs/borrow-loop-design.md` §8/§9 |
-| `PYADAMAS_VECT` | **开** | `main.cpp`；`PYADAMAS_VECT=0` 显式关；manifest 行 `vect` | **默认开（现状）** | 5/12 基准命中：matmul −86.5%、spectral_norm −59.6%、sieve −51.9%、nbody −45.2%、mandelbrot −36.3%（masked）；其余 7 个 0 标记，已判负归档（`docs/vectorization-coverage.md` §10） |
-| `PYADAMAS_TYPE_TAGS` | **按需自动开**（不设环境变量时，源码出现 `isinstance` 就开；`=1` 强制开、`=0` 强制关） | `main.cpp`（`prog.type_tags`；manifest 行 `typetags`）+ `driver/program_opts.cpp` 的 `program_wants_type_tags()`；`LANG_GAPS=1` 会强制打开 | **默认开（按需）** | 0.528 起默认开。这是**语义**开关不是性能开关：unknown 值追加 NONE/BOOL/精确堆子类，解锁 `isinstance`/`repr`/`pprint`（`docs/numeric-types-design.md` §2）。关着时 `isinstance(x, int/bool/bytes)` 对动态值是**静默错值**（只有 str/list/dict/float 有探针）；全量强制开又给每个 unknown 值多一个 tag 字（`src/main.cpp` 注释记 12 基准 matmul +660%、spectral_norm +148%），所以折中成「按需开 + 显式逃生口」 |
-| `PYADAMAS_GC_INCR_MARK` | **关** | 运行时 `runtime/rt_core.c`（`pa_gc_init` 读一次缓存） | **保持 opt-in** | GC 并发化阶段1 原型：major 走分片标记 + Yuasa 删除屏障 + 门控插入屏障。默认关时行为/asm/leak **逐字不变**；0.444 修过它开启后的 shutdown UAF。没有性能数字（原型不追性能）。**触发**：GC 阶段2（并发标记）立项时整体评估 |
-| ~~`PYADAMAS_SIMD`~~ | **已删除（0.480）** | `main.cpp`：残留报错（rc=2） | **删代码（已完成）** | 特化模板对当前 IR 全部失配（12 基准 asm 零 `SIMD` 标记、指令数与关掉向量化逐位相同）→ 1304 → 149 行，默认产物逐字节不变。`docs/simd-vectorization-design.md` 顶部 |
+| `PYADAMAS_RA_OPT` | **关** | `src/main.cpp`（`prog.ra_opt`；manifest 行 `raopt`） | **保持 opt-in** | 0.475 两窗各 15 轮：realistic 合计 −0.2%（逐例 \|Δ\|<0.7%，obj_dispatch +0.2%）、classic 合计 +1.8%（**反号**）。asm 真正变化的只有 3 例：nqueens **+8.5%**（p25 +7.0%，回退方向）、fasta +4.8%（p25 +20.9%）、dict_wordfreq −0.7%；其余 15 例 asm 逐字节相同。0.470 的入口私有全局提升之后 obj_dispatch 上收益已归零。**触发条件**：出现「同块跨调用、活跃区间长」的新热循环，或 call graph 分析落地后重测；`docs/ra-opt-design.md` §6 |
+| ~~`PYADAMAS_RA_SPLIT`~~ | **已删除** | `src/main.cpp`：设了非 0 值直接 `error` 退出（rc=2） | **删代码（已完成）** | `docs/regalloc.md` §已否决：三轮实现均 +27~28%。已按清单删除 `assign_slot_regs_split`、`slot_loc_/slot_reload_in_/slot_spill_out_` 及其在 `block.cpp` 的 5 处使用、`spill_placement.{cpp,h}`、`Program.rc_split` 与 manifest 行 `rcsplit`。**验收**：默认路径 12 基准 asm 逐字节不变（删前/删后 `cmp` 全同）；只剩一条 rc=2 报错文案，防止 A/B 脚本误以为在跑另一条分配路径 |
+| `PYADAMAS_RA_GRAPH` | **已删除** | `src/main.cpp`：残留一条报错（rc=2） | **删代码（已完成）** | 图着色分配器整段删除（0.3xx）。只剩报错文案，防止 A/B 脚本误以为在跑另一条分配路径；无死代码。`docs/regalloc.md` |
+| `PYADAMAS_LOOP_OPT` | **3**（默认开：bit0 跳转线程化 + bit1 仿射 BCE） | `src/main.cpp`；`1`→3、`0`→0、数字掩码 4–7 开发期 A/B | **默认开（现状）** | bit0 纯 CFG 等价变换（nqueens −2.9%，其余中性；含单块直线循环体的函数由 pass 内部跳过，避免破坏向量化）；bit1 仿射 BCE。**bit2（同块 load 去重）实测负收益**，只能显式掩码开。`docs/intloop-design.md` §2 |
+| `PYADAMAS_BORROW_OPT` | **关** | `src/main.cpp`（`prog.borrow_opt`；manifest 行 `borrowopt`） | **保持 opt-in** | 命中即纯赢、不命中 asm 逐字节不变：12 基准里 obj_dispatch 300.59→202.24 ms（**−32.7%**，指令数 −43.2%）、dict_wordfreq −6.5%、sort_struct −2.6%，其余 15 例产物不变。**但日常语料没有可测收益**：`bench/daily` 23 例（其中 5 例命中借用）BURST=20 × 15 轮聚合 **−0.1%**（全在 ±1% 噪声带内；`bench/daily` 的命中用例都 <30ms）。命中 5 例：a5_todo_cli / b1_log_parse / b2_normalize / b3_template / b5_re_extract。**缺的证据**：①一个 ≥100ms、借用能命中的真实语料用例，测得 ≥2% 且 p25 同向；②或 3 倍长的日常语料集上聚合越过 ±1% 噪声带。在此之前默认化 = 用所有权正确性风险换一个量不出来的收益。`docs/borrow-loop-design.md` §8/§9 |
+| `PYADAMAS_VECT` | **开** | `src/main.cpp`；`PYADAMAS_VECT=0` 显式关；manifest 行 `vect` | **默认开（现状）** | 5/12 基准命中：matmul −86.5%、spectral_norm −59.6%、sieve −51.9%、nbody −45.2%、mandelbrot −36.3%（masked）；其余 7 个 0 标记，已判负归档（`docs/vectorization-coverage.md` §10） |
+| `PYADAMAS_VECT_FASTFLOAT` | **关**（opt-in；manifest 行 `vectff`，参与缓存失效） | `src/main.cpp`（`prog.vect_fastfloat`）→ 后端 `src/backend/impl.h` 消费 | **保持 opt-in** | 浮点归约用 packed 累加（`addpd`），**不保序**：与标量逐位结果可能差最后几位。热循环 `fsum` 28ms → 23ms（−18% vs 保序 2-lane；−45% vs 标量）；内存受限场景只快 ~3%——那一段是建表主导，不能当带宽证据。**需要与 `-O0` 逐位一致时不要开**（difftest 会红）；默认路径生成代码逐字节不变 |
+| `PYADAMAS_TYPE_TAGS` | **按需自动开**（不设环境变量时，源码出现 `isinstance` 就开；`=1` 强制开、`=0` 强制关） | `src/main.cpp`（`prog.type_tags`；manifest 行 `typetags`）+ `driver/program_opts.cpp` 的 `program_wants_type_tags()`；`LANG_GAPS=1` 会强制打开 | **默认开（按需）** | 0.528 起默认开。这是**语义**开关不是性能开关：unknown 值追加 NONE/BOOL/精确堆子类，解锁 `isinstance`/`repr`/`pprint`（`docs/numeric-types-design.md` §2）。关着时 `isinstance(x, int/bool/bytes)` 对动态值是**静默错值**（只有 str/list/dict/float 有探针）；全量强制开又给每个 unknown 值多一个 tag 字（`src/main.cpp` 注释记 12 基准 matmul +660%、spectral_norm +148%），所以折中成「按需开 + 显式逃生口」 |
+| `PYADAMAS_GC_INCR_MARK` | **关** | 运行时 `runtime/rt_core.c`（`pa_gc_init` 读一次缓存） | **保持 opt-in** | GC 阶段1（0.330 原型，0.700 验收）：major 走分片标记 + Yuasa 删除屏障 + 门控插入屏障；「标记期不释放对象」不变量已验证。**门控默认关**；开启后吞吐代价 **−32%~−52%**（0.700 实测，`docs/concurrent-cycle-gc-design.md` §8.2），0.702 缓冲式写屏障把 cycles 的增量开销从 +52% 降到 +24%；后台标记线程（阶段 2）在增量之上再 +24%（gcbench 0.170s → 0.210s，§9.2）。**触发**：当前不建议启用，重启顺序见 §9.5 |
+| `PYADAMAS_GC_BARRIER` | **关**（编译期门控） | `src/lower/impl_rc.h`（编译期读一次；运行期还要 `gc_incr_state==1` 才生效） | **保持 opt-in** | 增量标记的插入写屏障**代码生成**门控（lowering 只在 `store_field` 这类字段写入处发 `pa_gc_write_barrier`）；默认关时生成 asm 逐字节不变。**必须与 `GC_INCR_MARK` 配对**：只开运行期增量标记、不带这个编译期开关时，字段写入的屏障不发射 → 新值漏标 → **静默 UAF**。容器写入的屏障是 runtime 侧另一套（`pa_gc_insert_barrier`），0.699 补齐了 `pa_list_insert` / `pa_deque_append*` 的缺口（此前 `BARRIER=1` 编译 + `INCR_MARK=1` 运行是静默错误）。`PYADAMAS_GC_BARRIER=1 PYADAMAS_GC_INCR_MARK=1` 全量套件 602/0（0.702 记录） |
+| `PYADAMAS_GC_THREAD` | **关** | 运行时 `runtime/rt_core.c`（`pa_gc_init`；`=1` 且同时 `GC_INCR_MARK=1` 才生效） | **保持 opt-in（当前不建议启用）** | 阶段2 后台标记线程（0.705–0.711）：14/14 → 20/20 稳定，但**比同步标记慢约 24%**（gcbench 墙钟 0.170s → 0.210s；churn 67→60、cycles 68→57 变快，after-drop 25→74ms 吃掉收益）。归因已收敛：保守扫描 + 跨核 cache miss，**不是**原子操作/false sharing（`docs/concurrent-cycle-gc-design.md` §9；「标记位外移」「头部快路径」均已判负）。重启顺序见 §9.5 |
+| ~~`PYADAMAS_SIMD`~~ | **已删除（0.480）** | `src/main.cpp`：残留报错（rc=2） | **删代码（已完成）** | 特化模板对当前 IR 全部失配（12 基准 asm 零 `SIMD` 标记、指令数与关掉向量化逐位相同）→ 1304 → 149 行，默认产物逐字节不变。`docs/simd-vectorization-design.md` 顶部 |
 
-同一注册表里还有（不在本次清单，登记备查）：`PYADAMAS_INLINE_OPT`（默认关，内联/devirt 深化）、`PYADAMAS_LANG_GAPS`（默认关，P4 语言缺口）、`PYADAMAS_AVX2`（默认开，通用向量化的 4-lane 路径）、`PYADAMAS_SPLIT_MAXREG`（已随 RA_SPLIT 删除、设了即报错）。
+同一注册表里还有（不在本次清单，登记备查）：`PYADAMAS_INLINE_OPT`（默认关，内联/devirt 深化）、`PYADAMAS_LANG_GAPS`（默认关，0.555 起项目代码出现 `dataclass` 时按需自动开；`=1`/`=0` 强制——P4 语言缺口）、`PYADAMAS_EXC_DIRECT`（默认关，0.682/0.684 方案 A：同帧 `raise` 直接跳 landing pad，excbench 224–228ms → 36–38ms、值 raise 235 → 51ms；默认路径 asm 逐字节不变）、`PYADAMAS_AVX2`（默认开，通用向量化的 4-lane 路径）、`PYADAMAS_SPLIT_MAXREG`（已随 RA_SPLIT 删除、设了即报错）。
+
+落地/结账版本（证据原文都在 `CHANGELOG.md` 对应条目）：`RA_OPT` 0.475（0.481 结账）、`BORROW_OPT` 0.474（0.481）、`LOOP_OPT` 0.481、`VECT` 0.384 起默认开（0.479 定论 5/12）、`VECT_FASTFLOAT` 0.522、`TYPE_TAGS` 0.528（0.658 修正文档口径）、`GC_INCR_MARK` 0.330（0.700 验收、0.702 降开销）、`GC_BARRIER` 0.330/0.699、`GC_THREAD` 0.705–0.711、`SIMD` 0.480 删、`RA_SPLIT` 0.496 删、`RA_GRAPH` 0.3xx 删（归档见 `docs/archive/changelog-0.200-0.449.md`）。
 
 ## 2. 复现
 
@@ -44,7 +49,7 @@ done
 
 > `tools/flagbench.sh` 是 0.481 新加的一次性 A/B 工具（从 0.474/0.475 的临时脚本收编）：
 > 只切一个环境变量、两侧独立 `PYADAMAS_CACHE_DIR` + `--rebuild`、每轮打乱顺序 + 奇偶轮交换 A/B 先后、
-> BURST 连跑取平均、报中位数与 p25。它不碰 `build/release`（0.271 oracle）。
+> BURST 连跑取平均、报中位数与 p25；`PYADAMAS_BIN` 默认 `build/lead/pyadamas`（可用它换构建目录）。它不碰 `build/release`（0.271 oracle）。
 
 ## P1-A 虚调用去虚拟化（0.530 候选，**未合并**）
 

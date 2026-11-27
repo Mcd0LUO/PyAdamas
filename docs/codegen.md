@@ -1,33 +1,35 @@
 # 代码生成
 
-`src/codegen*.cpp`：IR → AT&T 语法的 GNU as 汇编，调用约定是 System V AMD64。
+`src/backend/`：IR → AT&T 语法的 GNU as 汇编（`ops.cpp` 按 IrOp 分发，`codegen.cpp` 负责模块/数据段，其余按指令族拆分），调用约定是 System V AMD64。
 
 ## 输出结构
 
 ```asm
-        .section .data.rel.ro,"aw",@progbits   ; 字符串常量对象
-        .quad 0                                ; next = NULL（不进 GC 注册表）
+        .section .data.rel.ro,"aw",@progbits   ; 字符串常量对象（32B RC 头 + 40B 负载）
+        .quad 0                                ; next = NULL（不进 GC 堆链）
         .quad 0                                ; prev
-        .quad 0x8000000000000000               ; rc = INT64_MIN，永生
-        .quad 0                                ; dtor = NULL
-        .quad 0                                ; release = NULL
-        .quad 0                                ; size
-        .quad 0                                ; kind
-        .quad 0                                ; marked
-.Lstr0: .quad 11                               ; 负载从 len 开始，布局与堆字符串一致
-        .quad 0
-        .quad .Lstr0_c
+        .long 0x80000000                       ; rc:u32 = 0x80000000，永生
+        .long 0                                ; size:u32 = 0
+        .long 0                                ; kind:u8 = STR（0）, marked:u8 = 0
+        .long 0                                ; pad:u16 + young_idx:u32
+.Lstr0: .quad 11                               ; +0 pub：码点数（bytes 时为字节数）
+        .quad 11                               ; +8 len：字节数
+        .quad 0                                ; +16 hash（≤7 字节为 0）
+        .quad .Lstr0_c                         ; +24 data（字符区指针）
+        .quad 0                                ; +32 chash（字典哈希缓存）
 .Lstr0_c: .ascii "hello, PyAdamas\000"
 
         .bss                                   ; 全局变量
 .Lg0:   .zero 8
 
-        .section .data.rel.ro,"aw",@progbits   ; 每个类一张 vtable
+        .section .data.rel.ro,"aw",@progbits   ; 每个类：10 字元数据 + vtable
+        # 由 src/backend/codegen.cpp 的 .Lvtmeta 发射（10 字）：MRO 表、类编号、vtable、own_slots、
+        #   限定名、动态属性槽偏移、dunder 槽表、跨模块稳定 cid（0.531）、dtor/gcrel（0.694）
 .Lvt0:  .quad .Lf3
         .quad .Lf4
 
         .text
-        .p2align 4
+        .p2align 5                             ; 函数入口 32B 对齐
 .Lf0:                                          ; 每个 IR 函数一个 label
         pushq %rbx                             ; 只 push 实际用到的 callee-saved
         subq  $80, %rsp                        ; 出参区 + 局部区；rsp 全程不动
@@ -42,15 +44,15 @@ main:
         .section .note.GNU-stack,"",@progbits  ; 不加会警告「需要可执行栈」
 ```
 
-字符串对象是 `{len, hash, data}` 三字段，`data` 直接跟在后面；前面额外有
-64 字节的 RC/GC 头。放在 `.data.rel.ro` 而不是 `.rodata`：对象
+字符串负载是 40 字节 `{pub, len, hash, data, chash}`（`data` 是字符区指针）；前面是
+32 字节的 RC/GC 头（0.695 后：`next/prev` 各 8 字节，`rc:u32` + `size:u32`，`kind:u8`/`marked:u8`/`pad:u16`/`young_idx:u32`；dtor/release 不再存在头里，永生哨兵是 `0x80000000`）。放在 `.data.rel.ro` 而不是 `.rodata`：对象
 里有指向自身字符区的绝对地址，只读段会触发 PIE 重定位报错。vtable 同理
 ——表里是函数地址的 relocation。
 
 每个有堆字段的类会生成两个回调：`.LdtorN`（按字段偏移调 `pa_rc_dec`，
 正常引用计数归零时用）和 `.LgcrelN`（调 `pa_gc_unref_child`，只减掉
-指向可达对象的引用，GC 清扫时用）。对象分配时把这两个地址传给
-`pa_obj_new`。
+指向可达对象的引用，GC 清扫时用）。0.694 起这两个地址不再传给
+`pa_obj_new`，而是写进类元数据的 `meta[8]/meta[9]`（分配点传 NULL）。
 
 全局变量在 `.data.rel.ro` 里还有一张 `.Lgroots` 根表（每个全局槽一个
 `.quad .LgN`）。生成的 `main` 在调用入口前执行：
@@ -83,8 +85,7 @@ IR 一行没改，全部优化都发生在这一层。下面这些机制叠起�
 | 无调用函数再扩池 | 整个函数没有任何会破坏 %r8–%r11 的指令时，再用至多两个 %r8–%r11 | 跨块值多两个常驻寄存器，剩余寄存器仍留给块内临时值 |
 | 浮点跨块 vreg 提升 | O2；无调用函数里 xmm8–15 扣掉浮点槽还有空闲时，再按使用次数分给至多两个跨块浮点值 | 跨块浮点值不落栈（会发调用的 `//`、`%`、`**` 不算无调用） |
 
-含 handler（`setjmp`）的函数关闭「变量提升」：longjmp 会把 callee-saved
-寄存器恢复成 setjmp 时刻的值，寄存器里的变量会悄悄回退。这类函数的所有
+含 handler 的函数（**表驱动 try 也算**，`has_handlers` 在两条路径下都为真）关闭「变量提升」：表驱动路径是为保持语义一致（不把优化差异混进语义回归）；setjmp 路径还因为 longjmp 会把 callee-saved 寄存器恢复成 setjmp 时刻的值，寄存器里的变量会悄悄回退。这类函数的所有
 变量走内存槽，其它函数完全不受影响。跨块提升用「整函数独占寄存器」而
 不是活跃性复用，所以循环回边天然安全，不需要额外 spill 逻辑。浮点槽是
 例外：xmm 是 caller-saved，只在真正有调用时按块级活跃性写回/读出——调用
@@ -126,9 +127,9 @@ IR 一行没改，全部优化都发生在这一层。下面这些机制叠起�
 ### 为什么不做图着色寄存器分配
 变量提升按**活跃区间线性扫描**（0.203–0.204，见 [regalloc.md](regalloc.md)）：整型槽用 callee-saved 寄存器 + 无调用区间借用 r10/r11，浮点槽也走线性扫描。不做图着色/活跃性复用，因此不产生复杂 spill。
 
-代价是寄存器利用率不如图着色。收益是分支汇合、循环回边、异常路径全都天然正确——不存在「这条边上值在寄存器、那条边上在栈里」这种需要插 phi 或 reload 的状态。实测性能收益为零，根因是 `__pa_main` 调用密度过高（见 regalloc.md），不是分配算法本身。
+代价是寄存器利用率不如图着色。收益是分支汇合、循环回边、异常路径全都天然正确——不存在「这条边上值在寄存器、那条边上在栈里」这种需要插 phi 或 reload 的状态。实测性能收益为零；原归因「`__pa_main` 调用密度过高」已被 0.233 后的实测推翻（顶层调用几乎全是 `call.rt`，用户调用 0–2 个，见 regalloc.md），真障碍是**模块顶层变量是 global**、不在只处理 slot 的分配器候选集里，不是分配算法本身。
 
-真要做图着色，需要先解决模块顶层函数边界，并考虑在 vreg 上构造 SSA（IR 本身不是 SSA：vreg 可有多个定义，如生成器续跑）；决策记录见 [ir.md](ir.md#那为什么不干脆上-ssa0205208-的取舍)。
+图着色在 0.263 用 `PYADAMAS_RA_GRAPH` 实做过（直接在现有 vreg 上建冲突图），最终**判负并已整段删除**（-O2 下浮点累加器跨调用活跃性算错、静默生成错误代码；默认关的实验路径，设了只留 rc=2 报错，见 regalloc.md）。剩余障碍是模块顶层函数边界。IR 本身不是 SSA：普通函数 vreg 是 SSA 形状，生成器 resume 的 live-in vreg 在续跑块会被重新定义。决策记录见 [ir.md](ir.md#那为什么不干脆上-ssa0205208-的取舍)。
 
 ### 寄存器池
 
@@ -182,7 +183,7 @@ IR 一行没改，全部优化都发生在这一层。下面这些机制叠起�
 
 ### 对齐
 
-函数入口发 `.p2align 4`，循环头（回边目标）也按 16 字节对齐。热点循环
+函数入口发 `.p2align 5`（32 字节），循环头（回边目标）也按 32 字节对齐。热点循环
 对「入口落在哪条缓存行」很敏感：0.163 去掉帧指针后 nqueens 一度慢了 10%，
 把函数入口对齐就回到原水平（44.2ms vs 44.5ms），matmul/spectral_norm 同理。
 
@@ -229,7 +230,7 @@ dict 指针，调用点打包好按普通参数传；整数寄存器不够时照
 
 方法值 `obj.m` 不是运行期的描述符对象，而是在取值的编译点合成一个闭包：
 接收者存进单元素 cell 作为捕获，闭包体按方法种类发出 `vcall` /
-`vcall_static` / `call_direct`，或在装饰方法上先取类属性再 `call`。
+`vcall.static` / `call.direct`，或在装饰方法上先取类属性再 `call`。
 捕获布局与普通闭包一致（环境槽 16 起是 cell），因此方法值可以像函数值
 一样存变量、进容器、当实参。
 
@@ -272,14 +273,12 @@ dict 指针，调用点打包好按普通参数传；整数寄存器不够时照
         .align 8
         .quad 0                    # next
         .quad 0                    # prev
-        .quad 0x8000000000000000   # rc = INT64_MIN
-        .quad 0                    # dtor = NULL
-        .quad 0                    # release = NULL
-        .quad 0                    # size
-        .quad 0                    # kind
-        .quad 0                    # marked
+        .long 0x80000000           # rc:u32 = 0x80000000，永生
+        .long 0                    # size:u32 = 0
+        .long 0                    # kind:u8 + marked:u8
+        .long 0                    # pad:u16 + young_idx:u32
 .Lclos7:
-        .quad .Lf7                 # code
+        .quad .Lf7                 # code（+0；浮点签名函数指向 shim）
         .quad 0                    # n_caps
 ```
 
@@ -305,9 +304,25 @@ dict 指针，调用点打包好按普通参数传；整数寄存器不够时照
 
 ## 异常展开
 
-**现状说明**：本节描述的是 **setjmp/longjmp 路径**。0.202 起非可挂起函数默认走 Itanium 表驱动零开销异常（personality + LSDA，见 [zero-cost-exceptions.md](zero-cost-exceptions.md)，`--no-zero-cost-exc` 可回退）；setjmp 仍用于可挂起函数（生成器/协程）、`with` 在 `try` 内、Win64。下文按旧路径叙述，不重写整节。
+异常有两条生成路径：
 
-异常用 **setjmp/longjmp**，不占用返回值寄存器，也不改调用约定：
+**表驱动（默认，0.202 起）**：非可挂起函数里符合条件的 `try` 发射 Itanium LSDA / `.gcc_except_table`：
+
+- `eh.begin` / `eh.end` 包住保护区，分别发标签并调 `pa_eh_enter` / `pa_eh_leave`（进入/退出表驱动展开区；C 运行期抛的异常据此改走 `_Unwind`）。
+- `eh.landing.pad` 是 landing pad 入口（随后紧跟 `call.rt EhLand` 取展开包装）；类型过滤在 personality 的 phase 1 完成，landing pad 只做分派。
+- 文本发射器在 `src/backend/eh_emit.cpp`（`.cfi_personality` / `.cfi_lsda` / `.gcc_except_table`），personality routine 是 `runtime/rt_personality.c` 的 `pa_personality`；字节布局以 `tools/lsda_ref/FINDINGS.md` 为准。
+- 嵌套 `try` / 多 handler / `finally` / `else` / 早退均已支持；含表驱动 try 的函数 `has_handlers` 仍为真，槽位提升 / 序言清零 / 循环优化的门禁照旧（不把优化差异混进语义回归）。
+- `--no-zero-cost-exc` 可整体回退到 setjmp 路径。
+
+**setjmp/longjmp（永久保留的形态）**：以下情况仍走 `handler_push` + `setjmp` + landing pad：
+
+- 可挂起函数（生成器 / 协程 / 异步生成器）：resume 帧要在挂起点摘下并重挂 handler 记录，`rt_gen.c` / `rt_async.c` / `rt_agen.c` 的 C 级 setjmp 兜底抓不到 `_Unwind`；表驱动方案里没有 handler 栈，挂起时展开器上下文会失效。
+- `try` 体内含 `with`：`with` 可能抑制异常，单独留在 setjmp 路径。
+- 富异常实例 / 多参 `raise` 的 `try`（降级期按 AST 逐个判定，永久排除清单见 `src/lower/exc.cpp` 的 `collect_zero_cost_tries`）。
+- Win64（COFF 没有 `.gcc_except_table`，SEH 未实现）。
+- `--no-zero-cost-exc` 回退时全部走这条路径。
+
+setjmp 路径的细节：
 
 - `pa_handler_push` 压入一条 `{jmp_buf, prev, temp_mark}` 记录，返回的
   指针直接作为 `setjmp` 的参数（`jmp_buf` 是记录的第一个字段）。
@@ -326,6 +341,8 @@ dict 指针，调用点打包好按普通参数传；整数寄存器不够时照
   `with` / `async with` 的 `FuncCtx::Cleanup` 记录 `exit_cls`（退出方法被
   装饰时的类），正常、跳转、异常展开三条路径都按它从类属性分派。
 
+`raise` 侧另有 0.684 的 prep + 直接跳优化（`src/opt/exc_direct.cpp`），与展开路径无关：常见值 raise（`raise ValueError("x")`、`raise C(...)` 等）不再走 `longjmp`；真实 `raise ... from e` 的 cause 链仍走老路。
+
 ## 生成器
 
 含 `yield` 的函数编译成两个入口：
@@ -334,7 +351,7 @@ dict 指针，调用点打包好按普通参数传；整数寄存器不够时照
   进帧槽，再把 `%r10` 里的闭包指针存进环境槽，返回生成器对象。函数值
   一律指向它。
 - **resume**：`IRFunction::is_generator` 为真，`%r15` 固定指向帧负载；
-  槽位读写走 `8*(6+slot)(%r15)`，不占栈帧，也不参与槽位寄存器提升。
+  槽位读写走 `8*(kGenHeader+slot)(%r15)`（`kGenHeader=10`，定义在 `src/backend/regalloc.h`），不占栈帧，也不参与槽位寄存器提升。
   入口按 `state` 分发到续跑块，`gen.yield` 把值写进 out、state，然后
   直接返回。
 
@@ -392,12 +409,13 @@ close 分发按挂起点快照重放 `__exit__` / finalbody，并
 
 ## 对象与虚调用
 
-对象是一块连续内存，字段偏移在编译期就定了。对象指针指向负载，RC/GC 头
-在负载前面 64 字节，所以下面这些偏移一个都没变：
+对象是一块连续内存，字段偏移在编译期就定了。对象指针指向负载，32 字节的
+RC/GC 头在负载前面（0.695 后布局；dtor/gcrel 已移到类元数据，不再在头里）：
 
 ```
--16   rc（隐藏）
--8    dtor（隐藏）
+-32   next（-24 prev）                  GC 堆链，各 8 字节
+-16   rc:u32 / size:u32（-12）           rc 的 0x80000000 = 永生
+-8    kind:u8 / marked:u8 / pad:u16 / young_idx:u32（-8 / -7 / -6 / -4）
 +0    vtable 指针       ← 对象指针
 +8    字段 0
 +16   字段 1
@@ -416,10 +434,10 @@ a.speak()   →   a->vtable[0](a)   →   Dog::speak
 构造：
 
 ```asm
-        movq  $24, %rdi          # 8 * (1 + 2 个字段)
-        leaq  .Ldtor0(%rip), %rsi
-        leaq  .Lgcrel0(%rip), %rdx
-        call  pa_obj_new       # rc_alloc，全零，rc = 1
+        movq  $24, %rdi          # 8 * (1 + 2 个字段)；有动态属性槽时再加 8
+        xorl  %esi, %esi         # 0.694：dtor 改从类元数据 meta[8] 取，分配点传 NULL
+        xorl  %edx, %edx         #       release 同理（meta[9]）
+        call  pa_obj_new         # rc_alloc，全零，rc = 1
         leaq  .Lvt0(%rip), %rcx
         movq  %rcx, (%rax)       # 对象头写 vtable
 ```
@@ -439,8 +457,10 @@ a.speak()   →   a->vtable[0](a)   →   Dog::speak
 
 槽号是编译期常量，运行时只有两次解引用加一次间接跳转。
 
-**终态类直接调用**：跨模块继承不支持，所以一个类的所有子类都在本模块
-可见。没有本模块类继承的类就是终态——方法调用点把 vtable 槽直接解析成
+**终态类直接调用**：跨模块继承自 0.139/0.140 起已支持，所以终结假设按模块收紧：
+非入口模块的类都可能被导入方继承，不能当终态（`src/lower/lower.cpp` 只在
+`is_entry` 时计算 `sealed_classes_`，非入口模块一律不做「没有子类」假设）。
+入口模块里没有本模块类继承的类才是终态——方法调用点把 vtable 槽直接解析成
 函数下标，发 `call.direct fN`（构造点的 `__init__` 调用同理：对象是刚
 用这个类 `obj.new` 出来的，类型确定）。O2 内联器的调用图与内联点识别
 同时接受 `call` 和 `call.direct`，直接化之后再跑一轮，所以 `a.add(i)`
@@ -511,7 +531,7 @@ done:
 ### 常数除数：魔数乘法
 
 上面的整数除法和取模走的是「除数是运行期值」的通用路径。除数是编译期常量时，`gen_bin` 先试
-`gen_div_const`（`src/backend/ops.cpp`）：`operand_const_imm` 认出 `src_op` 给出的
+`gen_div_const`（`src/backend/div_const.cpp`；`ops.cpp` 的除法分支调用）：`operand_const_imm` 认出 `src_op` 给出的
 `$N` 形态立即数，`pow2_log2` 判断是不是 2 的幂，`udiv_magic` 求魔数，
 `gen_div_const_emit` 负责发指令。`/`、`//`、`%` 三个都走这套，不再发
 `cqto` + `idivq`。
@@ -713,8 +733,8 @@ RC 不新增 IR 指令，在 IR 里仍以 `call.rt` 的形式出现；不过 `Rc
 `RcMark` / `RcCleanup` 四个记账入口已经由生成端内联成快路径（见本节末
 「记账调用的内联」），不再每次都 `call`。RC 在汇编层的其余表现：
 
-- 字面量 rc = `INT64_MIN`，inc/dec 碰到永生对象直接跳过；
-- 有堆字段的类才有 `.LdtorN` / `.LgcrelN`，没有堆字段的类传 `NULL`；
+- 字面量 rc = `0x80000000`（u32 永生哨兵），inc/dec 碰到永生对象直接跳过；
+- 有堆字段的类才发射 `.LdtorN` / `.LgcrelN` 并写进类元数据 `meta[8]/meta[9]`，没有的填 0；分配点不再传这两个指针（0.694）；
 - 分配量超过阈值才触发循环收集；阈值是「上次收集后的存活堆字节数」，
   下限 2MB——存活堆翻倍才扫一次，总扫描量是 O(live)，垃圾多时回落到
   2MB 下限（扫描本身也便宜）；`PYADAMAS_GC_DISABLE=1` 可整机关闭循环收集
@@ -755,13 +775,14 @@ call/ret 加被调用者保存的开销比它们干的活还大。
 - `RcCleanup`：只内联最常见的快速出口——`cmpq temp_len(%rip), <mark>` 相等
   就直接跳过（绝大多数语句边界上水位根本没动过）；不等才整体交给
   `pa_rc_cleanup`，由它逐个弹出并 dec。
-- `RcInc`：`p == NULL`、`rc <= 0` 落回慢路径；`rc == INT64_MIN`（字面量等
-  永生对象）直接跳过；否则把 `rc` 加一写回。`rc <= 0` 交给慢路径是为了报
+- `RcInc`：`p == NULL` 或 `rc` 为非法值（0 / 超过 2^31）落回慢路径；`cmpl $0x80000000`
+  命中永生哨兵（字面量等）直接跳过；否则 `addl $1` 写回。0.695 起 `rc` 是 u32，
+  不再靠符号位/`negq` 判据，两条路径都是显式比较。非法计数交给慢路径是为了报
   `refcount increment on a freed object`，不是正常路径。
 - `RcDec`：比 inc 多一道 `pa_gc_phase_fast` 判断——收集进行中只登记边、绝不
-  重入释放，所以整个落回慢路径；`rc == INT64_MIN` 跳过；`rc <= 1` 也落回
-  慢路径，真正的析构、池归还在那里；只有「减完仍 > 0」才在生成代码里就地
-  减一。
+  重入释放，所以整个落回慢路径；`cmpl $0x80000000` 命中永生哨兵跳过；`rc <= 1`
+  也落回慢路径，真正的析构、池归还在那里；只有「减完仍 > 0」才在生成代码里就地
+  减一（u32 域里用 32 位比较/减法）。
 - `RcIncUnknown` / `RcDecUnknown` 没有内联：它们要先查堆索引确认机器字是不是
   堆指针，仍然直接 `call`。
 
@@ -770,6 +791,8 @@ caller-saved，慢路径会调运行时、可能一路走到析构函数，提�
 就被冲掉了。快路径不产生调用，浮点槽不必往返内存。
 
 ## 性能现状
+
+> 下表是 **0.15x 时期的历史口径**，未按 0.72x 复测；当前基准记录见 `bench/compare/` 与 CHANGELOG，引用时带版本与机器。
 
 同一台机器、`gcc:14` 容器、直接运行编译产物，对手 CPython 3.13.5：
 
@@ -791,17 +814,6 @@ caller-saved，慢路径会调运行时、可能一路走到析构函数，提�
 
 寄存器分配之前这两项是 0.08s / 0.34s：`fib` 快 1.4 倍（它全是调用，省不下多少），整数循环快 5.7 倍。现在有跨块 CSE、循环旋转和拷贝合并，仍然没有做强度削减、通用向量化和全局寄存器分配，`cc` 也没开优化；赢在「静态类型 + 直接出机器码 + 热变量在寄存器里」这三点。
 
-## 0.271–0.300 新增快路径与融合（补记）
+## 历史：0.271–0.300 新增快路径与融合（补记）
 
-- **RC inc/dec 内联热路径缩短（0.291）**：普通堆值把 `INT64_MIN` 永生哨兵判断移到冷分支——`RcInc` 在非正计数上用 `negq/jo` 识别哨兵，`RcDec` 用 `subq $1` 同时做有符号比较与减法，只有原计数大于 1 才写回；`str`/`bytes` 保留优先判断永生值（统一推迟的实验让 str_build 慢 4.7%）。
-- **元组分配内联（0.280）**：kind-0 元组（全非堆元素、n≤4）在池命中且 `gc_need_check==0`、diag 关闭时，直接在生成代码里弹池、初始化；任一守卫不满足落回 `pa_tuple_new_filled` 原路径。
-- **list.append 内联（0.282）**：无扩容（len<cap）、无位图（heap_bits==NULL）、非 kind2 时内联成 `data[len++]=v` 一条 store；三个守卫任一不满足落回原调用；RC retain 仍在 append 前单独发射。
-- **str ASCII 下标内联（0.287）**：`gen_str_index_inline`——`0<=i<pub` 且 `pub==len`（等号当且仅当全 ASCII）且字节 <0x80 时直接查 `pa_char_tab`；负索引/越界/非 ASCII 落回 `pa_str_char_at`（归一化、IndexError、UTF-8 码点语义不变）。
-- **临时栈 push/take 内联（0.286）**：永生 push/take 仅 5 条指令；非永生 push 12 条，stats/diag/扩容守卫落回原函数；take 内联栈顶命中 + 从后往前扫描 + swap-remove，与运行时逐位一致。
-- **str 单字节相等快路径（0.288）**：指针不等后双方 len==1 直接比 data[0]，不等直接出结果（Eq→0 / Ne→1）；len!=1 才落回 `pa_str_eq`。
-- **Bin+StoreGlobal 融合（0.289）**：整数 Bin（Add/Sub/Mul/位运算/移位）+ StoreGlobal，结果块内只用一次且不跨块 → 结果留在 `%rax`，紧跟一条 `movq %rax, global`，省掉栈槽往返。
-- **守卫整数叶子虚方法内联（0.294，`src/backend/vcall_inline.cpp`）**：O2 无额外实参、返回整数的普通 `VCall`，至多为本模块 4 个实际虚表生成守卫，比较实际虚表地址（继承同一方法的类共用内联体）；只接受整数常量返回、读 self 整数实例字段或两个此类字段加减乘的叶子方法；命不中、候选过多或带副作用时保留原间接调用。
-- **守卫 VCall→Add→StoreGlobal 融合（0.297）**：只融合相邻的守卫零参数整数链，调用与加法结果均须块内单用；命中体和间接回退都把返回值留在 `%rax`，合流后加上调用前已求值的 LHS 快照再写全局——回退可能改写全局或抛错，不重新读取左值。
-- **RcDec 条件全局转发（0.296）**：匹配同块「读旧全局、发布新值、RcDec、再读同一全局」；只有没有运行时调用的减计数快路才转发已发布值，一旦走慢调用，返回后重新读全局；不撤掉 0.295 的重入屏障。
-- **浮点 IndexStore 快路（0.298）**：O1+ 的 checked 浮点下标写入保留边界检查和负下标归一化，通过后仅在运行时 `elem_kind==0` 时直接写入，不读旧值也不释放；非零种类走原路径（不用静态 `list[float]` 代替所有权证明）。
-- **函数入口与循环头 32B 对齐（0.275/0.282）**：`.p2align 4` 改 `5`，对齐 DSB uop 缓存窗口粒度——代码尺寸变化可能把热循环挤出 DSB 窗口、落回 MITE 传统解码，产生 ±10% 的远端效应；用 `idq.dsb_uops` / `idq.mite_uops` 诊断。
+已按归档规则整段移入 [archive/codegen-0.271-0.300-addendum.md](archive/codegen-0.271-0.300-addendum.md)（逐字保留，含 RC inc/dec 内联（0.291）、元组/list.append/str 快路径（0.280–0.288）、Bin+StoreGlobal 融合（0.289）、守卫虚方法内联（0.294/0.297）、RcDec 全局转发（0.296）、浮点 IndexStore 快路（0.298）、32B 对齐（0.275/0.282））。其中仍属现行机制的条目已在前文 §「记账调用的内联」「对齐」等节按当前口径描述；逐版本细节与历史数据见归档与 CHANGELOG。

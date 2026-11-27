@@ -7,7 +7,7 @@
 | g++ | 13+ | `<format>`、`<expected>`、`std::unreachable` |
 | CMake + Ninja | CMake 3.28+ | 构建与测试 |
 | cc | 任意（gcc/clang） | 把生成的汇编汇编成可执行文件，链接运行时 |
-| python3 | 3.10+ | 只用于差分测试，编译本身不需要 |
+| python3 | 3.10+ | 差分/基准/规模检查脚本（编译本身不需要） |
 
 `std::print` 要 GCC 14 才有，所以输出统一走 `std::format` + `printf`。
 
@@ -16,14 +16,16 @@
 ```bash
 cmake --preset dev                 # Debug + Ninja → build/dev/pyadamas
 cmake --build --preset dev
-cmake --preset release             # Release → build/release/PyAdamas
+cmake --preset release             # Release → build/release/pyadamas
 cmake --build --preset release
-ctest --preset dev                 # 正例/反例/运行/未建模/模块
+ctest --preset dev                 # 9 项：套件 + opt 档位 + 缓存/import/traceback/progcache/pkg 等（见「测试」）
 cmake --build build/dev --target clean-modcache
 rm -rf build/dev                   # 连 CMake 中间产物一起清
 ```
 
 `build/dev/compile_commands.json` 由预设生成，clangd/IDE 直接可用。
+
+> 日常闸门/基准用的是 `build/lead` 的 Release 构建（`cmake -S . -B build/lead -G Ninja -DCMAKE_BUILD_TYPE=Release`，见 `AGENTS.md` §2）；这里的 dev/release preset 是给本地开发对照用。
 
 ### 为什么默认 Debug
 
@@ -42,9 +44,11 @@ rm -rf build/dev                   # 连 CMake 中间产物一起清
 | 改 `typecheck/typecheck.h`（触发多个单元） | 约 3.7s |
 | 全量 `cmake --build --preset dev` | 约 4.7s |
 
+> 上表是 0.4x 时代本机 dev preset 的实测值，只作量级参考；机器和 ccache 命中情况会改变实际耗时。
+
 拆 TU 只对「只改一个文件」有效：预处理后一共 10 万行，项目自身只有 1 万行，95% 是标准库模板展开，全量构建只能靠并行。PCH 试过（84MB，只省 0.34s，且 `-O` 级别不匹配会静默失效），不划算。
 
-### 整程序产物缓存（0.478）
+### 整程序产物缓存（0.478 落地，0.685 有界淘汰）
 
 同源码 + 同开关 + 同工具链的重复 `build`/`run` 不再跑 `as`/`ld`：链接前按**真实链接输入**
 算键（每个 `.o` 与运行时对象的**内容摘要** + target ABI + `toolchain_id` + gc/asan/cc 额外
@@ -55,24 +59,30 @@ flags + cimport 链接参数），命中就把缓存产物写到输出路径（�
 - 诊断：`PYADAMAS_PROGCACHE_DEBUG=1` 打印 `store` / `hit` / `hit (written)`；
 - 键只由链接输入推导，不从命令行选项名单猜。**改键必须重做「故意漏项」实验**：
   摘掉一项后要能观察到「输入变了仍命中」的错误行为，恢复后再验 miss（见 `tests/progcache.sh`）；
-- 实测（本机、5 次最小、进程启动地板 11–12ms）：hello 热构建 91 → 23 ms，`run` 95 → 26 ms。
+- 实测（本机、5 次最小、进程启动地板 11–12ms）：hello 热构建 91 → 23 ms，`run` 95 → 26 ms；
+- 淘汰与清理：0.685 起 modcache/progcache 有界自动淘汰（默认 512 条 / 512 MiB，`PYADAMAS_CACHE_MAX_ENTRIES` / `PYADAMAS_CACHE_MAX_MB` 可调，0 = 该项不限，flock 跨进程保护）；手工兜底 `bash tools/clean_cache.sh`（默认 progcache 保留最近 200、模块条目保留最近 100；`--all` 全清、`--prog-only` 只清 progcache、`KEEP_PROG=` / `KEEP_ENTRY=` 可调，`PYA_BUILD_DIR` 指定构建目录、默认 build/lead）；
+- 回归：ctest 的 `pyadamas_progcache`（`tests/progcache.sh`，含键覆盖与「故意漏项」反向实验）。
+
 ## 测试
 
-### 四类用例
+### 五类用例
 
 多模块用例放在 `tests/modules/<名字>/main.py`（旁边放被导入的 `.py`）：
 首轮 `--rebuild` 编译并比对 `# --- expect ---`，第二轮不带 `--rebuild`
-检查 stderr 出现 `cached module`，同时验证缓存命中。`ctest --preset dev` 会跑
+检查 stderr 出现 `cached module`，同时验证缓存命中。套件（ctest 的 `pyadamas_suite`）会跑
 `tests/modules/*/`。
 
 | 目录 | 要求 | 命名 |
 |---|---|---|
 | `tests/*.py` | `check` 必须通过 | 编号 + 主题，如 `09_types.py` |
 | `tests/fail/*.py` | `check` 必须报错，且第一行写 `# expect: <错误片段>` | `fNN_主题.py` |
-| `tests/run/*.py` | 必须编译运行成功，输出与末尾 `# --- expect ---` 逐行一致 | `NN_主题.py` |
+| `tests/strict/*.py` | 必须拒绝：`build` 必须报错，第一行写 `# expect: <错误片段>`（部分用例 `check` 就能报，部分错误只在降级/构建期出现） | `主题.py` |
+| `tests/run/*.py` | 必须编译运行成功，输出与末尾 `# --- expect ---` 逐行一致 | `NN_主题.py`（历史编号保留，新用例不编号） |
 | `tests/unsupported/*.py` | `check -v` 必须打标记，`build` 必须拒绝 | `主题.py` |
 
-当前规模（`ls tests/<目录>/*.py | wc -l` 实测）：正例 12 / 反例 91 / 运行 441 / 未建模 1 / 严格 7 / 模块 23 目录（`find tests/modules -mindepth 1 -maxdepth 1 -type d | wc -l`）。`ctest` 另含 `pyadamas_cache_race`：两进程并发 `--rebuild` 编译 hashlib/hmac，守模块缓存原子写；`cfi:unwind`（`tests/cfi/`）用 libgcc 的 `_Unwind_Backtrace` 数帧，守生成代码的 CFI。
+当前规模（2026-11-27，`ls` / `find` 实测）：正例 13 / 反例 103 / 运行 547 / 未建模 1 / 严格 20 / 模块 51 个目录。`run_tests.sh` 汇总的 **603 ran ok** = 547 运行用例 + 51 模块 + 5 个专项（`cache:key` / `deps:json` / `modulemap` / `cdecl:sample` / `cfi:unwind`），与目录计数不是同一口径，别混用。
+
+`ctest` 共 9 项（`ctest --test-dir build/lead -N` 实测）：`pyadamas_suite`（本套件）、`pyadamas_opt_levels`（13 个用例 × -O0/-O1/-O2，另加 1 项 -O2 `--fast-math`，共 40 项）、`pyadamas_cache_race`（两进程并发 `--rebuild` 编译 hashlib/hmac，守模块缓存原子写）、`pyadamas_pkg_sha256`（SHA-256 已知答案）、`pyadamas_pkg`（包管理 P0）、`pyadamas_progcache`（整程序缓存键）、`pyadamas_check_imports`（`check --imports` 口径）、`pyadamas_gc_conservative`（GC 保守回退等价性）、`pyadamas_traceback_lines`（未捕获异常真实行号）。
 
 跑单个文件：
 
@@ -83,8 +93,8 @@ flags + cimport 链接参数），命中就把缓存产物写到输出路径（�
 ```
 
 生成代码优化等级用 `-O0` / `-O1` / `-O2`（默认 `-O2`），和编译器自身的
-dev/release preset 无关。`ctest` 里的 `pa_opt_levels` 会用三档各跑一遍
-容器/推导式/免检查/序言回归。
+dev/release preset 无关。`ctest` 里的 `pyadamas_opt_levels` 对 13 个用例各跑三档并比对输出
+（另含 1 项 `-O2 --fast-math`）。
 
 运行用例的期望输出这么写：
 
@@ -140,22 +150,24 @@ python3 tests/diff/run_diff.py --only repr  # 只测浮点转字符串
 
 生成的程序必须两端都能跑通、输出一致；已知的语义分歧不要测（列在 [compatibility.md](compatibility.md)），否则只是制造噪音。
 
-`tests/run` 的 -O0/-O2 输出自差分由 `tools/difftest.sh` 负责：默认按 CPU 核数并行（`PYADAMAS_TEST_JOBS` 调并行度），`PYADAMAS_TEST_FILTER` 只跑匹配的用例，自动跳过 `*_perf`（打印计时的用例）；当前 440 个用例 / 0 不一致（0.471 记录；默认并行，首轮不一致的用例会自动单路复跑并单独列出）。
+`tests/run` 的 -O0/-O2 输出自差分由 `tools/difftest.sh` 负责：默认按 CPU 核数并行（`PYADAMAS_TEST_JOBS` 调并行度；实操建议 ≤8 路，见 [testing.md](testing.md)），`PYADAMAS_TEST_FILTER` 只跑匹配的用例。跳过 `f<数字>*` 前缀（反例组防御）与 `180_codepoint_perf`（打印墙钟，-O0/-O2 天然不同）；`233_json_perf` 只钉正确性、参与差分。当前 547 个运行用例中 546 个参与 / 0 不一致（2026-11-27 实测；首轮 DIFF/BUILDFAIL 的用例会自动单路复跑并单独列出）。
 
 ### 性能 bench
 
 `bench/` 下是逐个内置函数的性能对比：同一份源码分别喂给 PyAdamas（编译成原生
-二进制）和 CPython 3.13，比墙钟时间。标准库与 RC/GC 层面的对比在 `tests/bench/`
-（`python3 tests/bench/run_bench.py`），两套基准口径不同、互不替代。RC 统计用
+二进制）和 CPython（`PYTHON_BIN`，默认 `python3`；本机 3.14.4），比墙钟时间。标准库与 RC/GC 层面的对比在 `tests/bench/`
+（`python3 tests/bench/run_bench.py --pyadamas build/dev/pyadamas`，仓库根执行；`--repeat` 默认 3、`--filter` 按文件名过滤），两套基准口径不同、互不替代。RC 统计用
 `PYADAMAS_RC_STATS=1 ./prog`，退出时打印 inc/inc_unknown/dec/dec_unknown/
 temp/cleanup/free、GC 次数（`gc_runs` 以及 `gc_minor`/`gc_major`）与
 `gc_freed`/`gc_live`。
 
 ```bash
-cd /w && python3 bench/run_bench.py                   # 全量
-cd /w && python3 bench/run_bench.py 13_sum 32_sorted  # 只跑指定用例
-cd /w && python3 bench/run_bench.py --md /w/bench/RESULTS.md --json /w/bench/report.json
+python3 bench/run_bench.py                   # 全量（在仓库根执行）
+python3 bench/run_bench.py 13_sum 32_sorted  # 只跑指定用例（文件名或前缀）
+python3 bench/run_bench.py --md bench/RESULTS.md --json bench/report.json
 ```
+
+驱动默认 `--repeat 3`（每例取最小）、`--target 0.35` 秒（CPython 侧校准目标）、16 路并行；`--jobs 1` 串行、`--no-linear` 跳过 2N 检查。
 
 单版本回归计时用 `tools/quickbench.sh`：对 `bench/realistic/` 下的用例重复 `REP=` 次取最好一次（默认 5 次，默认用例 `queue_sim` / `str_build`），`PYADAMAS_BIN=` 换构建目录（默认 `build/release/pyadamas`），`OUT=` 指定产物目录；参数可以换成 `bench/realistic` 里的其他用例名。两个版本对比用 `tools/abbench.sh`（独立 worktree + 交替测量 + 中位数）。
 
@@ -173,8 +185,9 @@ cd /w && python3 bench/run_bench.py --md /w/bench/RESULTS.md --json /w/bench/rep
 「内置函数成本」看。跑完顺带比对两边的标准输出（行数 + 最后一行），确认
 跑的是同一件事。
 
-结果是机器相关的快照，别当基准线看：最新一次见 [bench/RESULTS.md](../bench/RESULTS.md)，
-结论写在 [compatibility.md](compatibility.md#内置函数逐个对比)。
+结果是机器相关的快照，别当基准线看：最新一次见 [bench/RESULTS.md](../bench/RESULTS.md)；
+0.470/0.480 时代的逐个内置函数对比已归档到
+[archive/compat-perf-0.480.md](archive/compat-perf-0.480.md#内置函数逐个对比)。
 
 ### 内存验收
 
@@ -204,11 +217,10 @@ unknown 值的 `str()` 分派）。
 
 ```bash
 PYADAMAS_TEST_FILTER='5[0-6]*' PYADAMAS_TEST_JOBS=16 bash tests/run_tests.sh build/dev build/dev/pyadamas
-python3 tests/diff/run_diff.py --only async --seeds 1 --jobs 16
+python3 tests/diff/run_diff.py --only async --seeds 1   # run_diff.py 是串行对拍，没有 --jobs
 ```
 
-提交前再跑全量；`run_tests.sh` 和 `run_diff.py` 都默认并行（`PYADAMAS_TEST_JOBS` /
-`--jobs` 可调）。`tests/modules/`
+提交前再跑全量；`run_tests.sh` 默认并行（`PYADAMAS_TEST_JOBS` 可调），`run_diff.py` 是串行对拍、不认识 `--jobs`。`tests/modules/`
 覆盖 import 图、`from` 快照、惰性初始化、外部全局读写、GC 根和缓存
 失效。RSS 压力用受限地址空间跑长循环（命令见
 [compatibility.md](compatibility.md#内存验收)）。
@@ -299,6 +311,8 @@ PYADAMAS_RC_TRACE_MIN=25 PYADAMAS_DIAG_DEPTH=4 /tmp/prog
   [rc#20] str 32B at 0x...
         分配于 str_alloc_raw <- str_new <- pa_json_loads <- __pa_main (53_json.py:20)
 ```
+
+> 输出里的字节数是 0.228 时代的记录（当时 str 负载 32B）；现在 str 负载 40B、RC 头 32B，数字会变，事件格式不变。
 
 最后那行直接给出了答案：**是 `53_json.py:20` 的 `json.loads` 产生的字符串
 没人释放** —— 不用猜。
@@ -425,9 +439,9 @@ PYADAMAS_TEST_ASAN=1 PYADAMAS_TEST_JOBS=4 \
 ```
 
 ASan 只给**生成代码**插桩（编译器本身不插桩），而整套闸门的耗时主要是
-编译，所以墙钟与普通模式接近（469 个用例、8 作业；耗时随机器浮动，不写死），只有
+编译，所以墙钟与普通模式接近（用例集与普通模式相同；2026-11-27 普通模式 603 ran ok / 547 个运行用例、8 作业，ASan 未在本轮复测，耗时随机器浮动、不写死），只有
 运行时间长的少数用例会明显变慢。**改动触及 RC / GC / lowering 时跑一遍** ——
-全量 469 ran ok（0.470 记录）说明内存层面没有回归。
+判据是全部 `ran ok`（数字以当场输出为准；套件规模同上）。
 
 #### 编译器自身插桩
 
@@ -462,7 +476,7 @@ g++ -std=c++23 -O0 -g -Wall -Wextra -Wshadow -Wnon-virtual-dtor -Wold-style-cast
 
 直接用上面的 g++ 命令；不要用 `cmake -DCMAKE_CXX_FLAGS=...` 覆盖，`PYADAMAS_RT_OBJ` 由 CMake 生成，手改 flags 会丢。
 
-当前零警告。新代码请保持。
+当前零警告（`build/lead` 默认 `PYADAMAS_WERROR=ON`，所以零警告是构建的硬前提）。新代码请保持。
 
 ## 代码风格
 
@@ -482,9 +496,10 @@ bash tests/check_size.sh
 
 规则：
 
-- **源文件超过 1200 行 → 失败**。当前 `ALLOW_FILES` 为空，但仓库里仍有文件超限（`bash tests/check_size.sh` 目前会失败，超限清单见 [roadmap.md](roadmap.md) 的「工程收尾」）；清单只能删不能加，新增文件超限时必须拆分。
+- **源文件超过 1200 行 → 失败**。`ALLOW_FILES` 为空，且当前**全仓库无超限文件**（0.483 起全绿，2026-11-27 复跑 PASS）；清单只能删不能加，新增文件超限时必须拆分。
 - **单个函数超过 300 行 → 只警告**。函数长度是拆分提示，不阻塞提交；
   改到某个函数时顺手拆一下即可。
+- 同一脚本还检查：`rtfn` 生成物一致性（`tools/gen_rtfn.py` 的四个 `--check*`）、分层依赖（`tools/check_layers.sh`）、docs 相对链接（`tools/check_docs_links.py`）；任一失败同样整体失败。
 
 新增 `.cpp` 时记得同时加进 `CMakeLists.txt` 的源文件列表（工程没有用
 `file(GLOB)`）。

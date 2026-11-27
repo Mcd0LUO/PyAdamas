@@ -18,3 +18,11 @@
 | [changelog-0.41-0.99.md](changelog-0.41-0.99.md) | 0.41–0.99 的变更记录 | 原 `CHANGELOG.md` |
 | [changelog-0.40.md](changelog-0.40.md) | 0.40 及更早的变更记录 | 原 `docs/changelog-archive.md` |
 | [roadmap-0.6-0.38.md](roadmap-0.6-0.38.md) | 0.6–0.38 的路线图逐版本记录 | 原 `docs/roadmap.md` |
+| [index-status-0.470.md](index-status-0.470.md) | docs/index.md 的 0.470 状态快照（验证表 + 0.158–0.242 里程碑） | 原 `docs/index.md` §当前状态 |
+| [roadmap-through-0.470.md](roadmap-through-0.470.md) | 阶段表与 0.6–0.470 逐版本「已完成」记录、0.470 当前状态、当时口径的下一步与待决策 | 原 `docs/roadmap.md` |
+| [round-0.471-0.518.md](round-0.471-0.518.md) | 0.471–0.518 轮次的 P0/P1/P2/P3 计划、逐项结账与并行分工 | 原 `docs/next-round-plan.md` |
+| [runtime-setjmp-era.md](runtime-setjmp-era.md) | 0.287 前的 setjmp/handler 记录异常口径（已被表驱动异常取代） | 原 `docs/runtime.md` §异常 |
+| [runtime-0.271-0.300-addendum.md](runtime-0.271-0.300-addendum.md) | 0.271–0.300 的运行时改动补记 | 原 `docs/runtime.md` 文末 |
+| [codegen-0.271-0.300-addendum.md](codegen-0.271-0.300-addendum.md) | 0.271–0.300 的新增快路径与融合补记 | 原 `docs/codegen.md` 文末 |
+| [compat-perf-0.480.md](compat-perf-0.480.md) | 0.470/0.480 口径的性能对比大表（墙钟倍数、内置对比、range 说明） | 原 `docs/compatibility.md` §四 |
+| [testing-status-0.470.md](testing-status-0.470.md) | 0.470 口径的并行度扫描、12 基准指令数基线、闸门总耗时快照 | 原 `docs/testing.md` |

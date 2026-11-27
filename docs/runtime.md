@@ -1,6 +1,10 @@
 # 运行时
 
-运行时按职责拆成 `runtime/rt_*.c`（引用计数/GC、异常、生成器、异步、Task/Future、fd、文件、字符串/列表/字典/切片、类/复数、math/格式化、random/os/subprocess/time、itertools/collections、json、re、调试表/traceback），共享接口在 `runtime/rt_internal.h`；各部分编成可重定位对象后用 `ld -r` 合成 `rt.o`，由 `pyadamas build` 链接进每个生成的程序，只依赖 libc 和 libm。**PyAdamas 编译器本身不链接它**（`PYADAMAS_RT_OBJ` 只是把路径编进二进制，供 `cc` 使用）。
+> **本文状态（2026-11-27，0.72x / HEAD 8099cc5）**：§对象布局、§异常、§循环收集、§内存模型已按 0.695–0.725 的源码重写。
+> §函数表仍是 **0.287 口径的常用函数汇总**，不是完整清单；权威清单是 `src/ir/rtfn.def`（当前 708 个 `RtFn`，逐项签名见生成它的 `src/ir/rtfn.h` 注释）与 CHANGELOG。
+> 旧 setjmp 异常口径与 0.271–0.300 补记已归档：[archive/runtime-setjmp-era.md](archive/runtime-setjmp-era.md)、[archive/runtime-0.271-0.300-addendum.md](archive/runtime-0.271-0.300-addendum.md)。
+
+运行时按职责拆成 `runtime/rt_*.c`（引用计数与 GC `rt_core.c`；异常对象/handler 栈 `rt_exc.c`、零开销异常胶水 `rt_eh.c`、personality `rt_personality.c`；生成器 `rt_gen.c`、协程/事件循环 `rt_async.c` / `rt_task.c` / `rt_fd.c`、异步生成器 `rt_agen.c`、vthread `rt_vthread.c`；字符串/列表/字典/切片/大整数/缓冲/复数 `rt_str.c` / `rt_list.c` / `rt_dict.c` / `rt_slice.c` / `rt_big.c` / `rt_buffer.c` / `rt_complex.c`；类与 unknown 分派 `rt_class.c` / `rt_any.c` / `rt_del.c`；文件/time/random/os/subprocess；itertools/collections/json/re/format/functools/deque/datetime；CPython 桥与 C FFI `rt_cpy.c` / `rt_cffi.c`；P4 语言缺口 `rt_lang.c`；哈希/Base64 `rt_hash.c`；调试/traceback `rt_debug.c` / `rt_diag.c`；模板 `rt_templ.c`），共享接口在 `runtime/rt_internal.h`；各部分编成可重定位对象后用 `ld -r` 合成 `rt.o`，由 `pyadamas build` 链接进每个生成的程序，只依赖 libc 和 libm。**PyAdamas 编译器本身不链接它**（`PYADAMAS_RT_OBJ` 只是把路径编进二进制，供 `cc` 使用）。
 
 ## ABI 约定
 
@@ -8,65 +12,76 @@
 
 1. 所有参数和返回值用 `int64_t` 或 `double` 传，指针就当 `int64_t` 用。没有按值传结构体。
 2. 参数个数固定，不检查类型——类型在编译期已经确定，运行时不再打标签。
-3. 出错就 `exit(1)`，不返回错误码，不抛异常。
+3. 出错不返回错误码：可恢复的运行时错误抛 Python 异常（`pa_raise_c` → `exc_longjmp`，`try` 能接住）；内部不变量错误 / OOM 走 `panic_c` 直接 `exit(1)`。
 
 因为生成代码把每个值都放在 8 字节栈槽里，`int64_t` 和指针天然同构；浮点用 `double` 走 xmm 寄存器，由 SysV 调用约定保证。
 
 ## 对象布局
 
+**隐藏的 RC 头是 32 字节**（0.695 落地，`_Static_assert(sizeof(PyAdamasRc) == 32)`）。0.695 之前的 64 字节头
+（`next/prev/rc/dtor/release/size/kind/marked` 各 8 字节）已作废；当时的压缩测量与评估记录在
+[mem-rc-header.md](mem-rc-header.md)（注意那是「未实现」阶段的口径，结论已在 0.695 落地，数字不要当现状用）。
+负载指针在头之后，`pa_rc_inc` / `pa_rc_dec` 从负载指针往前 32 字节找到头，`h->rc` 落在 `p - 16`。
+
 ```c
 typedef struct PyAdamasRc {
-    struct PyAdamasRc* next;    /* GC 注册表链 */
-    struct PyAdamasRc* prev;
-    int64_t rc;             /* INT64_MIN = 永生（字面量） */
-    void (*dtor)(void*);    /* rc 归零：正常释放路径 */
-    void (*release)(void*); /* GC 清扫：只减掉指向可达对象的引用 */
-    int64_t size;           /* 负载字节数，GC 扫描范围 */
-    int64_t kind;           /* STR=0 / LIST=1 / OBJ=2 / CLOSURE=3 / DICT=4 / INSTANCE=5 / RANGE=6 / STRUCT=7 */
-    int64_t marked;         /* 标记-清扫用；低位是状态标志：MARK=1 / UNTRACKED=2 / YOUNG=4 */
-} PyAdamasRc;                   /* 64 字节，位于负载之前，对象指针不指向它 */
-
-/* pub：str 是码点数、bytes 是字节数；len 恒为 UTF-8 字节数。
-   hash：<=7 字节时是 SSO 字符区，否则不用；chash：字典哈希缓存（0 = 未算），
-   字面量在编译期填好。两者分开是因为 SSO 短串也需要哈希缓存。 */
-typedef struct { int64_t pub; int64_t len; int64_t hash; const char* data; int64_t chash; } PyAdamasStr;
-typedef struct {
-    int64_t len; int64_t cap; int64_t* data; int64_t elem_kind;
-    uint64_t* heap_bits;   /* kind 2 的逐元素「是否堆指针」位图；NULL = 不可跟踪 */
-    int64_t bits_cap;      /* 位图字数（cap 会被缓冲池抬高，不能复用） */
-} PyAdamasList;            /* 48 字节 */
-typedef struct {
-    int64_t hash; int64_t key; int64_t val;
-    int32_t prev, next;            /* 插入顺序双向链表（entry 下标，-1 结束） */
-} PyAdamasDictEntry;
-typedef struct {
-    int64_t len; int64_t cap;      /* len 在偏移 0，len()/真值判断直接读 */
-    PyAdamasDictEntry* entries;        /* 条目数组；存活项由 prev/next 串成插入顺序 */
-    int32_t* order;                /* 链表快照：order[i] = 第 i 个存活项下标（懒重建） */
-    int32_t* index;                /* 开放寻址索引：entry 下标 + 1，0 为空，-1 墓碑 */
-    int64_t icap;                  /* 索引表容量（2 的幂） */
-    int64_t ord_len;               /* order 有效长度；!= len 表示需重建 */
-    int64_t nent;                  /* entries 高水位（含墓碑） */
-    int64_t itomb;                 /* 索引表墓碑数 */
-    int64_t free_head;             /* 墓碑空闲链，-1 结束 */
-    int32_t head, tail;            /* 链表头/尾 */
-    int64_t key_kind;              /* 0 int/bool, 1 str, 2 float, 3 raw */
-    int64_t key_own;               /* 0 非堆, 1 堆, 2 unknown */
-    int64_t val_own;
-    int64_t hash_slot, eq_slot;    /* 类 key 的 __hash__/__eq__ vtable 槽；-1 内建 */
-    int64_t default_factory;       /* collections.defaultdict 工厂；0 普通 dict */
-} PyAdamasDict;
-/* 用户对象没有对应的 C struct：布局由编译器按类定义生成。
-   负载 +0 是 vtable 指针，字段从 +8 起，每个 8 字节；隐藏的 PyAdamasRc
-   头在负载前面，所以既有偏移一个都没变。 */
+    struct PyAdamasRc* next;   /* +0  堆链 */
+    struct PyAdamasRc* prev;   /* +8 */
+    uint32_t rc;               /* +16 引用计数；0x80000000 = 永生（0.695 起从 INT64_MIN 改成 u32 哨兵） */
+    uint32_t size;             /* +20 分配字节数（>4GiB 显式 panic），GC 保守扫描范围 */
+    uint8_t kind;              /* +24 精确类型（u8，见下） */
+    uint8_t marked;            /* +25 6 个 GC 标志位 */
+    uint16_t pad;              /* +26 */
+    uint32_t young_idx;        /* +28 young 代数组下标（0.695 从 marked 高位拆出，防 u16 下标回绕的静默 UAF） */
+} PyAdamasRc;
 ```
 
-分配统一走 `rc_alloc(size, dtor, release, kind)`，返回负载指针；
-`pa_rc_inc` / `pa_rc_dec` 从负载指针往前 64 字节找到头（`h->rc` 因此落在
-`p - 48`）。`rc_dec` 归零时先调 `dtor`，再释放整块内存。`rc_alloc` 把
-对象挂进 GC 注册表，但**不是所有堆对象都在链上**：`rc_alloc_untracked` 照常
-分配后 `rc_unlink` 并置 `marked = PYADAMAS_RC_UNTRACKED`，这类对象 GC 永远
-看不到、只能由 RC 精确释放（见「列表」的全非堆元组和「循环收集器」的不变量）。
+`dtor` / `release` **不在头里**（0.686–0.695：释放路径表化 + 头压缩）：通用 kind 查静态表
+`pa_rc_ops[64]`（`runtime/rt_core.c`，下标 = kind，`NULL` = 没有），用户实例从类元数据取
+（`payload[0] -> vt -> (vt-10)[8]/(vt-10)[9]`，见「用户对象」）。`rc_alloc(size, dtor, release, kind)`
+的 `dtor` / `release` 形参只为兼容旧调用点保留，0.695 起运行时不再写进头。
+
+### kind
+
+`kind` 是 u8。`runtime/rt_internal.h` 当前枚举 **39 个值**：
+
+- `0–12` 是 13 个 universal kind：`STR`=0、`LIST`=1（tuple 同 kind）、`OBJ`=2（旧 catch-all，只剩自检分支用）、
+  `CLOSURE`=3、`DICT`=4（set 同 kind）、`INSTANCE`=5、`RANGE`=6、`STRUCT`=7、`CPYFLOAT`=8（CPython 桥的 float 盒）、
+  `BIGINT`=9、`JSONNULL`=10、`JSONBOOL`=11、`BUFFER`=12；
+- `13–38` 是 26 个 OBJ 子 kind（`OBJ_FIRST..OBJ_LAST` 连续区间，b2 每加一个 `OBJ_LAST` 就 +1；区间判定
+  `pa_rc_kind_is_obj_payload`）：`OBJ_GEN`(13)、`OBJ_DATETIME`(14)、`OBJ_TIMEDELTA`(15)、`OBJ_PATH`(16)、
+  `OBJ_DEQUE`(17)、`OBJ_FILE`(18)、`OBJ_AWAIT`(19)、`OBJ_TIMEOUT`(20)、`OBJ_CLASS`(21)、`OBJ_COMPLEX`(22)、
+  `OBJ_EXCVALUE`(23)、`OBJ_TB`(24)、`OBJ_RANDOM`(25)、`OBJ_MATCH`(26)、`OBJ_REGEX`(27)、`OBJ_PROC`(28)、
+  `OBJ_POPEN`(29)、`OBJ_EVENT`(30)、`OBJ_LOCK`(31)、`OBJ_QUEUE`(32)、`OBJ_TASKGROUP`(33)、`OBJ_TEMPLATE`(34)、
+  `OBJ_INTERP`(35)、`OBJ_VT`(36)、`OBJ_CHAN`(37)、`OBJ_SEM`(38)。
+
+> 口径注：CHANGELOG 0.695 摘要写的是「13 + 25 个精确 kind」，与当前枚举对不上（源码是 13 + 26 = 39 个值：
+> b2 拆出 25 个 OBJ 子类型之外还有 b1 的 `OBJ_GEN`）。以 `runtime/rt_internal.h` 为准。
+
+`marked` 的 6 个标志位（`runtime/rt_core.c` 宏）：`MARK`=1（本轮标记存活）、`UNTRACKED`=2
+（不进堆链/索引/新生代，只由 RC 管理）、`YOUNG`=4（在新生代 `young_buf` 里，下标在 `young_idx`）、
+`CONS`=8（诊断模式「只被保守根标活」计数用）、`LEAF`=16（索引叶子：留在 `rc_index` 但不参与 GC 记账，
+默认 `gc_leaf_mode` 下 str/CPYFLOAT 用它）、`DEFER`=32（增量标记期已登记延后释放，防重复入 `gc_pend`）。
+
+### 负载布局
+
+`sizeof` 用 `cc -I runtime` 实测（2026-11-27 HEAD 8099cc5）：
+
+| 类型 | 大小 | 布局 |
+|---|---|---|
+| `PyAdamasStr` | 40 B | `pub`@0（码点数；bytes 是字节数）、`len`@8（UTF-8 字节数）、`hash`@16（SSO 内联区）、`data`@24、`chash`@32（字典哈希缓存） |
+| `PyAdamasList` | 48 B | `len`@0、`cap`@8、`data`@16、`elem_kind`@24、`heap_bits`@32（kind 2 的逐元素堆位图）、`bits_cap`@40 |
+| `PyAdamasDict` | 112 B | `len`@0；热区前 64 字节 = `entries`/`index`/`order` 三个指针 + 8 个 int32（`cap`/`icap`/`nent`/`itomb`/`free_head`/`ord_len`/`head`/`tail`）；温区 = `key_kind`/`key_own`/`val_own`/`saw_heap` + `hash_slot`/`eq_slot`/`version`/`default_factory` |
+| `PyAdamasDictEntry` | 32 B | `hash`/`key`/`val` 各 8B、`prev`/`next` 两个 int32（插入顺序链表） |
+| `PyAdamasRange` | 32 B | `start`/`stop`/`step`/`len` 四个 int64，出边为零 |
+| 用户对象 | 变长 | 负载 `+0` 是 vtable 指针，字段从 `+8` 起每 8 字节；有动态属性时字段后再加一个 8 字节槽存属性 dict（`dict_off`）；没有对应 C struct |
+| 闭包 | 16 B + 8B/cell | `[code, n_caps, cell0..]` |
+| 值类型 struct | 变长 | payload 就是 C 结构体本身，字段只有标量 |
+
+分配统一走 `rc_alloc(size, dtor, release, kind)`（返回负载指针）。对象**不一定在 GC 链上**：
+`rc_alloc_untracked` 的对象不进堆链/索引/新生代（全非堆元组；exact-RC 模式下连 str/range/struct 这类
+叶子也走这条），只能由 RC 精确释放。`rc_alloc_leaf` 的对象保留索引成员资格但不参与 GC 记账（见「循环收集器」）。
+`rc_dec` 归零时按 kind 表调 `dtor`，再按 kind/size 路由回对应 freelist（str/list/内联 list/dict/float 盒）或 `free`。
 
 ### 字符串
 
@@ -85,7 +100,7 @@ typedef struct {
 
 | 来源 | 分配方式 | 生命周期 |
 |---|---|---|
-| 字面量 | codegen 在 `.data.rel.ro` 里静态构造，前置 `rc = INT64_MIN` | 与进程同寿，inc/dec 直接跳过 |
+| 字面量 | codegen 在 `.data.rel.ro` 里静态构造，前置 `rc = 0x80000000`（`PYADAMAS_RC_IMMORTAL`） | 与进程同寿，inc/dec 直接跳过 |
 | 拼接 / 转换 | `rc_alloc(sizeof(PyAdamasStr) + len + 1, NULL, NULL, PYADAMAS_RC_STR)`，字符区紧跟结构体；≤7 字节只分配结构体本身，字符走 SSO | 引用计数归零时释放 |
 
 堆分配的字符串尾部补 `\0`，方便调试时直接当 C 字符串看；但长度以 `len` 为准，内嵌 `\0` 是合法的。
@@ -143,21 +158,23 @@ exact-RC，必须等索引开关定下来再初始化）。于是单字节 ASCII
 
 `cap` 是已分配容量，`len` 是有效元素数，`data` 是 8 字节槽数组。元素统一占 8 字节：整数直接放，浮点放位模式（`memcpy` 转换），指针放地址。**没有运行时类型标签**——取值时按什么类型解释由编译期决定。
 
-`PyAdamasList` 结构体（48 字节，多了 `heap_bits`/`bits_cap`）和 <=512 字节的
-`data` 缓冲也走 freelist：结构体最多缓存 64 个；`data` 按 64 字节分 8 档，
-每档最多 64 块。复用时 `cap` 按档容量对齐（只会变大），销毁时先 dec 元素再
-回收缓冲。
+`PyAdamasList` 结构体（48 字节，比早期多了 `heap_bits`/`bits_cap`）和 `data` 缓冲也走 freelist：
+结构体最多缓存 64 个；`data` 按 64 字节分档，覆盖 <=8192 字节（128 档），小档（<=512 字节）
+每档 64 块、大档每档 8 块（防囤内存）。复用时 `cap` 按档容量对齐（只会变大），销毁时先 dec
+元素再回收缓冲。
 
 **小列表合并分配**：小列表把 `data` 缓冲内联在「RC 头 + 结构体」同一个 malloc 块
 尾部，建/销各只需一次池操作。两种块，按 `pa_list_new` 的**请求容量**选（同池块
 的 `h->size` 必须恒定 —— `rc_alloc_core` 池命中不重写头字段）：
 
-- 8 槽块（64+48+64=176 字节，`list_inline_pool`）：请求容量 0（空列表，常见于
+- 8 槽块（32+48+64=144 字节，`list_inline_pool`）：请求容量 0（空列表，常见于
   append 构建）或 5..8，以及定长构造快路径 `pa_list_new_filled` /
   `pa_tuple_new_filled`；
-- 4 槽块（64+48+32=144 字节，`list_inline4_pool`）：请求容量 1..4 的列表字面量
-  （`[i]`、`[a,b,c]`）。每块省 32 字节（glibc chunk 192→160）：gcbench cycles
-  场景里 20 万个 2 元素 list 的 Maximum resident 47.8MB→41.7MB（−13%）。
+- 4 槽块（32+48+32=112 字节，`list_inline4_pool`）：请求容量 1..4 的列表字面量
+  （`[i]`、`[a,b,c]`）。每块比 8 槽块省 32 字节（glibc chunk 160→128）。
+  口径：4 槽块落地时（0.674，**还是 64 字节 RC 头**）gcbench RSS 47.8MB→41.4MB（−12.8%，
+  CHANGELOG 0.674）；0.695 头压到 32 字节后 gcbench RSS 41.7MB→34.8MB（−16.6%）。
+  两组数字的起点口径不同，不要相加。
 
 两池上限都是 512 块。内联缓冲是块内指针，**不能 realloc / free**：append /
 insert / 切片赋值增长越过内联容量时由 `list_buf_grow` 换 malloc + memcpy，内联区
@@ -213,13 +230,16 @@ profile 的 7.9%；这个提交让 `sort_struct` 快 11.9%。
 字典是**开放寻址哈希表 + 插入顺序双向链表**：
 
 - 存活条目用 `prev`/`next` 串成插入顺序的双向链表（`head`/`tail`），
-  `index` 是 int32 开放寻址表（entry 下标 + 1，0 为空槽，-1 为墓碑），
-  查找先走索引；按序号遍历（`for k in d`）走 `order` 快照；
+  `index` 是 int32 开放寻址表：低 24 位 = entry 下标 + 1（0 为空槽），高 8 位 = 哈希标签
+  （让探测不必读 32 字节的 entry 就能排除冲突），`0xFFFFFFFF` 是墓碑；查找先走索引；
+  按序号遍历（`for k in d`）走 `order` 快照；
 - `order` 是链表的下标快照，删除后失效（`ord_len = -1`），下一次
   `pa_dict_key_at` 时从链表重建；顺序遍历本身是 O(n)，这层重建不改变
   摊还代价，却让按序访问保持 O(1)；
 - key 的哈希/判等类别放在 `key_kind`：int/bool 机器字、str 逐字节
-  （FNV-1a）、float IEEE 值（`0.0` / `-0.0` 同键）、其他按机器字；
+  （FNV-1a）、float IEEE 值（`0.0` / `-0.0` 同键）、其他按机器字（9 = raw 或 BigInt）；
+- `saw_heap`（0.302）是 sticky 堆标志：`key_own == val_own == 2` 且它为 0 时全部 entry 都是标量，
+  destroy / gc_release / clear 跳过整条 entry 链游（只置不清，clear/new 归零）；
 - `key_own` / `val_own` 决定 RC：写入前生成代码 retain 一份，更新/销毁
   时运行时释放；kind 2（unknown）释放走 `pa_rc_dec_unknown`，整数是空操作；
 - 更新已有 key 时保留原来的 key 对象，释放调用方新传入的 key 引用；
@@ -270,24 +290,43 @@ typedef struct { int64_t start; int64_t stop; int64_t step; int64_t len; } PyAda
 
 ### 用户对象
 
-对象是编译器按类定义排出来的连续内存，运行时只知道「多大」和析构器：
+对象是编译器按类定义排出来的连续内存：
+
+```
+[32B RC 头][payload: +0 vtable 指针][字段 0..n-1，各 8B][动态属性槽（可选，8B）]
+```
+
+运行时只通过 `pa_obj_new` 分配，然后由生成代码紧接着把 `.LvtN` 地址写到 payload 偏移 0：
 
 ```c
 void* pa_obj_new(int64_t size, void (*dtor)(void*), void (*gc_release)(void*));
 ```
 
-调用方（生成代码）紧接着把 vtable 地址写到偏移 0。分配全零：0 同时是
-`0` / `None` / 假，和栈槽「未赋值就是 None」的约定一致。
-
-析构器由 codegen 按类布局生成，只 `rc_dec` 堆类型字段；没有堆字段的类传
-`NULL`。子类析构器包含父类字段，顺序与对象布局一致。
+0.694 起生成代码给后两个形参传 0；dtor/gcrel 不是分配实参了 —— `pa_rc_dtor_instance` /
+`pa_rc_release_instance` 按 `payload[0] -> vt -> (vt-10)[8]/(vt-10)[9]` 从类元数据取。
+分配全零：0 同时是 `0` / `None` / 假，和栈槽「未赋值就是 None」的约定一致。
+析构器由 codegen 按类布局生成，只 `rc_dec` 堆类型字段；没有堆字段（也没有动态属性）的类
+元数据里 dtor/gcrel 是 0。子类析构器包含父类字段，顺序与对象布局一致。
 
 vtable 是静态数据，在 `.data.rel.ro` 里，由 codegen 按 `IRClass::vtable` 生成。
 方法槽在模块内按名字全局分配，所有类的 vtable 等长，同名覆盖写同一个槽。
-vtable 前固定 5 个字：MRO 元数据指针表、类编号、vtable 自身、本类声明的槽表、
-模块限定类名。`pa_isinstance` / `pa_is_named_class` 先查 RC 注册表确认是
-`PYADAMAS_RC_INSTANCE`，再沿 MRO 判断；`pa_super_lookup` 用实例真实 MRO 找
-after 类之后第一个声明该槽的类，供零参 `super().m()` 动态分派。
+**vtable 前固定 10 个字的类元数据**（`meta = vt - 10`；0.531/0.693/0.694 逐步加长，旧文档的「5 字」已作废）：
+
+| 字 | 内容 |
+|---|---|
+| meta[0] | MRO 元数据指针表（`.Lvtmro`，指向各类的 `.Lvtmeta`） |
+| meta[1] | 模块内类编号 |
+| meta[2] | vtable 自身 |
+| meta[3] | 本类声明的槽表（`.Lvtown`） |
+| meta[4] | 模块限定类名 |
+| meta[5] | 动态属性槽偏移（0 = 没有） |
+| meta[6] | dunder 槽表（`[__eq__, __lt__, __hash__, __del__, __str__, __repr__]`） |
+| meta[7] | 跨模块稳定的类 id（限定名的 FNV-1a 64，0.531） |
+| meta[8] | 实例 dtor（RC 归零时调用） |
+| meta[9] | 实例 gcrel（GC 清扫时调用） |
+
+`pa_isinstance` / `pa_is_named_class` 先查 RC 注册表确认是 `PYADAMAS_RC_INSTANCE`，再沿 MRO 判断；
+`pa_super_lookup` 用实例真实 MRO 找 after 类之后第一个声明该槽的类，供零参 `super().m()` 动态分派。
 
 ### struct 值类型
 
@@ -306,7 +345,7 @@ void* pa_closure_new(int64_t code, int64_t n_caps);
 - `code` 是静态代码地址，不是堆指针，析构时不 dec；
 - `n_caps` 后面的每个 8 字节槽是一个 cell 指针；
 - 析构器逐个 `rc_dec` cell，然后由 RC 头统一释放；
-- 无捕获函数的闭包在 `.data.rel.ro` 里静态构造，rc = `INT64_MIN`。
+- 无捕获函数的闭包在 `.data.rel.ro` 里静态构造，rc = `0x80000000`（永生）。
 
 cell 不是新的运行时类型，就是一个**单元素列表** `list[T]`：读 `l[0]`、
 写 `l[0] = v`，元素所有权和析构完全复用列表规则。这样闭包不需要第二套
@@ -314,7 +353,8 @@ cell 不是新的运行时类型，就是一个**单元素列表** `list[T]`：�
 
 ### 生成器
 
-生成器帧是普通堆对象（`PYADAMAS_RC_OBJ`），负载布局：
+生成器帧是普通堆对象，kind 是精确的 `PYADAMAS_RC_OBJ_GEN`（13）。负载布局是
+**固定 10 个字的帧头 + 槽区**（`PYADAMAS_GEN_HEADER` = 10；槽 `s` 在负载偏移 `8*(10+s)`，不是老文档的 6）：
 
 ```
 [state][status][sent][out][resume][closing][kind][waiter][exc][cur][slot0..]
@@ -370,8 +410,8 @@ Python 代码，逐槽读到非空值就 `dec` + 清零。
 - `3`：`out` 是 awaitable，交给 `await_from_coro` 挂到事件循环；
 - `2`：异常交给 waiter；等待者下次恢复时走注入分发，在帧内重新抛出。
 
-awaitable 有六类：协程帧、`PyAdamasAwait` 的 sleep(1)/gather(2)/task(3)、
-异步生成器驱动(4)、Future(5)、fd 等待(6)。协程/异步生成器/fd 只有一个
+awaitable 有七类（`PyAdamasAwait::kind`）：协程帧、sleep(1)/gather(2)/task(3)、异步生成器驱动(4)、
+Future(5)、fd 等待(6)、wait_for(8)。协程/异步生成器/fd 只有一个
 `waiter`；Future 和 Task 用 `waiters` 列表支持多个等待者，Future 另用
 `callbacks` 列表保存
 `add_done_callback` 注册的函数（完成时按注册顺序同步调用）；异步生成器
@@ -404,30 +444,82 @@ longjmp 回同步调用点。GC 清扫和进程退出不跑析构器，但会单
 
 ### 异常
 
-异常不参与 RC/GC：handler 记录和异常对象都是 `malloc` 的普通内存。
+> 旧口径（setjmp + handler 记录时代，0.287 前）已逐字归档 → [archive/runtime-setjmp-era.md](archive/runtime-setjmp-era.md)。
 
-- **handler 记录**：`{jmp_buf env; PyAdamasHandler* prev; int64_t mark; PyAdamasFrame* frame}`，
-  `env` 必须在开头，生成代码把记录指针直接交给 `setjmp`。全局
-  `handler_top` 维护 LIFO 链；`mark` 是压入时刻的临时值栈水位，
-  `frame` 是压入时刻的帧栈顶。
-- **帧记录**：普通函数在序言压一条 `PyAdamasFrame {prev; n; void* slots[]}`
-  （槽地址数组），正常返回前弹栈，全局 `pa_frame_top` 串成链。
-  `raise` 的 `exc_longjmp` 先调 `pa_frame_unwind(handler_top->frame)`
-  沿链释放被跳过帧里持有引用的堆槽（先清空再 `rc_dec`，可重入），
-  再 `longjmp`。生成器/协程的槽在堆帧里，由帧销毁负责，不压记录。
-- **异常对象**：`{char* type; char* message}`，只保存内置异常名和消息。
-  `pending_exc` 是待处理异常，`current_exc` 是当前 `except` 体正在处理
-  的异常；`pa_exc_accept` / `pa_exc_done` 维护这层上下文。
-- **匹配**：`pa_exc_matches` 按内置异常继承表（KeyError → LookupError
-  → Exception 等）判断；未知名字默认按 Exception 子类处理。
-- **展开**：landing pad 先 `pa_handler_leave` 弹出记录并
-  `pa_rc_cleanup(mark)`，再分派。被跳过函数帧的局部引用已在
-  `pa_frame_unwind` 里释放，不再依赖保守 GC 兜底。
-- **未捕获**：打印 `PyAdamas: uncaught <type>: <message>` 后 `exit(1)`。
+**现行默认路径是表驱动展开（Itanium LSDA + 自制 personality），不是 setjmp/longjmp。** 0.202 起默认生效，
+`--no-zero-cost-exc` 可整程序回退到 setjmp 路径（见 [zero-cost-exceptions.md](zero-cost-exceptions.md)）。实现分四层：
+
+| 层 | 文件 | 职责 |
+|---|---|---|
+| 降级 | `src/lower/exc.cpp` | 逐 try 判形状：非可挂起函数里符合条件的 try 收进 `zero_cost_tries`，发 `EhBegin`/`EhEnd`/`EhLandingPad`、finally 两份内联、`try.land.direct` 第二条入口（0.681 起，门控） |
+| 后端 | `src/backend/eh_emit.cpp` | `.cfi_personality`（0x9b + `DW.ref.pa_personality` 指针槽）/ `.cfi_lsda`（0x1b）/ `.gcc_except_table`：handler 形态是 catch-all（TType[1] = 4 字节 0 = null type_info，action = `(filter=1, next=0)`），纯 cleanup 形态是 `ttype=0xff`、没有 action/TType 表 |
+| personality | `runtime/rt_personality.c` | 自包含的 LSDA 解码 + ABI 语义：phase 1 只判「handler / cleanup」（**不做异常类型匹配**，类型分派在 landing pad 里）；phase 2 安装 LP；`_UA_HANDLER_FRAME` 那次调用里跑方案 G 的帧清理；`_UA_FORCE_UNWIND` 只 CONTINUE、绝不 `SetIP` |
+| 胶水 | `runtime/rt_eh.c` | `pa_eh_throw`（装进 `_Unwind_Exception` 抛）、`pa_eh_landing`/`pa_eh_land`、`pa_eh_done`、`pa_eh_rethrow`（重启 phase 1）、`pa_frame_unwind_to_cfa`（方案 G）、0.682–0.684 的 prep 入口 |
+
+`runtime/rt_exc.c` 仍是异常对象、类型匹配、handler 记录栈、setjmp 路径的所有者；`rt_eh.c` 只把「抛」换成 `_Unwind`。
+两套机制共用 `pending_exc` / `current_exc` / `current_exc_inst` / `pending_exc_args` / `exc_save_top` 全局；
+LP 的分派代码与 setjmp 路径逐句相同（`pa_exc_matches` → `pa_exc_accept*` → `pa_exc_done`），全不匹配走
+`pa_eh_rethrow` 重启 phase 1。匹配规则：内置父类表（KeyError → LookupError → Exception 等）+ 自定义异常按名
+注册（`pa_exc_register`）；表外名字按 Exception 子类处理。
+
+> 与旧设计文档的差异：[zero-cost-exceptions.md](zero-cost-exceptions.md) 的 Z3 小节写「把类型过滤放进 personality 的
+> phase 1」，那是当时的候选方案；实际落地（0.192 起，CHANGELOG）是 landing pad 里链式 `pa_exc_matches` 分派 +
+> 全不匹配 `pa_eh_rethrow` 重启 phase 1，personality 始终只判 handler / cleanup（LSDA 是 catch-all 形态）。
+
+**抛走哪条路**：所有抛出点收口到 `exc_longjmp()`（含 C 运行时的 `pa_raise_c`）。它看 `pa_eh_depth`
+（生成代码在零开销 try 保护区内 `pa_eh_enter` / `pa_eh_leave`，计数器支持嵌套）：`> 0` 走 `pa_eh_throw` + libgcc 展开；
+`== 0` 走 `pa_frame_unwind(handler_top->frame)` + `_longjmp`。没人接时两条路都打印未捕获回溯后 `exit(1)`。
+
+**永久走 setjmp 的例外**（设计降级，不是过渡状态；判据见 `src/lower/exc.cpp` 的 `collect_zero_cost_tries`）：
+
+- 生成器 / 协程 / 异步生成器：整个函数排除（有 C 级 setjmp 兜底：`rt_gen.c` ×3、`rt_async.c`、`rt_agen.c`，抓不到 `_Unwind`）；
+- `with` 在 try 体内：该 try 排除（with 用 setjmp 的 handler 记录保护 `__exit__`，与 `_Unwind` 混用实测 `__exit__` 不会被调用）。with 在 try 外照常可用：它自己仍走 setjmp 的 handler 记录，与零开销 try 无关；
+- Win64：零开销路径只在 `gnu_cfi` 目标发射，Windows 仍走 setjmp 降级（Win64 的 SEH 展开没有实现）；
+- 富异常实例（有字段/方法的自定义异常）与多参 raise（`raise ValueError(a, b)`）：所在 try 排除（没有 `_Unwind` 版）；
+- 没被 `collect_zero_cost_tries` 收进的 try（形状未覆盖）自动留在 setjmp 路径。
+
+**raise 直接跳（0.682/0.684，opt-in）**：同一帧零开销 try 里，`raise C(...)` / `raise ValueError("x")` / `raise C`
+可以跳过展开器，直接跳到该 try 的 `try.land.direct`（跳过 `EhLandingPad` + `pa_eh_land`）。实现是
+`src/opt/exc_direct.cpp`（紧跟内联、按块布局区间判据）+ 降级侧第二条入口。**门控 `PYADAMAS_EXC_DIRECT`，默认关**；
+0.682/0.684 实测 10 万次真抛出：excbench 224 → 38 ms、值 raise 235 → 51 ms，默认关时生成代码逐字节不变。
+只覆盖「单 handler、无 finally、非 `raise ... from` 真实 cause」的显式/值 raise；
+裸 raise 在零开销区里被换成 `pa_eh_reraise`，仍然走展开器（不直接跳）。
+
+**被跳过帧的局部引用回收（方案 G）**：`PyAdamasFrame` 记录头因此从 5 个字变成 **6 个字**
+（`prev`/`n`/`scan_base`/`scan_words`/`scan_mask`/`cfa` + `slots[]`；`sizeof` 实测 48B 不含槽）。
+personality 在 phase 2 的 `_UA_HANDLER_FRAME` 调用里、**安装 landing pad 之前**，用 `_Unwind_GetCFA(ctx)` 调
+`pa_frame_unwind_to_cfa(target_cfa)`，逐帧按记录释放堆槽。停止条件用 `<=`：personality 拿到的 CFA 是
+「handler 帧的直接被调帧」的 CFA（≈ handler 帧 call site 的 rsp），不是 handler 帧自己的 DWARF CFA。
+**不能把释放挪进 landing pad**——LP 入口第一条 call 就会覆盖最近被跳过帧的记录（实测 5/5 个字被覆盖），
+见 [exc-frame-cleanup.md](exc-frame-cleanup.md) §3.2 / §5。setjmp 路径的 `pa_frame_unwind(target)` 保留（可挂起函数还在用）。
+
+**异常对象与所有权**：`PyAdamasException`（`{type, message, cause, trace, phys, phys_extra, handler_cfa}`，
+`sizeof` 实测 56B）、trace 链、`_Unwind` 展开包装（`PaEhExc`，`exception_cleanup` 释放）都是 **malloc，不入 RC/GC**。
+但异常上的旁路载荷是 RC 对象且登记成 GC 根：`pending_exc_args`（多参 args 列表）与 `current_exc_inst`
+（富异常实例）按「槽地址」注册到 `exc_root_slots`（`runtime/rt_exc.c` 的 `exc_gc_roots_ensure`），
+raise → accept 之间触发主收集也不会被清掉。异常值 `PyAdamasExcValue`（`except as e` 绑定的对象）是
+普通 RC/GC 对象（kind `OBJ_EXCVALUE`，`sizeof` 56B）。
+
+**未捕获**：先打印函数级 `Traceback (most recent call last)`（`_Unwind_Backtrace` 查 codegen 注册的 PC 表），
+再 `pyadamas: uncaught <type>: <message>` 后 `exit(1)`；0.494 起行号是抛出点真实行号，帧数受 `-O2` 内联影响
+（逻辑帧未实现）。
+
+**已知语义缺口**（对齐 CPython 时注意；详见 [compatibility.md](compatibility.md) 与 [exc-semantics.md](exc-semantics.md)）：
+
+- 隐式异常链 `__context__` **未实现**：except 体里再抛不会自动挂上下文；`e.__context__` / `__suppress_context__` 编译期显式报 `exception attribute '__context__' is not implemented yet`；
+- `e.__traceback__` **不是属性**（同样显式报「未实现」）。traceback 本体 0.346 已落地：`sys.exc_info()` 返回 `(class, value, tb)`，tb 是 kind `OBJ_TB` 的 RC 对象，`__pa_tb_frames(tb)` 给 `list[(file, line, func)]`（门控 `PYADAMAS_LANG_GAPS` 关时帧链为空）；
+- `e.args` 元素**全部是 str**（实测 `raise ValueError(123)` 的 `e.args[0] == "123"`）：多参 raise 先逐个 `str()` 再 join 成 message，而 CPython 保留原值；
+- `raise X from Y` 的 `__cause__` 有；`raise X from None` 只做到「不设 cause」，没有 `__suppress_context__` 效果；
+- `finally` 里再抛是「新异常取代原异常」，不会挂上下文。
 
 ## 函数表
 
-`RtFn` 枚举与 `rt_name()` 都在 `src/ir/ops.h`（`ir/ir.h` 只是把它 include 进来）。生成代码按枚举直接 `call pa_xxx`，不做符号查找。
+> **口径：本节是 0.287 时代的常用函数汇总，不是完整清单**（当前 `RtFn` 已有 708 项）。
+> 权威来源：`src/ir/rtfn.def`（每项一行 `RTFN(枚举名, "运行时符号", 参数编组)`；顺序与 `src/ir/rtfn.h`
+> 的 `enum class RtFn` 逐项一致，签名注释写在 `rtfn.h`；`src/ir/rtfn_names.h` 由 `tools/gen_rtfn.py` 生成），
+> 实参编组在 `src/backend/call_rt.cpp`；版本级新增/改动以 CHANGELOG 为准。下面没列到的函数不代表不存在。
+
+生成代码按枚举直接 `call pa_xxx`，不做符号查找。
 
 ### 列表
 
@@ -495,7 +587,7 @@ longjmp 回同步调用点。GC 清扫和进程退出不跑析构器，但会单
 | `pa_str_eq_unknown` / `pa_complex_eq_unknown` | `(void*, lit*) -> i64` | unknown 值上的字符串/复数模式比较 |
 | `pa_dict_copy` | `(PyAdamasDict*) -> PyAdamasDict*` | `**rest` 的浅拷贝，随后用 `dict_remove` 删掉已匹配 key |
 
-静态字符串字面量 rc 为 `INT64_MIN`，不进 GC 堆链；模块入口先调用
+静态字符串字面量 rc 为 `0x80000000`（永生），不进 GC 堆链；模块入口先调用
 `pa_register_literals` 把它们登记进 RC 索引，unknown 类型检查才能安全
 确认「这个机器字确实指向 PyAdamasStr」。紧接着还要调
 `pa_static_strs_init` 填好 256 项驻留表——单字节 ASCII 字面量在生成代码里
@@ -508,17 +600,26 @@ longjmp 回同步调用点。GC 清扫和进程退出不跑析构器，但会单
 
 | 函数 | 签名 | 语义 |
 |---|---|---|
-| `pa_handler_push` | `() -> handler*` | 压入 handler 记录，保存临时栈水位与帧栈顶 |
+| `pa_handler_push` | `() -> handler*` | 压入 handler 记录，保存临时栈水位与帧栈顶（setjmp 路径） |
 | `pa_handler_leave` | `(handler*) -> void` | 弹出记录并 `rc_cleanup` 到水位 |
 | `pa_handler_discard` | `(handler*) -> void` | 只弹出记录，不清临时值（提前退出用） |
-| `pa_frame_unwind` | `(PyAdamasFrame* target) -> void` | 释放 target 之上所有帧记录的堆槽引用 |
-| `pa_exc_matches` | `(str* type) -> i64` | 当前异常是否属于该类型（含继承） |
+| `pa_frame_unwind` | `(PyAdamasFrame* target) -> void` | setjmp 路径：释放 target 之上所有帧记录的堆槽引用 |
+| `pa_frame_unwind_to_cfa` | `(uintptr_t target_cfa) -> void` | 表驱动路径（方案 G）：personality phase 2 在 handler 帧调用，释放 `cfa <= target` 的帧记录 |
+| `pa_eh_throw` | `(PyAdamasException*) -> i32` | 表驱动抛出：装进 `_Unwind_Exception` 后调 `_Unwind_RaiseException`；返回 `PA_EH_UNCAUGHT` / `PA_EH_FATAL`，成功时控制已交给 LP、不返回 |
+| `pa_eh_landing` | `(void* unwound) -> PyAdamasException*` | LP 入口：把展开包装里的异常搬回全局状态（外来异常返回 NULL） |
+| `pa_eh_land` | `(void* unwound) -> void` | `pa_eh_landing` + `pa_eh_done`；外来异常 panic（生成代码 LP 入口调） |
+| `pa_eh_done` | `() -> void` | 删除展开包装（幂等；异常本体不在这里释放） |
+| `pa_eh_rethrow` | `() -> void` | LP 分发全不匹配：重抛同一个异常、重启 phase 1（noreturn） |
+| `pa_eh_raise_prep` / `pa_eh_raise_prep_value` / `pa_eh_raise_prep_instance` | `(...) -> PyAdamasException*` | 0.682–0.684 直接跳路径的「构造异常 + 设全局 + 写约定槽位」，**不抛** |
+| `pa_eh_raise` / `pa_eh_raise_value_from` / `pa_eh_reraise` | `(...) -> void` | 表驱动抛出入口（prep + `pa_eh_throw`；noreturn） |
+| `pa_eh_enter` / `pa_eh_leave` | `() -> void` | 进入 / 离开零开销 try 保护区，维护 `pa_eh_depth`（计数器，支持嵌套） |
+| `pa_exc_matches` | `(str* type) -> i64` | 当前异常是否属于该类型（内置父类表 + 自定义异常注册表） |
 | `pa_exc_accept` | `() -> str*` | pending 转 current，返回消息新字符串 |
 | `pa_exc_accept_value` | `() -> excval*` | pending 转 current，返回异常值（`except as e`） |
 | `pa_exc_value_new` | `(str* type, str* msg) -> excval*` | 构造异常值，msg 为 NULL 表示无参数 |
 | `pa_exc_value_from_exc` | `(PyAdamasException*) -> excval*` | 从控制流异常复制一个值对象 |
 | `pa_exc_from_value` | `(excval*) -> PyAdamasException*` | 转成 malloc 的 pending 异常 |
-| `pa_exc_value_args` | `(excval*) -> tuple*` | `e.args`（借用，args[0] 是消息） |
+| `pa_exc_value_args` | `(excval*) -> tuple*` | `e.args`（借用；元素全是 str） |
 | `pa_exc_value_str` | `(excval*) -> str*` | `str(e)` / `print(e)` 的消息字符串 |
 | `pa_raise_value` | `(excval*) -> void` | 抛异常值（noreturn） |
 | `pa_raise_value_from` | `(excval*, excval*|0) -> void` | 抛异常值并设置 cause（noreturn） |
@@ -526,14 +627,16 @@ longjmp 回同步调用点。GC 清扫和进程退出不跑析构器，但会单
 | `pa_exc_register` | `(str* child, str* parent) -> void` | 自定义异常类的父子关系注册 |
 | `pa_exc_done` | `() -> void` | 释放 current，恢复上一层异常上下文 |
 | `pa_exc_clear` | `() -> void` | 抑制并释放 pending |
-| `pa_exc_reraise` | `() -> void` | 继续向外交互展开（noreturn） |
+| `pa_exc_reraise` | `() -> void` | 继续向外展开（setjmp 路径；noreturn） |
 | `pa_exc_take_value` | `() -> excval*` | pending 复制成异常值并清空（finally 跨挂起保存待重抛异常） |
 | `pa_exc_reraise_value_if` | `(excval*) -> void` | 非空时抛出该异常值，空则返回（finally 结束后的重抛） |
 | `pa_exc_type_name` | `() -> str*` | pending 的类型名新字符串 |
 | `pa_exc_message` | `() -> str*` | pending 的消息新字符串 |
-| `pa_raise` | `(str* type, str* msg) -> void` | 设置 pending 并 longjmp（noreturn） |
-| `pa_reraise` | `() -> void` | bare raise：重抛 current（noreturn） |
-| `pa_raise_c` | `(const char*, const char*) -> void` | 运行时错误入口（noreturn） |
+| `pa_exc_info` | `() -> tuple*` | `sys.exc_info()`：`(class, excval, tb)`；不在 except 体内返回 `(None,None,None)`（0.346） |
+| `pa_tb_frames` | `(void* tb) -> list*` | `__pa_tb_frames(tb)`：`list[(file, line, func)]`，外→内；门控 `PYADAMAS_LANG_GAPS` 关时为空 |
+| `pa_raise` | `(str* type, str* msg) -> void` | 设置 pending 后 `exc_longjmp`：`pa_eh_depth > 0` 走 `_Unwind`，否则 longjmp（noreturn） |
+| `pa_reraise` | `() -> void` | bare raise：重抛 current（零开销区里对应 `pa_eh_reraise`；noreturn） |
+| `pa_raise_c` | `(const char*, const char*) -> void` | 运行时错误入口，与生成代码抛出共用 `exc_longjmp`（noreturn） |
 
 ### 模块
 
@@ -657,13 +760,13 @@ longjmp 回同步调用点。GC 清扫和进程退出不跑析构器，但会单
 
 | 函数 | 签名 | 语义 |
 |---|---|---|
-| `pa_obj_new` | `(i64 size, dtor, gc_release) -> void*` | `rc_alloc`，全零；`size < 8` panic |
+| `pa_obj_new` | `(i64 size, dtor, gc_release) -> void*` | `rc_alloc` 分配 kind `INSTANCE` 的 payload，全零；`size < 8` panic。0.694 起生成代码传 dtor/gcrel = 0（实际 dtor/gcrel 在类元数据 `meta[8]/[9]`） |
 
 ### 生成器
 
 | 函数 | 签名 | 语义 |
 |---|---|---|
-| `pa_gen_new` | `(i64 n_slots, i64 resume, i64 release, i64 kind) -> void*` | 分配堆帧；kind=1 表示协程 |
+| `pa_gen_new` | `(i64 n_slots, i64 resume, i64 release, i64 kind) -> void*` | 分配 kind `OBJ_GEN` 的堆帧（帧头 10 字，槽从 `8*(10+s)` 起）；`kind`：0 生成器 / `PYADAMAS_CORO_MAGIC` 协程 / `PYADAMAS_AGEN_MAGIC` 异步生成器 |
 | `pa_gen_next` | `(void*) -> i64` | 恢复并取下一个值；结束抛 StopIteration |
 | `pa_gen_next_opt` | `(void*, i64* ok) -> i64` | for 循环用：结束写 `ok=0`，不抛异常 |
 | `pa_gen_send` | `(void*, i64) -> i64` | 把值送到 `x = yield v` |
@@ -678,6 +781,7 @@ longjmp 回同步调用点。GC 清扫和进程退出不跑析构器，但会单
 | `pa_coro_rethrow` | `(void*) -> void` | 在 resume 帧里抛出注入异常（noreturn） |
 | `pa_asyncio_run` | `(void* coro) -> i64` | 跑事件循环到根协程结束，返回结果或抛异常 |
 | `pa_asyncio_sleep` | `(double) -> void*` | 创建毫秒定时 awaitable |
+| `pa_asyncio_wait_for` | `(void* aw, f64 secs) -> void*` | `asyncio.wait_for`：可等待对象 + 超时竞速（awaitable kind 8） |
 | `pa_asyncio_gather` | `(list*, i64) -> void*` | 创建 gather awaitable（不接管参数列表）；第二参数是结果元素的 RC 类别（0 裸值 / 1 堆引用 / 2 unknown） |
 | `pa_asyncio_create_task` | `(void* coro, i64 kind) -> void*` | 立即调度协程，返回 task awaitable；`kind` 是结果元素的 RC 类别（0 裸值 / 1 堆引用 / 2 unknown）；Task 可被多个协程同时 await |
 | `pa_asyncio_task_done` | `(void*) -> i64` | 任务是否结束 |
@@ -703,9 +807,11 @@ longjmp 回同步调用点。GC 清扫和进程退出不跑析构器，但会单
 `RcInc` / `RcDec` / `RcMark` / `RcCleanup` 四个 RtFn 有专用发射，结构照抄
 `rt_internal.h` 里的 `pa_rc_inc_fast` / `pa_rc_dec_fast`：只有慢路径才
 `call pa_rc_inc_slow` / `pa_rc_dec_slow`。inc 的内联判据是 NULL、永生字面量
-（`rc == INT64_MIN`，直接跳过）、`rc <= 0`（走慢路径报错）；dec 是 NULL、
+（`rc == 0x80000000`，直接跳过）、`rc <= 0`（走慢路径报错）；dec 是 NULL、
 `pa_gc_phase_fast != 0`（收集中只登记边，不能重入释放）、永生、以及
-`rc <= 1`（归零必须走慢路径真正释放）。统计模式只在运行时函数的内联版
+`rc <= 1`（归零必须走慢路径真正释放）。内联路径只读 `-16(%p)` 这一个头字段
+（0.695 头压到 32 字节后，`rc` 在负载指针前 16 字节、头在 `p-32`；旧口径的 `-48` 偏移已全部清除；
+codegen 的字符串/闭包字面量预置头也同步压到 32 字节，`rc`/`size` 用 `.long`）。统计模式只在运行时函数的内联版
 （`*_fast`）里当慢路径判据，生成代码不查它。实测这四个函数在
 queue_sim / str_build 的 perf 采样里分别占 8.2%/11.4%（cleanup）、
 4.0%/3.0%（inc）、4.2%/3.7%（dec），而函数体本身只有 3~6 条指令——call/ret +
@@ -738,8 +844,8 @@ unknown 值的版本：先查 RC 索引确认是堆对象，才入栈。
 | `pa_rc_inc_slow` | `(void*) -> void` | 慢路径：统计计数、NULL、`rc <= 0` 报错 |
 | `pa_rc_inc_unknown` | `(i64) -> i64` | unknown 值按堆注册表保守 retain；不是堆指针就什么也不做（先按 `< 65536` 排除小整数） |
 | `pa_rc_dec_unknown` | `(i64) -> void` | unknown 值按堆注册表保守释放；不是堆指针就什么也不做 |
-| `pa_rc_dec` | `(void*) -> void` | 引用 -1；归零时调 `dtor` 并释放整块（运行时内部走 `pa_rc_dec_fast` 内联） |
-| `pa_rc_dec_slow` | `(void*) -> void` | 慢路径：统计、GC 期间只登记边、归零时 `rc_unlink` + `dtor` + 回收（untracked 对象跳过 `rc_unlink`） |
+| `pa_rc_dec` | `(void*) -> void` | 引用 -1；归零时按 kind 表调 `dtor`，再按 kind/size 回对应 freelist 或 `free`（运行时内部走 `pa_rc_dec_fast` 内联） |
+| `pa_rc_dec_slow` | `(void*) -> void` | 慢路径：统计、GC 期间只登记边、归零时 `rc_unlink` + 按 kind 表调 `dtor` + 回池/释放（untracked 对象跳过 `rc_unlink`；实例先按元数据调 `__del__`） |
 | `pa_rc_temp` | `(void*) -> void` | 表达式临时值入栈，接管产生者的引用（不 inc；永生对象不入栈） |
 | `pa_rc_temp_unknown` | `(i64) -> void` | unknown 值的入栈版本：查注册表确认是堆对象才入栈 |
 | `pa_rc_temp_take` | `(void*) -> void` | 把临时栈上的新值取走，所有权转给槽/字段/返回值 |
@@ -755,10 +861,13 @@ unknown 值的版本：先查 RC 索引确认是堆对象，才入栈。
 
 | 函数 | 签名 | 语义 |
 |---|---|---|
-| `pa_gc_init` | `(void** roots, i64 n, void* stack_top) -> void` | 注册全局根表与栈顶，生成的 `main` 调一次；顺带按 `PYADAMAS_GC_STATS` / `PYADAMAS_GC_CONSERVATIVE` 打开诊断与收窄回退（各读一次环境变量） |
-| `pa_gc_collect` | `() -> void` | 由 `rc_alloc` 在分配量超过阈值时自动触发（minor 初始 2MB / major 初始 8MB）；大集合 major 的清扫由后续分配推进 |
-| `pa_gc_unref_child` | `(void*) -> void` | GC 清扫用：对象可达时把引用计数减一 |
-| `pa_gc_shutdown` | `() -> void` | 程序退出，释放链上所有剩余堆对象（含环）；untracked 对象不在链上，必须此前由 RC 归零（入口的 shutdown 顺序负责） |
+| `pa_gc_init` | `(void** roots, i64 n, void* stack_top) -> void` | 注册全局根表与栈顶，生成的 `main` 调一次；各读一次环境变量：`PYADAMAS_GC_STATS` / `PYADAMAS_GC_CONSERVATIVE` / `PYADAMAS_GC_INCR_MARK` / `PYADAMAS_GC_THREAD` / `PYADAMAS_GC_BGSTATS` / `PYADAMAS_GC_DISABLE`（`PYADAMAS_GC_TIMING` 是每轮收集时现读，不缓存） |
+| `pa_gc_collect` | `() -> void` | 手动触发一次 major（gcbench 用）；常规触发在 `rc_alloc` 分配点：minor 阈值初始 2MB、major 初始 8MB，之后按 Go pacer / 老生代存活量自适应；大集合 major 的清扫由后续分配推进 |
+| `pa_gc_unref_child` | `(void*) -> void` | 收集期 release 回调的子引用调整：`gc_phase` 非 0 时只调计数/登记边，否则按正常 `rc_dec` |
+| `pa_gc_defer_free` | `(void*) -> void` | 增量标记期延后释放二级缓冲（标记线程可能正在读 `list->data` / `dict->entries`）；`GC_DEFER_CAP` 满了就立刻 `free` |
+| `pa_gc_mark_active` | `() -> i32` | 后台标记线程是否在跑（`gc_incr_state == 1`）；容器还池前用它决定要不要走 `pa_gc_defer_free` |
+| `pa_gc_write_barrier` | `(i64) -> void` | Dijkstra 插入屏障（0.330）：标记期把新值标灰；缓冲 4096 项，运行期只在 `gc_incr_state == 1` 生效。IR 发射由编译期 `PYADAMAS_GC_BARRIER=1` 门控，默认关 → 生成 asm 逐字不变 |
+| `pa_gc_shutdown` | `() -> void` | 程序退出：先收尾在途增量收集，再按「整堆皆垃圾」sweep 交出出边、dec `gc_pend`、free 整条链，最后清各 freelist/缓冲池；untracked 对象不在链上，必须此前由 RC 归零（入口的 shutdown 顺序负责） |
 
 ### 字符串
 
@@ -808,13 +917,15 @@ unknown 值的版本：先查 RC 索引确认是堆对象，才入栈。
 
 | 函数 | 触发场景 | 输出 |
 |---|---|---|
-| `pa_panic` | 用户级 panic / 剩余内部错误 | 抛 `RuntimeError`；未捕获时 `PyAdamas: uncaught ...` |
+| `pa_panic` | 用户级 panic / 剩余内部错误 | 抛 `RuntimeError`；未捕获时 `pyadamas: uncaught ...` |
 | `pa_panic_div0` | 整数除以 / 模以 0 | 抛 `ZeroDivisionError` |
 | `pa_panic_overflow` | `INT64_MIN / -1` | 抛 `OverflowError` |
 
 这些错误在有 handler 时可以被 `except` 捕获；没有 handler 时先经
 `pa_print_traceback()` 打印函数级 `Traceback (most recent call last)`，再打印
-`pyadamas: uncaught <type>: <message>` 并 `exit(1)`。它用 libgcc 的
+`pyadamas: uncaught <type>: <message>` 并 `exit(1)`。0.494 起行号是抛出点真实行号
+（此前一律 `line 0`）；帧数等于物理调用栈，`-O2` 内联会让帧数变少（逻辑帧未实现，
+见 [compatibility.md](compatibility.md)）。它用 libgcc 的
 `_Unwind_Backtrace` 逐帧取返回地址（0.163 起；0.160–0.162 是手走 rbp 链，
 因此整个运行时都得 `-fno-omit-frame-pointer`），只有命中 codegen 注册的
 PC → (函数, 行号) 表的帧才打印；没有表（旧产物/无调试信息）时只打印消息。
@@ -853,8 +964,8 @@ PC → (函数, 行号) 表的帧才打印；没有表（旧产物/无调试信�
 
 ## 内存模型
 
-**引用计数。** 每个堆对象（字符串、列表、元组、字典、集合、类实例、闭包）带隐藏的
-`PyAdamasRc` 头；所有权约定：
+**引用计数。** 每个堆对象（字符串、列表、元组、字典、集合、类实例、闭包……）带隐藏的 32 字节
+`PyAdamasRc` 头（0.695 起；字段见「对象布局」）；所有权约定：
 
 - 槽 / 全局 / 字段 / kind 1 列表元素持有引用；
 - `load` / `field.get` / `list.get` 只借用，不增加计数；
@@ -883,80 +994,112 @@ PC → (函数, 行号) 表的帧才打印；没有表（旧产物/无调试信�
   （或已知堆类型时 `pa_rc_inc`）持有，覆盖/销毁时用 `pa_rc_dec_unknown`
   释放。注册表先确认机器字确实指向堆对象，因此整数和静态字面量都不会
   被误减；容器 kind 2、`field_heap == 2`、全局的 `maybe_unknown` 都走
-  这条路径。剩余不精确的地方是 unknown 类型的**局部槽和临时值**：它们
-  在写入时保守 retain，出口不释放，靠 GC 兜底。
+  这条路径。剩余不精确的地方是 unknown 类型的**局部槽**：它们是借来的引用，
+  不计入 rc，靠帧记录的地址 + 临时区位图保守扫；表达式临时值由 `pa_rc_temp_unknown`
+  持有并释放，不是缺口。
 - 注册表维护一份开放寻址索引（墓碑复用、按存活数决定扩容或原地压缩），
-  索引本身只随存活对象数增长。
-- 唯一的「回收静默性」：没有 `__del__`/弱引用，对象什么时候真正释放
-  不可观察；GC 是单线程的分代收集，没有并发收集。major 的**清扫**已经按
-  集合规模分片（集合 >= `GC_INCR_MIN_SET` = 20000 个对象时，清扫摊到后续
-  每次 `rc_alloc` 上按预算推进，见「循环收集器」），标记仍一次性做完。
+  索引本身只随存活对象数增长。exact-RC 模式（编译器证明整程序没有 unknown）
+  下入口调 `pa_disable_unknown_index` 关掉索引；`pa_set_index_readonly` 是只读模式
+  （索引不维护、查询恒失败，但允许 unknown 走容器位图/帧记录这些不依赖索引的路径）。
+- **析构时机**：有 `__del__`（0.539）——RC 归零、调 dtor 之前经元数据 dunder 表调一次；
+  `__del__` 里再触发另一个对象的析构时那一层的 `__del__` 会跳过（防重入）。GC 环清扫
+  （`gc_free_body`）**不跑用户代码**，所以环里的 `__del__` 不会执行（与 CPython 的差异）。
+  没有弱引用。GC 默认是单线程分代收集；`PYADAMAS_GC_INCR_MARK` / `PYADAMAS_GC_THREAD`
+  可开增量标记与后台标记线程（opt-in，默认关，见「循环收集器」）。major 的**清扫**按
+  集合规模分片（>= 20000 个对象时摊到后续 `rc_alloc`）；默认路径**标记仍同步做完**。
 
 静态类型的好处是 RC 插桩位置是确定的：赋值、传参、返回、容器写入都是
 明确的增减引用点。GC 只是兜底，不替代 RC。
 
-**异常路径**：longjmp 跳过普通函数帧时不执行 `release_slots`，改由
-`pa_frame_unwind` 按帧记录逐槽释放并清零；槽地址最低两位是标志：bit0
-表示「可能非堆」（走 `pa_rc_dec_unknown`），bit1 表示「只给 GC 扫描的
-借来引用」（异常展开跳过，不释放）。帧记录同时是 GC 的影子根表（见
-下文「循环收集器」）。handler 记录本身保存了受保护区的临时值栈水位，
-landing pad 会把这段临时值精确清掉；异常路径不会泄漏已 retain 的局部
-引用或临时表达式。生成器/协程的槽在堆帧里，由帧的 gcrel 释放。
+**异常路径**：跳过普通函数帧时不执行 `release_slots`，两种展开机制各有一套：
+
+- setjmp 路径：`exc_longjmp` 先 `pa_frame_unwind(handler_top->frame)` 按帧记录逐槽释放并清零；
+- 表驱动路径：personality 在 phase 2 的 handler 帧里调 `pa_frame_unwind_to_cfa`（方案 G），语义相同。
+
+槽地址最低两位是标志：bit0 表示「可能非堆」（走 `pa_rc_dec_unknown`），bit1 表示「只给 GC 扫描的
+借来引用」（异常展开跳过，不释放）。帧记录同时是 GC 的影子根表（头 6 字：`prev`/`n`/`scan_base`/
+`scan_words`/`scan_mask`/`cfa` + 槽地址数组）。handler 记录的 `mark` 水位由 landing pad 的
+`RcCleanup` 精确清掉；生成器/协程的槽在堆帧里，由帧的 gcrel 释放。
 
 ## 循环收集器
 
-引用计数会立刻释放不成环的垃圾，所以收集器只需要处理环。对象按「是否在
-当前收集集合」分代：上次收集后分配、还没晋升的在新生代（`young_buf`），
-其余存活对象是老生代。`alloc_since_gc` 超过 2MB 触发 minor（集合 = 新生
-代），`alloc_since_major` 超过「老生代翻倍 / 8MB」触发 major（集合 =
-整堆）。
+引用计数会立刻释放不成环的垃圾，所以收集器只需要处理环。**分代**：上次收集后分配、
+还没晋升的对象在新生代（`young_buf`，下标存 `young_idx`），其余存活对象是老生代（`old_bytes` 记账）。
+`gc_ready == 0`（`PYADAMAS_GC_DISABLE=1` 或未初始化）时循环收集整体关闭，只靠 RC（会漏环）。
 
-**不在链上的对象不参与收集。** `rc_alloc_untracked` 分出去的对象（全非堆
-元组；exact-RC 模式下连字符串 / range / struct 这类叶子也走
-`rc_leaf_untracked`）不在 GC 堆链上，GC 既不扫描也不清扫，只由 RC 归零时
-`dtor` 释放。这条捷径的正确性来自一个不变量：**untracked 对象没有任何
-出边（或出边只指向同样 untracked 的叶子），因此不可能参与引用环**——
-环一旦形成就必须由 GC 回收，所以只有能证明这一点的对象才走 untracked。
+**触发**（`runtime/rt_core.c` 的 `rc_alloc` 分配点）：
 
-**minor（trial-deletion）**：
+- minor：`alloc_since_gc >= young_threshold`（初始 2MB，即 `PYADAMAS_GC_THRESHOLD`）；之后按 Go pacer 公式
+  重算 `Target = Live + (Live + roots)`（GOGC=100，`roots` = 临时栈字数），下限 2MB；
+- major：`alloc_since_major >= major_threshold`（初始 4×2MB = 8MB，之后 `old_bytes*2`，下限 8MB）。
+  上一轮 major 一个对象都没回收时阈值改成 `old_bytes*8`（最多 8 倍退避，防空扫；有回收就复位）。
 
-1. 试探减计数：对集合内每个对象执行 `release` 回调，把每条出边从子对象
-   的 `rc` 减掉。减完 `rc > 0` 的对象被集合外引用，是根——老对象、全局、
-   临时栈、堆槽的引用都在真实 `rc` 里，不需要写屏障。
-2. 标记：从根出发沿出边走一遍。unknown 局部槽这类「借来的」引用不计入
-   `rc`，由帧记录登记后交给 GC：只扫登记过的槽地址、含 unknown vreg 的
-   帧的临时区，以及 `setjmp` 捕获的 callee-saved 寄存器；整段真实栈不再
-   扫描。exact-RC 模式（整程序无 unknown）下所有引用都归槽/临时值/容器
-   所有，直接跳过扫栈。
-3. 恢复：标记对象再走一遍 `release`，把出边计数加回去并晋升为老生代。
-4. 清扫：垃圾对象先走 `release`，把指向老生代的边攒进 pending；释放完本
-   回合对象后再按正常 RC 处理这些边，避免清扫期重入释放。
+**minor（trial-deletion）**：集合 = 新生代。
 
-**major（标记-清扫）**：集合是整堆，根是全局根表、临时值栈、帧记录登记
-的地址和 callee-saved 寄存器；标记同步做完，然后清扫不可达对象。大集合
-（>= `GC_INCR_MIN_SET` = 20000 个对象）的清扫分片：`gc_collect` 只记状态，
-真实清理由后续每次 `rc_alloc` 推进 `gc_incr_step`（每次 `GC_SWEEP_BUDGET`
-个对象）。分片期间 `gc_phase` 保持非 0，`pa_rc_dec` 只登记 `gc_pend`、
-不立即释放——否则清扫中重入释放会撞上还在队列里的指针。小集合直接同步清完：
-分片会打断分配路径的缓存局部性，实测反而更慢。地址表按「本轮集合」建，minor
-时只有新生代那么大，比给整堆建表便宜。
+1. `gc_phase = TRIAL`：对集合内每个对象跑 `release`，把每条出边从子对象 `rc` 试减；
+2. 减完 `rc > 0` 的对象被集合外引用，是根——老对象/全局/临时栈/堆槽的引用都在真实 `rc` 里，
+   不需要写屏障；再沿出边标记。unknown 局部槽这类「借来的」引用不计入 `rc`，由帧记录登记的
+   地址 + 临时区位图 + `_setjmp` 存下的 callee-saved 寄存器兜底；exact-RC 模式直接跳过扫栈；
+3. `gc_phase = RESTORE`：标记对象再跑一遍 `release` 把出边计数加回，并晋升为老生代；
+4. 清扫：垃圾对象先跑 `release`，把指向老对象的边攒进 `gc_pend`，本轮对象释放完再按正常 RC 处理这些边。
 
-收集现场用全局 `gc_phase` 把 `pa_rc_dec` 分流：trial/restore 只调整集合内
-对象的计数，清扫把集合外的边登记到 pending，都不在 GC 内部触发释放。生成
-器帧的槽释放走 `pa_gen_slot_release`，只有清扫阶段才清零槽，trial/restore
-不会破坏生成器状态。
+**major（标记-清扫）**：集合 = 整堆（`heap_head` 链；IMMORTAL 对象在装配后显式标活，因为它们可能只被
+C 静态变量持有、不在任何根里）。根 = 全局根表、临时值栈、帧记录、`_setjmp` 存下的寄存器、
+`pa_vt_gc_scan`（挂起 vthread）。**默认路径标记一次同步做完**（`gc_drain`，实测 ~1.5ms），只把清扫按集合
+规模分片：集合 < `GC_INCR_MIN_SET`（20000）时直接同步清扫完（小集合分片反而更慢，打断分配路径缓存局部性）；
+大集合只启动 `gc_incr_state = 2`，真实清扫由后续每次 `rc_alloc` 按 `GC_SWEEP_BUDGET = 512` 推进，
+两次推进之间隔 `GC_INCR_STRIDE = 16` 次分配。分片期间 `gc_phase` 非 0：`pa_rc_dec` 只调计数或登记 `gc_pend`，
+不重入释放（否则清扫中重入释放会撞上队列里的指针）。地址表按「本轮集合」建，minor 时只有新生代那么大。
 
-保守扫描的代价是「误报只会延迟回收」：登记区或寄存器里的整数如果恰好
-等于某个堆地址，会把它当根留下；不会把可达对象误判成垃圾。误报面已经从
-「整段真实栈」缩小到「登记过的 unknown 槽 + 可能装指针的帧的临时区」，
-纯类型化帧不参与扫描；临时区里「不可能装指针的字」也不再扫（见下一节），
-不再整段保守扫描。
+**增量标记（阶段 1，opt-in）**：`PYADAMAS_GC_INCR_MARK=1` 时 major 走「根扫描一次拍快照 →
+`gc_incr_state=1` 分片标记（`GC_MARK_BUDGET = 64`）→ 排空后同步清扫 → `gc_incr_finish`」，配合：
+
+- **Yuasa 删除屏障（shade-on-delete）**：`gc_phase == GC_PHASE_INCR_MARK` 时 RC dec 归零的对象不立即 free，
+  先标灰进标记队列、置 `DEFER` 位并登记 `gc_pend`，本轮收尾统一释放（修掉 13_gc 那类 UAF 与 174 的漏释放）；
+- **Dijkstra 插入屏障**：`pa_gc_write_barrier`（缓冲 4096 项）把标记期写入的新值标灰，运行期只在 `gc_incr_state==1`
+  生效。**IR 发射是编译期门控** `PYADAMAS_GC_BARRIER=1`（`src/lower/impl_rc.h` 的 `gc_barrier`），**默认关 →
+  生成 asm 逐字不变（26 热基准按构造保护）**；当前只在**实例字段写**发射（容器/槽写路径未接，阶段 1 仍是原型）。
+- **mark assist**：`gc_incr_step` 挂在分配点、每次有界预算，把长停顿摊成小步（同线程，不占另一个核）。
+
+阶段 1 的验收记录里，开启后吞吐有明显回退（−32%~−52%，见 [concurrent-cycle-gc-design.md](concurrent-cycle-gc-design.md) §8.2）；原型不追性能，所以保持 opt-in、默认关。
+默认关时行为/asm/leak 与同步标记逐字一致。
+
+**后台标记线程（阶段 2，opt-in，默认关）**：同时设 `PYADAMAS_GC_INCR_MARK=1` 和 `PYADAMAS_GC_THREAD=1` 才起。
+一个 detached pthread 从共享工作栈 / 线程私有 LIFO（`__thread`，4096 项）取对象扫描；mutator 侧保留根扫描与
+mark-termination（排空屏障缓冲 + 清扫 + `gc_incr_finish`）。标记期 mutator 会还池/释放二级缓冲
+（`list->data`、dict 的 `entries`/`order`），线程可能正在读，所以这些 free 走 `pa_gc_defer_free`
+（`GC_DEFER_CAP = 4096` 的待释放链，termination 时统一 free；修之前 8 次跑 5 次崩，修后 20/20 稳定）。
+**实测（gcbench）：同步标记 0.170s → 增量+后台线程 0.210s，墙钟慢约 24%，默认关。**
+归因（[concurrent-cycle-gc-design.md](concurrent-cycle-gc-design.md) §9.3–9.4）：不是线程创建（spawn 20 次共 0.76ms）、
+不是工作栈原子操作（私有栈 0 改善）、也不是 false sharing；是 `gc_mark` 的哈希查表 + 保守扫描——
+unknown 域没有精确类型，任何机器字都要按「可能是指针」走不 dereference 的路径。这是设计差异不是技巧问题；
+要降只能提升 unknown 域类型精度（编译器侧）或接受并发标记的固有吞吐成本。
+
+**不在链上的对象不参与收集。** `rc_alloc_untracked` 分出去的对象（全非堆元组；exact-RC 模式下连
+字符串 / range / struct 这类叶子也走这条）不进 GC 堆链、也不参与收集，只由 RC 归零时 `dtor` 释放。
+这条捷径的正确性来自一个不变量：**untracked 对象没有任何出边（或出边只指向同样 untracked 的叶子），
+因此不可能参与引用环**。`LEAF`（`rc_alloc_leaf`）是第三种：保留 `rc_index` 成员资格但不进堆链/新生代
+（`dict[str, 标量]` 这类出边全是叶子/标量的对象），形状变化时用 `pa_rc_track` 重新入链。
+
+收集现场用全局 `gc_phase` 把 `pa_rc_dec` 分流：trial/restore 只调整集合内对象的计数，清扫把集合外的边
+登记到 pending，都不在 GC 内部触发释放。生成器帧的槽释放走 `pa_gen_slot_release`，只有非 trial/restore
+阶段才清零槽（trial/restore 不能破坏生成器状态）。
+
+保守扫描的代价是「误报只会延迟回收」：登记区或寄存器里的整数如果恰好等于某个堆地址，会把它当根留下；
+不会把可达对象误判成垃圾。误报面已经从「整段真实栈」缩小到「登记过的 unknown 槽 + 可能装指针的帧的临时区」，
+纯类型化帧不参与扫描；临时区里「不可能装指针的字」也不再扫（见下一节）。
+
+**退出**：`pa_gc_shutdown` 先 `gc_incr_finish` 收尾在途增量收集（否则 `gc_pend` 与堆链顺序会 UAF），
+再按「整堆皆垃圾」的 sweep 口径交出出边、dec `gc_pend`、free 整条链，最后清字符串/列表/dict/float 盒
+freelist 与 dict 缓冲池（否则 LeakSanitizer 会把这些纯缓存报成 Direct leak）。
 
 ### GC 诊断与临时区扫描收窄
 
 **诊断开关**：`PYADAMAS_GC_STATS=1` 打开 GC 诊断。入口 `pa_gc_init` 只读
 一次环境变量、缓存成全局 int，之后分配 / RC 热路径没有任何额外读写；关闭
-时 GC 仍走原来的单遍扫描路径。每轮收集往 stderr 打三行，退出时打汇总：
+时 GC 仍走原来的单遍扫描路径。每轮收集往 stderr 打三行，退出时打汇总。
+同一入口还读 `PYADAMAS_GC_INCR_MARK` / `PYADAMAS_GC_THREAD` / `PYADAMAS_GC_BGSTATS` /
+`PYADAMAS_GC_DISABLE`；`PYADAMAS_GC_TIMING=1` 是每轮 `gc_collect` 现读，打印分段耗时。
 
 ```
 [gcstats] #3 minor 0.412ms set=1200 freed=1190 live_objs=2345 live_bytes=456789
@@ -975,9 +1118,9 @@ landing pad 会把这段临时值精确清掉；异常路径不会泄漏已 reta
   这是误报保留的直接度量，按临时区 / unknown 槽 / 寄存器分开计。它衡量
   的是「整段扫描多留了多少垃圾」，不是「程序有没有 bug」。
 
-**临时区扫描收窄**：`PyAdamasFrame` 增加第 5 个头字 `scan_mask`（临时区
-位图：bit i = 1 表示第 i 个字可能装指针；NULL 表示整段扫描）。生成代码按
-vreg 的静态类型算位图：
+**临时区扫描收窄**：`PyAdamasFrame` 的头是 **6 个字**（`prev`/`n`/`scan_base`/`scan_words`/
+`scan_mask`/`cfa`），槽地址数组从第 7 个字起。`scan_mask` 是临时区位图：bit i = 1 表示第 i 个字
+可能装指针；NULL 表示整段扫描。生成代码按 vreg 的静态类型算位图：
 
 - 只有「证明可能装指针」的字才置 1：`unknown` / 无类型，以及
   `Optional[unknown]`、`BoundMethod`、非 C 结构体指针（有指针机器表示但
@@ -999,80 +1142,59 @@ vreg 的静态类型算位图：
 永远是多扫而不是少扫：少扫一个真正含指针的字就是提前释放（UAF），比多留
 一个垃圾严重得多。
 
-**实测**（本机 Debug 构建，`PYADAMAS_GC_STATS=1`）：
+**实测口径**：收窄的原始数据（0.175，2026-11-16，Debug 构建 + `PYADAMAS_GC_STATS=1`，当时 `tests/run` 163 个用例、143 轮收集）是：
+临时区扫描字数合计 **2901 → 403 字（13.9%）**、全量「只靠保守根保留」合计 **92 个 / 8144 字节 → 0**；
+两个误报用例（`151_gc_generations.py` 6 个 / 576 字节、`160_gc_scan_narrow.py` 86 个 / 7568 字节）收窄后都归零，
+输出与 CPython 逐字节一致。这些是 0.175 的数字，**不是当前规模**；当前验收口径见 CHANGELOG 0.71x–0.72x 的套件记录
+（602 ran ok / 0 失败、全量 ASan 602 rc=0），这一分项没有在产品构建上重测。
 
-| 场景 | 整段扫描 | 位图收窄 |
-|---|---|---|
-| `tests/run/13_gc.py` 每轮临时区字数 | 35 | 3 |
-| `tests/run/151_gc_generations.py` | 33 | 1 |
-| `tests/run/92_exc_inline_rc.py` | 42 | 1 |
-| `tests/run/160_gc_scan_narrow.py` | 16 | 3 |
-| `tests/run/161_gc_conservative_equiv.py` | 20 | 3 |
-| `tests/run` 全部用例合计（163 个用例、143 轮收集） | 2901 字 | 403 字（13.9%） |
-| 全量保守保留量合计（同 143 轮） | 92 个 / 8144 字节 | 0 |
-| 全量用例（`run_tests.sh`） | 179 pass / 0 fail | 179 pass / 0 fail |
-| 16MB `RLIMIT_AS` 压力程序 | 通过，峰值 RSS ≈ 8.0MB | 通过，峰值 RSS ≈ 8.0MB |
+收窄只删「临时区里不可能装指针的字」，从不删已登记的槽和寄存器扫描；方向永远是多扫而不是少扫：
+少扫一个真正含指针的字就是提前释放（UAF），比多留一个垃圾严重得多。
 
-163 个 `tests/run` 用例里只有 5 个分配量过 2MB 阈值、真的触发收集，其余
-没有 GC 轮次。整段扫描下有两个用例出现误报保留：
-`151_gc_generations.py`（6 个 / 576 字节）和 `160_gc_scan_narrow.py`
-（86 个 / 7568 字节）；后者用 `id()` 把「恰好等于堆地址的整数」放进临时区，
-整段扫描会把这类整数当根、把成片的垃圾环钉在堆上。位图收窄后这些字不进
-扫描，两个用例的保守保留量都归零，输出逐字节一致（`160` 是 `5340`，
-`151` 是 `288890 / 1 / 1 / 1`）。
-
-验证命令（`build/zgc` 是 M4 的独立构建目录，正式口径用 `build/dev`）：
+验证命令（用独立的 Debug 构建目录即可；正式构建口径见 AGENTS.md §2，下面以 `build/gc` 为例）：
 
 ```bash
-cmake -S . -B build/zgc -G Ninja -DCMAKE_BUILD_TYPE=Debug
-cmake --build build/zgc -j4
-PYADAMAS_TEST_JOBS=4 bash tests/run_tests.sh build/zgc build/zgc/pyadamas
+cmake -S . -B build/gc -G Ninja -DCMAKE_BUILD_TYPE=Debug
+cmake --build build/gc -j4
+PYADAMAS_TEST_JOBS=4 bash tests/run_tests.sh build/gc build/gc/pyadamas
 PYADAMAS_GC_CONSERVATIVE=1 PYADAMAS_TEST_JOBS=4 \
-    bash tests/run_tests.sh build/zgc build/zgc/pyadamas
-./build/zgc/pyadamas build -o /tmp/stress stress.py
+    bash tests/run_tests.sh build/gc build/gc/pyadamas
+./build/gc/pyadamas build -o /tmp/stress stress.py
 python3 -c 'import resource,subprocess
 def lim(): resource.setrlimit(resource.RLIMIT_AS,(16<<20,16<<20))
 p=subprocess.run(["/tmp/stress"],preexec_fn=lim)
 print(p.returncode, resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)'
 ```
 
-注意 `PyAdamasFrame` 的头从 4 个字变成 5 个字：运行时和生成代码必须一起
-重编。
+注意 `PyAdamasFrame` 的头现在**6 个字**（`prev`/`n`/`scan_base`/`scan_words`/`scan_mask`/`cfa`）：
+改帧记录布局必须同步 `runtime/rt_internal.h` 与 `src/backend`（`rec_off` / `rec_words`），
+并且运行时和生成代码一起重编。
 
 ## 加一个运行时函数
 
-1. `src/ir/ops.h`：`RtFn` 加枚举项 + 注释写签名
-2. `src/ir/ops.h` 的 `rt_name()`：加 `case` 返回符号名
-3. `src/backend/call.cpp` 的 `gen_call_rt`：按参数形态把实参搬进 `%rdi/%rsi/%rdx/%xmm0`（`-Wswitch` 会强制你加）
-4. `runtime/rt_*.c`（先看 `rt_internal.h` 选文件）：实现，函数名与第 2 步一致，参数用 `int64_t` / `double`
-5. `docs/runtime.md`：函数表加一行
+1. `src/ir/rtfn.def` 加一行 `RTFN(枚举名, "pa_xxx", 参数编组)`，并在 `src/ir/rtfn.h` 的 `enum class RtFn`
+   里同步加枚举项 + 签名注释（两者顺序必须逐项一致，`tools/gen_rtfn.py --check` 会校验）。
+2. 跑 `python3 tools/gen_rtfn.py` 重新生成 `src/ir/rtfn_names.h`（CI 的 `--check` 会校验它和 `rtfn.def` 是否最新）。
+3. `src/backend/call_rt.cpp` 的 `gen_rt_args` 按 `rtfn.def` 的编组装实参（搬进 `%rdi/%rsi/%rdx/%xmm0`）；
+   要在发射侧加内联快路径时改 `src/backend/call.cpp` 的 `gen_call_rt`（`-Wswitch` 会强制你加 case）。
+4. `runtime/rt_*.c`（先看 `rt_internal.h` 选文件）：实现，函数名与 `rtfn.def` 一致，参数用 `int64_t` / `double`。
+5. `docs/runtime.md`：函数表加一行（可选；权威清单是 `src/ir/rtfn.def`）。
 
-参数超过 3 个、或者要传浮点时，第 3 步最容易写错——照抄相邻的 `case`，别自己推。
+参数超过 3 个、或者要传浮点时，编组最容易写错——照抄相邻的编组 / `case`，别自己推。
 
 ## 未来
 
-- **异常对象接入 RC/GC**：现在是 malloc 的轻量对象；如果以后要支持
-  `args`、traceback 或自定义异常类，需要把异常对象改成正常的堆类型。
-- **更精确的根**：帧记录已经把 unknown 槽的扫描收窄到登记地址，临时区
-  也按静态类型位图收窄（见「GC 诊断与临时区扫描收窄」）。剩下的空间是
-  活跃性：位图按「字」收、不按「时刻」收，不活跃的 unknown 字仍会被扫，
-  这需要栈映射 / 活跃性分析。增量**清扫**已经落地（大集合 major 的清扫
-  按分配点分片），但**标记**仍是一次做完的：RC 的释放时机不受 GC 控制，
-  标记期间对象可能被 RC 释放、标记队列里还留着指向它的指针（登记
-  `gc_pend` 延后释放也挡不住收尾后才归零的对象，实测
-  `174_gc_construct_roots` 漏 21KB）。要真正并发标记，得先让所有释放都
-  经过 GC 的灰对象协议——那是另一套所有权模型。
-- **unknown 局部槽**：容器元素、字段和全局已经用 RC 索引精确释放
-  （`pa_rc_dec_unknown`），表达式临时值也由 `pa_rc_temp_unknown` 持有并
-  释放；只有 unknown 类型的局部槽仍是借来的引用（不计入 rc），靠保守扫栈
+- **异常语义补齐（不是机制，是语义）**：展开机制（表驱动 + setjmp 降级路径）已经定型；缺的是 CPython 语义：
+  隐式 `__context__`、`e.__traceback__` 属性、`args` 保留原值而不是字符串化。要补这些，得先把异常对象从
+  「malloc 的扁平 `{type,message,cause,trace,...}`」升级成正常的语义对象（或至少把 args 改成 RC 列表的通用值）；
+  traceback 链（`phys`/`phys_extra` + kind `OBJ_TB`）已经在，见「异常」的已知缺口。
+- **更精确的根**：帧记录已经把 unknown 槽的扫描收窄到登记地址，临时区也按静态类型位图收窄（见「GC 诊断与
+  临时区扫描收窄」）。剩下的空间是活跃性：位图按「字」收、不按「时刻」收，不活跃的 unknown 字仍会被扫，
+  需要栈映射 / 活跃性分析。增量**标记**（阶段 1）已 opt-in 落地、后台标记线程（阶段 2）也已跑通但默认关
+  （墙钟 +24%）；要真并发还得把标记期所有释放都纳入灰对象协议，并提升 unknown 域类型精度——
+  结论与后续顺序见 [concurrent-cycle-gc-design.md](concurrent-cycle-gc-design.md) §9.4–9.5。
+- **unknown 局部槽**：容器元素、字段和全局已经用 RC 索引精确释放（`pa_rc_dec_unknown`），表达式临时值
+  也由 `pa_rc_temp_unknown` 持有并释放；只有 unknown 类型的局部槽仍是借来的引用（不计入 rc），靠保守扫栈
   兜底。彻底解决需要给值加运行时标签，或者把 unknown 从语言里消掉。
 
-## 0.271–0.300 运行时改动（补记）
-
-- **dict 缓冲池化（0.281）**：cap≤64、icap≤128 的小 dict，三块缓冲（entries/order/index）随头一起保留在池节点数组栈（256 槽）里——缓冲指针寄存在池节点而不是 payload（payload 会被 `rc_alloc_core` 的 memset 清零）；分配命中后 memset 之后写回，状态重置 + index 清零，**零 malloc、零 reindex**（缓冲已是上一世高水位）。大 dict 缓冲直接 free 不保留，防池囤内存；GC 清扫路径（`gc_free_body`）自己 free 缓冲、不经池；shutdown drain 连缓冲一起 free。
-- **int/float 键单次 mix64（0.281）**：原哈希 mix64 两次（单值路径一次 + 公共尾部又一次），单次 mix64 已是全雪崩双射，第二次纯浪费；字符串路径提前返回不受影响，与编译期字面量哈希（FNV + 单次 mix64）一致，同值同哈希不变。
-- **`pa_dict_try_get`（0.284）**：`(PyAdamasDict*, i64 key, i64* out) -> i64`；命中写借用值到 *out 返回 1，缺失返回 0 不写 out、不创建 default——与 contains 守卫下的 get 逐位等价；defaultdict 的缺省创建只发生在真 get。
-- **dict set 单探测 `dict_lookup_place`（0.285）**：探测路上顺带记第一个墓碑，命中返回 entry，未命中把可写槽写进 out 参（与 `place_slot` 逐位一致）；reindex 触发后重算 place；新键插入从两遍探测降为一遍，bump 未命中路径从三探降到两探。
-- **标量 dict 销毁跳过 entry 链游（0.285）**：`dict_destroy` / `dict_gc_release` / `pa_dict_clear` 在 `key_own==0 && val_own==0` 时跳过整条 entry 链游（无 RC 可做）。
-- **`pa_rc_temp_take` 永生早退（0.286）**：永生值从不入临时栈（`pa_rc_temp` 跳过），take 碰到永生值直接返回，与原全栈扫描语义等价。
-- **str 下标 ASCII 快路径（0.287）**：ASCII 字符命中 256 项驻留表（零分配、永生），生成代码内联查 `pa_char_tab`，省掉 `pa_str_char_at` + `pa_char_str` 两层调用；负索引/越界/非 ASCII 仍落回 `pa_str_char_at`。
+> 0.271–0.300 的逐条运行时改动（dict 缓冲池化、`pa_dict_try_get`、单次 mix64、`pa_rc_temp_take` 永生早退、str 下标 ASCII 快路径等）已逐字归档 → [archive/runtime-0.271-0.300-addendum.md](archive/runtime-0.271-0.300-addendum.md)。

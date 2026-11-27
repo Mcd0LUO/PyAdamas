@@ -8,16 +8,16 @@ PyAdamas 不追求兼容 CPython：语义是按静态类型的需要重新定的
 |---|---|---|---|
 | 异构容器的 `==`（如 `[1, "s"]`） | 按指针比较 | 逐元素比较 | 元素类型未知，编不出通用比较链 |
 | 读未赋值的局部变量 | 得到 0 / `None` | `UnboundLocalError` | 槽位在栈上，初值是 0；做「已初始化」标记要额外一张表 |
-| 整数溢出 | 回绕成 int64（具体表现见本节「int64 溢出、越界转换与越界算术」） | 自动升格为任意精度 | 静态类型的代价，也是性能的来源 |
+| 整数溢出 | 回绕成 **int64**（具体表现见本节「int64 溢出、越界转换与越界算术」） | 自动升格为任意精度 | 裸 `int` 是 64 位；需要无符号/定宽用 `u32`/`u64`（`cast_u32`/`cast_u64`，见 language.md「整数宽度」），需要任意精度用 `big`（`cast_big`，见 big-landing.md）；回绕是性能来源，不是待修 bug |
 | 未标注变量先存 float 再存 str/list（或反过来） | 编译错误：`cannot rebind to ...` | 允许，运行时换对象 | float 在槽里是裸 double、堆值是指针，同一个槽装不下两种表示；以前会打印位模式或段错误（0.375） |
 | `1 << 70` | `64` | `1180591620717411303424` | x86 的移位次数按 64 取模 |
 | `2 ** -1` | `0` | `0.5` | 整数幂走整数实现，负指数直接返 0 |
 | `x: float = 1; print(x)` | `1.0` | `1` | 标注决定存储类型，int 在 float 位置被真的转成 double |
 | `print(a, b, end=f())` 的求值时机 | 边算边写，`f()` 最后求值 | 先把参数和关键字全算完再写 | `print` 是降级期展开的，不是函数调用 |
 | `assert x, "msg"` | 抛 `AssertionError("msg")`；无消息时 `assertion failed` | 同 Python（消息文本一致） | 消息只保留字符串内容 |
-| `except ... as e` | `e` 是异常值对象，`args` / `str(e)` 可用 | `e` 是异常对象，有完整 `args` / traceback | `args` 目前只保存消息；没有 traceback / 异常链 |
+| `except ... as e` | `e` 是异常值对象，`e.args` / `str(e)` 可用；`raise ... from cause` 会记录 `__cause__`（可判 `is None`） | `e` 是异常对象，有完整 `args` / traceback | `args` 只保存消息，多参构造（0.169 起可编译）的元素按字符串保存（0.723 实测 `ValueError(1,2,3).args` 打印 `('1', '2', '3',)`、`args[0] == "1"`）；异常值没有 traceback 对象（`e.__traceback__` 在 `build` 报未实现）；`__cause__` 能判空，但 `str(cause)` 取不到消息（0.723 实测，待复核） |
 | 未捕获异常 | 先打印函数级 `Traceback (most recent call last)`（普通帧文件:行；生成器/协程逻辑帧仅函数名），再 `pyadamas: uncaught ValueError: msg`，`exit(1)` | traceback + `ValueError: msg`，退出码 1 | 没有异常对象 traceback；内联后归到调用者；async/generator 帧无挂起行号 |
-| 异常类型 | 内置异常名 + 继承匹配；`ValueError("msg")` 产生异常值，`raise e`、`raise ... from`、自定义异常类（`class E(ValueError): pass`）可用 | 完整异常类层次、traceback | 自定义异常类类体只能是 `pass`/文档字符串；`args` 只保存消息；没有 traceback |
+| 异常类型 | 内置异常名 + 继承匹配；`ValueError("msg")` 产生异常值，`raise e` / `raise ... from` 可用；自定义异常类支持**富类体**（字段、方法、`__init__`，如 `class MyError(ValueError)`），也可继承内置异常或另一个自定义异常 | 完整异常类层次、traceback | 富异常类按普通类机制工作（`tests/run/155_exc_value.py` 覆盖），但**不继承内置异常值的 `args` / `__traceback__` 属性**（`e.args` 在富类实例上编译报错）；`str(富异常实例)` 走默认对象文本（`<Rich object>`），不是继承的异常消息（0.723 实测）；没有 traceback 对象 |
 | 运行时错误 | `IndexError` / `KeyError` / `ZeroDivisionError` / `OverflowError` / `ValueError` / `AssertionError` 可捕获 | 同类异常 | 内部不变量/OOM 仍然直接退出 |
 | `range(a, b, c)` 的 `c` | `for ... in range(...)` 里必须是整数字面量；作为值使用时可以是任意 int 表达式 | 任意表达式 | 循环步长在降级期就要定下来；range 对象在构造时求值，没有这个限制 |
 | 默认参数不是字面量 | `build` 报错 | 运行时求值 | 默认值在调用点内联填充 |
@@ -62,7 +62,7 @@ PyAdamas 不追求兼容 CPython：语义是按静态类型的需要重新定的
 | `re` | `compile`/`search`/`match`/`fullmatch`/`findall`/`sub`/`split`/`escape`，Pattern/Match 方法，`I`/`M`/`S` 标志；回溯 VM | 完整 re | v2 支持反向引用、四向断言、原子组、占有量词、内联标志；`findall` 只有一个捕获组时返回组内容（多个时返回整段匹配），`split` 按序插入捕获组；仍不支持条件组与 Unicode 属性类；字符串按字节匹配；`Match.groups()` 返回 `list[str]`（CPython 是 tuple） |
 | `bytes` | 字面量 / 索引 / 切片 / `+` / `in` / 比较 / `decode` / `encode`；相邻字面量可隐式拼接；`for c in b"..."` 产出 int，`list`/`tuple`/`sum`/`min`/`max`/`any`/`all`/`sorted`/`enumerate` 也接受 bytes；printf 风格 `%`（`d/i/u/x/X/o/f/F/e/E/g/G/s/r/c`、`%%`、标志/宽度/精度）；方法 `upper`/`lower`/`strip`/`lstrip`/`rstrip`/`replace`/`find`/`rfind`/`count`/`split`/`startswith`/`endswith`/`join` | 完整 bytes | `%` 不支持 `#` 前缀、映射 key 和把 list 当多参数元组；与 `str` 不能混拼；`bytes` 标注与跨模块签名现在保留类型 |
 | 方法调用 | 走 vtable，代价固定 | 走 `__dict__` / 描述符 | 没有去虚化，也不做内联 |
-| 内存回收 | 引用计数 + 分代收集（minor trial-deletion / major 标记-清扫） | 分代 GC | 环和 unknown 泄漏由 GC 延迟回收；根由帧记录登记，GC 只扫 unknown 槽、含 unknown vreg 帧的临时区和 callee-saved 寄存器，不再扫整段栈；无 `__del__`/弱引用 |
+| 内存回收 | 引用计数 + 分代收集（minor trial-deletion / major 标记-清扫） | 分代 GC | 环和 unknown 泄漏由 GC 延迟回收；根由帧记录登记，GC 只扫 unknown 槽、含 unknown vreg 帧的临时区和 callee-saved 寄存器，不再扫整段栈；有 `__del__`（0.539 起：RC 归零时调用；GC 环回收不调用、重入时跳过，见 language.md「`__del__`（0.539）」一节）；无 weakref/手动释放 |
 | 闭包捕获 | cell 按引用捕获；嵌套函数直接自引用用当前闭包 | cell 按引用捕获，晚绑定 | 父作用域之后重绑函数自己的名字时，PyAdamas 仍指向原闭包；相互递归闭包的环由 GC 回收 |
 | `lambda` | 脱糖成插在语句前的合成嵌套 `def` | 每次求值新建函数对象 | 调用/捕获语义一致；条件/循环里的 lambda 只创建一次，对象身份与创建时机略有差异 |
 | `nonlocal` | 必须显式声明；赋值解析到最近外层函数 | 同 Python | 没有 `nonlocal` 时赋值就是本地变量 |
@@ -106,6 +106,7 @@ PyAdamas 不追求兼容 CPython：语义是按静态类型的需要重新定的
   函数实参不在此列（`assignable` 对 `Optional[T]` 仍反向放宽）。
 - 窄化只改静态类型，运行期表示不变（仍是 8 字节字）。跨模块的联合/Optional 退化成 unknown
   （接口不序列化成员表），是已知边界。
+
 ### 联合类型与 unknown 域（0.489 定口径）
 
 `A | B` 标注：数值塔内部（`int | float`、`int | big`）仍按 `join` 提升（前者 float、后者 big）；
@@ -132,6 +133,7 @@ PyAdamas 不追求兼容 CPython：语义是按静态类型的需要重新定的
   与模块级 `re.*` 都只收 1 个文本参数，多传是编译期错误（不是运行期 TypeError）。要偏移请先切片。
 - `Match` 对象的 `str()`/`repr()` 还没有 CPython 的 `<re.Match object; span=(0, 3), match='abc'>`
   形式（打印出来是对象地址）；`group`/`groups`/`span`/`start`/`end` 这些取数接口是好的。
+
 ### 二进制模式 file 的 read/write 语义（0.484 定口径，pya-lsp 缺口 1）
 
 `open(path, "rb")` 返回的 file 在**运行期按字节读写**，但值类型是 **str**：
@@ -156,7 +158,8 @@ PyAdamas 不追求兼容 CPython：语义是按静态类型的需要重新定的
 在 3 做完之前，PyAdamas 保持「二进制模式 = 按字节计数的 str」并在本页写明；
 最小复现：`f = open(0, "rb", 0); chunk2: bytes = f.read(5)`（check/build 都报类型错，
 运行期拿到的是 str）。改口径时本页要一起改。
-### 待定：float 除零不抛异常（0.414 发现，之前未记录）
+
+### 待定：float 除零不抛异常（0.414 发现，0.723 复测仍在）
 
 | 写法 | PyAdamas | CPython |
 |---|---|---|
@@ -169,19 +172,21 @@ PyAdamas 不追求兼容 CPython：语义是按静态类型的需要重新定的
 
 float 除法直接发 `divsd`，没有除零检查，于是按 IEEE 754 得到 `inf` / `nan`；
 整型 `//`、`%` 仍抛 `ZeroDivisionError`（见上表「运行时错误」一行）。
+**2026-11-27 在 HEAD 8099cc5（0.723）复测**：`1.0 / 0.0` 打印 `inf`，放进
+`try: ... except ZeroDivisionError` 捕获不到。
 
 **影响面**：
 
 1. 依赖「除零抛异常」做输入校验/防御的数值代码会**静默**得到 `inf` / `nan` 并向下
    传播；打印出来是 `inf` / `nan`（与 CPython 输出不同）。
-2. 与 CPython 对拍时测试数据必须避开除零；本轮为 0.414 写向量化用例（481）时
-   就踩到：CPython 在 `0/0` 处先抛 `ZeroDivisionError`，PyAdamas 继续算到越界。
+2. 与 CPython 对拍时测试数据必须避开除零（0.414 写向量化用例时就踩到：CPython 在
+   `0/0` 处先抛 `ZeroDivisionError`，PyAdamas 继续算到越界）。
 3. `nbody` / `spectral_norm` 等基准的除数恒为正，未受影响。
 
-**是否已知/有意**：此前没有记录（本轮发现），看起来**不是刻意行为** —— 上表
-「运行时错误」只承诺 `ZeroDivisionError` 可捕获，并没有说 float 除法不抛。
-要消除差异有两条路：每次 float 除法加一条 `comisd` + 分支（热路径有代价），或只对
-「除数是字面量 0 / 静态可证为 0」在编译期报错（覆盖常见笔误）。当前**未修**，待定。
+**是否已知/有意**：不是刻意行为——上表「运行时错误」只承诺 `ZeroDivisionError`
+可捕获，并没有说 float 除法不抛。要消除差异有两条路：每次 float 除法加一条
+`comisd` + 分支（热路径有代价），或只对「除数是字面量 0 / 静态可证为 0」在编译期
+报错（覆盖常见笔误）。当前**未修**，待定（下一轮是否立项待复核）。
 
 
 ### int64 溢出、越界转换与越界算术的具体表现（0.426/0.427 补记）
@@ -203,10 +208,10 @@ float 除法直接发 `divsd`，没有除零检查，于是按 IEEE 754 得到 `
 
 - 合法下界不能误伤：`int(float(MIN))`（double 恰好是 -2^63）必须返回 MIN，0.427 的慢路径用
   `ucomisd` 区分「真等于 -2^63」与「`cvttsd2siq` 哨兵」；
-- `-9223372036854775808` 这个字面量本身被**词法层拒绝**（超 int64 字面量语法拒绝），要写
-  `-9223372036854775807 - 1`；
-- 溢出回绕是**性能来源**（不做每次算术的溢出检查），不是待修 bug；需要大整数的场景应显式建模，
-  不要依赖 int 自动升格。
+- `-9223372036854775808` 这个字面量在 **`int` 上下文**里被拒绝（`integer literal too large for int64`），
+  要写 `-9223372036854775807 - 1`；写 `x: big = -9223372036854775808` 则可用（见 big-landing.md）；
+- 溢出回绕是**性能来源**（不做每次算术的溢出检查），不是待修 bug；需要大整数的场景用显式 `big`
+  标注（`cast_big`/big 字面量，见 [big-landing.md](big-landing.md)），不要依赖 int 自动升格。
 
 ### 其它已确认但未修的小差异（文案级，0.428 记录）
 
@@ -292,7 +297,7 @@ double 位模式，靠堆探针/RC kind 识别）；而 `list[float]` 的元素�
 
 这些在 CPython 里合法，在 PyAdamas 里分两种情况：
 
-**语法层就拒**（`check` 报错）：超出 int64 的整数、Python 2 遗留写法、方法缺 `self`、字段赋值类型不符。
+**语法层就拒**（`check` 报错）：`int` 上下文里超出 int64 的字面量（报 `integer literal too large for int64`；写 `u64` 或 `big` 标注可保留全值）、Python 2 遗留写法、方法缺 `self`、字段赋值类型不符。
 
 **能解析、能过类型检查，但 `build` 报错**：通过 unknown 函数值的 `*` / `**` 展开、`*` 位于固定形参之前且不是定长 tuple、非异常类名当异常用、unknown 值上的数值/list/dict/tuple/set 内置类型模式、类体字段默认值里的 lambda，以及嵌在其它表达式里的异步推导式。跨模块继承（0.139/0.140）、函数内定义类与类体 lambda（0.135）、导入类字段子模式（0.135）、异步生成器表达式（0.135）都已支持，不再属于这一层。
 
@@ -338,7 +343,7 @@ print(f(False))            # 打印 0；CPython: UnboundLocalError
 根因：局部变量就是栈帧槽位，一律零初始化，没有「是否已赋值」位。两条路：① 每槽加 init 位 →
 每次 load 都要判（热路径每读多一条 test/branch）；② 降级期做确定性赋值分析（CFG 已有，但要
 保守处理 try/except、循环提前 return，且 unknown/容器元素的「已赋值」没有静态定义）。
-**判负**：收益只是一条错误信息，代价是热路径或一遍数据流。
+**判负**：收益只是一条错误信息，代价是热路径或一遍数据流。（0.719–0.722 又试过「定值分析」路线，三版全部回退；下一步入口见 [unknown-convergence.md](unknown-convergence.md) §8。）
 
 **③ 异常对象 traceback / 列号**：
 
@@ -371,21 +376,21 @@ pyadamas: uncaught ValueError: boom
 
 ## 三、验证手段
 
-分层，从便宜到贵。`tests/run_tests.sh` 全量 **469 ran ok / 0 失败**（0.470 记录，普通 + ASan 各一遍）；正例/反例/严格/未建模用各自的结果标记，不计入这一计数。规模用 `ls tests/<目录>/*.py | wc -l` 实测：正例 12 / 反例 91 / 运行 441 / 严格 7 / 未建模 1 / 模块 23 目录（`find tests/modules -mindepth 1 -maxdepth 1 -type d | wc -l`）。
+分层，从便宜到贵。`tests/run_tests.sh` 全量 **603 ran ok / 0 失败**（2026-11-27 实测，HEAD 8099cc5，`bash tools/checkall.sh --quick` 的套件门；这个 603 是 run_tests.sh 自己的计数 = run 547 + modules 51 + cdecl/cfi/module-map 等，和单独 `ls` 的 547/103 不是同一口径，别混用）。正例/反例/严格/未建模用各自的结果标记，不计入这一计数。规模用 `ls tests/<目录>/*.py | wc -l` 实测（2026-11-27）：正例 13 / 反例 103 / 运行 547 / 严格 20 / 未建模 1 / 模块 51 目录（`find tests/modules -mindepth 1 -maxdepth 1 -type d | wc -l`）。
 
 | 层 | 命令 | 规模 | 防的是什么 |
 |---|---|---|---|
-| 正例 | `ctest --preset dev` 里 `tests/*.py` | 12 个文件 | 前端退回保守 |
-| 反例 | `ctest --preset dev` 里 `tests/fail/*.py` | 91 个文件 | 检查器为了过测而放水 |
-| 运行 | `ctest --preset dev` 里 `tests/run/*.py` | 441 个文件 | 后端烂掉没人知道 |
-| 严格 | `ctest --preset dev` 里 `tests/strict/*.py` | 7 个文件 | 严格模块口径下的行为漂移 |
-| 模块 | `ctest --preset dev` 里 `tests/modules/*/` | 23 个目录 | 分模块编译/链接、惰性初始化、缓存失效 |
+| 正例 | `ctest --preset dev` 里 `tests/*.py` | 13 个文件 | 前端退回保守 |
+| 反例 | `ctest --preset dev` 里 `tests/fail/*.py` | 103 个文件 | 检查器为了过测而放水 |
+| 运行 | `ctest --preset dev` 里 `tests/run/*.py` | 547 个文件 | 后端烂掉没人知道 |
+| 严格 | `ctest --preset dev` 里 `tests/strict/*.py` | 20 个文件 | 严格模块口径下的行为漂移 |
+| 模块 | `ctest --preset dev` 里 `tests/modules/*/` | 51 个目录 | 分模块编译/链接、惰性初始化、缓存失效 |
 | 未建模 | `ctest --preset dev` 里 `tests/unsupported/*.py` | 1 个文件 | 「标了没建模、实际却悄悄编译过去」 |
 | 展开 / CFI | `tests/eh`、`tests/cfi/`、`tools/lsda_ref/` | z1_rt 116、z2_rt 134、z2_codegen 209、eh 33、sem 42 | LSDA 字节布局、personality 判据、生成代码的栈展开 |
 | 内存 | 16MB `RLIMIT_AS` 下跑压力程序 | 拼接 / 对象 / 闭包 / 容器 / 切片 / 删除 / 推导式 / 变长实参 / `with` / 装饰器 / 异常展开 / `yield from` / 异步推导式 / 环 / unknown 泄漏 | 引用计数或 GC 漏插桩、重复释放、误回收 |
-| O0/O2 自差分 | `bash tools/difftest.sh` | 440 个用例（0.471 记录；默认并行，首轮不一致自动单路复跑） | 优化遍引入静默算错（野指针、越界、丢实参）；0.210 的间接调用 bug 就是它抓到的 |
-| ASan 全量 | `PYADAMAS_TEST_ASAN=1 bash tests/run_tests.sh` | 469 ran ok（0.470 记录） | 运行时内部的越界 / UAF / 双重释放（0.218 起 `rt_asan.o` 也插桩） |
-| 泄漏扫描 | `ASAN_OPTIONS=detect_leaks=1` + `PYADAMAS_RC_TRACE` / `PYADAMAS_EXC_TRACE` | **0 处 / 188 用例**（0.233 口径，当前 HEAD 未重跑） | 所有权转移断链；0.217 首次扫描 23 处，0.233 清零，0.234–0.242 保持 0 |
+| O0/O2 自差分 | `bash tools/difftest.sh` | 546 个用例 / 0 个不一致（2026-11-27 实测，HEAD 8099cc5；默认并行，首轮不一致自动单路复跑） | 优化遍引入静默算错（野指针、越界、丢实参）；0.210 的间接调用 bug 就是它抓到的 |
+| ASan 全量 | `PYADAMAS_TEST_ASAN=1 bash tests/run_tests.sh` | 602 ran ok / 0 处 sanitizer 与 leak 报错（CHANGELOG 0.695 验收记录，2026-11-27；本轮未重跑） | 运行时内部的越界 / UAF / 双重释放（0.218 起 `rt_asan.o` 也插桩） |
+| 泄漏扫描 | `ASAN_OPTIONS=detect_leaks=1` + `PYADAMAS_RC_TRACE` / `PYADAMAS_EXC_TRACE` | **0 处 / 188 用例**（0.233 口径；此后未重跑，当前全量 ASan 记录为 602 rc=0） | 所有权转移断链；0.217 首次扫描 23 处，0.233 清零，0.234–0.242 保持 0 |
 | 随机程序差分 | `pyadamas build` 后运行 `tests/diff/run_diff.py`（自举），也可 `python3` 直接跑 | 默认 840 个程序 | 语义漂移、边界错误 |
 
 ### 四类测试的写法
@@ -454,17 +459,31 @@ PY
 生成器、协程、Task、异步语言面、Future/取消/fd/回调、`yield from`、
 异步推导式与异步生成器协议。
 `tests/run/13_gc.py` 会真正触发收集器：对象环、字典自环、闭包垃圾和
-unknown 容器。RSS 压力程序负责「长循环里内存不随迭代数增长」。当前实测
-100 万次拼接 / 100 万次对象分配 / 30 万次带字符串字段的对象分配 /
-20 万次闭包工厂 / 20 万次对象环 / 20 万次相互递归闭包 / 10 万次字典/集合
-创建 / 10 万次切片与容器方法 / 本轮 50 万次新构造循环 + 25 万次异常展开，
-峰值 RSS 约 8–9MB。
+unknown 容器。RSS 压力程序负责「长循环里内存不随迭代数增长」。历史记录（原文未标版本；
+压力程序版本会变，重跑以脚本输出为准）：100 万次拼接 / 100 万次对象分配 /
+30 万次带字符串字段的对象分配 / 20 万次闭包工厂 / 20 万次对象环 /
+20 万次相互递归闭包 / 10 万次字典/集合创建 / 10 万次切片与容器方法 /
+50 万次新构造循环 + 25 万次异常展开，峰值 RSS 约 8–9MB。
 
 生成器刻意避开第一节列出的语义差异——那些是已知的、有意的，测了只会制造噪音。差分测试抓的是**我们以为一致、实际不一致**的地方，历史上抓到过：浮点 `%` 的符号、`10.0` 打成 `1e+01`、`-0.0 % 3.0` 的零符号。
 
 ### 前端鲁棒性基线
 
 拿 CPython 标准库当输入，看 `check` 的通过率。这不是功能测试，是「别把真实代码判错」的护栏。
+
+> **2026-11-27 重测（`bash tools/frontend_baseline.sh`，本机 CPython 3.14.4 标准库 626 个 `.py`）**：
+> **syntax 626/626**；**default 507/626（81.0%）**；**old（`--no-imports --lenient-names`）509/626（81.3%）**；**imports（`check --imports`，opt-in）173/626（27.6%）**。
+> 与 CHANGELOG 0.665 的四口径记录逐项相同（626/626、507、509、173），本轮无前端回归。
+> 口径：文件数随本机 CPython 版本变（0.486 那次 628、0.499 那次 626），**不同轮不要逐文件对比**；
+> `--imports` 会因 stdlib 签名表不全误杀，只给需要模块属性检查的工具（pya-lsp 等）用。
+> 采集命令（仓库根执行；脚本内部 8 路并行跑四个口径）：
+>
+> ```bash
+> PA=build/lead/pyadamas
+> bash tools/frontend_baseline.sh   # 四个口径一次输出（syntax / default / old / imports）
+> ```
+
+#### 历史记录（0.499 及更早，仅供对照，勿当现状）
 
 > **0.499 重测（本机 CPython 3.14.4，626 个 `.py`；与 0.486 那次的 628 个相比文件集略有出入，两段不要逐文件对比）**：
 > 语法通过 **621/626（99.2%）**；默认口径 **495/626（79.1%）**；旧范式（`--no-imports --lenient-names`）500/626（80.0%）。
@@ -478,7 +497,8 @@ unknown 容器。RSS 压力程序负责「长循环里内存不随迭代数增�
 > PA=build/lead/pyadamas
 > bash tools/frontend_baseline.sh   # 四个口径一次输出（syntax / default / old / imports）
 > ```
->> **0.486 重测（本机 CPython 3.14.4）**：628 个 `.py`（去 `test/` 560 个）。
+>
+> **0.486 重测（本机 CPython 3.14.4）**：628 个 `.py`（去 `test/` 560 个）。
 > 语法通过 **623/628（99.2%）**。类型通过按口径分三行（**默认口径是第二行**）：
 >
 > | 口径 | 通过 | 说明 |
@@ -762,84 +782,33 @@ bytes 之后，旧清单（bytes 2038 / complex 620 / int64 138 / match 91）已
 
 剩下三项没建模的能力：跨模块类的字段/其它方法可见性、自定义异常类当普通类、`bytes` 的运行期标签。
 
-### 语法对照### 语法对照
+### 语法对照
 
 另有一次性的实验：拿 91 条语法边角用例同时喂给 `pyadamas check --syntax` 和 CPython 的 `compile()`，5 条不一致，全部是设计性拒绝（bytes / complex / match）或 PEP 701 已经允许而 CPython 3.11 还不认的 f-string 嵌套。这是一次性实验，结论属于当时的版本——bytes / complex / match 现在都已经支持了。这批用例没有进仓库（价值随时间下降），记在这里供参考。
 
 ## 四、当前性能
 
-> **0.480 复核（默认 `-O2` 管线）**：12 个经典基准与 CPython / Go / C++ 的同机对比表在
-> [bench/compare/RESULTS-0.480.md](../bench/compare/RESULTS-0.480.md)（每例 `--rebuild`、
-> 跑 5 次取最小、绑核）。要点：12 例全部快于 CPython（4.6× ~ 57.1×）；**spectral_norm 26.0 ms**
-> （Go 16.1 / C++ 14.0，即 1.61× Go、1.86× C++）；obj_dispatch 291.9 ms 是唯一显著落后项
-> （Codon 113.6 ms，2.57×；开 `PYADAMAS_BORROW_OPT=1` 后 202.2 ms / 1.78×，该开关按
-> [experiment-switches.md](experiment-switches.md) 保持 opt-in）。
-> 生成码的用户态指令数基线在 [tools/perf_baseline.txt](../tools/perf_baseline.txt)（0.480 刷新）。
-> 向量化覆盖：12 例中 5 例命中（[vectorization-coverage.md](vectorization-coverage.md)）。
->
-> 下面 `-O0` 一节是历史口径（0.7 时代），保留作对照。
+性能数字必须带口径，这里只保留指针，不滚动复制大表：
 
-`-O0` 构建的 PyAdamas 生成 `-O0` 风格的代码，对手是同机容器内的 CPython 3.13.5：
+- **墙钟（跨语言对比）**：最近一次完整的四语言同机对比是
+  [bench/compare/RESULTS-0.480.md](../bench/compare/RESULTS-0.480.md)（0.480，2026-11-24，HEAD `44ca045`；
+  每例 `--rebuild`、跑 5 次取最小、绑核）。12 例全部快于 CPython（4.6× ~ 57.1×），逐例与 Codon 对比见该文件。
+  **0.480 之后没有重跑完整的四语言对比**，它只是「最近一次」，不能当成当前 HEAD 的实测。
+- **指令数（用户态 `instructions:u`）**：12 个基准的 `-O2` 基线在
+  [tools/perf_baseline.txt](../tools/perf_baseline.txt)（2026-11-24 写入，HEAD `44ca045` = 0.480 口径；
+  同一二进制重跑也可能差 ±0.3%，阈值 +2% 警告 / +5% 失败，负数（变好）不算失败）。
+  **指令数跨机器可比、受调度噪声影响小；墙钟在多租户机器上单轮能差 2 倍** —— 两条口径不要混用。
+  `tools/difftest.sh` 比的是 -O0/-O2 的**墙钟**，天然不同，不能用它判性能。
+- **最近一次 12 基准总表**：CHANGELOG 0.695（2026-11-27）RC 头压到 32 字节后，gcbench RSS
+  **41.7 → 34.8 MB（−16.6%）**，12 基准 `instructions` **warn=0 / fail=0**（wordfreq −1.37%、
+  matmul +1.85%，其余 ±0.03%）。此后 0.696–0.723 只有针对具体改动的局部测量
+  （如 0.699 插入屏障：gcbench 指令数 +0.02%，时间不变），没有新的墙钟/指令数总表。
+- **开关与覆盖**：`PYADAMAS_VECT` 默认开、5/12 基准命中（matmul −86.5%、spectral_norm −59.6%、
+  sieve −51.9%、nbody −45.2%、mandelbrot −36.3%），其余 7 个判负见
+  [vectorization-coverage.md](vectorization-coverage.md)；`PYADAMAS_LOOP_OPT=3` 默认开，
+  `PYADAMAS_BORROW_OPT`（obj_dispatch −32.7%，日常语料 −0.1%）/`PYADAMAS_VECT_FASTFLOAT`（−18%，不保序）
+  等保持 opt-in，逐项证据见 [experiment-switches.md](experiment-switches.md)。
 
-| 程序 | 相对 CPython 3.13 |
-|---|---|
-| `fib(35)`（递归 + 调用） | 约 16× |
-| 2 亿次 `while` 累加 | 约 33× |
-| 2000 万次方法调用 `a.add(1)` | 约 19× |
-
-只看数量级就好：PyAdamas 的优化遍仍然很轻（折叠/内联/LICM/下标版本化/循环旋转/跨块 CSE，外加后端拷贝合并），赢在「静态类型 + 直接出机器码」；下表是 0.7 口径，0.74 默认 -O2，实际会更快。0.156 之后 `bench/` 的 mandelbrot 同机 release 26.4→12.0ms（约 CPython 23.3×），其余用例持平。
-0.7 加入引用计数后，整数路径与 0.6.1 持平（不含临时堆值的语句/循环/
-函数会把 RC 脚手架删掉）；方法调用因为 self 形参的 inc/dec 慢约 30%。
-
-### 内置函数逐个对比
-
-`bench/` 下有一套逐个内置函数的对比设施：同一份源码分别喂给 PyAdamas（编译成
-原生二进制）和容器内的 CPython 3.13.5，按 CPython 的实测时间校准循环次数，
-取多次运行的最小值，并扣掉进程启动开销（CPython 约 6ms，PyAdamas 约 0.5ms）。
-口径与跑法见 [development.md](development.md#性能-bench)，逐项结果见
-[bench/RESULTS.md](../bench/RESULTS.md)。
-
-结果分四类：
-
-1. **编译期折叠（34~55×）**：静态类型够用时这些内置直接在编译期算掉，循环
-   里几乎免费——`isinstance` / `setattr` / `issubclass` / `callable` /
-   `hasattr` / `getattr` / `type` / `id`。
-2. **整数路径（19~35×）**：`len` / `abs` / `bool` / `range` / `pow` / `sum` /
-   `min` / `max` / `hash` / `ord` / `reversed`。
-3. **字符串格式化与容器构造（1.6~4.5×）**：`hex` / `bin` / `oct` / `repr` /
-   `format` / `str` / `float` / `chr` 走运行时的通用实现，`list` / `tuple` /
-   `set` / `frozenset` / `dict` / `map` 的拷贝建表也贵。
-4. **其余**：`filter` 16.7×、`int` 15.4×、`round` 13.0×、`all` 10.1×、
-   `print` 3.8~11.4×（I/O 主导）、`any` 7.2×、`next` 5.1×、`complex` 4.9×、
-   `open` 1.1×（系统调用主导）。
-
-`sorted` / `enumerate` / `zip` 在 0.87 / 0.88 之后也追上了：
-
-| 内置 | 相对 CPython | 做法 |
-|---|---|---|
-| `sorted` | 约 1.1× | 0.87 换成 Timsort（稳定 + 自适应）；两边都是 C 实现的 Timsort，天花板就是打平 |
-| `enumerate` | 约 30.9× | 0.88 在 `for` 里脱糖成计数循环，不再建 `[下标, 值]` 的元组表 |
-| `zip` | 约 43.2× | 0.88 在 `for` 里脱糖成双游标，不再建元组表 |
-
-注意：脱糖只覆盖 `for` 循环。`e = enumerate(xs)` / `list(zip(a, b))` 这种
-当普通值用的写法仍然物化成列表（可以 `len`、下标），和以前一样。
-
-### range 是惰性对象
-
-`range(...)` 返回的是惰性对象（类型 `range[int]`）：只存起点、终点、步长，
-元素按需算。`len(r)` / `r[i]` / `x in r` / `for x in r` / 推导式都不物化，
-`range(10**9)` 只占几十字节。`list(r)` / `tuple(r)` / `sorted(r)` 这类需要
-真列表时才物化。`repr(r)` 是 `"range(0, 10)"`，和 CPython 一样。
-
-（以前 `range` 作为值使用会实体化成整数列表，`r = range(10**9)` 就是当场
-造 10 亿个元素、8GB 内存。现在没有这个坑了。）
-
-还剩一处差异：
-
-- **range 不可变**：`r[0] = 1` 在 PyAdamas 是**编译期**报错（类型检查就拦住），
-  CPython 是运行期 `TypeError`。range 也没有 list 的那些方法。
-
-错误措辞按 CPython 对齐了：`min()/max()` 空序列是
-`min() iterable argument is empty`，不可变对象的赋值是
-`'tuple' object does not support item assignment` 这种 CPython 原话
-（类型名不带参数）。
+> 0.470/0.480 时代的旧性能细节（`-O0` 相对 CPython 倍数、逐个内置函数对比、`range` 惰性对象说明）
+> 已逐字归档到 [archive/compat-perf-0.480.md](archive/compat-perf-0.480.md)。
+> `range` 的当前语义见 [language.md](language.md) 与本页 §一 `range` 行。

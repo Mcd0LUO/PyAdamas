@@ -1,26 +1,37 @@
 # PyAdamas 测试与全闸门指南
 
-**每轮改动后请跑 `bash tools/checkall.sh --full`，不要手写命令。**
+**日常回归用 `bash tools/checkall.sh --quick`；发版/大改用 `--full`。不要手写这些命令。**
 
 ## 一键全闸门：tools/checkall.sh
 
-checkall.sh 把日常要手动跑的 5-6 条命令合成一条，输出汇总表（含每项耗时与总耗时），任一项失败非零退出。
+checkall.sh 把闸门合成一条命令，输出汇总表（每项状态 + 耗时 + 总耗时），任一项失败非零退出。`--full` 共 8 道闸门。
 
 ```bash
-bash tools/checkall.sh                 # --full（默认）：全部闸门
-bash tools/checkall.sh --quick         # 日常：套件 + difftest + check_size
-bash tools/checkall.sh --perf          # 只采集/比对 -O2 指令数基线
-bash tools/checkall.sh --jobs 8        # 覆盖并行度（默认 16，上限 16）
-bash tools/checkall.sh --write-baseline  # !! 人工确认后才用：覆盖基线文件
+bash tools/checkall.sh --full --jobs 8    # 发版/大改（不带参数时默认就是 --full）
+bash tools/checkall.sh --quick            # 日常：1 构建 + 2 套件 + 3 difftest + 4 check_size
+bash tools/checkall.sh --perf             # 只采集/比对 -O2 指令数基线（不跑构建闸门、不跑套件）
+bash tools/checkall.sh --jobs 8           # 覆盖并行度（默认 16，上限 16）
+bash tools/checkall.sh --no-build         # 已手工构建过：跳过第 1 步（等价 CHECKALL_SKIP_BUILD=1）
+bash tools/checkall.sh --asan             # 显式 opt-in：套件阶段给生成代码开 ASan（默认关）
+bash tools/checkall.sh --write-baseline   # !! 人工确认后才用：覆盖 tools/perf_baseline.txt
 ```
 
 ### 三种模式
 
 | 模式 | 闸门 | 用途 |
 |---|---|---|
-| --full（默认） | 1 增量构建 + 2 套件 + 3 difftest + 4 check_size + 5 12基准x3档输出 + 6 向量化自检（默认 vs `VECT=0`，原来的 SIMD 变体闸门随 0.480 删特化改成这个）+ 7 git 状态 + 8 性能基线比对（LSP 冒烟 0.469 起已迁出） | 提交前 / CI |
-| --quick | 2 套件 + 3 difftest + 4 check_size（可用 CHECKALL_SKIP_BUILD=1 跳过构建） | 日常快速回归 |
+| --full（默认） | 1 构建 + 2 套件 + 3 difftest + 4 check_size + 5 12 基准 × 3 档（-O0/-O1/-O2）输出与 CPython 逐字节比对 + 6 向量化自检（默认 vs `PYADAMAS_VECT=0`；0.483 起替代已删除的 SIMD 变体闸门）+ 7 git 状态 + 8 性能基线比对 | 发版/大改 |
+| --quick | 1 构建 + 2 套件 + 3 difftest + 4 check_size（**含构建**，--no-build / CHECKALL_SKIP_BUILD=1 可跳） | 日常合并 |
 | --perf | 只跑性能基线的采集与比对 | 排查性能变化 / 验证告警 |
+
+`--asan` 不是独立模式，是给套件阶段加装 ASan，可与 `--full` / `--quick` 组合（`--perf` 不含套件，等于无效开关）。
+
+各闸门实际做什么：
+
+- **2 套件**：`tests/run_tests.sh`（正例/反例/严格/运行/未建模 + 多模块 + 缓存键等专项；本轮 603 ran ok / 0 失败。用例与目录口径见 [development.md](development.md#测试)）。
+- **3 difftest**：`tools/difftest.sh`，同一份源码在 `-O0` 与 `-O2` 下各编一次，比较**标准输出 + 退出码**；首轮 DIFF/BUILDFAIL 的用例单路复跑（超时 20s → 90s），复跑一致的记为「抖动」不算失败，任一侧编不过直接报 BUILDFAIL。
+- **4 check_size**：`tests/check_size.sh`——源文件 >1200 行失败（函数 >300 行只警告），另检查 `rtfn` 生成物一致性、分层依赖与 docs 相对链接；本轮 PASS。
+- **6 向量化自检**：`matmul` / `spectral_norm` 默认 vs `PYADAMAS_VECT=0`，默认指令数必须显著更少。
 
 ### 环境变量
 
@@ -28,12 +39,13 @@ bash tools/checkall.sh --write-baseline  # !! 人工确认后才用：覆盖基�
 |---|---|---|
 | PYADAMAS_BIN | build/lead/pyadamas | 被测编译器 |
 | SUITE_BUILD_DIR | build/gfix | 套件/difftest 的构建目录（多人共用时各设各的） |
-| CHECKALL_SKIP_BUILD | 0 | =1 跳过增量构建（已构建过时省时间） |
+| CHECKALL_SKIP_BUILD | 0 | =1 跳过第 1 步增量构建（同 `--no-build`） |
 | CHECKALL_WARN_PCT | 2 | 黄色警告阈值（%） |
 | CHECKALL_FAIL_PCT | 5 | 红色失败阈值（%） |
-| CHECKALL_PERF_REPS | 20 | 性能采集轮数（取最小） |
-| BUILD_JOBS | 4 | 构建并行度（cmake -j） |
+| CHECKALL_PERF_REPS | 3 | 性能采集轮数（取最小；脚本默认 3，不是 20） |
+| BUILD_JOBS | 4 | checkall 内 cmake 构建并行度（`cmake --build build/lead -j$BUILD_JOBS`） |
 | CHECKALL_STRICT_GIT | 0 | =1 时 git status 非空即失败（多代理会话默认只提示） |
+| PYADAMAS_TEST_JOBS | 空 | 覆盖并行度；checkall 会把它注入套件与 difftest（可被 `--jobs` 覆盖） |
 | PYADAMAS_TEST_FILTER | 空 | 套件用例过滤器（ASan 缩小范围用） |
 
 ## 并行度
@@ -45,22 +57,25 @@ bash tools/checkall.sh --write-baseline  # !! 人工确认后才用：覆盖基�
 | `tools/checkall.sh` | **16**（`--jobs N` 或 `PYADAMAS_TEST_JOBS` 覆盖） | 16（超出会被压回 16 并警告） |
 | 它内部的 cmake 构建 | `BUILD_JOBS=4` | 无 |
 | `tests/run_tests.sh`（直接跑） | **nproc** | 无 |
-| `tools/difftest.sh`（直接跑） | **nproc** | 无 |
+| `tools/difftest.sh`（直接跑） | **nproc** | 无（脚本无内建上限） |
 
-checkall 会把 `PYADAMAS_TEST_JOBS=$JOBS` 注入两个子脚本，所以走 checkall 时三者统一是 16。
-想在所有入口都用一个值，就导出 `PYADAMAS_TEST_JOBS`——三个脚本都认它。
+checkall 会把 `PYADAMAS_TEST_JOBS=$JOBS` 注入两个子脚本，所以走 checkall 时套件与 difftest 统一用同一个值。想在所有入口都用一个值，就导出 `PYADAMAS_TEST_JOBS`——三个脚本都认它。
 
-实测（2026-11-23；当时套件 420 例、difftest 392 例，当前为 469 / 440，耗时同量级、未在当前 HEAD 复测）：
+**difftest 实操建议 ≤8 路**：脚本本身默认 nproc，但 48 路并行时曾因超时/资源竞争出假 DIFF（[HANDOFF.md](HANDOFF.md) §2 记录；2026-11-27 本轮 `--jobs 8` 实测 546 个用例 / 0 不一致、29.79s）。跑整套闸门时用 `bash tools/checkall.sh --quick --jobs 8`。
 
-| 项目 | JOBS=4 | JOBS=16 | JOBS=1 |
-|---|---|---|---|
-| run_tests（现 469 例） | 46.4s（2026-11-23，420 例） | 31.9s（同上） | — |
-| difftest（现 440 例） | — | 17.6–19s（同上，392 例） | 172s（同上） |
+## 实测耗时（2026-11-27，HEAD 8099cc5）
 
-JOBS=8 套件另测 35.1s（2026-11-23，介于 4 和 16 之间）。
+`bash tools/checkall.sh --quick --jobs 8`，全部 PASS：
 
-difftest 是提速主力（172s → 19s，9 倍）；套件只有 1.4 倍（单例冷编译 120–190ms 已经很短）。
-今后要再快，方向是共享 stdlib 模块缓存而不是加并行度。
+| 闸门 | 耗时 | 备注 |
+|---|---:|---|
+| build（第 1 项） | 257s | 冷构建（cmake -j4）；增量重跑会短得多 |
+| suite | 46.83s | 603 ran ok / 0 失败 |
+| difftest | 29.79s | 546 个用例 / 0 不一致 |
+| check_size | 4.19s | PASS |
+| **TOTAL** | **1:21.10** | |
+
+> 口径：单机一次实测（2026-11-27，`--jobs 8`，0.726 树；TOTAL 是增量构建后的 `--quick`，冷构建另测约 4:17）。用例计数为 2026-11-27 最终口径（修 bug 后新增回归用例 `tests/run/rc_ctor_gc_root.py`：run 547 / difftest 546 / suite 603）；耗时列取自本轮 `--quick` 实测。JOBS 扫描与 0.470 口径的旧耗时表已轮转到 [archive/testing-status-0.470.md](archive/testing-status-0.470.md)。
 
 ## 用例命名：不再分配序号（2026-11-25 起）
 
@@ -73,24 +88,28 @@ difftest 是提速主力（172s → 19s，9 倍）；套件只有 1.4 倍（单�
 
 两条命名约束（工具按名字分支，别踩）：
 - **不要以 `f<数字>` 开头**（`f80_…` 是反例组的命名约定，`tools/difftest.sh` 会跳过）；
-- 不要叫 `180_codepoint_perf` 这类打印 wall-clock 的名字——difftest 会跳过它们。
+- 不要叫 `180_codepoint_perf` 这类打印 wall-clock 的名字——difftest 会跳过它们（`233_json_perf` 只钉正确性、不打印时间，仍参与差分）。
+
+## ctest（9 项，与 checkall 独立）
+
+`ctest --test-dir build/lead` 另跑 9 项：套件、-O0/-O1/-O2 档位、两进程并发缓存、pkg、pkg_sha256、progcache、`check --imports` 口径、GC 保守模式、traceback 行号。它们**不在 checkall 里**，改编译器/运行时后单独跑一次。清单与各脚本职责见 [development.md](development.md#测试)。
 
 ## 并发安全（多人同时跑时必读）
 
-1. difftest 必须独占：它用共享的 /tmp/pyadamas-diff-cases 和 modcache。两个 difftest 并发会互相污染，出假 timeout。checkall.sh 已内置 flock /tmp/pyadamas-difftest.lock，不需要手动加。
+1. difftest 必须独占：它写共享的编译器模块缓存（`build/<preset>/modcache`），两个 difftest 并发会互相污染、出假 timeout。checkall.sh 已内置 `flock /tmp/pyadamas-difftest.lock`，不需要手动加。
    0.471 起脚本自身也兜了一层：首轮 DIFF/BUILDFAIL 的用例会单路复跑一次（20s → 90s 超时），复跑一致的记为「抖动」单独列出、不算失败；任一侧编不过则直接报 BUILDFAIL（旧版两侧都编不过会被判成一致，即「假绿」）。
 2. 套件用独立构建目录：checkall.sh 默认用 build/gfix；多人同时跑时给每个人传不同的 SUITE_BUILD_DIR（例如 SUITE_BUILD_DIR=build/gfix-gates）。
 3. 整个闸门串行化：如果多个人要跑完整闸门，用 flock 包住整条命令：
    ```bash
    flock /tmp/pyadamas-checkall.lock bash tools/checkall.sh --full
    ```
-4. 构建：checkall.sh 用 cmake --build build/lead -j$(nproc)（ninja 自己会加锁）。不要在别人跑测试时 rebuild 到一半又跑测试。
+4. 构建：checkall.sh 用 `cmake --build build/lead -j$BUILD_JOBS`（默认 4）；不要在别人跑测试时对同一个 build 目录 rebuild 到一半又跑测试。
 
 ## ASan 政策：默认完全不跑
 
-**`--full` 和 `--quick` 都不含 ASan**。ASan 只给生成程序插桩，编译器本身不插桩；
-整套闸门的耗时主要来自编译，因此开 ASan 的墙钟与普通模式接近（469 个用例、8 作业
-上一轮实测），不要因为「会很慢」而跳过必要的 ASan 验证。
+**`--full` 和 `--quick` 都不含 ASan**；要跑就显式 `--asan`（或直接给 `tests/run_tests.sh` 设 `PYADAMAS_TEST_ASAN=1`）。
+ASan 只给生成程序插桩，编译器本身不插桩；整套闸门的耗时主要来自编译，因此开 ASan 的墙钟与普通模式接近
+（用例集相同——本轮普通模式 603 ran ok / 547 个运行用例、8 作业；ASan 未在本轮复测），不要因为「会很慢」而跳过必要的 ASan 验证。
 
 ### 什么时候真的需要 ASan
 
@@ -100,16 +119,17 @@ difftest 是提速主力（172s → 19s，9 倍）；套件只有 1.4 倍（单�
 ### 需要时的正确姿势：只跑相关用例，不要全量
 
 ```bash
-PYADAMAS_TEST_FILTER='51[67]*' PYADAMAS_TEST_ASAN=1 PYADAMAS_TEST_JOBS=16 \
+PYADAMAS_TEST_FILTER='51[67]*' PYADAMAS_TEST_ASAN=1 PYADAMAS_TEST_JOBS=8 \
     bash tests/run_tests.sh build/gfixa build/lead/pyadamas
 ```
 
 `PYADAMAS_TEST_FILTER` 是现有过滤器（按 basename 的 shell glob），先用它缩小范围。
-那 14/20 分钟就是「全量 + JOBS=1」跑出来的——别这么干；如果非要全量 ASan，用 `PYADAMAS_TEST_JOBS=16`。
+历史记录里全量 + `PYADAMAS_TEST_JOBS=1` 要跑 14–20 分钟——别这么干；如果非要全量 ASan，用 `PYADAMAS_TEST_JOBS=8`。
+套件模式下 `ASAN_OPTIONS=detect_leaks=0` 是脚本默认（GC 程序里「故意留到进程退出」的对象很多，泄漏报告会淹没 use-after-free）；要查泄漏时显式 `detect_leaks=1`。
 
 ### 性能告警与 ASan
 
-`--perf` 发现某项回退 >5% 时只报红，**不会自动触发 ASan**。
+`--perf` / `--full` 第 8 项发现某项回退 >5% 时只报红，**不会自动触发 ASan**。
 
 ## 性能基线
 
@@ -123,9 +143,9 @@ tools/perf_baseline.txt：12 个基准在 -O2 下的 perf stat -e instructions:u
 - **`perf stat -x,` 的字段顺序是 `count,unit,event,run_time,percent`**：取指令数要 `$1`，
   `$4` 是 **run_time（纳秒）**。0.4x 版本曾误取 `$4`，于是把「墙钟时间」当成了指令数，
   表现为「同一二进制指令数差 40%」「多代理并发时误报 +39%」——那不是机器噪声，是取错字段。
-- 取 3 轮最小即可：`instructions:u` 是**确定性**的，同一二进制重复跑只差几条（实测 ±0.001%）。
+- 取 3 轮最小即可（脚本默认 `CHECKALL_PERF_REPS=3`）：`instructions:u` 是**确定性**的，同一二进制重复跑只差几条（实测 ±0.001%）。
   可用 `CHECKALL_PERF_REPS` 调整。
-- 绑核（`taskset`）与 `MALLOC_ARENA_MAX=1` 只是让个别分配相关路径更稳定，对指令数判定不是必需的。
+- 绑核（`taskset`）与 `MALLOC_ARENA_MAX=1` 只是让个别分配相关路径更稳定，对指令数判定不是必需的（脚本已默认加上）。
 - 每轮 `build --rebuild -O2` 强制真编译（codegen 改动不进 modcache 键，不 rebuild 会命中旧产物——这个坑踩过两次）。
 
 ### 告警阈值
@@ -156,31 +176,7 @@ bash tools/checkall.sh --write-baseline
 - 阈值保持 +2% 警告 / +5% 失败：相对于 ±0.001% 的实际噪声这里留了很宽的余量，
   好处是能容忍「不同机器/不同 libc 下几条指令的差异」，坏处是 <2% 的真实回退看不出来（需要对比 asm 或用 `tools/opt_stats.sh`）。
 
-## 当前基线值（2026-11-23，HEAD 18cd374）
+### 当前基线值
 
-基线与 HEAD 无关，按 `tools/perf_baseline.txt`（下表只是当时快照，判定以文件为准）。
-
-| 基准 | instructions:u (-O2) |
-|---|---:|
-| binary_trees | 4,748,393 |
-| collatz | 81,504,584 |
-| fannkuch | 34,927,066 |
-| fasta | 5,956,391 |
-| fib | 130,640,135 |
-| mandelbrot | 44,080,444 |
-| matmul | 10,127,395 |
-| nbody | 109,040,726 |
-| nqueens | 339,789,107 |
-| sieve | 19,631,913 |
-| spectral_norm | 94,638,050 |
-| wordfreq | 251,337,123 |
-
-> 口径提示：这几个数字是**用户态指令数**，与「墙钟」无关。mandelbrot 的 44.08M 是 masked 向量化之后的值（原 69.31M），
-> sieve 的 19.63M 是类型推断修复 + 跨步向量化之后的值（最初 104.39M）。
-
-## 实测总耗时
-
-| 模式 | 总耗时 | 备注 |
-|---|---:|---|
-| --full | 2026-11-23 实测 76.8s（当时 9 道闸门含 LSP 冒烟；现 8 道，未在当前 HEAD 复测） | 8 道闸门，全部 PASS；469 ran ok / 440 difftest 0 不一致 / 36/36 基准逐字节一致 |
-| --quick | 2026-11-23 实测 53.1s（未在当前 HEAD 复测） | 构建+套件+difftest+check_size，全部 PASS |
+基线值与写入时间以 `tools/perf_baseline.txt` 文件头为准（12 个基准，判定以文件为准，本文不复制整表以免两处漂移）。
+最近一次写入：2026-11-24 21:23（HEAD 44ca045）。2026-11-23 的历史快照见 [archive/testing-status-0.470.md](archive/testing-status-0.470.md)。

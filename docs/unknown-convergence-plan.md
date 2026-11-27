@@ -58,7 +58,7 @@ def tokenize(src):          # src 没有注解 → 形参 unknown
    `for x in param`、传给已知签名的函数）；
 2. 先只做「形参被下标/切片」这一种（`src[i]`、`src[i:j]`），看 interp2 的 21 处降多少；
 3. 用 `PYADAMAS_TYPE_STATS=1` 前后对比作为唯一验收口径（不看墙钟、不看猜测）；
-4. 每步跑闸门（套件 602 / difftest 545-0），因为放宽推断会改变降级与生成代码。
+4. 每步跑闸门（套件 603 / difftest 546-0），因为放宽推断会改变降级与生成代码。
 
 ## 5. 风险
 
@@ -105,7 +105,7 @@ B 调用点传播：记录「形参 unknown 的函数」及其调用点；参数
 4. 验收：PYADAMAS_TYPE_STATS=1 看 interp2 的 local_unknown 从 21 降到多少。
 
 风险：这是推断放宽，错判会把 unknown 变错类型，导致静默错值。
-防线：套件 602 + difftest 545-0 必须全绿，任何 pass 数下降立即回退并记录。
+防线：套件 603 + difftest 546-0 必须全绿，任何 pass 数下降立即回退并记录。
 
 ## 8. 实现接线点（已定位到行号）
 
@@ -143,7 +143,7 @@ B 调用点传播：记录「形参 unknown 的函数」及其调用点；参数
 
 基线：local_unknown 21（tokenize 6、parser 7、ev 6）。
 目标：先降到 15 以下；同时确认 container_elem 不上升（上升说明类型变宽，是反向效果）。
-回归：套件 602、difftest 545-0 全绿；任何 pass 数下降立即回退。
+回归：套件 603、difftest 546-0 全绿；任何 pass 数下降立即回退。
 
 ## 11. 更正：interp2 的 unknown 不是「形参无注解」
 
@@ -328,4 +328,4 @@ merge 时只在所有路径都赋值才取具体类型，否则在**使用点**�
 1. Symbol 加标记（declare 时清零、merge 时按路径置位）；
 2. if 合并：一条路径赋值、另一条未赋值 -> 记 maybe_undefined；
 3. 读取（expr 的标识符解析）时若标记为 maybe_undefined 则返回 unknown；
-4. 验收：interp2 stats 降 + 套件 602 + difftest 545-0。
+4. 验收：interp2 stats 降 + 套件 603 + difftest 546-0。

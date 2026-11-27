@@ -263,4 +263,4 @@ python3 bench/compare/run_compare.py --repeat 5 matmul nbody spectral_norm
   （平均约 3%）—— **容量不是瓶颈**。第三层能带来的只是「更好的共享」（有效容量
   6 → 7–8），按此斜率上限 1–2%，而工程量接近重写分配器，**正式放弃**。
   完整实验数据见 [regalloc-architecture.md](regalloc-architecture.md) §8。
-- **全量 tag / NaN-boxing**：与本次无关，且已在 [roadmap.md](roadmap.md) 明确不做。
+- **全量 tag / NaN-boxing**：与本次无关，且已在 [next-round-plan.md](next-round-plan.md) 的「明确不做」与 [roadmap.md](roadmap.md) 的待决策里列为不做/维持。

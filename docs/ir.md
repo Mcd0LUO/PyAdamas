@@ -24,6 +24,12 @@ Python 语义里变量天生可变，循环里反复赋值是常态。一上来�
 「把 IR 转成 SSA」这件事**根本不存在**，剩下的只有「槽位那一层要不要 SSA」，
 而那一层正是上面说的、等块内寄存器缓存来消的东西。
 
+**例外：生成器/协程的 resume 函数。** 上面的统计口径是「普通函数」（无 `yield`/`await`）。
+resume 函数里挂起前把 live-in 值 retain 进堆帧槽，续跑块开头再用 `load.slot`
+装回**同一个 vreg**，因此这些 vreg 会有多个定义（`src/lower/gen_spill.cpp`；
+寄存器分配按「定义多于一次」直接独占栈槽，见 [codegen.md](codegen.md#生成器)）。
+「不做 SSA 构造」的结论不变，只是「vreg 全局单一定义」只在普通函数成立。
+
 ### 那为什么不干脆上 SSA（0.205–0.208 的取舍）
 
 把 IR 换成 SSA 是编译器领域的主流做法（LLVM、Cranelift、GCC GIMPLE 都走这条），
@@ -41,9 +47,11 @@ Python 语义里变量天生可变，循环里反复赋值是常态。一上来�
 真正的分界线是「要不要做需要精确数据流的优化」：现在的优化遍（常量折叠、
 DCE、CSE、LICM、内联、边界版本化）都是局部或结构性的，索引表够用。
 
-**这条分界线后来被走到了尽头，结论是「不需要 SSA」。** 图着色寄存器分配
+**这条分界线后来被走到了尽头，结论是「不需要 SSA」。** 图着色分配器
 （0.263，`PYADAMAS_RA_GRAPH`）直接在现有 vreg 上建冲突图就够用 —— 因为
-vreg 已经是 SSA 的，活跃区间天然精确，不需要 phi 也不需要 SSA 构造。
+vreg 在普通函数里是 SSA 形状，活跃区间天然精确，不需要 phi 也不需要 SSA 构造；
+该实验最终**判负并整段删除**（-O2 下浮点累加器跨调用活跃性算错、静默生成
+错误代码；设 `PYADAMAS_RA_GRAPH` 只留 rc=2 报错，见 regalloc.md）。
 而更进一步的「区间级所有权 / SplitKit + InlineSpiller」那一层已经**正式放弃**：
 池容量实验（`PYADAMAS_RA_POOLCAP` 把槽寄存器池 6→3）显示性能只掉 0–8%、
 均值约 3%，说明**寄存器容量不是瓶颈**，那一层的理论上限只有 1–2%。
@@ -51,14 +59,14 @@ vreg 已经是 SSA 的，活跃区间天然精确，不需要 phi 也不需要 S
 
 ## 数据结构
 
-`src/ir/ir.h`。
+`src/ir/types.h`（`src/ir/ir.h` 汇总 `ops.h` + `types.h`）。
 
 | 结构 | 说明 |
 |---|---|
 | `Inst` | 一条指令。`id`（稳定标识）+ `op` + 至多三个源操作数 `a/b/c` + `dst` + `imm/fimm/idx`（`Operand`，带 tag）+ `target/target2` + `args` + `ty` + `line`（源码行，0 表示未知） |
 | `Block` | `id`（稳定标识）+ 名字 + 指令序列，`terminated()` 判断末尾是不是跳转/分支/返回 |
 | `IRFunction` | 名字、形参、返回类型、`slot_ty`（局部槽类型）、`vreg_ty`（每个 vreg 的类型）、基本块、`env_slot`（有捕获时存闭包指针的槽） |
-| `IRGlobal` | 一个全局变量；数据段里就是一个 `.quad`，初值 0 同时也是 `None` |
+| `IRGlobal` | 一个全局变量；数据段（`.bss`）里就是一个 8 字节槽，初值 0 同时也是 `None` |
 | `IRClass` | 名字、vtable（槽 → 函数下标）、`vtable_ext`（来自导入基类的槽 → 导出方法符号）、字段数（含继承）、`field_heap`（每个字段是否堆类型，供析构器使用）、`qualname`（模块限定类名）、`mro`（C3 顺序；>=0 本地类下标，<0 表示 ext_bases 下标取反）、`ext_bases`（导入祖先的 vtable/own_slots 符号与限定名）、`own_slots`（本类声明的全部槽，含别名） |
 | `IRExtern` / `IRExternVar` | `cimport` 的 C 函数/全局变量：符号、`CKind` 形参与返回、结构体 ABI、回调签名下标、可变参数标记；同一符号可按调用点以不同 `CKind` 编组 |
 | `IRModule` | 函数表、全局表、字符串池、类表、C 互操作表（`externs` / `extern_vars` / `cb_sigs`）、`entry`（顶层代码编译成的函数下标） |
@@ -106,6 +114,8 @@ struct Operand {
 
 ## 指令集
 
+`IrOp` 当前共 **62** 个算子（`src/ir/ops.h`，2026-11-27 HEAD）；下表按语义分组列出全部算子，`call.rt` 的 `DictTryGet` 融合形态单列一行。
+
 `ty` 一律是结果类型；没有结果的指令（`store.*`、`call.rt` 到 void 函数、`jump`）`dst == kNoReg`。
 
 | 指令 | 操作数 | 语义 | 后端 |
@@ -114,6 +124,7 @@ struct Operand {
 | `const.float dst, fimm` | `fimm: double` | `dst = fimm` | `movabsq` + `movq` + `movsd` |
 | `const.str dst, idx` | `idx: 字符串池` | `dst = &str_obj[idx]` | `leaq .LstrN(%rip)` |
 | `const.none dst` | — | `dst = 0` | `xorl` 或直接存 0 |
+| `const.big dst, idx` | `idx: bigs 下标` | `dst = &bigs[idx]`（永生 BigInt 静态对象 `.LbigN`；十进制串编译期转 limb） | `leaq .LbigN(%rip)` + 补 `BIG` tag |
 | `func.addr dst, idx` | `idx: 函数号` | `dst = &static_closure`（无捕获函数值） | `leaq .LclosN(%rip)` |
 | `func.code dst, idx` | `idx: 函数号` | `dst = 裸代码地址`（只给 `closure.new` 用） | `leaq .LfN(%rip)` |
 | `mov dst, a` | — | `dst = a` | 两条 `movq`。降级路径不产生；内联遍用它做参数复制，后端照常搬一条 |
@@ -130,14 +141,17 @@ struct Operand {
 | `index.get dst, a, b` | — | `dst = a[b]` | list/tuple 内联快路径，str 走 `pa_str_char_at` |
 | `index.get.unchecked dst, a, b` | — | 同 `index.get`，但调用方已证明 `0 <= b < len(a)` | 直接读 `data`，无边界分支 |
 | `index.set a, b, c` | — | `a[b] = c` | `pa_list_set` |
+| `index.set.unchecked a, b, c` | — | 同 `index.set`，但调用方已证明 `0 <= b < len(a)`，跳过边界比较与负下标归一化 | 直接写 `data`；优化器已证循环内 `elem_kind==0`（imm==1，0.335）时还可退化成纯 `mov`（不读旧值、不发 RC） |
 | `len dst, a` | — | `dst = len(a)` | 一条 `movq (%rax), %rax` |
-| `obj.new dst, imm` | `imm: 类下标` | 分配对象并写入 vtable 指针；析构器取自 `IRClass::field_heap` | `call pa_obj_new` + `leaq .LvtN`；`.LvtN` 前有 5 字类元数据 |
+| `obj.new dst, imm` | `imm: 类下标` | 分配对象并把 vtable 指针写进 payload`+0`；dtor/gcrel 来自类元数据 | `call pa_obj_new`（0.694 起 dtor/gcrel 传 NULL，运行期按 `payload[0] → vt → meta[8]/[9]` 取）+ `leaq .LvtN`；`.LvtN` 前有 **10 字**类元数据（`src/backend/codegen.cpp` 的 `.Lvtmeta` 发射：MRO 表、类编号、vtable、own_slots、限定名、动态属性槽偏移、dunder 槽表、0.531 第 8 字跨模块稳定 cid、0.694 第 9/10 字 dtor/gcrel） |
 | `class.addr dst, imm` | `imm: 类下标` | `dst = &classes[imm].vtable`；类对象记录 vtable 用 | `leaq .LvtN(%rip), %rax` |
 | `global.addr dst, idx` | `idx: 全局下标` | `dst = &globals[idx]`；外部 vtable/方法符号取地址 | `leaq <symbol>(%rip), %rax` |
 | `struct.new dst, imm` | `imm: payload 字节数` | 分配 `[RC 头][payload]`，字段清零 | `call pa_struct_new` |
 | `struct.copy dst, a` | `imm: 字节数` | `dst = a` 的独立副本（纯字节 `memcpy`） | `call pa_struct_copy` |
 | `field.get dst, a, imm` | `imm: 字节偏移` | `dst = a->field`；宽度取指令的 `fwidth`（`bool` 1 字节，其余 8） | `movzbq` / `movq off(%rax)` |
 | `field.set a, imm, b` | `imm: 字节偏移` | `a->field = b`；宽度同上 | `movb` / `movq %rcx, off(%rax)` |
+| `ptr.load dst, a, b` | `imm: 元素宽度（1/2/4/8，作比例因子）` | `dst = *(a + b)`；宽度/符号由 `fwidth`/`funsigned`/`ty` 决定 | `leaq (%rax,%r11,w)` + `movq`/`movl`/`movzbl`…；`ptr[float32]` 单精度装后 `cvtss2sd` |
+| `ptr.store a, b, c` | `imm: 元素宽度` | `*(a + b) = c`；宽度同上 | 比例寻址 + `movb`/`movw`/`movl`/`movq`/`movsd` |
 | `vcall dst, a, args...` | `imm: vtable 槽` | `dst = a->vtable[imm](a, args...)` | 取表、取槽、间接跳转 |
 | `vcall.static dst, a, args...` | `imm: vtable 槽` | 静态方法：不传 self | 同 vcall，参数序列少一个 self |
 | `vcall.super dst, a, args...` | `imm: 槽`，`c: after 类限定名`，`b: 方法名` | 按运行期 MRO 找下一实现（after 类按限定名匹配，跨模块继承可用） | 先 `pa_super_lookup`，再照 vcall 传 self |
@@ -149,11 +163,14 @@ struct Operand {
 | `call.extern args..., imm` | `imm: externs 下标`；实参按 `cargs` 的 `CKind` 编组 | 调 `cimport` 声明的 C 函数；`ptr[T]` 接缓冲区时取 `data` | 按 SysV C ABI 编组（含结构体分类、回调跳板、变参 `%al`） |
 | `load.extern dst, imm` | `imm: extern_vars 下标` | 读 C 全局变量，按声明宽度 | `movq` / `movl` / `movzbq` 取符号 |
 | `store.extern imm, a` | 同上 | 写 C 全局变量，按声明宽度 | 按宽度写回符号 |
-| `setjmp dst, a` | `a: handler 记录` | `dst = setjmp(a)`；异常 longjmp 回来时为非 0 | `call setjmp` |
+| `setjmp dst, a` | `a: handler 记录` | `dst = setjmp(a)`；异常 longjmp 回来时为非 0（仅 setjmp 路径） | `call setjmp` |
+| `eh.begin` | — | 表驱动保护区起点：发 `<begin>` 标签并进入表驱动展开区（C 运行期抛的异常据此改走 `_Unwind`） | 发标签 + `call pa_eh_enter` |
+| `eh.end` | — | 保护区终点（开区间）：退出展开区并落 `<end>` 标签 | `call pa_eh_leave` + 发标签 |
+| `eh.landing.pad` | — | landing pad 入口：发 `<lp>` 标签；随后紧跟 `call.rt EhLand` 取展开包装 | 发标签 + 清类型 tag 侧信道（`pa_ptag_in` / `pa_ptag_len`，仅 `TYPE_TAGS` 开启时） |
 | `import.module imm` | `imm: imports 下标` | 确保模块已初始化 | `pa_import_module(ready, init)` |
 | `slot.addr dst, idx` | `idx: 槽号` | `dst = &slot`（栈槽或生成器帧槽） | `leaq off(%rbp/%r15)` |
 | `gen.new dst, imm` | `imm: generators 下标` | 分配生成器帧，写入 resume 代码和 GC release | `call pa_gen_new` |
-| `gen.set gen, s, v` | `imm: 槽号` | 创建期把实参/闭包写进帧槽 | `movq v, 8*(6+s)(gen)` |
+| `gen.set gen, s, v` | `imm: 槽号` | 创建期把实参/闭包写进帧槽 | `movq v, 8*(kGenHeader+s)(gen)`（`kGenHeader=10`，见 `src/backend/regalloc.h`） |
 | `gen.state dst` | — | 读帧 state | `movq 0(%r15)` |
 | `gen.closing dst` | — | 读帧 closing 标志 | `movq 40(%r15)` |
 | `gen.exc dst` | — | 读待注入异常 | `movq 64(%r15)` |
@@ -169,7 +186,7 @@ struct Operand {
 
 ### 运行时函数表
 
-`RtFn` 是**枚举**，后端按枚举直接生成调用，不经过符号查找，用户代码也不能引用。清单见 [runtime.md](runtime.md#函数表)。
+`RtFn` 是**枚举**，后端按枚举直接生成调用，不经过符号查找，用户代码也不能引用。权威清单是 `src/ir/rtfn.def`（当前 **708** 项，每项 `RTFN(枚举名, "运行时符号", 参数编组)`）；构建按它生成 `src/ir/rtfn.h` 的 `enum class RtFn`（`src/ir/rtfn_names.h` 名字表由 `tools/gen_rtfn.py` 生成）。[runtime.md](runtime.md#函数表) 的函数表只是常用函数汇总，不是完整清单。
 
 引用计数不走 IR 新指令，全部是 `call.rt`：`pa_rc_inc` / `pa_rc_dec`
 管堆值，`pa_rc_inc_unknown` 对类型不可见的值按堆注册表保守 retain，
@@ -182,12 +199,17 @@ struct Operand {
 `[code, n_caps, cell…]`；`Func` 是堆类型，静态闭包 rc 为永生。
 `func.code` 只在创建堆闭包时取裸代码地址，`func.addr` 一律指静态闭包。
 
-异常同样走 `call.rt` + 新指令 `setjmp`：`pa_handler_push` 压入
-`{jmp_buf, prev, temp_mark}`，`setjmp` 指令把 handler 记录交给 libc；
-`raise` 设置全局异常后 longjmp 回来，landing pad 用
-`pa_handler_leave` 清理临时栈，再用 `pa_exc_matches` /
-`pa_exc_accept` / `pa_exc_done` / `pa_exc_reraise` 分派。
-`has_handlers` 的函数关闭槽位寄存器提升，避免 longjmp 回滚变量。
+异常有两条路径。**默认是表驱动**（0.202 起）：适合的非可挂起 `try` 用
+`eh.begin` / `eh.end` 圈出 LSDA call-site 区间（分别生成 `pa_eh_enter` /
+`pa_eh_leave` 标记），`eh.landing.pad` 是 landing pad 入口，随后 `call.rt EhLand`
+取展开包装；CFI/LSDA 文本由 `src/backend/eh_emit.cpp` 发射，personality 是
+`runtime/rt_personality.c` 的 `pa_personality`（类型过滤在 phase 1）。
+**其余形态仍走 `call.rt` + `setjmp` 指令**：`pa_handler_push` 压入
+`{jmp_buf, prev, temp_mark}`，landing pad 用 `pa_handler_leave` 清理临时栈，
+再用 `pa_exc_matches` / `pa_exc_accept` / `pa_exc_done` / `pa_exc_reraise` 分派。
+永久保留 setjmp 的场景：可挂起函数（生成器/协程/异步生成器）、`try` 体内含
+`with`、富异常实例/多参 raise、Win64；`--no-zero-cost-exc` 可整体回退（永久排除清单见 `src/lower/exc.cpp` 的 `collect_zero_cost_tries`）。
+`has_handlers` 的函数（含表驱动 try）关闭槽位寄存器提升，避免展开/longjmp 回滚变量。
 
 生成器帧的布局由 `IRGenerator` 描述：`resume` 是状态机函数下标，
 `slot_heap` 标记哪些帧槽在销毁时需要 `rc_dec`，`frame_kind` 决定帧里
@@ -269,9 +291,9 @@ P0/P1/P2，O2 再加控制流与小函数优化：
 - **LoadSlot 内存别名**：加载结果块内只用一次、且变量在“读之后、第一次
   使用之前”没有再被赋值时，vreg 直接指向变量槽/寄存器，加载指令消失。
 - **浮点槽提升**：按 Load/Store 热度把 float 局部提升到 xmm8–15
-  （xmm0–7 留给参数和临时）。所有会正常返回的 call 前后统一
-  `spill_fp_slots` / `reload_fp_slots`；含 handler 的函数、生成器帧
-  不提升。
+  （xmm0–7 留给参数和临时）。跨调用代价由 `build_fp_liveness` +
+  每指令 `fp_spill_mask` 承担：只 spill「调用后还会被读」的槽（0.279 起），
+  不是每个 call 前后统一往返；含 handler 的函数、生成器帧不提升。
 - **免检查下标**：`for x in list/tuple`、推导式、`sum`/`min`/`max`/
   `any`/`all`/`print(*seq)` 的元素装载在能证明 `0 <= i < len` 时改成
   `index.get.unchecked`。普通 for 循环的元素装载紧跟在循环条件分支之后
@@ -301,16 +323,16 @@ P0/P1/P2，O2 再加控制流与小函数优化：
 2. 指令的 `dst` 类型等于 `vreg_ty[dst]`；`def()` 是唯一分配 vreg 的入口，会自动登记类型。
 3. `store.slot` / `store.global` 的值类型与目标槽类型一致——由 `coerce()` 在写入前补 `convert` 保证。
 4. 形参槽排在最前面，槽号等于形参下标（后端按这个顺序搬寄存器）。
-5. `entry` 一定指向「模块顶层代码」编译出的那个函数，名字是 `__pa_main`。
+5. `entry` 一定指向「模块顶层代码」编译出的那个函数：入口模块叫 `__pa_main`，非入口模块叫 `__pa_init`（`src/lower/lower.cpp`）。
 6. 同一条指令的 `idx` 只有一个含义，但含义由 `op` 决定（见上表）。
 7. `vcall` 的 `a` 是接收者（self），`args` 里**不含** self——后端把它装进第一个整型参数位。
 8. 类表在降级开始时就按 AST 顺序建好（父类在前），`obj.new` 的 `imm` 是 `IRModule::classes` 的下标；vtable 里 `-1` 表示该槽没填上，正常不会出现（方法编译失败时整个编译已经报错）。
-9. 非入口模块的每个类把 vtable / own_slots 以 `pyadamas$<模块>$vt$<类>` / `pyadamas$<模块>$os$<类>` 导出；导入方继承时用外部符号填 `vtable_ext`，并为每个导入祖先发一个 cid=-1 的本地 mirror 元数据（限定名参与 `isinstance`，vtable/own_slots 参与 `super()`）。
+9. 非入口模块的每个类把 vtable / own_slots 以 `pyadamas$<模块>$vt$<类>` / `pyadamas$<模块>$os$<类>` 导出；导入方继承时用外部符号填 `vtable_ext`，并为每个导入祖先发一个 cid=-1 的本地 mirror 元数据（同样是 10 字，`src/backend/codegen.cpp` 的 `.Lvtmetaext` 发射；限定名参与 `isinstance`，vtable/own_slots 参与 `super()`）。
 10. 每个已填 vtable 槽还导出裸代码符号 `pyadamas$<模块>$ms$<类>$<槽>`；导入方 vtable 必须引用这个符号而不是 `vt + 8*slot`（后者是数据槽地址）。类对象 `PyAdamasClass` 保存 cid、ctor、vtable 与限定名，动态 classmethod 用 `pa_class_ctor` / `pa_class_method` 分派。
 
 ## 降级规则
 
-`src/lower*.cpp`。
+`src/lower/`。
 
 ### 语句
 
@@ -325,10 +347,10 @@ P0/P1/P2，O2 再加控制流与小函数优化：
 | `For(序列)` | 通用：`len` + 下标 + 计数器；元素类型来自序列的元素类型 |
 | `Return` | `return a`；有声明返回类型时先 `coerce` |
 | `Break` / `Continue` | 跳到循环的 `end` / `incr` 块；先按逆序发射跨过的 with / finally / handler 清理 |
-| `With` | 每个项求值一次，调 `__enter__` 并绑定 `as`；每层一个 handler + setjmp。正常/跳转路径按逆序调 `__exit__(None,None,None)`，异常 landing 调 `__exit__(type,message,None)`，返回真值则 `exc_clear` 抑制 |
-| `Try` | 外层 handler + setjmp；正常路径 `handler_leave` 后进 `else`；异常 landing 清理临时值栈，按 handler 顺序匹配，命中后 `exc_accept` 绑定 `as e`，处理完 `exc_done`；没有匹配则 `exc_reraise` |
-| `Try(finally)` | 再用一层 handler 包住核心 try；正常、异常和提前退出路径都执行 finalbody，异常路径最后 `exc_reraise` |
-| `Raise` | `raise X` / `raise X(msg)` 调 `pa_raise`；bare `raise` 调 `pa_reraise`；只接受内置异常名 |
+| `With` | 每个项求值一次，调 `__enter__` 并绑定 `as`；`with` 仍在 handler + setjmp 路径（可能抑制异常）。正常/跳转路径按逆序调 `__exit__(None,None,None)`，异常 landing 调 `__exit__(type,message,None)`，返回真值则 `exc_clear` 抑制 |
+| `Try` | 适合表驱动的（非可挂起、无 `with`、无富异常/多参 raise；默认）发 `eh.begin`/`eh.end` + `eh.landing.pad`，类型过滤在 personality phase 1；其余走外层 handler + setjmp：正常路径 `handler_leave` 后进 `else`，异常 landing 清理临时值栈、按 handler 顺序匹配，命中后 `exc_accept` 绑定 `as e`，处理完 `exc_done`，没有匹配则 `exc_reraise` |
+| `Try(finally)` | 表驱动路径用 LSDA cleanup 帧把 finalbody 接到展开路径；其余形态再用一层 handler 包住核心 try。正常、异常和提前退出路径都执行 finalbody，异常路径最后 `exc_reraise` |
+| `Raise` | `raise X` / `raise X(msg)` 调 `pa_raise`（0.684 起常见值 raise 先走 `pa_eh_raise_prep_*` + 直接跳，见 `src/opt/exc_direct.cpp`）；bare `raise` 调 `pa_reraise`；内置与用户自定义异常类都支持，`raise ... from e` 的真实 cause 链保留老路 |
 | `Import` / `ImportFrom` | 发 `import.module` 确保模块初始化；`import m` 只登记编译期别名，`from m import x` 加载外部全局并快照到本地/全局槽 |
 | `Global` | 只影响名字解析（该名字走全局读写） |
 | `Assert` | `br cond, ok, fail`；`fail` 里拼消息后 `raise AssertionError` |
@@ -383,7 +405,7 @@ tuple 字面量；`desc` 是编译期按实参静态类型生成的一串 `i`/`f
 dict 查找，命中直接返回、未命中调用原函数并写回。两者都复用普通 IRFunction
 的帧/RC 规则，没有新增 IR 指令。
 
-**异常展开**：`try` / `with` / `finally` 各自发射 `handler_push` → `setjmp` → `branch`；landing pad 先 `handler_leave`（弹记录 + `rc_cleanup` 到记录水位），再运行 `except` 匹配 / `__exit__` / finalbody。`return` / `break` / `continue` 不经过 longjmp，而是由统一 cleanup 栈直接发射 `handler_discard`、`__exit__` 和 finalbody，因此正常退出路径仍然精确释放槽位。
+**异常展开**：默认表驱动——适合的 `try` 发 `eh.begin` / `eh.end`（LSDA call-site 区间）与 `eh.landing.pad`，LSDA/personality 由 `src/backend/eh_emit.cpp` 和 `runtime/rt_personality.c` 提供；其余形态（可挂起函数、`try` 内含 `with`、富异常/多参 raise、Win64）走 `handler_push` → `setjmp` → `branch`，landing pad 先 `handler_leave`（弹记录 + `rc_cleanup` 到记录水位），再运行 `except` 匹配 / `__exit__` / finalbody。`return` / `break` / `continue` 不经过 longjmp，而是由统一 cleanup 栈直接发射 `handler_discard`、`__exit__` 和 finalbody，因此正常退出路径仍然精确释放槽位。
 
 **模块**：模块全局带链接符号 `pyadamas$m$g$x`；外部模块全局是 `external = true` 的 `IRGlobal`，不分配存储、不进根表、出口也不释放。`import.module` 只带模块下标，符号命名由后端按模块名推导。模块顶层函数成为导出符号 `pyadamas$m$init`，返回 `None` 且不执行 `GcShutdown` / `RcShutdown`。
 
@@ -473,10 +495,12 @@ bb0 (entry):
 
 ## 加一条新指令要动哪里
 
-1. `ir/ir.h`：`IrOp` 加枚举 + `irop_name` 加名字
-2. `ir/ir.cpp`：`Inst::text()` 加打印
-3. `lower*.cpp`：产出这条指令（别忘了 `def()` 里登记类型）
-4. `backend/ops.cpp`：`gen_inst` 加 `case`（`-Wswitch` 会强制你加）
+1. `src/ir/ops.h`：`IrOp` 加枚举 + `irop_name` 加名字；若涉及新的运行时函数，先在
+   `src/ir/rtfn.def` 加一行 `RTFN(枚举名, "pa_xxx", 参数编组)` 并跑 `python3 tools/gen_rtfn.py`
+   （更新 `src/ir/rtfn_names.h`），再在 `src/ir/rtfn.h` 的 `enum class RtFn` 补类型与签名注释
+2. `src/ir/ir.cpp`：`Inst::text()` 加打印
+3. `src/lower/`：产出这条指令（别忘了 `def()` 里登记类型）
+4. `src/backend/ops.cpp`：`gen_inst` 加 `case`（`-Wswitch` 会强制你加）
 5. `docs/ir.md`：指令表加一行，`docs/codegen.md` 说明生成策略
 
 漏掉第 4 步编译不过，这正是当初把 `op` 做成 `enum class` 而不是字符串的原因。

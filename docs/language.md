@@ -13,10 +13,10 @@ PyAdamas 借 Python 的语法外壳，但**不是 CPython 的实现**：语义�
 | 续行 | 括号内隐式续行；行尾 `\` 显式续行 |
 | 注释 | `#` 到行尾；`# type: ignore` 一类注释不特殊处理 |
 | 数字 | 十进制 / `0x` / `0o` / `0b`，支持 `_` 分隔；浮点支持 `.5`、`5.`、指数；`j` 后缀是复数字面量（0.74 起支持） |
-| 字符串 | 单/双/三引号，前缀 `r` `b` `f` `rb` `br` `rf` `fr` 任意顺序组合；相邻字面量自动拼接（`str` / f-string / `bytes` 各自成组，`bytes` 不能与 `str` 混拼） |
+| 字符串 | 单/双/三引号，前缀 `r` `b` `f` `rb` `br` `rf` `fr` 任意顺序组合；`t` 前缀（可带 `r`）是 t-string，结果类型是 `Template`（见「t-string」）。相邻字面量自动拼接（`str` / f-string / `bytes` 各自成组，`bytes` 不能与 `str` 混拼） |
 | f-string | 按 PEP 701 解析：同引号嵌套、自文档化 `f"{x=}"`、spec 里再嵌 `{}` 都支持；format spec 支持 fill/align/sign/`0`/width/precision/类型 `d,b,o,x,X,f,e,E,g,G,%` 与 `!s/!r/!a` |
 
-有几处词法层就拒绝，因为语义没有对应物：超出 int64 的整数、`0x1L` 这类 Python 2 写法。（`bytes` 字面量 0.79 起支持，运行时复用 `str` 的表示。）
+词法层拒绝的是语义没有对应物的 Python 2 写法（`0x1L` 这类）；超出 int64 的十进制字面量不再一律拒绝：超过 `u64` 的推成 `big`（`print(123456789012345678901234567890)` 可用），落在 i64..u64 之间的只在 `u64` / `big` 上下文消费，其他默认 `int` 上下文仍报 `integer literal too large for int64`。进制前缀字面量（`0x`/`0o`/`0b`）从 0.726 起走同一套规则：超过 `u64` 推成 `big`，i64..u64 只在 `u64`/`big` 上下文消费（此前按有符号溢出静默截断）。（`bytes` 字面量 0.79 起支持，运行时复用 `str` 的表示。）
 
 `\N{NAME}` 是个特殊处理：词法层整体吞掉（否则 `{` 会被当成 f-string 的替换字段），但不查 Unicode 名字表，字符串里保留原文。
 
@@ -34,9 +34,9 @@ PyAdamas 借 Python 的语法外壳，但**不是 CPython 的实现**：语义�
 
 ### 表达式
 
-支持：常量、名字、二元/一元运算、布尔短路、链式比较、条件表达式、调用（位置 + 关键字 + `*` / `**` 展开）、下标（读与写）、切片（读与赋值）、列表/元组/字典/集合字面量、列表/集合/字典推导式（含 `async for`）、生成器表达式（惰性）、`in` / `not in`、f-string、`lambda`、海象运算符、`range()`、`yield`、`yield from`、`await`、用户类的属性读与写、用户类的方法调用。
+支持：常量、名字、二元/一元运算、布尔短路、链式比较、条件表达式、调用（位置 + 关键字 + `*` / `**` 展开）、下标（读与写）、切片（读与赋值）、列表/元组/字典/集合字面量、列表/集合/字典推导式（含 `async for`）、生成器表达式（惰性）、`in` / `not in`、f-string、t-string、`lambda`、海象运算符、`range()`、`yield`、`yield from`、`await`、用户类的属性读与写、用户类的方法调用。
 
-没有代码生成的：内置类型上的属性访问（除 `list.append` / `list.pop` 两个特例）。
+内置类型上的属性访问支持的是方法白名单（见「容器方法」「字符串方法」等小节）。白名单外的写法没有代码生成：大多在 `check` 阶段就报「没有该属性」；少数 `check` 认得的数值属性（如 `int.real` / `int.imag` / `int.numerator`）到 `build` 才报 `attribute access is only supported as a method call`。
 
 ## 类型系统
 
@@ -44,10 +44,13 @@ PyAdamas 借 Python 的语法外壳，但**不是 CPython 的实现**：语义�
 
 | 类型 | 说明 |
 |---|---|
-| `int` | 64 位有符号，溢出回绕（不升格为任意精度） |
+| `int` | 64 位有符号，溢出回绕（不升格为任意精度）；`i64` 是它的别名 |
+| `big` | 任意精度整数（堆对象，无溢出回绕）；超过 `int` / `u64` 范围的十进制字面量推成 `big`（见「词法」） |
+| `i8` / `i16` / `i32` / `u8` / `u16` / `u32` / `u64` | 定宽整数（`i64` 见上）；C 别名 `char` / `short` / `long` / `uchar` / `ushort` / `uint` / `ulong`；与 `int` 混合运算按 C 式提升（见「整数宽度、溢出与位运算」），写回定宽要显式 `cast_*` |
 | `float` | IEEE 双精度 |
 | `bool` | `int` 的子类型，机器上是 0/1 |
 | `str` | 不可变 UTF-8 字符串；长度按码点缓存，`len` O(1) |
+| `bytes` | 不可变字节串；与 `str` 共用运行期结构，长度 / 索引 / 切片 / 方法按字节（见「bytes」） |
 | `list[T]` | 动态数组，元素 8 字节槽 |
 | `range[int]` | 惰性序列：只存边界，元素按需算（`range(10**9)` 不占内存） |
 | `tuple[...]` | 定长元组；`tuple[T, ...]` 表示变长 |
@@ -59,6 +62,7 @@ PyAdamas 借 Python 的语法外壳，但**不是 CPython 的实现**：语义�
 | `task[T]` | `asyncio.create_task` 调度的任务；`await` 得到 `T`，有 `done()` / `cancel()` |
 | `asyncgen[T]` | `async def` + `yield` 的异步生成器；`async for` 或 `asend` / `athrow` / `__anext__` / `aclose` |
 | `future[T]` | `asyncio.Future`；可多等待，`set_result` 之后可 `await`/`result` |
+| `file` | `open()` / 文件描述符返回的文件对象（见「文件」）；跨模块接口按 `unknown` 编码 |
 | `类名` | 类实例；字段布局与 vtable 在编译期确定 |
 | `结构体名` | `struct` 值类型；字段按 C 规则布局，赋值/传参/返回都复制 |
 | `set[T]` / `dict[K, V]` | 堆上的哈希表；`set` 复用 `dict`（值恒 0），保留插入顺序 |
@@ -270,7 +274,7 @@ mods = {x % 3 for x in range(10)}
 `next()` 就出 0。`range` 本身也是惰性对象（类型 `range[int]`，只存边界），
 `range(10**9)` 只占几十字节，`len` / 下标 / `in` / 推导式都不物化；
 `list(r)` / `tuple(r)` 这类需要真列表的操作才实体化，详见
-[compatibility.md](compatibility.md#range-是惰性对象)。
+[compatibility.md](compatibility.md#一语义差异故意的)。
 
 ```python
 total = sum(x * x for x in range(1000))     # 不建中间列表
@@ -651,7 +655,7 @@ fd 读写和线程安全的事件循环未支持；Future 回调是同步调用�
 ### 内存与生命周期
 
 堆值（字符串、列表、元组、字典、集合、类实例、闭包）用**引用计数**自动
-回收，语言层看不到 `free` 或析构函数。
+回收；语言层没有手动 `free`，析构只由可选的 `__del__` 触发（0.539 起，见下文）。
 
 - 赋值、传参、返回、字段/列表写入都会给堆值增加一个引用；变量覆盖、
   离开作用域时释放旧引用。
@@ -666,9 +670,8 @@ fd 读写和线程安全的事件循环未支持；Future 回调是同步调用�
   精确计数；GC 会保守扫描、把不可达对象回收，但「指向仍有其它根的对象」
   的计数可能虚高，要到后续轮次才回收。这是「宁可延迟回收，不可误收」的
   取舍。
-- 没有 `__del__`、`weakref` 或手动释放；对象什么时候真正释放不可观察。
-  GC 是 stop-the-world 的分代收集（minor trial-deletion + major 标记-清扫），
-  根由帧记录登记，没有增量/并发。
+- 有可选的 `__del__`（0.539 起，见「`__del__`」小节），但没有 `weakref` 或手动释放；除 `__del__` 的调用时机外，对象什么时候真正释放不可观察。
+  GC 默认是 stop-the-world 的分代收集（minor trial-deletion + major 标记-清扫），根由帧记录登记；增量标记（`PYADAMAS_GC_INCR_MARK`）与后台标记线程（`PYADAMAS_GC_THREAD`）是 opt-in 开关，默认关（见 [experiment-switches.md](experiment-switches.md)）。
 
 ### 字典与集合
 
@@ -856,7 +859,7 @@ class Config:
 
 不支持：给实例上的类属性赋值（`obj.x = v` 会要求新建实例属性，而对象
 布局是编译期定死的）、`super(C, self)`。`__init__` 之外的构造协议
-（`__new__`）也没有；容器/迭代协议个别面（如 `__del__`、弱引用）未建模。
+（`__new__`）也没有；弱引用未建模（`__del__` 已支持，见「`__del__`」小节）。
 
 类本身可以当值用：`f = Point`、传参、`f.__name__`、`print(f)`、
 `isinstance(x, f)` 都支持，类名在运行期是一个类对象单例；导入类也可
@@ -1261,7 +1264,7 @@ code generator yet」，不会再退化成调用空指针。
 
 异常构造器可以当值用：`e = ValueError("bad")`；`raise e` 抛这个实例，
 `raise ValueError("bad")` 等价。自定义异常类支持继承内置异常或另一个
-自定义异常，类体目前只允许 `pass` / 文档字符串：
+自定义异常；类体可以是**富类体**——字段、方法、`__init__` 都可用（0.167 起，实例是普通 vtable 对象，`raise` 与 `except ... as e` 走真实例）。与 CPython 的差异：富异常实例不继承内置异常值的 `args`（`e.args` 在 `check` 阶段报没有该属性），`str()` 走默认对象文本（如 `<E object>`）而不是继承的消息（见 [compatibility.md](compatibility.md)）。只写 `pass` / 文档字符串的自定义异常仍是扁平异常值，`e.args` / `str(e)` 与内置异常一致。两种类体都允许：
 
 ```python
 class MyError(ValueError):
@@ -1866,13 +1869,13 @@ def bad(n: int) -> Generator:          # 裸名：产出类型是 unknown
 
 **语法层**（`check` 就报错）：
 
-- 超出 int64 的整数
+- 默认 `int` 上下文里的超大十进制字面量：i64..u64 范围（如 `print(9223372036854775808)`）报 `integer literal too large for int64`；定宽标注装不下字面量也报错（如 `x: i8 = 200`）。超过 u64 的十进制字面量推成 `big`，不算拒绝（见「词法」）。
 - `await` 在函数外、`break` 在循环外
 - Python 2 遗留写法（`0x1L`、`lambda (a, b):`、`except X, e`）
 - PEP 695 泛型语法（`class C[T]:`）
 - 类：方法缺 `self`、字段赋值类型不符、访问不存在的字段或方法（`self.xxx` 与外部基类的成员除外）
 
-**代码生成层**（`check` 通过，`build` 报错）：容器转标量（`int([1, 2])`、`str({})`）、通过 unknown 函数值的 `*` / `**` 展开、`*` 位于固定形参之前且不是定长 tuple、非异常类名当异常用、动态 classmethod 的方法值、导入基类的非字面量字段默认值。异步生成器有 `asend`/`athrow`/`__anext__`/`aclose`。自定义异常类目前只支持 `pass` 类体（字段/方法会被拒绝）。match 额外拒绝：unknown 值上的数值/list/dict/tuple/set 内置类型模式。
+**代码生成层**（`check` 通过，`build` 报错）：通过 unknown 函数值的 `*` / `**` 展开、`*` 位于固定形参之前且不是定长 tuple、非异常类名当异常用（`raise` 一个非异常类）、动态 / 跨模块 classmethod 的方法值（如 `k = C; k.cm`）、导入基类的非字面量字段默认值（待复核）、match 里 unknown 值上的数值/list/dict/tuple/set 内置类型模式。容器转标量（`int([1, 2])`、`str({})`）不在这里——它在 `check` 阶段就报错，见上。
 
 为什么这么分层：前端宽、后端严。`check` 的定位是「语法和类型有没有明显毛病」，可以对任意 Python 文件跑；`build` 才是「这门语言现在能不能编译它」。
 

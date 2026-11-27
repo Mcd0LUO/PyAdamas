@@ -1,177 +1,195 @@
-# 下一阶段路线图（0.471 起）
+# 当前轮路线图（0.72x 起）
 
-> 基线：**0.470**（`8557f7a`），2026-11-24。本页取代
-> [iteration-roadmap.md](iteration-roadmap.md)（那是 0.356 基线的一轮计划，保留作历史），
-> 与 [roadmap.md](roadmap.md)（阶段记录 + 技术债）和 [HANDOFF.md](HANDOFF.md)（时点快照）
-> 分工不同：**这里只排接下来做什么、按什么顺序、怎么算做完**。
+> 基线：**HEAD `8099cc5`**（2026-11-27）。本页取代
+> [archive/round-0.471-0.518.md](archive/round-0.471-0.518.md)（0.471–0.518 的旧计划；其 P0/P1/P2/P3
+> 与并行分工已全部结账，完成/判负概览见归档文件头）。
+> 与 [roadmap.md](roadmap.md)（阶段记录 + 技术债）分工不同：**这里只排现在做什么、按什么顺序、怎么算做完**。
+> 时点快照看 [HANDOFF.md](HANDOFF.md)。
 >
-> 数字口径：标 `[实测]` 的是本页写作时在仓库里跑出来的；标 `[文档]` 的是
-> CHANGELOG/HANDOFF 记录的上一轮闸门结果；标 `[待复测]` 的还没在当前 HEAD 上重新取证。
+> 数字口径：`[实测]` = 2026-11-27 在本仓库跑出来的（命令与耗时见 §0）；`[记录]` = CHANGELOG
+> 或设计文档的既有记录；`[待复测]` = 还没在当前 HEAD 取证。**不写没跑过的数字**。
 
 ## 0. 基线
 
 | 项 | 值 |
 |---|---|
-| 版本 / HEAD | 0.470 / `8557f7a` |
-| 闸门 | 普通 + ASan 套件 **469 ran ok / 0 失败**，difftest **440 / 0**，O0/O1/O2 全过 [文档] |
-| 用例规模 | `tests/run` 441、`tests/fail` 91、正例 12、`strict` 7、`unsupported` 1、`tests/modules` 23 目录 [实测] |
-| 规模检查 | 仍失败：`src/typecheck/typecheck.cpp` 1227、`src/cimport/cdecl_parse.cpp` 1271 [实测] |
-| 基准 | 12 例 × -O0/-O1/-O2 输出 36/36 与 CPython 一致；obj_dispatch 292.5 ms（Codon 2.56×）[文档] |
-| 已知负收益方向 | SSA 化、图着色/第三层 RA、堆槽提升、IVSR、dict 末次查找缓存、槽 SSA、`RA_SPLIT` |
+| HEAD | `8099cc5`（2026-11-27 22:18）[实测] |
+| 版本 | CHANGELOG 顶格 **0.726**；`build/lead/pyadamas deps --json` 实测 `compiler.version=0.726`、`module_abi=2`。0.724/0.725 是两次文档/量测提交，已在 CHANGELOG 0.726 条目里说明[实测/记录] |
+| 本轮闸门 | `bash tools/checkall.sh --quick --jobs 8`（2026-11-27 23:2x，HEAD `8099cc5`）**全部 PASS**：冷构建 257s（cmake -j4）；随后 `--quick` 全绿：增量构建 0.29s、suite **603 ran ok / 0 失败**（46.83s）、difftest **546 个用例 / 0 不一致**（29.79s）、check_size 通过（4.19s）、TOTAL 1:21.10 [实测]。`--full` 的 8 道闸门（含 12 基准×3 档输出、向量化自检、perf 基线）本轮未跑，口径见 [testing.md](testing.md) |
+| ctest | 9 项（最近 CHANGELOG 记录 9/9）：`pyadamas_suite` / `opt_levels` / `cache_race` / `pkg_sha256` / `pkg` / `progcache` / `check_imports` / `gc_conservative` / `traceback_lines` [记录] |
+| 用例规模 | `tests/run` 547、`tests/fail` 103、`tests/*.py` 13、`tests/strict` 20、`tests/unsupported` 1、`tests/modules` 51 个目录、`tests/run` 内 `*_perf` 2、`tests/exc` 3 个目录 [实测 ls 计数，2026-11-27]。**注意**：suite 603 是 `run_tests.sh` 自身口径（run 547 + modules 51 + cdecl/cfi/module-map 等），与单独 `ls` 的 547/103 不是同一口径，不要混用 |
+| 前端基线 | `bash tools/frontend_baseline.sh`（CPython 3.14 标准库 626 个 `.py`，2026-11-27）：syntax **626/626**、default **507/626**、old **509/626**、imports **173/626** [实测]。文件数与 CPython 版本会变，引用必须带脚本 + 日期/版本 |
+| 对象/帧布局 | RC 头 **32B**（0.695；`rc:u32` + 永生哨兵 `0x80000000`，负载指针在头之后）；`str` 负载 40B、`list` 48B、`range` 32B；生成器帧头 `kGenHeader=10`（槽从 `8*(10+s)` 起）；函数入口与循环头 `.p2align 5`（32 字节；旧的 16 字节口径已作废）[记录] |
+| 实验开关 | VECT 默认开（12 基准 5 命中：matmul −86.5%、spectral_norm −59.6%、sieve −51.9%、nbody −45.2%、mandelbrot −36.3%）；`LOOP_OPT=3` 默认；TYPE_TAGS 按需自动开（源码出现 `isinstance` 就开）；`BORROW_OPT` / `RA_OPT` / `VECT_FASTFLOAT` opt-in；`PYADAMAS_GC_INCR_MARK` / `PYADAMAS_GC_BARRIER` / `PYADAMAS_GC_THREAD` opt-in（默认关）；`RA_SPLIT` / `RA_GRAPH` / `SIMD` 已删（残留 rc=2 报错文案）[记录] |
+| CHANGELOG 断档 | 0.559–0.632 在 2026-11-26 的文件回退中丢失，只留 `git log --oneline 0.559..0.632` 与 [refactor-plan.md](refactor-plan.md) [记录] |
 
-**当前最贵的三个单点**（延续 HANDOFF §5 的判断）：
-1. obj_dispatch 内层循环 ~11 周期/轮，约 18 条 RC inc/dec + 3 次 vtable 比较；
-2. 8 个基准的向量化全部止步于前置门（体块规模 / 循环形状 / 调用屏障，见
-   [vectorization-coverage.md](vectorization-coverage.md)）；
-3. 前端能力面还有两类「编译期就拒绝、但用户天天写」的构造（`Fraction`/`Decimal`
-   与 `int` 的混合运算、装饰后的 `__iter__`）。容器装精确数值已验证可用
-   （`list[Fraction]`/`dict[str, Fraction]` 实测可读写与迭代）。
+**当前三条工作线**（摘自 CHANGELOG 0.7xx 与 [unknown-convergence.md](unknown-convergence.md)）：
 
-## 1. P0 —— 0.471：先把账平掉
+1. **unknown 收敛（当前主线，§1）**：瓶颈是「泛型函数 + 分别编译」；`heapq` 的 `nlargest`/`nsmallest`/`merge`
+   是 container 基准 14/18 unknown append 的来源；0.719–0.722 局部推断修法全部回退，0.725 实测模块内调用点填洞也不生效。
+2. **GC 并发 B 路线阶段 2（次主线，§2.1–2.2）**：后台标记线程可运行、正确、20/20 稳定，但比同步标记慢约 24%，默认关。
+3. **RC 头 32B（已收口，§2.3）**：0.695 落地，gcbench RSS 41.7 → 34.8 MB（−16.6%）。
 
-| # | 任务 | 为什么现在 | 验收 |
+## 1. 当前主线：unknown 收敛（泛型 + 分别编译）
+
+**结论**（[unknown-convergence.md](unknown-convergence.md) §1、§6）：unknown 的主要代价不来自「局部变量推不出来」，
+而来自「泛型函数 + 分别编译」。实测 container 基准的 14/18 unknown 元素 append 全部来自 `stdlib/heapq.py` 的泛型函数
+（`nlargest`/`nsmallest`/`merge`：裸 `list` 形参 → 元素类型是洞；分别编译下调用点填的是接口副本，改不到已编译的函数体）。
+0.719–0.722 的三次局部推断修法全部回退（套件分别 600/602、600/602、598/602，静默错值），0.723 否定「`Symbol::ty` /
+`read_ty` 分离」的前提；**0.725 又实测出：连模块内调用点填洞都没有反映到函数体**（§8）。
+
+唯一值得做的方向：**让泛型函数在分别编译下拿到实参类型**（§6）。分三步，每步独立可回退：
+
+| # | 任务 | 验收 | 来源 / 风险 |
 |---|---|---|---|
-| 1 | **文档漂移收口**（并行：hy4flash-free 子代理，只改 `.md`） | 0.470 的文档改动还躺在工作区；`index.md` 的「当前状态 0.446 / 420 ran ok」、`testing.md` 的闸门表（仍算 LSP 冒烟）、`roadmap.md` 的「当前状态 0.300」与 5 文件超限清单、README 的验证表与「异常用 setjmp」、`compatibility.md`/`development.md` 的用例计数、`codegen.md` 的异常展开一节，全部落后 | 每个数字都能用页内给出的命令复现；`docs/index.md` 文档地图补齐（`big-landing.md`、`testing.md`、本页）；不新增未验证数字 |
-| 2 | **0.470 文档提交** | 与 #1 同批 `git add`，一次提交，避免版本号与文档分叉 | `CHANGELOG` 顶格版本 = `git log` 最新版本 = 0.470；提交后工作区干净 |
-| 3 | **pya-lsp 0.3.x 落地**（并行：LSP 子代理，独立仓库） | 该仓库有 791 行未提交改动（0.3.0 作用域感知补全 + 0.3.1 prepareRename/documentChanges），冒烟声称 276 条 | 本地构建 + 冒烟 ≥276 全过；CHANGELOG/README 同步；本地提交，不 push |
-| 4 | ~~**difftest 假绿治理**~~ **已完成（0.471）** | 默认 nproc 并行时 tarfile 组偶发超时假 DIFF；两侧都编不过时还会被判「一致」（假绿） | 编译/运行分开记退出码 → BUILDFAIL；首轮不一致自动单路复跑（20s→90s），抖动单独列出不计失败。48 路连续 2 次 440/0 |
+| 1.1 | **先查「模块内填洞为什么没生效」**（三步排查，都是小改动、可单点验证）：① `xs: list` 解析出的 `p.ty` 到底是 `fresh_hole` 还是 `t_unknown()`——两者混淆时 `ty_contains_hole` 判假，`fill_holes_recursive` 不会被调用；② 即使填了 `p.ty`、置了 `sig_dirty`，worklist 重查 `funcdef_impl` 时是否重新声明了形参作用域；③ 重查后 `cur_->vars[xs]` 是否已是 `list[int]`（加一行调试打印即可确认） | 用 §8 的最小复现（见下）跑 `PYADAMAS_TYPE_STATS=1`，先确认 `f.x`/`f.ks` 当前确实出现在 `local_unknown`/`container_elem` 统计里；只做排查、不改行为，套件 603 + difftest 546-0 保持全绿 | [unknown-convergence.md](unknown-convergence.md) §8 三个排查入口；第 1 步确认前**不要动跨模块接口** |
+| 1.2 | **模块内接线**：按 1.1 的定位修「调用点填洞 → `sig_dirty` → 函数体重查」这条链路（机制已存在：`src/typecheck/call.cpp:229` 的 `fill_holes_recursive` + worklist，但实测不生效） | 最小复现的 `f.x`/`f.ks` 从 stats 中消失（或至少元素类型不再是洞）；container 基准的 unknown 元素 append 开始下降；套件 603 + difftest 546-0 | 同上；这是推断放宽，错判会静默错值——difftest + 套件是唯一防线，先小步、可独立回退 |
+| 1.3 | **跨模块收敛（独立一版）**：接口里携带「形参洞是否已被调用点填充」的信息，编译顺序上双方都能收敛；需 bump `kModuleAbiVersion`（当前 `deps --json` 实测 `module_abi=2`，bump 后旧 modcache 才会失效） | 验收线（§6.3）：**container 的 unknown 元素 append 从 14 降到个位数**；套件 603 + difftest 546-0 全绿；旧 modcache 必须判失效 | [unknown-convergence.md](unknown-convergence.md) §6.1–6.3；⚠️ 改接口格式是独立版本的量，不与 1.2 同批 |
 
-## 2. P1 —— 0.472–0.474：性能，一版一件事
+最小复现与当前实测（§8，逐字口径）：
 
-按杠杆排序，**每项独立成版，闸门全绿才进下一项**。
+```python
+def f(xs: list) -> int:        # 裸 list -> 元素是洞
+    ks: list = []
+    for x in xs:               # x 仍是 unknown
+        ks.append(x)
+    return len(ks)
 
-| 顺序 | 任务 | 杠杆 | 验收 / 风险 |
+def main() -> int:
+    data: list[int] = [1, 2, 3]
+    return f(data)             # 实参 list[int]，洞应被填成 int
+```
+
+`PYADAMAS_TYPE_STATS=1` 结果：`cat=container_elem count=2 examples=f.out,f.ks`、
+`cat=local_unknown count=2 examples=f.y,f.x`——**连模块内的调用点填洞都没有反映到函数体**。
+
+不要再试（已证伪，理由见文档）：
+
+- 修局部变量推断本身（0.719–0.722）：套件三次都掉到 598–600/602，静默错值（[unknown-convergence.md](unknown-convergence.md) §5）；
+- `Symbol::ty` / `read_ty` 分离（0.723）：前提被反汇编数据否定（interp2 的 `local_unknown` 只带来 1/49 的未知元素 append，是非问题）；
+- 调 pacer 改善并发 GC 的 24% 回退（0.723）：与保守扫描/跨核冷访问无因果。
+
+## 2. 次主线：GC 并发（阶段 2）与 RC 头 32B
+
+### 2.1 现状与决策：阶段 2 默认关
+
+三层状态的准确说法（[concurrent-cycle-gc-design.md](concurrent-cycle-gc-design.md)「现状实测」那节的 §8.2）：
+
+| 机制 | 现状 | 是否并发 |
+|---|---|---|
+| 清扫分片（`GC_SWEEP_BUDGET`） | 已实现，分配点推进 | ❌ 与 mutator 同线程，只是**分片**不是**并发** |
+| 标记分片（`PYADAMAS_GC_INCR_MARK=1`） | 已实现并验收（0.700） | ❌ 同线程，**增量**不是**并发**；吞吐 −32%~−52% |
+| 后台标记线程（阶段 2，`PYADAMAS_GC_THREAD=1`） | 已实现（0.705–0.711） | ✅ 真并发；20/20 次收集无崩溃，但**比同步标记慢约 24%**，默认关 |
+
+**决策：保持默认关（opt-in）**。24% 来自保守扫描与两核冷访问（标记表查表 + 两核各自 cache miss），
+不是原子操作/false sharing；Go 每个槽都有精确类型、我们的 unknown 域是保守扫描——这是设计差异，不是可优化掉的浪费（§9.4）。
+默认路径仍是同步标记 + 增量清扫（安全 fallback）。
+
+### 2.2 重启顺序（§9.5）
+
+1. 先量**保守扫描次数 / 标记对象总数**（§9.4 的量化前提）；
+2. pacer 改进（控制标记推进速率，不只控制触发时机）——⚠️ 0.723 的补充判断：pacer 与 24% 无因果，
+   调它不改变这些 cache miss，所以这步必须在第 1 步量化之后重新评估，**不能当既定收益**；
+3. 线程常驻 + 条件变量（实测只值 0.76ms，但结构更干净）。
+
+不要再尝试（已判负）：
+
+- **标记位搬出对象头**（0.710 按符号归因：cache miss 分散在 libc free、标记表查找、扫描三处，不在标记位那里）；
+- **给保守路径加「先读对象头」的头部快路径**（0.711：19 个用例失败、3 个段错误——保守扫描收到的可能是任意机器字，读头即读野指针）。
+
+立项口径（§8.5）：收益只对 **GC 重负载/大堆场景** 可测（`13_gc`、`174_gc_construct_roots`、大堆 churn、10k VT），
+**不能用 12 个热基准讲故事**；测量用 abbench 15 轮（停顿下降可测、吞吐回归 <2% 噪声级）；同步标记基线始终保留为 fallback。
+
+### 2.3 RC 头 32B：已收口
+
+- **现状** [记录]：RC 头 32 字节（0.695）：`next`/`prev` 16B + `rc:u32`（永生哨兵 `0x80000000`）
+  + `size:u32` + `kind:u8` + `marked:u8`（6 个 GC 标志位）+ `pad:u16` + `young_idx:u32`；负载指针在头之后，
+  不再有 64 字节头。gcbench RSS 41.7 MB → 34.8 MB（−16.6%），12 基准 instructions warn=0/fail=0。
+- **后续待办：无**。`pad:u16` 不要再用来做标记/集合下标快路径（0.711 判负）；48B 头不再评估（32B 已落地、
+  阶段①收益已拿到，[mem-rc-header.md](mem-rc-header.md) 的 48 字节评估属历史口径）。
+- **纪律**：再动头布局必须读每处「输出 raw offset」的代码，不能靠 grep `vt - 8` 之类模式（0.693/0.695 的教训）。
+
+## 3. 能力面剩余（旧 P2 结转）
+
+旧 P2 的 3.1–3.13 到 0.518 基本结账（完成/判负见归档文件头）；仍开放或需要交接的只有下面几项（含 3.6 留下的 P0-b 尾巴）。
+**都不是当前主线**：只有 §1/§2 清空后才排期。
+
+| 项 | 状态 | 说明 / 接手口径 | 来源 |
 |---|---|---|---|
-| 2.1 | **RC 借用扩展到「入口全局根 + append-only 根」**（obj_dispatch）——**落地（0.474，opt-in）** | ~8–15% → 实测 **-32.7%** | 所有权分析 fail-closed；ASan 全量 + `tests/run` 语料对拍 + CPython 对拍；abbench 15 轮中位数优于基线 >3.5%（A/A 噪声）。**红线**：全局槽是 GC 根，不允许留悬垂借用；先降级成帧槽再借用。**0.474 结果**：未降级成帧槽，改用「入口私有全局候选 + PrivateGlobal 根 + 出口零化」；obj_dispatch 300.59→202.24 ms（-32.7%）、dict_wordfreq -6.5%、sort_struct -2.6%、其余 15 例 asm 逐字节不变；普通/ASan 套件 470/0、difftest 441/0、CPython 18/18；新增 566。细节见 [borrow-loop-design.md](borrow-loop-design.md) §9。门控仍默认关 |
-| 2.2 | ~~浮点槽提升的作用域放宽~~ **判负（0.472）** | 无（前提不成立） | **已判负**：浮点**槽**从 0.279 起就没有「整函数无调用」门禁——跨调用代价由 `build_fp_liveness` + 每指令 `fp_spill_mask` 只 spill「调用后还要读」的槽承担，即「活跃区间不跨调用」判据早已实现。`__pa_main` 的 `bb12` 在 **IR** 里有 `load.slot s5`，但 asm/objdump 里 `total` 在 `%xmm8`（`addsd %xmm7,%xmm8`，循环内零槽访存；-O1、VECT=0 同）。唯一的无调用门禁管的是**跨块浮点 vreg**（nbody 上已实测负收益）。nbody 的 dx/dy/dz/d2/mag 跨 `math.sqrt`，必须 spill；要消掉得内联 `sqrtsd`，另立一项 |
-| 2.3 | **入口私有全局提升的红利回收（复测即可，不立项）**——**复测完成（0.472）** | 已基本兑现，剩余可能 ≈0 | **已测**：spectral_norm 的 `__pa_main` 内层循环 `bb12` 里没有任何 `load.global`——`u`/`v`/`N` 已被外提成 vreg（`%59`/`%60`/`%61`），剩下的 `load.global g4/g5` 只在 10 次的外层循环里。fannkuch/fasta 的 `load.global` 也从 0.300 口径的 13/19 降到 9/15。**结论：A 的完整形态（分配器候选集扩到标量 global）对这三个基准没有剩余空间，不需要再做；瓶颈已转移到浮点槽与循环体本身** |
-| 2.4 | **`PYADAMAS_RA_OPT` 默认化决策**——**已决（0.475）：保持 opt-in** | 实测 12 基准上已无收益 | 15 轮 × 两窗实测：realistic -0.2%、classic +1.8%（反号），asm 真变化的 3 例里 nqueens +8.5% 是回退；判据不成立 → 默认关。理由与数据见 [ra-opt-design.md](ra-opt-design.md) §6 |
-| 2.5 | **虚调用守卫（函数指针比较）**——**已做**（0.496 实现指针比较；0.518 让守卫看穿多继承 thunk，MI 虚调用 5M 循环 40ms → 23ms） | ~5–10%（MI 实测 −42%） | 2.1（0.474）落地后 obj_dispatch 内层循环 25 条指令里守卫占 ~10 条（3 次 vtable 比较 + 3 条 `leaq`），把「vtable 地址比较」换成「函数指针比较」可把 Square/Rect 合并成 2 个候选、省 1 条 `leaq`+`cmp`+`jcc`（估 ~3 条/25 ≈ 10% 指令）。**未做**：安全论证要重写「同一实现被多类继承」的候选合并（Square 继承 Rect.area），且必须先用 `objdump` + `idq.dsb_uops` 证明收益不是布局假象——需要独立一版的时间预算。下一步：在 `src/backend/vcall_inline.cpp` 的守卫候选键上按实现指针去重，跑 DSB 计数 + 15 轮 A/B |
+| **包管理 P0-b** | **开放，但用户明确排除本阶段** | P0-a 已落地（0.473）。剩余四条：版本进 mangling + 接口记包坐标（需一次 ABI bump，会改符号/汇编）、`check --imports` 接包映射、本地模块与包同名报冲突、provider 侧 `modules` 声明。按 [AGENTS.md](../AGENTS.md) §0，包管理与 pya-lsp 一律放到最后 | [package-management-design.md](package-management-design.md) 附录「落地记录（P0-a）」与偏差表；[nightly-2026-11-25.md](nightly-2026-11-25.md) §5 |
+| **前端基线维护** | 开放（持续项） | 每轮前端/类型检查改动后跑 `bash tools/frontend_baseline.sh`，四口径数字必须带「脚本 + 日期/CPython 版本」；当前 [实测] 626 个 `.py`：syntax 626/626、default 507/626、old 509/626、imports 173/626。目标：按失败簇修 top-3，**不要只刷数字** | [frontend-gaps.md](frontend-gaps.md)（失败簇 top-10、修法清单与状态）、[compatibility.md](compatibility.md) |
+| **stdlib 缺口** | 开放、按需 | 旧账两本：51 模块矩阵（0.350 口径：34 可用 / 17 缺失，[stdlib-gaps.md](stdlib-gaps.md)）；原生模块成员 0.517 口径剩 85 项（0.518 还有 fd/系统对象/sys 常量三块在途，之后未重新汇总，[frontend-gaps.md](frontend-gaps.md) §8.5）。**两本都是旧口径，立项前先重测**；多数缺口要新运行期面，纯 stdlib 补不了 | 同上 |
+| **asyncio 边角** | 开放、低优先 | asyncio 是原生 C 实现；支持面见 [language.md](language.md) 的 asyncio 一节，边界见 [compatibility.md](compatibility.md)「协程 / Task / Future」行。两处口径不完全一致，**立项前先做一次对账再看缺口清单**（不要直接照抄旧页的「边角」说法） | [language.md](language.md)、[compatibility.md](compatibility.md) |
+| **异常 traceback** | 行号已修；其余是**明确边界，不是待办** | 0.494 修了未捕获回溯的抛出点行号（ctest `pyadamas_traceback_lines`）。剩余列号、`__traceback__` 对象、逻辑帧链，均在 [compatibility.md](compatibility.md) 的「异常对象 traceback / 列号」一节记为「不修/延后」并给了原因（帧数=物理栈，-O2 内联后只剩一帧）。除非用户要求，不立项 | [compatibility.md](compatibility.md)（异常对象 traceback / 列号）、[lang-gaps-landing.md](lang-gaps-landing.md) 块3 已知边界 |
+| **字符串码点语义 S3** | 开放 | S1+S2 已实现（0.185），S3 未做；缺口清单（`re` 的码点步进/下标换算、格式化宽度、文件 I/O 单位、非 ASCII 大小写与类别）见 [str-codepoints.md](str-codepoints.md) §8.2。⚠️ 该文写作于 0.38x，对象布局/行号引用前以 [runtime.md](runtime.md) 为准 | [str-codepoints.md](str-codepoints.md) §4.3、§8.2 |
+| **增量重编** | **已闭环（0.478 完成 1–3）** | 整程序产物缓存 + `run` 复用 + 缓存键确定性均已落地；第 4 项（内嵌汇编器/链接器）明确不做（见 §4）。不是待办 | 归档 §8.1、[compile-speed.md](compile-speed.md) |
+| **编译器侧候选**（泛型体按元素类型特化 / 循环内字符串 builder） | **未立项**（先取证再立项） | 证据（heapq 62.7 → 18.3 ms、textwrap 968.7 → 547.2 ms）与立项门槛逐字保留在[归档 §8.3](archive/round-0.471-0.518.md#83-编译器侧候选由标准库轮提出先取证再立项)。两者都要求「≥2 个真实 stdlib 模块各 ≥20% / 只对可证明无别名的循环生效，fail-closed」，否则不做 | 归档 §8.3 |
 
-> 纪律：profile 只用来找候选，abbench 定生死；任何「改操作数形态」的 pass 都要回头
-> 检查消费该形态的后端融合（0.470 的 7% 回退就是这么来的）。
+另：**多继承 vtable thunk 的守卫按 (class, base) 分组**是已知的小性能项（只影响多继承代码，
+[nightly-2026-11-25.md](nightly-2026-11-25.md) §5），不是能力缺口，未排期。
 
-## 3. P2 —— 0.475+：能力面
+## 4. 明确不做
 
-| 顺序 | 任务 | 证据 | 验收 |
-|---|---|---|---|
-| 3.1 | **精确算术的用户可用性**：`Fraction`/`Decimal` 与 `int`/`float` 混合运算 | 实测 `Fraction(1,3) * 3`、`f + 1`、`Decimal("1.1") * 3` 均编译期报 `unsupported operand type(s)`——`__mul__(self, o: Fraction)` 的静态签名不接受 int | 构造/四则/比较/格式化与 CPython 对拍（含中间乘积超 i64）；小整数旧用例不退；先给设计取舍（改 stdlib 签名走 unknown 动态分派，还是在类型检查里做数值提升） |
-| 3.2 | **big 剩余缺口按当前版本重测** | `big-landing.md` 写于 0.357 候选期，已过时：实测 `dict[big,int]` 键、`list[big].sort()`、`%`/`//`/比较都可用 | 重跑 big-landing 的「尚未完成」清单，逐项标 已支持/仍拒绝；只补真实缺口（sum/min/max、divmod、三参 pow、两参 round、容器键/排序的静态可判定 case） |
-| 3.3 | **pya-lsp 反馈的编译器缺口** | pya-lsp（独立仓库）的 `LANGUAGE_GAPS.md`：二进制 `file.read(n)` 返回 str、`check` 不解析模块成员（默认 `check` 的 `module_lookup_` 为空、只声明 unknown；`--imports` 才解析，且 0.502 已修它的 UAF）、无 `asyncio.TimeoutError` | 每条缺口给最小复现 + 修复 + 回归用例；优先 `file.read` 的语义含糊（返回类型与 `open("rb")` 矛盾） |
-| 3.4 | **前端基线重测** | 最后一次完整口径是 0.171（501/596），之后过了 300 个版本，标准库通过与失败分布都变了 | 当前 HEAD 重跑 Debian CPython 3.13.5 口径，刷新 [compatibility.md](compatibility.md) 的数字；按失败簇修 top-3（不要只刷数字） |
-| 3.5 | **三项已知语义缺口**，按用户可见度排 | 装饰后的 `__iter__`（内建迭代路径不查类属性）、未初始化变量读 0（需哨兵/数据流）、异常对象 traceback/列号 | 每项要么修，要么在 compatibility.md 写成明确限制并附最小复现；不允许「文档承诺但不可用」 |
-| 3.6 | ~~**包管理 P0 切片**~~ **P0-a 已完成（0.473）** | `pyadamas.toml`（最小 TOML 子集）/ `pyadamas.lock`（SHA-256 树哈希）/ `resolve` / `--locked` / 锁派生 ModuleMap 全部落地，`tests/pkg` 56 项 + ctest | 六条验收全过（见 [package-management-design.md](package-management-design.md) 附录「落地记录（P0-a）」）。**P0-b 剩余**：版本进 mangling 与接口坐标（需一次 ABI bump，会改符号/汇编，单独一版）、`check --imports` 接包映射、本地模块与包同名报冲突、provider 侧 `modules` 声明 |
-| 3.7 | ~~**修 `from pkg import sub` 后调用子模块函数的 SIGSEGV**~~ **已修（0.477）**：根因是子模块别名登记时漏发 `import.module`，init 未跑 → 函数全局为 0 → `call 0`；修法是登记前 `ensure_module_init(child)`。回归 `tests/modules/from_pkg_sub/` | 最小复现：`pkg/__init__.py` + `pkg/sub.py`（`def hi() -> int: return 7`），`from pkg import sub; print(sub.hi())` → **rc=139**；而 `import pkg.sub as s; s.hi()`、`from pkg.sub import hi; hi()`、`from pkg import sub`（不调用）都正常。0.473 之前的基线同样崩 | 先加 `tests/run` 回归（当前会崩，先写成 fail 用例或等修复后加），ASan 下定位 `src/lower/module/import.cpp` 的绑定/降级路径；修复后套件与 difftest 全绿 |
-| 3.8 | **类体里的「方法别名」写法**：`class A: def f(self) ...; __str__ = f`（CPython stdlib 里非常常见，如 `_weakrefset.py` 的 `__sub__ = difference`、`doctest.py` 的 `__str__ = shortDescription`）。0.486 的 strict names 把 25 个 stdlib 文件暴露成 check 红——**这些文件 build 同样拒绝**（不是 check 独有的误杀，但与 CPython 不符） | 最小复现 3 行，`check`/`build` 都报 `undefined name 'f'`；`--lenient-names` 放行。根因待定位：typecheck 的类体符号登记时机（`def` 是否在语句结束时才进类作用域，导致后续 `__x__ = f` 看不到） | 修好后这 25 个文件的 check 通过率应回到 81.1% 一档；修不了就判负并写清「类体求值顺序 vs 静态登记」的取舍 |
-| 3.9 | **多继承基类方法的字段偏移错误（静默算错）**：`class C(B, A)`（A 不是第一个基类）时，A 的方法里读 `self.x` 用的是 **A 自己的字段偏移**，读到的是 B 的字段。实测 `cb.get()` 返回 **20**（CPython 10），但 `cb.x` 属性访问**是对的**（10）——偏移只在「方法体内的 self 字段访问」这条路径上算错 | 最小复现 10 行：两个基类各带字段、`C(B, A)` 在 `__init__` 里给两字段赋不同值，再调 A 的方法读 A 的字段 | 修法二选一：①调用非首基类方法时给 `self` 加基址偏移（thunk）；②方法体内字段偏移走运行期表。修好前多继承只能当「首基类字段 + 无状态 mixin」用，必须写进 compatibility.md；分析与修法选型见 [mi-layout.md](mi-layout.md) |
-| 3.10 | **`PYADAMAS_GC_CONSERVATIVE=1` 下 `161_gc_conservative_equiv` 段错误**（既有，rc=139）：在 d6937be 的纯净构建上同样复现，与 0.497 的索引改造无关 | 复现：`PYADAMAS_GC_CONSERVATIVE=1 build/lead/pyadamas run tests/run/161_gc_conservative_equiv.py` | 先定位是保守模式漏标导致提前回收，还是索引/堆链在该模式下的不一致；保守模式是「回退路径」，但段错误意味着它现在不可用，要么修好要么明确标注不可用并下线开关 |
-| 3.11 | **窄化的三类假阳性**：① walrus、② `isinstance` —— **已修**（`narrow_name_of` / `narrow_isinstance`，628 默认口径 495 → 500）；③ 模块级「先定义后初始化」—— 模块级未标注名字不再因分支里的 None 并回 Optional（另有 3 个文件转绿；`multiprocessing/util.py` 的条件定义仍是 `int \| None`）。剩余 4 个文件的根因不同（容器占位元素 / 推断返回 None），逐条记在 [type-narrowing.md](type-narrowing.md#已修的三类假阳性0501分支-fe3) | 回归：`tests/run/narrow_walrus_isinstance.py`（并进 opt_levels -O0/-O1/-O2） | 已落地 |
-| 3.12 | **`if xs:` 对空 list 在 `-O0` 下崩溃** —— **不可复现**：-O0/-O1/-O2 × list/dict/set/str/tuple × 20+ 形状全绿，0.498 构建同样不崩。回归 `tests/run/empty_container_truth.py` 进 `tests/opt_levels.sh`（ctest 覆盖三档） | 顺带发现**真实**既有崩溃：`check --imports` 在循环 import 上栈溢出（`enc_sig` 无递归保护），记在 type-narrowing.md | 判负（不可复现） |
-| 3.13 | ~~**`check --imports` 在循环 import 上崩溃**~~ **已修（0.502）**：根因**不是栈溢出**，而是 `TypeChecker::check()` 重查轮的 heap-use-after-free（`*this = std::move(next)` 析构旧 `ClassInfo`，`Type::cls` 裸指针跨轮仍被引用）。修法：`retired_classes_` 保留上一代 + `enc_*` 递归上限；628 文件 `--imports` 623/623 不再崩，通过数 155 → 164 | 复现（修前）：`check --imports sched.py` → rc=139 | 教训：接口编码崩在深 import 图上时，先怀疑所有权/生命周期，再怀疑递归 |
-
-**3.x 结账（0.484–0.490）**：
-
-- **3.1 判负（0.489）**：`Fraction`/`Decimal` 与 `int`/`big` 的混合运算**不再支持**。0.487 试过「stdlib 里 union 形参 + `isinstance` 分派」，但 `isinstance` 无法区分未装箱 double 与 int/big（同为裸字），运行期必落到构造函数、把位模式当 BigInt 指针读（静默算错、每次结果不同）→ 回退。正解二选一：①类型检查层数值提升（每个运算符点插 `Fraction(int)`）；②联合类型加运行期标签。两者都是独立一层，不是 stdlib 能修的。
-- **3.2 部分落地（0.488）**：重测确认 `dict[big]`/`set`/`sort`/`sum`/`min`/`max`/`%`/`//`/比较**早已可用**；`divmod` 落地（与 CPython 逐字节一致，含负数与除零；顺带修掉 big 的 `Bin{FloorDiv,Mod}` 静默发 `idivq` 的段错误，改走 `pa_big_floordiv/pa_big_mod`）；`round(x, 2)` 与 `pow(x, y, m)` 判负（要新增 `pa_big_round` / `pa_big_pow_mod`）。
-- **3.3 三条落地 + 一条判负（0.484/0.486）**：模块属性检查（`--imports` opt-in）、`asyncio.TimeoutError`、`check` 报模块级未定义名（默认开，`--lenient-names` 逃生口）；二进制 `file.read(n)` 仍返回 str，判负并给三步改法。
-- **3.4 完成（0.485）**：CPython 3.14.4 标准库 628 文件，语法 623/628（99.2%）、旧口径类型 505/623（81.1%）、默认口径 480/623（77.0%）、`--imports` 155/623；失败簇 top-10 与 top-3 判负已归档。
-- **3.5 三项全负（0.490）**：`for` 对装饰/未装饰 `__iter__` 都能跑（**路线图原前提有误**），真正缺口是 `list(obj)`/`sorted(obj)` 等内置构造函数只认内建容器；未初始化变量读 0（槽位零初始化，要 init 位或确定性赋值分析）；异常 traceback 只有单帧、无列号、无 `__traceback__`（行号可修，其余判负）。
-
-> 前端缺口与 unknown 来源的总账见 [frontend-gaps.md](frontend-gaps.md)（基线数字、失败簇、修法清单与状态）。
-
-## 4. P3 —— 工程债（0.483 结账）
-
-1. ~~拆两个超限文件~~ **已完成（0.483）**：`typecheck/typecheck.cpp` 1227 → 1017（注解解析拆到 `typecheck/annotation.cpp`）、`cimport/cdecl_parse.cpp` 1271 → 1116（常量表达式求值拆到 `cimport/cdecl_eval.cpp`）。**`tests/check_size.sh` 首次全绿**（全仓库 0 超限，`ALLOW_FILES` 仍为空）。12 基准 `instructions:u` 与 0.482 逐项 ±0.00%，证明拆 TU 不改代码生成。
-2. ~~CHANGELOG 轮转~~ **已完成（0.483）**：0.100–0.199（97 版本 / 2183 行）→ `docs/archive/changelog-0.100-0.199.md`；根 CHANGELOG 7753 行 / 282 版本，末尾留指针，`archive/README.md` 与 `docs/index.md` 同步。
-3. ~~文档地图扩容~~ **已完成（0.483）**：主表之外新增「其余设计与落地记录（按主题）」，把此前未挂的 30+ 篇按六个主题分组挂上；新增开关登记表 `experiment-switches.md` 也在地图里。
-4. **提交前跑 `CHECKALL_STRICT_GIT=1`**：作为流程约定保留（多代理会话默认只提示）。0.483 提交前已按此验证工作区干净；闸门本身不改代码。
-
-## 5. 明确不做
-
-沿用已判负结论，不要再立项（理由见对应文档，不要当成待办）：
+### 4.1 沿用旧页结论（不要立项）
 
 | 方向 | 文档 |
 |---|---|
-| SSA 化 / 槽位 SSA | [ir.md](ir.md#为什么不是-ssa) |
+| SSA 化 / 槽位 SSA | [ir.md](ir.md)、[regalloc.md](regalloc.md) |
 | 图着色分配 / LiveInterval 第三层 / 块级分裂 | [regalloc.md](regalloc.md)、[regalloc-architecture.md](regalloc-architecture.md) |
 | 堆槽提升、IVSR、批量 dec 永生范围检查、dict 末次查找缓存 | [heap-slot-promotion.md](heap-slot-promotion.md)、[ivsr-negative-result.md](ivsr-negative-result.md) |
 | 范围版本化边界消除（克隆阶段回退） | [bounds-elimination-attempt.md](bounds-elimination-attempt.md) |
 | cpybridge 产品化（协议完备 / IPC 性能 / 关键字参数） | 只作**逃生口**：`from python import …` 仅用于迫不得已的场景，不投产品化；限制写进 [cpybridge-design.md](cpybridge-design.md)（2026-11-24 定） |
 
-## 6. 每轮闸门（缺一不可）
+### 4.2 0.47x–0.72x 新增判负（不要重试）
+
+| 方向 | 结论 / 证据 | 文档 |
+|---|---|---|
+| 装饰器保留原签名 | 0.500：`@contextmanager`/`@singledispatch`/`@types.coroutine` 真的改变签名或返回类型；628 口径 500 → 496 | [frontend-gaps.md](frontend-gaps.md) §8.3 |
+| `Sequence`/`Iterable` → 函数体内 `list[T]` | 0.506：类型层全绿但降级层跟着变，`sum_iter({6,7})` 输出 `0 0`（CPython `13 6`）——静默错值 | [frontend-gaps.md](frontend-gaps.md) §8.7、[nightly-2026-11-25.md](nightly-2026-11-25.md) §4 |
+| `Fraction`/`Decimal` 与 `int`/`big` 混合运算 | 0.489 判负：`isinstance` 无法区分未装箱 double 与 int/big，运行期把位模式当 BigInt 指针读 | 归档 §3.x 结账、[frontend-gaps.md](frontend-gaps.md) §5 |
+| `random` 分布逐字节 / `sys.getsizeof` / `functools.total_ordering` | 0.511 三项判负（算法链要逐字节复刻 / 实现细节不可比 / 编译期合成比较方法，弄错就是静默错值） | [nightly-2026-11-25.md](nightly-2026-11-25.md) §4 |
+| 定值分析的 if 接线（三次尝试） | 0.719–0.722：套件 600/602、600/602、598/602；根因是槽类型决定存储/读取转换，要让具体类型穿过 if 合并需要独立的读取视图 | [unknown-convergence.md](unknown-convergence.md) §5、CHANGELOG 0.722 |
+| `Symbol::ty` / `read_ty` 分离、pacer 改善并发 GC | 0.723：前者前提被反汇编数据否定，后者与 24% 无因果 | CHANGELOG 0.723 |
+| GC 标记位外移 / 保守路径头部快路径 | 0.710 按符号归因证明 miss 不集中在标记位；0.711 用 `pad:u16` 的快路径 19 用例失败 + 3 段错误 | [concurrent-cycle-gc-design.md](concurrent-cycle-gc-design.md) §9.5 |
+| P1-A 槽号 vcall 去虚拟化 | 0.530 候选未合并：按槽号跨类匹配不健全（合并后两个用例 OUTPUT DIFF），且 12 基准 IR 里 0 个 VCall、收益为零 | [experiment-switches.md](experiment-switches.md)「P1-A」 |
+| 内嵌汇编器/链接器 | 0.478 定：另一个量级的工程，先让产物缓存把收益上限量出来（已量到热构建 23ms，扣启动 11ms） | 归档 §8.1 第 4 项 |
+| 48 字节 RC 头 | 0.673 收尾结论：两个硬冲突（`marked` 还要存 young 下标；RSS 只 −6.7%），合流到 32 字节一步 | [mem-rc-header.md](mem-rc-header.md)、CHANGELOG 0.673 |
+
+## 5. 每轮闸门（缺一不可）
 
 ```bash
+# 日常：构建 + 套件 + difftest + check_size（tools/checkall.sh --quick）
+flock /tmp/pyadamas-checkall.lock bash tools/checkall.sh --quick --jobs 8
+
+# 提交前 / 大改：8 道闸门（构建 / 套件 / difftest / check_size / 12 基准×3 档输出 /
+# 向量化自检 / git 状态 / perf 基线）
 flock /tmp/pyadamas-checkall.lock bash tools/checkall.sh --full --jobs 8
-PYADAMAS_TEST_ASAN=1 PYADAMAS_TEST_JOBS=8 bash tests/run_tests.sh build/lead build/lead/pyadamas   # 仅当触及 runtime/ 或 lowering 所有权
 ```
 
-- difftest 并行度 ≤8；短用例基准先 `cmp` 两侧 `mod.s` 再谈回归。
-- 所有权/RC/GC 改动：ASan 全量 + 语料对拍 + CPython 对拍，三者缺一不可（ASan 抓不到自定义池的 UAF，0.470 已吃一次）。
-- 负结论也写 CHANGELOG；撤回机制代码但保留回归测试与诊断。
+- **并行度**（[testing.md](testing.md)）：`tools/checkall.sh` 默认 16、上限 16（`--jobs N` 或
+  `PYADAMAS_TEST_JOBS` 覆盖）；它内部的 cmake 构建 `BUILD_JOBS=4`；直接跑 `tests/run_tests.sh` /
+  `tools/difftest.sh` 默认 nproc。本页示例用 `--jobs 8`（48 核机器，别打满）。
+- **独占**：difftest 必须独占（共享 `/tmp/pyadamas-diff-cases` 与 modcache；checkall 内置 flock）；
+  套件用独立构建目录（多人同时跑时各设各的 `SUITE_BUILD_DIR=build/gfix-*`）；整个闸门用
+  `flock /tmp/pyadamas-checkall.lock` 串行化（避免构建/模块缓存互相踩）。
 
-## 7. 并行分工（0.471 进行中）
-
-| 通道 | 归属 | 边界 |
+| 改动类型 | 必跑 | 说明 |
 |---|---|---|
-| P1 性能（2.3/2.2/2.1/2.4） | 子代理 `p1-perf`（主仓库） | 只动 `src/` 的性能相关部分；`build/lead` 由它独占；CHANGELOG 版本号由 lead 合并时分配 |
-| 包管理 P0-a | 子代理 `pkg-p0`（worktree `.wt/pkg-p0`，分支 `pkg-p0`） | 只动驱动层 + `tests/pkg/`；**不改生成代码**（asm 逐字节不变）；不动 CHANGELOG/HANDOFF |
-| 标准库性能与细节 | 子代理 `stdlib-opt`（worktree `.wt/stdlib-opt`，分支 `stdlib-opt`） | 只动 `stdlib/**/*.py` + 新增 `tests/run/` 用例；不动 `src/`、`runtime/`、CHANGELOG |
-| 已完成 | 文档漂移（`c7a8dbe`）、difftest 假绿/假红（0.471）、pya-lsp 0.3.x/0.4.0（`f2a5f68`/`bdc9741`）、包管理归属（`ff59eb8`） | — |
-| 主线 | lead | 文档、闸门、复核 diff、独立重跑闸门、按合并顺序分配版本号 |
+| 类型检查 / 降级 / 后端 / IR / 优化 | 套件 + **difftest（-O0 vs -O2）** | 推断放宽与优化遍的静默错值只有 difftest 能抓（§1 的唯一防线） |
+| `runtime/` 内存路径、RC/GC、所有权/cleanup | 上述 + **ASan** + 语料对拍 + CPython 对拍 | ASan 只给生成程序插桩；能过滤就先用 `PYADAMAS_TEST_FILTER` 缩小，确实要全量再用 `PYADAMAS_TEST_JOBS=16`（ASan 抓不到自定义池的 UAF，0.470 吃过一次） |
+| 只改文档/脚本/测试 | `git status` 干净即可 | 不跑测试（[AGENTS.md](../AGENTS.md) §2） |
+| 只改性能（不进生成代码语义） | abbench 15 轮中位数 + `--perf` 指令数基线 | `instructions:u` 是确定性的，别用单次墙钟判回归 |
+| 前端/类型检查接受面 | 加跑 `bash tools/frontend_baseline.sh` 四口径 | 数字带脚本 + 日期/CPython 版本 |
 
-合并顺序：**包管理 P0-a → 标准库 → P1 性能**（前两条不改生成代码，先合风险低；性能线最后，避免把 asm 口径搅在一起）。
-三条线互不修改对方的工作区；每个 worktree 自带构建目录（`.wt/*/build/...`）。
+ASan 命令（先过滤缩小范围；确认要全量再放开）：
 
-## 8. 收尾之后（0.48x）：增量重编 → 性能收尾
+```bash
+PYADAMAS_TEST_FILTER='<glob>' PYADAMAS_TEST_ASAN=1 PYADAMAS_TEST_JOBS=16 \
+    bash tests/run_tests.sh build/gfixa build/lead/pyadamas
+PYADAMAS_TEST_ASAN=1 PYADAMAS_TEST_JOBS=16 bash tests/run_tests.sh build/gfixa build/lead/pyadamas  # 确需全量时
+```
 
-> **2026-11-24 定调**：cpybridge（`from python import …`）**只作逃生口**——迫不得已才用，
-> 不做产品化（协议完备性、IPC 性能都不投）。因此「借 CPython/pip 生态」不构成「不必自己做包管理」
-> 的理由，registry 仍是包管理主线（P2）。下面两件事排在当前 P0–P3 收尾之后，顺序即优先级。
-
-### 8.1 增量重编（先做）
-
-**目标**：把「改一行 → 重新出二进制」的固定成本压下来，且不引入任何正确性风险。
-
-**现状**（口径见 [iteration-roadmap.md](iteration-roadmap.md#一次性短脚本的固定成本实测构建路径)）：hello-world 冷构建 52ms、热构建 38ms，其中 `as`≈8ms、`ld`≈9ms、编译器自身 10–15ms、两次 `sh -c` 各约 1ms。模块级缓存已经存在（manifest v3 逐字段校验，入口模块也走缓存），**真正的固定成本在汇编、链接与进程启动**，不在前端。
-
-**交付（0.478 已完成 1–3）**：
-1. ~~整程序产物缓存~~ **已落地**：键 = 每个 `.o`（含运行时对象）的内容摘要 + target ABI + `toolchain_id` + gc/asan/cc flags + cimport 链接参数；命中直接写输出，`--rebuild` 与 `PYADAMAS_NO_PROGCACHE=1` 绕过。
-2. ~~`run` 的重复执行~~ **已随 1 生效**：临时产物按内容键复用（实测 95 → 26 ms）。
-3. ~~缓存键确定性~~ **已修**：CHANGELOG 进 `CMAKE_CONFIGURE_DEPENDS`；顺带把 `toolchain_id` 的内容摘要从逐字节 FNV 改成按 64 位字混合（原来每次进程要读 151MB 的 `/proc/self/exe`，实测吃 25–30ms）。
-4. **不做**内嵌汇编器/链接器：那是另一个量级的工程，先让产物缓存把收益上限量出来。
-
-**实测（本机，5 次最小；`/bin/true` 同窗 11–12ms，是进程启动地板）**：hello 热构建 91 → **23 ms**（扣掉启动 79 → 11 ms），`run` 95 → **26 ms**；关掉缓存的构建也从 90 → 72 ms（digest 修复的独立收益）。
-
-**验收**：
-- ~~hello-world 第二次 `build` 从 38ms 量级降到 <10ms~~ **0.478 实测 23ms（扣启动 11ms）**：剩下的固定成本是进程启动本身，再往下要内嵌 as/ld；
-- 改动任一输入（源码 / 任一开关 / 编译器 / target / 依赖接口）必须 miss，并且做一次**「故意漏项」反向实验**：从键里删掉一个开关，应观察到「切换开关仍命中」的错误行为，然后修复并留下回归；
-- 复用产物后程序输出逐字节一致；两进程并发 0 损坏（复用 `tests/cache_race.sh` 的思路）；
-- 全量闸门绿（套件 469 / difftest 440 / check_size 不新增超限）。
-
-**风险**：缓存键漏项 = 静默错误（比慢更糟）；产物文件被外部改写要能检出。
-
-### 8.2 性能收尾
-
-**目标**：把性能这条线**结账**——该拿的拿完、该判负的判负、死路删掉、文档数字统一到可复现口径。
-
-**交付（2026-11-24 全部结账）**：
-1. ~~向量化缺口定论~~ **已结账（0.479，判负）**：先修正事实——当前 **5/12 命中**（mandelbrot 已被 masked 覆盖，−36.3%），仍 0 的 **7 个**逐条判负并归档：[vectorization-coverage.md](vectorization-coverage.md) §10。三条候选里 masked 已落地、嵌套无增量、调用屏障对剩余 4 个是零收益。
-2. ~~P4 删特化~~ **已删（0.480）**：模板对当前 IR 全部失配（12 基准 asm 零 `SIMD` 标记、指令数与关掉向量化逐位相同），1304 → 149 行；默认产物逐字节不变，`PYADAMAS_SIMD=1` 改为显式报错。
-3. ~~实验开关结账~~ **已完成（0.481）**：8 个开关逐个给结论，登记在 [experiment-switches.md](experiment-switches.md)（含证据、触发条件、回退方式与删除清单）。
-4. ~~基线刷新~~ **已完成（0.482）**：`tools/perf_baseline.txt` 在 HEAD 重测并人工确认后重写；四语言表 [bench/compare/RESULTS-0.480.md](../bench/compare/RESULTS-0.480.md)；Codon 九例（7 例可比）几何 0.960。
-
-**验收**：
-- `tools/checkall.sh --full` 全绿；perf 基线是「人工确认后写入」，不是为过闸门改数；
-- 文档里每个性能数字都能用页内命令复现；负结论进 CHANGELOG；
-- 没有死代码/空壳 `switch`（CONTRIBUTING 第 6 条）。
-
-### 8.3 编译器侧候选（由标准库轮提出，先取证再立项）
-
-标准库轮（`stdlib-opt` 分支）用两个真实模块把「编译器缺什么」量出来了。这两条**不是** P0–P3 的待办，
-而是最后一轮编译器优化的候选，立项门槛写在最后一列。
-
-| # | 候选 | 证据（同窗 A/B） | 立项门槛 |
-|---|---|---|---|
-| a | **泛型函数体按推断的元素类型自动特化**：推出 `list[int]` 后，函数体里的元素比较/算术走静态特化，而不是 `pa_any_cmp_t` 通用标签比较（`runtime/rt_any.c`） | `heapq` 把形参从裸 `list` 改成 `list[int]` 后，`pa_any_cmp_t` 占比 **34.04% → 0**，bench_heapq **62.7 → 18.3 ms**（对 CPython 1.0× → 3.4×）。**触发边界**（很关键）：单独复刻 `_siftup` 函数体**不触发**该路径，必须是「跨模块 import 的裸 `list` 形参 + `fresh_hole` 推断出的 `list[int]`」 | 在 ≥2 个真实 stdlib 模块上各拿到 ≥20%；O0/O1 产物不变；unknown 语义不动 |
-| b | **循环内字符串构造（str builder）**：`out = out + c` 每次 `pa_str_concat` 都分配新对象，O(n²) 字节拷贝 | `textwrap` 的逐字符拼接是 memmove（8.98%）+ `pa_str_concat`（2.26%）+ 分配类（~10%）的主因；改 list+join 后 **968.7 → 547.2 ms**（0.85× → 1.50×）。独立 repro：`s = s + "x"` 在 n=1k/10k/50k/100k 上是 **0.00/0.00/0.03/0.19 s**，同循环改 `parts.append` + `join` 四档全部 ≤0.00 s | 只对能证明「累加器无别名、循环内不读中间值」的循环生效，fail-closed；与 RC 所有权不冲突；输出与 CPython 逐字节一致 |
-
+- **CPython 对拍**（运行期/所有权改动）：`python3 tests/diff/run_diff.py --seeds 20`（见 [semantics-audit-playbook.md](semantics-audit-playbook.md)）。
+- **每轮记录**：命令、结果、口径（机器 / CPython 版本 / 文件集）写进 CHANGELOG（版本号由 lead 分配）；**负结论也写**。
+- 提交前可用 `CHECKALL_STRICT_GIT=1` 把「工作区干净」变成硬失败（多代理会话默认只提示）。
+- 本轮实测的 `--quick --jobs 8` 数字见 §0；耗时随机器浮动，不写死。

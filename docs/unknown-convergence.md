@@ -81,7 +81,7 @@
 >2. 跨模块沿用同一套：接口里携带「形参洞是否已被调用点填充」的信息，
 >   编译顺序上双方都能收敛；
 >3. 验收：container 的 unknown 元素 append **14 → 个位数**；
->   套件 602 + difftest 545-0 全绿。
+>   套件 603 + difftest 546-0 全绿。
 >
 >⚠️ 改跨模块接口要 bump `kModuleAbiVersion`（否则旧 modcache 不失效）；
 >⚠️ 这是推断放宽，错判会静默错值 —— difftest + 套件是唯一防线。
