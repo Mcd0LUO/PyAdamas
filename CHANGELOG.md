@@ -6,6 +6,77 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.726] - 2026-11-27
+
+> **两件事：修一个 RC/GC 的正确性 bug（UAF），并把文档从 0.470 口径重整到 0.72x。**
+>
+> ## 1. fix(opt)：temp/take 冗余消除把活对象从 GC 根上删掉了（UAF）
+>
+> 复现：pyaweb 的 keep-alive 服务在 -O2 下第 24962 次请求崩溃（`rc_unlink ← pa_rc_dec_slow ← dispatch`），
+> -O1 正常。最小复现 72 行：`o = R(raw)` + 字符串拼接链。（注：`PYADAMAS_GC_CONSERVATIVE=1` 也能不崩，
+> 但事后分析证明那只是 GC 触发点漂移的假象，不是根扫描被修好，不能拿它当修复证据。）
+>
+> 根因：`opt/rc.cpp` 的「形态 1b（0.532）」把同块内 `temp(v)` 与 `take(v)` 之间「不碰临时值栈」
+> 的指令都当作可删，其中包括 `call.direct __init__(v)`。删掉 `temp(v)` 后，构造期对象在 `__init__`
+> 期间不在任何 GC 根上；`__init__` 内的分配触发 GC 就把它回收，随后语句已 `take` 过、再 dec 就是
+> heap-use-after-free。ASan 直接坐实（`pa_rc_dec_slow` 读 48 字节已 free 的 R 实例；free 栈在
+> `gc_free_body ← gc_collect ← str_new ← __init__`）。
+>
+> 修法：中间只允许「不分配（不触发 GC）、不跑用户代码、不抛异常」的指令——`inst_is_pure` 覆盖这些，
+> 另放开纯内存写（StoreSlot/StoreGlobal/StoreExtern/FieldStore/PtrStore/IndexStoreUnchecked）。
+> 跨调用/分配/可能抛的区间保留 temp，由临时栈继续做 GC 根与异常清理兜底。
+>
+> 验证：pyaweb 复现 -O2 跑 100000 请求全过；ASan 下 30000 请求与回归用例 0 报告；12 基准 11 个 asm
+> 逐字节不变（binary_trees 有变化，但 instructions:u 4,760,439 → 4,753,128）；全量套件 603 ran ok /
+> 0 失败、difftest 546/0、check_size PASS。回归：`tests/run/rc_ctor_gc_root.py`（确定性版：`__init__` 里
+> 制造 60000 个小 list，让 major GC 必在构造期触发；修复前 -O2 第一次 dispatch 就 rc=139，修复后稳定）。
+>
+> ## 1.2 fix(lexer)：进制前缀大字面量静默截断
+>
+> 旧实现用 `int64_t` 逐位乘加解析 `0x`/`0o`/`0b`，超范围时静默按有符号溢出截断：
+> `0x1234567890abcdef1234` 只留低 64 位（打印 6230889152035885620，CPython 为
+> 85968058272638546416180）；`0xffffffffffffffff` 变成 -1；`x: u64 = 0xffffffffffffffff` 也不对
+> （十进制同值为 `u64_lit` 正常）。
+>
+> 修法：进制分支与十进制走同一套宽度规则——`<= INT64_MAX` 有符号字面量；
+> `(INT64_MAX, UINT64_MAX]` 打 `u64_lit` 位模式（默认 int 上下文报 too large，与十进制一致）；
+> `> UINT64_MAX` 转成十进制串按 `big` 字面量（`pa_big_from_str` 路径，与十进制大数一致）。
+>
+> 验证：`a: big = 0x1234567890abcdef1234` 与 CPython 逐字节一致；`x: u64 = 0xffffffffffffffff`
+> 打印 18446744073709551615；`print(0xffffffffffffffff)` 与十进制同样报 `integer literal too large
+> for int64`；`0x10/0o17/0b101` 等小字面量不变。回归并入既有 `tests/run/365_fixed_int_u64_literal.py`
+>（u64 进制字面量）与 `tests/run/396_big_builtins.py`（超 u64 进制字面量），不新增用例数。
+>
+> ## 2. docs：文档重整（旧口径归档 + 当前文档刷新到 0.72x）
+>
+> - 归档（`docs/archive/`）：`index-status-0.470.md`（index.md 的 0.470 状态/验证表/里程碑）、
+>   `roadmap-through-0.470.md`（roadmap.md 的已完成大表/0.470 状态/旧下一步/待决策）、
+>   `round-0.471-0.518.md`（next-round-plan.md 的 0.471–0.518 轮次与结账）、`runtime-setjmp-era.md`、
+>   `runtime-0.271-0.300-addendum.md`、`codegen-0.271-0.300-addendum.md`、`compat-perf-0.480.md`、
+>   `testing-status-0.470.md`（各文档内被新版本覆盖的历史段，正文逐字保留）。
+> - 刷新：README、docs/index.md、roadmap.md、next-round-plan.md（重写为「当前轮路线图（0.72x 起）」）、
+>   runtime.md（32B RC 头、25 kind、表驱动异常、GC 三开关现状）、ir.md/codegen.md（指令表补全、
+>   kGenHeader=10、对齐/对象头/跨模块继承等过时契约）、language.md/compatibility.md（内部矛盾、
+>   过时能力清单、前端基线）、development.md/testing.md/experiment-switches.md、frontend-gaps.md。
+> - 数字口径：本轮 `bash tools/checkall.sh --quick --jobs 8` 全绿（套件 603 ran ok / 0 失败、difftest
+>   546/0、check_size PASS、增量下 TOTAL 约 1:21）；前端基线 626 文件 syntax 626/626、default 507/626、
+>   old 509/626、imports 173/626（`tools/frontend_baseline.sh`，2026-11-27）。
+> - 版本说明：0.724/0.725 是 2026-11-27 的两次文档/量测提交（unknown 收敛排查，见
+>   `docs/unknown-convergence-plan.md` 与 `docs/unknown-convergence.md`），未单独设版本条目；
+>   CHANGELOG 0.559–0.632 在此前文件回退中丢失，未恢复。
+>
+> ## 3. 已知未做
+>
+> - 性能基线 `tools/perf_baseline.txt` 仍停在 0.470 末期（HEAD `44ca045`）：本轮 `--perf` 的
+>   sieve +6.47% 失败与 matmul +2.77% 警告是基线漂移（pre-fix/post-fix 同一源码指令数相同），
+> - 性能基线 `tools/perf_baseline.txt` 仍停在 0.470 末期（HEAD `44ca045`）：本轮 `--perf` 的
+>   sieve +6.47% 失败与 matmul +2.77% 警告是基线漂移（pre-fix/post-fix 同一源码指令数相同），
+>   不是 0.726 的回归；基线更新留给人工确认后单独一轮。
+> - 订正：runtime.md 按 `runtime/rt_internal.h` 核对，RC kind 枚举共 **39 项**（13 个 universal
+>   + 26 个 OBJ 子 kind，`PYADAMAS_RC_OBJ_GEN`..`PYADAMAS_RC_OBJ_SEM`）；0.688/0.695 摘要里的
+>   「25」是当时的拆分数，之后又新增，现状以源码为准。同理，vtable 元数据自 0.694 起是 **10
+>   个字**（第 9/10 字存类的 dtor/gcrel），旧文档的「7 字」是 0.531 口径。
+
 ## [0.723] - 2026-11-27
 
 > **按 1+2+3 逐项验证，结果三项都受同一类架构事实阻塞。**（本轮只做验证，未改代码）

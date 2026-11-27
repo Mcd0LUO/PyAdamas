@@ -508,7 +508,27 @@ private:
             char base_ch = static_cast<char>(std::tolower(static_cast<unsigned char>(peek(1))));
             pos_ += 2;
             int base = (base_ch == 'x') ? 16 : (base_ch == 'o') ? 8 : 2;
-            int64_t value = 0;
+            // 0.726：进制前缀字面量与十进制走同一套宽度规则（旧实现用 int64_t
+            // 逐位乘加，超范围时静默按有符号溢出截断：「0x...1234」只留低 64 位、
+            // 「0xffffffffffffffff」变 -1）。现在：
+            //   <= INT64_MAX：有符号字面量；
+            //   (INT64_MAX, UINT64_MAX]：u64_lit 位模式（默认 int 上下文报 too large）；
+            //   > UINT64_MAX：转成十进制串按 big 字面量（与十进制路径一致）。
+            uint64_t mag = 0;
+            bool need_big = false;
+            std::string dec;
+            auto dec_mul_add = [&](int dv) {
+                int carry = dv;
+                for (size_t k = dec.size(); k-- > 0;) {
+                    int cur = (dec[k] - '0') * base + carry;
+                    dec[k] = static_cast<char>('0' + cur % 10);
+                    carry = cur / 10;
+                }
+                while (carry) {
+                    dec.insert(dec.begin(), static_cast<char>('0' + carry % 10));
+                    carry /= 10;
+                }
+            };
             bool any = false;
             while (!at_end()) {
                 char d = peek();
@@ -518,7 +538,18 @@ private:
                 else if (d >= 'a' && d <= 'f') dv = d - 'a' + 10;
                 else if (d >= 'A' && d <= 'F') dv = d - 'A' + 10;
                 if (dv < 0 || dv >= base) break;
-                value = value * base + dv;
+                if (!need_big) {
+                    const uint64_t dv64 = static_cast<uint64_t>(dv);
+                    if (mag > (UINT64_MAX - dv64) / static_cast<uint64_t>(base)) {
+                        need_big = true;
+                        dec = std::to_string(mag);
+                        dec_mul_add(dv);
+                    } else {
+                        mag = mag * static_cast<uint64_t>(base) + dv64;
+                    }
+                } else {
+                    dec_mul_add(dv);
+                }
                 any = true;
                 advance();
             }
@@ -537,7 +568,13 @@ private:
             Token t;
             t.kind = Tok::INT;
             t.text = std::string(text);
-            t.ival = value;
+            if (need_big) {
+                t.is_big = true;
+                t.text = dec;   // big 路径按十进制串携带（与十进制大写字面量一致）
+            } else {
+                t.ival = static_cast<int64_t>(mag);
+                t.u64_lit = mag > static_cast<uint64_t>(INT64_MAX);
+            }
             t.line = tok_line_;
             t.col = tok_col_;
             tokens_.push_back(std::move(t));

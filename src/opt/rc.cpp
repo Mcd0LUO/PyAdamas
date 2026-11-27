@@ -36,6 +36,28 @@ static bool touches_temp_stack(const Inst& in) {
     return f == RtFn::RcTemp || f == RtFn::RcTempTake || f == RtFn::RcCleanup;
 }
 
+/* 形态 1b 的额外安全条件：删掉 temp+take 之后，中间这段区间里 v 不在临时栈
+ * 上、不是 GC 根。所以中间只允许「不分配（不触发 GC）、不跑用户代码、不抛
+ * 异常」的指令——inst_is_pure 覆盖这类；再放开纯内存写（写本身不分配、也不
+ * 减引用）。0.726 修复：此前只挡 touches_temp_stack，于是
+ *   %obj = obj.new; temp(%obj); call.direct __init__(%obj); take(%obj)
+ * 这种实例构造模式会把 temp 删掉；构造期对象在 __init__ 内的分配触发 GC 时
+ * 被回收 → 返回后 dec 就是 UAF（pyaweb keep-alive 崩溃，最小复现
+ * tests/run/rc_ctor_gc_root.py）。 */
+static bool safe_between_temp_and_take(const Inst& in) {
+    switch (in.op) {
+        case IrOp::StoreSlot:
+        case IrOp::StoreGlobal:
+        case IrOp::StoreExtern:
+        case IrOp::FieldStore:
+        case IrOp::PtrStore:
+        case IrOp::IndexStoreUnchecked:
+            return true;
+        default:
+            return inst_is_pure(in);
+    }
+}
+
 bool rc_redundant_pairs(IRFunction& fn) {
     bool changed = false;
     for (auto& b : fn.blocks) {
@@ -52,10 +74,13 @@ bool rc_redundant_pairs(IRFunction& fn) {
             size_t j = i + 1;
             for (; j < ins.size(); ++j) {
                 if (touches_temp_stack(ins[j])) break;
+                // 中间有不安全指令（调用/分配/可能抛异常）→ 不删，v 必须继续
+                // 由临时栈做 GC 根与异常清理兜底。
+                if (!safe_between_temp_and_take(ins[j])) break;
             }
             if (j >= ins.size()) break;
             const Inst& c = ins[j];
-            if (static_cast<RtFn>(c.imm) != RtFn::RcTempTake) continue;
+            if (c.op != IrOp::CallRt || static_cast<RtFn>(c.imm) != RtFn::RcTempTake) continue;
             if (c.args.size() != 1 || c.args[0] != a.args[0]) continue;
             ins.erase(ins.begin() + static_cast<std::ptrdiff_t>(j));
             ins.erase(ins.begin() + static_cast<std::ptrdiff_t>(i));
