@@ -20,6 +20,8 @@ def gethostname() -> str: pass
 
 def getpeername_host(fd: int) -> str: pass
 
+def getsockname_host(fd: int) -> str: pass
+
 def setsockopt_int(fd: int, level: int, name: int, value: int) -> None: pass
 def getsockopt_int(fd: int, level: int, name: int) -> int: pass
 
