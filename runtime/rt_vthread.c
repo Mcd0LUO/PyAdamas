@@ -161,6 +161,7 @@ static pthread_mutex_t vt_q_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t vt_q_cond = PTHREAD_COND_INITIALIZER;
 static void* vt_mn_roots[1];
 static int vt_trace;   /* PYADAMAS_VT_TRACE=1：每个 vthread 恢复时打印执行它的 M id */
+static volatile int vt_busy;   /* 正在执行用户代码的 M 数（drain 判定用） */
 static void gil_lock(void) { if (vt_nm > 1) pthread_mutex_lock(&vt_gil); }
 static void gil_unlock(void) { if (vt_nm > 1) pthread_mutex_unlock(&vt_gil); }
 static PaVt* vt_root_vt;        /* M0 的 root vthread：只能由 M0 执行 */
@@ -660,7 +661,13 @@ static int vt_woken(PaVt* self, int reason) {
         case VT_WAIT_SEND:
         case VT_WAIT_RECV: return self->chan_done != 0;
         case VT_WAIT_SLEEP: return vt_now_ms() >= self->wake_ms;
-        case VT_WAIT_DRAIN: return rq_len() == 0 && !vt_timers;
+        case VT_WAIT_DRAIN: {
+            if (rq_len() > 0 || vt_busy != 0) return 0;
+            if (vt_timers) return 0;
+            for (int i = 0; i < vt_worker_n; ++i)
+                if (vt_worker_m[i].timers) return 0;
+            return 1;
+        }
         case VT_WAIT_FD: return self->fd_ready != 0;
         default: return 1;
     }
@@ -700,8 +707,14 @@ static void vt_sched_loop(void) {
                 if ((*pp)->wake_ms <= now) { PaVt* t = *pp; *pp = t->wait_next; t->wait_next = NULL; rq_push(t); }
                 else pp = &(*pp)->wait_next;
             }
-            gil_unlock();
-            continue;
+            if (vt_drain_vt && rq_len() == 0 && vt_busy == 0 && !vt_timers) {
+                /* drain 完成：直接 resume 阻塞的 root（不入队），落到下方 resume 路径。 */
+                next = vt_drain_vt;
+                vt_drain_vt = NULL;
+            } else {
+                gil_unlock();
+                continue;
+            }
         }
         if (!next) {
             if (vt_timers || vt_poll_n > 0) {
@@ -741,7 +754,9 @@ static void vt_sched_loop(void) {
         vt_current = next;
         vt_save_globals(vt_sched);
         vt_load_globals(next);
+        if (vt_nm > 1 && next != vt_root_vt) __atomic_add_fetch(&vt_busy, 1, __ATOMIC_SEQ_CST);
         vt_do_swap(&vt_sched->ctx, &next->ctx, next);
+        if (vt_nm > 1 && next != vt_root_vt) __atomic_sub_fetch(&vt_busy, 1, __ATOMIC_SEQ_CST);
         /* next 阻塞/死亡切回这里：全局水位已由切换方恢复成 sched 的。 */
         if (next->state == VT_DEAD) {
             /* 还栈 + 释放调度器引用都在调度器栈上做：池满 munmap 与
@@ -1128,7 +1143,7 @@ static void vt_abandon(PaVt* vt) {
 void pa_vt_shutdown(void) {
     if (!vt_current) return;
     PaVt* root = vt_current;
-    if (vt_rq->len > 0 || vt_timers) vt_block(VT_WAIT_DRAIN);
+    if (rq_len() > 0 || vt_busy != 0 || vt_timers) vt_block(VT_WAIT_DRAIN);
     for (PaVt* vt = vt_all; vt; vt = vt->all_next) {
         if (vt == root) continue;
         if (vt->state == VT_DEAD && vt->exc && !vt->joined) {

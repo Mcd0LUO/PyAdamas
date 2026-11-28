@@ -113,3 +113,9 @@ rq / timers / id），代码里通过宏 `vt_current/vt_sched/vt_rq/vt_timers` �
 - GIL 归属与切换放锁、全局 run queue（`vt_g_rq` + `vt_q_lock` + `vt_q_cond`）、worker 调度循环、root 钉 M0、shutdown join 全部落地；M=1 全路径零变化。
 - 验收：M=3 下 mn_threads/net_vthread/net_udp_vthread 输出与 M=1 逐字节一致；`PYADAMAS_VT_TRACE=1` 可见 M0/M1/M2 都执行过 vthread。
 - 下一步（P2）：per-M 隔离堆（`rt_core` 等全局 TLS 化 + 跨 M 只允许标量与 int channel），才能真正拿到 CPU 并行；当前 GIL 形态只提供多 OS 线程调度与 I/O/阻塞重叠。
+
+### P1.b 加固（0.764）
+
+- `vt_busy` 原子计数（只计非 root vthread）+ 各 M 定时器空 + 全局 rq 空，作为 `VT_WAIT_DRAIN` 的完成条件；
+- M>1 空闲路径也要接 drain（否则 root 等 drain 时调度循环空转）；
+- 遗留：`228_vthread_drain` 在 M>1 退出时多一次 trampoline 下溢告警——疑似死 vthread 的 rq 残留被重复 resume，下一轮定位。

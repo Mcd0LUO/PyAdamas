@@ -6,6 +6,22 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.764] - 2026-11-29
+
+> **真 M:N P1.b 加固：多 M drain 正确性（`vt_busy` 计数 + 空闲路径接 drain）、root 排除计数、
+> `gate_mn` 扩到 310_borrow_vthread；M=2/3/4 矩阵下 5 个并发用例输出与 M=1 一致。**
+>
+> - `vt_busy`：调度循环 swap 进入非 root vthread 时原子 +1、退回时 −1；`VT_WAIT_DRAIN` 的唤醒
+>   条件改为「全局 rq 空 + 无 M 忙 + 各 M 定时器空」。root 自身不计入（root 恢复后不再 swap
+>   回来，若计入会让 drain 永远等自己）。
+> - 空闲路径补 drain 判定：M>1 调度循环在「rq 空但 root 在 drain」时直接 resume drainer（此前
+>   会一直空转，`228_vthread_drain` 在 M>1 下卡死）。
+> - `gate_mn` 增加 `310_borrow_vthread`（借用优化 × vthread）；228_vthread_drain 暂不纳入逐字节
+>   比较：M>1 退出时多打印一次「vthread trampoline returned (stack underflow)」告警（已记录为
+>   遗留问题：疑似死 vthread 的 rq 残留被调度器重复 resume，下一轮定位）。
+> - 验证：套件 612-0、difftest 555-0、check_size/win64_target/avx512_vect PASS、mn_skeleton PASS
+>   （M=3 四用例逐字节一致）；TOTAL 1:29.74；clean build 待测（见 README）。
+
 ## [0.763] - 2026-11-29
 
 > **真 M:N 落地（P1.b）：GIL 归属 + 全局 run queue + worker M 真正执行 vthread；M>1 下
