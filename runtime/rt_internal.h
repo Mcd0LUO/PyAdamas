@@ -465,15 +465,16 @@ typedef struct PyAdamasRc {
     uint32_t young_idx;        /* +28 young 代下标 */
 } PyAdamasRc;
 
-/* 阶段①（A1-a）：11 个 uniform kind 的 (dtor, release) 常量表。
-   OBJ / INSTANCE 的 dtor/release 仍按实例存放在头里，走下面的 helper
-   会回落到 h->dtor / h->release（本步不动那 54 处引用）。 */
+/* (dtor, release) 常量表：13 个 universal kind + 26 个 OBJ 子 kind 全部有表项
+   （其余下标是 NULL 兜底）。0.694/0.695 起 RC 头里不再存 dtor/release：实例的
+   在类元数据第 9/10 字（见 pa_rc_dtor_instance / pa_rc_release_instance），
+   OBJ 走历史 thunk（0.695 起空实现）。 */
 typedef struct PaRcOps {
     void (*dtor)(void*);
     void (*release)(void*);
 } PaRcOps;
-extern const PaRcOps pa_rc_ops[64];  /* kind + NULL 兜底行（b2 会继续加） */
-/* OBJ/INSTANCE 的表项是这两个 thunk：转读 RC 头里的实例指针（本步不动）。 */
+extern const PaRcOps pa_rc_ops[64];  /* 按 kind 索引；未用下标静态零初始化（NULL 兜底） */
+/* OBJ 的表项是历史 indirect thunk（0.695 起空实现）；INSTANCE 的表项读类元数据。 */
 void pa_rc_dtor_indirect(void* p);
 void pa_gen_release_indirect(void* p);   /* b1：OBJ_GEN 的 release 走 resume 侧表 */
 void pa_gen_release_report(void);        /* b1：PYADAMAS_GEN_TBL_STATS 下打印登记条数 */
@@ -654,7 +655,7 @@ void* pa_buffer_data(void* p);
 /* GC 清扫路径：只释放 data，不触碰 RC 头。 */
 void pa_buffer_release_data(void* p);
 void buffer_destroy(void* p);  /* 阶段①：BUFFER 的 kind 表需要 */
-/* b2：24 个 OBJ 子类型的 dtor/release（原为 static，已导出） */
+/* 26 个 OBJ 子类型（PYADAMAS_RC_OBJ_GEN..OBJ_SEM）的 dtor/release（原为 static，已导出） */
 void dt_destroy(void*);
 void td_destroy(void*);
 void path_destroy(void*);

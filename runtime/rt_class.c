@@ -28,8 +28,9 @@ void* pa_struct_copy(void* src, int64_t size) {
 
 /* 类模式的运行期类型检查。只认用户类实例；原始整数、str、list 等
    都不是类实例。查注册表保证对任意 unknown 机器字都安全。
-   vtable 前 7 个字：MRO 元数据指针表、类编号、vtable、自身槽表、类名、
-   动态属性槽偏移、__eq__ 槽号（unknown 域相等用，见 rt_any.c）。 */
+   vtable 前 10 个字（0.694 起）：MRO 元数据指针表、类编号、vtable、自身槽表、
+   类名、动态属性槽偏移（第 6）、dunder 槽表（第 7，unknown 域相等用，见 rt_any.c）、
+   跨模块类 id（第 8）、类的 dtor/gcrel（第 9/10）。 */
 static const int64_t* inst_vtable(void* obj) {
     if (!obj) return NULL;
     PyAdamasRc* h = (PyAdamasRc*)obj - 1;
@@ -382,8 +383,8 @@ int64_t pa_is_str(void* obj) {
 static void** attr_slot(void* obj) {
     const int64_t* vt = inst_vtable(obj);
     if (!vt) return NULL;
-    // 元数据第 6 字（dict_off）：0.531 起是 **8** 字元数据块（vt[-8..-1]，第 8 字是类 id），
-    // 所以 dict_off 在 vt[-5]。
+    // 元数据第 6 字（dict_off）：0.694 起是 **10** 字元数据块（vt[-10..-1]；
+    // 第 8 字是类 id、第 9/10 字是 dtor/gcrel），所以 dict_off 在 vt[-5]。
     int64_t off = vt[-5];
     if (off <= 0) return NULL;
     return (void**)((char*)obj + off);

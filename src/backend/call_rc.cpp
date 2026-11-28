@@ -156,7 +156,7 @@ bool AsmGen::gen_rc_inline(const Inst& in, RtFn fn) {
     }
     // ── 临时栈 push/take 内联（0.286）─────────────────────────────
     // str_build 逐字符循环里 pa_rc_temp 占 6.8%：字符串是永生值，push
-    // 读 rc 比较 INT64_MIN 就返回，take 更要把整条栈扫一遍（永生值从
+    // 读 rc 比较 0x80000000（u32 永生哨兵）就返回，take 更要把整条栈扫一遍（永生值从
     // 不入栈）。call/ret + 扫描全是浪费。快路径把这两个形态变成 5 条
     // 指令；非永生 push 也就 12 条。stats/diag/扩容落回原函数。
     if (fn == RtFn::RcTemp && in.args.size() == 1) {

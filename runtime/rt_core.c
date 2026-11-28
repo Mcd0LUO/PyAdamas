@@ -4,15 +4,15 @@
 #include <pthread.h>
 #include <stdatomic.h>
 
-/* 阶段①（A1-a）：11 个 uniform kind 的 (dtor, release) 常量表（下标 = kind）。
-   OBJ / INSTANCE 两项是 thunk：转读头里的实例指针，语义与本步之前逐项一致。
-   thunk 让查表变成无分支的「mask + 表基址 + load」，释放路径少几条比较。 */
+/* (dtor, release) 常量表（下标 = kind）：13 个 universal kind + 26 个 OBJ 子 kind
+   全部有表项，其余下标静态零初始化兜底。OBJ / INSTANCE 两项是 thunk：OBJ 的 0.695
+   起是空实现，INSTANCE 转读类元数据（meta[8]/[9]）；查表仍是「mask + 表基址 + load」。 */
 void pa_rc_dtor_indirect(void* p) {
     PyAdamasRc* h = (PyAdamasRc*)p - 1;
     (void)h;  /* 0.695: dtor 已在 kind 表 / 类元数据里 */
 }
 /* 0.694：实例的 dtor/gcrel 存在类元数据（payload[0] -> vt -> meta[8]/[9]），
-   RC 头里不再存这两个指针（为 32 字节头做准备）。 */
+   RC 头里不再存这两个指针（0.694 起；0.695 头压到 32 字节）。 */
 void pa_rc_dtor_instance(void* p) {
     const int64_t* vt = p ? *(const int64_t**)p : NULL;
     if (!vt) return;
@@ -1661,8 +1661,8 @@ static int rc_hash_has(PyAdamasRc* h) {
 
 int rc_index_has(PyAdamasRc* h) {
     if (rc_index_off) return 0;
-    // RC_TOMB 是墓碑哨兵（(PyAdamasRc*)-1）。unknown 值 v 减去 64 字节头后
-    // 可能正好等于它（v == 63），探测时不能把墓碑当成命中。
+    // RC_TOMB 是墓碑哨兵（(PyAdamasRc*)-1）。unknown 值 v 减去 32 字节头后
+    // 可能正好等于它（v == 31），探测时不能把墓碑当成命中。
     if (h == RC_TOMB) return 0;
     const int al16 = ((uintptr_t)h & 15) == 0;
     if (rc_istats_on) {
@@ -1693,7 +1693,7 @@ int rc_index_has(PyAdamasRc* h) {
 }
 
 /* 代码生成把静态字符串字面量指针列表放在 .Lstrtab，模块入口在跑用户
-   代码前调用这里登记。字面量 rc=INT64_MIN 永生，不进 GC 堆链，但
+   代码前调用这里登记。字面量 rc=0x80000000 永生，不进 GC 堆链，但
    unknown 值的运行期类型检查要靠 RC 索引确认指针确实指向 PyAdamasStr。 */
 void pa_register_literals(void** objs, int64_t n) {
     for (int64_t i = 0; i < n; ++i) {
@@ -1768,7 +1768,7 @@ int unknown_is_heap(PyAdamasRc* h) {
     // **先排除小整数。**
     //
     // 裸 unknown 值可能是任意 int64：下标、长度、循环变量、布尔结果。
-    // 减掉 64 字节头之后，这些小整数落在极低地址（几十到几千字节），
+    // 减掉 32 字节头之后，这些小整数落在极低地址（几十到几千字节），
     // 对齐检查**挡不住**（336 就是 16 的倍数），直接读 h->marked 会段错误。
     //
     // 堆对象一律来自 malloc，Linux 用户态不可能分配到 64KB 以下；

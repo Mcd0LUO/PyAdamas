@@ -154,8 +154,9 @@ std::string AsmGen::gen(const IRModule& m) {
             for (size_t i = 0; i < m.strings.size(); ++i) {
                 const std::string& s = m.strings[i].text;
                 emit_.out += "\t.align 8\n";
-                // 隐藏 RC 头（64 字节）：next/prev/rc/dtor/release/size/kind/marked。
-                // 字面量 rc = INT64_MIN 永生；启动时只登记进 RC 索引供
+                // 隐藏 RC 头（32 字节，0.695 起）：next/prev/rc:u32/size:u32/
+                // kind/marked/young_idx；dtor/release 已移出头部（实例的在类元数据第 9/10 字）。
+                // 字面量 rc = 0x80000000 永生；启动时只登记进 RC 索引供
                 // unknown 类型检查使用，不进 GC 堆链。
                 emit_.out += "\t.quad 0\n\t.quad 0\n";        // next/prev
                 emit_.out += "\t.long 0x80000000\n\t.long 0\n";  // rc=永生, size=0
@@ -262,9 +263,10 @@ std::string AsmGen::gen(const IRModule& m) {
 
         // 每个类一张静态 vtable：槽里是方法代码地址。对象头第一个
         // 字段指向它，虚调用就是「取表、取槽、间接跳转」。
-        // vtable 前固定 7 个字的元数据：MRO 元数据指针表、类编号、
+        // vtable 前固定 10 个字的元数据（0.694 起）：MRO 元数据指针表、类编号、
         // vtable 自身、本类声明的槽表、模块限定类名、动态属性槽偏移、
-        // __eq__ 槽号（-1 = 无实现；unknown 域相等用，见 rt_any.c）。
+        // dunder 槽表指针（__eq__ 等；unknown 域相等用，见 rt_any.c）、
+        // 跨模块稳定类 id（限定名 FNV-1a 64）、类的 dtor、类的 gcrel。
         if (!m.classes.empty()) {
             section_relro();
             // 同名类重定义时接口导出的是最后一次绑定，符号也只导出最后一份。

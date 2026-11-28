@@ -25,8 +25,8 @@ void AsmGen::gen_tuple_inline(const Inst& in) {
         line("movq (%rax), %r10");
         line("movq %r10, pa_list_inline_pool(%rip)");
         line("decl pa_list_inline_pool_count(%rip)");
-        // RC 头：next(+0)/prev(+8)/rc(+16)/marked(+56)=UNTRACKED(2)
-        // 0.695：RC 头压到 32 字节 —— marked 在 +25，payload 从 +32 起。
+        // RC 头（0.695 起 32 字节）：next(+0)/prev(+8)/rc:u32(+16)/size:u32(+20)/
+        // kind(+24)/marked(+25)=UNTRACKED(2)/pad(+26)/young_idx(+28)；payload 从 +32 起。
         line("movq $0, (%rax)");
         line("movq $0, 8(%rax)");
         line("movl $1, 16(%rax)");          // rc = 1
@@ -52,7 +52,7 @@ void AsmGen::gen_tuple_inline(const Inst& in) {
                 emit2(MOp::kMovq, kR10, op_mem(kRax, 80 + 8 * ai));
             }
         }
-        // 返回值是 payload（h+64），不是 RC 头 —— 运行时
+        // 返回值是 payload（h+32），不是 RC 头 —— 运行时
         // rc_alloc_core 返回 h+1，内联路径必须一致。漏了这
         // 步会把头指针当对象值存进槽，dec 时 p-1 落到前一个
         // 对象内部，池链被Interior指针污染（0.280 调试实录）。
