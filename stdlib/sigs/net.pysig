@@ -16,6 +16,9 @@ def recvfrom(fd: int, n: int) -> tuple[bytes, str, int]: pass
 
 def resolve(host: str) -> str: pass
 
+def setsockopt_int(fd: int, level: int, name: int, value: int) -> None: pass
+def getsockopt_int(fd: int, level: int, name: int) -> int: pass
+
 def bind(fd: int, host: str, port: int) -> None: pass
 def listen(fd: int, backlog: int = 128) -> None: pass
 def accept(fd: int) -> int: pass

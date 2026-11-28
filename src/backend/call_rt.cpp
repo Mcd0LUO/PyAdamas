@@ -946,10 +946,14 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
             gen_rt_i1(in);
             break;
         case RtFn::NetSendTo:
+        case RtFn::NetSetSockoptInt:
             gen_rt_i4(in);
             break;
         case RtFn::NetRecvFrom:
             gen_rt_i2(in);
+            break;
+        case RtFn::NetGetSockoptInt:
+            gen_rt_i3(in);
             break;
         case RtFn::BigFmt:
             gen_rt_i2(in);

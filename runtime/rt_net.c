@@ -34,6 +34,8 @@ int64_t pa_net_socket_dgram(void) { panic_c("net is not supported on Windows yet
 int64_t pa_net_sendto(int64_t fd, PyAdamasStr* data, PyAdamasStr* host, int64_t port) { (void)fd; (void)data; (void)host; (void)port; panic_c("net is not supported on Windows yet"); return -1; }
 PyAdamasList* pa_net_recvfrom(int64_t fd, int64_t n) { (void)fd; (void)n; panic_c("net is not supported on Windows yet"); return NULL; }
 PyAdamasStr* pa_net_resolve(PyAdamasStr* host) { (void)host; panic_c("net is not supported on Windows yet"); return NULL; }
+void pa_net_setsockopt_int(int64_t fd, int64_t level, int64_t name, int64_t value) { (void)fd; (void)level; (void)name; (void)value; panic_c("net is not supported on Windows yet"); }
+int64_t pa_net_getsockopt_int(int64_t fd, int64_t level, int64_t name) { (void)fd; (void)level; (void)name; panic_c("net is not supported on Windows yet"); return 0; }
 
 #else /* POSIX */
 
@@ -265,6 +267,22 @@ int64_t pa_net_sendto(int64_t fd, PyAdamasStr* data, PyAdamasStr* host, int64_t 
     } while (n < 0 && errno == EINTR);
     if (n < 0) net_raise("sendto", errno);
     return (int64_t)n;
+}
+
+/* 通用 int 套接字选项（0.756）：level/name 直接透传（SOL_SOCKET/SO_*、IPPROTO_TCP/TCP_*）。
+   值域是 C int；PyAdamas 侧传 int 即可。 */
+void pa_net_setsockopt_int(int64_t fd, int64_t level, int64_t name, int64_t value) {
+    int v = (int)value;
+    if (setsockopt((int)fd, (int)level, (int)name, &v, (socklen_t)sizeof v) != 0)
+        net_raise("setsockopt", errno);
+}
+
+int64_t pa_net_getsockopt_int(int64_t fd, int64_t level, int64_t name) {
+    int v = 0;
+    socklen_t len = (socklen_t)sizeof v;
+    if (getsockopt((int)fd, (int)level, (int)name, &v, &len) != 0)
+        net_raise("getsockopt", errno);
+    return (int64_t)v;
 }
 
 /* DNS 解析（IPv4）：getaddrinfo 是阻塞调用；M=1 下直接阻塞（与 CPython 一致），

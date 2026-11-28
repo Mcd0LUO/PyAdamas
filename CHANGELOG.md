@@ -6,6 +6,18 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.756] - 2026-11-29
+
+> **网络 C 库补通用套接字选项：`net.setsockopt_int` / `getsockopt_int`（int 值域，level/name
+> 直接透传）。**
+>
+> - `runtime/rt_net.c`：setsockopt/getsockopt 的 int 封装（失败抛 OSError）；Win64 仍为显式
+>   panic 桩。声明式接口新增两个函数；RtFn 新增 `NetSetSockoptInt`（i4）/`NetGetSockoptInt`（i3），
+>   `gen_rtfn` enum/groups 校验一致。
+> - 测试 `tests/run/net_sockopt.py`：SO_REUSEADDR 设置/读取、bind 后端口有效、以及
+>   「SO_REUSEADDR 后关闭再立即重启监听」的真实场景；套件 611→612、difftest 554→555。
+> - 验证：套件/difftest/check_size/win64/avx512/mn 全绿，数字见 README。
+
 ## [0.755] - 2026-11-29
 
 > **文档轮：真 M:N P1.b 实施方案 + Win64 LLP64 根因分析归档（无编译产物变化）。**

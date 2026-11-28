@@ -100,3 +100,9 @@ join(h1); join(h2)
 `resolve(host) -> str`：`getaddrinfo(AF_INET)` 解析成点分 IPv4，失败抛 OSError。
 M=1 下 getaddrinfo 直接阻塞（与 CPython 一致）；M:N/异步解析是后续轮次。
 测试 `tests/run/net_resolve.py` 覆盖 localhost/字面量解析与「解析 → connect → 收发」全链路。
+
+## 附录：通用套接字选项（0.756）
+
+`setsockopt_int(fd, level, name, value)` / `getsockopt_int(fd, level, name) -> int`：
+int 值域，level/name 直接透传（SOL_SOCKET/SO_*、IPPROTO_TCP/TCP_* 等）。
+测试 `tests/run/net_sockopt.py` 覆盖 SO_REUSEADDR 设置/读取与「关闭后立即重启监听」。
