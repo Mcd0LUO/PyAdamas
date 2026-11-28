@@ -163,6 +163,7 @@ src/opt/intloop.cpp
   src/backend/vect.cpp
   src/backend/vect_affine.cpp
   src/backend/vect_avx2.cpp
+  src/backend/vect_avx512.cpp
   src/backend/vect_gates.cpp
   src/backend/vect_jvec.cpp
   src/opt/vect_planner.cpp

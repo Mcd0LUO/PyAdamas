@@ -840,6 +840,12 @@ bool VectPlanner::try_loop(const Block& b) {
     L.avx.gscr = L.GSCR; L.avx.seq1 = L.SEQ1; L.avx.seq2 = L.SEQ2; L.avx.hscr = L.HSCR;
     L.avx.jvec = L.JVEC; L.avx.has_j = (L.JVEC != kMRegNone);
     L.avx.vec = &L.vec; L.avx.int_ok = L.avx_int;
+    // AVX-512 8-lane 先发；无 AVX512 或形状不支持时跳 AVX2 4-lane 入口。
+    if (L.avx_int) {
+        const std::string avx2_entry = gen_.fresh_label("vect4e");
+        L.avx512 = gen_.vect_avx512_emit(L.avx, &L.vexit512, avx2_entry);
+        if (L.avx512) gen_.label(avx2_entry);
+    }
     L.avx2 = gen_.vect_avx2_emit(L.avx, &L.vexit);
 
     // 不变步长（两 lane = q / q+p）的入口守卫与推进量：放在所有入口守卫/基址
@@ -1127,6 +1133,7 @@ bool VectPlanner::try_loop(const Block& b) {
     gen_.emit_jmp(MOp::kJl, L.vec);
     }
     if (L.avx2) gen_.label(L.vexit);            // AVX2 段与 SSE2 段在此汇合
+    if (L.avx512) gen_.label(L.vexit512);       // AVX-512 段出口（同址）
     // 出口：各 int reduction 水平求和写回槽（标量尾/cond/end 读最新）。
     // HSCR 先占且不与任何 IACC 冲突；逐个求和写回，相互独立。
     for (const Red& r : L.reds) {

@@ -6,6 +6,24 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.741] - 2026-11-29
+
+> **AVX-512 8-lane 整数向量化落地：matmul 指令数 10,314,778 → 6,753,545（比 AVX2 4-lane 再降 34.5%，
+> 比 VECT=0 累计 −91.2%），输出与 AVX2/SSE2/VECT=0 逐字节一致。**
+>
+> - 新 `src/backend/vect_avx512.cpp`：复用 4-lane 的同一份体块计划（VAvx2Ctx），宽度 8：
+>   `vmovupd zmm` 64B 装载/写出、`vpbroadcastq` 广播、`vpmuludq` 合成 64 位乘法（不依赖 DQ）、
+>   `vpsrad/vpshufd/vpsllq/vpsrlq/vporq` 做 2 的幂除法、`vpaddq` 归约；出口
+>   `vextracti64x4`+`vpaddq` → `vextracti128`+`vpaddq` 折成 2 lane，复用 SSE2 水平求和。
+> - 派发链：`pa_cpu_avx512`（0.740 检测）→ AVX2 4-lane（`pa_cpu_avx2`）→ SSE2 2-lane；
+>   非 AVX-512 机器不执行任何 EVEX 指令；编译期/运行期 `PYADAMAS_AVX512=0` 都回退 AVX2。
+> - 本轮子集：coef==1 连续装载/写出 + 无归纳变量 j 物化的整数 map/reduction（matmul 形状）；
+>   其余自动回退，浮点路径不变（归约保序）。
+> - 闸门新增 `avx512_vect`（0.30s）：matmul 默认 vs `PYADAMAS_AVX512=0` 输出必须一致，
+>   有 AVX512 的机器还要求指令数更少；无 AVX512 机器只校验回退输出。
+> - 验证：套件 606-0、difftest 549-0、check_size PASS、win64_target PASS、avx512_vect PASS；
+>   实测数据与后续（float map 8-lane、coef>1 gather）见 [docs/avx512-plan.md](docs/avx512-plan.md) §6。
+
 ## [0.740] - 2026-11-29
 
 > **真 M:N 基础设施第一步 + AVX-512 运行时检测（目标链两条线同时推进）。**

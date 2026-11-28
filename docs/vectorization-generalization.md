@@ -85,6 +85,7 @@
 | 仿射下标 `coef·j + inv + off` | 0.388（P1） | `coef==1` 用 `movupd`；`coef>1` 用两次 `movsd` + `unpcklpd` + 跨步计数器 `K` |
 | while 循环形状 | 0.387（P2） | cond/body 两块 + 体尾三条增量，等价于 for |
 | 整数 4-lane（AVX2） | 0.389（P3） | 只做整数 map/reduction；运行时派发 `pa_cpu_avx2` |
+| **整数 8-lane（AVX-512）** | 0.741（P6） | 连续 coef==1 + 无 j 物化的整数 map/reduction；运行时派发 `pa_cpu_avx512`；matmul 指令数 10,314,778 → **6,753,545（−34.5%）**，见 [avx512-plan.md](avx512-plan.md) |
 | 整数 floor 除法 / 归纳变量参与算术 | 0.391（P5） | 除数是 2 的幂常量时合成算术右移；j 当 VecI 用 |
 | `math.sqrt`（CallRt） | 0.408（B2） | 2-lane `sqrtsd`；负数/NaN 守卫跳标量尾（ValueError 时机不变） |
 | float Sub 归约（`s -= x`） | 0.409（B3） | 按 lane 顺序 `subsd`，与标量逐位一致；int Sub 仍保守标量 |

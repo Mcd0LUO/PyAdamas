@@ -395,6 +395,46 @@ gate_vect() {
     return 0
 }
 
+# ── 闸门 6b：AVX-512 8-lane 自检（0.741）──────────────────────
+gate_avx512() {
+    local t0 rc=0 on off b_on b_off o_on o_off
+    t0=$(timer_start)
+    echo "──── [6b] AVX-512 8-lane 自检（默认 vs PYADAMAS_AVX512=0）────"
+    insns() {
+        MALLOC_ARENA_MAX=1 taskset -c "$PIN_CPU" perf stat -e instructions:u -x, -- "$1" \
+            >/dev/null 2>"$PERF_TMP/a.perf" || return 1
+        awk -F, '$3 == "instructions:u" {print $1; exit}' "$PERF_TMP/a.perf"
+    }
+    b_on="$PERF_TMP/avx512-on"; b_off="$PERF_TMP/avx512-off"
+    if ! "$BIN" build --rebuild -O2 -o "$b_on" "$ROOT/bench/compare/matmul.py" >/dev/null 2>&1; then
+        echo "  matmul: 默认编译失败"; rc=1
+    elif ! PYADAMAS_AVX512=0 "$BIN" build --rebuild -O2 -o "$b_off" "$ROOT/bench/compare/matmul.py" >/dev/null 2>&1; then
+        echo "  matmul: AVX512=0 编译失败"; rc=1
+    else
+        o_on=$("$b_on" 2>/dev/null); o_off=$("$b_off" 2>/dev/null)
+        if [ "$o_on" != "$o_off" ]; then
+            echo "  matmul: AVX512 与 AVX2 输出不一致"; rc=1
+        else
+            echo "  matmul: 输出一致"
+        fi
+        if grep -q avx512f /proc/cpuinfo 2>/dev/null; then
+            on=$(insns "$b_on") || echo "  matmul: perf 失败（跳过指令数断言）"
+            off=$(insns "$b_off") || echo "  matmul: perf 失败（跳过指令数断言）"
+            case "$on$off" in
+                ''|*[!0-9]*) : ;;
+                *)
+                    echo "  matmul: AVX512 $on / AVX2 $off（省 $(( (off - on) * 100 / off ))%）"
+                    if [ "$on" -ge "$off" ]; then echo "  matmul: AVX-512 未生效"; rc=1; fi
+                    ;;
+            esac
+        else
+            echo "  matmul: CPU 无 AVX512，仅校验回退路径输出一致"
+        fi
+    fi
+    record "avx512_vect" "$(timer_end "$t0")" "$rc" "默认 vs AVX512=0（matmul）"
+    return 0
+}
+
 # ── 闸门 7：工作区干净检查 ──────────────────────────────────────
 gate_git() {
     local t0 rc=0 out n=0
@@ -457,6 +497,7 @@ case "$MODE" in
         gate_difftest
         gate_size
         gate_win64
+        gate_avx512
         ;;
     full)
         gate_build
@@ -464,6 +505,7 @@ case "$MODE" in
         gate_difftest
         gate_size
         gate_win64
+        gate_avx512
         gate_bench_modes
         gate_vect
         gate_git

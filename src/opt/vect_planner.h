@@ -269,7 +269,9 @@ public:
         bool avx_int = true;          // 体块纯整数 → 可走 4-lane
         VAvx2Ctx avx;                 // AVX2 发射上下文
         std::string vexit;            // 两条循环的公共出口标签
-        bool avx2 = false;            // 是否发了 AVX2 段
+        std::string vexit512;         // AVX-512 段的出口标签（与 vexit 同址）
+        bool avx2 = false;            // 是否发了 AVX2 4-lane 段
+        bool avx512 = false;          // 是否发了 AVX-512 8-lane 段
 
         // ── 方法（阶段 A4 第 2 步：原捕获 lambda）──
         bool in_loop(int bi) const;

@@ -78,6 +78,8 @@
     // 返回 false 且**一个字节都不发**（SSE2 路径照旧）。成功时 *vexit 收回
     // 两条循环的公共出口标签（由调用方在 SSE2 循环之后 label 出来）。
     bool vect_avx2_emit(const VAvx2Ctx& ctx, std::string* vexit);
+    // 8-lane AVX-512（0.741）：同一份计划，失败/无 AVX512 时跳 fallback 标签。
+    bool vect_avx512_emit(const VAvx2Ctx& ctx, std::string* vexit, const std::string& fallback);
 
     // 仿射下标解析（递归；depth 仅防病态深链）。成功 = 可折进寻址的仿射式。
     AffIdx vect_affine_index(VReg v, const std::vector<int>& jalias,
