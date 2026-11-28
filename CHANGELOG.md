@@ -6,6 +6,23 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.744] - 2026-11-29
+
+> **Win64 全运行期补齐：`rt_os.c`（目录/文件/stat/环境变量）与 `rt_time` 的 `strptime` 移植，
+> 新增 POSIX 兼容垫片层 `runtime/win_shim/`。**
+>
+> - `runtime/win_shim/`：`dirent.h`（FindFirstFileA 实现 opendir/readdir/closedir，带 `.`/`..`）、
+>   `sys/stat.h`（`lstat`=`stat`、`S_ISLNK`=0）、`sys/utsname.h`（Windows 值）、`win_shim.c`
+>   （`getuid/geteuid/getppid`=0、`environ` 走 `__p__environ`、`urandom` 走 advapi32
+>   `SystemFunction036`、`strptime` 子集：%Y %m %d %H %M %S %f %z）。
+> - `rt_os.c` 平台化：`O_*` 静态断言仅在 POSIX 校验（Windows 数值不同、pysig 同源）、
+>   urandom 走 `pa_win_urandom`、environ 走 `pa_win_environ`；`rt_os.c` 进入 Win64 全运行期库
+>   （此前排除），构建脚本把 `win_shim.c` 一并编入，驱动链接加 `-ladvapi32`。
+> - 实测（Wine）：`os.path.*`、`os.listdir`、`os.makedirs/remove/rmdir`、`os.getcwd/getpid`、
+>   `os.uname`、`os.urandom`、`time.strftime/localtime/time` 均已跑通；平台差异如实保留
+>   （`uname` 返回 Windows/AMD64、路径 `Z:\...` 形态），因此这些用例不纳入逐字节闸门。
+> - SysV 零变化：套件 606-0、difftest 549-0、check_size PASS、win64_target PASS、avx512_vect PASS。
+
 ## [0.743] - 2026-11-29
 
 > **Win64 基础用例通过率 70 → 83/84**（仅剩 `86_popen` 依赖 subprocess）。修掉两个真实 Win64 ABI

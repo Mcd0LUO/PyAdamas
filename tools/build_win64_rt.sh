@@ -17,15 +17,13 @@ compile_one() {
     name=$(basename "$src" .c)
     obj="$OBJ_DIR/$name.o"
     if [ -f "$obj" ] && [ "$obj" -nt "$src" ]; then return 0; fi
-    "$CC" -O2 -I"$SRC_DIR" -c "$src" -o "$obj"
+    "$CC" -O2 -I"$SRC_DIR" -I"$SRC_DIR/win_shim" -c "$src" -o "$obj"
 }
 export -f compile_one
 export CC SRC_DIR OBJ_DIR
-find "$SRC_DIR" -maxdepth 1 -name '*.c' ! -name 'rt_os.c' -print0 | xargs -0 -P "$JOBS" -I{} bash -c 'compile_one "$@"' _ {}
-objs=()
-for f in "$SRC_DIR"/*.c; do
-    case "$(basename "$f")" in rt_os.c) continue;; esac
-    objs+=("$OBJ_DIR/$(basename "$f" .c).o")
-done
+find "$SRC_DIR" -maxdepth 1 -name '*.c' -print0 | xargs -0 -P "$JOBS" -I{} bash -c 'compile_one "$@"' _ {}
+# POSIX 兼容垫片（lstat/uname/getuid/urandom/opendir）单独编成一个对象。
+"$CC" -O2 -I"$SRC_DIR" -I"$SRC_DIR/win_shim" -c "$SRC_DIR/win_shim/win_shim.c" -o "$OBJ_DIR/win_shim.o"
+objs=("$OBJ_DIR"/*.o)
 rm -f "$OUT"
 "$AR" rcs "$OUT" "${objs[@]}"

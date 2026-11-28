@@ -217,6 +217,12 @@ static inline long pa_cpu_count(void) {
 extern int pa_win_setjmp(void* env);
 extern void pa_win_longjmp(void* env, int val);
 #define PA_SETJMP(env) pa_win_setjmp((void*)(env))
+/* Win64 上 rt_os.c 缺少的 POSIX 函数由 runtime/win_shim/win_shim.c 提供。 */
+unsigned getuid(void);
+unsigned geteuid(void);
+unsigned getppid(void);
+char** pa_win_environ(void);
+int pa_win_urandom(void* buf, size_t n);
 #define PA_LONGJMP(env, val) pa_win_longjmp((void*)(env), (val))
 #else
 #define PA_SETJMP(env) _setjmp(env)

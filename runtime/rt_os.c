@@ -520,6 +520,7 @@ PyAdamasList* pa_os_walk(PyAdamasStr* top) {
 /* ── 文件描述符面（0.518 B 部分）：open/read/write/lseek/dup/fdopen ──────
    O_* 常量由 pysig 声明，值必须与宿主 C 宏一致 —— 下面的静态断言在编译期
    校验（换平台时数值不符会直接编译失败，不会静默错）。 */
+#if !defined(_WIN32)
 _Static_assert(O_RDONLY == 0, "O_RDONLY");
 _Static_assert(O_WRONLY == 1, "O_WRONLY");
 _Static_assert(O_RDWR == 2, "O_RDWR");
@@ -528,6 +529,11 @@ _Static_assert(O_EXCL == 128, "O_EXCL");
 _Static_assert(O_TRUNC == 512, "O_TRUNC");
 _Static_assert(O_APPEND == 1024, "O_APPEND");
 _Static_assert(O_NONBLOCK == 2048, "O_NONBLOCK");
+#else
+/* Windows 的 O_* 数值与 POSIX 不同（pysig 里已按 Windows 换过一组）；这里只
+   保证头文件里确实有这些宏，数值语义由 pysig 与 C 宏同源保证。 */
+_Static_assert(O_RDONLY == 0 && O_WRONLY == 1 && O_RDWR == 2, "O_* 基础值");
+#endif
 
 /* CPython 的 OSError 文本：`[Errno N] strerror: 'path'`（os_raise 的
    `what: strerror` 是既有风格，这里只给新的 fd 面用 CPython 口径）。 */

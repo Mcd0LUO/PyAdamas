@@ -68,7 +68,7 @@ bool link_win64_program(Program& p, const std::string& output) {
         cmd += " " + shell_quote(rt_obj);
     }
     // 全运行期含 net/fd 的 Winsock 调用。
-    cmd += " -lws2_32";
+    cmd += " -lws2_32 -ladvapi32";
     for (auto& l : p.link_args) cmd += " " + shell_quote(l);
     if (std::system(cmd.c_str()) != 0) {
         std::fprintf(stderr, "error: win64 link failed\n       command: %s\n", cmd.c_str());
