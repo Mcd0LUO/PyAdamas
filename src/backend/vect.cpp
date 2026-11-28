@@ -39,6 +39,7 @@
 //
 // 阶段 A4 第 3 步：函数体已整体搬进 VectPlanner::try_loop
 // （src/opt/vect_planner_loop.cpp）；本文件只剩 AsmGen 侧入口与函数级前提。
+#include <charconv>
 #include "backend/impl.h"
 
 namespace pyadamas {

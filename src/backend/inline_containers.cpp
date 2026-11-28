@@ -1,4 +1,5 @@
 // Inline fast paths for common container operations.
+#include <charconv>
 #include "backend/impl.h"
 
 namespace pyadamas {

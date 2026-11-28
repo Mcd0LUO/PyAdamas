@@ -1,6 +1,7 @@
 // lower/method_str.cpp —— str / bytes 的方法调用降级
 #include "lower/impl.h"
 #include "common/pa_format.h"
+#include <limits>
 
 namespace pyadamas {
 

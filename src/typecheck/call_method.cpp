@@ -6,6 +6,7 @@
 
 #include "cimport/native_sigs.h"
 #include "common/pa_format.h"
+#include <unordered_set>
 
 namespace pyadamas {
 

@@ -5,6 +5,7 @@
 #pragma once
 
 #include "typecheck/types.h"
+#include <climits>
 
 namespace pyadamas {
 

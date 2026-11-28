@@ -3,6 +3,7 @@
 // gen_call_rt 的 case 按实参形态（整数/浮点/混合）分组后搬到这里：
 // 每个 gen_rt_* 只负责把实参搬进对应寄存器，调用序列和返回值落盘
 // 仍由 backend/call.cpp 的 gen_call_rt 负责。
+#include <charconv>
 #include "backend/impl.h"
 
 namespace pyadamas {

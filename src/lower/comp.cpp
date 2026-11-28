@@ -1,6 +1,7 @@
 // lower/comp.cpp —— 推导式降级（list/set/dict/生成器/异步）
 #include "lower/impl.h"
 #include "common/pa_format.h"
+#include <functional>
 
 namespace pyadamas {
 

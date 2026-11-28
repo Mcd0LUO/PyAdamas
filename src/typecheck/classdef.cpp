@@ -3,6 +3,8 @@
 
 #include "ir/module.h"
 #include "common/pa_format.h"
+#include <unordered_map>
+#include <unordered_set>
 
 
 namespace pyadamas {

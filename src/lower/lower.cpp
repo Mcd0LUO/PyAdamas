@@ -5,6 +5,9 @@
 #include "opt/opt.h"
 #include "common/target_abi.h"
 #include "common/pa_format.h"
+#include <unordered_map>
+#include <unordered_set>
+#include <set>
 
 namespace pyadamas {
 

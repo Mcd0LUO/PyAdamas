@@ -1,6 +1,9 @@
 // lower/expr_container.cpp —— 列表/字典/集合/条件表达式构造
 #include "lower/impl.h"
 #include "common/pa_format.h"
+#include <limits>
+#include <cstdlib>
+#include <cstdio>
 
 namespace pyadamas {
 

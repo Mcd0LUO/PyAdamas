@@ -3,6 +3,7 @@
 // 从 backend/call.cpp 拆出（文件规模硬限 1200 行，P1 收尾新增窄宽度
 // 编组后超限）。纯代码移动：gen_call_extern / gen_load_extern /
 // gen_store_extern / gen_ptr_load / gen_ptr_store，函数体逐字不变。
+#include <charconv>
 #include "backend/impl.h"
 #include "common/pa_format.h"
 

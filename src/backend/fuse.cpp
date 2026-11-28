@@ -4,6 +4,7 @@
 // can_fuse_bin_cmp_branch / can_fuse_int_bin_temp：整数结果留在 %rax 的相邻融合。
 // 判据全部只看 IR 结构（相邻指令、单次使用、不跨块、类型类别），不含任何程序/名字/常量特判。
 // 从 backend/block.cpp 拆出（该文件超 1200 行硬限），行为零变化。
+#include <charconv>
 #include "backend/impl.h"
 #include "common/pa_format.h"
 

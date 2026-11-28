@@ -5,6 +5,7 @@
 // 的间接调用、裸代码地址调用，以及按「每个实参至多 8 字节 + 隐藏指针/暂存」
 // 估算的出参区大小（outgoing_bytes）。P2（PYADAMAS_TYPE_TAGS）的 tag 侧信道
 // 清零/装填就发生在这些调用点上。
+#include <charconv>
 #include "backend/impl.h"
 
 namespace pyadamas {

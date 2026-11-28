@@ -5,6 +5,7 @@
 // 分配」：三个入口都复用 emit_.line_buf，一条注释只留 MItem 自己那一次分配。
 // 原来 comment() 是 "\t# " + s 造临时串、comment(in.text()) 再多一次
 // in.text() 的临时串，每条指令 3 次分配。
+#include <charconv>
 #include "backend/impl.h"
 
 namespace pyadamas {

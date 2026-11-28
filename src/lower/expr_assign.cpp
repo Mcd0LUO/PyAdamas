@@ -2,6 +2,9 @@
 #include <cstdio>
 #include "lower/impl.h"
 #include "common/pa_format.h"
+#include <limits>
+#include <unordered_map>
+#include <cstdlib>
 
 namespace pyadamas {
 

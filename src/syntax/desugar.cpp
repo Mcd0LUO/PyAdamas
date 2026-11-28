@@ -18,6 +18,7 @@
 // 改写成方法定义；类体字段默认值里的 lambda 与类体生成器表达式仍不展开
 // （后者按 list 构造）。
 #include <unordered_set>
+#include <algorithm>
 #include "syntax/desugar_fold.h"
 #include "syntax/desugar.h"
 #include "syntax/desugar_scan.h"

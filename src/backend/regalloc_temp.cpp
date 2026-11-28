@@ -3,11 +3,15 @@
 // 从 backend/regalloc.cpp 拆出（纯代码移动，函数体不变）：
 // temp_reg_op_ok / assign_block_temp_regs / assign_global_vreg_regs /
 // build_operand_caches / classify。块循环深度工具见 backend/regalloc_loop_depth.h。
+#include <charconv>
 #include "backend/impl.h"
 
 #include "common/block_bitset.h"
 #include "backend/regalloc_loop_depth.h"
 #include "common/pa_format.h"
+#include <algorithm>
+#include <ranges>
+#include <climits>
 
 namespace pyadamas {
 

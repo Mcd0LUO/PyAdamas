@@ -39,6 +39,7 @@
 #include "common/ast.h"
 #include "cimport/pydecl.h"
 #include "common/pa_format.h"
+#include <climits>
 
 namespace pyadamas {
 

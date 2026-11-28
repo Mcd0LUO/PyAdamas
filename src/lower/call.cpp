@@ -3,6 +3,8 @@
 
 #include <limits>
 #include "common/pa_format.h"
+#include <optional>
+#include <unordered_set>
 
 namespace pyadamas {
 

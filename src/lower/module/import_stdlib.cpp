@@ -1,6 +1,7 @@
 // lower/import_stdlib.cpp —— operator 与 collections 的降级
 #include "lower/impl.h"
 #include "common/pa_format.h"
+#include <unordered_map>
 
 namespace pyadamas {
 

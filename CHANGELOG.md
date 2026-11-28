@@ -6,6 +6,26 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.732] - 2026-11-29
+
+> **开发速度：AST dump 出 .cpp + 头文件卫生第二轮；全量 clean build 133.0→122.1 s（−8.2%），
+> 累计比 0.729 基线 −28.2%（170.0→122.1 s）。**
+>
+> `common/ast.h` 被 143 个 TU 传递包含，55 个 AST 节点的 `dump()` 是内联虚函数、需要完整
+> `<ostream>`（GCC 15 下单头 6.7 万行）。做法：脚本把 55 个 `dump()` 函数体 + `pad()` 搬到新文件
+> `common/ast_dump.cpp`，头里 `<ostream>` → `<iosfwd>`（ast.h 986→638 行）；`ir/types.h` 同样改
+> `<iosfwd>`，并删掉已无调用方的 `std::formatter<Operand>` 特化；`ir/ir.cpp` 的 57 处
+> `std::format_to` 改为 `out += pa_format(...)`（文本逐字节不变）。
+>
+> 头裁剪暴露了靠传递 include 才编过的隐藏依赖：`backend/emit.h`/`core.h` 类体片段里的
+> `std::to_chars`（改由包含它们的 34 个 .cpp 先 include `<charconv>`）、`lower/exc.cpp` 等的
+> `numeric_limits`；随后做了一轮编译错误驱动的 IWYU，83 个源文件补上真正需要的直接 include。
+>
+> 收益：`rc.cpp` 预处理 106,166→90,956 行（−14.3%）、单 TU 3.22→2.24 s（−30%）；`parser.cpp`
+> 3.26→2.33 s（−29%）；`codegen.cpp` 7.62→7.06 s（−7.4%）；`typecheck.cpp` 9.90→9.39 s（−5.2%）；
+> 全量 clean build **133.0→122.1 s（−8.2%）**。行为零变化：套件 603-0、difftest 546-0。规则与
+> 细节见 [docs/compile-speed.md](docs/compile-speed.md) §13。
+
 ## [0.731] - 2026-11-29
 
 > **开发速度：重模板头收敛（头文件 include 卫生），全量 clean build 137.0→133.0 s（−3.0%），

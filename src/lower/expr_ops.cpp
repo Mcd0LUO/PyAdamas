@@ -1,6 +1,8 @@
 // lower/expr_ops.cpp —— 常量、格式化、算术/比较与下标
 #include "lower/impl.h"
 #include "common/pa_format.h"
+#include <optional>
+#include <algorithm>
 
 namespace pyadamas {
 

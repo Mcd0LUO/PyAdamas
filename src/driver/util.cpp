@@ -12,6 +12,8 @@
 #include <unistd.h>
 #include <vector>
 #include "common/pa_format.h"
+#include <algorithm>
+#include <expected>
 
 namespace pyadamas {
 

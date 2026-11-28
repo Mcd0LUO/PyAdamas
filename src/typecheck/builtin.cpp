@@ -2,6 +2,9 @@
 #include "typecheck/typecheck.h"
 #include <cstdio>
 #include "common/pa_format.h"
+#include <functional>
+#include <algorithm>
+#include <unordered_set>
 
 namespace pyadamas {
 

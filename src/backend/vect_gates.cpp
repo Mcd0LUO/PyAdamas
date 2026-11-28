@@ -10,6 +10,7 @@
 //
 // 设计见 docs/vect-planner-design.md；删除决定见 CHANGELOG 0.480 与
 // docs/simd-vectorization-design.md。
+#include <charconv>
 #include "backend/impl.h"
 
 namespace pyadamas {

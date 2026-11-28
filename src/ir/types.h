@@ -3,7 +3,7 @@
 
 #include <cstdint>
 #include <memory>
-#include <ostream>
+#include <iosfwd>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -73,16 +73,6 @@ struct Operand {
 };
 
 }  // namespace pyadamas
-
-// std::format 支持：直接打印数值，让存量的 `pa_format("...{}", in.idx)`
-// 继续工作（迁移期必需）。
-template <>
-struct std::formatter<pyadamas::Operand> {
-    constexpr auto parse(std::format_parse_context& ctx) { return ctx.begin(); }
-    auto format(const pyadamas::Operand& o, std::format_context& ctx) const {
-        return std::format_to(ctx.out(), "{}", o.value);
-    }
-};
 
 namespace pyadamas {
 

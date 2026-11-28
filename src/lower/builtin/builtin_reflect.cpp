@@ -3,6 +3,9 @@
 #include "common/tag_defs.h"
 #include "ir/module.h"  // fnv1a64：isinstance 的稳定类 id（0.531）
 #include "common/pa_format.h"
+#include <functional>
+#include <algorithm>
+#include <unordered_map>
 
 namespace pyadamas {
 

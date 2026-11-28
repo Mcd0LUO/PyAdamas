@@ -19,6 +19,7 @@
 //
 // 发射全走结构化 MOperand/MOp（块B2b）：寄存器编号 + op_mem 直建，
 // 免「拼字符串→回解析」。jz/jc 故意留文本 emit_jmp：历史兜底是列 0 Raw。
+#include <charconv>
 #include "backend/impl.h"
 
 namespace pyadamas {

@@ -3,6 +3,9 @@
 
 #include "ir/module.h"
 #include "common/pa_format.h"
+#include <algorithm>
+#include <ranges>
+#include <set>
 
 namespace pyadamas {
 

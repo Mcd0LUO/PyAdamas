@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 #include "common/pa_format.h"
+#include <optional>
 
 namespace pyadamas {
 namespace {

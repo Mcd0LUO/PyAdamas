@@ -482,3 +482,46 @@ PCH 把 `src/common/pch_std.h`（45 个高频标准库头）预编译；0.730 �
 - `.cpp` 缺什么 include 什么；不要再依赖中心头的传递 include。
 - 下一步大头：`common/ast.h` 的 `<ostream>`（6.7 万行 × 143 TU）——AST `dump()` 是内联虚函数，
   下一轮把实现移到 `common/ast_dump.cpp`、头里改 `<iosfwd>` 前置声明，预计再省 ~5–8% 解析量。
+
+## 13. 0.732 AST dump 出 .cpp + 头文件卫生第二轮
+
+### 13.1 为什么是 `<ostream>`
+
+`common/ast.h` 被 143 个 TU 传递包含，里面 55 个 AST 节点的 `dump()` 是**内联虚函数**，
+需求完整的 `std::ostream`（`os << ...`）。GCC 15 里 `<ostream>` 单头预处理 **6.7 万行**
+（它还经 `<format>` 把 formatter 机制一起拖进来），于是 143 个 TU 全都在为 AST 打印付解析费。
+
+### 13.2 做法
+
+1. 用括号配平 + 字符串/注释掩码的脚本，把 `ast.h` 里 **55 个 `dump()` 函数体 + `pad()` 辅助**
+   原样搬到新文件 `common/ast_dump.cpp`；头里只留声明，`#include <ostream>` → `<iosfwd>`。
+   `ast.h` 986→638 行，新增 `common/ast_dump.cpp` 420 行。
+2. 同样把 `ir/types.h` 的 `<ostream>` → `<iosfwd>`（它只声明 `dump_ir(..., std::ostream&)`）。
+3. 顺手清掉两个**靠传递 include 才编过**的隐藏依赖：
+   - `ir/types.h` 的 `std::formatter<Operand>` 特化（0.730 format 收敛后已无调用方）删除；
+   - `ir/ir.cpp` 的 57 处 `std::format_to(out, ...)` 改成 `out += pa_format(...)`（IR dump 文本逐字节不变）。
+4. 头文件裁剪后编译错误驱动的 IWYU：83 个源文件补上了真正需要的直接 include；类体片段
+   （`backend/emit.h` 等）里不能放 include，`std::to_chars` 依赖改为在包含它的 34 个 .cpp 里补 `<charconv>`。
+
+### 13.3 结果
+
+| 指标 | 0.731 | 0.732 |
+|---|---|---|
+| 全量 clean build（-j8，ccache 关） | 133.0 s | **122.1 s（−8.2%）** |
+| 代表 TU 预处理：`opt/rc.cpp` | 106,166 行 | **90,956（−14.3%）** |
+| 代表 TU 预处理：`typecheck.cpp` | 118,360 行 | 115,372（−2.5%） |
+| 单 TU `opt/rc.cpp` | 3.22 s | **2.24 s（−30%）** |
+| 单 TU `syntax/parser.cpp` | 3.26 s | **2.33 s（−29%）** |
+| 单 TU `backend/codegen.cpp` | 7.62 s | 7.06 s（−7.4%） |
+| 单 TU `typecheck.cpp` | 9.90 s | 9.39 s（−5.2%） |
+
+累计（0.729 基线起）：全量 clean build **170.0 → 122.1 s（−28.2%）**。行为零变化：
+套件 603-0、difftest 546-0（IR dump 文本由 `pa_format` 等价输出保证逐字节不变）。
+
+### 13.4 规则
+
+- 需要完整 `std::ostream` 的实现不要留在被广泛包含的头里：声明用 `<iosfwd>`，实现放 `.cpp`。
+- 头文件禁止依赖其它头「顺手」提供的 std include；本仓从 0.730–0.732 已清理两轮，`tests/check_size.sh`
+  的中心头守卫继续挡重模板头。
+- 类体片段头（`backend/core.h`/`emit.h`/`tag.h`/`regalloc.h`/`vect*.h`）**不能写 include/namespace**；
+  它们需要的东西由包含它们的 .cpp 先引入。

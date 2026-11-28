@@ -1,6 +1,7 @@
 // lower/builtin_misc.cpp —— 内置函数：IO、数值与内部工具
 #include "lower/impl.h"
 #include "common/pa_format.h"
+#include <cmath>
 
 namespace pyadamas {
 

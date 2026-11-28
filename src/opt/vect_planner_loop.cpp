@@ -1,6 +1,7 @@
 // opt/vect_planner_loop.cpp —— 通用循环向量化的入口 VectPlanner::try_loop
 //
 // 阶段 A4 第 3 步：从 AsmGen::try_vect_loop（原 src/backend/vect.cpp）整体搬来。
+#include <charconv>
 #include "opt/vect_planner.h"
 
 #include <algorithm>
@@ -10,6 +11,8 @@
 #include <unordered_set>
 
 #include "backend/impl.h"   // AsmGen 完整定义（gen_ 的成员访问）
+#include <unordered_map>
+#include <climits>
 
 namespace pyadamas {
 

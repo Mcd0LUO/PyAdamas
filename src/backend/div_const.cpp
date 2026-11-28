@@ -9,9 +9,11 @@
 //     不依赖任何溢出假设（本语言 int 溢出回绕，非负性证明在这里没用）。
 //   * **其他常数**：魔数乘（`udiv_magic`），被除数可证非负时省掉 abs/符号还原。
 
+#include <charconv>
 #include "backend/impl.h"
 
 #include "backend/div.h"
+#include <climits>
 
 namespace pyadamas {
 

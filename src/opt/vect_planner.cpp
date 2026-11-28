@@ -1,4 +1,5 @@
 // opt/vect_planner.cpp —— 见 docs/vect-planner-design.md
+#include <charconv>
 #include "opt/vect_planner.h"
 
 #include <algorithm>

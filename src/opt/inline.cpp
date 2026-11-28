@@ -1,5 +1,9 @@
 // opt/inline.cpp —— 静态小函数内联与直接调用改写
 #include "opt/detail.h"
+#include <algorithm>
+#include <unordered_map>
+#include <cstdlib>
+#include <cstdio>
 
 namespace pyadamas {
 

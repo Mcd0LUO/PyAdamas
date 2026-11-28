@@ -9,6 +9,7 @@
 // 入口、fresh_label/func_label、move_to/move_fp）仍留在头里内联 —— 没有 LTO，
 // 搬走就是真调用。
 
+#include <charconv>
 #include "backend/impl.h"
 #include "common/pa_format.h"
 

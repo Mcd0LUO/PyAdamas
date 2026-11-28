@@ -7,6 +7,7 @@
 // 0.383 的 B 就是这么发出来的：循环体内初始化的累加器槽被提升到 xmm8，
 // 而 store 的是「延迟常量 0」的位模式，编译期直接失败。
 
+#include <charconv>
 #include "backend/impl.h"
 
 namespace pyadamas {

@@ -21,6 +21,7 @@
 //     同一输入 → 同一舍入结果；t 先减后加、zi 先 2.0*zr 再乘 zi 再 +ci）。
 //   * 计数：act 为 -1 的 lane 每轮 +1（psubq），0 的 lane 不变。
 //   * 外层归约 total += n 是整数加法，packed 抽取两个 lane 计数后分别相加。
+#include <charconv>
 #include "backend/impl.h"
 
 #include <cstdio>

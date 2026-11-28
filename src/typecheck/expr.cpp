@@ -3,6 +3,8 @@
 
 #include "ir/module.h"
 #include "common/pa_format.h"
+#include <cstdio>
+#include <cctype>
 
 namespace pyadamas {
 

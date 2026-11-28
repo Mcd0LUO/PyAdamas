@@ -1,6 +1,8 @@
 // Replay type checking when a call consumed a provisional return type.
 #include "typecheck/typecheck.h"
 #include "common/pa_format.h"
+#include <ranges>
+#include <cstdio>
 
 namespace pyadamas {
 namespace {

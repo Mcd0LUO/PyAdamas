@@ -38,7 +38,9 @@
 //     占一个寄存器、临时值线性扫描允许目标接管左操作数的寄存器。
 //     其中 vect_merge_const_invs 在阶段 3 第 6 步已搬进 VectPlanner
 //     （src/opt/vect_planner.cpp），这里只留说明；其余两个仍在 AsmGen。
+#include <charconv>
 #include "backend/impl.h"
+#include <unordered_map>
 
 namespace pyadamas {
 

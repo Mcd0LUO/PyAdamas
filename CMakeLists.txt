@@ -30,6 +30,7 @@ set(PYADAMAS_SOURCES
   src/backend/impl.cpp
   src/common/target_abi.cpp
   src/common/pa_format.cpp
+  src/common/ast_dump.cpp
   src/driver/util.cpp
   src/driver/link.cpp
   src/driver/build.cpp

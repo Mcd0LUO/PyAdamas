@@ -11,6 +11,7 @@
 #include <array>
 #include <charconv>
 #include <utility>
+#include <climits>
 
 namespace pyadamas {
 namespace {

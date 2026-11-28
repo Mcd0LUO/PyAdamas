@@ -40,6 +40,7 @@
 #include "syntax/parser.h"
 #include "typecheck/typecheck.h"
 #include "common/pa_format.h"
+#include <climits>
 
 namespace pyadamas {
 

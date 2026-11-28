@@ -1,6 +1,8 @@
 // lower/match.cpp —— match/case 与模式降级
 #include "lower/impl.h"
 #include "common/pa_format.h"
+#include <algorithm>
+#include <unordered_set>
 
 namespace pyadamas {
 

@@ -7,6 +7,11 @@
 
 #include "ir/module.h"
 #include "common/pa_format.h"
+#include <optional>
+#include <unordered_set>
+#include <ranges>
+#include <set>
+#include <cstdlib>
 
 namespace pyadamas {
 

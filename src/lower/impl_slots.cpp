@@ -1,5 +1,8 @@
 // lower/impl_slots.cpp —— Lowerer 的槽位/全局/返回相关成员
 #include "lower/impl.h"
+#include <unordered_map>
+#include <unordered_set>
+#include <ranges>
 
 namespace pyadamas {
 

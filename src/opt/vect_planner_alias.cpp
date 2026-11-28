@@ -1,3 +1,4 @@
+#include <charconv>
 #include "opt/vect_planner.h"
 #include "backend/impl.h"
 #include <algorithm>

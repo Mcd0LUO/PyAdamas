@@ -61,6 +61,7 @@
 #include "common/target_abi.h"
 #include "driver/util.h"
 #include "common/pa_format.h"
+#include <ranges>
 
 using pyadamas::read_file;
 using pyadamas::report;

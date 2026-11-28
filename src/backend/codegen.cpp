@@ -1,4 +1,5 @@
 // backend/codegen.cpp —— IR → x86-64 汇编：数据段、函数遍历与总入口
+#include <charconv>
 #include "backend/impl.h"
 #include "backend/codegen.h"
 #include "backend/eh_emit.h"
@@ -9,6 +10,8 @@
 #include <cstdlib>
 #include <stdexcept>
 #include "common/pa_format.h"
+#include <unordered_map>
+#include <ranges>
 
 namespace pyadamas {
 

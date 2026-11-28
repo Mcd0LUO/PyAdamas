@@ -1,6 +1,8 @@
 // lower/gen.cpp —— 生成器/协程：yield 与 for 生成器
 #include "lower/impl.h"
 #include "common/pa_format.h"
+#include <functional>
+#include <algorithm>
 
 namespace pyadamas {
 

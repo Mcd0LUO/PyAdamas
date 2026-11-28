@@ -29,9 +29,12 @@
 // 寄存器：4-lane 沿用 2-lane 的寄存器编号（ymmN 与 xmmN 是同一个物理寄存器
 // 的两种宽度视图），所以分配结果直接复用，不需要第二套分配器；两条循环互斥
 // 执行，不存在「谁把谁的 xmm 写坏」的问题。
+#include <charconv>
 #include "backend/impl.h"
 
 #include <cstdio>
+#include <algorithm>
+#include <cstdlib>
 
 namespace pyadamas {
 

@@ -1,5 +1,6 @@
 // lower/gen_spill.cpp —— 跨挂起点的槽位溢出
 #include "lower/impl.h"
+#include <unordered_map>
 
 namespace pyadamas {
 

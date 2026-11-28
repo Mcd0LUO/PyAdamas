@@ -8,6 +8,9 @@
 
 #include "ir/module.h"
 #include "common/pa_format.h"
+#include <optional>
+#include <unordered_map>
+#include <climits>
 
 namespace pyadamas {
 

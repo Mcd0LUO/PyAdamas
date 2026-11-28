@@ -1,6 +1,8 @@
 // lower/exc.cpp —— 语句降级：try/except/finally、raise、import
+#include <limits>
 #include "lower/impl.h"
 #include "common/pa_format.h"
+#include <cstdlib>
 
 namespace pyadamas {
 

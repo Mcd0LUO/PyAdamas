@@ -6,6 +6,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include "common/pa_format.h"
+#include <algorithm>
 
 namespace pyadamas {
 

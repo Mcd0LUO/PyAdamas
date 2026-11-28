@@ -3,6 +3,7 @@
 // 从 backend/ops.cpp 拆出（文件规模硬限 1200 行）。默认 int 的代码路径
 // 逐字沿用 gen_bin_int；本文件只在 in.ty 是定宽整数（i8/i16/i32/u8/
 // u16/u32/u64）时被调用。
+#include <charconv>
 #include "backend/impl.h"
 #include "backend/div.h"
 

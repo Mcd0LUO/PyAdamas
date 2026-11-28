@@ -2,6 +2,7 @@
 //
 // C 互操作边界编组（gen_call_extern / gen_load_extern / gen_store_extern /
 // gen_ptr_load / gen_ptr_store）在 backend/cffi.cpp（P1 收尾拆分，纯移动）。
+#include <charconv>
 #include "backend/impl.h"
 #include "common/pa_format.h"
 

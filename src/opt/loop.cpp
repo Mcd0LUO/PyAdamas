@@ -1,5 +1,7 @@
 // opt/loop.cpp —— 循环不变量外提与检查型下标版本化
 #include "opt/detail.h"
+#include <unordered_map>
+#include <unordered_set>
 
 namespace pyadamas {
 

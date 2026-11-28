@@ -6,6 +6,11 @@
 #include <cstring>
 #include <stdexcept>
 #include "common/pa_format.h"
+#include <functional>
+#include <optional>
+#include <unordered_map>
+#include <expected>
+#include <set>
 
 namespace pyadamas {
 namespace {

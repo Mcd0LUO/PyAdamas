@@ -28,6 +28,8 @@
 #include <deque>
 #include <map>
 #include <vector>
+#include <unordered_map>
+#include <ranges>
 
 namespace pyadamas {
 namespace optdetail {

@@ -27,6 +27,7 @@
 #include "common/ast.h"
 #include "syntax/lexer.h"
 #include "syntax/parser.h"
+#include <climits>
 
 namespace pyadamas {
 namespace pydecl {

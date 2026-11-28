@@ -7,6 +7,9 @@
 // 小程序 —— 这就是 thunk，走与 ctor wrapper 相同的合成函数流程拿自己的 fidx。
 #include "lower/impl.h"
 #include "common/pa_format.h"
+#include <unordered_map>
+#include <cstdlib>
+#include <cstdio>
 
 
 namespace pyadamas {

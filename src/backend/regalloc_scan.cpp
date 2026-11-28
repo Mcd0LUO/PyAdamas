@@ -4,9 +4,14 @@
 // assign_slot_regs_linear / assign_slot_regs。块循环深度工具见
 // backend/regalloc_loop_depth.h。live range splitting（PYADAMAS_RA_SPLIT）
 // 与 SpillPlacement 已删除（见 docs/regalloc.md §已否决的方案）。
+#include <charconv>
 #include "backend/impl.h"
 
 #include "backend/regalloc_loop_depth.h"
+#include <algorithm>
+#include <ranges>
+#include <cstdlib>
+#include <cstdio>
 
 namespace pyadamas {
 

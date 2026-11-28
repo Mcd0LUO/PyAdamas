@@ -3,6 +3,7 @@
 // 从 backend/call_rt.cpp 拆出（文件规模硬限制 1200 行）：tag 版动态算子
 // 装填/双字返回落盘、复用匹配、unknown RC tag 内联、堆标志导出、下标
 // 装载/写入的 tag 路由。门控 tag_.tags_enabled 关时这些函数不被调用。
+#include <charconv>
 #include "backend/impl.h"
 #include "common/pa_format.h"
 

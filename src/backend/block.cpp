@@ -1,4 +1,5 @@
 // backend/block.cpp —— 函数与基本块、融合与分支
+#include <charconv>
 #include "common/block_bitset.h"
 #include <chrono>
 #include <cstring>
@@ -6,6 +7,10 @@
 
 #include <cctype>
 #include "common/pa_format.h"
+#include <algorithm>
+#include <cstdlib>
+#include <cstdio>
+#include <climits>
 
 namespace pyadamas {
 

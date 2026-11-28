@@ -1,5 +1,6 @@
 // syntax/func.cpp —— 函数与类定义、参数、lambda
 #include "syntax/parser.h"
+#include <ranges>
 
 namespace pyadamas {
 

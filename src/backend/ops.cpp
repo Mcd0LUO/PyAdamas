@@ -1,8 +1,12 @@
 // backend/ops.cpp —— 指令选择：算术/比较/转换
+#include <charconv>
 #include "backend/impl.h"
 #include <cstring>
 #include "backend/div.h"
 #include "common/pa_format.h"
+#include <algorithm>
+#include <cstdlib>
+#include <climits>
 
 namespace pyadamas {
 

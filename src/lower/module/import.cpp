@@ -3,6 +3,8 @@
 
 #include "cimport/native_sigs.h"  // 声明式原生模块签名（P0）
 #include "common/pa_format.h"
+#include <optional>
+#include <cstdio>
 
 namespace pyadamas {
 

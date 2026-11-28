@@ -31,6 +31,7 @@
 //
 // 阶段 3 第 6 步：本文件的实现已全部搬进 VectPlanner（src/opt/vect_planner.cpp），
 // 这里只留设计说明（AsmGen 侧的转发声明在 backend/vect.h）。
+#include <charconv>
 #include "backend/impl.h"
 
 #include <climits>

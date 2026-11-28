@@ -1,6 +1,10 @@
 // 极小整数叶子虚方法的守卫内联。保留 IR VCall 的调用规约与慢路径。
+#include <charconv>
 #include "backend/impl.h"
 #include "common/pa_format.h"
+#include <optional>
+#include <algorithm>
+#include <unordered_map>
 
 namespace pyadamas {
 namespace {

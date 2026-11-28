@@ -1,6 +1,7 @@
 // lower/import_misc.cpp —— functools/datetime/pathlib/json 的降级
 #include "lower/impl.h"
 #include "common/pa_format.h"
+#include <climits>
 
 namespace pyadamas {
 

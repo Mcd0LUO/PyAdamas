@@ -4,6 +4,7 @@
 // LICM 与下标版本化见 opt/loop.cpp；这里只按顺序调度。
 #include "opt/detail.h"
 #include "opt/stats.h"
+#include <unordered_map>
 
 namespace pyadamas {
 

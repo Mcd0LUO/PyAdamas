@@ -3,6 +3,7 @@
 // 不进入嵌套 FunctionDef 的函数体（那是另一个函数）；但进入 ClassDef 的类体
 // ——类体语句是在当前函数帧里降级的，它的 try/with/return 都算在本函数头上。
 #include "lower/impl.h"
+#include <functional>
 
 namespace pyadamas {
 

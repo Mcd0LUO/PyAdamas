@@ -3,6 +3,7 @@
 // 新逻辑集中在新文件（域隔离）。big 运算在降级期直接发 CallRt
 // （pa_big_*，与 Complex 同形态），这里只负责字面量发射；静态 BigInt
 // 对象的 limb 在编译期由十进制串算好（与运行期 rt_big.c 的表示逐位一致）。
+#include <charconv>
 #include "backend/impl.h"
 
 namespace pyadamas {

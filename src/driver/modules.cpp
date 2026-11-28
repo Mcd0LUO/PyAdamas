@@ -14,6 +14,10 @@
 #include <set>
 
 #include "cimport/native_sigs.h"  // 声明式原生模块（P0）：stdlib/sigs/<name>.pysig 自动登记
+#include <optional>
+#include <algorithm>
+#include <cstdlib>
+#include <cerrno>
 
 namespace pyadamas {
 

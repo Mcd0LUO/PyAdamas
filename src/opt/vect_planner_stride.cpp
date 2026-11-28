@@ -8,6 +8,7 @@
 //
 // 发射时两 lane 是 q 与 q+p（散射写：movsd 低 lane + movhlps 抽高 lane + movsd），
 // 循环推进 q += 2p、条件 J1 < n；余 1 次走标量尾（IndexError 时机不变）。
+#include <charconv>
 #include "opt/vect_planner.h"
 
 #include <cstdlib>

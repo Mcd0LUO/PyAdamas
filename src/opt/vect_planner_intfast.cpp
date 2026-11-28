@@ -26,7 +26,12 @@
 // < 2^31（最终折算值）；pmuludq 对非负 32 位操作数是精确 64 位积，psrlq 对
 // 非负被除数是 floor 除 2^m，pshufd+cvtdq2pd 对 [0,2^31) 精确 —— 与标量
 // imulq / sarq / cvtsi2sdq 在这些值域上逐位一致。
+#include <charconv>
 #include "backend/impl.h"
+#include <unordered_set>
+#include <cstdlib>
+#include <cstdio>
+#include <climits>
 
 namespace pyadamas {
 

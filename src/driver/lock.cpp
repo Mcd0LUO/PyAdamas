@@ -21,6 +21,8 @@
 #include "driver/util.h"
 #include "ir/module.h"
 #include "common/pa_format.h"
+#include <optional>
+#include <map>
 
 namespace pyadamas {
 namespace {

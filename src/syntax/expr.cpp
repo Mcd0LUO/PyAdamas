@@ -1,6 +1,8 @@
 // syntax/expr.cpp —— 表达式：优先级爬升、原子、推导式、f-string
 #include "syntax/parser.h"
 #include "common/pa_format.h"
+#include <algorithm>
+#include <ranges>
 
 namespace pyadamas {
 

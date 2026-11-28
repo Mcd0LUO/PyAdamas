@@ -1,6 +1,7 @@
 // lower/print.cpp —— print 与值输出降级
 #include "lower/impl.h"
 #include "common/pa_format.h"
+#include <functional>
 
 namespace pyadamas {
 

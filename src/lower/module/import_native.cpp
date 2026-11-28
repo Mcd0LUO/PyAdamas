@@ -3,6 +3,7 @@
 
 #include "common/re_groups.h"
 #include "common/pa_format.h"
+#include <cstdio>
 
 namespace pyadamas {
 

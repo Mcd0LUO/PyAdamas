@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <unordered_map>
 #include <vector>
+#include <climits>
 
 namespace pyadamas {
 namespace optdetail {

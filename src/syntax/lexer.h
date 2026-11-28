@@ -19,6 +19,7 @@
 
 #include "common/token.h"
 #include "common/pa_format.h"
+#include <climits>
 
 namespace pyadamas {
 

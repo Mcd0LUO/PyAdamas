@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "common/ast.h"
+#include <climits>
 
 namespace pyadamas {
 
@@ -179,7 +180,12 @@ static std::string i128_to_dec(__int128 v) {
         m /= 10;
     }
     if (neg) s.push_back('-');
-    std::reverse(s.begin(), s.end());
+    // 手写反转：避免在头文件里为 std::reverse 引入 <algorithm>（0.732 头文件卫生）
+    for (std::size_t i = 0, j = s.size(); i + 1 < j; ++i, --j) {
+        const char t = s[i];
+        s[i] = s[j - 1];
+        s[j - 1] = t;
+    }
     return s;
 }
 

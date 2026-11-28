@@ -30,6 +30,7 @@
 //   - RcMark 水位不碰（与跨块池同口径）；
 //   - 被提升 vreg 的栈槽若与它值共享（线性扫描），提升后永不读写栈槽，
 //     共享方不受影响；int/bool 帧临时区 GC 零扫描（build_frame_scan_info）。
+#include <charconv>
 #include "backend/impl.h"
 
 namespace pyadamas {

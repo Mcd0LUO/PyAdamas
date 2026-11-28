@@ -10,6 +10,9 @@
 #include <string_view>
 #include <vector>
 #include "common/pa_format.h"
+#include <cstdlib>
+#include <cstdio>
+#include <ostream>
 
 namespace pyadamas {
 namespace {
@@ -112,67 +115,67 @@ void Inst::text_into(std::string& buf) const {
     if (ir_check && !idx_kind_ok(op, idx.kind))
         std::fprintf(stderr, "[ir] op=%s idx.kind=%d 不匹配（值 %d）\n",
                      irop_name(op), static_cast<int>(idx.kind), idx.value);
-    const auto out = std::back_inserter(buf);
+    std::string& out = buf;
     switch (op) {
         case IrOp::ConstInt:
-            std::format_to(out, "{} = const.int {}", vreg_str(dst), imm);
+            out += pa_format("{} = const.int {}", vreg_str(dst), imm);
             return;
         case IrOp::ConstFloat:
-            std::format_to(out, "{} = const.float {}", vreg_str(dst), fimm);
+            out += pa_format("{} = const.float {}", vreg_str(dst), fimm);
             return;
         case IrOp::ConstStr:
-            std::format_to(out, "{} = const.str #{}", vreg_str(dst), idx);
+            out += pa_format("{} = const.str #{}", vreg_str(dst), idx.value);
             return;
         case IrOp::ConstNone:
-            std::format_to(out, "{} = const.none", vreg_str(dst));
+            out += pa_format("{} = const.none", vreg_str(dst));
             return;
         case IrOp::ConstBig:
-            std::format_to(out, "{} = const.big #{}", vreg_str(dst), idx);
+            out += pa_format("{} = const.big #{}", vreg_str(dst), idx.value);
             return;
         case IrOp::FuncAddr:
-            std::format_to(out, "{} = func.addr f{}", vreg_str(dst), imm);
+            out += pa_format("{} = func.addr f{}", vreg_str(dst), imm);
             return;
         case IrOp::FuncCode:
-            std::format_to(out, "{} = func.code f{}", vreg_str(dst), imm);
+            out += pa_format("{} = func.code f{}", vreg_str(dst), imm);
             return;
         case IrOp::Mov:
-            std::format_to(out, "{} = mov {}", vreg_str(dst), vreg_str(a));
+            out += pa_format("{} = mov {}", vreg_str(dst), vreg_str(a));
             return;
         case IrOp::Bin:
-            std::format_to(out, "{} = bin.{} {}, {}", vreg_str(dst), bin_name(bop), vreg_str(a),
+            out += pa_format("{} = bin.{} {}, {}", vreg_str(dst), bin_name(bop), vreg_str(a),
                            vreg_str(b));
             return;
         case IrOp::Un:
-            std::format_to(out, "{} = un.{} {}", vreg_str(dst), un_name(uop), vreg_str(a));
+            out += pa_format("{} = un.{} {}", vreg_str(dst), un_name(uop), vreg_str(a));
             return;
         case IrOp::Cmp:
-            std::format_to(out, "{} = cmp.{} {}, {}", vreg_str(dst), cmp_name(cop), vreg_str(a),
+            out += pa_format("{} = cmp.{} {}, {}", vreg_str(dst), cmp_name(cop), vreg_str(a),
                            vreg_str(b));
             return;
         case IrOp::Convert:
-            std::format_to(out, "{} = convert {}", vreg_str(dst), vreg_str(a));
+            out += pa_format("{} = convert {}", vreg_str(dst), vreg_str(a));
             return;
         case IrOp::LoadSlot:
-            std::format_to(out, "{} = load.slot s{}", vreg_str(dst), idx);
+            out += pa_format("{} = load.slot s{}", vreg_str(dst), idx.value);
             return;
         case IrOp::StoreSlot:
-            std::format_to(out, "store.slot s{}, {}", idx, vreg_str(a));
+            out += pa_format("store.slot s{}, {}", idx.value, vreg_str(a));
             return;
         case IrOp::LoadGlobal:
-            std::format_to(out, "{} = load.global g{}", vreg_str(dst), idx);
+            out += pa_format("{} = load.global g{}", vreg_str(dst), idx.value);
             return;
         case IrOp::StoreGlobal:
-            std::format_to(out, "store.global g{}, {}", idx, vreg_str(a));
+            out += pa_format("store.global g{}, {}", idx.value, vreg_str(a));
             return;
         case IrOp::GlobalAddr:
-            std::format_to(out, "{} = global.addr g{}", vreg_str(dst), idx);
+            out += pa_format("{} = global.addr g{}", vreg_str(dst), idx.value);
             return;
         case IrOp::ClassAddr:
-            std::format_to(out, "{} = class.addr c{}", vreg_str(dst), imm);
+            out += pa_format("{} = class.addr c{}", vreg_str(dst), imm);
             return;
         case IrOp::MakeList:
         case IrOp::MakeTuple: {
-            std::format_to(out, "{} = {}{{", vreg_str(dst),
+            out += pa_format("{} = {}{{", vreg_str(dst),
                            op == IrOp::MakeList ? "list.new" : "tuple.new");
             for (size_t i = 0; i < args.size(); ++i) {
                 if (i) buf += ", ";
@@ -182,39 +185,39 @@ void Inst::text_into(std::string& buf) const {
             return;
         }
         case IrOp::IndexLoad:
-            std::format_to(out, "{} = index.get {}[{}]", vreg_str(dst), vreg_str(a), vreg_str(b));
+            out += pa_format("{} = index.get {}[{}]", vreg_str(dst), vreg_str(a), vreg_str(b));
             return;
         case IrOp::IndexLoadUnchecked:
-            std::format_to(out, "{} = index.get.unchecked {}[{}]", vreg_str(dst), vreg_str(a),
+            out += pa_format("{} = index.get.unchecked {}[{}]", vreg_str(dst), vreg_str(a),
                            vreg_str(b));
             return;
         case IrOp::IndexStore:
-            std::format_to(out, "index.set {}[{}] = {}", vreg_str(a), vreg_str(b), vreg_str(c));
+            out += pa_format("index.set {}[{}] = {}", vreg_str(a), vreg_str(b), vreg_str(c));
             return;
         case IrOp::IndexStoreUnchecked:
-            std::format_to(out, "index.set.unchecked {}[{}] = {}", vreg_str(a), vreg_str(b),
+            out += pa_format("index.set.unchecked {}[{}] = {}", vreg_str(a), vreg_str(b),
                            vreg_str(c));
             return;
         case IrOp::Len:
-            std::format_to(out, "{} = len {}", vreg_str(dst), vreg_str(a));
+            out += pa_format("{} = len {}", vreg_str(dst), vreg_str(a));
             return;
         case IrOp::ObjNew:
-            std::format_to(out, "{} = obj.new c{}", vreg_str(dst), imm);
+            out += pa_format("{} = obj.new c{}", vreg_str(dst), imm);
             return;
         case IrOp::FieldLoad:
-            std::format_to(out, "{} = field.get {}+{}", vreg_str(dst), vreg_str(a), imm);
+            out += pa_format("{} = field.get {}+{}", vreg_str(dst), vreg_str(a), imm);
             return;
         case IrOp::FieldStore:
-            std::format_to(out, "field.set {}+{} = {}", vreg_str(a), imm, vreg_str(b));
+            out += pa_format("field.set {}+{} = {}", vreg_str(a), imm, vreg_str(b));
             return;
         case IrOp::PtrLoad:
-            std::format_to(out, "{} = ptr.load {}[{}]", vreg_str(dst), vreg_str(a), vreg_str(b));
+            out += pa_format("{} = ptr.load {}[{}]", vreg_str(dst), vreg_str(a), vreg_str(b));
             return;
         case IrOp::PtrStore:
-            std::format_to(out, "ptr.store {}[{}] = {}", vreg_str(a), vreg_str(b), vreg_str(c));
+            out += pa_format("ptr.store {}[{}] = {}", vreg_str(a), vreg_str(b), vreg_str(c));
             return;
         case IrOp::VCall: {
-            std::format_to(out, "{} = vcall {}[{}]({}", vreg_str(dst), vreg_str(a), imm,
+            out += pa_format("{} = vcall {}[{}]({}", vreg_str(dst), vreg_str(a), imm,
                            vreg_str(a));
             for (size_t i = 0; i < args.size(); ++i) {
                 buf += ", ";
@@ -224,7 +227,7 @@ void Inst::text_into(std::string& buf) const {
             return;
         }
         case IrOp::VCallStatic: {
-            std::format_to(out, "{} = vcall.static {}[{}](", vreg_str(dst), vreg_str(a), imm);
+            out += pa_format("{} = vcall.static {}[{}](", vreg_str(dst), vreg_str(a), imm);
             for (size_t i = 0; i < args.size(); ++i) {
                 if (i) buf += ", ";
                 buf += vreg_str(args[i]);
@@ -233,7 +236,7 @@ void Inst::text_into(std::string& buf) const {
             return;
         }
         case IrOp::SuperVCall: {
-            std::format_to(out, "{} = super[{}] {}[{}]({}", vreg_str(dst), idx, vreg_str(a), imm,
+            out += pa_format("{} = super[{}] {}[{}]({}", vreg_str(dst), idx.value, vreg_str(a), imm,
                            vreg_str(a));
             for (size_t i = 0; i < args.size(); ++i) {
                 buf += ", ";
@@ -243,7 +246,7 @@ void Inst::text_into(std::string& buf) const {
             return;
         }
         case IrOp::CallDirect: {
-            std::format_to(out, "{} = call.direct f{}(", vreg_str(dst), idx);
+            out += pa_format("{} = call.direct f{}(", vreg_str(dst), idx.value);
             for (size_t i = 0; i < args.size(); ++i) {
                 if (i) buf += ", ";
                 buf += vreg_str(args[i]);
@@ -252,7 +255,7 @@ void Inst::text_into(std::string& buf) const {
             return;
         }
         case IrOp::CallPtr: {
-            std::format_to(out, "{} = call.ptr {}(", vreg_str(dst), vreg_str(a));
+            out += pa_format("{} = call.ptr {}(", vreg_str(dst), vreg_str(a));
             for (size_t i = 0; i < args.size(); ++i) {
                 if (i) buf += ", ";
                 buf += vreg_str(args[i]);
@@ -261,13 +264,13 @@ void Inst::text_into(std::string& buf) const {
             return;
         }
         case IrOp::StructNew:
-            std::format_to(out, "{} = struct.new {}", vreg_str(dst), imm);
+            out += pa_format("{} = struct.new {}", vreg_str(dst), imm);
             return;
         case IrOp::StructCopy:
-            std::format_to(out, "{} = struct.copy {}, {}", vreg_str(dst), vreg_str(a), imm);
+            out += pa_format("{} = struct.copy {}, {}", vreg_str(dst), vreg_str(a), imm);
             return;
         case IrOp::Call: {
-            std::format_to(out, "{} = call {}(", vreg_str(dst), vreg_str(a));
+            out += pa_format("{} = call {}(", vreg_str(dst), vreg_str(a));
             for (size_t i = 0; i < args.size(); ++i) {
                 if (i) buf += ", ";
                 buf += vreg_str(args[i]);
@@ -276,7 +279,7 @@ void Inst::text_into(std::string& buf) const {
             return;
         }
         case IrOp::CallRt: {
-            std::format_to(out, "{} = call.rt {}(", vreg_str(dst),
+            out += pa_format("{} = call.rt {}(", vreg_str(dst),
                            rt_name(static_cast<RtFn>(imm)));
             for (size_t i = 0; i < args.size(); ++i) {
                 if (i) buf += ", ";
@@ -286,7 +289,7 @@ void Inst::text_into(std::string& buf) const {
             return;
         }
         case IrOp::CallExtern: {
-            std::format_to(out, "{} = call.extern e{}(", vreg_str(dst), idx);
+            out += pa_format("{} = call.extern e{}(", vreg_str(dst), idx.value);
             for (size_t i = 0; i < args.size(); ++i) {
                 if (i) buf += ", ";
                 buf += vreg_str(args[i]);
@@ -295,13 +298,13 @@ void Inst::text_into(std::string& buf) const {
             return;
         }
         case IrOp::LoadExtern:
-            std::format_to(out, "{} = load.extern v{}", vreg_str(dst), idx);
+            out += pa_format("{} = load.extern v{}", vreg_str(dst), idx.value);
             return;
         case IrOp::StoreExtern:
-            std::format_to(out, "store.extern v{}, {}", idx, vreg_str(a));
+            out += pa_format("store.extern v{}, {}", idx.value, vreg_str(a));
             return;
         case IrOp::Setjmp:
-            std::format_to(out, "{} = setjmp {}", vreg_str(dst), vreg_str(a));
+            out += pa_format("{} = setjmp {}", vreg_str(dst), vreg_str(a));
             return;
         case IrOp::EhBegin:
             buf += "eh.begin";
@@ -313,39 +316,39 @@ void Inst::text_into(std::string& buf) const {
             buf += "eh.landing.pad";
             return;
         case IrOp::ImportModule:
-            std::format_to(out, "import.module m{}", imm);
+            out += pa_format("import.module m{}", imm);
             return;
         case IrOp::SlotAddr:
-            std::format_to(out, "{} = slot.addr s{}", vreg_str(dst), idx);
+            out += pa_format("{} = slot.addr s{}", vreg_str(dst), idx.value);
             return;
         case IrOp::GenNew:
-            std::format_to(out, "{} = gen.new g{}", vreg_str(dst), imm);
+            out += pa_format("{} = gen.new g{}", vreg_str(dst), imm);
             return;
         case IrOp::GenSetSlot:
-            std::format_to(out, "gen.set {}, s{}, {}",
-                           args.empty() ? std::string_view("_") : vreg_str(args[0]), idx,
+            out += pa_format("gen.set {}, s{}, {}",
+                           args.empty() ? std::string_view("_") : vreg_str(args[0]), idx.value,
                            args.size() > 1 ? vreg_str(args[1]) : std::string_view("_"));
             return;
         case IrOp::GenGetState:
-            std::format_to(out, "{} = gen.state", vreg_str(dst));
+            out += pa_format("{} = gen.state", vreg_str(dst));
             return;
         case IrOp::GenClosing:
-            std::format_to(out, "{} = gen.closing", vreg_str(dst));
+            out += pa_format("{} = gen.closing", vreg_str(dst));
             return;
         case IrOp::GenSent:
-            std::format_to(out, "{} = gen.sent", vreg_str(dst));
+            out += pa_format("{} = gen.sent", vreg_str(dst));
             return;
         case IrOp::GenYield:
-            std::format_to(out, "gen.yield {}, state={}", vreg_str(a), imm);
+            out += pa_format("gen.yield {}, state={}", vreg_str(a), imm);
             return;
         case IrOp::GenAwait:
-            std::format_to(out, "gen.await {}, state={}", vreg_str(a), imm);
+            out += pa_format("gen.await {}, state={}", vreg_str(a), imm);
             return;
         case IrOp::GenGetExc:
-            std::format_to(out, "{} = gen.exc", vreg_str(dst));
+            out += pa_format("{} = gen.exc", vreg_str(dst));
             return;
         case IrOp::GenTakeExc:
-            std::format_to(out, "{} = gen.take.exc", vreg_str(dst));
+            out += pa_format("{} = gen.take.exc", vreg_str(dst));
             return;
         case IrOp::GenRethrow:
             buf += "gen.rethrow";
@@ -354,20 +357,20 @@ void Inst::text_into(std::string& buf) const {
             if (a == kNoReg) {
                 buf += "gen.done";
             } else {
-                std::format_to(out, "gen.done {}", vreg_str(a));
+                out += pa_format("gen.done {}", vreg_str(a));
             }
             return;
         case IrOp::Jump:
-            std::format_to(out, "jump bb{}", target);
+            out += pa_format("jump bb{}", target);
             return;
         case IrOp::Branch:
-            std::format_to(out, "branch {}, bb{}, bb{}", vreg_str(a), target, target2);
+            out += pa_format("branch {}, bb{}, bb{}", vreg_str(a), target, target2);
             return;
         case IrOp::Return:
             if (a == kNoReg) {
                 buf += "return none";
             } else {
-                std::format_to(out, "return {}", vreg_str(a));
+                out += pa_format("return {}", vreg_str(a));
             }
             return;
     }

@@ -1,6 +1,7 @@
 // syntax/parser.cpp —— 语法驱动：语句分派、简单语句、import
 #include "syntax/parser.h"
 #include "common/pa_format.h"
+#include <algorithm>
 
 namespace pyadamas {
 
