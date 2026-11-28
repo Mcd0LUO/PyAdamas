@@ -727,6 +727,7 @@ inline const char* rt_name(RtFn f) {
         case RtFn::NetSocketDgram: return "pa_net_socket_dgram";
         case RtFn::NetSendTo: return "pa_net_sendto";
         case RtFn::NetRecvFrom: return "pa_net_recvfrom";
+        case RtFn::NetResolve: return "pa_net_resolve";
     }
     return "?";
 }

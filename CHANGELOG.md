@@ -6,6 +6,20 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.752] - 2026-11-29
+
+> **网络 C 库补 DNS/IPv4 解析：`net.resolve(host)`（getaddrinfo），并做「解析 → connect →
+> 收发」全链路用例。**
+>
+> - `runtime/rt_net.c`：`pa_net_resolve` 用 `getaddrinfo(AF_INET)` 解析并返回点分 IPv4 字符串；
+>   解析失败抛 OSError（gai 错误码）。说明：getaddrinfo 是阻塞调用，M=1 下与 CPython 语义一致，
+>   M:N 异步解析留后续轮次。
+> - 声明式接口：`stdlib/sigs/net.pysig` 新增 `resolve`；RtFn 新增 `NetResolve`（i1，`gen_rtfn`
+>   的 enum/groups 校验一致）。
+> - 测试：`tests/run/net_resolve.py`（localhost/字面量解析 + 用解析结果连 loopback TCP 收发）。
+>   套件 610 → 611，difftest 553 → 554。
+> - 验证：套件/difftest/check_size/win64/avx512/mn 全绿，数字见 README。
+
 ## [0.751] - 2026-11-29
 
 > **模块化第五批：`method.cpp` 拆出 `method_cimport.cpp`（cimport 调用点降级 + 结构体 ABI

@@ -14,6 +14,8 @@ def socket_dgram() -> int: pass
 def sendto(fd: int, data: bytes, host: str, port: int) -> int: pass
 def recvfrom(fd: int, n: int) -> tuple[bytes, str, int]: pass
 
+def resolve(host: str) -> str: pass
+
 def bind(fd: int, host: str, port: int) -> None: pass
 def listen(fd: int, backlog: int = 128) -> None: pass
 def accept(fd: int) -> int: pass

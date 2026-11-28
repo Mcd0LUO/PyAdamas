@@ -715,5 +715,6 @@ enum class RtFn : uint16_t {
     NetSocketDgram,        // () -> i64 SOCK_DGRAM fd
     NetSendTo,             // (fd, bytes, host str*, port) -> i64
     NetRecvFrom,           // (fd, n) -> list[bytes, str, int]
+    NetResolve,            // (host str*) -> IPv4 str*
 };
 #include "ir/rtfn_names.h"

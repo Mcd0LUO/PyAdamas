@@ -134,13 +134,13 @@
 
 ## 当前状态
 
-当前状态（对应 CHANGELOG **0.751**）：流水线 `源码 → 词法 → AST → lambda 脱糖 → 类型检查 → IR → x86-64 汇编 → 可执行文件` 已打通。语言面/类型规则见 [language.md](language.md)，标准库覆盖见 [stdlib-gaps.md](stdlib-gaps.md)，逐版本变更见 [CHANGELOG.md](../CHANGELOG.md)。
+当前状态（对应 CHANGELOG **0.752**）：流水线 `源码 → 词法 → AST → lambda 脱糖 → 类型检查 → IR → x86-64 汇编 → 可执行文件` 已打通。语言面/类型规则见 [language.md](language.md)，标准库覆盖见 [stdlib-gaps.md](stdlib-gaps.md)，逐版本变更见 [CHANGELOG.md](../CHANGELOG.md)。
 
 验证现状（2026-11-27 在本仓库 HEAD 上实跑；耗时随机器浮动，不写死）：
 
 | 门 | 命令 | 现状 |
 |---|---|---|
-| **一键闸门** | `bash tools/checkall.sh --quick --jobs 8` | **全部 PASS**（增量构建 0.06s（cmake -j8）+ 套件 48.30s + difftest 30.15s + check_size 4.53s + win64_target 4.82s + avx512_vect 0.57s + mn_skeleton 0.70s，TOTAL 1:31.93；全量 clean build（ccache 关）126.2s（0.729 基线 170.0s，累计 −25.8%）；模块化第五批 method.cpp→method_cimport.cpp（912 行）；Win64 全运行期基础用例 83/84 逐字节一致（仅 86_popen 缺 subprocess）；AVX-512 matmul 指令 6,753,545 vs AVX2 10,314,778（−34.5%），见 [testing.md](testing.md)） |
+| **一键闸门** | `bash tools/checkall.sh --quick --jobs 8` | **全部 PASS**（增量构建 0.06s（cmake -j8）+ 套件 48.06s + difftest 30.32s + check_size 4.56s + win64_target 4.82s + avx512_vect 0.55s + mn_skeleton 0.72s，TOTAL 1:31.93；全量 clean build（ccache 关）126.0s（0.729 基线 170.0s，累计 −25.9%）；网络 C 库补 DNS/IPv4 解析（net.resolve）；Win64 全运行期基础用例 83/84 逐字节一致（仅 86_popen 缺 subprocess）；AVX-512 matmul 指令 6,753,545 vs AVX2 10,314,778（−34.5%），见 [testing.md](testing.md)） |
 | 运行用例 | `PYADAMAS_TEST_JOBS=8 bash tests/run_tests.sh build/lead build/lead/pyadamas` | **606 ran ok，0 失败** |
 | 差分对拍 | `bash tools/difftest.sh build/lead/pyadamas` | **546 个用例，0 个不一致**（并行度必须 ≤8，见 [testing.md](testing.md)） |
 | 体积 | `bash tests/check_size.sh` | **通过**（全仓库无文件超过 1200 行） |

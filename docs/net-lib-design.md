@@ -94,3 +94,9 @@ join(h1); join(h2)
 | `recvfrom(fd, n)` | 返回 `(bytes, host, port)`；vthread 内无数据时经 `pa_vt_wait_fd(POLLIN)` 让出 |
 
 测试：`tests/run/net_udp.py`、`tests/run/net_udp_vthread.py`（后者两个 vthread ping-pong，验证 recvfrom 的协作等待）。Win64 仍是显式 panic 桩（Winsock 接线后续）。
+
+## 附录：DNS 解析（0.752）
+
+`resolve(host) -> str`：`getaddrinfo(AF_INET)` 解析成点分 IPv4，失败抛 OSError。
+M=1 下 getaddrinfo 直接阻塞（与 CPython 一致）；M:N/异步解析是后续轮次。
+测试 `tests/run/net_resolve.py` 覆盖 localhost/字面量解析与「解析 → connect → 收发」全链路。

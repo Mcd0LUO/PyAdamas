@@ -33,6 +33,7 @@ int64_t pa_net_wait_writable(int64_t fd, int64_t timeout_ms) { (void)fd; (void)t
 int64_t pa_net_socket_dgram(void) { panic_c("net is not supported on Windows yet"); return -1; }
 int64_t pa_net_sendto(int64_t fd, PyAdamasStr* data, PyAdamasStr* host, int64_t port) { (void)fd; (void)data; (void)host; (void)port; panic_c("net is not supported on Windows yet"); return -1; }
 PyAdamasList* pa_net_recvfrom(int64_t fd, int64_t n) { (void)fd; (void)n; panic_c("net is not supported on Windows yet"); return NULL; }
+PyAdamasStr* pa_net_resolve(PyAdamasStr* host) { (void)host; panic_c("net is not supported on Windows yet"); return NULL; }
 
 #else /* POSIX */
 
@@ -264,6 +265,23 @@ int64_t pa_net_sendto(int64_t fd, PyAdamasStr* data, PyAdamasStr* host, int64_t 
     } while (n < 0 && errno == EINTR);
     if (n < 0) net_raise("sendto", errno);
     return (int64_t)n;
+}
+
+/* DNS 解析（IPv4）：getaddrinfo 是阻塞调用；M=1 下直接阻塞（与 CPython 一致），
+   后续 M:N 轮次再做异步解析。 */
+PyAdamasStr* pa_net_resolve(PyAdamasStr* host) {
+    struct addrinfo hints;
+    struct addrinfo* res = NULL;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    int rc = getaddrinfo(host->data, NULL, &hints, &res);
+    if (rc != 0) net_raise_gai("resolve", rc);
+    char buf[64];
+    const struct sockaddr_in* sin = (const struct sockaddr_in*)res->ai_addr;
+    if (!inet_ntop(AF_INET, &sin->sin_addr, buf, sizeof buf)) buf[0] = '\0';
+    freeaddrinfo(res);
+    return str_new(buf, (int64_t)strlen(buf));
 }
 
 /* 返回 (data: bytes, host: str, port: int) 三元组（与 CPython recvfrom 一致）。 */
