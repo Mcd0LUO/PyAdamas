@@ -177,7 +177,7 @@ bash tools/checkall.sh --quick --jobs 8      # 一键闸门：构建 + 套件 + 
 /tmp/run_diff.prog --pyadamas build/dev/pyadamas --cpython python3 --seeds 3   # 默认 840 个程序
 ```
 
-本轮闸门记录（2026-11-27，HEAD `8099cc5`，`bash tools/checkall.sh --quick --jobs 8`）：套件 **603 ran ok / 0 失败**、difftest **546 个用例 / 0 不一致**、check_size **PASS**（本轮实测：增量构建 0.29s + 套件 46.83s + difftest 29.79s + check_size 4.19s，TOTAL 1:21.10；冷构建约 4:17）。ASan 本轮未跑；最近一次默认模式的全量 ASan 记录是 0.699 的 **602 rc=0、0 处 sanitizer/leak 报告**（见 CHANGELOG；0.700 在 GC 开关开启模式下也是 602 ran ok / 0 sanitizer / 0 leak）。`ctest --preset dev` 共 9 项（最近记录 9/9）：pyadamas_suite / opt_levels / cache_race / pkg_sha256 / pkg / progcache / check_imports / gc_conservative / traceback_lines。
+本轮闸门记录（2026-11-28，0.728 树，`bash tools/checkall.sh --quick --jobs 8`）：套件 **603 ran ok / 0 失败**、difftest **546 个用例 / 0 不一致**、check_size **PASS**（增量构建 0.29s（cmake -j8）+ 套件 47.41s + difftest 29.94s + check_size 4.30s，TOTAL 1:21.94；全量重编 140.1s@-j8，旧 -j4 记录 257s）。ASan 本轮未跑；最近一次默认模式的全量 ASan 记录是 0.699 的 **602 rc=0、0 处 sanitizer/leak 报告**（见 CHANGELOG；0.700 在 GC 开关开启模式下也是 602 ran ok / 0 sanitizer / 0 leak）。`ctest --preset dev` 共 9 项（最近记录 9/9）：pyadamas_suite / opt_levels / cache_race / pkg_sha256 / pkg / progcache / check_imports / gc_conservative / traceback_lines。
 
 前端鲁棒性基线必须用脚本现测，数字带日期：`bash tools/frontend_baseline.sh`（2026-11-27，CPython 3.14 标准库 626 个 `.py`）实测 syntax 626/626、default 507/626、old 509/626、imports 173/626。历次口径（0.158 起的 596 文件集、更早的 CPython 3.11 语料等）与明细见 [docs/compatibility.md](docs/compatibility.md)；不同 CPython 版本/文件集不可直接比较。
 

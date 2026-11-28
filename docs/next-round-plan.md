@@ -13,9 +13,9 @@
 
 | 项 | 值 |
 |---|---|
-| HEAD | `8099cc5`（2026-11-27 22:18）[实测] |
-| 版本 | CHANGELOG 顶格 **0.727**；`build/lead/pyadamas deps --json` 实测 `compiler.version=0.727`、`module_abi=2`。0.724/0.725 是两次文档/量测提交，已在 CHANGELOG 0.726 条目里说明[实测/记录] |
-| 本轮闸门 | `bash tools/checkall.sh --quick --jobs 8`（2026-11-27 23:2x，HEAD `8099cc5`）**全部 PASS**：冷构建 257s（cmake -j4）；随后 `--quick` 全绿：增量构建 0.29s、suite **603 ran ok / 0 失败**（46.83s）、difftest **546 个用例 / 0 不一致**（29.79s）、check_size 通过（4.19s）、TOTAL 1:21.10 [实测]。`--full` 的 8 道闸门（含 12 基准×3 档输出、向量化自检、perf 基线）本轮未跑，口径见 [testing.md](testing.md) |
+| HEAD | 0.728 开发速度提交（2026-11-28，`git log -1`）[实测] |
+| 版本 | CHANGELOG 顶格 **0.728**；`build/lead/pyadamas deps --json` 实测 `compiler.version=0.728`、`module_abi=2`。0.724/0.725 是两次文档/量测提交，已在 CHANGELOG 0.726 条目里说明[实测/记录] |
+| 本轮闸门 | `bash tools/checkall.sh --quick --jobs 8`（2026-11-28，0.728 树）**全部 PASS**：增量构建 0.29s（cmake -j8）、suite **603 ran ok / 0 失败**（47.41s）、difftest **546 个用例 / 0 不一致**（29.94s）、check_size 通过（4.30s）、TOTAL 1:21.94；全量重编 140.1s@-j8（旧 -j4 记录 257s）[实测]。`--full` 的 8 道闸门（含 12 基准×3 档输出、向量化自检、perf 基线）本轮未跑，口径见 [testing.md](testing.md) |
 | ctest | 9 项（最近 CHANGELOG 记录 9/9）：`pyadamas_suite` / `opt_levels` / `cache_race` / `pkg_sha256` / `pkg` / `progcache` / `check_imports` / `gc_conservative` / `traceback_lines` [记录] |
 | 用例规模 | `tests/run` 547、`tests/fail` 103、`tests/*.py` 13、`tests/strict` 22、`tests/unsupported` 1、`tests/modules` 51 个目录、`tests/run` 内 `*_perf` 2、`tests/exc` 3 个目录 [实测 ls 计数，2026-11-27]。**注意**：suite 603 是 `run_tests.sh` 自身口径（run 547 + modules 51 + cdecl/cfi/module-map 等），与单独 `ls` 的 547/103 不是同一口径，不要混用 |
 | 前端基线 | `bash tools/frontend_baseline.sh`（CPython 3.14 标准库 626 个 `.py`，2026-11-27）：syntax **626/626**、default **507/626**、old **509/626**、imports **173/626** [实测]。文件数与 CPython 版本会变，引用必须带脚本 + 日期/版本 |
@@ -167,7 +167,7 @@ flock /tmp/pyadamas-checkall.lock bash tools/checkall.sh --full --jobs 8
 ```
 
 - **并行度**（[testing.md](testing.md)）：`tools/checkall.sh` 默认 16、上限 16（`--jobs N` 或
-  `PYADAMAS_TEST_JOBS` 覆盖）；它内部的 cmake 构建 `BUILD_JOBS=4`；直接跑 `tests/run_tests.sh` /
+  `PYADAMAS_TEST_JOBS` 覆盖）；它内部的 cmake 构建 `BUILD_JOBS=8`（可覆盖）；直接跑 `tests/run_tests.sh` /
   `tools/difftest.sh` 默认 nproc。本页示例用 `--jobs 8`（48 核机器，别打满）。
 - **独占**：difftest 必须独占（共享 `/tmp/pyadamas-diff-cases` 与 modcache；checkall 内置 flock）；
   套件用独立构建目录（多人同时跑时各设各的 `SUITE_BUILD_DIR=build/gfix-*`）；整个闸门用

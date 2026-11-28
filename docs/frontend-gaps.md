@@ -25,7 +25,7 @@ bash tools/frontend_baseline.sh <stdlib 目录> <pyadamas 路径>
 `old` = `check --no-imports --lenient-names`（0.171 时代旧范式）；`imports` = `check --imports`
 （加载 import 图查模块属性；签名表不全时**会误杀**，只给需要属性检查的工具用，别当 lint）。
 
-**本轮实测（2026-11-27，HEAD 8099cc5，编译器 0.723，CPython 3.14 标准库 626 个 `.py`；0.726/0.727 只改了 opt/lexer 的字面量宽度规则与跨模块默认值，，未触碰前端推断，基线不受影响）**：
+**本轮实测（2026-11-27，HEAD 8099cc5，编译器 0.723，CPython 3.14 标准库 626 个 `.py`；0.726/0.727 只改了 opt/lexer 的字面量宽度规则与跨模块默认值，0.728 只改构建系统，均未触碰前端推断，基线不受影响）**：
 
 | 口径 | 通过 | 说明 |
 |---|---|---|

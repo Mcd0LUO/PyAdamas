@@ -29,7 +29,9 @@ cd "$ROOT" || exit 2
 
 BIN=${PYADAMAS_BIN:-$ROOT/build/lead/pyadamas}
 BUILD_DIR=${SUITE_BUILD_DIR:-$ROOT/build/gfix}
-BUILD_JOBS=${BUILD_JOBS:-4}
+# 构建任务数：默认 8（机器 48 逻辑核；-j4 在 158 TU 全量重编时墙钟约翻倍）。
+# 多代理并行时可用 BUILD_JOBS=4 压负载。
+BUILD_JOBS=${BUILD_JOBS:-8}
 BASELINE=$ROOT/tools/perf_baseline.txt
 WARN_PCT=${CHECKALL_WARN_PCT:-2}
 FAIL_PCT=${CHECKALL_FAIL_PCT:-5}

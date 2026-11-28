@@ -72,11 +72,10 @@ struct ModuleInfo {
 // 14：模块版本坐标进 mangling 与接口（P0：版本恒为 module_version()，默认
 //     "0"；编码路径已就位，P2 再接真实版本）。旧 .pya/旧缓存必须失效，
 //     否则会链接到不带版本段的符号。
-// 编译器版本串（CMake 从 CHANGELOG 首条版本推导；单文件编译时退化为 "dev"）。
-#ifndef PYADAMAS_VERSION
-#define PYADAMAS_VERSION "dev"
-#endif
-inline constexpr const char* kCompilerVersion = PYADAMAS_VERSION;
+// 编译器版本串（CMake 从 CHANGELOG 首条版本推导；定义在 ir/version.cpp）。
+// 这里只放 extern 声明：版本宏只让那一个 TU 依赖生成头，改版本号不触发
+// 全量重编（以前是 -DPYADAMAS_VERSION 进全部 TU 的编译命令）。
+extern const char* const kCompilerVersion;
 
 inline constexpr uint16_t kModuleFormatVersion = 20;  // A8-4：is_enum + enum_members（A8-3：class_attrs 段）
 inline constexpr uint16_t kModuleAbiVersion = 2;  // 0.693：类元数据 8→10 字（rc 头压缩）

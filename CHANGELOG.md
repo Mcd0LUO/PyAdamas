@@ -6,6 +6,31 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.728] - 2026-11-28
+
+> **开发速度：编译器版本串从「全部 TU 的编译命令」挪到「单 TU 生成头」，版本号更新不再全量重编。**
+>
+> 背景：`PYADAMAS_VERSION` 之前作为 `-D` 写进全部 ~159 个 TU 的编译命令，改 CHANGELOG 顶格版本
+> → ccache 全部失效 → 全量重编（本次实测 -j8 到 2:00 时只到 126/158；checkall 历史 -j4 记录 257 s）。
+> 这是每次合并/发版的固定税。
+>
+> 改动：
+> 1. CMake `configure_file(cmake/pyadamas_version.h.in → <build>/pyadamas_version.h)`，生成头**只被
+>    `src/ir/version.cpp` 包含**；`kCompilerVersion` 从 `inline constexpr` 改为 `extern const char* const`
+>    （声明留在 `ir/module.h`，定义在新 TU `ir/version.cpp`）。
+> 2. `driver/lock.cpp` 改用 `kCompilerVersion` 符号，不再依赖版本宏。
+> 3. `tools/checkall.sh` 构建并发默认 `BUILD_JOBS=4 → 8`（全量重编时墙钟约减半；多代理可 `BUILD_JOBS=4`）。
+> 4. 开发机 ccache 上限 5 GB → 20 GB（原缓存 99.7% 满、历史命中率仅 22.6%；本机环境配置，不进仓库）。
+> 5. 构建优化级别维持 `Release -O3`（按本轮决定，不用 -O1/-O2 换构建速度）。
+>
+> 实测（本机，-j8）：
+> - 版本号更新（0.727→0.728）：**>120 s（2:00 时 126/158）→ 4.1 s**（configure + 1 TU + 重链）；
+> - 编译命令变更导致的一次性全量重编：140.1 s；
+> - 功能语义零变化：只改版本串存放位置，生成码/接口/缓存格式都不动，`deps --json` 的
+>   `compiler.version` 与 `pyadamas.lock` 的 toolchain 行仍取同一常量。
+>
+> 闸门：套件 **603 ran ok / 0 失败**、difftest **546-0**、`check_size` PASS。
+
 ## [0.727] - 2026-11-28
 
 > **修跨模块默认值的静默错值：接口 tag 6（「有默认值但不可跨模块表示」）被误读成「默认值是 None」。**

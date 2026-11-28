@@ -1,0 +1,8 @@
+#pragma once
+// 自动生成，不要手改：CMake 在 configure 阶段从 CHANGELOG 顶格版本推导。
+//
+// 这个头**只被 src/ir/version.cpp 包含**。版本号变化时只重编 1 个 TU + 重链；
+// 以前版本串作为 -DPYADAMAS_VERSION 注入全部 TU 的编译命令，改版本号 =
+// 全量 ~160 个 TU ccache 失效重编（-j8 两分钟以上）。改这里前先看 CMakeLists
+// 的「改 CHANGELOG 必须触发重新 configure」注释。
+#define PYADAMAS_VERSION "@PYADAMAS_VERSION@"

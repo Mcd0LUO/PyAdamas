@@ -22,10 +22,6 @@
 #include "driver/util.h"
 #include "ir/module.h"
 
-#ifndef PYADAMAS_VERSION
-#define PYADAMAS_VERSION "dev"
-#endif
-
 namespace pyadamas {
 namespace {
 
@@ -280,7 +276,7 @@ class Resolver {
     explicit Resolver(const Manifest& root) : root_(root) {}
 
     std::optional<Lock> run() {
-        lock_.compiler_version = PYADAMAS_VERSION;
+        lock_.compiler_version = kCompilerVersion;
         lock_.target = target_abi().name;
         lock_.module_format = pyadamas::kModuleFormatVersion;
         lock_.module_abi = pyadamas::kModuleAbiVersion;

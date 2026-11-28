@@ -47,6 +47,25 @@ rm -rf build/dev                   # 连 CMake 中间产物一起清
 > 上表是 0.4x 时代本机 dev preset 的实测值，只作量级参考；机器和 ccache 命中情况会改变实际耗时。
 
 拆 TU 只对「只改一个文件」有效：预处理后一共 10 万行，项目自身只有 1 万行，95% 是标准库模板展开，全量构建只能靠并行。PCH 试过（84MB，只省 0.34s，且 `-O` 级别不匹配会静默失效），不划算。
+### 版本号更新不再全量重编（0.728）
+
+`PYADAMAS_VERSION` 以前作为 `-D` 注入**全部** TU 的编译命令：改 CHANGELOG 顶格版本，
+ccache 全部失效、全量重编（-j8 两分钟以上）。0.728 起改成单 TU 生成头：
+
+- `CMakeLists.txt` 用 `configure_file(cmake/pyadamas_version.h.in → <build>/pyadamas_version.h)`
+  生成版本头；`kCompilerVersion` 的**唯一**包含者是 `src/ir/version.cpp`（`extern const char* const`
+  声明在 `ir/module.h`，`driver/lock.cpp` 改用该符号）；
+- `CHANGELOG.md` 仍在 `CMAKE_CONFIGURE_DEPENDS` 里，改版本号会重新 configure，但只重编
+  `ir/version.cpp` + 重链。实测 0.727→0.728：**>120 s → 4.1 s**（-j8，含 configure）；
+- 构建系统/头文件/ccache 的其它细节见 [compile-speed.md](compile-speed.md)。
+
+### 构建环境建议（开发机）
+
+- `cmake --build build/lead -j8`（或 `checkall` 的默认 `BUILD_JOBS=8`）；多代理并行压负载时 `BUILD_JOBS=4`。
+- ccache 上限建议 ≥ 20 GB：缓存满（默认 5 GB）后淘汰会让冷重建频繁 miss；本机 `ccache --max-size=20G`。
+- 闸门/日常构建目录 `build/lead` 保持 `Release -O3`（0.728 决定：构建速度靠版本头 + 并发 + ccache，
+  不用降低编译器自身优化级别换构建时间）。
+
 
 ### 整程序产物缓存（0.478 落地，0.685 有界淘汰）
 

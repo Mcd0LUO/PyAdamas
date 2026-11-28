@@ -174,6 +174,7 @@ src/opt/intloop.cpp
   src/ir/module.cpp
   src/ir/module_map.cpp
   src/ir/deps_json.cpp
+  src/ir/version.cpp
   src/cimport/cimport.cpp
   src/cimport/cdecl.cpp
   src/cimport/cdecl_parse.cpp
@@ -335,7 +336,7 @@ endif()
 target_compile_definitions(pyadamas PRIVATE
   PYADAMAS_RT_ASAN_OBJ="${PYADAMAS_RT_ASAN_OBJ}"
   PYADAMAS_RT_DEBUG_OBJ="${PYADAMAS_RT_DEBUG_OBJ}")
-target_include_directories(pyadamas PRIVATE src)
+target_include_directories(pyadamas PRIVATE src "${CMAKE_CURRENT_BINARY_DIR}")
 target_compile_options(pyadamas PRIVATE -Wall -Wextra)
 
 # 改 CHANGELOG 必须触发重新 configure：版本字符串进 deps --json 与缓存键，
@@ -355,11 +356,18 @@ else()
 endif()
 message(STATUS "pyadamas version: ${PYADAMAS_VERSION}")
 
+# 版本串只生成一个头、只被 src/ir/version.cpp 包含（见该文件与模板注释）：
+# 改 CHANGELOG 版本号只重编 1 个 TU + 重链；旧方案把版本宏写进全部 TU
+# 的编译命令，每次发版 = 全量 ~160 TU 的 ccache 失效。
+configure_file(
+  "${CMAKE_CURRENT_SOURCE_DIR}/cmake/pyadamas_version.h.in"
+  "${CMAKE_CURRENT_BINARY_DIR}/pyadamas_version.h"
+  @ONLY)
+
 target_compile_definitions(pyadamas PRIVATE
   PYADAMAS_RT_OBJ="${PYADAMAS_RT_OBJ}"
   PYADAMAS_MODCACHE_DIR="${PYADAMAS_MODCACHE_DIR}"
   PYADAMAS_STDLIB_DIR="${CMAKE_SOURCE_DIR}/stdlib"
-  PYADAMAS_VERSION="${PYADAMAS_VERSION}"
 )
 add_dependencies(pyadamas pyadamas_rt pyadamas_rt_debug)
 
