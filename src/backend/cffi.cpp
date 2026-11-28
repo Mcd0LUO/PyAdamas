@@ -51,6 +51,17 @@ void AsmGen::gen_call_extern(const Inst& in) {
                 CKind kk = kind_at(i);
                 bool fp = kk == CKind::Float || kk == CKind::Float32;
                 p.fp = fp;
+                if (target_abi().positional_args) {
+                    // Win64：第 i 个实参固定占第 i 个位置（与类型无关），前 4 个
+                    // 进寄存器（整数 %rcx/%rdx/%r8/%r9，浮点 %xmm0-3），其余落栈
+                    //（栈偏移从 out_base() 起，out_base 已含 32B shadow space）。
+                    if (i < static_cast<size_t>(kMaxIntArgs())) {
+                        p.reg = static_cast<int>(i);
+                    } else {
+                        p.stack_off = out_base() + 8 * (static_cast<int>(i) - kMaxIntArgs());
+                    }
+                    continue;
+                }
                 if (fp && fi < kMaxFpArgs()) {
                     p.reg = fi++;
                 } else if (!fp && gi < kMaxIntArgs()) {
@@ -230,10 +241,11 @@ void AsmGen::gen_call_extern(const Inst& in) {
             if (p.is_struct) {
                 struct_arg(i, p, -1);
             } else if (p.fp) {
+                const char* fpr = target_abi().arg_fp[p.reg];
                 if (kind_at(i) == CKind::Float32)
-                    line(pa_format("cvtsd2ss {}, %xmm{}", src_op(in.args[i]), p.reg));
+                    line(pa_format("cvtsd2ss {}, {}", src_op(in.args[i]), fpr));
                 else
-                    line(pa_format("movsd {}, %xmm{}", src_op(in.args[i]), p.reg));
+                    line(pa_format("movsd {}, {}", src_op(in.args[i]), fpr));
             } else {
                 arg_into(i, arg_reg_i(p.reg));
             }

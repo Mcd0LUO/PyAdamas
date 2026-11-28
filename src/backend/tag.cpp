@@ -114,11 +114,23 @@ void AsmGen::gen_any_tagged(const Inst& in, RtFn fn) {
         emit_arg(4, false, 4, arg_tag(in.args[2]));
         if (fn == RtFn::AnyArith)
             emit_int_arg_imm(5, any_reuse_ok(in));
+        // Win64：16 字节结构体按 Microsoft ABI 走隐藏指针返回，生成代码
+        // 读 %rax/%rdx 会拿到垃圾 —— 改调 *_win 包装（见 runtime/rt_win_abi.c），
+        // 返回后从全局槽取 payload/tag。
+        const bool win_pair = fn != RtFn::AnyCmp && target_abi().positional_args;
         spill_fp_slots();
-        line(pa_format("call {}", fn == RtFn::AnyArith ? "pa_any_arith_t"
-                          : fn == RtFn::AnyCmp ? "pa_any_cmp_t" : "pa_any_big_binary_t"));
+        line(pa_format("call {}", win_pair
+                          ? (fn == RtFn::AnyArith ? "pa_any_arith_t_win"
+                                                  : "pa_any_big_binary_t_win")
+                          : (fn == RtFn::AnyArith ? "pa_any_arith_t"
+                                                  : fn == RtFn::AnyCmp ? "pa_any_cmp_t"
+                                                                       : "pa_any_big_binary_t")));
         reload_fp_slots();
         if (!dst_unused(in)) {
+            if (win_pair) {
+                line("movq pa_win_abi_pair+0(%rip), %rax");
+                line("movq pa_win_abi_pair+8(%rip), %rdx");
+            }
             emit2("movq", "%rax", dst_op(in.dst));
             // AnyArithT 双字返回：%rdx=tag 落 tag 字；AnyCmpT 返回 bool。
             if (fn != RtFn::AnyCmp && vreg_tagged(in.dst))
@@ -131,10 +143,19 @@ void AsmGen::gen_any_tagged(const Inst& in, RtFn fn) {
         emit_arg(0, false, 0, src_mop(in.args[0]));
         emit_arg(1, false, 1, tag_src(in.args[0]));
         if (fn == RtFn::AnyNeg) emit_imm_op("movq", any_reuse_ok(in), arg_reg_i(2));
+        // Win64：同上，{i64,i64} 返回走隐藏指针；用 *_win 包装 + 全局槽。
+        const bool win_pair = target_abi().positional_args;
         spill_fp_slots();
-        line(fn == RtFn::AnyNeg ? "call pa_any_neg_t" : "call pa_any_invert_t");
+        line(win_pair ? (fn == RtFn::AnyNeg ? "call pa_any_neg_t_win"
+                                            : "call pa_any_invert_t_win")
+                      : (fn == RtFn::AnyNeg ? "call pa_any_neg_t"
+                                            : "call pa_any_invert_t"));
         reload_fp_slots();
         if (!dst_unused(in)) {
+            if (win_pair) {
+                line("movq pa_win_abi_pair+0(%rip), %rax");
+                line("movq pa_win_abi_pair+8(%rip), %rdx");
+            }
             emit2("movq", "%rax", dst_op(in.dst));
             if (vreg_tagged(in.dst)) emit2("movq", "%rdx", tag_mem(in.dst));
         }

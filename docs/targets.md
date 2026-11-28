@@ -72,10 +72,16 @@ error: target 'x86_64-win64' 目前只支持 -c/--compile-only（产出 COFF 对
 - **wasm 之外的真实 API 生成代码在 Win64 上首次大规模跑通**：`rt_vthread`/`rt_net` 仍是显式 panic 桩，
   `rt_os.c`（目录/文件系统）尚未移植，`rt_time` 的 `strptime` 未实现 —— 相关用例暂不纳入。
 
-**实测（2026-11-29，Wine 10）**：`tests/run/` 前 84 个基础用例中 **70 个通过**（与 expect 逐字节一致），
-2 个输出不一致（`86_popen` 依赖 subprocess、`98_cimport_buffer` 待查），7 个崩溃（集中在生成器/异常返回路径：
-`12_lambda / 23_generator / 27_runtime / 66_genexpr / 72_sorted_key / 77_functools_misc / 94_suspend_positions`，
-下一轮定位）。闸门 `win64_target` 实跑 12 例（含 dict / 异常 / f-string / JSON / bytes）并与 expect 逐字节比对。
+**实测（2026-11-29，Wine 10）**：`tests/run/` 前 84 个基础用例中 **83 个通过**（与 expect 逐字节一致），
+仅 `86_popen` 失败（依赖 subprocess，尚未移植）。0.743 修掉两个真实 Win64 ABI bug：
+
+1. `pa_any_*_t` 返回的 16 字节 `{i64,i64}` 在 Microsoft ABI 下走**隐藏指针返回**，
+   生成代码读 `%rax/%rdx` 拿到垃圾（`send()` 二次恢复时把 status 写成 3 → 访问违例）；
+   修法：`runtime/rt_win_abi.c` 的 `*_win` 包装 + 全局双槽；
+2. cimport 实参落点仍按 SysV「整数/浮点各自计数」，Win64 必须按位置占寄存器
+   （前 4 个；浮点用 xmm0-3）——修后 `98_cimport_buffer` 从输出不一致转为通过。
+
+闸门 `win64_target` 实跑 12 例（含 dict / 异常 / f-string / JSON / bytes）并与 expect 逐字节比对。
 ## 5. 0.738 修了什么（对象级可用性）
 
 1. **Win64 只有 4 个整型实参寄存器**：元组/list_new_filled 快路径按 SysV 的 6 个

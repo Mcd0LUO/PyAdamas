@@ -6,6 +6,25 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.743] - 2026-11-29
+
+> **Win64 基础用例通过率 70 → 83/84**（仅剩 `86_popen` 依赖 subprocess）。修掉两个真实 Win64 ABI
+> bug：结构体返回值与 C 函数实参位置。**
+>
+> - **PaAnyPair 返回 ABI**：`pa_any_*_t`（动态算术/取负/大整数）返回 16 字节结构体
+>   `{i64,i64}`。SysV 用 `%rax/%rdx` 双寄存器；Microsoft x64 对 16 字节结构体改用
+>   **隐藏指针返回**（RCX=结果地址、实参整体右移），生成代码按 `%rax/%rdx` 读会拿到垃圾 →
+>   `send()` 二次恢复等路径把 status 写成 3、`%rbx` 为 0 导致访问违例（Wine 里表现为
+>   `Exception frame is not in stack limits`）。修法：`runtime/rt_win_abi.c` 提供
+>   `pa_any_*_t_win` 包装（C 到 C 的隐藏指针返回天然正确），写进全局双槽；生成代码
+>   （`backend/tag.cpp`）在 Win64 改调包装后从槽里取 payload/tag。SysV 路径逐字不变。
+> - **cimport 实参位置**：`backend/cffi.cpp` 仍按 SysV 假设「整数/浮点各自计数」，
+>   Win64 要求实参**按位置**占寄存器（前 4 个；浮点用 xmm0-3，不是 xmm{fi}）。修后
+>   `modf` 等 cimport 调用正常（`98_cimport_buffer` 由输出不一致转为通过）。
+> - **验证**：Wine 扫前 84 个基础用例 **83 通过 / 1 失败**（`86_popen` 需要 subprocess），
+>   崩溃 0；闸门 `win64_target` 全运行期链接 + 12 例实跑；SysV 零变化：套件 606-0、
+>   difftest 549-0、check_size PASS、avx512_vect PASS。
+
 ## [0.742] - 2026-11-29
 
 > **Win64 接上完整运行期：前 84 个基础用例在 Wine 下 70 个与 expect 逐字节一致**（0.739 的 rt_win_min
