@@ -52,6 +52,7 @@ set(PYADAMAS_SOURCES
   src/syntax/expr.cpp
   src/syntax/match.cpp
   src/typecheck/typecheck.cpp
+            src/typecheck/typecheck_sig.cpp
   src/typecheck/literal.cpp
   src/typecheck/annotation.cpp
   src/typecheck/stmt.cpp

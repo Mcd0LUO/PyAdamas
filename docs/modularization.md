@@ -446,3 +446,11 @@ expr_ops 与 compare_ops 共用）；`stmt_forms.cpp` 的 import/cimport 语句�
 | `src/lower/call.cpp` | 996 | `call_list_adapt.cpp`（73 行：seq_as_list/value_as_list/lower_struct_builtin/lower_struct_construct） | **935** |
 
 纯搬迁、无行为改动；bind_args/构造/枚举按值/lower_call 留在原文件。
+
+## 6.24 0.795 拆分：typecheck/typecheck.cpp → typecheck_sig.cpp
+
+| 原文件 | 拆分前 | 拆出 | 拆分后 |
+|---|---|---|---|
+| `src/typecheck/typecheck.cpp` | 1048 | `typecheck_sig.cpp`（259 行：yield 检测 helper + `build_sig`） | **809** |
+
+纯搬迁、无行为改动。

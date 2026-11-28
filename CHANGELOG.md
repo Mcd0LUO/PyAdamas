@@ -6,6 +6,18 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.795] - 2026-11-29
+
+> **模块化第十五批：`typecheck/typecheck.cpp` 拆出 `typecheck_sig.cpp`（yield 检测 + 签名构建），
+> 1048 → 809 行。**
+>
+> - 匿名命名空间的 `expr_has_yield`/`stmt_has_yield`/`body_has_yield`/`exprs_have_yield` 与
+>   `TypeChecker::build_sig`（共 259 行）搬到 `src/typecheck/typecheck_sig.cpp`；`typecheck.cpp` 保留
+>   check_once/作用域/声明/顶层收集等。
+> - 纯搬迁、无行为改动；CMake 注册新文件。
+> - 验证：套件 616-0、difftest 559-0、check_size/win64_target/avx512_vect PASS、mn_skeleton PASS；
+>   TOTAL 1:36.87。
+
 ## [0.794] - 2026-11-29
 
 > **P2 第 2 步修正（实测盘点）：生成代码对 temp 栈/GC 热路全局的引用只有 **16 处**，集中在
