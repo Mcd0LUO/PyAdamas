@@ -17,6 +17,15 @@
 - 结论：**真 CPU 并行 = 每 M 一份堆状态**（或 123 个全局全部原子化），这是本目标最大的
   一块工程量；先做 GIL 形态拿到「多 OS 线程调度 + I/O 并发」，再按 per-M 堆路线推进。
 
+## 1.5 P1 进度（0.740）
+
+`runtime/rt_vthread.c` 的调度器状态已拆成 `PaVtM`（每 M 一份：current / sched /
+rq / timers / id），代码里通过宏 `vt_current/vt_sched/vt_rq/vt_timers` 访问；
+本轮只有 M0 实例，M=1 语义与性能零变化（套件 606/difftest 549 全绿）。
+下一步才是把 `vt_m` 变 `__thread`、加 GIL/condvar 与 worker pthread——
+**注意**：纯 GIL 路线只带来 I/O 并发、没有 CPU 并行（评估见 §2 表 A），
+真正目标是 §2 的表 B（per-M 隔离堆）。
+
 ## 2. 两条路线对比
 
 | | A. GIL 形态（先做） | B. per-M 隔离堆（后做） |

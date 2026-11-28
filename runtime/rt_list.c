@@ -1435,10 +1435,28 @@ static int pa_has_avx2(void) {
    PYADAMAS_AVX2=0 在**运行期**也生效（与编译器读的同名开关同义）：默认构建
    出来的二进制可以用它强制走回退路径，用来对拍两条路径的输出一致性。 */
 int pa_cpu_avx2 = 0;
+/* 0.741：AVX-512 8-lane 整数路径的运行时派发字节（保守初值 0）。
+   检测 AVX512F + AVX512BW（8-lane add/shift 需要 BW 的 vpsllq/vpsrlq 等）。 */
+int pa_cpu_avx512 = 0;
+static int pa_has_avx512(void) {
+#if defined(__x86_64__) && defined(__GNUC__)
+    static int cached = -1;
+    if (cached < 0) {
+        __builtin_cpu_init();
+        cached = (__builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw")) ? 1 : 0;
+    }
+    return cached;
+#else
+    return 0;
+#endif
+}
 static void __attribute__((constructor)) pa_cpu_avx2_init(void) {
     const char* e = getenv("PYADAMAS_AVX2");
     if (e != NULL && e[0] == '0' && e[1] == '\0') return;
     pa_cpu_avx2 = pa_has_avx2();
+    const char* e5 = getenv("PYADAMAS_AVX512");
+    if (e5 != NULL && e5[0] == '0' && e5[1] == '\0') return;
+    pa_cpu_avx512 = pa_has_avx512();
 }
 
 #if defined(__x86_64__) && defined(__GNUC__)

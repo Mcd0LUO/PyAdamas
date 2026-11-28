@@ -71,7 +71,7 @@
   [vectorization-generalization.md](vectorization-generalization.md)
 - **并发与运行时**：[concurrent-cycle-gc-design.md](concurrent-cycle-gc-design.md)（B 路线设计）、
   [gc-concurrent-mark-design.md](gc-concurrent-mark-design.md)（阶段 1 落地）、
-  [go-concurrent-gc-study.md](go-concurrent-gc-study.md)、[vthread-design.md](vthread-design.md)（虚拟线程原型）、[mn-concurrency-design.md](mn-concurrency-design.md)（真 M:N 路线）、[targets.md](targets.md)（目标平台矩阵：SysV / Win64）、
+  [go-concurrent-gc-study.md](go-concurrent-gc-study.md)、[vthread-design.md](vthread-design.md)（虚拟线程原型）、[mn-concurrency-design.md](mn-concurrency-design.md)（真 M:N 路线）、[targets.md](targets.md)（目标平台矩阵：SysV / Win64）、[avx512-plan.md](avx512-plan.md)（AVX-512 8-lane 计划）、
   [memory-debug.md](memory-debug.md)（ASan/canary/guard 实战）、[ir-verify.md](ir-verify.md)
 - **构建 / 速度 / 模块化**：[compile-speed.md](compile-speed.md)、[compile-speed-throughput.md](compile-speed-throughput.md)、
   [modularization.md](modularization.md)、[refactor-plan.md](refactor-plan.md)（剩余三个大文件的拆分方案与已验证的障碍）
@@ -134,13 +134,13 @@
 
 ## 当前状态
 
-当前状态（对应 CHANGELOG **0.739**）：流水线 `源码 → 词法 → AST → lambda 脱糖 → 类型检查 → IR → x86-64 汇编 → 可执行文件` 已打通。语言面/类型规则见 [language.md](language.md)，标准库覆盖见 [stdlib-gaps.md](stdlib-gaps.md)，逐版本变更见 [CHANGELOG.md](../CHANGELOG.md)。
+当前状态（对应 CHANGELOG **0.740**）：流水线 `源码 → 词法 → AST → lambda 脱糖 → 类型检查 → IR → x86-64 汇编 → 可执行文件` 已打通。语言面/类型规则见 [language.md](language.md)，标准库覆盖见 [stdlib-gaps.md](stdlib-gaps.md)，逐版本变更见 [CHANGELOG.md](../CHANGELOG.md)。
 
 验证现状（2026-11-27 在本仓库 HEAD 上实跑；耗时随机器浮动，不写死）：
 
 | 门 | 命令 | 现状 |
 |---|---|---|
-| **一键闸门** | `bash tools/checkall.sh --quick --jobs 8` | **全部 PASS**（增量构建 0.05s（cmake -j8）+ 套件 46.75s + difftest 29.90s + check_size 4.38s + win64_target 2.32s，TOTAL 1:23.40；全量 clean build（ccache 关）125.2s（0.729 基线 170.0s，累计 −26.4%），见 [testing.md](testing.md)） |
+| **一键闸门** | `bash tools/checkall.sh --quick --jobs 8` | **全部 PASS**（增量构建 0.06s（cmake -j8）+ 套件 47.24s + difftest 29.97s + check_size 4.43s + win64_target 2.31s，TOTAL 1:24.01；全量 clean build（ccache 关）125.4s（0.729 基线 170.0s，累计 −26.2%），见 [testing.md](testing.md)） |
 | 运行用例 | `PYADAMAS_TEST_JOBS=8 bash tests/run_tests.sh build/lead build/lead/pyadamas` | **606 ran ok，0 失败** |
 | 差分对拍 | `bash tools/difftest.sh build/lead/pyadamas` | **546 个用例，0 个不一致**（并行度必须 ≤8，见 [testing.md](testing.md)） |
 | 体积 | `bash tests/check_size.sh` | **通过**（全仓库无文件超过 1200 行） |

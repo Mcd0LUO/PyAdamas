@@ -138,6 +138,9 @@ void pa_register_literals(void** objs, int64_t n) { (void)objs; (void)n; }
 /* ── RC / GC 生命周期（最小实现：静态对象不动，堆对象暂时不回收） ── */
 
 int pa_gc_phase_fast = 0;
+/* 生成代码的向量化派发字节；最小运行期不做 AVX-512 路径，保守 0。 */
+int pa_cpu_avx512 = 0;
+int pa_cpu_avx2 = 0;
 int pa_rc_stats_on_fast = 0;
 int64_t temp_len = 0;
 int64_t temp_cap = 0;

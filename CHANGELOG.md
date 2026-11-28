@@ -6,6 +6,24 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.740] - 2026-11-29
+
+> **真 M:N 基础设施第一步 + AVX-512 运行时检测（目标链两条线同时推进）。**
+>
+> - **vthread 调度器状态按 M 拆分**（`runtime/rt_vthread.c`）：新增 `PaVtM`
+>   （current / sched / rq / timers / id），代码经宏访问；本轮只有 M0 实例，
+>   **M=1 语义与性能零变化**（220/228/net 用例与全套件全绿）。这是 M:N P1 的
+>   结构前提；设计里明确记录：纯 GIL 路线只提升 I/O 并发、无 CPU 并行，真正目标是
+>   per-M 隔离堆（见 docs/mn-concurrency-design.md §1.5）。
+> - **AVX-512 运行时检测**：`runtime/rt_list.c` 构造函数写 `pa_cpu_avx512`
+>   （AVX512F+BW，`PYADAMAS_AVX512=0` 可强制回退；初值 0 保守，绝不执行 EVEX）；
+>   `runtime/win_min/rt_win_min.c` 同步补 `pa_cpu_avx512/pa_cpu_avx2` 保守桩，
+>   Win64 链接不因新符号断裂。
+> - **AVX-512 8-lane 计划文档** `docs/avx512-plan.md`：实测环境（Xeon Gold 6252
+>   支持 f/bw/cd/dq/vl）、现有向量化基线（matmul AVX2 4-lane 已 −86.5%）、拟改动
+>   文件/派发顺序/出口折叠/验收口径。8-lane 发射器下一轮落地。
+> - 验证：套件 606-0、difftest 549-0、check_size PASS、win64_target PASS。
+
 ## [0.739] - 2026-11-29
 
 > **Win64 从「对象级可用」推进到「链接 + Wine 实跑」：新增 `rt_win_min` 最小运行期，**

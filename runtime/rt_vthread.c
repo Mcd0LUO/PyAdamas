@@ -119,11 +119,24 @@ typedef struct {
 
 /* ── 全局态（全是单线程，零原子） ─────────────────────────────────── */
 
-static PaVt* vt_current;
-static PaVt* vt_sched;           /* 专用调度器上下文（独立 mmap 栈，libco 式） */
 static PaVt* vt_drain_vt;        /* 退出 drain 的阻塞者（root） */
-static PyAdamasList* vt_rq;      /* runnable 队列（借用指针，调度器引用保活） */
-static PaVt* vt_timers;          /* sleep 中的 VT（intrusive） */
+
+/* 每个 M（OS 线程）一份调度器状态（0.740）：run queue/timer 链/当前 VT/调度器
+   上下文。本轮只有 M0（主线程）在用；结构先拆开，M>1 轮次填线程与锁。 */
+typedef struct PaVtM {
+    PaVt* current;        /* 该 M 上正在运行的 vthread（NULL = 在调度器里） */
+    PaVt* sched;          /* 该 M 的调度器上下文（独立 mmap 栈，libco 式） */
+    PyAdamasList* rq;     /* runnable 队列（借用指针，调度器引用保活） */
+    PaVt* timers;         /* sleep 中的 VT（intrusive） */
+    int id;
+} PaVtM;
+
+static PaVtM vt_m0;
+static PaVtM* vt_m = &vt_m0;   /* 当前 M；M>1 时改 __thread（下一轮） */
+#define vt_current (vt_m->current)
+#define vt_sched (vt_m->sched)
+#define vt_rq (vt_m->rq)
+#define vt_timers (vt_m->timers)
 static PaVt* vt_all;             /* 全部存活 VT（intrusive，GC 扫描入口） */
 static int64_t vt_next_id;
 static int vt_roots_registered;
