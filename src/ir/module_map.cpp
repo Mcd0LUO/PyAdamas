@@ -8,11 +8,11 @@
 #include <cctype>
 #include <cstdint>
 #include <filesystem>
-#include <format>
 #include <fstream>
 #include <sstream>
 #include <utility>
 #include <vector>
+#include "common/pa_format.h"
 
 namespace pyadamas {
 namespace {
@@ -239,12 +239,12 @@ std::optional<ModuleMap> load_module_map(const std::string& file, std::string& e
     std::string perr;
     Parser parser(text);
     if (!parser.parse(root, perr)) {
-        err = std::format("module map '{}': invalid JSON ({})", file, perr);
+        err = pa_format("module map '{}': invalid JSON ({})", file, perr);
         return std::nullopt;
     }
     const JVal* mods = root.get("modules");
     if (mods == nullptr || mods->kind != JVal::Kind::Arr) {
-        err = std::format("module map '{}': missing 'modules' array", file);
+        err = pa_format("module map '{}': missing 'modules' array", file);
         return std::nullopt;
     }
     const std::filesystem::path map_dir =
@@ -258,12 +258,12 @@ std::optional<ModuleMap> load_module_map(const std::string& file, std::string& e
     ModuleMap out;
     for (const JVal& m : mods->arr) {
         if (m.kind != JVal::Kind::Obj) {
-            err = std::format("module map '{}': 'modules' entries must be objects", file);
+            err = pa_format("module map '{}': 'modules' entries must be objects", file);
             return std::nullopt;
         }
         const JVal* name = m.get("name");
         if (name == nullptr || name->kind != JVal::Kind::Str || name->str.empty()) {
-            err = std::format("module map '{}': entry without 'name'", file);
+            err = pa_format("module map '{}': entry without 'name'", file);
             return std::nullopt;
         }
         // 入口模块不是被 import 的对象，跳过。
@@ -276,7 +276,7 @@ std::optional<ModuleMap> load_module_map(const std::string& file, std::string& e
             continue;
         const JVal* path = m.get("path");
         if (path == nullptr || path->kind != JVal::Kind::Str || path->str.empty()) {
-            err = std::format("module map '{}': module '{}' has no 'path'", file, name->str);
+            err = pa_format("module map '{}': module '{}' has no 'path'", file, name->str);
             return std::nullopt;
         }
         std::filesystem::path p(path->str);
@@ -300,12 +300,12 @@ std::optional<ModuleMap> load_module_map(const std::string& file, std::string& e
             }
         }
         if (!found) {
-            err = std::format("module map '{}': module '{}' points to missing file '{}'",
+            err = pa_format("module map '{}': module '{}' points to missing file '{}'",
                               file, name->str, (map_dir / p).lexically_normal().string());
             return std::nullopt;
         }
         if (auto it = out.paths.find(name->str); it != out.paths.end()) {
-            err = std::format("module map '{}': duplicate module '{}'", file, name->str);
+            err = pa_format("module map '{}': duplicate module '{}'", file, name->str);
             return std::nullopt;
         }
         out.paths.emplace(name->str, abs.string());

@@ -159,7 +159,7 @@ dev .gch 137.6MB / release .gch 126.5MB，各自独立。
 解释：-ftime-report 显示 53% 时间是模板实例化，PCH 只省声明解析，
 实例化仍逐 TU 发生，再扣掉每 TU 加载 130MB+ PCH 的成本 → 全量净收益≈0。
 与旧文档「只省 0.34s」一致——**-O 匹配修好了，但 PCH 对本项目全量构建依然不划算**。
-**保留为 option（默认 OFF）：增量有 14-18% 收益，代价是每配置 ~130MB 磁盘。**
+**保留为 option（默认 OFF）：增量有 14-18% 收益，代价是每配置 ~130MB 磁盘。** 0.730 复测补充：format 收敛后 PCH 仍是全量 -7.5%、单 TU -8~-18%，但 ccache 对 PCH 编译 100% uncacheable，会抵消日常编辑的 ccache 收益，因此默认继续 OFF（详见 §11.4）。
 
 ### 2.7 release 优化级别 -O3 → -O2 → -O1
 仓库 release preset 实际是 CMake 默认 **-O3 -DNDEBUG**（任务描述里的 -O2 与仓库
@@ -266,7 +266,7 @@ warm 的下限由链接决定：dev -g 链接 ~3s，release 链接 ~0.3s。
 | ccache 自动探测（PYADAMAS_USE_CCACHE=ON） | 开 | **warm clean 重建 dev 13×（45→3.5s）**；cold 无惩罚 | 需要 ccache（没有则自动跳过）；真实改动的增量无收益；CI 建议持久化 CCACHE_DIR |
 | 运行时 custom command 接 launcher | 随 ccache | warm 重建 5.4→3.5s | 未设 launcher 时展开为空，零变化 |
 | release preset -O3→**-O1 -DNDEBUG** | -O1 | **release 全量 -32.5%（56.7→38.3s）** | 三层吞吐测量均中性（§3）；行为验证 234+216/0 通过；保守可选 -O2（-10.1%） |
-| PCH（PYADAMAS_PCH） | **关** | 全量中性；增量 -14%（单 TU）/-18%（typecheck/typecheck.h） | 每配置 ~130MB .gch；按需开 |
+| PCH（PYADAMAS_PCH） | **关** | 0.730 复测：全量 -7.5%、单 TU -8~-18%；但 PCH 编译对 ccache 100% uncacheable，与 ccache 互斥 | 每配置 ~130MB .gch；本地开发保持关，冷构建/CI 可开（见 §11.4） |
 
 日常开发建议：dev 用仓库 preset（-Og，已验证 234+216/0）；clean 重建/切分支
 自动享受 ccache；跑分用 release（-O1，编译器吞吐与 -O3 无实测差异）。
@@ -368,6 +368,66 @@ warm 的下限由链接决定：dev -g 链接 ~3s，release 链接 ~0.3s。
 2. **构建优化级别按本轮决定维持 `Release -O3`**，不用 -O1/-O2 换构建时间；构建速度收益来自版本头、
    并发与 ccache。ccache 上限建议 ≥20 GB（0.728 实测原 5 GB 缓存已 99.7% 满、历史命中率 22.6%）。
 
-仍未做：C++23 `import std;`（唯一能根治「53% 时间逐 TU 实例化标准库模板」的方向，集成成本高）、
-重模板头重构、PCH（全量中性、增量 ~-14%）。
+仍未做：C++23 `import std;`（§10 已判负）、重模板头重构。（PCH 已复测，结论见 §11.4。）
 
+
+## 11. 0.730 std::format 用点收敛（pa_format）与 PCH 复测
+
+### 11.1 为什么 std::format 这么贵
+
+最小 TU、`-O3 -c`（本机 GCC 15.2.0）实测：
+
+| TU 内容 | 总时间 | 相位拆解 |
+|---|---|---|
+| 只 `#include <format>` | 1.09 s | parsing 0.62 + deferred 0.43 |
+| + 一次 `std::format("{}", 1)` | **4.55 s** | **opt and generate 3.47 s（76%）**，template inst 仅 0.44 s |
+| + 一次 `std::format("{} {}", 1, 2)` | 4.65 s | opt 3.57 s |
+| 10 次不同 spec / 参数类型 | 4.65 s | 与 1 次几乎相同 |
+
+结论：不是模板**实例化**慢（0.45 s），而是实例化出来的格式化机器（整型/浮点/charconv、
+类型擦除 handler）在 **-O3 优化相位**被反复优化，每个 TU **一次性固定税 ≈3.5 s**；
+多写几次 `std::format` 不再显著增加（相同机制复用）。同一 TU 的 -O0/-O2/-O3 时间为
+1.88 s / 4.11 s / 4.76 s —— 正是 -O3 放大了这笔税。项目有 92 个 `.cpp`、1167 处调用，
+合计约 300+ CPU·秒。
+
+### 11.2 方案与等价性
+
+`src/common/pa_format.{h,cpp}`：调用点收缩成「参数归一化成 `FmtArg` + 调非模板
+`pa_format_impl`」；解析与格式化逻辑（以及极少数复杂 spec 的 `std::vformat` 回退）只在
+那一个 TU 里实例化一次。支持子集：`{}` / `{:x}` / `{:#x}` / `{:0Nx}` / `{:0No}` /
+`{:.Ng}` / `{:.Nf}` / `{:Ne}` / `{{ }}`；未覆盖 spec 走 `std::vformat` 回退（语义等价）。
+
+- 等价性：142 项 `pa_format` vs `std::format` 对拍（INT64_MIN/MAX、hex/octal/zero-pad、
+  double 最短表示、`.17g`、NaN/inf、float、string/char/bool、转义）**全部一致**；
+- 行为：套件 **603 ran ok / 0 失败**、difftest **546-0**；
+- 编译器吞吐不变（hello 冷 0.09 s / 热 0.07 s、nbody 0.11 s、stdlib 重用例 0.11 s，与 0.729 同噪声）。
+
+### 11.3 收益（-j8，ccache 关，全量 clean build）
+
+| 指标 | 0.729 基线 | 0.730 format 收敛 | 0.730 + PCH |
+|---|---|---|---|
+| 全量 clean build | **170.0 s** | **137.0 s（−19.4%）** | **126.7 s（−25.5%）** |
+| 单 TU `backend/codegen.cpp` | 11.22 s | 7.93 s（−29%） | 7.19 s（−9%） |
+| 单 TU `typecheck/typecheck.cpp` | 13.41 s | 10.52 s（−22%） | 9.31 s（−12%） |
+| 单 TU `ir/module.cpp` | 10.74 s | 7.63 s（−29%） | 7.00 s（−8%） |
+| 单 TU `opt/rc.cpp`（原本不用 format） | 3.39 s | 3.37 s（−1%） | 2.77 s（−18%） |
+
+### 11.4 PCH：有用，但与 ccache 互斥（默认仍关）
+
+PCH 把 `src/common/pch_std.h`（45 个高频标准库头）预编译；0.730 复测确实有效：
+单 TU 再快 8–18%、全量 clean build 再快 7.5%（126.7 s）。**但** `ccache` 对 PCH 编译
+判定 **100% uncacheable**（实测 104/104），而 ccache 是日常编辑的主力缓存：
+
+| 场景（ccache ON） | 无 PCH | 有 PCH |
+|---|---|---|
+| 注释/空白编辑后重编 1 个 TU | **0.76 s**（ccache 命中） | 7.5 s |
+| 注释/空白编辑公共头（136 步） | **6.1 s**（ccache 全命中） | 107 s |
+
+所以：**本地开发保持 PCH=OFF**（ccache + 版本头方案已把日常循环压到亚秒~秒级）；
+**冷构建/CI** 可以显式 `-DPYADAMAS_PCH=ON` 拿 7.5%。CMake option 默认 OFF 维持不变。
+
+### 11.5 维护规则
+
+- `src/` 里禁止 `std::format(` 和 `#include <format>`（`tests/check_size.sh` 已加守卫；
+  唯一例外是 `src/common/pa_format.cpp`）。新代码用 `pa_format`；遇到未覆盖的 spec 先扩展
+  `pa_format_impl` 的快速路径（或确认回退可接受）。

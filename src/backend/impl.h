@@ -29,7 +29,6 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
-#include <format>
 #include <functional>
 #include <initializer_list>
 #include <queue>
@@ -52,6 +51,7 @@
 #include "backend/reg_alloc.h"
 #include "backend/tag_lower.h"
 #include "opt/vect_rules.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -191,7 +191,7 @@ inline std::string asm_escape(const std::string& s) {
             case '\t': out += "\\t"; break;
             case '\r': out += "\\r"; break;
             default:
-                if (c < 32 || c >= 127) out += std::format("\\{:03o}", c);
+                if (c < 32 || c >= 127) out += pa_format("\\{:03o}", c);
                 else out.push_back(static_cast<char>(c));
                 break;
         }

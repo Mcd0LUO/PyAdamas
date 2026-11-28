@@ -6,7 +6,6 @@
 
 #include <algorithm>
 #include <cstdlib>
-#include <format>
 #include <functional>
 #include <limits>
 #include <memory>

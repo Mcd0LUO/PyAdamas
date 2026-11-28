@@ -2,6 +2,7 @@
 #include "lower/impl.h"
 
 #include <limits>
+#include "common/pa_format.h"
 
 
 namespace pyadamas {
@@ -11,7 +12,7 @@ namespace pyadamas {
 VReg Lowerer::lower_asyncio(const std::string& member, Call& c) {
     TypePtr rt = tc_.type_of(&c);
     if (!c.keywords.empty()) {
-        err(c.line, c.col, std::format("asyncio.{}() does not take keyword arguments", member));
+        err(c.line, c.col, pa_format("asyncio.{}() does not take keyword arguments", member));
     }
 
     if (member == "run") {
@@ -129,7 +130,7 @@ VReg Lowerer::lower_asyncio(const std::string& member, Call& c) {
     if (member == "wait_readable" || member == "wait_writable") {
         if (c.args.size() != 1) {
             err(c.line, c.col,
-                std::format("asyncio.{}() takes exactly one fd", member));
+                pa_format("asyncio.{}() takes exactly one fd", member));
             return const_none();
         }
         VReg fd = expr(*c.args[0]);
@@ -197,7 +198,7 @@ VReg Lowerer::lower_asyncio(const std::string& member, Call& c) {
     }
 
     err(c.line, c.col,
-        std::format("asyncio.{} is not supported by the code generator yet", member));
+        pa_format("asyncio.{} is not supported by the code generator yet", member));
     return const_none();
 }
 

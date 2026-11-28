@@ -2,6 +2,7 @@
 #include "typecheck/typecheck.h"
 
 #include "ir/module.h"
+#include "common/pa_format.h"
 
 
 namespace pyadamas {
@@ -86,7 +87,7 @@ void TypeChecker::classdef(ClassDef& c) {
                         open = true;
                     } else {
                         err(b->line, b->col,
-                            std::format("base class must be a class, got '{}'",
+                            pa_format("base class must be a class, got '{}'",
                                         type_name(bt)));
                     }
                 }
@@ -175,7 +176,7 @@ void TypeChecker::classdef(ClassDef& c) {
                 for (size_t j = i + 1; j < known.size(); ++j)
                     if (known[i] == known[j])
                         err(c.line, c.col,
-                            std::format("duplicate base class '{}'", known[i]->name));
+                            pa_format("duplicate base class '{}'", known[i]->name));
             std::vector<std::vector<ClassInfo*>> seqs;
             for (ClassInfo* b : known) {
                 if (b->mro.empty()) seqs.push_back({b});
@@ -189,7 +190,7 @@ void TypeChecker::classdef(ClassDef& c) {
                 for (ClassInfo* b : linear) cls->mro.push_back(b);
             } else {
                 err(c.line, c.col,
-                    std::format("cannot create a consistent method resolution order "
+                    pa_format("cannot create a consistent method resolution order "
                                 "for class '{}'", c.name));
                 for (ClassInfo* b : known) cls->mro.push_back(b);
             }
@@ -244,7 +245,7 @@ void TypeChecker::classdef(ClassDef& c) {
                 unsupported.push_back("unresolved class field annotation");
             }
             if (cls->field_index(fn.id) >= 0) {
-                err(s->line, s->col, std::format("duplicate field '{}'", fn.id));
+                err(s->line, s->col, pa_format("duplicate field '{}'", fn.id));
                 continue;
             }
             bool has_default = false;
@@ -252,7 +253,7 @@ void TypeChecker::classdef(ClassDef& c) {
                 auto vt = expr(*a.value);
                 if (!assignable(ty, vt))
                     err(a.value->line, a.value->col,
-                        std::format("cannot initialize field '{}' of type '{}' with '{}'", fn.id,
+                        pa_format("cannot initialize field '{}' of type '{}' with '{}'", fn.id,
                                     type_name(ty), type_name(vt)));
                 has_default = true;
                 cls->has_field_defaults = true;
@@ -382,7 +383,7 @@ void TypeChecker::classdef(ClassDef& c) {
             if (kind == MethodKind::Normal || kind == MethodKind::ClassMethod || !decor_ok) {
                 if (m.sig->pos.empty()) {
                     err(f.line, f.col,
-                        std::format("method '{}' must take 'self' as first parameter", f.name));
+                        pa_format("method '{}' must take 'self' as first parameter", f.name));
                 } else if (is_unknown(m.sig->pos[0].ty)) {
                     m.sig->pos[0].ty = mk_class(cls.get());
                 }
@@ -393,7 +394,7 @@ void TypeChecker::classdef(ClassDef& c) {
             } else {
                 if (m.sig->pos.empty()) {
                     err(f.line, f.col,
-                        std::format("property '{}' must take 'self' as first parameter",
+                        pa_format("property '{}' must take 'self' as first parameter",
                                     f.name));
                 } else if (is_unknown(m.sig->pos[0].ty)) {
                     m.sig->pos[0].ty = mk_class(cls.get());
@@ -401,7 +402,7 @@ void TypeChecker::classdef(ClassDef& c) {
                 if (kind == MethodKind::PropertyGetter) {
                     if (cls->field_index(f.name) >= 0)
                         err(f.line, f.col,
-                            std::format("property '{}' conflicts with a field", f.name));
+                            pa_format("property '{}' conflicts with a field", f.name));
                     m.slot = intern_method_slot("@get:" + f.name);
                     PropertyInfo pi;
                     pi.owner = cls.get();
@@ -411,7 +412,7 @@ void TypeChecker::classdef(ClassDef& c) {
                     auto pit = cls->properties.find(f.name);
                     if (pit == cls->properties.end()) {
                         err(f.line, f.col,
-                            std::format("@{} requires a @property getter named '{}' in the "
+                            pa_format("@{} requires a @property getter named '{}' in the "
                                         "same class",
                                         kind == MethodKind::PropertySetter ? "setter" : "deleter",
                                         f.name));
@@ -422,7 +423,7 @@ void TypeChecker::classdef(ClassDef& c) {
                     }
                     if (kind == MethodKind::PropertySetter && m.sig->pos.size() < 2)
                         err(f.line, f.col,
-                            std::format("property setter '{}' must take self and value", f.name));
+                            pa_format("property setter '{}' must take self and value", f.name));
                     m.slot = intern_method_slot(
                         (kind == MethodKind::PropertySetter ? "@set:" : "@del:") + f.name);
                 }
@@ -435,7 +436,7 @@ void TypeChecker::classdef(ClassDef& c) {
             // 拿到不可用的 vtable 槽。
             {
                 auto bad = [&](const std::string& msg) {
-                    err(f.line, f.col, std::format("'{}' {}", f.name, msg));
+                    err(f.line, f.col, pa_format("'{}' {}", f.name, msg));
                 };
                 auto one_of = [&](std::initializer_list<const char*> names) {
                     for (const char* n : names)
@@ -508,7 +509,7 @@ void TypeChecker::classdef(ClassDef& c) {
                     if (it == kinds.end()) kinds.emplace(m.name, m.kind);
                     else if (it->second != m.kind)
                         err(c.line, c.col,
-                            std::format("incompatible method kinds for '{}' in the MRO of "
+                            pa_format("incompatible method kinds for '{}' in the MRO of "
                                         "'{}'", m.name, c.name));
                 }
                 for (const auto& [pn, pi] : k->properties) {
@@ -520,7 +521,7 @@ void TypeChecker::classdef(ClassDef& c) {
                 (void)k;
                 if (prop_names.count(n))
                     err(c.line, c.col,
-                        std::format("cannot mix property and method '{}' in the MRO of '{}'",
+                        pa_format("cannot mix property and method '{}' in the MRO of '{}'",
                                     n, c.name));
             }
         }
@@ -565,7 +566,7 @@ void TypeChecker::classdef(ClassDef& c) {
                             "__call__", "__format__", "__bool__", "__reversed__"};
                         if (!kDecorOk.count(f.name)) {
                             err(f.line, f.col,
-                                std::format(
+                                pa_format(
                                     "decorating dunder method '{}' is not supported yet",
                                     f.name));
                             break;

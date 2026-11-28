@@ -1,5 +1,6 @@
 // lower/gen_async.cpp —— async for 与可挂起函数编译
 #include "lower/impl.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -9,7 +10,7 @@ void Lowerer::lower_async_for(For& f, VReg seq, TypePtr seq_ty) {
         const MethodInfo* ai = seq_ty->cls->method("__aiter__");
         if (!ai) {
             err(f.iter->line, f.iter->col,
-                std::format("async for requires an async generator or a class with "
+                pa_format("async for requires an async generator or a class with "
                             "__aiter__, got '{}'",
                             type_name(seq_ty)));
             return;
@@ -31,7 +32,7 @@ void Lowerer::lower_async_for(For& f, VReg seq, TypePtr seq_ty) {
         }
         if (iter == kNoReg) {
             err(f.iter->line, f.iter->col,
-                std::format("__aiter__ on '{}' must be an instance method",
+                pa_format("__aiter__ on '{}' must be an instance method",
                             seq_ty->cls->name));
             return;
         }
@@ -55,7 +56,7 @@ void Lowerer::lower_async_for(For& f, VReg seq, TypePtr seq_ty) {
         use_anext = true;
     } else if (seq_ty && seq_ty->kind != TyKind::Unknown) {
         err(f.iter->line, f.iter->col,
-            std::format("async for requires an async generator or a class with "
+            pa_format("async for requires an async generator or a class with "
                         "__aiter__, got '{}'",
                         type_name(seq_ty)));
         return;
@@ -120,7 +121,7 @@ void Lowerer::lower_async_for(For& f, VReg seq, TypePtr seq_ty) {
         }
         if (w == kNoReg) {
             err(f.iter->line, f.iter->col,
-                std::format("__anext__ on '{}' must be an async instance method",
+                pa_format("__anext__ on '{}' must be an async instance method",
                             seq_ty->cls->name));
             return;
         }

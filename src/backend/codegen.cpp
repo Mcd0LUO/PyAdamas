@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <stdexcept>
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -198,12 +199,12 @@ std::string AsmGen::gen(const IRModule& m) {
                 emit_.out += "\t.align 8\n";
                 emit_.out += "\t.quad 0\n\t.quad 0\n";               // next/prev
                 emit_.out += "\t.long 0x80000000\n";                   // rc 永生
-                emit_.out += std::format("\t.long {}\n", 32 + static_cast<int64_t>(limbs.size()) * 4);  // size
+                emit_.out += pa_format("\t.long {}\n", 32 + static_cast<int64_t>(limbs.size()) * 4);  // size
                 emit_.out += "\t.long 9\n\t.long 0\n";               // kind BIGINT, young=0
                 raw_label(emit_.out, emit_.line_buf, num_label(".Lbig", static_cast<int64_t>(i)));
                 quad_dec(emit_.out, emit_.line_buf, nd);
                 for (uint32_t l : limbs)
-                    emit_.out += std::format("\t.long {}\n", l);
+                    emit_.out += pa_format("\t.long {}\n", l);
             }
         }
         section_relro();
@@ -256,7 +257,7 @@ std::string AsmGen::gen(const IRModule& m) {
         // 非入口模块的惰性初始化标志。
         if (!m.is_entry && !m.module_symbol.empty()) {
             emit_.out += "\t.bss\n\t.align 8\n";
-            emit_.out += std::format("\t.globl {}\n{}:\n\t.zero 8\n",
+            emit_.out += pa_format("\t.globl {}\n{}:\n\t.zero 8\n",
                                 module_ready_symbol(m.module_symbol),
                                 module_ready_symbol(m.module_symbol));
         }
@@ -289,7 +290,7 @@ std::string AsmGen::gen(const IRModule& m) {
                     emit_.out += "\t.quad 0\n";  // 导入类没有 dunder 槽表（实例 metadata 走定义模块那份）
                     // 第 8 个字：跨模块稳定的类 id（限定名的 FNV-1a 64，0.531）——
                     // 定义模块与导入方各算一次，天然一致。
-                    emit_.out += std::format("\t.quad {}\n",
+                    emit_.out += pa_format("\t.quad {}\n",
                                              static_cast<long long>(fnv1a64(e.qualname)));
                     emit_.out += "\t.quad 0\n\t.quad 0\n";
                     raw_label2(emit_.out, emit_.line_buf, ".Lcnameext", static_cast<int64_t>(i), static_cast<int64_t>(j));
@@ -311,7 +312,7 @@ std::string AsmGen::gen(const IRModule& m) {
                 // 第 8 个字：跨模块稳定的类 id（限定名的 FNV-1a 64，0.531）。
                 // 与导入方同一个口径：`<模块运行时名>.<类名>`（导入侧用
                 // origin_qualname / 「模块名.类名」构造，两边必须逐字节一致）。
-                emit_.out += std::format("\t.quad {}\n",
+                emit_.out += pa_format("\t.quad {}\n",
                                          static_cast<long long>(fnv1a64(
                                              m.runtime_name + "." + c.name)));
                 {
@@ -320,7 +321,7 @@ std::string AsmGen::gen(const IRModule& m) {
                     bool has_dtor = std::ranges::any_of(c.field_heap, [](uint8_t v) { return v != 0; }) ||
                                     c.dict_off != 0;
                     if (has_dtor) {
-                        emit_.out += std::format("\t.quad .Ldtor{}\n\t.quad .Lgcrel{}\n", i, i);
+                        emit_.out += pa_format("\t.quad .Ldtor{}\n\t.quad .Lgcrel{}\n", i, i);
                     } else {
                         emit_.out += "\t.quad 0\n\t.quad 0\n";
                     }
@@ -330,7 +331,7 @@ std::string AsmGen::gen(const IRModule& m) {
                 raw_label(emit_.out, emit_.line_buf, num_label(".Lvt", static_cast<int64_t>(i)));
                 if (export_cls) {
                     std::string sym = module_class_vtable_symbol(m.module_symbol, c.name);
-                    emit_.out += std::format("\t.globl {}\n\t.hidden {}\n{}:\n", sym, sym, sym);
+                    emit_.out += pa_format("\t.globl {}\n\t.hidden {}\n{}:\n", sym, sym, sym);
                 }
                 if (c.vtable.empty()) emit_.out += "\t.quad 0\n";
                 for (size_t s = 0; s < c.vtable.size(); ++s) {
@@ -359,7 +360,7 @@ std::string AsmGen::gen(const IRModule& m) {
                         std::string sym =
                             module_class_method_symbol(m.module_symbol, c.name,
                                                        static_cast<int>(s));
-                        emit_.out += std::format("\t.globl {}\n\t.hidden {}\n\t.set {}, {}\n",
+                        emit_.out += pa_format("\t.globl {}\n\t.hidden {}\n\t.set {}, {}\n",
                                             sym, sym, sym, impl);
                     }
                 }
@@ -374,7 +375,7 @@ std::string AsmGen::gen(const IRModule& m) {
                 raw_label(emit_.out, emit_.line_buf, num_label(".Lvtown", static_cast<int64_t>(i)));
                 if (export_cls) {
                     std::string sym = module_class_own_slots_symbol(m.module_symbol, c.name);
-                    emit_.out += std::format("\t.globl {}\n\t.hidden {}\n{}:\n", sym, sym, sym);
+                    emit_.out += pa_format("\t.globl {}\n\t.hidden {}\n{}:\n", sym, sym, sym);
                 }
                 quad_dec(emit_.out, emit_.line_buf, static_cast<int64_t>(c.own_slots.size()));
                 for (int s : c.own_slots)
@@ -428,7 +429,7 @@ std::string AsmGen::gen(const IRModule& m) {
         if (dbg_on_) {
             // 运行时 traceback 表引用的源路径与函数名。
             section_rodata();
-            emit_.out += std::format("\t.Ldbfile: .asciz \"{}\"\n", asm_escape(m.source_path));
+            emit_.out += pa_format("\t.Ldbfile: .asciz \"{}\"\n", asm_escape(m.source_path));
             for (size_t i = 0; i < m.funcs.size(); ++i) {
                 emit_.line_buf = "\t.Lfnname";
                 append_num(emit_.line_buf, static_cast<int64_t>(i));
@@ -451,7 +452,7 @@ std::string AsmGen::gen(const IRModule& m) {
         const int tramp_shadow = target_abi().shadow_space;
         // DWARF 行号：.file 1 指定源路径，函数体内的 .loc 指向行号。
         if (!m.source_path.empty())
-            emit_.out += std::format("\t.file 1 \"{}\"\n", asm_escape(m.source_path));
+            emit_.out += pa_format("\t.file 1 \"{}\"\n", asm_escape(m.source_path));
 
         // 每个有堆字段的类生成一个析构器，对象 rc 归零时由运行时回调。
         // 字段按 field_heap 处理：1 = 已知堆指针（直接 dec），2 = unknown
@@ -463,26 +464,26 @@ std::string AsmGen::gen(const IRModule& m) {
             if (!has_heap && c.dict_off == 0) continue;
             emit_.out += "\n# ---- dtor class " + c.name + " ----\n";
             emit_.out += "\t.align 8\n";
-            emit_.out += std::format(".Ldtor{}:\n", i);
+            emit_.out += pa_format(".Ldtor{}:\n", i);
             if (gnu_cfi()) emit_.out += "\t.cfi_startproc\n";
             emit_.out += "\tpushq %rbx\n";
             if (gnu_cfi()) emit_.out += "\t.cfi_def_cfa_offset 16\n";
             if (gnu_cfi()) emit_.out += "\t.cfi_offset %rbx, -16\n";
             emit_.out += "\tmovq " + tramp_a0 + ", %rbx\n";
-            if (tramp_shadow) emit_.out += std::format("\tsubq ${}, %rsp\n", tramp_shadow);
+            if (tramp_shadow) emit_.out += pa_format("\tsubq ${}, %rsp\n", tramp_shadow);
             for (size_t f = 0; f < c.field_heap.size(); ++f) {
                 if (!c.field_heap[f]) continue;
-                emit_.out += std::format("\tmovq {}(%rbx), {}\n", 8 * (f + 1), tramp_a0);
+                emit_.out += pa_format("\tmovq {}(%rbx), {}\n", 8 * (f + 1), tramp_a0);
                 emit_.out += c.field_heap[f] == 2 ? "\tcall pa_rc_dec_unknown\n"
                                              : "\tcall pa_rc_dec\n";
             }
             if (c.dict_off != 0) {
                 // 动态属性槽：可能还没分配过（NULL），跳过。
-                emit_.out += std::format("\tmovq {}(%rbx), {}\n", c.dict_off, tramp_a0);
-                emit_.out += std::format("\ttestq {}, {}\n\tje 1f\n\tcall pa_rc_dec\n1:\n",
+                emit_.out += pa_format("\tmovq {}(%rbx), {}\n", c.dict_off, tramp_a0);
+                emit_.out += pa_format("\ttestq {}, {}\n\tje 1f\n\tcall pa_rc_dec\n1:\n",
                                     tramp_a0, tramp_a0);
             }
-            if (tramp_shadow) emit_.out += std::format("\taddq ${}, %rsp\n", tramp_shadow);
+            if (tramp_shadow) emit_.out += pa_format("\taddq ${}, %rsp\n", tramp_shadow);
             emit_.out += "\tpopq %rbx\n";
             if (gnu_cfi()) emit_.out += "\t.cfi_def_cfa_offset 8\n";
             if (gnu_cfi()) emit_.out += "\t.cfi_restore %rbx\n";
@@ -492,25 +493,25 @@ std::string AsmGen::gen(const IRModule& m) {
             // GC 清扫用：只把指向可达对象的字段引用减掉，不释放任何东西。
             emit_.out += "\n# ---- gc release class " + c.name + " ----\n";
             emit_.out += "\t.align 8\n";
-            emit_.out += std::format(".Lgcrel{}:\n", i);
+            emit_.out += pa_format(".Lgcrel{}:\n", i);
             if (gnu_cfi()) emit_.out += "\t.cfi_startproc\n";
             emit_.out += "\tpushq %rbx\n";
             if (gnu_cfi()) emit_.out += "\t.cfi_def_cfa_offset 16\n";
             if (gnu_cfi()) emit_.out += "\t.cfi_offset %rbx, -16\n";
             emit_.out += "\tmovq " + tramp_a0 + ", %rbx\n";
-            if (tramp_shadow) emit_.out += std::format("\tsubq ${}, %rsp\n", tramp_shadow);
+            if (tramp_shadow) emit_.out += pa_format("\tsubq ${}, %rsp\n", tramp_shadow);
             for (size_t f = 0; f < c.field_heap.size(); ++f) {
                 if (!c.field_heap[f]) continue;
-                emit_.out += std::format("\tmovq {}(%rbx), {}\n", 8 * (f + 1), tramp_a0);
+                emit_.out += pa_format("\tmovq {}(%rbx), {}\n", 8 * (f + 1), tramp_a0);
                 emit_.out += c.field_heap[f] == 2 ? "\tcall pa_rc_dec_unknown\n"
                                              : "\tcall pa_gc_unref_child\n";
             }
             if (c.dict_off != 0) {
-                emit_.out += std::format("\tmovq {}(%rbx), {}\n", c.dict_off, tramp_a0);
-                emit_.out += std::format("\ttestq {}, {}\n\tje 1f\n\tcall pa_gc_unref_child\n1:\n",
+                emit_.out += pa_format("\tmovq {}(%rbx), {}\n", c.dict_off, tramp_a0);
+                emit_.out += pa_format("\ttestq {}, {}\n\tje 1f\n\tcall pa_gc_unref_child\n1:\n",
                                     tramp_a0, tramp_a0);
             }
-            if (tramp_shadow) emit_.out += std::format("\taddq ${}, %rsp\n", tramp_shadow);
+            if (tramp_shadow) emit_.out += pa_format("\taddq ${}, %rsp\n", tramp_shadow);
             emit_.out += "\tpopq %rbx\n";
             if (gnu_cfi()) emit_.out += "\t.cfi_def_cfa_offset 8\n";
             if (gnu_cfi()) emit_.out += "\t.cfi_restore %rbx\n";
@@ -524,15 +525,15 @@ std::string AsmGen::gen(const IRModule& m) {
         // GC 清扫期间 pa_rc_dec 自带「只调可达对象计数」的保护。
         for (size_t i = 0; i < m.generators.size(); ++i) {
             const IRGenerator& g = m.generators[i];
-            emit_.out += std::format("\n# ---- gcrel gen g{} ----\n", i);
+            emit_.out += pa_format("\n# ---- gcrel gen g{} ----\n", i);
             emit_.out += "\t.align 8\n";
-            emit_.out += std::format(".Lgengcrel{}:\n", i);
+            emit_.out += pa_format(".Lgengcrel{}:\n", i);
             if (gnu_cfi()) emit_.out += "\t.cfi_startproc\n";
             emit_.out += "\tpushq %rbx\n";
             if (gnu_cfi()) emit_.out += "\t.cfi_def_cfa_offset 16\n";
             if (gnu_cfi()) emit_.out += "\t.cfi_offset %rbx, -16\n";
             emit_.out += "\tmovq " + tramp_a0 + ", %rbx\n";
-            if (tramp_shadow) emit_.out += std::format("\tsubq ${}, %rsp\n", tramp_shadow);
+            if (tramp_shadow) emit_.out += pa_format("\tsubq ${}, %rsp\n", tramp_shadow);
             // **异常上下文槽必须在 status 检查之前无条件释放。**
             //
             // status==1 表示生成器已正常终止，RC 槽在 gen_finish 里就释放过
@@ -550,26 +551,26 @@ std::string AsmGen::gen(const IRModule& m) {
             for (size_t s = 0; s < g.slot_heap.size(); ++s) {
                 if (g.slot_heap[s] < 3) continue;
                 const int off = 8 * (kGenHeader + static_cast<int>(s));
-                emit_.out += std::format("\tleaq {}(%rbx), {}\n", off, tramp_a0);
-                emit_.out += std::format("\tmovq ${}, {}\n",
+                emit_.out += pa_format("\tleaq {}(%rbx), {}\n", off, tramp_a0);
+                emit_.out += pa_format("\tmovq ${}, {}\n",
                                     static_cast<int>(g.slot_heap[s]), tramp_a1);
                 emit_.out += "\tcall pa_gen_slot_release\n";
             }
             emit_.out += "\tcmpq $1, 8(%rbx)\n";
-            emit_.out += std::format("\tje .Lgengcreldone{}\n", i);
+            emit_.out += pa_format("\tje .Lgengcreldone{}\n", i);
             for (size_t s = 0; s < g.slot_heap.size(); ++s) {
                 if (!g.slot_heap[s] || g.slot_heap[s] >= 3) continue;
                 const int off = 8 * (kGenHeader + static_cast<int>(s));
                 // slot_heap: 1=堆，2=可能装着非堆值（unknown 流过堆槽）。
                 // 清零只在 GC 清扫阶段做；trial/restore 阶段运行时只调计数，
                 // 不能破坏生成器帧的内容。
-                emit_.out += std::format("\tleaq {}(%rbx), {}\n", off, tramp_a0);
-                emit_.out += std::format("\tmovq ${}, {}\n",
+                emit_.out += pa_format("\tleaq {}(%rbx), {}\n", off, tramp_a0);
+                emit_.out += pa_format("\tmovq ${}, {}\n",
                                     g.slot_heap[s] == 2 ? 2 : 1, tramp_a1);
                 emit_.out += "\tcall pa_gen_slot_release\n";
             }
-            emit_.out += std::format(".Lgengcreldone{}:\n", i);
-            if (tramp_shadow) emit_.out += std::format("\taddq ${}, %rsp\n", tramp_shadow);
+            emit_.out += pa_format(".Lgengcreldone{}:\n", i);
+            if (tramp_shadow) emit_.out += pa_format("\taddq ${}, %rsp\n", tramp_shadow);
             emit_.out += "\tpopq %rbx\n";
             if (gnu_cfi()) emit_.out += "\t.cfi_def_cfa_offset 8\n";
             if (gnu_cfi()) emit_.out += "\t.cfi_restore %rbx\n";
@@ -588,14 +589,14 @@ std::string AsmGen::gen(const IRModule& m) {
         if (dbg_on_ && !dbg_entries_.empty()) {
             section_relro(); emit_.out += "\t.align 8\n";
             emit_.out += ".Ldbgtab:\n\t.quad .Ldbfile\n\t.quad .Ldbg_entries\n";
-            emit_.out += std::format("\t.quad {}\n.Ldbg_entries:\n", dbg_entries_.size());
+            emit_.out += pa_format("\t.quad {}\n.Ldbg_entries:\n", dbg_entries_.size());
             for (const auto& e : dbg_entries_) {
-                emit_.out += std::format("\t.quad {}\n", e.label);
+                emit_.out += pa_format("\t.quad {}\n", e.label);
                 if (e.fi >= 0)
-                    emit_.out += std::format("\t.quad {}\n", dbg_name_label(e.fi));
+                    emit_.out += pa_format("\t.quad {}\n", dbg_name_label(e.fi));
                 else
                     emit_.out += "\t.quad 0\n";
-                emit_.out += std::format("\t.long {}\n\t.long 0\n", e.line);
+                emit_.out += pa_format("\t.long {}\n\t.long 0\n", e.line);
             }
             emit_.out += "\t.text\n";
         }
@@ -606,26 +607,26 @@ std::string AsmGen::gen(const IRModule& m) {
         if (!m.cb_sigs.empty()) {
             emit_.out += "\n# ---- callback trampolines ----\n";
             for (size_t i = 0; i < m.cb_sigs.size(); ++i) {
-                emit_.out += std::format("\t.align 8\n.Lcbtramp{}:\n", i);
+                emit_.out += pa_format("\t.align 8\n.Lcbtramp{}:\n", i);
                 // 跳板自成一段 CFI 区域。入口 CFA=rsp+8；下发 call 前会
                 // subq $8 补对齐，CFA 相应变成 rsp+16，返回前恢复。
                 if (gnu_cfi()) emit_.out += "\t.cfi_startproc\n";
-                emit_.out += std::format("\tmovq .Lcbslot{}(%rip), %r10\n", i);
+                emit_.out += pa_format("\tmovq .Lcbslot{}(%rip), %r10\n", i);
                 int gi = 0;
                 for (CKind k : m.cb_sigs[i].params) {
                     if (k == CKind::Float) continue;  // xmm 参数直接透传
                     if (k == CKind::Int32)
-                        emit_.out += std::format("\tmovslq {}, {}\n", kCbReg32[gi], kCbReg64[gi]);
+                        emit_.out += pa_format("\tmovslq {}, {}\n", kCbReg32[gi], kCbReg64[gi]);
                     else if (k == CKind::UInt32)
-                        emit_.out += std::format("\tmovl {}, {}\n", kCbReg32[gi], kCbReg32[gi]);
+                        emit_.out += pa_format("\tmovl {}, {}\n", kCbReg32[gi], kCbReg32[gi]);
                     else if (k == CKind::Bool || k == CKind::UInt8)
-                        emit_.out += std::format("\tmovzbl {}, {}\n", kCbReg8[gi], kCbReg32[gi]);
+                        emit_.out += pa_format("\tmovzbl {}, {}\n", kCbReg8[gi], kCbReg32[gi]);
                     else if (k == CKind::Int8)
-                        emit_.out += std::format("\tmovsbq {}, {}\n", kCbReg8[gi], kCbReg64[gi]);
+                        emit_.out += pa_format("\tmovsbq {}, {}\n", kCbReg8[gi], kCbReg64[gi]);
                     else if (k == CKind::Int16)
-                        emit_.out += std::format("\tmovswq {}, {}\n", kCbReg16[gi], kCbReg64[gi]);
+                        emit_.out += pa_format("\tmovswq {}, {}\n", kCbReg16[gi], kCbReg64[gi]);
                     else if (k == CKind::UInt16)
-                        emit_.out += std::format("\tmovzwq {}, {}\n", kCbReg16[gi], kCbReg64[gi]);
+                        emit_.out += pa_format("\tmovzwq {}, {}\n", kCbReg16[gi], kCbReg64[gi]);
                     ++gi;
                 }
                 // C 回调走真实 C ABI（浮点在 %xmm），而闭包 +0 指向统一约定入口。
@@ -634,9 +635,9 @@ std::string AsmGen::gen(const IRModule& m) {
                 int ci = 0;
                 for (CKind k : m.cb_sigs[i].params) {
                     if (k == CKind::Float)
-                        emit_.out += std::format("\tmovq %xmm{}, {}\n", ci, kCbArgReg[ci]);
+                        emit_.out += pa_format("\tmovq %xmm{}, {}\n", ci, kCbArgReg[ci]);
                     else
-                        emit_.out += std::format("\tmovq {}, {}\n", kCbReg64[ci], kCbArgReg[ci]);
+                        emit_.out += pa_format("\tmovq {}, {}\n", kCbReg64[ci], kCbArgReg[ci]);
                     ++ci;
                 }
                 emit_.out += "\txorl %eax, %eax\n";
@@ -661,7 +662,7 @@ std::string AsmGen::gen(const IRModule& m) {
             }
             emit_.out += "\t.bss\n\t.align 8\n";
             for (size_t i = 0; i < m.cb_sigs.size(); ++i)
-                emit_.out += std::format(".Lcbslot{}:\n\t.zero 8\n", i);
+                emit_.out += pa_format(".Lcbslot{}:\n\t.zero 8\n", i);
             emit_.out += "\t.text\n";
         }
 
@@ -670,11 +671,11 @@ std::string AsmGen::gen(const IRModule& m) {
         if (!m.c_lazy_syms.empty()) {
             section_relro();
             for (size_t i = 0; i < m.c_lazy_syms.size(); ++i)
-                emit_.out += std::format(".Lcsymstr{}:\n\t.asciz \"{}\"\n", i,
+                emit_.out += pa_format(".Lcsymstr{}:\n\t.asciz \"{}\"\n", i,
                                     asm_escape(m.c_lazy_syms[i]));
             emit_.out += "\t.bss\n\t.align 8\n";
             for (size_t i = 0; i < m.c_lazy_syms.size(); ++i)
-                emit_.out += std::format(".Lcsym{}:\n\t.zero 8\n", i);
+                emit_.out += pa_format(".Lcsym{}:\n\t.zero 8\n", i);
             emit_.out += "\t.text\n";
         }
 
@@ -688,8 +689,8 @@ std::string AsmGen::gen(const IRModule& m) {
             if (gnu_cfi()) emit_.out += "\t.cfi_offset %rbp, -16\n";
             emit_.out += "\tmovq %rsp, %rbp\n";
             if (gnu_cfi()) emit_.out += "\t.cfi_def_cfa_register %rbp\n";
-            emit_.out += std::format("\tleaq .Lstrtab(%rip), {}\n", arg_reg_i(0));
-            emit_.out += std::format("\tmovq ${}, {}\n", m.strings.size() + m.bigs.size(), arg_reg_i(1));
+            emit_.out += pa_format("\tleaq .Lstrtab(%rip), {}\n", arg_reg_i(0));
+            emit_.out += pa_format("\tmovq ${}, {}\n", m.strings.size() + m.bigs.size(), arg_reg_i(1));
             emit_.out += "\tcall pa_register_literals\n";
             // 单字节 str 字面量在生成代码里直接引用运行时驻留表
             // pa_char_tab（见 gen_inst 的 ConstStr），所以函数体之前必须
@@ -697,7 +698,7 @@ std::string AsmGen::gen(const IRModule& m) {
             // 的结果（驻留对象要不要登记进 RC 索引）。
             emit_.out += "\tcall pa_static_strs_init\n";
             if (dbg_on_ && !dbg_entries_.empty())
-            emit_.out += std::format("\tleaq .Ldbgtab(%rip), {}\n\tcall pa_debug_register\n",
+            emit_.out += pa_format("\tleaq .Ldbgtab(%rip), {}\n\tcall pa_debug_register\n",
                                     arg_reg_i(0));
             emit_.out += "\tpopq %rbp\n";
             if (gnu_cfi()) emit_.out += "\t.cfi_def_cfa %rsp, 8\n";
@@ -718,31 +719,31 @@ std::string AsmGen::gen(const IRModule& m) {
             if (gnu_cfi()) emit_.out += "\t.cfi_offset %rbp, -16\n";
             emit_.out += "\tmovq %rsp, %rbp\n";
             if (gnu_cfi()) emit_.out += "\t.cfi_def_cfa_register %rbp\n";
-            emit_.out += std::format("\tsubq ${}, %rsp\n", out_base() + 16);
-            emit_.out += std::format("\tmovq {}, (%rsp)\n", arg_reg_i(0));
-            emit_.out += std::format("\tmovq {}, 8(%rsp)\n", arg_reg_i(1));
+            emit_.out += pa_format("\tsubq ${}, %rsp\n", out_base() + 16);
+            emit_.out += pa_format("\tmovq {}, (%rsp)\n", arg_reg_i(0));
+            emit_.out += pa_format("\tmovq {}, 8(%rsp)\n", arg_reg_i(1));
             // GC 根表 + 栈顶。栈顶取 main 的 rbp，收集器向下扫描。
-            emit_.out += std::format("\tleaq {}(%rip), {}\n", roots_label(), arg_reg_i(0));
-            emit_.out += std::format("\tmovq ${}, {}\n", local_global_count(), arg_reg_i(1));
-            emit_.out += std::format("\tmovq %rbp, {}\n", arg_reg_i(2));
+            emit_.out += pa_format("\tleaq {}(%rip), {}\n", roots_label(), arg_reg_i(0));
+            emit_.out += pa_format("\tmovq ${}, {}\n", local_global_count(), arg_reg_i(1));
+            emit_.out += pa_format("\tmovq %rbp, {}\n", arg_reg_i(2));
             emit_.out += "\tcall pa_gc_init\n";
             emit_.out += "\tcall pa_rc_stats_init\n";
             if (disable_unknown_index_)
                 emit_.out += "\tcall pa_disable_unknown_index\n";
             else if (index_readonly_)
                 emit_.out += "\tcall pa_set_index_readonly\n";
-            emit_.out += std::format("\tleaq .Lstrtab(%rip), {}\n", arg_reg_i(0));
-            emit_.out += std::format("\tmovq ${}, {}\n", m.strings.size() + m.bigs.size(), arg_reg_i(1));
+            emit_.out += pa_format("\tleaq .Lstrtab(%rip), {}\n", arg_reg_i(0));
+            emit_.out += pa_format("\tmovq ${}, {}\n", m.strings.size() + m.bigs.size(), arg_reg_i(1));
             emit_.out += "\tcall pa_register_literals\n";
             emit_.out += "\tcall pa_static_strs_init\n";
             if (dbg_on_ && !dbg_entries_.empty())
-            emit_.out += std::format("\tleaq .Ldbgtab(%rip), {}\n\tcall pa_debug_register\n",
+            emit_.out += pa_format("\tleaq .Ldbgtab(%rip), {}\n\tcall pa_debug_register\n",
                                     arg_reg_i(0));
-            emit_.out += std::format("\tmovslq (%rsp), {}\n", arg_reg_i(0));
-            emit_.out += std::format("\tmovq 8(%rsp), {}\n", arg_reg_i(1));
+            emit_.out += pa_format("\tmovslq (%rsp), {}\n", arg_reg_i(0));
+            emit_.out += pa_format("\tmovq 8(%rsp), {}\n", arg_reg_i(1));
             emit_.out += "\tcall pa_sys_set_args\n";
-            emit_.out += std::format("\taddq ${}, %rsp\n", out_base() + 16);
-            if (m.entry >= 0) emit_.out += std::format("\tcall {}\n", entry_ref(m.entry));
+            emit_.out += pa_format("\taddq ${}, %rsp\n", out_base() + 16);
+            if (m.entry >= 0) emit_.out += pa_format("\tcall {}\n", entry_ref(m.entry));
             emit_.out += "\tpopq %rbp\n";
             if (gnu_cfi()) emit_.out += "\t.cfi_def_cfa %rsp, 8\n";
             emit_.out += "\tret\n";
@@ -853,3 +854,9 @@ std::string generate_asm(const IRModule& m, bool disable_unknown_index,
 }
 
 }  // namespace pyadamas
+
+
+
+
+
+

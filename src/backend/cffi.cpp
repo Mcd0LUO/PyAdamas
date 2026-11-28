@@ -4,6 +4,7 @@
 // 编组后超限）。纯代码移动：gen_call_extern / gen_load_extern /
 // gen_store_extern / gen_ptr_load / gen_ptr_store，函数体逐字不变。
 #include "backend/impl.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -126,13 +127,13 @@ void AsmGen::gen_call_extern(const Inst& in) {
                 int sig = (i < ex.param_cb.size()) ? ex.param_cb[i] : -1;
                 emit2("movq", src, "%r10");
                 if (sig >= 0) {
-                    line(std::format("movq %r10, .Lcbslot{}(%rip)", sig));
-                    line(std::format("leaq .Lcbtramp{}(%rip), %r10", sig));
+                    line(pa_format("movq %r10, .Lcbslot{}(%rip)", sig));
+                    line(pa_format("leaq .Lcbtramp{}(%rip), %r10", sig));
                 }
                 emit2("movq", "%r10", reg);
             } else if (k == CKind::Float32) {
                 // 栈上的 C float 实参：double 收窄成单精度，位模式进 8 字节槽。
-                line(std::format("cvtsd2ss {}, %xmm0", src));
+                line(pa_format("cvtsd2ss {}, %xmm0", src));
                 emit2("movq", "%xmm0", reg);
             } else {
                 emit2("movq", src, reg);
@@ -142,16 +143,16 @@ void AsmGen::gen_call_extern(const Inst& in) {
         // 结构体 chunk 搬运：不足 8 字节的尾部按实际宽度读写，避免碰
         // payload 之外的内存；读出的高字节零扩展即可（C 不要求 padding 值）。
         auto load_chunk = [&](const std::string& base, int64_t off, int64_t bytes) {
-            if (bytes >= 8) line(std::format("movq {}({}), %r10", off, base));
-            else if (bytes >= 4) line(std::format("movl {}({}), %r10d", off, base));
-            else if (bytes >= 2) line(std::format("movzwl {}({}), %r10d", off, base));
-            else line(std::format("movzbl {}({}), %r10d", off, base));
+            if (bytes >= 8) line(pa_format("movq {}({}), %r10", off, base));
+            else if (bytes >= 4) line(pa_format("movl {}({}), %r10d", off, base));
+            else if (bytes >= 2) line(pa_format("movzwl {}({}), %r10d", off, base));
+            else line(pa_format("movzbl {}({}), %r10d", off, base));
         };
         auto store_chunk = [&](const std::string& base, int64_t off, int64_t bytes) {
-            if (bytes >= 8) line(std::format("movq %r10, {}({})", off, base));
-            else if (bytes >= 4) line(std::format("movl %r10d, {}({})", off, base));
-            else if (bytes >= 2) line(std::format("movw %r10w, {}({})", off, base));
-            else line(std::format("movb %r10b, {}({})", off, base));
+            if (bytes >= 8) line(pa_format("movq %r10, {}({})", off, base));
+            else if (bytes >= 4) line(pa_format("movl %r10d, {}({})", off, base));
+            else if (bytes >= 2) line(pa_format("movw %r10w, {}({})", off, base));
+            else line(pa_format("movb %r10b, {}({})", off, base));
         };
 
 
@@ -162,7 +163,7 @@ void AsmGen::gen_call_extern(const Inst& in) {
             spill_fp_slots();
             line("call pa_struct_new");
             reload_fp_slots();
-            emit2("movq", "%rax", std::format("{}(%rsp)", sret_tmp));
+            emit2("movq", "%rax", pa_format("{}(%rsp)", sret_tmp));
         }
 
         // 免写直调：先把 C 函数地址解析到 fn_tmp，再装配实参（解析调用
@@ -171,22 +172,22 @@ void AsmGen::gen_call_extern(const Inst& in) {
         if (ex.lazy) {
             spill_fp_slots();
             if (ex.lazy == 1) {
-                line(std::format("movq .Lcsym{}(%rip), %r11", ex.sym_name));
+                line(pa_format("movq .Lcsym{}(%rip), %r11", ex.sym_name));
                 line("testq %r11, %r11");
                 std::string hit = fresh_label("csymhit");
                 emit_jmp("jne", hit);
-                line(std::format("leaq .Lcsymstr{}(%rip), {}", ex.sym_name, arg_reg_i(0)));
+                line(pa_format("leaq .Lcsymstr{}(%rip), {}", ex.sym_name, arg_reg_i(0)));
                 line("call pa_c_sym_default");
                 line("movq %rax, %r11");
-                line(std::format("movq %r11, .Lcsym{}(%rip)", ex.sym_name));
+                line(pa_format("movq %r11, .Lcsym{}(%rip)", ex.sym_name));
                 label(hit);
             } else {
                 emit2("movq", src_op(in.a), arg_reg_i(0));
-                line(std::format("leaq .Lcsymstr{}(%rip), {}", ex.sym_name, arg_reg_i(1)));
+                line(pa_format("leaq .Lcsymstr{}(%rip), {}", ex.sym_name, arg_reg_i(1)));
                 line("call pa_c_sym_handle");
                 line("movq %rax, %r11");
             }
-            line(std::format("movq %r11, {}(%rsp)", fn_tmp));
+            line(pa_format("movq %r11, {}(%rsp)", fn_tmp));
             reload_fp_slots();
         }
 
@@ -198,14 +199,14 @@ void AsmGen::gen_call_extern(const Inst& in) {
                 int64_t bytes = p.size - off < 8 ? p.size - off : 8;
                 if (slot_off >= 0) {
                     if (p.cfp[c]) {
-                        line(std::format("movsd {}(%r11), %xmm0", off));
-                        line(std::format("movsd %xmm0, {}(%rsp)", slot_off + off));
+                        line(pa_format("movsd {}(%r11), %xmm0", off));
+                        line(pa_format("movsd %xmm0, {}(%rsp)", slot_off + off));
                     } else {
                         load_chunk("%r11", off, bytes);
-                        line(std::format("movq %r10, {}(%rsp)", slot_off + off));
+                        line(pa_format("movq %r10, {}(%rsp)", slot_off + off));
                     }
                 } else if (p.cfp[c]) {
-                    line(std::format("movsd {}(%r11), %xmm{}", off, p.creg[c]));
+                    line(pa_format("movsd {}(%r11), %xmm{}", off, p.creg[c]));
                 } else {
                     load_chunk("%r11", off, bytes);
                     emit2("movq", "%r10", arg_reg_i(p.creg[c]));
@@ -219,7 +220,7 @@ void AsmGen::gen_call_extern(const Inst& in) {
                 struct_arg(i, ps[i], ps[i].stack_off);
             } else {
                 arg_into(i, "%r10");
-                line(std::format("movq %r10, {}(%rsp)", ps[i].stack_off));
+                line(pa_format("movq %r10, {}(%rsp)", ps[i].stack_off));
             }
         }
         for (size_t i = 0; i < in.args.size(); ++i) {
@@ -229,23 +230,23 @@ void AsmGen::gen_call_extern(const Inst& in) {
                 struct_arg(i, p, -1);
             } else if (p.fp) {
                 if (kind_at(i) == CKind::Float32)
-                    line(std::format("cvtsd2ss {}, %xmm{}", src_op(in.args[i]), p.reg));
+                    line(pa_format("cvtsd2ss {}, %xmm{}", src_op(in.args[i]), p.reg));
                 else
-                    line(std::format("movsd {}, %xmm{}", src_op(in.args[i]), p.reg));
+                    line(pa_format("movsd {}, %xmm{}", src_op(in.args[i]), p.reg));
             } else {
                 arg_into(i, arg_reg_i(p.reg));
             }
         }
-        if (hidden) emit2("movq", std::format("{}(%rsp)", sret_tmp), arg_reg_i(0));
+        if (hidden) emit2("movq", pa_format("{}(%rsp)", sret_tmp), arg_reg_i(0));
         // 可变参数函数要求 %al = 使用的向量寄存器数；非可变参数沿用
         // 原有的清空做法。
         // %al 是「用到的向量寄存器数」，ABI 上限 8：溢出的浮点实参走栈，
         // 不能把 fi 原样塞进去（>8 会让 va_arg 的寄存器保存区读越界）。
-        if (ex.varargs) line(std::format("movl ${}, %eax", fi > 8 ? 8 : fi));
+        if (ex.varargs) line(pa_format("movl ${}, %eax", fi > 8 ? 8 : fi));
         else if (opt_ < 2) line("xorl %eax, %eax");
         spill_fp_slots();
         if (ex.lazy) {
-            line(std::format("movq {}(%rsp), %r11", fn_tmp));
+            line(pa_format("movq {}(%rsp), %r11", fn_tmp));
             line("call *%r11");
         } else {
             line("call " + ex.symbol);
@@ -257,7 +258,7 @@ void AsmGen::gen_call_extern(const Inst& in) {
             if (ex.ret == CKind::Struct && ex.ret_abi.size > 0) {
                 const IRStructABI& ra = ex.ret_abi;
                 if (ra.size > 16) {
-                    emit2("movq", std::format("{}(%rsp)", sret_tmp), "%rax");
+                    emit2("movq", pa_format("{}(%rsp)", sret_tmp), "%rax");
                     move_to(dst, "%rax");
                 } else {
                     // SysV：INTEGER chunk 依次在 rax/rdx，SSE chunk 在
@@ -268,10 +269,10 @@ void AsmGen::gen_call_extern(const Inst& in) {
                         if (ra.chunk_fp[c]) fc[c] = nf++;
                         else ic[c] = ni++;
                     }
-                    if (ni > 0) emit2("movq", "%rax", std::format("{}(%rsp)", int_tmp0));
-                    if (ni > 1) emit2("movq", "%rdx", std::format("{}(%rsp)", int_tmp1));
-                    if (nf > 0) line(std::format("movsd %xmm0, {}(%rsp)", fp_tmp0));
-                    if (nf > 1) line(std::format("movsd %xmm1, {}(%rsp)", fp_tmp1));
+                    if (ni > 0) emit2("movq", "%rax", pa_format("{}(%rsp)", int_tmp0));
+                    if (ni > 1) emit2("movq", "%rdx", pa_format("{}(%rsp)", int_tmp1));
+                    if (nf > 0) line(pa_format("movsd %xmm0, {}(%rsp)", fp_tmp0));
+                    if (nf > 1) line(pa_format("movsd %xmm1, {}(%rsp)", fp_tmp1));
                     emit_imm_op("movq", ra.size, arg_reg_i(0));
                     spill_fp_slots();
                     line("call pa_struct_new");
@@ -282,11 +283,11 @@ void AsmGen::gen_call_extern(const Inst& in) {
                         int64_t bytes = ra.size - off < 8 ? ra.size - off : 8;
                         if (ra.chunk_fp[c]) {
                             int t = fc[c] == 0 ? fp_tmp0 : fp_tmp1;
-                            line(std::format("movsd {}(%rsp), %xmm0", t));
-                            line(std::format("movsd %xmm0, {}(%r11)", off));
+                            line(pa_format("movsd {}(%rsp), %xmm0", t));
+                            line(pa_format("movsd %xmm0, {}(%r11)", off));
                         } else {
                             int t = ic[c] == 0 ? int_tmp0 : int_tmp1;
-                            line(std::format("movq {}(%rsp), %r10", t));
+                            line(pa_format("movq {}(%rsp), %r10", t));
                             store_chunk("%r11", off, bytes);
                         }
                     }
@@ -375,7 +376,7 @@ void AsmGen::gen_load_extern(const Inst& in) {
         const std::string sym = v.symbol + "(%rip)";
         // 0.562：array[ptr, N] 声明的 extern 变量 —— 取符号地址（C 数组名退化）。
         if (in.imm == 1) {
-            line(std::format("leaq {}(%rip), %rax", v.symbol));
+            line(pa_format("leaq {}(%rip), %rax", v.symbol));
             move_to(dst, "%rax");
             return;
         }
@@ -478,7 +479,7 @@ void AsmGen::gen_store_extern(const Inst& in) {
 void AsmGen::gen_ptr_load(const Inst& in) {
         emit2("movq", src_op(in.a), "%rax");
         emit2("movq", src_op(in.b), "%r11");
-        line(std::format("leaq (%rax,%r11,{}), %rax", in.imm));
+        line(pa_format("leaq (%rax,%r11,{}), %rax", in.imm));
         const std::string dst = dst_op(in.dst);
         if (ir_is_float(in.ty)) {
             if (in.fwidth == 4) {
@@ -510,7 +511,7 @@ void AsmGen::gen_ptr_load(const Inst& in) {
 void AsmGen::gen_ptr_store(const Inst& in) {
         emit2("movq", src_op(in.a), "%rax");
         emit2("movq", src_op(in.b), "%r11");
-        line(std::format("leaq (%rax,%r11,{}), %rax", in.imm));
+        line(pa_format("leaq (%rax,%r11,{}), %rax", in.imm));
         if (ir_is_float(in.ty)) {
             emit2("movsd", src_op(in.c), "%xmm0");
             if (in.fwidth == 4) {

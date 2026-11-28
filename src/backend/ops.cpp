@@ -1,6 +1,7 @@
 // backend/ops.cpp —— 指令选择：算术/比较/转换
 #include "backend/impl.h"
 #include "backend/div.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -209,8 +210,8 @@ void AsmGen::gen_inst(const Inst& in) {
             case IrOp::EhLandingPad: gen_eh_landing_pad(); break;
             case IrOp::ImportModule: {
                 const std::string& name = m_->imports[static_cast<size_t>(in.imm)];
-                line(std::format("leaq {}(%rip), {}", module_ready_symbol(name), arg_reg_i(0)));
-                line(std::format("leaq {}(%rip), {}", module_init_symbol(name), arg_reg_i(1)));
+                line(pa_format("leaq {}(%rip), {}", module_ready_symbol(name), arg_reg_i(0)));
+                line(pa_format("leaq {}(%rip), {}", module_init_symbol(name), arg_reg_i(1)));
                 spill_fp_slots();
                 line("call pa_import_module");
                 reload_fp_slots();
@@ -234,8 +235,8 @@ void AsmGen::gen_inst(const Inst& in) {
                 // Win64 只有 4 个整型实参寄存器，这里正好用满；第 4 个在
                 // SysV 是 %rcx，在 Win64 是 %r9。
                 emit_imm_op("movq", g.n_slots, arg_reg_i(0));
-                line(std::format("leaq {}(%rip), {}", entry_ref(g.resume), arg_reg_i(1)));
-                line(std::format("leaq .Lgengcrel{}(%rip), {}", in.imm, arg_reg_i(2)));
+                line(pa_format("leaq {}(%rip), {}", entry_ref(g.resume), arg_reg_i(1)));
+                line(pa_format("leaq .Lgengcrel{}(%rip), {}", in.imm, arg_reg_i(2)));
                 emit_imm_op("movq", g.frame_kind, arg_reg_i(3));
                 line("call pa_gen_new");
                 move_to(dst_op(in.dst), "%rax");

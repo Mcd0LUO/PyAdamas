@@ -2,7 +2,6 @@
 #pragma once
 
 #include <cstdint>
-#include <format>
 #include <memory>
 #include <ostream>
 #include <string>
@@ -11,6 +10,7 @@
 
 #include "ir/ops.h"
 #include "typecheck/typecheck.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -74,7 +74,7 @@ struct Operand {
 
 }  // namespace pyadamas
 
-// std::format 支持：直接打印数值，让存量的 `std::format("...{}", in.idx)`
+// std::format 支持：直接打印数值，让存量的 `pa_format("...{}", in.idx)`
 // 继续工作（迁移期必需）。
 template <>
 struct std::formatter<pyadamas::Operand> {

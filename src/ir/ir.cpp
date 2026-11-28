@@ -9,6 +9,7 @@
 #include <iterator>
 #include <string_view>
 #include <vector>
+#include "common/pa_format.h"
 
 namespace pyadamas {
 namespace {
@@ -38,7 +39,7 @@ std::string_view vreg_str(VReg r) {
 
 std::string ty_note(const TypePtr& t) {
     if (!t) return "";
-    return std::format("  ; {}", type_name(t));
+    return pa_format("  ; {}", type_name(t));
 }
 
 }  // namespace
@@ -784,37 +785,37 @@ bool ir_module_needs_unknown_index(const IRModule& m) {
 }
 
 void dump_ir(const IRModule& m, std::ostream& os) {
-    os << std::format("; globals: {}\n", m.globals.size());
+    os << pa_format("; globals: {}\n", m.globals.size());
     for (size_t i = 0; i < m.globals.size(); ++i)
-        os << std::format("global g{} {} : {}\n", i, m.globals[i].name,
+        os << pa_format("global g{} {} : {}\n", i, m.globals[i].name,
                           type_name(m.globals[i].ty));
     for (size_t i = 0; i < m.strings.size(); ++i)
-        os << std::format("string #{} = {} (pub {})\n", i,
+        os << pa_format("string #{} = {} (pub {})\n", i,
                           Constant::quote(m.strings[i].text), m.strings[i].pub);
     for (size_t i = 0; i < m.classes.size(); ++i) {
         const auto& c = m.classes[i];
-        os << std::format("class c{} {} ({} fields, vtable:", i, c.name, c.n_fields);
-        for (int f : c.vtable) os << std::format(" f{}", f);
+        os << pa_format("class c{} {} ({} fields, vtable:", i, c.name, c.n_fields);
+        for (int f : c.vtable) os << pa_format(" f{}", f);
         os << ")\n";
     }
     os << "\n";
 
     for (size_t fi = 0; fi < m.funcs.size(); ++fi) {
         const auto& f = *m.funcs[fi];
-        os << std::format("func f{} {}(", fi, f.name);
+        os << pa_format("func f{} {}(", fi, f.name);
         for (size_t i = 0; i < f.params.size(); ++i) {
             if (i) os << ", ";
-            os << std::format("s{}:{}", f.params[i].slot, type_name(f.params[i].ty));
+            os << pa_format("s{}:{}", f.params[i].slot, type_name(f.params[i].ty));
         }
-        os << std::format(") -> {} {{\n", type_name(f.ret));
+        os << pa_format(") -> {} {{\n", type_name(f.ret));
         os << "  slots:";
         for (size_t i = 0; i < f.slot_ty.size(); ++i)
-            os << std::format(" s{}={}", i, type_name(f.slot_ty[i]));
+            os << pa_format(" s{}={}", i, type_name(f.slot_ty[i]));
         os << "\n";
 
         for (size_t bi = 0; bi < f.blocks.size(); ++bi) {
             const auto& b = f.blocks[bi];
-            os << std::format("bb{} ({}):\n", bi, b.name);
+            os << pa_format("bb{} ({}):\n", bi, b.name);
             for (const auto& in : b.insts)
                 os << "  " << in.text()
                    << (in.dst != kNoReg ? ty_note(in.ty) : std::string()) << "\n";

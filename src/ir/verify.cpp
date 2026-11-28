@@ -3,9 +3,9 @@
 
 #include <cstdio>
 #include <cstdlib>
-#include <format>
 #include <unordered_map>
 #include <unordered_set>
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -45,7 +45,7 @@ std::vector<std::string> verify_function(const IRFunction& fn) {
     std::vector<std::string> out;
     const size_t nb = fn.blocks.size();
     if (nb == 0) {
-        out.push_back(std::format("{}: 函数没有基本块", fn.name));
+        out.push_back(pa_format("{}: 函数没有基本块", fn.name));
         return out;
     }
 
@@ -57,7 +57,7 @@ std::vector<std::string> verify_function(const IRFunction& fn) {
         const TypePtr& ty = fn.slot_ty[i];
         if (ir_is_heap(ty) || !ty || ty->kind == TyKind::Unknown) continue;
         if (fn.slot_unknown[i]) continue;  // unknown 流过的槽允许
-        out.push_back(std::format("{}: 槽 s{} 标了 owned，但类型是 {}（既非堆也不是 unknown）",
+        out.push_back(pa_format("{}: 槽 s{} 标了 owned，但类型是 {}（既非堆也不是 unknown）",
                                   fn.name, i, type_name(ty)));
     }
 
@@ -73,7 +73,7 @@ std::vector<std::string> verify_function(const IRFunction& fn) {
             // 开头把值从堆帧槽重新装回同一个 vreg（见 lower/gen_spill.cpp）。
             // 这不是 bug，是"vreg 在 resume 里被重新赋值"的既定形态。
             if (!fn.is_generator && ++c == 2)
-                out.push_back(std::format("{}: vreg %{} 被重复定义（首见于 {} 块 {} 第 {} 条）",
+                out.push_back(pa_format("{}: vreg %{} 被重复定义（首见于 {} 块 {} 第 {} 条）",
                                           fn.name, in.dst, b.name, bi, ii));
         }
     }
@@ -84,14 +84,14 @@ std::vector<std::string> verify_function(const IRFunction& fn) {
         for (size_t ii = 0; ii < b.insts.size(); ++ii) {
             const Inst& in = b.insts[ii];
             if (is_gen_resume_op(in.op) && !fn.is_generator)
-                out.push_back(std::format("{}: 块 {} 第 {} 条用了恢复侧生成器指令 {}，但函数不是生成器",
+                out.push_back(pa_format("{}: 块 {} 第 {} 条用了恢复侧生成器指令 {}，但函数不是生成器",
                                           fn.name, b.name, ii, in.text()));
             // vreg 下标必须落在 vreg_ty 里（0.636）：中端 Pass 新建 vreg
             // 却忘了往 vreg_ty 追加类型时，下游按下标查会越界读。
             auto check_vreg_ty = [&](VReg r) {
                 if (r == kNoReg) return;
                 if (static_cast<size_t>(r) >= fn.vreg_ty.size())
-                    out.push_back(std::format("{}: 块 {} 第 {} 条的 vreg %{} 超出 vreg_ty 范围（共 {}）（{}）",
+                    out.push_back(pa_format("{}: 块 {} 第 {} 条的 vreg %{} 超出 vreg_ty 范围（共 {}）（{}）",
                                               fn.name, b.name, ii, r, fn.vreg_ty.size(),
                                               in.text()));
             };
@@ -99,7 +99,7 @@ std::vector<std::string> verify_function(const IRFunction& fn) {
             for_each_operand(in, [&](VReg r) {
                 check_vreg_ty(r);
                 if (def_count.find(r) == def_count.end())
-                    out.push_back(std::format("{}: 块 {} 第 {} 条读取了未定义的 vreg %{}（{}）",
+                    out.push_back(pa_format("{}: 块 {} 第 {} 条读取了未定义的 vreg %{}（{}）",
                                               fn.name, b.name, ii, r, in.text()));
             });
         }
@@ -124,16 +124,16 @@ std::vector<std::string> verify_function(const IRFunction& fn) {
                                     op == IrOp::GenAwait || op == IrOp::GenRethrow ||
                                     op == IrOp::GenDone;
             if (structural)
-                out.push_back(std::format("{}: 块 {} 第 {} 条是终止指令，但它不是块尾（{}）",
+                out.push_back(pa_format("{}: 块 {} 第 {} 条是终止指令，但它不是块尾（{}）",
                                           fn.name, b.name, ii, b.insts[ii].text()));
         }
         if (!is_terminator(b.insts.back()))
-            out.push_back(std::format("{}: 块 {} 结尾不是终止指令（{}）", fn.name, b.name,
+            out.push_back(pa_format("{}: 块 {} 结尾不是终止指令（{}）", fn.name, b.name,
                                       b.insts.back().text()));
         for (const Inst& in : b.insts) {
             auto check_target = [&](int32_t t, const char* what) {
                 if (t < 0 || static_cast<size_t>(t) >= nb)
-                    out.push_back(std::format("{}: 块 {} 的 {} 目标 {} 越界（块数 {}）",
+                    out.push_back(pa_format("{}: 块 {} 的 {} 目标 {} 越界（块数 {}）",
                                               fn.name, b.name, what, t, nb));
             };
             if (in.op == IrOp::Jump) {
@@ -143,7 +143,7 @@ std::vector<std::string> verify_function(const IRFunction& fn) {
                 // target2 < 0 时不再让 check_target 报一次越界（0.636）：
                 // 同一个错误原来会输出两条诊断。
                 if (in.target2 < 0)
-                    out.push_back(std::format("{}: 块 {} 的条件跳转没有 false 目标",
+                    out.push_back(pa_format("{}: 块 {} 的条件跳转没有 false 目标",
                                               fn.name, b.name));
                 else
                     check_target(in.target2, "branch-false");
@@ -166,7 +166,7 @@ std::vector<std::string> verify_function(const IRFunction& fn) {
             // 会把「构造指令时漏填 idx」这种错误静默放过。
             if (in.idx.value < 0 ||
                 static_cast<size_t>(in.idx.value) >= fn.slot_ty.size())
-                out.push_back(std::format("{}: 块 {} 引用了越界槽 s{}（槽数 {}）",
+                out.push_back(pa_format("{}: 块 {} 引用了越界槽 s{}（槽数 {}）",
                                           fn.name, b.name, in.idx.value,
                                           fn.slot_ty.size()));
         }
@@ -212,7 +212,7 @@ std::vector<std::string> verify_module(const IRModule& m) {
                     default: continue;
                 }
                 if (idxv < 0 || static_cast<size_t>(idxv) >= n)
-                    out.push_back(std::format("{}: 块 {} 引用了越界的{}下标 {}（共 {}）",
+                    out.push_back(pa_format("{}: 块 {} 引用了越界的{}下标 {}（共 {}）",
                                               fp->name, b.name, what, idxv, n));
             }
         }

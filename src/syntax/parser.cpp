@@ -1,5 +1,6 @@
 // syntax/parser.cpp —— 语法驱动：语句分派、简单语句、import
 #include "syntax/parser.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -98,7 +99,7 @@ std::vector<StmtPtr> Parser::parse_suite() {
                 break;
             }
             if (!check(Tok::NEWLINE) && !check(Tok::END) && !check(Tok::DEDENT))
-                throw err(std::format("unexpected '{}' after statement", describe(cur())));
+                throw err(pa_format("unexpected '{}' after statement", describe(cur())));
             match(Tok::NEWLINE);
         }
         if (body.empty()) throw err("expected at least one statement in block");

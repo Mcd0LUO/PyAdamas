@@ -6,6 +6,7 @@
 #include "common/re_groups.h"
 
 #include "ir/module.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -79,11 +80,11 @@ TypePtr TypeChecker::call_name(Name& n, Call& c) {
         // 后者把结构体值变成 ptr[T]，可以交给 C 函数。
         if (!lookup(n.id) && (n.id == "sizeof" || n.id == "addr")) {
             if (!c.keywords.empty()) {
-                err(c.line, c.col, std::format("{}() takes no keyword arguments", n.id));
+                err(c.line, c.col, pa_format("{}() takes no keyword arguments", n.id));
                 for (auto& kw : c.keywords) expr(*kw.value);
             }
             if (c.args.size() != 1) {
-                err(c.line, c.col, std::format("{}() takes exactly one argument", n.id));
+                err(c.line, c.col, pa_format("{}() takes exactly one argument", n.id));
                 for (auto& arg : c.args) expr(*arg);
                 return n.id == "sizeof" ? t_int() : t_unknown();
             }
@@ -108,14 +109,14 @@ TypePtr TypeChecker::call_name(Name& n, Call& c) {
             if (n.id == "sizeof") {
                 if (!at || at->kind != TyKind::Struct)
                     err(c.args[0]->line, c.args[0]->col,
-                        std::format("sizeof() expects a struct type or value, got '{}'",
+                        pa_format("sizeof() expects a struct type or value, got '{}'",
                                     type_name(at)));
                 return t_int();
             }
             if (at && at->kind == TyKind::Struct) return mk_struct_ptr(at->st);
             if (at && at->kind == TyKind::StructPtr) return at;
             err(c.args[0]->line, c.args[0]->col,
-                std::format("addr() expects a struct value, got '{}'", type_name(at)));
+                pa_format("addr() expects a struct value, got '{}'", type_name(at)));
             return t_unknown();
         }
         // 其余名字按普通函数值处理。
@@ -176,7 +177,7 @@ TypePtr TypeChecker::call_attr(Attribute& a, Call& c) {
                         if (pt && pt->kind == TyKind::Str && at &&
                             at->kind == TyKind::Optional) {
                             err(arg->line, arg->col,
-                                std::format("argument '{}' may be None; declare it as "
+                                pa_format("argument '{}' may be None; declare it as "
                                             "Optional[str] to accept NULL",
                                             ft->fn->pos[pi].name));
                         }
@@ -207,7 +208,7 @@ TypePtr TypeChecker::call_attr(Attribute& a, Call& c) {
                         TypePtr at = type_of(arg);
                         if (!at || at->kind != TyKind::Func || !at->fn) {
                             err(arg->line, arg->col,
-                                std::format("callback '{}' expects a function", cp.name));
+                                pa_format("callback '{}' expects a function", cp.name));
                             return;
                         }
                         const FuncInfo& fn = *at->fn;
@@ -224,7 +225,7 @@ TypePtr TypeChecker::call_attr(Attribute& a, Call& c) {
                         }
                         if (fn.varargs || fn.pos.size() != cp.cb_params.size()) {
                             err(arg->line, arg->col,
-                                std::format("callback '{}' expects {} parameter(s)", cp.name,
+                                pa_format("callback '{}' expects {} parameter(s)", cp.name,
                                             cp.cb_params.size()));
                             return;
                         }
@@ -233,7 +234,7 @@ TypePtr TypeChecker::call_attr(Attribute& a, Call& c) {
                             TypePtr got = fn.pos[j].ty;
                             if (got && got->kind != TyKind::Unknown && !assignable(want, got)) {
                                 err(arg->line, arg->col,
-                                    std::format("callback '{}' parameter {} has type '{}', "
+                                    pa_format("callback '{}' parameter {} has type '{}', "
                                                 "expected '{}'",
                                                 cp.name, j + 1, type_name(got),
                                                 type_name(want)));
@@ -244,7 +245,7 @@ TypePtr TypeChecker::call_attr(Attribute& a, Call& c) {
                             fn.ret->kind != TyKind::Unknown &&
                             !assignable(cb_arg_ty(cp.cb_ret), fn.ret)) {
                             err(arg->line, arg->col,
-                                std::format("callback '{}' returns '{}', expected '{}'",
+                                pa_format("callback '{}' returns '{}', expected '{}'",
                                             cp.name, type_name(fn.ret),
                                             type_name(cb_arg_ty(cp.cb_ret))));
                         }
@@ -272,7 +273,7 @@ TypePtr TypeChecker::call_attr(Attribute& a, Call& c) {
                             st->fields[i].ty && st->fields[i].ty->kind != TyKind::Unknown &&
                             !assignable(st->fields[i].ty, at))
                             err(c.args[i]->line, c.args[i]->col,
-                                std::format("field '{}' of C struct '{}' expects '{}', got '{}'",
+                                pa_format("field '{}' of C struct '{}' expects '{}', got '{}'",
                                             st->fields[i].name, st->name,
                                             type_name(st->fields[i].ty), type_name(at)));
                     }
@@ -281,7 +282,7 @@ TypePtr TypeChecker::call_attr(Attribute& a, Call& c) {
                     return mk_struct(st);
                 }
                 err(c.line, c.col,
-                    std::format("cimport '{}' has no function '{}'", vn->id, a.attr));
+                    pa_format("cimport '{}' has no function '{}'", vn->id, a.attr));
                 for (auto& arg : c.args) expr(*arg);
                 for (auto& kw : c.keywords) expr(*kw.value);
                 return t_unknown();
@@ -294,7 +295,7 @@ TypePtr TypeChecker::call_attr(Attribute& a, Call& c) {
                     for (auto& arg : c.args) expr(*arg);
                     if (!c.keywords.empty())
                         err(c.line, c.col,
-                            std::format("CPython bridge call '{}.{}()' does not support "
+                            pa_format("CPython bridge call '{}.{}()' does not support "
                                         "keyword arguments yet", vn->id, a.attr));
                     for (auto& kw : c.keywords) expr(*kw.value);
                     return t_unknown();
@@ -337,7 +338,7 @@ TypePtr TypeChecker::call_attr(Attribute& a, Call& c) {
                         check_args(ci->second.ctor_sig, c);
                     } else if (!c.args.empty() || !c.keywords.empty()) {
                         err(c.line, c.col,
-                            std::format("'{}' takes no arguments", cls->name));
+                            pa_format("'{}' takes no arguments", cls->name));
                         for (auto& arg : c.args) expr(*arg);
                         for (auto& kw : c.keywords) expr(*kw.value);
                     }
@@ -438,7 +439,7 @@ TypePtr TypeChecker::call_attr(Attribute& a, Call& c) {
                         return t_unknown();
                     }
                     err(c.line, c.col,
-                        std::format("super() has no method '{}' after class '{}'",
+                        pa_format("super() has no method '{}' after class '{}'",
                                     a.attr, cur_class_->name));
                     for (auto& arg : c.args) expr(*arg);
                     for (auto& kw : c.keywords) expr(*kw.value);
@@ -446,7 +447,7 @@ TypePtr TypeChecker::call_attr(Attribute& a, Call& c) {
                 }
                 if (m->kind != MethodKind::Normal || !m->call_sig) {
                     err(c.line, c.col,
-                        std::format("super().{} is not a plain method", a.attr));
+                        pa_format("super().{} is not a plain method", a.attr));
                     for (auto& arg : c.args) expr(*arg);
                     for (auto& kw : c.keywords) expr(*kw.value);
                     return t_unknown();
@@ -530,7 +531,7 @@ TypePtr TypeChecker::call_value(Call& c) {
         for (auto& kw : c.keywords) expr(*kw.value);
         if (c.args.size() != st->fields.size()) {
             err(c.line, c.col,
-                std::format("'{}' takes {} positional argument{} but {} were given",
+                pa_format("'{}' takes {} positional argument{} but {} were given",
                             st->name, st->fields.size(),
                             st->fields.size() == 1 ? "" : "s", c.args.size()));
         }
@@ -539,7 +540,7 @@ TypePtr TypeChecker::call_value(Call& c) {
             const auto& f = st->fields[i];
             if (!assignable(f.ty, at))
                 err(c.args[i]->line, c.args[i]->col,
-                    std::format("field '{}' of '{}' expects '{}', got '{}'", f.name,
+                    pa_format("field '{}' of '{}' expects '{}', got '{}'", f.name,
                                 st->name, type_name(f.ty), type_name(at)));
         }
         for (size_t i = st->fields.size(); i < c.args.size(); ++i) expr(*c.args[i]);
@@ -597,7 +598,7 @@ TypePtr TypeChecker::call_value(Call& c) {
         // abc：含未实现抽象方法的类不能实例化（CPython 在构造点抛 TypeError）。
         if (auto abs = unimplemented_abstract(cls); !abs.empty()) {
             err(c.line, c.col,
-                std::format("cannot instantiate abstract class '{}' (abstract method '{}' "
+                pa_format("cannot instantiate abstract class '{}' (abstract method '{}' "
                             "is not implemented)",
                             cls->name, abs));
             for (auto& arg : c.args) expr(*arg);
@@ -629,7 +630,7 @@ TypePtr TypeChecker::call_value(Call& c) {
             if ((!c.args.empty() || !c.keywords.empty()) && !cls->is_open() &&
                 !(cls->is_dataclass && lang_gaps_enabled()))
                 err(c.line, c.col,
-                    std::format("'{}' takes no arguments (no __init__)", cls->name));
+                    pa_format("'{}' takes no arguments (no __init__)", cls->name));
             for (auto& arg : c.args) expr(*arg);
             for (auto& kw : c.keywords) expr(*kw.value);
         }
@@ -643,7 +644,7 @@ TypePtr TypeChecker::call_value(Call& c) {
         return t_unknown();
     }
     if (ft->kind != TyKind::Func) {
-        err(c.line, c.col, std::format("'{}' object is not callable", type_name(ft)));
+        err(c.line, c.col, pa_format("'{}' object is not callable", type_name(ft)));
         for (auto& arg : c.args) expr(*arg);
         for (auto& kw : c.keywords) expr(*kw.value);
         return t_unknown();

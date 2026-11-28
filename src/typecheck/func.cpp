@@ -2,6 +2,7 @@
 #include "typecheck/typecheck.h"
 
 #include "ir/module.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -53,7 +54,7 @@ bool TypeChecker::reserve_imported_method_slots(const ClassInfo* cls, int line, 
             auto owner = method_slot_owner_.find(slot);
             if (owner != method_slot_owner_.end() && owner->second != key) {
                 err(line, col,
-                    std::format("slot {} of imported class '{}' is already used by method '{}' in "
+                    pa_format("slot {} of imported class '{}' is already used by method '{}' in "
                                 "this module",
                                 slot, cls->name, owner->second));
                 ok = false;
@@ -351,7 +352,7 @@ void TypeChecker::funcdef_impl(FunctionDef& f, const ClassInfoPtr& owner) {
             const auto& decl = info->ret;
             for (auto& r : rets) {
                 if (return_slot_mismatch(decl, r.ty))
-                    err(r.line, r.col, std::format(
+                    err(r.line, r.col, pa_format(
                         "return of '{}' has incompatible float storage: declared '{}', got '{}'",
                         f.name, type_name(decl), type_name(r.ty)));
             }
@@ -478,7 +479,7 @@ void TypeChecker::check_dunder_returns() {
                                  : want == TyKind::Str ? "str"
                                                        : "bool";
             err(mi.def->line, mi.def->col,
-                std::format("'{}' must return {}", n, want_s));
+                pa_format("'{}' must return {}", n, want_s));
         }
     }
 }

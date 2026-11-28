@@ -121,4 +121,19 @@ if ! python3 "$(dirname "$0")/../tools/check_docs_links.py" >/tmp/pya_docs_links
     exit 1
 fi
 
+
+# std::format 用点收敛（0.730）：任何 TU 只要出现一次 std::format 调用，就会实例化并
+# -O3 优化整套 <format> 机器（实测每 TU +3.5 s）。项目统一走 common/pa_format.h 的
+# pa_format；只有 helper 实现 TU 允许直接 include <format>。
+if grep -rn --include='*.cpp' --include='*.h' 'std::format(' src | grep -v 'common/pa_format.h' >/tmp/pya_stdformat.log 2>&1; then
+    echo "结果：src/ 里仍有 std::format 调用（改用 common/pa_format.h 的 pa_format）："
+    head -5 /tmp/pya_stdformat.log
+    exit 1
+fi
+if grep -rn --include='*.cpp' --include='*.h' '#include <format>' src | grep -v 'common/pa_format.cpp' >/tmp/pya_format_inc.log 2>&1; then
+    echo "结果：只有 common/pa_format.cpp 允许 include <format>："
+    head -5 /tmp/pya_format_inc.log
+    exit 1
+fi
+
 echo "结果：文件规模检查通过。"

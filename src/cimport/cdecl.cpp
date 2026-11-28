@@ -7,7 +7,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <format>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -19,6 +18,7 @@
 #include <vector>
 
 #include "cimport/cdecl_internal.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 namespace {
@@ -343,7 +343,7 @@ std::string cdecl_generate(const std::string& header_path, const std::string& mo
     }
     std::ifstream in(resolved);
     if (!in) {
-        err = std::format("cannot open header '{}'", header_path);
+        err = pa_format("cannot open header '{}'", header_path);
         return {};
     }
     std::stringstream ss;

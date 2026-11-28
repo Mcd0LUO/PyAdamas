@@ -5,6 +5,7 @@
 // abc：`@abstractmethod` 标记抽象方法，实例化时检查（unimplemented_abstract）。
 // 从 typecheck/func.cpp 拆出来是为了守住文件规模闸门（tests/check_size.sh）。
 #include "typecheck/typecheck.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -35,13 +36,13 @@ void TypeChecker::enum_member_assign(ClassInfo* cls, const std::string& name, co
     auto lit = literal_of_expr(value);
     if (!lit || (lit->kind != LiteralValue::Kind::Int && lit->kind != LiteralValue::Kind::Str)) {
         err(line, col,
-            std::format("enum member '{}' must have an int or str literal value "
+            pa_format("enum member '{}' must have an int or str literal value "
                         "(auto()/expressions are not supported yet)", name));
         return;
     }
     for (auto& em : cls->enum_members) {
         if (em.name == name) {
-            err(line, col, std::format("duplicate enum member '{}'", name));
+            err(line, col, pa_format("duplicate enum member '{}'", name));
             return;
         }
         const bool same = em.val.kind == lit->kind &&
@@ -50,7 +51,7 @@ void TypeChecker::enum_member_assign(ClassInfo* cls, const std::string& name, co
                            (lit->kind == LiteralValue::Kind::Str && em.val.s == lit->s));
         if (same) {
             err(line, col,
-                std::format("enum member '{}' reuses an existing value "
+                pa_format("enum member '{}' reuses an existing value "
                             "(aliases are not supported yet)", name));
             return;
         }
@@ -78,7 +79,7 @@ void TypeChecker::check_enum_call(const ClassInfo* cls, Call& c) {
     for (auto& kw : c.keywords) expr(*kw.value);
     if (c.args.size() != 1 || !c.keywords.empty()) {
         err(c.line, c.col,
-            std::format("enum '{}' takes exactly one value argument", cls->name));
+            pa_format("enum '{}' takes exactly one value argument", cls->name));
         return;
     }
     const FieldInfo* vfl = cls->field("value");
@@ -86,13 +87,13 @@ void TypeChecker::check_enum_call(const ClassInfo* cls, Call& c) {
     TypePtr at = ats.empty() ? nullptr : ats[0];
     if (at && !is_unknown(at) && !is_int_like(at))
         err(c.args[0]->line, c.args[0]->col,
-            std::format("enum '{}' expects an int value, got '{}'", cls->name,
+            pa_format("enum '{}' expects an int value, got '{}'", cls->name,
                         type_name(at)));
 }
 
 void TypeChecker::finalize_enum(const ClassDef& c, ClassInfo* cls) {
     if (!cls->fields.empty())
-        err(c.line, c.col, std::format("enum class '{}' cannot declare fields", cls->name));
+        err(c.line, c.col, pa_format("enum class '{}' cannot declare fields", cls->name));
     bool all_int = true, all_str = true;
     for (auto& em : cls->enum_members) {
         if (em.val.kind != LiteralValue::Kind::Int) all_int = false;
@@ -100,7 +101,7 @@ void TypeChecker::finalize_enum(const ClassDef& c, ClassInfo* cls) {
     }
     if (!cls->enum_members.empty() && !all_int && !all_str)
         err(c.line, c.col,
-            std::format("enum class '{}': mixed int/str member values are not supported yet",
+            pa_format("enum class '{}': mixed int/str member values are not supported yet",
                         cls->name));
     FieldInfo vf;
     vf.name = "value";
@@ -113,7 +114,7 @@ void TypeChecker::finalize_enum(const ClassDef& c, ClassInfo* cls) {
     for (auto& em : cls->enum_members)
         if (cls->method(em.name) || cls->property(em.name))
             err(em.line, 0,
-                std::format("enum member '{}' conflicts with a method/property", em.name));
+                pa_format("enum member '{}' conflicts with a method/property", em.name));
 }
 
 }  // namespace pyadamas

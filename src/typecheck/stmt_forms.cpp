@@ -7,6 +7,7 @@
 #include <set>
 
 #include "ir/module.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -68,7 +69,7 @@ bool TypeChecker::accept_literal_into(const TypePtr& want, Expr* value) {
         int64_t lo = 0, hi = 0;
         int_range_of(want->kind, lo, hi);
         err(value->line, value->col,
-            std::format("literal {} is out of range for '{}' (allowed {}..{})",
+            pa_format("literal {} is out of range for '{}' (allowed {}..{})",
                         static_cast<uint64_t>(c->i), type_name(want), lo, hi));
         return true;
     }
@@ -80,7 +81,7 @@ bool TypeChecker::accept_literal_into(const TypePtr& want, Expr* value) {
         }
         if (auto* c = dynamic_cast<const Constant*>(magnitude); c && c->ck == Constant::CK::Big) {
             err(value->line, value->col,
-                std::format("integer literal too large for int64; does not fit '{}'", type_name(want)));
+                pa_format("integer literal too large for int64; does not fit '{}'", type_name(want)));
             return true;
         }
     }
@@ -92,7 +93,7 @@ bool TypeChecker::accept_literal_into(const TypePtr& want, Expr* value) {
         int64_t lo = 0, hi = 0;
         int_range_of(want->kind, lo, hi);
         err(value->line, value->col,
-            std::format("literal {} is out of range for '{}' (allowed {}..{})", v,
+            pa_format("literal {} is out of range for '{}' (allowed {}..{})", v,
                         type_name(want), lo, hi));
         return true;  // 已经报错，调用方不要再叠加通用消息
     }
@@ -312,7 +313,7 @@ void TypeChecker::stmt_aug_assign(AugAssign& a) {
             if (!assignable(cur_ty->sub[0], ie)) {
                 if (cur_ty->locked)
                     err(a.line, a.col,
-                        std::format("list element type is '{}', got '{}'",
+                        pa_format("list element type is '{}', got '{}'",
                                     type_name(cur_ty->sub[0]), type_name(ie)));
                 else
                     widen_slot(cur_ty->sub[0], cur_ty, ie);
@@ -325,7 +326,7 @@ void TypeChecker::stmt_aug_assign(AugAssign& a) {
         if (cur_ty && cur_ty->kind == TyKind::Tuple &&
             (a.op == Tok::PLUSEQUAL || a.op == Tok::STAREQUAL)) {
             err(a.line, a.col,
-                std::format("'{}' does not support in-place operator here; write it out "
+                pa_format("'{}' does not support in-place operator here; write it out "
                             "explicitly (e.g. res = a + b)",
                             type_name(cur_ty)));
             return;
@@ -412,12 +413,12 @@ void TypeChecker::stmt_ann_assign(AnnAssign& a) {
                                        (is_fixed_int(ann) || ann->kind == TyKind::Big);
                 if (cast_hint)
                     err(a.line, a.col,
-                        std::format("annotated as '{}' but assigned '{}' (fixed-width needs "
+                        pa_format("annotated as '{}' but assigned '{}' (fixed-width needs "
                                     "an explicit cast, e.g. cast_{}(x))",
                                     type_name(ann), type_name(vt), type_name(ann)));
                 else
                     err(a.line, a.col,
-                        std::format("annotated as '{}' but assigned '{}'", type_name(ann),
+                        pa_format("annotated as '{}' but assigned '{}'", type_name(ann),
                                     type_name(vt)));
             }
         }
@@ -435,7 +436,7 @@ void TypeChecker::stmt_ann_assign(AnnAssign& a) {
                 if (auto* f = cur_class_->field(at->attr);
                     f && !is_unknown(want) && !assignable(f->ty, want))
                     err(a.line, a.col,
-                        std::format("field '{}' has type '{}', cannot annotate as '{}'",
+                        pa_format("field '{}' has type '{}', cannot annotate as '{}'",
                                     at->attr, type_name(f->ty), type_name(want)));
             }
         }
@@ -477,7 +478,7 @@ void TypeChecker::stmt_return(Return& r) {
                 vt = want;
             else if (!assignable(want, vt))
                 err(r.line, r.col,
-                    std::format("function '{}' is declared to return '{}', got '{}' "
+                    pa_format("function '{}' is declared to return '{}', got '{}' "
                                 "(fixed-width needs an explicit cast)",
                                 cur_fn_->name, type_name(want), type_name(vt)));
         }
@@ -611,13 +612,13 @@ void TypeChecker::stmt_for(For& f) {
                     elem = nt->sub.empty() ? t_unknown() : nt->sub[0];
                 else {
                     err(f.iter->line, f.iter->col,
-                        std::format("async for requires __anext__ to be async on '{}'",
+                        pa_format("async for requires __anext__ to be async on '{}'",
                                     iter_ty->cls->name));
                     elem = t_unknown();
                 }
             } else {
                 err(f.iter->line, f.iter->col,
-                    std::format("async for requires an async generator or a class "
+                    pa_format("async for requires an async generator or a class "
                                 "with __aiter__, got '{}'",
                                 type_name(it)));
                 elem = t_unknown();
@@ -795,14 +796,14 @@ void TypeChecker::stmt_with(With& w) {
                     auto* ex = ct->cls->method("__aexit__");
                     if (!vt || vt->kind != TyKind::Coroutine)
                         err(item.context->line, item.context->col,
-                            std::format("'{}' does not define async __aenter__",
+                            pa_format("'{}' does not define async __aenter__",
                                         ct->cls->name));
                     else
                         vt = vt->sub.empty() ? t_unknown() : vt->sub[0];
                     if (!ex || !ex->call_sig || !ex->call_sig->ret ||
                         ex->call_sig->ret->kind != TyKind::Coroutine)
                         err(item.context->line, item.context->col,
-                            std::format("'{}' does not define async __aexit__",
+                            pa_format("'{}' does not define async __aexit__",
                                         ct->cls->name));
                 }
             } else if (w.is_async && ct && ct->kind == TyKind::AsyncLock) {
@@ -907,12 +908,12 @@ void TypeChecker::stmt_cimport(CImport& ci) {
             }
             if (lookup(bind)) {
                 err(ci.line, ci.col,
-                    std::format("name '{}' is already defined in this module", bind));
+                    pa_format("name '{}' is already defined in this module", bind));
                 continue;
             }
             if (cmodules_.count(bind)) {
                 err(ci.line, ci.col,
-                    std::format("cimport name '{}' is already defined", bind));
+                    pa_format("cimport name '{}' is already defined", bind));
                 continue;
             }
             std::string load_err;
@@ -931,7 +932,7 @@ void TypeChecker::stmt_cimport(CImport& ci) {
                     if (!it->second->c_struct || it->second->size != cs.size ||
                         it->second->align != cs.align) {
                         err(ci.line, ci.col,
-                            std::format("struct '{}' is already defined", cs.name));
+                            pa_format("struct '{}' is already defined", cs.name));
                     }
                     cmap[cs.name] = it->second;
                     continue;
@@ -1073,7 +1074,7 @@ void TypeChecker::stmt_import_from(ImportFrom& im) {
                 ModuleInfoPtr child = module_lookup_(im.module + "." + al.name);
                 if (!child) {
                     err(im.line, im.col,
-                        std::format("cannot resolve CPython module '{}'", al.name));
+                        pa_format("cannot resolve CPython module '{}'", al.name));
                     continue;
                 }
                 cur_->modules[bind] = std::move(child);

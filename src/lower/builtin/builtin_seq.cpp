@@ -1,5 +1,6 @@
 // lower/builtin_seq.cpp —— 内置函数：序列与迭代
 #include "lower/impl.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -31,7 +32,7 @@ VReg Lowerer::lower_builtin_seq(const std::string& name, Call& c) {
         }
         if (t && t->kind == TyKind::Class) {
             err(c.line, c.col,
-                std::format("len() of '{}' which has no __len__",
+                pa_format("len() of '{}' which has no __len__",
                             t->cls ? t->cls->name : "object"));
             return const_int(0);
         }
@@ -90,7 +91,7 @@ VReg Lowerer::lower_builtin_seq(const std::string& name, Call& c) {
             return line;
         }
         if (!gt || gt->kind != TyKind::Generator) {
-            err(c.line, c.col, std::format("next() requires a generator, got '{}'", type_name(gt)));
+            err(c.line, c.col, pa_format("next() requires a generator, got '{}'", type_name(gt)));
             return const_none();
         }
         TypePtr et = gt->sub.empty() ? t_unknown() : gt->sub[0];
@@ -127,13 +128,13 @@ VReg Lowerer::lower_builtin_seq(const std::string& name, Call& c) {
             VReg r = dunder_call(seq, it, "__iter__", {}, nullptr);
             if (r != kNoReg) return r;
             err(c.args[0]->line, c.args[0]->col,
-                std::format("iter() of '{}' which has no usable __iter__",
+                pa_format("iter() of '{}' which has no usable __iter__",
                             type_name(it)));
             return const_none();
         }
         if (!it || it->kind == TyKind::Unknown) return expr(*c.args[0]);
         err(c.line, c.col,
-            std::format("iter() of '{}' is not supported by the code generator yet",
+            pa_format("iter() of '{}' is not supported by the code generator yet",
                         type_name(it)));
         return const_none();
     }
@@ -141,7 +142,7 @@ VReg Lowerer::lower_builtin_seq(const std::string& name, Call& c) {
     // 0.536：连续内存缓冲区。`buffer(n)` = float64，`buffer_i32/f32(n)` = 32 位。
     if (name == "buffer" || name == "buffer_i32" || name == "buffer_f32") {
         if (c.args.size() != 1 || !c.keywords.empty()) {
-            err(c.line, c.col, std::format("{}() takes exactly 1 argument", name));
+            err(c.line, c.col, pa_format("{}() takes exactly 1 argument", name));
             return const_none();
         }
         VReg n = expr(*c.args[0]);
@@ -177,7 +178,7 @@ VReg Lowerer::lower_builtin_seq(const std::string& name, Call& c) {
 
     if (name == "sorted" || name == "reversed") {
         if (c.args.size() != 1) {
-            err(c.line, c.col, std::format("{}() takes exactly one argument", name));
+            err(c.line, c.col, pa_format("{}() takes exactly one argument", name));
             return const_none();
         }
         TypePtr xt = tc_.type_of(c.args[0].get());
@@ -192,7 +193,7 @@ VReg Lowerer::lower_builtin_seq(const std::string& name, Call& c) {
             VReg r = dunder_call(v, xt, "__reversed__", {}, nullptr);
             if (r == kNoReg) {
                 err(c.line, c.col,
-                    std::format("__reversed__ on '{}' must be a normal method",
+                    pa_format("__reversed__ on '{}' must be a normal method",
                                 xt->cls->name));
                 return const_none();
             }
@@ -211,7 +212,7 @@ VReg Lowerer::lower_builtin_seq(const std::string& name, Call& c) {
                     xt->kind != TyKind::Set && xt->kind != TyKind::File &&
                     xt->kind != TyKind::Range && xt->kind != TyKind::Generator)) {
             err(c.args[0]->line, c.args[0]->col,
-                std::format("{}() cannot iterate over '{}'", name, type_name(xt)));
+                pa_format("{}() cannot iterate over '{}'", name, type_name(xt)));
             return const_none();
         }
         TypePtr se = t_unknown();
@@ -240,7 +241,7 @@ VReg Lowerer::lower_builtin_seq(const std::string& name, Call& c) {
             bool key_is_len = key_builtin && kt0->fn->name == "len";
             if (key_builtin && !key_is_len) {
                 err(key_expr->line, key_expr->col,
-                    std::format("sorted() 'key' does not support the builtin '{}'",
+                    pa_format("sorted() 'key' does not support the builtin '{}'",
                                 kt0->fn->name));
                 return const_none();
             }
@@ -382,7 +383,7 @@ VReg Lowerer::lower_builtin_seq(const std::string& name, Call& c) {
                 if (kw.arg == "key") continue;
                 if (kw.arg != "reverse") {
                     err(kw.value->line, kw.value->col,
-                        std::format("sorted() does not support the '{}' argument", kw.arg));
+                        pa_format("sorted() does not support the '{}' argument", kw.arg));
                     return const_none();
                 }
                 auto cv = as_const(kw.value.get());
@@ -415,7 +416,7 @@ VReg Lowerer::lower_builtin_seq(const std::string& name, Call& c) {
                     xt->kind != TyKind::Set && xt->kind != TyKind::File &&
                     xt->kind != TyKind::Range && xt->kind != TyKind::Generator)) {
             err(c.args[0]->line, c.args[0]->col,
-                std::format("enumerate() cannot iterate over '{}'", type_name(xt)));
+                pa_format("enumerate() cannot iterate over '{}'", type_name(xt)));
             return const_none();
         }
         TypePtr se = t_unknown();
@@ -483,7 +484,7 @@ VReg Lowerer::lower_builtin_seq(const std::string& name, Call& c) {
             return retype(const_str(""), ty);
         }
         err(c.args[0]->line, c.args[0]->col,
-            std::format("bytes() argument must be a bytes-like or iterable of int, got '{}'",
+            pa_format("bytes() argument must be a bytes-like or iterable of int, got '{}'",
                         type_name(at)));
         return const_none();
     }

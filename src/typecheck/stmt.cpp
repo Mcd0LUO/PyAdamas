@@ -6,6 +6,7 @@
 #include <set>
 
 #include "ir/module.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -142,7 +143,7 @@ void TypeChecker::stmt(Stmt& s) {
                         for (Scope* sc = cur_fn_scope_->parent; sc && !sc->is_module; sc = sc->parent)
                             if (sc->vars.count(n)) { found = true; break; }
                     }
-                    if (!found) err(s.line, s.col, std::format("no binding for nonlocal '{}' found", n));
+                    if (!found) err(s.line, s.col, pa_format("no binding for nonlocal '{}' found", n));
                 }
                 break;
             }
@@ -264,19 +265,19 @@ void TypeChecker::assign(Expr& target, TypePtr value, int line, int col) {
                     // list 切片的右值也是 list：比较元素类型。
                     if (!merge_elem(ot->sub[0], ot, value->sub[0], ot->locked))
                         err(line, col,
-                            std::format("cannot assign '{}' to slice of '{}'",
+                            pa_format("cannot assign '{}' to slice of '{}'",
                                         type_name(value), type_name(ot)));
                 }
                 if (ot->kind == TyKind::Class) {
                     if (ot->cls && !ot->cls->is_open() &&
                         !ot->cls->method("__setitem__"))
                         err(line, col,
-                            std::format("'{}' object does not support item assignment",
+                            pa_format("'{}' object does not support item assignment",
                                         bare_type_name(ot)));
                 } else if (!is_unknown(ot) && ot->kind != TyKind::List &&
                            ot->kind != TyKind::Optional && ot->kind != TyKind::Buffer)
                     err(line, col,
-                        std::format("'{}' object does not support item assignment",
+                        pa_format("'{}' object does not support item assignment",
                                     bare_type_name(ot)));
                 return;
             }
@@ -286,14 +287,14 @@ void TypeChecker::assign(Expr& target, TypePtr value, int line, int col) {
                 TypePtr want = cptr_elem_type(ot->celem);
                 if (!assignable(want, value))
                     err(line, col,
-                        std::format("pointer element has type '{}', cannot assign '{}'",
+                        pa_format("pointer element has type '{}', cannot assign '{}'",
                                     type_name(want), type_name(value)));
                 return;
             }
             if (ot->kind == TyKind::List) {
                 if (!merge_elem(ot->sub[0], ot, value, ot->locked))
                     err(line, col,
-                        std::format("cannot store '{}' into '{}'", type_name(value),
+                        pa_format("cannot store '{}' into '{}'", type_name(value),
                                     type_name(ot)));
             } else if (ot->kind == TyKind::Dict) {
                 // 定宽键 + 字面量下标（写路径）：与读路径/建表同口径 coerce。
@@ -301,11 +302,11 @@ void TypeChecker::assign(Expr& target, TypePtr value, int line, int col) {
                     st = ot->sub[0];
                 if (!merge_elem(ot->sub[0], ot, st, ot->locked))
                     err(line, col,
-                        std::format("dict key type is '{}', got '{}'", type_name(ot->sub[0]),
+                        pa_format("dict key type is '{}', got '{}'", type_name(ot->sub[0]),
                                     type_name(st)));
                 if (!merge_elem(ot->sub[1], ot, value, ot->locked))
                     err(line, col,
-                        std::format("cannot store '{}' into '{}'", type_name(value),
+                        pa_format("cannot store '{}' into '{}'", type_name(value),
                                     type_name(ot)));
             } else if (ot->kind == TyKind::Class) {
                 // 类可能实现了 __setitem__（自己的或继承来的）。实现了就
@@ -315,11 +316,11 @@ void TypeChecker::assign(Expr& target, TypePtr value, int line, int col) {
                 if (ot->cls && !ot->cls->is_open() &&
                     !ot->cls->method("__setitem__"))
                     err(line, col,
-                        std::format("'{}' object does not support item assignment",
+                        pa_format("'{}' object does not support item assignment",
                                     bare_type_name(ot)));
             } else if (!is_unknown(ot) && ot->kind != TyKind::Optional &&
                        ot->kind != TyKind::Buffer) {  // 0.536 连续内存可写；措辞同 CPython
-                err(line, col, std::format("'{}' object does not support item assignment",
+                err(line, col, pa_format("'{}' object does not support item assignment",
                                            bare_type_name(ot)));
             }
             return;
@@ -329,7 +330,7 @@ void TypeChecker::assign(Expr& target, TypePtr value, int line, int col) {
                 if (auto mod = lookup_module_alias(vn->id)) {
                     if (mod->cpy_proxy) {
                         err(line, col,
-                            std::format("cannot assign to attribute of CPython module proxy '{}'",
+                            pa_format("cannot assign to attribute of CPython module proxy '{}'",
                                         vn->id));
                         return;
                     }
@@ -340,7 +341,7 @@ void TypeChecker::assign(Expr& target, TypePtr value, int line, int col) {
                     }
                     if (!assignable(it->second, value))
                         err(line, col,
-                            std::format("module attribute '{}.{}' has type '{}', cannot assign '{}'",
+                            pa_format("module attribute '{}.{}' has type '{}', cannot assign '{}'",
                                         vn->id, at->attr, type_name(it->second),
                                         type_name(value)));
                     return;
@@ -352,7 +353,7 @@ void TypeChecker::assign(Expr& target, TypePtr value, int line, int col) {
                         if (cv.py_name != at->attr) continue;
                         if (cv.kind == CKind::Str || cv.kind == CKind::OptStr) {
                             err(line, col,
-                                std::format("cannot assign to C string variable '{}.{}'",
+                                pa_format("cannot assign to C string variable '{}.{}'",
                                             vn->id, at->attr));
                             return;
                         }
@@ -363,13 +364,13 @@ void TypeChecker::assign(Expr& target, TypePtr value, int line, int col) {
                         }
                         if (!assignable(want, value))
                             err(line, col,
-                                std::format("C variable '{}.{}' has type '{}', cannot assign '{}'",
+                                pa_format("C variable '{}.{}' has type '{}', cannot assign '{}'",
                                             vn->id, at->attr, type_name(want),
                                             type_name(value)));
                         return;
                     }
                     err(line, col,
-                        std::format("cannot assign to cimport attribute '{}.{}'", vn->id,
+                        pa_format("cannot assign to cimport attribute '{}.{}'", vn->id,
                                     at->attr));
                     return;
                 }
@@ -386,19 +387,19 @@ void TypeChecker::assign(Expr& target, TypePtr value, int line, int col) {
                 if (!ot->st) return;
                 const StructFieldInfo* f = ot->st->field(at->attr);
                 if (!f) {
-                    err(line, col, std::format("struct '{}' has no field '{}'", ot->st->name,
+                    err(line, col, pa_format("struct '{}' has no field '{}'", ot->st->name,
                                                at->attr));
                     return;
                 }
                 if (f->is_array()) {
                     err(line, col,
-                        std::format("cannot assign to array field '{}' as a whole; assign its "
+                        pa_format("cannot assign to array field '{}' as a whole; assign its "
                                     "elements instead", at->attr));
                     return;
                 }
                 if (!assignable(f->ty, value))
                     err(line, col,
-                        std::format("field '{}' has type '{}', cannot assign '{}'", at->attr,
+                        pa_format("field '{}' has type '{}', cannot assign '{}'", at->attr,
                                     type_name(f->ty), type_name(value)));
                 return;
             }
@@ -416,7 +417,7 @@ void TypeChecker::assign(Expr& target, TypePtr value, int line, int col) {
                     if (!p->owner || p->setter < 0 ||
                         p->setter >= static_cast<int>(p->owner->methods.size())) {
                         err(line, col,
-                            std::format("property '{}' has no setter", at->attr));
+                            pa_format("property '{}' has no setter", at->attr));
                         return;
                     }
                     const MethodInfo& sm = p->owner->methods[p->setter];
@@ -425,7 +426,7 @@ void TypeChecker::assign(Expr& target, TypePtr value, int line, int col) {
                                      : t_unknown();
                     if (!is_unknown(vt) && !assignable(vt, value))
                         err(line, col,
-                            std::format("property '{}' setter cannot accept '{}'", at->attr,
+                            pa_format("property '{}' setter cannot accept '{}'", at->attr,
                                         type_name(value)));
                     return;
                 }
@@ -436,7 +437,7 @@ void TypeChecker::assign(Expr& target, TypePtr value, int line, int col) {
                     if (const ClassAttrInfo* ca = ot->cls->class_attr(at->attr)) {
                         if (!ca->writable) {
                             err(line, col,
-                                std::format("class attribute '{}.{}' of an imported class is "
+                                pa_format("class attribute '{}.{}' of an imported class is "
                                             "read-only across modules; assign it in the "
                                             "module that defines '{}'",
                                             ot->cls->name, at->attr, ot->cls->name));
@@ -450,7 +451,7 @@ void TypeChecker::assign(Expr& target, TypePtr value, int line, int col) {
                         if (ca->ty && ca->ty->kind != TyKind::None &&
                             !is_unknown(ca->ty) && !assignable(ca->ty, value))
                             err(line, col,
-                                std::format("class attribute '{}.{}' has type '{}', cannot "
+                                pa_format("class attribute '{}.{}' has type '{}', cannot "
                                             "assign '{}'",
                                             ot->cls->name, at->attr, type_name(ca->ty),
                                             type_name(value)));
@@ -468,7 +469,7 @@ void TypeChecker::assign(Expr& target, TypePtr value, int line, int col) {
                         fill_holes_recursive(value, f->ty, 0);
                     if (!assignable(f->ty, value))
                         err(line, col,
-                            std::format("field '{}' has type '{}', cannot assign '{}'", at->attr,
+                            pa_format("field '{}' has type '{}', cannot assign '{}'", at->attr,
                                         type_name(f->ty), type_name(value)));
                     return;
                 }
@@ -488,7 +489,7 @@ void TypeChecker::assign(Expr& target, TypePtr value, int line, int col) {
                         unsupported.push_back("assignment to a method name");
                         return;
                     }
-                    err(line, col, std::format("cannot assign to method '{}'", at->attr));
+                    err(line, col, pa_format("cannot assign to method '{}'", at->attr));
                     return;
                 }
                 // 外部基类可能带来任意属性
@@ -504,7 +505,7 @@ void TypeChecker::assign(Expr& target, TypePtr value, int line, int col) {
                 // 动态属性已开启：obj.x = v 落运行期 dict（AttrSet）。
                 if (ot->cls->needs_dict) return;
                 err(line, col,
-                    std::format("'{}' object has no attribute '{}'", ot->cls->name, at->attr));
+                    pa_format("'{}' object has no attribute '{}'", ot->cls->name, at->attr));
                 return;
             }
             // 异常值的内置属性（__context__/__cause__/__traceback__/filename/
@@ -522,7 +523,7 @@ void TypeChecker::assign(Expr& target, TypePtr value, int line, int col) {
             }
             if (!is_unknown(ot))
                 err(line, col,
-                    std::format("'{}' has no assignable attribute '{}'", type_name(ot), at->attr));
+                    pa_format("'{}' has no assignable attribute '{}'", type_name(ot), at->attr));
             return;
         }
         err(line, col, "cannot assign to this expression");
@@ -549,7 +550,7 @@ bool TypeChecker::unpack_types(const std::vector<ExprPtr>& targets, TypePtr valu
                 if (!elems.empty() && elems.size() != n) {
                     if (!quiet)
                         err(line, col,
-                            std::format("cannot unpack {} values into {}", elems.size(), n));
+                            pa_format("cannot unpack {} values into {}", elems.size(), n));
                     return false;
                 }
                 for (size_t i = 0; i < n; ++i)
@@ -561,7 +562,7 @@ bool TypeChecker::unpack_types(const std::vector<ExprPtr>& targets, TypePtr valu
             if (elems.size() + 1 < n) {
                 if (!quiet)
                     err(line, col,
-                        std::format("cannot unpack {} values into {}", elems.size(), n));
+                        pa_format("cannot unpack {} values into {}", elems.size(), n));
                 return false;
             }
             for (size_t i = 0; i < star_at; ++i)
@@ -604,7 +605,7 @@ bool TypeChecker::unpack_types(const std::vector<ExprPtr>& targets, TypePtr valu
             }
         }
         if (!quiet)
-            err(line, col, std::format("cannot unpack non-sequence '{}'", type_name(value)));
+            err(line, col, pa_format("cannot unpack non-sequence '{}'", type_name(value)));
         return false;
 }
 
@@ -731,7 +732,7 @@ void TypeChecker::match_pattern(Pattern& p, TypePtr subject,
             } else if (t && t->kind == TyKind::Tuple) elem = t_unknown();
             else if (t && t->kind != TyKind::Unknown) {
                 err(p.line, p.col,
-                    std::format("sequence pattern cannot match '{}'", type_name(t)));
+                    pa_format("sequence pattern cannot match '{}'", type_name(t)));
                 return;
             }
             for (size_t i = 0; i < p.items.size(); ++i) {
@@ -758,7 +759,7 @@ void TypeChecker::match_pattern(Pattern& p, TypePtr subject,
                 if (t->sub.size() > 1) val = t->sub[1];
             } else if (t && t->kind != TyKind::Unknown) {
                 err(p.line, p.col,
-                    std::format("mapping pattern cannot match '{}'", type_name(t)));
+                    pa_format("mapping pattern cannot match '{}'", type_name(t)));
                 return;
             }
             for (auto& kv : p.pairs) {
@@ -777,13 +778,13 @@ void TypeChecker::match_pattern(Pattern& p, TypePtr subject,
                 auto mod = lookup_module_alias(mod_name);
                 if (!mod) {
                     err(p.line, p.col,
-                        std::format("unknown module '{}' in class pattern", mod_name));
+                        pa_format("unknown module '{}' in class pattern", mod_name));
                     return;
                 }
                 auto ci = mod->classes.find(cls_name);
                 if (ci == mod->classes.end()) {
                     err(p.line, p.col,
-                        std::format("module '{}' has no class '{}'", mod_name, cls_name));
+                        pa_format("module '{}' has no class '{}'", mod_name, cls_name));
                     return;
                 }
                 p.qualname = mod->name + "." + cls_name;
@@ -796,7 +797,7 @@ void TypeChecker::match_pattern(Pattern& p, TypePtr subject,
                 }
                 if (!pc->complete) {
                     err(p.line, p.col,
-                        std::format("class '{}' must be fully defined before a class pattern "
+                        pa_format("class '{}' must be fully defined before a class pattern "
                                     "uses its fields", p.cls));
                     return;
                 }
@@ -804,12 +805,12 @@ void TypeChecker::match_pattern(Pattern& p, TypePtr subject,
                     const auto* margs = pc->match_args_of();
                     if (!margs) {
                         err(p.line, p.col,
-                            std::format("'{}' has no __match_args__ for positional patterns",
+                            pa_format("'{}' has no __match_args__ for positional patterns",
                                         pc->name));
                     } else {
                         if (p.positional.size() > margs->size())
                             err(p.line, p.col,
-                                std::format("'{}' accepts {} positional sub-pattern{}, got {}",
+                                pa_format("'{}' accepts {} positional sub-pattern{}, got {}",
                                             pc->name, margs->size(),
                                             margs->size() == 1 ? "" : "s",
                                             p.positional.size()));
@@ -818,7 +819,7 @@ void TypeChecker::match_pattern(Pattern& p, TypePtr subject,
                             const FieldInfo* f = pc->field((*margs)[i]);
                             if (!f) {
                                 err(p.line, p.col,
-                                    std::format(
+                                    pa_format(
                                         "__match_args__ of '{}' names unknown field '{}'",
                                         pc->name, (*margs)[i]));
                                 continue;
@@ -831,7 +832,7 @@ void TypeChecker::match_pattern(Pattern& p, TypePtr subject,
                     const FieldInfo* f = pc->field(kv.first);
                     if (!f) {
                         err(p.line, p.col,
-                            std::format("'{}' object has no field '{}'", pc->name, kv.first));
+                            pa_format("'{}' object has no field '{}'", pc->name, kv.first));
                         continue;
                     }
                     match_pattern(*kv.second, f->ty, or_names);
@@ -853,7 +854,7 @@ void TypeChecker::match_pattern(Pattern& p, TypePtr subject,
                     return;
                 }
                 err(p.line, p.col,
-                    std::format("unknown class '{}' in class pattern", p.cls));
+                    pa_format("unknown class '{}' in class pattern", p.cls));
                 return;
             }
             ClassInfo* pc = it->second.get();
@@ -866,7 +867,7 @@ void TypeChecker::match_pattern(Pattern& p, TypePtr subject,
             if (!pc->complete && pc != cur_class_ &&
                 (!p.positional.empty() || !p.attrs.empty())) {
                 err(p.line, p.col,
-                    std::format("class '{}' must be fully defined before a class pattern "
+                    pa_format("class '{}' must be fully defined before a class pattern "
                                 "uses its fields", p.cls));
                 return;
             }
@@ -874,12 +875,12 @@ void TypeChecker::match_pattern(Pattern& p, TypePtr subject,
                 const auto* margs = pc->match_args_of();
                 if (!margs) {
                     err(p.line, p.col,
-                        std::format("'{}' has no __match_args__ for positional patterns",
+                        pa_format("'{}' has no __match_args__ for positional patterns",
                                     pc->name));
                 } else {
                     if (p.positional.size() > margs->size())
                         err(p.line, p.col,
-                            std::format("'{}' accepts {} positional sub-pattern{}, got {}",
+                            pa_format("'{}' accepts {} positional sub-pattern{}, got {}",
                                         pc->name, margs->size(),
                                         margs->size() == 1 ? "" : "s",
                                         p.positional.size()));
@@ -888,7 +889,7 @@ void TypeChecker::match_pattern(Pattern& p, TypePtr subject,
                         const FieldInfo* f = pc->field((*margs)[i]);
                         if (!f) {
                             err(p.line, p.col,
-                                std::format("__match_args__ of '{}' names unknown field '{}'",
+                                pa_format("__match_args__ of '{}' names unknown field '{}'",
                                             pc->name, (*margs)[i]));
                             continue;
                         }
@@ -900,7 +901,7 @@ void TypeChecker::match_pattern(Pattern& p, TypePtr subject,
                 const FieldInfo* f = pc->field(kv.first);
                 if (!f) {
                     err(p.line, p.col,
-                        std::format("'{}' object has no field '{}'", pc->name, kv.first));
+                        pa_format("'{}' object has no field '{}'", pc->name, kv.first));
                     continue;
                 }
                 match_pattern(*kv.second, f->ty, or_names);

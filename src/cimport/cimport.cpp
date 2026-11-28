@@ -29,7 +29,6 @@
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
-#include <format>
 #include <functional>
 #include <optional>
 #include <string>
@@ -39,6 +38,7 @@
 
 #include "common/ast.h"
 #include "cimport/pydecl.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -328,7 +328,7 @@ std::optional<CImportDecl> load_cpya(const std::string& name, const std::string&
         }
     }
     if (found.empty()) {
-        err = std::format("cannot find C declaration file '{}' for cimport '{}'", rel, name);
+        err = pa_format("cannot find C declaration file '{}' for cimport '{}'", rel, name);
         return std::nullopt;
     }
 
@@ -336,7 +336,7 @@ std::optional<CImportDecl> load_cpya(const std::string& name, const std::string&
     try {
         ast = pydecl::parse_file(found.string());
     } catch (const pydecl::Error& e) {
-        err = std::format("{}:{}: {}", found.string(), e.line, e.msg);
+        err = pa_format("{}:{}: {}", found.string(), e.line, e.msg);
         return std::nullopt;
     }
 
@@ -374,9 +374,9 @@ std::optional<CImportDecl> load_cpya(const std::string& name, const std::string&
             if (st->kind != StmtKind::ClassDef) continue;
             auto& cd = static_cast<ClassDef&>(*st);
             if (!is_ident(cd.name))
-                pydecl::fail(cd.line, std::format("invalid struct name '{}'", cd.name));
+                pydecl::fail(cd.line, pa_format("invalid struct name '{}'", cd.name));
             if (raw_index.count(cd.name))
-                pydecl::fail(cd.line, std::format("duplicate struct '{}'", cd.name));
+                pydecl::fail(cd.line, pa_format("duplicate struct '{}'", cd.name));
             RawDecl rd;
             rd.name = cd.name;
             rd.line = cd.line;
@@ -393,7 +393,7 @@ std::optional<CImportDecl> load_cpya(const std::string& name, const std::string&
                     rd.packed = true;
                 } else {
                     pydecl::fail(dec.line,
-                                 std::format("unknown decorator '@{}' on class '{}' (only "
+                                 pa_format("unknown decorator '@{}' on class '{}' (only "
                                              "@union / @packed are allowed)", dec.name, cd.name));
                 }
             }
@@ -403,29 +403,29 @@ std::optional<CImportDecl> load_cpya(const std::string& name, const std::string&
                 if (bs->kind == StmtKind::Pass) continue;  // 不透明句柄
                 if (bs->kind != StmtKind::AnnAssign)
                     pydecl::fail(bs->line,
-                                 std::format("struct '{}' body may only contain field "
+                                 pa_format("struct '{}' body may only contain field "
                                              "annotations (name: type) or pass; found {}",
                                              cd.name, pydecl::stmt_kind_name(bs->kind)));
                 auto& aa = static_cast<AnnAssign&>(*bs);
                 if (aa.value)
-                    pydecl::fail(aa.line, std::format("struct field in '{}' must be an "
+                    pydecl::fail(aa.line, pa_format("struct field in '{}' must be an "
                                                       "annotation without a value", cd.name));
                 const auto* fn = dynamic_cast<const Name*>(aa.target.get());
                 if (!fn)
-                    pydecl::fail(aa.line, std::format("struct field name in '{}' must be a "
+                    pydecl::fail(aa.line, pa_format("struct field name in '{}' must be a "
                                                       "plain name", cd.name));
                 if (!seen_fields.insert(fn->id).second)
-                    pydecl::fail(aa.line, std::format("duplicate field '{}' in struct '{}'",
+                    pydecl::fail(aa.line, pa_format("duplicate field '{}' in struct '{}'",
                                                       fn->id, cd.name));
                 std::string why;
                 auto ct = ctype_from_ast(aa.annotation.get(), TypeCtx{nullptr, &raw_index}, why);
                 if (!ct)
                     pydecl::fail(aa.line,
-                                 std::format("unsupported field type in '{}': {}", cd.name, why));
+                                 pa_format("unsupported field type in '{}': {}", cd.name, why));
                 if (ct->kind == CKind::Callback || ct->kind == CKind::Str ||
                     ct->kind == CKind::OptStr || ct->kind == CKind::None)
                     pydecl::fail(aa.line,
-                                 std::format("unsupported struct field type '{}' in '{}' (use "
+                                 pa_format("unsupported struct field type '{}' in '{}' (use "
                                              "int, int32, uint32, float, float32, bool, ptr or a "
                                              "struct name; arrays via T[N])",
                                              pydecl::annotation_base_name(aa.annotation.get()),
@@ -444,7 +444,7 @@ std::optional<CImportDecl> load_cpya(const std::string& name, const std::string&
             RawDecl& rd = raws[idx];
             if (rd.state == 2) return;
             if (rd.state == 1)
-                pydecl::fail(rd.line, std::format("recursive struct '{}' by value", rd.name));
+                pydecl::fail(rd.line, pa_format("recursive struct '{}' by value", rd.name));
             rd.state = 1;
             int64_t off = 0, align = 1, usize = 0;
             for (auto& rf : rd.fields) {
@@ -453,21 +453,21 @@ std::optional<CImportDecl> load_cpya(const std::string& name, const std::string&
                 if (!t.stname.empty()) {
                     auto it = raw_index.find(t.stname);
                     if (it == raw_index.end())
-                        pydecl::fail(rf.line, std::format("unknown struct '{}'", t.stname));
+                        pydecl::fail(rf.line, pa_format("unknown struct '{}'", t.stname));
                     layout(it->second);
                     esize = raws[it->second].size;
                     ealign = raws[it->second].align;
                     if (esize == 0)
-                        pydecl::fail(rf.line, std::format("struct '{}' is opaque and cannot be "
+                        pydecl::fail(rf.line, pa_format("struct '{}' is opaque and cannot be "
                                                           "used by value", t.stname));
                 } else if (!cfield_layout(t.kind, esize, ealign)) {
                     pydecl::fail(rf.line,
-                                 std::format("unsupported struct field type in '{}'", rd.name));
+                                 pa_format("unsupported struct field type in '{}'", rd.name));
                 }
                 int64_t total = esize;
                 for (int64_t d : t.dims) {
                     if (total > INT64_MAX / d)
-                        pydecl::fail(rf.line, std::format("array '{}' is too large", rf.name));
+                        pydecl::fail(rf.line, pa_format("array '{}' is too large", rf.name));
                     total *= d;
                 }
                 CStructField cf;
@@ -535,10 +535,10 @@ std::optional<CImportDecl> load_cpya(const std::string& name, const std::string&
                 case StmtKind::FunctionDef: {
                     auto& fd = static_cast<FunctionDef&>(*st);
                     if (fd.is_async)
-                        pydecl::fail(fd.line, std::format("async def is not allowed in .cpya "
+                        pydecl::fail(fd.line, pa_format("async def is not allowed in .cpya "
                                                           "(function '{}')", fd.name));
                     if (!is_ident(fd.name))
-                        pydecl::fail(fd.line, std::format("invalid name '{}'", fd.name));
+                        pydecl::fail(fd.line, pa_format("invalid name '{}'", fd.name));
                     CExtern ex;
                     ex.py_name = fd.name;
                     ex.symbol = fd.name;  // 默认 C 符号 = Python 名
@@ -548,32 +548,32 @@ std::optional<CImportDecl> load_cpya(const std::string& name, const std::string&
                         const auto dec = pydecl::decorator_of(*d, fd.name);
                         if (dec.name != "extern")
                             pydecl::fail(dec.line,
-                                         std::format("unknown decorator '@{}' on '{}' (only "
+                                         pa_format("unknown decorator '@{}' on '{}' (only "
                                                      "@extern(\"c_symbol\") is allowed)",
                                                      dec.name, fd.name));
                         if (!dec.has_string_arg)
-                            pydecl::fail(dec.line, std::format("@extern on '{}' needs the C "
+                            pydecl::fail(dec.line, pa_format("@extern on '{}' needs the C "
                                                                "symbol: @extern(\"c_name\")",
                                                                fd.name));
                         if (saw_extern)
-                            pydecl::fail(dec.line, std::format("duplicate decorator on '{}'",
+                            pydecl::fail(dec.line, pa_format("duplicate decorator on '{}'",
                                                                fd.name));
                         saw_extern = true;
                         ex.symbol = dec.arg;
                     }
                     pydecl::check_pass_body(fd);
                     if (!fd.args.kwonly.empty() || fd.args.kwarg)
-                        pydecl::fail(fd.line, std::format("function '{}': keyword-only / **kwargs "
+                        pydecl::fail(fd.line, pa_format("function '{}': keyword-only / **kwargs "
                                                           "parameters are not supported in .cpya",
                                                           fd.name));
                     auto add_param = [&](const Arg& a) {
                         if (!a.annotation)
-                            pydecl::fail(fd.line, std::format("parameter '{}' of '{}' needs a type "
+                            pydecl::fail(fd.line, pa_format("parameter '{}' of '{}' needs a type "
                                                               "annotation", a.name, fd.name));
                         std::string why;
                         auto ct = ctype_from_ast(a.annotation.get(), TypeCtx{&structs, nullptr}, why);
                         if (!ct)
-                            pydecl::fail(fd.line, std::format("parameter '{}' of '{}': {}", a.name,
+                            pydecl::fail(fd.line, pa_format("parameter '{}' of '{}': {}", a.name,
                                                               fd.name, why));
                         CParam cp;
                         cp.name = a.name;
@@ -586,20 +586,20 @@ std::optional<CImportDecl> load_cpya(const std::string& name, const std::string&
                         if (cp.kind == CKind::Struct) {
                             if (cp.opaque)
                                 pydecl::fail(fd.line,
-                                             std::format("struct '{}' is opaque and cannot be "
+                                             pa_format("struct '{}' is opaque and cannot be "
                                                          "passed by value", cp.ptr_struct));
                             const CStruct* cs = structs.count(cp.ptr_struct)
                                                     ? structs.at(cp.ptr_struct)
                                                     : nullptr;
                             if (cs && cs->is_union)
                                 pydecl::fail(fd.line,
-                                             std::format("union '{}' cannot be passed by value "
+                                             pa_format("union '{}' cannot be passed by value "
                                                          "(C ABI classification is not "
                                                          "implemented); pass ptr[{}] instead",
                                                          cp.ptr_struct, cp.ptr_struct));
                             if (cs && struct_has_aggregate(*cs, structs))
                                 pydecl::fail(fd.line,
-                                             std::format("struct '{}' contains union/array/"
+                                             pa_format("struct '{}' contains union/array/"
                                                          "nested-struct fields and cannot be "
                                                          "passed by value; pass ptr[{}] instead",
                                                          cp.ptr_struct, cp.ptr_struct));
@@ -612,7 +612,7 @@ std::optional<CImportDecl> load_cpya(const std::string& name, const std::string&
                     std::string why;
                     auto rk = ctype_from_ast(fd.returns.get(), TypeCtx{&structs, nullptr}, why);
                     if (!rk)
-                        pydecl::fail(fd.line, std::format("return type of '{}': {} (use -> None "
+                        pydecl::fail(fd.line, pa_format("return type of '{}': {} (use -> None "
                                                           "for no return value)",
                                                           fd.name, why));
                     if (rk->kind == CKind::Callback)
@@ -620,18 +620,18 @@ std::optional<CImportDecl> load_cpya(const std::string& name, const std::string&
                     if (rk->kind == CKind::Struct) {
                         if (rk->opaque)
                             pydecl::fail(fd.line,
-                                         std::format("struct '{}' is opaque and cannot be "
+                                         pa_format("struct '{}' is opaque and cannot be "
                                                      "returned by value", rk->stname));
                         const CStruct* cs =
                             structs.count(rk->stname) ? structs.at(rk->stname) : nullptr;
                         if (cs && cs->is_union)
                             pydecl::fail(fd.line,
-                                         std::format("union '{}' cannot be returned by value "
+                                         pa_format("union '{}' cannot be returned by value "
                                                      "(C ABI classification is not implemented)",
                                                      rk->stname));
                         if (cs && struct_has_aggregate(*cs, structs))
                             pydecl::fail(fd.line,
-                                         std::format("struct '{}' contains union/array/"
+                                         pa_format("struct '{}' contains union/array/"
                                                      "nested-struct fields and cannot be returned "
                                                      "by value", rk->stname));
                     }
@@ -639,7 +639,7 @@ std::optional<CImportDecl> load_cpya(const std::string& name, const std::string&
                     ex.ret_struct = rk->stname;
                     ex.ret_elem = rk->elem;
                     if (!seen_py.insert(ex.py_name).second)
-                        pydecl::fail(fd.line, std::format("duplicate name '{}'", ex.py_name));
+                        pydecl::fail(fd.line, pa_format("duplicate name '{}'", ex.py_name));
                     decl.externs.push_back(std::move(ex));
                     break;
                 }
@@ -650,15 +650,15 @@ std::optional<CImportDecl> load_cpya(const std::string& name, const std::string&
                         pydecl::fail(aa.line, "declaration target must be a plain name");
                     const std::string pyname = nm->id;
                     if (!is_ident(pyname))
-                        pydecl::fail(aa.line, std::format("invalid name '{}'", pyname));
+                        pydecl::fail(aa.line, pa_format("invalid name '{}'", pyname));
                     if (!aa.annotation)
-                        pydecl::fail(aa.line, std::format("'{}' needs a type annotation", pyname));
+                        pydecl::fail(aa.line, pa_format("'{}' needs a type annotation", pyname));
                     std::string why;
                     // 0.564：定长数组变量用 C/Python 同形的 `T[N]`（int32[3] / ptr[2]）。
                     // ctype_from_ast 已经把维度收进 dims，这里只解析类型。
                     std::optional<CTypeRef> ct =
                         ctype_from_ast(aa.annotation.get(), TypeCtx{&structs, nullptr}, why);
-                    if (!ct) pydecl::fail(aa.line, std::format("'{}': {}", pyname, why));
+                    if (!ct) pydecl::fail(aa.line, pa_format("'{}': {}", pyname, why));
                     // extern var：无值，或值是一个 extern_var("c_name") 调用。
                     std::string var_symbol = pyname;
                     bool is_var = !aa.value;
@@ -704,10 +704,10 @@ std::optional<CImportDecl> load_cpya(const std::string& name, const std::string&
                         }
                         if (ct->kind == CKind::Struct)
                             pydecl::fail(aa.line,
-                                         std::format("struct/union variable '{}' must be declared "
+                                         pa_format("struct/union variable '{}' must be declared "
                                                      "with ptr[{}]", pyname, ct->stname));
                         if (!seen_py.insert(pyname).second)
-                            pydecl::fail(aa.line, std::format("duplicate name '{}'", pyname));
+                            pydecl::fail(aa.line, pa_format("duplicate name '{}'", pyname));
                         CVar cv;
                         cv.symbol = var_symbol;
                         cv.py_name = pyname;
@@ -727,7 +727,7 @@ std::optional<CImportDecl> load_cpya(const std::string& name, const std::string&
                     auto lit = pydecl::literal_of(aa.value.get());
                     if (!lit)
                         pydecl::fail(aa.value->line,
-                                     std::format("constant '{}' initializer must be a literal "
+                                     pa_format("constant '{}' initializer must be a literal "
                                                  "(int / float / str / bool / None)", pyname));
                     CConst c;
                     c.name = pyname;
@@ -743,7 +743,7 @@ std::optional<CImportDecl> load_cpya(const std::string& name, const std::string&
                         case CKind::UInt64:
                             if (lit->kind != pydecl::Literal::Kind::Int)
                                 pydecl::fail(aa.value->line,
-                                             std::format("constant '{}' needs an integer literal",
+                                             pa_format("constant '{}' needs an integer literal",
                                                          pyname));
                             c.i = lit->i;
                             break;
@@ -753,20 +753,20 @@ std::optional<CImportDecl> load_cpya(const std::string& name, const std::string&
                                 c.f = static_cast<double>(lit->i);
                             else
                                 pydecl::fail(aa.value->line,
-                                             std::format("constant '{}' needs a float literal",
+                                             pa_format("constant '{}' needs a float literal",
                                                          pyname));
                             break;
                         case CKind::Bool:
                             if (lit->kind != pydecl::Literal::Kind::Bool)
                                 pydecl::fail(aa.value->line,
-                                             std::format("constant '{}' needs True or False",
+                                             pa_format("constant '{}' needs True or False",
                                                          pyname));
                             c.b = lit->b;
                             break;
                         case CKind::Str:
                             if (lit->kind != pydecl::Literal::Kind::Str)
                                 pydecl::fail(aa.value->line,
-                                             std::format("constant '{}' needs a string literal",
+                                             pa_format("constant '{}' needs a string literal",
                                                          pyname));
                             c.s = lit->s;
                             break;
@@ -776,7 +776,7 @@ std::optional<CImportDecl> load_cpya(const std::string& name, const std::string&
                                          "short/uchar/ushort/float/bool/str");
                     }
                     if (!seen_py.insert(pyname).second)
-                        pydecl::fail(aa.line, std::format("duplicate name '{}'", pyname));
+                        pydecl::fail(aa.line, pa_format("duplicate name '{}'", pyname));
                     decl.consts.push_back(std::move(c));
                     break;
                 }
@@ -808,7 +808,7 @@ std::optional<CImportDecl> load_cpya(const std::string& name, const std::string&
                         if (saw_cmodule) pydecl::fail(es.line, "duplicate cmodule(...)");
                         if (c->s != name)
                             pydecl::fail(es.line,
-                                         std::format("cmodule '{}' does not match cimport '{}'",
+                                         pa_format("cmodule '{}' does not match cimport '{}'",
                                                      c->s, name));
                         saw_cmodule = true;
                         break;
@@ -832,19 +832,19 @@ std::optional<CImportDecl> load_cpya(const std::string& name, const std::string&
                         if (seen_links.insert(arg).second) decl.links.push_back(arg);
                         break;
                     }
-                    pydecl::fail(es.line, std::format("unknown call statement '{}()' (expected "
+                    pydecl::fail(es.line, pa_format("unknown call statement '{}()' (expected "
                                                       "cmodule(...) or link(...))", fn->id));
                 }
                 default:
                     pydecl::fail(st->line,
-                                 std::format("unknown statement in .cpya: {} (expected "
+                                 pa_format("unknown statement in .cpya: {} (expected "
                                              "cmodule(...), link(...), def, class, annotated "
                                              "const or extern var)",
                                              pydecl::stmt_kind_name(st->kind)));
             }
         }
     } catch (const pydecl::Error& e) {
-        err = std::format("{}:{}: {}", found.string(), e.line, e.msg);
+        err = pa_format("{}:{}: {}", found.string(), e.line, e.msg);
         return std::nullopt;
     }
     return decl;

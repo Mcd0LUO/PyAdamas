@@ -21,7 +21,6 @@
 #include <cstring>
 #include <expected>
 #include <filesystem>
-#include <format>
 #include <fstream>
 #include <functional>
 #include <iostream>
@@ -61,6 +60,7 @@
 #include "driver/modules.h"
 #include "common/target_abi.h"
 #include "driver/util.h"
+#include "common/pa_format.h"
 
 using pyadamas::read_file;
 using pyadamas::report;
@@ -68,6 +68,7 @@ using pyadamas::shell_quote;
 using pyadamas::make_temp;
 using pyadamas::Program;
 using pyadamas::load_program;
+using pyadamas::pa_format;
 using pyadamas::prepare_program;
 using pyadamas::link_program;
 
@@ -77,8 +78,8 @@ void dump_tokens(const std::vector<pyadamas::Token>& toks) {
     for (const auto& t : toks) {
         std::string detail;
         switch (t.kind) {
-            case pyadamas::Tok::INT: detail = std::format("  value={}", t.ival); break;
-            case pyadamas::Tok::FLOAT: detail = std::format("  value={}", t.fval); break;
+            case pyadamas::Tok::INT: detail = pa_format("  value={}", t.ival); break;
+            case pyadamas::Tok::FLOAT: detail = pa_format("  value={}", t.fval); break;
             case pyadamas::Tok::NAME:
             case pyadamas::Tok::STRING:
             case pyadamas::Tok::FSTRING: detail = "  \"" + t.text + "\""; break;

@@ -4,6 +4,7 @@
 // 装填/双字返回落盘、复用匹配、unknown RC tag 内联、堆标志导出、下标
 // 装载/写入的 tag 路由。门控 tag_.tags_enabled 关时这些函数不被调用。
 #include "backend/impl.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -113,7 +114,7 @@ void AsmGen::gen_any_tagged(const Inst& in, RtFn fn) {
         if (fn == RtFn::AnyArith)
             emit_imm_op("movq", any_reuse_ok(in), arg_reg_i(5));
         spill_fp_slots();
-        line(std::format("call {}", fn == RtFn::AnyArith ? "pa_any_arith_t"
+        line(pa_format("call {}", fn == RtFn::AnyArith ? "pa_any_arith_t"
                           : fn == RtFn::AnyCmp ? "pa_any_cmp_t" : "pa_any_big_binary_t"));
         reload_fp_slots();
         if (!dst_unused(in)) {
@@ -142,7 +143,7 @@ void AsmGen::gen_any_tagged(const Inst& in, RtFn fn) {
     emit_arg(0, false, 0, src_mop(in.args[0]));
     emit_arg(1, false, 1, tag_src(in.args[0]));
     spill_fp_slots();
-    line(std::format("call {}", fn == RtFn::AnyIsFloat ? "pa_any_is_float_t"
+    line(pa_format("call {}", fn == RtFn::AnyIsFloat ? "pa_any_is_float_t"
                      : fn == RtFn::AnyToF64 ? "pa_any_to_f64_t"
                                             : "pa_any_to_i64_t"));
     reload_fp_slots();
@@ -189,7 +190,7 @@ void AsmGen::gen_rc_unknown_tagged(const Inst& in, RtFn fn) {
     label(fb);
     emit2("movq", src_op(v), arg_reg_i(0));
     spill_fp_slots();
-    line(std::format("call {}", rt_name(fn)));
+    line(pa_format("call {}", rt_name(fn)));
     reload_fp_slots();
     label(done);
 }
@@ -264,21 +265,21 @@ void AsmGen::gen_index_store_tagged(const Inst& in, bool unchecked) {
     if (!unchecked) {
         const std::string fast = fresh_label("ixst_fast");
         const std::string neg = fresh_label("ixst_neg");
-        line(std::format("movq 0({}), {}", r0, sl));
-        line(std::format("cmpq {}, {}", sl, r1));
+        line(pa_format("movq 0({}), {}", r0, sl));
+        line(pa_format("cmpq {}, {}", sl, r1));
         emit_jmp("jb", fast);
-        line(std::format("testq {}, {}", r1, r1));
+        line(pa_format("testq {}, {}", r1, r1));
         emit_jmp("js", neg);
-        line(std::format("xorl {}, {}", reg32(arg_reg_i(2)), reg32(arg_reg_i(2))));
+        line(pa_format("xorl {}, {}", reg32(arg_reg_i(2)), reg32(arg_reg_i(2))));
         emit_imm_op("movq", 2, arg_reg_i(3));
         line("call pa_list_set");
         line("ud2");
         label(neg);
-        line(std::format("addq {}, {}", sl, r1));
-        line(std::format("cmpq {}, {}", sl, r1));
+        line(pa_format("addq {}, {}", sl, r1));
+        line(pa_format("cmpq {}, {}", sl, r1));
         emit_jmp("jb", fast);
-        line(std::format("movq {}, {}", sl, r1));
-        line(std::format("xorl {}, {}", reg32(arg_reg_i(2)), reg32(arg_reg_i(2))));
+        line(pa_format("movq {}, {}", sl, r1));
+        line(pa_format("xorl {}, {}", reg32(arg_reg_i(2)), reg32(arg_reg_i(2))));
         emit_imm_op("movq", 2, arg_reg_i(3));
         line("call pa_list_set");
         line("ud2");
@@ -309,15 +310,15 @@ void AsmGen::gen_index_load_tag(const Inst& in, bool have_regs) {
     const std::string tdone = fresh_label("ixlt_done");
     if (have_regs && listish) {
         const std::string r0 = arg_reg_i(0), r1 = arg_reg_i(1);
-        line(std::format("movq 24({}), %rax", r0));
+        line(pa_format("movq 24({}), %rax", r0));
         line("testq %rax, %rax");
         emit_jmp("je", tint);
         line("cmpq $1, %rax");
         emit_jmp("je", theap);
-        line(std::format("movq 32({}), %rax", r0));
+        line(pa_format("movq 32({}), %rax", r0));
         line("testq %rax, %rax");
         emit_jmp("je", tprobe);
-        line(std::format("btq {}, (%rax)", r1));
+        line(pa_format("btq {}, (%rax)", r1));
         emit_jmp("jc", theap);
         emit_jmp("jmp", tint);
     } else {
@@ -450,7 +451,7 @@ void AsmGen::emit_ptag_param_load() {
         line("movq $0, pa_ptag_in(%rip)");
         line("movq pa_ptag_len(%rip), %rax");
         line("movq $0, pa_ptag_len(%rip)");
-        line(std::format("cmpq ${}, %rax", static_cast<int64_t>(f_->params.size())));
+        line(pa_format("cmpq ${}, %rax", static_cast<int64_t>(f_->params.size())));
         emit_jmp("jne", skip);
     }
     line("testq %r11, %r11");
@@ -460,14 +461,14 @@ void AsmGen::emit_ptag_param_load() {
         if (tag_.type_tags) {
             // P2：第 i 个形参 = 第 i 个字；槽升级的形参读出来直接丢弃。
             if (slot_tagged(p.slot)) {
-                line(std::format("movq {}(%r11), %rax", 8 * k));
+                line(pa_format("movq {}(%r11), %rax", 8 * k));
                 emit2("movq", "%rax", slot_tag_op(p.slot));
             }
             ++k;
             continue;
         }
         if (!ptag_param(*f_, p)) continue;
-        line(std::format("movq {}(%r11), %rax", 8 * k));
+        line(pa_format("movq {}(%r11), %rax", 8 * k));
         emit2("movq", "%rax", slot_tag_op(p.slot));
         ++k;
     }
@@ -487,12 +488,12 @@ int AsmGen::emit_ptag_array(const Inst& in, const std::vector<ArgLoc>& locs) {
             // P2：每个形参一个字（静态形参也写，被调按需忽略）—— 位置
             // 与形参序号一一对应，跨模块/间接调用不会因为形参类型推断
             // 差异而错位。
-            move_to(std::format("{}(%rsp)", base + 8 * k), tag_src(in.args[i]));
+            move_to(pa_format("{}(%rsp)", base + 8 * k), tag_src(in.args[i]));
             ++k;
             continue;
         }
         if (!ptag_param(c, c.params[i])) continue;
-        move_to(std::format("{}(%rsp)", base + 8 * k), tag_src(in.args[i]));
+        move_to(pa_format("{}(%rsp)", base + 8 * k), tag_src(in.args[i]));
         ++k;
     }
     return base;

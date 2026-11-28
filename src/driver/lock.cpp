@@ -10,7 +10,6 @@
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
-#include <format>
 #include <fstream>
 #include <set>
 #include <string_view>
@@ -21,6 +20,7 @@
 #include "driver/sha256.h"
 #include "driver/util.h"
 #include "ir/module.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 namespace {
@@ -59,7 +59,7 @@ std::string quote(const std::string& s) {
             case '\t': out += "\\t"; break;
             case '\r': out += "\\r"; break;
             default:
-                if (c < 0x20) out += std::format("\\x{:02x}", c);
+                if (c < 0x20) out += pa_format("\\x{:02x}", c);
                 else out.push_back(ch);
         }
     }
@@ -113,7 +113,7 @@ bool parse_quoted(const std::string& line, std::size_t& i, std::string& out, std
                 break;
             }
             default:
-                err = std::format("bad escape '\\{}'", e);
+                err = pa_format("bad escape '\\{}'", e);
                 return false;
         }
         i += 2;
@@ -173,7 +173,7 @@ std::string json_quote(const std::string& s) {
             case '\t': out += "\\t"; break;
             case '\r': out += "\\r"; break;
             default:
-                if (c < 0x20) out += std::format("\\u{:04x}", c);
+                if (c < 0x20) out += pa_format("\\u{:04x}", c);
                 else out.push_back(ch);
         }
     }
@@ -188,7 +188,7 @@ bool collect_files(const fs::path& dir, const std::string& prefix, std::vector<s
     std::error_code ec;
     fs::directory_iterator it(dir, ec);
     if (ec) {
-        err = std::format("cannot read directory '{}': {}", dir.string(), ec.message());
+        err = pa_format("cannot read directory '{}': {}", dir.string(), ec.message());
         return false;
     }
     std::vector<fs::directory_entry> entries(it, fs::directory_iterator());
@@ -202,12 +202,12 @@ bool collect_files(const fs::path& dir, const std::string& prefix, std::vector<s
         if (name == ".git") continue;
         const fs::file_status status = e.symlink_status(ec);
         if (ec) {
-            err = std::format("cannot stat '{}': {}", e.path().string(), ec.message());
+            err = pa_format("cannot stat '{}': {}", e.path().string(), ec.message());
             return false;
         }
         const std::string rel = prefix.empty() ? name : prefix + "/" + name;
         if (fs::is_symlink(status)) {
-            err = std::format(
+            err = pa_format(
                 "symlink '{}' is not supported by the P0 tree hash (use regular files; the P1 "
                 "store will dereference and record link targets)",
                 e.path().string());
@@ -218,7 +218,7 @@ bool collect_files(const fs::path& dir, const std::string& prefix, std::vector<s
         } else if (fs::is_regular_file(status)) {
             rels.push_back(rel);
         } else {
-            err = std::format("'{}' is not a regular file or directory; the P0 tree hash only "
+            err = pa_format("'{}' is not a regular file or directory; the P0 tree hash only "
                               "covers regular files",
                               e.path().string());
             return false;
@@ -240,7 +240,7 @@ std::string tree_hash(const std::string& dir, std::string& err) {
         std::error_code ec;
         const auto size = fs::file_size(full, ec);
         if (ec) {
-            err = std::format("cannot stat '{}': {}", full.string(), ec.message());
+            err = pa_format("cannot stat '{}': {}", full.string(), ec.message());
             return {};
         }
         // 长度前缀消除歧义：路径/内容里出现 '\0' 也不会让两棵树哈希相同。
@@ -250,7 +250,7 @@ std::string tree_hash(const std::string& dir, std::string& err) {
         h.update(std::string_view("\0", 1));
         std::ifstream in(full, std::ios::binary);
         if (!in) {
-            err = std::format("cannot read '{}'", full.string());
+            err = pa_format("cannot read '{}'", full.string());
             return {};
         }
         char buf[1 << 16];
@@ -260,7 +260,7 @@ std::string tree_hash(const std::string& dir, std::string& err) {
             if (n > 0) h.update(buf, static_cast<std::size_t>(n));
         }
         if (in.bad()) {
-            err = std::format("failed while reading '{}'", full.string());
+            err = pa_format("failed while reading '{}'", full.string());
             return {};
         }
     }
@@ -339,7 +339,7 @@ class Resolver {
             const fs::path raw = fs::path(m.dir) / dep.path;
             if (!fs::is_directory(raw, ec)) {
                 fail(m, dep.loc,
-                     std::format("dependency '{}': path '{}' does not exist (resolved to '{}'); "
+                     pa_format("dependency '{}': path '{}' does not exist (resolved to '{}'); "
                                  "P0 dependencies must be directories that contain pyadamas.toml",
                                  dep_name, dep.path, raw.lexically_normal().string()));
                 return false;
@@ -350,14 +350,14 @@ class Resolver {
             if (owner != dir_owner_.end()) {
                 if (owner->second != dep_name) {
                     fail(m, dep.loc,
-                         std::format("dependency '{}' at '{}' is already used as package '{}' "
+                         pa_format("dependency '{}' at '{}' is already used as package '{}' "
                                      "(one directory cannot be two packages)",
                                      dep_name, dep.path, owner->second));
                     return false;
                 }
                 if (state_[target] == 1) {
                     fail(m, dep.loc,
-                         std::format("path dependency cycle: {}", cycle_chain(target)));
+                         pa_format("path dependency cycle: {}", cycle_chain(target)));
                     return false;
                 }
                 lock_.deps.push_back({m.name, dep_name, edge_path});
@@ -366,7 +366,7 @@ class Resolver {
             const fs::path manifest_file = fs::path(target) / "pyadamas.toml";
             if (!fs::is_regular_file(manifest_file, ec)) {
                 fail(m, dep.loc,
-                     std::format("dependency '{}' at '{}' has no pyadamas.toml; P0 requires "
+                     pa_format("dependency '{}' at '{}' has no pyadamas.toml; P0 requires "
                                  "every path dependency to be a package with its own manifest",
                                  dep_name, dep.path));
                 return false;
@@ -375,21 +375,21 @@ class Resolver {
             if (!dep_manifest) return false;
             if (dep_manifest->name != dep_name) {
                 fail(m, dep.loc,
-                     std::format("manifest at '{}' declares package '{}', but [dependencies] "
+                     pa_format("manifest at '{}' declares package '{}', but [dependencies] "
                                  "calls it '{}'; make the two names match",
                                  dep.path, dep_manifest->name, dep_name));
                 return false;
             }
             if (dep_name == root_.name) {
                 fail(m, dep.loc,
-                     std::format("package name '{}' is used both by the root project and a "
+                     pa_format("package name '{}' is used both by the root project and a "
                                  "dependency; rename one",
                                  dep_name));
                 return false;
             }
             if (const auto other = by_name_.find(dep_name); other != by_name_.end()) {
                 fail(m, dep.loc,
-                     std::format("package '{}' resolves to two different directories: '{}' "
+                     pa_format("package '{}' resolves to two different directories: '{}' "
                                  "and '{}'",
                                  dep_name, other->second.dir, target));
                 return false;
@@ -398,7 +398,7 @@ class Resolver {
             std::string tree = tree_hash(target, hash_err);
             if (tree.empty()) {
                 fail(m, dep.loc,
-                     std::format("cannot hash source tree of dependency '{}' at '{}': {}",
+                     pa_format("cannot hash source tree of dependency '{}' at '{}': {}",
                                  dep_name, dep.path, hash_err));
                 return false;
             }
@@ -442,7 +442,7 @@ class Resolver {
             std::error_code ec;
             if (!fs::is_regular_file(dir / "__init__.py", ec)) {
                 return fail(owner, bind.loc,
-                            std::format("module '{}' in package '{}': '{}' must be a directory "
+                            pa_format("module '{}' in package '{}': '{}' must be a directory "
                                         "package (missing {})",
                                         bind.module, pkg.manifest.name,
                                         (fs::path(pkg.dir) / parts[i]).string(),
@@ -459,7 +459,7 @@ class Resolver {
             chosen = as_package;
         } else {
             return fail(owner, bind.loc,
-                        std::format("module '{}' was not found in package '{}' ('{}'): expected "
+                        pa_format("module '{}' was not found in package '{}' ('{}'): expected "
                                     "'{}' or '{}'",
                                     bind.module, pkg.manifest.name, pkg.dir,
                                     (fs::path(pkg.dir) / (bind.module + ".py")).string(),
@@ -480,7 +480,7 @@ class Resolver {
             for (const auto& [logical, bind] : m->modules) {
                 if (const auto declared = m->deps.find(bind.package); declared == m->deps.end()) {
                     return fail(*m, bind.loc,
-                                std::format("module '{}' binds package '{}', which is not in "
+                                pa_format("module '{}' binds package '{}', which is not in "
                                             "[dependencies] of '{}'; add an explicit path "
                                             "dependency first",
                                             logical, bind.package, owner_name));
@@ -488,18 +488,18 @@ class Resolver {
                 const auto pkg = by_name_.find(bind.package);
                 if (pkg == by_name_.end()) {
                     return fail(*m, bind.loc,
-                                std::format("module '{}' binds package '{}', but that package is "
+                                pa_format("module '{}' binds package '{}', but that package is "
                                             "not in the resolved dependency closure",
                                             logical, bind.package));
                 }
                 if (logical == "__entry__" || logical == "__main__") {
                     return fail(*m, bind.loc,
-                                std::format("logical module name '{}' is reserved by the compiler",
+                                pa_format("logical module name '{}' is reserved by the compiler",
                                             logical));
                 }
                 if (find_module_entry(logical) != nullptr) {
                     return fail(*m, bind.loc,
-                                std::format("logical module name '{}' is reserved by the standard "
+                                pa_format("logical module name '{}' is reserved by the standard "
                                             "library/builtin module table; choose a different name "
                                             "(aliasing a stdlib name is not allowed, and aliases "
                                             "are P2)",
@@ -523,7 +523,7 @@ class Resolver {
                     continue;
                 const Origin& first = origin.at(logical);
                 return fail(*m, bind.loc,
-                            std::format("module '{}' is bound twice: {}/{} ({}:{}) and {}/{}; a "
+                            pa_format("module '{}' is bound twice: {}/{} ({}:{}) and {}/{}; a "
                                         "single import name can bind one module (aliases are P2)",
                                         logical, it->second.package, it->second.module,
                                         first.manifest, first.loc.line, bind.package, bind.module));
@@ -553,24 +553,24 @@ std::optional<Lock> resolve_lock(const Manifest& root) {
 std::string Lock::render() const {
     std::string out;
     out += "# pyadamas.lock —— machine generated by 'pyadamas resolve'; do not edit.\n";
-    out += std::format("lock {}\n", format);
-    out += std::format(
+    out += pa_format("lock {}\n", format);
+    out += pa_format(
         "toolchain pyadamas {} target {} module-format {} module-abi {}\n", compiler_version,
         target, module_format, module_abi);
-    out += std::format("root {} {}\n", root_name, root_version);
+    out += pa_format("root {} {}\n", root_name, root_version);
 
     std::string pkgs;
     for (const auto& [name, p] : packages) {
-        pkgs += std::format("pkg {}@{} path={} tree=sha256:{}\n", p.name, p.version, quote(p.path),
+        pkgs += pa_format("pkg {}@{} path={} tree=sha256:{}\n", p.name, p.version, quote(p.path),
                             p.tree);
     }
     std::string maps;
     for (const auto& [logical, m] : modules) {
-        maps += std::format("map {} {} {} {}\n", m.logical, m.package, m.module, quote(m.path));
+        maps += pa_format("map {} {} {} {}\n", m.logical, m.package, m.module, quote(m.path));
     }
     std::string edges;
     for (const auto& d : deps) {
-        edges += std::format("dep {} {} path={}\n", d.from, d.to, quote(d.path));
+        edges += pa_format("dep {} {} path={}\n", d.from, d.to, quote(d.path));
     }
     if (!pkgs.empty()) out += "\n" + pkgs;
     if (!maps.empty()) out += "\n" + maps;
@@ -624,7 +624,7 @@ class LockParser {
                 if (!parse_dep(toks, line_no)) return std::nullopt;
             } else {
                 report(file_, text_, line_no, 1,
-                       std::format("unknown lock line '{}' (this compiler understands lock "
+                       pa_format("unknown lock line '{}' (this compiler understands lock "
                                    "format 1)",
                                    toks[0]));
                 return std::nullopt;
@@ -642,7 +642,7 @@ class LockParser {
         for (const auto& ref : map_refs_) {
             if (lock_.packages.count(ref.package) == 0) {
                 report(file_, text_, ref.line, 1,
-                       std::format("module '{}' references package '{}' which has no pkg line",
+                       pa_format("module '{}' references package '{}' which has no pkg line",
                                    ref.logical, ref.package));
                 return std::nullopt;
             }
@@ -650,12 +650,12 @@ class LockParser {
         for (const auto& ref : dep_refs_) {
             if (ref.from != lock_.root_name && lock_.packages.count(ref.from) == 0) {
                 report(file_, text_, ref.line, 1,
-                       std::format("dep edge starts at unknown package '{}'", ref.from));
+                       pa_format("dep edge starts at unknown package '{}'", ref.from));
                 return std::nullopt;
             }
             if (lock_.packages.count(ref.to) == 0) {
                 report(file_, text_, ref.line, 1,
-                       std::format("dep edge points at unknown package '{}'", ref.to));
+                       pa_format("dep edge points at unknown package '{}'", ref.to));
                 return std::nullopt;
             }
         }
@@ -682,7 +682,7 @@ class LockParser {
         }
         if (t[1] != "1") {
             report(file_, text_, line, 1,
-                   std::format("unsupported lock format '{}' (this compiler understands 1); run "
+                   pa_format("unsupported lock format '{}' (this compiler understands 1); run "
                                "'pyadamas resolve' with a matching toolchain",
                                t[1]));
             return false;
@@ -721,7 +721,7 @@ class LockParser {
         }
         if (!valid_package_name(t[1]) || !valid_version(t[2])) {
             report(file_, text_, line, 1,
-                   std::format("invalid root package '{}@{}'", t[1], t[2]));
+                   pa_format("invalid root package '{}@{}'", t[1], t[2]));
             return false;
         }
         lock_.root_name = t[1];
@@ -739,7 +739,7 @@ class LockParser {
         std::string name, version;
         if (!split_name_version(t[1], name, version)) {
             report(file_, text_, line, 1,
-                   std::format("invalid package coordinate '{}' (expected <name>@<version>)", t[1]));
+                   pa_format("invalid package coordinate '{}' (expected <name>@<version>)", t[1]));
             return false;
         }
         std::string path;
@@ -751,7 +751,7 @@ class LockParser {
         }
         if (!relative_path_ok(path, true)) {
             report(file_, text_, line, 1,
-                   std::format("package path '{}' must be a relative path (locks must be portable; "
+                   pa_format("package path '{}' must be a relative path (locks must be portable; "
                                "run 'pyadamas resolve' to regenerate)",
                                path));
             return false;
@@ -762,7 +762,7 @@ class LockParser {
             return false;
         }
         if (lock_.packages.count(name) != 0) {
-            report(file_, text_, line, 1, std::format("duplicate package '{}'", name));
+            report(file_, text_, line, 1, pa_format("duplicate package '{}'", name));
             return false;
         }
         LockedPackage pkg;
@@ -789,16 +789,16 @@ class LockParser {
         }
         if (!relative_path_ok(t[4], false)) {
             report(file_, text_, line, 1,
-                   std::format("module path '{}' must be relative to the package root", t[4]));
+                   pa_format("module path '{}' must be relative to the package root", t[4]));
             return false;
         }
         if (lock_.modules.count(t[1]) != 0) {
-            report(file_, text_, line, 1, std::format("duplicate map for module '{}'", t[1]));
+            report(file_, text_, line, 1, pa_format("duplicate map for module '{}'", t[1]));
             return false;
         }
         if (find_module_entry(t[1]) != nullptr) {
             report(file_, text_, line, 1,
-                   std::format("module '{}' is reserved by the standard library/builtin module "
+                   pa_format("module '{}' is reserved by the standard library/builtin module "
                                "table",
                                t[1]));
             return false;
@@ -830,7 +830,7 @@ class LockParser {
         }
         if (!relative_path_ok(path, true)) {
             report(file_, text_, line, 1,
-                   std::format("dep path '{}' must be relative (it is the requirement as written "
+                   pa_format("dep path '{}' must be relative (it is the requirement as written "
                                "in the declaring manifest)",
                                path));
             return false;
@@ -924,10 +924,10 @@ std::string diff_locks(const Lock& want, const Lock& got) {
     auto add = [&out](const std::string& line) { out += line + "\n"; };
 
     if (!want.root_name.empty() || !got.root_name.empty()) {
-        const std::string a = std::format("{}@{}", want.root_name, want.root_version);
-        const std::string b = std::format("{}@{}", got.root_name, got.root_version);
+        const std::string a = pa_format("{}@{}", want.root_name, want.root_version);
+        const std::string b = pa_format("{}@{}", got.root_name, got.root_version);
         // 统一方向：当前锁 -> 重新解析会写出的锁（与 package/map/dep 行一致）。
-        if (a != b) add(std::format("  ~ root {} -> {}", b, a));
+        if (a != b) add(pa_format("  ~ root {} -> {}", b, a));
     }
 
     std::set<std::string> names;
@@ -937,23 +937,23 @@ std::string diff_locks(const Lock& want, const Lock& got) {
         const auto w = want.packages.find(name);
         const auto g = got.packages.find(name);
         if (w == want.packages.end()) {
-            add(std::format("  - package {}@{} path={} tree=sha256:{}", g->second.name,
+            add(pa_format("  - package {}@{} path={} tree=sha256:{}", g->second.name,
                             g->second.version, quote(g->second.path), g->second.tree));
             continue;
         }
         if (g == got.packages.end()) {
-            add(std::format("  + package {}@{} path={} tree=sha256:{}", w->second.name,
+            add(pa_format("  + package {}@{} path={} tree=sha256:{}", w->second.name,
                             w->second.version, quote(w->second.path), w->second.tree));
             continue;
         }
         if (w->second.version != g->second.version)
-            add(std::format("  ~ package {}: version {} -> {}", name, g->second.version,
+            add(pa_format("  ~ package {}: version {} -> {}", name, g->second.version,
                             w->second.version));
         if (w->second.path != g->second.path)
-            add(std::format("  ~ package {}: path {} -> {}", name, quote(g->second.path),
+            add(pa_format("  ~ package {}: path {} -> {}", name, quote(g->second.path),
                             quote(w->second.path)));
         if (w->second.tree != g->second.tree)
-            add(std::format("  ~ package {}: tree sha256:{} -> sha256:{}", name, g->second.tree,
+            add(pa_format("  ~ package {}: tree sha256:{} -> sha256:{}", name, g->second.tree,
                             w->second.tree));
     }
 
@@ -964,20 +964,20 @@ std::string diff_locks(const Lock& want, const Lock& got) {
         const auto w = want.modules.find(logical);
         const auto g = got.modules.find(logical);
         if (w == want.modules.end()) {
-            add(std::format("  - map {} -> {}/{} ({})", logical, g->second.package,
+            add(pa_format("  - map {} -> {}/{} ({})", logical, g->second.package,
                             g->second.module, quote(g->second.path)));
             continue;
         }
         if (g == got.modules.end()) {
-            add(std::format("  + map {} -> {}/{} ({})", logical, w->second.package,
+            add(pa_format("  + map {} -> {}/{} ({})", logical, w->second.package,
                             w->second.module, quote(w->second.path)));
             continue;
         }
         const std::string a =
-            std::format("{}/{} ({})", g->second.package, g->second.module, quote(g->second.path));
+            pa_format("{}/{} ({})", g->second.package, g->second.module, quote(g->second.path));
         const std::string b =
-            std::format("{}/{} ({})", w->second.package, w->second.module, quote(w->second.path));
-        if (a != b) add(std::format("  ~ map {}: {} -> {}", logical, a, b));
+            pa_format("{}/{} ({})", w->second.package, w->second.module, quote(w->second.path));
+        if (a != b) add(pa_format("  ~ map {}: {} -> {}", logical, a, b));
     }
 
     auto dep_key = [](const LockedDep& d) { return d.from + "\x1f" + d.to; };
@@ -996,17 +996,17 @@ std::string diff_locks(const Lock& want, const Lock& got) {
         const auto w = wdeps.find(key);
         const auto g = gdeps.find(key);
         if (w == wdeps.end()) {
-            add(std::format("  - dep {} -> {} (path={})", g->second->from, g->second->to,
+            add(pa_format("  - dep {} -> {} (path={})", g->second->from, g->second->to,
                             quote(g->second->path)));
             continue;
         }
         if (g == gdeps.end()) {
-            add(std::format("  + dep {} -> {} (path={})", w->second->from, w->second->to,
+            add(pa_format("  + dep {} -> {} (path={})", w->second->from, w->second->to,
                             quote(w->second->path)));
             continue;
         }
         if (w->second->path != g->second->path)
-            add(std::format("  ~ dep {} -> {}: path {} -> {}", w->second->from, w->second->to,
+            add(pa_format("  ~ dep {} -> {}: path {} -> {}", w->second->from, w->second->to,
                             quote(g->second->path), quote(w->second->path)));
     }
     return out;

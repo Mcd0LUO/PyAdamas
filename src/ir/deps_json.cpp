@@ -3,13 +3,13 @@
 
 #include <algorithm>
 #include <filesystem>
-#include <format>
 #include <string>
 #include <vector>
 
 #include "driver/modules.h"
 #include "ir/module.h"
 #include "common/target_abi.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 namespace {
@@ -26,7 +26,7 @@ std::string json_escape(const std::string& s) {
             case '\t': out += "\\t"; break;
             default:
                 if (c < 0x20) {
-                    out += std::format("\\u{:04x}", static_cast<unsigned>(c));
+                    out += pa_format("\\u{:04x}", static_cast<unsigned>(c));
                 } else {
                     out.push_back(static_cast<char>(c));
                 }
@@ -77,12 +77,12 @@ std::string module_graph_json(const Program& p, const std::string& root_abs,
     out += "{\n";
     out += "  \"format\": 1,\n";
     out += "  \"kind\": \"pyadamas-deps\",\n";
-    out += std::format("  \"compiler\": {{\"version\": \"{}\", \"module_format\": {}, "
+    out += pa_format("  \"compiler\": {{\"version\": \"{}\", \"module_format\": {}, "
                        "\"module_abi\": {}, \"module_version\": \"{}\", \"target\": \"{}\"}},\n",
                        json_escape(kCompilerVersion), kModuleFormatVersion, kModuleAbiVersion,
                        json_escape(module_version()), json_escape(target_abi().name));
-    out += std::format("  \"root\": \"{}\",\n", json_escape(root_rel));
-    out += std::format("  \"entry\": \"{}\",\n", json_escape(display_name(p.entry)));
+    out += pa_format("  \"root\": \"{}\",\n", json_escape(root_rel));
+    out += pa_format("  \"entry\": \"{}\",\n", json_escape(display_name(p.entry)));
     out += "  \"order\": [";
     for (std::size_t i = 0; i < p.order.size(); ++i) {
         if (i != 0) out += ", ";

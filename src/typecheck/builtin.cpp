@@ -1,6 +1,7 @@
 // typecheck/builtin.cpp —— 内置函数调用的类型分派
 #include "typecheck/typecheck.h"
 #include <cstdio>
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -43,11 +44,11 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
         if (n.starts_with("cast_")) {
             TypePtr to = cast_target_of(n);
             if (!to) {
-                err(c.line, c.col, std::format("unknown cast function '{}'", n));
+                err(c.line, c.col, pa_format("unknown cast function '{}'", n));
                 return t_unknown();
             }
             if (c.args.size() != 1 || !c.keywords.empty()) {
-                err(c.line, c.col, std::format("'{}' expects exactly 1 argument", n));
+                err(c.line, c.col, pa_format("'{}' expects exactly 1 argument", n));
                 return to;
             }
             TypePtr from = a.empty() ? t_unknown() : a[0];
@@ -56,16 +57,16 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
                 !(to->kind == TyKind::Big && from->kind == TyKind::Str)) {
                 // v1：只支持数值域之间的显式转换。str → 整数请先 int()。
                 err(c.args[0]->line, c.args[0]->col,
-                    std::format("cannot cast '{}' to '{}'", type_name(from), type_name(to)));
+                    pa_format("cannot cast '{}' to '{}'", type_name(from), type_name(to)));
             }
             return to;
         }
         auto need = [&](size_t lo, size_t hi) {
             if (a.size() < lo || a.size() > hi) {
                 err(c.line, c.col,
-                    std::format("'{}' expects {} argument{}, got {}", n,
+                    pa_format("'{}' expects {} argument{}, got {}", n,
                                 lo == hi ? std::to_string(lo)
-                                         : std::format("{}..{}", lo, hi),
+                                         : pa_format("{}..{}", lo, hi),
                                 hi == 1 ? "" : "s", a.size()));
                 return false;
             }
@@ -89,7 +90,7 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
                 }
                 if (kw.arg != "sep" && kw.arg != "end" && kw.arg != "file" && kw.arg != "flush") {
                     err(kw.value->line, kw.value->col,
-                        std::format("print() got an unexpected keyword argument '{}'", kw.arg));
+                        pa_format("print() got an unexpected keyword argument '{}'", kw.arg));
                     continue;
                 }
                 TypePtr kt = kwt[i];
@@ -107,7 +108,7 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
                 }
                 if (!is_unknown(kt) && (!kt || kt->kind != TyKind::Str))
                     err(kw.value->line, kw.value->col,
-                        std::format("print() '{}' must be a string, got '{}'", kw.arg,
+                        pa_format("print() '{}' must be a string, got '{}'", kw.arg,
                                     type_name(kt)));
             }
             return t_none();
@@ -116,7 +117,7 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
             if (a.size() != 1) return t_int();
             if (!is_unknown(a[0]) && a[0]->kind != TyKind::Str && a[0]->kind != TyKind::Bytes)
                 err(c.line, c.col,
-                    std::format("len_bytes() expects a str or bytes, got '{}'",
+                    pa_format("len_bytes() expects a str or bytes, got '{}'",
                                 type_name(a[0])));
             return t_int();
         }
@@ -124,14 +125,14 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
             if (!need(1, 1)) return t_none();
             if (!is_unknown(a[0]) && a[0] && a[0]->kind != TyKind::VThread)
                 err(c.line, c.col,
-                    std::format("join() expects a vthread handle, got '{}'", type_name(a[0])));
+                    pa_format("join() expects a vthread handle, got '{}'", type_name(a[0])));
             return t_none();
         }
         if (n == "sleep") {
             if (!need(1, 1)) return t_none();
             if (!is_unknown(a[0]) && a[0] && !is_int_like(a[0]))
                 err(c.line, c.col,
-                    std::format("sleep() expects milliseconds (int), got '{}'", type_name(a[0])));
+                    pa_format("sleep() expects milliseconds (int), got '{}'", type_name(a[0])));
             return t_none();
         }
         // 0.536：连续内存缓冲区（RC 管理，见 runtime/rt_buffer.c）。`buffer(n)`
@@ -146,7 +147,7 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
             }
             if (!is_unknown(a[0]) && !is_int_like(a[0]))
                 err(c.line, c.col,
-                    std::format("'{}' size must be int, got '{}'", n, type_name(a[0])));
+                    pa_format("'{}' size must be int, got '{}'", n, type_name(a[0])));
             {
                 TypePtr b = mk_buffer(n == "buffer_i32" ? t_int() : t_float());
                 b->celem = n == "buffer" ? CKind::Float
@@ -169,14 +170,14 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
                 a[0]->kind != TyKind::Class && a[0]->kind != TyKind::Deque &&
                 a[0]->kind != TyKind::StructTime && a[0]->kind != TyKind::Buffer)
                 err(c.line, c.col,
-                    std::format("object of type '{}' has no len()", type_name(a[0])));
+                    pa_format("object of type '{}' has no len()", type_name(a[0])));
             return t_int();
         }
         if (n == "range") {
             for (auto& t : a)
                 if (!is_unknown(t) && !is_int_like(t))
                     err(c.line, c.col,
-                        std::format("'range' argument must be int, got '{}'", type_name(t)));
+                        pa_format("'range' argument must be int, got '{}'", type_name(t)));
             // range 是惰性对象，不是列表：range(10**9) 不造十个亿元素。
             return mk_range(t_int());
         }
@@ -187,13 +188,13 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
                 if (TypePtr r = dunder_unary_ret("__abs__", a[0])) return r;
                 if (a[0]->cls && a[0]->cls->is_open()) return t_unknown();
                 err(c.line, c.col,
-                    std::format("bad operand type for abs(): '{}'", type_name(a[0])));
+                    pa_format("bad operand type for abs(): '{}'", type_name(a[0])));
                 return t_unknown();
             }
             if (!is_unknown(a[0]) && !is_num(a[0]) &&
                 (!a[0] || a[0]->kind != TyKind::Complex))
                 err(c.line, c.col,
-                    std::format("bad operand type for abs(): '{}'", type_name(a[0])));
+                    pa_format("bad operand type for abs(): '{}'", type_name(a[0])));
             if (a[0] && a[0]->kind == TyKind::Complex) return t_float();
             // 定宽整数按 C 的整数提升返回 int：abs(i8 的 -128) = 128，
             // 而不是在 i8 里回绕成 -128（abs 是函数，不是定宽运算）。
@@ -223,7 +224,7 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
                 auto e = iter_elem(a[0], c.line, c.col);
                 if (!is_unknown(e) && !is_num(e))
                     err(c.line, c.col,
-                        std::format("sum() over non-numeric '{}'", type_name(e)));
+                        pa_format("sum() over non-numeric '{}'", type_name(e)));
                 // 定宽元素按 C 的整数提升累加到 int（避免 u8 的 255+1 静默回绕）。
                 TypePtr res = is_num(e) ? (is_fixed_int(e) ? t_int() : e) : t_int();
                 // start 参数参与数值域提升：sum([], 0.5) 是 float。
@@ -271,15 +272,15 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
                                         a[0]->kind == TyKind::Range);
             if (container || (seq && !str_ok))
                 err(c.line, c.col,
-                    std::format("{}() argument must be a number or a string, not '{}'",
+                    pa_format("{}() argument must be a number or a string, not '{}'",
                                 n, type_name(a[0])));
         }
         if (n == "int") {
             if (a.size() > 2)
-                err(c.line, c.col, std::format("int() takes at most 2 arguments, got {}", a.size()));
+                err(c.line, c.col, pa_format("int() takes at most 2 arguments, got {}", a.size()));
             else if (a.size() == 2 && !is_unknown(a[0]) && (!a[0] || a[0]->kind != TyKind::Str))
                 err(c.line, c.col,
-                    std::format("int() can't convert non-string with explicit base: '{}'",
+                    pa_format("int() can't convert non-string with explicit base: '{}'",
                                 type_name(a[0])));
             if (a.size() == 1 && a[0] && a[0]->kind == TyKind::Big) return t_big();
             return t_int();
@@ -327,28 +328,28 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
             if (!need(1, 1)) return t_str();
             if (a[0] && a[0]->kind != TyKind::Str && a[0]->kind != TyKind::Unknown)
                 err(c.args[0]->line, c.args[0]->col,
-                    std::format("capwords() expects a string, got '{}'", type_name(a[0])));
+                    pa_format("capwords() expects a string, got '{}'", type_name(a[0])));
             return t_str();
         }
         if (n == "__pa_sha256") {
             if (!need(1, 1)) return t_bytes();
             if (a[0] && a[0]->kind != TyKind::Bytes && a[0]->kind != TyKind::Unknown)
                 err(c.args[0]->line, c.args[0]->col,
-                    std::format("sha256() expects bytes, got '{}'", type_name(a[0])));
+                    pa_format("sha256() expects bytes, got '{}'", type_name(a[0])));
             return t_bytes();
         }
         if (n == "__pa_sha256_hex") {
             if (!need(1, 1)) return t_str();
             if (a[0] && a[0]->kind != TyKind::Bytes && a[0]->kind != TyKind::Unknown)
                 err(c.args[0]->line, c.args[0]->col,
-                    std::format("sha256() expects bytes, got '{}'", type_name(a[0])));
+                    pa_format("sha256() expects bytes, got '{}'", type_name(a[0])));
             return t_str();
         }
         if (n == "__pa_b64encode") {
             if (!need(2, 2)) return t_bytes();
             if (a[0] && a[0]->kind != TyKind::Bytes && a[0]->kind != TyKind::Unknown)
                 err(c.args[0]->line, c.args[0]->col,
-                    std::format("b64encode() expects bytes, got '{}'", type_name(a[0])));
+                    pa_format("b64encode() expects bytes, got '{}'", type_name(a[0])));
             return t_bytes();
         }
         if (n == "__pa_any_items") {
@@ -381,7 +382,7 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
             if (!need(1, 1)) return t_bytes();
             if (a[0] && a[0]->kind != TyKind::Bytes && a[0]->kind != TyKind::Unknown)
                 err(c.args[0]->line, c.args[0]->col,
-                    std::format("b64decode() expects bytes, got '{}'", type_name(a[0])));
+                    pa_format("b64decode() expects bytes, got '{}'", type_name(a[0])));
             return t_bytes();
         }
         if (n == "repr") return t_str();
@@ -501,7 +502,7 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
                     // 有 setter 就允许，降级层走 setter 的虚调用。
                     if (!p->owner || p->setter < 0 ||
                         p->setter >= static_cast<int>(p->owner->methods.size()))
-                        err(c.line, c.col, std::format("property '{}' has no setter", *an));
+                        err(c.line, c.col, pa_format("property '{}' has no setter", *an));
                     return t_none();
                 }
                 if (!p->owner || p->getter < 0 ||
@@ -522,7 +523,7 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
             }
             if (ot->cls->method(*an) && n == "getattr") {
                 err(c.line, c.col,
-                    std::format("getattr() of method '{}' must be called with ()", *an));
+                    pa_format("getattr() of method '{}' must be called with ()", *an));
                 return t_unknown();
             }
             if (ot->cls->is_open()) return t_unknown();
@@ -535,7 +536,7 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
             // 的 getattr 也落运行期 dict，与直接读 args.x 同口径。
             if (n == "getattr" && ot->cls->needs_dict) return t_unknown();
             err(c.line, c.col,
-                std::format("'{}' object has no field '{}'", ot->cls->name, *an));
+                pa_format("'{}' object has no field '{}'", ot->cls->name, *an));
             return n == "getattr" ? t_unknown() : t_none();
         }
         if (n == "any" || n == "all") return t_bool();
@@ -581,7 +582,7 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
         }
         if (n == "complex") {
             if (a.size() > 2)
-                err(c.line, c.col, std::format("complex() takes at most 2 arguments, got {}", a.size()));
+                err(c.line, c.col, pa_format("complex() takes at most 2 arguments, got {}", a.size()));
             return t_complex();
         }
         if (n == "open") {
@@ -610,12 +611,12 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
                     if (k == kParams[p]) idx = p;
                 if (idx < 0) {
                     err(ve->line, ve->col,
-                        std::format("open() got an unexpected keyword argument '{}'", k));
+                        pa_format("open() got an unexpected keyword argument '{}'", k));
                     continue;
                 }
                 if (bound[static_cast<size_t>(idx)]) {
                     err(ve->line, ve->col,
-                        std::format("open() got multiple values for argument '{}'", k));
+                        pa_format("open() got multiple values for argument '{}'", k));
                     continue;
                 }
                 bound[static_cast<size_t>(idx)] = kwt[i];
@@ -631,7 +632,7 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
             if (bound[0] && !is_unknown(bound[0]) && bound[0]->kind != TyKind::Str &&
                 !is_int_like(bound[0]))
                 err(c.line, c.col,
-                    std::format("open() file must be a path string or file descriptor, got '{}'",
+                    pa_format("open() file must be a path string or file descriptor, got '{}'",
                                 type_name(bound[0])));
             if (!str_or_none(bound[1])) err(c.line, c.col, "open() mode must be a string");
             if (!int_like(bound[2]))
@@ -665,7 +666,7 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
                 return mk_dict(t_str(), t_unknown());
             if (!is_unknown(ot))
                 err(c.args[0]->line, c.args[0]->col,
-                    std::format("vars() argument must be a class instance, got '{}'",
+                    pa_format("vars() argument must be a class instance, got '{}'",
                                 type_name(ot)));
             return mk_dict(t_str(), t_unknown());
         }
@@ -675,7 +676,7 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
         }
         if (n == "super" ||
             n == "bytearray" || n == "object" || n == "complex" || n == "memoryview") {
-            unsupported.push_back(std::format("runtime builtin '{}'", n));
+            unsupported.push_back(pa_format("runtime builtin '{}'", n));
             if (n == "bytearray") return a.empty() ? t_unknown() : mk_list(t_unknown());
             if (n == "format") return t_str();
             return t_unknown();
@@ -683,7 +684,7 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
         if (n == "exec" || n == "eval" || n == "globals" || n == "locals" || n == "compile" ||
             n == "__import__") {
             // 只登记，不报错：能否支持由代码生成阶段决定，类型层面只能返回 unknown
-            unsupported.push_back(std::format("dynamic builtin '{}'", n));
+            unsupported.push_back(pa_format("dynamic builtin '{}'", n));
             return t_unknown();
         }
         if (n == "map" || n == "filter") {
@@ -694,7 +695,7 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
             if (a.empty()) return t_bytes();
             if (a.size() > 2) {
                 err(c.line, c.col,
-                    std::format("bytes() expects at most 2 arguments, got {}", a.size()));
+                    pa_format("bytes() expects at most 2 arguments, got {}", a.size()));
                 return t_bytes();
             }
             // 第二参是编码/错误（str/None）只影响语义，不影响类型；
@@ -711,7 +712,7 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
                 ok = true;  // bytes(str, encoding)：编码为 bytes
             if (!ok)
                 err(c.args[0]->line, c.args[0]->col,
-                    std::format("bytes() argument must be a bytes-like or iterable of int, got '{}'",
+                    pa_format("bytes() argument must be a bytes-like or iterable of int, got '{}'",
                                 type_name(at)));
             return t_bytes();
         }

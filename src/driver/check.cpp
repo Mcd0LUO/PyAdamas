@@ -21,6 +21,7 @@
 #include "ir/module.h"
 #include "syntax/parser.h"
 #include "typecheck/typecheck.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -112,7 +113,7 @@ pyadamas::ModuleInfoPtr check_build_info(pyadamas::TypeChecker& tc,
                         std::string decl_mod = k->imported() ? k->origin_module : runtime_name;
                         std::string decl_cls = k->imported() ? k->external_name() : k->name;
                         a.external_symbol = pyadamas::module_global_symbol(
-                            decl_mod, std::format("__pa_cattr_{}_{}", decl_cls, ca.name));
+                            decl_mod, pa_format("__pa_cattr_{}_{}", decl_cls, ca.name));
                     }
                     flat->class_attrs.push_back(std::move(a));
                 }

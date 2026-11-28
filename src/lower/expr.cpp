@@ -1,5 +1,6 @@
 // lower/expr.cpp —— 表达式降级：容器提升与公共入口
 #include "lower/impl.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -48,7 +49,7 @@ bool Lowerer::bad_elem(const TypePtr& from, const TypePtr& to) {
 VReg Lowerer::local_class_object(const std::string& name) {
     auto it = classes_.find(name);
     if (it == classes_.end()) {
-        err(0, 0, std::format("class '{}' is not available here", name));
+        err(0, 0, pa_format("class '{}' is not available here", name));
         return const_none();
     }
     TypePtr obj_ty = mk_class_obj(mk_class(it->second.get()));

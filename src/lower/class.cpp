@@ -4,6 +4,7 @@
 #include <cstdio>
 
 #include "opt/opt.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -18,7 +19,7 @@ int Lowerer::class_attr_global(const ClassInfo* owner, const std::string& name, 
             mod_.globals[static_cast<size_t>(gi)].ty = ty;
         return gi;
     }
-    std::string sym = std::format("__pa_cattr_{}_{}", owner->name, name);
+    std::string sym = pa_format("__pa_cattr_{}_{}", owner->name, name);
     int gi = global_idx_as(sym, ty);
     m.emplace(name, gi);
     return gi;
@@ -30,7 +31,7 @@ int Lowerer::class_attr_global(const ClassInfo* owner, const std::string& name, 
 int Lowerer::class_attr_decl_slot(const ClassAttrInfo* ca) {
     if (!ca->external_symbol.empty())
         return extern_global(ca->external_symbol,
-                             std::format("{}.{}", ca->owner ? ca->owner->name : "?",
+                             pa_format("{}.{}", ca->owner ? ca->owner->name : "?",
                                          ca->name),
                              ca->ty);
     return class_attr_global(ca->owner, ca->name, ca->ty);
@@ -49,7 +50,7 @@ Lowerer::ClassAttrStorage Lowerer::class_attr_storage(const ClassInfo* recv,
     }
     if (recv->cowed_attrs.count(ca->name)) {
         st.slot = class_attr_global(recv, ca->name, ca->ty);
-        std::string sym = std::format("__pa_cattr_own_{}_{}", recv->name, ca->name);
+        std::string sym = pa_format("__pa_cattr_own_{}_{}", recv->name, ca->name);
         st.flag = global_idx_as(sym, t_int());
         st.parent = class_attr_decl_slot(ca);
         return st;
@@ -247,7 +248,7 @@ void Lowerer::lower_classdef(ClassDef& c) {
         auto oit = slot_owner.find(slot);
         if (oit != slot_owner.end() && oit->second != key) {
             err(c.line, c.col,
-                std::format("method slot {} is used by both '{}' and '{}'", slot, oit->second,
+                pa_format("method slot {} is used by both '{}' and '{}'", slot, oit->second,
                             key));
             return;
         }
@@ -316,7 +317,7 @@ void Lowerer::lower_classdef(ClassDef& c) {
                 "only @staticmethod / @property method decorators are supported");
             continue;
         }
-        std::string label = std::format("{}_{}_{}", c.name, m.name, mod_.funcs.size());
+        std::string label = pa_format("{}_{}_{}", c.name, m.name, mod_.funcs.size());
         int fidx = compile_function_body(*m.def, m.sig, label, ci.get());
         if (m.decorated) {
             decorated_methods[m.name] = fidx;
@@ -339,7 +340,7 @@ void Lowerer::lower_classdef(ClassDef& c) {
             // 被更靠前的类（含本类自己）覆盖了，不重复编
             if (ci->method(km.name) != &km) continue;
             if (km.slot >= static_cast<int>(mod_.classes[cid].vtable.size())) continue;
-            std::string label = std::format("{}_{}_{}", c.name, km.name, mod_.funcs.size());
+            std::string label = pa_format("{}_{}_{}", c.name, km.name, mod_.funcs.size());
             int fidx = compile_function_body(*km.def, km.sig, label, ci.get());
             mod_.classes[cid].vtable[static_cast<size_t>(km.slot)] = fidx;
             if (km.slot < static_cast<int>(mod_.classes[cid].vtable_ext.size()))
@@ -502,7 +503,7 @@ void Lowerer::lower_classdef(ClassDef& c) {
                     VReg cell = cell_for_capture(meta->env[i].name);
                     if (cell == kNoReg) {
                         err(f.line, f.col,
-                            std::format("closure capture of '{}' is not available here",
+                            pa_format("closure capture of '{}' is not available here",
                                         meta->env[i].name));
                         continue;
                     }
@@ -716,7 +717,7 @@ int Lowerer::compile_ctor_wrapper(ClassDef& clsdef, const ClassInfoPtr& ci, int 
     TypePtr fty = new_ty(TyKind::Func);
     fty->fn = ctor;
 
-    std::string label = std::format("__pa_new_{}_{}", ci->name, mod_.funcs.size());
+    std::string label = pa_format("__pa_new_{}_{}", ci->name, mod_.funcs.size());
     IRFunction* wf = mod_.add_func(label);
     int widx = static_cast<int>(mod_.funcs.size()) - 1;
     wf->ret = cls_ty;
@@ -779,7 +780,7 @@ int Lowerer::compile_ctor_wrapper(ClassDef& clsdef, const ClassInfoPtr& ci, int 
             }
             else {
                 err(clsdef.line, clsdef.col,
-                    std::format("non-literal default of imported field '{}' is not supported yet",
+                    pa_format("non-literal default of imported field '{}' is not supported yet",
                                 f.name));
                 continue;
             }
@@ -799,7 +800,7 @@ int Lowerer::compile_ctor_wrapper(ClassDef& clsdef, const ClassInfoPtr& ci, int 
             if (r == kNoReg) {
                 // 构造包装函数没有源码位置，错误挂到类定义处。
                 err(clsdef.line, clsdef.col,
-                    std::format("decorated __init__ of '{}' has an incompatible signature",
+                    pa_format("decorated __init__ of '{}' has an incompatible signature",
                                 ci->name));
             }
         } else {

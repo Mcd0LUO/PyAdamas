@@ -2,13 +2,14 @@
 #include "lower/impl.h"
 
 #include "common/re_groups.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
 VReg Lowerer::lower_random_extra(const std::string& member, Call& c) {
     // choices 的 k 是关键字参数，其它几个不收关键字。
     if (!c.keywords.empty() && member != "choices") {
-        err(c.line, c.col, std::format("random.{}() does not take keyword arguments", member));
+        err(c.line, c.col, pa_format("random.{}() does not take keyword arguments", member));
     }
     auto iarg = [&](size_t i) {
         return coerce(expr(*c.args[i]), tc_.type_of(c.args[i].get()), t_int());
@@ -19,7 +20,7 @@ VReg Lowerer::lower_random_extra(const std::string& member, Call& c) {
     if (member == "randrange") {
         if (c.args.size() < 1 || c.args.size() > 3) {
             err(c.line, c.col,
-                std::format("random.randrange() takes 1 to 3 arguments, got {}", c.args.size()));
+                pa_format("random.randrange() takes 1 to 3 arguments, got {}", c.args.size()));
             return const_none();
         }
         VReg a = const_int(0);
@@ -62,7 +63,7 @@ VReg Lowerer::lower_random_extra(const std::string& member, Call& c) {
     if (member == "triangular") {
         if (c.args.size() < 2 || c.args.size() > 3) {
             err(c.line, c.col,
-                std::format("random.triangular() takes 2 or 3 arguments, got {}", c.args.size()));
+                pa_format("random.triangular() takes 2 or 3 arguments, got {}", c.args.size()));
             return const_none();
         }
         VReg lo = farg(0);
@@ -92,7 +93,7 @@ VReg Lowerer::lower_random_extra(const std::string& member, Call& c) {
         size_t want = member == "sample" ? 2 : 1;
         if (c.args.size() != want) {
             err(c.line, c.col,
-                std::format("random.{}() takes {} positional argument{}, got {}", member, want,
+                pa_format("random.{}() takes {} positional argument{}, got {}", member, want,
                             want == 1 ? "" : "s", c.args.size()));
             return const_none();
         }
@@ -134,7 +135,7 @@ VReg Lowerer::lower_random_extra(const std::string& member, Call& c) {
         push_temp(v);
         return v;
     }
-    err(c.line, c.col, std::format("random.{} is not supported", member));
+    err(c.line, c.col, pa_format("random.{} is not supported", member));
     return const_none();
 }
 
@@ -150,7 +151,7 @@ VReg Lowerer::stream_mode(Expr& e) {
 VReg Lowerer::lower_popen(Call& c) {
     if (c.args.size() != 1) {
         err(c.line, c.col,
-            std::format("subprocess.Popen() takes exactly one positional argument, got {}",
+            pa_format("subprocess.Popen() takes exactly one positional argument, got {}",
                         c.args.size()));
         return const_none();
     }
@@ -164,7 +165,7 @@ VReg Lowerer::lower_popen(Call& c) {
     } else {
         if (at && at->kind != TyKind::List && at->kind != TyKind::Unknown)
             err(c.args[0]->line, c.args[0]->col,
-                std::format("subprocess.Popen() expects a list of str or a str, got '{}'",
+                pa_format("subprocess.Popen() expects a list of str or a str, got '{}'",
                             type_name(at)));
         argv = expr(*c.args[0]);
     }
@@ -192,7 +193,7 @@ VReg Lowerer::lower_popen(Call& c) {
             expr(*kw.value);
         } else {
             err(kw.value->line, kw.value->col,
-                std::format("subprocess.Popen() got an unexpected keyword argument '{}'",
+                pa_format("subprocess.Popen() got an unexpected keyword argument '{}'",
                             kw.arg));
         }
     }
@@ -237,7 +238,7 @@ VReg Lowerer::lower_subprocess_run(Call& c) {
             cwd = (vt && vt->kind == TyKind::None) ? const_str("") : coerce(v, vt, t_str());
         } else {
             err(kw.value->line, kw.value->col,
-                std::format("subprocess.run() got an unexpected keyword argument '{}'",
+                pa_format("subprocess.run() got an unexpected keyword argument '{}'",
                             kw.arg));
         }
     }
@@ -259,7 +260,7 @@ VReg Lowerer::call_native(const std::string& module, const std::string& member, 
     }
     auto fn = native_fn(module, member);
     if (!fn) {
-        err(c.line, c.col, std::format("{}.{} is not a supported native function", module, member));
+        err(c.line, c.col, pa_format("{}.{} is not a supported native function", module, member));
         return const_none();
     }
     // random 里带 rng 首参的几个函数：参数在 lower_random_extra 里手工装配。
@@ -274,7 +275,7 @@ VReg Lowerer::call_native(const std::string& module, const std::string& member, 
     if (module == "time" && member == "strftime") {
         if (c.args.empty() || c.args.size() > 2) {
             err(c.line, c.col,
-                std::format("time.strftime() takes 1 or 2 arguments, got {}", c.args.size()));
+                pa_format("time.strftime() takes 1 or 2 arguments, got {}", c.args.size()));
             return const_none();
         }
         VReg f = coerce(expr(*c.args[0]), tc_.type_of(c.args[0].get()), t_str());
@@ -297,7 +298,7 @@ VReg Lowerer::call_native(const std::string& module, const std::string& member, 
     if (module == "os" && member == "makedirs") {
         if (c.args.empty() || c.args.size() > 2) {
             err(c.line, c.col,
-                std::format("os.makedirs() takes 1 or 2 arguments, got {}", c.args.size()));
+                pa_format("os.makedirs() takes 1 or 2 arguments, got {}", c.args.size()));
             return const_none();
         }
         VReg p = expr(*c.args[0]);
@@ -373,7 +374,7 @@ VReg Lowerer::call_native(const std::string& module, const std::string& member, 
 VReg Lowerer::lower_itertools(const std::string& member, Call& c) {
     if (!c.keywords.empty()) {
         err(c.line, c.col,
-            std::format("itertools.{}() does not take keyword arguments", member));
+            pa_format("itertools.{}() does not take keyword arguments", member));
     }
     // 把若干个列表实参装进一个临时 kind 0 列表，交给运行时的变参辅助函数。
     // kind 0 表示不持有元素引用：临时列表销毁时不会去 dec 源列表。
@@ -397,7 +398,7 @@ VReg Lowerer::lower_itertools(const std::string& member, Call& c) {
     if (member == "chain") {
         if (c.args.size() != 2) {
             err(c.line, c.col,
-                std::format("itertools.chain() expects 2 arguments, got {}", c.args.size()));
+                pa_format("itertools.chain() expects 2 arguments, got {}", c.args.size()));
             return const_none();
         }
         TypePtr rt = tc_.type_of(&c);
@@ -410,7 +411,7 @@ VReg Lowerer::lower_itertools(const std::string& member, Call& c) {
     if (member == "islice") {
         if (c.args.size() != 2 && c.args.size() != 3) {
             err(c.line, c.col,
-                std::format("itertools.islice() expects 2 or 3 arguments, got {}",
+                pa_format("itertools.islice() expects 2 or 3 arguments, got {}",
                             c.args.size()));
             return const_none();
         }
@@ -431,7 +432,7 @@ VReg Lowerer::lower_itertools(const std::string& member, Call& c) {
     if (member == "repeat") {
         if (c.args.size() != 2) {
             err(c.line, c.col,
-                std::format("itertools.repeat() expects 2 arguments, got {}", c.args.size()));
+                pa_format("itertools.repeat() expects 2 arguments, got {}", c.args.size()));
             return const_none();
         }
         TypePtr rt = tc_.type_of(&c);
@@ -455,7 +456,7 @@ VReg Lowerer::lower_itertools(const std::string& member, Call& c) {
                                            : c.args.size() == 2;
         if (!ok) {
             err(c.line, c.col,
-                std::format("itertools.{}() expects {} arguments, got {}", member,
+                pa_format("itertools.{}() expects {} arguments, got {}", member,
                             member == "permutations" ? "1 or 2" : "2", c.args.size()));
             return const_none();
         }
@@ -486,7 +487,7 @@ VReg Lowerer::lower_itertools(const std::string& member, Call& c) {
     if (member == "accumulate") {
         if (c.args.size() != 1) {
             err(c.line, c.col,
-                std::format("itertools.accumulate() expects 1 argument, got {}",
+                pa_format("itertools.accumulate() expects 1 argument, got {}",
                             c.args.size()));
             return const_none();
         }
@@ -499,7 +500,7 @@ VReg Lowerer::lower_itertools(const std::string& member, Call& c) {
         push_temp(out);
         return out;
     }
-    err(c.line, c.col, std::format("itertools.{} is not supported", member));
+    err(c.line, c.col, pa_format("itertools.{} is not supported", member));
     return const_none();
 }
 
@@ -520,7 +521,7 @@ VReg Lowerer::build_itemgetter(Call& c, TypePtr fty) {
     }
 
     // 合成 getter 函数：obj 是 unknown 参数，key 从闭包 env 的 cell 里读。
-    std::string label = std::format("__pa_itemgetter_{}", mod_.funcs.size());
+    std::string label = pa_format("__pa_itemgetter_{}", mod_.funcs.size());
     IRFunction* wf = mod_.add_func(label);
     int widx = static_cast<int>(mod_.funcs.size()) - 1;
     wf->ret = t_unknown();

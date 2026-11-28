@@ -1,5 +1,6 @@
 // lower/expr_container.cpp —— 列表/字典/集合/条件表达式构造
 #include "lower/impl.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -71,7 +72,7 @@ VReg Lowerer::lower_subscript(Subscript& s) {
             push_temp(v);
             return v;
         }
-        err(s.line, s.col, std::format("'{}' is not sliceable", type_name(ot)));
+        err(s.line, s.col, pa_format("'{}' is not sliceable", type_name(ot)));
         return const_none();
     }
 
@@ -154,7 +155,7 @@ VReg Lowerer::lower_subscript(Subscript& s) {
         VReg g = dunder_call(obj, ot, "__getitem__", {idx}, nullptr, &gtys);
         if (g != kNoReg) return g;
         err(s.line, s.col,
-            std::format("'{}' object is not subscriptable", type_name(ot)));
+            pa_format("'{}' object is not subscriptable", type_name(ot)));
         return const_none();
     }
     // 外层是 for k in range(len(a)) 且提示仍然有效：记下这条 IndexLoad，
@@ -307,7 +308,7 @@ VReg Lowerer::lower_list_like(std::vector<ExprPtr>& elts, TypePtr ty, bool is_tu
                     if (st_type && st_type->kind != TyKind::List &&
                         st_type->kind != TyKind::Tuple && st_type->kind != TyKind::Unknown) {
                         err(e->line, e->col,
-                            std::format("'*' unpacking expects a list, got '{}'",
+                            pa_format("'*' unpacking expects a list, got '{}'",
                                         type_name(st_type)));
                         return const_none();
                     }

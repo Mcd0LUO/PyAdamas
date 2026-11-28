@@ -3,6 +3,7 @@
 // C 互操作边界编组（gen_call_extern / gen_load_extern / gen_store_extern /
 // gen_ptr_load / gen_ptr_store）在 backend/cffi.cpp（P1 收尾拆分，纯移动）。
 #include "backend/impl.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -203,12 +204,12 @@ void AsmGen::gen_obj_new(const Inst& in) {
         // 实参按 ABI 位置装填：SysV 是 rdi/rsi/rdx，Win64 是 rcx/rdx/r8。
         // 写死 %rsi/%rdx 会让 Win64 的 dtor 收成 gcrel、release 收到垃圾。
         // 0.694：dtor/gcrel 移到类元数据（meta[8]/[9]），分配点不再传。
-        line(std::format("xorl {}, {}", reg32(arg_reg_i(1)), reg32(arg_reg_i(1))));
-        line(std::format("xorl {}, {}", reg32(arg_reg_i(2)), reg32(arg_reg_i(2))));
+        line(pa_format("xorl {}, {}", reg32(arg_reg_i(1)), reg32(arg_reg_i(1))));
+        line(pa_format("xorl {}, {}", reg32(arg_reg_i(2)), reg32(arg_reg_i(2))));
         spill_fp_slots();
         line("call pa_obj_new");
         reload_fp_slots();
-        line(std::format("leaq .Lvt{}(%rip), %rcx", in.imm));
+        line(pa_format("leaq .Lvt{}(%rip), %rcx", in.imm));
         line("movq %rcx, (%rax)");
         move_to(dst_op(in.dst), "%rax");
     }
@@ -217,7 +218,7 @@ void AsmGen::gen_field_load(const Inst& in) {
         emit2(MOp::kMovq, src_mop(in.a), kRax);
         if (ir_is_float(in.ty) && in.fwidth == 4) {
             // C float 字段：单精度装载后提升成 double（与 ptr[float32] 同口径）。
-            line(std::format("movss {}(%rax), %xmm0", in.imm));
+            line(pa_format("movss {}(%rax), %xmm0", in.imm));
             line("cvtss2sd %xmm0, %xmm0");
             emit2("movsd", "%xmm0", dst_op(in.dst));
             return;
@@ -231,9 +232,9 @@ void AsmGen::gen_field_load(const Inst& in) {
         } else if (in.fwidth == 2) {
             // MReg 表没有 16 位寄存器名，裸发射（与 ptr load 同口径）。
             if (in.ty && in.ty->kind == TyKind::I16)
-                line(std::format("movswq {}(%rax), %rax", in.imm));
+                line(pa_format("movswq {}(%rax), %rax", in.imm));
             else
-                line(std::format("movzwq {}(%rax), %rax", in.imm));
+                line(pa_format("movzwq {}(%rax), %rax", in.imm));
         } else if (in.fwidth == 4 && in.funsigned)
             emit2(MOp::kMovl, op_mem(kRax, in.imm), kEax);
         else if (in.fwidth == 4)
@@ -254,7 +255,7 @@ void AsmGen::gen_field_store(const Inst& in) {
             // C float 字段：double 先降成单精度再按 4 字节写回。
             emit2("movsd", src_op(in.b), "%xmm0");
             line("cvtsd2ss %xmm0, %xmm0");
-            line(std::format("movss %xmm0, {}(%rax)", in.imm));
+            line(pa_format("movss %xmm0, {}(%rax)", in.imm));
             return;
         }
         emit2(MOp::kMovq, src_mop(in.b), abi.scratch_field);
@@ -266,7 +267,7 @@ void AsmGen::gen_field_store(const Inst& in) {
             std::string r32 = reg32(abi.scratch_field);
             std::string w16 = r32[1] == 'e' ? "%" + r32.substr(2)
                                             : r32.substr(0, r32.size() - 1) + "w";
-            line(std::format("movw {}, {}(%rax)", w16, in.imm));
+            line(pa_format("movw {}, {}(%rax)", w16, in.imm));
         } else if (in.fwidth == 4)
             emit2(MOp::kMovl, mreg_from_name(reg32(abi.scratch_field)), op_mem(kRax, in.imm));
         else
@@ -478,7 +479,7 @@ void AsmGen::gen_call(const Inst& in) {
                     // 后面的 unknown 形参整体错位（错 tag → 错误堆性 RC）。
                     // tag_src 可能是内存操作数（槽 tag 字）→ move_to 走
                     // scratch，不能直接 emit 成 mem→mem 的 movq。
-                    move_to(MOperand(std::format("{}(%rsp)", base + 8 * k)),
+                    move_to(MOperand(pa_format("{}(%rsp)", base + 8 * k)),
                             MOperand(tag_src(in.args[i])));
                     ++k;
                 }
@@ -535,7 +536,7 @@ void AsmGen::gen_setjmp(const Inst& in) {
         // 用 _setjmp 而不是 setjmp：glibc 的 setjmp 每次都存信号掩码
         //（一次 rt_sigprocmask 系统调用），实测 117ns vs 2.5ns。
         // pyadamas 从不改信号掩码，没有要恢复的东西。
-        line(std::format("call {}", target_abi().setjmp_sym));
+        line(pa_format("call {}", target_abi().setjmp_sym));
         line("movslq %eax, %rax");
         emit2("movq", "%rax", dst_op(in.dst));
         // P2（type_tags）：longjmp 回到这里时清 tag 侧信道（理由同 landing pad）。
@@ -566,9 +567,9 @@ void AsmGen::gen_call_rt(const Inst& in) {
             const std::string& x = src_op(in.args[0]);
             // x 可能在内存里（栈槽），先装进 xmm 寄存器再比较。
             if (x.find('(') != std::string::npos)
-                line(std::format("movsd {}, %xmm0", x));
+                line(pa_format("movsd {}, %xmm0", x));
             else
-                line(std::format("movapd {}, %xmm0", x));
+                line(pa_format("movapd {}, %xmm0", x));
             line("xorpd %xmm1, %xmm1");
             line("comisd %xmm0, %xmm1");
             const std::string cold = fresh_label("sqrtneg");
@@ -686,7 +687,7 @@ void AsmGen::gen_call_rt(const Inst& in) {
         if (fn == RtFn::DictTryGet && in.args.size() == 2) {
             emit_arg(0, false, 0, src_mop(in.args[0]));
             emit_arg(1, false, 1, src_mop(in.args[1]));
-            line(std::format("leaq {}, {}", smem(static_cast<int>(in.idx)), arg_reg_i(2)));
+            line(pa_format("leaq {}, {}", smem(static_cast<int>(in.idx)), arg_reg_i(2)));
             spill_fp_slots();
             line("call pa_dict_try_get");
             reload_fp_slots();
@@ -699,7 +700,7 @@ void AsmGen::gen_call_rt(const Inst& in) {
         }
         gen_rt_args(in, fn);
         spill_fp_slots();
-        line(std::format("call {}", rt_name(fn)));
+        line(pa_format("call {}", rt_name(fn)));
         reload_fp_slots();
         if (!dst_unused(in)) {
             // 有些运行时入口**总是返回机器字**（%rax），哪怕静态类型是 float

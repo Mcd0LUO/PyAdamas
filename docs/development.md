@@ -68,6 +68,13 @@ ccache 全部失效、全量重编（-j8 两分钟以上）。0.728 起改成单
 - C++23 `import std;` 已试过并判负（0.729：全量 clean build 只快 3.3%、单 TU 1~7%，`-fmodules-ts`
   让 ccache 0% 可缓存，C 头/系统头在 import 之后会触发 GCC ICE）；不要作为提速方案。
   数据与坑清单见 [compile-speed.md](compile-speed.md) §10，复测脚本 `bash tools/import_std_probe.sh`。
+- **格式化统一用 `src/common/pa_format.h` 的 `pa_format`，不要用 `std::format`**：-O3 下只要一个 TU
+  出现一次 `std::format`，就要多付 ~3.5 s 优化税（0.730 收敛后全量 clean build 170→137 s）。
+  `tests/check_size.sh` 已禁止 src 里出现 `std::format(` / `#include <format>`（唯一例外
+  `src/common/pa_format.cpp`）。需要新 spec 时先扩 `pa_format_impl` 的快速路径或走 `std::vformat` 回退。
+- PCH（`-DPYADAMAS_PCH=ON`）只建议冷构建/CI 用：全量 −7.5%、单 TU −8~−18%；但 PCH 编译对
+  ccache **100% uncacheable**，本地编辑后重编会失去 ccache 命中（注释编辑 0.8 s→7.5 s，
+  公共头扇出 6 s→107 s），所以 `build/lead` 默认不开。数据见 compile-speed.md §11.4。
 
 
 ### 整程序产物缓存（0.478 落地，0.685 有界淘汰）

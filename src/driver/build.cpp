@@ -17,7 +17,6 @@
 #include <expected>
 #include <string_view>
 #include <filesystem>
-#include <format>
 #include <fstream>
 #include <functional>
 #include <map>
@@ -41,6 +40,7 @@
 #include "ir/module.h"
 #include "syntax/parser.h"
 #include "typecheck/typecheck.h"
+#include "common/pa_format.h"
 
 #ifndef PYADAMAS_RT_OBJ
 #define PYADAMAS_RT_OBJ "build/dev/rt.o"
@@ -476,20 +476,20 @@ bool visit_unit(Program& p, ModuleUnit& u, std::vector<ModuleUnit*>& stack) {
                 if (!cpya_nearby) cpya_nearby = has_cpya(d);
             if (cpya_nearby) {
                 report(u.path, u.source, req.line, req.col,
-                       std::format("'{}' is a C declaration file (.cpya): use "
+                       pa_format("'{}' is a C declaration file (.cpya): use "
                                    "'cimport {}' instead of 'import {}'",
                                    req.name, req.name, req.name));
                 return false;
             }
             report(u.path, u.source, req.line, req.col,
-                   std::format("cannot find module '{}'", req.name));
+                   pa_format("cannot find module '{}'", req.name));
             return false;
         }
         std::string canonical = canonical_path(found->path);
         // 单一数据源：随编译器分发的 stdlib 源必须在模块表里登记。
         if (!entry && path_under_stdlib(canonical)) {
             report(u.path, u.source, req.line, req.col,
-                   std::format("stdlib module '{}' is not registered in the builtin module table",
+                   pa_format("stdlib module '{}' is not registered in the builtin module table",
                                req.name));
             return false;
         }
@@ -498,7 +498,7 @@ bool visit_unit(Program& p, ModuleUnit& u, std::vector<ModuleUnit*>& stack) {
         if (it != p.units.end()) {
             if (it->second->path != canonical) {
                 report(u.path, u.source, req.line, req.col,
-                       std::format("module '{}' resolves to two different files", req.name));
+                       pa_format("module '{}' resolves to two different files", req.name));
                 return false;
             }
             dep = it->second.get();
@@ -549,14 +549,14 @@ bool assemble_object(const ModuleUnit& u, std::string& err) {
     {
         std::ofstream out(tmp_asm, std::ios::binary);
         if (!out) {
-            err = std::format("cannot write '{}'", u.asm_path);
+            err = pa_format("cannot write '{}'", u.asm_path);
             return false;
         }
         out << u.asm_text;
         if (!out) {
             out.close();
             std::filesystem::remove(tmp_asm, ec);
-            err = std::format("cannot write '{}'", u.asm_path);
+            err = pa_format("cannot write '{}'", u.asm_path);
             return false;
         }
     }
@@ -568,7 +568,7 @@ bool assemble_object(const ModuleUnit& u, std::string& err) {
     // 汇编器选项，直调 as 会直接失败。
     const char* extra = std::getenv("PYADAMAS_CC_FLAGS");
     const bool plain = (extra == nullptr || *extra == '\0');
-    std::string cmd = std::format("{} -o {} {}{}", (elf_target && plain) ? as_prefix() : "cc -c",
+    std::string cmd = pa_format("{} -o {} {}{}", (elf_target && plain) ? as_prefix() : "cc -c",
                                   shell_quote(tmp_obj), shell_quote(tmp_asm),
                                   cc_extra_flags());
     if (std::system(cmd.c_str()) != 0) {
@@ -581,7 +581,7 @@ bool assemble_object(const ModuleUnit& u, std::string& err) {
     if (ec) {
         std::filesystem::remove(tmp_obj, ec);
         std::filesystem::remove(tmp_asm, ec);
-        err = std::format("cannot write '{}'", u.obj_path);
+        err = pa_format("cannot write '{}'", u.obj_path);
         return false;
     }
     std::filesystem::rename(tmp_asm, u.asm_path, ec);
@@ -782,7 +782,7 @@ bool build_unit(Program& p, ModuleUnit& u, bool emit_object, bool entry_ir) {
                             std::string decl_cls = k->imported() ? k->external_name() : k->name;
                             a.external_symbol = pyadamas::module_global_symbol(
                                 decl_mod,
-                                std::format("__pa_cattr_{}_{}", decl_cls, ca.name));
+                                pa_format("__pa_cattr_{}_{}", decl_cls, ca.name));
                         }
                         flat->class_attrs.push_back(std::move(a));
                     }
@@ -797,7 +797,7 @@ bool build_unit(Program& p, ModuleUnit& u, bool emit_object, bool entry_ir) {
                             auto sit = slot_owner.find(slot);
                             if (sit != slot_owner.end() && sit->second != key) {
                                 report(u.path, u.source, 0, 0,
-                                       std::format("method slot {} of '{}' is used by both "
+                                       pa_format("method slot {} of '{}' is used by both "
                                                    "'{}' and '{}' (cross-module slot conflict)",
                                                    slot, name, sit->second, key));
                                 conflict = true;
@@ -881,7 +881,7 @@ bool build_unit(Program& p, ModuleUnit& u, bool emit_object, bool entry_ir) {
         auto bytes = pyadamas::encode_module_interface(*info);
         if (!bytes) {
             report(u.path, u.source, 0, 0,
-                   std::format("cannot encode module interface: {}", bytes.error()));
+                   pa_format("cannot encode module interface: {}", bytes.error()));
             return false;
         }
         auto iface_loader = [&p](const std::string& name) -> pyadamas::ModuleInfoPtr {
@@ -893,7 +893,7 @@ bool build_unit(Program& p, ModuleUnit& u, bool emit_object, bool entry_ir) {
         auto norm = pyadamas::decode_module_interface(*bytes, u.path, iface_loader);
         if (!norm) {
             report(u.path, u.source, 0, 0,
-                   std::format("cannot decode module interface: {}", norm.error()));
+                   pa_format("cannot decode module interface: {}", norm.error()));
             return false;
         }
         (*norm)->interface_hash = pyadamas::hex64(pyadamas::fnv1a64(*bytes));
@@ -980,7 +980,7 @@ bool build_unit(Program& p, ModuleUnit& u, bool emit_object, bool entry_ir) {
         auto bytes = pyadamas::encode_module_interface(*info);
         if (!bytes) {
             report(u.path, u.source, 1, 1,
-                   std::format("cannot export module interface: {}", bytes.error()));
+                   pa_format("cannot export module interface: {}", bytes.error()));
             return false;
         }
         info->interface_hash = pyadamas::hex64(pyadamas::fnv1a64(*bytes));
@@ -1109,7 +1109,7 @@ bool link_program(Program& p, const std::string& output) {
     std::string key;
     const bool cache_on = progcache_enabled() && !p.rebuild && elf_target;
     if (cache_on) {
-        std::string extra = std::format("target={}|toolchain={}|gc={}|asan={}|cc={}|args=",
+        std::string extra = pa_format("target={}|toolchain={}|gc={}|asan={}|cc={}|args=",
                                         target_abi().name, toolchain_id(), gc ? 1 : 0,
                                         g_use_asan_runtime ? 1 : 0, cc_extra_flags());
         for (auto& l : p.link_args) extra += l + "\x1f";

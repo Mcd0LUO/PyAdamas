@@ -3,6 +3,7 @@
 #include <cstdio>
 
 #include "cimport/native_sigs.h"  // 子模块属性链（os.path.*）的声明式签名
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -76,7 +77,7 @@ VReg Lowerer::lower_super_call(Attribute& at, Call& c) {
     }
     if (!m) {
         err(c.line, c.col,
-            std::format("super() has no method '{}' after class '{}'", at.attr, owner->name));
+            pa_format("super() has no method '{}' after class '{}'", at.attr, owner->name));
         return const_none();
     }
     if (m->kind == MethodKind::Normal && m->decorated) {
@@ -86,7 +87,7 @@ VReg Lowerer::lower_super_call(Attribute& at, Call& c) {
             (ca && ca->ty && ca->ty->kind == TyKind::Func) ? ca->ty->fn : nullptr;
         if (!ca || !winfo || !m->call_sig) {
             err(c.line, c.col,
-                std::format("decorated method '{}.{}' is not available here",
+                pa_format("decorated method '{}.{}' is not available here",
                             declaring ? declaring->name : owner->name, at.attr));
             return const_none();
         }
@@ -103,11 +104,11 @@ VReg Lowerer::lower_super_call(Attribute& at, Call& c) {
     }
     if (m->kind != MethodKind::Normal || m->decorated) {
         err(c.line, c.col,
-            std::format("super().{} is not a plain method", at.attr));
+            pa_format("super().{} is not a plain method", at.attr));
         return const_none();
     }
     if (!m->call_sig) {
-        err(c.line, c.col, std::format("super().{} has no known signature", at.attr));
+        err(c.line, c.col, pa_format("super().{} has no known signature", at.attr));
         return const_none();
     }
     auto cid = class_ids_.find(owner);
@@ -261,7 +262,7 @@ VReg Lowerer::lower_method_call(Attribute& at, Call& c) {
             if (it != mod->globals.end() && it->second && it->second->kind == TyKind::Func)
                 return call_native(mod->name, at.attr, c, it->second->fn);
             err(c.line, c.col,
-                std::format("module attribute '{}.{}' is not callable", n->id, at.attr));
+                pa_format("module attribute '{}.{}' is not callable", n->id, at.attr));
             return const_none();
         }
     }
@@ -311,7 +312,7 @@ VReg Lowerer::lower_method_call(Attribute& at, Call& c) {
             for (auto& ce : mod->classes)
                 if (ce.second.cls.get() == klass) return imported_class_object(ce.second);
         err(at.line, at.col,
-            std::format("class '{}' is not available for method dispatch", klass->name));
+            pa_format("class '{}' is not available for method dispatch", klass->name));
         return const_none();
     };
     auto emit_dynamic_method = [&](VReg cls_obj, const MethodInfo* m, bool pass_cls,
@@ -356,7 +357,7 @@ VReg Lowerer::lower_method_call(Attribute& at, Call& c) {
             const MethodInfo* m = cls->method(at.attr);
             if (!m) {
                 err(c.line, c.col,
-                    std::format("'{}' has no method '{}'", cls->name, at.attr));
+                    pa_format("'{}' has no method '{}'", cls->name, at.attr));
                 return const_none();
             }
             if (m->decorated) {
@@ -366,7 +367,7 @@ VReg Lowerer::lower_method_call(Attribute& at, Call& c) {
                     (ca && ca->ty && ca->ty->kind == TyKind::Func) ? ca->ty->fn : nullptr;
                 if (!ca) {
                     err(c.line, c.col,
-                        std::format("decorated method '{}.{}' is not available here",
+                        pa_format("decorated method '{}.{}' is not available here",
                                     cls->name, at.attr));
                     return const_none();
                 }
@@ -397,7 +398,7 @@ VReg Lowerer::lower_method_call(Attribute& at, Call& c) {
                 auto ncid = class_ids_.find(cls);
                 if (ncid == class_ids_.end()) {
                     err(c.line, c.col,
-                        std::format("method '{}.{}' is not available here", cls->name,
+                        pa_format("method '{}.{}' is not available here", cls->name,
                                     at.attr));
                     return const_none();
                 }
@@ -405,7 +406,7 @@ VReg Lowerer::lower_method_call(Attribute& at, Call& c) {
                 if (m->slot < 0 || m->slot >= static_cast<int>(nvt.size()) ||
                     nvt[static_cast<size_t>(m->slot)] < 0) {
                     err(c.line, c.col,
-                        std::format("method '{}.{}' was not compiled", cls->name, at.attr));
+                        pa_format("method '{}.{}' was not compiled", cls->name, at.attr));
                     return const_none();
                 }
                 std::vector<VReg> args = bind_args(c, m->sig, m->def);
@@ -455,7 +456,7 @@ VReg Lowerer::lower_method_call(Attribute& at, Call& c) {
             }
             if (m->kind != MethodKind::Static && m->kind != MethodKind::ClassMethod) {
                 err(c.line, c.col,
-                    std::format("'{}.{}' is an instance method; call it on an instance",
+                    pa_format("'{}.{}' is an instance method; call it on an instance",
                                 cls->name, at.attr));
                 return const_none();
             }
@@ -465,14 +466,14 @@ VReg Lowerer::lower_method_call(Attribute& at, Call& c) {
             auto cid = class_ids_.find(cls);
             if (cid == class_ids_.end()) {
                 err(c.line, c.col,
-                    std::format("static method '{}.{}' is not available here", cls->name,
+                    pa_format("static method '{}.{}' is not available here", cls->name,
                                 at.attr));
                 return const_none();
             }
             const auto& vt = mod_.classes[cid->second].vtable;
             if (m->slot < 0 || m->slot >= static_cast<int>(vt.size()) || vt[m->slot] < 0) {
                 err(c.line, c.col,
-                    std::format("static method '{}.{}' was not compiled", cls->name, at.attr));
+                    pa_format("static method '{}.{}' was not compiled", cls->name, at.attr));
                 return const_none();
             }
             std::vector<VReg> args = bind_args(c, m->call_sig, m->def);
@@ -494,12 +495,12 @@ VReg Lowerer::lower_method_call(Attribute& at, Call& c) {
             const MethodInfo* m = ic.cls->method(at.attr);
             if (!m) {
                 err(c.line, c.col,
-                    std::format("'{}' has no method '{}'", ic.cls->name, at.attr));
+                    pa_format("'{}' has no method '{}'", ic.cls->name, at.attr));
                 return const_none();
             }
             if (m->kind == MethodKind::Normal) {
                 err(c.line, c.col,
-                    std::format("'{}.{}' is an instance method; call it on an instance",
+                    pa_format("'{}.{}' is an instance method; call it on an instance",
                                 ic.cls->name, at.attr));
                 return const_none();
             }
@@ -545,11 +546,11 @@ VReg Lowerer::lower_method_call(Attribute& at, Call& c) {
     // 用户类的方法调用：从对象的 vtable 里取函数地址。槽号在编译期
     // 就定了，运行时只有一次间接跳转，不需要按名字查表。
     if (recv_ty && recv_ty->kind == TyKind::Class && recv_ty->cls) {
-        if (opt) recv = guard_not_none(recv, std::format("method '{}'", at.attr));
+        if (opt) recv = guard_not_none(recv, pa_format("method '{}'", at.attr));
         auto* m = recv_ty->cls->method(at.attr);
         if (!m) {
             err(c.line, c.col,
-                std::format("'{}' object has no method '{}'", recv_ty->cls->name, at.attr));
+                pa_format("'{}' object has no method '{}'", recv_ty->cls->name, at.attr));
             return const_none();
         }
         if (m->decorated) {
@@ -558,7 +559,7 @@ VReg Lowerer::lower_method_call(Attribute& at, Call& c) {
             const ClassAttrInfo* ca = recv_ty->cls->class_attr(at.attr);
             if (!ca) {
                 err(c.line, c.col,
-                    std::format("decorated method '{}' is not available here", at.attr));
+                    pa_format("decorated method '{}' is not available here", at.attr));
                 return const_none();
             }
             VReg fv = class_attr_load_dyn(recv, recv_ty->cls, ca);
@@ -669,7 +670,7 @@ VReg Lowerer::lower_method_call(Attribute& at, Call& c) {
     // None 检查。报错比让 pa_list_append 拿到 0 更可查。
     if (opt) {
         err(c.line, c.col,
-            std::format("method '{}' called on a maybe-None value; add a None check first",
+            pa_format("method '{}' called on a maybe-None value; add a None check first",
                         at.attr));
         return const_none();
     }
@@ -703,7 +704,7 @@ VReg Lowerer::lower_method_call(Attribute& at, Call& c) {
 
     if (recv_ty && is_int_like(recv_ty) && at.attr == "bit_length") return lower_method_int(c, recv);
 
-    err(c.line, c.col, std::format("method '{}' is not supported by the code generator yet",
+    err(c.line, c.col, pa_format("method '{}' is not supported by the code generator yet",
                                    at.attr));
     return const_none();
 }
@@ -760,12 +761,12 @@ VReg Lowerer::lower_cimport_call(Attribute& at, Call& c) {
             break;
         }
         err(c.line, c.col,
-            std::format("cimport '{}' has no function '{}'", n->id, at.attr));
+            pa_format("cimport '{}' has no function '{}'", n->id, at.attr));
         return const_none();
     }
     if (c.args.size() > ex->params.size() && !ex->varargs) {
         err(c.line, c.col,
-            std::format("'{}' takes {} arguments but {} were given", at.attr,
+            pa_format("'{}' takes {} arguments but {} were given", at.attr,
                         ex->params.size(), c.args.size()));
         return const_none();
     }
@@ -781,7 +782,7 @@ VReg Lowerer::lower_cimport_call(Attribute& at, Call& c) {
             if (ex->params[i].name != kw.arg) continue;
             if (srcs[i]) {
                 err(c.line, c.col,
-                    std::format("'{}' got multiple values for argument '{}'", at.attr, kw.arg));
+                    pa_format("'{}' got multiple values for argument '{}'", at.attr, kw.arg));
                 return const_none();
             }
             srcs[i] = kw.value.get();
@@ -790,14 +791,14 @@ VReg Lowerer::lower_cimport_call(Attribute& at, Call& c) {
         }
         if (!found) {
             err(c.line, c.col,
-                std::format("'{}' got an unexpected keyword argument '{}'", at.attr, kw.arg));
+                pa_format("'{}' got an unexpected keyword argument '{}'", at.attr, kw.arg));
             return const_none();
         }
     }
     for (size_t i = 0; i < srcs.size(); ++i) {
         if (!srcs[i]) {
             err(c.line, c.col,
-                std::format("'{}' missing required argument '{}'", at.attr,
+                pa_format("'{}' missing required argument '{}'", at.attr,
                             ex->params[i].name));
             return const_none();
         }
@@ -826,7 +827,7 @@ VReg Lowerer::lower_cimport_call(Attribute& at, Call& c) {
                 k = CKind::Int;
             } else {
                 err(srcs[i]->line, srcs[i]->col,
-                    std::format("varargs argument type '{}' is not supported", type_name(aty)));
+                    pa_format("varargs argument type '{}' is not supported", type_name(aty)));
             }
             if (k == CKind::OptStr) v = coerce(v, aty, t_str());
             cargs.push_back(static_cast<uint8_t>(k));
@@ -858,7 +859,7 @@ VReg Lowerer::lower_cimport_call(Attribute& at, Call& c) {
             if (StructInfo* st = tc_.struct_info(ex->params[i].ptr_struct)) {
                 if (struct_abi(st).mixed) {
                     err(srcs[i]->line, srcs[i]->col,
-                        std::format("struct '{}' 的同一个 8 字节块里混有 float32 与整数字段，"
+                        pa_format("struct '{}' 的同一个 8 字节块里混有 float32 与整数字段，"
                                     "SysV 按值传递要拆成两个寄存器类，暂不支持；"
                                     "改用它指针形态 ptr[{}]",
                                     st->name, st->name));
@@ -938,7 +939,7 @@ VReg Lowerer::lower_cimport_call(Attribute& at, Call& c) {
         if (StructInfo* st = tc_.struct_info(ex->ret_struct)) {
             if (struct_abi(st).mixed) {
                 err(c.line, c.col,
-                    std::format("struct '{}' 的同一个 8 字节块里混有 float32 与整数字段，"
+                    pa_format("struct '{}' 的同一个 8 字节块里混有 float32 与整数字段，"
                                 "按值返回的 ABI 尚未支持；请改用 ptr[{}] 返回",
                                 st->name, st->name));
                 return const_none();
@@ -984,7 +985,7 @@ VReg Lowerer::lower_method_value(Attribute& at) {
     TypePtr out_ty = tc_.type_of(&at);
     FuncInfoPtr sig = (out_ty && out_ty->kind == TyKind::Func) ? out_ty->fn : nullptr;
     if (!sig) {
-        err(at.line, at.col, std::format("method '{}' has no known signature", at.attr));
+        err(at.line, at.col, pa_format("method '{}' has no known signature", at.attr));
         return const_none();
     }
 
@@ -996,7 +997,7 @@ VReg Lowerer::lower_method_value(Attribute& at) {
         cls = class_receiver_cls(at, strip_optional(tc_.type_of(at.value.get())));
         if (!cls) {
             err(at.line, at.col,
-                std::format("method value '{}.{}' is not available here", at.attr, at.attr));
+                pa_format("method value '{}.{}' is not available here", at.attr, at.attr));
             return const_none();
         }
     } else {
@@ -1004,16 +1005,16 @@ VReg Lowerer::lower_method_value(Attribute& at) {
         recv_ty = strip_optional(raw);
         if (!recv_ty || recv_ty->kind != TyKind::Class || !recv_ty->cls) {
             err(at.line, at.col,
-                std::format("method value '{}' requires a class instance", at.attr));
+                pa_format("method value '{}' requires a class instance", at.attr));
             return const_none();
         }
         cls = recv_ty->cls;
         recv = expr(*at.value);
-        if (recv_ty != raw) recv = guard_not_none(recv, std::format("method '{}'", at.attr));
+        if (recv_ty != raw) recv = guard_not_none(recv, pa_format("method '{}'", at.attr));
     }
     const MethodInfo* m = cls->method(at.attr);
     if (!m) {
-        err(at.line, at.col, std::format("'{}' has no method '{}'", cls->name, at.attr));
+        err(at.line, at.col, pa_format("'{}' has no method '{}'", cls->name, at.attr));
         return const_none();
     }
     if (m->kind == MethodKind::ClassMethod && (!opts_.is_entry || !m->def)) {
@@ -1024,14 +1025,14 @@ VReg Lowerer::lower_method_value(Attribute& at) {
     bool decorated = m->kind == MethodKind::Normal && m->decorated;
     if (class_recv && m->kind == MethodKind::Normal) {
         err(at.line, at.col,
-            std::format("'{}.{}' is an instance method; take the value on an instance",
+            pa_format("'{}.{}' is an instance method; take the value on an instance",
                         cls->name, at.attr));
         return const_none();
     }
     const ClassAttrInfo* ca = decorated ? cls->class_attr(at.attr) : nullptr;
     if (decorated && !ca) {
         err(at.line, at.col,
-            std::format("decorated method '{}.{}' is not available here", cls->name, at.attr));
+            pa_format("decorated method '{}.{}' is not available here", cls->name, at.attr));
         return const_none();
     }
 
@@ -1042,13 +1043,13 @@ VReg Lowerer::lower_method_value(Attribute& at) {
         auto cid = class_ids_.find(cls);
         if (cid == class_ids_.end() || m->slot < 0) {
             err(at.line, at.col,
-                std::format("method value '{}.{}' is not available here", cls->name, at.attr));
+                pa_format("method value '{}.{}' is not available here", cls->name, at.attr));
             return const_none();
         }
         const auto& vt = mod_.classes[static_cast<size_t>(cid->second)].vtable;
         if (m->slot >= static_cast<int>(vt.size()) || vt[static_cast<size_t>(m->slot)] < 0) {
             err(at.line, at.col,
-                std::format("method '{}.{}' was not compiled", cls->name, at.attr));
+                pa_format("method '{}.{}' was not compiled", cls->name, at.attr));
             return const_none();
         }
         direct = vt[static_cast<size_t>(m->slot)];
@@ -1057,7 +1058,7 @@ VReg Lowerer::lower_method_value(Attribute& at) {
 
     int ncap = class_recv ? 0 : 1;
     TypePtr rty = sig->ret ? sig->ret : t_unknown();
-    IRFunction* wf = mod_.add_func(std::format("__pa_bound_{}_{}", m->name, mod_.funcs.size()));
+    IRFunction* wf = mod_.add_func(pa_format("__pa_bound_{}_{}", m->name, mod_.funcs.size()));
     int widx = static_cast<int>(mod_.funcs.size()) - 1;
     wf->ret = rty;
     push_frame(wf, nullptr);

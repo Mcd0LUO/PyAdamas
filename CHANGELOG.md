@@ -6,6 +6,34 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.730] - 2026-11-29
+
+> **开发速度：`std::format` 用点收敛为 `pa_format`，全量 clean build −19.4%（170.0→137.0 s）。**
+>
+> 根因（实测）：GCC 15 `-O3` 下，任何 TU 只要出现一次 `std::format`，就会实例化并**优化**整套格式化
+> 机器——最小 TU：只 include `<format>` 1.09 s，加一次 `std::format("{}", 1)` 变 4.55 s（其中
+> opt+generate **3.47 s / 76%**，模板实例化只 0.44 s），且是**每 TU 一次性固定税**（写 10 次不再涨）。
+> 项目 92 个 `.cpp` / 1167 处调用，合计 300+ CPU·秒。
+>
+> 改动：
+> 1. 新增 `src/common/pa_format.{h,cpp}`：调用点把参数归一化成 `FmtArg` 后调非模板 `pa_format_impl`；
+>    解析/格式化（及复杂 spec 的 `std::vformat` 回退）只在 helper 的一个 TU 里实例化一次。
+>    支持 `{}` / `{:x}` / `{:#x}` / `{:0Nx}` / `{:0No}` / `{:.Ng}` / `{:.Nf}` / `{:Ne}` / `{{ }}`。
+> 2. 1167 处 `std::format` → `pa_format`（97 文件）；`<format>` 只剩 helper TU 直接 include。
+> 3. `tests/check_size.sh` 加守卫：`src/` 禁止 `std::format(` / `#include <format>`。
+> 4. 等价性：142 项 `pa_format` vs `std::format` 对拍（INT64_MIN/MAX、hex/octal/zero-pad、
+>    double 最短表示、`.17g`、NaN/inf、float、string/char/bool、转义）全部一致；套件 603-0、
+>    difftest 546-0；编译器吞吐不变。
+>
+> 收益（-j8、ccache 关）：全量 clean build **170.0 → 137.0 s（−19.4%）**；单 TU `codegen.cpp`
+> 11.22→7.93 s（−29%）、`typecheck.cpp` 13.41→10.52 s（−22%）、`module.cpp` 10.74→7.63 s（−29%）；
+> 原本不用 format 的 `rc.cpp` 基本不变（3.39→3.37 s）。
+>
+> PCH 复测（0.730 数据，默认仍 OFF）：format 收敛后 PCH 仍能让全量 clean build 再 −7.5%
+>（137.0→126.7 s）、单 TU −8~−18%；但 `ccache` 对 PCH 编译 **100% uncacheable**，本地编辑后的
+> 重编会失去 ccache 命中（注释编辑 1 TU 0.76 s→7.5 s、公共头扇出 6.1 s→107 s），故只建议
+> 冷构建/CI 显式 `-DPYADAMAS_PCH=ON`。数据见 [docs/compile-speed.md](docs/compile-speed.md) §11。
+
 ## [0.729] - 2026-11-28
 
 > **开发速度：C++23 `import std;` 可行性 spike，判负归档（不落地）。**

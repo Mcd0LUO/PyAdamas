@@ -16,9 +16,9 @@
 #include <unordered_map>
 #include <vector>
 
-#include <format>
 
 #include "common/token.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -433,14 +433,14 @@ private:
                 else throw LexError("unexpected character after line continuation", line_, col());
                 return;
             default:
-                throw LexError(std::format("invalid character '{}'", printable(c)), line_, col());
+                throw LexError(pa_format("invalid character '{}'", printable(c)), line_, col());
         }
     }
 
     static std::string printable(char c) {
         unsigned char u = static_cast<unsigned char>(c);
         if (u >= 0x20 && u < 0x7F) return std::string(1, c);
-        return std::format("\\x{:02x}", u);
+        return pa_format("\\x{:02x}", u);
     }
 
     // ---- 标识符与关键字 ----
@@ -560,7 +560,7 @@ private:
             // 0b12 / 0o8 这类：数字本身合法，但紧跟的字符不是合法数字
             if (std::isalnum(static_cast<unsigned char>(peek())))
                 throw LexError(
-                    std::format("invalid digit '{}' in base-{} literal{}", peek(), base,
+                    pa_format("invalid digit '{}' in base-{} literal{}", peek(), base,
                                 peek() == 'L' || peek() == 'l'
                                     ? " (Python 2 long suffix is not supported)"
                                     : ""),

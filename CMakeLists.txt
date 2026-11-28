@@ -29,6 +29,7 @@ set(PYADAMAS_SOURCES
   src/backend/tag.cpp
   src/backend/impl.cpp
   src/common/target_abi.cpp
+  src/common/pa_format.cpp
   src/driver/util.cpp
   src/driver/link.cpp
   src/driver/build.cpp
@@ -323,7 +324,10 @@ add_executable(pyadamas ${PYADAMAS_SOURCES})
 if(PYADAMAS_PCH)
   # 只预编译标准库头（src/common/pch_std.h）。CMake 按 target 的编译 flags 为每个
   # 配置生成独立 PCH（dev/release 的 -O 各自匹配），不会重蹈跨 -O 复用
-  # 被 GCC 静默拒绝的覆辙。全量收益≈0、增量 -14~-18%，见 docs/compile-speed.md。
+  # 被 GCC 静默拒绝的覆辙。0.730 复测（format 收敛后）：全量 clean build -7.5%、
+  # 单 TU 重编 -8~-18%；但 PCH 编译对 ccache 不可缓存（实测 100% uncacheable），
+  # 会抵消 ccache 在日常编辑上的收益 —— 所以默认仍 OFF，冷构建/CI 可显式 -DPYADAMAS_PCH=ON。
+  # 数据见 docs/compile-speed.md §11。
   target_precompile_headers(pyadamas PRIVATE src/common/pch_std.h)
 endif()
 if(NOT PYADAMAS_MODULE_SCAN)

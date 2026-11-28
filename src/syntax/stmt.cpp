@@ -1,5 +1,6 @@
 // syntax/stmt.cpp —— 复合语句：if/while/for/try/with
 #include "syntax/parser.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -215,7 +216,7 @@ StmtPtr Parser::parse_structdef() {
             f.type = parse_namedexpr();
             if (check(Tok::NEWLINE) || check(Tok::SEMICOLON)) advance();
             else if (!check(Tok::DEDENT) && !check(Tok::END))
-                throw err(std::format("unexpected '{}' after field declaration",
+                throw err(pa_format("unexpected '{}' after field declaration",
                                       describe(cur())));
             skip_newlines();
             node->fields.push_back(std::move(f));

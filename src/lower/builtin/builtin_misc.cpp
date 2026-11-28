@@ -1,5 +1,6 @@
 // lower/builtin_misc.cpp —— 内置函数：IO、数值与内部工具
 #include "lower/impl.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -30,12 +31,12 @@ VReg Lowerer::lower_builtin_misc(const std::string& name, Call& c) {
             VReg v = expr(*kw.value);
             if (idx < 0) {
                 err(kw.value->line, kw.value->col,
-                    std::format("open() got an unexpected keyword argument '{}'", kw.arg));
+                    pa_format("open() got an unexpected keyword argument '{}'", kw.arg));
                 continue;
             }
             if (bound[static_cast<size_t>(idx)] != kNoReg) {
                 err(kw.value->line, kw.value->col,
-                    std::format("open() got multiple values for argument '{}'", kw.arg));
+                    pa_format("open() got multiple values for argument '{}'", kw.arg));
                 continue;
             }
             bound[static_cast<size_t>(idx)] = v;
@@ -129,7 +130,7 @@ VReg Lowerer::lower_builtin_misc(const std::string& name, Call& c) {
             VReg r = dunder_call(v, t, "__abs__", {}, want);
             if (r != kNoReg) return r;
             err(c.args[0]->line, c.args[0]->col,
-                std::format("bad operand type for abs(): '{}'",
+                pa_format("bad operand type for abs(): '{}'",
                             t->cls ? t->cls->name : "object"));
             return const_none();
         }

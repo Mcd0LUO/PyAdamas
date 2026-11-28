@@ -17,7 +17,6 @@
 #include <expected>
 #include <string_view>
 #include <filesystem>
-#include <format>
 #include <fstream>
 #include <functional>
 #include <map>
@@ -40,6 +39,7 @@
 #include "ir/module.h"
 #include "syntax/parser.h"
 #include "typecheck/typecheck.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -63,7 +63,7 @@ std::string cc_extra_flags() {
 }
 std::string cache_temp_path(const std::string& path, const char* ext) {
     static std::atomic<uint64_t> seq{0};
-    return std::format("{}.tmp.{}.{}{}", path, static_cast<long long>(::getpid()),
+    return pa_format("{}.tmp.{}.{}{}", path, static_cast<long long>(::getpid()),
                        seq.fetch_add(1, std::memory_order_relaxed), ext);
 }
 bool write_atomic(const std::string& path, const std::string& data) {
@@ -98,7 +98,7 @@ uint64_t file_digest(const char* path) {
 }
 std::string toolchain_id() {
     if (const char* over = std::getenv("PYADAMAS_TOOLCHAIN_ID"); over && over[0] != '\0')
-        return std::format("env:{}", over);
+        return pa_format("env:{}", over);
     static const std::string id = [] {
         // 运行时换了分配器调试版（PYADAMAS_CANARY/GUARD）时，同一份源码
         // 会链接出不同行为的目标程序；模块对象本身与运行时变体无关，但
@@ -106,7 +106,7 @@ std::string toolchain_id() {
         unsigned long long dbg = 0;
         if (debug_alloc_runtime_enabled())
             dbg = static_cast<unsigned long long>(file_digest(PYADAMAS_RT_DEBUG_OBJ));
-        return std::format("exe:{:016x}|rt:{:016x}|dbg:{:016x}|fmt:{}|abi:{}",
+        return pa_format("exe:{:016x}|rt:{:016x}|dbg:{:016x}|fmt:{}|abi:{}",
                            static_cast<unsigned long long>(file_digest("/proc/self/exe")),
                            static_cast<unsigned long long>(file_digest(PYADAMAS_RT_OBJ)),
                            dbg, pyadamas::kModuleFormatVersion,
@@ -189,7 +189,7 @@ bool read_gc_state(const std::string& root, uint64_t& entries, uint64_t& bytes) 
 bool write_gc_state(const std::string& root, uint64_t entries, uint64_t bytes) {
     std::error_code ec;
     fs::create_directories(root, ec);
-    return write_atomic(gc_state_path(root), std::format("{} {}\n", entries, bytes));
+    return write_atomic(gc_state_path(root), pa_format("{} {}\n", entries, bytes));
 }
 // 单个条目的字节数：文件=size；目录=递归求和（容忍扫描期间的变化）。
 uint64_t path_bytes(const fs::path& p) {

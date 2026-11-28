@@ -1,5 +1,6 @@
 // lower/import_misc.cpp —— functools/datetime/pathlib/json 的降级
 #include "lower/impl.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -46,7 +47,7 @@ bool Lowerer::json_desc(const TypePtr& t, std::string& out, int line, int col,
             }
             if (!kc) {
                 err(line, col,
-                    std::format("json dict keys must be str/int/float/bool/None, got '{}'",
+                    pa_format("json dict keys must be str/int/float/bool/None, got '{}'",
                                 type_name(t->sub[0])));
                 return false;
             }
@@ -81,7 +82,7 @@ bool Lowerer::json_desc(const TypePtr& t, std::string& out, int line, int col,
         }
         default:
             err(line, col,
-                std::format("json does not support type '{}'", type_name(t)));
+                pa_format("json does not support type '{}'", type_name(t)));
             return false;
     }
 }
@@ -222,7 +223,7 @@ VReg Lowerer::build_partial_wrapper(Call& c, VReg fnv, TypePtr fty,
     }
     if (plan.bound_params.empty()) return fnv;  // partial(f) 就是 f
 
-    std::string label = std::format("__pa_partial_{}_{}", fn->name, mod_.funcs.size());
+    std::string label = pa_format("__pa_partial_{}_{}", fn->name, mod_.funcs.size());
     IRFunction* wf = mod_.add_func(label);
     int widx = static_cast<int>(mod_.funcs.size()) - 1;
     TypePtr rty = fn->ret ? fn->ret : t_unknown();
@@ -333,7 +334,7 @@ VReg Lowerer::build_lru_wrapper(const std::string& base, VReg fnv, TypePtr fty,
                   t->kind == TyKind::Unknown;
         if (!ok) {
             err(line, col,
-                std::format("@lru_cache parameter '{}' has unsupported key type '{}'",
+                pa_format("@lru_cache parameter '{}' has unsupported key type '{}'",
                             fn_param_name(fn, i), type_name(t)));
             return fnv;
         }
@@ -341,7 +342,7 @@ VReg Lowerer::build_lru_wrapper(const std::string& base, VReg fnv, TypePtr fty,
     TypePtr rty = fn->ret ? fn->ret : t_unknown();
     TypePtr root_ty = mk_dict(fn_param_ty(fn, 0), t_unknown());
 
-    std::string label = std::format("__pa_lru_{}_{}", base, mod_.funcs.size());
+    std::string label = pa_format("__pa_lru_{}_{}", base, mod_.funcs.size());
     IRFunction* wf = mod_.add_func(label);
     int widx = static_cast<int>(mod_.funcs.size()) - 1;
     wf->ret = rty;
@@ -492,7 +493,7 @@ VReg Lowerer::lower_functools(const std::string& member, Call& c) {
         }
         if (c.args.size() < 2 || c.args.size() > 3) {
             err(c.line, c.col,
-                std::format("functools.reduce() expects 2 or 3 arguments, got {}",
+                pa_format("functools.reduce() expects 2 or 3 arguments, got {}",
                             c.args.size()));
             return const_none();
         }
@@ -500,7 +501,7 @@ VReg Lowerer::lower_functools(const std::string& member, Call& c) {
         if (ft && ft->kind != TyKind::Func && ft->kind != TyKind::BoundMethod &&
             ft->kind != TyKind::Unknown) {
             err(c.args[0]->line, c.args[0]->col,
-                std::format("functools.reduce() expects a function, got '{}'", type_name(ft)));
+                pa_format("functools.reduce() expects a function, got '{}'", type_name(ft)));
             return const_none();
         }
         TypePtr rt = tc_.type_of(&c);
@@ -594,14 +595,14 @@ VReg Lowerer::lower_functools(const std::string& member, Call& c) {
         for (auto& kw : c.keywords) expr(*kw.value);
         return const_none();
     }
-    err(c.line, c.col, std::format("functools.{} is not supported", member));
+    err(c.line, c.col, pa_format("functools.{} is not supported", member));
     return const_none();
 }
 
 VReg Lowerer::lower_datetime(const std::string& member, Call& c) {
     // timedelta 收同名关键字参数，其它构造函数不收。
     if (!c.keywords.empty() && member != "timedelta") {
-        err(c.line, c.col, std::format("datetime.{}() does not take keyword arguments", member));
+        err(c.line, c.col, pa_format("datetime.{}() does not take keyword arguments", member));
     }
     if (member == "timedelta") {
         TypePtr tdty = tc_.type_of(&c);
@@ -614,7 +615,7 @@ VReg Lowerer::lower_datetime(const std::string& member, Call& c) {
         for (int i = 0; i < 7; ++i) vals[i] = const_int(0);
         if (c.args.size() > 7) {
             err(c.line, c.col,
-                std::format("datetime.timedelta() takes at most 7 arguments, got {}",
+                pa_format("datetime.timedelta() takes at most 7 arguments, got {}",
                             c.args.size()));
         }
         for (size_t i = 0; i < c.args.size() && i < 7; ++i) {
@@ -627,14 +628,14 @@ VReg Lowerer::lower_datetime(const std::string& member, Call& c) {
                 if (kw.arg == kParams[i]) idx = i;
             if (idx < 0) {
                 err(kw.value->line, kw.value->col,
-                    std::format("datetime.timedelta() got an unexpected keyword argument '{}'",
+                    pa_format("datetime.timedelta() got an unexpected keyword argument '{}'",
                                 kw.arg));
                 expr(*kw.value);
                 continue;
             }
             if (set[idx]) {
                 err(kw.value->line, kw.value->col,
-                    std::format("datetime.timedelta() got multiple values for argument '{}'",
+                    pa_format("datetime.timedelta() got multiple values for argument '{}'",
                                 kw.arg));
                 expr(*kw.value);
                 continue;
@@ -668,7 +669,7 @@ VReg Lowerer::lower_datetime(const std::string& member, Call& c) {
     if (!rt || rt->kind != TyKind::DateTime) rt = new_ty(TyKind::DateTime);
     if (member == "now" || member == "today") {
         if (!c.args.empty())
-            err(c.line, c.col, std::format("datetime.{}() takes no arguments", member));
+            err(c.line, c.col, pa_format("datetime.{}() takes no arguments", member));
         VReg v = call_runtime(RtFn::DateTimeNow, rt, {const_int(member == "today" ? 1 : 0)});
         push_temp(v);
         return v;
@@ -709,7 +710,7 @@ VReg Lowerer::lower_datetime(const std::string& member, Call& c) {
         push_temp(v);
         return v;
     }
-    err(c.line, c.col, std::format("datetime.{} is not supported", member));
+    err(c.line, c.col, pa_format("datetime.{} is not supported", member));
     return const_none();
 }
 
@@ -730,7 +731,7 @@ VReg Lowerer::lower_pathlib(const std::string& member, Call& c) {
         push_temp(v);
         return v;
     }
-    err(c.line, c.col, std::format("pathlib.{} is not supported", member));
+    err(c.line, c.col, pa_format("pathlib.{} is not supported", member));
     return const_none();
 }
 
@@ -738,12 +739,12 @@ VReg Lowerer::lower_json(const std::string& member, Call& c) {
     // dumps 收 indent= / sort_keys= / ensure_ascii= / separators= / allow_nan=，
     // 其它几个不收关键字。
     if (!c.keywords.empty() && member != "dumps" && member != "dump") {
-        err(c.line, c.col, std::format("json.{}() does not take keyword arguments", member));
+        err(c.line, c.col, pa_format("json.{}() does not take keyword arguments", member));
     }
     if (member == "dumps") {
         if (c.args.size() != 1) {
             err(c.line, c.col,
-                std::format("json.dumps() expects 1 positional argument, got {}", c.args.size()));
+                pa_format("json.dumps() expects 1 positional argument, got {}", c.args.size()));
             return const_none();
         }
         // indent 用 INT64_MIN 哨兵表示 None（紧凑）；0/负数是「换行不缩进」，
@@ -780,7 +781,7 @@ VReg Lowerer::lower_json(const std::string& member, Call& c) {
                 seps = expr(*kw.value);
             } else {
                 err(kw.value->line, kw.value->col,
-                    std::format("json.dumps() got an unexpected keyword argument '{}'", kw.arg));
+                    pa_format("json.dumps() got an unexpected keyword argument '{}'", kw.arg));
             }
         }
         auto bin = [&](BinKind k, VReg a, VReg b) {
@@ -807,7 +808,7 @@ VReg Lowerer::lower_json(const std::string& member, Call& c) {
     if (member == "dump") {
         if (c.args.size() != 2) {
             err(c.line, c.col,
-                std::format("json.dump() expects 2 positional arguments, got {}", c.args.size()));
+                pa_format("json.dump() expects 2 positional arguments, got {}", c.args.size()));
             return const_none();
         }
         VReg indent = const_int(INT64_MIN);
@@ -823,7 +824,7 @@ VReg Lowerer::lower_json(const std::string& member, Call& c) {
                 }
             } else {
                 err(kw.value->line, kw.value->col,
-                    std::format("json.dump() got an unexpected keyword argument '{}'", kw.arg));
+                    pa_format("json.dump() got an unexpected keyword argument '{}'", kw.arg));
             }
         }
         TypePtr vt = tc_.type_of(c.args[0].get());
@@ -837,7 +838,7 @@ VReg Lowerer::lower_json(const std::string& member, Call& c) {
     if (member == "load") {
         if (c.args.size() != 1) {
             err(c.line, c.col,
-                std::format("json.load() expects 1 positional argument, got {}", c.args.size()));
+                pa_format("json.load() expects 1 positional argument, got {}", c.args.size()));
             return const_none();
         }
         // 返回 unknown：CPython 的 load 返回类型本来就是动态的（没有 sample 参数）。
@@ -847,7 +848,7 @@ VReg Lowerer::lower_json(const std::string& member, Call& c) {
     if (member == "loads") {
         if (c.args.size() != 2) {
             err(c.line, c.col,
-                std::format("json.loads() expects 2 arguments (text, sample), got {}",
+                pa_format("json.loads() expects 2 arguments (text, sample), got {}",
                             c.args.size()));
             return const_none();
         }
@@ -867,7 +868,7 @@ VReg Lowerer::lower_json(const std::string& member, Call& c) {
     if (member == "parse") {
         if (c.args.size() != 1) {
             err(c.line, c.col,
-                std::format("json.parse() expects 1 argument, got {}", c.args.size()));
+                pa_format("json.parse() expects 1 argument, got {}", c.args.size()));
             return const_none();
         }
         VReg text = expr(*c.args[0]);
@@ -881,7 +882,7 @@ VReg Lowerer::lower_json(const std::string& member, Call& c) {
     if (member == "stringify") {
         if (c.args.size() != 1) {
             err(c.line, c.col,
-                std::format("json.stringify() expects 1 argument, got {}",
+                pa_format("json.stringify() expects 1 argument, got {}",
                             c.args.size()));
             return const_none();
         }
@@ -918,7 +919,7 @@ VReg Lowerer::lower_json(const std::string& member, Call& c) {
             if (member != name) continue;
             if (c.args.size() != info.nargs) {
                 err(c.line, c.col,
-                    std::format("json.{}() expects {} argument{}, got {}", name,
+                    pa_format("json.{}() expects {} argument{}, got {}", name,
                                 info.nargs, info.nargs == 1 ? "" : "s",
                                 c.args.size()));
                 return const_none();
@@ -951,7 +952,7 @@ VReg Lowerer::lower_json(const std::string& member, Call& c) {
             return r;
         }
     }
-    err(c.line, c.col, std::format("json.{} is not supported", member));
+    err(c.line, c.col, pa_format("json.{} is not supported", member));
     return const_none();
 }
 

@@ -10,6 +10,7 @@
 // 搬走就是真调用。
 
 #include "backend/impl.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -77,7 +78,7 @@ void AsmGen::emit_type_func(const std::string& n) {
 }
 
 void AsmGen::emit_size_func(const std::string& n) {
-    if (target_abi().gnu_cfi) directive(std::format(".size {}, .-{}", n, n));
+    if (target_abi().gnu_cfi) directive(pa_format(".size {}, .-{}", n, n));
 }
 
 void AsmGen::emit_gnu_stack_note() {

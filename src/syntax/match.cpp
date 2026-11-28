@@ -3,6 +3,7 @@
 
 #include <optional>
 #include <unordered_set>
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -28,9 +29,9 @@ static std::optional<std::string> pattern_key_id(Expr& e) {
         // 归一化必须在**取负之后**：-0.0 与 0.0 是同一个键（否则 {:.17g}
         // 会给出 "-0" 与 "0"，判重失效）。
         if (x == 0.0) x = 0.0;
-        return std::format("n:{:.17g}", x);
+        return pa_format("n:{:.17g}", x);
     };
-    auto i64key = [&](int64_t v) { return std::format("n:{}", neg ? -v : v); };
+    auto i64key = [&](int64_t v) { return pa_format("n:{}", neg ? -v : v); };
     auto bigkey = [&](const std::string& v) {
         // 十进制串加减号；Big 与 float 的等值（1e20 vs 10**20）不判重。
         if (neg) return v.empty() || v[0] == '-' ? std::string("n:") + v.substr(v[0] == '-')
@@ -45,8 +46,8 @@ static std::optional<std::string> pattern_key_id(Expr& e) {
         case Constant::CK::Float: return num(c.f);
         case Constant::CK::Str: return neg ? std::nullopt : std::optional<std::string>("s:" + c.s);
         case Constant::CK::Complex:
-            if (!neg) return std::format("c:{:.17g},{:.17g}", 0.0, c.im);
-            return std::format("c:{:.17g},{:.17g}", 0.0, -c.im);
+            if (!neg) return pa_format("c:{:.17g},{:.17g}", 0.0, c.im);
+            return pa_format("c:{:.17g},{:.17g}", 0.0, -c.im);
         default: return std::nullopt;
     }
 }

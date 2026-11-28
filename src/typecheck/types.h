@@ -3,7 +3,6 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <format>
 #include <functional>
 #include <memory>
 #include <optional>

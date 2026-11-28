@@ -1,6 +1,7 @@
 // lower/stmt_for.cpp —— for 的各个形态（range/enumerate/zip/序列）
 #include "lower/impl.h"
 #include "lower/idiom.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -412,7 +413,7 @@ void Lowerer::lower_for_seq(For& f) {
         VReg it = dunder_call(seq, seq_ty, "__iter__", {}, nullptr);
         if (it == kNoReg) {
             err(f.iter->line, f.iter->col,
-                std::format("cannot iterate over '{}' (no usable __iter__)",
+                pa_format("cannot iterate over '{}' (no usable __iter__)",
                             type_name(seq_ty)));
             return;
         }
@@ -433,7 +434,7 @@ void Lowerer::lower_for_seq(For& f) {
                     seq_ty->kind != TyKind::Str && seq_ty->kind != TyKind::Dict &&
                     seq_ty->kind != TyKind::Set)) {
         err(f.iter->line, f.iter->col,
-            std::format("cannot iterate over '{}' in the code generator", type_name(seq_ty)));
+            pa_format("cannot iterate over '{}' in the code generator", type_name(seq_ty)));
         return;
     }
 

@@ -14,6 +14,7 @@
 // 定义 __eq__ 无 __hash__ → unhashable（lower_builtin_reflect 既有规则自动
 // 生效）；__eq__ 只与同类实例比（isinstance 守卫），异类返回 False。
 #include "typecheck/typecheck.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -137,7 +138,7 @@ bool body_has_method(const ClassDef& c, const std::string& name) {
 void TypeChecker::expand_dataclass(ClassDef& c, ClassInfoPtr& cls) {
     const int line = c.line, col = c.col;
     auto reject = [&](const std::string& msg) {
-        err(line, col, std::format("dataclass '{}': {} (lang-gaps v1)", c.name, msg));
+        err(line, col, pa_format("dataclass '{}': {} (lang-gaps v1)", c.name, msg));
     };
 
     // ── 装饰器形态：单个 @dataclass / @dataclasses.dataclass / @dataclass(...) ──

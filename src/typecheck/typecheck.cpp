@@ -6,6 +6,7 @@
 #include <deque>
 
 #include "ir/module.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -318,7 +319,7 @@ void TypeChecker::declare(const std::string& name, TypePtr ty, int line, int col
                 seen[name] = {ty, line};
             } else if (!assignable(sit->second.first, ty)) {
                 err(line, col,
-                    std::format("cannot assign '{}' to '{}' variable '{}' "
+                    pa_format("cannot assign '{}' to '{}' variable '{}' "
                                 "(annotated at line {})",
                                 type_name(ty), type_name(sit->second.first), name,
                                 sit->second.second));
@@ -372,7 +373,7 @@ void TypeChecker::declare(const std::string& name, TypePtr ty, int line, int col
             }
             if (!assigning_none && !assignable(sym.ty, ty))
                 err(line, col,
-                    std::format("cannot assign '{}' to '{}' variable '{}'", type_name(ty),
+                    pa_format("cannot assign '{}' to '{}' variable '{}'", type_name(ty),
                                 type_name(sym.ty), name));
             return;
         }
@@ -412,7 +413,7 @@ void TypeChecker::declare(const std::string& name, TypePtr ty, int line, int col
             bool float_mix = (sym.ty->kind == TyKind::Float) != (ty->kind == TyKind::Float);
             if (float_mix && !(num(sym.ty) && num(ty))) {
                 err(line, col,
-                    std::format("variable '{}' holds '{}', cannot rebind to '{}' "
+                    pa_format("variable '{}' holds '{}', cannot rebind to '{}' "
                                 "(a slot cannot hold both a float and a non-numeric value; "
                                 "annotate the variable if the types are intentional)",
                                 name, type_name(sym.ty), type_name(ty)));
@@ -1186,7 +1187,7 @@ void TypeChecker::err_member(const std::string& module, const std::string& name,
         err(line, col, msg);
         return;
     }
-    err(line, col, std::format("module '{}' has no attribute '{}'", module, name));
+    err(line, col, pa_format("module '{}' has no attribute '{}'", module, name));
 }
 
 }  // namespace pyadamas

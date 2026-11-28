@@ -1,12 +1,13 @@
 // lower/import_stdlib.cpp —— operator 与 collections 的降级
 #include "lower/impl.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
 VReg Lowerer::lower_operator(const std::string& member, Call& c) {
     if (!c.keywords.empty())
         err(c.line, c.col,
-            std::format("operator.{}() does not take keyword arguments", member));
+            pa_format("operator.{}() does not take keyword arguments", member));
     TypePtr rt = tc_.type_of(&c);
     auto argty = [&](size_t i) { return tc_.type_of(c.args[i].get()); };
     auto eval_all = [&]() {
@@ -53,7 +54,7 @@ VReg Lowerer::lower_operator(const std::string& member, Call& c) {
                                                  : "object";
         call_void(raise_rt(RtFn::Raise),
                   {const_str("TypeError"),
-                   const_str(std::format("'{}' object cannot be interpreted as an integer", what))});
+                   const_str(pa_format("'{}' object cannot be interpreted as an integer", what))});
         return const_int(0);
     }
     // setitem(obj, key, value) / delitem(obj, key)：静态类型能定的按类型直接
@@ -64,7 +65,7 @@ VReg Lowerer::lower_operator(const std::string& member, Call& c) {
         size_t want = is_set ? 3 : 2;
         if (c.args.size() != want) {
             eval_all();
-            err(c.line, c.col, std::format("operator.{}() expects {} arguments", member, want));
+            err(c.line, c.col, pa_format("operator.{}() expects {} arguments", member, want));
             return const_none();
         }
         VReg o = expr(*c.args[0]);
@@ -85,10 +86,10 @@ VReg Lowerer::lower_operator(const std::string& member, Call& c) {
             // 标量（int/float/bool/None）走通用路径是 "does not support item deletion"。
             bool str_like = tk == TyKind::Tuple || tk == TyKind::Str || tk == TyKind::Bytes;
             std::string msg = is_set
-                ? std::format("'{}' object does not support item assignment", name)
+                ? pa_format("'{}' object does not support item assignment", name)
                 : (str_like
-                       ? std::format("'{}' object doesn't support item deletion", name)
-                       : std::format("'{}' object does not support item deletion", name));
+                       ? pa_format("'{}' object doesn't support item deletion", name)
+                       : pa_format("'{}' object does not support item deletion", name));
             call_void(raise_rt(RtFn::Raise), {const_str("TypeError"), const_str(msg)});
             return const_none();
         }
@@ -142,7 +143,7 @@ VReg Lowerer::lower_operator(const std::string& member, Call& c) {
     if (auto it = kBin.find(member); it != kBin.end()) {
         if (c.args.size() != 2) {
             err(c.line, c.col,
-                std::format("operator.{}() expects 2 arguments, got {}", member,
+                pa_format("operator.{}() expects 2 arguments, got {}", member,
                             c.args.size()));
             eval_all();
             return const_none();
@@ -154,7 +155,7 @@ VReg Lowerer::lower_operator(const std::string& member, Call& c) {
         if ((lt && (lt->kind == TyKind::DateTime || lt->kind == TyKind::TimeDelta)) ||
             (rty && (rty->kind == TyKind::DateTime || rty->kind == TyKind::TimeDelta))) {
             err(c.line, c.col,
-                std::format("operator.{}() does not support datetime/timedelta yet",
+                pa_format("operator.{}() does not support datetime/timedelta yet",
                             member));
             return const_none();
         }
@@ -182,14 +183,14 @@ VReg Lowerer::lower_operator(const std::string& member, Call& c) {
         if (rt && (rt->kind == TyKind::List || rt->kind == TyKind::Tuple ||
                    rt->kind == TyKind::Set || rt->kind == TyKind::Dict)) {
             err(c.line, c.col,
-                std::format("operator.{}() on '{}' is not supported by the code generator "
+                pa_format("operator.{}() on '{}' is not supported by the code generator "
                             "yet",
                             member, type_name(rt)));
             return const_none();
         }
         if (rt && rt->kind == TyKind::Str && member != "add" && member != "concat") {
             err(c.line, c.col,
-                std::format("operator.{}() on 'str' is not supported", member));
+                pa_format("operator.{}() on 'str' is not supported", member));
             return const_none();
         }
         if (rt && rt->kind == TyKind::Float) {
@@ -206,7 +207,7 @@ VReg Lowerer::lower_operator(const std::string& member, Call& c) {
     if (auto it = kCmp.find(member); it != kCmp.end()) {
         if (c.args.size() != 2) {
             err(c.line, c.col,
-                std::format("operator.{}() expects 2 arguments, got {}", member,
+                pa_format("operator.{}() expects 2 arguments, got {}", member,
                             c.args.size()));
             eval_all();
             return const_bool(false);
@@ -259,7 +260,7 @@ VReg Lowerer::lower_operator(const std::string& member, Call& c) {
     if (member == "is_" || member == "is_not") {
         if (c.args.size() != 2) {
             err(c.line, c.col,
-                std::format("operator.{}() expects 2 arguments, got {}", member,
+                pa_format("operator.{}() expects 2 arguments, got {}", member,
                             c.args.size()));
             eval_all();
             return const_bool(false);
@@ -283,7 +284,7 @@ VReg Lowerer::lower_operator(const std::string& member, Call& c) {
     if (member == "truth" || member == "not_") {
         if (c.args.size() != 1) {
             err(c.line, c.col,
-                std::format("operator.{}() expects 1 argument, got {}", member,
+                pa_format("operator.{}() expects 1 argument, got {}", member,
                             c.args.size()));
             eval_all();
             return const_bool(false);
@@ -300,7 +301,7 @@ VReg Lowerer::lower_operator(const std::string& member, Call& c) {
     if (member == "neg" || member == "pos" || member == "abs" || member == "invert") {
         if (c.args.size() != 1) {
             err(c.line, c.col,
-                std::format("operator.{}() expects 1 argument, got {}", member,
+                pa_format("operator.{}() expects 1 argument, got {}", member,
                             c.args.size()));
             eval_all();
             return const_none();
@@ -317,7 +318,7 @@ VReg Lowerer::lower_operator(const std::string& member, Call& c) {
             VReg r = dunder_call(v, t, dn, {}, want);
             if (r != kNoReg) return r;
             err(c.args[0]->line, c.args[0]->col,
-                std::format("bad operand type for operator.{}(): '{}'", member,
+                pa_format("bad operand type for operator.{}(): '{}'", member,
                             t->cls ? t->cls->name : "object"));
             return const_none();
         }
@@ -348,7 +349,7 @@ VReg Lowerer::lower_operator(const std::string& member, Call& c) {
     if (member == "contains") {
         if (c.args.size() != 2) {
             err(c.line, c.col,
-                std::format("operator.contains() expects 2 arguments, got {}",
+                pa_format("operator.contains() expects 2 arguments, got {}",
                             c.args.size()));
             eval_all();
             return const_bool(false);
@@ -381,14 +382,14 @@ VReg Lowerer::lower_operator(const std::string& member, Call& c) {
             item = coerce(item, ity, t_int());
             return call_runtime(RtFn::RangeContains, t_bool(), {cont, item});
         }
-        err(c.line, c.col, std::format("operator.contains() on '{}' is not supported",
+        err(c.line, c.col, pa_format("operator.contains() on '{}' is not supported",
                                        type_name(ct)));
         return const_bool(false);
     }
     // getitem
     if (c.args.size() != 2) {
         err(c.line, c.col,
-            std::format("operator.getitem() expects 2 arguments, got {}", c.args.size()));
+            pa_format("operator.getitem() expects 2 arguments, got {}", c.args.size()));
         eval_all();
         return const_none();
     }
@@ -413,7 +414,7 @@ VReg Lowerer::lower_operator(const std::string& member, Call& c) {
         return def(rt, std::move(in));
     }
     err(c.line, c.col,
-        std::format("operator.getitem() on '{}' is not supported", type_name(ot)));
+        pa_format("operator.getitem() on '{}' is not supported", type_name(ot)));
     return const_none();
 }
 
@@ -421,12 +422,12 @@ VReg Lowerer::lower_collections(const std::string& member, Call& c) {
     // deque 收 maxlen= 关键字，其它几个不收。
     if (!c.keywords.empty() && member != "deque") {
         err(c.line, c.col,
-            std::format("collections.{}() does not take keyword arguments", member));
+            pa_format("collections.{}() does not take keyword arguments", member));
     }
     if (member == "defaultdict") {
         if (c.args.size() > 2) {
             err(c.line, c.col,
-                std::format("collections.defaultdict() expects at most 2 arguments, got {}",
+                pa_format("collections.defaultdict() expects at most 2 arguments, got {}",
                             c.args.size()));
             return const_none();
         }
@@ -446,7 +447,7 @@ VReg Lowerer::lower_collections(const std::string& member, Call& c) {
                 else {
                     expr(*c.args[0]);
                     err(c.args[0]->line, c.args[0]->col,
-                        std::format("collections.defaultdict() factory '{}' is not supported",
+                        pa_format("collections.defaultdict() factory '{}' is not supported",
                                     n->id));
                 }
             } else if (none && none->ck == Constant::CK::None) {
@@ -473,7 +474,7 @@ VReg Lowerer::lower_collections(const std::string& member, Call& c) {
     if (member == "Counter") {
         if (c.args.size() != 1) {
             err(c.line, c.col,
-                std::format("collections.Counter() expects 1 argument, got {}",
+                pa_format("collections.Counter() expects 1 argument, got {}",
                             c.args.size()));
             return const_none();
         }
@@ -507,7 +508,7 @@ VReg Lowerer::lower_collections(const std::string& member, Call& c) {
                 maxlen = coerce(expr(*kw.value), tc_.type_of(kw.value.get()), t_int());
             } else {
                 err(kw.value->line, kw.value->col,
-                    std::format("collections.deque() got an unexpected keyword argument '{}'",
+                    pa_format("collections.deque() got an unexpected keyword argument '{}'",
                                 kw.arg));
             }
         }
@@ -536,7 +537,7 @@ VReg Lowerer::lower_collections(const std::string& member, Call& c) {
         push_temp(v);
         return v;
     }
-    err(c.line, c.col, std::format("collections.{} is not supported", member));
+    err(c.line, c.col, pa_format("collections.{} is not supported", member));
     return const_none();
 }
 

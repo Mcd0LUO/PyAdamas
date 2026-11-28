@@ -7,7 +7,7 @@
 
 #include <cstdio>
 #include <cstdlib>
-#include <format>
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -83,7 +83,7 @@ void TypeChecker::check_mi_layout(const ClassDef& c, const ClassInfo* self, Clas
         bool covered = bo != cls->base_field_offsets.end() && bo->second > 0;
         if (covered || !moved) continue;
         err(c.line, c.col,
-            std::format("base '{}' of '{}' is not the primary base and its methods "
+            pa_format("base '{}' of '{}' is not the primary base and its methods "
                         "access instance fields; put {} first or make it a stateless "
                         "mixin (see docs/mi-layout.md)",
                         eb->name, cls->name, eb->name));

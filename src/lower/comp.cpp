@@ -1,5 +1,6 @@
 // lower/comp.cpp —— 推导式降级（list/set/dict/生成器/异步）
 #include "lower/impl.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -314,7 +315,7 @@ VReg Lowerer::lower_comp(Expr& e) {
                           sty->kind == TyKind::Set || sty->kind == TyKind::Range);
         if (!ok) {
             err(g.iter->line, g.iter->col,
-                std::format("cannot iterate over '{}' in a comprehension", type_name(sty)));
+                pa_format("cannot iterate over '{}' in a comprehension", type_name(sty)));
             return;
         }
         TypePtr ety = t_unknown();

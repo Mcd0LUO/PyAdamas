@@ -4,6 +4,7 @@
 // 这条路径：没有 .cpya 声明，参数种类按实参静态类型推断，返回种类按
 // 调用点推断/标注。契约是 ctypes 式的——调用方对 ABI 负责。
 #include "lower/impl.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -64,7 +65,7 @@ VReg Lowerer::lower_c_lazy_call(Call& c, const std::string& symbol, VReg handle)
         CKind k = lazy_arg_kind(aty);
         if (k == CKind::None) {
             err(ap->line, ap->col,
-                std::format("cannot infer C ABI for argument of type '{}' to '{}'; "
+                pa_format("cannot infer C ABI for argument of type '{}' to '{}'; "
                             "annotate it or use cimport with a .cpya declaration",
                             type_name(aty), symbol));
             return const_none();

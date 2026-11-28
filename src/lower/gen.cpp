@@ -1,5 +1,6 @@
 // lower/gen.cpp —— 生成器/协程：yield 与 for 生成器
 #include "lower/impl.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -262,7 +263,7 @@ VReg Lowerer::lower_yield_from(YieldFrom& y) {
         // 归一化后已经是可迭代序列：继续走下面的下标路径。
     } else if (!is_seq(vt)) {
         err(y.value->line, y.value->col,
-            std::format("cannot 'yield from' '{}'", type_name(vt)));
+            pa_format("cannot 'yield from' '{}'", type_name(vt)));
         return result;
     }
 

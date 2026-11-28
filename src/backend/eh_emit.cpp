@@ -14,10 +14,10 @@
 #include "backend/eh_emit.h"
 
 #include <cstdint>
-#include <format>
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include "common/pa_format.h"
 
 namespace pyadamas {
 namespace {
@@ -167,10 +167,10 @@ void emit_eh_func_directives(std::string& out, const EhFuncPlan& plan) {
     if (plan.ranges.empty()) return;
     // 0x9b = indirect|pcrel|sdata4：操作数必须是 DW.ref 指针槽，不能是函数本体
     //（直接写 pa_personality 汇编和链接都不报错，运行期 SIGSEGV）。
-    line(out, std::format(".cfi_personality {:#x}, {}",
+    line(out, pa_format(".cfi_personality {:#x}, {}",
                           static_cast<unsigned>(kEhPeIndirectPcrelSdata4), kEhDwrefLabel));
     // 0x1b = pcrel|sdata4：指到本文件 .gcc_except_table 里的 .LLSDA<N>。
-    line(out, std::format(".cfi_lsda {:#x}, {}", static_cast<unsigned>(kEhPePcrelSdata4),
+    line(out, pa_format(".cfi_lsda {:#x}, {}", static_cast<unsigned>(kEhPePcrelSdata4),
                           indexed(".LLSDA", plan.lsda_index)));
 }
 
@@ -195,7 +195,7 @@ void emit_eh_lsda(std::string& out, const EhFuncPlan& plan) {
         if (handler_form) ttype_off = ttype_table_offset(cs_len, action_count);
     }
 
-    out += std::format("\n# ---- LSDA {}：{} ----\n", n,
+    out += pa_format("\n# ---- LSDA {}：{} ----\n", n,
                        handler_form
                            ? "catch-all 形态（ttype=0x9b + TType null 项 + filter=1）"
                            : "cleanup 形态（ttype=0xff，无 action/TType 表）");
@@ -204,45 +204,45 @@ void emit_eh_lsda(std::string& out, const EhFuncPlan& plan) {
     label(out, indexed(".LLSDA", n));
 
     // ── header：lpstart_enc | ttype_enc | [ttype_off] | call_site_enc | call_site_len ──
-    line(out, std::format(".byte {:#x}", static_cast<unsigned>(kEhPeOmit)));  // LPStart = 函数起点
+    line(out, pa_format(".byte {:#x}", static_cast<unsigned>(kEhPeOmit)));  // LPStart = 函数起点
     if (handler_form) {
-        line(out, std::format(".byte {:#x}",
+        line(out, pa_format(".byte {:#x}",
                               static_cast<unsigned>(kEhPeIndirectPcrelSdata4)));  // TType enc
         if (labels) {
-            line(out, std::format(".uleb128 {}-{}", indexed(".LLSDATT", n), indexed(".LLSDATTD", n)));
+            line(out, pa_format(".uleb128 {}-{}", indexed(".LLSDATT", n), indexed(".LLSDATTD", n)));
             label(out, indexed(".LLSDATTD", n));
         } else {
-            line(out, std::format(".uleb128 {}", ttype_off));  // 指向 TType 表末尾
+            line(out, pa_format(".uleb128 {}", ttype_off));  // 指向 TType 表末尾
         }
     } else {
         // ttype_encoding = 0xff ⇒ TType 偏移字段整段消失（header 少一个 uleb）。
-        line(out, std::format(".byte {:#x}", static_cast<unsigned>(kEhPeOmit)));
+        line(out, pa_format(".byte {:#x}", static_cast<unsigned>(kEhPeOmit)));
     }
-    line(out, std::format(".byte {:#x}", static_cast<unsigned>(kEhPeUleb128)));  // call-site enc
+    line(out, pa_format(".byte {:#x}", static_cast<unsigned>(kEhPeUleb128)));  // call-site enc
     if (labels) {
-        line(out, std::format(".uleb128 {}-{}", indexed(".LLSDACSE", n), indexed(".LLSDACSB", n)));
+        line(out, pa_format(".uleb128 {}-{}", indexed(".LLSDACSE", n), indexed(".LLSDACSB", n)));
         label(out, indexed(".LLSDACSB", n));
     } else {
-        line(out, std::format(".uleb128 {}", cs_len));  // 字节数，不是条目数
+        line(out, pa_format(".uleb128 {}", cs_len));  // 字节数，不是条目数
     }
 
     // ── call-site 表：每条 range 四个字段（start, length, landing_pad, action）──
     for (size_t i = 0; i < plan.ranges.size(); ++i) {
         const EhRange& r = plan.ranges[i];
         if (labels) {
-            line(out, std::format(".uleb128 {}-{}", r.begin_label, plan.func_label));
-            line(out, std::format(".uleb128 {}-{}", r.end_label, r.begin_label));
+            line(out, pa_format(".uleb128 {}-{}", r.begin_label, plan.func_label));
+            line(out, pa_format(".uleb128 {}-{}", r.end_label, r.begin_label));
             if (r.lp_label != nullptr)
-                line(out, std::format(".uleb128 {}-{}", r.lp_label, plan.func_label));
+                line(out, pa_format(".uleb128 {}-{}", r.lp_label, plan.func_label));
             else
                 line(out, ".uleb128 0");  // 0 = 该区间没有 landing pad
         } else {
-            line(out, std::format(".uleb128 {}", r.begin_off));
-            line(out, std::format(".uleb128 {}",
+            line(out, pa_format(".uleb128 {}", r.begin_off));
+            line(out, pa_format(".uleb128 {}",
                                   static_cast<uint32_t>(r.end_off - r.begin_off)));
-            line(out, std::format(".uleb128 {}", r.lp_off));
+            line(out, pa_format(".uleb128 {}", r.lp_off));
         }
-        line(out, std::format(".uleb128 {}", actions[i]));
+        line(out, pa_format(".uleb128 {}", actions[i]));
     }
     label(out, indexed(".LLSDACSE", n));  // action 表起点（也是标签模式长度的右端）
 
@@ -266,7 +266,7 @@ void emit_eh_dwref(std::string& out) {
     line(out, ".section .data.rel.local,\"aw\",@progbits");
     line(out, ".align 8");
     label(out, kEhDwrefLabel);
-    line(out, std::format(".quad {}", kEhPersonalitySymbol));
+    line(out, pa_format(".quad {}", kEhPersonalitySymbol));
 }
 
 }  // namespace pyadamas

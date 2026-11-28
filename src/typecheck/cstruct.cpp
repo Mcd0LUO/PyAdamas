@@ -6,6 +6,7 @@
 #include <set>
 
 #include "ir/module.h"
+#include "common/pa_format.h"
 
 
 namespace pyadamas {
@@ -14,7 +15,7 @@ namespace pyadamas {
 
 void TypeChecker::build_struct(StructDef& s) {
         if (structs_.count(s.name)) {
-            err(s.line, s.col, std::format("struct '{}' is already defined", s.name));
+            err(s.line, s.col, pa_format("struct '{}' is already defined", s.name));
             return;
         }
         auto info = std::make_unique<StructInfo>();
@@ -27,7 +28,7 @@ void TypeChecker::build_struct(StructDef& s) {
         for (auto& f : s.fields) {
             if (info->field(f.name)) {
                 err(f.line, f.col,
-                    std::format("duplicate field '{}' in struct '{}'", f.name, s.name));
+                    pa_format("duplicate field '{}' in struct '{}'", f.name, s.name));
                 continue;
             }
             auto* nm = dynamic_cast<Name*>(f.type.get());

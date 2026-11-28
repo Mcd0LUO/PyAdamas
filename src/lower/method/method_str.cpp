@@ -1,12 +1,13 @@
 // lower/method_str.cpp —— str / bytes 的方法调用降级
 #include "lower/impl.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
 VReg Lowerer::lower_method_str(Attribute& at, Call& c, VReg recv) {
     if (!c.keywords.empty()) {
         err(c.line, c.col,
-            std::format("str.{}() does not take keyword arguments", at.attr));
+            pa_format("str.{}() does not take keyword arguments", at.attr));
         return const_none();
     }
     auto need_str = [&](size_t i) -> VReg {
@@ -14,7 +15,7 @@ VReg Lowerer::lower_method_str(Attribute& at, Call& c, VReg recv) {
         TypePtr t = tc_.type_of(c.args[i].get());
         if (!t || (t->kind != TyKind::Str && t->kind != TyKind::Bytes))
             err(c.args[i]->line, c.args[i]->col,
-                std::format("str.{}() expects a string argument", at.attr));
+                pa_format("str.{}() expects a string argument", at.attr));
         return v;
     };
     auto need_int = [&](size_t i, int64_t def) -> VReg {
@@ -33,9 +34,9 @@ VReg Lowerer::lower_method_str(Attribute& at, Call& c, VReg recv) {
     auto arg_count = [&](size_t lo, size_t hi) {
         if (c.args.size() >= lo && c.args.size() <= hi) return true;
         err(c.line, c.col,
-            std::format("str.{}() takes {} argument(s)", at.attr,
+            pa_format("str.{}() takes {} argument(s)", at.attr,
                         lo == hi ? std::to_string(lo)
-                                 : std::format("{}..{}", lo, hi)));
+                                 : pa_format("{}..{}", lo, hi)));
         return false;
     };
     auto emit_op = [&](StrOp op, TypePtr ret, VReg a0, VReg a1, VReg a2) -> VReg {
@@ -190,7 +191,7 @@ VReg Lowerer::lower_method_str(Attribute& at, Call& c, VReg recv) {
         return emit_op(op, t_bool(), kNoReg, kNoReg, kNoReg);
     }
     err(c.line, c.col,
-        std::format("str method '{}' is not supported by the code generator yet", at.attr));
+        pa_format("str method '{}' is not supported by the code generator yet", at.attr));
     return const_none();
 }
 
@@ -209,7 +210,7 @@ VReg Lowerer::lower_method_bytes(Attribute& at, Call& c, VReg recv) {
         TypePtr t = tc_.type_of(c.args[i].get());
         if (!t || (t->kind != TyKind::Str && t->kind != TyKind::Bytes))
             err(c.args[i]->line, c.args[i]->col,
-                std::format("bytes.{}() expects a string argument", at.attr));
+                pa_format("bytes.{}() expects a string argument", at.attr));
         return v;
     };
     auto need_int = [&](size_t i, int64_t dv) -> VReg {
@@ -219,9 +220,9 @@ VReg Lowerer::lower_method_bytes(Attribute& at, Call& c, VReg recv) {
     auto arg_count = [&](size_t lo, size_t hi) {
         if (c.args.size() >= lo && c.args.size() <= hi) return true;
         err(c.line, c.col,
-            std::format("bytes.{}() takes {} argument(s)", at.attr,
+            pa_format("bytes.{}() takes {} argument(s)", at.attr,
                         lo == hi ? std::to_string(lo)
-                                 : std::format("{}..{}", lo, hi)));
+                                 : pa_format("{}..{}", lo, hi)));
         return false;
     };
     auto emit = [&](StrOp op, TypePtr ret, VReg a0, VReg a1, VReg a2) -> VReg {
@@ -308,7 +309,7 @@ VReg Lowerer::lower_method_bytes(Attribute& at, Call& c, VReg recv) {
         }
         return emit(StrOp::Join, t_bytes(), parts, kNoReg, kNoReg);
     }
-    err(c.line, c.col, std::format("bytes method '{}' is not supported", at.attr));
+    err(c.line, c.col, pa_format("bytes method '{}' is not supported", at.attr));
     return const_none();
 }
 

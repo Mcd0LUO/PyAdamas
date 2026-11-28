@@ -1,5 +1,6 @@
 // lower/exc.cpp —— 语句降级：try/except/finally、raise、import
 #include "lower/impl.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -678,7 +679,7 @@ void Lowerer::delete_target(Expr& target) {
             if (s.slice->kind == ExprKind::Slice) {
                 if (!ot || (ot->kind != TyKind::List && ot->kind != TyKind::Unknown)) {
                     err(target.line, target.col,
-                        std::format("'{}' does not support slice deletion",
+                        pa_format("'{}' does not support slice deletion",
                                     type_name(ot)));
                     return;
                 }
@@ -710,7 +711,7 @@ void Lowerer::delete_target(Expr& target) {
                 return;
             }
             err(target.line, target.col,
-                std::format("'{}' does not support item deletion", type_name(ot)));
+                pa_format("'{}' does not support item deletion", type_name(ot)));
             return;
         }
         case ExprKind::Attribute: {
@@ -723,12 +724,12 @@ void Lowerer::delete_target(Expr& target) {
                     if (!p->owner || p->deleter < 0 ||
                         p->deleter >= static_cast<int>(p->owner->methods.size())) {
                         err(target.line, target.col,
-                            std::format("property '{}' has no deleter", at.attr));
+                            pa_format("property '{}' has no deleter", at.attr));
                         return;
                     }
                     const MethodInfo& dm = p->owner->methods[p->deleter];
                     VReg obj = expr(*at.value);
-                    if (opt) obj = guard_not_none(obj, std::format("property '{}'", at.attr));
+                    if (opt) obj = guard_not_none(obj, pa_format("property '{}'", at.attr));
                     Inst vc;
                     vc.op = IrOp::VCall;
                     vc.a = obj;
@@ -739,11 +740,11 @@ void Lowerer::delete_target(Expr& target) {
                 auto* f = ot->cls->field(at.attr);
                 if (!f) {
                     err(target.line, target.col,
-                        std::format("'{}' object has no field '{}'", ot->cls->name, at.attr));
+                        pa_format("'{}' object has no field '{}'", ot->cls->name, at.attr));
                     return;
                 }
                 VReg obj = expr(*at.value);
-                if (opt) obj = guard_not_none(obj, std::format("field '{}'", at.attr));
+                if (opt) obj = guard_not_none(obj, pa_format("field '{}'", at.attr));
                 int off = static_cast<int>(8 * (1 + ot->cls->field_index(at.attr)));
                 store_field(f->ty, obj, off, const_none());
                 return;

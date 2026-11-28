@@ -5,7 +5,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <format>
 #include <fstream>
 #include <map>
 #include <memory>
@@ -17,6 +16,7 @@
 
 #include "cimport/cdecl_internal.h"
 #include "cimport/cdecl_model.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 namespace {
@@ -345,21 +345,21 @@ struct Cdecl {
         defined_structs.insert(name);
         if (!sd.ok) {
             opaque_structs.insert(name);
-            structs.push_back(std::format("# {} (opaque: {})\nclass {}: pass\n", name, sd.why, name));
+            structs.push_back(pa_format("# {} (opaque: {})\nclass {}: pass\n", name, sd.why, name));
             return;
         }
         std::string block;
         if (sd.packed && !sd.is_union)
-            block += std::format("# packed {} (no padding; layout matches C __attribute__((packed)))\n", name);
+            block += pa_format("# packed {} (no padding; layout matches C __attribute__((packed)))\n", name);
         else if (sd.is_union)
-            block += std::format("# union {} (all members at offset 0)\n", name);
+            block += pa_format("# union {} (all members at offset 0)\n", name);
         if (sd.is_union) block += "@union\n";
         if (sd.packed) block += "@packed\n";
-        block += std::format("class {}:\n", name);
+        block += pa_format("class {}:\n", name);
         for (auto& f : sd.fields) {
             if (!by_value_known(f.type)) {
                 opaque_structs.insert(name);
-                structs.push_back(std::format(
+                structs.push_back(pa_format(
                     "# {} (opaque: field '{}' has struct type '{}' with no layout)\nclass {}: pass\n",
                     name, f.name, f.type.name, name));
                 return;
@@ -370,19 +370,19 @@ struct Cdecl {
                 // 字段类型不支持（如 C float 字段）：整体降级为不透明。
                 opaque_structs.insert(name);
                 structs.push_back(
-                    std::format("# {} (opaque: {})\nclass {}: pass\n", name, why, name));
+                    pa_format("# {} (opaque: {})\nclass {}: pass\n", name, why, name));
                 return;
             }
             std::string dims;
-            for (int64_t d : f.dims) dims += std::format("[{}]", d);
-            block += std::format("    {}: {}{}\n", f.name, *s, dims);
+            for (int64_t d : f.dims) dims += pa_format("[{}]", d);
+            block += pa_format("    {}: {}{}\n", f.name, *s, dims);
         }
         structs.push_back(std::move(block));
     }
 
     void emit_const(const std::string& name, const std::string& type, const std::string& value) {
         if (!emitted_names.insert(name).second) return;
-        consts.push_back(std::format("{}: {} = {}", name, type, value));
+        consts.push_back(pa_format("{}: {} = {}", name, type, value));
     }
 
     // 解析 enum { ... } 的 body，enumerate 常量。
@@ -401,7 +401,7 @@ struct Cdecl {
             if (eq < ee && v[eq].k == Tok::Punc && v[eq].s == "=") {
                 auto ev = eval_const(v, eq + 1, ee, enum_env);
                 if (!ev) {
-                    warn(at, std::format("cannot evaluate enum constant '{}'", name));
+                    warn(at, pa_format("cannot evaluate enum constant '{}'", name));
                     ++skipped;
                     next = 0;
                     continue;
@@ -690,24 +690,24 @@ struct Cdecl {
         rpos = consume_stars(d, rpos, ret);
         fn.ret = std::make_shared<CType>(ret);
         if (!parse_params(d, lp + 1, rp, fn, d[ni])) {
-            warn(d[0], std::format("skipped function '{}'", name));
+            warn(d[0], pa_format("skipped function '{}'", name));
             ++skipped;
             return;
         }
         if (!by_value_known(ret)) {
-            warn(d[0], std::format("skipped '{}': return struct '{}' has no layout", name, ret.name));
+            warn(d[0], pa_format("skipped '{}': return struct '{}' has no layout", name, ret.name));
             ++skipped;
             return;
         }
         if (is_func_ptr(ret)) {
-            warn(d[0], std::format("skipped '{}': function pointer return", name));
+            warn(d[0], pa_format("skipped '{}': function pointer return", name));
             ++skipped;
             return;
         }
         std::string why;
         auto rt = cpya_type(ret, false, why);
         if (!rt) {
-            warn(d[0], std::format("skipped '{}': {}", name, why));
+            warn(d[0], pa_format("skipped '{}': {}", name, why));
             ++skipped;
             return;
         }
@@ -716,32 +716,32 @@ struct Cdecl {
         std::string params;
         for (size_t i = 0; i < fn.ps.size(); ++i) {
             if (!by_value_known(fn.ps[i])) {
-                warn(d[0], std::format("skipped '{}': parameter struct '{}' has no layout", name,
+                warn(d[0], pa_format("skipped '{}': parameter struct '{}' has no layout", name,
                                        fn.ps[i].name));
                 ++skipped;
                 return;
             }
             if (fn.ps[i].k == CType::Func && cb_too_many(fn.ps[i])) {
-                warn(d[0], std::format("skipped '{}': callback has too many parameters", name));
+                warn(d[0], pa_format("skipped '{}': callback has too many parameters", name));
                 ++skipped;
                 return;
             }
             std::string pw;
             auto ps = cpya_type(fn.ps[i], true, pw);
             if (!ps) {
-                warn(d[0], std::format("skipped '{}': {}", name, pw));
+                warn(d[0], pa_format("skipped '{}': {}", name, pw));
                 ++skipped;
                 return;
             }
             note_refs(fn.ps[i]);
             if (i) params += ", ";
-            params += std::format("p{}: {}", i, *ps);
+            params += pa_format("p{}: {}", i, *ps);
         }
         if (fn.varargs) {
             if (!params.empty()) params += ", ";
             params += "*args: unknown";
         }
-        std::string sig = std::format("def {}({}) -> {}: pass", name, params, *rt);
+        std::string sig = pa_format("def {}({}) -> {}: pass", name, params, *rt);
         externs.push_back(std::move(sig));
     }
 
@@ -771,7 +771,7 @@ struct Cdecl {
             if (name.empty()) continue;
             if (!emitted_externs.insert(name).second) continue;
             if (is_func_ptr(t)) {
-                warn(d[0], std::format("skipped function pointer variable '{}'", name));
+                warn(d[0], pa_format("skipped function pointer variable '{}'", name));
                 ++skipped;
                 continue;
             }
@@ -792,24 +792,24 @@ struct Cdecl {
                     break;
                 }
                 if (n <= 0) n = 1;
-                vars.push_back(std::format("{}: {}[{}]", name, elem_txt, static_cast<long long>(n)));
+                vars.push_back(pa_format("{}: {}[{}]", name, elem_txt, static_cast<long long>(n)));
                 emitted_names.insert(name);
                 continue;
             }
             if (!by_value_known(t)) {
-                warn(d[0], std::format("skipped variable '{}': struct type has no layout", name));
+                warn(d[0], pa_format("skipped variable '{}': struct type has no layout", name));
                 ++skipped;
                 continue;
             }
             std::string why;
             auto ct = cpya_type(t, false, why);
             if (!ct) {
-                warn(d[0], std::format("skipped variable '{}': {}", name, why));
+                warn(d[0], pa_format("skipped variable '{}': {}", name, why));
                 ++skipped;
                 continue;
             }
             if (t.k == CType::Struct) note_refs(t);
-            vars.push_back(std::format("{}: {}", name, *ct));
+            vars.push_back(pa_format("{}: {}", name, *ct));
         }
     }
 
@@ -863,7 +863,7 @@ struct Cdecl {
             // 字符串常量
             if (v.size() >= 2 && v.front() == '"' && v.back() == '"') {
                 std::string inner = v.substr(1, v.size() - 2);
-                emit_const(m.name, "str", std::format("\"{}\"", inner));
+                emit_const(m.name, "str", pa_format("\"{}\"", inner));
                 continue;
             }
             if (v == "true" || v == "TRUE") {
@@ -892,7 +892,7 @@ struct Cdecl {
                 char* endp = nullptr;
                 double dv = std::strtod(v.c_str(), &endp);
                 if (endp && *endp == '\0') {
-                    emit_const(m.name, "float", std::format("{}", dv));
+                    emit_const(m.name, "float", pa_format("{}", dv));
                     continue;
                 }
             }
@@ -906,10 +906,10 @@ struct Cdecl {
         // 引用了但从未定义的 struct 补不透明声明。
         std::vector<std::string> opaque;
         for (auto& name : referenced_structs)
-            if (!defined_structs.count(name)) opaque.push_back(std::format("class {}: pass\n", name));
-        std::string out = std::format("# generated by pyadamas cdecl from {}\n", header);
-        if (!module.empty()) out += std::format("cmodule(\"{}\")\n", module);
-        for (auto& l : links) out += std::format("link(\"{}\")\n", l);
+            if (!defined_structs.count(name)) opaque.push_back(pa_format("class {}: pass\n", name));
+        std::string out = pa_format("# generated by pyadamas cdecl from {}\n", header);
+        if (!module.empty()) out += pa_format("cmodule(\"{}\")\n", module);
+        for (auto& l : links) out += pa_format("link(\"{}\")\n", l);
         out += "\n";
         for (auto& c : consts) out += c + "\n";
         if (!consts.empty()) out += "\n";
@@ -960,7 +960,7 @@ std::string cdecl_process(const std::vector<Tok>& toks, const std::vector<MacroD
                     // 聚合体 / 函数体：跳到匹配的 '}'
                     size_t close = find_matching(toks, pos, "{", "}");
                     if (close >= toks.size()) {
-                        err = std::format("line {}: unterminated '{{'", t.line);
+                        err = pa_format("line {}: unterminated '{{'", t.line);
                         return {};
                     }
                     bool aggregate = false;

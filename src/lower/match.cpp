@@ -1,5 +1,6 @@
 // lower/match.cpp —— match/case 与模式降级
 #include "lower/impl.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -488,7 +489,7 @@ void Lowerer::lower_pattern(Pattern& p, VReg value, TypePtr ty, int fail, bool i
                 }
                 if (!pc) {
                     err(p.line, p.col,
-                        std::format("class '{}' is not available for pattern matching",
+                        pa_format("class '{}' is not available for pattern matching",
                                     p.qualname));
                     return;
                 }
@@ -496,7 +497,7 @@ void Lowerer::lower_pattern(Pattern& p, VReg value, TypePtr ty, int fail, bool i
                     const FieldInfo* f = pc->field(fname);
                     if (!f) {
                         err(p.line, p.col,
-                            std::format("'{}' object has no field '{}'", pc->name, fname));
+                            pa_format("'{}' object has no field '{}'", pc->name, fname));
                         return;
                     }
                     int off = 8 * (1 + pc->field_index(fname));
@@ -507,7 +508,7 @@ void Lowerer::lower_pattern(Pattern& p, VReg value, TypePtr ty, int fail, bool i
                     const auto* margs = pc->match_args_of();
                     if (!margs) {
                         err(p.line, p.col,
-                            std::format("'{}' has no __match_args__ for positional patterns",
+                            pa_format("'{}' has no __match_args__ for positional patterns",
                                         pc->name));
                     } else {
                         size_t n = std::min(p.positional.size(), margs->size());
@@ -520,7 +521,7 @@ void Lowerer::lower_pattern(Pattern& p, VReg value, TypePtr ty, int fail, bool i
             }
             if (p.cls.find('.') != std::string::npos) {
                 err(p.line, p.col,
-                    std::format("class pattern '{}' could not be resolved", p.cls));
+                    pa_format("class pattern '{}' could not be resolved", p.cls));
                 return;
             }
             auto cit = classes_.find(p.cls);
@@ -539,7 +540,7 @@ void Lowerer::lower_pattern(Pattern& p, VReg value, TypePtr ty, int fail, bool i
                 auto cid = class_ids_.find(pc.get());
                 if (cid == class_ids_.end()) {
                     err(p.line, p.col,
-                        std::format("class '{}' is not available for pattern matching",
+                        pa_format("class '{}' is not available for pattern matching",
                                     pc->name));
                     return;
                 }
@@ -568,7 +569,7 @@ void Lowerer::lower_pattern(Pattern& p, VReg value, TypePtr ty, int fail, bool i
                     const FieldInfo* f = pc->field(fname);
                     if (!f) {
                         err(p.line, p.col,
-                            std::format("'{}' object has no field '{}'", pc->name, fname));
+                            pa_format("'{}' object has no field '{}'", pc->name, fname));
                         return;
                     }
                     int off = 8 * (1 + pc->field_index(fname));
@@ -579,7 +580,7 @@ void Lowerer::lower_pattern(Pattern& p, VReg value, TypePtr ty, int fail, bool i
                     const auto* margs = pc->match_args_of();
                     if (!margs) {
                         err(p.line, p.col,
-                            std::format("'{}' has no __match_args__ for positional patterns",
+                            pa_format("'{}' has no __match_args__ for positional patterns",
                                         pc->name));
                     } else {
                         size_t n = std::min(p.positional.size(), margs->size());
@@ -613,7 +614,7 @@ void Lowerer::lower_pattern(Pattern& p, VReg value, TypePtr ty, int fail, bool i
                         return;
                     }
                     err(p.line, p.col,
-                        std::format("cannot match builtin type pattern '{}()' against a "
+                        pa_format("cannot match builtin type pattern '{}()' against a "
                                     "value of unknown type", p.cls));
                     return;
                 }
@@ -621,7 +622,7 @@ void Lowerer::lower_pattern(Pattern& p, VReg value, TypePtr ty, int fail, bool i
                 return;
             }
             err(p.line, p.col,
-                std::format("unknown class '{}' in class pattern", p.cls));
+                pa_format("unknown class '{}' in class pattern", p.cls));
             return;
         }
     }

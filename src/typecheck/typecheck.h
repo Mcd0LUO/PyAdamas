@@ -11,7 +11,6 @@
 //      不报错，只记入 unsupported 列表，并尽量把子树也检查一遍。
 //      这样 check 命令对真实代码仍然可用。
 #include <algorithm>
-#include <format>
 #include <functional>
 #include <optional>
 #include <ranges>
@@ -716,3 +715,9 @@ void normalize_type_holes(TypePtr& t, int depth);
 bool type_contains_unknown_elem(const TypePtr& t);
 
 }  // namespace pyadamas
+
+
+
+
+
+

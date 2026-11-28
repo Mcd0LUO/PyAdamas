@@ -3,6 +3,7 @@
 // 从 lower/stmt.cpp 拆出（文件规模硬限 1200 行）。list 的 += / *= 是原地
 // 操作（CPython __iadd__/__imul__），类实例走 dunder，其余退化到 bin op。
 #include "lower/impl.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -55,7 +56,7 @@ void Lowerer::lower_aug_assign(AugAssign& a) {
             bool same = ot && (ot->kind == ty->kind || ot->kind == TyKind::Unknown);
             if (!same) {
                 err(a.line, a.col,
-                    std::format("unsupported in-place operator on '{}'",
+                    pa_format("unsupported in-place operator on '{}'",
                                 type_name(ty)));
                 return;
             }
@@ -81,7 +82,7 @@ void Lowerer::lower_aug_assign(AugAssign& a) {
             if (!rhs_t || (rhs_t->kind != TyKind::List &&
                            rhs_t->kind != TyKind::Tuple)) {
                 err(a.line, a.col,
-                    std::format("'{}' can only be extended with a list or tuple",
+                    pa_format("'{}' can only be extended with a list or tuple",
                                 type_name(ty)));
                 return;
             }
@@ -91,7 +92,7 @@ void Lowerer::lower_aug_assign(AugAssign& a) {
             call_void(RtFn::ListInplaceRepeat, {obj, n});
         } else {
             err(a.line, a.col,
-                std::format("unsupported in-place operator on '{}'",
+                pa_format("unsupported in-place operator on '{}'",
                             type_name(ty)));
             return;
         }
@@ -110,7 +111,7 @@ void Lowerer::lower_aug_assign(AugAssign& a) {
     // （实测 tuple += tuple 打出野指针、bytes += bytes 段错误），必须显式拒绝。
     if (ty && (ty->kind == TyKind::Tuple)) {
         err(a.line, a.col,
-            std::format("'{}' does not support in-place operator here; write it out "
+            pa_format("'{}' does not support in-place operator here; write it out "
                         "explicitly (e.g. res = a + b)",
                         type_name(ty)));
         return;

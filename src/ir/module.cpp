@@ -4,8 +4,8 @@
 
 #include <cstdio>
 #include <cstring>
-#include <format>
 #include <stdexcept>
+#include "common/pa_format.h"
 
 namespace pyadamas {
 namespace {
@@ -658,7 +658,7 @@ uint64_t fnv1a64(const void* data, size_t n) {
     return h;
 }
 
-std::string hex64(uint64_t v) { return std::format("{}", v); }
+std::string hex64(uint64_t v) { return pa_format("{}", v); }
 
 // 模块名/版本号 → 符号片段：**必须单射**（不同输入绝不映射到同一片段）。
 //
@@ -727,29 +727,29 @@ std::string module_symbol_prefix(const std::string& module) {
 }
 
 std::string module_global_symbol(const std::string& module, const std::string& name) {
-    return std::format("{}$g${}", module_symbol_prefix(module), name);
+    return pa_format("{}$g${}", module_symbol_prefix(module), name);
 }
 std::string module_ready_symbol(const std::string& module) {
-    return std::format("{}$ready", module_symbol_prefix(module));
+    return pa_format("{}$ready", module_symbol_prefix(module));
 }
 std::string module_init_symbol(const std::string& module) {
-    return std::format("{}$init", module_symbol_prefix(module));
+    return pa_format("{}$init", module_symbol_prefix(module));
 }
 std::string module_roots_symbol(const std::string& module) {
-    return std::format("{}$roots", module_symbol_prefix(module));
+    return pa_format("{}$roots", module_symbol_prefix(module));
 }
 std::string module_class_new_symbol(const std::string& module, const std::string& cls) {
-    return std::format("{}$n${}", module_symbol_prefix(module), cls);
+    return pa_format("{}$n${}", module_symbol_prefix(module), cls);
 }
 std::string module_class_vtable_symbol(const std::string& module, const std::string& cls) {
-    return std::format("{}$vt${}", module_symbol_prefix(module), cls);
+    return pa_format("{}$vt${}", module_symbol_prefix(module), cls);
 }
 std::string module_class_own_slots_symbol(const std::string& module, const std::string& cls) {
-    return std::format("{}$os${}", module_symbol_prefix(module), cls);
+    return pa_format("{}$os${}", module_symbol_prefix(module), cls);
 }
 std::string module_class_method_symbol(const std::string& module, const std::string& cls,
                                        int slot) {
-    return std::format("{}$ms${}${}", module_symbol_prefix(module), cls, slot);
+    return pa_format("{}$ms${}${}", module_symbol_prefix(module), cls, slot);
 }
 
 std::expected<std::string, std::string> encode_module_interface(const ModuleInfo& info) {
@@ -890,7 +890,7 @@ std::expected<ModuleInfoPtr, std::string> decode_module_interface(
         uint16_t fmt = d.u16();
         uint16_t abi = d.u16();
         if (fmt != kModuleFormatVersion || abi != kModuleAbiVersion)
-            return std::unexpected(std::format("interface version mismatch: fmt {} abi {}", fmt, abi));
+            return std::unexpected(pa_format("interface version mismatch: fmt {} abi {}", fmt, abi));
         auto info = std::make_shared<ModuleInfo>();
         info->name = d.str();
         std::string src = d.str();

@@ -5,6 +5,7 @@
 #include "ir/module.h"
 
 #include "cimport/native_sigs.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -180,8 +181,8 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
         auto argc = [&](size_t lo, size_t hi) {
             if (a.size() < lo || a.size() > hi) {
                 err(c.line, c.col,
-                    std::format("'{}.{}' expects {} argument{}, got {}", type_name(recv), name,
-                                lo == hi ? std::to_string(lo) : std::format("{}..{}", lo, hi),
+                    pa_format("'{}.{}' expects {} argument{}, got {}", type_name(recv), name,
+                                lo == hi ? std::to_string(lo) : pa_format("{}..{}", lo, hi),
                                 hi == 1 ? "" : "s", a.size()));
             }
         };
@@ -197,7 +198,7 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
             // （temp-proj/DECORATORS.md 的 J2）。
             if (m && m->decorated && recv->cls->imported()) {
                 err(c.line, c.col,
-                    std::format("decorated method '{}' of imported class '{}' is not available "
+                    pa_format("decorated method '{}' of imported class '{}' is not available "
                                 "across modules; call it inside its own module or drop the decorator",
                                 name, recv->cls->name));
                 return t_unknown();
@@ -207,7 +208,7 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
                 // self 上调不到的方法同理——mixin 组合出来的成员静态看不见。
                 if (self_recv || recv->cls->is_open()) return t_unknown();
                 err(c.line, c.col,
-                    std::format("'{}' object has no method '{}'", recv->cls->name, name));
+                    pa_format("'{}' object has no method '{}'", recv->cls->name, name));
                 return t_unknown();
             }
             auto r = m->call_sig ? check_args(m->call_sig, c) : t_unknown();
@@ -217,14 +218,14 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
         if (recv->kind == TyKind::Random) {
             if (!c.keywords.empty())
                 err(c.line, c.col,
-                    std::format("random.Random.{}() does not take keyword arguments", name));
+                    pa_format("random.Random.{}() does not take keyword arguments", name));
             // 方法表来自 .pysig 的 `class Random`（nativesig::class_info），不再硬编码。
             const auto* cls = nativesig::class_info("random", "Random");
             if (!cls) return t_unknown();
             auto it = cls->methods.find(name);
             if (it == cls->methods.end()) {
                 err(c.line, c.col,
-                    std::format("class 'Random' has no attribute '{}'", name));
+                    pa_format("class 'Random' has no attribute '{}'", name));
                 return t_unknown();
             }
             const FuncInfoPtr& fn = it->second;
@@ -241,7 +242,7 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
                 if (want->kind == TyKind::Float && is_num(got)) continue;
                 if (assignable(want, got)) continue;
                 err(c.args[i]->line, c.args[i]->col,
-                    std::format("argument '{}' of 'random.Random.{}' expects '{}', got '{}'",
+                    pa_format("argument '{}' of 'random.Random.{}' expects '{}', got '{}'",
                                 fn->pos[i].name, name, type_name(want), type_name(got)));
             }
             if (fn->ret_specialized) {
@@ -269,7 +270,7 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
                 if (st && !is_unknown(st) && a.size() == 1 && a[0] && !is_unknown(a[0]) &&
                     !assignable(st, a[0]))
                     err(c.line, c.col,
-                        std::format("send() expects {}, got {}", type_name(st), type_name(a[0])));
+                        pa_format("send() expects {}, got {}", type_name(st), type_name(a[0])));
                 return elem();
             }
             if (name == "throw") {
@@ -288,7 +289,7 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
                 argc(0, 0);
                 return name == "close" ? t_none() : elem();
             }
-            err(c.line, c.col, std::format("'generator' object has no method '{}'", name));
+            err(c.line, c.col, pa_format("'generator' object has no method '{}'", name));
             return t_unknown();
         }
 
@@ -319,7 +320,7 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
                 return mk_coroutine(t_none());
             }
             err(c.line, c.col,
-                std::format("'async generator' object has no method '{}'", name));
+                pa_format("'async generator' object has no method '{}'", name));
             return t_unknown();
         }
 
@@ -336,7 +337,7 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
                 argc(0, 0);
                 return mk_optional(mk_exception("Exception"));
             }
-            err(c.line, c.col, std::format("'task' object has no method '{}'", name));
+            err(c.line, c.col, pa_format("'task' object has no method '{}'", name));
             return t_unknown();
         }
 
@@ -372,7 +373,7 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
                 argc(0, 0);
                 return mk_optional(mk_exception("Exception"));
             }
-            err(c.line, c.col, std::format("'future' object has no method '{}'", name));
+            err(c.line, c.col, pa_format("'future' object has no method '{}'", name));
             return t_unknown();
         }
 
@@ -383,14 +384,14 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
                 if (a.size() == 1 && a[0] && !is_unknown(a[0]) && !is_unknown(et) &&
                     !assignable(et, a[0]))
                     err(c.line, c.col,
-                        std::format("send() expects {}, got {}", type_name(et), type_name(a[0])));
+                        pa_format("send() expects {}, got {}", type_name(et), type_name(a[0])));
                 return t_none();
             }
             if (name == "recv") {
                 argc(0, 0);
                 return elem();
             }
-            err(c.line, c.col, std::format("'chan' object has no method '{}'", name));
+            err(c.line, c.col, pa_format("'chan' object has no method '{}'", name));
             return t_unknown();
         }
 
@@ -407,7 +408,7 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
                 argc(0, 0);
                 return t_bool();
             }
-            err(c.line, c.col, std::format("'asyncio.Event' has no method '{}'", name));
+            err(c.line, c.col, pa_format("'asyncio.Event' has no method '{}'", name));
             return t_unknown();
         }
 
@@ -424,7 +425,7 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
                 argc(0, 0);
                 return t_bool();
             }
-            err(c.line, c.col, std::format("'asyncio.Lock' has no method '{}'", name));
+            err(c.line, c.col, pa_format("'asyncio.Lock' has no method '{}'", name));
             return t_unknown();
         }
 
@@ -465,7 +466,7 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
                 argc(0, 0);
                 return elem();
             }
-            err(c.line, c.col, std::format("'asyncio.Queue' has no method '{}'", name));
+            err(c.line, c.col, pa_format("'asyncio.Queue' has no method '{}'", name));
             return t_unknown();
         }
 
@@ -474,7 +475,7 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
                 argc(0, 0);
                 return t_bool();
             }
-            err(c.line, c.col, std::format("'asyncio.Timeout' has no method '{}'", name));
+            err(c.line, c.col, pa_format("'asyncio.Timeout' has no method '{}'", name));
             return t_unknown();
         }
 
@@ -492,7 +493,7 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
                 return t_bool();
             }
             err(c.line, c.col,
-                std::format("'asyncio.Semaphore' has no method '{}'", name));
+                pa_format("'asyncio.Semaphore' has no method '{}'", name));
             return t_unknown();
         }
 
@@ -501,12 +502,12 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
                 argc(1, 1);
                 if (a.size() == 1 && !is_unknown(a[0]) && a[0]->kind != TyKind::Coroutine)
                     err(c.line, c.col,
-                        std::format("TaskGroup.create_task() expects a coroutine, got '{}'",
+                        pa_format("TaskGroup.create_task() expects a coroutine, got '{}'",
                                     type_name(a[0])));
                 return mk_task(t_unknown());
             }
             err(c.line, c.col,
-                std::format("'asyncio.TaskGroup' has no method '{}'", name));
+                pa_format("'asyncio.TaskGroup' has no method '{}'", name));
             return t_unknown();
         }
 
@@ -522,7 +523,7 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
                         a[0] = e;
                     if (!merge_elem(recv->sub[0], recv, a[0], recv->locked))
                         err(c.line, c.col,
-                            std::format("list element type is '{}', got '{}'", type_name(e),
+                            pa_format("list element type is '{}', got '{}'", type_name(e),
                                         type_name(a[0])));
                 }
                 return t_none();
@@ -537,7 +538,7 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
                     auto ie = iter_elem(a[0], c.line, c.col);
                     if (!merge_elem(recv->sub[0], recv, ie, recv->locked))
                         err(c.line, c.col,
-                            std::format("list element type is '{}', got '{}'", type_name(e),
+                            pa_format("list element type is '{}', got '{}'", type_name(e),
                                         type_name(ie)));
                 }
                 return t_none();
@@ -551,7 +552,7 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
                         a[1] = e;
                     if (!merge_elem(recv->sub[0], recv, a[1], recv->locked))
                         err(c.line, c.col,
-                            std::format("list element type is '{}', got '{}'", type_name(e),
+                            pa_format("list element type is '{}', got '{}'", type_name(e),
                                         type_name(a[1])));
                 }
                 return t_none();
@@ -567,7 +568,7 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
 
         if (recv->kind == TyKind::Bytes) {
             if (!c.keywords.empty())
-                err(c.line, c.col, std::format("bytes.{}() does not take keyword arguments", name));
+                err(c.line, c.col, pa_format("bytes.{}() does not take keyword arguments", name));
             if (name == "decode") {
                 argc(0, 2);
                 return t_str();
@@ -617,7 +618,7 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
                 argc(1, 1);
                 return mk_tuple({t_bytes(), t_bytes(), t_bytes()});
             }
-            err(c.line, c.col, std::format("bytes has no method '{}'", name));
+            err(c.line, c.col, pa_format("bytes has no method '{}'", name));
             return t_unknown();
         }
         if (recv->kind == TyKind::Str) {
@@ -661,13 +662,13 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
             // replace 是唯一允许关键字参数的方法（原有口径）。
             if (!c.keywords.empty() && !(is_dt && name == "replace"))
                 err(c.line, c.col,
-                    std::format("datetime.{}() does not take keyword arguments", name));
+                    pa_format("datetime.{}() does not take keyword arguments", name));
             const auto* info = nativesig::class_info("datetime", cls);
             if (!info) return t_unknown();
             auto it = info->methods.find(name);
             if (it == info->methods.end()) {
                 err(c.line, c.col,
-                    std::format("class '{}' has no attribute '{}'", cls, name));
+                    pa_format("class '{}' has no attribute '{}'", cls, name));
                 return t_unknown();
             }
             const FuncInfoPtr& fn = it->second;
@@ -683,7 +684,7 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
                 if (!want || !got || is_unknown(got)) continue;
                 if (assignable(want, got)) continue;
                 err(c.args[i]->line, c.args[i]->col,
-                    std::format("argument '{}' of 'datetime.{}.{}' expects '{}', got '{}'",
+                    pa_format("argument '{}' of 'datetime.{}.{}' expects '{}', got '{}'",
                                 fn->pos[i].name, cls, name, type_name(want), type_name(got)));
             }
             // replace 的关键字集合校验保留（原有口径）。
@@ -694,7 +695,7 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
                         expr(*kw.value);
                     } else {
                         err(kw.value->line, kw.value->col,
-                            std::format("datetime.replace() got an unexpected keyword "
+                            pa_format("datetime.replace() got an unexpected keyword "
                                         "argument '{}'",
                                         kw.arg));
                     }
@@ -715,7 +716,7 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
                         expr(*kw.value);
                     } else {
                         err(kw.value->line, kw.value->col,
-                            std::format("pathlib.Path.mkdir() got an unexpected keyword "
+                            pa_format("pathlib.Path.mkdir() got an unexpected keyword "
                                         "argument '{}'",
                                         kw.arg));
                     }
@@ -724,7 +725,7 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
             }
             if (!c.keywords.empty())
                 err(c.line, c.col,
-                    std::format("pathlib.Path.{}() does not take keyword arguments", name));
+                    pa_format("pathlib.Path.{}() does not take keyword arguments", name));
             // unlink/rmdir 没有 pa_path_* 运行期入口（降级是 PathStr + OsRemove/
             // OsRmdir），声明文件表达不了，保留在这里。
             if (name == "unlink" || name == "rmdir") {
@@ -735,7 +736,7 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
             if (!info) return t_unknown();
             auto it = info->methods.find(name);
             if (it == info->methods.end()) {
-                err(c.line, c.col, std::format("pathlib.Path has no method '{}'", name));
+                err(c.line, c.col, pa_format("pathlib.Path has no method '{}'", name));
                 return t_unknown();
             }
             const FuncInfoPtr& fn = it->second;
@@ -750,7 +751,7 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
                 if (!want || !got || is_unknown(want) || is_unknown(got)) continue;
                 if (assignable(want, got)) continue;
                 err(c.args[i]->line, c.args[i]->col,
-                    std::format("argument '{}' of 'pathlib.Path.{}' expects '{}', got '{}'",
+                    pa_format("argument '{}' of 'pathlib.Path.{}' expects '{}', got '{}'",
                                 fn->pos[i].name, name, type_name(want), type_name(got)));
             }
             // 返回类型按接收者特化（pysig 用 object 占位）。
@@ -763,13 +764,13 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
         if (recv->kind == TyKind::Deque) {
             if (!c.keywords.empty())
                 err(c.line, c.col,
-                    std::format("collections.deque.{}() does not take keyword arguments", name));
+                    pa_format("collections.deque.{}() does not take keyword arguments", name));
             const auto* info = nativesig::class_info("collections", "deque");
             if (!info) return t_unknown();
             auto it = info->methods.find(name);
             if (it == info->methods.end()) {
                 err(c.line, c.col,
-                    std::format("class 'deque' has no attribute '{}'", name));
+                    pa_format("class 'deque' has no attribute '{}'", name));
                 return t_unknown();
             }
             const FuncInfoPtr& fn = it->second;
@@ -784,7 +785,7 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
                 if (!want || !got || is_unknown(want) || is_unknown(got)) continue;
                 if (assignable(want, got)) continue;
                 err(c.args[i]->line, c.args[i]->col,
-                    std::format("argument '{}' of 'collections.deque.{}' expects '{}', got '{}'",
+                    pa_format("argument '{}' of 'collections.deque.{}' expects '{}', got '{}'",
                                 fn->pos[i].name, name, type_name(want), type_name(got)));
             }
             // pop/popleft/copy 返回接收者的元素类型（pysig 用 object 占位）。
@@ -800,7 +801,7 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
                         expr(*kw.value);
                     } else {
                         err(kw.value->line, kw.value->col,
-                            std::format("Popen.wait() got an unexpected keyword argument '{}'",
+                            pa_format("Popen.wait() got an unexpected keyword argument '{}'",
                                         kw.arg));
                     }
                 }
@@ -813,7 +814,7 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
                         expr(*kw.value);
                     } else {
                         err(kw.value->line, kw.value->col,
-                            std::format("Popen.communicate() got an unexpected keyword "
+                            pa_format("Popen.communicate() got an unexpected keyword "
                                         "argument '{}'",
                                         kw.arg));
                     }
@@ -823,7 +824,7 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
             if (name == "kill" || name == "terminate") {
                 if (!c.keywords.empty())
                     err(c.line, c.col,
-                        std::format("Popen.{}() does not take keyword arguments", name));
+                        pa_format("Popen.{}() does not take keyword arguments", name));
                 argc(0, 0);
                 return t_none();
             }
@@ -833,7 +834,7 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
                 argc(1, 1);
                 return t_none();
             }
-            err(c.line, c.col, std::format("Popen has no method '{}'", name));
+            err(c.line, c.col, pa_format("Popen has no method '{}'", name));
             return t_unknown();
         }
         if (recv->kind == TyKind::Regex || recv->kind == TyKind::Match) {
@@ -842,13 +843,13 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
             const char* cls = is_pattern ? "Pattern" : "Match";
             if (!c.keywords.empty())
                 err(c.line, c.col,
-                    std::format("re.{}.{}() does not take keyword arguments", cls, name));
+                    pa_format("re.{}.{}() does not take keyword arguments", cls, name));
             const auto* info = nativesig::class_info(mod, cls);
             if (!info) return t_unknown();
             auto it = info->methods.find(name);
             if (it == info->methods.end()) {
                 err(c.line, c.col,
-                    std::format("class '{}' has no attribute '{}'", cls, name));
+                    pa_format("class '{}' has no attribute '{}'", cls, name));
                 return t_unknown();
             }
             const FuncInfoPtr& fn = it->second;
@@ -864,7 +865,7 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
                 if (!want || !got || is_unknown(got)) continue;
                 if (assignable(want, got)) continue;
                 err(c.args[i]->line, c.args[i]->col,
-                    std::format("argument '{}' of 're.{}.{}' expects '{}', got '{}'",
+                    pa_format("argument '{}' of 're.{}.{}' expects '{}', got '{}'",
                                 fn->pos[i].name, cls, name, type_name(want), type_name(got)));
             }
             // sub 的 repl 回调形参：re.sub 的 repl 一定吃一个 Match。
@@ -955,7 +956,7 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
                 argc(1, 2);
                 if (!a.empty() && !assignable(kt, a[0]))
                     err(c.line, c.col,
-                        std::format("dict key type is '{}', got '{}'", type_name(kt),
+                        pa_format("dict key type is '{}', got '{}'", type_name(kt),
                                     type_name(a[0])));
                 // 只有一个参数时可能缺失，返回类型是 Optional[值类型]。
                 // 两参数形式的缺省值本身就是返回类型的一部分：空 dict 的值
@@ -1060,7 +1061,7 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
             return t_unknown();
         }
         err(c.line, c.col,
-            std::format("'{}' object has no method '{}'", type_name(recv), name));
+            pa_format("'{}' object has no method '{}'", type_name(recv), name));
         return t_unknown();
     }
 

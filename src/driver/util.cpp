@@ -5,13 +5,13 @@
 #include <cstdlib>
 #include <filesystem>
 #include <cstring>
-#include <format>
 #include <fstream>
 #include <sstream>
 #include <string>
 #include <string_view>
 #include <unistd.h>
 #include <vector>
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -70,10 +70,10 @@ void print_snippet(const std::string& source, int line, int col) {
 
 std::expected<std::string, std::string> read_file(const std::string& path) {
     std::ifstream in(path, std::ios::binary);
-    if (!in) return std::unexpected(std::format("cannot open '{}'", path));
+    if (!in) return std::unexpected(pa_format("cannot open '{}'", path));
     std::ostringstream ss;
     ss << in.rdbuf();
-    if (in.bad()) return std::unexpected(std::format("failed while reading '{}'", path));
+    if (in.bad()) return std::unexpected(pa_format("failed while reading '{}'", path));
     return ss.str();
 }
 
@@ -95,7 +95,7 @@ std::string shell_quote(const std::string& s) {
 }
 
 std::expected<std::string, std::string> make_temp(const char* suffix) {
-    std::string tmpl = std::format("/tmp/pyadamas-XXXXXX{}", suffix);
+    std::string tmpl = pa_format("/tmp/pyadamas-XXXXXX{}", suffix);
     std::vector<char> buf(tmpl.begin(), tmpl.end());
     buf.push_back('\0');
     int fd = ::mkstemps(buf.data(), static_cast<int>(std::strlen(suffix)));

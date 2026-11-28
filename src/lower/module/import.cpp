@@ -2,6 +2,7 @@
 #include "lower/impl.h"
 
 #include "cimport/native_sigs.h"  // 声明式原生模块签名（P0）
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -84,15 +85,15 @@ std::optional<int> Lowerer::module_member(Attribute& at, ModuleInfoPtr* owner) {
     auto it = mod->globals.find(at.attr);
     if (it == mod->globals.end()) {
         err(at.line, at.col,
-            std::format("module '{}' has no attribute '{}'", n->id, at.attr));
+            pa_format("module '{}' has no attribute '{}'", n->id, at.attr));
         return std::nullopt;
     }
     if (it->second && it->second->kind == TyKind::Class) {
-        err(at.line, at.col, std::format("class '{}' cannot be used as a value", at.attr));
+        err(at.line, at.col, pa_format("class '{}' cannot be used as a value", at.attr));
         return std::nullopt;
     }
     return extern_global(module_global_symbol(mod->name, at.attr),
-                         std::format("{}.{}", mod->name, at.attr), it->second);
+                         pa_format("{}.{}", mod->name, at.attr), it->second);
 }
 
 VReg Lowerer::construct_imported(const ImportedClass& ic, Call& c, TypePtr cls_ty) {
@@ -372,7 +373,7 @@ void Lowerer::lower_import(Import& im) {
         }
         auto mod = opts_.module_lookup(al.name);
         if (!mod) {
-            err(im.line, im.col, std::format("cannot resolve module '{}'", al.name));
+            err(im.line, im.col, pa_format("cannot resolve module '{}'", al.name));
             continue;
         }
         // 原生 + stdlib 扩展源的模块也要跑扩展模块 init（原生模块自身没
@@ -398,7 +399,7 @@ void Lowerer::lower_import_from(ImportFrom& im) {
     }
     auto mod = opts_.module_lookup(im.module);
     if (!mod) {
-        err(im.line, im.col, std::format("cannot resolve module '{}'", im.module));
+        err(im.line, im.col, pa_format("cannot resolve module '{}'", im.module));
         return;
     }
     if (!mod->builtin || mod->source_init) ensure_module_init(mod);
@@ -414,7 +415,7 @@ void Lowerer::lower_import_from(ImportFrom& im) {
             auto child = opts_.module_lookup(mod->name + "." + al.name);
             if (!child) {
                 err(im.line, im.col,
-                    std::format("cannot resolve CPython module '{}'", al.name));
+                    pa_format("cannot resolve CPython module '{}'", al.name));
                 continue;
             }
             if (st_->is_module_top) module_aliases_[bind] = child;
@@ -436,7 +437,7 @@ void Lowerer::lower_import_from(ImportFrom& im) {
                 continue;
             }
             int gi = extern_global(module_global_symbol(mod->name, name),
-                                   std::format("{}.{}", mod->name, name), ty);
+                                   pa_format("{}.{}", mod->name, name), ty);
             VReg v = load_global(gi, ty);
             if (!ty || ty->kind == TyKind::Unknown) rc_inc_unknown(v);
             bind_name_value(name, v, ty);
@@ -454,7 +455,7 @@ void Lowerer::lower_import_from(ImportFrom& im) {
                 auto it = mod->globals.find(al.name);
                 if (it != mod->globals.end()) {
                     int gi = extern_global(module_global_symbol(mod->name, al.name),
-                                           std::format("{}.{}", mod->name, al.name), it->second);
+                                           pa_format("{}.{}", mod->name, al.name), it->second);
                     VReg v = load_global(gi, it->second);
                     if (!it->second || it->second->kind == TyKind::Unknown) rc_inc_unknown(v);
                     bind_name_value(bind, v, it->second);
@@ -472,7 +473,7 @@ void Lowerer::lower_import_from(ImportFrom& im) {
                 continue;
             }
             err(im.line, im.col,
-                std::format("module '{}' has no attribute '{}'", im.module, al.name));
+                pa_format("module '{}' has no attribute '{}'", im.module, al.name));
             continue;
         }
         if (auto ci = mod->classes.find(al.name); ci != mod->classes.end()) {
@@ -491,11 +492,11 @@ void Lowerer::lower_import_from(ImportFrom& im) {
                 continue;
             }
             err(im.line, im.col,
-                std::format("module '{}' has no attribute '{}'", im.module, al.name));
+                pa_format("module '{}' has no attribute '{}'", im.module, al.name));
             continue;
         }
         int gi = extern_global(module_global_symbol(mod->name, al.name),
-                               std::format("{}.{}", mod->name, al.name), it->second);
+                               pa_format("{}.{}", mod->name, al.name), it->second);
         VReg v = load_global(gi, it->second);
         // 快照绑定：本地/全局槽持有一份引用。
         if (!it->second || it->second->kind == TyKind::Unknown) rc_inc_unknown(v);

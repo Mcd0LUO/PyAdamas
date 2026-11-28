@@ -1,5 +1,6 @@
 // Replay type checking when a call consumed a provisional return type.
 #include "typecheck/typecheck.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 namespace {
@@ -138,7 +139,7 @@ void TypeChecker::check_inferred_default_overrides() {
             if (!same_slots(sig->pos, method->sig->pos) ||
                 !same_slots(sig->kwonly, method->sig->kwonly) ||
                 sig_float_return != override_float_return) {
-                err(def->line, def->col, std::format(
+                err(def->line, def->col, pa_format(
                     "default of '{}.{}' infers float slots incompatible with override '{}.{}'; "
                     "use compatible parameter annotations", owner->name, def->name,
                     cls->name, def->name));

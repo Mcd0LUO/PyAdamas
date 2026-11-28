@@ -9,7 +9,6 @@
 #pragma once
 
 #include <algorithm>
-#include <format>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -21,6 +20,7 @@
 #include "common/ast.h"
 #include "syntax/lexer.h"
 #include "common/token.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -71,7 +71,7 @@ private:
         return false;
     }
     Token expect(Tok k, std::string_view what) {
-        if (!check(k)) throw err(std::format("expected {}, found '{}'", what, describe(cur())));
+        if (!check(k)) throw err(pa_format("expected {}, found '{}'", what, describe(cur())));
         return advance();
     }
     ParseError err(std::string msg) const { return ParseError(std::move(msg), cur().line, cur().col); }

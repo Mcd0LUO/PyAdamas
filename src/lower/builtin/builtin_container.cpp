@@ -1,5 +1,6 @@
 // lower/builtin_container.cpp —— 内置函数：容器构造
 #include "lower/impl.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -25,7 +26,7 @@ VReg Lowerer::lower_builtin_container(const std::string& name, Call& c) {
             return l;
         }
         if (c.args.size() != 1) {
-            err(c.line, c.col, std::format("{}() takes at most one argument", name));
+            err(c.line, c.col, pa_format("{}() takes at most one argument", name));
             return const_none();
         }
         TypePtr xt = tc_.type_of(c.args[0].get());
@@ -52,7 +53,7 @@ VReg Lowerer::lower_builtin_container(const std::string& name, Call& c) {
             xt->kind != TyKind::Set && xt->kind != TyKind::File &&
             xt->kind != TyKind::Range && xt->kind != TyKind::Generator) {
             err(c.args[0]->line, c.args[0]->col,
-                std::format("{}() cannot iterate over '{}'", name, type_name(xt)));
+                pa_format("{}() cannot iterate over '{}'", name, type_name(xt)));
             return const_none();
         }
         TypePtr et = t_unknown();
@@ -88,7 +89,7 @@ VReg Lowerer::lower_builtin_container(const std::string& name, Call& c) {
                         xt->kind != TyKind::Set && xt->kind != TyKind::Generator &&
                         xt->kind != TyKind::File && xt->kind != TyKind::Range)) {
                 err(c.args[0]->line, c.args[0]->col,
-                    std::format("dict() cannot iterate over '{}'", type_name(xt)));
+                    pa_format("dict() cannot iterate over '{}'", type_name(xt)));
                 return const_none();
             }
             TypePtr se = t_unknown();
@@ -164,7 +165,7 @@ VReg Lowerer::lower_builtin_container(const std::string& name, Call& c) {
             return d;
         }
         if (c.args.size() != 1) {
-            err(c.line, c.col, std::format("{}() takes at most one argument", name));
+            err(c.line, c.col, pa_format("{}() takes at most one argument", name));
             return const_none();
         }
         TypePtr xt = tc_.type_of(c.args[0].get());
@@ -180,7 +181,7 @@ VReg Lowerer::lower_builtin_container(const std::string& name, Call& c) {
                     xt->kind != TyKind::Set && xt->kind != TyKind::File &&
                     xt->kind != TyKind::Range && xt->kind != TyKind::Generator)) {
             err(c.args[0]->line, c.args[0]->col,
-                std::format("{}() cannot iterate over '{}'", name, type_name(xt)));
+                pa_format("{}() cannot iterate over '{}'", name, type_name(xt)));
             return const_none();
         }
         TypePtr se = t_unknown();

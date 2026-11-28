@@ -1,8 +1,8 @@
 #include "cimport/cdecl_model.h"
 
-#include <format>
 #include <optional>
 #include <string>
+#include "common/pa_format.h"
 
 namespace pyadamas {
 namespace cdetail {
@@ -34,7 +34,7 @@ std::optional<std::string> cpya_type(const CType& t, bool param, std::string& wh
             if (!t.inner) return std::string("ptr");
             const CType& in = *t.inner;
             if (in.k == CType::Void) return std::string("ptr");
-            if (in.k == CType::Struct) return std::format("ptr[{}]", in.name);
+            if (in.k == CType::Struct) return pa_format("ptr[{}]", in.name);
             if (in.k == CType::Union) return std::string("ptr");
             if (in.k == CType::Func) return std::string("ptr");
             if (in.k == CType::I8 && in.is_const) return std::string("str");

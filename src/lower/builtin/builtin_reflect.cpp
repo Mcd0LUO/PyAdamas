@@ -2,6 +2,7 @@
 #include "lower/impl.h"
 #include "common/tag_defs.h"
 #include "ir/module.h"  // fnv1a64：isinstance 的稳定类 id（0.531）
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -54,7 +55,7 @@ VReg Lowerer::lower_builtin_reflect(const std::string& name, Call& c) {
                 if (builtin == "bytearray" || builtin == "memoryview" ||
                     builtin == "frozenset") {
                     err(c.args[1]->line, c.args[1]->col,
-                        std::format("isinstance() does not support type '{}' yet",
+                        pa_format("isinstance() does not support type '{}' yet",
                                     builtin));
                     return const_bool(false);
                 }
@@ -85,7 +86,7 @@ VReg Lowerer::lower_builtin_reflect(const std::string& name, Call& c) {
                         r = kind_is({TyKind::Class, TyKind::TypeObj, TyKind::ClassObj});
                     else {
                         err(c.args[1]->line, c.args[1]->col,
-                            std::format("isinstance() does not support type '{}' yet", builtin));
+                            pa_format("isinstance() does not support type '{}' yet", builtin));
                         return const_bool(false);
                     }
                     return const_bool(r);
@@ -301,7 +302,7 @@ VReg Lowerer::lower_builtin_reflect(const std::string& name, Call& c) {
             const MethodInfo* eq = t->cls ? t->cls->method("__eq__") : nullptr;
             if (eq && eq->kind == MethodKind::Normal) {
                 err(c.args[0]->line, c.args[0]->col,
-                    std::format("unhashable type: '{}' defines __eq__ but no __hash__",
+                    pa_format("unhashable type: '{}' defines __eq__ but no __hash__",
                                 type_name(t)));
                 return const_int(0);
             }
@@ -312,7 +313,7 @@ VReg Lowerer::lower_builtin_reflect(const std::string& name, Call& c) {
             return call_runtime(RtFn::HashValue, t_int(), {const_int(-1), v});
         }
         err(c.args[0]->line, c.args[0]->col,
-            std::format("hash() of '{}' is not supported yet (int/bool/str/float)",
+            pa_format("hash() of '{}' is not supported yet (int/bool/str/float)",
                         type_name(t)));
         return const_int(0);
     }
@@ -402,8 +403,8 @@ VReg Lowerer::lower_builtin_reflect(const std::string& name, Call& c) {
         size_t hi = name == "getattr" ? 3 : lo;
         if (c.args.size() < lo || c.args.size() > hi) {
             err(c.line, c.col,
-                std::format("{}() takes {} arguments, got {}", name,
-                            lo == hi ? std::to_string(lo) : std::format("{}..{}", lo, hi),
+                pa_format("{}() takes {} arguments, got {}", name,
+                            lo == hi ? std::to_string(lo) : pa_format("{}..{}", lo, hi),
                             c.args.size()));
             return name == "hasattr" ? const_bool(false) : const_none();
         }
@@ -433,7 +434,7 @@ VReg Lowerer::lower_builtin_reflect(const std::string& name, Call& c) {
                 return call_runtime(RtFn::AttrGet, t_unknown(), {obj, nm, dflt});
             }
             err(name_expr->line, name_expr->col,
-                std::format("{}() attribute name must be a string literal", name));
+                pa_format("{}() attribute name must be a string literal", name));
             return name == "hasattr" ? const_bool(false) : const_none();
         }
         TypePtr raw = tc_.type_of(c.args[0].get());
@@ -460,7 +461,7 @@ VReg Lowerer::lower_builtin_reflect(const std::string& name, Call& c) {
                 ot->kind != TyKind::Unknown && !TypeChecker::type_has_member(ot, *an))
                 return expr(*c.args[2]);
             err(c.args[0]->line, c.args[0]->col,
-                std::format("{}() is only supported on class instances", name));
+                pa_format("{}() is only supported on class instances", name));
             return name == "hasattr" ? const_bool(false) : const_none();
         }
         const FieldInfo* f = ot->cls->field(*an);
@@ -478,12 +479,12 @@ VReg Lowerer::lower_builtin_reflect(const std::string& name, Call& c) {
                                {obj2, const_str(*an)});
         }
         VReg obj = expr(*c.args[0]);
-        if (optional) obj = guard_not_none(obj, std::format("attribute '{}'", *an));
+        if (optional) obj = guard_not_none(obj, pa_format("attribute '{}'", *an));
         if (name == "getattr") {
             if (prop) {
                 if (!prop->owner || prop->getter < 0 ||
                     prop->getter >= static_cast<int>(prop->owner->methods.size())) {
-                    err(c.line, c.col, std::format("property '{}' has no getter", *an));
+                    err(c.line, c.col, pa_format("property '{}' has no getter", *an));
                     return const_none();
                 }
                 ++side_effect_seq_;
@@ -498,7 +499,7 @@ VReg Lowerer::lower_builtin_reflect(const std::string& name, Call& c) {
             if (!f) {
                 if (meth)
                     err(c.line, c.col,
-                        std::format("getattr() of method '{}' must be called with ()", *an));
+                        pa_format("getattr() of method '{}' must be called with ()", *an));
                 else {
                     // 静态字段没有：查运行期动态属性表。
                     ot->cls->needs_dict = true;
@@ -516,7 +517,7 @@ VReg Lowerer::lower_builtin_reflect(const std::string& name, Call& c) {
             if (prop) {
                 if (!prop->owner || prop->setter < 0 ||
                     prop->setter >= static_cast<int>(prop->owner->methods.size())) {
-                    err(c.line, c.col, std::format("property '{}' has no setter", *an));
+                    err(c.line, c.col, pa_format("property '{}' has no setter", *an));
                     return const_none();
                 }
                 const MethodInfo& sm = prop->owner->methods[prop->setter];
@@ -628,7 +629,7 @@ VReg Lowerer::lower_builtin_reflect(const std::string& name, Call& c) {
                 }
             } else if (ot && ot->kind != TyKind::Unknown) {
                 err(c.args[0]->line, c.args[0]->col,
-                    std::format("dir() is not supported for '{}'", type_name(ot)));
+                    pa_format("dir() is not supported for '{}'", type_name(ot)));
                 return const_none();
             }
             // 实参照常求值一次（可能带副作用）。

@@ -1,6 +1,7 @@
 // 0.607：Lowerer 的内联成员函数体（从 impl.h 的类声明里搬出来）。
 // 声明留在 impl.h；这里只是定义，纯搬移。
 #include "lower/impl.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -9,7 +10,7 @@ namespace pyadamas {
     }
 
     void Lowerer::unsupported(const Stmt& s, const char* what) {
-        err(s.line, s.col, std::format("{} is not supported by the code generator yet", what));
+        err(s.line, s.col, pa_format("{} is not supported by the code generator yet", what));
     }
 
     int Lowerer::new_block(std::string name) {

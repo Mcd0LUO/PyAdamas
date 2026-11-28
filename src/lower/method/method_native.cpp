@@ -1,21 +1,22 @@
 // lower/method_native.cpp —— 原生/异步类型的方法调用降级
 #include "lower/impl.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
 VReg Lowerer::lower_method_native(Attribute& at, Call& c, VReg recv, TypePtr recv_ty, bool opt) {
-    if (opt) recv = guard_not_none(recv, std::format("method '{}'", at.attr));
+    if (opt) recv = guard_not_none(recv, pa_format("method '{}'", at.attr));
     // Path.mkdir / Popen.wait / Popen.communicate 收关键字参数，下面单独处理。
     bool kw_ok = (recv_ty->kind == TyKind::Path && at.attr == "mkdir") ||
                  (recv_ty->kind == TyKind::DateTime && at.attr == "replace") ||
                  (recv_ty->kind == TyKind::Popen &&
                   (at.attr == "wait" || at.attr == "communicate"));
     if (!c.keywords.empty() && !kw_ok)
-        err(c.line, c.col, std::format("{}() does not take keyword arguments", at.attr));
+        err(c.line, c.col, pa_format("{}() does not take keyword arguments", at.attr));
     auto count = [&](size_t n) {
         if (c.args.size() == n) return true;
         err(c.line, c.col,
-            std::format("{}() takes exactly {} argument{}", at.attr, n, n == 1 ? "" : "s"));
+            pa_format("{}() takes exactly {} argument{}", at.attr, n, n == 1 ? "" : "s"));
         return false;
     };
     if (recv_ty->kind == TyKind::AsyncEvent) {
@@ -141,7 +142,7 @@ VReg Lowerer::lower_method_native(Attribute& at, Call& c, VReg recv, TypePtr rec
                     if (kw.arg == kNames[i]) idx = i;
                 if (idx < 0) {
                     err(kw.value->line, kw.value->col,
-                        std::format("datetime.replace() got an unexpected keyword "
+                        pa_format("datetime.replace() got an unexpected keyword "
                                     "argument '{}'",
                                     kw.arg));
                     expr(*kw.value);
@@ -156,7 +157,7 @@ VReg Lowerer::lower_method_native(Attribute& at, Call& c, VReg recv, TypePtr rec
             push_temp(v);
             return v;
         }
-        err(c.line, c.col, std::format("datetime has no method '{}'", at.attr));
+        err(c.line, c.col, pa_format("datetime has no method '{}'", at.attr));
         return const_none();
     }
     if (recv_ty->kind == TyKind::TimeDelta) {
@@ -164,7 +165,7 @@ VReg Lowerer::lower_method_native(Attribute& at, Call& c, VReg recv, TypePtr rec
             if (!count(0)) return const_none();
             return call_runtime(RtFn::TimeDeltaTotalSeconds, t_float(), {recv});
         }
-        err(c.line, c.col, std::format("timedelta has no method '{}'", at.attr));
+        err(c.line, c.col, pa_format("timedelta has no method '{}'", at.attr));
         return const_none();
     }
     if (recv_ty->kind == TyKind::Path) {
@@ -289,7 +290,7 @@ VReg Lowerer::lower_method_native(Attribute& at, Call& c, VReg recv, TypePtr rec
                     exist_ok = coerce(expr(*kw.value), tc_.type_of(kw.value.get()), t_bool());
                 } else {
                     err(kw.value->line, kw.value->col,
-                        std::format("pathlib.Path.mkdir() got an unexpected keyword "
+                        pa_format("pathlib.Path.mkdir() got an unexpected keyword "
                                     "argument '{}'",
                                     kw.arg));
                 }
@@ -297,7 +298,7 @@ VReg Lowerer::lower_method_native(Attribute& at, Call& c, VReg recv, TypePtr rec
             call_void(RtFn::PathMkdir, {recv, mode, parents, exist_ok});
             return const_none();
         }
-        err(c.line, c.col, std::format("pathlib.Path has no method '{}'", at.attr));
+        err(c.line, c.col, pa_format("pathlib.Path has no method '{}'", at.attr));
         return const_none();
     }
     if (recv_ty->kind == TyKind::Popen) {
@@ -312,7 +313,7 @@ VReg Lowerer::lower_method_native(Attribute& at, Call& c, VReg recv, TypePtr rec
                     to = coerce(expr(*kw.value), tc_.type_of(kw.value.get()), t_float());
                 } else {
                     err(kw.value->line, kw.value->col,
-                        std::format("Popen.wait() got an unexpected keyword argument '{}'",
+                        pa_format("Popen.wait() got an unexpected keyword argument '{}'",
                                     kw.arg));
                 }
             }
@@ -329,7 +330,7 @@ VReg Lowerer::lower_method_native(Attribute& at, Call& c, VReg recv, TypePtr rec
                     in = coerce(expr(*kw.value), tc_.type_of(kw.value.get()), t_str());
                 } else {
                     err(kw.value->line, kw.value->col,
-                        std::format("Popen.communicate() got an unexpected keyword "
+                        pa_format("Popen.communicate() got an unexpected keyword "
                                     "argument '{}'",
                                     kw.arg));
                 }
@@ -351,7 +352,7 @@ VReg Lowerer::lower_method_native(Attribute& at, Call& c, VReg recv, TypePtr rec
             call_void(RtFn::PopenSendSignal, {recv, s});
             return const_none();
         }
-        err(c.line, c.col, std::format("Popen has no method '{}'", at.attr));
+        err(c.line, c.col, pa_format("Popen has no method '{}'", at.attr));
         return const_none();
     }
     if (recv_ty->kind == TyKind::Deque) {
@@ -428,7 +429,7 @@ VReg Lowerer::lower_method_native(Attribute& at, Call& c, VReg recv, TypePtr rec
             push_temp(v);
             return v;
         }
-        err(c.line, c.col, std::format("collections.deque has no method '{}'", at.attr));
+        err(c.line, c.col, pa_format("collections.deque has no method '{}'", at.attr));
         return const_none();
     }
     if (recv_ty->kind == TyKind::AsyncTimeout) {
@@ -465,7 +466,7 @@ VReg Lowerer::lower_method_native(Attribute& at, Call& c, VReg recv, TypePtr rec
         }
     }
     err(c.line, c.col,
-        std::format("'{}' has no method '{}'", type_name(recv_ty), at.attr));
+        pa_format("'{}' has no method '{}'", type_name(recv_ty), at.attr));
     return const_none();
 }
 
@@ -535,7 +536,7 @@ VReg Lowerer::lower_method_generator(Attribute& at, Call& c, VReg recv, TypePtr 
         call_void(RtFn::GenClose, {recv});
         return const_none();
     }
-    err(c.line, c.col, std::format("'generator' object has no method '{}'", at.attr));
+    err(c.line, c.col, pa_format("'generator' object has no method '{}'", at.attr));
     return const_none();
 }
 
@@ -598,13 +599,13 @@ VReg Lowerer::lower_method_async_generator(Attribute& at, Call& c, VReg recv, Ty
         return def_heap(mk_coroutine(t_none()), std::move(in));
     }
     err(c.line, c.col,
-        std::format("'async generator' object has no method '{}'", at.attr));
+        pa_format("'async generator' object has no method '{}'", at.attr));
     return const_none();
 }
 
 VReg Lowerer::lower_method_task(Attribute& at, Call& c, VReg recv, TypePtr recv_ty) {
     if (!c.args.empty()) {
-        err(c.line, c.col, std::format("task.{}() takes no arguments", at.attr));
+        err(c.line, c.col, pa_format("task.{}() takes no arguments", at.attr));
     }
     if (at.attr == "done" || at.attr == "cancel" || at.attr == "cancelled") {
         RtFn fn = at.attr == "done"       ? RtFn::AsyncioTaskDone
@@ -629,14 +630,14 @@ VReg Lowerer::lower_method_task(Attribute& at, Call& c, VReg recv, TypePtr recv_
         push_temp(v);
         return v;
     }
-    err(c.line, c.col, std::format("'task' object has no method '{}'", at.attr));
+    err(c.line, c.col, pa_format("'task' object has no method '{}'", at.attr));
     return const_none();
 }
 
 VReg Lowerer::lower_method_future(Attribute& at, Call& c, VReg recv, TypePtr recv_ty) {
     if (at.attr == "done" || at.attr == "cancel" || at.attr == "cancelled") {
         if (!c.args.empty())
-            err(c.line, c.col, std::format("future.{}() takes no arguments", at.attr));
+            err(c.line, c.col, pa_format("future.{}() takes no arguments", at.attr));
         RtFn fn = at.attr == "done"       ? RtFn::FutureDone
                   : at.attr == "cancel"   ? RtFn::FutureCancel
                                           : RtFn::FutureCancelled;
@@ -698,7 +699,7 @@ VReg Lowerer::lower_method_future(Attribute& at, Call& c, VReg recv, TypePtr rec
         push_temp(v);
         return v;
     }
-    err(c.line, c.col, std::format("'future' object has no method '{}'", at.attr));
+    err(c.line, c.col, pa_format("'future' object has no method '{}'", at.attr));
     return const_none();
 }
 

@@ -7,6 +7,7 @@
 //     marshalling 成带标签的 JSON 帧。
 //   - 结果是 unknown：堆/标量都有可能，用 RcTempUnknown 接管初始引用。
 #include "lower/impl.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -74,7 +75,7 @@ bool Lowerer::cpy_desc(const TypePtr& t, std::string& out, int line, int col) {
         }
         default:
             err(line, col,
-                std::format("cannot marshal '{}' to CPython (cpybridge supports "
+                pa_format("cannot marshal '{}' to CPython (cpybridge supports "
                             "None/bool/int/float/str/bytes/list/tuple/dict)",
                             type_name(t)));
             return false;
@@ -84,7 +85,7 @@ bool Lowerer::cpy_desc(const TypePtr& t, std::string& out, int line, int col) {
 VReg Lowerer::lower_cpy_call(const std::string& proxy_name, const std::string& attr, Call& c) {
     if (!c.keywords.empty()) {
         err(c.line, c.col,
-            std::format("CPython bridge call '{}()' does not support keyword arguments yet",
+            pa_format("CPython bridge call '{}()' does not support keyword arguments yet",
                         attr));
         return const_none();
     }

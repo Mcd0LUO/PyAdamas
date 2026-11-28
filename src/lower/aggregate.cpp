@@ -1,5 +1,6 @@
 // lower/aggregate.cpp —— min/max/sum/any/all 的降级
 #include "lower/impl.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -8,14 +9,14 @@ namespace pyadamas {
 VReg Lowerer::lower_minmax(Call& c, bool is_min) {
     if (c.args.empty()) {
         err(c.line, c.col,
-            std::format("{}() expects at least one argument", is_min ? "min" : "max"));
+            pa_format("{}() expects at least one argument", is_min ? "min" : "max"));
         return const_none();
     }
     TypePtr acc_ty = tc_.type_of(&c);
     if (!acc_ty || acc_ty->kind == TyKind::Unknown) acc_ty = t_unknown();
     else if (!is_num(acc_ty) && acc_ty->kind != TyKind::Str) {
         err(c.line, c.col,
-            std::format("{}() arguments must be numbers or strings", is_min ? "min" : "max"));
+            pa_format("{}() arguments must be numbers or strings", is_min ? "min" : "max"));
         return const_none();
     }
     int best = new_temp_slot(acc_ty);
@@ -39,7 +40,7 @@ VReg Lowerer::lower_minmax(Call& c, bool is_min) {
                              seq_ty->kind == TyKind::Generator);
         if (!ok) {
             err(c.args[0]->line, c.args[0]->col,
-                std::format("cannot iterate over '{}' in {}()", type_name(seq_ty),
+                pa_format("cannot iterate over '{}' in {}()", type_name(seq_ty),
                             is_min ? "min" : "max"));
             return const_none();
         }
@@ -81,7 +82,7 @@ VReg Lowerer::lower_minmax(Call& c, bool is_min) {
             // pa_big_cmp 的入参一旦不是 big 指针就会崩（实测段错误）。
             if (!et0 || et0->kind == TyKind::Unknown || et0->kind == TyKind::Big) {
                 err(c.args[0]->line, c.args[0]->col,
-                    std::format("{}() over a generator requires a known element type",
+                    pa_format("{}() over a generator requires a known element type",
                                 is_min ? "min" : "max"));
                 return const_none();
             }
@@ -309,7 +310,7 @@ VReg Lowerer::lower_sum(Call& c) {
     TypePtr acc_ty = tc_.type_of(&c);
     if (!acc_ty || acc_ty->kind == TyKind::Unknown) acc_ty = t_unknown();
     else if (!is_num(acc_ty)) {
-        err(c.line, c.col, std::format("sum() over non-numeric '{}'", type_name(acc_ty)));
+        err(c.line, c.col, pa_format("sum() over non-numeric '{}'", type_name(acc_ty)));
         return const_none();
     }
     TypePtr seq_ty = tc_.type_of(c.args[0].get());
@@ -320,7 +321,7 @@ VReg Lowerer::lower_sum(Call& c) {
                          seq_ty->kind == TyKind::Generator);
     if (!ok) {
         err(c.args[0]->line, c.args[0]->col,
-            std::format("cannot iterate over '{}' in sum()", type_name(seq_ty)));
+            pa_format("cannot iterate over '{}' in sum()", type_name(seq_ty)));
         return const_none();
     }
     TypePtr elem_ty = t_unknown();
@@ -504,7 +505,7 @@ VReg Lowerer::lower_sum(Call& c) {
 VReg Lowerer::lower_anyall(Call& c, bool is_any) {
     if (c.args.size() != 1) {
         err(c.line, c.col,
-            std::format("{}() takes exactly one argument", is_any ? "any" : "all"));
+            pa_format("{}() takes exactly one argument", is_any ? "any" : "all"));
         return const_bool(false);
     }
     TypePtr seq_ty = tc_.type_of(c.args[0].get());
@@ -515,7 +516,7 @@ VReg Lowerer::lower_anyall(Call& c, bool is_any) {
                          seq_ty->kind == TyKind::Generator);
     if (!ok) {
         err(c.args[0]->line, c.args[0]->col,
-            std::format("cannot iterate over '{}' in {}()", type_name(seq_ty),
+            pa_format("cannot iterate over '{}' in {}()", type_name(seq_ty),
                         is_any ? "any" : "all"));
         return const_bool(false);
     }

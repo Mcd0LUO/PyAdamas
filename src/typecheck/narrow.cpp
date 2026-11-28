@@ -6,6 +6,7 @@
 #include <set>
 
 #include "ir/module.h"
+#include "common/pa_format.h"
 
 
 namespace pyadamas {
@@ -15,7 +16,7 @@ namespace pyadamas {
 bool TypeChecker::maybe_none(const Expr* e, const TypePtr& t, int line, int col) {
     if (!t || t->kind != TyKind::Optional) return false;
     if (auto* n = e ? dynamic_cast<const Name*>(e) : nullptr)
-        err(line, col, std::format("'{}' may be None here; check it first "
+        err(line, col, pa_format("'{}' may be None here; check it first "
                                    "(if {} is not None:) or use assert",
                                    n->id, n->id));
     else

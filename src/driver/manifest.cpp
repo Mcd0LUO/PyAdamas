@@ -13,10 +13,10 @@
 #include <cctype>
 #include <cstdio>
 #include <filesystem>
-#include <format>
 
 #include "driver/modules.h"
 #include "driver/util.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 namespace {
@@ -183,7 +183,7 @@ class TomlParser {
                     case 'r': out.push_back('\r'); break;
                     default:
                         return error(line_no, static_cast<int>(i) + 1,
-                                     std::format("unsupported escape '\\{}' (P0 supports "
+                                     pa_format("unsupported escape '\\{}' (P0 supports "
                                                  "\\\" \\\\ \\n \\t \\r)",
                                                  e));
                 }

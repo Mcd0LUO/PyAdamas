@@ -1,5 +1,6 @@
 // lower/print.cpp —— print 与值输出降级
 #include "lower/impl.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -710,13 +711,13 @@ VReg Lowerer::lower_print(Call& c) {
         }
         if (kw.arg != "sep" && kw.arg != "end") {
             err(kw.value->line, kw.value->col,
-                std::format("print() got an unexpected keyword argument '{}'", kw.arg));
+                pa_format("print() got an unexpected keyword argument '{}'", kw.arg));
             continue;
         }
         TypePtr kt = tc_.type_of(kw.value.get());
         if (kt && kt->kind != TyKind::Str && kt->kind != TyKind::Unknown) {
             err(kw.value->line, kw.value->col,
-                std::format("print() '{}' must be a string, got '{}'", kw.arg, type_name(kt)));
+                pa_format("print() '{}' must be a string, got '{}'", kw.arg, type_name(kt)));
             continue;
         }
         (kw.arg == "sep" ? kw_sep : kw_end) = &kw;
@@ -790,7 +791,7 @@ VReg Lowerer::lower_print(Call& c) {
                               sty->kind == TyKind::Set);
             if (!ok) {
                 err(arg->line, arg->col,
-                    std::format("cannot expand '{}' in print()", type_name(sty)));
+                    pa_format("cannot expand '{}' in print()", type_name(sty)));
                 continue;
             }
             TypePtr ety = t_unknown();

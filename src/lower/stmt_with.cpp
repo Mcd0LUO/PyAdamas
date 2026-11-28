@@ -1,5 +1,6 @@
 // lower/stmt_with.cpp —— with/异常清理与文件迭代
 #include "lower/impl.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -300,7 +301,7 @@ void Lowerer::lower_with_item(With& w, size_t idx) {
     TypePtr ct = strip_optional(raw);
     VReg mgr = expr(*item.context);
     if (ct != raw && raw && raw->kind == TyKind::Optional)
-        mgr = guard_not_none(mgr, std::format("with item"));
+        mgr = guard_not_none(mgr, pa_format("with item"));
     if (ct && ct->kind == TyKind::File) {
         // with open(...) as f：f 就是文件对象；退出时（正常/异常/跳出）
         // 都走 FileClose。
@@ -358,7 +359,7 @@ void Lowerer::lower_with_item(With& w, size_t idx) {
     auto* ex = ct->cls->method("__exit__");
     if (!en || !ex || !en->call_sig || !ex->call_sig) {
         err(item.context->line, item.context->col,
-            std::format("'{}' does not define __enter__/__exit__", ct->cls->name));
+            pa_format("'{}' does not define __enter__/__exit__", ct->cls->name));
         lower_with_item(w, idx + 1);
         return;
     }
@@ -388,7 +389,7 @@ void Lowerer::lower_with_item(With& w, size_t idx) {
     }
     if (ev == kNoReg) {
         err(w.line, w.col,
-            std::format("decorated __enter__ of '{}' has an incompatible signature",
+            pa_format("decorated __enter__ of '{}' has an incompatible signature",
                         ct->cls->name));
         ev = const_none();
     }

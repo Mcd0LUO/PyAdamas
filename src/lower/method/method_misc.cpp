@@ -1,12 +1,13 @@
 // lower/method_misc.cpp —— random / re / file / int 的方法调用降级
 #include "lower/impl.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
 VReg Lowerer::lower_method_random(Attribute& at, Call& c, VReg recv) {
     if (!c.keywords.empty()) {
         err(c.line, c.col,
-            std::format("random.Random.{}() does not take keyword arguments", at.attr));
+            pa_format("random.Random.{}() does not take keyword arguments", at.attr));
         return const_none();
     }
     auto int_at = [&](size_t i) -> VReg {
@@ -80,14 +81,14 @@ VReg Lowerer::lower_method_random(Attribute& at, Call& c, VReg recv) {
         return const_none();
     }
     err(c.line, c.col,
-        std::format("random.Random method '{}' is not supported", at.attr));
+        pa_format("random.Random method '{}' is not supported", at.attr));
     return const_none();
 }
 
 VReg Lowerer::lower_method_regex(Attribute& at, Call& c, VReg recv) {
     if (!c.keywords.empty()) {
         err(c.line, c.col,
-            std::format("re.Pattern.{}() does not take keyword arguments", at.attr));
+            pa_format("re.Pattern.{}() does not take keyword arguments", at.attr));
         return const_none();
     }
     auto int_at = [&](size_t i) -> VReg {
@@ -96,7 +97,7 @@ VReg Lowerer::lower_method_regex(Attribute& at, Call& c, VReg recv) {
     if (at.attr == "search" || at.attr == "match" || at.attr == "fullmatch") {
         if (c.args.size() != 1) {
             err(c.line, c.col,
-                std::format("{}() takes exactly one argument", at.attr));
+                pa_format("{}() takes exactly one argument", at.attr));
             return const_none();
         }
         int64_t mode = at.attr == "search" ? 0 : at.attr == "match" ? 1 : 2;
@@ -171,14 +172,14 @@ VReg Lowerer::lower_method_regex(Attribute& at, Call& c, VReg recv) {
         return l;
     }
     err(c.line, c.col,
-        std::format("re.Pattern method '{}' is not supported", at.attr));
+        pa_format("re.Pattern method '{}' is not supported", at.attr));
     return const_none();
 }
 
 VReg Lowerer::lower_method_match(Attribute& at, Call& c, VReg recv) {
     if (!c.keywords.empty()) {
         err(c.line, c.col,
-            std::format("re.Match.{}() does not take keyword arguments", at.attr));
+            pa_format("re.Match.{}() does not take keyword arguments", at.attr));
         return const_none();
     }
     auto int_at = [&](size_t i) -> VReg {
@@ -253,7 +254,7 @@ VReg Lowerer::lower_method_match(Attribute& at, Call& c, VReg recv) {
     if (at.attr == "start" || at.attr == "end") {
         if (c.args.size() > 1) {
             err(c.line, c.col,
-                std::format("{}() takes at most one argument", at.attr));
+                pa_format("{}() takes at most one argument", at.attr));
             return const_none();
         }
         VReg n = c.args.empty() ? const_int(0) : int_at(0);
@@ -271,14 +272,14 @@ VReg Lowerer::lower_method_match(Attribute& at, Call& c, VReg recv) {
         push_temp(t);
         return t;
     }
-    err(c.line, c.col, std::format("re.Match method '{}' is not supported", at.attr));
+    err(c.line, c.col, pa_format("re.Match method '{}' is not supported", at.attr));
     return const_none();
 }
 
 VReg Lowerer::lower_method_file(Attribute& at, Call& c, VReg recv) {
     if (!c.keywords.empty()) {
         err(c.line, c.col,
-            std::format("file.{}() does not take keyword arguments", at.attr));
+            pa_format("file.{}() does not take keyword arguments", at.attr));
         return const_none();
     }
     auto int_arg = [&](size_t i, int64_t def) -> VReg {
@@ -353,7 +354,7 @@ VReg Lowerer::lower_method_file(Attribute& at, Call& c, VReg recv) {
     }
     if (at.attr == "tell" || at.attr == "fileno") {
         if (!c.args.empty()) {
-            err(c.line, c.col, std::format("file.{}() takes no arguments", at.attr));
+            err(c.line, c.col, pa_format("file.{}() takes no arguments", at.attr));
             return const_none();
         }
         return call_runtime(at.attr == "tell" ? RtFn::FileTell : RtFn::FileFileno,
@@ -369,7 +370,7 @@ VReg Lowerer::lower_method_file(Attribute& at, Call& c, VReg recv) {
     if (at.attr == "isatty" || at.attr == "readable" || at.attr == "writable" ||
         at.attr == "seekable") {
         if (!c.args.empty()) {
-            err(c.line, c.col, std::format("file.{}() takes no arguments", at.attr));
+            err(c.line, c.col, pa_format("file.{}() takes no arguments", at.attr));
             return const_none();
         }
         RtFn fn = at.attr == "isatty"     ? RtFn::FileIsatty
@@ -395,7 +396,7 @@ VReg Lowerer::lower_method_file(Attribute& at, Call& c, VReg recv) {
         return const_none();
     }
     err(c.line, c.col,
-        std::format("file method '{}' is not supported (use 'with open(...)')", at.attr));
+        pa_format("file method '{}' is not supported (use 'with open(...)')", at.attr));
     return const_none();
 }
 

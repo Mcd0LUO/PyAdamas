@@ -5,8 +5,8 @@
 #include "driver/build.h"
 
 #include "cimport/native_sigs.h"  // 声明式原生模块签名（P0）
+#include "common/pa_format.h"
 
-#include <format>
 
 namespace pyadamas {
 
@@ -18,7 +18,7 @@ pyadamas::FuncInfoPtr builtin_fn(const std::string& name, const std::vector<pyad
     f->name = name;
     for (size_t i = 0; i < args.size(); ++i) {
         pyadamas::Param p;
-        p.name = (name == "fsum" && i == 0) ? "xs" : std::format("x{}", i);
+        p.name = (name == "fsum" && i == 0) ? "xs" : pa_format("x{}", i);
         p.ty = args[i];
         f->pos.push_back(std::move(p));
     }

@@ -2,6 +2,7 @@
 #include "typecheck/typecheck.h"
 
 #include "ir/module.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -67,7 +68,7 @@ TypePtr TypeChecker::expr(Expr& e) {
                 // 0.537：同一块内 `del y` 之后再读 y → 报错（CPython 是 NameError）。
                 if (deleted_names_.count(n.id)) {
                     err(n.line, n.col,
-                        std::format("name '{}' is not defined (deleted above)", n.id));
+                        pa_format("name '{}' is not defined (deleted above)", n.id));
                     return t_unknown();
                 }
                 // 类体命名空间优先于模块全局：Python 的类体里，前面几行
@@ -101,7 +102,7 @@ TypePtr TypeChecker::expr(Expr& e) {
                 }
                 if (cmodules_.count(n.id)) {
                     err(n.line, n.col,
-                        std::format("cimport '{}' cannot be used as a value", n.id));
+                        pa_format("cimport '{}' cannot be used as a value", n.id));
                     return t_unknown();
                 }
                 // 先看内置值（__name__ / __file__ / Ellipsis ...），再看可调用对象
@@ -124,7 +125,7 @@ TypePtr TypeChecker::expr(Expr& e) {
                 // 静态无从判断；只在函数体内确定性报错。类体/模块体
                 // 的名字可能在后文或其它模块定义，conservative 放过。
                 if (cur_fn_scope_ || strict_module_names_)
-                    err(n.line, n.col, std::format("undefined name '{}'", n.id));
+                    err(n.line, n.col, pa_format("undefined name '{}'", n.id));
                 else
                     unsupported.push_back("undefined module-scope name '" + n.id + "'");
                 return t_unknown();
@@ -251,7 +252,7 @@ TypePtr TypeChecker::expr(Expr& e) {
                             // 降级层（那里同样会报错，不会静默算错）。
                             if (t->cls && t->cls->is_open()) return t_unknown();
                             err(u.line, u.col,
-                                std::format("bad operand type for unary {}: '{}'",
+                                pa_format("bad operand type for unary {}: '{}'",
                                             tok_name(u.op), type_name(t)));
                             return t_unknown();
                         }
@@ -272,7 +273,7 @@ TypePtr TypeChecker::expr(Expr& e) {
                             t->kind == TyKind::BoundMethod || t->kind == TyKind::TimeDelta)
                             return t;
                         err(u.line, u.col,
-                            std::format("bad operand type for unary operator: '{}'", type_name(t)));
+                            pa_format("bad operand type for unary operator: '{}'", type_name(t)));
                         return t_unknown();
                     default: return t_unknown();
                 }
@@ -400,7 +401,7 @@ TypePtr TypeChecker::expr(Expr& e) {
                     if (ot->kind == TyKind::StructTime) return mk_tuple_rest(t_int());
                     if (is_unknown(ot)) return t_unknown();
                     err(s.line, s.col,
-                        std::format("'{}' is not sliceable", type_name(ot)));
+                        pa_format("'{}' is not sliceable", type_name(ot)));
                     return t_unknown();
                 }
                 auto it = expr(*s.slice);
@@ -548,7 +549,7 @@ TypePtr TypeChecker::expr(Expr& e) {
                     vt->kind == TyKind::Future)
                     return vt->sub.empty() ? t_unknown() : vt->sub[0];
                 err(e.line, e.col,
-                    std::format("'{}' object is not awaitable", type_name(vt)));
+                    pa_format("'{}' object is not awaitable", type_name(vt)));
                 return t_unknown();
             }
             case ExprKind::Go: {
@@ -631,7 +632,7 @@ TypePtr TypeChecker::expr(Expr& e) {
                             break;
                         default:
                             err(e.line, e.col,
-                                std::format("cannot 'yield from' '{}'", type_name(vt)));
+                                pa_format("cannot 'yield from' '{}'", type_name(vt)));
                             break;
                     }
                 }
@@ -671,7 +672,7 @@ void TypeChecker::enter_comp_scope(std::vector<ExprPtr>& gens) {
                                : t_unknown();
                 else {
                     err(c.line, c.col,
-                        std::format("async for requires an async generator, got '{}'",
+                        pa_format("async for requires an async generator, got '{}'",
                                     type_name(it)));
                     elem = t_unknown();
                 }
@@ -752,13 +753,13 @@ void TypeChecker::compare_type(CmpOp op, TypePtr l, TypePtr r, int line, int col
                 if (l->kind == TyKind::Class || r->kind == TyKind::Class) {
                     if (dunder_cmp_ok(op, l, r)) return;
                     err(line, col,
-                        std::format("'{}' and '{}' are not orderable (no matching "
+                        pa_format("'{}' and '{}' are not orderable (no matching "
                                     "__lt__/__le__/__gt__/__ge__)",
                                     type_name(l), type_name(r)));
                     return;
                 }
                 err(line, col,
-                    std::format("'{}' and '{}' are not orderable", type_name(l), type_name(r)));
+                    pa_format("'{}' and '{}' are not orderable", type_name(l), type_name(r)));
                 return;
             case CmpOp::In:
             case CmpOp::NotIn:
@@ -769,7 +770,7 @@ void TypeChecker::compare_type(CmpOp op, TypePtr l, TypePtr r, int line, int col
                     return;
                 // 类可能实现了 __iter__（或从外部基类继承），静态上看不见
                 if (r->kind == TyKind::Class) return;
-                err(line, col, std::format("argument of type '{}' is not iterable", type_name(r)));
+                err(line, col, pa_format("argument of type '{}' is not iterable", type_name(r)));
                 return;
         }
     }
@@ -785,24 +786,24 @@ TypePtr TypeChecker::subscript_type(TypePtr obj, TypePtr idx, int line, int col)
         switch (obj->kind) {
             case TyKind::List:
                 if (!is_unknown(idx) && !is_int_like(idx))
-                    err(line, col, std::format("list index must be int, got '{}'", type_name(idx)));
+                    err(line, col, pa_format("list index must be int, got '{}'", type_name(idx)));
                 return obj->sub[0];
             case TyKind::Buffer:  // 0.536：连续内存按下标读写
                 if (!is_unknown(idx) && !is_int_like(idx))
-                    err(line, col, std::format("buffer index must be int, got '{}'", type_name(idx)));
+                    err(line, col, pa_format("buffer index must be int, got '{}'", type_name(idx)));
                 return obj->sub.empty() ? t_unknown() : obj->sub[0];
             case TyKind::Range:
                 if (!is_unknown(idx) && !is_int_like(idx))
-                    err(line, col, std::format("range index must be int, got '{}'", type_name(idx)));
+                    err(line, col, pa_format("range index must be int, got '{}'", type_name(idx)));
                 return obj->sub.empty() ? t_int() : obj->sub[0];
             case TyKind::Str:
                 if (!is_unknown(idx) && !is_int_like(idx))
-                    err(line, col, std::format("string index must be int, got '{}'", type_name(idx)));
+                    err(line, col, pa_format("string index must be int, got '{}'", type_name(idx)));
                 return t_str();
             case TyKind::Bytes:
                 // bytes 下标取的是那个字节的整数值，不是单字节切片
                 if (!is_unknown(idx) && !is_int_like(idx))
-                    err(line, col, std::format("bytes index must be int, got '{}'", type_name(idx)));
+                    err(line, col, pa_format("bytes index must be int, got '{}'", type_name(idx)));
                 return t_int();
             case TyKind::Tuple:
                 // 长度不定的元组，下标拿到的就是元素类型
@@ -811,7 +812,7 @@ TypePtr TypeChecker::subscript_type(TypePtr obj, TypePtr idx, int line, int col)
                 // big 键已支持（哈希键种类 9，按值哈希 + pa_big_eq）。
                 if (!assignable(obj->sub[0], idx))
                     err(line, col,
-                        std::format("dict key type is '{}', got '{}'", type_name(obj->sub[0]),
+                        pa_format("dict key type is '{}', got '{}'", type_name(obj->sub[0]),
                                     type_name(idx)));
                 return obj->sub[1];
             case TyKind::Deque:
@@ -835,7 +836,7 @@ TypePtr TypeChecker::subscript_type(TypePtr obj, TypePtr idx, int line, int col)
                     }
                     return t_unknown();
                 }
-                err(line, col, std::format("'{}' object is not subscriptable", type_name(obj)));
+                err(line, col, pa_format("'{}' object is not subscriptable", type_name(obj)));
                 return t_unknown();
         }
     }
@@ -885,7 +886,7 @@ TypePtr TypeChecker::iter_elem(TypePtr it, int line, int col) {
                     }
                     return t_unknown();
                 }
-                err(line, col, std::format("'{}' object is not iterable", type_name(it)));
+                err(line, col, pa_format("'{}' object is not iterable", type_name(it)));
                 return t_unknown();
         }
     }

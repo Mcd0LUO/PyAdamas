@@ -2,6 +2,7 @@
 #include "typecheck/typecheck.h"
 
 #include "ir/module.h"
+#include "common/pa_format.h"
 
 
 namespace pyadamas {
@@ -177,7 +178,7 @@ TypePtr TypeChecker::binop_type(Tok op, TypePtr l, TypePtr r, int line, int col,
         if (l->kind == TyKind::Path && op == Tok::SLASH) {
             if (r->kind != TyKind::Str && !is_unknown(r)) {
                 err(line, col,
-                    std::format("unsupported operand type(s) for /: 'pathlib.Path' and '{}'",
+                    pa_format("unsupported operand type(s) for /: 'pathlib.Path' and '{}'",
                                 type_name(r)));
                 return t_unknown();
             }
@@ -185,7 +186,7 @@ TypePtr TypeChecker::binop_type(Tok op, TypePtr l, TypePtr r, int line, int col,
         }
         auto bad = [&]() {
             err(line, col,
-                std::format("unsupported operand type(s) for {}: '{}' and '{}'", tok_name(op),
+                pa_format("unsupported operand type(s) for {}: '{}' and '{}'", tok_name(op),
                             type_name(l), type_name(r)));
             return t_unknown();
         };

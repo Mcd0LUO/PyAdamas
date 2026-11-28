@@ -1,5 +1,6 @@
 // lower/expr_dunder.cpp —— dunder 协议、类型转换与 f-string
 #include "lower/impl.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -369,9 +370,9 @@ VReg Lowerer::convert_to(VReg v, TypePtr from, TypePtr to) {
             }
             err(cur_line_, 1,
                 to->kind == TyKind::Float
-                    ? std::format("float() argument must be a string or a real number, not '{}'",
+                    ? pa_format("float() argument must be a string or a real number, not '{}'",
                                   type_name(from))
-                    : std::format("int() argument must be a string, a bytes-like object or a "
+                    : pa_format("int() argument must be a string, a bytes-like object or a "
                                   "real number, not '{}'",
                                   type_name(from)));
             return v;
@@ -611,7 +612,7 @@ VReg Lowerer::lower_joined(JoinedStr& j) {
                     }
                     default:
                         err(part->line, part->col,
-                            std::format("f-string cannot format '{}'", type_name(ct)));
+                            pa_format("f-string cannot format '{}'", type_name(ct)));
                         continue;
                 }
             }

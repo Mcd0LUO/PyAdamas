@@ -1,5 +1,6 @@
 // syntax/expr.cpp —— 表达式：优先级爬升、原子、推导式、f-string
 #include "syntax/parser.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -539,7 +540,7 @@ ExprPtr Parser::parse_atom() {
             case Tok::KW_NOT:
                 return parse_not();
             default:
-                throw err(std::format("unexpected token '{}'", describe(cur())));
+                throw err(pa_format("unexpected token '{}'", describe(cur())));
         }
     }
 
@@ -885,7 +886,7 @@ std::unique_ptr<JoinedStr> Parser::parse_fstring(const Token& tok) {
                 Lexer sub(wrapped);
                 inner = sub.run();
             } catch (const LexError& e) {
-                throw err_at(std::format("in f-string: {}", e.what()), tok.line, tok.col);
+                throw err_at(pa_format("in f-string: {}", e.what()), tok.line, tok.col);
             }
             Parser sub(std::move(inner));
             // 子解析器必须继承外层上下文：f-string 里的 {await x} 仍然
@@ -899,7 +900,7 @@ std::unique_ptr<JoinedStr> Parser::parse_fstring(const Token& tok) {
             } catch (const ParseError& e) {
                 // 子解析器的行列是相对 f-string 内部源码的，直接冒泡会显示成
                 // 1:1。位置只能给到 f-string 起点，至少行号是对的。
-                throw err_at(std::format("in f-string expression: {}", e.what()), tok.line, tok.col);
+                throw err_at(pa_format("in f-string expression: {}", e.what()), tok.line, tok.col);
             }
 
             // 转换标志

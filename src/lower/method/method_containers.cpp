@@ -1,5 +1,6 @@
 // lower/method_containers.cpp —— dict / set / list / tuple 的方法调用降级
 #include "lower/impl.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -26,7 +27,7 @@ VReg Lowerer::lower_method_dict(Attribute& at, Call& c, VReg recv, TypePtr recv_
     }
     if (!c.keywords.empty()) {
         err(c.line, c.col,
-            std::format("dict.{}() does not take keyword arguments", at.attr));
+            pa_format("dict.{}() does not take keyword arguments", at.attr));
         return const_none();
     }
     if (at.attr == "most_common") {
@@ -44,7 +45,7 @@ VReg Lowerer::lower_method_dict(Attribute& at, Call& c, VReg recv, TypePtr recv_
     }
     if (at.attr == "keys" || at.attr == "values" || at.attr == "items") {
         if (!c.args.empty()) {
-            err(c.line, c.col, std::format("dict.{}() takes no arguments", at.attr));
+            err(c.line, c.col, pa_format("dict.{}() takes no arguments", at.attr));
             return const_none();
         }
         TypePtr rt = tc_.type_of(&c);
@@ -186,7 +187,7 @@ VReg Lowerer::lower_method_dict(Attribute& at, Call& c, VReg recv, TypePtr recv_
         return v;
     }
     err(c.line, c.col,
-        std::format("dict method '{}' is not supported by the code generator yet", at.attr));
+        pa_format("dict method '{}' is not supported by the code generator yet", at.attr));
     return const_none();
 }
 
@@ -194,7 +195,7 @@ VReg Lowerer::lower_method_set(Attribute& at, Call& c, VReg recv, TypePtr recv_t
     TypePtr et = recv_ty->sub.empty() ? t_unknown() : recv_ty->sub[0];
     if (!c.keywords.empty()) {
         err(c.line, c.col,
-            std::format("set.{}() does not take keyword arguments", at.attr));
+            pa_format("set.{}() does not take keyword arguments", at.attr));
         return const_none();
     }
     if (at.attr == "add") {
@@ -226,7 +227,7 @@ VReg Lowerer::lower_method_set(Attribute& at, Call& c, VReg recv, TypePtr recv_t
     if (at.attr == "remove" || at.attr == "discard") {
         if (c.args.size() != 1) {
             err(c.line, c.col,
-                std::format("set.{}() takes exactly one argument", at.attr));
+                pa_format("set.{}() takes exactly one argument", at.attr));
             return const_none();
         }
         VReg v = expr(*c.args[0]);
@@ -262,7 +263,7 @@ VReg Lowerer::lower_method_set(Attribute& at, Call& c, VReg recv, TypePtr recv_t
         return v;
     }
     err(c.line, c.col,
-        std::format("set method '{}' is not supported by the code generator yet", at.attr));
+        pa_format("set method '{}' is not supported by the code generator yet", at.attr));
     return const_none();
 }
 
@@ -276,7 +277,7 @@ VReg Lowerer::lower_method_seq(Attribute& at, Call& c, VReg recv, TypePtr recv_t
     bool is_list = recv_ty->kind == TyKind::List;
     if (!c.keywords.empty()) {
         err(c.line, c.col,
-            std::format("{}.{}() does not take keyword arguments",
+            pa_format("{}.{}() does not take keyword arguments",
                         is_list ? "list" : "tuple", at.attr));
         return const_none();
     }
@@ -422,7 +423,7 @@ VReg Lowerer::lower_method_seq(Attribute& at, Call& c, VReg recv, TypePtr recv_t
         call_void(RtFn::ListSort, {recv, const_int(sort_kind(et)), const_str(sort_desc(et))});
         return const_none();
     }
-    err(c.line, c.col, std::format("method '{}' is not supported by the code generator yet",
+    err(c.line, c.col, pa_format("method '{}' is not supported by the code generator yet",
                                    at.attr));
     return const_none();
 }

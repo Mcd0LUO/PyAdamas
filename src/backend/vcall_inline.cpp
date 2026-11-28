@@ -1,5 +1,6 @@
 // 极小整数叶子虚方法的守卫内联。保留 IR VCall 的调用规约与慢路径。
 #include "backend/impl.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 namespace {
@@ -213,8 +214,8 @@ bool AsmGen::gen_guarded_vcall(const Inst& in, bool keep_int_result) {
     // 打头，偏移不变）——所以一次比较就够，不必再比 vtable 地址。
     // 覆写方法在槽里是另一个入口，自然落到慢路径；多继承的每个基方法仍是
     // 各自入口，按指针分组后每组比较一次，命中任一指针对应的类都走同一份内联体。
-    line(std::format("movq ({}), %r11", self));
-    line(std::format("movq {}(%r11), %r11", in.imm * 8));
+    line(pa_format("movq ({}), %r11", self));
+    line(pa_format("movq {}(%r11), %r11", in.imm * 8));
     const std::string done = fresh_label("vleafdone");
     // 比较顺序：按「该实现指针覆盖几个候选类」降序。没有 profile 数据时，
     // 覆盖 k 个类的实现被命中的先验是 k 倍（候选类等概率），先比它能让
@@ -237,7 +238,7 @@ bool AsmGen::gen_guarded_vcall(const Inst& in, bool keep_int_result) {
         const int fn = g.second;
         auto [it, inserted] = targets.try_emplace(fn);
         if (inserted) it->second = fresh_label("vleafhit");
-        line(std::format("leaq {}(%rip), %r10", entry_ref(fn)));
+        line(pa_format("leaq {}(%rip), %r10", entry_ref(fn)));
         line("cmpq %r10, %r11");
         emit_jmp("je", it->second);
     }
@@ -252,16 +253,16 @@ bool AsmGen::gen_guarded_vcall(const Inst& in, bool keep_int_result) {
         // thunk 命中：self 还指向子类头部，先挪到目标基类的字段块起点，
         // 叶子体里的字段偏移就是相对那个块算的。
         if (c.delta != 0 && leaf.kind != IntLeaf::Kind::Constant)
-            line(std::format("addq ${}, {}", c.delta, self));
+            line(pa_format("addq ${}, {}", c.delta, self));
         if (!dst_unused(in)) {
             if (leaf.kind == IntLeaf::Kind::Constant) {
                 emit_imm_op("movq", leaf.a, "%rax");
             } else {
-                line(std::format("movq {}({}), %rax", leaf.a, self));
+                line(pa_format("movq {}({}), %rax", leaf.a, self));
                 if (leaf.kind != IntLeaf::Kind::Field) {
                     const char* op = leaf.kind == IntLeaf::Kind::Add ? "addq" :
                                      leaf.kind == IntLeaf::Kind::Sub ? "subq" : "imulq";
-                    line(std::format("{} {}({}), %rax", op, leaf.b, self));
+                    line(pa_format("{} {}({}), %rax", op, leaf.b, self));
                 }
             }
             if (!keep_int_result) move_to(dst_op(in.dst), "%rax");
@@ -310,15 +311,15 @@ bool AsmGen::gen_guarded_vcall_direct(const Inst& in, bool keep_int_result, int 
     move_to(self, src_op(in.a));
     // 与叶子路径同构：比较 vtable 槽里的实现指针，同一函数被多个类继承时
     // 只比较一次（内联/直调体按实现指针分组，命中任一指针走同一份代码）。
-    line(std::format("movq ({}), %r11", self));
-    line(std::format("movq {}(%r11), %r11", in.imm * 8));
+    line(pa_format("movq ({}), %r11", self));
+    line(pa_format("movq {}(%r11), %r11", in.imm * 8));
     const std::string done = fresh_label("vdcallend");
     std::unordered_map<int, std::string> targets;
     for (const auto& c : cands) {
         auto [it, inserted] = targets.try_emplace(c.fn);
         if (inserted) it->second = fresh_label("vdcallhit");
         if (!inserted) continue;
-        line(std::format("leaq {}(%rip), %r10", entry_ref(c.fn)));
+        line(pa_format("leaq {}(%rip), %r10", entry_ref(c.fn)));
         line("cmpq %r10, %r11");
         emit_jmp("je", it->second);
     }

@@ -22,10 +22,10 @@
 #include "syntax/desugar.h"
 #include "syntax/desugar_scan.h"
 
-#include <format>
 #include <memory>
 #include <utility>
 #include <vector>
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -245,7 +245,7 @@ private:
         ret->col = col;
 
         auto fn = std::make_unique<FunctionDef>();
-        fn->name = std::format("__pyadamas$lambda_{}", ++lambda_id_);
+        fn->name = pa_format("__pyadamas$lambda_{}", ++lambda_id_);
         fn->args = std::move(args);
         fn->line = line;
         fn->col = col;
@@ -281,10 +281,10 @@ private:
         const int line = g.line;
         const int col = g.col;
         const int id = ++gen_id_;
-        const std::string itname = std::format("__pyadamas$it_{}", id);
-        const std::string sname = std::format("__pyadamas$rs_{}", id);
-        const std::string ename = std::format("__pyadamas$re_{}", id);
-        const std::string tname = std::format("__pyadamas$rt_{}", id);
+        const std::string itname = pa_format("__pyadamas$it_{}", id);
+        const std::string sname = pa_format("__pyadamas$rs_{}", id);
+        const std::string ename = pa_format("__pyadamas$re_{}", id);
+        const std::string tname = pa_format("__pyadamas$rt_{}", id);
 
         auto named = [&](const std::string& s) {
             auto n = std::make_unique<Name>(s);
@@ -373,7 +373,7 @@ private:
         }
 
         auto fn = std::make_unique<FunctionDef>();
-        fn->name = std::format("__pyadamas$gen_{}", id);
+        fn->name = pa_format("__pyadamas$gen_{}", id);
         fn->is_async = any_async;
         if (is_range) {
             Arg s;
@@ -684,7 +684,7 @@ static bool any_async_gen(const Expr& e) {
 
                 const int line = e->line;
                 const int col = e->col;
-                const std::string tmp = std::format("__pyadamas$map_arg_{}", ++map_arg_id_);
+                const std::string tmp = pa_format("__pyadamas$map_arg_{}", ++map_arg_id_);
                 auto named = [&](const std::string& id) {
                     auto n = std::make_unique<Name>(id);
                     n->line = line;

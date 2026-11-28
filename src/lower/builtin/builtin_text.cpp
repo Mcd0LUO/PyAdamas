@@ -1,5 +1,6 @@
 // lower/builtin_text.cpp —— 内置函数：文本表示与标量转换
 #include "lower/impl.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -48,7 +49,7 @@ VReg Lowerer::lower_builtin_text(const std::string& name, Call& c) {
                     if (scalar_kind(et->sub[j]) != ek) homo = false;
                 if (et->variadic && ek < 0) {
                     err(c.line, c.col,
-                        std::format("repr() of a variadic tuple with element type '{}' "
+                        pa_format("repr() of a variadic tuple with element type '{}' "
                                     "is not supported yet",
                                     type_name(et->sub[0])));
                     return const_str("");
@@ -69,7 +70,7 @@ VReg Lowerer::lower_builtin_text(const std::string& name, Call& c) {
                 if (piece == kNoReg) piece = class_default_str(et);
             } else {
                 err(c.line, c.col,
-                    std::format("repr() of a tuple element of type '{}' is not "
+                    pa_format("repr() of a tuple element of type '{}' is not "
                                 "supported yet",
                                 type_name(et)));
                 return const_str("");
@@ -103,7 +104,7 @@ VReg Lowerer::lower_builtin_text(const std::string& name, Call& c) {
         }
         if (t->variadic) {
             err(c.line, c.col,
-                std::format("repr()/str() of a variadic tuple with element type '{}' "
+                pa_format("repr()/str() of a variadic tuple with element type '{}' "
                             "is not supported yet",
                             type_name(et)));
             return const_str("");
@@ -120,7 +121,7 @@ VReg Lowerer::lower_builtin_text(const std::string& name, Call& c) {
         }
         TypePtr t = tc_.type_of(c.args[0].get());
         if (!t || (t->kind != TyKind::Str && t->kind != TyKind::Unknown)) {
-            err(c.line, c.col, std::format("ord() expects a string, got '{}'", type_name(t)));
+            err(c.line, c.col, pa_format("ord() expects a string, got '{}'", type_name(t)));
             return const_int(0);
         }
         VReg v = expr(*c.args[0]);
@@ -135,7 +136,7 @@ VReg Lowerer::lower_builtin_text(const std::string& name, Call& c) {
         TypePtr t = tc_.type_of(c.args[0].get());
         if (t && t->kind != TyKind::Str && t->kind != TyKind::Unknown) {
             err(c.line, c.col,
-                std::format("capwords() expects a string, got '{}'", type_name(t)));
+                pa_format("capwords() expects a string, got '{}'", type_name(t)));
             return const_str("");
         }
         VReg v = expr(*c.args[0]);
@@ -152,7 +153,7 @@ VReg Lowerer::lower_builtin_text(const std::string& name, Call& c) {
         TypePtr t = tc_.type_of(c.args[0].get());
         if (t && t->kind != TyKind::Bytes && t->kind != TyKind::Unknown) {
             err(c.line, c.col,
-                std::format("sha256() expects bytes, got '{}'", type_name(t)));
+                pa_format("sha256() expects bytes, got '{}'", type_name(t)));
             return const_str("");
         }
         VReg v = expr(*c.args[0]);
@@ -169,7 +170,7 @@ VReg Lowerer::lower_builtin_text(const std::string& name, Call& c) {
         TypePtr t = tc_.type_of(c.args[0].get());
         if (t && t->kind != TyKind::Bytes && t->kind != TyKind::Unknown) {
             err(c.line, c.col,
-                std::format("sha256() expects bytes, got '{}'", type_name(t)));
+                pa_format("sha256() expects bytes, got '{}'", type_name(t)));
             return const_str("");
         }
         VReg v = expr(*c.args[0]);
@@ -186,7 +187,7 @@ VReg Lowerer::lower_builtin_text(const std::string& name, Call& c) {
         TypePtr t = tc_.type_of(c.args[0].get());
         if (t && t->kind != TyKind::Bytes && t->kind != TyKind::Unknown) {
             err(c.line, c.col,
-                std::format("b64encode() expects bytes, got '{}'", type_name(t)));
+                pa_format("b64encode() expects bytes, got '{}'", type_name(t)));
             return const_str("");
         }
         VReg v = expr(*c.args[0]);
@@ -204,7 +205,7 @@ VReg Lowerer::lower_builtin_text(const std::string& name, Call& c) {
         TypePtr t = tc_.type_of(c.args[0].get());
         if (t && t->kind != TyKind::Bytes && t->kind != TyKind::Unknown) {
             err(c.line, c.col,
-                std::format("b64decode() expects bytes, got '{}'", type_name(t)));
+                pa_format("b64decode() expects bytes, got '{}'", type_name(t)));
             return const_str("");
         }
         VReg v = expr(*c.args[0]);
@@ -226,7 +227,7 @@ VReg Lowerer::lower_builtin_text(const std::string& name, Call& c) {
 
     if (name == "hex" || name == "bin" || name == "oct") {
         if (c.args.size() != 1) {
-            err(c.line, c.col, std::format("{}() takes exactly one argument", name));
+            err(c.line, c.col, pa_format("{}() takes exactly one argument", name));
             return const_str("");
         }
         int64_t base = name == "hex" ? 16 : name == "bin" ? 2 : 8;
@@ -376,7 +377,7 @@ VReg Lowerer::lower_builtin_text(const std::string& name, Call& c) {
             return s;
         }
         err(c.line, c.col,
-            std::format("repr() of '{}' is not supported by the code generator yet",
+            pa_format("repr() of '{}' is not supported by the code generator yet",
                         type_name(t)));
         return const_str("");
     }
@@ -397,7 +398,7 @@ VReg Lowerer::lower_builtin_text(const std::string& name, Call& c) {
             VReg r = dunder_call(v, vt, "__format__", {spec}, t_str());
             if (r == kNoReg) {
                 err(c.line, c.col,
-                    std::format("__format__ on '{}' must be a normal method",
+                    pa_format("__format__ on '{}' must be a normal method",
                                 vt->cls->name));
                 return const_str("");
             }
@@ -412,7 +413,7 @@ VReg Lowerer::lower_builtin_text(const std::string& name, Call& c) {
         else if (vt && vt->kind == TyKind::Big) fn = RtFn::BigFmt;
         else if (!vt || (!is_int_kind(vt->kind) && vt->kind != TyKind::Unknown)) {
             err(c.line, c.col,
-                std::format("format() of '{}' is not supported yet", type_name(vt)));
+                pa_format("format() of '{}' is not supported yet", type_name(vt)));
             return const_str("");
         }
         VReg v = expr(*c.args[0]);
@@ -446,7 +447,7 @@ VReg Lowerer::lower_builtin_text(const std::string& name, Call& c) {
             return call_runtime(RtFn::StrToI64, t_int(), {sv, bv});
         }
         if (c.args.size() > 1) {
-            err(c.line, c.col, std::format("{}() takes at most one argument", name));
+            err(c.line, c.col, pa_format("{}() takes at most one argument", name));
             return const_none();
         }
         VReg v = expr(*c.args[0]);
@@ -479,7 +480,7 @@ VReg Lowerer::lower_builtin_text(const std::string& name, Call& c) {
              from->kind == TyKind::Set ||
              (from->kind == TyKind::Range && to->kind != TyKind::Str))) {
             err(c.args[0]->line, c.args[0]->col,
-                std::format("{}() argument must be a number or a string, not '{}'",
+                pa_format("{}() argument must be a number or a string, not '{}'",
                             name, type_name(from)));
             return to->kind == TyKind::Int ? const_int(0)
                    : to->kind == TyKind::Float ? const_float(0.0)
@@ -534,7 +535,7 @@ VReg Lowerer::lower_builtin_text(const std::string& name, Call& c) {
                 case TyKind::Unknown: break;
                 default:
                     err(c.args[0]->line, c.args[0]->col,
-                        std::format("format() cannot format '{}'", type_name(vt)));
+                        pa_format("format() cannot format '{}'", type_name(vt)));
                     return const_none();
             }
         }

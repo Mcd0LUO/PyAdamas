@@ -3,6 +3,7 @@
 #include "backend/impl.h"
 
 #include <cctype>
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -320,7 +321,7 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
             emit_.out.reserve(emit_.out.size() + ninst * 20 + 256);
         }
 
-        emit_.out += std::format("\n# ---- {} ({}) ----\n", f.name, type_name(f.ret));
+        emit_.out += pa_format("\n# ---- {} ({}) ----\n", f.name, type_name(f.ret));
         label(func_label(fi));
         if (dbg_on_) {
             // 函数起点也登记一项：生成器/协程帧只保存 resume 代码地址，
@@ -539,9 +540,9 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
         if (!frame_.scan_mask.empty()) {
             // 临时区位图：只读静态数据，运行时按位决定扫哪些字。
             emit_.out += "\t.pushsection .rodata\n\t.align 8\n";
-            emit_.out += std::format(".Lscanmask{}:\n", fi);
+            emit_.out += pa_format(".Lscanmask{}:\n", fi);
             for (uint64_t w : frame_.scan_mask)
-                emit_.out += std::format("\t.quad 0x{:016x}\n", w);
+                emit_.out += pa_format("\t.quad 0x{:016x}\n", w);
             emit_.out += "\t.popsection\n";
         }
         emit_ns_ += std::chrono::duration<double, std::nano>(
@@ -806,7 +807,7 @@ void AsmGen::emit_closure_shim(const IRFunction& f, int fi) {
         // 间接调用点常常不知道真实签名（实参静态类型是 unknown），只能按统一
         // 约定装填；由这一层按真实签名重排，返回时再把真实返回值搬回 %rax。
         //
-        line(std::format("{}:", shim_label(fi)));
+        line(pa_format("{}:", shim_label(fi)));
         if (gnu_cfi()) line(".cfi_startproc");
 
         const int n = static_cast<int>(f.params.size());
@@ -823,7 +824,7 @@ void AsmGen::emit_closure_shim(const IRFunction& f, int fi) {
             if (ir_is_float(t)) any_fp = true;
         if (!any_fp) {
             // 跳转前不需要动栈：真实入口看到的栈状态与直接调用它时完全一致。
-            line(std::format("jmp {}", entry_ref(fi)));
+            line(pa_format("jmp {}", entry_ref(fi)));
             if (gnu_cfi()) line(".cfi_endproc");
             return;
         }
@@ -859,12 +860,12 @@ void AsmGen::emit_closure_shim(const IRFunction& f, int fi) {
         // n 为偶数时 spill 是 16 的倍数，恰好没暴露，所以这个 bug 藏了很久。
         int tmp = ((spill + stack_bytes + 15) & ~15);
         while (((8 - tmp + spill) & 15) != 0) tmp += 8;
-        line(std::format("subq ${}, %rsp", tmp));
-        if (gnu_cfi()) line(std::format(".cfi_def_cfa_offset {}", 8 + tmp));
+        line(pa_format("subq ${}, %rsp", tmp));
+        if (gnu_cfi()) line(pa_format(".cfi_def_cfa_offset {}", 8 + tmp));
         // 1) 把所有实参搬到临时区 [0, 8*n)。
         for (int i = 0; i < n; ++i) {
             if (i < kMaxIntArgs()) {
-                emit2("movq", arg_reg_i(i), std::format("{}(%rsp)", 8 * i));
+                emit2("movq", arg_reg_i(i), pa_format("{}(%rsp)", 8 * i));
             } else {
                 // 溢出实参：调用者放在 out_base + (i-6)*8（相对它执行 call 时
                 // 的 rsp）。**必须 +8**：call 压入了返回地址，所以进入 shim 时
@@ -873,9 +874,9 @@ void AsmGen::emit_closure_shim(const IRFunction& f, int fi) {
                 // 漏掉这个 +8 的后果：读到返回地址当第 1 个溢出实参，真正的
                 // 溢出区整体错位一格，最后一个实参永远读不到 —— 实测 10 个
                 // float 参数时 10.1 丢失（输出 49.5 而非 59.6）。
-                line(std::format("movq {}(%rsp), %rax",
+                line(pa_format("movq {}(%rsp), %rax",
                                  tmp + 8 + out_base() + (i - kMaxIntArgs()) * 8));
-                line(std::format("movq %rax, {}(%rsp)", 8 * i));
+                line(pa_format("movq %rax, {}(%rsp)", 8 * i));
             }
         }
         // 2) 按真实 ABI 重排到寄存器与栈传参区。
@@ -883,15 +884,15 @@ void AsmGen::emit_closure_shim(const IRFunction& f, int fi) {
         for (int i = 0; i < n; ++i) {
             const auto& l = locs[static_cast<size_t>(i)];
             if (l.stack_off >= 0) {
-                line(std::format("movq {}(%rsp), %rax", 8 * i));
-                line(std::format("movq %rax, {}(%rsp)", spill + sslot * 8));
+                line(pa_format("movq {}(%rsp), %rax", 8 * i));
+                line(pa_format("movq %rax, {}(%rsp)", spill + sslot * 8));
                 ++sslot;
                 continue;
             }
             if (l.fp) {
-                line(std::format("movsd {}(%rsp), %xmm{}", 8 * i, l.reg));
+                line(pa_format("movsd {}(%rsp), %xmm{}", 8 * i, l.reg));
             } else {
-                emit2("movq", std::format("{}(%rsp)", 8 * i), arg_reg_i(l.reg));
+                emit2("movq", pa_format("{}(%rsp)", 8 * i), arg_reg_i(l.reg));
             }
         }
         // 闭包环境指针：调用方已放在 %r10，临时区搬运不碰它，直接沿用。
@@ -900,22 +901,22 @@ void AsmGen::emit_closure_shim(const IRFunction& f, int fi) {
         // （重排后的栈实参在 [spill, spill+stack_bytes)，正好是 call 前
         //  被调方看到的 (rsp+8) 起。）
         if (spill > 0) {
-            line(std::format("addq ${}, %rsp", spill));
-            if (gnu_cfi()) line(std::format(".cfi_def_cfa_offset {}", 8 + tmp - spill));
+            line(pa_format("addq ${}, %rsp", spill));
+            if (gnu_cfi()) line(pa_format(".cfi_def_cfa_offset {}", 8 + tmp - spill));
         }
 
-        line(std::format("call {}", entry_ref(fi)));
+        line(pa_format("call {}", entry_ref(fi)));
 
         // 真实返回值 -> 统一约定：浮点在 %xmm0，搬到 %rax。
         if (ir_is_float(f.ret)) line("movq %xmm0, %rax");
 
         // 恢复 rsp：call 前抬了 spill，这里补回。
         if (spill > 0) {
-            line(std::format("subq ${}, %rsp", spill));
-            if (gnu_cfi()) line(std::format(".cfi_def_cfa_offset {}", 8 + tmp));
+            line(pa_format("subq ${}, %rsp", spill));
+            if (gnu_cfi()) line(pa_format(".cfi_def_cfa_offset {}", 8 + tmp));
         }
-        line(std::format("addq ${}, %rsp", tmp));
-        if (gnu_cfi()) line(std::format(".cfi_def_cfa_offset {}", 8));
+        line(pa_format("addq ${}, %rsp", tmp));
+        if (gnu_cfi()) line(pa_format(".cfi_def_cfa_offset {}", 8));
         line("ret");
         if (gnu_cfi()) line(".cfi_endproc");
     }

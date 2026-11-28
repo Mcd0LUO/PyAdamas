@@ -5,6 +5,7 @@
 // 逃出由运行时跳板捕获（setjmp + 零开销 catch-all LP 两条路径），join 重抛。
 // 被调函数不需要任何标注——无色。
 #include "lower/impl.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -42,7 +43,7 @@ VReg Lowerer::lower_go(Expr& e) {
 
     // 包装函数：无显式形参，env cell = [f, a0, a1, …]。体 = 调 f、丢弃返回值。
     // 与 build_lru_wrapper / build_partial_wrapper 同款合成形态。
-    std::string label = std::format("__pa_go_{}", mod_.funcs.size());
+    std::string label = pa_format("__pa_go_{}", mod_.funcs.size());
     IRFunction* wf = mod_.add_func(label);
     int widx = static_cast<int>(mod_.funcs.size()) - 1;
     wf->ret = t_none();
@@ -205,7 +206,7 @@ VReg Lowerer::lower_method_chan(Attribute& at, Call& c, VReg recv, TypePtr recv_
         in.imm = static_cast<int64_t>(RtFn::ChanRecv);
         return def(et, std::move(in));
     }
-    err(c.line, c.col, std::format("'chan' object has no method '{}'", at.attr));
+    err(c.line, c.col, pa_format("'chan' object has no method '{}'", at.attr));
     return const_none();
 }
 

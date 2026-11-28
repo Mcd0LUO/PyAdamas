@@ -2,6 +2,7 @@
 #include "lower/impl.h"
 
 #include <limits>
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -72,7 +73,7 @@ std::vector<VReg> Lowerer::bind_args(Call& c, const FuncInfoPtr& info, FunctionD
                         append_vararg(ev, et);
                     } else {
                         err(a.line, a.col,
-                            std::format("too many positional arguments (expected at most {})", npos));
+                            pa_format("too many positional arguments (expected at most {})", npos));
                         break;
                     }
                 }
@@ -88,7 +89,7 @@ std::vector<VReg> Lowerer::bind_args(Call& c, const FuncInfoPtr& info, FunctionD
             if (!info->varargs) {
                 expr(inner);
                 err(a.line, a.col,
-                    std::format("function '{}' does not accept a variable number of arguments",
+                    pa_format("function '{}' does not accept a variable number of arguments",
                                 info->name));
                 continue;
             }
@@ -101,7 +102,7 @@ std::vector<VReg> Lowerer::bind_args(Call& c, const FuncInfoPtr& info, FunctionD
             } else if (st && st->kind != TyKind::List && st->kind != TyKind::Tuple &&
                        st->kind != TyKind::Unknown) {
                 err(a.line, a.col,
-                    std::format("cannot expand '{}' into '*args'", type_name(st)));
+                    pa_format("cannot expand '{}' into '*args'", type_name(st)));
                 continue;
             }
             // 元素级转换：ListExtend 是内存拷贝，不做 coerce。
@@ -122,7 +123,7 @@ std::vector<VReg> Lowerer::bind_args(Call& c, const FuncInfoPtr& info, FunctionD
             append_vararg(v, tc_.type_of(&a));
         } else {
             err(a.line, a.col,
-                std::format("too many positional arguments (expected at most {})", npos));
+                pa_format("too many positional arguments (expected at most {})", npos));
         }
     }
 
@@ -146,7 +147,7 @@ std::vector<VReg> Lowerer::bind_args(Call& c, const FuncInfoPtr& info, FunctionD
             if (!info->kwargs) {
                 expr(*k.value);
                 err(k.value->line, k.value->col,
-                    std::format("'{}' does not accept '**kwargs'", info->name));
+                    pa_format("'{}' does not accept '**kwargs'", info->name));
                 continue;
             }
             VReg m = expr(*k.value);
@@ -171,7 +172,7 @@ std::vector<VReg> Lowerer::bind_args(Call& c, const FuncInfoPtr& info, FunctionD
                 VReg conv = promote_container(m, mt, want_dict);
                 if (conv == kNoReg) {
                     err(k.value->line, k.value->col,
-                        std::format("'**kwargs' element type '{}' does not match '{}' "
+                        pa_format("'**kwargs' element type '{}' does not match '{}' "
                                     "(element conversion is not supported here)",
                                     type_name(mt->sub[1]), type_name(kwty)));
                     continue;
@@ -197,12 +198,12 @@ std::vector<VReg> Lowerer::bind_args(Call& c, const FuncInfoPtr& info, FunctionD
                 continue;
             }
             err(k.value->line, k.value->col,
-                std::format("unexpected keyword argument '{}'", k.arg));
+                pa_format("unexpected keyword argument '{}'", k.arg));
             continue;
         }
         if (bound[idx] != kNoReg) {
             err(k.value->line, k.value->col,
-                std::format("got multiple values for argument '{}'", k.arg));
+                pa_format("got multiple values for argument '{}'", k.arg));
             continue;
         }
         bound[idx] = expr(*k.value);
@@ -264,7 +265,7 @@ std::vector<VReg> Lowerer::bind_args(Call& c, const FuncInfoPtr& info, FunctionD
         // representation before materializing an argument for this slot.
         if (ir_is_float(cv.ty) != ir_is_float(p.ty) &&
             !(ir_is_float(p.ty) && is_num(cv.ty)) && !is_unknown(p.ty)) {
-            err(c.line, c.col, std::format(
+            err(c.line, c.col, pa_format(
                 "default for '{}' of '{}' has no compatible compiled parameter type",
                 p.name, info->name));
             return const_none();
@@ -276,14 +277,14 @@ std::vector<VReg> Lowerer::bind_args(Call& c, const FuncInfoPtr& info, FunctionD
         if (bound[i] != kNoReg) continue;
         if (!info->pos[i].has_default) {
             err(c.line, c.col,
-                std::format("missing required argument '{}'", info->pos[i].name));
+                pa_format("missing required argument '{}'", info->pos[i].name));
             bound[i] = const_none();
             continue;
         }
         auto cv = default_of(i);
         if (!cv) {
             err(c.line, c.col,
-                std::format("default value of '{}' is not a literal constant; "
+                pa_format("default value of '{}' is not a literal constant; "
                             "the code generator cannot fill it in yet",
                             info->pos[i].name));
             bound[i] = const_none();
@@ -296,7 +297,7 @@ std::vector<VReg> Lowerer::bind_args(Call& c, const FuncInfoPtr& info, FunctionD
         if (bound[bi] != kNoReg) continue;
         if (!info->kwonly[i].has_default) {
             err(c.line, c.col,
-                std::format("missing required keyword argument '{}'", info->kwonly[i].name));
+                pa_format("missing required keyword argument '{}'", info->kwonly[i].name));
             bound[bi] = const_none();
             continue;
         }
@@ -316,7 +317,7 @@ std::vector<VReg> Lowerer::bind_args(Call& c, const FuncInfoPtr& info, FunctionD
             cv = as_const(defn->args.kw_defaults[i].get());
         if (!cv) {
             err(c.line, c.col,
-                std::format("default value of '{}' is not a literal constant", info->kwonly[i].name));
+                pa_format("default value of '{}' is not a literal constant", info->kwonly[i].name));
             bound[bi] = const_none();
             continue;
         }
@@ -336,7 +337,7 @@ std::vector<VReg> Lowerer::bind_args(Call& c, const FuncInfoPtr& info, FunctionD
                 const std::string& pname =
                     i < npos ? info->pos[i].name : info->kwonly[i - npos].name;
                 err(c.line, c.col,
-                    std::format("'{}' cannot be passed to parameter '{}' of type '{}': element "
+                    pa_format("'{}' cannot be passed to parameter '{}' of type '{}': element "
                                 "type conversion is not supported by the code generator yet",
                                 type_name(from), pname, type_name(want)));
             } else {
@@ -360,7 +361,7 @@ std::vector<VReg> Lowerer::bind_args(Call& c, const FuncInfoPtr& info, FunctionD
 VReg Lowerer::lower_enum_by_value(Call& c, const ClassInfo* cls) {
     // Color(1)：按值线性反查成员（CPython EnumMeta.__call__）。
     if (c.args.size() != 1 || !c.keywords.empty()) {
-        err(c.line, c.col, std::format("enum '{}' takes exactly one value argument",
+        err(c.line, c.col, pa_format("enum '{}' takes exactly one value argument",
                                        cls->name));
         return const_none();
     }
@@ -418,7 +419,7 @@ VReg Lowerer::lower_construct(Call& c, const ClassInfoPtr& cls) {
 
     if (cid_it == class_ids_.end()) {
         err(c.line, c.col,
-            std::format("class '{}' is not available here (nested classes are not supported yet)",
+            pa_format("class '{}' is not available here (nested classes are not supported yet)",
                         cls->name));
         return const_none();
     }
@@ -467,7 +468,7 @@ VReg Lowerer::lower_construct(Call& c, const ClassInfoPtr& cls) {
         }
         else {
             err(c.line, c.col,
-                std::format("non-literal default of imported field '{}' is not supported yet",
+                pa_format("non-literal default of imported field '{}' is not supported yet",
                             fi->name));
             continue;
         }
@@ -500,7 +501,7 @@ VReg Lowerer::lower_construct(Call& c, const ClassInfoPtr& cls) {
                                      std::move(args), rt);
                 if (r == kNoReg)
                     err(c.line, c.col,
-                        std::format("decorated __init__ of '{}' has an incompatible signature",
+                        pa_format("decorated __init__ of '{}' has an incompatible signature",
                                     cls->name));
             } else {
                 // 刚构造出来的对象类型是确定的：本模块的类可以直接调用
@@ -551,7 +552,7 @@ VReg Lowerer::lower_call(Call& c) {
             // 健全性：接收者在绑定与调用之间被写过就**不重放**（否则会静默打错对象）。
             if (st_->name_version[it->second.recv] != it->second.version) {
                 err(c.line, c.col,
-                    std::format("bound method's receiver '{}' was reassigned after binding; "
+                    pa_format("bound method's receiver '{}' was reassigned after binding; "
                                 "call the method directly instead",
                                 it->second.recv));
                 return const_none();
@@ -657,7 +658,7 @@ VReg Lowerer::lower_call(Call& c) {
             // 段错误，这里明确报“未支持”，至少是可用诊断。
             if (TypeChecker::is_builtin_name(n.id)) {
                 err(n.line, n.col,
-                    std::format("builtin '{}' is not supported by the code generator yet",
+                    pa_format("builtin '{}' is not supported by the code generator yet",
                                 n.id));
                 return const_none();
             }
@@ -737,12 +738,12 @@ VReg Lowerer::lower_call(Call& c) {
                 VReg r = dunder_call(recv, nt, "__call__", std::move(args), nullptr);
                 if (r != kNoReg) return r;
                 err(c.line, c.col,
-                    std::format("decorated __call__ of '{}' has an incompatible signature",
+                    pa_format("decorated __call__ of '{}' has an incompatible signature",
                                 nt->cls->name));
                 return const_none();
             }
             err(c.line, c.col,
-                std::format("'{}' object is not callable", nt->cls->name));
+                pa_format("'{}' object is not callable", nt->cls->name));
             for (auto& a : c.args) expr(*a);
             for (auto& kw : c.keywords) expr(*kw.value);
             return const_none();
@@ -941,7 +942,7 @@ VReg Lowerer::lower_struct_builtin(const std::string& name, Call& c) {
     // sizeof(Point, 1) / addr(p, extra=1) 的多余实参会被静默忽略。
     if (c.args.size() != 1 || !c.keywords.empty()) {
         err(c.line, c.col,
-            std::format("{}() takes exactly one positional argument", name));
+            pa_format("{}() takes exactly one positional argument", name));
         return const_int(0);
     }
     if (name == "sizeof") {

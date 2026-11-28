@@ -1,6 +1,7 @@
 // lower/expr_assign.cpp —— 赋值目标与表达式主分派
 #include <cstdio>
 #include "lower/impl.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -29,7 +30,7 @@ void Lowerer::assign_to(Expr& target, VReg v, TypePtr vty) {
                     VReg conv = promote_container(v, src_ty, want);
                     if (conv == kNoReg)
                         err(target.line, target.col,
-                            std::format("'{}' cannot be stored into '{}': element type "
+                            pa_format("'{}' cannot be stored into '{}': element type "
                                         "conversion is not supported by the code generator yet",
                                         type_name(src_ty), type_name(want)));
                     else
@@ -50,7 +51,7 @@ void Lowerer::assign_to(Expr& target, VReg v, TypePtr vty) {
                     VReg conv = promote_container(v, src_ty, want);
                     if (conv == kNoReg)
                         err(target.line, target.col,
-                            std::format("'{}' cannot be stored into '{}': element type "
+                            pa_format("'{}' cannot be stored into '{}': element type "
                                         "conversion is not supported by the code generator yet",
                                         type_name(src_ty), type_name(want)));
                     else
@@ -65,7 +66,7 @@ void Lowerer::assign_to(Expr& target, VReg v, TypePtr vty) {
                     VReg conv = promote_container(v, src_ty, want);
                     if (conv == kNoReg)
                         err(target.line, target.col,
-                            std::format("'{}' cannot be stored into '{}': element type "
+                            pa_format("'{}' cannot be stored into '{}': element type "
                                         "conversion is not supported by the code generator yet",
                                         type_name(src_ty), type_name(want)));
                     else
@@ -138,14 +139,14 @@ void Lowerer::assign_to(Expr& target, VReg v, TypePtr vty) {
                 if (!ot || (ot->kind != TyKind::List && ot->kind != TyKind::Tuple &&
                             ot->kind != TyKind::Unknown)) {
                     err(target.line, target.col,
-                        std::format("'{}' object does not support item assignment",
+                        pa_format("'{}' object does not support item assignment",
                                     type_name(ot)));
                     break;
                 }
                 if (src_ty && src_ty->kind != TyKind::List && src_ty->kind != TyKind::Tuple &&
                     src_ty->kind != TyKind::Str && src_ty->kind != TyKind::Unknown) {
                     err(target.line, target.col,
-                        std::format("cannot assign '{}' to a slice", type_name(src_ty)));
+                        pa_format("cannot assign '{}' to a slice", type_name(src_ty)));
                     break;
                 }
                 VReg obj = expr(*s.value);
@@ -225,7 +226,7 @@ void Lowerer::assign_to(Expr& target, VReg v, TypePtr vty) {
                 VReg g = dunder_call(obj, ot, "__setitem__", {idx, v}, nullptr, &gtys);
                 if (g == kNoReg)
                     err(target.line, target.col,
-                        std::format("'{}' object does not support item assignment",
+                        pa_format("'{}' object does not support item assignment",
                                     type_name(ot)));
                 break;
             }
@@ -265,7 +266,7 @@ void Lowerer::assign_to(Expr& target, VReg v, TypePtr vty) {
                         handled = true;
                         if (cv.kind == CKind::Str || cv.kind == CKind::OptStr) {
                             err(target.line, target.col,
-                                std::format("cannot assign to C string variable '{}.{}'",
+                                pa_format("cannot assign to C string variable '{}.{}'",
                                             n->id, at.attr));
                             break;
                         }
@@ -279,14 +280,14 @@ void Lowerer::assign_to(Expr& target, VReg v, TypePtr vty) {
                     }
                     if (handled) break;
                     err(target.line, target.col,
-                        std::format("cannot assign to cimport attribute '{}.{}'", n->id, at.attr));
+                        pa_format("cannot assign to cimport attribute '{}.{}'", n->id, at.attr));
                     break;
                 }
             }
             if (auto* n = dynamic_cast<Name*>(at.value.get())) {
                 if (auto mod = resolve_module_alias(n->id); mod && mod->builtin) {
                     err(target.line, target.col,
-                        std::format("cannot assign to builtin module attribute '{}.{}'", n->id,
+                        pa_format("cannot assign to builtin module attribute '{}.{}'", n->id,
                                     at.attr));
                     break;
                 }
@@ -305,16 +306,16 @@ void Lowerer::assign_to(Expr& target, VReg v, TypePtr vty) {
                 const StructFieldInfo* f = s ? s->field(at.attr) : nullptr;
                 if (!f) {
                     err(target.line, target.col,
-                        std::format("struct '{}' has no field '{}'",
+                        pa_format("struct '{}' has no field '{}'",
                                     s ? s->name : std::string("?"), at.attr));
                     break;
                 }
                 VReg obj = expr(*at.value);
-                if (opt) obj = guard_not_none(obj, std::format("field '{}'", at.attr));
+                if (opt) obj = guard_not_none(obj, pa_format("field '{}'", at.attr));
                 v = coerce(v, src_ty, f->ty);
                 if (f->is_array()) {
                     err(at.line, at.col,
-                        std::format("cannot assign to array field '{}' as a whole; assign its "
+                        pa_format("cannot assign to array field '{}' as a whole; assign its "
                                     "elements instead", at.attr));
                     break;
                 }
@@ -330,7 +331,7 @@ void Lowerer::assign_to(Expr& target, VReg v, TypePtr vty) {
                     const ClassAttrInfo* ca = rcls ? rcls->class_attr(at.attr) : nullptr;
                     if (!ca) {
                         err(target.line, target.col,
-                            std::format("class '{}' has no attribute '{}'",
+                            pa_format("class '{}' has no attribute '{}'",
                                         rcls ? rcls->name : ot->cls->name, at.attr));
                         break;
                     }
@@ -342,12 +343,12 @@ void Lowerer::assign_to(Expr& target, VReg v, TypePtr vty) {
                     if (!p->owner || p->setter < 0 ||
                         p->setter >= static_cast<int>(p->owner->methods.size())) {
                         err(target.line, target.col,
-                            std::format("property '{}' has no setter", at.attr));
+                            pa_format("property '{}' has no setter", at.attr));
                         break;
                     }
                     const MethodInfo& sm = p->owner->methods[p->setter];
                     VReg obj = expr(*at.value);
-                    if (opt) obj = guard_not_none(obj, std::format("property '{}'", at.attr));
+                    if (opt) obj = guard_not_none(obj, pa_format("property '{}'", at.attr));
                     TypePtr vt = sm.call_sig && !sm.call_sig->pos.empty()
                                      ? sm.call_sig->pos[0].ty
                                      : t_unknown();
@@ -365,13 +366,13 @@ void Lowerer::assign_to(Expr& target, VReg v, TypePtr vty) {
                     // 静态没有这个字段：写进运行期动态属性表。
                     ot->cls->needs_dict = true;
                     VReg obj2 = expr(*at.value);
-                    if (opt) obj2 = guard_not_none(obj2, std::format("attribute '{}'", at.attr));
+                    if (opt) obj2 = guard_not_none(obj2, pa_format("attribute '{}'", at.attr));
                     v = coerce(v, src_ty, t_unknown());
                     call_void(RtFn::AttrSet, {obj2, const_str(at.attr), v});
                     break;
                 }
                 VReg obj = expr(*at.value);
-                if (opt) obj = guard_not_none(obj, std::format("field '{}'", at.attr));
+                if (opt) obj = guard_not_none(obj, pa_format("field '{}'", at.attr));
                 v = coerce(v, src_ty, f->ty);
                 int off = static_cast<int>(8 * (1 + ot->cls->field_index(at.attr)));
                 store_field(f->ty, obj, off, v);
@@ -463,11 +464,11 @@ VReg Lowerer::expr(Expr& e) {
                 return imported_class_object(it->second);
             if (native_aliases_.count(n.id)) {
                 err(e.line, e.col,
-                    std::format("native function '{}' cannot be used as a value", n.id));
+                    pa_format("native function '{}' cannot be used as a value", n.id));
                 return const_none();
             }
             if (resolve_module_alias(n.id)) {
-                err(e.line, e.col, std::format("module '{}' cannot be used as a value", n.id));
+                err(e.line, e.col, pa_format("module '{}' cannot be used as a value", n.id));
                 return const_none();
             }
             // 类名在值位置：取类定义点写好的运行期类对象单例。
@@ -584,12 +585,12 @@ VReg Lowerer::expr(Expr& e) {
                     for (auto& x : cd->externs)
                         if (x.py_name == a.attr) {
                             err(e.line, e.col,
-                                std::format("extern function '{}.{}' must be called", n->id,
+                                pa_format("extern function '{}.{}' must be called", n->id,
                                             a.attr));
                             return const_none();
                         }
                     err(e.line, e.col,
-                        std::format("cimport '{}' has no member '{}'", n->id, a.attr));
+                        pa_format("cimport '{}' has no member '{}'", n->id, a.attr));
                     return const_none();
                 }
             }
@@ -600,7 +601,7 @@ VReg Lowerer::expr(Expr& e) {
                     if (builtin_value(mod->name, a.attr, bv, bty)) return bv;
                     if (!mod->source_globals.count(a.attr)) {
                         err(e.line, e.col,
-                            std::format("native function '{}.{}' must be called", n->id, a.attr));
+                            pa_format("native function '{}.{}' must be called", n->id, a.attr));
                         return const_none();
                     }
                     // stdlib 扩展的全局：继续走下面的外部全局加载。
@@ -646,17 +647,17 @@ VReg Lowerer::expr(Expr& e) {
             if (ot && (ot->kind == TyKind::Struct || ot->kind == TyKind::StructPtr)) {
                 const StructInfo* s = ot->st;
                 if (!s) {
-                    err(e.line, e.col, std::format("struct has no field '{}'", a.attr));
+                    err(e.line, e.col, pa_format("struct has no field '{}'", a.attr));
                     return const_none();
                 }
                 const StructFieldInfo* f = s->field(a.attr);
                 if (!f) {
                     err(e.line, e.col,
-                        std::format("struct '{}' has no field '{}'", s->name, a.attr));
+                        pa_format("struct '{}' has no field '{}'", s->name, a.attr));
                     return const_none();
                 }
                 VReg obj = expr(*a.value);
-                if (opt) obj = guard_not_none(obj, std::format("attribute '{}'", a.attr));
+                if (opt) obj = guard_not_none(obj, pa_format("attribute '{}'", a.attr));
                 // .cpya 定长数组字段：读属性得到元素地址（不读元素值），
                 // 后续 p.buf[i] / p.grid[i][j] / 把 p.buf 当 ptr 传给 C 都从
                 // 这个地址出发。
@@ -683,17 +684,17 @@ VReg Lowerer::expr(Expr& e) {
                 if (a.attr == "__traceback__" || a.attr == "__context__" ||
                     a.attr == "__suppress_context__")
                     err(e.line, e.col,
-                        std::format("exception attribute '{}' is not implemented yet", a.attr));
+                        pa_format("exception attribute '{}' is not implemented yet", a.attr));
                 else
                     err(e.line, e.col,
-                        std::format("'{}' object has no attribute '{}'", type_name(ot), a.attr));
+                        pa_format("'{}' object has no attribute '{}'", type_name(ot), a.attr));
                 return const_none();
             }
             if (ot && ot->kind == TyKind::TypeObj) {
                 VReg tv = expr(*a.value);  // interned 类型名
                 if (a.attr == "__name__") return retype(tv, t_str());
                 err(e.line, e.col,
-                    std::format("'type' object has no attribute '{}'", a.attr));
+                    pa_format("'type' object has no attribute '{}'", a.attr));
                 return const_none();
             }
             // 0.567：PEP 750 的 Template / Interpolation 属性。
@@ -714,12 +715,12 @@ VReg Lowerer::expr(Expr& e) {
                 if (a.attr == "format_spec")
                     return call_runtime(RtFn::InterpFmt, t_str(), {tv});
                 err(e.line, e.col,
-                    std::format("'Template' object has no attribute '{}'", a.attr));
+                    pa_format("'Template' object has no attribute '{}'", a.attr));
                 return const_none();
             }
             if (ot && ot->kind == TyKind::File) {
                 VReg fv = expr(*a.value);
-                if (opt) fv = guard_not_none(fv, std::format("attribute '{}'", a.attr));
+                if (opt) fv = guard_not_none(fv, pa_format("attribute '{}'", a.attr));
                 if (a.attr == "closed")
                     return call_runtime(RtFn::FileClosed, t_bool(), {fv});
                 if (a.attr == "name" || a.attr == "mode" || a.attr == "encoding" ||
@@ -733,12 +734,12 @@ VReg Lowerer::expr(Expr& e) {
                     return s;
                 }
                 err(e.line, e.col,
-                    std::format("'file' object has no attribute '{}'", a.attr));
+                    pa_format("'file' object has no attribute '{}'", a.attr));
                 return const_none();
             }
             if (ot && ot->kind == TyKind::DateTime) {
                 VReg dv = expr(*a.value);
-                if (opt) dv = guard_not_none(dv, std::format("attribute '{}'", a.attr));
+                if (opt) dv = guard_not_none(dv, pa_format("attribute '{}'", a.attr));
                 static const std::unordered_map<std::string, int64_t> kDtFields = {
                     {"year", 0}, {"month", 1}, {"day", 2},
                     {"hour", 3}, {"minute", 4}, {"second", 5},
@@ -746,21 +747,21 @@ VReg Lowerer::expr(Expr& e) {
                 if (auto it = kDtFields.find(a.attr); it != kDtFields.end())
                     return call_runtime(RtFn::DateTimeField, t_int(), {dv, const_int(it->second)});
                 err(e.line, e.col,
-                    std::format("'datetime' object has no attribute '{}'", a.attr));
+                    pa_format("'datetime' object has no attribute '{}'", a.attr));
                 return const_none();
             }
             if (ot && ot->kind == TyKind::Complex) {  // C3（0.534）：real / imag
                 VReg zv = expr(*a.value);
-                if (opt) zv = guard_not_none(zv, std::format("attribute '{}'", a.attr));
+                if (opt) zv = guard_not_none(zv, pa_format("attribute '{}'", a.attr));
                 if (a.attr == "real") return call_runtime(RtFn::ComplexReal, t_float(), {zv});
                 if (a.attr == "imag") return call_runtime(RtFn::ComplexImag, t_float(), {zv});
                 err(e.line, e.col,
-                    std::format("'complex' object has no attribute '{}'", a.attr));
+                    pa_format("'complex' object has no attribute '{}'", a.attr));
                 return const_none();
             }
             if (ot && ot->kind == TyKind::TimeDelta) {
                 VReg tv = expr(*a.value);
-                if (opt) tv = guard_not_none(tv, std::format("attribute '{}'", a.attr));
+                if (opt) tv = guard_not_none(tv, pa_format("attribute '{}'", a.attr));
                 static const std::unordered_map<std::string, int64_t> kTdFields = {
                     {"days", 0}, {"seconds", 1}, {"microseconds", 2},
                 };
@@ -768,12 +769,12 @@ VReg Lowerer::expr(Expr& e) {
                     return call_runtime(RtFn::TimeDeltaField, t_int(),
                                         {tv, const_int(it->second)});
                 err(e.line, e.col,
-                    std::format("'timedelta' object has no attribute '{}'", a.attr));
+                    pa_format("'timedelta' object has no attribute '{}'", a.attr));
                 return const_none();
             }
             if (ot && ot->kind == TyKind::Path) {
                 VReg pv = expr(*a.value);
-                if (opt) pv = guard_not_none(pv, std::format("attribute '{}'", a.attr));
+                if (opt) pv = guard_not_none(pv, pa_format("attribute '{}'", a.attr));
                 if (a.attr == "name" || a.attr == "stem" || a.attr == "suffix") {
                     RtFn fn = a.attr == "name"    ? RtFn::PathName
                               : a.attr == "stem"  ? RtFn::PathStem
@@ -794,22 +795,22 @@ VReg Lowerer::expr(Expr& e) {
                     return v;
                 }
                 err(e.line, e.col,
-                    std::format("'pathlib.Path' object has no attribute '{}'", a.attr));
+                    pa_format("'pathlib.Path' object has no attribute '{}'", a.attr));
                 return const_none();
             }
             if (ot && ot->kind == TyKind::Deque) {
                 VReg dv = expr(*a.value);
-                if (opt) dv = guard_not_none(dv, std::format("attribute '{}'", a.attr));
+                if (opt) dv = guard_not_none(dv, pa_format("attribute '{}'", a.attr));
                 if (a.attr == "maxlen")
                     return call_runtime(RtFn::DequeMaxlen, t_int(), {dv});
                 err(e.line, e.col,
-                    std::format("'collections.deque' object has no attribute '{}'", a.attr));
+                    pa_format("'collections.deque' object has no attribute '{}'", a.attr));
                 return const_none();
             }
             if (ot && ot->kind == TyKind::CompletedProcess) {
                 VReg pv = expr(*a.value);
                 if (opt)
-                    pv = guard_not_none(pv, std::format("attribute '{}'", a.attr));
+                    pv = guard_not_none(pv, pa_format("attribute '{}'", a.attr));
                 if (a.attr == "returncode")
                     return call_runtime(RtFn::SubprocessReturnCode, t_int(), {pv});
                 if (a.attr == "stdout" || a.attr == "stderr") {
@@ -820,7 +821,7 @@ VReg Lowerer::expr(Expr& e) {
                     return s;
                 }
                 err(e.line, e.col,
-                    std::format("'CompletedProcess' object has no attribute '{}'", a.attr));
+                    pa_format("'CompletedProcess' object has no attribute '{}'", a.attr));
                 return const_none();
             }
             if (ot && ot->kind == TyKind::FloatInfo) {
@@ -837,7 +838,7 @@ VReg Lowerer::expr(Expr& e) {
                     if (a.attr == kFI[i])
                         return call_runtime(RtFn::SysFloatInfoI, t_int(), {const_int(i)});
                 err(e.line, e.col,
-                    std::format("'sys.float_info' object has no attribute '{}'", a.attr));
+                    pa_format("'sys.float_info' object has no attribute '{}'", a.attr));
                 return const_none();
             }
             if (ot && ot->kind == TyKind::SysFlags) {
@@ -852,12 +853,12 @@ VReg Lowerer::expr(Expr& e) {
                     if (a.attr == kFL[i])
                         return call_runtime(RtFn::SysFlagField, t_int(), {const_int(i)});
                 err(e.line, e.col,
-                    std::format("'sys.flags' object has no attribute '{}'", a.attr));
+                    pa_format("'sys.flags' object has no attribute '{}'", a.attr));
                 return const_none();
             }
             if (ot && ot->kind == TyKind::UnameInfo) {
                 VReg uv = expr(*a.value);
-                if (opt) uv = guard_not_none(uv, std::format("attribute '{}'", a.attr));
+                if (opt) uv = guard_not_none(uv, pa_format("attribute '{}'", a.attr));
                 static const char* kUnameFields[] = {"sysname", "nodename", "release",
                                                     "version", "machine"};
                 (void)uv;
@@ -869,12 +870,12 @@ VReg Lowerer::expr(Expr& e) {
                     }
                 }
                 err(e.line, e.col,
-                    std::format("'posix.uname_result' object has no attribute '{}'", a.attr));
+                    pa_format("'posix.uname_result' object has no attribute '{}'", a.attr));
                 return const_none();
             }
             if (ot && ot->kind == TyKind::StructTime) {
                 VReg tv = expr(*a.value);
-                if (opt) tv = guard_not_none(tv, std::format("attribute '{}'", a.attr));
+                if (opt) tv = guard_not_none(tv, pa_format("attribute '{}'", a.attr));
                 static const char* kTmFields[] = {"tm_year", "tm_mon",  "tm_mday", "tm_hour",
                                                  "tm_min",  "tm_sec",  "tm_wday", "tm_yday",
                                                  "tm_isdst"};
@@ -883,12 +884,12 @@ VReg Lowerer::expr(Expr& e) {
                         return call_runtime(RtFn::ListGet, t_int(), {tv, const_int(i)});
                 }
                 err(e.line, e.col,
-                    std::format("'time.struct_time' object has no attribute '{}'", a.attr));
+                    pa_format("'time.struct_time' object has no attribute '{}'", a.attr));
                 return const_none();
             }
             if (ot && ot->kind == TyKind::StatResult) {
                 VReg sv = expr(*a.value);
-                if (opt) sv = guard_not_none(sv, std::format("attribute '{}'", a.attr));
+                if (opt) sv = guard_not_none(sv, pa_format("attribute '{}'", a.attr));
                 static const char* kStatFields[] = {"st_mode",  "st_ino",  "st_dev",   "st_nlink",
                                                     "st_uid",   "st_gid",  "st_size",  "st_atime",
                                                     "st_mtime", "st_ctime"};
@@ -897,12 +898,12 @@ VReg Lowerer::expr(Expr& e) {
                         return call_runtime(RtFn::ListGet, t_int(), {sv, const_int(i)});
                 }
                 err(e.line, e.col,
-                    std::format("'os.stat_result' object has no attribute '{}'", a.attr));
+                    pa_format("'os.stat_result' object has no attribute '{}'", a.attr));
                 return const_none();
             }
             if (ot && ot->kind == TyKind::Popen) {
                 VReg pv = expr(*a.value);
-                if (opt) pv = guard_not_none(pv, std::format("attribute '{}'", a.attr));
+                if (opt) pv = guard_not_none(pv, pa_format("attribute '{}'", a.attr));
                 if (a.attr == "pid") return call_runtime(RtFn::PopenPid, t_int(), {pv});
                 if (a.attr == "returncode")
                     return call_runtime(RtFn::PopenReturnCode, t_int(), {pv});
@@ -915,12 +916,12 @@ VReg Lowerer::expr(Expr& e) {
                     return f;
                 }
                 err(e.line, e.col,
-                    std::format("'Popen' object has no attribute '{}'", a.attr));
+                    pa_format("'Popen' object has no attribute '{}'", a.attr));
                 return const_none();
             }
             if (ot && ot->kind == TyKind::Regex) {
                 VReg rv = expr(*a.value);
-                if (opt) rv = guard_not_none(rv, std::format("attribute '{}'", a.attr));
+                if (opt) rv = guard_not_none(rv, pa_format("attribute '{}'", a.attr));
                 if (a.attr == "groups")
                     return call_runtime(RtFn::RegexPatternGroups, t_int(), {rv});
                 if (a.attr == "flags")
@@ -930,12 +931,12 @@ VReg Lowerer::expr(Expr& e) {
                     push_temp(s);
                     return s;
                 }
-                err(e.line, e.col, std::format("re.Pattern has no attribute '{}'", a.attr));
+                err(e.line, e.col, pa_format("re.Pattern has no attribute '{}'", a.attr));
                 return const_none();
             }
             if (ot && ot->kind == TyKind::Match) {
                 VReg mv = expr(*a.value);
-                if (opt) mv = guard_not_none(mv, std::format("attribute '{}'", a.attr));
+                if (opt) mv = guard_not_none(mv, pa_format("attribute '{}'", a.attr));
                 if (a.attr == "lastindex")
                     return call_runtime(RtFn::RegexLastIndex, t_int(), {mv});
                 if (a.attr == "lastgroup") {
@@ -943,7 +944,7 @@ VReg Lowerer::expr(Expr& e) {
                     push_temp(s);
                     return s;
                 }
-                err(e.line, e.col, std::format("re.Match has no attribute '{}'", a.attr));
+                err(e.line, e.col, pa_format("re.Match has no attribute '{}'", a.attr));
                 return const_none();
             }
             if (ot && ot->kind == TyKind::Class && ot->cls) {
@@ -957,11 +958,11 @@ VReg Lowerer::expr(Expr& e) {
                         if (rcls->method(a.attr)) return lower_method_value(a);
                         if (rcls->field(a.attr))
                             err(e.line, e.col,
-                                std::format("'{}.{}' is an instance field, not a class attribute",
+                                pa_format("'{}.{}' is an instance field, not a class attribute",
                                             rcls->name, a.attr));
                         else
                             err(e.line, e.col,
-                                std::format("class '{}' has no attribute '{}'", rcls->name,
+                                pa_format("class '{}' has no attribute '{}'", rcls->name,
                                             a.attr));
                         return const_none();
                     }
@@ -972,7 +973,7 @@ VReg Lowerer::expr(Expr& e) {
                 // 只影响类对象接收者；实例上的 property 读取不变。
                 if (from_class_obj && ot->cls->property(a.attr)) {
                     err(e.line, e.col,
-                        std::format("class '{}' has no attribute '{}'", ot->cls->name,
+                        pa_format("class '{}' has no attribute '{}'", ot->cls->name,
                                     a.attr));
                     return const_none();
                 }
@@ -981,12 +982,12 @@ VReg Lowerer::expr(Expr& e) {
                     if (!p->owner || p->getter < 0 ||
                         p->getter >= static_cast<int>(p->owner->methods.size())) {
                         err(e.line, e.col,
-                            std::format("property '{}' has no getter", a.attr));
+                            pa_format("property '{}' has no getter", a.attr));
                         return const_none();
                     }
                     const MethodInfo& gm = p->owner->methods[p->getter];
                     VReg obj = expr(*a.value);
-                    if (opt) obj = guard_not_none(obj, std::format("property '{}'", a.attr));
+                    if (opt) obj = guard_not_none(obj, pa_format("property '{}'", a.attr));
                     Inst vc;
                     vc.op = IrOp::VCall;
                     vc.a = obj;
@@ -997,7 +998,7 @@ VReg Lowerer::expr(Expr& e) {
                 }
                 if (auto* f = ot->cls->field(a.attr)) {
                     VReg obj = expr(*a.value);
-                    if (opt) obj = guard_not_none(obj, std::format("attribute '{}'", a.attr));
+                    if (opt) obj = guard_not_none(obj, pa_format("attribute '{}'", a.attr));
                     int off = static_cast<int>(8 * (1 + ot->cls->field_index(a.attr)));
                     return field_load(obj, off, f->ty);
                 }
@@ -1007,7 +1008,7 @@ VReg Lowerer::expr(Expr& e) {
                 if (ot->cls->method(a.attr)) return lower_method_value(a);
                 if (const ClassAttrInfo* ca = ot->cls->class_attr(a.attr)) {
                     VReg obj = expr(*a.value);
-                    if (opt) obj = guard_not_none(obj, std::format("attribute '{}'", a.attr));
+                    if (opt) obj = guard_not_none(obj, pa_format("attribute '{}'", a.attr));
                     return class_attr_load_dyn(obj, ot->cls, ca);
                 }
                 // 类对象接收者解析不到属性：与单文件（类接收者）分支同口径，
@@ -1015,14 +1016,14 @@ VReg Lowerer::expr(Expr& e) {
                 // 那样 mod.Color.__members__ / mod.C.运行时类属性 会静默给 0。
                 if (from_class_obj) {
                     err(e.line, e.col,
-                        std::format("class '{}' has no attribute '{}'", ot->cls->name,
+                        pa_format("class '{}' has no attribute '{}'", ot->cls->name,
                                     a.attr));
                     return const_none();
                 }
                 // 静态没有这个属性：查运行期动态属性表。
                 ot->cls->needs_dict = true;
                 VReg obj2 = expr(*a.value);
-                if (opt) obj2 = guard_not_none(obj2, std::format("attribute '{}'", a.attr));
+                if (opt) obj2 = guard_not_none(obj2, pa_format("attribute '{}'", a.attr));
                 return call_runtime(RtFn::AttrGet, t_unknown(),
                                    {obj2, const_str(a.attr), const_int(0)});
             }
@@ -1041,7 +1042,7 @@ VReg Lowerer::expr(Expr& e) {
                 "lambda in a class-body value is not supported by the code generator yet");
             return const_none();
         default:
-            err(e.line, e.col, std::format("expression kind {} is not supported by the code generator",
+            err(e.line, e.col, pa_format("expression kind {} is not supported by the code generator",
                                           static_cast<int>(e.kind)));
             return const_none();
     }

@@ -1,5 +1,6 @@
 // lower/expr_ops.cpp —— 常量、格式化、算术/比较与下标
 #include "lower/impl.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -199,7 +200,7 @@ VReg Lowerer::lower_binop(BinOp& b) {
             }
         }
         err(b.line, b.col,
-            std::format("operator '{}' on '{}' and '{}' is not supported", tok_name(b.op),
+            pa_format("operator '{}' on '{}' and '{}' is not supported", tok_name(b.op),
                         type_name(lt), type_name(rt)));
         return const_none();
     }
@@ -274,7 +275,7 @@ VReg Lowerer::lower_binop(BinOp& b) {
         }
         if (bad) {
             err(b.line, b.col,
-                std::format("operator '{}' on '{}' is not supported by the code generator yet",
+                pa_format("operator '{}' on '{}' is not supported by the code generator yet",
                             tok_name(b.op), type_name(ty)));
             return const_none();
         }
@@ -311,7 +312,7 @@ VReg Lowerer::lower_binop(BinOp& b) {
             case Tok::SLASH: fn = RtFn::ComplexDiv; break;
             default:
                 err(b.line, b.col,
-                    std::format("operator '{}' on complex is not supported", tok_name(b.op)));
+                    pa_format("operator '{}' on complex is not supported", tok_name(b.op)));
                 return const_none();
         }
         Inst in;
@@ -427,7 +428,7 @@ VReg Lowerer::lower_big_binary(VReg l, TypePtr lt, VReg r, TypePtr rt, Tok op,
         case Tok::RSHIFT: fn = RtFn::BigRShift; break;
         default:
             err(line, col,
-                std::format("operator '{}' on big is not supported", tok_name(op)));
+                pa_format("operator '{}' on big is not supported", tok_name(op)));
             return const_none();
     }
     Inst in;
@@ -456,7 +457,7 @@ VReg Lowerer::lower_unary(UnaryOp& u) {
             VReg r = dunder_call(v, opnd_ty, dn, {}, want);
             if (r != kNoReg) return r;
             err(u.line, u.col,
-                std::format("bad operand type for unary {}: '{}'", tok_name(u.op),
+                pa_format("bad operand type for unary {}: '{}'", tok_name(u.op),
                             type_name(opnd_ty)));
             return const_none();
         }
@@ -899,7 +900,7 @@ VReg Lowerer::lower_cmp_single(VReg l, TypePtr lt, VReg r, TypePtr rt, CmpOp op,
             if (container(cl) || container(cr)) {
                 const TypePtr& bad = container(cl) ? cl : cr;
                 err(line, col,
-                    std::format("ordering comparison on {} is not supported by the code generator yet",
+                    pa_format("ordering comparison on {} is not supported by the code generator yet",
                                 type_name(bad)));
                 return const_bool(false);
             }
@@ -911,7 +912,7 @@ VReg Lowerer::lower_cmp_single(VReg l, TypePtr lt, VReg r, TypePtr rt, CmpOp op,
                 VReg cv = dunder_call(r, rt, "__contains__", {l}, t_bool(), &tys);
                 if (cv == kNoReg) {
                     err(line, col,
-                        std::format("'{}' does not support 'in' (no usable __contains__)",
+                        pa_format("'{}' does not support 'in' (no usable __contains__)",
                                     type_name(rt)));
                     return const_bool(false);
                 }
@@ -950,13 +951,13 @@ VReg Lowerer::lower_cmp_single(VReg l, TypePtr lt, VReg r, TypePtr rt, CmpOp op,
                 if (lt && lt->kind != TyKind::Str && lt->kind != TyKind::Bytes &&
                     lt->kind != TyKind::Unknown) {
                     err(line, col,
-                        std::format("'in <str>' requires a string, got '{}'", type_name(lt)));
+                        pa_format("'in <str>' requires a string, got '{}'", type_name(lt)));
                     return const_bool(false);
                 }
                 flag = call_runtime(RtFn::StrContains, t_bool(), {r, l});
             } else {
                 err(line, col,
-                    std::format("'in' on '{}' is not supported by the code generator yet",
+                    pa_format("'in' on '{}' is not supported by the code generator yet",
                                 type_name(rt)));
                 return const_bool(false);
             }

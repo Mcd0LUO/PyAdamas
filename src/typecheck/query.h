@@ -5,6 +5,7 @@
 #pragma once
 
 #include "typecheck/types.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -72,27 +73,27 @@ inline std::string type_name_impl(const TypePtr& t, int depth) {
         case TyKind::Bytes: return "bytes";
         case TyKind::List:
             return t->sub.empty() ? "list"
-                                  : std::format("list[{}]", type_name_impl(t->sub[0], depth + 1));
+                                  : pa_format("list[{}]", type_name_impl(t->sub[0], depth + 1));
         case TyKind::Range:
             return t->sub.empty() ? "range"
-                                  : std::format("range[{}]", type_name_impl(t->sub[0], depth + 1));
+                                  : pa_format("range[{}]", type_name_impl(t->sub[0], depth + 1));
         case TyKind::Buffer:
             return t->sub.empty() ? "buffer"
-                                  : std::format("buffer[{}]", type_name_impl(t->sub[0], depth + 1));
+                                  : pa_format("buffer[{}]", type_name_impl(t->sub[0], depth + 1));
         case TyKind::Set:
             return t->sub.empty() ? "set"
-                                  : std::format("set[{}]", type_name_impl(t->sub[0], depth + 1));
+                                  : pa_format("set[{}]", type_name_impl(t->sub[0], depth + 1));
         case TyKind::Dict:
             return t->sub.size() < 2
                        ? "dict"
-                       : std::format("dict[{}, {}]", type_name_impl(t->sub[0], depth + 1),
+                       : pa_format("dict[{}, {}]", type_name_impl(t->sub[0], depth + 1),
                                      type_name_impl(t->sub[1], depth + 1));
         case TyKind::Optional:
-            return std::format("{} | None",
+            return pa_format("{} | None",
                                t->sub.empty() ? "unknown" : type_name_impl(t->sub[0], depth + 1));
         case TyKind::Tuple: {
             if (t->variadic)
-                return std::format("tuple[{}, ...]",
+                return pa_format("tuple[{}, ...]",
                                    t->sub.empty() ? "unknown" : type_name_impl(t->sub[0], depth + 1));
             std::string s = "tuple[";
             for (size_t i = 0; i < t->sub.size(); ++i) {
@@ -136,36 +137,36 @@ inline std::string type_name_impl(const TypePtr& t, int depth) {
             return s;
         }
         case TyKind::BoundMethod:
-            return std::format("method '{}' of {}", t->name,
+            return pa_format("method '{}' of {}", t->name,
                                t->sub.empty() ? "?" : type_name_impl(t->sub[0], depth + 1));
         case TyKind::Class:
             return t->cls ? t->cls->name : "class";
         case TyKind::Struct:
             return t->st ? t->st->name : "struct";
         case TyKind::StructPtr:
-            return t->st ? std::format("ptr[{}]", t->st->name) : "ptr";
+            return t->st ? pa_format("ptr[{}]", t->st->name) : "ptr";
         case TyKind::Generator:
             return t->sub.empty()
                        ? "generator"
-                       : std::format("generator[{}]", type_name_impl(t->sub[0], depth + 1));
+                       : pa_format("generator[{}]", type_name_impl(t->sub[0], depth + 1));
         case TyKind::Coroutine:
             return t->sub.empty()
                        ? "coroutine"
-                       : std::format("coroutine[{}]", type_name_impl(t->sub[0], depth + 1));
+                       : pa_format("coroutine[{}]", type_name_impl(t->sub[0], depth + 1));
         case TyKind::Task:
             return t->sub.empty() ? "task"
-                                  : std::format("task[{}]", type_name_impl(t->sub[0], depth + 1));
+                                  : pa_format("task[{}]", type_name_impl(t->sub[0], depth + 1));
         case TyKind::AsyncGenerator:
             return t->sub.empty()
                        ? "asyncgen"
-                       : std::format("asyncgen[{}]", type_name_impl(t->sub[0], depth + 1));
+                       : pa_format("asyncgen[{}]", type_name_impl(t->sub[0], depth + 1));
         case TyKind::Future:
             return t->sub.empty() ? "future"
-                                  : std::format("future[{}]", type_name_impl(t->sub[0], depth + 1));
+                                  : pa_format("future[{}]", type_name_impl(t->sub[0], depth + 1));
         case TyKind::TypeObj: return "type";
         case TyKind::ClassObj:
             return t->sub.empty() ? "type"
-                                  : std::format("type[{}]", type_name_impl(t->sub[0], depth + 1));
+                                  : pa_format("type[{}]", type_name_impl(t->sub[0], depth + 1));
         case TyKind::AsyncTimeout: return "asyncio.Timeout";
         case TyKind::AsyncTaskGroup: return "asyncio.TaskGroup";
         case TyKind::AsyncSemaphore: return "asyncio.Semaphore";
@@ -174,7 +175,7 @@ inline std::string type_name_impl(const TypePtr& t, int depth) {
         case TyKind::AsyncQueue:
             return t->sub.empty()
                        ? "asyncio.Queue"
-                       : std::format("asyncio.Queue[{}]",
+                       : pa_format("asyncio.Queue[{}]",
                                      type_name_impl(t->sub[0], depth + 1));
         case TyKind::Exception:
             return t->name.empty() ? "Exception" : t->name;
@@ -198,7 +199,7 @@ inline std::string type_name_impl(const TypePtr& t, int depth) {
         case TyKind::VThread: return "vthread";
         case TyKind::Chan:
             return t->sub.empty() ? "chan"
-                                  : std::format("chan[{}]", type_name_impl(t->sub[0], depth + 1));
+                                  : pa_format("chan[{}]", type_name_impl(t->sub[0], depth + 1));
     }
     return "?";
 }

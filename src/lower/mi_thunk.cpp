@@ -6,8 +6,8 @@
 // 被调方在运行期不知道具体类，只能让槽里放一个「调整 self 再直调真实实现」的
 // 小程序 —— 这就是 thunk，走与 ctor wrapper 相同的合成函数流程拿自己的 fidx。
 #include "lower/impl.h"
+#include "common/pa_format.h"
 
-#include <format>
 
 namespace pyadamas {
 
@@ -18,7 +18,7 @@ int Lowerer::build_mi_thunk(int target_fidx, int delta_bytes) {
     TypePtr rty = mod_.funcs[static_cast<size_t>(target_fidx)]->ret;
     if (!rty) rty = t_unknown();
 
-    std::string label = std::format("__pa_mithunk_{}_{}", target_fidx, mod_.funcs.size());
+    std::string label = pa_format("__pa_mithunk_{}_{}", target_fidx, mod_.funcs.size());
     IRFunction* wf = mod_.add_func(label);
     int tidx = static_cast<int>(mod_.funcs.size()) - 1;
     wf->ret = rty;
@@ -106,7 +106,7 @@ void Lowerer::install_mi_thunks(const ClassInfoPtr& ci, int cid) {
                 if (m.kind == MethodKind::Normal && !m.decorated) has_methods = true;
             if (has_methods)
                 err(0, 0,
-                    std::format("multiple-inheritance base '{}' is imported from another "
+                    pa_format("multiple-inheritance base '{}' is imported from another "
                                 "module; its methods cannot be re-based here yet",
                                 base->name));
             continue;

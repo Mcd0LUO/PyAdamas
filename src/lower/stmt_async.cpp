@@ -1,5 +1,6 @@
 // lower/stmt_async.cpp —— async with 的降级
 #include "lower/impl.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -267,14 +268,14 @@ void Lowerer::lower_async_with_item(With& w, size_t idx) {
     if (!en || !en->call_sig || !en->call_sig->ret ||
         en->call_sig->ret->kind != TyKind::Coroutine) {
         err(item.context->line, item.context->col,
-            std::format("'{}' does not define async __aenter__", ct->cls->name));
+            pa_format("'{}' does not define async __aenter__", ct->cls->name));
         lower_async_with_item(w, idx + 1);
         return;
     }
     if (!ex || !ex->call_sig || !ex->call_sig->ret ||
         ex->call_sig->ret->kind != TyKind::Coroutine) {
         err(item.context->line, item.context->col,
-            std::format("'{}' does not define async __aexit__", ct->cls->name));
+            pa_format("'{}' does not define async __aexit__", ct->cls->name));
         lower_async_with_item(w, idx + 1);
         return;
     }
@@ -288,7 +289,7 @@ void Lowerer::lower_async_with_item(With& w, size_t idx) {
         if (!wf || wf->varargs || wf->kwargs ||
             wf->pos.size() != m->call_sig->pos.size() + 1) {
             err(item.context->line, item.context->col,
-                std::format("decorated {} of '{}' has an incompatible signature", nm,
+                pa_format("decorated {} of '{}' has an incompatible signature", nm,
                             ct->cls->name));
             return nullptr;
         }
@@ -305,7 +306,7 @@ void Lowerer::lower_async_with_item(With& w, size_t idx) {
     if (!sig_reported && (!en_ret || en_ret->kind != TyKind::Coroutine || !ex_ret ||
                           ex_ret->kind != TyKind::Coroutine)) {
         err(item.context->line, item.context->col,
-            std::format("async with '{}': __aenter__/__aexit__ must return a coroutine",
+            pa_format("async with '{}': __aenter__/__aexit__ must return a coroutine",
                         ct->cls->name));
         en_ret = en->call_sig->ret;
         ex_ret = ex->call_sig->ret;

@@ -2,6 +2,7 @@
 #include "typecheck/typecheck.h"
 
 #include "ir/module.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 namespace {
@@ -90,7 +91,7 @@ TypePtr TypeChecker::check_args(const FuncInfoPtr& fn, Call& c) {
 
         if (!has_dynamic_star && positional.size() > npos && !fn->varargs) {
             err(c.line, c.col,
-                std::format("function '{}' takes {} positional argument{} but {} were given",
+                pa_format("function '{}' takes {} positional argument{} but {} were given",
                             fn->name, npos, npos == 1 ? "" : "s", positional.size()));
         }
 
@@ -157,7 +158,7 @@ TypePtr TypeChecker::check_args(const FuncInfoPtr& fn, Call& c) {
             };
             auto mixed_float = [&]() {
                 err(line, col,
-                    std::format("argument '{}' of '{}' is used with both float and "
+                    pa_format("argument '{}' of '{}' is used with both float and "
                                 "non-float values; annotate the parameter type",
                                 p.name, fn->name));
             };
@@ -199,7 +200,7 @@ TypePtr TypeChecker::check_args(const FuncInfoPtr& fn, Call& c) {
                         const bool narrow = ty->celem == CKind::Int32 ||
                                             ty->celem == CKind::Float32;
                         err(line, col,
-                            std::format("argument '{}' of '{}' cannot take this buffer: "
+                            pa_format("argument '{}' of '{}' cannot take this buffer: "
                                         "it has {}-byte elements, but {} is {}-byte; pass the "
                                         "bare 'ptr' (with a byte count) or use buffer(n) "
                                         "(8-byte elements)",
@@ -208,7 +209,7 @@ TypePtr TypeChecker::check_args(const FuncInfoPtr& fn, Call& c) {
                         return;
                     }
                     err(line, col,
-                        std::format("argument '{}' of '{}' expects {}, got '{}'", p.name,
+                        pa_format("argument '{}' of '{}' expects {}, got '{}'", p.name,
                                     fn->name, want, type_name(ty)));
                     return;
                 }
@@ -283,7 +284,7 @@ TypePtr TypeChecker::check_args(const FuncInfoPtr& fn, Call& c) {
             // 基类 __init__ 显式接收子类 self（Base.__init__(self,...)）合法。
             if (p.name == "self" && ty && ty->kind == TyKind::Class) return;
             err(line, col,
-                std::format("argument '{}' of '{}' expects '{}', got '{}'", p.name, fn->name,
+                pa_format("argument '{}' of '{}' expects '{}', got '{}'", p.name, fn->name,
                             type_name(p.ty), type_name(ty)));
         };
 
@@ -299,7 +300,7 @@ TypePtr TypeChecker::check_args(const FuncInfoPtr& fn, Call& c) {
                 ++pos_i;
             } else if (fn->varargs && !assignable(fn->vararg_ty, a.ty)) {
                 err(a.source->line, a.source->col,
-                    std::format("'*{}' of '{}' expects '{}', got '{}'", fn->vararg_name,
+                    pa_format("'*{}' of '{}' expects '{}', got '{}'", fn->vararg_name,
                                 fn->name, type_name(fn->vararg_ty), type_name(a.ty)));
             }
         }
@@ -312,14 +313,14 @@ TypePtr TypeChecker::check_args(const FuncInfoPtr& fn, Call& c) {
                 size_t idx = static_cast<size_t>(pit - fn->pos.begin());
                 if (idx < fn->n_posonly) {
                     if (fn->kwargs) continue;  // The name belongs to **kwargs, not this slot.
-                    err(c.line, c.col, std::format("'{}' is a positional-only argument of '{}'",
+                    err(c.line, c.col, pa_format("'{}' is a positional-only argument of '{}'",
                                                    name, fn->name));
                     continue;
                 }
                 if (filled[idx]) {
                     // 同一个参数被位置实参和关键字实参同时指定（或关键字重复）
                     err(c.line, c.col,
-                        std::format("'{}' got multiple values for argument '{}'", fn->name, name));
+                        pa_format("'{}' got multiple values for argument '{}'", fn->name, name));
                     continue;
                 }
                 filled[idx] = true;
@@ -332,7 +333,7 @@ TypePtr TypeChecker::check_args(const FuncInfoPtr& fn, Call& c) {
                 size_t idx = static_cast<size_t>(kit - fn->kwonly.begin());
                 if (kw_filled[idx]) {
                     err(c.line, c.col,
-                        std::format("'{}' got multiple values for argument '{}'", fn->name, name));
+                        pa_format("'{}' got multiple values for argument '{}'", fn->name, name));
                     continue;
                 }
                 kw_filled[idx] = true;
@@ -341,7 +342,7 @@ TypePtr TypeChecker::check_args(const FuncInfoPtr& fn, Call& c) {
             }
             if (!fn->kwargs)
                 err(c.line, c.col,
-                    std::format("'{}' got an unexpected keyword argument '{}'", fn->name, name));
+                    pa_format("'{}' got an unexpected keyword argument '{}'", fn->name, name));
         }
 
         // 缺参检查：位置参数可以被关键字补上，关键字参数只能靠关键字
@@ -383,7 +384,7 @@ TypePtr TypeChecker::check_args(const FuncInfoPtr& fn, Call& c) {
             } else if (!p.ann_unknown &&
                        ((ty->kind == TyKind::Float && (!p.ty || p.ty->kind != TyKind::Float)) ||
                         (ty->kind == TyKind::None && p.ty && p.ty->kind == TyKind::Float))) {
-                err(c.line, c.col, std::format(
+                err(c.line, c.col, pa_format(
                     "default for '{}' of '{}' has no compatible compiled parameter type",
                     p.name, fn->name));
             }
@@ -397,7 +398,7 @@ TypePtr TypeChecker::check_args(const FuncInfoPtr& fn, Call& c) {
         }
         if (!missing.empty())
             err(c.line, c.col,
-                std::format("function '{}' missing required argument{}: {}", fn->name,
+                pa_format("function '{}' missing required argument{}: {}", fn->name,
                             missing.find(',') == std::string::npos ? "" : "s", missing));
 
         if (fn->ret) {
@@ -516,7 +517,7 @@ bool TypeChecker::is_builtin_callable(const std::string& n) {
 TypePtr TypeChecker::check_c_lazy(Call& c, const std::string& sym) {
         if (!c.keywords.empty()) {
             err(c.line, c.col,
-                std::format("C function '{}' without a declaration does not take keyword "
+                pa_format("C function '{}' without a declaration does not take keyword "
                             "arguments", sym));
             for (auto& kw : c.keywords) expr(*kw.value);
         }
@@ -524,7 +525,7 @@ TypePtr TypeChecker::check_c_lazy(Call& c, const std::string& sym) {
         for (auto& arg : c.args) {
             if (arg->kind == ExprKind::Starred) {
                 err(arg->line, arg->col,
-                    std::format("'*args' is not supported for C function '{}' without a "
+                    pa_format("'*args' is not supported for C function '{}' without a "
                                 "declaration", sym));
                 expr(*static_cast<Starred&>(*arg).value);
                 continue;

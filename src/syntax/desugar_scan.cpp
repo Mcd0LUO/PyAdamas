@@ -19,7 +19,6 @@
 // （后者按 list 构造）。
 #include <unordered_set>
 
-#include <format>
 #include <memory>
 #include <utility>
 #include <vector>

@@ -1,5 +1,6 @@
 // lower/builtin.cpp —— 内置函数调用降级的总入口
 #include "lower/impl.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -11,7 +12,7 @@ VReg Lowerer::lower_builtin_call(const std::string& name, Call& c) {
         TypePtr to = cast_target_of(name);
         TypePtr want = tc_.type_of(&c);
         if (!to) {
-            err(c.line, c.col, std::format("unknown cast function '{}'", name));
+            err(c.line, c.col, pa_format("unknown cast function '{}'", name));
             return const_none();
         }
         if (c.args.size() != 1) return const_none();
@@ -25,7 +26,7 @@ VReg Lowerer::lower_builtin_call(const std::string& name, Call& c) {
     if (name == "print") return lower_print(c);
 
     if (!c.keywords.empty() && name != "dict" && name != "open" && name != "sorted") {
-        err(c.line, c.col, std::format("{}() does not take keyword arguments here", name));
+        err(c.line, c.col, pa_format("{}() does not take keyword arguments here", name));
     }
 
     // 按类别拆到 lower_builtin_*.cpp；各自返回 kNoReg 表示不归它管。
@@ -36,7 +37,7 @@ VReg Lowerer::lower_builtin_call(const std::string& name, Call& c) {
     if (VReg r = lower_builtin_misc(name, c); r != kNoReg) return r;
     if (VReg r = lower_builtin_vthread(name, c); r != kNoReg) return r;
 
-    err(c.line, c.col, std::format("builtin '{}' is not supported by the code generator yet", name));
+    err(c.line, c.col, pa_format("builtin '{}' is not supported by the code generator yet", name));
     return const_none();
 }
 

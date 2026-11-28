@@ -4,6 +4,7 @@
 #include "ir/verify.h"
 #include "opt/opt.h"
 #include "common/target_abi.h"
+#include "common/pa_format.h"
 
 namespace pyadamas {
 
@@ -620,7 +621,7 @@ void Lowerer::lower_funcdef(FunctionDef& f) {
     TypePtr fty = new_ty(TyKind::Func);
     fty->fn = info;
 
-    std::string label = std::format("{}_{}", f.name, mod_.funcs.size());
+    std::string label = pa_format("{}_{}", f.name, mod_.funcs.size());
     int fidx = compile_function_body(f, info, label);
 
     auto mit = closure_meta_.find(&f);
@@ -656,7 +657,7 @@ void Lowerer::lower_funcdef(FunctionDef& f) {
             VReg cell = cell_for_capture(cv.name);
             if (cell == kNoReg) {
                 err(f.line, f.col,
-                    std::format("closure capture of '{}' is not available here", cv.name));
+                    pa_format("closure capture of '{}' is not available here", cv.name));
                 continue;
             }
             rc_inc(cell);
