@@ -454,3 +454,11 @@ expr_ops 与 compare_ops 共用）；`stmt_forms.cpp` 的 import/cimport 语句�
 | `src/typecheck/typecheck.cpp` | 1048 | `typecheck_sig.cpp`（259 行：yield 检测 helper + `build_sig`） | **809** |
 
 纯搬迁、无行为改动。
+
+## 6.25 0.796 拆分：typecheck/call_modules.cpp → call_modules_json.cpp
+
+| 原文件 | 拆分前 | 拆出 | 拆分后 |
+|---|---|---|---|
+| `src/typecheck/call_modules.cpp` | 1028 | `call_modules_json.cpp`（125 行：`TypeChecker::json_call`） | **915** |
+
+纯搬迁、无行为改动。
