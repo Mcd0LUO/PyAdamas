@@ -134,7 +134,7 @@
 
 ## 当前状态
 
-当前状态（对应 CHANGELOG **0.726**）：流水线 `源码 → 词法 → AST → lambda 脱糖 → 类型检查 → IR → x86-64 汇编 → 可执行文件` 已打通。语言面/类型规则见 [language.md](language.md)，标准库覆盖见 [stdlib-gaps.md](stdlib-gaps.md)，逐版本变更见 [CHANGELOG.md](../CHANGELOG.md)。
+当前状态（对应 CHANGELOG **0.727**）：流水线 `源码 → 词法 → AST → lambda 脱糖 → 类型检查 → IR → x86-64 汇编 → 可执行文件` 已打通。语言面/类型规则见 [language.md](language.md)，标准库覆盖见 [stdlib-gaps.md](stdlib-gaps.md)，逐版本变更见 [CHANGELOG.md](../CHANGELOG.md)。
 
 验证现状（2026-11-27 在本仓库 HEAD 上实跑；耗时随机器浮动，不写死）：
 
@@ -147,7 +147,7 @@
 | 内存（**默认不跑**） | 见 [semantics-audit-playbook.md](semantics-audit-playbook.md) §13 | 仅当改动触及 `runtime/` 内存路径或 lowering 所有权时定点跑 |
 | 前端基线 | `bash tools/frontend_baseline.sh` | 626 个文件：syntax **626/626**、default **507/626**、old **509/626**、imports **173/626**（2026-11-27） |
 
-- 用例规模（`ls` 实测）：`tests/run` 547、`tests/fail` 103、正例 13、`tests/strict` 20、`tests/unsupported` 1、`tests/modules` 51 个目录。
+- 用例规模（`ls` 实测）：`tests/run` 547、`tests/fail` 103、正例 13、`tests/strict` 22、`tests/unsupported` 1、`tests/modules` 51 个目录。
 - 当前主线待办（unknown 收敛、GC 并发结账等）见 [next-round-plan.md](next-round-plan.md)；技术债与设计取舍见 [roadmap.md](roadmap.md)；当前主线的实测结论见 [unknown-convergence.md](unknown-convergence.md) 与 [concurrent-cycle-gc-design.md](concurrent-cycle-gc-design.md) §8–9。
 - 性能：12 基准 instructions:u 基线在 `tools/perf_baseline.txt`（最后更新于 0.470 末期 HEAD `44ca045`，与当前 HEAD 有既有漂移，判定前先和 `bench/compare/` 对照）；开关结账见 [experiment-switches.md](experiment-switches.md)。
 

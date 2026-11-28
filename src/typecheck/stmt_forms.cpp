@@ -179,6 +179,30 @@ void TypeChecker::check_u64_literals() {
         err(e->line, e->col, "integer literal too large for int64");
 }
 
+// ── 默认参数/字段初值的「接口可表示性」折叠 ───────────────────────
+// 接口格式里只有字面量默认值能跨模块表示（非字面量编码成 tag 6，导入方
+// 拿不到值）。这里把模块级字面量常量折叠进来，让
+//   ZIP_STORED: int = 0;  def f(compression: int = ZIP_STORED): ...
+// 这种常见写法仍能导出成字面量；真正的非字面量默认值由调用点显式拒绝
+// （见 lower/call.cpp / lower/class.cpp）。
+std::optional<LiteralValue> TypeChecker::const_fold_expr(const Expr* e) {
+    if (!e) return std::nullopt;
+    if (e->kind == ExprKind::Name) {
+        auto it = module_const_lits_.find(static_cast<const Name&>(*e).id);
+        if (it == module_const_lits_.end()) return std::nullopt;
+        return it->second;
+    }
+    return literal_of_expr(e);
+}
+
+void TypeChecker::note_module_literal_assign(const std::string& name, const Expr* value) {
+    auto lit = const_fold_expr(value);
+    if (lit) module_const_lits_[name] = std::move(*lit);
+    else module_const_lits_.erase(name);
+}
+
+void TypeChecker::forget_module_const(const std::string& name) { module_const_lits_.erase(name); }
+
 void TypeChecker::stmt_assign(Assign& a) {
         // 0.575：装饰器脱糖产生的合成赋值（f = __pyadamas$dec_N(f)）——
         // 类型检查侧对装饰器的处理保持原样，这里只把 RHS 过一遍（求副作用），
@@ -264,10 +288,19 @@ void TypeChecker::stmt_assign(Assign& a) {
             }
             assign(*t, vt, a.line, a.col);
         }
+        // 模块级字面量常量：记下来，供默认参数/字段初值的接口可表示性折叠。
+        if (cur_ == module_ && class_body_cls_ == nullptr && a.targets.size() == 1) {
+            if (auto* tn = dynamic_cast<Name*>(a.targets[0].get()))
+                note_module_literal_assign(tn->id, a.value.get());
+        }
         return;
     }
 
 void TypeChecker::stmt_aug_assign(AugAssign& a) {
+        // 增强赋值会改变值：模块级常量的折叠记录先擦掉（不再代表字面量）。
+        if (cur_ == module_ && class_body_cls_ == nullptr) {
+            if (auto* tn = dynamic_cast<Name*>(a.target.get())) forget_module_const(tn->id);
+        }
         auto cur_ty = expr(*a.target);
         // list += 可迭代对象：+= 走的是 list.__iadd__，吃任意 iterable，
         // 和 list + tuple 是两回事（后者才非法）
@@ -404,6 +437,14 @@ void TypeChecker::stmt_ann_assign(AnnAssign& a) {
                     err(a.line, a.col,
                         std::format("field '{}' has type '{}', cannot annotate as '{}'",
                                     at->attr, type_name(f->ty), type_name(want)));
+            }
+        }
+        // 模块级 `NAME: T = <literal>`：与普通赋值同口径登记折叠值；
+        // 只有标注没有值时擦除（此前绑定的字面量不再代表当前值）。
+        if (cur_ == module_ && class_body_cls_ == nullptr) {
+            if (auto* tn = dynamic_cast<Name*>(a.target.get())) {
+                if (a.value) note_module_literal_assign(tn->id, a.value.get());
+                else forget_module_const(tn->id);
             }
         }
         return;

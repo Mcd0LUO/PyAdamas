@@ -208,6 +208,11 @@ private:
     std::vector<std::unique_ptr<Scope>> pool_;
     Scope* cur_ = nullptr;
     Scope* module_ = nullptr;
+    // 模块级字面量常量（`NAME = <literal>` / `NAME: T = <literal>`）。
+    // 只用于把「默认参数/字段初值里的模块常量」折叠成可跨模块表示的字面量
+    // （接口 tag 6 不可表示 → 导入方拿不到值就只能在 build 期拒绝）；
+    // 重赋值/增强赋值时擦除。
+    std::unordered_map<std::string, LiteralValue> module_const_lits_;
     std::vector<Diag> diags_;
     FuncInfoPtr cur_fn_;
     const FunctionDef* cur_fn_def_ = nullptr;
@@ -343,6 +348,15 @@ private:
     ModuleInfoPtr lookup_module_alias(const std::string& name) const;
 
     Scope* assign_target_scope(const std::string& name);
+
+    // 常量折叠（literal_of_expr + 模块级字面量常量查表）。只供默认参数/
+    // 字段初值的接口可表示性判定使用，不改变表达式本身的类型检查。
+    std::optional<LiteralValue> const_fold_expr(const Expr* e);
+
+    // 模块级字面量常量表维护。collect_toplevel 预扫一遍（函数签名先建），
+    // 语句检查时再按序更新，保证「默认值按定义点取值」。
+    void note_module_literal_assign(const std::string& name, const Expr* value);
+    void forget_module_const(const std::string& name);
 
     void declare(const std::string& name, TypePtr ty, int line, int col = 1, bool annotated = false);
 

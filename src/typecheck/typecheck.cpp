@@ -458,6 +458,19 @@ void TypeChecker::collect_toplevel(std::vector<StmtPtr>& body) {
                 // struct 的字段只有 int/float/bool，布局不依赖其它声明，
                 // 这里一次算完，函数签名里就能用 `p: Point`。
                 build_struct(*st);
+            } else if (auto* a = dynamic_cast<Assign*>(s.get())) {
+                // 模块级字面量常量要**按源码顺序**先记下来：函数签名在
+                // collect_toplevel 里就建好了，默认参数 `x: int = K` 需要
+                // K 在定义点之前的值折叠成可跨模块表示的字面量。
+                if (a->targets.size() == 1)
+                    if (auto* tn = dynamic_cast<Name*>(a->targets[0].get()))
+                        note_module_literal_assign(tn->id, a->value.get());
+            } else if (auto* aa = dynamic_cast<AnnAssign*>(s.get())) {
+                if (auto* tn = dynamic_cast<Name*>(aa->target.get()))
+                    note_module_literal_assign(tn->id, aa->value.get());
+            } else if (auto* ag = dynamic_cast<AugAssign*>(s.get())) {
+                if (auto* tn = dynamic_cast<Name*>(ag->target.get()))
+                    forget_module_const(tn->id);
             }
         }
     }
@@ -1080,7 +1093,7 @@ FuncInfoPtr TypeChecker::build_sig(FunctionDef& f) {
         size_t ndef = a.defaults.size();
 
         // 默认参数只收字面量；接口序列化需要不依赖 AST 的表示。
-        auto literal_of = [](const Expr* value, const TypePtr& ty) {
+        auto literal_of = [this](const Expr* value, const TypePtr& ty) {
             if (ty && ty->kind == TyKind::Big && value && value->kind == ExprKind::Constant) {
                 const auto& c = static_cast<const Constant&>(*value);
                 if (c.ck == Constant::CK::Int && c.u64_lit) {
@@ -1090,7 +1103,7 @@ FuncInfoPtr TypeChecker::build_sig(FunctionDef& f) {
                     return std::optional<LiteralValue>(std::move(lit));
                 }
             }
-            return literal_of_expr(value);
+            return const_fold_expr(value);
         };
 
         // 默认值只作用于「最后 ndef 个位置参数」，与位置参数前缀无关

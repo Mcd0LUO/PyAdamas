@@ -262,7 +262,7 @@ void TypeChecker::classdef(ClassDef& c) {
             fi.ty = ty ? ty : t_unknown();
             fi.has_default = has_default;
             fi.default_expr = a.value.get();
-            if (a.value) fi.default_lit = literal_of_expr(a.value.get());
+            if (a.value) fi.default_lit = const_fold_expr(a.value.get());
             cls->fields.push_back(std::move(fi));
         }
 

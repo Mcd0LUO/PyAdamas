@@ -6,6 +6,35 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.727] - 2026-11-28
+
+> **修跨模块默认值的静默错值：接口 tag 6（「有默认值但不可跨模块表示」）被误读成「默认值是 None」。**
+>
+> 症状（修复前）：
+> - 导入基类的非字面量字段初值：`class Base: x: int = make()` 的 `Sub().x` 静默得 0（CPython 3）；
+>   字段是 heap 类型（`s: str = make()`）时把 0 当 str 解引用 → 段错误。
+> - 导入函数的非字面量默认值：调用点静默传 None/0；zipfile 的 `compression: int = ZIP_STORED`
+>   恰好 ZIP_STORED == 0 才没出事。
+>
+> 根因：`src/ir/module.cpp` 的 `dec_default_value` 把 tag 6 也送进字面量 switch，落到
+> `default: break` 后仍 `out.lit = LiteralValue{}`（默认 `Kind::None`）。导入方于是把「不可表示」
+> 当成「默认值是 None」，再经 coerce 变成 0 / 空指针。
+>
+> 修法：
+> 1. tag 6 / 未知 tag 只置 `has`、不置 `lit`；调用点（`lower/call.cpp` 的 bind_args、
+>    `lower/class.cpp` 的字段初值）走已有的显式拒绝 → build 报错，不再静默错值。
+> 2. 为不改坏常见写法，typecheck 增加**模块级字面量常量折叠**：`collect_toplevel` 按源码顺序
+>    记录 `NAME = <literal>` / `NAME: T = <literal>`（语句检查时同步更新/擦除），默认参数与
+>    字段初值里的 `ZIP_STORED` / `PAX_FORMAT` 等折叠成可跨模块字面量。同模块内的非字面量
+>    默认值仍按本地 AST 求值，行为不变；字面量默认值不受影响。
+>
+> 回归：`tests/strict/imported_nonliteral_field_default.py`（str 字段用例，修复前段错误）与
+> `tests/strict/imported_nonliteral_param_default.py`（函数默认值用例，修复前静默 0），helper
+> 子包 `tests/strict/helper_nonlit/`；`tests/strict` 20 → 22。
+>
+> 验证：zipfile / tarfile 全族用例恢复全绿；套件 **603 ran ok / 0 失败**、difftest **546-0**、
+> `check_size` PASS。
+
 ## [0.726] - 2026-11-27
 
 > **两件事：修一个 RC/GC 的正确性 bug（UAF），并把文档从 0.470 口径重整到 0.72x。**

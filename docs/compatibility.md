@@ -299,7 +299,7 @@ double 位模式，靠堆探针/RC kind 识别）；而 `list[float]` 的元素�
 
 **语法层就拒**（`check` 报错）：`int` 上下文里超出 int64 的字面量（报 `integer literal too large for int64`；写 `u64` 或 `big` 标注可保留全值）、Python 2 遗留写法、方法缺 `self`、字段赋值类型不符。
 
-**能解析、能过类型检查，但 `build` 报错**：通过 unknown 函数值的 `*` / `**` 展开、`*` 位于固定形参之前且不是定长 tuple、非异常类名当异常用、unknown 值上的数值/list/dict/tuple/set 内置类型模式、类体字段默认值里的 lambda，以及嵌在其它表达式里的异步推导式。跨模块继承（0.139/0.140）、函数内定义类与类体 lambda（0.135）、导入类字段子模式（0.135）、异步生成器表达式（0.135）都已支持，不再属于这一层。
+**能解析、能过类型检查，但 `build` 报错**：通过 unknown 函数值的 `*` / `**` 展开、`*` 位于固定形参之前且不是定长 tuple、非异常类名当异常用、导入基类/导入函数的非字面量默认值（0.727 起明确拒绝）、unknown 值上的数值/list/dict/tuple/set 内置类型模式、类体字段默认值里的 lambda，以及嵌在其它表达式里的异步推导式。跨模块继承（0.139/0.140）、函数内定义类与类体 lambda（0.135）、导入类字段子模式（0.135）、异步生成器表达式（0.135）都已支持，不再属于这一层。
 
 清楚这个分层很重要：`pyadamas check` 尽量当通用 Python 语法/类型检查器用，检查器放宽的边界都记在 [CHANGELOG 0.6.1](archive/changelog-0.40.md)；`pyadamas build` 才是「能不能编译」的判据。
 
@@ -383,7 +383,7 @@ pyadamas: uncaught ValueError: boom
 | 正例 | `ctest --preset dev` 里 `tests/*.py` | 13 个文件 | 前端退回保守 |
 | 反例 | `ctest --preset dev` 里 `tests/fail/*.py` | 103 个文件 | 检查器为了过测而放水 |
 | 运行 | `ctest --preset dev` 里 `tests/run/*.py` | 547 个文件 | 后端烂掉没人知道 |
-| 严格 | `ctest --preset dev` 里 `tests/strict/*.py` | 20 个文件 | 严格模块口径下的行为漂移 |
+| 严格 | `ctest --preset dev` 里 `tests/strict/*.py` | 22 个文件 | 严格模块口径下的行为漂移 |
 | 模块 | `ctest --preset dev` 里 `tests/modules/*/` | 51 个目录 | 分模块编译/链接、惰性初始化、缓存失效 |
 | 未建模 | `ctest --preset dev` 里 `tests/unsupported/*.py` | 1 个文件 | 「标了没建模、实际却悄悄编译过去」 |
 | 展开 / CFI | `tests/eh`、`tests/cfi/`、`tools/lsda_ref/` | z1_rt 116、z2_rt 134、z2_codegen 209、eh 33、sem 42 | LSDA 字节布局、personality 判据、生成代码的栈展开 |

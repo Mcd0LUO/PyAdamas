@@ -147,7 +147,13 @@ DecodedDefault dec_default_value(Dec& d) {
     DecodedDefault out;
     uint8_t tag = d.u8();
     out.has = tag != 0;
-    if (tag >= 1 && tag <= 9) {
+    // tag 6 = 「有默认值，但默认值不可跨模块表示」（非字面量 / 模块常量等）。
+    // 这里必须只置 has、**不置 lit**，让调用方走显式拒绝或本地回退路径；
+    // 旧实现把 6 也送进下面的 switch，落到 default: break 后把一个
+    // 默认构造的 LiteralValue（Kind::None）当成真默认值 —— 跨模块调用会
+    // 静默传 None/0（导出的非字面量字段初值也一样），是静默错值。
+    // 未来若出现 >9 的新 tag，同样按「有默认但不可表示」降级（编码端约定）。
+    if (out.has && tag != 6 && tag >= 1 && tag <= 9) {
         LiteralValue v;
         switch (tag) {
             case 1: v.kind = LiteralValue::Kind::None; break;
