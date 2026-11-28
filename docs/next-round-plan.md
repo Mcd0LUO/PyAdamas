@@ -14,10 +14,10 @@
 | 项 | 值 |
 |---|---|
 | HEAD | 0.728 开发速度提交（2026-11-28，`git log -1`）[实测] |
-| 版本 | CHANGELOG 顶格 **0.734**；`build/lead/pyadamas deps --json` 实测 `compiler.version=0.734`、`module_abi=2`。0.724/0.725 是两次文档/量测提交，已在 CHANGELOG 0.726 条目里说明[实测/记录] |
-| 本轮闸门 | `bash tools/checkall.sh --quick --jobs 8`（2026-11-29，0.734 树）**全部 PASS**：增量构建 0.06s（cmake -j8）、suite **603 ran ok / 0 失败**（46.77s）、difftest **546 个用例 / 0 不一致**（29.86s）、check_size 通过（4.30s）、TOTAL 1:20.99；全量 clean build（ccache 关）123.8s（0.729 基线 170.0s，累计 −27.2%）[实测]。`--full` 的 8 道闸门（含 12 基准×3 档输出、向量化自检、perf 基线）本轮未跑，口径见 [testing.md](testing.md) |
+| 版本 | CHANGELOG 顶格 **0.735**；`build/lead/pyadamas deps --json` 实测 `compiler.version=0.735`、`module_abi=2`。0.724/0.725 是两次文档/量测提交，已在 CHANGELOG 0.726 条目里说明[实测/记录] |
+| 本轮闸门 | `bash tools/checkall.sh --quick --jobs 8`（2026-11-29，0.735 树）**全部 PASS**：增量构建 2.87s（cmake -j8）、suite **605 ran ok / 0 失败**（46.65s）、difftest **548 个用例 / 0 不一致**（29.91s）、check_size 通过（4.32s）、TOTAL 1:23.75；全量 clean build（ccache 关）124.5s（0.729 基线 170.0s，累计 −26.8%）[实测]。`--full` 的 8 道闸门（含 12 基准×3 档输出、向量化自检、perf 基线）本轮未跑，口径见 [testing.md](testing.md) |
 | ctest | 9 项（最近 CHANGELOG 记录 9/9）：`pyadamas_suite` / `opt_levels` / `cache_race` / `pkg_sha256` / `pkg` / `progcache` / `check_imports` / `gc_conservative` / `traceback_lines` [记录] |
-| 用例规模 | `tests/run` 547、`tests/fail` 103、`tests/*.py` 13、`tests/strict` 22、`tests/unsupported` 1、`tests/modules` 51 个目录、`tests/run` 内 `*_perf` 2、`tests/exc` 3 个目录 [实测 ls 计数，2026-11-27]。**注意**：suite 603 是 `run_tests.sh` 自身口径（run 547 + modules 51 + cdecl/cfi/module-map 等），与单独 `ls` 的 547/103 不是同一口径，不要混用 |
+| 用例规模 | `tests/run` 549、`tests/fail` 103、`tests/*.py` 13、`tests/strict` 22、`tests/unsupported` 1、`tests/modules` 51 个目录、`tests/run` 内 `*_perf` 2、`tests/exc` 3 个目录 [实测 ls 计数，2026-11-27]。**注意**：suite 605 是 `run_tests.sh` 自身口径（run 549 + modules 51 + cdecl/cfi/module-map 等），与单独 `ls` 的 549/103 不是同一口径，不要混用 |
 | 前端基线 | `bash tools/frontend_baseline.sh`（CPython 3.14 标准库 626 个 `.py`，2026-11-27）：syntax **626/626**、default **507/626**、old **509/626**、imports **173/626** [实测]。文件数与 CPython 版本会变，引用必须带脚本 + 日期/版本 |
 | 对象/帧布局 | RC 头 **32B**（0.695；`rc:u32` + 永生哨兵 `0x80000000`，负载指针在头之后）；`str` 负载 40B、`list` 48B、`range` 32B；生成器帧头 `kGenHeader=10`（槽从 `8*(10+s)` 起）；函数入口与循环头 `.p2align 5`（32 字节；旧的 16 字节口径已作废）[记录] |
 | 实验开关 | VECT 默认开（12 基准 5 命中：matmul −86.5%、spectral_norm −59.6%、sieve −51.9%、nbody −45.2%、mandelbrot −36.3%）；`LOOP_OPT=3` 默认；TYPE_TAGS 按需自动开（源码出现 `isinstance` 就开）；`BORROW_OPT` / `RA_OPT` / `VECT_FASTFLOAT` opt-in；`PYADAMAS_GC_INCR_MARK` / `PYADAMAS_GC_BARRIER` / `PYADAMAS_GC_THREAD` opt-in（默认关）；`RA_SPLIT` / `RA_GRAPH` / `SIMD` 已删（残留 rc=2 报错文案）[记录] |

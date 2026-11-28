@@ -6,6 +6,28 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.735] - 2026-11-29
+
+> **目标链：C 网络库落地 v1（net 模块 15 个原生函数），并打通与 go 式 vthread 原语的协作。**
+>
+> - **声明式接入，零 C++ 模块表改动**：新增 `stdlib/sigs/net.pysig`（模块表自动登记）+
+>   `runtime/rt_net.c`（15 个 `pa_net_*`）+ 15 条 `RTFN` 接线（`rtfn.def` / `rtfn.h` /
+>   `call_rt.cpp` 参数分组）/ `PYADAMAS_RT_PARTS` 加 `net`。API：`socket/socketpair/bind/
+>   listen/accept/connect/send/send_all/recv/close/shutdown/set_nonblocking/
+>   getsockname_port/wait_readable/wait_writable`。
+> - **go 原语兼容 v1**：运行期新增 `pa_vt_active()`；在 vthread 里对**阻塞 fd** 调
+>   `accept/connect/recv/send/send_all` 会先 poll 等待、等待时 `pa_vt_sleep(1)` 让出，
+>   其它 vthread 继续跑；非阻塞 fd 仍按 Python 语义抛 `BlockingIOError`（不偷偷等）。
+>   没有 go/join/sleep 的程序 `vt_current == NULL`，直接阻塞 syscall，行为/性能零变化。
+> - **测试**：`tests/run/net_basic.py`（socketpair、TCP loopback bind(0)、shutdown EOF、
+>   非阻塞 `BlockingIOError`、错误路径）与 `tests/run/net_vthread.py`（两个 vthread 在
+>   socketpair 上 ping-pong、TCP accept/connect 在 vthread 里等待，不让出则死锁）——
+>   两用例普通模式与 ASan 均通过。套件 **605 ran ok / 0 失败**、difftest **548-0**。
+> - Windows：`rt_net.c` 提供明确 panic 桩（Winsock 实现在 Windows target 轮次补），
+>   保证交叉编译可链接、运行期报错清晰。
+> - 设计、边界与下一步（M:N 事件驱动、IPv6、asyncio 共用挂起点、Winsock）见
+>   [docs/net-lib-design.md](docs/net-lib-design.md)。
+
 ## [0.734] - 2026-11-29
 
 > **模块化第二批（目标第一条）：`expr_ops.cpp` 与 `stmt_forms.cpp` 继续按职责拆分。**

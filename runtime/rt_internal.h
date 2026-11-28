@@ -2060,6 +2060,8 @@ static inline void pa_own_gc_unref(int64_t own, int64_t v) {
 void* pa_vt_spawn(int64_t fn);
 void pa_vt_join(int64_t h);
 void pa_vt_sleep(int64_t ms);
+/* 当前是否运行在 vthread 调度器里（rt_net.c 用来决定阻塞 syscall 前是否协作等待）。 */
+int64_t pa_vt_active(void);
 void pa_vt_shutdown(void);
 void pa_vt_gc_scan(void);
 void* pa_chan_new(int64_t kind, int64_t cap);

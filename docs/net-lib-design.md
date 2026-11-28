@@ -1,0 +1,81 @@
+# net 库（C 网络库）—— 设计与 go 原语兼容
+
+> 状态：**v1 已落地**（0.735，runtime/rt_net.c + stdlib/sigs/net.pysig + tests/run/net_basic.py、
+> net_vthread.py）。目标链上的「写 C 库（网络库），能兼容我们的 go 原语」第一刀。
+
+## 1. 目标与边界
+
+- **C 实现**（`runtime/rt_net.c`），走 RTFN 运行期边界，与 `os`/`file` 模块同构；
+- **无新堆对象**：socket 就是一个 `int` fd（继承 CLOEXEC），RC/GC/池零改动；
+- **go 原语兼容**：在 vthread 里对阻塞 fd 调用 `accept/connect/recv/send/send_all` 时，
+  运行期先 poll 等待、等待期间 `pa_vt_sleep(1)` 让出给 M=1 调度器 —— 其它 vthread 可继续跑；
+- **非阻塞语义不隐藏**：用户 `set_nonblocking(True)` 后仍然按 Python 语义抛 `BlockingIOError`，
+  运行期不替用户等；
+- **挂起点统一**：`wait_readable` / `wait_writable` 是后续 M:N/async 统一调度器的唯一接点
+  （与 `asyncio.wait_readable/wait_writable` 同语义）。
+
+## 2. API（v1，15 个函数，全部在 `stdlib/sigs/net.pysig` 声明）
+
+| 函数 | 签名 | 说明 |
+|---|---|---|
+| `socket()` | `-> int` | 新建 IPv4 TCP socket，返回 fd |
+| `socketpair()` | `-> tuple[int, int]` | Unix domain 全双工对（测试/进程内通信用） |
+| `bind(fd, host, port)` | `(int, str, int) -> None` | `host` 用 IPv4 字面量；`port=0` 让内核选 |
+| `listen(fd, backlog=128)` | | |
+| `accept(fd)` | `-> int` | 返回连接 fd |
+| `connect(fd, host, port)` | | vthread 里用非阻塞 connect + 可写等待 |
+| `send(fd, data)` / `send_all(fd, data)` | `(int, bytes) -> int` | 单次 / 循环发完 |
+| `recv(fd, n)` | `-> bytes` | `n<=0` 返回空 bytes |
+| `close(fd)` / `shutdown(fd, how)` | | `how`: 0=SHUT_RD 1=SHUT_WR 2=SHUT_RDWR |
+| `set_nonblocking(fd, on)` | | 打开后 recv/send 抛 `BlockingIOError` |
+| `getsockname_port(fd)` | `-> int` | bound/accepted 端口（不做通用 `getsockname`：
+   | | | v1 只有「取端口」这个用得上，避免 int tuple 混合堆元素暂不可建的限制） |
+| `wait_readable(fd, timeout_ms=-1)` / `wait_writable(...)` | `-> bool` | vthread 里让出等待；main 线程退化为 poll |
+
+错误映射：`EAGAIN→BlockingIOError`、`ETIMEDOUT→TimeoutError`、
+`ECONNREFUSED/ECONNRESET/EPIPE→ConnectionError`，其余 `OSError`（文本 `函数名: strerror`）。
+
+## 3. 接入方式（为什么零 C++ 签名改动）
+
+沿用 P0 声明式原生模块（[native-stdlib-cookbook.md](native-stdlib-cookbook.md)）：
+
+1. `stdlib/sigs/net.pysig` —— 模块表**自动登记**（`driver/modules.cpp` 扫 `stdlib/sigs/*.pysig`），
+   类型检查 / `from net import ...` / 符号推导全部自动；
+2. `runtime/rt_net.c` —— `pa_net_<name>` 实现，加入 `PYADAMAS_RT_PARTS`；
+3. `src/ir/rtfn.def` + `src/ir/rtfn.h` + `backend/call_rt.cpp` —— 15 个 RtFn（参数分组 `none/i1/i2/i3`，
+   全部机器字/指针实参，无浮点），`tools/gen_rtfn.py` 生成符号表；
+4. 没有硬编码分支：`lower/module/import.cpp` 的 `native_fn()` 优先走声明式映射，
+   本模块不需要任何手工装配。
+
+## 4. go 原语兼容（v1 做法与限制）
+
+```python
+import net
+def server(a: int) -> None:
+    data = net.recv(a, 4)      # vthread 里：无数据 → 让出，不阻塞 M
+    net.send_all(a, b"pong")
+def client(b: int) -> None:
+    net.send_all(b, b"ping")
+    print(net.recv(b, 4) == b"pong")
+a, b = net.socketpair()
+h1 = go server(a)
+h2 = go client(b)
+join(h1); join(h2)
+```
+
+- 判定条件：`pa_vt_active()`（rt_vthread.c 新增，返回当前是否有 vthread 上下文）。
+  没有 go/join/sleep 的程序 `vt_current == NULL`，直接走阻塞 syscall，**行为与性能零变化**。
+- 等待循环：`poll(fd, 0) → 未就绪 → pa_vt_sleep(1)`；挂起期间本 C 帧只持标量（fd/events），
+  所以 GC 扫描挂起栈（按帧链）不扫这一帧是安全的；返回值前不持有堆引用。
+- 限制（记录在案）：① 单 M（调度器仍是 M=1）；② 轮询粒度 1 ms，非事件驱动；
+  ③ 未做 chan/select 多路等待；④ IPv6 未接（`net_resolve4` 固定 AF_INET）；
+  ⑤ Windows 只有明确 panic 桩。以上按「M:N 并发」轮次演进。
+
+## 5. 下一步（按目标链）
+
+1. **M:N 并发**：`wait_readable/writable` 换成真正的 fd 事件注册（epoll/kqueue → 调度器 park queue），
+   多个 OS 线程（M）各自跑 vthread（N），网络等待不再靠 1ms 轮询；
+2. IPv6 / `getsockname` 通用返回（需要混合 tuple 构造 helper，见 runtime 限制）；
+3. `async/await` 侧适配：`asyncio.wait_readable` 与 net 挂起点共用事件循环；
+4. Windows target：Winsock2 实现（`WSAStartup`/`ioctlsocket`/`WSAPoll`），当前 panic 桩保证
+   交叉编译可用、运行期明确报错。

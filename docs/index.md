@@ -77,7 +77,7 @@
   [modularization.md](modularization.md)、[refactor-plan.md](refactor-plan.md)（剩余三个大文件的拆分方案与已验证的障碍）
 - **互操作与生态**：[cpybridge-design.md](cpybridge-design.md)（CPython 桥，仅作逃生口）、
   [cffi-design.md](cffi-design.md)、[package-management-design.md](package-management-design.md)、
-  [lang-gaps-landing.md](lang-gaps-landing.md)、[native-stdlib-cookbook.md](native-stdlib-cookbook.md)、
+  [lang-gaps-landing.md](lang-gaps-landing.md)、[native-stdlib-cookbook.md](native-stdlib-cookbook.md)、[net-lib-design.md](net-lib-design.md)（C 网络库与 go 原语兼容）、
   [stdlib-batch1.md](stdlib-batch1.md)、[stdlib-batch2.md](stdlib-batch2.md)、[stdlib-batch3.md](stdlib-batch3.md)、
   [stdlib-batch4.md](stdlib-batch4.md)、[stdlib-batch6.md](stdlib-batch6.md)、[stdlib-batch7.md](stdlib-batch7.md)
   （批次 5 不存在）、[stdlib-round2.md](stdlib-round2.md)（标准库第二轮优化）
@@ -134,14 +134,14 @@
 
 ## 当前状态
 
-当前状态（对应 CHANGELOG **0.734**）：流水线 `源码 → 词法 → AST → lambda 脱糖 → 类型检查 → IR → x86-64 汇编 → 可执行文件` 已打通。语言面/类型规则见 [language.md](language.md)，标准库覆盖见 [stdlib-gaps.md](stdlib-gaps.md)，逐版本变更见 [CHANGELOG.md](../CHANGELOG.md)。
+当前状态（对应 CHANGELOG **0.735**）：流水线 `源码 → 词法 → AST → lambda 脱糖 → 类型检查 → IR → x86-64 汇编 → 可执行文件` 已打通。语言面/类型规则见 [language.md](language.md)，标准库覆盖见 [stdlib-gaps.md](stdlib-gaps.md)，逐版本变更见 [CHANGELOG.md](../CHANGELOG.md)。
 
 验证现状（2026-11-27 在本仓库 HEAD 上实跑；耗时随机器浮动，不写死）：
 
 | 门 | 命令 | 现状 |
 |---|---|---|
-| **一键闸门** | `bash tools/checkall.sh --quick --jobs 8` | **全部 PASS**（增量构建 0.06s（cmake -j8）+ 套件 46.77s + difftest 29.86s + check_size 4.30s，TOTAL 1:20.99；全量 clean build（ccache 关）123.8s（0.729 基线 170.0s，累计 −27.2%），见 [testing.md](testing.md)） |
-| 运行用例 | `PYADAMAS_TEST_JOBS=8 bash tests/run_tests.sh build/lead build/lead/pyadamas` | **603 ran ok，0 失败** |
+| **一键闸门** | `bash tools/checkall.sh --quick --jobs 8` | **全部 PASS**（增量构建 2.87s（cmake -j8）+ 套件 46.65s + difftest 29.91s + check_size 4.32s，TOTAL 1:23.75；全量 clean build（ccache 关）124.5s（0.729 基线 170.0s，累计 −26.8%），见 [testing.md](testing.md)） |
+| 运行用例 | `PYADAMAS_TEST_JOBS=8 bash tests/run_tests.sh build/lead build/lead/pyadamas` | **605 ran ok，0 失败** |
 | 差分对拍 | `bash tools/difftest.sh build/lead/pyadamas` | **546 个用例，0 个不一致**（并行度必须 ≤8，见 [testing.md](testing.md)） |
 | 体积 | `bash tests/check_size.sh` | **通过**（全仓库无文件超过 1200 行） |
 | 内存（**默认不跑**） | 见 [semantics-audit-playbook.md](semantics-audit-playbook.md) §13 | 仅当改动触及 `runtime/` 内存路径或 lowering 所有权时定点跑 |

@@ -1,0 +1,27 @@
+"""net —— 原生 socket 声明（0.735 起；C 实现 runtime/rt_net.c）。
+
+设计见 docs/net-lib-design.md：fd 就是普通 int，不新增堆对象；全部阻塞 syscall，
+非阻塞用 set_nonblocking 打开，wait_readable/wait_writable（poll）是后续 vthread M:N
+调度器的挂起点。IPv4 优先（IPv6 随 M:N 轮次补）。
+"""
+
+
+def socket() -> int: pass
+def socketpair() -> tuple[int, int]: pass
+
+def bind(fd: int, host: str, port: int) -> None: pass
+def listen(fd: int, backlog: int = 128) -> None: pass
+def accept(fd: int) -> int: pass
+def connect(fd: int, host: str, port: int) -> None: pass
+
+def send(fd: int, data: bytes) -> int: pass
+def send_all(fd: int, data: bytes) -> int: pass
+def recv(fd: int, n: int) -> bytes: pass
+
+def close(fd: int) -> None: pass
+def shutdown(fd: int, how: int) -> None: pass
+def set_nonblocking(fd: int, on: bool) -> None: pass
+
+def getsockname_port(fd: int) -> int: pass
+def wait_readable(fd: int, timeout_ms: int = -1) -> bool: pass
+def wait_writable(fd: int, timeout_ms: int = -1) -> bool: pass

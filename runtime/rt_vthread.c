@@ -29,6 +29,7 @@
 void* pa_vt_spawn(int64_t fn) { (void)fn; panic_c("vthreads are not supported on Windows yet"); }
 void pa_vt_join(int64_t h) { (void)h; panic_c("vthreads are not supported on Windows yet"); }
 void pa_vt_sleep(int64_t ms) { (void)ms; panic_c("vthreads are not supported on Windows yet"); }
+int64_t pa_vt_active(void) { return 0; }
 void pa_vt_shutdown(void) {}
 void pa_vt_gc_scan(void) {}
 void* pa_chan_new(int64_t kind, int64_t cap) { (void)kind; (void)cap; panic_c("channels are not supported on Windows yet"); }
@@ -668,6 +669,8 @@ void pa_vt_join(int64_t h) {
         exc_longjmp();
     }
 }
+
+int64_t pa_vt_active(void) { return vt_current ? 1 : 0; }
 
 void pa_vt_sleep(int64_t ms) {
     if (ms < 0) pa_raise_c("ValueError", "sleep length must be non-negative");

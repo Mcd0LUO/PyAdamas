@@ -709,6 +709,21 @@ inline const char* rt_name(RtFn f) {
         case RtFn::AnyBigBinary: return "pa_any_big_binary";
         case RtFn::AnyInvert: return "pa_any_invert";
         case RtFn::PrintFlush: return "pa_print_flush";
+        case RtFn::NetSocket: return "pa_net_socket";
+        case RtFn::NetSocketpair: return "pa_net_socketpair";
+        case RtFn::NetBind: return "pa_net_bind";
+        case RtFn::NetListen: return "pa_net_listen";
+        case RtFn::NetAccept: return "pa_net_accept";
+        case RtFn::NetConnect: return "pa_net_connect";
+        case RtFn::NetSend: return "pa_net_send";
+        case RtFn::NetSendAll: return "pa_net_send_all";
+        case RtFn::NetRecv: return "pa_net_recv";
+        case RtFn::NetClose: return "pa_net_close";
+        case RtFn::NetSetNonblocking: return "pa_net_set_nonblocking";
+        case RtFn::NetShutdown: return "pa_net_shutdown";
+        case RtFn::NetGetsocknamePort: return "pa_net_getsockname_port";
+        case RtFn::NetWaitReadable: return "pa_net_wait_readable";
+        case RtFn::NetWaitWritable: return "pa_net_wait_writable";
     }
     return "?";
 }

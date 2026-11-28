@@ -919,6 +919,30 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
         case RtFn::OsLseek:
             gen_rt_i3(in);
             break;
+        // net 模块（0.735）：全部机器字/指针实参，无浮点。
+        case RtFn::NetSocket:
+        case RtFn::NetSocketpair:
+            gen_rt_none(in);
+            break;
+        case RtFn::NetBind:
+        case RtFn::NetConnect:
+            gen_rt_i3(in);
+            break;
+        case RtFn::NetListen:
+        case RtFn::NetSend:
+        case RtFn::NetSendAll:
+        case RtFn::NetRecv:
+        case RtFn::NetSetNonblocking:
+        case RtFn::NetShutdown:
+        case RtFn::NetWaitReadable:
+        case RtFn::NetWaitWritable:
+            gen_rt_i2(in);
+            break;
+        case RtFn::NetAccept:
+        case RtFn::NetClose:
+        case RtFn::NetGetsocknamePort:
+            gen_rt_i1(in);
+            break;
         case RtFn::BigFmt:
             gen_rt_i2(in);
             break;

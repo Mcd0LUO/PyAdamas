@@ -695,5 +695,21 @@ enum class RtFn : uint16_t {
     AnyBigBinary,          // (op, a, b, desc_a, desc_b) -> unknown
     AnyInvert,             // (a, desc_a) -> unknown,
     PrintFlush,  // stdout 刷新（print(flush=True) 终端进度条）
+    // net 模块（0.735）：fd 是普通 int，d 后缀表示返回值/实参全是机器字。
+    NetSocket,             // () -> i64 fd
+    NetSocketpair,         // () -> tuple[i64, i64]
+    NetBind,               // (fd, host str*, port) -> void
+    NetListen,             // (fd, backlog) -> void
+    NetAccept,             // (fd) -> i64 连接 fd
+    NetConnect,            // (fd, host str*, port) -> void
+    NetSend,               // (fd, bytes str*) -> i64 发送字节数
+    NetSendAll,            // (fd, bytes str*) -> i64 循环发送
+    NetRecv,               // (fd, n) -> bytes str*
+    NetClose,              // (fd) -> void
+    NetSetNonblocking,     // (fd, on) -> void
+    NetShutdown,           // (fd, how) -> void
+    NetGetsocknamePort,    // (fd) -> i64
+    NetWaitReadable,       // (fd, timeout_ms) -> bool
+    NetWaitWritable,       // (fd, timeout_ms) -> bool
 };
 #include "ir/rtfn_names.h"
