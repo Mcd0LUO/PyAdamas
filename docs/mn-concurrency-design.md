@@ -137,3 +137,9 @@ rq / timers / id），代码里通过宏 `vt_current/vt_sched/vt_rq/vt_timers` �
 - 复现脚本 `tools/mn_stress_loop.sh 30 8`；failure 输出保留在 `/tmp/mn_stress_loop/fail*.out`；
 - 待查方向：worker `pthread_exit` 与调度器栈/栈池交互、跨 M 复用 `vt_stack_pool`、多 M 退出水位恢复顺序；
 - 在修好前 `gate_mn` 固定 M=3，M=8 走专项脚本。
+
+### 稳定性（0.777 长跑）
+
+- 默认 M=8：`mn_stress` 连续 **300 次 0 失败**（0.776 修复后）；
+- 诊断模式 `PYADAMAS_VT_NOPOOL=1`：200 次 1 次失败（非正式路径，保留作定位工具）；
+- 结论：P1.b（GIL + 全局 run queue + worker 执行 vthread）默认路径已可用于后续 P2；剩余极低频问题记录在案。
