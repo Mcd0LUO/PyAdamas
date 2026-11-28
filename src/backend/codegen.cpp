@@ -617,33 +617,65 @@ std::string AsmGen::gen(const IRModule& m) {
                 // subq $8 补对齐，CFA 相应变成 rsp+16，返回前恢复。
                 if (gnu_cfi()) emit_.out += "\t.cfi_startproc\n";
                 emit_.out += pa_format("\tmovq .Lcbslot{}(%rip), %r10\n", i);
-                int gi = 0;
-                for (CKind k : m.cb_sigs[i].params) {
-                    if (k == CKind::Float) continue;  // xmm 参数直接透传
-                    if (k == CKind::Int32)
-                        emit_.out += pa_format("\tmovslq {}, {}\n", kCbReg32[gi], kCbReg64[gi]);
-                    else if (k == CKind::UInt32)
-                        emit_.out += pa_format("\tmovl {}, {}\n", kCbReg32[gi], kCbReg32[gi]);
-                    else if (k == CKind::Bool || k == CKind::UInt8)
-                        emit_.out += pa_format("\tmovzbl {}, {}\n", kCbReg8[gi], kCbReg32[gi]);
-                    else if (k == CKind::Int8)
-                        emit_.out += pa_format("\tmovsbq {}, {}\n", kCbReg8[gi], kCbReg64[gi]);
-                    else if (k == CKind::Int16)
-                        emit_.out += pa_format("\tmovswq {}, {}\n", kCbReg16[gi], kCbReg64[gi]);
-                    else if (k == CKind::UInt16)
-                        emit_.out += pa_format("\tmovzwq {}, {}\n", kCbReg16[gi], kCbReg64[gi]);
-                    ++gi;
-                }
-                // C 回调走真实 C ABI（浮点在 %xmm），而闭包 +0 指向统一约定入口。
-                // 这里把 C 侧实参按位置搬到统一约定的整型寄存器序列，再进 shim；
-                // 浮点返回值由 shim 放 %rax，这里搬回 %xmm0 满足 C 侧。
-                int ci = 0;
-                for (CKind k : m.cb_sigs[i].params) {
-                    if (k == CKind::Float)
-                        emit_.out += pa_format("\tmovq %xmm{}, {}\n", ci, kCbArgReg[ci]);
-                    else
-                        emit_.out += pa_format("\tmovq {}, {}\n", kCbReg64[ci], kCbArgReg[ci]);
-                    ++ci;
+                // C 回调走真实 C ABI；闭包 +0 指向统一约定入口（第 i 个实参
+                // 放第 i 个整型寄存器、返回值在 %rax）。这里把 C 侧实参搬到统一
+                // 约定，再进 shim；浮点返回值由 shim 放 %rax，这里搬回 %xmm0。
+                //
+                // SysV：C 侧整型/浮点各自计数（%rdi… / %xmm0…）。
+                // Win64：C 侧按**位置**占寄存器（前 4 个：整数 rcx/rdx/r8/r9，
+                // 浮点 xmm0-3），宽度提升必须在同一位置的寄存器上做。
+                if (target_abi().positional_args) {
+                    static const char* const kP32[4] = {"%ecx", "%edx", "%r8d", "%r9d"};
+                    static const char* const kP8[4] = {"%cl", "%dl", "%r8b", "%r9b"};
+                    static const char* const kP16[4] = {"%cx", "%dx", "%r8w", "%r9w"};
+                    int ci = 0;
+                    for (CKind k : m.cb_sigs[i].params) {
+                        if (ci < 4) {
+                            const std::string r64 = arg_reg_i(ci);
+                            if (k == CKind::Float) {
+                                emit_.out += pa_format("\tmovq %xmm{}, {}\n", ci, r64);
+                            } else if (k == CKind::Int32) {
+                                emit_.out += pa_format("\tmovslq {}, {}\n", kP32[ci], r64);
+                            } else if (k == CKind::UInt32) {
+                                emit_.out += pa_format("\tmovl {}, {}\n", kP32[ci], kP32[ci]);
+                            } else if (k == CKind::Bool || k == CKind::UInt8) {
+                                emit_.out += pa_format("\tmovzbl {}, {}\n", kP8[ci], kP32[ci]);
+                            } else if (k == CKind::Int8) {
+                                emit_.out += pa_format("\tmovsbq {}, {}\n", kP8[ci], r64);
+                            } else if (k == CKind::Int16) {
+                                emit_.out += pa_format("\tmovswq {}, {}\n", kP16[ci], r64);
+                            } else if (k == CKind::UInt16) {
+                                emit_.out += pa_format("\tmovzwq {}, {}\n", kP16[ci], r64);
+                            }
+                        }
+                        ++ci;
+                    }
+                } else {
+                    int gi = 0;
+                    for (CKind k : m.cb_sigs[i].params) {
+                        if (k == CKind::Float) continue;  // xmm 参数直接透传
+                        if (k == CKind::Int32)
+                            emit_.out += pa_format("\tmovslq {}, {}\n", kCbReg32[gi], kCbReg64[gi]);
+                        else if (k == CKind::UInt32)
+                            emit_.out += pa_format("\tmovl {}, {}\n", kCbReg32[gi], kCbReg32[gi]);
+                        else if (k == CKind::Bool || k == CKind::UInt8)
+                            emit_.out += pa_format("\tmovzbl {}, {}\n", kCbReg8[gi], kCbReg32[gi]);
+                        else if (k == CKind::Int8)
+                            emit_.out += pa_format("\tmovsbq {}, {}\n", kCbReg8[gi], kCbReg64[gi]);
+                        else if (k == CKind::Int16)
+                            emit_.out += pa_format("\tmovswq {}, {}\n", kCbReg16[gi], kCbReg64[gi]);
+                        else if (k == CKind::UInt16)
+                            emit_.out += pa_format("\tmovzwq {}, {}\n", kCbReg16[gi], kCbReg64[gi]);
+                        ++gi;
+                    }
+                    int ci = 0;
+                    for (CKind k : m.cb_sigs[i].params) {
+                        if (k == CKind::Float)
+                            emit_.out += pa_format("\tmovq %xmm{}, {}\n", ci, kCbArgReg[ci]);
+                        else
+                            emit_.out += pa_format("\tmovq {}, {}\n", kCbReg64[ci], kCbArgReg[ci]);
+                        ++ci;
+                    }
                 }
                 emit_.out += "\txorl %eax, %eax\n";
                 // **必须先补 8 字节再 call。**

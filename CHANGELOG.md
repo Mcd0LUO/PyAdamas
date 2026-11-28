@@ -6,6 +6,22 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.746] - 2026-11-29
+
+> **Win64 回调跳板按 Microsoft x64 位置 ABI 重排：`112_callbacks` / `113_qsort` /
+> `72_sorted_key` / `77_functools_misc` / `95_method_decorator` 由失败转为通过。**
+>
+> - 根因：C→PyAdamas 回调跳板（`backend/codegen.cpp` 的 `.Lcbtramp*`）按 SysV 写死——
+>   整型参数用 %rdi… 序列并单独计数，浮点原样透传 `%xmm{位置}`。Win64 下 C 侧实参
+>   按**位置**占寄存器（前 4 个：整数 rcx/rdx/r8/r9，浮点 xmm0-3），宽度提升也必须
+>   在同一位置的寄存器上做，否则回调收到的参数全错（`112_callbacks` 的 `x*2.0` 读出
+>   1.2e-309 之类垃圾）。
+> - 修法：跳板按 `target_abi().positional_args` 分支；Win64 分支逐位置做宽度提升
+>   （`movslq %ecx,%rcx` / `movzbl %cl,%ecx` / `movswq %cx,%rcx` …；浮点 `movq %xmm{i},%r{i}`
+>   进统一约定），再进闭包 shim。SysV 路径逐字不变。
+> - 验证：套件 606-0、difftest 549-0、check_size PASS、win64_target PASS、avx512_vect PASS；
+>   Wine 实跑上述 5 个用例与 expect 逐字节一致。
+
 ## [0.745] - 2026-11-29
 
 > **模块化第四批 + Win64 cimport 可变参数浮点 ABI 修复。**
