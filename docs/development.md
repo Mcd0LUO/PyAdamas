@@ -65,6 +65,9 @@ ccache 全部失效、全量重编（-j8 两分钟以上）。0.728 起改成单
 - ccache 上限建议 ≥ 20 GB：缓存满（默认 5 GB）后淘汰会让冷重建频繁 miss；本机 `ccache --max-size=20G`。
 - 闸门/日常构建目录 `build/lead` 保持 `Release -O3`（0.728 决定：构建速度靠版本头 + 并发 + ccache，
   不用降低编译器自身优化级别换构建时间）。
+- C++23 `import std;` 已试过并判负（0.729：全量 clean build 只快 3.3%、单 TU 1~7%，`-fmodules-ts`
+  让 ccache 0% 可缓存，C 头/系统头在 import 之后会触发 GCC ICE）；不要作为提速方案。
+  数据与坑清单见 [compile-speed.md](compile-speed.md) §10，复测脚本 `bash tools/import_std_probe.sh`。
 
 
 ### 整程序产物缓存（0.478 落地，0.685 有界淘汰）

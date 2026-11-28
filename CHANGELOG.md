@@ -6,6 +6,27 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.729] - 2026-11-28
+
+> **开发速度：C++23 `import std;` 可行性 spike，判负归档（不落地）。**
+>
+> 目标（原 compile-speed §7.3 的判断）：用 `import std;` 替代逐 TU 的 std 头解析，降低构建时间。
+> 在独立 worktree 里脚本化改造 **231 个文件**（全部 `<...>` include 挪进 `src/common/pa_prelude.h` 前置，
+> 每个 `.cpp` 首部 `import std;`），-O3、ccache 关、`-j8`、预建 `std.gcm`（30.9 MB / 5.4 s）后实测：
+>
+> - 单 TU（-O3，单线程）：`rc.cpp` 3.39→3.21 s（−5%）、`codegen.cpp` 11.22→10.41 s（−7%）、
+>   `typecheck.cpp` 13.41→13.26 s（−1%）；
+> - 全量 clean build（-j8，ccache 关）：**170.0 s → 164.4 s（−3.3%）**；
+> - `-fmodules-ts` 让 ccache **0% 可缓存**（现有增量构建依赖 ccache）；
+> - 根因：-O3 下 `typecheck.cpp` 的 72% 时间在 opt+generate，parsing 只占 16%；GCC 15 读 30.9 MB
+>   `std.gcm` 的模块语义开销把解析收益吃掉；`std::format` 这类用点实例化不受影响（最小 format TU
+>   3.93 s vs 无 format 0.62 s）。
+> - 坑（全部实测）：C++ 头与 import 混用 redefinition；`<cstdio>`/系统头在 import 之后触发 GCC ICE；
+>   宏不由命名模块导出；CMake 4.2 模块扫描与手工 `-fmodules-ts` 冲突；头文件失去自包含（IDE/clangd 不可用）。
+>
+> 产物：可复现探针 `tools/import_std_probe.sh`；数据与坑清单、结论、替代方向见
+> [docs/compile-speed.md](docs/compile-speed.md) §10。**不采用**，后续提速看 `std::format` 用点收敛、PCH 与模块化拆分。
+
 ## [0.728] - 2026-11-28
 
 > **开发速度：编译器版本串从「全部 TU 的编译命令」挪到「单 TU 生成头」，版本号更新不再全量重编。**

@@ -282,7 +282,7 @@ warm 的下限由链接决定：dev -g 链接 ~3s，release 链接 ~0.3s。
    这是唯一能根治「53% 时间逐 TU 重复实例化标准库模板」的方向，潜在收益最大，
    但集成很深：CMake 4.2 的 CXX_MODULE 实验 API + Ninja dyndep、每配置独立 BMI、
    与 -Werror/现有 46 个 std include 的混用迁移、clangd/IDE 支持、Windows 移植
-   （MSVC import std 路径不同）。本轮不做。
+   （MSVC import std 路径不同）。**0.729 已做完整 spike，判负：全量 clean build 只快 3.3%、单 TU -1~-7%、ccache 失效、C 头在 import 之后触发 GCC ICE；见 §10，不要重复投入。**
 4. **重模板头重构（只分析，不做）**：typecheck/types.h 经 typecheck/typecheck.h 被 74/89 TU
    包含；<format>(85 TU)/<ranges>(74)/<expected>(61) 是最重的模板头，
    项目头顺手 include 是扩散源。拆分/前向声明/pimpl 收益可观但改动面大。
@@ -302,6 +302,54 @@ warm 的下限由链接决定：dev -g 链接 ~3s，release 链接 ~0.3s。
 - 测量环境注意：本机 /tmp 是 12G tmpfs 且有空闲目录回收（本次测量中
   build-release 等闲置目录被清掉过一次）；构建目录勿长时间闲置，或放磁盘分区。
 - 多租户负载使绝对墙钟波动 ~1.8×；本报告所有结论基于交替轮转的相对差。
+
+## 10. 0.729 `import std;` 可行性 spike（判负归档）
+
+目标：用 C++23 `import std;` 替代逐 TU 的 std 头解析，降低编译时间（§7.3 曾判断「唯一能根治 53% 模板实例化」的方向）。
+方法：独立 git worktree 里脚本化改造 **231 个文件**——删掉全部 `<...>` include，新增 `src/common/pa_prelude.h`（C 兼容头全部前置），每个 `.cpp` 首部 `import std;`；-O3、ccache 关、`-j8`、预建 `std.gcm`。实测环境 GCC 15.2.0（libstdc++ `bits/std.cc`）、CMake 4.2.3、Ninja 1.13.2、ccache 4.12.3。
+
+| 指标 | 基线 | `import std;` | 变化 |
+|---|---|---|---|
+| std.gcm 一次性构建 | — | 5.4 s / 30.9 MB（std.compat 0.4 s / 41 KB） | — |
+| 单 TU `src/opt/rc.cpp` (-O3, 单线程) | 3.39 s | 3.21 s | **−5%** |
+| 单 TU `src/backend/codegen.cpp` | 11.22 s | 10.41 s | **−7%** |
+| 单 TU `src/typecheck/typecheck.cpp` | 13.41 s | 13.26 s | **−1%** |
+| 全量 clean build（-j8，ccache 关） | **170.0 s**（286 步） | 164.4 s（283 步） | **−3.3%** |
+| ccache 可缓存性（`-fmodules-ts`） | 正常命中 | **Cacheable 0 / 2（0%）** | 失去 ccache |
+
+### 10.1 为什么收益这么小
+
+`-ftime-report`（-O3）实测相位占比：
+
+| TU | phase parsing | lang. deferred | opt and generate | template inst |
+|---|---|---|---|---|
+| `typecheck.cpp` | 2.21 s（16%） | 1.55 s（11%） | **9.75 s（72%）** | 1.89 s（14%） |
+| `rc.cpp` | 1.91 s（54%） | 1.32 s（37%） | 0.30 s（9%） | 1.53 s（43%） |
+
+1. `import std;` 只能动 parsing/deferred；对 `-O3` 的大 TU，**opt+generate 占 72%**，完全不受影响（这也是 0.728 的决定「构建保持 -O3」的代价所在）。
+2. GCC 15 读 30.9 MB 的 `std.gcm` + 模块语义处理，每个 TU 约 1.2–1.8 s，把省下的头文件解析（约 1.7 s/TU）大半吃回去；小 TU 甚至更慢（lit 测试：`import std` 最小 TU 0.62 s vs include 0.45–0.49 s）。
+3. **用点模板实例化不变**：最小 TU 里 `std::format` 让编译从 0.62 s 涨到 **3.93 s**——这是项目里 92 个 `.cpp` 用 `std::format` 的真实成本，`import std` 省不掉。
+
+### 10.2 踩到的坑（全部实测，供以后重试时对照）
+
+- **C++ 头不能与 import 混用**：`#include <vector>`/`<map>`/`<string>`/`<format>` 放在 `import std;` **之后**报 `redefinition`（模块与头文件重复声明）；放在 import **之前**能编过，但头文件照旧解析——成本照付，等于没有收益，迁移时只能删掉。`<cstdio>`、`<cstdlib>`、`<cstring>`、`<cctype>`、`<cstddef>`、`<cmath>` 放在 import **之后**会触发 GCC ICE（`finish_member_declaration`，cp/semantics.cc:4213）；放在 import **之前**才可行。
+- **系统头同理**：`<fcntl.h>`/`<sys/stat.h>` 等放 import 之后同样 ICE；必须全部前置到 prelude（本项目用到的只有 5 个系统头，能收敛）。
+- **宏不由命名模块导出**：`INT64_MAX`/`SIZE_MAX`/`EOF`/`stderr`/`errno` 拿不到；`stderr` 也不是 `std::` 名（`std.compat` 才导出全局 C 名）。做法是把 `<cstdint>/<climits>/<cerrno>/<cassert>` 前置（这几个与 import std 兼容）。
+- **CMake 4.2 模块扫描与手工 `-fmodules-ts` 打架**：`pyadamas` target 设了 `CXX_SCAN_FOR_MODULES OFF`，但 `pyadamas_sha256_test` 没设，扫描阶段报 `unknown compiled module interface: no such module`；必须全局 `-DCMAKE_CXX_SCAN_FOR_MODULES=OFF` 并自己建 `gcm.cache/`。
+- **BMI 是构建产物**：GCC 从**编译器 cwd** 下的 `gcm.cache/` 找模块，std/std.compat 必须按工具链/flags 预建；多 build 目录、CI 缓存、ccache 都要各自处理。
+- **头文件失去自包含**：所有 `src/*.h` 不再 include 任何 std 头，依赖 TU 先 `import std;`——clangd/IDE、单文件工具、外部复用全部失效；这是长期维护成本。
+- 参考语义：[cppreference Modules (since C++20)](https://en.cppreference.com/w/cpp/language/modules)（import/export、header unit 导出宏、global module fragment 的适用场景）。
+
+### 10.3 结论
+
+**不采用。** 代价是 231 文件改造 + 失去 ccache（现有增量构建的基础）+ IDE/工具链可用性 + GCC 实验特性（ICE）风险，换来全量 **−3.3%**、单 TU **−1~−7%**；对日常 ccache 命中的增量构建没有收益。
+
+如果以后 GCC/Clang 的 std 模块实现成熟（或改用 `-O1` 构建、parsing 占比变大），可用 `bash tools/import_std_probe.sh` 复测——探针会输出 BMI 构建、include/import 对比、format 成本、ccache 可缓存性与头文件混用矩阵。
+
+后续真正的构建速度候选（按已测数据）：
+1. **`std::format` 用点收敛**：92 个 `.cpp` 使用；最小 format TU 3.93 s vs 无 format 0.62 s（-O3），是剩余最大单项，但改动面大、要过 603 套件 + difftest。
+2. **PCH**（`PYADAMAS_PCH=ON`）：全量中性、增量 −14~−18%，可与 ccache 共存。
+3. **继续模块化拆分**（1200 行/头扇出），降低单次改动触发的 TU 数。
 
 ## 9. 0.728 落地补充：版本串单 TU 化（本轮决定：构建保持 -O3）
 
