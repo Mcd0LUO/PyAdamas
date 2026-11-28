@@ -6,6 +6,21 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.771] - 2026-11-29
+
+> **run queue 改为幂等入队（重复 push 不再造成双重 resume），但 M=8 压力仍偶发失败；
+> 说明重复入队是**症状**而非根因——`pthread_mutex_lock: __owner == 0` 断言指向 GIL/队列锁的
+> 双重加锁或内存踩踏，下一轮从锁协议审计入手。**
+>
+> - `rq_push_at`：M>1 时若 VT 已在全局队列则跳过 append（保留 `PYADAMAS_VT_RQCHECK=1` 打印现场）；
+>   M=1 路径完全不变。这样即使有重复唤醒也不会把同一 vthread 交给两个 M。
+> - 实测（M=8、120 次）：`PYADAMAS_VT_NOPOOL=1` 失败 42/120、默认失败 4/120，与修前同量级 →
+>   幂等入队未消除根因；结合 0.770 抓到的 mutex owner 断言，怀疑 GIL 在**某条 resume 路径**上
+>   被同一 OS 线程重复加锁（或调度器结构被踩），导致两个 M 并发跑用户代码。
+> - 下一轮计划：给 `gil_lock/gil_unlock` 加线程 owner 断言与进入/退出计数（M>1），复现时打印
+>   调用点；同时审计所有 `vt_do_swap` 两侧的锁状态（vt_block/vt_finish/sched 循环/drain/worker 退出）。
+> - 验证：套件 613-0、difftest 556-0、check_size/win64_target/avx512_vect PASS、mn_skeleton PASS。
+
 ## [0.770] - 2026-11-29
 
 > **给全局 run queue 加「重复入队」断言，抓到首个现场：M=8 + `PYADAMAS_VT_NOPOOL=1` 下

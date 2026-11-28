@@ -539,8 +539,13 @@ static void rq_push_at(PaVt* v, int line) {
     pthread_mutex_lock(&vt_q_lock);
     for (int64_t k = 0; k < vt_g_rq->len; ++k) {
         if (vt_g_rq->data[k] == (int64_t)v) {
-            fprintf(stderr, "[rq-dup] line=%d vt=%lld state=%lld\n", line, (long long)v->id, (long long)v->state);
-            abort();
+            /* 幂等入队：同一 VT 已在队列则不再重复 push（重复入队会导致同一 vthread 被两个 M
+               同时/先后 resume，实测产生 dead-vthread-resumed、channel 数据竞争与栈踩踏）。
+               根因仍在查；这里先消除「重复入队 → 双重 resume」这条放大路径。 */
+            if (getenv("PYADAMAS_VT_RQCHECK"))
+                fprintf(stderr, "[rq-dup] line=%d vt=%lld state=%lld\n", line, (long long)v->id, (long long)v->state);
+            pthread_mutex_unlock(&vt_q_lock);
+            return;
         }
     }
     pa_list_append(vt_g_rq, (int64_t)v, 1);
