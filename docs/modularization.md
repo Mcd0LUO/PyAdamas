@@ -438,3 +438,11 @@ expr_ops 与 compare_ops 共用）；`stmt_forms.cpp` 的 import/cimport 语句�
 | `src/typecheck/call_method.cpp` | 1071 | `call_method_table.cpp`（142 行：has_method/imported_base_in_mro/super_method） | **944** |
 
 纯搬迁、无行为改动；`method_call` 主体留在原文件。
+
+## 6.23 0.793 拆分：lower/call.cpp → call_list_adapt.cpp
+
+| 原文件 | 拆分前 | 拆出 | 拆分后 |
+|---|---|---|---|
+| `src/lower/call.cpp` | 996 | `call_list_adapt.cpp`（73 行：seq_as_list/value_as_list/lower_struct_builtin/lower_struct_construct） | **935** |
+
+纯搬迁、无行为改动；bind_args/构造/枚举按值/lower_call 留在原文件。

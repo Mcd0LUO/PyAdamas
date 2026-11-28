@@ -878,67 +878,6 @@ VReg Lowerer::lower_call(Call& c) {
     return def_heap(tc_.type_of(&c), std::move(in));
 }
 
-VReg Lowerer::seq_as_list(Expr* e, TypePtr& elem_out) {
-    VReg x = expr(*e);
-    return value_as_list(x, tc_.type_of(e), elem_out);
-}
-
-VReg Lowerer::value_as_list(VReg x, TypePtr xt, TypePtr& elem_out) {
-    elem_out = t_unknown();
-    if (!xt) return x;
-    switch (xt->kind) {
-        case TyKind::Str: {
-            elem_out = t_str();
-            VReg l = call_runtime(RtFn::StrToList, mk_list(t_str()), {x});
-            push_temp(l);
-            return l;
-        }
-        case TyKind::Bytes: {
-            elem_out = t_int();
-            VReg l = call_runtime(RtFn::BytesToList, mk_list(t_int()), {x});
-            push_temp(l);
-            return l;
-        }
-        case TyKind::Dict:
-        case TyKind::Set: {
-            elem_out = xt->sub.empty() ? t_unknown() : xt->sub[0];
-            VReg l = call_runtime(RtFn::DictKeys, mk_list(elem_out), {x});
-            push_temp(l);
-            return l;
-        }
-        case TyKind::Range: {
-            // 需要真列表时（list(range(n)) / sorted(range(n))）才物化
-            elem_out = xt->sub.empty() ? t_unknown() : xt->sub[0];
-            VReg l = call_runtime(RtFn::RangeToList, mk_list(elem_out), {x});
-            push_temp(l);
-            return l;
-        }
-        case TyKind::List:
-        case TyKind::Tuple:
-            elem_out = xt->sub.empty() ? t_unknown() : xt->sub[0];
-            return x;
-        case TyKind::File: {
-            elem_out = t_str();
-            VReg l = call_runtime(RtFn::FileReadLines, mk_list(t_str()), {x, const_int(-1)});
-            push_temp(l);
-            return l;
-        }
-        case TyKind::Generator: {
-            elem_out = xt->sub.empty() ? t_unknown() : xt->sub[0];
-            return gen_to_list(x, xt);
-        }
-        case TyKind::Unknown: {
-            // list(unknown) / sum(unknown) 等：运行期按种类物化。
-            VReg l = call_runtime(RtFn::AnyIterList, mk_list(t_unknown()), {x});
-            push_temp(l);
-            return l;
-        }
-        default:
-            return x;
-    }
-}
-
-
 VReg Lowerer::lower_struct_builtin(const std::string& name, Call& c) {
     // 正好一个位置实参、且没有关键字实参（0.623）。原来只查了 empty()，
     // sizeof(Point, 1) / addr(p, extra=1) 的多余实参会被静默忽略。

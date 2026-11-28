@@ -109,6 +109,7 @@ set(PYADAMAS_SOURCES
   src/lower/expr_dunder.cpp
   src/lower/comp.cpp
   src/lower/call.cpp
+            src/lower/call_list_adapt.cpp
   src/lower/call_asyncio.cpp
   src/lower/c_lazy.cpp
   src/lower/builtin/builtin.cpp

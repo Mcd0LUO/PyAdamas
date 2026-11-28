@@ -6,6 +6,17 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.793] - 2026-11-29
+
+> **模块化第十四批：`lower/call.cpp` 拆出 `call_list_adapt.cpp`（list 适配 + 结构体内建构造），
+> 996 → 935 行。**
+>
+> - `seq_as_list` / `value_as_list` / `lower_struct_builtin` / `lower_struct_construct`（73 行）搬到
+>   `src/lower/call_list_adapt.cpp`；`call.cpp` 保留 bind_args/构造/枚举按值/lower_call 主体。
+> - 纯搬迁、无行为改动；CMake 注册新文件。
+> - 验证：套件 616-0、difftest 559-0、check_size/win64_target/avx512_vect PASS、mn_skeleton PASS；
+>   TOTAL 1:36.68。
+
 ## [0.792] - 2026-11-29
 
 > **模块化第十三批：`typecheck/call_method.cpp` 拆出 `call_method_table.cpp`（方法表辅助），
