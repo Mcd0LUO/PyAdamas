@@ -130,3 +130,10 @@ rq / timers / id），代码里通过宏 `vt_current/vt_sched/vt_rq/vt_timers` �
 
 - `tests/run/mn_stress.py`：channel/ sleep/ churn 混合压力，M=1/3/8 输出逐字节一致，纳入 `gate_mn`；
 - ASan 构建强制 M=1：worker 栈的 ASan 纤维注解（start/finish switch）尚未接，先保证 ASan 可用；补齐后再放开 M>1 ASan。
+
+### 已知缺陷（0.767）：M=8 偶发 stack smashing
+
+- `PYADAMAS_VT_M=8` 循环跑 `mn_stress` 约 3–5% 概率 `*** stack smashing detected ***`（M=3 未复现）；
+- 复现脚本 `tools/mn_stress_loop.sh 30 8`；failure 输出保留在 `/tmp/mn_stress_loop/fail*.out`；
+- 待查方向：worker `pthread_exit` 与调度器栈/栈池交互、跨 M 复用 `vt_stack_pool`、多 M 退出水位恢复顺序；
+- 在修好前 `gate_mn` 固定 M=3，M=8 走专项脚本。

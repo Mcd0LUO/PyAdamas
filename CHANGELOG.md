@@ -6,6 +6,22 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.767] - 2026-11-29
+
+> **M=8 大规模压测暴露偶发并发缺陷（约 3–5%）：`mn_stress` 偶发 `*** stack smashing detected ***`
+> 或超时；新增复现脚本 `tools/mn_stress_loop.sh`，闸门仍用 M=3（稳定）。**
+>
+> - 现象：`PYADAMAS_VT_M=8` 循环跑 `mn_stress`（channel/sleep/churn 混合）约 30 次出现 1 次
+>   `*** stack smashing detected ***: terminated`；M=3 未复现。M=1 与 M=3 的所有既有用例仍逐字节一致。
+> - 复现：`bash tools/mn_stress_loop.sh 30 8`（构建一次后循环跑，统计 `fails=`；失败输出留在
+>   `/tmp/mn_stress_loop/fail*.out`）。
+> - 初步怀疑方向（下一轮定位）：worker 走 `pthread_exit` 与调度器栈/栈池的交互、跨 M 复用
+>   `vt_stack_pool` 栈块、以及多 M 退出时的线程局部/全局水位恢复顺序。
+> - **闸门保持 M=3**：M=8 偶发失败会把 `gate_mn` 变成不稳定闸门，已在 `checkall.sh` 注释说明原因；
+>   M=8 作为专项压测（手动/脚本）跟踪，修好后升级 gate。
+> - 验证：套件 613-0、difftest 556-0、check_size/win64_target/avx512_vect PASS、mn_skeleton PASS
+>   （M=3 五用例一致）；TOTAL 见 README；本轮未改编译器/运行期代码（仅闸门与工具脚本）。
+
 ## [0.766] - 2026-11-29
 
 > **M:N 压力用例 + ASan 护栏：新增 `mn_stress`（channel/sleep/churn 混合）在 M=1/3/8 下

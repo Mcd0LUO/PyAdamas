@@ -477,13 +477,14 @@ gate_mn() {
         else echo "  M=3 输出与 M=1 一致"
         fi
     fi
-    # M=3 下再跑两个混合用例（vthread × fd/网络）：输出必须与 M=1 逐字节一致，且不能死锁。
+    # M=3/8 下跑混合用例（vthread × fd/网络/chan/sleep）：输出必须与 M=1 逐字节一致、不能死锁。
     for t in net_vthread net_udp_vthread 310_borrow_vthread 228_vthread_drain mn_stress; do
         local tb="$PERF_TMP/mn-$t"
         if ! "$BIN" build --rebuild -O2 -o "$tb" "$ROOT/tests/run/$t.py" >/dev/null 2>&1; then
             echo "  $t: 编译失败"; rc=1; continue
         fi
         "$tb" > "$PERF_TMP/mn.$t.m1.out" 2>&1
+        # M=8 + 大规模压力存在约 5% 偶发失败（tools/mn_stress_loop.sh 可复现），闸门暂用 M=3。
         PYADAMAS_VT_M=3 timeout 20 "$tb" > "$PERF_TMP/mn.$t.m3.out" 2>&1
         local trc=$?
         if [ "$trc" -ne 0 ]; then echo "  $t: M=3 运行失败（rc=$trc，可能死锁）"; rc=1; continue; fi
