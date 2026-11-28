@@ -6,6 +6,18 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.775] - 2026-11-29
+
+> **M:N 验证轮：ASan 单用例（220_vthread/net_vthread/228_vthread_drain/mn_stress）全部无报告、
+> `ctest` 9/9 通过；确认 0.773 的 GIL 自旋锁修复在 ASan 构建下同样干净。**
+>
+> - ASan（`build --asan -O1`，`ASAN_OPTIONS=detect_leaks=0`）：四个并发用例 rc=0、`AddressSanitizer`
+>   报告 0 条；ASan 构建按 0.766 约定强制 M=1（worker 栈纤维注解未接），验证的是单 M 语义与
+>   运行期内存安全。
+> - `ctest --preset dev`：**9/9 通过**（pyadamas_suite / opt_levels / cache_race / pkg_sha256 /
+>   pkg / progcache / check_imports / gc_conservative / traceback_lines）。
+> - 本轮不改代码（仅验证与文档）；闸门数字见 README。
+
 ## [0.774] - 2026-11-29
 
 > **M=8 稳定性量化并把 M=8 纳入 `gate_mn`（每例至多两次尝试）：`mn_stress` 默认 M=8 200 次
