@@ -684,7 +684,11 @@ static void vt_sched_loop(void) {
 #endif
     for (;;) {
         gil_lock();
-        if (vt_nm > 1 && vt_stop) { gil_unlock(); return; }
+        if (vt_nm > 1 && vt_stop) {
+            gil_unlock();
+            /* 调度器栈顶伪造了返回哨兵：直接 return 会 ret 进去并 panic；worker 退出改用 pthread_exit（M0 不会走到这里）。 */
+            pthread_exit(NULL);
+        }
         PaVt* next = rq_pop();
         if (!next && vt_nm > 1) {
             /* M>1 空闲：定时器→短睡；M0 有 fd 等待→短 poll；否则 2ms 轮询。 */
@@ -707,7 +711,7 @@ static void vt_sched_loop(void) {
                 if ((*pp)->wake_ms <= now) { PaVt* t = *pp; *pp = t->wait_next; t->wait_next = NULL; rq_push(t); }
                 else pp = &(*pp)->wait_next;
             }
-            if (vt_drain_vt && rq_len() == 0 && vt_busy == 0 && !vt_timers) {
+            if (VTM == &vt_m0 && vt_drain_vt && rq_len() == 0 && vt_busy == 0 && !vt_timers) {
                 /* drain 完成：直接 resume 阻塞的 root（不入队），落到下方 resume 路径。 */
                 next = vt_drain_vt;
                 vt_drain_vt = NULL;

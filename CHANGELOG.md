@@ -6,6 +6,21 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.765] - 2026-11-29
+
+> **修 P1.b 遗留的 M>1 退出告警：drain 只允许 M0 接 + worker 退出改 `pthread_exit`；
+> `228_vthread_drain` 在 M=2/3/4/5/8 下输出与 M=1 逐字节一致并纳入 `gate_mn`。**
+>
+> - 根因一：drain 的「直接 resume drainer」在 M>1 时任何空闲 M 的调度循环都可能接走，
+>   root 被搬到 worker M 上执行——root 绑定 M0 的调度器状态与 OS 主栈，迁移后状态串台；
+>   现在 drain 路径加 `VTM == &vt_m0` 限定，root 只会由 M0 恢复。
+> - 根因二：调度器栈顶伪造了 `vt_stack_underflow` 返回哨兵，worker 在 stop 时 `return` 出
+>   `vt_sched_loop` 会 ret 进哨兵并打印「trampoline returned」；改为一律 `pthread_exit(NULL)`。
+> - `gate_mn` 重新纳入 `228_vthread_drain`（未 join 异常 + drain 语义）；M=3 下四个用例
+>   （net_vthread/net_udp_vthread/310_borrow_vthread/228_vthread_drain）输出均与 M=1 一致。
+> - 验证：套件 612-0、difftest 555-0、check_size/win64_target/avx512_vect PASS、mn_skeleton PASS；
+>   TOTAL 1:29.93；clean build 待测（见 README）。
+
 ## [0.764] - 2026-11-29
 
 > **真 M:N P1.b 加固：多 M drain 正确性（`vt_busy` 计数 + 空闲路径接 drain）、root 排除计数、

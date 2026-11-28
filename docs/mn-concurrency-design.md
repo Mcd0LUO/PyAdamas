@@ -119,3 +119,9 @@ rq / timers / id），代码里通过宏 `vt_current/vt_sched/vt_rq/vt_timers` �
 - `vt_busy` 原子计数（只计非 root vthread）+ 各 M 定时器空 + 全局 rq 空，作为 `VT_WAIT_DRAIN` 的完成条件；
 - M>1 空闲路径也要接 drain（否则 root 等 drain 时调度循环空转）；
 - 遗留：`228_vthread_drain` 在 M>1 退出时多一次 trampoline 下溢告警——疑似死 vthread 的 rq 残留被重复 resume，下一轮定位。
+
+### P1.b 修复（0.765）
+
+- drain 的 direct-resume 只允许 M0（`VTM == &vt_m0`）：否则任一空闲 M 会把 root 搬走，root 与 M0 调度器状态/主栈串台；
+- worker 在 stop 时改 `pthread_exit(NULL)`：`vt_sched_loop` 返回会 ret 进栈顶的 underflow 哨兵；
+- `gate_mn` 纳入 `228_vthread_drain`，M=3 下四个用例逐字节一致。

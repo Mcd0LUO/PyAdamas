@@ -478,9 +478,7 @@ gate_mn() {
         fi
     fi
     # M=3 下再跑两个混合用例（vthread × fd/网络）：输出必须与 M=1 逐字节一致，且不能死锁。
-    # 228_vthread_drain 的未 join 异常走 stderr；M>1 下会多打印一次 trampoline 下溢告警
-    # （已记录为 0.764 遗留问题，见 CHANGELOG），暂不纳入逐字节比较。
-    for t in net_vthread net_udp_vthread 310_borrow_vthread; do
+    for t in net_vthread net_udp_vthread 310_borrow_vthread 228_vthread_drain; do
         local tb="$PERF_TMP/mn-$t"
         if ! "$BIN" build --rebuild -O2 -o "$tb" "$ROOT/tests/run/$t.py" >/dev/null 2>&1; then
             echo "  $t: 编译失败"; rc=1; continue
