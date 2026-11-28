@@ -125,3 +125,8 @@ rq / timers / id），代码里通过宏 `vt_current/vt_sched/vt_rq/vt_timers` �
 - drain 的 direct-resume 只允许 M0（`VTM == &vt_m0`）：否则任一空闲 M 会把 root 搬走，root 与 M0 调度器状态/主栈串台；
 - worker 在 stop 时改 `pthread_exit(NULL)`：`vt_sched_loop` 返回会 ret 进栈顶的 underflow 哨兵；
 - `gate_mn` 纳入 `228_vthread_drain`，M=3 下四个用例逐字节一致。
+
+### 压力与 ASan（0.766）
+
+- `tests/run/mn_stress.py`：channel/ sleep/ churn 混合压力，M=1/3/8 输出逐字节一致，纳入 `gate_mn`；
+- ASan 构建强制 M=1：worker 栈的 ASan 纤维注解（start/finish switch）尚未接，先保证 ASan 可用；补齐后再放开 M>1 ASan。

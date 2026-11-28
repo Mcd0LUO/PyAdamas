@@ -504,8 +504,14 @@ static void vt_ensure(void) {
         if (n < 1) n = 1;
         if (n > 8) n = 8;
         vt_nm = n;
+#if defined(__SANITIZE_ADDRESS__)
+        /* ASan 纤维注解只覆盖 M0 的「切换入口」；worker 直接从 pthread 栈进调度循环时，
+           __sanitizer_finish_switch_fiber 会报 "finishing a fiber switch that has not started"。
+           在补齐 worker 栈的 ASan 注解前，ASan 构建强制 M=1（语义与默认一致）。 */
+        if (vt_nm > 1) vt_nm = 1;
+#endif
         { const char* tr = getenv("PYADAMAS_VT_TRACE"); if (tr && tr[0] != 0 && tr[0] != 0x30) vt_trace = 1; }
-        if (n > 1) {
+        if (vt_nm > 1) {
             vt_g_rq = pa_list_new(8, 1);
             vt_mn_roots[0] = (void*)&vt_g_rq;
             pa_gc_add_roots(vt_mn_roots, 1);

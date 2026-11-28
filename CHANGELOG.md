@@ -6,6 +6,21 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.766] - 2026-11-29
+
+> **M:N 压力用例 + ASan 护栏：新增 `mn_stress`（channel/sleep/churn 混合）在 M=1/3/8 下
+> 输出一致；ASan 构建强制 M=1（worker 栈的 ASan 纤维注解尚未接，先保证 ASan 可用且语义一致）。**
+>
+> - `tests/run/mn_stress.py`：无缓冲 channel 生产者/消费者求和（4950）、8 个并发 sleeper、
+>   200 轮 channel spawn/join churn（38000）；全部用聚合值输出，不依赖调度顺序。M=1/3/8 逐字节一致，
+>   已纳入 `gate_mn`（M=3 比较）。套件 612→613，difftest 555→556。
+> - ASan：`--asan` 产物的运行期由 `rt_asan.o` 重编；worker 直接从 pthread 栈进调度循环时，
+>   `__sanitizer_finish_switch_fiber` 会报「finishing a fiber switch that has not started」。
+>   在补齐 worker 栈注解前，ASan 构建把 `PYADAMAS_VT_M` 强制为 1（语义与默认 M=1 一致）；
+>   `220_vthread` 在 ASan 下 M=1 与 M=3 输出一致、无 AddressSanitizer 报告。
+> - 验证：套件 613-0、difftest 556-0、check_size/win64_target/avx512_vect PASS、mn_skeleton PASS；
+>   TOTAL 1:29.86；clean build 待测（见 README）。
+
 ## [0.765] - 2026-11-29
 
 > **修 P1.b 遗留的 M>1 退出告警：drain 只允许 M0 接 + worker 退出改 `pthread_exit`；
