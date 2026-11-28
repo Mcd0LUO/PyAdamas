@@ -6,6 +6,17 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.784] - 2026-11-29
+
+> **网络 C 库补 `net.getpeername_host(fd)`（getpeername + inet_ntop，对端 IPv4）。**
+>
+> - `runtime/rt_net.c`：`pa_net_getpeername_host`（失败抛 OSError）；Win64 仍为显式 panic 桩。声明式接口
+>   新增；RtFn 新增 `NetGetpeernameHost`（i1），`gen_rtfn` enum/groups 一致，call_rt 归入 i1 组。
+> - 测试 `tests/run/net_getpeername.py`：TCP loopback 两端查询对端地址均为 127.0.0.1；套件 614→615、
+>   difftest 557→558。
+> - 验证：套件 615-0、difftest 558-0、check_size/win64_target/avx512_vect PASS、mn_skeleton PASS；
+>   TOTAL 1:30.71。
+
 ## [0.783] - 2026-11-29
 
 > **模块化立项记录：`opt/loop.cpp`（1046 行）的拆分尝试因依赖耦合回退，改为「先抽公共 helper」

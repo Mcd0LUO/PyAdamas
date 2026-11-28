@@ -111,3 +111,8 @@ int 值域，level/name 直接透传（SOL_SOCKET/SO_*、IPPROTO_TCP/TCP_* 等�
 
 `gethostname() -> str`：`gethostname(2)` 包装（256B 缓冲、NUL 兜底、失败抛 OSError）。
 测试 `tests/run/net_gethostname.py`。
+
+## 附录：对端地址（0.784）
+
+`getpeername_host(fd) -> str`：`getpeername(2)` + `inet_ntop(AF_INET)`，返回对端 IPv4 字符串（失败抛 OSError）。
+测试 `tests/run/net_getpeername.py`（TCP loopback 两端互查）。

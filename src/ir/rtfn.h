@@ -717,6 +717,7 @@ enum class RtFn : uint16_t {
     NetRecvFrom,           // (fd, n) -> list[bytes, str, int]
     NetResolve,            // (host str*) -> IPv4 str*
     NetGethostname,        // () -> 本机主机名 str*
+    NetGetpeernameHost,    // (fd) -> 对端 IPv4 str*
     NetSetSockoptInt,      // (fd, level, name, value) -> void
     NetGetSockoptInt,      // (fd, level, name) -> i64
 };

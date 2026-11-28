@@ -814,6 +814,7 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
         case RtFn::NetAccept:
         case RtFn::NetClose:
         case RtFn::NetGetsocknamePort:
+        case RtFn::NetGetpeernameHost:
         case RtFn::NetResolve:
             gen_rt_i1(in);
             break;
