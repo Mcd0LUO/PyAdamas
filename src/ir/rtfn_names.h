@@ -728,6 +728,7 @@ inline const char* rt_name(RtFn f) {
         case RtFn::NetSendTo: return "pa_net_sendto";
         case RtFn::NetRecvFrom: return "pa_net_recvfrom";
         case RtFn::NetResolve: return "pa_net_resolve";
+        case RtFn::NetGethostname: return "pa_net_gethostname";
         case RtFn::NetSetSockoptInt: return "pa_net_setsockopt_int";
         case RtFn::NetGetSockoptInt: return "pa_net_getsockopt_int";
     }

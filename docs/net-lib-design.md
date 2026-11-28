@@ -106,3 +106,8 @@ M=1 下 getaddrinfo 直接阻塞（与 CPython 一致）；M:N/异步解析是�
 `setsockopt_int(fd, level, name, value)` / `getsockopt_int(fd, level, name) -> int`：
 int 值域，level/name 直接透传（SOL_SOCKET/SO_*、IPPROTO_TCP/TCP_* 等）。
 测试 `tests/run/net_sockopt.py` 覆盖 SO_REUSEADDR 设置/读取与「关闭后立即重启监听」。
+
+## 附录：本机主机名（0.779）
+
+`gethostname() -> str`：`gethostname(2)` 包装（256B 缓冲、NUL 兜底、失败抛 OSError）。
+测试 `tests/run/net_gethostname.py`。

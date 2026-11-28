@@ -6,6 +6,16 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.779] - 2026-11-29
+
+> **网络 C 库补 `net.gethostname()`（本机主机名，gethostname 包装）。**
+>
+> - `runtime/rt_net.c`：`pa_net_gethostname`（256B 缓冲 + NUL 兜底，失败抛 OSError）；Win64 仍为显式
+>   panic 桩。声明式接口新增；RtFn 新增 `NetGethostname`（none，`gen_rtfn` enum/groups 一致）。
+> - 测试 `tests/run/net_gethostname.py`：类型为 str、长度 >0；套件 613→614、difftest 556→557。
+> - 验证：套件 614-0、difftest 557-0、check_size/win64_target/avx512_vect PASS、mn_skeleton PASS；
+>   TOTAL 1:30.51。
+
 ## [0.778] - 2026-11-29
 
 > **模块化第十一批：`backend/call_rt.cpp` 拆出 `call_rt_helpers.cpp`（RtFn 实参放置/小包装），

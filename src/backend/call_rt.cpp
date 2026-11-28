@@ -794,6 +794,7 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
         case RtFn::NetSocket:
         case RtFn::NetSocketpair:
         case RtFn::NetSocketDgram:
+        case RtFn::NetGethostname:
             gen_rt_none(in);
             break;
         case RtFn::NetBind:

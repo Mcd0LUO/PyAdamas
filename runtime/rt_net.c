@@ -34,6 +34,7 @@ int64_t pa_net_socket_dgram(void) { panic_c("net is not supported on Windows yet
 int64_t pa_net_sendto(int64_t fd, PyAdamasStr* data, PyAdamasStr* host, int64_t port) { (void)fd; (void)data; (void)host; (void)port; panic_c("net is not supported on Windows yet"); return -1; }
 PyAdamasList* pa_net_recvfrom(int64_t fd, int64_t n) { (void)fd; (void)n; panic_c("net is not supported on Windows yet"); return NULL; }
 PyAdamasStr* pa_net_resolve(PyAdamasStr* host) { (void)host; panic_c("net is not supported on Windows yet"); return NULL; }
+PyAdamasStr* pa_net_gethostname(void) { panic_c("net is not supported on Windows yet"); return NULL; }
 void pa_net_setsockopt_int(int64_t fd, int64_t level, int64_t name, int64_t value) { (void)fd; (void)level; (void)name; (void)value; panic_c("net is not supported on Windows yet"); }
 int64_t pa_net_getsockopt_int(int64_t fd, int64_t level, int64_t name) { (void)fd; (void)level; (void)name; panic_c("net is not supported on Windows yet"); return 0; }
 
@@ -267,6 +268,14 @@ int64_t pa_net_sendto(int64_t fd, PyAdamasStr* data, PyAdamasStr* host, int64_t 
     } while (n < 0 && errno == EINTR);
     if (n < 0) net_raise("sendto", errno);
     return (int64_t)n;
+}
+
+/* 本机主机名（0.779）：gethostname(2) 包装。 */
+PyAdamasStr* pa_net_gethostname(void) {
+    char buf[256];
+    if (gethostname(buf, sizeof buf) != 0) net_raise("gethostname", errno);
+    buf[sizeof buf - 1] = 0;
+    return str_new(buf, (int64_t)strlen(buf));
 }
 
 /* 通用 int 套接字选项（0.756）：level/name 直接透传（SOL_SOCKET/SO_*、IPPROTO_TCP/TCP_*）。
