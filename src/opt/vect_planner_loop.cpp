@@ -848,6 +848,11 @@ bool VectPlanner::try_loop(const Block& b) {
     }
     L.avx2 = gen_.vect_avx2_emit(L.avx, &L.vexit);
 
+    // AVX-512F 纯浮点 map（0.748）：无归约/无 Cmp/无跨步/无重复地址写时尝试 8-lane；
+    // 逐元素运算相互独立，语义与 2-lane/标量逐位一致。浮点归约仍留 SSE2 保序。
+    if (L.reds.empty() && !L.has_cmp && L.dj_guards.empty() && !L.has_stride)
+        L.avx512f = gen_.vect_avx512f_emit(L.avx, &L.vexitf);
+
     // 不变步长（两 lane = q / q+p）的入口守卫与推进量：放在所有入口守卫/基址
     // 装载**之后**发射，避免 S2REG/J1REG 被守卫代码当 scratch（rcx/rdx）覆写。
     if (L.has_stride) stride_loop_prologue(L);
@@ -1134,6 +1139,7 @@ bool VectPlanner::try_loop(const Block& b) {
     }
     if (L.avx2) gen_.label(L.vexit);            // AVX2 段与 SSE2 段在此汇合
     if (L.avx512) gen_.label(L.vexit512);       // AVX-512 段出口（同址）
+    if (L.avx512f) gen_.label(L.vexitf);        // AVX-512F 浮点 map 段出口（同址）
     // 出口：各 int reduction 水平求和写回槽（标量尾/cond/end 读最新）。
     // HSCR 先占且不与任何 IACC 冲突；逐个求和写回，相互独立。
     for (const Red& r : L.reds) {

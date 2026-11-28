@@ -264,4 +264,144 @@ bool AsmGen::vect_avx512_emit(const VAvx2Ctx& c, std::string* vexit,
     return true;
 }
 
+
+// ── AVX-512F 8-lane 浮点 map（0.748）────────────────────────────────
+//
+// 只做**纯 map**循环（Load / float Bin / Store，无归约、无 Cmp、无跨步）：
+// 逐元素运算相互独立，8 lane 与标量/2-lane 逐位一致（IEEE 语义不变）。
+// 浮点归约仍只在 SSE2 2-lane（保序），不进这里。
+bool AsmGen::vect_avx512f_emit(const VAvx2Ctx& c, std::string* vexit) {
+    if (vexit == nullptr || !avx512_compile_on()) return false;
+    if (c.body == nullptr || c.role == nullptr || c.acc == nullptr ||
+        c.acc_at == nullptr || c.bases == nullptr || c.reds == nullptr ||
+        c.xmm_of == nullptr || c.uniq_inv == nullptr || c.inv_reg == nullptr ||
+        c.kcoefs == nullptr || c.kreg == nullptr || c.vec == nullptr)
+        return false;
+    if (!gpr_scratch_ok512(c.jreg) || c.jreg == kRax) return false;
+    if (c.has_j) return false;
+    if (!c.reds->empty()) return false;           // 浮点归约必须保序
+    for (int64_t co : *c.kcoefs)
+        if (co != 1) return false;
+
+    struct FStep {
+        enum Kind : uint8_t { Load, Add, Sub, Mul, Div, Store } kind = Load;
+        MReg dst = kMRegNone, a = kMRegNone, b = kMRegNone, src = kMRegNone;
+        MReg base = kMRegNone;
+        int64_t off = 0;
+    };
+    std::vector<FStep> steps;
+    for (size_t i = 0; i < c.body->size(); ++i) {
+        const Inst& in = (*c.body)[i];
+        const int at = (*c.acc_at)[i];
+        FStep s;
+        switch ((*c.role)[i]) {
+            case VRole::Skip: continue;
+            case VRole::Load: {
+                if (at < 0 || static_cast<size_t>(at) >= c.acc->size()) return false;
+                const VAccess& a = (*c.acc)[static_cast<size_t>(at)];
+                if (a.coef != 1 || a.off < 0 || a.off > kAffMaxOff) return false;
+                if (a.bidx < 0 || static_cast<size_t>(a.bidx) >= c.bases->size()) return false;
+                TypePtr t = ty_of(in.dst);
+                if (!t || t->kind != TyKind::Float) return false;
+                s.kind = FStep::Load;
+                s.base = (*c.bases)[static_cast<size_t>(a.bidx)].reg;
+                s.off = a.off;
+                s.dst = (*c.xmm_of)(in.dst);
+                if (!gpr_scratch_ok512(s.base) || !in_xmm_pool512(s.dst)) return false;
+                break;
+            }
+            case VRole::Bin: {
+                if (in.op == IrOp::Convert) return false;
+                TypePtr td = ty_of(in.dst), ta = ty_of(in.a), tb = ty_of(in.b);
+                if (!td || td->kind != TyKind::Float || !ta || ta->kind != TyKind::Float ||
+                    !tb || tb->kind != TyKind::Float)
+                    return false;
+                switch (in.bop) {
+                    case BinKind::Add: s.kind = FStep::Add; break;
+                    case BinKind::Sub: s.kind = FStep::Sub; break;
+                    case BinKind::Mul: s.kind = FStep::Mul; break;
+                    case BinKind::Div: s.kind = FStep::Div; break;
+                    default: return false;
+                }
+                s.dst = (*c.xmm_of)(in.dst);
+                s.a = (*c.xmm_of)(in.a);
+                s.b = (*c.xmm_of)(in.b);
+                if (!in_xmm_pool512(s.dst) || !in_xmm_pool512(s.a) || !in_xmm_pool512(s.b))
+                    return false;
+                break;
+            }
+            case VRole::MapStore: {
+                if (at < 0 || static_cast<size_t>(at) >= c.acc->size()) return false;
+                const VAccess& a = (*c.acc)[static_cast<size_t>(at)];
+                if (a.coef != 1 || a.off < 0 || a.off > kAffMaxOff) return false;
+                if (a.bidx < 0 || static_cast<size_t>(a.bidx) >= c.bases->size()) return false;
+                TypePtr tc = ty_of(in.c);
+                if (!tc || tc->kind != TyKind::Float) return false;
+                s.kind = FStep::Store;
+                s.src = (*c.xmm_of)(in.c);
+                s.base = (*c.bases)[static_cast<size_t>(a.bidx)].reg;
+                s.off = a.off;
+                if (!gpr_scratch_ok512(s.base) || !in_xmm_pool512(s.src)) return false;
+                break;
+            }
+            default: return false;
+        }
+        steps.push_back(s);
+    }
+    if (steps.empty()) return false;
+
+    std::vector<MReg> bcast;
+    for (VReg v : *c.uniq_inv) {
+        auto it = c.inv_reg->find(v);
+        if (it == c.inv_reg->end() || !in_xmm_pool512(it->second)) return false;
+        TypePtr t = ty_of(v);
+        if (!t || t->kind != TyKind::Float) return false;   // 整数不变量在纯浮点 map 里用不到
+        bcast.push_back(it->second);
+    }
+
+    const std::string v8 = fresh_label("vect8f");
+    *vexit = fresh_label("vectexit512f");
+    if (std::getenv("PYADAMAS_VECT_DBG"))
+        std::fprintf(stderr, "[vect] avx512f 8-lane float map (steps=%zu inv=%zu)\n",
+                     steps.size(), bcast.size());
+    comment("VECT AVX512F 8-lane: float map, 运行时派发 pa_cpu_avx512");
+    line("cmpl $0, pa_cpu_avx512(%rip)");
+    emit_jmp(MOp::kJe, *c.vec);
+    emit2(MOp::kLeaq, op_mem(c.jreg, 7), kRax);
+    emit2(MOp::kCmpq, c.n_op, kRax);
+    emit_jmp(MOp::kJge, *c.vec);
+    for (MReg r : bcast) line("vbroadcastsd " + xr512(r) + ", " + zr512(r));
+    label(v8);
+    for (const FStep& s : steps) {
+        switch (s.kind) {
+            case FStep::Load:
+                line("vmovupd " + mem512(s.off * 8, s.base, c.jreg, 8) + ", " + zr512(s.dst));
+                break;
+            case FStep::Add:
+                line("vaddpd " + zr512(s.b) + ", " + zr512(s.a) + ", " + zr512(s.dst));
+                break;
+            case FStep::Sub:
+                line("vsubpd " + zr512(s.b) + ", " + zr512(s.a) + ", " + zr512(s.dst));
+                break;
+            case FStep::Mul:
+                line("vmulpd " + zr512(s.b) + ", " + zr512(s.a) + ", " + zr512(s.dst));
+                break;
+            case FStep::Div:
+                line("vdivpd " + zr512(s.b) + ", " + zr512(s.a) + ", " + zr512(s.dst));
+                break;
+            case FStep::Store:
+                line("vmovupd " + zr512(s.src) + ", " + mem512(s.off * 8, s.base, c.jreg, 8));
+                break;
+        }
+    }
+    emit_imm(MOp::kAddq, 8, c.jreg);
+    if (c.j_stack) emit2(MOp::kMovq, c.jreg, c.jloc);
+    emit2(MOp::kLeaq, op_mem(c.jreg, 7), kRax);
+    emit2(MOp::kCmpq, c.n_op, kRax);
+    emit_jmp(MOp::kJl, v8);
+    line("vzeroupper");
+    emit_jmp(MOp::kJmp, *vexit);
+    return true;
+}
+
 }  // namespace pyadamas

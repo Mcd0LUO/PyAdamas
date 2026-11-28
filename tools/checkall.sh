@@ -417,6 +417,26 @@ gate_avx512() {
         else
             echo "  matmul: 输出一致"
         fi
+        # AVX-512F 浮点 map：tests/run/avx512f_map.py 默认 vs AVX512=0，输出必须一致；
+        # 有 AVX512 时默认指令数应更少。
+        b_on2="$PERF_TMP/avx512f-map-on"; b_off2="$PERF_TMP/avx512f-map-off"
+        if "$BIN" build --rebuild -O2 -o "$b_on2" "$ROOT/tests/run/avx512f_map.py" >/dev/null 2>&1 && \
+           PYADAMAS_AVX512=0 "$BIN" build --rebuild -O2 -o "$b_off2" "$ROOT/tests/run/avx512f_map.py" >/dev/null 2>&1; then
+            o_on2=$("$b_on2" 2>/dev/null); o_off2=$("$b_off2" 2>/dev/null)
+            if [ "$o_on2" != "$o_off2" ]; then
+                echo "  avx512f_map: AVX512 与 2-lane 输出不一致"; rc=1
+            else
+                echo "  avx512f_map: 输出一致"
+            fi
+            if grep -q avx512f /proc/cpuinfo 2>/dev/null; then
+                on2=$(insns "$b_on2"); off2=$(insns "$b_off2")
+                case "$on2$off2" in
+                    ''|*[!0-9]*) ;;
+                    *) echo "  avx512f_map: AVX512 $on2 / 2-lane $off2（省 $(( (off2 - on2) * 100 / off2 ))%）"
+                       if [ "$on2" -ge "$off2" ]; then echo "  avx512f_map: AVX-512F 未生效"; rc=1; fi ;;
+                esac
+            fi
+        fi
         if grep -q avx512f /proc/cpuinfo 2>/dev/null; then
             on=$(insns "$b_on") || echo "  matmul: perf 失败（跳过指令数断言）"
             off=$(insns "$b_off") || echo "  matmul: perf 失败（跳过指令数断言）"

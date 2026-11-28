@@ -270,8 +270,10 @@ public:
         VAvx2Ctx avx;                 // AVX2 发射上下文
         std::string vexit;            // 两条循环的公共出口标签
         std::string vexit512;         // AVX-512 段的出口标签（与 vexit 同址）
+        std::string vexitf;          // AVX-512F 浮点 map 段出口标签（与 vexit 同址）
         bool avx2 = false;            // 是否发了 AVX2 4-lane 段
         bool avx512 = false;          // 是否发了 AVX-512 8-lane 段
+        bool avx512f = false;         // 是否发了 AVX-512F 8-lane 浮点 map 段
 
         // ── 方法（阶段 A4 第 2 步：原捕获 lambda）──
         bool in_loop(int bi) const;

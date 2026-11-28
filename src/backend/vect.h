@@ -80,6 +80,8 @@
     bool vect_avx2_emit(const VAvx2Ctx& ctx, std::string* vexit);
     // 8-lane AVX-512（0.741）：同一份计划，失败/无 AVX512 时跳 fallback 标签。
     bool vect_avx512_emit(const VAvx2Ctx& ctx, std::string* vexit, const std::string& fallback);
+    // 8-lane AVX-512F 纯浮点 map（无归约）：失败/无 AVX512 时跳 *c.vec。
+    bool vect_avx512f_emit(const VAvx2Ctx& ctx, std::string* vexit);
 
     // 仿射下标解析（递归；depth 仅防病态深链）。成功 = 可折进寻址的仿射式。
     AffIdx vect_affine_index(VReg v, const std::vector<int>& jalias,

@@ -6,6 +6,24 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.748] - 2026-11-29
+
+> **AVX-512F 8-lane 纯浮点 map 循环：`out[i] = xs[i] * a + b` 这类元素级映射从
+> 2-lane 提升到 8-lane，`avx512f_map` 用例指令数 4,459,547 → **3,709,103（−16.8%）**，
+> 输出与 2-lane/标量逐字节一致。**
+>
+> - 新 `AsmGen::vect_avx512f_emit`（backend/vect_avx512.cpp）：只接受**纯 map**形状
+>   （Load / 浮点 Add/Sub/Mul/Div / MapStore，无归约、无 Cmp、无跨步、无重复地址写），
+>   逐元素运算独立，8 lane 与 2-lane/标量逐位一致；浮点归约仍只走 SSE2 2-lane（保序）。
+>   纳米级：`vmovupd zmm` 64B 装载/写出、`vbroadcastsd` 不变量广播、`vaddpd/vsubpd/vmulpdm/
+>   vdivpd`；派发 `pa_cpu_avx512` → 队尾 `vzeroupper` → 公共出口。
+> - 规划器：`L.avx512f` 在「无归约 + 无 Cmp + 无 dj 守卫 + 无跨步」时尝试；失败/无 AVX512
+>   时跳回 SSE2 2-lane 循环（与 AVX2 4-lane 同一套 join 标签策略）。
+> - 闸门 `avx512_vect` 扩展：除 matmul 外再比较 `tests/run/avx512f_map.py` 默认 vs
+>   `PYADAMAS_AVX512=0`：输出必须一致；有 AVX512 时默认指令数必须更少。
+> - 验证：套件 609-0、difftest 552-0（新增 avx512f_map 对拍）、check_size PASS、
+>   win64_target PASS、avx512_vect PASS；完整数字见 README。
+
 ## [0.747] - 2026-11-29
 
 > **网络 C 库补 UDP：`net.socket_dgram / sendto / recvfrom`（与 go 原语兼容，recvfrom 在
