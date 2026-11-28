@@ -6,6 +6,13 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.781] - 2026-11-29
+
+> **roadmap 数字刷新（0.780 树）：套件 614-0、difftest 557-0、clean build 129.4 s、
+> 用例计数 tests/run 558 / fail 109 / strict 23 / modules 51；现状段补「真 M:N 与 AVX-512 8-lane 已落地」。**
+>
+> - 本轮只改文档（`docs/roadmap.md`），不重跑套件；数字取 0.780 树最近一次闸门实测。
+
 ## [0.780] - 2026-11-29
 
 > **闸门文档同步：`docs/testing.md` 补齐 0.748–0.776 新增的检查项（avx512f_map、mn_skeleton 的
