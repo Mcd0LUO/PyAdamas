@@ -6,6 +6,17 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.792] - 2026-11-29
+
+> **模块化第十三批：`typecheck/call_method.cpp` 拆出 `call_method_table.cpp`（方法表辅助），
+> 1071 → 944 行。**
+>
+> - `has_method` / `imported_base_in_mro` / `super_method`（142 行）搬到 `src/typecheck/call_method_table.cpp`；
+>   `call_method.cpp` 只留 `method_call` 主体。
+> - 纯搬迁、无行为改动；CMake 注册新文件。
+> - 验证：套件 616-0、difftest 559-0、check_size/win64_target/avx512_vect PASS、mn_skeleton PASS；
+>   TOTAL 1:36.36。
+
 ## [0.791] - 2026-11-29
 
 > **模块化第十二批：`lower/exc.cpp` 拆出 `exc_raise.cpp`（raise 降级），1021 → 821 行。**

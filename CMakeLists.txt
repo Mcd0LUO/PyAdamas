@@ -68,6 +68,7 @@ set(PYADAMAS_SOURCES
   src/typecheck/call_forms.cpp
   src/typecheck/call_modules.cpp
   src/typecheck/call_method.cpp
+            src/typecheck/call_method_table.cpp
   src/typecheck/builtin.cpp
   src/typecheck/func.cpp
   src/typecheck/classdef.cpp

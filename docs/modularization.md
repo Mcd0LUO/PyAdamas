@@ -430,3 +430,11 @@ expr_ops 与 compare_ops 共用）；`stmt_forms.cpp` 的 import/cimport 语句�
 | `src/lower/exc.cpp` | 1021 | `exc_raise.cpp`（210 行：`Lowerer::lower_raise`） | **821** |
 
 纯搬迁、无行为改动；except 匹配/try/finally/assert/零开销 try 收集留在原文件。
+
+## 6.22 0.792 拆分：typecheck/call_method.cpp → call_method_table.cpp
+
+| 原文件 | 拆分前 | 拆出 | 拆分后 |
+|---|---|---|---|
+| `src/typecheck/call_method.cpp` | 1071 | `call_method_table.cpp`（142 行：has_method/imported_base_in_mro/super_method） | **944** |
+
+纯搬迁、无行为改动；`method_call` 主体留在原文件。
