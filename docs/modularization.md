@@ -360,3 +360,11 @@ expr_ops 与 compare_ops 共用）；`stmt_forms.cpp` 的 import/cimport 语句�
 | `src/lower/borrow.cpp` | 1193 | `borrow_classify.cpp`（运行时调用分类 `classify_rt`、`is_fresh_alloc`、`is_container_ty`、`contains_class`、`entry_private_globals_of`，272 行）+ `borrow_internal.h`（32 行声明；`Root` 结构移入头） | **923** |
 
 这些函数是纯分析工具，不碰 Lowerer/Ctx 状态；`BorrowPass` 主体留在 borrow.cpp。
+
+## 6.14 0.751 拆分：method.cpp → method_cimport.cpp
+
+| 原文件 | 拆分前 | 拆出 | 拆分后 |
+|---|---|---|---|
+| `src/lower/method/method.cpp` | 1166 | `method_cimport.cpp`（266 行：`struct_abi` SysV chunk 分类 + `Lowerer::lower_cimport_call`） | **912** |
+
+`struct_abi` 只被 cimport 调用点使用且与其强耦合，两者一起搬；纯搬迁、无行为改动。

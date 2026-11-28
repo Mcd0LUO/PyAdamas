@@ -6,6 +6,16 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.751] - 2026-11-29
+
+> **模块化第五批：`method.cpp` 拆出 `method_cimport.cpp`（cimport 调用点降级 + 结构体 ABI
+> 分类），1166 → 912 行。**
+>
+> - `lower_cimport_call`（约 220 行）与它强耦合的 `struct_abi`（SysV chunk 分类）一起搬到
+>   `src/lower/method/method_cimport.cpp`（266 行）；`method.cpp` 保留 super/method call、方法值
+>   与 `bm_receiver_ok`。纯搬迁，无行为改动；CMake 注册新文件。
+> - 验证：套件/difftest/check_size/win64/avx512/mn 全绿，数字见 README。
+
 ## [0.750] - 2026-11-29
 
 > **Win64 结构体按值传参/返回（cimport ABI）：<=8B 结构进整型槽、>8B 结构按引用；
