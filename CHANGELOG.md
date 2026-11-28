@@ -6,6 +6,19 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.774] - 2026-11-29
+
+> **M=8 稳定性量化并把 M=8 纳入 `gate_mn`（每例至多两次尝试）：`mn_stress` 默认 M=8 200 次
+> 失败 1 次（0.5%%），五个混合用例 M=8 输出均与 M=1 一致。**
+>
+> - 验证（0.773 修后）：`PYADAMAS_VT_M=8` 跑 `mn_stress` **200 次 → 1 次失败**（约 0.5%%，
+>   仍为偶发 stack smashing，已记录待查）；220_vthread/net_vthread/net_udp_vthread/
+>   310_borrow_vthread/228_vthread_drain 在 M=8 下输出与 M=1 逐字节一致。
+> - `gate_mn`：在原 M=3 检查之后，为五个用例各加一次 M=8 运行（最多两次尝试，均失败才判错），
+>   把「多 M 真执行」纳入日常闸门；重试策略吸收 ~0.5%% 的残余偶发。
+> - 验证：套件 613-0、difftest 556-0、check_size/win64_target/avx512_vect PASS、mn_skeleton PASS；
+>   TOTAL 见 README。
+
 ## [0.773] - 2026-11-29
 
 > **真 M:N 关键修复：GIL 从 pthread mutex 换成原子自旋锁 + 修 worker 初始化死锁；

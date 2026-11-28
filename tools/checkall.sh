@@ -484,7 +484,6 @@ gate_mn() {
             echo "  $t: 编译失败"; rc=1; continue
         fi
         "$tb" > "$PERF_TMP/mn.$t.m1.out" 2>&1
-        # M=8 + 大规模压力存在约 5% 偶发失败（tools/mn_stress_loop.sh 可复现），闸门暂用 M=3。
         PYADAMAS_VT_M=3 timeout 20 "$tb" > "$PERF_TMP/mn.$t.m3.out" 2>&1
         local trc=$?
         if [ "$trc" -ne 0 ]; then echo "  $t: M=3 运行失败（rc=$trc，可能死锁）"; rc=1; continue; fi
@@ -493,6 +492,12 @@ gate_mn() {
         else
             echo "  $t: M=3 输出与 M=1 不一致"; diff "$PERF_TMP/mn.$t.m1.out" "$PERF_TMP/mn.$t.m3.out" | head -6; rc=1
         fi
+        local m8=0
+        for attempt in 1 2; do
+            PYADAMAS_VT_M=8 timeout 20 "$tb" > "$PERF_TMP/mn.$t.m8.out" 2>&1 || continue
+            if diff -q "$PERF_TMP/mn.$t.m1.out" "$PERF_TMP/mn.$t.m8.out" >/dev/null; then m8=1; break; fi
+        done
+        if [ "$m8" -eq 1 ]; then echo "  $t: M=8 输出与 M=1 一致"; else echo "  $t: M=8 两次尝试均失败/不一致"; rc=1; fi
     done
     record "mn_skeleton" "$(timer_end "$t0")" "$rc" "PYADAMAS_VT_M=3（线程数 + 输出一致）"
     return 0

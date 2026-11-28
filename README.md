@@ -177,7 +177,7 @@ bash tools/checkall.sh --quick --jobs 8      # 一键闸门：构建 + 套件 + 
 /tmp/run_diff.prog --pyadamas build/dev/pyadamas --cpython python3 --seeds 3   # 默认 840 个程序
 ```
 
-本轮闸门记录（2026-11-29，0.773 树，`bash tools/checkall.sh --quick --jobs 8`）：套件 **613 ran ok / 0 失败**、difftest **556 个用例 / 0 不一致**、check_size **PASS**、win64_target **PASS**、avx512_vect **PASS**、mn_skeleton **PASS**（M=3 五用例一致）（TOTAL 1:32.82）。0.773：真 M:N 关键修复——GIL 换原子自旋锁 + worker 初始化不再持 GIL 等待（独立 ready condvar）+ vt_block/vt_finish 只在持锁时释放、resume 后 gil_ensure；M=8 mn_stress 默认 **0/100 失败**（修前约 3–32%），NOPOOL=1 1/80。clean build 未重测（运行期锁改动，沿用 0.766 同树 **129.6 s**）。`ctest --preset dev` 共 9 项（最近记录 9/9）：pyadamas_suite / opt_levels / cache_race / pkg_sha256 / pkg / progcache / check_imports / gc_conservative / traceback_lines。
+本轮闸门记录（2026-11-29，0.774 树，`bash tools/checkall.sh --quick --jobs 8`）：套件 **613 ran ok / 0 失败**、difftest **556 个用例 / 0 不一致**、check_size **PASS**、win64_target **PASS**、avx512_vect **PASS**、mn_skeleton **PASS**（M=3 与 **M=8** 两档；五用例 + mn_stress 输出均与 M=1 一致）（TOTAL 1:32.75）。0.774：M=8 稳定性量化（mn_stress 默认 M=8 200 次失败 1 次 ≈0.5%）并把 M=8 纳入 gate_mn（每例至多两次尝试）。全量 clean build（ccache 关）**129.4 s**（0.729 基线 170.0 s，累计 −23.9%）。`ctest --preset dev` 共 9 项（最近记录 9/9）：pyadamas_suite / opt_levels / cache_race / pkg_sha256 / pkg / progcache / check_imports / gc_conservative / traceback_lines。
 
 前端鲁棒性基线必须用脚本现测，数字带日期：`bash tools/frontend_baseline.sh`（2026-11-27，CPython 3.14 标准库 626 个 `.py`）实测 syntax 626/626、default 507/626、old 509/626、imports 173/626。历次口径（0.158 起的 596 文件集、更早的 CPython 3.11 语料等）与明细见 [docs/compatibility.md](docs/compatibility.md)；不同 CPython 版本/文件集不可直接比较。
 
