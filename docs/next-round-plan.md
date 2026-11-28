@@ -1,3 +1,10 @@
+> **2026-11-29 状态块（0.789 树，轮 60/256）**：真 M:N P1.b 已完成（GIL 自旋锁 + 全局 run
+> queue + worker 执行 vthread；M=3/M=8 进闸门、默认路径长跑 0/300）；网络 C 库已覆盖
+> TCP/UDP/DNS/套接字选项/主机名/本端对端地址；AVX-512 8-lane 整数与浮点 map 已落地并进闸门；
+> Win64 全运行期可用性（Wine 12 例逐字节一致）+ 回调/varargs/结构体按值 ABI 已修；模块化已拆 11 批。
+> **当前主线：P2 per-M 隔离堆**（第 1 步 rt_diag TLS 化已完成，下一步 temp 栈/RC 全局经上下文指针间接化）。
+> 其余 backlog：`opt/loop.cpp` 两步拆分、Win64 LLP64 cimport 宽度、AVX-512 Convert 形态。
+
 # 当前轮路线图（0.72x 起）
 
 > 基线：**HEAD `8099cc5`**（2026-11-27）。本页取代
@@ -14,7 +21,7 @@
 | 项 | 值 |
 |---|---|
 | HEAD | 0.728 开发速度提交（2026-11-28，`git log -1`）[实测] |
-| 版本 | CHANGELOG 顶格 **0.789**；`build/lead/pyadamas deps --json` 实测 `compiler.version=0.789`、`module_abi=2`。0.724/0.725 是两次文档/量测提交，已在 CHANGELOG 0.726 条目里说明[实测/记录] |
+| 版本 | CHANGELOG 顶格 **0.790**；`build/lead/pyadamas deps --json` 实测 `compiler.version=0.790`、`module_abi=2`。0.724/0.725 是两次文档/量测提交，已在 CHANGELOG 0.726 条目里说明[实测/记录] |
 | 本轮闸门 | `bash tools/checkall.sh --quick --jobs 8`（2026-11-29，0.756 树）**全部 PASS**：增量构建 0.06s、suite **612 ran ok / 0 失败**（48.33s）、difftest **555 个用例 / 0 不一致**（30.46s）、check_size 通过（4.65s）、win64_target 通过（4.76s，含 Wine 实跑 12 例）、avx512_vect 通过（0.57s）、mn_skeleton 通过（0.71s，M=3 线程数/输出）、TOTAL 1:32.34；全量 clean build（ccache 关）126.7s（0.729 基线 170.0s，累计 −25.5%）[实测]。`--full` 的 8 道闸门（含 12 基准×3 档输出、向量化自检、perf 基线）本轮未跑，口径见 [testing.md](testing.md) |
 | ctest | 9 项（最近 CHANGELOG 记录 9/9）：`pyadamas_suite` / `opt_levels` / `cache_race` / `pkg_sha256` / `pkg` / `progcache` / `check_imports` / `gc_conservative` / `traceback_lines` [记录] |
 | 用例规模 | `tests/run` 550、`tests/fail` 103、`tests/*.py` 13、`tests/strict` 22、`tests/unsupported` 1、`tests/modules` 51 个目录、`tests/run` 内 `*_perf` 2、`tests/exc` 3 个目录 [实测 ls 计数，2026-11-27]。**注意**：suite 606 是 `run_tests.sh` 自身口径（run 550 + modules 51 + cdecl/cfi/module-map 等），与单独 `ls` 的 550/103 不是同一口径，不要混用 |
