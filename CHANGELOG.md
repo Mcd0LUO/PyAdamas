@@ -6,6 +6,29 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.738] - 2026-11-29
+
+> **目标链「win 平台 target 可用性修复」第一刀：`--target=win64` 达到对象级可用**
+> （asm 经 mingw as → COFF；`build -c` → COFF 目标文件；链接显式拒绝）。
+>
+> 修掉 4 类真实 bug（不是只改文档）：
+> 1. **Win64 只有 4 个整型实参寄存器**，元组/`pa_list_new_filled` 快路径沿用 SysV 的 6 个
+>    `arg_reg_i(4/5)`，越界读到相邻目标 ABI 表的垃圾 → 生成 `movq $0, %xmm0` 非法指令。
+>    新增 ABI 感知的 `emit_int_arg_imm` / `emit_int_arg_copy`（超出寄存器写调用者出参区）；
+>    快路径在「元素数 > 整型实参寄存器数 - 2」时回退通用路径。
+> 2. **ELF 专用指示符**：scan-mask 的 `.pushsection/.popsection` 改非 ELF 走
+>    `.section .rdata` + 回 `.text`；导出符号的 `.hidden` 只在 ELF 发，COFF 只发 `.globl`。
+> 3. **构建流水线**：非 ELF 目标的模块汇编改走交叉 gcc（默认 `x86_64-w64-mingw32-gcc`，
+>    `PYADAMAS_CROSS_CC` 可覆盖）；新增 `-c/--compile-only`（入口对象复制到 `-o`）；
+>    `link_program` 对非 SysV 目标明确报错（不会静默用宿主 ELF 链接器产假可执行文件）。
+> 4. **闸门**：新增 `win64_target` 步骤（`tools/check_win64_target.sh`，8 个 asm 抽样 +
+>    3 个 `build -c` + 链接拒绝断言；缺交叉工具链时 SKIP）。
+>
+> 实测（2026-11-29）：`tests/run` 前 80 例，`asm --target=win64` 经 mingw as 汇编
+> **37/80 → 80/80**；`build --target=win64 -c` 产 COFF **80/80**（含 stdlib 多模块、net/vthread）。
+> SysV 行为零变化：套件 606-0、difftest 549-0（改动全部按 ABI/`gnu_cfi` 门控）。
+> 用法、矩阵、限制与下一步见 [docs/targets.md](docs/targets.md)。
+
 ## [0.737] - 2026-11-29
 
 > **模块化第三批（lock 模块拆分）+ 真 M:N 并发设计/状态盘点（下一阶段实施基准）。**

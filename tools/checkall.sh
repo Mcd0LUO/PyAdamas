@@ -49,7 +49,7 @@ usage() {
     cat <<'EOF'
 用法: bash tools/checkall.sh [--full|--quick|--perf] [--jobs N] [--no-build] [--write-baseline] [--asan]
   --full        （默认）1构建 2套件 3difftest 4check_size 5基准12x3 6SIMD 7git状态 8perf
-  --quick       1-4（日常快速回归）
+  --quick       1-5（日常快速回归）
   --perf        6：指令数采集 + 基线比对（20 轮取最小，instructions:u）
   --jobs N      并行度（默认 16，上限 16）
   --no-build    跳过构建（已手工构建过时）
@@ -430,6 +430,21 @@ if [ "$WRITE_BASELINE" -eq 1 ]; then
     exit "$overall"
 fi
 
+gate_win64() {
+    local t0 s out rc detail
+    t0=$(timer_start)
+    out=$(PYADAMAS_BIN="$BIN" bash "$ROOT/tools/check_win64_target.sh" 2>&1)
+    rc=$?
+    s=$(timer_end "$t0")
+    if [ "$rc" -ne 0 ]; then
+        echo "$out" | tail -20
+        record win64_target "$s" 1 "Win64 对象级目标检查失败" "bash tools/check_win64_target.sh"
+    else
+        detail=$(echo "$out" | tail -1)
+        record win64_target "$s" 0 "$detail"
+    fi
+}
+
 case "$MODE" in
     perf)
         compare_perf
@@ -441,12 +456,14 @@ case "$MODE" in
         gate_suite
         gate_difftest
         gate_size
+        gate_win64
         ;;
     full)
         gate_build
         gate_suite
         gate_difftest
         gate_size
+        gate_win64
         gate_bench_modes
         gate_vect
         gate_git

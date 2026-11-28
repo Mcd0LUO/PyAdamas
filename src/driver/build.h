@@ -100,6 +100,8 @@ struct Program {
     // 任一模块用到 from c import（dlsym RTLD_DEFAULT）就置位：链接期
     // --gc-sections 无法静态覆盖运行期符号查找，整程序保守关 gc。
     bool uses_c_sym_default = false;
+    // -c / --compile-only：只编译+汇编模块，不链接（跨目标可用性用）。
+    bool compile_only = false;
 };
 
 // 内建模块（math/os/json/...）的签名表，实现在 typecheck/builtin_sigs.cpp。

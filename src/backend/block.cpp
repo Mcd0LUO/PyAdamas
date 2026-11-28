@@ -546,11 +546,21 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
         emit_size_func(fname);
         if (!frame_.scan_mask.empty()) {
             // 临时区位图：只读静态数据，运行时按位决定扫哪些字。
-            emit_.out += "\t.pushsection .rodata\n\t.align 8\n";
+            // 0.738：.pushsection/.popsection 是 ELF as 扩展，COFF（Win64）不接受；
+            // 那边退化成「切到 .rdata 再切回 .text」。
+            if (gnu_cfi()) {
+                emit_.out += "\t.pushsection .rodata\n\t.align 8\n";
+            } else {
+                emit_.out += "\t.section .rdata,\"dr\"\n\t.align 8\n";
+            }
             emit_.out += pa_format(".Lscanmask{}:\n", fi);
             for (uint64_t w : frame_.scan_mask)
                 emit_.out += pa_format("\t.quad 0x{:016x}\n", w);
-            emit_.out += "\t.popsection\n";
+            if (gnu_cfi()) {
+                emit_.out += "\t.popsection\n";
+            } else {
+                emit_.out += "\t.text\n";
+            }
         }
         emit_ns_ += std::chrono::duration<double, std::nano>(
                         std::chrono::steady_clock::now() - t_emit)

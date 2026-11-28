@@ -143,6 +143,41 @@
     // cls_idx 是该类内的序号（SysV 按类型分计数时用）。
     void emit_arg(int pos, bool is_fp, int cls_idx, const MOperand& v);
 
+    // 导出符号前缀（0.738）：ELF 用 .globl + .hidden（隐藏可见性）；COFF
+    // 没有 .hidden 伪指令，只发 .globl。
+    std::string global_symbol(const std::string& sym) {
+        std::string out = pa_format("\t.globl {}\n", sym);
+        if (gnu_cfi()) out += pa_format("\t.hidden {}\n", sym);
+        return out;
+    }
+
+    // 整数类实参直接落位（0.738）：pos 超过该 ABI 的整型实参寄存器数时
+    // 写调用者的出参区（out_base + (pos-n_arg_int)*8）。Win64 只有 4 个
+    // 整型实参寄存器，以前调用点按 SysV 的 6 个写 arg_reg_i(4/5) 会越界
+    // 读到相邻目标 ABI 表的垃圾（发出 movq $0, %xmm0 这种非法指令）。
+    void emit_int_arg_imm(int pos, int64_t v) {
+        const TargetABI& abi = target_abi();
+        if (pos < abi.n_arg_int) {
+            emit_imm(MOp::kMovq, v, abi.arg_int[pos]);
+        } else {
+            emit_imm_mem(pa_format("{}(%rsp)", out_base() + 8 * (pos - abi.n_arg_int)), v);
+        }
+    }
+    void emit_int_arg_copy(int pos, const MOperand& v) {
+        const TargetABI& abi = target_abi();
+        if (pos < abi.n_arg_int) {
+            emit2(MOp::kMovq, v, abi.arg_int[pos]);
+            return;
+        }
+        const std::string mem = pa_format("{}(%rsp)", out_base() + 8 * (pos - abi.n_arg_int));
+        if (v.kind == MOperandKind::Mem) {
+            emit2(MOp::kMovq, v, kR10);
+            emit2(MOp::kMovq, kR10, mem);
+        } else {
+            emit2(MOp::kMovq, v, mem);
+        }
+    }
+
     void cfi(const std::string& s);
     // CFI 数字行直拼（to_chars）：序言/尾声每函数十几条，免 std::format。
     // 走 directive() 直发，不复用 line()（避免 emit_.line_buf 自引用）。

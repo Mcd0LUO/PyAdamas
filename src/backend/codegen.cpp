@@ -334,7 +334,8 @@ std::string AsmGen::gen(const IRModule& m) {
                 raw_label(emit_.out, emit_.line_buf, num_label(".Lvt", static_cast<int64_t>(i)));
                 if (export_cls) {
                     std::string sym = module_class_vtable_symbol(m.module_symbol, c.name);
-                    emit_.out += pa_format("\t.globl {}\n\t.hidden {}\n{}:\n", sym, sym, sym);
+                    emit_.out += global_symbol(sym);
+                    emit_.out += sym + ":\n";
                 }
                 if (c.vtable.empty()) emit_.out += "\t.quad 0\n";
                 for (size_t s = 0; s < c.vtable.size(); ++s) {
@@ -363,8 +364,8 @@ std::string AsmGen::gen(const IRModule& m) {
                         std::string sym =
                             module_class_method_symbol(m.module_symbol, c.name,
                                                        static_cast<int>(s));
-                        emit_.out += pa_format("\t.globl {}\n\t.hidden {}\n\t.set {}, {}\n",
-                                            sym, sym, sym, impl);
+                        emit_.out += global_symbol(sym);
+                        emit_.out += pa_format("\t.set {}, {}\n", sym, impl);
                     }
                 }
                 raw_label(emit_.out, emit_.line_buf, num_label(".Lvtmro", static_cast<int64_t>(i)));
@@ -378,7 +379,8 @@ std::string AsmGen::gen(const IRModule& m) {
                 raw_label(emit_.out, emit_.line_buf, num_label(".Lvtown", static_cast<int64_t>(i)));
                 if (export_cls) {
                     std::string sym = module_class_own_slots_symbol(m.module_symbol, c.name);
-                    emit_.out += pa_format("\t.globl {}\n\t.hidden {}\n{}:\n", sym, sym, sym);
+                    emit_.out += global_symbol(sym);
+                    emit_.out += sym + ":\n";
                 }
                 quad_dec(emit_.out, emit_.line_buf, static_cast<int64_t>(c.own_slots.size()));
                 for (int s : c.own_slots)

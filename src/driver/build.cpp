@@ -569,13 +569,24 @@ bool assemble_object(const ModuleUnit& u, std::string& err) {
     // 汇编器选项，直调 as 会直接失败。
     const char* extra = std::getenv("PYADAMAS_CC_FLAGS");
     const bool plain = (extra == nullptr || *extra == '\0');
-    std::string cmd = pa_format("{} -o {} {}{}", (elf_target && plain) ? as_prefix() : "cc -c",
-                                  shell_quote(tmp_obj), shell_quote(tmp_asm),
-                                  cc_extra_flags());
+    std::string cmd;
+    if (elf_target) {
+        cmd = pa_format("{} -o {} {}{}", plain ? as_prefix() : "cc -c",
+                        shell_quote(tmp_obj), shell_quote(tmp_asm), cc_extra_flags());
+    } else {
+        // 非 ELF 目标（Win64）：汇编是 COFF 语法，宿主 as 不认识，必须交给
+        // 交叉工具链。默认找 x86_64-w64-mingw32-gcc；PYADAMAS_CROSS_CC 可覆盖。
+        const char* env = std::getenv("PYADAMAS_CROSS_CC");
+        std::string cross = (env != nullptr && *env != '\0') ? std::string(env)
+                                                              : std::string("x86_64-w64-mingw32-gcc");
+        cmd = pa_format("{} -c -o {} {}{}", cross, shell_quote(tmp_obj),
+                        shell_quote(tmp_asm), cc_extra_flags());
+    }
     if (std::system(cmd.c_str()) != 0) {
         std::filesystem::remove(tmp_obj, ec);
         std::filesystem::remove(tmp_asm, ec);
-        err = "assembler failed";
+        err = pa_format("assembler failed (target {}{})", target_abi().name,
+                        elf_target ? "" : "; Win64 需要 x86_64-w64-mingw32-gcc（或 PYADAMAS_CROSS_CC）");
         return false;
     }
     std::filesystem::rename(tmp_obj, u.obj_path, ec);
@@ -1057,6 +1068,16 @@ bool prepare_program(Program& p, bool emit_objects, bool entry_ir) {
 
 
 bool link_program(Program& p, const std::string& output) {
+    // 0.738：Win64 目前是**对象级**可用（汇编/COFF 目标文件），
+    // 链接需要 Windows 运行期（POSIX 实现尚未移植），明确拒绝而不是
+    // 让 ELF 链接器吐出难以理解的错误。
+    if (std::string_view(target_abi().name) != "x86_64-sysv") {
+        std::fprintf(stderr,
+                     "error: target '%s' 目前只支持 -c/--compile-only（产出 COFF 对象）；\n"
+                     "       链接需要 Windows 运行期（尚未移植）。\n",
+                     target_abi().name);
+        return false;
+    }
     // --eh-frame-hdr：运行时 traceback 用 _Unwind_Backtrace 找 FDE，
     // 可执行文件必须带 .eh_frame_hdr 索引。多数发行版默认就开，这里显式
     // 写死，免得换个链接器就退化成「只能打异常、打不出回溯」。

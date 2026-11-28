@@ -113,7 +113,7 @@ void AsmGen::gen_any_tagged(const Inst& in, RtFn fn) {
         emit_arg(3, false, 3, src_mop(in.args[2]));
         emit_arg(4, false, 4, arg_tag(in.args[2]));
         if (fn == RtFn::AnyArith)
-            emit_imm_op("movq", any_reuse_ok(in), arg_reg_i(5));
+            emit_int_arg_imm(5, any_reuse_ok(in));
         spill_fp_slots();
         line(pa_format("call {}", fn == RtFn::AnyArith ? "pa_any_arith_t"
                           : fn == RtFn::AnyCmp ? "pa_any_cmp_t" : "pa_any_big_binary_t"));

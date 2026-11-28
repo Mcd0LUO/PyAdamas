@@ -63,7 +63,7 @@ void AsmGen::gen_tuple_inline(const Inst& in) {
         emit_imm(MOp::kMovq, static_cast<int64_t>(n), arg_reg_i(0));
         emit_imm(MOp::kMovq, 0, arg_reg_i(1));
         for (size_t ai = n; ai < 4; ++ai)
-            emit_imm(MOp::kMovq, 0, arg_reg_i(2 + ai));
+            emit_int_arg_imm(2 + static_cast<int>(ai), 0);
         spill_fp_slots();
         line("call pa_tuple_new_filled");
         reload_fp_slots();

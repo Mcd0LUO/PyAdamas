@@ -362,7 +362,7 @@ static bool setup_program(Program& prog, const std::string& path,
                            const std::string& module_map_path,
                            const std::string& manifest_flag, bool locked,
                            bool verbose, int opt_level, bool fast_math,
-                           bool zero_cost_exc) {
+                           bool zero_cost_exc, bool compile_only) {
         // 把 sanitizer 折成 cc 的编译/链接选项，通过 PYADAMAS_CC_FLAGS 传给
         // driver_build（那里编译和链接共用同一套 flag）。
         if (!sanitize.empty()) {
@@ -488,6 +488,7 @@ static bool setup_program(Program& prog, const std::string& path,
         prog.opt = opt_level;
         prog.fast_math = fast_math;
         prog.zero_cost_exc = zero_cost_exc;
+        prog.compile_only = compile_only;
         if (!attach_module_input(prog, path, module_map_path, manifest_flag, locked)) return false;
         if (!load_program(path, include_dirs, prog)) return false;
     return true;
@@ -536,6 +537,33 @@ static int cmd_build_or_run(pyadamas::Program& prog, const std::string& mode,
                 out = path;
                 if (out.ends_with(".py")) out.resize(out.size() - 3);
             }
+        }
+        if (prog.compile_only) {
+            if (mode == "run") {
+                std::fprintf(stderr, "error: --compile-only 不能和 run 一起用\n");
+                return 1;
+            }
+            // 只把入口模块的目标文件交付给调用方；其余模块对象留在缓存目录（-v 打印）。
+            std::string obj_out = output;
+            if (obj_out.empty()) {
+                obj_out = path;
+                if (obj_out.ends_with(".py")) obj_out.resize(obj_out.size() - 3);
+                obj_out += ".o";
+            }
+            std::error_code ec;
+            std::filesystem::copy_file(prog.entry->obj_path, obj_out,
+                                       std::filesystem::copy_options::overwrite_existing, ec);
+            if (ec) {
+                std::fprintf(stderr, "error: cannot write '%s': %s\n", obj_out.c_str(),
+                             ec.message().c_str());
+                return 1;
+            }
+            if (prog.verbose) {
+                for (auto* u : prog.order)
+                    std::fprintf(stderr, "[obj] %s -> %s\n", u->name.c_str(),
+                                 u->obj_path.c_str());
+            }
+            return 0;
         }
         if (!link_program(prog, out)) return 1;
 
@@ -657,6 +685,7 @@ struct Options {
     std::string module_map_path;
     std::string manifest_flag;
     bool locked = false;
+    bool compile_only = false;
     std::string sanitize;
 };
 
@@ -682,6 +711,7 @@ static int parse_options(int argc, char** argv, Options& o) {
         else if (a == "-v" || a == "--verbose") o.verbose = true;
         else if (a == "--no-unsupported-note" || a == "-Wno-unsupported")
             o.no_unsupported_note = true;
+        else if (a == "-c" || a == "--compile-only") o.compile_only = true;
         else if (a == "--rebuild") o.rebuild = true;
         else if (a == "--fast-math") o.fast_math = true;
         else if (a == "--asan") o.sanitize = "address";
@@ -778,7 +808,7 @@ static int run_compiler(Options& o) {
         Program prog;
         if (!setup_program(prog, o.path, o.include_dirs, o.sanitize, o.rebuild, o.module_map_path,
                            o.manifest_flag, o.locked, o.verbose, o.opt_level, o.fast_math,
-                           o.zero_cost_exc))
+                           o.zero_cost_exc, o.compile_only))
             return 1;
 
         if (o.mode == "ir" || o.mode == "asm")

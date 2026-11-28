@@ -8,7 +8,7 @@ checkall.sh 把闸门合成一条命令，输出汇总表（每项状态 + 耗�
 
 ```bash
 bash tools/checkall.sh --full --jobs 8    # 发版/大改（不带参数时默认就是 --full）
-bash tools/checkall.sh --quick            # 日常：1 构建 + 2 套件 + 3 difftest + 4 check_size
+bash tools/checkall.sh --quick            # 日常：1 构建 + 2 套件 + 3 difftest + 4 check_size + 5 win64_target
 bash tools/checkall.sh --perf             # 只采集/比对 -O2 指令数基线（不跑构建闸门、不跑套件）
 bash tools/checkall.sh --jobs 8           # 覆盖并行度（默认 16，上限 16）
 bash tools/checkall.sh --no-build         # 已手工构建过：跳过第 1 步（等价 CHECKALL_SKIP_BUILD=1）
@@ -21,7 +21,7 @@ bash tools/checkall.sh --write-baseline   # !! 人工确认后才用：覆盖 to
 | 模式 | 闸门 | 用途 |
 |---|---|---|
 | --full（默认） | 1 构建 + 2 套件 + 3 difftest + 4 check_size + 5 12 基准 × 3 档（-O0/-O1/-O2）输出与 CPython 逐字节比对 + 6 向量化自检（默认 vs `PYADAMAS_VECT=0`；0.483 起替代已删除的 SIMD 变体闸门）+ 7 git 状态 + 8 性能基线比对 | 发版/大改 |
-| --quick | 1 构建 + 2 套件 + 3 difftest + 4 check_size（**含构建**，--no-build / CHECKALL_SKIP_BUILD=1 可跳） | 日常合并 |
+| --quick | 1 构建 + 2 套件 + 3 difftest + 4 check_size + 5 win64_target（Win64 对象级可用性；缺交叉工具链时 SKIP）（**含构建**，--no-build / CHECKALL_SKIP_BUILD=1 可跳） | 日常合并 |
 | --perf | 只跑性能基线的采集与比对 | 排查性能变化 / 验证告警 |
 
 `--asan` 不是独立模式，是给套件阶段加装 ASan，可与 `--full` / `--quick` 组合（`--perf` 不含套件，等于无效开关）。
@@ -31,6 +31,7 @@ bash tools/checkall.sh --write-baseline   # !! 人工确认后才用：覆盖 to
 - **2 套件**：`tests/run_tests.sh`（正例/反例/严格/运行/未建模 + 多模块 + 缓存键等专项；本轮 603 ran ok / 0 失败。用例与目录口径见 [development.md](development.md#测试)）。
 - **3 difftest**：`tools/difftest.sh`，同一份源码在 `-O0` 与 `-O2` 下各编一次，比较**标准输出 + 退出码**；首轮 DIFF/BUILDFAIL 的用例单路复跑（超时 20s → 90s），复跑一致的记为「抖动」不算失败，任一侧编不过直接报 BUILDFAIL。
 - **4 check_size**：`tests/check_size.sh`——源文件 >1200 行失败（函数 >300 行只警告），另检查 `rtfn` 生成物一致性、分层依赖与 docs 相对链接；本轮 PASS。
+- **5 win64_target**：`tools/check_win64_target.sh`——`asm --target=win64` 经 mingw as 汇编成 COFF、`build --target=win64 -c` 产 COFF 对象、链接被明确拒绝；交叉工具链缺失时 SKIP。见 [targets.md](targets.md)。
 - **6 向量化自检**：`matmul` / `spectral_norm` 默认 vs `PYADAMAS_VECT=0`，默认指令数必须显著更少。
 
 ### 环境变量

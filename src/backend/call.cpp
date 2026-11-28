@@ -26,7 +26,11 @@ void AsmGen::gen_make_list(const Inst& in) {
         //   - 元素的类型必须全部是「非浮点的标量或堆指针」，浮点元素会
         //     被 move 到 xmm，混进整型实参寄存器会算错；
         //   - 所有权语义与 pa_list_append 一致：调用方已把引用转交给容器。
-        if (in.op == IrOp::MakeTuple && !in.args.empty() && in.args.size() <= 4 &&
+        // 0.738：Win64 只有 4 个整型实参寄存器，pa_list_new_filled 的 n/kind
+        // 占前 2 个，元素最多只能塞 2 个寄存器；元素更多的元组退回通用路径。
+        const size_t kFilledArgMax = static_cast<size_t>(kMaxIntArgs() - 2);
+        if (in.op == IrOp::MakeTuple && !in.args.empty() &&
+            in.args.size() <= kFilledArgMax && in.args.size() <= 4 &&
             (in.imm == 0 || in.imm == 1)) {
             bool all_word = true;
             for (VReg a : in.args) {
@@ -45,8 +49,8 @@ void AsmGen::gen_make_list(const Inst& in) {
                 emit_imm(MOp::kMovq, static_cast<int64_t>(in.args.size()), arg_reg_i(0));
                 emit_imm(MOp::kMovq, in.imm, arg_reg_i(1));
                 for (size_t ai = 0; ai < 4; ++ai) {
-                    if (ai < in.args.size()) emit2(MOp::kMovq, src_mop(in.args[ai]), arg_reg_i(2 + ai));
-                    else emit_imm(MOp::kMovq, 0, arg_reg_i(2 + ai));
+                    if (ai < in.args.size()) emit_int_arg_copy(2 + static_cast<int>(ai), src_mop(in.args[ai]));
+                    else emit_int_arg_imm(2 + static_cast<int>(ai), 0);
                 }
                 spill_fp_slots();
                 // 全堆元素的定长列表仍走运行时（tracked，需要 rc_link）。
