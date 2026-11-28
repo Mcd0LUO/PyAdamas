@@ -6,6 +6,19 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.734] - 2026-11-29
+
+> **模块化第二批（目标第一条）：`expr_ops.cpp` 与 `stmt_forms.cpp` 继续按职责拆分。**
+>
+> | 原文件 | 拆分前 | 拆出 | 拆分后 |
+> |---|---|---|---|
+> | `src/lower/expr_ops.cpp` | 1199 行 | `lower/compare_ops.cpp`（比较降级 `lower_cmp_single`/`lower_compare` + `any_cmp_op`，439 行） | **757** |
+> | 新增 `src/lower/any_desc.h` | — | `any_desc` 共享小头（41 行，expr_ops 与 compare_ops 共用） | — |
+> | `src/typecheck/stmt_forms.cpp` | 1131 行 | `typecheck/stmt_import.cpp`（`stmt_import`/`stmt_cimport`/`stmt_import_from`，272 行） | **877** |
+>
+> 纯函数边界移动 + 共享 inline helper，行为零变化：套件 **603-0**、difftest **546-0**、check_size PASS。
+> 剩余 >1000 行文件清单与下一批建议见 [docs/modularization.md](docs/modularization.md) §6.10。
+
 ## [0.733] - 2026-11-29
 
 > **模块化（目标第一条）：按职责从两个贴线文件拆出独立 TU，纯移动、行为零变化。**

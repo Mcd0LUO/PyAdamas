@@ -300,3 +300,24 @@ matmul/spectral_norm 汇编 md5 不变（`6eee8414…` / `58be63a7…`）、指�
 `lower/compare_ops.cpp` 前，先把静态 helper `any_desc` 提成共享小头（`lower/any_desc.h`，
 expr_ops 与 compare_ops 共用）；`stmt_forms.cpp` 的 import/cimport 语句处理（~160 行）
 可独立成 `typecheck/stmt_import.cpp`。
+
+## 6.10 0.734 模块化第二批（expr_ops → compare_ops、stmt_forms → stmt_import）
+
+| 原文件 | 拆分前 | 拆出 | 拆分后 |
+|---|---|---|---|
+| `src/lower/expr_ops.cpp` | 1199 | `lower/compare_ops.cpp`（`lower_cmp_single` + `lower_compare` + `any_cmp_op`，439 行） | **757** |
+| `src/lower/any_desc.h` | — | 新增共享小头（`any_desc`，41 行）：`expr_ops` 的 binop/unary 与 `compare_ops` 都要用，避免复制静态 helper | — |
+| `src/typecheck/stmt_forms.cpp` | 1131 | `typecheck/stmt_import.cpp`（`stmt_import` / `stmt_cimport` / `stmt_import_from`，272 行） | **877** |
+
+做法同 §6.9：函数边界整段剪切 + 原 include 头部；`any_desc` 因两边共用而提成 `inline` 小头；
+新 TU 加入 `PYADAMAS_SOURCES`。
+
+**验收**：构建通过、套件 603-0、difftest 546-0、check_size 通过；全量 clean build **123.8 s**（0.733 为 122.6 s，同噪声；TU 数 +2）。
+
+**剩余 >1000 行文件**（按大小）：`lower/borrow.cpp` 1193、`lower/method/method.cpp` 1166、
+`opt/vect_planner_loop.cpp` 1151、`driver/build.cpp` 1145、`typecheck/types.h` 1118、`driver/lock.cpp` 1089、
+`typecheck/call_method.cpp` 1071、`ir/module.cpp` 1070、`backend/ops.cpp` 1064、`lower/expr_assign.cpp` 1055、
+`syntax/desugar.cpp` 1051。
+
+下一批建议：`lower/borrow.cpp`（borrow 分析/RC 插入可拆两个 TU：分析 vs 改写）、
+`typecheck/types.h`（类型结构声明与格式化/工具函数分离）、`driver/lock.cpp`（lock 渲染 vs resolve）。

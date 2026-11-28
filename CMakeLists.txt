@@ -55,6 +55,7 @@ set(PYADAMAS_SOURCES
   src/typecheck/cstruct.cpp
   src/typecheck/narrow.cpp
   src/typecheck/stmt_forms.cpp
+  src/typecheck/stmt_import.cpp
   src/typecheck/expr.cpp
   src/typecheck/operators.cpp
   src/typecheck/expr_attr.cpp
@@ -96,6 +97,7 @@ set(PYADAMAS_SOURCES
   src/lower/expr.cpp
   src/lower/expr_assign.cpp
   src/lower/expr_ops.cpp
+  src/lower/compare_ops.cpp
   src/lower/expr_container.cpp
   src/lower/expr_dunder.cpp
   src/lower/comp.cpp
