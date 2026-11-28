@@ -30,6 +30,8 @@ void AsmGen::gen_call_extern(const Inst& in) {
         // 分散到整数/xmm 寄存器，放不下时整块走栈。
         struct Place {
             bool is_struct = false;
+            bool byval_small = false;   // Win64：<=8B 结构按整型/栈按值传
+            bool byref = false;         // Win64：>8B 结构传指针
             bool fp = false;
             int reg = -1;
             int stack_off = -1;
@@ -39,7 +41,11 @@ void AsmGen::gen_call_extern(const Inst& in) {
         };
 
         // 返回 >16 字节结构体时 %rdi 是隐藏的结果指针，整数参数整体后移。
-        const bool hidden = ex.ret == CKind::Struct && ex.ret_abi.size > 16;
+        // MS x64：>8 字节结构体返回用隐藏指针（同样占第 0 个位置槽）；
+        // SysV 是 >16 字节。
+        const bool hidden = ex.ret == CKind::Struct && ex.ret_abi.size > 0 &&
+                            (target_abi().positional_args ? ex.ret_abi.size > 8
+                                                          : ex.ret_abi.size > 16);
         // 可变参数调用可能比声明的 params 多，落点表按实参个数分配。
         size_t nargs = in.args.size() > ex.params.size() ? in.args.size() : ex.params.size();
         std::vector<Place> ps(nargs);
@@ -56,11 +62,12 @@ void AsmGen::gen_call_extern(const Inst& in) {
                     // Win64：第 i 个实参固定占第 i 个位置（与类型无关），前 4 个
                     // 进寄存器（整数 %rcx/%rdx/%r8/%r9，浮点 %xmm0-3），其余落栈
                     //（栈偏移从 out_base() 起，out_base 已含 32B shadow space）。
-                    if (i < static_cast<size_t>(kMaxIntArgs())) {
-                        p.reg = static_cast<int>(i);
+                    const int pos = static_cast<int>(i) + (hidden ? 1 : 0);
+                    if (pos < kMaxIntArgs()) {
+                        p.reg = pos;
                         if (fp) win_fp_used++;
                     } else {
-                        p.stack_off = out_base() + 8 * (static_cast<int>(i) - kMaxIntArgs());
+                        p.stack_off = out_base() + 8 * (pos - kMaxIntArgs());
                     }
                     continue;
                 }
@@ -75,6 +82,15 @@ void AsmGen::gen_call_extern(const Inst& in) {
             }
             p.is_struct = true;
             p.size = abi->size;
+            if (target_abi().positional_args) {
+                // MS x64：<=8B 按值进整型槽；>8B 按引用（传对象 payload 指针）。
+                const int pos = static_cast<int>(i) + (hidden ? 1 : 0);
+                p.byval_small = p.size <= 8;
+                p.byref = p.size > 8;
+                if (pos < kMaxIntArgs()) p.reg = pos;
+                else p.stack_off = out_base() + 8 * (pos - kMaxIntArgs());
+                continue;
+            }
             p.cfp = abi->chunk_fp;
             int ni = 0, nf = 0;
             for (uint8_t c : p.cfp) {
@@ -231,6 +247,12 @@ void AsmGen::gen_call_extern(const Inst& in) {
         for (size_t i = 0; i < in.args.size(); ++i) {
             if (ps[i].stack_off < 0) continue;
             if (ps[i].is_struct) {
+                if (ps[i].byval_small || ps[i].byref) {
+                    emit2("movq", src_op(in.args[i]), "%r10");
+                    if (ps[i].byval_small) load_chunk("%r10", 0, ps[i].size);
+                    line(pa_format("movq %r10, {}(%rsp)", ps[i].stack_off));
+                    continue;
+                }
                 struct_arg(i, ps[i], ps[i].stack_off);
             } else {
                 arg_into(i, "%r10");
@@ -241,6 +263,12 @@ void AsmGen::gen_call_extern(const Inst& in) {
             const auto& p = ps[i];
             if (p.stack_off >= 0) continue;
             if (p.is_struct) {
+                if (p.byval_small || p.byref) {
+                    emit2("movq", src_op(in.args[i]), "%r10");
+                    if (p.byval_small) load_chunk("%r10", 0, p.size);
+                    emit2("movq", "%r10", arg_reg_i(p.reg));
+                    continue;
+                }
                 struct_arg(i, p, -1);
             } else if (p.fp) {
                 const char* fpr = target_abi().arg_fp[p.reg];
@@ -286,7 +314,24 @@ void AsmGen::gen_call_extern(const Inst& in) {
             std::string dst = dst_op(in.dst);
             if (ex.ret == CKind::Struct && ex.ret_abi.size > 0) {
                 const IRStructABI& ra = ex.ret_abi;
-                if (ra.size > 16) {
+                if (target_abi().positional_args) {
+                    if (ra.size > 8) {
+                        // 大结构：返回缓冲由被调方直接写入（对象在装配实参前已分配）。
+                        emit2("movq", pa_format("{}(%rsp)", sret_tmp), "%rax");
+                        move_to(dst, "%rax");
+                    } else {
+                        // <=8B：值在 %rax（低位 size 字节有效）。先存值，再分配对象并写回。
+                        emit2("movq", "%rax", pa_format("{}(%rsp)", int_tmp0));
+                        emit_imm_op("movq", ra.size, arg_reg_i(0));
+                        spill_fp_slots();
+                        line("call pa_struct_new");
+                        reload_fp_slots();
+                        emit2("movq", "%rax", "%r11");
+                        line(pa_format("movq {}(%rsp), %r10", int_tmp0));
+                        store_chunk("%r11", 0, ra.size);
+                        move_to(dst, "%r11");
+                    }
+                } else if (ra.size > 16) {
                     emit2("movq", pa_format("{}(%rsp)", sret_tmp), "%rax");
                     move_to(dst, "%rax");
                 } else {

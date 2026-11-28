@@ -6,6 +6,21 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.750] - 2026-11-29
+
+> **Win64 结构体按值传参/返回（cimport ABI）：<=8B 结构进整型槽、>8B 结构按引用；
+> `215_c_float32` / `101_cimport_struct` / `102_struct` / `104_cstruct` 转通过。**
+>
+> - `backend/cffi.cpp` 新增 `Place.byval_small/byref`：Microsoft x64 下结构体参数不再
+>   沿用 SysV 的 chunk 分类——`size <= 8` 按整数（或栈槽）**按值**传，`size > 8` 传对象
+>   payload 指针；隐藏返回指针阈值从 >16 改为 **>8**（占第 0 个位置槽，标量实参整体后移），
+>   返回值 <=8B 从 `%rax` 写入新分配的对象，>8B 由被调方写入预分配缓冲。
+> - 已验证：`215_c_float32`（float32 结构体按值传/回）、`101_cimport_struct`、`102_struct`、
+>   `104_cstruct` 在 Wine 下与 expect 逐字节一致。
+> - 仍在查：`108_structabi`（混合宽度结构体的按值/返回组合）、`107_cstruct_byval`（两个 int 的
+>   8B 结构）、`324_struct`（部分字段打印成指针）——已记录为下一轮 Win64 ABI 收尾项。
+> - SysV 路径逐字不变：套件/difftest/AVX-512/win64 闸门全绿。
+
 ## [0.749] - 2026-11-29
 
 > **真 M:N 第一块基础设施（P1.a）：`PYADAMAS_VT_M=N` 多 OS 线程骨架落地，M=1 全路径
