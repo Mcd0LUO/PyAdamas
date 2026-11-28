@@ -70,29 +70,29 @@ typedef struct {
     char alloc_site[192];        /* 分配点的完整调用链（分配时算好） */
 } DiagSlot;
 
-static DiagSlot diag_tab[DIAG_MAX];
-static int64_t diag_seq;
-static int64_t diag_nlive;
-static int64_t diag_dead;
-static int64_t diag_overflow;
-static int64_t diag_bytes_live;
+static __thread DiagSlot diag_tab[DIAG_MAX];
+static __thread int64_t diag_seq;
+static __thread int64_t diag_nlive;
+static __thread int64_t diag_dead;
+static __thread int64_t diag_overflow;
+static __thread int64_t diag_bytes_live;
 
 int pa_diag_rc_on = -1;   /* 供 rt_core 的热路径做内联判断 */
-static int64_t diag_min_size;
-static int diag_kind_filter = -1;
-static int diag_depth = 3;
+static __thread int64_t diag_min_size;
+static __thread int diag_kind_filter = -1;
+static __thread int diag_depth = 3;
 
 /* 异常对象追踪独立开关（0.227 的能力，保留）。 */
-static int diag_exc_on = -1;
+static __thread int diag_exc_on = -1;
 typedef struct {
     PyAdamasException* e;
     int64_t id;
     void* alloc_pc;
 } DiagExcSlot;
-static DiagExcSlot diag_exc[DIAG_MAX];
-static int64_t diag_exc_seq;
-static int64_t diag_exc_nlive;
-static int64_t diag_exc_overflow;
+static __thread DiagExcSlot diag_exc[DIAG_MAX];
+static __thread int64_t diag_exc_seq;
+static __thread int64_t diag_exc_nlive;
+static __thread int64_t diag_exc_overflow;
 
 int pa_debug_lookup_pc(uintptr_t pc, const char** file, const char** func, int32_t* line);
 
@@ -398,7 +398,7 @@ typedef struct {
     int32_t used;
 } TempMark;
 #define TEMP_MARK_MAX 256
-static TempMark temp_marks[TEMP_MARK_MAX];
+static __thread TempMark temp_marks[TEMP_MARK_MAX];
 
 void pa_diag_temp(const char* what, void* p, int64_t depth) {
     if (!p) return;

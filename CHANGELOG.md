@@ -6,6 +6,19 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.788] - 2026-11-29
+
+> **P2 第 1 步落地：`rt_diag.c` 的 15 个内部静态计数器/表全部 TLS 化（`static __thread`），
+> 为 per-M 堆做准备；M=1 行为不变（套件/difftest 全绿）。**
+>
+> - 范围：`diag_tab`/`diag_seq`/`diag_nlive`/`diag_dead`/`diag_overflow`/`diag_bytes_live`/
+>   `diag_min_size`/`diag_kind_filter`/`diag_depth`/`diag_exc_on`/`diag_exc`/`diag_exc_seq`/
+>   `diag_exc_nlive`/`diag_exc_overflow`/`temp_marks` → `static __thread`；
+> - 仅运行期 C 使用（生成代码不引用这些符号；导出给 codegen 的 `pa_diag_rc_on` 保持全局，后续与 temp 栈
+>   同批做「每 M 上下文指针」间接化）；M=1 时每线程即主线程，语义不变。
+> - 验证：套件 616-0、difftest 559-0、check_size/win64_target/avx512_vect PASS、mn_skeleton PASS；
+>   TOTAL 1:35.95（本轮套件并发负载偏高）。
+
 ## [0.787] - 2026-11-29
 
 > **P2 第 1 步白名单实测：`rt_diag.c` 仅 `pa_diag_rc_on` 被生成代码引用，其余 8 个诊断计数器可
