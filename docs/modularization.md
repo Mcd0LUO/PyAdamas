@@ -384,3 +384,11 @@ expr_ops 与 compare_ops 共用）；`stmt_forms.cpp` 的 import/cimport 语句�
 | `src/lower/method/method.cpp` | 912 | `method_super.cpp`（133 行：`lower_super_call`）+ `method_internal.h`（共享 `mi_block_offset`） | **789** |
 
 纯搬迁、无行为改动。
+
+## 6.17 0.759 拆分：ir/module.cpp → module_symbols.cpp
+
+| 原文件 | 拆分前 | 拆出 | 拆分后 |
+|---|---|---|---|
+| `src/ir/module.cpp` | 1070 | `module_symbols.cpp`（121 行：fnv1a64/hex64/mangle_component/module_version + module_*_symbol 系列） | **966** |
+
+声明本来就在 `ir/module.h`，纯定义搬迁、无行为改动。

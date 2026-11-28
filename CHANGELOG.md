@@ -6,6 +6,16 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.759] - 2026-11-29
+
+> **模块化第八批：`ir/module.cpp` 拆出 `module_symbols.cpp`（符号命名/哈希），1070 → 966 行。**
+>
+> - `fnv1a64` / `hex64` / `mangle_component` / `module_version` / `module_symbol_prefix` 及
+>   `module_*_symbol` 系列（121 行）搬到 `src/ir/module_symbols.cpp`；声明本来就在 `ir/module.h`，
+>   纯定义搬迁、无行为改动。接口编解码（`encode/decode_module_interface`）留在 module.cpp。
+> - CMake 注册新文件。
+> - 验证：套件/difftest/check_size/win64/avx512/mn 全绿，数字见 README。
+
 ## [0.758] - 2026-11-29
 
 > **nbody 基准复查：上一轮看到的 28.2 ms 是机器负载采样偏大，安静窗口 min = 16.57 ms，与 0.480 存档一致；AVX2/AVX-512 开关对 nbody 无影响，通用向量化仍有约 2× 收益。**

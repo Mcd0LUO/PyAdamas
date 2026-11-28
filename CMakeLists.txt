@@ -185,6 +185,7 @@ src/opt/intloop.cpp
   src/syntax/desugar.cpp
   src/syntax/desugar_scan.cpp
   src/ir/module.cpp
+            src/ir/module_symbols.cpp
   src/ir/module_map.cpp
   src/ir/deps_json.cpp
   src/ir/version.cpp
