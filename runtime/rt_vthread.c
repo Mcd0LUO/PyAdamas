@@ -44,6 +44,8 @@ void chan_destroy(void* p) { (void)p; }
 #else /* POSIX / SysV x86-64 */
 
 #include <errno.h>
+#include <stdatomic.h>
+#include <sched.h>
 #include <poll.h>
 #include <sys/mman.h>
 #include <time.h>
@@ -145,8 +147,9 @@ static PaVtM* vt_this(void) { return vt_tls_m ? vt_tls_m : &vt_m0; }
    负责；下一轮再把调度循环接上全局锁/共享 run queue。 */
 static int vt_nm = 1;                 /* M 数（1 = 现有单线程路径） */
 static int vt_m_started;              /* worker 是否已尝试启动 */
-static pthread_mutex_t vt_gil = PTHREAD_MUTEX_INITIALIZER;
+static _Atomic int vt_gil_atomic;   /* 0=空闲 1=被持有；M>1 的 GIL token（0.773 换掉 pthread mutex） */
 static pthread_cond_t vt_ready = PTHREAD_COND_INITIALIZER;  /* worker 初始化完成 */
+static pthread_mutex_t vt_ready_lock = PTHREAD_MUTEX_INITIALIZER;
 static int vt_stop;
 static int vt_ready_n;
 static pthread_t vt_worker_tid[8];
@@ -167,14 +170,19 @@ static _Thread_local int gil_last_depth; static _Thread_local long long gil_last
 static void gil_lock_at(int line) {
     if (vt_nm <= 1) return;
     if (gil_depth != 0) { fprintf(stderr, "[gil-recursive] line=%d depth=%d\n", line, gil_depth); abort(); }
-    pthread_mutex_lock(&vt_gil);
+    while (atomic_exchange_explicit(&vt_gil_atomic, 1, memory_order_acquire)) sched_yield();
     gil_depth = 1;
 }
 static void gil_unlock_at(int line) {
     if (vt_nm <= 1) return;
     if (gil_depth != 1) { fprintf(stderr, "[gil-unlock-unheld] line=%d depth=%d last_vt=%lld last_depth=%d cur_id=%lld\n", line, gil_depth, gil_last_vt, gil_last_depth, (long long)(vt_current ? vt_current->id : -1)); abort(); }
     gil_depth = 0;
-    pthread_mutex_unlock(&vt_gil);
+    atomic_store_explicit(&vt_gil_atomic, 0, memory_order_release);
+}
+static void gil_ensure(void) {
+    if (vt_nm <= 1) return;
+    if (gil_depth == 1) return;
+    gil_depth = 1;   /* 调度器持锁转交；补回本线程的持有计数 */
 }
 #define gil_lock() gil_lock_at(__LINE__)
 #define gil_unlock() gil_unlock_at(__LINE__)
@@ -445,11 +453,13 @@ void vt_destroy(void* p);
 static void* vt_worker_main(void* arg) {
     PaVtM* m = (PaVtM*)arg;
     vt_tls_m = m;
-    pthread_mutex_lock(&vt_gil);
+    gil_lock();
     vt_sched_ensure();          /* 每 M 一份调度器上下文（并入 vt_all） */
+    gil_unlock();
+    pthread_mutex_lock(&vt_ready_lock);
     vt_ready_n++;
     pthread_cond_signal(&vt_ready);
-    pthread_mutex_unlock(&vt_gil);
+    pthread_mutex_unlock(&vt_ready_lock);
     vt_sched_loop();            /* 循环内自己取/放 GIL */
     return NULL;
 }
@@ -459,7 +469,6 @@ static void* vt_worker_main(void* arg) {
 static void vt_m_start_workers(int n) {
     vt_worker_n = n - 1;
     if (vt_worker_n > 7) vt_worker_n = 7;
-    pthread_mutex_lock(&vt_gil);
     for (int i = 0; i < vt_worker_n; ++i) {
         vt_worker_m[i].id = i + 1;
         if (pthread_create(&vt_worker_tid[i], NULL, vt_worker_main, &vt_worker_m[i]) != 0) {
@@ -467,8 +476,9 @@ static void vt_m_start_workers(int n) {
             break;
         }
     }
-    while (vt_ready_n < vt_worker_n) pthread_cond_wait(&vt_ready, &vt_gil);
-    pthread_mutex_unlock(&vt_gil);
+    pthread_mutex_lock(&vt_ready_lock);
+    while (vt_ready_n < vt_worker_n) pthread_cond_wait(&vt_ready, &vt_ready_lock);
+    pthread_mutex_unlock(&vt_ready_lock);
 }
 
 static void vt_ensure(void) {
@@ -838,8 +848,9 @@ static void vt_block(int reason) {
         vt_current = vt_sched;
         vt_save_globals(self);
         vt_load_globals(vt_sched);
-        gil_unlock();
+        if (gil_depth == 1) gil_unlock();
         vt_do_swap(&self->ctx, &vt_sched->ctx, vt_sched);
+        gil_ensure();
         /* 调度器 resume 了 self：全局水位已由 sched 的 resume 路径恢复。 */
     }
 }
@@ -865,7 +876,7 @@ static void vt_finish(PaVt* self, PyAdamasException* esc) {
     vt_save_globals(self);
     vt_load_globals(vt_sched);
     vt_current = vt_sched;
-    gil_unlock();
+    if (gil_depth == 1) gil_unlock();
     vt_do_swap(&self->ctx, &vt_sched->ctx, vt_sched);
     panic_c("vt_finish: dead vthread resumed");
 }

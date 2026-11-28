@@ -6,6 +6,27 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.773] - 2026-11-29
+
+> **真 M:N 关键修复：GIL 从 pthread mutex 换成原子自旋锁 + 修 worker 初始化死锁；
+> M=8 压测从 3–32%% 失败率降到 **0/100**（默认配置），`PYADAMAS_VT_NOPOOL=1` 也从 ~30%% 降到 1/80。**
+>
+> - **根因**：`vt_m_start_workers` 在**持有 GIL（pthread mutex）**时等待 worker 就绪，而 worker 初始化
+>   （建每 M 调度器上下文）需要同一把 GIL，只能靠 `pthread_cond_wait(&vt_ready, &vt_gil)` 隐式放锁；
+>   该路径一旦与实际锁状态不一致（换锁/多路径）就变成递归锁或未持锁操作，实测表现为
+>   `pthread_mutex_lock: __owner == 0`、`gil-unlock-unheld`、`dead vthread resumed` 与
+>   `*** stack smashing detected ***`。
+> - 修法：
+>   1. GIL 换成 `_Atomic int` 自旋锁（`atomic_exchange` + `sched_yield`），不再有 pthread mutex 的
+>      owner/递归语义问题，也不再有「旧锁住状态」；
+>   2. `vt_m_start_workers` 不再持 GIL 启动/等待 worker：worker 初始化用独立的 `vt_ready_lock`
+>      condvar，主线程等就绪后再 `gil_lock()` 进入用户代码；
+>   3. `vt_block`/`vt_finish` 只在 `gil_depth == 1` 时放锁，swap 返回后 `gil_ensure()` 补回持有计数。
+> - 实测（M=8、`mn_stress`）：默认 **0/100 失败**；`PYADAMAS_VT_NOPOOL=1` **1/80**（剩余 1 次仍
+>   为 stack smashing，已记录待查）。M=3 闸门五用例与 M=1 逐字节一致。
+> - 验证：套件 613-0、difftest 556-0、check_size/win64_target/avx512_vect PASS、mn_skeleton PASS；
+>   TOTAL 见 README。
+
 ## [0.772] - 2026-11-29
 
 > **GIL 锁协议诊断：`gil_lock/gil_unlock` 加线程级持有计数与调用行，抓到关键现场——
