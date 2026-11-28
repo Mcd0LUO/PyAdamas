@@ -6,6 +6,22 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.769] - 2026-11-29
+
+> **M=8 剩余偶发的定位实验：新增 `PYADAMAS_VT_NOPOOL=1` 诊断开关；停用栈池复用后失败率
+> 从约 3%% 升到约 32%%，并出现 `vt_finish: dead vthread resumed` 与 channel 求和偏差（38003），
+> 说明问题在**调度/唤醒重复**而非栈池本身——已记录为下一轮重点。**
+>
+> - 实验（`bash tools/mn_stress_loop.sh 100 8` 同形，手动循环 100 次）：默认配置失败 3/100
+>   （全为 `*** stack smashing detected ***`）；`PYADAMAS_VT_NOPOOL=1` 失败 32/100，其中出现
+>   `vt_finish: dead vthread resumed`（已死 vthread 被从 run queue 再次调度）与 churn 结果 38003
+>   （应为 38000，channel 数据竞争）。
+> - 结论：栈池复用**掩盖**而非造成问题；真正的竞态在「同一 vthread 被唤醒两次/入队两次」或
+>   「未持 GIL 的执行路径」。下一轮用 `PYADAMAS_VT_NOPOOL=1`（更易触发）+ gdb/日志给 `rq_push/pop`
+>   加 owner/state 断言定位。
+> - 诊断开关仅用于定位，默认关闭；M=1 行为不变，闸门仍固定 M=3（五用例一致）。
+> - 验证：套件 613-0、difftest 556-0、check_size/win64_target/avx512_vect PASS、mn_skeleton PASS。
+
 ## [0.768] - 2026-11-29
 
 > **M=8 并发缺陷大幅收敛：调度器「死亡清理」持 GIL（栈池/RC 共享状态）、修 win_shim

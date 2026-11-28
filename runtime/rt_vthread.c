@@ -170,6 +170,7 @@ static int64_t vt_next_id;
 static int vt_roots_registered;
 static void* vt_roots[3];
 static size_t vt_stack_bytes = 256 * 1024;
+static int vt_nopool;   /* PYADAMAS_VT_NOPOOL=1：停用栈池复用（诊断 M=8 偶发 stack smashing） */
 
 #define VT_STACK_POOL_MAX 256
 typedef struct StackBlock { struct StackBlock* next; void* map; size_t size; } StackBlock;
@@ -330,7 +331,7 @@ static void vt_stack_alloc(PaVt* vt) {
     size_t page = 4096;
     size_t total = vt_stack_bytes + page;
     void* m = NULL;
-    if (vt_stack_pool) {
+    if (vt_stack_pool && !vt_nopool) {
         StackBlock* b = vt_stack_pool;
         vt_stack_pool = b->next;
         vt_stack_pool_count--;
@@ -363,7 +364,7 @@ static void vt_stack_retire(PaVt* vt) {
     size_t sz = (size_t)vt->stack_size;
     vt->stack_map = NULL;
     vt->stack_size = 0;
-    if (vt_stack_pool_count < VT_STACK_POOL_MAX) {
+    if (!vt_nopool && vt_stack_pool_count < VT_STACK_POOL_MAX) {
         StackBlock* b = (StackBlock*)malloc(sizeof(StackBlock));
         if (b) {
             b->map = m; b->size = sz;
@@ -465,6 +466,7 @@ static void vt_ensure(void) {
         vt_roots[2] = (void*)&vt_all;
         pa_gc_add_roots(vt_roots, 3);
         vt_roots_registered = 1;
+        { const char* np = getenv("PYADAMAS_VT_NOPOOL"); if (np && np[0] != 0 && np[0] != 0x30) vt_nopool = 1; }
         const char* sk = getenv("PYADAMAS_VT_STACK_KB");
         if (sk) {
             long v = atol(sk);
