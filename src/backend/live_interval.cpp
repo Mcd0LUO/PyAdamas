@@ -2,6 +2,7 @@
 //
 // 设计说明见 backend/live_interval.h 与 docs/regalloc-architecture.md。
 #include "backend/live_interval.h"
+#include <algorithm>
 
 namespace pyadamas {
 

@@ -14,11 +14,8 @@
 //     .cpya 走自己的 CKind 映射）。
 #pragma once
 
-#include <cmath>
 #include <cstdint>
 #include <limits>
-#include <cstdio>
-#include <cstdlib>
 #include <fstream>
 #include <memory>
 #include <optional>

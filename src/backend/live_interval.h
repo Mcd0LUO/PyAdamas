@@ -31,7 +31,6 @@
 // 但 PyAdamas 的 IR 是纯三地址码，2 个位置（use/def）足够。
 #pragma once
 
-#include <algorithm>
 #include <cstdint>
 #include <vector>
 

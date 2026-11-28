@@ -136,4 +136,24 @@ if grep -rn --include='*.cpp' --include='*.h' '#include <format>' src | grep -v 
     exit 1
 fi
 
+
+# 0.731 头文件卫生：中心头不允许无使用地重新引入重模板头（见 docs/compile-speed.md §12）。
+# 确有正文使用需求时：先更新下面清单/本节说明理由，再把 include 加回去；不要靠中心头传递 include。
+check_heavy() {  # check_heavy <file> <禁止重新引入的头（| 分隔）>
+    local f=$1 bad=$2
+    if [ ! -f "$f" ]; then return 0; fi
+    if grep -nE "^#include <($bad)>" "$f" >/tmp/pya_heavy_hdr.log 2>&1; then
+        echo "结果：$f 重新引入了重模板头（见 docs/compile-speed.md §12）："
+        cat /tmp/pya_heavy_hdr.log
+        exit 1
+    fi
+}
+check_heavy src/syntax/parser.h 'optional'
+check_heavy src/backend/impl.h 'algorithm|charconv|chrono|cstring|functional|initializer_list|queue|unordered_map'
+check_heavy src/backend/live_interval.h 'algorithm'
+check_heavy src/typecheck/typecheck.h 'functional|ranges'
+check_heavy src/typecheck/types.h 'algorithm|ranges'
+check_heavy src/lower/impl.h 'cstdlib|limits|set'
+check_heavy src/common/ast.h 'variant'
+check_heavy src/cimport/pydecl.h 'cmath|cstdio|cstdlib'
 echo "结果：文件规模检查通过。"

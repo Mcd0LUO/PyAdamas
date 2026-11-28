@@ -1,12 +1,10 @@
 // typecheck/types.h —— 类型模型（Type / FuncInfo / ClassInfo 与工厂）
 #pragma once
 
-#include <algorithm>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
-#include <ranges>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>

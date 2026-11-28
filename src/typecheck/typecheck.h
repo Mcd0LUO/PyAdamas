@@ -11,9 +11,7 @@
 //      不报错，只记入 unsupported 列表，并尽量把子树也检查一遍。
 //      这样 check 命令对真实代码仍然可用。
 #include <algorithm>
-#include <functional>
 #include <optional>
-#include <ranges>
 #include <utility>
 #include <memory>
 #include <string>

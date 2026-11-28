@@ -6,6 +6,28 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.731] - 2026-11-29
+
+> **开发速度：重模板头收敛（头文件 include 卫生），全量 clean build 137.0→133.0 s（−3.0%），
+> 累计比 0.729 基线 −21.8%（170.0→133.0 s）。**
+>
+> 问题：每个 TU 预处理 12–13 万行、~95% 是标准库头；而 `common/ast.h`（143 TU）、
+> `typecheck/types.h`/`typecheck.h`（135 TU）、`lower/impl.h`（48 TU）、`backend/impl.h`（34 TU）
+> 等中心头里夹带了 `<ranges>`（5.4 万行/头）、`<functional>`（3.9 万）、`<chrono>`（9.0 万）、
+> `<queue>`（6.4 万）、`<unordered_map>`（2.9 万）、`<variant>`/`<charconv>` 等，导致几乎所有 TU
+> 都在为用不上的重模板头付解析费。
+>
+> 做法：用源码 include 图算传递扇出 + 对头文件正文做 std 符号用量审计，删掉 8 个头文件里
+> 21 条未使用 include；构建报错暴露的 5 处 .cpp 依赖改为在 .cpp 直接 include（不许再靠中心头传递）。
+>
+> 结果：`typecheck.cpp` 预处理 131,951→118,708 行（−10.0%）、`rc.cpp` 119,791→106,514（−11.1%）；
+> 单 TU `typecheck` 10.52→9.90 s（−5.9%）、`codegen` 7.93→7.62 s（−3.9%）、`rc` 3.37→3.22 s（−4.2%）；
+> 全量 clean build（-j8，ccache 关）**137.0→133.0 s（−3.0%）**。行为零变化：套件 603-0、difftest 546-0。
+>
+> 新增 `tests/check_size.sh` 守卫：8 个中心头禁止重新引入上述重模板头（确需使用须更新清单并说明）。
+> 下一步：`common/ast.h` 的 `<ostream>`（6.7 万行 × 143 TU）——把内联 `dump()` 移到 `.cpp` +
+> 头里 `<iosfwd>` 前置声明。详见 [docs/compile-speed.md](docs/compile-speed.md) §12。
+
 ## [0.730] - 2026-11-29
 
 > **开发速度：`std::format` 用点收敛为 `pa_format`，全量 clean build −19.4%（170.0→137.0 s）。**

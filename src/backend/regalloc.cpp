@@ -1,5 +1,7 @@
 // backend/regalloc.cpp —— 寄存器/栈槽分配与函数帧
 #include "backend/impl.h"
+#include <queue>
+#include <algorithm>
 
 #include "common/block_bitset.h"
 #include "backend/live_interval.h"

@@ -1,5 +1,7 @@
 // backend/block.cpp —— 函数与基本块、融合与分支
 #include "common/block_bitset.h"
+#include <chrono>
+#include <cstring>
 #include "backend/impl.h"
 
 #include <cctype>

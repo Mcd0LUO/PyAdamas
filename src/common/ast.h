@@ -8,7 +8,6 @@
 #include <memory>
 #include <ostream>
 #include <string>
-#include <variant>
 #include <vector>
 
 #include "common/token.h"

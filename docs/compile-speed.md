@@ -431,3 +431,54 @@ PCH 把 `src/common/pch_std.h`（45 个高频标准库头）预编译；0.730 �
 - `src/` 里禁止 `std::format(` 和 `#include <format>`（`tests/check_size.sh` 已加守卫；
   唯一例外是 `src/common/pa_format.cpp`）。新代码用 `pa_format`；遇到未覆盖的 spec 先扩展
   `pa_format_impl` 的快速路径（或确认回退可接受）。
+
+## 12. 0.731 重模板头收敛（头文件 include 卫生）
+
+### 12.1 问题
+
+每个 TU 预处理 12–13 万行，其中 ~95% 是标准库头文本；而几个中心头的传递扇出决定了所有人：
+
+| 中心头 | 传递 TU 数 |
+|---|---|
+| `common/ast.h` | 143 |
+| `typecheck/types.h` / `typecheck/typecheck.h` | 135 |
+| `lower/impl.h` | 48 |
+| `backend/impl.h` | 34 |
+
+这些头里夹带了能不能用上的重模板头：`<ranges>`（单头预处理 5.4 万行）、`<functional>`（3.9 万）、
+`<chrono>`（9.0 万）、`<queue>`（6.4 万）、`<ostream>`（6.7 万）、`<charconv>`、`<variant>`、
+`<unordered_map>`（2.9 万）等——于是 135–143 个 TU 都在为它们付解析费。
+
+### 12.2 做法
+
+1. 从 `src/**/*.h` 的**传递 include 图**算每个头/`std` 头的 TU 扇出（`.ninja_deps` 不可直接读，
+   用源码 include 图 BFS；脚本留在 /tmp，规则写死在本节）。
+2. 对中心头做「正文用量」审计：剥掉 include 行与注释后，按 std 符号特征（`views::`、
+   `std::function`、`chrono`、`std::queue`、`to_chars`…）判定头文件正文是否真的需要该头；
+   不需要的整行删掉。本轮删了 **8 个头文件里的 21 条 include**。
+3. 编译错误驱动的补偿：删完后重新构建，报错缺 `std::upper_bound`/`priority_queue`/`std::chrono`/
+   `std::memcpy` 的 TU，在**该 .cpp** 直接补对应 include（而不是把重头加回中央头）。
+
+### 12.3 结果
+
+| 指标 | 0.730 | 0.731 |
+|---|---|---|
+| 代表 TU 预处理行数：`typecheck.cpp` | 131,951 | **118,708（−10.0%）** |
+| 代表 TU 预处理行数：`opt/rc.cpp` | 119,791 | **106,514（−11.1%）** |
+| 单 TU `typecheck.cpp` | 10.52 s | **9.90 s（−5.9%）** |
+| 单 TU `backend/codegen.cpp` | 7.93 s | **7.62 s（−3.9%）** |
+| 单 TU `opt/rc.cpp` | 3.37 s | **3.22 s（−4.2%）** |
+| 全量 clean build（-j8，ccache 关） | 137.0 s | **133.0 s（−3.0%）** |
+
+累计（0.729 基线起）：全量 clean build **170.0 → 133.0 s（−21.8%）**，比 import std/PCH 任何单项都实在。
+
+### 12.4 规则（本仓头文件卫生）
+
+- 中心头（`common/ast.h`、`typecheck/types.h`、`typecheck/typecheck.h`、`backend/impl.h`、
+  `lower/impl.h`、`syntax/parser.h`、`cimport/pydecl.h`、`backend/live_interval.h`）不允许
+  无使用地 include 黑名单重头：`<chrono> <queue> <charconv> <ranges> <functional> <cstring>`
+  `<unordered_map> <algorithm> <limits> <optional> <variant> <cmath> <cstdio> <cstdlib>`；
+  `tests/check_size.sh` 已加守卫（确有正文使用需求时，先更新守卫清单并在本节说明理由）。
+- `.cpp` 缺什么 include 什么；不要再依赖中心头的传递 include。
+- 下一步大头：`common/ast.h` 的 `<ostream>`（6.7 万行 × 143 TU）——AST `dump()` 是内联虚函数，
+  下一轮把实现移到 `common/ast_dump.cpp`、头里改 `<iosfwd>` 前置声明，预计再省 ~5–8% 解析量。
