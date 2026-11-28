@@ -6,6 +6,23 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.772] - 2026-11-29
+
+> **GIL 锁协议诊断：`gil_lock/gil_unlock` 加线程级持有计数与调用行，抓到关键现场——
+> 有 vthread 在**未持 GIL** 的状态下运行到 `vt_block`（`[gil-unlock-unheld] line=841 depth=0
+> last_vt=297 last_depth=1 cur_id=0`，root 在 depth=0 时阻塞）。**
+>
+> - 实现：`gil_depth`（`_Thread_local`）+ `gil_lock_at/gil_unlock_at`，重复加锁或未持解锁立即打印
+>   `[gil-recursive]` / `[gil-unlock-unheld] line=… depth=… last_vt=… last_depth=… cur_id=…` 并 abort；
+>   宏 `gil_lock()/gil_unlock()` 自动记录 `__LINE__`；M=1 路径完全不变。
+> - 现场（`PYADAMAS_VT_NOPOOL=1 PYADAMAS_VT_M=8`，约 5 次内复现）：`last_vt=297 last_depth=1`
+>   说明**上一次 resume 是持锁的**，但之后 root（id 0）在 `vt_block` 处 depth 已为 0——即某条路径
+>   让用户代码在放锁后继续运行（或在 resume 时没有恢复 depth）。下一轮沿此现场审计
+>   `vt_block` 的 swap 返回路径与 `vt_sched_loop` resume 路径。
+> - 诊断在 M>1 下常开（违规即 abort）；闸门 M=3 五用例未触发。
+> - 验证：套件 613-0、difftest 556-0、check_size/win64_target/avx512_vect PASS、mn_skeleton PASS；
+>   TOTAL 1:29.85。
+
 ## [0.771] - 2026-11-29
 
 > **run queue 改为幂等入队（重复 push 不再造成双重 resume），但 M=8 压力仍偶发失败；

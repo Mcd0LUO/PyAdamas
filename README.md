@@ -177,7 +177,7 @@ bash tools/checkall.sh --quick --jobs 8      # 一键闸门：构建 + 套件 + 
 /tmp/run_diff.prog --pyadamas build/dev/pyadamas --cpython python3 --seeds 3   # 默认 840 个程序
 ```
 
-本轮闸门记录（2026-11-29，0.771 树，`bash tools/checkall.sh --quick --jobs 8`）：套件 **613 ran ok / 0 失败**、difftest **556 个用例 / 0 不一致**、check_size **PASS**、win64_target **PASS**（asm 8 + build -c 3 + 链接 PE32+（全运行期）+ Wine 实跑 12 例逐字节一致）、avx512_vect **PASS**（matmul −34% / avx512f_map −16%）、mn_skeleton **PASS**（M=3 五用例一致）（TOTAL 1:33.60）。0.771：run queue 改幂等入队（重复 push 不再双重 resume）；M=8 压力仍偶发（42/120 NOPOOL、4/120 默认），根因指向 GIL/队列锁双重加锁（mutex owner 断言），下一轮审计锁协议。clean build 未重测（运行期诊断/防御性改动，沿用 0.766 同树 **129.6 s**）。`ctest --preset dev` 共 9 项（最近记录 9/9）：pyadamas_suite / opt_levels / cache_race / pkg_sha256 / pkg / progcache / check_imports / gc_conservative / traceback_lines。
+本轮闸门记录（2026-11-29，0.772 树，`bash tools/checkall.sh --quick --jobs 8`）：套件 **613 ran ok / 0 失败**、difftest **556 个用例 / 0 不一致**、check_size **PASS**、win64_target **PASS**、avx512_vect **PASS**、mn_skeleton **PASS**（M=3 五用例一致）（TOTAL 1:29.85）。0.772：GIL 锁协议诊断（线程级 depth + 调用行）抓到「vthread 未持 GIL 运行到 vt_block」现场（line=841 depth=0 last_vt=297 last_depth=1 cur_id=0）；下一轮沿 swap 返回/resume 路径审计。clean build 未重测（诊断性运行期改动，沿用 0.766 同树 **129.6 s**）。`ctest --preset dev` 共 9 项（最近记录 9/9）：pyadamas_suite / opt_levels / cache_race / pkg_sha256 / pkg / progcache / check_imports / gc_conservative / traceback_lines。
 
 前端鲁棒性基线必须用脚本现测，数字带日期：`bash tools/frontend_baseline.sh`（2026-11-27，CPython 3.14 标准库 626 个 `.py`）实测 syntax 626/626、default 507/626、old 509/626、imports 173/626。历次口径（0.158 起的 596 文件集、更早的 CPython 3.11 语料等）与明细见 [docs/compatibility.md](docs/compatibility.md)；不同 CPython 版本/文件集不可直接比较。
 

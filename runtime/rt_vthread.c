@@ -162,8 +162,22 @@ static pthread_cond_t vt_q_cond = PTHREAD_COND_INITIALIZER;
 static void* vt_mn_roots[1];
 static int vt_trace;   /* PYADAMAS_VT_TRACE=1：每个 vthread 恢复时打印执行它的 M id */
 static volatile int vt_busy;   /* 正在执行用户代码的 M 数（drain 判定用） */
-static void gil_lock(void) { if (vt_nm > 1) pthread_mutex_lock(&vt_gil); }
-static void gil_unlock(void) { if (vt_nm > 1) pthread_mutex_unlock(&vt_gil); }
+static _Thread_local int gil_depth;   /* 每个 M 的 GIL 持有计数（诊断 0.772） */
+static _Thread_local int gil_last_depth; static _Thread_local long long gil_last_vt;
+static void gil_lock_at(int line) {
+    if (vt_nm <= 1) return;
+    if (gil_depth != 0) { fprintf(stderr, "[gil-recursive] line=%d depth=%d\n", line, gil_depth); abort(); }
+    pthread_mutex_lock(&vt_gil);
+    gil_depth = 1;
+}
+static void gil_unlock_at(int line) {
+    if (vt_nm <= 1) return;
+    if (gil_depth != 1) { fprintf(stderr, "[gil-unlock-unheld] line=%d depth=%d last_vt=%lld last_depth=%d cur_id=%lld\n", line, gil_depth, gil_last_vt, gil_last_depth, (long long)(vt_current ? vt_current->id : -1)); abort(); }
+    gil_depth = 0;
+    pthread_mutex_unlock(&vt_gil);
+}
+#define gil_lock() gil_lock_at(__LINE__)
+#define gil_unlock() gil_unlock_at(__LINE__)
 static PaVt* vt_root_vt;        /* M0 的 root vthread：只能由 M0 执行 */
 static PaVt* vt_all;             /* 全部存活 VT（intrusive，GC 扫描入口） */
 static int64_t vt_next_id;
@@ -780,6 +794,7 @@ static void vt_sched_loop(void) {
         vt_save_globals(vt_sched);
         vt_load_globals(next);
         if (vt_nm > 1 && next != vt_root_vt) __atomic_add_fetch(&vt_busy, 1, __ATOMIC_SEQ_CST);
+        gil_last_depth = gil_depth; gil_last_vt = next->id;
         vt_do_swap(&vt_sched->ctx, &next->ctx, next);
         if (vt_nm > 1 && next != vt_root_vt) __atomic_sub_fetch(&vt_busy, 1, __ATOMIC_SEQ_CST);
         /* next 阻塞/死亡切回这里：全局水位已由切换方恢复成 sched 的。 */
