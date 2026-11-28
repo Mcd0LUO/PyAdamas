@@ -922,6 +922,7 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
         // net 模块（0.735）：全部机器字/指针实参，无浮点。
         case RtFn::NetSocket:
         case RtFn::NetSocketpair:
+        case RtFn::NetSocketDgram:
             gen_rt_none(in);
             break;
         case RtFn::NetBind:
@@ -942,6 +943,12 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
         case RtFn::NetClose:
         case RtFn::NetGetsocknamePort:
             gen_rt_i1(in);
+            break;
+        case RtFn::NetSendTo:
+            gen_rt_i4(in);
+            break;
+        case RtFn::NetRecvFrom:
+            gen_rt_i2(in);
             break;
         case RtFn::BigFmt:
             gen_rt_i2(in);

@@ -30,12 +30,16 @@ void pa_net_set_nonblocking(int64_t fd, int64_t on) { (void)fd; (void)on; panic_
 int64_t pa_net_getsockname_port(int64_t fd) { (void)fd; panic_c("net is not supported on Windows yet"); return -1; }
 int64_t pa_net_wait_readable(int64_t fd, int64_t timeout_ms) { (void)fd; (void)timeout_ms; panic_c("net is not supported on Windows yet"); return 0; }
 int64_t pa_net_wait_writable(int64_t fd, int64_t timeout_ms) { (void)fd; (void)timeout_ms; panic_c("net is not supported on Windows yet"); return 0; }
+int64_t pa_net_socket_dgram(void) { panic_c("net is not supported on Windows yet"); return -1; }
+int64_t pa_net_sendto(int64_t fd, PyAdamasStr* data, PyAdamasStr* host, int64_t port) { (void)fd; (void)data; (void)host; (void)port; panic_c("net is not supported on Windows yet"); return -1; }
+PyAdamasList* pa_net_recvfrom(int64_t fd, int64_t n) { (void)fd; (void)n; panic_c("net is not supported on Windows yet"); return NULL; }
 
 #else /* POSIX */
 
 #include <errno.h>
 #include <fcntl.h>
 #include <netdb.h>
+#include <arpa/inet.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <stdio.h>
@@ -240,6 +244,55 @@ PyAdamasStr* pa_net_recv(int64_t fd, int64_t n) {
     PyAdamasStr* s = str_new_bytes(buf, (int64_t)got);
     free(buf);
     return s;
+}
+
+int64_t pa_net_socket_dgram(void) {
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) net_raise("socket", errno);
+    net_cloexec(fd);
+    return (int64_t)fd;
+}
+
+int64_t pa_net_sendto(int64_t fd, PyAdamasStr* data, PyAdamasStr* host, int64_t port) {
+    struct sockaddr_in addr;
+    int rc = net_resolve4(host->data, port, 1, &addr);
+    if (rc != 0) net_raise_gai("sendto", rc);
+    ssize_t n;
+    do {
+        n = sendto((int)fd, data->data, (size_t)data->len, MSG_NOSIGNAL,
+                   (struct sockaddr*)&addr, (socklen_t)sizeof addr);
+    } while (n < 0 && errno == EINTR);
+    if (n < 0) net_raise("sendto", errno);
+    return (int64_t)n;
+}
+
+/* 返回 (data: bytes, host: str, port: int) 三元组（与 CPython recvfrom 一致）。 */
+PyAdamasList* pa_net_recvfrom(int64_t fd, int64_t n) {
+    if (pa_vt_active() && !net_fd_nonblocking((int)fd)) net_wait_ready(fd, POLLIN);
+    size_t want = n > 0 ? (size_t)n : 1;
+    char* buf = (char*)malloc(want + 1);
+    if (!buf) panic_c("out of memory");
+    struct sockaddr_in from;
+    socklen_t fl = (socklen_t)sizeof from;
+    ssize_t got;
+    do {
+        got = recvfrom((int)fd, buf, want, 0, (struct sockaddr*)&from, &fl);
+    } while (got < 0 && errno == EINTR);
+    if (got < 0) {
+        free(buf);
+        net_raise("recvfrom", errno);
+    }
+    char hostbuf[64];
+    if (!inet_ntop(AF_INET, &from.sin_addr, hostbuf, sizeof hostbuf)) hostbuf[0] = '\0';
+    int port = (int)ntohs(from.sin_port);
+    PyAdamasStr* s = str_new_bytes(buf, (int64_t)got);
+    free(buf);
+    PyAdamasStr* h = str_new(hostbuf, (int64_t)strlen(hostbuf));
+    PyAdamasList* out = pa_list_new(3, 2);
+    pa_list_append(out, (int64_t)(uintptr_t)s, 1);
+    pa_list_append(out, (int64_t)(uintptr_t)h, 1);
+    pa_list_append(out, (int64_t)port, 0);
+    return out;
 }
 
 void pa_net_close(int64_t fd) {

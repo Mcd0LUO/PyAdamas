@@ -6,6 +6,23 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.747] - 2026-11-29
+
+> **网络 C 库补 UDP：`net.socket_dgram / sendto / recvfrom`（与 go 原语兼容，recvfrom 在
+> vthread 里按事件驱动让出等待）。**
+>
+> - `runtime/rt_net.c`：`pa_net_socket_dgram`（SOCK_DGRAM）、`pa_net_sendto`（IPv4 解析 +
+>   sendto）、`pa_net_recvfrom`（返回 `(bytes, host, port)` 三元组，IPv4 源地址用 inet_ntop）；
+>   `recvfrom` 在 vthread 内在阻塞 fd 上先 `pa_vt_wait_fd(POLLIN)` 让出，与 recv 同口径。
+>   Win64 继续显式 panic 桩（net 的 Winsock 接线后续轮次）。
+> - 声明式接口：`stdlib/sigs/net.pysig` 新增 3 个函数；`RtFn` 新增 `NetSocketDgram/NetSendTo/
+>   NetRecvFrom`（`gen_rtfn.py --check-enum/--check-groups` 均一致）。
+> - 测试：`tests/run/net_udp.py`（基本收发、返回三元组、源端口/主机校验）、
+>   `tests/run/net_udp_vthread.py`（两个 vthread 在数据报 socket 上 ping-pong，验证 recvfrom
+>   无数据时让出、不死锁）。套件 606 → **608**。
+> - 验证：套件 608-0、difftest 549-0、check_size PASS、win64_target PASS、avx512_vect PASS；
+>   clean build / 闸门数字见 README。
+
 ## [0.746] - 2026-11-29
 
 > **Win64 回调跳板按 Microsoft x64 位置 ABI 重排：`112_callbacks` / `113_qsort` /

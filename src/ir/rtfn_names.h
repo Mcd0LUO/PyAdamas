@@ -724,6 +724,9 @@ inline const char* rt_name(RtFn f) {
         case RtFn::NetGetsocknamePort: return "pa_net_getsockname_port";
         case RtFn::NetWaitReadable: return "pa_net_wait_readable";
         case RtFn::NetWaitWritable: return "pa_net_wait_writable";
+        case RtFn::NetSocketDgram: return "pa_net_socket_dgram";
+        case RtFn::NetSendTo: return "pa_net_sendto";
+        case RtFn::NetRecvFrom: return "pa_net_recvfrom";
     }
     return "?";
 }

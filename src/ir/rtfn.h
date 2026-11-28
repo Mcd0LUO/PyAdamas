@@ -711,5 +711,9 @@ enum class RtFn : uint16_t {
     NetGetsocknamePort,    // (fd) -> i64
     NetWaitReadable,       // (fd, timeout_ms) -> bool
     NetWaitWritable,       // (fd, timeout_ms) -> bool
+    // UDP（0.747）：数据报 socket 与 sendto/recvfrom。
+    NetSocketDgram,        // () -> i64 SOCK_DGRAM fd
+    NetSendTo,             // (fd, bytes, host str*, port) -> i64
+    NetRecvFrom,           // (fd, n) -> list[bytes, str, int]
 };
 #include "ir/rtfn_names.h"

@@ -82,3 +82,15 @@ join(h1); join(h2)
 3. `async/await` 侧适配：`asyncio.wait_readable` 与 net 挂起点共用事件循环；
 4. Windows target：Winsock2 实现（`WSAStartup`/`ioctlsocket`/`WSAPoll`），当前 panic 桩保证
    交叉编译可用、运行期明确报错。
+
+## 附录：UDP（0.747）
+
+在同一套 fd 语义上补数据报收发，不新增堆对象：
+
+| 函数 | 语义 |
+|---|---|
+| `socket_dgram()` | `SOCK_DGRAM` fd（IPv4） |
+| `sendto(fd, data, host, port)` | 单个数据报发送，返回字节数 |
+| `recvfrom(fd, n)` | 返回 `(bytes, host, port)`；vthread 内无数据时经 `pa_vt_wait_fd(POLLIN)` 让出 |
+
+测试：`tests/run/net_udp.py`、`tests/run/net_udp_vthread.py`（后者两个 vthread ping-pong，验证 recvfrom 的协作等待）。Win64 仍是显式 panic 桩（Winsock 接线后续）。
