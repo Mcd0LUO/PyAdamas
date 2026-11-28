@@ -80,6 +80,7 @@ set(PYADAMAS_SOURCES
   src/lower/impl_util.cpp
   src/lower/impl_slots.cpp
   src/lower/borrow.cpp
+  src/lower/borrow_classify.cpp
   src/lower/stmt.cpp
   src/lower/stmt_for.cpp
   src/lower/for_pairs.cpp

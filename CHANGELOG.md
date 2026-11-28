@@ -6,6 +6,21 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.745] - 2026-11-29
+
+> **模块化第四批 + Win64 cimport 可变参数浮点 ABI 修复。**
+>
+> - **模块化**：`src/lower/borrow.cpp` 1193 行 → **923**；拆出 `borrow_classify.cpp`（272 行：
+>   `classify_rt` / `is_fresh_alloc` / `is_container_ty` / `contains_class` /
+>   `entry_private_globals_of`）与 `borrow_internal.h`（32 行，`Root` 移入头）。纯分析函数，
+>   不碰 Lowerer/Ctx 状态；`BorrowPass` 主体留在 borrow.cpp。
+> - **Win64 varargs 浮点**：`backend/cffi.cpp` 的可变参数调用在 Microsoft x64 下要求
+>   浮点实参**在对应位置整型寄存器里再复制一份**（va_arg 按整型槽查找），否则 C 侧读垃圾；
+>   同时 `%al` 改成按位置用到的 xmm 数（Win64 位置 ABI 没有独立的浮点计数器）。修后
+>   `111_varargs` 从输出不一致转为通过。SysV 路径逐字不变。
+> - 验证：套件 606-0、difftest 549-0、check_size PASS（拆分后无超限）、win64_target PASS、
+>   avx512_vect PASS；TOTAL 1:27.76；全量 clean build 待测（见 README）。
+
 ## [0.744] - 2026-11-29
 
 > **Win64 全运行期补齐：`rt_os.c`（目录/文件/stat/环境变量）与 `rt_time` 的 `strptime` 移植，

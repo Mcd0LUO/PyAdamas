@@ -44,6 +44,7 @@ void AsmGen::gen_call_extern(const Inst& in) {
         size_t nargs = in.args.size() > ex.params.size() ? in.args.size() : ex.params.size();
         std::vector<Place> ps(nargs);
         int gi = hidden ? 1 : 0, fi = 0, sp = 0;
+        int win_fp_used = 0;  // Win64 位置实参里用到的 xmm 个数（varargs 的 %al）
         for (size_t i = 0; i < nargs; ++i) {
             Place& p = ps[i];
             const IRStructABI* abi = i < ex.params.size() ? abi_at(i) : nullptr;
@@ -57,6 +58,7 @@ void AsmGen::gen_call_extern(const Inst& in) {
                     //（栈偏移从 out_base() 起，out_base 已含 32B shadow space）。
                     if (i < static_cast<size_t>(kMaxIntArgs())) {
                         p.reg = static_cast<int>(i);
+                        if (fp) win_fp_used++;
                     } else {
                         p.stack_off = out_base() + 8 * (static_cast<int>(i) - kMaxIntArgs());
                     }
@@ -255,8 +257,22 @@ void AsmGen::gen_call_extern(const Inst& in) {
         // 原有的清空做法。
         // %al 是「用到的向量寄存器数」，ABI 上限 8：溢出的浮点实参走栈，
         // 不能把 fi 原样塞进去（>8 会让 va_arg 的寄存器保存区读越界）。
-        if (ex.varargs) line(pa_format("movl ${}, %eax", fi > 8 ? 8 : fi));
-        else if (opt_ < 2) line("xorl %eax, %eax");
+        if (ex.varargs && target_abi().positional_args) {
+            /* Microsoft x64 varargs：浮点实参必须在同位置的整型寄存器里再复制
+               一份（va_arg 按整型槽查找），否则 C 侧读到垃圾（111_varargs）。 */
+            for (size_t i = 0; i < in.args.size(); ++i) {
+                const auto& p2 = ps[i];
+                if (p2.is_struct || !p2.fp || p2.reg < 0) continue;
+                if (p2.reg < kMaxIntArgs())
+                    line(pa_format("movq {}, {}", target_abi().arg_fp[p2.reg],
+                                   target_abi().arg_int[p2.reg]));
+            }
+            line(pa_format("movl ${}, %eax", win_fp_used > 8 ? 8 : win_fp_used));
+        } else if (ex.varargs) {
+            line(pa_format("movl ${}, %eax", fi > 8 ? 8 : fi));
+        } else if (opt_ < 2) {
+            line("xorl %eax, %eax");
+        }
         spill_fp_slots();
         if (ex.lazy) {
             line(pa_format("movq {}(%rsp), %r11", fn_tmp));

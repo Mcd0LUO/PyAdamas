@@ -350,3 +350,13 @@ expr_ops 与 compare_ops 共用）；`stmt_forms.cpp` 的 import/cimport 语句�
 | `src/driver/build.cpp` | 1203 | `src/driver/link_win64.cpp`（PE32+ 交叉链接：交叉 gcc + rt_win_min.o + 缺运行期报错，~60 行）+ `link_win64.h` | **1166** |
 
 `build.cpp` 里只留一行 `if (target != sysv) return link_win64_program(p, output);`。
+
+## 6.13 0.745 拆分：borrow.cpp → borrow_classify.cpp + borrow_internal.h
+
+`src/lower/borrow.cpp` 涨到 1193 行（硬限 1200），按职责拆出：
+
+| 原文件 | 拆分前 | 拆出 | 拆分后 |
+|---|---|---|---|
+| `src/lower/borrow.cpp` | 1193 | `borrow_classify.cpp`（运行时调用分类 `classify_rt`、`is_fresh_alloc`、`is_container_ty`、`contains_class`、`entry_private_globals_of`，272 行）+ `borrow_internal.h`（32 行声明；`Root` 结构移入头） | **923** |
+
+这些函数是纯分析工具，不碰 Lowerer/Ctx 状态；`BorrowPass` 主体留在 borrow.cpp。
