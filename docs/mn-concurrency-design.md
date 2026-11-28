@@ -26,6 +26,15 @@ rq / timers / id），代码里通过宏 `vt_current/vt_sched/vt_rq/vt_timers` �
 **注意**：纯 GIL 路线只带来 I/O 并发、没有 CPU 并行（评估见 §2 表 A），
 真正目标是 §2 的表 B（per-M 隔离堆）。
 
+### P1.a 进度（0.749）：线程骨架已落地
+
+- `PYADAMAS_VT_M=N`（1–8，默认 1）：`vt_ensure` 起 N-1 个 worker M，各自建独立
+  调度器上下文（并入 `vt_all`）后空转待命；`pa_vt_shutdown` 广播 stop 并 join。
+- 调度器状态改 TLS 感知（`_Thread_local PaVtM*`，M0 仍静态实例），新增全局 GIL
+  （pthread mutex/condvar）与 worker 就绪/退出协议；**M=1 所有新分支不执行**。
+- 闸门 `mn_skeleton`：`PYADAMAS_VT_M=3` 起 3 线程、输出与 M=1 逐字节一致。
+- 下一步（P1.b）：共享 run queue + 执行期间持 GIL、`vt_block` 放锁、worker 调度循环；
+  再之后才是 P2 per-M 堆。
 ## 2. 两条路线对比
 
 | | A. GIL 形态（先做） | B. per-M 隔离堆（后做） |

@@ -47,9 +47,7 @@ void chan_destroy(void* p) { (void)p; }
 #include <poll.h>
 #include <sys/mman.h>
 #include <time.h>
-#if defined(__linux__)
 #include <pthread.h>
-#endif
 
 /* ── 数据结构 ─────────────────────────────────────────────────────── */
 
@@ -134,11 +132,28 @@ typedef struct PaVtM {
 } PaVtM;
 
 static PaVtM vt_m0;
-static PaVtM* vt_m = &vt_m0;   /* 当前 M；M>1 时改 __thread（下一轮） */
-#define vt_current (vt_m->current)
-#define vt_sched (vt_m->sched)
-#define vt_rq (vt_m->rq)
-#define vt_timers (vt_m->timers)
+static _Thread_local PaVtM* vt_tls_m;   /* 非 M0 线程用它自己的 M 状态 */
+static PaVtM* vt_this(void) { return vt_tls_m ? vt_tls_m : &vt_m0; }
+#define VTM vt_this()
+#define vt_current (VTM->current)
+#define vt_sched (VTM->sched)
+#define vt_rq (VTM->rq)
+#define vt_timers (VTM->timers)
+
+/* ── M:N 骨架（0.749，P1.a）：多 OS 线程 + 全局锁；默认 M=1 全路径零变化 ──
+   M>1 时本轮只起 worker M（各自建调度器上下文后空转待命），vthread 仍由 M0
+   负责；下一轮再把调度循环接上全局锁/共享 run queue。 */
+static int vt_nm = 1;                 /* M 数（1 = 现有单线程路径） */
+static int vt_m_started;              /* worker 是否已尝试启动 */
+static pthread_mutex_t vt_gil = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t vt_work = PTHREAD_COND_INITIALIZER;   /* stop 通知 */
+static pthread_cond_t vt_ready = PTHREAD_COND_INITIALIZER;  /* worker 初始化完成 */
+static int vt_stop;
+static int vt_ready_n;
+static pthread_t vt_worker_tid[8];
+static PaVtM vt_worker_m[8];
+static int vt_worker_n;
+static void vt_sched_ensure(void);   /* worker 初始化期要用（定义在调度器段） */
 static PaVt* vt_all;             /* 全部存活 VT（intrusive，GC 扫描入口） */
 static int64_t vt_next_id;
 static int vt_roots_registered;
@@ -401,6 +416,35 @@ static void vt_load_globals(PaVt* vt) {
 
 void vt_destroy(void* p);
 
+static void* vt_worker_main(void* arg) {
+    PaVtM* m = (PaVtM*)arg;
+    vt_tls_m = m;
+    pthread_mutex_lock(&vt_gil);
+    vt_sched_ensure();          /* 每 M 一份调度器上下文（并入 vt_all） */
+    vt_ready_n++;
+    pthread_cond_signal(&vt_ready);
+    while (!vt_stop) pthread_cond_wait(&vt_work, &vt_gil);
+    pthread_mutex_unlock(&vt_gil);
+    return NULL;
+}
+
+/* M>1：起 N-1 个 worker 并等它们初始化完成（worker 空转待命；本轮不由它们
+   执行 vthread，只验证线程模型/上下文创建，为下一轮调度接入做准备）。 */
+static void vt_m_start_workers(int n) {
+    vt_worker_n = n - 1;
+    if (vt_worker_n > 7) vt_worker_n = 7;
+    pthread_mutex_lock(&vt_gil);
+    for (int i = 0; i < vt_worker_n; ++i) {
+        vt_worker_m[i].id = i + 1;
+        if (pthread_create(&vt_worker_tid[i], NULL, vt_worker_main, &vt_worker_m[i]) != 0) {
+            vt_worker_n = i;
+            break;
+        }
+    }
+    while (vt_ready_n < vt_worker_n) pthread_cond_wait(&vt_ready, &vt_gil);
+    pthread_mutex_unlock(&vt_gil);
+}
+
 static void vt_ensure(void) {
     if (!vt_roots_registered) {
         /* 先登记根再分配（loop_ensure 同款教训）：根表登记槽地址，
@@ -440,6 +484,15 @@ static void vt_ensure(void) {
         vt_current = root;
         root->all_next = vt_all;
         vt_all = root;
+    }
+    if (!vt_m_started) {
+        vt_m_started = 1;
+        const char* ms = getenv("PYADAMAS_VT_M");
+        int n = ms ? atoi(ms) : 1;
+        if (n < 1) n = 1;
+        if (n > 8) n = 8;
+        vt_nm = n;
+        if (n > 1) vt_m_start_workers(n);
     }
 }
 
@@ -1042,6 +1095,15 @@ void pa_vt_shutdown(void) {
     vt_current = NULL;
     root->scheduler_ref = 0;
     pa_rc_dec(root);
+    /* M>1：通知 worker 退出并 join（worker 空转待命，不持有运行中的 vthread）。 */
+    if (vt_worker_n > 0) {
+        pthread_mutex_lock(&vt_gil);
+        vt_stop = 1;
+        pthread_cond_broadcast(&vt_work);
+        pthread_mutex_unlock(&vt_gil);
+        for (int i = 0; i < vt_worker_n; ++i) pthread_join(vt_worker_tid[i], NULL);
+        vt_worker_n = 0;
+    }
 }
 
 void vt_destroy(void* p) {

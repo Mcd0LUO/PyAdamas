@@ -6,6 +6,22 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.749] - 2026-11-29
+
+> **真 M:N 第一块基础设施（P1.a）：`PYADAMAS_VT_M=N` 多 OS 线程骨架落地，M=1 全路径
+> 零变化，M=3 时进程线程数 = 3 且输出与 M=1 逐字节一致。**
+>
+> - `runtime/rt_vthread.c`：调度器状态改成 TLS 感知（`_Thread_local PaVtM*`，M0 仍用
+>   静态实例），新增全局 GIL（pthread mutex/condvar）、worker 线程创建/就绪等待/退出 join；
+>   `vt_ensure` 解析 `PYADAMAS_VT_M`（1–8），M>1 时起 N-1 个 worker，各自建独立调度器
+>   上下文（并入 `vt_all`）后空转待命；`pa_vt_shutdown` 末尾广播 stop 并 join worker。
+> - 本轮**调度仍由 M0 负责**（worker 不执行 vthread）：先把线程模型、每 M 上下文、锁与
+>   生命周期做对，下一步再把共享 run queue/阻塞放锁接上；M=1 时所有新分支都不执行。
+> - 闸门新增 `gate_mn`（[6c]）：`PYADAMAS_VT_M=3` 跑 `tests/run/mn_threads.py`，断言进程
+>   `/proc/<pid>/task` ≥ 3 且输出与 M=1 逐字节一致；非 Linux SKIP。
+> - 验证：套件 610-0、difftest 553-0（新增 mn_threads）、check_size PASS、win64_target PASS、
+>   avx512_vect PASS、gate_mn PASS；完整数字见 README。
+
 ## [0.748] - 2026-11-29
 
 > **AVX-512F 8-lane 纯浮点 map 循环：`out[i] = xs[i] * a + b` 这类元素级映射从

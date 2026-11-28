@@ -455,6 +455,32 @@ gate_avx512() {
     return 0
 }
 
+# ── 闸门 6c：M:N 线程骨架（0.749，PYADAMAS_VT_M=3）────────────
+gate_mn() {
+    local t0 rc=0 n
+    t0=$(timer_start)
+    echo "──── [6c] M:N 线程骨架（PYADAMAS_VT_M=3 vs M=1）────"
+    if [ ! -d /proc/self/task ]; then echo "  SKIP: 无 /proc（非 Linux）"; record "mn_skeleton" "$(timer_end "$t0")" 0 "SKIP"; return 0; fi
+    local b="$PERF_TMP/mn-threads"
+    if ! "$BIN" build --rebuild -O2 -o "$b" "$ROOT/tests/run/mn_threads.py" >/dev/null 2>&1; then
+        echo "  mn_threads: 编译失败"; rc=1
+    else
+        "$b" > "$PERF_TMP/mn.m1.out" 2>&1
+        PYADAMAS_VT_M=3 "$b" > "$PERF_TMP/mn.m3.out" 2>&1 & local pid=$!
+        sleep 0.15
+        n=$(ls "/proc/$pid/task" 2>/dev/null | wc -l)
+        wait "$pid" 2>/dev/null
+        echo "  M=3 线程数: $n（期望 ≥3）"
+        if [ "$n" -lt 3 ]; then echo "  worker M 未启动"; rc=1; fi
+        if ! diff -q "$PERF_TMP/mn.m1.out" "$PERF_TMP/mn.m3.out" >/dev/null; then
+            echo "  M=3 输出与 M=1 不一致"; diff "$PERF_TMP/mn.m1.out" "$PERF_TMP/mn.m3.out" | head -6; rc=1
+        else echo "  M=3 输出与 M=1 一致"
+        fi
+    fi
+    record "mn_skeleton" "$(timer_end "$t0")" "$rc" "PYADAMAS_VT_M=3（线程数 + 输出一致）"
+    return 0
+}
+
 # ── 闸门 7：工作区干净检查 ──────────────────────────────────────
 gate_git() {
     local t0 rc=0 out n=0
@@ -518,6 +544,7 @@ case "$MODE" in
         gate_size
         gate_win64
         gate_avx512
+        gate_mn
         ;;
     full)
         gate_build
@@ -526,6 +553,7 @@ case "$MODE" in
         gate_size
         gate_win64
         gate_avx512
+        gate_mn
         gate_bench_modes
         gate_vect
         gate_git
