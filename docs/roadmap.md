@@ -6,13 +6,13 @@
 
 ## 现状（0.72x）
 
-流水线 `源码 → 词法 → AST → lambda 脱糖 → 类型检查 → IR → x86-64 汇编 → 可执行文件` 已打通；语言面、标准库覆盖与已知差异以 [language.md](language.md)、[compatibility.md](compatibility.md)、[stdlib-gaps.md](stdlib-gaps.md) 为准，本页不重复维护能力清单。
+流水线 `源码 → 词法 → AST → lambda 脱糖 → 类型检查 → IR → x86-64 汇编 → 可执行文件` 已打通；真 M:N（`PYADAMAS_VT_M`，默认 1；M=3/M=8 已进闸门、默认路径长跑 0/300）与 AVX-512 8-lane（整数 matmul −34%、浮点 map −16%）已落地；语言面、标准库覆盖与已知差异以 [language.md](language.md)、[compatibility.md](compatibility.md)、[stdlib-gaps.md](stdlib-gaps.md) 为准，本页不重复维护能力清单。
 
 **版本与仓库**：CHANGELOG 顶格 **0.780**（编译器版本由 CMake 从 CHANGELOG 首条推导，见 `CMakeLists.txt` 的 `PYADAMAS_VERSION`）；HEAD 见 `git log -1`（0.728 开发速度提交；0.724/0.725 的增量已在 CHANGELOG 0.726 条目说明）。根 CHANGELOG 现有 254 个版本条目（0.450–0.780；0.724/0.725 是两次文档/量测提交，未单列），**0.559–0.632 断档**（2026-11-26 文件回退中丢失，只留 `git log` 与 refactor-plan）。
 
-**本轮闸门实测**（2026-11-27，`bash tools/checkall.sh --quick --jobs 8`，HEAD `8099cc5`）：全部 PASS —— 冷构建 257s（cmake -j4）；随后 `--quick` 全绿：增量构建 0.29s、套件 **603 ran ok / 0 失败**（46.83s）、difftest **546 用例 / 0 不一致**（29.79s）、`check_size` 通过（4.19s），TOTAL 1:21.10；耗时随机器浮动。`ctest` 9 项（pyadamas_suite / opt_levels / cache_race / pkg_sha256 / pkg / progcache / check_imports / gc_conservative / traceback_lines），最近记录 9/9。
+**本轮闸门实测**（2026-11-29，0.780 树，`bash tools/checkall.sh --quick --jobs 8`）：全部 PASS —— 套件 **614 ran ok / 0 失败**（48.43s）、difftest **557 用例 / 0 不一致**（30.45s）、check_size 通过（4.5s）、win64_target（Wine 12 例逐字节一致）、avx512_vect（matmul −34% / avx512f_map −16%）、mn_skeleton（M=3 与 M=8 五用例 + mn_stress 一致），TOTAL 1:30.51；全量 clean build 129.4s（0.729 基线 170.0s，累计 −23.9%）。`ctest` 9 项，最近记录 9/9。
 
-**用例与前端基线**：`tests/run` 550、`tests/fail` 103、`tests/strict` 22、`tests/modules` 51 个目录（`ls` / `find` 实测）。注意套件里的 606 是 `run_tests.sh` 自身口径（含 modules 等），与单独 `ls` 的 547/103 不是同一口径，别混用。前端基线（2026-11-27，`bash tools/frontend_baseline.sh`，CPython 3.14 标准库 626 个 `.py`）：syntax **626/626**、default **507/626**、old **509/626**、imports **173/626**（与 CHANGELOG 0.66x 的记录逐项相同；文件数与 CPython 版本会变，引用必须带脚本与日期）。
+**用例与前端基线**：`tests/run` **558**、`tests/fail` **109**、`tests/strict` **23**、`tests/modules` 51 个目录（2026-11-29 `ls` 实测）。注意套件里的 614 是 `run_tests.sh` 自身口径（含 modules 等），与单独 `ls` 的 558/109 不是同一口径，别混用。前端基线（2026-11-27，`bash tools/frontend_baseline.sh`，CPython 3.14 标准库 626 个 `.py`）：syntax **626/626**、default **507/626**、old **509/626**、imports **173/626**（与 CHANGELOG 0.66x 的记录逐项相同；文件数与 CPython 版本会变，引用必须带脚本与日期）。
 
 **运行时与优化现状**（契约细节见对应文档）：
 
