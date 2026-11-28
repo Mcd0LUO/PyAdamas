@@ -134,7 +134,7 @@
 
 ## 当前状态
 
-当前状态（对应 CHANGELOG **0.775**）：流水线 `源码 → 词法 → AST → lambda 脱糖 → 类型检查 → IR → x86-64 汇编 → 可执行文件` 已打通。语言面/类型规则见 [language.md](language.md)，标准库覆盖见 [stdlib-gaps.md](stdlib-gaps.md)，逐版本变更见 [CHANGELOG.md](../CHANGELOG.md)。
+当前状态（对应 CHANGELOG **0.776**）：流水线 `源码 → 词法 → AST → lambda 脱糖 → 类型检查 → IR → x86-64 汇编 → 可执行文件` 已打通。语言面/类型规则见 [language.md](language.md)，标准库覆盖见 [stdlib-gaps.md](stdlib-gaps.md)，逐版本变更见 [CHANGELOG.md](../CHANGELOG.md)。
 
 验证现状（2026-11-27 在本仓库 HEAD 上实跑；耗时随机器浮动，不写死）：
 

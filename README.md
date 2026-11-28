@@ -177,7 +177,7 @@ bash tools/checkall.sh --quick --jobs 8      # 一键闸门：构建 + 套件 + 
 /tmp/run_diff.prog --pyadamas build/dev/pyadamas --cpython python3 --seeds 3   # 默认 840 个程序
 ```
 
-本轮闸门记录（2026-11-29，0.775 树，`bash tools/checkall.sh --quick --jobs 8`）：套件 **613 ran ok / 0 失败**、difftest **556 个用例 / 0 不一致**、check_size **PASS**、win64_target **PASS**、avx512_vect **PASS**、mn_skeleton **PASS**（M=3/M=8 两档一致）（TOTAL 1:33.33）。0.775：M:N 验证轮——ASan 单用例（220_vthread/net_vthread/228_vthread_drain/mn_stress）无报告、`ctest` **9/9**。clean build 未重测（本轮未改代码，沿用 0.774 同树 **129.4 s**）。`ctest --preset dev` 9/9：pyadamas_suite / opt_levels / cache_race / pkg_sha256 / pkg / progcache / check_imports / gc_conservative / traceback_lines。
+本轮闸门记录（2026-11-29，0.776 树，`bash tools/checkall.sh --quick --jobs 8`）：套件 **613 ran ok / 0 失败**、difftest **556 个用例 / 0 不一致**、check_size/win64_target/avx512_vect PASS、mn_skeleton PASS（M=3/M=8 两档一致）（TOTAL 1:29.90）。0.776：M=8 残余偶发收敛——busy 计数递减挪到死亡清理之后；mn_stress M=8 默认 **0/200**、NOPOOL=1 **0/150**。clean build 未重测（运行期调度小改，沿用 0.774 同树 **129.4 s**）。`ctest --preset dev` 9/9。
 
 前端鲁棒性基线必须用脚本现测，数字带日期：`bash tools/frontend_baseline.sh`（2026-11-27，CPython 3.14 标准库 626 个 `.py`）实测 syntax 626/626、default 507/626、old 509/626、imports 173/626。历次口径（0.158 起的 596 文件集、更早的 CPython 3.11 语料等）与明细见 [docs/compatibility.md](docs/compatibility.md)；不同 CPython 版本/文件集不可直接比较。
 

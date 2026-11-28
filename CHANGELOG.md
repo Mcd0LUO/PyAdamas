@@ -6,6 +6,19 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.776] - 2026-11-29
+
+> **M=8 残余偶发进一步收敛：把「忙碌计数递减」挪到死亡清理之后（清理里的 `pa_rc_dec`
+> 可能跑用户 finalizer，属于用户代码，应计入 drain 判定）；`mn_stress` M=8 压测
+> 默认 **0/200**、`PYADAMAS_VT_NOPOOL=1` **0/150**（修前 0.5%）。**
+>
+> - 改动：调度循环 `vt_do_swap` 返回后不再立刻 `vt_busy--`，而是先做 DEAD 清理
+>   （持 GIL 还栈 + `pa_rc_dec`），清理完再递减；这样 drain/`pa_vt_shutdown` 不会在
+>   某个 M 还在跑 finalizer 时提前认为「全部空闲」。
+> - 实测：默认 M=8 200 次 0 失败；NOPOOL=1 150 次 0 失败（此前为 1/200 与 1/80 量级）。
+> - 验证：套件 613-0、difftest 556-0、check_size/win64_target/avx512_vect PASS、mn_skeleton PASS
+>   （M=3 与 M=8 两档一致）；TOTAL 1:29.90。
+
 ## [0.775] - 2026-11-29
 
 > **M:N 验证轮：ASan 单用例（220_vthread/net_vthread/228_vthread_drain/mn_stress）全部无报告、
