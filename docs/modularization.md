@@ -400,3 +400,11 @@ expr_ops 与 compare_ops 共用）；`stmt_forms.cpp` 的 import/cimport 语句�
 | `src/backend/ops.cpp` | 1064 | `ops_cmp.cpp`（415 行：emit_truth/gen_cmp/gen_cmp_fp/gen_convert/fp_temp_op_ok） | **663** |
 
 纯搬迁、无行为改动；`gen_eh_*` 留在 ops.cpp。
+
+## 6.19 0.762 拆分：lower/expr_assign.cpp → expr_assign_target.cpp
+
+| 原文件 | 拆分前 | 拆出 | 拆分后 |
+|---|---|---|---|
+| `src/lower/expr_assign.cpp` | 1055 | `expr_assign_target.cpp`（406 行：`Lowerer::assign_to`） | **660** |
+
+纯搬迁、无行为改动；`Lowerer::expr` 留在原文件。

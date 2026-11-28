@@ -6,6 +6,15 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.762] - 2026-11-29
+
+> **模块化第十批：`lower/expr_assign.cpp` 拆出 `expr_assign_target.cpp`（赋值目标处理），1055 → 660 行。**
+>
+> - `Lowerer::assign_to`（406 行：名字/下标/属性/解包等赋值目标）搬到
+>   `src/lower/expr_assign_target.cpp`；`expr_assign.cpp` 只留 `Lowerer::expr`（645 行）。
+> - 纯搬迁、无行为改动；CMake 注册新文件。
+> - 验证：套件/difftest/check_size/win64/avx512/mn 全绿，数字见 README。
+
 ## [0.761] - 2026-11-29
 
 > **M:N 闸门扩展：`gate_mn` 在 `PYADAMAS_VT_M=3` 下新增 net_vthread / net_udp_vthread 两个混合用例，

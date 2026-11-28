@@ -100,6 +100,7 @@ set(PYADAMAS_SOURCES
   src/lower/match.cpp
   src/lower/expr.cpp
   src/lower/expr_assign.cpp
+            src/lower/expr_assign_target.cpp
   src/lower/expr_ops.cpp
   src/lower/compare_ops.cpp
   src/lower/expr_container.cpp
