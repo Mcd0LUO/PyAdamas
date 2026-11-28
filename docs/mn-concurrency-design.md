@@ -35,6 +35,15 @@ rq / timers / id），代码里通过宏 `vt_current/vt_sched/vt_rq/vt_timers` �
 - 闸门 `mn_skeleton`：`PYADAMAS_VT_M=3` 起 3 线程、输出与 M=1 逐字节一致。
 - 下一步（P1.b）：共享 run queue + 执行期间持 GIL、`vt_block` 放锁、worker 调度循环；
   再之后才是 P2 per-M 堆。
+### P1.b 实施清单（下一轮）
+
+1. **GIL 不变量**：M>1 时，vthread 执行用户代码期间持有 `vt_gil`；`pa_vt_spawn`/`join`/`sleep`/`chan`/`wait_fd` 都在持锁下改调度结构。M=1 时 `gil_lock/unlock` 是空操作，零变化。
+2. **切换放锁**：`vt_block`/`vt_finish` 保存全局水位后 `gil_unlock()` 再 `vt_do_swap` 到本 M 调度器；调度器切回 vthread 前 `gil_lock()`。任一时刻只有一个 M 在跑用户代码。
+3. **调度循环**：入口取锁；全局 run queue 用 `vt_q_lock` 保护，`rq_push` 广播 `vt_q_cond`。无活时按需处理本 M 定时器（到期 push 回全局队列）、M0 处理全局 poll 集（fd 等待），否则 `pthread_cond_timedwait` 空转（2ms）等待；M>1 不再 panic 死锁检测。
+4. **poll 归属**：fd 等待集仍全局一份，只有 M0 的调度循环调用 `vt_poll_ready`；为免与正在执行的 M 竞争 poll 数组，M0 持 GIL 轮询且单次等待上限 2ms，其它 M 有间隙推进。
+5. **shutdown**：root drain 后置 `vt_stop`、广播两个条件变量、释放 GIL 再 `pthread_join` worker。
+6. **验收**：M=1 套件/difftest 逐位不变；`PYADAMAS_VT_M=2/4` 下 vthread/sleep/chan/net 混合用例输出与 M=1 一致（可排序后比较）且无死锁；`mn_skeleton` 断言线程数；新增 `PYADAMAS_VT_TRACE=1` 打印执行过 vthread 的 M id，gate 断言出现 ≥2 个 M。
+
 ## 2. 两条路线对比
 
 | | A. GIL 形态（先做） | B. per-M 隔离堆（后做） |

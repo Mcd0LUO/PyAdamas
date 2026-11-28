@@ -6,6 +6,20 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.755] - 2026-11-29
+
+> **文档轮：真 M:N P1.b 实施方案 + Win64 LLP64 根因分析归档（无编译产物变化）。**
+>
+> - `docs/mn-concurrency-design.md` 补「P1.b 实施清单」：GIL 不变量（用户代码运行期间持锁）、
+>   `vt_block`/`vt_finish` 切换前放锁、调度循环取锁与空闲等待、全局 run queue（`vt_q_lock`）、
+>   定时器/fd 在 M>1 下的归属（M0 poll、每 M 定时器）、多 M shutdown drain，以及
+>   「M=1 全路径零变化」的硬门槛与验收方法。
+> - `docs/targets.md` 补 Win64 剩余用例的根因：`107_cstruct_byval`/`108_structabi` 等是
+>   **LLP64（long=32 位）与 LP64 差异**——`.cpya` 按 LP64 声明（如 `ldiv_t` 两个 8 字节字段），
+>   与 mingw 编出的 16 字节约定不符；修法是让 cimport 类型宽度/结构布局按目标 ABI 取值
+>   （`long`/`unsigned long`/`size_t` 等），而不是在 ABI 适配层硬编码。
+> - 本轮**不改代码**：按 AGENTS.md §2「只改文档」纪律，不重跑套件；工作区除文档/CHANGELOG 外无变化。
+
 ## [0.754] - 2026-11-29
 
 > **模块化第七批：`method.cpp` 再拆出 `method_super.cpp`（super() 降级），912 → 789 行。**

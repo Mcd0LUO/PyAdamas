@@ -110,3 +110,15 @@ error: target 'x86_64-win64' 目前只支持 -c/--compile-only（产出 COFF 对
 - **下一步（目标链「win平台target可用性修复」继续）**：① 用 mingw 构建一个
   `rt_win_min`（stdout/exit/int/str/RC 核心），打通 hello world 级 `.exe`；② 逐步扩到容器/
   traceback；③ `-c` 支持把全部模块对象输出到目录（`--out-dir`）；④ CI 里跑交叉汇编闸门。
+
+## 7. Win64 结构体剩余用例的根因（0.755 分析）
+
+`107_cstruct_byval`/`108_structabi`/`324_struct` 在 Wine 下仍不一致，根因不是寄存器分配，而是
+**LLP64 与 LP64 的 C 类型宽度差异**：Windows 的 `long`/`unsigned long` 是 32 位，而 `.cpya` 的
+结构体/函数声明按 LP64 写（例如 `ldiv_t` 两个字段都声明成 PyAdamas `int`=8 字节，C 侧实际是
+两个 4 字节字段，整个结构 8 字节而非 16 字节），于是“结构大小/返回类”判断整体错位。
+
+正确修法（下一轮）：让 cimport 的类型宽度与结构布局 **按目标 ABI 取值**——`long`/`unsigned long`/
+`size_t`/`intptr_t` 等在 win64 下取 4/8 字节并映射到对应 CKind，`.cpya` 里的 `int` 保持
+PyAdamas 语义但 C 边界的 `long` 明确按平台解释；不要在 ABI 适配层（cffi/寄存器放置）硬编码。
+`368_cimport_fixed_width` 的 u64 截断同源（测试的 C 声明里混用 `long` 宽度）。
