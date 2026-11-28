@@ -376,3 +376,11 @@ expr_ops 与 compare_ops 共用）；`stmt_forms.cpp` 的 import/cimport 语句�
 | `src/driver/build.cpp` | 1166 | `build_manifest.h`（59 行：`Manifest` + 声明）+ `build_manifest.cpp`（226 行：读写/失效判定） | **952** |
 
 纯搬迁、无行为改动；清单格式与「字段缺失/版本不符即判定失效、保守重编」语义不变。
+
+## 6.16 0.754 拆分：method.cpp → method_super.cpp
+
+| 原文件 | 拆分前 | 拆出 | 拆分后 |
+|---|---|---|---|
+| `src/lower/method/method.cpp` | 912 | `method_super.cpp`（133 行：`lower_super_call`）+ `method_internal.h`（共享 `mi_block_offset`） | **789** |
+
+纯搬迁、无行为改动。

@@ -6,6 +6,15 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.754] - 2026-11-29
+
+> **模块化第七批：`method.cpp` 再拆出 `method_super.cpp`（super() 降级），912 → 789 行。**
+>
+> - `Lowerer::lower_super_call`（124 行）搬到 `src/lower/method/method_super.cpp`（133 行）；
+>   跨文件共享的 `mi_block_offset` 去 static 并声明进 `lower/method/method_internal.h`。
+> - 纯搬迁、无行为改动；CMake 注册新文件。
+> - 验证：套件/difftest/check_size/win64/avx512/mn 全绿，数字见 README。
+
 ## [0.753] - 2026-11-29
 
 > **模块化第六批：`build.cpp` 拆出 `build_manifest.cpp/.h`（增量缓存清单读写），
