@@ -162,3 +162,10 @@ P2 建议顺序（每步以「套件 616 + difftest 559 + mn_skeleton(M=3/M=8) �
 2. temp 栈/RC 内联路径所需全局（`temp_len/temp_cap/temp_stack`，生成代码直接引用）→ 先经「每 M 上下文指针」间接化，再 TLS；
 3. GC 标记/增量状态、池（`leaf page`/`list inline`）→ 停世界 + per-M 池缓存；
 4. 根表/异常上下文 → per-M 注册；最后才允许 vthread 钉 M 跑 CPU 并行。
+
+### P2 第 1 步白名单（0.787 实测）
+
+`rt_diag.c` 的全局里，**只有 `pa_diag_rc_on` 被生成代码直接引用**（backend 2 个文件），
+其余（`pa_diag_temp`/`pa_diag_rc_alloc`/`pa_diag_rc_free`/`pa_diag_check_use`/`pa_diag_snapshot`/
+`pa_debug_lookup_pc`/`pa_exc_trace_*`）只被运行期 C 使用，可安全 TLS 化。
+第 1 步范围：先 TLS 化这 8 个；`pa_diag_rc_on` 走「每 M 上下文指针间接化」之后再动（与 temp 栈同批）。

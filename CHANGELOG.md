@@ -6,6 +6,19 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.787] - 2026-11-29
+
+> **P2 第 1 步白名单实测：`rt_diag.c` 仅 `pa_diag_rc_on` 被生成代码引用，其余 8 个诊断计数器可
+> 直接 TLS 化；本轮无代码变化。**
+>
+> - 方法：对 `rt_diag.c` 的全局符号在 `src/backend/` 全量检索引用。结果：仅 `pa_diag_rc_on`（2 个
+>   backend 文件，生成代码 rip-relative 访问）；`pa_diag_temp`/`pa_diag_rc_alloc`/`pa_diag_rc_free`/
+>   `pa_diag_check_use`/`pa_diag_snapshot`/`pa_debug_lookup_pc`/`pa_exc_trace_alloc|free|move` 均只被
+>   运行期 C 使用。
+> - 结论：P2 第 1 步 = TLS 化这 8 个；`pa_diag_rc_on` 与 temp 栈同批走「每 M 上下文指针」
+>   间接化，避免直接改生成代码的寻址方式。
+> - 本轮只改文档。
+
 ## [0.786] - 2026-11-29
 
 > **P2（per-M 隔离堆）启动盘点：统计运行期可变全局规模并给出 TLS 化顺序；本轮无代码变化。**
