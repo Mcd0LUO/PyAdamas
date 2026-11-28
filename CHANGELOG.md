@@ -6,6 +6,17 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.786] - 2026-11-29
+
+> **P2（per-M 隔离堆）启动盘点：统计运行期可变全局规模并给出 TLS 化顺序；本轮无代码变化。**
+>
+> - 实测（`static` 声明行数，含函数定义行）：`rt_core.c` **213**、`rt_vthread.c` 71、`rt_list.c` 46、
+>   `rt_str.c` 38、`rt_exc.c` 15、`rt_eh.c` 7；`rt_core.c` 可变全局类型分布：`int64_t` 45、`int` 30、
+>   `size_t` 17、指针/RC 12+（其中 3 个已是 `__thread`、3 个 leaf page 池）。
+> - 归档 `docs/mn-concurrency-design.md`：P2 分四步（诊断计数器 → temp 栈/RC 内联全局经上下文指针
+>   间接化 → GC 状态/池 → 根表/异常上下文），每步以套件 616 + difftest 559 + mn_skeleton 全绿为门槛。
+> - 本轮只改文档。
+
 ## [0.785] - 2026-11-29
 
 > **网络 C 库补 `net.getsockname_host(fd)`（getsockname + inet_ntop，本端 IPv4）。**

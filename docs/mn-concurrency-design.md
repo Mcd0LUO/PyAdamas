@@ -143,3 +143,22 @@ rq / timers / id），代码里通过宏 `vt_current/vt_sched/vt_rq/vt_timers` �
 - 默认 M=8：`mn_stress` 连续 **300 次 0 失败**（0.776 修复后）；
 - 诊断模式 `PYADAMAS_VT_NOPOOL=1`：200 次 1 次失败（非正式路径，保留作定位工具）；
 - 结论：P1.b（GIL + 全局 run queue + worker 执行 vthread）默认路径已可用于后续 P2；剩余极低频问题记录在案。
+
+### P2 启动数据（0.786 实测盘点）
+
+| 文件 | `static` 声明行数（含函数） |
+|---|---|
+| `runtime/rt_core.c` | 213 |
+| `runtime/rt_vthread.c` | 71 |
+| `runtime/rt_list.c` | 46 |
+| `runtime/rt_str.c` | 38 |
+| `runtime/rt_exc.c` | 15 |
+| `runtime/rt_eh.c` | 7 |
+
+`rt_core.c` 里可变全局的类型分布：`int64_t` 45、`int` 30、`size_t` 17、指针/RC 12+（含 3 个已是 `__thread` 的变量、3 个 leaf page 池全局）。
+P2 建议顺序（每步以「套件 616 + difftest 559 + mn_skeleton(M=3/M=8) 全绿」为门槛）：
+
+1. 只读/诊断类（`rt_diag` 计数器）→ TLS；
+2. temp 栈/RC 内联路径所需全局（`temp_len/temp_cap/temp_stack`，生成代码直接引用）→ 先经「每 M 上下文指针」间接化，再 TLS；
+3. GC 标记/增量状态、池（`leaf page`/`list inline`）→ 停世界 + per-M 池缓存；
+4. 根表/异常上下文 → per-M 注册；最后才允许 vthread 钉 M 跑 CPU 并行。
