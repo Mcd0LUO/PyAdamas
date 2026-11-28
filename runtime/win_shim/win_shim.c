@@ -84,7 +84,7 @@ unsigned getppid(void) { return 0; }
 
 /* ── environ：走 CRT 的 __p__environ ─────────────────────────────── */
 char** pa_win_environ(void) {
-    extern char*** __p__environ(void);
+    __declspec(dllimport) extern char*** __p__environ(void);
     return *__p__environ();
 }
 

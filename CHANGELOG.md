@@ -6,6 +6,17 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.782] - 2026-11-29
+
+> **Win64 垫片小修：`win_shim.c` 的 `__p__environ` 声明补 `__declspec(dllimport)`，消除 mingw
+> 「redeclared without dllimport attribute」警告；win64_target 闸门与全套件全绿。**
+>
+> - 改动：`runtime/win_shim/win_shim.c` 中 `extern char*** __p__environ(void);` →
+>   `__declspec(dllimport) extern char*** __p__environ(void);`（与服务端 DLL 导入语义一致，避免链接/
+>   运行期取址走错路径）。
+> - 验证：`tools/check_win64_target.sh` PASS（asm 8 + build -c 3 + PE32+ 链接 + Wine 12 例逐字节一致）；
+>   套件 614-0、difftest 557-0、其余闸门 PASS；TOTAL 1:30.58。
+
 ## [0.781] - 2026-11-29
 
 > **roadmap 数字刷新（0.780 树）：套件 614-0、difftest 557-0、clean build 129.4 s、
