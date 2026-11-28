@@ -34,6 +34,7 @@ set(PYADAMAS_SOURCES
   src/driver/util.cpp
   src/driver/link.cpp
   src/driver/build.cpp
+  src/driver/link_win64.cpp
   src/driver/build_cache.cpp
   src/driver/program_opts.cpp
   src/driver/progcache.cpp
@@ -246,6 +247,24 @@ add_custom_command(
 )
 add_custom_target(pyadamas_rt ALL DEPENDS "${PYADAMAS_RT_OBJ}")
 
+# ── Win64 最小运行期（0.739）─────────────────────────────────────────
+# 有 mingw 交叉工具链时构建 rt_win_min.o（hello-world 级：打印/静态字符串/
+# 空 RC/GC 生命周期），供 `--target=win64` 链接 .exe。缺工具链时该目标不存在，
+# 编译器在链接时会给出明确错误（见 driver/build.cpp）。
+find_program(PYADAMAS_WIN64_CC NAMES x86_64-w64-mingw32-gcc)
+if(PYADAMAS_WIN64_CC)
+  set(PYADAMAS_RT_WIN_MIN_OBJ "${CMAKE_BINARY_DIR}/rt_win_min.o")
+  add_custom_command(
+    OUTPUT "${PYADAMAS_RT_WIN_MIN_OBJ}"
+    COMMAND "${PYADAMAS_WIN64_CC}" -O2 -Wall -Wextra -Werror
+            -c "${CMAKE_SOURCE_DIR}/runtime/win_min/rt_win_min.c"
+            -o "${PYADAMAS_RT_WIN_MIN_OBJ}"
+    DEPENDS "${CMAKE_SOURCE_DIR}/runtime/win_min/rt_win_min.c"
+    COMMENT "Building pyadamas win64 minimal runtime"
+    VERBATIM)
+  add_custom_target(pyadamas_rt_win_min ALL DEPENDS "${PYADAMAS_RT_WIN_MIN_OBJ}")
+endif()
+
 # 插桩版运行时：给 `--asan` 用。
 #
 # 默认的 rt.o 不带任何 sanitizer 插桩，于是**运行时内部**（RC/GC/列表/
@@ -346,6 +365,11 @@ endif()
 target_compile_definitions(pyadamas PRIVATE
   PYADAMAS_RT_ASAN_OBJ="${PYADAMAS_RT_ASAN_OBJ}"
   PYADAMAS_RT_DEBUG_OBJ="${PYADAMAS_RT_DEBUG_OBJ}")
+if(PYADAMAS_WIN64_CC)
+  target_compile_definitions(pyadamas PRIVATE
+    PYADAMAS_RT_WIN64_MIN_OBJ="${PYADAMAS_RT_WIN_MIN_OBJ}"
+    PYADAMAS_WIN64_CC="${PYADAMAS_WIN64_CC}")
+endif()
 target_include_directories(pyadamas PRIVATE src "${CMAKE_CURRENT_BINARY_DIR}")
 target_compile_options(pyadamas PRIVATE -Wall -Wextra)
 

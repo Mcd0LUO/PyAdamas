@@ -1,0 +1,61 @@
+// driver/link_win64.cpp —— Win64 目标链接（0.739，从 build.cpp 拆出）
+//
+// 非 SysV 目标（x86-64 Win64）的链接：交叉 gcc + 最小 Windows 运行期
+// （rt_win_min.o）。ELF 链接路径（direct ld / cc）不适用于 PE/COFF，所以
+// 单独成 TU；缺运行期对象时明确报错，不回退到 ELF 链接器。
+#include "driver/link_win64.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+#include "common/pa_format.h"
+#include "common/target_abi.h"
+#include "driver/build.h"
+#include "driver/util.h"
+
+namespace pyadamas {
+
+bool link_win64_program(Program& p, const std::string& output) {
+    std::vector<std::string> objs;
+    objs.reserve(p.order.size() + 1);
+    for (auto* u : p.order) objs.push_back(u->obj_path);
+
+    const char* env_rt = std::getenv("PYADAMAS_WIN64_RT");
+    std::string rt_obj;
+    if (env_rt != nullptr && *env_rt != '\0') rt_obj = env_rt;
+#if defined(PYADAMAS_RT_WIN64_MIN_OBJ)
+    if (rt_obj.empty()) rt_obj = PYADAMAS_RT_WIN64_MIN_OBJ;
+#endif
+    if (rt_obj.empty() || !std::filesystem::exists(rt_obj)) {
+        std::fprintf(stderr,
+                     "error: target '%s' 缺少 Win64 运行期对象；\n"
+                     "       先构建 rt_win_min.o（需要 x86_64-w64-mingw32-gcc），\n"
+                     "       或设 PYADAMAS_WIN64_RT 指向它。\n",
+                     target_abi().name);
+        return false;
+    }
+
+    const char* env_cc = std::getenv("PYADAMAS_CROSS_CC");
+    std::string cc;
+#if defined(PYADAMAS_WIN64_CC)
+    cc = (env_cc != nullptr && *env_cc != '\0') ? std::string(env_cc) : std::string(PYADAMAS_WIN64_CC);
+#else
+    cc = (env_cc != nullptr && *env_cc != '\0') ? std::string(env_cc)
+                                                 : std::string("x86_64-w64-mingw32-gcc");
+#endif
+
+    std::string cmd = pa_format("{} -o {}", cc, shell_quote(output));
+    for (const auto& o : objs) cmd += " " + shell_quote(o);
+    cmd += " " + shell_quote(rt_obj);
+    for (auto& l : p.link_args) cmd += " " + shell_quote(l);
+    if (std::system(cmd.c_str()) != 0) {
+        std::fprintf(stderr, "error: win64 link failed\n       command: %s\n", cmd.c_str());
+        return false;
+    }
+    return true;
+}
+
+}  // namespace pyadamas

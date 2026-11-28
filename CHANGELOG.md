@@ -6,6 +6,24 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.739] - 2026-11-29
+
+> **Win64 从「对象级可用」推进到「链接 + Wine 实跑」：新增 `rt_win_min` 最小运行期，**
+> **01/02/03/05/06 五个基础用例在 Wine 下 stdout 与 expect 逐字节一致。**
+>
+> - `runtime/win_min/rt_win_min.c`：打印（str/i64/f64/bool/none/sep/end；float 用最短往返
+>   近似 CPython repr）、静态字符串表、`str_concat` / `str_from_i64/f64/bool/none` /
+>   `fmt_i64/str/f64`（无 spec 常见路径）/ 下标与比较、基础 RC（静态永生、堆字符串归零释放），
+>   构造期把 stdout/stderr 切二进制模式（消掉 Windows CRLF，保证与 Linux 逐字节一致）。
+> - CMake 检测到 `x86_64-w64-mingw32-gcc` 时自动构建 `rt_win_min.o` 并把路径编进编译器；
+>   `build --target=win64` 用交叉 gcc + 最小运行期链接 PE32+ .exe；`run --target=win64` 自动
+>   用 wine 启动；缺运行期对象时明确报错（不会静默产 ELF）。
+> - `tools/check_win64_target.sh` 扩展：asm 8 例 → mingw as → COFF、`build -c` 3 例 COFF、
+>   链接 PE32+、有 wine 时实跑 5 个基础用例并与 `# --- expect ---` 逐字节比对、缺运行期报错断言。
+> - 限制如实记录：容器/类/异常/生成器/多数格式化未移植（链接期报未定义符号）；GC 未实现；
+>   零开销异常/CFI 在该目标仍关闭。矩阵与用法见 [docs/targets.md](docs/targets.md)。
+> - SysV 行为零变化：套件 606-0、difftest 549-0、check_size PASS；win64_target PASS。
+
 ## [0.738] - 2026-11-29
 
 > **目标链「win 平台 target 可用性修复」第一刀：`--target=win64` 达到对象级可用**

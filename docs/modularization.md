@@ -340,3 +340,13 @@ expr_ops 与 compare_ops 共用）；`stmt_forms.cpp` 的 import/cimport 语句�
 拆分需要先给类提内部头，下一批做）、`lower/method/method.cpp` 1166、
 `opt/vect_planner_loop.cpp` 1151、`driver/build.cpp` 1145、`typecheck/types.h` 1118、
 `typecheck/call_method.cpp` 1071、`ir/module.cpp` 1070。
+
+## 6.12 0.739 拆分：build.cpp → link_win64.cpp
+
+给 Win64 加链接支持后 `driver/build.cpp` 涨到 1203 行（硬限 1200），按职责拆出：
+
+| 原文件 | 拆分前 | 拆出 | 拆分后 |
+|---|---|---|---|
+| `src/driver/build.cpp` | 1203 | `src/driver/link_win64.cpp`（PE32+ 交叉链接：交叉 gcc + rt_win_min.o + 缺运行期报错，~60 行）+ `link_win64.h` | **1166** |
+
+`build.cpp` 里只留一行 `if (target != sysv) return link_win64_program(p, output);`。

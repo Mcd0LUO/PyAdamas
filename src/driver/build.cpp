@@ -1,5 +1,6 @@
 // driver/build.cpp —— 多模块解析、增量缓存、汇编与链接
 #include "driver/build.h"
+#include "driver/link_win64.h"
 #include "driver/build_cache.h"
 #include "driver/progcache.h"
 #include "driver/util.h"
@@ -577,8 +578,13 @@ bool assemble_object(const ModuleUnit& u, std::string& err) {
         // 非 ELF 目标（Win64）：汇编是 COFF 语法，宿主 as 不认识，必须交给
         // 交叉工具链。默认找 x86_64-w64-mingw32-gcc；PYADAMAS_CROSS_CC 可覆盖。
         const char* env = std::getenv("PYADAMAS_CROSS_CC");
+#if defined(PYADAMAS_WIN64_CC)
+        std::string cross = (env != nullptr && *env != '\0') ? std::string(env)
+                                                              : std::string(PYADAMAS_WIN64_CC);
+#else
         std::string cross = (env != nullptr && *env != '\0') ? std::string(env)
                                                               : std::string("x86_64-w64-mingw32-gcc");
+#endif
         cmd = pa_format("{} -c -o {} {}{}", cross, shell_quote(tmp_obj),
                         shell_quote(tmp_asm), cc_extra_flags());
     }
@@ -1068,15 +1074,9 @@ bool prepare_program(Program& p, bool emit_objects, bool entry_ir) {
 
 
 bool link_program(Program& p, const std::string& output) {
-    // 0.738：Win64 目前是**对象级**可用（汇编/COFF 目标文件），
-    // 链接需要 Windows 运行期（POSIX 实现尚未移植），明确拒绝而不是
-    // 让 ELF 链接器吐出难以理解的错误。
+    // 0.739：Win64 链接单独成 TU（driver/link_win64.cpp）。
     if (std::string_view(target_abi().name) != "x86_64-sysv") {
-        std::fprintf(stderr,
-                     "error: target '%s' 目前只支持 -c/--compile-only（产出 COFF 对象）；\n"
-                     "       链接需要 Windows 运行期（尚未移植）。\n",
-                     target_abi().name);
-        return false;
+        return link_win64_program(p, output);
     }
     // --eh-frame-hdr：运行时 traceback 用 _Unwind_Backtrace 找 FDE，
     // 可执行文件必须带 .eh_frame_hdr 索引。多数发行版默认就开，这里显式

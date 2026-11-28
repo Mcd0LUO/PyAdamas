@@ -521,6 +521,8 @@ static int cmd_build_or_run(pyadamas::Program& prog, const std::string& mode,
                             const std::string& output, const std::string& path) {
         if (!prepare_program(prog, true, false)) return 1;
 
+        const bool win_target =
+            std::string_view(pyadamas::target_abi().name) != "x86_64-sysv";
         std::string out = output;
         bool ephemeral = false;
         if (out.empty()) {
@@ -531,6 +533,7 @@ static int cmd_build_or_run(pyadamas::Program& prog, const std::string& mode,
                     return 1;
                 }
                 out = *tmp;
+                if (win_target) out += ".exe";  // wine 需要 .exe 后缀
                 ::unlink(out.c_str());
                 ephemeral = true;
             } else {
@@ -570,7 +573,9 @@ static int cmd_build_or_run(pyadamas::Program& prog, const std::string& mode,
         if (mode == "run") {
             std::string run_path = out;
             if (run_path.find('/') == std::string::npos) run_path = "./" + run_path;
-            std::string cmd = shell_quote(run_path);
+            // Win64 产物是 .exe：有 wine 时直接跑，否则明确提示。
+            std::string cmd = win_target ? "wine " : "";
+            cmd += shell_quote(run_path);
             for (auto& pa : prog_args) cmd += " " + shell_quote(pa);
             int rc = std::system(cmd.c_str());
             if (ephemeral) ::unlink(out.c_str());
