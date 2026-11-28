@@ -6,6 +6,23 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.770] - 2026-11-29
+
+> **给全局 run queue 加「重复入队」断言，抓到首个现场：M=8 + `PYADAMAS_VT_NOPOOL=1` 下
+> `[rq-dup] line=1056 vt=153 state=2` —— **channel recv 唤醒 sender** 时把已 BLOCKED 的 sender
+> 重复 push 进 run queue；同时观察到 `pthread_mutex_lock: owner == 0` 断言（GIL/队列锁被
+> 双重加锁或内存被踩）与 `vt_finish: dead vthread resumed`。**
+>
+> - 断言：M>1 时 `rq_push_at`（宏记录调用行）在 append 前线性扫描全局队列，命中同指针即
+>   打印 `[rq-dup] line=… vt=… state=…` 并 abort；M=1 路径完全不变。
+> - 现场：`line=1056` 落在 channel 收方从 `sendq` 摘下 sender、`rq_push(s)` 的路径；`state=2`
+>   是 `VT_BLOCKED`，说明该 sender 已在队列里又被推一次。下一轮要查：同一 sender 是否可能
+>   同时挂在 `sendq` 与全局 rq、或两个 recv 路径先后摘到同一个 sender（GIL 协议是否在
+>   某条 resume 路径上失效）。
+> - 另见 `PYADAMAS_VT_NOPOOL=1` 时失败率约 32%%（默认约 3%%），继续用它放大触发。
+> - 验证：套件 613-0、difftest 556-0、check_size/win64_target/avx512_vect PASS、mn_skeleton PASS
+>   （M=3 五用例一致；断言在 M=3 下未触发）。
+
 ## [0.769] - 2026-11-29
 
 > **M=8 剩余偶发的定位实验：新增 `PYADAMAS_VT_NOPOOL=1` 诊断开关；停用栈池复用后失败率

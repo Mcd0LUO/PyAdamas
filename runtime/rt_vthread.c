@@ -525,6 +525,8 @@ static void vt_ensure(void) {
 
 static void vt_block(int reason);
 
+#define rq_push(v) rq_push_at((v), __LINE__)
+
 static int64_t rq_len(void) {
     if (vt_nm <= 1) return vt_rq ? vt_rq->len : 0;
     pthread_mutex_lock(&vt_q_lock);
@@ -532,9 +534,15 @@ static int64_t rq_len(void) {
     pthread_mutex_unlock(&vt_q_lock);
     return n;
 }
-static void rq_push(PaVt* v) {
+static void rq_push_at(PaVt* v, int line) {
     if (vt_nm <= 1) { pa_list_append(vt_rq, (int64_t)v, 1); return; }
     pthread_mutex_lock(&vt_q_lock);
+    for (int64_t k = 0; k < vt_g_rq->len; ++k) {
+        if (vt_g_rq->data[k] == (int64_t)v) {
+            fprintf(stderr, "[rq-dup] line=%d vt=%lld state=%lld\n", line, (long long)v->id, (long long)v->state);
+            abort();
+        }
+    }
     pa_list_append(vt_g_rq, (int64_t)v, 1);
     pthread_cond_broadcast(&vt_q_cond);
     pthread_mutex_unlock(&vt_q_lock);
