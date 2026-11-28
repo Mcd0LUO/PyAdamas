@@ -36,7 +36,7 @@ struct dirent* readdir(DIR* d) {
     if (d->stage == 0) { d->stage = 1; strcpy(d->ent.d_name, "."); return &d->ent; }
     if (d->stage == 1) { d->stage = 2; strcpy(d->ent.d_name, ".."); return &d->ent; }
     if (d->stage == 3) return NULL;
-    if (d->stage == 2 && d->fd.cFileName[0] != '\\0') {
+    if (d->stage == 2 && d->fd.cFileName[0] != '\0') {
         snprintf(d->ent.d_name, sizeof d->ent.d_name, "%s", d->fd.cFileName);
         if (!FindNextFileA(d->h, &d->fd)) d->stage = 3;
         return &d->ent;

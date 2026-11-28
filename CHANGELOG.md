@@ -6,6 +6,21 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.768] - 2026-11-29
+
+> **M=8 并发缺陷大幅收敛：调度器「死亡清理」持 GIL（栈池/RC 共享状态）、修 win_shim
+> `cFileName[0] != '\0'` 多字符常量；M=8 循环压测失败率 3–5%% → 约 1.25%%（80 次 1 次）。**
+>
+> - 找到并修复一个真实竞态：M>1 时调度循环在 **不持 GIL** 的状态下执行死亡清理（`vt_stack_retire`
+>   还栈到全局 `vt_stack_pool` + `pa_rc_dec` 可能跑用户 finalizer），两个 M 同时动共享栈池/RC
+>   会偶发 `*** stack smashing detected ***`。现在死亡清理统一 `gil_lock()/gil_unlock()` 包住。
+> - `runtime/win_shim/win_shim.c`：`readdir()` 里 `d->fd.cFileName[0] != '\0'` 是**多字符常量**
+>   （值 0x5C00，恒真），应为 `'\0'`；修正后 Win64 目录遍历语义正确。
+> - 压测：`bash tools/mn_stress_loop.sh 80 8` → 79/80 通过（仍偶发 1 次空输出 abort，
+>   记为剩余待查；闸门继续固定 M=3）。
+> - 验证：套件 613-0、difftest 556-0、check_size/win64_target/avx512_vect PASS、mn_skeleton PASS
+>   （M=3 五用例一致）；TOTAL 见 README。
+
 ## [0.767] - 2026-11-29
 
 > **M=8 大规模压测暴露偶发并发缺陷（约 3–5%）：`mn_stress` 偶发 `*** stack smashing detected ***`
