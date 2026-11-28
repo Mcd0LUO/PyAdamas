@@ -18,7 +18,7 @@ $ cmake --preset dev && cmake --build --preset dev && ./build/dev/pyadamas run h
 832040
 ```
 
-性能对比不把倍数写死在 README：逐用例结果按日期存档在 [bench/compare/](bench/compare/)（最新一份 [RESULTS-0.480.md](bench/compare/RESULTS-0.480.md) 生成于 2026-11-24，HEAD `44ca045`；口径：Release `-O2`、每例 `--rebuild`、每种实现 5 次取最小值，机器与 Python 版本见文件头；12 个基准相对 CPython 4.63×–57.11×）。历史对照不是验收门槛，日常回归看 `tools/checkall.sh --perf` 的指令数基线，绝对耗时随机器和负载浮动。代价是类型要在编译期定下来：写了标注的变量不能改类型，`x: int = 1` 之后再 `x = "s"` 会被拒。
+性能对比不把倍数写死在 README：逐用例结果按日期存档在 [bench/compare/](bench/compare/)（最新一份 [RESULTS-0.756.md](bench/compare/RESULTS-0.756.md) 生成于 2026-11-29，HEAD `2af1629`；口径：Release `-O2`、每例 `--rebuild`、每种实现 3 次取最小值，机器与 Python 版本见文件头；12 个基准相对 CPython 6.92×–55.11×）。历史对照不是验收门槛，日常回归看 `tools/checkall.sh --perf` 的指令数基线，绝对耗时随机器和负载浮动。代价是类型要在编译期定下来：写了标注的变量不能改类型，`x: int = 1` 之后再 `x = "s"` 会被拒。
 
 类和字段也一样：布局在编译期定死，属性访问退化成一条固定偏移的 `movq`。
 
