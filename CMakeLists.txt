@@ -90,6 +90,7 @@ set(PYADAMAS_SOURCES
   src/lower/stmt_async.cpp
   src/lower/stmt_assign.cpp
   src/lower/exc.cpp
+            src/lower/exc_raise.cpp
   src/lower/delete_ops.cpp
   src/lower/module/import.cpp
   src/lower/module/import_native.cpp

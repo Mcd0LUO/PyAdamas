@@ -6,6 +6,16 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.791] - 2026-11-29
+
+> **模块化第十二批：`lower/exc.cpp` 拆出 `exc_raise.cpp`（raise 降级），1021 → 821 行。**
+>
+> - `Lowerer::lower_raise`（约 200 行）搬到 `src/lower/exc_raise.cpp`；`exc.cpp` 保留 except 匹配/
+>   try/finally/assert/零开销 try 收集。
+> - 纯搬迁、无行为改动；CMake 注册新文件。
+> - 验证：套件 616-0、difftest 559-0、check_size/win64_target/avx512_vect PASS、mn_skeleton PASS；
+>   TOTAL 1:36.32（本轮机器负载偏高）。
+
 ## [0.790] - 2026-11-29
 
 > **计划文档状态块：在 `docs/next-round-plan.md` 顶部写清 0.789 树的当前状态（真 M:N P1.b 完成、

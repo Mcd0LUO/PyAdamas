@@ -422,3 +422,11 @@ expr_ops 与 compare_ops 共用）；`stmt_forms.cpp` 的 import/cimport 语句�
 1. 抽 `opt/loop_internal.h` + `loop_cfg.cpp`：`Cfg`、`compute_dom`、`dom_has`、`numeric_ty`、`hoist_loop`、`version_bounds_loop`（纯 CFG/支配关系与循环变换，无 pass 入口）；
 2. 再搬 `optdetail` 的 licm/version_bounds/rotate 三个 pass 到 `loop_passes.cpp`；
 每步以套件 614 + difftest 557 全绿为门槛。0.783 的整段搬迁尝试因 optdetail 依赖匿名命名空间 helper 失败，已回退。
+
+## 6.21 0.791 拆分：lower/exc.cpp → exc_raise.cpp
+
+| 原文件 | 拆分前 | 拆出 | 拆分后 |
+|---|---|---|---|
+| `src/lower/exc.cpp` | 1021 | `exc_raise.cpp`（210 行：`Lowerer::lower_raise`） | **821** |
+
+纯搬迁、无行为改动；except 匹配/try/finally/assert/零开销 try 收集留在原文件。
