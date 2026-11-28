@@ -6,6 +6,19 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.783] - 2026-11-29
+
+> **模块化立项记录：`opt/loop.cpp`（1046 行）的拆分尝试因依赖耦合回退，改为「先抽公共 helper」
+> 的两步计划；本轮无代码变化。**
+>
+> - 尝试：把 `namespace optdetail`（licm/version_bounds/rotate，约 289 行）整段搬到 `loop_passes.cpp`；
+>   编译失败——`optdetail` 里的 pass 依赖文件内匿名命名空间的 `Cfg`/`compute_dom`/`dom_has`/`hoist_loop` 等；
+>   这些 helper 只被 `loop.cpp` 的 pass 使用，直接搬会重复或暴露内部结构。
+> - 决策（下轮执行）：第一步先把 `Cfg`/`compute_dom`/`dom_has`/`numeric_ty`/`hoist_loop`/`version_bounds_loop`
+>   抽到 `opt/loop_internal.h` + `loop_cfg.cpp`（纯 Cfg/支配关系，无 pass 逻辑），第二步再搬 optdetail 的
+>   三个 pass；每步以「套件 614 + difftest 557 全绿」为门槛。
+> - 本轮无代码改动：`git checkout` 回退未完成的拆分，工作区仅 CHANGELOG/docs 变化。
+
 ## [0.782] - 2026-11-29
 
 > **Win64 垫片小修：`win_shim.c` 的 `__p__environ` 声明补 `__declspec(dllimport)`，消除 mingw

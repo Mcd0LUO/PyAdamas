@@ -416,3 +416,9 @@ expr_ops 与 compare_ops 共用）；`stmt_forms.cpp` 的 import/cimport 语句�
 | `src/backend/call_rt.cpp` | 970 | `call_rt_helpers.cpp`（142 行：RtFn 实参放置与小包装发射） | **841** |
 
 纯搬迁、无行为改动；`gen_rt_args` 分派大 switch 留在原文件。
+
+## 7. 待拆分：`opt/loop.cpp`（1046 行）两步计划（0.783 立项）
+
+1. 抽 `opt/loop_internal.h` + `loop_cfg.cpp`：`Cfg`、`compute_dom`、`dom_has`、`numeric_ty`、`hoist_loop`、`version_bounds_loop`（纯 CFG/支配关系与循环变换，无 pass 入口）；
+2. 再搬 `optdetail` 的 licm/version_bounds/rotate 三个 pass 到 `loop_passes.cpp`；
+每步以套件 614 + difftest 557 全绿为门槛。0.783 的整段搬迁尝试因 optdetail 依赖匿名命名空间 helper 失败，已回退。
