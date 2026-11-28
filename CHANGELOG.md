@@ -6,6 +6,25 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.737] - 2026-11-29
+
+> **模块化第三批（lock 模块拆分）+ 真 M:N 并发设计/状态盘点（下一阶段实施基准）。**
+>
+> - `src/driver/lock.cpp` 1089 → **891** 行：纯文本解析/路径/树哈希工具（`is_hex64` /
+>   `canonical_dir` / `generic_rel` / `quote` / `parse_quoted` / `tokenize` / `field_value` /
+>   `relative_path_ok` / `json_quote` / `collect_files`）整段搬到新 TU `driver/lock_util.cpp`
+>   （237 行，含 include）+ 内部头 `driver/lock_util.h`；`lock.cpp` 用
+>   `using namespace lock_util;` 保持调用点不变，公开 API `tree_hash` 留在原文件。
+> - 新增 [docs/mn-concurrency-design.md](docs/mn-concurrency-design.md)：实测盘点 runtime
+>   **265 个可变全局**（`rt_core.c` **123 个**：分配器池/GC 增量状态/defer/roots/temp 栈；
+>   其余在 `rt_list` 18 / `rt_diag` 17 / `rt_personality` 16 / `rt_vthread` 15 / `rt_exc` 13 /
+>   `rt_eh` 11 / `rt_cpy` 11…）；对比「A. GIL 形态（低风险，先做）vs B. per-M 隔离堆
+>   （CPU 并行，后做）vs P3 共享堆原子化」三条路线，给出 P1 具体落点（`PYADAMAS_VT_M=N`、
+>   全局锁 + condvar、run queue/timer/chan/join/fd 集持锁、M0 事件循环、M=1 硬门槛）与
+>   P2 的 per-M 堆迁移顺序、跨 M 只传标量/int-only channel 的约束。
+> - 验证：构建通过、套件 **606 ran ok / 0 失败**、difftest **549-0**、check_size PASS；
+>   全量 clean build **124.7 s**（0.736 124.1 s，同噪声）。
+
 ## [0.736] - 2026-11-29
 
 > **net × vthread：阻塞等待从 1ms 轮询升级为事件驱动（调度器 poll 集），为真 M:N 打地基。**

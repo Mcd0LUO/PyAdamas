@@ -1,0 +1,82 @@
+# 真 M:N 并发 —— 尝试路线（0.737 设计，实施中）
+
+> 状态：**设计 + 状态盘点完成，实施按阶段推进**。当前运行时是 M=1 协作调度
+> （[vthread-design.md](vthread-design.md)）+ 事件驱动 fd 等待（0.736）。本文回答「M>1 怎么落地」。
+
+## 1. 现状与约束（实测盘点）
+
+- vthread 调度器：单 OS 线程、专用调度器栈（libco 式）、run queue 是 `PyAdamasList`、
+  timer/fd poll 集都是**单线程静态数组**，零锁。
+- RC/GC/分配器：全部状态是**全局静态**。`runtime/` 盘点（2026-11-29，脚本按
+  `^static` 全局与 `pa_*` 全局变量统计）：**265 个可变全局**，其中
+  `rt_core.c` **123 个**（分配器池、GC 标记/增量状态、defer 缓冲、roots、temp 栈、
+  计数器…），其余分布在 `rt_list`(18)/`rt_diag`(17)/`rt_personality`(16)/`rt_vthread`(15)/
+  `rt_exc`(13)/`rt_eh`(11)/`rt_cpy`(11) 等。
+- 生成代码对运行时是**直接调用**（RtFn → `pa_*` 符号），没有线程分派层；
+  加锁不能靠「外面包一层」，必须落在运行期实现里。
+- 结论：**真 CPU 并行 = 每 M 一份堆状态**（或 123 个全局全部原子化），这是本目标最大的
+  一块工程量；先做 GIL 形态拿到「多 OS 线程调度 + I/O 并发」，再按 per-M 堆路线推进。
+
+## 2. 两条路线对比
+
+| | A. GIL 形态（先做） | B. per-M 隔离堆（后做） |
+|---|---|---|
+| 线程安全 | 一个全局锁保护所有 VM 状态，任意时刻只有一个 M 执行 pyadamas 代码 | 每 M 独立 RC/GC/池/temp 栈；跨 M 只允许标量/共享通道 |
+| CPU 并行 | 无（仅 I/O 并发与调度重叠） | 有（vthread 钉在 M 上，各自堆内运行） |
+| 改动面 | 调度器 ~300 行 + 阻塞放锁点（sleep/chan/join/fd/net） | `rt_core` 等 265 个全局 TLS 化 + 根扫描/异常上下文 per-M + 跨 M 原语 |
+| 风险 | 低（锁序简单；套件可全绿） | 高（GC/RC 跨栈、roots、池、异常状态都要 per-M） |
+| 可验证 | 线程数/调度分布、M 线程上的 I/O 并发测试 | CPU 密集型 vthread 的加速比、跨 M 通道正确性 |
+
+## 3. 阶段计划
+
+### P1（下一轮）GIL 骨架
+
+1. `PYADAMAS_VT_M=N`（默认 1）：启动时创建 N-1 个 worker pthread，各自有独立
+   `PaVt` 调度器上下文（复用 `vt_sched_ensure` 的形态，per-M 保存）。
+2. 全局 `vt_g_lock`（mutex）+ `vt_g_cond`（condvar）：run queue、timer 链、chan 等待队列、
+   joinq、fd poll 集全部在持锁下访问；vthread 执行期间持锁，`vt_block` 放锁并等待，
+   被唤醒后重新抢锁再 resume。**任意时刻只有一个 M 跑用户代码**（与 M=1 语义一致）。
+3. fd 等待集中到 M0 的事件循环：M0 在无锁窗口 `poll(fds, timeout)`，就绪后抢锁把等待
+   vthread 推入 run queue；worker M 用 condvar 等 run queue 非空。
+4. 验收：`PYADAMAS_VT_M=4` 下 8 个 vthread 在 socketpair/TCP 上 ping-pong、sleep/chan 混用，
+   输出与 M=1 逐字一致；进程线程数 = N（用 `/proc/self/task` 或新运行期 API 断言）；
+   套件 606 + difftest 549 + ASan 单用例全绿；M=1 时零行为/零性能变化。
+
+### P2 per-M 堆（CPU 并行）
+
+1. `PA_MT` 编译模式：`rt_core` 的分配器池/GC 状态/roots/temp 栈/计数器改 `__thread`
+   （约 123 个，按用途分组逐块迁，每块迁移都跑全量套件确认 M=1 零变化）。
+2. 异常/vthread 上下文（`rt_exc`/`rt_eh`/`rt_vthread` 的 ~30 个全局）同样 per-M；
+   `pa_gc_add_roots` 支持 per-M 根表。
+3. vthread 创建时钉在某个 M（spawn 时选 M；不迁移，避免跨堆引用）；
+   `go` 出来的 vthread 在自己的 M 上跑；join 跨 M 用 condvar + 标量结果。
+4. 跨 M 只允许：int/float/bool 参数与返回值、int-only channel（per-M 无锁队列或
+   小锁）。堆对象跨 M 传入 = 编译期/运行期明确拒绝（先例：M=1 的引用纪律不变）。
+5. 验收：4 M × 每 M 8 个 CPU 密集 vthread（纯 int 计算，结果经 int channel 汇总），
+   墙钟相对 M=1 有近似线性收益；M=1 全套件零差异。
+
+### P3 共享堆 + 原子化（只有 P2 收益不足才做）
+
+`rt_core` 的 123 个全局改为原子/锁（池用 per-M 缓存 + 全局锁兜底，GC 用停世界
+（stop-the-world）+ 所有 M 在 safepoint 的协议），跨 M 堆引用合法化。工作量最大，
+作为「真的跟 Go 一样」的可选项。
+
+## 4. 关键正确性点
+
+1. **GC 停世界**：收集只能在所有其它 M 都处于「持锁释放点」（blocked/waiting）时进行；
+   P1 由 GIL 天然保证，P2 需要 per-M safepoint 协议与根表。
+2. **挂起栈扫描**：现有 `vt_all` 帧链扫描按 VT 走；per-M 后每 M 的 roots 要包含自己的
+   `vt_current/vt_rq/vt_all`，全局注册（`pa_gc_add_roots` 需线程安全登记）。
+3. **栈池**：`vt_stack_pool` 跨 M 复用要加锁（P1 持锁下天然安全；P2 每 M 独立池）。
+4. **temp 栈**：当前是每 vthread 一份指针（`temp_stack/temp_len`），由切换 save/load；
+   P2 下保持 per-vthread 即可，无需 per-M。
+5. **信号/退出**：`pa_vt_shutdown` 的 drain 语义在 M>1 时要定义「所有 M 的 run queue 都空」；
+   P1 先取「M 全部 join 后退出」的保守语义。
+
+## 5. 验证与度量
+
+- M=1：套件 606 / difftest 549 / ASan / 基准必须逐位不变（P1 的硬门槛）。
+- M>1：新增 `tests/run/mn_*.py`（仅 M>1 生效；M=1 下等价输出），用 `PYADAMAS_VT_M` 门控；
+- 线程数断言：新增运行期入口 `pa_vt_m_count()`（或 `sys` 私有属性）暴露实际 M 数；
+- CPU 并行收益（P2）：`quickbench.sh` + 手写 int 计算基准，报告 M=1/2/4 墙钟；
+- 数据竞争：P1 用 TSan 构建跑 `mn_*`（GIL 下应无报告）；P2 再评。

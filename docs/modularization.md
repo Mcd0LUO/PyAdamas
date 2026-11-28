@@ -321,3 +321,22 @@ expr_ops 与 compare_ops 共用）；`stmt_forms.cpp` 的 import/cimport 语句�
 
 下一批建议：`lower/borrow.cpp`（borrow 分析/RC 插入可拆两个 TU：分析 vs 改写）、
 `typecheck/types.h`（类型结构声明与格式化/工具函数分离）、`driver/lock.cpp`（lock 渲染 vs resolve）。
+
+## 6.11 0.737 模块化第三批（lock.cpp → lock_util.cpp）
+
+| 原文件 | 拆分前 | 拆出 | 拆分后 |
+|---|---|---|---|
+| `src/driver/lock.cpp` | 1089 | `src/driver/lock_util.cpp`（237 行，含 include）+ `src/driver/lock_util.h`（29 行内部头）：
+  | | `is_hex64` / `canonical_dir` / `generic_rel` / `quote` / `parse_quoted` / `tokenize` /
+  | | `field_value` / `relative_path_ok` / `json_quote` / `collect_files` | **891** |
+
+做法：把纯文本解析/路径工具整段搬到独立 TU，内部头只给锁模块用；`lock.cpp` 用
+`using namespace lock_util;` 保持调用点不变。`tree_hash`（公开 API）留在 `lock.cpp`，
+只调用搬走的 `collect_files`。
+
+**验收**：构建通过、套件 606-0、difftest 549-0、check_size 通过；全量 clean build 见下一条。
+
+**剩余 >1000 行文件**：`lower/borrow.cpp` 1193（单个 `BorrowPass` 类 + 匿名命名空间，
+拆分需要先给类提内部头，下一批做）、`lower/method/method.cpp` 1166、
+`opt/vect_planner_loop.cpp` 1151、`driver/build.cpp` 1145、`typecheck/types.h` 1118、
+`typecheck/call_method.cpp` 1071、`ir/module.cpp` 1070。

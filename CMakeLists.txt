@@ -42,6 +42,7 @@ set(PYADAMAS_SOURCES
   src/driver/sha256.cpp
   src/driver/manifest.cpp
   src/driver/lock.cpp
+  src/driver/lock_util.cpp
   src/typecheck/builtin_sigs.cpp
   src/syntax/parser.cpp
   src/syntax/stmt.cpp
