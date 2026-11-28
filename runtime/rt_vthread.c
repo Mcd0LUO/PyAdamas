@@ -146,7 +146,6 @@ static PaVtM* vt_this(void) { return vt_tls_m ? vt_tls_m : &vt_m0; }
 static int vt_nm = 1;                 /* M 数（1 = 现有单线程路径） */
 static int vt_m_started;              /* worker 是否已尝试启动 */
 static pthread_mutex_t vt_gil = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t vt_work = PTHREAD_COND_INITIALIZER;   /* stop 通知 */
 static pthread_cond_t vt_ready = PTHREAD_COND_INITIALIZER;  /* worker 初始化完成 */
 static int vt_stop;
 static int vt_ready_n;
@@ -154,6 +153,17 @@ static pthread_t vt_worker_tid[8];
 static PaVtM vt_worker_m[8];
 static int vt_worker_n;
 static void vt_sched_ensure(void);   /* worker 初始化期要用（定义在调度器段） */
+static void vt_sched_loop(void);     /* worker 直接跑调度循环（0.763） */
+
+/* ── P1.b（0.763）：GIL + 全局 run queue 骨架 ───────────────── */
+static PyAdamasList* vt_g_rq;
+static pthread_mutex_t vt_q_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t vt_q_cond = PTHREAD_COND_INITIALIZER;
+static void* vt_mn_roots[1];
+static int vt_trace;   /* PYADAMAS_VT_TRACE=1：每个 vthread 恢复时打印执行它的 M id */
+static void gil_lock(void) { if (vt_nm > 1) pthread_mutex_lock(&vt_gil); }
+static void gil_unlock(void) { if (vt_nm > 1) pthread_mutex_unlock(&vt_gil); }
+static PaVt* vt_root_vt;        /* M0 的 root vthread：只能由 M0 执行 */
 static PaVt* vt_all;             /* 全部存活 VT（intrusive，GC 扫描入口） */
 static int64_t vt_next_id;
 static int vt_roots_registered;
@@ -423,8 +433,8 @@ static void* vt_worker_main(void* arg) {
     vt_sched_ensure();          /* 每 M 一份调度器上下文（并入 vt_all） */
     vt_ready_n++;
     pthread_cond_signal(&vt_ready);
-    while (!vt_stop) pthread_cond_wait(&vt_work, &vt_gil);
     pthread_mutex_unlock(&vt_gil);
+    vt_sched_loop();            /* 循环内自己取/放 GIL */
     return NULL;
 }
 
@@ -482,6 +492,7 @@ static void vt_ensure(void) {
         }
 #endif
         vt_current = root;
+        vt_root_vt = root;
         root->all_next = vt_all;
         vt_all = root;
     }
@@ -492,28 +503,57 @@ static void vt_ensure(void) {
         if (n < 1) n = 1;
         if (n > 8) n = 8;
         vt_nm = n;
-        if (n > 1) vt_m_start_workers(n);
+        { const char* tr = getenv("PYADAMAS_VT_TRACE"); if (tr && tr[0] != 0 && tr[0] != 0x30) vt_trace = 1; }
+        if (n > 1) {
+            vt_g_rq = pa_list_new(8, 1);
+            vt_mn_roots[0] = (void*)&vt_g_rq;
+            pa_gc_add_roots(vt_mn_roots, 1);
+            vt_m_start_workers(n);
+            gil_lock();   /* M0（root）自此持有 GIL 跑用户代码，阻塞/退出时放锁 */
+        }
     }
 }
 
 static void vt_block(int reason);
 
-static void rq_push(PaVt* v) { pa_list_append(vt_rq, (int64_t)v, 1); }
+static int64_t rq_len(void) {
+    if (vt_nm <= 1) return vt_rq ? vt_rq->len : 0;
+    pthread_mutex_lock(&vt_q_lock);
+    int64_t n = vt_g_rq ? vt_g_rq->len : 0;
+    pthread_mutex_unlock(&vt_q_lock);
+    return n;
+}
+static void rq_push(PaVt* v) {
+    if (vt_nm <= 1) { pa_list_append(vt_rq, (int64_t)v, 1); return; }
+    pthread_mutex_lock(&vt_q_lock);
+    pa_list_append(vt_g_rq, (int64_t)v, 1);
+    pthread_cond_broadcast(&vt_q_cond);
+    pthread_mutex_unlock(&vt_q_lock);
+}
 static PaVt* rq_pop(void) {
-    if (!vt_rq || vt_rq->len == 0) return NULL;
-    return (PaVt*)(uintptr_t)list_take_at(vt_rq, 0);
+    if (vt_nm <= 1) {
+        if (!vt_rq || vt_rq->len == 0) return NULL;
+        return (PaVt*)(uintptr_t)list_take_at(vt_rq, 0);
+    }
+    pthread_mutex_lock(&vt_q_lock);
+    PaVt* v = (vt_g_rq && vt_g_rq->len > 0) ? (PaVt*)(uintptr_t)list_take_at(vt_g_rq, 0) : NULL;
+    if (v == vt_root_vt && vt_this() != &vt_m0) {
+        pa_list_append(vt_g_rq, (int64_t)v, 1);
+        v = NULL;
+    }
+    pthread_mutex_unlock(&vt_q_lock);
+    return v;
 }
 /* 被唤醒的 vthread 可能已被 wake 方 rq_push；它自己的 vt_block 循环经
    woken 检查直接返回时必须把自己从队列摘掉，否则留下幽灵条目，之后被
    rq_pop 出来「resume 正在运行/阻塞的自己」→ 自切换踩栈。 */
 static void rq_discard(PaVt* v) {
-    if (!vt_rq) return;
-    for (int64_t i = 0; i < vt_rq->len; ++i) {
-        if (vt_rq->data[i] == (int64_t)v) {
-            list_take_at(vt_rq, i);
-            return;
-        }
-    }
+    PyAdamasList* q = vt_nm <= 1 ? vt_rq : vt_g_rq;
+    if (!q) return;
+    if (vt_nm > 1) pthread_mutex_lock(&vt_q_lock);
+    for (int64_t i = 0; i < q->len; ++i)
+        if (q->data[i] == (int64_t)v) { list_take_at(q, i); break; }
+    if (vt_nm > 1) pthread_mutex_unlock(&vt_q_lock);
 }
 
 /* ── fd 就绪等待（0.736）：事件驱动让出，替代 net 的 1ms 轮询 ──
@@ -620,7 +660,7 @@ static int vt_woken(PaVt* self, int reason) {
         case VT_WAIT_SEND:
         case VT_WAIT_RECV: return self->chan_done != 0;
         case VT_WAIT_SLEEP: return vt_now_ms() >= self->wake_ms;
-        case VT_WAIT_DRAIN: return vt_rq->len == 0 && !vt_timers;
+        case VT_WAIT_DRAIN: return rq_len() == 0 && !vt_timers;
         case VT_WAIT_FD: return self->fd_ready != 0;
         default: return 1;
     }
@@ -636,7 +676,33 @@ static void vt_sched_loop(void) {
     __sanitizer_finish_switch_fiber(NULL, NULL, NULL);   /* 新生栈首次进入 */
 #endif
     for (;;) {
+        gil_lock();
+        if (vt_nm > 1 && vt_stop) { gil_unlock(); return; }
         PaVt* next = rq_pop();
+        if (!next && vt_nm > 1) {
+            /* M>1 空闲：定时器→短睡；M0 有 fd 等待→短 poll；否则 2ms 轮询。 */
+            gil_unlock();
+            if (vt_timers) {
+                int64_t now = vt_now_ms(), earliest = INT64_MAX;
+                for (PaVt* t = vt_timers; t; t = t->wait_next)
+                    if (t->wake_ms < earliest) earliest = t->wake_ms;
+                int64_t w = earliest > now ? earliest - now : 0;
+                if (w > 1) { struct timespec ts; ts.tv_sec = (time_t)(w / 1000); ts.tv_nsec = (long)(w % 1000) * 1000000L; nanosleep(&ts, NULL); }
+            } else if (VTM == &vt_m0 && vt_poll_n > 0) {
+                vt_poll_ready(2);
+            } else {
+                struct timespec ts; ts.tv_sec = 0; ts.tv_nsec = 2000000L; nanosleep(&ts, NULL);
+            }
+            gil_lock();
+            int64_t now = vt_now_ms();
+            PaVt** pp = &vt_timers;
+            while (*pp) {
+                if ((*pp)->wake_ms <= now) { PaVt* t = *pp; *pp = t->wait_next; t->wait_next = NULL; rq_push(t); }
+                else pp = &(*pp)->wait_next;
+            }
+            gil_unlock();
+            continue;
+        }
         if (!next) {
             if (vt_timers || vt_poll_n > 0) {
                 int64_t wait_ms = -1;
@@ -662,7 +728,7 @@ static void vt_sched_loop(void) {
                 }
                 continue;
             }
-            if (vt_drain_vt && vt_rq->len == 0) {
+            if (vt_drain_vt && rq_len() == 0) {
                 /* drain 完成：直接 resume 阻塞者（不入队，避免幽灵条目）。 */
                 next = vt_drain_vt;
                 vt_drain_vt = NULL;
@@ -670,6 +736,7 @@ static void vt_sched_loop(void) {
                 panic_c("deadlock: all vthreads are blocked");
             }
         }
+        if (vt_trace) fprintf(stderr, "[vt] M%d run vt%lld\n", VTM->id, (long long)next->id);
         next->state = VT_RUNNING;
         vt_current = next;
         vt_save_globals(vt_sched);
@@ -716,6 +783,7 @@ static void vt_block(int reason) {
         vt_current = vt_sched;
         vt_save_globals(self);
         vt_load_globals(vt_sched);
+        gil_unlock();
         vt_do_swap(&self->ctx, &vt_sched->ctx, vt_sched);
         /* 调度器 resume 了 self：全局水位已由 sched 的 resume 路径恢复。 */
     }
@@ -742,6 +810,7 @@ static void vt_finish(PaVt* self, PyAdamasException* esc) {
     vt_save_globals(self);
     vt_load_globals(vt_sched);
     vt_current = vt_sched;
+    gil_unlock();
     vt_do_swap(&self->ctx, &vt_sched->ctx, vt_sched);
     panic_c("vt_finish: dead vthread resumed");
 }
@@ -1097,10 +1166,11 @@ void pa_vt_shutdown(void) {
     pa_rc_dec(root);
     /* M>1：通知 worker 退出并 join（worker 空转待命，不持有运行中的 vthread）。 */
     if (vt_worker_n > 0) {
-        pthread_mutex_lock(&vt_gil);
+        pthread_mutex_lock(&vt_q_lock);
         vt_stop = 1;
-        pthread_cond_broadcast(&vt_work);
-        pthread_mutex_unlock(&vt_gil);
+        pthread_cond_broadcast(&vt_q_cond);
+        pthread_mutex_unlock(&vt_q_lock);
+        gil_unlock();   /* root 已跑完用户代码，放锁让 worker 退出 */
         for (int i = 0; i < vt_worker_n; ++i) pthread_join(vt_worker_tid[i], NULL);
         vt_worker_n = 0;
     }

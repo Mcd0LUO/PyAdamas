@@ -6,6 +6,25 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.763] - 2026-11-29
+
+> **真 M:N 落地（P1.b）：GIL 归属 + 全局 run queue + worker M 真正执行 vthread；M>1 下
+> vthread/sleep/chan/net/UDP 混合用例输出与 M=1 逐字节一致，且 `PYADAMAS_VT_TRACE=1` 可看到
+> worker M 实际执行了 vthread。**
+>
+> - 不变量：M>1 时**运行用户代码的 M 持有 `vt_gil`**；`vt_block`/`vt_finish` 切换前放锁，
+>   调度循环每次恢复 vthread 前持锁（同一 OS 线程持锁跨 swap 成立）。M=1 时 `gil_lock/unlock`
+>   是空操作，全路径零变化。
+> - 全局 run queue：M>1 时 `rq_push/pop/discard/len` 走 `vt_g_rq` + `vt_q_lock`，push 广播
+>   `vt_q_cond`；worker 空闲按定时器短睡 / M0 短 poll（2 ms）/ 否则 2 ms 轮询，不再是「空转待命」。
+> - **root 钉在 M0**：root 用 OS 主栈并绑定 M0 调度器状态，`rq_pop` 遇到 root 时非 M0 放回队列，
+>   避免 worker 执行 root 导致的调度器状态串台（M=3 下 220_vthread 曾因此段错误，修后逐字节一致）。
+> - shutdown：root 结束后置 `vt_stop`、广播 `vt_q_cond`、释放 GIL 再 join worker。
+> - `PYADAMAS_VT_TRACE=1`：恢复 vthread 时向 stderr 打印执行它的 M id（`[vt] M<n> run vt<id>`），
+>   用于验证多 M 真执行（220_vthread 在 M=3 下 M0/M1/M2 都出现过）。
+> - 验证：套件 612-0、difftest 555-0、check_size/win64_target/avx512_vect PASS；`gate_mn` 在 M=3 下
+>   mn_threads/net_vthread/net_udp_vthread 均与 M=1 逐字节一致；TOTAL 1:29.85；clean build 129.6 s。
+
 ## [0.762] - 2026-11-29
 
 > **模块化第十批：`lower/expr_assign.cpp` 拆出 `expr_assign_target.cpp`（赋值目标处理），1055 → 660 行。**

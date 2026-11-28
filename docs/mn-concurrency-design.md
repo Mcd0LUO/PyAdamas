@@ -107,3 +107,9 @@ rq / timers / id），代码里通过宏 `vt_current/vt_sched/vt_rq/vt_timers` �
 - 线程数断言：新增运行期入口 `pa_vt_m_count()`（或 `sys` 私有属性）暴露实际 M 数；
 - CPU 并行收益（P2）：`quickbench.sh` + 手写 int 计算基准，报告 M=1/2/4 墙钟；
 - 数据竞争：P1 用 TSan 构建跑 `mn_*`（GIL 下应无报告）；P2 再评。
+
+### P1.b 落地（0.763）
+
+- GIL 归属与切换放锁、全局 run queue（`vt_g_rq` + `vt_q_lock` + `vt_q_cond`）、worker 调度循环、root 钉 M0、shutdown join 全部落地；M=1 全路径零变化。
+- 验收：M=3 下 mn_threads/net_vthread/net_udp_vthread 输出与 M=1 逐字节一致；`PYADAMAS_VT_TRACE=1` 可见 M0/M1/M2 都执行过 vthread。
+- 下一步（P2）：per-M 隔离堆（`rt_core` 等全局 TLS 化 + 跨 M 只允许标量与 int channel），才能真正拿到 CPU 并行；当前 GIL 形态只提供多 OS 线程调度与 I/O/阻塞重叠。
