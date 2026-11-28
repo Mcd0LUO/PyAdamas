@@ -276,3 +276,27 @@ AsmGen 成员调用。设计决定（`docs/vect-planner-design.md`）：
 matmul/spectral_norm 汇编 md5 不变（`6eee8414…` / `58be63a7…`）、指令数在噪声内；
 闸门 369 ran ok / difftest 348/0 / check_size 通过（后续轮次随新增用例涨到
 374 ran ok / 353 用例）。
+
+## 6.9 0.733 文件规模拆分（2026-11-29，目标第一条「模块化」）
+
+按 1200 行硬限制的下一步：把贴线文件按**职责**切出独立 TU（纯移动，不改行为）。
+
+| 原文件 | 拆分前 | 拆出 | 拆分后 |
+|---|---|---|---|
+| `src/lower/exc.cpp` | 1167 | `src/lower/delete_ops.cpp`（`delete_target` + `lower_delete`，156 行） | **1021** |
+| `src/typecheck/typecheck.cpp` | 1198 | `src/typecheck/literal.cpp`（`literal_of_expr`，169 行） | **1048** |
+
+做法：脚本按函数边界整段剪切（保留原文件的 include 头部与 `namespace pyadamas` 包裹），
+新文件加入 `PYADAMAS_SOURCES`；每个新文件都是独立 TU，改它只重编 1 个 TU。
+
+**验收**：构建通过、套件 603-0、difftest 546-0、check_size 通过；全量 clean build **122.6 s**（0.732 为 122.1 s，同噪声；拆 TU 不减少总工作量，收益是「改一个文件只重编一个 TU」和给后续拆分腾空间）。
+
+**剩余 >1000 行文件**（下一批目标）：`lower/expr_ops.cpp` 1199、`lower/borrow.cpp` 1193、
+`lower/method/method.cpp` 1166、`opt/vect_planner_loop.cpp` 1151、`driver/build.cpp` 1145、
+`typecheck/stmt_forms.cpp` 1131、`typecheck/types.h` 1118、`driver/lock.cpp` 1089、
+`typecheck/call_method.cpp` 1071。
+
+下一批计划：`expr_ops.cpp` 的 `lower_cmp_single` + `lower_compare`（~415 行）搬到
+`lower/compare_ops.cpp` 前，先把静态 helper `any_desc` 提成共享小头（`lower/any_desc.h`，
+expr_ops 与 compare_ops 共用）；`stmt_forms.cpp` 的 import/cimport 语句处理（~160 行）
+可独立成 `typecheck/stmt_import.cpp`。

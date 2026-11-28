@@ -49,6 +49,7 @@ set(PYADAMAS_SOURCES
   src/syntax/expr.cpp
   src/syntax/match.cpp
   src/typecheck/typecheck.cpp
+  src/typecheck/literal.cpp
   src/typecheck/annotation.cpp
   src/typecheck/stmt.cpp
   src/typecheck/cstruct.cpp
@@ -84,6 +85,7 @@ set(PYADAMAS_SOURCES
   src/lower/stmt_async.cpp
   src/lower/stmt_assign.cpp
   src/lower/exc.cpp
+  src/lower/delete_ops.cpp
   src/lower/module/import.cpp
   src/lower/module/import_native.cpp
   src/lower/module/import_stdlib.cpp

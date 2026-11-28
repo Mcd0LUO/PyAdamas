@@ -6,6 +6,26 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.733] - 2026-11-29
+
+> **模块化（目标第一条）：按职责从两个贴线文件拆出独立 TU，纯移动、行为零变化。**
+>
+> | 原文件 | 拆分前 | 拆出 | 拆分后 |
+> |---|---|---|---|
+> | `src/lower/exc.cpp` | 1167 行 | `src/lower/delete_ops.cpp`（`delete_target` + `lower_delete`，156 行） | **1021** |
+> | `src/typecheck/typecheck.cpp` | 1198 行 | `src/typecheck/literal.cpp`（`literal_of_expr`，169 行） | **1048** |
+>
+> 做法：脚本按函数边界整段剪切，保留原 include 头部与 `namespace pyadamas`；新文件加入
+> `PYADAMAS_SOURCES`。收益：改这些函数只重编 1 个 TU（原来改 `exc.cpp`/`typecheck.cpp` 也是 1 个，
+> 但拆开后单文件回到 1000 行附近，给下一批拆分和后续改动腾出空间；文件规模闸门保持绿）。
+>
+> 验证：构建通过，套件 **603 ran ok / 0 失败**、difftest **546-0**、check_size PASS；全量 clean build
+> 与 0.732 同噪声（拆 TU 不减少总编译量，总时长本就由 TU 内容决定）。
+>
+> 下一批（已写进 [docs/modularization.md](docs/modularization.md) §6.9）：`expr_ops.cpp` 的
+> `lower_cmp_single`/`lower_compare` 拆到 `compare_ops.cpp`（先把静态 `any_desc` 提成共享小头）、
+> `stmt_forms.cpp` 的 import/cimport 处理拆到 `stmt_import.cpp`；剩余 >1000 行文件清单见该节。
+
 ## [0.732] - 2026-11-29
 
 > **开发速度：AST dump 出 .cpp + 头文件卫生第二轮；全量 clean build 133.0→122.1 s（−8.2%），
