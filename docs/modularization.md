@@ -392,3 +392,11 @@ expr_ops 与 compare_ops 共用）；`stmt_forms.cpp` 的 import/cimport 语句�
 | `src/ir/module.cpp` | 1070 | `module_symbols.cpp`（121 行：fnv1a64/hex64/mangle_component/module_version + module_*_symbol 系列） | **966** |
 
 声明本来就在 `ir/module.h`，纯定义搬迁、无行为改动。
+
+## 6.18 0.760 拆分：backend/ops.cpp → ops_cmp.cpp
+
+| 原文件 | 拆分前 | 拆出 | 拆分后 |
+|---|---|---|---|
+| `src/backend/ops.cpp` | 1064 | `ops_cmp.cpp`（415 行：emit_truth/gen_cmp/gen_cmp_fp/gen_convert/fp_temp_op_ok） | **663** |
+
+纯搬迁、无行为改动；`gen_eh_*` 留在 ops.cpp。

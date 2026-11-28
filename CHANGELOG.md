@@ -6,6 +6,15 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.760] - 2026-11-29
+
+> **模块化第九批：`backend/ops.cpp` 拆出 `ops_cmp.cpp`（比较/真值/转换），1064 → 663 行。**
+>
+> - `emit_truth` / `gen_cmp` / `gen_cmp_fp` / `gen_convert`（415 行）搬到 `src/backend/ops_cmp.cpp`；
+>   连同 `fp_temp_op_ok` 一起搬（仅这些函数使用）。纯搬迁、无行为改动；`gen_eh_*` 留在 ops.cpp。
+> - CMake 注册新文件。
+> - 验证：套件/difftest/check_size/win64/avx512/mn 全绿，数字见 README。
+
 ## [0.759] - 2026-11-29
 
 > **模块化第八批：`ir/module.cpp` 拆出 `module_symbols.cpp`（符号命名/哈希），1070 → 966 行。**

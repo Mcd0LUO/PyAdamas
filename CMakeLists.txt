@@ -155,6 +155,7 @@ src/opt/intloop.cpp
   src/backend/fuse.cpp
   src/backend/comment.cpp
   src/backend/ops.cpp
+            src/backend/ops_cmp.cpp
   src/backend/store.cpp
   src/backend/div_const.cpp
   src/backend/int_fixed.cpp
