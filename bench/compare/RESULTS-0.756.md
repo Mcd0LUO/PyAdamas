@@ -33,3 +33,17 @@
 - 12 例输出均与 CPython 逐字节一致（`run_compare.py` 自带比对）。
 - 本轮为三轮取最小（此前存档为五轮）；机器负载与 CPU 频率会带来 ±5% 级别抖动，跨日期比较只看量级。
 - 12 个 `-O2` 产物的用户态指令数基线见 `tools/perf_baseline.txt`（如需刷新可跑 `bash tools/checkall.sh --perf`）。
+
+## 附录：nbody 复查（0.758）
+
+上面 `nbody` 的 28.2 ms 是机器负载采样偏大（`--repeat 3` 取到的是受干扰轮）。0.758 在安静窗口用 10 次取最小值 + 中位数做了 A/B：
+
+| 配置 | min | median |
+|---|---|---|
+| 默认（VECT+AVX2+AVX-512 派发） | **16.57 ms** | 30.29 ms |
+| `PYADAMAS_AVX512=0` | 16.57 ms | 30.24 ms |
+| `PYADAMAS_AVX2=0` | 16.67 ms | 30.14 ms |
+| AVX2+AVX-512 都关 | 16.59 ms | 30.20 ms |
+| `PYADAMAS_VECT=0` | 32.76 ms | 46.69 ms |
+
+结论：`nbody` 的 min 在 16.6 ms 左右，与 0.480 存档一致；**AVX2/AVX-512 开关对 nbody 无影响**（它的循环形状没命中 4/8-lane 路径），而通用向量化整体仍有约 2× 收益（16.6 vs 32.8 ms）。中位数受多租户负载影响大，跨日期比较只看 min/指令数。
