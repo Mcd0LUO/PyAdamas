@@ -100,9 +100,12 @@ bool AsmGen::gen_rc_inline(const Inst& in, RtFn fn) {
     if (fn == RtFn::RcCleanup && in.args.size() == 1) {
         // 只内联「水位没变就直接返回」这一条出口 —— 它是最常见的情形，
         // 其余（真的要逐个 dec）整段落回原函数。
-        emit2(MOp::kMovq, src_mop(in.args[0]), kRdi);
+        // 参数寄存器按目标 ABI 选（Win64 首参是 rcx，SysV 是 rdi）；
+        // 同时只把该寄存器当局部值用，慢路径直接 call，无需再搬。
+        const std::string a0 = std::string(mreg_name(mreg_from_name(arg_reg_i(0))));
+        emit_int_arg_copy(0, src_mop(in.args[0]));
         const std::string skip = fresh_label("cln");
-        line("cmpq temp_len(%rip), %rdi");
+        line("cmpq temp_len(%rip), " + a0);
         emit_jmp("je", skip);
         spill_fp_slots();
         line("call pa_rc_cleanup");
@@ -161,12 +164,13 @@ bool AsmGen::gen_rc_inline(const Inst& in, RtFn fn) {
     // 不入栈）。call/ret + 扫描全是浪费。快路径把这两个形态变成 5 条
     // 指令；非永生 push 也就 12 条。stats/diag/扩容落回原函数。
     if (fn == RtFn::RcTemp && in.args.size() == 1) {
-        emit2(MOp::kMovq, src_mop(in.args[0]), kRdi);
+        const std::string a0 = std::string(mreg_name(mreg_from_name(arg_reg_i(0))));
+        emit_int_arg_copy(0, src_mop(in.args[0]));
         const std::string slow = fresh_label("tmpslow");
         const std::string done = fresh_label("tmpdone");
-        line("testq %rdi, %rdi");
+        line("testq " + a0 + ", " + a0);
         emit_jmp("je", done);
-        line("movl -16(%rdi), %eax");
+        line("movl -16(" + a0 + "), %eax");
         line("cmpl $0x80000000, %eax");
         emit_jmp("je", done);            // 永生：不入栈
         line("cmpl $0, pa_rc_stats_on_fast(%rip)");
@@ -176,8 +180,8 @@ bool AsmGen::gen_rc_inline(const Inst& in, RtFn fn) {
         line("movq temp_len(%rip), %rax");
         line("cmpq temp_cap(%rip), %rax");
         emit_jmp("jge", slow);           // 扩容
-        line("movq temp_stack(%rip), %rcx");
-        line("movq %rdi, (%rcx,%rax,8)");
+        line("movq temp_stack(%rip), %r11");
+        line("movq " + a0 + ", (%r11,%rax,8)");
         line("incq temp_len(%rip)");
         emit_jmp("jmp", done);
         label(slow);
@@ -188,15 +192,16 @@ bool AsmGen::gen_rc_inline(const Inst& in, RtFn fn) {
         return true;
     }
     if (fn == RtFn::RcTempTake && in.args.size() == 1) {
-        emit2(MOp::kMovq, src_mop(in.args[0]), kRdi);
+        const std::string a0 = std::string(mreg_name(mreg_from_name(arg_reg_i(0))));
+        emit_int_arg_copy(0, src_mop(in.args[0]));
         const std::string slow = fresh_label("tkslow");
         const std::string scan = fresh_label("tkscan");
         const std::string loop = fresh_label("tkloop");
         const std::string found = fresh_label("tkfound");
         const std::string done = fresh_label("tkdone");
-        line("testq %rdi, %rdi");
+        line("testq " + a0 + ", " + a0);
         emit_jmp("je", done);
-        line("movl -16(%rdi), %eax");
+        line("movl -16(" + a0 + "), %eax");
         line("cmpl $0x80000000, %eax");
         emit_jmp("je", done);            // 永生：从不入栈，无可取（运行时同判）
         line("cmpl $0, pa_rc_stats_on_fast(%rip)");
@@ -204,8 +209,8 @@ bool AsmGen::gen_rc_inline(const Inst& in, RtFn fn) {
         line("movq temp_len(%rip), %rax");
         line("testq %rax, %rax");
         emit_jmp("jle", done);
-        line("movq temp_stack(%rip), %rcx");
-        line("cmpq %rdi, -8(%rcx,%rax,8)");
+        line("movq temp_stack(%rip), %r11");
+        line("cmpq " + a0 + ", -8(%r11,%rax,8)");
         emit_jmp("jne", scan);
         line("decq temp_len(%rip)");     // 栈顶命中
         emit_jmp("jmp", done);
@@ -214,7 +219,7 @@ bool AsmGen::gen_rc_inline(const Inst& in, RtFn fn) {
         label(loop);
         line("testq %rax, %rax");
         emit_jmp("jl", done);            // 找不到：与运行时一样静默返回
-        line("cmpq %rdi, (%rcx,%rax,8)");
+        line("cmpq " + a0 + ", (%r11,%rax,8)");
         emit_jmp("je", found);
         line("decq %rax");
         emit_jmp("jmp", loop);
@@ -222,8 +227,8 @@ bool AsmGen::gen_rc_inline(const Inst& in, RtFn fn) {
         line("movq temp_len(%rip), %rdx");
         line("decq %rdx");
         line("movq %rdx, temp_len(%rip)");
-        line("movq (%rcx,%rdx,8), %rdx");
-        line("movq %rdx, (%rcx,%rax,8)");
+        line("movq (%r11,%rdx,8), %rdx");
+        line("movq %rdx, (%r11,%rax,8)");
         emit_jmp("jmp", done);
         label(slow);
         spill_fp_slots();

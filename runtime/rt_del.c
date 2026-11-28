@@ -16,7 +16,14 @@ static int in_del_call;
 /* 程序里有没有带 __del__ 的类：codegen 在「有」时发射强符号 1 覆盖这个弱定义。
    绝大多数程序没有 __del__，释放路径因此只多一次全局读（实测 binary_trees
    不加这条会 +8.3%，因为每个实例释放都要做一次 rc_index_has 查表）。 */
+#if defined(_WIN32)
+/* COFF/PE 链接器不解析 GNU 风格的 COFF weak 定义（weak 符号在 PE 里是
+   另一套导出机制），Win64 用普通符号；带 __del__ 的类由 codegen 发射强
+   定义时会重复符号 —— 目前 Win64 不做该优化，保持 0 即可。 */
+int64_t pa_has_del_classes = 0;
+#else
 __attribute__((weak)) int64_t pa_has_del_classes = 0;
+#endif
 
 static void write_str(FILE* f, PyAdamasStr* s) {
     if (!s || !s->data) return;
@@ -29,7 +36,7 @@ void pa_instance_call_del(void* p) {
     if (!fn) return;
     in_del_call = 1;
     void* h = pa_handler_push();
-    if (setjmp(((PyAdamasHandler*)h)->env) == 0) {
+    if (PA_C_SETJMP(((PyAdamasHandler*)h)->env) == 0) {
         fn(p);
         pa_handler_leave(h);
     } else {

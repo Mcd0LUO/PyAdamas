@@ -264,6 +264,25 @@ if(PYADAMAS_WIN64_CC)
     COMMENT "Building pyadamas win64 minimal runtime"
     VERBATIM)
   add_custom_target(pyadamas_rt_win_min ALL DEPENDS "${PYADAMAS_RT_WIN_MIN_OBJ}")
+  # Win64 全运行期（0.742）：除 rt_os.c（POSIX 目录/文件 API 未移植）外的全部
+  # runtime/*.c 用 mingw 交叉编译成静态库；链接时优先于 rt_win_min.o。
+  set(PYADAMAS_RT_WIN64_FULL_OBJ "${CMAKE_BINARY_DIR}/rt_win64_full.a")
+  file(GLOB _pa_rt_win_srcs CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/runtime/*.c")
+  # 并行构建（tools/build_win64_rt.sh）：单文件 mingw 编译 + 时间戳跳过 + xargs -P；
+  # 串行 execute_process 曾让 clean build 多花 ~50s。
+  add_custom_command(
+    OUTPUT "${PYADAMAS_RT_WIN64_FULL_OBJ}"
+    COMMAND "${CMAKE_COMMAND}" -E env
+            CC=${PYADAMAS_WIN64_CC}
+            SRC_DIR=${CMAKE_SOURCE_DIR}/runtime
+            OBJ_DIR=${CMAKE_BINARY_DIR}/win64_rt
+            OUT=${PYADAMAS_RT_WIN64_FULL_OBJ}
+            AR=${CMAKE_AR}
+            bash ${CMAKE_SOURCE_DIR}/tools/build_win64_rt.sh
+    DEPENDS ${_pa_rt_win_srcs} "${CMAKE_SOURCE_DIR}/tools/build_win64_rt.sh"
+    COMMENT "Building pyadamas win64 full runtime archive"
+    VERBATIM)
+  add_custom_target(pyadamas_rt_win64 ALL DEPENDS "${PYADAMAS_RT_WIN64_FULL_OBJ}")
 endif()
 
 # 插桩版运行时：给 `--asan` 用。
@@ -369,6 +388,7 @@ target_compile_definitions(pyadamas PRIVATE
 if(PYADAMAS_WIN64_CC)
   target_compile_definitions(pyadamas PRIVATE
     PYADAMAS_RT_WIN64_MIN_OBJ="${PYADAMAS_RT_WIN_MIN_OBJ}"
+    PYADAMAS_RT_WIN64_FULL_OBJ="${PYADAMAS_RT_WIN64_FULL_OBJ}"
     PYADAMAS_WIN64_CC="${PYADAMAS_WIN64_CC}")
 endif()
 target_include_directories(pyadamas PRIVATE src "${CMAKE_CURRENT_BINARY_DIR}")

@@ -4,8 +4,8 @@
 # 检查：
 #   1) asm --target=win64 经 mingw as 汇编成 COFF；
 #   2) build --target=win64 -c 产 COFF 对象；
-#   3) build --target=win64 链接出 PE32+ .exe（rt_win_min 最小运行期）；
-#   4) 有 wine 时实际运行 5 个基础用例，stdout 与测试文件 `# --- expect ---` 逐字节比对；
+#   3) build --target=win64 链接出 PE32+ .exe（全运行期静态库；缺库时回退 rt_win_min）；
+#   4) 有 wine 时实际运行 12 个基础用例（含 dict/异常/f-string/JSON/bytes），stdout 与测试文件 `# --- expect ---` 逐字节比对；
 #   5) 缺运行期对象时链接必须明确报错（不能静默产 ELF）。
 # 需要 x86_64-w64-mingw32-gcc/-as；缺失时 SKIP（exit 0，不阻塞本机闸门）。
 set -u
@@ -60,7 +60,7 @@ fi
 file "$TMP/hello.exe" | grep -q 'PE32+' || { echo "FAIL: 链接产物不是 PE32+"; file "$TMP/hello.exe"; exit 1; }
 
 # 4) Wine 实跑：stdout 与 expect 段逐字节比对（无 wine 则跳过运行，只验证链接）
-RUN_CASES="01_basics.py 02_control.py 03_functions.py 05_strings.py 06_operators.py"
+RUN_CASES="01_basics.py 02_control.py 05_strings.py 07_coerce.py 10_rc.py 14_dict.py 22_exception.py 33_builtins.py 36_fstring.py 43_indexing.py 53_json.py 63_bytes.py"
 run_n=0
 if command -v wine >/dev/null 2>&1; then
     for c in $RUN_CASES; do
@@ -88,4 +88,4 @@ if PYADAMAS_WIN64_RT="$TMP/nonexistent.o" "$BIN" build --target=win64 "$ROOT/tes
 fi
 grep -q "缺少 Win64 运行期对象" "$TMP/l2.err" || { echo "FAIL: 缺运行期时报错信息不明确"; head -3 "$TMP/l2.err"; exit 1; }
 
-echo "win64 可用性：asm $asm_n 例 + build -c $build_n 例（COFF）+ 链接 PE32+ + wine 实跑 $run_n 例（输出逐字节一致）"
+echo "win64 可用性：asm $asm_n 例 + build -c $build_n 例（COFF）+ 链接 PE32+（全运行期）+ wine 实跑 $run_n 例（输出逐字节一致）"

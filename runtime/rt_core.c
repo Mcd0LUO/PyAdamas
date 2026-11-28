@@ -1,7 +1,9 @@
 // rt_core.c —— 引用计数、临时值栈、闭包、字符串分配、循环收集器
 #define PA_RC_NO_INLINE   /* 本文件提供 pa_rc_inc/dec 的外部符号 */
 #include "rt_internal.h"
+#if !defined(_WIN32)
 #include <pthread.h>
+#endif
 #include <stdatomic.h>
 
 /* (dtor, release) 常量表（下标 = kind）：13 个 universal kind + 26 个 OBJ 子 kind
@@ -3012,7 +3014,7 @@ PYADAMAS_NO_ASAN static void gc_scan_masked(const void* base, const uint64_t* ma
 // 堆指针（槽位提升、全局 vreg）就靠这一段兜住。
 PYADAMAS_NO_ASAN static void gc_scan_registers(void) {
     jmp_buf regs;
-    if (_setjmp(regs) == 0) gc_scan_range(&regs, (char*)&regs + sizeof regs);
+    if (PA_C_SETJMP(regs) == 0) gc_scan_range(&regs, (char*)&regs + sizeof regs);
 }
 
 /* 帧记录扫描的拆分方式：正常路径一次扫完（GC_FRAMES_ALL）；诊断模式
@@ -3489,12 +3491,17 @@ static void gc_bgstat_report(void) {
 }
 
 static void gc_bg_spawn(void) {
+#if defined(_WIN32)
+    /* Win64 运行期暂无线程池：后台标记线程关闭，走纯增量标记。 */
+    gc_bg_on = 0;
+#else
     pthread_t t;
     atomic_store_explicit(&gc_bg_done, 0, memory_order_release);
     double _t0 = gc_bgstat_on ? gc_now_ms() : 0.0;
     if (pthread_create(&t, NULL, gc_bg_marker, NULL) != 0) { gc_bg_on = 0; return; }
     pthread_detach(t);
     if (gc_bgstat_on) { gc_bg_spawn_ms += gc_now_ms() - _t0; gc_bg_spawns++; }
+#endif
 }
 
 static void gc_incr_step(void) {

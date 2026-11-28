@@ -1,6 +1,6 @@
 # 目标平台支持矩阵（x86-64 SysV / Win64）
 
-> 状态（2026-11-29，0.739）：**x86_64-sysv 完整**；**x86_64-win64 对象级可用 + hello/基础用例可链接运行（rt_win_min）**
+> 状态（2026-11-29，0.742）：**x86_64-sysv 完整**；**x86_64-win64 已接完整运行期**：前 84 个基础用例 Wine 下 70 个逐字节一致
 > （asm → COFF、`build -c` → COFF、`build` → PE32+ .exe；5 个基础用例在 Wine 下输出逐字节一致）；
 > 完整运行期（容器/类/异常/生成器）未移植，缺运行期时显式拒绝而不是产出假 ELF。
 
@@ -12,10 +12,10 @@
 | `asm` 模式输出 | ✅ ELF as | ✅ COFF as（0.738 起 80/80 抽样可汇编） |
 | `build -c/--compile-only` | ✅ ELF .o | ✅ COFF .o（交叉 gcc/as） |
 | 链接可执行文件 | ✅ | ✅ PE32+（rt_win_min 最小运行期） |
-| 运行基础程序 | ✅ 606 用例 | ✅ 01/02/03/05/06 在 Wine 下逐字节一致（0.739） |
-| 容器/类/异常/生成器 | ✅ | ❌（`rt_win_min` 未实现，链接期报未定义符号） |
+| 运行基础程序 | ✅ 606 用例 | ✅ 前 84 个基础用例中 70 个在 Wine 下逐字节一致（0.742） |
+| 容器/类/异常 | ✅ | ✅（完整运行期静态库；生成器/异常返回路径 7 例仍崩，见 §4） |
 | 零开销异常/CFI/traceback | ✅ | ❌（`gnu_cfi=false`，走保守路径） |
-| net / vthread 运行期 | ✅ | 桩：运行期 panic（Winsock/mmap 未移植） |
+| net / vthread 运行期 | ✅ | 桩：运行期 panic（vthread 的 mmap/CFI 未移植；net 走 Winsock 待接线） |
 
 ## 2. 用法
 
@@ -59,7 +59,24 @@ error: target 'x86_64-win64' 目前只支持 -c/--compile-only（产出 COFF 对
 五个用例在 Wine 下 stdout 与测试文件 `# --- expect ---` **逐字节一致**；闸门 `win64_target`
 同时校验 asm(8)/build -c(3)/链接 PE32+/wine 实跑(5)/缺运行期报错。
 
-## 4. 0.738 修了什么（对象级可用性）
+## 4. 0.742：完整运行期（rt_win64_full.a）—— 大多数基础用例真跑
+
+0.739 的 `rt_win_min` 只是 hello-world 级；0.742 把**真正的运行期**（`runtime/*.c`）用 mingw 交叉编译成静态库，链接时优先使用它：
+
+- `runtime/rt_internal.h` 已有平台适配层（poll/winsock、目录、时间、`pa_win_setjmp`），本轮补齐：
+  `<stdbool.h>`、`PA_C_SETJMP/PA_C_LONGJMP` 统一宏（MinGW `_setjmp` 是两参数、msvcrt `longjmp` 走 SEH）、
+  `rt_del.c` 的 setjmp 调用、COFF weak 符号（`pa_has_del_classes` 在 Win64 用普通定义）、
+  GC 后台标记线程（Win64 关闭，走纯增量）、`rt_win32_init.c`（stdout/stderr 二进制模式，消 CRLF）。
+- CMake 检测到 mingw 时构建 `rt_win64_full.a`（`tools/build_win64_rt.sh`，除 `rt_os.c` 外的 runtime 全量，并行 + 时间戳增量）；
+  `build --target=win64` 用 `-u pa_win32_init` 拉入初始化对象，`-lws2_32` 链 Winsock。
+- **wasm 之外的真实 API 生成代码在 Win64 上首次大规模跑通**：`rt_vthread`/`rt_net` 仍是显式 panic 桩，
+  `rt_os.c`（目录/文件系统）尚未移植，`rt_time` 的 `strptime` 未实现 —— 相关用例暂不纳入。
+
+**实测（2026-11-29，Wine 10）**：`tests/run/` 前 84 个基础用例中 **70 个通过**（与 expect 逐字节一致），
+2 个输出不一致（`86_popen` 依赖 subprocess、`98_cimport_buffer` 待查），7 个崩溃（集中在生成器/异常返回路径：
+`12_lambda / 23_generator / 27_runtime / 66_genexpr / 72_sorted_key / 77_functools_misc / 94_suspend_positions`，
+下一轮定位）。闸门 `win64_target` 实跑 12 例（含 dict / 异常 / f-string / JSON / bytes）并与 expect 逐字节比对。
+## 5. 0.738 修了什么（对象级可用性）
 
 1. **Win64 只有 4 个整型实参寄存器**：元组/list_new_filled 快路径按 SysV 的 6 个
    `arg_reg_i(4/5)` 越界读到相邻 ABI 表的垃圾，发出 `movq $0, %xmm0` 这类非法指令。
@@ -77,7 +94,7 @@ error: target 'x86_64-win64' 目前只支持 -c/--compile-only（产出 COFF 对
 多模块与 net/vthread 用例）。闸门新增 `win64_target` 步骤（8 个 asm 抽样 + 3 个 build -c +
 链接拒绝断言；交叉工具链缺失时 SKIP）。
 
-## 5. 限制与下一步
+## 6. 限制与下一步
 
 - **运行期只移植了基础子集**：容器/类/异常/生成器/多数格式化仍缺（链接期会报未定义符号）；完整 `runtime/` 是 POSIX C（unistd/mmap/pthread/elf/`_Unwind`），Windows 需要
   Winsock/`VirtualAlloc`/SEH 版本；当前 `rt_net.c`/`rt_vthread.c` 有明确 panic 桩，

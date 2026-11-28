@@ -38,6 +38,8 @@ void pa_chan_send(void* c, int64_t v) { (void)c; (void)v; panic_c("channels are 
 int64_t pa_chan_recv(void* c) { (void)c; panic_c("channels are not supported on Windows yet"); }
 void pa_chan_send_f(void* c, double v) { (void)c; (void)v; panic_c("channels are not supported on Windows yet"); }
 double pa_chan_recv_f(void* c) { (void)c; panic_c("channels are not supported on Windows yet"); }
+void vt_destroy(void* p) { (void)p; }
+void chan_destroy(void* p) { (void)p; }
 
 #else /* POSIX / SysV x86-64 */
 

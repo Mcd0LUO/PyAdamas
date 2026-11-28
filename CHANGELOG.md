@@ -6,6 +6,32 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.742] - 2026-11-29
+
+> **Win64 接上完整运行期：前 84 个基础用例在 Wine 下 70 个与 expect 逐字节一致**（0.739 的 rt_win_min
+> 只支持 hello-world）。目标链「win 平台 target 可用性」从「对象级 / 玩具运行期」跨到「真运行期」。**
+>
+> - **运行期移植**：`runtime/rt_internal.h` 的平台适配层（poll/winsock、目录、时间、`pa_win_setjmp`）
+>   补齐本轮缺口：`<stdbool.h>`、`PA_C_SETJMP/PA_C_LONGJMP` 统一宏（MinGW `_setjmp` 两参数、
+>   msvcrt `longjmp` 走 SEH 而生成代码无 `.pdata`）、`rt_del.c` 的 setjmp、COFF weak 符号
+>   （`pa_has_del_classes` Win64 普通定义）、GC 后台标记线程（Win64 关闭走纯增量）、新增
+>   `rt_win32_init.c`（stdout/stderr 二进制模式，消除 CRLF）。`runtime/*.c` 40/41 可直接用 mingw
+>   编译（`rt_os.c` 的 POSIX 目录/文件 API 尚未移植，暂排除）。
+> - **构建/链接**：CMake 检测到 mingw 时用 `tools/build_win64_rt.sh`（并行 + 时间戳增量） 构建 `rt_win64_full.a`
+>   （CONFIGURE_DEPENDS 依赖 runtime/*.c）；`build --target=win64` 优先链全运行期静态库，
+>   `-u pa_win32_init` 拉入初始化对象、`-lws2_32` 链 Winsock，缺库时回退 `rt_win_min.o`。
+> - **修一个真实 ABI bug**：`backend/call_rc.cpp` 的 rc temp/cleanup/take 内联把首参写死成 `%rdi`
+>   （SysV 实参寄存器）；Win64 首参是 `%rcx`，且 temp_stack 指针也占 `%rcx` → 全运行期下临时栈被
+>   污染、退出时 panic「invalid temporary stack mark / refcount decrement on freed object」。
+>   改为 `arg_reg_i(0)` 按目标 ABI 取寄存器，temp_stack 基址改用 `%r11` scratch。SysV 语义不变
+>   （套件 606-0、difftest 549-0）。
+> - **闸门**：`win64_target` 从 5 例扩到 **12 例**（含 dict/异常/f-string/JSON/bytes），asm 8 +
+>   build -c 3 + 链接 PE32+（全运行期）+ 缺库报错断言，耗时 4.80s。
+> - 已知遗留（下一轮）：7 个用例在 Wine 下崩溃/报错，集中在生成器/异常返回路径
+>   （`12_lambda / 23_generator / 27_runtime / 66_genexpr / 72_sorted_key / 77_functools_misc /
+>   `94_suspend_positions`）；`86_popen`（subprocess）与 `98_cimport_buffer` 输出不一致；
+>   `rt_os`/`rt_time`（`strptime`）待移植；net/vthread 仍是显式 panic 桩。
+
 ## [0.741] - 2026-11-29
 
 > **AVX-512 8-lane 整数向量化落地：matmul 指令数 10,314,778 → 6,753,545（比 AVX2 4-lane 再降 34.5%，

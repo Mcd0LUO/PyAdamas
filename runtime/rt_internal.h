@@ -7,6 +7,7 @@
 
 #include <math.h>
 #include <setjmp.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,10 +26,8 @@
 #include <io.h>
 #include <process.h>
 
-/* Windows 没有下划线变体，且 CRT 的 _setjmp 是两参数版本（MSVC 语义），
-   所以用函数式宏转发到标准 setjmp/longjmp。 */
-#define _setjmp(env) setjmp(env)
-#define _longjmp(env, val) longjmp((env), (val))
+/* MinGW 的 _setjmp 是两参数（_setjmp(buf, ctx)），不能自己定义同名宏；
+   运行期 C 代码统一用 PA_C_SETJMP/PA_C_LONGJMP（下面定义）。 */
 
 /* winsock2 的 pollfd 用的句柄类型是 SOCKET，nfds_t 在部分 mingw 版本里没有。 */
 #ifndef nfds_t
@@ -193,6 +192,17 @@ static inline long pa_cpu_count(void) {
 #include <unistd.h>
 #include <sys/wait.h>
 #endif
+/* 运行期 C 代码里的 setjmp/longjmp：Win64 的 MinGW _setjmp 是两参数且
+   msvcrt longjmp 走 SEH（生成代码没有 .pdata，不能走那条路），统一用
+   rt_exc.c 自带的 pa_win_setjmp/pa_win_longjmp；POSIX 用 _setjmp/_longjmp。 */
+#if defined(_WIN32)
+#define PA_C_SETJMP(env) pa_win_setjmp((void*)(env))
+#define PA_C_LONGJMP(env, val) pa_win_longjmp((void*)(env), (val))
+#else
+#define PA_C_SETJMP(env) _setjmp(env)
+#define PA_C_LONGJMP(env, val) _longjmp((env), (val))
+#endif
+
 /* 内联汇编里的函数元数据：ELF 用 .type/.size，COFF 不接受这两个指示符。 */
 #if defined(_WIN32)
 #define PA_TYPE_FUNC(n)

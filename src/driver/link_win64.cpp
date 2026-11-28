@@ -25,9 +25,18 @@ bool link_win64_program(Program& p, const std::string& output) {
 
     const char* env_rt = std::getenv("PYADAMAS_WIN64_RT");
     std::string rt_obj;
-    if (env_rt != nullptr && *env_rt != '\0') rt_obj = env_rt;
+    if (env_rt != nullptr && *env_rt != '\0') {
+        rt_obj = env_rt;
+    }
+#if defined(PYADAMAS_RT_WIN64_FULL_OBJ)
+    else if (std::filesystem::exists(PYADAMAS_RT_WIN64_FULL_OBJ)) {
+        rt_obj = PYADAMAS_RT_WIN64_FULL_OBJ;   // 0.742：优先全运行期静态库
+    }
+#endif
 #if defined(PYADAMAS_RT_WIN64_MIN_OBJ)
-    if (rt_obj.empty()) rt_obj = PYADAMAS_RT_WIN64_MIN_OBJ;
+    else {
+        rt_obj = PYADAMAS_RT_WIN64_MIN_OBJ;
+    }
 #endif
     if (rt_obj.empty() || !std::filesystem::exists(rt_obj)) {
         std::fprintf(stderr,
@@ -49,7 +58,17 @@ bool link_win64_program(Program& p, const std::string& output) {
 
     std::string cmd = pa_format("{} -o {}", cc, shell_quote(output));
     for (const auto& o : objs) cmd += " " + shell_quote(o);
-    cmd += " " + shell_quote(rt_obj);
+    // 全运行期是静态库：用 -u pa_win32_init 强制拉入控制台初始化对象
+    //（构造函数本身不被任何代码引用，静态库默认不会拉；whole-archive 会
+    // 连带拉入未移植的 rt_time/rt_os 等，所以用 -u 精确拉取）。
+    const bool rt_is_archive = rt_obj.size() > 2 && rt_obj.compare(rt_obj.size() - 2, 2, ".a") == 0;
+    if (rt_is_archive) {
+        cmd += " -u pa_win32_init " + shell_quote(rt_obj);
+    } else {
+        cmd += " " + shell_quote(rt_obj);
+    }
+    // 全运行期含 net/fd 的 Winsock 调用。
+    cmd += " -lws2_32";
     for (auto& l : p.link_args) cmd += " " + shell_quote(l);
     if (std::system(cmd.c_str()) != 0) {
         std::fprintf(stderr, "error: win64 link failed\n       command: %s\n", cmd.c_str());

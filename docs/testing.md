@@ -31,7 +31,7 @@ bash tools/checkall.sh --write-baseline   # !! 人工确认后才用：覆盖 to
 - **2 套件**：`tests/run_tests.sh`（正例/反例/严格/运行/未建模 + 多模块 + 缓存键等专项；本轮 603 ran ok / 0 失败。用例与目录口径见 [development.md](development.md#测试)）。
 - **3 difftest**：`tools/difftest.sh`，同一份源码在 `-O0` 与 `-O2` 下各编一次，比较**标准输出 + 退出码**；首轮 DIFF/BUILDFAIL 的用例单路复跑（超时 20s → 90s），复跑一致的记为「抖动」不算失败，任一侧编不过直接报 BUILDFAIL。
 - **4 check_size**：`tests/check_size.sh`——源文件 >1200 行失败（函数 >300 行只警告），另检查 `rtfn` 生成物一致性、分层依赖与 docs 相对链接；本轮 PASS。
-- **5 win64_target**：`tools/check_win64_target.sh`——`asm --target=win64` 经 mingw as 汇编成 COFF、`build --target=win64 -c` 产 COFF、`build --target=win64` 链接 PE32+、有 wine 时实跑 5 个基础用例并与 expect 逐字节比对、缺运行期对象时必须明确报错；交叉工具链缺失时 SKIP。见 [targets.md](targets.md)。
+- **5 win64_target**：`tools/check_win64_target.sh`——`asm --target=win64` 经 mingw as 汇编成 COFF、`build --target=win64 -c` 产 COFF、`build --target=win64` 链接 PE32+、有 wine 时实跑 12 个基础用例（含 dict/异常/f-string/JSON/bytes）并与 expect 逐字节比对、缺运行期对象时必须明确报错；交叉工具链缺失时 SKIP。见 [targets.md](targets.md)。
 - **6 avx512_vect**：`checkall.sh` 内置——matmul 默认（AVX-512 8-lane）与 `PYADAMAS_AVX512=0`（AVX2 4-lane）各编译一次：输出必须一致；CPU 有 AVX512 时还要求默认指令数更少；无 AVX512 的机器只校验回退输出一致。见 [avx512-plan.md](avx512-plan.md)。
 - **6 向量化自检**：`matmul` / `spectral_norm` 默认 vs `PYADAMAS_VECT=0`，默认指令数必须显著更少。
 

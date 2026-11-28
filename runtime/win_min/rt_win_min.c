@@ -355,3 +355,63 @@ PyAdamasStrMin* pa_fmt_f64(double v, PyAdamasStrMin* spec) {
     int64_t n = (int64_t)strlen(buf);
     return (PyAdamasStrMin*)min_str_new(buf, n, n);
 }
+
+/* ── 最小 list（07_coerce 级：字面量/索引/赋值；元素位模式按 8 字节存）── */
+
+typedef struct {
+    int64_t len;
+    int64_t cap;
+    int64_t* data;
+    int64_t elem_kind;
+    uint64_t* heap_bits;
+    int64_t bits_cap;
+} PaListMin;
+
+static PaListMin* list_new_min(int64_t cap, int64_t kind) {
+    if (cap < 0) cap = 0;
+    size_t total = sizeof(PaRcMin) + sizeof(PaListMin);
+    PaRcMin* h = (PaRcMin*)malloc(total);
+    if (!h) { fputs("out of memory\n", stderr); exit(1); }
+    h->next = NULL; h->prev = NULL; h->rc = 1;
+    h->size = (uint32_t)total; h->kind = 1; /* PYADAMAS_RC_LIST */
+    h->marked = 0; h->pad = 0; h->young = 0;
+    PaListMin* l = (PaListMin*)(h + 1);
+    int64_t c = cap < 4 ? 4 : cap;
+    l->len = 0; l->cap = c;
+    l->data = (int64_t*)malloc((size_t)c * 8);
+    if (!l->data) { fputs("out of memory\n", stderr); exit(1); }
+    l->elem_kind = kind; l->heap_bits = NULL; l->bits_cap = 0;
+    return l;
+}
+
+__declspec(dllexport) PaListMin* pa_list_new(int64_t cap, int64_t elem_kind) {
+    return list_new_min(cap, elem_kind);
+}
+
+__declspec(dllexport) void pa_list_append(PaListMin* l, int64_t v, int64_t heap) {
+    (void)heap;
+    if (l->len == l->cap) {
+        int64_t nc = l->cap * 2;
+        int64_t* nd = (int64_t*)realloc(l->data, (size_t)nc * 8);
+        if (!nd) { fputs("out of memory\n", stderr); exit(1); }
+        l->data = nd; l->cap = nc;
+    }
+    l->data[l->len++] = v;
+}
+
+__declspec(dllexport) int64_t pa_list_get(PaListMin* l, int64_t i) {
+    if (i < 0) i += l->len;
+    if (i < 0 || i >= l->len) { fputs("IndexError: list index out of range\n", stderr); exit(1); }
+    return l->data[i];
+}
+
+__declspec(dllexport) void pa_list_set(PaListMin* l, int64_t i, int64_t v, int64_t heap) {
+    (void)heap;
+    if (i < 0) i += l->len;
+    if (i < 0 || i >= l->len) { fputs("IndexError: list assignment index out of range\n", stderr); exit(1); }
+    l->data[i] = v;
+}
+
+__declspec(dllexport) void pa_list_set_len(PaListMin* l, int64_t n) {
+    if (n >= 0 && n <= l->len) l->len = n;
+}
