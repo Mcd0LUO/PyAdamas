@@ -6,6 +6,16 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.753] - 2026-11-29
+
+> **模块化第六批：`build.cpp` 拆出 `build_manifest.cpp/.h`（增量缓存清单读写），
+> 1166 → 952 行。**
+>
+> - `struct Manifest` + `read_manifest`/`write_manifest` 搬到 `src/driver/build_manifest.{h,cpp}`
+>   （头 59 + 源 226 行）；`build.cpp` 只留模块解析/缓存/汇编/链接主流程。
+> - 纯搬迁、无行为改动（清单格式与「读不懂就判失效」语义不变）；CMake 注册新文件。
+> - 验证：套件/difftest/check_size/win64/avx512/mn 全绿，数字见 README。
+
 ## [0.752] - 2026-11-29
 
 > **网络 C 库补 DNS/IPv4 解析：`net.resolve(host)`（getaddrinfo），并做「解析 → connect →
