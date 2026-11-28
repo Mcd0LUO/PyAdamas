@@ -6,6 +6,17 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.778] - 2026-11-29
+
+> **模块化第十一批：`backend/call_rt.cpp` 拆出 `call_rt_helpers.cpp`（RtFn 实参放置/小包装），
+> 970 → 841 行。**
+>
+> - `gen_rt_none/args_n/i1..i6/emit_arg/f1..f3/组合小包装/reduce_f/subprocess_run`（142 行）搬到
+>   `src/backend/call_rt_helpers.cpp`；`call_rt.cpp` 只留 `gen_rt_args` 的 RtFn 分派大 switch。
+> - 纯搬迁、无行为改动；CMake 注册新文件。
+> - 验证：套件 613-0、difftest 556-0、check_size/win64_target/avx512_vect PASS、mn_skeleton PASS（M=3/M=8）；
+>   TOTAL 1:30.05。
+
 ## [0.777] - 2026-11-29
 
 > **M=8 稳定性长跑确认：默认配置 `mn_stress` **0/300** 失败；诊断模式 `PYADAMAS_VT_NOPOOL=1`

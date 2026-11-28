@@ -180,6 +180,7 @@ src/opt/intloop.cpp
   src/opt/vect_planner_intfast.cpp
   src/opt/vect_rules_test.cpp
   src/backend/call_rt.cpp
+            src/backend/call_rt_helpers.cpp
   src/backend/call_rc.cpp
   src/backend/inline_containers.cpp
   src/backend/mach_emit.cpp

@@ -408,3 +408,11 @@ expr_ops 与 compare_ops 共用）；`stmt_forms.cpp` 的 import/cimport 语句�
 | `src/lower/expr_assign.cpp` | 1055 | `expr_assign_target.cpp`（406 行：`Lowerer::assign_to`） | **660** |
 
 纯搬迁、无行为改动；`Lowerer::expr` 留在原文件。
+
+## 6.20 0.778 拆分：backend/call_rt.cpp → call_rt_helpers.cpp
+
+| 原文件 | 拆分前 | 拆出 | 拆分后 |
+|---|---|---|---|
+| `src/backend/call_rt.cpp` | 970 | `call_rt_helpers.cpp`（142 行：RtFn 实参放置与小包装发射） | **841** |
+
+纯搬迁、无行为改动；`gen_rt_args` 分派大 switch 留在原文件。
