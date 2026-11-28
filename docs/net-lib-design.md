@@ -65,11 +65,14 @@ join(h1); join(h2)
 
 - 判定条件：`pa_vt_active()`（rt_vthread.c 新增，返回当前是否有 vthread 上下文）。
   没有 go/join/sleep 的程序 `vt_current == NULL`，直接走阻塞 syscall，**行为与性能零变化**。
-- 等待循环：`poll(fd, 0) → 未就绪 → pa_vt_sleep(1)`；挂起期间本 C 帧只持标量（fd/events），
-  所以 GC 扫描挂起栈（按帧链）不扫这一帧是安全的；返回值前不持有堆引用。
-- 限制（记录在案）：① 单 M（调度器仍是 M=1）；② 轮询粒度 1 ms，非事件驱动；
-  ③ 未做 chan/select 多路等待；④ IPv6 未接（`net_resolve4` 固定 AF_INET）；
-  ⑤ Windows 只有明确 panic 桩。以上按「M:N 并发」轮次演进。
+- 等待方式（0.736 起）：无限等待注册进调度器 poll 集（`pa_vt_wait_fd`），fd 就绪事件直接
+  唤醒对应 vthread —— 不再 1ms 轮询空转；集合满（>1024 同时等待）才退化 1ms 轮询兜底。
+  有限超时的 `wait_readable/writable(timeout_ms>=0)` 仍是 1ms 轮询（事件驱动的超时路径
+  留给 M:N/async 统一循环）。挂起期间本 C 帧只持标量（fd/events），所以 GC 扫描挂起栈
+  （按帧链）不扫这一帧是安全的；返回值前不持有堆引用。
+- 限制（记录在案）：① 单 M（调度器仍是 M=1）；② 有限超时仍是轮询，且未做
+  `select`/chan+fd 多路等待；③ IPv6 未接（`net_resolve4` 固定 AF_INET）；
+  ④ Windows 只有明确 panic 桩。以上按「M:N 并发」轮次演进。
 
 ## 5. 下一步（按目标链）
 

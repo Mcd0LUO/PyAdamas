@@ -30,6 +30,7 @@ void* pa_vt_spawn(int64_t fn) { (void)fn; panic_c("vthreads are not supported on
 void pa_vt_join(int64_t h) { (void)h; panic_c("vthreads are not supported on Windows yet"); }
 void pa_vt_sleep(int64_t ms) { (void)ms; panic_c("vthreads are not supported on Windows yet"); }
 int64_t pa_vt_active(void) { return 0; }
+int64_t pa_vt_wait_fd(int64_t fd, int64_t events, int64_t timeout_ms) { (void)fd; (void)events; (void)timeout_ms; return 0; }
 void pa_vt_shutdown(void) {}
 void pa_vt_gc_scan(void) {}
 void* pa_chan_new(int64_t kind, int64_t cap) { (void)kind; (void)cap; panic_c("channels are not supported on Windows yet"); }
@@ -41,6 +42,7 @@ double pa_chan_recv_f(void* c) { (void)c; panic_c("channels are not supported on
 #else /* POSIX / SysV x86-64 */
 
 #include <errno.h>
+#include <poll.h>
 #include <sys/mman.h>
 #include <time.h>
 #if defined(__linux__)
@@ -53,7 +55,7 @@ double pa_chan_recv_f(void* c) { (void)c; panic_c("channels are not supported on
 #define PA_CHAN_MAGIC 0x5041434800000001LL  /* "PACH" */
 
 enum { VT_RUNNABLE = 0, VT_RUNNING = 1, VT_BLOCKED = 2, VT_DEAD = 3 };
-enum { VT_WAIT_JOIN = 0, VT_WAIT_SEND, VT_WAIT_RECV, VT_WAIT_SLEEP, VT_WAIT_DRAIN };
+enum { VT_WAIT_JOIN = 0, VT_WAIT_SEND, VT_WAIT_RECV, VT_WAIT_SLEEP, VT_WAIT_DRAIN, VT_WAIT_FD };
 
 /* 切换上下文。布局与 pa_vt_swap 的偏移一一对应：
    0 sp / 8 rbx / 16 rbp / 24 r12 / 32 r13 / 40 r14 / 48 r15 / 56 rip / 64 rdi。
@@ -99,6 +101,9 @@ typedef struct PaVt {
     int64_t chan_kind;
     int64_t chan_done;       /* send: 值被取走；recv: 值已送达 */
     int64_t wake_ms;
+    int64_t fd_ready;      /* VT_WAIT_FD 就绪位：1 可读 2 可写 */
+    int64_t fd_wait_fd;    /* 正在等的 fd（-1 表示未在等） */
+    int64_t fd_wait_events;
     struct PaVt* joinq;
     struct PaVt* all_next;   /* 全局 VT 链（GC 扫描挂起栈用） */
 } PaVt;
@@ -423,6 +428,8 @@ static void vt_ensure(void) {
     }
 }
 
+static void vt_block(int reason);
+
 static void rq_push(PaVt* v) { pa_list_append(vt_rq, (int64_t)v, 1); }
 static PaVt* rq_pop(void) {
     if (!vt_rq || vt_rq->len == 0) return NULL;
@@ -441,6 +448,104 @@ static void rq_discard(PaVt* v) {
     }
 }
 
+/* ── fd 就绪等待（0.736）：事件驱动让出，替代 net 的 1ms 轮询 ──
+   单 M 调度器内是普通数组；只在调度器线程（同一 OS 线程）访问，零锁。
+   上限 1024：满了退化成 1ms 轮询（见 pa_vt_wait_fd）。 */
+#define VT_POLL_MAX 1024
+static struct pollfd vt_poll_fds[VT_POLL_MAX];
+static PaVt* vt_poll_vts[VT_POLL_MAX];
+static int vt_poll_n;
+
+static int vt_poll_add(int fd, short events, PaVt* self) {
+    if (vt_poll_n >= VT_POLL_MAX) return -1;
+    int i = vt_poll_n++;
+    vt_poll_fds[i].fd = fd;
+    vt_poll_fds[i].events = events;
+    vt_poll_fds[i].revents = 0;
+    vt_poll_vts[i] = self;
+    return i;
+}
+
+static void vt_poll_remove_at(int i) {
+    int last = --vt_poll_n;
+    vt_poll_fds[i] = vt_poll_fds[last];
+    vt_poll_vts[i] = vt_poll_vts[last];
+}
+
+/* poll 一次 fd 集合；就绪的 vthread 标 fd_ready 并推入 rq。 */
+static int vt_poll_ready(int wait_ms) {
+    if (vt_poll_n == 0) return 0;
+    int rc = poll(vt_poll_fds, (nfds_t)vt_poll_n, wait_ms);
+    if (rc <= 0) return 0;
+    int woke = 0;
+    for (int i = 0; i < vt_poll_n;) {
+        short re = vt_poll_fds[i].revents;
+        if (re == 0) { ++i; continue; }
+        PaVt* v = vt_poll_vts[i];
+        short want = vt_poll_fds[i].events;
+        int64_t mask = 0;
+        if (re & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) {
+            if (want & POLLIN) mask |= 1;
+        }
+        if (re & POLLOUT) {
+            if (want & POLLOUT) mask |= 2;
+        }
+        if (mask == 0) mask = (want & POLLIN) ? 1 : 2;
+        v->fd_ready = mask;
+        v->fd_wait_fd = -1;
+        vt_poll_remove_at(i);
+        rq_push(v);
+        ++woke;
+    }
+    return woke;
+}
+
+int64_t pa_vt_wait_fd(int64_t fd, int64_t events, int64_t timeout_ms) {
+    short ev = 0;
+    if (events & 1) ev |= POLLIN;
+    if (events & 2) ev |= POLLOUT;
+    if (ev == 0) return 0;
+    if (!vt_current || timeout_ms >= 0) {
+        /* 没有 vthread，或有限超时：直接 poll（有限超时由 net 的 1ms 轮询循环兜底）。 */
+        struct pollfd one;
+        one.fd = (int)fd;
+        one.events = ev;
+        one.revents = 0;
+        int rc = poll(&one, 1, timeout_ms < 0 ? -1 : (int)timeout_ms);
+        if (rc <= 0) return 0;
+        int64_t m = 0;
+        if ((one.revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) && (ev & POLLIN)) m |= 1;
+        if ((one.revents & POLLOUT) && (ev & POLLOUT)) m |= 2;
+        return m;
+    }
+    /* 先做一次非阻塞检查：已就绪就不进调度器。 */
+    struct pollfd one;
+    one.fd = (int)fd;
+    one.events = ev;
+    one.revents = 0;
+    if (poll(&one, 1, 0) > 0) {
+        int64_t m = 0;
+        if ((one.revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) && (ev & POLLIN)) m |= 1;
+        if ((one.revents & POLLOUT) && (ev & POLLOUT)) m |= 2;
+        if (m) return m;
+    }
+    PaVt* self = vt_current;
+    if (vt_poll_add((int)fd, ev, self) < 0) {
+        /* 集合满：退化成 1ms 轮询（正确性优先）。 */
+        while (poll(&one, 1, 0) <= 0) pa_vt_sleep(1);
+        int64_t m = 0;
+        if ((one.revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) && (ev & POLLIN)) m |= 1;
+        if ((one.revents & POLLOUT) && (ev & POLLOUT)) m |= 2;
+        return m;
+    }
+    self->fd_ready = 0;
+    self->fd_wait_fd = fd;
+    self->fd_wait_events = events;
+    vt_block(VT_WAIT_FD);
+    self->fd_wait_fd = -1;
+    return self->fd_ready;
+}
+
 static int vt_woken(PaVt* self, int reason) {
     switch (reason) {
         case VT_WAIT_JOIN: return ((PaVt*)(uintptr_t)self->join_target)->state == VT_DEAD;
@@ -448,6 +553,7 @@ static int vt_woken(PaVt* self, int reason) {
         case VT_WAIT_RECV: return self->chan_done != 0;
         case VT_WAIT_SLEEP: return vt_now_ms() >= self->wake_ms;
         case VT_WAIT_DRAIN: return vt_rq->len == 0 && !vt_timers;
+        case VT_WAIT_FD: return self->fd_ready != 0;
         default: return 1;
     }
 }
@@ -464,12 +570,16 @@ static void vt_sched_loop(void) {
     for (;;) {
         PaVt* next = rq_pop();
         if (!next) {
-            if (vt_timers) {
+            if (vt_timers || vt_poll_n > 0) {
+                int64_t wait_ms = -1;
                 int64_t now = vt_now_ms();
-                int64_t earliest = INT64_MAX;
-                for (PaVt* t = vt_timers; t; t = t->wait_next)
-                    if (t->wake_ms < earliest) earliest = t->wake_ms;
-                if (earliest > now) vt_nanosleep_ms(earliest - now);
+                if (vt_timers) {
+                    int64_t earliest = INT64_MAX;
+                    for (PaVt* t = vt_timers; t; t = t->wait_next)
+                        if (t->wake_ms < earliest) earliest = t->wake_ms;
+                    wait_ms = earliest > now ? earliest - now : 0;
+                }
+                if (vt_poll_n > 0 && wait_ms != 0) vt_poll_ready(wait_ms < 0 ? -1 : (int)wait_ms);
                 now = vt_now_ms();
                 PaVt** pp = &vt_timers;
                 while (*pp) {

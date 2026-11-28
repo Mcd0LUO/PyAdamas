@@ -121,11 +121,12 @@ static int64_t net_poll_wait(int64_t fd, int64_t timeout_ms, short events) {
 }
 
 // vthread 协作等待：只在「有 vthread 且 fd 是阻塞模式」时用。
-// 轮询 + pa_vt_sleep(1) 让出 —— M=1 调度器上的其它 vthread 因此能继续跑。
-// 这里挂起时本 C 帧只持有 int64/指针以外的标量（没有堆引用），
-// 所以 GC 扫描挂起栈时不扫这一帧是安全的（见设计文档 §4）。
+// 0.736：无限等待交给调度器 poll 集（事件驱动，fd 就绪直接唤醒本 vthread，
+// 不再 1ms 轮询）；无 vthread 或未来有限超时路径仍由调用方处理。
+// 这里挂起时本 C 帧只持有标量（fd/events），GC 扫描挂起栈不扫这一帧是安全的。
 static void net_wait_ready(int64_t fd, short events) {
-    while (net_poll_wait(fd, 0, events) == 0) pa_vt_sleep(1);
+    int64_t ev = (events & POLLIN) ? 1 : 2;
+    (void)pa_vt_wait_fd(fd, ev, -1);
 }
 
 int64_t pa_net_socket(void) {
@@ -277,10 +278,15 @@ int64_t pa_net_getsockname_port(int64_t fd) {
 
 static int64_t net_wait_events(int64_t fd, int64_t timeout_ms, short events) {
     if (!pa_vt_active()) return net_poll_wait(fd, timeout_ms, events);
-    int64_t deadline = timeout_ms < 0 ? -1 : net_now_ms() + timeout_ms;
+    if (timeout_ms < 0) {
+        // 无限等待：交给调度器 poll 集，fd 就绪即唤醒。
+        int64_t ev = (events & POLLIN) ? 1 : 2;
+        return pa_vt_wait_fd(fd, ev, -1) != 0 ? 1 : 0;
+    }
+    int64_t deadline = net_now_ms() + timeout_ms;
     for (;;) {
         if (net_poll_wait(fd, 0, events)) return 1;
-        if (deadline >= 0 && net_now_ms() >= deadline) return 0;
+        if (net_now_ms() >= deadline) return 0;
         pa_vt_sleep(1);
     }
 }

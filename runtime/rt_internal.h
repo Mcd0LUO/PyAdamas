@@ -2062,6 +2062,8 @@ void pa_vt_join(int64_t h);
 void pa_vt_sleep(int64_t ms);
 /* 当前是否运行在 vthread 调度器里（rt_net.c 用来决定阻塞 syscall 前是否协作等待）。 */
 int64_t pa_vt_active(void);
+/* vthread 里的 fd 等待：events 位 1=可读 2=可写；无限等待走调度器 poll 集。 */
+int64_t pa_vt_wait_fd(int64_t fd, int64_t events, int64_t timeout_ms);
 void pa_vt_shutdown(void);
 void pa_vt_gc_scan(void);
 void* pa_chan_new(int64_t kind, int64_t cap);

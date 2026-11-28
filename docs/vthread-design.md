@@ -267,3 +267,25 @@ RSS 只算触达页。深递归 vthread 按实际触达页增长，上限 256KB�
   sleep 序、join 异常、挂起栈 temp 唯一引用过双 major GC、1000 churn、
   嵌套、drain、死锁 panic——全过 + ASan 干净。
 - 全量套件 normal + ASan、difftest O0/O2、规模检查：见 CHANGELOG 0.305 条。
+
+## 12. 集成进展（0.735–0.736，主仓）
+
+先验之后主仓已把两件基础设施落地，供 M:N 轮次直接复用：
+
+1. **net 原生模块（0.735）**：`runtime/rt_net.c` + `stdlib/sigs/net.pysig`，15 个函数；
+   fd 是普通 int，不新增堆对象。见 [net-lib-design.md](net-lib-design.md)。
+2. **fd 等待事件驱动化（0.736）**：`rt_vthread.c` 调度器新增 poll 集
+   （`vt_poll_fds`/`vt_poll_vts`，上限 1024）：vthread 阻塞在 fd 时注册，调度器空转时
+   `poll(fds, timer_delta)` 同时等 fd 与 timer；就绪事件直接把对应 vthread 推入 run queue。
+   新入口 `pa_vt_wait_fd(fd, events, timeout_ms)` 只处理无限等待（有限超时仍走 1ms 轮询兜底），
+   `rt_net.c` 的阻塞收发/accept/connect 已切过去。
+
+对「真 M:N」的直接含义：
+
+- 事件注册/完成路径已经是「调度器线程内的单线程数据结构」，多 M 时需把它们变成 per-M，
+  或换成共享 epoll + 原子 run queue（work-stealing）——前者改动小、后者扩展性好；
+- 每个 M 需要独立的 RC/GC/池/temp 栈（vthread-design §9.1 的「M>1 隔离堆」路线），
+  跨 M 只允许传标量/共享通道（通道要加锁或 per-M 无锁队列）；
+- 因此下一步顺序建议：先做 **M 个 OS 线程 = M 个独立 VM 堆 + 只允许标量跨 M 的通道**
+  （能跑 CPU 并行 vthread，网络 fd 等待仍集中在 M0 或用 SO_REUSEPORT 分片），
+  再考虑共享堆 + 原子化 119 个全局态。

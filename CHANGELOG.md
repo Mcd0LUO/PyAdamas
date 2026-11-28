@@ -6,6 +6,26 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.736] - 2026-11-29
+
+> **net × vthread：阻塞等待从 1ms 轮询升级为事件驱动（调度器 poll 集），为真 M:N 打地基。**
+>
+> - `rt_vthread.c` 新增调度器 poll 集（`vt_poll_fds/vt_poll_vts`，上限 1024）：vthread 阻塞在
+>   fd 时注册进集合，调度器无可运行 vthread 时 `poll(fds, timeout)` 同时等 fd 与 timer；
+>   fd 就绪 → 对应 vthread 标 `fd_ready` 推入 run queue，唤醒延迟从 1ms 降到「事件到达」。
+> - 新运行期入口 `pa_vt_wait_fd(fd, events, timeout_ms)`：无限等待走 poll 集（事件驱动），
+>   无 vthread / 有限超时保持直接 poll（`BlockingIOError` 语义不变）；集合满退化为 1ms 轮询
+>   （正确性优先，已注释）。
+> - `rt_net.c` 的阻塞 fd 协作等待（`accept/connect/recv/send/send_all` 与无限
+>   `wait_readable/writable`）改走 `pa_vt_wait_fd`；不再有 1ms 轮询空转。
+> - 新用例 `tests/run/net_poll_stress.py`：8 个 vthread 同时阻塞在不同 socketpair 上，
+>   main `sleep(5)` 让它们全部挂起进 poll 集后再逐个唤醒 —— 验证多等待者/多事件混合唤醒。
+> - 验证：套件 **606 ran ok / 0 失败**、difftest **549-0**、check_size PASS；net 三个用例 +
+>   220/228/282/310 四个 vthread 用例在 **ASan 下单用例全干净**（228 的 stderr 是设计内的
+>   unjoined vthread 异常打印）。
+> - 限制：单 M（调度器仍单线程）；`select`/chan+f d 多路等待未做；多 M 需要线程安全堆，
+>   按「真 M:N」轮次推进（每 M 独立 RC/GC/池 或共享堆原子化，见 vthread-design §9.1）。
+
 ## [0.735] - 2026-11-29
 
 > **目标链：C 网络库落地 v1（net 模块 15 个原生函数），并打通与 go 式 vthread 原语的协作。**
