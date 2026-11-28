@@ -6,6 +6,18 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.761] - 2026-11-29
+
+> **M:N 闸门扩展：`gate_mn` 在 `PYADAMAS_VT_M=3` 下新增 net_vthread / net_udp_vthread 两个混合用例，
+> 断言输出与 M=1 逐字节一致且不死锁。**
+>
+> - 原 `gate_mn` 只跑 `mn_threads`（sleep + 线程数）；现在再编译并运行「vthread × socket 收发」与
+>   「vthread × UDP recvfrom 让出」两例，`timeout 20` 兜底死锁；两例在 M=3 下输出均与 M=1 一致。
+> - 这是 M:N 从「骨架」走向「多 M 真正执行」前的回归护栏：后续 P1.b 改动一旦破坏
+>   vthread/阻塞/fd 语义，这里会立刻失败。
+> - 本轮只改闸门脚本与文档，不改编译器/运行期代码：按 AGENTS.md §2 不重测 clean build
+>   （沿用 0.760 的 128.3 s）；套件/difftest/其余闸门全绿，TOTAL 1:29.23（mn 0.70→0.93s）。
+
 ## [0.760] - 2026-11-29
 
 > **模块化第九批：`backend/ops.cpp` 拆出 `ops_cmp.cpp`（比较/真值/转换），1064 → 663 行。**

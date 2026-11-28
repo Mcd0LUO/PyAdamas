@@ -477,6 +477,22 @@ gate_mn() {
         else echo "  M=3 输出与 M=1 一致"
         fi
     fi
+    # M=3 下再跑两个混合用例（vthread × fd/网络）：输出必须与 M=1 逐字节一致，且不能死锁。
+    for t in net_vthread net_udp_vthread; do
+        local tb="$PERF_TMP/mn-$t"
+        if ! "$BIN" build --rebuild -O2 -o "$tb" "$ROOT/tests/run/$t.py" >/dev/null 2>&1; then
+            echo "  $t: 编译失败"; rc=1; continue
+        fi
+        "$tb" > "$PERF_TMP/mn.$t.m1.out" 2>&1
+        PYADAMAS_VT_M=3 timeout 20 "$tb" > "$PERF_TMP/mn.$t.m3.out" 2>&1
+        local trc=$?
+        if [ "$trc" -ne 0 ]; then echo "  $t: M=3 运行失败（rc=$trc，可能死锁）"; rc=1; continue; fi
+        if diff -q "$PERF_TMP/mn.$t.m1.out" "$PERF_TMP/mn.$t.m3.out" >/dev/null; then
+            echo "  $t: M=3 输出与 M=1 一致"
+        else
+            echo "  $t: M=3 输出与 M=1 不一致"; diff "$PERF_TMP/mn.$t.m1.out" "$PERF_TMP/mn.$t.m3.out" | head -6; rc=1
+        fi
+    done
     record "mn_skeleton" "$(timer_end "$t0")" "$rc" "PYADAMAS_VT_M=3（线程数 + 输出一致）"
     return 0
 }
