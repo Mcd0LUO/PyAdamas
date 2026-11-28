@@ -6,6 +6,18 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.794] - 2026-11-29
+
+> **P2 第 2 步修正（实测盘点）：生成代码对 temp 栈/GC 热路全局的引用只有 **16 处**，集中在
+> `backend/call_rc.cpp` 与 `inline_containers.cpp`；且 temp 栈已按 vthread 保存/恢复，P1 下语义正确——
+> P2 真正要动的是 GC/池状态 per-M 化 + 去 GIL，再改这 16 处寻址。**
+>
+> - 盘点：`temp_len` 10 处、`temp_cap` 1、`temp_stack` 2、`pa_diag_rc_on` 3（call_rc 1 + inline_containers 2）、
+>   `pa_gc_phase_fast` 1，全部在 `src/backend`；`src/lower` 无引用。
+> - 归档 `docs/mn-concurrency-design.md`：修正 P2 第 2 步的范围（先 GC/池 per-M + 停世界，再改 codegen
+>   的 16 处寻址，最后去 GIL）。
+> - 本轮只改文档。
+
 ## [0.793] - 2026-11-29
 
 > **模块化第十四批：`lower/call.cpp` 拆出 `call_list_adapt.cpp`（list 适配 + 结构体内建构造），

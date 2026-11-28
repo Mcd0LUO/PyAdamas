@@ -169,3 +169,17 @@ P2 建议顺序（每步以「套件 616 + difftest 559 + mn_skeleton(M=3/M=8) �
 其余（`pa_diag_temp`/`pa_diag_rc_alloc`/`pa_diag_rc_free`/`pa_diag_check_use`/`pa_diag_snapshot`/
 `pa_debug_lookup_pc`/`pa_exc_trace_*`）只被运行期 C 使用，可安全 TLS 化。
 第 1 步范围：先 TLS 化这 8 个；`pa_diag_rc_on` 走「每 M 上下文指针间接化」之后再动（与 temp 栈同批）。
+
+### P2 第 2 步修正（0.794 实测）
+
+对 `temp_len`/`temp_cap`/`temp_stack`/`pa_diag_rc_on`/`pa_gc_phase_fast` 在 `src/backend`、`src/lower`
+做引用盘点：生成代码引用**只集中在** `backend/call_rc.cpp`（temp_len 10 处、temp_cap 1、temp_stack 2、
+pa_diag_rc_on 1、pa_gc_phase_fast 1）与 `backend/inline_containers.cpp`（pa_diag_rc_on 2）。
+
+结论：temp 栈全局本来就在 `vt_save_globals/vt_load_globals` 里**按 vthread 保存/恢复**；P1 的 GIL
+保证同一时刻只有一个 M 跑用户代码，所以它们现在语义正确。P2 真正需要的不是「间接化 temp 栈」，
+而是：
+1. 让 GC/池状态（`rt_core.c` 的那批全局）per-M 化，并在收集时停世界；
+2. 移除 GIL（或改成可并发执行段）；
+3. 那时才需要把 codegen 对上述 5 个符号的访问改成「当前 M 上下文」寻址（共 16 处，集中在两个文件）。
+
