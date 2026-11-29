@@ -13,7 +13,7 @@ namespace cdetail {  // 与 common/ast.h 的 StructDef（AST 节点）区分开
 // ── 类型 ───────────────────────────────────────────────────────
 struct CType {
     enum K {
-        Void, Bool, I8, U8, I16, U16, I32, U32, I64, U64, Double, Float,
+        Void, Bool, I8, U8, I16, U16, I32, U32, I64, U64, Long, ULong, Double, Float,
         Ptr, Struct, Union, Func, Unknown
     } k = Unknown;
     std::string name;               // Struct/Union

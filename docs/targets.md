@@ -135,3 +135,18 @@ PyAdamas 语义但 C 边界的 `long` 明确按平台解释；不要在 ABI 适�
   `368_cimport_fixed_width`（`unsigned long` 显示 32 位）；这些用例只在 Linux 套件里跑，
   win64 闸门只跑 12 个平台无关基础例。
 - 后续若要真正支持 Windows C 头，需要给 `CType` 增加 `Long/ULong` 并按目标 ABI 取宽（布局 + 返回值符号扩展）。
+
+
+## 9. LLP64 支持（0.842 落地）
+
+`pyadamas [--target=win64] cdecl <h.h> -o out.cpya` 现在按**目标 ABI** 生成 `long`/`unsigned long` 的宽度：
+
+- LP64（Linux/macOS）：`long` → `int`（8 字节，既有行为不变）；
+- LLP64（Windows x64）：`long` → `int32`、`unsigned long` → `uint32`；
+- `long long` / `int64_t` / `uint64_t` / 指针宽度不受影响。
+
+实测：`struct S{long a;int b;unsigned long u;}` 的 `sizeof` 在 Linux gcc / mingw 分别是 24 / 12，
+PyAdamas 在 host / win64 下同样得到 24 / 12；`add_long`、`neg_long`、`make_s`、`get_a/b/u` 的
+端到端输出两边一致（`42 / -5 / -7 300 4294967295`）。
+
+手写 `.cpya` 不受自动降宽影响：跨平台结构体请显式写 `int32`/`uint32`。

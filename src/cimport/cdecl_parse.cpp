@@ -106,8 +106,12 @@ size_t parse_base_type(const std::vector<Tok>& v, size_t i, const std::map<std::
     else if (base == "short") scalar(is_unsigned ? CType::U16 : CType::I16);
     else if (base == "int") scalar(is_unsigned ? CType::U32 : CType::I32);
     else if (base == "long") {
-        if (i < v.size() && v[i].k == Tok::Id && v[i].s == "long") ++i;
-        scalar(is_unsigned ? CType::U64 : CType::I64);
+        if (i < v.size() && v[i].k == Tok::Id && v[i].s == "long") {
+            ++i;
+            scalar(is_unsigned ? CType::U64 : CType::I64);   /* long long 恒 64 位 */
+        } else {
+            scalar(is_unsigned ? CType::ULong : CType::Long);  /* 宽度随目标 ABI */
+        }
     } else if (base == "double") scalar(CType::Double);
     else if (base == "float") scalar(CType::Float);
     else if (base == "int8_t") scalar(CType::I8);

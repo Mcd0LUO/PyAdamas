@@ -6,6 +6,23 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.842] - 2026-11-29
+
+> **Win64 LLP64 正式支持：`cdecl` 生成 .cpya 时按目标 ABI 把 `long`/`unsigned long` 降成
+> `int32`/`uint32`（LP64 仍为 `int`）；端到端 ABI 验证通过。**
+>
+> - 实现：`CType` 新增 `Long`/`ULong`（与 `int64`/`long long` 区分），`cdecl_parse` 解析时区分
+>   `long` 与 `long long`；`cdecl_types` 增加 `win64_abi()` 判定，`cpya_type`/`cpya_field_type`/
+>   `ptr[T]` 映射按目标取宽。
+> - 验证 1（布局）：`struct S{long a;int b;unsigned long u;}` 在 Linux gcc = 24B、mingw = 12B；
+>   PyAdamas `sizeof(S)` 分别 **24 / 12**，逐字节一致。
+> - 验证 2（端到端 ABI）：同一份 C 源（`add_long`/`neg_long`/`make_s`/`get_a|b|u`）分别用 gcc 与
+>   mingw 编译，PyAdamas 生成 host 与 win64 程序，两者输出完全一致：`42 / -5 / -7 300 4294967295`
+>   （含 long 参数/返回值符号扩展、unsigned long 零扩展、结构体按值往返）。
+> - 验证：套件 **618-0**、difftest **561-0**、check_size/win64_target/avx512_vect/mn_skeleton PASS；
+>   TOTAL 1:32.26。
+> - 边界更新：手写 `.cpya` 仍需自己写 `int32/uint32`；`cdecl` 从 C 头生成的已自动处理。
+
 ## [0.841] - 2026-11-29
 
 > **Win64 可用性复核：四个曾“失败”的 cimport/结构体测试在 `--target=win64` 下**均能编译、链接并

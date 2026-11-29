@@ -1,11 +1,17 @@
 #include "cimport/cdecl_model.h"
 
+#include <cstring>
 #include <optional>
 #include <string>
 #include "common/pa_format.h"
+#include "common/target_abi.h"
 
 namespace pyadamas {
 namespace cdetail {
+
+// LLP64（Windows x64）下 C 的 long 是 32 位；.cpya 只能写定宽类型，所以 /
+// 生成时要按目标把 long/unsigned long 降成 int32/uint32。LP64 保持“int”。
+static bool win64_abi() { return std::strcmp(target_abi().name, "x86_64-win64") == 0; }
 
 std::optional<std::string> cpya_type(const CType& t, bool param, std::string& why) {
     switch (t.k) {
@@ -24,6 +30,8 @@ std::optional<std::string> cpya_type(const CType& t, bool param, std::string& wh
         case CType::U32: return std::string(kUInt32);
         case CType::U64:
         case CType::I64: return std::string("int");
+        case CType::Long: return std::string(win64_abi() ? kInt32 : "int");
+        case CType::ULong: return std::string(win64_abi() ? kUInt32 : "int");
         case CType::Double: return std::string("float");
         case CType::Float: return std::string("float32");
         case CType::Struct: return t.name;
@@ -45,6 +53,8 @@ std::optional<std::string> cpya_type(const CType& t, bool param, std::string& wh
             if (in.k == CType::I32) return std::string("ptr[int32]");
             if (in.k == CType::U32) return std::string("ptr[uint32]");
             if (in.k == CType::I64 || in.k == CType::U64) return std::string("ptr[int]");
+            if (in.k == CType::Long) return std::string(win64_abi() ? "ptr[int32]" : "ptr[int]");
+            if (in.k == CType::ULong) return std::string(win64_abi() ? "ptr[uint32]" : "ptr[int]");
             return std::string("ptr");
         }
         case CType::Func: {
@@ -109,6 +119,8 @@ std::optional<std::string> cpya_field_type(const CType& t, std::string& why) {
         case CType::U32: return std::string(kUInt32);
         case CType::I64:
         case CType::U64: return std::string("int");
+        case CType::Long: return std::string(win64_abi() ? kInt32 : "int");
+        case CType::ULong: return std::string(win64_abi() ? kUInt32 : "int");
         case CType::Double: return std::string("float");
         case CType::Float: return std::string("float32");
         case CType::Ptr: return std::string("ptr");
