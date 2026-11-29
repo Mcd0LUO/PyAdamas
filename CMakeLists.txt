@@ -129,6 +129,7 @@ set(PYADAMAS_SOURCES
   src/lower/builtin/builtin_text.cpp
   src/lower/builtin/builtin_misc.cpp
   src/lower/aggregate.cpp
+            src/lower/aggregate_reduce.cpp
   src/lower/stmt_walk.cpp
   src/lower/method/method.cpp
             src/lower/method/method_value.cpp

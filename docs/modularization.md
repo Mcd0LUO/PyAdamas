@@ -606,3 +606,11 @@ expr_ops 与 compare_ops 共用）；`stmt_forms.cpp` 的 import/cimport 语句�
 | `src/lower/method/method.cpp` | 789 | `method_value.cpp`（210 行：bm_receiver_ok/lower_method_value） | **592** |
 
 纯搬迁、无行为改动。
+
+## 6.42 0.815 拆分：lower/aggregate.cpp → aggregate_reduce.cpp
+
+| 原文件 | 拆分前 | 拆出 | 拆分后 |
+|---|---|---|---|
+| `src/lower/aggregate.cpp` | 662 | `aggregate_reduce.cpp`（366 行：lower_sum/lower_anyall） | **305** |
+
+纯搬迁、无行为改动。
