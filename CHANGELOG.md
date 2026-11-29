@@ -6,6 +6,16 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.799] - 2026-11-29
+
+> **模块化第十九批：`lower/class.cpp` 拆出 `class_misc.cpp`（枚举成员表/构造器包装等），842 → 684 行。**
+>
+> - `enum_member_list` 与 `compile_ctor_wrapper` 等类辅助（172 行）搬到 `src/lower/class_misc.cpp`；
+>   `class.cpp` 保留 `lower_classdef` 主体。
+> - 纯搬迁、无行为改动；CMake 注册新文件。
+> - 验证：套件 616-0、difftest 559-0、check_size/win64_target/avx512_vect PASS、mn_skeleton PASS；
+>   TOTAL 1:36.55。
+
 ## [0.798] - 2026-11-29
 
 > **模块化第十八批：`typecheck/expr.cpp` 拆出 `expr_ops.cpp`（比较/下标/迭代元素类型），897 → 689 行。**

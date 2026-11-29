@@ -81,6 +81,7 @@ set(PYADAMAS_SOURCES
   src/lower/impl_inline.cpp
   src/lower/lower.cpp
   src/lower/class.cpp
+            src/lower/class_misc.cpp
   src/lower/mi_thunk.cpp
   src/lower/impl_util.cpp
   src/lower/impl_slots.cpp

@@ -478,3 +478,11 @@ expr_ops 与 compare_ops 共用）；`stmt_forms.cpp` 的 import/cimport 语句�
 | `src/typecheck/expr.cpp` | 897 | `expr_ops.cpp`（220 行：compare_type/subscript_type/iter_elem） | **689** |
 
 纯搬迁、无行为改动。
+
+## 6.28 0.799 拆分：lower/class.cpp → class_misc.cpp
+
+| 原文件 | 拆分前 | 拆出 | 拆分后 |
+|---|---|---|---|
+| `src/lower/class.cpp` | 842 | `class_misc.cpp`（172 行：enum_member_list/compile_ctor_wrapper 等） | **684** |
+
+纯搬迁、无行为改动；`lower_classdef` 主体留在原文件。
