@@ -1158,6 +1158,8 @@ PyAdamasStr* str_alloc_raw(int64_t len);
 PyAdamasStr* str_seal(PyAdamasStr* s);
 PyAdamasStr* str_seal_n(PyAdamasStr* s, int64_t pub);
 PyAdamasStr* str_new(const char* p, int64_t len);
+PyAdamasStr* str_alloc_raw_cap(int64_t len, int64_t cap);
+void pa_str_iadd_slot(PyAdamasStr** slot, PyAdamasStr* b);
 PyAdamasStr* str_new_bytes(const char* p, int64_t len);
 PyAdamasStr* str_new_ascii(const char* p, int64_t len);
 int64_t str_count_cp(const char* p, int64_t n);

@@ -8,6 +8,7 @@ inline const char* rt_name(RtFn f) {
         case RtFn::ListSetLen: return "pa_list_set_len";
         case RtFn::ListPrep: return "pa_list_prep";
         case RtFn::StrConcat: return "pa_str_concat";
+        case RtFn::StrAddSlot: return "pa_str_iadd_slot";
         case RtFn::StrCharAt: return "pa_str_char_at";
         case RtFn::BytesAt: return "pa_bytes_at";
         case RtFn::StrFromI64: return "pa_str_from_i64";

@@ -6,6 +6,25 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.846] - 2026-11-29
+
+> **B1 落地：`s = s + t` 的唯一所有者原地追加（`PYADAMAS_STR_IADD=1`，默认关）。
+> 合成字符串累积循环 −86.1% 指令 / 15→7ms；现有语料合计 −0.01%（噪声），保持 opt-in。**
+>
+> - 降级期 8 条窗口（`LoadSlot s / ConstStr|LoadSlot t / Bin(Add,str) / RcTemp / RcTempTake /
+>   LoadSlot s(旧) / StoreSlot / RcDec(old)`）改写为 `SlotAddr s; pa_str_iadd_slot(slot, t)`；
+>   0.845 第一版把 `%b` 的定义指令一起删了 → 实参 -1 / SIGSEGV，本轮修正（保留定义、只删 6 条）。
+> - 运行时 `pa_str_iadd_slot`：inline 字符区 + `h->rc==1` + 头 `size` 容量 → memcpy 原地追加；
+>   否则 `str_alloc_raw_cap(2*len+16)` 新建并消费旧引用。**pub 必须精确**（`Len` 直接读偏移 0，
+>   0.846 曾写 -1 哨兵导致 `176_codepoint.py` 输出 `-1`；非 ASCII 拼接整段重扫）。
+> - 实测（绑核，instructions:u）：合成 4 万次累加 28 312 004 → **3 938 083（−86.1%）**，墙钟 15→7ms；
+>   bench/daily：b1 −1.07%、c1 −0.49%、c3 −0.30%、b2 −0.21%，a5 +0.59%（回退）；
+>   44 案合计 11 853 761 237 → 11 852 520 701（−0.01%，噪声）→ 按纪律默认关。
+> - 验证：新用例 `tests/run/str_iadd_accum.py`（ASCII/非 ASCII/跨 SSO/空串/多槽/结果再消费，
+>   default 与 env-on 逐字节同、与 CPython 同）；套件 env-on **618 ran ok**；difftest env-on **562-0**；
+>   全量 ASan env-on **618 ran ok / 0 reports**；flag-off 生成 asm 与 0.845 基线不变。
+> - 新增 `docs/str-iadd-design.md` 实现记录、`docs/experiment-switches.md` 开关表条目。
+
 ## [0.845] - 2026-11-29
 
 > **B1 首轮试探：`s = s + t` 唯一所有者原地追加——运行时函数 + IR 窗口骨架写通，

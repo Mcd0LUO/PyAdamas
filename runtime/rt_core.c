@@ -2633,6 +2633,73 @@ PyAdamasStr* str_alloc_raw(int64_t len) {
     return s;
 }
 
+/* cap >= len：多留 cap-len 字节给 B1（str 原地追加）用；SSO 串没有额外
+   容量（data 指向对象内 hash 字段），cap 对它们无意义。 */
+PyAdamasStr* str_alloc_raw_cap(int64_t len, int64_t cap) {
+    if (len < 0) panic_c("negative string length");
+    if (cap < len) cap = len;
+    if (len <= STR_INLINE_MAX) {
+        PyAdamasStr* s =
+            (PyAdamasStr*)rc_alloc((int64_t)sizeof(PyAdamasStr), NULL, NULL, PYADAMAS_RC_STR);
+        s->len = len;
+        s->pub = -1;
+        s->chash = 0;
+        s->data = (const char*)&s->hash;
+        ((char*)s->data)[len] = '\0';
+        return s;
+    }
+    PyAdamasStr* s =
+        (PyAdamasStr*)rc_alloc((int64_t)sizeof(PyAdamasStr) + cap + 1, NULL, NULL, PYADAMAS_RC_STR);
+    s->len = len;
+    s->pub = -1;
+    s->hash = 0;
+    s->chash = 0;
+    char* p = (char*)(s + 1);
+    p[len] = '\0';
+    s->data = p;
+    return s;
+}
+
+/* B1（0.845）：`s = s + t` 的原地追加。slot 持有 a 的唯一引用时，在额外容量够用
+   的情况下直接把 t 追加到 a 的 inline 字符区并返回同一对象；否则分配一个带
+   增长余量的新串、拷贝、dec 旧值。总语义：**消费 slot 里旧值的引用**，把结果
+   写回 slot。b 必须是调用方借来的 str（本函数不接管它的引用）。 */
+void pa_str_iadd_slot(PyAdamasStr** slot, PyAdamasStr* b) {
+    PyAdamasStr* a = *slot;
+    if (!b) b = (PyAdamasStr*)0;
+    int64_t blen = b ? b->len : 0;
+    /* 快路径：a 是 inline 字符区、rc==1（唯一引用就是 slot）、容量够。 */
+    if (a && a->data == (const char*)(a + 1)) {
+        PyAdamasRc* h = ((PyAdamasRc*)a) - 1;
+        int64_t cap = (int64_t)h->size - (int64_t)sizeof(PyAdamasStr) - 1;
+        if (h->rc == 1 && h->kind == PYADAMAS_RC_STR && a->len + blen <= cap) {
+            memcpy((char*)a->data + a->len, (const char*)b->data, (size_t)blen);
+            a->len += blen;
+            ((char*)a->data)[a->len] = '\0';
+            // pub 必须始终是**精确码点数**（Len 直接读偏移 0）：
+            // 两边都 ASCII 时相加；否则整段重扫（非 ASCII 拼接本就少见）。
+            if (a->pub >= 0 && b->pub == b->len) a->pub += blen;
+            else a->pub = (int64_t)str_count_cp(a->data, a->len);
+            a->hash = 0;
+            a->chash = 0;
+            *slot = a;
+            return;
+        }
+    }
+    /* 慢路径：新串带 2x 增长余量，供后续追加原地用。 */
+    int64_t alen = a ? a->len : 0;
+    int64_t nlen = alen + blen;
+    int64_t ncap = nlen * 2 + 16;
+    PyAdamasStr* s = str_alloc_raw_cap(nlen, ncap);
+    if (alen) memcpy((char*)s->data, a->data, (size_t)alen);
+    if (blen) memcpy((char*)s->data + alen, b->data, (size_t)blen);
+    ((char*)s->data)[nlen] = '\0';
+    if ((!a || a->pub >= 0) && b->pub == b->len) s->pub = alen + blen;
+    else s->pub = (int64_t)str_count_cp(s->data, s->len);
+    if (a) pa_rc_dec(a);
+    *slot = s;
+}
+
 /* 扫描字符区算码点数写进 pub。 */
 PyAdamasStr* str_seal(PyAdamasStr* s) {
     s->pub = str_count_cp(s->data, s->len);

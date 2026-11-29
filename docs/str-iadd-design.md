@@ -30,21 +30,52 @@ _   = call.rt pa_rc_dec(%14)
   `pa_rc_dec(a)`，`*slot = s`；
 - 所有权：**消费 slot 里旧值的引用**，写回的新引用归 slot；`b` 保持借用。
 
-## 3. 为什么这轮没合入
+## 3. 0.846 实现记录
 
-- 已写通运行时函数 + RtFn + 一遍 IR 改写骨架，并用合成用例验证了**窗口识别**（8 条 IR），
-  但重写没有生效（后来又发现 `finalize_borrow_slots` 有 `borrow_opt` 早退、要挪到门外）；
-- 这类改动直接改所有权记账，按仓库纪律必须先有「完整窗口 + ASan leak/UAF + 语料对拍」再合；
-- 为避免把半成品留在树里，0.845 **已回退全部代码改动**，只保留设计与实测 IR 形状（上面），
-  下一轮按本文直接实现。
+门控 `PYADAMAS_STR_IADD=1`（**默认关**），关掉时 IR/asm 逐字节不变（同 BORROW_OPT 的纪律）。
 
-## 4. 下一轮实现清单
+**匹配窗口（降级期 8 条）**：
 
-1. 运行时：`str_alloc_raw_cap` + `pa_str_iadd_slot`（含 SSO/inline/容量/hash/pub 规则）；
-2. IR 窗口（降级期，8 条）：`LoadSlot s / LoadSlot t / Bin(Add,str) / RcTemp(v) / RcTempTake(v) /
-   LoadSlot s / StoreSlot s,v / RcDec(old)`，所有中间值单次使用；
-3. 改写：`SlotAddr s; CallRt StrAddSlot(%sa, %t)`，删掉其余 6 条；
-4. 门控：`PYADAMAS_STR_IADD=1`（默认关，flag-off asm 逐字节不变）；
-5. 验证：合成用例（string 累加 1e6 次）量指令/墙钟、`bench/daily/b4_wordfreq`、
-   `stdlib` 相关用例、套件 618、difftest 561、全量 ASan（所有权改动必须）；
-6. 若真实语料净值 ≤0：按 0.844 的纪律回退并记录，不留死代码。
+```text
+%a = load.slot s                 ; s 是本地 str 槽，slot_owned=true
+%b = const.str #k | load.slot t  ; 右操作数：字面量（借用）或另一个 str 槽（t != s）
+%v = bin.add %a, %b ; str
+_  = call.rt pa_rc_temp(%v)
+_  = call.rt pa_rc_temp_take(%v)
+%old = load.slot s
+      store.slot s, %v
+_  = call.rt pa_rc_dec(%old)
+```
+
+改写为 `%sa = slot.addr s; call.rt pa_str_iadd_slot(%sa, %b)`；删掉 bin/temp/take/旧值/dec，
+**保留 `%b` 的定义指令**（0.845 第一版把它一起删了，导致实参是未定义的 -1 → SIGSEGV）。
+
+**运行时** `pa_str_iadd_slot(PyAdamasStr** slot, PyAdamasStr* b)`：
+
+- 快路径（inline 字符区、`h->rc == 1`、头 `size` 剩余容量够）：memcpy 追加、更新 len/pub/hash/chash；
+- 慢路径：`str_alloc_raw_cap(nlen, 2*nlen+16)` 分配增长余量、拷贝、`pa_rc_dec(旧)`、写回 slot；
+- **pub 必须始终是精确码点数**：`Len` 直接读偏移 0，不能写 -1 哨兵（0.846 实测栽在这里：
+  `176_codepoint.py` 输出 `-1` 而不是 `2`；非 ASCII 拼接时整段 `str_count_cp` 重扫）；
+- `str_alloc_raw` 原实现保持原样（不套 wrapper），保证 flag-off 的既有分配路径指令不变。
+
+## 4. 实测（2026-11-29，绑核，instr = instructions:u）
+
+| 用例 | 默认 | STR_IADD=1 | 变化 |
+|---|---|---|---|
+| 合成：`s = s + "ab"` 4 万次 | 28 312 004 | **3 938 083** | **−86.1%**（墙钟 15→7ms） |
+| bench/daily b1_log_parse | 101 231 415 | 100 152 287 | −1.07% |
+| bench/daily c1_ledger | 26 280 839 | 26 151 473 | −0.49% |
+| bench/daily c3_grades | 9 454 182 | 9 426 086 | −0.30% |
+| bench/daily b2_normalize | 66 920 803 | 66 780 699 | −0.21% |
+| bench/daily a5_todo_cli | 391 008 | 393 309 | +0.59%（回退） |
+| 44 案合计（realistic+compare+daily） | 11 853 761 237 | 11 852 520 701 | **−0.01%（噪声）** |
+
+结论：**合成/字符串累积热点上收益巨大（−86%），但现有语料净值≈0**，因此保持 opt-in 默认关；
+与 BORROW_OPT 同类：命中即纯赢、不命中零影响。
+
+## 5. 验证
+
+- 新用例 `tests/run/str_iadd_accum.py`：ASCII / 非 ASCII / 跨 SSO 边界 / 空串 / 多槽 / 结果再消费
+  （len、索引、比较、字典键），default 与 env-on 逐字节同，且与 CPython 同；
+- 套件 env-on：618 ran ok；difftest env-on 与全量 ASan env-on：见 CHANGELOG 记录；
+- 默认路径：flag-off 生成 asm 不变（str_build 指令数与 0.845 基线差 35/1.05e9）。

@@ -13,6 +13,7 @@ enum class RtFn : uint16_t {
     ListSetLen,  // (list*, i64) -> void
     ListPrep,    // (list*, i64 v, i64 vk, i64 owned) -> void  空列表首次写入定型
     StrConcat,   // (str*, str*) -> str*
+    StrAddSlot,  // (str**, str*) -> void   B1：s = s + t 原地追加（0.845）
     StrCharAt,   // (str*, i64) -> str*
     BytesAt,     // (bytes*, i64) -> i64
     StrFromI64,  // (i64) -> str*

@@ -454,6 +454,7 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
         case RtFn::AsyncioCreateTask:
         case RtFn::ChanNew:
         case RtFn::ChanSend:
+        case RtFn::StrAddSlot:      // 0.845 B1：(str** slot, str b) -> void
         case RtFn::EhRaise:
         case RtFn::EhRaiseValueFrom:
         case RtFn::ExcClassIsA:        // P4：(name, cls)
