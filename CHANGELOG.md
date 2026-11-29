@@ -6,6 +6,21 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.838] - 2026-11-29
+
+> **真正定位并修复 0.788 引入的性能回归：`rt_diag` 的 14MB 诊断表做成 `__thread` 数组后，
+> 主线程静态 TLS 块在启动时被 `memset` 清零 → binary_trees **+39%% instructions**。改为**每线程惰性
+> `calloc`**（诊断未开启则不分配）：4 768 616 instructions，回到基线（4 784 775，−0.3%%）。
+>
+> - 证据：同一源码，TLS 数组版 6 683 782 vs 惰性分配版 4 768 616（`perf stat -e instructions:u`）；
+>   profile 显示慢版本 81%% 时间在 loader 的 `memset`。`DIAG_MAX=65536`、`DiagSlot≈224B`，两表合计
+>   ≈16MB，静态 TLS 启动清零的成本就是那 1.9M 条指令。
+> - 修法：`diag_tab`/`diag_exc` 改 `static __thread DiagSlot*` + `diag_tab_get()`/`diag_exc_get()`
+>   （首次使用时 `calloc`），所有访问点改用局部指针并做 NULL 兜底；标量计数器仍是 `__thread`。
+> - 0.837 的“增量构建状态”结论**作废**（已在该条目标注，以本条为准）。
+> - 验证：套件 **618-0**、difftest **561-0**、`--perf` **warn=0 fail=0**（binary_trees −28.66%%）、
+>   **全量 ASan 618 ran ok / 0 报告**；TOTAL 1:31.87。
+
 ## [0.837] - 2026-11-29
 
 > **更正 0.835/0.836：perf 漂移是**增量构建状态问题**，不是代码回归。清掉运行期对象

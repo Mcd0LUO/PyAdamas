@@ -202,3 +202,7 @@ pa_diag_rc_on 1、pa_gc_phase_fast 1）与 `backend/inline_containers.cpp`（pa_
 
 - 0.834：保守扫描统计（`gc_cons_*` ×4）与 `pa_dbg_mode_cache` TLS 化；
   保守扫描在单次收集内完成（无 vthread 挂起点），语义不变。
+
+- **0.838 修正**：`rt_diag` 的 14MB 诊断表（`diag_tab`/`diag_exc`）**不能**直接做成 `__thread` 数组——
+  静态 TLS 块在启动时被清零，binary_trees +39% instructions；改为每线程惰性 `calloc` 后回到基线。
+  结论：P2 的「每 M 状态」要区分**常驻大表**（惰性分配）与**小计数器**（可直接 TLS）。

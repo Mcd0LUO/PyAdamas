@@ -70,7 +70,14 @@ typedef struct {
     char alloc_site[192];        /* 分配点的完整调用链（分配时算好） */
 } DiagSlot;
 
-static __thread DiagSlot diag_tab[DIAG_MAX];
+/* DIAG_MAX=65536 且 DiagSlot 约 224B：整个表约 14MB。若直接做成 __thread 数组，
+   主线程静态 TLS 块会在启动时被 memset 清零（实测 binary_trees +39% instructions）。
+   这里改为每线程惰性 malloc：诊断没开启时不分配、不触碰。 */
+static __thread DiagSlot* diag_tab;
+static DiagSlot* diag_tab_get(void) {
+    if (!diag_tab) diag_tab = (DiagSlot*)calloc(DIAG_MAX, sizeof(DiagSlot));
+    return diag_tab;
+}
 static __thread int64_t diag_seq;
 static __thread int64_t diag_nlive;
 static __thread int64_t diag_dead;
@@ -89,7 +96,11 @@ typedef struct {
     int64_t id;
     void* alloc_pc;
 } DiagExcSlot;
-static __thread DiagExcSlot diag_exc[DIAG_MAX];
+static __thread DiagExcSlot* diag_exc;
+static DiagExcSlot* diag_exc_get(void) {
+    if (!diag_exc) diag_exc = (DiagExcSlot*)calloc(DIAG_MAX, sizeof(DiagExcSlot));
+    return diag_exc;
+}
 static __thread int64_t diag_exc_seq;
 static __thread int64_t diag_exc_nlive;
 static __thread int64_t diag_exc_overflow;
@@ -106,8 +117,10 @@ static void diag_report(void);
  * 在分配点打日志交叉验证。 */
 void pa_diag_snapshot(const char* when) {
     int64_t n = 0, bytes = 0;
-    for (size_t i = 0; i < DIAG_MAX; ++i)
-        if (diag_tab[i].state == DIAG_LIVE) { ++n; bytes += diag_tab[i].size; }
+    DiagSlot* tab = diag_tab_get();
+    if (tab)
+        for (size_t i = 0; i < DIAG_MAX; ++i)
+            if (tab[i].state == DIAG_LIVE) { ++n; bytes += tab[i].size; }
     fprintf(stderr, "[diag] 快照 %s: 存活 %lld 个 / %lld 字节\n",
             when, (long long)n, (long long)bytes);
 }
@@ -274,8 +287,10 @@ static int diag_exc_enabled(void) {
  * 活跃对象只有几十个，O(n) 线性扫描完全够，而且没有这些不变量问题。
  * 只有诊断开启时才走这条路，不影响正常运行。 */
 static DiagSlot* diag_find(void* p, int want_dead) {
+    DiagSlot* tab = diag_tab_get();
+    if (!tab) return NULL;
     for (size_t i = 0; i < DIAG_MAX; ++i) {
-        DiagSlot* s = &diag_tab[i];
+        DiagSlot* s = &tab[i];
         if (s->state == DIAG_FREE) continue;
         if (s->ptr != p) continue;
         if (s->state == DIAG_DEAD && !want_dead) continue;
@@ -290,7 +305,8 @@ static DiagSlot* diag_insert(void* p) {
     DiagSlot* empty = NULL;
     DiagSlot* dead_other = NULL;
     for (size_t i = 0; i < DIAG_MAX; ++i) {
-        DiagSlot* s = &diag_tab[i];
+        DiagSlot* tab = diag_tab_get();
+        DiagSlot* s = &tab[i];
         if (s->state == DIAG_FREE) {
             if (!empty) empty = s;
             continue;
@@ -441,8 +457,10 @@ void pa_diag_temp(const char* what, void* p, int64_t depth) {
 /* ── 异常对象追踪（0.227 能力，保留并加上分配点归因） ── */
 
 static int64_t diag_exc_id_of(PyAdamasException* e) {
+    DiagExcSlot* x = diag_exc_get();
+    if (!x) return 0;
     for (int64_t i = 0; i < diag_exc_nlive; ++i)
-        if (diag_exc[i].e == e) return diag_exc[i].id;
+        if (x[i].e == e) return x[i].id;
     return 0;
 }
 
@@ -450,9 +468,10 @@ void pa_exc_trace_alloc(PyAdamasException* e) {
     if (!e || !diag_exc_enabled()) return;
     int64_t id = ++diag_exc_seq;
     if (diag_exc_nlive < DIAG_MAX) {
-        diag_exc[diag_exc_nlive].e = e;
-        diag_exc[diag_exc_nlive].id = id;
-        diag_exc[diag_exc_nlive].alloc_pc = __builtin_return_address(0);
+        DiagExcSlot* x = diag_exc_get();
+        x[diag_exc_nlive].e = e;
+        x[diag_exc_nlive].id = id;
+        x[diag_exc_nlive].alloc_pc = __builtin_return_address(0);
         ++diag_exc_nlive;
     } else {
         ++diag_exc_overflow;
@@ -475,10 +494,12 @@ void pa_exc_trace_move(PyAdamasException* e, const char* what, void* where) {
 void pa_exc_trace_free(PyAdamasException* e) {
     if (!e || !diag_exc_enabled()) return;
     int64_t id = 0;
+    DiagExcSlot* x = diag_exc_get();
+    if (!x) return;
     for (int64_t i = 0; i < diag_exc_nlive; ++i) {
-        if (diag_exc[i].e == e) {
-            id = diag_exc[i].id;
-            diag_exc[i] = diag_exc[--diag_exc_nlive];
+        if (x[i].e == e) {
+            id = x[i].id;
+            x[i] = x[--diag_exc_nlive];
             break;
         }
     }
@@ -495,11 +516,13 @@ void pa_exc_trace_free(PyAdamasException* e) {
 
 static void diag_report(void) {
     int64_t nlive = 0, bytes = 0;
-    for (size_t i = 0; i < DIAG_MAX; ++i)
-        if (diag_tab[i].state == DIAG_LIVE) {
-            ++nlive;
-            bytes += diag_tab[i].size;
-        }
+    DiagSlot* tab0 = diag_tab_get();
+    if (tab0)
+        for (size_t i = 0; i < DIAG_MAX; ++i)
+            if (tab0[i].state == DIAG_LIVE) {
+                ++nlive;
+                bytes += tab0[i].size;
+            }
 
     if (diag_overflow)
         fprintf(stderr, "[diag] RC 表溢出 %lld 次，以下结果不完整\n",
@@ -516,8 +539,9 @@ static void diag_report(void) {
     if (nlive > 0) {
         fprintf(stderr, "[diag] 未释放 RC 对象 %lld 个，共 %lld 字节：\n",
                 (long long)nlive, (long long)bytes);
-        for (size_t i = 0; i < DIAG_MAX; ++i) {
-            DiagSlot* s = &diag_tab[i];
+        DiagSlot* tab = diag_tab_get();
+        for (size_t i = 0; tab && i < DIAG_MAX; ++i) {
+            DiagSlot* s = &tab[i];
             if (s->state != DIAG_LIVE) continue;
             fprintf(stderr, "  [rc#%lld] %-6s %lldB at %p\n        分配于 %s\n",
                     (long long)s->id, diag_kind_name(s->kind),
@@ -527,12 +551,13 @@ static void diag_report(void) {
     if (diag_exc_nlive > 0) {
         fprintf(stderr, "[diag] 未释放异常对象 %lld 个：\n",
                 (long long)diag_exc_nlive);
-        for (int64_t i = 0; i < diag_exc_nlive; ++i) {
-            PyAdamasException* e = diag_exc[i].e;
+        DiagExcSlot* x = diag_exc_get();
+        for (int64_t i = 0; x && i < diag_exc_nlive; ++i) {
+            PyAdamasException* e = x[i].e;
             char sym[128];
-            diag_sym(diag_exc[i].alloc_pc, sym, sizeof sym);
+            diag_sym(x[i].alloc_pc, sym, sizeof sym);
             fprintf(stderr, "  [exc#%lld] %-16s \"%s\"  at %p  分配于 %s\n",
-                    (long long)diag_exc[i].id, e->type ? e->type : "?",
+                    (long long)x[i].id, e->type ? e->type : "?",
                     e->message ? e->message : "", (void*)e, sym);
         }
     }
