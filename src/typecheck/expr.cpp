@@ -407,6 +407,13 @@ TypePtr TypeChecker::expr(Expr& e) {
                     return t_unknown();
                 }
                 auto it = expr(*s.slice);
+                // 0.861：下标收窄——body 里重新求同一个 `xs[0]` 时用窄化后的类型。
+                {
+                    std::string key;
+                    auto rit = sub_refine_.end();
+                    if (sub_refine_key(s, key)) rit = sub_refine_.find(key);
+                    if (rit != sub_refine_.end()) return rit->second;
+                }
                 // 定长 tuple 的常量下标可以精确到具体元素；不做这一步，
                 // `d.popitem()[0]` 这种常见写法会退化成 unknown。
                 if (ot && ot->kind == TyKind::Tuple && !ot->variadic &&

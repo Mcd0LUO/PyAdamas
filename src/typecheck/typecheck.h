@@ -461,6 +461,10 @@ private:
         // 键是「基名.属性」，值存在 attr_refine_ 里（没有 Symbol 可改）。
         std::string akey;
         bool had_old = false;
+        // 下标收窄（0.861）：键是「名字[常量下标]」，值存在 sub_refine_ 里。
+        std::string skey;
+        bool s_had_old = false;
+        TypePtr sold;
     };
     // 0.679：当前 statements 序列的恢复点集合。`assert x is not None` 施加的窄化
     // 必须登记在这里，否则它会泄漏出循环体/try 体（那些块没有 if 的 restore_types
@@ -496,6 +500,10 @@ private:
         }
     };
     std::unordered_map<std::string, TypePtr> attr_refine_;
+    // 0.861：下标表达式收窄 `if isinstance(xs[0], Box): xs[0].get()`。
+    // 键是「名字[常量下标]」（如 xs[0]），值存在 sub_refine_ 里（没有 Symbol 可改）。
+    std::unordered_map<std::string, TypePtr> sub_refine_;
+    static bool sub_refine_key(const Subscript& s, std::string& key);
     Narrowing narrow_on(Expr& cond, bool truthy);
     // 条件里「可窄化的名字」：裸名字或 walrus 的赋值目标（定义在 stmt.cpp）。
     Name* narrow_name_of(Expr* e);

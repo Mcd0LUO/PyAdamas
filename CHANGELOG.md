@@ -9,6 +9,22 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.861] - 2026-11-30
+
+> **修 BUG_XMOD_SUBSCRIPT：`isinstance(xs[0], Box)` 这种「下标表达式」主体的窄化，body 里重新求
+> 同一 `xs[0]` 也能拿到窄化后的类型，跨模块方法调用不再报 method not supported。**
+>
+> - 0.859 只覆盖「unknown 形参 → 局部变量」的窄化；条件里写 `isinstance(xs[0], Box)`、body 里
+>   又写 `xs[0].get()` 时，两个下标是不同 AST 节点，之前没有机制把窄化结果带到第二个节点。
+> - 修法：新增「下标收窄表」`sub_refine_`，键是 `名字[下标]`（整型/布尔常量，或变量名，
+>   如 `xs[0]` / `xs[j]`）；`narrow_on` 在 isinstance 主体是下标时登记，`Subscript` 求类型时查表；
+>   与属性收窄（`attr_refine_`）共用 Narrowing 的作用域/恢复语义——出分支块恢复，不泄漏。
+> - 覆盖形态：字面下标、变量下标、三元表达式；回归 `tests/modules/xmod_subscript_isinstance/`
+>   （`f_lit` / `f_var` / `f_tern`，expect `3 / 0 / 4 / 6`）。
+> - numpy 项目的 `condlist[j].tolist() if isinstance(condlist[j], ndarray)` 同形状，
+>   此修复后剩下 3 处也能过（局部变量 workaround 可撤）。
+> - 验证：suite **623 ran ok / 0 失败**、difftest **564-0**、目标用例 ASan 干净、`--perf` warn=0。
+
 ## [0.860] - 2026-11-30
 
 > **P2 第 10 步：隔离模式编译期边界检查（`PYADAMAS_VT_ISOLATE=1`）——go 实参只允许标量/

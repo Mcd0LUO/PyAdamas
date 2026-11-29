@@ -170,6 +170,29 @@ TypePtr TypeChecker::narrow_isinstance(const TypePtr& t, const ClassInfo* cls, b
     return optional ? mk_optional(acc) : acc;
 }
 
+// 0.861：下标收窄的键——认「名字[整型/布尔常量]」（xs[0]、xs[-1]）与「名字[变量]」
+// （xs[j]；numpy 的 condlist[j].tolist() if isinstance(condlist[j], ndarray) 就是这种）。
+// 这个 key 和属性收窄（attr_refine_）同一套作用域/恢复语义：条件真值分支内生效，
+// 出块恢复；切片/属性链基址不建键（判不准就不窄化）。
+bool TypeChecker::sub_refine_key(const Subscript& s, std::string& key) {
+    auto* bn = dynamic_cast<Name*>(s.value.get());
+    if (!bn || !s.slice) return false;
+    if (auto* c = dynamic_cast<Constant*>(s.slice.get())) {
+        if (c->ck == Constant::CK::Int)
+            key = bn->id + "[" + std::to_string(c->i) + "]";
+        else if (c->ck == Constant::CK::Bool)
+            key = bn->id + "[" + (c->b ? "1" : "0") + "]";
+        else
+            return false;
+        return true;
+    }
+    if (auto* ix = dynamic_cast<Name*>(s.slice.get())) {
+        key = bn->id + "[" + ix->id + "]";
+        return true;
+    }
+    return false;
+}
+
 TypeChecker::Narrowing TypeChecker::narrow_on(Expr& cond, bool truthy) {
         auto non_none = [](const TypePtr& t) -> TypePtr {
             if (!t) return t;
@@ -271,6 +294,28 @@ TypeChecker::Narrowing TypeChecker::narrow_on(Expr& cond, bool truthy) {
                         return n;
                     }
                 }
+                if (!tgt) {
+                    // 0.861：下标表达式收窄 `if isinstance(xs[0], Box): xs[0].get()`。
+                    // 同一 AST 节点不会重复出现（条件里一个、body 里另一个），所以按
+                    // 「名字[常量下标]」做键，body 里再求同一个下标时查这张表。
+                    auto* sub = dynamic_cast<Subscript*>(call.args[0].get());
+                    std::string key;
+                    if (sub && sub_refine_key(*sub, key)) {
+                        TypePtr cur = expr(*sub);
+                        TypePtr narrowed =
+                            cls ? narrow_isinstance(cur, cls, truthy)
+                                : narrow_isinstance_builtin(cur, want_builtin, truthy);
+                        if (narrowed && !type_eq(narrowed, cur)) {
+                            Narrowing n{};
+                            n.skey = key;
+                            auto oi = sub_refine_.find(key);
+                            n.s_had_old = oi != sub_refine_.end();
+                            n.sold = n.s_had_old ? oi->second : nullptr;
+                            sub_refine_[key] = narrowed;
+                            return n;
+                        }
+                    }
+                }
             }
         }
         if ((cond.kind == ExprKind::Name || cond.kind == ExprKind::NamedExpr) && truthy) {
@@ -291,6 +336,11 @@ TypeChecker::Narrowing TypeChecker::narrow_on(Expr& cond, bool truthy) {
     }
 
     void TypeChecker::restore_narrowing(const Narrowing& n) {
+        if (!n.skey.empty()) {
+            if (n.s_had_old) sub_refine_[n.skey] = n.sold;
+            else sub_refine_.erase(n.skey);
+            return;
+        }
         if (!n.akey.empty()) {
             if (n.had_old) attr_refine_[n.akey] = n.old;
             else attr_refine_.erase(n.akey);
