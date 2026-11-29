@@ -808,9 +808,16 @@ extern PyAdamasRc** rc_index;
 extern size_t rc_index_cap;
 extern size_t rc_index_fill;
 extern size_t rc_index_live;
-extern void** temp_stack;
-extern int64_t temp_len;
-extern int64_t temp_cap;
+/* 0.852：见 rt_core.c —— 每 M 一份（P2 前置）。Win32 构建保持普通全局：mingw/COFF 的
+   TLS 模型不同，且 Windows 运行期不支持 vthread（生成代码仍按 %rip 访问）。 */
+#if defined(_WIN32)
+#define PA_TEMP_TLS
+#else
+#define PA_TEMP_TLS __thread
+#endif
+extern PA_TEMP_TLS void** temp_stack;
+extern PA_TEMP_TLS int64_t temp_len;
+extern PA_TEMP_TLS int64_t temp_cap;
 extern PyAdamasHandler* handler_top;
 /* gen_run 每次 resume 都要设/清 handler 归属，做成内联写全局，避免跨 TU 调用。 */
 extern void* pa_gen_owner;

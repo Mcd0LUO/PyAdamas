@@ -5,6 +5,17 @@
 // 仍由 backend/call.cpp 的 gen_call_rt 负责。
 #include <charconv>
 #include "backend/impl.h"
+#include "common/target_abi.h"
+#include <cstring>
+
+// 0.852（P2）：temp 栈全局已 TLS 化（每 M 一份）。SysV x86-64 用 initial-exec 模型
+// 直接从 %fs 取（一条指令，无额外 load）；Win64 目标暂不支持 M:N，仍用原全局符号，
+// 保证 win64_target 闸门的 mingw 汇编路径不变。
+static std::string temp_mem(const char* name) {
+    if (std::strcmp(pyadamas::target_abi().name, "x86_64-win64") == 0)
+        return std::string(name) + "(%rip)";
+    return std::string("%fs:") + name + "@tpoff";
+}
 
 
 namespace pyadamas {
@@ -93,7 +104,7 @@ bool AsmGen::gen_rc_inline(const Inst& in, RtFn fn) {
         return true;
     }
     if (fn == RtFn::RcMark) {
-        line("movq temp_len(%rip), %rax");
+        line("movq " + temp_mem("temp_len") + ", %rax");
         if (!dst_unused(in)) emit2(MOp::kMovq, kRax, dst_mop(in.dst));
         return true;
     }
@@ -105,7 +116,7 @@ bool AsmGen::gen_rc_inline(const Inst& in, RtFn fn) {
         const std::string a0 = std::string(mreg_name(mreg_from_name(arg_reg_i(0))));
         emit_int_arg_copy(0, src_mop(in.args[0]));
         const std::string skip = fresh_label("cln");
-        line("cmpq temp_len(%rip), " + a0);
+        line("cmpq " + temp_mem("temp_len") + ", " + a0);
         emit_jmp("je", skip);
         spill_fp_slots();
         line("call pa_rc_cleanup");
@@ -177,12 +188,12 @@ bool AsmGen::gen_rc_inline(const Inst& in, RtFn fn) {
         emit_jmp("jne", slow);
         line("cmpl $0, pa_diag_rc_on(%rip)");
         emit_jmp("jg", slow);            // diag>0 要记录（-1 视同 0，与运行时一致）
-        line("movq temp_len(%rip), %rax");
-        line("cmpq temp_cap(%rip), %rax");
+        line("movq " + temp_mem("temp_len") + ", %rax");
+        line("cmpq " + temp_mem("temp_cap") + ", %rax");
         emit_jmp("jge", slow);           // 扩容
-        line("movq temp_stack(%rip), %r11");
+        line("movq " + temp_mem("temp_stack") + ", %r11");
         line("movq " + a0 + ", (%r11,%rax,8)");
-        line("incq temp_len(%rip)");
+        line("incq " + temp_mem("temp_len"));
         emit_jmp("jmp", done);
         label(slow);
         spill_fp_slots();
@@ -206,13 +217,13 @@ bool AsmGen::gen_rc_inline(const Inst& in, RtFn fn) {
         emit_jmp("je", done);            // 永生：从不入栈，无可取（运行时同判）
         line("cmpl $0, pa_rc_stats_on_fast(%rip)");
         emit_jmp("jne", slow);
-        line("movq temp_len(%rip), %rax");
+        line("movq " + temp_mem("temp_len") + ", %rax");
         line("testq %rax, %rax");
         emit_jmp("jle", done);
-        line("movq temp_stack(%rip), %r11");
+        line("movq " + temp_mem("temp_stack") + ", %r11");
         line("cmpq " + a0 + ", -8(%r11,%rax,8)");
         emit_jmp("jne", scan);
-        line("decq temp_len(%rip)");     // 栈顶命中
+        line("decq " + temp_mem("temp_len"));     // 栈顶命中
         emit_jmp("jmp", done);
         label(scan);
         line("subq $2, %rax");           // i = len-2，从后往前找
@@ -224,9 +235,9 @@ bool AsmGen::gen_rc_inline(const Inst& in, RtFn fn) {
         line("decq %rax");
         emit_jmp("jmp", loop);
         label(found);
-        line("movq temp_len(%rip), %rdx");
+        line("movq " + temp_mem("temp_len") + ", %rdx");
         line("decq %rdx");
-        line("movq %rdx, temp_len(%rip)");
+        line("movq %rdx, " + temp_mem("temp_len"));
         line("movq (%r11,%rdx,8), %rdx");
         line("movq %rdx, (%r11,%rax,8)");
         emit_jmp("jmp", done);

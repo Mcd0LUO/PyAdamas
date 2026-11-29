@@ -2326,9 +2326,12 @@ void pa_rc_dec_heap_batch(int64_t* vals, int64_t n) {
 /* 表达式临时值栈：每个新堆值在产生时带着 rc=1 入栈，语句/循环/函数
    边界按 mark 统一释放。这样不需要做活跃性分析，也不会漏掉某条路径。
    入栈不增加计数——栈接管的是「产生者」本来就持有的那一个引用。 */
-void** temp_stack;
-int64_t temp_len;
-int64_t temp_cap;
+/* 0.852（P2）：temp 栈是「执行中 vthread」的状态；P1 由 GIL 保证同一时刻只有一个 M 跑用户代码，
+   做成 __thread 后每 M 各一份，切换 vthread 时仍由 vt_save_globals/vt_load_globals 搬进搬出。
+    M=1 语义不变。 */
+PA_TEMP_TLS void** temp_stack;
+PA_TEMP_TLS int64_t temp_len;
+PA_TEMP_TLS int64_t temp_cap;
 
 int64_t pa_rc_mark(void) { return temp_len; }
 

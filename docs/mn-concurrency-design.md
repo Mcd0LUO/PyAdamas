@@ -244,3 +244,25 @@ P1.b（GIL）下的真实并行度基线，8 个 vthread、每配置 3 次取最
 - 仍待 P2 后续：`pa_list_inline_pool`/`temp_*`/`pa_gc_phase_fast` 等 **被生成代码直接引用**的全局（backend
   2 个文件共 16 处）需要「每 M 上下文指针」间接化；`young_buf`/`old_bytes`/`gc_incr_*`/`leaf_page_tab`/
   `rc_page_tab`/`gc_work_buf` 等 GC 核心状态保留共享，等停世界协议落地后再动；最后才去 GIL。
+
+### P2 第 5 步进展（0.852）：temp 栈 TLS 化 + codegen TLS 访问
+
+temp 栈是「执行中 vthread」的状态；P1 由 GIL 保证同一时刻只有一个 M 跑用户代码。本轮把它从
+全局变量改成每 M 一份：
+
+- 运行时：`void** temp_stack; int64_t temp_len, temp_cap;` → `PA_TEMP_TLS`（Linux = `__thread`；
+  **Win32 仍是普通全局**——mingw/COFF 的 TLS 模型不同，且 Windows 运行期不支持 vthread，
+  生成代码仍按 `%rip` 访问）。`vt_save_globals/vt_load_globals` 继续按 vthread 搬进搬出，语义不变。
+- 生成代码：`backend/call_rc.cpp` 里 11 处 `temp_len/temp_cap/temp_stack(%rip)` 改成 **SysV
+  x86-64 initial-exec TLS 访问** `%fs:temp_len@tpoff`（一条指令、无额外 load/call；实测 gcc 默认
+  PIE 下可链接）；Win64 目标走原 `%rip` 分支，win64 闸门 asm 不变。
+- 顺带修复：`tools/build_win64_rt.sh` 原来只按 `.c` 时间戳跳过编译，**头文件变化不会重编** →
+  陈旧对象带旧声明，和 Linux 侧 TLS 声明混用会 mingw undefined reference（本轮实测踩到）。
+  现在把 `runtime/**/*.h` 的最新时间也算进依赖。
+- 其它 codegen 直接引用的全局（`pa_ptag_len/pa_ptag_in`、`pa_frame_top`、`pa_list_inline_pool*`、
+  `pa_diag_rc_on`、`pa_gc_phase_fast`、`pa_rc_stats_on_fast`、`pa_gc_incr_mark_fast`、`gc_need_check`）
+  仍为全局，下一批处理。
+
+验证：默认闸门 `--quick` **全 PASS**（suite 620-0、difftest 563-0、win64/wine 12 例、mn_skeleton）；
+`--perf` 基线 **warn=0 fail=0**（M=1 指令数不变）；`PYADAMAS_VT_M=8` `mn_stress` **40/40**；
+全量 ASan **620 ran ok / 0 报告**。
