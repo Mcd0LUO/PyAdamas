@@ -638,3 +638,11 @@ expr_ops 与 compare_ops 共用）；`stmt_forms.cpp` 的 import/cimport 语句�
 | `src/typecheck/call_forms.cpp` | 655 | `call_value.cpp`（157 行：call_value） | **513** |
 
 纯搬迁、无行为改动。
+
+## 6.46 0.819 拆分：lower/print.cpp → print_seq.cpp
+
+| 原文件 | 拆分前 | 拆出 | 拆分后 |
+|---|---|---|---|
+| `src/lower/print.cpp` | 693 | `print_seq.cpp`（370 行：print_seq/print_write/print_elem/print_each/print_empty_or_placeholder/print_dict/print_set） | **333** |
+
+纯搬迁、无行为改动。

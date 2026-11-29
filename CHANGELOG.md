@@ -6,6 +6,16 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.819] - 2026-11-29
+
+> **模块化第三十七批：`lower/print.cpp` 拆出 `print_seq.cpp`（序列/字典/集合打印），693 → 333 行。**
+>
+> - `print_seq` / `print_write` / `print_elem` / `print_each` / `print_empty_or_placeholder` / `print_dict` /
+>   `print_set`（370 行）搬到 `src/lower/print_seq.cpp`；`print.cpp` 保留 `print_value` / `print_value_to_file`。
+> - 纯搬迁、无行为改动；CMake 注册新文件。
+> - 验证：套件 616-0、difftest 559-0、check_size/win64_target/avx512_vect PASS、mn_skeleton PASS；
+>   TOTAL 1:37.20。
+
 ## [0.818] - 2026-11-29
 
 > **模块化第三十六批：`typecheck/call_forms.cpp` 拆出 `call_value.cpp`（值调用类型检查），
