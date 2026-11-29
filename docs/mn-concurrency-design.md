@@ -71,6 +71,11 @@ rq / timers / id），代码里通过宏 `vt_current/vt_sched/vt_rq/vt_timers` �
 
 ### P2 per-M 堆（CPU 并行）
 
+> **0.854 澄清**：P2 **不做全局停世界（stop-the-world）**。每个 M 的堆互相隔离后，GC 只需要
+> 暂停**正在收集的那个 M**（它自己的栈/寄存器/vthread 帧作根），其它 M 继续跑用户代码。
+> 这是 BEAM/Erlang 的 per-process GC 模型。只有到 P3（共享堆）才需要并发标记 + 短暂停
+> （Go 式 mark setup/termination，亚毫秒）或读屏障方案，仍不是「全量 STW」。
+
 1. `PA_MT` 编译模式：`rt_core` 的分配器池/GC 状态/roots/temp 栈/计数器改 `__thread`
    （约 123 个，按用途分组逐块迁，每块迁移都跑全量套件确认 M=1 零变化）。
 2. 异常/vthread 上下文（`rt_exc`/`rt_eh`/`rt_vthread` 的 ~30 个全局）同样 per-M；
@@ -84,14 +89,16 @@ rq / timers / id），代码里通过宏 `vt_current/vt_sched/vt_rq/vt_timers` �
 
 ### P3 共享堆 + 原子化（只有 P2 收益不足才做）
 
-`rt_core` 的 123 个全局改为原子/锁（池用 per-M 缓存 + 全局锁兜底，GC 用停世界
-（stop-the-world）+ 所有 M 在 safepoint 的协议），跨 M 堆引用合法化。工作量最大，
+`rt_core` 的 123 个全局改为原子/锁（池用 per-M 缓存 + 全局锁兜底），跨 M 堆引用合法化。
+GC 走**并发标记 + 写屏障**，只有根快照/标记终止需要**短暂停**（Go 式：所有 M 在 safepoint
+停亚毫秒级，不是全量 STW）；更激进的是读屏障（ZGC 式，全程不停）。工作量最大，
 作为「真的跟 Go 一样」的可选项。
 
 ## 4. 关键正确性点
 
-1. **GC 停世界**：收集只能在所有其它 M 都处于「持锁释放点」（blocked/waiting）时进行；
-   P1 由 GIL 天然保证，P2 需要 per-M safepoint 协议与根表。
+1. **GC 与暂停**：P1 由 GIL 天然保证「同一时刻只有一个 M 跑用户代码」，收集在持锁的 M 上完成；
+   P2（隔离堆）**只暂停本 M**，根是本 M 的栈/寄存器/vthread 帧，不需要其它 M 配合；
+   P3（共享堆）才需要 safepoint 协议做**短暂停**（根快照/标记终止）或读屏障。
 2. **挂起栈扫描**：现有 `vt_all` 帧链扫描按 VT 走；per-M 后每 M 的 roots 要包含自己的
    `vt_current/vt_rq/vt_all`，全局注册（`pa_gc_add_roots` 需线程安全登记）。
 3. **栈池**：`vt_stack_pool` 跨 M 复用要加锁（P1 持锁下天然安全；P2 每 M 独立池）。
@@ -160,7 +167,7 @@ P2 建议顺序（每步以「套件 616 + difftest 559 + mn_skeleton(M=3/M=8) �
 
 1. 只读/诊断类（`rt_diag` 计数器）→ TLS；
 2. temp 栈/RC 内联路径所需全局（`temp_len/temp_cap/temp_stack`，生成代码直接引用）→ 先经「每 M 上下文指针」间接化，再 TLS；
-3. GC 标记/增量状态、池（`leaf page`/`list inline`）→ 停世界 + per-M 池缓存；
+3. GC 标记/增量状态、池（`leaf page`/`list inline`）→ **per-M**（隔离堆下每 M 自己收集，同堆对象不跨 M，索引也不必共享）+ per-M 池缓存；
 4. 根表/异常上下文 → per-M 注册；最后才允许 vthread 钉 M 跑 CPU 并行。
 
 ### P2 第 1 步白名单（0.787 实测）
@@ -179,7 +186,7 @@ pa_diag_rc_on 1、pa_gc_phase_fast 1）与 `backend/inline_containers.cpp`（pa_
 结论：temp 栈全局本来就在 `vt_save_globals/vt_load_globals` 里**按 vthread 保存/恢复**；P1 的 GIL
 保证同一时刻只有一个 M 跑用户代码，所以它们现在语义正确。P2 真正需要的不是「间接化 temp 栈」，
 而是：
-1. 让 GC/池状态（`rt_core.c` 的那批全局）per-M 化，并在收集时停世界；
+1. 让 GC/池状态（`rt_core.c` 的那批全局）per-M 化（隔离堆下收集只在**本 M** 发生，不停其它 M）；
 2. 移除 GIL（或改成可并发执行段）；
 3. 那时才需要把 codegen 对上述 5 个符号的访问改成「当前 M 上下文」寻址（共 16 处，集中在两个文件）。
 
@@ -188,7 +195,7 @@ pa_diag_rc_on 1、pa_gc_phase_fast 1）与 `backend/inline_containers.cpp`（pa_
 - `rt_core.c` 的 free-list 池（`list_pool`/`list_pool_count`、`dict_pool`/`dict_pool_count`/`dict_last_got`、
   `float_box_pool`/`float_box_pool_count`）已 TLS 化：每 M 各自复用，GIL 下语义不变；
 - 验证：套件 618-0 + 全量 ASan 618 例零报告；M=8 mn_stress 40 次无失败；
-- 下一步：GC 标记/增量状态（需保留跨 M 共享）与 leaf page 池按「停世界 + per-M 缓存」推进。
+- 下一步：GC 标记/增量状态与 leaf page 池按「**per-M**（隔离堆内自收集）+ per-M 缓存」推进；不引入全局停世界。
 
 
 - 0.831：`gc_defer_buf`/`gc_defer_len`（增量标记期间的 deferred free 缓冲）TLS 化；
@@ -237,13 +244,13 @@ P1.b（GIL）下的真实并行度基线，8 个 vthread、每配置 3 次取最
   - list 内联 4 槽块池：`pa_list_inline4_pool` / `_count`；
   - RC 索引诊断计数 12 组（`ist_*`，含 `ist_probe_hist[9]`、`ist_min_page`）；
   - leaf page 缓存：`leaf_page_cache` / `leaf_page_cache_count`（**索引表 `leaf_page_tab` 仍全局**：
-    索引本身是共享结构，P2 停世界后再按 M 分片）；
+    索引本身是共享结构，P2 隔离堆落地后按 M 分片/per-M）；
   - GC 诊断统计 12 组（`gc_stat_*`，与 0.833 的 `stat_*` 同口径：M>1 时只反映执行收集的 M）。
 - 验证：默认闸门 `--quick` 全 PASS（suite 620-0、difftest 563-0、win64/avx512/mn）；全量 ASan **620 ran ok /
   0 报告**；`PYADAMAS_VT_M=8` `mn_stress` **40/40 无失败**；`--perf` 基线 **warn=0 fail=0**（M=1 指令数不变）。
 - 仍待 P2 后续：`pa_list_inline_pool`/`temp_*`/`pa_gc_phase_fast` 等 **被生成代码直接引用**的全局（backend
   2 个文件共 16 处）需要「每 M 上下文指针」间接化；`young_buf`/`old_bytes`/`gc_incr_*`/`leaf_page_tab`/
-  `rc_page_tab`/`gc_work_buf` 等 GC 核心状态保留共享，等停世界协议落地后再动；最后才去 GIL。
+  `rc_page_tab`/`gc_work_buf` 等 GC 核心状态在 P2 里逐步 per-M 化（隔离堆下各 M 独立收集，不需要全局停世界）；最后才去 GIL。
 
 ### P2 第 5 步进展（0.852）：temp 栈 TLS 化 + codegen TLS 访问
 
