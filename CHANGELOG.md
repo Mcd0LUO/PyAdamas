@@ -9,6 +9,21 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.860] - 2026-11-30
+
+> **P2 第 10 步：隔离模式编译期边界检查（`PYADAMAS_VT_ISOLATE=1`）——go 实参只允许标量/
+> channel/vthread 句柄，`make_chan` 元素只允许标量；默认关、不改生成代码。**
+>
+> - `src/typecheck/expr.cpp`（go）：隔离模式下堆实参报错 `go 的实参是堆值（P2 隔离模式只允许
+>   标量与 channel）：'list[int]'`；unknown 实参放行（静态挡不住，留运行期）。
+> - `src/typecheck/builtin.cpp`（make_chan）：隔离模式下 str/unknown 元素类型报错。
+> - 检查在 typecheck 阶段（`check` 即报），不设变量时行为/产物逐字节不变。
+> - harness：新增 `# pyadamas: vt-isolate` 门控；顺带补上 0.846 遗漏的 `# pyadamas: list-suffix`
+>   门控（该 marker 之前没真正进 `run_tests.sh`，`list_suffix_rebuild.py` 一直在默认路径跑）。
+> - 新用例：正例 `tests/run/vt_isolate_ok.py`（int go + int channel，`5 / 45`，ASan 干净）；
+>   负例 `tests/fail/vt_isolate_heap_go.py`、`tests/fail/vt_isolate_chan_str.py`。
+> - 验证：suite **622 ran ok / 0 失败**、difftest **564-0**、win64/avx512/mn_skeleton PASS、
+>   `--perf` warn=0 fail=0。
 ## [0.859] - 2026-11-30
 
 > **修跨模块类方法调用 bug（BUG_XMOD_METHOD.md）：unknown 形参经 isinstance 真值分支收窄到导入类，

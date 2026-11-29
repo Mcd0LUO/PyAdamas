@@ -353,3 +353,22 @@ gate 里串行 join 累积放大。修法：空闲 M 改成在全局条件变量
 验证：`checkall --quick` **全 PASS**（suite 620-0、difftest 563-0、win64/wine、mn_skeleton 2.11s）；
 `--perf` **warn=0 fail=0**；M=8 `mn_stress` **40/40**，trace 2928 行 **0 条 M≠home**；全量 ASan
 **620 ran ok / 0 报告**。
+
+### P2 第 10 步进展（0.860）：隔离模式的编译期边界检查（`PYADAMAS_VT_ISOLATE=1`）
+
+P2 隔离堆的硬约束是「跨 M 不传堆引用」。本轮先把这个约束**在编译期显式化**（opt-in，默认关，
+不影响现有程序）：
+
+- `go f(args)`：隔离模式下实参只允许标量（int/bool/float/None）、channel 与 vthread 句柄；
+  堆值（list/dict/set/tuple/str/bytes/用户类/闭包等）→ 报
+  `go 的实参是堆值（P2 隔离模式只允许标量与 channel）：'list[int]'`；
+- `make_chan(T, cap)`：隔离模式下元素类型只允许 int/float/bool（str/unknown 拒绝）；
+- 检查在 **typecheck 阶段**完成（`check` 就能报），不改生成代码：不设该变量时行为/产物逐字节不变；
+- 已知边界：实参静态类型是 `unknown` 时放行（运行期可能是堆值，静态挡不住）——这是第一道闸，
+  真正的运行期隔离（跨 M 引用检测/复制）留给后续步骤。
+
+验证：新增正例 `tests/run/vt_isolate_ok.py`（int go + int channel，输出 `5 / 45`；ASan 构建运行干净）
+与两条负例 `tests/fail/vt_isolate_heap_go.py` / `vt_isolate_chan_str.py`（`check` 报隔离模式错误）；
+harness 新增 `# pyadamas: vt-isolate` 门控（顺带补上 0.846 遗漏的 `# pyadamas: list-suffix` 门控——
+之前 marker 没真正进 `run_tests.sh`，`list_suffix_rebuild.py` 一直在默认路径上跑）。
+默认闸门：suite **622 ran ok / 0 失败**、difftest **564-0**、win64/avx512/mn PASS、`--perf` warn=0。

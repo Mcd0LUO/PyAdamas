@@ -576,6 +576,29 @@ TypePtr TypeChecker::expr(Expr& e) {
                         "go cannot spawn a generator or coroutine (use plain functions)");
                 // 实参绑定与普通调用一致（lower_go 走 bind_args）：默认参数、关键字参数、
                 // *args/**kwargs 都支持，这里不再单独设限。
+                //
+                // 0.860（P2 隔离模式）：跨 M 只能传标量与 channel/vthread 句柄。这里对
+                // go 的实参做静态检查（运行期还挡不住 unknown 实参，见文档）。
+                if (std::getenv("PYADAMAS_VT_ISOLATE")) {
+                    auto is_heap_cross = [](const TypePtr& t) {
+                        if (!t) return false;
+                        switch (t->kind) {
+                            case TyKind::Int: case TyKind::Bool: case TyKind::Float:
+                            case TyKind::None: case TyKind::Chan: case TyKind::VThread:
+                            case TyKind::Unknown:
+                                return false;
+                            default:
+                                return true;
+                        }
+                    };
+                    for (auto& arg : call->args) {
+                        TypePtr at = type_of(arg.get());
+                        if (is_heap_cross(at))
+                            err(arg->line, arg->col,
+                                pa_format("go 的实参是堆值（P2 隔离模式只允许标量与 channel）：'{}'",
+                                          type_name(at)));
+                    }
+                }
                 return mk_vthread();
             }
             case ExprKind::Yield: {

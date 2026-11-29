@@ -28,6 +28,11 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
             TypePtr ct = expr(*c.args[1]);
             if (!is_unknown(ct) && ct && !is_int_like(ct))
                 err(c.args[1]->line, c.args[1]->col, "make_chan() capacity must be int");
+            // 0.860（P2 隔离模式）：channel 只允许标量元素（跨 M 不传堆引用）。
+            if (std::getenv("PYADAMAS_VT_ISOLATE") &&
+                (elem->kind == TyKind::Str || elem->kind == TyKind::Unknown))
+                err(c.args[0]->line, c.args[0]->col,
+                    "make_chan(): P2 隔离模式只允许标量元素类型（int/float/bool）");
             return mk_chan(elem);
         }
         std::vector<TypePtr> a;
