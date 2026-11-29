@@ -196,3 +196,9 @@ bash tools/checkall.sh --write-baseline
 
 基线值与写入时间以 `tools/perf_baseline.txt` 文件头为准（12 个基准，判定以文件为准，本文不复制整表以免两处漂移）。
 最近一次写入：2026-11-24 21:23（HEAD 44ca045）。2026-11-23 的历史快照见 [archive/testing-status-0.470.md](archive/testing-status-0.470.md)。
+
+#### 6d gate_mn 用例集（0.826 扩到 9 例）
+
+`net_vthread` / `net_udp_vthread` / `310_borrow_vthread` / `228_vthread_drain` / `mn_stress` /
+`net_wait` / `net_udp_edge` / `net_getpeername` / `net_getsockname`：每例在 M=3 与 M=8 下与 M=1 输出逐字节一致
+（M=8 每例至多两次尝试，吸收残余偶发；0.776 后默认路径长跑 0/300）。

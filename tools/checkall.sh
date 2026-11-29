@@ -478,7 +478,7 @@ gate_mn() {
         fi
     fi
     # M=3/8 下跑混合用例（vthread × fd/网络/chan/sleep）：输出必须与 M=1 逐字节一致、不能死锁。
-    for t in net_vthread net_udp_vthread 310_borrow_vthread 228_vthread_drain mn_stress; do
+    for t in net_vthread net_udp_vthread 310_borrow_vthread 228_vthread_drain mn_stress net_wait net_udp_edge net_getpeername net_getsockname; do
         local tb="$PERF_TMP/mn-$t"
         if ! "$BIN" build --rebuild -O2 -o "$tb" "$ROOT/tests/run/$t.py" >/dev/null 2>&1; then
             echo "  $t: 编译失败"; rc=1; continue

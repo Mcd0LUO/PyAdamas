@@ -6,6 +6,16 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.826] - 2026-11-29
+
+> **gate_mn 扩到 9 个用例：把 0.824/0.825 新增的四个网络测试（net_wait / net_udp_edge /
+> net_getpeername / net_getsockname）纳入 M=3 与 M=8 输出一致性检查。**
+>
+> - 依据：这四个用例直接覆盖「网络库 + go 原语（vthread）」的组合，M>1 下若 poll/等待/地址
+>   查询有竞态会立刻暴露；每例 <0.2s，闸门代价可忽略。
+> - 实测：九例 M=3 与 M=8 输出均与 M=1 逐字节一致；mn_skeleton 3.29s；TOTAL 1:41.14。
+> - 其余闸门：套件 618-0、difftest 561-0、check_size/win64_target/avx512_vect PASS。
+
 ## [0.825] - 2026-11-29
 
 > **新增 `tests/run/net_udp_edge.py`：UDP 非阻塞空读 / 超时 0 poll / DNS 失败路径。**

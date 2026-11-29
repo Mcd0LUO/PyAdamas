@@ -2,13 +2,13 @@
 
 > **分工**：本页只写**现在是什么、当前契约、下一步、技术债**（按「收益 / 风险」排序，不按「看起来酷」排序；没有验收标准的需求不算需求）。当前轮的任务排期与验收见 [next-round-plan.md](next-round-plan.md)，逐版本变更见 [CHANGELOG.md](../CHANGELOG.md)。0.470 及以前的阶段记录、当时口径的下一步与待决策已逐字归档到 [archive/roadmap-through-0.470.md](archive/roadmap-through-0.470.md)，0.6–0.38 的逐版本记录另见 [archive/roadmap-0.6-0.38.md](archive/roadmap-0.6-0.38.md)。
 
-> **口径**：本页数字要么是本轮实测（2026-11-29，0.825 树），要么标了记录来源；没复测的旧口径一律标「0.470 盘点」。写不确定的数字不如不写。
+> **口径**：本页数字要么是本轮实测（2026-11-29，0.826 树），要么标了记录来源；没复测的旧口径一律标「0.470 盘点」。写不确定的数字不如不写。
 
 ## 现状（0.72x）
 
 流水线 `源码 → 词法 → AST → lambda 脱糖 → 类型检查 → IR → x86-64 汇编 → 可执行文件` 已打通；真 M:N（`PYADAMAS_VT_M`，默认 1；M=3/M=8 已进闸门、默认路径长跑 0/300）与 AVX-512 8-lane（整数 matmul −34%、浮点 map −16%）已落地；语言面、标准库覆盖与已知差异以 [language.md](language.md)、[compatibility.md](compatibility.md)、[stdlib-gaps.md](stdlib-gaps.md) 为准，本页不重复维护能力清单。
 
-**版本与仓库**：CHANGELOG 顶格 **0.825**（编译器版本由 CMake 从 CHANGELOG 首条推导，见 `CMakeLists.txt` 的 `PYADAMAS_VERSION`）；HEAD 见 `git log -1`（0.728 开发速度提交；0.724/0.725 的增量已在 CHANGELOG 0.726 条目说明）。根 CHANGELOG 现有 299 个版本条目（0.450–0.825；0.724/0.725 是两次文档/量测提交，未单列），**0.559–0.632 断档**（2026-11-26 文件回退中丢失，只留 `git log` 与 refactor-plan）。
+**版本与仓库**：CHANGELOG 顶格 **0.826**（编译器版本由 CMake 从 CHANGELOG 首条推导，见 `CMakeLists.txt` 的 `PYADAMAS_VERSION`）；HEAD 见 `git log -1`（0.728 开发速度提交；0.724/0.725 的增量已在 CHANGELOG 0.726 条目说明）。根 CHANGELOG 现有 300 个版本条目（0.450–0.826；0.724/0.725 是两次文档/量测提交，未单列），**0.559–0.632 断档**（2026-11-26 文件回退中丢失，只留 `git log` 与 refactor-plan）。
 
 **本轮闸门实测**（2026-11-29，0.780 树，`bash tools/checkall.sh --quick --jobs 8`）：全部 PASS —— 套件 **614 ran ok / 0 失败**（48.43s）、difftest **557 用例 / 0 不一致**（30.45s）、check_size 通过（4.5s）、win64_target（Wine 12 例逐字节一致）、avx512_vect（matmul −34% / avx512f_map −16%）、mn_skeleton（M=3 与 M=8 五用例 + mn_stress 一致），TOTAL 1:30.51；全量 clean build 129.4s（0.729 基线 170.0s，累计 −23.9%）。`ctest` 9 项，最近记录 9/9。
 
