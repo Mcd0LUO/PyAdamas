@@ -1641,8 +1641,8 @@ PyAdamasStr* pa_fileinst_mode(void* v);
 PyAdamasStr* pa_fileinst_encoding(void* v);
 PyAdamasStr* pa_fileinst_errors(void* v);
 /* P2：tag 数组的跨调用侧信道（生成代码在 call 前写、被调序言读并清零）。 */
-extern int64_t pa_ptag_in;
-extern int64_t pa_ptag_len;
+extern PA_MT_TLS int64_t pa_ptag_in;
+extern PA_MT_TLS int64_t pa_ptag_len;
 int64_t pa_is_complex(void* obj);
 void dict_rebuild(PyAdamasDict* d);
 int dict_take(PyAdamasDict* d, int64_t key, int64_t* val_out);

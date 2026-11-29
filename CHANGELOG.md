@@ -6,6 +6,20 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.855] - 2026-11-29
+
+> **P2 第 7 步：`pa_ptag_in`/`pa_ptag_len`（类型标签调用侧信道）TLS 化，31 处生成代码引用改走
+> `tls_sym()`；闸门全 PASS、perf warn=0、ASan 620-0、M=8 40/40。**
+>
+> - 运行时 `rt_any.c` 的定义改 `PA_MT_TLS`；生成代码 31 处（7 个后端文件）→ `%fs:...@tpoff`
+>   （Win64 仍 `%rip`）。侧信道写入/读取在同一 M 同一次调用内完成，无 vthread 切换，TLS 安全。
+> - 验证 type_tags 用例（isinstance_dynamic / isinstance_neg_branch / narrow_walrus_isinstance）
+>   `ran ok`；`PYADAMAS_TYPE_TAGS=1` 汇编可见 `%fs:pa_ptag_*@tpoff`；
+> - 剩余全局 codegen 引用（本轮故意不做，理由已记录）：`pa_diag_rc_on`/`pa_rc_stats_on_fast`/
+>   `pa_gc_incr_mark_fast`/`gc_need_check` 是启动期/全局相位标志，需与 per-M GC 状态一起 TLS 化；
+>   `pa_gc_phase_fast` 等 P2 隔离堆下每 M 独立收集时再下沉；
+> - 闸门：`checkall --quick` 全 PASS（suite 620 ran ok、difftest 563-0、win64 asm+COFF+PE32+ 与
+>   wine 12 例、avx512、mn_skeleton）；`--perf` warn=0 fail=0；M=8 mn_stress 40/40；全量 ASan 620-0。
 ## [0.854] - 2026-11-29
 
 > **文档修正：P2 不做全局停世界——隔离堆下 GC 只暂停本 M；只有 P3（共享堆）才需要并发标记 +

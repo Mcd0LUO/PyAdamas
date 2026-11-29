@@ -89,8 +89,8 @@ void AsmGen::gen_vcall_static(const Inst& in) {
         }
         line("xorl %r10d, %r10d");
         if (tag_.type_tags) {
-            line("movq $0, pa_ptag_in(%rip)");
-            line("movq $0, pa_ptag_len(%rip)");
+            line("movq $0, " + tls_sym("pa_ptag_in"));
+            line("movq $0, " + tls_sym("pa_ptag_len"));
         }
         if (opt_ < 2) line("xorl %eax, %eax");
         spill_fp_slots();
@@ -137,8 +137,8 @@ void AsmGen::gen_super_vcall(const Inst& in) {
         }
         line("xorl %r10d, %r10d");
         if (tag_.type_tags) {
-            line("movq $0, pa_ptag_in(%rip)");
-            line("movq $0, pa_ptag_len(%rip)");
+            line("movq $0, " + tls_sym("pa_ptag_in"));
+            line("movq $0, " + tls_sym("pa_ptag_len"));
         }
         if (opt_ < 2) line("xorl %eax, %eax");
         spill_fp_slots();
@@ -176,8 +176,8 @@ void AsmGen::gen_call_ptr(const Inst& in) {
         }
         line("xorl %r10d, %r10d");
         if (tag_.type_tags) {
-            line("movq $0, pa_ptag_in(%rip)");
-            line("movq $0, pa_ptag_len(%rip)");
+            line("movq $0, " + tls_sym("pa_ptag_in"));
+            line("movq $0, " + tls_sym("pa_ptag_len"));
         }
         if (opt_ < 2) line("xorl %eax, %eax");
         spill_fp_slots();

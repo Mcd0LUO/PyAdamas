@@ -421,8 +421,8 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
             // 运行时回调（vthread/生成器 resume）误读；每次进入生成代码
             // 函数都归零，异常展开另在 landing pad / setjmp 返回点清理。
             if (tag_.type_tags && func_ptag_words() == 0) {
-                line("movq $0, pa_ptag_in(%rip)");
-                line("movq $0, pa_ptag_len(%rip)");
+                line("movq $0, " + tls_sym("pa_ptag_in"));
+                line("movq $0, " + tls_sym("pa_ptag_len"));
             }
             if (func_ptag_words() > 0) emit_ptag_param_load();
 

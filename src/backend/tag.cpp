@@ -469,10 +469,10 @@ void AsmGen::emit_ptag_param_load() {
     if (tag_.type_tags) {
         // P2：从侧信道读 tag 数组并立刻清零。长度校验（= 本函数形参个数）
         // 不匹配就整体忽略 —— 错位 tag 会让 RC 按错误堆性 inc/dec。
-        line("movq pa_ptag_in(%rip), %r11");
-        line("movq $0, pa_ptag_in(%rip)");
-        line("movq pa_ptag_len(%rip), %rax");
-        line("movq $0, pa_ptag_len(%rip)");
+        line("movq " + tls_sym("pa_ptag_in") + ", %r11");
+        line("movq $0, " + tls_sym("pa_ptag_in"));
+        line("movq " + tls_sym("pa_ptag_len") + ", %rax");
+        line("movq $0, " + tls_sym("pa_ptag_len"));
         line(pa_format("cmpq ${}, %rax", static_cast<int64_t>(f_->params.size())));
         emit_jmp("jne", skip);
     }

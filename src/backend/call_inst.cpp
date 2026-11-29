@@ -62,12 +62,12 @@ void AsmGen::gen_call(const Inst& in) {
                     ++k;
                 }
                 emit2(MOp::kLeaq, op_mem(kRsp, base), kR10);
-                line("movq %r10, pa_ptag_in(%rip)");
+                line("movq %r10, " + tls_sym("pa_ptag_in"));
                 emit_imm(MOp::kMovq, static_cast<int64_t>(in.args.size()),
-                         "pa_ptag_len(%rip)");
+                         tls_sym("pa_ptag_len"));
             } else {
-                line("movq $0, pa_ptag_in(%rip)");
-                line("movq $0, pa_ptag_len(%rip)");
+                line("movq $0, " + tls_sym("pa_ptag_in"));
+                line("movq $0, " + tls_sym("pa_ptag_len"));
             }
         }
         line("movq %r11, %r10");
@@ -76,8 +76,8 @@ void AsmGen::gen_call(const Inst& in) {
         line("call *(%r11)");
         reload_fp_slots();
         if (tag_.type_tags) {
-            line("movq $0, pa_ptag_in(%rip)");
-            line("movq $0, pa_ptag_len(%rip)");
+            line("movq $0, " + tls_sym("pa_ptag_in"));
+            line("movq $0, " + tls_sym("pa_ptag_len"));
         }
 
         if (!dst_unused(in)) {
@@ -119,8 +119,8 @@ void AsmGen::gen_setjmp(const Inst& in) {
         emit2("movq", "%rax", dst_op(in.dst));
         // P2（type_tags）：longjmp 回到这里时清 tag 侧信道（理由同 landing pad）。
         if (tag_.type_tags) {
-            line("movq $0, pa_ptag_in(%rip)");
-            line("movq $0, pa_ptag_len(%rip)");
+            line("movq $0, " + tls_sym("pa_ptag_in"));
+            line("movq $0, " + tls_sym("pa_ptag_len"));
         }
     }
 

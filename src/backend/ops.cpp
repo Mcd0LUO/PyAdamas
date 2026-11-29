@@ -655,8 +655,8 @@ void AsmGen::gen_eh_landing_pad() {
     // P2（type_tags）：异常展开落点清 tag 侧信道 —— 抛异常的调用可能没被
     // 被调读走（被调无 tag 形参），stale 值不能被之后的回调误读。
     if (tag_.type_tags) {
-        line("movq $0, pa_ptag_in(%rip)");
-        line("movq $0, pa_ptag_len(%rip)");
+        line("movq $0, " + tls_sym("pa_ptag_in"));
+        line("movq $0, " + tls_sym("pa_ptag_len"));
     }
 }
 

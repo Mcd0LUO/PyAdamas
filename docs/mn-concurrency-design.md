@@ -295,3 +295,25 @@ temp 栈是「执行中 vthread」的状态；P1 由 GIL 保证同一时刻只�
 
 验证：`checkall --quick` **全 PASS**（suite 620-0、difftest 563-0、win64+COFF+PE32+/wine 12 例、mn_skeleton）；
 `--perf` **warn=0 fail=0**；M=8 `mn_stress` **40/40**；全量 ASan **620 ran ok / 0 报告**。
+
+### P2 第 7 步进展（0.855）：类型标签侧信道 TLS 化
+
+`pa_ptag_in` / `pa_ptag_len` 是 **P3 shadow tag 的调用侧信道**：调用方把 tag 数组指针/字数写进这两个
+全局，被调函数序言读走并清零（`call.cpp`/`call_inst.cpp`/`call_abi.cpp`/`tag.cpp` 等 7 个后端文件，
+共 31 处生成代码引用）。写入与读取发生在同一次调用、同一个 M 上（中间没有 vthread 切换），
+所以做成每 M 一份是安全的：
+
+- 运行时：`pa_ptag_in`/`pa_ptag_len`（`rt_any.c` 定义）→ `PA_MT_TLS`；
+- 生成代码：31 处全部改走 `tls_sym()`（SysV `%fs:...@tpoff`；Win64 仍 `%rip`，闸门 asm 不变）；
+- 验证（type_tags 相关）：`isinstance_dynamic`/`isinstance_neg_branch`/`narrow_walrus_isinstance`
+  `ran ok`；`PYADAMAS_TYPE_TAGS=1` 生成汇编可见 `movq $0, %fs:pa_ptag_in@tpoff`。
+
+**剩余仍是全局的 codegen 引用**（本轮**不** TLS 化，理由记录在案）：
+
+- `pa_diag_rc_on` / `pa_rc_stats_on_fast` / `pa_gc_incr_mark_fast` / `gc_need_check`：启动期环境开关或
+  全局 GC 相位常量，改成 TLS 需要在每个 worker 线程初始化并跨 M 传播，**等 per-M GC 状态一起做**；
+- `pa_gc_phase_fast`：GC 期间由执行的 M 切换；P2 隔离堆下每 M 各自收集时才需要 per-M（与 GC 核心
+  状态同批）；目前保持全局（GIL 保证同一时刻只有一个 M 在切换/读它）。
+
+验证：`checkall --quick` **全 PASS**（suite 620-0、difftest 563-0、win64/wine、mn_skeleton）；`--perf`
+**warn=0 fail=0**；M=8 `mn_stress` **40/40**；全量 ASan **620 ran ok / 0 报告**。

@@ -334,18 +334,18 @@ void AsmGen::gen_call_direct(const Inst& in) {
         // 0.328 的 %r11 + $pt 入口，逐字旧路径。
         if (tag_.type_tags && ptag_words > 0) {
             emit2(MOp::kLeaq, op_mem(kRsp, ptag_base), kR10);
-            line("movq %r10, pa_ptag_in(%rip)");
-            emit_imm(MOp::kMovq, ptag_words, "pa_ptag_len(%rip)");
+            line("movq %r10, " + tls_sym("pa_ptag_in"));
+            emit_imm(MOp::kMovq, ptag_words, tls_sym("pa_ptag_len"));
         } else if (tag_.type_tags) {
-            line("movq $0, pa_ptag_in(%rip)");
-            line("movq $0, pa_ptag_len(%rip)");
+            line("movq $0, " + tls_sym("pa_ptag_in"));
+            line("movq $0, " + tls_sym("pa_ptag_len"));
         }
         spill_fp_slots();
         if (tag_.type_tags) {
             emit_jmp(MOp::kCall, entry_ref(in.idx));
             reload_fp_slots();
-            line("movq $0, pa_ptag_in(%rip)");
-            line("movq $0, pa_ptag_len(%rip)");
+            line("movq $0, " + tls_sym("pa_ptag_in"));
+            line("movq $0, " + tls_sym("pa_ptag_len"));
         } else {
             if (ptag_words > 0) {
                 // tag 数组指针最后装填（此前所有指令都不碰 %r11），call tag 入口。

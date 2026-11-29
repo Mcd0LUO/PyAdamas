@@ -86,8 +86,8 @@ void AsmGen::gen_vcall(const Inst& in, bool keep_int_result, int direct_fn) {
     line("xorl %r10d, %r10d");
     // P2：虚调用点没有可信的静态签名 → 侧信道写 0（被调回退 UNK）。
     if (tag_.type_tags) {
-        line("movq $0, pa_ptag_in(%rip)");
-        line("movq $0, pa_ptag_len(%rip)");
+        line("movq $0, " + tls_sym("pa_ptag_in"));
+        line("movq $0, " + tls_sym("pa_ptag_len"));
     }
     if (opt_ < 2) line("xorl %eax, %eax");
     spill_fp_slots();
