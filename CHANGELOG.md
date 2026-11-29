@@ -6,6 +6,16 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.828] - 2026-11-29
+
+> **全量 ASan 套件（618 例）零报告：`PYADAMAS_TEST_ASAN=1 bash tests/run_tests.sh build/lead
+> build/lead/pyadamas` → **618 ran ok**、`AddressSanitizer`/`LeakSanitizer` 报告 **0 条**。**
+>
+> - 本轮是运行期改动（0.788 `rt_diag` 15 个静态计数器 TLS 化、0.773 GIL 自旋锁）后的
+>   全量内存安全复核；按 AGENTS.md §3「改运行期内存布局/RC/GC/分配器」的要求执行。
+> - 结果：全量 ASan 套件通过、零报告；说明 TLS 化的诊断计数器没有引入跨线程/生命周期问题。
+> - 本轮无代码改动（验证轮）；常规闸门沿用 0.827 同树全绿（套件 618-0、difftest 561-0）。
+
 ## [0.827] - 2026-11-29
 
 > **模块化第四十二批：`syntax/expr.cpp` 拆出 `expr_atom.cpp`（原子表达式解析），549 → 377 行。**
