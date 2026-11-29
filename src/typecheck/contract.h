@@ -16,6 +16,8 @@ struct Module;
 
 // 0.869：严格契约模式（env）与「注解是否显式 Any」判定。
 bool contract_mode();
+// 显式开启严格契约（=1/ENTRY/DEPS 任一），此时关闭调用点回填。
+bool contract_forced();
 bool annotation_spells_any(const Expr* e);
 
 // 契约检查：检查该模块的导出面（模块级函数/全局/类的方法与字段）。

@@ -165,12 +165,13 @@ TypePtr TypeChecker::check_args(const FuncInfoPtr& fn, Call& c) {
                 if (k < params.size() && params[k].name == p.name) source = &params[k];
             }
             auto copy_inference = [](Param& to, const Param& from) {
-                to.ty = from.ty;
+                to.ty = from.ty ? from.ty : t_unknown();  // 0.872：outer 形参可能未标注（ty=null）
                 to.inferred = from.inferred;
                 to.multi = from.multi;
                 to.omitted_none = from.omitted_none;
             };
             if (source) copy_inference(p, *source);
+            if (!p.ty) p.ty = t_unknown();  // copy_inference 之后重新兜底
             auto sync = [&]() {
                 if (!source) return;
                 copy_inference(*source, p);
@@ -263,7 +264,7 @@ TypePtr TypeChecker::check_args(const FuncInfoPtr& fn, Call& c) {
             // → 回填并放行」的捷径，否则 float 能进 int | str（0.488 Bug A）。
             // 0.869（M1b）：严格契约模式下不再按调用点回填 ABI —— 缺信息就是缺信息，
             // 由契约检查报错，而不是猜一个类型再让跨模块 ABI 对不上。
-            if (!foreign && !contract_mode() &&
+            if (!foreign && !contract_forced() &&
                 (!p.ty || (p.ty->kind == TyKind::Unknown && !is_union_ty(p.ty)))) {
                 // 实参是 None 时不回填：None 是「没传 / 清空」的哨兵，不是
                 // 「这个形参就是 NoneType」。回填了会把 copy._reconstruct(x,

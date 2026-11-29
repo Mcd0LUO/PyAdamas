@@ -499,7 +499,9 @@ bool build_unit(Program& p, ModuleUnit& u, bool emit_object, bool entry_ir) {
     }
     // 0.868（M1）：静态边界契约（opt-in：PYADAMAS_STRICT_CONTRACT=1）。
     // 0.870：入口模块没有导出面，契约只检查库模块。
-    if (!u.is_entry && std::getenv("PYADAMAS_STRICT_CONTRACT")) {
+    if (!u.is_entry && pyadamas::contract_mode() &&
+        !(pyadamas::path_under_stdlib(u.path) &&
+          !std::getenv("PYADAMAS_STRICT_CONTRACT_DEPS"))) {
         auto contract_errors = pyadamas::check_module_contract(*tc, u.ast.get());
         if (!contract_errors.empty()) {
             for (const auto& m : contract_errors) report(u.path, u.source, 0, 0, m);

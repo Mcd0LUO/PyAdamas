@@ -9,6 +9,28 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.872] - 2026-11-30
+
+> **静态边界契约默认打开（项目库模块）：`build`/`check --imports` 不再需要 env；
+> `PYADAMAS_STRICT_CONTRACT=0` 关闭；编译器自带 stdlib 与 CPython 标准库作为依赖时仍豁免
+> （迁移用 `PYADAMAS_STRICT_CONTRACT_DEPS=1`）。语料实跑 622/624 通过、0 契约失败。**
+>
+> - **默认值**：新增 `contract_forced()`（显式 env 才 = 关闭调用点回填的严格模式）；`contract_mode()`
+>   默认 true。默认模式暂时保留回填（避免把未清完的 null 路径暴露给用户），严格模式才真正
+>   「缺信息=报错」；两者解耦，避免默认打开把 `bind_param` 的回填关掉导致 segfault。
+> - **修复严格模式崩溃**：`copy_inference` 会把 outer 形参的 `null` 类型拷回 `p`，覆盖前面的
+>   unknown 兜底，随后 `p.ty->kind` 空指针（132_dunder_edges / 60_param_types / 65_classattrs）。
+>   两处兜底：copy 时用 unknown 代替 null、copy 后再兜底。修复前严格扫描 3 个 segfault，修复后 0。
+> - **协议方法豁免**：`__eq__(self, other)` 这类 dunder 的形参天然动态（例如 dataclass 合成方法），
+>   契约只查返回类型不查形参——修复模块用例 dc_dataclass 在默认契约下编译失败。
+> - **stdlib 依赖豁免**：`check` 对 `stdlib/` 与 `/usr/lib/python3.*` 的依赖模块默认不查契约
+>   （迁移用 DEPS 开关），避免用户程序因我们 stdlib 的未标注 API 被挡。
+> - functools/itertools 补 `Any`（cmp_to_key/cache/update_wrapper、takewhile/dropwhile/
+>   filterfalse/starmap 的回调参数）。
+> - 实跑：`tools/contract_scan.sh --run` → **622/624 通过、0 契约失败**（余 2 个非契约错误：
+>   dc_dataclass 的 `check --imports` 历史 artifact、341_io_stringio）；`checkall --quick` 全 PASS
+>   （suite 182-0、difftest 122-0，总 1:17.64）；quick 用例与默认模式行为不变。
+
 ## [0.871] - 2026-11-30
 
 > **契约迁移第二波：stdlib 全部 0 契约错误；run 语料 624 个从 62 失败降到 11（608 通过）；

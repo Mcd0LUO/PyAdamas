@@ -36,10 +36,14 @@ void check_params(const std::vector<Param>& ps, const std::string& owner,
 }
 
 void check_sig(const FuncInfoPtr& sig, const std::string& owner,
-               std::vector<std::string>& out) {
+               std::vector<std::string>& out, bool dunder = false) {
     if (!sig || sig->unchecked) return;
-    check_params(sig->pos, owner, out);
-    check_params(sig->kwonly, owner, out);
+    // 协议方法（__eq__ 等）的 other 参数天然动态（例如 dataclass 合成的方法），
+    // 不要求标注；返回类型仍然检查。
+    if (!dunder) {
+        check_params(sig->pos, owner, out);
+        check_params(sig->kwonly, owner, out);
+    }
     if (sig->ret_specialized || sig->ret_ann_unknown) return;  // 显式 Any 返回
     if (!sig->ret_known) {
         out.push_back(pa_format("契约：{} 的返回类型未收敛（请加 -> T 标注）", owner));
@@ -53,9 +57,18 @@ bool exportable(const std::string& n) { return !n.empty() && n[0] != '_'; }
 
 }  // namespace
 
+bool contract_forced() {
+    const char* v = std::getenv("PYADAMAS_STRICT_CONTRACT");
+    if (v) return std::string(v) != "0";
+    return std::getenv("PYADAMAS_STRICT_CONTRACT_ENTRY") != nullptr ||
+           std::getenv("PYADAMAS_STRICT_CONTRACT_DEPS") != nullptr;
+}
+
 bool contract_mode() {
-    static const bool on = std::getenv("PYADAMAS_STRICT_CONTRACT") != nullptr;
-    return on;
+    // 0.872：默认打开（项目模块的导出面契约）；PYADAMAS_STRICT_CONTRACT=0 关闭。
+    const char* v = std::getenv("PYADAMAS_STRICT_CONTRACT");
+    if (!v) return true;
+    return std::string(v) != "0";
 }
 
 namespace {
@@ -148,7 +161,10 @@ std::vector<std::string> check_module_contract(const TypeChecker& tc,
                                             name, f.name));
             for (const auto& m : cls->methods) {
                 const FuncInfoPtr& sig = m.call_sig ? m.call_sig : m.sig;
-                check_sig(sig, pa_format("类 '{}' 的方法 '{}'", name, m.name), out);
+                const bool is_dunder = m.name.size() > 4 && m.name.rfind("__", 0) == 0 &&
+                                       m.name.rfind("__") == m.name.size() - 2;
+                check_sig(sig, pa_format("类 '{}' 的方法 '{}'", name, m.name), out,
+                          is_dunder);
             }
             continue;
         }

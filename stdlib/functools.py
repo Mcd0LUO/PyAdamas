@@ -37,11 +37,11 @@ WRAPPER_ASSIGNMENTS = ("__module__", "__name__", "__qualname__", "__annotations_
 WRAPPER_UPDATES = ("__dict__",)
 
 
-def update_wrapper(wrapper, wrapped):
+def update_wrapper(wrapper: Any, wrapped: Any) -> Any:
     return wrapper
 
 
-def cache(func):
+def cache(func: Any) -> Any:
     return func
 
 
@@ -50,7 +50,7 @@ _cmp_keys: list = []
 _cmp_func: object = None
 
 
-def cmp_to_key(cmp):
+def cmp_to_key(cmp: Any) -> Any:
     """把比较函数 cmp(a,b)->int 转成可用于 sorted(key=...) 的 key 函数。
 
     结果与 CPython functools.cmp_to_key 一致：`sorted(xs, key=cmp_to_key(cmp))`

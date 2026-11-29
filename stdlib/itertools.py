@@ -21,7 +21,7 @@ starmap(f, pairs) 用「arity 分派」实现：本项目不能对 unknown 可�
 """
 
 
-def takewhile(predicate, xs: list) -> list:
+def takewhile(predicate: Any, xs: list) -> list:
     out: list = []
     i: int = 0
     while i < len(xs):
@@ -33,7 +33,7 @@ def takewhile(predicate, xs: list) -> list:
     return out
 
 
-def dropwhile(predicate, xs: list) -> list:
+def dropwhile(predicate: Any, xs: list) -> list:
     out: list = []
     i: int = 0
     while i < len(xs):
@@ -46,7 +46,7 @@ def dropwhile(predicate, xs: list) -> list:
     return out
 
 
-def filterfalse(predicate, xs: list) -> list:
+def filterfalse(predicate: Any, xs: list) -> list:
     out: list = []
     i: int = 0
     while i < len(xs):
@@ -99,7 +99,7 @@ def compress(data: list, selectors: list) -> list:
         i += 1
     return out
 
-def starmap(f, pairs: list) -> list:
+def starmap(f: Any, pairs: list) -> list:
     """把 pairs 里每个子列表/元组展开成实参调用 f，返回 list。
 
     本项目不能对 unknown 可调用对象做 f(*row)，所以按子行的

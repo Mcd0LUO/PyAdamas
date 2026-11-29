@@ -222,7 +222,12 @@ pyadamas::ModuleInfoPtr check_load_file(CheckCtx& ctx, const std::string& name,
                            src->find("dataclass") != std::string::npos));
         tc->check(*mod);
         // 0.869（M1b）：严格契约模式也检查依赖模块的导出面。
-        if (pyadamas::contract_mode() && std::getenv("PYADAMAS_STRICT_CONTRACT_DEPS")) {
+        // CPython 标准库（/usr/lib/python3.*）与编译器自带 stdlib 都是「外部代码」，
+        // 默认不检查其导出面（迁移用 PYADAMAS_STRICT_CONTRACT_DEPS=1 打开）。
+        const bool sys_module = path_under_stdlib(path) ||
+                                path.find("/python3.") != std::string::npos;
+        if (pyadamas::contract_mode() &&
+            !(sys_module && !std::getenv("PYADAMAS_STRICT_CONTRACT_DEPS"))) {
             auto contract_errors = pyadamas::check_module_contract(*tc, mod.get());
             for (const auto& m : contract_errors)
                 std::fprintf(stderr, "%s:0:0: error: %s\n", path.c_str(), m.c_str());
