@@ -421,3 +421,27 @@ harness 新增 `# pyadamas: vt-isolate` 门控（顺带补上 0.846 遗漏的 `#
 
 验证：`checkall --quick` 全 PASS（suite **625-0**、difftest **566-0**、win64/wine、avx512、
 mn_skeleton 2.25s、新增 mn_isolate_stress M=1/3/8 一致）；`--perf` warn=0；M=8 mn_stress 40/40。
+
+### P2 第 13 步进展（0.865）：堆对象 M 归属统计（`PYADAMAS_VT_STATS=1`）
+
+per-M 隔离堆上线前，需要先量清楚「有多少堆对象在**别的 M** 上被释放」——那部分必须留在共享堆或
+走特殊句柄；隔离干净的程序应当接近 0。本轮加观测（默认关，不改语义）：
+
+- RC 头里的 `pad`（uint16，原本无使用者）在 `rc_alloc_core` 里写入**分配时的 M id**
+  （`pa_cur_m`，root=0，worker 在 `vt_worker_main` 里设置）；
+- `pa_rc_dec_slow` 的 rc==0 分支与 `rc_leaf_free` 记录：本 M 释放数、owner != 当前 M 的**跨 M
+  释放数**；
+- `pa_vt_shutdown` 在 `PYADAMAS_VT_STATS=1` 时打印 `[vt-stats]` 表（M/alloc/free/crossM + 合计）；
+- 开关关时只有一次可预测分支（`mstat_on`），不写 pad、不计数；`--perf` 实测 warn=0。
+
+实测（本机 Release）：
+
+- `mn_stress` M=8：M0 alloc 2667 / free 2597，M1–M7 各 1（worker 只建调度上下文），**crossM=0**；
+- 分配密集负载（8 个 worker 各 `len(str(i))` 2000 次）：M0 2035、M1–M7 各 1991，**crossM=0**
+  ——分配按 M 归属正确，字符串都在分配它的 M 上释放。
+
+结论：当前 mn 语料里跨 M 释放为 0，说明共享堆的主要压力来自「channel/vthread 句柄 / 模块级共享
+对象」而不是普通容器；per-M 堆实现时应把这些句柄归到共享堆（或加 heap-id），普通对象直接下沉到 M。
+
+验证：`checkall --quick` **全 PASS**（suite 626-0、difftest 566-0、win64/wine、avx512、mn_skeleton、
+隔离负载）；`--perf` **warn=0 fail=0**；M=8 mn_stress 40/40（此前的 40 次回归）。

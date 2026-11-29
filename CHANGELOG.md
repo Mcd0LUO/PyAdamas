@@ -9,6 +9,20 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.865] - 2026-11-30
+
+> **P2 第 13 步：堆对象 M 归属统计（`PYADAMAS_VT_STATS=1`，默认关）——量清楚跨 M 释放有多少，
+> 再决定 per-M 堆的实现顺序。实测 mn 语料 crossM=0。**
+>
+> - RC 头 `pad`（uint16）写分配 M id（`pa_cur_m`，root=0、worker 在 `vt_worker_main` 设置）；
+>   `pa_rc_dec_slow` rc==0 / `rc_leaf_free` 记录本 M 释放数与跨 M 释放数；
+> - `pa_vt_shutdown` 在 env 下打印 `[vt-stats]` 表；开关关时只有一次可预测分支，不写 pad；
+> - 实测：mn_stress M=8 → M0 2667/2597、M1–7 各 1、crossM=0；8 worker 字符串负载 → M0 2035、
+>   M1–7 各 1991、crossM=0（分配归属正确，字符串在分配 M 上释放）；
+> - 结论：普通容器/字符串不跨 M，per-M 堆只需把 channel/vthread 句柄与模块级共享对象留在共享侧；
+> - 验证：`checkall --quick` 全 PASS（suite 626-0、difftest 566-0、win64/wine、avx512、mn_skeleton、
+>   隔离负载）；`--perf` warn=0 fail=0。
+
 ## [0.864] - 2026-11-30
 
 > **修 BUG_XMOD_CALLBACK：跨模块回调（lambda / 函数值作实参）经「统一调用约定」时 float

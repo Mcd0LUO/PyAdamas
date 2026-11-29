@@ -737,6 +737,8 @@ int64_t pa_any_from_f64(double v);
    - pa_dyn_f64_arg：shim 的 float 形参既可能收到位模式（已知签名调用点），也可能收到
      CPYFLOAT 盒（unknown 调用点按 unknown 域装箱），在这里统一还原成 double。 */
 extern PA_MT_TLS int64_t pa_dyn_boxret;
+extern PA_MT_TLS int64_t pa_cur_m;      /* 0.865：当前线程的 M id（root=0） */
+void pa_mstat_dump(void);             /* 0.865：PYADAMAS_VT_STATS 下的堆归属统计 */
 extern PA_MT_TLS int64_t pa_dyn_argbox;
 double pa_dyn_unbox_f64(int64_t w);
 int64_t pa_any_is_float(int64_t v);

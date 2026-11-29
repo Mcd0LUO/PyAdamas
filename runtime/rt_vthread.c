@@ -457,6 +457,7 @@ void vt_destroy(void* p);
 static void* vt_worker_main(void* arg) {
     PaVtM* m = (PaVtM*)arg;
     vt_tls_m = m;
+    pa_cur_m = m->id;  /* 0.865：堆归属统计用 */
     gil_lock();
     vt_sched_ensure();          /* 每 M 一份调度器上下文（并入 vt_all） */
     gil_unlock();
@@ -1242,6 +1243,7 @@ static void vt_abandon(PaVt* vt) {
    打印未 join 的死亡异常，放弃永久阻塞者。与 Go 的「main 返回即杀」不同：
    先验取确定性 drain，方便 expect 钉输出（文档写明）。 */
 void pa_vt_shutdown(void) {
+    pa_mstat_dump();  /* 0.865：PYADAMAS_VT_STATS 下打印堆归属统计 */
     if (!vt_current) return;
     PaVt* root = vt_current;
     if (rq_len() > 0 || vt_busy != 0 || vt_timers) vt_block(VT_WAIT_DRAIN);

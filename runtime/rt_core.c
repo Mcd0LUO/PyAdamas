@@ -303,6 +303,39 @@ size_t gc_conservative_count;
    young_buf 是上次收集后分配、还没晋升的对象；marked 高位是它在数组里
    的下标，正常 RC 释放时 O(1) 摘除。old_bytes 是老生代存活字节，用来
    决定 major 的触发阈值。 */
+PA_MT_TLS int64_t pa_cur_m;       /* 0.865：当前线程的 M id（root=0） */
+/* 0.865（P2 第 13 步）：堆对象的 M 归属统计（观测，默认关）。
+   目的：per-M 隔离堆上线前先量清楚「有多少对象在别的 M 上被释放」——
+   这是必须走共享堆/special handle 的那部分；隔离干净的程序应当接近 0。
+   owner 借用 RC 头里的 pad 字段（uint16，原本无使用者），分配时写入当前 M id。 */
+static int mstat_on = -1;
+static int64_t mstat_alloc_n[16], mstat_free_n[16], mstat_cross_n[16];
+static inline int mstat_slot(void) {
+    int64_t m = pa_cur_m;
+    if (m < 0 || m > 15) m = 0;
+    return (int)m;
+}
+
+void pa_mstat_dump(void) {
+    if (mstat_on <= 0) return;
+    int64_t tot_a = 0, tot_f = 0, tot_c = 0;
+    for (int i = 0; i < 16; ++i) {
+        tot_a += mstat_alloc_n[i];
+        tot_f += mstat_free_n[i];
+        tot_c += mstat_cross_n[i];
+    }
+    if (!tot_a && !tot_f) return;
+    fprintf(stderr, "[vt-stats] M     alloc      free   crossM\n");
+    for (int i = 0; i < 16; ++i) {
+        if (!mstat_alloc_n[i] && !mstat_free_n[i]) continue;
+        fprintf(stderr, "[vt-stats] %d  %8lld  %8lld  %7lld\n", i,
+                (long long)mstat_alloc_n[i], (long long)mstat_free_n[i],
+                (long long)mstat_cross_n[i]);
+    }
+    fprintf(stderr, "[vt-stats] all %8lld  %8lld  %7lld\n", (long long)tot_a,
+            (long long)tot_f, (long long)tot_c);
+}
+
 static PyAdamasRc** young_buf;
 static size_t young_len;
 static size_t young_cap;
@@ -979,6 +1012,12 @@ static void list_inline4_pool_put(PyAdamasRc* h) {
    收集期（容器交出引用）走这里。口径与 dec_slow 一致 ——
    撤销索引成员资格 → dtor → freelist 回收。 */
 static void rc_leaf_free(PyAdamasRc* h, void* p) {
+    // 0.865：释放归属统计（owner != 当前 M = 跨 M 释放，per-M 隔离堆的硬约束）。
+    if (mstat_on > 0) {
+        int msl = mstat_slot();
+        mstat_free_n[msl]++;
+        if ((int)h->pad != msl) mstat_cross_n[msl]++;
+    }
     if (rc_stats_on) stat_rc_free++;
     if (__builtin_expect(pa_diag_rc_on != 0, 0)) pa_diag_rc_free(p, (int32_t)h->kind);
     // __del__ 必须在 rc_unlink **之前** 调：inst_vtable 需要对象仍在 RC 索引里
@@ -2042,6 +2081,12 @@ static void* rc_alloc_core(int64_t size, void (*dtor)(void*), void (*release)(vo
     // GC 清扫直接 free 不回池，所以复用块带着上一世的正确值。
     // 新增池化分配点必须维持「同池同 dtor/release/kind」不变量。
     h->rc = 1;
+    // 0.865：堆对象归属统计（默认关；env 开时才写 pad 并计数）。
+    if (mstat_on < 0) mstat_on = getenv("PYADAMAS_VT_STATS") ? 1 : 0;
+    if (mstat_on) {
+        h->pad = (uint16_t)pa_cur_m;
+        mstat_alloc_n[mstat_slot()]++;
+    }
     if (untracked) {
         // 调用方保证无出边、不成环：直接置 UNTRACKED，跳过 link/unlink
         // 往返（见 rc_alloc_untracked_ex 的说明）。
@@ -2230,6 +2275,12 @@ void pa_rc_dec_slow(void* p) {
     }
     if (h->rc <= 0) panic_c("refcount decrement on a freed object");
     if (--h->rc == 0) {
+    // 0.865：释放归属统计（owner != 当前 M = 跨 M 释放，per-M 隔离堆的硬约束）。
+    if (mstat_on > 0) {
+        int msl = mstat_slot();
+        mstat_free_n[msl]++;
+        if ((int)h->pad != msl) mstat_cross_n[msl]++;
+    }
         if (rc_stats_on) stat_rc_free++;
         if (__builtin_expect(pa_diag_rc_on != 0, 0)) pa_diag_rc_free(p, (int32_t)h->kind);
         // **untracked 小元组释放快路径**：kind 0 + 无位图 + 内联缓冲时
@@ -2333,6 +2384,8 @@ PA_MT_TLS void** temp_stack;
 PA_MT_TLS int64_t temp_len;
 PA_MT_TLS int64_t temp_cap;
 PA_MT_TLS int64_t pa_dyn_boxret;  /* 0.864：间接调用收 unknown 结果时装箱 float 返回值 */
+
+
 PA_MT_TLS int64_t pa_dyn_argbox;  /* 0.864：本次间接调用的 float 实参已装箱 */
 
 int64_t pa_rc_mark(void) { return temp_len; }
