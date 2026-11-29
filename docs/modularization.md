@@ -550,3 +550,11 @@ expr_ops 与 compare_ops 共用）；`stmt_forms.cpp` 的 import/cimport 语句�
 | `src/opt/vect_planner.cpp` | 899 | `vect_planner_pred.cpp`（255 行：inv_int_ok/inv_int_pred/pshufd/classify/xmm_of） | **662** |
 
 纯搬迁、无行为改动。
+
+## 6.37 0.808 拆分：typecheck/stmt_forms.cpp → stmt_try.cpp
+
+| 原文件 | 拆分前 | 拆出 | 拆分后 |
+|---|---|---|---|
+| `src/typecheck/stmt_forms.cpp` | 877 | `stmt_try.cpp`（202 行：stmt_try/stmt_with/stmt_raise/stmt_assert/stmt_delete） | **694** |
+
+纯搬迁、无行为改动。
