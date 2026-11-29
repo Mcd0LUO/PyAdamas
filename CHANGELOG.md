@@ -6,6 +6,16 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.817] - 2026-11-29
+
+> **模块化第三十五批：`lower/gen_async.cpp` 拆出 `gen_suspend.cpp`（可挂起函数编译），679 → 203 行。**
+>
+> - `compile_suspendable_function`（485 行）搬到 `src/lower/gen_suspend.cpp`；
+>   `gen_async.cpp` 保留 `lower_async_for`。
+> - 纯搬迁、无行为改动；CMake 注册新文件。
+> - 验证：套件 616-0、difftest 559-0、check_size/win64_target/avx512_vect PASS、mn_skeleton PASS；
+>   TOTAL 1:36.90。
+
 ## [0.816] - 2026-11-29
 
 > **模块化第三十四批：`lower/expr_dunder.cpp` 拆出 `expr_convert.cpp`（类型转换/强制转换/joined str），

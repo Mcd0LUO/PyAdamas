@@ -622,3 +622,11 @@ expr_ops 与 compare_ops 共用）；`stmt_forms.cpp` 的 import/cimport 语句�
 | `src/lower/expr_dunder.cpp` | 640 | `expr_convert.cpp`（480 行：convert_to/coerce/lower_joined） | **167** |
 
 纯搬迁、无行为改动。
+
+## 6.44 0.817 拆分：lower/gen_async.cpp → gen_suspend.cpp
+
+| 原文件 | 拆分前 | 拆出 | 拆分后 |
+|---|---|---|---|
+| `src/lower/gen_async.cpp` | 679 | `gen_suspend.cpp`（485 行：compile_suspendable_function） | **203** |
+
+纯搬迁、无行为改动。
