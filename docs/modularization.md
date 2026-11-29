@@ -470,3 +470,11 @@ expr_ops 与 compare_ops 共用）；`stmt_forms.cpp` 的 import/cimport 语句�
 | `src/opt/intloop_bce.cpp` | 973 | `shape_inert.cpp`（80 行：`optdetail::shape_inert_functions`） | **911** |
 
 纯搬迁、无行为改动。
+
+## 6.27 0.798 拆分：typecheck/expr.cpp → expr_ops.cpp
+
+| 原文件 | 拆分前 | 拆出 | 拆分后 |
+|---|---|---|---|
+| `src/typecheck/expr.cpp` | 897 | `expr_ops.cpp`（220 行：compare_type/subscript_type/iter_elem） | **689** |
+
+纯搬迁、无行为改动。

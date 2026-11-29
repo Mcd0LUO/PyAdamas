@@ -61,6 +61,7 @@ set(PYADAMAS_SOURCES
   src/typecheck/stmt_forms.cpp
   src/typecheck/stmt_import.cpp
   src/typecheck/expr.cpp
+            src/typecheck/expr_ops.cpp
   src/typecheck/operators.cpp
   src/typecheck/expr_attr.cpp
   src/typecheck/call.cpp
