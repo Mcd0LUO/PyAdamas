@@ -526,3 +526,11 @@ expr_ops 与 compare_ops 共用）；`stmt_forms.cpp` 的 import/cimport 语句�
 | `src/lower/module/import_misc.cpp` | 961 | `import_misc_time.cpp`（367 行：lower_datetime/lower_pathlib/lower_json） | **603** |
 
 纯搬迁、无行为改动。
+
+## 6.34 0.805 拆分：backend/codegen.cpp → codegen_eh.cpp
+
+| 原文件 | 拆分前 | 拆出 | 拆分后 |
+|---|---|---|---|
+| `src/backend/codegen.cpp` | 899 | `codegen_eh.cpp`（110 行：prepare_eh_plan/emit_eh_directives_for_current/emit_eh_tables/generate_asm） | **803** |
+
+纯搬迁、无行为改动。

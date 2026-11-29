@@ -6,6 +6,17 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.805] - 2026-11-29
+
+> **模块化第二十五批：`backend/codegen.cpp` 拆出 `codegen_eh.cpp`（EH 计划/表与顶层 generate_asm），
+> 899 → 803 行。**
+>
+> - `prepare_eh_plan` / `emit_eh_directives_for_current` / `emit_eh_tables` / `generate_asm`（110 行）搬到
+>   `src/backend/codegen_eh.cpp`；`codegen.cpp` 保留 `AsmGen::gen` 主体与静态编码 helper。
+> - 纯搬迁、无行为改动；CMake 注册新文件。
+> - 验证：套件 616-0、difftest 559-0、check_size/win64_target/avx512_vect PASS、mn_skeleton PASS；
+>   TOTAL 1:36.65。
+
 ## [0.804] - 2026-11-29
 
 > **模块化第二十四批：`lower/module/import_misc.cpp` 拆出 `import_misc_time.cpp`（datetime/pathlib/json 内建），
