@@ -413,6 +413,7 @@ bool try_cache(Program& p, ModuleUnit& u) {
     if (m->inline_opt != (p.inline_opt ? 1 : 0)) return false;
     if (m->borrow_opt != (p.borrow_opt ? 1 : 0)) return false;
     if (m->str_iadd != (p.str_iadd ? 1 : 0)) return false;
+    if (m->list_suffix != (p.list_suffix ? 1 : 0)) return false;
     if (m->type_tags != (p.type_tags ? 1 : 0)) return false;
     if (m->dynamic_big != (p.needs_dynamic_big ? 1 : 0)) return false;
     if (m->lang_gaps != (p.lang_gaps ? 1 : 0)) return false;
@@ -719,6 +720,7 @@ bool build_unit(Program& p, ModuleUnit& u, bool emit_object, bool entry_ir) {
     opt.inline_opt = p.inline_opt;
     opt.borrow_opt = p.borrow_opt;
     opt.str_iadd = p.str_iadd;
+    opt.list_suffix = p.list_suffix;
     opt.type_tags = p.type_tags;
     opt.needs_dynamic_big = p.needs_dynamic_big;
     opt.lang_gaps = p.lang_gaps;

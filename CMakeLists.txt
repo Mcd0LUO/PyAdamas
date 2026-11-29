@@ -94,6 +94,7 @@ set(PYADAMAS_SOURCES
   src/lower/impl_slots.cpp
   src/lower/borrow.cpp
             src/lower/str_iadd.cpp
+            src/lower/list_suffix.cpp
   src/lower/borrow_classify.cpp
   src/lower/stmt.cpp
   src/lower/stmt_for.cpp

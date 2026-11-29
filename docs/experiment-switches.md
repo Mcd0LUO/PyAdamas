@@ -17,6 +17,7 @@
 | `PYADAMAS_LOOP_OPT` | **3**（默认开：bit0 跳转线程化 + bit1 仿射 BCE） | `src/main.cpp`；`1`→3、`0`→0、数字掩码 4–7 开发期 A/B | **默认开（现状）** | bit0 纯 CFG 等价变换（nqueens −2.9%，其余中性；含单块直线循环体的函数由 pass 内部跳过，避免破坏向量化）；bit1 仿射 BCE。**bit2（同块 load 去重）实测负收益**，只能显式掩码开。`docs/intloop-design.md` §2 |
 | `PYADAMAS_BORROW_OPT` | **关** | `src/main.cpp`（`prog.borrow_opt`；manifest 行 `borrowopt`） | **保持 opt-in** | 命中即纯赢、不命中 asm 逐字节不变：12 基准里 obj_dispatch 300.59→202.24 ms（**−32.7%**，指令数 −43.2%）、dict_wordfreq −6.5%、sort_struct −2.6%，其余 15 例产物不变。**但日常语料没有可测收益**：`bench/daily` 23 例（其中 5 例命中借用）BURST=20 × 15 轮聚合 **−0.1%**（全在 ±1% 噪声带内；`bench/daily` 的命中用例都 <30ms）。命中 5 例：a5_todo_cli / b1_log_parse / b2_normalize / b3_template / b5_re_extract。**缺的证据**：①一个 ≥100ms、借用能命中的真实语料用例，测得 ≥2% 且 p25 同向；②或 3 倍长的日常语料集上聚合越过 ±1% 噪声带。在此之前默认化 = 用所有权正确性风险换一个量不出来的收益。`docs/borrow-loop-design.md` §8/§9 |
 | `PYADAMAS_STR_IADD` | **关** | `src/lower/str_iadd.cpp`（编译期门控，默认关） | **保持 opt-in** | `s = s + t` 唯一所有者原地追加：合成累积循环 −86.1% 指令 / 15→7ms；bench/daily 命中案 b1 −1.07%、c1 −0.49%、c3 −0.30%、b2 −0.21%，44 案合计 −0.01%（噪声）。命中即纯赢、flag-off 零影响。`docs/str-iadd-design.md` |
+| `PYADAMAS_LIST_SUFFIX` | **关**（opt-in；`-O3` 默认开；manifest 行 `listsuffix`） | `src/main.cpp`（`prog.list_suffix`）→ `src/lower/list_suffix.cpp` | **-O3 默认开** | 唯一持有者 list 的后缀原地收缩（`rest=[]; copy_range(rest,src,lo,hi); src=rest` 形状）：queue_sim 指令 **−1.35%**、墙钟 182→171ms；44 案 O2 档合计 −0.15%、0 输出差异；O3（含它）44 案 −13.98%。`docs/list-suffix-design.md` |
 | `PYADAMAS_VECT` | **开** | `src/main.cpp`；`PYADAMAS_VECT=0` 显式关；manifest 行 `vect` | **默认开（现状）** | 5/12 基准命中：matmul −86.5%、spectral_norm −59.6%、sieve −51.9%、nbody −45.2%、mandelbrot −36.3%（masked）；其余 7 个 0 标记，已判负归档（`docs/vectorization-coverage.md` §10） |
 | `PYADAMAS_VECT_FASTFLOAT` | **关**（opt-in；manifest 行 `vectff`，参与缓存失效） | `src/main.cpp`（`prog.vect_fastfloat`）→ 后端 `src/backend/impl.h` 消费 | **保持 opt-in** | 浮点归约用 packed 累加（`addpd`），**不保序**：与标量逐位结果可能差最后几位。热循环 `fsum` 28ms → 23ms（−18% vs 保序 2-lane；−45% vs 标量）；内存受限场景只快 ~3%——那一段是建表主导，不能当带宽证据。**需要与 `-O0` 逐位一致时不要开**（difftest 会红）；默认路径生成代码逐字节不变 |
 | `PYADAMAS_TYPE_TAGS` | **按需自动开**（不设环境变量时，源码出现 `isinstance` 就开；`=1` 强制开、`=0` 强制关） | `src/main.cpp`（`prog.type_tags`；manifest 行 `typetags`）+ `driver/program_opts.cpp` 的 `program_wants_type_tags()`；`LANG_GAPS=1` 会强制打开 | **默认开（按需）** | 0.528 起默认开。这是**语义**开关不是性能开关：unknown 值追加 NONE/BOOL/精确堆子类，解锁 `isinstance`/`repr`/`pprint`（`docs/numeric-types-design.md` §2）。关着时 `isinstance(x, int/bool/bytes)` 对动态值是**静默错值**（只有 str/list/dict/float 有探针）；全量强制开又给每个 unknown 值多一个 tag 字（`src/main.cpp` 注释记 12 基准 matmul +660%、spectral_norm +148%），所以折中成「按需开 + 显式逃生口」 |
@@ -136,6 +137,7 @@ done
 | `inline_opt` | 开 | 内联/devirt 深化（`PYADAMAS_INLINE_OPT=0` 关） |
 | `borrow_opt` | 开 | 只读借用槽细化（`PYADAMAS_BORROW_OPT=0` 关） |
 | `str_iadd` | 开 | `s = s + t` 唯一所有者原地追加（`PYADAMAS_STR_IADD=0` 关） |
+| `list_suffix` | 开 | 唯一持有者 list 的后缀原地收缩（`PYADAMAS_LIST_SUFFIX=0` 关；0.849） |
 
 **不进 `-O3` 的门控与理由（显式环境变量仍可开）**：
 
@@ -150,8 +152,8 @@ done
 
 | 指标 | `-O2` | `-O3` | 变化 |
 |---|---|---|---|
-| 44 案指令合计 | 11 851 195 648 | **10 212 042 156** | **−13.83%** |
-| 44 案墙钟合计 | 2 154ms | **1 969ms** | **−8.6%** |
+| 44 案指令合计 | 11 851 110 029 | **10 194 068 252** | **−13.98%** |
+| 44 案墙钟合计 | 2 154ms | **1 952ms** | **−9.4%** |
 | 输出（vs CPython） | 41/41 | 41/41 | 逐字节一致 |
 
 命中样例：obj_dispatch **−46.34%** 指令 / 341→197ms、dict_wordfreq −6.23%、sort_struct −3.00%、

@@ -64,6 +64,7 @@ bash tools/checkall.sh --write-baseline   # !! 人工确认后才用：覆盖 to
 | PYADAMAS_TEST_JOBS | 空 | 覆盖并行度；checkall 会把它注入套件与 difftest（可被 `--jobs` 覆盖） |
 | PYADAMAS_TEST_FILTER | 空 | 套件用例过滤器（ASan 缩小范围用） |
 | PYADAMAS_TEST_OPT | 空 | 套件按指定优化档编译运行（如 `=3` 验证 -O3 语义） |
+| PYADAMAS_LIST_SUFFIX | 空 | B2 list 后缀原地收缩开关；用例文件头写 `# pyadamas: list-suffix` 时 harness 自动带上 |
 
 ## 并行度
 

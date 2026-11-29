@@ -547,6 +547,7 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
         case RtFn::ListAppend:   /* (list*, v, heap) */
         case RtFn::BufferSetI64: /* 0.536：(buffer*, i64 i, v) */
         case RtFn::ListSort:     /* 0.312：(list*, kind, desc) */
+        case RtFn::ListSelfSuffix: /* 0.849 B2：(list*, lo, hi) -> void */
         case RtFn::SortedList:   /* 0.312：(list*, kind, desc) */
         // P3 tag 版（IR 实参 {op,a,b}）：gen_any_tagged 整段发射。
         case RtFn::AnyArithT:

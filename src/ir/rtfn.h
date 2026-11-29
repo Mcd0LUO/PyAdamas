@@ -592,7 +592,8 @@ enum class RtFn : uint16_t {
     DequeInsert,           // (dq*, i, v) -> void
     DequeReverse,          // (dq*) -> void
     DequeCopy,             // (dq*) -> deque*
-    ListCopyRange,         // (list* dst, list* src, i64 lo, i64 hi, i64 heap) -> void
+    ListCopyRange,
+    ListSelfSuffix,   // (list*, i64 lo, i64 hi) -> void   B2 原地后缀收缩         // (list* dst, list* src, i64 lo, i64 hi, i64 heap) -> void
     // 虚拟线程先验（runtime/rt_vthread.c，docs/vthread-design.md）
     VtSpawn,               // (i64 closure) -> vt*；接管闭包引用
     VtJoin,                // (vt*) -> void；阻塞让出，异常重抛

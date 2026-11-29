@@ -448,6 +448,57 @@ void pa_list_append(PyAdamasList* l, int64_t v, int64_t heap) {
      之下，memcpy 不重叠；扩容在取指针之前做；逐元素分支每轮重读
      src->data（append 可能 realloc）。
    - heap 是源元素静态种类（0/1/2），和 pa_list_append 的同名参数一致。 */
+
+/* 0.849（B2）：释放列表 [a, b) 区间元素的引用（与 list_destroy 同口径）。 */
+static void list_release_range(PyAdamasList* l, int kind, int64_t a, int64_t b) {
+    if (kind == 0 || a >= b) return;
+    if (kind == 1) {
+        pa_rc_dec_heap_batch(l->data + a, b - a);
+        return;
+    }
+    for (int64_t i = a; i < b; ++i) {
+        if (kind == 2 && l->heap_bits) {
+            if ((l->heap_bits[i >> 6] >> (i & 63)) & 1)
+                pa_rc_dec((void*)(uintptr_t)l->data[i]);
+        } else {
+            pa_own_dec(kind, l->data[i]);
+        }
+    }
+}
+
+/* 0.849（B2）：把 l 的 [lo, hi) 后缀原地搬到头部并收缩；后缀元素零 RC 操作。
+   安全条件由编译期（lower/list_suffix.cpp）保证；运行期夹紧，越界只会退化成
+   合法区间，不会踩内存。 */
+PyAdamasList* pa_list_self_suffix(PyAdamasList* l, int64_t lo, int64_t hi) {
+    if (!l) return l;
+    int64_t n = l->len;
+    int kind = l->elem_kind == 3 ? 2 : (int)l->elem_kind;
+    /* 与原语义对齐：`rest = []; copy_range(rest, l, lo, hi)` 在区间非法时
+       copy_range 直接返回、rest 保持空 → 原代码随后把空表赋回 l。这里同样
+       把 l 清空，而不是夹紧——两条路径在所有输入上等价。 */
+    if (!(lo >= 0 && lo <= hi && hi <= n)) {
+        list_release_range(l, kind, 0, n);
+        l->len = 0;
+        if (l->heap_bits) {
+            list_buf_put((int64_t*)l->heap_bits, l->bits_cap);
+            l->heap_bits = NULL;
+            l->bits_cap = 0;
+        }
+        return l;
+    }
+    list_release_range(l, kind, 0, lo);
+    list_release_range(l, kind, hi, n);
+    int64_t keep = hi - lo;
+    if (keep > 0 && lo > 0) memmove(l->data, l->data + lo, (size_t)keep * sizeof(int64_t));
+    l->len = keep;
+    if (l->heap_bits) {
+        list_buf_put((int64_t*)l->heap_bits, l->bits_cap);
+        l->heap_bits = NULL;
+        l->bits_cap = 0;
+    }
+    return l;
+}
+
 void pa_list_copy_range(PyAdamasList* dst, PyAdamasList* src, int64_t lo, int64_t hi,
                         int64_t heap) {
     if (lo >= 0 && lo <= hi && hi <= src->len) {

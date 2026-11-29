@@ -6,6 +6,26 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.849] - 2026-11-29
+
+> **B2 落地：唯一持有者 list 的后缀原地收缩（`pa_list_self_suffix`，`-O3` 默认开 /
+> `PYADAMAS_LIST_SUFFIX=1`），queue_sim 指令 −1.35%、墙钟 182→171ms；O3 44 案再 −0.18%。**
+>
+> - 识别降级期「`rest = []; copy_range(rest, pending, lo, hi); pending = rest`」跨块窗口
+>   （含 `RcTemp/RcTempTake` 对、`RcDecUnknown` 旧值释放、`cmp+branch` 汇聚），改写为
+>   `%rv = pa_list_self_suffix(pending, lo, hi); jump <原 T2>`；运行时 dec 被丢弃前缀、
+>   `memmove` 后缀、`len` 收缩，后缀元素零 RC 操作；非法区间与原 `copy_range` 语义一致（清空）。
+> - 坑：第一版用 `SlotAddr` 传槽地址 → 槽驻留寄存器时地址失效（ASan global-buffer-overflow）；
+>   改为传 list 值、返回同一 list。
+> - 开关：`-O3` 默认开，`PYADAMAS_LIST_SUFFIX=0` 关；模块缓存清单新增 `listsuffix` 行。
+> - 实测（绑核，instructions:u）：queue_sim 1 367 255 131 → **1 348 855 645（−1.35%）**，
+>   墙钟 182→171ms；44 案 O2 档合计 −0.15%、0 输出差异；O3（含 B2）
+>   11 851 110 029 → **10 194 068 252（−13.98%）**、2154→1952ms，相对 0.848 的 O3 再 −0.18%。
+> - 验证：新用例 `tests/run/list_suffix_rebuild.py`（harness 新增 `# pyadamas: list-suffix` 门控）；
+>   默认闸门 suite **620 ran ok** / difftest **563-0**；`PYADAMAS_TEST_OPT=3` 整套 **620 ran ok**；
+>   全量 ASan（LS on）**620 ran ok / 0 reports**；44 基准 env-on vs off 输出 0 差异。
+> - 文档：新增 `docs/list-suffix-design.md`；README/`docs/experiment-switches.md` 的 -O3 组合与
+>   `docs/testing.md` 门控清单同步。
 ## [0.848] - 2026-11-29
 
 > **-O3 回退归因：fib/a4/c3 三个小回退都来自 `inline_opt`；但 inline_opt 整体净收益 +0.30%，

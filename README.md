@@ -72,9 +72,9 @@ AVX2 自动向量化（当前 12 个对比基准里 5 个命中，见 [vectoriza
 `--fast-math` 仍解析并参与模块缓存键，但当前不改变生成代码（float `sum` 一律走运行时
 的补偿求和，与 CPython 3.12+ 对齐）。模块缓存按等级和 fast-math 区分。
 
-`-O3`（0.847）在 `-O2` 之上默认打开三类实测非负的 opt-in 优化：`inline_opt`（内联/devirt
+`-O3`（0.847/0.849）在 `-O2` 之上默认打开四类实测非负的 opt-in 优化：`inline_opt`（内联/devirt
 深化）、`borrow_opt`（只读借用槽免每轮 inc/dec）、`str_iadd`（`s = s + t` 唯一所有者原地
-追加）；显式 `PYADAMAS_INLINE_OPT=0` / `PYADAMAS_BORROW_OPT=0` / `PYADAMAS_STR_IADD=0` 仍可逐项关。
+追加）、`list_suffix`（唯一持有者 list 的后缀原地收缩）；显式 `PYADAMAS_INLINE_OPT=0` / `PYADAMAS_BORROW_OPT=0` / `PYADAMAS_STR_IADD=0` / `PYADAMAS_LIST_SUFFIX=0` 仍可逐项关。
 `RA_OPT` 与 `loop_opt` bit2 实测混合/负收益，不进 `-O3`，需要时用对应环境变量显式开。
 默认仍是 `-O2`；模块缓存按等级和这些开关区分（清单行 `striadd`）。
 

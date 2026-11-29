@@ -480,6 +480,8 @@ static bool setup_program(Program& prog, const std::string& path,
         prog.borrow_opt = gate("PYADAMAS_BORROW_OPT");
         // `s = s + t` 唯一所有者原地追加：PYADAMAS_STR_IADD=1 开启（O3 默认开）。
         prog.str_iadd = gate("PYADAMAS_STR_IADD");
+        // 唯一持有者 list 后缀原地收缩（B2）：PYADAMAS_LIST_SUFFIX=1 开（O3 默认开）。
+        prog.list_suffix = gate("PYADAMAS_LIST_SUFFIX");
         // 运行期类型标签（0.528 起**默认开**）：PYADAMAS_TYPE_TAGS=0 可关。
         // 开启后 unknown 值的 tag 追加 NONE/BOOL/精确堆子类，解锁
         // isinstance/repr/pprint（docs/numeric-types-design.md §2）。
