@@ -6,6 +6,17 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.813] - 2026-11-29
+
+> **性能基线复测（0.812 树）：`queue_sim` **193 ms**、`str_build` **142 ms**（best of 5，
+> `PYADAMAS_BIN=build/lead/pyadamas REP=5 bash tools/quickbench.sh queue_sim str_build`）。**
+>
+> - 口径：本机本次实测，与 `docs/regalloc-architecture.md`/`str-codepoints.md` 里 2026-11-2x 的旧数字
+>   （queue_sim 419/283 ms、str_build 220/214 ms）**不可直接比较**（机器与构建目录不同）——
+>   这里只作为 0.812 树的当轮基线，供后续 A/B 使用。
+> - 本轮无代码改动：20+ 次模块化拆分均为纯搬迁，运行期不受影响；这次复测确认输出与
+>   稳定耗时量级未变（`out=[1742000]` / `out=[3960000]` 与既有基线一致）。
+
 ## [0.812] - 2026-11-29
 
 > **模块化第三十一批：`syntax/expr.cpp` 拆出 `expr_container.cpp`（括号/列表推导/字典集合/comp-for/目标列表），
