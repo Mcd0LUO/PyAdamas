@@ -582,3 +582,11 @@ expr_ops 与 compare_ops 共用）；`stmt_forms.cpp` 的 import/cimport 语句�
 | `src/backend/call.cpp` | 763 | `call_inst.cpp`（336 行：gen_call/gen_call_rt/gen_call_direct/gen_branch/gen_return/gen_setjmp） | **440** |
 
 纯搬迁、无行为改动；该文件无匿名 helper 依赖。
+
+## 6.39 0.811 拆分：lower/expr_ops.cpp → expr_ops_eq.cpp
+
+| 原文件 | 拆分前 | 拆出 | 拆分后 |
+|---|---|---|---|
+| `src/lower/expr_ops.cpp` | 759 | `expr_ops_eq.cpp`（148 行：append_elem_chain/append_sort_desc/lower_container_eq） | **622** |
+
+纯搬迁、无行为改动；拆出文件不需要 `any_desc.h`（去掉 include 以过 `-Werror=unused-function`）。

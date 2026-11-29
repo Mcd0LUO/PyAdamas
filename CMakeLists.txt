@@ -112,6 +112,7 @@ set(PYADAMAS_SOURCES
   src/lower/expr_assign.cpp
             src/lower/expr_assign_target.cpp
   src/lower/expr_ops.cpp
+            src/lower/expr_ops_eq.cpp
   src/lower/compare_ops.cpp
   src/lower/expr_container.cpp
   src/lower/expr_dunder.cpp

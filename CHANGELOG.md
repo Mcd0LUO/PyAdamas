@@ -6,6 +6,18 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.811] - 2026-11-29
+
+> **模块化第三十批：`lower/expr_ops.cpp` 拆出 `expr_ops_eq.cpp`（容器相等/元素链/排序键），
+> 759 → 622 行。**
+>
+> - `append_elem_chain` / `append_sort_desc` / `lower_container_eq`（148 行）搬到
+>   `src/lower/expr_ops_eq.cpp`；新文件不依赖 `any_desc.h`（去掉该 include，避免 
+>   `-Werror=unused-function`）。
+> - 纯搬迁、无行为改动；CMake 注册新文件。
+> - 验证：套件 616-0、difftest 559-0、check_size/win64_target/avx512_vect PASS、mn_skeleton PASS；
+>   TOTAL 1:36.06。
+
 ## [0.810] - 2026-11-29
 
 > **模块化第二十九批：`backend/call.cpp` 拆出 `call_inst.cpp`（调用/返回/分支/setjmp 指令发射），
