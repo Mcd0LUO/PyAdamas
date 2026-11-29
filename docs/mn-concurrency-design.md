@@ -392,3 +392,32 @@ harness 新增 `# pyadamas: vt-isolate` 门控（顺带补上 0.846 遗漏的 `#
 验证：新增 `tests/run/vt_isolate_runtime_guard.py`（堆实参 → `rejected`，标量实参 → `worker ran`）；
 `checkall --quick` **全 PASS**（suite 624-0、difftest 565-0、win64/avx512、mn_skeleton 2.17s）；
 `--perf` warn=0；M=8 `mn_stress` **40/40**；全量 ASan **624 ran ok / 0 报告**。
+
+### P2 第 12 步进展（0.863）：判定性隔离负载 + CPU 扩展基线
+
+去 GIL 之后要拿到「真 M:N」的收益，需要一个**跨 M 只传标量**的判定性负载当验收基准。本轮补上：
+
+- 新用例 `tests/run/mn_isolate_stress.py`：8 个 worker（`go worker(ch, w, n)`）各算一段整数和
+  （`(w+k)%13`），结果经 **buffered int channel** 回传，输出与调度顺序无关（恒为 `960000`）；
+  该用例带 `# pyadamas: vt-isolate` 标记，同时回归 0.860 编译期边界与 0.862 spawn 运行期守卫
+  （channel 句柄必须放行、标量实参必须放行）；
+- 闸门 `checkall --quick` 新增隔离负载项：`PYADAMAS_VT_ISOLATE=1` 编译，M=1/3/8 输出必须一致
+  （M>1 同时验证运行期守卫在规模下不误杀）；
+- `tools/mn_cpu_scaling.sh` 增加第三列 `iso_ms`（隔离模式的标量负载，同样 8×4M 次循环）。
+
+基线（Linux x86-64，Release，本机，取 3 次最好值）：
+
+| M | cpu_ms | sleep_ms | iso_ms |
+|---|---|---|---|
+| 1 | 69 | 58 | 70 |
+| 2 | 67 | 62 | 79 |
+| 4 | 70 | 61 | 80 |
+| 8 | 78 | 62 | 72 |
+
+结论：两类 CPU-bound 负载（`cpu`/`iso`）**都不随 M 扩展**——这是当前 P1.b 的 GIL 决定的，
+正是 P2（per-M 隔离堆 + 去 GIL）要消除的部分。`iso_ms` 就是去 GIL 后的验收指标：目标随 M
+近似线性下降（8 核上 M=8 应接近 M=1 的 1/8）；sleep-bound 的 `sleep_ms` 在 M=1 已能重叠
+（vthread 定时器协作），不受影响。
+
+验证：`checkall --quick` 全 PASS（suite **625-0**、difftest **566-0**、win64/wine、avx512、
+mn_skeleton 2.25s、新增 mn_isolate_stress M=1/3/8 一致）；`--perf` warn=0；M=8 mn_stress 40/40。

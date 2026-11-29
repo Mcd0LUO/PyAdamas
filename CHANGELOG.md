@@ -9,6 +9,19 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.863] - 2026-11-30
+
+> **P2 第 12 步：判定性隔离负载 `mn_isolate_stress`（标量 go + buffered int channel，恒输出
+> 960000）+ 闸门 M=1/3/8 一致性 + `mn_cpu_scaling.sh` 第三列 `iso_ms` 基线。**
+>
+> - 新用例带 `# pyadamas: vt-isolate`：同时回归 0.860 编译期边界与 0.862 运行期 spawn 守卫
+>   （channel 句柄/标量放行），8 个 worker 结果经 int channel 回传、输出与调度顺序无关；
+> - 闸门新增隔离负载项：M=1/3/8 输出必须一致；
+> - 基线（本机 Release，3 次最好值）：cpu 69/67/70/78ms、sleep 58/62/61/62ms、iso 70/79/80/72ms
+>   （M=1/2/4/8）——两类 CPU-bound 都不随 M 扩展（GIL 限制），`iso_ms` 即去 GIL 的验收指标；
+> - 验证：`checkall --quick` 全 PASS（suite 625-0、difftest 566-0、win64/wine、avx512、mn_skeleton、
+>   新增隔离项 M=1/3/8 一致）；`--perf` warn=0；M=8 mn_stress 40/40。
+
 ## [0.862] - 2026-11-30
 
 > **P2 第 11 步：隔离模式的运行期兜底——`pa_vt_spawn` 在 `PYADAMAS_VT_ISOLATE=1` 下检查闭包

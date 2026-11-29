@@ -511,6 +511,26 @@ gate_mn() {
         done
         if [ "$m8" -eq 1 ]; then echo "  $t: M=8 输出与 M=1 一致"; else echo "  $t: M=8 两次尝试均失败/不一致"; rc=1; fi
     done
+    # 0.863：隔离模式判定性负载（标量 + int channel，跨 M 不传堆）——M=1/3/8 输出必须一致。
+    # 这同时回归 0.860/0.862 的隔离边界（编译期 + spawn 运行期守卫），channel 句柄必须放行。
+    local iso="$PERF_TMP/mn-isolate"
+    if PYADAMAS_VT_ISOLATE=1 "$BIN" build --rebuild -O2 -o "$iso" "$ROOT/tests/run/mn_isolate_stress.py" >/dev/null 2>&1; then
+        PYADAMAS_VT_ISOLATE=1 "$iso" > "$PERF_TMP/mn.iso.m1.out" 2>&1
+        local okiso=1
+        for mm in 3 8; do
+            if ! PYADAMAS_VT_ISOLATE=1 PYADAMAS_VT_M=$mm timeout 30 "$iso" > "$PERF_TMP/mn.iso.m$mm.out" 2>&1; then
+                echo "  mn_isolate_stress: M=$mm 运行失败（rc≠0）"; rc=1; okiso=0; continue
+            fi
+            if diff -q "$PERF_TMP/mn.iso.m1.out" "$PERF_TMP/mn.iso.m$mm.out" >/dev/null; then
+                echo "  mn_isolate_stress: M=$mm 输出与 M=1 一致"
+            else
+                echo "  mn_isolate_stress: M=$mm 输出与 M=1 不一致"; rc=1; okiso=0
+            fi
+        done
+        [ "$okiso" -eq 1 ] || true
+    else
+        echo "  mn_isolate_stress: 编译失败"; rc=1
+    fi
     record "mn_skeleton" "$(timer_end "$t0")" "$rc" "PYADAMAS_VT_M=3（线程数 + 输出一致）"
     return 0
 }

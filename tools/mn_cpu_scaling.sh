@@ -5,6 +5,9 @@
 # 应当近似**不随 M 扩展**（这是 P2 要解决的问题）；sleep-bound 负载由 vthread
 # 定时器协作，M=1 也能重叠（P1 已经拿到的部分）。
 #
+# 0.863 加第三列 iso_ms：**隔离模式**（PYADAMAS_VT_ISOLATE=1）的标量负载——跨 M 只传
+# 标量，是将来「per-M 隔离堆 + 去 GIL」真正能并行的形态，当前仍受 GIL 限制。
+#
 # 用法：bash tools/mn_cpu_scaling.sh [build-dir]   （默认 build/lead）
 set -u
 BUILD=${1:-build/lead}
@@ -63,7 +66,33 @@ join(h7)
 join(h8)
 EOF
 
+ISO_SRC=$TMP/iso.py
+cat > "$ISO_SRC" <<'EOF'
+def spin(n: int) -> None:
+    s = 0
+    for i in range(n):
+        s += i % 7
+
+h1 = go spin(4000000)
+h2 = go spin(4000000)
+h3 = go spin(4000000)
+h4 = go spin(4000000)
+h5 = go spin(4000000)
+h6 = go spin(4000000)
+h7 = go spin(4000000)
+h8 = go spin(4000000)
+join(h1)
+join(h2)
+join(h3)
+join(h4)
+join(h5)
+join(h6)
+join(h7)
+join(h8)
+EOF
+
 "$BIN" build -O2 --rebuild "$CPU_SRC" -o "$TMP/cpu" >/dev/null 2>&1 || { echo "build failed: cpu"; exit 1; }
+PYADAMAS_VT_ISOLATE=1 "$BIN" build -O2 --rebuild "$ISO_SRC" -o "$TMP/iso" >/dev/null 2>&1 || { echo "build failed: iso"; exit 1; }
 "$BIN" build -O2 --rebuild "$SLEEP_SRC" -o "$TMP/sleep" >/dev/null 2>&1 || { echo "build failed: sleep"; exit 1; }
 
 bench() {
@@ -71,7 +100,11 @@ bench() {
     local i t0 t1 ms
     for i in 1 2 3; do
         t0=$(date +%s%N)
-        PYADAMAS_VT_M=$m "$bin" >/dev/null 2>&1
+        if [ "${3:-}" = "iso" ]; then
+            PYADAMAS_VT_ISOLATE=1 PYADAMAS_VT_M=$m "$bin" >/dev/null 2>&1
+        else
+            PYADAMAS_VT_M=$m "$bin" >/dev/null 2>&1
+        fi
         t1=$(date +%s%N)
         ms=$(( (t1 - t0) / 1000000 ))
         [ "$ms" -lt "$best" ] && best=$ms
@@ -79,7 +112,7 @@ bench() {
     echo "$best"
 }
 
-printf '%-6s %12s %12s\n' M cpu_ms sleep_ms
+printf '%-6s %12s %12s %12s\n' M cpu_ms sleep_ms iso_ms
 for m in 1 2 4 8; do
-    printf '%-6s %12s %12s\n' "$m" "$(bench "$TMP/cpu" $m)" "$(bench "$TMP/sleep" $m)"
+    printf '%-6s %12s %12s %12s\n' "$m" "$(bench "$TMP/cpu" $m)" "$(bench "$TMP/sleep" $m)" "$(bench "$TMP/iso" $m iso)"
 done
