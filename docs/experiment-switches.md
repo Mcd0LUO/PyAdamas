@@ -101,3 +101,12 @@ done
   再 `--write-baseline` 重写 `tools/perf_baseline.txt`，随后 `--perf` **warn=0 fail=0**。
 - 旧基线（2026-11-24 HEAD 44ca045）与当前树的差异是 0.7xx 起累积的 codegen/opt 变更，
   本轮只把基线更新到当前可复现状态；性能回归定位仍需 A/B。
+
+### 更正（0.837）：0.835/0.836 的“性能漂移”是构建状态问题
+
+- 现象：`--full`/`--perf` 测得 binary_trees 6 676 387（较旧基线 +39.4%），且可复现；
+- 定位：同一份源码在不同增量构建状态下会得到 4.78M / 6.67M 两种 instruction 计数；
+- 处置：删除 `build/lead/rt_*.o` 与 `rt.o` 重编后稳定 4 775 838（−28.5% vs 0.836 基线），
+  `git checkout -- tools/perf_baseline.txt` 恢复旧基线，`--perf` → warn=0 fail=0；
+- 结论：**不是代码回归**；上轮 A/B 的 +115% 结论作废，需在干净构建上重做。
+- 操作建议：怀疑运行期被增量构建污染时，先清理 `build/<dir>/rt_*.o` 再跑 `--perf`。
