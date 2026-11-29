@@ -21,7 +21,7 @@
 | 项 | 值 |
 |---|---|
 | HEAD | 0.728 开发速度提交（2026-11-28，`git log -1`）[实测] |
-| 版本 | CHANGELOG 顶格 **0.842**；`build/lead/pyadamas deps --json` 实测 `compiler.version=0.842`、`module_abi=2`。0.724/0.725 是两次文档/量测提交，已在 CHANGELOG 0.726 条目里说明[实测/记录] |
+| 版本 | CHANGELOG 顶格 **0.843**；`build/lead/pyadamas deps --json` 实测 `compiler.version=0.843`、`module_abi=2`。0.724/0.725 是两次文档/量测提交，已在 CHANGELOG 0.726 条目里说明[实测/记录] |
 | 本轮闸门 | `bash tools/checkall.sh --quick --jobs 8`（2026-11-29，0.756 树）**全部 PASS**：增量构建 0.06s、suite **612 ran ok / 0 失败**（48.33s）、difftest **555 个用例 / 0 不一致**（30.46s）、check_size 通过（4.65s）、win64_target 通过（4.76s，含 Wine 实跑 12 例）、avx512_vect 通过（0.57s）、mn_skeleton 通过（0.71s，M=3 线程数/输出）、TOTAL 1:32.34；全量 clean build（ccache 关）126.7s（0.729 基线 170.0s，累计 −25.5%）[实测]。`--full` 的 8 道闸门（含 12 基准×3 档输出、向量化自检、perf 基线）本轮未跑，口径见 [testing.md](testing.md) |
 | ctest | 9 项（最近 CHANGELOG 记录 9/9）：`pyadamas_suite` / `opt_levels` / `cache_race` / `pkg_sha256` / `pkg` / `progcache` / `check_imports` / `gc_conservative` / `traceback_lines` [记录] |
 | 用例规模 | `tests/run` 550、`tests/fail` 103、`tests/*.py` 13、`tests/strict` 22、`tests/unsupported` 1、`tests/modules` 51 个目录、`tests/run` 内 `*_perf` 2、`tests/exc` 3 个目录 [实测 ls 计数，2026-11-27]。**注意**：suite 606 是 `run_tests.sh` 自身口径（run 550 + modules 51 + cdecl/cfi/module-map 等），与单独 `ls` 的 550/103 不是同一口径，不要混用 |
