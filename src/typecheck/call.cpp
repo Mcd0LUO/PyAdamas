@@ -137,6 +137,19 @@ TypePtr TypeChecker::check_args(const FuncInfoPtr& fn, Call& c) {
 
         // 未标注的形参用实参类型回填（单态化）。回填后函数体要按新签名
         // 重查；同一形参被多种类型调用则退回 unknown，不误杀 Python 的
+        // 0.864：本模块没有定义的函数（跨模块导入 / 接口解码）其形参 ABI 已在
+        // 定义模块编译时冻结。调用点回填形参类型会让调用方按新类型装填寄存器，
+        // 与被调方实际 ABI 不一致 —— 实测 def lam(x, y): float(x)+float(y) 定义在
+        // m10、入口用 float 调用时静默输出 9.2e18（BUG_XMOD_CALLBACK 的表亲）。
+        // 只允许对本模块定义的签名做单态回填。
+        auto local_sig = [&](const FuncInfoPtr& sig) {
+            if (!sig) return false;
+            if (signature_defs_.find(sig.get()) != signature_defs_.end()) return true;
+            if (sig->outer && signature_defs_.find(sig->outer) != signature_defs_.end()) return true;
+            return false;
+        };
+        const bool foreign = !local_sig(fn);
+
         // 多态用法。
         auto bind_param = [&](Param& p, size_t idx, TypePtr ty, int line, int col,
                               bool is_default = false, Expr* arg_expr = nullptr) {
@@ -232,18 +245,19 @@ TypePtr TypeChecker::check_args(const FuncInfoPtr& fn, Call& c) {
             // 等价于用户写了 `list[int]`，后续逻辑不变）。
             const bool ty_has_hole = p.ty && p.ty->kind != TyKind::Unknown &&
                                      ty_contains_hole(p.ty, 0);
-            if (ty_has_hole && ty && ty->kind != TyKind::Unknown) {
+            if (!foreign && ty_has_hole && ty && ty->kind != TyKind::Unknown) {
                 fill_holes_recursive(p.ty, ty, 0);
                 fn->sig_dirty = true;
                 sync();
             }
             // 实参是带洞容器、形参具体（f({}) 传 dict[str,str]）：把形参
             // 类型填进实参的洞，空字面量才按正确的键/值种类建表。
-            if (ty && p.ty && ty_contains_hole(ty, 0) && !ty_contains_hole(p.ty, 0))
+            if (!foreign && ty && p.ty && ty_contains_hole(ty, 0) &&
+                !ty_contains_hole(p.ty, 0))
                 fill_holes_recursive(ty, p.ty, 0);
             // 联合形参（kind 仍是 Unknown，带成员表）不能走下面这条「未知形参
             // → 回填并放行」的捷径，否则 float 能进 int | str（0.488 Bug A）。
-            if (!p.ty || (p.ty->kind == TyKind::Unknown && !is_union_ty(p.ty))) {
+            if (!foreign && (!p.ty || (p.ty->kind == TyKind::Unknown && !is_union_ty(p.ty)))) {
                 // 实参是 None 时不回填：None 是「没传 / 清空」的哨兵，不是
                 // 「这个形参就是 NoneType」。回填了会把 copy._reconstruct(x,
                 // None, *rv) 这种调用点的 memo 钉成 None，随后 memo[k]=v

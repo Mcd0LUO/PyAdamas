@@ -101,6 +101,8 @@ struct Inst {
     int32_t line = 0;
 
     TypePtr ty;  // 结果类型；无结果时为 nullptr
+    // Call：实参已按 unknown 域装箱（float -> CPYFLOAT），shim 需要先解盒。
+    bool dyn_boxed_args = false;
 
     std::vector<VReg> args;  // MakeList/MakeTuple/Call 的操作数
     // CallExtern 每个实参的编组方式（CKind）。同一符号可能被不同类型实参

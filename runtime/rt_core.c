@@ -2332,6 +2332,8 @@ void pa_rc_dec_heap_batch(int64_t* vals, int64_t n) {
 PA_MT_TLS void** temp_stack;
 PA_MT_TLS int64_t temp_len;
 PA_MT_TLS int64_t temp_cap;
+PA_MT_TLS int64_t pa_dyn_boxret;  /* 0.864：间接调用收 unknown 结果时装箱 float 返回值 */
+PA_MT_TLS int64_t pa_dyn_argbox;  /* 0.864：本次间接调用的 float 实参已装箱 */
 
 int64_t pa_rc_mark(void) { return temp_len; }
 

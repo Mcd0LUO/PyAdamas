@@ -732,6 +732,13 @@ int64_t pa_truth_unknown(int64_t v);
 /* unknown 域的最小判别支持（rt_any.c，0.324）：float 装箱/拆箱 +
    动态算术/比较。只有静态类型是 unknown 的表达式会调用这些入口。 */
 int64_t pa_any_from_f64(double v);
+/* 0.864：间接调用（统一约定）的浮点表示。
+   - pa_dyn_boxret：调用点告诉 shim「本次结果按 unknown 收」——float 返回值要装箱；
+   - pa_dyn_f64_arg：shim 的 float 形参既可能收到位模式（已知签名调用点），也可能收到
+     CPYFLOAT 盒（unknown 调用点按 unknown 域装箱），在这里统一还原成 double。 */
+extern PA_MT_TLS int64_t pa_dyn_boxret;
+extern PA_MT_TLS int64_t pa_dyn_argbox;
+double pa_dyn_unbox_f64(int64_t w);
 int64_t pa_any_is_float(int64_t v);
 void pa_any_float_cache_shutdown(void);
 double pa_any_to_f64(int64_t v);

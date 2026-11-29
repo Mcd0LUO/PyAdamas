@@ -9,6 +9,30 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.864] - 2026-11-30
+
+> **修 BUG_XMOD_CALLBACK：跨模块回调（lambda / 函数值作实参）经「统一调用约定」时 float
+> 静默错值（4.89e18）。两个独立原因：导入函数形参被调用点单态回填导致 ABI 不一致；
+> unknown 域的 float 没有按 CPYFLOAT 装箱。**
+>
+> - 根因 1：`def lam(x, y): float(x)+float(y)` 定义在 m10（无调用点）→ 形参 unknown、按整型
+>   寄存器收参；入口 `lam(1.0, 2.0)` 的调用点把未知形参**回填**成 float → 入口按 xmm 传参，
+>   两边 ABI 不一致。修法：只对**本模块定义的签名**（`signature_defs_` 命中）做单态回填；
+>   导入符号的签名视为 ABI 已冻结（含洞回填一并关掉）。
+> - 根因 2：被调者签名 unknown（回调形参）时 float 只能按 unknown 域传 CPYFLOAT 盒。修法：
+>   调用点用 `pa_any_from_f64` 装箱 float 实参、`IrOp::Call` 记 `dyn_boxed_args`；codegen 用 TLS
+>   标志 `pa_dyn_argbox` 通知 shim 解盒；float 返回按 unknown 收时由 `pa_dyn_boxret` 通知 shim
+>   装箱。两个标志在 shim 入口立刻读入本地槽并清零（防被调函数体内的嵌套调用改写）。
+> - shim：临时区多留 32 字节本地槽（%r10 / argbox / boxret；16 的倍数不破坏对齐公式）；
+>   helper 会 clobber %r10，闭包 env 指针存槽恢复；新增 `pa_dyn_unbox_f64` 只按「指针 +
+>   CPYFLOAT kind」解盒，**不**做 `pa_unknown_is_heap` 探针（double 位模式当指针探会段错误，
+>   实测 100_linalg / cimport_shared 崩）。
+> - 已知签名调用点完全不变（位模式直传、不加标志、不分配）。
+> - 回归：新增 `tests/modules/xmod_callback_float/`（跨模块 apply 传 lambda / 本地函数 / 直接调
+>   导入的无标注函数，expect 3.0 / 4.0 / 4.0）；`docs/codegen.md` 增加 0.864 约定小节。
+> - 验证：`checkall --quick` 全 PASS（suite **626-0**、difftest **566-0**、win64/wine、avx512、
+>   mn_skeleton、隔离负载）；`--perf` warn=0 fail=0；M=8 mn_stress 40/40；全量 ASan **626-0**。
+
 ## [0.863] - 2026-11-30
 
 > **P2 第 12 步：判定性隔离负载 `mn_isolate_stress`（标量 go + buffered int channel，恒输出

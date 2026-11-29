@@ -20,7 +20,13 @@ std::vector<VReg> Lowerer::bind_args(Call& c, const FuncInfoPtr& info, FunctionD
                 err(a->line, a->col, "'*args' is not supported by the code generator yet");
                 continue;
             }
-            args.push_back(expr(*a));
+            VReg v = expr(*a);
+            // 0.864：被调者静态类型 unknown（回调/lambda/跨模块未知签名）时，
+            // 形参类型不可知。float 必须按 unknown 域装箱（CPYFLOAT），否则
+            // 被调方把 double 位模式当整数/指针（BUG_XMOD_CALLBACK 的静默错值）。
+            TypePtr vt = vreg_ty(v);
+            if (ir_is_float(vt)) v = coerce(v, vt, t_unknown());
+            args.push_back(v);
         }
         return args;
     }
@@ -871,10 +877,23 @@ VReg Lowerer::lower_call(Call& c) {
 
     std::vector<VReg> args = bind_args(c, info, fdef);
 
+    // 0.864：unknown 被调者时 bind_args 把 float 实参按 unknown 域装箱了；
+    // 记到指令上，codegen 会用 TLS 标志通知 shim 先解盒（shim 的 float 形参
+    // 既可能收到位模式，也可能收到 CPYFLOAT 盒）。
+    bool boxed_args = false;
+    if (!info) {
+        for (auto& a : c.args) {
+            if (ir_is_float(tc_.type_of(a.get()))) {
+                boxed_args = true;
+                break;
+            }
+        }
+    }
     Inst in;
     in.op = IrOp::Call;
     in.a = callee;
     in.args = std::move(args);
+    in.dyn_boxed_args = boxed_args;
     return def_heap(tc_.type_of(&c), std::move(in));
 }
 

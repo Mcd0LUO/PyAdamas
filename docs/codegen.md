@@ -817,3 +817,37 @@ caller-saved，慢路径会调运行时、可能一路走到析构函数，提�
 ## 历史：0.271–0.300 新增快路径与融合（补记）
 
 已按归档规则整段移入 [archive/codegen-0.271-0.300-addendum.md](archive/codegen-0.271-0.300-addendum.md)（逐字保留，含 RC inc/dec 内联（0.291）、元组/list.append/str 快路径（0.280–0.288）、Bin+StoreGlobal 融合（0.289）、守卫虚方法内联（0.294/0.297）、RcDec 全局转发（0.296）、浮点 IndexStore 快路（0.298）、32B 对齐（0.275/0.282））。其中仍属现行机制的条目已在前文 §「记账调用的内联」「对齐」等节按当前口径描述；逐版本细节与历史数据见归档与 CHANGELOG。
+
+## 0.864（BUG_XMOD_CALLBACK）：间接调用里的 float 表示
+
+### 问题
+
+跨模块回调（把 lambda / 函数值作为实参传给另一个模块的函数，被调方再间接调用它）时，
+float 实参/返回值会按**位模式**穿过「统一调用约定」，被调方按 unknown 域解释成整数，
+输出 4.6e18 这种静默错值。两个独立原因：
+
+1. **导入函数的形参被调用点单态回填**：`def lam(x, y): float(x) + float(y)` 在 m10 里没有
+   调用点 → 形参保持 unknown、按整型寄存器收参；入口 `lam(1.0, 2.0)` 的调用点把未知形参
+   回填成 float → 入口按 xmm 传参。两边 ABI 不一致。0.864 起**只对本模块定义的签名**做
+   单态回填（`signature_defs_` 里没有的签名视为 ABI 已冻结）。
+2. **unknown 域的 float 需要装箱**：被调者签名 unknown（回调形参）时，float 实参只能按
+   unknown 域传 CPYFLOAT 盒；float 返回值若要按 unknown 收也必须装箱。
+
+### 约定（0.864 起）
+
+- 调用点：被调者没有已知签名时，float 实参用 `pa_any_from_f64` 装箱，并在 `IrOp::Call` 上记
+  `dyn_boxed_args`；codegen 在 `call *(%r11)` 前把 TLS `pa_dyn_argbox` 置 1。
+- shim：入口读走并立刻清零 `pa_dyn_argbox` / `pa_dyn_boxret`（存本地槽，避免被调函数体里的
+  嵌套调用改写）；float 形参若标志为 1，先 `pa_dyn_unbox_f64` 解盒再按真实 ABI 重排；
+  float 返回值若 `boxret==1`，`pa_any_from_f64` 装箱后放 %rax，否则仍是位模式。
+- 已知签名的调用点（参数/返回类型都是具体类型）完全不变：位模式直传、不加标志、不分配。
+- `pa_dyn_unbox_f64` 只按「指针 + CPYFLOAT kind」解盒，**不**做 `pa_unknown_is_heap` 探针——
+  double 位模式当指针探会读到任意地址（实测 100_linalg / cimport_shared 段错误）。
+- shim 的临时区多留 32 字节本地槽（%r10 / argbox / boxret；32 是 16 的倍数，不破坏
+  `subq tmp → addq spill → call` 的对齐约束）；helper 调用会 clobber %r10，所以闭包 env
+  指针必须存槽再恢复。
+
+### 回归用例
+
+- `tests/modules/xmod_callback_float/`：跨模块 `apply(fn, a: float, b: float)`，分别传 lambda /
+  本地命名函数 / 直接调导入的无标注函数，expect `3.0 / 4.0 / 4.0`。

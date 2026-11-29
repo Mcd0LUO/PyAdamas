@@ -127,6 +127,18 @@ static void any_decode(int64_t v, AnyVal* o) {
    与 rt_cpy.c 的 cpy_float_box 同款：必须 tracked 分配，unknown 探针靠
    RC 索引识别堆指针。 */
 static void any_fcache_roots_ensure(void);  /* 定义在下面的缓存段 */
+/* 0.864：统一调用约定的 float 形参入口（unknown 域装箱路径）。
+   w 是调用点按 unknown 域装箱出来的 CPYFLOAT 指针（由 TLS 标志 pa_dyn_argbox 保证），
+   这里只做解盒，不做任何堆探针（double 位模式当指针探会越界）。 */
+double pa_dyn_unbox_f64(int64_t w) {
+    double d = 0.0;
+    if (!w) return d;
+    PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)w - 1;
+    if (h->kind != PYADAMAS_RC_CPYFLOAT) return d;
+    memcpy(&d, (void*)(uintptr_t)w, sizeof d);
+    return d;
+}
+
 static int64_t any_float_box(double d) {
     // 只在「首次装箱」时登记根（热路径的缓存命中不付代价；命中之前必然
     // 先有一次装箱 → 根一定已经登记）。

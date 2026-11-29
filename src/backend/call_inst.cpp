@@ -70,11 +70,20 @@ void AsmGen::gen_call(const Inst& in) {
                 line("movq $0, " + tls_sym("pa_ptag_len"));
             }
         }
+        // 0.864：unknown 结果按 unknown 域收 —— 先告诉 shim 把 float 返回值装箱；
+        // 实参若在 unknown 域装箱过（lower 标记），再告诉 shim 先解盒。
+        const bool unk_ret = is_unk_ty(in.ty);
+        if (unk_ret) line("movq $1, " + tls_sym("pa_dyn_boxret"));
+        if (in.dyn_boxed_args) line("movq $1, " + tls_sym("pa_dyn_argbox"));
+
+        // 闭包环境指针走 %r10（被调方从 %r10 读 env）。
         line("movq %r11, %r10");
         if (opt_ < 2) line("xorl %eax, %eax");
         spill_fp_slots();
         line("call *(%r11)");
         reload_fp_slots();
+        if (unk_ret) line("movq $0, " + tls_sym("pa_dyn_boxret"));
+        if (in.dyn_boxed_args) line("movq $0, " + tls_sym("pa_dyn_argbox"));
         if (tag_.type_tags) {
             line("movq $0, " + tls_sym("pa_ptag_in"));
             line("movq $0, " + tls_sym("pa_ptag_len"));
