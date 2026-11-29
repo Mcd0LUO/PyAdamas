@@ -1,6 +1,7 @@
 // typecheck/typecheck.cpp —— 类型检查驱动：作用域、声明收集、函数签名、注解解析
 #include "driver/build.h"
 #include "typecheck/typecheck.h"
+#include "typecheck/contract.h"
 #include <cstdio>
 
 #include <deque>
@@ -224,6 +225,7 @@ FuncInfoPtr TypeChecker::build_sig(FunctionDef& f) {
         }
         info->ret = parse_annotation(f.returns.get(), f.line);
         info->ret_declared = f.returns != nullptr;
+        info->ret_ann_unknown = pyadamas::annotation_spells_any(f.returns.get());
         info->is_async = f.is_async;
         if (f.is_async) {
             // 先按语法扫一遍 yield：前向引用时也要把异步生成器标成

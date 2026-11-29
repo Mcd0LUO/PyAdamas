@@ -1,5 +1,6 @@
 // typecheck/call.cpp —— 调用入口、参数检查与 builtin 判定
 #include "typecheck/typecheck.h"
+#include "typecheck/contract.h"
 
 #include "ir/module.h"
 #include "common/pa_format.h"
@@ -153,6 +154,9 @@ TypePtr TypeChecker::check_args(const FuncInfoPtr& fn, Call& c) {
         // 多态用法。
         auto bind_param = [&](Param& p, size_t idx, TypePtr ty, int line, int col,
                               bool is_default = false, Expr* arg_expr = nullptr) {
+            // 0.869：严格契约模式下未标注形参不会被回填，p.ty 可能仍是 null。
+            // 后续判定统一按 unknown 处理（原来靠回填掩盖了这个空值）。
+            if (!p.ty) p.ty = t_unknown();
             // Bound and unbound calls to a method must use the same evidence.
             Param* source = nullptr;
             if (fn->outer) {
@@ -257,7 +261,10 @@ TypePtr TypeChecker::check_args(const FuncInfoPtr& fn, Call& c) {
                 fill_holes_recursive(ty, p.ty, 0);
             // 联合形参（kind 仍是 Unknown，带成员表）不能走下面这条「未知形参
             // → 回填并放行」的捷径，否则 float 能进 int | str（0.488 Bug A）。
-            if (!foreign && (!p.ty || (p.ty->kind == TyKind::Unknown && !is_union_ty(p.ty)))) {
+            // 0.869（M1b）：严格契约模式下不再按调用点回填 ABI —— 缺信息就是缺信息，
+            // 由契约检查报错，而不是猜一个类型再让跨模块 ABI 对不上。
+            if (!foreign && !contract_mode() &&
+                (!p.ty || (p.ty->kind == TyKind::Unknown && !is_union_ty(p.ty)))) {
                 // 实参是 None 时不回填：None 是「没传 / 清空」的哨兵，不是
                 // 「这个形参就是 NoneType」。回填了会把 copy._reconstruct(x,
                 // None, *rv) 这种调用点的 memo 钉成 None，随后 memo[k]=v

@@ -226,6 +226,9 @@ struct FuncInfo {
     // 返回类型由调用点按实参特化（.pysig 的 @ret_specialized）：ret 只是占位，
     // 类型检查在调用点按实参推导（random.choice / Random.choice 这类）。
     bool ret_specialized = false;
+    // 显式 `-> Any` / `-> object`：返回类型故意留在 unknown 域（M2 动态车道），
+    // 契约检查放行；隐式 unknown 不设这个标记。
+    bool ret_ann_unknown = false;
     bool unchecked = false;   // 内置函数：参数规则在 builtin_call 里按名字分派
     bool is_extern = false;   // cimport 外部函数：参数/返回值按 C ABI 编组
     // 免写直调（from c import X / dylib 句柄属性调用）：没有 .cpya 声明，

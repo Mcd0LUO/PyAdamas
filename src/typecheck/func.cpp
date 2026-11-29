@@ -1,5 +1,6 @@
 // typecheck/func.cpp —— 函数与类：定义体、方法、隐式字段
 #include "typecheck/typecheck.h"
+#include "typecheck/contract.h"
 
 #include "ir/module.h"
 #include "common/pa_format.h"
@@ -118,8 +119,10 @@ void TypeChecker::funcdef_impl(FunctionDef& f, const ClassInfoPtr& owner) {
             }
         }
 
-        if (f.returns && info->ret_known && !info->is_async && !info->is_generator)
+        if (f.returns && info->ret_known && !info->is_async && !info->is_generator) {
             info->ret = parse_annotation(f.returns.get(), f.line);
+            info->ret_ann_unknown = pyadamas::annotation_spells_any(f.returns.get());
+        }
 
         if (!owner)
             if (auto* sym = lookup(f.name)) sym->from_def = true;

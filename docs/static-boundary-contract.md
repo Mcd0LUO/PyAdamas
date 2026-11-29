@@ -134,3 +134,16 @@
 - per-M 堆跨 M 引用：heap-id + 共享堆白名单 + 运行期检测（`PYADAMAS_VT_STATS`）；
 - inline cache 代码体积/抖动：先单态，多态回退哈希；
 - NaN-boxing 改动面大：独立分支验证，静态路径性能必须不回退。
+
+### M1b / M2 起步（0.869）
+
+- **M1b：严格契约模式关闭调用点单态回填**。`PYADAMAS_STRICT_CONTRACT=1` 下，未标注形参不再按调用点
+  回填 ABI（0.864 的「导入签名冻结」扩展到本模块）；缺信息一律由契约检查报错。顺带修了
+  `p.ty == null` 在非回填路径上的空指针（此前被回填掩盖）。
+- **依赖模块契约检查**：默认只查入口模块；迁移期用 `PYADAMAS_STRICT_CONTRACT_DEPS=1` 打开依赖/
+  stdlib 的契约扫描（现在会让 stdlib/typing.py 等未标注代码报错，这是迁移清单）。
+- **M2 起步：显式 `Any`**。参数 `x: Any` 已按 `ann_unknown` 放行（原用于 argparse 之类的语义）；
+  新增 `-> Any` 返回标记 `ret_ann_unknown`，契约检查放行——显式动态值合法，隐式 unknown 仍报错。
+- 用例：`tests/fail/contract_backfill_disabled.py`（strict 下回填关闭 → 报错）、
+  `tests/run/any_annotation_ok.py`（Any 参数/返回在 strict 下通过）。
+

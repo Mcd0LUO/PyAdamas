@@ -21,6 +21,7 @@
 #include "ir/module.h"
 #include "syntax/parser.h"
 #include "typecheck/typecheck.h"
+#include "typecheck/contract.h"
 #include "common/pa_format.h"
 #include <cstdio>
 
@@ -220,6 +221,13 @@ pyadamas::ModuleInfoPtr check_load_file(CheckCtx& ctx, const std::string& name,
                           (!lg_forced_off && project_file &&
                            src->find("dataclass") != std::string::npos));
         tc->check(*mod);
+        // 0.869（M1b）：严格契约模式也检查依赖模块的导出面。
+        if (pyadamas::contract_mode() && std::getenv("PYADAMAS_STRICT_CONTRACT_DEPS")) {
+            auto contract_errors = pyadamas::check_module_contract(*tc);
+            for (const auto& m : contract_errors)
+                std::fprintf(stderr, "%s:0:0: error: %s\n", path.c_str(), m.c_str());
+            g_check_hard_errors += static_cast<int>(contract_errors.size());
+        }
         ctx.keep_alive.push_back(tc);
         auto info = check_build_info(*tc, name);
         info->name = name;

@@ -8,6 +8,9 @@
 #include "typecheck/typecheck.h"
 #include "typecheck/query.h"
 
+#include <cstdlib>
+#include <cstdio>
+
 namespace pyadamas {
 namespace {
 
@@ -36,7 +39,7 @@ void check_sig(const FuncInfoPtr& sig, const std::string& owner,
     if (!sig || sig->unchecked) return;
     check_params(sig->pos, owner, out);
     check_params(sig->kwonly, owner, out);
-    if (sig->ret_specialized) return;
+    if (sig->ret_specialized || sig->ret_ann_unknown) return;  // 显式 Any 返回
     if (!sig->ret_known) {
         out.push_back(pa_format("契约：{} 的返回类型未收敛（请加 -> T 标注）", owner));
         return;
@@ -49,6 +52,18 @@ bool exportable(const std::string& n) { return !n.empty() && n[0] != '_'; }
 
 }  // namespace
 
+bool contract_mode() {
+    static const bool on = std::getenv("PYADAMAS_STRICT_CONTRACT") != nullptr;
+    return on;
+}
+
+bool annotation_spells_any(const Expr* e) {
+    if (!e) return false;
+    if (e->kind != ExprKind::Name) return false;
+    const auto& id = static_cast<const Name&>(*e).id;
+    return id == "Any" || id == "object";
+}
+
 std::vector<std::string> check_module_contract(const TypeChecker& tc) {
     std::vector<std::string> out;
     const Scope* sc = tc.module_scope();
@@ -59,6 +74,7 @@ std::vector<std::string> check_module_contract(const TypeChecker& tc) {
         if (t->kind == TyKind::Func && t->fn) {
             // 只检查本模块定义的函数：导入函数的 ABI 由定义模块的契约负责。
             if (!tc.signature_def(t->fn.get())) continue;
+
             check_sig(t->fn, pa_format("导出函数 '{}'", name), out);
             continue;
         }

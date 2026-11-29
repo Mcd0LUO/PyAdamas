@@ -104,6 +104,8 @@ desugar_genexp_decorator.py
 mn_*.py
 *list_suffix*.py
 contract_*.py
+*annotation*.py
+*any_*.py
 *contract*.py
 *str_iadd*.py
 *vthread*.py

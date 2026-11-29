@@ -9,6 +9,22 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.869] - 2026-11-30
+
+> **M1b + M2 起步：严格契约模式关闭调用点单态回填（缺信息=报错，不再猜 ABI）；显式 `Any`
+> 参数/返回在契约模式下放行；依赖模块契约扫描改为 opt-in 迁移开关。**
+>
+> - M1b：`PYADAMAS_STRICT_CONTRACT=1` 时 `bind_param` 不做单态回填；顺带修 `p.ty == null` 的
+>   空指针（非回填路径此前被回填掩盖，实测 strict 模式段错误）。
+> - `PYADAMAS_STRICT_CONTRACT_DEPS=1`：打开依赖模块/stdlib 契约扫描（当前会列出 stdlib 未标注
+>   清单，作为 M2 迁移清单；默认关，避免污染入口检查）。
+> - M2：`-> Any` 返回标记 `ret_ann_unknown`（参数侧 `ann_unknown` 已有），契约检查放行显式动态值；
+>   隐式 unknown 仍报错。
+> - 用例：`tests/fail/contract_backfill_disabled.py`、`tests/run/any_annotation_ok.py`；quick 清单
+>   加入 `*annotation*` / `*any_*` 模式。
+> - 验证：`checkall --quick` 全 PASS（suite/difftest 计数含新用例）；strict 模式正/负例行为符合预期；
+>   默认模式（env 未设）行为不变。
+
 ## [0.868] - 2026-11-30
 
 > **架构收敛 M1 起步：静态边界契约（opt-in `PYADAMAS_STRICT_CONTRACT=1`）——模块导出面不允许
