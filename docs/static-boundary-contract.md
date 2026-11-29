@@ -147,3 +147,16 @@
 - 用例：`tests/fail/contract_backfill_disabled.py`（strict 下回填关闭 → 报错）、
   `tests/run/any_annotation_ok.py`（Any 参数/返回在 strict 下通过）。
 
+## 0.870 更新：边界收敛与迁移进度
+
+- **入口豁免**：契约只约束库模块导出面；入口程序默认不查（迁移期 `PYADAMAS_STRICT_CONTRACT_ENTRY=1`
+  可强开）。`build` 用 `!u.is_entry`，`check` 默认豁免。
+- **豁免规则**（避免把「转发/实现细节」当接口）：import 绑定名跳过（契约由定义模块负责）；
+  `self.x` 推断出来的隐式字段跳过；未标注但推断收敛的字段仍按收敛类型检查。
+- **显式动态递归判定**：注解任意位置出现 `Any`/`object`/`unknown` → 显式动态，放行
+  （`dict[object,int]`、`Generator[unknown]`、`Value | Any` 等）。
+- 迁移进度（2026-11-30，`tools/contract_scan.sh --deps`）：
+  - `tests/modules`：**55/55 契约通过**（1 个 `check --imports` 非契约 artifact）；
+  - `tests/run`：**557/624 通过**，62 个契约失败集中在 stdlib（typing 63 处、abc、itertools、
+    functools、copy、argparse…）与少数用未标注库的用例 —— 这是 M2 的批次清单；
+  - 下一步：按「stdlib 批次 → run 语料批次」清，清完再把契约默认打开（保留 `=0` 逃生门）。

@@ -112,7 +112,7 @@ TypePtr TypeChecker::parse_annotation_impl(Expr* e, int line, int depth) {
             if (id == "tuple" || id == "Tuple") return mk_tuple_rest(fresh_hole());
             if (id == "set" || id == "Set" || id == "FrozenSet" || id == "frozenset")
                 return mk_set(fresh_hole());
-            if (id == "object" || id == "Any") return t_unknown();
+            if (id == "object" || id == "Any" || id == "unknown") return t_unknown();
             if (auto it = classes_.find(id); it != classes_.end()) return mk_class(it->second.get());
             if (auto it = structs_.find(id); it != structs_.end()) return mk_struct(it->second);
             // 导入类写在标注里（`x: Base`）：按当前作用域里的类绑定解析。

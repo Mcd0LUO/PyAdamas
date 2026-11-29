@@ -148,8 +148,10 @@ std::optional<Frontend> run_frontend(const std::string& path, const std::string&
         return std::nullopt;
     }
     // 0.868（M1）：静态边界契约（opt-in：PYADAMAS_STRICT_CONTRACT=1）。
-    if (std::getenv("PYADAMAS_STRICT_CONTRACT")) {
-        auto contract_errors = pyadamas::check_module_contract(fe.tc);
+    // 0.870：契约只约束库模块的导出面；入口是程序，默认豁免（迁移期可显式强开）。
+    if (std::getenv("PYADAMAS_STRICT_CONTRACT") &&
+        std::getenv("PYADAMAS_STRICT_CONTRACT_ENTRY")) {
+        auto contract_errors = pyadamas::check_module_contract(fe.tc, fe.mod.get());
         if (!contract_errors.empty()) {
             for (const auto& m : contract_errors) report(path, source, 0, 0, m);
             std::fprintf(stderr, "%zu error%s\n", contract_errors.size(),

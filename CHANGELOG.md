@@ -9,6 +9,27 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.870] - 2026-11-30
+
+> **契约迁移第一波：入口模块豁免（程序不是库）+ import 绑定/隐式字段豁免 + 嵌套 `Any`/`object`/
+> `unknown` 视为显式动态；stdlib 与跨模块回归夹具补标注；新增 `tools/contract_scan.sh`，
+> 模块语料契约扫描 **55/55 通过**（deps 口径），run 语料 557/624（余 62 为 M2 迁移清单）。**
+>
+> - 契约边界收敛：`build` 只检查库模块（`!u.is_entry`）；`check` 默认豁免入口，迁移期用
+>   `PYADAMAS_STRICT_CONTRACT_ENTRY=1` 强开；import 绑定名不再计入本模块契约（由定义模块负责）；
+>   隐式字段（`self.x` 推断出来的）不参与契约（没有声明就没有接口承诺）。
+> - 显式动态判定改为递归：注解里任意位置出现 `Any`/`object`/`unknown`（如 `dict[object,int]`、
+>   `Generator[unknown]`、`Value | Any`）都算显式动态，契约放行；新增 `already unknown` 作为
+>   显式动态标记（stdlib 原先用 `-> unknown` 表达）。
+> - 迁移：`stdlib/enum.py`、`stdlib/io.py`、`stdlib/contextlib.py`、`stdlib/dataclasses.py` 的导出面
+>   补 `Any`/完整标注；跨模块回归夹具（xmod_callback_float / xmod_container_annot /
+>   xmod_isinstance_narrow / xmod_subscript_isinstance / union_sig / 66_big_dynamic）显式接受动态值。
+> - 新增 `tools/contract_scan.sh`（`--deps`/`--run`/指定文件；区分契约失败与非契约错误）与
+>   `docs/contract-migration.md`（清单与进度）。
+> - 实跑：模块 55/55 契约通过（1 个 `check --imports` 历史 artifact 不计入）；run 语料 557/624
+>   契约通过，62 个失败集中在 stdlib typing/abc/itertools/functools/copy/argparse 等（M2 批次）；
+>   默认模式（无 env）行为不变；`checkall --quick` 全 PASS。
+
 ## [0.869] - 2026-11-30
 
 > **M1b + M2 起步：严格契约模式关闭调用点单态回填（缺信息=报错，不再猜 ABI）；显式 `Any`

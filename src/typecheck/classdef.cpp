@@ -1,5 +1,6 @@
 // typecheck/func.cpp —— 函数与类：定义体、方法、隐式字段
 #include "typecheck/typecheck.h"
+#include "typecheck/contract.h"
 
 #include "ir/module.h"
 #include "common/pa_format.h"
@@ -241,7 +242,8 @@ void TypeChecker::classdef(ClassDef& c) {
             }
             auto& fn = static_cast<Name&>(*a.target);
             TypePtr ty = parse_annotation(a.annotation.get(), s->line);
-            if (is_unknown(ty)) {
+            const bool ann_any = pyadamas::annotation_spells_any(a.annotation.get());
+            if (is_unknown(ty) && !ann_any) {
                 // 标注引用了解析不出来的名字（典型：类变量 mytype = int 之后
                 // 写 x: mytype）。类体赋值我们不建模，这里跟着降级，别误杀。
                 unsupported.push_back("unresolved class field annotation");
@@ -262,6 +264,7 @@ void TypeChecker::classdef(ClassDef& c) {
             }
             FieldInfo fi;
             fi.name = fn.id;
+            fi.ann_unknown = ann_any;
             fi.ty = ty ? ty : t_unknown();
             fi.has_default = has_default;
             fi.default_expr = a.value.get();

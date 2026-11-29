@@ -41,12 +41,12 @@ class EnumType:
     pass
 
 
-def unique(cls):
+def unique(cls: Any) -> Any:
     """重复值校验占位：类体成员在编译期已校验，直接返回类。"""
     return cls
 
 
-def verify(cls):
+def verify(cls: Any) -> Any:
     """构造后校验占位：直接返回类。"""
     return cls
 
@@ -54,21 +54,21 @@ def verify(cls):
 # ---- 0.570：CPython 3.11+ 的 global_* 装饰器（子集） ----
 # 成员提升到模块作用域由**编译器**完成（enum 成员的名称集合是编译期已知的），
 # 这里只需要让装饰器可解析、返回原类。
-def global_enum(cls):
+def global_enum(cls: Any) -> Any:
     return cls
 
 
-def global_enum_repr(cls):
+def global_enum_repr(cls: Any) -> Any:
     return cls
 
 
-def global_str(cls):
+def global_str(cls: Any) -> Any:
     return cls
 
 
-def global_flag_repr(cls):
+def global_flag_repr(cls: Any) -> Any:
     return cls
 
 
-def global_flag_str(cls):
+def global_flag_str(cls: Any) -> Any:
     return cls

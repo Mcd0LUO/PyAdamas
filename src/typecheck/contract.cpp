@@ -10,6 +10,7 @@
 
 #include <cstdlib>
 #include <cstdio>
+#include <unordered_set>
 
 namespace pyadamas {
 namespace {
@@ -59,16 +60,59 @@ bool contract_mode() {
 
 bool annotation_spells_any(const Expr* e) {
     if (!e) return false;
-    if (e->kind != ExprKind::Name) return false;
-    const auto& id = static_cast<const Name&>(*e).id;
-    return id == "Any" || id == "object";
+    switch (e->kind) {
+        case ExprKind::Name: {
+            const auto& id = static_cast<const Name&>(*e).id;
+            return id == "Any" || id == "object" || id == "unknown";
+        }
+        case ExprKind::Subscript: {
+            const auto& sub = static_cast<const Subscript&>(*e);
+            return annotation_spells_any(sub.value.get()) || annotation_spells_any(sub.slice.get());
+        }
+        case ExprKind::Tuple: {
+            for (const auto& el : static_cast<const TupleExpr&>(*e).elts)
+                if (annotation_spells_any(el.get())) return true;
+            return false;
+        }
+        case ExprKind::BinOp: {
+            const auto& b = static_cast<const BinOp&>(*e);
+            return b.op == Tok::VBAR && (annotation_spells_any(b.left.get()) ||
+                                         annotation_spells_any(b.right.get()));
+        }
+        case ExprKind::Attribute: {
+            const auto& at = static_cast<const Attribute&>(*e).attr;
+            return at == "Any" || at == "object" || at == "unknown";
+        }
+        default: return false;
+    }
 }
 
-std::vector<std::string> check_module_contract(const TypeChecker& tc) {
+std::vector<std::string> check_module_contract(const TypeChecker& tc,
+                                             const Module* mod) {
     std::vector<std::string> out;
     const Scope* sc = tc.module_scope();
     if (!sc) return out;
+    // import 绑定名：契约由定义模块负责；本模块只是转发，类型 unknown 也不报。
+    std::unordered_set<std::string> import_bound;
+    if (mod) {
+        for (const auto& st : mod->body) {
+            if (st->kind == StmtKind::Import) {
+                for (const auto& al : static_cast<const Import&>(*st).names) {
+                    std::string base = al.asname.empty() ? al.name : al.asname;
+                    auto dot = base.find('.');
+                    if (dot != std::string::npos) base.resize(dot);
+                    import_bound.insert(base);
+                }
+            } else if (st->kind == StmtKind::ImportFrom) {
+                for (const auto& al : static_cast<const ImportFrom&>(*st).names) {
+                    if (al.name == "*") continue;
+                    import_bound.insert(al.asname.empty() ? al.name : al.asname);
+                }
+            }
+        }
+    }
     for (const auto& [name, sym] : sc->vars) {
+        if (import_bound.count(name)) continue;
         if (!exportable(name) || !sym.ty) continue;
         const TypePtr& t = sym.ty;
         if (t->kind == TyKind::Func && t->fn) {
@@ -81,7 +125,7 @@ std::vector<std::string> check_module_contract(const TypeChecker& tc) {
         if (t->kind == TyKind::Class && t->cls && !t->cls->imported()) {
             const ClassInfo* cls = t->cls;
             for (const auto& f : cls->fields)
-                if (type_incomplete(f.ty))
+                if (!f.ann_unknown && !f.implicit && type_incomplete(f.ty))
                     out.push_back(pa_format("契约：类 '{}' 的字段 '{}' 类型未知（请加标注）",
                                             name, f.name));
             for (const auto& m : cls->methods) {

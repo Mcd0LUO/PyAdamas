@@ -272,6 +272,8 @@ struct FieldInfo {
     // 从 `self.x = ...` 推断出来的字段（没写标注）。类型只是推测，
     // 赋别的类型时放宽成 join，不报错。
     bool implicit = false;
+    // 显式 `Any`/`object` 标注（M2）：契约检查放行；隐式 unknown 不设。
+    bool ann_unknown = false;
 };
 
 // 值类型 struct 的一个字段。偏移/大小按 C 结构体规则在编译期算好，

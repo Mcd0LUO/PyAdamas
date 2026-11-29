@@ -32,7 +32,7 @@ class nullcontext:
     def __enter__(self) -> unknown:
         return self.enter_result
 
-    def __exit__(self, et, ev, tb) -> bool:
+    def __exit__(self, et: Any, ev: Any, tb: Any) -> bool:
         return False
 
 
@@ -48,7 +48,7 @@ class _GeneratorContextManager:
         g: Generator[unknown] = self.gen
         return next(g)
 
-    def __exit__(self, et, ev, tb) -> bool:
+    def __exit__(self, et: Any, ev: Any, tb: Any) -> bool:
         g: Generator[unknown] = self.gen
         if et is None:
             # 用 for 循环推进生成器（而不是 next()+except StopIteration）：
@@ -90,7 +90,7 @@ def _make_cm(func: unknown, args: unknown) -> _GeneratorContextManager:
 def contextmanager(func: unknown):
     """把「yield 一次的生成器函数」装饰成 with 上下文工厂。"""
 
-    def helper(*args) -> _GeneratorContextManager:
+    def helper(*args: Any) -> _GeneratorContextManager:
         return _make_cm(func, args)
 
     return helper
@@ -109,13 +109,13 @@ class suppress:
 
     _exceptions: unknown
 
-    def __init__(self, *exceptions) -> None:
+    def __init__(self, *exceptions: Any) -> None:
         self._exceptions = exceptions
 
     def __enter__(self) -> None:
         return None
 
-    def __exit__(self, et, ev, tb) -> bool:
+    def __exit__(self, et: Any, ev: Any, tb: Any) -> bool:
         if et is None:
             return False
         for E in self._exceptions:
@@ -133,12 +133,12 @@ class closing:
 
     thing: unknown
 
-    def __init__(self, thing) -> None:
+    def __init__(self, thing: Any) -> None:
         self.thing = thing
 
     def __enter__(self) -> unknown:
         return self.thing
 
-    def __exit__(self, et, ev, tb) -> bool:
+    def __exit__(self, et: Any, ev: Any, tb: Any) -> bool:
         __pa_close(self.thing)
         return False

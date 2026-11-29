@@ -143,7 +143,7 @@ test_extra_env() {
         extra="$extra PYADAMAS_VT_ISOLATE=1"
     fi
     if sed -n '1,8p' "$1" | grep -q '^# pyadamas: strict-contract'; then
-        extra="$extra PYADAMAS_STRICT_CONTRACT=1"
+        extra="$extra PYADAMAS_STRICT_CONTRACT=1 PYADAMAS_STRICT_CONTRACT_ENTRY=1"
     fi
     printf '%s' "$extra"
 }

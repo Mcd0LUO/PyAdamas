@@ -12,6 +12,7 @@ namespace pyadamas {
 
 struct Expr;
 class TypeChecker;
+struct Module;
 
 // 0.869：严格契约模式（env）与「注解是否显式 Any」判定。
 bool contract_mode();
@@ -19,6 +20,7 @@ bool annotation_spells_any(const Expr* e);
 
 // 契约检查：检查该模块的导出面（模块级函数/全局/类的方法与字段）。
 // 返回人类可读的错误列表（空 = 通过）。
-std::vector<std::string> check_module_contract(const TypeChecker& tc);
+std::vector<std::string> check_module_contract(const TypeChecker& tc,
+                                             const Module* mod = nullptr);
 
 }  // namespace pyadamas

@@ -165,7 +165,7 @@ class StringIO:
     def __enter__(self) -> StringIO:
         return self
 
-    def __exit__(self, et, ev, tb) -> bool:
+    def __exit__(self, et: Any, ev: Any, tb: Any) -> bool:
         self.close()
         return False
 
@@ -313,6 +313,6 @@ class BytesIO:
     def __enter__(self) -> BytesIO:
         return self
 
-    def __exit__(self, et, ev, tb) -> bool:
+    def __exit__(self, et: Any, ev: Any, tb: Any) -> bool:
         self.close()
         return False
