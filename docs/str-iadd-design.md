@@ -32,7 +32,8 @@ _   = call.rt pa_rc_dec(%14)
 
 ## 3. 0.846 实现记录
 
-门控 `PYADAMAS_STR_IADD=1`（**默认关**），关掉时 IR/asm 逐字节不变（同 BORROW_OPT 的纪律）。
+门控：`-O3` 默认开；`-O0/-O1/-O2` 默认关（可用 `PYADAMAS_STR_IADD=1` 单独开、`=0` 关），
+关掉时 IR/asm 逐字节不变（同 BORROW_OPT 的纪律）。
 
 **匹配窗口（降级期 8 条）**：
 

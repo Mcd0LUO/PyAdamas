@@ -411,7 +411,19 @@ static bool setup_program(Program& prog, const std::string& path,
                          "生成错误代码，见 docs/regalloc.md）\n");
             return 2;
         }
-        // callee-saved 提升增强（默认关）：PYADAMAS_RA_OPT=1 开启，参与缓存失效。
+        // -O3（0.847）：默认打开三类实测非负的 opt-in 改动——inline_opt、
+        // borrow_opt、str_iadd（loop_opt 推荐子集本就是默认）；显式 =0 仍可逐项关。
+        // 不进的：RA_OPT（混合收益）、LOOP_OPT bit2（向量化灾难）、语义性开关
+        //（type_tags/lang_gaps/fast_math）、以及运行期 GC 开关（非编译期）。
+        const bool o3 = opt_level >= 3;
+        auto gate = [o3](const char* name) {
+            const char* e = std::getenv(name);
+            if (!e) return o3;
+            return std::string_view(e) != "0" && e[0] != '\0';
+        };
+        // callee-saved 提升增强（PYADAMAS_RA_OPT，默认关）：0.847 实测收益混合
+        //（nqueens -1.0%% 变差、b1 +0.1%% 变好，44 案合计中性），**不进 -O3**，
+        // 需要时显式 PYADAMAS_RA_OPT=1。参与缓存失效。
         prog.ra_opt = std::getenv("PYADAMAS_RA_OPT") != nullptr &&
                       std::string_view(std::getenv("PYADAMAS_RA_OPT")) != "0";
         // 特化 SIMD 模板（backend/simd*.cpp，PYADAMAS_SIMD）**0.480 已整段删除**：
@@ -456,13 +468,18 @@ static bool setup_program(Program& prog, const std::string& path,
                 }
                 prog.loop_opt = ok ? v : 0;
             }
+        } else if (o3) {
+            // O3：推荐子集 3（跳转线程化 + 仿射 BCE）。bit2 同块 load 去重在
+            // matmul/nbody 等向量化基准上实测灾难性负收益（0.847 实测 matmul
+            // 6.77M → 85.8M 指令），不进 O3；开发期 A/B 用显式 PYADAMAS_LOOP_OPT=7。
+            prog.loop_opt = 3;
         }
-        // 内联/devirt 深化（默认关）：PYADAMAS_INLINE_OPT=1 开启，参与缓存失效。
-        prog.inline_opt = std::getenv("PYADAMAS_INLINE_OPT") != nullptr &&
-                          std::string_view(std::getenv("PYADAMAS_INLINE_OPT")) != "0";
-        // 只读借用槽细化（默认关）：PYADAMAS_BORROW_OPT=1 开启，参与缓存失效。
-        prog.borrow_opt = std::getenv("PYADAMAS_BORROW_OPT") != nullptr &&
-                          std::string_view(std::getenv("PYADAMAS_BORROW_OPT")) != "0";
+        // 内联/devirt 深化：PYADAMAS_INLINE_OPT=1 开启（O3 默认开），参与缓存失效。
+        prog.inline_opt = gate("PYADAMAS_INLINE_OPT");
+        // 只读借用槽细化：PYADAMAS_BORROW_OPT=1 开启（O3 默认开），参与缓存失效。
+        prog.borrow_opt = gate("PYADAMAS_BORROW_OPT");
+        // `s = s + t` 唯一所有者原地追加：PYADAMAS_STR_IADD=1 开启（O3 默认开）。
+        prog.str_iadd = gate("PYADAMAS_STR_IADD");
         // 运行期类型标签（0.528 起**默认开**）：PYADAMAS_TYPE_TAGS=0 可关。
         // 开启后 unknown 值的 tag 追加 NONE/BOOL/精确堆子类，解锁
         // isinstance/repr/pprint（docs/numeric-types-design.md §2）。
@@ -727,11 +744,13 @@ static int parse_options(int argc, char** argv, Options& o) {
         else if (a == "-O0") o.opt_level = 0;
         else if (a == "-O1") o.opt_level = 1;
         else if (a == "-O2") o.opt_level = 2;
+        else if (a == "-O3") o.opt_level = 3;
         else if (a.starts_with("--opt=")) {
             std::string v = a.substr(6);
             if (v == "0") o.opt_level = 0;
             else if (v == "1") o.opt_level = 1;
             else if (v == "2") o.opt_level = 2;
+            else if (v == "3") o.opt_level = 3;
             else {
                 std::fprintf(stderr, "error: invalid optimization level '%s' (expected 0,1,2)\n",
                              v.c_str());
@@ -837,7 +856,7 @@ int main(int argc, char** argv) {
                      "pyadamas —— Python 语法外壳的编译器\n"
                      "\n"
                      "usage: %s [tokens|ast|types|check|ir|asm|build|run|deps|cdecl|resolve] "
-                     "[-O0|-O1|-O2] [--fast-math] [--no-zero-cost-exc] [--syntax] "
+                     "[-O0|-O1|-O2|-O3] [--fast-math] [--no-zero-cost-exc] [--syntax] "
                      "[--asan|--ubsan] [-o out|--out out] [--json] [--locked] "
                      "[--manifest file] [--module-map file] <file.py>\n",
                      argv[0]);

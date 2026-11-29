@@ -28,12 +28,8 @@ size_t count_uses(const IRFunction& fn, VReg v) {
 }
 }  // namespace
 
-void str_iadd_refine(IRFunction& fn) {
-    static const bool on = [] {
-        const char* e = std::getenv("PYADAMAS_STR_IADD");
-        return e && e[0] == '1';
-    }();
-    if (!on) return;
+void str_iadd_refine(IRFunction& fn, bool enabled) {
+    if (!enabled) return;
     const bool dbg = std::getenv("PYADAMAS_STR_IADD_DBG") != nullptr;
     for (auto& bb : fn.blocks) {
         auto& ins = bb.insts;

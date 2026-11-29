@@ -72,6 +72,13 @@ AVX2 自动向量化（当前 12 个对比基准里 5 个命中，见 [vectoriza
 `--fast-math` 仍解析并参与模块缓存键，但当前不改变生成代码（float `sum` 一律走运行时
 的补偿求和，与 CPython 3.12+ 对齐）。模块缓存按等级和 fast-math 区分。
 
+`-O3`（0.847）在 `-O2` 之上默认打开三类实测非负的 opt-in 优化：`inline_opt`（内联/devirt
+深化）、`borrow_opt`（只读借用槽免每轮 inc/dec）、`str_iadd`（`s = s + t` 唯一所有者原地
+追加）；显式 `PYADAMAS_INLINE_OPT=0` / `PYADAMAS_BORROW_OPT=0` / `PYADAMAS_STR_IADD=0` 仍可逐项关。
+`RA_OPT` 与 `loop_opt` bit2 实测混合/负收益，不进 `-O3`，需要时用对应环境变量显式开。
+默认仍是 `-O2`；模块缓存按等级和这些开关区分（清单行 `striadd`）。
+
+
 `build` 默认把 DWARF 行号（`.file`/`.loc`）和 CFI（`.cfi_*` → `.eh_frame`）写进生成汇编；`addr2line -e prog -f <addr>` 或 `readelf --debug-dump=decodedline prog` 能把机器码映射回源码行。生成函数没有帧指针：`gdb`、libgcc 的展开器和运行时自己的未捕获异常回溯都靠 CFI 逐帧还原。未捕获异常会打印函数级 `Traceback (most recent call last)`（普通帧带文件:行，生成器/协程逻辑帧追加函数名）。中间汇编不靠环境变量保留：要看某个模块的汇编用 `pyadamas asm`，模块缓存的 `mod.s` 留在 `build/<preset>/modcache/<模块>/mod.s`（缓存根可用 `PYADAMAS_CACHE_DIR` 覆盖，见 [development.md](docs/development.md)）。出错时输出带源码行和插入符：
 
 ```

@@ -42,6 +42,12 @@ fi
 if [ "$VERIFY" = 1 ]; then
     VERIFY_ENV="PYADAMAS_VERIFY_IR=1"
 fi
+# 优化档位（0.847）：PYADAMAS_TEST_OPT=3 时整批用例按 -O3 编译运行，
+# 用来验证 O3 预设（ra/inline/borrow/str_iadd/loop 全开）的语义。
+OPT_FLAGS=""
+if [ -n "${PYADAMAS_TEST_OPT:-}" ]; then
+    OPT_FLAGS="-O${PYADAMAS_TEST_OPT}"
+fi
 match() {
     [ -z "$FILTER" ] && return 0
     case "$(basename "$1")" in
@@ -165,7 +171,7 @@ run_test() {
     # 截断后 diff 必然不等，用例照样报 OUTPUT DIFF，不影响判定。
     # run 子命令会 fork 出编译产物再执行；sanitizer 选项要靠环境变量传给
     # 那个子进程，所以套一层 env。
-    if ! env $RUN_ENV $extra $VERIFY_ENV "$PYADAMAS" $BUILD_FLAGS run --rebuild -o "$p" "$f" 2>&1 | head -c 1048576 > "$o"; then
+    if ! env $RUN_ENV $extra $VERIFY_ENV "$PYADAMAS" $BUILD_FLAGS run $OPT_FLAGS --rebuild -o "$p" "$f" 2>&1 | head -c 1048576 > "$o"; then
         { echo FAILED; sed -n '1,6p' "$o"; } > "$res"
         return
     fi

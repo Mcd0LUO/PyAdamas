@@ -88,7 +88,7 @@
 namespace pyadamas {
 
 // 0.845 B1：定义在 lower/str_iadd.cpp。
-void str_iadd_refine(IRFunction& fn);
+void str_iadd_refine(IRFunction& fn, bool enabled);
 namespace {
 
 struct BorrowPass {
@@ -919,7 +919,7 @@ void borrow_readonly_slots(IRFunction& fn, const IRModule& mod) {
 }  // namespace
 
 void Lowerer::finalize_borrow_slots() {
-    str_iadd_refine(*st_->fn);   // B1，独立门控（PYADAMAS_STR_IADD=1）
+    str_iadd_refine(*st_->fn, opts_.str_iadd);   // B1：-O3 / PYADAMAS_STR_IADD=1
     if (!opts_.borrow_opt) return;
     borrow_readonly_slots(*st_->fn, mod_);
 }

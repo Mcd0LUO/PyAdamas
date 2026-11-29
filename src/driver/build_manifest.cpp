@@ -106,6 +106,12 @@ std::optional<Manifest> read_manifest(const ModuleUnit& u) {
             auto o = parse_u64(v);
             if (!o) return std::nullopt;
             m.borrow_opt = static_cast<int>(*o);
+        } else if (tag == "striadd") {
+            std::string v;
+            ss >> v;
+            auto o = parse_u64(v);
+            if (!o) return std::nullopt;
+            m.str_iadd = static_cast<int>(*o);
         } else if (tag == "typetags") {
             std::string v;
             ss >> v;
@@ -168,6 +174,7 @@ void write_manifest(const Program& p, const ModuleUnit& u) {
     out << "loopopt " << p.loop_opt << "\n";
     out << "inlineopt " << (p.inline_opt ? 1 : 0) << "\n";
     out << "borrowopt " << (p.borrow_opt ? 1 : 0) << "\n";
+    out << "striadd " << (p.str_iadd ? 1 : 0) << "\n";
     out << "typetags " << (p.type_tags ? 1 : 0) << "\n";
     out << "dynamicbig " << (p.needs_dynamic_big ? 1 : 0) << "\n";
     out << "langgaps " << (p.lang_gaps ? 1 : 0) << "\n";

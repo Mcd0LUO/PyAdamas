@@ -33,6 +33,8 @@ struct LowerOptions {
     bool inline_opt = false;
     // 只读借用槽细化（PYADAMAS_BORROW_OPT，默认 0 关）。见 lower/borrow.cpp。
     bool borrow_opt = false;
+    // `s = s + t` 唯一所有者原地追加（-O3 默认开）。见 lower/str_iadd.cpp。
+    bool str_iadd = false;
     // 运行期类型标签（PYADAMAS_TYPE_TAGS，默认 0 关）：isinstance/repr 的
     // unknown 分支改发带 tag 的运行期入口（docs/numeric-types-design.md §2）。
     bool type_tags = false;

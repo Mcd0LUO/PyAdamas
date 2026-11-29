@@ -81,6 +81,9 @@ struct Program {
     // 只读借用槽细化（PYADAMAS_BORROW_OPT，默认 0 关）：改变 IR 与代码生成
     // 结果，必须写进模块缓存清单参与失效。
     bool borrow_opt = false;
+    // 只读 str 累积的原地追加（是否随 -O3 默认开，见 docs/str-iadd-design.md）：
+    // 改变 IR 与生成代码，必须写进模块缓存清单参与失效。
+    bool str_iadd = false;
     // 运行期类型标签（PYADAMAS_TYPE_TAGS，默认关）：在 P3 shadow tag 之上
     // 追加 NONE/BOOL/精确堆子类 tag，解锁 isinstance/repr/pprint。改变 IR
     // 与代码生成结果（也改变 tag 判定），必须参与模块缓存失效。

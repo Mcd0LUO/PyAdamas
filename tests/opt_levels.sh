@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 优化等级回归：同一批用例分别用 -O0 / -O1 / -O2 编译运行并比对输出。
+# 优化等级回归：同一批用例分别用 -O0 / -O1 / -O2 / -O3 编译运行并比对输出。
 # 用法：opt_levels.sh <build-dir> <pyadamas>
 set -u
 
@@ -24,10 +24,12 @@ FILES=(
     tests/run/empty_container_truth.py
     # 窄化三类假阳性（walrus / isinstance）：-O0 下也要成立
     tests/run/narrow_walrus_isinstance.py
+    # 0.846/0.847：-O3 默认打开 borrow_opt / str_iadd，语义必须与低档一致
+    tests/run/str_iadd_accum.py
 )
 
 fail=0
-for lvl in 0 1 2; do
+for lvl in 0 1 2 3; do
     for f in "${FILES[@]}"; do
         name=$(basename "$f" .py)
         printf '  O%s %-32s ' "$lvl" "$name"

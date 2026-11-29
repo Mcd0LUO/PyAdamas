@@ -6,6 +6,28 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.847] - 2026-11-29
+
+> **新增 `-O3` 优化档：`-O2` + inline_opt + borrow_opt + str_iadd（全开），44 案指令 −13.83%、
+> 墙钟 −8.6%，输出与 CPython 41/41 逐字节一致；`-O0/-O1/-O2` 行为不变。**
+>
+> - CLI：`-O3` / `--opt=3`；`Program`/`LowerOptions` 新增 `str_iadd`，模块缓存清单新增 `striadd` 行
+>   （O2↔O3 互不命中），`--opt` 映射与 usage 同步。
+> - 组合取舍（实测）：`inline_opt`、`borrow_opt`、`str_iadd` 进 O3；`RA_OPT` 混合收益不进（nqueens
+>   全开 299.19M vs 关 296.21M 变差 1.0%，b1 仅 −0.1%）；`loop_opt` bit2 灾难性负收益不进
+>   （matmul 6.77M→85.8M 指令、nbody +88%、sieve +130%、spectral_norm +174%）；语义性开关
+>   （type_tags/lang_gaps/fast_math/vect_fastfloat）与运行期 GC 开关不属于档位。
+> - 实测（2026-11-29，绑核，44 案 = realistic 6 + compare 12 + daily 26，instructions:u）：
+>   指令 11 851 195 648 → **10 212 042 156（−13.83%）**，墙钟 2 154 → **1 969ms（−8.6%）**，
+>   41/41 输出逐字节一致（CPython）。命中：obj_dispatch **−46.34%**（341→197ms）、
+>   dict_wordfreq −6.23%、sort_struct −3.00%、rec_memo −1.65%、b1 −1.35%、d6 −1.08%、
+>   nqueens −0.86%；回退：fib +1.72% 指令（墙钟反而更好）、a4 +0.31%、c3 +0.15%。
+> - 闸门：`tests/opt_levels.sh` 扩到 4 档并加 `str_iadd_accum.py`；新增 `PYADAMAS_TEST_OPT=3`
+>   （`tests/run_tests.sh`），**整套 619 用例按 -O3 编译运行 619 ran ok / 0 失败**；
+>   `checkall --full` 的 bench 闸门 12 基准 × 4 档（48/48 与 CPython 逐字节一致），并修掉原来
+>   `-"$o"`（`-0/-1/-2` 被忽略、三档实际都在 `-O2` 编译）的 bug；`ctest` 9/9 通过。
+> - 文档：README 优化档说明、`docs/experiment-switches.md` 新增「-O3 预设」小节、
+>   `docs/testing.md` 闸门与环境变量表、`docs/str-iadd-design.md` 门控行。
 ## [0.846] - 2026-11-29
 
 > **B1 落地：`s = s + t` 的唯一所有者原地追加（`PYADAMAS_STR_IADD=1`，默认关）。

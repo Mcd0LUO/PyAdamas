@@ -332,14 +332,16 @@ gate_size() {
 gate_bench_modes() {
     local t0 rc=0 n o exp got src bin
     t0=$(timer_start)
-    echo "──── [5] 12 基准 × 3 档输出比对（CPython 逐字节）────"
+    echo "──── [5] 12 基准 × 4 档输出比对（CPython 逐字节）────"
     for n in "${BENCH_NAMES[@]}"; do
         src="$ROOT/bench/compare/$n.py"
         exp=$(python3 "$src" 2>&1)
-        for o in 0 1 2; do
+        for o in 0 1 2 3; do
             bin="$PERF_TMP/bench-$n-O$o"
             local cmd="$BIN build --rebuild -O$o -o $bin $src"
-            if ! "$BIN" build --rebuild -"$o" -o "$bin" "$src" >/dev/null 2>&1; then
+            # 0.847 修：原来这里是 -"$o"（即 -0/-1/-2，被解析器当未知参数吞掉），
+            # 三档实际都在按默认 -O2 编译，闸门名不副实。
+            if ! "$BIN" build --rebuild -O"$o" -o "$bin" "$src" >/dev/null 2>&1; then
                 echo "  [FAIL] $n -O$o: BUILD FAILED"
                 echo "         重跑: $cmd"
                 rc=1; continue
@@ -356,7 +358,7 @@ gate_bench_modes() {
             fi
         done
     done
-    record "bench-12x3" "$(timer_end "$t0")" "$rc" "$([ $rc -eq 0 ] && echo '36/36 逐字节一致' || echo '有差异')" "bash tools/checkall.sh --full"
+    record "bench-12x4" "$(timer_end "$t0")" "$rc" "$([ $rc -eq 0 ] && echo '48/48 逐字节一致' || echo '有差异')" "bash tools/checkall.sh --full"
     return 0
 }
 

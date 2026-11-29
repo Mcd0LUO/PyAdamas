@@ -126,3 +126,39 @@ done
 | fannkuch | 13.20 | 12.67 | −4.0% |
 
 结论：无真实回归；0.835/0.836 的 +39% 指令数漂移由 0.788 `rt_diag` TLS 大表引起，0.838 已修。
+
+## -O3 预设（0.847）
+
+`-O3` = `-O2` + 下列「实测非负」的 opt-in 门控默认打开（`-O0/-O1/-O2` 行为不变）：
+
+| 门控 | 默认（`-O3`） | 说明 |
+|---|---|---|
+| `inline_opt` | 开 | 内联/devirt 深化（`PYADAMAS_INLINE_OPT=0` 关） |
+| `borrow_opt` | 开 | 只读借用槽细化（`PYADAMAS_BORROW_OPT=0` 关） |
+| `str_iadd` | 开 | `s = s + t` 唯一所有者原地追加（`PYADAMAS_STR_IADD=0` 关） |
+
+**不进 `-O3` 的门控与理由（显式环境变量仍可开）**：
+
+- `RA_OPT`：0.847 实测混合（nqueens 全开 299.19M vs 关 296.21M，+1.0% 变差；b1 仅 −0.1% 变好），
+  44 案合计中性 → 保持 opt-in（`PYADAMAS_RA_OPT=1`）。
+- `LOOP_OPT` bit2（同块 load 去重）：向量化基准灾难性负收益（0.847 实测 matmul 6.77M → 85.8M 指令、
+  nbody +88%、sieve +130%、spectral_norm +174%）→ `-O3` 只开推荐子集 3；A/B 用 `PYADAMAS_LOOP_OPT=7`。
+- `VECT_FASTFLOAT`、`TYPE_TAGS`/`LANG_GAPS`、`fast_math`：改变浮点顺序或语言语义，不属于「优化档位」。
+- 运行期 GC 开关（`GC_INCR_MARK`/`GC_THREAD`/`GC_BARRIER` 等）：不是编译期预设，按运行环境单独设。
+
+**实测（2026-11-29，绑核，44 案 = realistic 6 + compare 12 + daily 26，instructions:u）**：
+
+| 指标 | `-O2` | `-O3` | 变化 |
+|---|---|---|---|
+| 44 案指令合计 | 11 851 195 648 | **10 212 042 156** | **−13.83%** |
+| 44 案墙钟合计 | 2 154ms | **1 969ms** | **−8.6%** |
+| 输出（vs CPython） | 41/41 | 41/41 | 逐字节一致 |
+
+命中样例：obj_dispatch **−46.34%** 指令 / 341→197ms、dict_wordfreq −6.23%、sort_struct −3.00%、
+rec_memo −1.65%、b1_log_parse −1.35%、d6_rec_memo −1.08%、nqueens −0.86%；
+小幅回退：fib +1.72% 指令（墙钟 34→27ms 反而更好，单例噪声）、a4 +0.31%、c3 +0.15%。
+
+**回归**：`tests/opt_levels.sh` 已扩到 `-O0/-O1/-O2/-O3`（含 `str_iadd_accum.py`）；
+`PYADAMAS_TEST_OPT=3` 可把整套 619 用例按 `-O3` 编译跑（0.847 全绿）；
+`checkall --full` 的 bench 闸门改为 12 基准 × 4 档（0.847 顺带修了它原来 `-"$o"` 实际全按
+`-O2` 编的 bug）。

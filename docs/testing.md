@@ -20,7 +20,7 @@ bash tools/checkall.sh --write-baseline   # !! 人工确认后才用：覆盖 to
 
 | 模式 | 闸门 | 用途 |
 |---|---|---|
-| --full（默认） | 1 构建 + 2 套件 + 3 difftest + 4 check_size + 5 12 基准 × 3 档（-O0/-O1/-O2）输出与 CPython 逐字节比对 + 6 向量化自检（默认 vs `PYADAMAS_VECT=0`；0.483 起替代已删除的 SIMD 变体闸门）+ 7 git 状态 + 8 性能基线比对 | 发版/大改 |
+| --full（默认） | 1 构建 + 2 套件 + 3 difftest + 4 check_size + 5 12 基准 × 4 档（-O0/-O1/-O2/-O3）输出与 CPython 逐字节比对 + 6 向量化自检（默认 vs `PYADAMAS_VECT=0`；0.483 起替代已删除的 SIMD 变体闸门）+ 7 git 状态 + 8 性能基线比对 | 发版/大改 |
 | --quick | 1 构建 + 2 套件 + 3 difftest + 4 check_size + 5 win64_target（Win64 对象级可用性；缺交叉工具链时 SKIP）+ 6 avx512_vect（默认 vs AVX512=0：输出一致 + matmul 指令数更少）（**含构建**，--no-build / CHECKALL_SKIP_BUILD=1 可跳） | 日常合并 |
 | --perf | 只跑性能基线的采集与比对 | 排查性能变化 / 验证告警 |
 
@@ -63,6 +63,7 @@ bash tools/checkall.sh --write-baseline   # !! 人工确认后才用：覆盖 to
 | CHECKALL_STRICT_GIT | 0 | =1 时 git status 非空即失败（多代理会话默认只提示） |
 | PYADAMAS_TEST_JOBS | 空 | 覆盖并行度；checkall 会把它注入套件与 difftest（可被 `--jobs` 覆盖） |
 | PYADAMAS_TEST_FILTER | 空 | 套件用例过滤器（ASan 缩小范围用） |
+| PYADAMAS_TEST_OPT | 空 | 套件按指定优化档编译运行（如 `=3` 验证 -O3 语义） |
 
 ## 并行度
 
