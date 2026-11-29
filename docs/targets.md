@@ -122,3 +122,16 @@ error: target 'x86_64-win64' 目前只支持 -c/--compile-only（产出 COFF 对
 `size_t`/`intptr_t` 等在 win64 下取 4/8 字节并映射到对应 CKind，`.cpya` 里的 `int` 保持
 PyAdamas 语义但 C 边界的 `long` 明确按平台解释；不要在 ABI 适配层（cffi/寄存器放置）硬编码。
 `368_cimport_fixed_width` 的 u64 截断同源（测试的 C 声明里混用 `long` 宽度）。
+
+
+## 8. cimport 的 LLP64 边界（0.841 实测）
+
+`--target=win64` 下 `.cpya` 的 C 类型宽度仍是 **LP64 口径**（`int`/`long`/`int64` 都按 8 字节、`uint64/ulong` 按 8 字节）。这与 Windows C 的 LLP64（`long`=32 位）不同，属于**已知限制**：
+
+- 对固定宽度类型（`int8/int16/int32/uint32/int64/uint64/ptr`）没有问题；
+- 依赖 `long`/`unsigned long` 宽度的 Windows 结构体，请在 `.cpya` 里显式写 `int32`/`uint32`；
+- 四个按 LP64 语义写的语言/运行期测试在 cross-run 到 Wine 时会输出不同（但**不再崩溃**）：
+  `107_cstruct_byval`（long 字段读 0）、`108_structabi`、`324_struct`（double 字段错位）、
+  `368_cimport_fixed_width`（`unsigned long` 显示 32 位）；这些用例只在 Linux 套件里跑，
+  win64 闸门只跑 12 个平台无关基础例。
+- 后续若要真正支持 Windows C 头，需要给 `CType` 增加 `Long/ULong` 并按目标 ABI 取宽（布局 + 返回值符号扩展）。

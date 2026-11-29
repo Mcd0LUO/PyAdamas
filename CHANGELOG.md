@@ -6,6 +6,20 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.841] - 2026-11-29
+
+> **Win64 可用性复核：四个曾“失败”的 cimport/结构体测试在 `--target=win64` 下**均能编译、链接并
+> 在 Wine 里跑完（不再崩溃）**；差异来自 `.cpya` 的 LP64 宽度假设（`long`=8 vs Windows 4），
+> 已在 `docs/targets.md` §8 写明边界与规避方式。**
+>
+> - 实测（0.840 树，`--target=win64` + Wine）：107_cstruct_byval / 108_structabi / 324_struct /
+>   368_cimport_fixed_width 全部 rc=0；与 Linux 输出相比分别是 long 字段读 0、结构体偏移错位、
+>   `unsigned long` 显示 32 位——**都是 LP64 语义与 LLP64 目标不一致导致**，不是代码生成崩溃。
+> - 边界：固定宽度类型（int8/16/32/64、uint*、ptr）在 win64 下正确；依赖 `long` 的结构体请在
+>   `.cpya` 显式写 `int32/uint32`。真正支持 Windows C 头需要给 `CType` 加 `Long/ULong` 并按目标
+>   取宽（布局 + 返回符号扩展），列为后续项。
+> - 本轮只改文档（无代码变化）。
+
 ## [0.840] - 2026-11-29
 
 > **模块化第四十四批：`typecheck/typecheck.cpp` 拆出 `typecheck_decls.cpp`（绑定目标/函数声明收集），
