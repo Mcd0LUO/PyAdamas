@@ -534,3 +534,11 @@ expr_ops 与 compare_ops 共用）；`stmt_forms.cpp` 的 import/cimport 语句�
 | `src/backend/codegen.cpp` | 899 | `codegen_eh.cpp`（110 行：prepare_eh_plan/emit_eh_directives_for_current/emit_eh_tables/generate_asm） | **803** |
 
 纯搬迁、无行为改动。
+
+## 6.35 0.806 拆分：typecheck/call_modules.cpp → call_modules_cm.cpp
+
+| 原文件 | 拆分前 | 拆出 | 拆分后 |
+|---|---|---|---|
+| `src/typecheck/call_modules.cpp` | 915 | `call_modules_cm.cpp`（87 行：contextmanager_func_type/is_contextmanager_expr/is_lru_cache_expr） | **841** |
+
+纯搬迁、无行为改动。
