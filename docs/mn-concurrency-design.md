@@ -334,3 +334,22 @@ P2 隔离堆的前置条件：vthread 的根（栈/寄存器/异常帧）必须�
 验证：`checkall --quick` **全 PASS**（suite 620-0、difftest 563-0、win64/wine、mn_skeleton M=3/M=8 输出
 与 M=1 一致）；`--perf` **warn=0 fail=0**（M=1 路径不变）；M=8 `mn_stress` **40/40**；全量 ASan
 **620 ran ok / 0 报告**。
+
+### P2 第 9 步进展（0.858）：per-M run queue + 条件变量唤醒
+
+0.856 钉 M 之后，vthread 只会由 home M 执行；本轮把全局队列（按 home 过滤）换成**每个 M 自己的
+run queue**：
+
+- `vt_m_rq[M]`（M≤8）各自一把全局锁保护（`vt_q_lock`），每个队列都注册进 GC 根表；
+- `rq_push` 只进 `vthread->home_m` 的队列，`rq_pop` 只出本 M 的队列（不再有跨 M 扫描/过滤）；
+- `rq_len()` 求和（drain 判定用），`rq_discard()` 只在 home 队列里摘除；
+- M=1 路径仍走原来的 `vt_rq`，逐字节不变。
+
+**踩到的性能坑（关键）**：换成 per-M 队列后 `mn_skeleton` 从 2.0s 变成 **7.7s**——原因是空闲 M 只靠
+2ms `nanosleep` 轮询自己的队列，而被唤醒的 vthread 只 push 到 home M 的队列，唤醒延迟最多 2ms，
+gate 里串行 join 累积放大。修法：空闲 M 改成在全局条件变量上 `pthread_cond_timedwait`（2ms 超时），
+`rq_push` 的 broadcast 会立刻叫醒目标 M，等待期间不持 GIL；修后 `mn_skeleton` **2.11s**。
+
+验证：`checkall --quick` **全 PASS**（suite 620-0、difftest 563-0、win64/wine、mn_skeleton 2.11s）；
+`--perf` **warn=0 fail=0**；M=8 `mn_stress` **40/40**，trace 2928 行 **0 条 M≠home**；全量 ASan
+**620 ran ok / 0 报告**。

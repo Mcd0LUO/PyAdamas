@@ -160,10 +160,12 @@ static void vt_sched_ensure(void);   /* worker 初始化期要用（定义在调
 static void vt_sched_loop(void);     /* worker 直接跑调度循环（0.763） */
 
 /* ── P1.b（0.763）：GIL + 全局 run queue 骨架 ───────────────── */
-static PyAdamasList* vt_g_rq;
+/* 0.858（P2）：per-M run queue——每个 vthread 只进 home M 的队列（0.856 钉 M 之后），
+   各 M 只从自己的队列取，减少全局队列上的扫描/竞争；GC 根表注册每个队列。 */
+static PyAdamasList* vt_m_rq[8];
 static pthread_mutex_t vt_q_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t vt_q_cond = PTHREAD_COND_INITIALIZER;
-static void* vt_mn_roots[1];
+static void* vt_mn_roots[8];
 static int vt_trace;   /* PYADAMAS_VT_TRACE=1：每个 vthread 恢复时打印执行它的 M id */
 static volatile int vt_busy;   /* 正在执行用户代码的 M 数（drain 判定用） */
 static _Thread_local int gil_depth;   /* 每个 M 的 GIL 持有计数（诊断 0.772） */
@@ -541,9 +543,11 @@ static void vt_ensure(void) {
 #endif
         { const char* tr = getenv("PYADAMAS_VT_TRACE"); if (tr && tr[0] != 0 && tr[0] != 0x30) vt_trace = 1; }
         if (vt_nm > 1) {
-            vt_g_rq = pa_list_new(8, 1);
-            vt_mn_roots[0] = (void*)&vt_g_rq;
-            pa_gc_add_roots(vt_mn_roots, 1);
+            for (int mi = 0; mi < n; ++mi) {
+                vt_m_rq[mi] = pa_list_new(8, 1);
+                vt_mn_roots[mi] = (void*)&vt_m_rq[mi];
+            }
+            pa_gc_add_roots(vt_mn_roots, (int64_t)n);
             vt_m_start_workers(n);
             gil_lock();   /* M0（root）自此持有 GIL 跑用户代码，阻塞/退出时放锁 */
         }
@@ -557,15 +561,18 @@ static void vt_block(int reason);
 static int64_t rq_len(void) {
     if (vt_nm <= 1) return vt_rq ? vt_rq->len : 0;
     pthread_mutex_lock(&vt_q_lock);
-    int64_t n = vt_g_rq ? vt_g_rq->len : 0;
+    int64_t n = 0;
+    for (int mi = 0; mi < vt_nm; ++mi)
+        if (vt_m_rq[mi]) n += vt_m_rq[mi]->len;
     pthread_mutex_unlock(&vt_q_lock);
     return n;
 }
 static void rq_push_at(PaVt* v, int line) {
     if (vt_nm <= 1) { pa_list_append(vt_rq, (int64_t)v, 1); return; }
     pthread_mutex_lock(&vt_q_lock);
-    for (int64_t k = 0; k < vt_g_rq->len; ++k) {
-        if (vt_g_rq->data[k] == (int64_t)v) {
+    PyAdamasList* q = vt_m_rq[v->home_m < vt_nm ? v->home_m : 0];
+    for (int64_t k = 0; k < q->len; ++k) {
+        if (q->data[k] == (int64_t)v) {
             /* 幂等入队：同一 VT 已在队列则不再重复 push（重复入队会导致同一 vthread 被两个 M
                同时/先后 resume，实测产生 dead-vthread-resumed、channel 数据竞争与栈踩踏）。
                根因仍在查；这里先消除「重复入队 → 双重 resume」这条放大路径。 */
@@ -575,7 +582,7 @@ static void rq_push_at(PaVt* v, int line) {
             return;
         }
     }
-    pa_list_append(vt_g_rq, (int64_t)v, 1);
+    pa_list_append(q, (int64_t)v, 1);
     pthread_cond_broadcast(&vt_q_cond);
     pthread_mutex_unlock(&vt_q_lock);
 }
@@ -584,30 +591,10 @@ static PaVt* rq_pop(void) {
         if (!vt_rq || vt_rq->len == 0) return NULL;
         return (PaVt*)(uintptr_t)list_take_at(vt_rq, 0);
     }
+    /* 0.858：只看自己的 per-M 队列（vthread 钉 M，队列即 home M）。 */
+    PyAdamasList* q = vt_m_rq[VTM->id];
     pthread_mutex_lock(&vt_q_lock);
-    PaVt* v = NULL;
-    if (vt_g_rq) {
-        /* 0.856：vthread 钉 M——只取 home_m 等于本 M 的条目（P2 隔离堆前置，避免跨 M 迁移）。
-           队列仍是全局的（保护简单），按 home 过滤；多余条目留给各自的 M。 */
-        for (int64_t i = 0; i < vt_g_rq->len; ++i) {
-            PaVt* cand = (PaVt*)(uintptr_t)vt_g_rq->data[i];
-            if (cand != vt_root_vt && cand->home_m == VTM->id) {
-                v = cand;
-                list_take_at(vt_g_rq, i);
-                break;
-            }
-        }
-        if (!v && vt_root_vt && VTM == &vt_m0) {
-            /* root 钉 M0：它的条目只由 M0 取走。 */
-            for (int64_t i = 0; i < vt_g_rq->len; ++i) {
-                if ((PaVt*)(uintptr_t)vt_g_rq->data[i] == vt_root_vt) {
-                    v = (PaVt*)(uintptr_t)vt_g_rq->data[i];
-                    list_take_at(vt_g_rq, i);
-                    break;
-                }
-            }
-        }
-    }
+    PaVt* v = (q && q->len > 0) ? (PaVt*)(uintptr_t)list_take_at(q, 0) : NULL;
     pthread_mutex_unlock(&vt_q_lock);
     return v;
 }
@@ -615,7 +602,7 @@ static PaVt* rq_pop(void) {
    woken 检查直接返回时必须把自己从队列摘掉，否则留下幽灵条目，之后被
    rq_pop 出来「resume 正在运行/阻塞的自己」→ 自切换踩栈。 */
 static void rq_discard(PaVt* v) {
-    PyAdamasList* q = vt_nm <= 1 ? vt_rq : vt_g_rq;
+    PyAdamasList* q = vt_nm <= 1 ? vt_rq : vt_m_rq[v->home_m < vt_nm ? v->home_m : 0];
     if (!q) return;
     if (vt_nm > 1) pthread_mutex_lock(&vt_q_lock);
     for (int64_t i = 0; i < q->len; ++i)
@@ -768,7 +755,18 @@ static void vt_sched_loop(void) {
             } else if (VTM == &vt_m0 && vt_poll_n > 0) {
                 vt_poll_ready(2);
             } else {
-                struct timespec ts; ts.tv_sec = 0; ts.tv_nsec = 2000000L; nanosleep(&ts, NULL);
+                /* 0.858：per-M 队列后，push 只会唤醒 home M；空闲 M 若只靠 2ms 轮询，
+                   唤醒延迟最多 2ms（mn_skeleton 实测 2.0s → 7.7s）。改成在全局队列条件变量上
+                   带 2ms 超时等待：rq_push 的 broadcast 会立刻叫醒对应 M。等待期间不持 GIL。 */
+                struct timespec ts;
+                clock_gettime(CLOCK_REALTIME, &ts);
+                ts.tv_nsec += 2000000L;
+                if (ts.tv_nsec >= 1000000000L) { ts.tv_sec += 1; ts.tv_nsec -= 1000000000L; }
+                pthread_mutex_lock(&vt_q_lock);
+                PyAdamasList* own = (VTM->id >= 0 && VTM->id < vt_nm) ? vt_m_rq[VTM->id] : NULL;
+                if (!vt_stop && (!own || own->len == 0))
+                    pthread_cond_timedwait(&vt_q_cond, &vt_q_lock, &ts);
+                pthread_mutex_unlock(&vt_q_lock);
             }
             gil_lock();
             int64_t now = vt_now_ms();

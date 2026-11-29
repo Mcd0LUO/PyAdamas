@@ -9,6 +9,17 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.858] - 2026-11-29
+
+> **P2 第 9 步：per-M run queue（每个 M 自己的队列 + GC 根注册）+ 空闲 M 改条件变量唤醒；
+> mn_skeleton 7.7s → 2.11s 的唤醒延迟坑已修；闸门全 PASS、ASan 620-0、M=8 40/40。**
+>
+> - `vt_m_rq[M]` 各自一把全局锁保护、每个队列注册 GC 根；`rq_push` 只进 home 队列、`rq_pop` 只出本 M、
+>   `rq_len()` 求和、`rq_discard()` 只在 home 队列摘除；M=1 路径不变。
+> - 坑：纯 2ms 轮询让 `mn_skeleton` 2.0s→7.7s（唤醒延迟累积）；空闲 M 改为 `pthread_cond_timedwait`
+>   （2ms 超时，`rq_push` broadcast 立即唤醒），修后 2.11s。
+> - 验证：`checkall --quick` 全 PASS（suite 620 ran ok、difftest 563-0、win64+wine、mn_skeleton）；
+>   `--perf` warn=0 fail=0；M=8 mn_stress 40/40、trace 2928 行 0 条 M≠home；全量 ASan 620-0。
 ## [0.857] - 2026-11-29
 
 > **CHANGELOG 归档：0.450–0.799（6493 行）轮转到 `docs/archive/changelog-0.450-0.799.md`，
