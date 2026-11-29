@@ -71,6 +71,7 @@ set(PYADAMAS_SOURCES
   src/typecheck/mi_guard.cpp
   src/typecheck/infer.cpp
   src/typecheck/call_forms.cpp
+            src/typecheck/call_value.cpp
   src/typecheck/call_modules.cpp
             src/typecheck/call_modules_cm.cpp
             src/typecheck/call_modules_json.cpp

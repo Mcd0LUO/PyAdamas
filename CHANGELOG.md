@@ -6,6 +6,17 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.818] - 2026-11-29
+
+> **模块化第三十六批：`typecheck/call_forms.cpp` 拆出 `call_value.cpp`（值调用类型检查），
+> 655 → 513 行。**
+>
+> - `call_value`（157 行）搬到 `src/typecheck/call_value.cpp`；`call_forms.cpp` 保留
+>   `call_name` / `call_attr`。
+> - 纯搬迁、无行为改动；CMake 注册新文件。
+> - 验证：套件 616-0、difftest 559-0、check_size/win64_target/avx512_vect PASS、mn_skeleton PASS；
+>   TOTAL 1:36.78。
+
 ## [0.817] - 2026-11-29
 
 > **模块化第三十五批：`lower/gen_async.cpp` 拆出 `gen_suspend.cpp`（可挂起函数编译），679 → 203 行。**

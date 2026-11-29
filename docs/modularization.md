@@ -630,3 +630,11 @@ expr_ops 与 compare_ops 共用）；`stmt_forms.cpp` 的 import/cimport 语句�
 | `src/lower/gen_async.cpp` | 679 | `gen_suspend.cpp`（485 行：compile_suspendable_function） | **203** |
 
 纯搬迁、无行为改动。
+
+## 6.45 0.818 拆分：typecheck/call_forms.cpp → call_value.cpp
+
+| 原文件 | 拆分前 | 拆出 | 拆分后 |
+|---|---|---|---|
+| `src/typecheck/call_forms.cpp` | 655 | `call_value.cpp`（157 行：call_value） | **513** |
+
+纯搬迁、无行为改动。
