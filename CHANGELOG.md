@@ -6,6 +6,21 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.850] - 2026-11-29
+
+> **P2 基线度量：新增 `tools/mn_cpu_scaling.sh`——GIL 下 CPU-bound 8 vthread 墙钟不随 M 扩展
+>（M=1/2/4/8: 82/72/80/70ms），sleep-bound 在 M=1 即重叠（~61ms）；为 per-M 堆（P2）定基线。**
+>
+> - 工具：`bash tools/mn_cpu_scaling.sh [build-dir]`，两个临时工作负载（8×spin 4M / 8×sleep(50ms)），
+>   每配置 3 次取最小；用 `PYADAMAS_VT_M` 扫 1/2/4/8。
+> - 数据（本机，2026-11-29）：CPU 82/72/80/70ms、sleep 61/65/62/66ms。CPU 侧没有 M 扩展 → GIL 串行化
+>   用户代码，印证 P2（per-M 堆 + 停世界 GC + 去 GIL）是拿到 CPU 并行的唯一路径；sleep 侧 M=1 已重叠，
+>   说明 vthread 定时器协作已生效，M 只买到多 OS 线程骨架。
+> - 顺带盘点（未改代码）：`vt_sched_loop` 的空闲分支已释放 GIL 再 poll/nanosleep；但「所有 vthread 都
+>   阻塞在 fd 上」的 `if (!next)` 分支里 `vt_poll_ready` 仍持 GIL 执行 poll（M>1 时会卡住其它 M）。
+>   0.850 试过补丁（poll 前放 GIL + 只让 M0 轮询），但缺可稳定复现的判定性负载，**未验证即回退**，
+>   留给 P2 的 safepoint 协议一起处理。
+> - 文档：`docs/mn-concurrency-design.md` 新增「P2 基线度量」小节。本轮只加工具与文档。
 ## [0.849] - 2026-11-29
 
 > **B2 落地：唯一持有者 list 的后缀原地收缩（`pa_list_self_suffix`，`-O3` 默认开 /

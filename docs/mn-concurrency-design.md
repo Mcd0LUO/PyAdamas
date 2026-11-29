@@ -206,3 +206,26 @@ pa_diag_rc_on 1、pa_gc_phase_fast 1）与 `backend/inline_containers.cpp`（pa_
 - **0.838 修正**：`rt_diag` 的 14MB 诊断表（`diag_tab`/`diag_exc`）**不能**直接做成 `__thread` 数组——
   静态 TLS 块在启动时被清零，binary_trees +39% instructions；改为每线程惰性 `calloc` 后回到基线。
   结论：P2 的「每 M 状态」要区分**常驻大表**（惰性分配）与**小计数器**（可直接 TLS）。
+
+### P2 基线度量（0.850，工具 `tools/mn_cpu_scaling.sh`）
+
+P1.b（GIL）下的真实并行度基线，8 个 vthread、每配置 3 次取最小（本机，2026-11-29）：
+
+| M | CPU-bound（8×spin 4M） | sleep-bound（8×sleep(50ms)） |
+|---|---|---|
+| 1 | 82 ms | 61 ms |
+| 2 | 72 ms | 65 ms |
+| 4 | 80 ms | 62 ms |
+| 8 | 70 ms | 66 ms |
+
+结论（也是 P2 的动机）：
+
+- **CPU-bound 完全不随 M 扩展**（82→70ms，在噪声带内，远低于 2×/4×/8×）——GIL 把用户代码串行化；
+- **sleep-bound 在 M=1 就已重叠**（8 个 50ms 睡眠共 ~61ms）——vthread 定时器协作已拿到，M 不改善；
+- 所以「M>1」当前只买到「多个 OS 线程 + 阻塞重叠」的骨架，真正 CPU 并行必须走 P2（per-M 堆 +
+  停世界 GC + 去 GIL）；P3（共享堆原子化）是备选。
+
+顺带盘点（未改动，记录待 P2 处理）：调度器**空闲分支**已释放 GIL 后再 `poll/nanosleep`（`vt_sched_loop`
+的 `if (!next)` 之前那段），但**所有 vthread 都阻塞在 fd 上**时走的 `if (!next)` 分支里
+`vt_poll_ready(wait_ms)` 仍**持 GIL 执行 `poll()`**；0.850 试过「poll 前放 GIL + 只让 M0 轮询」的补丁，
+但缺少能稳定复现的判定性负载（现有测试的 fd 等待太短），**未验证即回退**，留给 P2 的 safepoint 协议一起做。
