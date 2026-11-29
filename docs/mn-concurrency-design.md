@@ -196,3 +196,6 @@ pa_diag_rc_on 1、pa_gc_phase_fast 1）与 `backend/inline_containers.cpp`（pa_
 
 - 0.832：`gc_incr_calls`/`gc_incr_objs`/`gc_incr_ms`（增量 GC 统计计数器）TLS 化；
   只在标记内自增并在同线程汇报；M>1 时 `pa_alloc_stats` 只统计执行收集的 M（诊断口径）。
+
+- 0.833：`stat_rc_*` / `stat_gc_*` / `stat_take_*` 共 14 个统计计数器 TLS 化；
+  只计数不参与 GC 判定，M=1 不变；M>1 时 `pa_alloc_stats` 只反映执行线程。

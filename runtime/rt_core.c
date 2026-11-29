@@ -539,20 +539,20 @@ static int gc_leaf_mode;
    统计本身只是一个可预测的全局分支，不改变所有权语义。 */
 int pa_rc_stats_on_fast;   /* rc_stats_on 的公开别名（内联快路径要读） */
 #define rc_stats_on pa_rc_stats_on_fast
-static int64_t stat_rc_inc;
-static int64_t stat_rc_inc_unknown;
-static int64_t stat_rc_dec;
-static int64_t stat_rc_dec_unknown;
-static int64_t stat_rc_temp;
-static int64_t stat_rc_cleanup;
-static int64_t stat_rc_free;
-static int64_t stat_gc_runs;
-static int64_t stat_gc_minor;
-static int64_t stat_gc_major;
-static int64_t stat_gc_freed;
-static int64_t stat_gc_live;
-static int64_t stat_take_calls;
-static int64_t stat_take_steps;
+static __thread int64_t stat_rc_inc;
+static __thread int64_t stat_rc_inc_unknown;
+static __thread int64_t stat_rc_dec;
+static __thread int64_t stat_rc_dec_unknown;
+static __thread int64_t stat_rc_temp;
+static __thread int64_t stat_rc_cleanup;
+static __thread int64_t stat_rc_free;
+static __thread int64_t stat_gc_runs;
+static __thread int64_t stat_gc_minor;
+static __thread int64_t stat_gc_major;
+static __thread int64_t stat_gc_freed;
+static __thread int64_t stat_gc_live;
+static __thread int64_t stat_take_calls;
+static __thread int64_t stat_take_steps;
 
 /* ── GC 诊断（PYADAMAS_GC_STATS=1）与收窄回退（PYADAMAS_GC_CONSERVATIVE=1）
    ─────────────────────────────────────────────────────────────────

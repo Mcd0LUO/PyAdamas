@@ -6,6 +6,17 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.833] - 2026-11-29
+
+> **P2 第 3 步续：RC/GC 统计计数器 14 个 TLS 化（`stat_rc_*` / `stat_gc_*` / `stat_take_*`）；
+> 全量 ASan 618 例零报告。**
+>
+> - 这批只在运行期计数并在退出时汇报，不参与 GC 判定；TLS 化后每个 M 各自累计，M=1 完全不变；
+>   M>1 时 `pa_alloc_stats` 只反映执行线程（诊断口径，文档标注）。
+> - 累计已 TLS 化的运行期状态：free-list 池 ×3、GC defer-free 缓冲、增量 GC 统计、RC/GC 统计 ×14。
+> - 验证：套件 **618-0**、difftest **561-0**、check_size/win64_target/avx512_vect/mn_skeleton PASS；
+>   **全量 ASan 618 ran ok / 0 报告**；TOTAL 1:37.69。
+
 ## [0.832] - 2026-11-29
 
 > **P2 第 3 步续：增量 GC 的统计计数器（`gc_incr_calls`/`gc_incr_objs`/`gc_incr_ms`）TLS 化；
