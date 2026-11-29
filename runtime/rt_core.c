@@ -771,8 +771,8 @@ static void str_pool_put(PyAdamasRc* h) {
 /* 列表结构体 freelist：PyAdamasList 固定 32 字节，单独一档。data 缓冲
    由 rt_list.c 的 list_buf_pool 管理。 */
 #define LIST_POOL_MAX 64
-static PyAdamasRc* list_pool;
-static int list_pool_count;
+static __thread PyAdamasRc* list_pool;
+static __thread int list_pool_count;
 
 /* ── dict 对象池 ───────────────────────────────────────────────
  *
@@ -799,9 +799,9 @@ typedef struct {
     int32_t* index;
     int32_t cap, icap;
 } DictPoolNode;
-static DictPoolNode dict_pool[DICT_POOL_MAX];
-static int dict_pool_count;
-static DictPoolNode dict_last_got;
+static __thread DictPoolNode dict_pool[DICT_POOL_MAX];
+static __thread int dict_pool_count;
+static __thread DictPoolNode dict_last_got;
 
 static PA_DBG_UNUSED PyAdamasRc* dict_pool_get(void) {
     if (!dict_pool_count) return NULL;
@@ -863,8 +863,8 @@ static PA_DBG_UNUSED PyAdamasRc* list_pool_get(void) {
    每算一次就要一个盒。盒子无出边、大小固定，回收时挂 freelist，复用
    时由 rc_alloc_core 重新 rc_link/rc_index_put（与 list/dict 池同款）。 */
 #define FLOAT_BOX_POOL_MAX 1024
-static PyAdamasRc* float_box_pool;
-static int float_box_pool_count;
+static __thread PyAdamasRc* float_box_pool;
+static __thread int float_box_pool_count;
 
 static PA_DBG_UNUSED PyAdamasRc* float_box_pool_get(void) {
     PyAdamasRc* h = float_box_pool;

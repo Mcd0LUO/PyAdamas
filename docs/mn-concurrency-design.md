@@ -183,3 +183,9 @@ pa_diag_rc_on 1、pa_gc_phase_fast 1）与 `backend/inline_containers.cpp`（pa_
 2. 移除 GIL（或改成可并发执行段）；
 3. 那时才需要把 codegen 对上述 5 个符号的访问改成「当前 M 上下文」寻址（共 16 处，集中在两个文件）。
 
+### P2 第 3 步进展（0.829）
+
+- `rt_core.c` 的 free-list 池（`list_pool`/`list_pool_count`、`dict_pool`/`dict_pool_count`/`dict_last_got`、
+  `float_box_pool`/`float_box_pool_count`）已 TLS 化：每 M 各自复用，GIL 下语义不变；
+- 验证：套件 618-0 + 全量 ASan 618 例零报告；M=8 mn_stress 40 次无失败；
+- 下一步：GC 标记/增量状态（需保留跨 M 共享）与 leaf page 池按「停世界 + per-M 缓存」推进。

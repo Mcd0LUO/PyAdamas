@@ -6,6 +6,17 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.829] - 2026-11-29
+
+> **P2 第 3 步首个运行期改动：`rt_core.c` 的三个 free-list 池全部 TLS 化（list/dict/float-box），
+> 为 per-M 堆做铺垫；M=1 语义不变、全量 ASan 618 例零报告。**
+>
+> - 改动：`list_pool`/`list_pool_count`、`dict_pool`/`dict_pool_count`/`dict_last_got`、
+>   `float_box_pool`/`float_box_pool_count` → `static __thread`（共 7 个；均为 rt_core.c 私有，无
+>   跨文件引用）。每个执行线程（M）拥有自己的复用链表，GIL 下正确性不变，互不干扰。
+> - 验证：套件 **618-0**、difftest **561-0**、check_size/win64_target/avx512_vect/mn_skeleton PASS、
+>   M=8 mn_stress 40 次无失败；**全量 ASan 套件 618 ran ok、零报告**。TOTAL 1:38.07。
+
 ## [0.828] - 2026-11-29
 
 > **全量 ASan 套件（618 例）零报告：`PYADAMAS_TEST_ASAN=1 bash tests/run_tests.sh build/lead
