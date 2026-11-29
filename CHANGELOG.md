@@ -6,6 +6,23 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.844] - 2026-11-29
+
+> **A+B 第一步实测：borrow 来源放宽到 ListSlice/ListCopy/StrToList/DictKeys（含 fresh 值 RcInc 白名单）
+> —— 合成用例 −48.8%% 指令，但 `bench/daily` 聚合 ±0%%，已回退、不改默认行为。**
+>
+> - 实现（已回退）：`validate_slot_root` 接受 `ListSlice/ListCopy/StrToList/DictKeys` 作为
+>   fresh 容器来源；`walk_uses` 允许 fresh 值的 `RcInc`（槽 store 的 retain）。
+> - 合成验证：函数内 `row = xs[1:]`（只赋值一次）+ 循环里 `a = row[0]`，指令数
+>   **1 558 746 → 798 710（−48.8%%）**，输出一致；说明「借用元素」的机制本身有效。
+> - 回归验证（flag-on）：套件 **618 ran ok**、difftest **561-0**、ASan 借用钉子沿用。
+> - 真实语料：`bench/daily` 23 案聚合指令 **519 438 410 → 519 471 806（+0.006%%，噪声）**、
+>   墙钟 255 → 252ms；b1_log_parse +0.26%%、b3_template +0.44%%、b5_re_extract +0.13%%、
+>   d6_rec_memo +0.7%% 轻微回退，c1_ledger −0.2%%、c5_csv_clean −1.4%% 改善，净值为零。
+> - 结论：真实代码里「只赋值一次的 fresh 切片根」太少，**保持不做**；下一步转向 B（`rc==1` 原地复用）
+>   与函数内临时 deferred RC（`str_build`/`queue_sim` 的 churn 不在借用覆盖范围）。
+> - 本轮最终无代码改动（borrow.cpp 已 `git checkout` 回退），数据归档到 `docs/borrow-loop-design.md` §7。
+
 ## [0.843] - 2026-11-29
 
 > **PoC-1：RC 成本量化（18 基准 + 微基准），结论：不弃 RC，改为扩大 RC 消除覆盖（Perceus 式）。**

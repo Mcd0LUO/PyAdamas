@@ -184,7 +184,14 @@ fresh-local/异常/内联形态。
 - 可扩展方向（本轮不做，风险/收益比不划算）：
   1. 新分配来源扩展到 ListSlice/StrToList/DictKeys 等「运行时必返回新
      容器」的 RtFn（c1_ledger main 的 row 借用可命中，但只有 800 对，
-     收益微小，徒增信任面）。
+     收益微小，徒增信任面）。**0.844 已实测并回退**：把来源放宽到
+     ListSlice/ListCopy/StrToList/DictKeys、并允许 fresh 值只用 RcInc
+     的槽 store（否则 root 校验会拒绝），合成用例（函数内 `row = xs[1:]`
+     只赋值一次、循环里 `a = row[0]`）指令数 **−48.8%%**（1 558 746 →
+     798 710）；但 bench/daily 23 案聚合 **±0%（519.4M → 519.5M 指令，
+     255 → 252ms）**，且 b1/b3/b5/d6 等既有命中案轻微回退（+0.1~0.7%%）。
+     结论：真实语料里「只赋值一次的 fresh 切片根」太少，收益被局部
+     codegen 波动吃掉，**保持不做**。
   2. unknown 槽（RcIncUnknown/RcDecUnknown 形状）——注册表探针语义下
      守恒论证同样成立，但 unknown 域历史洞多（0.323/0.327），不碰。
   3. dict/set 根（DictGet/DictKeyAt 借用）——需「键不被替换/删除」的
