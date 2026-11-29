@@ -6,6 +6,16 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.802] - 2026-11-29
+
+> **模块化第二十二批：`syntax/expr.cpp` 拆出 `expr_fstring.cpp`（f-string 解析），965 → 727 行。**
+>
+> - `Parser::parse_fstring` 与 `parse_fstring_expr`（238 行）搬到 `src/syntax/expr_fstring.cpp`；
+>   `expr.cpp` 保留括号/列表推导/字典集合/comp-for/目标列表等解析。
+> - 纯搬迁、无行为改动；CMake 注册新文件。
+> - 验证：套件 616-0、difftest 559-0、check_size/win64_target/avx512_vect PASS、mn_skeleton PASS；
+>   TOTAL 1:36.17。
+
 ## [0.801] - 2026-11-29
 
 > **模块化第二十一批：`backend/regalloc.cpp` 拆出 `regalloc_report.cpp`（槽区间/精度报告/线性扫描池），

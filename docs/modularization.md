@@ -502,3 +502,11 @@ expr_ops 与 compare_ops 共用）；`stmt_forms.cpp` 的 import/cimport 语句�
 | `src/backend/regalloc.cpp` | 903 | `regalloc_report.cpp`（225 行：slot_range_has_call/report_interval_precision/linear_scan_pool） | **697** |
 
 纯搬迁、无行为改动。
+
+## 6.31 0.802 拆分：syntax/expr.cpp → expr_fstring.cpp
+
+| 原文件 | 拆分前 | 拆出 | 拆分后 |
+|---|---|---|---|
+| `src/syntax/expr.cpp` | 965 | `expr_fstring.cpp`（238 行：parse_fstring/parse_fstring_expr） | **727** |
+
+纯搬迁、无行为改动。

@@ -50,6 +50,7 @@ set(PYADAMAS_SOURCES
   src/syntax/stmt.cpp
   src/syntax/func.cpp
   src/syntax/expr.cpp
+            src/syntax/expr_fstring.cpp
   src/syntax/match.cpp
   src/typecheck/typecheck.cpp
             src/typecheck/typecheck_sig.cpp
