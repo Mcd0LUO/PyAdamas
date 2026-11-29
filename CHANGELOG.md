@@ -6,6 +6,21 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.845] - 2026-11-29
+
+> **B1 首轮试探：`s = s + t` 唯一所有者原地追加——运行时函数 + IR 窗口骨架写通，
+> 但重写未生效；按纪律全部回退，只留设计与实测 IR 形状。**
+>
+> - 关键发现（实测，非猜测）：降级完成时的形状比 opt 后多一对 `pa_rc_temp` + `pa_rc_temp_take`
+>   （push 后立刻 take，净零），共 **8 条**；只按 opt 后的 6 条窗口写匹配会漏（0.845 第一版
+>   就是这么漏的）。
+> - 另发现 `finalize_borrow_slots` 在 `borrow_opt` 关闭时早退，独立门控的遍必须挪到早退之前。
+> - 已回退：`rt_core.c` 的 `str_alloc_raw_cap`/`pa_str_iadd_slot`、`RtFn::StrAddSlot`、
+>   `lower/str_iadd.cpp`、CMake 注册、`finalize_borrow_slots` 调用点；工作区干净、构建通过。
+> - 新增 [docs/str-iadd-design.md](str-iadd-design.md)：真实 IR 形状、运行时契约（inline 字符区 +
+>   rc==1 + 头 `size` 容量；慢路径 2x+16 增长余量；消费旧引用）、下一轮实现清单与验证要求。
+> - 下一步：按清单实现并用合成用例 + `b4_wordfreq` + 全量 ASan 验证；净值 ≤0 则回退。
+
 ## [0.844] - 2026-11-29
 
 > **A+B 第一步实测：borrow 来源放宽到 ListSlice/ListCopy/StrToList/DictKeys（含 fresh 值 RcInc 白名单）
