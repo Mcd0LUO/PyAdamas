@@ -1,0 +1,110 @@
+# quick 闸门用例集（0.867）：报告/日常合并只跑这一份；--full 跑全量。
+# 规则：
+#   * 这里列 tests/run 下的文件名（支持 shell glob）；未列出的只在 --full 跑；
+#   * fail / strict / modules 在 quick 里始终全跑（编译快、契约回归价值高）；
+#   * 新增回归用例优先加进本文件（或让它命中下面的 glob）。
+
+# —— 核心语法/语义 ——
+01_basics.py
+02_control.py
+03_functions.py
+04_containers.py
+05_strings.py
+06_operators.py
+07_coerce.py
+08_regalloc.py
+09_class.py
+10_rc.py
+11_closure.py
+12_lambda.py
+13_gc.py
+18_starargs.py
+21_decorator.py
+23_generator.py
+24_async.py
+26_async_lang.py
+29_async_comp.py
+31_asyncgen_proto.py
+41_decorators.py
+53_json.py
+66_genexpr.py
+77_functools_misc.py
+90_functools_final.py
+95_method_decorator.py
+97_cimport.py
+505_comprehensions_scope.py
+509_rc_lifecycle.py
+520_alloc_churn.py
+536_contextlib_accept.py
+bound_method.py
+decorator_l2.py
+desugar_genexp_decorator.py
+
+# —— float / unknown 域（0.864/0.866 类回归重点）——
+*float*.py
+100_linalg.py
+182_dynamic_call_float.py
+247_unknown_float_tag.py
+453_closure_float_return.py
+482_try_float_slot.py
+492_int_float_overflow.py
+498_unknown_dunder_eq.py
+499_dunder_dispatch.py
+
+# —— 类/装饰器/生成器/异步 ——
+101_dunder_item.py
+121_decorated_dunder.py
+126_decorated_slots.py
+127_bound_method.py
+131_async_aiter.py
+132_dunder_edges.py
+136_async_queue_float.py
+137_unknown_method_decorator.py
+139_class_decorator.py
+176_unary_dunder.py
+265_object_slot_upgrade.py
+266_p3_gen_tag.py
+281_gc_incr_gen_slots.py
+302_inline_gen_frames.py
+307_borrow_gen.py
+340_exc_class_value.py
+351_dataclass.py
+435_async_with_exception.py
+497_class_semantics.py
+508_decorators_property.py
+
+# —— cimport / struct / ABI ——
+101_cimport_struct.py
+102_struct.py
+108_structabi.py
+112_callbacks.py
+113_qsort.py
+181_cimport_codepoint.py
+215_c_float32.py
+324_struct.py
+368_cimport_fixed_width.py
+525_cimport_pysyntax.py
+
+# —— stdlib 代表 ——
+105_stdlib_logging_stats.py
+141_stdlib_pathlib_extra.py
+143_datetime_timedelta.py
+145_collections_deque.py
+166_stdlib_collections_abc.py
+175_functools_ext.py
+232_json_hard.py
+234_re_opt.py
+246_unknown_rc_re_empty.py
+432_re_fullmatch_alternation.py
+517_json_dynamic.py
+545_logging_accept.py
+
+# —— 并发/隔离/跨模块回归（glob 覆盖新增用例）——
+*isolate*.py
+mn_*.py
+*list_suffix*.py
+*str_iadd*.py
+*vthread*.py
+*chan*.py
+*drain*.py
+net_*.py

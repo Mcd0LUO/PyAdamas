@@ -23,6 +23,7 @@ cd "$ROOT" || exit 1
 
 JOBS=${PYADAMAS_TEST_JOBS:-$(nproc 2>/dev/null || echo 4)}
 FILTER=${PYADAMAS_TEST_FILTER:-}
+TEST_LIST=${PYADAMAS_TEST_LIST:-}   # 0.867：quick 闸门的 run 子集清单
 VERIFY_ENV=""
 ASAN=${PYADAMAS_TEST_ASAN:-0}
 # IR 校验模式：每个用例编译时打开 PYADAMAS_VERIFY_IR，任何不变量违规都会
@@ -54,6 +55,19 @@ match() {
         $FILTER) return 0 ;;
         *) return 1 ;;
     esac
+}
+
+# 0.867：quick 闸门的 run 子集（tests/gate/quick.list）。fail/strict/modules 不看这个文件。
+match_quick() {
+    match "$1" || return 1
+    [ -z "$TEST_LIST" ] && return 0
+    local base hit=1 pat
+    base=$(basename "$1")
+    while IFS= read -r pat; do
+        case "$pat" in ''|'#'*) continue ;; esac
+        case "$base" in $pat) hit=0; break ;; esac
+    done < "$TEST_LIST"
+    return $hit
 }
 
 # 依赖 OpenBLAS 的用例；库不存在时跳过而不是判失败。
@@ -204,7 +218,7 @@ cleanup_logs() { rm -rf "$logdir"; }
 trap cleanup_logs EXIT INT TERM
 
 for f in tests/run/*.py; do
-    match "$f" || continue
+    match_quick "$f" || continue
     need_blas "$f" || continue
     ( run_test "$f" ) &
     while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do
@@ -214,7 +228,7 @@ done
 wait
 
 for f in tests/run/*.py; do
-    match "$f" || continue
+    match_quick "$f" || continue
     name=$(basename "$f")
     printf '  %-28s ' "$name"
     if ! need_blas "$f"; then

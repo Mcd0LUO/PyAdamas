@@ -40,6 +40,8 @@ FAIL_PCT=${CHECKALL_FAIL_PCT:-5}
 PERF_REPS=${CHECKALL_PERF_REPS:-3}
 JOBS_RAW=${PYADAMAS_TEST_JOBS:-}
 MODE=full
+# 0.867：quick 闸门的 run 子集（fail/strict/modules 仍全跑）；--full 不设。
+GATE_LIST=""
 WRITE_BASELINE=0
 SKIP_BUILD=0
 STRICT_GIT=${CHECKALL_STRICT_GIT:-0}
@@ -284,12 +286,17 @@ gate_suite() {
     echo "──── [2] 测试套件（PYADAMAS_TEST_JOBS=$JOBS，build dir=$BUILD_DIR，ASan=$ASAN）────"
     [ "$ASAN" -eq 1 ] && echo "  警告：显式 ASan 模式，仅用于 runtime 内存路径改动；建议配合 PYADAMAS_TEST_FILTER。"
     mkdir -p "$BUILD_DIR"
-    env $asan_env PYADAMAS_TEST_JOBS="$JOBS" bash "$ROOT/tests/run_tests.sh" "$BUILD_DIR" "$BIN" 2>&1 | tee "$logfile"
+    local list_env=""
+    if [ "$MODE" = "quick" ] && [ -f "$ROOT/tests/gate/quick.list" ]; then
+        list_env="PYADAMAS_TEST_LIST=$ROOT/tests/gate/quick.list"
+        echo "  quick 子集：tests/gate/quick.list（未列出的 run 用例只在 --full 跑）"
+    fi
+    env $asan_env $list_env PYADAMAS_TEST_JOBS="$JOBS" bash "$ROOT/tests/run_tests.sh" "$BUILD_DIR" "$BIN" 2>&1 | tee "$logfile"
     rc=${PIPESTATUS[0]}
     local passed failed
     passed=$(grep -c 'ran ok' "$logfile" || true)
     failed=$(grep -cE 'FAILED|OUTPUT DIFF|MISSING RESULT|WRONG:|MISSED|COMPILED|NOT MARKED|CACHE MISS|SECOND RUN' "$logfile" || true)
-    record "suite" "$(timer_end "$t0")" "$rc" "$passed ran ok / $failed 失败" "PYADAMAS_TEST_JOBS=$JOBS $asan_env bash tests/run_tests.sh $BUILD_DIR $BIN"
+    record "suite" "$(timer_end "$t0")" "$rc" "$passed ran ok / $failed 失败" "PYADAMAS_TEST_JOBS=$JOBS $asan_env $list_env bash tests/run_tests.sh $BUILD_DIR $BIN"
     # 失败时**直接把用例名打出来**：summary 只有总数，翻几百行 "ran ok" 找那一行太费劲。
     if [ "$rc" -ne 0 ] || [ "$failed" -gt 0 ]; then
         echo "  ── 失败用例 ──"
@@ -307,7 +314,11 @@ gate_difftest() {
     t0=$(timer_start)
     echo "──── [3] difftest（独占 flock，JOBS=$JOBS）────"
     if command -v flock >/dev/null 2>&1; then
-        PYADAMAS_TEST_JOBS="$JOBS" flock /tmp/pyadamas-difftest.lock \
+        local dlist_env=""
+        if [ "$MODE" = "quick" ] && [ -f "$ROOT/tests/gate/quick.list" ]; then
+            dlist_env="PYADAMAS_TEST_LIST=$ROOT/tests/gate/quick.list"
+        fi
+        env PYADAMAS_TEST_JOBS="$JOBS" $dlist_env flock /tmp/pyadamas-difftest.lock \
             bash "$ROOT/tools/difftest.sh" "$BIN" 2>&1 | tee "$logfile"
         rc=${PIPESTATUS[0]}
     else

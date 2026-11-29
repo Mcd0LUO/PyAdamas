@@ -13,6 +13,7 @@ cd "$ROOT" || exit 1
 PY=${1:-build/dev/pyadamas}
 JOBS=${PYADAMAS_TEST_JOBS:-$(nproc 2>/dev/null || echo 4)}
 FILTER=${PYADAMAS_TEST_FILTER:-}
+TEST_LIST=${PYADAMAS_TEST_LIST:-}   # 0.867：quick 闸门清单
 
 match() {
     [ -z "$FILTER" ] && return 0
@@ -20,6 +21,19 @@ match() {
         $FILTER) return 0 ;;
         *) return 1 ;;
     esac
+}
+
+# 0.867：quick 闸门子集（tests/gate/quick.list，同 run_tests.sh 口径）。
+match_quick() {
+    match "$1" || return 1
+    [ -z "$TEST_LIST" ] && return 0
+    local base hit=1 pat
+    base=$(basename "$1")
+    while IFS= read -r pat; do
+        case "$pat" in ''|'#'*) continue ;; esac
+        case "$base" in $pat) hit=0; break ;; esac
+    done < "$TEST_LIST"
+    return $hit
 }
 
 # 每个用例一个独立的临时目录：并行时不能共用 /tmp/dt0 /tmp/dt2。
@@ -93,7 +107,7 @@ for f in tests/run/*.py; do
     # 180_codepoint_perf 打印 wall-clock 时间，-O0/-O2 计时天然不同，不适合
     # 做输出比对。233_json_perf 只钉正确性（不打印时间），参与差分。
 case "$name" in f[0-9]*) continue ;; 180_codepoint_perf) continue ;; esac
-    match "$f" || continue
+    match_quick "$f" || continue
     i=$((i+1))
     printf '%s\t%s\n' "$i" "$f" >> "$LIST"
 done

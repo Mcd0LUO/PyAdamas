@@ -9,6 +9,21 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.867] - 2026-11-30
+
+> **测试体系分层：`--quick` 只跑 `tests/gate/quick.list` 子集（run 567→178），fail/strict/modules
+> 仍全跑；`--full` 跑全量。新增 `tools/test_audit.sh` 审计冗余。quick 闸门 93s→60s。**
+>
+> - `tests/run_tests.sh` / `tools/difftest.sh` 支持 `PYADAMAS_TEST_LIST`（一行一个 run 文件名，支持
+>   glob 与 `#` 注释）；`checkall.sh --quick` 传入清单，`--full` 不设。
+> - `tests/gate/quick.list`：核心语法/float/类/生成器/异步/cimport/struct/stdlib 代表 + 全部
+>   并发/隔离/跨模块 glob 回归；实测 quick suite **178 用例 33.5s**（全量 567/49s），difftest
+>   **118 用例 14.5s**（全量 566/32s）。
+> - `tools/test_audit.sh`：规模统计、跨目录同名、未进 quick 的数量、`--hash` 近重复分组，给后续
+>   「删/合并冗余用例」提供依据（当前 449/567 只在 --full 跑）。
+> - 验证：`bash tools/checkall.sh --quick` 全 PASS（suite 178-0、difftest 118-0、check_size、
+>   win64/wine、avx512、mn_skeleton、隔离负载），总耗时 **1:00.39**（此前约 1:33）。
+
 ## [0.866] - 2026-11-30
 
 > **BUG_XMOD_CONTAINER 响应：未知接收者方法调用的诊断改为可执行提示（标注 / isinstance），并补

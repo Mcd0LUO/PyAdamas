@@ -204,3 +204,17 @@ bash tools/checkall.sh --write-baseline
 `net_vthread` / `net_udp_vthread` / `310_borrow_vthread` / `228_vthread_drain` / `mn_stress` /
 `net_wait` / `net_udp_edge` / `net_getpeername` / `net_getsockname`：每例在 M=3 与 M=8 下与 M=1 输出逐字节一致
 （M=8 每例至多两次尝试，吸收残余偶发；0.776 后默认路径长跑 0/300）。
+
+## 0.867：gate 分层（quick 子集 / full 全量）
+
+`bash tools/checkall.sh --quick` 不再跑整个 `tests/run`，只跑 `tests/gate/quick.list` 里列出的
+用例；`fail/`、`strict/`、多模块用例仍全跑（编译快、契约回归价值高）。`--full` 不设清单，跑全量。
+
+- 清单口径：`tests/gate/quick.list` 一行一个 `tests/run` 文件名（支持 shell glob，`#` 注释）；
+- 实现：`tests/run_tests.sh` 与 `tools/difftest.sh` 都读 `PYADAMAS_TEST_LIST`（quick 由
+  `checkall.sh` 传入），未列出的 run 用例只在 `--full` 跑；
+- 新增回归用例优先加进 `quick.list`（或直接命中已有 glob），否则只在 `--full` 出现；
+- 实测（本机，-j8）：quick suite **178** 用例 **33.6s**（全量 567/49s）、quick difftest **118** 用例
+  **12.9s**（全量 566/32s），quick 闸门总计约 **55s**（此前约 93s）；
+- 后续（M1+ 契约改造）会按 `--full` 逐轮清点冗余用例，删除/合并只保语义覆盖：先跑
+  `tools/test_audit.sh` 看近重复与未覆盖清单。
