@@ -266,3 +266,25 @@ temp 栈是「执行中 vthread」的状态；P1 由 GIL 保证同一时刻只�
 验证：默认闸门 `--quick` **全 PASS**（suite 620-0、difftest 563-0、win64/wine 12 例、mn_skeleton）；
 `--perf` 基线 **warn=0 fail=0**（M=1 指令数不变）；`PYADAMAS_VT_M=8` `mn_stress` **40/40**；
 全量 ASan **620 ran ok / 0 报告**。
+
+### P2 第 6 步进展（0.853）：异常帧顶与 list 内联池 TLS 化
+
+又一批 codegen 直接引用的 per-M 全局改成 `PA_MT_TLS`（Linux `__thread`；Win32 仍普通全局，
+生成代码按 `%rip`，win64 闸门不变）：
+
+- `pa_frame_top`（异常帧链顶，`rt_exc.c` 定义）：每 M 一份；`vt_save_globals/vt_load_globals`
+  本来就按 vthread 保存/恢复它，语义不变。生成代码 3 处（`block.cpp` 2、`regalloc.cpp` 1）改走
+  `tls_sym()` → `%fs:pa_frame_top@tpoff`；
+- `pa_list_inline_pool` / `pa_list_inline_pool_count`（list 内联头块 freelist）：每 M 各自的缓存；
+  生成代码 3 处（`inline_containers.cpp`）改走 TLS；
+- `tls_sym()` 提升为 backend 公共助手（`backend/impl.h` 声明、`backend/call_rc.cpp` 定义）：
+  SysV → `%fs:sym@tpoff`，Win64 → 原 `sym(%rip)`。
+
+两个坑（都已修）：
+1. `PA_MT_TLS` 宏必须在头文件里**先于第一次使用**定义（inline pool 的 extern 在 515 行、宏原本在 816 行，
+   Win64 构建先炸）；
+2. `tls_sym` 定义必须放在 `namespace pyadamas` 内（第一次放在 include 之后、namespace 外，
+   链接期 `undefined reference to pyadamas::tls_sym`）。
+
+验证：`checkall --quick` **全 PASS**（suite 620-0、difftest 563-0、win64+COFF+PE32+/wine 12 例、mn_skeleton）；
+`--perf` **warn=0 fail=0**；M=8 `mn_stress` **40/40**；全量 ASan **620 ran ok / 0 报告**。

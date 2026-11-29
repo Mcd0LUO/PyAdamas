@@ -918,8 +918,8 @@ static void list_pool_put(PyAdamasRc* h) {
 #define LIST_INLINE_POOL_MAX 512
 /* 导出给生成代码：kind-0 元组分配内联快路径直接弹这个池（0.280）。
    不变量见 rc_alloc_core：池块的 dtor/release/kind/size 恒定。 */
-PyAdamasRc* pa_list_inline_pool;
-int pa_list_inline_pool_count;
+PA_MT_TLS PyAdamasRc* pa_list_inline_pool;
+PA_MT_TLS int pa_list_inline_pool_count;
 
 static PA_DBG_UNUSED PyAdamasRc* list_inline_pool_get(void) {
     PyAdamasRc* h = pa_list_inline_pool;
@@ -2329,9 +2329,9 @@ void pa_rc_dec_heap_batch(int64_t* vals, int64_t n) {
 /* 0.852（P2）：temp 栈是「执行中 vthread」的状态；P1 由 GIL 保证同一时刻只有一个 M 跑用户代码，
    做成 __thread 后每 M 各一份，切换 vthread 时仍由 vt_save_globals/vt_load_globals 搬进搬出。
     M=1 语义不变。 */
-PA_TEMP_TLS void** temp_stack;
-PA_TEMP_TLS int64_t temp_len;
-PA_TEMP_TLS int64_t temp_cap;
+PA_MT_TLS void** temp_stack;
+PA_MT_TLS int64_t temp_len;
+PA_MT_TLS int64_t temp_cap;
 
 int64_t pa_rc_mark(void) { return temp_len; }
 

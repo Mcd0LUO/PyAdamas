@@ -191,6 +191,11 @@ inline std::string asm_escape(const std::string& s) {
     return out;
 }
 
+// 0.852/0.853（P2）：运行时 per-M 全局的访问形式。SysV x86-64 用 initial-exec TLS
+// （%fs:sym@tpoff，一条指令）；Win64 目标暂不支持 M:N，仍用原全局 %rip，
+// 保证 win64_target 闸门的 mingw 汇编路径不变。定义在 backend/call_rc.cpp。
+std::string tls_sym(const char* name);
+
 class AsmGen : public EmitSink, public ValueQuery, public SlotQuery {
     // 过渡期：VectPlanner 需要 op_imm / op_reg 这两个纯操作数工厂（它们是
     // AsmGen 的私有 static）。阶段 3 完成后应把这两个工厂挪到 backend/mach_instr.h

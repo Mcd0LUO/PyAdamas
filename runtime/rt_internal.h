@@ -14,6 +14,15 @@
 #include <string.h>
 #include <time.h>
 
+/* 0.852/0.853（P2）：per-M 全局的条件化 TLS 标记。Win32 构建保持普通全局——
+   mingw/COFF 的 TLS 模型不同，且 Windows 运行期不支持 vthread（生成代码按 %rip 访问）。 */
+#if defined(_WIN32)
+#define PA_MT_TLS
+#else
+#define PA_MT_TLS __thread
+#endif
+#define PA_TEMP_TLS PA_MT_TLS
+
 /* ── 平台适配层 ───────────────────────────────────────────────
    Windows 与 POSIX 的差异集中在少数几个调用上，全部在这里一次性抹平，
    避免散落到各 .c 里。目前覆盖：轮询、目录创建、路径规范化、处理器个数、
@@ -512,8 +521,8 @@ static inline void (*pa_rc_release_of(const PyAdamasRc* h))(void*) {
 #define PYADAMAS_RC_IMMORTAL ((uint32_t)0x80000000u)
 #define PYADAMAS_RC_HDR ((int64_t)sizeof(PyAdamasRc))
 /* 内联池头/计数：导出给生成代码的元组分配快路径（0.280）。 */
-extern PyAdamasRc* pa_list_inline_pool;
-extern int pa_list_inline_pool_count;
+extern PA_MT_TLS PyAdamasRc* pa_list_inline_pool;
+extern PA_MT_TLS int pa_list_inline_pool_count;
 _Static_assert(sizeof(PyAdamasRc) == 32, "codegen literal headers must match PyAdamasRc size");
 
 #define PYADAMAS_GC_THRESHOLD (2 * 1024 * 1024)
@@ -810,14 +819,9 @@ extern size_t rc_index_fill;
 extern size_t rc_index_live;
 /* 0.852：见 rt_core.c —— 每 M 一份（P2 前置）。Win32 构建保持普通全局：mingw/COFF 的
    TLS 模型不同，且 Windows 运行期不支持 vthread（生成代码仍按 %rip 访问）。 */
-#if defined(_WIN32)
-#define PA_TEMP_TLS
-#else
-#define PA_TEMP_TLS __thread
-#endif
-extern PA_TEMP_TLS void** temp_stack;
-extern PA_TEMP_TLS int64_t temp_len;
-extern PA_TEMP_TLS int64_t temp_cap;
+extern PA_MT_TLS void** temp_stack;
+extern PA_MT_TLS int64_t temp_len;
+extern PA_MT_TLS int64_t temp_cap;
 extern PyAdamasHandler* handler_top;
 /* gen_run 每次 resume 都要设/清 handler 归属，做成内联写全局，避免跨 TU 调用。 */
 extern void* pa_gen_owner;
@@ -835,7 +839,7 @@ void pa_diag_check_use(void* p, const char* what);
 void pa_exc_trace_alloc(PyAdamasException* e);
 void pa_exc_trace_move(PyAdamasException* e, const char* what, void* where);
 void pa_exc_trace_free(PyAdamasException* e);
-extern PyAdamasFrame* pa_frame_top;
+extern PA_MT_TLS PyAdamasFrame* pa_frame_top;
 /* 异常 longjmp 前调用：释放 target 之上（更内层）所有帧里的堆槽引用。 */
 void pa_frame_unwind(PyAdamasFrame* target);
 /* 表驱动展开（Z2 方案 G）：释放帧链上所有「cfa <= target_cfa」的记录——

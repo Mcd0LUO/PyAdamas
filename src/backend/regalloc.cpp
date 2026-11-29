@@ -38,7 +38,7 @@ void AsmGen::emit_epilogue() {
         // 先弹帧记录再退栈：记录本身在局部区底部，%rcx 此时是自由的。
         if (frame_rec_) {
             emit2(MOp::kMovq, rec_mem(0), kRcx);
-            line("movq %rcx, pa_frame_top(%rip)");
+            line("movq %rcx, " + tls_sym("pa_frame_top"));
         }
         if (frame_.pad > 0) {
             emit_imm(MOp::kAddq, frame_.pad, kRsp);

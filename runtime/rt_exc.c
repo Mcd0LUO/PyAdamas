@@ -7,7 +7,7 @@
    全局异常后 longjmp 到最内层 setjmp 点。记录本身用 malloc，不参与
    RC/GC；被跳过的普通函数帧由 pa_frame_unwind 按帧记录释放局部引用。 */
 PyAdamasHandler* handler_top;
-PyAdamasFrame* pa_frame_top;
+PA_MT_TLS PyAdamasFrame* pa_frame_top;
 PyAdamasException* pending_exc;
 PyAdamasException* current_exc;
 PyAdamasExcSave* exc_save_top;

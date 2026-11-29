@@ -452,7 +452,7 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
             // 展开时按地址读最新值即可；正常返回由 emit_epilogue 弹栈。
             if (rec_words > 0) {
                 frame_rec_ = true;
-                line("movq pa_frame_top(%rip), %rax");
+                line("movq " + tls_sym("pa_frame_top") + ", %rax");
                 emit2(MOp::kMovq, kRax, rec_mem(0));
                 emit_imm(MOp::kMovq, static_cast<int64_t>(rec_entries), rec_mem(1));
                 if (frame_.scan_words > 0) {
@@ -489,7 +489,7 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
                 emit2(MOp::kLeaq, op_mem(kRsp, frame_.bytes + 8), kRax);
                 emit2(MOp::kMovq, kRax, rec_mem(5));
                 emit2(MOp::kLeaq, rec_mem(0), kRax);
-                line("movq %rax, pa_frame_top(%rip)");
+                line("movq %rax, " + tls_sym("pa_frame_top"));
             }
         }
 

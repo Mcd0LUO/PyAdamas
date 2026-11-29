@@ -20,12 +20,12 @@ void AsmGen::gen_tuple_inline(const Inst& in) {
         emit_jmp("jne", slow);
         line("cmpl $0, pa_diag_rc_on(%rip)");
         emit_jmp("jne", slow);
-        line("movq pa_list_inline_pool(%rip), %rax");
+        line("movq " + tls_sym("pa_list_inline_pool") + ", %rax");
         line("testq %rax, %rax");
         emit_jmp("jz", slow);
         line("movq (%rax), %r10");
-        line("movq %r10, pa_list_inline_pool(%rip)");
-        line("decl pa_list_inline_pool_count(%rip)");
+        line("movq %r10, " + tls_sym("pa_list_inline_pool"));
+        line("decl " + tls_sym("pa_list_inline_pool_count"));
         // RC 头（0.695 起 32 字节）：next(+0)/prev(+8)/rc:u32(+16)/size:u32(+20)/
         // kind(+24)/marked(+25)=UNTRACKED(2)/pad(+26)/young_idx(+28)；payload 从 +32 起。
         line("movq $0, (%rax)");

@@ -6,6 +6,20 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.853] - 2026-11-29
+
+> **P2 第 6 步：`pa_frame_top` 与 `pa_list_inline_pool*` TLS 化（生成代码走 `%fs:...@tpoff`）；
+> 闸门全 PASS、perf warn=0、ASan 620-0、M=8 40/40。**
+>
+> - `PA_MT_TLS` 宏统一（Linux `__thread` / Win32 普通全局），宏已挪到头文件首次使用之前；
+> - `pa_frame_top`（异常帧链顶）：生成代码 3 处改 TLS 访问；vthread 切换本来就有 frame_top 保存/恢复，
+>   语义不变；`pa_list_inline_pool`/`_count`（list 内联头块池）：3 处生成代码改 TLS；
+> - `tls_sym()` 提升为 backend 公共助手（impl.h 声明、call_rc.cpp 定义，必须位于 namespace pyadamas
+>   内——第一次放在 namespace 外导致 undefined reference）；SysV → `%fs:`，Win64 → 原 `%rip`；
+> - 验证：`checkall --quick` 全 PASS（suite 620 ran ok、difftest 563-0、win64 asm+COFF+PE32+ 与 wine
+>   12 例、avx512、mn_skeleton）；`--perf` warn=0 fail=0；M=8 mn_stress 40/40；全量 ASan 620-0。
+> - 仍待：`pa_ptag_len/pa_ptag_in`（类型标签状态，各 15 处）、`pa_diag_rc_on`/`pa_gc_phase_fast`/
+>   `pa_rc_stats_on_fast`/`pa_gc_incr_mark_fast`/`gc_need_check`；之后 GC 核心状态等停世界协议。
 ## [0.852] - 2026-11-29
 
 > **P2 第 5 步：temp 栈 TLS 化 + 生成代码 TLS 访问（`%fs:...@tpoff`）；顺带修 win64 运行期
