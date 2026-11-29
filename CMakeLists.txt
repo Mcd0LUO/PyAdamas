@@ -158,6 +158,7 @@ src/opt/intloop.cpp
   src/opt/stats.cpp
   src/backend/codegen.cpp
   src/backend/regalloc.cpp
+            src/backend/regalloc_report.cpp
   src/backend/regalloc_scan.cpp
   src/backend/regalloc_temp.cpp
   src/backend/ra_opt.cpp

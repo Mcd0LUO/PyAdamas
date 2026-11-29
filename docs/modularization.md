@@ -494,3 +494,11 @@ expr_ops 与 compare_ops 共用）；`stmt_forms.cpp` 的 import/cimport 语句�
 | `src/lower/print.cpp` | 912 | `print_call.cpp`（229 行：`Lowerer::lower_print`） | **693** |
 
 纯搬迁、无行为改动。
+
+## 6.30 0.801 拆分：backend/regalloc.cpp → regalloc_report.cpp
+
+| 原文件 | 拆分前 | 拆出 | 拆分后 |
+|---|---|---|---|
+| `src/backend/regalloc.cpp` | 903 | `regalloc_report.cpp`（225 行：slot_range_has_call/report_interval_precision/linear_scan_pool） | **697** |
+
+纯搬迁、无行为改动。

@@ -6,6 +6,17 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.801] - 2026-11-29
+
+> **模块化第二十一批：`backend/regalloc.cpp` 拆出 `regalloc_report.cpp`（槽区间/精度报告/线性扫描池），
+> 903 → 697 行。**
+>
+> - `slot_range_has_call` / `report_interval_precision` / `linear_scan_pool`（225 行）搬到
+>   `src/backend/regalloc_report.cpp`；`regalloc.cpp` 保留帧布局、slot 分配、FP 槽 spill/reload 与活跃性构建。
+> - 纯搬迁、无行为改动；CMake 注册新文件。
+> - 验证：套件 616-0、difftest 559-0、check_size/win64_target/avx512_vect PASS、mn_skeleton PASS；
+>   TOTAL 1:37.32。
+
 ## [0.800] - 2026-11-29
 
 > **模块化第二十批：`lower/print.cpp` 拆出 `print_call.cpp`（print() 调用降级），912 → 693 行。**
