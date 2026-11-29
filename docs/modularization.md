@@ -510,3 +510,11 @@ expr_ops 与 compare_ops 共用）；`stmt_forms.cpp` 的 import/cimport 语句�
 | `src/syntax/expr.cpp` | 965 | `expr_fstring.cpp`（238 行：parse_fstring/parse_fstring_expr） | **727** |
 
 纯搬迁、无行为改动。
+
+## 6.32 0.803 拆分：backend/block.cpp → block_shim.cpp
+
+| 原文件 | 拆分前 | 拆出 | 拆分后 |
+|---|---|---|---|
+| `src/backend/block.cpp` | 940 | `block_shim.cpp`（159 行：single_use_in_block/is_deferable_const/invalidate_slot/emit_closure_shim） | **801** |
+
+纯搬迁、无行为改动。

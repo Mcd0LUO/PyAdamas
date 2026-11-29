@@ -164,6 +164,7 @@ src/opt/intloop.cpp
   src/backend/regalloc_temp.cpp
   src/backend/ra_opt.cpp
   src/backend/block.cpp
+            src/backend/block_shim.cpp
   src/backend/fuse.cpp
   src/backend/comment.cpp
   src/backend/ops.cpp
