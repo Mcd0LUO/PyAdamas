@@ -372,12 +372,12 @@ static int gc_incr_remaining;
  * 真正的标记/清扫发生在 gc_incr_step 里 —— 由分配点驱动，散布在程序
  * 各处，从未被计时。实测 bench_rc_gen 的 GC 成本是 12ms（GC 禁用对照），
  * 但 gcstats 只报 0.644ms，差 19 倍就是这个原因。 */
-static double gc_incr_ms;
+static __thread double gc_incr_ms;
 /* 逐函数计时（只在 PYADAMAS_PROF=1 时启用）。用 rdtsc 风格的轻量计数：
    clock_gettime 本身约 25ns，对被计时的短函数有干扰，所以只在显式开启时用。 */
 
 
-static int64_t gc_incr_calls, gc_incr_objs;
+static __thread int64_t gc_incr_calls, gc_incr_objs;
 static double gc_now_ms(void);
 static void gc_incr_finish(void);
 /* **0.705: defer frees of secondary buffers during marking (B plan, no lock).** */

@@ -6,6 +6,16 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.832] - 2026-11-29
+
+> **P2 第 3 步续：增量 GC 的统计计数器（`gc_incr_calls`/`gc_incr_objs`/`gc_incr_ms`）TLS 化；
+> 全量 ASan 618 例零报告。**
+>
+> - 三者只在增量标记内自增、并在同一执行线程内汇报，TLS 语义不变；M>1 时 `pa_alloc_stats`
+>   只统计执行收集的 M（诊断口径，已在文档标注）。
+> - 验证：套件 **618-0**、difftest **561-0**、check_size/win64_target/avx512_vect/mn_skeleton PASS；
+>   **全量 ASan 618 ran ok / 0 报告**；TOTAL 1:38.25。
+
 ## [0.831] - 2026-11-29
 
 > **P2 第 3 步续：GC 增量标记的 defer-free 缓冲 TLS 化（`gc_defer_buf`/`gc_defer_len`）；

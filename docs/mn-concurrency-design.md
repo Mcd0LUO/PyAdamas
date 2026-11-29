@@ -193,3 +193,6 @@ pa_diag_rc_on 1、pa_gc_phase_fast 1）与 `backend/inline_containers.cpp`（pa_
 
 - 0.831：`gc_defer_buf`/`gc_defer_len`（增量标记期间的 deferred free 缓冲）TLS 化；
   标记在 GIL 下由单 M 执行，缓冲随执行线程走语义不变；全量 ASan 618 例零报告。
+
+- 0.832：`gc_incr_calls`/`gc_incr_objs`/`gc_incr_ms`（增量 GC 统计计数器）TLS 化；
+  只在标记内自增并在同线程汇报；M>1 时 `pa_alloc_stats` 只统计执行收集的 M（诊断口径）。
