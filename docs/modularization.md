@@ -558,3 +558,19 @@ expr_ops 与 compare_ops 共用）；`stmt_forms.cpp` 的 import/cimport 语句�
 | `src/typecheck/stmt_forms.cpp` | 877 | `stmt_try.cpp`（202 行：stmt_try/stmt_with/stmt_raise/stmt_assert/stmt_delete） | **694** |
 
 纯搬迁、无行为改动。
+
+## 7.1 剩余大文件的拆分可行性盘点（0.809 实测）
+
+| 文件 | 行数 | 结论 |
+|---|---|---|
+| `opt/vect_planner_loop.cpp` | 1164 | **单函数** `VectPlanner::try_loop`，机械拆分不可行；需要先提炼子阶段（分类/发射/收尾）再拆。 |
+| `syntax/desugar.cpp` | 1051 | 单个匿名命名空间（33–1044）+ `desugar_lambdas`；helper 互相依赖，需先建 `desugar_internal.h`。 |
+| `opt/loop.cpp` | 1046 | 计划见 §7：先抽 `loop_internal.h` + `loop_cfg.cpp`。 |
+| `cimport/cdecl_parse.cpp` | 1000 | 匿名 helper（22–928）+ `cdecl_process`；helper 组内互相依赖，需 internal header。 |
+| `ir/module.cpp` | 966 | 匿名 `enc_*`/`dec_*` helper + 两个接口函数；需 internal header 才能拆 decode。 |
+| `typecheck/call_method.cpp` | 944 | 只剩 `method_call` 单函数。 |
+| `lower/borrow.cpp` | 923 | 匿名命名空间 89–916 + 一个入口；同上。 |
+| `opt/intloop_bce.cpp` | 911 | 匿名 IL 分析 helper 组 + 入口；同上。 |
+
+**0.809 试探结果**：先试 `ir/ir.cpp`（拆 `dump_ir`）失败——`dump_ir` 依赖文件内匿名 `ty_note`；再试 `lower/stmt_for.cpp`（拆 `lower_for_seq`）失败——依赖文件内 `can_destructure`/`is_countable`。两次均 `git checkout` 回退，未提交代码。
+结论：后续拆分优先选「无匿名命名空间/无文件内 helper 依赖」的文件；其余先补 internal header。

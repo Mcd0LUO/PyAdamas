@@ -6,6 +6,18 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.809] - 2026-11-29
+
+> **模块化融资盘点：剩余大文件两类（单函数 / 匿名 helper 组），两次拆分试探均因文件内 helper 依赖
+> 回退，记录在案；后续拆分先补 internal header。**
+>
+> - 试探 1：`ir/ir.cpp` 拆 `dump_ir` → 失败（依赖匿名 `ty_note`）；试探 2：`lower/stmt_for.cpp` 拆
+>   `lower_for_seq` → 失败（依赖 `can_destructure`/`is_countable`）。两次均 `git checkout` 回退。
+> - 盘点结论（`docs/modularization.md` §7.1）：单函数类（`vect_planner_loop` 的 `try_loop` 1164 行、
+>   `call_method` 的 `method_call`）需先提炼子阶段；匿名 helper 组类（`desugar`/`cdecl_parse`/
+>   `module.cpp`/`borrow`/`intloop_bce`）需先建 internal header。
+> - 本轮无代码改动（工作区仅文档变化）。
+
 ## [0.808] - 2026-11-29
 
 > **模块化第二十八批：`typecheck/stmt_forms.cpp` 拆出 `stmt_try.cpp`（try/with/raise/assert/delete），
