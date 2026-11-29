@@ -121,3 +121,8 @@ int 值域，level/name 直接透传（SOL_SOCKET/SO_*、IPPROTO_TCP/TCP_* 等�
 
 `getsockname_host(fd) -> str`：`getsockname(2)` + `inet_ntop(AF_INET)`，返回本端 IPv4 字符串（失败抛 OSError）。
 测试 `tests/run/net_getsockname.py`（bind/connect/accept 三种 fd）。
+
+## 附录：poll 等待的行为测试（0.824）
+
+`tests/run/net_wait.py`：非阻塞客户端 50ms 无数据 → `wait_readable` False；`wait_writable` True；
+对端写入后 `wait_readable` True 且能 `recv` 到数据。

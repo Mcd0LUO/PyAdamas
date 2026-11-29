@@ -6,6 +6,16 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.824] - 2026-11-29
+
+> **新增 `tests/run/net_wait.py`：`net.wait_readable`/`wait_writable` 的可判定行为测试。**
+>
+> - 覆盖：非阻塞客户端 50ms 无数据 → `wait_readable` False；`wait_writable` True；对端写入后
+>   `wait_readable` True 并能 `recv` 到数据（TCP loopback）。
+> - 套件 616→617、difftest 559→560。
+> - 验证：套件 617-0、difftest 560-0、check_size/win64_target/avx512_vect PASS、mn_skeleton PASS；
+>   TOTAL 1:39.64。
+
 ## [0.823] - 2026-11-29
 
 > **模块化第四十一批：`backend/regalloc_temp.cpp` 拆出 `regalloc_cls.cpp`（操作数缓存与 ABI 分类），
