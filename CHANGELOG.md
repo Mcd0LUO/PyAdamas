@@ -6,6 +6,17 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.812] - 2026-11-29
+
+> **模块化第三十一批：`syntax/expr.cpp` 拆出 `expr_container.cpp`（括号/列表推导/字典集合/comp-for/目标列表），
+> 727 → 549 行。**
+>
+> - `parse_paren` / `parse_list_or_comp` / `parse_dict_or_set` / `parse_comp_for` / `parse_target_list`
+>   （189 行）搬到 `src/syntax/expr_container.cpp`；`expr.cpp` 保留一元/二元/原子/调用/下标等。
+> - 纯搬迁、无行为改动；CMake 注册新文件。
+> - 验证：套件 616-0、difftest 559-0、check_size/win64_target/avx512_vect PASS、mn_skeleton PASS；
+>   TOTAL 1:36.78。
+
 ## [0.811] - 2026-11-29
 
 > **模块化第三十批：`lower/expr_ops.cpp` 拆出 `expr_ops_eq.cpp`（容器相等/元素链/排序键），

@@ -590,3 +590,11 @@ expr_ops 与 compare_ops 共用）；`stmt_forms.cpp` 的 import/cimport 语句�
 | `src/lower/expr_ops.cpp` | 759 | `expr_ops_eq.cpp`（148 行：append_elem_chain/append_sort_desc/lower_container_eq） | **622** |
 
 纯搬迁、无行为改动；拆出文件不需要 `any_desc.h`（去掉 include 以过 `-Werror=unused-function`）。
+
+## 6.40 0.812 拆分：syntax/expr.cpp → expr_container.cpp
+
+| 原文件 | 拆分前 | 拆出 | 拆分后 |
+|---|---|---|---|
+| `src/syntax/expr.cpp` | 727 | `expr_container.cpp`（189 行：parse_paren/parse_list_or_comp/parse_dict_or_set/parse_comp_for/parse_target_list） | **549** |
+
+纯搬迁、无行为改动。
