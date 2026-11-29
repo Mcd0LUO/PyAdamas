@@ -6,6 +6,17 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.840] - 2026-11-29
+
+> **模块化第四十四批：`typecheck/typecheck.cpp` 拆出 `typecheck_decls.cpp`（绑定目标/函数声明收集），
+> 809 → 579 行。**
+>
+> - `bind_target` / `collect_fn_decls`（250 行）搬到 `src/typecheck/typecheck_decls.cpp`；
+>   `typecheck.cpp` 保留 check_once/作用域/声明/顶层收集/统计。
+> - 纯搬迁、无行为改动；CMake 注册新文件。
+> - 验证：套件 618-0、difftest 561-0、check_size/win64_target/avx512_vect PASS、mn_skeleton PASS；
+>   TOTAL 1:32.27。
+
 ## [0.839] - 2026-11-29
 
 > **干净构建上的 0.770→0.838 A/B 复核：12 基准总耗时 **282.29→282.76ms（+0.2%%）**，逐项在 ±4%% 内，

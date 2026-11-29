@@ -694,3 +694,11 @@ expr_ops 与 compare_ops 共用）；`stmt_forms.cpp` 的 import/cimport 语句�
 | `src/lower/expr.cpp` | 505 | `expr_promote.cpp`（388 行：promote_container） | **125** |
 
 纯搬迁、无行为改动。
+
+## 6.53 0.840 拆分：typecheck/typecheck.cpp → typecheck_decls.cpp
+
+| 原文件 | 拆分前 | 拆出 | 拆分后 |
+|---|---|---|---|
+| `src/typecheck/typecheck.cpp` | 809 | `typecheck_decls.cpp`（250 行：bind_target/collect_fn_decls） | **579** |
+
+纯搬迁、无行为改动。
