@@ -106,6 +106,7 @@ set(PYADAMAS_SOURCES
   src/lower/module/import_native.cpp
             src/lower/module/import_native_iter.cpp
   src/lower/module/import_stdlib.cpp
+            src/lower/module/import_stdlib_coll.cpp
   src/lower/module/import_misc.cpp
             src/lower/module/import_misc_time.cpp
   src/lower/vthread.cpp
