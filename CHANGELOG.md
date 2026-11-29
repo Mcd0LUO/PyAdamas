@@ -6,6 +6,16 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.827] - 2026-11-29
+
+> **模块化第四十二批：`syntax/expr.cpp` 拆出 `expr_atom.cpp`（原子表达式解析），549 → 377 行。**
+>
+> - `parse_atom`（183 行）搬到 `src/syntax/expr_atom.cpp`；`expr.cpp` 保留一元/二元/幂/await/
+>   主表达式/切片与 genexp/match 前瞻。
+> - 纯搬迁、无行为改动；CMake 注册新文件。
+> - 验证：套件 618-0、difftest 561-0、check_size/win64_target/avx512_vect PASS、mn_skeleton PASS；
+>   TOTAL 1:38.07。
+
 ## [0.826] - 2026-11-29
 
 > **gate_mn 扩到 9 个用例：把 0.824/0.825 新增的四个网络测试（net_wait / net_udp_edge /

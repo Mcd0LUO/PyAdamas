@@ -678,3 +678,11 @@ expr_ops 与 compare_ops 共用）；`stmt_forms.cpp` 的 import/cimport 语句�
 | `src/backend/regalloc_temp.cpp` | 557 | `regalloc_cls.cpp`（85 行：build_operand_caches/classify） | **492** |
 
 纯搬迁、无行为改动。
+
+## 6.51 0.827 拆分：syntax/expr.cpp → expr_atom.cpp
+
+| 原文件 | 拆分前 | 拆出 | 拆分后 |
+|---|---|---|---|
+| `src/syntax/expr.cpp` | 549 | `expr_atom.cpp`（183 行：parse_atom） | **377** |
+
+纯搬迁、无行为改动。
