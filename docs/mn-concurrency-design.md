@@ -372,3 +372,23 @@ P2 隔离堆的硬约束是「跨 M 不传堆引用」。本轮先把这个约�
 harness 新增 `# pyadamas: vt-isolate` 门控（顺带补上 0.846 遗漏的 `# pyadamas: list-suffix` 门控——
 之前 marker 没真正进 `run_tests.sh`，`list_suffix_rebuild.py` 一直在默认路径上跑）。
 默认闸门：suite **622 ran ok / 0 失败**、difftest **564-0**、win64/avx512/mn PASS、`--perf` warn=0。
+
+### P2 第 11 步进展（0.862）：隔离模式的运行期兜底（spawn 时检查闭包捕获值）
+
+0.860 的检查只看静态类型：`go f(y)` 里 `y` 是 unknown 时放行。本轮补上**运行期兜底**：
+
+- `pa_vt_spawn` 在隔离模式下遍历闭包捕获的 cell（布局 `[code, n_caps, cell0..]`，与
+  `pa_closure_new` 一致；cell 是单元素 list），逐个判「是不是堆值」；
+- 堆值里**允许** channel（`PYADAMAS_RC_OBJ_CHAN`）与 vthread 句柄（`PYADAMAS_RC_OBJ_VT`）——它们是
+  跨 M 共享句柄，不破坏隔离堆；其余堆值（list/dict/str/实例/闭包…）抛
+  `RuntimeError: go 的实参含堆值（P2 隔离模式只允许标量、channel 与 vthread 句柄）`；
+- 不设 `PYADAMAS_VT_ISOLATE` 时零开销（一次 `getenv` 缓存的布尔判断）；
+- 覆盖场景：静态 unknown 实参在运行期是堆值 → 拒绝；正例（int go + int channel）不受影响。
+
+顺带修闸门 flake：`228_vthread_drain` 的「未 join 的 vthread 与主线程谁先 print」在多 M 下天然
+竞态（M=1 时 drain 在退出时跑、M>1 时 worker 可能先 print），闸门改为对**这一个用例**比较
+排序后的输出（验证「都跑了、没死锁」），其余用例仍逐字节比较。
+
+验证：新增 `tests/run/vt_isolate_runtime_guard.py`（堆实参 → `rejected`，标量实参 → `worker ran`）；
+`checkall --quick` **全 PASS**（suite 624-0、difftest 565-0、win64/avx512、mn_skeleton 2.17s）；
+`--perf` warn=0；M=8 `mn_stress` **40/40**；全量 ASan **624 ran ok / 0 报告**。

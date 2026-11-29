@@ -479,7 +479,10 @@ gate_mn() {
         else echo "  M=3 输出与 M=1 一致"
         fi
     fi
-    # M=3/8 下跑混合用例（vthread × fd/网络/chan/sleep）：输出必须与 M=1 逐字节一致、不能死锁。
+    # M=3/8 下跑混合用例（vthread × fd/网络/chan/sleep）：输出必须与 M=1 一致、不能死锁。
+    # 228_vthread_drain 的「未 join 的 vthread 与主线程谁先 print」在多 M 下天然是竞态
+    # （M=1 时 drain 一定在退出时跑，M>1 时 worker 可能先 print），所以该用例比**排序后**
+    # 的内容（验证「都跑了、没死锁」），其余用例仍逐字节比较。
     for t in net_vthread net_udp_vthread 310_borrow_vthread 228_vthread_drain mn_stress net_wait net_udp_edge net_getpeername net_getsockname; do
         local tb="$PERF_TMP/mn-$t"
         if ! "$BIN" build --rebuild -O2 -o "$tb" "$ROOT/tests/run/$t.py" >/dev/null 2>&1; then
@@ -489,7 +492,14 @@ gate_mn() {
         PYADAMAS_VT_M=3 timeout 20 "$tb" > "$PERF_TMP/mn.$t.m3.out" 2>&1
         local trc=$?
         if [ "$trc" -ne 0 ]; then echo "  $t: M=3 运行失败（rc=$trc，可能死锁）"; rc=1; continue; fi
-        if diff -q "$PERF_TMP/mn.$t.m1.out" "$PERF_TMP/mn.$t.m3.out" >/dev/null; then
+        mn_out_eq() {
+            if [ "$1" = "228_vthread_drain" ]; then
+                diff -q <(sort "$2") <(sort "$3") >/dev/null
+            else
+                diff -q "$2" "$3" >/dev/null
+            fi
+        }
+        if mn_out_eq "$t" "$PERF_TMP/mn.$t.m1.out" "$PERF_TMP/mn.$t.m3.out"; then
             echo "  $t: M=3 输出与 M=1 一致"
         else
             echo "  $t: M=3 输出与 M=1 不一致"; diff "$PERF_TMP/mn.$t.m1.out" "$PERF_TMP/mn.$t.m3.out" | head -6; rc=1
@@ -497,7 +507,7 @@ gate_mn() {
         local m8=0
         for attempt in 1 2; do
             PYADAMAS_VT_M=8 timeout 20 "$tb" > "$PERF_TMP/mn.$t.m8.out" 2>&1 || continue
-            if diff -q "$PERF_TMP/mn.$t.m1.out" "$PERF_TMP/mn.$t.m8.out" >/dev/null; then m8=1; break; fi
+            if mn_out_eq "$t" "$PERF_TMP/mn.$t.m1.out" "$PERF_TMP/mn.$t.m8.out"; then m8=1; break; fi
         done
         if [ "$m8" -eq 1 ]; then echo "  $t: M=8 输出与 M=1 一致"; else echo "  $t: M=8 两次尝试均失败/不一致"; rc=1; fi
     done

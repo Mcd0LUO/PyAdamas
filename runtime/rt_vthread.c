@@ -952,7 +952,37 @@ void pa_vt_exc_landing(void* unwound) {
 
 /* ── spawn / join / sleep ─────────────────────────────────────────── */
 
+/* 0.862（P2 隔离模式）：编译期检查（0.860）只认静态类型，unknown 实参挡不住。
+   运行期在 spawn 时再查一遍：闭包 cell 里捕获的实参如果还是堆值（且不是 channel /
+   vthread 句柄这类跨 M 共享句柄），直接抛 RuntimeError。cell 是单元素 list，
+   闭包 payload 布局 [code, n_caps, cell0..] 与 pa_closure_new 一致。 */
+static int vt_isolate_on(void) {
+    static int on = -1;
+    if (on < 0) on = getenv("PYADAMAS_VT_ISOLATE") ? 1 : 0;
+    return on;
+}
+
+static void vt_isolate_check_caps(int64_t fn) {
+    if (!vt_isolate_on()) return;
+    PyAdamasRc* hdr = (PyAdamasRc*)(uintptr_t)fn - 1;
+    if (hdr->kind != PYADAMAS_RC_CLOSURE) return;
+    int64_t* c = (int64_t*)(uintptr_t)fn;
+    int64_t ncap = c[1];
+    if (ncap < 0 || ncap > 64) return; /* 异常形状：交给调用方/运行时其它检查 */
+    for (int64_t i = 0; i < ncap; ++i) {
+        PyAdamasList* cell = (PyAdamasList*)(uintptr_t)c[2 + i];
+        if (!cell || cell->len < 1) continue;
+        int64_t v = cell->data[0];
+        if (!pa_unknown_is_heap(v)) continue;
+        PyAdamasRc* vh = (PyAdamasRc*)(uintptr_t)v - 1;
+        if (vh->kind == PYADAMAS_RC_OBJ_CHAN || vh->kind == PYADAMAS_RC_OBJ_VT) continue;
+        pa_raise_c("RuntimeError",
+                   "go 的实参含堆值（P2 隔离模式只允许标量、channel 与 vthread 句柄）");
+    }
+}
+
 void* pa_vt_spawn(int64_t fn) {
+    vt_isolate_check_caps(fn);
     vt_ensure();
     PaVt* vt = (PaVt*)rc_alloc((int64_t)sizeof(PaVt), vt_destroy, NULL, PYADAMAS_RC_OBJ_VT);
     vt->magic = PA_VT_MAGIC;

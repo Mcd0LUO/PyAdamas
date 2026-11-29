@@ -128,7 +128,7 @@ done
 
 结论：无真实回归；0.835/0.836 的 +39% 指令数漂移由 0.788 `rt_diag` TLS 大表引起，0.838 已修。
 
-| `PYADAMAS_VT_ISOLATE` | **关** | `src/typecheck/expr.cpp`（go）/`src/typecheck/builtin.cpp`（make_chan），env 直读 | **保持 opt-in（P2 隔离模式）** | 编译期边界检查：`go` 实参只允许标量/channel/vthread 句柄、`make_chan` 元素只允许 int/float/bool，堆值报「P2 隔离模式只允许标量…」；`check` 即报、不改生成代码、不设时产物逐字节不变。正例 `tests/run/vt_isolate_ok.py`（5/45）、负例 2 条；unknown 实参放行（运行期隔离待后续）。`docs/mn-concurrency-design.md` §P2 第 10 步 |
+| `PYADAMAS_VT_ISOLATE` | **关** | `src/typecheck/expr.cpp`（go）/`src/typecheck/builtin.cpp`（make_chan），env 直读 | **保持 opt-in（P2 隔离模式）** | 编译期边界检查：`go` 实参只允许标量/channel/vthread 句柄、`make_chan` 元素只允许 int/float/bool，堆值报「P2 隔离模式只允许标量…」；`check` 即报、不改生成代码、不设时产物逐字节不变。正例 `tests/run/vt_isolate_ok.py`（5/45）、负例 2 条；unknown 实参在运行期由 `pa_vt_spawn` 兜底（闭包 cell 里是堆值就抛 RuntimeError，channel/vthread 句柄除外）。`docs/mn-concurrency-design.md` §P2 第 10 步 |
 
 ## -O3 预设（0.847）
 

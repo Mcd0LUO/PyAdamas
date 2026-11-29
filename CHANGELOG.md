@@ -9,6 +9,21 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.862] - 2026-11-30
+
+> **P2 第 11 步：隔离模式的运行期兜底——`pa_vt_spawn` 在 `PYADAMAS_VT_ISOLATE=1` 下检查闭包
+> 捕获值，堆实参（除 channel/vthread 句柄）抛 RuntimeError；顺带修闸门 `228_vthread_drain` 的
+> 多 M 输出顺序 flake。**
+>
+> - 编译期（0.860）只看静态类型，unknown 实参放行；本轮运行期再查闭包 cell（布局与
+>   `pa_closure_new` 一致），允许标量与 CHAN/VT 句柄，其余堆值拒绝；不设 env 时零开销。
+> - 新用例 `tests/run/vt_isolate_runtime_guard.py`：unknown 实参运行期是 list → `rejected`；
+>   标量实参正常 `worker ran`。
+> - `tools/checkall.sh`：`228_vthread_drain` 在多 M 下「worker 先 print」是合法竞态，该用例改比
+>   排序输出（验证都跑了、没死锁），其余用例仍逐字节。
+> - 验证：`checkall --quick` 全 PASS（suite 624 ran ok、difftest 565-0、win64/wine、avx512、
+>   mn_skeleton 2.17s）；`--perf` warn=0 fail=0；M=8 mn_stress 40/40；全量 ASan 624 ran ok / 0 报告。
+
 ## [0.861] - 2026-11-30
 
 > **修 BUG_XMOD_SUBSCRIPT：`isinstance(xs[0], Box)` 这种「下标表达式」主体的窄化，body 里重新求
