@@ -132,6 +132,7 @@ set(PYADAMAS_SOURCES
   src/lower/method/method_str.cpp
   src/lower/method/method_misc.cpp
   src/lower/print.cpp
+            src/lower/print_call.cpp
   src/lower/gen.cpp
   src/lower/gen_async.cpp
   src/lower/gen_spill.cpp

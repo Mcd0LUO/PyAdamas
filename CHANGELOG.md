@@ -6,6 +6,20 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.800] - 2026-11-29
+
+> **模块化第二十批：`lower/print.cpp` 拆出 `print_call.cpp`（print() 调用降级），912 → 693 行。**
+>
+> - `Lowerer::lower_print`（229 行）搬到 `src/lower/print_call.cpp`；`print.cpp` 保留各类型
+>   `print_value*`/`print_seq`/`print_elem`/`print_each`/`print_dict`/`print_set` 等。
+> - 纯搬迁、无行为改动；CMake 注册新文件。
+> - 验证：套件 616-0、difftest 559-0、check_size/win64_target/avx512_vect PASS、mn_skeleton PASS；
+>   TOTAL 1:36.47。
+> - 0.800 小节点：自 0.776 起 24 个版本里，M=8 默认路径稳定（长跑 0/300）、网络 C 库补齐
+>   本端/对端地址与主机名、P2 前两步启动（诊断计数器 TLS 化）、模块化再拆 10 批（`call_rt_helpers`、
+>   `exc_raise`、`call_method_table`、`call_list_adapt`、`typecheck_sig`、`call_modules_json`、
+>   `shape_inert`、`expr_ops`、`class_misc`、`print_call`）。
+
 ## [0.799] - 2026-11-29
 
 > **模块化第十九批：`lower/class.cpp` 拆出 `class_misc.cpp`（枚举成员表/构造器包装等），842 → 684 行。**

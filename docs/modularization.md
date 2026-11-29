@@ -486,3 +486,11 @@ expr_ops 与 compare_ops 共用）；`stmt_forms.cpp` 的 import/cimport 语句�
 | `src/lower/class.cpp` | 842 | `class_misc.cpp`（172 行：enum_member_list/compile_ctor_wrapper 等） | **684** |
 
 纯搬迁、无行为改动；`lower_classdef` 主体留在原文件。
+
+## 6.29 0.800 拆分：lower/print.cpp → print_call.cpp
+
+| 原文件 | 拆分前 | 拆出 | 拆分后 |
+|---|---|---|---|
+| `src/lower/print.cpp` | 912 | `print_call.cpp`（229 行：`Lowerer::lower_print`） | **693** |
+
+纯搬迁、无行为改动。
