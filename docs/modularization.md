@@ -542,3 +542,11 @@ expr_ops 与 compare_ops 共用）；`stmt_forms.cpp` 的 import/cimport 语句�
 | `src/typecheck/call_modules.cpp` | 915 | `call_modules_cm.cpp`（87 行：contextmanager_func_type/is_contextmanager_expr/is_lru_cache_expr） | **841** |
 
 纯搬迁、无行为改动。
+
+## 6.36 0.807 拆分：opt/vect_planner.cpp → vect_planner_pred.cpp
+
+| 原文件 | 拆分前 | 拆出 | 拆分后 |
+|---|---|---|---|
+| `src/opt/vect_planner.cpp` | 899 | `vect_planner_pred.cpp`（255 行：inv_int_ok/inv_int_pred/pshufd/classify/xmm_of） | **662** |
+
+纯搬迁、无行为改动。

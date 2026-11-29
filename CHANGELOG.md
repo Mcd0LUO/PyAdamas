@@ -6,6 +6,17 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.807] - 2026-11-29
+
+> **模块化第二十七批：`opt/vect_planner.cpp` 拆出 `vect_planner_pred.cpp`（不变量判定/分类/寄存器选择），
+> 899 → 662 行。**
+>
+> - `Loop::inv_int_ok` / `inv_int_pred` / `pshufd` / `classify` / `xmm_of`（255 行）搬到
+>   `src/opt/vect_planner_pred.cpp`；`vect_planner.cpp` 保留分派与循环体规划。
+> - 纯搬迁、无行为改动；CMake 注册新文件。
+> - 验证：套件 616-0、difftest 559-0、check_size/win64_target/avx512_vect PASS、mn_skeleton PASS；
+>   TOTAL 1:36.55。
+
 ## [0.806] - 2026-11-29
 
 > **模块化第二十六批：`typecheck/call_modules.cpp` 拆出 `call_modules_cm.cpp`（contextmanager/lru_cache

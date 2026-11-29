@@ -188,6 +188,7 @@ src/opt/intloop.cpp
   src/backend/vect_gates.cpp
   src/backend/vect_jvec.cpp
   src/opt/vect_planner.cpp
+            src/opt/vect_planner_pred.cpp
   src/opt/vect_planner_loop.cpp
   src/opt/vect_planner_alias.cpp
   src/backend/masked.cpp
