@@ -138,7 +138,13 @@ TypePtr TypeChecker::narrow_isinstance(const TypePtr& t, const ClassInfo* cls, b
         return m->cls == cls || m->cls->is_subclass_of(cls);
     };
     auto compat = [&](const TypePtr& m) {
-        if (!m || m->kind != TyKind::Class || !m->cls) return false;
+        if (!m) return false;
+        /* 0.859：unknown 接收者（未标注形参等）在 isinstance 真值分支可以安全收窄到类。
+           运行期 guard 保证「进入真值分支的值就是 cls 的实例」，静态上原来只是 unknown；
+           不收窄的话降级层看到 unknown 会报 "method ... is not supported by the code
+           generator yet"（跨模块链 m3 -> m4 -> 入口 的最小复现，BUG_XMOD_METHOD.md）。 */
+        if (m->kind == TyKind::Unknown) return true;
+        if (m->kind != TyKind::Class || !m->cls) return false;
         return m->cls == cls || m->cls->is_subclass_of(cls) || cls->is_subclass_of(m->cls);
     };
     if (truthy) {

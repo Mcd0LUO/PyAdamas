@@ -9,6 +9,24 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.859] - 2026-11-30
+
+> **修跨模块类方法调用 bug（BUG_XMOD_METHOD.md）：unknown 形参经 isinstance 真值分支收窄到导入类，
+> 降级层不再报 "method 'get' is not supported by the code generator yet"。**
+>
+> - 根因：`TypeChecker::narrow_isinstance` 只接受「联合里已有兼容类成员」的收窄；未标注形参
+>   （unknown）不满足 → 不窄化。typecheck 阶段 unknown 接收者允许任意方法调用（所以 `check`
+>   能过），到降级层 `recv_ty` 仍是 unknown → 报错。只在「类定义在 M1、M2 里 isinstance 窄化
+>   后调方法、入口同时依赖 M1/M2」的三层链上触发（入口直接使用时类信息完整，不触发）。
+> - 修法：isinstance 真值分支里把 `Unknown` 成员视为兼容 → 收窄到 `mk_class(cls)`。运行期
+>   `isinstance` guard 保证「进入真值分支的值就是 cls 实例」，静态 sound；假值分支不变
+>   （unknown 无法从联合里扣除）。
+> - 回归：新增 `tests/modules/xmod_isinstance_narrow/`（main → mid → defs 三层链，
+>   isinstance 真/假两条路径都覆盖，expect `42 / 0`）。
+> - 验证：套件 **621 ran ok / 0 失败**（含新模块用例）；difftest **563-0**；目标用例 ASan 构建+运行
+>   干净；`--perf` 基线 warn=0 fail=0；win64/avx512/mn_skeleton 全 PASS。
+> - numpy 项目的 25 处 `isinstance(a, ndarray)` + 方法调用同形状，此修复后无需单文件合并规避。
+
 ## [0.858] - 2026-11-29
 
 > **P2 第 9 步：per-M run queue（每个 M 自己的队列 + GC 根注册）+ 空闲 M 改条件变量唤醒；
