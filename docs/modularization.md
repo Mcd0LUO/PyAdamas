@@ -574,3 +574,11 @@ expr_ops 与 compare_ops 共用）；`stmt_forms.cpp` 的 import/cimport 语句�
 
 **0.809 试探结果**：先试 `ir/ir.cpp`（拆 `dump_ir`）失败——`dump_ir` 依赖文件内匿名 `ty_note`；再试 `lower/stmt_for.cpp`（拆 `lower_for_seq`）失败——依赖文件内 `can_destructure`/`is_countable`。两次均 `git checkout` 回退，未提交代码。
 结论：后续拆分优先选「无匿名命名空间/无文件内 helper 依赖」的文件；其余先补 internal header。
+
+## 6.38 0.810 拆分：backend/call.cpp → call_inst.cpp
+
+| 原文件 | 拆分前 | 拆出 | 拆分后 |
+|---|---|---|---|
+| `src/backend/call.cpp` | 763 | `call_inst.cpp`（336 行：gen_call/gen_call_rt/gen_call_direct/gen_branch/gen_return/gen_setjmp） | **440** |
+
+纯搬迁、无行为改动；该文件无匿名 helper 依赖。

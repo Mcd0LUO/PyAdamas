@@ -6,6 +6,17 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.810] - 2026-11-29
+
+> **模块化第二十九批：`backend/call.cpp` 拆出 `call_inst.cpp`（调用/返回/分支/setjmp 指令发射），
+> 763 → 440 行。**
+>
+> - `gen_call` / `gen_call_rt` / `gen_call_direct` / `gen_branch` / `gen_return` / `gen_setjmp`（336 行）
+>   搬到 `src/backend/call_inst.cpp`；`call.cpp` 保留调用约定与实参搬运主体。
+> - 纯搬迁、无行为改动（该文件无匿名 helper 依赖，按 0.809 盘点优先选此类文件）；CMake 注册新文件。
+> - 验证：套件 616-0、difftest 559-0、check_size/win64_target/avx512_vect PASS、mn_skeleton PASS；
+>   TOTAL 1:36.60。
+
 ## [0.809] - 2026-11-29
 
 > **模块化融资盘点：剩余大文件两类（单函数 / 匿名 helper 组），两次拆分试探均因文件内 helper 依赖

@@ -178,6 +178,7 @@ src/opt/intloop.cpp
   src/backend/int_fixed.cpp
   src/backend/big.cpp
   src/backend/call.cpp
+            src/backend/call_inst.cpp
   src/backend/call_abi.cpp
   src/backend/cffi.cpp
   src/backend/index.cpp
