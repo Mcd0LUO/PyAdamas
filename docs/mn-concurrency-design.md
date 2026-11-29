@@ -199,3 +199,6 @@ pa_diag_rc_on 1、pa_gc_phase_fast 1）与 `backend/inline_containers.cpp`（pa_
 
 - 0.833：`stat_rc_*` / `stat_gc_*` / `stat_take_*` 共 14 个统计计数器 TLS 化；
   只计数不参与 GC 判定，M=1 不变；M>1 时 `pa_alloc_stats` 只反映执行线程。
+
+- 0.834：保守扫描统计（`gc_cons_*` ×4）与 `pa_dbg_mode_cache` TLS 化；
+  保守扫描在单次收集内完成（无 vthread 挂起点），语义不变。

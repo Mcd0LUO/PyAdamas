@@ -115,7 +115,7 @@ enum {
     PA_DBG_MODE_GUARD = 3,
 };
 
-static int pa_dbg_mode_cache = -1;
+static __thread int pa_dbg_mode_cache = -1;
 
 static int pa_dbg_mode(void) {
     int m = pa_dbg_mode_cache;
@@ -563,10 +563,10 @@ static int gc_stats_on;
 static int gc_conservative;
 /* 统计模式的保守根阶段：非 0 时 gc_mark/gc_mark_direct 会给「首次由
    保守根发现」的对象打上 PYADAMAS_RC_CONS 并计入本轮保留量。 */
-static int gc_cons_phase;
-static int gc_cons_src;  /* 0 = 临时区 / 1 = unknown 槽 / 2 = 寄存器 */
-static int64_t gc_cons_objs[3];
-static int64_t gc_cons_bytes[3];
+static __thread int gc_cons_phase;
+static __thread int gc_cons_src;  /* 0 = 临时区 / 1 = unknown 槽 / 2 = 寄存器 */
+static __thread int64_t gc_cons_objs[3];
+static __thread int64_t gc_cons_bytes[3];
 /* 本轮根扫描分解（gc_stats_roots 填）。 */
 static int64_t gc_stat_frames;
 static int64_t gc_stat_slots;

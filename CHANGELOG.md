@@ -6,6 +6,16 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.834] - 2026-11-29
+
+> **P2 第 3 步续：保守扫描统计（`gc_cons_phase`/`gc_cons_src`/`gc_cons_objs`/`gc_cons_bytes`）
+> 与 `pa_dbg_mode_cache` TLS 化；全量 ASan 618 例零报告。**
+>
+> - 保守扫描在单次收集内完成（无 vthread 挂起点），扫描状态随执行线程走语义不变；
+>   `pa_dbg_mode_cache` 只是环境变量读结果的缓存。
+> - 验证：套件 **618-0**、difftest **561-0**、check_size/win64_target/avx512_vect/mn_skeleton PASS；
+>   **全量 ASan 618 ran ok / 0 报告**；TOTAL 1:38.04。
+
 ## [0.833] - 2026-11-29
 
 > **P2 第 3 步续：RC/GC 统计计数器 14 个 TLS 化（`stat_rc_*` / `stat_gc_*` / `stat_take_*`）；
