@@ -9,6 +9,21 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.866] - 2026-11-30
+
+> **BUG_XMOD_CONTAINER 响应：未知接收者方法调用的诊断改为可执行提示（标注 / isinstance），并补
+> 跨模块「容器元素 + 局部变量标注」的 workaround 回归。**
+>
+> - 现状：接收者静态类型是 unknown（如未标注形参的 `first = xs[0]`）时，运行期动态方法分派尚未
+>   实现，降级层仍报不支持；错误信息现在给出出路：
+>   `method 'get' is not supported by the code generator yet（接收者类型未知：给变量加类型标注
+>   （如 x: Box），或先用 isinstance(x, Box) 窄化）`；联合接收者提示窄化到单一类型。
+> - 已验证 workaround（跨模块同样生效）：`first: Box = xs[0]`、`def f(xs: list[Box])`、`isinstance`
+>   三种写法都能生成静态 vcall；新增回归 `tests/modules/xmod_container_annot/`（expect 3/4）。
+> - `docs/language.md` 增加「未知接收者的方法调用（动态分派，暂不支持）」小节，写清限制与写法。
+> - 验证：`checkall --quick` 全 PASS（suite **627-0**、difftest 566-0、win64/wine、avx512、mn_skeleton、
+>   隔离负载）；strict 用例（unknown_receiver_method / union_method_*）按子串匹配继续通过。
+
 ## [0.865] - 2026-11-30
 
 > **P2 第 13 步：堆对象 M 归属统计（`PYADAMAS_VT_STATS=1`，默认关）——量清楚跨 M 释放有多少，

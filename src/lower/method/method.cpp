@@ -581,8 +581,23 @@ VReg Lowerer::lower_method_call(Attribute& at, Call& c) {
 
     if (recv_ty && is_int_like(recv_ty) && at.attr == "bit_length") return lower_method_int(c, recv);
 
-    err(c.line, c.col, pa_format("method '{}' is not supported by the code generator yet",
-                                   at.attr));
+    // 0.866（BUG_XMOD_CONTAINER）：接收者静态类型不可用时，错误信息给出可执行的出路——
+    // 这类代码在 CPython 里是运行期动态分派，本编译器尚无动态方法分派；标注或 isinstance
+    // 是当前唯一能把它变成静态 vcall 的办法（跨模块场景同样适用）。
+    if (!recv_ty || recv_ty->kind == TyKind::Unknown) {
+        err(c.line, c.col,
+            pa_format("method '{}' is not supported by the code generator yet"
+                        "（接收者类型未知：给变量加类型标注（如 x: Box），或先用 isinstance(x, Box) 窄化）",
+                        at.attr));
+        return const_none();
+    }
+    if (is_union_ty(recv_ty)) {
+        err(c.line, c.col,
+            pa_format("method '{}' is not supported by the code generator yet"
+                        "（联合接收者没有唯一实现：先 isinstance 窄化到单一类型，或用 match/if 分支）",
+                        at.attr));
+        return const_none();
+    }
     return const_none();
 }
 

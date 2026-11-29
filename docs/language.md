@@ -1914,3 +1914,24 @@ c.memset(b, 0, 32)     # ptr[float] 形参直接收 buffer
 `buffer_i32` / `buffer_f32` 是 **4 字节**，**只能传给裸 `ptr`**（由调用方自己
 给正确的字节数）—— 不允许冒充 `ptr[float]`/`ptr[int]`，否则 C 侧按 8 字节步长
 读会越界。传错宽度是**编译期错误**，不会静默重解释。
+
+## 未知接收者的方法调用（动态分派，暂不支持）
+
+接收者静态类型是 unknown 时（典型：未标注形参的容器元素 `first = xs[0]`），
+`first.method()` 需要在运行期按类查方法表——本编译器目前**没有**动态方法分派，
+降级层会报错并给出提示：
+
+```
+method 'get' is not supported by the code generator yet（接收者类型未知：给变量加类型标注
+（如 x: Box），或先用 isinstance(x, Box) 窄化）
+```
+
+可用的两种静态化写法（跨模块同样适用）：
+
+1. 给**局部变量**加标注：`first: Box = xs[0]`（0.866 回归用例 `xmod_container_annot`）；
+2. 给**形参**加容器标注：`def f(xs: list[Box]) -> int:`；
+3. 或先用 `isinstance` 窄化（0.859/0.861 已支持 unknown 形参与下标主体）。
+
+标注能生效的前提：类名在当前模块可见（`from m import Box` 或 `m.Box`）。
+运行期动态方法分派（`pa_class_method` 按名字查表 + 通用调用协议）是独立的大特性，
+尚未实现；实现后这些错误会变成可运行代码。
