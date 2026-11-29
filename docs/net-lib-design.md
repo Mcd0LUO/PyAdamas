@@ -126,3 +126,8 @@ int 值域，level/name 直接透传（SOL_SOCKET/SO_*、IPPROTO_TCP/TCP_* 等�
 
 `tests/run/net_wait.py`：非阻塞客户端 50ms 无数据 → `wait_readable` False；`wait_writable` True；
 对端写入后 `wait_readable` True 且能 `recv` 到数据。
+
+## 附录：UDP 边界行为（0.825）
+
+`tests/run/net_udp_edge.py`：超时 0 无数据 → `wait_readable` False；非阻塞空 `recvfrom` 抛 OSError；
+自发自收 UDP loopback 内容/端口一致；非法主机名 `resolve` 抛 OSError。

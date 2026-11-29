@@ -6,6 +6,16 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.825] - 2026-11-29
+
+> **新增 `tests/run/net_udp_edge.py`：UDP 非阻塞空读 / 超时 0 poll / DNS 失败路径。**
+>
+> - 超时 0 且无数据 → `wait_readable` False；非阻塞空 `recvfrom` → 抛 OSError（EWOULDBLOCK）；
+>   自发自收 UDP loopback 内容与来源端口一致；非法主机名 `resolve` → 抛 OSError。
+> - 套件 617→618、difftest 560→561。
+> - 验证：套件 618-0、difftest 561-0、check_size/win64_target/avx512_vect PASS、mn_skeleton PASS；
+>   TOTAL 1:39.75。
+
 ## [0.824] - 2026-11-29
 
 > **新增 `tests/run/net_wait.py`：`net.wait_readable`/`wait_writable` 的可判定行为测试。**
