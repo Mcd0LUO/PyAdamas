@@ -317,3 +317,20 @@ temp 栈是「执行中 vthread」的状态；P1 由 GIL 保证同一时刻只�
 
 验证：`checkall --quick` **全 PASS**（suite 620-0、difftest 563-0、win64/wine、mn_skeleton）；`--perf`
 **warn=0 fail=0**；M=8 `mn_stress` **40/40**；全量 ASan **620 ran ok / 0 报告**。
+
+### P2 第 8 步进展（0.856）：vthread 钉 M（不迁移）
+
+P2 隔离堆的前置条件：vthread 的根（栈/寄存器/异常帧）必须始终落在**同一个 M** 上，否则堆隔离
+会被「根随 vthread 迁移」破坏。本轮把调度器改成**按 home M 过滤**：
+
+- `PaVt` 新增 `home_m`：spawn 时按 `vt_next_home++ % vt_nm` 轮转分配（root 固定 M0）；
+- `rq_pop` 只取 `home_m == VTM->id` 的条目（root 条目只由 M0 取）；队列仍是一个全局队列 + 一把锁，
+  按 home 过滤，未命中的条目留给各自的 M（后续可换成 per-M 队列进一步降锁竞争）；
+- `PYADAMAS_VT_TRACE=1` 的 trace 行追加 `home=N`；M=1 路径**逐字节不变**（`vt_nm<=1` 分支照旧）。
+
+实测（M=8 `mn_stress`，trace 2936 行）：**0 条 M 与 home 不一致**，8 个 M 都有任务
+（M0 691 / M1 353 / M2 302 / M3 321 / M4 302 / M5 334 / M6 302 / M7 331 行）。
+
+验证：`checkall --quick` **全 PASS**（suite 620-0、difftest 563-0、win64/wine、mn_skeleton M=3/M=8 输出
+与 M=1 一致）；`--perf` **warn=0 fail=0**（M=1 路径不变）；M=8 `mn_stress` **40/40**；全量 ASan
+**620 ran ok / 0 报告**。

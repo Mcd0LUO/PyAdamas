@@ -71,6 +71,7 @@ typedef struct PaVt {
     int64_t magic;
     int64_t state;
     int64_t id;
+    int home_m;              /* 0.856：vthread 钉住的 M（P2 隔离堆前置：不迁移） */
     int64_t scheduler_ref;   /* 调度器持有的一份引用：spawn 到死亡/放弃 */
     void* stack_map;         /* mmap 基址（root 为 NULL，用 OS 主栈） */
     int64_t stack_size;      /* mmap 总长（含 guard page） */
@@ -189,6 +190,7 @@ static void gil_ensure(void) {
 static PaVt* vt_root_vt;        /* M0 的 root vthread：只能由 M0 执行 */
 static PaVt* vt_all;             /* 全部存活 VT（intrusive，GC 扫描入口） */
 static int64_t vt_next_id;
+static int64_t vt_next_home;   /* 0.856：spawn 轮转选 M */
 static int vt_roots_registered;
 static void* vt_roots[3];
 static size_t vt_stack_bytes = 256 * 1024;
@@ -520,6 +522,7 @@ static void vt_ensure(void) {
 #endif
         vt_current = root;
         vt_root_vt = root;
+        root->home_m = 0;
         root->all_next = vt_all;
         vt_all = root;
     }
@@ -582,10 +585,28 @@ static PaVt* rq_pop(void) {
         return (PaVt*)(uintptr_t)list_take_at(vt_rq, 0);
     }
     pthread_mutex_lock(&vt_q_lock);
-    PaVt* v = (vt_g_rq && vt_g_rq->len > 0) ? (PaVt*)(uintptr_t)list_take_at(vt_g_rq, 0) : NULL;
-    if (v == vt_root_vt && vt_this() != &vt_m0) {
-        pa_list_append(vt_g_rq, (int64_t)v, 1);
-        v = NULL;
+    PaVt* v = NULL;
+    if (vt_g_rq) {
+        /* 0.856：vthread 钉 M——只取 home_m 等于本 M 的条目（P2 隔离堆前置，避免跨 M 迁移）。
+           队列仍是全局的（保护简单），按 home 过滤；多余条目留给各自的 M。 */
+        for (int64_t i = 0; i < vt_g_rq->len; ++i) {
+            PaVt* cand = (PaVt*)(uintptr_t)vt_g_rq->data[i];
+            if (cand != vt_root_vt && cand->home_m == VTM->id) {
+                v = cand;
+                list_take_at(vt_g_rq, i);
+                break;
+            }
+        }
+        if (!v && vt_root_vt && VTM == &vt_m0) {
+            /* root 钉 M0：它的条目只由 M0 取走。 */
+            for (int64_t i = 0; i < vt_g_rq->len; ++i) {
+                if ((PaVt*)(uintptr_t)vt_g_rq->data[i] == vt_root_vt) {
+                    v = (PaVt*)(uintptr_t)vt_g_rq->data[i];
+                    list_take_at(vt_g_rq, i);
+                    break;
+                }
+            }
+        }
     }
     pthread_mutex_unlock(&vt_q_lock);
     return v;
@@ -798,7 +819,7 @@ static void vt_sched_loop(void) {
                 panic_c("deadlock: all vthreads are blocked");
             }
         }
-        if (vt_trace) fprintf(stderr, "[vt] M%d run vt%lld\n", VTM->id, (long long)next->id);
+        if (vt_trace) fprintf(stderr, "[vt] M%d run vt%lld home=%d\n", VTM->id, (long long)next->id, next->home_m);
         next->state = VT_RUNNING;
         vt_current = next;
         vt_save_globals(vt_sched);
@@ -939,6 +960,7 @@ void* pa_vt_spawn(int64_t fn) {
     vt->magic = PA_VT_MAGIC;
     vt->state = VT_RUNNABLE;
     vt->id = ++vt_next_id;
+    vt->home_m = (int)(vt_next_home++ % (vt_nm > 0 ? vt_nm : 1));
     vt->fn = fn;                 /* 调用方把闭包引用转移进来（temp_take） */
     pa_gc_pin(vt);
     vt_stack_alloc(vt);

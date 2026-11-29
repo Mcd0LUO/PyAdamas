@@ -6,6 +6,19 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.856] - 2026-11-29
+
+> **P2 第 8 步：vthread 钉 M（不迁移）——`home_m` 轮转分配 + rq_pop 按 home 过滤；
+> trace 2936 行 0 违例、8 个 M 都有任务；闸门全 PASS、perf warn=0、ASan 620-0、M=8 40/40。**
+>
+> - `PaVt::home_m`：spawn 时 `vt_next_home++ % vt_nm` 轮转（root 固定 M0）；
+> - `rq_pop` 只取本 M 的条目（root 条目只由 M0 取）；队列仍是全局一把锁按 home 过滤，
+>   留给后续换成 per-M 队列；
+> - `PYADAMAS_VT_TRACE=1` 输出追加 `home=N`；M=1 路径逐字节不变（`vt_nm<=1` 分支照旧）；
+> - 证据（M=8 mn_stress）：trace 2936 行、0 条 M≠home、8 个 M 均有任务；
+> - 验证：`checkall --quick` 全 PASS（suite 620 ran ok、difftest 563-0、win64 asm+COFF+PE32+ 与
+>   wine 12 例、avx512、mn_skeleton M=3/M=8 一致）；`--perf` warn=0 fail=0；M=8 mn_stress 40/40；
+>   全量 ASan 620 ran ok / 0 报告。
 ## [0.855] - 2026-11-29
 
 > **P2 第 7 步：`pa_ptag_in`/`pa_ptag_len`（类型标签调用侧信道）TLS 化，31 处生成代码引用改走
