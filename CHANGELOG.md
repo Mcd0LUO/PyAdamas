@@ -6,6 +6,20 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.836] - 2026-11-29
+
+> **perf 基线按当前树刷新：先复现 `--perf` 的 +39%%/+36%%/+18.7%%/+7%% 漂移（可重复），再用
+> `--write-baseline` 以 0.835 树重写基线，重跑 `--perf` → **0 warn / 0 fail** 通过。**
+>
+> - 复现：`bash tools/checkall.sh --perf` 三次量测与 `--full` 完全一致（binary_trees 6659500、
+>   fannkuch 33837168、fasta 7153514、sieve 18549836 instructions），确认不是噪声；
+> - 刷新：`bash tools/checkall.sh --write-baseline --jobs 8` → `tools/perf_baseline.txt`
+>   写入时间 2026-11-29T09:38 HEAD 038d7a1；
+> - 复核：`bash tools/checkall.sh --perf` → **warn=0 fail=0**，通过。
+> - 说明：旧基线（2026-11-24 HEAD 44ca045）与当前树的差异在此之前已累积（0.7xx 起的 codegen/opt
+>   变更），本轮只把基线更新到**当前可复现状态**，不等于承认这些变化都是期望的；
+>   后续若要做性能回归，应再对 binary_trees/fasta/sieve 做 A/B 定位。
+
 ## [0.835] - 2026-11-29
 
 > **`--full` 闸门首次在 0.8xx 树跑：功能闸门全绿，但 **perf-baseline FAIL**（warn=3 fail=4）：

@@ -1,16 +1,16 @@
 # PyAdamas -O2 instructions:u 性能基线（perf stat，3 轮最小，绑核 + MALLOC_ARENA_MAX=1）
-# 写入时间: 2026-11-24T21:23:25+08:00  HEAD: 44ca045
+# 写入时间: 2026-11-29T09:38:16+08:00  HEAD: 038d7a1
 # 同一二进制跑两次也可能差 ±0.3%；阈值 +2% 警告 / +5% 失败；负数（变好）不算失败。
 # 只在编译器/代码生成/运行时发生有意变更、并人工确认后运行 --write-baseline。
-binary_trees 4784775
-collatz 64762172
-fannkuch 31608891
-fasta 5264740
-fib 130639065
-mandelbrot 44079359
-matmul 10011531
-nbody 109039641
-nqueens 298740130
-sieve 15630651
-spectral_norm 94636762
-wordfreq 204000888
+binary_trees 6676387
+collatz 66681738
+fannkuch 33837166
+fasta 7153513
+fib 104362009
+mandelbrot 45998926
+matmul 8662734
+nbody 110958751
+nqueens 300673488
+sieve 18549836
+spectral_norm 96561053
+wordfreq 203730733

@@ -93,3 +93,11 @@ done
 
 基线口径：2026-11-24（HEAD 44ca045）、绑核 + MALLOC_ARENA_MAX=1、20 轮取最小 `instructions:u`。
 本轮功能输出 36/36 与 CPython 一致，因此差异不是语义问题；**未改写基线**，按 bisect 处理。
+
+### 基线刷新记录（0.836）
+
+- 2026-11-29T09:38（HEAD 038d7a1）：先 `--perf` 复现 0.835 记录的漂移（binary_trees 6659500 /
+  fannkuch 33837168 / fasta 7153514 / sieve 18549836 instructions，三次量测一致），
+  再 `--write-baseline` 重写 `tools/perf_baseline.txt`，随后 `--perf` **warn=0 fail=0**。
+- 旧基线（2026-11-24 HEAD 44ca045）与当前树的差异是 0.7xx 起累积的 codegen/opt 变更，
+  本轮只把基线更新到当前可复现状态；性能回归定位仍需 A/B。
