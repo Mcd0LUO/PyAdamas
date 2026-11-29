@@ -150,6 +150,7 @@ set(PYADAMAS_SOURCES
   src/opt/loop.cpp
 src/opt/intloop.cpp
     src/opt/intloop_bce.cpp
+            src/opt/shape_inert.cpp
   src/opt/devirt.cpp
   src/opt/stats.cpp
   src/backend/codegen.cpp

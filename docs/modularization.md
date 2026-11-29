@@ -462,3 +462,11 @@ expr_ops 与 compare_ops 共用）；`stmt_forms.cpp` 的 import/cimport 语句�
 | `src/typecheck/call_modules.cpp` | 1028 | `call_modules_json.cpp`（125 行：`TypeChecker::json_call`） | **915** |
 
 纯搬迁、无行为改动。
+
+## 6.26 0.797 拆分：opt/intloop_bce.cpp → shape_inert.cpp
+
+| 原文件 | 拆分前 | 拆出 | 拆分后 |
+|---|---|---|---|
+| `src/opt/intloop_bce.cpp` | 973 | `shape_inert.cpp`（80 行：`optdetail::shape_inert_functions`） | **911** |
+
+纯搬迁、无行为改动。

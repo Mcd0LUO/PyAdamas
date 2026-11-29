@@ -6,6 +6,16 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.797] - 2026-11-29
+
+> **模块化第十七批：`opt/intloop_bce.cpp` 拆出 `shape_inert.cpp`（形状惰性函数标记），973 → 911 行。**
+>
+> - `optdetail::shape_inert_functions`（80 行；声明在 `opt/detail.h`，被 `opt.cpp` 调用）搬到
+>   `src/opt/shape_inert.cpp`；`intloop_bce.cpp` 保留 BCE 主体。
+> - 纯搬迁、无行为改动；CMake 注册新文件。
+> - 验证：套件 616-0、difftest 559-0、check_size/win64_target/avx512_vect PASS、mn_skeleton PASS；
+>   TOTAL 1:36.36。
+
 ## [0.796] - 2026-11-29
 
 > **模块化第十六批：`typecheck/call_modules.cpp` 拆出 `call_modules_json.cpp`（json 子模块调用类型），
