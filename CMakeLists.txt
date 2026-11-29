@@ -145,6 +145,7 @@ set(PYADAMAS_SOURCES
             src/lower/print_seq.cpp
             src/lower/print_call.cpp
   src/lower/gen.cpp
+            src/lower/gen_for.cpp
   src/lower/gen_async.cpp
             src/lower/gen_suspend.cpp
   src/lower/gen_spill.cpp

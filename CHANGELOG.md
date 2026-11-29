@@ -6,6 +6,16 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.820] - 2026-11-29
+
+> **模块化第三十八批：`lower/gen.cpp` 拆出 `gen_for.cpp`（生成器转 list 与 for-gen），615 → 416 行。**
+>
+> - `gen_to_list` / `emit_gen_for_each` / `lower_for_gen`（209 行）搬到 `src/lower/gen_for.cpp`；
+>   `gen.cpp` 保留 yield/yield-from/await 相关降级。
+> - 纯搬迁、无行为改动；CMake 注册新文件。
+> - 验证：套件 616-0、difftest 559-0、check_size/win64_target/avx512_vect PASS、mn_skeleton PASS；
+>   TOTAL 1:36.82。
+
 ## [0.819] - 2026-11-29
 
 > **模块化第三十七批：`lower/print.cpp` 拆出 `print_seq.cpp`（序列/字典/集合打印），693 → 333 行。**
