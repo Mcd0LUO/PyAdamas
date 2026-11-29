@@ -103,6 +103,8 @@ desugar_genexp_decorator.py
 *isolate*.py
 mn_*.py
 *list_suffix*.py
+contract_*.py
+*contract*.py
 *str_iadd*.py
 *vthread*.py
 *chan*.py

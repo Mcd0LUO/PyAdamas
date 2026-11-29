@@ -42,6 +42,7 @@
 #include "ir/module.h"
 #include "syntax/parser.h"
 #include "typecheck/typecheck.h"
+#include "typecheck/contract.h"
 #include "common/pa_format.h"
 #include <ranges>
 
@@ -495,6 +496,16 @@ bool build_unit(Program& p, ModuleUnit& u, bool emit_object, bool entry_ir) {
         std::fprintf(stderr, "%zu error%s in %s\n", tc->diags().size(),
                      tc->diags().size() == 1 ? "" : "s", u.path.c_str());
         return false;
+    }
+    // 0.868（M1）：静态边界契约（opt-in：PYADAMAS_STRICT_CONTRACT=1）。
+    if (std::getenv("PYADAMAS_STRICT_CONTRACT")) {
+        auto contract_errors = pyadamas::check_module_contract(*tc);
+        if (!contract_errors.empty()) {
+            for (const auto& m : contract_errors) report(u.path, u.source, 0, 0, m);
+            std::fprintf(stderr, "%zu error%s in %s\n", contract_errors.size(),
+                         contract_errors.size() == 1 ? "" : "s", u.path.c_str());
+            return false;
+        }
     }
     u.tc = tc;
 

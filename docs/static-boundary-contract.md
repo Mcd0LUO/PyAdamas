@@ -1,0 +1,136 @@
+# 静态边界契约与动态车道（0.868 起的总设计）
+
+> 0.859–0.866 的跨模块 bug（窄化只在模块内、ABI 不一致、容器元素 unknown、回调 float 错值）
+> 不是彼此独立的缺陷，而是同一组架构缺口：**分离编译 + 单模块推断 + 非统一 unknown 表示**。
+> 本文是收敛方案：静态边界契约（Go 式信息完整）+ 显式 Any 动态车道（Java/C# invokedynamic 式
+> 调用点缓存）+ 统一表示；同时给出 RC/GC 到去 GIL、减少 RC 的路线与测试体系策略。
+>
+> 兼容性：**没有兼容包袱**，测试语料可重写、可删除；旧接口/旧缓存允许失效。
+
+## 1. 总原则
+
+1. **不允许隐式 unknown 跨边界**。信息不完整只有两种合法结果：补类型（标注/推断/whole-program）
+   走静态车道；显式 `Any` 走动态车道。
+2. **静态车道零兜底**：完整签名 + 固定 ABI + 静态 vcall；不再有「猜一个 ABI」「按位传 float 再
+   用标志解释」的路径。
+3. **动态车道是一等机制，不是补丁**：所有 `Any` 调用点共用一个通用的「运行期按名字解析 +
+   inline cache」通道；不为某种形状单独发明协议。
+4. **表示层服务语义**：`Any` 值必须有唯一确定的表示（M4 用 NaN-boxing；此前临时沿用 CPYFLOAT
+   装箱，但只允许出现在 `Any` 域）。
+5. **正确性 > 语义 > 性能**；每步都可回退、都有回归用例、都进闸门。
+
+## 2. 分层模型
+
+| 层 | 触发条件 | 实现 | 性能 |
+|---|---|---|---|
+| 静态快路径 | 类型完整（标注/推断收敛） | 现有 ABI + vcall / 直调 | 最快 |
+| 显式 Any（动态车道） | 用户写 `Any` | 名字表 + 运行期解析 + 单态 inline cache | 稳态接近静态 |
+| 编译错误 | 隐式 unknown 且没有 Any | 可执行诊断（加标注或标 Any） | — |
+
+## 3. M1：契约核心（0.868 已落地骨架）
+
+- `PYADAMAS_STRICT_CONTRACT=1` 时检查模块导出面：模块级函数/全局、类的方法与字段；
+  `unknown`（含容器/联合里的 unknown 成员、未收敛返回类型）→ 报错：
+  `契约：导出函数 'f' 的形参 'x' 类型未知（请加标注…）`；
+- 默认关（等语料标注完成再默认打开）；`tests/fail/contract_untyped_export.py` 为负例，
+  `tests/run/contract_typed_ok.py` 为正例；
+- 下一步：删除调用点单态回填（0.864 只冻结了导入签名，M1 把它改成「缺信息=报错」），
+  并把契约检查接到 build 依赖模块与 `--imports` 全链路。
+
+## 4. M2：显式 Any 语义
+
+- 语法：`x: Any`（类型检查器里已有 `ann_unknown` 语义，用于 argparse 之类 API）；
+- Any 允许：传参、存容器、打印、比较、`isinstance` 窄化；
+- Any **禁止**直接成员访问/下标/算术（除非运行期操作已实现且安全）→ 必须窄化或显式接受动态
+  车道（M3 的调用点）；
+- 隐式 unknown 的来源逐个封掉：未标注形参、容器元素、返回值、回调参数；
+- 迁移策略：先用 `PYADAMAS_STRICT_CONTRACT` 把 stdlib/测试语料扫一遍，按诊断清单批量改。
+
+## 5. M3：动态车道（名字表 + 调用点 inline cache）
+
+### 5.1 元数据
+
+- codegen 为每个类生成 `name → slot` 静态表（类元数据新增一项，不改变现有 10 字布局的偏移：
+  放在 vtable 之后的独立表，或作为第 11 字的前置指针，实现时二选一并写进 docs/codegen.md）；
+- 启动时把 vtable → 类描述符注册到运行期哈希表；
+- 导入类 mirror 同样生成名字表（接口里方法名/slot 已有）。
+
+### 5.2 调用协议
+
+- `pa_dyn_resolve(obj, name)`：instance → vtable → 类描述符 → name→slot → 实现指针；
+- 调用点：内联缓存 `{class_id, fn}`；命中直接调用（单态，稳态无查找）；未命中解析并回填，
+  多态场景升级为 2–4 路 inline cache / 哈希回退；
+- 参数/返回：复用统一调用约定；`Any` 域的 float 由表示层保证无歧义（M4 NaN-boxing 后连装箱
+  都不需要）；
+- 动态属性读写同理（attribute cache），可后置。
+
+### 5.3 验收
+
+- `first = xs[0]; first.get()`（0.866 场景）在 `xs: Any` 下可编译、可运行、结果正确；
+- inline cache 命中率与稳态开销进 `tools/quickbench.sh` 基线；
+- 与静态路径的对比：同一程序分别用标注/Any 写，语义逐字节一致。
+
+## 6. M4：函数类型与 whole-program / NaN-boxing
+
+- 函数类型语法：`fn: func(float, float) -> float`；lambda/函数字面量按期望类型做参数推断；
+- `--whole-program`：所有可达模块合成一个编译单元，全局推断 + 调用点单态化，给未标注参数
+  自动补出具体类型（减少写 Any 的压力）；release 仍可分离编译；
+- NaN-boxing：`Any` 域用单一 64 位表示（int/float/bool/None 内联，堆指针带 tag），删除
+  CPYFLOAT 装箱、TLS 标志协议与解盒探针；
+- 验收：回调密集基准（numpy `_map2` 形状）Any 路径分配为 0，静态路径性能不回退。
+
+## 7. RC/GC 到去 GIL（per-M 隔离堆）
+
+### 7.1 现状（0.865 量测）
+
+- vthread 钉 M、per-M run queue、codegen 引用的 per-M 全局已 TLS 化；
+- `PYADAMAS_VT_STATS=1` 实测：mn 语料 crossM=0（普通容器/字符串不跨 M），跨 M 只在
+  channel/vthread 句柄与模块级共享对象；
+- GIL 下 CPU-bound 不随 M 扩展（iso_ms 70/79/80/72），这是 P2 要消除的部分。
+
+### 7.2 目标结构
+
+- **per-M 堆**：RC 链、GC 记账、池、索引按 M 一份（TLS/thread_local）；
+- **heap-id**：RC 头已有 `pad` 字段（0.865 用作 owner），可扩展为 heap-id；共享对象
+  （channel/vthread 句柄/模块全局对象）放**共享堆**，跨 M RC 操作用原子或 GIL 下切换；
+- **GC 状态下沉**：`young_buf/old_bytes/gc_incr_*/leaf_page_tab/rc_page_tab/gc_work_buf` 进
+  `PaHeap`；每 M 局部收集，不停其它 M；
+- **去 GIL**：per-M 根表 + 局部收集完成后，用户代码段不再持全局锁；只保留共享堆/句柄操作的
+  细粒度锁或原子。
+- 验收：`tools/mn_cpu_scaling.sh` 的 iso_ms 随 M 近似线性下降（M=8 接近 1/8），mn 语料
+  全绿 + ASan 全量。
+
+## 8. 减少 RC + 混合 GC
+
+- **可消除的 RC**：借用检查（已有 borrow_opt）、函数参数/返回的 move 语义、逃逸分析（局部对象
+  不计数）、编译期已知独占的对象省 inc/dec；
+- **混合可调 GC 策略**：RC 管无环 + 分代/增量/惰性组合：
+  `PYADAMAS_GC_STRATEGY=rc|rc+gen|rc+gen+incr|lazy` 之类开关（具体命名实现时定）；
+  小对象走 per-M 池 + 分代；大对象/长寿命走 mark-sweep 区间；
+- 度量：`--perf` 指令数、`PYADAMAS_VT_STATS` 分配/释放比、GC 暂停时间；
+- 原则：先量化再换策略，任何策略变更都要有 A/B 数字。
+
+## 9. 测试体系策略（0.867 起步）
+
+- `--quick` 只跑 `tests/gate/quick.list`（run 子集）+ 全部 fail/strict/modules；`--full` 全量；
+- `tools/test_audit.sh` 找近重复/未覆盖；**允许删除、合并、重写用例**——目标是语义覆盖而不是
+  历史条数；
+- 新功能/新修 bug：正例进 quick（或 pattern），负例进 fail/strict；跨模块矩阵单独维护
+  （`tests/modules/` 扩充：参数/返回/回调/容器/继承/float/unknown 形状组合）。
+
+## 10. 实施顺序（里程碑）
+
+1. M1 契约骨架（已起步）：契约检查 opt-in、build/check 全链路、删调用点回填（改为报错）；
+2. M2 Any 语法与规则；用契约模式扫描 stdlib/测试语料并批量标注，契约默认打开；
+3. M3 名字表 + 动态解析 + inline cache；0.866 场景转绿；
+4. 里程碑 R：per-M 堆 + GC 状态下沉 + 去 GIL（P2 主线），iso_ms 验收；
+5. M4 函数类型/期望推断/whole-program/NaN-boxing（与 R 可并行）；
+6. RC 削减 + 混合 GC 策略（在 R 之后，按度量推进）；
+7. 测试语料按 audit 结果持续精简；quick 保持 ≤60s。
+
+## 11. 风险与回退
+
+- 契约默认打开会大面积报错：分阶段（opt-in → stdlib 达标 → 默认）；
+- per-M 堆跨 M 引用：heap-id + 共享堆白名单 + 运行期检测（`PYADAMAS_VT_STATS`）；
+- inline cache 代码体积/抖动：先单态，多态回退哈希；
+- NaN-boxing 改动面大：独立分支验证，静态路径性能必须不回退。

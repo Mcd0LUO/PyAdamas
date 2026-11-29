@@ -142,6 +142,9 @@ test_extra_env() {
     if sed -n '1,8p' "$1" | grep -q '^# pyadamas: vt-isolate'; then
         extra="$extra PYADAMAS_VT_ISOLATE=1"
     fi
+    if sed -n '1,8p' "$1" | grep -q '^# pyadamas: strict-contract'; then
+        extra="$extra PYADAMAS_STRICT_CONTRACT=1"
+    fi
     printf '%s' "$extra"
 }
 
@@ -194,6 +197,9 @@ run_test() {
     fi
     if sed -n '1,8p' "$f" | grep -q '^# pyadamas: vt-isolate'; then
         extra="$extra PYADAMAS_VT_ISOLATE=1"
+    fi
+    if sed -n '1,8p' "$f" | grep -q '^# pyadamas: strict-contract'; then
+        extra="$extra PYADAMAS_STRICT_CONTRACT=1"
     fi
     # 输出加大小上限：用例卡进死循环时它会一直写，曾经留下 19G 的单个
     # 日志文件（78_enumerate_zip.py.out），把 build 目录撑到 32G。

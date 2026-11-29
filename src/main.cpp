@@ -45,6 +45,7 @@
 #include "ir/module.h"
 #include "syntax/parser.h"
 #include "typecheck/typecheck.h"
+#include "typecheck/contract.h"
 
 #ifndef PYADAMAS_RT_OBJ
 #define PYADAMAS_RT_OBJ "build/dev/rt.o"
@@ -145,6 +146,16 @@ std::optional<Frontend> run_frontend(const std::string& path, const std::string&
         std::fprintf(stderr, "%zu error%s\n", fe.tc.diags().size(),
                      fe.tc.diags().size() == 1 ? "" : "s");
         return std::nullopt;
+    }
+    // 0.868（M1）：静态边界契约（opt-in：PYADAMAS_STRICT_CONTRACT=1）。
+    if (std::getenv("PYADAMAS_STRICT_CONTRACT")) {
+        auto contract_errors = pyadamas::check_module_contract(fe.tc);
+        if (!contract_errors.empty()) {
+            for (const auto& m : contract_errors) report(path, source, 0, 0, m);
+            std::fprintf(stderr, "%zu error%s\n", contract_errors.size(),
+                         contract_errors.size() == 1 ? "" : "s");
+            return std::nullopt;
+        }
     }
     return fe;
 }

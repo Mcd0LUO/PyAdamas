@@ -9,6 +9,24 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.868] - 2026-11-30
+
+> **架构收敛 M1 起步：静态边界契约（opt-in `PYADAMAS_STRICT_CONTRACT=1`）——模块导出面不允许
+> 隐式 unknown；新增总设计文档 `docs/static-boundary-contract.md`（M1–M4 + RC/GC 去 GIL +
+> 减少 RC + 测试策略）。**
+>
+> - `src/typecheck/contract.{h,cpp}`：检查模块级函数/全局、类方法与字段的类型完整性（含容器/联合
+>   里的 unknown 成员、未收敛返回类型），给出可执行诊断（`契约：导出函数 'f' 的形参 'x' 类型
+>   未知…`）；
+> - 接在 `check`（run_frontend）与 `build`（build_unit）两条主链路，默认关、不影响现有行为；
+>   等 stdlib/测试语料完成标注后默认打开（M1 后续：删除调用点单态回填、依赖模块全链路契约）；
+> - 用例：`tests/run/contract_typed_ok.py`（正例）、`tests/fail/contract_untyped_export.py`
+>   （负例，harness 标记 `# pyadamas: strict-contract`）；
+> - `docs/static-boundary-contract.md`：分层模型（静态快路径 / 显式 Any 动态车道 / 编译错误）、
+>   M1–M4 定义与验收、名字表 + inline cache 设计、per-M 堆与去 GIL 路线、RC 削减与混合 GC、
+>   测试体系策略（quick/full、允许删改用例、跨模块矩阵）。
+> - 验证：`checkall --quick` 全 PASS；契约模式下正例 ok / 负例 rejected；默认模式行为不变。
+
 ## [0.867] - 2026-11-30
 
 > **测试体系分层：`--quick` 只跑 `tests/gate/quick.list` 子集（run 567→178），fail/strict/modules
