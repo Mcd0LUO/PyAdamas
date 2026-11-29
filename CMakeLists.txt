@@ -131,6 +131,7 @@ set(PYADAMAS_SOURCES
   src/lower/aggregate.cpp
   src/lower/stmt_walk.cpp
   src/lower/method/method.cpp
+            src/lower/method/method_value.cpp
             src/lower/method/method_super.cpp
             src/lower/method/method_cimport.cpp
   src/lower/method/method_native.cpp

@@ -6,6 +6,17 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.814] - 2026-11-29
+
+> **模块化第三十二批：`lower/method/method.cpp` 拆出 `method_value.cpp`（方法值/接收者校验），
+> 789 → 592 行。**
+>
+> - `bm_receiver_ok` / `lower_method_value`（210 行）搬到 `src/lower/method/method_value.cpp`；
+>   `method.cpp` 保留 `lower_method_call` 主体。
+> - 纯搬迁、无行为改动；CMake 注册新文件。
+> - 验证：套件 616-0、difftest 559-0、check_size/win64_target/avx512_vect PASS、mn_skeleton PASS；
+>   TOTAL 1:36.28。
+
 ## [0.813] - 2026-11-29
 
 > **性能基线复测（0.812 树）：`queue_sim` **193 ms**、`str_build` **142 ms**（best of 5，

@@ -598,3 +598,11 @@ expr_ops 与 compare_ops 共用）；`stmt_forms.cpp` 的 import/cimport 语句�
 | `src/syntax/expr.cpp` | 727 | `expr_container.cpp`（189 行：parse_paren/parse_list_or_comp/parse_dict_or_set/parse_comp_for/parse_target_list） | **549** |
 
 纯搬迁、无行为改动。
+
+## 6.41 0.814 拆分：lower/method/method.cpp → method_value.cpp
+
+| 原文件 | 拆分前 | 拆出 | 拆分后 |
+|---|---|---|---|
+| `src/lower/method/method.cpp` | 789 | `method_value.cpp`（210 行：bm_receiver_ok/lower_method_value） | **592** |
+
+纯搬迁、无行为改动。
