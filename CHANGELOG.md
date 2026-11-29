@@ -6,6 +6,19 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.830] - 2026-11-29
+
+> **模块化第四十三批：`lower/expr.cpp` 拆出 `expr_promote.cpp`（容器提升/元素类型校验），
+> 505 → 125 行。**
+>
+> - `promote_container`（388 行）搬到 `src/lower/expr_promote.cpp`；`expr.cpp` 保留 `bad_elem`、
+>   局部/导入类对象。
+> - 纯搬迁、无行为改动；CMake 注册新文件。
+> - 验证：套件 618-0、difftest 561-0、check_size/win64_target/avx512_vect PASS、mn_skeleton PASS；
+>   TOTAL 1:38.14。
+> - 轮 100 小节点：模块化累计拆 43 批（本轮新增 13 批）、真 M:N 稳定（九例闸门）、网络库补齐并进闸门、
+>   P2 前三步启动（诊断计数器 + 池 TLS 化，全量 ASan 零报告）。
+
 ## [0.829] - 2026-11-29
 
 > **P2 第 3 步首个运行期改动：`rt_core.c` 的三个 free-list 池全部 TLS 化（list/dict/float-box），

@@ -114,6 +114,7 @@ set(PYADAMAS_SOURCES
   src/lower/cpy.cpp
   src/lower/match.cpp
   src/lower/expr.cpp
+            src/lower/expr_promote.cpp
   src/lower/expr_assign.cpp
             src/lower/expr_assign_target.cpp
   src/lower/expr_ops.cpp

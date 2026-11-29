@@ -686,3 +686,11 @@ expr_ops 与 compare_ops 共用）；`stmt_forms.cpp` 的 import/cimport 语句�
 | `src/syntax/expr.cpp` | 549 | `expr_atom.cpp`（183 行：parse_atom） | **377** |
 
 纯搬迁、无行为改动。
+
+## 6.52 0.830 拆分：lower/expr.cpp → expr_promote.cpp
+
+| 原文件 | 拆分前 | 拆出 | 拆分后 |
+|---|---|---|---|
+| `src/lower/expr.cpp` | 505 | `expr_promote.cpp`（388 行：promote_container） | **125** |
+
+纯搬迁、无行为改动。
