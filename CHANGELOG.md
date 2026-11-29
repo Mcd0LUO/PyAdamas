@@ -6,6 +6,17 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.823] - 2026-11-29
+
+> **模块化第四十一批：`backend/regalloc_temp.cpp` 拆出 `regalloc_cls.cpp`（操作数缓存与 ABI 分类），
+> 557 → 492 行。**
+>
+> - `build_operand_caches` / `classify`（85 行）搬到 `src/backend/regalloc_cls.cpp`；
+>   `regalloc_temp.cpp` 保留 temp 寄存器分配与全局 vreg 分配。
+> - 纯搬迁、无行为改动；CMake 注册新文件。
+> - 验证：套件 616-0、difftest 559-0、check_size/win64_target/avx512_vect PASS、mn_skeleton PASS；
+>   TOTAL 1:36.59。
+
 ## [0.822] - 2026-11-29
 
 > **模块化第四十批：`lower/module/import_stdlib.cpp` 拆出 `import_stdlib_coll.cpp`（collections 内建），

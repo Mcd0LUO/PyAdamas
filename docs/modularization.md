@@ -670,3 +670,11 @@ expr_ops 与 compare_ops 共用）；`stmt_forms.cpp` 的 import/cimport 语句�
 | `src/lower/module/import_stdlib.cpp` | 546 | `import_stdlib_coll.cpp`（133 行：lower_collections） | **422** |
 
 纯搬迁、无行为改动。
+
+## 6.50 0.823 拆分：backend/regalloc_temp.cpp → regalloc_cls.cpp
+
+| 原文件 | 拆分前 | 拆出 | 拆分后 |
+|---|---|---|---|
+| `src/backend/regalloc_temp.cpp` | 557 | `regalloc_cls.cpp`（85 行：build_operand_caches/classify） | **492** |
+
+纯搬迁、无行为改动。

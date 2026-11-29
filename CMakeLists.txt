@@ -177,6 +177,7 @@ src/opt/intloop.cpp
             src/backend/regalloc_report.cpp
   src/backend/regalloc_scan.cpp
   src/backend/regalloc_temp.cpp
+            src/backend/regalloc_cls.cpp
   src/backend/ra_opt.cpp
   src/backend/block.cpp
             src/backend/block_shim.cpp
