@@ -6,6 +6,20 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.835] - 2026-11-29
+
+> **`--full` 闸门首次在 0.8xx 树跑：功能闸门全绿，但 **perf-baseline FAIL**（warn=3 fail=4）：
+> binary_trees +39.4%%、fasta +35.9%%、sieve +18.7%%、fannkuch +7.1%% 对比 2026-11-24 基线
+> （HEAD 44ca045）；同时 fib −20.1%%、matmul −13.5%%。已记录为待查性能漂移，**未覆盖基线**。**
+>
+> - 功能闸门全绿：build / suite 618-0 / difftest 561-0 / check_size / win64_target / avx512_vect /
+>   mn_skeleton / bench-12x3 36-36 / vect-variants / git-status 0 变更。
+> - 口径：`perf_baseline.txt` 是 2026-11-24（HEAD 44ca045）在「绑核 + MALLOC_ARENA_MAX=1、
+>   20 轮取最小 instructions:u」下采集的；本轮按同一脚本重测，功能输出 36/36 一致。
+> - 结论：指令数漂移不是本轮（TLS 化/模块化）引入的量级，需要单独 bisect（建议用
+>   `tools/abbench.sh` 在 0.7xx→0.8xx 区间分点，重点看 codegen/opt 变更）；在解释清楚前不重写基线。
+> - 下一轮：对 binary_trees/fasta/sieve 做 A/B（当前 HEAD vs 0.828/0.7xx 分点），定位指令数跳变来源。
+
 ## [0.834] - 2026-11-29
 
 > **P2 第 3 步续：保守扫描统计（`gc_cons_phase`/`gc_cons_src`/`gc_cons_objs`/`gc_cons_bytes`）
