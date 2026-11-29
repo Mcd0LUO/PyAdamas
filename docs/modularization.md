@@ -654,3 +654,11 @@ expr_ops 与 compare_ops 共用）；`stmt_forms.cpp` 的 import/cimport 语句�
 | `src/lower/gen.cpp` | 615 | `gen_for.cpp`（209 行：gen_to_list/emit_gen_for_each/lower_for_gen） | **416** |
 
 纯搬迁、无行为改动。
+
+## 6.48 0.821 拆分：lower/module/import_native.cpp → import_native_iter.cpp
+
+| 原文件 | 拆分前 | 拆出 | 拆分后 |
+|---|---|---|---|
+| `src/lower/module/import_native.cpp` | 593 | `import_native_iter.cpp`（229 行：lower_itertools/build_itemgetter） | **375** |
+
+纯搬迁、无行为改动。

@@ -104,6 +104,7 @@ set(PYADAMAS_SOURCES
   src/lower/delete_ops.cpp
   src/lower/module/import.cpp
   src/lower/module/import_native.cpp
+            src/lower/module/import_native_iter.cpp
   src/lower/module/import_stdlib.cpp
   src/lower/module/import_misc.cpp
             src/lower/module/import_misc_time.cpp
