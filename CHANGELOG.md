@@ -6,6 +6,19 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.839] - 2026-11-29
+
+> **干净构建上的 0.770→0.838 A/B 复核：12 基准总耗时 **282.29→282.76ms（+0.2%%）**，逐项在 ±4%% 内，
+> 确认 0.7xx→0.8xx 没有真实性能回归（上轮 +115%% 结论彻底作废）。**
+>
+> - 命令：`PYADAMAS_BIN=build/lead/pyadamas bash tools/abbench.sh 990159a classic 5`（0.770 baseline 在独立
+>   worktree 干净构建，交替 5 轮、taskset 绑核、取中位数）。
+> - 明细：binary_trees +4.0%%、nbody +4.1%%、mandelbrot +2.7%%、matmul +2.5%%、wordfreq +2.4%%、sieve +1.4%%、
+>   fib +1.2%%、nqueens −1.3%%、spectral_norm −1.7%%、collatz −1.8%%、fasta −1.9%%、fannkuch −4.0%%。
+> - 结论：0.835/0.836 记录的 +39%% 指令数漂移完全由 0.788 的 `rt_diag` TLS 大表引起（0.838 已修）；
+>   其余 0.8xx 改动（池/计数器 TLS、模块化、网络库、M:N）在单线程基准上没有可测代价。
+> - 旧 `tools/perf_baseline.txt` 保持有效（当前 binary_trees 4 762 805 vs 基线 4 784 775，−0.5%%）。
+
 ## [0.838] - 2026-11-29
 
 > **真正定位并修复 0.788 引入的性能回归：`rt_diag` 的 14MB 诊断表做成 `__thread` 数组后，
