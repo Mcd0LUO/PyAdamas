@@ -189,3 +189,7 @@ pa_diag_rc_on 1、pa_gc_phase_fast 1）与 `backend/inline_containers.cpp`（pa_
   `float_box_pool`/`float_box_pool_count`）已 TLS 化：每 M 各自复用，GIL 下语义不变；
 - 验证：套件 618-0 + 全量 ASan 618 例零报告；M=8 mn_stress 40 次无失败；
 - 下一步：GC 标记/增量状态（需保留跨 M 共享）与 leaf page 池按「停世界 + per-M 缓存」推进。
+
+
+- 0.831：`gc_defer_buf`/`gc_defer_len`（增量标记期间的 deferred free 缓冲）TLS 化；
+  标记在 GIL 下由单 M 执行，缓冲随执行线程走语义不变；全量 ASan 618 例零报告。

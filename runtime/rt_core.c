@@ -382,8 +382,8 @@ static double gc_now_ms(void);
 static void gc_incr_finish(void);
 /* **0.705: defer frees of secondary buffers during marking (B plan, no lock).** */
 #define GC_DEFER_CAP 4096
-static void* gc_defer_buf[GC_DEFER_CAP];
-static size_t gc_defer_len;
+static __thread void* gc_defer_buf[GC_DEFER_CAP];
+static __thread size_t gc_defer_len;
 
 int pa_gc_mark_active(void) { return gc_incr_state == 1; }
 
