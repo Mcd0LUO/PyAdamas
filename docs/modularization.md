@@ -518,3 +518,11 @@ expr_ops 与 compare_ops 共用）；`stmt_forms.cpp` 的 import/cimport 语句�
 | `src/backend/block.cpp` | 940 | `block_shim.cpp`（159 行：single_use_in_block/is_deferable_const/invalidate_slot/emit_closure_shim） | **801** |
 
 纯搬迁、无行为改动。
+
+## 6.33 0.804 拆分：lower/module/import_misc.cpp → import_misc_time.cpp
+
+| 原文件 | 拆分前 | 拆出 | 拆分后 |
+|---|---|---|---|
+| `src/lower/module/import_misc.cpp` | 961 | `import_misc_time.cpp`（367 行：lower_datetime/lower_pathlib/lower_json） | **603** |
+
+纯搬迁、无行为改动。

@@ -6,6 +6,17 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.804] - 2026-11-29
+
+> **模块化第二十四批：`lower/module/import_misc.cpp` 拆出 `import_misc_time.cpp`（datetime/pathlib/json 内建），
+> 961 → 603 行。**
+>
+> - `lower_datetime` / `lower_pathlib` / `lower_json`（367 行）搬到
+>   `src/lower/module/import_misc_time.cpp`；`import_misc.cpp` 保留 json 描述、偏函数/LRU 包装与 functools。
+> - 纯搬迁、无行为改动；CMake 注册新文件。
+> - 验证：套件 616-0、difftest 559-0、check_size/win64_target/avx512_vect PASS、mn_skeleton PASS；
+>   TOTAL 1:36.21。
+
 ## [0.803] - 2026-11-29
 
 > **模块化第二十三批：`backend/block.cpp` 拆出 `block_shim.cpp`（单次使用/延迟常量/槽失效/闭包 shim），
