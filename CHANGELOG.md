@@ -6,6 +6,21 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.851] - 2026-11-29
+
+> **P2 第 4 步：`rt_core` 剩余 per-M 分配缓存 TLS 化（字符串 freelist、list 内联 4 槽池、RC 索引
+> 诊断计数、leaf page 缓存、GC 诊断统计）；M=1 指令数不变，M=8 mn_stress 40/40、全量 ASan 620-0。**
+>
+> - TLS 化（无生成代码引用，grep `src/` 零引用确认）：`str_pool`/`str_pool_count`、
+>   `pa_list_inline4_pool`/`_count`、`ist_*` 12 组诊断计数、`leaf_page_cache`/`_count`（索引表
+>   `leaf_page_tab` 仍全局）、`gc_stat_*` 12 组诊断统计（与 0.833 `stat_*` 同口径）。
+> - 验证：`checkall --quick` 全 PASS（suite **620 ran ok**、difftest **563-0**、win64/avx512/mn）；
+>   全量 ASan **620 ran ok / 0 报告**；`PYADAMAS_VT_M=8` `mn_stress` **40/40**；`--perf` 基线
+>   **warn=0 fail=0**（M=1 指令数不变）。
+> - 仍待：`pa_list_inline_pool`/`temp_*`/`pa_gc_phase_fast` 等被生成代码直接引用的全局（backend 2 文件
+>   16 处）需「每 M 上下文指针」间接化；GC 核心状态（`young_buf`/`old_bytes`/`gc_incr_*`/
+>   `leaf_page_tab`/`rc_page_tab`/`gc_work_buf`）保留共享，等停世界协议；最后去 GIL。
+> - 文档：`docs/mn-concurrency-design.md` 追加「P2 第 4 步进展」。
 ## [0.850] - 2026-11-29
 
 > **P2 基线度量：新增 `tools/mn_cpu_scaling.sh`——GIL 下 CPU-bound 8 vthread 墙钟不随 M 扩展

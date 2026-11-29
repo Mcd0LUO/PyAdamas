@@ -229,3 +229,18 @@ P1.b（GIL）下的真实并行度基线，8 个 vthread、每配置 3 次取最
 的 `if (!next)` 之前那段），但**所有 vthread 都阻塞在 fd 上**时走的 `if (!next)` 分支里
 `vt_poll_ready(wait_ms)` 仍**持 GIL 执行 `poll()`**；0.850 试过「poll 前放 GIL + 只让 M0 轮询」的补丁，
 但缺少能稳定复现的判定性负载（现有测试的 fd 等待太短），**未验证即回退**，留给 P2 的 safepoint 协议一起做。
+
+### P2 第 4 步进展（0.851）：剩余 per-M 分配缓存 TLS 化
+
+- `rt_core.c` 本轮 TLS 化（均为**只被记录/使用线程读写**、无生成代码引用；grep `src/` 零引用确认）：
+  - 字符串 freelist：`str_pool[STR_POOL_CLASSES]` / `str_pool_count[]`；
+  - list 内联 4 槽块池：`pa_list_inline4_pool` / `_count`；
+  - RC 索引诊断计数 12 组（`ist_*`，含 `ist_probe_hist[9]`、`ist_min_page`）；
+  - leaf page 缓存：`leaf_page_cache` / `leaf_page_cache_count`（**索引表 `leaf_page_tab` 仍全局**：
+    索引本身是共享结构，P2 停世界后再按 M 分片）；
+  - GC 诊断统计 12 组（`gc_stat_*`，与 0.833 的 `stat_*` 同口径：M>1 时只反映执行收集的 M）。
+- 验证：默认闸门 `--quick` 全 PASS（suite 620-0、difftest 563-0、win64/avx512/mn）；全量 ASan **620 ran ok /
+  0 报告**；`PYADAMAS_VT_M=8` `mn_stress` **40/40 无失败**；`--perf` 基线 **warn=0 fail=0**（M=1 指令数不变）。
+- 仍待 P2 后续：`pa_list_inline_pool`/`temp_*`/`pa_gc_phase_fast` 等 **被生成代码直接引用**的全局（backend
+  2 个文件共 16 处）需要「每 M 上下文指针」间接化；`young_buf`/`old_bytes`/`gc_incr_*`/`leaf_page_tab`/
+  `rc_page_tab`/`gc_work_buf` 等 GC 核心状态保留共享，等停世界协议落地后再动；最后才去 GIL。

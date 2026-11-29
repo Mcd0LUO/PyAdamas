@@ -568,19 +568,19 @@ static __thread int gc_cons_src;  /* 0 = 临时区 / 1 = unknown 槽 / 2 = 寄�
 static __thread int64_t gc_cons_objs[3];
 static __thread int64_t gc_cons_bytes[3];
 /* 本轮根扫描分解（gc_stats_roots 填）。 */
-static int64_t gc_stat_frames;
-static int64_t gc_stat_slots;
-static int64_t gc_stat_temp_words_full;
-static int64_t gc_stat_temp_words_scanned;
-static int64_t gc_stat_reg_words;
+static __thread int64_t gc_stat_frames;
+static __thread int64_t gc_stat_slots;
+static __thread int64_t gc_stat_temp_words_full;
+static __thread int64_t gc_stat_temp_words_scanned;
+static __thread int64_t gc_stat_reg_words;
 /* 全程累计。 */
-static int64_t gc_stat_runs;
-static int64_t gc_stat_minor;
-static int64_t gc_stat_major;
-static double gc_stat_total_ms;
-static double gc_stat_max_ms;
-static int64_t gc_stat_cons_objs_total[3];
-static int64_t gc_stat_cons_bytes_total[3];
+static __thread int64_t gc_stat_runs;
+static __thread int64_t gc_stat_minor;
+static __thread int64_t gc_stat_major;
+static __thread double gc_stat_total_ms;
+static __thread double gc_stat_max_ms;
+static __thread int64_t gc_stat_cons_objs_total[3];
+static __thread int64_t gc_stat_cons_bytes_total[3];
 
 /* 记录「只由保守根发现」的对象：同一个对象只记一次（CONS 位）。
    字节数按负载 + 隐藏头算，和 GC 自己的记账口径一致。 */
@@ -716,8 +716,8 @@ static void rc_stats_dump(void) {
 #define STR_POOL_MAX_SMALL 512
 /* 小档的上界字节数（含内联串的 32 + 短堆串的几十字节）。 */
 #define STR_POOL_SMALL_LIMIT 40
-static PyAdamasRc* str_pool[STR_POOL_CLASSES];
-static int str_pool_count[STR_POOL_CLASSES];
+static __thread PyAdamasRc* str_pool[STR_POOL_CLASSES];
+static __thread int str_pool_count[STR_POOL_CLASSES];
 
 static int str_pool_class(int64_t size) {
     if (size <= 0 || size > STR_POOL_MAX_SIZE) return -1;
@@ -948,8 +948,8 @@ static void list_inline_pool_put(PyAdamasRc* h) {
 /* 4 槽内联块（64+48+32 = 144B）的池：只服务「请求容量 1..4 的列表字面量」。
    与 8 槽池分开是**不变量**要求：rc_alloc_core 的池命中路径不重写
    h->size，同池块的 size 必须恒定（144 vs 176）。上限同样 512。 */
-static PyAdamasRc* pa_list_inline4_pool;
-static int pa_list_inline4_pool_count;
+static __thread PyAdamasRc* pa_list_inline4_pool;
+static __thread int pa_list_inline4_pool_count;
 
 static PA_DBG_UNUSED PyAdamasRc* list_inline4_pool_get(void) {
     PyAdamasRc* h = pa_list_inline4_pool;
@@ -1014,21 +1014,21 @@ void panic_c(const char* msg);
  * 地址跨度）。关闭时每个统计点只多读一个全局 int（可预测分支），与
  * PYADAMAS_RC_STATS 同一套路；数字本身不进任何决策路径。 */
 static int rc_istats_on;
-static int64_t ist_has, ist_hash_hit, ist_leaf_hit, ist_miss;
-static int64_t ist_has_al16, ist_has_unal16, ist_has_leafmode;
-static int64_t ist_page_hit, ist_page_peak, ist_page_cap_peak;
+static __thread int64_t ist_has, ist_hash_hit, ist_leaf_hit, ist_miss;
+static __thread int64_t ist_has_al16, ist_has_unal16, ist_has_leafmode;
+static __thread int64_t ist_page_hit, ist_page_peak, ist_page_cap_peak;
 /* 页位图的验收计数：put 进来的**非对齐**对象只能是静态字面量（rc=IMMORTAL，
    payload-1 是奇数地址）。非对齐的**真堆对象**会让位图漏判（假阴性 -> 漏
    回收），所以 unaligned_heap 必须在全套件 + ASan 下恒为 0。 */
-static int64_t ist_put_page, ist_put_lit, ist_put_unaligned_heap;
-static int64_t ist_miss_al, ist_miss_unal;
-static int64_t ist_probes;          /* 主表槽位读取次数（含终止空槽） */
-static int64_t ist_probes_hit, ist_probes_miss;
-static int64_t ist_probe_hist[9];   /* 1..8+ 步 */
-static int64_t ist_put, ist_del;
-static int64_t ist_peak_cap, ist_peak_live, ist_peak_fill;
-static int64_t ist_leaf_pages, ist_leaf_pages_peak;
-static uintptr_t ist_min_page = (uintptr_t)-1, ist_max_page;
+static __thread int64_t ist_put_page, ist_put_lit, ist_put_unaligned_heap;
+static __thread int64_t ist_miss_al, ist_miss_unal;
+static __thread int64_t ist_probes;   /* 主表槽位读取次数（含终止空槽） */
+static __thread int64_t ist_probes_hit, ist_probes_miss;
+static __thread int64_t ist_probe_hist[9];   /* 1..8+ 步 */
+static __thread int64_t ist_put, ist_del;
+static __thread int64_t ist_peak_cap, ist_peak_live, ist_peak_fill;
+static __thread int64_t ist_leaf_pages, ist_leaf_pages_peak;
+static __thread uintptr_t ist_min_page = (uintptr_t)-1, ist_max_page;
 
 static void rc_istats_dump(void) {
     fprintf(stderr,
@@ -1128,8 +1128,8 @@ typedef struct PyAdamasLeafPage {
 } PyAdamasLeafPage;
 
 static PyAdamasLeafPage* leaf_page_tab[LEAF_BUCKETS];
-static PyAdamasLeafPage* leaf_page_cache;
-static int leaf_page_cache_count;
+static __thread PyAdamasLeafPage* leaf_page_cache;
+static __thread int leaf_page_cache_count;
 
 static inline size_t leaf_bucket(uintptr_t base) {
     uint64_t x = (uint64_t)(base >> LEAF_PAGE_SHIFT);
