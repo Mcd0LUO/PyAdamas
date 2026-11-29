@@ -117,6 +117,7 @@ set(PYADAMAS_SOURCES
   src/lower/compare_ops.cpp
   src/lower/expr_container.cpp
   src/lower/expr_dunder.cpp
+            src/lower/expr_convert.cpp
   src/lower/comp.cpp
   src/lower/call.cpp
             src/lower/call_list_adapt.cpp

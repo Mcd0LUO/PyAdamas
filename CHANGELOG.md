@@ -6,6 +6,17 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.816] - 2026-11-29
+
+> **模块化第三十四批：`lower/expr_dunder.cpp` 拆出 `expr_convert.cpp`（类型转换/强制转换/joined str），
+> 640 → 167 行。**
+>
+> - `convert_to` / `coerce` / `lower_joined`（480 行）搬到 `src/lower/expr_convert.cpp`；
+>   `expr_dunder.cpp` 保留 dunder 二元运算、真值转换与默认 str。
+> - 纯搬迁、无行为改动；CMake 注册新文件。
+> - 验证：套件 616-0、difftest 559-0、check_size/win64_target/avx512_vect PASS、mn_skeleton PASS；
+>   TOTAL 1:36.59。
+
 ## [0.815] - 2026-11-29
 
 > **模块化第三十三批：`lower/aggregate.cpp` 拆出 `aggregate_reduce.cpp`（sum/any/all 归约），

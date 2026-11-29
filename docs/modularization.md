@@ -614,3 +614,11 @@ expr_ops 与 compare_ops 共用）；`stmt_forms.cpp` 的 import/cimport 语句�
 | `src/lower/aggregate.cpp` | 662 | `aggregate_reduce.cpp`（366 行：lower_sum/lower_anyall） | **305** |
 
 纯搬迁、无行为改动。
+
+## 6.43 0.816 拆分：lower/expr_dunder.cpp → expr_convert.cpp
+
+| 原文件 | 拆分前 | 拆出 | 拆分后 |
+|---|---|---|---|
+| `src/lower/expr_dunder.cpp` | 640 | `expr_convert.cpp`（480 行：convert_to/coerce/lower_joined） | **167** |
+
+纯搬迁、无行为改动。
