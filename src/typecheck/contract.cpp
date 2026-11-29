@@ -58,7 +58,15 @@ bool contract_mode() {
     return on;
 }
 
-bool annotation_spells_any(const Expr* e) {
+namespace {
+
+bool bare_container_name(const std::string& id) {
+    // 裸容器注解等价于 list[Any]/dict[Any,Any]：元素动态是显式选择，不是隐式 unknown。
+    return id == "list" || id == "dict" || id == "set" || id == "tuple" ||
+           id == "List" || id == "Dict" || id == "Set" || id == "Tuple";
+}
+
+bool spells_any_rec(const Expr* e) {
     if (!e) return false;
     switch (e->kind) {
         case ExprKind::Name: {
@@ -67,17 +75,17 @@ bool annotation_spells_any(const Expr* e) {
         }
         case ExprKind::Subscript: {
             const auto& sub = static_cast<const Subscript&>(*e);
-            return annotation_spells_any(sub.value.get()) || annotation_spells_any(sub.slice.get());
+            return spells_any_rec(sub.value.get()) || spells_any_rec(sub.slice.get());
         }
         case ExprKind::Tuple: {
             for (const auto& el : static_cast<const TupleExpr&>(*e).elts)
-                if (annotation_spells_any(el.get())) return true;
+                if (spells_any_rec(el.get())) return true;
             return false;
         }
         case ExprKind::BinOp: {
             const auto& b = static_cast<const BinOp&>(*e);
-            return b.op == Tok::VBAR && (annotation_spells_any(b.left.get()) ||
-                                         annotation_spells_any(b.right.get()));
+            return b.op == Tok::VBAR && (spells_any_rec(b.left.get()) ||
+                                         spells_any_rec(b.right.get()));
         }
         case ExprKind::Attribute: {
             const auto& at = static_cast<const Attribute&>(*e).attr;
@@ -85,6 +93,16 @@ bool annotation_spells_any(const Expr* e) {
         }
         default: return false;
     }
+}
+
+}  // namespace
+
+bool annotation_spells_any(const Expr* e) {
+    if (!e) return false;
+    // 只有**整条注解就是裸容器**时才算显式动态；list[str] 里的 list 不算。
+    if (e->kind == ExprKind::Name && bare_container_name(static_cast<const Name&>(*e).id))
+        return true;
+    return spells_any_rec(e);
 }
 
 std::vector<std::string> check_module_contract(const TypeChecker& tc,
@@ -134,7 +152,7 @@ std::vector<std::string> check_module_contract(const TypeChecker& tc,
             }
             continue;
         }
-        if (t->kind == TyKind::Unknown)
+        if (t->kind == TyKind::Unknown && !sym.annotated)
             out.push_back(pa_format(
                 "契约：导出全局 '{}' 类型未知（请加标注；动态值待 Any 支持后标 Any）",
                 name));

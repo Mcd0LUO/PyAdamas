@@ -17,7 +17,7 @@ src/typecheck/typecheck.cpp 的 parse_annotation：这些名字出现在函数/�
 class _SpecialForm:
     """占位类型表达式：值级下标 `Form[...]` 一律返回 0。"""
 
-    def __getitem__(self, item) -> int:
+    def __getitem__(self, item: Any) -> int:
         return 0
 
 
@@ -91,7 +91,7 @@ Generic = 0
 TYPE_CHECKING = False
 
 
-def cast(ty, v):
+def cast(ty: Any, v: Any) -> Any:
     """恒等透传；类型只用于静态检查。"""
     return v
 
@@ -101,52 +101,52 @@ def TypeVar(name: str) -> int:
     return 0
 
 
-def NewType(name: str, tp):
+def NewType(name: str, tp: Any) -> Any:
     """返回一个可调用对象：值级上等价于它的基础类型。"""
     return int
 
 
-def overload(f):
+def overload(f: Any) -> Any:
     # CPython 返回一个 _overload_dummy 函数；PA 的 @overload 由编译器在
     # 类型检查阶段消费并剥离，这里恒等返回即可（不建模运行期 dummy）。
     return f
 
 
-def final(f):
+def final(f: Any) -> Any:
     return f
 
 
-def override(f):
+def override(f: Any) -> Any:
     return f
 
 
-def runtime_checkable(f):
+def runtime_checkable(f: Any) -> Any:
     return f
 
 
-def no_type_check(f):
+def no_type_check(f: Any) -> Any:
     return f
 
 
-def get_type_hints(obj) -> dict:
+def get_type_hints(obj: Any) -> dict:
     return {}
 
 
-def get_args(t) -> list:
+def get_args(t: Any) -> list:
     return []
 
 
-def get_origin(t) -> int:
+def get_origin(t: Any) -> int:
     return 0
 
 
-def assert_type(v, t):
+def assert_type(v: Any, t: Any) -> Any:
     return v
 
 
-def assert_never(x) -> int:
+def assert_never(x: Any) -> int:
     return 0
 
 
-def reveal_type(x) -> None:
+def reveal_type(x: Any) -> None:
     print(x)

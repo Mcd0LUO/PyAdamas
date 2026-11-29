@@ -57,7 +57,7 @@ class Namespace:
             parts.append(k + "=" + repr(d[k]))
         return "Namespace(" + ", ".join(parts) + ")"
 
-    def __contains__(self, key) -> bool:
+    def __contains__(self, key: Any) -> bool:
         return hasattr(self, key)
 
 

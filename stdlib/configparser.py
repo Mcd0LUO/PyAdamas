@@ -199,7 +199,7 @@ class SectionProxy:
                 self.parser.remove_option(self.name, key)):
             raise KeyError(key)
 
-    def __contains__(self, key) -> bool:
+    def __contains__(self, key: Any) -> bool:
         return self.parser.has_option(self.name, key)
 
     def __len__(self) -> int:
@@ -828,7 +828,7 @@ class RawConfigParser:
             raise KeyError(key)
         del self._sections[key]
 
-    def __contains__(self, key) -> bool:
+    def __contains__(self, key: Any) -> bool:
         return key == self.default_section or key in self._sections
 
     def __len__(self) -> int:

@@ -28,7 +28,7 @@ month_name: list[str] = ["", "January", "February", "March", "April", "May",
 month_abbr: list[str] = ["", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul",
                          "Aug", "Sep", "Oct", "Nov", "Dec"]
 
-error = ValueError
+error: Any = ValueError
 
 # 星期常量（CPython calendar.MONDAY..SUNDAY，周一=0）。
 MONDAY: int = 0

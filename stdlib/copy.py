@@ -47,7 +47,7 @@ def deepcopy_dict(d: dict) -> dict:
     return out
 
 
-def deepcopy_any(x):
+def deepcopy_any(x: Any) -> Any:
     """按运行期类型递归复制。unknown 实参按原值返回（无法判定类型）。"""
     if isinstance(x, list):
         return deepcopy_list(x)
@@ -56,7 +56,7 @@ def deepcopy_any(x):
     return x
 
 
-def copy(x):
+def copy(x: Any) -> Any:
     """浅拷贝入口：按运行期类型分派（list / dict / set）。
 
     与 CPython copy.copy 对齐：容器返回新对象（共享元素引用），
@@ -71,6 +71,6 @@ def copy(x):
     return x
 
 
-def deepcopy(x):
+def deepcopy(x: Any) -> Any:
     """深拷贝入口：按运行期类型递归复制（list/dict/set）。"""
     return deepcopy_any(x)

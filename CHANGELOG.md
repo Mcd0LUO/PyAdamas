@@ -9,6 +9,25 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.871] - 2026-11-30
+
+> **契约迁移第二波：stdlib 全部 0 契约错误；run 语料 624 个从 62 失败降到 11（608 通过）；
+> 裸容器注解顶层规则（`list` = `list[Any]`）与显式标注全局豁免，修回 0.870 引入的 f56 回归。**
+>
+> - 显式动态判定细化：只有**整条注解就是裸容器**（`list`/`dict`/`set`/`tuple` 及 typing 大写别名）
+>   才算显式动态；`list[str]` 里的 `list` 不算——否则 `consume(xs: list[str])` 会因
+>   `ann_unknown` 跳过实参检查，复现 0.870 引入的 `f56_inferred_call_result` 回归（已修回）。
+> - 模块级显式标注全局（`error: Any = ValueError`）不再报契约错（`sym.annotated`）。
+> - stdlib 迁移：`typing.py`（_SpecialForm.__getitem__/cast/NewType/overload/final/override/
+>   runtime_checkable/no_type_check/get_type_hints/get_args/get_origin/assert_type/assert_never/
+>   reveal_type 补 Any）、`copy.py`、`abc.py`、`heapq.py`（裸 list 由顶层规则放行）、`tarfile.py`、
+>   `configparser.py`、`calendar.py`、`argparse.py`。
+> - 实跑（`tools/contract_scan.sh`）：stdlib 逐模块聚合 **0 契约错误**；`tests/modules` 0 失败
+>   （1 个非契约 artifact）；`tests/run` 批 **608/624 通过、11 契约失败**（余 itertools/functools/
+>   stdlib2/stdio 等 run 用例的 helper 库，下轮清）；默认模式行为不变。
+> - 验证：`checkall --quick` 全 PASS（suite 182-0、difftest 122-0、check_size、win64/wine、avx512、
+>   mn_skeleton、隔离负载，总 **1:00.03**）。
+
 ## [0.870] - 2026-11-30
 
 > **契约迁移第一波：入口模块豁免（程序不是库）+ import 绑定/隐式字段豁免 + 嵌套 `Any`/`object`/

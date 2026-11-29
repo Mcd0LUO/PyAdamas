@@ -745,7 +745,7 @@ class TarFile:
             raise KeyError("filename " + repr(name) + " not found")
         return self.members[i]
 
-    def extractfile(self, member: object) -> BytesIO:
+    def extractfile(self, member: object) -> Any:
         """普通文件返回 BytesIO 视图；目录/设备等非数据成员返回空 BytesIO
         （CPython 返回 None，见模块文档的边界）。"""
         self._check("r")
@@ -755,7 +755,7 @@ class TarFile:
             ti = self.getmember(cast(str, member))
         return self._extractfile_ti(ti)
 
-    def _extractfile_ti(self, ti: TarInfo) -> BytesIO:
+    def _extractfile_ti(self, ti: TarInfo) -> Any:
         if ti.isreg() or not _is_supported_type(ti.type):
             start: int = ti.offset_data
             end: int = start + ti.size

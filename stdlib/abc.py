@@ -19,14 +19,14 @@ class ABCMeta:
     pass
 
 
-def abstractmethod(f):
+def abstractmethod(f: Any) -> Any:
     """抽象方法标记：编译期由 typecheck 识别并记录，运行期原样返回函数。"""
     return f
 
 
-def abstractclassmethod(f):
+def abstractclassmethod(f: Any) -> Any:
     return f
 
 
-def abstractstaticmethod(f):
+def abstractstaticmethod(f: Any) -> Any:
     return f
