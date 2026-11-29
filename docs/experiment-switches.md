@@ -157,6 +157,10 @@ done
 命中样例：obj_dispatch **−46.34%** 指令 / 341→197ms、dict_wordfreq −6.23%、sort_struct −3.00%、
 rec_memo −1.65%、b1_log_parse −1.35%、d6_rec_memo −1.08%、nqueens −0.86%；
 小幅回退：fib +1.72% 指令（墙钟 34→27ms 反而更好，单例噪声）、a4 +0.31%、c3 +0.15%。
+- 归因补测（0.848）：O3 的 3 个小回退（fib +1.72%、a4 +0.31%、c3 +0.15%）全部来自
+  `inline_opt`；但 `inline_opt` 整体是**净收益**——44 案全量 A/B（O3 vs O3+`PYADAMAS_INLINE_OPT=0`）：
+  10 213 258 828 → 10 243 468 017 指令（关掉后 +0.30%），rec_memo −1.67%、nqueens −0.87%、
+  c3 −1.64%、b3 −0.79%、b1 −0.59% 都是它带来的；因此 O3 保留 `inline_opt`，不为 fib 单例砍掉。
 
 **回归**：`tests/opt_levels.sh` 已扩到 `-O0/-O1/-O2/-O3`（含 `str_iadd_accum.py`）；
 `PYADAMAS_TEST_OPT=3` 可把整套 619 用例按 `-O3` 编译跑（0.847 全绿）；

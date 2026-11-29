@@ -6,6 +6,19 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.848] - 2026-11-29
+
+> **-O3 回退归因：fib/a4/c3 三个小回退都来自 `inline_opt`；但 inline_opt 整体净收益 +0.30%，
+> O3 组合不变。本轮无代码改动。**
+>
+> - 全量 A/B（44 案，绑核，instructions:u）：`-O3` 10 213 258 828 vs `-O3 + PYADAMAS_INLINE_OPT=0`
+>   10 243 468 017 → 关掉 inline_opt 反而**多 0.30%**；墙钟 1958ms vs 1934ms（3 轮最小，噪声带内）。
+> - 逐例：inline_opt 收益 rec_memo −1.67%、nqueens −0.87%、c3 −1.64%、b3 −0.79%、b1 −0.59%、
+>   c2 −0.53%、c1 −0.43%；回退 fib +1.69%、binary_trees +0.79%、d5 +0.22%。净值为正。
+> - 结论：`-O3` 保持 inline_opt + borrow_opt + str_iadd 组合；不为 fib 单例砍掉通用优化。
+>   归因数据已补进 `docs/experiment-switches.md` 的「-O3 预设」小节。
+> - 顺带发现（测量脚本层面）：daily 的 c4_sales/c5_csv_clean 会写临时文件，两进程并发跑会互相
+>   踩到 → 输出对比必须串行；0.848 的并发对比里这两个假 OUTPUT_DIFF 已排除，单跑与 CPython 一致。
 ## [0.847] - 2026-11-29
 
 > **新增 `-O3` 优化档：`-O2` + inline_opt + borrow_opt + str_iadd（全开），44 案指令 −13.83%、
