@@ -13,6 +13,7 @@
 
 | 文件 | 内容 | 来源 |
 |---|---|---|
+| [changelog-0.450-0.799.md](changelog-0.450-0.799.md) | 0.450–0.799 的变更记录 | 原 `CHANGELOG.md` |
 | [changelog-0.200-0.449.md](changelog-0.200-0.449.md) | 0.200–0.449 的变更记录 | 原 `CHANGELOG.md` |
 | [changelog-0.100-0.199.md](changelog-0.100-0.199.md) | 0.100–0.199 的变更记录 | 原 `CHANGELOG.md` |
 | [changelog-0.41-0.99.md](changelog-0.41-0.99.md) | 0.41–0.99 的变更记录 | 原 `CHANGELOG.md` |

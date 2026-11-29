@@ -28,7 +28,7 @@
 
 同一注册表里还有（不在本次清单，登记备查）：`PYADAMAS_INLINE_OPT`（默认关，内联/devirt 深化）、`PYADAMAS_LANG_GAPS`（默认关，0.555 起项目代码出现 `dataclass` 时按需自动开；`=1`/`=0` 强制——P4 语言缺口）、`PYADAMAS_EXC_DIRECT`（默认关，0.682/0.684 方案 A：同帧 `raise` 直接跳 landing pad，excbench 224–228ms → 36–38ms、值 raise 235 → 51ms；默认路径 asm 逐字节不变）、`PYADAMAS_AVX2`（默认开，通用向量化的 4-lane 路径）、`PYADAMAS_SPLIT_MAXREG`（已随 RA_SPLIT 删除、设了即报错）。
 
-落地/结账版本（证据原文都在 `CHANGELOG.md` 对应条目）：`RA_OPT` 0.475（0.481 结账）、`BORROW_OPT` 0.474（0.481）、`LOOP_OPT` 0.481、`VECT` 0.384 起默认开（0.479 定论 5/12）、`VECT_FASTFLOAT` 0.522、`TYPE_TAGS` 0.528（0.658 修正文档口径）、`GC_INCR_MARK` 0.330（0.700 验收、0.702 降开销）、`GC_BARRIER` 0.330/0.699、`GC_THREAD` 0.705–0.711、`SIMD` 0.480 删、`RA_SPLIT` 0.496 删、`RA_GRAPH` 0.3xx 删（归档见 `docs/archive/changelog-0.200-0.449.md`）。
+落地/结账版本（0.800 起的证据在 `CHANGELOG.md`；更早的 0.450–0.799 条目见 `docs/archive/changelog-0.450-0.799.md`）：`RA_OPT` 0.475（0.481 结账）、`BORROW_OPT` 0.474（0.481）、`LOOP_OPT` 0.481、`VECT` 0.384 起默认开（0.479 定论 5/12）、`VECT_FASTFLOAT` 0.522、`TYPE_TAGS` 0.528（0.658 修正文档口径）、`GC_INCR_MARK` 0.330（0.700 验收、0.702 降开销）、`GC_BARRIER` 0.330/0.699、`GC_THREAD` 0.705–0.711、`SIMD` 0.480 删、`RA_SPLIT` 0.496 删、`RA_GRAPH` 0.3xx 删（归档见 `docs/archive/changelog-0.200-0.449.md`）。
 
 ## 2. 复现
 
