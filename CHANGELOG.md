@@ -9,6 +9,17 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.914] - 2026-11-30
+
+> **M4：NaN-boxing 设计与可行性量测（不改默认表示）——`PYADAMAS_ANY_STATS=1` 埋点量化
+> CPYFLOAT 装箱与 is_heap 探针，新增 `docs/nan-boxing-design.md`（编码提案 + 迁移阶段 + 风险）。**
+>
+> - 量测：跨模块 `f: Any` float 回调 100k 次 → from_f64=100k、is_heap=100k；Any 域 float 算术
+>   循环 100k 次 → **alloc=100k + is_heap=400k**（每轮 1 次堆分配 + 4 次索引探针），51ms；
+> - 编码提案：0xFFF8 堆指针 / 0xFFF9 tagged int（48 位，超大装箱）/ 0xFFFA 立即数 / 其余 raw double；
+> - 迁移四阶段（编码原语+检查模式 → 生产者 → 消费者/GC → 删 CPYFLOAT 与 TLS 协议），每阶段可回退；
+> - 默认路径不变：checkall --quick 全 PASS（suite 199-0、difftest 137-0）；全量 640 ran ok（7 个既有失败）。
+
 ## [0.913] - 2026-11-30
 
 > **M4 第四步：导入函数/方法实参位置的 lambda 推断——调用点拿到 Func 期望签名后，

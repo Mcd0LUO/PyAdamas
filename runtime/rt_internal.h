@@ -978,9 +978,19 @@ void pa_rc_dec_unknown(int64_t v);
    不复制逻辑。内联快路廉价排除小整数（与 inc/dec_unknown 同阈值），
    标量不进函数调用。 */
 int pa_unknown_is_heap_slow(int64_t v);
+/* M4（0.914）：NaN-boxing 可行性量测用的 unknown 域统计（PYADAMAS_ANY_STATS=1）。 */
+extern int pa_any_stats_on;
+extern int64_t pa_stat_any_from_f64;
+extern int64_t pa_stat_any_from_f64_hit;
+extern int64_t pa_stat_any_from_f64_alloc;
+extern int64_t pa_stat_unknown_is_heap;
+extern int64_t pa_stat_any_to_f64;
+void pa_any_stats_dump(void);
+void pa_any_stats_init(void);
 /* exact-RC 模式标志（rt_core.c）：索引关闭时探针要走堆链回退。 */
 extern int rc_index_off;
 static inline int pa_unknown_is_heap(int64_t v) {
+    if (__builtin_expect(pa_any_stats_on, 0)) ++pa_stat_unknown_is_heap;
     if (!v || (uint64_t)v < 65536) return 0;
     /* 0.303：常规模式快路内联 —— 直接查索引，命中即返回，与旧 list_probe
        同形态（一层调用）。否则 prep/append 每次探针多一层 slow 调用，

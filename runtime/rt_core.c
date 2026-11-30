@@ -2755,7 +2755,7 @@ PA_MT_TLS int64_t pa_dyn_boxret;  /* 0.864：间接调用收 unknown 结果时�
 PA_MT_TLS int64_t pa_dyn_argbox;  /* 0.864：本次间接调用的 float 实参已装箱 */
 PA_MT_TLS int64_t pa_dyn_ret_f64;  /* 0.908（C1）：调用点要求把返回值直接给成 double 位模式 */
 
-int64_t pa_rc_mark(void) { return temp_len; }
+int64_t pa_rc_mark(void) { pa_any_stats_init(); return temp_len; }
 
 
 void pa_rc_temp(void* p) {
@@ -2847,6 +2847,7 @@ void pa_rc_shutdown(void) {
     temp_stack = NULL;
     temp_len = 0;
     temp_cap = 0;
+    pa_any_stats_dump();
 }
 
 /* ── 闭包 ─────────────────────────────────────────────────────── */
@@ -4566,6 +4567,7 @@ void pa_gc_collect(void) { gc_collect(1); }
 
 // 程序退出：所有还活着的堆对象（包括环）一次性还给系统。
 void pa_gc_shutdown(void) {
+    pa_any_stats_dump();
     pa_heap_drain_all();
     // 增量标记进行到一半就退出时（gc_incr_state != 0），先收尾：完成晋升/
     // 清扫并把 gc_pend 按正常 RC 还掉。否则 shutdown 的「整堆皆垃圾」扫描

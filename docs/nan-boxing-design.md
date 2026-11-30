@@ -1,0 +1,80 @@
+# NaN-boxing 设计与可行性量测（M4，0.914 起步）
+
+> 状态：设计 + 量测 + 埋点，**未改变表示**（默认路径逐字不变）。目标：`Any` 域单一 64 位表示，
+> 删掉 CPYFLOAT 装箱/解盒/TLS 标志协议，并把 `pa_unknown_is_heap` 从 RC 索引哈希探针降为一次 tag 判断。
+
+## 1. 现状：unknown 域（Any/object/动态容器）表示
+
+- 非堆标量（int/bool/None）：64 位机器字直存；
+- float：CPYFLOAT 盒（8 字节 payload 的堆对象，`pa_any_from_f64` 装箱，256 槽常量缓存）；
+- 堆指针：payload 指针直存；判堆靠 `pa_unknown_is_heap` → `rc_index_has`（哈希探针）+ exact-RC 回退。
+
+## 2. 量测（`PYADAMAS_ANY_STATS=1`，本轮新埋点）
+
+计数点：`pa_any_from_f64`（含 cache 命中/分配）、`pa_any_to_f64`、`pa_unknown_is_heap`。
+
+| 负载（100k 次） | from_f64 | cache_hit | alloc | to_f64 | is_heap | 耗时 |
+|---|---|---|---|---|---|---|
+| 跨模块 `f: Any` float 回调（cbmain，含启动） | 100000 | 99999 | 1 | 0 | 100003 | 33ms |
+| `Any` 域 float 算术循环 `u = u + 0.5` | 100001 | 0 | **100001** | 100000 | **400005** | 51ms |
+| 未标注 list append float（推断成 list[float]） | 0 | 0 | 0 | 0 | 1 | 20ms |
+
+解读：
+
+- 回调场景的 box 是**同值命中缓存**，但每轮仍有 1 次 from_f64 + 1 次 is_heap 探针；
+- 真正的「新值」场景（Any 算术/循环）每轮 **1 次堆分配 + 4 次 is_heap 哈希探针**，这是 NaN-boxing 的
+  主要收益面；
+- `is_heap` 在 Any 回调里也是每轮一次，NaN-boxing 后降为 tag 判断（无哈希）。
+
+## 3. 编码提案（单一 64 位）
+
+```
+0xFFF8_pppp_pppp_pppp   heap pointer（payload 指针低 48 位；x86-64 用户态 VA 47 位足够）
+0xFFF9_vvvv_vvvv_vvvv   tagged int（低 48 位符号扩展；|v| >= 2^47 的 int 装箱成 CPYINT）
+0xFFFA_0000_0000_000x   bool / None / 其它立即数（x=0 None, 1 False, 2 True）
+其它                     raw IEEE-754 double（NaN 统一成 canonical NaN）
+```
+
+- 判堆：`(w >> 48) == 0xFFF8`，O(1)，不再查 rc_index；
+- int：常态小整数内联、无分配；超大 int 走盒（现有 big/box 基础设施可复用）；
+- float：内联，无分配、无缓存、无解盒；
+- NaN 语义：NaN 的 payload 不保证保留（`is` / repr 目前也不保证），文档里写清。
+
+## 4. 影响面清单（迁移要逐项过）
+
+1. **生产者**：lowering 的 `coerce(..., unknown)`（int/float/str/指针→unknown，含实参、容器元素、
+   字段、异常值、返回值）；shim 的统一调用约定（float 实参/返回值）；动态方法解析返回；
+   模块全局 unknown 槽。
+2. **消费者**：`pa_any_*` 全部（算术/比较/真值/isinstance/str/float/int 转换）、print/format、
+   `len`/迭代、`pa_unknown_is_heap` 的调用点（dec/inc/cleanup 探针、dict saw_heap）、
+   GC 的保守扫描（tagged pointer 要能识别并还原；raw double 不能误判成指针）。
+3. **容器**：list/dict 的 unknown 元素读写（8 字节字不变，但要按新编码 decode）、异构容器
+   kind 升级逻辑、dict key 哈希（float/int 相等语义要保持）。
+4. **接口/ABI**：跨模块函数 unknown 形参/返回、闭包捕获 cell、异常对象；编解码必须只在一处，
+   否则跨模块混表示。
+5. **删除项**：CPYFLOAT kind / any_float_box / 256 槽 float 缓存 / `pa_dyn_argbox` 与
+   `pa_dyn_ret_f64` TLS 协议（0.908/0.909 的 `ret_raw_f64` 提示也可随之下线）。
+
+## 5. 迁移阶段（每阶段独立可回退、全量套件 + ASan 通过）
+
+1. **编码原语 + 检查模式**：加 `pa_any_encode_int/f64/ptr`、`pa_any_decode`；新增
+   `PYADAMAS_NANBOX_CHECK=1` 在 decode 处断言 canonical 编码，先不改表示（本阶段只是审计工具）。
+2. **生产者切换**：coerce/shim/容器写入全部走编码；同时消费者入口先按「旧/新」双解码
+   （`PYADAMAS_NANBOX=1` 开关），用全量套件抓漏网的 raw word。
+3. **消费者切换 + GC 扫描**：`pa_any_*`、GC 保守标记、dict/list 探针改 tag 判断；删 CPYFLOAT
+   与 TLS 标志协议。
+4. **验收**：`Any` 回调分配数 0、`is_heap` 探针消失；C1/`cbacc`/`nan_bench3` 基准回归；
+   `checkall --full` + ASan 全量；`mn_cpu_scaling` 不回退。
+
+## 6. 风险与回退
+
+- 48 位 int 上限：超大 int 需要装箱路径，先统计真实语料里 |v|≥2^47 的频次（预计极低）；
+- GC 保守扫描误判：tagged pointer 必须精确还原后走 GC 标记；raw double 的位模式可能落在旧堆
+  指针范围，需要「tag 优先」的判定顺序；
+- 跨模块混表示：接口版本/ABI 号必须提升，旧 `.mod.o` 缓存要按 ABI 失效（已有 toolchain 摘要机制）；
+- 回退：编码切换放在单一编译宏/开关后，任何阶段可回到 0.913 表示。
+
+## 7. 本轮交付
+
+- `PYADAMAS_ANY_STATS=1` 埋点（零开销当关：计数分支用 `__builtin_expect(...,0)`）；
+- 上表量测与本文档；默认表示/生成代码不变（`checkall --quick` 与全量套件保持绿）。

@@ -71,7 +71,7 @@
   [vectorization-generalization.md](vectorization-generalization.md)
 - **并发与运行时**：[concurrent-cycle-gc-design.md](concurrent-cycle-gc-design.md)（B 路线设计）、
   [gc-concurrent-mark-design.md](gc-concurrent-mark-design.md)（阶段 1 落地）、
-  [go-concurrent-gc-study.md](go-concurrent-gc-study.md)、[vthread-design.md](vthread-design.md)（虚拟线程原型）、[mn-concurrency-design.md](mn-concurrency-design.md)（真 M:N 路线）、[static-boundary-contract.md](static-boundary-contract.md)（静态边界契约 + 显式 Any 动态车道 + RC/GC 去 GIL 总设计）、[m3-dynamic-call-plan.md](m3-dynamic-call-plan.md)（M3 动态方法调用 lowering 设计）、[contract-migration.md](contract-migration.md)（契约迁移清单与进度）、[targets.md](targets.md)（目标平台矩阵：SysV / Win64）、[avx512-plan.md](avx512-plan.md)（AVX-512 8-lane 计划）、
+  [go-concurrent-gc-study.md](go-concurrent-gc-study.md)、[vthread-design.md](vthread-design.md)（虚拟线程原型）、[mn-concurrency-design.md](mn-concurrency-design.md)（真 M:N 路线）、[static-boundary-contract.md](static-boundary-contract.md)（静态边界契约 + 显式 Any 动态车道 + RC/GC 去 GIL 总设计）、[m3-dynamic-call-plan.md](m3-dynamic-call-plan.md)（M3 动态方法调用 lowering 设计）、[nan-boxing-design.md](nan-boxing-design.md)（M4 NaN-boxing 编码提案与量测）、[contract-migration.md](contract-migration.md)（契约迁移清单与进度）、[targets.md](targets.md)（目标平台矩阵：SysV / Win64）、[avx512-plan.md](avx512-plan.md)（AVX-512 8-lane 计划）、
   [memory-debug.md](memory-debug.md)（ASan/canary/guard 实战）、[ir-verify.md](ir-verify.md)
 - **构建 / 速度 / 模块化**：[compile-speed.md](compile-speed.md)、[compile-speed-throughput.md](compile-speed-throughput.md)、
   [modularization.md](modularization.md)、[refactor-plan.md](refactor-plan.md)（剩余三个大文件的拆分方案与已验证的障碍）

@@ -161,6 +161,15 @@ static int64_t any_float_box(double d) {
    is 语义标为不保证。 */
 #define ANY_FLOAT_CACHE_SLOTS 256
 static int64_t any_fcache[ANY_FLOAT_CACHE_SLOTS];
+
+/* M4（0.914）统计：NaN-boxing 的收益来自删掉 CPYFLOAT 盒与 is_heap 索引探针，
+   这里量化两者在真实负载里的次数（PYADAMAS_ANY_STATS=1 才计数）。 */
+int pa_any_stats_on;
+int64_t pa_stat_any_from_f64;
+int64_t pa_stat_any_from_f64_hit;
+int64_t pa_stat_any_from_f64_alloc;
+int64_t pa_stat_any_to_f64;
+int64_t pa_stat_unknown_is_heap;
 static uint64_t any_fcache_bits[ANY_FLOAT_CACHE_SLOTS];
 
 /* 缓存持有盒子的引用（rc>=1），但「缓存」是静态数组，不在临时值栈、不在帧
@@ -182,6 +191,7 @@ static void any_fcache_roots_ensure(void) {
 }
 
 int64_t pa_any_from_f64(double v) {
+    if (pa_any_stats_on) ++pa_stat_any_from_f64;
     uint64_t bits;
     memcpy(&bits, &v, sizeof bits);
     uint64_t h = bits * 0x9e3779b97f4a7c15ull;
@@ -189,12 +199,15 @@ int64_t pa_any_from_f64(double v) {
     const size_t slot = (size_t)h & (ANY_FLOAT_CACHE_SLOTS - 1);
     if (any_fcache[slot]) {
         if (any_fcache_bits[slot] == bits) {
+            if (pa_any_stats_on) ++pa_stat_any_from_f64_hit;
             pa_rc_inc((void*)(uintptr_t)any_fcache[slot]);
             return any_fcache[slot];
         }
         /* 槽被另一个常量占用：不驱逐（可能还有引用），走普通装箱。 */
+        if (pa_any_stats_on) ++pa_stat_any_from_f64_alloc;
         return any_float_box(v);
     }
+    if (pa_any_stats_on) ++pa_stat_any_from_f64_alloc;
     int64_t box = any_float_box(v);
     any_fcache[slot] = box;
     any_fcache_bits[slot] = bits;
@@ -221,7 +234,30 @@ int64_t pa_any_is_float(int64_t v) {
     return h->kind == PYADAMAS_RC_CPYFLOAT ? 1 : 0;
 }
 
+__attribute__((constructor)) static void pa_any_stats_ctor(void) { pa_any_stats_init(); }
+
+void pa_any_stats_init(void) {
+    static int done;
+    if (done) return;
+    done = 1;
+    pa_any_stats_on = getenv("PYADAMAS_ANY_STATS") != NULL;
+}
+
+void pa_any_stats_dump(void) {
+    static int dumped;
+    if (dumped) return;
+    dumped = 1;
+    if (!pa_any_stats_on) return;
+    fprintf(stderr,
+                 "[any-stats] from_f64=%lld cache_hit=%lld alloc=%lld to_f64=%lld "
+                 "unknown_is_heap=%lld\n",
+                 (long long)pa_stat_any_from_f64, (long long)pa_stat_any_from_f64_hit,
+                 (long long)pa_stat_any_from_f64_alloc, (long long)pa_stat_any_to_f64,
+                 (long long)pa_stat_unknown_is_heap);
+}
+
 double pa_any_to_f64(int64_t v) {
+    if (pa_any_stats_on) ++pa_stat_any_to_f64;
     AnyVal a;
     any_decode(v, &a);
     switch (a.kind) {
