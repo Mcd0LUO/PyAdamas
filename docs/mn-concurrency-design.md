@@ -631,3 +631,14 @@ per-M 隔离堆上线前，需要先量清楚「有多少堆对象在**别的 M*
 
 **结论**：`PYADAMAS_VT_NO_GIL` 仍是实验开关（不进 quick 闸门）；下一轮做「退出阶段先静默 worker、
 再做堆/索引收尾」与 worker 队列交接，之后才能重新压测到 1000× 绿。
+### P2 第 26 步（0.894）：退出期静默顺序尝试——判负
+
+针对 0.893 剩余退出期竞态（主 M 拆堆时 worker 还在销毁 DEAD VT），尝试：
+
+- drain 条件加「`vt_all` 里只剩 root」；drain 完成后立刻 `vt_stop` + join worker，再拆堆/索引。
+- **结果更差**：`mn_isolate_stress` ×300 出现大量超时挂死（drain 永远等不到 `vt_all` 只剩 root）
+  ——存在「DEAD 但仍有调用方引用（handle）」的 VT，它们在 vt_all 里合法地留着，直到调用方引用释放；
+  把 vt_all 当退出静默信号会自锁。另有偶发 `free(): invalid size`。
+- 结论：退出静默不能看 vt_all 内容，需要**独立的「worker 已进入调度器空闲点」计数/握手**
+  （类似 GC 的 STW ack，但只在 shutdown 使用），并保持「drain 先跑完所有 runnable VT」语义。
+- 本次改动已回退；0.893 的调度器锁保留。NO_GIL 仍为实验开关。
