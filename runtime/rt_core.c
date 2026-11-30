@@ -371,6 +371,10 @@ typedef struct PaHeap {
     PyAdamasRc* heap_head;
     PyAdamasRc** gc_work_buf;
     size_t gc_work_buf_cap;
+    /* 0.884：跨 M 延迟释放队列。外来的「最后一个引用」dec 不在本 M 释放，
+       挂到 owner M 的队列里，由 owner 在下一次分配时走正常释放路径（链完整性）。 */
+    PyAdamasRc* pend_free[8192];
+    int pend_len;
 } PaHeap;
 
 static PaHeap g_heaps[16] = { { .young_threshold = PYADAMAS_GC_THRESHOLD,
@@ -385,6 +389,54 @@ static inline PaHeap* pa_heap(void) {
     int64_t m = pa_cur_m;
     if (m < 0 || m >= 16) m = 0;
     return &g_heaps[m];
+}
+
+/* 0.884：per-M 模式缓存（跨 M 路由只在该模式下启用；默认单堆 = 永远同 M）。 */
+static int pa_heap_per_m_fast;
+
+static inline PaHeap* pa_heap_at(int m) {
+    if (m < 0 || m >= 16) m = 0;
+    return &g_heaps[m];
+}
+
+static void pa_heap_drain_pending(void);
+
+/* 把「最后一个引用已被外部 M 释放」的对象挂到 owner 的延迟释放队列。 */
+static void pa_heap_route_free(PyAdamasRc* h) {
+    PaHeap* hp = pa_heap_at((int)h->pad);
+    if (getenv("PYADAMAS_DEBUG_ROUTE"))
+        fprintf(stderr, "[route] obj owner=%lld cur=%lld\n", (long long)h->pad, (long long)pa_cur_m);
+    if (hp->pend_len >= (int)(sizeof(hp->pend_free) / sizeof(hp->pend_free[0])))
+        panic_c("cross-M pending-free queue overflow");
+    hp->pend_free[hp->pend_len++] = h;
+}
+
+static void pa_heap_drain_pending(void) {
+    PaHeap* hp = pa_heap();
+    if (hp->pend_len == 0) return;
+    int n = hp->pend_len;
+    hp->pend_len = 0;
+    for (int i = 0; i < n; ++i) pa_rc_dec((void*)(hp->pend_free[i] + 1));
+}
+
+/* 0.884：在 owner M 的上下文里排空该 M 的跨 M 延迟释放队列（切换 TLS pa_cur_m，
+   这样 pa_rc_dec 的 heap 访问、链 unlink、池归属全部落在 owner 上）。
+   vthread 退出/GC shutdown 调用，避免 worker M 结束后队列残留（泄漏）。 */
+static void pa_heap_drain_one(int m) {
+    PaHeap* hp = pa_heap_at(m);
+    if (hp->pend_len == 0) return;
+    if (getenv("PYADAMAS_DEBUG_ROUTE"))
+        fprintf(stderr, "[route] drain M=%d n=%d\n", m, hp->pend_len);
+    int64_t saved = pa_cur_m;
+    pa_cur_m = m;
+    int n = hp->pend_len;
+    hp->pend_len = 0;
+    for (int i = 0; i < n; ++i) pa_rc_dec((void*)(hp->pend_free[i] + 1));
+    pa_cur_m = saved;
+}
+
+void pa_heap_drain_all(void) {
+    for (int m = 0; m < 16; ++m) pa_heap_drain_one(m);
 }
 
 #define young_buf (pa_heap()->young_buf)
@@ -2059,6 +2111,9 @@ void* rc_alloc_ex(int64_t size, void (*dtor)(void*), void (*release)(void*),
 
 static void* rc_alloc_core(int64_t size, void (*dtor)(void*), void (*release)(void*),
                            int64_t kind, int64_t extra, int untracked, int leaf) {
+    // 0.884：owner M 在任何分配点先排空跨 M 延迟释放队列（有内容才进入）。
+    if (__builtin_expect(pa_heap_per_m_fast && pa_heap()->pend_len != 0, 0))
+        pa_heap_drain_pending();
     if (size < 0) panic_c("negative allocation size");
     // **热路径优化：把 GC 相关判断合并成一个全局标志。**
     //
@@ -2337,6 +2392,13 @@ void pa_rc_dec_slow(void* p) {
         return;
     }
     if (h->rc <= 0) panic_c("refcount decrement on a freed object");
+    // 0.884：per-M 模式下，外来 M 释放最后一个引用时不本地释放——对象还在 owner M 的
+    // 堆链上，本地 unlink 会破坏链头；挂到 owner 的延迟释放队列，由 owner 正常释放。
+    if (__builtin_expect(pa_heap_per_m_fast && h->rc == 1 &&
+                         (int)h->pad != (int)pa_cur_m, 0)) {
+        pa_heap_route_free(h);
+        return;
+    }
     if (--h->rc == 0) {
     // 0.865：释放归属统计（owner != 当前 M = 跨 M 释放，per-M 隔离堆的硬约束）。
     if (mstat_on > 0) {
@@ -3416,6 +3478,10 @@ void pa_gc_init(void** roots, int64_t n_roots, void* stack_top) {
     { const char* bs = getenv("PYADAMAS_GC_BGSTATS"); if (bs && bs[0] == '1') gc_bgstat_on = 1; }
     if (gc_bgstat_on) atexit(gc_bgstat_report);
     pa_gc_incr_mark_fast = gc_incr_mark_on;
+    // 0.884：per-M 堆模式（跨 M 路由 + per-M 记账）。
+    pa_heap_per_m_fast = getenv("PYADAMAS_HEAP_PER_M") ? 1 : 0;
+    if (getenv("PYADAMAS_DEBUG_ROUTE"))
+        fprintf(stderr, "[route] per_m=%d\n", pa_heap_per_m_fast);
     // 索引叶子模式：保守回退关掉（字符串回到旧的全跟踪口径）。
     gc_leaf_mode = !gc_conservative;
     if (gc_leaf_mode) atexit(leaf_index_shutdown);
@@ -4224,6 +4290,7 @@ void pa_gc_collect(void) { gc_collect(1); }
 
 // 程序退出：所有还活着的堆对象（包括环）一次性还给系统。
 void pa_gc_shutdown(void) {
+    pa_heap_drain_all();
     // 增量标记进行到一半就退出时（gc_incr_state != 0），先收尾：完成晋升/
     // 清扫并把 gc_pend 按正常 RC 还掉。否则 shutdown 的「整堆皆垃圾」扫描
     // 会看到半成品状态，pend 里混着链上对象 → 先 free 再 dec 读已释放头

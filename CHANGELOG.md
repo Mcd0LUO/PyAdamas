@@ -9,6 +9,23 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.884] - 2026-11-30
+
+> **P2 第 18 步：跨 M 释放路由（owner last-dec 延迟释放）——per-M 堆链安全的前提；
+> 实测回收到 owner M、总释放数与默认一致、crossM=0。**
+>
+> - `pa_rc_dec_slow`：per-M 模式下，外来 M 释放**最后一个引用**（`rc==1 && owner!=cur`）时
+>   不在本地释放（本地 unlink 会破坏 owner 堆链头），改为挂到 owner 的延迟释放队列；
+> - 队列排空：owner M 在任意分配点（`rc_alloc_core` 入口，空队列时零成本）排空；
+>   vthread 退出（`pa_vt_shutdown`）与 `pa_gc_shutdown` 调 `pa_heap_drain_all()`
+>   （临时切 TLS `pa_cur_m` 到 owner，保证释放、unlink、池归属都落在 owner 上下文）；
+> - 队列容量 8192/堆，溢出 panic（宁可崩也不静默破坏堆链）；
+> - 验证：新增 `tests/run/mn_cross_m_free.py`（worker M 分配对象 → 主 M 丢弃）：
+>   `HEAP_PER_M=1 M=8` 走路由，输出与默认一致；`PYADAMAS_VT_STATS` 口径 M0 223/192、M2/M3 192/191、
+>   **总释放 574 = 默认模式 574**、crossM=0；隔离语料 M=1/3/8 与 mn_stress M=1/8 输出仍逐字节一致；
+>   ASan 下 cross-M 用例通过。
+> - 验证：`checkall --quick` 全 PASS。
+
 ## [0.883] - 2026-11-30
 
 > **P2 第 17 步：堆对象 owner M 总是记录（跨 M 引用路由的前置）——`pad` 不再只由统计开关写；

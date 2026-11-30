@@ -31,7 +31,7 @@ void pa_vt_join(int64_t h) { (void)h; panic_c("vthreads are not supported on Win
 void pa_vt_sleep(int64_t ms) { (void)ms; panic_c("vthreads are not supported on Windows yet"); }
 int64_t pa_vt_active(void) { return 0; }
 int64_t pa_vt_wait_fd(int64_t fd, int64_t events, int64_t timeout_ms) { (void)fd; (void)events; (void)timeout_ms; return 0; }
-void pa_vt_shutdown(void) {}
+void pa_vt_shutdown(void) { pa_heap_drain_all(); }
 void pa_vt_gc_scan(void) {}
 void* pa_chan_new(int64_t kind, int64_t cap) { (void)kind; (void)cap; panic_c("channels are not supported on Windows yet"); }
 void pa_chan_send(void* c, int64_t v) { (void)c; (void)v; panic_c("channels are not supported on Windows yet"); }
@@ -1243,6 +1243,7 @@ static void vt_abandon(PaVt* vt) {
    打印未 join 的死亡异常，放弃永久阻塞者。与 Go 的「main 返回即杀」不同：
    先验取确定性 drain，方便 expect 钉输出（文档写明）。 */
 void pa_vt_shutdown(void) {
+    pa_heap_drain_all();  /* 0.884：先排空跨 M 延迟释放队列，再出统计 */
     pa_mstat_dump();  /* 0.865：PYADAMAS_VT_STATS 下打印堆归属统计 */
     if (!vt_current) return;
     PaVt* root = vt_current;

@@ -1728,6 +1728,8 @@ void pa_gen_slot_release(int64_t* slot, int64_t own);
 void gc_drain(void);
 void pa_gc_collect(void);
 void pa_gc_shutdown(void);
+/* 0.884：排空所有 M 的跨 M 延迟释放队列（owner 上下文里执行释放）。 */
+void pa_heap_drain_all(void);
 void pa_import_module(int64_t* ready, void (*init)(void));
 double pa_math_sqrt(double x);
 int64_t pa_math_floor(double x);
