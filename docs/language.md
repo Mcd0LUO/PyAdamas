@@ -1956,3 +1956,15 @@ def f(x: Any) -> int:
 
 联合接收者（`C | D`）同样走动态分派：按实际类型选实现（旧实现会直接拒绝，因为静态选第一个
 成员会按错的布局读字段）。
+
+## 0.877 更新：unknown 接收者的属性读（动态车道）
+
+```python
+def getx(p: Any) -> int:
+    return p.x          # 运行期沿 MRO 链查字段表
+```
+
+- 支持：普通字段（含继承字段，走 MRO 链上的字段表）；联合接收者按实际类型查；
+- 堆字段读会按 unknown 域保守 retain（不会提前释放）；
+- 不支持：property/描述符、动态 `__dict__` 属性 → 运行期 `AttributeError`（消息提示加标注或 isinstance）；
+- 非实例接收者 → `TypeError`。

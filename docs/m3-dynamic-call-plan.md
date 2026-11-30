@@ -1,6 +1,6 @@
 # M3 第二步：动态方法调用的 lowering（0.874 设计 / 0.875 已实现）
 
-> **状态：0.875 已落地。** 实现与本文一致：名字表条目 5 字（含 flags/min/max）、
+> **状态：0.875 方法调用已落地；0.877 属性读已落地、cache 升级 2 路。** 实现与本文一致：名字表条目 5 字（含 flags/min/max）、
 > `pa_dyn_resolve_site` 单态缓存 + 可调用性校验、lowering 走 `CallRt DynResolveSite` +
 > 统一约定间接调用；float 签名/关键字实参暂不支持（运行期 TypeError）。**尚未做**：
 > per-method 动态入口包装器（放开 float 签名）、多态 inline cache、动态属性读。

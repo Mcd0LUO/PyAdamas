@@ -327,6 +327,12 @@ struct IRNamedMethod {
     int max_args = 0;
 };
 
+// 动态属性读用的字段元信息（0.877）：name → 实例内字节偏移。
+struct IRNamedField {
+    std::string name;
+    int offset = 0;
+};
+
 struct IRClass {
     std::string name;
     std::vector<int> vtable;  // 槽 → 函数下标
@@ -348,6 +354,8 @@ struct IRClass {
     // M3：本类**自己声明**的方法元信息，codegen 发成运行期名字表；
     // 继承来的方法靠 MRO 链上父类的表解析（含导入祖先）。
     std::vector<IRNamedMethod> named_slots;
+    // 动态属性读：本类声明字段的 name→offset（继承字段靠 MRO 链上父类表）。
+    std::vector<IRNamedField> named_fields;
     // 动态属性槽在实例里的字节偏移；0 表示这个类没有动态属性槽。
     // 槽放在字段之后，实例大小 = 8 * (1 + n_fields) + (dict_off ? 8 : 0)。
     // 运行时通过 vtable 元数据的第 6 个字拿到它，所以派生类的偏移可以不同。

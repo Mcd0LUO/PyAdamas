@@ -287,6 +287,11 @@ void Lowerer::collect_classes(std::vector<StmtPtr>& body) {
                     }
                     irc.named_slots.push_back(std::move(nm));
                 }
+                for (const FieldInfo& f : ci->fields) {
+                    int idx = ci->field_index(f.name);
+                    if (idx < 0) continue;
+                    irc.named_fields.push_back({f.name, static_cast<int>(8 * (1 + idx))});
+                }
                 // 动态属性槽挂在字段之后；需要它的类（含继承链）加一个指针。
                 bool need_dict = false;
                 for (const ClassInfo* k = ci.get(); k; k = k->base) need_dict |= k->needs_dict;

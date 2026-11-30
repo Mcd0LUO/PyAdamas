@@ -803,6 +803,7 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
         case RtFn::NetConnect:
             gen_rt_i3(in);
             break;
+        case RtFn::DynGetAttr:  // (obj, name) -> unknown
         case RtFn::NetListen:
         case RtFn::NetSend:
         case RtFn::NetSendAll:

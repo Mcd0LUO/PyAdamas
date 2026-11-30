@@ -272,7 +272,9 @@ std::string AsmGen::gen(const IRModule& m) {
         // dunder 槽表指针（__eq__ 等；unknown 域相等用，见 rt_any.c）、
         // 跨模块稳定类 id（限定名 FNV-1a 64）、类的 dtor、类的 gcrel。
         const bool has_named_classes = std::ranges::any_of(
-            m.classes, [](const IRClass& c) { return !c.named_slots.empty(); });
+            m.classes, [](const IRClass& c) {
+                return !c.named_slots.empty() || !c.named_fields.empty();
+            });
         if (!m.classes.empty()) {
             section_relro();
             // 同名类重定义时接口导出的是最后一次绑定，符号也只导出最后一份。
@@ -432,24 +434,56 @@ std::string AsmGen::gen(const IRModule& m) {
                         quad_dec(emit_.out, emit_.line_buf, static_cast<int64_t>(c.named_slots[k].max_args));
                     }
                 }
+                // M3（0.877）：本类声明字段的「名字 → 实例内偏移」表（动态属性读）。
+                if (!c.named_fields.empty()) {
+                    for (size_t k = 0; k < c.named_fields.size(); ++k) {
+                        emit_.line_buf = "\t.Lvtfnm";
+                        append_num(emit_.line_buf, static_cast<int64_t>(i));
+                        emit_.line_buf += "_";
+                        append_num(emit_.line_buf, static_cast<int64_t>(k));
+                        emit_.line_buf += ": .asciz \"";
+                        emit_.line_buf += asm_escape(c.named_fields[k].name);
+                        emit_.line_buf += "\"\n";
+                        emit_.out += emit_.line_buf;
+                    }
+                    emit_.out += "\t.align 8\n";
+                    raw_label(emit_.out, emit_.line_buf, num_label(".Lvtfields", static_cast<int64_t>(i)));
+                    quad_dec(emit_.out, emit_.line_buf, static_cast<int64_t>(c.named_fields.size()));
+                    for (size_t k = 0; k < c.named_fields.size(); ++k) {
+                        emit_.line_buf = "\t.quad .Lvtfnm";
+                        append_num(emit_.line_buf, static_cast<int64_t>(i));
+                        emit_.line_buf += "_";
+                        append_num(emit_.line_buf, static_cast<int64_t>(k));
+                        emit_.line_buf += "\n";
+                        emit_.out += emit_.line_buf;
+                        quad_dec(emit_.out, emit_.line_buf, static_cast<int64_t>(c.named_fields[k].offset));
+                    }
+                }
             }
         }
 
-        // M3（0.873）：模块注册表 {稳定类 id, 名字表}，模块初始化时交给运行期。
+        // M3（0.873）：模块注册表 {稳定类 id, 名字表, 字段表}，模块初始化时交给运行期。
         if (has_named_classes) {
             emit_.out += "\t.align 8\n";
             raw_label(emit_.out, emit_.line_buf, ".Lvtnamesreg");
             size_t n_named = 0;
             for (const auto& c : m.classes)
-                if (!c.named_slots.empty()) ++n_named;
+                if (!c.named_slots.empty() || !c.named_fields.empty()) ++n_named;
             quad_dec(emit_.out, emit_.line_buf, static_cast<int64_t>(n_named));
             for (size_t i = 0; i < m.classes.size(); ++i) {
                 const IRClass& c = m.classes[i];
-                if (c.named_slots.empty()) continue;
+                if (c.named_slots.empty() && c.named_fields.empty()) continue;
                 emit_.out += pa_format("\t.quad {}\n",
                                          static_cast<long long>(fnv1a64(
                                              m.runtime_name + "." + c.name)));
-                quad_sym(emit_.out, emit_.line_buf, num_label(".Lvtnames", static_cast<int64_t>(i)));
+                if (c.named_slots.empty())
+                    emit_.out += "\t.quad 0\n";
+                else
+                    quad_sym(emit_.out, emit_.line_buf, num_label(".Lvtnames", static_cast<int64_t>(i)));
+                if (c.named_fields.empty())
+                    emit_.out += "\t.quad 0\n";
+                else
+                    quad_sym(emit_.out, emit_.line_buf, num_label(".Lvtfields", static_cast<int64_t>(i)));
             }
         }
         // 每个函数一个静态闭包（code + 0 个捕获），用作无捕获函数值。

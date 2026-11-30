@@ -9,6 +9,22 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.877] - 2026-11-30
+
+> **M3：unknown/联合接收者的动态属性读（普通字段，沿 MRO 链）+ 2 路多态 inline cache。**
+>
+> - 名字/字段表：每个类发 `.LvtfieldsN: [m, (name, offset) * m]`（本类声明字段），模块注册表
+>   扩展为 `{稳定类 id, 名字表, 字段表}`；运行期 `pa_dyn_get_attr` 沿 MRO 链查字段表，按实例内
+>   偏移读 8 字节并按 unknown 域保守 retain；找不到 → AttributeError（property/dict 暂不支持，
+>   消息给标注/isinstance 出路），非实例 → TypeError。
+> - lowering：unknown/联合接收者的属性读不再报「只能当方法调用」，改为 `CallRt DynGetAttr`；
+>   继承字段（子类实例读父类字段）走 MRO 链验证通过。
+> - 动态调用点 cache 升级为 2 路多态（{cid0,code0}/{cid1,code1}，返回 &code 保持闭包约定）；
+>   两路满后覆盖第 2 路，语义正确。
+> - 用例：`tests/run/dyn_attr.py`（继承字段、联合缺字段 AttributeError、非实例 TypeError、
+>   500 次堆字段读的 RC 路径）；`dyn_method_call.py` 扩到 4 个类轮换（多态 cache 覆盖路径）。
+> - 验证：`checkall --quick` 全 PASS；`ctest -R dyn_meta` 通过。
+
 ## [0.876] - 2026-11-30
 
 > **运行时：GC 策略收敛为可组合开关 `PYADAMAS_GC_STRATEGY`（rc / rc+gen / rc+gen+incr[/thread] / off）

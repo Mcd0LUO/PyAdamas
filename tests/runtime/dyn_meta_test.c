@@ -19,6 +19,11 @@ _Noreturn void pa_raise_c(const char* type, const char* msg) {
     abort();
 }
 
+// 动态属性读会对 unknown 值保守 retain；测试不走实例路径，stub 成恒等。
+int64_t pa_rc_inc_unknown(int64_t v) {
+    return v;
+}
+
 int main(void) {
     // 基类：get -> slot 0。
     static int64_t base_names[] = {1, (int64_t)(uintptr_t)"get", 0, 0, 0, 0};
@@ -44,9 +49,10 @@ int main(void) {
     der_vt[0] = (int64_t)(uintptr_t)0xBBBB;
 
     // 注册表：stable_id -> names。
-    static int64_t reg[] = {2, 0x1111, 0, 0x2222, 0};
+    // 注册表条目：{stable_id, names_ptr, fields_ptr}（0.877 起 3 字）。
+    static int64_t reg[] = {2, 0x1111, 0, 0, 0x2222, 0, 0};
     reg[2] = (int64_t)(uintptr_t)base_names;
-    reg[4] = (int64_t)(uintptr_t)der_names;
+    reg[5] = (int64_t)(uintptr_t)der_names;
     pa_dyn_register_meta(reg);
 
     assert(pa_dyn_slot_in_vtable(base_vt, "get") == 0);

@@ -17,11 +17,11 @@
 static const int64_t* g_dyn_tables[PA_DYN_MAX_TABLES];
 static int g_dyn_ntables;
 
-// 动态调用点缓存：{稳定类 id, 方法实现, env(=0)}。codegen 传 site 序号。
+// 动态调用点缓存（0.877：2 路多态）：每个槽是 {稳定类 id, 方法实现, env(=0)}，
+// 返回 &code（+0 code、+8 env，符合间接调用的闭包约定）。两路都满时覆盖第 2 路。
 typedef struct {
-    int64_t cid;
-    int64_t code;
-    int64_t env;
+    int64_t cid0, code0, env0;
+    int64_t cid1, code1, env1;
 } PaDynSite;
 static PaDynSite g_dyn_sites[PA_DYN_MAX_SITES];
 
@@ -42,8 +42,9 @@ _Noreturn static void dyn_fail(const char* type, const char* fmt, ...) {
 }
 
 // 表格式（都由 codegen 静态发出）：
-//   registry: [n, (stable_id, names_ptr) * n]
+//   registry: [n, (stable_id, names_ptr, fields_ptr) * n]
 //   names:    [m, (name_cstr, slot, flags, min_args, max_args) * m]
+//   fields:   [m, (name_cstr, offset) * m]
 void pa_dyn_register_meta(const int64_t* tbl) {
     if (!tbl) return;
     if (g_dyn_ntables >= PA_DYN_MAX_TABLES) return;
@@ -58,7 +59,7 @@ static const int64_t* names_of(int64_t stable_id) {
         const int64_t* t = g_dyn_tables[i];
         int64_t n = t[0];
         for (int64_t k = 0; k < n; ++k) {
-            if (t[1 + 2 * k] == stable_id) return (const int64_t*)(uintptr_t)t[2 + 2 * k];
+            if (t[1 + 3 * k] == stable_id) return (const int64_t*)(uintptr_t)t[2 + 3 * k];
         }
     }
     if (dyn_dbg()) fprintf(stderr, "[dyn] names_of id=%lld not found (tables=%d)\n", (long long)stable_id, g_dyn_ntables);
@@ -66,6 +67,17 @@ static const int64_t* names_of(int64_t stable_id) {
 }
 
 // 沿 MRO 链找到名字表条目；返回指向条目 slot 字的指针（name 在 -1，flags 在 +1）。
+static const int64_t* fields_of(int64_t stable_id) {
+    for (int i = 0; i < g_dyn_ntables; ++i) {
+        const int64_t* t = g_dyn_tables[i];
+        int64_t n = t[0];
+        for (int64_t k = 0; k < n; ++k) {
+            if (t[1 + 3 * k] == stable_id) return (const int64_t*)(uintptr_t)t[3 + 3 * k];
+        }
+    }
+    return NULL;
+}
+
 static const int64_t* find_entry(const int64_t* vt, const char* name) {
     const int64_t* meta = vt - 10;
     const int64_t* mro = (const int64_t*)(uintptr_t)meta[0];
@@ -124,6 +136,52 @@ void* pa_dyn_fn_cached(int64_t* cache, int64_t* vt, const char* name) {
     return (void*)(uintptr_t)vt[slot];
 }
 
+// ── 动态属性读（0.877，普通字段）──────────────────────────────
+//
+// 沿 MRO 链找字段表；命中按实例内偏移读 8 字节，并按 unknown 域保守 retain
+// （调用方按 temp/拥有处理）。属性/property/动态 dict 暂不支持 → AttributeError。
+int64_t pa_dyn_get_attr(void* obj, PyAdamasStr* name_s) {
+    char name_buf[256];
+    const char* name = NULL;
+    if (name_s && name_s->len >= 0 && name_s->len < 255 && name_s->data) {
+        size_t nl = (size_t)name_s->len;
+        memcpy(name_buf, name_s->data, nl);
+        name_buf[nl] = 0;
+        name = name_buf;
+    }
+    if (!obj || !name) dyn_fail("TypeError", "dynamic attribute access: invalid receiver");
+    PyAdamasRc* h = (PyAdamasRc*)obj - 1;
+    if (!rc_index_has(h) || h->kind != PYADAMAS_RC_INSTANCE)
+        dyn_fail("TypeError", "dynamic attribute access: receiver is not an instance");
+    int64_t* vt = *(int64_t**)obj;
+    if (!vt) dyn_fail("TypeError", "dynamic attribute access: receiver has no vtable");
+    const int64_t* mro = (const int64_t*)(uintptr_t)(vt - 10)[0];
+    if (mro) {
+        int64_t n = mro[0];
+        for (int64_t i = 1; i <= n; ++i) {
+            const int64_t* m = (const int64_t*)(uintptr_t)mro[i];
+            if (!m) continue;
+            const int64_t* ft = fields_of(m[7]);
+            if (!ft) continue;
+            int64_t cnt = ft[0];
+            for (int64_t k = 0; k < cnt; ++k) {
+                const char* nm = (const char*)(uintptr_t)ft[1 + 2 * k];
+                if (!nm || strcmp(nm, name) != 0) continue;
+                int64_t off = ft[2 + 2 * k];
+                int64_t v = *(int64_t*)((char*)obj + off);
+                pa_rc_inc_unknown(v);
+                if (dyn_dbg())
+                    fprintf(stderr, "[dyn] getattr %s off=%lld -> %lld\n", name,
+                            (long long)off, (long long)v);
+                return v;
+            }
+        }
+    }
+    dyn_fail("AttributeError",
+             "dynamic attribute '%s' not found (only plain fields are supported dynamically; "
+             "add a type annotation or isinstance narrowing)", name);
+}
+
 // ── 动态方法调用点（0.875）────────────────────────────────────
 //
 // 返回「闭包」code 指针（env=0，见 gen_call 的间接调用约定）。只有真实 ABI
@@ -150,8 +208,14 @@ int64_t pa_dyn_resolve_site(int64_t site, void* obj, PyAdamasStr* name_s, int64_
     if (!vt) dyn_fail("TypeError", "dynamic method call: receiver has no vtable");
     const int64_t cid = (vt - 10)[7];
     PaDynSite* sp = &g_dyn_sites[site];
-    if (sp->code != 0 && sp->cid == cid)
-        return (int64_t)(uintptr_t)&sp->code;
+    if (sp->code0 != 0 && sp->cid0 == cid) {
+        if (dyn_dbg()) fprintf(stderr, "[dyn] site %lld hit0 %s\n", (long long)site, name);
+        return (int64_t)(uintptr_t)&sp->code0;
+    }
+    if (sp->code1 != 0 && sp->cid1 == cid) {
+        if (dyn_dbg()) fprintf(stderr, "[dyn] site %lld hit1 %s\n", (long long)site, name);
+        return (int64_t)(uintptr_t)&sp->code1;
+    }
     const int64_t* e = find_entry(vt, name);
     if (!e)
         dyn_fail("AttributeError",
@@ -172,13 +236,22 @@ int64_t pa_dyn_resolve_site(int64_t site, void* obj, PyAdamasStr* name_s, int64_
     int64_t slot = e[1];
     int64_t fn = vt[slot];
     if (!fn) dyn_fail("TypeError", "dynamic method call: method '%s' has no implementation", name);
-    sp->cid = cid;
-    sp->code = fn;
-    sp->env = 0;
+    if (sp->code0 == 0) {
+        sp->cid0 = cid;
+        sp->code0 = fn;
+        sp->env0 = 0;
+        if (dyn_dbg())
+            fprintf(stderr, "[dyn] site %lld miss->slot0 %s cid=%lld slot=%lld\n",
+                    (long long)site, name, (long long)cid, (long long)slot);
+        return (int64_t)(uintptr_t)&sp->code0;
+    }
+    sp->cid1 = cid;
+    sp->code1 = fn;
+    sp->env1 = 0;
     if (dyn_dbg())
-        fprintf(stderr, "[dyn] site %lld -> %s cid=%lld slot=%lld\n", (long long)site, name,
-                (long long)cid, (long long)slot);
-    return (int64_t)(uintptr_t)&sp->code;
+        fprintf(stderr, "[dyn] site %lld miss->slot1 %s cid=%lld slot=%lld\n",
+                (long long)site, name, (long long)cid, (long long)slot);
+    return (int64_t)(uintptr_t)&sp->code1;
 }
 
 // 返回槽号；不是实例/找不到返回 -1。

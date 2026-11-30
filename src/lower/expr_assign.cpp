@@ -635,6 +635,13 @@ VReg Lowerer::expr(Expr& e) {
                 return call_runtime(RtFn::AttrGet, t_unknown(),
                                    {obj2, const_str(a.attr), const_int(0)});
             }
+            // 0.877（M3）：unknown/联合接收者的普通字段读走动态车道（运行期按名字
+            // 沿 MRO 链查字段表）。属性/property/动态 dict 暂不支持 → 运行期 AttributeError。
+            if (!ot || ot->kind == TyKind::Unknown || is_union_ty(ot)) {
+                VReg obj = expr(*a.value);
+                if (opt) obj = guard_not_none(obj, pa_format("attribute '{}'", a.attr));
+                return call_runtime(RtFn::DynGetAttr, t_unknown(), {obj, const_str(a.attr)});
+            }
             err(e.line, e.col, "attribute access is only supported as a method call");
             return const_none();
         }

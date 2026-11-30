@@ -736,6 +736,7 @@ inline const char* rt_name(RtFn f) {
         case RtFn::NetSetSockoptInt: return "pa_net_setsockopt_int";
         case RtFn::NetGetSockoptInt: return "pa_net_getsockopt_int";
         case RtFn::DynResolveSite: return "pa_dyn_resolve_site";
+        case RtFn::DynGetAttr: return "pa_dyn_get_attr";
     }
     return "?";
 }

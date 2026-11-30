@@ -192,3 +192,9 @@
 - 安全边界：float 签名/varargs/kwonly/kwargs/argc 不匹配 → 运行期 TypeError；方法缺失 →
   AttributeError；不静默错值。
 - 修正元数据索引：稳定类 id = `meta[7]`（`meta[8]/[9]` 是 dtor/gcrel）。
+
+### M3 属性读 + 多态 cache（0.877）
+
+- unknown/联合接收者属性读走动态车道（普通字段，沿 MRO 链）；property/dict 暂不支持 → AttributeError。
+- 动态调用点 cache 升级为 2 路多态（满后覆盖第 2 路，语义正确）。
+- 剩余：per-method 动态入口包装器（放开 float 签名）、动态属性写、property/dict。

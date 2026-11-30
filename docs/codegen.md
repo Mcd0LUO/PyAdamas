@@ -866,3 +866,9 @@ float 实参/返回值会按**位模式**穿过「统一调用约定」，被调
 按 MRO 顺序（本类在前）逐类用 `meta[8]` 找名字表，命中返回 `vt[slot]`。
 
 测试：`ctest -R dyn_meta`（直接构造表，不依赖编译器生成代码）。
+
+### 0.877：字段表（动态属性读）
+
+每个类另发 `.LvtfieldsN: [m, (name_cstr, offset) * m]`（本类声明字段的实例内偏移）；
+模块注册表条目扩展为 `{stable_class_id, names_ptr, fields_ptr}`（3 字）。运行期
+`pa_dyn_get_attr` 沿 MRO 链查字段表、按偏移读值并保守 retain。

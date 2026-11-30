@@ -1591,6 +1591,8 @@ void* pa_dyn_fn_cached(int64_t* cache, int64_t* vt, const char* name);
 /* 0.875：动态方法调用点解析。返回闭包的 code 指针（env=0），带单态缓存；
    签名不安全（float/varargs/kwonly/kwargs）或 argc != max_args 时抛 TypeError。 */
 int64_t pa_dyn_resolve_site(int64_t site, void* obj, PyAdamasStr* name, int64_t argc);
+/* 0.877：动态属性读（普通字段，沿 MRO 链）；找不到抛 AttributeError。 */
+int64_t pa_dyn_get_attr(void* obj, PyAdamasStr* name);
 /* unknown 域 dunder 分派：vtable 元数据第 7 字指向常量表 [__eq__, __lt__, __hash__, -1]。
    which: 0=__eq__ / 1=__lt__ / 2=__hash__；返回方法代码地址，没有实现返回 NULL。 */
 void* pa_instance_dunder_fn(void* obj, int64_t which);
