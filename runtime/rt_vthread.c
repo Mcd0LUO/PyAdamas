@@ -33,6 +33,7 @@ int64_t pa_vt_active(void) { return 0; }
 int64_t pa_vt_wait_fd(int64_t fd, int64_t events, int64_t timeout_ms) { (void)fd; (void)events; (void)timeout_ms; return 0; }
 void pa_vt_shutdown(void) { pa_heap_drain_all(); }
 void pa_vt_gc_scan(void) {}
+int pa_vt_gc_may_collect(void) { return 1; }
 void* pa_chan_new(int64_t kind, int64_t cap) { (void)kind; (void)cap; panic_c("channels are not supported on Windows yet"); }
 void pa_chan_send(void* c, int64_t v) { (void)c; (void)v; panic_c("channels are not supported on Windows yet"); }
 int64_t pa_chan_recv(void* c) { (void)c; panic_c("channels are not supported on Windows yet"); }
@@ -118,7 +119,12 @@ typedef struct {
     PyAdamasList* buf;       /* owned；FIFO 缓冲（GC 按 LIST 精确扫描） */
     PaVt* sendq;             /* 阻塞的发送者（借用：调度器引用保活） */
     PaVt* recvq;
+    /* 0.889：去 GIL 时 send/recv 的等待队列/缓冲需要 per-channel 互斥。 */
+    pthread_mutex_t lock;
 } PaChan;
+
+#define CHAN_LOCK(c) do { if (vt_no_gil) pthread_mutex_lock(&(c)->lock); } while (0)
+#define CHAN_UNLOCK(c) do { if (vt_no_gil) pthread_mutex_unlock(&(c)->lock); } while (0)
 
 /* ── 全局态（全是单线程，零原子） ─────────────────────────────────── */
 
@@ -168,21 +174,34 @@ static pthread_cond_t vt_q_cond = PTHREAD_COND_INITIALIZER;
 static void* vt_mn_roots[8];
 static int vt_trace;   /* PYADAMAS_VT_TRACE=1：每个 vthread 恢复时打印执行它的 M id */
 static volatile int vt_busy;   /* 正在执行用户代码的 M 数（drain 判定用） */
+/* 0.889（P2 第 23 步）：去 GIL 开关。per-M 堆 + 共享对象表 + 跨 M 路由就绪后，
+   设置 PYADAMAS_VT_NO_GIL=1 时多个 M 可同时跑用户代码（隔离语义：跨 M 只传标量/
+   channel 标量）。默认关 = 现状（GIL 串行）。 */
+static int vt_no_gil;
+
+int pa_vt_gc_may_collect(void) {
+    // 去 GIL 时只有「主 M 且没有其它 M 在执行用户代码」才允许 GC（暂停即天然 STW）。
+    if (!vt_no_gil) return 1;
+    return (int)(pa_cur_m == 0 && vt_busy == 0);
+}
 static _Thread_local int gil_depth;   /* 每个 M 的 GIL 持有计数（诊断 0.772） */
 static _Thread_local int gil_last_depth; static _Thread_local long long gil_last_vt;
 static void gil_lock_at(int line) {
+    if (vt_no_gil) { gil_depth = 1; return; }
     if (vt_nm <= 1) return;
     if (gil_depth != 0) { fprintf(stderr, "[gil-recursive] line=%d depth=%d\n", line, gil_depth); abort(); }
     while (atomic_exchange_explicit(&vt_gil_atomic, 1, memory_order_acquire)) sched_yield();
     gil_depth = 1;
 }
 static void gil_unlock_at(int line) {
+    if (vt_no_gil) { gil_depth = 0; return; }
     if (vt_nm <= 1) return;
     if (gil_depth != 1) { fprintf(stderr, "[gil-unlock-unheld] line=%d depth=%d last_vt=%lld last_depth=%d cur_id=%lld\n", line, gil_depth, gil_last_vt, gil_last_depth, (long long)(vt_current ? vt_current->id : -1)); abort(); }
     gil_depth = 0;
     atomic_store_explicit(&vt_gil_atomic, 0, memory_order_release);
 }
 static void gil_ensure(void) {
+    if (vt_no_gil) { gil_depth = 1; return; }
     if (vt_nm <= 1) return;
     if (gil_depth == 1) return;
     gil_depth = 1;   /* 调度器持锁转交；补回本线程的持有计数 */
@@ -496,6 +515,10 @@ static void vt_ensure(void) {
         pa_gc_add_roots(vt_roots, 3);
         vt_roots_registered = 1;
         { const char* np = getenv("PYADAMAS_VT_NOPOOL"); if (np && np[0] != 0 && np[0] != 0x30) vt_nopool = 1; }
+        // 0.889：去 GIL 只允许在隔离模式 + per-M 堆下使用（跨 M 只传标量/标量 channel）。
+        if (getenv("PYADAMAS_VT_NO_GIL") && getenv("PYADAMAS_VT_ISOLATE") &&
+            pa_heap_per_m_mode())
+            vt_no_gil = 1;
         const char* sk = getenv("PYADAMAS_VT_STACK_KB");
         if (sk) {
             long v = atol(sk);
@@ -1054,6 +1077,7 @@ void pa_vt_sleep(int64_t ms) {
 
 void chan_destroy(void* p) {
     PaChan* c = (PaChan*)p;
+    pthread_mutex_destroy(&c->lock);
     /* 通道被丢弃时还阻塞在上面的 vthread 永远等不到对端（退出时按
        放弃处理）。先把寄存的发送值释放掉，避免重复释放。 */
     for (PaVt* v = c->sendq; v; v = v->wait_next) {
@@ -1079,6 +1103,7 @@ void* pa_chan_new(int64_t kind, int64_t cap) {
     PaChan* c = (PaChan*)rc_alloc((int64_t)sizeof(PaChan), chan_destroy, NULL,
                                   PYADAMAS_RC_OBJ_CHAN);
     c->magic = PA_CHAN_MAGIC;
+    pthread_mutex_init(&c->lock, NULL);
     c->elem_kind = kind;
     c->cap = cap;
     pa_gc_pin(c);
@@ -1095,6 +1120,7 @@ static int chan_heap_hint(PaChan* c) { return (int)c->elem_kind; }
 void pa_chan_send(void* cp, int64_t v) {
     pa_gc_insert_barrier(v);   /* 插入屏障：chan 缓冲/寄存值标灰（0.330） */
     PaChan* c = chan_check(cp, "send() expects a channel");
+    CHAN_LOCK(c);
     if (c->recvq) {
         /* 直接交给第一个等待的接收者：引用转移，发送者不阻塞。 */
         PaVt* r = c->recvq;
@@ -1104,10 +1130,12 @@ void pa_chan_send(void* cp, int64_t v) {
         r->chan_kind = c->elem_kind;
         r->chan_done = 1;
         rq_push(r);
+        CHAN_UNLOCK(c);
         return;
     }
     if (c->buf->len < c->cap) {
         pa_list_append(c->buf, v, chan_heap_hint(c));
+        CHAN_UNLOCK(c);
         return;
     }
     /* 满/无缓冲且无接收者：寄存值并阻塞。值挂在 VT payload 上，
@@ -1117,12 +1145,14 @@ void pa_chan_send(void* cp, int64_t v) {
     self->chan_kind = c->elem_kind;
     self->chan_done = 0;
     q_link(&c->sendq, self);
+    CHAN_UNLOCK(c);
     vt_block(VT_WAIT_SEND);
 }
 
 /* recv 返回一份 owned 引用（heap 种类）/裸机器字（标量）。 */
 int64_t pa_chan_recv(void* cp) {
     PaChan* c = chan_check(cp, "recv() expects a channel");
+    CHAN_LOCK(c);
     if (c->buf->len > 0) {
         int64_t v = list_take_at(c->buf, 0);
         if (c->sendq) {
@@ -1137,6 +1167,7 @@ int64_t pa_chan_recv(void* cp) {
             pa_list_append(c->buf, sv, chan_heap_hint(c));
             rq_push(s);
         }
+        CHAN_UNLOCK(c);
         return v;
     }
     if (c->sendq) {
@@ -1148,6 +1179,7 @@ int64_t pa_chan_recv(void* cp) {
         s->chan_kind = 0;
         s->chan_done = 1;
         rq_push(s);
+        CHAN_UNLOCK(c);
         return v;
     }
     PaVt* self = vt_current;
@@ -1155,6 +1187,7 @@ int64_t pa_chan_recv(void* cp) {
     self->chan_kind = 0;
     self->chan_done = 0;
     q_link(&c->recvq, self);
+    CHAN_UNLOCK(c);
     vt_block(VT_WAIT_RECV);
     int64_t v = self->chan_value;
     self->chan_value = 0;

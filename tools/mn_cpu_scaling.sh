@@ -102,6 +102,9 @@ bench() {
         t0=$(date +%s%N)
         if [ "${3:-}" = "iso" ]; then
             PYADAMAS_VT_ISOLATE=1 PYADAMAS_VT_M=$m "$bin" >/dev/null 2>&1
+        elif [ "${3:-}" = "nogil" ]; then
+            # 0.889：隔离 + per-M 堆 + 去 GIL 的 CPU 并行（实验开关）。
+            PYADAMAS_VT_ISOLATE=1 PYADAMAS_VT_NO_GIL=1 PYADAMAS_VT_M=$m "$bin" >/dev/null 2>&1
         else
             PYADAMAS_VT_M=$m "$bin" >/dev/null 2>&1
         fi
@@ -112,7 +115,7 @@ bench() {
     echo "$best"
 }
 
-printf '%-6s %12s %12s %12s\n' M cpu_ms sleep_ms iso_ms
+printf '%-6s %12s %12s %12s %12s\n' M cpu_ms sleep_ms iso_ms nogil_ms
 for m in 1 2 4 8; do
-    printf '%-6s %12s %12s %12s\n' "$m" "$(bench "$TMP/cpu" $m)" "$(bench "$TMP/sleep" $m)" "$(bench "$TMP/iso" $m iso)"
+    printf '%-6s %12s %12s %12s %12s\n' "$m" "$(bench "$TMP/cpu" $m)" "$(bench "$TMP/sleep" $m)" "$(bench "$TMP/iso" $m iso)" "$(bench "$TMP/iso" $m nogil)"
 done

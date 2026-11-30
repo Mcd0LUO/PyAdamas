@@ -544,3 +544,28 @@ per-M 隔离堆上线前，需要先量清楚「有多少堆对象在**别的 M*
   async_cancel、stdlib_c）——用改动前 runtime 复现 487 同样 DIFF，确认与本次改动无关；无 ASan 报告。
 - 下一关（去 GIL 前）：① major GC 只在主 M 做、每 M 根集合划清；② channel 队列的锁/原子协议
   （当前靠 GIL 串行）。
+### P2 第 23 步进展（0.889）：去 GIL MVP（隔离模式）
+
+- 开关：`PYADAMAS_VT_NO_GIL=1` + `PYADAMAS_VT_ISOLATE=1` + per-M 堆（M>1）→ GIL 的原子 token
+  变为 no-op，多个 M 可同时跑用户代码；其余情况行为不变（默认关）。
+- 配套：
+  1. **GC 门控**：去 GIL 时只有「主 M 且 `vt_busy==0`（没有其它 M 在跑用户代码）」才允许推进
+     GC/增量标记——把「暂停即 STW」退化成「只在静止点收集」，不做异步抢占；
+  2. **channel per-channel 互斥**：send/recv 的缓冲/等待队列操作加锁（阻塞前解锁、唤醒后不再持锁），
+     兼容同 M 协作切换（阻塞前不持锁 → 不会递归死锁）；
+  3. 隔离模式下面是跨 M 只传标量/标量 channel 的语义前提（runtime 强制要求 VT_ISOLATE 才生效）。
+- **实测**（`tools/mn_cpu_scaling.sh`，含新增 nogil_ms 列；最小 3 次）：
+
+  | M | cpu_ms | sleep_ms | iso_ms(GIL) | nogil_ms |
+  |---|---|---|---|---|
+  | 1 | 81 | 60 | 71 | 74 |
+  | 2 | 75 | 64 | 85 | 47 |
+  | 4 | 77 | 62 | 70 | 33 |
+  | 8 | 70 | 63 | 79 | 27 |
+
+  → M=8 相对 M=1 加速 **2.7×**（GIL 下 71→79 不动）；串行部分（进程/线程启动、join、
+  单核 turbo 频率差异）占比较大，故未达 8×。
+- 正确性：隔离语料 M=1/2/4/8 全 960000；ASan（VT_M=4、NO_GIL）单例通过；`checkall --quick` 全 PASS。
+- 局限（记录）：① 去 GIL 期间 GC 在忙时被推迟（长驻纯计算任务内存会涨，需要 STW/信号抢占才能完善）；
+  ② 只验证了标量 channel 形态，堆值跨 M 通道仍按隔离语义禁止；③ 共享对象表目前只含
+  channel/vthread 句柄，模块全局可写共享对象不在保证范围。

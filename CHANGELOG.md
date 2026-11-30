@@ -9,6 +9,21 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.889] - 2026-11-30
+
+> **P2 第 23 步：去 GIL MVP（隔离模式 + per-M 堆）——`PYADAMAS_VT_NO_GIL=1`，M=8 相对 M=1
+> 加速 2.7×（GIL 下不动）；GC 采用静止点门控，channel 加 per-channel 互斥。**
+>
+> - 开关条件：`VT_NO_GIL` + `VT_ISOLATE` + per-M 堆（M>1）才生效；GIL 原子 token 变 no-op，
+>   多 M 并行跑用户代码；默认行为不变。
+> - GC 门控：去 GIL 时只在「主 M 且无其它 M 在跑用户代码」时收集（静止点 STW 退化版，无异步抢占）。
+> - channel：send/recv 缓冲/等待队列加 per-channel 互斥，阻塞前解锁（同 M 协作切换安全）。
+> - 实测（`tools/mn_cpu_scaling.sh` 新增 nogil_ms 列，3 次最小值）：
+>   iso_ms(GIL) M=1/2/4/8 = 71/85/70/79；nogil_ms = 74/47/33/27 → M=8 加速 **2.7×**。
+> - 正确性：隔离语料 M=1/2/4/8 全 960000；ASan（VT_M=4 + NO_GIL）通过；`checkall --quick` 全 PASS
+>   （suite 189-0、difftest 128-0、mn_skeleton、win64、avx512）。
+> - 局限登记：忙时 GC 推迟（无信号抢占）；仅标量 channel 形态；共享对象表只含 channel/vthread 句柄。
+
 ## [0.888] - 2026-11-30
 
 > **P2 第 22 步：共享对象表 + 每 M 索引落地——channel/vthread 句柄进共享 RC 索引，

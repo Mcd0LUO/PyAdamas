@@ -419,6 +419,8 @@ static inline PaHeap* pa_heap_at(int m) {
 static void pa_heap_drain_pending(void);
 
 /* 把「最后一个引用已被外部 M 释放」的对象挂到 owner 的延迟释放队列。 */
+int pa_heap_per_m_mode(void) { return pa_heap_per_m_fast; }
+
 static void pa_heap_route_free(PyAdamasRc* h) {
     PaHeap* hp = pa_heap_at((int)h->pad);
     if (getenv("PYADAMAS_DEBUG_ROUTE"))
@@ -3855,6 +3857,8 @@ static void gc_bg_spawn(void) {
 }
 
 static void gc_incr_step(void) {
+    // 0.889：去 GIL 时只在「主 M 且无其它 M 在跑用户代码」时允许推进 GC。
+    if (!pa_vt_gc_may_collect()) return;
     if (!gc_incr_state) return;
     double _t0 = gc_stats_on ? gc_now_ms() : 0.0;
     if (gc_stats_on) ++gc_incr_calls;
@@ -4013,6 +4017,8 @@ static void gc_free_body(PyAdamasRc* h) {
 
 
 static void gc_collect(int major) {
+    // 0.889：去 GIL 的 GC 门控（见 pa_vt_gc_may_collect）。
+    if (!pa_vt_gc_may_collect()) return;
     if (!gc_ready || !heap_head || !gc_stack_top) {
         alloc_since_gc = 0;
         return;

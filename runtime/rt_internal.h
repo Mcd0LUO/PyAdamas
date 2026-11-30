@@ -1730,6 +1730,9 @@ void pa_gc_collect(void);
 void pa_gc_shutdown(void);
 /* 0.884：排空所有 M 的跨 M 延迟释放队列（owner 上下文里执行释放）。 */
 void pa_heap_drain_all(void);
+/* 0.889：per-M 模式查询；去 GIL 时 GC 门控。 */
+int pa_heap_per_m_mode(void);
+int pa_vt_gc_may_collect(void);
 void pa_import_module(int64_t* ready, void (*init)(void));
 double pa_math_sqrt(double x);
 int64_t pa_math_floor(double x);
