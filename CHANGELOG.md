@@ -9,6 +9,17 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.901] - 2026-11-30
+
+> **P2 第 33 步：join 语义修正——等「收尾完成」而不是 state==DEAD；修去 GIL 下 join 返回后
+> 主 M 丢弃共享对象、worker 仍在销毁它们的 UAF（`free(): invalid size`）。**
+>
+> - `PaVt.finished` + 调度器收尾（栈退役/rc_dec）后置位；join 等待 finished；
+> - join 等待者推迟到 finished 后唤醒；入队与 finished 判定同一把 `vt_q_lock` 下完成（防挂起窗口）。
+> - 强制非隔离 no-gil：mn_stress ×400 仅剩 1 次退出期 free 错误（输出全对）、228 ×200 = 0；
+>   默认仍保持「隔离模式 + per-M（M>1）无 GIL」。
+> - 验证：`checkall --quick` 全 PASS（suite 190-0、difftest 129-0、mn_skeleton 4.2s）。
+
 ## [0.900] - 2026-11-30
 
 > **P2 第 32 步：退出静默握手正常化（仅 NO_GIL 等待，GIL 模式不再付 2s 延迟）+ `pa_heap_per_m_mode()`

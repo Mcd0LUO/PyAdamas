@@ -73,6 +73,7 @@ typedef struct {
 typedef struct PaVt {
     int64_t magic;
     _Atomic int64_t state;
+    _Atomic int finished;   /* 0.901：vthread 收尾（栈退役/rc_dec）已完成，join 必须等它 */
     int64_t id;
     int home_m;              /* 0.856：vthread 钉住的 M（P2 隔离堆前置：不迁移） */
     int64_t scheduler_ref;   /* 调度器持有的一份引用：spawn 到死亡/放弃 */
@@ -775,7 +776,10 @@ int64_t pa_vt_wait_fd(int64_t fd, int64_t events, int64_t timeout_ms) {
 
 static int vt_woken(PaVt* self, int reason) {
     switch (reason) {
-        case VT_WAIT_JOIN: return ((PaVt*)(uintptr_t)self->join_target)->state == VT_DEAD;
+        case VT_WAIT_JOIN: {
+            PaVt* t = (PaVt*)(uintptr_t)self->join_target;
+            return __atomic_load_n(&t->finished, __ATOMIC_ACQUIRE) != 0;
+        }
         case VT_WAIT_SEND:
         case VT_WAIT_RECV: return self->chan_done != 0;
         case VT_WAIT_SLEEP: return vt_now_ms() >= self->wake_ms;
@@ -914,6 +918,18 @@ static void vt_sched_loop(void) {
                dec 级联（可能跑用户代码）都不能在将死的栈上执行。 */
             vt_stack_retire(next);
             next->scheduler_ref = 0;
+            /* 0.901：join 等待的是「收尾完成」而不是「state==DEAD」，
+               否则 join 返回时 worker 可能还在销毁该 VT 的闭包/共享对象。 */
+            __atomic_store_n(&next->finished, 1, __ATOMIC_SEQ_CST);
+            /* 收尾完成后唤醒 join 等待者（逐个摘出再 rq_push，避免嵌套锁自死锁）。 */
+            for (;;) {
+                pthread_mutex_lock(&vt_q_lock);
+                PaVt* w = next->joinq;
+                if (w) { next->joinq = w->wait_next; w->wait_next = NULL; }
+                pthread_mutex_unlock(&vt_q_lock);
+                if (!w) break;
+                rq_push(w);
+            }
             pa_rc_dec(next);
         }
     }
@@ -965,18 +981,8 @@ static void vt_block(int reason) {
 static void vt_finish(PaVt* self, PyAdamasException* esc) {
     self->exc = esc;
     self->state = VT_DEAD;
-    /* 0.893：rq_push 内部会拿 vt_q_lock，不能持锁调用（会自死锁）——逐个摘出再推。 */
-    for (;;) {
-        pthread_mutex_lock(&vt_q_lock);
-        PaVt* w = self->joinq;
-        if (w) {
-            self->joinq = w->wait_next;
-            w->wait_next = NULL;
-        }
-        pthread_mutex_unlock(&vt_q_lock);
-        if (!w) break;
-        rq_push(w);
-    }
+    /* 0.901：join 等待者不再在死亡瞬间唤醒——调度器在「收尾完成(finished)」后
+       统一摘出并 rq_push（否则 join 见到 finished=0 会重新阻塞而无人再唤醒）。 */
     if (temp_len != 0) pa_rc_cleanup(0);
     /* 帧链/handler 链随栈退役作废：先清掉，GC 不会扫死栈。
        **栈不在这里还**：池满时 vt_stack_retire 会 munmap，而此刻还
@@ -1106,17 +1112,24 @@ void pa_vt_join(int64_t h) {
     PaVt* vt = vt_check(h, "join() expects a vthread handle");
     vt->joined = 1;
     int blocked = 0;
-    if (vt->state != VT_DEAD) {
+    if (!__atomic_load_n(&vt->finished, __ATOMIC_ACQUIRE)) {
         PaVt* self = vt_current;
         if (self == vt) pa_raise_c("RuntimeError", "cannot join the current vthread");
         pa_rc_inc(vt);           /* 等待期间保活目标 */
         self->join_target = (int64_t)vt;
+        /* 0.901：finished 与入队必须在同一把锁下判定，否则目标收尾的唤醒循环
+           可能已经结束（错过本等待者）→ join 永久挂起。 */
         pthread_mutex_lock(&vt_q_lock);
-        q_link(&vt->joinq, self);
+        int done = __atomic_load_n(&vt->finished, __ATOMIC_ACQUIRE) != 0;
+        if (!done) q_link(&vt->joinq, self);
         pthread_mutex_unlock(&vt_q_lock);
-        vt_block(VT_WAIT_JOIN);
-        self->join_target = 0;
-        blocked = 1;
+        if (done) {
+            pa_rc_dec(vt);   /* 等待引用不再需要 */
+        } else {
+            vt_block(VT_WAIT_JOIN);
+            self->join_target = 0;
+            blocked = 1;
+        }
     }
     /* 先克隆再释放等待引用：dec 可能触发 vt_destroy 释放 exc 本体。 */
     PyAdamasException* e = vt->exc ? exc_clone(vt->exc) : NULL;
@@ -1342,6 +1355,7 @@ static void vt_abandon(PaVt* vt) {
     vt->state = VT_DEAD;
     vt_stack_retire(vt);
     vt->scheduler_ref = 0;
+    __atomic_store_n(&vt->finished, 1, __ATOMIC_SEQ_CST);
     pa_rc_dec(vt);
 }
 

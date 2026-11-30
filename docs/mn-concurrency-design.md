@@ -774,3 +774,18 @@ unjoined-vthread drain 语义），然后用 1000× 非隔离压测验证，再�
 
 **验证**：`checkall --quick` 全 PASS；`mn_skeleton` 退出延迟恢复正常（~4s 档）；
 性能：`mn_cpu_scaling.sh` 的 iso_ms/nogil_ms 见下。
+### P2 第 33 步进展（0.901）：join 语义修正——等到「收尾完成」而非 state==DEAD
+
+**真 bug**：`join()` 原来在目标 `state == VT_DEAD` 就返回，但 VThread 的收尾（栈退役、
+闭包/共享对象 rc_dec、调度器引用释放）是**死亡后由调度器**做的。去 GIL 下 root 一 join 返回就
+丢弃共享对象（如 channel/闭包），worker 还在销毁这些对象 → UAF / `free(): invalid size`。
+
+修法：
+
+- `PaVt` 增加 `finished` 标志，**收尾完成后**由调度器置位；
+- `join()` 等待 `finished`（`VT_WAIT_JOIN` 谓词）；
+- join 等待者推迟到 `finished` 后再唤醒（在调度器里逐个摘出 joinq 再 `rq_push`）；
+- join 的入队与 `finished` 判定在同一把 `vt_q_lock` 下做（避免「先判 0 再入队，而唤醒循环已结束」的挂起窗口）。
+
+验证：`tiny` M=2/8 正常；强制非隔离 no-gil `mn_stress` M=8 ×400 = **1 次**（仅剩退出期 `free(): invalid size`，
+输出全对）、`228_vthread_drain` ×200 = 0。非隔离全面无 GIL 仍差退出期这一项，默认保持隔离。
