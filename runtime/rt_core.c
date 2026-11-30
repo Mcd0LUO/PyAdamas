@@ -2145,12 +2145,11 @@ static void* rc_alloc_core(int64_t size, void (*dtor)(void*), void (*release)(vo
     // GC 清扫直接 free 不回池，所以复用块带着上一世的正确值。
     // 新增池化分配点必须维持「同池同 dtor/release/kind」不变量。
     h->rc = 1;
-    // 0.865：堆对象归属统计（默认关；env 开时才写 pad 并计数）。
+    // 0.883：owner M **总是**记录（跨 M 引用路由的前置：free/查询要按 owner 路由）；
+    // 0.865 的统计开关只控制计数，不再决定是否记录 owner。
+    h->pad = (uint16_t)pa_cur_m;
     if (mstat_on < 0) mstat_on = getenv("PYADAMAS_VT_STATS") ? 1 : 0;
-    if (mstat_on) {
-        h->pad = (uint16_t)pa_cur_m;
-        mstat_alloc_n[mstat_slot()]++;
-    }
+    if (mstat_on) mstat_alloc_n[mstat_slot()]++;
     if (untracked) {
         // 调用方保证无出边、不成环：直接置 UNTRACKED，跳过 link/unlink
         // 往返（见 rc_alloc_untracked_ex 的说明）。
