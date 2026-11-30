@@ -758,6 +758,7 @@ extern PA_MT_TLS int64_t pa_dyn_boxret;
 extern PA_MT_TLS int64_t pa_cur_m;      /* 0.865：当前线程的 M id（root=0） */
 void pa_mstat_dump(void);             /* 0.865：PYADAMAS_VT_STATS 下的堆归属统计 */
 extern PA_MT_TLS int64_t pa_dyn_argbox;
+extern PA_MT_TLS int64_t pa_dyn_ret_f64;
 double pa_dyn_unbox_f64(int64_t w);
 int64_t pa_any_is_float(int64_t v);
 void pa_any_float_cache_shutdown(void);

@@ -2753,6 +2753,7 @@ PA_MT_TLS int64_t pa_dyn_boxret;  /* 0.864：间接调用收 unknown 结果时�
 
 
 PA_MT_TLS int64_t pa_dyn_argbox;  /* 0.864：本次间接调用的 float 实参已装箱 */
+PA_MT_TLS int64_t pa_dyn_ret_f64;  /* 0.908（C1）：调用点要求把返回值直接给成 double 位模式 */
 
 int64_t pa_rc_mark(void) { return temp_len; }
 

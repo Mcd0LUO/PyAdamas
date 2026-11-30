@@ -9,6 +9,17 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.908] - 2026-11-30
+
+> **C1 改进：unknown 回调的返回值在「赋给 float 目标」时不再装箱（`pa_dyn_ret_f64` + shim 直接给
+> double 位模式），跨模块 `f: Any` float 回调 100k 次约 52ms → 24ms。**
+>
+> - 调用点：签名未知的调用 + float 赋值目标（列表元素/名字槽）→ 标记 `ret_raw_f64`，不要求装箱；
+> - shim：真实返回 float → 直接给位模式；int 等 → `pa_any_to_f64` 转换（语义与 coerce 一致）；
+> - 无浮点签名 shim 的快路径增加 rawret 检查（先调真实函数再转换，保持原尾跳不变）。
+> - 回归：`tests/run/any_callback_float_ret.py`（float/int 回调 + 列表/名字槽赋值），
+>   `tests/modules/xmod_callback_float` 3.0/4.0/4.0；gate 与全量套件见下。
+
 ## [0.907] - 2026-11-30
 
 > **B2 修复：同函数内重复声明同名变量后，方法调用改用接收者 vreg 存储类型选静态车道，

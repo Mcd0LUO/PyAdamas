@@ -290,6 +290,10 @@ void emit_rethrow_from_slots(int ts, int msgs);
     void lower_for_zip(For& f, Call& c);
     void lower_for_file(For& f);
     void lower_aug_assign(AugAssign& a);
+    // 0.908（C1）：赋值目标静态类型是 float 时，若 RHS 是 unknown 返回值的调用，
+    // 提示调用点直接要 double（省掉返回装箱/解盒）。
+    bool want_f64_ret_ = false;
+    TypePtr assign_target_float_ty(Expr& target);
     void lower_with(With& w);
     void lower_with_item(With& w, size_t idx);
     void emit_cleanup_exits(size_t down_to);

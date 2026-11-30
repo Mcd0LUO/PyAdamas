@@ -273,6 +273,31 @@ void Lowerer::retain_for_store(const TypePtr& dst, VReg v) {
 // 就是「故意留在 unknown 域」）。按标注 AST 精确判定：sym.annotated+unknown
 // 不可靠——typecheck 对循环内 j: int 也会给出 annotated+unknown，误标会
 // 改变 d4_primes 等基准 asm。形参的同类标记在 add_param（Param.ann_unknown）。
+TypePtr Lowerer::assign_target_float_ty(Expr& target) {
+    // 写目标的表达式类型不一定会进 tc_.type_of（下标写入只检查 value 侧），
+    // 这里按目标形态自己推：容器元素 / 名字槽 / 字段。
+    TypePtr t = tc_.type_of(&target);
+    t = strip_optional(t);
+    if (t && t->kind == TyKind::Float) return t;
+    if (auto* sub = dynamic_cast<Subscript*>(&target)) {
+        TypePtr ot = strip_optional(tc_.type_of(sub->value.get()));
+        if (ot && ot->kind == TyKind::List && !ot->sub.empty() &&
+            strip_optional(ot->sub[0]) && strip_optional(ot->sub[0])->kind == TyKind::Float)
+            return strip_optional(ot->sub[0]);
+        if (ot && ot->kind == TyKind::Dict && ot->sub.size() > 1 &&
+            strip_optional(ot->sub[1]) && strip_optional(ot->sub[1])->kind == TyKind::Float)
+            return strip_optional(ot->sub[1]);
+        return nullptr;
+    }
+    if (auto* n = dynamic_cast<Name*>(&target)) {
+        TypePtr w = storage_ty(n->id);
+        w = strip_optional(w);
+        if (w && w->kind == TyKind::Float) return w;
+        return nullptr;
+    }
+    return nullptr;
+}
+
 void Lowerer::mark_ann_unknown_slot(AnnAssign& a) {
     if (a.target->kind != ExprKind::Name ||
         a.annotation->kind != ExprKind::Name) return;

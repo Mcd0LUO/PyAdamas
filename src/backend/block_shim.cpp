@@ -62,8 +62,29 @@ void AsmGen::emit_closure_shim(const IRFunction& f, int fi) {
         for (const auto& t : ptypes)
             if (ir_is_float(t)) any_fp = true;
         if (!any_fp) {
+            // 0.908（C1）：调用点可能要求「double 位模式返回值」（赋给 float 目标、
+            // 被调者签名未知）。此时不能直接尾跳：先调真实函数，再用 pa_any_to_f64
+            // 把 int/其它 unknown 值统一转成 double（与 coerce 语义一致）。
+            const std::string slow = ".Lshimfastf64" + pa_format("{}", fi);
+            // 注意：%r10 是闭包 env，不能被借来放标志。
+            line("movq " + tls_sym("pa_dyn_ret_f64") + ", %rax");
+            line("movq $0, " + tls_sym("pa_dyn_ret_f64"));
+            line("testq %rax, %rax");
+            line(pa_format("jne {}", slow));
             line(pa_format("jmp {}", entry_ref(fi)));
-            if (gnu_cfi()) line(".cfi_endproc");
+            line(slow + ":");
+            line("subq $8, %rsp");
+            if (gnu_cfi()) line(".cfi_def_cfa_offset 16");
+            line(pa_format("call {}", entry_ref(fi)));
+            line("movq %rax, %rdi");
+            line("call pa_any_to_f64");
+            line("movq %xmm0, %rax");
+            line("addq $8, %rsp");
+            if (gnu_cfi()) {
+                line(".cfi_def_cfa_offset 8");
+                line(".cfi_endproc");
+            }
+            line("ret");
             return;
         }
 
@@ -81,7 +102,8 @@ void AsmGen::emit_closure_shim(const IRFunction& f, int fi) {
         tmp += 32;
         line(pa_format("subq ${}, %rsp", tmp));
         if (gnu_cfi()) line(pa_format(".cfi_def_cfa_offset {}", 8 + tmp));
-        // 本地槽：tmp-24 = %r10（闭包 env），tmp-16 = argbox，tmp-8 = boxret。
+        // 本地槽：tmp-24 = %r10（闭包 env），tmp-16 = argbox，tmp-8 = boxret，
+        // tmp-32 = ret_f64（0.908：调用点要 double 位模式返回值）。
         line(pa_format("movq %r10, {}(%rsp)", tmp - 24));
         line("movq " + tls_sym("pa_dyn_argbox") + ", %rax");
         line(pa_format("movq %rax, {}(%rsp)", tmp - 16));
@@ -89,6 +111,9 @@ void AsmGen::emit_closure_shim(const IRFunction& f, int fi) {
         line("movq " + tls_sym("pa_dyn_boxret") + ", %rax");
         line(pa_format("movq %rax, {}(%rsp)", tmp - 8));
         line("movq $0, " + tls_sym("pa_dyn_boxret"));
+        line("movq " + tls_sym("pa_dyn_ret_f64") + ", %rax");
+        line(pa_format("movq %rax, {}(%rsp)", tmp - 32));
+        line("movq $0, " + tls_sym("pa_dyn_ret_f64"));
         // 1) 把所有实参搬到临时区 [0, 8*n)。
         for (int i = 0; i < n; ++i) {
             if (i < kMaxIntArgs()) {
@@ -158,6 +183,22 @@ void AsmGen::emit_closure_shim(const IRFunction& f, int fi) {
             line(".Lshimraw" + pa_format("{}", fi) + ":");
             line("movq %xmm0, %rax");
             line(".Lshimdone" + pa_format("{}", fi) + ":");
+        }
+        if (!ir_is_float(f.ret)) {
+            // 0.908（C1）：调用点期望 float（例如 `xs[i] = f(...)` 且元素是 float），
+            // shim 用 pa_any_to_f64 把 int/大整数/其它 unknown 值统一转成 double，
+            // 与原来 `coerce(unknown→float)` 的语义一致。
+            const std::string skip = ".Lshimrawret" + pa_format("{}", fi);
+            line(pa_format("movq {}(%rsp), %r10", tmp - 32));
+            line("testq %r10, %r10");
+            line(pa_format("je {}", skip));
+            line("movq %rax, %rdi");
+            int rpad = (16 - ((8 - tmp) & 15)) & 15;
+            if (rpad > 0) line(pa_format("subq ${}, %rsp", rpad));
+            line("call pa_any_to_f64");
+            if (rpad > 0) line(pa_format("addq ${}, %rsp", rpad));
+            line("movq %xmm0, %rax");
+            line(skip + ":");
         }
         line(pa_format("addq ${}, %rsp", tmp));
         if (gnu_cfi()) line(".cfi_def_cfa_offset 8");

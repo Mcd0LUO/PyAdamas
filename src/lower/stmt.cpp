@@ -68,9 +68,23 @@ void Lowerer::stmt(Stmt& s) {
             }
             if (a.targets.size() == 1)
                 if (auto* tn = dynamic_cast<Name*>(a.targets[0].get())) st_->bm_names.erase(tn->id);
+            // 0.908（C1）：单目标且目标静态类型 float 时，若 RHS 是 unknown 返回值的
+            // 调用，提示调用点直接要 double（省掉返回装箱/解盒）。
+            bool f64_hint = false;
+            if (a.targets.size() == 1) {
+                TypePtr want = assign_target_float_ty(*a.targets[0]);
+                TypePtr rt = tc_.type_of(a.value.get());
+                if (want && a.value->kind == ExprKind::Call &&
+                    (!rt || rt->kind == TyKind::Unknown)) {
+                    want_f64_ret_ = true;
+                    f64_hint = true;
+                }
+            }
             VReg v = expr(*a.value);
+            want_f64_ret_ = false;
             comp_ctx_node_ = nullptr;
             TypePtr vt = tc_.type_of(a.value.get());
+            if (f64_hint && vreg_ty(v) && vreg_ty(v)->kind == TyKind::Float) vt = vreg_ty(v);
             for (auto& t : a.targets) assign_to(*t, v, vt);
             break;
         }

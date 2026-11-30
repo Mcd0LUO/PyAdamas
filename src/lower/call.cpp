@@ -894,6 +894,15 @@ VReg Lowerer::lower_call(Call& c) {
     in.a = callee;
     in.args = std::move(args);
     in.dyn_boxed_args = boxed_args;
+    // 0.908（C1）：RHS 被赋给 float 目标、被调者签名未知时，直接要 double 位模式
+    // 返回值（shim 负责把 int 等其它类型转成 double，语义与 coerce 一致）。
+    if (!info && want_f64_ret_) {
+        want_f64_ret_ = false;
+        in.ret_raw_f64 = true;
+        in.ty = t_float();
+        return def_heap(t_float(), std::move(in));
+    }
+    want_f64_ret_ = false;
     return def_heap(tc_.type_of(&c), std::move(in));
 }
 

@@ -921,3 +921,30 @@ numpy 端到端正常。
 **默认路径（不设 `PYADAMAS_VT_GC_PREEMPT`）与 0.905 逐字一致**：`checkall --quick` 全 PASS
 （suite 194-0、difftest 133-0、win64/avx512/mn_skeleton）。下一步：用 ASan/TSan + 更细的停点日志把
 「PC=0 恢复」的现场钉死，再决定是否默认开启。
+### P2 第 39 步（0.908）：C1——unknown 回调返回值直接给 double（结果装箱省掉）
+
+**背景**（BOOTSTRAP_BUGS C1）：跨模块 `f: Any` 回调每轮多 `pa_rc_inc_unknown` + 2×`pa_rc_inc_slow`；
+100k 次 73ms（同模块 0–2ms）。
+
+**根因（profiling）**：`perf` 显示热点是 `rc_index_del_ctx` / `rc_index_has_ctx` / `pa_rc_dec_slow` /
+`pa_any_from_f64` / `rc_alloc_core` —— 每轮都要为「float 返回值」新建/回收一个 CPYFLOAT 盒（堆对象 +
+RC 索引插入/删除），再加上调用点的 `pa_any_to_f64` 解盒。实参侧的装箱同样有成本，但那是箱缓存命中，
+成本远小于返回侧的**新值**盒（回调返回值每轮不同，箱缓存无法命中）。
+
+**修法（0.908）**：调用点做**期望类型推断**——当 RHS 是「签名未知的调用」且赋值目标静态类型是 float
+（列表元素 / 名字槽）时，把这条调用标记成 `ret_raw_f64`：
+
+- 调用点向 shim 传 TLS 标志 `pa_dyn_ret_f64=1`，不再要求装箱；
+- shim：若真实返回类型是 float，直接 `movq %xmm0,%rax` 给 double 位模式；若是 int 等其它类型，
+  用 `pa_any_to_f64` 转成 double（与原来 `coerce(unknown→float)` 语义一致）；
+- 无浮点签名的 shim 快路径新增「rawret 检查」（先调真实函数再转换，否则保持原来的尾跳）。
+
+**实测**（`/tmp/xmod4/cbmain.py`：跨模块 `f: Any` float 回调 100k 次 ×2 段，含进程启动 ~10ms）：
+
+| 版本 | 中位数 |
+|---|---|
+| 0.907（修前） | 约 52ms |
+| 0.908（修后） | **约 24ms**（min 17ms） |
+
+语义回归：int 回调写 float 列表 → 1.0/2.0/3.0（自动转换）；str 回调仍按原语义抛 TypeError。
+新增用例 `tests/run/any_callback_float_ret.py`；`tests/modules/xmod_callback_float` 仍 3.0/4.0/4.0。
