@@ -984,6 +984,19 @@ extern int64_t pa_stat_any_from_f64;
 extern int64_t pa_stat_any_from_f64_hit;
 extern int64_t pa_stat_any_from_f64_alloc;
 extern int64_t pa_stat_unknown_is_heap;
+/* 0.915（NaN-boxing 阶段 1）：unknown 域值分类普查。 */
+extern int64_t pa_stat_any_heap_legacy;
+extern int64_t pa_stat_any_small_int;
+extern int64_t pa_stat_any_raw_word;
+extern int64_t pa_stat_any_raw_double_like;
+extern int64_t pa_stat_any_tagged;
+extern int pa_nanbox_check_on;
+/* 编解码唯一入口（阶段 1：旧表示；新表示原语先就位，供阶段 2 切换）。 */
+int64_t pa_any_encode_int(int64_t v);
+int64_t pa_any_encode_f64(double v);
+int64_t pa_any_encode_heap(void* p);
+int64_t pa_nanbox_tagged_ptr(void* p);
+void* pa_nanbox_untag_ptr(int64_t w);
 extern int64_t pa_stat_any_to_f64;
 void pa_any_stats_dump(void);
 void pa_any_stats_init(void);

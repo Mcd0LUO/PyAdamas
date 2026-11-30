@@ -55,6 +55,7 @@ typedef struct {
     PyAdamasStr* s;
 } AnyVal;
 
+static void pa_any_census(int64_t w);
 static void any_decode(int64_t v, AnyVal* o);
 
 /* 实参的静态域描述符（与 src/lower_expr_ops.cpp 的 any_desc 对应）：
@@ -99,6 +100,7 @@ static void any_decode_typed(int64_t v, int64_t desc, AnyVal* o) {
 /* 把 unknown 机器字解码成「判别后的值」。堆探针与 RC/GC 用的是同一份
    判定（pa_unknown_is_heap），所以「是不是堆」在这里只有一次探测成本。 */
 static void any_decode(int64_t v, AnyVal* o) {
+    if (__builtin_expect(pa_any_stats_on, 0)) pa_any_census(v);
     o->kind = ANY_INT;
     o->i = v;
     o->f = 0.0;
@@ -131,6 +133,7 @@ static void any_fcache_roots_ensure(void);  /* 定义在下面的缓存段 */
    w 是调用点按 unknown 域装箱出来的 CPYFLOAT 指针（由 TLS 标志 pa_dyn_argbox 保证），
    这里只做解盒，不做任何堆探针（double 位模式当指针探会越界）。 */
 double pa_dyn_unbox_f64(int64_t w) {
+    if (__builtin_expect(pa_any_stats_on, 0)) pa_any_census(w);
     double d = 0.0;
     if (!w) return d;
     PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)w - 1;
@@ -170,6 +173,64 @@ int64_t pa_stat_any_from_f64_hit;
 int64_t pa_stat_any_from_f64_alloc;
 int64_t pa_stat_any_to_f64;
 int64_t pa_stat_unknown_is_heap;
+int64_t pa_stat_any_heap_legacy;
+int64_t pa_stat_any_small_int;
+int64_t pa_stat_any_raw_word;
+int64_t pa_stat_any_raw_double_like;
+int64_t pa_stat_any_tagged;
+int pa_nanbox_check_on;
+
+/* 0.915（NaN-boxing 阶段 1）：编解码唯一入口。当前表示不变：
+   int 原样、float 仍装箱、堆指针原样。新表示原语（0xFFF8 tag）先就位，
+   阶段 2 切换生产者时只改这几个函数。 */
+int64_t pa_any_encode_int(int64_t v) { return v; }
+int64_t pa_any_encode_f64(double v) { return pa_any_from_f64(v); }
+int64_t pa_any_encode_heap(void* p) { return (int64_t)(uintptr_t)p; }
+
+/* 新表示（阶段 2 用）：0xFFF8 | 48 位 payload。x86-64 用户态 VA 47 位，
+   低 48 位足够；启动时可选校验（见 pa_nanbox_check_on）。 */
+int64_t pa_nanbox_tagged_ptr(void* p) {
+    return (int64_t)((0xFFF8ULL << 48) | ((uintptr_t)p & 0xFFFFFFFFFFFFULL));
+}
+void* pa_nanbox_untag_ptr(int64_t w) {
+    return (void*)((uintptr_t)w & 0xFFFFFFFFFFFFULL);
+}
+
+static int pa_any_raw_looks_double(int64_t w) {
+    /* 只看指数位：0x7F0..0x7FF（含 NaN/Inf 区间）且非堆 —— 用于审计
+       「unknow 域里出现了裸 double 位模式」的漏点。 */
+    const uint64_t u = (uint64_t)w;
+    const uint64_t exp = (u >> 52) & 0x7FFULL;
+    return exp >= 0x7F0ULL;
+}
+
+/* 分类普查：只在 PYADAMAS_ANY_STATS=1 时计数。 */
+static void pa_any_census(int64_t w) {
+    if ((uint64_t)w >= 0xFFF8000000000000ULL &&
+        (uint64_t)w <= 0xFFFAFFFFFFFFFFFFULL) {
+        ++pa_stat_any_tagged;
+        return;
+    }
+    if (w == 0) {
+        ++pa_stat_any_raw_word;
+        return;
+    }
+    if (pa_unknown_is_heap(w)) {
+        ++pa_stat_any_heap_legacy;
+        return;
+    }
+    if (w > -0x100000000LL && w < 0x100000000LL) {
+        ++pa_stat_any_small_int;
+        return;
+    }
+    ++pa_stat_any_raw_word;
+    if (pa_any_raw_looks_double(w)) {
+        ++pa_stat_any_raw_double_like;
+        if (pa_nanbox_check_on)
+            fprintf(stderr, "[nanbox-check] raw double-like word in unknown domain: 0x%016llx\n",
+                    (unsigned long long)(uint64_t)w);
+    }
+}
 static uint64_t any_fcache_bits[ANY_FLOAT_CACHE_SLOTS];
 
 /* 缓存持有盒子的引用（rc>=1），但「缓存」是静态数组，不在临时值栈、不在帧
@@ -241,6 +302,7 @@ void pa_any_stats_init(void) {
     if (done) return;
     done = 1;
     pa_any_stats_on = getenv("PYADAMAS_ANY_STATS") != NULL;
+    pa_nanbox_check_on = getenv("PYADAMAS_NANBOX_CHECK") != NULL;
 }
 
 void pa_any_stats_dump(void) {
@@ -254,6 +316,12 @@ void pa_any_stats_dump(void) {
                  (long long)pa_stat_any_from_f64, (long long)pa_stat_any_from_f64_hit,
                  (long long)pa_stat_any_from_f64_alloc, (long long)pa_stat_any_to_f64,
                  (long long)pa_stat_unknown_is_heap);
+    fprintf(stderr,
+            "[any-census] heap=%lld small_int=%lld raw_word=%lld raw_double_like=%lld "
+            "tagged=%lld\n",
+            (long long)pa_stat_any_heap_legacy, (long long)pa_stat_any_small_int,
+            (long long)pa_stat_any_raw_word, (long long)pa_stat_any_raw_double_like,
+            (long long)pa_stat_any_tagged);
 }
 
 double pa_any_to_f64(int64_t v) {

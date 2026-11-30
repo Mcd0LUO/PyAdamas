@@ -78,3 +78,26 @@
 
 - `PYADAMAS_ANY_STATS=1` 埋点（零开销当关：计数分支用 `__builtin_expect(...,0)`）；
 - 上表量测与本文档；默认表示/生成代码不变（`checkall --quick` 与全量套件保持绿）。
+
+### 0.915 阶段 1 落地：编解码原语 + 分类普查 + `PYADAMAS_NANBOX_CHECK`
+
+**改动（不切换表示）**：
+
+- `pa_any_encode_int/f64/heap`：unknown 域**生产者唯一入口**（当前仍是旧表示：int 原样、float 装箱、
+  堆指针原样）；阶段 2 切表示只改这三个函数；
+- `pa_nanbox_tagged_ptr/untag_ptr`：新表示原语（`0xFFF8 | 低 48 位`）先就位，尚未接入；
+- `any_decode` / `pa_dyn_unbox_f64` 入口按值分类普查（stats 开才计数）：legacy heap / small int /
+  raw word / **raw double-like（审计漏点）** / tagged；
+- `PYADAMAS_NANBOX_CHECK=1`：遇到「看起来像裸 double」的 unknown 字时打印十六进制告警（不中止），
+  用于阶段 2 找漏网的 raw-word 生产者。
+
+**普查结果（100k 次，`PYADAMAS_ANY_STATS=1`）**：
+
+| 负载 | heap(legacy) | small_int | raw_word | raw_double_like | tagged |
+|---|---|---|---|---|---|
+| 跨模块 `f: Any` float 回调 | 100000 | 0 | 0 | **0** | 0 |
+| `Any` 域 float 算术循环 | 100000 | 0 | 0 | **0** | 0 |
+| 未标注 list append（推断 list[float]） | 0 | 0 | 0 | **0** | 0 |
+
+结论：旧表示下 unknown 域**没有**裸 double 字泄漏（审计基线为 0），阶段 2 切换后可以用同一工具
+确认「所有 float 都已内联、且没有遗留 box 生产者」。

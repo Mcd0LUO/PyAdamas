@@ -9,6 +9,17 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.915] - 2026-11-30
+
+> **NaN-boxing 阶段 1：`pa_any_encode_*` 生产者唯一入口 + 值分类普查 + `PYADAMAS_NANBOX_CHECK`
+> 审计模式（表示不变，审计基线 raw_double_like=0）。**
+>
+> - `pa_any_encode_int/f64/heap` 收口 unknown 域生产者（旧表示不变，阶段 2 只改这里）；
+> - `pa_nanbox_tagged_ptr/untag_ptr` 新表示原语就位（0xFFF8 | 低 48 位），尚未接入；
+> - `any_decode` / `pa_dyn_unbox_f64` 入口分类普查（heap/small_int/raw_word/raw_double_like/tagged）；
+> - `PYADAMAS_NANBOX_CHECK=1` 遇裸 double-like 字打印告警；100k 回调/Any 算术/append 三个负载基线均为 0；
+> - 默认路径与生成代码不变：checkall --quick 全 PASS（suite 199-0、difftest 137-0）；全量 640 ran ok（7 个既有失败）。
+
 ## [0.914] - 2026-11-30
 
 > **M4：NaN-boxing 设计与可行性量测（不改默认表示）——`PYADAMAS_ANY_STATS=1` 埋点量化
