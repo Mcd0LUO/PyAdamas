@@ -556,9 +556,9 @@ static void vt_ensure(void) {
         {
             const char* ng = getenv("PYADAMAS_VT_NO_GIL");
             int want_nogil = (ng && ng[0] == '0') ? 0 : 1;
-            // 0.900：静默握手/输出锁就绪后，非隔离负载仍有 ~0.3% 退出期 UAF（mn_stress ×300 复现 1 次），
-            // 因此本版先保持「隔离模式默认无 GIL」；=0 是逃生口，=1 可强制全量（含非隔离）验证。
-            if (want_nogil && (getenv("PYADAMAS_VT_ISOLATE") || (ng && ng[0] == '1')) && pa_heap_per_m_mode()) {
+            // 0.903：rq 幽灵条目根因修复后，M>1 一律默认无 GIL（不再要求隔离模式）；
+            // =0 是唯一逃生口（排查用），=1 保持兼容写法。
+            if (want_nogil && pa_heap_per_m_mode()) {
                 vt_no_gil = 1;
                 if (getenv("PYADAMAS_VT_DEBUG_NG")) fprintf(stderr, "[nogil] enabled per_m=%d nm=%d\n", pa_heap_per_m_mode(), vt_nm);
                 pa_rc_atomic_enabled = 1;   /* 共享对象 RC 原子化 */

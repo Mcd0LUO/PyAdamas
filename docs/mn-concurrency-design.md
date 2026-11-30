@@ -840,3 +840,44 @@ unjoined-vthread drain 语义），然后用 1000× 非隔离压测验证，再�
 numpy 端到端正常。
 
 复现：`cd /src/luo-proj/gochan/pya && pya build --rebuild -O3 -o /tmp/b3 b3_many_vthreads.py && PYADAMAS_VT_M=4 PYADAMAS_VT_ISOLATE=1 /tmp/b3`。
+### P2 第 35 步进展（0.903）：M>1 全面默认无 GIL 落地
+
+**最后两个阻塞都修掉后，默认条件放开**：`PYADAMAS_VT_NO_GIL` 从「实验开关（隔离模式默认）」正式升级为
+**M>1 一律默认无 GIL**；`=0` 是唯一逃生口（排查用），`=1` 保留兼容写法。
+
+**rq 幽灵条目竞态（churn 期最后阻塞）**：
+
+- 根因（诊断日志实抓）：唤醒方「置谓词 + `rq_push`」与阻塞方「`vt_woken` 判定 + 换出」之间存在窗口，
+  队列里会留下指向已醒/已死 VT 的幽灵条目；旧实现条目只借指针不持引用，`join` 的 `finished` 早于
+  调度器 `pa_rc_dec(vt)` 时主 M 立刻丢 handle → PaVt 被释放后内存被下一次 spawn 复用 → 条目「变成」
+  另一个 VT，调度器在错误 M 上 resume 正在别处运行的同一 vthread → `PC=0 SIGSEGV`/`stack smashing`/挂死。
+- 修法：rq 条目持引用（`rq_push` inc、resume 前/丢弃时 dec）、`rq_discard` 归还引用、resume 前
+  `vt_rq_entry_sane()` 校验（magic/state/scheduler_ref/home_m/ctx.rip/栈区间），不合格条目丢弃并归还引用；
+  仅在 `M>1 && NO_GIL` 启用（GIL 下无该并发窗口且 RC 非原子）。
+- 数据：修复前官方循环第 389 次 SIGSEGV；修复后 `mn_stress` 强制 no-gil M=8 并行 6000/6000 全绿、
+  churn 放大版 400/400、228 ×300、定向 ASan 全过。
+
+**默认放开后的本机验证**（不设任何 NO_GIL 环境变量，M=8 自动无 GIL）：
+
+| 项 | 结果 |
+|---|---|
+| `mn_stress` 默认口径并行 2×2000 | **4000/4000 全绿** |
+| `228_vthread_drain` ×300 | 0 |
+| 隔离语料 ×300 | 0 |
+| 闸门 mn 全测试矩阵 ×20（含 net_*） | 全 0 |
+| `checkall --quick` | 全 PASS（suite 190-0、difftest 129-0、TOTAL ~1:20） |
+
+**性能（`mn_cpu_scaling.sh`，默认口径）**：
+
+| M | cpu_ms | sleep_ms | iso_ms | nogil_ms |
+|---|---|---|---|---|
+| 1 | 83 | 63 | 84 | 77 |
+| 2 | 40 | 113 | 51 | 48 |
+| 4 | 38 | 114 | 29 | 38 |
+| 8 | **30** | 66 | 32 | 32 |
+
+`cpu_ms` M=8 = 30ms vs M=1 83ms ≈ **2.77×**（GIL 时代 cpu_ms 一直是平的 75–81ms）。
+
+**已知限制**：`sleep_ms` 在 M=2/4 出现 113–114ms（预期 ~63ms）——疑似 sleep 定时器在单 M 上
+出现两轮 50ms 串行等待（timer 唤醒/重入队路径），列为下一步优化；非隔离共享可变容器仍属违约
+（数据竞争），隔离语义是契约。
