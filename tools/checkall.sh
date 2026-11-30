@@ -542,19 +542,24 @@ gate_mn() {
     else
         echo "  mn_isolate_stress: 编译失败"; rc=1
     fi
-    # 0.889：去 GIL MVP 验收——隔离模式 + per-M 堆 + VT_NO_GIL=1，M=4 输出必须与 M=1 一致。
+    # 0.889/0.891：去 GIL 验收——隔离模式 + per-M 堆 + VT_NO_GIL=1；
+    # 富负载（channel/sleep/多轮 join）在 M=1、4、8 下输出必须逐字节一致。
     local nb="$PERF_TMP/mn-nogil"
-    if PYADAMAS_VT_ISOLATE=1 "$BIN" build --rebuild -O2 -o "$nb" "$ROOT/tests/run/mn_isolate_stress.py" >/dev/null 2>&1; then
+    if PYADAMAS_VT_ISOLATE=1 "$BIN" build --rebuild -O2 -o "$nb" "$ROOT/tests/run/mn_isolate_chan.py" >/dev/null 2>&1; then
         PYADAMAS_VT_ISOLATE=1 PYADAMAS_VT_M=1 "$nb" > "$PERF_TMP/nogil.m1.out" 2>&1
-        if PYADAMAS_VT_ISOLATE=1 PYADAMAS_VT_NO_GIL=1 PYADAMAS_VT_M=4 timeout 30 "$nb" > "$PERF_TMP/nogil.m4.out" 2>&1; then
-            if diff -q "$PERF_TMP/nogil.m1.out" "$PERF_TMP/nogil.m4.out" >/dev/null; then
-                echo "  NO_GIL M=4 输出与 M=1 一致"
+        local nm ok=1
+        for nm in 4 8; do
+            if PYADAMAS_VT_ISOLATE=1 PYADAMAS_VT_NO_GIL=1 PYADAMAS_VT_M=$nm timeout 30 "$nb" > "$PERF_TMP/nogil.m$nm.out" 2>&1; then
+                if diff -q "$PERF_TMP/nogil.m1.out" "$PERF_TMP/nogil.m$nm.out" >/dev/null; then
+                    echo "  NO_GIL M=$nm 输出与 M=1 一致"
+                else
+                    echo "  NO_GIL M=$nm 输出与 M=1 不一致"; diff "$PERF_TMP/nogil.m1.out" "$PERF_TMP/nogil.m$nm.out" | head -6; ok=0
+                fi
             else
-                echo "  NO_GIL M=4 输出与 M=1 不一致"; diff "$PERF_TMP/nogil.m1.out" "$PERF_TMP/nogil.m4.out" | head -6; rc=1
+                echo "  NO_GIL M=$nm 运行失败/超时"; ok=0
             fi
-        else
-            echo "  NO_GIL M=4 运行失败/超时"; rc=1
-        fi
+        done
+        [ "$ok" = 1 ] || rc=1
     else
         echo "  NO_GIL 验收：编译失败"; rc=1
     fi

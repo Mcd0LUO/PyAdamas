@@ -573,3 +573,23 @@ per-M 隔离堆上线前，需要先量清楚「有多少堆对象在**别的 M*
 
 - `checkall` 的 mn_skeleton 闸门新增 NO_GIL 验收：隔离语料 `VT_ISOLATE=1 VT_NO_GIL=1 VT_M=4`
   输出必须与 M=1 逐字节一致（无死锁/无错值）；quick 全 PASS 已包含该步。
+### P2 第 23c 步进展（0.891）：去 GIL 的并发正确性收尾
+
+把 0.889 MVP 的竞态逐一钉死，并补富负载验收：
+
+1. **索引表选择上下文线程局部化**：`idx_ctx_shared` 改成 `_Thread_local`——去 GIL 后多个 M 并发
+   访问索引，全局上下文会被互相踩掉（表现为 channel 偶发 `send() expects a channel`）。
+2. **共享索引加锁**：channel/vthread 句柄所在的全局共享表在 NO_GIL 下用一把互斥保护（put/del/has），
+   per-M 表仍无锁（只有 owner 访问）。
+3. **GC 门控收紧**：NO_GIL 下只有「主 M + `vt_busy==0` + 除 root 外没有存活 vthread」才收集——
+   这样 GC 看到的所有 vthread 栈都是死的/静止的，避免运行中 worker 根扫描漏对象导致
+   `refcount decrement on a freed object`。
+4. **异常 longjmp 修复**：glibc 的 `__longjmp_chk` 按 OS 线程栈校验，vthread 的 mmap 栈被误判成
+   「longjmp 到未初始化栈帧」而 abort；CMake 只对 `rt_exc.c` 关掉 `_FORTIFY_SOURCE`（`-U_FORTIFY_SOURCE
+   -D_FORTIFY_SOURCE=0`），其余运行时保持 fortify。worker vthread 里抛异常现在正常打印。
+
+**实测**（NO_GIL=1 + VT_ISOLATE=1）：
+- 富负载 `mn_isolate_chan`（channel + sleep + 两轮 join）M=1/4/8 输出逐字节一致；连续 40 次 M=8 无失败；
+- worker vthread 抛异常（ValueError）连续 20 次不再 abort；
+- 隔离/M:N 语料 M=1/4/8、1/8 输出不变；`checkall --quick` 全 PASS（含 NO_GIL M=4/M=8 验收）；
+- ASan 定向 `mn_isolate_chan` + NO_GIL 通过。

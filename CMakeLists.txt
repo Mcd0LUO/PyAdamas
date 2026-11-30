@@ -266,6 +266,13 @@ foreach(part ${PYADAMAS_RT_PARTS})
   # 运行时不再依赖帧指针：traceback 走 .eh_frame（libgcc 的
   # _Unwind_Backtrace），由编译器自己决定要不要 rbp。
   set(rt_fp "")
+  # 0.891：只对 rt_exc.c 关 _FORTIFY_SOURCE——glibc 的 __longjmp_chk 按 OS 线程栈
+  # 做栈帧校验，vthread 的 mmap 栈会被误判成「longjmp 到未初始化栈帧」而 abort。
+  # 异常跳转是运行时的受控用途；其余运行时文件保持 fortify。
+  set(rt_fortify "")
+  if(part STREQUAL "exc")
+    set(rt_fortify "-U_FORTIFY_SOURCE;-D_FORTIFY_SOURCE=0")
+  endif()
   # -ffunction-sections/-fdata-sections：每函数/每数据独立段（.text.foo /
   # .data.foo），链接期 --gc-sections 才能按函数剥掉用户程序未用到的运行时
   # （slim 轮；ld -r 合并保留段名粒度，已验证）。不带 --gc-sections 时链接器
@@ -273,7 +280,7 @@ foreach(part ${PYADAMAS_RT_PARTS})
   add_custom_command(
     OUTPUT "${rt_obj}"
     COMMAND ${PYADAMAS_RT_LAUNCHER} ${CMAKE_C_COMPILER} -O2 -Wall -Wextra ${PYADAMAS_RT_WERROR} ${rt_fp}
-            -ffunction-sections -fdata-sections
+            -ffunction-sections -fdata-sections ${rt_fortify}
             -I "${CMAKE_SOURCE_DIR}/runtime"
             -c "${CMAKE_SOURCE_DIR}/runtime/rt_${part}.c" -o "${rt_obj}"
     DEPENDS "${CMAKE_SOURCE_DIR}/runtime/rt_${part}.c"
@@ -349,7 +356,7 @@ foreach(part ${PYADAMAS_RT_PARTS})
     # 保护里用局部变量，但那是**有意**的（值都放在 jmp_buf 之外的帧槽），
     # 而且普通 rt.o 用 -O2 不报。这里只对插桩版关掉这个噪音。
     COMMAND ${PYADAMAS_RT_LAUNCHER} ${CMAKE_C_COMPILER} -O1 -g -fsanitize=address -fno-omit-frame-pointer -mstackrealign
-            -ffunction-sections -fdata-sections
+            -ffunction-sections -fdata-sections ${rt_fortify}
             -Wall -Wextra -Wno-clobbered ${PYADAMAS_RT_WERROR}
             -I "${CMAKE_SOURCE_DIR}/runtime"
             -c "${CMAKE_SOURCE_DIR}/runtime/rt_${part}.c" -o "${rt_obj}"
@@ -385,7 +392,7 @@ foreach(part ${PYADAMAS_RT_PARTS})
   add_custom_command(
     OUTPUT "${rt_obj}"
     COMMAND ${PYADAMAS_RT_LAUNCHER} ${CMAKE_C_COMPILER} -O2 -g -DPYADAMAS_ALLOC_DEBUG=1
-            -ffunction-sections -fdata-sections
+            -ffunction-sections -fdata-sections ${rt_fortify}
             -Wall -Wextra ${PYADAMAS_RT_WERROR}
             -I "${CMAKE_SOURCE_DIR}/runtime"
             -c "${CMAKE_SOURCE_DIR}/runtime/rt_${part}.c" -o "${rt_obj}"

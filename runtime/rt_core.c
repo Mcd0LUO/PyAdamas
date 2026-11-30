@@ -484,7 +484,25 @@ static size_t g_shared_rc_page_cap;
 static size_t g_shared_rc_page_fill;
 static size_t g_shared_rc_page_live;
 /* 索引内部操作时临时选择的表：0=本 M，1=共享。 */
-static int idx_ctx_shared;
+/* 0.891：去 GIL 后多个 M 并发访问索引，表选择上下文必须是线程局部的。 */
+static _Thread_local int idx_ctx_shared;
+
+/* 0.891：共享索引在去 GIL 时会被多个 M 并发 put/has（channel/句柄），用一把
+   全局互斥保护（只覆盖共享表操作；per-M 表只有 owner 自己访问，无需锁）。 */
+#if !defined(_WIN32)
+#include <pthread.h>
+static pthread_mutex_t g_shared_idx_lock = PTHREAD_MUTEX_INITIALIZER;
+#endif
+static inline void shared_idx_lock(void) {
+#if !defined(_WIN32)
+    if (pa_vt_no_gil_mode()) pthread_mutex_lock(&g_shared_idx_lock);
+#endif
+}
+static inline void shared_idx_unlock(void) {
+#if !defined(_WIN32)
+    if (pa_vt_no_gil_mode()) pthread_mutex_unlock(&g_shared_idx_lock);
+#endif
+}
 
 #define leaf_page_tab (*(idx_ctx_shared ? &g_shared_leaf_page_tab : &pa_heap()->leaf_page_tab))
 #define rc_page_tab (*(idx_ctx_shared ? &g_shared_rc_page_tab : &pa_heap()->rc_page_tab))
@@ -1176,7 +1194,9 @@ void rc_index_put(PyAdamasRc* h) {
     if (!pa_heap_per_m_fast) { rc_index_put_ctx(h); return; }
     int saved = idx_ctx_shared;
     idx_ctx_shared = (h->pad == PA_SHARED_PAD);
+    if (idx_ctx_shared) shared_idx_lock();
     rc_index_put_ctx(h);
+    if (idx_ctx_shared) shared_idx_unlock();
     idx_ctx_shared = saved;
 }
 
@@ -1184,7 +1204,9 @@ void rc_index_del(PyAdamasRc* h) {
     if (!pa_heap_per_m_fast) { rc_index_del_ctx(h); return; }
     int saved = idx_ctx_shared;
     idx_ctx_shared = (h->pad == PA_SHARED_PAD);
+    if (idx_ctx_shared) shared_idx_lock();
     rc_index_del_ctx(h);
+    if (idx_ctx_shared) shared_idx_unlock();
     idx_ctx_shared = saved;
 }
 
@@ -1193,7 +1215,7 @@ int rc_index_has(PyAdamasRc* h) {
     int saved = idx_ctx_shared;
     idx_ctx_shared = 0;
     int r = rc_index_has_ctx(h);
-    if (!r) { idx_ctx_shared = 1; r = rc_index_has_ctx(h); }
+    if (!r) { idx_ctx_shared = 1; shared_idx_lock(); r = rc_index_has_ctx(h); shared_idx_unlock(); }
     idx_ctx_shared = saved;
     return r;
 }

@@ -9,6 +9,20 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.891] - 2026-11-30
+
+> **P2 第 23c 步：去 GIL 并发正确性收尾——索引上下文 TLS、共享索引加锁、GC 门控收紧、
+> vthread 异常 longjmp 修复；富负载（channel+sleep+两轮 join）M=1/4/8 一致并进闸门。**
+>
+> - `idx_ctx_shared` 线程局部化；共享索引在 NO_GIL 下由全局互斥保护（per-M 表无锁）。
+> - NO_GIL 的 GC 门控收紧为「主 M + vt_busy==0 + 除 root 外无存活 vthread」才收集。
+> - CMake 仅对 `rt_exc.c` 关 `_FORTIFY_SOURCE`：glibc `__longjmp_chk` 误判 vthread mmap 栈，
+>   导致 worker 里抛异常 `longjmp causes uninitialized stack frame` abort；其余运行时保持 fortify。
+> - 新增 `tests/run/mn_isolate_chan.py`（channel+sleep+两轮 join）；闸门 NO_GIL 验收改为 M=4/M=8
+>   都比对 M=1。
+> - 验证：M=8 连续 40 次无失败；worker 异常连续 20 次无 abort；隔离/ mn 语料输出不变；
+>   `checkall --quick` 全 PASS（suite 190-0、difftest 129-0）；ASan 定向 NO_GIL 通过。
+
 ## [0.890] - 2026-11-30
 
 > **P2 第 23b 步：去 GIL 验收进闸门——`checkall --quick` 的 mn_skeleton 增加 NO_GIL M=4 输出一致性检查。**

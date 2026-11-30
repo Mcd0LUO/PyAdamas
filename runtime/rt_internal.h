@@ -1733,6 +1733,7 @@ void pa_heap_drain_all(void);
 /* 0.889：per-M 模式查询；去 GIL 时 GC 门控。 */
 int pa_heap_per_m_mode(void);
 int pa_vt_gc_may_collect(void);
+int pa_vt_no_gil_mode(void);
 void pa_import_module(int64_t* ready, void (*init)(void));
 double pa_math_sqrt(double x);
 int64_t pa_math_floor(double x);

@@ -34,6 +34,8 @@ int64_t pa_vt_wait_fd(int64_t fd, int64_t events, int64_t timeout_ms) { (void)fd
 void pa_vt_shutdown(void) { pa_heap_drain_all(); }
 void pa_vt_gc_scan(void) {}
 int pa_vt_gc_may_collect(void) { return 1; }
+int pa_vt_only_root_alive(void) { return 1; }
+int pa_vt_no_gil_mode(void) { return 0; }
 void* pa_chan_new(int64_t kind, int64_t cap) { (void)kind; (void)cap; panic_c("channels are not supported on Windows yet"); }
 void pa_chan_send(void* c, int64_t v) { (void)c; (void)v; panic_c("channels are not supported on Windows yet"); }
 int64_t pa_chan_recv(void* c) { (void)c; panic_c("channels are not supported on Windows yet"); }
@@ -179,10 +181,15 @@ static volatile int vt_busy;   /* 正在执行用户代码的 M 数（drain 判�
    channel 标量）。默认关 = 现状（GIL 串行）。 */
 static int vt_no_gil;
 
+int pa_vt_no_gil_mode(void) { return vt_no_gil; }
+
+int pa_vt_only_root_alive(void);
+
 int pa_vt_gc_may_collect(void) {
-    // 去 GIL 时只有「主 M 且没有其它 M 在执行用户代码」才允许 GC（暂停即天然 STW）。
+    // 去 GIL 的 GC 门控：只有「主 M + 无 M 在跑用户代码 + 除 root 外没有存活 vthread」
+    // 才允许收集——这样 GC 看到的所有栈都是静止的（否则运行中的 worker 根扫描会漏）。
     if (!vt_no_gil) return 1;
-    return (int)(pa_cur_m == 0 && vt_busy == 0);
+    return (int)(pa_cur_m == 0 && vt_busy == 0 && pa_vt_only_root_alive());
 }
 static _Thread_local int gil_depth;   /* 每个 M 的 GIL 持有计数（诊断 0.772） */
 static _Thread_local int gil_last_depth; static _Thread_local long long gil_last_vt;
@@ -210,6 +217,11 @@ static void gil_ensure(void) {
 #define gil_unlock() gil_unlock_at(__LINE__)
 static PaVt* vt_root_vt;        /* M0 的 root vthread：只能由 M0 执行 */
 static PaVt* vt_all;             /* 全部存活 VT（intrusive，GC 扫描入口） */
+int pa_vt_only_root_alive(void) {
+    for (PaVt* v = vt_all; v; v = v->all_next)
+        if (v != vt_root_vt && v->state != VT_DEAD) return 0;
+    return 1;
+}
 static int64_t vt_next_id;
 static int64_t vt_next_home;   /* 0.856：spawn 轮转选 M */
 static int vt_roots_registered;
