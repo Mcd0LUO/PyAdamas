@@ -360,7 +360,14 @@ static PaHeap g_heaps[16] = { { .young_threshold = PYADAMAS_GC_THRESHOLD,
                                   .major_threshold = 4 * PYADAMAS_GC_THRESHOLD } };
 
 static inline PaHeap* pa_heap(void) {
-    return &g_heaps[0];  /* P2 下一步：按 pa_cur_m 索引 */
+    // 0.881（实验）：PYADAMAS_HEAP_PER_M=1 时按 TLS pa_cur_m 索引（每 M 一份 GC 记账）。
+    // 默认 0 = 单实例，行为与 0.880 完全一致；隔离模式语料用于验证。
+    static int per_m = -1;
+    if (per_m < 0) per_m = getenv("PYADAMAS_HEAP_PER_M") ? 1 : 0;
+    if (!per_m) return &g_heaps[0];
+    int64_t m = pa_cur_m;
+    if (m < 0 || m >= 16) m = 0;
+    return &g_heaps[m];
 }
 
 #define young_buf (pa_heap()->young_buf)

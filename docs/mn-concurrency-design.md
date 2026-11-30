@@ -460,3 +460,12 @@ per-M 隔离堆上线前，需要先量清楚「有多少堆对象在**别的 M*
 - 验证：`checkall --quick` 全 PASS（suite 188-0、difftest 127-0）；
   `ctest -R 'gc_strategy|gc_conservative|dyn_meta'` 3/3；`PYADAMAS_TEST_ASAN=1` 单用例
   （dyn_attr）通过。本步只搬存储位置、不改对象布局/RC kind，故未跑全量 ASan。
+### P2 第 15 步进展（0.881）：每 M GC 记账（实验开关）
+
+- `PYADAMAS_HEAP_PER_M=1`：`pa_heap()` 按 TLS `pa_cur_m` 索引 `g_heaps[16]`，每 M 独立的
+  young/old/阈值/增量标记状态；默认关 = 单实例。
+- 实测（隔离语料）：`mn_isolate_stress` M=1/3/8 输出逐字节一致；非隔离 `mn_stress` M=1/8 一致。
+- 尚未下沉：RC 对象堆链（next/prev）、字符串池、RC 索引页表、leaf 页表、GC work buf
+  —— 这些仍全局共享，所以本开关只是「记账分离」验证，不是最终 per-M 堆。
+- 后续：下沉共享结构 → 跨 M 引用 heap-id 路由（共享堆白名单：channel/vthread 句柄/模块级
+  共享对象）→ 用户代码段去 GIL → iso_ms 验收（M=8 接近 1/8）。
