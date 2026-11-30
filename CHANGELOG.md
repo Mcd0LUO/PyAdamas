@@ -9,6 +9,17 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.885] - 2026-11-30
+
+> **P2 第 19 步：per-M 堆在 M>1 时默认开启（单线程程序保持单实例）——堆链、GC 记账、跨 M 释放
+> 路由全部生效；去 GIL 仍未做。**
+>
+> - `pa_heap()` 默认策略：`PYADAMAS_HEAP_PER_M=0/1` 显式强制；未设时按 `PYADAMAS_VT_M`（>1 开、
+>   <=1 关）——单线程程序热路径与之前一致，避免 TLS/分支开销。
+> - 验证：`checkall --quick` 全 PASS（suite 189-0、difftest 128-0、mn_skeleton M=3、win64/avx512）；
+>   `checkall --perf` PASS（warn=1）：wordfreq +3.18%（WARN）、sieve −10.18%、spectral_norm −1.96%。
+> - 边界：页表/字符串池仍共享单实例（路由保证堆链安全）；去 GIL + iso_ms 验收是下一步。
+
 ## [0.884] - 2026-11-30
 
 > **P2 第 18 步：跨 M 释放路由（owner last-dec 延迟释放）——per-M 堆链安全的前提；

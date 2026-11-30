@@ -494,3 +494,11 @@ per-M 隔离堆上线前，需要先量清楚「有多少堆对象在**别的 M*
   跨 M 计数 0（路由后按 owner 计）；隔离与 mn 语料 M=1/3/8、1/8 输出仍一致；ASan cross-M 用例通过。
 - 剩余：把「共享索引/页表 + 池」在路由之上安全下沉（0.882 负结果的解）、`HEAP_PER_M` 转默认、
   去 GIL + iso_ms 验收。
+### P2 第 19 步进展（0.885）：per-M 堆默认开（M>1）
+
+- 默认策略：`M>1` 时 per-M 堆（堆链 + GC 记账 + 跨 M 释放路由）；单线程程序（M<=1）保持单实例，
+  热路径与以前一致，避免无谓的 TLS/分支开销。`PYADAMAS_HEAP_PER_M=0/1` 可强制。
+- 验证：`checkall --quick` 全 PASS（suite 189-0、difftest 128-0、mn_skeleton M=3、win64/avx512）；
+- 性能：`checkall --perf` PASS（warn=1）——wordfreq **+3.18%（WARN，阈值内）**，sieve −10.18%、
+  spectral_norm −1.96%；warn 来自 `pa_heap()` 的间接层（后续可换 TLS 直指针消除）。
+- 说明：页表/字符串池仍是共享单实例（跨 M 路由已保证堆链安全），去 GIL 仍未做。

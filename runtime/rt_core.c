@@ -384,7 +384,18 @@ static inline PaHeap* pa_heap(void) {
     // 0.881（实验）：PYADAMAS_HEAP_PER_M=1 时按 TLS pa_cur_m 索引（每 M 一份 GC 记账）。
     // 默认 0 = 单实例，行为与 0.880 完全一致；隔离模式语料用于验证。
     static int per_m = -1;
-    if (per_m < 0) per_m = getenv("PYADAMAS_HEAP_PER_M") ? 1 : 0;
+    if (per_m < 0) {
+        const char* pm = getenv("PYADAMAS_HEAP_PER_M");
+        // 0.885：M>1 时默认 per-M（堆链 + GC 记账 + 跨 M 路由已落地）；
+        // 单线程程序（M<=1）保持单实例，热路径与 0.880 之前一致（性能不回退）。
+        // PYADAMAS_HEAP_PER_M=0 强制单实例，=1 强制 per-M。
+        int vt_m = 1;
+        const char* ms = getenv("PYADAMAS_VT_M");
+        if (ms) { vt_m = atoi(ms); if (vt_m < 1) vt_m = 1; }
+        if (pm && pm[0] == '0') per_m = 0;
+        else if (pm && pm[0] == '1') per_m = 1;
+        else per_m = (vt_m > 1) ? 1 : 0;
+    }
     if (!per_m) return &g_heaps[0];
     int64_t m = pa_cur_m;
     if (m < 0 || m >= 16) m = 0;
@@ -3479,7 +3490,15 @@ void pa_gc_init(void** roots, int64_t n_roots, void* stack_top) {
     if (gc_bgstat_on) atexit(gc_bgstat_report);
     pa_gc_incr_mark_fast = gc_incr_mark_on;
     // 0.884：per-M 堆模式（跨 M 路由 + per-M 记账）。
-    pa_heap_per_m_fast = getenv("PYADAMAS_HEAP_PER_M") ? 1 : 0;
+    {
+        const char* pm = getenv("PYADAMAS_HEAP_PER_M");
+        int vt_m = 1;
+        const char* ms = getenv("PYADAMAS_VT_M");
+        if (ms) { vt_m = atoi(ms); if (vt_m < 1) vt_m = 1; }
+        if (pm && pm[0] == '0') pa_heap_per_m_fast = 0;
+        else if (pm && pm[0] == '1') pa_heap_per_m_fast = 1;
+        else pa_heap_per_m_fast = (vt_m > 1) ? 1 : 0;
+    }
     if (getenv("PYADAMAS_DEBUG_ROUTE"))
         fprintf(stderr, "[route] per_m=%d\n", pa_heap_per_m_fast);
     // 索引叶子模式：保守回退关掉（字符串回到旧的全跟踪口径）。
