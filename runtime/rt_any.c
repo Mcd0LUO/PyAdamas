@@ -352,6 +352,12 @@ __attribute__((constructor)) static void pa_any_stats_ctor(void) { pa_any_stats_
 
 int64_t pa_nanbox_print_prep(int64_t v) {
     if (!pa_nanbox_on) return v;
+    /* 0 是 None/False/整数 0 的合法值，必须先按整数打印掉，否则调用方
+       把返回值 0 当「已处理」哨兵，导致 print(0) 什么都不输出。 */
+    if (v == 0) {
+        pa_print_i64(0);
+        return 0;
+    }
     const uint64_t t = (uint64_t)v >> 48;
     if (t == PA_NANBOX_INT_TAG) {
         pa_print_i64(pa_nanbox_untag_int(v));

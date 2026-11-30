@@ -315,3 +315,20 @@ nanbox 全量套件 **605/636**（0.923 为 596/636）。
 
 **push 状态**：本机到 github.com:443 的 TCP 连接超时（api.github.com 正常），token 无法用于 git push；
 需换网络/代理或在有网机器上推送。
+
+### 0.926 阶段 2b：print(0) 哨兵冲突修复 + 回退未知被调者实参编码（615/636）
+
+**修复 1（print/str）**：`pa_nanbox_print_prep` 用返回值 0 作「已处理」哨兵，而 0 本身是
+None/False/整数 0 的合法值 → `print(0)`/repr 里的 0 什么都不输出（表现为 `[0,10,20]` 打成
+`[, 10, 20]`）。现在 v==0 时先按整数打印掉再返回哨兵。
+
+**修复 2（调用约定）**：0.920 给「被调者签名未知」的实参打 int tag 是 raw-double 路线的遗留；
+int-tag-only 路线下裸 int 在 unknown 域仍按 legacy 解码，打 tag 反而让**静态 int 形参**收到
+tagged 值（`f: Any` 实际调用 `cbf(n:int)` 时 `float(n)` 算出 -2.9e15）。已回退为只做 float 装箱。
+
+**效果**：nanbox 全量套件 **605 → 615/636**（32 个 OUTPUT DIFF）；`any_callback_float_ret`、
+`83_collections`、`106_textwrap` 等恢复正确。
+
+**剩余 32 个分类**：type_tags/isinstance 族约 8（nanbox 关 tag ABI，按设计预期失败，需统一 tag
+通道后才通）；stdlib/argparse/tarfile/contextlib/pprint 约 10；json 2；RC/alloc 3；生成器/async 3；
+容器 2；object/dynattr 3；misc 1。

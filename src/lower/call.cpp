@@ -25,19 +25,10 @@ std::vector<VReg> Lowerer::bind_args(Call& c, const FuncInfoPtr& info, FunctionD
             // 形参类型不可知。float 必须按 unknown 域装箱（CPYFLOAT），否则
             // 被调方把 double 位模式当整数/指针（BUG_XMOD_CALLBACK 的静默错值）。
             TypePtr vt = vreg_ty(v);
-            // 0.920（nanbox 2b）：被调签名未知时实参要按 unknown 域编码——
-            // int/bool 打 tag、堆值打指针 tag；float 由 coerce 给出裸 double。
-            if (nanbox_ && vt && vt->kind != TyKind::Unknown) {
-                if (ir_is_float(vt)) {
-                    v = coerce(v, vt, t_unknown());
-                } else if (is_int_kind(vt->kind) || vt->kind == TyKind::Bool) {
-                    v = call_runtime(RtFn::AnyEncodeInt, t_unknown(), {v});
-                } else if (ir_is_heap(vt)) {
-                    v = call_runtime(RtFn::AnyEncodeHeap, t_unknown(), {v});
-                } else {
-                    v = coerce(v, vt, t_unknown());
-                }
-            } else if (ir_is_float(vt)) {
+            // 0.926：int-tag-only 模式下裸 int 在 unknown 域仍按 legacy 语义解码，
+            // 被调签名未知时**不能**再给实参打 tag——实际被调可能是静态 int 形参
+            // （f: Any 收到 cbf(n:int) 时会把 tagged 当整数算出垃圾）。只保留 float 装箱。
+            if (ir_is_float(vt)) {
                 v = coerce(v, vt, t_unknown());
             }
             args.push_back(v);

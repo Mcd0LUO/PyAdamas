@@ -9,6 +9,15 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.926] - 2026-11-30
+
+> **NaN-boxing 2b：print_prep 的 0 哨兵冲突修复 + 回退未知被调者实参打 tag；nanbox 套件 605→615/636。**
+>
+> - print(0)/repr(0) 不再输出空（0 先按整数打印再返回「已处理」哨兵）；
+> - 被调签名未知时只做 float 装箱：int-tag-only 下裸 int 仍按 legacy 解码，打 tag 会喂坏静态 int 形参；
+> - 剩余 32：type_tags/isinstance 族约 8（按设计预期）、stdlib/tarfile/pprint 约 10、json/RC/async/容器/misc 等；
+> - 默认路径：checkall --quick 全 PASS（suite 199-0、difftest 137-0、check_size/win64/avx512/mn_skeleton）。
+
 ## [0.925] - 2026-11-30
 
 > **NaN-boxing 2b：堆值 unknown 编码保留原类型，修复 textwrap `_dedent` 崩溃（未知槽升级失效）；
