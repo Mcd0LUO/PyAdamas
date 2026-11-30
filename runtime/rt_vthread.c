@@ -186,6 +186,10 @@ static _Atomic int vt_quiet_acked;
    设置 PYADAMAS_VT_NO_GIL=1 时多个 M 可同时跑用户代码（隔离语义：跨 M 只传标量/
    channel 标量）。默认关 = 现状（GIL 串行）。 */
 static int vt_no_gil;
+/* 0.903：rq 条目持引用只在「M>1 且无 GIL」启用（幽灵条目需要真并发窗口；GIL 模式
+   下阻塞方在放 GIL 前已完成最后一次谓词判定，不存在该窗口。GIL 下 RC 非原子，
+   不走这条路径也就让 GIL 行为逐字不变）。 */
+static int vt_rq_refs;
 
 int pa_vt_no_gil_mode(void) { return vt_no_gil; }
 
@@ -606,6 +610,9 @@ static void vt_ensure(void) {
            在补齐 worker 栈的 ASan 注解前，ASan 构建强制 M=1（语义与默认一致）。 */
         if (vt_nm > 1) vt_nm = 1;
 #endif
+        /* 0.903：rq 条目引用只在「M>1 且无 GIL」启用（见 rq_entry_inc；放在
+           ASan 强制 M=1 之后，保证 ASan 口径下也不启用）。 */
+        vt_rq_refs = (vt_nm > 1 && vt_no_gil) ? 1 : 0;
         { const char* tr = getenv("PYADAMAS_VT_TRACE"); if (tr && tr[0] != 0 && tr[0] != 0x30) vt_trace = 1; }
         if (vt_nm > 1) {
             for (int mi = 0; mi < n; ++mi) {
@@ -622,6 +629,24 @@ static void vt_ensure(void) {
 static void vt_block(int reason);
 
 #define rq_push(v) rq_push_at((v), __LINE__)
+
+/* ── 0.903：run-queue 条目持一份引用 ────────────────────────────────
+   唤醒方「置谓词 + rq_push」与阻塞方「vt_woken 判定 + 换出」之间存在窗口：
+   阻塞方在唤醒方入队之前就看到谓词并返回继续运行/死亡，队列里于是留下指向
+   已醒/已死 VT 的「幽灵条目」。旧实现条目只借指针不持引用，VT 在条目被消费
+   前就可能被释放；PaVt 内存被下一次 spawn 复用时，条目会「变成」另一个 VT
+   的指针（home_m 与所在队列不符），调度器于是在错误的 M 上 resume 它——
+   两个 M 跑同一个 vthread/栈 → PC=0、stack smashing、channel 互斥假象、
+   挂死。现在入队 inc、消费（resume 前/丢弃）dec：条目存活期间 VT 对象不会
+   被释放，幽灵条目最坏只是一次无害的「空唤醒」（重查谓词后再次阻塞）。
+   条目引用在 resume 开始前释放：此刻 VT 由自己的 scheduler_ref 保证存活。
+   只在「M>1 且无 GIL」时启用：幽灵条目要求唤醒方与阻塞方**真正并发**执行，
+   GIL 模式下一次只有一个 M 跑用户代码、阻塞方在放 GIL 前已完成最后一次谓词
+   判定，没有这个窗口；不启用也就让 GIL 路径的 RC 操作与行为保持逐字不变
+   （GIL 下 RC 非原子，走锁外的 poll 唤醒路径反而会引入新的数据竞争）。
+   M=1 同理保持原路径零额外开销。 */
+static inline void rq_entry_inc(PaVt* v) { if (vt_rq_refs) pa_rc_inc(v); }
+static inline void rq_entry_dec(PaVt* v) { if (vt_rq_refs) pa_rc_dec(v); }
 
 static int64_t rq_len(void) {
     if (vt_nm <= 1) return vt_rq ? vt_rq->len : 0;
@@ -647,6 +672,7 @@ static void rq_push_at(PaVt* v, int line) {
             return;
         }
     }
+    rq_entry_inc(v);   /* 条目持引用：见上方说明 */
     pa_list_append(q, (int64_t)v, 1);
     pthread_cond_broadcast(&vt_q_cond);
     pthread_mutex_unlock(&vt_q_lock);
@@ -656,7 +682,9 @@ static PaVt* rq_pop(void) {
         if (!vt_rq || vt_rq->len == 0) return NULL;
         return (PaVt*)(uintptr_t)list_take_at(vt_rq, 0);
     }
-    /* 0.858：只看自己的 per-M 队列（vthread 钉 M，队列即 home M）。 */
+    /* 0.858：只看自己的 per-M 队列（vthread 钉 M，队列即 home M）。
+       0.903：返回的条目自带一份引用（rq_entry_inc），由调用方在 resume 前/丢弃时
+       rq_entry_dec。 */
     PyAdamasList* q = vt_m_rq[VTM->id];
     pthread_mutex_lock(&vt_q_lock);
     PaVt* v = (q && q->len > 0) ? (PaVt*)(uintptr_t)list_take_at(q, 0) : NULL;
@@ -671,9 +699,12 @@ static void rq_discard(PaVt* v) {
     PyAdamasList* q = vt_nm <= 1 ? vt_rq : vt_m_rq[v->home_m < vt_nm ? v->home_m : 0];
     if (!q) return;
     if (vt_nm > 1) pthread_mutex_lock(&vt_q_lock);
+    int found = 0;
     for (int64_t i = 0; i < q->len; ++i)
-        if (q->data[i] == (int64_t)v) { list_take_at(q, i); break; }
+        if (q->data[i] == (int64_t)v) { list_take_at(q, i); found = 1; break; }
     if (vt_nm > 1) pthread_mutex_unlock(&vt_q_lock);
+    /* 0.903：摘掉的条目同时归还它持有的引用（dec 放锁外：可能级联销毁 VT）。 */
+    if (found) rq_entry_dec(v);
 }
 
 /* ── fd 就绪等待（0.736）：事件驱动让出，替代 net 的 1ms 轮询 ──
@@ -796,6 +827,26 @@ static int vt_woken(PaVt* self, int reason) {
     }
 }
 
+/* 0.903：rq 条目消费前校验（幽灵条目防御）。
+   返回 0 = 可 resume；1 = 已死条目（正常丢弃）；-1 = 损坏条目（拒绝 resume）。
+   队列条目现在持引用，正常情况不会损坏；这里是最后一道防线：宁可少跑一个
+   条目（会在下一次唤醒/调度里补上），也不能把已退役栈/已复用内存当上下文。 */
+static int vt_rq_entry_sane(PaVt* v, int popped) {
+    if (__builtin_expect(v->magic != PA_VT_MAGIC, 0)) return -1;
+    if (v->state == VT_DEAD) return 1;
+    if (__builtin_expect(v->state < VT_RUNNABLE || v->state > VT_BLOCKED, 0)) return -1;
+    if (__builtin_expect(v->scheduler_ref != 1, 0)) return -1;
+    if (popped && __builtin_expect(v->home_m != VTM->id, 0)) return -1;
+    if (__builtin_expect(v->ctx.rip == 0, 0)) return -1;
+    if (!v->stack_map) return v == vt_root_vt ? 0 : -1;
+    {
+        uintptr_t lo = (uintptr_t)v->stack_map + 4096;
+        uintptr_t hi = (uintptr_t)v->stack_map + (uintptr_t)v->stack_size;
+        if (__builtin_expect(v->ctx.sp < lo || v->ctx.sp > hi - 8, 0)) return -1;
+    }
+    return 0;
+}
+
 /* 专用调度器循环（libco 式）：所有 vthread 阻塞/死亡都切回这一个上下文，
    不存在「resume 者各自的调度循环」——那样会形成循环 ret 链，vthread 死亡
    后链上残留指向死栈的 ret，再切换就踩空（先验第一版实测踩过的坑）。
@@ -820,6 +871,7 @@ static void vt_sched_loop(void) {
         }
         PaVt* next = rq_pop();
         int was_popped = (next != NULL);   /* 0.899：inflight 只对真正弹出的 VT 计数 */
+        int have_entry_ref = (vt_rq_refs && was_popped);   /* 0.903：条目持有的引用 */
         if (!next && vt_nm > 1) {
             /* M>1 空闲：定时器→短睡；M0 有 fd 等待→短 poll；否则 2ms 轮询。 */
             gil_unlock();
@@ -857,6 +909,7 @@ static void vt_sched_loop(void) {
                 next = vt_drain_vt;
                 vt_drain_vt = NULL;
                 was_popped = 0;
+                have_entry_ref = 0;   /* drain 直接 resume，不来自队列 */
             } else {
                 gil_unlock();
                 continue;
@@ -896,12 +949,27 @@ static void vt_sched_loop(void) {
                 panic_c("deadlock: all vthreads are blocked");
             }
         }
-        // 0.899：队列里可能残留已死 VT 的条目（wake/dead 交叉窗口）；丢弃而不是 resume。
-        if (next->state == VT_DEAD) {
-            if (vt_nm > 1 && was_popped) __atomic_sub_fetch(&vt_inflight, 1, __ATOMIC_SEQ_CST);
-            gil_unlock();
-            continue;
+        // 0.899/0.903：队列里可能残留已死 VT 的条目（wake/dead 交叉窗口）或损坏
+        // 条目；丢弃而不是 resume，并归还条目持有的引用。
+        {
+            int sane = vt_rq_entry_sane(next, was_popped);
+            if (sane != 0) {
+                if (__builtin_expect(sane < 0, 0) && getenv("PYADAMAS_VT_RQCHECK"))
+                    fprintf(stderr, "[rq-bad] M=%d vt=%lld state=%lld magic=%llx home=%d "
+                                    "sched_ref=%lld map=%p size=%lld sp=%p rip=%p popped=%d\n",
+                            VTM->id, (long long)next->id, (long long)next->state,
+                            (unsigned long long)next->magic, next->home_m,
+                            (long long)next->scheduler_ref, next->stack_map,
+                            (long long)next->stack_size, (void*)next->ctx.sp,
+                            (void*)next->ctx.rip, was_popped);
+                if (have_entry_ref) { pa_rc_dec(next); have_entry_ref = 0; }
+                if (vt_nm > 1 && was_popped) __atomic_sub_fetch(&vt_inflight, 1, __ATOMIC_SEQ_CST);
+                gil_unlock();
+                continue;
+            }
         }
+        /* 条目引用到此为止：resume 开始后 VT 由自己的 scheduler_ref 保活。 */
+        if (have_entry_ref) { pa_rc_dec(next); have_entry_ref = 0; }
         if (vt_trace) fprintf(stderr, "[vt] M%d run vt%lld home=%d\n", VTM->id, (long long)next->id, next->home_m);
         next->state = VT_RUNNING;
         vt_current = next;
