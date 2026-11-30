@@ -821,3 +821,22 @@ unjoined-vthread drain 语义），然后用 1000× 非隔离压测验证，再�
 `SIGSEGV at PC=0`/`pthread_mutex_lock owner==0`/超时——嫌疑仍是调度器 rq 幽灵条目/重复 resume
 （现有 `state==VT_DEAD` 防御不够），需要「队列条目持引用 / 谓词与 push 同锁」级别的调度器改造，单独一轮。
 默认仍保持「隔离模式 + per-M（M>1）无 GIL」。
+### 0.902 外部复测记录（`RETEST_0902.md`，2026-11-30）
+
+**多核加速生效**（2 万并发 CPU-bound 任务，隔离模式无 GIL）：
+
+| M（OS 线程） | 3 轮 | 中位 | vs M=1 |
+|---|---|---|---|
+| 1 | 459 / 466 / 508 ms | 466 | 1× |
+| 2 | 305 / 302 / 296 ms | 302 | **1.54×** |
+| **4** | 229 / 218 / 250 ms | **229** | **2.04×** |
+| 8 | 257 / 264 / 261 ms | 261 | 1.79× |
+
+- 对比 0.851（GIL）：M=1 410ms、M=8 708ms（慢 75%）；0.902：M=4 229ms（快 2×）。
+- M=8 略回退（超线程/调度开销），当前最佳点 M=4。coroutine await 密集场景不受 M 影响（符合 I/O 密集预期）。
+- 结论：**真去 GIL 只在隔离模式（值类型边界 + owner-M 路由）下成立**；全面共享堆去 GIL（0.899–0.900 尝试）仍判负，保持当前默认。
+
+**旧 bug 状态**：`BUG_XMOD_CALLBACK_RC` 未修（49–50ms，之前 37–39ms）；容器元素无标注调方法被契约检查挡住；
+numpy 端到端正常。
+
+复现：`cd /src/luo-proj/gochan/pya && pya build --rebuild -O3 -o /tmp/b3 b3_many_vthreads.py && PYADAMAS_VT_M=4 PYADAMAS_VT_ISOLATE=1 /tmp/b3`。
