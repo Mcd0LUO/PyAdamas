@@ -146,3 +146,19 @@ nanbox 模式下必须先 untag/按新编码解码，否则打印 unknown 会打
 2. 打印/格式化/str()/repr() 按 `any_decode` 分类分派（int/float/str/big/other）；
 3. 用 `PYADAMAS_NANBOX=1` 跑全量套件 + `NANBOX_CHECK` 找剩余生产者/消费者漏点；
 4. 全绿后把编码映射覆盖到异常值/动态容器/shim 参数，再删 CPYFLOAT 与 TLS 协议。
+
+### 0.918 阶段 2b 进展：打印/str/repr 适配 nanbox
+
+**修复的消费者路径**（都只在 `pa_nanbox_on` 时走新分支，默认逐字不变）：
+
+- `pa_print_any` / `pa_print_any_repr`：新增 `pa_nanbox_print_prep` 前置解码——tagged int → `pa_print_i64`；
+  未标记非零字 → 按 raw double 用 `pa_print_f64` 打印；tagged 指针 → untag 后继续走既有 heap 分派；0 仍打 0；
+- `pa_str_any`：tagged int → `pa_str_from_i64`；raw double → `pa_str_from_f64`；tagged 指针 untag 后走原路径；
+- `repr_any_into`（`pa_repr_any`/容器内元素 repr 共用）：同样的 int/raw-double/untag 分派；
+- 验证：`PYADAMAS_NANBOX=1` 下 `print(u)`（Any 域 float 算术）从「打成 double 位模式」变为正确的 `50001.5`；
+  `13_gc` 通过；`12_lambda` 前 5 行正确。
+
+**仍未通过（阶段 2b 剩余）**：`12_lambda` 的嵌套 lambda 调用（`h(10)(5)`）在 nanbox 模式下返回垃圾值
+（4.6e-310），说明「未知返回值的闭包间接调用」路径还有 raw-word 生产者/消费者没适配；需要用
+`PYADAMAS_NANBOX=1` 全量跑 `tests/run_tests.sh` 逐个定位，重点怀疑：unknown 返回值的函数值调用、
+闭包捕获 cell 的存取、动态容器元素读写。

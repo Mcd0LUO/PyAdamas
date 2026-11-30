@@ -105,6 +105,30 @@ static void repr_any_dict_into(AnyReprBuf* b, PyAdamasDict* d) {
 }
 
 static void repr_any_into(AnyReprBuf* b, int64_t v) {
+    if (pa_nanbox_on) {
+        const uint64_t t = (uint64_t)v >> 48;
+        if (t == PA_NANBOX_INT_TAG) {
+            PyAdamasStr* s = pa_str_from_i64(pa_nanbox_untag_int(v));
+            ar_put(b, s->data, (size_t)s->len);
+            pa_rc_dec(s);
+            return;
+        }
+        if (t == PA_NANBOX_PTR_TAG) {
+            v = pa_nanbox_untag_ptr(v);
+        } else if (t == PA_NANBOX_IMM_TAG || v == 0) {
+            PyAdamasStr* s = pa_str_from_i64((int64_t)((uint64_t)v & PA_NANBOX_PAYLOAD_MASK));
+            ar_put(b, s->data, (size_t)s->len);
+            pa_rc_dec(s);
+            return;
+        } else {
+            double d;
+            memcpy(&d, &v, sizeof d);
+            char tmp[64];
+            format_double(tmp, sizeof tmp, d);
+            ar_cstr(b, tmp);
+            return;
+        }
+    }
     if (!pa_unknown_is_heap(v)) {
         PyAdamasStr* s = pa_str_from_i64(v);
         ar_put(b, s->data, (size_t)s->len);
@@ -632,6 +656,19 @@ PyAdamasStr* pa_str_from_u64(uint64_t v) {
    （补一份引用，调用方拿到的是新引用），否则按整数格式化。判定和
    pa_print_any 一致——unknown 里分不开 int 和指针，只能查注册表。 */
 PyAdamasStr* pa_str_any(int64_t v) {
+    if (pa_nanbox_on) {
+        const uint64_t t = (uint64_t)v >> 48;
+        if (t == PA_NANBOX_INT_TAG) return pa_str_from_i64(pa_nanbox_untag_int(v));
+        if (t == PA_NANBOX_PTR_TAG) {
+            v = pa_nanbox_untag_ptr(v);
+        } else if (t == PA_NANBOX_IMM_TAG || v == 0) {
+            return pa_str_from_i64((int64_t)((uint64_t)v & PA_NANBOX_PAYLOAD_MASK));
+        } else {
+            double d;
+            memcpy(&d, &v, sizeof d);
+            return pa_str_from_f64(d);
+        }
+    }
     if (v > 4096) {
         PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)((uint64_t)v -
                                                 (uint64_t)PYADAMAS_RC_HDR);

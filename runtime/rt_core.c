@@ -2519,6 +2519,10 @@ void pa_print_unlock(void) {
 }
 
 void pa_print_any(int64_t v) {
+    if (pa_nanbox_on) {
+        v = pa_nanbox_print_prep(v);
+        if (!v) return;
+    }
     if (pa_unknown_is_heap(v)) {
         PyAdamasRc* h = (PyAdamasRc*)((uintptr_t)v - (uintptr_t)PYADAMAS_RC_HDR);
         if (h->kind == PYADAMAS_RC_STR) {

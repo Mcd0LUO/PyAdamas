@@ -888,6 +888,10 @@ int64_t pa_truth_unknown(int64_t v) {
 /* unknown 值的 repr 打印：容器内部的元素按 repr 语义（字符串带引号），
    与 print_elem 对已知 str 的处理一致。 */
 void pa_print_any_repr(int64_t v) {
+    if (pa_nanbox_on) {
+        v = pa_nanbox_print_prep(v);
+        if (!v) return;
+    }
     if (pa_unknown_is_heap(v)) {
         PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)((uint64_t)v - (uint64_t)PYADAMAS_RC_HDR);
         if (h->kind == PYADAMAS_RC_STR) {

@@ -365,6 +365,24 @@ int64_t pa_any_is_float(int64_t v) {
 
 __attribute__((constructor)) static void pa_any_stats_ctor(void) { pa_any_stats_init(); }
 
+int64_t pa_nanbox_print_prep(int64_t v) {
+    if (!pa_nanbox_on) return v;
+    const uint64_t t = (uint64_t)v >> 48;
+    if (t == PA_NANBOX_INT_TAG) {
+        pa_print_i64(pa_nanbox_untag_int(v));
+        return 0;
+    }
+    if (t == PA_NANBOX_PTR_TAG) return pa_nanbox_untag_ptr(v);
+    if (t == PA_NANBOX_IMM_TAG || v == 0) {
+        pa_print_i64((int64_t)((uint64_t)v & PA_NANBOX_PAYLOAD_MASK));
+        return 0;
+    }
+    double d;
+    memcpy(&d, &v, sizeof d);
+    pa_print_f64(d);
+    return 0;
+}
+
 void pa_any_stats_init(void) {
     static int done;
     if (done) return;

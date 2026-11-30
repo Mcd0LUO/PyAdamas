@@ -1022,6 +1022,9 @@ int64_t pa_nanbox_tagged_ptr(void* p);
 void* pa_nanbox_untag_ptr_raw(int64_t w);
 extern int64_t pa_stat_any_to_f64;
 void pa_any_stats_dump(void);
+/* 0.918：nanbox 模式打印/str 前置解码。已处理 int/double/None 时返回 0 并打印；
+   堆值返回 untag 后的裸指针（由调用方继续走既有 heap 分派）。 */
+int64_t pa_nanbox_print_prep(int64_t v);
 void pa_any_stats_init(void);
 /* exact-RC 模式标志（rt_core.c）：索引关闭时探针要走堆链回退。 */
 extern int rc_index_off;

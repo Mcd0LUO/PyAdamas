@@ -9,6 +9,16 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.918] - 2026-11-30
+
+> **NaN-boxing 阶段 2b 进展：print/print-repr/str_any/repr_any_into 适配 nanbox 编码
+>（tagged int、raw double、tagged 指针 untag），Any 域 float 打印恢复正确。**
+>
+> - 新增 `pa_nanbox_print_prep`；`pa_print_any`/`pa_print_any_repr`/`pa_str_any`/`repr_any_into` 加前置解码；
+> - `PYADAMAS_NANBOX=1` 下 `print(u)` 输出 50001.5、`13_gc` 通过、`12_lambda` 前 5 行正确；
+> - 剩余：嵌套 lambda 间接调用在 nanbox 模式下返回垃圾（4.6e-310），需继续扫「unknown 返回值/闭包 cell/动态容器」路径；
+> - 默认路径不变：checkall --quick 全 PASS（suite 199-0、difftest 137-0）；全量 640 ran ok（7 个既有失败）。
+
 ## [0.917] - 2026-11-30
 
 > **NaN-boxing 阶段 2b（实验 WIP，`PYADAMAS_NANBOX=1`，默认关）：codegen 的 unknown 生产者
