@@ -581,24 +581,58 @@ VReg Lowerer::lower_method_call(Attribute& at, Call& c) {
 
     if (recv_ty && is_int_like(recv_ty) && at.attr == "bit_length") return lower_method_int(c, recv);
 
-    // 0.866（BUG_XMOD_CONTAINER）：接收者静态类型不可用时，错误信息给出可执行的出路——
-    // 这类代码在 CPython 里是运行期动态分派，本编译器尚无动态方法分派；标注或 isinstance
-    // 是当前唯一能把它变成静态 vcall 的办法（跨模块场景同样适用）。
-    if (!recv_ty || recv_ty->kind == TyKind::Unknown) {
-        err(c.line, c.col,
-            pa_format("method '{}' is not supported by the code generator yet"
-                        "（接收者类型未知：给变量加类型标注（如 x: Box），或先用 isinstance(x, Box) 窄化）",
-                        at.attr));
-        return const_none();
-    }
-    if (is_union_ty(recv_ty)) {
-        err(c.line, c.col,
-            pa_format("method '{}' is not supported by the code generator yet"
-                        "（联合接收者没有唯一实现：先 isinstance 窄化到单一类型，或用 match/if 分支）",
-                        at.attr));
-        return const_none();
-    }
+    // 0.875（M3）：接收者类型不可用（unknown / 联合）时走动态车道：运行期按名字
+    // 解析方法并带单态缓存。真实 ABI 与统一调用约定不兼容的签名（float/varargs/
+    // kwonly/kwargs）由运行期抛 TypeError（宁报错不静默错值），见 docs/m3-dynamic-call-plan.md。
+    if (!recv_ty || recv_ty->kind == TyKind::Unknown || is_union_ty(recv_ty))
+        return lower_dynamic_method_call(at, c);
     return const_none();
+}
+
+VReg Lowerer::lower_dynamic_method_call(Attribute& at, Call& c) {
+    if (!c.keywords.empty()) {
+        err(c.line, c.col,
+            pa_format("dynamic method call '{}' does not support keyword arguments yet; "
+                        "add a type annotation or isinstance narrowing",
+                        at.attr));
+        return const_none();
+    }
+    // 实参先求值（Python 求值顺序：接收者在前，然后从左到右）。
+    VReg self = expr(*at.value);
+    std::vector<VReg> args;
+    args.reserve(c.args.size());
+    for (auto& a : c.args) {
+        TypePtr aty = tc_.type_of(a.get());
+        if (ir_is_float(aty)) {
+            err(a->line, a->col,
+                pa_format("dynamic method call '{}' does not support float arguments yet; "
+                            "add a type annotation or isinstance narrowing",
+                            at.attr));
+            return const_none();
+        }
+        if (!aty || aty->kind == TyKind::Unknown) {
+            err(a->line, a->col,
+                pa_format("dynamic method call '{}' needs a statically-known argument type; "
+                            "annotate the argument or narrow it first",
+                            at.attr));
+            return const_none();
+        }
+        args.push_back(expr(*a));
+    }
+    const int64_t site = next_dyn_site_++;
+    VReg name = const_str(at.attr);
+    VReg clos = call_runtime(RtFn::DynResolveSite, t_unknown(),
+                             {const_int(site), self, name,
+                              const_int(static_cast<int64_t>(args.size()))});
+    // 复用间接调用的统一约定：self 是第 0 个实参，其余按位置进整型寄存器。
+    Inst in;
+    in.op = IrOp::Call;
+    in.a = clos;
+    in.args.push_back(self);
+    for (VReg a : args) in.args.push_back(a);
+    in.ty = t_unknown();
+    in.line = c.line;
+    return def_heap(t_unknown(), std::move(in));
 }
 
 // SysV x86-64 聚合分类：每个 8 字节 chunk 只含 double 字段时走 SSE，

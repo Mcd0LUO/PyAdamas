@@ -125,6 +125,8 @@ private:
     // 降级期副作用计数：调用、del、切片赋值等会自增。for/推导式用它
     // 判断循环体是否可能改变容器长度，进而决定下标免检查是否安全。
     int side_effect_seq_ = 0;
+    // 0.875：动态方法调用点序号（运行期按 site 缓存 {cid, fn}）。
+    int64_t next_dyn_site_ = 0;
     // 当前正在降级的源码行，用来给指令打行号（DWARF .loc 用）。
     int cur_line_ = 0;
 
@@ -529,6 +531,8 @@ void emit_rethrow_from_slots(int ts, int msgs);
     VReg lower_anyall(Call& c, bool is_any);
     VReg lower_print(Call& c);
     VReg lower_method_call(Attribute& at, Call& c);
+    // 0.875：unknown/联合接收者的动态方法调用（运行期名字解析 + 单态 cache）。
+    VReg lower_dynamic_method_call(Attribute& at, Call& c);
     // 方法值：把 obj.m / C.m 合成成普通函数值的闭包。
     VReg lower_method_value(Attribute& at);
     // B1-min（0.535）：绑定方法的接收者类型判据。

@@ -9,6 +9,26 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.875] - 2026-11-30
+
+> **M3 第二步：unknown/联合接收者的方法调用接入动态车道（运行期名字解析 + 单态 inline cache）；
+> 0.866 的 `first = xs[0]; first.get()` 从「不支持」变成可运行。不兼容签名/参数不匹配时
+> 运行期抛 TypeError/AttributeError，不静默错值。**
+>
+> - 名字表条目扩展为 `{name, slot, flags, min_args, max_args}`（flags：float 形参/返回、
+>   varargs/kwonly/kwargs）；lower 从 MethodInfo.call_sig 计算并随 IRClass 下发。
+> - 运行期新增 `pa_dyn_resolve_site(site, obj, name, argc)`：单态 site 缓存 `{cid, fn}`、
+>   MRO 解析、可调用性校验（argc/签名 flags → TypeError，方法缺失 → AttributeError）；
+>   返回闭包 code 指针，调用点复用现有统一调用约定。
+> - lowering：unknown/联合接收者方法调用不再报错，改为 `CallRt DynResolveSite` + 间接 Call；
+>   实参要求静态非 float、无关键字；float 实参/签名暂不支持（运行期拒绝）。
+> - 修复 0.873 的元数据索引错误：稳定类 id 在 `meta[7]`（不是 `[8]`，`[8]/[9]` 是 dtor/gcrel）。
+> - 用例：`tests/run/dyn_method_call.py`（继承方法、同点两类缓存覆盖、联合分派、非实例/float
+>   签名 TypeError）、`tests/run/union_dyn_missing.py`、`tests/run/union_dyn_offset.py`（布局不同
+>   的联合按实际类型分派）、模块用例 `tests/modules/xmod_dyn_container/`（跨模块 unknown 容器元素，
+>   即 BUG_XMOD_CONTAINER 原始形状）；删除 3 个「预期拒绝」的 strict 用例（已被动态车道取代）。
+> - 验证：`checkall --quick` 全 PASS（suite/difftest 计数含新用例）。
+
 ## [0.874] - 2026-11-30
 
 > **M3 中间层：单态 inline cache（运行期 + 单元测试）+ 动态调用 lowering 的落地设计

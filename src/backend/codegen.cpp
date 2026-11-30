@@ -411,7 +411,7 @@ std::string AsmGen::gen(const IRModule& m) {
                         emit_.line_buf += "_";
                         append_num(emit_.line_buf, static_cast<int64_t>(k));
                         emit_.line_buf += ": .asciz \"";
-                        emit_.line_buf += asm_escape(c.named_slots[k].first);
+                        emit_.line_buf += asm_escape(c.named_slots[k].name);
                         emit_.line_buf += "\"\n";
                         emit_.out += emit_.line_buf;
                     }
@@ -425,7 +425,11 @@ std::string AsmGen::gen(const IRModule& m) {
                         append_num(emit_.line_buf, static_cast<int64_t>(k));
                         emit_.line_buf += "\n";
                         emit_.out += emit_.line_buf;
-                        quad_dec(emit_.out, emit_.line_buf, static_cast<int64_t>(c.named_slots[k].second));
+                        // 条目：slot, flags, min_args, max_args（0.875 动态调用校验用）。
+                        quad_dec(emit_.out, emit_.line_buf, static_cast<int64_t>(c.named_slots[k].slot));
+                        quad_dec(emit_.out, emit_.line_buf, static_cast<int64_t>(c.named_slots[k].flags));
+                        quad_dec(emit_.out, emit_.line_buf, static_cast<int64_t>(c.named_slots[k].min_args));
+                        quad_dec(emit_.out, emit_.line_buf, static_cast<int64_t>(c.named_slots[k].max_args));
                     }
                 }
             }

@@ -735,6 +735,7 @@ inline const char* rt_name(RtFn f) {
         case RtFn::NetGetsocknameHost: return "pa_net_getsockname_host";
         case RtFn::NetSetSockoptInt: return "pa_net_setsockopt_int";
         case RtFn::NetGetSockoptInt: return "pa_net_getsockopt_int";
+        case RtFn::DynResolveSite: return "pa_dyn_resolve_site";
     }
     return "?";
 }

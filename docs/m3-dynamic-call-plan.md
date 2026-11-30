@@ -1,4 +1,11 @@
-# M3 第二步设计：动态方法调用的 lowering（0.874 计划的落地）
+# M3 第二步：动态方法调用的 lowering（0.874 设计 / 0.875 已实现）
+
+> **状态：0.875 已落地。** 实现与本文一致：名字表条目 5 字（含 flags/min/max）、
+> `pa_dyn_resolve_site` 单态缓存 + 可调用性校验、lowering 走 `CallRt DynResolveSite` +
+> 统一约定间接调用；float 签名/关键字实参暂不支持（运行期 TypeError）。**尚未做**：
+> per-method 动态入口包装器（放开 float 签名）、多态 inline cache、动态属性读。
+
+：动态方法调用的 lowering（0.874 计划的落地）
 
 > 0.873 已把数据层做完（类名字表 + 模块注册 + 运行期 MRO 解析）。这一步让
 > `unknown 接收者.method(...)` 从编译错误变成**可运行**的动态调用，并带单态 inline cache。

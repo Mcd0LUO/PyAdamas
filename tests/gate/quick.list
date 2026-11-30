@@ -106,6 +106,9 @@ mn_*.py
 contract_*.py
 *annotation*.py
 *any_*.py
+dyn_*.py
+*dyn_*.py
+union_dyn_*.py
 *contract*.py
 *str_iadd*.py
 *vthread*.py

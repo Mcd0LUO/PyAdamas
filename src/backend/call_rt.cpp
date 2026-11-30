@@ -823,6 +823,7 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
             break;
         case RtFn::NetSendTo:
         case RtFn::NetSetSockoptInt:
+        case RtFn::DynResolveSite:  // (site, obj, name, argc) -> closure code
             gen_rt_i4(in);
             break;
         case RtFn::NetRecvFrom:

@@ -265,7 +265,27 @@ void Lowerer::collect_classes(std::vector<StmtPtr>& body) {
                     if (m.kind == MethodKind::PropertySetter ||
                         m.kind == MethodKind::PropertyDeleter)
                         continue;
-                    irc.named_slots.push_back({m.name, m.slot});
+                    // 0.875：动态调用用的可调用性元信息。flags 不安全的签名由运行时
+                    // 拒绝（TypeError），保证 unknown 接收者调用不会静默错值。
+                    IRNamedMethod nm;
+                    nm.name = m.name;
+                    nm.slot = m.slot;
+                    const FuncInfoPtr& sig = m.call_sig ? m.call_sig : m.sig;
+                    if (!sig) {
+                        nm.flags |= 4;  // 没有调用签名：按不安全处理
+                    } else {
+                        if (sig->varargs) nm.flags |= 4;
+                        if (!sig->kwonly.empty()) nm.flags |= 8;
+                        if (sig->kwargs) nm.flags |= 16;
+                        if (sig->ret && sig->ret->kind == TyKind::Float) nm.flags |= 2;
+                        nm.max_args = static_cast<int>(sig->pos.size());
+                        nm.min_args = nm.max_args;
+                        for (const auto& p : sig->pos) {
+                            if (p.ty && p.ty->kind == TyKind::Float) nm.flags |= 1;
+                            if (p.has_default) --nm.min_args;
+                        }
+                    }
+                    irc.named_slots.push_back(std::move(nm));
                 }
                 // 动态属性槽挂在字段之后；需要它的类（含继承链）加一个指针。
                 bool need_dict = false;

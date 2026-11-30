@@ -184,3 +184,11 @@
 - 单态 inline cache（`pa_dyn_slot_cached`/`pa_dyn_fn_cached`）+ ctest 覆盖；
 - 动态调用 lowering 设计定稿：`DynResolveSite` + 统一调用约定 + per-method 动态入口包装器 +
   名字表可调用性标记（argc/float → 运行期 TypeError）。见 docs/m3-dynamic-call-plan.md。
+
+### M3 第二步完成（0.875）
+
+- unknown/联合接收者方法调用走动态车道：`pa_dyn_resolve_site`（单态缓存 + MRO 解析 +
+  可调用性校验）+ 统一调用约定；0.866 的跨模块容器场景转绿（`tests/modules/xmod_dyn_container`）。
+- 安全边界：float 签名/varargs/kwonly/kwargs/argc 不匹配 → 运行期 TypeError；方法缺失 →
+  AttributeError；不静默错值。
+- 修正元数据索引：稳定类 id = `meta[7]`（`meta[8]/[9]` 是 dtor/gcrel）。

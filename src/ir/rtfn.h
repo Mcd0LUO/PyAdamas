@@ -723,5 +723,6 @@ enum class RtFn : uint16_t {
     NetGetsocknameHost,    // (fd) -> 本端 IPv4 str*
     NetSetSockoptInt,      // (fd, level, name, value) -> void
     NetGetSockoptInt,      // (fd, level, name) -> i64
+    DynResolveSite,        // (site, obj, name str*, argc) -> closure*  动态方法调用点（单态缓存）
 };
 #include "ir/rtfn_names.h"
