@@ -72,9 +72,9 @@
 
 ## 6. M4：函数类型与 whole-program / NaN-boxing
 
-- 函数类型语法（0.910 起步）：先落地 `f: Callable[[float, float], float]`（`func(float,float)->float`
-  的 Python 写法）；lambda/函数字面量按期望类型做参数推断（0.910 已完成：实参位置与标注初始值）；
-  `func(...)` 箭头语法本身未做；
+- 函数类型语法：`f: Callable[[float, float], float]`（0.910）与等价的箭头语法
+  `f: func(float, float) -> float`（0.911，可嵌套 `list[func(int) -> int]`）；lambda/函数字面量按
+  期望类型做参数推断（实参位置、标注初始值、`return lambda`、容器字面量，0.911 完成）；
 - `--whole-program`：所有可达模块合成一个编译单元，全局推断 + 调用点单态化，给未标注参数
   自动补出具体类型（减少写 Any 的压力）；release 仍可分离编译；
 - NaN-boxing：`Any` 域用单一 64 位表示（int/float/bool/None 内联，堆指针带 tag），删除
@@ -220,3 +220,13 @@
   挂到合成 FunctionDef 的形参上，覆盖「实参位置」与「`x: Callable[...] = lambda ...`」两种上下文。
 - **实测**（100k 次跨模块 float 回调，单段，含进程启动 ~10ms）：Callable 版 12–14ms，`f: Any` 版约 24ms。
 - **未做**：`func(P...) -> R` 箭头语法、`--whole-program`、NaN-boxing（后两者仍按原计划）。
+
+### 0.911 进度（M4 第二步）
+
+- **`func(P...) -> R` 箭头语法**：与 `Callable[[P...], R]` 等价，解析期直接改写成同一 AST；
+  嵌套可用（`fs: list[func(int) -> int]`、`tuple[func(...) -> R, int]`）。
+- **lambda 期望类型推断补全**：新增 `return lambda ...`（函数返回标注）与容器字面量元素
+  （`list[func(int) -> int] = [lambda x: ...]`）两个上下文；连同 0.910 的实参位置/标注初始值，
+  共四种上下文。
+- 语法层工具拆到 `src/syntax/desugar_lambda_annot.{h,cpp}`（`desugar.cpp` 回到 1200 行硬限内）。
+- 新增 `tests/run/func_type_arrow.py`（箭头语法 + 嵌套 + 返回/容器推断，输出 20/6/1.5 2.5/5/15 10/7 7）。

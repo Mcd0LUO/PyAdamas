@@ -103,6 +103,7 @@ desugar_genexp_decorator.py
 *isolate*.py
 mn_*.py
 callable_*.py
+func_type_*.py
 any_callback_*.py
 *list_suffix*.py
 contract_*.py

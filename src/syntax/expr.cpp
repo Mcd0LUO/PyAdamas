@@ -265,7 +265,7 @@ ExprPtr Parser::parse_primary() {
                     }
                 }
                 expect(Tok::RPAREN, "')'");
-                e = std::move(n);
+                e = maybe_func_arrow(std::move(n));
             } else if (check(Tok::LBRACKET)) {
                 int ln = cur().line, cl = cur().col;
                 advance();

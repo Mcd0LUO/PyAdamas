@@ -23,6 +23,7 @@
 #include "syntax/desugar_fold.h"
 #include "syntax/desugar.h"
 #include "syntax/desugar_scan.h"
+#include "syntax/desugar_lambda_annot.h"
 
 #include <memory>
 #include <utility>
@@ -35,7 +36,7 @@ namespace {
 class Desugarer {
 public:
     void run(Module& m) {
-        collect_defs(m.body);
+        desugar_annot::collect_defs(m.body, defs_);
         allow_map_ = !body_binds(m.body, "map");
         allow_filter_ = !body_binds(m.body, "filter");
         allow_range_ = !body_binds(m.body, "range");
@@ -51,93 +52,14 @@ private:
     // 挂到合成 FunctionDef 的形参上，交给类型检查。
     std::unordered_map<std::string, FunctionDef*> defs_;
     std::vector<ExprPtr> pending_lambda_ann_;
+    // 当前正在脱糖的函数栈：`return lambda ...` 用函数自身返回标注推断。
+    std::vector<FunctionDef*> fn_stack_;
     int map_arg_id_ = 0;
     bool allow_map_ = true;
     bool allow_filter_ = true;
     bool allow_slice_ = true;
     // range 被用户绑定过就不做惰性改写（宁可少改写也不误改）。
     bool allow_range_ = true;
-
-    void collect_defs(std::vector<StmtPtr>& body) {
-        for (auto& s : body) {
-            if (!s) continue;
-            if (s->kind == StmtKind::FunctionDef) {
-                auto& fd = static_cast<FunctionDef&>(*s);
-                defs_[fd.name] = &fd;
-                collect_defs(fd.body);
-            } else if (s->kind == StmtKind::ClassDef) {
-                collect_defs(static_cast<ClassDef&>(*s).body);
-            }
-        }
-    }
-
-    // 克隆注解里的一段类型表达式（Name/Subscript/List/Tuple/Attribute/常量）。
-    static ExprPtr clone_type_expr(const Expr* e) {
-        if (!e) return nullptr;
-        switch (e->kind) {
-            case ExprKind::Name: {
-                auto n = std::make_unique<Name>(static_cast<const Name*>(e)->id);
-                n->line = e->line; n->col = e->col;
-                return n;
-            }
-            case ExprKind::Attribute: {
-                auto& a = static_cast<const Attribute&>(*e);
-                auto at = std::make_unique<Attribute>();
-                at->line = e->line; at->col = e->col;
-                at->value = clone_type_expr(a.value.get());
-                at->attr = a.attr;
-                return at;
-            }
-            case ExprKind::Subscript: {
-                auto& s = static_cast<const Subscript&>(*e);
-                auto sub = std::make_unique<Subscript>();
-                sub->line = e->line; sub->col = e->col;
-                sub->value = clone_type_expr(s.value.get());
-                sub->slice = clone_type_expr(s.slice.get());
-                return sub;
-            }
-            case ExprKind::List: {
-                auto l = std::make_unique<ListExpr>();
-                l->line = e->line; l->col = e->col;
-                for (auto& x : static_cast<const ListExpr&>(*e).elts)
-                    l->elts.push_back(clone_type_expr(x.get()));
-                return l;
-            }
-            case ExprKind::Tuple: {
-                auto t = std::make_unique<TupleExpr>();
-                t->line = e->line; t->col = e->col;
-                for (auto& x : static_cast<const TupleExpr&>(*e).elts)
-                    t->elts.push_back(clone_type_expr(x.get()));
-                return t;
-            }
-            case ExprKind::Constant: {
-                auto& c = static_cast<const Constant&>(*e);
-                auto n = std::make_unique<Constant>();
-                n->line = e->line; n->col = e->col;
-                n->ck = c.ck;
-                n->i = c.i;
-                n->s = c.s;
-                return n;
-            }
-            default:
-                return nullptr;
-        }
-    }
-
-    // 从 `Callable[[P...], R]` 注解里取 P... 的类型克隆；不是该形态返回空。
-    static std::vector<ExprPtr> callable_param_clones(const Expr* ann) {
-        std::vector<ExprPtr> out;
-        const auto* sub = dynamic_cast<const Subscript*>(ann);
-        if (!sub) return out;
-        const auto* base = dynamic_cast<const Name*>(sub->value.get());
-        if (!base || (base->id != "Callable" && base->id != "callable")) return out;
-        const auto* tup = dynamic_cast<const TupleExpr*>(sub->slice.get());
-        if (!tup || tup->elts.size() != 2) return out;
-        const auto* pl = dynamic_cast<const ListExpr*>(tup->elts[0].get());
-        if (!pl) return out;
-        for (auto& x : pl->elts) out.push_back(clone_type_expr(x.get()));
-        return out;
-    }
 
     void desugar_call_args(Call& c, std::vector<StmtPtr>& pre) {
         FunctionDef* fd = nullptr;
@@ -147,17 +69,8 @@ private:
         }
         for (size_t i = 0; i < c.args.size(); ++i) {
             if (fd && c.args[i] && c.args[i]->kind == ExprKind::Lambda) {
-                Expr* ann = nullptr;
-                size_t idx = 0;
-                for (auto& a : fd->args.posonly) {
-                    if (idx == i) ann = a.annotation.get();
-                    ++idx;
-                }
-                for (auto& a : fd->args.args) {
-                    if (idx == i) ann = a.annotation.get();
-                    ++idx;
-                }
-                if (ann) pending_lambda_ann_ = callable_param_clones(ann);
+                Expr* ann = desugar_annot::callee_param_annotation(fd, i);
+                if (ann) pending_lambda_ann_ = desugar_annot::callable_param_clones(ann);
             }
             desugar_expr(c.args[i], pre);
             pending_lambda_ann_.clear();
@@ -1048,16 +961,38 @@ static bool any_async_gen(const Expr& e) {
                             }
                         }
                     }
-                    if (a.value->kind == ExprKind::Lambda)
-                        pending_lambda_ann_ = callable_param_clones(a.annotation.get());
-                    desugar_expr(a.value, pre);
-                    pending_lambda_ann_.clear();
+                    if (a.value->kind == ExprKind::Lambda) {
+                        pending_lambda_ann_ = desugar_annot::callable_param_clones(a.annotation.get());
+                        desugar_expr(a.value, pre);
+                        pending_lambda_ann_.clear();
+                    } else if (a.value->kind == ExprKind::List ||
+                               a.value->kind == ExprKind::Tuple) {
+                        Expr* inner = desugar_annot::container_elem_annotation(a.annotation.get());
+                        auto& elts = (a.value->kind == ExprKind::List)
+                                         ? static_cast<ListExpr&>(*a.value).elts
+                                         : static_cast<TupleExpr&>(*a.value).elts;
+                        for (auto& el : elts) {
+                            if (inner && el && el->kind == ExprKind::Lambda)
+                                pending_lambda_ann_ = desugar_annot::callable_param_clones(inner);
+                            desugar_expr(el, pre);
+                            pending_lambda_ann_.clear();
+                        }
+                    } else {
+                        desugar_expr(a.value, pre);
+                    }
                 }
                 break;
             }
             case StmtKind::Return: {
                 auto& r = static_cast<Return&>(s);
+                // M4（0.911）：`def g() -> Callable[...]: return lambda ...`
+                if (r.value && r.value->kind == ExprKind::Lambda && !fn_stack_.empty()) {
+                    FunctionDef* cur = fn_stack_.back();
+                    if (cur && cur->returns)
+                        pending_lambda_ann_ = desugar_annot::callable_param_clones(cur->returns.get());
+                }
                 if (r.value) desugar_expr(r.value, pre);
+                pending_lambda_ann_.clear();
                 break;
             }
             case StmtKind::If: {
@@ -1097,7 +1032,9 @@ static bool any_async_gen(const Expr& e) {
                 // 不是内建 range：这一层先记下来，宁可少改写也不误改。
                 bool saved_range = allow_range_;
                 allow_range_ = allow_range_ && !body_binds(f.body, "range");
+                fn_stack_.push_back(&f);
                 desugar_body(f.body, false);
+                fn_stack_.pop_back();
                 allow_range_ = saved_range;
                 break;
             }

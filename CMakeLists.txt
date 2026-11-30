@@ -223,6 +223,7 @@ src/opt/intloop.cpp
   src/ir/ir.cpp
   src/syntax/desugar.cpp
   src/syntax/desugar_scan.cpp
+  src/syntax/desugar_lambda_annot.cpp
   src/ir/module.cpp
             src/ir/module_symbols.cpp
   src/ir/module_map.cpp

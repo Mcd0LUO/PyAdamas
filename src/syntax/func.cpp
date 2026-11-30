@@ -42,8 +42,30 @@ bool annotation_mentions_big(const Expr* e, int depth = 0) {
 
 }  // namespace
 
+ExprPtr Parser::maybe_func_arrow(ExprPtr e) {
+    if (!e || e->kind != ExprKind::Call || !check(Tok::RARROW)) return e;
+    auto& c = static_cast<Call&>(*e);
+    auto* fn = dynamic_cast<Name*>(c.func.get());
+    if (!fn || (fn->id != "func" && fn->id != "fn") || !c.keywords.empty()) return e;
+    const int ln = e->line, cl = e->col;
+    advance();  // ->
+    ExprPtr ret = parse_annotation_expr();
+    auto list = node_at<ListExpr>(ln, cl);
+    list->elts = std::move(c.args);
+    auto tup = node_at<TupleExpr>(ln, cl);
+    tup->elts.push_back(std::move(list));
+    tup->elts.push_back(std::move(ret));
+    auto base = std::make_unique<Name>("Callable");
+    base->line = ln;
+    base->col = cl;
+    auto sub = node_at<Subscript>(ln, cl);
+    sub->value = std::move(base);
+    sub->slice = std::move(tup);
+    return sub;
+}
+
 ExprPtr Parser::parse_annotation_expr() {
-    auto e = parse_namedexpr();
+    auto e = maybe_func_arrow(parse_namedexpr());
     mentions_big_ = mentions_big_ || annotation_mentions_big(e.get());
     return e;
 }

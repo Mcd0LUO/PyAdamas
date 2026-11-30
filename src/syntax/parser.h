@@ -45,6 +45,8 @@ private:
     size_t pos_ = 0;
     bool mentions_big_ = false;
     ExprPtr parse_annotation_expr();
+    // M4：`func(P...) -> R` 箭头语法 → Callable[[P...], R] 的 AST（不是 func 形态原样返回）。
+    ExprPtr maybe_func_arrow(ExprPtr e);
     int loop_depth_ = 0;
     int func_depth_ = 0;
     int suite_depth_ = 0;   // 嵌套语句块深度；cimport 只允许模块顶层

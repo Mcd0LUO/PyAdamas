@@ -9,6 +9,16 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.911] - 2026-11-30
+
+> **M4 第二步：`func(P...) -> R` 箭头语法（等价 Callable，可嵌套）；lambda 期望类型推断补全到
+> `return lambda` 与容器字面量，共四种上下文。**
+>
+> - 解析期把 `func(P...) -> R` 改写成 `Callable[[P...], R]` 同一 AST；`fn(...) -> R` 亦可。
+> - 新增 `src/syntax/desugar_lambda_annot.{h,cpp}`（语法层类型 AST 克隆/提取），desugar.cpp 回到 1200 行限内。
+> - 新增 `tests/run/func_type_arrow.py`；quick.list 增 `func_type_*.py` 模式。
+> - 验证：checkall --quick 全 PASS（suite 196-0、difftest 135-0）；全量 638 ran ok（7 个既有失败）。
+
 ## [0.910] - 2026-11-30
 
 > **M4 起步：`Callable[[P...], R]` 注解真正落成函数类型（跨模块静态签名），lambda 按期望类型推断形参。**
