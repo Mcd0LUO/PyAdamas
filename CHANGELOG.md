@@ -9,6 +9,24 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.888] - 2026-11-30
+
+> **P2 第 22 步：共享对象表 + 每 M 索引落地——channel/vthread 句柄进共享 RC 索引，
+> `rc_index_has` 先本 M 后共享双层查询；per-M 页表首次在隔离/mn/cross-M 语料上全部正确。**
+>
+> - 新增共享索引（全局 `g_shared_rc_page_tab` / `g_shared_leaf_page_tab`）：`rc_alloc_core` 对
+>   `CHAN`/`VT` 对象打 `pad=PA_SHARED_PAD`，put/del 按 pad 选表；`rc_index_has` 不解引用对象，
+>   先查本 M 表、miss 再查共享表（per-M 模式下）；
+> - `chan_check` / `vt_check` 的 `pa_unknown_is_heap` 因此从任意 M 都能看到 channel/句柄；
+> - `pa_gc_shutdown` 清理所有 M 的索引页表与共享表（atexit 只清当前 M）；
+> - **验证**：`mn_isolate_stress` M=1/3/8 全 960000；`mn_stress` M=1/8 输出一致；
+>   `mn_cross_m_free` 正确；ASan 定向 3 例通过；`checkall --quick` 全 PASS
+>   （suite 189-0、difftest 128-0、mn_skeleton M=3、win64/avx512）；
+> - 全量 ASan：629 ran ok，7 个 **ASan-only 既有 OUTPUT DIFF**（float 累加/tarfile/async_cancel 等，
+>   用改动前 runtime 复现同样 DIFF，确认与本次改动无关），无 ASan 报告。
+> - 边界：per-M 索引只在 `M>1` 的 per-M 模式启用；单线程程序仍是单实例（性能不变）。
+>   去 GIL 仍差：每 M GC 根集合（major 只在主 M）与 channel 锁/原子协议。
+
 ## [0.887] - 2026-11-30
 
 > **P2 第 21 步：per-M 页表失败点精确定位——`chan_check` / `vt_check` 用全局 RC 索引验证

@@ -532,3 +532,15 @@ per-M 隔离堆上线前，需要先量清楚「有多少堆对象在**别的 M*
 
 这三项完成前，页表保持全局单实例；`PYADAMAS_HEAP_PER_M` 默认策略（M>1 开）只覆盖
 堆链/GC 记账/释放路由（已验证安全）。
+### P2 第 22 步进展（0.888）：共享对象表 + 每 M 索引
+
+- 共享索引：channel / vthread 句柄（`pad=PA_SHARED_PAD`）进全局表；`rc_index_put/del` 按 pad 选表，
+  `rc_index_has` 先查本 M 再查共享表（has 的入参可能非法，不能解引用）。
+- 效果：`chan_check` / `vt_check` 的 `pa_unknown_is_heap` 从任意 M 都能命中 → 隔离语料 M=3/8
+  不再报 `send() expects a channel`，首次得到正确结果 960000；`mn_stress` M=8 也正确。
+- 验证：隔离 M=1/3/8 = 960000；mn M=1/8 一致；cross-M 用例正确；
+  `checkall --quick` 全 PASS（suite 189-0、difftest 128-0）。
+- 全量 ASan：629 ran ok；7 个 **ASan-only 既有 OUTPUT DIFF**（float 累加 487/488、tarfile 361/363/364、
+  async_cancel、stdlib_c）——用改动前 runtime 复现 487 同样 DIFF，确认与本次改动无关；无 ASan 报告。
+- 下一关（去 GIL 前）：① major GC 只在主 M 做、每 M 根集合划清；② channel 队列的锁/原子协议
+  （当前靠 GIL 串行）。

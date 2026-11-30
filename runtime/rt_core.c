@@ -375,6 +375,12 @@ typedef struct PaHeap {
        挂到 owner M 的队列里，由 owner 在下一次分配时走正常释放路径（链完整性）。 */
     PyAdamasRc* pend_free[8192];
     int pend_len;
+    /* 0.885b：RC 索引页表 / leaf 页表按 M（配合跨 M 路由重测）。 */
+    struct PyAdamasLeafPage* leaf_page_tab[LEAF_BUCKETS];
+    struct RcPageEnt* rc_page_tab;
+    size_t rc_page_cap;
+    size_t rc_page_fill;
+    size_t rc_page_live;
 } PaHeap;
 
 static PaHeap g_heaps[16] = { { .young_threshold = PYADAMAS_GC_THRESHOLD,
@@ -467,8 +473,23 @@ void pa_heap_drain_all(void) {
 #define heap_head (pa_heap()->heap_head)
 #define gc_work_buf (pa_heap()->gc_work_buf)
 #define gc_work_buf_cap (pa_heap()->gc_work_buf_cap)
-/* 0.882 负结果：页表/leaf 表**不能**按 M 分离（跨 M 引用经共享全局/静态串时
-   会查不到对象），保持全局单实例；等跨 M heap-id 路由落地后再下沉。 */
+/* 0.888：共享对象表（P2 第 22 步）。channel/vthread 句柄等跨 M 对象放这里，
+   任意 M 都能通过「先本 M 后共享」的双层查询看到（详见 rc_index_*）。 */
+#define PA_SHARED_PAD 0xFFFF
+static struct PyAdamasLeafPage* g_shared_leaf_page_tab[LEAF_BUCKETS];
+static struct RcPageEnt* g_shared_rc_page_tab;
+static size_t g_shared_rc_page_cap;
+static size_t g_shared_rc_page_fill;
+static size_t g_shared_rc_page_live;
+/* 索引内部操作时临时选择的表：0=本 M，1=共享。 */
+static int idx_ctx_shared;
+
+#define leaf_page_tab (*(idx_ctx_shared ? &g_shared_leaf_page_tab : &pa_heap()->leaf_page_tab))
+#define rc_page_tab (*(idx_ctx_shared ? &g_shared_rc_page_tab : &pa_heap()->rc_page_tab))
+#define rc_page_cap (*(idx_ctx_shared ? &g_shared_rc_page_cap : &pa_heap()->rc_page_cap))
+#define rc_page_fill (*(idx_ctx_shared ? &g_shared_rc_page_fill : &pa_heap()->rc_page_fill))
+#define rc_page_live (*(idx_ctx_shared ? &g_shared_rc_page_live : &pa_heap()->rc_page_live))
+/* 0.885b 实验：页表/leaf 表按 M 分离（配合 0.884 跨 M 释放路由重测）。 */
 
 /* 收集阶段：非 0 时 pa_rc_dec 只调整集合内对象的计数，不直接释放。 */
 #define GC_PHASE_NONE 0
@@ -1143,6 +1164,38 @@ static void list_inline4_pool_put(PyAdamasRc* h) {
     pa_list_inline4_pool_count++;
 }
 
+static void rc_index_put_ctx(PyAdamasRc* h);
+static void rc_index_del_ctx(PyAdamasRc* h);
+static int rc_index_has_ctx(PyAdamasRc* h);
+
+/* 0.888：索引访问的表选择——put/del 按对象 pad（共享对象进共享表），
+   has 先查本 M、miss 再查共享表（has 的入参可能不是合法对象，不能解引用）。 */
+void rc_index_put(PyAdamasRc* h) {
+    if (!pa_heap_per_m_fast) { rc_index_put_ctx(h); return; }
+    int saved = idx_ctx_shared;
+    idx_ctx_shared = (h->pad == PA_SHARED_PAD);
+    rc_index_put_ctx(h);
+    idx_ctx_shared = saved;
+}
+
+void rc_index_del(PyAdamasRc* h) {
+    if (!pa_heap_per_m_fast) { rc_index_del_ctx(h); return; }
+    int saved = idx_ctx_shared;
+    idx_ctx_shared = (h->pad == PA_SHARED_PAD);
+    rc_index_del_ctx(h);
+    idx_ctx_shared = saved;
+}
+
+int rc_index_has(PyAdamasRc* h) {
+    if (!pa_heap_per_m_fast) return rc_index_has_ctx(h);
+    int saved = idx_ctx_shared;
+    idx_ctx_shared = 0;
+    int r = rc_index_has_ctx(h);
+    if (!r) { idx_ctx_shared = 1; r = rc_index_has_ctx(h); }
+    idx_ctx_shared = saved;
+    return r;
+}
+
 /* 索引叶子的「归零释放」：普通 RC 路径走 dec_slow 的 rc==0 分支，
    收集期（容器交出引用）走这里。口径与 dec_slow 一致 ——
    撤销索引成员资格 → dtor → freelist 回收。 */
@@ -1293,7 +1346,7 @@ typedef struct PyAdamasLeafPage {
     uint64_t bits[LEAF_PAGE_WORDS];     /* 16 字节槽位图 */
 } PyAdamasLeafPage;
 
-static PyAdamasLeafPage* leaf_page_tab[LEAF_BUCKETS];
+/* 0.885b：leaf_page_tab 在 PaHeap。 */
 static __thread PyAdamasLeafPage* leaf_page_cache;
 static __thread int leaf_page_cache_count;
 
@@ -1451,10 +1504,7 @@ typedef struct RcPageEnt {
     uint64_t bits[LEAF_PAGE_WORDS];  /* 16 字节槽位图（256 位） */
 } RcPageEnt;
 
-static RcPageEnt* rc_page_tab;
-static size_t rc_page_cap;   /* 2 的幂 */
-static size_t rc_page_fill;  /* 非空槽（活 + 墓碑） */
-static size_t rc_page_live;  /* 活页数 */
+/* 0.885b：rc_page_tab/cap/fill/live 在 PaHeap。 */
 
 static inline size_t rc_page_slot(uintptr_t base) {
     uint64_t x = (uint64_t)(base >> LEAF_PAGE_SHIFT);
@@ -1734,7 +1784,7 @@ static void rc_hash_put(PyAdamasRc* h) {
     }
 }
 
-void rc_index_put(PyAdamasRc* h) {
+static void rc_index_put_ctx(PyAdamasRc* h) {
     if (rc_index_off || rc_index_readonly) return;
     if (rc_istats_on) {
         ist_put++;
@@ -1786,7 +1836,7 @@ static void rc_hash_del(PyAdamasRc* h) {
     }
 }
 
-void rc_index_del(PyAdamasRc* h) {
+static void rc_index_del_ctx(PyAdamasRc* h) {
     if (rc_index_off || rc_index_readonly) return;
     if (rc_istats_on) ist_del++;
     if (rc_index_bitmap) {
@@ -1827,7 +1877,7 @@ static int rc_hash_has(PyAdamasRc* h) {
     return 0;
 }
 
-int rc_index_has(PyAdamasRc* h) {
+static int rc_index_has_ctx(PyAdamasRc* h) {
     if (rc_index_off) return 0;
     // RC_TOMB 是墓碑哨兵（(PyAdamasRc*)-1）。unknown 值 v 减去 32 字节头后
     // 可能正好等于它（v == 31），探测时不能把墓碑当成命中。
@@ -2212,8 +2262,10 @@ static void* rc_alloc_core(int64_t size, void (*dtor)(void*), void (*release)(vo
     // 新增池化分配点必须维持「同池同 dtor/release/kind」不变量。
     h->rc = 1;
     // 0.883：owner M **总是**记录（跨 M 引用路由的前置：free/查询要按 owner 路由）；
-    // 0.865 的统计开关只控制计数，不再决定是否记录 owner。
-    h->pad = (uint16_t)pa_cur_m;
+    // 0.888：channel/vthread 句柄等跨 M 对象标记为「共享」，索引进共享表。
+    h->pad = (kind == PYADAMAS_RC_OBJ_CHAN || kind == PYADAMAS_RC_OBJ_VT)
+                  ? PA_SHARED_PAD
+                  : (uint16_t)pa_cur_m;
     if (mstat_on < 0) mstat_on = getenv("PYADAMAS_VT_STATS") ? 1 : 0;
     if (mstat_on) mstat_alloc_n[mstat_slot()]++;
     if (untracked) {
@@ -2406,6 +2458,7 @@ void pa_rc_dec_slow(void* p) {
     // 0.884：per-M 模式下，外来 M 释放最后一个引用时不本地释放——对象还在 owner M 的
     // 堆链上，本地 unlink 会破坏链头；挂到 owner 的延迟释放队列，由 owner 正常释放。
     if (__builtin_expect(pa_heap_per_m_fast && h->rc == 1 &&
+                         h->pad != PA_SHARED_PAD &&
                          (int)h->pad != (int)pa_cur_m, 0)) {
         pa_heap_route_free(h);
         return;
@@ -4423,6 +4476,21 @@ void pa_gc_shutdown(void) {
         free(h);
     }
     float_box_pool_count = 0;
+    // 0.888：per-M 模式下清理所有 M 的索引页表与共享表（atexit 只清当前 M）。
+    if (pa_heap_per_m_fast) {
+        int64_t saved = pa_cur_m;
+        for (int m = 0; m < 16; ++m) {
+            pa_cur_m = m;
+            leaf_index_shutdown();
+            rc_page_shutdown();
+        }
+        int csaved = idx_ctx_shared;
+        idx_ctx_shared = 1;
+        leaf_index_shutdown();
+        rc_page_shutdown();
+        idx_ctx_shared = csaved;
+        pa_cur_m = saved;
+    }
     // dict 池也要清空（头块和寄存的缓冲都是裸 malloc，必须 free）。
     for (int i = 0; i < dict_pool_count; ++i) {
         free(dict_pool[i].entries);
