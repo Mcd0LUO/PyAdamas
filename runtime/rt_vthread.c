@@ -218,8 +218,11 @@ static void gil_ensure(void) {
 static PaVt* vt_root_vt;        /* M0 的 root vthread：只能由 M0 执行 */
 static PaVt* vt_all;             /* 全部存活 VT（intrusive，GC 扫描入口） */
 int pa_vt_only_root_alive(void) {
+    /* 0.892：必须等非 root VT **从 vt_all 摘除**（vt_destroy 完成栈退役/dec）后才允许 GC——
+       只看 state==DEAD 不够：worker 调度器还在销毁 DEAD VT 时与主 M 的 GC 并发就"'"'
+       会踩到正在释放的堆对象/栈。 */
     for (PaVt* v = vt_all; v; v = v->all_next)
-        if (v != vt_root_vt && v->state != VT_DEAD) return 0;
+        if (v != vt_root_vt) return 0;
     return 1;
 }
 static int64_t vt_next_id;

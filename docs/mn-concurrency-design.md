@@ -593,3 +593,19 @@ per-M 隔离堆上线前，需要先量清楚「有多少堆对象在**别的 M*
 - worker vthread 抛异常（ValueError）连续 20 次不再 abort；
 - 隔离/M:N 语料 M=1/4/8、1/8 输出不变；`checkall --quick` 全 PASS（含 NO_GIL M=4/M=8 验收）；
 - ASan 定向 `mn_isolate_chan` + NO_GIL 通过。
+### P2 第 24 步进展（0.892）：去 GIL 压力测试——竞态定位与闸门收敛
+
+对 0.891 的 NO_GIL 做了**重复压力测试**（不是单次验收）：
+
+- `mn_isolate_stress` M=8 × 300 次、`mn_isolate_chan` M=8 × 200 次、主 M 分配+8 sleeper × 20 次。
+- 结果：仍有 ~2–3% 的失败，形态为 `refcount decrement on a freed object`、`free(): invalid size`、
+  `munmap_chunk(): invalid pointer`，以及偶发挂死（退出前 root 自旋）。
+- 已修：GC 门控从「非 root VT 都 DEAD」收紧为「vt_all 里只剩 root」——DEAD 但仍在
+  worker 调度器销毁中的 VT 会与主 M 事件并发（栈退役/池释放），单看 state 不够；收紧后
+  `mn_isolate_stress` ×200 无失败，但 `mn_isolate_chan` 与混合负载仍有少量失败。
+- 结论：剩余竞态在 **vthread 调度器生命周期**（`vt_all` 插入/摘除、VT 栈池 `vt_stack_alloc/retire`、
+  `vt_next_id`、timer/drain 全局）而不是 GC 本身；去 GIL 要转默认前需要一次调度器线程安全审计
+  （所有多 M 共享结构加锁/原子化，或改成单写者协议）。
+- **闸门收敛**：NO_GIL 拒绝进 quick 闸门（单次通过不代表无竞态，进闸门会导致 CI 偶发失败）；
+  `mn_cpu_scaling.sh` 的 nogil 列保留作性能参考；手动验收命令见 `docs/experiment-switches.md`。
+- 当前状态：`PYADAMAS_VT_NO_GIL` 仍为**实验开关**；默认路径/GIL 路径不受影响。

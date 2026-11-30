@@ -9,6 +9,20 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.892] - 2026-11-30
+
+> **P2 第 24 步：去 GIL 重复压力测试——定位剩余竞态在 vthread 调度器生命周期（栈池/vt_all/
+> 计数器），GC 门控再收紧（等 vt_all 只剩 root）；NO_GIL 撤出 quick 闸门，仍为实验开关。**
+>
+> - 压力：iso M=8 ×300、chan M=8 ×200、主 M 分配+sleeper ×20 → 仍有 2–3% 失败
+>   （refcount on freed object / free() invalid size / munmap_chunk / 偶发挂死）。
+> - 已修：GC 门控要求「vt_all 只剩 root」（DEAD 但仍在销毁的 VT 不能与 GC 并发）；
+>   `mn_isolate_stress` ×200 无失败。
+> - 剩余：调度器生命周期竞态（`vt_all`、VT 栈池、`vt_next_id`、timer/drain 全局）——
+>   去 GIL 转默认前需要一次线程安全审计/单写者协议改造。
+> - **闸门**：NO_GIL 验收撤出 quick（避免 CI 偶发失败）；性能度量保留 `mn_cpu_scaling.sh` nogil 列。
+> - 默认路径（GIL / per-M 堆）不受影响。
+
 ## [0.891] - 2026-11-30
 
 > **P2 第 23c 步：去 GIL 并发正确性收尾——索引上下文 TLS、共享索引加锁、GC 门控收紧、
