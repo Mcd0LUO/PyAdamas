@@ -363,6 +363,17 @@ private:
     // M4（0.910）：lambda 按期望函数类型做参数推断（Callable 标注/已知形参）。
     TypePtr expected_lambda_ty_;
     TypePtr expr_expected(Expr* e, TypePtr want);
+    // M4（0.913）：导入函数/方法形参是 Func 时，实参位置的无标注 lambda 定义
+    // 先延迟检查，等调用点拿到期望签名后再按具体形参类型检查（不依赖脱糖期
+    // 能否看到被调签名）。
+    std::unordered_map<std::string, FunctionDef*> synthetic_lambdas_;
+    std::unordered_map<std::string, Scope*> synthetic_lambda_scopes_;
+    std::unordered_map<std::string, ClassInfo*> synthetic_lambda_classes_;
+    std::unordered_map<std::string, bool> synthetic_lambda_clean_;
+    std::unordered_map<std::string, bool> synthetic_lambda_rechecked_;
+    bool is_synthetic_lambda(const std::string& name) const;
+    ExprPtr type_to_annotation(TypePtr t);
+    void retype_synthetic_lambda(const std::string& name, const FuncInfoPtr& want);
 
     TypePtr parse_annotation_impl(Expr* e, int line, int depth);
 

@@ -45,7 +45,20 @@ static bool return_slot_mismatch(const TypePtr& want, const TypePtr& actual, int
     return false;
 }
 
-void TypeChecker::funcdef(FunctionDef& f) { funcdef_impl(f, nullptr); }
+void TypeChecker::funcdef(FunctionDef& f) {
+    const bool synth = is_synthetic_lambda(f.name);
+    const size_t diags_before = diags_.size();
+    funcdef_impl(f, nullptr);
+    // M4（0.913）：合成 lambda 正常检查（保持原有推断语义），同时登记它的
+    // 定义作用域与「首次检查没有诊断」这一事实：导入函数实参位置拿到期望
+    // Func 签名时，如果形参还是 unknown，就在这里按具体类型重查一次。
+    if (synth) {
+        synthetic_lambdas_[f.name] = &f;
+        synthetic_lambda_scopes_[f.name] = cur_;
+        synthetic_lambda_classes_[f.name] = cur_class_;
+        synthetic_lambda_clean_[f.name] = (diags_.size() == diags_before);
+    }
+}
 
 bool TypeChecker::reserve_imported_method_slots(const ClassInfo* cls, int line, int col) {
     bool ok = true;

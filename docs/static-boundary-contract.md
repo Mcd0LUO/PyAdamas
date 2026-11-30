@@ -239,3 +239,21 @@
 - 类字段是容器时同样生效：`fs: list[func(int) -> int]` + `self.fs = [lambda x: ..., ...]`。
 - 实测生成的二进制里 `pa_dyn_resolve_site` / `pa_dyn_unbox_f64` 计数为 0（纯静态调用）。
 - 新增 `tests/run/func_type_field.py`（输出 5 / 22）。
+
+### 0.913 进度（M4 第四步）：导入函数/方法实参位置的 lambda 推断
+
+**问题**：脱糖发生在类型检查之前，`apply(lambda x: x + 1, 3)` 里如果 `apply` 来自别的模块，
+脱糖看不到它的 `Callable[[int], int]` 形参标注，lambda 形参会停在 unknown，并报
+`got 'func(unknown) -> unknown'`。
+
+**实现（调用点重查，不改既有推断语义）**：
+
+- 合成 lambda 先按原行为在定义点检查（保留原有单态回填/推断行为），同时登记其定义作用域与
+  「首次检查无诊断」；
+- 调用点 `check_args` 拿到期望 Func 签名时，若该 lambda 形参仍是 unknown：把形参类型反向写成
+  注解 AST（`int`/`float`/`list[...]`/`Callable[...]` 等），清掉旧签名缓存与符号后按具体类型
+  **重查一次**函数体；首次检查有诊断的 lambda 不重查（避免重复报错）；
+- 调用点拿到具体签名后不再重查。
+
+**覆盖**：导入函数实参、导入类方法实参、内置高阶函数（如 `sorted(..., key=lambda ...)`）里的 lambda。
+新增跨模块用例 `tests/modules/xmod_callback_import_lambda`（20 / 6 / 1.5 2.5 / 18）。

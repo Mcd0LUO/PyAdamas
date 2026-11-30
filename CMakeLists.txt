@@ -55,6 +55,7 @@ set(PYADAMAS_SOURCES
             src/syntax/expr_fstring.cpp
   src/syntax/match.cpp
   src/typecheck/typecheck.cpp
+  src/typecheck/lambda_defer.cpp
             src/typecheck/typecheck_decls.cpp
             src/typecheck/typecheck_sig.cpp
   src/typecheck/literal.cpp

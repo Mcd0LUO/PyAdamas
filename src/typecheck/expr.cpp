@@ -35,6 +35,11 @@ TypePtr TypeChecker::expr(Expr& e) {
     // float… 等）先给出期望类型，lambda 用它推断形参/返回类型。
     TypePtr TypeChecker::expr_expected(Expr* e, TypePtr want) {
         if (!e) return t_unknown();
+        if (want && want->kind == TyKind::Func && want->fn && e->kind == ExprKind::Name) {
+            auto& nm = static_cast<Name&>(*e);
+            if (synthetic_lambdas_.count(nm.id) && !synthetic_lambda_rechecked_.count(nm.id))
+                retype_synthetic_lambda(nm.id, want->fn);
+        }
         if (want && want->kind == TyKind::Func && want->fn && e->kind == ExprKind::Lambda) {
             expected_lambda_ty_ = want;
             TypePtr t = expr(*e);
