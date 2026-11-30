@@ -178,3 +178,9 @@
 - 类元数据名字表 + 模块注册表 + 运行期 MRO 解析（`pa_dyn_lookup`/`pa_dyn_lookup_slot`）；
 - 单元测试 `pyadamas_dyn_meta`；e2e 注册验证（PYADAMAS_DEBUG_DYN=1）。
 - 下一步：调用点 inline cache（单态缓存 + 多态回退）与 unknown 接收者方法调用的 lowering。
+
+### M3 中间层（0.874）
+
+- 单态 inline cache（`pa_dyn_slot_cached`/`pa_dyn_fn_cached`）+ ctest 覆盖；
+- 动态调用 lowering 设计定稿：`DynResolveSite` + 统一调用约定 + per-method 动态入口包装器 +
+  名字表可调用性标记（argc/float → 运行期 TypeError）。见 docs/m3-dynamic-call-plan.md。

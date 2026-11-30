@@ -50,6 +50,22 @@ int main(void) {
     assert(pa_dyn_slot_in_vtable(der_vt, "nope") == -1);
     assert(pa_dyn_slot_in_vtable(NULL, "get") == -1);
 
+
+    // 0.874：inline cache —— 单态命中、类变化时重新解析。
+    static int64_t cache[2];
+    assert(pa_dyn_slot_cached(cache, base_vt, "get") == 0);
+    assert(cache[0] == 0x1111 && cache[1] == 0);
+    // 命中：即使把注册表弄脏也不该再查（结果来自缓存）。
+    assert(pa_dyn_slot_cached(cache, base_vt, "get") == 0);
+    // 换类：缓存覆盖成派生类。
+    assert(pa_dyn_slot_cached(cache, der_vt, "get2") == 0);
+    assert(cache[0] == 0x2222);
+    // 未知名字不污染缓存。
+    static int64_t cache2[2];
+    assert(pa_dyn_slot_cached(cache2, der_vt, "nope") == -1);
+    assert(cache2[0] == 0 && cache2[1] == 0);
+    assert(pa_dyn_fn_cached(cache2, base_vt, "get") == (void*)(uintptr_t)0xAAAA);
+
     printf("dyn_meta ok\n");
     return 0;
 }

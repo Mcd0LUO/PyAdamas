@@ -64,6 +64,33 @@ int64_t pa_dyn_slot_in_vtable(int64_t* vt, const char* name) {
     return lookup_slot_in(vt, name);
 }
 
+// ── 调用点 inline cache（0.874）─────────────────────────────────
+//
+// codegen 为每个动态调用点发 2 个字的 .bss 槽：cache[0] = 稳定类 id（0 = 空），
+// cache[1] = 解析到的槽号。单态命中直接返回；类不同则重新解析并覆盖。
+// 名称在同一个调用点固定，所以缓存只需按类 id 区分。
+int64_t pa_dyn_slot_cached(int64_t* cache, int64_t* vt, const char* name) {
+    if (!cache || !vt || !name) return -1;
+    const int64_t cid = (vt - 10)[8];
+    if (cid != 0 && cache[0] == cid) return cache[1];
+    int64_t slot = lookup_slot_in(vt, name);
+    if (slot >= 0) {
+        cache[0] = cid;
+        cache[1] = slot;
+    }
+    if (getenv("PYADAMAS_DEBUG_DYN"))
+        fprintf(stderr, "[dyn] cached %s cid=%lld slot=%lld\n", name, (long long)cid,
+                (long long)slot);
+    return slot;
+}
+
+// 同上，直接返回方法实现指针。
+void* pa_dyn_fn_cached(int64_t* cache, int64_t* vt, const char* name) {
+    int64_t slot = pa_dyn_slot_cached(cache, vt, name);
+    if (slot < 0) return NULL;
+    return (void*)(uintptr_t)vt[slot];
+}
+
 // 返回槽号；不是实例/找不到返回 -1。
 int64_t pa_dyn_lookup_slot(void* obj, const char* name) {
     if (!obj || !name) return -1;

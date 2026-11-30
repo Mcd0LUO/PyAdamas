@@ -9,6 +9,21 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.874] - 2026-11-30
+
+> **M3 中间层：单态 inline cache（运行期 + 单元测试）+ 动态调用 lowering 的落地设计
+> `docs/m3-dynamic-call-plan.md`（动态入口包装器、可调用性标记、运行期类型检查）。**
+>
+> - `runtime/rt_dyn.c` 新增 `pa_dyn_slot_cached` / `pa_dyn_fn_cached`：调用点 2 字缓存
+>   `{稳定类 id, 槽}`，同 id 命中直接返回，类变化重新解析并覆盖（语义正确，多态场景退化为
+>   每次解析）；未知名字不污染缓存。
+> - 单元测试扩展：单态命中、缓存字段正确、换类覆盖、未知名字不落缓存、`pa_dyn_fn_cached`
+>   返回方法指针；`ctest -R dyn_meta` 通过。
+> - 设计文档：动态调用点的 IR 形状（`DynResolveSite` + 复用统一调用约定）、per-method
+>   动态入口包装器（float 装箱/解盒、正常帧与 CFI）、名字表条目扩展与运行期可调用性校验
+>   （argc 范围、float 不安全位 → 抛 TypeError 而不是静默错值）、多态 cache 后续计划。
+> - 验证：`checkall --quick` 全 PASS（suite 182-0、difftest 122-0，总 1:17.65 口径不变）。
+
 ## [0.873] - 2026-11-30
 
 > **M3 第一步：动态分派数据层——每个类发「方法名 → 槽」表，模块初始化时注册
