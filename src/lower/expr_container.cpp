@@ -225,6 +225,11 @@ VReg Lowerer::lower_subscript(Subscript& s) {
             c.i < static_cast<int64_t>(ot->sub.size()))
             static_idx_ok = true;
     }
+    // 0.923（nanbox）：下标是 unknown 时先归一成 int（tagged int 必须解码，
+    // 否则运行期把 0xFFF9... 当场负数/越界）。legacy 模式下 coerce 对
+    // unknown→int 是直通，不发指令、IR 不变。
+    TypePtr ity = tc_.type_of(s.slice.get());
+    if (ity && ity->kind == TyKind::Unknown) idx = coerce(idx, ity, t_int());
     in.op = static_idx_ok ? IrOp::IndexLoadUnchecked : IrOp::IndexLoad;
     in.a = obj;
     in.b = idx;

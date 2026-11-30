@@ -268,3 +268,15 @@ Any 域算术/打印全部正确。**nanbox 全量套件从 376/636 → 592/636�
 2. 修 `any_callback_float_ret`（unknown→float 返回值路径）；
 3. 清容器/异常/动态属性残余；
 4. 再开 type_tags（tag 通道与 nanbox 编码统一）→ 目标 636/636；之后阶段 3（float-raw、删盒、删 TLS 协议）。
+
+### 0.923 阶段 2b：unknown 下标归一 + 剩余 51 个失败盘点
+
+- `lower_subscript` 的通用 IndexLoad 路径：下标静态类型是 unknown 时先 `coerce(idx, unknown, int)`
+  （nanbox 下会发 `pa_any_to_i64` 解码 tagged int；legacy 下 coerce 直通、IR 不变）；
+- 效果：nanbox 全量套件 **596/636**（0.922 为 592/636）；textwrap 的 `_split_hyph` 正确，
+  `['the',' ','quick',...]` 切块恢复；
+- 仍失败 51 个，其中 textwrap 继续在 `_dedent` 的 `l1[i]` 崩（`mov 0x10(%rdi)` 按 **list** 布局读 str）：
+  说明 nanbox 模式下有路径让后端把 str 下标当 list IndexLoad 发射（容器静态类型/下标判定需继续查），
+  另有约 13 个 type_tags 特性用例（nanbox 关 tag ABI，按设计预期失败）与约 37 个容器/异常/动态属性边界。
+
+**默认路径**：checkall --quick 全 PASS（suite 199-0、difftest 137-0、check_size/win64/avx512/mn_skeleton）。

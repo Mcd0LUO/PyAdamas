@@ -9,6 +9,16 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.923] - 2026-11-30
+
+> **NaN-boxing 2b：unknown 下标在 IndexLoad 前归一成 int（nanbox 解码 tagged int），
+> nanbox 套件 592→596/636；textwrap 切块恢复；剩余 51 个失败已盘点。**
+>
+> - `lower_subscript` 通用路径：unknown 下标 coerce 到 int（legacy 直通、IR 不变）；
+> - 仍失败 51：约 13 个 type_tags 特性用例（按设计预期）+ textwrap `_dedent` 的 str 下标被按 list
+>   IndexLoad 发射（新线索）+ 约 37 个容器/异常/动态属性边界；
+> - 默认路径：checkall --quick 全 PASS（suite 199-0、difftest 137-0）。
+
 ## [0.922] - 2026-11-30
 
 > **NaN-boxing 2b：int-tag-only 路线——只给 int 打 tag（float/指针保持 legacy），
