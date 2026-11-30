@@ -881,3 +881,17 @@ numpy 端到端正常。
 **已知限制**：`sleep_ms` 在 M=2/4 出现 113–114ms（预期 ~63ms）——疑似 sleep 定时器在单 M 上
 出现两轮 50ms 串行等待（timer 唤醒/重入队路径），列为下一步优化；非隔离共享可变容器仍属违约
 （数据竞争），隔离语义是契约。
+### P2 第 36 步进展（0.905）：sleep 定时器空闲等待修复——同 M 多 sleeper 不再串成两轮
+
+**现象**：8 个 `sleep(50)` vthread（n=4/8/16）在 M=2/4/8 实测 ~120ms（M=1 为 ~65ms），即同一 M 上
+第 2 个及以后的 sleeper 被推迟一整轮 50ms。
+
+**根因**：worker M 空闲且本 M 有 timer 时走 `nanosleep(到最早 timer 的剩余时间)`；而别的 M 可能在这期间
+`rq_push` 新 vthread 到本 M 队列（spawn/唤醒），`nanosleep` 收不到 `vt_q_cond` 的 broadcast，必须等 timer
+到期才会重新检查队列 → 新入队的 sleeper 白等一个周期。
+
+**修法**：空闲分支的 timer 等待改为在 `vt_q_cond` 上带 deadline 的 `pthread_cond_timedwait`（deadline =
+最早 timer），新工作入队 broadcast 立刻唤醒；GIL 模式/M=1 行为不变。
+
+**验证**：`sleep(50)` × n（n=2/4/8/16）在 M=1/2/4/8 全部 ~65–77ms（修前 n≥4 时 M=2/4/8 为 120–126ms）；
+`mn_cpu_scaling.sh` 的 sleep_ms 列 M=1/2/4/8 = 58/66/66/65（修前 56/114/114/69）。

@@ -880,7 +880,23 @@ static void vt_sched_loop(void) {
                 for (PaVt* t = vt_timers; t; t = t->wait_next)
                     if (t->wake_ms < earliest) earliest = t->wake_ms;
                 int64_t w = earliest > now ? earliest - now : 0;
-                if (w > 1) { struct timespec ts; ts.tv_sec = (time_t)(w / 1000); ts.tv_nsec = (long)(w % 1000) * 1000000L; nanosleep(&ts, NULL); }
+                /* 0.905：不能只 nanosleep 到最早的 timer —— 别的 M 可能在这期间
+                   rq_push 新 vthread 到本 M 的队列（spawn/唤醒），nanosleep 期间
+                   收不到 broadcast，要等 timer 到期才处理，表现为「同一 M 上
+                   第 2 个 sleep vthread 被推迟一整轮」（n=4/M=2 实测 120ms）。
+                   改成在 vt_q_cond 上带 deadline 等待：新工作入队立刻唤醒。 */
+                if (w > 0) {
+                    struct timespec ts;
+                    clock_gettime(CLOCK_REALTIME, &ts);
+                    ts.tv_sec += (time_t)(w / 1000);
+                    ts.tv_nsec += (long)(w % 1000) * 1000000L;
+                    if (ts.tv_nsec >= 1000000000L) { ts.tv_sec += 1; ts.tv_nsec -= 1000000000L; }
+                    pthread_mutex_lock(&vt_q_lock);
+                    PyAdamasList* own = (VTM->id >= 0 && VTM->id < vt_nm) ? vt_m_rq[VTM->id] : NULL;
+                    if (!vt_stop && (!own || own->len == 0))
+                        pthread_cond_timedwait(&vt_q_cond, &vt_q_lock, &ts);
+                    pthread_mutex_unlock(&vt_q_lock);
+                }
             } else if (VTM == &vt_m0 && vt_poll_n > 0) {
                 vt_poll_ready(2);
             } else {

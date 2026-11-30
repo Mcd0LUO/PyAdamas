@@ -9,6 +9,19 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.905] - 2026-11-30
+
+> **sleep 定时器空闲等待修复（同一 M 多 sleeper 不再串成两轮 50ms）+ A2/C1 复核与回归用例。**
+>
+> - 修 timer 空闲分支：`nanosleep` 改为 `vt_q_cond` 带 deadline 的 `cond_timedwait`，新 rq 工作入队立刻唤醒；
+>   sleep 负载 n=4/8/16 在 M=2/4/8 由 120–126ms 降到 ~65–77ms，`sleep_ms` 列 56/114/114/69 → 58/66/66/65。
+> - A2 复核：`Any` / `list[Any]` 容器元素上的方法调用已走动态分派（`take_any`/`take_list` 均 42/7 正确），
+>   新增回归用例 `dyn_method_any_container.py`。
+> - C1/M4 复核：`Callable[[int], int]` 注解在普通 Python 代码可用（参数/变量），跨模块回调按静态签名调用，
+>   新增回归用例 `callable_annotation.py`；实测跨模块回调 100k 次 15–16ms（Any 版 19–20ms，同模块 12–13ms）。
+> - 验证：`checkall --quick` 全 PASS（suite 194-0、difftest 133-0）；全量套件 634 ran ok（仅 7 个既有失败）；
+>   cpu_ms M=1/2/4/8 = 67/53/41/26（M=8 ≈2.58×）。
+
 ## [0.904] - 2026-11-30
 
 > **修 OPEN_BUGS A1（list[float] 经 Any 边界按 int 位模式打印）与 B1（Any→有标注列表赋错类型段错误）：
