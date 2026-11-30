@@ -75,7 +75,8 @@ void AsmGen::gen_make_list(const Inst& in) {
         // in.imm 是容器整体的所有权类别，元素级别要按各自静态类型算：
         //   - imm==0（全非堆）：每个元素都是 0；
         //   - imm==1（全堆）：每个元素都是 1；
-        //   - imm==2（混合/unknown）：逐元素看 vreg_ty，拿不到就退回 2。
+        //   - imm==4（全 float）：float 元素是 4（非堆 double），unknown 退回 2；
+        //   - 其余（混合/unknown）：逐元素看 vreg_ty，拿不到就退回 2。
         for (size_t ai = 0; ai < in.args.size(); ++ai) {
             VReg a = in.args[ai];
             int64_t hk = 2;
@@ -84,7 +85,7 @@ void AsmGen::gen_make_list(const Inst& in) {
             else {
                 TypePtr et = ty_of(a);
                 if (et && et->kind != TyKind::Unknown)
-                    hk = ir_is_heap(et) ? 1 : 0;
+                    hk = et->kind == TyKind::Float ? 4 : (ir_is_heap(et) ? 1 : 0);
             }
             emit2(MOp::kMovq, dst_mop(in.dst), arg_reg_i(0));
             emit2(MOp::kMovq, src_mop(a), arg_reg_i(1));

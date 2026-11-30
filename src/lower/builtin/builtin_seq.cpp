@@ -281,8 +281,10 @@ VReg Lowerer::lower_builtin_seq(const std::string& name, Call& c) {
             // 走注册表是安全的；反过来标的堆类型也一致。历史上这里传的是
             // own_kind(kret) 且列表 append 之后没有 take，堆键每轮被
             // 双重释放（N18：sorted(key=返回 str) 规模化 rc 崩）。
+            // A1（0.903）：键表种类必须与写入点的 heap 参数（heap_arg 4）一致，
+            // 否则 float 键会把键表降级成 kind2、销毁时对 double 位模式做探针。
             VReg keys = call_runtime(RtFn::ListNew, mk_list(kret),
-                                      {const_int(0), const_int(own_kind(kret))});
+                                      {const_int(0), const_int(list_kind_filled(mk_list(kret)))});
             push_temp(keys);
 
             // keys = [f(e) for e in vals]

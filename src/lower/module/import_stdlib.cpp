@@ -94,10 +94,16 @@ VReg Lowerer::lower_operator(const std::string& member, Call& c) {
             call_void(raise_rt(RtFn::Raise), {const_str("TypeError"), const_str(msg)});
             return const_none();
         }
-        if (is_set)
+        if (is_set) {
+            // 接收者 unknown：元素域是 unknown，float 值要装箱（同下标写入
+            // 与实参/返回的既有约定），否则裸 double 位模式进容器后被当 int。
+            TypePtr vty = tc_.type_of(c.args[2].get());
+            if ((!t || tk == TyKind::Unknown) && vty && vty->kind == TyKind::Float)
+                v = coerce(v, vty, t_unknown());
             call_void(RtFn::AnySetIndex, {o, k, v});
-        else
+        } else {
             call_void(RtFn::AnyDelIndex, {o, k});
+        }
         return const_none();
     }
     // length_hint(x, default=0)：有 len 的容器取 len；没有 len 时给 default 就返回它，

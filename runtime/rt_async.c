@@ -909,7 +909,10 @@ void* pa_asyncio_gather(PyAdamasList* coros, int64_t result_kind) {
     int64_t n = coros ? coros->len : 0;
     w->children = pa_list_new(n, 1);
     // 结果元素所有权由调用点的静态类型决定：0 裸值 / 1 堆引用 / 2 unknown。
-    if (result_kind < 0 || result_kind > 2) result_kind = 2;
+    // kind4（静态 list[float] 的容器标签）在这里按 0 处理：结果列表只关心
+    // 所有权，float 位模式不能进 unknown 探针路径。
+    if (result_kind == 4) result_kind = 0;
+    else if (result_kind < 0 || result_kind > 2) result_kind = 2;
     w->results = pa_list_new(n, result_kind);
     for (int64_t i = 0; i < n; ++i) {
         int64_t v = coros->data[i];

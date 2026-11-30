@@ -65,11 +65,12 @@ PyAdamasList* pa_list_slice(PyAdamasList* src, int64_t start, int64_t stop, int6
     int64_t count = slice_total(lo, hi, st);
     PyAdamasList* out = pa_list_new(count, src->elem_kind);
     /* 0.303：heap 提示用源的运行期种类（准确），避免 append 的种类维护
-       对 kind0/1 列表逐元素探针。 */
-    int sk = src->elem_kind == 1 ? 1 : (src->elem_kind == 0 ? 0 : 2);
+       对 kind0/1 列表逐元素探针。0.903：kind4（全 float）原样传给 append。 */
+    int sk = list_kind_heap(src->elem_kind);
+    int sow = list_own_kind(src->elem_kind);
     for (int64_t i = lo; st > 0 ? i < hi : i > hi; i += st) {
         int64_t v = src->data[i];
-        pa_own_inc(src->elem_kind, v);
+        if (sow == 1 || sow == 2) pa_own_inc(sow, v);
         pa_list_append(out, v, sk);
     }
     return out;
@@ -197,6 +198,9 @@ void pa_list_slice_assign(PyAdamasList* dst, int64_t start, int64_t stop, int64_
         if (dk == 0) pa_rc_track(dst);
     }
     int kind = (int)dst->elem_kind;
+    /* 元素所有权口径：kind4 与 0 一样没有堆出边（double 不是指针）。 */
+    int own = list_own_kind(kind);
+    int sown = list_own_kind(sk);
     if (st != 1) {
         if (slen != n) {
             char msg[128];
@@ -209,9 +213,9 @@ void pa_list_slice_assign(PyAdamasList* dst, int64_t start, int64_t stop, int64_
             int64_t idx = lo + i * st;
             int64_t v = sv[i];
             int64_t old = dst->data[idx];
-            if (kind != 0) pa_own_inc(sk, v);
+            if (sown != 0) pa_own_inc(sown, v);
             dst->data[idx] = v;
-            pa_own_dec(kind, old);
+            pa_own_dec(own, old);
         }
         free(snap);
         return;
@@ -228,9 +232,9 @@ void pa_list_slice_assign(PyAdamasList* dst, int64_t start, int64_t stop, int64_
         dst->len += delta;
     } else if (delta < 0) {
         // [lo+slen, hi) 的旧元素会被下面的 memmove 覆盖，先释放。
-        if (kind != 0)
+        if (own != 0)
             for (int64_t i = lo + slen; i < hi; ++i)
-                pa_own_dec(kind, dst->data[i]);
+                pa_own_dec(own, dst->data[i]);
         memmove(&dst->data[lo + slen], &dst->data[hi],
                 sizeof(int64_t) * (size_t)(dst->len - hi));
         dst->len += delta;
@@ -238,11 +242,11 @@ void pa_list_slice_assign(PyAdamasList* dst, int64_t start, int64_t stop, int64_
     for (int64_t i = 0; i < slen; ++i) {
         int64_t v = sv[i];
         int64_t old = dst->data[lo + i];
-        if (kind != 0) pa_own_inc(sk, v);
+        if (sown != 0) pa_own_inc(sown, v);
         dst->data[lo + i] = v;
         // 增长时 memmove 会把尾部元素复制到 [hi, hi+delta)，这些副本
         // 没有独立的引用计数；只有原区间 [lo, hi) 的旧元素归本列表所有。
-        if (kind != 0 && (delta <= 0 || lo + i < hi)) pa_own_dec(kind, old);
+        if (own != 0 && (delta <= 0 || lo + i < hi)) pa_own_dec(own, old);
     }
     free(snap);
 }
@@ -255,12 +259,13 @@ void pa_list_slice_del(PyAdamasList* dst, int64_t start, int64_t stop, int64_t s
     slice_bounds(dst->len, start, stop, step, &lo, &hi, &st);
     if (st > 0 ? lo >= hi : lo <= hi) return;  /* 空区间 */
     int kind = (int)dst->elem_kind;
+    int own = list_own_kind(kind);
     int64_t w = 0;
     for (int64_t i = 0; i < dst->len; ++i) {
         int hit = st > 0 ? (i >= lo && i < hi && (i - lo) % st == 0)
                          : (i <= lo && i > hi && (lo - i) % (-st) == 0);
         if (hit) {
-            if (kind != 0) pa_own_dec(kind, dst->data[i]);
+            if (own != 0) pa_own_dec(own, dst->data[i]);
             continue;
         }
         if (w != i) dst->data[w] = dst->data[i];

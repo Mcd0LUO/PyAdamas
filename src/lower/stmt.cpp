@@ -157,7 +157,15 @@ void Lowerer::stmt(Stmt& s) {
             pending_queue_ty_ = nullptr;
             pending_ctor_ty_ = nullptr;
             comp_ctx_node_ = nullptr;
-            assign_to(*a.target, v, want && want->kind != TyKind::Big ? want : vt);
+            // RHS 静态类型是 unknown 时按**源类型**走转换：标注 float 的
+            // 目标要把 unknown 域里的 CPYFLOAT 盒解出来（unknown → float 的
+            // 约定就是盒，见 convert_to / 247_unknown_float_tag）。把标注类型
+            // 当源类型传给 assign_to 会跳过解盒，直接把盒指针存进 float 槽
+            // —— 打印出来是 5e-310 这类位模式垃圾（A1 同族）。
+            TypePtr asty = (vt && vt->kind == TyKind::Unknown)
+                               ? vt
+                               : (want && want->kind != TyKind::Big ? want : vt);
+            assign_to(*a.target, v, asty);
             break;
         }
         case StmtKind::Return: {

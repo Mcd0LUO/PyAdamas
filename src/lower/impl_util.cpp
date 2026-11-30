@@ -100,7 +100,17 @@ int Lowerer::list_kind(const TypePtr& t) {
         return ir_is_heap(e) ? 1 : 0;
     };
     if (!t) return 3;
-    if (t->kind == TyKind::List || t->kind == TyKind::Set || t->kind == TyKind::Dict)
+    // A1（0.903）：静态 list[float] 的容器标签是 4（全 float，非堆 double），
+    // 让 list[float] 经 Any 返回边界后动态 print/repr 仍能按 double 格式化。
+    // 只给 List 打这个标签：Tuple 保持旧的 0/1（元组静态 repr 自带元素类型，
+    // 且 MakeTuple 的两种快路径都按 0/1 判）；
+    // Set/Dict 的元素种类只当所有权用，不能带 4。
+    if (t->kind == TyKind::List) {
+        if (t->sub.empty() || !t->sub[0]) return 3;
+        if (t->sub[0]->kind == TyKind::Float) return 4;
+        return one(t->sub[0]);
+    }
+    if (t->kind == TyKind::Set || t->kind == TyKind::Dict)
         return t->sub.empty() ? 3 : one(t->sub[0]);
     if (t->kind == TyKind::Tuple) {
         if (t->sub.empty()) return 3;

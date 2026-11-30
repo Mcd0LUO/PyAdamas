@@ -56,10 +56,11 @@ PyAdamasDeque* pa_deque_new(int64_t maxlen) {
     return d;
 }
 
-/* 从列表构造：拷贝元素并沿用它的 elem_kind。 */
+/* 从列表构造：拷贝元素并沿用它的 elem_kind（kind4 归一到 0：deque 只认
+   0/1/2 的所有权口径，double 不是堆指针）。 */
 PyAdamasDeque* pa_deque_from_list(PyAdamasList* items, int64_t maxlen) {
     PyAdamasDeque* d = pa_deque_new(maxlen);
-    if (items) d->elem_kind = items->elem_kind;
+    if (items) d->elem_kind = list_own_kind(items->elem_kind);
     pa_deque_extend(d, items);
     return d;
 }
@@ -154,10 +155,11 @@ void pa_deque_clear(PyAdamasDeque* d) {
 /* extend：尾部逐个追加（保持顺序）。 */
 void pa_deque_extend(PyAdamasDeque* d, PyAdamasList* items) {
     if (!items) return;
-    if (items->elem_kind > d->elem_kind) d->elem_kind = items->elem_kind;
+    int ik = list_own_kind(items->elem_kind);
+    if (ik > d->elem_kind) d->elem_kind = ik;
     for (int64_t i = 0; i < items->len; ++i) {
         int64_t v = items->data[i];
-        pa_own_inc(items->elem_kind, v);
+        pa_own_inc(ik, v);
         pa_deque_append(d, v);
     }
 }
@@ -165,10 +167,11 @@ void pa_deque_extend(PyAdamasDeque* d, PyAdamasList* items) {
 /* extendleft：逐个 appendleft，结果是逆序（和 CPython 一致）。 */
 void pa_deque_extendleft(PyAdamasDeque* d, PyAdamasList* items) {
     if (!items) return;
-    if (items->elem_kind > d->elem_kind) d->elem_kind = items->elem_kind;
+    int ik = list_own_kind(items->elem_kind);
+    if (ik > d->elem_kind) d->elem_kind = ik;
     for (int64_t i = 0; i < items->len; ++i) {
         int64_t v = items->data[i];
-        pa_own_inc(items->elem_kind, v);
+        pa_own_inc(ik, v);
         pa_deque_appendleft(d, v);
     }
 }

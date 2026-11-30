@@ -427,22 +427,25 @@ bool version_bounds_affine_loop(IRFunction& fn, int h, const std::vector<char>& 
         VReg off2;
         bool is_store;
     };
-    // 存储值静态所有权种类（与 codegen idx_store_heap_kind 同口径）。
+    // 存储值静态写入种类（与 codegen idx_store_heap_kind 同口径）：
+    // 0 非堆标量 / 1 堆 / 2 unknown / 4 float（非堆 double，A1）。
     auto store_hk = [&](VReg v) -> int {
         TypePtr ct = v < nv ? fn.vreg_ty[v] : nullptr;
+        if (ct && ct->kind == TyKind::Float) return 4;
         if (ir_is_heap(ct)) return 1;
         if (!ct || ct->kind == TyKind::Unknown) return 2;
         return 0;
     };
-    // kind0 证明前提：循环里**每个**存储都是 hk0 标量（否则 kind 可能在
-    // 循环中改变，入口 kind==0 守卫保不住全程）。存储基址槽必须稳定。
+    // kind0 证明前提：循环里**每个**存储都是 hk0/hk4 标量（克隆体的内联
+    // mov/movsd 不改 elem_kind，入口 kind==0 守卫保得住全程；float 走
+    // movsd，不写种类）。存储基址槽必须稳定。
     std::set<int> kind_slots;
     int n_checked_stores = 0;
     for (int b = 0; b < nb; ++b) {
         if (!in_loop(b)) continue;
         for (const auto& in : fn.blocks[static_cast<size_t>(b)].insts) {
             if (in.op != IrOp::IndexStore && in.op != IrOp::IndexStoreUnchecked) continue;
-            if (store_hk(in.c) != 0) return false;
+            if (store_hk(in.c) != 0 && store_hk(in.c) != 4) return false;
             if (in.op == IrOp::IndexStore) ++n_checked_stores;
             VReg base = in.a;
             if (base == kNoReg || base >= nv || ndefs[base] != 1) return false;

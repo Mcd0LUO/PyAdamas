@@ -24,8 +24,11 @@
 
 namespace pyadamas {
 
-// 新值的静态所有权种类：0 非堆 / 1 堆 / 2 unknown。与降级器 own_kind 同口径。
+// 新值的静态写入种类：0 非堆标量 / 1 堆 / 2 unknown / 4 float。
+// 与降级器 write_kind（heap_arg）同口径。4 是「非堆 double」：所有权上同 0，
+// 只有容器的动态 repr 需要区分（A1，0.903）。
 static int idx_store_heap_kind(TypePtr ct) {
+    if (ct && ct->kind == TyKind::Float) return 4;
     if (ir_is_heap(ct)) return 1;
     if (!ct || ct->kind == TyKind::Unknown) return 2;
     return 0;
@@ -85,11 +88,16 @@ void AsmGen::gen_index_store(const Inst& in) {
     line("ud2");
     label(fast);
     if (is_fp(in.c)) {
-        // ── list[float] kind0 快路径（0.298，逐字节保留）──────────
-        // 标量进 kind0：种类不变、无位图、旧值必是标量 —— 不读旧值不释放。
+        // ── list[float] 全 float 快路径（0.298；0.903 A1 起 kind4 也走这条）──
+        // 标量进 kind0/kind4：种类不变、无位图、旧值必是标量 ——
+        // 不读旧值不释放。
         std::string owned = fresh_label("idxsowned");
+        std::string kfast = fresh_label("idxskfast");
         emit_imm(MOp::kCmpq, 0, op_mem(r0, 24));
+        emit_jmp(MOp::kJe, kfast);
+        emit_imm(MOp::kCmpq, 4, op_mem(r0, 24));
         emit_jmp(MOp::kJne, owned);
+        label(kfast);
         emit2(MOp::kMovq, op_mem(r0, 16), sp);
         emit2(MOp::kMovsd, src_mop(in.c), kXmm0);
         emit2(MOp::kMovsd, kXmm0, op_mem(sp, r1, 8));
@@ -150,9 +158,12 @@ void AsmGen::gen_index_store(const Inst& in) {
     }
     if (hk != 2) {
         // kind2：读旧值、写新值、按新值堆性更新位图（有位图时）。
+        // A1：kind4（全 float）也落在这里（kr>=2 的分支），必须交给运行时
+        // 降级/维护种类 —— 内联 k23 路径按 kind2 处理，会把 int 写进 kind4
+        // 列表而不改种类，动态打印时 int 被当 double 位模式（静默错值）。
         label(k23);
         emit_imm(MOp::kCmpq, 3, kr);
-        emit_jmp(MOp::kJe, slow);
+        emit_jmp(MOp::kJae, slow);
         emit2(MOp::kMovq, op_mem(r0, 16), sp);
         emit2(MOp::kMovq, op_mem(sp, r1, 8), sv);
         emit2(MOp::kMovq, src_mop(in.c), nv);
@@ -209,7 +220,10 @@ void AsmGen::gen_index_store_unchecked(const Inst& in) {
     // 纯 mov：无 kind 检查、无旧值读（kind0 旧值必是标量，无 RC）、无 call
     // ——块内临时值因此不再被冷路径 call 迫使溢出（matmul 内循环实测）。
     // 降级器发的 unchecked 存储 imm 恒 0，不走这里（flag-off 逐字节不变）。
-    if (in.imm == 1 && hk == 0) {
+    // hk==4（float）与 hk==0 同形：inline movsd 不改 kind，循环入口已证
+    // kind==0（A1 前 list[float] 就是 kind0，0.903 起静态字面量变 kind4 后
+    // 这条克隆快路径的守卫会先失败、走原路径，不会被误用）。
+    if (in.imm == 1 && (hk == 0 || hk == 4)) {
         emit2(MOp::kMovq, src_mop(in.a), r0);
         emit2(MOp::kMovq, src_mop(in.b), r1);
         emit2(MOp::kMovq, op_mem(r0, 16), sp);
@@ -231,8 +245,12 @@ void AsmGen::gen_index_store_unchecked(const Inst& in) {
     emit2(MOp::kMovq, src_mop(in.b), r1);
     if (is_fp(in.c)) {
         std::string owned = fresh_label("idxuowned");
+        std::string kfast = fresh_label("idxukfast");
         emit_imm(MOp::kCmpq, 0, op_mem(r0, 24));
+        emit_jmp(MOp::kJe, kfast);
+        emit_imm(MOp::kCmpq, 4, op_mem(r0, 24));
         emit_jmp(MOp::kJne, owned);
+        label(kfast);
         emit2(MOp::kMovq, op_mem(r0, 16), sp);
         emit2(MOp::kMovsd, src_mop(in.c), kXmm0);
         emit2(MOp::kMovsd, kXmm0, op_mem(sp, r1, 8));
@@ -270,7 +288,7 @@ void AsmGen::gen_index_store_unchecked(const Inst& in) {
     if (hk != 2) {
         label(k23);
         emit_imm(MOp::kCmpq, 3, kr);
-        emit_jmp(MOp::kJe, slow);
+        emit_jmp(MOp::kJae, slow);  /* A1：kind4 也交运行时（同 gen_index_store） */
         emit2(MOp::kMovq, op_mem(r0, 16), sp);
         emit2(MOp::kMovq, op_mem(sp, r1, 8), sv);
         emit2(MOp::kMovq, src_mop(in.c), nv);

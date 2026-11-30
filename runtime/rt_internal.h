@@ -278,13 +278,15 @@ typedef struct {
 } PyAdamasStrCursor;
 
 /* elem_kind: 0 = 全部非堆类型，1 = 全部堆类型，2 = 有 unknown / 混合，
-   3 = 未定（只可能出现在空列表上，第一次写入时由 pa_list_prep 定型）。
-   kind 1/2 的元素在写入时 retain（堆→rc_inc，unknown→rc_inc_unknown），
-   覆盖/截断/销毁时 release（kind 2 走注册表判断，整数是空操作）。 */
-/* elem_kind: 0 = 全部非堆类型，1 = 全部堆类型，2 = 有 unknown / 混合，
-   3 = 未定（只可能出现在空列表上，第一次写入时由 pa_list_prep 定型）。
+   3 = 未定（只可能出现在空列表上，第一次写入时由 pa_list_prep 定型），
+   4 = 全部 float（非堆 double，裸位模式）。
+
    kind 1/2 的元素在写入时 retain（堆→rc_inc，unknown→rc_inc_unknown），
    覆盖/截断/销毁时 release（kind 2 走注册表判断，整数是空操作）。
+   kind 4 与 kind 0 的**所有权/GC 语义完全相同**（元素都不是堆指针、没有
+   出边），只有动态 repr/print 需要区分：4 的元素按 IEEE-754 double 格式化
+   （kind 0 按 int）。这是给「静态 list[float] 经 Any 返回边界后仍能正确
+   打印」用的：容器头是唯一能跨 unknown 边界携带元素类型信息的地方。
 
    heap_bits：**逐元素「是否堆指针」位图**（方案 A）。
 
@@ -329,6 +331,22 @@ typedef struct {
 #define PYADAMAS_LIST_INLINE4_CAP 4
 #define PYADAMAS_LIST_INLINE4_BYTES ((int64_t)PYADAMAS_LIST_INLINE4_CAP * (int64_t)sizeof(int64_t))
 static inline int64_t* list_inline_at(PyAdamasList* l) { return (int64_t*)(l + 1); }
+
+/* elem_kind 的**所有权口径**：0 非堆、1 堆、2 unknown/混合；4（全 float）
+   与 0 一样没有任何堆出边，3（未定型空表）按 2 保守处理。
+   RC/GC/销毁/位图只认这个口径，打印/repr 才区分 0 与 4。 */
+static inline int list_own_kind(int64_t k) {
+    if (k == 4) return 0;
+    return (int)k;
+}
+
+/* elem_kind → pa_list_append/pa_list_prep/pa_list_set 的 heap 参数：
+   0 非堆标量 / 1 堆 / 2 unknown / 4 float（已知非堆的 double 位模式）。
+   3（未定型空表）按 unknown 保守处理。 */
+static inline int list_kind_heap(int64_t k) {
+    if (k == 0 || k == 1 || k == 4) return (int)k;
+    return 2;
+}
 
 /* range 是惰性对象：只存边界，元素按需算。和 CPython 的 range 一样，
    range(10**9) 只占几十字节，不会当场造十亿个元素。 */
@@ -1464,6 +1482,7 @@ void pa_rc_dec_heap_batch(int64_t* vals, int64_t n);
 /* 把 data 缓冲增长到 ncap 个元素并更新 l->data / l->cap。
    内联缓冲不能 realloc（块内指针），自动换成 malloc + memcpy。 */
 int64_t* list_buf_grow(PyAdamasList* l, int64_t ncap);
+/* elem_kind 见 rt_internal.h 顶部：0/1/2/3/4。4 = 全 float（非堆 double）。 */
 PyAdamasList* pa_list_new(int64_t cap, int64_t elem_kind);
 /* 定长元组构造（元素个数 <= 4）。elem_kind == 0 时用 untracked 分配：
    元组不可变且元素全非堆 -> 不可能成环 -> 不必进 GC 堆链。 */
@@ -1485,14 +1504,15 @@ int64_t pa_range_any(PyAdamasRange* r);
 int64_t pa_range_all(PyAdamasRange* r);
 PyAdamasList* pa_range_to_list(PyAdamasRange* r);
 PyAdamasStr* pa_range_repr(PyAdamasRange* r);
+/* heap：新值静态种类 0 非堆标量 / 1 堆 / 2 unknown / 4 float。 */
 void pa_list_append(PyAdamasList* l, int64_t v, int64_t heap);
 /* for k in range(lo, hi): dst.append(src[k]) 的批量版（降级器惯用法识别）。
-   heap 是源元素静态种类 0/1/2；语义与逐元素 prep+append 一致。 */
+   heap 是源元素静态种类 0/1/2/4；语义与逐元素 prep+append 一致。 */
 PyAdamasList* pa_list_self_suffix(PyAdamasList* l, int64_t lo, int64_t hi);
 void pa_list_copy_range(PyAdamasList* dst, PyAdamasList* src, int64_t lo, int64_t hi,
                         int64_t heap);
-/* 空列表第一次写入前定型：vk = 0 非堆 / 1 堆 / 2 unknown；owned 非 0
-   表示引用已经转给容器（新值），不再 retain。 */
+/* 空列表第一次写入前定型：vk = 0 非堆 / 1 堆 / 2 unknown / 4 float；
+   owned 非 0 表示引用已经转给容器（新值），不再 retain。 */
 void pa_list_prep(PyAdamasList* l, int64_t v, int64_t vk, int64_t owned);
 int64_t pa_list_get(PyAdamasList* l, int64_t i);
 /* 0.303：heap 是新值的静态种类（0 非堆 / 1 堆 / 2 unknown）。写入时维护

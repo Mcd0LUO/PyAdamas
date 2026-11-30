@@ -190,7 +190,9 @@ PyAdamasList* pa_itertools_zip_longest(PyAdamasList* seqs, int64_t elem_kind) {
 }
 
 PyAdamasList* pa_itertools_accumulate(PyAdamasList* xs, int64_t is_float) {
-    PyAdamasList* out = pa_list_new(xs->len, is_float ? 0 : xs->elem_kind);
+    /* is_float：结果全是 double —— 打 kind4（非堆 float），动态 print 才能
+       按 double 格式化；非 float 沿用源种类。 */
+    PyAdamasList* out = pa_list_new(xs->len, is_float ? 4 : xs->elem_kind);
     if (is_float) {
         double acc = 0.0;
         const double* d = (const double*)xs->data;

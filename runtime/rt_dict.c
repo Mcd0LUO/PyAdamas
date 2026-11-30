@@ -991,8 +991,8 @@ PyAdamasDict* pa_dict_from_pairs(PyAdamasList* src, int64_t key_kind, int64_t ke
 PyAdamasDict* pa_set_from_list(PyAdamasList* src, int64_t key_kind, int64_t key_own,
                              int64_t hash_slot, int64_t eq_slot) {
     // 列表元素种类可能比声明的 key_own 更保守（推导不出来时是 2，未定型是
-    // 3），取较大者；3 按 2 处理。
-    int sk = src->elem_kind == 3 ? 2 : (int)src->elem_kind;
+    // 3），取较大者；3 按 2 处理；4（全 float）与 0 同口径（非堆）。
+    int sk = src->elem_kind == 3 ? 2 : list_own_kind(src->elem_kind);
     if (sk > key_own) key_own = sk;
     PyAdamasDict* d = pa_dict_new(key_kind, key_own, 0, hash_slot, eq_slot);
     /* 用户 __hash__ 可能在循环内分配，d 只在 C 局部变量里。 */

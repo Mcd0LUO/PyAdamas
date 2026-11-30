@@ -337,6 +337,11 @@ void AsmGen::gen_index_load_tag(const Inst& in, bool have_regs) {
         emit_jmp("je", tint);
         line("cmpq $1, %rax");
         emit_jmp("je", theap);
+        /* A1：kind4（全 float）的元素是裸 double 位模式。unknown 域的
+           float 约定是装箱盒，这里没有盒可导 —— 与 old kind0 口径一致，
+           按 INT 落 tag（不探测位模式）。 */
+        line("cmpq $4, %rax");
+        emit_jmp("je", tint);
         line(pa_format("movq 32({}), %rax", r0));
         line("testq %rax, %rax");
         emit_jmp("je", tprobe);

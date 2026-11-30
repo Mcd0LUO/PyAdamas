@@ -74,9 +74,12 @@ bool Lowerer::lower_copy_range_idiom(For& f, Call& c) {
     VReg hi = expr(*c.args.back());
     VReg dv = expr(dst);
     VReg sv = expr(src);
-    // heap 参数 = 源元素静态种类，和 append 降级点的 heap_arg 同口径。
+    // heap 参数 = 源元素静态种类，和 append 降级点的 heap_arg 同口径
+    // （0 非堆 / 1 堆 / 2 unknown / 4 float）。
     TypePtr et = st->sub.empty() ? nullptr : st->sub[0];
-    int64_t heap = (!et || et->kind == TyKind::Unknown) ? 2 : (ir_is_heap(et) ? 1 : 0);
+    int64_t heap = (!et || et->kind == TyKind::Unknown)
+                       ? 2
+                       : (et->kind == TyKind::Float ? 4 : (ir_is_heap(et) ? 1 : 0));
     call_void(RtFn::ListCopyRange, {dv, sv, lo, hi, const_int(heap)});
 
     // 循环变量终值：至少迭代一次时 k == hi-1；零迭代保持 k 原值。

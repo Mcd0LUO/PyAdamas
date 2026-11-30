@@ -64,6 +64,10 @@ namespace pyadamas {
     VReg Lowerer::heap_arg(TypePtr t) {
         if (!t) return const_int(2);
         if (t->kind == TyKind::Unknown) return const_int(2);
+        // A1（0.903）：静态 float 的写入种类是 4（非堆 double），不是 0 ——
+        // 否则写进 kind4 的 list[float] 会把容器降级成 kind2，动态打印又
+        // 退回「double 位模式当 int」。
+        if (t->kind == TyKind::Float) return const_int(4);
         return const_int(ir_is_heap(t) ? 1 : 0);
     }
 

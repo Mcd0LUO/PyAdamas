@@ -128,9 +128,23 @@ static void repr_any_into(AnyReprBuf* b, int64_t v) {
         case PYADAMAS_RC_LIST: {
             PyAdamasList* l = (PyAdamasList*)(uintptr_t)v;
             ar_cstr(b, "[");
-            for (int64_t i = 0; i < l->len; ++i) {
-                if (i) ar_cstr(b, ", ");
-                repr_any_into(b, l->data[i]);
+            /* 0.903（A1）：elem_kind == 4 表示元素全是 float（非堆 double
+               位模式）。动态域没有逐元素类型标签，容器头是唯一可用的类型
+               信息；不按 double 格式化就会把 64 位位模式打成整数。 */
+            if (l->elem_kind == 4) {
+                for (int64_t i = 0; i < l->len; ++i) {
+                    if (i) ar_cstr(b, ", ");
+                    double d;
+                    memcpy(&d, &l->data[i], sizeof d);
+                    char tmp[64];
+                    format_double(tmp, sizeof tmp, d);
+                    ar_cstr(b, tmp);
+                }
+            } else {
+                for (int64_t i = 0; i < l->len; ++i) {
+                    if (i) ar_cstr(b, ", ");
+                    repr_any_into(b, l->data[i]);
+                }
             }
             ar_cstr(b, "]");
             return;

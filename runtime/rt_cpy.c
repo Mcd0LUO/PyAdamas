@@ -286,9 +286,25 @@ static void cpy_marshal_dyn(CpyBuf* b, int64_t v) {
     if (h->kind == PYADAMAS_RC_LIST) {
         PyAdamasList* l = (PyAdamasList*)(uintptr_t)v;
         cb_cstr(b, "{\"l\":[");
-        for (int64_t i = 0; i < l->len; ++i) {
-            if (i) cb_ch(b, ',');
-            cpy_marshal_dyn(b, l->data[i]);
+        if (l->elem_kind == 4) {
+            /* 0.903（A1）：全 float 列表的元素是裸 double 位模式，不能按
+               unknown 值发 {"i":位模式} —— 逐元素按 float 标签发，
+               worker 侧 cpy_decode 会还原成 float 盒。 */
+            for (int64_t i = 0; i < l->len; ++i) {
+                if (i) cb_ch(b, ',');
+                double d;
+                memcpy(&d, &l->data[i], sizeof d);
+                char tmp[64];
+                format_double(tmp, sizeof tmp, d);
+                cb_cstr(b, "{\"f\":");
+                cb_cstr(b, tmp);
+                cb_ch(b, '}');
+            }
+        } else {
+            for (int64_t i = 0; i < l->len; ++i) {
+                if (i) cb_ch(b, ',');
+                cpy_marshal_dyn(b, l->data[i]);
+            }
         }
         cb_cstr(b, "]}");
         return;
@@ -1109,9 +1125,23 @@ static void cpy_repr(CpyBuf* b, int64_t v) {
     if (h->kind == PYADAMAS_RC_LIST) {
         PyAdamasList* l = (PyAdamasList*)(uintptr_t)v;
         cb_ch(b, '[');
-        for (int64_t i = 0; i < l->len; ++i) {
-            if (i) cb_cstr(b, ", ");
-            cpy_repr(b, l->data[i]);
+        /* 0.903（A1）：elem_kind == 4 = 全 float（非堆 double 位模式）。
+           动态 repr 没有逐元素类型标签，必须按容器头的种类格式化，
+           否则会打出 4591870180066957722 这种位模式整数。 */
+        if (l->elem_kind == 4) {
+            for (int64_t i = 0; i < l->len; ++i) {
+                if (i) cb_cstr(b, ", ");
+                double d;
+                memcpy(&d, &l->data[i], sizeof d);
+                char tmp[64];
+                format_double(tmp, sizeof tmp, d);
+                cb_cstr(b, tmp);
+            }
+        } else {
+            for (int64_t i = 0; i < l->len; ++i) {
+                if (i) cb_cstr(b, ", ");
+                cpy_repr(b, l->data[i]);
+            }
         }
         cb_ch(b, ']');
         return;

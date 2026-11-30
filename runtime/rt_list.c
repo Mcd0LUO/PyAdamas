@@ -140,7 +140,8 @@ int64_t* list_buf_grow(PyAdamasList* l, int64_t ncap) {
 void list_destroy(void* p) {
     PyAdamasList* l = (PyAdamasList*)p;
     // kind 3 按约定是空列表；真出现元素（不变量被破坏）时按 2 保守释放。
-    int kind = l->elem_kind == 3 ? 2 : (int)l->elem_kind;
+    // kind 4（全 float）与 kind 0 同口径：元素都是非堆值，没有引用要 dec。
+    int kind = l->elem_kind == 3 ? 2 : list_own_kind(l->elem_kind);
     if (kind == 1) {
         // 全堆元素：批量 dec（内联快路径 + untracked 元组释放）。
         pa_rc_dec_heap_batch(l->data, l->len);
@@ -169,7 +170,8 @@ void list_destroy(void* p) {
 // 注册表判断（整数不会命中），不再整体跳过。
 void list_gc_release(void* p) {
     PyAdamasList* l = (PyAdamasList*)p;
-    int kind = l->elem_kind == 3 ? 2 : (int)l->elem_kind;
+    // kind 4 同 kind 0：全非堆、无堆出边。
+    int kind = l->elem_kind == 3 ? 2 : list_own_kind(l->elem_kind);
     if (kind == 0 || !l->data) return;
     for (int64_t i = 0; i < l->len; ++i) {
         if (kind == 2 && l->heap_bits) {
@@ -183,7 +185,7 @@ void list_gc_release(void* p) {
 
 PyAdamasList* pa_list_new(int64_t cap, int64_t elem_kind) {
     if (cap < 0) panic_c("negative list capacity");
-    if (elem_kind < 0 || elem_kind > 3) panic_c("invalid list element kind");
+    if (elem_kind < 0 || elem_kind > 4) panic_c("invalid list element kind");
     // 按**请求容量**（而不是归一化后的 cap）选内联块大小：
     //   req 1..4 -> 4 槽块（144B）：编译期已知元素数的列表字面量，
     //               通常就停在这个规模（[i] 之后 append 一两个也装得下）；
@@ -289,22 +291,26 @@ PyAdamasList* pa_tuple_new_filled(int64_t n, int64_t elem_kind, int64_t a, int64
 }
 
 /* 列表元素类别定型。kind 3 的空列表在这里采用第一个写入值的种类；静态
-   种类和值冲突时降级为 2（混合，销毁走注册表）。vk 是值的静态种类，
-   unknown 时只能运行期探测一次。owned 非 0 表示引用已经转给容器。
+   种类和值冲突时降级为 2（混合，销毁走注册表）。vk 是值的静态种类
+   （0 非堆标量 / 1 堆 / 2 unknown / 4 float），unknown 时只能运行期探测
+   一次。owned 非 0 表示引用已经转给容器。
    0.303：探针改用共享的 pa_unknown_is_heap（与 dec_unknown 逐位一致，
    含 exact-RC 回退 —— 旧 list_probe 只查 rc_index，exact-RC 模式下索引
    关闭，kind0 列表存 unknown 堆值会漏升级）。0→2 升级补 GC 链：kind0
-   小元组是 untracked 分配，有了堆出边就必须让 GC 看到。 */
+   小元组是 untracked 分配，有了堆出边就必须让 GC 看到。
+   0.903（A1）：kind 4 = 全 float。与 0/1 冲突（含 unknown 标量）一律降级
+   2 —— 动态域分不出 int 与 double 的裸位模式，只能保守。 */
 void pa_list_prep(PyAdamasList* l, int64_t v, int64_t vk, int64_t owned) {
     int kind = (int)l->elem_kind;
     if (kind == 3) {
-        kind = vk == 2 ? pa_unknown_is_heap(v) : (int)vk;
+        kind = vk == 2 ? (pa_unknown_is_heap(v) ? 1 : 0) : (int)vk;
         l->elem_kind = kind;
     } else if (vk == 2) {
         /* 0.303：kind2 无需探针（种类恒 2）；冲突才升级，track 放冷分支 ——
            热路径（kind1 存堆 / kind0 存标量）与 0.302 逐指令同形态，
-           无条件升级写法会让 gcc 给整个函数加 push/spill（str_build 教训）。 */
-        if (kind != 2 && (kind == 1) != (pa_unknown_is_heap(v) != 0)) {
+           无条件升级写法会让 gcc 给整个函数加 push/spill（str_build 教训）。
+           kind4 例外：任何 unknown 标量都可能不是 double，直接降级。 */
+        if (kind != 2 && (kind == 4 || (kind == 1) != (pa_unknown_is_heap(v) != 0))) {
             if (kind == 0) pa_rc_track(l);
             kind = 2;
             l->elem_kind = 2;
@@ -314,7 +320,9 @@ void pa_list_prep(PyAdamasList* l, int64_t v, int64_t vk, int64_t owned) {
         kind = 2;
         l->elem_kind = 2;
     }
-    if (!owned) pa_own_inc(kind, v);
+    /* vk 0/4 是静态确定的非堆值：没有引用要保留。kind 已降级为 2 时这里
+       也绝不走注册表探针 —— double 位模式不是指针。 */
+    if (!owned && vk != 0 && vk != 4) pa_own_inc(kind, v);
 }
 
 /* 元素引用由生成代码在写入前 retain（kind 1/2 且源类型已知是堆），
@@ -351,36 +359,50 @@ void pa_list_drop_bits(PyAdamasList* l) {
 }
 
 /* 0.303：下标类写入（set/insert）的种类/位图维护。heap 是新值静态种类
-   （0/1/2），2 才探针 —— 已知标量绝不探针：大整数/浮点位模式可能恰好等于
-   某个存活堆地址，探针会误判成堆。kind 冲突升级 2（0→2 补 GC 链）；
-   kind2 带位图按新值堆性更新第 i 位；kind2 无位图无需动作（销毁走注册表）。
+   （0 非堆 / 1 堆 / 2 unknown / 4 float），unknown 才探针 —— 已知标量绝不
+   探针：大整数/浮点位模式可能恰好等于某个存活堆地址，探针会误判成堆。
+   kind 冲突升级 2（0→2 补 GC 链）；kind2 带位图按新值堆性更新第 i 位；
+   kind2 无位图无需动作（销毁走注册表）。kind4 与 0/1/unknown 冲突即降级。
    不做 retain/release —— 新值引用由降级器/调用方在写入前 retain，旧值
    release 由调用方按**写入前**的 kind 做。 */
 void pa_list_store_kind(PyAdamasList* l, int64_t i, int64_t v, int64_t heap) {
     int kind = (int)l->elem_kind;
     if (kind == 3) { l->elem_kind = 2; kind = 2; }  /* 防御：kind3 只应是空表 */
+    /* 新值的**所有权**堆性（4 → 0，double 不是指针）。 */
+    int vh = heap == 2 ? pa_unknown_is_heap(v) : (heap == 4 ? 0 : (int)heap);
     if (kind == 2) {
         if (l->heap_bits) {
-            int vh = heap == 2 ? pa_unknown_is_heap(v) : (int)heap;
             uint64_t m = (uint64_t)1 << (i & 63);
             if (vh) l->heap_bits[i >> 6] |= m;
             else l->heap_bits[i >> 6] &= ~m;
         }
         return;
     }
-    int vh = heap == 2 ? pa_unknown_is_heap(v) : (int)heap;
-    if (kind != vh) {
-        l->elem_kind = 2;
+    /* 种类归并：unknown 与 kind4 恒冲突；其余看静态值种类是否一致。 */
+    int conflict = heap == 2 ? (kind == 4 || (kind == 1) != vh) : (kind != (int)heap);
+    if (conflict) {
         if (kind == 0) pa_rc_track(l);
+        if (kind == 4) {
+            /* 4→2：旧元素全是 double（非堆），补全零位图（与 append 同口径），
+               销毁就不必对 double 位模式做注册表探针；第 i 位按新值堆性置位。 */
+            list_bits_reserve(l, l->cap);
+        }
+        l->elem_kind = 2;
+        if (l->heap_bits) {
+            uint64_t m = (uint64_t)1 << (i & 63);
+            if (vh) l->heap_bits[i >> 6] |= m;
+            else l->heap_bits[i >> 6] &= ~m;
+        }
     }
 }
 
 /* 追加元素。
  *
  * heap 参数由 codegen 按**写入点的静态类型**给出：
- *   0 = 确定非堆（int / float / bool / None）
+ *   0 = 确定非堆标量（int / bool / None）
  *   1 = 确定堆（str / list / dict / tuple / 实例 …）
  *   2 = unknown，静态不可知
+ *   4 = 确定是 float（非堆 double 位模式；A1 起静态 list[float] 用）
  *
  * 前两种情况下逐元素位图是精确的，销毁时不必查全局索引；
  * 一旦出现 2，整个列表退回 heap_bits == NULL 的旧路径（正确性优先）。
@@ -388,7 +410,11 @@ void pa_list_store_kind(PyAdamasList* l, int64_t i, int64_t v, int64_t heap) {
  * 0.303：种类维护。静态容器类型是 unknown 时降级器不调 prep，运行期
  * kind 可能与写入值冲突（kind1 列表 append 标量）；kind3 空表也要在这里
  * 定型（同 prep）。热路径（kind0+heap0 / kind1+heap1 / kind2）只多一次
- * kind 装载 + 两次比较，不探针、不写内存。 */
+ * kind 装载 + 两次比较，不探针、不写内存。
+ * 0.903（A1）：kind4 只接受 heap4 续命；写入 int（heap0）或 unknown 就
+ * 降级 2 —— 否则 double 位模式会被当 int 打印（静默错值）。
+ * 4→2 降级时旧元素全是 double（非堆），顺手建一张全零位图，销毁路径
+ * 就不必对 double 位模式做注册表探针。 */
 void pa_list_append(PyAdamasList* l, int64_t v, int64_t heap) {
     pa_gc_insert_barrier(v);   /* 插入屏障：标记期新元素标灰（0.330） */
     if (l->len == l->cap) {
@@ -398,13 +424,19 @@ void pa_list_append(PyAdamasList* l, int64_t v, int64_t heap) {
         if (l->heap_bits) list_bits_reserve(l, l->cap);
     }
     int kind = (int)l->elem_kind;
+    int from_float = 0;
     if (kind != 2 && kind != heap) {
-        int vh = heap == 2 ? pa_unknown_is_heap(v) : (int)heap;
         if (kind == 3) {
-            l->elem_kind = vh;
-        } else if (kind != vh) {
-            l->elem_kind = 2;
-            if (kind == 0) pa_rc_track(l);
+            l->elem_kind = heap == 2 ? (pa_unknown_is_heap(v) ? 1 : 0) : (int)heap;
+        } else {
+            int vh;
+            if (heap == 2) vh = (kind == 4) ? 2 : (pa_unknown_is_heap(v) ? 1 : 0);
+            else vh = (heap == 4) ? 4 : (int)heap;
+            if (vh != kind) {
+                if (kind == 0) pa_rc_track(l);
+                from_float = (kind == 4);
+                l->elem_kind = 2;
+            }
         }
     }
     // 维护位图：一旦遇到 unknown，放弃逐元素跟踪。
@@ -425,10 +457,16 @@ void pa_list_append(PyAdamasList* l, int64_t v, int64_t heap) {
         // 实测 queue_sim 每次元组分配 265ns，其中位图这条路占一部分。
         list_bits_reserve(l, l->cap);
     }
+    /* 4→2 降级：旧元素全是 double（非堆），补一张全零位图 —— 销毁就不用
+       对 double 位模式做注册表探针（exact-RC 回退会对它解引用）。 */
+    if (from_float && !l->heap_bits) list_bits_reserve(l, l->cap);
     if (l->heap_bits) {
         uint64_t* w = &l->heap_bits[l->len >> 6];
         uint64_t m = (uint64_t)1 << (l->len & 63);
-        if (heap == 1) *w |= m;
+        int is_heap;
+        if (heap == 2) is_heap = pa_unknown_is_heap(v);  /* 仅 4→2 降级路径可达 */
+        else is_heap = (heap == 1);
+        if (is_heap) *w |= m;
         else *w &= ~m;
     }
     l->data[l->len++] = v;
@@ -451,6 +489,7 @@ void pa_list_append(PyAdamasList* l, int64_t v, int64_t heap) {
 
 /* 0.849（B2）：释放列表 [a, b) 区间元素的引用（与 list_destroy 同口径）。 */
 static void list_release_range(PyAdamasList* l, int kind, int64_t a, int64_t b) {
+    kind = list_own_kind(kind);  /* kind4 = 非堆，与 0 同口径 */
     if (kind == 0 || a >= b) return;
     if (kind == 1) {
         pa_rc_dec_heap_batch(l->data + a, b - a);
@@ -472,7 +511,7 @@ static void list_release_range(PyAdamasList* l, int kind, int64_t a, int64_t b) 
 PyAdamasList* pa_list_self_suffix(PyAdamasList* l, int64_t lo, int64_t hi) {
     if (!l) return l;
     int64_t n = l->len;
-    int kind = l->elem_kind == 3 ? 2 : (int)l->elem_kind;
+    int kind = l->elem_kind == 3 ? 2 : list_own_kind(l->elem_kind);
     /* 与原语义对齐：`rest = []; copy_range(rest, l, lo, hi)` 在区间非法时
        copy_range 直接返回、rest 保持空 → 原代码随后把空表赋回 l。这里同样
        把 l 清空，而不是夹紧——两条路径在所有输入上等价。 */
@@ -517,6 +556,10 @@ void pa_list_copy_range(PyAdamasList* dst, PyAdamasList* src, int64_t lo, int64_
         if (kind == 0 && heap == 0 && src->elem_kind == 0) {
             memcpy(dst->data + dst->len, src->data + lo, (size_t)n * sizeof(int64_t));
             dst->len += n;
+        } else if (kind == 4 && heap == 4 && src->elem_kind == 4) {
+            /* 全 float：纯 double 位模式拷贝，无引用要 retain。 */
+            memcpy(dst->data + dst->len, src->data + lo, (size_t)n * sizeof(int64_t));
+            dst->len += n;
         } else if (kind == 1 && heap == 1 && src->elem_kind == 1) {
             int64_t* d = dst->data + dst->len;
             memcpy(d, src->data + lo, (size_t)n * sizeof(int64_t));
@@ -551,7 +594,7 @@ void pa_list_set(PyAdamasList* l, int64_t i, int64_t v, int64_t heap) {
     pa_gc_insert_barrier(v);   /* 插入屏障：标记期新值标灰（0.330） */
     if (i < 0) i += l->len;
     if (i < 0 || i >= l->len) pa_raise_c("IndexError", "list assignment index out of range");
-    int kind = l->elem_kind == 3 ? 2 : (int)l->elem_kind;
+    int kind = l->elem_kind == 3 ? 2 : list_own_kind(l->elem_kind);
     int64_t old = l->data[i];
     l->data[i] = v;
     pa_list_store_kind(l, i, v, heap);
@@ -560,7 +603,7 @@ void pa_list_set(PyAdamasList* l, int64_t i, int64_t v, int64_t heap) {
 
 void pa_list_set_len(PyAdamasList* l, int64_t n) {
     if (n < 0 || n > l->len) panic_c("invalid list length");
-    int kind = l->elem_kind == 3 ? 2 : (int)l->elem_kind;
+    int kind = l->elem_kind == 3 ? 2 : list_own_kind(l->elem_kind);
     for (int64_t i = n; i < l->len; ++i) pa_own_dec(kind, l->data[i]);
     l->len = n;
 }
@@ -572,7 +615,9 @@ void pa_list_extend(PyAdamasList* dst, PyAdamasList* src) {
     int64_t slen = src->len;
     /* 快路径（与 pa_list_copy_range 同款判据）：两边都是纯标量列表时整块
        memcpy，省掉逐元素 prep+append —— list(T)/tuple(T) 浅拷贝是常见热点。 */
-    if (dst != src && slen > 0 && dst->elem_kind == 0 && src->elem_kind == 0) {
+    if (dst != src && slen > 0 &&
+        ((dst->elem_kind == 0 && src->elem_kind == 0) ||
+         (dst->elem_kind == 4 && src->elem_kind == 4))) {
         if (dst->len + slen > dst->cap) {
             int64_t ncap = dst->cap ? dst->cap : 4;
             while (ncap < dst->len + slen) ncap *= 2;
@@ -592,12 +637,13 @@ void pa_list_extend(PyAdamasList* dst, PyAdamasList* src) {
         sv = snap;
     }
     int sk = (int)src->elem_kind;
+    int skh = list_kind_heap(sk);  /* 0/1/2/4；3 未定型按 unknown */
     for (int64_t i = 0; i < slen; ++i) {
         int64_t v = sv[i];
         // 源是未定型（3）时只可能是空表，这里统一按 unknown 传给 prep。
         pa_list_prep(dst, v, sk == 3 ? 2 : sk, 0);
         // v 来自源列表，类型动态：按源 kind 决定。
-        pa_list_append(dst, v, sk == 1 ? 1 : (sk == 0 ? 0 : 2));
+        pa_list_append(dst, v, skh);
     }
     free(snap);
 }
@@ -614,7 +660,8 @@ void pa_list_inplace_repeat(PyAdamasList* l, int64_t n) {
     if (len == 0 || n == 1) return;
     if (len > INT64_MAX / n) panic_c("list repeat: result too large");
     int64_t total = len * n;
-    int kind = l->elem_kind == 3 ? 2 : (int)l->elem_kind;
+    int raw_kind = (int)l->elem_kind;
+    int kind = raw_kind == 3 ? 2 : list_own_kind(raw_kind);
     if (total > l->cap) list_buf_grow(l, total);
     for (int64_t rep = 1; rep < n; ++rep) {
         int64_t base = rep * len;
@@ -626,7 +673,7 @@ void pa_list_inplace_repeat(PyAdamasList* l, int64_t n) {
     }
     l->len = total;
     /* 位图（kind2 的逐元素跟踪）重复后无法逐位对应，保守丢弃回退注册表。 */
-    if (kind == 2) pa_list_drop_bits(l);
+    if (raw_kind == 2) pa_list_drop_bits(l);
 }
 
 PyAdamasList* pa_list_copy(PyAdamasList* src) {
@@ -637,12 +684,15 @@ PyAdamasList* pa_list_copy(PyAdamasList* src) {
 
 PyAdamasList* pa_list_reversed(PyAdamasList* src) {
     int64_t n = src->len;
+    int sk = (int)src->elem_kind;
+    int sow = list_own_kind(sk);
+    int skh = list_kind_heap(sk);
     PyAdamasList* l = pa_list_new(n, src->elem_kind);
     for (int64_t i = n - 1; i >= 0; --i) {
         int64_t v = src->data[i];
-        if (l->elem_kind != 0) pa_own_inc(src->elem_kind, v);
+        if (sow == 1 || sow == 2) pa_own_inc(sow, v);
         // 同上：源元素类型动态。
-        pa_list_append(l, v, src->elem_kind == 1 ? 1 : (src->elem_kind == 0 ? 0 : 2));
+        pa_list_append(l, v, skh);
     }
     return l;
 }
@@ -1423,14 +1473,16 @@ PyAdamasList* pa_enumerate_list(PyAdamasList* seq) {
        变量里，不在任何根上，先 pin 住（子 pair 一旦交给 out 就随之可达）。 */
     pa_gc_pin(out);
     // pair 里 index 是 int、元素种类跟着源走，混合存放统一按 kind 2 保守释放。
-    int pk = seq->elem_kind == 0 ? 0 : 2;
+    // kind4（全 double）与 0 一样是非堆：pair 仍按 kind 0（无引用）。
+    int sk = (int)seq->elem_kind;
+    int pk = (sk == 0 || sk == 4) ? 0 : 2;
     for (int64_t i = 0; i < n; ++i) {
         int64_t ev = seq->data[i];
         PyAdamasList* pair = pa_list_new(2, pk);
         pair->len = 2;
         pair->data[0] = i;
         pair->data[1] = ev;
-        pa_own_inc(seq->elem_kind, ev);
+        pa_own_inc(list_own_kind(seq->elem_kind), ev);
         pa_rc_inc(pair);
         pa_list_append(out, (int64_t)pair, 1);
     }
@@ -1441,8 +1493,10 @@ PyAdamasList* pa_enumerate_list(PyAdamasList* seq) {
 PyAdamasList* pa_zip2_list(PyAdamasList* a, PyAdamasList* b) {
     int64_t n = a->len < b->len ? a->len : b->len;
     int ka = a->elem_kind, kb = b->elem_kind;
-    // pair 的元素种类：两边都是堆才是 1；都是非堆是 0；混合按 2 保守处理。
-    int pk = ka == 1 && kb == 1 ? 1 : (ka == 0 && kb == 0 ? 0 : 2);
+    int oa = list_own_kind(ka), ob = list_own_kind(kb);
+    // pair 的元素种类：两边都是堆才是 1；都是非堆（含 kind4）是 0；
+    // 混合按 2 保守处理。
+    int pk = oa == 1 && ob == 1 ? 1 : (oa == 0 && ob == 0 ? 0 : 2);
     PyAdamasList* out = pa_list_new(n, 1);
     /* 同 pa_enumerate_list：循环内每次 pa_list_new 都是主收集触发点。 */
     pa_gc_pin(out);
@@ -1453,8 +1507,8 @@ PyAdamasList* pa_zip2_list(PyAdamasList* a, PyAdamasList* b) {
         pair->data[0] = x;
         pair->data[1] = y;
         if (pk != 0) {
-            pa_own_inc(ka, x);
-            pa_own_inc(kb, y);
+            pa_own_inc(oa, x);
+            pa_own_inc(ob, y);
         }
         pa_rc_inc(pair);
         pa_list_append(out, (int64_t)pair, 1);
@@ -1764,7 +1818,7 @@ void pa_list_del_index(PyAdamasList* l, int64_t i) {
     /* 0.303：删除左移元素，kind2 位图无法跟随，保守丢弃。kind3 防御性
        按 2 释放（与 set/destroy 同口径）。 */
     if (l->elem_kind == 2) pa_list_drop_bits(l);
-    int kind = l->elem_kind == 3 ? 2 : (int)l->elem_kind;
+    int kind = l->elem_kind == 3 ? 2 : list_own_kind(l->elem_kind);
     int64_t v = l->data[i];
     pa_own_dec(kind, v);
     memmove(&l->data[i], &l->data[i + 1],

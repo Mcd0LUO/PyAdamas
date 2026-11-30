@@ -141,6 +141,7 @@
     }
 
     // 列表元素所有权类别，必须和 codegen 传给 pa_list_new 的值一致。
+    // 0 非堆 / 1 堆 / 2 unknown 或混合 / 4 全 float（非堆 double，A1）；
     // 3 = 未定：类型里看不出元素种类（裸 list / []），空容器先记 3，第一次
     // 写入时由 pa_list_prep 按运行时值定型。
     static int list_kind(const TypePtr& t);
@@ -178,10 +179,16 @@
     // 列表元素写入前的所有权交接。容器未定型（3）、静态种类与值冲突、或值
     // 是 unknown 时交给运行时的 pa_list_prep 定型并 retain；其余情况按静态
     // 种类直接 retain，省掉一次调用。
+    // 写入点的值种类口径 = pa_list_append 的 heap 参数（4 = float）。
     void store_list_elem(VReg l, const TypePtr& lt, VReg v, bool owned) {
         int lk = list_kind(lt);
-        int vk = own_kind(vreg_ty(v));
-        if (lk == 3 || (lk != 2 && vk == 2) || (lk == 0 && vk == 1) || (lk == 1 && vk == 0)) {
+        int vk = write_kind(vreg_ty(v));
+        // 容器已是混合（2）：种类不再变化，只按值的堆性 retain。
+        if (lk == 2) {
+            if (!owned) retain_elem(v, 2);
+            return;
+        }
+        if (lk == 3 || lk != vk) {
             call_void(RtFn::ListPrep, {l, v, const_int(vk), const_int(owned ? 1 : 0)});
             return;
         }
@@ -205,6 +212,14 @@
         if (ir_is_heap(t)) return 1;
         if (!t || t->kind == TyKind::Unknown) return 2;
         return 0;
+    }
+
+    // 写入点的值种类（与 pa_list_append / pa_list_prep / pa_list_set 的
+    // heap 参数同口径）：0 非堆标量 / 1 堆 / 2 unknown / 4 float。
+    // 4 是「非堆 double」：所有权/RC 上同 0，只有动态 repr 需要区分。
+    static int write_kind(const TypePtr& t) {
+        if (t && t->kind == TyKind::Float) return 4;
+        return own_kind(t);
     }
 
     // 排序比较器的种类：0 int/bool、1 float、2 str、4 元组（desc 字典序）、

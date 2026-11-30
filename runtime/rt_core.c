@@ -3551,13 +3551,14 @@ void gc_scan_object(PyAdamasRc* h) {
         case PYADAMAS_RC_LIST: {
             PyAdamasList* l = (PyAdamasList*)p;
             if (!l->data) break;
-            // exact-RC 模式：0 是纯数值元素；1 是静态类型已知的堆指针；
+            // exact-RC 模式：0/4 是纯数值元素（4 = 全 float，双精度位模式，
+            // 不是指针、无出边）；1 是静态类型已知的堆指针；
             // 2/3 是推不出来的元素，保守查集合表标记。
             if (gc_untracked_leaves) {
                 if (l->elem_kind == 1)
                     for (int64_t i = 0; i < l->len; ++i)
                         gc_mark_direct((uintptr_t)l->data[i]);
-                else if (l->elem_kind >= 2)
+                else if (l->elem_kind == 2 || l->elem_kind == 3)
                     for (int64_t i = 0; i < l->len; ++i)
                         gc_mark((uintptr_t)l->data[i]);
             } else {

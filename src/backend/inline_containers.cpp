@@ -81,7 +81,7 @@ void AsmGen::gen_tuple_inline(const Inst& in) {
 // 0.303：静态 heap 0/1 时还要求运行期 elem_kind 与它一致 —— 不一致时
 // 运行时要升级种类（kind1 存标量 / kind0 存堆值），内联路径不做探针，
 // 直接落回。heap 参数是编译期常量（heap_arg），按立即数比较，热路径
-// （kind0+0 / kind1+1）只多一条 cmp+jne。
+// （kind0+0 / kind1+1 / kind4+4）只多一条 cmp+jne。
 // heap==2（unknown）不需要额外守卫：降级器对 heap2 的 append 必先调
 // pa_list_prep（store_list_elem 的 lk==3 / vk==2 分支；其余 heap2 发射点
 // 的目标表建表即 kind2），prep 已把 kind0/1 与新值堆性调和一致，kind2/3
@@ -110,10 +110,11 @@ void AsmGen::gen_append_inline(const Inst& in) {
        代价是一条 cmp + 可预测分支（开关关闭时恒不跳）。 */
     line("cmpl $0, pa_gc_incr_mark_fast(%rip)");
     emit_jmp(MOp::kJne, slow);
-    if (heap == 0 || heap == 1) {
+    if (heap == 0 || heap == 1 || heap == 4) {
         // kind 必须与静态 heap 完全一致 —— 一条比较同时排除 kind2（位图）、
         // kind3（未定型）与冲突种类（0.303 种类维护）。与 0.282 守卫同指令
         // 数（只是立即数从 $2 变成 $heap），str_build 热路径零额外开销。
+        // heap==4（A1，全 float 列表的 append）走同一条形态。
         emit_imm(MOp::kCmpq, heap, op_mem(lr, 24));
         emit_jmp(MOp::kJne, slow);
     } else {

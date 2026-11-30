@@ -246,6 +246,12 @@ void Lowerer::assign_to(Expr& target, VReg v, TypePtr vty) {
             // 列表有元素类型，存进去的值要跟着转
             if (ot && ot->kind == TyKind::List && !ot->sub.empty())
                 v = coerce(v, src_ty, ot->sub[0]);
+            // 接收者静态类型 unknown：元素域就是 unknown —— float 必须装箱
+            // （CPYFLOAT），和实参/返回/异构容器的既有约定一致。否则裸 double
+            // 位模式进 unknown 容器后，动态读回会被当成 int（A1 同族静默错值）。
+            if ((!ot || ot->kind == TyKind::Unknown) && src_ty &&
+                src_ty->kind == TyKind::Float)
+                v = coerce(v, src_ty, t_unknown());
             // 运行时 list_set 只负责 dec 旧值；新值的 retain（以及空列表的
             // 元素种类定型）在这里做。
             bool moved = ot && ot->kind == TyKind::List && !ot->sub.empty() &&

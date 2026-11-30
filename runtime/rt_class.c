@@ -458,7 +458,16 @@ int64_t pa_any_index(int64_t v, int64_t i) {
         PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)((uint64_t)v - (uint64_t)PYADAMAS_RC_HDR);
         switch (h->kind) {
             case PYADAMAS_RC_LIST: {
-                int64_t e = pa_list_get((PyAdamasList*)(uintptr_t)v, i);
+                PyAdamasList* l = (PyAdamasList*)(uintptr_t)v;
+                int64_t e = pa_list_get(l, i);
+                /* 0.903（A1）：list[float] 的元素是裸 double 位模式，进入
+                   unknown 域必须装箱成 CPYFLOAT —— unknown 域的 float 约定
+                   就是盒（否则 print/str/算术会把它当 int）。 */
+                if (l->elem_kind == 4) {
+                    double d;
+                    memcpy(&d, &e, sizeof d);
+                    return pa_any_from_f64(d);
+                }
                 pa_rc_inc_unknown(e);
                 return e;
             }

@@ -425,8 +425,8 @@ PyAdamasList* pa_random_sample(PyAdamasRandom* r, PyAdamasList* seq, int64_t k) 
                 j = (int64_t)mt_randbelow(g, (uint64_t)n);
             }
             int64_t v = seq->data[j];
-            pa_own_inc(seq->elem_kind, v);
-            pa_list_append(out, v, seq->elem_kind == 3 ? 2 : (int)seq->elem_kind);
+            pa_own_inc(list_own_kind(seq->elem_kind), v);
+            pa_list_append(out, v, list_kind_heap(seq->elem_kind));
         }
         pa_gc_unpin(out);
         free(tab);
@@ -463,8 +463,8 @@ PyAdamasList* pa_random_choices(PyAdamasRandom* r, PyAdamasList* seq, int64_t k)
         int64_t j = (int64_t)(mt_next_double(g) * (double)n);
         if (j >= n) j = n - 1;
         int64_t v = seq->data[j];
-        pa_own_inc(seq->elem_kind, v);
-        pa_list_append(out, v, 2);
+        pa_own_inc(list_own_kind(seq->elem_kind), v);
+        pa_list_append(out, v, list_kind_heap(seq->elem_kind));
     }
     return out;
 }
