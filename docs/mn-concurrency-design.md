@@ -515,3 +515,20 @@ per-M 隔离堆上线前，需要先量清楚「有多少堆对象在**别的 M*
   per-M **堆链/GC 记账/释放路由**已验证安全。
 - 去 GIL 验收基准（`tools/mn_cpu_scaling.sh`，GIL 仍开）：iso_ms = 69/77/72/82（M=1/2/4/8，
   基本不随 M 下降）。目标：M=8 ≈ 1/8 的 69ms ≈ 9ms。
+### P2 第 21 步（0.887）：per-M 页表失败点精确定位
+
+关掉 GIL 前必须先解决的**可见性问题**已定位到具体调用点：
+
+- `chan_check` / `vt_check` 用 `pa_unknown_is_heap`（= `rc_index_has`）验证 channel / vthread 句柄；
+- 一旦页表按 M 分离，M1 看不到 M0 创建的 channel/handle → `send() expects a channel`、
+  `join() expects a vthread handle`（隔离语料 M=3/8 实测）。
+
+结论（去 GIL 的必要条件收敛为）：
+
+1. **共享对象表**：channel、vthread 句柄、被 `pa_gc_pin` 的跨 M 对象、静态/驻留串进
+   「全局可见表」，查询先查共享表再查本 M 表；对象创建时按 kind 决定归属；
+2. **每 M GC 根集合**：模块全局/寄存器根按 M 归属，major 只在主 M 做；
+3. **跨 M 通信线程安全**：channel 队列在去 GIL 后需要锁/原子（当前靠 GIL 串行）。
+
+这三项完成前，页表保持全局单实例；`PYADAMAS_HEAP_PER_M` 默认策略（M>1 开）只覆盖
+堆链/GC 记账/释放路由（已验证安全）。
