@@ -1777,6 +1777,16 @@ void pa_heap_drain_all(void);
 int pa_heap_per_m_mode(void);
 int pa_vt_gc_may_collect(void);
 int pa_vt_no_gil_mode(void);
+/* 0.906：协作式 GC 抢占（worker 安全点 + 寄存器快照扫描）。 */
+void pa_vt_gc_safepoint(void);
+void pa_vt_gc_leave(void);
+void pa_vt_gc_scan_parked_regs(void);
+/* 0.906：主 M 代收 worker 堆时置位（门控允许非 0 的 pa_cur_m 收集）。 */
+int pa_gc_remote_collect_active(void);
+/* 0.906：GC 抢占实验开关（PYADAMAS_VT_GC_PREEMPT=1，默认关）。 */
+int pa_vt_gc_preempt_enabled(void);
+/* 扫描一段保守根区间（GC 抢占时扫 worker 的 jmp_buf）。 */
+void pa_gc_scan_regs_range(const void* base, int64_t bytes);
 void pa_import_module(int64_t* ready, void (*init)(void));
 double pa_math_sqrt(double x);
 int64_t pa_math_floor(double x);

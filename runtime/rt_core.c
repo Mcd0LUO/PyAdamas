@@ -262,6 +262,11 @@ static void pa_dbg_free(PyAdamasRc* h) {
 /* 0.882：heap_head 收进 PaHeap（字段 + 宏别名，行为不变）。 */
 /* 0.897：alloc_since_gc 收进 PaHeap（per-M，去 GIL 下多 M 并发分配不再共享计数）。 */
 int gc_ready;
+/* 0.906：worker M 的堆越过 GC 阈值时不能自己收集（GC 只允许主 M 做），
+   置位请求由主 M 在自己的分配慢路径里代收（临时切 pa_cur_m 到目标 M）。 */
+static _Atomic int gc_remote_req[16];
+static __thread int gc_remote_collect_tls;
+int pa_gc_remote_collect_active(void) { return gc_remote_collect_tls; }
 /* 分配热路径的快速判断标志：0 = 什么都不用做（绝大多数情况）。
    见 rc_alloc 里的说明。 */
 int gc_need_check;
@@ -2293,9 +2298,34 @@ static void* rc_alloc_core(int64_t size, void (*dtor)(void*), void (*release)(vo
         if (gc_incr_remaining > 0) {
             if (--gc_incr_remaining == 0) gc_incr_step();
         } else if (!gc_phase) {
-            if (alloc_since_major >= major_threshold) gc_collect(1);
-            else if (alloc_since_gc >= young_threshold) gc_collect(0);
-            else __atomic_store_n(&gc_need_check, 0, __ATOMIC_RELAXED);
+            int need = (alloc_since_major >= major_threshold) ? 1
+                     : (alloc_since_gc >= young_threshold ? 2 : 0);
+            if (!pa_vt_gc_preempt_enabled()) {
+                /* 默认路径（0.905 及以前）：只有主 M 收集，其它 M 的分配越过阈值也不收。 */
+                if (need == 1) gc_collect(1);
+                else if (need == 2) gc_collect(0);
+                else __atomic_store_n(&gc_need_check, 0, __ATOMIC_RELAXED);
+            } else if (pa_cur_m != 0) {
+                /* 实验路径：GC 只由主 M 做；worker 越过阈值时把请求挂给主 M。 */
+                int m = (int)pa_cur_m;
+                if (need && m > 0 && m < 16)
+                    __atomic_store_n(&gc_remote_req[m], 1, __ATOMIC_RELEASE);
+                __atomic_store_n(&gc_need_check, 0, __ATOMIC_RELAXED);
+            } else {
+                /* 实验路径：主 M 代收各 worker 的请求（切 pa_cur_m 让 GC 记账/清扫落在目标堆）。 */
+                for (int m = 1; m < 16; ++m) {
+                    if (!__atomic_exchange_n(&gc_remote_req[m], 0, __ATOMIC_ACQ_REL)) continue;
+                    int64_t saved = pa_cur_m;
+                    gc_remote_collect_tls = 1;
+                    pa_cur_m = m;
+                    gc_collect(1);
+                    pa_cur_m = saved;
+                    gc_remote_collect_tls = 0;
+                }
+                if (need == 1) gc_collect(1);
+                else if (need == 2) gc_collect(0);
+                else __atomic_store_n(&gc_need_check, 0, __ATOMIC_RELAXED);
+            }
             // 无动作就清标志：唯一的旧清除点是 gc_incr_finish，小堆同步
             // 收集从不走增量 → 标志首次置 1 后永久滞留，每次分配都白跑
             // 检查块（也挡住生成代码的元组内联快路径）。清掉是安全的：
@@ -3477,6 +3507,11 @@ PYADAMAS_NO_ASAN static void gc_scan_registers(void) {
     if (PA_C_SETJMP(regs) == 0) gc_scan_range(&regs, (char*)&regs + sizeof regs);
 }
 
+/* 0.906：GC 抢占时扫描已停住 worker 的寄存器快照（rt_vthread.c 调用）。 */
+void pa_gc_scan_regs_range(const void* base, int64_t bytes) {
+    gc_scan_range((const char*)base, (const char*)base + bytes);
+}
+
 /* 帧记录扫描的拆分方式：正常路径一次扫完（GC_FRAMES_ALL）；诊断模式
    把「已知堆槽」「保守槽」「临时区」拆成三遍，分别统计是哪种根在兜底。 */
 #define GC_FRAMES_ALL 0
@@ -4005,9 +4040,14 @@ static void gc_bg_spawn(void) {
 #endif
 }
 
+static void gc_incr_step_body(void);
+/* 0.906：去 GIL 下 GC 需要 worker 停在安全点；门控成功则包住整段推进。 */
 static void gc_incr_step(void) {
-    // 0.889：去 GIL 时只在「主 M 且无其它 M 在跑用户代码」时允许推进 GC。
     if (!pa_vt_gc_may_collect()) return;
+    gc_incr_step_body();
+    pa_vt_gc_leave();
+}
+static void gc_incr_step_body(void) {
     if (!gc_incr_state) return;
     double _t0 = gc_stats_on ? gc_now_ms() : 0.0;
     if (gc_stats_on) ++gc_incr_calls;
@@ -4108,6 +4148,7 @@ static void gc_scan_roots_split(void) {
     gc_drain();
     gc_cons_src = 2;
     gc_scan_registers();
+    pa_vt_gc_scan_parked_regs();
     gc_drain();
     gc_cons_phase = 0;
 }
@@ -4165,9 +4206,14 @@ static void gc_free_body(PyAdamasRc* h) {
  * 停顿摊成几百次几十微秒的小步。 */
 
 
+static void gc_collect_body(int major);
 static void gc_collect(int major) {
-    // 0.889：去 GIL 的 GC 门控（见 pa_vt_gc_may_collect）。
+    if (getenv("PYADAMAS_VT_GC_PREEMPT_DEBUG")) fprintf(stderr, "[gc] collect major=%d\n", major);
     if (!pa_vt_gc_may_collect()) return;
+    gc_collect_body(major);
+    pa_vt_gc_leave();
+}
+static void gc_collect_body(int major) {
     if (!gc_ready || !heap_head || !gc_stack_top) {
         alloc_since_gc = 0;
         return;
@@ -4250,6 +4296,7 @@ static void gc_collect(int major) {
         } else {
             gc_scan_frames(GC_FRAMES_ALL);
             gc_scan_registers();
+            pa_vt_gc_scan_parked_regs();
         }
         pa_vt_gc_scan();   /* 挂起 vthread 的帧链 + temp 栈 */
         if (t0) t2 = gc_now_ms();
@@ -4371,6 +4418,7 @@ static void gc_collect(int major) {
             } else {
                 gc_scan_frames(GC_FRAMES_ALL);
                 gc_scan_registers();
+                pa_vt_gc_scan_parked_regs();
             }
             pa_vt_gc_scan();   /* 挂起 vthread 的帧链 + temp 栈 */
         } else if (gc_stats_on) {

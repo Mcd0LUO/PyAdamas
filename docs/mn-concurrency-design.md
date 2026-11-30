@@ -895,3 +895,29 @@ numpy 端到端正常。
 
 **验证**：`sleep(50)` × n（n=2/4/8/16）在 M=1/2/4/8 全部 ~65–77ms（修前 n≥4 时 M=2/4/8 为 120–126ms）；
 `mn_cpu_scaling.sh` 的 sleep_ms 列 M=1/2/4/8 = 58/66/66/65（修前 56/114/114/69）。
+### P2 第 37 步进展（0.906）：协作式 GC 抢占（实验，默认关）
+
+**动机**：GC 原来只在「除 root 外没有存活 vthread」时收集，长时多线程程序（M>1、vthread 常驻）
+堆内存只涨不收。
+
+**实现**（`PYADAMAS_VT_GC_PREEMPT=1` 开启，默认关）：
+
+- 主 M 要收集时置 `vt_gc_stop_req`；worker 在安全点（调度循环顶、`vt_block`、chan send/recv、sleep、join）
+  停住：先 `vt_save_globals` 把 TLS 水位写回 VT 结构，再把**全部通用寄存器**落到本帧栈上，登记
+  `setjmp` 快照，然后 `pthread_cond_wait` 等放行；
+- 主 M 等全部 worker 停住后 GC：既有帧链扫描 + 扫各 worker 的 `jmp_buf` 与「寄存器转储 + 栈区间」
+  保守根；收完释放；
+- worker 堆越过阈值时置远程请求，主 M 在自己的分配慢路径里临时切 `pa_cur_m` 代收该堆；
+- 等待 worker 最多 ~100ms，超时放弃本次收集（退回旧行为，不会挂死）。
+
+**状态：实验，默认关。** 开启后确实能在多 vthread 存活时收集（`PYADAMAS_GC_STATS=1` 可见 mid-run 收集），
+但稳定性未达标：sleep-only 工作负载 M=4 ×4 次里 3 次崩溃（`PC=0` 恢复/`stack smashing`/超时），
+根因未定位。已知疑点：
+
+1. 运行中 VT 的 C 运行时帧/寄存器根是否被完整覆盖（保守栈扫描的区间/时机）；
+2. 调度器队列/定时器与 GC 扫描的交互（是否漏扫 worker 侧的临时根）；
+3. VT 生命周期与 rq 条目引用在跨 M 收集下的边界。
+
+**默认路径（不设 `PYADAMAS_VT_GC_PREEMPT`）与 0.905 逐字一致**：`checkall --quick` 全 PASS
+（suite 194-0、difftest 133-0、win64/avx512/mn_skeleton）。下一步：用 ASan/TSan + 更细的停点日志把
+「PC=0 恢复」的现场钉死，再决定是否默认开启。

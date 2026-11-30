@@ -33,7 +33,13 @@ int64_t pa_vt_active(void) { return 0; }
 int64_t pa_vt_wait_fd(int64_t fd, int64_t events, int64_t timeout_ms) { (void)fd; (void)events; (void)timeout_ms; return 0; }
 void pa_vt_shutdown(void) { pa_heap_drain_all(); }
 void pa_vt_gc_scan(void) {}
+
+
 int pa_vt_gc_may_collect(void) { return 1; }
+void pa_vt_gc_safepoint(void) {}
+void pa_vt_gc_leave(void) {}
+void pa_vt_gc_scan_parked_regs(void) {}
+int pa_vt_gc_preempt_enabled(void) { return 0; }
 int pa_vt_only_root_alive(void) { return 1; }
 int pa_vt_no_gil_mode(void) { return 0; }
 void* pa_chan_new(int64_t kind, int64_t cap) { (void)kind; (void)cap; panic_c("channels are not supported on Windows yet"); }
@@ -195,11 +201,98 @@ int pa_vt_no_gil_mode(void) { return vt_no_gil; }
 
 int pa_vt_only_root_alive(void);
 
+/* ── 0.906：协作式 GC 抢占（stop-the-world）────────────────────────
+   GC 原来只在「除 root 外没有存活 vthread」时才能收集，长时多线程程序会一直
+   涨内存。这里改成：主 M 要收集时置 stop_req，worker 在安全点（调度循环顶、
+   vt_block、chan send/recv、sleep、join）登记 setjmp 寄存器快照并阻塞等待；
+   主 M 等全部 worker 停住后扫描「帧链 + 各自的 jmp_buf 寄存器」，收完释放。
+   只在 NO_GIL + M>1 启用；worker 若在纯计算循环里不到安全点，等待超时后放弃
+   本次收集（退回旧行为，不会挂死）。 */
+static _Atomic int vt_gc_stop_req;
+static _Atomic int vt_gc_parked;
+static pthread_mutex_t vt_gc_park_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t vt_gc_park_cv = PTHREAD_COND_INITIALIZER;
+static jmp_buf vt_gc_park_regs[8];
+static _Atomic int vt_gc_park_valid[8];
+static _Thread_local int vt_gc_stop_depth;
+static _Thread_local int vt_gc_parked_self;
+
+void pa_vt_gc_safepoint(void) {
+    if (!__atomic_load_n(&vt_gc_stop_req, __ATOMIC_ACQUIRE)) return;
+    int mid = (VTM && VTM->id > 0 && VTM->id < vt_nm) ? VTM->id : 0;
+    if (mid <= 0 || vt_gc_parked_self) return;   /* M0 不能停自己；重入直接放行 */
+    if (PA_C_SETJMP(vt_gc_park_regs[mid]) != 0) return;
+    vt_gc_parked_self = 1;
+    __atomic_store_n(&vt_gc_park_valid[mid], 1, __ATOMIC_RELEASE);
+    __atomic_add_fetch(&vt_gc_parked, 1, __ATOMIC_SEQ_CST);
+    pthread_mutex_lock(&vt_gc_park_mu);
+    while (__atomic_load_n(&vt_gc_stop_req, __ATOMIC_ACQUIRE))
+        pthread_cond_wait(&vt_gc_park_cv, &vt_gc_park_mu);
+    pthread_mutex_unlock(&vt_gc_park_mu);
+    __atomic_store_n(&vt_gc_park_valid[mid], 0, __ATOMIC_RELEASE);
+    __atomic_sub_fetch(&vt_gc_parked, 1, __ATOMIC_SEQ_CST);
+    vt_gc_parked_self = 0;
+}
+
+/* 主 M 调用：尝试停住全部 worker（最多 ~100ms）。成功返回 1（stop_req 保持），
+   失败返回 0（已撤销请求）。 */
+static int vt_gc_preempt_on_cached = -1;
+int pa_vt_gc_preempt_enabled(void) {
+    if (vt_gc_preempt_on_cached < 0) {
+        const char* on = getenv("PYADAMAS_VT_GC_PREEMPT");
+        vt_gc_preempt_on_cached = (on && on[0] == '1') ? 1 : 0;
+    }
+    return vt_gc_preempt_on_cached;
+}
+
+static int vt_gc_stop_workers(void) {
+    if (vt_worker_n <= 0 || !vt_no_gil) return 1;
+    if (!pa_vt_gc_preempt_enabled()) return 0;
+    __atomic_store_n(&vt_gc_stop_req, 1, __ATOMIC_RELEASE);
+    for (int i = 0; i < 20000; ++i) {
+        if (__atomic_load_n(&vt_gc_parked, __ATOMIC_ACQUIRE) >= vt_worker_n) {
+            if (getenv("PYADAMAS_VT_GC_PREEMPT_DEBUG")) fprintf(stderr, "[gcpreempt] stopped=%d\n", vt_worker_n);
+            return 1;
+        }
+
+        struct timespec ts = {0, 50000L};   /* 50us */
+        nanosleep(&ts, NULL);
+    }
+    __atomic_store_n(&vt_gc_stop_req, 0, __ATOMIC_RELEASE);
+    pthread_mutex_lock(&vt_gc_park_mu);
+    pthread_cond_broadcast(&vt_gc_park_cv);
+    pthread_mutex_unlock(&vt_gc_park_mu);
+    return 0;
+}
+
+static void vt_gc_release_workers(void) {
+    if (!__atomic_load_n(&vt_gc_stop_req, __ATOMIC_ACQUIRE)) return;
+    __atomic_store_n(&vt_gc_stop_req, 0, __ATOMIC_RELEASE);
+    pthread_mutex_lock(&vt_gc_park_mu);
+    pthread_cond_broadcast(&vt_gc_park_cv);
+    pthread_mutex_unlock(&vt_gc_park_mu);
+}
+
+/* GC 根扫描回调：扫描所有已停住 worker 的寄存器快照。 */
+void pa_vt_gc_scan_parked_regs(void) {
+    for (int m = 1; m < vt_nm && m < 8; ++m)
+        if (__atomic_load_n(&vt_gc_park_valid[m], __ATOMIC_ACQUIRE))
+            pa_gc_scan_regs_range(&vt_gc_park_regs[m], (int64_t)sizeof(jmp_buf));
+}
+
 int pa_vt_gc_may_collect(void) {
-    // 去 GIL 的 GC 门控：只有「主 M + 无 M 在跑用户代码 + 除 root 外没有存活 vthread」
-    // 才允许收集——这样 GC 看到的所有栈都是静止的（否则运行中的 worker 根扫描会漏）。
     if (!vt_no_gil) return 1;
-    return (int)(pa_cur_m == 0 && vt_busy == 0 && pa_vt_only_root_alive());
+    if (!pa_vt_gc_preempt_enabled())
+        return (int)(pa_cur_m == 0 && vt_busy == 0 && pa_vt_only_root_alive());
+    if (pa_cur_m != 0 && !pa_gc_remote_collect_active()) { if (getenv("PYADAMAS_VT_GC_PREEMPT_DEBUG")) fprintf(stderr, "[gcpreempt] not-main m=%lld\n", (long long)pa_cur_m); return 0; }   /* 只有主 M 做收集 */
+    if (vt_gc_stop_depth > 0) { if (getenv("PYADAMAS_VT_GC_PREEMPT_DEBUG")) fprintf(stderr, "[gcpreempt] reentry\n"); return 1; }   /* 同线程重入 */
+    if (vt_busy == 0 && pa_vt_only_root_alive()) { if (getenv("PYADAMAS_VT_GC_PREEMPT_DEBUG")) fprintf(stderr, "[gcpreempt] static\n"); return 1; }   /* 静止路径：无需抢占 */
+    if (vt_gc_stop_workers()) { vt_gc_stop_depth = 1; if (getenv("PYADAMAS_VT_GC_PREEMPT_DEBUG")) fprintf(stderr, "[gcpreempt] ok workers=%d\n", vt_worker_n); return 1; }
+    if (getenv("PYADAMAS_VT_GC_PREEMPT_DEBUG")) fprintf(stderr, "[gcpreempt] skip parked=%d/%d\n", (int)__atomic_load_n(&vt_gc_parked, __ATOMIC_ACQUIRE), vt_worker_n);
+    return 0;
+}
+void pa_vt_gc_leave(void) {
+    if (vt_gc_stop_depth > 0) { vt_gc_stop_depth = 0; vt_gc_release_workers(); }
 }
 static _Thread_local int gil_depth;   /* 每个 M 的 GIL 持有计数（诊断 0.772） */
 static _Thread_local int gil_last_depth; static _Thread_local long long gil_last_vt;
@@ -857,6 +950,7 @@ static void vt_sched_loop(void) {
     __sanitizer_finish_switch_fiber(NULL, NULL, NULL);   /* 新生栈首次进入 */
 #endif
     for (;;) {
+        if (vt_nm > 1 && vt_no_gil) pa_vt_gc_safepoint();
         if (vt_nm > 1 && VTM != &vt_m0 && __atomic_load_n(&vt_quiet_req, __ATOMIC_ACQUIRE)) {
             __atomic_add_fetch(&vt_quiet_acked, 1, __ATOMIC_SEQ_CST);
             if (getenv("PYADAMAS_VT_DEBUG_NG")) fprintf(stderr, "[nogil] ack M=%d\n", VTM->id);
@@ -1038,6 +1132,7 @@ static void vt_sched_ensure(void) {
 }
 
 static void vt_block(int reason) {
+    if (vt_nm > 1 && vt_no_gil) pa_vt_gc_safepoint();
     PaVt* self = vt_current;
     self->state = VT_BLOCKED;
     if (reason == VT_WAIT_DRAIN) vt_drain_vt = self;
@@ -1193,6 +1288,7 @@ static PaVt* vt_check(int64_t h, const char* what) {
 }
 
 void pa_vt_join(int64_t h) {
+    if (vt_nm > 1 && vt_no_gil) pa_vt_gc_safepoint();
     PaVt* vt = vt_check(h, "join() expects a vthread handle");
     vt->joined = 1;
     int blocked = 0;
@@ -1235,6 +1331,7 @@ void pa_vt_sleep(int64_t ms) {
         return;
     }
     if (ms == 0) return;
+    if (vt_nm > 1 && vt_no_gil) pa_vt_gc_safepoint();
     PaVt* self = vt_current;
     self->wake_ms = vt_now_ms() + ms;
     q_link(&vt_timers, self);
@@ -1288,6 +1385,7 @@ static int chan_heap_hint(PaChan* c) { return (int)c->elem_kind; }
 
 /* send 接管 heap 种类值的一份引用（调用方 retain 后转入）。 */
 void pa_chan_send(void* cp, int64_t v) {
+    if (vt_nm > 1 && vt_no_gil) pa_vt_gc_safepoint();
     pa_gc_insert_barrier(v);   /* 插入屏障：chan 缓冲/寄存值标灰（0.330） */
     PaChan* c = chan_check(cp, "send() expects a channel");
     CHAN_LOCK(c);
@@ -1321,6 +1419,7 @@ void pa_chan_send(void* cp, int64_t v) {
 
 /* recv 返回一份 owned 引用（heap 种类）/裸机器字（标量）。 */
 int64_t pa_chan_recv(void* cp) {
+    if (vt_nm > 1 && vt_no_gil) pa_vt_gc_safepoint();
     PaChan* c = chan_check(cp, "recv() expects a channel");
     CHAN_LOCK(c);
     if (c->buf->len > 0) {
