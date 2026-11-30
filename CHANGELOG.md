@@ -9,6 +9,23 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.879] - 2026-11-30
+
+> **M3：动态属性写（普通字段）——unknown/联合接收者 `obj.attr = v` 走运行期字段表，
+> inc 新值 / dec 旧值 / 增量写屏障；property 与动态 dict 写暂不支持（AttributeError）。**
+>
+> - 运行期 `pa_dyn_set_attr(obj, name, value)`：沿 MRO 链查字段表，按偏移写 8 字节；
+>   值相等直接返回；否则 `pa_rc_inc_unknown(new)` → 写槽 → `pa_rc_dec_unknown(old)` →
+>   `pa_gc_write_barrier(new)`（增量标记安全）。非实例 → TypeError，非字段 → AttributeError。
+> - lowering：unknown/联合接收者的属性写不再报「unsupported assignment target」，改为
+>   `CallRt DynSetAttr`（值按 unknown 域 coerce）。
+> - 用例：`dyn_attr.py` 扩展写路径（单字段写、联合缺字段 AttributeError、非实例 TypeError、
+>   500 次堆字段写验证 inc/dec/屏障路径）。
+> - 验证：`checkall --quick` 全 PASS（suite 188-0、difftest 127-0，总 1:18.94）。
+>
+> **M3 完成项**：名字表/注册/MRO 解析/2 路 cache/方法调用（含 float 包装器）/字段读/**字段写**。
+> 剩余（登记）：property 与动态 dict 的属性读/写、>5 参动态调用、Win64 包装器、>2 路 cache。
+
 ## [0.878] - 2026-11-30
 
 > **M3 收尾：动态入口包装器——动态方法调用支持 float 形参/返回（含 int→float 自动转换、

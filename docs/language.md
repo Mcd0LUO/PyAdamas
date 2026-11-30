@@ -1966,5 +1966,6 @@ def getx(p: Any) -> int:
 
 - 支持：普通字段（含继承字段，走 MRO 链上的字段表）；联合接收者按实际类型查；
 - 堆字段读会按 unknown 域保守 retain（不会提前释放）；
-- 不支持：property/描述符、动态 `__dict__` 属性 → 运行期 `AttributeError`（消息提示加标注或 isinstance）；
+- **属性写（0.879）**：普通字段的 `obj.attr = v` 同样走动态车道（运行期字段表，inc/dec/写屏障）；
+- 不支持：property/描述符、动态 `__dict__` 属性（读与写）→ 运行期 `AttributeError`（消息提示加标注或 isinstance）；
 - 非实例接收者 → `TypeError`。

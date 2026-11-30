@@ -725,5 +725,6 @@ enum class RtFn : uint16_t {
     NetGetSockoptInt,      // (fd, level, name) -> i64
     DynResolveSite,        // (site, obj, name str*, argc) -> closure*  动态方法调用点（单态缓存）
     DynGetAttr,            // (obj, name str*) -> unknown  动态属性读（字段，含 MRO 链）
+    DynSetAttr,            // (obj, name str*, value) -> void  动态属性写（字段）
 };
 #include "ir/rtfn_names.h"

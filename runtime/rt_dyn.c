@@ -182,6 +182,57 @@ int64_t pa_dyn_get_attr(void* obj, PyAdamasStr* name_s) {
              "add a type annotation or isinstance narrowing)", name);
 }
 
+// ── 动态属性写（0.879，普通字段）──────────────────────────────
+//
+// 沿 MRO 链找字段表；命中后：inc 新值（unknown 域保守 retain）、写槽、dec 旧值、
+// 增量标记屏障。property/动态 dict 的写暂不支持 → AttributeError。
+void pa_dyn_set_attr(void* obj, PyAdamasStr* name_s, int64_t value) {
+    char name_buf[256];
+    const char* name = NULL;
+    if (name_s && name_s->len >= 0 && name_s->len < 255 && name_s->data) {
+        size_t nl = (size_t)name_s->len;
+        memcpy(name_buf, name_s->data, nl);
+        name_buf[nl] = 0;
+        name = name_buf;
+    }
+    if (!obj || !name) dyn_fail("TypeError", "dynamic attribute write: invalid receiver");
+    PyAdamasRc* h = (PyAdamasRc*)obj - 1;
+    if (!rc_index_has(h) || h->kind != PYADAMAS_RC_INSTANCE)
+        dyn_fail("TypeError", "dynamic attribute write: receiver is not an instance");
+    int64_t* vt = *(int64_t**)obj;
+    if (!vt) dyn_fail("TypeError", "dynamic attribute write: receiver has no vtable");
+    const int64_t* mro = (const int64_t*)(uintptr_t)(vt - 10)[0];
+    if (mro) {
+        int64_t n = mro[0];
+        for (int64_t i = 1; i <= n; ++i) {
+            const int64_t* m = (const int64_t*)(uintptr_t)mro[i];
+            if (!m) continue;
+            const int64_t* ft = fields_of(m[7]);
+            if (!ft) continue;
+            int64_t cnt = ft[0];
+            for (int64_t k = 0; k < cnt; ++k) {
+                const char* nm = (const char*)(uintptr_t)ft[1 + 2 * k];
+                if (!nm || strcmp(nm, name) != 0) continue;
+                int64_t off = ft[2 + 2 * k];
+                int64_t* slot = (int64_t*)((char*)obj + off);
+                int64_t old = *slot;
+                if (old == value) return;
+                pa_rc_inc_unknown(value);
+                *slot = value;
+                pa_rc_dec_unknown(old);
+                pa_gc_write_barrier(value);
+                if (dyn_dbg())
+                    fprintf(stderr, "[dyn] setattr %s off=%lld\n", name, (long long)off);
+                return;
+            }
+        }
+    }
+    dyn_fail("AttributeError",
+             "dynamic attribute '%s' is not a plain field (property/dict writes are not "
+             "supported dynamically yet; add a type annotation or isinstance narrowing)",
+             name);
+}
+
 // ── 动态方法调用点（0.875）────────────────────────────────────
 //
 // 返回「闭包」code 指针（env=0，见 gen_call 的间接调用约定）。只有真实 ABI

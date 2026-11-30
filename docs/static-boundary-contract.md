@@ -204,3 +204,8 @@
 - 动态方法调用支持 float 形参/返回（动态入口包装器，SysV；含 int→float 自动转换与 float 返回装箱）；
 - M3 完成项：名字表/注册/MRO 解析/2 路 cache/方法调用（含 float）/字段读；
 - 登记剩余：动态属性写、property/dict 属性、>5 参动态调用、Win64 包装器、>2 路 cache。
+
+### M3 字段写（0.879）
+
+- unknown/联合接收者的普通字段写走动态车道：运行期字段表 + inc 新值/dec 旧值/写屏障。
+- 剩余登记：property 与动态 dict 的属性读写、>5 参动态调用、Win64 包装器、>2 路 cache。

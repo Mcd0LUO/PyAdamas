@@ -830,6 +830,7 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
         case RtFn::NetRecvFrom:
             gen_rt_i2(in);
             break;
+        case RtFn::DynSetAttr:  // (obj, name, value) -> void
         case RtFn::NetGetSockoptInt:
             gen_rt_i3(in);
             break;

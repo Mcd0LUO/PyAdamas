@@ -381,6 +381,15 @@ void Lowerer::assign_to(Expr& target, VReg v, TypePtr vty) {
                 store_field(f->ty, obj, off, v);
                 break;
             }
+            // 0.879（M3）：unknown/联合接收者的字段写走动态车道（运行期按名字沿 MRO
+            // 链查字段表；inc 新值/dec 旧值/写屏障由运行期负责）。
+            if (!ot || ot->kind == TyKind::Unknown || is_union_ty(ot)) {
+                VReg obj = expr(*at.value);
+                if (opt) obj = guard_not_none(obj, pa_format("attribute '{}'", at.attr));
+                VReg bv = coerce(v, src_ty, t_unknown());
+                call_void(RtFn::DynSetAttr, {obj, const_str(at.attr), bv});
+                break;
+            }
             // 0.556（J1）：函数值没有运行期字典，属性写不能编译成动态属性写。
             // 给出可执行的替代方案，而不是笼统的 unsupported assignment target。
             if (at.value->kind == ExprKind::Name || at.value->kind == ExprKind::Attribute) {

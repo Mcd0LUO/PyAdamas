@@ -60,6 +60,39 @@ def show(s: Any) -> None:
 for i in range(500):
     if i == 0:
         show(S("hello"))
+# 0.879：动态属性写（普通字段）。
+def setx(p: Any, v: int) -> None:
+    p.x = v
+
+
+o = P(1)
+setx(o, 42)
+print(o.x)
+
+
+def setx2(p: P | Q, v: int) -> None:
+    p.x = v
+
+
+try:
+    setx2(Q(1), 5)
+except AttributeError:
+    print("write-attr-error")
+
+try:
+    setx(3, 5)
+except TypeError:
+    print("write-type-error")
+
+# 堆字段反复写：旧值 dec / 新值 inc / 写屏障。
+def setname(s: Any, n: str) -> None:
+    s.name = n
+
+
+s = S("a")
+for i in range(500):
+    setname(s, str(i))
+print(s.name)
 
 # --- expect ---
 # 5
@@ -68,3 +101,7 @@ for i in range(500):
 # attr-error
 # type-error
 # hello
+# 42
+# write-attr-error
+# write-type-error
+# 499

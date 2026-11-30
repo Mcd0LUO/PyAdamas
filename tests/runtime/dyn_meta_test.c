@@ -19,9 +19,18 @@ _Noreturn void pa_raise_c(const char* type, const char* msg) {
     abort();
 }
 
-// 动态属性读会对 unknown 值保守 retain；测试不走实例路径，stub 成恒等。
+// 动态属性读/写会对 unknown 值保守 retain/release、并走 GC 写屏障；
+// 测试不走实例路径，stub 成恒等 / no-op。
 int64_t pa_rc_inc_unknown(int64_t v) {
     return v;
+}
+
+void pa_rc_dec_unknown(int64_t v) {
+    (void)v;
+}
+
+void pa_gc_write_barrier(int64_t v) {
+    (void)v;
 }
 
 int main(void) {
