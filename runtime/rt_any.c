@@ -565,7 +565,22 @@ static int64_t any_big_cmp(AnyVal x, AnyVal y) {
    int 结果直接返回机器字，float 结果返回新分配的 CPYFLOAT 盒（rc=1），
    str 结果返回新字符串（rc=1）。调用方（降级器）负责把这个初始引用交给
    临时栈（RcTempUnknown）。 */
-int64_t pa_any_arith(int64_t op, int64_t a, int64_t b, int64_t desc_a, int64_t desc_b) {
+static int64_t pa_nanbox_encode_any_result(int64_t r) {
+    if (!pa_nanbox_on || r == 0) return r;
+    /* r 可能是：旧表示 raw int、CPYFLOAT 盒、str/big 等裸堆指针。 */
+    if (pa_unknown_is_heap_slow(r)) {
+        PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)((uint64_t)r - (uint64_t)PYADAMAS_RC_HDR);
+        if (h->kind == PYADAMAS_RC_CPYFLOAT) {
+            double d;
+            memcpy(&d, (void*)(uintptr_t)r, sizeof d);
+            return pa_any_encode_f64(d);
+        }
+        return pa_nanbox_tagged_ptr((void*)(uintptr_t)r);
+    }
+    return pa_any_encode_int(r);
+}
+
+static int64_t pa_any_arith_raw(int64_t op, int64_t a, int64_t b, int64_t desc_a, int64_t desc_b) {
     AnyVal x, y;
     any_decode_typed(a, desc_a, &x);
     any_decode_typed(b, desc_b, &y);
@@ -616,6 +631,10 @@ int64_t pa_any_arith(int64_t op, int64_t a, int64_t b, int64_t desc_a, int64_t d
         default: break;
     }
     return 0;
+}
+
+int64_t pa_any_arith(int64_t op, int64_t a, int64_t b, int64_t desc_a, int64_t desc_b) {
+    return pa_nanbox_encode_any_result(pa_any_arith_raw(op, a, b, desc_a, desc_b));
 }
 
 int64_t pa_any_neg(int64_t v, int64_t dv) {

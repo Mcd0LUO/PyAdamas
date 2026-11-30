@@ -184,3 +184,30 @@ nanbox 模式下必须先 untag/按新编码解码，否则打印 unknown 会打
 **收尾结论**：阶段 2b 的「基础设施 + 主路径」已就位（编译端生产者、decode/is_heap/GC/缓存、打印/str/repr、
 函数值间接调用），但全量切换仍需按上面 5 类逐项清扫，预计下一轮继续。阶段 3（删 CPYFLOAT/TLS 协议）
 在 2b 全绿后再动。
+
+### 0.920 阶段 2b 排查：剩余失败的主因 = P3 tagged ABI 与 unknown 域的衔接
+
+**本轮修复**：
+
+- lowering 未知被调者的实参在 nanbox 模式下统一编码（int/bool → encode_int、堆 → encode_heap、
+  float → coerce 给裸 double）；此前只处理了 float；
+- `pa_any_arith`（非 tag 版）结果经 `pa_nanbox_encode_any_result` 编码（int→tag、
+  CPYFLOAT 盒→raw double、堆→指针 tag）。
+
+**排查结论**：默认代码生成走 **P3 tagged ABI**（`pa_any_arith_t` 返回 `{value, tag}` 双字，
+操作数/结果带并行 tag）。这条通道内部用 tag 判定类型，不需要 unknown 编码，所以 `12_lambda` 的
+`h(10)(5)` 在 tag 通道里算出 15 但结果是**裸字**；一旦该值流向 unknown 域（`object` 槽、`print`、
+`list[Any]` 等），就缺少「tagged(value,tag) → nanbox 编码」的边界转换：
+
+- 实测 `x: object = 7; y: object = 3; z: object = x + y; print(z)` → 打出 `5e-323`（raw int 10
+  被 unknown 打印当 raw double），而 `int(z)` 仍是 10；
+- 这不是再补几个 deref 站点能解决的：需要一个**统一边界转换函数**（按 tag 把 value 编成
+  unknown 域表示），并在「tag 通道 → unknown 槽/容器/打印/动态调用」的所有落点调用它。
+
+**下一步（阶段 2b 收尾的正确顺序）**：
+
+1. 在 runtime tag 层加 `pa_nanbox_from_tagged(value, tag)`（int/float/str/heap/None 分派）；
+2. 在 lowering/backend 的 tag→unknown 落点（槽存储、容器写入、print/str、动态调用实参/返回）
+   调用它；可用 `PYADAMAS_NANBOX_CHECK` 扫漏；
+3. 然后回到 0.919 遗留的闭包 cell/动态容器/异常值等消费者；
+4. 全量 nanbox 套件绿后再进阶段 3（删 CPYFLOAT/TLS 协议）。

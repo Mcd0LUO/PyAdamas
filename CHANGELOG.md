@@ -9,6 +9,18 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.920] - 2026-11-30
+
+> **NaN-boxing 2b 排查：修复未知被调者实参编码与 pa_any_arith 结果编码；确认剩余失败主因是
+> P3 tagged ABI（value+tag 双字）流向 unknown 域时缺「tagged→nanbox」边界转换。**
+>
+> - lowering 未知被调者实参：nanbox 模式编码 int/bool/堆（此前只处理 float）；
+> - `pa_any_arith` 结果在 nanbox 模式按 kind 编码（int→tag、CPYFLOAT→raw double、堆→指针 tag）；
+> - 排查证据：`z: object = x + y; print(z)` 打出 raw int 当 double（5e-323）；默认代码生成走
+>   `pa_any_arith_t` tag 通道，值以裸字流动，落入 unknown 域时缺编码；
+> - 下一步：加 `pa_nanbox_from_tagged(value, tag)` 并在 tag→unknown 落点统一调用；
+> - 默认路径不变：checkall --quick 全 PASS（suite 199-0、difftest 137-0）。
+
 ## [0.919] - 2026-11-30
 
 > **NaN-boxing 阶段 2b 收尾（实验 WIP）：函数值/闭包的间接调用在 nanbox 模式下先 untag 闭包指针，
