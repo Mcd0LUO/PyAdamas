@@ -259,7 +259,7 @@ static void pa_dbg_free(PyAdamasRc* h) {
      不释放任何东西（子对象由清扫阶段统一处理）；
    - size/kind：GC 保守扫描负载时要知道范围。 */
 
-PyAdamasRc* heap_head;
+/* 0.882：heap_head 收进 PaHeap（字段 + 宏别名，行为不变）。 */
 int64_t alloc_since_gc;
 int gc_ready;
 /* 分配热路径的快速判断标志：0 = 什么都不用做（绝大多数情况）。
@@ -336,6 +336,19 @@ void pa_mstat_dump(void) {
             (long long)tot_f, (long long)tot_c);
 }
 
+#define LEAF_PAGE_SHIFT 12
+#define LEAF_PAGE_BYTES ((uintptr_t)1 << LEAF_PAGE_SHIFT)
+#define LEAF_PAGE_MASK (LEAF_PAGE_BYTES - 1)
+#define LEAF_PAGE_SLOTS (LEAF_PAGE_BYTES / 16)        /* 256 个 16 字节槽 */
+#define LEAF_PAGE_WORDS (LEAF_PAGE_SLOTS / 64)        /* 4 个 64 位字 */
+#define LEAF_BUCKET_BITS 11
+#define LEAF_BUCKETS ((size_t)1 << LEAF_BUCKET_BITS)
+#define LEAF_BUCKET_MASK (LEAF_BUCKETS - 1)
+
+/* 0.882：页表类型的先向声明（结构定义在下面）。 */
+struct PyAdamasLeafPage;
+struct RcPageEnt;
+
 /* 0.880（P2 第 14 步）：每 M 堆状态容器。当前仍是**单实例**（全部 M 共用），
    先做纯代码移动（行为/asm/热路径逐字不变），下一步再把实例数组按 pa_cur_m 索引、
    把 RC 堆链/索引/池一起下沉，最后去 GIL。 */
@@ -354,6 +367,10 @@ typedef struct PaHeap {
     size_t gc_incr_sweep_pos;
     int gc_incr_countdown;
     int gc_incr_remaining;
+    /* 0.882：RC 堆链头与 GC 工作缓冲（目前单实例；下一步按 M 索引后即 per-M）。 */
+    PyAdamasRc* heap_head;
+    PyAdamasRc** gc_work_buf;
+    size_t gc_work_buf_cap;
 } PaHeap;
 
 static PaHeap g_heaps[16] = { { .young_threshold = PYADAMAS_GC_THRESHOLD,
@@ -384,6 +401,11 @@ static inline PaHeap* pa_heap(void) {
 #define gc_incr_sweep_pos (pa_heap()->gc_incr_sweep_pos)
 #define gc_incr_countdown (pa_heap()->gc_incr_countdown)
 #define gc_incr_remaining (pa_heap()->gc_incr_remaining)
+#define heap_head (pa_heap()->heap_head)
+#define gc_work_buf (pa_heap()->gc_work_buf)
+#define gc_work_buf_cap (pa_heap()->gc_work_buf_cap)
+/* 0.882 负结果：页表/leaf 表**不能**按 M 分离（跨 M 引用经共享全局/静态串时
+   会查不到对象），保持全局单实例；等跨 M heap-id 路由落地后再下沉。 */
 
 /* 收集阶段：非 0 时 pa_rc_dec 只调整集合内对象的计数，不直接释放。 */
 #define GC_PHASE_NONE 0
@@ -1198,14 +1220,6 @@ static void __attribute__((constructor(102))) rc_istats_init(void) {
  * 开关：gc_leaf_mode（PYADAMAS_GC_CONSERVATIVE=1 时关闭，回到全跟踪 +
  * 全量主索引口径）。 */
 
-#define LEAF_PAGE_SHIFT 12
-#define LEAF_PAGE_BYTES ((uintptr_t)1 << LEAF_PAGE_SHIFT)
-#define LEAF_PAGE_MASK (LEAF_PAGE_BYTES - 1)
-#define LEAF_PAGE_SLOTS (LEAF_PAGE_BYTES / 16)        /* 256 个 16 字节槽 */
-#define LEAF_PAGE_WORDS (LEAF_PAGE_SLOTS / 64)        /* 4 个 64 位字 */
-#define LEAF_BUCKET_BITS 11
-#define LEAF_BUCKETS ((size_t)1 << LEAF_BUCKET_BITS)
-#define LEAF_BUCKET_MASK (LEAF_BUCKETS - 1)
 /* 空页节点回收上限：字符串在页之间来回时避免反复 malloc/free。 */
 #define LEAF_PAGE_CACHE_MAX 64
 
@@ -1367,7 +1381,7 @@ static void leaf_index_shutdown(void) {
 #define RC_PAGE_EMPTY ((uintptr_t)0)   /* 空槽（页基址不可能为 0） */
 #define RC_PAGE_TOMB ((uintptr_t)1)    /* 墓碑：本页已无活对象 */
 
-typedef struct {
+typedef struct RcPageEnt {
     uintptr_t base;                  /* 页基址；0 空 / 1 墓碑 */
     int32_t live;                    /* 本页存活对象数 */
     uint32_t pad_;
@@ -2995,8 +3009,7 @@ uintptr_t gc_stack_top;
 PyAdamasRc** gc_work;
 size_t gc_work_len;
 /* 工作栈、本轮集合、集合地址表、清扫后待释放的老对象，全部跨回合复用。 */
-static PyAdamasRc** gc_work_buf;
-static size_t gc_work_buf_cap;
+/* 0.882：gc_work_buf / cap 收进 PaHeap。 */
 
 /* **0.703：后台标记线程（B 路线阶段 2 最小切片）。**
    标记从「mutator 分配点分片推进」改成「独立线程持续 drain」：mutator 只负责

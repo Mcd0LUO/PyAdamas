@@ -9,6 +9,21 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.882] - 2026-11-30
+
+> **P2 第 16 步：RC 堆链 + GC work buf 下沉进 `PaHeap`；实测否定「页表/leaf 表按 M 分离」——
+> 跨 M 引用经共享模块全局/静态串时 per-M 索引查不到对象，导致输出错误。**
+>
+> - `heap_head`、`gc_work_buf`/cap 移入 `PaHeap`（字段 + 宏别名；默认单实例行为不变）。
+> - 负结果（重要）：把 `leaf_page_tab` / `rc_page_tab`（RC 索引页表、cap/fill/live）也按 M 分离后，
+>   `PYADAMAS_HEAP_PER_M=1` 下 `mn_isolate_stress` M=3/8、`mn_stress` M=8 输出与默认不一致——
+>   隔离模式只限制 vthread 闭包捕获，**模块级全局对象仍可跨 M 引用**；对象在 M0 的索引/堆链里，
+>   另一个 M 查不到 → unknown 域的 RC/GC 判断失效。故页表保持全局单实例。
+> - 结论：per-M 索引/堆链必须先有**跨 M 引用路由**（heap-id + 共享索引/转发表）才能下沉；
+>   这也确认了「先做路由、再拆堆」的顺序。
+> - 验证：回退页表后 `mn_isolate_stress` M=1/3/8、`mn_stress` M=1/8 的 HEAP_PER_M 输出与默认逐字节
+>   一致；`checkall --quick` 全 PASS。
+
 ## [0.881] - 2026-11-30
 
 > **P2 第 15 步（实验）：`PYADAMAS_HEAP_PER_M=1` 让每 M 一份 GC 记账状态（按 TLS `pa_cur_m`
