@@ -423,6 +423,21 @@ static inline PaHeap* pa_heap_at(int m) {
     return &g_heaps[m];
 }
 
+/* 0.902：pad 里编码「归属 M」。共享对象用 0xF000|owner_m 表示（低 4 位 = 分配它的 M）。
+   旧实现把共享对象 pad 直接写成 0xFFFF，丢掉了 owner M —— 但 GC 堆链/young_buf/索引
+   都是**按分配 M 分离**的：去 GIL 下共享对象的最后一个引用可能落在任意 M，旧代码对
+   共享对象跳过跨 M 路由、就地 unlink，于是摘错堆链/清错索引（释放当一个 M 的堆链头
+   时会把该 M 的 heap_head 留成悬垂指针），退出期表现为 free(): invalid size/pointer。
+   现在所有对象都保留 owner M：最后一个引用落在非 owner M 时统一路由回 owner 的延迟
+   释放队列，由 owner 在正常上下文里 unlink/free。 */
+#define PA_PAD_SHARED_BASE 0xF000u
+static inline int pa_rc_is_shared(const PyAdamasRc* h) {
+    return h->pad >= PA_PAD_SHARED_BASE;
+}
+static inline int pa_rc_owner_m(const PyAdamasRc* h) {
+    return (h->pad >= PA_PAD_SHARED_BASE) ? (int)(h->pad & 0x000Fu) : (int)h->pad;
+}
+
 static void pa_heap_drain_pending(void);
 
 /* 把「最后一个引用已被外部 M 释放」的对象挂到 owner 的延迟释放队列。 */
@@ -439,7 +454,7 @@ int pa_heap_per_m_mode(void) {
 }
 
 static void pa_heap_route_free(PyAdamasRc* h) {
-    PaHeap* hp = pa_heap_at((int)h->pad);
+    PaHeap* hp = pa_heap_at(pa_rc_owner_m(h));
     int locked = pa_vt_no_gil_mode();
 #if !defined(_WIN32)
     if (locked) pthread_mutex_lock(&hp->pend_lock);
@@ -521,8 +536,8 @@ void pa_heap_drain_all(void) {
 #define gc_work_buf (pa_heap()->gc_work_buf)
 #define gc_work_buf_cap (pa_heap()->gc_work_buf_cap)
 /* 0.888：共享对象表（P2 第 22 步）。channel/vthread 句柄等跨 M 对象放这里，
-   任意 M 都能通过「先本 M 后共享」的双层查询看到（详见 rc_index_*）。 */
-#define PA_SHARED_PAD 0xFFFF
+   任意 M 都能通过「先本 M 后共享」的双层查询看到（详见 rc_index_*）。
+   0.902：共享对象的判定/归属 M 见 pa_rc_is_shared/pa_rc_owner_m（pad 高位段编码）。 */
 static struct PyAdamasLeafPage* g_shared_leaf_page_tab[LEAF_BUCKETS];
 static struct RcPageEnt* g_shared_rc_page_tab;
 static size_t g_shared_rc_page_cap;
@@ -1238,7 +1253,7 @@ static int rc_index_has_ctx(PyAdamasRc* h);
 void rc_index_put(PyAdamasRc* h) {
     if (!pa_heap_per_m_fast) { rc_index_put_ctx(h); return; }
     int saved = idx_ctx_shared;
-    idx_ctx_shared = (h->pad == PA_SHARED_PAD);
+    idx_ctx_shared = pa_rc_is_shared(h);
     if (idx_ctx_shared) shared_idx_lock();
     rc_index_put_ctx(h);
     if (idx_ctx_shared) shared_idx_unlock();
@@ -1248,7 +1263,7 @@ void rc_index_put(PyAdamasRc* h) {
 void rc_index_del(PyAdamasRc* h) {
     if (!pa_heap_per_m_fast) { rc_index_del_ctx(h); return; }
     int saved = idx_ctx_shared;
-    idx_ctx_shared = (h->pad == PA_SHARED_PAD);
+    idx_ctx_shared = pa_rc_is_shared(h);
     if (idx_ctx_shared) shared_idx_lock();
     rc_index_del_ctx(h);
     if (idx_ctx_shared) shared_idx_unlock();
@@ -2336,8 +2351,10 @@ static void* rc_alloc_core(int64_t size, void (*dtor)(void*), void (*release)(vo
     h->rc = 1;
     // 0.883：owner M **总是**记录（跨 M 引用路由的前置：free/查询要按 owner 路由）；
     // 0.888：channel/vthread 句柄等跨 M 对象标记为「共享」，索引进共享表。
+    // 0.902：共享对象保留 owner M（0xF000|m），最后一个引用落在别的 M 时也要路由回
+    // owner —— 堆链/young_buf 是按分配 M 分离的，就地 unlink 会摘错堆。
     h->pad = (kind == PYADAMAS_RC_OBJ_CHAN || kind == PYADAMAS_RC_OBJ_VT)
-                  ? PA_SHARED_PAD
+                  ? (uint16_t)(PA_PAD_SHARED_BASE | (uint16_t)(pa_cur_m & 0xF))
                   : (uint16_t)pa_cur_m;
     if (mstat_on < 0) mstat_on = getenv("PYADAMAS_VT_STATS") ? 1 : 0;
     if (mstat_on) mstat_alloc_n[mstat_slot()]++;
@@ -2576,8 +2593,7 @@ void pa_rc_dec_slow(void* p) {
             panic_c("refcount decrement on a freed object");
         }
     }
-    if (atomic_zero && pa_heap_per_m_fast && h->pad != PA_SHARED_PAD &&
-        (int)h->pad != (int)pa_cur_m) {
+    if (atomic_zero && pa_heap_per_m_fast && pa_rc_owner_m(h) != (int)pa_cur_m) {
         /* 原子模式下命中「外来 M 释放最后一个引用」：把计数恢复成 1 交给 owner
            的延迟释放队列（owner 会对 rc=1 走正常释放路径）。 */
         __atomic_store_n(&h->rc, 1, __ATOMIC_RELEASE);
@@ -2590,8 +2606,7 @@ void pa_rc_dec_slow(void* p) {
     // 0.884：per-M 模式下，外来 M 释放最后一个引用时不本地释放——对象还在 owner M 的
     // 堆链上，本地 unlink 会破坏链头；挂到 owner 的延迟释放队列，由 owner 正常释放。
     if (__builtin_expect(pa_heap_per_m_fast && h->rc == 1 &&
-                         h->pad != PA_SHARED_PAD &&
-                         (int)h->pad != (int)pa_cur_m, 0)) {
+                         pa_rc_owner_m(h) != (int)pa_cur_m, 0)) {
         pa_heap_route_free(h);
         return;
     }
