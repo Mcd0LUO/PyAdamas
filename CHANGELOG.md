@@ -9,6 +9,15 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.924] - 2026-11-30
+
+> **NaN-boxing 2b：is_heap 对 tagged int（负数）直接判非堆，避免假指针哈希探测；
+> push 因缺少 SSH 凭据被阻塞（本地已提交）。**
+>
+> - `pa_unknown_is_heap`：nanbox 模式负值快速返回 0（0xFFF9… 是 tagged int，不是指针）；默认路径不变；
+> - textwrap 崩溃点已定位到 `_dedent` 的 `l1[i]`（`pa_list_get` 收到 str 样对象，疑似容器类型/UAF），留作下一步；
+> - nanbox 套件维持 596/636；默认路径 checkall --quick 全 PASS（suite 199-0、difftest 137-0）。
+
 ## [0.923] - 2026-11-30
 
 > **NaN-boxing 2b：unknown 下标在 IndexLoad 前归一成 int（nanbox 解码 tagged int），

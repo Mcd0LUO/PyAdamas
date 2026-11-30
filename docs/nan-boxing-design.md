@@ -280,3 +280,22 @@ Any 域算术/打印全部正确。**nanbox 全量套件从 376/636 → 592/636�
   另有约 13 个 type_tags 特性用例（nanbox 关 tag ABI，按设计预期失败）与约 37 个容器/异常/动态属性边界。
 
 **默认路径**：checkall --quick 全 PASS（suite 199-0、difftest 137-0、check_size/win64/avx512/mn_skeleton）。
+
+### 0.924 阶段 2b：is_heap 负数快判 + push 阻塞记录
+
+**push 状态**：`git push` 失败——`git@github.com: Permission denied (publickey)`；本机没有 SSH key、
+未安装 `gh`、无 credential helper。**需要用户提供推送凭据**（或自行在本地 push）；
+本地 master 已提交到 0.924，树干净。
+
+**运行期修复**：`pa_unknown_is_heap` 在 nanbox 模式下对**负数**直接判非堆——int-tag-only 的 tagged int
+高位一定是 1（0xFFF9…，int64 负数），此前会拿它减 RC 头做 `rc_index_has` 哈希探测（假指针，可能
+读到坏内存/污染索引）。裸堆指针恒为正，所以该快判安全；默认模式（`pa_nanbox_on=0`）不生效。
+
+**textwrap 深挖（下一步主线）**：
+
+- 0.923 修好 `_split_hyph` 后 `wrap/fill` 继续在 `_dedent` 的 `l1[i]`（stdlib/textwrap.py:506）崩：
+  `-O0` 下 gdb 显示调用 `pa_list_get`，而传入对象的内存布局像 **str**（payload 是字符字节），
+  即该 IndexLoad 的容器静态类型判成了 list，或对象已被释放/复用（UAF 迹象）；
+- nanbox 模式仍 596/636；该崩溃与 0.922/0.923 的 ABI 改动无直接对应，需单独定位（怀疑：
+  `coerce`/借用路径在 nanbox 下的 vreg/槽类型与对象实际类型不一致，或 tagged int 参与 RC/GC 的
+  漏 retain 导致对象被回收）。
