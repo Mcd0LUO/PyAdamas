@@ -9,6 +9,13 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.890] - 2026-11-30
+
+> **P2 第 23b 步：去 GIL 验收进闸门——`checkall --quick` 的 mn_skeleton 增加 NO_GIL M=4 输出一致性检查。**
+>
+> - `VT_ISOLATE=1 VT_NO_GIL=1 VT_M=4` 跑隔离语料，输出必须与 M=1 逐字节一致；超时/失败/错值均判闸门失败。
+> - 闸门验证：`checkall --quick` 全 PASS，新增输出「NO_GIL M=4 输出与 M=1 一致」。
+
 ## [0.889] - 2026-11-30
 
 > **P2 第 23 步：去 GIL MVP（隔离模式 + per-M 堆）——`PYADAMAS_VT_NO_GIL=1`，M=8 相对 M=1
