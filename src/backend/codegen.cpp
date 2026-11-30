@@ -15,6 +15,14 @@
 
 namespace pyadamas {
 
+static bool nanbox_compile_mode() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_NANBOX");
+        return v != nullptr && v[0] != '0';
+    }();
+    return on;
+}
+
 static std::string debug_display_name(const std::string& name0) {
     std::string name = name0;
     auto dollar = name.find('$');
@@ -149,6 +157,9 @@ std::string AsmGen::gen(const IRModule& m) {
         // 所以门控直接并上 tag_.type_tags。tag_.type_tags 关时这一行是纯或 0，
         // 既有 P3 门控与 asm 逐字节不变。
         if (tag_.type_tags) tag_.tags_enabled = true;
+        // 0.921（NaN-boxing 实验）：nanbox 模式下关掉 P3 tag 改写，
+        // 让 unknown 动态算术走 pa_any_* + 我们的 nanbox 编码/解码。
+        if (nanbox_compile_mode()) tag_.tags_enabled = false;
 
         if (!m.strings.empty()) {
             // 字符串对象里有一个指向自身字符区的绝对地址。放在 .rodata

@@ -9,6 +9,16 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.921] - 2026-11-30
+
+> **NaN-boxing 2b：nanbox 模式临时关闭 P3 tag ABI，动态算术/打印改用旧 pa_any_* + nanbox 编码；
+> object 域 int 算术/打印恢复正确；暴露下一个阻塞 = 未标注 lambda 形参的调用约定不一致。**
+>
+> - nanbox 模式强制 type_tags=false（main/build）且 codegen 强制 tags_enabled=false；
+> - `z: object = x + y; print(z)` → 10（之前打出 raw int 当 double）；
+> - 新发现：调用点按推断类型传裸 int，lambda 体按 unknown 收 → nanbox 下 `g(10)(5)` 得 10.0 而非 15；
+> - nanbox 套件 376/636 通过；默认路径 checkall --quick 全 PASS（suite 199-0、difftest 137-0）。
+
 ## [0.920] - 2026-11-30
 
 > **NaN-boxing 2b 排查：修复未知被调者实参编码与 pa_any_arith 结果编码；确认剩余失败主因是

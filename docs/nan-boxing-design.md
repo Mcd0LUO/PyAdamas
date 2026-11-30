@@ -211,3 +211,26 @@ nanbox 模式下必须先 untag/按新编码解码，否则打印 unknown 会打
    调用它；可用 `PYADAMAS_NANBOX_CHECK` 扫漏；
 3. 然后回到 0.919 遗留的闭包 cell/动态容器/异常值等消费者；
 4. 全量 nanbox 套件绿后再进阶段 3（删 CPYFLOAT/TLS 协议）。
+
+### 0.921 阶段 2b：nanbox 模式关闭 P3 tag ABI（临时路线）
+
+**动机**：0.920 定位到 P3 tagged ABI（value+tag 双字通道）与 unknown 域 nanbox 编码之间缺边界转换；
+为先把「unknown 域表示本身」验证通，nanbox 模式临时**关掉** tag ABI，全部动态算术/比较/取值走旧
+`pa_any_*` 路径 + 我们的编码/解码。
+
+**改动**（只在 `PYADAMAS_NANBOX=1` 生效，默认逐字不变）：
+
+- `src/main.cpp` / `src/driver/build.cpp`：nanbox 模式不再因 lang_gaps/自动探测打开 type_tags；
+- `src/backend/codegen.cpp`：nanbox 编译模式强制 `tag_.tags_enabled = false`（本来门控会因模块含
+  AnyArith 而启用 P3 改写）；
+- 结果：`x: object = 7; y: object = 3; z: object = x + y; print(z)` 从打印 raw int 当 double（5e-323）
+  变为正确的 **10**；`print(1.5)` 仍正确；函数/lambda 返回值路径也回到 legacy 表示。
+
+**新发现（下一个阻塞）**：lambda **未标注形参**的调用约定不一致——调用点 typecheck 按推断类型
+（如 `func(int) -> unknown`）传裸 int，lambda 体 lowering 却把形参槽当 unknown；legacy 下裸 int 在
+unknown 域恰好可用，nanbox 下被 `any_decode` 当 raw double：`g = lambda x: (lambda y: x + y);
+print(g(10)(5))` → **10.0**（y 的裸 5 被当 5e-323）。修复方向：未标注形参一律按 unknown 编码
+传参（调用点/函数体统一 ABI），或让 lambda 推断类型与 lowering 槽类型严格一致。
+
+**nanbox 全量套件**：376/636 通过、260 OUTPUT DIFF（0.920 为 373/263，略升）。
+**默认路径**：checkall --quick 全 PASS（suite 199-0、difftest 137-0、check_size/win64/avx512/mn_skeleton）。

@@ -515,7 +515,13 @@ static bool setup_program(Program& prog, const std::string& path,
         const char* lg_env = std::getenv("PYADAMAS_LANG_GAPS");
         prog.lang_gaps = lg_env && std::string_view(lg_env) != "0";
         prog.lang_gaps_off = lg_env && std::string_view(lg_env) == "0";
-        if (prog.lang_gaps) prog.type_tags = true;
+        // 0.921（NaN-boxing 实验）：nanbox 模式先关掉 P3 tag ABI（除非显式
+        // PYADAMAS_TYPE_TAGS=1）。tag 通道的值是裸字 + 并行 tag，流向 unknown
+        // 域时缺「tagged→nanbox」转换；先走 legacy unknown 路径，配合
+        // encode/decode 验证 nanbox 表示本身。
+        const char* nb_env = std::getenv("PYADAMAS_NANBOX");
+        const bool nanbox_mode = nb_env != nullptr && nb_env[0] != '0';
+        if (prog.lang_gaps && !(nanbox_mode && tags_env == nullptr)) prog.type_tags = true;
         prog.verbose = verbose;
         prog.opt = opt_level;
         prog.fast_math = fast_math;
