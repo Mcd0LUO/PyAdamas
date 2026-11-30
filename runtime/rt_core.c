@@ -2013,6 +2013,7 @@ void pa_register_literals(void** objs, int64_t n) {
 /* 对 unknown 值做保守 retain：不是堆指针就什么也不做。查不到的对象
    包括静态字面量（永生，不需要 inc）和整数。 */
 int64_t pa_rc_inc_unknown(int64_t v) {
+    if (pa_nanbox_is_ptr(v)) v = pa_nanbox_untag_ptr(v);  /* 0.916 tagged 指针 */
     if (!v) return 0;
     // **廉价排除小整数，再做哈希探测。**
     //
@@ -2105,11 +2106,13 @@ int unknown_is_heap(PyAdamasRc* h) {
    RC 做工」：探针说 0 的值，dec_unknown 必然空操作，跳过链游安全。
    头文件里的内联包装先排除小整数，标量不进这个调用。 */
 int pa_unknown_is_heap_slow(int64_t v) {
+    if (pa_nanbox_is_ptr(v)) v = pa_nanbox_untag_ptr(v);  /* 0.916 tagged 指针 */
     PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)((uint64_t)v - (uint64_t)PYADAMAS_RC_HDR);
     return unknown_is_heap(h);
 }
 
 void pa_rc_dec_unknown(int64_t v) {
+    if (pa_nanbox_is_ptr(v)) v = pa_nanbox_untag_ptr(v);  /* 0.916 tagged 指针 */
     if (!v) return;
     // 同 inc_unknown：先廉价排除小整数（见那里的说明）。
     if ((uint64_t)v < 65536) return;

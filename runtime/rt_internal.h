@@ -991,12 +991,35 @@ extern int64_t pa_stat_any_raw_word;
 extern int64_t pa_stat_any_raw_double_like;
 extern int64_t pa_stat_any_tagged;
 extern int pa_nanbox_check_on;
+/* 0.916（NaN-boxing 阶段 2a）：新编码开关（PYADAMAS_NANBOX=1，默认关）。
+   本阶段只让运行时编码器可产出 tagged 值、消费者双解码；codegen 生产者尚未切换。 */
+extern int pa_nanbox_on;
+void pa_nanbox_set_mode(int on);
+int64_t pa_any_kind_probe(int64_t v);
+#define PA_NANBOX_PTR_TAG 0xFFF8ULL
+#define PA_NANBOX_INT_TAG 0xFFF9ULL
+#define PA_NANBOX_IMM_TAG 0xFFFAULL
+#define PA_NANBOX_PAYLOAD_MASK 0xFFFFFFFFFFFFULL
+static inline int pa_nanbox_is_ptr(int64_t v) {
+    return ((uint64_t)v >> 48) == PA_NANBOX_PTR_TAG;
+}
+static inline int pa_nanbox_is_int(int64_t v) {
+    return ((uint64_t)v >> 48) == PA_NANBOX_INT_TAG;
+}
+static inline int64_t pa_nanbox_untag_ptr(int64_t v) {
+    return (int64_t)((uint64_t)v & PA_NANBOX_PAYLOAD_MASK);
+}
+static inline int64_t pa_nanbox_untag_int(int64_t v) {
+    uint64_t u = (uint64_t)v & PA_NANBOX_PAYLOAD_MASK;
+    if (u & (1ULL << 47)) u |= 0xFFFF000000000000ULL;  /* 48 位符号扩展 */
+    return (int64_t)u;
+}
 /* 编解码唯一入口（阶段 1：旧表示；新表示原语先就位，供阶段 2 切换）。 */
 int64_t pa_any_encode_int(int64_t v);
 int64_t pa_any_encode_f64(double v);
 int64_t pa_any_encode_heap(void* p);
 int64_t pa_nanbox_tagged_ptr(void* p);
-void* pa_nanbox_untag_ptr(int64_t w);
+void* pa_nanbox_untag_ptr_raw(int64_t w);
 extern int64_t pa_stat_any_to_f64;
 void pa_any_stats_dump(void);
 void pa_any_stats_init(void);
@@ -1004,6 +1027,8 @@ void pa_any_stats_init(void);
 extern int rc_index_off;
 static inline int pa_unknown_is_heap(int64_t v) {
     if (__builtin_expect(pa_any_stats_on, 0)) ++pa_stat_unknown_is_heap;
+    /* 0.916：tagged 堆指针（新编码）先按 tag 命中，不再查 RC 索引。 */
+    if (__builtin_expect(pa_nanbox_is_ptr(v), 0)) return 1;
     if (!v || (uint64_t)v < 65536) return 0;
     /* 0.303：常规模式快路内联 —— 直接查索引，命中即返回，与旧 list_probe
        同形态（一层调用）。否则 prep/append 每次探针多一层 slow 调用，

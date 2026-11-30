@@ -611,6 +611,13 @@ add_executable(dyn_meta_test
 target_include_directories(dyn_meta_test PRIVATE ${CMAKE_SOURCE_DIR}/runtime)
 add_test(NAME pyadamas_dyn_meta COMMAND dyn_meta_test)
 
+add_executable(nanbox_test
+    ${CMAKE_SOURCE_DIR}/tests/runtime/nanbox_test.c
+    ${CMAKE_BINARY_DIR}/rt.o)
+target_include_directories(nanbox_test PRIVATE ${CMAKE_SOURCE_DIR}/runtime)
+target_link_libraries(nanbox_test PRIVATE m pthread)
+add_test(NAME pyadamas_nanbox COMMAND nanbox_test)
+
 
 # 包管理 P0（清单/锁/resolve/--locked/锁派生模块图）。失败时先看 tests/pkg/run.sh 的
 # 检查名与命令回显；脚本自带临时工作区，不依赖仓库里的文件。

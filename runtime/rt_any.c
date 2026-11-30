@@ -101,6 +101,23 @@ static void any_decode_typed(int64_t v, int64_t desc, AnyVal* o) {
    判定（pa_unknown_is_heap），所以「是不是堆」在这里只有一次探测成本。 */
 static void any_decode(int64_t v, AnyVal* o) {
     if (__builtin_expect(pa_any_stats_on, 0)) pa_any_census(v);
+    const uint64_t nb_tag = (uint64_t)v >> 48;
+    if (nb_tag == PA_NANBOX_INT_TAG) {
+        o->kind = ANY_INT;
+        o->i = pa_nanbox_untag_int(v);
+        o->f = 0.0;
+        o->s = NULL;
+        return;
+    }
+    if (nb_tag == PA_NANBOX_PTR_TAG) {
+        v = pa_nanbox_untag_ptr(v);
+    } else if (nb_tag == PA_NANBOX_IMM_TAG) {
+        o->kind = ANY_INT;
+        o->i = (int64_t)((uint64_t)v & PA_NANBOX_PAYLOAD_MASK);
+        o->f = 0.0;
+        o->s = NULL;
+        return;
+    }
     o->kind = ANY_INT;
     o->i = v;
     o->f = 0.0;
@@ -179,20 +196,41 @@ int64_t pa_stat_any_raw_word;
 int64_t pa_stat_any_raw_double_like;
 int64_t pa_stat_any_tagged;
 int pa_nanbox_check_on;
+int pa_nanbox_on;
 
 /* 0.915（NaN-boxing 阶段 1）：编解码唯一入口。当前表示不变：
    int 原样、float 仍装箱、堆指针原样。新表示原语（0xFFF8 tag）先就位，
    阶段 2 切换生产者时只改这几个函数。 */
-int64_t pa_any_encode_int(int64_t v) { return v; }
-int64_t pa_any_encode_f64(double v) { return pa_any_from_f64(v); }
-int64_t pa_any_encode_heap(void* p) { return (int64_t)(uintptr_t)p; }
+int64_t pa_any_encode_int(int64_t v) {
+    if (!pa_nanbox_on) return v;
+    if (v == 0) return 0;  /* None/0 保持 0：`x is None` 等快路径不变 */
+    if (v >= -(1LL << 47) && v < (1LL << 47))
+        return (int64_t)((PA_NANBOX_INT_TAG << 48) | ((uint64_t)v & PA_NANBOX_PAYLOAD_MASK));
+    return v;  /* 超 48 位：本阶段先按旧表示（双解码仍识别为 int），阶段 2b 装箱 */
+}
+int64_t pa_any_encode_f64(double v) {
+    /* 阶段 2a 仍装箱：raw double 需要所有 int 生产者先切到 tagged，
+       否则未标记的 int 会被误读成 double（阶段 2b）。 */
+    return pa_any_from_f64(v);
+}
+int64_t pa_any_encode_heap(void* p) {
+    if (!pa_nanbox_on) return (int64_t)(uintptr_t)p;
+    return (int64_t)((PA_NANBOX_PTR_TAG << 48) | ((uintptr_t)p & PA_NANBOX_PAYLOAD_MASK));
+}
+void pa_nanbox_set_mode(int on) { pa_nanbox_on = on ? 1 : 0; }
+
+int64_t pa_any_kind_probe(int64_t v) {
+    AnyVal a;
+    any_decode(v, &a);
+    return (int64_t)a.kind;
+}
 
 /* 新表示（阶段 2 用）：0xFFF8 | 48 位 payload。x86-64 用户态 VA 47 位，
    低 48 位足够；启动时可选校验（见 pa_nanbox_check_on）。 */
 int64_t pa_nanbox_tagged_ptr(void* p) {
     return (int64_t)((0xFFF8ULL << 48) | ((uintptr_t)p & 0xFFFFFFFFFFFFULL));
 }
-void* pa_nanbox_untag_ptr(int64_t w) {
+void* pa_nanbox_untag_ptr_raw(int64_t w) {
     return (void*)((uintptr_t)w & 0xFFFFFFFFFFFFULL);
 }
 
@@ -303,6 +341,7 @@ void pa_any_stats_init(void) {
     done = 1;
     pa_any_stats_on = getenv("PYADAMAS_ANY_STATS") != NULL;
     pa_nanbox_check_on = getenv("PYADAMAS_NANBOX_CHECK") != NULL;
+    pa_nanbox_on = getenv("PYADAMAS_NANBOX") != NULL;
 }
 
 void pa_any_stats_dump(void) {

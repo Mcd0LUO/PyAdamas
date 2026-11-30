@@ -101,3 +101,20 @@
 
 结论：旧表示下 unknown 域**没有**裸 double 字泄漏（审计基线为 0），阶段 2 切换后可以用同一工具
 确认「所有 float 都已内联、且没有遗留 box 生产者」。
+
+### 0.916 阶段 2a：编码器可产出 tagged 值 + 消费者双解码（默认关）
+
+**改动**：
+
+- `PYADAMAS_NANBOX=1`（运行期）启用新编码开关；默认关，行为与旧表示逐字一致；
+- `pa_any_encode_int`：开关开时把 |v|<2^47 的 int 编成 `0xFFF9 | 低 48 位`（0 保持 0，`x is None`
+  快路径不变；超界 int 先按旧表示、双解码仍识别为 int）；
+- `pa_any_encode_heap`：开关开时编成 `0xFFF8 | 低 48 位`；`pa_unknown_is_heap` 对 tagged 指针
+  直接按 tag 命中（**不再查 RC 索引**）；`pa_rc_inc/dec_unknown`、`is_heap_slow` 入口自动 untag；
+- `any_decode` 双解码：tagged int / tagged 指针 / 立即数（`0xFFFA`）/ 旧表示（raw int、
+  CPYFLOAT、raw 指针）；`pa_any_encode_f64` 本阶段仍装箱（raw double 要等所有 int 生产者切 tagged）；
+- 新增 runtime 单元测试 `tests/runtime/nanbox_test.c`（ctest `pyadamas_nanbox`）：旧表示恒等、
+  tagged int 往返（含负数）、tagged 指针 is_heap/解码/inc-dec、0=None、超界 int 回退。
+
+**注**：本阶段 codegen 生产者尚未切换，`PYADAMAS_NANBOX=1` 目前只影响运行期编码器（供阶段 2b
+接线后的双解码验证）；默认路径与生成代码不变。
