@@ -2005,6 +2005,10 @@ int64_t pa_rc_inc_unknown(int64_t v) {
         return 1;
     }
     if (h->rc <= 0) return 1;
+    if (__builtin_expect(pa_rc_atomic_enabled, 0)) {
+        __atomic_add_fetch(&h->rc, 1, __ATOMIC_SEQ_CST);
+        return 1;
+    }
     h->rc++;
     return 1;
 }
@@ -4621,6 +4625,10 @@ void pa_rc_inc(void* p) {
     if (h->rc == PYADAMAS_RC_IMMORTAL) return;
     if (h->rc <= 0) { pa_rc_inc_slow(p); return; }
     if (pa_rc_stats_on_fast) { pa_rc_inc_slow(p); return; }
+    if (__builtin_expect(pa_rc_atomic_enabled, 0)) {
+        __atomic_add_fetch(&h->rc, 1, __ATOMIC_SEQ_CST);
+        return;
+    }
     h->rc++;
 }
 
@@ -4628,6 +4636,10 @@ void pa_rc_dec(void* p) {
     if (!p) return;
     PyAdamasRc* h = (PyAdamasRc*)p - 1;
     if (h->rc == PYADAMAS_RC_IMMORTAL) return;
+    if (__builtin_expect(pa_rc_atomic_enabled, 0)) {
+        pa_rc_dec_slow(p);   /* 原子模式统一走慢路径（CAS 归零/跨 M 路由） */
+        return;
+    }
     if (pa_rc_stats_on_fast || pa_gc_phase_fast || h->rc <= 1) {
         pa_rc_dec_slow(p);
         return;

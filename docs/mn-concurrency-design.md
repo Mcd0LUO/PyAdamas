@@ -666,3 +666,20 @@ vthread 用例（`228_vthread_drain`）在 M=3 下确定性 segfault——drain 
 vthread 跑完，提前停 worker 会破坏该路径。退出期静默需要独立握手（不影响 drain），列下轮。
 
 **状态**：`PYADAMAS_VT_NO_GIL` 仍实验开关（不进闸门）。
+### P2 第 28 步进展（0.896）：generated code 的 RC 入口也原子化
+
+0.895 只覆盖了运行时 C 内部的内联 `pa_rc_inc_fast/pa_rc_dec_fast`；**生成的机器码走的是
+rt_core 的实体符号 `pa_rc_inc`/`pa_rc_dec`/`pa_rc_inc_unknown`**，它们的快路径仍是普通
+`h->rc++/--`——NO_GIL 下共享对象的引用计数仍有一大半路径未原子化。
+
+- `pa_rc_inc`：原子模式 `__atomic_add_fetch`；
+- `pa_rc_dec`：原子模式统一走 `pa_rc_dec_slow`（CAS 归零 + 跨 M 路由）；
+- `pa_rc_inc_unknown`：原子模式原子加。
+
+**压力（NO_GIL=1 ISOLATE=1 M=8）**：
+- `mn_isolate_stress` ×500：4 例 `free(): invalid size`（0.8%）；
+- `mn_isolate_chan` ×500：1 例超时挂死（0.2%）。
+→ 与 0.895 同量级，说明**剩余失败不在引用计数路径**；嫌疑收敛到 VT 生命周期/栈池/退出
+收尾等非 RC 共享状态。
+
+**状态**：NO_GIL 仍实验开关；默认路径不变。下轮接 TSan 竞态检测（ASan 只查内存错误）。
