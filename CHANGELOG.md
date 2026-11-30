@@ -9,6 +9,17 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.902] - 2026-11-30
+
+> **P2 第 34 步：共享对象保留 owner M、跨 M 最后引用统一路由——修去 GIL 退出期
+> `free(): invalid size`（强制非隔离 no-gil 并行 6000 次：退出期崩 57 → 0）。**
+>
+> - 根因：共享对象 pad 只写哨兵丢 owner M，最后引用落在外来 M 时就地 unlink 摘错堆链/young_buf，
+>   退出期二次释放。
+> - 修法：共享 pad = `0xF000|owner_m`；dec_slow 路由条件统一为 `owner_m != cur_m`（共享对象也路由回 owner）。
+> - 验证：并行 6000 次退出期 0 崩、churn 期 1（既有竞态）；回归 mn_*/isolate/228/worker-channel/ASan 定向；
+>   `checkall --quick` 全 PASS（suite 190-0、difftest 129-0）。仍保持隔离模式默认无 GIL。
+
 ## [0.901] - 2026-11-30
 
 > **P2 第 33 步：join 语义修正——等「收尾完成」而不是 state==DEAD；修去 GIL 下 join 返回后

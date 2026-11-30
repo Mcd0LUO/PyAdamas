@@ -789,3 +789,35 @@ unjoined-vthread drain 语义），然后用 1000× 非隔离压测验证，再�
 
 验证：`tiny` M=2/8 正常；强制非隔离 no-gil `mn_stress` M=8 ×400 = **1 次**（仅剩退出期 `free(): invalid size`，
 输出全对）、`228_vthread_drain` ×200 = 0。非隔离全面无 GIL 仍差退出期这一项，默认保持隔离。
+### P2 第 34 步进展（0.902）：共享对象保留 owner M——退出期 `free(): invalid size` 归零
+
+**根因**：per-M 隔离堆的 GC 堆链 / `young_buf` / 索引都**按分配 M 分离**，但 channel/VT 等共享对象
+在 RC 头 `pad` 里只写哨兵 `0xFFFF`，**丢了 owner M**。去 GIL 下共享对象的最后一个引用可能落在任意 M，
+旧 `pa_rc_dec_slow` 对共享对象**跳过跨 M 路由、就地 `rc_unlink`** → unlink 落到释放者自己的堆上
+（摘错链/清错 `young_buf`）；当对象恰是 owner M 的堆链头时，`heap_head` 留成悬垂指针，退出期
+`pa_gc_shutdown` 二次释放 → `free(): invalid size/pointer`。
+
+实测触发路径：`join` 的 `finished` 早于调度器 `pa_rc_dec(vt)` 发布，主 M 先丢 handle 时调度器的 dec
+成为最后引用 → **VT 在 worker M 上被释放**（调试日志 7/12 次运行直接看到 `kind=36(OBJ_VT) pad=0xFFFF`
+在 worker 上就地 free）。
+
+**修法**（仅 `runtime/rt_core.c`，+25/−10）：
+
+- `pad` 改为归属 M 编码：共享对象 = `0xF000 | owner_m`，非共享仍是 `0..15`；新增 `pa_rc_is_shared()` / `pa_rc_owner_m()`；
+- `pa_rc_dec_slow` 两处跨 M 路由条件统一为 `owner_m != cur_m`：**共享对象的最后引用也挂回 owner 的 pend_free**，由 owner 在自己上下文里 unlink/free；
+- 共享索引表选择、route 队列选择同步改用新判定；默认 M=1 / 单堆 / GIL 路径行为不变。
+
+**验证**（强制非隔离 no-gil M=8）：
+
+| 口径 | 修复前 | 修复后 |
+|---|---|---|
+| 并行 6000 次（3×2000） | 退出期崩 **57**、churn 期 12 | 退出期崩 **0**、churn 期 1 |
+| 顺序压测 | 1500 次：退出期 12、churn 3 | 2100 次：退出期 **0**、churn 2 |
+| 官方 600 次循环 | — | 第一批 0 崩、第二批 **600/600 全绿** |
+| 回归 | — | mn_* 5/5、isolate ×300、228 no-gil ×150、worker 建毁 channel ×100、mn_stress ASan 定向 |
+| 闸门 | — | `checkall --quick` 全 PASS（suite 190-0、difftest 129-0、TOTAL 1:20.87） |
+
+**残余风险**：churn 期既有偶发（本次修复前就存在，~1/600~1/1500）未归零，签名是缺 churn 行 +
+`SIGSEGV at PC=0`/`pthread_mutex_lock owner==0`/超时——嫌疑仍是调度器 rq 幽灵条目/重复 resume
+（现有 `state==VT_DEAD` 防御不够），需要「队列条目持引用 / 谓词与 push 同锁」级别的调度器改造，单独一轮。
+默认仍保持「隔离模式 + per-M（M>1）无 GIL」。
