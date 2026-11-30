@@ -9,6 +9,17 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.907] - 2026-11-30
+
+> **B2 修复：同函数内重复声明同名变量后，方法调用改用接收者 vreg 存储类型选静态车道，
+> 不再掉进动态方法车道触发 `TypeError: receiver is not an instance`。**
+>
+> - 根因：`tc_.type_of()` 在重复声明/分支合并后退化成 unknown，降级据此选动态车道；
+>   槽类型本身仍是 `list[N]`。
+> - 修法：`lower_method_call` 在 tc_ 类型 unknown 时回退到 `vreg_ty(recv)`；联合类型不变。
+> - 回归用例 `tests/run/dup_ann_same_fn.py`；`checkall --quick` 全 PASS（suite 194-0、difftest 133-0）。
+> - BOOTSTRAP_BUGS 复核：A1/B1 已修（0.904）；C1 跨模块回调仍待处理。
+
 ## [0.906] - 2026-11-30
 
 > **协作式 GC 抢占实验（`PYADAMAS_VT_GC_PREEMPT=1`，默认关）：worker 安全点停住 + 寄存器/栈保守根扫描 +

@@ -391,6 +391,16 @@ VReg Lowerer::lower_method_call(Attribute& at, Call& c) {
     TypePtr recv_ty = strip_optional(raw);
     bool opt = recv_ty != raw;
     VReg recv = expr(*at.value);
+    // 0.907（B2）：tc_ 的表达式类型可能在「同函数重复声明同名变量/分支合并」后
+    // 退化成 unknown，但槽的存储类型是确定的；接收者的 vreg 类型优先，
+    // 否则会从静态 append 掉进动态方法车道（运行期 receiver 类型不匹配）。
+    if (!recv_ty || recv_ty->kind == TyKind::Unknown) {
+        TypePtr vt = vreg_ty(recv);
+        if (vt && vt->kind != TyKind::Unknown && !is_union_ty(vt)) {
+            recv_ty = vt;
+            opt = false;
+        }
+    }
     // 联合接收者（0.529 P0-D；0.680 收紧）：类型检查已按成员表放行
     // （`if isinstance(o, int): return` 之后的 o 是 str），但降级只看到声明的
     // `int | str`。**降级层只有在「非 None 成员恰好一个」时才静态选型** ——
