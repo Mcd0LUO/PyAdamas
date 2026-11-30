@@ -117,6 +117,7 @@ inline const char* rt_name(RtFn f) {
         case RtFn::DictUpdate: return "pa_dict_update";
         case RtFn::DictCopy: return "pa_dict_copy";
         case RtFn::IsInstance: return "pa_isinstance";
+        case RtFn::DynCheck: return "pa_dyn_check";
         case RtFn::ClassNew: return "pa_class_new";
         case RtFn::ClassCtor: return "pa_class_ctor";
         case RtFn::ClassMethod: return "pa_class_method";

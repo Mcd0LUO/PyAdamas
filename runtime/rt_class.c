@@ -39,6 +39,40 @@ static const int64_t* inst_vtable(void* obj) {
     return *(int64_t**)obj;
 }
 
+void pa_dyn_check(void* v, int64_t kind, int64_t cid) {
+    if (kind == 1) {
+        if (!v || !pa_isinstance(v, cid)) {
+            pa_raise_c("TypeError", "dynamic value is not an instance of the annotated class");
+        }
+        return;
+    }
+    if (!v || !pa_unknown_is_heap((int64_t)(uintptr_t)v))
+        pa_raise_c("TypeError", "dynamic value is not a list for the annotated container");
+    PyAdamasRc* h = (PyAdamasRc*)v - 1;
+    if (h->kind != PYADAMAS_RC_LIST)
+        pa_raise_c("TypeError", "dynamic value is not a list for the annotated container");
+    PyAdamasList* l = (PyAdamasList*)v;
+    if (kind == 2) {
+        for (int64_t i = 0; i < l->len; ++i) {
+            void* e = (void*)(uintptr_t)l->data[i];
+            if (!e || !pa_isinstance(e, cid))
+                pa_raise_c("TypeError", "dynamic list element is not an instance of the annotated class");
+        }
+        return;
+    }
+    if (kind == 3) {
+        int k = (int)l->elem_kind;
+        if (k != 0 && k != 4)
+            pa_raise_c("TypeError", "dynamic list element kind does not match the annotated scalar type");
+        return;
+    }
+    if (kind == 4) {
+        if ((int)l->elem_kind != 1)
+            pa_raise_c("TypeError", "dynamic list element kind does not match the annotated heap type");
+        return;
+    }
+}
+
 int64_t pa_isinstance(void* obj, int64_t class_id) {
     const int64_t* vt = inst_vtable(obj);
     if (!vt) return 0;

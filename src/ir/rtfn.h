@@ -123,6 +123,7 @@ enum class RtFn : uint16_t {
     DictUpdate,   // (dict*, dict*) -> void
     DictCopy,     // (dict*) -> dict*  浅拷贝（匹配 **rest）
     IsInstance,   // (obj*, i64 class_id) -> i64
+    DynCheck,     // 0.904 B1：(v, kind, cid) -> void 动态赋值健全性检查
     ClassNew,     // (i64 cid, i64 ctor, i64* vtable, str* name) -> class*
     ClassCtor,    // (class*) -> fn*
     ClassMethod,  // (class*, i64 slot) -> fnptr

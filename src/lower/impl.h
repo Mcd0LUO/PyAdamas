@@ -472,6 +472,8 @@ void emit_rethrow_from_slots(int ts, int msgs);
     static std::string py_type_name(const TypePtr& t);
 
     void assign_to(Expr& target, VReg v, TypePtr vty);
+    // 0.904 B1：Any/unknown 值写入有标注目标时的运行期健全性检查（失败抛 TypeError）。
+    void emit_dyn_assign_check(VReg v, TypePtr want);
 
     // 类属性：每个 (声明类, 名字) 在模块里占一个隐藏全局，子类共用同一份。
     struct ClassAttrStorage {

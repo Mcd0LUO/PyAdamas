@@ -119,6 +119,8 @@ RTFN(SetEq, "pa_set_eq", i2)
 RTFN(DictUpdate, "pa_dict_update", i4)
 RTFN(DictCopy, "pa_dict_copy", i1)
 RTFN(IsInstance, "pa_isinstance", i4)
+// 0.904 B1：Any→有标注类型的运行期健全性检查（void，3 个整型实参）
+RTFN(DynCheck, "pa_dyn_check", i3)
 RTFN(ClassNew, "pa_class_new", i4)
 RTFN(ClassCtor, "pa_class_ctor", i1)
 RTFN(ClassMethod, "pa_class_method", i2)

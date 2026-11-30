@@ -547,6 +547,7 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
         case RtFn::EhRaisePrepValue:    /* (v, cause|0, slot_addr) */
         case RtFn::EhRaisePrepInstance: /* (inst, type, slot_addr) */
         case RtFn::ListAppend:   /* (list*, v, heap) */
+        case RtFn::DynCheck:     /* 0.904 B1：(v, kind, cid) -> void */
         case RtFn::BufferSetI64: /* 0.536：(buffer*, i64 i, v) */
         case RtFn::ListSort:     /* 0.312：(list*, kind, desc) */
         case RtFn::ListSelfSuffix: /* 0.849 B2：(list*, lo, hi) -> void */

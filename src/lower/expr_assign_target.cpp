@@ -19,8 +19,14 @@ void Lowerer::assign_to(Expr& target, VReg v, TypePtr vty) {
             ++st_->field_version[bn->id + "." + ta->attr];
     }
     // 以 vreg 上记录的类型为准：调用方传进来的 vty 有时是目标侧的类型
-    TypePtr src_ty = vreg_ty(v);
+    TypePtr raw_ty = vreg_ty(v);
+    TypePtr src_ty = raw_ty;
     if (!src_ty || src_ty->kind == TyKind::Unknown) src_ty = vty;
+    // 0.904 B1：Any/unknown → 类实例/容器标注时做运行期健全性检查，
+    // 否则错误类型会被静态信任后在字段/元素访问处段错误（OPEN_BUGS B1）。
+    if (raw_ty && raw_ty->kind == TyKind::Unknown && vty &&
+        vty->kind != TyKind::Unknown && v != kNoReg)
+        emit_dyn_assign_check(v, vty);
     // 值语义：`q = p` 必须复制一份 payload，不能共享同一个对象。
     if (src_ty && src_ty->kind == TyKind::Struct && src_ty->st)
         v = struct_copy(v, src_ty->st);
@@ -29,6 +35,11 @@ void Lowerer::assign_to(Expr& target, VReg v, TypePtr vty) {
             auto& n = static_cast<Name&>(target);
             if (int cs = comp_slot(n.id); cs >= 0) {
                 TypePtr want = st_->fn->slot_ty[cs];
+                // 0.904 B1：标注目标的静态类型以槽为准（AnnAssign 在 RHS 为
+                // unknown 时会把 unknown 作为 vty 传进来）。
+                if (raw_ty && raw_ty->kind == TyKind::Unknown && want &&
+                    want->kind != TyKind::Unknown && v != kNoReg)
+                    emit_dyn_assign_check(v, want);
                 if (bad_elem(src_ty, want)) {
                     VReg conv = promote_container(v, src_ty, want);
                     if (conv == kNoReg)
@@ -50,6 +61,9 @@ void Lowerer::assign_to(Expr& target, VReg v, TypePtr vty) {
             if (st_->globals_decl.count(n.id) || !is_local(n.id)) {
                 int gi = global_idx(n.id);
                 TypePtr want = mod_.globals[gi].ty;
+                if (raw_ty && raw_ty->kind == TyKind::Unknown && want &&
+                    want->kind != TyKind::Unknown && v != kNoReg)
+                    emit_dyn_assign_check(v, want);
                 if (bad_elem(src_ty, want)) {
                     VReg conv = promote_container(v, src_ty, want);
                     if (conv == kNoReg)
@@ -65,6 +79,9 @@ void Lowerer::assign_to(Expr& target, VReg v, TypePtr vty) {
             } else {
                 int slot = st_->slots[n.id];
                 TypePtr want = st_->fn->slot_ty[slot];
+                if (raw_ty && raw_ty->kind == TyKind::Unknown && want &&
+                    want->kind != TyKind::Unknown && v != kNoReg)
+                    emit_dyn_assign_check(v, want);
                 if (bad_elem(src_ty, want)) {
                     VReg conv = promote_container(v, src_ty, want);
                     if (conv == kNoReg)
@@ -417,5 +434,40 @@ void Lowerer::assign_to(Expr& target, VReg v, TypePtr vty) {
 }
 
 // ────────────────────────── 表达式 ──────────────────────────
+
+
+// 0.904 B1：Any/unknown 值写入有标注目标时的运行期健全性检查。
+// 只在动态边界触发（静态类型已知时零开销）；失败抛 TypeError，而不是让
+// 错误类型被静态信任后在字段/元素访问处段错误（OPEN_BUGS B1）。
+void Lowerer::emit_dyn_assign_check(VReg v, TypePtr want) {
+    if (!want) return;
+    // 只对「堆元素列表」做运行期检查：把标量列表（list[float]/list[int] 等）
+    // 写进 list[类/str/容器] 后按指针读元素会段错误；反过来（标量目标）最多
+    // 打印垃圾，不值得为它拦动态代码（CPython 式 cast/isinstance 模式很常见）。
+    // 类实例本身不做检查：动态代码常用 `zi: ZipInfo = cast(ZipInfo, obj)` 再
+    // isinstance 分支，强行拦会误伤（zipfile.writestr 实测）。
+    if (want->kind != TyKind::List || want->sub.empty() || !want->sub[0]) return;
+    TypePtr et = want->sub[0];
+    bool heap_elem = et->kind == TyKind::Class || et->kind == TyKind::Str ||
+                     et->kind == TyKind::Bytes || et->kind == TyKind::List ||
+                     et->kind == TyKind::Dict || et->kind == TyKind::Set ||
+                     et->kind == TyKind::Tuple || et->kind == TyKind::Exception ||
+                     et->kind == TyKind::File || et->kind == TyKind::Generator ||
+                     et->kind == TyKind::Coroutine || et->kind == TyKind::Func ||
+                     et->kind == TyKind::TypeObj;
+    if (!heap_elem) return;
+    // list[类]：元素种类 1 只能保证「都是堆指针」，list[list[float]] 也是 1，
+    // 于是还要逐元素 pa_isinstance 才算安全（B1 实测：外层 list 的 kind 检查
+    // 通过后，元素被当类实例用仍会段错误）。其他堆元素列表做种类检查即可
+    // （zipfile 之类的 cast/isinstance 动态写法不会被误伤）。
+    if (et->kind == TyKind::Class && et->cls) {
+        auto it = class_ids_.find(et->cls);
+        if (it != class_ids_.end()) {
+            call_void(RtFn::DynCheck, {v, const_int(2), const_int(it->second)});
+            return;
+        }
+    }
+    call_void(RtFn::DynCheck, {v, const_int(4), const_int(0)});
+}
 
 }  // namespace pyadamas
