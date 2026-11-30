@@ -135,6 +135,28 @@ TypePtr TypeChecker::parse_annotation_impl(Expr* e, int line, int depth) {
             } else {
                 args.push_back(parse_annotation(s->slice.get(), line, depth));
             }
+            // M4（0.910）：Callable[[P...], R] → 函数类型 func(P...) -> R。
+            // 有了静态签名，函数值跨模块传递后按签名间接调用，不再走 unknown
+            // 装箱车道（C1 的慢路径）。Callable[..., R] 暂不支持（参数未知）。
+            if (base == "Callable" || base == "callable") {
+                auto* tup = dynamic_cast<TupleExpr*>(s->slice.get());
+                if (!tup || tup->elts.size() != 2) return t_unknown();
+                auto* pl = dynamic_cast<ListExpr*>(tup->elts[0].get());
+                if (!pl) return t_unknown();
+                auto fi = std::make_shared<FuncInfo>();
+                fi->name = "<callable>";
+                for (size_t i = 0; i < pl->elts.size(); ++i) {
+                    Param p;
+                    p.name = pa_format("a{}", i);
+                    p.ty = parse_annotation(pl->elts[i].get(), line, depth);
+                    fi->pos.push_back(p);
+                }
+                fi->ret = parse_annotation(tup->elts[1].get(), line, depth);
+                fi->ret_known = true;
+                auto ft = new_ty(TyKind::Func);
+                ft->fn = fi;
+                return ft;
+            }
             if (base == "Optional" && args.size() == 1) return mk_optional(args[0]);
             if ((base == "Future" || base == "Task" || base == "Coroutine" ||
                  base == "Generator" || base == "AsyncGenerator") &&

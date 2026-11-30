@@ -360,6 +360,9 @@ private:
     // ── 标注解析 ────────────────────────────────────────────────
 
     TypePtr parse_annotation(Expr* e, int line, int depth = 0);
+    // M4（0.910）：lambda 按期望函数类型做参数推断（Callable 标注/已知形参）。
+    TypePtr expected_lambda_ty_;
+    TypePtr expr_expected(Expr* e, TypePtr want);
 
     TypePtr parse_annotation_impl(Expr* e, int line, int depth);
 

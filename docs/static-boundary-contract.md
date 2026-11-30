@@ -72,7 +72,9 @@
 
 ## 6. M4：函数类型与 whole-program / NaN-boxing
 
-- 函数类型语法：`fn: func(float, float) -> float`；lambda/函数字面量按期望类型做参数推断；
+- 函数类型语法（0.910 起步）：先落地 `f: Callable[[float, float], float]`（`func(float,float)->float`
+  的 Python 写法）；lambda/函数字面量按期望类型做参数推断（0.910 已完成：实参位置与标注初始值）；
+  `func(...)` 箭头语法本身未做；
 - `--whole-program`：所有可达模块合成一个编译单元，全局推断 + 调用点单态化，给未标注参数
   自动补出具体类型（减少写 Any 的压力）；release 仍可分离编译；
 - NaN-boxing：`Any` 域用单一 64 位表示（int/float/bool/None 内联，堆指针带 tag），删除
@@ -209,3 +211,12 @@
 
 - unknown/联合接收者的普通字段写走动态车道：运行期字段表 + inc 新值/dec 旧值/写屏障。
 - 剩余登记：property 与动态 dict 的属性读写、>5 参动态调用、Win64 包装器、>2 路 cache。
+
+### 0.910 进度（M4 起步）
+
+- **已落地**：`Callable[[P...], R]` 注解在普通 Python 代码里解析成函数类型 `TyKind::Func`；模块接口表
+  本来就支持 Func 序列化，所以函数值跨模块传递后按**静态签名**间接调用（不再走 unknown 装箱）。
+- **已落地**：lambda 按期望类型推断形参——脱糖期从 `Callable[[...], R]` 标注里克隆形参类型 AST，
+  挂到合成 FunctionDef 的形参上，覆盖「实参位置」与「`x: Callable[...] = lambda ...`」两种上下文。
+- **实测**（100k 次跨模块 float 回调，单段，含进程启动 ~10ms）：Callable 版 12–14ms，`f: Any` 版约 24ms。
+- **未做**：`func(P...) -> R` 箭头语法、`--whole-program`、NaN-boxing（后两者仍按原计划）。

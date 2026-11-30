@@ -66,7 +66,9 @@ TypePtr TypeChecker::check_args(const FuncInfoPtr& fn, Call& c) {
         bool has_dynamic_star = false;
         for (auto& arg : c.args) {
             if (arg->kind != ExprKind::Starred) {
-                positional.push_back({expr(*arg), arg.get()});
+                TypePtr want;
+                if (fn && positional.size() < fn->pos.size()) want = fn->pos[positional.size()].ty;
+                positional.push_back({expr_expected(arg.get(), want), arg.get()});
                 continue;
             }
             auto t = expr(*static_cast<Starred&>(*arg).value);
@@ -81,7 +83,13 @@ TypePtr TypeChecker::check_args(const FuncInfoPtr& fn, Call& c) {
         }
         std::vector<std::pair<std::string, TypePtr>> kws;
         kws.reserve(c.keywords.size());
-        for (auto& kw : c.keywords) kws.emplace_back(kw.arg, expr(*kw.value));
+        for (auto& kw : c.keywords) {
+            TypePtr want;
+            if (fn)
+                for (auto& wp : fn->kwonly)
+                    if (wp.name == kw.arg) want = wp.ty;
+            kws.emplace_back(kw.arg, expr_expected(kw.value.get(), want));
+        }
 
         if (!fn || fn->unchecked) return t_unknown();
 

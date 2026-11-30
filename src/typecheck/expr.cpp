@@ -31,6 +31,19 @@ TypePtr TypeChecker::expr(Expr& e) {
         return t;
     }
 
+    // M4（0.910）：在「期望函数类型已知」的位置（Callable 标注、已知形参、
+    // float… 等）先给出期望类型，lambda 用它推断形参/返回类型。
+    TypePtr TypeChecker::expr_expected(Expr* e, TypePtr want) {
+        if (!e) return t_unknown();
+        if (want && want->kind == TyKind::Func && want->fn && e->kind == ExprKind::Lambda) {
+            expected_lambda_ty_ = want;
+            TypePtr t = expr(*e);
+            expected_lambda_ty_ = nullptr;
+            return t;
+        }
+        return expr(*e);
+    }
+
     TypePtr TypeChecker::expr_impl(Expr& e) {
         ++n_expr;
         // 左深链（1+1+1+...）会让递归深度等于表达式长度，需要一个上限。
@@ -486,16 +499,30 @@ TypePtr TypeChecker::expr(Expr& e) {
             }
             case ExprKind::Lambda: {
                 auto& l = static_cast<Lambda&>(e);
+                TypePtr want_lambda = expected_lambda_ty_;
+                expected_lambda_ty_ = nullptr;  // 只作用于最外层这一层
+                const FuncInfoPtr want_fn =
+                    (want_lambda && want_lambda->kind == TyKind::Func) ? want_lambda->fn : nullptr;
+                auto param_ty = [&](size_t idx) -> TypePtr {
+                    if (want_fn && idx < want_fn->pos.size() && want_fn->pos[idx].ty)
+                        return want_fn->pos[idx].ty;
+                    return t_unknown();
+                };
                 auto info = std::make_shared<FuncInfo>();
                 info->name = "<lambda>";
                 for (auto& p : l.args.posonly) {
-                    info->pos.push_back(Param{p.name, t_unknown(), false, false, nullptr, std::nullopt});
+                    info->pos.push_back(Param{p.name, param_ty(info->pos.size()), false, false, nullptr, std::nullopt});
                     ++info->n_posonly;
                 }
                 for (auto& p : l.args.args)
-                    info->pos.push_back(Param{p.name, t_unknown(), false, false, nullptr, std::nullopt});
-                for (auto& p : l.args.kwonly)
-                    info->kwonly.push_back(Param{p.name, t_unknown(), false, true, nullptr, std::nullopt});
+                    info->pos.push_back(Param{p.name, param_ty(info->pos.size()), false, false, nullptr, std::nullopt});
+                for (auto& p : l.args.kwonly) {
+                    TypePtr kt = t_unknown();
+                    if (want_fn)
+                        for (auto& wp : want_fn->kwonly)
+                            if (wp.name == p.name) kt = wp.ty;
+                    info->kwonly.push_back(Param{p.name, kt, false, true, nullptr, std::nullopt});
+                }
                 if (l.args.vararg) {
                     info->varargs = true;
                     info->vararg_name = l.args.vararg->name;
@@ -523,6 +550,8 @@ TypePtr TypeChecker::expr(Expr& e) {
                 auto body = expr(*l.body);
                 cur_ = cur_->parent;
                 info->ret = body;
+                if (want_fn && (!body || body->kind == TyKind::Unknown) && want_fn->ret)
+                    info->ret = want_fn->ret;
                 info->ret_known = true;
                 auto t = new_ty(TyKind::Func);
                 t->fn = info;

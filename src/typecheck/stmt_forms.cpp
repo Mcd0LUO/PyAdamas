@@ -397,7 +397,7 @@ void TypeChecker::stmt_ann_assign(AnnAssign& a) {
         auto ann = parse_annotation(a.annotation.get(), a.line);
         TypePtr vt;
         if (a.value) {
-            vt = expr(*a.value);
+            vt = expr_expected(a.value.get(), ann);
             if (ann && is_c_lazy_call(a.value.get()) && c_abi_annotation(ann)) {
                 // 标注定返回 ABI：覆盖调用点推断（调用方对 ABI 负责）。
                 vt = ann;

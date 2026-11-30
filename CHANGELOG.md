@@ -9,6 +9,16 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.910] - 2026-11-30
+
+> **M4 起步：`Callable[[P...], R]` 注解真正落成函数类型（跨模块静态签名），lambda 按期望类型推断形参。**
+>
+> - `parse_annotation` 支持 `Callable[[P...], R]` → `TyKind::Func`；接口表已有 Func 序列化，跨模块传递后按签名间接调用。
+> - 脱糖期把 Callable 标注的形参类型克隆成合成 lambda 的形参注解（实参位置 + `x: Callable[...] = lambda ...`），类型检查按具体形参类型检查与生成。
+> - 实测（100k 跨模块 float 回调，含进程启动 ~10ms）：Callable 12–14ms，`f: Any` 约 24ms。
+> - 新增 `tests/run/callable_lambda_infer.py`；quick.list 增 `callable_*.py` / `any_callback_*.py` 模式。
+> - 验证：checkall --quick 全 PASS（suite 195-0、difftest 134-0）；全量套件 637 ran ok（仅 7 个既有失败）。
+
 ## [0.909] - 2026-11-30
 
 > **C1 补全：`ret_raw_f64` 提示扩到增量赋值、float 返回、已知 float 形参三种上下文，

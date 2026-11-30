@@ -102,6 +102,8 @@ desugar_genexp_decorator.py
 # —— 并发/隔离/跨模块回归（glob 覆盖新增用例）——
 *isolate*.py
 mn_*.py
+callable_*.py
+any_callback_*.py
 *list_suffix*.py
 contract_*.py
 *annotation*.py
