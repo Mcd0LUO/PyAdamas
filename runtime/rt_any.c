@@ -217,6 +217,11 @@ int pa_nanbox_on;
 /* 0.915（NaN-boxing 阶段 1）：编解码唯一入口。当前表示不变：
    int 原样、float 仍装箱、堆指针原样。新表示原语（0xFFF8 tag）先就位，
    阶段 2 切换生产者时只改这几个函数。 */
+int64_t pa_nanbox_untag_value(int64_t v) {
+    if (pa_nanbox_is_int(v)) return pa_nanbox_untag_int(v);
+    return v;
+}
+
 int64_t pa_any_encode_int(int64_t v) {
     if (!pa_nanbox_on) return v;
     if (v == 0) return 0;  /* None/0 保持 0：`x is None` 等快路径不变 */

@@ -607,6 +607,7 @@ enum class RtFn : uint16_t {
     ChanRecvF,             // (chan*) -> f64
     // unknown 域最小判别（runtime/rt_any.c，0.324）——只有静态类型是
     // unknown 的表达式会用这些入口，静态类型路径零调用。
+    AnyUntagValue,         // (i64) -> i64  nanbox：tagged int 去 tag，其它原样
     AnyEncodeInt,          // (i64) -> i64  unknown 编码：nanbox 模式打 int tag
     AnyEncodeF64,          // (f64) -> i64  unknown 编码：nanbox 模式给裸 double 位模式
     AnyEncodeHeap,         // (ptr) -> i64  unknown 编码：nanbox 模式打指针 tag

@@ -1016,6 +1016,7 @@ static inline int64_t pa_nanbox_untag_int(int64_t v) {
 }
 /* 编解码唯一入口（阶段 1：旧表示；新表示原语先就位，供阶段 2 切换）。 */
 int64_t pa_any_encode_int(int64_t v);
+int64_t pa_nanbox_untag_value(int64_t v);
 int64_t pa_any_encode_f64(double v);
 int64_t pa_any_encode_heap(void* p);
 int64_t pa_nanbox_tagged_ptr(void* p);

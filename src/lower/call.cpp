@@ -28,7 +28,9 @@ std::vector<VReg> Lowerer::bind_args(Call& c, const FuncInfoPtr& info, FunctionD
             // 0.926：int-tag-only 模式下裸 int 在 unknown 域仍按 legacy 语义解码，
             // 被调签名未知时**不能**再给实参打 tag——实际被调可能是静态 int 形参
             // （f: Any 收到 cbf(n:int) 时会把 tagged 当整数算出垃圾）。只保留 float 装箱。
-            if (ir_is_float(vt)) {
+            if (nanbox_ && vt && vt->kind == TyKind::Unknown) {
+                v = call_runtime(RtFn::AnyUntagValue, t_unknown(), {v});
+            } else if (ir_is_float(vt)) {
                 v = coerce(v, vt, t_unknown());
             }
             args.push_back(v);

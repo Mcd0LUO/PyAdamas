@@ -345,3 +345,16 @@ tagged 值（`f: Any` 实际调用 `cbf(n:int)` 时 `float(n)` 算出 -2.9e15）
   两条通道尚未统一，暂不作为默认。
 - nanbox 全量套件 **616/636**；剩余 31（约 8 个 type_tags 族需先统一 tag 通道，其余为
   stdlib/tarfile/pprint/json/RC/async/容器/object 边界）。
+
+### 0.928 阶段 2b：未知被调者实参去 int tag（618/636）
+
+**症状**：`apply(fn: object, x: object): return fn(x)` 调 `double(n: int)` 时，x 里的 tagged int
+被原样传给静态 int 形参，`n * 2` 变成两个 tagged 字的裸加法 → `0xFFF2…`（例：42 打成
+-3940649673949142）。
+
+**修复**：新增运行期 `pa_nanbox_untag_value(v)`（tagged int → 裸 int，其它原样）与
+`RtFn::AnyUntagValue`；lowering 在「被调者签名未知」且实参静态类型是 unknown 时，先插入这次
+去 tag。这样实际被调是静态 int 形参时拿到 legacy 裸 int；无类型形参（unknown 槽）对裸 int 仍按
+legacy 解码，语义不变。
+
+**效果**：`258_object_param` 恢复；nanbox 全量套件 **616 → 618/636**（29 个 OUTPUT DIFF）。
