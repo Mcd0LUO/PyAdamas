@@ -162,3 +162,25 @@ nanbox 模式下必须先 untag/按新编码解码，否则打印 unknown 会打
 （4.6e-310），说明「未知返回值的闭包间接调用」路径还有 raw-word 生产者/消费者没适配；需要用
 `PYADAMAS_NANBOX=1` 全量跑 `tests/run_tests.sh` 逐个定位，重点怀疑：unknown 返回值的函数值调用、
 闭包捕获 cell 的存取、动态容器元素读写。
+
+### 0.919 阶段 2b 收尾：间接调用/函数值的闭包指针 untag
+
+- 后端间接调用（函数值/跨模块导入/闭包）在 nanbox 编译模式下，取代码入口前先把
+  `%r11` 高 16 位掩掉（`shl $16; shr $16`）：tagged 闭包指针还原成 payload 地址，
+  旧表示指针高 16 位本来就是 0，掩码无副作用；默认（非 nanbox）模式不发射这几条指令。
+- 实测 `PYADAMAS_NANBOX=1`：`12_lambda.py` 12 行输出中 11 行正确（`h(10)(5)` 仍返回垃圾），
+  说明「函数值/闭包间接调用」这一主路径已通，剩余问题集中在嵌套闭包捕获 cell 的 unknown 存取。
+
+**阶段 2b 现状（诚实口径）**：`PYADAMAS_NANBOX=1` 全量套件约 373/636 通过（其余 OUTPUT DIFF），
+默认（不设该环境变量）路径完全不受影响、闸门全绿。剩余失败按根因分类：
+
+1. 闭包捕获 cell（`nonlocal`/嵌套 lambda 的 captured 变量）在 unknown 域读写时混用旧表示；
+2. 动态容器（list[Any]/dict[Any,Any]）元素读写、`elem_kind` 判定还有按裸字处理的点；
+3. 异常值/动态属性/`pa_dyn_resolve_site` 等动态车道返回的 unknown 值未统一编码；
+4. 运行期仍有一批「`is_heap(v)` 后直接 `v - HDR`」的解引用站点（打印/str/repr 已修，剩余列表/字典/
+   异常/class 相关）；
+5. shim 的 unknown 返回值/实参协议与 nanbox 编码的衔接（boxret/argbox 在 nanbox 模式下应停用）。
+
+**收尾结论**：阶段 2b 的「基础设施 + 主路径」已就位（编译端生产者、decode/is_heap/GC/缓存、打印/str/repr、
+函数值间接调用），但全量切换仍需按上面 5 类逐项清扫，预计下一轮继续。阶段 3（删 CPYFLOAT/TLS 协议）
+在 2b 全绿后再动。

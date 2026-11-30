@@ -9,6 +9,15 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.919] - 2026-11-30
+
+> **NaN-boxing 阶段 2b 收尾（实验 WIP）：函数值/闭包的间接调用在 nanbox 模式下先 untag 闭包指针，
+> `12_lambda` 11/12 行恢复正确；nanbox 模式全量约 373/636 通过，默认路径不受影响。**
+>
+> - 后端间接调用：nanbox 编译模式下 `%r11` 掩高 16 位再取代码入口（默认模式不发射）；
+> - 剩余失败按根因分 5 类：闭包捕获 cell、动态容器元素、动态车道返回值、剩余 deref 站点、shim 协议；
+> - 默认路径：checkall --quick 全 PASS（suite 199-0、difftest 137-0）；全量 640 ran ok（7 个既有失败）。
+
 ## [0.918] - 2026-11-30
 
 > **NaN-boxing 阶段 2b 进展：print/print-repr/str_any/repr_any_into 适配 nanbox 编码
