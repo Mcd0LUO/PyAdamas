@@ -1020,6 +1020,10 @@ static inline void pa_gc_insert_barrier(int64_t v) {
     if (__builtin_expect(pa_gc_incr_mark_fast != 0, 0)) pa_gc_write_barrier(v);
 }
 
+/* 0.895：去 GIL 模式下共享对象（VT 句柄/channel/模块全局）的引用计数需要原子化。
+   默认 0 = 原快路径（普通 ++/--）；vt_ensure 在 NO_GIL 生效时置 1。 */
+extern int pa_rc_atomic_enabled;
+
 #ifndef PA_RC_NO_INLINE
 static inline void pa_rc_inc_fast(void* p) {
     if (__builtin_expect(pa_rc_stats_on_fast != 0, 0) ||
@@ -1032,6 +1036,10 @@ static inline void pa_rc_inc_fast(void* p) {
     if (__builtin_expect(h->rc == PYADAMAS_RC_IMMORTAL, 0)) return;
     if (__builtin_expect(h->rc <= 0, 0)) {
         pa_rc_inc_slow(p);   /* 让慢路径报错 */
+        return;
+    }
+    if (__builtin_expect(pa_rc_atomic_enabled, 0)) {
+        __atomic_add_fetch(&h->rc, 1, __ATOMIC_SEQ_CST);
         return;
     }
     h->rc++;
@@ -1049,6 +1057,18 @@ static inline void pa_rc_dec_fast(void* p) {
     PyAdamasRc* h = (PyAdamasRc*)p - 1;
     if (__builtin_expect(h->rc == PYADAMAS_RC_IMMORTAL, 0)) return;
     // 快路径只处理「减完仍 > 0」的情况；归零必须走慢路径做释放。
+    if (__builtin_expect(pa_rc_atomic_enabled, 0)) {
+        int64_t cur = __atomic_load_n(&h->rc, __ATOMIC_ACQUIRE);
+        if (cur > 1) {
+            while (!__atomic_compare_exchange_n(&h->rc, &cur, cur - 1, 0,
+                                               __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                if (cur <= 1) break;
+            }
+            if (cur > 1) return;
+        }
+        pa_rc_dec_slow(p);
+        return;
+    }
     if (__builtin_expect(h->rc > 1, 1)) {
         h->rc--;
         return;

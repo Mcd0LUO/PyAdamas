@@ -541,8 +541,10 @@ static void vt_ensure(void) {
         { const char* np = getenv("PYADAMAS_VT_NOPOOL"); if (np && np[0] != 0 && np[0] != 0x30) vt_nopool = 1; }
         // 0.889：去 GIL 只允许在隔离模式 + per-M 堆下使用（跨 M 只传标量/标量 channel）。
         if (getenv("PYADAMAS_VT_NO_GIL") && getenv("PYADAMAS_VT_ISOLATE") &&
-            pa_heap_per_m_mode())
+            pa_heap_per_m_mode()) {
             vt_no_gil = 1;
+            pa_rc_atomic_enabled = 1;   /* 0.895：共享对象 RC 原子化 */
+        }
         const char* sk = getenv("PYADAMAS_VT_STACK_KB");
         if (sk) {
             long v = atol(sk);
@@ -1312,11 +1314,11 @@ static void vt_abandon(PaVt* vt) {
    打印未 join 的死亡异常，放弃永久阻塞者。与 Go 的「main 返回即杀」不同：
    先验取确定性 drain，方便 expect 钉输出（文档写明）。 */
 void pa_vt_shutdown(void) {
-    pa_heap_drain_all();  /* 0.884：先排空跨 M 延迟释放队列，再出统计 */
-    pa_mstat_dump();  /* 0.865：PYADAMAS_VT_STATS 下打印堆归属统计 */
     if (!vt_current) return;
     PaVt* root = vt_current;
     if (rq_len() > 0 || vt_busy != 0 || vt_timers) vt_block(VT_WAIT_DRAIN);
+    pa_heap_drain_all();  /* 0.884：排空跨 M 延迟释放队列（worker 已停，无并发） */
+    pa_mstat_dump();  /* 0.865：PYADAMAS_VT_STATS 下打印堆归属统计 */
     for (PaVt* vt = vt_all; vt; vt = vt->all_next) {
         if (vt == root) continue;
         if (vt->state == VT_DEAD && vt->exc && !vt->joined) {

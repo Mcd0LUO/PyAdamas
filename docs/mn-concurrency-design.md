@@ -642,3 +642,27 @@ per-M 隔离堆上线前，需要先量清楚「有多少堆对象在**别的 M*
 - 结论：退出静默不能看 vt_all 内容，需要**独立的「worker 已进入调度器空闲点」计数/握手**
   （类似 GC 的 STW ack，但只在 shutdown 使用），并保持「drain 先跑完所有 runnable VT」语义。
 - 本次改动已回退；0.893 的调度器锁保留。NO_GIL 仍为实验开关。
+### P2 第 27 步进展（0.895）：共享对象原子 RC
+
+**问题**：NO_GIL 下 VT 句柄/`join`、channel 等跨 M 共享对象的引用计数被多个 M 并发
+`++/--`（普通 load/store），会丢失更新导致提前释放（`free(): invalid size` / `munmap_chunk`）。
+
+**实现**（`pa_rc_atomic_enabled`，NO_GIL 生效时由 `vt_ensure` 置 1，默认 0）：
+
+- `pa_rc_inc_fast/pa_rc_dec_fast`：原子模式下走 `__atomic_*`（默认模式仅多一条可预测分支，
+  仍是原普通 `++/--`）；
+- `pa_rc_dec_slow`：归零改 CAS 循环；命中「外来 M 释放最后一个引用」时先 CAS 1→0，再把计数
+  恢复成 1 投递到 owner 的延迟释放队列（owner 按正常 rc=1 释放）；
+- `pa_rc_dec_heap_batch`：原子模式退化为逐个 dec；
+- 默认（非 NO_GIL）路径逐字不变。
+
+**压力（NO_GIL=1 ISOLATE=1 M=8）**：
+- `mn_isolate_stress` ×300：**2** 例 `free(): invalid size`/`munmap_chunk`（0.7%）；
+- `mn_isolate_chan` ×300：**0** 例；
+- ASan 构建 ×60：0 例、无 sanitizer 报告。
+
+**回退记录**：「drain 后先 stop+join worker 再拆堆」的退出重排**回退**：它让未 join 的
+vthread 用例（`228_vthread_drain`）在 M=3 下确定性 segfault——drain 语义要求先把剩余
+vthread 跑完，提前停 worker 会破坏该路径。退出期静默需要独立握手（不影响 drain），列下轮。
+
+**状态**：`PYADAMAS_VT_NO_GIL` 仍实验开关（不进闸门）。

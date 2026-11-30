@@ -9,6 +9,17 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.895] - 2026-11-30
+
+> **P2 第 27 步：NO_GIL 下共享对象 RC 原子化（快/慢路径 `__atomic`、外来最后引用 CAS 后路由）——
+> iso ×300 残 0.7%、chan ×300 全绿；退出重排因破坏 drain 语义回退。NO_GIL 仍实验开关。**
+>
+> - `pa_rc_atomic_enabled`：NO_GIL 时 inc/dec 快路径原子化（默认模式一条可预测分支）；
+>   慢路径归零 CAS；外来最后引用 CAS 1→0 后恢复 1 投递 owner 队列；批量 dec 退化逐个。
+> - 回退：「drain 后先 stop+join worker」让 `228_vthread_drain` M=3 确定性 segfault（破坏 drain 语义）。
+> - 压力：iso ×300 = 2 例堆损坏；chan ×300 = 0；ASan ×60 clean。
+> - 默认路径（GIL）不受影响；NO_GIL 不进闸门。
+
 ## [0.894] - 2026-11-30
 
 > **P2 第 26 步：退出期静默顺序尝试判负——用「`vt_all` 只剩 root」当 drain 完成条件会自锁

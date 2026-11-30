@@ -2490,12 +2490,18 @@ void pa_rc_dec(void* p);
 
 /* 慢路径：只在统计模式或异常计数时进入。
    正常路径由头文件里的 pa_rc_inc 内联完成。 */
+int pa_rc_atomic_enabled;   /* 0.895：NO_GIL 下的共享对象原子 RC */
+
 void pa_rc_inc_slow(void* p) {
     if (rc_stats_on) stat_rc_inc++;
     if (!p) return;
     PyAdamasRc* h = (PyAdamasRc*)p - 1;
     if (h->rc == PYADAMAS_RC_IMMORTAL) return;
     if (h->rc <= 0) panic_c("refcount increment on a freed object");
+    if (__builtin_expect(pa_rc_atomic_enabled, 0)) {
+        __atomic_add_fetch(&h->rc, 1, __ATOMIC_SEQ_CST);
+        return;
+    }
     h->rc++;
 }
 
@@ -2511,7 +2517,35 @@ void pa_rc_dec_slow(void* p) {
         gc_phase_dec(h, p);
         return;
     }
-    if (h->rc <= 0) panic_c("refcount decrement on a freed object");
+    int atomic_zero = 0;
+    if (__builtin_expect(pa_rc_atomic_enabled, 0)) {
+        for (;;) {
+            int64_t cur = __atomic_load_n(&h->rc, __ATOMIC_ACQUIRE);
+            if (cur > 1) {
+                if (__atomic_compare_exchange_n(&h->rc, &cur, cur - 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
+                continue;
+            }
+            if (cur == 1) {
+                if (__atomic_compare_exchange_n(&h->rc, &cur, 0, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                    atomic_zero = 1;
+                    break;
+                }
+                continue;
+            }
+            panic_c("refcount decrement on a freed object");
+        }
+    }
+    if (atomic_zero && pa_heap_per_m_fast && h->pad != PA_SHARED_PAD &&
+        (int)h->pad != (int)pa_cur_m) {
+        /* 原子模式下命中「外来 M 释放最后一个引用」：把计数恢复成 1 交给 owner
+           的延迟释放队列（owner 会对 rc=1 走正常释放路径）。 */
+        __atomic_store_n(&h->rc, 1, __ATOMIC_RELEASE);
+        pa_heap_route_free(h);
+        return;
+    }
+    if (!atomic_zero) {
+        if (h->rc <= 0) panic_c("refcount decrement on a freed object");
+    }
     // 0.884：per-M 模式下，外来 M 释放最后一个引用时不本地释放——对象还在 owner M 的
     // 堆链上，本地 unlink 会破坏链头；挂到 owner 的延迟释放队列，由 owner 正常释放。
     if (__builtin_expect(pa_heap_per_m_fast && h->rc == 1 &&
@@ -2520,7 +2554,7 @@ void pa_rc_dec_slow(void* p) {
         pa_heap_route_free(h);
         return;
     }
-    if (--h->rc == 0) {
+    if (atomic_zero || --h->rc == 0) {
     // 0.865：释放归属统计（owner != 当前 M = 跨 M 释放，per-M 隔离堆的硬约束）。
     if (mstat_on > 0) {
         int msl = mstat_slot();
@@ -2580,7 +2614,7 @@ void pa_rc_dec_slow(void* p) {
   （pa_rc_dec_fast 内联 + pa_rc_dec_slow），现在常见情形零调用。 */
 void pa_rc_dec_heap_batch(int64_t* vals, int64_t n) {
     if (__builtin_expect(pa_rc_stats_on_fast != 0 || pa_gc_phase_fast != 0 ||
-                         pa_diag_rc_on != 0, 0)) {
+                         pa_diag_rc_on != 0 || pa_rc_atomic_enabled != 0, 0)) {
         for (int64_t i = 0; i < n; ++i) pa_rc_dec((void*)(uintptr_t)vals[i]);
         return;
     }
