@@ -594,6 +594,12 @@ static __thread int64_t stat_take_steps;
    诊断统计关闭时 GC 走原来的单遍扫描路径，行为与加统计前完全一致。 */
 static int gc_stats_on;
 static int gc_conservative;
+/* 0.876：统一 GC 策略（RC+分代+增量 的可组合开关）。默认 rc+gen。
+   PYADAMAS_GC_STRATEGY=rc|rc+gen|rc+gen+incr|rc+gen+incr+thread|off；
+   单个旧开关（GC_INCR_MARK/GC_THREAD/GC_DISABLE）仍然优先。 */
+static const char* gc_strategy_name = "rc+gen";
+static int gc_off_req;
+static int gc_thread_req;
 /* 统计模式的保守根阶段：非 0 时 gc_mark/gc_mark_direct 会给「首次由
    保守根发现」的对象打上 PYADAMAS_RC_CONS 并计入本轮保留量。 */
 static __thread int gc_cons_phase;
@@ -688,9 +694,9 @@ static void gc_stats_report(int major, size_t n_set, int64_t freed, double ms) {
 /* 退出时打全程汇总。 */
 static void gc_stats_dump(void) {
     fprintf(stderr,
-            "[gcstats] total runs=%lld minor=%lld major=%lld total_ms=%.3f "
+            "[gcstats] strategy=%s total runs=%lld minor=%lld major=%lld total_ms=%.3f "
             "avg_ms=%.3f max_ms=%.3f\n",
-            (long long)gc_stat_runs, (long long)gc_stat_minor,
+            gc_strategy_name, (long long)gc_stat_runs, (long long)gc_stat_minor,
             (long long)gc_stat_major, gc_stat_total_ms,
             gc_stat_runs ? gc_stat_total_ms / (double)gc_stat_runs : 0.0,
             gc_stat_max_ms);
@@ -3322,10 +3328,35 @@ void pa_gc_init(void** roots, int64_t n_roots, void* stack_top) {
         atexit(gc_stats_dump);
     }
     if (getenv("PYADAMAS_GC_CONSERVATIVE")) gc_conservative = 1;
+    {
+        const char* st = getenv("PYADAMAS_GC_STRATEGY");
+        if (st && *st) {
+            gc_strategy_name = st;
+            if (strcmp(st, "off") == 0 || strcmp(st, "none") == 0) {
+                gc_off_req = 1;
+            } else if (strstr(st, "incr")) {
+                gc_incr_mark_on = 1;
+                if (strstr(st, "thread")) gc_thread_req = 1;
+            } else if (strcmp(st, "rc") == 0) {
+                // 纯 RC：不做环收集（会漏检循环引用），等价旧 GC_DISABLE。
+                gc_off_req = 1;
+            }
+        }
+        // 阈值可调：PYADAMAS_GC_THRESHOLD_MB 覆盖 young 阈值（major = 4x）。
+        const char* mb = getenv("PYADAMAS_GC_THRESHOLD_MB");
+        if (mb && *mb) {
+            long v = strtol(mb, NULL, 10);
+            if (v > 0) {
+                young_threshold = (int64_t)v * 1024 * 1024;
+                major_threshold = young_threshold * 4;
+            }
+        }
+    }
     /* 增量标记总开关（0.330）：=1 启用分片标记 + 删除/插入屏障；默认 0
        同步标记（现状）。只读 "1"，"0"/未设都关，flag-off 零变化。 */
     { const char* im = getenv("PYADAMAS_GC_INCR_MARK"); if (im && im[0] == '1') gc_incr_mark_on = 1; }
     { const char* th = getenv("PYADAMAS_GC_THREAD"); if (th && th[0] == '1' && gc_incr_mark_on) gc_bg_on = 1; }
+    if (gc_thread_req && gc_incr_mark_on) gc_bg_on = 1;
     { const char* bs = getenv("PYADAMAS_GC_BGSTATS"); if (bs && bs[0] == '1') gc_bgstat_on = 1; }
     if (gc_bgstat_on) atexit(gc_bgstat_report);
     pa_gc_incr_mark_fast = gc_incr_mark_on;
@@ -3342,7 +3373,7 @@ void pa_gc_init(void** roots, int64_t n_roots, void* stack_top) {
     pa_gc_add_roots(roots, n_roots);
     gc_stack_top = (uintptr_t)stack_top;
     // 嵌入/基准场景可以关掉循环收集，只靠引用计数（会漏检环）。
-    if (getenv("PYADAMAS_GC_DISABLE")) return;
+    if (gc_off_req || getenv("PYADAMAS_GC_DISABLE")) return;
     gc_ready = 1;
 }
 

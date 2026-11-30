@@ -9,6 +9,19 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.876] - 2026-11-30
+
+> **运行时：GC 策略收敛为可组合开关 `PYADAMAS_GC_STRATEGY`（rc / rc+gen / rc+gen+incr[/thread] / off）
+> + 阈值调参 `PYADAMAS_GC_THRESHOLD_MB`；`GC_STATS` 首行带 strategy；新增 ctest。
+>
+> - 策略解析集中在 `pa_gc_init`：只映射到既有开关（增量标记/后台线程/关闭），默认路径逐字节不变；
+>   未知值按默认 `rc+gen`；显式旧开关（`GC_INCR_MARK`/`GC_THREAD`/`GC_DISABLE`）优先。
+> - `PYADAMAS_GC_THRESHOLD_MB`：覆盖 young 阈值（major = 4x），便于按工作集调分代频率。
+> - `PYADAMAS_GC_STATS` 首行加 `strategy=<值>`，性能归因时不用再猜跑的是哪套开关。
+> - 新增 `tests/gc_strategy.sh` + ctest `pyadamas_gc_strategy`：环+分配负载在 6 种策略与
+>   阈值覆盖下输出一致，并校验统计头；旧默认（无 env）行为不变。
+> - 验证：`checkall --quick` 全 PASS；`ctest -R 'gc_strategy|gc_conservative|dyn_meta'` 通过。
+
 ## [0.875] - 2026-11-30
 
 > **M3 第二步：unknown/联合接收者的方法调用接入动态车道（运行期名字解析 + 单态 inline cache）；

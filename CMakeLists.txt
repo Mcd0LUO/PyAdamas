@@ -644,6 +644,17 @@ set_tests_properties(pyadamas_gc_conservative PROPERTIES
   TIMEOUT 300
 )
 
+# 0.876：GC 策略开关（rc/rc+gen/rc+gen+incr[/thread]/off + 阈值覆盖）。
+add_test(
+  NAME pyadamas_gc_strategy
+  COMMAND "${BASH_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/gc_strategy.sh"
+          "${CMAKE_BINARY_DIR}" "$<TARGET_FILE:pyadamas>"
+)
+set_tests_properties(pyadamas_gc_strategy PROPERTIES
+  WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+  TIMEOUT 300
+)
+
 set_tests_properties(pyadamas_check_imports PROPERTIES
   WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
   TIMEOUT 300
