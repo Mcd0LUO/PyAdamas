@@ -234,3 +234,37 @@ print(g(10)(5))` → **10.0**（y 的裸 5 被当 5e-323）。修复方向：未
 
 **nanbox 全量套件**：376/636 通过、260 OUTPUT DIFF（0.920 为 373/263，略升）。
 **默认路径**：checkall --quick 全 PASS（suite 199-0、difftest 137-0、check_size/win64/avx512/mn_skeleton）。
+
+### 0.922 阶段 2b：int-tag-only 路线（nanbox 套件 592/636）
+
+**设计转向（正确性优先）**：`PYADAMAS_NANBOX=1` 先从「int/float/指针全内联」退到
+**只给 int 打 tag**：
+
+- int/bool → `0xFFF9 | 48 位`（0 保持 0）；
+- float 仍 CPYFLOAT 盒、堆指针仍裸指针（legacy 表示）；
+- `any_decode`：tagged int 直接还原；其余值走 legacy 判堆/解盒；
+- `is_heap` 撤销「nanbox 下未标记即非堆」的早退（裸指针仍要索引探测）；
+- print/str/repr 只前置处理 tagged int，其余走原分派；
+- lowering：`unknown→int/bool` 强制 `pa_any_to_i64` 解码（tagged int 不能当裸字当下标/计数）。
+
+**效果**：消除了「raw double 与 legacy 裸 int」的歧义，`12_lambda`（含 `g(10)(5)`）、函数返回 lambda、
+Any 域算术/打印全部正确。**nanbox 全量套件从 376/636 → 592/636（55 个 OUTPUT DIFF）**。
+
+**剩余 55 个失败分类**：
+
+1. **type_tags 特性测试（约 13 个，按设计预期失败）**：nanbox 模式强制关 P3 tag ABI，
+   `328_type_tags_isinstance` / `329_type_tags_repr` / `330_type_tags_pprint` / `331_type_tags_rc` /
+   `266_p3_gen_tag` 等依赖 tag 内省的用例在 nanbox 下无法通过；
+2. **tagged int 漏进静态 int 路径（约 30 个）**：典型 `106_textwrap`（`text[j]` 收到 tagged 44 的裸字，
+   被 `< 0` 判负抛 IndexError）、`any_callback_float_ret`（float 返回路径收到非 float unknown）、
+   `489_unknown_kind_eq`、`520_alloc_churn`、`83_collections` 等；
+3. **剩余容器/异常/动态属性边界（约 12 个）**：`205_dict_scalar_destroy`、`208_cpy_json`、`517_json_dynamic`、
+   `257_dynattr_cross`、`265_object_slot_upgrade`、`397_big_unknown` 等。
+
+**下一步**：
+
+1. 排查 tagged int 进入静态 int 槽的路径（优先 textwrap 复现：`while j < n: text[j]`，j 为静态 int 却收到
+   tagged 44）——重点看默认参数、类字段、方法返回、`ret_raw_f64` shim、动态调用参数协议；
+2. 修 `any_callback_float_ret`（unknown→float 返回值路径）；
+3. 清容器/异常/动态属性残余；
+4. 再开 type_tags（tag 通道与 nanbox 编码统一）→ 目标 636/636；之后阶段 3（float-raw、删盒、删 TLS 协议）。

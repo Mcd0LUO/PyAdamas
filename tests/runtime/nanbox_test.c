@@ -37,8 +37,12 @@ int main(void) {
 
     /* 3) tagged 堆指针：is_heap 按 tag 命中、解码回到真实对象。 */
     void* p = rc_alloc_leaf(64, NULL, NULL, PYADAMAS_RC_LIST);
-    int64_t tp = pa_any_encode_heap(p);
-    check(pa_nanbox_is_ptr(tp), "new heap encode is tagged");
+    /* 0.922：encode_heap 保持 legacy 裸指针；tagged 指针形态由显式原语验证
+       （阶段 3 打开指针 tag 时使用）。 */
+    check(pa_any_encode_heap(p) == (int64_t)(uintptr_t)p, "heap encode stays legacy raw");
+    int64_t tp = (int64_t)((PA_NANBOX_PTR_TAG << 48) |
+                           ((uintptr_t)p & PA_NANBOX_PAYLOAD_MASK));
+    check(pa_nanbox_is_ptr(tp), "tagged pointer form recognized");
     check(pa_unknown_is_heap(tp) == 1, "tagged pointer is_heap");
     check(pa_any_kind_probe(tp) >= 3 /* ANY_OTHER */, "tagged pointer decodes as heap");
     pa_rc_inc_unknown(tp);

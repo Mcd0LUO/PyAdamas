@@ -1032,8 +1032,6 @@ static inline int pa_unknown_is_heap(int64_t v) {
     if (__builtin_expect(pa_any_stats_on, 0)) ++pa_stat_unknown_is_heap;
     /* 0.916：tagged 堆指针（新编码）先按 tag 命中，不再查 RC 索引。 */
     if (__builtin_expect(pa_nanbox_is_ptr(v), 0)) return 1;
-    /* 0.917：nanbox 模式下堆指针一定带 tag，未标记值不是堆（省掉索引探测）。 */
-    if (__builtin_expect(pa_nanbox_on, 0)) return 0;
     if (!v || (uint64_t)v < 65536) return 0;
     /* 0.303：常规模式快路内联 —— 直接查索引，命中即返回，与旧 list_probe
        同形态（一层调用）。否则 prep/append 每次探针多一层 slow 调用，

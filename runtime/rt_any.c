@@ -133,14 +133,6 @@ static void any_decode(int64_t v, AnyVal* o) {
         o->s = NULL;
         return;
     }
-    if (__builtin_expect(pa_nanbox_on, 0) && v != 0) {
-        /* 新表示：未打 tag 的非零字就是 raw double（0 仍是 None/False）。 */
-        o->kind = ANY_FLOAT;
-        o->i = 0;
-        memcpy(&o->f, &v, sizeof o->f);
-        o->s = NULL;
-        return;
-    }
     o->kind = ANY_INT;
     o->i = v;
     o->f = 0.0;
@@ -233,19 +225,12 @@ int64_t pa_any_encode_int(int64_t v) {
     return pa_nanbox_tagged_ptr(pa_big_from_i64(v));
 }
 int64_t pa_any_encode_f64(double v) {
-    if (!pa_nanbox_on) return pa_any_from_f64(v);
-    /* 阶段 2b：nanbox 模式下所有 int/指针生产者都已打 tag，裸位模式就是
-       新表示的 double，不再装箱。 */
-    int64_t bits;
-    memcpy(&bits, &v, sizeof bits);
-    if ((bits & 0x7FF0000000000000LL) == 0x7FF0000000000000LL &&
-        (bits & 0x000FFFFFFFFFFFFFLL) != 0)
-        bits = 0x7FF8000000000000LL;  /* NaN canonical */
-    return bits;
+    /* 0.922：nanbox 先只对 int 打 tag（heap/float 保持 legacy 表示），
+       避免 raw double 与 legacy 裸 int 的歧义；float-raw 留到阶段 3。 */
+    return pa_any_from_f64(v);
 }
 int64_t pa_any_encode_heap(void* p) {
-    if (!pa_nanbox_on) return (int64_t)(uintptr_t)p;
-    return (int64_t)((PA_NANBOX_PTR_TAG << 48) | ((uintptr_t)p & PA_NANBOX_PAYLOAD_MASK));
+    return (int64_t)(uintptr_t)p;  /* 0.922：指针保持 legacy 表示，阶段 3 再打 tag */
 }
 void pa_nanbox_set_mode(int on) { pa_nanbox_on = on ? 1 : 0; }
 
@@ -373,14 +358,11 @@ int64_t pa_nanbox_print_prep(int64_t v) {
         return 0;
     }
     if (t == PA_NANBOX_PTR_TAG) return pa_nanbox_untag_ptr(v);
-    if (t == PA_NANBOX_IMM_TAG || v == 0) {
+    if (t == PA_NANBOX_IMM_TAG) {
         pa_print_i64((int64_t)((uint64_t)v & PA_NANBOX_PAYLOAD_MASK));
         return 0;
     }
-    double d;
-    memcpy(&d, &v, sizeof d);
-    pa_print_f64(d);
-    return 0;
+    return v;  /* legacy 值（含 0/None、CPYFLOAT 盒、裸指针）继续走原分派 */
 }
 
 void pa_any_stats_init(void) {
@@ -568,15 +550,7 @@ static int64_t any_big_cmp(AnyVal x, AnyVal y) {
 static int64_t pa_nanbox_encode_any_result(int64_t r) {
     if (!pa_nanbox_on || r == 0) return r;
     /* r 可能是：旧表示 raw int、CPYFLOAT 盒、str/big 等裸堆指针。 */
-    if (pa_unknown_is_heap_slow(r)) {
-        PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)((uint64_t)r - (uint64_t)PYADAMAS_RC_HDR);
-        if (h->kind == PYADAMAS_RC_CPYFLOAT) {
-            double d;
-            memcpy(&d, (void*)(uintptr_t)r, sizeof d);
-            return pa_any_encode_f64(d);
-        }
-        return pa_nanbox_tagged_ptr((void*)(uintptr_t)r);
-    }
+    if (pa_unknown_is_heap_slow(r)) return r;  /* 0.922：堆/float 盒保持 legacy */
     return pa_any_encode_int(r);
 }
 

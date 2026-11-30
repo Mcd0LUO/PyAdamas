@@ -9,6 +9,17 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.922] - 2026-11-30
+
+> **NaN-boxing 2b：int-tag-only 路线——只给 int 打 tag（float/指针保持 legacy），
+> 消除 raw-double 歧义；nanbox 全量套件 376/636 → 592/636（55 个 OUTPUT DIFF）。**
+>
+> - encode_int 打 tag、encode_heap/encode_f64 保持 legacy；any_decode 只特判 tagged int，其余走 legacy；
+> - lowering 强制 unknown→int/bool 解码（避免 tagged int 当下标/计数）；print/str/repr 只前置处理 tagged int；
+> - `12_lambda`/函数返回 lambda/Any 算术打印全部正确；默认路径 checkall --quick 全 PASS（suite 199-0）；
+> - 剩余 55：约 13 个 type_tags 特性测试（nanbox 关 tag ABI，按设计预期失败）+ 约 30 个 tagged int
+>   漏进静态 int 路径（textwrap/any_callback_float_ret 等）+ 约 12 个容器/异常/动态属性边界。
+
 ## [0.921] - 2026-11-30
 
 > **NaN-boxing 2b：nanbox 模式临时关闭 P3 tag ABI，动态算术/打印改用旧 pa_any_* + nanbox 编码；

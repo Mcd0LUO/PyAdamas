@@ -246,6 +246,13 @@ VReg Lowerer::coerce(VReg v, TypePtr from, TypePtr to) {
     if (type_eq(from, to)) return v;
     // 0.917（NaN-boxing 阶段 2b）：产出 unknown 值时统一走运行期编码器
     // （int/指针打 tag；float 在 nanbox 运行期返回裸 double 位模式）。
+    // 0.922：nanbox 模式 unknown→int/bool 必须解码（int 在 unknown 域带 tag，
+    // 裸字直接当下标/计数会得到巨大值）。
+    if (nanbox_ && from->kind == TyKind::Unknown &&
+        (is_int_kind(to->kind) || to->kind == TyKind::Bool)) {
+        VReg d = call_runtime(RtFn::AnyToI64, t_int(), {v});
+        return convert_to(d, t_int(), to);
+    }
     if (nanbox_ && to->kind == TyKind::Unknown && from->kind != TyKind::Unknown) {
         if (from->kind == TyKind::Float)
             return call_runtime(RtFn::AnyEncodeF64, t_unknown(), {v});
