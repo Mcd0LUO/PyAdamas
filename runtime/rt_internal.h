@@ -831,12 +831,12 @@ extern size_t rc_index_live;
 extern PA_MT_TLS void** temp_stack;
 extern PA_MT_TLS int64_t temp_len;
 extern PA_MT_TLS int64_t temp_cap;
-extern PyAdamasHandler* handler_top;
+extern PA_MT_TLS PyAdamasHandler* handler_top;
 /* gen_run 每次 resume 都要设/清 handler 归属，做成内联写全局，避免跨 TU 调用。 */
 extern void* pa_gen_owner;
 static inline void pa_gen_set_handler_owner(void* g) { pa_gen_owner = g; }
 /* 异常上下文节点深度：resume 快路径直接读全局，只有变化时才调 pa_exc_unwind。 */
-extern int64_t pa_exc_node_depth;
+extern PA_MT_TLS int64_t pa_exc_node_depth;
 
 /* 运行时诊断（rt_diag.c）。不设环境变量时全部是空操作。 */
 extern int pa_diag_rc_on;   /* -1=未初始化, 0=关闭, 1=开启 */
@@ -886,14 +886,14 @@ void pa_trace_commit(PyAdamasException* e);
 PyAdamasList* pa_exc_info(void);
 /* __pa_tb_frames(tb)：list[(file,line,func)]，外→内。 */
 PyAdamasList* pa_tb_frames(void* tb);
-extern PyAdamasException* pending_exc;
-extern PyAdamasException* current_exc;
+extern PA_MT_TLS PyAdamasException* pending_exc;
+extern PA_MT_TLS PyAdamasException* current_exc;
 /* 富异常（有字段/方法的自定义异常类）的实例；0 = 当前异常不是富实例。 */
-extern void* current_exc_inst;
-extern PyAdamasExcSave* exc_save_top;
+extern PA_MT_TLS void* current_exc_inst;
+extern PA_MT_TLS PyAdamasExcSave* exc_save_top;
 /* 多参异常的可选 args 表（RC owned）；0 = 无。定义在 rt_exc.c；
    零开销异常的抛/落地也要搬它（runtime/rt_eh.c），所以提到头里。 */
-extern PyAdamasList* pending_exc_args;
+extern PA_MT_TLS PyAdamasList* pending_exc_args;
 
 /* ── 零开销异常（Z2）的运行时胶水，实现见 runtime/rt_eh.c ────────────
    抛路径不再 longjmp，而是把异常包进 Itanium ABI 的 struct
@@ -916,7 +916,7 @@ int pa_eh_throw(PyAdamasException* e);
    保护区入口/出口调用。> 0 时 exc_longjmp 改走 _Unwind，而不是 longjmp。 */
 void pa_eh_enter(void);
 void pa_eh_leave(void);
-extern int pa_eh_depth;
+extern PA_MT_TLS int pa_eh_depth;
 /* landing pad 入口调用（%rax = 展开对象指针，即 LP 的第一个实参）：取回异常、
    装好 pending_exc / current_exc_inst / pending_exc_args 这些全局状态。
    返回取回的 PyAdamasException*（外来异常返回 NULL：不能按我们的语义分发）。 */

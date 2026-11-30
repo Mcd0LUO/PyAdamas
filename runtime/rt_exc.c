@@ -6,13 +6,13 @@
 /* 展开机制：try/with/finally 在运行时压一条 handler 记录，raise 设置
    全局异常后 longjmp 到最内层 setjmp 点。记录本身用 malloc，不参与
    RC/GC；被跳过的普通函数帧由 pa_frame_unwind 按帧记录释放局部引用。 */
-PyAdamasHandler* handler_top;
+PA_MT_TLS PyAdamasHandler* handler_top;
 PA_MT_TLS PyAdamasFrame* pa_frame_top;
-PyAdamasException* pending_exc;
-PyAdamasException* current_exc;
-PyAdamasExcSave* exc_save_top;
-void* current_exc_inst;  /* 富异常实例（有字段/方法），RC owned；0 = 普通异常 */
-PyAdamasList* pending_exc_args;  /* 多参异常的可选 args 表（RC owned）；0=无 */
+PA_MT_TLS PyAdamasException* pending_exc;
+PA_MT_TLS PyAdamasException* current_exc;
+PA_MT_TLS PyAdamasExcSave* exc_save_top;
+PA_MT_TLS void* current_exc_inst;  /* 富异常实例（有字段/方法），RC owned；0 = 普通异常 */
+PA_MT_TLS PyAdamasList* pending_exc_args;  /* 多参异常的可选 args 表（RC owned）；0=无 */
 
 /* 异常全局状态里的 GC 根。pending_exc_args（多参异常的 args 表）和
    current_exc_inst（富异常实例）是 RC owned 的普通全局：它们不在临时值栈、
@@ -250,7 +250,7 @@ void exc_print_uncaught(PyAdamasException* e) {
    try 时通过 pa_eh_enter()/pa_eh_leave() 维护；> 0 表示当前正处于这样的
    保护区里，此时抛出必须走 _Unwind（setjmp 路径的 handler 栈抓不到它）。
    用计数器而不是布尔：嵌套 try 时内层退出不能把外层的标记清掉。 */
-int pa_eh_depth;
+PA_MT_TLS int pa_eh_depth;
 
 void pa_eh_enter(void) { ++pa_eh_depth; }
 void pa_eh_leave(void) { if (pa_eh_depth > 0) --pa_eh_depth; }
@@ -577,9 +577,9 @@ typedef struct PyAdamasExcNode {
     struct PyAdamasExcNode* prev;
 } PyAdamasExcNode;
 
-static PyAdamasExcNode* exc_node_top;
+static PA_MT_TLS PyAdamasExcNode* exc_node_top;
 /* 非 static：gen_run 每次 resume 直接读它判断是否需要 unwound（rt_gen.c）。 */
-int64_t pa_exc_node_depth;
+PA_MT_TLS int64_t pa_exc_node_depth;
 
 int64_t pa_exc_depth(void) { return pa_exc_node_depth; }
 

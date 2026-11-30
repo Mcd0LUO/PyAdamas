@@ -683,3 +683,32 @@ rt_core 的实体符号 `pa_rc_inc`/`pa_rc_dec`/`pa_rc_inc_unknown`**，它们�
 收尾等非 RC 共享状态。
 
 **状态**：NO_GIL 仍实验开关；默认路径不变。下轮接 TSan 竞态检测（ASan 只查内存错误）。
+### P2 第 28 步进展（0.897）：TSan 归零——去 GIL 的无已知数据竞争
+
+**TSan 基础设施**：新增 `tools/tsan_build.sh`——用 `-fsanitize=thread` 编译全部运行期分区 +
+测试程序（生成代码不插桩，但运行期 C 全插桩）；用法与筛选/复现命令写在脚本头。
+
+**TSan 报告（56 条）定位到三类真实问题并修复**：
+
+1. **异常/处理器上下文全局不是 TLS**：`handler_top`/`pending_exc`/`current_exc`/
+   `current_exc_inst`/`exc_save_top`/`pending_exc_args`/`pa_eh_depth`/`exc_node_top`/
+   `pa_exc_node_depth` 是普通全局、按 vthread 手工换入换出——vthread 钉 M 后应为 per-thread。
+   全部改 `PA_MT_TLS`（与已有 TLS 的 `pa_frame_top`/`temp_stack` 一致）。
+2. **GC 记账跨 M 共享**：`alloc_since_gc` 收进 `PaHeap`（per-M）；`gc_need_check`、
+   `gc_tracked_count`、`gc_conservative_count` 改原子访问（生成码仍普通读 32 位标志，x86 等价）。
+3. **`vt_sched_ensure` 并发插入 `vt_all`**（多个 worker 首次建调度器上下文）→ 加 `vt_q_lock`。
+
+**结果**：
+
+| 项 | 修复前 | 修复后 |
+|---|---|---|
+| TSan 竞争报告 | 56 | **0** |
+| `mn_isolate_stress` NO_GIL M=8 ×1000 | ~0.5% 失败 | **0** |
+| `mn_isolate_chan` NO_GIL M=8 ×1000 | ~0.2% 失败 | **0** |
+| quick 闸门 NO_GIL 验收（M=4/M=8 vs M=1） | 撤销 | **恢复并通过** |
+| ASan 定向（`mn_isolate_chan` + NO_GIL M=4） | — | 通过 |
+
+性能（`mn_cpu_scaling.sh`）：nogil_ms M=1/2/4/8 = **74/52/37/29**（M=8 ≈ 2.55×）。
+
+**状态**：`PYADAMAS_VT_NO_GIL` 仍默认关（isolate + per-M + 显式 env 才启用），但已无已知竞态；
+下一步可评估「隔离模式默认 NO_GIL」与更多负载覆盖。

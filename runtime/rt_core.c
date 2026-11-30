@@ -260,7 +260,7 @@ static void pa_dbg_free(PyAdamasRc* h) {
    - size/kind：GC 保守扫描负载时要知道范围。 */
 
 /* 0.882：heap_head 收进 PaHeap（字段 + 宏别名，行为不变）。 */
-int64_t alloc_since_gc;
+/* 0.897：alloc_since_gc 收进 PaHeap（per-M，去 GIL 下多 M 并发分配不再共享计数）。 */
 int gc_ready;
 /* 分配热路径的快速判断标志：0 = 什么都不用做（绝大多数情况）。
    见 rc_alloc 里的说明。 */
@@ -359,6 +359,7 @@ typedef struct PaHeap {
     int64_t old_bytes;
     int gc_mark_sweep;
     int64_t alloc_since_major;
+    int64_t alloc_since_gc;
     int64_t young_threshold;
     int64_t major_threshold;
     int gc_zero_free_streak;
@@ -497,6 +498,7 @@ void pa_heap_drain_all(void) {
 #define old_bytes (pa_heap()->old_bytes)
 #define gc_mark_sweep (pa_heap()->gc_mark_sweep)
 #define alloc_since_major (pa_heap()->alloc_since_major)
+#define alloc_since_gc (pa_heap()->alloc_since_gc)
 #define young_threshold (pa_heap()->young_threshold)
 #define major_threshold (pa_heap()->major_threshold)
 #define gc_zero_free_streak (pa_heap()->gc_zero_free_streak)
@@ -2161,9 +2163,9 @@ void rc_link(PyAdamasRc* h) {
     h->next = heap_head;
     if (heap_head) heap_head->prev = h;
     heap_head = h;
-    gc_tracked_count++;
+    __atomic_add_fetch(&gc_tracked_count, 1, __ATOMIC_RELAXED);
     if (pa_rc_kind_is_obj_payload(h->kind) || h->kind == PYADAMAS_RC_INSTANCE)
-        gc_conservative_count++;
+        __atomic_add_fetch(&gc_conservative_count, 1, __ATOMIC_RELAXED);
     // **内联判断 rc_index_off，避免热路径上的函数调用。**
     //
     // rc_index_put 内部第一件事就是 `if (rc_index_off || rc_index_readonly) return;`，
@@ -2191,9 +2193,9 @@ void rc_unlink(PyAdamasRc* h) {
     if (h->prev) h->prev->next = h->next;
     else heap_head = h->next;
     if (h->next) h->next->prev = h->prev;
-    gc_tracked_count--;
+    __atomic_sub_fetch(&gc_tracked_count, 1, __ATOMIC_RELAXED);
     if (pa_rc_kind_is_obj_payload(h->kind) || h->kind == PYADAMAS_RC_INSTANCE)
-        gc_conservative_count--;
+        __atomic_sub_fetch(&gc_conservative_count, 1, __ATOMIC_RELAXED);
     /* exact-RC 模式索引全程关闭：内联守卫省掉一次 call/ret（rc_link 已经这么做）。 */
     if (__builtin_expect(rc_index_off == 0 && rc_index_readonly == 0, 1))
         rc_index_del(h);
@@ -2249,7 +2251,7 @@ static void* rc_alloc_core(int64_t size, void (*dtor)(void*), void (*release)(vo
     // 0.696：热路径只读 gc_need_check 这一个全局（原来还连着读 gc_ready /
     // heap_head，三次 L1 命中在 1M 次分配上就是 300 万次 load）。后两个判断
     // 只在慢分支里才需要。
-    if (__builtin_expect(gc_need_check, 0) && gc_ready && heap_head) {
+    if (__builtin_expect(__atomic_load_n(&gc_need_check, __ATOMIC_RELAXED), 0) && gc_ready && heap_head) {
         // **Go 的 mark assist：让分配方为 GC 付账。**
         //
         // 增量标记进行中时，每次分配推进一小步（有界预算），把一次几毫秒
@@ -2268,7 +2270,7 @@ static void* rc_alloc_core(int64_t size, void (*dtor)(void*), void (*release)(vo
         } else if (!gc_phase) {
             if (alloc_since_major >= major_threshold) gc_collect(1);
             else if (alloc_since_gc >= young_threshold) gc_collect(0);
-            else gc_need_check = 0;
+            else __atomic_store_n(&gc_need_check, 0, __ATOMIC_RELAXED);
             // 无动作就清标志：唯一的旧清除点是 gc_incr_finish，小堆同步
             // 收集从不走增量 → 标志首次置 1 后永久滞留，每次分配都白跑
             // 检查块（也挡住生成代码的元组内联快路径）。清掉是安全的：
@@ -2381,7 +2383,7 @@ static void* rc_alloc_core(int64_t size, void (*dtor)(void*), void (*release)(vo
         // 只在最后 1/8 的分配上做。
         if (alloc_since_major >= (major_threshold - major_threshold / 8) ||
             alloc_since_gc >= (young_threshold - young_threshold / 8))
-            gc_need_check = 1;
+            __atomic_store_n(&gc_need_check, 1, __ATOMIC_RELAXED);
     }
     void* p = (char*)h + sizeof(PyAdamasRc);
     // LIST 不清零：三个构造点（pa_list_new / pa_list_new_filled /
@@ -3793,7 +3795,7 @@ static void gc_incr_finish(void) {
     gc_mark_sweep = 0;
     gc_incr_state = 0;
     gc_incr_remaining = 0;
-    gc_need_check = 0;   /* 本轮增量做完，清标志 */
+    __atomic_store_n(&gc_need_check, 0, __ATOMIC_RELAXED);   /* 本轮增量做完，清标志 */
     size_t n_set = gc_set_len;
     gc_set = NULL;
     gc_set_len = 0;
@@ -3960,7 +3962,7 @@ static void gc_incr_step(void) {
     if (gc_stats_on) ++gc_incr_calls;
     // 本轮做完后重新装填，直到整个清扫完成。
     gc_incr_remaining = GC_INCR_STRIDE;
-    gc_need_check = 1;   /* 增量有待办 */
+    __atomic_store_n(&gc_need_check, 1, __ATOMIC_RELAXED);   /* 增量有待办 */
     int budget = GC_MARK_BUDGET;
     if (gc_incr_state == 1) {
         if (gc_bg_on) {
@@ -4214,7 +4216,7 @@ static void gc_collect(int major) {
             gc_incr_sweep_pos = 0;
             gc_incr_countdown = GC_INCR_STRIDE;
             gc_incr_remaining = GC_INCR_STRIDE;
-            gc_need_check = 1;
+            __atomic_store_n(&gc_need_check, 1, __ATOMIC_RELAXED);
             gc_phase = GC_PHASE_INCR_MARK;
             if (gc_bg_on) gc_bg_spawn();  /* 0.703 */
             if (t0)
@@ -4276,7 +4278,7 @@ static void gc_collect(int major) {
         gc_incr_sweep_pos = 0;
         gc_incr_countdown = GC_INCR_STRIDE;
         gc_incr_remaining = GC_INCR_STRIDE;
-        gc_need_check = 1;   /* 增量有待办 */
+        __atomic_store_n(&gc_need_check, 1, __ATOMIC_RELAXED);   /* 增量有待办 */
         gc_wb_flush();  /* 0.702: 清扫前排空缓冲式写屏障，否则漏标 */
         gc_phase = GC_PHASE_SWEEP;
         gc_sweeping = 1;

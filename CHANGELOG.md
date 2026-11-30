@@ -9,6 +9,18 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.897] - 2026-11-30
+
+> **P2 第 28 步：TSan 归零——定位并修复三类跨 M 竞争（异常上下文非 TLS、GC 记账共享、
+> `vt_sched_ensure` 并发插 `vt_all`）；NO_GIL 1000× 压测 0 失败、TSan 0 报告，验收恢复进闸门。**
+>
+> - 新增 `tools/tsan_build.sh`（TSan 版运行期 + 程序构建）。
+> - 异常/处理器上下文全局改 `PA_MT_TLS`；`alloc_since_gc` 进 `PaHeap`；`gc_need_check`/
+>   `gc_tracked_count`/`gc_conservative_count` 原子化；`vt_sched_ensure` 插入 `vt_all` 加锁。
+> - 结果：TSan 56 → **0**；iso ×1000、chan ×1000 全 0 失败；gate NO_GIL M=4/8 验收恢复并 PASS；
+>   ASan 定向通过；nogil_ms M=1/2/4/8 = 74/52/37/29（≈2.55× @M=8）。
+> - NO_GIL 仍默认关（opt-in）；下一步评估 isolate 默认与更多负载。
+
 ## [0.896] - 2026-11-30
 
 > **P2 第 28 步：generated code 的 RC 实体入口（`pa_rc_inc/dec/inc_unknown`）在 NO_GIL 下也

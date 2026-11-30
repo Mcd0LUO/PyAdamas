@@ -542,8 +542,27 @@ gate_mn() {
     else
         echo "  mn_isolate_stress: 编译失败"; rc=1
     fi
-    # 0.892：去 GIL 仍是实验开关（压力测试暴露了调度器生命周期偶发竞态），
-    # 不进 quick 闸门；验收命令见 docs/experiment-switches.md 的 VT_NO_GIL 行。
+    # 0.897：去 GIL 验收（隔离模式 + per-M 堆 + NO_GIL）；富负载（channel/sleep/两轮 join）
+    # 在 M=1、4、8 下输出必须逐字节一致。TSan 归零 + 1000× 压测通过后重新进闸门。
+    local nb="$PERF_TMP/mn-nogil"
+    if PYADAMAS_VT_ISOLATE=1 "$BIN" build --rebuild -O2 -o "$nb" "$ROOT/tests/run/mn_isolate_chan.py" >/dev/null 2>&1; then
+        PYADAMAS_VT_ISOLATE=1 PYADAMAS_VT_M=1 "$nb" > "$PERF_TMP/nogil.m1.out" 2>&1
+        local nm ok=1
+        for nm in 4 8; do
+            if PYADAMAS_VT_ISOLATE=1 PYADAMAS_VT_NO_GIL=1 PYADAMAS_VT_M=$nm timeout 30 "$nb" > "$PERF_TMP/nogil.m$nm.out" 2>&1; then
+                if diff -q "$PERF_TMP/nogil.m1.out" "$PERF_TMP/nogil.m$nm.out" >/dev/null; then
+                    echo "  NO_GIL M=$nm 输出与 M=1 一致"
+                else
+                    echo "  NO_GIL M=$nm 输出与 M=1 不一致"; diff "$PERF_TMP/nogil.m1.out" "$PERF_TMP/nogil.m$nm.out" | head -6; ok=0
+                fi
+            else
+                echo "  NO_GIL M=$nm 运行失败/超时"; ok=0
+            fi
+        done
+        [ "$ok" = 1 ] || rc=1
+    else
+        echo "  NO_GIL 验收：编译失败"; rc=1
+    fi
     record "mn_skeleton" "$(timer_end "$t0")" "$rc" "PYADAMAS_VT_M=3（线程数 + 输出一致）"
     return 0
 }

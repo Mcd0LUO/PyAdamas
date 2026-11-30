@@ -896,8 +896,11 @@ static void vt_sched_ensure(void) {
     pa_gc_pin(s);
     vt_stack_alloc(s);
     s->ctx.rip = (uintptr_t)vt_sched_loop;   /* 覆盖跳板入口：直接进调度循环 */
+    /* 0.897：多个 worker M 同时首次建调度器上下文，vt_all 插入需加锁。 */
+    pthread_mutex_lock(&vt_q_lock);
     s->all_next = vt_all;
     vt_all = s;
+    pthread_mutex_unlock(&vt_q_lock);
     vt_sched = s;
     pa_gc_unpin(s);
 }
