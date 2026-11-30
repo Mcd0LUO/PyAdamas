@@ -9,6 +9,15 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.909] - 2026-11-30
+
+> **C1 补全：`ret_raw_f64` 提示扩到增量赋值、float 返回、已知 float 形参三种上下文，
+> 跨模块 `f: Any` 回调 acc+append 100k 次基准 31–37ms → 26–34ms（0.907 约 48–52ms）。**
+>
+> - 增量赋值 `acc += f(i)`、`return f(x)`（float 返回）、`xs.append(f(i))`（形参 float）同样直接要 double；
+> - shim 侧语义不变：float 返回给位模式，int 等用 `pa_any_to_f64` 转换；
+> - 验证：checkall --quick 195-0、difftest 134-0、全量 636 ran ok（7 个既有失败）、定向 ASan 通过。
+
 ## [0.908] - 2026-11-30
 
 > **C1 改进：unknown 回调的返回值在「赋给 float 目标」时不再装箱（`pa_dyn_ret_f64` + shim 直接给

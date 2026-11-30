@@ -124,11 +124,25 @@ std::vector<VReg> Lowerer::bind_args(Call& c, const FuncInfoPtr& info, FunctionD
             call_void(RtFn::ListExtend, {vararg_list(), s});
             continue;
         }
+        // 0.908（C1）：形参是 float、实参是 unknown 返回值的调用 → 直接要 double。
+        bool f64_arg_hint = false;
+        if (pos_i < npos && pos_i < info->pos.size()) {
+            TypePtr pt = strip_optional(info->pos[pos_i].ty);
+            TypePtr rt = tc_.type_of(&a);
+            if (pt && pt->kind == TyKind::Float && a.kind == ExprKind::Call &&
+                (!rt || rt->kind == TyKind::Unknown)) {
+                want_f64_ret_ = true;
+                f64_arg_hint = true;
+            }
+        }
         VReg v = expr(a);
+        want_f64_ret_ = false;
+        TypePtr a_vt = tc_.type_of(&a);
+        if (f64_arg_hint && vreg_ty(v) && vreg_ty(v)->kind == TyKind::Float) a_vt = vreg_ty(v);
         if (pos_i < npos) {
             bound[pos_i++] = v;
         } else if (info->varargs) {
-            append_vararg(v, tc_.type_of(&a));
+            append_vararg(v, a_vt);
         } else {
             err(a.line, a.col,
                 pa_format("too many positional arguments (expected at most {})", npos));

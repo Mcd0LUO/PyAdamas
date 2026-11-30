@@ -948,3 +948,22 @@ RC 索引插入/删除），再加上调用点的 `pa_any_to_f64` 解盒。实�
 
 语义回归：int 回调写 float 列表 → 1.0/2.0/3.0（自动转换）；str 回调仍按原语义抛 TypeError。
 新增用例 `tests/run/any_callback_float_ret.py`；`tests/modules/xmod_callback_float` 仍 3.0/4.0/4.0。
+### P2 第 40 步（0.909）：C1——期望类型补全（增量赋值 / 返回 / 已知 float 形参）
+
+0.908 只覆盖了「单目标赋值（列表元素/名字槽）」。0.909 把同一条 `ret_raw_f64` 提示接到另外三个
+常见上下文，省掉回调返回值的装箱：
+
+- **增量赋值**：`acc: float; acc += f(i)`（f 签名未知）→ 右侧直接要 double；
+- **float 返回函数**：`def g() -> float: return f(x)` → 返回处直接要 double；
+- **已知签名 float 形参**：`xs.append(f(i))`（append 的形参是 float）→ 实参直接要 double。
+
+**实测**（`/tmp/xmod4/cbacc.py`：跨模块 `f: Any` 回调，100k 次 acc 累加 + 100k 次 append，含启动 ~10ms）：
+
+| 版本 | 中位数 |
+|---|---|
+| 0.907（修前） | 约 48–52ms |
+| 0.908（仅赋值提示） | 31–37ms |
+| 0.909（补全上下文） | **26–34ms** |
+
+主基准 `cbmain.py`（列表元素赋值 ×2 段）保持 0.908 的约 24ms；`checkall --quick` 195-0、
+difftest 134-0、全量套件 636 ran ok（仅 7 个既有失败）。

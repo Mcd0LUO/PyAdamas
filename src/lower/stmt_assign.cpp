@@ -10,8 +10,21 @@ namespace pyadamas {
 void Lowerer::lower_aug_assign(AugAssign& a) {
     VReg cur_v = expr(*a.target);
     TypePtr cur_t = tc_.type_of(a.target.get());
+    // 0.908（C1）：float 目标的增量赋值，RHS 是 unknown 返回值的调用时直接要 double。
+    bool f64_hint = false;
+    {
+        TypePtr want = strip_optional(tc_.type_of(a.target.get()));
+        TypePtr rt = tc_.type_of(a.value.get());
+        if (want && want->kind == TyKind::Float && a.value->kind == ExprKind::Call &&
+            (!rt || rt->kind == TyKind::Unknown)) {
+            want_f64_ret_ = true;
+            f64_hint = true;
+        }
+    }
     VReg rhs = expr(*a.value);
+    want_f64_ret_ = false;
     TypePtr rhs_t = tc_.type_of(a.value.get());
+    if (f64_hint && vreg_ty(rhs) && vreg_ty(rhs)->kind == TyKind::Float) rhs_t = vreg_ty(rhs);
     TypePtr ty = tc_.type_of(a.target.get());
     if (ty && ty->kind == TyKind::Big) {
         VReg out = lower_big_binary(cur_v, cur_t, rhs, rhs_t, aug_to_bin(a.op), a.line, a.col);

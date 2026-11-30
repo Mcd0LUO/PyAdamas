@@ -214,7 +214,17 @@ void Lowerer::stmt(Stmt& s) {
                     gen_finish();
                 break;
             }
+            // 0.908（C1）：float 返回函数里 `return f(...)`（f 签名未知）直接要 double。
+            if (r.value && st_->fn->ret && strip_optional(st_->fn->ret) &&
+                strip_optional(st_->fn->ret)->kind == TyKind::Float &&
+                r.value->kind == ExprKind::Call) {
+                TypePtr rt = tc_.type_of(r.value.get());
+                if (!rt || rt->kind == TyKind::Unknown) {
+                    want_f64_ret_ = true;
+                }
+            }
             VReg v = r.value ? expr(*r.value) : kNoReg;
+            want_f64_ret_ = false;
             // `def f() -> float: return 1` 要在返回处转成 double
             if (v != kNoReg && st_->fn->ret) v = coerce(v, vreg_ty(v), st_->fn->ret);
             // **先接管返回值，再跑清理。**
