@@ -230,3 +230,12 @@
   共四种上下文。
 - 语法层工具拆到 `src/syntax/desugar_lambda_annot.{h,cpp}`（`desugar.cpp` 回到 1200 行硬限内）。
 - 新增 `tests/run/func_type_arrow.py`（箭头语法 + 嵌套 + 返回/容器推断，输出 20/6/1.5 2.5/5/15 10/7 7）。
+
+### 0.912 进度（M4 第三步）
+
+- **类字段函数值**：`class C: cb: Callable[[int], int]`；方法里 `self.cb = lambda x: x + 1` 的 lambda
+  按字段标注推断形参/返回（脱糖期记录类体字段标注）；`self.cb(n)` 在类型检查时按 Func 签名检查，
+  降级层走普通函数值间接调用（不是方法查表）。
+- 类字段是容器时同样生效：`fs: list[func(int) -> int]` + `self.fs = [lambda x: ..., ...]`。
+- 实测生成的二进制里 `pa_dyn_resolve_site` / `pa_dyn_unbox_f64` 计数为 0（纯静态调用）。
+- 新增 `tests/run/func_type_field.py`（输出 5 / 22）。

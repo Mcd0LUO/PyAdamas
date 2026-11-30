@@ -862,9 +862,13 @@ VReg Lowerer::lower_call(Call& c) {
         return const_none();
     }
 
-    // 方法调用
-    if (c.func->kind == ExprKind::Attribute)
-        return lower_method_call(static_cast<Attribute&>(*c.func), c);
+    // 方法调用。M4（0.912）：属性静态类型是函数值（类字段 `cb: Callable[...]` /
+    // `func(...) -> R`）时不是方法调用，按普通函数值间接调用，走下面的通用路径。
+    if (c.func->kind == ExprKind::Attribute) {
+        TypePtr ftv = tc_.type_of(c.func.get());
+        if (!(ftv && ftv->kind == TyKind::Func))
+            return lower_method_call(static_cast<Attribute&>(*c.func), c);
+    }
 
     // 类型对象值当被调者：机器表示是类型名字符串，不是闭包；间接调用
     // 会把字符串头当代码指针解引用。按名字的直调（int(x)）已在上面拦掉，

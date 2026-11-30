@@ -54,12 +54,31 @@ private:
     std::vector<ExprPtr> pending_lambda_ann_;
     // 当前正在脱糖的函数栈：`return lambda ...` 用函数自身返回标注推断。
     std::vector<FunctionDef*> fn_stack_;
+    // 当前类体的字段标注（class C: cb: Callable[...]）：方法体里
+    // `self.cb = lambda ...` 用字段标注推断。
+    std::vector<std::unordered_map<std::string, const Expr*>> class_fields_;
     int map_arg_id_ = 0;
     bool allow_map_ = true;
     bool allow_filter_ = true;
     bool allow_slice_ = true;
     // range 被用户绑定过就不做惰性改写（宁可少改写也不误改）。
     bool allow_range_ = true;
+
+    // 当前方法的 self 形参名（脱糖后的类方法第一个位置形参）。
+    std::string current_self_name() const {
+        if (fn_stack_.empty()) return {};
+        const FunctionDef* fd = fn_stack_.back();
+        if (!fd) return {};
+        if (!fd->args.posonly.empty()) return fd->args.posonly[0].name;
+        if (!fd->args.args.empty()) return fd->args.args[0].name;
+        return {};
+    }
+
+    const Expr* current_class_field_ann(const std::string& field) const {
+        if (class_fields_.empty()) return nullptr;
+        auto it = class_fields_.back().find(field);
+        return it == class_fields_.back().end() ? nullptr : it->second;
+    }
 
     void desugar_call_args(Call& c, std::vector<StmtPtr>& pre) {
         FunctionDef* fd = nullptr;
@@ -911,7 +930,34 @@ static bool any_async_gen(const Expr& e) {
                 auto& a = static_cast<Assign&>(s);
                 if (!class_body) {
                     desugar_exprs(a.targets, pre);
+                    // M4（0.912）：`self.cb = lambda ...`：用类体字段标注推断 lambda。
+                    const Expr* ann = nullptr;
+                    if (a.targets.size() == 1 && a.value) {
+                        if (auto* at = dynamic_cast<Attribute*>(a.targets[0].get())) {
+                            if (auto* rn = dynamic_cast<Name*>(at->value.get());
+                                rn && rn->id == current_self_name())
+                                ann = current_class_field_ann(at->attr);
+                        }
+                    }
+                    if (ann && a.value->kind == ExprKind::Lambda)
+                        pending_lambda_ann_ = desugar_annot::callable_param_clones(ann);
+                    else if (ann && (a.value->kind == ExprKind::List ||
+                                     a.value->kind == ExprKind::Tuple)) {
+                        Expr* inner = desugar_annot::container_elem_annotation(ann);
+                        auto& elts = (a.value->kind == ExprKind::List)
+                                         ? static_cast<ListExpr&>(*a.value).elts
+                                         : static_cast<TupleExpr&>(*a.value).elts;
+                        for (auto& el : elts) {
+                            if (inner && el && el->kind == ExprKind::Lambda)
+                                pending_lambda_ann_ = desugar_annot::callable_param_clones(inner);
+                            desugar_expr(el, pre);
+                            pending_lambda_ann_.clear();
+                        }
+                        desugar_expr(a.value, pre);
+                        break;
+                    }
                     desugar_expr(a.value, pre);
+                    pending_lambda_ann_.clear();
                 }
                 break;
             }
@@ -1043,7 +1089,16 @@ static bool any_async_gen(const Expr& e) {
                 desugar_exprs(c.bases, pre);
                 for (auto& k : c.keywords) desugar_expr(k.value, pre);
                 desugar_exprs(c.decorators, pre);
+                std::unordered_map<std::string, const Expr*> fields;
+                for (auto& bs : c.body) {
+                    if (!bs || bs->kind != StmtKind::AnnAssign) continue;
+                    auto& aa = static_cast<AnnAssign&>(*bs);
+                    auto* fn = dynamic_cast<Name*>(aa.target.get());
+                    if (fn) fields[fn->id] = aa.annotation.get();
+                }
+                class_fields_.push_back(std::move(fields));
                 desugar_body(c.body, true);
+                class_fields_.pop_back();
                 break;
             }
             case StmtKind::Try: {

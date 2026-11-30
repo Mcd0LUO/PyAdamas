@@ -507,6 +507,17 @@ TypePtr TypeChecker::call_attr(Attribute& a, Call& c) {
             if (m && m->kind == MethodKind::Normal && !m->decorated && m->sig)
                 return check_args(m->sig, c);
         }
+        // M4（0.912）：实例字段是函数值（`cb: Callable[...]` / `func(...) -> R`）时
+        // 不是方法调用：按函数值签名检查实参，并把属性表达式类型记成 Func，
+        // 降级层据此走普通间接调用（类字段函数值调用）。
+        if (!cls_recv && ot && ot->kind == TyKind::Class && ot->cls) {
+            if (auto* f = ot->cls->field(a.attr); f && f->ty &&
+                f->ty->kind == TyKind::Func && f->ty->fn) {
+                expr_types_[&a] = f->ty;
+                check_args(f->ty->fn, c);
+                return f->ty->fn->ret ? f->ty->fn->ret : t_unknown();
+            }
+        }
         return method_call(ot, a.attr, c, is_self_attr(a));
     }
 

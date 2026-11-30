@@ -304,6 +304,8 @@ first = next(x for x in xs if x > 0)
 `fs: list[func(int) -> int]`。lambda 会**按期望类型推断形参**，覆盖实参位置、标注初始值、
 `return lambda ...`（函数返回标注）与容器字面量（`list[func(int) -> int] = [lambda x: ...]`）四种上下文：
 `f: Callable[[int], int] = lambda x: x + 1` 与 `apply(lambda x: x * 2, 5)` 都按 `int` 形参编译。
+类字段同样可以标注函数值（`cb: Callable[[int], int]`），方法里 `self.cb = lambda x: x + 1` 按字段
+标注推断，`self.cb(n)` 走普通函数值间接调用（不是方法查表）。
 实测 10 万次跨模块 float 回调（单段，含进程启动 ~10ms）：`Callable` 版 12–14ms，`f: Any` 版约 24ms
 （0.908/0.909 优化后；0.907 前约 52ms）。默认参数**必须是字面量常量**（在调用点内联填充，
 因为签名在编译期已知）。递归直接支持。
