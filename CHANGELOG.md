@@ -9,6 +9,18 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.917] - 2026-11-30
+
+> **NaN-boxing 阶段 2b（实验 WIP，`PYADAMAS_NANBOX=1`，默认关）：codegen 的 unknown 生产者
+> 切到运行期编码器（tagged int/指针 + 裸 double），decode/is_heap/GC/模块缓存已适配；
+> 端到端仍缺运行期 66 处解引用站点的 untag/新编码分派。**
+>
+> - lowering coerce：int/bool→encode_int、float→encode_f64（raw double）、堆→encode_heap；
+> - nanbox 模式下 is_heap 变 O(1) tag 判断（跳过 RC 索引）；gc_mark 先 untag；模块缓存并入 nb 标志；
+> - 新增 rtfn AnyEncodeInt/F64/Heap；ctest pyadamas_nanbox 仍通过；
+> - 已知阻塞：`pa_print_any` 等「is_heap 后直接解引用」站点未适配，nanbox 模式打印 unknown 会出位模式；
+> - 默认关：checkall --quick 全 PASS（suite 199-0、difftest 137-0、check_size 修复后 PASS）。
+
 ## [0.916] - 2026-11-30
 
 > **NaN-boxing 阶段 2a：`PYADAMAS_NANBOX=1` 下编码器可产出 tagged int/指针，消费者双解码；

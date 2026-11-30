@@ -639,6 +639,9 @@ inline const char* rt_name(RtFn f) {
         case RtFn::ChanRecv: return "pa_chan_recv";
         case RtFn::ChanSendF: return "pa_chan_send_f";
         case RtFn::ChanRecvF: return "pa_chan_recv_f";
+        case RtFn::AnyEncodeInt: return "pa_any_encode_int";
+        case RtFn::AnyEncodeF64: return "pa_any_encode_f64";
+        case RtFn::AnyEncodeHeap: return "pa_any_encode_heap";
         case RtFn::AnyFromF64: return "pa_any_from_f64";
         case RtFn::AnyIsFloat: return "pa_any_is_float";
         case RtFn::AnyToF64: return "pa_any_to_f64";

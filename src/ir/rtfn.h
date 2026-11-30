@@ -607,6 +607,9 @@ enum class RtFn : uint16_t {
     ChanRecvF,             // (chan*) -> f64
     // unknown 域最小判别（runtime/rt_any.c，0.324）——只有静态类型是
     // unknown 的表达式会用这些入口，静态类型路径零调用。
+    AnyEncodeInt,          // (i64) -> i64  unknown 编码：nanbox 模式打 int tag
+    AnyEncodeF64,          // (f64) -> i64  unknown 编码：nanbox 模式给裸 double 位模式
+    AnyEncodeHeap,         // (ptr) -> i64  unknown 编码：nanbox 模式打指针 tag
     AnyFromF64,            // (f64) -> i64  float 装进 CPYFLOAT 盒，返回 unknown 字
     AnyIsFloat,            // (i64) -> i64  isinstance(unknown, float)
     AnyToF64,              // (i64) -> f64  unknown -> double（解盒或 int 提升）

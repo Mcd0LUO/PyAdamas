@@ -3461,6 +3461,9 @@ static PyAdamasRc* gc_tab_find(uintptr_t v) {
 
 void gc_mark(uintptr_t v) {
     if (!v) return;
+    /* 0.917（nanbox）：保守扫描可能拿到 tagged 堆指针，先还原成 payload 指针。 */
+    if (pa_nanbox_is_ptr((int64_t)v))
+        v = (uintptr_t)pa_nanbox_untag_ptr((int64_t)v);
     PyAdamasRc* h = gc_tab_find(v);
     if (!h || (h->marked & PYADAMAS_RC_MARK)) return;
     h->marked |= PYADAMAS_RC_MARK;

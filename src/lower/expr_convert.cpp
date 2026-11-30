@@ -244,6 +244,15 @@ VReg Lowerer::convert_to(VReg v, TypePtr from, TypePtr to) {
 VReg Lowerer::coerce(VReg v, TypePtr from, TypePtr to) {
     if (!from || !to) return v;
     if (type_eq(from, to)) return v;
+    // 0.917（NaN-boxing 阶段 2b）：产出 unknown 值时统一走运行期编码器
+    // （int/指针打 tag；float 在 nanbox 运行期返回裸 double 位模式）。
+    if (nanbox_ && to->kind == TyKind::Unknown && from->kind != TyKind::Unknown) {
+        if (from->kind == TyKind::Float)
+            return call_runtime(RtFn::AnyEncodeF64, t_unknown(), {v});
+        if (is_int_kind(from->kind) || from->kind == TyKind::Bool)
+            return call_runtime(RtFn::AnyEncodeInt, t_unknown(), {v});
+        if (ir_is_heap(from)) return call_runtime(RtFn::AnyEncodeHeap, t_unknown(), {v});
+    }
     // unknown 与 float 的互转不是机器字直通：float -> unknown 要装箱
     // （CPYFLOAT），unknown -> float 要解盒。放在数值域判断之前，因为
     // unknown 不属于 num 域。其余「unknown 与具体非数值类型」仍按原样

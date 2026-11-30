@@ -293,6 +293,8 @@ void emit_rethrow_from_slots(int ts, int msgs);
     // 0.908（C1）：赋值目标静态类型是 float 时，若 RHS 是 unknown 返回值的调用，
     // 提示调用点直接要 double（省掉返回装箱/解盒）。
     bool want_f64_ret_ = false;
+    // 0.917：NaN-boxing 模式（PYADAMAS_NANBOX），unknown 域生产者走编码器。
+    bool nanbox_ = nanbox_mode_enabled();
     TypePtr assign_target_float_ty(Expr& target);
     void lower_with(With& w);
     void lower_with_item(With& w, size_t idx);

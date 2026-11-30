@@ -111,10 +111,33 @@ static void any_decode(int64_t v, AnyVal* o) {
     }
     if (nb_tag == PA_NANBOX_PTR_TAG) {
         v = pa_nanbox_untag_ptr(v);
+        o->kind = ANY_OTHER;
+        o->i = v;
+        o->f = 0.0;
+        o->s = NULL;
+        PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)((uint64_t)v - (uint64_t)PYADAMAS_RC_HDR);
+        switch (h->kind) {
+            case PYADAMAS_RC_BIGINT: o->kind = ANY_BIG; break;
+            case PYADAMAS_RC_CPYFLOAT:
+                o->kind = ANY_FLOAT;
+                memcpy(&o->f, (void*)(uintptr_t)v, sizeof o->f);
+                break;
+            case PYADAMAS_RC_STR: o->kind = ANY_STR; o->s = (PyAdamasStr*)(uintptr_t)v; break;
+            default: o->kind = ANY_OTHER; break;
+        }
+        return;
     } else if (nb_tag == PA_NANBOX_IMM_TAG) {
         o->kind = ANY_INT;
         o->i = (int64_t)((uint64_t)v & PA_NANBOX_PAYLOAD_MASK);
         o->f = 0.0;
+        o->s = NULL;
+        return;
+    }
+    if (__builtin_expect(pa_nanbox_on, 0) && v != 0) {
+        /* 新表示：未打 tag 的非零字就是 raw double（0 仍是 None/False）。 */
+        o->kind = ANY_FLOAT;
+        o->i = 0;
+        memcpy(&o->f, &v, sizeof o->f);
         o->s = NULL;
         return;
     }
@@ -206,12 +229,19 @@ int64_t pa_any_encode_int(int64_t v) {
     if (v == 0) return 0;  /* None/0 保持 0：`x is None` 等快路径不变 */
     if (v >= -(1LL << 47) && v < (1LL << 47))
         return (int64_t)((PA_NANBOX_INT_TAG << 48) | ((uint64_t)v & PA_NANBOX_PAYLOAD_MASK));
-    return v;  /* 超 48 位：本阶段先按旧表示（双解码仍识别为 int），阶段 2b 装箱 */
+    /* 超 48 位：装箱成 big（ANY_BIG 解码路径可还原 int 值）。 */
+    return pa_nanbox_tagged_ptr(pa_big_from_i64(v));
 }
 int64_t pa_any_encode_f64(double v) {
-    /* 阶段 2a 仍装箱：raw double 需要所有 int 生产者先切到 tagged，
-       否则未标记的 int 会被误读成 double（阶段 2b）。 */
-    return pa_any_from_f64(v);
+    if (!pa_nanbox_on) return pa_any_from_f64(v);
+    /* 阶段 2b：nanbox 模式下所有 int/指针生产者都已打 tag，裸位模式就是
+       新表示的 double，不再装箱。 */
+    int64_t bits;
+    memcpy(&bits, &v, sizeof bits);
+    if ((bits & 0x7FF0000000000000LL) == 0x7FF0000000000000LL &&
+        (bits & 0x000FFFFFFFFFFFFFLL) != 0)
+        bits = 0x7FF8000000000000LL;  /* NaN canonical */
+    return bits;
 }
 int64_t pa_any_encode_heap(void* p) {
     if (!pa_nanbox_on) return (int64_t)(uintptr_t)p;

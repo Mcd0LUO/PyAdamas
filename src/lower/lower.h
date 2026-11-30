@@ -9,6 +9,10 @@
 
 namespace pyadamas {
 
+// 0.917（NaN-boxing 阶段 2b）：编译期开关（PYADAMAS_NANBOX）。
+// 定义放 .cpp：impl.h 不引 <cstdlib>（compile-speed 约束）。
+bool nanbox_mode_enabled();
+
 struct LowerError {
     int line = 1;
     int col = 1;

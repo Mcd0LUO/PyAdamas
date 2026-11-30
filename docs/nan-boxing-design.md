@@ -118,3 +118,31 @@
 
 **注**：本阶段 codegen 生产者尚未切换，`PYADAMAS_NANBOX=1` 目前只影响运行期编码器（供阶段 2b
 接线后的双解码验证）；默认路径与生成代码不变。
+
+### 0.917 阶段 2b（实验 WIP）：codegen 生产者切 nanbox 编码
+
+**已落地（`PYADAMAS_NANBOX=1`，默认关；构建与运行都要设）**：
+
+- lowering：`coerce(X→unknown)` 在 nanbox 模式走运行期编码器——int/bool → `pa_any_encode_int`
+  （48 位 tag，0 保持 0；**超 48 位装成 big 并打指针 tag**）、float → `pa_any_encode_f64`
+  （裸 double 位模式，NaN canonical 化）、堆类型 → `pa_any_encode_heap`（`0xFFF8 | 低 48 位`）；
+- 运行期：`any_decode` 完整识别 tagged int / tagged 指针 / 立即数 / raw double；
+  nanbox 模式下 `pa_unknown_is_heap` 对未标记值直接判非堆（**O(1) tag 判断，彻底跳过 RC 索引**）；
+- GC：`gc_mark` 对 tagged 指针先 untag（保守扫描/堆负载扫到 tagged 字不会漏标）；
+- 模块缓存：工具链摘要并入 `nb:` 标志，nanbox/非 nanbox 的 `.mod.o` 不会互相复用；
+- rtfn：新增 AnyEncodeInt/F64/Heap 三个运行时入口（call_rt 参数组、名字表同步）；
+- ctest `pyadamas_nanbox` 扩展后通过（tagged int 往返、tagged 指针、0/None、超界 int→big 往返）。
+
+**状态：实验性 WIP，端到端尚不可用。** 已验证：`12_lambda`/`13_gc` 在 nanbox 模式下能跑；
+`PYADAMAS_NANBOX=1` 下 Any 算术数值正确。**已知阻塞**：运行期还有一批「`pa_unknown_is_heap(v)`
+之后直接按 `v - HDR` 解引用」的站点（全仓 66 处，典型代表 `pa_print_any`/`pa_print_any_repr`/`pa_str_any`），
+nanbox 模式下必须先 untag/按新编码解码，否则打印 unknown 会打出 double 位模式
+（实测 `print(u)` 打出 4677104967415234560）。
+
+**下一步（阶段 2b 收尾）**：
+
+1. 把 66 处 `pa_unknown_is_heap` 站点分成「纯探针」与「解引用」两类，后者统一走
+   `pa_any_heap_ptr(v)`（tag→untag，非 tag 按旧表示）；
+2. 打印/格式化/str()/repr() 按 `any_decode` 分类分派（int/float/str/big/other）；
+3. 用 `PYADAMAS_NANBOX=1` 跑全量套件 + `NANBOX_CHECK` 找剩余生产者/消费者漏点；
+4. 全绿后把编码映射覆盖到异常值/动态容器/shim 参数，再删 CPYFLOAT 与 TLS 协议。

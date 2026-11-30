@@ -316,6 +316,8 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
         case RtFn::PopenKill:
         case RtFn::PopenTerminate:
         case RtFn::AnyToF64:
+        case RtFn::AnyEncodeInt:
+        case RtFn::AnyEncodeHeap:
         case RtFn::AnyToI64:
         case RtFn::AnyIsFloat:
         case RtFn::AttrDict:
@@ -689,6 +691,7 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
         case RtFn::MathExp2:
         case RtFn::MathExpm1:
         case RtFn::MathLog1p:
+        case RtFn::AnyEncodeF64:
         case RtFn::AnyFromF64:
         case RtFn::MathErf:
         case RtFn::MathErfc:

@@ -11,6 +11,8 @@
 
 namespace pyadamas {
 
+bool nanbox_mode_enabled() { return std::getenv("PYADAMAS_NANBOX") != nullptr; }
+
 
 // ────────────────────────── 预扫描 ──────────────────────────
 
