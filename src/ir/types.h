@@ -321,10 +321,13 @@ struct IRClassExtBase {
 struct IRNamedMethod {
     std::string name;
     int slot = -1;
-    // bit0 有 float 形参；bit1 float 返回；bit2 varargs；bit3 kwonly；bit4 kwargs。
+    // bit0 有 float 形参；bit1 float 返回；bit2 varargs；bit3 kwonly；bit4 kwargs；
+    // bit5 不可动态调用（参数过多/其它）。
     int flags = 0;
     int min_args = 0;
     int max_args = 0;
+    // 每个位置形参的编组：0 = 整型/指针字，1 = float（wrapper 需解盒）。
+    std::vector<uint8_t> arg_kinds;
 };
 
 // 动态属性读用的字段元信息（0.877）：name → 实例内字节偏移。

@@ -12,7 +12,7 @@
 
 #define PA_DYN_MAX_TABLES 1024
 #define PA_DYN_MAX_SITES 4096
-#define PA_DYN_NAME_STRIDE 5
+#define PA_DYN_NAME_STRIDE 6
 
 static const int64_t* g_dyn_tables[PA_DYN_MAX_TABLES];
 static int g_dyn_ntables;
@@ -222,11 +222,12 @@ int64_t pa_dyn_resolve_site(int64_t site, void* obj, PyAdamasStr* name_s, int64_
                  "dynamic method call: method '%s' not found on receiver class", name);
     const int64_t flags = e[2];
     const int64_t max_args = e[4];
-    if (flags & 31) {
+    const int64_t wrapper = e[5];
+    // varargs/kwonly/kwargs/参数过多 一律拒绝；float 形参/返回只有在包装器存在时才可调。
+    if ((flags & 60) || ((flags & 3) && !wrapper)) {
         dyn_fail("TypeError",
                  "dynamic method call: method '%s' has a signature that cannot be called "
-                 "dynamically yet (float/varargs/kwonly/kwargs); add a type annotation or "
-                 "isinstance narrowing",
+                 "dynamically yet; add a type annotation or isinstance narrowing",
                  name);
     }
     if (argc != max_args)
@@ -234,7 +235,7 @@ int64_t pa_dyn_resolve_site(int64_t site, void* obj, PyAdamasStr* name_s, int64_
                  "dynamic method call: method '%s' expects %lld positional argument(s), got %lld",
                  name, (long long)max_args, (long long)argc);
     int64_t slot = e[1];
-    int64_t fn = vt[slot];
+    int64_t fn = wrapper ? wrapper : vt[slot];
     if (!fn) dyn_fail("TypeError", "dynamic method call: method '%s' has no implementation", name);
     if (sp->code0 == 0) {
         sp->cid0 = cid;

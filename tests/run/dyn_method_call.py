@@ -53,21 +53,6 @@ try:
 except TypeError:
     print("type-error")
 
-# float 形参的方法暂时不允许动态调用（宁报错不静默错值）→ TypeError。
-class Scaler:
-    def scale(self, a: float) -> int:
-        return 0
-
-
-def call_scale(x: Any) -> int:
-    return x.scale(2)
-
-
-try:
-    call_scale(Scaler())
-except TypeError:
-    print("float-type-error")
-
 # --- expect ---
 # 5
 # 7
@@ -79,4 +64,3 @@ except TypeError:
 # 11
 # 13
 # type-error
-# float-type-error

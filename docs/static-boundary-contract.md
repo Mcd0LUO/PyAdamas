@@ -198,3 +198,9 @@
 - unknown/联合接收者属性读走动态车道（普通字段，沿 MRO 链）；property/dict 暂不支持 → AttributeError。
 - 动态调用点 cache 升级为 2 路多态（满后覆盖第 2 路，语义正确）。
 - 剩余：per-method 动态入口包装器（放开 float 签名）、动态属性写、property/dict。
+
+### M3 收尾（0.878）
+
+- 动态方法调用支持 float 形参/返回（动态入口包装器，SysV；含 int→float 自动转换与 float 返回装箱）；
+- M3 完成项：名字表/注册/MRO 解析/2 路 cache/方法调用（含 float）/字段读；
+- 登记剩余：动态属性写、property/dict 属性、>5 参动态调用、Win64 包装器、>2 路 cache。

@@ -281,9 +281,13 @@ void Lowerer::collect_classes(std::vector<StmtPtr>& body) {
                         nm.max_args = static_cast<int>(sig->pos.size());
                         nm.min_args = nm.max_args;
                         for (const auto& p : sig->pos) {
-                            if (p.ty && p.ty->kind == TyKind::Float) nm.flags |= 1;
+                            const bool is_f = p.ty && p.ty->kind == TyKind::Float;
+                            if (is_f) nm.flags |= 1;
+                            nm.arg_kinds.push_back(is_f ? 1 : 0);
                             if (p.has_default) --nm.min_args;
                         }
+                        // 统一调用约定只有 6 个整型寄存器（含 self）；超过就不做动态调用。
+                        if (sig->pos.size() > 5) nm.flags |= 32;
                     }
                     irc.named_slots.push_back(std::move(nm));
                 }

@@ -872,3 +872,10 @@ float 实参/返回值会按**位模式**穿过「统一调用约定」，被调
 每个类另发 `.LvtfieldsN: [m, (name_cstr, offset) * m]`（本类声明字段的实例内偏移）；
 模块注册表条目扩展为 `{stable_class_id, names_ptr, fields_ptr}`（3 字）。运行期
 `pa_dyn_get_attr` 沿 MRO 链查字段表、按偏移读值并保守 retain。
+
+### 0.878：动态入口包装器（float 签名）
+
+方法名表条目 6 字：`{name, slot, flags, min_args, max_args, wrapper}`。方法签名含 float 形参/返回时，
+codegen 发 `.LdynwN_k` 包装器（SysV）：入口按统一约定收字 → float 形参用 `pa_any_to_f64` 解盒
+（int 自动转 double）→ 按真实 ABI 放寄存器 → `call *slot*8(%rax)` 调方法体 → float 返回
+`pa_any_from_f64` 装箱。Win64 暂不生成包装器（float 签名动态调用在 Win64 上运行期 TypeError）。

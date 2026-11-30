@@ -432,6 +432,12 @@ std::string AsmGen::gen(const IRModule& m) {
                         quad_dec(emit_.out, emit_.line_buf, static_cast<int64_t>(c.named_slots[k].flags));
                         quad_dec(emit_.out, emit_.line_buf, static_cast<int64_t>(c.named_slots[k].min_args));
                         quad_dec(emit_.out, emit_.line_buf, static_cast<int64_t>(c.named_slots[k].max_args));
+                        // 0.878：动态入口包装器（float 形参/返回时需要；其余直接用方法体）。
+                        if ((c.named_slots[k].flags & 3) && !(c.named_slots[k].flags & 32) &&
+                            !target_abi().shadow_space)
+                            emit_.out += pa_format("\t.quad .Ldynw{}_{}\n", i, k);
+                        else
+                            emit_.out += "\t.quad 0\n";
                     }
                 }
                 // M3（0.877）：本类声明字段的「名字 → 实例内偏移」表（动态属性读）。
@@ -542,7 +548,62 @@ std::string AsmGen::gen(const IRModule& m) {
         if (!m.source_path.empty())
             emit_.out += pa_format("\t.file 1 \"{}\"\n", asm_escape(m.source_path));
 
+        // 0.878（M3）：动态入口包装器。真实方法体的 ABI 按静态签名排（float 走 xmm），
+        // 动态调用点按统一约定传字（float 在 unknown 域装箱）；包装器负责解盒/装箱，
+        // 再以真实 ABI 调用方法体（vtable 槽按 self 的实际类取，支持覆写）。
+        if (!target_abi().shadow_space) {
+            static const char* kInRegs[5] = {"%rsi", "%rdx", "%rcx", "%r8", "%r9"};
+            for (size_t i = 0; i < m.classes.size(); ++i) {
+                const IRClass& c = m.classes[i];
+                for (size_t k = 0; k < c.named_slots.size(); ++k) {
+                    const IRNamedMethod& nm = c.named_slots[k];
+                    if (!(nm.flags & 3) || (nm.flags & 32)) continue;
+                    emit_.out += pa_format(".Ldynw{}_{}:\n", i, k);
+                    if (gnu_cfi()) emit_.out += "\t.cfi_startproc\n";
+                    emit_.out += "\tpushq %rbp\n";
+                    if (gnu_cfi()) emit_.out += "\t.cfi_def_cfa_offset 16\n";
+                    if (gnu_cfi()) emit_.out += "\t.cfi_offset %rbp, -16\n";
+                    emit_.out += "\tmovq %rsp, %rbp\n";
+                    if (gnu_cfi()) emit_.out += "\t.cfi_def_cfa_register %rbp\n";
+                    emit_.out += "\tsubq $96, %rsp\n";
+                    emit_.out += "\tmovq %rdi, -8(%rbp)\n";
+                    for (size_t j = 0; j < nm.arg_kinds.size() && j < 5; ++j)
+                        emit_.out += pa_format("\tmovq {}, -{}(%rbp)\n", kInRegs[j], 16 + 8 * j);
+                    int fi = 0;
+                    for (size_t j = 0; j < nm.arg_kinds.size() && j < 5; ++j) {
+                        if (nm.arg_kinds[j] != 1) continue;
+                        emit_.out += pa_format("\tmovq -{}(%rbp), %rdi\n", 16 + 8 * j);
+                        // pa_any_to_f64：boxed float 取 payload；int 自动转 double；其它堆类型抛 TypeError。
+                        emit_.out += "\tcall pa_any_to_f64\n";
+                        emit_.out += pa_format("\tmovsd %xmm0, -{}(%rbp)\n", 56 + 8 * fi);
+                        ++fi;
+                    }
+                    int ii = 1;
+                    for (size_t j = 0; j < nm.arg_kinds.size() && j < 5; ++j) {
+                        if (nm.arg_kinds[j] == 1) continue;
+                        emit_.out += pa_format("\tmovq -{}(%rbp), {}\n", 16 + 8 * j, arg_reg_i(ii));
+                        ++ii;
+                    }
+                    emit_.out += "\tmovq -8(%rbp), %rdi\n";
+                    fi = 0;
+                    for (size_t j = 0; j < nm.arg_kinds.size() && j < 5; ++j) {
+                        if (nm.arg_kinds[j] != 1) continue;
+                        emit_.out += pa_format("\tmovsd -{}(%rbp), %xmm{}\n", 56 + 8 * fi, fi);
+                        ++fi;
+                    }
+                    emit_.out += "\tmovq (%rdi), %rax\n";
+                    emit_.out += pa_format("\tcall *{}(%rax)\n", 8 * nm.slot);
+                    if (nm.flags & 2) emit_.out += "\tcall pa_any_from_f64\n";
+                    emit_.out += "\tleave\n";
+                    if (gnu_cfi()) emit_.out += "\t.cfi_def_cfa %rsp, 8\n";
+                    emit_.out += "\tret\n";
+                    if (gnu_cfi()) emit_.out += "\t.cfi_endproc\n";
+                }
+            }
+        }
+
         // 每个有堆字段的类生成一个析构器，对象 rc 归零时由运行时回调。
+
         // 字段按 field_heap 处理：1 = 已知堆指针（直接 dec），2 = unknown
         // （可能装着整数或堆指针，走注册表判断）。字段偏移与布局一致。
         for (size_t i = 0; i < m.classes.size(); ++i) {

@@ -26,7 +26,7 @@ int64_t pa_rc_inc_unknown(int64_t v) {
 
 int main(void) {
     // 基类：get -> slot 0。
-    static int64_t base_names[] = {1, (int64_t)(uintptr_t)"get", 0, 0, 0, 0};
+    static int64_t base_names[] = {1, (int64_t)(uintptr_t)"get", 0, 0, 0, 0, 0};
     static int64_t base_meta[10];
     static int64_t base_mro[2];
     static int64_t base_vt[2];
@@ -37,7 +37,7 @@ int main(void) {
     base_vt[0] = (int64_t)(uintptr_t)0xAAAA;
 
     // 派生类：get2 -> slot 0，MRO = [自己, 基类]。
-    static int64_t der_names[] = {1, (int64_t)(uintptr_t)"get2", 0, 0, 0, 0, 0};
+    static int64_t der_names[] = {1, (int64_t)(uintptr_t)"get2", 0, 0, 0, 0, 0, 0};
     static int64_t der_meta[10];
     static int64_t der_mro[3];
     static int64_t der_vt[2];

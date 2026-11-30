@@ -1949,8 +1949,8 @@ def f(x: Any) -> int:
 
 - 接收者不是实例（int/str 等）→ TypeError；
 - 方法不存在 → AttributeError；
-- 方法签名含 float 形参/返回、varargs、kwonly、kwargs → TypeError（真实 ABI 与统一调用约定
-  不兼容，等动态入口包装器落地后放开）；
+- 方法签名含 varargs/kwonly/kwargs、或位置参数超过 5 个 → TypeError（统一调用约定寄存器不够）；
+  **float 形参/返回自 0.878 起支持**（动态入口包装器负责解盒/装箱，int 实参自动转 double）；
 - 实参数 ≠ 形参数（缺省参数/多传）→ TypeError；
 - 实参必须是静态已知的非 float 类型；关键字实参暂不支持。
 

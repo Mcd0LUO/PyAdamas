@@ -9,6 +9,25 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.878] - 2026-11-30
+
+> **M3 收尾：动态入口包装器——动态方法调用支持 float 形参/返回（含 int→float 自动转换、
+> float 返回装箱）；动态方法调用/属性读/2 路多态 cache 全部落地。**
+>
+> - 包装器（codegen 生成，SysV；Win64 暂不生成）：入口按统一约定收 self+参数（8 字节字），
+>   float 形参用 `pa_any_to_f64` 解盒（boxed float 取 payload、int 自动转 double、其它堆类型抛
+>   TypeError），按真实 ABI 放进 xmm/整型寄存器，再经 vtable 槽调用方法体（支持覆写），
+>   float 返回用 `pa_any_from_f64` 装箱。带正常帧与 CFI。
+> - 名字表条目扩展为 `{name, slot, flags, min_args, max_args, wrapper}`（6 字）；运行期解析优先用
+>   包装器，无包装器时才要求「无 float 签名」；varargs/kwonly/kwargs/参数 >5 仍拒绝（TypeError）。
+> - lowering：动态调用不再拒绝 float 实参——按 unknown 域装箱后交给包装器。
+> - 用例：`tests/run/dyn_float_method.py`（float 形参/返回、int→float、混合参数、6 参方法
+>   TypeError）；`dyn_method_call.py` 去掉「float 不支持」旧断言。
+> - 验证：`checkall --quick` 全 PASS（suite 188-0、difftest 127-0，总 1:18.56）。
+>
+> **M3 现状**：数据层/注册/解析/缓存/方法调用（含 float）/字段读 完成；剩余：动态属性写、
+> property/dict 属性、>5 参动态调用、Win64 包装器、>2 路多态 cache（均已在文档登记）。
+
 ## [0.877] - 2026-11-30
 
 > **M3：unknown/联合接收者的动态属性读（普通字段，沿 MRO 链）+ 2 路多态 inline cache。**

@@ -603,13 +603,6 @@ VReg Lowerer::lower_dynamic_method_call(Attribute& at, Call& c) {
     args.reserve(c.args.size());
     for (auto& a : c.args) {
         TypePtr aty = tc_.type_of(a.get());
-        if (ir_is_float(aty)) {
-            err(a->line, a->col,
-                pa_format("dynamic method call '{}' does not support float arguments yet; "
-                            "add a type annotation or isinstance narrowing",
-                            at.attr));
-            return const_none();
-        }
         if (!aty || aty->kind == TyKind::Unknown) {
             err(a->line, a->col,
                 pa_format("dynamic method call '{}' needs a statically-known argument type; "
@@ -617,7 +610,10 @@ VReg Lowerer::lower_dynamic_method_call(Attribute& at, Call& c) {
                             at.attr));
             return const_none();
         }
-        args.push_back(expr(*a));
+        VReg av = expr(*a);
+        // float 实参按 unknown 域装箱（包装器负责解盒）；其余按字直接传。
+        if (ir_is_float(aty)) av = coerce(av, aty, t_unknown());
+        args.push_back(av);
     }
     const int64_t site = next_dyn_site_++;
     VReg name = const_str(at.attr);
