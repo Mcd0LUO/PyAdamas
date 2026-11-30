@@ -9,6 +9,17 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.893] - 2026-11-30
+
+> **P2 第 25 步：调度器线程安全第一批（栈池/`vt_all`/joinq 加锁、VT state 原子化、chan_destroy
+> 与跨 M 释放队列加锁、修复嵌套锁自死锁）——NO_GIL 压力失败率下降但未归零，仍为实验开关。**
+>
+> - 修复：`vt_finish` 持 `vt_q_lock` 调 `rq_push` 的自死锁（逐个摘出再推）。
+> - 压力（NO_GIL=1 M=8）：iso ×300 = 1 例 `munmap_chunk`；chan ×200 = 3 例退出期
+>   `refcount decrement on a freed object`（输出正确后崩）；alloc ×20 = 0。
+> - 剩余方向：退出阶段先静默 worker 再拆堆/索引；worker 退出队列交接；VT 生命周期单写者化。
+> - NO_GIL 不进 quick 闸门；默认路径不受影响。
+
 ## [0.892] - 2026-11-30
 
 > **P2 第 24 步：去 GIL 重复压力测试——定位剩余竞态在 vthread 调度器生命周期（栈池/vt_all/

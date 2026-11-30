@@ -609,3 +609,25 @@ per-M 隔离堆上线前，需要先量清楚「有多少堆对象在**别的 M*
 - **闸门收敛**：NO_GIL 拒绝进 quick 闸门（单次通过不代表无竞态，进闸门会导致 CI 偶发失败）；
   `mn_cpu_scaling.sh` 的 nogil 列保留作性能参考；手动验收命令见 `docs/experiment-switches.md`。
 - 当前状态：`PYADAMAS_VT_NO_GIL` 仍为**实验开关**；默认路径/GIL 路径不受影响。
+### P2 第 25 步进展（0.893）：调度器线程安全第一批
+
+针对 0.892 定位的调度器生命周期竞态，加锁/原子化：
+
+1. **VT 栈池**：`vt_stack_alloc/retire` 的 freelist 操作加 `vt_pool_lock`（spawn 在 M0、
+   死亡调度器在 worker M，并发访问）。
+2. **`vt_all`**：spawn 插入与 `vt_destroy` 摘除都持 `vt_q_lock`（GC 根扫描的可见性前提）。
+3. **VT `state` 原子化**（`_Atomic int64_t`），`vt_next_id` 改原子自增。
+4. **joinq**：等待者登记与死亡唤醒都用 `vt_q_lock`；注意死亡路径不能持锁调 `rq_push`
+   （rq_push 内部也拿这把锁——自死锁，实测直接挂死；改成逐个摘出再推）。
+5. **channel 销毁**：`chan_destroy` 在 NO_GIL 下加 per-channel 锁再遍历等待队列。
+6. **跨 M 延迟释放队列**：`PaHeap.pend_lock` 保护投递/排空（多 M 并发投递给同一 owner）。
+
+**压力结果（NO_GIL=1 + ISOLATE=1, M=8）**：
+- `mn_isolate_stress` ×300：1 例 `munmap_chunk(): invalid pointer`；
+- `mn_isolate_chan` ×200：3 例退出期 `refcount decrement on a freed object`（输出正确后崩）；
+- 主 M 分配 + 8 sleeper ×20：0 例。
+→ 比 0.892（iso 2–4/300、chan 类似）有改善但**未归零**；剩余集中在**退出/worker 收尾**
+（`pa_vt_shutdown` 的 drain 判定与 worker 调度器仍在收尾重叠）以及 VT 生命周期的单写者语义。
+
+**结论**：`PYADAMAS_VT_NO_GIL` 仍是实验开关（不进 quick 闸门）；下一轮做「退出阶段先静默 worker、
+再做堆/索引收尾」与 worker 队列交接，之后才能重新压测到 1000× 绿。

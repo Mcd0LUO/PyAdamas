@@ -72,7 +72,7 @@ typedef struct {
 
 typedef struct PaVt {
     int64_t magic;
-    int64_t state;
+    _Atomic int64_t state;
     int64_t id;
     int home_m;              /* 0.856：vthread 钉住的 M（P2 隔离堆前置：不迁移） */
     int64_t scheduler_ref;   /* 调度器持有的一份引用：spawn 到死亡/放弃 */
@@ -225,7 +225,7 @@ int pa_vt_only_root_alive(void) {
         if (v != vt_root_vt) return 0;
     return 1;
 }
-static int64_t vt_next_id;
+static _Atomic int64_t vt_next_id;
 static int64_t vt_next_home;   /* 0.856：spawn 轮转选 M */
 static int vt_roots_registered;
 static void* vt_roots[3];
@@ -236,6 +236,8 @@ static int vt_nopool;   /* PYADAMAS_VT_NOPOOL=1：停用栈池复用（诊断 M=
 typedef struct StackBlock { struct StackBlock* next; void* map; size_t size; } StackBlock;
 static StackBlock* vt_stack_pool;
 static int vt_stack_pool_count;
+/* 0.893：去 GIL 后 spawn（M0）与死亡调度器（worker M）会并发操作栈池。 */
+static pthread_mutex_t vt_pool_lock = PTHREAD_MUTEX_INITIALIZER;
 
 /* ── 切换 asm ─────────────────────────────────────────────────────── */
 
@@ -391,13 +393,17 @@ static void vt_stack_alloc(PaVt* vt) {
     size_t page = 4096;
     size_t total = vt_stack_bytes + page;
     void* m = NULL;
-    if (vt_stack_pool && !vt_nopool) {
-        StackBlock* b = vt_stack_pool;
-        vt_stack_pool = b->next;
+    pthread_mutex_lock(&vt_pool_lock);
+    StackBlock* pb = (vt_stack_pool && !vt_nopool) ? vt_stack_pool : NULL;
+    if (pb) {
+        vt_stack_pool = pb->next;
         vt_stack_pool_count--;
-        m = b->map;
-        total = b->size;
-        free(b);
+        m = pb->map;
+        total = pb->size;
+    }
+    pthread_mutex_unlock(&vt_pool_lock);
+    if (pb) {
+        free(pb);
     } else {
         m = mmap(NULL, total, PROT_READ | PROT_WRITE,
                  MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK, -1, 0);
@@ -424,6 +430,7 @@ static void vt_stack_retire(PaVt* vt) {
     size_t sz = (size_t)vt->stack_size;
     vt->stack_map = NULL;
     vt->stack_size = 0;
+    pthread_mutex_lock(&vt_pool_lock);
     if (!vt_nopool && vt_stack_pool_count < VT_STACK_POOL_MAX) {
         StackBlock* b = (StackBlock*)malloc(sizeof(StackBlock));
         if (b) {
@@ -431,9 +438,11 @@ static void vt_stack_retire(PaVt* vt) {
             b->next = vt_stack_pool;
             vt_stack_pool = b;
             vt_stack_pool_count++;
+            pthread_mutex_unlock(&vt_pool_lock);
             return;
         }
     }
+    pthread_mutex_unlock(&vt_pool_lock);
     munmap(m, sz);
 }
 
@@ -919,10 +928,16 @@ static void vt_block(int reason) {
 static void vt_finish(PaVt* self, PyAdamasException* esc) {
     self->exc = esc;
     self->state = VT_DEAD;
-    while (self->joinq) {
+    /* 0.893：rq_push 内部会拿 vt_q_lock，不能持锁调用（会自死锁）——逐个摘出再推。 */
+    for (;;) {
+        pthread_mutex_lock(&vt_q_lock);
         PaVt* w = self->joinq;
-        self->joinq = w->wait_next;
-        w->wait_next = NULL;
+        if (w) {
+            self->joinq = w->wait_next;
+            w->wait_next = NULL;
+        }
+        pthread_mutex_unlock(&vt_q_lock);
+        if (!w) break;
         rq_push(w);
     }
     if (temp_len != 0) pa_rc_cleanup(0);
@@ -1026,15 +1041,17 @@ void* pa_vt_spawn(int64_t fn) {
     PaVt* vt = (PaVt*)rc_alloc((int64_t)sizeof(PaVt), vt_destroy, NULL, PYADAMAS_RC_OBJ_VT);
     vt->magic = PA_VT_MAGIC;
     vt->state = VT_RUNNABLE;
-    vt->id = ++vt_next_id;
+    vt->id = __atomic_add_fetch(&vt_next_id, 1, __ATOMIC_SEQ_CST);
     vt->home_m = (int)(vt_next_home++ % (vt_nm > 0 ? vt_nm : 1));
     vt->fn = fn;                 /* 调用方把闭包引用转移进来（temp_take） */
     pa_gc_pin(vt);
     vt_stack_alloc(vt);
     vt->scheduler_ref = 1;
     pa_rc_inc(vt);               /* 调度器引用：spawn → 死亡/放弃 */
+    pthread_mutex_lock(&vt_q_lock);
     vt->all_next = vt_all;
     vt_all = vt;
+    pthread_mutex_unlock(&vt_q_lock);
     rq_push(vt);
     pa_gc_unpin(vt);
     return vt;                   /* rc=1 的那份归调用方（handle） */
@@ -1057,7 +1074,9 @@ void pa_vt_join(int64_t h) {
         if (self == vt) pa_raise_c("RuntimeError", "cannot join the current vthread");
         pa_rc_inc(vt);           /* 等待期间保活目标 */
         self->join_target = (int64_t)vt;
+        pthread_mutex_lock(&vt_q_lock);
         q_link(&vt->joinq, self);
+        pthread_mutex_unlock(&vt_q_lock);
         vt_block(VT_WAIT_JOIN);
         self->join_target = 0;
         blocked = 1;
@@ -1092,7 +1111,7 @@ void pa_vt_sleep(int64_t ms) {
 
 void chan_destroy(void* p) {
     PaChan* c = (PaChan*)p;
-    pthread_mutex_destroy(&c->lock);
+    if (vt_no_gil) pthread_mutex_lock(&c->lock);
     /* 通道被丢弃时还阻塞在上面的 vthread 永远等不到对端（退出时按
        放弃处理）。先把寄存的发送值释放掉，避免重复释放。 */
     for (PaVt* v = c->sendq; v; v = v->wait_next) {
@@ -1101,6 +1120,8 @@ void chan_destroy(void* p) {
         v->chan_kind = 0;
     }
     if (c->buf) pa_rc_dec(c->buf);
+    if (vt_no_gil) { pthread_mutex_unlock(&c->lock); pthread_mutex_destroy(&c->lock); }
+    else pthread_mutex_destroy(&c->lock);
 }
 
 static PaChan* chan_check(void* cp, const char* what) {
@@ -1356,9 +1377,11 @@ void vt_destroy(void* p) {
     if (vt->fn) pa_rc_dec((void*)(uintptr_t)vt->fn);
     if (vt->temp_stack) free(vt->temp_stack);
     if (vt->stack_map) vt_stack_retire(vt);
+    pthread_mutex_lock(&vt_q_lock);
     PaVt** pp = &vt_all;
     while (*pp && *pp != vt) pp = &(*pp)->all_next;
     if (*pp) *pp = vt->all_next;
+    pthread_mutex_unlock(&vt_q_lock);
 }
 
 #endif /* _WIN32 */

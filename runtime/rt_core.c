@@ -375,6 +375,12 @@ typedef struct PaHeap {
        挂到 owner M 的队列里，由 owner 在下一次分配时走正常释放路径（链完整性）。 */
     PyAdamasRc* pend_free[8192];
     int pend_len;
+    /* 0.893：去 GIL 后多个 M 会并发向 owner 的延迟释放队列投递。 */
+#if !defined(_WIN32)
+    pthread_mutex_t pend_lock;
+#else
+    int pend_lock;
+#endif
     /* 0.885b：RC 索引页表 / leaf 页表按 M（配合跨 M 路由重测）。 */
     struct PyAdamasLeafPage* leaf_page_tab[LEAF_BUCKETS];
     struct RcPageEnt* rc_page_tab;
@@ -423,18 +429,36 @@ int pa_heap_per_m_mode(void) { return pa_heap_per_m_fast; }
 
 static void pa_heap_route_free(PyAdamasRc* h) {
     PaHeap* hp = pa_heap_at((int)h->pad);
+    int locked = pa_vt_no_gil_mode();
+#if !defined(_WIN32)
+    if (locked) pthread_mutex_lock(&hp->pend_lock);
+#else
+    (void)locked;
+#endif
     if (getenv("PYADAMAS_DEBUG_ROUTE"))
         fprintf(stderr, "[route] obj owner=%lld cur=%lld\n", (long long)h->pad, (long long)pa_cur_m);
     if (hp->pend_len >= (int)(sizeof(hp->pend_free) / sizeof(hp->pend_free[0])))
         panic_c("cross-M pending-free queue overflow");
     hp->pend_free[hp->pend_len++] = h;
+#if !defined(_WIN32)
+    if (locked) pthread_mutex_unlock(&hp->pend_lock);
+#endif
 }
 
 static void pa_heap_drain_pending(void) {
     PaHeap* hp = pa_heap();
     if (hp->pend_len == 0) return;
+    int locked = pa_vt_no_gil_mode();
+#if !defined(_WIN32)
+    if (locked) pthread_mutex_lock(&hp->pend_lock);
+#else
+    (void)locked;
+#endif
     int n = hp->pend_len;
     hp->pend_len = 0;
+#if !defined(_WIN32)
+    if (locked) pthread_mutex_unlock(&hp->pend_lock);
+#endif
     for (int i = 0; i < n; ++i) pa_rc_dec((void*)(hp->pend_free[i] + 1));
 }
 
@@ -444,12 +468,21 @@ static void pa_heap_drain_pending(void) {
 static void pa_heap_drain_one(int m) {
     PaHeap* hp = pa_heap_at(m);
     if (hp->pend_len == 0) return;
+    int locked = pa_vt_no_gil_mode();
+#if !defined(_WIN32)
+    if (locked) pthread_mutex_lock(&hp->pend_lock);
+#else
+    (void)locked;
+#endif
     if (getenv("PYADAMAS_DEBUG_ROUTE"))
         fprintf(stderr, "[route] drain M=%d n=%d\n", m, hp->pend_len);
     int64_t saved = pa_cur_m;
     pa_cur_m = m;
     int n = hp->pend_len;
     hp->pend_len = 0;
+#if !defined(_WIN32)
+    if (locked) pthread_mutex_unlock(&hp->pend_lock);
+#endif
     for (int i = 0; i < n; ++i) pa_rc_dec((void*)(hp->pend_free[i] + 1));
     pa_cur_m = saved;
 }
@@ -3566,6 +3599,9 @@ void pa_gc_init(void** roots, int64_t n_roots, void* stack_top) {
     { const char* bs = getenv("PYADAMAS_GC_BGSTATS"); if (bs && bs[0] == '1') gc_bgstat_on = 1; }
     if (gc_bgstat_on) atexit(gc_bgstat_report);
     pa_gc_incr_mark_fast = gc_incr_mark_on;
+#if !defined(_WIN32)
+    for (int i = 0; i < 16; ++i) pthread_mutex_init(&g_heaps[i].pend_lock, NULL);
+#endif
     // 0.884：per-M 堆模式（跨 M 路由 + per-M 记账）。
     {
         const char* pm = getenv("PYADAMAS_HEAP_PER_M");
