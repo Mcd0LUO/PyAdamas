@@ -258,7 +258,14 @@ VReg Lowerer::coerce(VReg v, TypePtr from, TypePtr to) {
             return call_runtime(RtFn::AnyEncodeF64, t_unknown(), {v});
         if (is_int_kind(from->kind) || from->kind == TyKind::Bool)
             return call_runtime(RtFn::AnyEncodeInt, t_unknown(), {v});
-        if (ir_is_heap(from)) return call_runtime(RtFn::AnyEncodeHeap, t_unknown(), {v});
+        if (ir_is_heap(from)) {
+            // 0.925：堆值的 unknown 编码就是原裸指针，运行时表示不变；把结果
+            // 标回原类型，避免 store_slot 的「未知槽首次写入升级」失效
+            // （否则 l1: str = non_blank[0] 的槽停留在 unknown，后续 l1[i]
+            // 被当成 list 下标发射 —— textwrap _dedent 崩溃的根因）。
+            VReg e = call_runtime(RtFn::AnyEncodeHeap, t_unknown(), {v});
+            return retype(e, from);
+        }
     }
     // unknown 与 float 的互转不是机器字直通：float -> unknown 要装箱
     // （CPYFLOAT），unknown -> float 要解盒。放在数值域判断之前，因为

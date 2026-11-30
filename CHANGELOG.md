@@ -9,6 +9,16 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.925] - 2026-11-30
+
+> **NaN-boxing 2b：堆值 unknown 编码保留原类型，修复 textwrap `_dedent` 崩溃（未知槽升级失效）；
+> nanbox 套件 596→605/636。**
+>
+> - coerce(堆→unknown) 结果 `retype` 回原堆类型（运行时仍是裸指针，表示不变），恢复 store_slot 槽升级；
+> - textwrap fill/wrap/dedent/indent 输出逐字节正确；
+> - push 仍被网络阻塞（github.com:443 TCP 超时，api.github.com 可用）；
+> - 默认路径：checkall --quick 全 PASS（suite 199-0、difftest 137-0、check_size/win64/avx512/mn_skeleton）。
+
 ## [0.924] - 2026-11-30
 
 > **NaN-boxing 2b：is_heap 对 tagged int（负数）直接判非堆，避免假指针哈希探测；

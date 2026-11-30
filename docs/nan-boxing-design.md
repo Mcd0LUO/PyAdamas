@@ -299,3 +299,19 @@ Any 域算术/打印全部正确。**nanbox 全量套件从 376/636 → 592/636�
 - nanbox 模式仍 596/636；该崩溃与 0.922/0.923 的 ABI 改动无直接对应，需单独定位（怀疑：
   `coerce`/借用路径在 nanbox 下的 vreg/槽类型与对象实际类型不一致，或 tagged int 参与 RC/GC 的
   漏 retain 导致对象被回收）。
+
+### 0.925 阶段 2b：堆值 unknown 编码保留原类型（修 textwrap 崩溃）
+
+**根因**：`x: str = <堆表达式>` 这类标注赋值在 lowering 里目标类型先解析成 unknown（typecheck 未回填），
+依赖 `store_slot` 的「未知槽首次收到已知类型值 → 升级槽类型」。nanbox 的 coerce 把堆值包成
+`pa_any_encode_heap` 调用后结果 vreg 类型是 unknown，**升级判定失效**：槽停留在 unknown，后续 `x[i]`
+被当成 list 下标发射 → `pa_list_get(str)` 段错误（textwrap `_dedent` 的 `l1[i]`）。
+
+**修复**：堆值的 unknown 编码在运行时就是原裸指针（表示不变），coerce 返回时把 vreg 类型 `retype`
+回原堆类型 → 槽升级恢复、`str[i]` 正确走字符串下标路径。
+
+**效果**：textwrap 106 用例恢复（`fill/wrap/dedent/indent` 输出与期望逐字节一致），
+nanbox 全量套件 **605/636**（0.923 为 596/636）。
+
+**push 状态**：本机到 github.com:443 的 TCP 连接超时（api.github.com 正常），token 无法用于 git push；
+需换网络/代理或在有网机器上推送。
