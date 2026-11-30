@@ -712,3 +712,22 @@ rt_core 的实体符号 `pa_rc_inc`/`pa_rc_dec`/`pa_rc_inc_unknown`**，它们�
 
 **状态**：`PYADAMAS_VT_NO_GIL` 仍默认关（isolate + per-M + 显式 env 才启用），但已无已知竞态；
 下一步可评估「隔离模式默认 NO_GIL」与更多负载覆盖。
+### P2 第 29 步进展（0.898）：去 GIL 成为隔离模式的默认行为
+
+**彻底移除 GIL 开关**（在能保证安全的语义内）：隔离模式 + per-M 堆（M>1）下现在**默认无 GIL**，
+不再需要 `PYADAMAS_VT_NO_GIL=1`；`PYADAMAS_VT_NO_GIL=0` 是唯一逃生口（强制回 GIL）。
+
+边界（重要）：
+
+- 「隔离语义」= 跨 M 只传标量 / 标量 channel（isolate 模式的编译期与运行期约束）；
+- 非隔离程序（跨 M 共享可变堆对象，如共享 list/dict 并发写）仍走 GIL——彻底删掉 GIL 对这类
+  程序等于要求运行期所有容器线程安全（大规模并发容器改造，且 Python 语义本身不保证），不在本轮范围；
+- 因此「彻底移除」的准确口径是：**隔离模式不再有 GIL 开关，默认无 GIL**；GIL 仅作为非隔离
+  共享语义的兜底保留。
+
+验证：
+
+- 默认（不设 NO_GIL）隔离语料 `mn_isolate_stress` ×300、`mn_isolate_chan` ×300（M=8）全 0 失败；
+- `checkall --quick` 全 PASS（suite 190-0、difftest 129-0、NO_GIL M=4/M=8 验收、win64/avx512、mn_skeleton——
+  其中 isolate 负载现在默认就在无 GIL 下跑）；
+- 性能：`mn_cpu_scaling.sh` 的 iso_ms 列现在即无 GIL 口径（见下）。

@@ -539,11 +539,15 @@ static void vt_ensure(void) {
         pa_gc_add_roots(vt_roots, 3);
         vt_roots_registered = 1;
         { const char* np = getenv("PYADAMAS_VT_NOPOOL"); if (np && np[0] != 0 && np[0] != 0x30) vt_nopool = 1; }
-        // 0.889：去 GIL 只允许在隔离模式 + per-M 堆下使用（跨 M 只传标量/标量 channel）。
-        if (getenv("PYADAMAS_VT_NO_GIL") && getenv("PYADAMAS_VT_ISOLATE") &&
-            pa_heap_per_m_mode()) {
-            vt_no_gil = 1;
-            pa_rc_atomic_enabled = 1;   /* 0.895：共享对象 RC 原子化 */
+        // 0.898：隔离模式 + per-M 堆（M>1）下**默认无 GIL**（彻底移除 GIL 开关）。
+        // 跨 M 只允许标量/标量 channel（isolate 语义）；PYADAMAS_VT_NO_GIL=0 可强制回 GIL。
+        {
+            const char* ng = getenv("PYADAMAS_VT_NO_GIL");
+            int want_nogil = (ng && ng[0] == '0') ? 0 : 1;
+            if (want_nogil && getenv("PYADAMAS_VT_ISOLATE") && pa_heap_per_m_mode()) {
+                vt_no_gil = 1;
+                pa_rc_atomic_enabled = 1;   /* 共享对象 RC 原子化 */
+            }
         }
         const char* sk = getenv("PYADAMAS_VT_STACK_KB");
         if (sk) {
