@@ -1842,6 +1842,9 @@ int64_t pa_bytes_at(PyAdamasStr* s, int64_t i);
 void pa_print_none(void);
 void pa_print_sep(void);
 void pa_print_end(void);
+/* 0.899：去 GIL 下 print 语句级输出锁（跨段输出/异常打印不交错）。 */
+void pa_print_lock(void);
+void pa_print_unlock(void);
 void pa_panic(PyAdamasStr* msg);
 void pa_panic_div0(void);
 void pa_panic_overflow(void);

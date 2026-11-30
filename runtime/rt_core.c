@@ -2433,6 +2433,31 @@ static void* rc_alloc_core(int64_t size, void (*dtor)(void*), void (*release)(vo
 // 分派，否则按整数。探针与 dec_unknown 同一份判定（含 exact-RC 回退）。
 // str 原样输出；CPython 桥的 float 盒 / list / dict 走 pa_print_cpy_value
 // （rt_cpy.c）；int/bool 在 unknown 里分不开，保持按整数输出。
+/* 0.899：print 语句级输出锁。去 GIL 后多个 M 同时 print 时，一条 print 由多段
+   fwrite 组成（值、sep、end），没有锁会交错；recursive 是因为异常打印可能发生在
+   已持锁的 print 里（同一线程）。非 NO_GIL 模式完全无锁开销。 */
+#if !defined(_WIN32)
+static pthread_mutex_t pa_out_mutex;
+static pthread_once_t pa_out_once = PTHREAD_ONCE_INIT;
+static void pa_out_init(void) {
+    pthread_mutexattr_t a;
+    pthread_mutexattr_init(&a);
+    pthread_mutexattr_settype(&a, PTHREAD_MUTEX_RECURSIVE);
+    pthread_mutex_init(&pa_out_mutex, &a);
+    pthread_mutexattr_destroy(&a);
+}
+#endif
+void pa_print_lock(void) {
+#if !defined(_WIN32)
+    if (pa_vt_no_gil_mode()) { pthread_once(&pa_out_once, pa_out_init); pthread_mutex_lock(&pa_out_mutex); }
+#endif
+}
+void pa_print_unlock(void) {
+#if !defined(_WIN32)
+    if (pa_vt_no_gil_mode()) pthread_mutex_unlock(&pa_out_mutex);
+#endif
+}
+
 void pa_print_any(int64_t v) {
     if (pa_unknown_is_heap(v)) {
         PyAdamasRc* h = (PyAdamasRc*)((uintptr_t)v - (uintptr_t)PYADAMAS_RC_HDR);

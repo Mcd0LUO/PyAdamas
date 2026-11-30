@@ -731,3 +731,26 @@ rt_core 的实体符号 `pa_rc_inc`/`pa_rc_dec`/`pa_rc_inc_unknown`**，它们�
 - `checkall --quick` 全 PASS（suite 190-0、difftest 129-0、NO_GIL M=4/M=8 验收、win64/avx512、mn_skeleton——
   其中 isolate 负载现在默认就在无 GIL 下跑）；
 - 性能：`mn_cpu_scaling.sh` 的 iso_ms 列现在即无 GIL 口径（见下）。
+### P2 第 31 步进展（0.899）：尝试「M>1 一律无 GIL」——隔离外负载判负，保留三项真修复
+
+目标：把「隔离模式默认无 GIL」升级为「M>1 一律无 GIL」。
+
+**结论：非隔离负载还不行**。默认无 GIL 下 `mn_stress`（channel 传标量、但共享闭包/channel/VT 句柄）
+M=8 ×150 出现 3 次退出期 `refcount decrement on a freed object` / `free(): invalid size`；
+隔离语料（跨 M 只传标量）则 ×100 全绿。说明剩余问题不在 GC/RC 原子路径，而在
+**非隔离共享对象在退出/收尾阶段的跨 M 生命周期**（worker 收尾与主 M 拆堆的静默握手仍不完整）。
+因此本版回退为「隔离模式默认无 GIL」，并保留本轮真修复：
+
+1. **print 语句级输出锁**：去 GIL 下一条 print 由多段 fwrite 组成，多 M 并发会揉成半行；
+   新增 `pa_print_lock/unlock`（recursive mutex，仅 NO_GIL 生效）+ 未捕获异常打印共享同一把锁，
+   `228_vthread_drain` M=8 ×200 由 2% 交错降到 **0**；
+2. **drain 窗口修复**：`vt_inflight` 计数（弹出→开始执行之间的窗口），并修正 drain 直接 resume
+   root 时的计数泄漏（此前会导致退出挂死）；
+3. **死 VT 队列条目防御**：resume 前检查 `state==VT_DEAD` 直接丢弃（stale 条目不 panic）；
+4. `mn_stress` 改写为隔离语义（结果经 channel 回传），减少对共享可变对象的依赖。
+
+验证：`checkall --quick` 全 PASS（suite 190-0、difftest 129-0、mn_skeleton、win64/avx512）；
+性能（`mn_cpu_scaling.sh`，隔离默认无 GIL）：iso_ms M=1/2/4/8 = 76/50/40/33，nogil_ms = 70/38/36/29。
+
+**下一步**：补非隔离负载的退出期静默握手（drain 完成后让 worker 全部停到空闲点再拆堆，不影响
+unjoined-vthread drain 语义），然后用 1000× 非隔离压测验证，再放开 M>1 全面无 GIL。

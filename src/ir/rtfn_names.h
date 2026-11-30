@@ -711,6 +711,8 @@ inline const char* rt_name(RtFn f) {
         case RtFn::AnyBigBinary: return "pa_any_big_binary";
         case RtFn::AnyInvert: return "pa_any_invert";
         case RtFn::PrintFlush: return "pa_print_flush";
+        case RtFn::PrintLock: return "pa_print_lock";
+        case RtFn::PrintUnlock: return "pa_print_unlock";
         case RtFn::NetSocket: return "pa_net_socket";
         case RtFn::NetSocketpair: return "pa_net_socketpair";
         case RtFn::NetBind: return "pa_net_bind";

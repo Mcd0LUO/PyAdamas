@@ -237,6 +237,7 @@ int exc_is_a(const char* child, const char* want) {
 }
 
 void exc_print_uncaught(PyAdamasException* e) {
+    pa_print_lock();   /* 0.899：与 print 语句共享输出锁，避免合并成半行 */
     fflush(stdout);
     pa_print_traceback();
     pa_trace_print(e);
@@ -244,6 +245,9 @@ void exc_print_uncaught(PyAdamasException* e) {
         fprintf(stderr, "pyadamas: uncaught %s: %s\n", e->type, e->message);
     else
         fprintf(stderr, "pyadamas: uncaught %s\n", e->type);
+    pa_print_unlock();
+    fflush(stdout);
+    fflush(stderr);
 }
 
 /* 表驱动展开（--zero-cost-exc）的嵌套深度。由生成代码在进入/离开零开销

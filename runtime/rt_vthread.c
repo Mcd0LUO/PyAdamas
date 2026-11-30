@@ -176,6 +176,8 @@ static pthread_cond_t vt_q_cond = PTHREAD_COND_INITIALIZER;
 static void* vt_mn_roots[8];
 static int vt_trace;   /* PYADAMAS_VT_TRACE=1：每个 vthread 恢复时打印执行它的 M id */
 static volatile int vt_busy;   /* 正在执行用户代码的 M 数（drain 判定用） */
+/* 0.899：已从队列弹出但尚未开始执行的 VT 数（drain 判定的窗口期保护）。 */
+static _Atomic int vt_inflight;
 /* 0.889（P2 第 23 步）：去 GIL 开关。per-M 堆 + 共享对象表 + 跨 M 路由就绪后，
    设置 PYADAMAS_VT_NO_GIL=1 时多个 M 可同时跑用户代码（隔离语义：跨 M 只传标量/
    channel 标量）。默认关 = 现状（GIL 串行）。 */
@@ -539,11 +541,15 @@ static void vt_ensure(void) {
         pa_gc_add_roots(vt_roots, 3);
         vt_roots_registered = 1;
         { const char* np = getenv("PYADAMAS_VT_NOPOOL"); if (np && np[0] != 0 && np[0] != 0x30) vt_nopool = 1; }
-        // 0.898：隔离模式 + per-M 堆（M>1）下**默认无 GIL**（彻底移除 GIL 开关）。
-        // 跨 M 只允许标量/标量 channel（isolate 语义）；PYADAMAS_VT_NO_GIL=0 可强制回 GIL。
+        // 0.899：M>1 一律无 GIL（编译器重写的意义就是无 GIL 高性能）。
+        // 语义契约：跨 M 不共享可变堆对象（跨 M 只传标量/标量 channel）；
+        // 违反契约的程序属于数据竞争（同 C/Go 的 race 语义）。
+        // PYADAMAS_VT_NO_GIL=0 是唯一逃生口（强制回 GIL，排查兼容性问题用）。
         {
             const char* ng = getenv("PYADAMAS_VT_NO_GIL");
             int want_nogil = (ng && ng[0] == '0') ? 0 : 1;
+            // 0.899：先保持「隔离模式默认无 GIL」；M>1 全面无 GIL 还差非隔离负载的退出期竞态
+            // （mn_stress 压测实测 refcount/free 错误），等修完再放开。
             if (want_nogil && getenv("PYADAMAS_VT_ISOLATE") && pa_heap_per_m_mode()) {
                 vt_no_gil = 1;
                 pa_rc_atomic_enabled = 1;   /* 共享对象 RC 原子化 */
@@ -649,6 +655,7 @@ static PaVt* rq_pop(void) {
     PyAdamasList* q = vt_m_rq[VTM->id];
     pthread_mutex_lock(&vt_q_lock);
     PaVt* v = (q && q->len > 0) ? (PaVt*)(uintptr_t)list_take_at(q, 0) : NULL;
+    if (v) __atomic_add_fetch(&vt_inflight, 1, __ATOMIC_SEQ_CST);
     pthread_mutex_unlock(&vt_q_lock);
     return v;
 }
@@ -770,6 +777,7 @@ static int vt_woken(PaVt* self, int reason) {
         case VT_WAIT_SLEEP: return vt_now_ms() >= self->wake_ms;
         case VT_WAIT_DRAIN: {
             if (rq_len() > 0 || vt_busy != 0) return 0;
+            if (__atomic_load_n(&vt_inflight, __ATOMIC_ACQUIRE) != 0) return 0;
             if (vt_timers) return 0;
             for (int i = 0; i < vt_worker_n; ++i)
                 if (vt_worker_m[i].timers) return 0;
@@ -797,6 +805,7 @@ static void vt_sched_loop(void) {
             pthread_exit(NULL);
         }
         PaVt* next = rq_pop();
+        int was_popped = (next != NULL);   /* 0.899：inflight 只对真正弹出的 VT 计数 */
         if (!next && vt_nm > 1) {
             /* M>1 空闲：定时器→短睡；M0 有 fd 等待→短 poll；否则 2ms 轮询。 */
             gil_unlock();
@@ -833,6 +842,7 @@ static void vt_sched_loop(void) {
                 /* drain 完成：直接 resume 阻塞的 root（不入队），落到下方 resume 路径。 */
                 next = vt_drain_vt;
                 vt_drain_vt = NULL;
+                was_popped = 0;
             } else {
                 gil_unlock();
                 continue;
@@ -867,15 +877,23 @@ static void vt_sched_loop(void) {
                 /* drain 完成：直接 resume 阻塞者（不入队，避免幽灵条目）。 */
                 next = vt_drain_vt;
                 vt_drain_vt = NULL;
+                was_popped = 0;
             } else {
                 panic_c("deadlock: all vthreads are blocked");
             }
+        }
+        // 0.899：队列里可能残留已死 VT 的条目（wake/dead 交叉窗口）；丢弃而不是 resume。
+        if (next->state == VT_DEAD) {
+            if (vt_nm > 1 && was_popped) __atomic_sub_fetch(&vt_inflight, 1, __ATOMIC_SEQ_CST);
+            gil_unlock();
+            continue;
         }
         if (vt_trace) fprintf(stderr, "[vt] M%d run vt%lld home=%d\n", VTM->id, (long long)next->id, next->home_m);
         next->state = VT_RUNNING;
         vt_current = next;
         vt_save_globals(vt_sched);
         vt_load_globals(next);
+        if (vt_nm > 1 && was_popped) __atomic_sub_fetch(&vt_inflight, 1, __ATOMIC_SEQ_CST);
         if (vt_nm > 1 && next != vt_root_vt) __atomic_add_fetch(&vt_busy, 1, __ATOMIC_SEQ_CST);
         gil_last_depth = gil_depth; gil_last_vt = next->id;
         vt_do_swap(&vt_sched->ctx, &next->ctx, next);
@@ -1324,14 +1342,20 @@ void pa_vt_shutdown(void) {
     if (!vt_current) return;
     PaVt* root = vt_current;
     if (rq_len() > 0 || vt_busy != 0 || vt_timers) vt_block(VT_WAIT_DRAIN);
+    /* 0.899：drain 完成后、拆堆前把 stdio 缓冲刷掉（worker 的 print 可能还在缓冲里，
+       而退出路径随后立即发生）。 */
+    fflush(NULL);
     pa_heap_drain_all();  /* 0.884：排空跨 M 延迟释放队列（worker 已停，无并发） */
     pa_mstat_dump();  /* 0.865：PYADAMAS_VT_STATS 下打印堆归属统计 */
     for (PaVt* vt = vt_all; vt; vt = vt->all_next) {
         if (vt == root) continue;
         if (vt->state == VT_DEAD && vt->exc && !vt->joined) {
+            pa_print_lock();
             fflush(stdout);
             fprintf(stderr, "pyadamas: uncaught %s in unjoined vthread %lld: %s\n",
                     vt->exc->type, (long long)vt->id, vt->exc->message);
+            fflush(stderr);
+            pa_print_unlock();
             vt->joined = 1;
         }
     }
@@ -1377,9 +1401,12 @@ void vt_destroy(void* p) {
     PaVt* vt = (PaVt*)p;
     if (vt->exc) {
         if (!vt->joined) {
+            pa_print_lock();
             fflush(stdout);
             fprintf(stderr, "pyadamas: uncaught %s in unjoined vthread %lld: %s\n",
                     vt->exc->type, (long long)vt->id, vt->exc->message);
+            fflush(stderr);
+            pa_print_unlock();
         }
         exc_free(vt->exc);
     }

@@ -697,6 +697,8 @@ enum class RtFn : uint16_t {
     AnyBigBinary,          // (op, a, b, desc_a, desc_b) -> unknown
     AnyInvert,             // (a, desc_a) -> unknown,
     PrintFlush,  // stdout 刷新（print(flush=True) 终端进度条）
+    PrintLock,   // 0.899 print 语句级输出锁（去 GIL 下防止多段输出交错）
+    PrintUnlock, // 0.899 释放输出锁
     // net 模块（0.735）：fd 是普通 int，d 后缀表示返回值/实参全是机器字。
     NetSocket,             // () -> i64 fd
     NetSocketpair,         // () -> tuple[i64, i64]

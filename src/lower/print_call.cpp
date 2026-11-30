@@ -8,6 +8,8 @@ namespace pyadamas {
 // print_call.cpp —— print() 调用降级（0.800 从 print.cpp 拆出）
 
 VReg Lowerer::lower_print(Call& c) {
+    // 0.899：整条 print 语句持输出锁（去 GIL 下多段输出不交错）。
+    call_void(RtFn::PrintLock, {});
     // print 没有对应的运行时函数，在降级期就地展开成一串输出调用。
     // sep / end 是字符串值，直接交给 PrintStr 原样写出，不再经过格式化。
     Keyword* kw_sep = nullptr;
@@ -223,6 +225,7 @@ VReg Lowerer::lower_print(Call& c) {
         if (!skip) call_void(RtFn::PrintFlush, {});
     }
     print_file_slot_ = saved_file_slot;
+    call_void(RtFn::PrintUnlock, {});
     return const_none();
 }
 
