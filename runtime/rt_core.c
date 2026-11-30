@@ -336,10 +336,47 @@ void pa_mstat_dump(void) {
             (long long)tot_f, (long long)tot_c);
 }
 
-static PyAdamasRc** young_buf;
-static size_t young_len;
-static size_t young_cap;
-static int64_t old_bytes;
+/* 0.880（P2 第 14 步）：每 M 堆状态容器。当前仍是**单实例**（全部 M 共用），
+   先做纯代码移动（行为/asm/热路径逐字不变），下一步再把实例数组按 pa_cur_m 索引、
+   把 RC 堆链/索引/池一起下沉，最后去 GIL。 */
+typedef struct PaHeap {
+    PyAdamasRc** young_buf;
+    size_t young_len;
+    size_t young_cap;
+    int64_t old_bytes;
+    int gc_mark_sweep;
+    int64_t alloc_since_major;
+    int64_t young_threshold;
+    int64_t major_threshold;
+    int gc_zero_free_streak;
+    int gc_incr_state;
+    int64_t gc_incr_major;
+    size_t gc_incr_sweep_pos;
+    int gc_incr_countdown;
+    int gc_incr_remaining;
+} PaHeap;
+
+static PaHeap g_heaps[16] = { { .young_threshold = PYADAMAS_GC_THRESHOLD,
+                                  .major_threshold = 4 * PYADAMAS_GC_THRESHOLD } };
+
+static inline PaHeap* pa_heap(void) {
+    return &g_heaps[0];  /* P2 下一步：按 pa_cur_m 索引 */
+}
+
+#define young_buf (pa_heap()->young_buf)
+#define young_len (pa_heap()->young_len)
+#define young_cap (pa_heap()->young_cap)
+#define old_bytes (pa_heap()->old_bytes)
+#define gc_mark_sweep (pa_heap()->gc_mark_sweep)
+#define alloc_since_major (pa_heap()->alloc_since_major)
+#define young_threshold (pa_heap()->young_threshold)
+#define major_threshold (pa_heap()->major_threshold)
+#define gc_zero_free_streak (pa_heap()->gc_zero_free_streak)
+#define gc_incr_state (pa_heap()->gc_incr_state)
+#define gc_incr_major (pa_heap()->gc_incr_major)
+#define gc_incr_sweep_pos (pa_heap()->gc_incr_sweep_pos)
+#define gc_incr_countdown (pa_heap()->gc_incr_countdown)
+#define gc_incr_remaining (pa_heap()->gc_incr_remaining)
 
 /* 收集阶段：非 0 时 pa_rc_dec 只调整集合内对象的计数，不直接释放。 */
 #define GC_PHASE_NONE 0
@@ -355,15 +392,15 @@ int pa_gc_phase_fast;   /* gc_phase 的公开别名，供内联 inc/dec 判断 *
 /* major 走经典标记-清扫，minor 走 trial-deletion。清扫时的子引用规则
    不同：标记-清扫只减可达子对象，trial 模式跳过集合内（已减过）、
    收集集合外的边。 */
-static int gc_mark_sweep;
+/* gc_mark_sweep 在 PaHeap 里（0.880）。 */
 
 /* minor 按新生代分配量触发；major 按「上次 major 以来」的分配量触发，
    阈值随老生代存活字节增长（和旧的全堆扫描同一个摊还口径）。 */
-static int64_t alloc_since_major;
-static int64_t young_threshold = PYADAMAS_GC_THRESHOLD;
-static int64_t major_threshold = 4 * PYADAMAS_GC_THRESHOLD;
+/* alloc_since_major 在 PaHeap 里（0.880）。 */
+/* young_threshold 在 PaHeap 里（0.880，初值见 pa_heap_init）。 */
+/* major_threshold 在 PaHeap 里（0.880）。 */
 /* 连续「major 零回收」的次数，用于退避（见 gc_collect 收尾）。 */
-static int gc_zero_free_streak;
+/* gc_zero_free_streak 在 PaHeap 里（0.880）。 */
 
 /* 每个分配点推进多少个对象的标记。Go 用「扫描字节数」算预算，
    这里简化成对象数 —— 我们的对象大小分布比 Go 集中（字符串/列表为主）。 */
@@ -388,17 +425,17 @@ static int gc_zero_free_streak;
 #define GC_INCR_MIN_SET 20000
 
 /* 增量标记的状态：0 = 空闲，1 = 标记中，2 = 清扫中。 */
-static int gc_incr_state;
+/* gc_incr_state 在 PaHeap 里（0.880）。 */
 /* **增量标记总开关**（GC 阶段1，0.330）：PYADAMAS_GC_INCR_MARK=1 时 major
    走「根扫描 → 分片标记（state=1）→ 分片清扫（state=2）」，配合 Yuasa 删除
    屏障 + 门控插入屏障。默认 0 = 现状同步标记，flag-off 行为/asm/leak 逐字不变。
    入口 pa_gc_init 读一次环境变量缓存成全局，热路径只读缓存。 */
 static int gc_incr_mark_on;
 int pa_gc_incr_mark_fast;   /* gc_incr_mark_on 的公开别名，供运行时写屏障门控 */
-static int64_t gc_incr_major;   /* 本轮是不是整堆收集 */
-static size_t gc_incr_sweep_pos;
-static int gc_incr_countdown;
-static int gc_incr_remaining;
+/* gc_incr_major 在 PaHeap 里（0.880）。 */
+/* gc_incr_sweep_pos 在 PaHeap 里（0.880）。 */
+/* gc_incr_countdown 在 PaHeap 里（0.880）。 */
+/* gc_incr_remaining 在 PaHeap 里（0.880）。 */
 /* **增量工作的累计耗时**（毫秒）。
  *
  * 之前 gcstats 的 total_ms 只统计了 gc_collect 的墙钟时间，而增量模式下

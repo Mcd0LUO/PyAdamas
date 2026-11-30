@@ -445,3 +445,18 @@ per-M 隔离堆上线前，需要先量清楚「有多少堆对象在**别的 M*
 
 验证：`checkall --quick` **全 PASS**（suite 626-0、difftest 566-0、win64/wine、avx512、mn_skeleton、
 隔离负载）；`--perf` **warn=0 fail=0**；M=8 mn_stress 40/40（此前的 40 次回归）。
+
+### P2 第 14 步进展（0.880）：每 M 堆状态容器 `PaHeap`（纯移动，单实例）
+
+- 目的：为「per-M 隔离堆 + 每 M GC 局部收集」做结构准备。把 rt_core.c 里的 GC 记账状态
+  （young_buf/len/cap、old_bytes、分代阈值、alloc_since_major、zero_free_streak、
+  增量标记 state/sweep_pos/countdown/remaining/major）收进 `PaHeap` 结构；
+- 当前是**单实例**（`g_heaps[16]` 全部 M 共用 index 0），通过 `pa_heap()` 访问 + 宏别名，
+  **行为/热路径/asm 不变**；后续步骤：
+  1. `pa_heap()` 按 `pa_cur_m` 索引（vthread worker 已设置 TLS `pa_cur_m`）；
+  2. 把 RC 对象堆链、字符串池、RC 索引页表、leaf 页表、GC work buf 一起下沉；
+  3. 跨 M 引用改由 heap-id 路由（共享堆白名单：channel/vthread 句柄/模块级共享对象）；
+  4. 用户代码段不再持 GIL，用 `tools/mn_cpu_scaling.sh` 的 iso_ms 验收（M=8 接近 1/8）。
+- 验证：`checkall --quick` 全 PASS（suite 188-0、difftest 127-0）；
+  `ctest -R 'gc_strategy|gc_conservative|dyn_meta'` 3/3；`PYADAMAS_TEST_ASAN=1` 单用例
+  （dyn_attr）通过。本步只搬存储位置、不改对象布局/RC kind，故未跑全量 ASan。

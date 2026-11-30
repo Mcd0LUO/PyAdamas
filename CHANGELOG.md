@@ -9,6 +9,21 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.880] - 2026-11-30
+
+> **P2 第 14 步：每 M 堆状态容器 `PaHeap`（结构移动，单实例）——为 per-M 隔离堆与
+> 每 M GC 局部收集铺路，行为/热路径不变。**
+>
+> - rt_core.c 的 GC 记账状态收进 `PaHeap`：young_buf/young_len/young_cap、old_bytes、
+>   gc_mark_sweep、alloc_since_major、young/major_threshold、gc_zero_free_streak、
+>   增量标记 state/sweep_pos/countdown/remaining/major；`g_heaps[16]` + `pa_heap()`
+>   + 宏别名，当前全部 M 共用 index 0；
+> - 下一步：`pa_heap()` 按 TLS `pa_cur_m` 索引 → RC 堆链/字符串池/RC 索引页表/leaf 页表/
+>   GC work buf 下沉 → 跨 M heap-id 路由（共享堆白名单）→ 去 GIL + iso_ms 验收；
+> - 验证：`checkall --quick` 全 PASS（suite 188-0、difftest 127-0，总 1:18.36）；
+>   `ctest -R 'gc_strategy|gc_conservative|dyn_meta'` 3/3；`PYADAMAS_TEST_ASAN=1` 单用例通过
+>   （本步仅搬存储位置，不改对象布局/RC kind，未跑全量 ASan）。
+
 ## [0.879] - 2026-11-30
 
 > **M3：动态属性写（普通字段）——unknown/联合接收者 `obj.attr = v` 走运行期字段表，
