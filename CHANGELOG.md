@@ -9,6 +9,23 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.873] - 2026-11-30
+
+> **M3 第一步：动态分派数据层——每个类发「方法名 → 槽」表，模块初始化时注册
+> `{稳定类 id, 名字表}`；运行期 `pa_dyn_lookup` / `pa_dyn_lookup_slot` 按接收者 vtable +
+> MRO 链解析（含导入祖先）。调用点 inline cache 下一步接。**
+>
+> - codegen：`IRClass.named_slots`（本类自己声明的方法，属性 setter/deleter 与 getter 同槽族，
+>   名字表只留 getter）→ `.LvtnamesN`（count + [name, slot]），模块级 `.Lvtnamesreg`
+>   （count + [稳定类 id, 表指针]）；模块 init / entry main 里调 `pa_dyn_register_meta`。
+> - 运行期：新增 `runtime/rt_dyn.c`（注册表最多 1024 张；解析沿 `meta[0]` 的 MRO 表逐类查名字表，
+>   命中返回槽号/函数指针）；`pa_dyn_slot_in_vtable` 纯函数版供调用点与测试复用。
+> - 调试：`PYADAMAS_DEBUG_DYN=1` 打印注册表与解析结果。
+> - 测试：新增 ctest `pyadamas_dyn_meta`（`tests/runtime/dyn_meta_test.c`：直接构造元数据/MRO/
+>   名字表，验证基类/派生类自身方法、继承方法、未知名字、空 vtable）；e2e 验证：带方法的类程序
+>   生成物带注册调用，`PYADAMAS_DEBUG_DYN=1` 实测 `register table #1 classes=1` 且运行输出正确。
+> - 验证：`checkall --quick` 全 PASS（suite 182-0、difftest 122-0，总 1:17.65）。
+
 ## [0.872] - 2026-11-30
 
 > **静态边界契约默认打开（项目库模块）：`build`/`check --imports` 不再需要 env；

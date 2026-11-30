@@ -257,8 +257,16 @@ void Lowerer::collect_classes(std::vector<StmtPtr>& body) {
                     }
                 }
                 if (irc.mro.empty()) irc.mro.push_back(self_id);
-                for (const MethodInfo& m : ci->methods)
-                    if (m.slot >= 0) irc.own_slots.push_back(m.slot);
+                for (const MethodInfo& m : ci->methods) {
+                    if (m.slot < 0) continue;
+                    irc.own_slots.push_back(m.slot);
+                    // 属性 setter/deleter 与 getter 同槽族，名字表只留 getter
+                    // （属性访问走 attr 路径，方法调用按名字查 getter）。
+                    if (m.kind == MethodKind::PropertySetter ||
+                        m.kind == MethodKind::PropertyDeleter)
+                        continue;
+                    irc.named_slots.push_back({m.name, m.slot});
+                }
                 // 动态属性槽挂在字段之后；需要它的类（含继承链）加一个指针。
                 bool need_dict = false;
                 for (const ClassInfo* k = ci.get(); k; k = k->base) need_dict |= k->needs_dict;

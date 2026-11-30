@@ -333,6 +333,9 @@ struct IRClass {
     // 导入祖先：mirror 元数据描述。
     std::vector<IRClassExtBase> ext_bases;
     std::vector<int> own_slots;
+    // M3：本类**自己声明**的方法「名字 → 槽」，codegen 发成运行期名字表；
+    // 继承来的方法靠 MRO 链上父类的表解析（含导入祖先）。
+    std::vector<std::pair<std::string, int>> named_slots;
     // 动态属性槽在实例里的字节偏移；0 表示这个类没有动态属性槽。
     // 槽放在字段之后，实例大小 = 8 * (1 + n_fields) + (dict_off ? 8 : 0)。
     // 运行时通过 vtable 元数据的第 6 个字拿到它，所以派生类的偏移可以不同。

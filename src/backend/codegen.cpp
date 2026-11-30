@@ -271,6 +271,8 @@ std::string AsmGen::gen(const IRModule& m) {
         // vtable 自身、本类声明的槽表、模块限定类名、动态属性槽偏移、
         // dunder 槽表指针（__eq__ 等；unknown 域相等用，见 rt_any.c）、
         // 跨模块稳定类 id（限定名 FNV-1a 64）、类的 dtor、类的 gcrel。
+        const bool has_named_classes = std::ranges::any_of(
+            m.classes, [](const IRClass& c) { return !c.named_slots.empty(); });
         if (!m.classes.empty()) {
             section_relro();
             // 同名类重定义时接口导出的是最后一次绑定，符号也只导出最后一份。
@@ -400,9 +402,52 @@ std::string AsmGen::gen(const IRModule& m) {
                 emit_.line_buf += asm_escape(c.qualname);
                 emit_.line_buf += "\"\n";
                 emit_.out += emit_.line_buf;
+                // M3（0.873）：本类自己的「方法名 → 槽」表。运行期按 MRO 链
+                // 逐个类查这张表，实现 unknown 接收者的按名字分派。
+                if (!c.named_slots.empty()) {
+                    for (size_t k = 0; k < c.named_slots.size(); ++k) {
+                        emit_.line_buf = "\t.Lvtnm";
+                        append_num(emit_.line_buf, static_cast<int64_t>(i));
+                        emit_.line_buf += "_";
+                        append_num(emit_.line_buf, static_cast<int64_t>(k));
+                        emit_.line_buf += ": .asciz \"";
+                        emit_.line_buf += asm_escape(c.named_slots[k].first);
+                        emit_.line_buf += "\"\n";
+                        emit_.out += emit_.line_buf;
+                    }
+                    emit_.out += "\t.align 8\n";
+                    raw_label(emit_.out, emit_.line_buf, num_label(".Lvtnames", static_cast<int64_t>(i)));
+                    quad_dec(emit_.out, emit_.line_buf, static_cast<int64_t>(c.named_slots.size()));
+                    for (size_t k = 0; k < c.named_slots.size(); ++k) {
+                        emit_.line_buf = "\t.quad .Lvtnm";
+                        append_num(emit_.line_buf, static_cast<int64_t>(i));
+                        emit_.line_buf += "_";
+                        append_num(emit_.line_buf, static_cast<int64_t>(k));
+                        emit_.line_buf += "\n";
+                        emit_.out += emit_.line_buf;
+                        quad_dec(emit_.out, emit_.line_buf, static_cast<int64_t>(c.named_slots[k].second));
+                    }
+                }
             }
         }
 
+        // M3（0.873）：模块注册表 {稳定类 id, 名字表}，模块初始化时交给运行期。
+        if (has_named_classes) {
+            emit_.out += "\t.align 8\n";
+            raw_label(emit_.out, emit_.line_buf, ".Lvtnamesreg");
+            size_t n_named = 0;
+            for (const auto& c : m.classes)
+                if (!c.named_slots.empty()) ++n_named;
+            quad_dec(emit_.out, emit_.line_buf, static_cast<int64_t>(n_named));
+            for (size_t i = 0; i < m.classes.size(); ++i) {
+                const IRClass& c = m.classes[i];
+                if (c.named_slots.empty()) continue;
+                emit_.out += pa_format("\t.quad {}\n",
+                                         static_cast<long long>(fnv1a64(
+                                             m.runtime_name + "." + c.name)));
+                quad_sym(emit_.out, emit_.line_buf, num_label(".Lvtnames", static_cast<int64_t>(i)));
+            }
+        }
         // 每个函数一个静态闭包（code + 0 个捕获），用作无捕获函数值。
         // 布局和堆闭包一致：+0 code，+8 n_caps，+16 起是 cell。
         if (!m.funcs.empty()) {
@@ -734,6 +779,9 @@ std::string AsmGen::gen(const IRModule& m) {
             // 保证这张表已填好。放这里是因为它依赖 pa_disable_unknown_index
             // 的结果（驻留对象要不要登记进 RC 索引）。
             emit_.out += "\tcall pa_static_strs_init\n";
+            if (has_named_classes)
+                emit_.out += pa_format("\tleaq .Lvtnamesreg(%rip), {}\n\tcall pa_dyn_register_meta\n",
+                                        arg_reg_i(0));
             if (dbg_on_ && !dbg_entries_.empty())
             emit_.out += pa_format("\tleaq .Ldbgtab(%rip), {}\n\tcall pa_debug_register\n",
                                     arg_reg_i(0));
@@ -773,6 +821,9 @@ std::string AsmGen::gen(const IRModule& m) {
             emit_.out += pa_format("\tmovq ${}, {}\n", m.strings.size() + m.bigs.size(), arg_reg_i(1));
             emit_.out += "\tcall pa_register_literals\n";
             emit_.out += "\tcall pa_static_strs_init\n";
+            if (has_named_classes)
+                emit_.out += pa_format("\tleaq .Lvtnamesreg(%rip), {}\n\tcall pa_dyn_register_meta\n",
+                                        arg_reg_i(0));
             if (dbg_on_ && !dbg_entries_.empty())
             emit_.out += pa_format("\tleaq .Ldbgtab(%rip), {}\n\tcall pa_debug_register\n",
                                     arg_reg_i(0));

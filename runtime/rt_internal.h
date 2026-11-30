@@ -1579,6 +1579,12 @@ void* pa_class_new(int64_t cid, int64_t ctor, int64_t* vtable, PyAdamasStr* name
 int64_t pa_class_cid(void* cls);
 int64_t pa_class_ctor(void* cls);
 void* pa_class_method(void* cls, int64_t slot);
+/* M3（0.873）：动态分派数据层。codegen 注册「稳定类 id → 方法名表」，
+   运行期按接收者实例的 vtable + MRO 链按名字查槽。 */
+void pa_dyn_register_meta(const int64_t* tbl);
+int64_t pa_dyn_lookup_slot(void* obj, const char* name);
+void* pa_dyn_lookup(void* obj, const char* name);
+int64_t pa_dyn_slot_in_vtable(int64_t* vt, const char* name);
 /* unknown 域 dunder 分派：vtable 元数据第 7 字指向常量表 [__eq__, __lt__, __hash__, -1]。
    which: 0=__eq__ / 1=__lt__ / 2=__hash__；返回方法代码地址，没有实现返回 NULL。 */
 void* pa_instance_dunder_fn(void* obj, int64_t which);

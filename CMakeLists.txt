@@ -253,7 +253,7 @@ else()
   set(PYADAMAS_RT_WERROR "")
 endif()
 
-set(PYADAMAS_RT_PARTS core exc eh gen async task fd agen str list dict slice class math complex buffer format file random os subprocess time stdlib json re functools datetime deque hash debug personality diag cpy cffi vthread any lang big del templ net)
+set(PYADAMAS_RT_PARTS core exc eh gen async task fd agen str list dict slice class math complex buffer format file random os subprocess time stdlib json re functools datetime deque hash debug personality diag cpy cffi vthread any lang big del templ net dyn)
 # add_custom_command 不会自动继承 CMAKE_<LANG>_COMPILER_LAUNCHER；
 # 手动把 ccache 之类的 launcher 接到运行时编译上（未设置时展开为空，行为不变）。
 set(PYADAMAS_RT_LAUNCHER "")
@@ -594,6 +594,14 @@ set_tests_properties(pyadamas_cache_race PROPERTIES
 add_executable(pyadamas_sha256_test tests/pkg/sha256_test.cpp src/driver/sha256.cpp)
 target_include_directories(pyadamas_sha256_test PRIVATE src)
 add_test(NAME pyadamas_pkg_sha256 COMMAND pyadamas_sha256_test)
+
+# 0.873：M3 动态分派数据层单元测试（不依赖编译器生成代码）。
+add_executable(dyn_meta_test
+    ${CMAKE_SOURCE_DIR}/tests/runtime/dyn_meta_test.c
+    ${CMAKE_BINARY_DIR}/rt_dyn.o)
+target_include_directories(dyn_meta_test PRIVATE ${CMAKE_SOURCE_DIR}/runtime)
+add_test(NAME pyadamas_dyn_meta COMMAND dyn_meta_test)
+
 
 # 包管理 P0（清单/锁/resolve/--locked/锁派生模块图）。失败时先看 tests/pkg/run.sh 的
 # 检查名与命令回显；脚本自带临时工作区，不依赖仓库里的文件。

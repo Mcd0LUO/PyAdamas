@@ -851,3 +851,18 @@ float 实参/返回值会按**位模式**穿过「统一调用约定」，被调
 
 - `tests/modules/xmod_callback_float/`：跨模块 `apply(fn, a: float, b: float)`，分别传 lambda /
   本地命名函数 / 直接调导入的无标注函数，expect `3.0 / 4.0 / 4.0`。
+
+## 0.873：M3 动态分派数据层（方法名表）
+
+类元数据（vtable 前 10 字）布局不变；新增两张**独立**的静态表：
+
+- 每个类（有自己声明的方法时）：`.LvtnamesN: [m, (name_cstr, slot) * m]`——只含本类声明的方法；
+  属性 setter/deleter 与 getter 同槽族，名字表只留 getter（属性读走 attr 路径）。
+- 每个模块：`.Lvtnamesreg: [n, (stable_class_id, names_ptr) * n]`；stable id 与元数据第 8 字
+  同口径（`<模块运行时名>.<类名>` 的 FNV-1a 64，跨模块天然一致）。
+
+模块 init（或 entry 的 `main`）在 `pa_register_literals` 之后调 `pa_dyn_register_meta(.Lvtnamesreg)`。
+运行期 `pa_dyn_lookup(obj, name)`：实例 → payload[0] vtable → `vt - 10` 元数据 → `meta[0]` MRO 表；
+按 MRO 顺序（本类在前）逐类用 `meta[8]` 找名字表，命中返回 `vt[slot]`。
+
+测试：`ctest -R dyn_meta`（直接构造表，不依赖编译器生成代码）。

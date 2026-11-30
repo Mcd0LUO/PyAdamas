@@ -172,3 +172,9 @@
 - 项目库模块默认检查；`=0` 关闭；stdlib/CPython 依赖默认豁免（DEPS 迁移开关）。
 - `=1` 严格模式 = 关闭调用点回填；默认模式暂时保留回填（等空路径清完再合并）。
 - 语料 622/624、0 契约失败；dunder 形参豁免。
+
+### M3 第一步完成（0.873）
+
+- 类元数据名字表 + 模块注册表 + 运行期 MRO 解析（`pa_dyn_lookup`/`pa_dyn_lookup_slot`）；
+- 单元测试 `pyadamas_dyn_meta`；e2e 注册验证（PYADAMAS_DEBUG_DYN=1）。
+- 下一步：调用点 inline cache（单态缓存 + 多态回退）与 unknown 接收者方法调用的 lowering。
