@@ -858,11 +858,12 @@ bool prepare_program(Program& p, bool emit_objects, bool entry_ir) {
     // unknown 域表示本身（tag 通道的裸字流动与 nanbox 编码尚未打通）。
     const char* nb_env = std::getenv("PYADAMAS_NANBOX");
     const bool nanbox_mode = nb_env != nullptr && nb_env[0] != '0';
+    const bool nanbox_tags = std::getenv("PYADAMAS_NANBOX_TAGS") != nullptr;
     if (program_wants_lang_gaps(p)) {
         p.lang_gaps = true;
-        if (!nanbox_mode) p.type_tags = true;  // P4 的 CLASS tag 是 dataclass 展开的表示基础
+        if (!nanbox_mode || nanbox_tags) p.type_tags = true;  // P4 的 CLASS tag 是 dataclass 展开的表示基础
     }
-    if (nanbox_mode) p.type_tags = false;
+    if (nanbox_mode && !nanbox_tags) p.type_tags = false;
     else if (program_wants_type_tags(p)) p.type_tags = true;
     // 动态 big 模式下的 unknown 探针（AnyBigBinary/AnyInvert 与 key_kind 9）
     // 都靠堆注册表确认「这个机器字确实是堆对象」。任一模块需要就整程序建表：

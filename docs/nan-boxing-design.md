@@ -332,3 +332,16 @@ tagged 值（`f: Any` 实际调用 `cbf(n:int)` 时 `float(n)` 算出 -2.9e15）
 **剩余 32 个分类**：type_tags/isinstance 族约 8（nanbox 关 tag ABI，按设计预期失败，需统一 tag
 通道后才通）；stdlib/argparse/tarfile/contextlib/pprint 约 10；json 2；RC/alloc 3；生成器/async 3；
 容器 2；object/dynattr 3；misc 1。
+
+### 0.927 阶段 2b：tag 侧信道 INT/BOOL 归一 + `PYADAMAS_NANBOX_TAGS` 实验开关（616/636）
+
+- 运行期 `any_decode_tag` 的 `PA_TAG_INT` / `PA_TAG_BOOL` 分支与 `any_decode_typed('i')`：
+  值可能已经是 unknown 域打好的 tagged int，decode 前统一 `pa_nanbox_untag_int` 归一。此前
+  两个 tagged 值按裸 64 位做加法会得到 `0xFFF2…` 垃圾（`0xFFF9<<48` 相加进位），
+  典型症状：`object` 参数/槽的整数在 tag 通道里算出 -3.94e15。
+- 新增实验开关 `PYADAMAS_NANBOX_TAGS=1`：允许 nanbox 模式重新打开 P3 tag ABI（默认仍关）。
+  实测 tags-on 612/636、tags-off 616/636；tags-on 修好 `66_genexpr`/`397_big_unknown`/
+  `isinstance_dynamic` 等，但引入 `160_gc_scan_narrow`/`247/248/264/282/324/515` 等新差异，
+  两条通道尚未统一，暂不作为默认。
+- nanbox 全量套件 **616/636**；剩余 31（约 8 个 type_tags 族需先统一 tag 通道，其余为
+  stdlib/tarfile/pprint/json/RC/async/容器/object 边界）。

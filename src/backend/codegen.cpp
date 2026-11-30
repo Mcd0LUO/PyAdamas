@@ -159,7 +159,8 @@ std::string AsmGen::gen(const IRModule& m) {
         if (tag_.type_tags) tag_.tags_enabled = true;
         // 0.921（NaN-boxing 实验）：nanbox 模式下关掉 P3 tag 改写，
         // 让 unknown 动态算术走 pa_any_* + 我们的 nanbox 编码/解码。
-        if (nanbox_compile_mode()) tag_.tags_enabled = false;
+        if (nanbox_compile_mode() && std::getenv("PYADAMAS_NANBOX_TAGS") == nullptr)
+            tag_.tags_enabled = false;
 
         if (!m.strings.empty()) {
             // 字符串对象里有一个指向自身字符区的绝对地址。放在 .rodata

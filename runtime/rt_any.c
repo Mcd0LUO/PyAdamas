@@ -68,6 +68,7 @@ static void any_decode(int64_t v, AnyVal* o);
 static void any_decode_typed(int64_t v, int64_t desc, AnyVal* o) {
     switch (desc) {
         case 'i':
+            if (pa_nanbox_is_int(v)) v = pa_nanbox_untag_int(v);
             o->kind = ANY_INT;
             o->i = v;
             o->f = 0.0;
@@ -751,6 +752,11 @@ static void any_decode_tag(int64_t v, int64_t tag, AnyVal* o) {
     o->s = NULL;
     switch (tag) {
         case PA_TAG_INT:
+            /* 0.927：unknown 域的生产者给 int 打了 0xFFF9 tag；tag 侧信道说「int」
+               时值可能已经是 tagged 字，必须归一，否则后续按裸 int 做加法会得到
+               0xFFF2... 这类垃圾（两个 tagged 相加的进位）。 */
+            if (pa_nanbox_is_int(v)) v = pa_nanbox_untag_int(v);
+            o->i = v;
             o->kind = ANY_INT;
             return;
         case PA_TAG_FRAW:
@@ -771,6 +777,8 @@ static void any_decode_tag(int64_t v, int64_t tag, AnyVal* o) {
             o->i = 0;
             return;
         case PA_TAG_BOOL:
+            if (pa_nanbox_is_int(v)) v = pa_nanbox_untag_int(v);
+            o->i = v;
             o->kind = ANY_INT;
             return;
         case PA_TAG_BYTES:

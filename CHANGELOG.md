@@ -9,6 +9,15 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.927] - 2026-11-30
+
+> **NaN-boxing 2b：tag 侧信道 INT/BOOL 值归一（修 tagged+tagged 裸加法的 0xFFF2 垃圾）；
+> 新增 `PYADAMAS_NANBOX_TAGS` 实验开关；nanbox 套件 615→616/636。**
+>
+> - any_decode_tag(PA_TAG_INT/BOOL)、any_decode_typed('i') 先 untag 再解码；
+> - tags-on 实验：612/636（修 66_genexpr/397_big_unknown/isinstance_dynamic，但引入 GC/struct 等新差异），默认仍关；
+> - 默认路径：checkall --quick 全 PASS（suite 199-0、difftest 137-0、check_size/win64/avx512/mn_skeleton）。
+
 ## [0.926] - 2026-11-30
 
 > **NaN-boxing 2b：print_prep 的 0 哨兵冲突修复 + 回退未知被调者实参打 tag；nanbox 套件 605→615/636。**
