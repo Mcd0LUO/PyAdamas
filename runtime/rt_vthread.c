@@ -178,6 +178,9 @@ static int vt_trace;   /* PYADAMAS_VT_TRACE=1：每个 vthread 恢复时打印�
 static volatile int vt_busy;   /* 正在执行用户代码的 M 数（drain 判定用） */
 /* 0.899：已从队列弹出但尚未开始执行的 VT 数（drain 判定的窗口期保护）。 */
 static _Atomic int vt_inflight;
+/* 0.900：退出前静默握手（drain 后 worker 停到调度循环顶部，主 M 再拆堆）。 */
+static _Atomic int vt_quiet_req;
+static _Atomic int vt_quiet_acked;
 /* 0.889（P2 第 23 步）：去 GIL 开关。per-M 堆 + 共享对象表 + 跨 M 路由就绪后，
    设置 PYADAMAS_VT_NO_GIL=1 时多个 M 可同时跑用户代码（隔离语义：跨 M 只传标量/
    channel 标量）。默认关 = 现状（GIL 串行）。 */
@@ -548,10 +551,11 @@ static void vt_ensure(void) {
         {
             const char* ng = getenv("PYADAMAS_VT_NO_GIL");
             int want_nogil = (ng && ng[0] == '0') ? 0 : 1;
-            // 0.899：先保持「隔离模式默认无 GIL」；M>1 全面无 GIL 还差非隔离负载的退出期竞态
-            // （mn_stress 压测实测 refcount/free 错误），等修完再放开。
-            if (want_nogil && getenv("PYADAMAS_VT_ISOLATE") && pa_heap_per_m_mode()) {
+            // 0.900：静默握手/输出锁就绪后，非隔离负载仍有 ~0.3% 退出期 UAF（mn_stress ×300 复现 1 次），
+            // 因此本版先保持「隔离模式默认无 GIL」；=0 是逃生口，=1 可强制全量（含非隔离）验证。
+            if (want_nogil && (getenv("PYADAMAS_VT_ISOLATE") || (ng && ng[0] == '1')) && pa_heap_per_m_mode()) {
                 vt_no_gil = 1;
+                if (getenv("PYADAMAS_VT_DEBUG_NG")) fprintf(stderr, "[nogil] enabled per_m=%d nm=%d\n", pa_heap_per_m_mode(), vt_nm);
                 pa_rc_atomic_enabled = 1;   /* 共享对象 RC 原子化 */
             }
         }
@@ -798,6 +802,12 @@ static void vt_sched_loop(void) {
     __sanitizer_finish_switch_fiber(NULL, NULL, NULL);   /* 新生栈首次进入 */
 #endif
     for (;;) {
+        if (vt_nm > 1 && VTM != &vt_m0 && __atomic_load_n(&vt_quiet_req, __ATOMIC_ACQUIRE)) {
+            __atomic_add_fetch(&vt_quiet_acked, 1, __ATOMIC_SEQ_CST);
+            if (getenv("PYADAMAS_VT_DEBUG_NG")) fprintf(stderr, "[nogil] ack M=%d\n", VTM->id);
+            while (__atomic_load_n(&vt_quiet_req, __ATOMIC_ACQUIRE)) sched_yield();
+            __atomic_sub_fetch(&vt_quiet_acked, 1, __ATOMIC_SEQ_CST);
+        }
         gil_lock();
         if (vt_nm > 1 && vt_stop) {
             gil_unlock();
@@ -1338,10 +1348,43 @@ static void vt_abandon(PaVt* vt) {
 /* 入口退出时调用（release_globals 之前）：把剩余 vthread 跑完（drain），
    打印未 join 的死亡异常，放弃永久阻塞者。与 Go 的「main 返回即杀」不同：
    先验取确定性 drain，方便 expect 钉输出（文档写明）。 */
+/* 0.900：等所有 worker 停到调度循环顶部（最多 ~2s，超时就继续，避免永久挂）。
+   返回后 worker 不再碰堆；调用方随后可以安全拆堆/索引。 */
+static void vt_quiet_begin(void) {
+    /* 只在 NO_GIL 需要静默 worker：GIL 模式下 root 持锁，worker 本来就在锁上停着，
+       强行 ack 等待反而要放 GIL、引入几百毫秒退出延迟。 */
+    if (vt_worker_n <= 0 || !vt_no_gil) return;
+    __atomic_store_n(&vt_quiet_acked, 0, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&vt_quiet_req, 1, __ATOMIC_SEQ_CST);
+    pthread_mutex_lock(&vt_q_lock);
+    pthread_cond_broadcast(&vt_q_cond);
+    pthread_mutex_unlock(&vt_q_lock);
+    /* root 此刻持 GIL；worker 若卡在 gil_lock 就永远到不了顶部 ack——先放锁再等。 */
+    gil_unlock();
+    /* 等 worker 全部停到循环顶部（最多 2s；broadcast 唤醒 cond 等待者）。 */
+    for (int i = 0; i < 2000; ++i) {
+        if (__atomic_load_n(&vt_quiet_acked, __ATOMIC_ACQUIRE) >= vt_worker_n) return;
+        if ((i & 7) == 0) {
+            pthread_mutex_lock(&vt_q_lock);
+            pthread_cond_broadcast(&vt_q_cond);
+            pthread_mutex_unlock(&vt_q_lock);
+        }
+        struct timespec ts = {0, 1000000L};  /* 1ms */
+        nanosleep(&ts, NULL);
+    }
+    gil_lock();   /* 重新持有 GIL 再拆堆（worker 已停在 req 自旋，不再抢锁）。 */
+    if (getenv("PYADAMAS_VT_DEBUG_NG"))
+        fprintf(stderr, "[nogil] quiet timeout acked=%d/%d\n",
+                __atomic_load_n(&vt_quiet_acked, __ATOMIC_ACQUIRE), vt_worker_n);
+}
+
 void pa_vt_shutdown(void) {
     if (!vt_current) return;
     PaVt* root = vt_current;
     if (rq_len() > 0 || vt_busy != 0 || vt_timers) vt_block(VT_WAIT_DRAIN);
+    fflush(NULL);
+    /* 0.900：drain 后先静默 worker，再拆堆/索引/VT（修非隔离退出期竞态）。 */
+    vt_quiet_begin();
     /* 0.899：drain 完成后、拆堆前把 stdio 缓冲刷掉（worker 的 print 可能还在缓冲里，
        而退出路径随后立即发生）。 */
     fflush(NULL);
@@ -1385,8 +1428,9 @@ void pa_vt_shutdown(void) {
     vt_current = NULL;
     root->scheduler_ref = 0;
     pa_rc_dec(root);
-    /* M>1：通知 worker 退出并 join（worker 空转待命，不持有运行中的 vthread）。 */
+    /* M>1：放行静默的 worker 并通知退出（此时拆堆已完成）。 */
     if (vt_worker_n > 0) {
+        __atomic_store_n(&vt_quiet_req, 0, __ATOMIC_SEQ_CST);
         pthread_mutex_lock(&vt_q_lock);
         vt_stop = 1;
         pthread_cond_broadcast(&vt_q_cond);

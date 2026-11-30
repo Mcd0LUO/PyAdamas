@@ -754,3 +754,23 @@ M=8 ×150 出现 3 次退出期 `refcount decrement on a freed object` / `free()
 
 **下一步**：补非隔离负载的退出期静默握手（drain 完成后让 worker 全部停到空闲点再拆堆，不影响
 unjoined-vthread drain 语义），然后用 1000× 非隔离压测验证，再放开 M>1 全面无 GIL。
+### P2 第 32 步进展（0.900）：静默握手正常化 + 去 GIL 时序修复（非隔离仍判负，保持隔离默认）
+
+**修了两个真问题**：
+
+1. **`pa_heap_per_m_mode()` 早于 `gc_init` 返回 0**：`vt_ensure` 可能先于 `gc_init` 调用，导致
+   无 GIL 开关时有时无（表现为 no-gil 有时完全不生效）。改为未初始化时按 env 现算（与 gc_init 同规则）。
+2. **退出静默握手**：drain 后让 worker 停到调度循环顶部再拆堆；但 GIL 模式下 root 持锁，worker 卡在
+   `gil_lock` 永远到不了顶部——改为「只在 NO_GIL 模式做静默等待」，并在等待前释放 GIL（GIL 模式直接跳过，
+   退出延迟从 ~2s 恢复到 ~20ms）。
+
+**非隔离全面无 GIL 仍判负**（强制 `PYADAMAS_VT_NO_GIL=1` M=8）：
+
+- `mn_stress` ×300：1 次 churn 阶段中途退出（输出缺 `churn` 行）；
+- `228_vthread_drain` ×300：0；
+- 隔离语料：×100 全绿。
+
+因此本版默认仍是「隔离模式 + per-M（M>1）无 GIL」，`PYADAMAS_VT_NO_GIL=1` 可强制全量验证、`=0` 回 GIL。
+
+**验证**：`checkall --quick` 全 PASS；`mn_skeleton` 退出延迟恢复正常（~4s 档）；
+性能：`mn_cpu_scaling.sh` 的 iso_ms/nogil_ms 见下。

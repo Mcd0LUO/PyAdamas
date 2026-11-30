@@ -426,7 +426,17 @@ static inline PaHeap* pa_heap_at(int m) {
 static void pa_heap_drain_pending(void);
 
 /* 把「最后一个引用已被外部 M 释放」的对象挂到 owner 的延迟释放队列。 */
-int pa_heap_per_m_mode(void) { return pa_heap_per_m_fast; }
+int pa_heap_per_m_mode(void) {
+    if (pa_heap_per_m_fast) return 1;
+    /* 0.900：vt_ensure 可能早于 gc_init；未初始化时按 env 现算，避免 no-GIL 不生效。 */
+    const char* pm = getenv("PYADAMAS_HEAP_PER_M");
+    if (pm && pm[0] == '0') return 0;
+    if (pm && pm[0] == '1') return 1;
+    int vt_m = 1;
+    const char* ms = getenv("PYADAMAS_VT_M");
+    if (ms) { vt_m = atoi(ms); if (vt_m < 1) vt_m = 1; }
+    return vt_m > 1;
+}
 
 static void pa_heap_route_free(PyAdamasRc* h) {
     PaHeap* hp = pa_heap_at((int)h->pad);

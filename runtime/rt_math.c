@@ -452,7 +452,11 @@ void pa_print_none(void) { fputs("None", stdout); }
 void pa_print_sep(void) { fputc(' ', stdout); }
 
 void pa_print_flush(void) { fflush(stdout); }
-void pa_print_end(void) { fputc('\n', stdout); }
+void pa_print_end(void) {
+    fputc('\n', stdout);
+    /* 0.900：无 GIL 下退出/异常打印可能紧接着发生，行结束即落 fd，避免半行。 */
+    if (pa_vt_no_gil_mode()) fflush(stdout);
+}
 
 void pa_panic(PyAdamasStr* msg) {
     pa_raise_c("RuntimeError", msg->data);

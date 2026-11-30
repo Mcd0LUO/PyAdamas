@@ -9,6 +9,18 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.900] - 2026-11-30
+
+> **P2 第 32 步：退出静默握手正常化（仅 NO_GIL 等待，GIL 模式不再付 2s 延迟）+ `pa_heap_per_m_mode()`
+> 早于 `gc_init` 的时序修复；非隔离全面无 GIL 仍判负（mn_stress 强制 ×300 有 1 次中途退出），默认保持隔离。**
+>
+> - `vt_quiet_begin`：仅 NO_GIL 模式等待 worker 停到调度循环顶部；等待前释放 GIL（GIL 模式直接跳过）。
+> - `pa_heap_per_m_mode()`：未初始化时按 env 现算（修 vt_ensure 早于 gc_init 导致 no-gil 不生效）。
+> - `pa_print_end`：无 GIL 下行结束即 flush（退出/异常打印紧随其后时避免半行）。
+> - 强制非隔离 no-gil：mn_stress ×300 = 1 次 churn 中途退出、228 ×300 = 0、隔离 ×100 全绿 → 默认保持隔离。
+> - 验证：`checkall --quick` 全 PASS（suite 190-0、difftest 129-0、mn_skeleton 4.1s）；
+>   iso_ms M=1/2/4/8 = 80/55/34/30，nogil_ms = 73/52/41/31。
+
 ## [0.899] - 2026-11-30
 
 > **P2 第 31 步：尝试 M>1 全面无 GIL——隔离外负载判负（退出期跨 M 生命周期 3/150），回退为
