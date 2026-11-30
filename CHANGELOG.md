@@ -9,6 +9,18 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.904] - 2026-11-30
+
+> **修 OPEN_BUGS A1（list[float] 经 Any 边界按 int 位模式打印）与 B1（Any→有标注列表赋错类型段错误）：
+> 新增 elem_kind=4（全 float）+ 动态列表赋值健全性检查；zipfile 等动态 cast 写法不误伤。**
+>
+> - A1：elem_kind=4「全 float（非堆 double）」，所有权/GC 与 0 同口径，仅动态 repr/print 按 double 格式化；
+>   静态 list[float] 的构造/写入点打 4（lower/backend/BCE/tag），冲突降 2；回归用例 `list_float_any_boundary.py`。
+> - B1：`pa_dyn_check(v, kind, cid)`——list[类] 逐元素 isinstance、其他堆元素列表校验 elem_kind==1；
+>   Any→有标注列表赋值时发射，失败抛 TypeError；回归用例 `dyn_assign_type_check.py`。
+> - 验证：A1 复现 `[0.1, 0.2, 0.3]`；B1 复现由 rc=139 变 TypeError；全量套件 632 ran ok（仅 7 个既有失败）；
+>   `checkall --quick` 全 PASS（suite 192-0、difftest 131-0）。
+
 ## [0.903] - 2026-11-30
 
 > **P2 第 35 步：M>1 全面默认无 GIL 落地——rq 幽灵条目竞态修复（条目持引用 + resume 前校验）后，

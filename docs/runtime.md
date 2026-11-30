@@ -190,6 +190,11 @@ GC 清扫路径（`gc_free_body`）同样不能单独 free 块内的 `data` 指�
 | 1 | 全部堆类型 | 生成代码 retain | 运行时 release |
 | 2 | unknown 或混合 | 堆→`rc_inc`，unknown→`rc_inc_unknown` | 覆盖/截断走注册表；销毁 / GC 清扫有位图时按位图判，否则 `pa_rc_dec_unknown`（整数是空操作） |
 | 3 | 未定（只可能是空容器） | 第一次写入时定型并 retain | 沿用定型后的种类 |
+| 4 | 全部 float（非堆 double 位模式） | 不 retain | 不 release（所有权口径同 0） |
+
+kind 4 是 0.904 A1 新增：静态 `list[float]` 的元素是裸 double 位模式，跨 Any 返回边界后
+动态 repr 只能靠容器头识别元素类型——`list_own_kind()` 把它当 0（无堆出边），
+仅动态打印/repr 按 IEEE-754 double 格式化；与 int/堆/unknown 冲突时降级为 2。
 
 `pa_list_new(cap, elem_kind)` 最小容量 4；请求容量 <=8 走合并分配（实际
 容量 8），`append` 满了就翻倍。
