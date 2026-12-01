@@ -662,6 +662,24 @@ static int64_t pa_any_arith_raw(int64_t op, int64_t a, int64_t b, int64_t desc_a
 }
 
 int64_t pa_any_arith(int64_t op, int64_t a, int64_t b, int64_t desc_a, int64_t desc_b) {
+    /* 0.946（int-tag）：整数 +-* 的快路径——两个操作数都是「int-like」
+       （0 或 tagged int）时跳过 AnyVal 解码/类型分派，直接算再编码。
+       这是 u3_unknown_arith / u5_dict_multiuse 的热点。 */
+    if (pa_nanbox_int_tag && op <= 2) {
+        const int a_int = (a == 0) || pa_nanbox_is_int(a);
+        const int b_int = (b == 0) || pa_nanbox_is_int(b);
+        if (a_int && b_int) {
+            const int64_t x = a == 0 ? 0 : pa_nanbox_untag_int(a);
+            const int64_t y = b == 0 ? 0 : pa_nanbox_untag_int(b);
+            int64_t r;
+            switch (op) {
+                case 0: r = x + y; break;
+                case 1: r = x - y; break;
+                default: r = x * y; break;
+            }
+            return pa_any_encode_int(r);
+        }
+    }
     return pa_nanbox_encode_any_result(pa_any_arith_raw(op, a, b, desc_a, desc_b));
 }
 

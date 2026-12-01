@@ -664,3 +664,22 @@ unknown→int/bool 分支改用它；严格 `pa_any_to_i64` 仍保留给 `int(x)
 默认路径保持 legacy；行内化代码保留（仅在 int-tag 模式发射，默认产物逐字节不变）。
 
 **验证**：int-tag 套件 **640/647**（与默认同 7 个既有失败）；`checkall --quick` 全 PASS。
+
+### 0.946 int-tag 优化：`pa_any_arith` 整数快路径
+
+**做法**：`pa_any_arith` 入口加整数快路径——`op ∈ {ADD,SUB,MUL}` 且两个操作数都是
+「int-like」（0 或 tagged int）时跳过 `AnyVal` 解码/类型分派，直接算 64 位结果再 `pa_any_encode_int`；
+其余（float 盒/str/big/除法）走原路径。默认模式开关为假，只多一次可预测分支。
+
+**效果（int-tag vs legacy）**：u2 +2.5%→+1.8%、u4 +28.8%→+27.8%、u5 +79.8%→+76.8%、
+u3 +47.1%→+46.3% —— 收益很小。
+
+**原因（perf 实测）**：u3/u5 是 **int 与 boxed float 混跑**（`xs = [1, 2.5, 3, 4.5, 7]`），
+热点在 `CPYFLOAT` 装箱分配（`rc_alloc_core`/`malloc` 合计 >25%）与 float 分派，不在整数路径。
+这从数据上印证：int-tag 的收益瓶颈是**浮点盒**，必须由阶段 3（float-raw + 删 CPYFLOAT/TLS 协议）
+解决，整数边界优化已接近上限。
+
+**验证**：int-tag 套件 **640/647**（与默认同 7 个既有失败）；`checkall --quick` 全 PASS。
+
+**结论不变**：int-tag 维持 opt-in；后续若要继续提性能，应先做阶段 3 的 float-raw 设计，而不是继续
+在整数边界上打补丁。
