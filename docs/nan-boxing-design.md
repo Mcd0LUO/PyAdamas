@@ -544,3 +544,22 @@ int-tag 特有剩 **12**：122/128/206/328/329/330/331/334/372/66/dyn_attr/isins
 **效果**：int-tag 实验套件 **628 → 629/636**；`334_fixed_int_io_unknown` 恢复。
 
 **默认路径**：`checkall --quick` 全 PASS。
+
+### 0.941 int-tag 实验：tag 通道与 int-tag 共存（637/647，仅剩 3 个特有差异）
+
+**两个根因一起修**：
+
+1. **tag 通道强制关闭**（0.931 的 `tags_enabled=false` 门控）让 328–331 在 int-tag 模式下永远拿不到
+   类型标签。移除该门控后，显式要求 type-tags 的程序在 int-tag 模式下也能启用 tag 通道
+   （未请求的程序 tags 仍关，`(void)nanbox_compile_mode()` 保留符号引用）；
+2. **typed 打印/字符串化路径不归一 tagged int**：开启 tag 通道后 tuple/list/struct/Namespace
+   等 typed 打印改走 tag 路径，`pa_print_i64` / `pa_str_from_i64` / `repr_any_tag_into` 直接按
+   裸 int 格式化 tagged 字（247/248/324/515/250 的 `-1970324836974591` 类输出）。
+   三处在打印前先 `pa_nanbox_untag_int`（仅 int-tag 模式生效）。
+
+**效果**：int-tag 实验套件 **629 → 637/647**（636 个用例 + 11 个新增）。
+328/329/330/331、247、248、324、515、250、66、dyn_attr、isinstance_dynamic、334、372 全部恢复；
+剩余 10 个差异里 **7 个是默认路径既有失败**（361/363/364/487/488/503/521），
+int-tag 特有只剩 **3 个**：122/128/206（async 生成器帧 / 类型检查-运行时表示不一致）。
+
+**默认路径**：`checkall --quick` 全 PASS；nanbox 默认模式不受影响（门控只在 int-tag 下生效）。

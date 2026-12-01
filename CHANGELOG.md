@@ -9,6 +9,16 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.941] - 2026-12-01
+
+> **int-tag 实验：允许 tag 通道共存 + typed 打印/字符串化归一 tagged int；
+> 套件 629→637/647，int-tag 特有剩 3（122/128/206）。**
+>
+> - 移除 0.931 的 tags_enabled 强制关闭（仅 int-tag 模式相关）；
+> - `pa_print_i64`/`pa_str_from_i64`/`repr_any_tag_into` 打印前 untag；
+> - 328-331、247/248、324/515/250、66、dyn_attr、isinstance_dynamic、334、372 恢复；
+> - 默认路径 checkall --quick 全 PASS。
+
 ## [0.940] - 2026-12-01
 
 > **int-tag 实验：u64 不参与 int tag（负数半边会被误判成小整数）；334 恢复，int-tag 629/636。**

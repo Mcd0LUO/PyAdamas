@@ -345,6 +345,7 @@ static void repr_any_set_into(AnyReprBuf* b, PyAdamasDict* d) {
 }
 
 static void repr_any_tag_into(AnyReprBuf* b, int64_t v, int64_t tag) {
+    if (pa_nanbox_int_tag && pa_nanbox_is_int(v)) v = pa_nanbox_untag_int(v);
     switch (tag) {
         case PA_TAG_NONE: ar_cstr(b, "None"); return;
         case PA_TAG_BOOL: ar_cstr(b, v ? "True" : "False"); return;
@@ -611,6 +612,8 @@ int64_t pa_u64_to_buf(char* dst, uint64_t v) {
 }
 
 PyAdamasStr* pa_str_from_i64(int64_t v) {
+    /* 0.941：int-tag 实验模式下 typed 字符串化路径可能拿到 tagged int。 */
+    if (pa_nanbox_int_tag && pa_nanbox_is_int(v)) v = pa_nanbox_untag_int(v);
     // **个位数直接返回驻留单字节串。**
     //
     // str() 的结果里单个数字占比极高（str(i % 10)、str(len(x)) 之类），

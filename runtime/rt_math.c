@@ -384,6 +384,9 @@ int64_t pa_sys_setrecursionlimit(int64_t n) {
    48_print_sep / 01_print_int 这类循环里占 30%+。直接用共享的十进制
    渲染器写进栈缓冲，再 fwrite 一次。 */
 void pa_print_i64(int64_t v) {
+    /* 0.941：int-tag 实验模式下 typed 打印路径（tuple/list/struct/Namespace 等）
+       可能拿到 tagged int（值来自 unknown 容器），打印前归一。 */
+    if (pa_nanbox_int_tag && pa_nanbox_is_int(v)) v = pa_nanbox_untag_int(v);
     char buf[24];
     int64_t n = pa_i64_to_buf(buf, v);
     fwrite(buf, 1, (size_t)n, stdout);

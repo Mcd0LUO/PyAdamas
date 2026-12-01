@@ -157,9 +157,8 @@ std::string AsmGen::gen(const IRModule& m) {
         // 所以门控直接并上 tag_.type_tags。tag_.type_tags 关时这一行是纯或 0，
         // 既有 P3 门控与 asm 逐字节不变。
         if (tag_.type_tags) tag_.tags_enabled = true;
-        // 0.931：默认表示=legacy 时保持与默认路径一致；仅 int-tag 实验关 P3 改写。
-        if (nanbox_compile_mode() && std::getenv("PYADAMAS_NANBOX_INT_TAG") != nullptr)
-            tag_.tags_enabled = false;
+        // 0.941：int-tag 实验下也允许显式 type-tags 程序启用 tag 通道（328-331 族）。
+        (void)nanbox_compile_mode();
 
         if (!m.strings.empty()) {
             // 字符串对象里有一个指向自身字符区的绝对地址。放在 .rodata
