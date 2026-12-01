@@ -9,6 +9,13 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.932] - 2026-12-01
+
+> **int-tag 实验：unknown 域等式对 tagged/裸 int 归一（`contains(nums, -1)` 修复）；big 成员比较待查。**
+>
+> - `unknown_kind_value_eq`：任一侧 tagged int 时归一成数值比较；
+> - int-tag 套件仍 620/636（489 因 big_in 仍差）；默认路径 checkall --quick 全 PASS。
+
 ## [0.931] - 2026-12-01
 
 > **NaN-boxing 2b 收尾：nanbox 默认表示=legacy（与默认路径对齐 640/7），int-tag 路线移到

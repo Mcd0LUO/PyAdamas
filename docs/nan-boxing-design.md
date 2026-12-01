@@ -405,3 +405,17 @@ nanbox 基础设施可用且不回归，本轮把表示拆成两种模式：
 
 **阶段 2b 状态**：基础设施与开关全部就位，默认路径无回归；真正的 float-raw/int-tag 表示切换
 （阶段 3 目标）仍需先解决 None/bool 编码与 tag 通道统一，这两点已有完整实验记录（0.929/0.930 回退）。
+
+### 0.932 阶段 2b（int-tag 实验）：unknown 域等式对 tagged/裸 int 归一
+
+**问题**：int-tag 实验模式下，`list[int]` 里的元素是裸 int（静态元素类型），而 `p in xs` 的
+`p` 是 unknown 形参、按 tagged int 传入 → `unknown_kind_value_eq` 机器字比较不相等：
+`contains(nums, -1)` 返回 0（0 和正数因 0 特例/相同标签碰巧对）。
+
+**修复**：`unknown_kind_value_eq` 在任一侧是 tagged int 时先归一成数值再比（两侧都非堆才按数值
+相等，堆指针仍按同一性/内容规则）。int-tag 模式下 `int_in 1 1 0` 恢复正确。
+
+**仍剩**：`big_in`（big 元素与动态 big 字面量的成员比较返回 0，疑似 big→unknown 的 heap 标志/
+elem_kind 判定），以及 int-tag 实验模式的其余 26 个差异（与 legacy 对齐后属于表示层未统一的部分）。
+
+**默认路径**：不受影响（`pa_nanbox_int_tag` 默认 0，分支不进入）；`checkall --quick` 全 PASS。

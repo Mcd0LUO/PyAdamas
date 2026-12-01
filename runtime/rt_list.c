@@ -1688,6 +1688,18 @@ int64_t pa_list_max_i64(PyAdamasList* l) {
    比较口径一致，也避免把 list == tuple 的跨类型语义误判成相等）。 */
 static int unknown_kind_value_eq(int64_t a, int64_t b) {
     if (a == b) return 1;
+    /* 0.932：int-tag 模式下 unknown 字可能是 tagged int，而静态容器里的元素是
+       裸 int（反之亦然）：非堆标量先归一成数值再比。 */
+    {
+        const int ta = pa_nanbox_is_int(a);
+        const int tb = pa_nanbox_is_int(b);
+        if (ta || tb) {
+            const int64_t ra = ta ? pa_nanbox_untag_int(a) : a;
+            const int64_t rb = tb ? pa_nanbox_untag_int(b) : b;
+            if (!pa_unknown_is_heap(ra) && !pa_unknown_is_heap(rb)) return ra == rb;
+            return 0;
+        }
+    }
     if (!pa_unknown_is_heap(a) || !pa_unknown_is_heap(b)) return 0;
     PyAdamasRc* ha = (PyAdamasRc*)(uintptr_t)((uint64_t)a - (uint64_t)PYADAMAS_RC_HDR);
     PyAdamasRc* hb = (PyAdamasRc*)(uintptr_t)((uint64_t)b - (uint64_t)PYADAMAS_RC_HDR);
