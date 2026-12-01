@@ -532,3 +532,15 @@ dyn_attr、isinstance_dynamic、487/488/521 等。
 int-tag 特有剩 **12**：122/128/206/328/329/330/331/334/372/66/dyn_attr/isinstance_dynamic。
 
 **默认路径**：`checkall --quick` 全 PASS。
+
+### 0.940 int-tag 实验：u64 保持裸字（334 恢复，629/636）
+
+**根因**：`u64` 的值域超出 48 位 tag，且负数半边（如 `0xFFFF…FE` 当 int64 是 -2）会被
+`pa_any_encode_int` 当成可 tag 的小整数，打上 tag 后打印成 `0xFFF9FFFF…`
+（334 的 18446744073709551614 → 18445055223849287678）。
+
+**修复**：`coerce(u64→unknown)` 不 tag，直接保持裸字（legacy 表示）。
+
+**效果**：int-tag 实验套件 **628 → 629/636**；`334_fixed_int_io_unknown` 恢复。
+
+**默认路径**：`checkall --quick` 全 PASS。

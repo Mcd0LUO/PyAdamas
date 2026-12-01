@@ -261,6 +261,9 @@ VReg Lowerer::coerce(VReg v, TypePtr from, TypePtr to) {
             return call_runtime(RtFn::AnyNoneEncode, t_unknown(), {const_int(0)});
         if (nanbox_imm_ && from->kind == TyKind::Bool)
             return call_runtime(RtFn::AnyBoolEncode, t_unknown(), {v});
+        // 0.940：u64 的值域超出 48 位 tag，负数半边会被误判成可 tag 的小整数
+        // （0xFFFF…FE → -2 打上 tag 后变成 0xFFF9FFFF…），保持裸字。
+        if (from->kind == TyKind::U64) return v;
         if (is_int_kind(from->kind))
             return call_runtime(RtFn::AnyEncodeInt, t_unknown(), {v});
         if (ir_is_heap(from)) {
