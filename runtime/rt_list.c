@@ -1716,6 +1716,7 @@ static int unknown_kind_value_eq(int64_t a, int64_t b) {
 }
 
 int list_value_eq(int64_t kind, int64_t a, int64_t b) {
+
     if (kind == 1) return pa_str_eq((PyAdamasStr*)a, (PyAdamasStr*)b) != 0;
     /* kind 4 = big：按值比较（指针不同但数值相等的两个 big 必须算相等）。 */
     if (kind == 4) return pa_big_cmp((PyAdamasBig*)a, (PyAdamasBig*)b) == 0;

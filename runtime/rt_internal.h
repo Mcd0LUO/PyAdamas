@@ -996,6 +996,7 @@ extern int pa_nanbox_check_on;
 extern int pa_nanbox_on;
 extern int pa_nanbox_int_tag;
 void pa_nanbox_set_mode(int on);
+void pa_nanbox_set_int_tag(int on);
 int64_t pa_any_kind_probe(int64_t v);
 #define PA_NANBOX_PTR_TAG 0xFFF8ULL
 #define PA_NANBOX_INT_TAG 0xFFF9ULL

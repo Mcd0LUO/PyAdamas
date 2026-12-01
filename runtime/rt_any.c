@@ -233,8 +233,10 @@ int64_t pa_any_encode_int(int64_t v) {
     if (pa_unknown_is_heap_slow(v)) return v;
     if (v >= -(1LL << 47) && v < (1LL << 47))
         return (int64_t)((PA_NANBOX_INT_TAG << 48) | ((uint64_t)v & PA_NANBOX_PAYLOAD_MASK));
-    /* 超 48 位：装箱成 big（ANY_BIG 解码路径可还原 int 值）。 */
-    return pa_nanbox_tagged_ptr(pa_big_from_i64(v));
+    /* 超 48 位：保持裸 int（decode 对未标记值仍按 legacy int 处理）。
+       0.934：不再装箱成 tagged big —— 静态容器里的同类值是裸 int，
+       tagged big 会让 `x in list[int]` 的成员比较失配（big_in 0）。 */
+    return v;
 }
 int64_t pa_any_encode_f64(double v) {
     /* 0.922：nanbox 先只对 int 打 tag（heap/float 保持 legacy 表示），
@@ -245,6 +247,7 @@ int64_t pa_any_encode_heap(void* p) {
     return (int64_t)(uintptr_t)p;  /* 0.922：指针保持 legacy 表示，阶段 3 再打 tag */
 }
 void pa_nanbox_set_mode(int on) { pa_nanbox_on = on ? 1 : 0; }
+void pa_nanbox_set_int_tag(int on) { pa_nanbox_int_tag = on ? 1 : 0; }
 
 int64_t pa_any_kind_probe(int64_t v) {
     AnyVal a;

@@ -9,6 +9,13 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.934] - 2026-12-01
+
+> **int-tag 实验：超过 48 位的 int 不再装箱成 tagged big（修 big_in 成员比较）；int-tag 套件 621/636。**
+>
+> - `pa_any_encode_int` 超 48 位返回裸 int；新增 `pa_nanbox_set_int_tag()` 测试钩子；
+> - 489 的 big_in/int_in 恢复；默认路径 checkall --quick 全 PASS、ctest nanbox 通过。
+
 ## [0.933] - 2026-12-01
 
 > **int-tag 实验：`pa_any_encode_int` 对堆值（big 经 int 静态流）不打 tag；big_in 根因缩到

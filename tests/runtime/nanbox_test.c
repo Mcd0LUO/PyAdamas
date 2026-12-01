@@ -28,6 +28,7 @@ int main(void) {
 
     /* 2) 新编码：int 打 tag，解码/取整还原。 */
     pa_nanbox_set_mode(1);
+    pa_nanbox_set_int_tag(1);
     int64_t tagged = pa_any_encode_int(100000);
     check(pa_nanbox_is_int(tagged), "new int encode is tagged");
     check(tagged != 100000, "new int encode changes word");

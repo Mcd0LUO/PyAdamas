@@ -428,3 +428,18 @@ elem_kind 判定），以及 int-tag 实验模式的其余 26 个差异（与 le
   「big 低位当整数」（7766279631452241920）与 `big_in 0`。
 - 仍剩：`big_in` 仍未完全恢复（根因进一步缩到「list[int] 静态类型 + 运行期 big 指针」的容器
   元素转换路径），int-tag 套件仍 620/636；默认路径 checkall --quick 全 PASS。
+
+### 0.934 int-tag 实验：超过 48 位的 int 保持裸值（修 big_in）
+
+**根因**：`10 ** 20` 的静态类型是 int，运行期 `bin.pow` 溢出返回 int64 低位（或静态容器里就是裸
+int），而 int-tag 模式的 `pa_any_encode_int` 对超过 48 位的值会**装箱成 tagged big 指针**（0.916
+为单测 round-trip 加的）。于是 `x in list[int]` 里「容器元素=裸 int、比较实参=tagged big」失配：
+`big_in 0`、`print(bigs[0])` 打出 tagged 指针。
+
+**修复**：`pa_any_encode_int` 超过 48 位时直接返回裸 int（decode 对未标记值仍按 legacy int）；
+新增 `pa_nanbox_set_int_tag()` 供单元测试显式打开 int-tag（`nanbox_test` 同步修正）。
+
+**效果**：`489_unknown_kind_eq` 的 `big_in`/`int_in` 全部恢复；int-tag 实验套件 **620 → 621/636**
+（剩 26 个：type_tags 族、stdlib/tarfile/pprint、json、RC、async 等）。
+
+**默认路径**：`checkall --quick` 全 PASS；ctest `pyadamas_nanbox` 通过。
