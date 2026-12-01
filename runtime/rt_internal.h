@@ -995,6 +995,7 @@ extern int pa_nanbox_check_on;
    本阶段只让运行时编码器可产出 tagged 值、消费者双解码；codegen 生产者尚未切换。 */
 extern int pa_nanbox_on;
 extern int pa_nanbox_int_tag;
+extern int pa_nanbox_imm;
 void pa_nanbox_set_mode(int on);
 void pa_nanbox_set_int_tag(int on);
 int64_t pa_any_kind_probe(int64_t v);
@@ -1002,6 +1003,16 @@ int64_t pa_any_kind_probe(int64_t v);
 #define PA_NANBOX_INT_TAG 0xFFF9ULL
 #define PA_NANBOX_IMM_TAG 0xFFFAULL
 #define PA_NANBOX_PAYLOAD_MASK 0xFFFFFFFFFFFFULL
+/* 0.935：int-tag 实验模式的立即数（None/False/True）：0xFFFA | payload。 */
+#define PA_NANBOX_NONE_WORD  0xFFFA000000000000LL
+#define PA_NANBOX_FALSE_WORD 0xFFFA000000000001LL
+#define PA_NANBOX_TRUE_WORD  0xFFFA000000000002LL
+static inline int pa_nanbox_is_imm(int64_t v) {
+    return ((uint64_t)v >> 48) == PA_NANBOX_IMM_TAG;
+}
+static inline int64_t pa_nanbox_imm_payload(int64_t v) {
+    return (int64_t)((uint64_t)v & PA_NANBOX_PAYLOAD_MASK);
+}
 static inline int pa_nanbox_is_ptr(int64_t v) {
     return ((uint64_t)v >> 48) == PA_NANBOX_PTR_TAG;
 }
@@ -1019,6 +1030,9 @@ static inline int64_t pa_nanbox_untag_int(int64_t v) {
 /* 编解码唯一入口（阶段 1：旧表示；新表示原语先就位，供阶段 2 切换）。 */
 int64_t pa_any_encode_int(int64_t v);
 int64_t pa_nanbox_untag_value(int64_t v);
+int64_t pa_nanbox_encode_none(int64_t unused);
+int64_t pa_nanbox_encode_bool(int64_t b);
+int64_t pa_any_is_none(int64_t v);
 int64_t pa_any_encode_f64(double v);
 int64_t pa_any_encode_heap(void* p);
 int64_t pa_nanbox_tagged_ptr(void* p);

@@ -14,6 +14,7 @@ namespace pyadamas {
 bool nanbox_mode_enabled();
 // 0.931：int tag 表示开关（PYADAMAS_NANBOX_INT_TAG，默认关）。
 bool nanbox_int_tag_enabled();
+bool nanbox_imm_enabled();
 
 struct LowerError {
     int line = 1;

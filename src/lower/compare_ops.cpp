@@ -41,6 +41,19 @@ VReg Lowerer::lower_cmp_single(VReg l, TypePtr lt, VReg r, TypePtr rt, CmpOp op,
         // Eq/Ne，字符串和容器会走按值比较（pa_str_eq 解引用右操作数），
         // 而 None 就是 0，`x is None` 当场段错误。
         if (op == CmpOp::Is || op == CmpOp::IsNot) {
+            // 0.935（int-tag）：object 域的 None 是 0xFFFA 立即数，`x is None`
+            // 必须走运行期判定（0 / 立即数 / JSONNULL 盒都算 None）。
+            if (nanbox_imm_ && ((lt && lt->kind == TyKind::None) ||
+                                    (rt && rt->kind == TyKind::None))) {
+                VReg other = (lt && lt->kind == TyKind::None) ? r : l;
+                VReg isn = call_runtime(RtFn::AnyIsNone, t_bool(), {other});
+                if (op == CmpOp::Is) return isn;
+                Inst un;
+                un.op = IrOp::Un;
+                un.uop = UnKind::Not;
+                un.a = isn;
+                return def(t_bool(), std::move(un));
+            }
             auto as_bits = [&](VReg v, TypePtr t) -> VReg {
                 // 同一性比较必须按机器字比：堆类型要 Mov 成 int，否则
                 // codegen 按 vreg 的底层类型（str）走内容比较，None 当

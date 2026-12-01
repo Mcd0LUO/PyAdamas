@@ -9,6 +9,15 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.935] - 2026-12-01
+
+> **int-tag 实验：None/bool 立即数编码落地（opt-in `PYADAMAS_NANBOX_IMM=1`）；开启后
+> isinstance_dynamic 恢复，但触发 5 个 optional/哨兵回归，故默认关闭、无回归。**
+>
+> - 0xFFFA 立即数（None/False/True）+ 编解码/print/repr/str/truth/type/is None；
+> - IMM 关闭时 encode_none/bool 走 legacy 值、lowering 不发立即数 → int-tag 保持 621/636；
+> - 默认路径 checkall --quick 全 PASS。
+
 ## [0.934] - 2026-12-01
 
 > **int-tag 实验：超过 48 位的 int 不再装箱成 tagged big（修 big_in 成员比较）；int-tag 套件 621/636。**

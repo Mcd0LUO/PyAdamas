@@ -866,6 +866,8 @@ PyAdamasStr* pa_percent_format(PyAdamasStr* pat, PyAdamasList* args, PyAdamasStr
    空串（非空指针）因此被当成真，filter(None, 异构列表) 会保留空串（N7）。 */
 int64_t pa_truth_unknown(int64_t v) {
     if (!v) return 0;
+    /* 0.935：立即数 None/False/True。 */
+    if (pa_nanbox_is_imm(v)) return pa_nanbox_imm_payload(v) == 2 ? 1 : 0;
     if (!pa_unknown_is_heap(v)) return 1; /* 非零标量 */
     PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)((uint64_t)v - (uint64_t)PYADAMAS_RC_HDR);
     switch (h->kind) {

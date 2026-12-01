@@ -297,6 +297,7 @@ void emit_rethrow_from_slots(int ts, int msgs);
     bool nanbox_ = nanbox_mode_enabled();
     // 0.931：只有显式开 INT_TAG 才改 int 表示；否则 nanbox 模式=legacy 表示。
     bool nanbox_int_tag_ = nanbox_int_tag_enabled();
+    bool nanbox_imm_ = nanbox_imm_enabled();
     TypePtr assign_target_float_ty(Expr& target);
     void lower_with(With& w);
     void lower_with_item(With& w, size_t idx);

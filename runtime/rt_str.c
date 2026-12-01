@@ -116,7 +116,8 @@ static void repr_any_into(AnyReprBuf* b, int64_t v) {
         if (t == PA_NANBOX_PTR_TAG) {
             v = pa_nanbox_untag_ptr(v);
         } else if (t == PA_NANBOX_IMM_TAG) {
-            PyAdamasStr* s = pa_str_from_i64((int64_t)((uint64_t)v & PA_NANBOX_PAYLOAD_MASK));
+            const int64_t p = pa_nanbox_imm_payload(v);
+            PyAdamasStr* s = p == 0 ? pa_str_from_none() : pa_str_from_bool(p == 2 ? 1 : 0);
             ar_put(b, s->data, (size_t)s->len);
             pa_rc_dec(s);
             return;
@@ -655,7 +656,8 @@ PyAdamasStr* pa_str_any(int64_t v) {
         if (t == PA_NANBOX_PTR_TAG) {
             v = pa_nanbox_untag_ptr(v);
         } else if (t == PA_NANBOX_IMM_TAG) {
-            return pa_str_from_i64((int64_t)((uint64_t)v & PA_NANBOX_PAYLOAD_MASK));
+            const int64_t p = pa_nanbox_imm_payload(v);
+            return p == 0 ? pa_str_from_none() : pa_str_from_bool(p == 2 ? 1 : 0);
         }
     }
     if (v > 4096) {

@@ -110,6 +110,15 @@ static void any_decode(int64_t v, AnyVal* o) {
         o->s = NULL;
         return;
     }
+    if (nb_tag == PA_NANBOX_IMM_TAG) {
+        /* None/False/True：算术/比较域按 Python 值语义 0/0/1 处理。 */
+        const int64_t p = pa_nanbox_imm_payload(v);
+        o->kind = ANY_INT;
+        o->i = p == 0 ? 0 : p - 1;
+        o->f = 0.0;
+        o->s = NULL;
+        return;
+    }
     if (nb_tag == PA_NANBOX_PTR_TAG) {
         v = pa_nanbox_untag_ptr(v);
         o->kind = ANY_OTHER;
@@ -126,12 +135,6 @@ static void any_decode(int64_t v, AnyVal* o) {
             case PYADAMAS_RC_STR: o->kind = ANY_STR; o->s = (PyAdamasStr*)(uintptr_t)v; break;
             default: o->kind = ANY_OTHER; break;
         }
-        return;
-    } else if (nb_tag == PA_NANBOX_IMM_TAG) {
-        o->kind = ANY_INT;
-        o->i = (int64_t)((uint64_t)v & PA_NANBOX_PAYLOAD_MASK);
-        o->f = 0.0;
-        o->s = NULL;
         return;
     }
     o->kind = ANY_INT;
@@ -216,10 +219,29 @@ int pa_nanbox_on;
 /* 0.931：int tag 表示是否启用（PYADAMAS_NANBOX_INT_TAG=1）。默认只保留
    nanbox 基础设施（encode/decode 接口、print 前置解码），表示=legacy。 */
 int pa_nanbox_int_tag;
+/* 0.935：None/bool 立即数编码（PYADAMAS_NANBOX_IMM=1，实验，默认关）。 */
+int pa_nanbox_imm;
 
 /* 0.915（NaN-boxing 阶段 1）：编解码唯一入口。当前表示不变：
    int 原样、float 仍装箱、堆指针原样。新表示原语（0xFFF8 tag）先就位，
    阶段 2 切换生产者时只改这几个函数。 */
+/* 0.935：int-tag 实验模式的 None/bool 立即数编码（静态 None 仍是 0）。 */
+int64_t pa_nanbox_encode_none(int64_t unused) {
+    (void)unused;
+    return (pa_nanbox_int_tag && pa_nanbox_imm) ? PA_NANBOX_NONE_WORD : 0;
+}
+int64_t pa_nanbox_encode_bool(int64_t b) {
+    if (!(pa_nanbox_int_tag && pa_nanbox_imm)) return b ? 1 : 0;
+    return b ? PA_NANBOX_TRUE_WORD : PA_NANBOX_FALSE_WORD;
+}
+int64_t pa_any_is_none(int64_t v) {
+    if (v == 0) return 1;
+    if (pa_nanbox_is_imm(v)) return pa_nanbox_imm_payload(v) == 0 ? 1 : 0;
+    if (!pa_unknown_is_heap(v)) return 0;
+    PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)((uint64_t)v - (uint64_t)PYADAMAS_RC_HDR);
+    return h->kind == PYADAMAS_RC_JSONNULL ? 1 : 0;
+}
+
 int64_t pa_nanbox_untag_value(int64_t v) {
     if (pa_nanbox_is_int(v)) return pa_nanbox_untag_int(v);
     return v;
@@ -380,7 +402,9 @@ int64_t pa_nanbox_print_prep(int64_t v) {
     }
     if (t == PA_NANBOX_PTR_TAG) return pa_nanbox_untag_ptr(v);
     if (t == PA_NANBOX_IMM_TAG) {
-        pa_print_i64((int64_t)((uint64_t)v & PA_NANBOX_PAYLOAD_MASK));
+        const int64_t p = pa_nanbox_imm_payload(v);
+        if (p == 0) pa_print_str(pa_str_from_none());
+        else pa_print_str(pa_str_from_bool(p == 2 ? 1 : 0));
         return 0;
     }
     return v;  /* legacy 值（含 0/None、CPYFLOAT 盒、裸指针）继续走原分派 */
@@ -394,6 +418,7 @@ void pa_any_stats_init(void) {
     pa_nanbox_check_on = getenv("PYADAMAS_NANBOX_CHECK") != NULL;
     pa_nanbox_on = getenv("PYADAMAS_NANBOX") != NULL;
     pa_nanbox_int_tag = getenv("PYADAMAS_NANBOX_INT_TAG") != NULL;
+    pa_nanbox_imm = getenv("PYADAMAS_NANBOX_IMM") != NULL;
 }
 
 void pa_any_stats_dump(void) {
@@ -1216,6 +1241,8 @@ int64_t pa_any_type(int64_t v, int64_t tag) {
         case PA_TAG_BIG: return PA_TYPE_BIG;
         case PA_TAG_HEAP: return any_type_from_heap(v);
         default: /* PA_TAG_UNK：探针 + 头 kind（旧口径） */
+            if (pa_nanbox_is_imm(v))
+                return pa_nanbox_imm_payload(v) == 0 ? PA_TYPE_NONE : PA_TYPE_BOOL;
             if (!pa_unknown_is_heap(v)) return PA_TYPE_INT;
             return any_type_from_heap(v);
     }
@@ -1227,8 +1254,10 @@ int64_t pa_any_type_is(int64_t v, int64_t tag, int64_t code) {
     if (code == PA_TYPE_OBJECT) return 1;
     int64_t t;
     if (tag == PA_TAG_UNK) {
-        /* 0.929: tags 关闭时也不把 isinstance 全判 false，直接用值本身推断。 */
-        if (pa_nanbox_is_int(v)) t = PA_TYPE_INT;
+        /* 0.929/0.935: tags 关闭时从值本身推断（立即数→None/Bool）。 */
+        if (pa_nanbox_is_imm(v))
+            t = pa_nanbox_imm_payload(v) == 0 ? PA_TYPE_NONE : PA_TYPE_BOOL;
+        else if (pa_nanbox_is_int(v)) t = PA_TYPE_INT;
         else if (!pa_unknown_is_heap(v)) t = PA_TYPE_INT;
         else t = any_type_from_heap(v);
     } else {

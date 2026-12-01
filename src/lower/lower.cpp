@@ -13,6 +13,7 @@ namespace pyadamas {
 
 bool nanbox_mode_enabled() { return std::getenv("PYADAMAS_NANBOX") != nullptr; }
 bool nanbox_int_tag_enabled() { return std::getenv("PYADAMAS_NANBOX_INT_TAG") != nullptr; }
+bool nanbox_imm_enabled() { return std::getenv("PYADAMAS_NANBOX_IMM") != nullptr; }
 
 
 // ────────────────────────── 预扫描 ──────────────────────────

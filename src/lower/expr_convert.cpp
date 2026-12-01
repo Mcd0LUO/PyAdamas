@@ -256,7 +256,12 @@ VReg Lowerer::coerce(VReg v, TypePtr from, TypePtr to) {
     if (nanbox_int_tag_ && to->kind == TyKind::Unknown && from->kind != TyKind::Unknown) {
         if (from->kind == TyKind::Float)
             return call_runtime(RtFn::AnyEncodeF64, t_unknown(), {v});
-        if (is_int_kind(from->kind) || from->kind == TyKind::Bool)
+        // 0.935：None/bool 用立即数编码（0xFFFA），与 int 0 区分。
+        if (nanbox_imm_ && from->kind == TyKind::None)
+            return call_runtime(RtFn::AnyNoneEncode, t_unknown(), {const_int(0)});
+        if (nanbox_imm_ && from->kind == TyKind::Bool)
+            return call_runtime(RtFn::AnyBoolEncode, t_unknown(), {v});
+        if (is_int_kind(from->kind))
             return call_runtime(RtFn::AnyEncodeInt, t_unknown(), {v});
         if (ir_is_heap(from)) {
             // 0.925：堆值的 unknown 编码就是原裸指针，运行时表示不变；把结果

@@ -443,3 +443,24 @@ int），而 int-tag 模式的 `pa_any_encode_int` 对超过 48 位的值会**�
 （剩 26 个：type_tags 族、stdlib/tarfile/pprint、json、RC、async 等）。
 
 **默认路径**：`checkall --quick` 全 PASS；ctest `pyadamas_nanbox` 通过。
+
+### 0.935 int-tag 实验：None/bool 立即数编码（opt-in `PYADAMAS_NANBOX_IMM=1`）
+
+**新增表示**（仅 int-tag + IMM 开关时启用，默认关闭）：
+
+- None → `0xFFFA<<48 | 0`，False → `...|1`，True → `...|2`（`PA_NANBOX_IMM_TAG`）；
+- 生产端：lowering 的 `coerce(None/bool→unknown)` 发 `pa_nanbox_encode_none/bool`（`nanbox_imm_` 门控）；
+- 消费端：`any_decode` 立即数按 0/0/1 语义进算术域；`pa_nanbox_print_prep`/`repr_any_into`/`pa_str_any`
+  打印 None/True/False；`pa_truth_unknown` 按值判真假；`pa_any_type`/`pa_any_type_is` 推断
+  NONE/BOOL；`x is None` 在 int-tag+IMM 下走 `pa_any_is_none`（0/立即数/JSONNULL 盒都算 None）。
+
+**实测（`PYADAMAS_NANBOX=1 + INT_TAG=1 + IMM=1`）**：
+
+- 收益：`isinstance_dynamic` 恢复（None/False 与 int 0 可区分），328/329/330 中 None/bool 行改善；
+- 回归：`261_is_none_msgs`、`274_tempfile`、`362_tarfile_disk`、`403_decimal`、`518_stdlib_b` —— 运行期仍有
+  大量「unknown 参数 == 0 表示 None」的哨兵（optional/default/容器缺省/文件协议），None 变立即数后失配；
+- 因此该模式**默认关闭**（`PYADAMAS_NANBOX_IMM` 未设时 encode_none/bool 返回 legacy 值、lowering 不发
+  立即数编码），int-tag 套件保持 **621/636 无回归**，默认路径 `checkall --quick` 全 PASS。
+
+**下一步**：成对审计所有 `!v`/`==0` 的 unknown→None 哨兵（optional 守卫、默认参数、dict.get 缺省、
+文件/临时文件协议等），完成后可把 IMM 设为 int-tag 模式默认。
