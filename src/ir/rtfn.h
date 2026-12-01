@@ -640,7 +640,7 @@ enum class RtFn : uint16_t {
     // P2（0.340，PYADAMAS_TYPE_TAGS）：isinstance(unknown, 内置类型)。
     // IR 实参 {v, code}：code 是 PaTypeCode（src/common/tag_defs.h）；codegen 把
     // tag 从平行 tag 区装填，实际调用 pa_any_type_is(v, tag, code)。
-    AnyTypeIs,             // (a, tag_a, code) -> i64 bool
+    AnyTypeIs,             // (a, tag_a, code) -> i64 bool；tag_a=0 表示 UNK
     AnyDictItems,          // (a, tag_a) -> list*  unknown dict 的 (k,v) 对（+1）
     // P1 定宽整数（0.341）：u64 的十进制输出。u64 的值 ≥ 2^63 时，
     // 有符号版本的 print/str 会打出负数——必须走无符号入口。

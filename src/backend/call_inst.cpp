@@ -247,11 +247,11 @@ void AsmGen::gen_call_rt(const Inst& in) {
             if (!dst_unused(in)) emit2("movq", "%rax", dst_op(in.dst));
             return;
         }
-        if (tag_.type_tags && fn == RtFn::AnyTypeIs && in.args.size() == 2 &&
+        if (tag_.type_tags && fn == RtFn::AnyTypeIs && in.args.size() == 3 &&
             vreg_tagged(in.args[0])) {
             emit_arg(0, false, 0, src_mop(in.args[0]));
             emit_arg(1, false, 1, tag_src(in.args[0]));
-            emit_arg(2, false, 2, src_mop(in.args[1]));   // 类型码常量
+            emit_arg(2, false, 2, src_mop(in.args[2]));   // 类型码常量
             spill_fp_slots();
             line("call pa_any_type_is");
             reload_fp_slots();

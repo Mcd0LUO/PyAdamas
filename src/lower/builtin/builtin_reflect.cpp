@@ -98,7 +98,8 @@ VReg Lowerer::lower_builtin_reflect(const std::string& name, Call& c) {
                 // 内置类型的判定改交运行期 pa_any_type_is(v, tag, code)。
                 // 静态类型是 unknown 时这是唯一能分辨 None/bool/tuple/set/
                 // bytes 的途径（0.339 的探针口径只能认出 str/list/dict）。
-                if (opts_.type_tags) {
+                // 0.929: nanbox 模式即使 tags 关闭也走运行期推断（值本身可判型）。
+                if (opts_.type_tags || std::getenv("PYADAMAS_NANBOX") != nullptr) {
                     int64_t code = -1;
                     if (builtin == "int") code = kTypeInt;
                     else if (builtin == "bool") code = kTypeBool;
@@ -114,7 +115,7 @@ VReg Lowerer::lower_builtin_reflect(const std::string& name, Call& c) {
                         Inst in;
                         in.op = IrOp::CallRt;
                         in.imm = static_cast<int64_t>(RtFn::AnyTypeIs);
-                        in.args = {obj(), const_int(code)};
+                        in.args = {obj(), const_int(0), const_int(code)};
                         in.ty = t_bool();
                         return def(t_bool(), std::move(in));
                     }

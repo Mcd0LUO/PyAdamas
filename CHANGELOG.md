@@ -9,6 +9,15 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.929] - 2026-12-01
+
+> **NaN-boxing 2b：tags 关闭时 isinstance 用运行期值推断（tagged int/CPYFLOAT/堆 kind），
+> `AnyTypeIs` 改成通用三实参；nanbox 618→620/636。**
+>
+> - pa_any_type_is 在 PA_TAG_UNK 下按值推断；lowering 的 nanbox unknown isinstance 走运行期；
+> - RtFn::AnyTypeIs 改 i3（value, tag, code），codegen 特判与 call_rt 分组同步；
+> - 397_big_unknown、isinstance_neg_branch 恢复；默认路径 checkall --quick 全 PASS（suite 199-0、difftest 137-0）。
+
 ## [0.928] - 2026-11-30
 
 > **NaN-boxing 2b：未知被调者实参先去掉 int tag（`pa_nanbox_untag_value`），修 object 形参

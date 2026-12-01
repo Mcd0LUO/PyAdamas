@@ -1215,7 +1215,15 @@ int64_t pa_any_type(int64_t v, int64_t tag) {
    object 匹配一切；int 接受 bool（bool 是 int 的子类）。 */
 int64_t pa_any_type_is(int64_t v, int64_t tag, int64_t code) {
     if (code == PA_TYPE_OBJECT) return 1;
-    int64_t t = pa_any_type(v, tag);
+    int64_t t;
+    if (tag == PA_TAG_UNK) {
+        /* 0.929: tags 关闭时也不把 isinstance 全判 false，直接用值本身推断。 */
+        if (pa_nanbox_is_int(v)) t = PA_TYPE_INT;
+        else if (!pa_unknown_is_heap(v)) t = PA_TYPE_INT;
+        else t = any_type_from_heap(v);
+    } else {
+        t = pa_any_type(v, tag);
+    }
     if (code == PA_TYPE_INT) return t == PA_TYPE_INT || t == PA_TYPE_BOOL || t == PA_TYPE_BIG;
     return t == code ? 1 : 0;
 }

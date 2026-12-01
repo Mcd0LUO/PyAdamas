@@ -358,3 +358,17 @@ tagged 值（`f: Any` 实际调用 `cbf(n:int)` 时 `float(n)` 算出 -2.9e15）
 legacy 解码，语义不变。
 
 **效果**：`258_object_param` 恢复；nanbox 全量套件 **616 → 618/636**（29 个 OUTPUT DIFF）。
+
+### 0.929 阶段 2b：tags 关闭时 isinstance 从值本身推断（620/636）
+
+**改动**：
+
+- 运行期 `pa_any_type_is`：tag 为 `PA_TAG_UNK`（tags 关闭）时不再一律判 false，而是从值本身推断类型：
+  tagged int → int、未标记非堆标量 → int、堆 → 按头 kind（CPYFLOAT→float、str/list/dict/big…）；
+- lowering：nanbox 模式下 unknown 的 `isinstance` 即使 tags 关闭也走 `pa_any_type_is` 运行期推断；
+- `RtFn::AnyTypeIs` 从 i2 修正为通用的 (value, tag, code) 三实参调用（runtime tag 用 0 表示 UNK）；
+  codegen 的 tag 特判同步改成读 args[2]；call_rt 归入 i3 组。
+
+**效果**：`397_big_unknown`、`isinstance_neg_branch` 恢复（tags 关闭下 `isinstance(v, int)` 对 big 返回 True，
+`isinstance(o, str/int/float)` 动态判定正确）；nanbox 全量 **618 → 620/636**（27 个 OUTPUT DIFF）。
+`328_type_tags_*`（显式要求 type-tags 的用例）与 `isinstance_dynamic` 首行仍差异，留待 tag 通道统一。

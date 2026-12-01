@@ -507,7 +507,6 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
         case RtFn::AnyInvert:
             gen_rt_i2(in);
             break;
-        case RtFn::AnyTypeIs:  // P2：gen_call_rt 特判装填 (v, tag, code)，这里只为穷尽
         case RtFn::AnyDictItems:  // P2：特判装填 (v, tag)
             gen_rt_i2(in);
             break;
@@ -549,6 +548,7 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
         case RtFn::EhRaisePrep:  /* 方案 A 第二步：(type, msg, slot_addr) */
         case RtFn::EhRaisePrepValue:    /* (v, cause|0, slot_addr) */
         case RtFn::EhRaisePrepInstance: /* (inst, type, slot_addr) */
+        case RtFn::AnyTypeIs:    /* (v, tag, code) */
         case RtFn::ListAppend:   /* (list*, v, heap) */
         case RtFn::DynCheck:     /* 0.904 B1：(v, kind, cid) -> void */
         case RtFn::BufferSetI64: /* 0.536：(buffer*, i64 i, v) */
