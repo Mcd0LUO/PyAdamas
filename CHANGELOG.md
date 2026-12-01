@@ -9,6 +9,13 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.937] - 2026-12-01
+
+> **int-tag 实验：增量赋值走动态算术/目标类型归一，修 `s += unknown` 的 tagged 裸加；int-tag 625/636。**
+>
+> - `lower/stmt_assign.cpp`：unknown 目标 → `pa_any_arith`（仅 int-tag 模式）；数值目标两侧 coerce；
+> - 205_dict_scalar_destroy 恢复；默认路径 checkall --quick 全 PASS。
+
 ## [0.936] - 2026-12-01
 
 > **int-tag 实验：JSON 动态序列化 / CPython 桥的 unknown 标量先归一 tagged int 与 None/bool 立即数；

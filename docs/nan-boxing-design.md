@@ -482,3 +482,20 @@ int），而 int-tag 模式的 `pa_any_encode_int` 对超过 48 位的值会**�
 140/334/dyn_attr/isinstance_dynamic 等。
 
 **默认路径**：不受影响（tagged int 只存在于 INT_TAG 模式）；`checkall --quick` 全 PASS。
+
+### 0.937 int-tag 实验：增量赋值（AugAssign）的 tagged 归一（625/636）
+
+**根因**：`s += d[0] + d[1]` 这类语句里，`s` 的类型被 typecheck 放宽成 unknown（因为 RHS 是 unknown），
+lowering 的通用尾部直接发 `IrOp::Bin`（机器字加），RHS 的 tagged int 被当裸 int 加：
+`0xFFF9<<48` 相加产生 `0xFFF2…` 垃圾（205 的 209600 → -3.94e18）。
+
+**修复**（`lower/stmt_assign.cpp`）：
+
+- unknown 目标的增量赋值走 `pa_any_arith` 动态算术（与 expr_ops 的 unknown 二元运算同口径），
+  仅在 int-tag 实验模式启用（`nanbox_int_tag_`），默认路径 IR 逐字不变；
+- 数值目标的增量赋值在发 `IrOp::Bin` 前把两侧 `coerce` 到目标类型（unknown→int 在 int-tag 下解码）。
+
+**效果**：int-tag 实验套件 **624 → 625/636**；`205_dict_scalar_destroy` 恢复；
+`206_list_store_kind`、`538_copy_accept`、`140_stdlib_batch` 仍差（各自独立根因）。
+
+**默认路径**：`checkall --quick` 全 PASS（suite 199-0、difftest 137-0、check_size/win64/avx512/mn_skeleton）。

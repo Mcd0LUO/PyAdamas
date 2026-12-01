@@ -3,9 +3,23 @@
 // 从 lower/stmt.cpp 拆出（文件规模硬限 1200 行）。list 的 += / *= 是原地
 // 操作（CPython __iadd__/__imul__），类实例走 dunder，其余退化到 bin op。
 #include "lower/impl.h"
+#include "lower/any_desc.h"
 #include "common/pa_format.h"
 
 namespace pyadamas {
+
+// unknown 域动态算术操作码（与 runtime/rt_any.c 的 PA_ANY_* 对应）。
+static int aug_any_arith_op(Tok op) {
+    switch (op) {
+        case Tok::PLUS: return 0;
+        case Tok::MINUS: return 1;
+        case Tok::STAR: return 2;
+        case Tok::SLASH: return 3;
+        case Tok::DOUBLESLASH: return 4;
+        case Tok::PERCENT: return 5;
+        default: return -1;
+    }
+}
 
 void Lowerer::lower_aug_assign(AugAssign& a) {
     VReg cur_v = expr(*a.target);
@@ -128,6 +142,30 @@ void Lowerer::lower_aug_assign(AugAssign& a) {
                         "explicitly (e.g. res = a + b)",
                         type_name(ty)));
         return;
+    }
+    // 0.937：unknown 目标的增量赋值走动态算术（与 expr_ops 的 unknown 二元运算同口径），
+    // 否则会落到 IrOp::Bin 的机器字裸加（int-tag 模式下 tagged 字相加出垃圾）。
+    if (nanbox_int_tag_ && ty && ty->kind == TyKind::Unknown &&
+        (is_unknown(cur_t) || is_unknown(rhs_t))) {
+        const int aop = aug_any_arith_op(aug_to_bin(a.op));
+        if (aop >= 0) {
+            VReg res = call_runtime(RtFn::AnyArith, t_unknown(),
+                                    {const_int(aop), cur_v, rhs, const_int(any_desc(cur_t)),
+                                     const_int(any_desc(rhs_t))});
+            push_temp_unknown(res);
+            assign_to(*a.target, res, t_unknown());
+            return;
+        }
+    }
+    // 0.937：数值目标的增量赋值要把两侧归一到目标类型——RHS 是 unknown 时
+    // legacy 裸字恰好可用，int-tag 模式下是 tagged 字，直接发 IrOp::Bin 会做
+    // 机器字裸加（s += d[0] + d[1] → 0xFFF2… 垃圾）。
+    if (ty && (is_int_kind(ty->kind) || ty->kind == TyKind::Bool ||
+               ty->kind == TyKind::Float)) {
+        cur_v = coerce(cur_v, cur_t, ty);
+
+        rhs = coerce(rhs, rhs_t, ty);
+
     }
     Inst in;
     in.op = IrOp::Bin;
