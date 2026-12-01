@@ -157,10 +157,8 @@ std::string AsmGen::gen(const IRModule& m) {
         // 所以门控直接并上 tag_.type_tags。tag_.type_tags 关时这一行是纯或 0，
         // 既有 P3 门控与 asm 逐字节不变。
         if (tag_.type_tags) tag_.tags_enabled = true;
-        // 0.921（NaN-boxing 实验）：nanbox 模式下关掉 P3 tag 改写，
-        // 让 unknown 动态算术走 pa_any_* + 我们的 nanbox 编码/解码。
-        if (nanbox_compile_mode() && std::getenv("PYADAMAS_NANBOX_TAGS") == nullptr &&
-            !tag_.type_tags)
+        // 0.931：默认表示=legacy 时保持与默认路径一致；仅 int-tag 实验关 P3 改写。
+        if (nanbox_compile_mode() && std::getenv("PYADAMAS_NANBOX_INT_TAG") != nullptr)
             tag_.tags_enabled = false;
 
         if (!m.strings.empty()) {

@@ -213,6 +213,9 @@ int64_t pa_stat_any_raw_double_like;
 int64_t pa_stat_any_tagged;
 int pa_nanbox_check_on;
 int pa_nanbox_on;
+/* 0.931：int tag 表示是否启用（PYADAMAS_NANBOX_INT_TAG=1）。默认只保留
+   nanbox 基础设施（encode/decode 接口、print 前置解码），表示=legacy。 */
+int pa_nanbox_int_tag;
 
 /* 0.915（NaN-boxing 阶段 1）：编解码唯一入口。当前表示不变：
    int 原样、float 仍装箱、堆指针原样。新表示原语（0xFFF8 tag）先就位，
@@ -223,7 +226,7 @@ int64_t pa_nanbox_untag_value(int64_t v) {
 }
 
 int64_t pa_any_encode_int(int64_t v) {
-    if (!pa_nanbox_on) return v;
+    if (!pa_nanbox_on || !pa_nanbox_int_tag) return v;
     if (v == 0) return 0;  /* None/0 保持 0：`x is None` 等快路径不变 */
     if (v >= -(1LL << 47) && v < (1LL << 47))
         return (int64_t)((PA_NANBOX_INT_TAG << 48) | ((uint64_t)v & PA_NANBOX_PAYLOAD_MASK));
@@ -384,6 +387,7 @@ void pa_any_stats_init(void) {
     pa_any_stats_on = getenv("PYADAMAS_ANY_STATS") != NULL;
     pa_nanbox_check_on = getenv("PYADAMAS_NANBOX_CHECK") != NULL;
     pa_nanbox_on = getenv("PYADAMAS_NANBOX") != NULL;
+    pa_nanbox_int_tag = getenv("PYADAMAS_NANBOX_INT_TAG") != NULL;
 }
 
 void pa_any_stats_dump(void) {
@@ -560,7 +564,7 @@ static int64_t any_big_cmp(AnyVal x, AnyVal y) {
    str 结果返回新字符串（rc=1）。调用方（降级器）负责把这个初始引用交给
    临时栈（RcTempUnknown）。 */
 static int64_t pa_nanbox_encode_any_result(int64_t r) {
-    if (!pa_nanbox_on || r == 0) return r;
+    if (!pa_nanbox_int_tag || r == 0) return r;
     /* r 可能是：旧表示 raw int、CPYFLOAT 盒、str/big 等裸堆指针。 */
     if (pa_unknown_is_heap_slow(r)) return r;  /* 0.922：堆/float 盒保持 legacy */
     return pa_any_encode_int(r);

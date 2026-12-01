@@ -381,3 +381,27 @@ legacy 解码，语义不变。
 - 仍失败：`328/329/330`（unknown 形参的 None/bool 没有 tag：调用点按 object 传参时 tag 侧信道
   只带「静态 object=UNK」，运行期只能从值本身推断，None/False 与 0 不可分）、`isinstance_dynamic`
   首行同类、`489_unknown_kind_eq` 的 big 成员比较、以及 stdlib/json/RC/async 族。
+
+### 0.931 阶段 2b 收尾：nanbox 默认表示=legacy，与默认路径对齐（640/7）
+
+**结论**：int-tag 路线（0.922 起）只证明「tagged int 与 legacy 解码可共存」，但它不是通往
+全绿的正确表示层——剩余失败集中在 None/False/0 不可分、tag 通道混合、RC/GC 边界。为让
+nanbox 基础设施可用且不回归，本轮把表示拆成两种模式：
+
+- **默认（`PYADAMAS_NANBOX=1`）**：unknown 域表示 = legacy（int/指针/float 盒原样），只保留
+  nanbox 的编解码接口、`pa_nanbox_print_prep`、isinstance 值推断等**幂等**改动；
+- **实验（`PYADAMAS_NANBOX=1 PYADAMAS_NANBOX_INT_TAG=1`）**：int 打 `0xFFF9` tag 的老路线，
+  仍可跑（12_lambda/01_basics 等通过），用于后续表示层实验。
+
+**关键修复**：`codegen.cpp` 一处悬空 `if`（0.929 编辑引入）在默认（非 nanbox）模式下把整段
+字符串字面量发射吞掉，导致所有带字符串的程序链接失败（`.Lstr` undefined）；已修。
+
+**实测**：
+
+- nanbox 默认模式全量套件：**640 ran ok / 7 OUTPUT DIFF**，与默认路径**完全一致**
+  （7 个为既有失败：361/363/364/487/488/503/521）；isinstance_dynamic 也恢复；
+- 默认路径（不设 nanbox）：640/7，`checkall --quick` 全 PASS；
+- int-tag 实验模式：12_lambda/01_basics 通过，489 等仍差（留作表示层研究）。
+
+**阶段 2b 状态**：基础设施与开关全部就位，默认路径无回归；真正的 float-raw/int-tag 表示切换
+（阶段 3 目标）仍需先解决 None/bool 编码与 tag 通道统一，这两点已有完整实验记录（0.929/0.930 回退）。

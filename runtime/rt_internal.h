@@ -994,6 +994,7 @@ extern int pa_nanbox_check_on;
 /* 0.916（NaN-boxing 阶段 2a）：新编码开关（PYADAMAS_NANBOX=1，默认关）。
    本阶段只让运行时编码器可产出 tagged 值、消费者双解码；codegen 生产者尚未切换。 */
 extern int pa_nanbox_on;
+extern int pa_nanbox_int_tag;
 void pa_nanbox_set_mode(int on);
 int64_t pa_any_kind_probe(int64_t v);
 #define PA_NANBOX_PTR_TAG 0xFFF8ULL
@@ -1036,7 +1037,7 @@ static inline int pa_unknown_is_heap(int64_t v) {
     /* 0.924：int-tag-only 模式下 tagged int 一定是负数（0xFFF9 高位），
        直接判非堆——否则会拿 0xFFF9... 去减 HDR 做哈希探测（假指针，
        可能读到坏内存/污染索引）。裸堆指针恒为正。 */
-    if (__builtin_expect(pa_nanbox_on && v < 0, 0)) return 0;
+    if (__builtin_expect(pa_nanbox_int_tag && v < 0, 0)) return 0;
     if (!v || (uint64_t)v < 65536) return 0;
     /* 0.303：常规模式快路内联 —— 直接查索引，命中即返回，与旧 list_probe
        同形态（一层调用）。否则 prep/append 每次探针多一层 slow 调用，

@@ -101,19 +101,20 @@ std::string toolchain_id() {
     if (const char* over = std::getenv("PYADAMAS_TOOLCHAIN_ID"); over && over[0] != '\0')
         return pa_format("env:{}", over);
     static const std::string id = [] {
-        // 0.917：NaN-boxing 模式改变 unknown ABI，旧模块对象不能复用。
+        // 0.917/0.931：NaN-boxing 模式/int-tag 表示改变 unknown ABI，旧模块对象不能复用。
         const int nb = std::getenv("PYADAMAS_NANBOX") != nullptr ? 1 : 0;
+        const int nbi = std::getenv("PYADAMAS_NANBOX_INT_TAG") != nullptr ? 1 : 0;
         // 运行时换了分配器调试版（PYADAMAS_CANARY/GUARD）时，同一份源码
         // 会链接出不同行为的目标程序；模块对象本身与运行时变体无关，但
         // 把调试版摘要也并进工具链指纹更保守（换回默认时命中缓存也安全）。
         unsigned long long dbg = 0;
         if (debug_alloc_runtime_enabled())
             dbg = static_cast<unsigned long long>(file_digest(PYADAMAS_RT_DEBUG_OBJ));
-        return pa_format("exe:{:016x}|rt:{:016x}|dbg:{:016x}|fmt:{}|abi:{}|nb:{}",
+        return pa_format("exe:{:016x}|rt:{:016x}|dbg:{:016x}|fmt:{}|abi:{}|nb:{}|nbi:{}",
                            static_cast<unsigned long long>(file_digest("/proc/self/exe")),
                            static_cast<unsigned long long>(file_digest(PYADAMAS_RT_OBJ)),
                            dbg, pyadamas::kModuleFormatVersion,
-                           pyadamas::kModuleAbiVersion, nb);
+                           pyadamas::kModuleAbiVersion, nb, nbi);
     }();
     return id;
 }

@@ -295,6 +295,8 @@ void emit_rethrow_from_slots(int ts, int msgs);
     bool want_f64_ret_ = false;
     // 0.917：NaN-boxing 模式（PYADAMAS_NANBOX），unknown 域生产者走编码器。
     bool nanbox_ = nanbox_mode_enabled();
+    // 0.931：只有显式开 INT_TAG 才改 int 表示；否则 nanbox 模式=legacy 表示。
+    bool nanbox_int_tag_ = nanbox_int_tag_enabled();
     TypePtr assign_target_float_ty(Expr& target);
     void lower_with(With& w);
     void lower_with_item(With& w, size_t idx);

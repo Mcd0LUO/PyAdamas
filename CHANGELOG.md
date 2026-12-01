@@ -9,6 +9,15 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.931] - 2026-12-01
+
+> **NaN-boxing 2b 收尾：nanbox 默认表示=legacy（与默认路径对齐 640/7），int-tag 路线移到
+> `PYADAMAS_NANBOX_INT_TAG=1` 实验开关；修复 codegen 悬空 if（默认模式字符串字面量被吞）。**
+>
+> - 默认 nanbox 模式保留幂等基础设施（encode/decode、print_prep、isinstance 值推断），不切换表示；
+> - 实验 int-tag 模式仍可运行；None/bool 编码与 tag 通道统一留作阶段 3 前置；
+> - nanbox 默认模式全量 640 ran ok / 7 既有失败（与默认一致）；默认路径 checkall --quick 全 PASS。
+
 ## [0.930] - 2026-12-01
 
 > **NaN-boxing 2b：nanbox 不再覆盖显式 type-tags 用例；331_type_tags_rc/397_big_unknown 恢复，
