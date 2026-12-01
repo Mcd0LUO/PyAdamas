@@ -9,6 +9,14 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.943] - 2026-12-01
+
+> **int-tag 实验里程碑：`coerce(unknown→int)` 改宽松解码（只 untag、其它透传），
+> 套件 638→640/647 —— 与默认路径完全对齐（同 7 个既有失败）。**
+>
+> - 新增 `pa_nanbox_int_lenient` + `RtFn::AnyIntLenient`；严格 `pa_any_to_i64` 留给 `int()`；
+> - 122_gen_throw、206_list_store_kind 恢复；默认路径 checkall --quick 全 PASS。
+
 ## [0.942] - 2026-12-01
 
 > **int-tag 实验：`yield` 表达式（send 值）在静态 int/bool 时先 untag；128 恢复，套件 638/647。**

@@ -250,7 +250,9 @@ VReg Lowerer::coerce(VReg v, TypePtr from, TypePtr to) {
     // 裸字直接当下标/计数会得到巨大值）。
     if (nanbox_int_tag_ && from->kind == TyKind::Unknown &&
         (is_int_kind(to->kind) || to->kind == TyKind::Bool)) {
-        VReg d = call_runtime(RtFn::AnyToI64, t_int(), {v});
+        // 0.943：宽松解码（只去 tag，其它透传），与 legacy 直通语义一致；
+        // 严格 pa_any_to_i64 会把静态推断成 int 的 unknown 值（实为 str）报 TypeError。
+        VReg d = call_runtime(RtFn::AnyIntLenient, t_int(), {v});
         return convert_to(d, t_int(), to);
     }
     if (nanbox_int_tag_ && to->kind == TyKind::Unknown && from->kind != TyKind::Unknown) {

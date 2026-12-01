@@ -610,6 +610,7 @@ enum class RtFn : uint16_t {
     AnyNoneEncode,         // (i64) -> i64  int-tag：None 立即数
     AnyBoolEncode,         // (i64) -> i64  int-tag：False/True 立即数
     AnyIsNone,             // (i64) -> i64  None（0/立即数/JSONNULL）判定
+    AnyIntLenient,         // (i64) -> i64  tagged int → 裸 int，其它透传
     AnyUntagValue,         // (i64) -> i64  nanbox：tagged int 去 tag，其它原样
     AnyEncodeInt,          // (i64) -> i64  unknown 编码：nanbox 模式打 int tag
     AnyEncodeF64,          // (f64) -> i64  unknown 编码：nanbox 模式给裸 double 位模式

@@ -577,3 +577,20 @@ unknown 字；send 值可能带 int tag，赋值后按 int 使用就是 tagged �
 122（生成器异常/close 语义）、206（typecheck 静态 list[str] 与运行期原地追加 int 的表示不一致）。
 
 **默认路径**：`checkall --quick` 全 PASS（首次 avx512_vect 因 perf 噪声误报，复跑通过）。
+
+### 0.943 int-tag 实验：unknown→int 宽松解码 → 与默认路径完全对齐（640/7）
+
+**根因**：0.922 起 `coerce(unknown→int)` 走严格的 `pa_any_to_i64`（会做类型检查）。但 PyAdamas
+既有代码里有大量「静态推断成 int、运行期实为别的值」的路径（206：`app(l: list[object], v)` 的
+`v` 被后续调用推断成 int，`app(x3, "s")` 在 legacy 下直通不报错），严格解码直接抛
+`TypeError: int() argument must be a number, not str`。
+
+**修复**：新增 `pa_nanbox_int_lenient`（只把 tagged int 去 tag，其它值原样透传），`coerce` 的
+unknown→int/bool 分支改用它；严格 `pa_any_to_i64` 仍保留给 `int(x)` 等显式内置转换。
+这既保住 int-tag 的解码收益，又完全复刻 legacy「裸机器字直通」语义。
+
+**效果（里程碑）**：int-tag 实验套件 **638 → 640/647**，剩余 7 个差异与**默认路径完全相同的既有失败**
+（361/363/364/487/488/503/521）——**int-tag 实验模式与默认路径达成完全对齐**。
+122_gen_throw、206_list_store_kind 恢复。
+
+**默认路径**：`checkall --quick` 全 PASS（宽松解码只在 `PYADAMAS_NANBOX_INT_TAG` 下发射）。

@@ -642,6 +642,7 @@ inline const char* rt_name(RtFn f) {
         case RtFn::AnyNoneEncode: return "pa_nanbox_encode_none";
         case RtFn::AnyBoolEncode: return "pa_nanbox_encode_bool";
         case RtFn::AnyIsNone: return "pa_any_is_none";
+        case RtFn::AnyIntLenient: return "pa_nanbox_int_lenient";
         case RtFn::AnyUntagValue: return "pa_nanbox_untag_value";
         case RtFn::AnyEncodeInt: return "pa_any_encode_int";
         case RtFn::AnyEncodeF64: return "pa_any_encode_f64";

@@ -1033,6 +1033,7 @@ int64_t pa_nanbox_untag_value(int64_t v);
 int64_t pa_nanbox_encode_none(int64_t unused);
 int64_t pa_nanbox_encode_bool(int64_t b);
 int64_t pa_any_is_none(int64_t v);
+int64_t pa_nanbox_int_lenient(int64_t v);
 int64_t pa_any_encode_f64(double v);
 int64_t pa_any_encode_heap(void* p);
 int64_t pa_nanbox_tagged_ptr(void* p);

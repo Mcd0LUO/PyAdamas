@@ -234,6 +234,13 @@ int64_t pa_nanbox_encode_bool(int64_t b) {
     if (!(pa_nanbox_int_tag && pa_nanbox_imm)) return b ? 1 : 0;
     return b ? PA_NANBOX_TRUE_WORD : PA_NANBOX_FALSE_WORD;
 }
+/* 0.943：unknown→int 的**宽松**解码：只把 tagged int 去 tag，其它值原样透传
+   （与 legacy 的「裸机器字直通」语义一致）。用于静态推断把 unknown 当 int 的
+   既有代码路径（206：app(l, "s") 的 v 参数被推断成 int，legacy 直通不报错）。 */
+int64_t pa_nanbox_int_lenient(int64_t v) {
+    if (pa_nanbox_int_tag && pa_nanbox_is_int(v)) return pa_nanbox_untag_int(v);
+    return v;
+}
 int64_t pa_any_is_none(int64_t v) {
     if (v == 0) return 1;
     if (pa_nanbox_is_imm(v)) return pa_nanbox_imm_payload(v) == 0 ? 1 : 0;

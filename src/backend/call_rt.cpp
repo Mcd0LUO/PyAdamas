@@ -319,6 +319,7 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
         case RtFn::AnyNoneEncode:
         case RtFn::AnyBoolEncode:
         case RtFn::AnyIsNone:
+        case RtFn::AnyIntLenient:
         case RtFn::AnyUntagValue:
         case RtFn::AnyEncodeInt:
         case RtFn::AnyEncodeHeap:
