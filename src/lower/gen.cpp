@@ -58,7 +58,13 @@ VReg Lowerer::lower_yield(Expr& y) {
     auto& yn = static_cast<Yield&>(y);
     VReg v = yn.value ? expr(*yn.value) : const_none();
     TypePtr vt = yn.value ? tc_.type_of(yn.value.get()) : t_none();
-    return emit_yield(v, vt);
+    VReg sent = emit_yield(v, vt);
+    // 0.942（int-tag）：yield 表达式静态类型被 Generator[Y, S, R] 收窄成 int 时，
+    // GenSent 返回的是 unknown 字（send 值可能带 int tag），先归一。
+    TypePtr yt = tc_.type_of(&y);
+    if (nanbox_int_tag_ && yt && (is_int_kind(yt->kind) || yt->kind == TyKind::Bool))
+        sent = call_runtime(RtFn::AnyUntagValue, yt, {sent});
+    return sent;
 }
 
 // close 通过重放 finally 体来清理；体里还有挂起点时 CPython 会报

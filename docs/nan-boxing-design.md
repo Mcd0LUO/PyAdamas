@@ -563,3 +563,17 @@ int-tag 特有剩 **12**：122/128/206/328/329/330/331/334/372/66/dyn_attr/isins
 int-tag 特有只剩 **3 个**：122/128/206（async 生成器帧 / 类型检查-运行时表示不一致）。
 
 **默认路径**：`checkall --quick` 全 PASS；nanbox 默认模式不受影响（门控只在 int-tag 下生效）。
+
+### 0.942 int-tag 实验：`yield` 表达式（send 值）归一（638/647）
+
+**根因**：`Generator[Y, S, R]` 把 `x = yield ...` 的 x 静态类型收窄成 int，但 `GenSent` 返回的是
+unknown 字；send 值可能带 int tag，赋值后按 int 使用就是 tagged 裸算（128 的 15 → -3940…169）。
+
+**修复**：`lower_yield` 在 yield 表达式静态类型是 int/bool 时，把 `GenSent` 结果先
+`pa_nanbox_untag_value`（仅 int-tag 模式，默认 IR 不变）。
+
+**效果**：int-tag 实验套件 **637 → 638/647**；`128_send_type` 恢复。
+剩余 9 个差异：**7 个默认既有失败**（361/363/364/487/488/503/521）+ **2 个 int-tag 特有**：
+122（生成器异常/close 语义）、206（typecheck 静态 list[str] 与运行期原地追加 int 的表示不一致）。
+
+**默认路径**：`checkall --quick` 全 PASS（首次 avx512_vect 因 perf 噪声误报，复跑通过）。

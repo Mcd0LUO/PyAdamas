@@ -9,6 +9,12 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.942] - 2026-12-01
+
+> **int-tag 实验：`yield` 表达式（send 值）在静态 int/bool 时先 untag；128 恢复，套件 638/647。**
+>
+> - `lower/gen.cpp` 仅 int-tag 模式生效；默认路径 checkall --quick 全 PASS。
+
 ## [0.941] - 2026-12-01
 
 > **int-tag 实验：允许 tag 通道共存 + typed 打印/字符串化归一 tagged int；
