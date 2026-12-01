@@ -683,3 +683,20 @@ u3 +47.1%→+46.3% —— 收益很小。
 
 **结论不变**：int-tag 维持 opt-in；后续若要继续提性能，应先做阶段 3 的 float-raw 设计，而不是继续
 在整数边界上打补丁。
+
+### 0.947 int-tag 优化：动态 float 结果原地复用输入盒
+
+**做法**：无 tag 通道路径（默认 / int-tag 实验）在 `pa_any_arith_raw` 的浮点结果分支加
+`any_reuse_float_box_untagged`：若某个输入操作数是 `CPYFLOAT` 盒且 `rc == 1`（只被当前槽
+持有），原地改写它的 payload 并 `rc = 2` 复用，省一次 `rc_alloc` + `rc_dec`。判定与 tag 通道的
+`any_reuse_float_box` 同口径（统计模式/GC 清扫期禁用）。
+
+**效果（int-tag vs legacy）**：u3_unknown_arith +46.3%→+43.5%、u2 +1.8%→−0.7%、
+u4 +27.8%→+28.2%、u5 +76.8%→+77.5%、u1 −9.9%→−11.8%。
+
+**限制**：累计循环里旧值常被临时栈/缓存多持有一个引用（`rc != 1`），复用命中率有限，
+所以收益只有 2~3 个百分点。真正消掉浮点盒开销需要**阶段 3 float-raw**：unknown 域 float 直接
+存裸 double 位模式——这要求同时把**全部堆指针与全部 int 都打 tag**（否则裸 double 与裸 int/指针
+无法区分），属于跨 runtime/lowering/GC-RC/JSON-CPY 桥的统一表示切换，不适合作为局部补丁。
+
+**验证**：int-tag 套件 **640/647**、`checkall --quick` 全 PASS。

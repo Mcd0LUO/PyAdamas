@@ -608,6 +608,8 @@ static int64_t pa_nanbox_encode_any_result(int64_t r) {
     return pa_any_encode_int(r);
 }
 
+static int64_t any_reuse_float_box_untagged(int64_t v, double d);
+
 static int64_t pa_any_arith_raw(int64_t op, int64_t a, int64_t b, int64_t desc_a, int64_t desc_b) {
     AnyVal x, y;
     any_decode_typed(a, desc_a, &x);
@@ -643,22 +645,37 @@ static int64_t pa_any_arith_raw(int64_t op, int64_t a, int64_t b, int64_t desc_a
 
     double da = x.kind == ANY_FLOAT ? x.f : (double)x.i;
     double db = y.kind == ANY_FLOAT ? y.f : (double)y.i;
+    double r;
     switch (op) {
-        case PA_ANY_ADD: return any_float_box(da + db);
-        case PA_ANY_SUB: return any_float_box(da - db);
-        case PA_ANY_MUL: return any_float_box(da * db);
+        case PA_ANY_ADD: r = da + db; break;
+        case PA_ANY_SUB: r = da - db; break;
+        case PA_ANY_MUL: r = da * db; break;
         case PA_ANY_DIV:
             if (db == 0.0) pa_raise_c("ZeroDivisionError", "float division by zero");
-            return any_float_box(da / db);
+            r = da / db;
+            break;
         case PA_ANY_FLOORDIV:
             if (db == 0.0) pa_raise_c("ZeroDivisionError", "float floor division by zero");
-            return any_float_box(any_floor_div_d(da, db));
+            r = any_floor_div_d(da, db);
+            break;
         case PA_ANY_MOD:
             if (db == 0.0) pa_raise_c("ZeroDivisionError", "float modulo");
-            return any_float_box(any_mod_d(da, db));
-        default: break;
+            r = any_mod_d(da, db);
+            break;
+        default:
+            return 0;
     }
-    return 0;
+    /* 0.947：输入盒可原地复用（累计型算术每轮省一次分配/释放）。 */
+    {
+
+        int64_t reused = any_reuse_float_box_untagged(a, r);
+
+        if (!reused) reused = any_reuse_float_box_untagged(b, r);
+
+        if (reused) return reused;
+
+    }
+    return any_float_box(r);
 }
 
 int64_t pa_any_arith(int64_t op, int64_t a, int64_t b, int64_t desc_a, int64_t desc_b) {
@@ -899,6 +916,18 @@ int64_t pa_any_load_tag(int64_t v) {
    可安全解引用）、盒 rc==1（唯一持有者就是那个槽；常量缓存盒/列表共享盒
    rc>=2 一律不复用）→ 原位写新 double，返回同指针并 rc++（调用方拿独立
    一份，槽的那份不动）。引用计数证明见设计 §4。 */
+/* 0.947：无 tag 通道（默认/int-tag 实验）的动态 float 结果复用输入盒：
+   累计型 `acc = acc + x` 每轮新建一个盒，而旧 acc 盒的 rc 恰为 1（只有槽），
+   原地改写它即可，省一次 rc_alloc + rc_dec。判定与 tag 通道的 any_reuse_float_box 同口径。 */
+static int64_t any_reuse_float_box_untagged(int64_t v, double d) {
+    if (pa_rc_stats_on_fast || gc_sweeping) return 0;
+    if (!pa_unknown_is_heap(v)) return 0;
+    PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)((uint64_t)v - (uint64_t)PYADAMAS_RC_HDR);
+    if (h->kind != PYADAMAS_RC_CPYFLOAT || h->rc != 1) return 0;
+    memcpy((void*)(uintptr_t)v, &d, sizeof d);
+    h->rc = 2; /* 槽的 1 + 产生者的 1 */
+    return v;
+}
 static int64_t any_reuse_float_box(int64_t v, int64_t tag, double d, int64_t reuse_ok) {
     if (!reuse_ok || tag != PA_TAG_FBOX) return 0;
     if (pa_rc_stats_on_fast || gc_sweeping) return 0;
