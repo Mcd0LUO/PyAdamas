@@ -499,3 +499,18 @@ lowering 的通用尾部直接发 `IrOp::Bin`（机器字加），RHS 的 tagged
 `206_list_store_kind`、`538_copy_accept`、`140_stdlib_batch` 仍差（各自独立根因）。
 
 **默认路径**：`checkall --quick` 全 PASS（suite 199-0、difftest 137-0、check_size/win64/avx512/mn_skeleton）。
+
+### 0.938 int-tag 实验：容器 repr（CPython 桥打印路径）的 tagged 归一（627/636）
+
+**根因**：`print([1, [2,3]])` 这类 unknown 容器走 `pa_print_cpy_value → cpy_repr`，其中 unknown
+标量直接 `cb_i64(v)` 打裸字；int-tag 模式下元素是 tagged int（或 None/bool 立即数），于是
+`[1, [2,3]]` 打成 `[-1970324836974591, [2, 3]]`（538_copy_accept 等）。
+
+**修复**：`cpy_repr` 入口先归一——tagged int → 裸 int；立即数 None/True/False 分别打
+`None`/`True`/`False`（动态容器 repr 与 CPython 口径一致）。
+
+**效果**：int-tag 实验套件 **625 → 627/636**；`538_copy_accept` 等恢复。
+剩余 20：type_tags 族 4、stdlib/tarfile/pprint 7、async/gen 3、容器 1（206）、66_genexpr、
+dyn_attr、isinstance_dynamic、487/488/521 等。
+
+**默认路径**：`checkall --quick` 全 PASS。

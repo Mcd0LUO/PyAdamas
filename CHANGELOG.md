@@ -9,6 +9,14 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.938] - 2026-12-01
+
+> **int-tag 实验：`cpy_repr` 的 unknown 标量先归一 tagged int 与 None/bool 立即数；
+> int-tag 套件 625→627/636（538_copy_accept 等恢复）。**
+>
+> - 容器 repr 走 CPython 桥打印路径时不再打裸 tagged 字；
+> - 默认路径 checkall --quick 全 PASS。
+
 ## [0.937] - 2026-12-01
 
 > **int-tag 实验：增量赋值走动态算术/目标类型归一，修 `s += unknown` 的 tagged 裸加；int-tag 625/636。**

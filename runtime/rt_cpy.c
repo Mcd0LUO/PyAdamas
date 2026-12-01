@@ -1095,6 +1095,13 @@ int64_t pa_cpy_call(PyAdamasStr* module, PyAdamasStr* attr, PyAdamasList* args,
 /* ── unknown 打印扩展（float 盒 / list / dict 的 repr）──────────── */
 
 static void cpy_repr(CpyBuf* b, int64_t v) {
+    /* 0.938：int-tag 实验模式：unknown 标量先归一（tagged int / None/bool 立即数）。 */
+    if (pa_nanbox_is_int(v)) v = pa_nanbox_untag_int(v);
+    else if (pa_nanbox_is_imm(v)) {
+        const int64_t p = pa_nanbox_imm_payload(v);
+        cb_cstr(b, p == 0 ? "None" : (p == 2 ? "True" : "False"));
+        return;
+    }
     if (!pa_unknown_is_heap(v)) {
         cb_i64(b, v);
         return;
