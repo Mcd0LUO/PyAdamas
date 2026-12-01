@@ -503,6 +503,8 @@
         void gen_rt_none(const Inst& in);
         void gen_rt_args_n(const Inst& in, int n);
         void gen_rt_i1(const Inst& in);
+        // int-tag 实验模式的热点边界内联（unknown↔int/堆 编码解码）。
+        bool gen_nanbox_inline(const Inst& in, RtFn fn);
         void gen_rt_i2(const Inst& in);
         void gen_rt_i3(const Inst& in);
         void gen_rt_i4(const Inst& in);

@@ -188,6 +188,8 @@ void AsmGen::gen_call_rt(const Inst& in) {
         // gen_rc_inline（那边是「实参装填」专门文件，本来就集中放这类
         // 逐指令发射）。返回 true 表示已发完，外层不再补 call。
         if (gen_rc_inline(in, fn)) return;
+        // int-tag 实验：unknown↔int/堆 边界的行内化（慢路径落回运行时）。
+        if (gen_nanbox_inline(in, fn)) return;
         // ── P3：门控内拦截旧 Any 算术/比较/一元负，改发 tag 版 ────────
         // tag 从平行 tag 区/静态类型装填；双字返回 {rax=payload,rdx=tag}。
         // 门控关（含 26 个热基准）不进这里，逐字旧路径。

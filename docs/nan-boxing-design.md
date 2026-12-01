@@ -634,3 +634,33 @@ unknown→int/bool 分支改用它；严格 `pa_any_to_i64` 仍保留给 `int(x)
 - **决策**：int-tag 维持 **opt-in 实验模式**（`PYADAMAS_NANBOX=1 PYADAMAS_NANBOX_INT_TAG=1`），
   默认路径保持 legacy。0.914–0.943 的编解码基础设施、全量对齐验证与设计文档保留，作为
   阶段 3 的起点。
+
+### 0.945 int-tag 优化：unknown↔int/堆 边界行内化
+
+**做法**：把 int-tag 模式下三个高频边界入口从「call 运行时」改成行内指令序列，慢路径仍落回
+原函数（语义逐条对齐）：
+
+- `AnyEncodeHeap` → 恒等（堆指针在 unknown 域就是裸指针，纯 mov）；
+- `AnyUntagValue` / `AnyIntLenient` → `shrq $48` 比较 `0xFFF9` + `shlq/sarq $16` 符号扩展；
+- `AnyEncodeInt` → 0 保持 0、开关检查、**负数与 <2^44 的正数**走快路径直接打 tag（这
+  两类值域不可能是指针），其它（含堆指针/超 48 位）落回 `pa_any_encode_int`。
+  第一版快路径对「数值上落在 48 位内的高位指针」误打 tag（206/122 把字符串指针打成数字），
+  改用上述值域门槛后全量对齐。
+
+**效果（int-tag，legacy 为基线）**：
+
+| 用例 | 优化前 | 优化后 |
+| --- | --- | --- |
+| u1_hetero_list | −5.4% | **−12.1%** |
+| u2_hetero_dict | +5.0% | +2.5% |
+| u3_unknown_arith | +47.1% | +47.1%（热点在 pa_any_arith 内部，非边界调用） |
+| u4_call_tag | +30.5% | +28.8% |
+| u5_dict_multiuse | +92.0% | +79.8% |
+| queue_sim | +49.6% | **+35.5%** |
+| 其余 realistic | +0% ~ +4% | −0.2% ~ +2.6% |
+
+**结论**：行内化把边界调用开销削掉一半以上（u1、queue_sim 明显），但 int-tag 仍是净负；
+剩余热点在 `pa_any_arith` 的 tag 解算与 dict/RC 路径，属表示层固有成本。**维持 opt-in**，
+默认路径保持 legacy；行内化代码保留（仅在 int-tag 模式发射，默认产物逐字节不变）。
+
+**验证**：int-tag 套件 **640/647**（与默认同 7 个既有失败）；`checkall --quick` 全 PASS。
