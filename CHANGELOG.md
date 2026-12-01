@@ -9,6 +9,15 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.944] - 2026-12-01
+
+> **int-tag 阶段性收益评估：nanbox 默认模式零开销（产物逐字节相同）；int-tag 实验在 Any 密集
+> 负载上净负收益（+5%~+92%），维持 opt-in，默认路径保持 legacy。**
+>
+> - 口径：taskset 绑核 + min-of-15 + 独立缓存；bench/unknown 与 bench/realistic 数据见
+>   `docs/nan-boxing-design.md`；
+> - 结论：收益需等阶段 3（float-raw、删 CPYFLOAT/TLS）兑现，当前不设默认。
+
 ## [0.943] - 2026-12-01
 
 > **int-tag 实验里程碑：`coerce(unknown→int)` 改宽松解码（只 untag、其它透传），

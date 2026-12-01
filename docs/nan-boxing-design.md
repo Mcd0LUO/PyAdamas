@@ -594,3 +594,43 @@ unknown→int/bool 分支改用它；严格 `pa_any_to_i64` 仍保留给 `int(x)
 122_gen_throw、206_list_store_kind 恢复。
 
 **默认路径**：`checkall --quick` 全 PASS（宽松解码只在 `PYADAMAS_NANBOX_INT_TAG` 下发射）。
+
+### 0.944 int-tag 阶段性收益评估（2026-12-01）
+
+**口径**：`taskset -c 24` 绑核；每模式 15 轮、每轮连跑 3 次取最小值再取 min；`-O2`、
+每种模式独立 `PYADAMAS_CACHE_DIR`；对照二进制用同源重建。
+**基线校验**：legacy 与 `PYADAMAS_NANBOX=1` 的同一程序产物**逐字节相同**（`cmp` 通过），
+因此 nanbox 默认模式的所有差异都是测量噪声（实测 ±3%）。
+
+**bench/unknown（Any 路径专测）**：
+
+| 用例 | legacy | nanbox | int-tag |
+| --- | --- | --- | --- |
+| u1_hetero_list | 60.0 ms | +0.3% | **-5.4%** |
+| u2_hetero_dict | 138.0 ms | -0.2% | +5.0% |
+| u3_unknown_arith | 37.7 ms | -0.5% | **+47.1%** |
+| u4_call_tag | 59.9 ms | -1.2% | **+30.5%** |
+| u5_dict_multiuse | 74.6 ms | +3.0% | **+92.0%** |
+
+**bench/realistic（9 轮取 min）**：
+
+| 用例 | legacy | nanbox | int-tag |
+| --- | --- | --- | --- |
+| dict_wordfreq | 243 ms | +4.5% | +0.4% |
+| obj_dispatch | 354 ms | -2.9% | -1.2% |
+| queue_sim | 206 ms | +1.4% | **+49.6%** |
+| rec_memo | 248 ms | -0.9% | +3.0% |
+| sort_struct | 372 ms | +2.9% | +3.6% |
+| str_build | 142 ms | +1.0% | +2.8% |
+
+**结论**：
+
+- nanbox 默认模式（legacy 表示 + 幂等编解码基础设施）**零开销**，产物与默认路径逐字节相同；
+- int-tag 实验在 Any 密集负载上为**净负收益**（+5% ~ +92%），`perf` 显示热点在生成代码里的
+  unknown↔int 边界调用（`pa_nanbox_int_lenient`/`pa_any_encode_int`）；
+- 根本原因：legacy 的「裸字直通」是零成本，而 int-tag 在每个 unknown↔int 边界都要付一次
+  调用/分支；int-tag 设计的收益本来要靠**阶段 3**（float-raw、删除 CPYFLOAT 盒与 TLS 协议）
+  才能兑现，当前阶段尚未走到；
+- **决策**：int-tag 维持 **opt-in 实验模式**（`PYADAMAS_NANBOX=1 PYADAMAS_NANBOX_INT_TAG=1`），
+  默认路径保持 legacy。0.914–0.943 的编解码基础设施、全量对齐验证与设计文档保留，作为
+  阶段 3 的起点。
