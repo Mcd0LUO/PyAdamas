@@ -228,6 +228,9 @@ int64_t pa_nanbox_untag_value(int64_t v) {
 int64_t pa_any_encode_int(int64_t v) {
     if (!pa_nanbox_on || !pa_nanbox_int_tag) return v;
     if (v == 0) return 0;  /* None/0 保持 0：`x is None` 等快路径不变 */
+    /* 0.933：静态类型是 int 但运行期可能是 big/指针（`10 ** 20` 经 int 静态流），
+       堆值不能打 int tag，原样返回。 */
+    if (pa_unknown_is_heap_slow(v)) return v;
     if (v >= -(1LL << 47) && v < (1LL << 47))
         return (int64_t)((PA_NANBOX_INT_TAG << 48) | ((uint64_t)v & PA_NANBOX_PAYLOAD_MASK));
     /* 超 48 位：装箱成 big（ANY_BIG 解码路径可还原 int 值）。 */

@@ -9,6 +9,14 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.933] - 2026-12-01
+
+> **int-tag 实验：`pa_any_encode_int` 对堆值（big 经 int 静态流）不打 tag；big_in 根因缩到
+> list[int]-静态+big-运行期指针的容器转换路径。**
+>
+> - encode_int 前先 is_heap 探测，堆值原样返回；
+> - 默认路径 checkall --quick 全 PASS；int-tag 套件仍 620/636。
+
 ## [0.932] - 2026-12-01
 
 > **int-tag 实验：unknown 域等式对 tagged/裸 int 归一（`contains(nums, -1)` 修复）；big 成员比较待查。**

@@ -419,3 +419,12 @@ nanbox 基础设施可用且不回归，本轮把表示拆成两种模式：
 elem_kind 判定），以及 int-tag 实验模式的其余 26 个差异（与 legacy 对齐后属于表示层未统一的部分）。
 
 **默认路径**：不受影响（`pa_nanbox_int_tag` 默认 0，分支不进入）；`checkall --quick` 全 PASS。
+
+### 0.933 int-tag 实验：encode_int 不 tag 堆值（big 经 int 静态流）
+
+- `pa_any_encode_int` 在对值打 int tag 前先 `pa_unknown_is_heap_slow(v)`：静态类型是 int 的表达式
+  运行期可能是 big 对象（`10 ** 20` 经 `int` 静态流），堆值必须原样保留，不能打 int tag。
+- 现象：`bigs = [10 ** 20, 1]` 里 big 元素在 int-tag 模式下被当 tagged int，`in` 比较/打印出现
+  「big 低位当整数」（7766279631452241920）与 `big_in 0`。
+- 仍剩：`big_in` 仍未完全恢复（根因进一步缩到「list[int] 静态类型 + 运行期 big 指针」的容器
+  元素转换路径），int-tag 套件仍 620/636；默认路径 checkall --quick 全 PASS。
