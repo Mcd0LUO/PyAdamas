@@ -9,6 +9,15 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.930] - 2026-12-01
+
+> **NaN-boxing 2b：nanbox 不再覆盖显式 type-tags 用例；331_type_tags_rc/397_big_unknown 恢复，
+> nanbox 620→621/636。**
+>
+> - build.cpp/codegen.cpp：显式 PYADAMAS_TYPE_TAGS=1 时 nanbox 放行 tag ABI；
+> - 328/329/330 剩余差异根因：object 形参的 tag 侧信道只带 UNK，运行期无法区分 None/False/0；
+> - 默认路径：checkall --quick 全 PASS（suite 199-0、difftest 137-0）。
+
 ## [0.929] - 2026-12-01
 
 > **NaN-boxing 2b：tags 关闭时 isinstance 用运行期值推断（tagged int/CPYFLOAT/堆 kind），

@@ -863,7 +863,9 @@ bool prepare_program(Program& p, bool emit_objects, bool entry_ir) {
         p.lang_gaps = true;
         if (!nanbox_mode || nanbox_tags) p.type_tags = true;  // P4 的 CLASS tag 是 dataclass 展开的表示基础
     }
-    if (nanbox_mode && !nanbox_tags) p.type_tags = false;
+    // 0.930：尊重显式 PYADAMAS_TYPE_TAGS=1（`# pyadamas: type-tags` 用例）；
+    // 只有「非显式」时 nanbox 才强制关 tag ABI。
+    if (nanbox_mode && !nanbox_tags && !p.type_tags) p.type_tags = false;
     else if (program_wants_type_tags(p)) p.type_tags = true;
     // 动态 big 模式下的 unknown 探针（AnyBigBinary/AnyInvert 与 key_kind 9）
     // 都靠堆注册表确认「这个机器字确实是堆对象」。任一模块需要就整程序建表：

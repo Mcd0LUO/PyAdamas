@@ -372,3 +372,12 @@ legacy 解码，语义不变。
 **效果**：`397_big_unknown`、`isinstance_neg_branch` 恢复（tags 关闭下 `isinstance(v, int)` 对 big 返回 True，
 `isinstance(o, str/int/float)` 动态判定正确）；nanbox 全量 **618 → 620/636**（27 个 OUTPUT DIFF）。
 `328_type_tags_*`（显式要求 type-tags 的用例）与 `isinstance_dynamic` 首行仍差异，留待 tag 通道统一。
+
+### 0.930 阶段 2b：尊重显式 type-tags 用例 + 剩余清单（621/636）
+
+- `build.cpp`：nanbox 模式不再覆盖显式 `PYADAMAS_TYPE_TAGS=1`（`# pyadamas: type-tags` 用例），
+  只对未显式打开 tag 的程序强制关闭；`codegen.cpp` 的 `tags_enabled` 门控同步放行 type_tags。
+- 效果：`331_type_tags_rc`、`397_big_unknown` 恢复；nanbox 全量 **620 → 621/636**。
+- 仍失败：`328/329/330`（unknown 形参的 None/bool 没有 tag：调用点按 object 传参时 tag 侧信道
+  只带「静态 object=UNK」，运行期只能从值本身推断，None/False 与 0 不可分）、`isinstance_dynamic`
+  首行同类、`489_unknown_kind_eq` 的 big 成员比较、以及 stdlib/json/RC/async 族。
