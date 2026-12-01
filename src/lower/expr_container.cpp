@@ -128,7 +128,10 @@ VReg Lowerer::lower_subscript(Subscript& s) {
     if (ot && ot->kind == TyKind::Dict) {
         TypePtr kt = ot->sub.empty() ? t_unknown() : ot->sub[0];
         idx = coerce(idx, tc_.type_of(s.slice.get()), kt);
-        return call_runtime(RtFn::DictGet, ty, {obj, idx});
+        VReg dv = call_runtime(RtFn::DictGet, ty, {obj, idx});
+        if (nanbox_int_tag_ && ty && (is_int_kind(ty->kind) || ty->kind == TyKind::Bool))
+            dv = call_runtime(RtFn::AnyUntagValue, ty, {dv});
+        return dv;
     }
     if (ot && ot->kind == TyKind::Set) {
         err(s.line, s.col, "set is not subscriptable");
@@ -240,6 +243,10 @@ VReg Lowerer::lower_subscript(Subscript& s) {
         r = def_heap(ty, std::move(in));
     else
         r = def(ty, std::move(in));
+    // 0.939（int-tag）：静态元素类型是 int/bool 时，容器里可能存着 tagged 字
+    // （容器曾是 list[unknown] 被无类型参数重解释），读出来先归一成裸 int。
+    if (nanbox_int_tag_ && ty && (is_int_kind(ty->kind) || ty->kind == TyKind::Bool))
+        r = call_runtime(RtFn::AnyUntagValue, ty, {r});
     if (bounds_hit) bounds_hit->patches.push_back({st_->blk, r});
     return r;
 }
@@ -254,7 +261,10 @@ VReg Lowerer::seq_elem_at(VReg seq, TypePtr seq_ty, int64_t idx) {
     in.op = IrOp::IndexLoadUnchecked;
     in.a = seq;
     in.b = const_int(idx);
-    return def(et, std::move(in));
+    VReg r = def(et, std::move(in));
+    if (nanbox_int_tag_ && et && (is_int_kind(et->kind) || et->kind == TyKind::Bool))
+        r = call_runtime(RtFn::AnyUntagValue, et, {r});
+    return r;
 }
 
 // 用已经降级好的 vreg 构造 tuple/list（lower_list_like 的 vreg 版本）。

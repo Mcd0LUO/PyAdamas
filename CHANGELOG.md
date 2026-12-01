@@ -9,6 +9,14 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.939] - 2026-12-01
+
+> **int-tag 实验：list/tuple/dict 的 int/bool 元素读出先归一 tagged 字（140 恢复）；
+> int-tag 628/636，其中 7 个为默认既有失败、int-tag 特有剩 12。**
+>
+> - `lower/expr_container.cpp` 三处读取边界（下标/seq_elem_at/DictGet）在 int-tag 下 untag；
+> - 默认路径 checkall --quick 全 PASS。
+
 ## [0.938] - 2026-12-01
 
 > **int-tag 实验：`cpy_repr` 的 unknown 标量先归一 tagged int 与 None/bool 立即数；

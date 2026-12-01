@@ -514,3 +514,21 @@ lowering 的通用尾部直接发 `IrOp::Bin`（机器字加），RHS 的 tagged
 dyn_attr、isinstance_dynamic、487/488/521 等。
 
 **默认路径**：`checkall --quick` 全 PASS。
+
+### 0.939 int-tag 实验：typed 容器读出的 tagged 归一（628/636）
+
+**根因**：`h: list = [...]` 是 `list[unknown]`（元素存 tagged int），随后被传给 `list[int]`
+形参（无类型参数的静态推断/原生签名），callee 按下标读 `list[int]` 直接取裸字 → tagged 泄漏
+（140_stdlib_batch 的 `heapq.heappop` 打出 -1970324836974591）。
+
+**修复**（`lower/expr_container.cpp`，仅 int-tag 模式，默认 IR 不变）：
+
+- 通用下标读取：结果静态类型是 int/bool 时，读出后 `pa_nanbox_untag_value` 归一；
+- `seq_elem_at`（for/元组展开等借用读）同样归一；
+- `dict[K, int]` 的 DictGet 结果同样归一。
+
+**效果**：int-tag 实验套件 **627 → 628/636**；`140_stdlib_batch` 恢复。
+剩余 19 中 **7 个是默认路径既有失败**（361/363/364/487/488/503/521，与 int-tag 无关），
+int-tag 特有剩 **12**：122/128/206/328/329/330/331/334/372/66/dyn_attr/isinstance_dynamic。
+
+**默认路径**：`checkall --quick` 全 PASS。
