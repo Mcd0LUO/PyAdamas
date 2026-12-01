@@ -1420,6 +1420,14 @@ int64_t pa_json_parse(PyAdamasStr* text) {
 static void jb_any_string(JBuf* b, PyAdamasStr* s) { jb_str(b, s); }
 
 static void jb_any_value(JBuf* b, int64_t v, int64_t depth) {
+    /* 0.936：int-tag 实验模式：unknown 域里的 tagged int/立即数先归一。 */
+    if (pa_nanbox_is_int(v)) v = pa_nanbox_untag_int(v);
+    else if (pa_nanbox_is_imm(v)) {
+        const int64_t p = pa_nanbox_imm_payload(v);
+        if (p == 0) { jb_cstr(b, "null"); return; }
+        jb_cstr(b, p == 2 ? "true" : "false");
+        return;
+    }
     if (depth > JSON_DYN_MAX_DEPTH) {
         char msg[96];
         snprintf(msg, sizeof msg, "maximum nesting depth exceeded (%d)",

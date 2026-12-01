@@ -464,3 +464,21 @@ int），而 int-tag 模式的 `pa_any_encode_int` 对超过 48 位的值会**�
 
 **下一步**：成对审计所有 `!v`/`==0` 的 unknown→None 哨兵（optional 守卫、默认参数、dict.get 缺省、
 文件/临时文件协议等），完成后可把 IMM 设为 int-tag 模式默认。
+
+### 0.936 int-tag 实验：JSON/CPython 桥的 tagged int 归一（624/636）
+
+**问题**：int-tag 实验模式下，unknown 域里的 tagged int（0xFFF9…）直接进入 JSON 序列化/CPython
+桥的「unknown 标量」路径，被当裸整数写出：`json.dumps({"n": 3})` → `{"n": -1970324836974589}`，
+`cjson.dumps({"a": 1,...})` 同样；`205_dict_scalar_destroy`、`538_copy_accept` 同类。
+
+**修复**：
+
+- `rt_json.c` 的 `jb_any_value`（动态 JSON 序列化）：先归一 tagged int，立即数 None/True/False
+  分别写 `null`/`true`/`false`；
+- `rt_cpy.c` 的 `cpy_marshal_dyn`（CPython 桥 unknown 实参 marshalling）：同样归一 tagged int/立即数。
+
+**效果**：int-tag 实验套件 **621 → 624/636**；`208_cpy_json`、`517_json_dynamic`、`520_alloc_churn` 恢复。
+剩余 23：type_tags 族 4（328/329/330/331）、stdlib/tarfile/pprint 8、RC/容器 4、async/gen 3、
+140/334/dyn_attr/isinstance_dynamic 等。
+
+**默认路径**：不受影响（tagged int 只存在于 INT_TAG 模式）；`checkall --quick` 全 PASS。
