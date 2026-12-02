@@ -700,3 +700,23 @@ u4 +27.8%→+28.2%、u5 +76.8%→+77.5%、u1 −9.9%→−11.8%。
 无法区分），属于跨 runtime/lowering/GC-RC/JSON-CPY 桥的统一表示切换，不适合作为局部补丁。
 
 **验证**：int-tag 套件 **640/647**、`checkall --quick` 全 PASS。
+
+### 0.948 阶段 3a-1（第一步）：unknown 域的 big 打指针 tag
+
+**目标**：为 float-raw 铺路——「全部 int 打 tag」的第一步。当前 unknown 域的 int 有三种来源：
+小整数（已打 `0xFFF9`）、int64 回绕值的裸字、真正的 big 堆对象（裸指针）。本步把**真正的 big**
+统一成 `0xFFF8 | 指针`，与其它值区分开，decode/比较/打印/json/cpy 全链路都能识别。
+
+**改动**：
+
+- `pa_any_encode_int`：堆值里只对 `BIGINT` 打指针 tag（其它堆值经 int 静态流的 legacy 直通保持原样，
+  206 的 str 直通依赖这一点）；裸 int64（如 `10 ** 20` 经 int64 回绕）保持裸值，静态容器里同类
+  元素就是裸 int64（489 的 `big_in` 归一比较依赖它）；
+- 消费方补 untag：`any_type_from_heap`、`any_unknown_eq`、`pa_truth_unknown`、
+  `unknown_kind_value_eq`、`cpy_repr`/`cpy_marshal_dyn`、`json_classify`（`gc_mark`/RC 早已支持）。
+
+**验证**：int-tag 套件 **640/647**（仅剩 7 个默认既有失败）；`checkall --quick` 全 PASS；
+默认/nanbox 模式不受影响（`pa_nanbox_int_tag` 门控）。
+
+**说明**：这一步本身不提性能，只是把 big 的表示统一；真正的收益要等「指针全打 tag + float 裸
+位模式」完成。剩余工作：全堆指针 tag（GC/探针/容器 hint/桥接层）、float 裸位模式与 0.0/NaN 兜底。

@@ -9,6 +9,14 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.948] - 2026-12-02
+
+> **阶段 3a-1 第一步：unknown 域的真实 big 统一打 0xFFF8 指针 tag，消费方全链路 untag；
+> int-tag 套件 640/647，checkall --quick 全 PASS。**
+>
+> - encode_int 只对 BIGINT 打指针 tag（裸 int64 与其它堆值保持 legacy 直通）；
+> - any_type_from_heap/any_unknown_eq/truth/unknown_kind_value_eq/cpy_repr/json_classify 补 untag。
+
 ## [0.947] - 2026-12-01
 
 > **int-tag 优化：动态 float 结果原地复用输入盒（rc==1 时免一次分配）；u3 +46.3%→+43.5%。**

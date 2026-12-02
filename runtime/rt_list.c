@@ -1701,6 +1701,8 @@ static int unknown_kind_value_eq(int64_t a, int64_t b) {
         }
     }
     if (!pa_unknown_is_heap(a) || !pa_unknown_is_heap(b)) return 0;
+    if (pa_nanbox_is_ptr(a)) a = pa_nanbox_untag_ptr(a);
+    if (pa_nanbox_is_ptr(b)) b = pa_nanbox_untag_ptr(b);
     PyAdamasRc* ha = (PyAdamasRc*)(uintptr_t)((uint64_t)a - (uint64_t)PYADAMAS_RC_HDR);
     PyAdamasRc* hb = (PyAdamasRc*)(uintptr_t)((uint64_t)b - (uint64_t)PYADAMAS_RC_HDR);
     if (ha->kind == PYADAMAS_RC_INSTANCE && hb->kind == PYADAMAS_RC_INSTANCE) {

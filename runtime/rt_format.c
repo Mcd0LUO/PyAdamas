@@ -869,6 +869,7 @@ int64_t pa_truth_unknown(int64_t v) {
     /* 0.935：立即数 None/False/True。 */
     if (pa_nanbox_is_imm(v)) return pa_nanbox_imm_payload(v) == 2 ? 1 : 0;
     if (!pa_unknown_is_heap(v)) return 1; /* 非零标量 */
+    if (pa_nanbox_is_ptr(v)) v = pa_nanbox_untag_ptr(v);
     PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)((uint64_t)v - (uint64_t)PYADAMAS_RC_HDR);
     switch (h->kind) {
         case PYADAMAS_RC_STR: return ((PyAdamasStr*)(uintptr_t)v)->len > 0 ? 1 : 0;

@@ -258,6 +258,7 @@ static void cpy_marshal(CpyBuf* b, int64_t v, const char* d, size_t n);
    （0 按 None 发）；str/bytes 运行期同构（按 str 发）；tuple/list 同构
    （按 list 发）。静态类型已知的实参走描述符路径，没有这些歧义。 */
 static void cpy_marshal_dyn(CpyBuf* b, int64_t v) {
+    if (pa_nanbox_is_ptr(v)) v = pa_nanbox_untag_ptr(v);
     /* 0.936：int-tag 实验模式：tagged int / None/bool 立即数先归一。 */
     if (pa_nanbox_is_int(v)) v = pa_nanbox_untag_int(v);
     else if (pa_nanbox_is_imm(v)) {
@@ -1095,6 +1096,7 @@ int64_t pa_cpy_call(PyAdamasStr* module, PyAdamasStr* attr, PyAdamasList* args,
 /* ── unknown 打印扩展（float 盒 / list / dict 的 repr）──────────── */
 
 static void cpy_repr(CpyBuf* b, int64_t v) {
+    if (pa_nanbox_is_ptr(v)) v = pa_nanbox_untag_ptr(v);
     /* 0.938：int-tag 实验模式：unknown 标量先归一（tagged int / None/bool 立即数）。 */
     if (pa_nanbox_is_int(v)) v = pa_nanbox_untag_int(v);
     else if (pa_nanbox_is_imm(v)) {

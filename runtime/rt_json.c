@@ -1214,6 +1214,7 @@ enum {
 
 static int json_classify(int64_t v) {
     if (!pa_unknown_is_heap(v)) return JC_NONHEAP;
+    if (pa_nanbox_is_ptr(v)) v = pa_nanbox_untag_ptr(v);
     PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)((uint64_t)v - (uint64_t)PYADAMAS_RC_HDR);
     switch (h->kind) {
         case PYADAMAS_RC_JSONNULL: return JC_NULL;

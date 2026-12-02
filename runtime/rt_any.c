@@ -259,12 +259,18 @@ int64_t pa_any_encode_int(int64_t v) {
     if (v == 0) return 0;  /* None/0 保持 0：`x is None` 等快路径不变 */
     /* 0.933：静态类型是 int 但运行期可能是 big/指针（`10 ** 20` 经 int 静态流），
        堆值不能打 int tag，原样返回。 */
-    if (pa_unknown_is_heap_slow(v)) return v;
+    if (pa_unknown_is_heap_slow(v)) {
+        /* 只有 BIGINT 需要打 tag（unknown 域的 int 表示）；其它堆值经 int 静态流
+           的 legacy 直通保持原样（206：str 指针经 int 形参直通）。 */
+        PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)((uint64_t)v - (uint64_t)PYADAMAS_RC_HDR);
+        if (h->kind == PYADAMAS_RC_BIGINT) return pa_nanbox_tagged_ptr((void*)(uintptr_t)v);
+        return v;
+    }
     if (v >= -(1LL << 47) && v < (1LL << 47))
         return (int64_t)((PA_NANBOX_INT_TAG << 48) | ((uint64_t)v & PA_NANBOX_PAYLOAD_MASK));
-    /* 超 48 位：保持裸 int（decode 对未标记值仍按 legacy int 处理）。
-       0.934：不再装箱成 tagged big —— 静态容器里的同类值是裸 int，
-       tagged big 会让 `x in list[int]` 的成员比较失配（big_in 0）。 */
+    /* 阶段 3a-1 第一步：只有一个字的裸 int64（静态 int 流，如 `10 ** 20` 经 int64 回绕）
+       保持裸值——静态容器里同类元素就是裸 int64，归一比较依赖这一点；真正的堆 big
+       已在上面 is_heap 分支打成 tagged 指针。 */
     return v;
 }
 int64_t pa_any_encode_f64(double v) {
@@ -722,6 +728,8 @@ static int any_unknown_eq(int64_t a, int64_t b, int depth) {
     if (a == b) return 1;
     if (depth > 32) return 0;  /* 自引用容器防御 */
     if (!pa_unknown_is_heap(a) || !pa_unknown_is_heap(b)) return 0;
+    if (pa_nanbox_is_ptr(a)) a = pa_nanbox_untag_ptr(a);
+    if (pa_nanbox_is_ptr(b)) b = pa_nanbox_untag_ptr(b);
     PyAdamasRc* ha = (PyAdamasRc*)(uintptr_t)((uint64_t)a - (uint64_t)PYADAMAS_RC_HDR);
     PyAdamasRc* hb = (PyAdamasRc*)(uintptr_t)((uint64_t)b - (uint64_t)PYADAMAS_RC_HDR);
     /* 用户类实例：按 vtable 元数据第 7 字的 dunder 槽表调 __eq__。
@@ -1229,6 +1237,7 @@ enum {
 
 /* 堆指针 -> 类型码（一次头加载，不探针：调用方已确认它是活堆指针）。 */
 static int64_t any_type_from_heap(int64_t v) {
+    if (pa_nanbox_is_ptr(v)) v = pa_nanbox_untag_ptr(v);
     PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)((uint64_t)v - (uint64_t)PYADAMAS_RC_HDR);
     switch (h->kind) {
         case PYADAMAS_RC_STR: return PA_TYPE_STR;
