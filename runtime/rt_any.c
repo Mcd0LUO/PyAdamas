@@ -66,6 +66,7 @@ static void any_decode(int64_t v, AnyVal* o);
      'x' unknown    —— 运行期按堆探针 + kind 判别
    静态域已知的实参不需要探针，也不改变代码生成（仍是同一条 movq）。 */
 static void any_decode_typed(int64_t v, int64_t desc, AnyVal* o) {
+    if (pa_nanbox_is_ptr(v)) v = pa_nanbox_untag_ptr(v);
     switch (desc) {
         case 'i':
             if (pa_nanbox_is_int(v)) v = pa_nanbox_untag_int(v);
@@ -279,7 +280,9 @@ int64_t pa_any_encode_f64(double v) {
     return pa_any_from_f64(v);
 }
 int64_t pa_any_encode_heap(void* p) {
-    return (int64_t)(uintptr_t)p;  /* 0.922：指针保持 legacy 表示，阶段 3 再打 tag */
+    /* 阶段 3a-2：unknown 域的堆指针统一打 0xFFF8 tag（消费方先 untag 再解引用）。 */
+    if (pa_nanbox_int_tag) return pa_nanbox_tagged_ptr(p);
+    return (int64_t)(uintptr_t)p;  /* legacy 表示 */
 }
 void pa_nanbox_set_mode(int on) { pa_nanbox_on = on ? 1 : 0; }
 void pa_nanbox_set_int_tag(int on) { pa_nanbox_int_tag = on ? 1 : 0; }

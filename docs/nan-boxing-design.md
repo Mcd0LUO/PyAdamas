@@ -720,3 +720,23 @@ u4 +27.8%→+28.2%、u5 +76.8%→+77.5%、u1 −9.9%→−11.8%。
 
 **说明**：这一步本身不提性能，只是把 big 的表示统一；真正的收益要等「指针全打 tag + float 裸
 位模式」完成。剩余工作：全堆指针 tag（GC/探针/容器 hint/桥接层）、float 裸位模式与 0.0/NaN 兜底。
+
+### 0.949 阶段 3a-2：unknown 域的堆指针全部打 tag
+
+**改动**：
+
+- `pa_any_encode_heap`：int-tag 模式下所有堆指针 → `0xFFF8 | 指针`（legacy 模式不变）；
+- `any_decode_typed`：入口先 untag（desc 已知为 str/big/heap 时传进来的也可能是 tagged）；
+- `pa_rc_temp_unknown`：先 untag 再入临时栈（`rc_inc/dec_unknown`、`gc_mark` 之前已支持）。
+
+**为什么现在能成**：0.938–0.948 已经把消费链路补齐——print/repr/str 的 PTR_TAG 分支、
+`unknown_kind_value_eq`/`any_unknown_eq`/`pa_truth_unknown`/`any_type_from_heap` 的 untag、
+JSON/CPY 桥的 untag、`gc_mark`/RC unknown 入口的 untag。这一步只是把生产端切过来。
+
+**验证**：int-tag 套件 **640/647**（仍只有 7 个默认既有失败）；`checkall --quick` 全 PASS；
+默认/nanbox 模式不受影响。
+
+**意义**：至此 int-tag 实验模式的 unknown 域里，**int、big、堆指针、None/bool（IMM 模式）、
+0 全部有明确 tag 或立即数**——「未标记字」只剩裸 int64（静态 int 流的回绕值）。这为 float-raw
+（未标记字 = 裸 double）扫清了最后一个表示层障碍：只需把这些裸 int64 装箱并补一条
+big↔裸 int 的数值比较，就能把 float 切到裸位模式。

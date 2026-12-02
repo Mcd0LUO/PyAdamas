@@ -2833,6 +2833,7 @@ void pa_rc_temp_take(void* p) {
 /* unknown 值入临时栈：先按 RC 索引确认是堆对象，再接管调用者的引用。
    unknown 里可能是整数，直接 pa_rc_temp 会按指针读头部。 */
 void pa_rc_temp_unknown(int64_t v) {
+    if (pa_nanbox_is_ptr(v)) v = pa_nanbox_untag_ptr(v);
     if (!v) return;
     /* 与 inc/dec_unknown 同一份判定（P3-1b）：exact-RC 模式下 leaf 也要
        能入临时栈，否则产生者那份引用无人接管（同族所有权洞）。 */

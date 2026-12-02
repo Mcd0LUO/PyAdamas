@@ -9,6 +9,14 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.949] - 2026-12-02
+
+> **阶段 3a-2：int-tag 模式下 unknown 域堆指针全部打 0xFFF8 tag（encode_heap/decode_typed/
+> rc_temp_unknown 三处切换）；int-tag 640/647，checkall --quick 全 PASS。**
+>
+> - 消费链路（print/repr/json/cpy/gc/eq/truth/type）在此前各版本已补齐 untag；
+> - 剩余「未标记字」只有裸 int64（静态 int 流回绕值），是 float-raw 前最后一项。
+
 ## [0.948] - 2026-12-02
 
 > **阶段 3a-1 第一步：unknown 域的真实 big 统一打 0xFFF8 指针 tag，消费方全链路 untag；
