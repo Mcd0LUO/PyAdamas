@@ -81,19 +81,22 @@ checkall 会把 `PYADAMAS_TEST_JOBS=$JOBS` 注入两个子脚本，所以走 che
 
 **difftest 实操建议 ≤8 路**：脚本本身默认 nproc，但 48 路并行时曾因超时/资源竞争出假 DIFF（[HANDOFF.md](HANDOFF.md) §2 记录；2026-11-27 本轮 `--jobs 8` 实测 546 个用例 / 0 不一致、29.79s）。跑整套闸门时用 `bash tools/checkall.sh --quick --jobs 8`。
 
-## 实测耗时（2026-11-27，HEAD 8099cc5）
+## 实测耗时（2026-12-06，0.950 树，HEAD 7fa43dc）
 
 `bash tools/checkall.sh --quick --jobs 8`，全部 PASS：
 
 | 闸门 | 耗时 | 备注 |
 |---|---:|---|
 | build（第 1 项） | 257s | 冷构建（cmake -j4）；增量重跑会短得多 |
-| suite | 46.83s | 603 ran ok / 0 失败 |
-| difftest | 29.79s | 546 个用例 / 0 不一致 |
-| check_size | 4.19s | PASS |
-| **TOTAL** | **1:21.10** | |
+| suite（quick 子集） | 43.88s | 199 ran ok / 0 失败 |
+| difftest（quick 子集） | 19.00s | 137 个用例 / 0 不一致 |
+| check_size | 5.23s | PASS |
+| win64_target | 7.78s | Wine 12 例逐字节一致 |
+| avx512_vect | 1.20s | matmul 指令数下降 |
+| mn_skeleton | 4.26s | M=3 线程数/输出一致 |
+| **TOTAL** | **1:21.44** | 增量构建（0.09s）后的 --quick |
 
-> 口径：单机一次实测（2026-11-27，`--jobs 8`，0.726 树；TOTAL 是增量构建后的 `--quick`，冷构建另测约 4:17）。用例计数为 2026-11-27 最终口径（修 bug 后新增回归用例 `tests/run/rc_ctor_gc_root.py`：run 547 / difftest 546 / suite 603）；耗时列取自本轮 `--quick` 实测。JOBS 扫描与 0.470 口径的旧耗时表已轮转到 [archive/testing-status-0.470.md](archive/testing-status-0.470.md)。
+ > 口径：单机一次实测（2026-12-06，0.950 树，`--jobs 8`）。**quick 子集**由 `tests/gate/quick.list`（120 行）决定，见 §「0.867：gate 分层」；**全量**口径为 **640 ran ok / 7 个既有失败**（361/363/364/487/488/503/521，与 nanbox 默认模式一致）。全量 difftest 584 用例、1 个 BUILDFAIL（521 的 `sorted(key=cmp_to_key(...))`，-O0/-O2 同因）。JOBS 扫描与 0.470 口径的旧耗时表已轮转到 [archive/testing-status-0.470.md](archive/testing-status-0.470.md)。
 
 ## 用例命名：不再分配序号（2026-11-25 起）
 

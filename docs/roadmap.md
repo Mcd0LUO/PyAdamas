@@ -2,17 +2,17 @@
 
 > **分工**：本页只写**现在是什么、当前契约、下一步、技术债**（按「收益 / 风险」排序，不按「看起来酷」排序；没有验收标准的需求不算需求）。当前轮的任务排期与验收见 [next-round-plan.md](next-round-plan.md)，逐版本变更见 [CHANGELOG.md](../CHANGELOG.md)。0.470 及以前的阶段记录、当时口径的下一步与待决策已逐字归档到 [archive/roadmap-through-0.470.md](archive/roadmap-through-0.470.md)，0.6–0.38 的逐版本记录另见 [archive/roadmap-0.6-0.38.md](archive/roadmap-0.6-0.38.md)。
 
-> **口径**：本页数字要么是本轮实测（2026-12-02，0.949 树），要么标了记录来源；没复测的旧口径一律标「0.470 盘点」。写不确定的数字不如不写。
+> **口径**：本页数字要么是本轮实测（2026-12-02，0.950 树），要么标了记录来源；没复测的旧口径一律标「0.470 盘点」。写不确定的数字不如不写。
 
 ## 现状（0.72x）
 
 流水线 `源码 → 词法 → AST → lambda 脱糖 → 类型检查 → IR → x86-64 汇编 → 可执行文件` 已打通；真 M:N（`PYADAMAS_VT_M`，默认 1；M=3/M=8 已进闸门、默认路径长跑 0/300）与 AVX-512 8-lane（整数 matmul −34%、浮点 map −16%）已落地；语言面、标准库覆盖与已知差异以 [language.md](language.md)、[compatibility.md](compatibility.md)、[stdlib-gaps.md](stdlib-gaps.md) 为准，本页不重复维护能力清单。
 
-**版本与仓库**：CHANGELOG 顶格 **0.949**（编译器版本由 CMake 从 CHANGELOG 首条推导，见 `CMakeLists.txt` 的 `PYADAMAS_VERSION`）；HEAD 见 `git log -1`（0.728 开发速度提交；0.724/0.725 的增量已在 CHANGELOG 0.726 条目说明）。根 CHANGELOG 保留 0.800–0.856 共 57 个逐版本条目（0.724/0.725 是两次文档/量测提交，未单列）；0.450–0.799 已轮转到 `docs/archive/changelog-0.450-0.799.md`，**0.559–0.632 断档**（2026-11-26 文件回退中丢失，只留 `git log` 与 refactor-plan）。
+**版本与仓库**：CHANGELOG 顶格 **0.950**（编译器版本由 CMake 从 CHANGELOG 首条推导，见 `CMakeLists.txt` 的 `PYADAMAS_VERSION`）；HEAD 见 `git log -1`（0.728 开发速度提交；0.724/0.725 的增量已在 CHANGELOG 0.726 条目说明）。根 CHANGELOG 保留 0.800–0.856 共 57 个逐版本条目（0.724/0.725 是两次文档/量测提交，未单列）；0.450–0.799 已轮转到 `docs/archive/changelog-0.450-0.799.md`，**0.559–0.632 断档**（2026-11-26 文件回退中丢失，只留 `git log` 与 refactor-plan）。
 
-**本轮闸门实测**（2026-11-29，0.780 树，`bash tools/checkall.sh --quick --jobs 8`）：全部 PASS —— 套件 **614 ran ok / 0 失败**（48.43s）、difftest **557 用例 / 0 不一致**（30.45s）、check_size 通过（4.5s）、win64_target（Wine 12 例逐字节一致）、avx512_vect（matmul −34% / avx512f_map −16%）、mn_skeleton（M=3 与 M=8 五用例 + mn_stress 一致），TOTAL 1:30.51；全量 clean build 129.4s（0.729 基线 170.0s，累计 −23.9%）。`ctest` 9 项，最近记录 9/9。
+**本轮闸门实测**（2026-12-06，0.950 树，`bash tools/checkall.sh --quick --jobs 8`）：全部 PASS —— quick 子集套件 **199 ran ok / 0 失败**（43.88s）、quick difftest **137 用例 / 0 不一致**（19.00s）、check_size 通过（5.23s）、win64_target（Wine 12 例逐字节一致，7.78s）、avx512_vect（matmul −34%，1.20s）、mn_skeleton（M=3 线程数/输出一致，4.26s），TOTAL 1:21.44。**全量套件**：**640 ran ok / 7 个既有失败**（361/363/364/487/488/503/521，与 nanbox 默认模式一致）；全量 difftest 584 用例、1 个 BUILDFAIL（521 的 `sorted(key=cmp_to_key(...))`，-O0/-O2 同因）。`ctest` 12 项、11 通过（`pyadamas_suite` 因既有失败判红）。
 
-**用例与前端基线**：`tests/run` **558**、`tests/fail` **109**、`tests/strict` **23**、`tests/modules` 51 个目录（2026-11-29 `ls` 实测）。注意套件里的 614 是 `run_tests.sh` 自身口径（含 modules 等），与单独 `ls` 的 558/109 不是同一口径，别混用。前端基线（2026-11-29，`bash tools/frontend_baseline.sh`，CPython 3.14 标准库 626 个 `.py`）：syntax **626/626**、default **506/626**、old **508/626**、imports **173/626**（本轮实测；文件数与 CPython 版本会变，引用必须带脚本与日期）。
+**用例与前端基线**：`tests/run` **585**、`tests/fail` **107**、`tests/strict` **19**、`tests/modules` 57 个目录（2026-12-06 `ls` 实测）。注意套件里的 640 是 `run_tests.sh` 自身口径（含 modules 等），与单独 `ls` 的 585/107 不是同一口径，别混用。前端基线（2026-12-06，`bash tools/frontend_baseline.sh`，CPython 3.14 标准库 626 个 `.py`）：syntax **626/626**、default **505/626**、old **507/626**、imports **173/626**（本轮实测；文件数与 CPython 版本会变，引用必须带脚本与日期）。
 
 **运行时与优化现状**（契约细节见对应文档）：
 
@@ -27,6 +27,12 @@
 1. **unknown 收敛**（主线，未完成）：主要代价来自「泛型函数 + 分别编译」，不是局部变量推断；0.725 补测确认连模块内调用点填洞也不生效，见 [unknown-convergence.md](unknown-convergence.md) §8。
 2. **GC 并发**：阶段 2 后台标记线程已实现且稳定（20/20 次收集无崩溃），但比同步标记慢约 24%、默认关；重启顺序见 [concurrent-cycle-gc-design.md](concurrent-cycle-gc-design.md) §9.5。
 3. **RC 头 32B**：已落地（0.695），gcbench RSS −16.6%。
+
+4. **M4 NaN-boxing（0.914–0.949，实验收口；0.950 文档整理）**：编解码原语、unknown 域全堆指针/真 big 打 tag、
+   tag 通道与 int-tag 共存、边界行内化均已落地，**int-tag 实验模式与默认路径全量对齐（640/7）**；
+   但 Any 密集负载仍净负（u3 +44.5%、queue_sim +37.4%），**维持 opt-in**，默认表示不变。
+   float-raw 被「容器重解释的裸 int64 元素」阻塞，需先定容器元素编码语义（详见
+   [nan-boxing-design.md](nan-boxing-design.md) §8）。
 
 **主要缺口**：见本页 §下一步 与 §技术债；能力面剩余（asyncio 边角、异常值的 `__traceback__` / 列号 / `.debug_info`、字符串码点语义 S3、前端基线失败簇、包管理 P0-b 等）见 [next-round-plan.md](next-round-plan.md) 与 [frontend-gaps.md](frontend-gaps.md)。
 

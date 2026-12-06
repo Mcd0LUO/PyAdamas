@@ -166,13 +166,13 @@ tools/                    工具脚本（差分 / 基准 / 同步 / IR dump）
 | 组 | 数量 | 内容 |
 |---|---|---|
 | `tests/*.py` | 13（`ls tests/*.py \| wc -l`） | 前端正例，`check` 必须通过；13 个文件累计 40 函数 / 279 语句 / 1253 表达式（2026-11-27 按 `pyadamas check` 输出求和） |
-| `tests/fail/*.py` | 103（`ls tests/fail/*.py \| wc -l`） | 反例，必须报出首行 `# expect:` 指定的错 |
-| `tests/run/*.py` | 547（`ls tests/run/*.py \| wc -l`） | 编译 + 运行，输出与文件末尾的 `# --- expect ---` 逐行比对 |
+| `tests/fail/*.py` | 107（`ls tests/fail/*.py \| wc -l`） | 反例，必须报出首行 `# expect:` 指定的错 |
+| `tests/run/*.py` | 585（`ls tests/run/*.py \| wc -l`） | 编译 + 运行，输出与文件末尾的 `# --- expect ---` 逐行比对 |
 | `tests/unsupported/*.py` | 1（`ls tests/unsupported/*.py \| wc -l`） | `check` 必须打「没建模」标记，且 `build` 必须拒绝 |
-| `tests/strict/*.py` | 22（`ls tests/strict/*.py \| wc -l`） | 错误只在降级/构建期出现（`check` 看不到），必须 `build` 拒绝并给出指定消息 |
+| `tests/strict/*.py` | 19（`ls tests/strict/*.py \| wc -l`） | 错误只在降级/构建期出现（`check` 看不到），必须 `build` 拒绝并给出指定消息 |
 | `tests/diff/` | 7 个生成器（`generators.py` 的 `GENERATOR_NAMES`） | 随机程序与 CPython 比 stdout；默认 `--seeds 3` 共 840 个程序（每种子 280），本轮未重跑 |
-| `tools/difftest.sh` | 546 个用例（2026-11-27，`bash tools/checkall.sh --quick --jobs 8`） | `tests/run` 的 -O0/-O2 输出自差分，0 不一致；自动跳过 `*_perf`，`PYADAMAS_TEST_JOBS` 调并行度 |
-| `tests/modules/` | 51 个目录（`find tests/modules -mindepth 1 -maxdepth 1 -type d \| wc -l`） | 多模块编译 + 运行 + 二次构建缓存命中 |
+| `tools/difftest.sh` | 584 个用例 / 1 个 BUILDFAIL（2026-12-06；521 的 `sorted(key=cmp_to_key(...))`，-O0/-O2 同因） | `tests/run` 的 -O0/-O2 输出自差分；自动跳过 `*_perf`，`PYADAMAS_TEST_JOBS` 调并行度 |
+| `tests/modules/` | 57 个目录（`find tests/modules -mindepth 1 -maxdepth 1 -type d \| wc -l`） | 多模块编译 + 运行 + 二次构建缓存命中 |
 | `tests/bench/` | 用例集 | 标准库与 RC/GC 基准：同一用例分别用 PyAdamas 与 CPython 跑，`python3 tests/bench/run_bench.py` |
 | 零开销异常 | `tests/exc/` 4 套夹具 | `z1_rt` 116 项断言、`z2_codegen` 99 项断言、`z2_rt`、`sem_baseline.sh`（默认 42 个用例）；`tools/lsda_ref/` 做 LSDA 字节交叉校验。表驱动 try 不出现 `_setjmp`；生成器/协程/异步生成器、`with` 在 `try` 内、Win64、富异常实例/多参 `raise` 仍走 setjmp（`--no-zero-cost-exc` 可整体回退） |
 | 内存验收 | — | 16MB 地址空间限制下跑拼接 / 对象 / 闭包 / 容器 / 切片 / 删除 / 推导式 / 变长实参 / `with` / 装饰器 / 异常展开 / 生成器 / `yield from` / 协程 / Task / Future / fd 等待 / 异步生成器 / 异步推导式 / 环 / unknown 泄漏 |
@@ -184,9 +184,9 @@ bash tools/checkall.sh --quick --jobs 8      # 一键闸门：构建 + 套件 + 
 /tmp/run_diff.prog --pyadamas build/dev/pyadamas --cpython python3 --seeds 3   # 默认 840 个程序
 ```
 
-本轮闸门记录（2026-11-29，0.780 树，`bash tools/checkall.sh --quick --jobs 8`）：套件 **614 ran ok / 0 失败**、difftest **557 个用例 / 0 不一致**、check_size/win64_target/avx512_vect PASS、mn_skeleton PASS（M=3/M=8 两档一致）（TOTAL 1:30.51，0.779 同树实测）。0.780：闸门文档（testing.md）补齐 avx512f_map / mn_skeleton M=8 / ctest 9 项，ctest 复核 **9/9**。本轮不改代码。clean build 沿用 0.774 同树 **129.4 s**。
+本轮闸门记录（2026-12-06，0.949 树，`bash tools/checkall.sh --quick --jobs 8`）：全部 PASS，TOTAL **1:21.44**（quick 子集：套件 **199 ran ok / 0 失败**、difftest **137 个用例 / 0 不一致**；check_size / win64_target / avx512_vect / mn_skeleton 均 PASS）。**全量套件**：**640 ran ok / 7 个既有失败**（361/363/364/487/488/503/521，与 nanbox 默认模式一致）；`ctest` 12 项、11 通过（`pyadamas_suite` 因既有失败判红）。
 
-前端鲁棒性基线必须用脚本现测，数字带日期：`bash tools/frontend_baseline.sh`（2026-11-27，CPython 3.14 标准库 626 个 `.py`）实测 syntax 626/626、default 507/626、old 509/626、imports 173/626。历次口径（0.158 起的 596 文件集、更早的 CPython 3.11 语料等）与明细见 [docs/compatibility.md](docs/compatibility.md)；不同 CPython 版本/文件集不可直接比较。
+前端鲁棒性基线必须用脚本现测，数字带日期：`bash tools/frontend_baseline.sh`（2026-12-06，CPython 3.14 标准库 626 个 `.py`）实测 syntax 626/626、default 505/626、old 507/626、imports 173/626。历次口径（0.158 起的 596 文件集、更早的 CPython 3.11 语料等）与明细见 [docs/compatibility.md](docs/compatibility.md)；不同 CPython 版本/文件集不可直接比较。
 
 ASan/UBSan/LSan：最近一次全量记录是 0.699 的 602 rc=0（0 处 sanitizer/leak 报告，见 CHANGELOG）；本轮只跑 `--quick`，未跑全量 ASan。16MB `RLIMIT_AS` 内存验收的用例面与历史结果见 [docs/compatibility.md](docs/compatibility.md) 的验证一节，本轮未复跑。
 

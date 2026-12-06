@@ -134,20 +134,21 @@
 
 ## 当前状态
 
-当前状态（对应 CHANGELOG **0.776**）：流水线 `源码 → 词法 → AST → lambda 脱糖 → 类型检查 → IR → x86-64 汇编 → 可执行文件` 已打通。语言面/类型规则见 [language.md](language.md)，标准库覆盖见 [stdlib-gaps.md](stdlib-gaps.md)，逐版本变更见 [CHANGELOG.md](../CHANGELOG.md)。
+当前状态（对应 CHANGELOG **0.950**）：流水线 `源码 → 词法 → AST → lambda 脱糖 → 类型检查 → IR → x86-64 汇编 → 可执行文件` 已打通。语言面/类型规则见 [language.md](language.md)，标准库覆盖见 [stdlib-gaps.md](stdlib-gaps.md)，逐版本变更见 [CHANGELOG.md](../CHANGELOG.md)。M4 NaN-boxing 基础设施已完成、int-tag 实验模式与默认路径全量对齐但仍 opt-in，见 [nan-boxing-design.md](nan-boxing-design.md) §8。
 
-验证现状（2026-11-27 在本仓库 HEAD 上实跑；耗时随机器浮动，不写死）：
+验证现状（2026-12-06 在 0.950 树上实跑；耗时随机器浮动，不写死）：
 
 | 门 | 命令 | 现状 |
 |---|---|---|
-| **一键闸门** | `bash tools/checkall.sh --quick --jobs 8` | **全部 PASS**（增量构建 0.06s（cmake -j8）+ 套件 48.33s + difftest 30.46s + check_size 4.65s + win64_target 4.76s + avx512_vect 0.57s + mn_skeleton 0.71s，TOTAL 1:32.34；全量 clean build（ccache 关）126.7s（0.729 基线 170.0s，累计 −25.5%）；网络 C 库通用套接字选项（setsockopt_int/getsockopt_int）；Win64 全运行期基础用例 83/84 逐字节一致（仅 86_popen 缺 subprocess）；AVX-512 matmul 指令 6,753,545 vs AVX2 10,314,778（−34.5%），见 [testing.md](testing.md)） |
-| 运行用例 | `PYADAMAS_TEST_JOBS=8 bash tests/run_tests.sh build/lead build/lead/pyadamas` | **606 ran ok，0 失败** |
-| 差分对拍 | `bash tools/difftest.sh build/lead/pyadamas` | **546 个用例，0 个不一致**（并行度必须 ≤8，见 [testing.md](testing.md)） |
+| **一键闸门** | `bash tools/checkall.sh --quick --jobs 8` | **全部 PASS**（增量构建 0.09s + 套件 43.88s + difftest 19.00s + check_size 5.23s + win64_target 7.78s + avx512_vect 1.20s + mn_skeleton 4.26s，TOTAL 1:21.44；quick 子集口径：套件 199 / difftest 137） |
+| 运行用例（全量） | `PYADAMAS_TEST_JOBS=8 bash tests/run_tests.sh build/lead build/lead/pyadamas` | **640 ran ok / 7 个既有失败**（361/363/364/487/488/503/521；与 nanbox 默认模式一致） |
+| 差分对拍 | `bash tools/difftest.sh build/lead/pyadamas` | **584 个用例、1 个差异**：521_stdlib_c 在 -O0/-O2 均 BUILDFAIL（`sorted(key=)` 拒绝 `functools.cmp_to_key` 返回值），两侧同因；其余 0 不一致（并行度 ≤8，见 [testing.md](testing.md)） |
+| ctest | `ctest --test-dir build/lead` | **12 项、11 通过**：`pyadamas_suite` 因全量 7 个既有失败判红（口径差异，`checkall --quick` 走 `tests/gate/quick.list` 子集全 PASS）；`pyadamas_nanbox` 已随 0.949 指针 tag 更新并通过 |
 | 体积 | `bash tests/check_size.sh` | **通过**（全仓库无文件超过 1200 行） |
 | 内存（**默认不跑**） | 见 [semantics-audit-playbook.md](semantics-audit-playbook.md) §13 | 仅当改动触及 `runtime/` 内存路径或 lowering 所有权时定点跑 |
-| 前端基线 | `bash tools/frontend_baseline.sh` | 626 个文件：syntax **626/626**、default **507/626**、old **509/626**、imports **173/626**（2026-11-27） |
+| 前端基线 | `bash tools/frontend_baseline.sh` | 626 个文件：syntax **626/626**、default **505/626**、old **507/626**、imports **173/626**（2026-12-06） |
 
-- 用例规模（`ls` 实测）：`tests/run` 547、`tests/fail` 103、正例 13、`tests/strict` 22、`tests/unsupported` 1、`tests/modules` 51 个目录。
+- 用例规模（`ls` 实测，2026-12-06）：`tests/run` 585、`tests/fail` 107、正例 13、`tests/strict` 19、`tests/unsupported` 1、`tests/modules` 57 个目录。
 - 当前主线待办（unknown 收敛、GC 并发结账等）见 [next-round-plan.md](next-round-plan.md)；技术债与设计取舍见 [roadmap.md](roadmap.md)；当前主线的实测结论见 [unknown-convergence.md](unknown-convergence.md) 与 [concurrent-cycle-gc-design.md](concurrent-cycle-gc-design.md) §8–9。
 - 性能：12 基准 instructions:u 基线在 `tools/perf_baseline.txt`（最后更新于 0.470 末期 HEAD `44ca045`，与当前 HEAD 有既有漂移，判定前先和 `bench/compare/` 对照）；开关结账见 [experiment-switches.md](experiment-switches.md)。
 

@@ -9,6 +9,17 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.950] - 2026-12-06
+
+> **文档整理：拉取上游确认本地/远端一致（`7fa43dc`，0.949）；把 NaN-boxing 实验结果、
+> 门槛实测数字、用例规模与实验开关结账同步到 README / index / roadmap / testing /
+> next-round-plan / experiment-switches；修正 `nanbox_test` 对 0.949 指针打 tag 的过时断言。**
+>
+> - 三模式全量对齐仍成立：默认 640/7、nanbox 默认 640/7、int-tag 640/7；
+> - `checkall --quick` 全 PASS（suite 199-0、difftest 137-0）；`ctest` 12 项 11 通过
+>   （`pyadamas_suite` 走全量口径因 7 个既有失败判红）；
+> - 前端基线复测：syntax 626/626、default 505/626、old 507/626、imports 173/626。
+
 ## [0.949] - 2026-12-02
 
 > **阶段 3a-2：int-tag 模式下 unknown 域堆指针全部打 0xFFF8 tag（encode_heap/decode_typed/

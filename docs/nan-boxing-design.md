@@ -1,7 +1,11 @@
 # NaN-boxing 设计与可行性量测（M4，0.914 起步）
 
-> 状态：设计 + 量测 + 埋点，**未改变表示**（默认路径逐字不变）。目标：`Any` 域单一 64 位表示，
-> 删掉 CPYFLOAT 装箱/解盒/TLS 标志协议，并把 `pa_unknown_is_heap` 从 RC 索引哈希探针降为一次 tag 判断。
+> 状态（0.949）：**基础设施已完整、int-tag 实验模式与默认路径全量对齐（640/7）**，但仍为
+> **opt-in**——默认路径表示不变。已落地：编解码原语、全堆指针/真 big 打 tag、tag 通道与 int-tag
+> 共存、边界行内化。未落地：float-raw（裸 double 位模式），因为「静态容器（`list[int]` 等）
+> 零拷贝重解释为 `list[unknown]` 时元素是裸 int64」，与「未标记字 = 裸 double」冲突，需要先
+> 解决容器重解释的元素编码语义。目标仍是 `Any` 域单一 64 位表示：删掉 CPYFLOAT 装箱/解盒/TLS
+> 标志协议，并把 `pa_unknown_is_heap` 从 RC 索引哈希探针降为一次 tag 判断。
 
 ## 1. 现状：unknown 域（Any/object/动态容器）表示
 
@@ -740,3 +744,32 @@ JSON/CPY 桥的 untag、`gc_mark`/RC unknown 入口的 untag。这一步只是�
 0 全部有明确 tag 或立即数**——「未标记字」只剩裸 int64（静态 int 流的回绕值）。这为 float-raw
 （未标记字 = 裸 double）扫清了最后一个表示层障碍：只需把这些裸 int64 装箱并补一条
 big↔裸 int 的数值比较，就能把 float 切到裸位模式。
+
+### 0.950 阶段 3a-3（float-raw）尝试：被「容器重解释」阻塞，回退
+
+**本轮做了什么（未提交，已回退）**：
+
+- 全部 int 打 tag：超 48 位裸 int64 装箱成 big（`0xFFF8|指针`），未知域等式补
+  「big 盒 ↔ 裸 int64 按数值比较」（489 的 `big_in` 依赖它）；
+- `encode_f64` 改成裸 double 位模式（仅 `0.0` 与 NaN/-inf 装箱），`any_decode` 未标记字→double；
+- 同步改 print/repr/str/cpy/json/类型推断/算术结果编码。
+
+**结果**：247/248、140（`[1,3] [9,5]` 打成 `[5e-324, 1.5e-323]`）、334、487/488 成片回归。
+
+**根因（关键结论）**：PyAdamas 允许把**静态 `list[int]` 直接当 `list[unknown]` 形参传递**
+（不转换、零拷贝），容器里躺着的是**裸 int64**；一旦「未标记字 = double」，这些裸 int 全被误读。
+要让 float-raw 成立，必须让所有进入 unknown 域的值都经过编码器——也就是容器重解释
+（`list[int]` → `list[unknown]`）时逐元素编码；但那会改变别名/原地修改语义（拷贝 vs 共享），
+是**语义级改动**，不是表示层补丁。因此 float-raw 应作为独立阶段，先做「容器视图的元素编码语义」
+设计决策（拷贝 / 延迟解码 / 类型擦除容器三选一），再启用裸 double 表示。
+
+## 8. 当前状态与后续（2026-12-06，0.950 树）
+
+- **默认路径**：`checkall --quick` 全 PASS；全量 **640 ran ok / 7 个既有失败**
+  （361/363/364/487/488/503/521），与 nanbox 默认模式逐字节一致（产物相同、零开销）；
+- **int-tag 实验**（`PYADAMAS_NANBOX=1 PYADAMAS_NANBOX_INT_TAG=1`）：全量 **640/7**，与默认路径完全对齐；
+- **int-tag 性能**（taskset 绑核、min-of-11，legacy 为基线）：u1 −11.1%、u2 +0.2%、u3 +44.5%、
+  u4 +28.9%、u5 +77.1%；realistic：dict_wordfreq +0.5%、obj_dispatch −0.1%、queue_sim +37.4%、
+  rec_memo +0.7%、sort_struct −0.1%、str_build +2.3% —— 仍为净负，**维持 opt-in**；
+- **下一步**：① 容器重解释的元素编码语义决策（float-raw 的前置）；② 决策后实现裸 double 表示并
+  重跑本页 A/B；③ 若收益仍不转正，则 int-tag/float-raw 全部冻结在 opt-in，保留基础设施与本文档。

@@ -1,13 +1,14 @@
-> **2026-11-29 状态块（0.789 树，轮 60/256）**：真 M:N P1.b 已完成（GIL 自旋锁 + 全局 run
-> queue + worker 执行 vthread；M=3/M=8 进闸门、默认路径长跑 0/300）；网络 C 库已覆盖
-> TCP/UDP/DNS/套接字选项/主机名/本端对端地址；AVX-512 8-lane 整数与浮点 map 已落地并进闸门；
-> Win64 全运行期可用性（Wine 12 例逐字节一致）+ 回调/varargs/结构体按值 ABI 已修；模块化已拆 11 批。
-> **当前主线：P2 per-M 隔离堆**（第 1 步 rt_diag TLS 化已完成，下一步 temp 栈/RC 全局经上下文指针间接化）。
-> 其余 backlog：`opt/loop.cpp` 两步拆分、Win64 LLP64 cimport 宽度、AVX-512 Convert 形态。
+> **2026-12-06 状态块（0.950 树）**：M4 NaN-boxing 完成「基础设施 + int-tag 实验模式」两个里程碑——
+> 编解码原语、unknown 域全堆指针/真 big 打 tag、tag 通道与 int-tag 共存、边界行内化均已落地，
+> **int-tag 实验套件与默认路径完全对齐（640/7）**；但 int-tag 性能仍净负（Any 密集 +2%~+77%），
+> 因此**维持 opt-in**，默认表示不变。float-raw 尝试被「静态容器（`list[int]`）零拷贝重解释为
+> `list[unknown]` 时元素是裸 int64」阻塞，已回退，前置条件是先定容器重解释的元素编码语义。
+> 详见 [nan-boxing-design.md](nan-boxing-design.md) §8。其余工作线不变：unknown 收敛（主线）、
+> GC 并发阶段 2（默认关）、RC 头 32B（已收口）。
 
 # 当前轮路线图（0.72x 起）
 
-> 基线：**HEAD `8099cc5`**（2026-11-27）。本页取代
+> 基线：**0.950（2026-12-06，代码基线 `7fa43dc` = 0.949）**。本页取代
 > [archive/round-0.471-0.518.md](archive/round-0.471-0.518.md)（0.471–0.518 的旧计划；其 P0/P1/P2/P3
 > 与并行分工已全部结账，完成/判负概览见归档文件头）。
 > 与 [roadmap.md](roadmap.md)（阶段记录 + 技术债）分工不同：**这里只排现在做什么、按什么顺序、怎么算做完**。
@@ -20,12 +21,12 @@
 
 | 项 | 值 |
 |---|---|
-| HEAD | 0.728 开发速度提交（2026-11-28，`git log -1`）[实测] |
-| 版本 | CHANGELOG 顶格 **0.949**；`build/lead/pyadamas deps --json` 实测 `compiler.version=0.949`、`module_abi=2`。0.724/0.725 是两次文档/量测提交，已在 CHANGELOG 0.726 条目里说明[实测/记录] |
-| 本轮闸门 | `bash tools/checkall.sh --quick --jobs 8`（2026-11-29，0.756 树）**全部 PASS**：增量构建 0.06s、suite **612 ran ok / 0 失败**（48.33s）、difftest **555 个用例 / 0 不一致**（30.46s）、check_size 通过（4.65s）、win64_target 通过（4.76s，含 Wine 实跑 12 例）、avx512_vect 通过（0.57s）、mn_skeleton 通过（0.71s，M=3 线程数/输出）、TOTAL 1:32.34；全量 clean build（ccache 关）126.7s（0.729 基线 170.0s，累计 −25.5%）[实测]。`--full` 的 8 道闸门（含 12 基准×3 档输出、向量化自检、perf 基线）本轮未跑，口径见 [testing.md](testing.md) |
-| ctest | 9 项（最近 CHANGELOG 记录 9/9）：`pyadamas_suite` / `opt_levels` / `cache_race` / `pkg_sha256` / `pkg` / `progcache` / `check_imports` / `gc_conservative` / `traceback_lines` [记录] |
-| 用例规模 | `tests/run` 550、`tests/fail` 103、`tests/*.py` 13、`tests/strict` 22、`tests/unsupported` 1、`tests/modules` 51 个目录、`tests/run` 内 `*_perf` 2、`tests/exc` 3 个目录 [实测 ls 计数，2026-11-27]。**注意**：suite 606 是 `run_tests.sh` 自身口径（run 550 + modules 51 + cdecl/cfi/module-map 等），与单独 `ls` 的 550/103 不是同一口径，不要混用 |
-| 前端基线 | `bash tools/frontend_baseline.sh`（CPython 3.14 标准库 626 个 `.py`，2026-11-27）：syntax **626/626**、default **507/626**、old **509/626**、imports **173/626** [实测]。文件数与 CPython 版本会变，引用必须带脚本 + 日期/版本 |
+| HEAD | 0.950（2026-12-06，文档整理提交；代码基线 `7fa43dc` = 0.949 阶段 3a-2）[实测] |
+| 版本 | CHANGELOG 顶格 **0.950**；`build/lead/pyadamas deps --json` 实测 `compiler.version=0.950`、`module_abi=2`。0.724/0.725 是两次文档/量测提交，已在 CHANGELOG 0.726 条目里说明[实测/记录] |
+| 本轮闸门 | `bash tools/checkall.sh --quick --jobs 8`（2026-12-06，0.950 树）**全部 PASS**：增量构建 0.09s、suite **199 ran ok / 0 失败**（43.88s，quick 子集）、difftest **137 个用例 / 0 不一致**（19.00s，quick 子集）、check_size 通过（5.23s）、win64_target 通过（7.78s，含 Wine 实跑 12 例）、avx512_vect 通过（1.20s）、mn_skeleton 通过（4.26s，M=3 线程数/输出）、TOTAL 1:21.44 [实测]。全量套件另测 **640 ran ok / 7 个既有失败**（361/363/364/487/488/503/521；见 CHANGELOG 0.931 起的固定口径）。`--full` 的 8 道闸门（含 12 基准×3 档输出、向量化自检、perf 基线）本轮未跑，口径见 [testing.md](testing.md) |
+| ctest | 12 项，11 通过：新增 `pyadamas_gc_strategy` / `pyadamas_nanbox`；`pyadamas_suite` 走全量口径、因 7 个既有失败判红（`checkall --quick` 用 `tests/gate/quick.list` 子集全 PASS）[实测，2026-12-06] |
+| 用例规模 | `tests/run` 585、`tests/fail` 107、`tests/*.py` 13、`tests/strict` 19、`tests/unsupported` 1、`tests/modules` 57 个目录 [实测 ls 计数，2026-12-06]。**注意**：suite 640 是 `run_tests.sh` 自身口径（run + modules + cdecl/cfi/module-map 等），与单独 `ls` 的 585/107 不是同一口径，不要混用 |
+| 前端基线 | `bash tools/frontend_baseline.sh`（CPython 3.14 标准库 626 个 `.py`，2026-12-06）：syntax **626/626**、default **505/626**、old **507/626**、imports **173/626** [实测]。文件数与 CPython 版本会变，引用必须带脚本 + 日期/版本 |
 | 对象/帧布局 | RC 头 **32B**（0.695；`rc:u32` + 永生哨兵 `0x80000000`，负载指针在头之后）；`str` 负载 40B、`list` 48B、`range` 32B；生成器帧头 `kGenHeader=10`（槽从 `8*(10+s)` 起）；函数入口与循环头 `.p2align 5`（32 字节；旧的 16 字节口径已作废）[记录] |
 | 实验开关 | VECT 默认开（12 基准 5 命中：matmul −86.5%、spectral_norm −59.6%、sieve −51.9%、nbody −45.2%、mandelbrot −36.3%）；`LOOP_OPT=3` 默认；TYPE_TAGS 按需自动开（源码出现 `isinstance` 就开）；`BORROW_OPT` / `RA_OPT` / `VECT_FASTFLOAT` opt-in；`PYADAMAS_GC_INCR_MARK` / `PYADAMAS_GC_BARRIER` / `PYADAMAS_GC_THREAD` opt-in（默认关）；`RA_SPLIT` / `RA_GRAPH` / `SIMD` 已删（残留 rc=2 报错文案）[记录] |
 | CHANGELOG 断档 | 0.559–0.632 在 2026-11-26 的文件回退中丢失，只留 `git log --oneline 0.559..0.632` 与 [refactor-plan.md](refactor-plan.md) [记录] |
