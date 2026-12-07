@@ -183,6 +183,29 @@ check_baseline /tmp/pbase/build/pyadamas /tmp/pyadamas-base
 4. 构建：checkall.sh 用 `cmake --build build/lead -j$BUILD_JOBS`（默认 4）；不要在别人跑测试时对同一个 build 目录 rebuild 到一半又跑测试。
 
 ## ASan 政策：默认完全不跑
+## perf 不可用时闸门记 SKIP，不记 FAIL/PASS（2026-12-07）
+
+`checkall --perf` 与 `avx512_vect` 都依赖 `perf stat -e instructions:u`。在
+`perf_event_paranoid >= 2`（或容器没给 `CAP_PERFMON`）的机器上这条命令直接失败，
+而原来有两个错误行为：
+
+| 现象 | 性质 | 后果 |
+|---|---|---|
+| 12 个基准全 MISSING → 逐个 FAIL | **假红** | 看起来像代码全面回退，实际是本机测不了 |
+| `avx512_vect` 的指令数断言静默跳过却仍记 PASS | **假绿** | 闸门声称验证了 AVX-512F 收益，其实什么都没测 |
+
+现在启动时用 `probe_perf()` 探一次（`perf stat -e instructions:u -- /bin/true`）：
+- 不可用 → 采集/比对整段 **SKIP**，`record` 用 `rc=2`，汇总里显示 `[SKIP]`/`WARN` 且
+  **不影响整体退出码**；提示里给出 `perf_event_paranoid` 的实际值；
+- `--write-baseline` 在 perf 不可用时**拒绝写**（否则会把空值写进基线）；
+- `avx512_vect` 指令数拿不到时记 SKIP，不再冒充 PASS。
+
+判据：**「测不了」和「测出来回退」是两件事，闸门必须分得清。** 混在一起会让
+真实回退被淹在假红里，也会让假绿掩盖真实问题。
+
+要恢复 perf：`sudo sysctl kernel.perf_event_paranoid=1`，或给容器 `CAP_PERFMON`。
+
+## ASan 政策：默认完全不跑
 
 **`--full` 和 `--quick` 都不含 ASan**；要跑就显式 `--asan`（或直接给 `tests/run_tests.sh` 设 `PYADAMAS_TEST_ASAN=1`）。
 ASan 只给生成程序插桩，编译器本身不插桩；整套闸门的耗时主要来自编译，因此开 ASan 的墙钟与普通模式接近

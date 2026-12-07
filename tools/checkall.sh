@@ -97,13 +97,16 @@ overall=0
 record() {
     local name=$1 secs=$2 rc=$3 detail=${4:-} cmd=${5:-}
     NAMES+=("$name"); SECS+=("$secs"); STATUSES+=("$rc"); DETAILS+=("$detail")
-    if [ "$rc" -eq 0 ]; then
-        printf '[PASS] %-18s %7ss  %s\n' "$name" "$secs" "$detail"
-    else
-        printf '[FAIL] %-18s %7ss  %s\n' "$name" "$secs" "$detail"
-        [ -n "$cmd" ] && printf '       重跑: %s\n' "$cmd"
-    fi
-    [ "$rc" -ne 0 ] && overall=1
+    case "$rc" in
+        0) printf '[PASS] %-18s %7ss  %s\n' "$name" "$secs" "$detail" ;;
+        2) # SKIP：本机条件不足（如 perf 不可用），**不算失败**，也不污染整体退出码。
+           printf '[SKIP] %-18s %7ss  %s\n' "$name" "$secs" "$detail"
+           [ -n "$cmd" ] && printf '       说明: %s\n' "$cmd" ;;
+        *) printf '[FAIL] %-18s %7ss  %s\n' "$name" "$secs" "$detail"
+           [ -n "$cmd" ] && printf '       重跑: %s\n' "$cmd" ;;
+    esac
+    # rc=2 是 SKIP，只有真正的失败（rc=1）才影响整体结论。
+    [ "$rc" -ne 0 ] && [ "$rc" -ne 2 ] && overall=1
     return 0
 }
 fmt_time() {
@@ -158,6 +161,25 @@ trap perf_cleanup EXIT
 # 绑核/固定 MALLOC_ARENA_MAX 只是让个别分配相关路径更稳定，不影响阈值判断。
 PIN_CPU=$(awk '/Cpus_allowed_list/ {print $2}' /proc/self/status 2>/dev/null | tr ',' '\n' | head -1 | cut -d- -f1)
 PIN_CPU=${PIN_CPU:-0}
+
+# perf 可用性探测（0.951 补）：perf_event_paranoid >= 2 或容器缺 CAP_PERFMON 时，
+# `perf stat -e instructions:u` 会直接失败。此时 12 个基准全部"采集失败"，
+# 比对侧会把它们逐个标 MISSING → FAIL —— 那是**假红**：不是代码回退，是本机测不了。
+# 同理 avx512_vect 的指令数断言会被静默跳过却仍记 PASS（**假绿**）。
+# 正确做法：启动时探一次，不可用就明确 SKIP 并说明原因，让闸门结果可信。
+PERF_AVAILABLE=1
+PERF_UNAVAILABLE_REASON=''
+probe_perf() {
+    local err
+    err=$(MALLOC_ARENA_MAX=1 taskset -c "$PIN_CPU" perf stat -e instructions:u -x, -- /bin/true 2>&1 >/dev/null)
+    if [ $? -ne 0 ]; then
+        PERF_AVAILABLE=0
+        local paranoid; paranoid=$(cat /proc/sys/kernel/perf_event_paranoid 2>/dev/null || echo '?')
+        PERF_UNAVAILABLE_REASON="perf_event_paranoid=$paranoid 或无 CAP_PERFMON；\`perf stat -e instructions:u\` 不可用"
+        return 1
+    fi
+    return 0
+}
 measure_one() {
     local name=$1 outfile=$2 i val best=""
     local src="$ROOT/bench/compare/$name.py"
@@ -186,6 +208,13 @@ collect_perf() {
     t0=$(timer_start)
     echo
     echo "──── 性能基线采集（$PERF_REPS 轮取最小，instructions:u）────"
+    if ! probe_perf; then
+        echo "  SKIP: $PERF_UNAVAILABLE_REASON"
+        echo "  本次不采集、不比对；这不是代码回退。"
+        PERF_COLLECT_RC=2   # 2 = SKIP（区别于 1 = 采集失败）
+        PERF_COLLECT_SECS=$(timer_end "$t0")
+        return 0
+    fi
     for name in "${BENCH_NAMES[@]}"; do
         if ! measure_one "$name" "$PERF_TMP/$name.val"; then
             echo "  $name: 采集失败"
@@ -201,6 +230,11 @@ collect_perf() {
 
 write_baseline() {
     collect_perf
+    if [ "$PERF_COLLECT_RC" -eq 2 ]; then
+        echo "checkall: perf 不可用，拒绝写基线（基线会被写成空值）" >&2
+        record "write-baseline" "$PERF_COLLECT_SECS" 2 "SKIP: $PERF_UNAVAILABLE_REASON"
+        return 0
+    fi
     if [ "$PERF_COLLECT_RC" -ne 0 ]; then
         echo "checkall: 性能采集有失败，拒绝写基线" >&2
         record "write-baseline" "$PERF_COLLECT_SECS" 1 "采集失败"
@@ -226,6 +260,11 @@ compare_perf() {
     local rc=0 name base cur pct kind warn=0 fail=0 painted
     collect_perf
     rc=$PERF_COLLECT_RC
+    if [ "$PERF_COLLECT_RC" -eq 2 ]; then
+        # perf 不可用：明确 SKIP，不伪造 12 个 FAIL（那是假红）。
+        record "perf-baseline" "$PERF_COLLECT_SECS" 2 "SKIP: 本机 perf 不可用" "需要 perf_event_paranoid<=1 或 CAP_PERFMON"
+        return 0
+    fi
     echo
     echo "──── 性能基线比对（阈值 +$WARN_PCT% 警告 / +$FAIL_PCT% 失败）────"
     printf '%-18s %14s %14s %10s  %s\n' '基准' '基线' '当前' '变化' '状态'
@@ -442,9 +481,16 @@ gate_avx512() {
                 echo "  avx512f_map: 输出一致"
             fi
             if grep -q avx512f /proc/cpuinfo 2>/dev/null; then
+                probe_perf >/dev/null 2>&1 || true   # 确保 reason 已填（gate 顺序不保证）
+                # perf 不可用时 `insns` 返回空 —— 原来那个 case 分支静默跳过却仍记
+                # PASS，是**假绿**（闸门声称验证了 AVX-512F 收益，其实什么都没测）。
+                # 现在显式区分：指令数拿不到就记 SKIP（rc=2），不冒充 PASS。
                 on2=$(insns "$b_on2"); off2=$(insns "$b_off2")
                 case "$on2$off2" in
-                    ''|*[!0-9]*) ;;
+                    ''|*[!0-9]*)
+                        echo "  avx512f_map: SKIP 指令数比对（$PERF_UNAVAILABLE_REASON 或 insns 采集失败）"
+                        [ "$rc" -eq 0 ] && rc=2
+                        ;;
                     *) echo "  avx512f_map: AVX512 $on2 / 2-lane $off2（省 $(( (off2 - on2) * 100 / off2 ))%）"
                        if [ "$on2" -ge "$off2" ]; then echo "  avx512f_map: AVX-512F 未生效"; rc=1; fi ;;
                 esac
