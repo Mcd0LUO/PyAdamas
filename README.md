@@ -184,7 +184,7 @@ bash tools/checkall.sh --quick --jobs 8      # 一键闸门：构建 + 套件 + 
 /tmp/run_diff.prog --pyadamas build/dev/pyadamas --cpython python3 --seeds 3   # 默认 840 个程序
 ```
 
-本轮闸门记录（2026-12-07，0.951 树，`bash tools/checkall.sh --quick --jobs 8`）：全部 PASS，TOTAL **1:18.81**（quick 子集：套件 **205 ran ok / 0 失败**、difftest **143 个用例 / 0 不一致**；check_size / win64_target / avx512_vect / mn_skeleton 均 PASS）。**全量套件**：**658 ran ok / 0 失败**（0.951 修好了 487/488/503、tarfile 组、521、dict/set 相等）；`ctest` 12 项、11 通过（`pyadamas_suite` 走全量口径，因这 5 个既有失败判红）。
+本轮闸门记录（2026-12-07，0.951 树，`bash tools/checkall.sh --quick --jobs 8`）：全部 PASS，TOTAL 约 **1:22**（quick 子集：套件 **212 ran ok / 0 失败**、difftest **150 个用例 / 0 不一致**；check_size / win64_target / mn_skeleton 均 PASS；`avx512_vect` 的指令数比对在本机记 SKIP —— `perf_event_paranoid=4`，见 [docs/testing.md](docs/testing.md)）。**全量套件**：**659 ran ok / 0 失败**（0.951 修好了 487/488/503、tarfile 组、521、dict/set 相等、`len()` 段错误）；全量 difftest **596 / 0**；全量 ASan **659 / 0 报告**；`ctest` **12 项全过**。
 
 前端鲁棒性基线必须用脚本现测，数字带日期：`bash tools/frontend_baseline.sh`（2026-12-06，CPython 3.14 标准库 626 个 `.py`）实测 syntax 626/626、default 505/626、old 507/626、imports 173/626。历次口径（0.158 起的 596 文件集、更早的 CPython 3.11 语料等）与明细见 [docs/compatibility.md](docs/compatibility.md)；不同 CPython 版本/文件集不可直接比较。
 

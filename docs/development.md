@@ -18,7 +18,7 @@ cmake --preset dev                 # Debug + Ninja → build/dev/pyadamas
 cmake --build --preset dev
 cmake --preset release             # Release → build/release/pyadamas
 cmake --build --preset release
-ctest --preset dev                 # 9 项：套件 + opt 档位 + 缓存/import/traceback/progcache/pkg 等（见「测试」）
+ctest --preset dev                 # 12 项：套件 + opt 档位 + 缓存/import/traceback/progcache/pkg/dyn_meta/nanbox/gc 等（见「测试」）
 cmake --build build/dev --target clean-modcache
 rm -rf build/dev                   # 连 CMake 中间产物一起清
 ```
@@ -111,7 +111,7 @@ flags + cimport 链接参数），命中就把缓存产物写到输出路径（�
 
 当前规模（2026-11-27，`ls` / `find` 实测）：正例 13 / 反例 103 / 运行 547 / 未建模 1 / 严格 20 / 模块 51 个目录。`run_tests.sh` 汇总的 **603 ran ok** = 547 运行用例 + 51 模块 + 5 个专项（`cache:key` / `deps:json` / `modulemap` / `cdecl:sample` / `cfi:unwind`），与目录计数不是同一口径，别混用。
 
-`ctest` 共 9 项（`ctest --test-dir build/lead -N` 实测）：`pyadamas_suite`（本套件）、`pyadamas_opt_levels`（13 个用例 × -O0/-O1/-O2，另加 1 项 -O2 `--fast-math`，共 40 项）、`pyadamas_cache_race`（两进程并发 `--rebuild` 编译 hashlib/hmac，守模块缓存原子写）、`pyadamas_pkg_sha256`（SHA-256 已知答案）、`pyadamas_pkg`（包管理 P0）、`pyadamas_progcache`（整程序缓存键）、`pyadamas_check_imports`（`check --imports` 口径）、`pyadamas_gc_conservative`（GC 保守回退等价性）、`pyadamas_traceback_lines`（未捕获异常真实行号）。
+`ctest` 共 **12 项**（`ctest --test-dir build/lead -N` 实测）：`pyadamas_suite`（本套件）、`pyadamas_opt_levels`（13 个用例 × -O0/-O1/-O2，另加 1 项 -O2 `--fast-math`，共 40 项）、`pyadamas_cache_race`（两进程并发 `--rebuild` 编译 hashlib/hmac，守模块缓存原子写）、`pyadamas_pkg_sha256`（SHA-256 已知答案）、`pyadamas_dyn_meta`（动态元数据）、`pyadamas_nanbox`（NaN-boxing 边界）、`pyadamas_pkg`（包管理 P0）、`pyadamas_progcache`（整程序缓存键）、`pyadamas_check_imports`（`check --imports` 口径）、`pyadamas_gc_conservative`（GC 保守回退等价性）、`pyadamas_gc_strategy`（GC 策略组合）、`pyadamas_traceback_lines`（未捕获异常真实行号）。
 
 跑单个文件：
 

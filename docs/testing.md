@@ -43,7 +43,7 @@ bash tools/checkall.sh --write-baseline   # !! 人工确认后才用：覆盖 to
 - `tests/run/mn_threads.py` 在 `PYADAMAS_VT_M=3` 下：`/proc/<pid>/task` ≥3 且输出与 M=1 逐字节一致；
 - 五个并发用例（net_vthread / net_udp_vthread / 310_borrow_vthread / 228_vthread_drain / mn_stress）分别在 **M=3 与 M=8** 下与 M=1 输出逐字节一致（M=8 每例至多两次尝试，吸收 ~0.5% 的残余偶发；0.776 后默认路径长跑 0/300）；非 Linux SKIP。
 
-#### 4b ctest（9 项）
+#### 4b ctest（12 项）
 
 - `ctest --test-dir build/lead`：pyadamas_suite / opt_levels / cache_race / pkg_sha256 / pkg / progcache / check_imports / gc_conservative / traceback_lines；最近一次 **9/9 通过**（0.780 复核）。
 
@@ -88,15 +88,15 @@ checkall 会把 `PYADAMAS_TEST_JOBS=$JOBS` 注入两个子脚本，所以走 che
 | 闸门 | 耗时 | 备注 |
 |---|---:|---|
 | build（第 1 项） | 0.08s | 增量（源码未改动时）；冷构建见下方说明 |
-| suite（quick 子集） | 41.12s | 205 ran ok / 0 失败 |
-| difftest（quick 子集） | 19.71s | 143 个用例 / 0 不一致 |
+| suite（quick 子集） | 42.57s | 212 ran ok / 0 失败 |
+| difftest（quick 子集） | 22.42s | 150 个用例 / 0 不一致 |
 | check_size | 5.25s | PASS |
 | win64_target | 7.42s | Wine 12 例逐字节一致 |
 | avx512_vect | 1.12s | matmul 指令数下降 |
 | mn_skeleton | 4.19s | M=3 线程数/输出一致 |
 | **TOTAL** | **1:18.81** | 增量构建后的 --quick |
 
- > 口径：单机一次实测（2026-12-07，0.951 树，`--jobs 8`）。**quick 子集**由 `tests/gate/quick.list`（122 行）决定，见 §「0.867：gate 分层」；**全量**口径为 **658 ran ok / 0 失败**（0.951 陆续修好 487/488/503、tarfile 组、521、dict/set 相等）。全量 difftest 591 用例、1 个 BUILDFAIL（521 的 `sorted(key=cmp_to_key(...))`，-O0/-O2 同因）。JOBS 扫描与 0.470 口径的旧耗时表已轮转到 [archive/testing-status-0.470.md](archive/testing-status-0.470.md)。
+ > 口径：单机一次实测（2026-12-07，0.951 树，`--jobs 8`）。**quick 子集**由 `tests/gate/quick.list`（127 行）决定，见 §「0.867：gate 分层」；**全量**口径为 **659 ran ok / 0 失败**（0.951 依次修好 487/488/503、tarfile 组、521、dict/set 相等、`len()` 段错误）。全量 difftest **596 用例 / 0 不一致**；全量 ASan **659 / 0 报告**。本机 perf 不可用，`avx512_vect` 的指令数比对记 SKIP（见「perf 不可用」一节）。JOBS 扫描与 0.470 口径的旧耗时表已轮转到 [archive/testing-status-0.470.md](archive/testing-status-0.470.md)。
 
 ## 用例命名：不再分配序号（2026-11-25 起）
 
@@ -111,9 +111,9 @@ checkall 会把 `PYADAMAS_TEST_JOBS=$JOBS` 注入两个子脚本，所以走 che
 - **不要以 `f<数字>` 开头**（`f80_…` 是反例组的命名约定，`tools/difftest.sh` 会跳过）；
 - 不要叫 `180_codepoint_perf` 这类打印 wall-clock 的名字——difftest 会跳过它们（`233_json_perf` 只钉正确性、不打印时间，仍参与差分）。
 
-## ctest（9 项，与 checkall 独立）
+## ctest（12 项，与 checkall 独立）
 
-`ctest --test-dir build/lead` 另跑 9 项：套件、-O0/-O1/-O2 档位、两进程并发缓存、pkg、pkg_sha256、progcache、`check --imports` 口径、GC 保守模式、traceback 行号。它们**不在 checkall 里**，改编译器/运行时后单独跑一次。清单与各脚本职责见 [development.md](development.md#测试)。
+`ctest --test-dir build/lead` 另跑 12 项：套件、-O0/-O1/-O2 档位、两进程并发缓存、pkg、pkg_sha256、动态元数据、NaN-boxing、progcache、`check --imports` 口径、GC 保守模式、GC 策略、traceback 行号。它们**不在 checkall 里**，改编译器/运行时后单独跑一次。清单与各脚本职责见 [development.md](development.md#测试)。
 
 ## 基线对拍：别用不自包含的二进制（2026-12-07 踩坑记录）
 
