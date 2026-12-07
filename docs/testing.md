@@ -61,6 +61,7 @@ bash tools/checkall.sh --write-baseline   # !! 人工确认后才用：覆盖 to
 | CHECKALL_PERF_REPS | 3 | 性能采集轮数（取最小；脚本默认 3，不是 20） |
 | BUILD_JOBS | 4 | checkall 内 cmake 构建并行度（`cmake --build build/lead -j$BUILD_JOBS`） |
 | CHECKALL_STRICT_GIT | 0 | =1 时 git status 非空即失败（多代理会话默认只提示） |
+| CHECKALL_STRICT_PERF | 0 | =1 时「perf 不可用 → SKIP」改判失败（CI 里需要「性能没验就等于没通过」时用）；默认 SKIP 不算失败，汇总记 `SKIP` |
 | PYADAMAS_TEST_JOBS | 空 | 覆盖并行度；checkall 会把它注入套件与 difftest（可被 `--jobs` 覆盖） |
 | PYADAMAS_TEST_FILTER | 空 | 套件用例过滤器（ASan 缩小范围用） |
 | PYADAMAS_TEST_OPT | 空 | 套件按指定优化档编译运行（如 `=3` 验证 -O3 语义） |

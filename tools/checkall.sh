@@ -100,8 +100,14 @@ record() {
     case "$rc" in
         0) printf '[PASS] %-18s %7ss  %s\n' "$name" "$secs" "$detail" ;;
         2) # SKIP：本机条件不足（如 perf 不可用），**不算失败**，也不污染整体退出码。
-           printf '[SKIP] %-18s %7ss  %s\n' "$name" "$secs" "$detail"
-           [ -n "$cmd" ] && printf '       说明: %s\n' "$cmd" ;;
+           # CHECKALL_STRICT_PERF=1 时改判失败 —— CI 需要「性能没验就等于没通过」时用它。
+           if [ "${CHECKALL_STRICT_PERF:-0}" = "1" ]; then
+               printf '[FAIL] %-18s %7ss  %s（严格模式：不允许 SKIP）\n' "$name" "$secs" "$detail"
+               overall=1
+           else
+               printf '[SKIP] %-18s %7ss  %s\n' "$name" "$secs" "$detail"
+               [ -n "$cmd" ] && printf '       说明: %s\n' "$cmd"
+           fi ;;
         *) printf '[FAIL] %-18s %7ss  %s\n' "$name" "$secs" "$detail"
            [ -n "$cmd" ] && printf '       重跑: %s\n' "$cmd" ;;
     esac
@@ -122,7 +128,7 @@ summary() {
         total=$(awk -v a="$total" -v b="${SECS[$i]}" 'BEGIN{print a+b}')
         case "${STATUSES[$i]}" in
             0) st=PASS ;;
-            2) st=WARN ;;
+            2) if [ "${CHECKALL_STRICT_PERF:-0}" = "1" ]; then st=FAIL; else st=SKIP; fi ;;
             *) st=FAIL ;;
         esac
         printf '%-22s %8s %10s  %s\n' "${NAMES[$i]}" "$st" "$(fmt_time "${SECS[$i]}")" "${DETAILS[$i]}"
@@ -514,8 +520,9 @@ gate_avx512() {
             fi
         fi
         if grep -q avx512f /proc/cpuinfo 2>/dev/null; then
-            on=$(insns "$b_on") || echo "  matmul: perf 失败（跳过指令数断言）"
-            off=$(insns "$b_off") || echo "  matmul: perf 失败（跳过指令数断言）"
+            # perf 不可用时不能记 PASS（那是**假绿**：断言根本没跑）。记 SKIP。
+            on=$(insns "$b_on") || { echo "  matmul: SKIP（指令数采集失败：$PERF_UNAVAILABLE_REASON）"; [ "$rc" -eq 0 ] && rc=2; }
+            off=$(insns "$b_off") || { echo "  matmul: SKIP（指令数采集失败：$PERF_UNAVAILABLE_REASON）"; [ "$rc" -eq 0 ] && rc=2; }
             case "$on$off" in
                 ''|*[!0-9]*) : ;;
                 *)
