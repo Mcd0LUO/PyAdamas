@@ -95,10 +95,37 @@ std::vector<VReg> Lowerer::bind_args(Call& c, const FuncInfoPtr& info, FunctionD
                 continue;
             }
             if (pos_i < npos) {
-                expr(inner);
-                err(a.line, a.col,
-                    "'*' cannot be expanded before the fixed positional parameters are filled; "
-                    "pass the iterable after them or make the parameter count static");
+                // 0.952：**泛型装饰器** `def wrap(*args): return f(*args)` —— 被调方
+                // 有固定位置参数、实参来自 `*args` 列表时，静态地逐项取。
+                //
+                // 之前这里直接报「'*' cannot be expanded before the fixed positional
+                // parameters are filled」，于是最经典的装饰器写法完全没法编译。
+                //
+                // 形状照 `aggregate.cpp` 的 `elem_at`：**先用列表的元素域读出来，
+                // 再 coerce 到形参域**。上一版直接 `def(形参域)` 是错的 —— `*args`
+                // 的元素域是 unknown，按标量 def 之后堆指针会被当整数，运行期段错误。
+                VReg s = expr(inner);
+                TypePtr st = tc_.type_of(&inner);
+                if (!st || (st->kind != TyKind::List && st->kind != TyKind::Tuple &&
+                            st->kind != TyKind::Unknown)) {
+                    err(a.line, a.col,
+                        pa_format("cannot expand '{}' before the fixed positional "
+                                    "parameters",
+                                    type_name(st)));
+                    continue;
+                }
+                TypePtr ety = (st->sub.empty() || !st->sub[0]) ? t_unknown() : st->sub[0];
+                size_t idx = 0;
+                while (pos_i < npos) {
+                    TypePtr pt = info->pos[pos_i].ty;
+                    Inst ld;
+                    ld.op = IrOp::IndexLoad;
+                    ld.a = s;
+                    ld.b = const_int(static_cast<int64_t>(idx));
+                    VReg raw = def(ety, std::move(ld));
+                    bound[pos_i++] = coerce(raw, ety, pt);
+                    ++idx;
+                }
                 continue;
             }
             if (!info->varargs) {
