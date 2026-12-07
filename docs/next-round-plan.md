@@ -541,3 +541,30 @@ if (is_exception_name(n.id))
 
 第 2 步单独做会同时破坏运行期（类对象认不出）和前端基线（16 个文件），已验证回退。
 
+
+**2026-12-08 第 30 轮：堆槽守卫的 IR 层实现（能修好，但有误报，已回退）**
+
+设计（**验证是正确方向**）：新增 `RtFn::RaiseUnboundIfZero` + 运行期
+`pa_raise_unbound_if_zero(v)`；新 pass `insert_unbound_guards(IRModule&)`（`opt/opt.cpp`）
+在 `optimize_ir` **之前**调用：对每个函数做 must-defined 数据流，给「可能未赋值」的
+`LoadSlot` 插一次 `CallRt` 守卫。放在 IR 而不是 codegen 是关键 —— IR 里这次调用用到
+装载值，装载就不会被 O2 的 DCE 消掉。
+
+**实测效果**：`def f(x): if x: s: str = 'a'; return s` 的 `f(0)` 从 **exit 139** 变成
+可捕获的 `UnboundLocalError`，**O0 与 O2 都正确**��（该 P0 的修复方向已验证）。
+
+**但不能发布**：全量套件 **685 → 677**（8 个 OUTPUT DIFF：argparse×2、tarfile×4 等）、
+**difftest 8 个不一致**、前端基线不变。说明 must 分析有**误报**（对正常初始化的槽也插了
+守卫）。
+
+**下轮排查方向**：
+1. 先看那 8 个 difftest 用例（`-O0` vs `-O2` 不一致 ⇒ 守卫在某个优化级别被触发、
+   另一个不触发）。最可能是**批量初始化**形态：`x = 0` 之后 `if ...: x = 1`，或
+   `for` 的目标槽（循环变量在进入循环前未定义，但循环体一定会赋值）。
+2. 现有分析把「块内 StoreSlot」记成 out 定义（对），但要确认 **Jump/Branch 的 target 语义**
+   （我按 `t.target`/`t.target2` 建的边；若有别的终结指令用不同字段，边就漏了）。
+3. `for` 循环目标槽：`StoreSlot` 在 body 块里，循环**至少执行一次**这件事 must 分析
+   表达不了（`while` 形态），会误报。需要单独的「循环变量」豁免。
+4. 建议先加一个 `--dump-unbound` 调试开关，把「哪个函数/哪个槽/哪个块」打出来，
+   对照 8 个失败用例逐个消误报。
+
