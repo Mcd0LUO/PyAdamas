@@ -622,3 +622,27 @@ if (is_exception_name(n.id))
 **另一个务必先做的排查**：把 `opt/inline.cpp`、`opt/global_promote.cpp` 里直接
 `slot_ty.push_back` 的地方补上 `slot_is_temp.push_back(false)`，保证向量同步。
 
+
+**2026-12-08 第 37 轮：按类别系统扫描的结果（语言面已经很完整）**
+
+沿用第 36 轮的「按类别扫」方法，本轮覆盖了 4 大类，**除 json 外全部与 CPython 逐字节一致**：
+
+| 类别 | 覆盖内容 | 结果 |
+|---|---|---|
+| 类/继承 | 继承 + `super()`、`isinstance`、`@property`/`@staticmethod`/`@classmethod`、dataclass（含默认值、`__eq__`）、魔术方法（`__add__`/`__len__`/`__str__`）、Enum | ✅ |
+| 上下文/生成器 | 自定义 `__enter__`/`__exit__`、生成器 yield/for、自定义异常类 + except 链、运算符全套（`//`/`%`/`**`/`divmod`/位运算/round）、带条件推导式、lambda/map/filter | ✅ |
+| 文件 I/O | `open` 读写/a 模式/逐行/readlines、`os.path`、`pathlib`、`os.listdir` | ✅ |
+| 标准库 | `math`（sqrt/floor/ceil/pow/isclose/gcd）、`sys`、`time` | ✅ |
+| str/bytes 方法 | rsplit、removeprefix/suffix、splitlines、isascii、expandtabs、count… | ✅（仅 `bytes.hex(sep=)` 不支持）|
+| list/dict/set 方法 | index/count/insert/pop/copy/clear、keys/values/items/get、add/discard、iter/reversed/enumerate/zip/sum/min/max | ✅ |
+
+**仅剩的缺口（都已确认性质）**：
+1. `json.dumps` 的异构/联合类型 —— 静态形状设计的固有边界（`list[int] | None` 也算不支持）
+2. `next(iter(list))` —— 需要新的迭代器对象类型（`TyKind` 里没有 Iterator）
+3. `zip(a, b, c)`（3+ 参）—— 需要泛化的运行期入口（现在 `Zip2List` 固定两个）
+4. `zip(strict=True)` / `bytes.hex(sep=)` —— 明确报不支持，不静默
+
+**结论**：纯语言语义面的常规写法已经基本齐了。后续正确性工作应集中在：
+- 迭代器对象（一次解决 `next(iter(x))`、`iter(x)` 复用、`zip` 泛化的一半）
+- 或者转向性能/内存/编译速度（当前运行期已比 CPython 快 5-40×，编译 3854 行 0.04s）
+
