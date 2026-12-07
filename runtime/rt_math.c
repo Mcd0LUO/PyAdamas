@@ -24,7 +24,16 @@ double pa_math_fabs(double x) { return fabs(x); }
 double pa_math_sin(double x) { return sin(x); }
 double pa_math_cos(double x) { return cos(x); }
 double pa_math_tan(double x) { return tan(x); }
-double pa_math_log(double x) {
+/* 0.952：`math.log(x, base)`。base == 0 是「自然对数」哨兵（见 math.pysig），
+   走与单参版**完全相同**的路径，保证 `math.log(x)` 的输出逐位不变。 */
+double pa_math_log_base(double x, double base) {
+    if (x <= 0) pa_raise_c("ValueError", "math domain error");
+    if (base == 0.0) return log(x);
+    if (base == 1.0) pa_raise_c("ZeroDivisionError", "float division by zero");
+    if (base < 0) pa_raise_c("ValueError", "math domain error");
+    return log(x) / log(base);
+}
+double pa_math_log_OLD(double x) {
     if (x <= 0) pa_raise_c("ValueError", "math domain error");
     return log(x);
 }
@@ -188,12 +197,13 @@ double pa_math_remainder(double x, double y) {
 double pa_math_ldexp(double x, int64_t i) { return ldexp(x, (int)i); }
 double pa_math_fma(double x, double y, double z) { return fma(x, y, z); }
 
-int64_t pa_math_isclose(double a, double b) {
+/* 0.952：`math.isclose(a, b, rel_tol=1e-9, abs_tol=0.0)`（CPython 口径）。 */
+int64_t pa_math_isclose(double a, double b, double rel_tol, double abs_tol) {
     if (a == b) return 1;
     if (isinf(a) || isinf(b)) return 0;
     double diff = fabs(a - b);
-    double rel = 1e-9 * fmax(fabs(a), fabs(b));
-    return diff <= rel ? 1 : 0;
+    double rel = rel_tol * fmax(fabs(a), fabs(b));
+    return diff <= (rel > abs_tol ? rel : abs_tol) ? 1 : 0;
 }
 
 static void math_tuple_push_f64(PyAdamasList* l, double v) {

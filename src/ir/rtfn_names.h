@@ -281,7 +281,7 @@ inline const char* rt_name(RtFn f) {
         case RtFn::MathSin: return "pa_math_sin";
         case RtFn::MathCos: return "pa_math_cos";
         case RtFn::MathTan: return "pa_math_tan";
-        case RtFn::MathLog: return "pa_math_log";
+        case RtFn::MathLog: return "pa_math_log_base";
         case RtFn::MathLog2: return "pa_math_log2";
         case RtFn::MathLog10: return "pa_math_log10";
         case RtFn::MathExp: return "pa_math_exp";

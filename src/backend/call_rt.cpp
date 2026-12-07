@@ -676,7 +676,6 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
         case RtFn::MathSin:
         case RtFn::MathCos:
         case RtFn::MathTan:
-        case RtFn::MathLog:
         case RtFn::MathLog2:
         case RtFn::MathLog10:
         case RtFn::MathExp:
@@ -726,6 +725,9 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
         case RtFn::MathNextafter:
         case RtFn::MathRemainder:
         case RtFn::MathIsclose:
+            gen_rt_f4(in);
+            break;
+        case RtFn::MathLog:
         case RtFn::RandGUniform:
         case RtFn::RandGNormalvariate:
         case RtFn::RandGGammavariate:

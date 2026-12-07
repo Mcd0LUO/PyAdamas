@@ -166,6 +166,13 @@ void AsmGen::gen_rt_f3(const Inst& in) {
         emit_arg(2, true, 2, src_mop(in.args[2]));
     }
 
+void AsmGen::gen_rt_f4(const Inst& in) {
+        emit_arg(0, true, 0, src_mop(in.args[0]));
+        emit_arg(1, true, 1, src_mop(in.args[1]));
+        emit_arg(2, true, 2, src_mop(in.args[2]));
+        emit_arg(3, true, 3, src_mop(in.args[3]));
+    }
+
 void AsmGen::gen_rt_i1f1(const Inst& in) {
         emit_arg(0, false, 0, src_mop(in.args[0]));
         emit_arg(1, true, 0, src_mop(in.args[1]));

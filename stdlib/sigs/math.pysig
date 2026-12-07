@@ -21,7 +21,8 @@ def fabs(x: float) -> float: pass
 def sin(x: float) -> float: pass
 def cos(x: float) -> float: pass
 def tan(x: float) -> float: pass
-def log(x: float) -> float: pass
+@native("pa_math_log_base")
+def log(x: float, base: float = 0.0) -> float: pass
 def log2(x: float) -> float: pass
 def log10(x: float) -> float: pass
 def exp(x: float) -> float: pass
@@ -77,7 +78,7 @@ def perm(n: int, k: int) -> int: pass
 def fsum(xs: list[float]) -> float: pass
 def ldexp(x: float, i: int) -> float: pass
 def fma(x: float, y: float, z: float) -> float: pass
-def isclose(a: float, b: float) -> bool: pass
+def isclose(a: float, b: float, rel_tol: float = 1e-09, abs_tol: float = 0.0) -> bool: pass
 def frexp(x: float) -> tuple[float, int]: pass
 def modf(x: float) -> tuple[float, float]: pass
 def prod(xs: list[int]) -> int: pass

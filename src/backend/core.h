@@ -513,6 +513,7 @@
         void gen_rt_f1(const Inst& in);
         void gen_rt_f2(const Inst& in);
         void gen_rt_f3(const Inst& in);
+        void gen_rt_f4(const Inst& in);
         void gen_rt_i1f1(const Inst& in);
         void gen_rt_i1f2(const Inst& in);
         void gen_rt_i2f1(const Inst& in);  // (int, int, double)
