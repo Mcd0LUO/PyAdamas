@@ -1131,9 +1131,16 @@ unknown 域里整数 `0` 与 `None` 是**同一个机器字**：`pa_unknown_is_h
 |---|---|---|---|
 | `heapq.nlargest(3, [0..5])`（跨模块 kind 3） | TypeError ❌ | **`[5, 4, 3]`** ✅ | 同 |
 | `def f(xs: list)` 退化后 `f([0,3,1,2])` | TypeError ❌ | **`[0, 1, 2, 3]`** ✅ | 同 |
+| `x: list = [0,3,1,2]` 的 `sorted(x)` | TypeError ❌ | **`[0, 1, 2, 3]`** ✅ | 同 |
 | `list[int]` 的 `sorted([0,3,1,2])` | `[0,1,2,3]` ✅ | 不变 ✅ | 同 |
 | `list[Optional[int]]` 的 `sorted([1,None,2])` | TypeError ✅ | **TypeError** ✅ | 同 |
 | `list[Optional[int]]` 的 `sorted([0,3,1,2])` | TypeError（既有误报） | TypeError（**保留**） | `[0,1,2,3]` |
+
+> **基线口径修正**（2026-12-07）：`0fb7c2d` 这一列原来是用 `/tmp/pyadamas-base` 测的，
+> 而那个二进制的 `rt.o` 指向当前工作区（见 [testing.md](testing.md)「基线对拍」），
+> 运行期结果不可信。改用**自包含**旧构建复验（`build/gfix`=0.476、`build/asan2`=0.558、
+> `build/dev`=0.924）：三条 TypeError 在 0.476/0.558/0.924 **全部一致报错**，
+> 修复后全部变正确 —— 所以「既有误报、非本修复引入」这个定性**成立**，只是证据换成了自包含构建。
 
 回归锚点：`tests/run/unknown_zero_sort.py`（已进 quick 闸门）。
 

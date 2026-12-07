@@ -138,6 +138,22 @@ strings <binary> | grep -E 'rt\.o$'     # 看它指向哪里
 **正确姿势**：判运行期行为时，用 `build/dev`（0.924）、`build/gfix`（0.476）、
 `build/asan2`（0.558）这类自包含构建，或给旧版本单独开一个 worktree/build 目录。
 
+**一次性扫全部构建**（判断哪些能当基线）：
+
+```bash
+for d in build/*/; do b="$d/pyadamas"; [ -x "$b" ] || continue;
+  p=$(strings "$b" 2>/dev/null | grep -E 'rt\.o$' | head -1)
+  [ -z "$p" ] && continue
+  [ -f "$p" ] && echo "OK      $(basename $d): $p" || echo "MISSING $(basename $d): $p"
+done
+```
+
+2026-12-07 的实扫结果（20 个构建）：**自包含可用**的有 `build/dev`(0.924)、`build/gfix`(0.476)、
+`build/asan2`(0.558)、`build/asan3`、`build/release`、`build/pkgfix`、`build/lsp-lang`
+与 `build/gfix-*` 系列；**不可用**的是 `build/asan` 与 `build/nocet` —— 它们的 rt.o 路径指向
+`/src/luo-porj/...`（注意是 **luo-porj**，历史拼写错误目录，与 `/src/luo-proj/pyadamas` 不是同一个），
+其中 `build/nocet` 的那个 rt.o 已经**不存在**，直接当基线会链接失败。
+
 **这条坑的实际代价**：0.951 修 `dict`/`set` 相等时，曾据 `/tmp/pyadamas-base`（运行期已被
 当前 rt.o 替换）判成「基线一直 False」，实际是 **0.871↔0.924 之间的回归**——用自包含基线
 实测 0.476/0.558 都是 True。结论方向没变（都需要修），但「是不是回归」这个定性错了。
