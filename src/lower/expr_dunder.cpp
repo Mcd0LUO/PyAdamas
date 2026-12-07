@@ -183,4 +183,48 @@ VReg Lowerer::class_default_str(TypePtr ty, VReg obj) {
     return const_str("<" + name + " object>");
 }
 
+VReg Lowerer::class_default_repr(TypePtr ty, VReg obj) {
+    // 0.952（静默错值）：**枚举成员的 repr 是 `<ClassName.member: value>`**
+    // （CPython 口径），原来是默认的 `<ClassName object>`。
+    //
+    // 与 `class_default_str` 同源：成员对象带 `name` / `value` 字段，运行期读出来
+    // 再拼。value 只处理 int / float（枚举值绝大多数是这两种）；其它类型退回默认
+    // 描述 —— 宁可不精确也不静默错值。
+    if (ty && ty->cls && ty->cls->is_enum && obj != kNoReg) {
+        const FieldInfo* nfl = ty->cls->field("name");
+        const FieldInfo* vfl = ty->cls->field("value");
+        int nidx = ty->cls->field_index("name");
+        int vidx = ty->cls->field_index("value");
+        if (nfl && vfl && nidx >= 0 && vidx >= 0) {
+            VReg nm = field_load(obj, 8 * (1 + nidx), nfl->ty);
+            TypePtr vty = vfl->ty;
+            VReg vs = kNoReg;
+            if (vty && (is_int_kind(vty->kind) || vty->kind == TyKind::Bool)) {
+                VReg vv = field_load(obj, 8 * (1 + vidx), vty);
+                vs = call_runtime(RtFn::StrFromI64, t_str(), {vv});
+            } else if (vty && vty->kind == TyKind::Float) {
+                VReg vv = field_load(obj, 8 * (1 + vidx), vty);
+                vs = call_runtime(RtFn::StrFromF64, t_str(), {vv});
+            }
+            if (vs != kNoReg) {
+                push_temp(vs);
+                auto cat = [&](VReg a, VReg b) {
+                    VReg r = call_runtime(RtFn::StrConcat, t_str(), {a, b});
+                    push_temp(r);
+                    return r;
+                };
+                VReg head = cat(const_str("<"), const_str(ty->cls->name));
+                head = cat(head, const_str("."));
+                head = cat(head, nm);
+                head = cat(head, const_str(": "));
+                head = cat(head, vs);
+                head = cat(head, const_str(">"));
+                return head;
+            }
+        }
+    }
+    std::string name = ty && ty->cls ? ty->cls->name : "object";
+    return const_str("<" + name + " object>");
+}
+
 }  // namespace pyadamas

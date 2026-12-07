@@ -532,14 +532,24 @@ VReg Lowerer::lower_str_format(Attribute& at, Call& c) {
                     // （不是 PyAdamasStr*），当字符串用会打印指针地址 —— 这正是
                     // f-string 的 `{x!r}` 对 list/tuple 的既有缺陷（实测打印
                     // `101480071864672`）。宁可不支持也不静默错值。
-                    if (!t || t->kind != TyKind::Str) {
+                    if (t && t->kind == TyKind::Class) {
+                        // 类实例：先试用户 `__repr__`，没有就用默认形态
+                        // （枚举成员是 `<ClassName.member: value>`）。
+                        rv = dunder_str(v, t, true);
+                        if (rv == kNoReg) {
+                            rv = class_default_repr(t, v);   // 内部已 push_temp
+                        } else {
+                            push_temp(rv);
+                        }
+                    } else if (!t || t->kind != TyKind::Str) {
                         err(c.line, c.col,
                             "str.format() repr conversion ('{!r}') is only supported for "
-                            "str and numeric values yet; use an f-string for other types");
+                            "str, numeric and class values yet; use an f-string for other types");
                         return const_none();
+                    } else {
+                        rv = call_runtime(RtFn::ReprStr, t_str(), {v});
+                        push_temp(rv);
                     }
-                    rv = call_runtime(RtFn::ReprStr, t_str(), {v});
-                    push_temp(rv);
                 } else {
                     rv = (t && t->kind == TyKind::Str) ? v : convert_to(v, t, t_str());
                     if (rv != v) push_temp(rv);

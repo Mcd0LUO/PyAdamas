@@ -30,9 +30,18 @@ class Plain:
 # `<__main__.Plain object>`，PyAdamas 是 `<Plain object>`）
 print(len(str(Plain())) > 0)
 
+# repr（0.952 后半）：CPython 是 `<ClassName.member: value>`。
+# value 只处理 int / float（枚举值绝大多数是这两种）；其它类型退回默认描述。
+print(repr(Color.RED))
+print('{!r}'.format(Color.GREEN))
+print('{!r:>18}'.format(Color.RED))
+
 # --- expect ---
 # Color.RED
 # Color.GREEN
 # Color.RED
 # RED 1
 # True
+# <Color.RED: 1>
+# <Color.GREEN: 2>
+#     <Color.RED: 1>

@@ -67,7 +67,7 @@ VReg Lowerer::lower_builtin_text(const std::string& name, Call& c) {
                 piece = convert_to(ev, et, t_str());
             } else if (et && et->kind == TyKind::Class) {
                 piece = dunder_str(ev, et, true);
-                if (piece == kNoReg) piece = class_default_str(et);
+                if (piece == kNoReg) piece = class_default_repr(et, ev);
             } else {
                 err(c.line, c.col,
                     pa_format("repr() of a tuple element of type '{}' is not "
@@ -368,7 +368,7 @@ VReg Lowerer::lower_builtin_text(const std::string& name, Call& c) {
             return convert_to(v, t, t_str());
         if (t && t->kind == TyKind::Class) {
             VReg s = dunder_str(v, t, true);
-            return s != kNoReg ? s : class_default_str(t);
+            return s != kNoReg ? s : class_default_repr(t, v);
         }
         // unknown：运行期按种类 repr（str 加引号、容器递归、CPYFLOAT 按 double）。
         if (!t || t->kind == TyKind::Unknown) {
