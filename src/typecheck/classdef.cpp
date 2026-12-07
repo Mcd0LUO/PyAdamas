@@ -701,6 +701,8 @@ void TypeChecker::classdef(ClassDef& c) {
             for (auto& m : cls->methods) {
                 if (!m.def) continue;
                 if (!done.insert(m.def).second) continue;
+                // 0.952：DFS 已就地查过的体不再查一遍（省 2×，防重复诊断）
+                if (checked_bodies_.count(m.def)) continue;
                 funcdef_impl(*m.def, cls);
             }
         }

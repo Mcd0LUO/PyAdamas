@@ -230,18 +230,52 @@ void TypeChecker::check_once(Module& m) {
 // 方法需要 owner 才能把 self 绑定对，用声明期记下的 decl_owners_。
 void TypeChecker::ensure_body_checked(const FuncInfoPtr& fn) {
     if (!fn) return;
+    // 0.952：**方法调用点传进来的是 `call_sig`，不是 `sig`**。
+    //
+    // `signature_defs_` 只登记了 `sig`（类骨架收集时），所以直接按 fn 查永远
+    // 查不到 —— 这就是「函数链修好、方法链没修好」的分界线（实测 160k 次调用
+    // 全部空转，36 Ir/次，一个函数体也没查）。`call_sig->outer` 指回活的 sig。
     auto sd = signature_defs_.find(fn.get());
+    if (sd == signature_defs_.end() && fn->outer) sd = signature_defs_.find(fn->outer);
     if (sd == signature_defs_.end() || !sd->second) return;
     FunctionDef* fd = const_cast<FunctionDef*>(sd->second);
-    if (checked_bodies_.count(fd)) return;   // 已检查 / 正在检查
-    fn->sig_dirty = false;
-    Scope* saved_cur = cur_;
-    if (auto nit = nested_recheck_parent_.find(fd); nit != nested_recheck_parent_.end())
-        cur_ = nit->second;
     auto oit = decl_owners_.find(fd);
     ClassInfoPtr owner = oit == decl_owners_.end() ? nullptr : oit->second;
+    // **把活的 sig 的返回类型同步回 call_sig**：方法调用点的 check_args 读的是
+    // `m->call_sig`（注册时的深拷贝），只在整类查完后才刷新。不回写的话即使
+    // DFS 查出了返回类型，调用点读到的还是 null —— 白查，rounds 仍 N+1。
+    auto sync_call_sig = [&] {
+        if (!owner) return;
+        for (auto& m : owner->methods) {
+            if (m.def != fd || !m.call_sig || !m.sig || m.decorated) continue;
+            m.call_sig->ret = m.sig->ret;
+            m.call_sig->ret_known = m.sig->ret_known;
+        }
+    };
+    if (checked_bodies_.count(fd)) {   // 已检查 / 正在检查
+        sync_call_sig();
+        return;
+    }
+    fn->sig_dirty = false;
+    Scope* saved_cur = cur_;
+    // **被调方必须在它自己的词法作用域里检查**：嵌套函数用定义时的父作用域，
+    // 模块级函数/方法用 module_。用调用者作用域会让被调体查不到模块级名字。
+    if (auto nit = nested_recheck_parent_.find(fd); nit != nested_recheck_parent_.end())
+        cur_ = nit->second;
+    else
+        cur_ = module_;
     auto* saved_class = cur_class_;
+    auto* saved_fn_def = cur_fn_def_;
     cur_class_ = owner.get();
+    // **方法默认值/装饰器在类体命名空间求值**（Python 的 def 执行点语义）。
+    //
+    // `lookup` 的类体分支要求 `cur_fn_def_ == nullptr`（typecheck.cpp 的
+    // `if (class_body_cls_ && !cur_fn_def_)`）。早期 DFS 是从**别的方法体**里进来的，
+    // `cur_fn_def_` 还指着调用者，于是类体分支被跳过 → 类体属性查不到。实测
+    // CPython 语料 `_zstdfile.py` 的 `def flush(self, mode=FLUSH_BLOCK)`（FLUSH_BLOCK
+    // 是类体属性、定义在 def 之前）误报 `undefined name`。清空 cur_fn_def_ 即可，
+    // **不用跳过默认值检查**（保留诊断覆盖）。
+    if (owner) cur_fn_def_ = nullptr;
     // **深度计数器必须归零再进被调函数体**：ensure_body_checked 是在外层的
     // expr() 栈里被调用的，expr_depth_ 此时非零。不重置的话内层体的深度会
     // 在外层基础上累加，N=400 的前向调用链就被误报成「expression nested
@@ -250,6 +284,8 @@ void TypeChecker::ensure_body_checked(const FuncInfoPtr& fn) {
     int saved_expr_depth = std::exchange(expr_depth_, 0);
     int saved_loop_depth = std::exchange(loop_depth_, 0);
     funcdef_impl(*fd, owner);
+    sync_call_sig();   // 0.952：回写 call_sig（否则调用点仍读旧值）
+    cur_fn_def_ = saved_fn_def;   // 0.952：回写 call_sig（否则调用点仍读旧值）
     expr_depth_ = saved_expr_depth;
     loop_depth_ = saved_loop_depth;
     cur_class_ = saved_class;

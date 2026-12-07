@@ -596,6 +596,22 @@ TypePtr TypeChecker::expr(Expr& e) {
                 if (vt->kind == TyKind::Coroutine || vt->kind == TyKind::Task ||
                     vt->kind == TyKind::Future)
                     return vt->sub.empty() ? t_unknown() : vt->sub[0];
+                // 0.952：**用户类只要定义了 `__await__` 就可 await**（CPython 口径）。
+                //
+                // 典型例子是 stdlib 里的 `asyncio.futures.Future` 及其子类：
+                // `_OverlappedFuture(futures.Future)` 在 `await future` 处被旧检查
+                // 拒成「'_OverlappedFuture' object is not awaitable」，而 CPython 里
+                // Future 子类天然可 await（实现了 `__await__`）。
+                //
+                // 结果类型给 unknown —— `__await__` 返回的是迭代器，元素类型我们
+                // 不建模，给 unknown 只影响后续精度、不会误报。
+                if (vt->kind == TyKind::Class && vt->cls &&
+                    (vt->cls->method("__await__") ||
+                     // 基类是跨模块导入的类 → 单文件 check（--no-imports）看不见它的
+                     // 方法，`_OverlappedFuture(futures.Future)` 就是这种。按
+                     // 「宁可漏报，不可误杀」放行：证明不了不可 await 就不报。
+                     vt->cls->is_open()))
+                    return t_unknown();
                 err(e.line, e.col,
                     pa_format("'{}' object is not awaitable", type_name(vt)));
                 return t_unknown();
