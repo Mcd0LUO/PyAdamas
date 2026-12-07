@@ -60,6 +60,7 @@ inline const char* rt_name(RtFn f) {
         case RtFn::PrintSep: return "pa_print_sep";
         case RtFn::PrintEnd: return "pa_print_end";
         case RtFn::Panic: return "pa_panic";
+        case RtFn::StrPartition: return "pa_str_partition";
         case RtFn::PanicDiv0: return "pa_panic_div0";
         case RtFn::PanicOverflow: return "pa_panic_overflow";
         case RtFn::RcInc: return "pa_rc_inc";
