@@ -1136,13 +1136,26 @@ unknown 域里整数 `0` 与 `None` 是**同一个机器字**：`pa_unknown_is_h
 | `list[Optional[int]]` 的 `sorted([1,None,2])` | TypeError ✅ | **TypeError** ✅ | 同 |
 | `list[Optional[int]]` 的 `sorted([0,3,1,2])` | TypeError（既有误报） | TypeError（**保留**） | `[0,1,2,3]` |
 
-> **基线口径修正**（2026-12-07）：`0fb7c2d` 这一列原来是用 `/tmp/pyadamas-base` 测的，
-> 而那个二进制的 `rt.o` 指向当前工作区（见 [testing.md](testing.md)「基线对拍」），
-> 运行期结果不可信。改用**自包含**旧构建复验（`build/gfix`=0.476、`build/asan2`=0.558、
-> `build/dev`=0.924）：三条 TypeError 在 0.476/0.558/0.924 **全部一致报错**，
-> 修复后全部变正确 —— 所以「既有误报、非本修复引入」这个定性**成立**，只是证据换成了自包含构建。
-
-回归锚点：`tests/run/unknown_zero_sort.py`（已进 quick 闸门）。
+> **基线口径修正 + 两处定性更正**（2026-12-07，用自包含构建复验；
+> `/tmp/pyadamas-base` 的 `rt.o` 指向当前工作区，运行期结果不可信，见
+> [testing.md](testing.md)「基线对拍」）：
+>
+> **① `heapq` / `list[Optional[int]]` 那两条定性成立** —— 自包含的 0.476(`build/gfix`)、
+> 0.558(`build/asan2`)、0.924(`build/dev`) 三档全部同样报 TypeError，确实是既有误报。
+>
+> **② 但 `x: list` 与 `def f(xs: list)` 那两条是 0.924 的回归，不是既有** ——
+> 0.476/0.558 都能正确输出 `[0, 1, 2, 3]`，只有 0.924 报 TypeError。
+> 根因与 §10.1 的裸容器洞回归**是同一个**：
+>
+> | 二进制 | `types f` | `f([0,3,1,2])` |
+> |---|---|---|
+> | `build/gfix`（0.476） | `func(list[int]) -> list[int]` ✅ | **`[0, 1, 2, 3]`** ✅ |
+> | `build/asan2`（0.558） | `func(list[int]) -> list[int]` ✅ | **`[0, 1, 2, 3]`** ✅ |
+> | `build/dev`（0.924） | `func(list[unknown]) -> list[unknown]` ❌ | TypeError ❌ |
+>
+> 即：洞没填上 → 元素退化成 `unknown` → 排序走运行期族判定 → 撞上「0 与 None 同表示」→ 报错。
+> 所以 §10.8 的 kind 3/6 双口径既修好了**真正未知**的跨模块场景（heapq），
+> 也顺手恢复了**本来不该退化**的单模块裸标注场景（被 0.871 回归带坏的）。
 
 #### 残余取舍（写清，不要当待办）
 
@@ -1285,13 +1298,19 @@ def h() -> None:
 因为那些函数的 `level` 只按**链长**推进，单字符 `'x'` 链的 `level` 不增长，挡不住环），
 并加 `depth > 32` 守卫（与 `runtime/rt_any.c:732` 的 `any_unknown_eq` 同口径）。
 
-| 用例 | 基线 0.950 | 修复后 | CPython |
+| 用例 | 0.476/0.558/0.924（自包含） | 修复后 | CPython |
 |---|---|---|---|
-| `(1,(2,3)) == (1,(2,3))` | False ❌ | **True** | True |
-| `outer == [['a']]`（`outer = [['a']]`） | False ❌ | **True** | True |
+| `(1,(2,3)) == (1,(2,3))` | False（三档一致） | **True** | True |
+| `outer == [['a']]`（`outer = [['a']]`） | False（三档一致） | **True** | True |
 | `a.append(b); b.append(a); a == b`（自引用） | False（指针比较，不崩） | **False（不崩）** | RecursionError |
 | `(1,2) == (1,2,3)` | False | False | False |
 | `[1,2] == (1,2)` | False | False | False |
+
+> **定性：这两条是「新增能力」，不是「回归的恢复」**（2026-12-07 用自包含构建复核）。
+> 0.476(`build/gfix`) / 0.558(`build/asan2`) / 0.924(`build/dev`) 三档**全是 False**，
+> 与 §10.9.2 的 dict/list 那两条（0.476/0.558 是 True、0.924 才坏）不同 ——
+> 那两条是 0.871↔0.924 回归，这两条是 `unknown_kind_value_eq` 从来不做容器递归。
+> 别把两类混为一谈。
 
 ⚠️ **自引用那条与 CPython 有意不同**：CPython 抛 `RecursionError`，PyAdamas 没有解释器
 递归计数，按「宁可保守判不等，不可崩」处理。已记入 `docs/compatibility.md`。

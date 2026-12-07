@@ -141,12 +141,22 @@ strings <binary> | grep -E 'rt\.o$'     # 看它指向哪里
 **一次性扫全部构建**（判断哪些能当基线）：
 
 ```bash
-for d in build/*/; do b="$d/pyadamas"; [ -x "$b" ] || continue;
-  p=$(strings "$b" 2>/dev/null | grep -E 'rt\.o$' | head -1)
-  [ -z "$p" ] && continue
-  [ -f "$p" ] && echo "OK      $(basename $d): $p" || echo "MISSING $(basename $d): $p"
-done
+# 默认扫 build/*/pyadamas；也可以把别的构建路径当参数传进来（如 /tmp/pbase/build/pyadamas）
+check_baseline() {
+  for b in "$@"; do
+    [ -x "$b" ] || continue
+    p=$(strings "$b" 2>/dev/null | grep -E 'rt\.o$' | head -1)
+    [ -z "$p" ] && { echo "NOREF   $b"; continue; }
+    [ -f "$p" ] && echo "OK      $b -> $p" || echo "MISSING $b -> $p"
+  done
+}
+check_baseline build/*/pyadamas
+# 外部 worktree / 拷贝出来的二进制也一起查：
+check_baseline /tmp/pbase/build/pyadamas /tmp/pyadamas-base
 ```
+
+判据：**`rt.o` 路径落在该二进制自己的 build 目录内**才算自包含；落在别的目录
+（尤其 `build/lead/`）就是「会跟着那个目录漂移」，运行期结论不可用。
 
 2026-12-07 的实扫结果（20 个构建）：**自包含可用**的有 `build/dev`(0.924)、`build/gfix`(0.476)、
 `build/asan2`(0.558)、`build/asan3`、`build/release`、`build/pkgfix`、`build/lsp-lang`
