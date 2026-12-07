@@ -1294,15 +1294,72 @@ def h() -> None:
 
 #### 仍然没修（既有，与本修复无关）
 
-- **`dict` 的同形状缺陷**：`def g(d: dict): d['k']='v'` + `x: dict = {}` + `g(x)` +
-  `x == {'k':'v'}` 返回 False（CPython True）。**基线 0.950 同样**；
-  根因是 `lower_container_eq` 的 Dict 分支仍 `if (lc != rc) return kNoReg;`
-  （`src/lower/expr_ops_eq.cpp:149`），同样的链合并规则可套用，但会扩面，未在本轮做；
-- **`set` 的 latent 段错误**：`s: set = set(); s.add(1); s == {'a'}` 段错误。
-  **基线 0.950 / 0.924 同样崩**，纯既有缺陷（`chain_set_eq` 按 b 的 `key_kind`
-  给 a 的裸 int 键做 hash）；`pa_set_eq` 无链参数，与本修复无关；
+- **`dict` / `set` 的两条已修**（见下节 §10.9.2）：
+  `x == {'k':'v'}` 的静默 False、以及 dict/set 混合键的段错误；
 - **裸容器类型全局收敛**：同一模块里只要有别的函数用了 `list`，嵌套 tuple 的静态类型
   就会被收敛掉，`nested-tuple` 从 True 退回 False。**基线 0.950 同样**，是类型系统的
   独立问题，不混进上述用例（见各用例文件头的说明）；
 - 两边都是 unknown 的异构比较仍按指针（`docs/compatibility.md` 已声明的取舍）。
+
+另外两条**真跨类型**的偏差（都非本轮引入，暂不修）：
+- `{1: 2} == {1.0: 2}` 返回 False（CPython True）—— 跨 key_kind 的数值键不做
+  int/float 提升。**基线 0.950 同样**。
+- unknown 元素里 `list == tuple` 误判为 True —— `a: list = []; a.append([1])` 后
+  `a == [(1,)]` 返回 True（CPython False）。根因是 **tuple 头的 RC kind 也是
+  `PYADAMAS_RC_LIST`**，而 `PA_TAG_TUPLE` 只存在于 `pa_any_type` 的编译期 tag
+  参数里、不在值表示中 —— 运行时从裸指针确实无法区分。要修得让容器携带种类
+  （改 `elem_kind` 语义或新 RC kind，blast radius 30+ 处），收益与风险不成比例。
+  **基线 0.950 同样**。
+
+#### 10.9.2 dict / set 的链选择与混合键崩溃（2026-12-07 补）
+
+§10.9 只改了 `list` / `tuple` 分支，`dict` / `set` 还有两条独立缺陷，本轮一并修了。
+
+**缺陷 1（静默错值）**：`lower_container_eq` 的 Dict 分支仍是旧写法：
+
+```cpp
+if (lc != rc) return kNoReg;   // 退回指针比较
+```
+
+于是裸 `dict` 变量（`dict[unknown]`）与具体字面量比较恒为 False：
+`def g(d: dict): d['k']='v'` + `x: dict = {}` + `g(x)` + `x == {'k':'v'}` → **False**
+（CPython True，基线 0.950 同样 False）。修法与 list 分支完全一致：一边全 `'x'` 时
+两边都降级成 `'x'`（**只降级、不升级**），其余冲突仍 `kNoReg`。
+
+**缺陷 2（段错误）**：`chain_dict_eq` / `chain_set_eq` 查表时用 **b 的 `key_kind`**
+解释 a 的键：
+
+```c
+dict_lookup(b, ae.key, dict_hash_key_inline(b, ae.key))
+```
+
+b 是 str 表（`key_kind == 1`）而 a 的键是裸 int 时，`dict_hash_key_inline` 走
+`k == 1` 分支读 `s->chash`，即把整数 1 当 `PyAdamasStr*` 解引用 → **段错误**。
+复现：
+
+```python
+a: dict = {}
+a[1] = 2
+b: dict = {}
+b['k'] = 1
+print(a == b)        # CPython False；PyAdamas 段错误（基线 0.950/0.924 同样）
+```
+
+修法：`key_kind` 不兼容时**不走哈希查表**，改成 raw(3) 模式的 O(n²) 线性比对 ——
+`dict_key_eq(3, k1, k2)` 先做堆指针探测再按内容比，任何组合都不会越界解引用。
+这是**有意的 O(n²) 降级**，只发生在「两边 key_kind 不同」的罕见场景；同种类仍走哈希快路。
+
+判据用 `b->key_kind != 3 && a->key_kind != b->key_kind`：`b` 是 raw(3) 表时
+`dict_hash_key_inline` 自带运行期探针，安全。
+
+| 用例 | 基线 0.950 | 修复后 | CPython |
+|---|---|---|---|
+| `x == {'k':'v'}`（裸 dict 经形参） | False ❌ | **True** | True |
+| dict 混合键 `{1:2}` vs `{'k':1}` | **段错误** | False | False |
+| set 混合键 `set()`+`add(1)` vs `{'a'}` | **段错误** | False | False |
+| `{1:2} == {True:2}` | True | True | True |
+| `{1, 'a'} == {1, 'a'}`（混合字面量） | True | True | True |
+| `{1:2} == {1.0:2}` | False | False（**未变**，跨 kind 数值键不做提升） | True |
+
+回归锚点：`tests/run/container_eq_dict_set.py`（已进 quick 闸门）。
 见 `docs/module-hole-abi.md` 的方案 (a)。

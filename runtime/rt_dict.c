@@ -781,9 +781,26 @@ int64_t chain_dict_eq(PyAdamasDict* a, PyAdamasDict* b, const uint8_t* chain, in
     if (!a || !b) return 0;
     if (a->len != b->len) return 0;
     int kind = (level < len) ? chain[level] : 'x';
+    /* 键种类不一致时**不能走查表**：`dict_hash_key_inline(b, ae.key)` 与
+       `dict_lookup` 内部的键比较都按 **b 的 key_kind** 解释 a 的键 ——
+       b 是 str 表（kind 1）而 a 的键是裸 int 时，会把整数当 PyAdamasStr*
+       读 `s->chash`，**段错误**（基线 0.950 同样崩）。
+       改成安全的 O(n²)：遍历 b 的链表，用 `dict_key_eq` 的 **raw(3) 模式**
+       比键（它先做堆指针探测再按内容比，任何组合都不会越界解引用）。
+       代价：跨种类比较是 n²，但它只发生在「两边 key_kind 不同」的罕见场景，
+       同种类（绝大多数）仍走原来的哈希查表。 */
+    const int cross_kind = (b->key_kind != 3 && a->key_kind != b->key_kind);
     for (int32_t i = a->head; i >= 0; i = a->entries[i].next) {
         PyAdamasDictEntry ae = a->entries[i];
-        int64_t e = dict_lookup(b, ae.key, dict_hash_key_inline(b, ae.key));
+        int64_t e;
+        if (cross_kind) {
+            e = -1;
+            for (int32_t j = b->head; j >= 0; j = b->entries[j].next) {
+                if (dict_key_eq(3, ae.key, b->entries[j].key)) { e = j; break; }
+            }
+        } else {
+            e = dict_lookup(b, ae.key, dict_hash_key_inline(b, ae.key));
+        }
         if (e < 0) return 0;
         if (!chain_elem_eq(kind, ae.val, b->entries[e].val, chain, len, level))
             return 0;
@@ -804,9 +821,28 @@ int64_t chain_set_eq(PyAdamasDict* a, PyAdamasDict* b, const uint8_t* chain, int
     if (a == b) return 1;
     if (!a || !b) return 0;
     if (a->len != b->len) return 0;
+    /* 键种类不同直接不等 —— 否则下面用 b 的 key_kind 给 a 的裸键算 hash：
+       b 是 str 表（kind 1）而 a 是裸 int 键时，会把整数当 PyAdamasStr*
+       读 s->chash，**段错误**（实测 s: set = set(); s.add(1); s == {'a'}
+       在 0.950/0.924/0.951 三版全崩）。
+
+       关键：查表用的是 **b 的 key_kind**（dict_hash_key_inline(b, ...) 与
+       dict_lookup 内部的键比较都按 b 的种类解释键）。所以只有 b 的种类
+       能安全解释 a 的键时才查；b 是 raw(3) 走运行期探针，安全；
+       其余情况种类必须一致，否则返回 0（既不崩，也符合「种类不同必不等」）。 */
+    const int cross_kind = (b->key_kind != 3 && a->key_kind != b->key_kind);
     for (int32_t i = a->head; i >= 0; i = a->entries[i].next) {
         int64_t k = a->entries[i].key;
-        if (dict_lookup(b, k, dict_hash_key_inline(b, k)) < 0) return 0;
+        if (cross_kind) {
+            /* 同 chain_dict_eq：种类不同不能查表（会把裸 int 当 PyAdamasStr*），
+               改成 raw(3) 模式的线性比对。 */
+            int found = 0;
+            for (int32_t j = b->head; j >= 0; j = b->entries[j].next)
+                if (dict_key_eq(3, k, b->entries[j].key)) { found = 1; break; }
+            if (!found) return 0;
+        } else if (dict_lookup(b, k, dict_hash_key_inline(b, k)) < 0) {
+            return 0;
+        }
     }
     return 1;
 }

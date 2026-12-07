@@ -154,7 +154,19 @@ VReg Lowerer::lower_container_eq(VReg l, TypePtr lt, VReg r, TypePtr rt) {
         std::string lc, rc;
         append_elem_chain(lt, lc);
         append_elem_chain(rt, rc);
-        if (lc != rc) return kNoReg;
+        // 同 list 分支：一边全 'x'（信息缺失）时两边都降级成 'x'，
+        // 不要退回指针比较 —— 否则裸 dict 变量（dict[unknown]）与
+        // 具体 dict 字面量比较恒为 False（实测 x == {'k': 'v'}）。
+        // 只降级、不升级：'x' 走运行期探针，安全的。
+        if (lc != rc) {
+            auto all_unknown = [](const std::string& c) {
+                return !c.empty() && c.find_first_not_of('x') == std::string::npos;
+            };
+            const bool lu = all_unknown(lc), ru = all_unknown(rc);
+            if (lu && ru) return kNoReg;
+            if (lu || ru) { lc = "x"; rc = "x"; }
+            else return kNoReg;
+        }
         return call_runtime(RtFn::DictEq, t_bool(), {l, r, const_str(lc)});
     }
     if (lt->kind == TyKind::Set && rt->kind == TyKind::Set) {
