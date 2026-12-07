@@ -132,6 +132,42 @@ realistic 6 例合计 **−0.0%**（逐例 |Δ|≤0.3%）；asm 逐字节比对�
 code generator` —— 说明**用户类的迭代协议在降级层没有实现**（只支持内建容器/range/
 生成器）。这是比补 stdlib 方法更深的一层，要动 for 循环的降级。
 
+### 用户类迭代协议（2026-12-08 第 5 轮调查结论）
+
+**前提订正**：`cannot iterate over 'X' (no usable __iter__)` 是**降级层**
+（`src/lower/stmt_for.cpp:414-418`）报的，不是类型检查。类型检查的 `iter_elem`
+（`src/typecheck/expr_ops.cpp:201-214`）对类一律返回 unknown 放行。
+
+**现状**：`for` 对 `__iter__` **已支持「返回内建容器/生成器」**（`stmt_for.cpp:410-426`
+已调 `dunder_call(__iter__)` 再按返回类型走现有路径）。缺的只有**返回 self 的经典
+迭代器协议**（`__iter__` 返回 self + `__next__`），返回值停在 Class 被 `:433-439` 拒绝。
+
+**方案 A（推荐，~110-130 行，不用改 runtime/CMake）**：在 `src/lower/gen_for.cpp`
+新增 `lower_for_iter_class`，照 `gen_async.cpp:47-197` 的异步版改同步版 ——
+每轮 `HandlerPush`/`Setjmp` 保护区里调 `__next__`，捕获 StopIteration 正常结束。
+关键陷阱：
+- **RC 所有权**：handler 区内产生的堆值不能先 `push_temp`（`pa_handler_leave` 会按
+  `h->mark` 清临时栈，`rt_exc.c:472-480`）；必须裸 `def` + `HandlerLeave` 之后再
+  `push_temp` + `fresh_vregs.insert`。
+- 生成器帧里迭代器必须落帧槽（同 `gen_for.cpp:125-131`）。
+- 自定义 `class E(StopIteration)` 不会被识别为停止信号（`exc_parent` 落回 Exception），
+  文档化即可。
+
+**方案 B（第二阶段）**：把「`__iter__` 返回内建容器」推广到 `list()/tuple()/set()/
+sorted()/sum()/min()/max()/any()/all()/enumerate()/join()/推导式` —— 这些入口目前
+**各自独立拒绝**类实例（**不是**同一个降级点）。需给 `call_list_adapt.cpp:18-71` 的
+`value_as_list` 加 Class 分支 + 10 处入口白名单（~60-90 行）。
+
+**顺带发现的 P0**：`zip()` 降级（`builtin_seq.cpp:438-456`）**没有任何类型校验**，
+`seq_as_list` 对类实例落 `value_as_list` 的 `default: return x`（`call_list_adapt.cpp:68-69`），
+类指针被当 list 传给 `pa_zip2_list` → 编译通过、运行期 OOM/SIGSEGV。
+`functools.reduce`（`import_misc.cpp:512`）同类。最小修法：给 zip 加和 enumerate 一样的
+白名单校验（~4 行）。**下一轮第一件事**。
+
+**零成本止损（已实测）**：把 `stdlib/io.py` 的 `StringIO.__iter__` 写成**生成器方法**
+（不返回 self），`for line in sio` 今天就能走现有 `lower_for_gen`。代价：`iter(sio)`
+返回生成器而非 self。方案 A 落地后可切回返回 self 的版本。
+
 **A. 崩溃类（最高优先）**
 
 | 形态 | 现状 | 根因线索 |
