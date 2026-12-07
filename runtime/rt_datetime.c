@@ -463,6 +463,39 @@ static PyAdamasPath* pa_path_adopt(PyAdamasStr* s) {
     return p;
 }
 
+/* 0.952：**路径归一化**（CPython `PurePosixPath` 口径）。
+
+   CPython 在构造 `Path(...)` 时就做：折叠连续 '/'、丢掉 '.' 组件、去掉结尾 '/'，
+   但**不解析** '..'（`/a/../b` 原样保留）。原来 PyAdamas 直接存原串，于是
+   `Path('a//b')` 打印 `a//b`、`Path('a/./b')` 打印 `a/./b`（能跑但输出错的静默偏差）。 */
+static PyAdamasStr* path_norm(const char* s, int64_t n) {
+    if (!s || n <= 0) return pa_str_from_cstr(".");
+    int absolute = s[0] == '/';
+    char* buf = (char*)malloc((size_t)n + 3);
+    if (!buf) pa_raise_c("MemoryError", "path normalization");
+    int64_t k = 0;
+    int any = 0;
+    int64_t i = 0;
+    while (i < n) {
+        while (i < n && s[i] == '/') ++i;
+        int64_t st = i;
+        while (i < n && s[i] != '/') ++i;
+        int64_t len = i - st;
+        if (len == 0) continue;
+        if (len == 1 && s[st] == '.') continue;
+        if (any) buf[k++] = '/';
+        else if (absolute) buf[k++] = '/';
+        memcpy(buf + k, s + st, (size_t)len);
+        k += len;
+        any = 1;
+    }
+    if (k == 0) buf[k++] = absolute ? '/' : '.';
+    buf[k] = 0;
+    PyAdamasStr* out = pa_str_from_cstr(buf);
+    free(buf);
+    return out;
+}
+
 PyAdamasPath* pa_path_new(PyAdamasStr* s) {
     /* 调用方常把 str_alloc / str_new 的结果直接传进来，那个串只存在于 C
        局部变量或表达式临时值里。下面的 rc_alloc 若触发主收集，参数串不在
@@ -471,8 +504,8 @@ PyAdamasPath* pa_path_new(PyAdamasStr* s) {
     pa_gc_pin(s);
     PyAdamasPath* p = (PyAdamasPath*)rc_alloc((int64_t)sizeof(PyAdamasPath), path_destroy, NULL, PYADAMAS_RC_OBJ_PATH);
     p->magic = PYADAMAS_PATH_MAGIC;
-    p->path = s;
-    if (s) pa_rc_inc(s);
+    /* 0.952：构造时就归一化（与 CPython 的 PurePosixPath 一致）。 */
+    p->path = s ? path_norm(s->data, s->len) : pa_str_from_cstr(".");
     pa_gc_unpin(s);
     return p;
 }
@@ -509,6 +542,9 @@ PyAdamasStr* pa_any_path_str(int64_t v) {
 
 /* p / "x"：只在两边都不是分隔符时补一个 '/'。 */
 PyAdamasPath* pa_path_join(PyAdamasPath* p, PyAdamasStr* s) {
+    /* 0.952：**右侧是绝对路径时结果就是右侧**（CPython 的 `PurePosixPath /` 语义）。
+       原来一律拼接，`Path('a') / '/b'` 得到 `a/b`（CPython 是 `/b`）—— 静默错值。 */
+    if (s && s->len > 0 && s->data[0] == '/') return pa_path_new(s);
     PyAdamasStr* a = p->path;
     int64_t an = a ? a->len : 0;
     int64_t bn = s ? s->len : 0;
