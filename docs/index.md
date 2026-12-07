@@ -146,7 +146,9 @@
 | ctest | `ctest --test-dir build/lead` | **12 项、12 通过**（0.951 修完全部既有失败后 `pyadamas_suite` 也转绿） |
 | 体积 | `bash tests/check_size.sh` | **通过**（全仓库无文件超过 1200 行） |
 | 内存（**默认不跑**） | 见 [semantics-audit-playbook.md](semantics-audit-playbook.md) §13 | 仅当改动触及 `runtime/` 内存路径或 lowering 所有权时定点跑 |
-| 前端基线 | `bash tools/frontend_baseline.sh` | 626 个文件：syntax **626/626**、default **505/626**、old **507/626**、imports **173/626**（2026-12-06） |
+| 前端基线 | `bash tools/frontend_baseline.sh` | 626 个文件：syntax **626/626**、default **504/626**、old **506/626**、imports **173/626**（2026-12-07；default/old 各比 0.951 少 1，见下）|
+
+> default/old 从 505/507 降到 **504/506** 是 **0.951 有意的语义收紧**：未标注变量不允许在 int 与 float 之间换表示（会静默错值，见 [language.md](language.md)）。新增失败仅 `ctypes/util.py` 一个文件（它先算 float 再覆盖成 int）。
 
 - 用例规模（`ls` 实测，2026-12-06）：`tests/run` 585、`tests/fail` 107、正例 13、`tests/strict` 19、`tests/unsupported` 1、`tests/modules` 57 个目录。
 - 当前主线待办（unknown 收敛、GC 并发结账等）见 [next-round-plan.md](next-round-plan.md)；技术债与设计取舍见 [roadmap.md](roadmap.md)；当前主线的实测结论见 [unknown-convergence.md](unknown-convergence.md) 与 [concurrent-cycle-gc-design.md](concurrent-cycle-gc-design.md) §8–9。

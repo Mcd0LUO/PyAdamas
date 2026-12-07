@@ -20,7 +20,7 @@
 | 全量套件 | `PYADAMAS_TEST_JOBS=8 bash tests/run_tests.sh build/gfix-d1t build/lead/pyadamas` → **658 ran ok / 0 失败**，EXIT=0，**68.96s** [实测，两次一致] |
 | 全量 difftest | `PYADAMAS_TEST_JOBS=8 bash tools/difftest.sh build/lead/pyadamas` → **595 用例 / 0 不一致**，EXIT=0 [实测，两次一致] |
 | ctest | `ctest --test-dir build/lead` → **12/12 通过**（含走全量口径的 `pyadamas_suite`），89.66s [实测] |
-| 前端基线 | `bash tools/frontend_baseline.sh`（CPython 3.14.4，**626** 个 `.py`）：**626/626**、**505/626**、**507/626**、**173/626**（syntax/default/old/imports）[实测] |
+| 前端基线 | `bash tools/frontend_baseline.sh`（CPython 3.14.4，**626** 个 `.py`）：**626/626**、**504/626**、**506/626**、**173/626**（syntax/default/old/imports）[实测 2026-12-07；default/old 比 0.951 各少 1，是「未标注变量 int↔float 不许换表示」这条语义收紧的代价，新增失败仅 `ctypes/util.py`] |
 | stdlib 自举 | 自带 `stdlib/*.py` **48** 个：`check` **48/48**、`build -O2 --rebuild` **48/48** [实测] |
 | 用例规模 | `tests/run` 596、`tests/fail` 107、`tests/*.py` 13、`tests/strict` 19、`tests/unsupported` 1、`tests/modules` 57 目录；`tests/gate/quick.list` 127 行 / 110 条有效模式 [实测] |
 | 闸门盲区 | 本机 `perf_event_paranoid=4`、`perf stat -e instructions:u` 报 “No supported events found”：`checkall --perf` 12/12 MISSING 判红（假红），而 `avx512_vect` 的指令数断言被静默跳过却仍记 PASS（假绿）[实测] |
@@ -71,7 +71,7 @@ print(h(7))          # 段错误（rc=139）
 **验收标准**：无 perf 机器上 `--perf` 汇总写 `SKIP(no perf)` 且退出码 0，`CHECKALL_STRICT_PERF=1` 时仍判红；
 `avx512_vect` 输出 `SKIP(no perf)` 而非 PASS；有 perf 机器上行为与今日逐字相同。
 
-### 2.3 【长尾·按需】前端基线 505/626
+### 2.3 【长尾·按需】前端基线 504/626
 
 **现状证据** [实测]：**121** 个 CPython stdlib 文件 `check` 失败；首错簇：`undefined name` 12、
 `X has no method` 11、`no attribute` 9、`takes no arguments` 7、`in-place operator` 6、`is an instance method` 5、`property conflicts` 4、`cannot assign` 4，其余每簇 1–3 —— **没有单一主因**。

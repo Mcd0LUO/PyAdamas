@@ -336,7 +336,9 @@ void TypeChecker::stmt_aug_assign(AugAssign& a) {
         }
         // x += y：优先原地 dunder，没有再看普通 __add__ / __radd__。
         if (TypePtr irt = dunder_aug_ret(a.op, cur_ty, vt)) {
+            in_aug_assign_ = true;
             assign(*a.target, irt, a.line, a.col);
+            in_aug_assign_ = false;
             // 注意：这里**不能**同步 expr_types_[target] —— 降级期
             // lower_aug_assign 先用 target 的类型读左操作数（类实例要走
             // __iadd__），同步成返回值类型会让读操作按 int 解引用对象指针
@@ -351,7 +353,9 @@ void TypeChecker::stmt_aug_assign(AugAssign& a) {
         // x: u8; x += 1 是 u8 的 255+1 → 0，不是静默丢掉高位：
         // 降级层在赋值点按目标类型正常化（回绕是 pa 的确定语义）。
         if (is_fixed_int(cur_ty) && rt && is_int_kind(rt->kind)) rt = cur_ty;
+        in_aug_assign_ = true;
         assign(*a.target, rt, a.line, a.col);
+        in_aug_assign_ = false;
         // 目标表达式在 stmt_aug_assign 开头被求值过，expr_types_ 里缓存的是
         // **加宽前**的类型（int）。assign 已经把变量/元素/字段的槽加宽成
         // 结果类型（int += float → float），但缓存不刷新的话，降级期读目标

@@ -181,6 +181,11 @@ public:
     size_t n_stmt = 0, n_expr = 0, n_func = 0;
     // PYADAMAS_TYPE_STATS=1：统计仍为 unknown 的类型与来源（默认关，零成本）。
     bool type_stats_on_ = false;
+
+    // 0.951：正在处理增量赋值（x += 0.5）。那条路径自己会把槽加宽、同步目标
+    // 缓存类型（见 stmt_aug_assign 尾部），降级期能正确处理，所以不该触发
+    // assign() 里「未标注变量 int↔float 不能换表示」的报错。
+    bool in_aug_assign_ = false;
     std::unordered_map<std::string, long> type_stats_;
     std::unordered_map<std::string, std::vector<std::string>> type_stats_examples_;
     void type_stat(const std::string& cat, const std::string& example);

@@ -96,6 +96,11 @@ TypePtr TypeChecker::expr(Expr& e) {
                 if (auto it = class_body_attrs_.find(n.id); it != class_body_attrs_.end())
                     return it->second;
                 if (auto* sym = lookup(n.id)) {
+                    // 0.951：标记「该名字被当作值读过」。赋值目标不走这条路径
+                    // （target 是独立的 Expr 节点、由 stmt 层直接处理），所以
+                    // 这里的置位不会把 `x = x + 1` 的写点误算成读点。
+                    // 用途见 tc_state.h 的 read_as_value 注释。
+                    sym->read_as_value_line = n.line;
                     // 类名在值位置是运行期类对象，不是实例。异常类仍按
                     // 类型名使用（raise/except/throw 的既有路径）。
                     // P4（lang_gaps）：异常类名在值位置也是 ClassObj（与

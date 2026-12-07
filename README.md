@@ -186,7 +186,7 @@ bash tools/checkall.sh --quick --jobs 8      # 一键闸门：构建 + 套件 + 
 
 本轮闸门记录（2026-12-07，0.951 树，`bash tools/checkall.sh --quick --jobs 8`）：全部 PASS，TOTAL 约 **1:22**（quick 子集：套件 **212 ran ok / 0 失败**、difftest **150 个用例 / 0 不一致**；check_size / win64_target / mn_skeleton 均 PASS；`avx512_vect` 的指令数比对在本机记 SKIP —— `perf_event_paranoid=4`，见 [docs/testing.md](docs/testing.md)）。**全量套件**：**659 ran ok / 0 失败**（0.951 修好了 487/488/503、tarfile 组、521、dict/set 相等、`len()` 段错误）；全量 difftest **596 / 0**；全量 ASan **659 / 0 报告**；`ctest` **12 项全过**。
 
-前端鲁棒性基线必须用脚本现测，数字带日期：`bash tools/frontend_baseline.sh`（2026-12-06，CPython 3.14 标准库 626 个 `.py`）实测 syntax 626/626、default 505/626、old 507/626、imports 173/626。历次口径（0.158 起的 596 文件集、更早的 CPython 3.11 语料等）与明细见 [docs/compatibility.md](docs/compatibility.md)；不同 CPython 版本/文件集不可直接比较。
+前端鲁棒性基线必须用脚本现测，数字带日期：`bash tools/frontend_baseline.sh`（2026-12-07，CPython 3.14 标准库 626 个 `.py`）实测 syntax 626/626、default **504/626**、old **506/626**、imports 173/626。default/old 比 0.951 各少 1，是「未标注变量 int↔float 不许换表示」这条语义收紧的代价（新增失败仅 `ctypes/util.py`）。历次口径（0.158 起的 596 文件集、更早的 CPython 3.11 语料等）与明细见 [docs/compatibility.md](docs/compatibility.md)；不同 CPython 版本/文件集不可直接比较。
 
 ASan/UBSan/LSan：最近一次全量记录是 0.699 的 602 rc=0（0 处 sanitizer/leak 报告，见 CHANGELOG）；本轮只跑 `--quick`，未跑全量 ASan。16MB `RLIMIT_AS` 内存验收的用例面与历史结果见 [docs/compatibility.md](docs/compatibility.md) 的验证一节，本轮未复跑。
 

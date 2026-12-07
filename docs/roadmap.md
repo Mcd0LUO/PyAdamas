@@ -14,7 +14,7 @@
 
 > 注意：本机 `perf_event_paranoid=4`，`checkall --perf` 与 `avx512_vect` 的指令数比对记 **SKIP**（`[SKIP]`/`WARN`，不影响整体结论）—— 「测不了」与「测出来回退」是两件事，见 [testing.md](testing.md)「perf 不可用」一节。
 
-**用例与前端基线**：`tests/run` **585**、`tests/fail` **107**、`tests/strict` **19**、`tests/modules` 57 个目录（2026-12-06 `ls` 实测）。注意套件里的 640 是 `run_tests.sh` 自身口径（含 modules 等），与单独 `ls` 的 585/107 不是同一口径，别混用。前端基线（2026-12-06，`bash tools/frontend_baseline.sh`，CPython 3.14 标准库 626 个 `.py`）：syntax **626/626**、default **505/626**、old **507/626**、imports **173/626**（本轮实测；文件数与 CPython 版本会变，引用必须带脚本与日期）。
+**用例与前端基线**：`tests/run` **585**、`tests/fail` **107**、`tests/strict` **19**、`tests/modules` 57 个目录（2026-12-06 `ls` 实测）。注意套件里的 640 是 `run_tests.sh` 自身口径（含 modules 等），与单独 `ls` 的 585/107 不是同一口径，别混用。前端基线（2026-12-06，`bash tools/frontend_baseline.sh`，CPython 3.14 标准库 626 个 `.py`）：syntax **626/626**、default **504/626**、old **506/626**、imports **173/626**（2026-12-07 实测；default/old 比 0.951 各少 1 —— 「未标注变量 int↔float 不许换表示」语义收紧的代价，新增失败仅 `ctypes/util.py`；文件数与 CPython 版本会变，引用必须带脚本与日期）。
 
 **运行时与优化现状**（契约细节见对应文档）：
 

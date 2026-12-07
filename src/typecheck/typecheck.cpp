@@ -401,27 +401,41 @@ void TypeChecker::declare(const std::string& name, TypePtr ty, int line, int col
         if (is_unknown(sym.ty)) { sym.ty = ty; return; }
         // 空容器字面量重赋值：洞按已推出的类型填（否则建表种类退化）。
         if (ty && ty_contains_hole(ty, 0)) fill_holes_recursive(ty, sym.ty, 0);
-        // **float 与「非数值」互串要说清楚**：float 在槽里是裸 double，
-        // 而 str/list/dict 是堆指针。同一个未标注变量先存 float 再存堆值（或
-        // 反过来），槽要么按 double 读指针、要么按指针 dec double —— 实测打印
-        // 位模式、甚至段错误。int/float/big 之间互串没问题（会按槽类型转换），
-        // 这里只拦「一边 float、另一边不是数值」的情况，宁可报错也不静默算错。
+        // **未标注变量在 int 与 float 之间换表示 = 编译期报错**（0.951）。
+        //
+        // 为什么危险：float 在槽里是裸 double，int 是机器字。同一个未标注变量
+        // 先存 int 再存 float（或反过来），槽被加宽成 double，但**加宽之前的
+        // 读点**已按旧表示降级，读出来是位模式：
+        //   x = 1; print(x); x = 1.5   → 4607182418800017408（double 1.0 位模式）
+        //   while i < n（i 被加宽）    → int 与 double 比 → 死循环
+        //   if x > 1（加宽后）         → ucomisd $1, %xmm0（立即数非法）→ 汇编失败
+        //
+        // 为什么不能只修读点：加宽在**写点**就不可逆 —— `x = 2**62+1; x = 1.5`
+        // 会先把 2**62+1 转 double 丢低位。
+        //
+        // 为什么不做「表示回退」：那要按活跃区间给每个变量分配表示，等于把静态
+        // 类型换成流敏感分析；而真实代码里这个形态基本都是笔误。
+        //
+        // 为什么不放宽（试过「读点行号」判据）：决定安全与否的是**读点的使用
+        // 方式** —— `d < best` 的比较按 double 处理所以对，`print(x)` 按 int
+        // 处理所以错 —— 静态区分不了，放宽只会让真错值漏网。
+        //
+        // 收窄条件：**两侧都必须是具体数值类型**。目标是 unknown 时安全 ——
+        // unknown 槽本来就能容纳任何表示（CPython stdlib 里 `x = 1.5` 之后
+        // `x = some_call()` 这种写法很常见，不能误杀）。
+        // 已标注变量不受影响（`x: float = 1` 走显式转换），增量赋值也不受影响
+        // （`x += 0.5` 由 stmt_aug_assign 专门处理）。
         if (sym.ty && ty) {
-            auto num = [](const TypePtr& t) {
-                return t->kind == TyKind::Int || t->kind == TyKind::Bool ||
-                       t->kind == TyKind::Float || t->kind == TyKind::Big ||
-                       t->kind == TyKind::I8 || t->kind == TyKind::I16 ||
-                       t->kind == TyKind::I32 || t->kind == TyKind::U8 ||
-                       t->kind == TyKind::U16 || t->kind == TyKind::U32 ||
-                       t->kind == TyKind::U64;
-            };
             bool float_mix = (sym.ty->kind == TyKind::Float) != (ty->kind == TyKind::Float);
-            if (float_mix && !(num(sym.ty) && num(ty))) {
+            bool both_concrete = !is_unknown(sym.ty) && !is_unknown(ty);
+            if (float_mix && both_concrete && !sym.annotated && !in_aug_assign_) {
                 err(line, col,
                     pa_format("variable '{}' holds '{}', cannot rebind to '{}' "
-                                "(a slot cannot hold both a float and a non-numeric value; "
-                                "annotate the variable if the types are intentional)",
-                                name, type_name(sym.ty), type_name(ty)));
+                                "(an unannotated variable cannot switch between int and "
+                                "float: the earlier reads keep the old representation; "
+                                "annotate it, e.g. '{}: {} = ...')",
+                                name, type_name(sym.ty), type_name(ty),
+                                name, type_name(ty)));
                 return;
             }
         }

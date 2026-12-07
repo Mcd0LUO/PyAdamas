@@ -94,7 +94,8 @@ def outer(n: int) -> object:
     return inner()
 print(outer(4))
 def unann():
-    s = 0
+    # 0.951：未标注变量不允许 int→float 换表示，这里显式标注。
+    s: float = 0
     s = s + 0.5
     return s
 print(unann())

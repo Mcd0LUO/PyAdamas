@@ -3,7 +3,8 @@
 # "operand size mismatch"，整个文件汇编失败（不是运行期错误，是编译失败）。
 # 触发条件：同一个变量先被推断/赋成浮点，再在热循环里做槽到槽的搬移。
 
-best = 10 ** 9
+# 0.951：未标注变量不允许 int→float 换表示（会静默错值），这里显式标注。
+best: float = 10 ** 9
 d = 1.5
 if d < best:
     best = d
@@ -27,7 +28,7 @@ print(narrow(5))
 
 # int/float 混用后再比较
 def mixed(a: int, b: float) -> float:
-    m = 10 ** 9
+    m: float = 10 ** 9
     if b < m:
         m = b
     if a < m:
