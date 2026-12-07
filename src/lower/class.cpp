@@ -412,10 +412,29 @@ void Lowerer::lower_classdef(ClassDef& c) {
         mod_.classes[cid].repr_slot = slot_of_text("__repr__");
     }
 
-    // P4（lang_gaps）：把本类声明的普通方法按「限定名.方法名→槽」登记进
-    // 运行期动态分派表（rt_lang.c）。closing 的 .close() / file 协议泛化
-    // 靠它在 unknown 实例上按 MRO 找实现。门控关时一条都不发射。
-    if (opts_.lang_gaps) {
+    // 把本类声明的普通方法按「限定名.方法名→槽」登记进运行期动态分派表
+    // （rt_lang.c）。closing 的 .close() / file 协议泛化靠它在 unknown 实例上
+    // 按 MRO 找实现。
+    //
+    // **0.951 修：FileLike 类的登记不能等 lang_gaps。**
+    //
+    // 原来整段挂在 `if (opts_.lang_gaps)` 下。于是 `csv.reader(io.StringIO(...))`
+    // 这类「把 StringIO 当 file 传」的代码：
+    //   - 跨模块调用的实参检查不做严格校验（同模块会拒绝）→ check 放行；
+    //   - program_wants_lang_gaps() 只认源码里的 `dataclass` → build 不发
+    //     LangGapsEnable、也不登记方法；
+    //   - 运行时 pa_file_read 看到非 file 值走 pa_fileinst_read → 方法表查不到
+    //     read → `AttributeError: object has no attribute 'read'`。
+    // 而只要文件里出现 `from dataclasses import dataclass` 就一切正常 —— 荒谬但
+    // 真实的触发条件（实测两个文件只差这一行）。
+    //
+    // 现在：**带 read+write 方法面的类（FileLike）无条件登记** —— 这正是
+    // join.h 里 file 协议泛化认可的判据。其余类仍按 lang_gaps 门控，所以
+    // 不含 FileLike 类的程序 asm 逐字节不变。
+    //
+    // 登记只在类定义时执行一次（不是热路径），代价可忽略。
+    const bool file_like = ci->method("read") != nullptr && ci->method("write") != nullptr;
+    if (opts_.lang_gaps || file_like) {
         std::string qual = mod_.runtime_name + "." + c.name;
         for (auto& m : ci->methods) {
             // 普通方法 + 属性 getter（closed 等零参读面经 file 分派用）；

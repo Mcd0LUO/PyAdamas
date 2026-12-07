@@ -1,4 +1,5 @@
 // 0.555：程序级按需开关（type_tags / lang_gaps）的探测。从 build.cpp 拆出来，
+#include <functional>
 #include "driver/build.h"
 #include "driver/util.h"
 
@@ -27,13 +28,49 @@ bool program_wants_lang_gaps(const Program& p) {
     if (p.lang_gaps_off) return false;
     // 只对**项目代码**自动开：标准库/CPython Lib 的文件提到 dataclass 很常见，
     // 给它们开 lang_gaps 会改变诊断口径（实测 626 基线 default 500 -> 495）。
+    // 0.951 修：判据从「源码纯文本搜索 dataclass」改成「AST 里真的有 @dataclass
+    // 装饰器」。
+    //
+    // 旧做法的实测后果（这是真实可复现性问题，不是洁癖）：
+    //   同一份代码，只改注释里的一个词，生成的**汇编就不同** ——
+    //     # no word                -> md5 dcc8f9c4d695
+    //     # dataclass              -> md5 34d94f90fe89
+    //   因为 `source.find("dataclass")` 会把注释和字符串里出现的词也算命中。
+    //   更糟的是**假阴性方向**：`csv.reader(io.StringIO(...))` 这类真正需要
+    //   FileLike 解析的代码，只要注释里没那个词就不开 lang_gaps → 运行时崩
+    //   （AttributeError: object has no attribute 'read'）。
+    //
+    // 新判据只看**实际装饰器用法**：`@dataclass` / `@dataclasses.dataclass` /
+    // `@dataclass(...)`。接受 ExprKind::Name（名字恰为 dataclass）与
+    // ExprKind::Attribute（.attr == "dataclass"）。不递归进嵌套作用域 ——
+    // 模块顶层的类才可能被 lang_gaps 的 dataclass 展开影响。
+    std::function<bool(const Expr&)> decorator_is_dataclass = [&](const Expr& e) -> bool {
+        if (e.kind == ExprKind::Name) return static_cast<const Name&>(e).id == "dataclass";
+        if (e.kind == ExprKind::Attribute)
+            return static_cast<const Attribute&>(e).attr == "dataclass";
+        if (e.kind == ExprKind::Call) {
+            const auto& c = static_cast<const Call&>(e);
+            return c.func && decorator_is_dataclass(*c.func);
+        }
+        return false;
+    };
+    auto stmt_has_dataclass_decorator = [&](const StmtPtr& s) -> bool {
+        if (!s) return false;
+        auto* cd = dynamic_cast<ClassDef*>(s.get());
+        if (!cd) return false;
+        for (const auto& d : cd->decorators)
+            if (d && decorator_is_dataclass(*d)) return true;
+        return false;
+    };
     const std::string sd = stdlib_dir();
     for (auto* u : p.order) {
         if (!u) continue;
         const std::string& path = u->path;
         if (path.find("/python3.") != std::string::npos) continue;
         if (!sd.empty() && path.rfind(sd, 0) == 0) continue;
-        if (u->source.find("dataclass") != std::string::npos) return true;
+        if (!u->ast) continue;
+        for (const auto& s : u->ast->body)
+            if (stmt_has_dataclass_decorator(s)) return true;
     }
     return false;
 }

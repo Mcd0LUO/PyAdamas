@@ -136,9 +136,36 @@ std::optional<Frontend> run_frontend(const std::string& path, const std::string&
         const bool project_file =
             path.find("/python3.") == std::string::npos &&
             (sd.empty() || path.rfind(sd, 0) != 0);
-        fe.tc.set_lang_gaps(lg_on ||
-                            (!lg_off && project_file &&
-                             source.find("dataclass") != std::string::npos));
+        // 0.951 修：与 build 侧同一判据 —— 只看**实际装饰器用法**，不做源码
+        // 纯文本搜索。旧做法让「注释里加不加 dataclass 这个词」改变生成代码
+        // （实测同一份代码两个注释版本 asm md5 不同），也造成了真实误判。
+        // 见 program_opts.cpp 的 program_wants_lang_gaps 注释。
+        auto decorator_is_dataclass = [](const pyadamas::Expr& e) -> bool {
+            if (e.kind == pyadamas::ExprKind::Name)
+                return static_cast<const pyadamas::Name&>(e).id == "dataclass";
+            if (e.kind == pyadamas::ExprKind::Attribute)
+                return static_cast<const pyadamas::Attribute&>(e).attr == "dataclass";
+            if (e.kind == pyadamas::ExprKind::Call) {
+                const auto& c = static_cast<const pyadamas::Call&>(e);
+                if (!c.func) return false;
+                if (c.func->kind == pyadamas::ExprKind::Name)
+                    return static_cast<const pyadamas::Name&>(*c.func).id == "dataclass";
+                if (c.func->kind == pyadamas::ExprKind::Attribute)
+                    return static_cast<const pyadamas::Attribute&>(*c.func).attr == "dataclass";
+            }
+            return false;
+        };
+        bool uses_dataclass = false;
+        if (fe.mod) {
+            for (const auto& st : fe.mod->body) {
+                auto* cd = dynamic_cast<pyadamas::ClassDef*>(st.get());
+                if (!cd) continue;
+                for (const auto& d : cd->decorators)
+                    if (d && decorator_is_dataclass(*d)) { uses_dataclass = true; break; }
+                if (uses_dataclass) break;
+            }
+        }
+        fe.tc.set_lang_gaps(lg_on || (!lg_off && project_file && uses_dataclass));
     }
     fe.tc.check(*fe.mod);
     if (!fe.tc.diags().empty()) {
