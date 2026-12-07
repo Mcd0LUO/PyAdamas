@@ -253,8 +253,6 @@ inline const char* rt_name(RtFn f) {
         case RtFn::EhLand: return "pa_eh_land";
         case RtFn::EhEnter: return "pa_eh_enter";
         case RtFn::EhLeave: return "pa_eh_leave";
-        case RtFn::EhIsolate: return "pa_eh_isolate";
-        case RtFn::EhRestore: return "pa_eh_restore";
         case RtFn::AbsI64: return "pa_abs_i64";
         case RtFn::ComplexNew: return "pa_complex_new";
         case RtFn::ComplexAdd: return "pa_complex_add";

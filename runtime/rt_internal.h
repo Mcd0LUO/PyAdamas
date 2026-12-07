@@ -577,6 +577,12 @@ typedef struct PyAdamasHandler {
     jmp_buf env;  /* 必须放在开头：指针同时作为 setjmp 的参数 */
     struct PyAdamasHandler* prev;
     int64_t mark;
+    /* 压 handler 时的表驱动展开深度（pa_eh_depth）。
+       0.951（异常审计 P0-1）：exc_longjmp 用它判断「本次抛出是否属于本层
+       setjmp 域」—— 相等说明深度是本函数自己贡献的（该 longjmp），
+       不等说明是外层零开销 try 继承下来的（该 _Unwind）。
+       见 rt_exc.c 里 exc_longjmp 的说明。 */
+    int64_t eh_depth_at_push;
     /* 压 handler 时的帧栈顶：异常展开到这一层就停，当前帧的槽
        留给函数自己正常退出时释放。 */
     struct PyAdamasFrame* frame;
@@ -936,9 +942,6 @@ int pa_eh_throw(PyAdamasException* e);
 void pa_eh_enter(void);
 void pa_eh_leave(void);
 /* 走 setjmp 路径的函数在入口调用：返回当前深度并把深度清零（存入槽）。 */
-int64_t pa_eh_isolate(void);
-/* 出口调用：恢复入口保存的深度。 */
-void pa_eh_restore(int64_t saved);
 extern PA_MT_TLS int pa_eh_depth;
 /* landing pad 入口调用（%rax = 展开对象指针，即 LP 的第一个实参）：取回异常、
    装好 pending_exc / current_exc_inst / pending_exc_args 这些全局状态。

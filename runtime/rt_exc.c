@@ -259,46 +259,53 @@ PA_MT_TLS int pa_eh_depth;
 void pa_eh_enter(void) { ++pa_eh_depth; }
 void pa_eh_leave(void) { if (pa_eh_depth > 0) --pa_eh_depth; }
 
-/* 0.951（异常审计 P0-1）：**跨帧的 EH 路径隔离**。
+/* 0.951（异常审计 P0-1）：**按「抛出点属于哪一层 EH 域」决定走哪条路**。
 
-   问题：pa_eh_depth 是进程级计数器，但它是**动态可继承**的 —— 只有 4 处 C 帧
-   （rt_gen / rt_async / rt_agen / rt_vthread）显式保存-清零-恢复，**生成代码的
-   被调函数完全没有屏蔽**。于是：只要调用方正处在零开销 try 保护区里
-   （pa_eh_depth > 0），被调函数里**走 setjmp 路径**的 try（含 with、多参 raise、
-   富异常 raise、生成器/协程）的 raise 会被 exc_longjmp 误判成「走 _Unwind」，
-   直接穿过它自己那层 setjmp → 该帧的 except 被跳过（handler 选错）、
-   with 的 __exit__ 不执行（静默资源泄漏）、handler 记录留链（后续 panic）。
+   问题：`pa_eh_depth > 0 → 走 _Unwind` 是**进程级**判断，而 pa_eh_depth 会
+   跨函数被动态继承 —— 只有 4 处 C 帧（rt_gen/rt_async/rt_agen/rt_vthread）
+   显式存-清-恢复，生成代码的被调函数从不屏蔽。于是：
 
-   最小复现（-O0..-O3 全错，--no-zero-cost-exc 才对）：
-       def callee():
-           try:
-               with g: raise ValueError('boom')   # 本帧 try 含 with -> setjmp
-           except ValueError: return 11           # 被跳过，返回外层 handler 的 99
-       def caller():
-           try: return callee()                   # 零开销 -> pa_eh_depth > 0
-           except ValueError: return 99
+       调用方在零开销 try 里（pa_eh_depth > 0）
+       → 被调方里走 setjmp 的 try/with 抛异常时被误判成 _Unwind
+       → 穿过自己那层 setjmp：except 被跳过、__exit__ 不执行、记录留链
 
-   修法：走 setjmp 路径的函数（IRFunction::eh_regions 为空且有 has_handlers），
-   入口把 pa_eh_depth 存进一个槽并清零，所有出口恢复。语义上等价于「被调函数
-   自己是一个独立的 EH 域」—— 与那 4 处 C 帧的既有做法完全同源。
+   最小复现（-O0..-O3 全错，--no-zero-cost-exc 才对）：callee 的 try 含 with
+   （走 setjmp），caller 的 try 是零开销 → callee 返回外层 handler 的值 99。
 
-   用保存/恢复槽而不是简单的 ++/--：longjmp 会跳过出口路径，恢复不执行也安全；
-   正常返回时必须还原，否则调用方的保护区标记会丢。 */
-int64_t pa_eh_isolate(void) {
-    int64_t saved = (int64_t)pa_eh_depth;
-    pa_eh_depth = 0;
-    return saved;
-}
+   **修法（纯运行时，不改 codegen）**：判据不该看「当前全局深度」，而该看
+   「最深那层 setjmp handler 属于哪一个 EH 域」。做法是在 handler 上记下它
+   压入时的 pa_eh_depth（h->eh_depth）；抛出时比较：
 
-void pa_eh_restore(int64_t saved) {
-    pa_eh_depth = (int)saved;
-}
+       handler_top && handler_top->eh_depth == pa_eh_depth
+           → 深度是本函数自己贡献的 → 走 longjmp（本层 setjmp 能接住）
+       否则
+           → 深度是外层贡献的，本层 setjmp 不该接 → 走 _Unwind
+
+   这样不需要分析函数形状、不需要扫 AST、不需要在函数入口插任何指令：
+   信号本来就存在 handler 记录里。 */
 
 _Noreturn void exc_longjmp(void) {
     /* 表驱动区里抛出：交给 _Unwind 展开。这里不释放帧记录 —— 展开器会逐帧
        走 personality，由方案 G 在 handler 帧上一次性把被跳过的帧清掉
        （见 rt_eh.c / rt_personality.c）。 */
-    if (pa_eh_depth > 0) {
+    /* 0.951（异常审计 P0-1）：判据从「全局深度 > 0」改成「本层 setjmp 域
+       是否贡献了这些深度」。
+
+       原判据的洞：pa_eh_depth 会跨函数动态继承。调用方在零开销 try 里时
+       深度 > 0，被调方里走 setjmp 的 try/with 抛异常会被误判成 _Unwind，
+       直接穿过它自己那层 setjmp —— except 被跳过、__exit__ 不执行、
+       handler 记录留链（后续 panic）。
+
+       新判据：最深那层 setjmp handler 记录着它压入时的深度（eh_depth_at_push）。
+       若与当前深度相等，说明这些深度是**本函数自己**的零开销 try 贡献的
+       （或者根本没有外层贡献）→ 本层 setjmp 该接住它，走 longjmp。
+       若不等，说明深度是外层继承来的，本层 setjmp 不该越权接 → 走 _Unwind。
+
+       这个信号本来就在 handler 记录里，不需要分析函数形状、不需要扫 AST、
+       不需要在函数入口插指令。 */
+    const int own_depth =
+        (handler_top && handler_top->eh_depth_at_push == (int64_t)pa_eh_depth);
+    if (pa_eh_depth > 0 && !own_depth) {
         (void)pa_eh_throw(pending_exc);
         /* 走到这里说明没人接（_URC_END_OF_STACK）或展开器内部出错。
            与下面 setjmp 路径的「没 handler」分支同样处理：打印并退出。 */
@@ -435,6 +442,7 @@ void* pa_handler_push(void) {
     h->heap_alloc = 1;
     h->prev = handler_top;
     h->mark = pa_rc_mark();
+    h->eh_depth_at_push = pa_eh_depth;
     h->frame = pa_frame_top;
     h->suspend_owner = NULL;
     handler_top = h;
