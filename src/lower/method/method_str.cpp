@@ -570,7 +570,11 @@ VReg Lowerer::lower_str_format(Attribute& at, Call& c) {
                         // None / 容器 / 类实例 等：走 `str()`（`pa_str_any` 对 0 给
                         // "None"，对 list/dict 给 repr）。
                         VReg cs = convert_to(v, t, t_str());
-                        push_temp(cs);
+                        // **类实例的结果已经由 `class_default_str` 登记过临时栈**
+                        // （枚举的 str 要运行期拼接），再 push 一次会双重释放 ——
+                        // 实测 `'{}'.format(Color.RED)` 报
+                        // `refcount decrement on a freed object`。
+                        if (!t || t->kind != TyKind::Class) push_temp(cs);
                         s = call_runtime(RtFn::FmtStr, t_str(), {cs, const_str(pc.spec)});
                         own = true;
                         break;

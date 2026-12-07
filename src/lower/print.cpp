@@ -162,8 +162,7 @@ void Lowerer::print_value(VReg v, TypePtr ty, int line, int col) {
                 call_void(RtFn::PrintStr, {s});
                 break;
             }
-            std::string name = ty->cls ? ty->cls->name : "object";
-            call_void(RtFn::PrintStr, {const_str("<" + name + " object>")});
+            call_void(RtFn::PrintStr, {class_default_str(ty, v)});
             break;
         }
         default:
@@ -252,8 +251,7 @@ void Lowerer::print_value_to_file(VReg v, TypePtr ty, int line, int col) {
                 call_void(RtFn::FileWrite, {f, s});
                 return;
             }
-            std::string name = ty->cls ? ty->cls->name : "object";
-            call_void(RtFn::FileWrite, {f, const_str("<" + name + " object>")});
+            call_void(RtFn::FileWrite, {f, class_default_str(ty, v)});
             return;
         }
         case TyKind::Optional: {

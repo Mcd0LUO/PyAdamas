@@ -73,7 +73,7 @@ VReg Lowerer::convert_to(VReg v, TypePtr from, TypePtr to) {
     if (from && from->kind == TyKind::Class) {
         if (to->kind == TyKind::Str) {
             VReg s = dunder_str(v, from, false);
-            return s != kNoReg ? s : class_default_str(from);
+            return s != kNoReg ? s : class_default_str(from, v);
         }
         if (to->kind == TyKind::Bool) {
             VReg b = dunder_bool(v, from);
@@ -484,7 +484,7 @@ VReg Lowerer::lower_joined(JoinedStr& j) {
                 } else if (vt && vt->kind == TyKind::Class) {
                     // !r 用 __repr__；没有就退回默认对象描述。
                     VReg s = dunder_str(raw, vt, true);
-                    raw = s != kNoReg ? s : class_default_str(vt);
+                    raw = s != kNoReg ? s : class_default_str(vt, raw);
                 } else {
                     raw = convert_to(raw, vt, t_str());
                 }
@@ -513,7 +513,7 @@ VReg Lowerer::lower_joined(JoinedStr& j) {
                     already_formatted = true;
                 } else {
                     VReg s = dunder_str(raw, vt, false);
-                    raw = s != kNoReg ? s : class_default_str(vt);
+                    raw = s != kNoReg ? s : class_default_str(vt, raw);
                 }
                 vt = t_str();
             }

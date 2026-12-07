@@ -118,7 +118,7 @@ void Lowerer::print_elem(VReg ev, TypePtr et, bool to_file, int line, int col) {
     } else if (et && et->kind == TyKind::Class) {
         // 容器内部同样用 repr 语义（CPython 打印 list/tuple 用元素 repr）。
         VReg cs = dunder_str(ev, et, true);
-        if (cs == kNoReg) cs = class_default_str(et);
+        if (cs == kNoReg) cs = class_default_str(et, ev);
         if (to_file)
             call_void(RtFn::FileWrite, {load_slot(print_file_slot_, t_file()), cs});
         else

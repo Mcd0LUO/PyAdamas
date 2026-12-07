@@ -159,7 +159,26 @@ VReg Lowerer::truth_bool(VReg v, TypePtr ty) {
     return def(t_bool(), std::move(c));
 }
 
-VReg Lowerer::class_default_str(TypePtr ty) {
+VReg Lowerer::class_default_str(TypePtr ty, VReg obj) {
+    // 0.952（静默错值）：**枚举成员的 str 是 `ClassName.member`**（CPython 口径），
+    // 原来一律走默认的 `<ClassName object>`。
+    //
+    // 枚举成员对象是编译器生成的实例，带 `name` / `value` 字段（lower/class.cpp）。
+    // 这里运行期读 `name` 字段再与类名 StrConcat —— StrConcat 是纯函数、不接管
+    // 实参所有权，所以读出来的借用引用可以直接用，不需要 inc。
+    if (ty && ty->cls && ty->cls->is_enum && obj != kNoReg) {
+        const FieldInfo* nfl = ty->cls->field("name");
+        int nidx = ty->cls->field_index("name");
+        if (nfl && nidx >= 0) {
+            VReg nm = field_load(obj, 8 * (1 + nidx), nfl->ty);
+            VReg head = call_runtime(RtFn::StrConcat, t_str(),
+                                     {const_str(ty->cls->name), const_str(".")});
+            push_temp(head);
+            VReg out = call_runtime(RtFn::StrConcat, t_str(), {head, nm});
+            push_temp(out);
+            return out;
+        }
+    }
     std::string name = ty && ty->cls ? ty->cls->name : "object";
     return const_str("<" + name + " object>");
 }

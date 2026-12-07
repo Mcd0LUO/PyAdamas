@@ -609,7 +609,8 @@ void emit_rethrow_from_slots(int ts, int msgs);
     // 真值：类实例有 __len__ 时返回 len(...) != 0 的 bool vreg，
     // 否则原样返回（后端按类型做指针/数值判断）。
     VReg truth_bool(VReg v, TypePtr ty);
-    VReg class_default_str(TypePtr ty);
+    // `obj` 用于枚举成员：它的 str 是 `ClassName.member`（运行期取 name 字段）。
+    VReg class_default_str(TypePtr ty, VReg obj = kNoReg);
     VReg lower_subscript(Subscript& s);
     VReg lower_list_like(std::vector<ExprPtr>& elts, TypePtr ty, bool is_tuple);
     VReg lower_dict(DictExpr& d, TypePtr ty);
