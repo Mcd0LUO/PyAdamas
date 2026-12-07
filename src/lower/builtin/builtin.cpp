@@ -25,6 +25,30 @@ VReg Lowerer::lower_builtin_call(const std::string& name, Call& c) {
     // print 的关键字是 sep / end，得单独处理，不能走下面这条通用拦截
     if (name == "print") return lower_print(c);
 
+    // 0.952：`zip(..., strict=...)` —— 现代 Python 代码里常见 `strict=False`。
+    // `strict=False` 是默认行为（补一个求值即可），`strict=True` 需要长度一致性检查，
+    // 目前不支持（明确报错，不静默）。
+    if (name == "zip" && !c.keywords.empty()) {
+        for (auto& kw : c.keywords) {
+            if (kw.arg != "strict") {
+                err(c.line, c.col, pa_format("zip() got an unexpected keyword '{}'", kw.arg));
+                continue;
+            }
+            auto* lit = dynamic_cast<Constant*>(kw.value.get());
+            if (lit && lit->ck == Constant::CK::Bool && lit->b) {
+                err(kw.value->line, kw.value->col,
+                    "zip(strict=True) is not supported by the code generator yet");
+                continue;
+            }
+            if (!lit) {
+                err(kw.value->line, kw.value->col,
+                    "zip(strict=...) requires a literal True/False");
+                continue;
+            }
+            expr(*kw.value);
+        }
+        c.keywords.clear();
+    }
     if (!c.keywords.empty() && name != "dict" && name != "open" && name != "sorted") {
         err(c.line, c.col, pa_format("{}() does not take keyword arguments here", name));
     }
