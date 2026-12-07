@@ -2,9 +2,9 @@
 
 > **分工**：本页只写**现在是什么、当前契约、下一步、技术债**（按「收益 / 风险」排序，不按「看起来酷」排序；没有验收标准的需求不算需求）。当前轮的任务排期与验收见 [next-round-plan.md](next-round-plan.md)，逐版本变更见 [CHANGELOG.md](../CHANGELOG.md)。0.470 及以前的阶段记录、当时口径的下一步与待决策已逐字归档到 [archive/roadmap-through-0.470.md](archive/roadmap-through-0.470.md)，0.6–0.38 的逐版本记录另见 [archive/roadmap-0.6-0.38.md](archive/roadmap-0.6-0.38.md)。
 
-> **口径**：本页数字要么是本轮实测（2026-12-02，0.950 树），要么标了记录来源；没复测的旧口径一律标「0.470 盘点」。写不确定的数字不如不写。
+> **口径**：本页数字要么是本轮实测（2026-12-07，0.951 树），要么标了记录来源；没复测的旧口径一律标「0.470 盘点」。写不确定的数字不如不写。
 
-## 现状（0.72x）
+## 现状（0.951）
 
 流水线 `源码 → 词法 → AST → lambda 脱糖 → 类型检查 → IR → x86-64 汇编 → 可执行文件` 已打通；真 M:N（`PYADAMAS_VT_M`，默认 1；M=3/M=8 已进闸门、默认路径长跑 0/300）与 AVX-512 8-lane（整数 matmul −34%、浮点 map −16%）已落地；语言面、标准库覆盖与已知差异以 [language.md](language.md)、[compatibility.md](compatibility.md)、[stdlib-gaps.md](stdlib-gaps.md) 为准，本页不重复维护能力清单。
 
@@ -86,5 +86,5 @@
 | 问题 | 现状 | 选项 / 影响 |
 |---|---|---|
 | `print` 求值顺序 | 边算边写：`sep` 在第一个逗号处求值，`end` 最后求值（见 [language.md](language.md)） | 对齐 CPython（先全算完再写）；只有副作用可见时才看得出来 |
-| `None` 与 `0` 同一表示 | `None` 就是 `0`：`0 is None`、`None == 0` 为真，`d.get(k)` 缺失与值为 0 不可分（[compatibility.md](compatibility.md) 已声明为有意差异）；根因是「裸 i64」值表示已定案、不带类型标签 | 维持 / 引入类型标签或装箱（代价是全量 tag、NaN-boxing，要重审值表示定案）；只有判等与 `get` 缺失路径受影响 |
-| GC 并发是否继续投 | 阶段 2 后台标记线程已实现且稳定，但比同步标记慢约 24%、默认关；保守扫描 + 跨核 cache miss 是 unknown 域类型精度的代价（[concurrent-cycle-gc-design.md](concurrent-cycle-gc-design.md) §9.4） | 继续（按 §9.5：先量化保守扫描次数 → pacer → 线程常驻）/ 停在阶段 1 的 opt-in 增量标记；前提是 unknown 域精度能提多少 |
+| `None` 与 `0` 同一表示 | `None` 就是 `0`：`0 is None`、`None == 0` 为真，`d.get(k)` 缺失与值为 0 不可分（[compatibility.md](compatibility.md) 已声明为有意差异）；根因是「裸 i64」值表示已定案、不带类型标签。**0.951 的 kind 3/6 双口径只缓解了排序路径**（见 [unknown-convergence.md](unknown-convergence.md) §10.8），判等与 `get` 缺失路径仍是原样 | **决定：维持**（2026-12-07）。理由：① 这是[值表示定案](archive/roadmap-through-0.470.md)（裸 i64）的直接后果，改它要重审「不带类型标签」这条核心取舍；② 0.951 已证明「按静态类型选口径」能在**已知**场景给出正确行为（kind 6 严格 / kind 3 宽松），剩下的都是静态推不出的场景；③ NaN-boxing 实验（[nan-boxing-design.md](nan-boxing-design.md) §8）已验证 int-tag 净负，不具备落地条件。触发重审的条件：值表示本身要动（如 float-raw 前置解决），或出现真实用户代码因此错值 |
+| GC 并发是否继续投 | 阶段 2 后台标记线程已实现且稳定，但比同步标记慢约 24%、默认关；保守扫描 + 跨核 cache miss 是 unknown 域类型精度的代价（[concurrent-cycle-gc-design.md](concurrent-cycle-gc-design.md) §9.4） | **决定：停在阶段 1 的 opt-in 增量标记**（2026-12-07）。理由：① 阶段 2 的 24% 回退已被归因到保守扫描 + 跨核 cache miss（§9.4），而这两项都是 **unknown 域类型精度** 的代价，pacer/线程常驻（§9.5 的 ②③）已被证明与它无因果；② 0.951 的洞填充把一部分 `list[unknown]` 收敛成了具体类型，但**没有改变保守扫描的机制** —— 要提高精度得等跨模块洞编码（task-4）落地；③ 在「精度未变」的前提下重做阶段 2，等于重测已知的负结论。触发重审的条件：跨模块洞编码落地后 `container_elem` 显著下降，再按 §9.5 的 ①量化 → ②pacer → ③线程常驻 重走一遍 |
