@@ -96,7 +96,7 @@ checkall 会把 `PYADAMAS_TEST_JOBS=$JOBS` 注入两个子脚本，所以走 che
 | mn_skeleton | 4.26s | M=3 线程数/输出一致 |
 | **TOTAL** | **1:21.44** | 增量构建（0.09s）后的 --quick |
 
- > 口径：单机一次实测（2026-12-06，0.950 树，`--jobs 8`）。**quick 子集**由 `tests/gate/quick.list`（120 行）决定，见 §「0.867：gate 分层」；**全量**口径为 **640 ran ok / 7 个既有失败**（361/363/364/487/488/503/521，与 nanbox 默认模式一致）。全量 difftest 584 用例、1 个 BUILDFAIL（521 的 `sorted(key=cmp_to_key(...))`，-O0/-O2 同因）。JOBS 扫描与 0.470 口径的旧耗时表已轮转到 [archive/testing-status-0.470.md](archive/testing-status-0.470.md)。
+ > 口径：单机一次实测（2026-12-07，0.951 树，`--jobs 8`）。**quick 子集**由 `tests/gate/quick.list`（122 行）决定，见 §「0.867：gate 分层」；**全量**口径为 **645 ran ok / 5 个既有失败**（361/363/364/503/521 —— 487/488 已被 0.951 的洞填充治好）。全量 difftest 587 用例、1 个 BUILDFAIL（521 的 `sorted(key=cmp_to_key(...))`，-O0/-O2 同因）。JOBS 扫描与 0.470 口径的旧耗时表已轮转到 [archive/testing-status-0.470.md](archive/testing-status-0.470.md)。
 
 ## 用例命名：不再分配序号（2026-11-25 起）
 

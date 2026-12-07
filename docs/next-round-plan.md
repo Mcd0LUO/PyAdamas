@@ -23,8 +23,8 @@
 |---|---|
 | HEAD | 0.950（2026-12-06，文档整理提交；代码基线 `7fa43dc` = 0.949 阶段 3a-2）[实测] |
 | 版本 | CHANGELOG 顶格 **0.950**；`build/lead/pyadamas deps --json` 实测 `compiler.version=0.950`、`module_abi=2`。0.724/0.725 是两次文档/量测提交，已在 CHANGELOG 0.726 条目里说明[实测/记录] |
-| 本轮闸门 | `bash tools/checkall.sh --quick --jobs 8`（2026-12-06，0.950 树）**全部 PASS**：增量构建 0.09s、suite **199 ran ok / 0 失败**（43.88s，quick 子集）、difftest **137 个用例 / 0 不一致**（19.00s，quick 子集）、check_size 通过（5.23s）、win64_target 通过（7.78s，含 Wine 实跑 12 例）、avx512_vect 通过（1.20s）、mn_skeleton 通过（4.26s，M=3 线程数/输出）、TOTAL 1:21.44 [实测]。全量套件另测 **640 ran ok / 7 个既有失败**（361/363/364/487/488/503/521；见 CHANGELOG 0.931 起的固定口径）。`--full` 的 8 道闸门（含 12 基准×3 档输出、向量化自检、perf 基线）本轮未跑，口径见 [testing.md](testing.md) |
-| ctest | 12 项，11 通过：新增 `pyadamas_gc_strategy` / `pyadamas_nanbox`；`pyadamas_suite` 走全量口径、因 7 个既有失败判红（`checkall --quick` 用 `tests/gate/quick.list` 子集全 PASS）[实测，2026-12-06] |
+| 本轮闸门 | `bash tools/checkall.sh --quick --jobs 8`（2026-12-07，0.951 树）**全部 PASS**：增量构建 0.08s、suite **203 ran ok / 0 失败**（41.11s，quick 子集）、difftest **141 个用例 / 0 不一致**（18.48s，quick 子集）、check_size 通过（4.89s）、win64_target 通过（7.75s，含 Wine 实跑 12 例）、avx512_vect 通过（1.12s）、mn_skeleton 通过（4.18s，M=3 线程数/输出）、TOTAL 1:17.53 [实测]。全量套件另测 **645 ran ok / 5 个既有失败**（361/363/364/503/521 —— 487/488 已被 0.951 的洞填充治好）。`--full` 的 8 道闸门（含 12 基准×3 档输出、向量化自检、perf 基线）本轮未跑，口径见 [testing.md](testing.md) |
+| ctest | 12 项，11 通过：`pyadamas_suite` 走全量口径、因 5 个既有失败判红（`checkall --quick` 用 `tests/gate/quick.list` 子集全 PASS），其余 11 项全绿 [实测，2026-12-07] |
 | 用例规模 | `tests/run` 585、`tests/fail` 107、`tests/*.py` 13、`tests/strict` 19、`tests/unsupported` 1、`tests/modules` 57 个目录 [实测 ls 计数，2026-12-06]。**注意**：suite 640 是 `run_tests.sh` 自身口径（run + modules + cdecl/cfi/module-map 等），与单独 `ls` 的 585/107 不是同一口径，不要混用 |
 | 前端基线 | `bash tools/frontend_baseline.sh`（CPython 3.14 标准库 626 个 `.py`，2026-12-06）：syntax **626/626**、default **505/626**、old **507/626**、imports **173/626** [实测]。文件数与 CPython 版本会变，引用必须带脚本 + 日期/版本 |
 | 对象/帧布局 | RC 头 **32B**（0.695；`rc:u32` + 永生哨兵 `0x80000000`，负载指针在头之后）；`str` 负载 40B、`list` 48B、`range` 32B；生成器帧头 `kGenHeader=10`（槽从 `8*(10+s)` 起）；函数入口与循环头 `.p2align 5`（32 字节；旧的 16 字节口径已作废）[记录] |

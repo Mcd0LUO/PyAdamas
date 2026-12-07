@@ -184,7 +184,7 @@ bash tools/checkall.sh --quick --jobs 8      # 一键闸门：构建 + 套件 + 
 /tmp/run_diff.prog --pyadamas build/dev/pyadamas --cpython python3 --seeds 3   # 默认 840 个程序
 ```
 
-本轮闸门记录（2026-12-06，0.949 树，`bash tools/checkall.sh --quick --jobs 8`）：全部 PASS，TOTAL **1:21.44**（quick 子集：套件 **199 ran ok / 0 失败**、difftest **137 个用例 / 0 不一致**；check_size / win64_target / avx512_vect / mn_skeleton 均 PASS）。**全量套件**：**640 ran ok / 7 个既有失败**（361/363/364/487/488/503/521，与 nanbox 默认模式一致）；`ctest` 12 项、11 通过（`pyadamas_suite` 因既有失败判红）。
+本轮闸门记录（2026-12-07，0.951 树，`bash tools/checkall.sh --quick --jobs 8`）：全部 PASS，TOTAL **1:17.53**（quick 子集：套件 **203 ran ok / 0 失败**、difftest **141 个用例 / 0 不一致**；check_size / win64_target / avx512_vect / mn_skeleton 均 PASS）。**全量套件**：**645 ran ok / 5 个既有失败**（361/363/364/503/521 —— 0.951 的洞填充治好了 487/488）；`ctest` 12 项、11 通过（`pyadamas_suite` 走全量口径，因这 5 个既有失败判红）。
 
 前端鲁棒性基线必须用脚本现测，数字带日期：`bash tools/frontend_baseline.sh`（2026-12-06，CPython 3.14 标准库 626 个 `.py`）实测 syntax 626/626、default 505/626、old 507/626、imports 173/626。历次口径（0.158 起的 596 文件集、更早的 CPython 3.11 语料等）与明细见 [docs/compatibility.md](docs/compatibility.md)；不同 CPython 版本/文件集不可直接比较。
 
