@@ -181,6 +181,38 @@ sorted()/sum()/min()/max()/any()/all()/enumerate()/join()/推导式` —— 这�
 这些都可以照 `date.isoformat` 的现成形态（`stdlib/sigs/datetime.pysig` 的
 `@native("pa_datetime_isoformat")`）逐条补，属于「体力活、低风险」。
 
+**2026-12-08 第 12 轮：声明式签名的默认参数不生效（有实锤，附线索）**
+
+实测两个反例：
+
+- `math.log(8, 2)` → `0.005598301866395863`（正确 3.0）；`math.log(1000, 10)` →
+  `ValueError: math domain error`。说明第二个实参拿到的是寄存器里的**垃圾值**，
+  即默认值没被填。
+- `os.getenv("NO_SUCH_VAR_XYZ")` → `''`（CPython 返回 `None`）。看 pysig 注释才
+  知道这是**文档化的有意偏差**（`# getenv(name, default="")：CPython 缺失返回 None，
+  PA 用空串默认值`），不是证据 —— 上一轮就是拿它当「默认值会填」的证据，错了。
+
+**结论：`stdlib/sigs/*.pysig` 上声明的可选参数在 RtFn 调用路径上不会被填默认值**，
+所以给 `math.log` / `math.isclose` 加可选参数会让单参调用静默算错（回归）。
+
+**代码线索**：`src/lower/call.cpp` 的 `default_of` lambda 第一行就是
+```cpp
+if (!defn) return std::nullopt;
+```
+而声明式签名（pysig）走 `call_native(module, member, c, info)` 时传的 `defn` 是
+`nullptr`（`import_native.cpp` 里的 `bind_args(c, info, nullptr)`）—— 所以默认值
+取不到。但**为什么没有报「default value ... is not a literal constant」**还没查清
+（`call.cpp:306-320` 处对 `!info->pos[i].has_default` 和 `!cv` 都有报错分支）。
+
+**下轮接手点**：
+1. 先看 `bind_args(c, info, nullptr)` 里 `npos` 与 `bound` 的实际长度 —— 如果
+   `npos` 只有 1（pysig 解析可选参数失败）那就根本没走到填默认值的分支；
+2. 若是 `defn == nullptr` 导致，就为 pysig 函数补一个只含默认值常量的合成
+   `defn`，或让 `default_of` 从 `info->pos[i]` 上的默认值取（`Param` 里应该有
+   `has_default` 与默认值表达式）；
+3. 修好后 `math.log(x, base)` / `isclose(abs_tol=)` / 其它带默认值的 native 函数
+   都能一次性打开。
+
 **A. 崩溃类（最高优先）**
 
 | 形态 | 现状 | 根因线索 |
