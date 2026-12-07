@@ -481,6 +481,30 @@ PyAdamasStr* pa_path_str(PyAdamasPath* p) {
     return p->path;
 }
 
+/* unknown 值 → 路径字符串（0.951）。
+
+   为什么需要：`Path.joinpath(other)` / `relative_to(other)` 的形参在 pysig 里
+   是 `object`（未知），而 CPython 的口径是「path-like」——str 或 Path 都行。
+   原来降级直接 `coerce(arg, unknown, str)`，coerce 对 unknown→str 是**直通**，
+   于是 Path 对象的指针被当 PyAdamasStr* 读长度 → 越界 → 段错误
+   （实测 `Path('/a').joinpath(Path('b'))` exit 139）。
+
+   str 直接返回（加一份引用），Path 取出内部的 str，其它类型抛 TypeError。 */
+PyAdamasStr* pa_any_path_str(int64_t v) {
+    if (pa_unknown_is_heap(v)) {
+        PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)((uint64_t)v - (uint64_t)PYADAMAS_RC_HDR);
+        if (h->kind == PYADAMAS_RC_OBJ_PATH) return pa_path_str((PyAdamasPath*)(uintptr_t)v);
+        if (h->kind == PYADAMAS_RC_STR) {
+            pa_rc_inc((void*)(uintptr_t)v);
+            return (PyAdamasStr*)(uintptr_t)v;
+        }
+        pa_raise_c("TypeError", "expected str or Path object");
+        return NULL;
+    }
+    pa_raise_c("TypeError", "expected str or Path object");
+    return NULL;
+}
+
 /* p / "x"：只在两边都不是分隔符时补一个 '/'。 */
 PyAdamasPath* pa_path_join(PyAdamasPath* p, PyAdamasStr* s) {
     PyAdamasStr* a = p->path;

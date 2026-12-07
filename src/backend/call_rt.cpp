@@ -289,6 +289,7 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
         case RtFn::DateTimeNow:
         case RtFn::DateTimeIsoformat:
         case RtFn::DateTimeStr:
+        case RtFn::AnyPathStr:
         case RtFn::TimeDeltaTotalSeconds:
         case RtFn::TimeDeltaNeg:
         case RtFn::TimeDeltaStr:

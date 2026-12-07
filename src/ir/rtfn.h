@@ -502,6 +502,7 @@ enum class RtFn : uint16_t {
     DateTimeField,         // (dt*, idx) -> i64
     DateTimeIsoformat,     // (dt*) -> str*
     DateTimeStr,           // (dt*) -> str*  str()/print() 口径（空格分隔，非 iso 的 'T'）
+    AnyPathStr,            // (unknown) -> str*  path-like（str 或 Path）→ 路径串
     DateTimeStrftime,      // (dt*, str* fmt) -> str*
     // datetime.timedelta
     TimeDeltaNew,          // (days, seconds, microseconds) -> timedelta*

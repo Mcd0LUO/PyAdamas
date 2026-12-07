@@ -204,18 +204,34 @@ VReg Lowerer::lower_method_native(Attribute& at, Call& c, VReg recv, TypePtr rec
             if (!count(0)) return const_none();
             return call_runtime(RtFn::PathIsAbsolute, t_bool(), {recv});
         }
+        // path-like 实参（0.951 修段错误）：CPython 的 joinpath/relative_to 收
+        // str 或 Path。pysig 里形参是 `object`（=unknown），原来直接
+        // `coerce(arg, unknown, str)` —— coerce 对 unknown→str 是直通，于是
+        // Path 的指针被当 PyAdamasStr* 读长度，**越界段错误**。
+        auto path_arg = [&](ExprPtr& e) -> VReg {
+            VReg s = expr(*e);
+            TypePtr t = tc_.type_of(e.get());
+            if (t && t->kind == TyKind::Str) return coerce(s, t, t_str());
+            if (t && t->kind == TyKind::Path) {
+                VReg r = call_runtime(RtFn::PathStr, t_str(), {s});
+                push_temp(r);
+                return r;
+            }
+            // unknown / object：运行期探针（str 原样、Path 取内部串、其它 TypeError）
+            VReg r = call_runtime(RtFn::AnyPathStr, t_str(), {s});
+            push_temp(r);
+            return r;
+        };
         if (at.attr == "joinpath") {
             if (!count(1)) return const_none();
-            VReg s = expr(*c.args[0]);
-            s = coerce(s, tc_.type_of(c.args[0].get()), t_str());
+            VReg s = path_arg(c.args[0]);
             VReg v = call_runtime(RtFn::PathJoin, new_ty(TyKind::Path), {recv, s});
             push_temp(v);
             return v;
         }
         if (at.attr == "relative_to") {
             if (!count(1)) return const_none();
-            VReg s = expr(*c.args[0]);
-            s = coerce(s, tc_.type_of(c.args[0].get()), t_str());
+            VReg s = path_arg(c.args[0]);
             VReg v = call_runtime(RtFn::PathRelativeTo, new_ty(TyKind::Path), {recv, s});
             push_temp(v);
             return v;

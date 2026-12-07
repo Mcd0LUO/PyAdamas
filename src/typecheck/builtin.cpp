@@ -638,6 +638,7 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
                 return !t || is_unknown(t) || t->kind == TyKind::Int || t->kind == TyKind::Bool;
             };
             if (bound[0] && !is_unknown(bound[0]) && bound[0]->kind != TyKind::Str &&
+                bound[0]->kind != TyKind::Path &&   // 0.951：path-like 协议
                 !is_int_like(bound[0]))
                 err(c.line, c.col,
                     pa_format("open() file must be a path string or file descriptor, got '{}'",

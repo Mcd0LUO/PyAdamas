@@ -467,6 +467,16 @@ inline bool assignable(const TypePtr& dst, const TypePtr& src) {
     if (dst->kind == TyKind::AsyncQueue && src->kind == TyKind::AsyncQueue)
         return dst->sub.empty() || src->sub.empty() || assignable(dst->sub[0], src->sub[0]);
     if (dst->kind == TyKind::Exception && src->kind == TyKind::Exception) return true;
+    // path-like 协议（0.951）：`str` 形参可以收 `pathlib.Path`。
+    //
+    // CPython 的 open()/os.path.*/shutil.* 都接受 path-like（走 os.fspath）。
+    // 以前这里不认 Path，于是 `open(Path('x'))` / `os.path.exists(Path('.'))`
+    // 这类**最常见**的 pathlib 用法全部编译不过。
+    //
+    // 必须同时有 coerce 的 Path→str 转换（expr_convert.cpp）：只放宽 assignable
+    // 而不转换的话，Path 指针会被当 PyAdamasStr* 读 —— 正是
+    // `Path.joinpath(Path(...))` 段错误（exit 139）的成因。
+    if (dst->kind == TyKind::Str && src->kind == TyKind::Path) return true;
     // int/float 可以隐式提升为 complex
     if (dst->kind == TyKind::Complex && src->kind == TyKind::Complex) return true;
     if (dst->kind == TyKind::Complex && is_num(src)) return true;

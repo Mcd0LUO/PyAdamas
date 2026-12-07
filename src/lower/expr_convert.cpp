@@ -384,6 +384,17 @@ VReg Lowerer::coerce(VReg v, TypePtr from, TypePtr to) {
         if (from->kind != TyKind::None) return coerce(v, from, inner);
         return v;
     }
+    // Path → str（0.951）：path-like 协议。
+    //
+    // 以前没有这个分支，落到下面 `!num(from) || !num(to)` 直通 —— **把 Path
+    // 指针当 PyAdamasStr* 用**。实测 `Path('/a').joinpath(Path('b'))` 段错误；
+    // 而 `open(Path('x'))` 更早被类型检查拒（assignable 不认 Path）。
+    // 现在 assignable 放宽 + 这里转换，path-like 才真正可用。
+    if (to->kind == TyKind::Str && from->kind == TyKind::Path) {
+        VReg r = call_runtime(RtFn::PathStr, t_str(), {v});
+        push_temp(r);
+        return r;
+    }
     auto num = [](TyKind k) {
         return is_int_kind(k) || k == TyKind::Bool || k == TyKind::Float;
     };

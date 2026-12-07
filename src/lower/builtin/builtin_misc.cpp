@@ -52,12 +52,20 @@ VReg Lowerer::lower_builtin_misc(const std::string& name, Call& c) {
             return const_none();
         }
         TypePtr ft = tc_.type_of(bexpr[0]);
+        // 0.951：path-like 协议 —— Path 也要接受（CPython 走 os.fspath）。
+        // 类型检查层已放宽（builtin.cpp），这里是降级层的第二道门；
+        // 图像里必须真的转成 str，否则 Path 指针会被当 PyAdamasStr* 用。
         if (!ft || (ft->kind != TyKind::Str && ft->kind != TyKind::Int &&
-                    ft->kind != TyKind::Bool)) {
+                    ft->kind != TyKind::Bool && ft->kind != TyKind::Path)) {
             err(c.line, c.col, "open() file must be a statically known path or file descriptor");
             return const_none();
         }
         bool is_fd = ft->kind == TyKind::Int || ft->kind == TyKind::Bool;
+        if (ft->kind == TyKind::Path) {
+            VReg s = call_runtime(RtFn::PathStr, t_str(), {bound[0]});
+            push_temp(s);
+            bound[0] = s;
+        }
         VReg mode = bound[1] == kNoReg ? const_int(0) : bound[1];
         VReg buffering = bound[2] == kNoReg
                              ? const_int(-1)
