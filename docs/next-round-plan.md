@@ -243,6 +243,45 @@ def deco(f):
 3. 元素是 unknown 域时要先 `AnyUntagValue`/`coerce` 到形参域，不能直接 `def(pt)`；
 4. 用 `build --asan` 单例验证（本轮就是没先跑 ASan，浪费了一次尝试）。
 
+**2026-12-08 第 18 轮：`@decorator` 签名丢失的排查进度（未修完）**
+
+现象（独立 P0，`@` 语法下必现，`w = deco(add)` 形式完全正常）：
+```python
+def deco(f):
+    def wrap(*args): return len(args)
+    return wrap
+@deco
+def add(a: int, b: int) -> int: return a + b
+print(add(9, 9))     # 段错误
+```
+
+判别实验证明是**类型检查层**的问题，不是降级层：
+- `add(9, 9, 9)` → `function 'add' takes 2 positional arguments but 3 were given`
+- `add(1)` → `function 'add' missing required argument: 'b'`
+
+即调用点认为 `add` 仍是**原始签名**（2 个定参、无 `*args`），于是把 `9` 直接当
+`*args` 列表指针传给 `wrap`，`len(args)` 解引用 `0x1` 段错误。
+
+**已确认的代码路径**（`src/typecheck/func.cpp`）：
+- 带装饰器的函数在声明时**不**用原签名登记名字，而是
+  `declare(f.name, t_unknown(), f.line, f.col, true)`（约 132 行）；
+- 之后有一段「应用装饰器、把名字重绑定成包装器返回类型」的代码（约 205 行
+  `if (known && cur && cur->kind == TyKind::Func) lookup(f.name)->ty = cur;`）。
+
+**本轮尝试失败的修法**：怀疑装饰器函数的 `ret` 是惰性推断的（`ensure_body_checked`），
+于是在读 `dt->fn->ret` 前补了一次 `ensure_body_checked(dt->fn)`。**无效** —— 报错不变。
+
+**下一步的怀疑点**（按优先级）：
+1. `cur` 可能退化成了 `unknown` 而不是 `Func` —— 打印/断点确认 `deco` 的推断返回类型
+   到底是什么（`deco` 的 `return wrap` 里 `wrap` 是嵌套函数，可能推不出 Func）；
+2. 若确实推不出，就要先修「嵌套函数值作为返回值时的类型推断」，或在那段代码里用
+   `signature_defs_` 反查 `wrap` 的 `FuncInfo` 直接构造 Func 类型；
+3. 也可能是重绑定之后又被后续轮的 `check_once` 覆盖回 `unknown`/原签名 ——
+   用 `PYADAMAS_TYPE_STATS` 或临时打印确认重绑定点是否被执行。
+
+**验证口径**（修好后）：`/tmp/dec4.py`（`@deco` + `len(args)`）应输出 2 而不是段错误；
+`tests/run/` 里加一个装饰器用例；全量套件 + difftest。
+
 **A. 崩溃类（最高优先）**
 
 | 形态 | 现状 | 根因线索 |
