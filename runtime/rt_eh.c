@@ -134,14 +134,25 @@ int pa_eh_throw(PyAdamasException* e) {
     w->unwind.private_2 = 0;
 #endif
 
-    /* 接管异常本体。两种调用习惯都接受：调用方已经把它设进 pending_exc，或者
-       只把所有权传进来（这里替它设）。前一种不要重复 free。 */
-    if (pending_exc == e) {
-        pending_exc = NULL;
-    } else {
-        exc_free(pending_exc);
-    }
-    pending_exc = e;
+    /* 接管异常本体（0.951 修）。**契约：搬进包装、发空全局。**
+
+       本文件头部的所有权约定（第 22-26 行）写得很明确：exc「借住」在包装里，
+       抛出时从 pending_exc 搬进包装并**发空全局**，落地时再搬回去。
+
+       原实现最后多了一句 `pending_exc = e;` —— 于是展开期间全局和包装同时
+       指向同一个对象，两份「持有者」。这本来只是冗余，直到 `__del__` 出现
+       （0.539）：展开释放帧时会调用户 `__del__`，它抛异常 → rt_del.c 的兜底
+       调 `pa_exc_clear()` → `exc_free(pending_exc)` 把**正在展开的那个异常
+       释放掉**，而 w->exc 还指着它。落地时 `pending_exc = w->exc` 拿到悬垂
+       指针，`except` 匹配读它就 UAF。
+
+       实测：`leaf()` 抛异常 → 展开释放 mid() 帧 → mid 里的对象 __del__ 抛
+       异常 → -O0/-O1 SIGSEGV（-O2/-O3 因内联躲过）。ASan 报
+       heap-use-after-free in pa_exc_matches。
+
+       所以这里必须严格按契约发空全局：展开期间的唯一持有者是 w->exc。 */
+    if (pending_exc && pending_exc != e) exc_free(pending_exc);
+    pending_exc = NULL;   /* 所有权已转移给包装，全局必须空 */
     w->exc = e;
 
     /* 富异常实例 / 多参 args 是 raise 时挂在全局上的旁路载荷：搬进包装，落地时
