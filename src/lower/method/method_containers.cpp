@@ -262,6 +262,76 @@ VReg Lowerer::lower_method_set(Attribute& at, Call& c, VReg recv, TypePtr recv_t
         push_temp(v);
         return v;
     }
+    // 0.952：**集合运算方法**（`s.union(t)` 等）脱糖到已有的集合运算符。
+    //
+    // 运行期的 `pa_set_union/intersection/difference/symdiff` 早就有了（`| & - ^`
+    // 在用），但方法形态一直报「not supported by the code generator」。
+    // 类型检查层是放行的，所以用户在 `.format` 之外最常踩的就是这几个。
+    if (at.attr == "union" || at.attr == "intersection" || at.attr == "difference" ||
+        at.attr == "symmetric_difference") {
+        if (c.args.size() != 1) {
+            err(c.line, c.col,
+                pa_format("set.{}() takes exactly one argument", at.attr));
+            return const_none();
+        }
+        RtFn fn = at.attr == "union"              ? RtFn::SetUnion
+                  : at.attr == "intersection"     ? RtFn::SetIntersect
+                  : at.attr == "difference"       ? RtFn::SetDifference
+                                                  : RtFn::SetSymDiff;
+        VReg l = recv;
+        VReg r = expr(*c.args[0]);
+        TypePtr ot = tc_.type_of(c.args[0].get());
+        if (!ot || (ot->kind != TyKind::Set && ot->kind != TyKind::Unknown)) {
+            err(c.args[0]->line, c.args[0]->col,
+                pa_format("set.{}() expects a set argument", at.attr));
+            return const_none();
+        }
+        // 结果元素类型：两侧已知时取左（集合元素类型一致）；否则 unknown
+        TypePtr rt = (ot && ot->kind == TyKind::Set && !ot->sub.empty())
+                         ? mk_set(join(et, ot->sub[0]))
+                         : mk_set(et);
+        VReg v = call_runtime(fn, rt, {l, r});
+        push_temp(v);
+        st_->fresh_vregs.insert(v);
+        return v;
+    }
+    // 0.952：**集合谓词**（issubset / issuperset / isdisjoint）。
+    //
+    // 没有独立的 len 入口，用已有的 SetEq 表达（各自只多分配 1–2 个临时 set，
+    // 谓词调用本来就不在热循环里）：
+    //   a.issubset(b)   ⟺ (a | b) == b
+    //   a.issuperset(b) ⟺ (a | b) == a
+    //   a.isdisjoint(b) ⟺ (a & b) 为空 ⟺ (a & b) == (a - a)
+    if (at.attr == "issubset" || at.attr == "issuperset" || at.attr == "isdisjoint") {
+        if (c.args.size() != 1) {
+            err(c.line, c.col, pa_format("set.{}() takes exactly one argument", at.attr));
+            return const_none();
+        }
+        VReg r = expr(*c.args[0]);
+        TypePtr ot = tc_.type_of(c.args[0].get());
+        if (!ot || (ot->kind != TyKind::Set && ot->kind != TyKind::Unknown)) {
+            err(c.args[0]->line, c.args[0]->col,
+                pa_format("set.{}() expects a set argument", at.attr));
+            return const_none();
+        }
+        TypePtr st = recv_ty;
+        VReg lhs;
+        VReg rhs;
+        if (at.attr == "isdisjoint") {
+            VReg inter = call_runtime(RtFn::SetIntersect, st, {recv, r});
+            push_temp(inter);
+            VReg empty = call_runtime(RtFn::SetDifference, st, {recv, recv});
+            push_temp(empty);
+            lhs = inter;
+            rhs = empty;
+        } else {
+            VReg u = call_runtime(RtFn::SetUnion, st, {recv, r});
+            push_temp(u);
+            lhs = u;
+            rhs = at.attr == "issubset" ? r : recv;
+        }
+        return call_runtime(RtFn::SetEq, t_bool(), {lhs, rhs});
+    }
     err(c.line, c.col,
         pa_format("set method '{}' is not supported by the code generator yet", at.attr));
     return const_none();
