@@ -568,3 +568,29 @@ if (is_exception_name(n.id))
 4. 建议先加一个 `--dump-unbound` 调试开关，把「哪个函数/哪个槽/哪个块」打出来，
    对照 8 个失败用例逐个消误报。
 
+
+**2026-12-08 第 31 轮：堆槽守卫误报的根因找到了 —— 误伤编译器临时槽**
+
+加 `PA_DBG_UNBOUND` 调试输出后实测 `tests/run/251_argparse_errors.py`：**302 个守卫点**，
+而且**全部**落在编译器生成的**临时槽**（`new_temp_slot`）上，例如：
+```
+[unbound] Namespace___init___1 bb0 nsites=1
+[unbound] Namespace___repr___2 bb0 nsites=1
+[unbound] _convert_value_6 bb0 nsites=1
+```
+函数入口块就有「未赋值读」——那不是用户变量，是降级器为中间值分配的临时槽。
+
+**结论：`insert_unbound_guards` 必须只对「用户变量槽」生效**，不能对所有 `slot_ty` 生效。
+`IRFunction` 目前**没有**区分用户槽与临时槽的元数据（两者都走 `new_slot`）。
+
+**下轮施工**：
+1. `IRFunction` 加 `std::vector<bool> slot_is_temp`（或反过来记 `slot_is_user`）；
+2. `Lowerer::new_temp_slot` 里标 temp；用户变量的槽在 `bind_name_value` / 参数落槽
+   的地方标 user（搜 `st_->slots[name]`）；
+3. pass 里加 `if (slot_is_temp[slot]) continue;`；
+4. 重新验证：期望 302 → 0，只有真正的 P0 形态（`if x: s = 'a'; return s`）留下 1 个守卫；
+5. 再跑套件/difftest/基线。
+
+**已验证的部分**（第 30 轮）：守卫机制本身是对的 —— `f(0)` 从 exit 139 变成可捕获的
+`UnboundLocalError`，O0/O2 都正确。只差「选对槽」这一步。
+
