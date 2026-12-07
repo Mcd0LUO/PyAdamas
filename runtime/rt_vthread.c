@@ -1615,9 +1615,20 @@ void pa_vt_shutdown(void) {
             vt->joined = 1;
         }
     }
-    for (PaVt* vt = vt_all; vt; vt = vt->all_next) {
-        if (vt == root || vt->state != VT_BLOCKED) continue;
-        vt_abandon(vt);
+    /* 0.951（修 UAF）：**先取下 next 再 abandon**。
+
+       vt_abandon 末尾的 pa_rc_dec(vt) 可能让引用计数归零、触发 vt_destroy，
+       那里会把节点从 vt_all 摘掉并 free 掉。原来写成
+           for (PaVt* vt = vt_all; vt; vt = vt->all_next)
+       循环体内把 vt 释放后，再读 vt->all_next 就是 UAF（ASan 实测：
+       heap-use-after-free in pa_vt_shutdown，freed by vt_abandon）。
+
+       既然 abandon 之后这个节点必然不可用（它要么被 free、要么既然被摘链就
+       不该再访问），提前把 next 存下来是唯一安全写法。 */
+    for (PaVt* vt = vt_all; vt; ) {
+        PaVt* next = vt->all_next;
+        if (vt != root && vt->state == VT_BLOCKED) vt_abandon(vt);
+        vt = next;
     }
     /* root 的 temp 数组就是进程全局那一份（主流程一直在用）：以当前
        全局为准收进 root，清掉全局指针，vt_destroy(root) 释放它，
