@@ -141,7 +141,7 @@
 | 门 | 命令 | 现状 |
 |---|---|---|
 | **一键闸门** | `bash tools/checkall.sh --quick --jobs 8` | **全部 PASS**（增量构建 0.09s + 套件 43.88s + difftest 19.00s + check_size 5.23s + win64_target 7.78s + avx512_vect 1.20s + mn_skeleton 4.26s，TOTAL 1:21.44；quick 子集口径：套件 199 / difftest 137） |
-| 运行用例（全量） | `PYADAMAS_TEST_JOBS=8 bash tests/run_tests.sh build/lead build/lead/pyadamas` | **647 ran ok / 5 个既有失败**（361/363/364/503/521 —— 0.951 的洞填充治好了 487/488） |
+| 运行用例（全量） | `PYADAMAS_TEST_JOBS=8 bash tests/run_tests.sh build/lead build/lead/pyadamas` | **649 ran ok / 4 个既有失败**（361/363/364/521 —— 0.951 治好了 487/488/503） |
 | 差分对拍 | `bash tools/difftest.sh build/lead/pyadamas` | **584 个用例、1 个差异**：521_stdlib_c 在 -O0/-O2 均 BUILDFAIL（`sorted(key=)` 拒绝 `functools.cmp_to_key` 返回值），两侧同因；其余 0 不一致（并行度 ≤8，见 [testing.md](testing.md)） |
 | ctest | `ctest --test-dir build/lead` | **12 项、11 通过**：`pyadamas_suite` 因全量 5 个既有失败判红（口径差异，`checkall --quick` 走 `tests/gate/quick.list` 子集全 PASS）；其余 11 项全绿 |
 | 体积 | `bash tests/check_size.sh` | **通过**（全仓库无文件超过 1200 行） |
