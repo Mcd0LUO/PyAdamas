@@ -65,6 +65,7 @@ enum class RtFn : uint16_t {
     PrintSep,    // () -> void  打印一个空格
     PrintEnd,    // () -> void  打印换行
     Panic,       // (str*) -> noreturn
+    StrPartition,  // (str*, str*, i64) -> tuple
     PanicDiv0,   // () -> noreturn  整数除以零
     PanicOverflow, // () -> noreturn  INT64_MIN / -1
     RcInc,       // (ptr) -> void

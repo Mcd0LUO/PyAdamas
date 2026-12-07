@@ -562,6 +562,7 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
         case RtFn::ListSort:     /* 0.312：(list*, kind, desc) */
         case RtFn::ListSelfSuffix: /* 0.849 B2：(list*, lo, hi) -> void */
         case RtFn::SortedList:   /* 0.312：(list*, kind, desc) */
+        case RtFn::StrPartition: /* 0.952：(s, sep, from_right) -> tuple */
         // P3 tag 版（IR 实参 {op,a,b}）：gen_any_tagged 整段发射。
         case RtFn::AnyArithT:
         case RtFn::AnyCmpT:

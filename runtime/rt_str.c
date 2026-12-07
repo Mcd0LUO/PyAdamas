@@ -1240,6 +1240,57 @@ static int cp_in_cp_set(uint32_t cp, PyAdamasStr* set) {
 
 /* 在 base[0..n) 的 [from, n-m] 区间里找 pat[0..m)。先用 memchr 定位首字节，
    只对首字节命中的位置做整段 memcmp；m==1 时 memchr 的结果就是答案。 */
+/* 0.952：`str.partition(sep)` / `str.rpartition(sep)`。
+
+   返回 3 元组 (before, sep, after)；找不到分隔符时 partition 给 (s, "", "")、
+   rpartition 给 ("", "", s) —— 与 CPython 一致。
+
+   为什么用运行期函数而不是降级里拼：需要「找不到」分支，在表达式降级里做
+   分支会把块结构搞复杂；这里一次分配、一次扫描就够。 */
+PyAdamasList* pa_str_partition(PyAdamasStr* s, PyAdamasStr* sep, int64_t from_right) {
+    if (!sep || sep->len == 0)
+        pa_raise_c("ValueError", "empty separator");
+    int64_t at = -1;
+    if (from_right) {
+        for (int64_t i = s->len - sep->len; i >= 0; --i) {
+            if (memcmp(s->data + i, sep->data, (size_t)sep->len) == 0) {
+                at = i;
+                break;
+            }
+        }
+    } else {
+        at = pa_find_bytes(s->data, s->len, sep->data, sep->len, 0);
+    }
+    PyAdamasStr* a;
+    PyAdamasStr* b;
+    PyAdamasStr* c;
+    if (at < 0) {
+        if (from_right) {
+            a = str_new("", 0);
+            b = str_new("", 0);
+            c = s;
+        } else {
+            a = s;
+            b = str_new("", 0);
+            c = str_new("", 0);
+        }
+    } else {
+        a = str_new(s->data, at);
+        b = sep;
+        c = str_new(s->data + at + sep->len, s->len - at - sep->len);
+    }
+    /* 元组持有引用：三个元素各 retain 一份（a/b/c 里有两个可能是入参本身）。 */
+    pa_rc_inc(a);
+    pa_rc_inc(b);
+    pa_rc_inc(c);
+    PyAdamasList* out = pa_tuple_new_filled(3, 1, (int64_t)(uintptr_t)a,
+                                            (int64_t)(uintptr_t)b,
+                                            (int64_t)(uintptr_t)c, 0);
+    pa_rc_dec(a);
+    pa_rc_dec(b);
+    pa_rc_dec(c);
+    return out;
+}
 int64_t pa_find_bytes(const char* base, int64_t n, const char* pat, int64_t m,
                         int64_t from) {
     if (m <= 0) return from <= n ? from : -1;
