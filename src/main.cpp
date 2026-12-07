@@ -733,8 +733,25 @@ static int cmd_frontend(const std::string& path, const std::string& src,
                     std::fprintf(stderr, " [--no-unsupported-note to silence]\n");
                 }
             }
-            std::printf("ok: %s (%zu statements, %zu functions, %zu expressions)\n", path.c_str(),
-                        fe->mod->body.size(), fe->tc.n_func, fe->tc.n_expr);
+            // 0.951（评估 P0）：**把 `check` 与 `build` 的落差变成显式契约**。
+            //
+            // `docs/architecture.md` 的「前端宽、后端严」已写明 check 只管
+            // 「语法和类型有没有明显毛病」，build 才是「能不能真编译」——
+            // 但 `ok:` 这个词会让编辑器/pre-commit/CI 以为它等于「可编译」。
+            // 实测：`import not_a_real_module_xyz` 时 check exit=0、build exit=1。
+            //
+            // 有未编译构造时在 ok 行后补一句明确的提示，让契约可见（不改变
+            // 退出码 —— 那是既定设计，改它会动到 626 基线的口径）。
+            if (fe->tc.unsupported.empty()) {
+                std::printf("ok: %s (%zu statements, %zu functions, %zu expressions)\n",
+                            path.c_str(), fe->mod->body.size(), fe->tc.n_func, fe->tc.n_expr);
+            } else {
+                // 有未编译构造：`check` 通过**不等于**能编译。把这句话放进 ok 行
+                // 本身（同一个 stream，不会被 stderr 交错打散），并给出下一步。
+                std::printf("ok: %s (%zu statements) -- check passed, but %zu unsupported "
+                            "construct(s) remain; run 'build' to confirm\n",
+                            path.c_str(), fe->mod->body.size(), fe->tc.unsupported.size());
+            }
             return 0;
         }
     return 1;

@@ -395,8 +395,21 @@ typedef struct PaHeap {
     size_t rc_page_live;
 } PaHeap;
 
-static PaHeap g_heaps[16] = { { .young_threshold = PYADAMAS_GC_THRESHOLD,
-                                  .major_threshold = 4 * PYADAMAS_GC_THRESHOLD } };
+/* 0.951（评估 P0）：**g_heaps 必须落 .bss，不能落 .data**。
+
+   原来这里给数组首元素加了非零初值（`young_threshold` / `major_threshold`），
+   于是整个 1.3 MB 的 g_heaps 被算成「已初始化数据」丢进 `.data` —— 每个可执行
+   文件都背 1.34 MB 的静态零，hello 产物 1.51 MB（其中 90.3% 是零字节，strip
+   之后仍有 1.48 MB）。同类 hello 在 11-24 还有 88 KB，11-30 起变成 1.51 MB，
+   10 天没被任何门禁发现（当时没有体积断言）。
+
+   改成零初值 + 运行时惰性填默认值：数组整体落 `.bss`（不占文件字节），
+   首次取用某个 M 的堆时把两个阈值补上。判定「是否已初始化」用
+   `young_threshold == 0`（合法的阈值恒 > 0）。
+
+   注意 `pa_heap()` 是热路径（每次分配都走），所以初始化检查放在返回前，
+   是一次可预测的分支；不可能为了省体积把它做成函数调用。 */
+static PaHeap g_heaps[16];   /* 零初值 → .bss */
 
 static inline PaHeap* pa_heap(void) {
     // 0.881（实验）：PYADAMAS_HEAP_PER_M=1 时按 TLS pa_cur_m 索引（每 M 一份 GC 记账）。
@@ -414,10 +427,14 @@ static inline PaHeap* pa_heap(void) {
         else if (pm && pm[0] == '1') per_m = 1;
         else per_m = (vt_m > 1) ? 1 : 0;
     }
-    if (!per_m) return &g_heaps[0];
-    int64_t m = pa_cur_m;
-    if (m < 0 || m >= 16) m = 0;
-    return &g_heaps[m];
+    PaHeap* h = !per_m ? &g_heaps[0] : &g_heaps[(pa_cur_m < 0 || pa_cur_m >= 16) ? 0 : pa_cur_m];
+    // 0.951：惰性填默认阈值（数组本身零初值以落 .bss，见 g_heaps 的说明）。
+    // 合法的阈值恒 > 0，所以 `== 0` 就是「还没初始化」。每个 M 只走一次。
+    if (__builtin_expect(h->young_threshold == 0, 0)) {
+        h->young_threshold = PYADAMAS_GC_THRESHOLD;
+        h->major_threshold = 4 * PYADAMAS_GC_THRESHOLD;
+    }
+    return h;
 }
 
 /* 0.884：per-M 模式缓存（跨 M 路由只在该模式下启用；默认单堆 = 永远同 M）。 */

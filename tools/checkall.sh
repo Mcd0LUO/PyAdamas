@@ -379,6 +379,20 @@ gate_size() {
     return 0
 }
 
+# ── 闸门 4b：产物体积回归（0.951 新增）────────────────────────
+# 2026-11-30 起 hello 产物从 88 KB 涨到 1.51 MB（g_heaps 落进 .data），
+# 10 天内没有任何门禁发现。体积断言必须存在。
+gate_binary_size() {
+    local t0 rc
+    t0=$(timer_start)
+    echo "──── [4b] 产物体积 ────"
+    bash "$ROOT/tests/check_binary_size.sh" "$BIN"
+    rc=$?
+    record "binary_size" "$(timer_end "$t0")" "$rc" "" \
+        "bash tests/check_binary_size.sh"
+    return 0
+}
+
 gate_bench_modes() {
     local t0 rc=0 n o exp got src bin
     t0=$(timer_start)
@@ -680,6 +694,7 @@ case "$MODE" in
         gate_suite
         gate_difftest
         gate_size
+        gate_binary_size
         gate_win64
         gate_avx512
         gate_mn
@@ -689,6 +704,7 @@ case "$MODE" in
         gate_suite
         gate_difftest
         gate_size
+        gate_binary_size
         gate_win64
         gate_avx512
         gate_mn

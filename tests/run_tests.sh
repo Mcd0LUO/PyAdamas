@@ -276,6 +276,17 @@ for f in tests/strict/*.py; do
     match "$f" || continue
     name=$(basename "$f")
     want=$(head -1 "$f" | sed -n 's/^# expect: //p')
+    # 0.951（评估 P0）：**空 expect 必须判失败**。
+    #
+    # 原来取不到 `# expect:` 就是空串，而 `grep -qF ""` 恒真 ⇒ 只要编译器
+    # 报**任何**错误就 PASS。实测 tests/strict 里有 6 个反例首行是普通注释
+    # 而不是 `# expect:`，于是「类实例→float 必须报错」这类 P0 反例，
+    # 改成静默接受也会绿 —— 闸门在说谎。
+    if [ -z "$want" ]; then
+        printf '  %-28s NO-EXPECT\n' "$name"
+        fail=1
+        continue
+    fi
     printf '  %-28s ' "$name"
     got=$(env $(test_extra_env "$f") "$PYADAMAS" build -o "$prog" "$f" 2>&1 >/dev/null | head -1)
     if [ -z "$got" ]; then
