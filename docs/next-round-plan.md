@@ -205,6 +205,44 @@ xmm 寄存器（`gen_rt_f1/f2/f3/f4`），签名 `f1` 的 RtFn 即使 IR 里塞�
 **教训**：`rtfn.def` 里的 `f1`/`i2` 这类签名标记**只对生成名字表有用**，真正决定
 参数寄存器的是 `call_rt.cpp` 的手工分组 —— 加带浮点实参的 RtFn 时**必须同时改分组**。
 
+**2026-12-08 第 16 轮：常见惯用法盘点结果**
+
+用两个 smoke 脚本扫了 ~50 条常见 Python 惯用法：
+
+**第一组（全部通过）**：sep/end 关键字、max/min/sum/len、`sorted(key=)`、`reversed`、
+切片 `[::-1]`/`[1:]`、三种推导式、`tuple()/set()`、`index/count`、dict 的
+`keys/values/items/get`、`in` 判断、`split/join/upper/replace`、f-string、
+`round/abs/divmod`、`int()/float()/str()`、`any/all`、`zip/enumerate`、
+`isinstance`、`type() is`、三元、`bool()`。
+
+**第二组**：dataclass、`lru_cache`、生成器、try/except/finally、继承 + `super()`、
+`with open()`、dict/set 推导式、`%` 格式化、`{:>4}`、`sorted(元组列表)` —— 全部通过。
+
+**唯一失败的一项（重要缺口）**：**`f(*args)` 泛型装饰器**
+
+```python
+def deco(f):
+    def wrap(*args):
+        return f(*args) + 1
+    return wrap
+```
+
+报 `'*' cannot be expanded before the fixed positional parameters are filled`。
+这是最经典的装饰器写法（`functools.wraps` 之外的通用包装）。
+
+**本轮尝试与失败原因**：在 `bind_args` 的 Starred 分支里，当 `pos_i < npos` 时
+改为从 `*args` 列表按 `IrOp::IndexLoad` 逐项取剩余位置参数。编译通过，但
+**运行期段错误**（`python3` 对拍显示 CPython 输出 4，我们直接 core dump）。
+怀疑是 `list[unknown]` 的元素域与 `IrOp::IndexLoad` 的期望不一致（未知域元素
+可能是堆指针，`def(pt)` 按标量处理后就崩），但剩余上下文不足以安全调试，已回退。
+
+**下轮接手点**：
+1. 先确认 `*args` 列表的元素域（`list[unknown]` vs `list[int]`）；
+2. 参考 `aggregate.cpp:204-219` 的 `elem_at`（它同时处理 Dict/Set/List/Tuple 与
+   `IndexLoadUnchecked`），按那里的形状写；
+3. 元素是 unknown 域时要先 `AnyUntagValue`/`coerce` 到形参域，不能直接 `def(pt)`；
+4. 用 `build --asan` 单例验证（本轮就是没先跑 ASan，浪费了一次尝试）。
+
 **A. 崩溃类（最高优先）**
 
 | 形态 | 现状 | 根因线索 |
