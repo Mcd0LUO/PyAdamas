@@ -111,6 +111,7 @@ contract_*.py
 *poly_container*.py
 *hole_filled*.py
 *vararg_hole*.py
+*zero_sort*.py
 *any_*.py
 dyn_*.py
 *dyn_*.py

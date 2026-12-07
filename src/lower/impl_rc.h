@@ -236,6 +236,12 @@
         // big 也走描述符路径（desc 里是 'b'，运行时 pa_big_cmp 按值比）。
         if (t->kind == TyKind::Big) return 4;
         if (t->kind == TyKind::Tuple || t->kind == TyKind::List) return 4;
+        // 0.951+：元素静态类型带 None（Optional[T]/None）时用 kind 6 —— 运行时
+        // 的**严格** unknown 域：unknown 里整数 0 与 None 是同一个机器字，
+        // 这里把 0 记 OTHER，于是 [1, None, 2] 仍按 CPython 抛 TypeError，
+        // 不会静默把 None 当 0 排序。kind 3（静态类型真推不出）是宽松域，
+        // 0 记 NUM，修「含 0 的 list[unknown] 排不了」的误报。
+        if (t->kind == TyKind::Optional || t->kind == TyKind::None) return 6;
         return 3;
     }
 

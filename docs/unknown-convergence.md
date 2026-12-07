@@ -1047,6 +1047,71 @@ print(ordered(zeros))
 - **`merge` 的 vararg 位置**：`call.cpp` 的 vararg 分支只做 `assignable`，从不填洞
   （§9 的既有记录，本修复未触碰）。
 
+### 10.8 unknown 域排序里的整数 0：kind 3 宽松 / kind 6 严格（2026-12-07）
+
+§10 的洞填充让 `list[int]` 在**单模块内**能定型成具体元素类型。但跨模块（`heapq`）和
+被多类型调用退化后的形参仍然是 `list[unknown]`，它们走 `uk_sort_family` 的族判定，
+于是撞上「0 与 None 同表示」：
+
+`runtime/rt_list.c:1209` 原来写 `if (v == 0) return PA_UK_OTHER;`（当成 None）。
+于是 `[0, 3, 1, 2]` 里 0 属 OTHER、其余属 NUM → 族混杂 → 抛
+`TypeError: '<' not supported between instances of 'int' and 'object'`。
+**CPython 是能排的**（`[0, 1, 2, 3]`）。
+
+#### 为什么不能直接改（纯运行期两全不可能）
+
+unknown 域里整数 `0` 与 `None` 是**同一个机器字**：`pa_unknown_is_heap(0)` 为假、
+`elem_kind` 两者都是 0、`heap_bits` 也相同。运行期**没有任何线索**可以区分。
+所以必须在**编译期**选口径 —— 而编译期确实有线索：
+
+| 静态元素类型 | 语义 | 口径 |
+|---|---|---|
+| 推不出 / 跨模块（`list[unknown]`） | 实参多半全是整数 | **宽松**（kind 3）：0 记 NUM |
+| `Optional[...]` / `None` | 存在真实的 None 可能 | **严格**（kind 6）：0 记 OTHER |
+
+#### 改动
+
+| 位置 | 内容 |
+|---|---|
+| `src/lower/impl_rc.h` 的 `sort_kind` | 元素类型是 `TyKind::Optional` / `TyKind::None` 时返回 **6** |
+| `runtime/rt_list.c` | `pa_unknown_sort_family` / `uk_sort_family` 加 `zero_is_num` 参数；`pa_list_sort` / `pa_list_sorted_by` / `cmp_sort_by_idx` 认 kind 6 |
+
+`sort_kind` 本来就是「按静态元素类型选排序域」的唯一分派点（已有 0/1/2/4/5），
+加 6 是沿既有设计走。
+
+#### 实测（2026-12-07，修复后）
+
+| 用例 | 基线 0fb7c2d | 修复后 | CPython |
+|---|---|---|---|
+| `heapq.nlargest(3, [0..5])`（跨模块 kind 3） | TypeError ❌ | **`[5, 4, 3]`** ✅ | 同 |
+| `def f(xs: list)` 退化后 `f([0,3,1,2])` | TypeError ❌ | **`[0, 1, 2, 3]`** ✅ | 同 |
+| `list[int]` 的 `sorted([0,3,1,2])` | `[0,1,2,3]` ✅ | 不变 ✅ | 同 |
+| `list[Optional[int]]` 的 `sorted([1,None,2])` | TypeError ✅ | **TypeError** ✅ | 同 |
+| `list[Optional[int]]` 的 `sorted([0,3,1,2])` | TypeError（既有误报） | TypeError（**保留**） | `[0,1,2,3]` |
+
+回归锚点：`tests/run/unknown_zero_sort.py`（已进 quick 闸门）。
+
+#### 残余取舍（写清，不要当待办）
+
+`list[Optional[int]]` 且**全是整数**含 0 时仍报 TypeError，CPython 能排。
+这是**基线已有的误报，不是本修复引入**（0fb7c2d 实测同样抛错）。
+选择保守（保留误报）而不是宽松（静默把 None 当 0），因为：
+1. 误报可发现，静默错值不可发现（AGENTS.md 的正确性优先级）；
+2. 修它需要假定「这里的 0 一定是整数」，而静态类型是 `Optional` 时这个假定**可能错**。
+
+根治要等值表示带类型标签 —— 即 `docs/roadmap.md`「待决策」里的
+**`None` 与 `0` 同一表示**那一项。届时 kind 3/6 这套双口径可以一起删掉。
+
+#### 闸门
+
+| 闸门 | 结果 |
+|---|---|
+| `checkall --quick --jobs 8` | **全 PASS**（suite 204-0、difftest 142-0）|
+| 全量套件 | **647 通过 / 5 失败**（361/363/364/503/521，与修复前清单一致）|
+| 全量 difftest | **589 / 1**（521 既有 BUILDFAIL）|
+| 前端基线 | **626/626、505/626、507/626、173/626**（不变）|
+| ASan | `unknown_zero_sort.py` ran ok，无报告 |
+
 ### 10.7 `*args` 位置的裸容器洞也已填上（2026-12-07 补）
 
 §10.6 记的「`merge` 的 vararg 位置从不填洞」已经修了。

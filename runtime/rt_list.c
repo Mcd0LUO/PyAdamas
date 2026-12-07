@@ -1203,10 +1203,19 @@ static int sort_flat_keys_try(PyAdamasList* l, const SortFlatPlan* p) {
    CPython 那样抛 TypeError（sorted(["a0", 1])）。现在先按元素族分类：
    全数值（int/bool/float/big）按数值比、全 str 按字节比、其它保持机器字；
    族混杂（str vs 数值、None vs 数值等）→ TypeError。 */
+/* kind 3 / kind 6 的元素族掩码。unknown 域里整数 0 与 None 是**同一个机器字**
+   （docs/compatibility.md「None 与 0 同一个表示」），运行期无法区分，所以族
+   判定需要一个编译期给的开关 zero_is_num：
+     * kind 3（宽松，静态类型推不出、实参多半全是整数）：0 记 NUM —— 否则
+       list[int]/跨模块签名退化成 list[unknown] 后含 0 就永远排不了；
+     * kind 6（严格，静态元素类型是 Optional[...]/None，存在真实的 None 可能）：
+       0 记 OTHER —— [1, None, 2] 仍按 CPython 抛 TypeError，不静默错值。
+   这是「0/None 同表示」这条既有取舍的直接后果，两全不可能。 */
 enum { PA_UK_NUM = 1, PA_UK_STR = 2, PA_UK_OTHER = 4 };
 
-static int pa_unknown_sort_family(int64_t v) {
-    if (v == 0) return PA_UK_OTHER;  /* None：与数值/str 都不可比 */
+static int pa_unknown_sort_family(int64_t v, int zero_is_num) {
+    if (v == 0)  /* None 或整数 0：两者同表示，只能按 zero_is_num 取口径 */
+        return zero_is_num ? PA_UK_NUM : PA_UK_OTHER;
     if (!pa_unknown_is_heap(v)) return PA_UK_NUM;
     switch (((PyAdamasRc*)((uintptr_t)v - (uintptr_t)PYADAMAS_RC_HDR))->kind) {
         case PYADAMAS_RC_STR: return PA_UK_STR;
@@ -1269,9 +1278,11 @@ PYADAMAS_TIMSORT(objlt, LESS_OBJ)
    「带 __lt__ 槽的类实例」时，按 CPython 抛 TypeError 并返回 0（调用方
    直接返回）。*lt_out（可为 NULL）给出 OTHER 族的第一个 __lt__ 槽——保留
    pa_list_sort 的旧口径；sorted(key=) 走逐对左侧分派，不用它。 */
-static int uk_sort_family(PyAdamasList* l, int64_t (**lt_out)(int64_t, int64_t)) {
+static int uk_sort_family(PyAdamasList* l, int64_t (**lt_out)(int64_t, int64_t),
+                          int zero_is_num) {
     int fam = 0;
-    for (int64_t i = 0; i < l->len; ++i) fam |= pa_unknown_sort_family(l->data[i]);
+    for (int64_t i = 0; i < l->len; ++i)
+        fam |= pa_unknown_sort_family(l->data[i], zero_is_num);
     if ((fam & (fam - 1)) != 0) {
         const char* n1 = pa_uk_family_name(fam & PA_UK_NUM ? PA_UK_NUM
                                       : fam & PA_UK_STR ? PA_UK_STR : PA_UK_OTHER);
@@ -1311,15 +1322,18 @@ static int uk_sort_family(PyAdamasList* l, int64_t (**lt_out)(int64_t, int64_t))
 }
 
 // kind：0 int/bool、1 float、2 str、4 容器元素（desc 字典序）、5 u64（无符号）、
-// 其它机器字。desc：编译期描述符串常量，仅 kind 4 读取；标量种类传空串，不读。
+// 6 unknown-严格、其它机器字。desc：编译期描述符串常量，仅 kind 4 读取；
+// 标量种类传空串，不读。
 void pa_list_sort(PyAdamasList* l, int64_t kind, PyAdamasStr* desc) {
     if (l->len < 2) return;
     /* 0.303：排序重排元素，kind2 位图无法跟随，保守丢弃。 */
     if (l->elem_kind == 2) pa_list_drop_bits(l);
-    if (kind == 3) {
-        /* 未知元素种类：按族决定比较器；族混杂按 CPython 抛 TypeError。 */
+    if (kind == 3 || kind == 6) {
+        /* 未知元素种类：按族决定比较器；族混杂按 CPython 抛 TypeError。
+           kind 6 是「严格」变体（静态元素类型是 Optional/None）：0 记 OTHER，
+           与 0/None 同表示下 CPython 不可比的口径一致。 */
         int64_t(*lt)(int64_t, int64_t) = NULL;
-        int fam = uk_sort_family(l, &lt);
+        int fam = uk_sort_family(l, &lt, kind == 3);
         if (!fam) return;
         if (fam == PA_UK_OTHER) {
             g_obj_lt = lt;
@@ -1402,7 +1416,7 @@ static int cmp_sort_by_idx(const void* pa, const void* pb) {
         uint64_t a = (uint64_t)x, b = (uint64_t)y;
         return a < b ? -1 : a > b ? 1 : sort_word_cmp(ia, ib);
     }
-    if (g_sort_kind == 3) {
+    if (g_sort_kind == 3 || g_sort_kind == 6) {
         /* 键的静态类型推不出来：与 pa_list_sort 的 kind 3 同口径按族比较。
            以前这里直接按机器字（堆地址）比，sorted(key=返回用户类实例)
            会静默不排序；float/big 键的位模式/指针也会排错。 */
@@ -1433,8 +1447,8 @@ PyAdamasList* pa_list_sorted_by(PyAdamasList* src, PyAdamasList* keys, int64_t k
     /* kind 3：排序前先做族分类/可比较性校验（含 OTHER 族的 __lt__ 槽检查）。
        校验失败会 longjmp，放在拷贝/分配之前，避免留下半成品。 */
     int fam = 0;
-    if (n >= 2 && kind == 3) {
-        fam = uk_sort_family(keys, NULL);
+    if (n >= 2 && (kind == 3 || kind == 6)) {
+        fam = uk_sort_family(keys, NULL, kind == 3);
         if (!fam) return NULL;  /* pa_raise_c 不返回 */
     }
     PyAdamasList* l = pa_list_copy(src);

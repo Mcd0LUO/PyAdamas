@@ -33,23 +33,32 @@
 > 变成 `[1, 2, 3]` / `['a', 'b', 'c']`（与 CPython 3.14.4 逐字节一致）。
 >
 > **② 裸容器形参的洞填充**：`def f(xs: list)` 的形参洞原来被 `p.ann_unknown` 早退吞掉，
-> **③ `*args` 位置的洞填充**：`def f(*xs: list)` 的 vararg 分支原来只做 `assignable`、从不填洞，
-> 于是永远停在 `func(*list[unknown])`（stdlib/heapq.py 的 `merge` 就是这个形状）。现在按与
-> 普通形参相同的口径填洞并退化：`sum_all(a, b)` 从 `*list[unknown]` 变成 `*list[int]`；
-> `list[int]` 与 `list[str]` 混调保结构为 `*list[unknown]`。顺带放宽了 `f(*xs: list)` + `f(1, 2)`
-> （原来报 expects list，CPython 可以运行）。
->
 > 签名停在 `func(list[unknown])` —— 标注裸 `list` 比完全不标注还差。②在早退**之前**
 > 按调用点实参填洞，只在「洞真被填满」时接管（置 `p.inferred`）。①的 `same_degradable_shell`
 > 保证多类型退化保结构，所以②不再重现 §9.9 的判负（静默错值 / 段错误）。
 > 收益：`tests/run/bare_list_hole_filled.py` 的 `sorted(xs)` 从
 > `TypeError: '<' not supported...` 变成 `[0, 1, 2, 3]`（与 CPython 一致）。
 >
-> 闸门（2026-12-07，最终代码）：`checkall --quick --jobs 8` 全 PASS（suite 201-0、difftest 139-0）；
-> 全量套件 **644 通过 / 5 个既有失败**（361/363/364/503/521）—— **②治好了两个长期既有失败
+> **③ `*args` 位置的洞填充**：`def f(*xs: list)` 的 vararg 分支原来只做 `assignable`、从不填洞，
+> 于是永远停在 `func(*list[unknown])`（stdlib/heapq.py 的 `merge` 就是这个形状）。现在按与
+> 普通形参相同的口径填洞并退化：`sum_all(a, b)` 从 `*list[unknown]` 变成 `*list[int]`；
+> `list[int]` 与 `list[str]` 混调保结构为 `*list[unknown]`。顺带放宽了 `f(*xs: list)` + `f(1, 2)`
+> （原来报 expects list，CPython 可以运行）。
+>
+> **④ unknown 域排序里整数 0 的宽松/严格双口径**：unknown 里 `0` 与 `None` 是同一个机器字，
+> 运行期无法区分。`uk_sort_family` 原来把 0 一律当 None，于是 `[0,3,1,2]` 的族混杂抛 TypeError
+> （CPython 能排），跨模块 `heapq.nlargest` 因此崩溃。改为编译期选口径：`sort_kind` 对
+> `Optional[...]`/`None` 元素返回新的 **kind 6（严格，0 记 OTHER）**，其余未知仍 kind 3
+> （**宽松，0 记 NUM**）。heapq 修复为 `[5,4,3]`；`list[Optional[int]]` 的 `[1,None,2]` 仍抛
+> TypeError（与 CPython 一致）。残余取舍：`list[Optional[int]]` 全整数含 0 仍误报 TypeError
+> （基线已有，非本次引入；根治要等值表示带类型标签）。
+>
+> 闸门（2026-12-07，最终代码）：`checkall --quick --jobs 8` 全 PASS（suite 204-0、difftest 142-0）；
+> 全量套件 **647 通过 / 5 个既有失败**（361/363/364/503/521）—— **②治好了两个长期既有失败
 > `487_append_list_rc.py` 与 `488_cmp_bool_vec.py`**（0.951 之前是 642/7）；
-> 全量 difftest **586 / 1**（521 既有 BUILDFAIL）；前端基线
-> **626/626、505/626、507/626、173/626**（逐项与 0.950 相同）；ASan 单例无报告。
+> 全量 difftest **589 / 1**（521 既有 BUILDFAIL）；前端基线
+> **626/626、505/626、507/626、173/626**（逐项与 0.950 相同）；
+> ASan（`unknown_zero_sort.py`）ran ok、无报告。
 >
 > 同步文档：`docs/unknown-convergence.md` 新增 §9（根因定位：裸容器标注被 `ann_unknown` 早退
 > 吞掉，是 **0.871 `83761bc3` 的回归**，bisect 证据 0.476/0.558 正确 vs 0.924/0.950 错误；
