@@ -108,6 +108,30 @@ realistic 6 例合计 **−0.0%**（逐例 |Δ|≤0.3%）；asm 逐字节比对�
 2026-12-07 的两份审计（外部评估 + 三路代理）共发现 20+ 条，本轮已修 P0/P1 十余条
 （见 CHANGELOG / git log）。下面按**证据强度 × 收益**排剩下的；每条都有可复现形态。
 
+**2026-12-08 第 4 轮：两次尝试被更深层阻塞（附精确进度）**
+
+**① 堆槽未初始化读 → SIGSEGV（方案 A1）**：已实现并验证一半。
+
+- 用 `slots_needing_zero()` 的 must 数据流标出「可能读未赋值的堆槽」，在 `LoadSlot`
+  插 `cmpq $0; jne 1f; call pa_raise_unbound; 1:`，运行期 `pa_raise_unbound` 抛
+  可捕获的 UnboundLocalError。
+- **难点一（已解决）**：堆槽赋值序列是 `%old = load.slot s; store.slot s, new;
+  call pa_rc_dec(%old)`，函数出口还有 `%v = load.slot s; call pa_rc_dec(%v)` ——
+  这两处读到 NULL 是正常且安全的（dec 对空指针是空操作）。不排除就会把正确代码
+  误报成未赋值（实测第一版 `f(1)` 也抛异常）。
+  解法：先做一遍 use-def，统计每个 vreg 的使用点，**全部是 RcDec/RcDecUnknown** 的
+  标记为「只被 dec 消费」并跳过。注意**定义点（dst）不是使用点**，把它算进去会让
+  排除永不生效（第一版就是这么错的）。
+- **难点二（未解决，阻塞发布）**：`-O1` 下正确（抛 UnboundLocalError），**`-O2` 下仍
+  SIGSEGV** —— O2 的优化把 `LoadSlot` 消除了（前向/合并），守卫没处落，NULL 直接流到
+  print。修法要么在优化后重新插入检查，要么把守卫挪到「值被消费」的点。
+  difftest 会抓到这个 O0/O2 行为差异，所以不能作为部分修复发布。
+
+**② `io.StringIO` 迭代（`for line in sio`）**：加了 `__iter__`/`__next__` 后，错误从
+类型检查的 `no usable __iter__` 前移到降级的 `cannot iterate over 'StringIO' in the
+code generator` —— 说明**用户类的迭代协议在降级层没有实现**（只支持内建容器/range/
+生成器）。这是比补 stdlib 方法更深的一层，要动 for 循环的降级。
+
 **A. 崩溃类（最高优先）**
 
 | 形态 | 现状 | 根因线索 |
