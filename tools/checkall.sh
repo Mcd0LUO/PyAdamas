@@ -433,10 +433,13 @@ gate_vect() {
         if ! PYADAMAS_VECT=0 "$BIN" build --rebuild -O2 -o "$b_off" "$ROOT/bench/compare/$n.py" >/dev/null 2>&1; then
             echo "  $n: VECT=0 编译失败"; rc=1; continue
         fi
-        on=$(insns "$b_on") || { echo "  $n: perf 失败"; rc=1; continue; }
-        off=$(insns "$b_off") || { echo "  $n: perf 失败"; rc=1; continue; }
+        # perf 不可用时不能判 FAIL —— 那是「测不了」，不是「向量化回退」。
+        # 与 perf-baseline / avx512_vect 同一政策（见 docs/testing.md「perf 不可用」）。
+        probe_perf >/dev/null 2>&1 || true
+        on=$(insns "$b_on") || { echo "  $n: SKIP（指令数采集失败：$PERF_UNAVAILABLE_REASON）"; [ "$rc" -eq 0 ] && rc=2; continue; }
+        off=$(insns "$b_off") || { echo "  $n: SKIP（指令数采集失败：$PERF_UNAVAILABLE_REASON）"; [ "$rc" -eq 0 ] && rc=2; continue; }
         case "$on$off" in
-            ''|*[!0-9]*) echo "  $n: 指令数非法"; rc=1; continue ;;
+            ''|*[!0-9]*) echo "  $n: SKIP（指令数非法）"; [ "$rc" -eq 0 ] && rc=2; continue ;;
         esac
         echo "  $n: 默认 $on / VECT=0 $off（省 $(( (off - on) * 100 / off ))%）"
         if [ "$on" -ge "$off" ]; then

@@ -935,6 +935,10 @@ int pa_eh_throw(PyAdamasException* e);
    保护区入口/出口调用。> 0 时 exc_longjmp 改走 _Unwind，而不是 longjmp。 */
 void pa_eh_enter(void);
 void pa_eh_leave(void);
+/* 走 setjmp 路径的函数在入口调用：返回当前深度并把深度清零（存入槽）。 */
+int64_t pa_eh_isolate(void);
+/* 出口调用：恢复入口保存的深度。 */
+void pa_eh_restore(int64_t saved);
 extern PA_MT_TLS int pa_eh_depth;
 /* landing pad 入口调用（%rax = 展开对象指针，即 LP 的第一个实参）：取回异常、
    装好 pending_exc / current_exc_inst / pending_exc_args 这些全局状态。
@@ -945,7 +949,7 @@ PyAdamasException* pa_eh_landing(void* unwound);
    exc_free 生命周期管。 */
 void pa_eh_done(void);
 /* 最近一次抛出、尚未收尾的展开对象（不透明指针；调试与断言用）。 */
-extern void* pa_eh_current;
+extern PA_MT_TLS void* pa_eh_current;
 extern PyAdamasList* loop_ready;
 extern PyAdamasList* loop_timers;
 extern PyAdamasList* loop_pending;

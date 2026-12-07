@@ -414,6 +414,29 @@ bool CsePass::run() {
     Ctx& cx = cx_;
     if (cx.nb == 0 || cx.nv == 0) return false;
 
+    // 0.951（代码生成审计 Bug A，P0 静默错值）：**含异常处理的函数不做 CSE**。
+    //
+    // 根因：下面建 succ/pred 只看块终止符（Jump/Branch），而零开销异常的
+    // landing pad 是由 LSDA/展开进入的，**没有前驱边**。于是 landing pad 永不
+    // ready，合并时被当成「不存在」，try/except 之后的汇合块就继承了 try 体
+    // 出口的可用表达式表 —— 支配性被破坏，异常路径拿正常路径才定义的值。
+    //
+    // 最小复现（-O2/-O3 输出 0，-O0/-O1/CPython 是 42）：
+    //     try:
+    //         q = 100 // d
+    //         t = a * 6          # 只在正常路径算
+    //     except ZeroDivisionError:
+    //         pass
+    //     u = a * 6              # CSE 换成上面那个 vreg → 异常路径读到未定义值
+    //
+    // 更严重：同一段 `try: int(v) except OverflowError` 写两遍，第二遍不再抛异常。
+    // 0.271 老构建同样错值，是长期既有缺陷。
+    //
+    // 收益全在无 try 的基准循环上，无性能代价；与 global_promote/ifconv/
+    // intloop/intloop_bce 同一套守卫口径。
+    if (cx.fn.has_handlers || cx.fn.is_generator || !cx.fn.eh_regions.empty())
+        return false;
+
     // 取过槽地址的函数不做：间接写可能改槽，这里的依赖分析覆盖不到。
     for (const auto& b : cx.fn.blocks)
         for (const auto& in : b.insts)

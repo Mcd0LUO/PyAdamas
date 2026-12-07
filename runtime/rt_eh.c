@@ -52,8 +52,15 @@ typedef struct PaEhExc {
 _Static_assert(offsetof(PaEhExc, unwind) == 0, "展开对象必须与 _Unwind_Exception 同址");
 _Static_assert(_Alignof(PaEhExc) >= 16, "libgcc 要求展开对象 16 字节对齐");
 
-/* 最近一次抛出、尚未收尾的展开包装（不透明；pa_eh_throw/landing/done 共用）。 */
-void* pa_eh_current;
+/* 最近一次抛出、尚未收尾的展开包装（不透明；pa_eh_throw/landing/done 共用）。
+
+   0.951（异常审计 P2）：**必须是 PA_MT_TLS**。异常子系统其余状态
+   （frame_top / handler_top / pending_exc / current_exc / exc_save_top /
+   pa_eh_depth …）全部是 TLS，docs/mn-concurrency-design.md:693-696 记录 TSan
+   扫出「异常/处理器上下文全局不是 TLS」后统一改过，唯独漏了这个和下面的
+   in_frame_release。M>1 + NO_GIL 下展开包装指针会跨 M 共享 —— A 线程的
+   pa_eh_current 被 B 线程的 pa_eh_done() 清掉，A 的展开状态丢失。 */
+PA_MT_TLS void* pa_eh_current;
 
 /* personality 里的帧清理钩子（定义在 runtime/rt_personality.c，那里自包含，
    所以这里自己声明）。构造函数把它装成本文件的实现（见文件尾）。 */
@@ -220,7 +227,9 @@ void pa_eh_done(void) {
 
 /* ── 方案 G：帧清理 ─────────────────────────────────────────────── */
 
-static int in_frame_release;
+/* 帧释放重入标志：同样必须是 TLS（见上）。跨线程共享会让一个线程的展开
+   把另一个线程的帧释放误判成重入，直接 panic。 */
+static PA_MT_TLS int in_frame_release;
 
 /* 单帧释放：从 rt_exc.c 的 pa_frame_unwind 内层循环逐字搬过来（不要在这里新写
    语义）。槽地址低两位是标志：bit1 = 只给 GC 扫描的借来引用，不释放；bit0 =

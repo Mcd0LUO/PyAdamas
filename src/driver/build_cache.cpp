@@ -104,17 +104,41 @@ std::string toolchain_id() {
         // 0.917/0.931：NaN-boxing 模式/int-tag 表示改变 unknown ABI，旧模块对象不能复用。
         const int nb = std::getenv("PYADAMAS_NANBOX") != nullptr ? 1 : 0;
         const int nbi = std::getenv("PYADAMAS_NANBOX_INT_TAG") != nullptr ? 1 : 0;
+        // 0.951（架构审计 P0）：**所有影响生成代码的环境变量都必须进缓存键**。
+        // 原来只有 nb/nbi 两个，于是 `PYADAMAS_NO_BOUNDS=1 build` 写进共享 modcache 的
+        // 无边界检查产物，会被随后的**普通 build 直接命中** —— 默认构建静默拿到
+        // 不安全/错误的目标代码。实测：先 NO_BOUNDS=1 编 `a[5]`，再普通 build（报
+        // `cached module`），跑出来打印垃圾值而不是抛 IndexError。
+        //
+        // 这里把「会改变 codegen 结果」的开关统一折进指纹。诊断类开关（*_DBG、
+        // STATS、TIMING 等只影响 stderr 输出）不列入 —— 它们不改变产物。
+        std::string cg;
+        for (const char* k : {"PYADAMAS_VECT", "PYADAMAS_VECT_FASTFLOAT",
+                              "PYADAMAS_AVX2", "PYADAMAS_AVX512",
+                              "PYADAMAS_NO_BOUNDS", "PYADAMAS_EXC_DIRECT",
+                              "PYADAMAS_GC_BARRIER", "PYADAMAS_NANBOX_IMM",
+                              "PYADAMAS_NANBOX_TAGS", "PYADAMAS_NO_RA",
+                              "PYADAMAS_NO_FPLIVE", "PYADAMAS_RA_POOLCAP",
+                              "PYADAMAS_RA_OPT", "PYADAMAS_BORROW_OPT",
+                              "PYADAMAS_LOOP_OPT", "PYADAMAS_INLINE_OPT",
+                              "PYADAMAS_STR_IADD", "PYADAMAS_SIMD",
+                              "PYADAMAS_LANG_GAPS", "PYADAMAS_TYPE_TAGS",
+                              "PYADAMAS_STRICT_CONTRACT", "PYADAMAS_LIST_SUFFIX",
+                              "PYADAMAS_ZERO_COST_EXC"}) {
+            const char* v = std::getenv(k);
+            if (v && v[0] != '\0') { cg += k; cg += '='; cg += v; cg += ';'; }
+        }
         // 运行时换了分配器调试版（PYADAMAS_CANARY/GUARD）时，同一份源码
         // 会链接出不同行为的目标程序；模块对象本身与运行时变体无关，但
         // 把调试版摘要也并进工具链指纹更保守（换回默认时命中缓存也安全）。
         unsigned long long dbg = 0;
         if (debug_alloc_runtime_enabled())
             dbg = static_cast<unsigned long long>(file_digest(PYADAMAS_RT_DEBUG_OBJ));
-        return pa_format("exe:{:016x}|rt:{:016x}|dbg:{:016x}|fmt:{}|abi:{}|nb:{}|nbi:{}",
+        return pa_format("exe:{:016x}|rt:{:016x}|dbg:{:016x}|fmt:{}|abi:{}|nb:{}|nbi:{}|cg:{}",
                            static_cast<unsigned long long>(file_digest("/proc/self/exe")),
                            static_cast<unsigned long long>(file_digest(PYADAMAS_RT_OBJ)),
                            dbg, pyadamas::kModuleFormatVersion,
-                           pyadamas::kModuleAbiVersion, nb, nbi);
+                           pyadamas::kModuleAbiVersion, nb, nbi, cg);
     }();
     return id;
 }

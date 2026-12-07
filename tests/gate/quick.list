@@ -115,6 +115,7 @@ contract_*.py
 *cross_module_sort*.py
 *container_eq*.py
 *len_probe*.py
+*len_semantics*.py
 *dict_set*.py
 *any_*.py
 dyn_*.py

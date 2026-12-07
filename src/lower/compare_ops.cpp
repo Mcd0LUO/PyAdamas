@@ -60,7 +60,16 @@ VReg Lowerer::lower_cmp_single(VReg l, TypePtr lt, VReg r, TypePtr rt, CmpOp op,
                 // NULL 解引用。unknown 同样要 Mov——槽里可能躺着 str，
                 // 不 Mov 会让 cmp.eq 按槽的 str 类型走 pa_str_eq。
                 TypePtr bt = strip_optional(t);
-                if (bt && !ir_is_heap(bt) && bt->kind != TyKind::Unknown) return v;
+                // 0.951（类型审计 R6）：**float 必须也 Mov 成 int**。
+                // 原来只在「堆类型 / unknown」时才 Mov，float 走 return v ——
+                // 于是 IR 是 `cmp.eq %float, %none`，后端按 vreg 类型走
+                // gen_cmp_fp 发 `ucomisd $0, %xmm0`（立即数操作数非法），
+                // 汇编器直接报 `Error: operand type mismatch for 'ucomisd'`。
+                // 实测：`x: float = 1.5; print(x is None)` 编译失败（三档一致）。
+                // 语义上 `is` 只比机器字/位模式，float 落回 int 表示才是对的。
+                if (bt && !ir_is_heap(bt) && bt->kind != TyKind::Unknown &&
+                    bt->kind != TyKind::Float)
+                    return v;
                 Inst mv;
                 mv.op = IrOp::Mov;
                 mv.a = v;

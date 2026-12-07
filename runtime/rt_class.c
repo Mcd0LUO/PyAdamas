@@ -566,7 +566,12 @@ int64_t pa_any_len(int64_t v) {
                 /* PyAdamasDict.len 也在偏移 0（见 rt_internal.h），直接读。 */
                 return ((PyAdamasDict*)(uintptr_t)v)->len;
             case PYADAMAS_RC_STR:
-                return pa_len_bytes((PyAdamasStr*)(uintptr_t)v);
+                /* 用 +0 的 pub（码点数），**不是** pa_len_bytes（+8 字节数）。
+                   rt_internal.h:244 写明「pub +0 是码点数」，静态路径 IrOp::Len
+                   读的也正是 +0；这里用字节数会让同一对象两个答案（'中文' 3 码点
+                   报 6）。pa_any_index 的 str 分支用 pa_str_char_at 是按码点的，
+                   是对的。 */
+                return ((PyAdamasStr*)(uintptr_t)v)->pub;
             case PYADAMAS_RC_RANGE:
                 return pa_range_len((PyAdamasRange*)(uintptr_t)v);
             case PYADAMAS_RC_JSONNULL:

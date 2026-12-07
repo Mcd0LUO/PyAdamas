@@ -38,6 +38,17 @@ bool AsmGen::temp_reg_op_ok(const Inst& in) const {
             case IrOp::LoadExtern:
             case IrOp::StoreGlobal:
             case IrOp::Len:
+                // 0.951（内存审计 P0-A）：**unknown 操作数的 Len 现在发真调用**
+                // （`call pa_any_len`），但这里仍把它当「无调用指令」放行 →
+                // {r8,r9} 块内临时池里的活值在调用点既不 spill 也不屏蔽，
+                // 而 pa_any_len 的调用链会用 caller-saved 的 r9 当临时寄存器。
+                // GDB 实测：进 pa_any_len 时 r9=0x29，返回时 r9=0x…d000（被改）。
+                // 静态类型已知时 Len 仍是两条 mov（无调用），保持放行。
+                {
+                    TypePtr at = ty_of(in.a);
+                    if (at && at->kind == TyKind::Unknown) return false;
+                }
+                [[fallthrough]];
             case IrOp::IndexLoadUnchecked:
             case IrOp::IndexStoreUnchecked:
                 // BCE kind0 证明快路径（imm==1，0.335）：纯 mov，无调用、

@@ -315,6 +315,28 @@ VReg Lowerer::coerce(VReg v, TypePtr from, TypePtr to) {
     if (from->kind == TyKind::Tuple && to->kind == TyKind::Tuple &&
         !to->variadic && !from->variadic && from->sub.size() == to->sub.size())
         return convert_to(v, from, to);
+    // 0.951（类型审计 R1/R2/R3/R4/R5）：**Optional 必须先剥壳再判转换**。
+    //
+    // 类型检查侧 `assignable` 有一条「反向放宽」（join.h:428）：`Optional[T]`
+    // 当 T 用不报错（剥壳后判 assignable）。所以 `o: int|None = 3` 赋给
+    // `x: float` 能过 check。但降级层这里拿到的 `from` 仍是 Optional，
+    // 不命中任何具体分支，末尾 `num(from->kind)` 为假 → **直通、零转换**，
+    // int 的位模式原样落进 float 槽：`take(o)` 打印 1.5e-323 而不是 3。
+    //
+    // 实测 8 个转换位置全中招（函数实参 / 赋值 / 返回 / list 字面量 /
+    // list 元素写 / dict 值写 / tuple 元素 / 类字段），narrow 之后也仍然错
+    // （窄化只改静态类型，降级层没消费）。
+    //
+    // 剥壳语义：Optional[T] 的机器字表示就是 T（None 是同形哨兵），
+    // 所以按内层类型做转换是正确的 —— 与 `x is None` 走的 strip_optional 同口径。
+    if (from->kind == TyKind::Optional && !from->sub.empty()) {
+        TypePtr inner = from->sub[0];
+        // 目标侧也是 Optional 时，剥到它的内层再比。
+        TypePtr tgt = to;
+        if (tgt->kind == TyKind::Optional && !tgt->sub.empty()) tgt = tgt->sub[0];
+        if (inner->kind != tgt->kind) return coerce(v, inner, tgt);
+        return v;
+    }
     auto num = [](TyKind k) {
         return is_int_kind(k) || k == TyKind::Bool || k == TyKind::Float;
     };

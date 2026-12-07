@@ -268,6 +268,8 @@ enum class RtFn : uint16_t {
     EhLand,           // (unwind_exc*) -> void landing pad 入口：取回异常并收尾展开包装
     EhEnter,          // () -> void 进入零开销 try 保护区（exc_longjmp 据此改走 _Unwind）
     EhLeave,          // () -> void 离开保护区
+    EhIsolate,        // () -> i64 走 setjmp 的函数入口：存旧深度并清零
+    EhRestore,        // (i64) -> void 出口恢复深度
                       //   实参由 codegen 特殊处理（直接从 landing pad 入口的 %rax 取）
     AbsI64,       // (i64) -> i64
     ComplexNew,   // (f64 re, f64 im) -> complex*

@@ -93,6 +93,9 @@ typedef struct PaVt {
     PyAdamasFrame* frame_top;
     PyAdamasHandler* handler_top;
     int64_t eh_depth;
+    /* 0.951（异常审计 P2）：pa_eh_current 改成 PA_MT_TLS 后，vthread 切换
+       必须一并保存/恢复 —— 否则被挂起的 vthread 的展开状态会丢。 */
+    void* eh_current;
     void** temp_stack;
     int64_t temp_len;
     int64_t temp_cap;
@@ -570,6 +573,7 @@ static void vt_save_globals(PaVt* vt) {
     vt->frame_top = pa_frame_top;
     vt->handler_top = handler_top;
     vt->eh_depth = pa_eh_depth;
+    vt->eh_current = pa_eh_current;
     vt->temp_stack = temp_stack;
     vt->temp_len = temp_len;
     vt->temp_cap = temp_cap;
@@ -585,6 +589,7 @@ static void vt_load_globals(PaVt* vt) {
     pa_frame_top = vt->frame_top;
     handler_top = vt->handler_top;
     pa_eh_depth = (int)vt->eh_depth;
+    pa_eh_current = vt->eh_current;
     temp_stack = vt->temp_stack;
     temp_len = vt->temp_len;
     temp_cap = vt->temp_cap;

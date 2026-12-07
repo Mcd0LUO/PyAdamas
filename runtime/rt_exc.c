@@ -259,6 +259,41 @@ PA_MT_TLS int pa_eh_depth;
 void pa_eh_enter(void) { ++pa_eh_depth; }
 void pa_eh_leave(void) { if (pa_eh_depth > 0) --pa_eh_depth; }
 
+/* 0.951（异常审计 P0-1）：**跨帧的 EH 路径隔离**。
+
+   问题：pa_eh_depth 是进程级计数器，但它是**动态可继承**的 —— 只有 4 处 C 帧
+   （rt_gen / rt_async / rt_agen / rt_vthread）显式保存-清零-恢复，**生成代码的
+   被调函数完全没有屏蔽**。于是：只要调用方正处在零开销 try 保护区里
+   （pa_eh_depth > 0），被调函数里**走 setjmp 路径**的 try（含 with、多参 raise、
+   富异常 raise、生成器/协程）的 raise 会被 exc_longjmp 误判成「走 _Unwind」，
+   直接穿过它自己那层 setjmp → 该帧的 except 被跳过（handler 选错）、
+   with 的 __exit__ 不执行（静默资源泄漏）、handler 记录留链（后续 panic）。
+
+   最小复现（-O0..-O3 全错，--no-zero-cost-exc 才对）：
+       def callee():
+           try:
+               with g: raise ValueError('boom')   # 本帧 try 含 with -> setjmp
+           except ValueError: return 11           # 被跳过，返回外层 handler 的 99
+       def caller():
+           try: return callee()                   # 零开销 -> pa_eh_depth > 0
+           except ValueError: return 99
+
+   修法：走 setjmp 路径的函数（IRFunction::eh_regions 为空且有 has_handlers），
+   入口把 pa_eh_depth 存进一个槽并清零，所有出口恢复。语义上等价于「被调函数
+   自己是一个独立的 EH 域」—— 与那 4 处 C 帧的既有做法完全同源。
+
+   用保存/恢复槽而不是简单的 ++/--：longjmp 会跳过出口路径，恢复不执行也安全；
+   正常返回时必须还原，否则调用方的保护区标记会丢。 */
+int64_t pa_eh_isolate(void) {
+    int64_t saved = (int64_t)pa_eh_depth;
+    pa_eh_depth = 0;
+    return saved;
+}
+
+void pa_eh_restore(int64_t saved) {
+    pa_eh_depth = (int)saved;
+}
+
 _Noreturn void exc_longjmp(void) {
     /* 表驱动区里抛出：交给 _Unwind 展开。这里不释放帧记录 —— 展开器会逐帧
        走 personality，由方案 G 在 handler 帧上一次性把被跳过的帧清掉

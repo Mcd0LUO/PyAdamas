@@ -470,8 +470,16 @@ static bool setup_program(Program& prog, const std::string& path,
         prog.loop_opt = 3;
         if (const char* lo = std::getenv("PYADAMAS_LOOP_OPT")) {
             std::string_view sv(lo);
-            if (sv == "1") prog.loop_opt = 3;
-            else if (sv != "0" && !sv.empty()) {
+            // 0.951（架构审计）：原来 `sv == "0"` 既不进 if 也不进 else-if，
+            // 于是**保持 prog.loop_opt = 3** —— `PYADAMAS_LOOP_OPT=0` 静默失效，
+            // 与文档 experiment-switches.md「0→0」矛盾（实测 nqueens 汇编 md5：
+            // default / 0 / 3 三者完全相同，只有 2 不同）。
+            // 现在显式处理 "0"：关到 0（bit0/bit1 全关，纯基线对照用）。
+            if (sv.empty()) {
+                /* 空串：按未设置处理，保留上面的默认值。 */
+            } else if (sv == "1") {
+                prog.loop_opt = 3;
+            } else {
                 int v = 0;
                 bool ok = true;
                 for (char ch : sv) {
