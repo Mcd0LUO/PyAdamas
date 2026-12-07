@@ -158,11 +158,15 @@ check_baseline /tmp/pbase/build/pyadamas /tmp/pyadamas-base
 判据：**`rt.o` 路径落在该二进制自己的 build 目录内**才算自包含；落在别的目录
 （尤其 `build/lead/`）就是「会跟着那个目录漂移」，运行期结论不可用。
 
-2026-12-07 的实扫结果（20 个构建）：**自包含可用**的有 `build/dev`(0.924)、`build/gfix`(0.476)、
-`build/asan2`(0.558)、`build/asan3`、`build/release`、`build/pkgfix`、`build/lsp-lang`
-与 `build/gfix-*` 系列；**不可用**的是 `build/asan` 与 `build/nocet` —— 它们的 rt.o 路径指向
-`/src/luo-porj/...`（注意是 **luo-porj**，历史拼写错误目录，与 `/src/luo-proj/pyadamas` 不是同一个），
-其中 `build/nocet` 的那个 rt.o 已经**不存在**，直接当基线会链接失败。
+2026-12-07 实扫结果：**20 个构建全部自包含，全部可用**。
+
+> 历史遗留已清理：`build/asan` 与 `build/nocet` 曾把源目录配成 `/src/luo-porj`（拼写错误，
+> 少一个 `-`），导致它们的 `PYADAMAS_RT_OBJ` 指向那个不存在的目录下的 rt.o。
+> 2026-12-07 已删除 `/src/luo-porj`、修正两个 `CMakeCache.txt` 并重新构建，现在两个构建
+> 的 `strings` 都指向自己的 `build/<preset>/rt.o`。
+>
+> 注意：**改 `CMakeCache.txt` 不够** —— `PYADAMAS_RT_OBJ` 是编译期 `-D` 宏
+> （`src/main.cpp` 等三处引用），必须重新配置 + 重新编译，二进制里的字符串才会更新。
 
 **这条坑的实际代价**：0.951 修 `dict`/`set` 相等时，曾据 `/tmp/pyadamas-base`（运行期已被
 当前 rt.o 替换）判成「基线一直 False」，实际是 **0.871↔0.924 之间的回归**——用自包含基线
