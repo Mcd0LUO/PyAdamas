@@ -486,3 +486,30 @@ if (sym->ty && sym->ty->kind == TyKind::Class && name_is_class(n) &&
 2. 让异常类名在值位置**总是** ClassObj（去掉 `|| lang_gaps_` 条件）。风险：会改变
    生成代码，需跑 difftest + 前端基线四口径对照。
 
+
+**2026-12-08 第 28 轮：更正 —— 异常类名在值位置的类型是 `unknown`，不是 `Class`**
+
+第 27 轮记的是「异常类名在值位置仍是 `Class`」，本轮实测**不成立**：
+
+```python
+E = ValueError
+x: int = E      # check 通过
+y: str = E      # check 也通过   → E 的类型是 unknown（完全宽松）
+```
+
+所以在 `exc_raise.cpp` 里按 `ft->kind == TyKind::Class && cls->is_exception_class`
+加分支**不触发**（已实测，回退）。
+
+**真正的缺口**：`ValueError` / `KeyError` 这类内建异常名**在值位置没有静态类型**
+（没有任何符号/类型建模）。于是：
+- `E = ValueError` → `E: unknown`
+- `exc('e')` 的调用结果类型也是 unknown
+- `raise exc('e')` / `v = exc('e'); raise v` 全部走不到「异常值」分支
+
+**下轮接手点**：先给内建异常名在值位置一个类型（最自然的是 `TyKind::Exception`，
+因为 `raise <Exception 值>` 的分支已经存在且可用）。落点大概在
+`typecheck/expr.cpp` 的 Name 分支 —— 查 `TypeChecker::is_exception_type(n.id)`
+这类判据，在 `lookup(n.id)` 失败/返回 unknown 时补一个 `mk_exception(n.id)`。
+**注意**：这会改变现有程序的类型检查（异常名可以赋给 int 现在能过），要跑 difftest
+与前端基线四口径。
+
