@@ -311,11 +311,26 @@ PyAdamasStr* pa_b64decode(PyAdamasStr* data) {
     int64_t oi = 0;
     uint32_t acc = 0;
     int bits = 0;
+    /* 0.951（对齐 CPython `validate=False` 的默认口径）：**字母表外的字符
+       直接丢弃**，不报错。
+
+       以前这里是 `pa_raise_c("ValueError", "invalid base64 character")` ——
+       于是 `base64.b64decode(b'YQ==\n')`（从文件/PEM 读出来的 base64 必然带
+       换行）直接抛异常。CPython 的文档写明：validate=False 时「neither in the
+       normal base-64 alphabet nor the alternative alphabet are discarded prior
+       to the padding check」。实测 CPython：
+           b64decode(b'YQ==\n')   → b'a'
+           b64decode(b'Y Q = =')  → b'a'
+           b64decode(b'!!!')      → b''（全部丢弃）
+       同时对 `ndata % 4 == 1` 报 CPython 同款错误（剩下的字符数不可能是
+       合法的 base64 —— 一个字符连 6 位都凑不满）。 */
+    int64_t ndata = 0;
     for (int64_t i = 0; i < n; ++i) {
         unsigned char c = p[i];
         if (c == '=') continue;
         int v = b64val(c);
-        if (v < 0) pa_raise_c("ValueError", "invalid base64 character");
+        if (v < 0) continue;   /* 丢弃字母表外字符（换行/空白/其它），同 CPython */
+        ++ndata;
         acc = (acc << 6) | (uint32_t)v;
         bits += 6;
         if (bits >= 8) {
@@ -324,6 +339,10 @@ PyAdamasStr* pa_b64decode(PyAdamasStr* data) {
             acc &= (1u << bits) - 1;
         }
     }
+    if (ndata % 4 == 1)
+        pa_raise_c("ValueError",
+                   "Invalid base64-encoded string: number of data characters "
+                   "cannot be 1 more than a multiple of 4");
     out->len = oi;
     return str_seal_n(out, oi);  /* bytes：pub == 字节数 */
 }
