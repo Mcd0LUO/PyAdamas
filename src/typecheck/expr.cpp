@@ -226,11 +226,21 @@ TypePtr TypeChecker::expr(Expr& e) {
                 if (d.keys.empty()) return mk_dict(fresh_hole(), fresh_hole());
                 TypePtr kt = nullptr, vt = nullptr;
                 for (size_t i = 0; i < d.keys.size(); ++i) {
-                    if (d.keys[i]) {
-                        auto k = expr(*d.keys[i]);
-                        // big 键已支持（哈希键种类 9）。
-                        kt = kt ? join(kt, k) : k;
+                    if (!d.keys[i]) {
+                        // 0.952：`{**a}` 解包 —— 取**被解包字典**的 key/value 类型，
+                        // 不能把那个字典类型本身当成值类型（原来会得到
+                        // `dict[unknown, dict[str, int]]`，下游 `.items()` 推成
+                        // unknown、`sorted()` 走动态路径把 list 当 dict 读 → 段错误）。
+                        TypePtr dt = expr(*d.values[i]);
+                        if (dt && dt->kind == TyKind::Dict && dt->sub.size() >= 2) {
+                            kt = kt ? join(kt, dt->sub[0]) : dt->sub[0];
+                            vt = vt ? join(vt, dt->sub[1]) : dt->sub[1];
+                        }
+                        continue;
                     }
+                    auto k = expr(*d.keys[i]);
+                    // big 键已支持（哈希键种类 9）。
+                    kt = kt ? join(kt, k) : k;
                     auto v = expr(*d.values[i]);
                     vt = vt ? join(vt, v) : v;
                 }

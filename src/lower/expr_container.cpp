@@ -397,6 +397,21 @@ VReg Lowerer::lower_dict(DictExpr& d, TypePtr ty) {
         if (ty->sub.size() > 1) vt = ty->sub[1];
     }
     TypePtr dtype = (ty && ty->kind == TyKind::Dict) ? ty : mk_dict(kt, vt);
+    // 0.952：`{**a, **b}` 的类型从**解包源**借用 —— 否则是 dict[unknown, unknown]，
+    // `.items()` / `.keys()` 会推成 unknown，下游 `sorted(...)` 走运行期动态路径，
+    // 把 list 当 dict 读 → 段错误（ASan 定位在 pa_dict_keys）。
+    if (!(ty && ty->kind == TyKind::Dict)) {
+        for (size_t ui = 0; ui < d.keys.size(); ++ui) {
+            if (d.keys[ui]) continue;
+            TypePtr ot2 = tc_.type_of(d.values[ui].get());
+            if (ot2 && ot2->kind == TyKind::Dict && ot2->sub.size() >= 2) {
+                dtype = ot2;
+                kt = ot2->sub[0];
+                vt = ot2->sub[1];
+                break;
+            }
+        }
+    }
     // big 键走 hash_key_kind 的 9（raw-or-big）：按值哈希 + pa_big_eq。
     int kk = hash_key_kind(kt);
     int ko = own_kind(kt);
@@ -409,7 +424,17 @@ VReg Lowerer::lower_dict(DictExpr& d, TypePtr ty) {
     push_temp(dict);
     for (size_t i = 0; i < d.values.size(); ++i) {
         if (!d.keys[i]) {
-            err(d.line, d.col, "'**' dict unpacking is not supported by the code generator yet");
+            VReg other = expr(*d.values[i]);
+            TypePtr ot = tc_.type_of(d.values[i].get());
+            if (!ot || (ot->kind != TyKind::Dict && ot->kind != TyKind::Unknown)) {
+                if (ot) {
+                    err(d.values[i]->line, d.values[i]->col,
+                        pa_format("'**' in a dict display requires a dict, got '{}'",
+                                    type_name(ot)));
+                }
+                continue;
+            }
+            call_void(RtFn::DictUpdate, {dict, other});
             continue;
         }
         VReg k = expr(*d.keys[i]);
