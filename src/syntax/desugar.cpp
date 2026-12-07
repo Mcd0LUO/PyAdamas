@@ -188,25 +188,37 @@ private:
                     std::remove(fd.decorators.begin(), fd.decorators.end(), nullptr),
                     fd.decorators.end());
                 for (auto rit = unknown_decs.rbegin(); rit != unknown_decs.rend(); ++rit) {
-                    auto tmpname = "__pyadamas$dec_" + std::to_string(dec_tmp_seq_++);
-                    auto tmp_lhs = std::make_unique<Name>(tmpname);
-                    tmp_lhs->line = fd.line;
-                    tmp_lhs->col = fd.col;
-                    auto tmp_as = std::make_unique<Assign>();
-                    tmp_as->targets.push_back(std::move(tmp_lhs));
-                    tmp_as->value = std::move(*rit);
-                    tmp_as->line = fd.line;
-                    tmp_as->col = fd.col;
-                    aliases.push_back(std::move(tmp_as));
                     auto lhs = std::make_unique<Name>(fd.name);
                     lhs->line = fd.line;
                     lhs->col = fd.col;
                     auto arg = std::make_unique<Name>(fd.name);
                     arg->line = fd.line;
                     arg->col = fd.col;
-                    auto fn = std::make_unique<Name>(tmpname);
-                    fn->line = fd.line;
-                    fn->col = fd.col;
+                    // 0.952：**简单名字装饰器（`@deco`）直接用名字当调用目标**，
+                    // 不经 `__pyadamas$dec_N` 临时变量。
+                    //
+                    // 临时变量会把装饰器的 Func 类型丢掉（赋值给一个新名字后，
+                    // 调用点看到的是 unknown），于是 `add = tmp(add)` 的 RHS 是
+                    // unknown，`add` 保留原签名 —— 调用点按原签名装配实参，
+                    // `*args` 包装器把第一个实参当列表指针解引用，段错误。
+                    // 临时变量只对「需要保证只求值一次的复杂装饰器表达式」有意义，
+                    // 而简单 Name 求值一次本来就没有副作用。
+                    ExprPtr fn = std::move(*rit);
+                    if (!fn || fn->kind != ExprKind::Name) {
+                        auto tmpname = "__pyadamas$dec_" + std::to_string(dec_tmp_seq_++);
+                        auto tmp_lhs = std::make_unique<Name>(tmpname);
+                        tmp_lhs->line = fd.line;
+                        tmp_lhs->col = fd.col;
+                        auto tmp_as = std::make_unique<Assign>();
+                        tmp_as->targets.push_back(std::move(tmp_lhs));
+                        tmp_as->value = std::move(fn);
+                        tmp_as->line = fd.line;
+                        tmp_as->col = fd.col;
+                        aliases.push_back(std::move(tmp_as));
+                        fn = std::make_unique<Name>(tmpname);
+                        fn->line = fd.line;
+                        fn->col = fd.col;
+                    }
                     auto call = std::make_unique<Call>();
                     call->func = std::move(fn);
                     call->args.push_back(std::move(arg));
