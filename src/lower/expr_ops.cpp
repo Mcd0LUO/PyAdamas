@@ -243,8 +243,11 @@ VReg Lowerer::lower_binop(BinOp& b) {
         switch (ty->kind) {
             case TyKind::Str:
             case TyKind::Bytes: bad = b.op != Tok::PLUS; break;
-            case TyKind::List:
-            case TyKind::Tuple:
+            // 0.952：`[1, 2] + [3]` —— 拷左再 extend 右（CPython 返回新列表）。
+            case TyKind::List: bad = b.op != Tok::PLUS; break;
+            // 0.952：tuple 拼接同样走「拷左 + extend 右」（tuple 与 list 的运行期
+            // 表示相同，只是类型不同）。
+            case TyKind::Tuple: bad = b.op != Tok::PLUS; break;
             case TyKind::Set: bad = true; break;
             // 0.565：dict 的 `|`（PEP 584）走 copy + update。
             case TyKind::Dict: bad = b.op != Tok::VBAR; break;
@@ -259,6 +262,17 @@ VReg Lowerer::lower_binop(BinOp& b) {
     }
     VReg l = expr(*b.left);
     VReg r = expr(*b.right);
+    // 0.952：`l1 + l2` / `t1 + t2` —— 拷左再 extend 右（CPython 返回**新**序列，
+    // 原序列不变）。tuple 与 list 的运行期表示相同，走同一套。
+    if (ty && (ty->kind == TyKind::List || ty->kind == TyKind::Tuple) &&
+        b.op == Tok::PLUS) {
+        VReg out = call_runtime(RtFn::ListCopy, ty, {l});
+        push_temp(out);
+        st_->fresh_vregs.insert(out);
+        VReg other = coerce(r, rt, ty);
+        call_void(RtFn::ListExtend, {out, other});
+        return out;
+    }
     // 0.565：`d1 | d2` —— 等价 copy(d1) 再 update(d2)，右操作数覆盖同名键。
     if (ty && ty->kind == TyKind::Dict && b.op == Tok::VBAR) {
         VReg out = call_runtime(RtFn::DictCopy, ty, {l});
