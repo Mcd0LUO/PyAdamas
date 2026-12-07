@@ -10,6 +10,16 @@ print(os.getpid() > 0)
 print(os.access("/tmp", F_OK))
 
 d = "/tmp/py23_os_test_dir"
+# 幂等清理：上一次跑（或别的用例）失败可能留下这个目录，甚至留下 0o111
+# 这种不可写权限。不清理的话 `makedirs(..., True)` 会在已存在时抛
+# FileExistsError（CPython 也一样），于是本用例从「测 os 行为」变成
+# 「测上一轮的残留」。实测残留目录 `d--------x` 让 CPython 与 PyAdamas 都挂。
+if exists(d):
+    os.chmod(d, 448)
+    leftover = d + "/a.txt"
+    if exists(leftover):
+        os.remove(leftover)
+    os.rmdir(d)
 os.makedirs(d, True)
 print(isdir(d))
 os.makedirs(d, True)

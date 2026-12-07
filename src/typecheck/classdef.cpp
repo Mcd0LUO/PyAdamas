@@ -495,6 +495,7 @@ void TypeChecker::classdef(ClassDef& c) {
             // 方法体检查复用这份签名，返回类型才会回填到同一个对象上
             func_infos_[&f] = m.sig;
             signature_defs_[m.sig.get()] = &f;
+            decl_owners_[&f] = cls;   // 0.951：供 ensure_body_checked 定位方法体归属
             m.owner = cls.get(), cls->methods.push_back(std::move(m));  // owner=声明类
         }
         cls->has_init = cls->method("__init__") != nullptr;

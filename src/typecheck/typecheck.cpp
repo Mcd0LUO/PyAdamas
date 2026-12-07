@@ -213,6 +213,49 @@ void TypeChecker::check_once(Module& m) {
         }
     }
 
+// 0.951（编译速度）：前向调用链的**按需函数体检查**。
+//
+// 背景：TypeChecker::check 是「整模块跑一遍 → collect_result_hints → 重建
+// checker 再跑一遍」的定点迭代。若 f0 调用文本上更晚定义的 f1、f1 调 f2……
+// 每轮只能把返回类型往前推**一格**，于是 rounds = 链长，每轮重跑整个模块
+// → O(N²)。实测（N 个函数/方法的前向链，每翻一倍约 ×4）：
+//     class 方法链 N=100/200/400/800 → 54/222/1024/5486 ms
+// 同一份代码加 `-> int` 标注后 rounds=1，N=200 只要 8.7 ms。
+//
+// 修法：调用点发现被调函数**体还没检查过**时就地查。链在一次 DFS 内自底
+// 向上解出，rounds 降到 1–2。
+//
+// 递归/互递归不会死循环：checked_bodies_ 在 funcdef_impl 进入函数体**之前**
+// 就插入，所以「正在检查中」与「已完成」都被它挡住。
+// 方法需要 owner 才能把 self 绑定对，用声明期记下的 decl_owners_。
+void TypeChecker::ensure_body_checked(const FuncInfoPtr& fn) {
+    if (!fn) return;
+    auto sd = signature_defs_.find(fn.get());
+    if (sd == signature_defs_.end() || !sd->second) return;
+    FunctionDef* fd = const_cast<FunctionDef*>(sd->second);
+    if (checked_bodies_.count(fd)) return;   // 已检查 / 正在检查
+    fn->sig_dirty = false;
+    Scope* saved_cur = cur_;
+    if (auto nit = nested_recheck_parent_.find(fd); nit != nested_recheck_parent_.end())
+        cur_ = nit->second;
+    auto oit = decl_owners_.find(fd);
+    ClassInfoPtr owner = oit == decl_owners_.end() ? nullptr : oit->second;
+    auto* saved_class = cur_class_;
+    cur_class_ = owner.get();
+    // **深度计数器必须归零再进被调函数体**：ensure_body_checked 是在外层的
+    // expr() 栈里被调用的，expr_depth_ 此时非零。不重置的话内层体的深度会
+    // 在外层基础上累加，N=400 的前向调用链就被误报成「expression nested
+    // too deeply」（typecheck 的上限是 800）。
+    // 这类似于进入一个新函数体时的「从零开始数」。
+    int saved_expr_depth = std::exchange(expr_depth_, 0);
+    int saved_loop_depth = std::exchange(loop_depth_, 0);
+    funcdef_impl(*fd, owner);
+    expr_depth_ = saved_expr_depth;
+    loop_depth_ = saved_loop_depth;
+    cur_class_ = saved_class;
+    cur_ = saved_cur;
+}
+
 void TypeChecker::recheck_synth_gen(const FuncInfoPtr& fn) {
     if (!fn || !fn->sig_dirty) return;
     for (auto* fd : func_defs_) {

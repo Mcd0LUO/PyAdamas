@@ -606,12 +606,63 @@ int64_t pa_any_setindex(int64_t v, int64_t k, int64_t val) {
                 if (i < 0) i += l->len;
                 if (i < 0 || i >= l->len)
                     pa_raise_c("IndexError", "list assignment index out of range");
+                /* 0.951：**全 float 列表（elem_kind 4）必须保持 kind 4**。
+
+                   这种列表的元素是**裸 double 位模式**（不是堆指针）。原来无条件
+                   走 pa_list_set(val, probe)，int 值会让 kind 从 4 降级到 2，
+                   但**已有元素仍是裸 double** —— 之后按 mixed 口径读/销毁会把
+                   它们当指针。实测：`probe([1.5, 2.5], 9)` 打出
+                   `[9, 4612811918334230528]`（2.5 的位模式被当 int 打印）。
+
+                   修法：kind 4 时把新值转成 double 存原始位模式，kind 不变。
+                   非数值新值直接抛 TypeError —— 静态 list[float] 本来也装不下，
+                   而混进非数值会让上面那个不一致重新出现。 */
+                if (l->elem_kind == 4) {
+                    double d = pa_any_to_f64(val);   /* 非数值在这里抛 TypeError */
+                    int64_t bits;
+                    memcpy(&bits, &d, sizeof bits);
+                    /* heap=4："非堆 double"。必须传 4 而不是 0 —— pa_list_store_kind
+                       用 (kind != heap) 判冲突，传 0 会把 kind 4 降级成 2，已有元素
+                       的裸 double 就被当指针了（正是要修的那个形态）。 */
+                    pa_list_set(l, i, bits, 4);
+                    return 0;
+                }
                 pa_list_set(l, i, val, pa_unknown_is_heap(val));
                 return 0;
             }
-            case PYADAMAS_RC_DICT:
-                pa_dict_set((PyAdamasDict*)(uintptr_t)v, k, val);
+            case PYADAMAS_RC_DICT: {
+                PyAdamasDict* d = (PyAdamasDict*)(uintptr_t)v;
+                /* 0.951：**先判键/值种类**，再写入。
+
+                   PyAdamas 的 dict 是静态类型的容器（`dict[str,int]` 的 key_kind
+                   在创建时就定死），而 pa_dict_set 会**按该种类解释**传入的
+                   键的机器字：key_kind==1 时直接 `((PyAdamasStr*)key)->chash`。
+                   于是 `dict[str,int]` 上写 int 键 = 解引用地址 0 —— 实测
+                   `def h(x): x[0] = 42` 传 `{'k': 1}` 确定性 SEGV（ASan：
+                   dict_hash_key_inline / rt_dict.c:247）。
+
+                   种类不匹配就抛 TypeError（静态类型本来就装不下），不尝试
+                   运行期转换 —— dict 的种类是编译期契约，改判会让既有代码
+                   的读写口径不一致。 */
+                int kh = pa_unknown_is_heap(k) ? 1 : 0;
+                int kk = (int)d->key_kind;
+                if (kk == 1) {
+                    PyAdamasRc* hk = kh
+                        ? (PyAdamasRc*)(uintptr_t)((uint64_t)k - (uint64_t)PYADAMAS_RC_HDR)
+                        : NULL;
+                    if (!hk || hk->kind != PYADAMAS_RC_STR)
+                        pa_raise_c("TypeError", "dict keys must be str");
+                } else if (kk == 0 || kk == 2) {
+                    if (kh)
+                        pa_raise_c("TypeError", "dict keys have the wrong type");
+                }
+                /* 值同理：val_own==0 表示值域是非堆标量，写进堆值会让销毁路径
+                   漏 dec（泄漏）且读出来是垃圾。 */
+                if (d->val_own == 0 && pa_unknown_is_heap(val))
+                    pa_raise_c("TypeError", "dict values have the wrong type");
+                pa_dict_set(d, k, val);
                 return 0;
+            }
             case PYADAMAS_RC_STR:
                 pa_raise_c("TypeError", "'str' object does not support item assignment");
                 return 0;

@@ -2004,6 +2004,7 @@ PyAdamasDateTime* pa_datetime_new(int64_t y, int64_t mo, int64_t d, int64_t h, i
 PyAdamasDateTime* pa_datetime_now(int64_t is_date);
 int64_t pa_datetime_field(PyAdamasDateTime* dt, int64_t idx);
 PyAdamasStr* pa_datetime_isoformat(PyAdamasDateTime* dt);
+PyAdamasStr* pa_datetime_str(PyAdamasDateTime* dt);
 PyAdamasStr* pa_datetime_strftime(PyAdamasDateTime* dt, PyAdamasStr* fmt);
 PyAdamasTimeDelta* pa_timedelta_new(int64_t days, int64_t seconds, int64_t microseconds);
 int64_t pa_timedelta_field(PyAdamasTimeDelta* td, int64_t idx);

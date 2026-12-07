@@ -7,7 +7,11 @@ reduce / wraps / partial / lru_cache；本文件只补原生没有的 CPython �
 往 functools 补 API 只需要改这个文件，不用碰 src/。
 
 语义边界（PyAdamas 不建模运行期函数元数据与缓存）：
-- WRAPPER_ASSIGNMENTS / WRAPPER_UPDATES：与 CPython 相同的常量。
+- WRAPPER_ASSIGNMENTS / WRAPPER_UPDATES：与 CPython **3.14** 相同的常量。
+  0.951 修：原值是 5 元组（含 `__annotations__`、缺 `__type_params__`），而
+  3.14 的实际值是 6 项 —— PEP 649 把 `__annotations__` 换成了 `__annotate__`，
+  另外多了 PEP 695 的 `__type_params__`。测试 175_functools_ext.py 当时把
+  「5」固化成了 expect，等于把缺口写成了契约（已一并改正）。
 - update_wrapper：返回 wrapper 本身；PyAdamas 里函数的 __name__/__doc__
   不可见（同原生 wraps 的「装饰器整层跳过」），这是等价语义。
 - cache：等价恒等装饰器。返回值语义与 CPython 一致，但不缓存结果；需要真
@@ -35,7 +39,10 @@ reduce / wraps / partial / lru_cache；本文件只补原生没有的 CPython �
 
 from typing import Callable
 
-WRAPPER_ASSIGNMENTS = ("__module__", "__name__", "__qualname__", "__annotations__", "__doc__")
+# CPython 3.14 实测：
+#   ('__module__', '__name__', '__qualname__', '__doc__', '__annotate__', '__type_params__')
+WRAPPER_ASSIGNMENTS = ("__module__", "__name__", "__qualname__", "__doc__",
+                       "__annotate__", "__type_params__")
 WRAPPER_UPDATES = ("__dict__",)
 
 

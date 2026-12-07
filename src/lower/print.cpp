@@ -82,7 +82,7 @@ void Lowerer::print_value(VReg v, TypePtr ty, int line, int col) {
             call_void(RtFn::PrintStr, {const_str("<subprocess.Popen object>")});
             break;
         case TyKind::DateTime: {
-            VReg s = call_runtime(RtFn::DateTimeIsoformat, t_str(), {v});
+            VReg s = call_runtime(RtFn::DateTimeStr, t_str(), {v});
             push_temp(s);
             call_void(RtFn::PrintStr, {s});
             break;
@@ -226,7 +226,7 @@ void Lowerer::print_value_to_file(VReg v, TypePtr ty, int line, int col) {
             call_void(RtFn::FileWrite, {f, const_str("<subprocess.Popen object>")});
             return;
         case TyKind::DateTime: {
-            VReg s = call_runtime(RtFn::DateTimeIsoformat, t_str(), {v});
+            VReg s = call_runtime(RtFn::DateTimeStr, t_str(), {v});
             push_temp(s);
             call_void(RtFn::FileWrite, {f, s});
             return;

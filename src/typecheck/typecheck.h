@@ -256,6 +256,14 @@ private:
     std::unordered_map<const Call*, std::shared_ptr<PartialPlan>> partial_plans_;
     std::unordered_map<const Stmt*, Scope*> func_scopes_;
     std::unordered_map<const Stmt*, FuncInfoPtr> func_infos_;
+    // 0.951（编译速度）：**函数体是否已经开始检查过**的显式标记。
+    //
+    // 不能用 func_infos_ 代替：classdef 在收集类骨架时就把方法签名写进了
+    // func_infos_[&f]（方法间要能互调），那时方法体根本还没查。
+    std::unordered_set<const Stmt*> checked_bodies_;
+    // 声明期的 owner（类方法 → ClassInfo），供 ensure_body_checked 用：
+    // func_owners_ 是 funcdef_impl 里才写的，前向调用时还说没有方法。
+    std::unordered_map<const Stmt*, ClassInfoPtr> decl_owners_;
     // 检查过的函数定义（含方法），供形参回填后的重查用。
     std::vector<FunctionDef*> func_defs_;
     // 嵌套的生成器表达式合成函数：重查时要回到定义时的词法父作用域，
@@ -266,6 +274,8 @@ private:
     std::unordered_map<const Expr*, FuncInfoPtr> genexpr_call_sites_;
     // 合成生成器函数在形参回填后同步重查一次（见 typecheck/call.cpp）。
     void recheck_synth_gen(const FuncInfoPtr& fn);
+    // 0.951：被调函数体还没检查就地检查一次（前向调用链的 O(N²) 修复）。
+    void ensure_body_checked(const FuncInfoPtr& fn);
     struct CallResult {
         const FunctionDef* def;
         TypePtr ty;

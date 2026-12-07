@@ -120,9 +120,11 @@ ExprPtr Parser::parse_comparison() {
 
 ExprPtr Parser::parse_bitor() {
         auto lhs = parse_bitxor();
+        int chain = 1;
         while (check(Tok::VBAR)) {
             int ln = cur().line, cl = cur().col;
             Tok op = advance().kind;
+            note_chain(++chain, ln, cl);
             lhs = make_binop(op, std::move(lhs), parse_bitxor(), ln, cl);
         }
         return lhs;
@@ -130,9 +132,11 @@ ExprPtr Parser::parse_bitor() {
 
 ExprPtr Parser::parse_bitxor() {
         auto lhs = parse_bitand();
+        int chain = 1;
         while (check(Tok::CIRCUMFLEX)) {
             int ln = cur().line, cl = cur().col;
             Tok op = advance().kind;
+            note_chain(++chain, ln, cl);
             lhs = make_binop(op, std::move(lhs), parse_bitand(), ln, cl);
         }
         return lhs;
@@ -140,9 +144,11 @@ ExprPtr Parser::parse_bitxor() {
 
 ExprPtr Parser::parse_bitand() {
         auto lhs = parse_shift();
+        int chain = 1;
         while (check(Tok::AMPER)) {
             int ln = cur().line, cl = cur().col;
             Tok op = advance().kind;
+            note_chain(++chain, ln, cl);
             lhs = make_binop(op, std::move(lhs), parse_shift(), ln, cl);
         }
         return lhs;
@@ -150,9 +156,11 @@ ExprPtr Parser::parse_bitand() {
 
 ExprPtr Parser::parse_shift() {
         auto lhs = parse_arith();
+        int chain = 1;
         while (check_any({Tok::LSHIFT, Tok::RSHIFT})) {
             int ln = cur().line, cl = cur().col;
             Tok op = advance().kind;
+            note_chain(++chain, ln, cl);
             lhs = make_binop(op, std::move(lhs), parse_arith(), ln, cl);
         }
         return lhs;
@@ -160,9 +168,11 @@ ExprPtr Parser::parse_shift() {
 
 ExprPtr Parser::parse_arith() {
         auto lhs = parse_term();
+        int chain = 1;
         while (check_any({Tok::PLUS, Tok::MINUS})) {
             int ln = cur().line, cl = cur().col;
             Tok op = advance().kind;
+            note_chain(++chain, ln, cl);
             lhs = make_binop(op, std::move(lhs), parse_term(), ln, cl);
         }
         return lhs;
@@ -170,9 +180,11 @@ ExprPtr Parser::parse_arith() {
 
 ExprPtr Parser::parse_term() {
         auto lhs = parse_factor();
+        int chain = 1;
         while (check_any({Tok::STAR, Tok::SLASH, Tok::DOUBLESLASH, Tok::PERCENT, Tok::AT})) {
             int ln = cur().line, cl = cur().col;
             Tok op = advance().kind;
+            note_chain(++chain, ln, cl);
             lhs = make_binop(op, std::move(lhs), parse_factor(), ln, cl);
         }
         return lhs;
@@ -214,7 +226,12 @@ ExprPtr Parser::parse_await() {
 
 ExprPtr Parser::parse_primary() {
         auto e = parse_atom();
+        // 后缀链（Call/Subscript/Attribute）同样是**迭代**构造的：
+        // `x = f()()()...` / `x = a[0][0]...` / `x = a.b.c...` 每轮把 e 包一层，
+        // 树深 = 链长。desugar 按左脊递归，实测 15000 层直接 SIGSEGV。
+        int chain = 1;
         for (;;) {
+            note_chain(++chain, cur().line, cur().col);
             if (check(Tok::LPAREN)) {
                 int ln = cur().line, cl = cur().col;
                 advance();

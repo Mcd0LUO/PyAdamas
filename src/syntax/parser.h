@@ -111,6 +111,28 @@ private:
 
     static constexpr int kMaxExprDepth = 200;
     static constexpr int kMaxUnaryDepth = 200;
+    // **左结合链长度上限**（0.951 修栈溢出）。
+    //
+    // DepthGuard 只保护递归下降的那三处（括号/一元/嵌套构造），而左结合链是
+    // **迭代**构造的：`parse_bitor/bitxor/bitand/shift/arith/term` 六个循环每轮
+    // `lhs = make_binop(op, move(lhs), rhs)`，链长就是树深，完全不过计数器。
+    // 同理后缀链（Call/Subscript/Attribute）。
+    //
+    // 后果：第一个无条件递归遍历 AST 的 pass 是 desugar（typecheck 之前），
+    // 它的 desugar_expr 按左脊递归 —— 实测 `x = 1 + 1 + ...`（N=13084）在
+    // 8 MB 栈上 SIGSEGV；`x = a[0][0]...` 与 `x = f()()...` 同样崩。
+    // 只把 desugar 迭代化不够（dump/typecheck 仍递归），所以在**构造点**卡住。
+    //
+    // 取 800 与 typecheck 现有的上限对齐 —— 实测 N=799 能过、N=800 已被
+    // typecheck 拒，所以这个上限**不会新拒任何现在能编过的程序**，而相对
+    // desugar 的崩溃阈值 13084 有 16 倍余量。
+    static constexpr int kMaxChainDepth = 800;
+
+    // 迭代链长守卫：n 超过上限就按 typecheck 同一句文案报错（不用段错误）。
+    void note_chain(int n, int line, int col) const {
+        if (n > kMaxChainDepth)
+            throw err_at("expression nested too deeply", line, col);
+    }
 
     // ────────────────────────── 语句 ──────────────────────────
     StmtPtr parse_statement();

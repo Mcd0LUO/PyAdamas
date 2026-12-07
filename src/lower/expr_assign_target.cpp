@@ -250,25 +250,37 @@ void Lowerer::assign_to(Expr& target, VReg v, TypePtr vty) {
                                     type_name(ot)));
                 break;
             }
-            // 下标**写**在 unknown 接收者上仍按机器语义（IndexStore）：本轮
-            // 只堵了读（见 lower_subscript）。取证：全仓 2 处、stdlib 0 处，
-            // 写在 docs/frontend-fixes.md 记为剩余缺口。
-            {
+            // **接收者静态类型 unknown：走运行期分派 pa_any_setindex**。
+            //
+            // 0.951 修（外部评估 P0(b)）：以前这里直接落 IndexStore，把未知接收者
+            // 按 PyAdamasList 布局解引用。于是 `def h(x): x[0] = 9` 先调 h([1,2])、
+            // 再调 h(7) 时，第二句把整数当指针写 → **确定性 SIGSEGV**（不可捕获）。
+            // 读路径（lower_subscript → pa_any_index）早就修了，写路径漏了，
+            // 源码注释当时写着「本轮只堵了读」，等于「类型错误可能直接段错误」。
+            //
+            // 运行期那侧早就有 pa_any_setindex（0.516 加的，operator.setitem 在用），
+            // 只是下标赋值这条降级路径没接上。现在接上：list 按 kind 存、dict 按
+            // 键存、str/None/bool/标量/tuple 抛 TypeError，与读路径同一套分派。
+            if (!ot || ot->kind == TyKind::Unknown) {
                 static const bool diag_unknown_index =
                     std::getenv("PYADAMAS_DIAG_UNKNOWN_INDEX") != nullptr;
-                if (diag_unknown_index && (!ot || ot->kind == TyKind::Unknown))
+                if (diag_unknown_index)
                     std::fprintf(stderr, "DIAG unknown-index-store %s:%d\n", file_.c_str(),
                                  target.line);
+                // 元素域是 unknown —— float 必须装箱（CPYFLOAT），和实参/返回/
+                // 异构容器的既有约定一致。否则裸 double 位模式进 unknown 容器后，
+                // 动态读回会被当成 int（A1 同族静默错值）。
+                if (src_ty && src_ty->kind == TyKind::Float)
+                    v = coerce(v, src_ty, t_unknown());
+                // 新值所有权：容器持有一份引用，降级器的临时栈还会释放一份，
+                // 所以没「移走」的值必须在这里 retain（与 list 写入同一个口径）。
+                if (!move_fresh(v, t_unknown())) retain_elem(v, 2);
+                call_void(RtFn::AnySetIndex, {obj, idx, v});
+                break;
             }
             // 列表有元素类型，存进去的值要跟着转
             if (ot && ot->kind == TyKind::List && !ot->sub.empty())
                 v = coerce(v, src_ty, ot->sub[0]);
-            // 接收者静态类型 unknown：元素域就是 unknown —— float 必须装箱
-            // （CPYFLOAT），和实参/返回/异构容器的既有约定一致。否则裸 double
-            // 位模式进 unknown 容器后，动态读回会被当成 int（A1 同族静默错值）。
-            if ((!ot || ot->kind == TyKind::Unknown) && src_ty &&
-                src_ty->kind == TyKind::Float)
-                v = coerce(v, src_ty, t_unknown());
             // 运行时 list_set 只负责 dec 旧值；新值的 retain（以及空列表的
             // 元素种类定型）在这里做。
             bool moved = ot && ot->kind == TyKind::List && !ot->sub.empty() &&

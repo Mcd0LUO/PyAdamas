@@ -37,5 +37,5 @@ print(functools.reduce(lambda a, b: a + b, [1, 2, 3, 4]))
 # True
 # __dict__
 # 2
-# 5
+# 6
 # 10

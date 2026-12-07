@@ -504,6 +504,10 @@ TypePtr TypeChecker::check_args(const FuncInfoPtr& fn, Call& c) {
                 recheck_synth_gen(fn);
             }
         }
+        // 0.951（编译速度）：被调函数体还没检查过就地查一次 —— 前向调用链
+        // 否则要靠整模块重跑把返回类型一格一格推出来（O(N²)）。
+        // 见 TypeChecker::ensure_body_checked 的注释。
+        ensure_body_checked(fn);
         return observe_call_result(c, fn, fn->ret ? fn->ret
                                       : fn->ret_known ? t_none() : t_unknown());
     }

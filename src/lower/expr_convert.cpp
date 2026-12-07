@@ -128,6 +128,14 @@ VReg Lowerer::convert_to(VReg v, TypePtr from, TypePtr to) {
         return const_str("<os.stat_result object>");
     if (to->kind == TyKind::Str && from && from->kind == TyKind::StructTime)
         return const_str("<time.struct_time object>");
+    // 0.951：`str(datetime)` 以前没有分支，落到底部兜底把 DateTime 的机器字当
+    // str 指针 —— `print(str(dt))` 打出 95924660298560（指针十进制）。print(dt)
+    // 走的是 print.cpp 的分派（那里早就有分支），所以这个洞只在显式 str() 上。
+    if (to->kind == TyKind::Str && from && from->kind == TyKind::DateTime) {
+        VReg s = call_runtime(RtFn::DateTimeStr, t_str(), {v});
+        push_temp(s);
+        return s;
+    }
     if (to->kind == TyKind::Str && from && from->kind == TyKind::UnameInfo)
         return const_str("<posix.uname_result object>");
     if (to->kind == TyKind::Str && from && from->kind == TyKind::Popen)

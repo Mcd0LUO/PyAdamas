@@ -103,6 +103,30 @@ PyAdamasStr* pa_datetime_isoformat(PyAdamasDateTime* dt) {
     return str_new(buf, n);
 }
 
+/* str(datetime) / print(datetime) 的文本：CPython 是
+
+       datetime.datetime(2024,1,1,12)  → '2024-01-01 12:00:00'   ← 空格
+       datetime.date(2024,3,5)        → '2024-03-05'
+
+   与 isoformat() 的区别只有 date-time 之间的分隔符（isoformat 是 'T'）。
+
+   0.951 修：以前 print/str 都直接调 pa_datetime_isoformat —— print 因此多出
+   一个 'T'（与 CPython 不一致，且测试把错值固化成了 expect），而**`str(dt)`
+   连这个都没走**：它落到 convert_to 的兜底，把 DateTime 的机器字当 str 指针，
+   打印出 `95924660298560` 这种指针十进制 —— 纯静默错值，无任何测试覆盖。 */
+PyAdamasStr* pa_datetime_str(PyAdamasDateTime* dt) {
+    char buf[64];
+    int n;
+    if (dt->is_date)
+        n = snprintf(buf, sizeof buf, "%04lld-%02lld-%02lld", (long long)dt->year,
+                     (long long)dt->month, (long long)dt->day);
+    else
+        n = snprintf(buf, sizeof buf, "%04lld-%02lld-%02lld %02lld:%02lld:%02lld",
+                     (long long)dt->year, (long long)dt->month, (long long)dt->day,
+                     (long long)dt->hour, (long long)dt->minute, (long long)dt->second);
+    return str_new(buf, n);
+}
+
 /* 公历日期 → 1970-01-01 起的天数（Howard Hinnant 的 days_from_civil）。
    用来算出 strftime 需要的 tm_wday / tm_yday —— 原来这两个字段一直是 0，
    于是 %a/%A/%w/%u/%j/%U/%W 全错（2026-11-19 说成 Sunday、%j 是 001）。 */

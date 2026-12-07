@@ -214,6 +214,7 @@ void TypeChecker::funcdef_impl(FunctionDef& f, const ClassInfoPtr& owner) {
         func_scopes_[&f] = sc.get();
         func_infos_[&f] = info;
         signature_defs_[info.get()] = &f;
+        checked_bodies_.insert(&f);   // 0.951：ensure_body_checked 的「已/正在检查」标记
         auto* prev_fn_def = cur_fn_def_;
         auto* prev_fn_scope = cur_fn_scope_;
         cur_fn_ = info;

@@ -537,6 +537,7 @@ inline const char* rt_name(RtFn f) {
         case RtFn::DateTimeNow: return "pa_datetime_now";
         case RtFn::DateTimeField: return "pa_datetime_field";
         case RtFn::DateTimeIsoformat: return "pa_datetime_isoformat";
+        case RtFn::DateTimeStr: return "pa_datetime_str";
         case RtFn::DateTimeStrftime: return "pa_datetime_strftime";
         case RtFn::TimeDeltaNew: return "pa_timedelta_new";
         case RtFn::TimeDeltaField: return "pa_timedelta_field";
