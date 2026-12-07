@@ -562,6 +562,9 @@ void emit_rethrow_from_slots(int ts, int msgs);
     VReg lower_method_set(Attribute& at, Call& c, VReg recv, TypePtr recv_ty);
     VReg lower_method_seq(Attribute& at, Call& c, VReg recv, TypePtr recv_ty);
     VReg lower_method_str(Attribute& at, Call& c, VReg recv);
+    // 0.952：`str.format()` —— 编译期把字面量格式串拆成「字面量片段 + 位置字段」，
+    // 实参各求值一次，逐字段转 str 后 StrConcat 拼接。见 method_str.cpp 末尾。
+    VReg lower_str_format(Attribute& at, Call& c);
     VReg lower_method_bytes(Attribute& at, Call& c, VReg recv);
     VReg lower_method_random(Attribute& at, Call& c, VReg recv);
     VReg lower_method_regex(Attribute& at, Call& c, VReg recv);

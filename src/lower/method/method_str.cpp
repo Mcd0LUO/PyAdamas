@@ -6,6 +6,8 @@
 namespace pyadamas {
 
 VReg Lowerer::lower_method_str(Attribute& at, Call& c, VReg recv) {
+    // `str.format()` 走独立实现（必须在下面的关键字通用拒绝**之前**）。
+    if (at.attr == "format") return lower_str_format(at, c);
     if (!c.keywords.empty()) {
         err(c.line, c.col,
             pa_format("str.{}() does not take keyword arguments", at.attr));
@@ -314,4 +316,197 @@ VReg Lowerer::lower_method_bytes(Attribute& at, Call& c, VReg recv) {
     return const_none();
 }
 
+// 0.952：**str.format()** —— 编译期字面量格式串 + 位置字段。
+//
+// 现状曾是直接报 `str method 'format' is not supported by the code generator yet`，
+// 而 `'{} {}'.format(a, b)` 是真实 Python 代码里最常见的写法之一。
+//
+// 做法：格式串必须是**编译期字面量**，在编译期拆成「字面量片段 + 位置字段」，
+// 实参按源码顺序各求值一次，每个字段按静态类型转成 str（复用 f-string 的
+// `convert_to(..., str)` 路径），最后用 `StrConcat` 拼起来。零运行期新代码。
+//
+// 本版支持：`{}` 自动编号、`{0}` 显式下标、`{{`/`}}` 转义。
+// **不支持**（报清晰错误并引导用 f-string，后者的支持面实测与 CPython 逐字节一致）：
+//   - 格式说明符 `{:>5}` / `{:.2f}`
+//   - 转换 `{!r}` / `{!s}` / `{!a}`
+//   - 关键字字段 `{name}`、属性/下标字段 `{0.x}` / `{0[0]}`
+//   - 非字面量格式串
+VReg Lowerer::lower_str_format(Attribute& at, Call& c) {
+    auto* lit = dynamic_cast<Constant*>(at.value.get());
+    if (!lit || lit->ck != Constant::CK::Str) {
+        err(c.line, c.col,
+            "str.format() requires a compile-time literal format string; "
+            "use an f-string (f'...') instead");
+        return const_none();
+    }
+    if (!c.keywords.empty()) {
+        err(c.line, c.col,
+            "str.format() with keyword fields is not supported yet; "
+            "use an f-string (f'...') instead");
+        return const_none();
+    }
+    struct Piece {
+        bool field = false;
+        std::string text;
+        int idx = -1;
+    };
+    std::vector<Piece> pieces;
+    std::string buf;
+    int auto_idx = 0;
+    bool used_auto = false, used_manual = false;
+    auto flush_lit = [&] {
+        if (buf.empty()) return;
+        Piece q;
+        q.text = buf;
+        pieces.push_back(std::move(q));
+        buf.clear();
+    };
+    const std::string& p = lit->s;
+    for (size_t i = 0; i < p.size(); ++i) {
+        char ch = p[i];
+        if (ch == '{') {
+            if (i + 1 < p.size() && p[i + 1] == '{') {
+                buf.push_back('{');
+                ++i;
+                continue;
+            }
+            flush_lit();
+            size_t j = i + 1;
+            std::string num;
+            while (j < p.size() && p[j] >= '0' && p[j] <= '9') num.push_back(p[j++]);
+            if (j < p.size() && p[j] == ':') {
+                err(c.line, c.col,
+                    "str.format() format specifiers (e.g. '{:>5}') are not supported "
+                    "yet; use an f-string (f'{x:>5}') instead");
+                return const_none();
+            }
+            if (j < p.size() && p[j] == '!') {
+                err(c.line, c.col,
+                    "str.format() conversions (e.g. '{!r}') are not supported yet; "
+                    "use an f-string (f'{x!r}') instead");
+                return const_none();
+            }
+            if (j < p.size() && (p[j] == '.' || p[j] == '[')) {
+                err(c.line, c.col,
+                    "str.format() attribute/index fields are not supported yet; "
+                    "use an f-string instead");
+                return const_none();
+            }
+            if (j >= p.size() || p[j] != '}') {
+                err(c.line, c.col, "invalid field name in str.format() string");
+                return const_none();
+            }
+            Piece q;
+            q.field = true;
+            if (num.empty()) {
+                if (used_manual) {
+                    err(c.line, c.col,
+                        "cannot switch from manual field specification to automatic "
+                        "field numbering");
+                    return const_none();
+                }
+                used_auto = true;
+                q.idx = auto_idx++;
+            } else {
+                if (used_auto) {
+                    err(c.line, c.col,
+                        "cannot switch from automatic field numbering to manual "
+                        "field specification");
+                    return const_none();
+                }
+                used_manual = true;
+                q.idx = std::stoi(num);
+            }
+            pieces.push_back(std::move(q));
+            i = j;
+        } else if (ch == '}') {
+            if (i + 1 < p.size() && p[i + 1] == '}') {
+                buf.push_back('}');
+                ++i;
+                continue;
+            }
+            err(c.line, c.col, "single '}' encountered in format string");
+            return const_none();
+        } else {
+            buf.push_back(ch);
+        }
+    }
+    // 注意：`buf` 在收尾时非空是**正常**的（格式串以字面量结尾，如 'a{}b'）。
+    // 未闭合的 '{' 在解析循环里已经直接报错了，这里只需把尾段冲出去。
+    flush_lit();
+    // 实参按**源码顺序**各求值一次（`'{0} {0}'.format(f())` 只调 f 一次）。
+    std::vector<VReg> argv;
+    std::vector<TypePtr> argt;
+    argv.reserve(c.args.size());
+    argt.reserve(c.args.size());
+    for (auto& a : c.args) {
+        argt.push_back(tc_.type_of(a.get()));
+        argv.push_back(expr(*a));
+    }
+    // **必须从空串开始、每段都走 StrConcat**：这样结果永远是**新分配**的堆
+    // 字符串（方法返回值按「新引用」约定交给调用方）。第一版偷懒让单个字段直接
+    // 当结果返回，于是 `'{}'.format('s')` 把**借用的**字符串字面量交出去，调用方
+    // 释放它 → `refcount decrement on a freed object`。
+    VReg acc = const_str("");
+    for (auto& pc : pieces) {
+        VReg s;
+        bool own = false;
+        if (!pc.field) {
+            s = const_str(pc.text);
+        } else {
+            if (pc.idx < 0 || static_cast<size_t>(pc.idx) >= argv.size()) {
+                err(c.line, c.col,
+                    pa_format("Replacement index {} out of range for positional args tuple",
+                              pc.idx));
+                return const_none();
+            }
+            TypePtr t = argt[static_cast<size_t>(pc.idx)];
+            VReg v = argv[static_cast<size_t>(pc.idx)];
+            // 按静态类型走 f-string 同款的 `Fmt*`（空 spec）—— 它们**总是返回
+            // 新分配的字符串**，所有权干净。第一版用 `convert_to(v, t, str)`，
+            // 浮点那条路返回的不是新建堆引用，`push_temp` 后释放到野值上，实测
+            // `'{}'.format(1.5)` 触发 `refcount decrement on a freed object`。
+            auto fmt1 = [&](RtFn fn) {
+                s = call_runtime(fn, t_str(), {v, const_str("")});
+                own = true;
+            };
+            if (!t || is_unknown(t)) {
+                VReg cs = convert_to(v, t, t_str());
+                push_temp(cs);
+                s = call_runtime(RtFn::FmtStr, t_str(), {cs, const_str("")});
+                own = true;
+            } else {
+                switch (t->kind) {
+                    case TyKind::Bool: fmt1(RtFn::FmtBool); break;
+                    case TyKind::Int:
+                    case TyKind::I8:
+                    case TyKind::I16:
+                    case TyKind::I32:
+                    case TyKind::U8:
+                    case TyKind::U16:
+                    case TyKind::U32: fmt1(RtFn::FmtI64); break;
+                    case TyKind::U64: fmt1(RtFn::FmtU64); break;
+                    case TyKind::Big: fmt1(RtFn::BigFmt); break;
+                    case TyKind::Float: fmt1(RtFn::FmtF64); break;
+                    case TyKind::Str: fmt1(RtFn::FmtStr); break;
+                    case TyKind::Complex: fmt1(RtFn::FmtComplex); break;
+                    default: {
+                        // None / 容器 / 类实例 等：走 `str()`（`pa_str_any` 对 0 给
+                        // "None"，对 list/dict 给 repr）。
+                        VReg cs = convert_to(v, t, t_str());
+                        push_temp(cs);
+                        s = call_runtime(RtFn::FmtStr, t_str(), {cs, const_str("")});
+                        own = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (own) push_temp(s);
+        VReg n = call_runtime(RtFn::StrConcat, t_str(), {acc, s});
+        push_temp(n);
+        acc = n;
+    }
+    return acc;
+}
 }  // namespace pyadamas
