@@ -71,6 +71,13 @@ VReg Lowerer::lower_collections(const std::string& member, Call& c) {
         TypePtr et = (at && at->kind == TyKind::List && !at->sub.empty()) ? at->sub[0]
                                                                           : t_unknown();
         VReg items = expr(*c.args[0]);
+        // 0.952：`Counter('abc')` —— str 按字符计数（CPython 口径）。
+        // 运行期只吃 list，所以这里先把 str 转成字符 list。
+        if (at && at->kind == TyKind::Str) {
+            items = call_runtime(RtFn::StrToList, mk_list(t_str()), {items});
+            push_temp(items);
+            et = t_str();
+        }
         TypePtr rt = tc_.type_of(&c);
         VReg v = call_runtime(RtFn::CollCounter, rt,
                               {items, const_int(hash_key_kind(et)), const_int(own_kind(et))});

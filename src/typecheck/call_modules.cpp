@@ -614,9 +614,14 @@ std::optional<TypePtr> TypeChecker::collections_call(const std::string& member, 
         }
         TypePtr et = t_unknown();
         if (a[0] && a[0]->kind == TyKind::List && !a[0]->sub.empty()) et = a[0]->sub[0];
+        else if (a[0] && a[0]->kind == TyKind::Str) et = t_str();   // 0.952：Counter('abc')
+        else if (a[0] && a[0]->kind == TyKind::Tuple && !a[0]->sub.empty()) {
+            et = a[0]->sub[0];
+            for (size_t k = 1; k < a[0]->sub.size(); ++k) et = join(et, a[0]->sub[k]);
+        }
         else if (a[0] && !is_unknown(a[0]))
             err(c.args[0]->line, c.args[0]->col,
-                pa_format("collections.Counter() expects a list, got '{}'",
+                pa_format("collections.Counter() expects a list, str or tuple, got '{}'",
                             type_name(a[0])));
         return mk_dict(et, t_int());
 }
