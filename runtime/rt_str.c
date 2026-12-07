@@ -534,6 +534,19 @@ PyAdamasStr* pa_str_encode(PyAdamasStr* s) {
 /* bytes.decode()：str 语义的副本。全 ASCII 零复制，否则扫描算码点数。
    注意不能拿 pub == len 当「全 ASCII」判据——bytes 的 pub 恒等于 len，
    对非 ASCII 内容同样成立，必须真的检查每个字节。 */
+/* 0.952：`bytes.hex()` —— 每字节两位小写十六进制。 */
+PyAdamasStr* pa_bytes_hex(PyAdamasStr* s) {
+    if (!s) return str_new("", 0);
+    static const char kHex[] = "0123456789abcdef";
+    PyAdamasStr* out = str_alloc_raw(s->len * 2);
+    char* p = (char*)out->data;
+    for (int64_t i = 0; i < s->len; ++i) {
+        unsigned char c = (unsigned char)s->data[i];
+        p[i * 2] = kHex[c >> 4];
+        p[i * 2 + 1] = kHex[c & 15];
+    }
+    return str_seal_n(out, s->len * 2);
+}
 PyAdamasStr* pa_bytes_decode(PyAdamasStr* s) {
     if (!s) return str_new("", 0);
     int all_ascii = 1;

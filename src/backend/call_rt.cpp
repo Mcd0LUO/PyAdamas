@@ -110,6 +110,7 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
         case RtFn::DictPopLast:
         case RtFn::DictClear:
         case RtFn::DictCopy:
+        case RtFn::BytesHex:
         case RtFn::IsSeq:
         case RtFn::IsDict:
         case RtFn::IsStr:

@@ -1831,6 +1831,7 @@ PyAdamasStr* pa_str_true(void);
 PyAdamasStr* pa_str_false(void);
 PyAdamasStr* pa_str_none(void);
 /* 在 base[0..n) 的 [from, n-m] 区间里找 pat[0..m)，返回起点或 -1。 */
+PyAdamasStr* pa_bytes_hex(PyAdamasStr* s);
 PyAdamasList* pa_str_partition(PyAdamasStr* s, PyAdamasStr* sep, int64_t from_right);
 int64_t pa_find_bytes(const char* base, int64_t n, const char* pat, int64_t m,
                         int64_t from);

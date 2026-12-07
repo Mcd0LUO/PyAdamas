@@ -212,6 +212,14 @@ VReg Lowerer::lower_method_str(Attribute& at, Call& c, VReg recv) {
 }
 
 VReg Lowerer::lower_method_bytes(Attribute& at, Call& c, VReg recv) {
+    // 0.952：bytes.hex() —— 类型检查早就放行，降级一直漏了。
+    if (at.attr == "hex") {
+        if (!c.args.empty())
+            err(c.line, c.col, "bytes.hex() takes no arguments");
+        VReg v = call_runtime(RtFn::BytesHex, t_str(), {recv});
+        push_temp(v);
+        return v;
+    }
     if (at.attr == "decode") {
         // bytes.decode()：真正的 bytes -> str 转换（ASCII 零复制，非 ASCII 数码点）。
         for (auto& a : c.args) expr(*a);

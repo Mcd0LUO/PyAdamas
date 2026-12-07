@@ -492,6 +492,10 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
                 argc(1, 1);
                 return mk_tuple({t_bytes(), t_bytes(), t_bytes()});
             }
+            if (name == "hex") {
+                argc(0, 0);
+                return t_str();
+            }
             err(c.line, c.col, pa_format("bytes has no method '{}'", name));
             return t_unknown();
         }
