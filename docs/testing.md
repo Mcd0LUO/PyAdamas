@@ -87,14 +87,14 @@ checkall 会把 `PYADAMAS_TEST_JOBS=$JOBS` 注入两个子脚本，所以走 che
 
 | 闸门 | 耗时 | 备注 |
 |---|---:|---|
-| build（第 1 项） | 257s | 冷构建（cmake -j4）；增量重跑会短得多 |
-| suite（quick 子集） | 43.88s | 199 ran ok / 0 失败 |
-| difftest（quick 子集） | 19.00s | 137 个用例 / 0 不一致 |
-| check_size | 5.23s | PASS |
-| win64_target | 7.78s | Wine 12 例逐字节一致 |
-| avx512_vect | 1.20s | matmul 指令数下降 |
-| mn_skeleton | 4.26s | M=3 线程数/输出一致 |
-| **TOTAL** | **1:21.44** | 增量构建（0.09s）后的 --quick |
+| build（第 1 项） | 0.08s | 增量（源码未改动时）；冷构建见下方说明 |
+| suite（quick 子集） | 41.12s | 205 ran ok / 0 失败 |
+| difftest（quick 子集） | 19.71s | 143 个用例 / 0 不一致 |
+| check_size | 5.25s | PASS |
+| win64_target | 7.42s | Wine 12 例逐字节一致 |
+| avx512_vect | 1.12s | matmul 指令数下降 |
+| mn_skeleton | 4.19s | M=3 线程数/输出一致 |
+| **TOTAL** | **1:18.81** | 增量构建后的 --quick |
 
  > 口径：单机一次实测（2026-12-07，0.951 树，`--jobs 8`）。**quick 子集**由 `tests/gate/quick.list`（122 行）决定，见 §「0.867：gate 分层」；**全量**口径为 **647 ran ok / 5 个既有失败**（361/363/364/503/521 —— 487/488 已被 0.951 的洞填充治好）。全量 difftest 589 用例、1 个 BUILDFAIL（521 的 `sorted(key=cmp_to_key(...))`，-O0/-O2 同因）。JOBS 扫描与 0.470 口径的旧耗时表已轮转到 [archive/testing-status-0.470.md](archive/testing-status-0.470.md)。
 
