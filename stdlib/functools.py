@@ -33,6 +33,8 @@ reduce / wraps / partial / lru_cache；本文件只补原生没有的 CPython �
      cmp 自行负责给出一致的比较结果。
 """
 
+from typing import Callable
+
 WRAPPER_ASSIGNMENTS = ("__module__", "__name__", "__qualname__", "__annotations__", "__doc__")
 WRAPPER_UPDATES = ("__dict__",)
 
@@ -50,7 +52,7 @@ _cmp_keys: list = []
 _cmp_func: object = None
 
 
-def cmp_to_key(cmp: Any) -> Any:
+def cmp_to_key(cmp: Any) -> Callable[[Any], list[int]]:
     """把比较函数 cmp(a,b)->int 转成可用于 sorted(key=...) 的 key 函数。
 
     结果与 CPython functools.cmp_to_key 一致：`sorted(xs, key=cmp_to_key(cmp))`

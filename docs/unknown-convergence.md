@@ -1263,11 +1263,46 @@ def h() -> None:
 | 前端基线 | **626/626、505/626、507/626、173/626**（不变）|
 | ASan | 段错误锚点与 503 均无报告 |
 
+#### 10.9.1 后续：嵌套容器按内容比 + 递归有界（2026-12-07 补）
+
+§10.9 修好的是「一边元素类型未知」的**链选择**；还有一层：链降级成全 `'x'` 之后，
+运行期 `unknown_kind_value_eq`（`runtime/rt_list.c:1703`）怎么比这个未知元素。
+它原来只覆盖 str/big/类实例，**容器直接落到同一性比较**，于是
+`(1,(2,3)) == (1,(2,3))` 返回 False。
+
+补上容器递归后（`PYADAMAS_RC_LIST` 分支按 `len` + 逐元素递归），又暴露出**递归无界**：
+自引用容器会让 `unknown_kind_value_eq → chain_list_eq → unknown_kind_value_eq`
+无限递归 —— ASan 实测 `stack-overflow`，普通构建是段错误。
+
+**最终实现**：在 `unknown_kind_value_eq` 里**直接内联**递归（不走 `chain_*`，
+因为那些函数的 `level` 只按**链长**推进，单字符 `'x'` 链的 `level` 不增长，挡不住环），
+并加 `depth > 32` 守卫（与 `runtime/rt_any.c:732` 的 `any_unknown_eq` 同口径）。
+
+| 用例 | 基线 0.950 | 修复后 | CPython |
+|---|---|---|---|
+| `(1,(2,3)) == (1,(2,3))` | False ❌ | **True** | True |
+| `outer == [['a']]`（`outer = [['a']]`） | False ❌ | **True** | True |
+| `a.append(b); b.append(a); a == b`（自引用） | False（指针比较，不崩） | **False（不崩）** | RecursionError |
+| `(1,2) == (1,2,3)` | False | False | False |
+| `[1,2] == (1,2)` | False | False | False |
+
+⚠️ **自引用那条与 CPython 有意不同**：CPython 抛 `RecursionError`，PyAdamas 没有解释器
+递归计数，按「宁可保守判不等，不可崩」处理。已记入 `docs/compatibility.md`。
+
+回归锚点（均进 quick 闸门）：`container_eq_cycle.py`、`container_eq_nested_unknown.py`、
+`container_eq_tuple_arity.py`。
+
 #### 仍然没修（既有，与本修复无关）
 
-- **嵌套元组比较**：`(1,(2,3)) == (1,(2,3))` 返回 False（CPython True）。
-  **基线 0.950 同样**，是独立缺陷；
-- `x: list = []` 经裸 `list` 形参后**没有反向收敛**成 `list[str]`（本修复只是让 `==` 容忍了分叉，
-  没有消除分叉本身）；
+- **`dict` 的同形状缺陷**：`def g(d: dict): d['k']='v'` + `x: dict = {}` + `g(x)` +
+  `x == {'k':'v'}` 返回 False（CPython True）。**基线 0.950 同样**；
+  根因是 `lower_container_eq` 的 Dict 分支仍 `if (lc != rc) return kNoReg;`
+  （`src/lower/expr_ops_eq.cpp:149`），同样的链合并规则可套用，但会扩面，未在本轮做；
+- **`set` 的 latent 段错误**：`s: set = set(); s.add(1); s == {'a'}` 段错误。
+  **基线 0.950 / 0.924 同样崩**，纯既有缺陷（`chain_set_eq` 按 b 的 `key_kind`
+  给 a 的裸 int 键做 hash）；`pa_set_eq` 无链参数，与本修复无关；
+- **裸容器类型全局收敛**：同一模块里只要有别的函数用了 `list`，嵌套 tuple 的静态类型
+  就会被收敛掉，`nested-tuple` 从 True 退回 False。**基线 0.950 同样**，是类型系统的
+  独立问题，不混进上述用例（见各用例文件头的说明）；
 - 两边都是 unknown 的异构比较仍按指针（`docs/compatibility.md` 已声明的取舍）。
 见 `docs/module-hole-abi.md` 的方案 (a)。

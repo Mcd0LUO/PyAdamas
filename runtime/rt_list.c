@@ -1700,8 +1700,9 @@ int64_t pa_list_max_i64(PyAdamasList* l) {
    运行时认出堆对象后按内容比 —— 与 0.422 的 dict key_kind=3 修复同一思路。
    只覆盖 str（按字节）与 big（按数值）；容器/类实例仍按同一性（与项目既有容器
    比较口径一致，也避免把 list == tuple 的跨类型语义误判成相等）。 */
-static int unknown_kind_value_eq(int64_t a, int64_t b) {
+static int unknown_kind_value_eq(int64_t a, int64_t b, int depth) {
     if (a == b) return 1;
+    if (depth > 32) return 0;  /* 自引用/深层容器防御（同 rt_any.c:732 的 any_unknown_eq） */
     /* 0.932：int-tag 模式下 unknown 字可能是 tagged int，而静态容器里的元素是
        裸 int（反之亦然）：非堆标量先归一成数值再比。 */
     {
@@ -1728,6 +1729,22 @@ static int unknown_kind_value_eq(int64_t a, int64_t b) {
         return pa_str_eq((PyAdamasStr*)a, (PyAdamasStr*)b) != 0;
     if (ha->kind == PYADAMAS_RC_BIGINT && hb->kind == PYADAMAS_RC_BIGINT)
         return pa_big_cmp((PyAdamasBig*)a, (PyAdamasBig*)b) == 0;
+    /* 容器：递归按内容比（全 'x' 链继续走本函数）。
+       list == tuple 是 False —— 这一条由**静态类型**保证（lower 层对
+       List/Tuple 种类不同直接 const_bool(false)，见 expr_ops_eq.cpp 的
+       lower_container_eq），不靠这里的同一性；两边都落到 unknown 时
+       本来也推不出种类，按内容比是更接近 CPython 的行为。 */
+    if (ha->kind == PYADAMAS_RC_LIST && hb->kind == PYADAMAS_RC_LIST) {
+        /* 直接内联递归，用自己的 depth —— 不走 chain_* 是因为那些函数的
+           level 只按**链长**推进，而这里用的是单字符 'x' 链，level 不增长，
+           挡不住自引用容器（实测 ASan stack-overflow）。 */
+        PyAdamasList* la = (PyAdamasList*)(uintptr_t)a;
+        PyAdamasList* lb = (PyAdamasList*)(uintptr_t)b;
+        if (la->len != lb->len) return 0;
+        for (int64_t i = 0; i < la->len; ++i)
+            if (!unknown_kind_value_eq(la->data[i], lb->data[i], depth + 1)) return 0;
+        return 1;
+    }
     return 0;
 }
 
@@ -1743,7 +1760,7 @@ int list_value_eq(int64_t kind, int64_t a, int64_t b) {
         return x == y;
     }
     /* kind 3 = 其它/未知（静态类型推断不出）：堆对象按内容比。 */
-    if (kind == 3) return unknown_kind_value_eq(a, b);
+    if (kind == 3) return unknown_kind_value_eq(a, b, 0);
     return a == b;
 }
 
@@ -1807,7 +1824,7 @@ int chain_elem_eq(int kind, int64_t x, int64_t y, const uint8_t* chain, int64_t 
         if (level + 1 >= len) return x == y;
         return chain_set_eq((PyAdamasDict*)x, (PyAdamasDict*)y, chain, len, level + 1);
     }
-    if (kind == 0x78) return unknown_kind_value_eq(x, y);  /* x = 未知：堆对象按内容比 */
+    if (kind == 0x78) return unknown_kind_value_eq(x, y, 0);  /* x = 未知：堆对象按内容比 */
     return x == y;  /* i：按机器字比 */
 }
 
