@@ -190,6 +190,8 @@ void TypeChecker::funcdef_impl(FunctionDef& f, const ClassInfoPtr& owner) {
                 // 0.540: @contextmanager 的精确签名（实现见 call_modules.cpp）。
                 if (is_contextmanager_expr(it->get()))
                     if (TypePtr cm = contextmanager_func_type(f.name)) { cur = cm; continue; }
+                // `@wraps(f)` 是恒等装饰器：不改变签名与返回类型。
+                if (is_wraps_expr(it->get())) continue;
                 TypePtr dt = type_of(it->get());
                 if (dt && dt->kind == TyKind::Func && dt->fn && dt->fn->ret) {
                     cur = dt->fn->ret;

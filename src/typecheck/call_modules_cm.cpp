@@ -68,6 +68,16 @@ bool TypeChecker::is_contextmanager_expr(const Expr* e) {
     return false;
 }
 
+// 0.952：`@wraps(f)` / `@functools.wraps(f)` —— 恒等装饰器。
+bool TypeChecker::is_wraps_expr(const Expr* e) {
+    auto* call = dynamic_cast<const Call*>(e);
+    if (!call || !call->func) return false;
+    if (auto* at = dynamic_cast<const Attribute*>(call->func.get()))
+        return at->attr == "wraps";
+    if (auto* nm = dynamic_cast<const Name*>(call->func.get()))
+        return nm->id == "wraps";
+    return false;
+}
 bool TypeChecker::is_lru_cache_expr(const Expr* e) {
     if (auto* call = dynamic_cast<const Call*>(e)) e = call->func.get();
     if (auto* at = dynamic_cast<const Attribute*>(e)) {

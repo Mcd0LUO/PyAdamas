@@ -9,7 +9,11 @@
 # 1. desugar 里简单名字装饰器**直接用名字调用**（`add = deco(add)`），不经临时变量；
 # 2. `TypeChecker::assign` 里函数名重绑定到另一个函数时换签名（Python 允许，
 #    两个 Func 类型默认不互相 assignable）。
+from functools import wraps
+
+
 def deco(f):
+    @wraps(f)
     def wrap(*args):
         return f(*args) + 1
     return wrap
@@ -25,6 +29,7 @@ print(add(10, 20))
 
 
 def counter(f):
+    @wraps(f)
     def wrap2(*args):
         print('calling', len(args))
         return f(*args)

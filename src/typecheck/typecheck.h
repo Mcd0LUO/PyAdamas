@@ -715,6 +715,10 @@ private:
     bool is_lru_cache_expr(const Expr* e);
     // 0.540: @contextmanager 装饰器识别（按名字）。
     bool is_contextmanager_expr(const Expr* e);
+    // 0.952：`@functools.wraps(f)` —— 运行期是恒等装饰器（PyAdamas 不建模函数元数据），
+    // 类型上必须也按恒等处理，否则被装饰的包装函数会退化成 unknown，调用点按错误
+    // 约定传参（`*args` 包装器拿到裸整数当列表指针，段错误）。
+    bool is_wraps_expr(const Expr* e);
     TypePtr contextmanager_func_type(const std::string& name);
     // json.loads 的目标类型由第二个「样例值」的静态类型给出。
     std::optional<TypePtr> json_call(const std::string& member, Call& c);
