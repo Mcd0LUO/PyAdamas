@@ -66,7 +66,8 @@ PyAdamasDateTime* pa_datetime_now(int64_t is_date) {
                              tmv.tm_min, tmv.tm_sec);
 }
 
-/* idx：0 year、1 month、2 day、3 hour、4 minute、5 second、6 weekday（周一=0）。 */
+/* idx：0 year、1 month、2 day、3 hour、4 minute、5 second、6 weekday（周一=0）、
+   7 isoweekday（周一=1）。 */
 int64_t pa_datetime_field(PyAdamasDateTime* dt, int64_t idx) {
     switch (idx) {
         case 0: return dt->year;
@@ -86,6 +87,7 @@ int64_t pa_datetime_field(PyAdamasDateTime* dt, int64_t idx) {
             gmtime_r(&t, &out);
             return out.tm_wday == 0 ? 6 : out.tm_wday - 1;
         }
+        case 7: return pa_datetime_field(dt, 6) + 1;   // isoweekday：周一=1
         default: return 0;
     }
 }

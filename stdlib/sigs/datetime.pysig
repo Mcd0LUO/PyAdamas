@@ -14,6 +14,8 @@ class date:
     def strftime(self, fmt: str) -> str: pass
     @native("pa_datetime_field")
     def weekday(self) -> int: pass
+    @native("pa_datetime_field")
+    def isoweekday(self) -> int: pass
 
 # datetime(y, m, d[, h, mi, s])：降级阶段检查 3 或 6 参。
 class datetime:
@@ -26,6 +28,8 @@ class datetime:
     def strftime(self, fmt: str) -> str: pass
     @native("pa_datetime_field")
     def weekday(self) -> int: pass
+    @native("pa_datetime_field")
+    def isoweekday(self) -> int: pass
     @native("pa_datetime_replace")
     def replace(self) -> object: pass
 

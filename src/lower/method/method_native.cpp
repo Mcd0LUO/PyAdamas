@@ -127,6 +127,11 @@ VReg Lowerer::lower_method_native(Attribute& at, Call& c, VReg recv, TypePtr rec
             if (!count(0)) return const_none();
             return call_runtime(RtFn::DateTimeField, t_int(), {recv, const_int(6)});
         }
+        // 0.952：isoweekday —— 周一=1（weekday 是周一=0）。
+        if (at.attr == "isoweekday") {
+            if (!count(0)) return const_none();
+            return call_runtime(RtFn::DateTimeField, t_int(), {recv, const_int(7)});
+        }
         if (at.attr == "replace") {
             if (!count(0)) return const_none();
             static const char* kNames[6] = {"year",  "month", "day",
