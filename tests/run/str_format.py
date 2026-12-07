@@ -55,6 +55,15 @@ print('[{:e}]'.format(1234.5))
 print('[{:%}]'.format(0.25))
 print('[{:+d}]'.format(7))
 
+# 转换 `!s` / `!r`（0.952 后半）：CPython 字段文法顺序是 `{name!conv:spec}`。
+# `!r` 只对 str 和数值类型支持 —— `pa_repr_any` 返回裸 char*，对容器直接用会
+# 打印指针（f-string 的 `{x!r}` 对 list 就是这个既有缺陷），宁可不支持。
+print('{!r}'.format('hi'))
+print('{!s}'.format(42))
+print('{!r:>8}'.format('hi'))
+print('{!r}'.format(42))
+print('{!s:^6}'.format('ab'))
+
 # --- expect ---
 # 1 2
 # a-b
@@ -86,3 +95,8 @@ print('[{:+d}]'.format(7))
 # [1.234500e+03]
 # [25.000000%]
 # [+7]
+# 'hi'
+# 42
+#     'hi'
+# 42
+#   ab  

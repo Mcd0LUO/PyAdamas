@@ -349,6 +349,7 @@ VReg Lowerer::lower_str_format(Attribute& at, Call& c) {
         bool field = false;
         std::string text;
         int idx = -1;
+        char conv = 0;   // 0 / 's' / 'r'
         std::string spec;   // 冒号后的格式说明符（原样交给运行期的 fmt_parse）
     };
     std::vector<Piece> pieces;
@@ -380,6 +381,29 @@ VReg Lowerer::lower_str_format(Attribute& at, Call& c) {
             //
             // 暂不支持**嵌套**说明符（`{:{w}}`）和说明符里的 `{{`/`}}` —— 那需要
             // 二次求值，等有需求再说；遇到给清晰错误。
+            // 转换（`{x!r}`）：CPython 的字段文法顺序是 `{name!conv:spec}`，
+            // 所以**先**解析 `!`，再解析 `:`。
+            char conv = 0;
+            if (j < p.size() && p[j] == '!') {
+                if (j + 1 >= p.size()) {
+                    err(c.line, c.col, "end of format string after conversion flag");
+                    return const_none();
+                }
+                char cf = p[j + 1];
+                if (cf != 's' && cf != 'r' && cf != 'a') {
+                    err(c.line, c.col,
+                        pa_format("Unknown conversion specifier {}", cf));
+                    return const_none();
+                }
+                if (cf == 'a') {
+                    err(c.line, c.col,
+                        "str.format() ascii conversion ('{!a}') is not supported yet; "
+                        "use an f-string (f'{x!a}') instead");
+                    return const_none();
+                }
+                conv = cf;
+                j += 2;
+            }
             std::string spec;
             if (j < p.size() && p[j] == ':') {
                 ++j;
@@ -403,12 +427,6 @@ VReg Lowerer::lower_str_format(Attribute& at, Call& c) {
                     return const_none();
                 }
             }
-            if (j < p.size() && p[j] == '!') {
-                err(c.line, c.col,
-                    "str.format() conversions (e.g. '{!r}') are not supported yet; "
-                    "use an f-string (f'{x!r}') instead");
-                return const_none();
-            }
             if (j < p.size() && (p[j] == '.' || p[j] == '[')) {
                 err(c.line, c.col,
                     "str.format() attribute/index fields are not supported yet; "
@@ -422,6 +440,7 @@ VReg Lowerer::lower_str_format(Attribute& at, Call& c) {
             Piece q;
             q.field = true;
             q.spec = spec;
+            q.conv = conv;
             if (num.empty()) {
                 if (used_manual) {
                     err(c.line, c.col,
@@ -494,7 +513,40 @@ VReg Lowerer::lower_str_format(Attribute& at, Call& c) {
                 s = call_runtime(fn, t_str(), {v, const_str(pc.spec)});
                 own = true;
             };
-            if (!t || is_unknown(t)) {
+            // 数值类型的 `repr` 与 `str` 输出完全相同（`repr(42)` == "42"、
+            // `repr(1.5)` == "1.5"、`repr(True)` == "True"），所以把 conv 清掉、
+            // 落回常规 Fmt* 路径即可。
+            bool numeric = t && (t->kind == TyKind::Int || t->kind == TyKind::I8 ||
+                                 t->kind == TyKind::I16 || t->kind == TyKind::I32 ||
+                                 t->kind == TyKind::U8 || t->kind == TyKind::U16 ||
+                                 t->kind == TyKind::U32 || t->kind == TyKind::U64 ||
+                                 t->kind == TyKind::Big || t->kind == TyKind::Float ||
+                                 t->kind == TyKind::Bool || t->kind == TyKind::Complex);
+            if (pc.conv && numeric) pc.conv = 0;
+            if (pc.conv) {
+                // `!s` / `!r`：先把值转成字符串，再按 spec 格式化**那个字符串**
+                // （与 f-string 的 `{x!r:>8}` 同口径）。
+                VReg rv;
+                if (pc.conv == 'r') {
+                    // **`!r` 只支持 str**：`pa_repr_any` 返回的是裸 `char*`
+                    // （不是 PyAdamasStr*），当字符串用会打印指针地址 —— 这正是
+                    // f-string 的 `{x!r}` 对 list/tuple 的既有缺陷（实测打印
+                    // `101480071864672`）。宁可不支持也不静默错值。
+                    if (!t || t->kind != TyKind::Str) {
+                        err(c.line, c.col,
+                            "str.format() repr conversion ('{!r}') is only supported for "
+                            "str and numeric values yet; use an f-string for other types");
+                        return const_none();
+                    }
+                    rv = call_runtime(RtFn::ReprStr, t_str(), {v});
+                    push_temp(rv);
+                } else {
+                    rv = (t && t->kind == TyKind::Str) ? v : convert_to(v, t, t_str());
+                    if (rv != v) push_temp(rv);
+                }
+                s = call_runtime(RtFn::FmtStr, t_str(), {rv, const_str(pc.spec)});
+                own = true;
+            } else if (!t || is_unknown(t)) {
                 VReg cs = convert_to(v, t, t_str());
                 push_temp(cs);
                 s = call_runtime(RtFn::FmtStr, t_str(), {cs, const_str(pc.spec)});
