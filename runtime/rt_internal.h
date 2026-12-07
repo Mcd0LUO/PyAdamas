@@ -1728,6 +1728,8 @@ PyAdamasStr* pa_instance_str(void* obj, int64_t prefer_repr);
 PyAdamasStr* pa_instance_default_str(void* obj);
 /* 0.539：RC 归零释放实例前调用 __del__（异常打一行吞掉）。 */
 void pa_instance_call_del(void* p);
+/* 0.951：正在执行用户 __del__（见 rt_del.c）。exc_longjmp 看到它在展开前 abort。 */
+extern int pa_in_user_del;
 /* 程序里是否存在带 __del__ 的类（codegen 强定义时置 1）。 */
 extern int64_t pa_has_del_classes;
 PyAdamasStr* pa_class_name(void* cls);

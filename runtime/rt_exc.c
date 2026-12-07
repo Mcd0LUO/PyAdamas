@@ -285,6 +285,26 @@ void pa_eh_leave(void) { if (pa_eh_depth > 0) --pa_eh_depth; }
    信号本来就存在 handler 记录里。 */
 
 _Noreturn void exc_longjmp(void) {
+    /* 0.951（方案 C）：**析构期间抛出 = 立刻终止**，对齐 C++ 的 std::terminate。
+
+       必须在任何展开动作**之前**检查：一旦开始 _Unwind/longjmp，析构已经把
+       帧和异常对象的状态改坏了，再想干净退出就来不及了。
+
+       为什么不像原来那样「吞掉」：__del__ 的触发时机用户控制不了（任意一次
+       RC 归零、可能在异常展开途中），抛出时状态已经不可信。吞掉会把不一致
+       静默带进后续逻辑；传播会在不可预期的位置炸（实测 -O0/-O1 SIGSEGV、
+       ASan 报 heap-use-after-free in pa_exc_matches）。
+
+       C++ 遇到「析构抛异常」正是调用 std::terminate —— 这里用 abort 等价。 */
+    if (pa_in_user_del) {
+        fflush(stdout);
+        fputs("pyadamas: fatal: exception raised inside __del__ \n"
+              "  (a destructor must not raise: it runs at an unpredictable point "
+              "and its failure cannot be reported reliably)\n",
+              stderr);
+        fflush(stderr);
+        abort();
+    }
     /* 表驱动区里抛出：交给 _Unwind 展开。这里不释放帧记录 —— 展开器会逐帧
        走 personality，由方案 G 在 handler 帧上一次性把被跳过的帧清掉
        （见 rt_eh.c / rt_personality.c）。 */

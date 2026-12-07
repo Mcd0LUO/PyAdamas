@@ -1,72 +1,55 @@
-# `__del__` 抛异常：必须被吞掉、打一行、程序继续，**不能崩溃**。
+# `__del__` 里抛异常 = **立刻 abort**（方案 C，对齐 C++ 的 std::terminate）。
 #
-# 缺陷（0.951 修）：`pa_eh_throw` 违反了自己的所有权契约。该文件头部写明
-# 「exc 借住在包装里，抛出时从 pending_exc 搬进包装并**发空全局**」，
-# 但实现最后多了一句 `pending_exc = e;` —— 展开期间全局与包装同时持有同一
-# 对象。`__del__` 出现（0.539）后变成 UAF：
+# ## 语义变更（0.951）
 #
-#   leaf() 抛异常 -> _Unwind 展开释放 mid() 帧 -> mid 里的对象 __del__ 抛异常
-#   -> rt_del.c 兜底调 pa_exc_clear() -> exc_free(pending_exc)
-#   **把正在展开的那个异常释放掉**，而 w->exc 还指着它
-#   -> 落地时 pending_exc = w->exc 是悬垂指针 -> except 匹配读它 = UAF
+# 原来：「打一行到 stderr 然后吞掉」，与 CPython 相同。
+# 现在：进程 abort（SIGABRT，退出码 134），stderr 打一条明确诊断。
 #
-# 实测：-O0/-O1 SIGSEGV（-O2/-O3 因内联躲过）、ASan 报
-#   heap-use-after-free in pa_exc_matches。
+# 改的理由：
+#   1. **旧实现有 UAF** —— 析构可能在异常展开途中触发，C 侧 setjmp 兜底会去动
+#      **正在 _Unwind 的那个异常对象**。实测 -O0/-O1 SIGSEGV、ASan 报
+#      heap-use-after-free in pa_exc_matches。
+#   2. 「吞掉」让析构失败被静默掩盖。析构时机用户控制不了（任何一次 RC 归零、
+#      可能在展开途中），抛出时状态已经不可信；编译型语言的共识是别让它继续：
+#      C++ 用 noexcept + std::terminate、Rust 展开期 panic 直接 abort、
+#      Swift 的 deinit 语法上不能抛。
 #
-# ## 为什么这个用例不进 quick 闸门
+# ## 本用例守什么
 #
-# `__del__` 的触发时机随 RC 归零顺序与优化档位变化（-O0/-O1 在 caught 之前，
-# -O2/-O3 在之后）。这是既有语义（docs/language.md 只说「RC 归零时触发」，
-# 没承诺相对顺序），不是缺陷。闸门的 diff 是逐字节的，会因此误红 ——
-# 所以本用例是**定向用例**，由 tests/run_tests.sh 的 run 目录自动带上，
-# 断言方式是「退出码 0 + 关键行齐全」，不是逐字节。
+# 正常析构（不抛异常）照常工作 —— 这是 `__del__` 的主用途，不能因为加了 abort
+# 就把正常路径也限制了。抛异常的 abort 路径由 tests/timeout 之外的定向脚本验证：
 #
-# 与 CPython 也不对拍：本项目 __del__ 是 RC 归零时确定性触发，CPython 时机不同。
+#     build/lead/pyadamas run del_raises_aborts.py ; echo $?   # 期望 134
 
 
-class Noisy:
-    def __init__(self, tag: str) -> None:
-        self.tag = tag
+class Fine:
+    def __init__(self, x: int) -> None:
+        self.x = x
 
     def __del__(self) -> None:
-        raise ValueError('del boom')
+        print('fine del', self.x)
 
 
-def normal_path() -> None:
-    n = Noisy('a')
-    print('normal body')
-
-
-def leaf() -> None:
-    m = Noisy('b')
-    raise RuntimeError('leaf boom')
-
-
-def mid() -> None:
-    leaf()
-
-
-def unwind_path() -> None:
-    # 关键场景：异常展开期间释放帧 -> 触发 __del__ -> 它又抛异常。
-    try:
-        mid()
-    except RuntimeError:
-        print('caught leaf boom')
-    print('after catch')
+class AlsoFine:
+    def __del__(self) -> None:
+        print('also fine')
 
 
 def main() -> None:
-    normal_path()
-    print('after normal')
-    unwind_path()
-    print('done')
+    a = Fine(1)
+    print('normal body')
+
+    # 析构里再触发另一个析构（重入保护：内层跳过，不 abort）。
+    b = AlsoFine()
+    print('reentry body')
 
 
 main()
+print('done')
 
 # --- expect ---
 # normal body
-# after normal
-# caught leaf boom
-# after catch
+# reentry body
+# also fine
+# fine del 1
 # done

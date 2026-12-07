@@ -751,7 +751,14 @@ print("before")      # before → destroyed 1
 保证：
 
 - RC 归零的释放路径会调用；`__del__` 里读自身字段、`del self.x` 都合法；
-- `__del__` 抛异常**不会终止程序**：往 stderr 打一行 `__del__ raised <类型>: <消息>` 然后丢弃，继续释放；
+- `__del__` 抛异常 = **立刻 abort**（SIGABRT，退出码 134），stderr 打一条明确诊断。
+  这是 **0.951 的语义变更**（原为「打一行吞掉」，与 CPython 相同）。理由：
+  ① 旧实现有 UAF —— 析构可能在异常展开途中触发，C 侧 setjmp 兜底会去动**正在
+  `_Unwind` 的那个异常对象**（实测 -O0/-O1 SIGSEGV、ASan 报 heap-use-after-free）；
+  ② 「吞掉」让析构失败被静默掩盖。析构时机用户控制不了（任何一次 RC 归零、可能
+  在展开途中），抛出时状态已不可信；编译型语言的共识是别让它继续 —— C++ 用
+  `noexcept` + `std::terminate`、Rust 展开期 panic 直接 abort、Swift 的 `deinit`
+  语法上不能抛。想记录就写日志/置标志，不要 `raise`；
 - 同一个对象最多调一次。
 
 不保证（与 CPython 的差异）：
