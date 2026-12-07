@@ -9,6 +9,45 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.951] - 2026-12-07
+
+> **修多态退化丢容器结构：未标注形参被 `list[int]` / `list[str]` 两个调用点推断后，
+> 原来退化成裸 `unknown`，降级层认不出它是容器 —— `sorted(items)` 直接
+> `error: sorted() cannot iterate over 'unknown'`，普通写法编译不过。改为「外壳一致时保结构」
+> （`list[unknown]`），外壳不一致时仍退裸 `unknown`；`p.multi` 短路补同一判据。**
+>
+> - `src/typecheck/join.h`：新增 `same_degradable_shell(a,b)`（外壳 / 定长元组长度与 variadic /
+>   buffer 的 `celem` / 冲突沾 float 四类判据）与 `degrade_to_element_unknown(t)`
+>   （按现有外壳重建元素为 unknown 的新节点，不原地改；Buffer 显式复制 `celem`）；
+> - `src/typecheck/call.cpp`：多态退化分支（原 `p.ty = t_unknown()`）改为条件保结构；
+>   `p.multi` 短路补外壳判据 —— 否则 `206_list_store_kind.py` 的 `ident(x)` 先接 list 再接标量
+>   会段错误（改前 `ran ok`，只做保结构不补它则 `Segmentation fault`）；
+> - **为什么必须有 guard**：`unknown` 是动态通道、`list[unknown]` 是容器 ABI，两者是不同表示，
+>   不能互换。实测 `spawn_it(values)` + `spawn_it(7)` 在无 guard 时把 int 当列表指针解引用 →
+>   段错误；有 guard 则退裸 `unknown`，输出正确。
+>
+> 收益（`/tmp/inferred_path.py` 形态，已固化进 `tests/run/unannotated_poly_container.py`）：
+> `func(unknown) -> list[unknown]` → `func(list[unknown]) -> list[unknown]`，运行从编译失败
+> 变成 `[1, 2, 3]` / `['a', 'b', 'c']`（与 CPython 3.14.4 逐字节一致）。
+>
+> 闸门（2026-12-07，最终代码）：`checkall --quick --jobs 8` 全 PASS（suite 201-0、difftest 139-0）；
+> 全量套件 **642 通过 / 7 个既有失败**（361/363/364/487/488/503/521，与 0.950 逐字一致，
+> +1 是新增锚点）；全量 difftest **586 / 1**（521 既有 BUILDFAIL）；前端基线
+> **626/626、505/626、507/626、173/626**（逐项与 0.950 相同）；ASan 单例无报告。
+>
+> 同步文档：`docs/unknown-convergence.md` 新增 §9（根因定位：裸容器标注被 `ann_unknown` 早退
+> 吞掉，是 **0.871 `83761bc3` 的回归**，bisect 证据 0.476/0.558 正确 vs 0.924/0.950 错误；
+> 并撤回本轮一度误判的「第 2 层函数体缺口」—— 那是 `PYADAMAS_TYPE_STATS` 只统计首轮的口径陷阱）
+> 与 §9.12（本次落地修复）；新增 `docs/module-hole-abi.md`（跨模块形参洞的接口编码施工图：
+> 洞在 `.pya` 线上不存在、方案 (a) 新 tag 48 + `kModuleFormatVersion` 20→21、
+> 只读/写入两条证据源）。
+>
+> 未修（判负/待立项）：`ann_unknown` 早退本身（裸 `list` 标注的洞仍填不上，修它必然触碰多态路径）；
+> heapq 跨模块崩溃（分别编译，已记 task-4 等方案 (a)）；只读函数体 + 无调用点形态（无证据源，
+> 修它等于臆测类型）。另发现既有缺陷：`unknown` 形参先接容器再接标量（函数体用 `len(x)`）
+> 在 0.950 基线上即段错误，与本修复无关。
+
+
 ## [0.950] - 2026-12-06
 
 > **文档整理：拉取上游确认本地/远端一致（`7fa43dc`，0.949）；把 NaN-boxing 实验结果、

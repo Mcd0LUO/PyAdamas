@@ -82,6 +82,124 @@ inline void fill_holes_recursive(const TypePtr& to, const TypePtr& from, int dep
     for (size_t i = 0; i < n; ++i) fill_holes_recursive(to->sub[i], from->sub[i], depth + 1);
 }
 
+/* 两个类型是否共享一个**可保结构退化**的容器外壳。
+ *
+ * 保结构退化（放弃元素、保留外壳）只有在两个调用点也同意外壳时才有意义：
+ *   list[int] vs list[str]  -> list[unknown]（外壳可是可靠信息）
+ *   list[int] vs int        -> 必须退成裸 unknown
+ * 否则参数 ABI 会停在「list 指针」，而实际传入的是标量 —— 被调方按容器布局
+ * 解引用整数值。实测：tests/run/vt_isolate_runtime_guard.py（spawn_it(values)
+ * 然后 spawn_it(7)）在这个错误下直接段错误，正是本判据的回归锚点。
+ *
+ * 长度/元素宽度这类**结构**信息同样必须一致：定长元组长度不同、buffer 的
+ * celem 不同，都是真冲突，不能靠「保留外壳 + 元素 unknown」表达。
+ *
+ * **float 与非 float 的元素冲突也一律不保结构。** float 与整数/字符串是不同的
+ * 机器表示（xmm vs 通用寄存器），调用点早就在 call.cpp 的 mixed_float() 里
+ * 拒绝把同一形参用于 float 与非 float —— 保结构退化会绕过这条判据：形参停在
+ * list[unknown]，函数体照常生成，而 list[unknown] 的元素读回在本仓库有既有缺陷
+ * （浮点按整数位模式打印，见「Bug B」）。实测 /tmp/p_floatmix.py：基线是
+ * codegen 硬报错，保结构后变成编译通过 + 打印 4609434218613702656 —— 把错误
+ * 变成静默错值，属于不可接受的退步。冲突里只要沾 float 就退回裸 unknown，
+ * 与 mixed_float() 同口径。 */
+inline bool same_degradable_shell(const TypePtr& a, const TypePtr& b) {
+    if (!a || !b) return false;
+    // 元素冲突沾 float 就不保结构（见上）。两边比较「元素是否 float」：
+    // 容器元素里含 float（或非容器类型本身就是 float）都算。
+    auto has_float_elem = [](const TypePtr& t) {
+        if (!t) return false;
+        if (t->kind == TyKind::Float) return true;
+        for (const auto& s : t->sub)
+            if (s && s->kind == TyKind::Float) return true;
+        return false;
+    };
+    if (has_float_elem(a) || has_float_elem(b)) return false;
+    switch (a->kind) {
+        case TyKind::List:
+        case TyKind::Set:
+        case TyKind::Deque:
+        case TyKind::Range:
+        case TyKind::Chan:
+        case TyKind::AsyncQueue: return a->kind == b->kind;
+        case TyKind::Dict: return b->kind == TyKind::Dict;
+        case TyKind::Tuple:
+            if (b->kind != TyKind::Tuple) return false;
+            // 定长元组长度一致才保留；变长元组要两边都变长（元素类型才是
+            // 唯一冲突项）。长度不同 = 解包形状未知，退回裸 unknown。
+            if (a->variadic != b->variadic) return false;
+            return a->variadic || a->sub.size() == b->sub.size();
+        case TyKind::Buffer:
+            // celem（元素宽度 Float/Float32/Int32/...）是 ABI 事实，
+            // 两边不一致就是真冲突，不能保结构。
+            return b->kind == TyKind::Buffer && a->celem == b->celem;
+        default:
+            // Optional / Class / Struct / Func / 标量：没有可靠的容器外壳。
+            // （Optional[unknown] 在 join/mk_optional 里本来就会规约成裸
+            // unknown，这里保持同一口径。）
+            return false;
+    }
+}
+
+/* 多态退化时保留容器结构：把容器里已经推断出的元素类型替换成 unknown。
+ *
+ * 背景（docs/unknown-convergence.md §9）：同一个形参被多种实参类型调用时，
+ * 单态回填的 p.ty 失效，call.cpp 的退化分支原来直接写 p.ty = t_unknown()，
+ * 于是 def f(xs: list) 在 list[int] / list[str] 两个调用点之后签名变成
+ * 裸 unknown。降级层于是无法判断 xs 是容器：sorted(xs) 报
+ * cannot iterate over 'unknown'，本来能编译的程序反而编译不过。
+ *
+ * 退化只需要放弃**元素**信息（那是冲突的部分），容器外壳是可靠的公共信息：
+ *   list[T]        -> list[unknown]
+ *   set[T]         -> set[unknown]
+ *   dict[K, V]     -> dict[unknown, unknown]
+ *   tuple[...]     -> tuple[unknown, ...]（长度/变长属性保留）
+ *   deque/buffer/range/chan 这类单元素参数容器同理保留外壳。
+ * 标量（int/float/str/...）没有可保留的结构，才退成裸 unknown。
+ *
+ * **调用方必须先确认 same_degradable_shell(p.ty, 实参类型)**；不共享外壳时
+ * 直接用裸 t_unknown()。本函数只负责「按已有外壳重建元素为 unknown 的新节点」。
+ *
+ * 返回值总是新节点或共享单例，绝不原地改 p.ty：标注解析出来的容器可能被
+ * lock_type() 锁住，也可能被别的签名共享。 */
+inline TypePtr degrade_to_element_unknown(const TypePtr& t) {
+    if (!t) return t_unknown();
+    // 标量 / 已经是 unknown：没有结构可保留。
+    if (t->kind == TyKind::Unknown) return t_unknown();
+    // Class / Struct / Func / DateTime 这类有身份的类型不能靠「换元素」表达，
+    // 退化成裸 unknown（与旧行为一致）。
+    TypePtr shell;
+    switch (t->kind) {
+        case TyKind::List: shell = mk_list(t_unknown()); break;
+        case TyKind::Set: shell = mk_set(t_unknown()); break;
+        case TyKind::Deque: shell = mk_deque(t_unknown()); break;
+        case TyKind::Buffer:
+            shell = mk_buffer(t_unknown());
+            // celem（元素宽度：Float/Float32/Int32/...）是 ABI 事实，不是
+            // 推断结果。丢了它，buffer_i32 形参退化后会被当成 8 字节元素，
+            // cptr_buffer 的宽度检查随之失效 → C 侧按 8 字节读 4 字节 buffer。
+            shell->celem = t->celem;
+            break;
+        case TyKind::Range: shell = mk_range(t_unknown()); break;
+        case TyKind::Chan: shell = mk_chan(t_unknown()); break;
+        case TyKind::AsyncQueue: shell = mk_async_queue(t_unknown()); break;
+        case TyKind::Dict: shell = mk_dict(t_unknown(), t_unknown()); break;
+        case TyKind::Tuple: {
+            // 长度保留：定长元组逐元素 unknown，变长元组保持 variadic。
+            std::vector<TypePtr> elems(t->sub.size(), t_unknown());
+            shell = mk_tuple(std::move(elems));
+            shell->variadic = t->variadic;
+            break;
+        }
+        case TyKind::Optional:
+            shell = new_ty(TyKind::Optional);
+            shell->sub.push_back(t_unknown());
+            break;
+        default: return t_unknown();
+    }
+    shell->locked = t->locked;
+    return shell;
+}
+
 inline TypePtr join_into(const TypePtr& a, const TypePtr& b) {
     if (!a) return b;
     if (!b) return a;

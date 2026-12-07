@@ -208,7 +208,20 @@ TypePtr TypeChecker::check_args(const FuncInfoPtr& fn, Call& c) {
                 mixed_float();
                 return;
             }
-            if (p.multi) return;
+            if (p.multi) {
+                // 已经退化过（p.multi）的形参，后续调用原先无条件放行。但若退化
+                // 保住了容器外壳，后续实参连外壳都对不上（list[unknown] 收到
+                // 标量），放行就等于让容器 ABI 去接标量 —— 实测
+                // tests/run/206_list_store_kind.py 的 ident(x) 先被 list 调用、
+                // 再被标量调用，段错误。此时必须把签名退回裸 unknown（动态通道
+                // 是唯一能同时容纳两者的表示），让函数体按 unknown 重查。
+                if (p.ty && !is_unknown(p.ty) && !same_degradable_shell(p.ty, ty)) {
+                    p.ty = t_unknown();
+                    fn->sig_dirty = true;
+                    sync();
+                }
+                return;
+            }
             if (p.cptr) {
                 int r = cptr_buffer(p.cptr_elem, p.cptr_opaque, ty);
                 if (r == 1) return;
@@ -307,7 +320,18 @@ TypePtr TypeChecker::check_args(const FuncInfoPtr& fn, Call& c) {
             if (p.inferred) {
                 // Keep the existing fallback for other incompatible types.
                 // Sharing a register class is not general dynamic dispatch.
-                p.ty = t_unknown();
+                // 退化只丢**冲突的元素类型**，保留容器外壳 —— 但**仅当两个调用点
+                // 都同意这个外壳时**：list[int] 与 list[str] 冲突 → list[unknown]。
+                // 裸 unknown 会让降级层认不出它是容器（sorted() cannot iterate
+                // over 'unknown'），把本来能编译的程序判死。
+                //
+                // 外壳不一致（list[int] vs int）时**必须**退回裸 unknown：
+                // unknown 是动态通道，list[unknown] 是容器 ABI，两者在降级层是
+                // 不同表示，不能互换。实测 vt_isolate_runtime_guard.py
+                // （spawn_it(values) 后 spawn_it(7)）把 int 当列表指针解引用 →
+                // 段错误。same_degradable_shell 就是这条判据。
+                p.ty = same_degradable_shell(p.ty, ty) ? degrade_to_element_unknown(p.ty)
+                                                      : t_unknown();
                 p.inferred = false;
                 p.multi = true;
                 fn->sig_dirty = true;
