@@ -38,6 +38,23 @@ def f() -> str:
 
 print('{0} {0}'.format(f()), count)
 
+# 格式说明符（静态 spec，原样交给运行期的 fmt_parse —— 与 f-string 同一条路径）
+print('[{:>5}]'.format(42))
+print('[{:<5}]'.format(42))
+print('[{:^6}]'.format(42))
+print('[{:d}]'.format(42))
+print('[{:05d}]'.format(42))
+print('[{:x}]'.format(255))
+print('[{:#x}]'.format(255))
+print('[{:,}]'.format(1234567))
+print('[{:.2f}]'.format(3.14159))
+print('[{:8.3f}]'.format(2.5))
+print('[{:>8}]'.format('ab'))
+print('[{:.3}]'.format('abcdef'))
+print('[{:e}]'.format(1234.5))
+print('[{:%}]'.format(0.25))
+print('[{:+d}]'.format(7))
+
 # --- expect ---
 # 1 2
 # a-b
@@ -54,3 +71,18 @@ print('{0} {0}'.format(f()), count)
 # -0.0
 # s
 # v v 1
+# [   42]
+# [42   ]
+# [  42  ]
+# [42]
+# [00042]
+# [ff]
+# [0xff]
+# [1,234,567]
+# [3.14]
+# [   2.500]
+# [      ab]
+# [abc]
+# [1.234500e+03]
+# [25.000000%]
+# [+7]

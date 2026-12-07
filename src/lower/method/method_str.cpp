@@ -349,6 +349,7 @@ VReg Lowerer::lower_str_format(Attribute& at, Call& c) {
         bool field = false;
         std::string text;
         int idx = -1;
+        std::string spec;   // 冒号后的格式说明符（原样交给运行期的 fmt_parse）
     };
     std::vector<Piece> pieces;
     std::string buf;
@@ -374,11 +375,33 @@ VReg Lowerer::lower_str_format(Attribute& at, Call& c) {
             size_t j = i + 1;
             std::string num;
             while (j < p.size() && p[j] >= '0' && p[j] <= '9') num.push_back(p[j++]);
+            // 格式说明符：`{:` 之后到匹配的 `}` 之间的原文，交给运行期的
+            // `fmt_parse`（与 f-string 完全同一条路径）。
+            //
+            // 暂不支持**嵌套**说明符（`{:{w}}`）和说明符里的 `{{`/`}}` —— 那需要
+            // 二次求值，等有需求再说；遇到给清晰错误。
+            std::string spec;
             if (j < p.size() && p[j] == ':') {
-                err(c.line, c.col,
-                    "str.format() format specifiers (e.g. '{:>5}') are not supported "
-                    "yet; use an f-string (f'{x:>5}') instead");
-                return const_none();
+                ++j;
+                bool closed = false;
+                while (j < p.size()) {
+                    if (p[j] == '{') {
+                        err(c.line, c.col,
+                            "str.format() nested format specifiers (e.g. '{:{w}}') are not "
+                            "supported yet; use an f-string instead");
+                        return const_none();
+                    }
+                    if (p[j] == '}') {
+                        closed = true;
+                        break;
+                    }
+                    spec.push_back(p[j]);
+                    ++j;
+                }
+                if (!closed) {
+                    err(c.line, c.col, "unmatched '{' in format string");
+                    return const_none();
+                }
             }
             if (j < p.size() && p[j] == '!') {
                 err(c.line, c.col,
@@ -398,6 +421,7 @@ VReg Lowerer::lower_str_format(Attribute& at, Call& c) {
             }
             Piece q;
             q.field = true;
+            q.spec = spec;
             if (num.empty()) {
                 if (used_manual) {
                     err(c.line, c.col,
@@ -467,13 +491,13 @@ VReg Lowerer::lower_str_format(Attribute& at, Call& c) {
             // 浮点那条路返回的不是新建堆引用，`push_temp` 后释放到野值上，实测
             // `'{}'.format(1.5)` 触发 `refcount decrement on a freed object`。
             auto fmt1 = [&](RtFn fn) {
-                s = call_runtime(fn, t_str(), {v, const_str("")});
+                s = call_runtime(fn, t_str(), {v, const_str(pc.spec)});
                 own = true;
             };
             if (!t || is_unknown(t)) {
                 VReg cs = convert_to(v, t, t_str());
                 push_temp(cs);
-                s = call_runtime(RtFn::FmtStr, t_str(), {cs, const_str("")});
+                s = call_runtime(RtFn::FmtStr, t_str(), {cs, const_str(pc.spec)});
                 own = true;
             } else {
                 switch (t->kind) {
@@ -495,7 +519,7 @@ VReg Lowerer::lower_str_format(Attribute& at, Call& c) {
                         // "None"，对 list/dict 给 repr）。
                         VReg cs = convert_to(v, t, t_str());
                         push_temp(cs);
-                        s = call_runtime(RtFn::FmtStr, t_str(), {cs, const_str("")});
+                        s = call_runtime(RtFn::FmtStr, t_str(), {cs, const_str(pc.spec)});
                         own = true;
                         break;
                     }
