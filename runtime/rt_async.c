@@ -1011,13 +1011,31 @@ void cancel_suspended(void* c, PyAdamasException* e) {
 int64_t pa_asyncio_run(void* coro) {
     if (!frame_is_coro(coro))
         pa_raise_c("TypeError", "asyncio.run() expects a coroutine");
-    if (loop_running)
-        pa_raise_c("RuntimeError", "event loop is already running");
+    /* 0.951：**原子 test-and-set 抢事件循环**。
+
+       事件循环的全部状态（loop_ready / loop_timers / loop_pending / loop_fds /
+       loop_root…）都是**进程全局**，而 asyncio.run 可以在任意 vthread 里调用。
+       M>1 时两个 vthread 同时跑 run 会互相踩：实测 10 次里 4 次成功、4 次
+       `event loop is already running`、2 次 `event loop stalled: root
+       coroutine is pending` —— 随机的，不可预期。
+
+       原来的 `if (loop_running)` 是**非原子**检查，两个线程可以同时读到 0。
+       改成原子 test-and-set 后，第二个调用方**确定地**拿到「already running」，
+       而不是随机踩内存。这与 CPython 的语义一致（同一时刻只有一个 loop）；
+       跨 vthread 各跑一个 loop 需要 per-thread 事件循环，那要把 5 个全局
+       改成 TLS —— 但其中 loop_ready/loop_timers 等是 GC 根（loop_roots），
+       改成 TLS 会让非主 M 的循环对象对主 M 的 GC 不可见，风险远大于收益。 */
+    if (__atomic_exchange_n(&loop_running, 1, __ATOMIC_SEQ_CST))
+        pa_raise_c("RuntimeError",
+                    "event loop is already running (asyncio.run cannot be called "
+                    "from two threads/vthreads at once; the event loop is "
+                    "process-global)");
     int64_t* p = (int64_t*)coro;
-    if (p[1] != 0)
+    if (p[1] != 0) {
+        loop_running = 0;
         pa_raise_c("RuntimeError", "coroutine was already awaited");
+    }
     loop_ensure();
-    loop_running = 1;
     loop_root = coro;
     loop_root_state = 0;
     loop_root_result = 0;
