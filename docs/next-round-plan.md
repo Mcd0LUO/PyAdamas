@@ -401,3 +401,32 @@ ctest --test-dir build/lead
 - **并行度**：`checkall` 默认 16、上限 16；本页示例用 `--jobs 8`（48 核机器别打满）。difftest 必须独占
   （共享 `/tmp/pyadamas-diff-cases` 与 modcache，checkall 已内置 flock）；多人同时跑套件用不同 `SUITE_BUILD_DIR`。
 - **记录**：命令、结果、口径（机器 / CPython 版本 / 文件集）写进 CHANGELOG（版本号由 lead 分配）；**负结论也写**。可调项：`BUILD_JOBS` 默认 8、`CHECKALL_PERF_REPS` 默认 3、`CHECKALL_STRICT_GIT=1` 把「工作区干净」变成硬失败。
+
+**2026-12-08 第 21 轮：`@decorator` 段错误已结案 + `@wraps` 的遗留问题**
+
+**已修**（commit 547b229c）：`@deco` + `*args` 包装的段错误。两处根因：
+1. `syntax/desugar.cpp` 把简单名字装饰器搬到 `__pyadamas$dec_N` 临时变量 ——
+   经变量调用会丢 Func 类型 → `add` 保留原签名。改成**直接用名字调用**。
+2. `typecheck/typecheck.cpp` 的 assign 里函数名重绑定不换签名（两个 Func 类型
+   默认不互相 assignable）→ 把判断提到 `sym.annotated` 之前。
+
+**遗留（新发现）**：`@wraps(fn)` 用在**装饰器内部的嵌套包装函数**上仍段错误。
+
+```python
+from functools import wraps
+def deco(fn):
+    @wraps(fn)
+    def wrap(*args):
+        return fn(*args) + 1
+    return wrap
+def add(a: int, b: int) -> int: return a + b
+w = deco(add)          # 段错误（不用 @wraps 就正常）
+print(w(1, 2))
+```
+
+对照：`@wraps(f)` 单独用在**模块级**函数上正常（`g()` 输出 1）；包装函数不用
+`*args` 时也正常。所以是「嵌套函数 + `@wraps` + 变参」三者组合的问题，
+怀疑 `lower_funcdef` 的 `is_wraps_decorator` 在嵌套场景下没认出（`wraps` 别名
+解析或 `native_aliases_` 作用域），于是把 `wrap` 替换成了 `wraps(...)` 的返回值。
+下轮从 `is_wraps_decorator` 的别名解析查起。
+
