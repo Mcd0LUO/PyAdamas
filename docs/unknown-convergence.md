@@ -1030,10 +1030,10 @@ print(ordered(zeros))
 剩余 5 个既有失败不变：361/363/364（tarfile 组）、503（async_cancel）、521（stdlib_c BUILDFAIL）。
 它们的成因与本修复无关（分别是 tarfile 的 stdlib 缺口、async 取消、`sorted(key=cmp_to_key)`）。
 
-### 10.5 闸门（2026-12-07，② 落地时；③④ 之后见 §10.8）
+### 10.5 闸门（2026-12-07，② 落地时；③④⑨ 之后见 §10.9）
 
 > 下表是 ② 单独落地时的快照。③（vararg）与 ④（0/None 双口径）之后，最终数字是
-> 全量 **647 通过 / 5 失败**、difftest **589 / 1**、quick **205-0 / 143-0**，见 §10.8 末尾。
+> 全量 **649 通过 / 4 失败**、difftest **590 / 1**、quick **205-0 / 143-0**，最新数字见 §10.9。
 
 | 闸门 | 结果 |
 |---|---|
@@ -1049,6 +1049,49 @@ print(ordered(zeros))
   导入签名走不到。洞在 `.pya` 线上仍是 `u8(0)`，见 `docs/module-hole-abi.md` 的方案 (a)。
 - **`merge` 的 vararg 位置**：`call.cpp` 的 vararg 分支只做 `assignable`，从不填洞
   （§9 的既有记录，本修复未触碰）。
+
+### 10.7 `*args` 位置的裸容器洞也已填上（2026-12-07 补）
+
+§10.6 记的「`merge` 的 vararg 位置从不填洞」已经修了。
+
+**改动**（`src/typecheck/call.cpp` 的 vararg 分支）：原来只做
+`if (fn->varargs && !assignable(...)) err(...)`，现改为先按实参填洞，
+再走 `assignable`；不兼容时按与普通形参相同的判据退化：
+
+```cpp
+} else if (fn->varargs) {
+    if (!foreign && fn->vararg_ty && ty_contains_hole(fn->vararg_ty, 0) &&
+        a.ty && a.ty->kind != TyKind::Unknown) {
+        fill_holes_recursive(fn->vararg_ty, a.ty, 0);
+        if (!ty_contains_hole(fn->vararg_ty, 0)) fn->sig_dirty = true;
+    }
+    if (!assignable(fn->vararg_ty, a.ty)) {
+        // 与普通形参同口径：外壳一致保结构，否则退裸 unknown
+        if (!is_unknown(fn->vararg_ty) && same_degradable_shell(fn->vararg_ty, a.ty))
+            fn->vararg_ty = degrade_to_element_unknown(fn->vararg_ty);
+        else if (!is_unknown(fn->vararg_ty))
+            fn->vararg_ty = t_unknown();
+        fn->sig_dirty = true;
+    }
+}
+```
+
+**收益**（`tests/run/vararg_hole_filled.py`，已进 quick 闸门）：
+
+| 形状 | 0.951 | 修复后 | CPython |
+|---|---|---|---|
+| `def sum_all(*xs: list)` + `sum_all(a, b)`（都是 `list[int]`） | `*list[unknown]` | **`*list[int]`** | 同 |
+| `def count_all(*xs: list)` + `list[int]` 与 `list[str]` 混调 | `*list[unknown]` | `*list[unknown]`（保结构）| 同 |
+| `def count_any(*xs)` + `count_any(1, 2, 3)` | `*unknown` | `*unknown` | 同 |
+
+**顺带放宽**：`def f(*xs: list)` + `f(1, 2)` 原来报
+`error: '*xs' of 'f' expects 'list[unknown]', got 'int'`，现在能编译并运行
+（CPython 也是 `2`）。这是同一条退化路径的自然结果：外壳不一致 → 退裸 `unknown`。
+
+**闸门**：quick 全 PASS（suite 202-0、difftest 140-0）；全量套件 **645 通过 / 5 失败**
+（与 §10.5 相同，零回归）；difftest 587/1（521 既有 BUILDFAIL）；前端基线四项不变。
+
+**仍然没修**：跨模块（`heapq.merge` 走导入签名，带 `!foreign` 守卫走不到）——
 
 ### 10.8 unknown 域排序里的整数 0：kind 3 宽松 / kind 6 严格（2026-12-07）
 
@@ -1131,46 +1174,100 @@ unknown 域里整数 `0` 与 `None` 是**同一个机器字**：`pa_unknown_is_h
 | 前端基线 | **626/626、505/626、507/626、173/626**（不变）|
 | ASan | `unknown_zero_sort.py` ran ok，无报告 |
 
-### 10.7 `*args` 位置的裸容器洞也已填上（2026-12-07 补）
+### 10.9 容器相等比较：一边元素类型未知时不能退回指针比较（2026-12-07）
 
-§10.6 记的「`merge` 的 vararg 位置从不填洞」已经修了。
+这是本轮最后修的一个**既有缺陷**，它让全量套件的既有失败从 5 个降到 4 个。
 
-**改动**（`src/typecheck/call.cpp` 的 vararg 分支）：原来只做
-`if (fn->varargs && !assignable(...)) err(...)`，现改为先按实参填洞，
-再走 `assignable`；不兼容时按与普通形参相同的判据退化：
+#### 现象
+
+```python
+def g(log: list) -> None:
+    log.append('fin')
+
+def h() -> None:
+    x: list = []
+    g(x)
+    print(x == ['fin'])     # False ❌   CPython: True
+```
+
+打印 `print(x)` 显示 `['fin']`、`len(x)` 也是 1，**只有 `==` 错**。
+`tests/run/503_async_cancel.py` 的 `timeout_demo` 正是这个形状（`log == ['fin']`），
+它因此长期是套件的既有失败之一。
+
+#### 根因：链不同就退回指针比较
+
+`src/lower/expr_ops_eq.cpp:117-128` 的 `lower_container_eq`：
 
 ```cpp
-} else if (fn->varargs) {
-    if (!foreign && fn->vararg_ty && ty_contains_hole(fn->vararg_ty, 0) &&
-        a.ty && a.ty->kind != TyKind::Unknown) {
-        fill_holes_recursive(fn->vararg_ty, a.ty, 0);
-        if (!ty_contains_hole(fn->vararg_ty, 0)) fn->sig_dirty = true;
-    }
-    if (!assignable(fn->vararg_ty, a.ty)) {
-        // 与普通形参同口径：外壳一致保结构，否则退裸 unknown
-        if (!is_unknown(fn->vararg_ty) && same_degradable_shell(fn->vararg_ty, a.ty))
-            fn->vararg_ty = degrade_to_element_unknown(fn->vararg_ty);
-        else if (!is_unknown(fn->vararg_ty))
-            fn->vararg_ty = t_unknown();
-        fn->sig_dirty = true;
-    }
+std::string lc, rc;
+append_elem_chain(lt, lc);      // list[unknown] -> "x"
+append_elem_chain(rt, rc);      // list[str]     -> "s"
+if (lc != rc) return kNoReg;    // <-- 退回指针比较
+return call_runtime(RtFn::ListEq, t_bool(), {l, r, const_str(lc)});
+```
+
+`x` 的静态类型是 `list[unknown]`（裸 `list` 变量经裸 `list` 形参后没有反向收敛），
+字面量是 `list[str]`，链 `"x"` != `"s"` → `kNoReg` → 降级成指针比较 → 恒 False。
+
+#### 修复：合并成 `'x'`，不用具体那一侧
+
+```cpp
+if (lc != rc) {
+    auto all_unknown = [](const std::string& c) {
+        return !c.empty() && c.find_first_not_of('x') == std::string::npos;
+    };
+    const bool lu = all_unknown(lc), ru = all_unknown(rc);
+    if (lu && ru) return kNoReg;            // 两边都 unknown：保持原行为
+    if (lu || ru) { lc = "x"; rc = "x"; }   // 信息缺失不是冲突：走运行期探针
+    else return kNoReg;                     // 真冲突（list[int] vs list[float]）
 }
 ```
 
-**收益**（`tests/run/vararg_hole_filled.py`，已进 quick 闸门）：
+`'x'` 链在 runtime 走 `unknown_kind_value_eq`（`runtime/rt_list.c:1810`），
+它**先判 `pa_unknown_is_heap`** 再按内容比，所以不会把非指针当指针解引用。
 
-| 形状 | 0.951 | 修复后 | CPython |
+#### ⚠️ 一个被否掉的中间方案（教训）
+
+最初的写法是「用**具体那一侧**的链替换」（`lc = rc`）。它让 503 变绿，但**会段错误**：
+
+```python
+def g(log: list) -> None:
+    log.append(1)          # 装的是 int
+
+def h() -> None:
+    x: list = []
+    g(x)
+    print(x == ['fin'])    # 段错误：chain_elem_eq('s', 1, ...) 把 1 当 PyAdamasStr* 解引用
+```
+
+**规则**：把未知链替换成具体链 = 断言「未知元素一定是那个类型」，而这是未经验证的假设。
+只能**降级到更保守的链（'x'）**，不能**升级到更具体的链**。
+
+#### 验收（`tests/run/container_eq_unknown_elem.py`，已进 quick 闸门）
+
+| 用例 | 基线 | 修复后 | CPython |
 |---|---|---|---|
-| `def sum_all(*xs: list)` + `sum_all(a, b)`（都是 `list[int]`） | `*list[unknown]` | **`*list[int]`** | 同 |
-| `def count_all(*xs: list)` + `list[int]` 与 `list[str]` 混调 | `*list[unknown]` | `*list[unknown]`（保结构）| 同 |
-| `def count_any(*xs)` + `count_any(1, 2, 3)` | `*unknown` | `*unknown` | 同 |
+| `list[unknown]`(str) `== ['fin']` | False ❌ | **True** | True |
+| `list[unknown]`(str) `== ['other']` | False | False | False |
+| `list[unknown]`(int) `== ['fin']` | False | False（**不崩**） | False |
+| `[1,'s'] == [1,'s']`（两边 unknown） | True | True | True |
+| typed `list[str] == ['fin']` | True | True | True |
 
-**顺带放宽**：`def f(*xs: list)` + `f(1, 2)` 原来报
-`error: '*xs' of 'f' expects 'list[unknown]', got 'int'`，现在能编译并运行
-（CPython 也是 `2`）。这是同一条退化路径的自然结果：外壳不一致 → 退裸 `unknown`。
+#### 闸门
 
-**闸门**：quick 全 PASS（suite 202-0、difftest 140-0）；全量套件 **645 通过 / 5 失败**
-（与 §10.5 相同，零回归）；difftest 587/1（521 既有 BUILDFAIL）；前端基线四项不变。
+| 闸门 | 结果 |
+|---|---|
+| `checkall --quick --jobs 8` | **全 PASS**（suite 205-0、difftest 143-0）|
+| 全量套件 | **649 通过 / 4 失败**（361/363/364/521）—— **503 被治好** |
+| 全量 difftest | **590 / 1**（521 既有 BUILDFAIL）|
+| 前端基线 | **626/626、505/626、507/626、173/626**（不变）|
+| ASan | 段错误锚点与 503 均无报告 |
 
-**仍然没修**：跨模块（`heapq.merge` 走导入签名，带 `!foreign` 守卫走不到）——
+#### 仍然没修（既有，与本修复无关）
+
+- **嵌套元组比较**：`(1,(2,3)) == (1,(2,3))` 返回 False（CPython True）。
+  **基线 0.950 同样**，是独立缺陷；
+- `x: list = []` 经裸 `list` 形参后**没有反向收敛**成 `list[str]`（本修复只是让 `==` 容忍了分叉，
+  没有消除分叉本身）；
+- 两边都是 unknown 的异构比较仍按指针（`docs/compatibility.md` 已声明的取舍）。
 见 `docs/module-hole-abi.md` 的方案 (a)。

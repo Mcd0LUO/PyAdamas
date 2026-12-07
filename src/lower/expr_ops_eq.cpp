@@ -123,8 +123,31 @@ VReg Lowerer::lower_container_eq(VReg l, TypePtr lt, VReg r, TypePtr rt) {
         std::string lc, rc;
         append_elem_chain(lt, lc);
         append_elem_chain(rt, rc);
-        // 元素类型不同（list[int] vs list[float] 这种）没法用一条链比，退回指针比较
-        if (lc != rc) return kNoReg;
+        // 元素类型不同（list[int] vs list[float] 这种）没法用一条链比，退回指针比较。
+        //
+        // **例外：一边的元素链是「未知」（全 'x'）时，它不是冲突而是信息缺失** ——
+        // 典型来源是「变量声明成裸 list、经裸 list 形参调用后停在 list[unknown]」，
+        // 与另一边已知的 list[str] 比较。退回指针比较会让 x == ['fin'] 恒为 False
+        // （实测 tests/run/503_async_cancel.py 的 log == ['fin']）。
+        // 此时用**已知那一侧的链**：unknown 元素在运行时走动态分派，
+        // 与 pa_list_eq 的链式比较并不冲突。
+        if (lc != rc) {
+            auto all_unknown = [](const std::string& c) {
+                return !c.empty() && c.find_first_not_of('x') == std::string::npos;
+            };
+            const bool lu = all_unknown(lc), ru = all_unknown(rc);
+            if (lu && ru) return kNoReg;            // 两边都是 unknown：保持原行为
+            if (lu || ru) {
+                // **合并成 'x'，不要用具体那一侧的链**：'x' 在 runtime 走
+                // unknown_kind_value_eq（先判 pa_unknown_is_heap，再按内容比），
+                // 而具体链（如 's'）会把未知元素直接当 str 指针解引用 ——
+                // 实测 x: list = [] 后装 int 再与 ['fin'] 比会段错误。
+                lc = "x";
+                rc = "x";
+            } else {
+                return kNoReg;                       // 真冲突（list[int] vs list[float]）
+            }
+        }
         return call_runtime(RtFn::ListEq, t_bool(), {l, r, const_str(lc)});
     }
     if (lt->kind == TyKind::Dict && rt->kind == TyKind::Dict) {
