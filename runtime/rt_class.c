@@ -539,6 +539,54 @@ int64_t pa_any_index(int64_t v, int64_t i) {
 }
 
 
+/* unknown 值上的 len（0.951 补）：与 pa_any_index 同一探针 + kind 分派。
+
+   背景：`IrOp::Len` 的 codegen 原来是**无条件**两条指令（`movq a; movq (%rax)`），
+   即直接按 PyAdamasList 布局读 +0 的 len 字段，不做任何类型判定。于是
+
+       def h(x): return len(x)
+       print(h([1,2])); print(h(7))    # 多态 -> 形参退化成 unknown
+
+   在第二个调用点把整数 7 当指针解引用（ASan: SEGV on address 0x7），
+   **进程直接段错误**（不可捕获、无 traceback）。0.476/0.558/0.924/0.951
+   四个自包含构建全部复现，是长期存在的既有缺陷。
+
+   同族的 `x[0]` / `x + 1` 早已走 `pa_any_index` / 算术探针并正确抛 TypeError，
+   只有 Len 这一条漏了。本函数补齐它，codegen 侧对 unknown 操作数改走这里。
+
+   int/None/bool 直接抛 TypeError（CPython: object of type 'int' has no len()）。
+   小整数用 65536 阈值排除（malloc 不返回 64KB 以下地址，与 pa_any_index 同口径）。 */
+int64_t pa_any_len(int64_t v) {
+    if (pa_unknown_is_heap(v)) {
+        PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)((uint64_t)v - (uint64_t)PYADAMAS_RC_HDR);
+        switch (h->kind) {
+            case PYADAMAS_RC_LIST:
+                return ((PyAdamasList*)(uintptr_t)v)->len;
+            case PYADAMAS_RC_DICT:
+                /* PyAdamasDict.len 也在偏移 0（见 rt_internal.h），直接读。 */
+                return ((PyAdamasDict*)(uintptr_t)v)->len;
+            case PYADAMAS_RC_STR:
+                return pa_len_bytes((PyAdamasStr*)(uintptr_t)v);
+            case PYADAMAS_RC_RANGE:
+                return pa_range_len((PyAdamasRange*)(uintptr_t)v);
+            case PYADAMAS_RC_JSONNULL:
+                pa_raise_c("TypeError", "object of type 'NoneType' has no len()");
+                return 0;
+            case PYADAMAS_RC_JSONBOOL:
+                pa_raise_c("TypeError", "object of type 'bool' has no len()");
+                return 0;
+            default:
+                /* deque / buffer / 类实例等：要么有 __len__ 走 dunder，要么抛错。
+                   这里保守抛 TypeError，宁可报错也不静默读错偏移。 */
+                pa_raise_c("TypeError", "object has no len()");
+                return 0;
+        }
+    }
+    if (v == 0) pa_raise_c("TypeError", "object of type 'NoneType' has no len()");
+    if (v < 65536) pa_raise_c("TypeError", "object of type 'int' has no len()");
+    return ((PyAdamasList*)(uintptr_t)v)->len;
+}
+
 /* unknown 值上的下标写/删（0.516）：与 pa_any_index 同一分派结构 —— 先探针
    判堆，再按头上 kind 分派 list/dict，其它堆对象抛 TypeError。tuple 与 list
    在运行期同形（都是 RC_LIST），所以 tuple 的 TypeError 由**调用点按静态类型**
@@ -716,4 +764,3 @@ int64_t pa_is_complex(void* obj) {
         return 0;
     return ((PyAdamasComplex*)obj)->magic == PYADAMAS_COMPLEX_MAGIC ? 1 : 0;
 }
-

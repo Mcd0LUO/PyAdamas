@@ -656,6 +656,7 @@ inline const char* rt_name(RtFn f) {
         case RtFn::AnyCmp: return "pa_any_cmp";
         case RtFn::AttrDict: return "pa_attr_dict_view";
         case RtFn::AnyIterList: return "pa_any_iter_list";
+        case RtFn::AnyLen: return "pa_any_len";
         case RtFn::AnyIndex: return "pa_any_index";
         case RtFn::ReprAny: return "pa_repr_any";
         case RtFn::AnyArithT: return "pa_any_arith_t";

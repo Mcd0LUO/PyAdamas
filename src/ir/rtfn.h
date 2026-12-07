@@ -625,6 +625,9 @@ enum class RtFn : uint16_t {
     // 动态属性 dict 视图（vars() 合并用，stdlib1）——追加在末尾，不改既有编号。
     AttrDict,              // (obj*) -> dict*  实例动态属性表（可能 NULL，借用）
     AnyIterList,           // (i64) -> list*  unknown 物化成可迭代列表（+1）
+    AnyLen,                // (i64) -> i64  unknown 上的 len，按运行期类型分派；
+                           // 非内建容器抛 TypeError（0.951：原来 IrOp::Len 对
+                           // unknown 直接按 list 布局解引用，len(7) 段错误）
     AnyIndex,              // (i64 容器, i64 下标) -> i64  unknown 上的下标，按运行期
                            // 类型分派；非内建可下标容器抛 TypeError（+1）
     ReprAny,               // (i64) -> str*  repr(unknown)（pa_repr_any，+1）

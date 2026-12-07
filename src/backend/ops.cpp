@@ -185,11 +185,27 @@ void AsmGen::gen_inst(const Inst& in) {
                 else gen_index_store(in);
                 break;
             case IrOp::IndexStoreUnchecked: gen_index_store_unchecked(in); break;
-            case IrOp::Len:
-                emit2(MOp::kMovq, src_mop(in.a), kRax);
-                emit2(MOp::kMovq, op_mem(kRax), kRax);
-                move_to(dst_mop(in.dst), mreg_operand(kRax));
+            case IrOp::Len: {
+                // 静态类型是 unknown 时必须走运行时探针（pa_any_len）。
+                // 原来是无条件 `movq a; movq (%rax)` —— 直接按 list 布局读 +0，
+                // 于是 `def h(x): return len(x)` 被 list 和 int 各调一次时，
+                // 第二个调用点把整数当指针解引用（ASan: SEGV on 0x7），
+                // **进程段错误**且不可捕获。0.476/0.558/0.924/0.951 全部复现。
+                // 同族的 x[0] / x+1 早已走 pa_any_index / 算术探针并正确抛
+                // TypeError，只有 Len 这条漏了。
+                TypePtr lt = ty_of(in.a);
+                if (lt && lt->kind == TyKind::Unknown) {
+                    emit2(MOp::kMovq, src_mop(in.a), arg_reg_i(0));
+                    line("call pa_any_len");
+                    emit2(MOp::kMovq, kRax, kRax);
+                    move_to(dst_mop(in.dst), mreg_operand(kRax));
+                } else {
+                    emit2(MOp::kMovq, src_mop(in.a), kRax);
+                    emit2(MOp::kMovq, op_mem(kRax), kRax);
+                    move_to(dst_mop(in.dst), mreg_operand(kRax));
+                }
                 break;
+            }
             case IrOp::ObjNew: gen_obj_new(in); break;
             case IrOp::StructNew: gen_struct_new(in); break;
             case IrOp::StructCopy: gen_struct_copy(in); break;

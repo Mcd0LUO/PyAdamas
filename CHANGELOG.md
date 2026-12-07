@@ -53,6 +53,26 @@
 > TypeError（与 CPython 一致）。残余取舍：`list[Optional[int]]` 全整数含 0 仍误报 TypeError
 > （基线已有，非本次引入；根治要等值表示带类型标签）。
 >
+> **⑤ unknown 域 `len()` 段错误**（P0，长期既有缺陷）：`IrOp::Len` 的 codegen 原是**无条件**
+> 两条指令（`movq a, %rax; movq (%rax), %rax`），即直接按 `PyAdamasList` 布局读 +0 的 `len`
+> 字段，不做任何类型判定。于是多态函数
+>
+> ```python
+> def h(x): return len(x)
+> h([1, 2])   # OK
+> h(7)       # 把整数 7 当指针解引用 → SIGSEGV（不可捕获、无 traceback）
+> ```
+>
+> 0.476 / 0.558 / 0.924 / 0.951 四个自包含构建**全部复现**。同族的 `x[0]`（`pa_any_index`）、
+> `x + 1`（算术探针）早已正确抛 TypeError，只有 Len 这条漏了。
+>
+> 修法：新增运行时 `pa_any_len`（按 RC 头的 kind 分派 list/dict/str/range，其余抛 TypeError，
+> 与 `pa_any_index` 同一探针结构），codegen 对**静态类型是 unknown** 的操作数改走它；
+> 静态类型已知时保持原两条指令（零开销）。
+> 修后 `len([1,2,3])`=3、`len({'a':1})`=1、`len('hello')`=5、`len(7)`/`len(None)` 抛
+> `TypeError: object of type 'int' has no len()`，与 CPython 逐字节一致。
+> 回归锚点 `tests/run/unknown_len_probe.py`（已进 quick 闸门；在 0.924 基线上直接段错误）。
+>
 > 闸门（2026-12-07，最终代码）：`checkall --quick --jobs 8` 全 PASS（suite 204-0、difftest 142-0）；
 > 全量套件 **647 通过 / 5 个既有失败**（361/363/364/503/521）—— **②治好了两个长期既有失败
 > `487_append_list_rc.py` 与 `488_cmp_bool_vec.py`**（0.951 之前是 642/7）；
