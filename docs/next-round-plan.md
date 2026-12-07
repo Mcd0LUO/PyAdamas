@@ -455,3 +455,34 @@ print(w(1, 2))
 字典解包的目标表是按 `unknown` kind 建的，kind 升级路径（`key_own/val_own` 0→2）
 可能没被覆盖。
 
+
+**2026-12-08 第 27 轮：`raise exc(...)`（变量持有的异常类）根因**
+
+```python
+for exc in (ValueError, KeyError):
+    raise exc('e')          # raise requires an exception name or instance
+E = ValueError
+raise E('msg')              # 同上
+```
+
+**根因在类型检查，不在 raise 降级**：`typecheck/expr.cpp:110` 里，类名在值位置会变成
+`ClassObj`（运行期类对象），但**异常类被排除**：
+```cpp
+if (sym->ty && sym->ty->kind == TyKind::Class && name_is_class(n) &&
+    (!sym->ty->cls || !sym->ty->cls->is_exception_class || lang_gaps_)) {
+```
+注释写明理由是「门控关时异常类保持 Class 类型（旧语义，asm 不变）」。于是
+`E = ValueError` 后 `E` 的静态类型是 `Class`，`exc_type_name`（只认静态已知的异常
+**类名**）失败 → raise 拒绝。
+
+**验证**：`E = ValueError; x: int = E` 能通过检查（`Class`→`int` 不该过，说明这条路径
+确实宽松）；而 `--lang-gaps` **不是命令行开关**（`main.cpp:129-142` 说明它由源码
+是否用 dataclass 等自动打开），所以普通程序走不到 ClassObj 分支。
+
+**修法两条路（下轮选一）**：
+1. 在 `exc_raise.cpp` 里放宽：callee 类型是 `Class` 且 `cls->is_exception_class` 时，
+   走构造实例 + `RaiseInstance`（该路径在 `exc_raise.cpp` 里已有，用于富异常类的裸
+   `raise`）。注意 `raise E('m')` 需要把实参当消息传进去。
+2. 让异常类名在值位置**总是** ClassObj（去掉 `|| lang_gaps_` 条件）。风险：会改变
+   生成代码，需跑 difftest + 前端基线四口径对照。
+
