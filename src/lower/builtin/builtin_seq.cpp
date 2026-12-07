@@ -440,6 +440,29 @@ VReg Lowerer::lower_builtin_seq(const std::string& name, Call& c) {
             err(c.line, c.col, "zip() supports exactly two iterables for now");
             return const_none();
         }
+        // 0.952（P0 崩溃）：**参数必须是可迭代的内建容器**。
+        //
+        // 原来这里没有任何类型校验：`seq_as_list` 对类实例落到
+        // `value_as_list` 的 `default: return x`（call_list_adapt.cpp:68-69），
+        // 把类指针原样当 list 传给运行期的 `pa_zip2_list` —— **编译通过、运行期
+        // SIGSEGV**（实测 `zip(Box(), [3, 4])` 是 exit 139）。
+        //
+        // `functools.reduce`（import_misc.cpp）是同一个洞，见文档 §2.7。
+        // 这里照 `enumerate()` 的口径加白名单；根治要等 `value_as_list` 支持
+        // 用户类迭代（docs 里有方案 A 的施工图）。
+        for (auto* arg : {c.args[0].get(), c.args[1].get()}) {
+            TypePtr xt = tc_.type_of(arg);
+            if (!xt ||
+                (xt->kind != TyKind::List && xt->kind != TyKind::Tuple &&
+                 xt->kind != TyKind::Str && xt->kind != TyKind::Bytes &&
+                 xt->kind != TyKind::Dict && xt->kind != TyKind::Set &&
+                 xt->kind != TyKind::File && xt->kind != TyKind::Range &&
+                 xt->kind != TyKind::Generator)) {
+                err(arg->line, arg->col,
+                    pa_format("zip() cannot iterate over '{}'", type_name(xt)));
+                return const_none();
+            }
+        }
         TypePtr se1 = t_unknown(), se2 = t_unknown();
         VReg a = seq_as_list(c.args[0].get(), se1);
         VReg b = seq_as_list(c.args[1].get(), se2);

@@ -54,6 +54,23 @@ class StringIO:
         self._pos = end
         return s
 
+    # 0.952：**迭代**（`for line in io.StringIO(text)`）。
+    #
+    # CPython 的 IOBase 用「`__iter__` 返回 self + `__next__` = readline」的经典迭代器
+    # 协议，而 PyAdamas 的降级层目前只支持「`__iter__` 返回内建容器或生成器」
+    # （返回 self 会被 stmt_for.cpp 的类分支拒绝，见 docs/next-round-plan.md §2.7
+    # 的方案 A 施工图）。
+    #
+    # 所以这里写成**生成器方法**：语义等价（逐行产出、读完即止），今天就能工作。
+    # 代价是 `iter(sio)` 返回生成器对象而不是 sio 本身（`iter(x) is x` 不成立），
+    # 等方案 A 落地后可切回返回 self 的版本。
+    def __iter__(self):
+        while True:
+            line: str = self.readline()
+            if len(line) == 0:
+                return
+            yield line
+
     def readline(self, size: int = -1) -> str:
         self._check()
         n: int = len(self._buf)
