@@ -112,6 +112,7 @@ contract_*.py
 *hole_filled*.py
 *vararg_hole*.py
 *zero_sort*.py
+*cross_module_sort*.py
 *any_*.py
 dyn_*.py
 *dyn_*.py

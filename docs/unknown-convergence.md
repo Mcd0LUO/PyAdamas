@@ -1099,7 +1099,23 @@ unknown 域里整数 `0` 与 `None` 是**同一个机器字**：`pa_unknown_is_h
 1. 误报可发现，静默错值不可发现（AGENTS.md 的正确性优先级）；
 2. 修它需要假定「这里的 0 一定是整数」，而静态类型是 `Optional` 时这个假定**可能错**。
 
-根治要等值表示带类型标签 —— 即 `docs/roadmap.md`「待决策」里的
+#### 附带的净改善：单类型调用点下 `[1, None]` 不再静默错值
+
+`uk_sort_family` 原来把 0 一律记 OTHER，所以 `[1, None]`（没有 0、只有 None）的族掩码
+是「全 NUM」—— None 的机器字 0 与 1 同族 → **None 被静默当成 0 排序**。
+
+修复后，**洞被填成 `list[int | None]` 的调用点走 kind 6（严格）**，0/None 记 OTHER，
+与 int 混杂 → TypeError（与 CPython 一致）：
+
+| 用例 | 基线 0fb7c2d | 修复后 | CPython |
+|---|---|---|---|
+| `f([1, None])` **单次调用**（洞填成 `list[int | None]` → kind 6） | ❌ **`[0, 1]`**（静默错值） | ✅ `TypeError` | `TypeError` |
+| 先 `f([1, 2])` **退化后**再 `f([1, None])`（`list[unknown]` → kind 3） | ❌ `[0, 1]` | ❌ `[0, 1]` | `TypeError` |
+
+`types` 可验证两者区别：单次调用是 `func(list[int | None])`，退化后是 `func(list[unknown])`。
+
+所以 kind 6 消除了一类既有的静默错值（提升而非回归）；但 kind 3 的「推不出类型时按 0 排」
+这条残余代价仍在，只能等值表示带类型标签才能根治 —— 即 `docs/roadmap.md`「待决策」里的
 **`None` 与 `0` 同一表示**那一项。届时 kind 3/6 这套双口径可以一起删掉。
 
 #### 闸门
