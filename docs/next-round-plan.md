@@ -168,6 +168,19 @@ sorted()/sum()/min()/max()/any()/all()/enumerate()/join()/推导式` —— 这�
 （不返回 self），`for line in sio` 今天就能走现有 `lower_for_gen`。代价：`iter(sio)`
 返回生成器而非 self。方案 A 落地后可切回返回 self 的版本。
 
+### 长尾 API 缺口（2026-12-08 第 7 轮实测，全部「编译不过」而非静默错值）
+
+| 写法 | 当前错误 | 修法要点 |
+|---|---|---|
+| `math.log(x, base)` | `function 'math.log' takes 1 positional argument but 2 were given` | pysig 加 2 参重载 + 运行期新增 `pa_math_log_base`（**注意**：新增 RtFn 要同步 `src/ir/rtfn.def`、`src/ir/rtfn.h` 枚举、`src/backend/call_rt.cpp` 的 switch 三处，再跑 `python3 tools/gen_rtfn.py`）|
+| `math.isclose(a, b, abs_tol=...)` | `got an unexpected keyword argument 'abs_tol'` | pysig 加 `rel_tol`/`abs_tol` 可选参数 + 运行期 4 参版本（同上三处同步）|
+| `collections.Counter('abc')` | `expects a list, got 'str'` | typecheck `call_modules.cpp:617` 放行 Str/Tuple；降级 `import_stdlib_coll.cpp:63` 需把 str 转成字符 list 再喂 `pa_coll_counter` |
+| `datetime.date.isoweekday()` | `class 'date' has no attribute 'isoweekday'` | pysig 加方法 + native 字段选择器（`pa_datetime_field` 的 selector）|
+| `datetime.datetime.date()` / `.time()` | 同上报 `has no attribute` | pysig 加方法 + native 返回对应 TyKind |
+
+这些都可以照 `date.isoformat` 的现成形态（`stdlib/sigs/datetime.pysig` 的
+`@native("pa_datetime_isoformat")`）逐条补，属于「体力活、低风险」。
+
 **A. 崩溃类（最高优先）**
 
 | 形态 | 现状 | 根因线索 |
