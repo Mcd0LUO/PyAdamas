@@ -513,3 +513,31 @@ y: str = E      # check 也通过   → E 的类型是 unknown（完全宽松）
 **注意**：这会改变现有程序的类型检查（异常名可以赋给 int 现在能过），要跑 difftest
 与前端基线四口径。
 
+
+**2026-12-08 第 29 轮：`raise exc(...)` —— 试了「异常名一律 ClassObj」，基线退化，已回退**
+
+定位到门控在 `typecheck/expr.cpp` 的 Name 分支：
+```cpp
+if (is_exception_name(n.id))
+    return lang_gaps_ ? mk_class_obj(mk_exception(n.id)) : t_unknown();
+```
+去掉门控（永远返回 `mk_class_obj(mk_exception(n.id))`）后：
+
+**收益**：`x: int = ValueError` 能正确报 `assigned 'type[ValueError]'`（原来静默通过）；
+`E = ValueError` 的类型是 `type[ValueError]`。
+
+**代价（决定性）**：
+- 全量套件 **685 → 682**（`131_async_aiter.py`、`22_exception.py`、
+  `exc_direct_shapes.py` 输出不一致）；
+- 前端基线 default **504 → 496**、old **506 → 498**、imports **173 → 169**；
+- 运行期 `raise E` / `raise E('m')` 变成 `TypeError: exceptions must derive from
+  BaseException` —— 因为内建异常名的「类对象」值是编译器合成的静态对象，
+  不是 `PyAdamasClass`，`pa_exc_class_value_new` 里的 `lang_as_class()` 认不出来。
+
+**结论：这条门控不能简单地开**。要真正支持 `raise exc(...)` 需要**两件事一起做**：
+1. 让内建异常类对象是真正的 `PyAdamasClass`（带 BaseException 基类信息），而不是
+   现在这种合成值；
+2. 再打开 ClassObj 类型。
+
+第 2 步单独做会同时破坏运行期（类对象认不出）和前端基线（16 个文件），已验证回退。
+
