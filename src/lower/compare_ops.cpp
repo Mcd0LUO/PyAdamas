@@ -125,6 +125,21 @@ VReg Lowerer::lower_cmp_single(VReg l, TypePtr lt, VReg r, TypePtr rt, CmpOp op,
                 return !t || str_like(t) || opt_str(t) ||
                        t->kind == TyKind::Unknown;
             };
+            // 0.951（静默错值）：**str 与 bytes 永不相等**（CPython 口径）。
+            //
+            // 原来 `str_like` 把 Str 与 Bytes 归为同一类，两侧都命中就落到
+            // `pa_str_eq` 按内容比 —— `b'a' == 'a'` 返回 True。静态类型两端都
+            // 已知，这里直接给常量，零运行期代价：
+            //   b'a' == 'a'   → False
+            //   b'a' != 'a'   → True
+            // 注意只在**两侧都确定**是一边 str 一边 bytes 时成立；unknown /
+            // Optional 仍走运行期分派（那是另一个已有分支）。
+            bool l_str = lt && lt->kind == TyKind::Str;
+            bool r_str = rt && rt->kind == TyKind::Str;
+            bool l_bytes = lt && lt->kind == TyKind::Bytes;
+            bool r_bytes = rt && rt->kind == TyKind::Bytes;
+            if ((l_str && r_bytes) || (l_bytes && r_str))
+                return const_bool(op == CmpOp::Ne);
             VReg seq = kNoReg;
             if (str_like(lt) && opt_str(rt))
                 seq = call_runtime(RtFn::StrEqUnknown, t_bool(), {r, l});
