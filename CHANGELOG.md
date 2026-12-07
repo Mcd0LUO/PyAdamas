@@ -33,6 +33,12 @@
 > 变成 `[1, 2, 3]` / `['a', 'b', 'c']`（与 CPython 3.14.4 逐字节一致）。
 >
 > **② 裸容器形参的洞填充**：`def f(xs: list)` 的形参洞原来被 `p.ann_unknown` 早退吞掉，
+> **③ `*args` 位置的洞填充**：`def f(*xs: list)` 的 vararg 分支原来只做 `assignable`、从不填洞，
+> 于是永远停在 `func(*list[unknown])`（stdlib/heapq.py 的 `merge` 就是这个形状）。现在按与
+> 普通形参相同的口径填洞并退化：`sum_all(a, b)` 从 `*list[unknown]` 变成 `*list[int]`；
+> `list[int]` 与 `list[str]` 混调保结构为 `*list[unknown]`。顺带放宽了 `f(*xs: list)` + `f(1, 2)`
+> （原来报 expects list，CPython 可以运行）。
+>
 > 签名停在 `func(list[unknown])` —— 标注裸 `list` 比完全不标注还差。②在早退**之前**
 > 按调用点实参填洞，只在「洞真被填满」时接管（置 `p.inferred`）。①的 `same_degradable_shell`
 > 保证多类型退化保结构，所以②不再重现 §9.9 的判负（静默错值 / 段错误）。

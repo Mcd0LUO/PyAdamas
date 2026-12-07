@@ -368,10 +368,31 @@ TypePtr TypeChecker::check_args(const FuncInfoPtr& fn, Call& c) {
                 bind_param(fn->pos[pos_i], pos_i, a.ty, a.source->line, a.source->col,
                            false, a.source);
                 ++pos_i;
-            } else if (fn->varargs && !assignable(fn->vararg_ty, a.ty)) {
-                err(a.source->line, a.source->col,
-                    pa_format("'*{}' of '{}' expects '{}', got '{}'", fn->vararg_name,
-                                fn->name, type_name(fn->vararg_ty), type_name(a.ty)));
+            } else if (fn->varargs) {
+                // EXPERIMENT(VARARG_HOLE)：*args 位置的裸容器标注同样含洞
+                // （`def f(*xs: list)` 的 vararg_ty 是 list[fresh_hole]）。
+                // 原来这里只做 assignable，从不填洞 —— 于是 *args 形态永远
+                // 停在 func(*list[unknown])。复用与普通形参相同的填洞 + 保结构
+                // 退化判据。
+                if (!foreign && fn->vararg_ty && ty_contains_hole(fn->vararg_ty, 0) &&
+                    a.ty && a.ty->kind != TyKind::Unknown) {
+                    fill_holes_recursive(fn->vararg_ty, a.ty, 0);
+                    if (!ty_contains_hole(fn->vararg_ty, 0)) {
+                        fn->sig_dirty = true;
+                    }
+                }
+                if (!assignable(fn->vararg_ty, a.ty)) {
+                    // 与普通形参同口径的多态退化：外壳一致时保结构，否则退裸
+                    // unknown（unknown 是动态通道，list[unknown] 是容器 ABI）。
+                    if (!is_unknown(fn->vararg_ty) &&
+                        same_degradable_shell(fn->vararg_ty, a.ty)) {
+                        fn->vararg_ty = degrade_to_element_unknown(fn->vararg_ty);
+                        fn->sig_dirty = true;
+                    } else if (!is_unknown(fn->vararg_ty)) {
+                        fn->vararg_ty = t_unknown();
+                        fn->sig_dirty = true;
+                    }
+                }
             }
         }
 

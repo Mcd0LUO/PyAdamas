@@ -1046,3 +1046,47 @@ print(ordered(zeros))
   导入签名走不到。洞在 `.pya` 线上仍是 `u8(0)`，见 `docs/module-hole-abi.md` 的方案 (a)。
 - **`merge` 的 vararg 位置**：`call.cpp` 的 vararg 分支只做 `assignable`，从不填洞
   （§9 的既有记录，本修复未触碰）。
+
+### 10.7 `*args` 位置的裸容器洞也已填上（2026-12-07 补）
+
+§10.6 记的「`merge` 的 vararg 位置从不填洞」已经修了。
+
+**改动**（`src/typecheck/call.cpp` 的 vararg 分支）：原来只做
+`if (fn->varargs && !assignable(...)) err(...)`，现改为先按实参填洞，
+再走 `assignable`；不兼容时按与普通形参相同的判据退化：
+
+```cpp
+} else if (fn->varargs) {
+    if (!foreign && fn->vararg_ty && ty_contains_hole(fn->vararg_ty, 0) &&
+        a.ty && a.ty->kind != TyKind::Unknown) {
+        fill_holes_recursive(fn->vararg_ty, a.ty, 0);
+        if (!ty_contains_hole(fn->vararg_ty, 0)) fn->sig_dirty = true;
+    }
+    if (!assignable(fn->vararg_ty, a.ty)) {
+        // 与普通形参同口径：外壳一致保结构，否则退裸 unknown
+        if (!is_unknown(fn->vararg_ty) && same_degradable_shell(fn->vararg_ty, a.ty))
+            fn->vararg_ty = degrade_to_element_unknown(fn->vararg_ty);
+        else if (!is_unknown(fn->vararg_ty))
+            fn->vararg_ty = t_unknown();
+        fn->sig_dirty = true;
+    }
+}
+```
+
+**收益**（`tests/run/vararg_hole_filled.py`，已进 quick 闸门）：
+
+| 形状 | 0.951 | 修复后 | CPython |
+|---|---|---|---|
+| `def sum_all(*xs: list)` + `sum_all(a, b)`（都是 `list[int]`） | `*list[unknown]` | **`*list[int]`** | 同 |
+| `def count_all(*xs: list)` + `list[int]` 与 `list[str]` 混调 | `*list[unknown]` | `*list[unknown]`（保结构）| 同 |
+| `def count_any(*xs)` + `count_any(1, 2, 3)` | `*unknown` | `*unknown` | 同 |
+
+**顺带放宽**：`def f(*xs: list)` + `f(1, 2)` 原来报
+`error: '*xs' of 'f' expects 'list[unknown]', got 'int'`，现在能编译并运行
+（CPython 也是 `2`）。这是同一条退化路径的自然结果：外壳不一致 → 退裸 `unknown`。
+
+**闸门**：quick 全 PASS（suite 202-0、difftest 140-0）；全量套件 **645 通过 / 5 失败**
+（与 §10.5 相同，零回归）；difftest 587/1（521 既有 BUILDFAIL）；前端基线四项不变。
+
+**仍然没修**：跨模块（`heapq.merge` 走导入签名，带 `!foreign` 守卫走不到）——
+见 `docs/module-hole-abi.md` 的方案 (a)。

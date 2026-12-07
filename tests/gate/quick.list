@@ -110,6 +110,7 @@ contract_*.py
 *annotation*.py
 *poly_container*.py
 *hole_filled*.py
+*vararg_hole*.py
 *any_*.py
 dyn_*.py
 *dyn_*.py
