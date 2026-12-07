@@ -36,6 +36,13 @@ VReg Lowerer::lower_builtin_seq(const std::string& name, Call& c) {
                             t->cls ? t->cls->name : "object"));
             return const_int(0);
         }
+        // 0.952（P0 崩溃，docs/next-round-plan.md 2.1 节）：接收者类型未知时不能
+        // 直接发 IrOp::Len —— 那个指令把操作数当堆对象解引用，未标注形参收到
+        // 标量时会读地址 0x7 段错误（h(7) 实测 rc=139）。
+        // 运行期已有 pa_any_len：先探堆标记，非堆/无 __len__ 的类型抛 TypeError，
+        // 是 Python 语义而不是崩溃。
+        if (!t || t->kind == TyKind::Unknown)
+            return call_runtime(RtFn::AnyLen, t_int(), {v});
         Inst in;
         in.op = IrOp::Len;
         in.a = v;
