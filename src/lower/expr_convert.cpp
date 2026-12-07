@@ -8,6 +8,26 @@ namespace pyadamas {
 
 VReg Lowerer::convert_to(VReg v, TypePtr from, TypePtr to) {
     if (!to) return v;
+    // 0.951（审计）：**入口就把 Optional 剥壳**。
+    // 类型检查的「反向放宽」允许 Optional[T] 当 T 用，但本函数下面所有分支
+    // 都在比具体 kind —— Optional[big] 一个都不命中，会一路落到
+    // `RtFn::BigFromI64`，把**已经是 big 指针**的值当整数再转一次：
+    //     z: big | None = 3; def f(x: big): ...; f(z)
+    //     → pa_big_from_i64(<big 指针>) → 打印 98728022159712
+    // 在入口剥壳比在 coerce 里剥更彻底：convert_to 还有一批直接调用点
+    // （形参绑定、返回值、容器元素写等）绕过 coerce。
+    //
+    // NoneType **不剥**：None 字面量赋给 Optional 是合法路径，要留给后面的
+    // none 分支处理。
+    if (from && from->kind == TyKind::Optional && !from->sub.empty() &&
+        from->sub[0]->kind != TyKind::None) {
+        from = from->sub[0];
+    }
+    if (to->kind == TyKind::Optional && !to->sub.empty() &&
+        to->sub[0]->kind != TyKind::None) {
+        to = to->sub[0];
+    }
+    if (!to) return v;
     if (from && type_eq(from, to)) return v;
     // ── unknown 域的进出（0.324）────────────────────────────────
     // float 进入 unknown 时装箱成 CPYFLOAT（8 字节 payload），这样
@@ -300,6 +320,11 @@ VReg Lowerer::coerce(VReg v, TypePtr from, TypePtr to) {
     // big → unknown 例外：unknown 的堆值表示就是裸指针，直通。
     if (to->kind == TyKind::Big || from->kind == TyKind::Big) {
         if (from->kind == TyKind::Big && to->kind == TyKind::Unknown) return v;
+        // **big → big 必须直通**：0.951 加 Optional 剥壳后，`z: big|None` 传给
+        // `def f(x: big)` 会走 coerce(Optional[big], big) → 剥壳 → coerce(big, big)，
+        // 若这里不再短路就会多调一次 pa_big_from_i64，把已经是 big 指针的值
+        // 当整数转成另一个 big —— 打印出 `99493213921632` 这样的指针（实测）。
+        if (from->kind == TyKind::Big && to->kind == TyKind::Big) return v;
         return convert_to(v, from, to);
     }
     // complex 不是机器字直通：int/float → complex 要构造 16 字节复数对象
@@ -334,7 +359,21 @@ VReg Lowerer::coerce(VReg v, TypePtr from, TypePtr to) {
         // 目标侧也是 Optional 时，剥到它的内层再比。
         TypePtr tgt = to;
         if (tgt->kind == TyKind::Optional && !tgt->sub.empty()) tgt = tgt->sub[0];
-        if (inner->kind != tgt->kind) return coerce(v, inner, tgt);
+        // **无条件递归**：不要用「kind 相同就直通」做短路。内层类型相同也
+        // 可能需要转换 —— big/complex 是堆表示，int→big 要调 pa_big_from_i64，
+        // 直通会把裸整数当指针（实测 `z: big|None = 3; take_big(z)` 打出
+        // 103268994781536 而不是 3）。交给下面的具体分支决定。
+        return coerce(v, inner, tgt);
+    }
+    // **目标侧是 Optional 也要剥壳**：`x: float | None = 1` 里 from=int、
+    // to=Optional[float]。上面只处理了 from 是 Optional 的方向。
+    // 不剥的话 `num(Optional)` 为假 → 直通 → int 位模式落进 float 槽，
+    // 打印 5e-324（实测）。同理 `big | None` / `complex | None` 会把裸整数
+    // 当对象指针存进堆类型槽，print 时解引用 → SIGSEGV（实测 R4/R5）。
+    if (to->kind == TyKind::Optional && !to->sub.empty()) {
+        TypePtr inner = to->sub[0];
+        // None 字面量（from 是 NoneType）不能剥壳 —— 它是合法的 None 赋值。
+        if (from->kind != TyKind::None) return coerce(v, from, inner);
         return v;
     }
     auto num = [](TyKind k) {

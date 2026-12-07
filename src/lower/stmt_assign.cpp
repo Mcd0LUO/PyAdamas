@@ -134,6 +134,35 @@ void Lowerer::lower_aug_assign(AugAssign& a) {
             return;
         }
     }
+    // 0.951（审计）：**str / bytes 的增量赋值必须显式分派**。
+    //
+    // 原来 str/bytes 不在任何分支里，会落到末尾的通用 `IrOp::Bin`；而
+    // backend 的 gen_bin 对 Str/Bytes **只支持 Add**，其它操作符走
+    // `line("# unsupported string operator")` —— 一条指令都不发射，
+    // 却照样把 dst 当寄存器用，得到垃圾指针后 print 解引用：
+    //     s = 'ab'; s *= 2; print(s)   → check/build 全绿，运行时 SIGSEGV
+    //     bytes 同病。非增量形式 `s = s * 2` 走 expr_ops 的 StrRepeat，正常。
+    //
+    // Python 语义：str/bytes 不可变，`s *= n` 等价于 `s = s * n`
+    // （不是原地），所以直接复用既有的 StrRepeat / BytesRepeat。
+    if (ty && (ty->kind == TyKind::Str || ty->kind == TyKind::Bytes)) {
+        if (a.op == Tok::PLUSEQUAL) {
+            RtFn fn = ty->kind == TyKind::Str ? RtFn::StrConcat : RtFn::BytesConcat;
+            VReg out = call_runtime(fn, ty, {cur_v, rhs});
+            assign_to(*a.target, out, ty);
+            return;
+        }
+        if (a.op == Tok::STAREQUAL) {
+            RtFn fn = ty->kind == TyKind::Str ? RtFn::StrRepeat : RtFn::BytesRepeat;
+            VReg n = coerce(rhs, rhs_t, t_int());
+            VReg out = call_runtime(fn, ty, {cur_v, n});
+            assign_to(*a.target, out, ty);
+            return;
+        }
+        err(a.line, a.col,
+            pa_format("unsupported in-place operator on '{}'", type_name(ty)));
+        return;
+    }
     // tuple 的原地运算没有运行时入口：落到下面的 IrOp::Bin 会走指针算术
     // （实测 tuple += tuple 打出野指针、bytes += bytes 段错误），必须显式拒绝。
     if (ty && (ty->kind == TyKind::Tuple)) {

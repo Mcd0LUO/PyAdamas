@@ -452,6 +452,15 @@ VReg Lowerer::lower_builtin_text(const std::string& name, Call& c) {
         }
         VReg v = expr(*c.args[0]);
         TypePtr from = tc_.type_of(c.args[0].get());
+        // 0.951（审计）：**Optional 参数先剥壳**再按内层类型分派。
+        // 类型检查的「反向放宽」（join.h:428）允许 Optional[T] 当 T 用，
+        // 但这里所有分支都在比具体 kind —— Optional[big] 一个都不命中，
+        // 最后落到 StrAny 兜底，把 big 指针当 int 格式化：
+        //     z: big | None = 3; s = str(z)   → 长度 14 的指针串而不是 "3"
+        // 剥壳语义与 assign_to / coerce 一致（Optional 的机器字表示就是内层）。
+        // 注意 None 值本身由运行时 StrAny/print 的 None 判定兜住。
+        if (from && from->kind == TyKind::Optional && !from->sub.empty())
+            from = from->sub[0];
         if (name == "int" && from && from->kind == TyKind::Big) return v;
         // 字符串解析：以前走 Convert 会把字符串指针直接当数值，静默算错。
         if (name == "int" && from && from->kind == TyKind::Str)
