@@ -434,6 +434,22 @@ void TypeChecker::declare(const std::string& name, TypePtr ty, int line, int col
         // 不能再把槽收窄回具体类型，否则前面循环的存储点会按新类型做
         // 逐元素转换，而读取点仍按当时的元素类型解释（位模式错读）。
         if (sym.dynamic) return;
+        // 0.952：**函数名被重新绑定成另一个函数时换签名**（Python 允许）。
+        //
+        // 装饰器脱糖（syntax/desugar.cpp）正是这个形态：
+        //     __pyadamas$dec_N = deco
+        //     def add(a, b): ...
+        //     add = __pyadamas$dec_N(add)
+        // 不换签名的话调用点按原签名装配实参 —— `@deco def add(a,b)` 之后
+        // `add(9,9)` 把 9 当成 `*args` 列表指针，包装器解引用崩溃。
+        //
+        // 必须放在 `sym.annotated` 之前：模块级 def 会被 hoist 预扫描登记成
+        // 有标注的符号，走下面那条分支只会报「cannot assign」。
+        if (sym.from_def && sym.ty && sym.ty->kind == TyKind::Func && ty &&
+            ty->kind == TyKind::Func && sym.ty->fn != ty->fn) {
+            sym.ty = ty;
+            return;
+        }
         if (sym.annotated) {
             // 函数名被重新绑定成非函数的东西（协程对象、装饰器返回值）：
             // 继续按原签名检查只会误报，直接退化成 unknown
@@ -521,6 +537,18 @@ void TypeChecker::declare(const std::string& name, TypePtr ty, int line, int col
         if (assignable(sym.ty, ty)) {
             // 来源 unknown 时不要死守旧类型：变量可能已经换了一种东西
             if (is_unknown(ty)) sym.ty = t_unknown();
+            // 0.952：**函数名被重新绑定成另一个函数时换签名**。
+            //
+            // 两个 Func 类型互相 assignable，所以原来这里的 `return` 让符号
+            // 一直保留**原**签名。而装饰器脱糖（syntax/desugar.cpp）正是这个形态：
+            //     __pyadamas$dec_N = deco
+            //     def add(a, b): ...
+            //     add = __pyadamas$dec_N(add)
+            // 不换签名的话，调用点按原签名装配实参 —— `@deco def add(a,b)` 之后
+            // `add(9,9)` 会把 9 当成 `*args` 列表的指针，包装器解引用崩溃。
+            else if (ty->kind == TyKind::Func &&
+                     (sym.ty->kind != TyKind::Func || sym.ty->fn != ty->fn))
+                sym.ty = ty;
             return;
         }
         sym.ty = join(sym.ty, ty);
