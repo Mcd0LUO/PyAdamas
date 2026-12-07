@@ -59,6 +59,16 @@ PyAdamasDeque* pa_deque_new(int64_t maxlen) {
 /* 从列表构造：拷贝元素并沿用它的 elem_kind（kind4 归一到 0：deque 只认
    0/1/2 的所有权口径，double 不是堆指针）。 */
 PyAdamasDeque* pa_deque_from_list(PyAdamasList* items, int64_t maxlen) {
+    /* 0.951（P0 崩溃兜底）：**elem_kind 4（全 float，裸 double）明确拒绝**。
+
+       静态层已拒绝 `deque([1.5])`，但 unknown 路径（`d = deque(xs)` 里 xs 静态
+       是 unknown、运行期其实是 list[float]）还能把 kind4 送进来。原来
+       `list_own_kind(4)` 归一成 0，于是裸 double 位模式被当成 int 存进 deque：
+       迭代时按堆指针 RC → 段错误，`[0]` 静默给 0.0。
+
+       宁可抛可捕获的 TypeError，也不静默错值/段错误。 */
+    if (items && items->elem_kind == 4)
+        pa_raise_c("TypeError", "collections.deque() does not support float elements yet");
     PyAdamasDeque* d = pa_deque_new(maxlen);
     if (items) d->elem_kind = list_own_kind(items->elem_kind);
     pa_deque_extend(d, items);

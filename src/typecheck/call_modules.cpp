@@ -567,9 +567,23 @@ std::optional<TypePtr> TypeChecker::collections_call(const std::string& member, 
             std::vector<TypePtr> a;
             for (auto& arg : c.args) a.push_back(expr(*arg));
             if (!a.empty()) {
-                if (a[0] && a[0]->kind == TyKind::List && !a[0]->sub.empty())
+                if (a[0] && a[0]->kind == TyKind::List && !a[0]->sub.empty()) {
                     et = a[0]->sub[0];
-                else if (a[0] && !is_unknown(a[0]))
+                    // 0.951（P0 崩溃）：**deque 不接受 float 元素**。
+                    //
+                    // 运行期 deque 只认 elem_kind 0/1/2 的所有权口径（double 不是
+                    // 堆指针），而 list[float] 的元素是**裸 double 位模式**、
+                    // elem_kind 4。pa_deque_from_list 把 kind4 归一到 0，于是那些
+                    // 位模式被当成 int 存/读：`deque([1.5,2.5])` 迭代时按堆指针 RC
+                    // → **段错误**；`deque([1.5])[0]` 静默给 0.0。
+                    //
+                    // 短期按 heapq 的先例在类型层明确拒绝（宁可编译错，不可段错误）；
+                    // 要真正支持需要给 deque 加 kind4 通路，见 docs 记录。
+                    if (et && et->kind == TyKind::Float)
+                        err(c.args[0]->line, c.args[0]->col,
+                            "collections.deque() does not support float elements yet "
+                            "(use a list, or wrap the values in a class)");
+                } else if (a[0] && !is_unknown(a[0]))
                     err(c.args[0]->line, c.args[0]->col,
                         pa_format("collections.deque() expects a list, got '{}'",
                                     type_name(a[0])));
