@@ -85,6 +85,15 @@ VReg Lowerer::lower_builtin_container(const std::string& name, Call& c) {
                 return const_none();
             }
             TypePtr xt = tc_.type_of(c.args[0].get());
+            // 0.952：`dict(other_dict)` —— 拷贝（CPython 口径）。原来直接报
+            // 「cannot iterate over 'dict[...]'」。结果类型沿用实参的（两侧一致）。
+            if (xt && xt->kind == TyKind::Dict) {
+                VReg src = expr(*c.args[0]);
+                TypePtr rt = xt;
+                VReg cp = call_runtime(RtFn::DictCopy, rt, {src});
+                push_temp(cp);
+                return cp;
+            }
             if (!xt || (xt->kind != TyKind::List && xt->kind != TyKind::Tuple &&
                         xt->kind != TyKind::Set && xt->kind != TyKind::Generator &&
                         xt->kind != TyKind::File && xt->kind != TyKind::Range)) {
