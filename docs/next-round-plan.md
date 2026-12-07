@@ -430,3 +430,28 @@ print(w(1, 2))
 解析或 `native_aliases_` 作用域），于是把 `wrap` 替换成了 `wraps(...)` 的返回值。
 下轮从 `is_wraps_decorator` 的别名解析查起。
 
+
+**2026-12-08 第 25 轮：`{**a, **b}` 字典解包的尝试与失败（附线索）**
+
+`lower_dict`（`src/lower/expr_container.cpp`）里 `d.keys[i] == nullptr` 表示该位置是
+`**` 解包。AST 表示已确认正确（`syntax/expr_container.cpp:90/125` 就是
+`n->keys.push_back(nullptr)`）。
+
+**尝试**：把 `err(...)` 换成 `call_void(RtFn::DictUpdate, {dict, other})`（`d1 | d2`
+用的同一入口），并加 `other = coerce(other, ot, dtype)`。编译通过，但**运行期**
+段错误（`{'x':1}` 的 `{**a}` 直接 139，无输出）。
+
+**下轮接手点**：
+1. 先确认 `RtFn::DictUpdate` 在 `backend/call_rt.cpp` 里落到哪个 `gen_rt_iN` 分组 ——
+   该文件的分组列表很长（`DictUpdate` 在 `:597` 附近的一大串里），要找到组的
+   `gen_rt_iN(in)` 结尾才能确定它按几个整型实参编组。若是 3/4 个而只传 2 个，
+   第三个寄存器就是上一次调用的残留 → 崩溃。
+2. 换一条更稳的路：**先造空 dict，再逐个 `DictUpdate`，最后返回**——但那正是
+   当前代码在做的事。或者改成「用 `DictCopy(第一个解包) ` + 后续 `DictUpdate`」
+   起头，避免用 `hash_key_kind(unknown)` 建空表再升级 kind。
+3. 用 `build --asan` 单例验证（本轮又是直接跑、没先 ASan）。
+
+**教训**：`DictUpdate` 在 `d1 | d2` 里能工作，但那两边的 dict 是**同类**的；
+字典解包的目标表是按 `unknown` kind 建的，kind 升级路径（`key_own/val_own` 0→2）
+可能没被覆盖。
+
