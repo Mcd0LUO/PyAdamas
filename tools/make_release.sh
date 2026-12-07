@@ -4,6 +4,9 @@
 # 用法：bash tools/make_release.sh [构建目录]
 #   默认构建目录 build/lead；产物写到 dist/pyadamas-<version>-linux-x86_64.tar.gz。
 #
+# **产物不进版本库**（dist/ 已 gitignore）：发布包体积大且随每次发版变化，
+# 放 GitHub Releases 当资产，别提交进仓库 —— 否则每个 clone 都要拖一份历史二进制。
+#
 # 为什么带 stdlib：编译器运行时要按模块表加载 stdlib/ 下的 .py 与 sigs/*.pysig；
 # 二进制里的编译期路径只对开发机有效。运行期解析顺序（src/driver/util.cpp）：
 #   PYADAMAS_STDLIB 环境变量 → 编译期路径（存在时）→ <exe>/stdlib → <exe>/../stdlib

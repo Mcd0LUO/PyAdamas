@@ -12,7 +12,7 @@
 > [archive/round-0.471-0.518.md](archive/round-0.471-0.518.md)（0.471–0.518 的旧计划；其 P0/P1/P2/P3
 > 与并行分工已全部结账，完成/判负概览见归档文件头）。
 > 与 [roadmap.md](roadmap.md)（阶段记录 + 技术债）分工不同：**这里只排现在做什么、按什么顺序、怎么算做完**。
-> 时点快照看 [HANDOFF.md](HANDOFF.md)。
+> 时点快照见 [CHANGELOG.md](../CHANGELOG.md) 与 [roadmap.md](roadmap.md)。
 >
 > 数字口径：`[实测]` = 2026-11-27 在本仓库跑出来的（命令与耗时见 §0）；`[记录]` = CHANGELOG
 > 或设计文档的既有记录；`[待复测]` = 还没在当前 HEAD 取证。**不写没跑过的数字**。

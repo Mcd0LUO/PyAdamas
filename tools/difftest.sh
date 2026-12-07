@@ -46,7 +46,7 @@ trap 'rm -rf "$WORK"' EXIT
 #   DIFF<TAB>name<TAB>细节              两侧都编过，运行结果不同
 #   BUILDFAIL<TAB>name<TAB>细节         至少一侧编不过
 # 编译与运行分开记退出码：旧写法用 `build && run` 串联，两侧**都编不过**时
-# 输出都是空、退出码都是 1，会被判成「一致」——正是 HANDOFF §6.5 记的假绿
+# 输出都是空、退出码都是 1，会被判成「一致」——这就是「假绿」（见 docs/testing.md 并行度一节）
 # （0.288 的 movzbq 写错寄存器，difftest 193/0 全绿，套件却从 211 掉到 189）。
 run_one() {
     local f=$1 idx=$2

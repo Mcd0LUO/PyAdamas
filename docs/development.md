@@ -597,3 +597,31 @@ bash tests/check_size.sh
 | 字符串 `<` 什么指令都不生成 | 「留个注释明天再写」等于静默错误 |
 | 预扫描占位的符号吃掉标注 | `x: int = 1` 之后的 `x = "s"` 没人管，等于标注失效 |
 | 标注是 float 但存了整数位模式 | 赋值/传参/返回/字面量四处都要补 `convert`，否则打印出 `5e-324` |
+| 优化被下游融合吃掉 | 提升把 global 改 slot 后，`VCall+add+store` 与跨 RC 转发同时匹配不上，先回退 7%；补融合后才净赚。**改 IR 形态必须逐条 grep 消费该形态的后端优化** |
+| ASan 没抓住自定义池的 UAF | for 迭代源悬垂读在 ASan 下 0 报错（分配器池化/复用掩盖），是 CPython 对拍暴露的。**所有权改动必须配语义对拍** |
+| 短用例基准的「回归」是噪声 | <2ms 用例多轮中位数可波动 ±20%。判定前先 `cmp` 两侧 `mod.s` 是否逐字节相同 |
+| 微基准收益 ≠ 真实收益 | 某次全局提升微基准 −84%、真实基准 0 收益；后来放宽私有性才第一次在真实用例命中。**pass 收益要按真实热循环验证** |
+| `perf stat -x,` 取错字段 | `$1` 才是指令数，`$4` 是 run_time（纳秒）。曾误取 `$4`，把墙钟当指令数，表现为「同一二进制差 40%」 |
+
+### 三条「改动前必读」的设计不变量
+
+这些是**当前实现依赖的前提**，改动相关代码时先确认它们还成立。
+
+**1. for 迭代源持有**（`src/lower/stmt_for.cpp` 的 `lower_for_seq`）
+序列表达式若是借用（名字/属性/下标读），循环开始前 `rc_inc + push_temp`，随语句边界
+`rc_cleanup` 释放；`fresh_vregs` 里的新分配值已由临时栈持有，不再补。
+**不要改成「存进帧槽」** —— 槽会被 RA 复用寄存器，且生命周期被拉长到函数出口。
+参数来源的调用方本来就持引用，多一对 inc/dec 无害。
+
+**2. 入口私有标量全局提升**（`src/opt/global_promote.cpp` 的 `entry_private_globals`）
+入口模块（`__pa_main`）里，除入口外没有函数 `LoadGlobal/StoreGlobal`、全模块无 `GlobalAddr`
+的标量全局才算私有。依据：入口符号前缀固定 `__entry__`（`driver/build.cpp`）且 `import __entry__` 被拒；
+`globals/eval/exec` 在 codegen 阶段直接报错；入口函数无 handler（未捕获异常 = 进程终止）；
+被调函数（方法/闭包/生成器/线程）若引用全局会把扫描标成非私有。
+**新增观察者通路时（C 回调、新 dynamic builtin、跨模块符号访问）必须回来复查这个证明。**
+
+**3. 两处必须同时保住的融合**（`src/backend/vcall_inline.cpp` / `fuse.cpp`）
+把标量从 global 改成 slot 后，两个后端优化匹配不上，提升反而慢 7%：
+`VCall + add + store` 融合原来只认 `store.global`（结果留 `%rax`），需扩展为 `store.slot`；
+`try_forward_global_across_rc` 的 `across_scalar` 原来只认 `LoadGlobal`，需补 `LoadSlot`。
+**教训：任何「改操作数形态」的 pass 都要对比内层循环 asm，不能只看语义正确。**

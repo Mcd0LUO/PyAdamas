@@ -2,7 +2,7 @@
 
 分支 `stdlib-opt2`（从 master 分出，含 0.487）。目标：把 `stdlib/**/*.py` 的 54 个文件
 逐个过一遍，能优化的优化、不能的给结论。**不碰** `fractions.py` / `decimal.py`
-（另一条线在改），**不改** `src/` `runtime/` `CHANGELOG.md` `HANDOFF.md` 现有文档。
+（另一条线在改），**不改** `src/` `runtime/` `CHANGELOG.md` 现有文档。
 
 ## 0. 结论摘要
 

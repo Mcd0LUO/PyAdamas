@@ -269,7 +269,7 @@ move elimination 零延迟）；2.77% 的 n 上界栈 cmp 变 cmp %r12,%r14。
 附带两条结论：
 
 1. 0.470 的入口私有全局提升之后，obj_dispatch 上 RA_OPT 的收益**归零**（+0.2%，
-   与 HANDOFF §5.3 的预判一致）。
+   与此前的预判一致）。
 2. 历史记录的 mandelbrot/fasta +3~4% 不复现：fasta 这次是 +4.8% 回退且 p25 +20.9%
    （短用例噪声带内），mandelbrot 的 asm 逐字节相同（0.0% 量级）。
 

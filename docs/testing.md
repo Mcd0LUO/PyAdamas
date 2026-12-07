@@ -79,7 +79,7 @@ bash tools/checkall.sh --write-baseline   # !! 人工确认后才用：覆盖 to
 
 checkall 会把 `PYADAMAS_TEST_JOBS=$JOBS` 注入两个子脚本，所以走 checkall 时套件与 difftest 统一用同一个值。想在所有入口都用一个值，就导出 `PYADAMAS_TEST_JOBS`——三个脚本都认它。
 
-**difftest 实操建议 ≤8 路**：脚本本身默认 nproc，但 48 路并行时曾因超时/资源竞争出假 DIFF（[HANDOFF.md](HANDOFF.md) §2 记录；2026-11-27 本轮 `--jobs 8` 实测 546 个用例 / 0 不一致、29.79s）。跑整套闸门时用 `bash tools/checkall.sh --quick --jobs 8`。
+**difftest 实操建议 ≤8 路**：脚本本身默认 nproc，但 48 路并行时曾因超时/资源竞争出假 DIFF（2026-11-27 本轮 `--jobs 8` 实测 546 个用例 / 0 不一致、29.79s；详见下文「实测纪律」）。跑整套闸门时用 `bash tools/checkall.sh --quick --jobs 8`。
 
 ## 实测耗时（2026-12-06，0.950 树，HEAD 7fa43dc）
 
@@ -115,7 +115,6 @@ checkall 会把 `PYADAMAS_TEST_JOBS=$JOBS` 注入两个子脚本，所以走 che
 
 `ctest --test-dir build/lead` 另跑 9 项：套件、-O0/-O1/-O2 档位、两进程并发缓存、pkg、pkg_sha256、progcache、`check --imports` 口径、GC 保守模式、traceback 行号。它们**不在 checkall 里**，改编译器/运行时后单独跑一次。清单与各脚本职责见 [development.md](development.md#测试)。
 
-## 并发安全（多人同时跑时必读）
 ## 基线对拍：别用不自包含的二进制（2026-12-07 踩坑记录）
 
 **问题**：编译器二进制里**硬编码了构建时的 `rt.o` 绝对路径**，链接生成程序时会去读它。
@@ -214,6 +213,22 @@ PYADAMAS_TEST_FILTER='51[67]*' PYADAMAS_TEST_ASAN=1 PYADAMAS_TEST_JOBS=8 \
 ### 文件
 
 tools/perf_baseline.txt：12 个基准在 -O2 下的 perf stat -e instructions:u 值，每行 name value，# 开头是注释（日期 / HEAD / 说明）。
+
+### 采集口径
+### 实测纪律（长期有效）
+
+1. **`difftest` 并行度 ≤8**：脚本默认 nproc，但高并行（48 路）会让 tarfile 组
+   （361–364）因超时/资源竞争出现**假 DIFF**（O2 侧 rc=1 + Traceback）。
+   跑整套闸门用 `--jobs 8`；0.471 起脚本自身也会对首轮 DIFF/BUILDFAIL 单路复跑一次
+   （复跑一致的记为「抖动」、不算失败）。
+2. **短用例基准不可信**：<2ms 的 builtins 用例（isinstance/hasattr/setattr/type/id/len/
+   range/abs）多轮中位数可波动 ±20%。判定回归**前先用 `cmp` 比两侧 `mod.s` 是否逐字节相同** ——
+   零代码变化的「快/慢」标记都是噪声。
+3. **ASan 不在 checkall 默认闸门**：动 lowering 所有权 / runtime / RC / GC 时必须单独跑
+   `PYADAMAS_TEST_ASAN=1 PYADAMAS_TEST_JOBS=8 bash tests/run_tests.sh build/lead build/lead/pyadamas`。
+4. **ASan 抓不住所有所有权 bug**：自定义分配器池化/复用会掩盖悬垂读（for 迭代源悬垂读实测 ASan 0 报错），
+   所有权改动必须**同时**配 CPython 对拍 + 语料对拍。
+5. **绑核计时**：`taskset -c <cpu>`，多轮取中位数/最小值 —— 机器是双峰的，别用单轮。
 
 ### 采集口径
 

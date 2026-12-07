@@ -55,7 +55,7 @@ annotate 证实守卫链 ~10%（lea/cmp/je ×3 + vtable 装载），其余头部
 - 全局 s/total 的 store/load（~10%）；循环控制 ~8%。
 
 **结论**：obj_dispatch 的虚调用开销已被 0.294 消除，剩余头部是 RC/全局
-流量（借用语义迭代方向，HANDOFF §5.1，不在本轮范围）。devirt 深化
+流量（借用语义迭代方向，不在本轮范围）。devirt 深化
 （守卫直调）对本案**预期收益 ≈ 0**——叶子内联比直调更彻底。本轮仍实现
 「非叶子小方法守卫直调」作为通用 OO 能力（其它用例可能受益），如实测量。
 
@@ -66,7 +66,7 @@ annotate 证实守卫链 ~10%（lea/cmp/je ×3 + vtable 装载），其余头部
   改引 .LfNe —— 调用跳过 NOP 雪橇，但 .text 布局与基线逐字节同位（只改分支
   目标位移）。EH/LSDA 基准 fname（.cfi_startproc 处）不变；ptag 双入口相对
   布局不变。**v1（挪对齐到 .LfN 前）已撤回**：binary_trees 实测 DSB uops
-  −32%、cycles +4.2%（布局远端效应，HANDOFF §6.2 再验证）；v2 高 BURST
+  −32%、cycles +4.2%（布局远端效应，需再验证）；v2 高 BURST
   对照回到噪声带内。
 - **P1 小函数内联扩展（负面结论，判据不放宽）**：曾试 48→96 条/12→20 块/
   预算 40 位点/640 增长——realistic+compare 语料无可测收益（各案 ±1% 噪声），

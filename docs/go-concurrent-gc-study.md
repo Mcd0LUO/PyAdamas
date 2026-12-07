@@ -520,8 +520,8 @@ mark-sweep）的**扫描阶段**放到后台线程并发跑，mutator 侧加屏�
 **代价**：
 - 仍然要付 B1 的核心正确性负担（rc/marked 竞争论证、屏障覆盖审计、
   根快照协议）——只是范围收窄到标记段。**没有免费的并发**。
-- 一个 OS 线程的常驻成本（栈/调度噪声）；多租户服务器（HANDOFF.md:22 负载
-  波动大）上 marker 与 mutator 抢核可能反而增加抖动——需要 abbench 实测。
+- 一个 OS 线程的常驻成本（栈/调度噪声）；多租户服务器（负载波动大）上
+  marker 与 mutator 抢核可能反而增加抖动——需要 abbench 实测。
 - 标记窗口内析构延后的语义偏离同 B1（但窗口更短、更可控）。
 - 对 26 基准（GC 占比低）收益≈0，**立项理由必须是 GC 重负载/大堆场景**，
   不能用热基准讲故事。
@@ -539,12 +539,12 @@ A 是语义重构，单独立项。B2（隔离堆）与 Python 共享语义不�
 沿用 P3 的落地纪律（独立 worktree/分支、每块增量独立验证、26 asm cmp、
 不推 master）。验证设施本轮核实：tools/difftest.sh（-O0/-O2 自差分，
 204 用例，docs/development.md:106）、tests/run_tests.sh（全量套件 normal+ASan，
-HANDOFF.md:78-81）、tests/diff/run_diff.py（CPython 随机对拍，
+见 docs/development.md「测试」）、tests/diff/run_diff.py（CPython 随机对拍，
 docs/development.md:88-104）、tools/abbench.sh（交替 A/B+打乱+BURST，
-HANDOFF.md:61-65）、bench/compare/run_compare.py（**四语言对比已含 Go**，
+见 docs/development.md「测试」）、bench/compare/run_compare.py（**四语言对比已含 Go**，
 10 经典案×CPython/PyAdamas/Go/C++）、PYADAMAS_GC_STATS/RC_STATS 诊断
 （rt_core.c:249-260）、ASan detect_leaks 抽查钉子（13_gc/88_defaultdict/
-192_dict_cache/66_genexpr/119_gen_except_suspend，HANDOFF.md:79-80）。
+192_dict_cache/66_genexpr/119_gen_except_suspend）。
 
 ### 阶段 0：研究（本文档，已完成）
 
@@ -578,7 +578,7 @@ HANDOFF.md:61-65）、bench/compare/run_compare.py（**四语言对比已含 Go*
 - **13_gc / 174_gc_construct_roots 钉住**（历史上 RC+增量标记撞墙的两个用例，
   rt_core.c:2513-2516/2315 注释原文）——并发标记原型必须过这两关；
 - CPython 对拍（tests/diff/run_diff.py --seeds 20）零差异；
-- 语料零差异（vs build/release oracle，HANDOFF.md:92-107 脚本）；
+- 语料零差异（vs build/release oracle，见 docs/development.md「测试」）；
 - 并发专项：marker 开/关输出逐字节一致；TSan（若工具链支持）或
   ASan+压力 churn（cache_race.sh 同款思路）；10k VT 挂起栈扫描压力
   （vthread-design.md:145-147 的 225 用例扩展）。
@@ -589,8 +589,8 @@ HANDOFF.md:61-65）、bench/compare/run_compare.py（**四语言对比已含 Go*
   可测，吞吐回归 <2% 噪声级）；
 - 26 基准墙钟无回归（噪声级 ±2% 内）；
 - PYADAMAS_GC_STATS：gc_incr_ms/标记墙钟/assist 步数前后对照，
-  确认收益来源是「标记被后台吸收」而不是测量假象（HANDOFF.md:86-87
-  「perf 占比≠边际成本」教训）。
+  确认收益来源是「标记被后台吸收」而不是测量假象（「perf 占比≠边际成本」教训，
+  见 docs/development.md「性能基线」）。
 
 ### 阶段 3：集成（评审后）
 
@@ -601,7 +601,7 @@ HANDOFF.md:61-65）、bench/compare/run_compare.py（**四语言对比已含 Go*
 - 若 C2 稳定且收益实证，再立 B1 设计（放宽窗口内释放协议）；
   A 仅在用户确认多核硬目标+语义降级可接受后另行立项。
 **闸门**：阶段 2 全部闸门在集成构建上复跑；默认开关切换前后语料零差异；
-HANDOFF 更新。
+CHANGELOG 更新。
 
 ---
 
@@ -641,7 +641,7 @@ HANDOFF 更新。
 | 26 asm 闸门纪律 | p3-1b-landing.md:10-18；CHANGELOG.md:162/:242 |
 | Go 混合屏障/两次 STW/worker/pacer/分配漏斗 | §2-§3 全部行号引用（.ref_proj/go/src/runtime/） |
 | Go 1.26 结构变化 | gcBgMarkWorker 在 mgc.go:1750（非旧版 mgcmark.go）；bulkBarrierPreWrite 在 mbitmap.go:388（非 mbarrier.go）；sizeclass 表在 internal/runtime/gc/sizeclasses.go:90；栈扫描含保守兜底 mgcmark.go:1076-1124 |
-| 验证设施 | docs/development.md:88-129；HANDOFF.md:43-90；bench/compare/run_compare.py:1-47 |
+| 验证设施 | docs/development.md:88-129；docs/testing.md；bench/compare/run_compare.py:1-47 |
 
 ## 附录 B：Go 源码落地清单
 

@@ -84,7 +84,7 @@
 - **语料 / 流程 / 历史**：[daily-corpus.md](daily-corpus.md)（日常语料口径）、
   [iteration-roadmap.md](iteration-roadmap.md)、[optimization-roadmap.md](optimization-roadmap.md)、
   [nightly-roadmap.md](nightly-roadmap.md)、[overnight-plan.md](overnight-plan.md)、
-  [HANDOFF.md](HANDOFF.md)（当前交接快照）、[strfix-rc-early-return.md](strfix-rc-early-return.md)
+  [strfix-rc-early-return.md](strfix-rc-early-return.md)
 
 ## 按角色选读
 

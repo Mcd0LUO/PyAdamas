@@ -50,3 +50,6 @@ perf.data*
 # OS
 .DS_Store
 Thumbs.db
+
+# 发布包产物（tools/make_release.sh 生成；二进制不入库，发到 GitHub Releases）
+dist/

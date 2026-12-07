@@ -91,7 +91,7 @@ ASAN_OPTIONS=detect_leaks=0 /tmp/t
 
 - **CHANGELOG 只由 lead 写**；代理不写、不改版本号；
 - **代理不 push**；合并与推送由 lead 做；
-- **不要动** `build/release/`（0.271 的对照构建）、`HANDOFF.md`（除非明确要求）、`pya-lsp/`（独立仓库）；
+- **不要动** `build/release/`（0.271 的对照构建）、`pya-lsp/`（独立仓库）；
 - git add 尽量**限定路径**（`git commit -- <files>`），避免把别人在途的改动扫进来；
 - **文档里的数字必须实跑**，并写清口径（文件集、`--imports` 与否、机器）；判负也要记录理由与前置条件。
 
