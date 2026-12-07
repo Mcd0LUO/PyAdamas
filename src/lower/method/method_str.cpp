@@ -56,6 +56,11 @@ VReg Lowerer::lower_method_str(Attribute& at, Call& c, VReg recv) {
         return v;
     };
     TypePtr rty = tc_.type_of(&c);
+    // 0.952：swapcase —— 类型检查早就放行（call_method_table 里有），降级一直漏了。
+    if (at.attr == "swapcase") {
+        if (!arg_count(0, 0)) return const_none();
+        return emit_op(StrOp::SwapCase, t_str(), kNoReg, kNoReg, kNoReg);
+    }
     if (at.attr == "upper" || at.attr == "lower" || at.attr == "capitalize" ||
         at.attr == "title" || at.attr == "casefold") {
         if (!arg_count(0, 0)) return const_none();

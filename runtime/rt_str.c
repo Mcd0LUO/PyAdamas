@@ -1652,6 +1652,19 @@ int64_t pa_str_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_
             }
             return (int64_t)str_seal_n(out, s->pub);
         }
+        case 36: { /* swapcase */
+            /* 与 capitalize/title 同口径：只改 ASCII 字节；多字节序列的续字节
+               sm_* 原样返回，按字节循环不会破坏 UTF-8。pub 不变。 */
+            PyAdamasStr* out = str_alloc_raw(s->len);
+            char* p = (char*)out->data;
+            for (int64_t i = 0; i < s->len; ++i) {
+                char c = s->data[i];
+                if (c >= 'a' && c <= 'z') p[i] = sm_upper(c);
+                else if (c >= 'A' && c <= 'Z') p[i] = sm_lower(c);
+                else p[i] = c;
+            }
+            return (int64_t)str_seal_n(out, s->pub);
+        }
         case 23:   /* isdigit */
         case 24:   /* isalpha */
         case 25:   /* isspace */
