@@ -543,7 +543,10 @@ gate_mn() {
     # 228_vthread_drain 的「未 join 的 vthread 与主线程谁先 print」在多 M 下天然是竞态
     # （M=1 时 drain 一定在退出时跑，M>1 时 worker 可能先 print），所以该用例比**排序后**
     # 的内容（验证「都跑了、没死锁」），其余用例仍逐字节比较。
-    for t in net_vthread net_udp_vthread 310_borrow_vthread 228_vthread_drain mn_stress net_wait net_udp_edge net_getpeername net_getsockname; do
+    # mn_container_workers：vthread 里用容器/排序/json 的回归锚点（0.951 并发审计）。
+    # 三个 P0（list 缓冲池非 TLS、排序描述符全局、json 排序上下文全局）在此之前
+    # M>1 全崩，而原有 10 个用例全是标量+channel，完全覆盖不到。
+    for t in net_vthread net_udp_vthread 310_borrow_vthread 228_vthread_drain mn_stress net_wait net_udp_edge net_getpeername net_getsockname mn_container_workers; do
         local tb="$PERF_TMP/mn-$t"
         if ! "$BIN" build --rebuild -O2 -o "$tb" "$ROOT/tests/run/$t.py" >/dev/null 2>&1; then
             echo "  $t: 编译失败"; rc=1; continue
