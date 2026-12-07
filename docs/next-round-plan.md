@@ -594,3 +594,31 @@ if (is_exception_name(n.id))
 **已验证的部分**（第 30 轮）：守卫机制本身是对的 —— `f(0)` 从 exit 139 变成可捕获的
 `UnboundLocalError`，O0/O2 都正确。只差「选对槽」这一步。
 
+
+**2026-12-08 第 32 轮：临时槽标记反而更差（622 / 60 不一致），需要重新设计**
+
+按第 31 轮施工图做了 `IRFunction::slot_is_temp`（`new_temp_slot` 标 true），pass 里
+`if (slot_is_temp[idx]) continue;`。结果**比不做还差**：
+
+| 版本 | 套件 | difftest |
+|---|---|---|
+| 无守卫（HEAD） | 685 | 0 |
+| 守卫（不分槽种类，第 30 轮） | 677 | 8 |
+| 守卫 + 跳过临时槽（本轮） | **622** | **60** |
+
+说明**用户变量槽的误报比临时槽多得多**（之前 302 个点多数是临时槽，把它们排除后
+剩下的用户槽误报反而暴露得更彻底），或者 `slot_is_temp` 与其它槽创建点不同步
+（`opt/inline.cpp:238/255`、`opt/global_promote.cpp:335` 都直接 `slot_ty.push_back`，
+没有同步这个新向量 —— 虽然 pass 在优化之前跑，理论上还不至于，需要确认）。
+
+**结论：这个方向需要重新设计，不能再靠「must-defined + 槽级守卫」**。建议改成：
+- **只对「函数内从未被 StoreSlot 过的堆槽」插守卫**（纯静态、零误报风险）；
+  真正需要修的 P0（`if x: s='a'; return s`）里 `s` 是有 StoreSlot 的，覆盖不到，
+  但那类形态至少可以用「诊断」而不是运行期守卫来兜（编译期警告）。
+- 或者用**支配关系**而不是 must 数据流：只有当「存在一条从入口到该 LoadSlot 的路径
+  完全没有任何 StoreSlot」时才插。等价于 must 分析，但表达更直接，容易验证。
+- 极端保守版：只在 `if` 的两个分支**都**没有 StoreSlot、且 LoadSlot 在合流块时插。
+
+**另一个务必先做的排查**：把 `opt/inline.cpp`、`opt/global_promote.cpp` 里直接
+`slot_ty.push_back` 的地方补上 `slot_is_temp.push_back(false)`，保证向量同步。
+
