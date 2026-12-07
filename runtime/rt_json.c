@@ -293,8 +293,11 @@ static void jb_nl(JBuf* b, int64_t depth) {
  * str 按字典序。混合类型键 CPython 会 TypeError，pyadamas 静态类型
  * 保证键同型，不会遇到。float NaN 键的排序 CPython 本身未定义，这里
  * 视为相等（保持相对位置由 qsort 决定）。 */
-static PyAdamasDict* g_json_sort_dict;
-static char g_json_sort_kk;
+/* 0.951（并发审计 P0-3）：同 rt_list 的排序描述符问题 —— M>1 并发
+   json.dumps(sort_keys=True) 会让 A 的排序读到 B 的 dict/键类型，
+   实测 `dict iteration index out of range` 或 pa_str_cmp SIGSEGV。 */
+static __thread PyAdamasDict* g_json_sort_dict;
+static __thread char g_json_sort_kk;
 
 static int jb_cmp_order(const void* pa, const void* pb) {
     int64_t ia = *(const int64_t*)pa;

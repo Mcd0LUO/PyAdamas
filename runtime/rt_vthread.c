@@ -78,6 +78,9 @@ typedef struct {
 
 typedef struct PaVt {
     int64_t magic;
+    /* 0.951（并发审计 P1-1）：本 VT 是不是某个 M 的调度器上下文。
+       pa_vt_only_root_alive() 必须忽略它 —— 否则 M>1 下 GC 永不运行（见那里）。 */
+    int64_t is_sched;
     _Atomic int64_t state;
     _Atomic int finished;   /* 0.901：vthread 收尾（栈退役/rc_dec）已完成，join 必须等它 */
     int64_t id;
@@ -325,10 +328,17 @@ static PaVt* vt_root_vt;        /* M0 的 root vthread：只能由 M0 执行 */
 static PaVt* vt_all;             /* 全部存活 VT（intrusive，GC 扫描入口） */
 int pa_vt_only_root_alive(void) {
     /* 0.892：必须等非 root VT **从 vt_all 摘除**（vt_destroy 完成栈退役/dec）后才允许 GC——
-       只看 state==DEAD 不够：worker 调度器还在销毁 DEAD VT 时与主 M 的 GC 并发就"'"'
-       会踩到正在释放的堆对象/栈。 */
+       只看 state==DEAD 不够：worker 调度器还在销毁 DEAD VT 时与主 M 的 GC 并发就
+       会踩到正在释放的堆对象/栈。
+
+       0.951（并发审计 P1-1）：**必须忽略每 M 的调度器 VT**。vt_sched_ensure() 给
+       每个 worker M 都建了一份调度器上下文并挂进 vt_all，而它们活得和进程一样久；
+       原判据「vt_all 里只剩 root」因此从 worker 启动起**永远为假** → M>1 下循环 GC
+       完全不运行（不是文档说的「忙时推迟」）。实测主线程造 20 万轮环垃圾：
+       M=1 RSS 7.0 MB，M=2 RSS 31.6 MB（单调增长，gc_runs=0）。
+       调度器 VT 自己不持有用户对象，也从不进入 VT_DEAD，忽略它是安全的。 */
     for (PaVt* v = vt_all; v; v = v->all_next)
-        if (v != vt_root_vt) return 0;
+        if (v != vt_root_vt && !v->is_sched) return 0;
     return 1;
 }
 static _Atomic int64_t vt_next_id;
@@ -1122,6 +1132,7 @@ static void vt_sched_ensure(void) {
     if (vt_sched) return;
     PaVt* s = (PaVt*)rc_alloc((int64_t)sizeof(PaVt), vt_destroy, NULL, PYADAMAS_RC_OBJ_VT);
     s->magic = PA_VT_MAGIC;
+    s->is_sched = 1;
     s->state = VT_RUNNING;
     s->scheduler_ref = 1;
     pa_gc_pin(s);

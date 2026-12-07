@@ -22,10 +22,15 @@
 #define LIST_BUF_MAX_PER_CLASS_BIG 8
 /* 大档起点：bytes > 512 即档号 >= 8。 */
 #define LIST_BUF_BIG_CLASS (512 / LIST_BUF_ALIGN)
-static int64_t* list_buf_pool[LIST_BUF_CLASSES];
-static int list_buf_count[LIST_BUF_CLASSES];
+/* 0.951（并发审计 P0-1）：**必须是 __thread**。list/str/dict/float 的对象池在
+   0.829–0.852 都已改成 __thread，唯独这份 0.301 的元素缓冲池漏了。M>1 时两个
+   worker 同时 append 会并发改写同一链表 → 双重 free / SIGSEGV。
+   实测：2 vthread × 300 轮 list[20]，M=1 crash 0/20、M=2 18/20、M=4 20/20；
+   改成 __thread 后 M=2/4 均 0/20。 */
+static __thread int64_t* list_buf_pool[LIST_BUF_CLASSES];
+static __thread int list_buf_count[LIST_BUF_CLASSES];
 /* 位 i = 1 表示档 i 非空。向上取档用 ctz 一次定位，避免空池线性扫。 */
-static uint64_t list_buf_avail[LIST_BUF_CLASSES / 64];
+static __thread uint64_t list_buf_avail[LIST_BUF_CLASSES / 64];
 
 static int list_buf_class(int64_t bytes) {
     if (bytes <= 0 || bytes > LIST_BUF_MAX) return -1;
@@ -915,7 +920,11 @@ PYADAMAS_TIMSORT(str, LESS_STR)
    描述符是编译期串常量（永生），无 RC/GC 问题；比较是纯 C（pa_str_cmp
    不分配），排序期间不执行用户代码，与上面宏注释的纪律一致。 */
 
-static const uint8_t* g_cmp_desc = 0;  /* plain sort 描述符，单线程，同 g_sort_keys 模式 */
+/* 0.951（并发审计 P0-2）：排序比较器靠这些全局静态传递描述符 —— 注释原本
+   直接写「单线程」。但 sort 可以在 vthread 里调用，M>1 时 A 的 qsort 比较器
+   会读到 B 的描述符 → 把 int 当 PyAdamasStr* 解引用（实测 pa_str_cmp 收到
+   小整数形参）。全部改 __thread。 */
+static __thread const uint8_t* g_cmp_desc = 0;  /* plain sort 描述符 */
 
 static int sort_word_cmp(int64_t a, int64_t b) { return (a > b) - (a < b); }
 
@@ -1012,9 +1021,9 @@ typedef struct {
     int all_word;  /* 全是 i/x：走纯整数比较循环，连操作码都不用读 */
 } SortFlatPlan;
 
-static const uint8_t* g_flat_ops = 0;  /* 同 g_cmp_desc：单线程静态传递 */
-static int g_flat_n = 0;
-static int g_flat_all_word = 0;
+static __thread const uint8_t* g_flat_ops = 0;  /* 同 g_cmp_desc：必须 per-thread */
+static __thread int g_flat_n = 0;
+static __thread int g_flat_all_word = 0;
 
 /* 解析 desc[0,len)：只接受 t + arity + arity 个标量子描述符。
    成功返回 1；嵌套/超长/长度对不上一律退回通用路径。 */
@@ -1377,10 +1386,11 @@ PyAdamasList* pa_sorted_list(PyAdamasList* src, int64_t kind, PyAdamasStr* desc)
    其它按机器字）。
    用下标数组 + qsort：比较函数通过静态指针读键表——pyadamas 是单线程
    的，不会并发踩。 */
-static const int64_t* g_sort_keys = 0;
-static int64_t g_sort_kind = 0;
-static int g_sort_family = 0;   /* kind 3：uk_sort_family 的结果 */
-static const uint8_t* g_sort_desc = 0;  /* 0.312：key 是容器（kind 4）时的描述符 */
+/* 同 g_cmp_desc：必须在 __thread（并发审计 P0-2）。 */
+static __thread const int64_t* g_sort_keys = 0;
+static __thread int64_t g_sort_kind = 0;
+static __thread int g_sort_family = 0;   /* kind 3：uk_sort_family 的结果 */
+static __thread const uint8_t* g_sort_desc = 0;  /* 0.312：key 是容器（kind 4）时的描述符 */
 
 /* kind 3 的 OTHER 键比较：按左操作数实例的 __lt__ 槽（CPython 口径），
    左侧没有槽时用右侧的 __lt__ 反向比。调用前 uk_sort_family 已保证每个
