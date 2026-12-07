@@ -103,6 +103,58 @@ realistic 6 例合计 **−0.0%**（逐例 |Δ|≤0.3%）；asm 逐字节比对�
 
 包管理 P0-b 与 pya-lsp 按 [AGENTS.md](../AGENTS.md) §0 **排到最后**；asyncio 边角、异常 `__traceback__`/列号、字符串码点 S3、stdlib 缺口等按需立项（入口见 [roadmap.md](roadmap.md) §技术债与 [compatibility.md](compatibility.md)）。
 
+### 2.7 【0.952 接续】外部评估审计后仍未修的项（2026-12-08 记录）
+
+2026-12-07 的两份审计（外部评估 + 三路代理）共发现 20+ 条，本轮已修 P0/P1 十余条
+（见 CHANGELOG / git log）。下面按**证据强度 × 收益**排剩下的；每条都有可复现形态。
+
+**A. 崩溃类（最高优先）**
+
+| 形态 | 现状 | 根因线索 |
+|---|---|---|
+| `def f(x): if x: s: str = 'a'; return s`（堆类型槽在某条路径没赋值） | **SIGSEGV** | 序言清零后没有任何「是否已赋值」信息；堆槽初值 NULL 被直接解引用。方案 A1（复用 `backend/block.cpp` 的 must 数据流，在「可能读未定值」的位点插 `test reg,reg; jz cold` → 抛可捕获的 `UnboundLocalError`）已评估：位点化后正常代码零代价 |
+| `copy.copy([1,2,3]).append(4)` | 运行期 `TypeError: dynamic method call: receiver is not an instance` | `runtime/rt_dyn.c` 的动态方法分派没有内建容器（list/dict/set/str）分支；影响面覆盖 `copy`、`json.parse` 下游、`getattr` 返回值一整类 |
+
+**B. 静默错值**
+
+| 形态 | PyAdamas | CPython | 备注 |
+|---|---|---|---|
+| `def f(x:int)->int: if x>0: return x` 后 `f(-5)` | `0` | `None` | 与 A 第一行同源；`tc_state.h` 的 `maybe_undefined` 至今 inert（0.721 起三次接线全回退） |
+| `d: dict[str,int]={}; d['a']=0; d.get('a') == None` | `True` | `False` | None≡0 表示问题；`get` 用 `DictGetOpt` 返回 `Optional[int]`。局部可修：先 `DictContains` 再 `DictGet` |
+| `struct.calcsize('l')` | `4` | `8` | 无前缀应按 native（`@`）语义；`stdlib/struct.py` 的 `_parse_format` 默认走标准模式 |
+| `Decimal(0.1)` | `0.1` | `0.1000000000000000055511...` | `stdlib/decimal.py` 的 float 构造没按精确二进制展开 |
+| `b'a' == 'a'` | `True` | `False` | `src/lower/compare_ops.cpp` 把 Str 与 Bytes 归为同一 `str_like`；静态类型已知，修起来便宜 |
+| `str(Path('a//b'))` | `a//b` | `a/b` | Path 构造不归一化 `//`/`/./`；`.` 的 `.name` 返回 `.`（CPython 空串） |
+| `print(EnumMember)` | `<C object>` | `C.A` | 枚举成员没有合成 `__str__`/`__repr__` |
+| `statistics.mean([0.1,0.2,0.3])` | `0.19999999999999998` | `0.2` | 已知（`stdlib/statistics.py` docstring 钉死）；需 fsum/Fraction 精确路径 |
+
+**C. 编译不过（按触发率排）**
+
+| 写法 | 备注 |
+|---|---|
+| `'{} {}'.format(1, 2)` | **已文档化**（daily-corpus §8），但几乎每个真实脚本都用；`src/lower/method/method_str.cpp:195` |
+| `set.union/intersection/issubset/isdisjoint` | 运算符（竖线、&、-）正常；方法可脱糖成已有集合运算，成本低 |
+| `datetime.date()/time()/isoweekday()/microsecond` | `runtime/rt_datetime.c` + pysig 补 |
+| `itertools.accumulate(func)` / `chain` 变长 / `product(repeat=)` / `zip_longest(fillvalue=)` | `src/typecheck/call_modules.cpp` 扩签名 |
+| `Counter('abc')`（str/生成器） | 文档自相矛盾：`language.md:1081` 写「Counter(iterable)」，实现只收 list |
+| `math.log(x, base)` / `math.isclose(abs_tol=)` | `src/typecheck/builtin_sigs.cpp` |
+| `io.StringIO` 迭代（`for line in sio`） | `stdlib/io.py` 缺 `__iter__`/`__next__`，成本很低 |
+| 长尾 API：`hmac.compare_digest`、`hashlib.sha512`、`glob.has_magic`、`uuid.UUID.int`、`OrderedDict.move_to_end`、`os.path.isabs/relpath/commonpath`、`dict.fromkeys`、`random.Random.randrange/getrandbits/sample`、`fractions` 一元负号… | 各自独立，按需 |
+
+**D. 性能 / 编译速度（剩余）**
+
+| 项 | 现状 | 说明 |
+|---|---|---|
+| 类方法前向调用链 | N=800 约 **7 s**（仍 O(N²)）| 函数链已修好（65×，见 commit 898de4ab）；方法链在 `call_method` 同样按需检查反而更慢（已回退），根因需 profile `funcdef_impl` 内部 O(N) 的那一段 |
+| 异常抛出路径 | 10 万次抛+接 **0.28 s** vs CPython 0.06 s（4.7×）| 根因（libgcc 展开器占 71%）与方案 A（同帧直接跳 landing pad）已在 [exc-path-performance.md](exc-path-performance.md) 量化，只是没做 |
+| 链接成本 | `ld` 直链 2.9 MB `rt.o`，占 `build --rebuild` 的 0.09–0.19 s | 「编译快」这个卖点最容易被感知的地方 |
+
+**E. 其它**
+
+- Win64 交叉编译 0 个告警开关（`tools/build_win64_rt.sh`），实测 4 条警告，其中 `rt_time.c:136` 的 `strptime` 隐式声明是真 UB。
+- `.github/workflows` 只有 tag 触发的 `release.yml`，冒烟只跑 3 个用例且失败会被 `|| echo skip` 吞掉，没有 PR/push 测试。
+- 本机 `perf_event_paranoid=4`，`perf stat` 不可用 → 指令数基线是瞎的，过去所有「性能无回归」只能靠墙钟（噪声 2–3×）。
+
 ## 3. 历史判负（压缩保留：别再试一遍）
 
 | 方向 | 结论 / 证据 | 文档 |
