@@ -64,12 +64,21 @@ class StringIO:
     # 所以这里写成**生成器方法**：语义等价（逐行产出、读完即止），今天就能工作。
     # 代价是 `iter(sio)` 返回生成器对象而不是 sio 本身（`iter(x) is x` 不成立），
     # 等方案 A 落地后可切回返回 self 的版本。
+    # 0.952：迭代器协议（CPython 的 IOBase 形状）——`__iter__` 返回 self、
+    # `__next__` = readline（空串表示结束）。
+    #
+    # 0.952 之前降级层只支持「`__iter__` 返回内建容器/生成器」，所以这里曾写成
+    # 生成器方法止损；用户类迭代器协议（`lower_for_iter_class`）落地后改回正统形态，
+    # 这样 `iter(sio) is sio` 也成立。
     def __iter__(self):
-        while True:
-            line: str = self.readline()
-            if len(line) == 0:
-                return
-            yield line
+        return self
+
+    def __next__(self) -> str:
+        self._check()
+        line: str = self.readline()
+        if len(line) == 0:
+            raise StopIteration()
+        return line
 
     def readline(self, size: int = -1) -> str:
         self._check()

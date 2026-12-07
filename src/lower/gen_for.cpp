@@ -206,4 +206,141 @@ void Lowerer::lower_for_gen(For& f, VReg seq, TypePtr seq_ty) {
     switch_to(end);
 }
 
+
+// 0.952：**用户类的经典迭代器协议**（`__iter__` 返回 self + `__next__`）。
+//
+// 现状缺口：`for` 的类分支只支持「`__iter__` 返回内建容器/生成器」，返回自身时
+// 返回值停在 Class 上，被 `cannot iterate over ... in the code generator` 拒绝
+// （`io.StringIO` 这类标准形状）。
+//
+// 形状照 `gen_async.cpp` 的 `async for` 改同步版：每轮在 handler 保护区里调
+// `__next__`，StopIteration 视为正常结束（跳 orelse/end），其它异常原样重抛。
+//
+// **RC 陷阱（同 async 版）**：handler 区内产生的堆值不能先 push_temp ——
+// `pa_handler_leave` 会按 h->mark 清临时栈（rt_exc.c），必须等 HandlerLeave
+// 之后再登记所有权。
+void Lowerer::lower_for_iter_class(For& f, VReg it, TypePtr it_ty) {
+    const MethodInfo* ne = (it_ty && it_ty->cls) ? it_ty->cls->method("__next__") : nullptr;
+    if (!ne || ne->slot < 0 || ne->decorated ||
+        (ne->call_sig && (!ne->call_sig->pos.empty() || ne->call_sig->varargs ||
+                          ne->call_sig->kwargs))) {
+        err(f.iter->line, f.iter->col,
+            pa_format("cannot iterate over '{}': '__iter__' returned an object without a "
+                        "usable '__next__'",
+                        type_name(it_ty)));
+        return;
+    }
+    TypePtr et = ne->call_sig ? ne->call_sig->ret : nullptr;
+    if (!et) et = t_unknown();
+    // 循环变量有显式标注时以标注为准（与 lower_for_seq 同口径）。
+    TypePtr tt = tc_.type_of(f.target.get());
+    if (tt && tt->kind != TyKind::Unknown) et = tt;
+
+    // 生成器/协程帧里 vreg 不跨 yield：迭代器对象落帧槽。
+    int it_slot = -1;
+    if (st_->is_generator) {
+        it_slot = new_temp_slot(it_ty);
+        store_slot(it_slot, it);
+    }
+    auto it_val = [&]() { return it_slot >= 0 ? load_slot(it_slot, it_ty) : it; };
+
+    int hs_slot = new_temp_slot(t_int());
+    int next_try = new_block("for.iter.next");
+    int fetch = new_block("for.iter.fetch");
+    int land = new_block("for.iter.land");
+    int reraise_b = new_block("for.iter.reraise");
+    int body = new_block("for.iter.body");
+    int end = new_block("for.iter.end");
+    int orelse = f.orelse.empty() ? end : new_block("for.iter.else");
+    {
+        Inst j;
+        j.op = IrOp::Jump;
+        j.target = next_try;
+        emit(std::move(j));
+    }
+    switch_to(next_try);
+    VReg h = call_runtime(RtFn::HandlerPush, t_int(), {});
+    store_slot(hs_slot, h);
+    VReg sj = setjmp_handler(hs_slot);
+    {
+        Inst br;
+        br.op = IrOp::Branch;
+        br.a = sj;
+        br.target = land;
+        br.target2 = fetch;
+        emit(std::move(br));
+    }
+    FuncCtx::Cleanup cf;
+    cf.kind = FuncCtx::Cleanup::Kind::Handler;
+    cf.handler_slot = hs_slot;
+    cf.land = land;
+    st_->cleanups.push_back(cf);
+
+    switch_to(fetch);
+    Inst vc;
+    vc.op = IrOp::VCall;
+    vc.a = it_val();
+    vc.imm = ne->slot;
+    VReg ev = def(et, std::move(vc));
+    st_->cleanups.pop_back();
+    call_void(RtFn::HandlerLeave, {load_slot(hs_slot, t_int())});
+    // handler 已离开，现在才能把到手的堆值挂到临时栈（语句末释放）。
+    if (ir_is_heap(et)) push_temp(ev);
+    assign_to(*f.target, ev, et);
+    {
+        Inst j;
+        j.op = IrOp::Jump;
+        j.target = body;
+        emit(std::move(j));
+    }
+
+    switch_to(land);
+    call_void(RtFn::HandlerLeave, {load_slot(hs_slot, t_int())});
+    VReg m = call_runtime(RtFn::ExcMatches, t_bool(), {const_str("StopIteration")});
+    int stop_ok = new_block("for.iter.stop");
+    {
+        Inst br;
+        br.op = IrOp::Branch;
+        br.a = m;
+        br.target = stop_ok;
+        br.target2 = reraise_b;
+        emit(std::move(br));
+    }
+    switch_to(reraise_b);
+    call_void(RtFn::ExcReraise, {});
+    end_unreachable();
+    switch_to(stop_ok);
+    call_void(RtFn::ExcClear, {});
+    {
+        Inst j;
+        j.op = IrOp::Jump;
+        j.target = orelse;
+        emit(std::move(j));
+    }
+
+    switch_to(body);
+    st_->loops.push_back({end, next_try});
+    st_->loop_cleanup_depth.push_back(st_->cleanups.size());
+    stmts(f.body);
+    st_->loops.pop_back();
+    st_->loop_cleanup_depth.pop_back();
+    if (!terminated()) {
+        Inst j;
+        j.op = IrOp::Jump;
+        j.target = next_try;
+        emit(std::move(j));
+    }
+
+    switch_to(orelse);
+    if (!f.orelse.empty()) {
+        stmts(f.orelse);
+        if (!terminated()) {
+            Inst j;
+            j.op = IrOp::Jump;
+            j.target = end;
+            emit(std::move(j));
+        }
+    }
+    switch_to(end);
+}
 }  // namespace pyadamas

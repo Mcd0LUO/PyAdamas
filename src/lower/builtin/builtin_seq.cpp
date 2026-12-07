@@ -90,7 +90,30 @@ VReg Lowerer::lower_builtin_seq(const std::string& name, Call& c) {
             switch_to(ok);
             return line;
         }
-        if (!gt || gt->kind != TyKind::Generator) {
+        // 0.952：**用户类迭代器**（含 `__next__` 的类）—— 直接调它的 `__next__`，
+        // StopIteration 自然向外传播（与 CPython 一致）。
+        if (gt && gt->kind == TyKind::Class && gt->cls) {
+            const MethodInfo* ne = gt->cls->method("__next__");
+            if (!ne || ne->slot < 0 || ne->decorated ||
+                (ne->call_sig && (!ne->call_sig->pos.empty() || ne->call_sig->varargs ||
+                                  ne->call_sig->kwargs))) {
+                err(c.line, c.col,
+                    pa_format("next() requires a generator or a class with a usable "
+                                "'__next__', got '{}'",
+                                type_name(gt)));
+                return const_none();
+            }
+            TypePtr et = ne->call_sig ? ne->call_sig->ret : nullptr;
+            if (!et) et = t_unknown();
+            VReg obj = expr(*c.args[0]);
+            Inst vc;
+            vc.op = IrOp::VCall;
+            vc.a = obj;
+            vc.imm = ne->slot;
+            VReg v = def(et, std::move(vc));
+            if (ir_is_heap(et)) push_temp(v);
+            return v;
+        }        if (!gt || gt->kind != TyKind::Generator) {
             err(c.line, c.col, pa_format("next() requires a generator, got '{}'", type_name(gt)));
             return const_none();
         }

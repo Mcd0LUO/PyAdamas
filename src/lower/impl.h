@@ -611,6 +611,9 @@ void emit_rethrow_from_slots(int ts, int msgs);
     VReg truth_bool(VReg v, TypePtr ty);
     // `obj` 用于枚举成员：它的 str 是 `ClassName.member`（运行期取 name 字段）。
     VReg class_default_str(TypePtr ty, VReg obj = kNoReg);
+    // 0.952：用户类迭代器协议 —— `__iter__` 返回**自身**（或另一个含 `__next__`
+    // 的类）时，`for` 每轮调 `__next__`，用 handler 抓 StopIteration。
+    void lower_for_iter_class(For& f, VReg it, TypePtr it_ty);
     // 0.952：repr 的默认形态。枚举成员是 `<ClassName.member: value>`（CPython 口径），
     // 其它类是 `<ClassName object>`。
     VReg class_default_repr(TypePtr ty, VReg obj = kNoReg);

@@ -419,6 +419,13 @@ void Lowerer::lower_for_seq(For& f) {
         }
         seq = it;
         seq_ty = vreg_ty(it);
+        // 0.952：`__iter__` 返回**自身**（或另一个含 `__next__` 的类）= 经典迭代器
+        // 协议。每轮调 `__next__`，StopIteration 视为正常结束。
+        if (seq_ty && seq_ty->kind == TyKind::Class && seq_ty->cls &&
+            seq_ty->cls->method("__next__")) {
+            lower_for_iter_class(f, seq, seq_ty);
+            return;
+        }
     }
     if (seq_ty && seq_ty->kind == TyKind::Generator) {
         lower_for_gen(f, seq, seq_ty);
