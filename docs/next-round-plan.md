@@ -145,9 +145,35 @@ realistic 6 例合计 **−0.0%**（逐例 |Δ|≤0.3%）；asm 逐字节比对�
 
 | 项 | 现状 | 说明 |
 |---|---|---|
-| 类方法前向调用链 | N=800 约 **7 s**（仍 O(N²)）| 函数链已修好（65×，见 commit 898de4ab）；方法链在 `call_method` 同样按需检查反而更慢（已回退），根因需 profile `funcdef_impl` 内部 O(N) 的那一段 |
+| 类方法前向调用链 | N=800 约 **7 s**（仍 O(N²)）| **根因已用 callgrind 定位，修法实测 178×，但因前端基线掉 2 个文件而回退**；详见下方「D-补」 |
 | 异常抛出路径 | 10 万次抛+接 **0.28 s** vs CPython 0.06 s（4.7×）| 根因（libgcc 展开器占 71%）与方案 A（同帧直接跳 landing pad）已在 [exc-path-performance.md](exc-path-performance.md) 量化，只是没做 |
 | 链接成本 | `ld` 直链 2.9 MB `rt.o`，占 `build --rebuild` 的 0.09–0.19 s | 「编译快」这个卖点最容易被感知的地方 |
+
+**D-补：类方法前向链的精确根因（2026-12-08 callgrind 实测，下一轮从这里接）**
+
+`check_once` 调用次数 N=100/200/400 为 **101/201/401 = N+1**，`operator=` 为 100/200/400。
+`PYADAMAS_TYPE_STATS` 显示 rounds=1 是假象 —— 那条打印在 `while` 循环**之外**（`infer.cpp:46-49`）。
+
+两层原因：
+1. **主因**：方法调用点读的是 `MethodInfo::call_sig`（`call_method.cpp:88` 的 `check_args(m->call_sig, c)`），
+   而 `call_sig` 是 `sig` 的深拷贝，只在「类骨架注册」和「整类方法体查完之后」（`classdef.cpp:710` 的
+   `rebuild_call_sig`）刷新。于是 `m0` 调 `m1` 时读到的 `m1.call_sig->ret` 还是注册时的 null →
+   本轮只多解出 `mN` 一格，rounds = N+1。函数链没这问题（调用点用活的 `FuncInfo`）。
+2. **放大器**：`ClassInfo::own_method` 是**逆序线性扫描** `methods` 逐项比字符串（`types.h:582-588`），
+   每轮 O(N²) → 乘 N 轮 = N³（`method()` inclusive 占 28.3%）。
+
+修法（实测 N=800 从 7.05 s 降到 **0.04 s**，178×，仅 12–20 行）：
+- `ensure_body_checked` 补 `fn->outer` 解析（方法传的是 `call_sig`，`signature_defs_` 只登记 `sig`）——
+  这是上一轮「函数链修好、方法链没修好」的分界线；实测 160k 次调用全部空转（36 Ir/次）。
+- 查完（或已查过）后把活的 `sig->ret/ret_known` **回写到 `call_sig`**；不回写则 DFS 白查。
+- `classdef` 方法体循环加 `if (checked_bodies_.count(m.def)) continue;`（省 2×，防重复诊断）。
+- `ensure_body_checked` 必须把 `cur_` 设成**被调方自己的词法作用域**（嵌套函数用
+  `nested_recheck_parent_`，模块级/方法用 `module_`），否则被调体引用文件后面的模块级名字会误报
+  `undefined name`。
+
+**回退原因**：该改动让前端基线 default/old 掉 2 个文件（504→502、506→504），新错误是
+「更精确的推断暴露出的」：`asyncio/windows_events.py` 的 `'_OverlappedFuture' object is not awaitable` 等。
+按「宁可漏报，不可误杀」回退。下一轮先定位这 2 个文件的误杀点，再带「基线不降」的验收重做。
 
 **E. 其它**
 
