@@ -4,7 +4,7 @@
 
 ## 1. 现象
 
-`/src/luo-proj/excbench/pya/main.py`：10 万次「真的抛出并接住」。
+`<repo>/excbench/pya/main.py`：10 万次「真的抛出并接住」。
 
 | 机制 | 时间 |
 |---|---|
@@ -112,8 +112,8 @@ README 里已经写了这条建议；如果再没有 A/B 的实现，这至少�
 ## 4. 重测方法（照抄即可）
 
 ```bash
-cd /src/luo-proj/pyadamas
-./build/lead/pyadamas build -O2 -o /tmp/ex_pya -I /src/luo-proj/excbench/pya /src/luo-proj/excbench/pya/main.py
+cd <repo>
+./build/lead/pyadamas build -O2 -o /tmp/ex_pya -I <repo>/excbench/pya <repo>/excbench/pya/main.py
 for i in 1 2 3; do /usr/bin/time -f '%e s' /tmp/ex_pya; done
 perf record -e cycles:u -o /tmp/perf_ex.data /tmp/ex_pya && perf report -i /tmp/perf_ex.data --stdio | head -20
 ```

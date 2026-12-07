@@ -3502,7 +3502,7 @@
 
 > perf(async)：**就绪队列 pop 从 O(n) 改 O(1)** —— 协程基准 `1.61 s → 0.18 s`（8.9×）。
 >
-> 复现（`/src/luo-proj/coroutine/pya/main.py`）：20000 个任务 × 20 次 `await sleep(0)`。
+> 复现（`<repo>/coroutine/pya/main.py`）：20000 个任务 × 20 次 `await sleep(0)`。
 >
 > perf 定位：**85.4% 的时间在 `__memmove_evex_unaligned_erms`**。
 >

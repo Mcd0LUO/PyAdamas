@@ -601,7 +601,7 @@ $ PYADAMAS_CACHE_DIR=/tmp/a3-cache /tmp/pyadamas-base build -O2 --rebuild -o /tm
 $ /tmp/a3/v_b_only
 Traceback (most recent call last):
   File "/tmp/a3/v_b_only.py", line 5, in __pa_main
-  File "/src/luo-proj/pyadamas/stdlib/heapq.py", line 113, in nlargest
+  File "<repo>/stdlib/heapq.py", line 113, in nlargest
 pyadamas: uncaught TypeError: '<' not supported between instances of 'int' and 'object'
 
 # CPython: [185, 148, 111]

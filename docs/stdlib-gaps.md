@@ -200,7 +200,7 @@ $ PYADAMAS_TEST_JOBS=4 bash tests/run_tests.sh build/std build/std/pyadamas
 | `errno.py` | 20 个 POSIX 错误码常量 + `errorcode` 子集（dict[int,str]） | 20 个值 + EWOULDBLOCK==EAGAIN 全部一致 |
 | `stat.py` | 文件类型/权限位常量 + S_IS* 判定函数 | 15 个常量 + 5 个判定函数全部一致（S_IFMT 作为掩码常量，CPython 是函数） |
 | `shlex.py` | split/quote/join（posix 模式） | 15 组 split + 7 组 quote + join round-trip 全部 0 diff |
-| `getpass.py` | getuser() 读 USER/LOGNAME/USERNAME | 与 CPython 输出一致（本机 celestea） |
+| `getpass.py` | getuser() 读 USER/LOGNAME/USERNAME | 与 CPython 输出一致（取当前登录用户名） |
 | `platform.py` | system()/machine()/release()/python_version() | system/machine 固定 Linux/x86_64；release 读 `PYADAMAS_OS_RELEASE` 环境变量（无 os.uname 兜底）；python_version 是 PyAdamas 兼容版本号 |
 | `csv.py`（补全） | DictReader(f) 支持 str 文本；新增 DictWriterText(fieldnames) 内存版（writeheader/writerow/writerows/getvalue） | DWT 输出与 CPython csv.DictWriter + StringIO 逐字节一致 |
 | `struct.py`（对拍） | 验证现有 b/B/h/H/i/I/q/Q/f/d/s 与 < > ! 端序 | 12 组 pack hex 与 CPython 逐字节一致；s 解包返回 str（bytes/str 共用表示） |

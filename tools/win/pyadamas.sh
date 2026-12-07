@@ -14,7 +14,7 @@
 #   pyadamas.sh build x.py -o out
 #
 # Env overrides: PYADAMAS_WSL_DISTRO (Debian), PYADAMAS_IMAGE (pyadamas-env:gcc14),
-#                PYADAMAS_REPO (/home/lenovo/cpp/cpyadamas)
+#                PYADAMAS_REPO (仓库在当前系统上的绝对路径；未设时由脚本从自身位置推导)
 #
 # NOTE: keep this file pure ASCII, and keep it LF-terminated (a shebang
 # needs LF, CRLF breaks the interpreter path).
@@ -22,7 +22,7 @@
 set -euo pipefail
 
 IMAGE="${PYADAMAS_IMAGE:-pyadamas-env:gcc14}"
-REPO="${PYADAMAS_REPO:-/home/lenovo/cpp/cpyadamas}"
+REPO="${PYADAMAS_REPO:-$(cd "$(dirname "$0")/../.." && pwd)}"
 DISTRO="${PYADAMAS_WSL_DISTRO:-Debian}"
 REPO_CTR=/w
 WORK_CTR=/work

@@ -5699,7 +5699,7 @@ leaf 值（str/bytes/float 盒）× unknown 域 RC 不对称：0.321 leaf-str �
 
 ### 分支与集成建议
 
-- 分支 **typetag**，基于 8248c21；不推 master。主树 /src/luo-proj/pyadamas
+- 分支 **typetag**，基于 8248c21；不推 master。主树 `<repo>`
   与主树 build 未触碰；本 worktree 用独立 build。
 - 集成顺序建议：先合 0.323 之后的性能轮，再 rebase 本条；CHANGELOG 编号按
   实际落地顺序重排。合入前重跑：difftest → 247 → 普通+ASan 套件 → ASan
@@ -6917,7 +6917,7 @@ leaf 值（str/bytes/float 盒）× unknown 域 RC 不对称：0.321 leaf-str �
 - **根因（ASan 抓到第一现场）**：ASan 报 `SEGV on address 0xffffffffffffffe6`（= -26）在 `pa_rc_temp`。`u` 是 unknown 槽，被寄存器分配提升到 `%r12`，而帧记录登记的是栈槽 `48(%rsp)` —— 栈槽自序言清零后再没被写过，GC 读到 0 不标记，`u` 被回收，之后 `index.get` 从已释放列表取元素得到 -26。`PYADAMAS_GCSLOT_DEBUG` 实证：`s1 ty=unknown scan=1 reg=%r12`（该留内存却拿了寄存器）且与 `s3 ty=int` 撞同一个寄存器。
 - **三处修复**：① `build_slot_liveness` 候选表排除 unknown 槽（原来只排除堆槽 / 取过地址 / handler hazard）—— unknown 可能是堆指针，GC 要靠栈槽地址找根；② `gc_scan_slot_` 改在寄存器分配**之前**按静态类型算好，消除「先分配再登记」的循环依赖（槽一旦被提升就既不在栈槽也不在扫描清单里）；③ `can_fuse` 禁止融合被 GC 扫描的槽（融合会让栈槽从此不再更新）。
 - **顺带**：`driver_build.cpp` 的 `cc` 调用支持 `PYADAMAS_CC_FLAGS`，编译和链接共用。这个 bug 靠它才定位到 —— IR 层面完全看不出问题。
-验证：全量 205 ran ok；差分 188 用例 0 不一致；`/home/lenovo/wb_repro/` 的 7 个 GC 复现全部通过。
+验证：全量 205 ran ok；差分 188 用例 0 不一致；`<wb_repro>/` 的 7 个 GC 复现全部通过。
 
 ## [0.215] - 2026-11-16
 

@@ -29,8 +29,10 @@ parts = ['a', 'b c', 'd' + S + 'e', 'f' + D + 'g', '', 'h' + BSL + 'i']
 j = shlex.join(parts)
 print('shlex9', j, shlex.split(j))
 
-print('getuser', getpass.getuser())
-print('plat', platform.system(), platform.machine(), repr(platform.release()), platform.python_version())
+# 这两行刻意不打印**随机器变化**的值（当前用户名 / 内核版本），否则别人 clone 后
+# 套件里逐字节 diff 的 expect 必然对不上。只断言 API 能调用、返回值类型正常。
+print('getuser-ok', len(getpass.getuser()) > 0)
+print('plat-ok', platform.system() != '', platform.machine() != '', len(platform.python_version()) > 0)
 
 text = 'name,age,city' + chr(10) + 'alice,30,NY' + chr(10) + 'bob,25,' + chr(10)
 print('csvdr', csv.DictReader(text))
@@ -74,8 +76,8 @@ print('st10', hx(struct.pack('<i', -42)), hx(struct.pack('>i', -42)))
 # shlex7 '' abc 'a b'
 # shlex8 'it'"'"'s' ["it's"]
 # shlex9 a 'b c' 'd'"'"'e' 'f"g' '' 'h\i' ['a', 'b c', "d'e", 'f"g', '', 'h\\i']
-# getuser celestea
-# plat Linux x86_64 '' 3.12.0
+# getuser-ok True
+# plat-ok True True True
 # csvdr [{'name': 'alice', 'age': '30', 'city': 'NY'}, {'name': 'bob', 'age': '25', 'city': ''}]
 # csvdw 'name,age\r\nalice,30\r\nbob,25\r\nx,\r\n'
 # st1 fffffefffffffdffffffffffffff 14

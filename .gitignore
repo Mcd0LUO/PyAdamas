@@ -28,3 +28,25 @@ __pycache__/
 
 # 临时审计/草稿（不进版本库；文件留在本地）
 docs/tmp/
+
+# 本地参考源码树 / 工具链（体积大，各人路径不同；原只写在 .git/info/exclude，
+# 那份是本机配置不进仓库，别人 clone 后不继承 —— 一律 . 前缀，见 docs/testing.md）
+.ref_proj/
+.refproj/
+.vendor/
+.toolchain/
+
+# 其他构建/缓存目录（非默认 preset，本地实验用）
+build-*/
+cmake-build-*/
+
+# 覆盖率 / 性能剖析产物
+*.gcda
+*.gcno
+*.profraw
+*.profdata
+perf.data*
+
+# OS
+.DS_Store
+Thumbs.db

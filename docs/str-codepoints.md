@@ -847,7 +847,7 @@ S1 之后、S2 之前：`len("中文")==2` 但 `"中文"[0]` 仍是第一个字�
 
 ## 附录 A：可复现的盘点命令
 
-    cd /home/lenovo/cpp/cpy23
+    cd <参考实现 checkout>
     # 运行时字符串构造点
     grep -rn 'str_alloc(\|str_new(' runtime/*.c | wc -l          # 168
     # 降级器字符串常量点

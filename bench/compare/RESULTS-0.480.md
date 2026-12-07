@@ -4,7 +4,7 @@
 
 环境：Linux-7.0.0-38-generic-x86_64-with-glibc2.43，CPU 未识别；Python 3.14.4；go version go1.26.10 linux/amd64；g++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0。
 
-每种实现 跑 5 次取最小值；PyAdamas 用 `/src/luo-proj/pyadamas/build/lead/pyadamas` 编译（生成码 `-O2`，每次 `--rebuild` 强制真编译），Go 用默认优化，C++ 用 `g++ -O2`。编译时间不计入；多租户机器上单轮绝对值能差 2 倍，所以这里按轮取最小值再合并。
+每种实现 跑 5 次取最小值；PyAdamas 用 `build/lead/pyadamas` 编译（生成码 `-O2`，每次 `--rebuild` 强制真编译），Go 用默认优化，C++ 用 `g++ -O2`。编译时间不计入；多租户机器上单轮绝对值能差 2 倍，所以这里按轮取最小值再合并。
 
 **这里的 PyAdamas 是默认管线**：通用自动向量化（`src/backend/vect.cpp` + `backend/masked.cpp`）默认开，5/12 个基准命中（matmul -86.5%、spectral_norm -59.6%、sieve -51.9%、nbody -45.2%、mandelbrot -36.3%，口径见 `docs/vectorization-coverage.md`）。照着基准循环形状写死的特化 SIMD 模板（`PYADAMAS_SIMD`）已在 0.480 **整段删除** —— 它们对当前 IR 一次都没再匹配上。换句话说：这张表没有用靶子上的特化。
 

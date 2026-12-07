@@ -508,7 +508,7 @@ print(heapq.nlargest(3, b))
 $ /tmp/pyadamas-base run --rebuild e7_heapq.py
 Traceback (most recent call last):
   File "/tmp/a1/ev/e7_heapq.py", line 5, in __pa_main
-  File "/src/luo-proj/pyadamas/stdlib/heapq.py", line 113, in nlargest
+  File "<repo>/stdlib/heapq.py", line 113, in nlargest
 pyadamas: uncaught TypeError: '<' not supported between instances of 'int' and 'object'
 
 $ python3 e7_heapq.py

@@ -1,28 +1,38 @@
 #!/usr/bin/env bash
-# sync-server.sh —— 把当前 checkout 同步到开发服务器（旧机与本地 WSL 都慢，
-# 日常开发放到 110.42.51.202:/src/luo-proj/pyadamas）。
+# sync-server.sh —— 把当前 checkout 同步到一台远端开发机（rsync over ssh）。
 #
-# **为什么需要它**：服务器连不上 GitHub，同步只能走 rsync；而 rsync 必须
-# 排除构建产物 —— 本地 build/ 有 3GB，传上去既慢，又会让服务器直接用
-# **本地工具链**编出来的中间产物（本地 gcc 14 / 服务器 gcc 15），
-# 那是错的对象文件，链接出来的东西不可信。
+# **用途**：当主力机器与跑测试的机器不是同一台时，用它把源码同步过去。
+# rsync 必须排除构建产物 —— 本地 build/ 可能有好几 GB，传上去既慢，又会让远端
+# 直接用**本地工具链**编出来的中间产物（两台机器 gcc 版本不同），那是错的
+# 对象文件，链接出来的东西不可信。
 #
-# 用法：
-#   tools/sync-server.sh                 # 推送当前 checkout 到服务器（默认）
-#   tools/sync-server.sh --dry-run       # 只列出会传哪些文件，不实际传
-#   tools/sync-server.sh --pull          # 反向：把服务器上的改动拉回本地
-#   tools/sync-server.sh --build         # 推送后顺带在服务器上增量构建 + difftest
+# 用法（目标没有默认值，必须显式给 —— 仓库不内置任何人的服务器地址）：
+#   PYADAMAS_SYNC_TARGET=user@host:/path tools/sync-server.sh            # 推送到远端
+#   PYADAMAS_SYNC_TARGET=... tools/sync-server.sh --dry-run              # 只列出会传什么
+#   PYADAMAS_SYNC_TARGET=... tools/sync-server.sh --pull                 # 反向拉回本地
+#   PYADAMAS_SYNC_TARGET=... tools/sync-server.sh --build                # 推送后远端增量构建
 #
-# 目标可覆盖：
-#   PYADAMAS_SYNC_TARGET=user@host:/path  PYADAMAS_SYNC_KEY=~/.ssh/key
+# 可选环境变量：
+#   PYADAMAS_SYNC_TARGET  必填，user@host:/path
+#   PYADAMAS_SYNC_KEY     可选，ssh 私钥路径（默认交给 ssh-agent / ~/.ssh/config）
+#   PYADAMAS_SYNC_PORT    可选，ssh 端口
 set -u
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT" || exit 1
 
-TARGET=${PYADAMAS_SYNC_TARGET:-root@110.42.51.202:/src/luo-proj/pyadamas/}
-KEY=${PYADAMAS_SYNC_KEY:-$HOME/.ssh/id_ed25519_root_mc}
-SSH="ssh -i $KEY -o BatchMode=yes -o StrictHostKeyChecking=accept-new"
+TARGET=${PYADAMAS_SYNC_TARGET:-}
+if [ -z "$TARGET" ]; then
+    echo "error: PYADAMAS_SYNC_TARGET is not set" >&2
+    echo "       usage: PYADAMAS_SYNC_TARGET=user@host:/path $0 [--dry-run|--pull|--build]" >&2
+    exit 2
+fi
+# 私钥不内置任何人：显式给 PYADAMAS_SYNC_KEY，否则交给 ssh-agent / ~/.ssh/config。
+KEY=${PYADAMAS_SYNC_KEY:-}
+SSH_OPTS="-o BatchMode=yes -o StrictHostKeyChecking=accept-new"
+[ -n "$KEY" ] && SSH_OPTS="-i $KEY $SSH_OPTS"
+[ -n "${PYADAMAS_SYNC_PORT:-}" ] && SSH_OPTS="-p $PYADAMAS_SYNC_PORT $SSH_OPTS"
+SSH="ssh $SSH_OPTS"
 
 MODE=${1:-push}
 DRY=""

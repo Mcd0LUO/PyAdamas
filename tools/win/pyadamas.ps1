@@ -24,7 +24,7 @@
 # Windows, it has to run in WSL / the container.
 #
 # Env overrides: PYADAMAS_WSL_DISTRO (Debian), PYADAMAS_IMAGE (pyadamas-env:gcc14),
-#                PYADAMAS_REPO (/home/lenovo/cpp/cpyadamas)
+#                PYADAMAS_REPO (仓库在 WSL 里的绝对路径；未设时由脚本从自身位置推导)
 #
 # NOTE: keep this file pure ASCII. Windows PowerShell 5.1 reads .ps1 files
 # without a UTF-8 BOM as ANSI/GBK, so non-ASCII text would be mis-decoded.
@@ -40,7 +40,7 @@ $env:WSL_UTF8 = '1'
 
 $Distro  = if ($env:PYADAMAS_WSL_DISTRO) { $env:PYADAMAS_WSL_DISTRO } else { 'Debian' }
 $Image   = if ($env:PYADAMAS_IMAGE)       { $env:PYADAMAS_IMAGE }       else { 'pyadamas-env:gcc14' }
-$RepoWsl = if ($env:PYADAMAS_REPO)        { $env:PYADAMAS_REPO }        else { '/home/lenovo/cpp/cpyadamas' }
+$RepoWsl = if ($env:PYADAMAS_REPO)        { $env:PYADAMAS_REPO }        else { (wslpath -u (Split-Path -Parent (Split-Path -Parent $PSScriptRoot))).Trim() }
 $RepoCtr = '/w'
 $WorkCtr = '/work'
 

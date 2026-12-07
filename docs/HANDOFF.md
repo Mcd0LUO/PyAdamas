@@ -1,25 +1,27 @@
 # 接续 Handoff —— 0.470（2026-11-24 晚）
 
-> 2026-11-24 快照。仓库 `/src/luo-proj/pyadamas`，工作区干净。
+> 2026-11-24 快照。工作区干净。
 > 本轮交付：for 列表迭代免冗余边界检查、for 迭代源持有修复、入口模块私有标量
 > 全局跨调用提升；obj_dispatch 对 Codon **3.42× → 2.56×**。
 > 本文档覆盖状态、闸门、已交付、剩余任务与纪律；下次交接直接覆盖。
 
 ## 0. 会话形态与推送
 
-- 直接在服务器仓库根运行；日常用户是 **celestea**（uid 1003），构建/测试/基准都在本地跑。
-- **不要用 root 跑构建/测试**：会在 `build/lead/modcache`、`/tmp` 留下 root 属主文件，
-  celestea 之后会撞 `fs.protected_regular`（现象：`Permission denied` / `cannot write mod.s`），
-  看起来像编译失败。确需 root 操作后，把 `build/lead`、`build/gfix` chown 回 celestea。
-- push 走 root（GitHub 密钥在 /root/.ssh）：
+- 直接在仓库根运行；**用普通开发用户**（不是 root），构建/测试/基准都在本地跑。
+- **不要用 root 跑构建/测试**：会在 `build/<preset>/modcache`、`/tmp` 留下 root 属主文件，
+  之后普通用户会撞 `fs.protected_regular`（现象：`Permission denied` / `cannot write mod.s`），
+  看起来像编译失败。确需 root 操作后，把 `build/lead`、`build/gfix` chown 回开发用户。
+  （具体用户名与 uid 各机器不同，按自己的换。）
+- 推送：若当前用户没有 GitHub 凭据，可按自己的环境走 —— 例如以另一个持有凭据的用户
+  代理执行 `git push`，或用 `ssh-agent` / deploy key。**不要提交任何私钥或凭据**：
 
   ```bash
-  ssh -i /home/celestea/.ssh/id_ed25519_root_mc -o BatchMode=yes \
-    -o UserKnownHostsFile=/home/celestea/.ssh/known_hosts -o ConnectTimeout=8 root@127.0.0.1 \
-    'cd /src/luo-proj/pyadamas && git push origin master'
+  # 通用形态（按自己环境替换 user@host 与仓库路径；私钥交给 ssh-agent 或 ~/.ssh/config）
+  ssh user@host 'cd <repo-path> && git push origin master'
   ```
 
-- git 需 `-c safe.directory=/src/luo-proj/pyadamas`（celestea 全局已配）。
+- 若仓库属主与当前用户不同，git 会报 `dubious ownership`，用
+  `git -c safe.directory=<repo-path> ...` 显式放行（或 `git config --global --add safe.directory <repo-path>`）。
 
 ## 1. 环境与构建目录
 

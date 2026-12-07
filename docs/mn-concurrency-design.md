@@ -839,7 +839,7 @@ unjoined-vthread drain 语义），然后用 1000× 非隔离压测验证，再�
 **旧 bug 状态**：`BUG_XMOD_CALLBACK_RC` 未修（49–50ms，之前 37–39ms）；容器元素无标注调方法被契约检查挡住；
 numpy 端到端正常。
 
-复现：`cd /src/luo-proj/gochan/pya && pya build --rebuild -O3 -o /tmp/b3 b3_many_vthreads.py && PYADAMAS_VT_M=4 PYADAMAS_VT_ISOLATE=1 /tmp/b3`。
+复现：`cd <repo>/gochan/pya && pya build --rebuild -O3 -o /tmp/b3 b3_many_vthreads.py && PYADAMAS_VT_M=4 PYADAMAS_VT_ISOLATE=1 /tmp/b3`。
 ### P2 第 35 步进展（0.903）：M>1 全面默认无 GIL 落地
 
 **最后两个阻塞都修掉后，默认条件放开**：`PYADAMAS_VT_NO_GIL` 从「实验开关（隔离模式默认）」正式升级为
