@@ -132,6 +132,17 @@ realistic 6 例合计 **−0.0%**（逐例 |Δ|≤0.3%）；asm 逐字节比对�
 code generator` —— 说明**用户类的迭代协议在降级层没有实现**（只支持内建容器/range/
 生成器）。这是比补 stdlib 方法更深的一层，要动 for 循环的降级。
 
+### 用户类迭代协议 —— **方案 A 已落地（0.952，第 14 轮）**
+
+`for x in 含 __iter__ 返回 self + __next__ 的类` 已支持（`lower_for_iter_class`，照
+`gen_async.cpp` 的 async for 改同步版）。`next()` 也支持含 `__next__` 的类。
+`stdlib/io.py` 的 `StringIO` 已改回 CPython 正统形态（`iter(sio) is sio` 成立）。
+
+**仍未做的方案 B**：`list(obj)` / `{... for x in obj}` 走的是**另一套**降级入口
+（`call_list_adapt.cpp` 的 `value_as_list` + 各 builtin 的白名单，约 10 处），
+本轮未动。要做就照 `stmt_for.cpp` 的类分支先 `dunder_call(__iter__)` 再落到
+`value_as_list`。
+
 ### 用户类迭代协议（2026-12-08 第 5 轮调查结论）
 
 **前提订正**：`cannot iterate over 'X' (no usable __iter__)` 是**降级层**
