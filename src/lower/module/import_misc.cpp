@@ -508,6 +508,23 @@ VReg Lowerer::lower_functools(const std::string& member, Call& c) {
         TypePtr rt = tc_.type_of(&c);
         if (!rt) rt = t_unknown();
         VReg f = expr(*c.args[0]);
+        // 0.952（P0 崩溃）：**第二个实参必须是可迭代的内建容器**。
+        //
+        // 与 `zip()` 同一个洞：`seq_as_list` 对类实例落到 `value_as_list` 的
+        // `default: return x`（call_list_adapt.cpp:68-69），把类指针原样当 list
+        // 传给运行期的 `pa_func_reduce` —— 编译通过、运行期 SIGSEGV。
+        {
+            TypePtr xt = tc_.type_of(c.args[1].get());
+            if (!xt ||
+                (xt->kind != TyKind::List && xt->kind != TyKind::Tuple &&
+                 xt->kind != TyKind::Str && xt->kind != TyKind::Bytes &&
+                 xt->kind != TyKind::Dict && xt->kind != TyKind::Set &&
+                 xt->kind != TyKind::Range && xt->kind != TyKind::Generator)) {
+                err(c.args[1]->line, c.args[1]->col,
+                    pa_format("reduce() cannot iterate over '{}'", type_name(xt)));
+                return const_none();
+            }
+        }
         TypePtr elem = t_unknown();
         VReg xs = seq_as_list(c.args[1].get(), elem);
         // 回调的形参域决定折叠走哪套寄存器传参。只看结果域不够：
