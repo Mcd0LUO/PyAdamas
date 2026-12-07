@@ -116,6 +116,33 @@ checkall 会把 `PYADAMAS_TEST_JOBS=$JOBS` 注入两个子脚本，所以走 che
 `ctest --test-dir build/lead` 另跑 9 项：套件、-O0/-O1/-O2 档位、两进程并发缓存、pkg、pkg_sha256、progcache、`check --imports` 口径、GC 保守模式、traceback 行号。它们**不在 checkall 里**，改编译器/运行时后单独跑一次。清单与各脚本职责见 [development.md](development.md#测试)。
 
 ## 并发安全（多人同时跑时必读）
+## 基线对拍：别用不自包含的二进制（2026-12-07 踩坑记录）
+
+**问题**：编译器二进制里**硬编码了构建时的 `rt.o` 绝对路径**，链接生成程序时会去读它。
+所以一个二进制是不是「自包含的版本基线」，取决于那个路径指向谁的 `rt.o`：
+
+```bash
+strings <binary> | grep -E 'rt\.o$'     # 看它指向哪里
+```
+
+- **自包含**（可以当版本基线）：`build/<preset>/pyadamas` → 指向自己的 `build/<preset>/rt.o`。
+  例如 `build/dev`（0.924）、`build/gfix`（0.476）、`build/asan2`（0.558）、`build/release`。
+- **不自包含**（**不能**用来测运行期行为）：任何被复制出来的二进制，如果它的 `rt.o` 路径
+  仍指向某个活着的构建目录 —— 最典型的是 `/tmp/pyadamas-base`，它指向
+  `build/lead/rt.o`，也就是**当前工作区**的运行期。
+
+**后果**：`/tmp/pyadamas-base` 的**编译期**行为（IR 里生成 `cmp.eq` 还是 `pa_list_eq`、
+静态类型等）是可信的 0.950 快照；但**运行期**行为会随当前 `runtime/` 的改动漂移 ——
+用它对比「运行期返回值对不对」「会不会段错误」会得出反向结论。
+
+**正确姿势**：判运行期行为时，用 `build/dev`（0.924）、`build/gfix`（0.476）、
+`build/asan2`（0.558）这类自包含构建，或给旧版本单独开一个 worktree/build 目录。
+
+**这条坑的实际代价**：0.951 修 `dict`/`set` 相等时，曾据 `/tmp/pyadamas-base`（运行期已被
+当前 rt.o 替换）判成「基线一直 False」，实际是 **0.871↔0.924 之间的回归**——用自包含基线
+实测 0.476/0.558 都是 True。结论方向没变（都需要修），但「是不是回归」这个定性错了。
+
+## 并发安全（多人同时跑时必读）
 
 1. difftest 必须独占：它写共享的编译器模块缓存（`build/<preset>/modcache`），两个 difftest 并发会互相污染、出假 timeout。checkall.sh 已内置 `flock /tmp/pyadamas-difftest.lock`，不需要手动加。
    0.471 起脚本自身也兜了一层：首轮 DIFF/BUILDFAIL 的用例会单路复跑一次（20s → 90s 超时），复跑一致的记为「抖动」单独列出、不算失败；任一侧编不过则直接报 BUILDFAIL（旧版两侧都编不过会被判成一致，即「假绿」）。

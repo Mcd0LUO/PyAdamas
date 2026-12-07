@@ -1323,7 +1323,10 @@ if (lc != rc) return kNoReg;   // 退回指针比较
 
 于是裸 `dict` 变量（`dict[unknown]`）与具体字面量比较恒为 False：
 `def g(d: dict): d['k']='v'` + `x: dict = {}` + `g(x)` + `x == {'k':'v'}` → **False**
-（CPython True，基线 0.950 同样 False）。修法与 list 分支完全一致：一边全 `'x'` 时
+（CPython True）。**这是 0.871↔0.924 之间的回归，不是一直如此** —— 用自包含基线实测：
+0.476（`build/gfix`）True、0.558（`build/asan2`）True、**0.924（`build/dev`）False**、
+0.951 修复后 True。同一形状的 `x == ['fin']`（裸 list）也一样：0.476/0.558 True、
+0.924 False、修复后 True。修法与 list 分支完全一致：一边全 `'x'` 时
 两边都降级成 `'x'`（**只降级、不升级**），其余冲突仍 `kNoReg`。
 
 **缺陷 2（段错误）**：`chain_dict_eq` / `chain_set_eq` 查表时用 **b 的 `key_kind`**
