@@ -364,6 +364,30 @@ TypePtr TypeChecker::call_attr(Attribute& a, Call& c) {
                             return mk_list(mk_tuple(std::move(elems)));
                         }
                     }
+                    // 0.952：**copy.copy / copy.deepcopy 按实参静态类型特化返回类型**。
+                    //
+                    // 原来返回 `Any`，于是 `b = copy.copy([1,2,3]); b.append(4)` 走
+                    // 动态方法分派，而那条车道只认用户类实例（内建容器整条没实现，
+                    // 因为 tuple/list、set/dict、bytes/str 运行期共用 RC kind，分不清
+                    // 就会静默错值 —— 见 docs/next-round-plan.md §2.7）。
+                    //
+                    // copy 的语义本身是「按类型分派」：list→`xs[:]`（元素类型不变）、
+                    // dict→`d.copy()`、set→`set(s)`、其余原值返回。实参静态类型已知时
+                    // 运行期必然走对应分支，返回类型等于实参类型是正确的。
+                    // 只特化值语义容器/标量；Class/Struct/Unknown/空 仍返回 Any。
+                    if (mod->name == "copy" && !c.args.empty() &&
+                        (a.attr == "copy" || a.attr == "deepcopy")) {
+                        TypePtr r = check_args(mt->fn, c);
+                        TypePtr at = type_of(c.args[0].get());
+                        if (at && !is_unknown(at) &&
+                            (at->kind == TyKind::List || at->kind == TyKind::Dict ||
+                             at->kind == TyKind::Set || at->kind == TyKind::Tuple ||
+                             at->kind == TyKind::Str || at->kind == TyKind::Bytes ||
+                             is_int_kind(at->kind) || at->kind == TyKind::Bool ||
+                             at->kind == TyKind::Float))
+                            return at;
+                        return r;
+                    }
                     return check_args(mt->fn, c);
                 }
                 for (auto& arg : c.args) expr(*arg);
