@@ -195,6 +195,19 @@ TypePtr TypeChecker::check_args(const FuncInfoPtr& fn, Call& c) {
             // float 混用——调用点对 float 实参装箱（AnyFromF64），callee
             // 按 unknown 动态分派。这是 argparse.add_argument(default=...)
             // 这类异构 API 的前提。
+            // EXPERIMENT(BARE_CONTAINER_HOLE)：含洞容器在 ann_unknown 早退**之前**填洞。
+            // 0.951 的 same_degradable_shell 已保证多态退化保结构，此处只在
+            // 「洞确实被填满」时接管，并把形参标记成调用点推断。
+            if (!foreign && p.ty && p.ty->kind != TyKind::Unknown &&
+                ty_contains_hole(p.ty, 0) && ty && ty->kind != TyKind::Unknown) {
+                fill_holes_recursive(p.ty, ty, 0);
+                if (!ty_contains_hole(p.ty, 0)) {
+                    p.inferred = true;
+                    fn->sig_dirty = true;
+                    sync();
+                    return;
+                }
+            }
             if (p.ann_unknown && !p.inferred) return;
             if (is_default && ty && ty->kind == TyKind::None) {
                 if (p.ty && p.ty->kind == TyKind::Float) mixed_float();

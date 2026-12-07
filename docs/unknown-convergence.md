@@ -966,3 +966,83 @@ Func / 标量）退裸 unknown。
   ```
   另一个同族既有缺陷：`unknown` 形参先接容器再接标量（`h({'a': 1})` 后 `h(7)` 且函数体用
   `len(x)`）在**基线上同样段错误**，与本修复无关。
+
+## 10. 裸容器形参的洞填充：0.951 之后可以安全接管了（2026-12-07）
+
+> 本节记录 §9 判负的修法在 0.951 之后**重新可用**。
+> 判负原因不是修法本身错，而是它依赖的多态退化当时会丢容器结构（§9.9）。
+> 0.951 的 `same_degradable_shell` 补上了这个前提，于是同一条修法变得安全。
+
+### 10.1 改动
+
+`src/typecheck/call.cpp`：在 `if (p.ann_unknown && !p.inferred) return;` **之前**插入
+「含洞容器优先填洞」，且只在**洞确实被填满**时接管（置 `p.inferred = true` 后 return）：
+
+```cpp
+if (!foreign && p.ty && p.ty->kind != TyKind::Unknown &&
+    ty_contains_hole(p.ty, 0) && ty && ty->kind != TyKind::Unknown) {
+    fill_holes_recursive(p.ty, ty, 0);
+    if (!ty_contains_hole(p.ty, 0)) {   // 洞真被填满才接管
+        p.inferred = true;
+        fn->sig_dirty = true;
+        sync();
+        return;
+    }
+}
+```
+
+实参本身仍是洞（`list[unknown]`）或容器种类对不上时什么都不做，保持原有语义。
+
+### 10.2 为什么这次安全（与 §9.9 的判负版本的区别）
+
+| 场景 | §9.9 判负版本 | 0.951 + 本修复 |
+|---|---|---|
+| 单类型 `def f(xs: list)` + `f(list[int])` | `func(list[int])` ✅ | `func(list[int])` ✅ |
+| 多类型 `f(list[int])` + `f(list[str])` | `func(unknown)` + **codegen 报错** | `func(list[unknown])` ✅ 保结构 |
+| 多类型 `f(list[int])` + `f(int)` | 静默错值 / 段错误 | 退裸 `unknown` ✅ |
+| `206_list_store_kind.py` | **段错误** | `ran ok` ✅ |
+
+### 10.3 收益（实测）
+
+**新增用例 `tests/run/bare_list_hole_filled.py`**（已进 quick 闸门）：
+
+```python
+def ordered(xs: list) -> list:      # 裸 list 标注
+    return sorted(xs)
+
+zeros: list[int] = [0, 3, 1, 2]
+print(ordered(zeros))
+```
+
+| | 0.951 | 修复后 | CPython |
+|---|---|---|---|
+| 输出 | ❌ `TypeError: '<' not supported between instances of 'int' and 'object'` | ✅ `[0, 1, 2, 3]` | `[0, 1, 2, 3]` |
+
+### 10.4 套件的两个长期既有失败被治好
+
+全量套件从 **642 通过 / 7 失败** 变成 **644 通过 / 5 失败**：
+
+| 用例 | 0.951 | 修复后 |
+|---|---|---|
+| `487_append_list_rc.py` | OUTPUT DIFF | **ran ok** |
+| `488_cmp_bool_vec.py` | OUTPUT DIFF | **ran ok** |
+
+剩余 5 个既有失败不变：361/363/364（tarfile 组）、503（async_cancel）、521（stdlib_c BUILDFAIL）。
+它们的成因与本修复无关（分别是 tarfile 的 stdlib 缺口、async 取消、`sorted(key=cmp_to_key)`）。
+
+### 10.5 闸门（2026-12-07）
+
+| 闸门 | 结果 |
+|---|---|
+| `checkall --quick --jobs 8` | **全 PASS**（suite 201-0、difftest 139-0）|
+| 全量套件 | **644 通过 / 5 失败**（487/488 被治好）|
+| 全量 difftest | **586 / 1**（521 既有 BUILDFAIL，与 0.951 相同）|
+| 前端基线 | **626/626、505/626、507/626、173/626**（与 0.951 逐项相同）|
+| ASan 单例 | 无报告 |
+
+### 10.6 仍然没修
+
+- **跨模块**（heapq 的 `nlargest`/`nsmallest`/`merge`）：本修复带 `!foreign` 守卫，
+  导入签名走不到。洞在 `.pya` 线上仍是 `u8(0)`，见 `docs/module-hole-abi.md` 的方案 (a)。
+- **`merge` 的 vararg 位置**：`call.cpp` 的 vararg 分支只做 `assignable`，从不填洞
+  （§9 的既有记录，本修复未触碰）。

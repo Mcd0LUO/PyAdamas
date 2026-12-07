@@ -11,7 +11,9 @@
 
 ## [0.951] - 2026-12-07
 
-> **修多态退化丢容器结构：未标注形参被 `list[int]` / `list[str]` 两个调用点推断后，
+> **修多态退化丢容器结构 + 裸容器形参洞填充（两件配套的事：前者补上后者的安全前提）。**
+>
+> **① 多态退化保结构**：未标注形参被 `list[int]` / `list[str]` 两个调用点推断后，
 > 原来退化成裸 `unknown`，降级层认不出它是容器 —— `sorted(items)` 直接
 > `error: sorted() cannot iterate over 'unknown'`，普通写法编译不过。改为「外壳一致时保结构」
 > （`list[unknown]`），外壳不一致时仍退裸 `unknown`；`p.multi` 短路补同一判据。**
@@ -30,9 +32,17 @@
 > `func(unknown) -> list[unknown]` → `func(list[unknown]) -> list[unknown]`，运行从编译失败
 > 变成 `[1, 2, 3]` / `['a', 'b', 'c']`（与 CPython 3.14.4 逐字节一致）。
 >
+> **② 裸容器形参的洞填充**：`def f(xs: list)` 的形参洞原来被 `p.ann_unknown` 早退吞掉，
+> 签名停在 `func(list[unknown])` —— 标注裸 `list` 比完全不标注还差。②在早退**之前**
+> 按调用点实参填洞，只在「洞真被填满」时接管（置 `p.inferred`）。①的 `same_degradable_shell`
+> 保证多类型退化保结构，所以②不再重现 §9.9 的判负（静默错值 / 段错误）。
+> 收益：`tests/run/bare_list_hole_filled.py` 的 `sorted(xs)` 从
+> `TypeError: '<' not supported...` 变成 `[0, 1, 2, 3]`（与 CPython 一致）。
+>
 > 闸门（2026-12-07，最终代码）：`checkall --quick --jobs 8` 全 PASS（suite 201-0、difftest 139-0）；
-> 全量套件 **642 通过 / 7 个既有失败**（361/363/364/487/488/503/521，与 0.950 逐字一致，
-> +1 是新增锚点）；全量 difftest **586 / 1**（521 既有 BUILDFAIL）；前端基线
+> 全量套件 **644 通过 / 5 个既有失败**（361/363/364/503/521）—— **②治好了两个长期既有失败
+> `487_append_list_rc.py` 与 `488_cmp_bool_vec.py`**（0.951 之前是 642/7）；
+> 全量 difftest **586 / 1**（521 既有 BUILDFAIL）；前端基线
 > **626/626、505/626、507/626、173/626**（逐项与 0.950 相同）；ASan 单例无报告。
 >
 > 同步文档：`docs/unknown-convergence.md` 新增 §9（根因定位：裸容器标注被 `ann_unknown` 早退
