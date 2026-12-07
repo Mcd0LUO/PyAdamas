@@ -300,7 +300,7 @@ def write_markdown(path, rows, args):
             "| `%s` | %d | %.1f ms | %.1f ms | %.1f ms | %.1f ms | %.2f× | %.2f× | %s |"
             % (r["name"], r["n"], t["cpython"] * 1e3, t["pyadamas"] * 1e3,
                t["go"] * 1e3, t["cpp"] * 1e3, r["speedup"]["pyadamas"],
-               min(t["go"], t["cpp"]) / max(t["pyadamas"], 1e-9),
+               max(t["pyadamas"], 1e-9) / max(min(t["go"], t["cpp"]), 1e-9),
                "是" if r.get("output_same") else "**否**")
         )
     timed = [r for r in rows if "times" in r]
