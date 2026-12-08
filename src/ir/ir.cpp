@@ -472,6 +472,14 @@ static bool unknown_only_in_containers(const TypePtr& t, int depth) {
  * 不含这些特性的模块可以安全关闭 —— bench_rc_gen 正是这种，省 22ms。
  *
  * 保守起见这里只放行**明确安全**的特征组合，任何一项可疑都返回 false。 */
+static bool type_mentions_unknown(const TypePtr& t) {
+    if (!t) return false;
+    if (t->kind == TyKind::Unknown) return true;
+    for (const auto& sub : t->sub)
+        if (type_mentions_unknown(sub)) return true;
+    return false;
+}
+
 bool ir_module_can_skip_index_maint(const IRModule& m) {
     // 生成器 / 协程：运行时用 unknown 保守 retain 帧值，依赖索引。
     if (!m.generators.empty()) return false;
@@ -489,6 +497,17 @@ bool ir_module_can_skip_index_maint(const IRModule& m) {
     // 依赖索引的判定（表现为字符串被多包一层引号）。只放行纯内置类型的模块。
     if (m.funcs.size() > 1) return false;
     if (!m.imports.empty()) return false;
+    /* 0.954：函数内出现含 unknown 的类型也不许关索引。
+       含 unknown 值的内联 dict/list 在 readonly 时不会进 RC 索引，
+       而运行期探针只查索引 → 活对象被判成整数（第 179 轮 json 动态序列化
+       实测；同类已第 4 次：readonly 叶子/内联元组/静态字面量/含 unknown 容器）。 */
+    for (const auto& uf : m.funcs) {
+        if (!uf) continue;
+        for (const auto& t : uf->vreg_ty)
+            if (type_mentions_unknown(t)) return false;
+        for (const auto& t : uf->slot_ty)
+            if (type_mentions_unknown(t)) return false;
+    }
     for (const auto& g : m.globals) {
         if (!g.ty) continue;
         switch (g.ty->kind) {
