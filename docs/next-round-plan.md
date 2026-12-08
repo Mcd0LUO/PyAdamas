@@ -646,3 +646,33 @@ if (is_exception_name(n.id))
 - 迭代器对象（一次解决 `next(iter(x))`、`iter(x)` 复用、`zip` 泛化的一半）
 - 或者转向性能/内存/编译速度（当前运行期已比 CPython 快 5-40×，编译 3854 行 0.04s）
 
+
+**2026-12-08 第 41 轮：带关键字的方法调用扫描 —— 4 个缺口（未修）**
+
+本轮尝试实现「迭代器对象」时评估后放弃：`iter()` 现在返回实参本身（identity），
+若改成真迭代器对象，`for x in iter(lst)` 的语义会变（会去迭代 `[src, 0]` 这个二元 list），
+需要同时改 `for` / `list()` / `next()` / `enumerate` / `zip` / `sorted` / `sum` 等全部消费点。
+**剩余预算不足，未动**。下次做需要一次连续作业。
+
+改为扫描「带关键字的方法调用」，找到 4 个缺口（全部是**编译期报错**，不是静默错值）：
+
+```python
+xs.sort(reverse=True)        # error: list.sort() key=/reverse= are not supported yet
+xs.sort(key=lambda v: -v)    # 同上
+sorted(xs, key=abs)          # error: sorted() 'key' does not support the builtin 'abs'
+min(xs, default=0)           # error: min() does not take keyword arguments here
+max([], default=-1)          # 同上
+```
+
+**下轮修法提示**：
+- `list.sort(key=, reverse=)`：`sorted()` 里的 key 排序机制（`builtin_seq.cpp:246` 起）
+  已经很完整，`list.sort` 可以复用「先 sorted 再写回」的思路，但要找到写回列表内容
+  的运行期入口（`ListClear` + `ListExtend`，或新加一个 `ListAssign`）。
+- `sorted(key=abs)`：`key_is_len` 的特判分支（`builtin_seq.cpp:271/355`）是可镜像的模板——
+  找到 `IrOp::Un` 的求负/取绝对值操作数枚举后，加一个 `key_is_abs` 分支即可。
+- `min/max(default=)`：语义是「空序列时返回 default」，降级里加一个长度分支即可。
+
+其余扫到的形态全部通过：`sort()`、`sorted(key=lambda)`、`sorted(reverse=)`、
+`min/max` 位置参数、`dict.pop(k, d)` / `setdefault` / `get(k)`、`str.split(sep, n)` /
+`replace(old, new, n)` / `count` / `find(start)` / `center(w, fill)`、`range` 全套。
+
