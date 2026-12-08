@@ -89,3 +89,15 @@ if (__builtin_expect(pa_weak_hook != NULL, 0)) pa_weak_hook(h);
    等 Python API 稳定后再拆 `rt_weakref.c`。
 4. 语义验证顺序不变：C 层自检（目标释放 → ref.target=0）→ RtFn → typecheck/降级 →
    `stdlib/weakref.py` 桩 → 三态测试 → **全量 ASan**。
+
+**2026-12-08 第 129 轮：weakref 第 2 步的全量 ASan 验证（通过）**
+
+上轮（`ebdbabda`）改动了 RC 释放路径（`pa_weak_hook` 插入点）并新增了 RC kind
+`PYADAMAS_RC_WEAKREF`，按 AGENTS.md §3 必须跑全量 ASan：
+
+```
+PYADAMAS_TEST_ASAN=1 PYADAMAS_TEST_JOBS=8 bash tests/run_tests.sh build/gfix build/lead/pyadamas
+# rc=0, 727 ran ok, 无 AddressSanitizer 报错
+```
+
+结论：weakref 旁表核心（第 2 步）**ASan 干净**，可继续做 RtFn 接线（第 3 步）。
