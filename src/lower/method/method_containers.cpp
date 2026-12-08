@@ -25,7 +25,7 @@ VReg Lowerer::lower_method_dict(Attribute& at, Call& c, VReg recv, TypePtr recv_
         def = coerce(def, tc_.type_of(c.args[1].get()), vt);
         return call_runtime(RtFn::DictGetOr, vt, {recv, key, def});
     }
-    if (!c.keywords.empty()) {
+    if (!c.keywords.empty() && at.attr != "update") {
         err(c.line, c.col,
             pa_format("dict.{}() does not take keyword arguments", at.attr));
         return const_none();
@@ -62,19 +62,32 @@ VReg Lowerer::lower_method_dict(Attribute& at, Call& c, VReg recv, TypePtr recv_
         return v;
     }
     if (at.attr == "update") {
-        if (c.args.empty()) return const_none();
-        if (c.args.size() != 1) {
-            err(c.line, c.col, "dict.update() takes at most one argument");
+        // 0.952：支持 `d.update(a=1, b=2)` 的关键字形式（原来只收一个位置参数）。
+        if (c.args.size() > 1) {
+            err(c.line, c.col, "dict.update() takes at most one positional argument");
             return const_none();
         }
-        VReg other = expr(*c.args[0]);
-        TypePtr ot = tc_.type_of(c.args[0].get());
-        if (!ot || (ot->kind != TyKind::Dict && ot->kind != TyKind::Unknown)) {
-            err(c.args[0]->line, c.args[0]->col,
-                "dict.update() expects a dict argument");
-            return const_none();
+        if (!c.args.empty()) {
+            VReg other = expr(*c.args[0]);
+            TypePtr ot = tc_.type_of(c.args[0].get());
+            if (!ot || (ot->kind != TyKind::Dict && ot->kind != TyKind::Unknown)) {
+                err(c.args[0]->line, c.args[0]->col,
+                    "dict.update() expects a dict argument");
+                return const_none();
+            }
+            call_void(RtFn::DictUpdate, {recv, other});
         }
-        call_void(RtFn::DictUpdate, {recv, other});
+        // 关键字形式：逐个 DictSet（所有权与字面量同口径）。
+        for (auto& kw : c.keywords) {
+            int ko = own_kind(kt);
+            int vo = own_kind(vt);
+            VReg k = const_str(kw.arg);
+            if (!move_fresh(k, kt)) retain_elem(k, ko);
+            VReg v = expr(*kw.value);
+            v = coerce(v, tc_.type_of(kw.value.get()), vt);
+            if (!move_fresh(v, vt)) retain_elem(v, vo);
+            call_void(RtFn::DictSet, {recv, k, v});
+        }
         return const_none();
     }
     if (at.attr == "pop") {
