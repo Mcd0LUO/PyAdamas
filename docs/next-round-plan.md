@@ -1258,3 +1258,57 @@ _   = call.rt pa_rc_dec(%o)
    实现要点：`lower_minmax`（`src/lower/aggregate.cpp:9`）与 `method_containers.cpp:502`；
    `sort(key=)` 需要「键表 + ListSortedBy」后再把结果写回原 list（找/加 `pa_list_clear`）。
 
+
+**2026-12-08 第 92 轮：用户反馈四项的现状（含精确复现与结论）**
+
+## ① 漏 return 检查 —— 已修复（提交 `a4c062db`）
+
+恢复检查并按「宁可漏报不误杀」收窄：整函数跳过 **生成器 / try / match / for**，
+跳过桩函数体（docstring/pass/...），其余只认 `return`/`raise`/`if-else` 全分支/
+`while <常量真值>` 无 break/with。
+
+- 复现用例正确报错；新增反例 `tests/strict/missing_return.py`；
+- 全量套件 **712 / 0**、前端基线 **626/502/504/171**（与加检查前完全一致）。
+
+## ② 未标注 deque 装字符串泄漏 —— 未复现（待用户给精确脚本）
+
+本机对 5 种形态实测（编译产物峰值 RSS，`/usr/bin/time -f '%M'`）：
+
+| 形态 | 未标注 | `deque[str]` |
+|---|---|---|
+| 200k 次 `append("x" * 10)`（每次新串） | 22.3 MB | 22.3 MB |
+| 100k 次 `append("x" * 200)` | 31.6 MB | 31.6 MB |
+| 200k 次 append 同一字符串对象 | 3.9 MB | 3.9 MB |
+| 200k 次 append + `popleft` 限长 16 | **1.6 MB** | — |
+| 经 unknown 形参的函数里 append | 22.4 MB | — |
+
+**结论**：本机所有形态下「标注 vs 未标注」内存一致，且限长队列只有 1.6 MB——
+与反馈的「40.7 MB vs 1.6 MB」对不上。最可能：反馈里的 40.7 MB 是把**编译器进程**
+（`pyadamas run` 的峰值约 22 MB + 目标进程）算进去了。需要用户给出精确脚本与
+测量命令再定位。
+
+## ③ list.sort(key=) —— 基础形态已支持，**绑定方法形态仍有 check/build 落差**
+
+已支持（第 85 轮）：`xs.sort(key=lambda v: -v)`、`key=len`、`key=abs`、`reverse=True`、
+别名可见性。
+
+**仍不支持**：`xs.sort(key=str.lower)` —— `check` 通过，`build` 报
+`sorted() 'key' must be a function taking one argument`（正是反馈说的落差）。
+根因：`Lowerer::build_sort_keys` 只特判了内建 `len`/`abs`，`str.lower` 这类
+**绑定方法**没有对应分支。另外错误消息里硬编码了 `sorted()`，从 `list.sort` 调用时
+会误报来源。
+下轮施工：在 `build_sort_keys` 里对 `TyKind::BoundMethod`（或 `str.xxx` 这种
+未绑定方法）加一条「按元素类型选 StrOp 生成键」的分支。
+
+## ④ logging —— 三处缺口（stdlib/logging.py 已存在）
+
+| 表达式 | 现状 |
+|---|---|
+| `logging.info("hi %s", 1)` | `function '<imported>' takes 1 positional argument but 2 were given` |
+| `logger.info("v=%s", 2)` | 同上 |
+| `logging.basicConfig(filename="/tmp/x.log")` | `'<imported>' got an unexpected keyword argument 'filename'` |
+
+施工点：`stdlib/logging.py` 的 `info/debug/warning/error` 是单参签名，要改成
+`(msg, *args)` + `%` 延迟格式化（CPython 语义：仅当该级别启用时才格式化）；
+`basicConfig` 要接受 `filename`/`filemode` 并接 FileHandler。
+
