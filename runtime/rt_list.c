@@ -1529,6 +1529,28 @@ static int cmp_sort_by_idx(const void* pa, const void* pb) {
     return c ? c : sort_word_cmp(ia, ib);
 }
 
+/* 0.954：min/max(key=f) —— 复用 sorted_by 的比较器（键已由编译器物化），
+   取排序后首/尾元素。O(n log n) 但正确性优先；比较语义（big/str/float/unknown/\
+   用户 __lt__ 族校验）与 sorted(key=) 完全一致。 */
+int64_t pa_minmax_by_keys(PyAdamasList* seq, PyAdamasList* keys, int64_t kind,
+                          PyAdamasStr* desc, int64_t want_max) {
+    if (seq->len == 0) {
+        pa_raise_c("ValueError", want_max ? "max() arg is an empty sequence"
+                                           : "min() arg is an empty sequence");
+    }
+    PyAdamasList* l = pa_list_sorted_by(seq, keys, kind, desc);
+    if (!l) return 0;  /* pa_raise_c 不返回 */
+    if (l->len == 0) {
+        pa_rc_dec(l);
+        pa_raise_c("ValueError", want_max ? "max() arg is an empty sequence"
+                                           : "min() arg is an empty sequence");
+    }
+    int64_t v = l->data[want_max ? l->len - 1 : 0];
+    pa_rc_inc_unknown(v);
+    pa_rc_dec(l);
+    return v;
+}
+
 PyAdamasList* pa_list_sorted_by(PyAdamasList* src, PyAdamasList* keys, int64_t kind,
                                 PyAdamasStr* desc) {
     int64_t n = src->len;

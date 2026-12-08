@@ -764,5 +764,6 @@ enum class RtFn : uint16_t {
     JsonDumpsAny,          // (value, indent) -> str*  动态 JSON 序列化
     AnyAsList,             // (value) -> list*  任意 iterable 物化
     ZipStar,               // (list*) -> list*  zip(*rows)
+    MinMaxByKeys,          // (seq, keys, kind, desc, want_max) -> value  min/max(key=)
 };
 #include "ir/rtfn_names.h"

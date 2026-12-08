@@ -3147,3 +3147,30 @@ int64_t pa_minmax_by_keys(PyAdamasList* seq, PyAdamasList* keys, int64_t kind,
 
 用 sorted_by 是 O(n log n)；若要 O(n)，需要在 `rt_list.c` 里暴露比较器（`g_sort_*` 已存在，
 可写同口径的单遍 `uk_cmp` 封装），属第二阶段优化。
+
+**2026-12-08 第 198 轮：min/max(key=) 实现尝试 —— 运行期崩溃，回退降级**
+
+## 已完成（保留）
+
+- 运行期 `pa_minmax_by_keys(seq, keys, kind, desc, want_max)`：空表抛 ValueError，
+  否则 `pa_list_sorted_by` 后取首/尾并保留引用；
+- rtfn `MinMaxByKeys`（i5）+ 编组（修正了首次误放 i4 组的问题）；
+- 运行期 C 级可调用，构建通过。
+
+## 降级尝试（已回退）
+
+`lower_minmax` 增加 key 路径：`value_as_list` 物化 → `build_sort_keys` → 调 helper。
+结果：普通 `min` 正常，**key 路径 SIGSEGV**；gdb 确认调用链
+`pa_minmax_by_keys → pa_list_sorted_by` 崩溃在 sorted_by 内部。
+
+## 怀疑点（下轮先验证）
+
+1. `build_sort_keys` 产出的 keys 列表与 `pa_list_sorted_by` 的 `kind/desc` 编组假设不匹配
+   （sorted 路径里 x 来自 `seq_as_list` 而非 `value_as_list`，两者对 elem_kind 的处理可能不同）；
+2. keys 列表是否需要额外 pin/retain（sorted 路径里 keys 由调用方持有到运行时调用结束）；
+3. 最简单的验证：先写「sorted(key=len) 正常 + 同样调用序列的 C 自检」，对比 helper 入参。
+
+## 建议
+
+下轮先用 C 级自检（复用 PYADAMAS_RT_SELFTEST 机制）直接构造 seq/keys 调 helper，
+确认运行期签名/编组正确后，再回头调降级层的 keys 构造方式。

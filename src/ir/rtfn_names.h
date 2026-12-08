@@ -774,6 +774,7 @@ inline const char* rt_name(RtFn f) {
         case RtFn::JsonDumpsAny: return "pa_json_dumps_any";
         case RtFn::AnyAsList: return "pa_any_as_list";
         case RtFn::ZipStar: return "pa_zip_star";
+        case RtFn::MinMaxByKeys: return "pa_minmax_by_keys";
     }
     return "?";
 }

@@ -1830,6 +1830,8 @@ int64_t chain_list_eq(PyAdamasList* a, PyAdamasList* b, const uint8_t* chain, in
 int64_t chain_dict_eq(PyAdamasDict* a, PyAdamasDict* b, const uint8_t* chain, int64_t len,
                       int64_t depth);
 int64_t pa_list_contains(PyAdamasList* l, int64_t v, int64_t kind);
+int64_t pa_minmax_by_keys(PyAdamasList* seq, PyAdamasList* keys, int64_t kind,
+                          PyAdamasStr* desc, int64_t want_max);
 PyAdamasList* pa_list_sorted_by(PyAdamasList* src, PyAdamasList* keys, int64_t kind,
                                 PyAdamasStr* desc);
 void pa_list_sort_by_inplace(PyAdamasList* dst, PyAdamasList* keys, int64_t kind,
