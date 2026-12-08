@@ -1,0 +1,75 @@
+# weakref 最小切片施工图（0.953 候选）
+
+> 目标：让 `import weakref` 与 `weakref.ref` 的核心语义可用——**目标对象被回收后，ref 自动变 None**。
+> 不做：`WeakValueDictionary`/`WeakSet`/`finalize`/`WeakMethod`（第二阶段）。
+
+## 1. 现状
+
+- `import weakref` 直接失败（模块不存在，见 `docs/stdlib-gaps.md`）；
+- RC 头（`PyAdamasRc`，32 字节）：`next/prev/rc/size/kind/marked/pad/young_idx`；
+- 释放路径：`pa_rc_dec` → `pa_rc_dec_slow` → `trigger_free(kind)` / `rc_unlink`；
+- 第三方对象（int/str/list/dict/set/tuple/类实例）全部走这条路径。
+
+## 2. 设计（旁表，不改 RC 头布局）
+
+**为什么用旁表而不是加字段**：RC 头已 32 字节、`pad` 只有 16 位且被 per-M/共享标记占满；
+加字段会改所有分配点与缓存行，风险/成本远大于收益。
+
+```c
+// runtime/rt_weakref.c（新文件）
+typedef struct PaWeakNode {
+    void* target;          // 被观察对象（RC 头指针 h，即 payload-32）
+    PyAdamasWeakRef* ref;  // 弱引用对象（自己的 RC 对象）
+    PaWeakNode* next;      // 同目标链
+} PaWeakNode;
+
+// 旁表：目标指针 -> 节点链。开放寻址 + 墓碑，与 rc_index 同套路；
+// 目标销毁时无需按地址查找自己的 bucket（记在节点里）。
+static PaWeakNode** wr_tab;   // 或按页位图分桶（目标都 16 对齐）
+```
+
+**关键点：不存目标指针反查，而是把节点挂在目标的释放路径上。**
+用一个全局 `pa_weak_hook`（函数指针）在 `rc_unlink` 之前被调用：
+
+```c
+// rt_core.c 的释放路径（pa_rc_dec_slow 里 rc==0 分支）插入：
+if (__builtin_expect(pa_weak_hook != NULL, 0)) pa_weak_hook(h);
+```
+
+`pa_weak_hook` 由第一次创建 weakref 时安装（`pa_weak_enable()`），这样**没有 weakref 的程序
+零开销**（一次可预测的全局判空）。
+
+## 3. 语义映射
+
+| Python | 实现 |
+|---|---|
+| `weakref.ref(obj)` | 分配 `PyAdamasWeakRef`（RC 对象，kind 新增 `PYADAMAS_RC_WEAKREF`），挂节点 |
+| `r()` | 节点有效则返回目标（`pa_rc_inc`），否则 None |
+| `r() is None` | 目标释放时 hook 把 `ref->target = NULL` |
+| `del r` / r 出作用域 | ref 的 dtor 从旁表摘节点（O(1)，节点自带 prev 指针） |
+| `weakref.ref(int)` | 经典 CPython 也拒（不可弱引用类型）→ `TypeError` |
+
+## 4. 施工顺序（每步可独立验证）
+
+1. `runtime/rt_weakref.c` + 旁表 + `PYADAMAS_RC_WEAKREF` kind + hook 插入点；
+   - 验证：C 单测（不暴露 Python API）——目标释放后节点标记失效；
+2. RtFn 四件套（`WeakNew`/`WeakGet`）+ `pa_weak_hook` 安装；
+3. typecheck/降级：`weakref.ref` 是一个内建类，`W = weakref.ref`；`r()` 调用；
+   - 简化：返回值静态类型 `unknown`，调用 `r()` 时若 `r` 的类型是 WeakRef 则发 `WeakGet`；
+4. `stdlib/weakref.py` 桩（`ref = _native.ref`）；
+5. 测试：`r() is not None` → `del obj; r() is None`、多重 ref、ref 先死后目标再死。
+
+## 5. 已知坑（必须覆盖）
+
+- **ref 自身先死**：dtor 必须从旁表摘链，否则 hook 会写已释放的 ref（UAF）；
+- **hook 期间 gc 清扫**：目标销毁可能发生在 GC 扫码阶段，此时不能分配 ——
+  旁表查找只在已分配节点里遍历，不 malloc；
+- **循环引用**：目标成环时 RC 不归零，weakref 不会提前变 None（CPython 也如此，不是 bug）；
+- **ASan**：改的是 RC 释放路径 → 按 AGENTS.md §3 必须跑全量 ASan 套件；
+- **win64**：hook 是普通 C 函数，无 ABI 问题（与第 117 轮的内联调用不同）。
+
+## 6. 与 threading 的关系
+
+两者独立。`threading` 的前置是「RC/GC 原子化 + 每 M 堆 + GIL 或每线程堆模型」，
+成本远高于 weakref；建议先做 weakref（旁表 + hook，不改布局），再做 threading 最小切片
+（仅 `Lock`，并明确标注「只保证互斥」）。
