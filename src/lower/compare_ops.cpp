@@ -41,6 +41,50 @@ VReg Lowerer::lower_cmp_single(VReg l, TypePtr lt, VReg r, TypePtr rt, CmpOp op,
         // Eq/Ne，字符串和容器会走按值比较（pa_str_eq 解引用右操作数），
         // 而 None 就是 0，`x is None` 当场段错误。
         if (op == CmpOp::Is || op == CmpOp::IsNot) {
+        // 0.952（None/0 分家·静态折叠）：静态类型**确定不是 None** 时，
+        // `x is None` 恒 False、`x is not None` 恒 True。
+        //
+        // 原来一律编译成「机器字与 0 比较」，于是 `n = 0; n is None` 得到 True——
+        // 静态 int 的 0 与 None 同形。实测受影响：`p.wait() is None` 把正常退出
+        // 误判成还在跑、任何 `if some_int is None` 的防御分支都会被误触发。
+        //
+        // 只在**确定**非 None 时折叠（union 全成员非 None、非 Optional、非 unknown），
+        // 所以 `int | None`（如 dict.get）不受影响，仍走运行期判定。
+        {
+            auto definitely_not_none = [](const TypePtr& t) -> bool {
+                if (!t) return false;
+                if (t->kind == TyKind::None || t->kind == TyKind::Unknown ||
+                    t->kind == TyKind::Optional)
+                    return false;
+                if (is_union_ty(t)) return false;
+                // 收窄到**数值域与 bool**：None 与 0 同形的冲突只发生在这些类型上。
+                // 字符串/容器不折叠——它们的 None 走运行期 tag 判定，且 stdlib 里
+                // 有「缺失返回空串而非 None」的既有偏差（os.getenv 等），折叠会
+                // 把那些偏差变成可观察的行为变化。
+                switch (t->kind) {
+                    case TyKind::Bool:
+                    case TyKind::Int:
+                    case TyKind::I8:
+                    case TyKind::I16:
+                    case TyKind::I32:
+                    case TyKind::U8:
+                    case TyKind::U16:
+                    case TyKind::U32:
+                    case TyKind::U64:
+                    case TyKind::Float:
+                        return true;
+                    default:
+                        return false;
+                }
+            };
+            // 只在**另一侧是 None** 时折叠；`a is b`（两个都非 None）不能折叠。
+            const bool l_none = lt && lt->kind == TyKind::None;
+            const bool r_none = rt && rt->kind == TyKind::None;
+            if (r_none && lt && definitely_not_none(lt))
+                return const_bool(op == CmpOp::IsNot);
+            if (l_none && rt && definitely_not_none(rt))
+                return const_bool(op == CmpOp::IsNot);
+        }
             // 0.935（int-tag）：object 域的 None 是 0xFFFA 立即数，`x is None`
             // 必须走运行期判定（0 / 立即数 / JSONNULL 盒都算 None）。
             if (nanbox_imm_ && ((lt && lt->kind == TyKind::None) ||
