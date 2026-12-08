@@ -1383,3 +1383,45 @@ call_void(RtFn::DictSet, {recv, v, const_int(0)});
 也可先试「`set()` 空构造时把 key_own 从 2 改成 1」——因为 `add` 的 retain_elem 已经
 按值的实际堆性处理，key_own=1 会让销毁侧走 `pa_rc_dec` 而不是 `rc_dec_unknown`。
 
+
+**2026-12-08 第 96 轮：set 泄漏缩小到「未标注的模块级 set + 堆元素 + 重赋值」**
+
+上轮矩阵怀疑范围很宽，本轮用「局部 vs 全局」判别把范围收窄到一句话：
+
+| 形态（20 万次）| 峰值 RSS |
+|---|---|
+| **函数内**局部 `s = set(); s.add("x"*50)` | 1,632 KB ✓ |
+| **模块级** `s = set(); s = set(); s.add("x"*50)` | 30,036 KB ✗ |
+| 模块级但 `s: set[str]`（标注）| 1,620 KB ✓ |
+| 模块级但 `add(i)`（非堆元素）| 1,576 KB ✓ |
+| 模块级 str 全局重赋值 `s = "x"*50` | 1,612 KB ✓ |
+| 模块级 list 全局重赋值 | 1,592 KB ✓ |
+| 模块级 dict 全局重赋值 | 1,620 KB ✓ |
+
+**结论**：泄漏只发生在「**模块级** + **未标注 set** + **堆元素** + **重赋值**」这一个组合。
+函数内同代码完全正常；标注成 `set[str]` 也正常；str/list/dict 的全局重赋值都正常。
+
+泄漏量随字符串长度线性增长（`"x"*10` → 20 MB，`"x"*1000` → 214 MB），说明**整个旧
+set 连同它的键都没被释放**（不是多 retain 一次那么简单）。
+
+IR 对比：标注与未标注两条路径生成的指令序列**完全一致**（`str_repeat` → `rc_temp` →
+`rc_inc` → `dict_set` → `rc_cleanup`），唯一差别是 `pa_dict_new` 的参数：
+
+| | key_kind | key_own | val_own |
+|---|---|---|---|
+| 未标注 `set()` | 3 | **2** | 0 |
+| `set[str]` | 1 | **1** | 0 |
+
+## 下轮唯一入口
+
+模块级全局赋值对**旧值**的释放路径：查 `store_global` / `fixup_early_releases` 对
+`set[unknown]` 类型的处理，对比 `dict[unknown,unknown]`（后者正常）——两者都走
+`ir_is_heap == true`，差异可能在 `own_kind` 或 global 槽的 owned 标记上。
+用最小复现：
+
+```python
+s = set()
+for i in range(200000):
+    s = set()
+    s.add("x" * 50)
+```
