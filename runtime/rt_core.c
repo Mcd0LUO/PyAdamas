@@ -2062,7 +2062,9 @@ void pa_register_literals(void** objs, int64_t n) {
     for (int64_t i = 0; i < n; ++i) {
         if (!objs[i]) continue;
         PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)objs[i] - 1;
-        if (!rc_index_has(h)) rc_index_put(h);
+        if (rc_index_has(h)) continue;
+        if (rc_index_readonly) rc_index_put_leaf(h);
+        else rc_index_put(h);
     }
 }
 
@@ -3309,7 +3311,12 @@ static void static_str_init(PyAdamasStaticStr* e, const char* p, int64_t n, int6
     memcpy(e->c, p, (size_t)n);
     e->c[n] = '\0';
     e->s.data = e->c;
-    if (!rc_index_off) rc_index_put(&e->h);
+    if (!rc_index_off) {
+        /* readonly 模式下容器索引不维护，但静态串必须可被 unknown 探针识别
+           （否则 str/int 混判——如 str.translate 把替换值当整数编码）。 */
+        if (rc_index_readonly) rc_index_put_leaf(&e->h);
+        else rc_index_put(&e->h);
+    }
 }
 
 static void static_strs_init(void) {

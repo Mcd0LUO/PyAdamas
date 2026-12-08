@@ -1891,6 +1891,58 @@ int64_t pa_str_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_
             free(buf);
             return (int64_t)str_seal(out);
         }
+        case 38: { /* translate(table)：按码点查表替换/删除（表 dict[int, str|None|int]） */
+            PyAdamasDict* table = (PyAdamasDict*)(uintptr_t)a0;
+            if (!table) { pa_rc_inc(s); return (int64_t)(uintptr_t)s; }
+            int64_t cap = s->len + 16;
+            char* buf = (char*)malloc((size_t)cap);
+            if (!buf) panic_c("translate: out of memory");
+            int64_t o = 0;
+            int64_t off = 0;
+            while (off < s->len) {
+                int n = 0;
+                uint32_t cp = str_cp_at(s, off, &n);
+                if (pa_dict_contains(table, (int64_t)cp)) {
+                    int64_t v = pa_dict_get(table, (int64_t)cp);
+                    if (v == 0) { off += n; continue; }  /* None → 删除 */
+                    if (pa_unknown_is_heap(v)) {
+                        int64_t pv = v;
+                        if (pa_nanbox_is_ptr(pv)) pv = pa_nanbox_untag_ptr(pv);
+                        PyAdamasStr* rs = (PyAdamasStr*)(uintptr_t)pv;
+                        while (o + rs->len + 1 > cap) {
+                            cap *= 2;
+                            buf = (char*)realloc(buf, (size_t)cap);
+                            if (!buf) panic_c("translate: out of memory");
+                        }
+                        memcpy(buf + o, rs->data, (size_t)rs->len);
+                        o += rs->len;
+                    } else {
+                        char eb[8];
+                        int en = str_cp_encode((uint32_t)v, eb);
+                        while (o + en + 1 > cap) {
+                            cap *= 2;
+                            buf = (char*)realloc(buf, (size_t)cap);
+                            if (!buf) panic_c("translate: out of memory");
+                        }
+                        memcpy(buf + o, eb, (size_t)en);
+                        o += en;
+                    }
+                } else {
+                    while (o + n + 1 > cap) {
+                        cap *= 2;
+                        buf = (char*)realloc(buf, (size_t)cap);
+                        if (!buf) panic_c("translate: out of memory");
+                    }
+                    memcpy(buf + o, s->data + off, (size_t)n);
+                    o += n;
+                }
+                off += n;
+            }
+            PyAdamasStr* out = str_alloc_raw(o);
+            if (o) memcpy((char*)out->data, buf, (size_t)o);
+            free(buf);
+            return (int64_t)str_seal(out);
+        }
         case 23:   /* isdigit */
         case 24:   /* isalpha */
         case 25:   /* isspace */

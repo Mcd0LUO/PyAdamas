@@ -178,6 +178,17 @@ VReg Lowerer::lower_method_str(Attribute& at, Call& c, VReg recv) {
         VReg tabsz = need_int(0, 8);
         return emit_op(StrOp::ExpandTabs, t_str(), tabsz, kNoReg, kNoReg);
     }
+    if (at.attr == "translate") {
+        if (!arg_count(1, 1)) return const_none();
+        TypePtr tt = tc_.type_of(c.args[0].get());
+        if (tt && tt->kind != TyKind::Dict && tt->kind != TyKind::Unknown) {
+            err(c.args[0]->line, c.args[0]->col,
+                "str.translate() expects a dict table");
+            return const_none();
+        }
+        VReg tbl = expr(*c.args[0]);
+        return emit_op(StrOp::Translate, t_str(), tbl, kNoReg, kNoReg);
+    }
     if (at.attr == "zfill") {
         if (!arg_count(1, 1)) return const_none();
         VReg width = need_int(0, 0);

@@ -71,6 +71,7 @@ enum class StrOp : int64_t {
     RIndex,   // 0.573：rfind + 找不到就抛 ValueError
     SwapCase, // 0.952：大小写互换（只处理 ASCII，多字节原样，与 capitalize 同口径）
     ExpandTabs, // 0.952：制表符展开（列号按码点，tabsize<=0 时删除）
+    Translate,  // 0.952：按码点查表替换删（表：dict[int, str|None|int]）
 };
 
 enum class IrOp : uint8_t {
