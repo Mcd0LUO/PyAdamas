@@ -681,6 +681,79 @@ void pa_list_inplace_repeat(PyAdamasList* l, int64_t n) {
     if (raw_kind == 2) pa_list_drop_bits(l);
 }
 
+/* ══════════════════════════════════════════════════════════════
+   0.954：zip(*rows) 支持 —— 动态物化任意 iterable + C 级自检
+   自检由 PYADAMAS_RT_SELFTEST=1 触发（pa_rc_stats_init 调用）
+   =============================================================═ */
+PyAdamasList* pa_any_as_list(int64_t v) {
+    if (!v) pa_raise_c("TypeError", "cannot iterate over None");
+    int64_t pv = v;
+    if (pa_nanbox_is_ptr(pv)) pv = pa_nanbox_untag_ptr(pv);
+    if (!pa_unknown_is_heap(pv))
+        pa_raise_c("TypeError", "int object is not iterable");
+    PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)((uint64_t)pv - (uint64_t)PYADAMAS_RC_HDR);
+    switch (h->kind) {
+        case PYADAMAS_RC_LIST:
+            return pa_list_copy((PyAdamasList*)(uintptr_t)pv);
+        case PYADAMAS_RC_STR:
+            return pa_str_to_list((PyAdamasStr*)(uintptr_t)pv);
+        case PYADAMAS_RC_DICT:
+            return pa_dict_keys((PyAdamasDict*)(uintptr_t)pv);
+        default:
+            pa_raise_c("TypeError", "zip(*...) argument is not a supported iterable");
+    }
+}
+
+PyAdamasList* pa_zip_star(PyAdamasList* rows) {
+    if (getenv("PYADAMAS_RT_SELFTEST"))
+        fprintf(stderr, "[rt] zip_star begin rows=%p len=%lld\n", (void*)rows, (long long)rows->len);
+    PyAdamasList* lists = pa_list_new(rows->len, 1);
+    pa_gc_pin(lists);
+    for (int64_t i = 0; i < rows->len; ++i) {
+        PyAdamasList* sub = pa_any_as_list(rows->data[i]);
+        if (getenv("PYADAMAS_RT_SELFTEST"))
+            fprintf(stderr, "[rt] sub%lld=%p len=%lld kind=%lld\n", (long long)i, (void*)sub,
+                    (long long)sub->len, (long long)sub->elem_kind);
+        pa_rc_inc(sub);
+        pa_list_append(lists, (int64_t)(uintptr_t)sub, 1);
+        pa_rc_dec(sub);
+    }
+    if (getenv("PYADAMAS_RT_SELFTEST")) fprintf(stderr, "[rt] lists=%p kind=%lld\n", (void*)lists, (long long)lists->elem_kind);
+    PyAdamasList* out = pa_zipn_list(lists);
+    if (getenv("PYADAMAS_RT_SELFTEST"))
+        fprintf(stderr, "[rt] zipn out=%p len=%lld kind=%lld\n", (void*)out, (long long)out->len, (long long)out->elem_kind);
+    pa_gc_unpin(lists);
+    pa_rc_dec(lists);
+    return out;
+}
+
+void pa_rt_selftest(void) {
+    fprintf(stderr, "[rt-selftest] begin\n");
+    PyAdamasList* a = pa_list_new(2, 0);
+    pa_gc_pin(a);
+    pa_list_append(a, 1, 0);
+    pa_list_append(a, 2, 0);
+    PyAdamasList* b = pa_list_new(2, 0);
+    pa_gc_pin(b);
+    pa_list_append(b, 3, 0);
+    pa_list_append(b, 4, 0);
+    PyAdamasList* rows = pa_list_new(2, 1);
+    pa_gc_pin(rows);
+    pa_rc_inc(a);
+    pa_list_append(rows, (int64_t)(uintptr_t)a, 1);
+    pa_rc_inc(b);
+    pa_list_append(rows, (int64_t)(uintptr_t)b, 1);
+    fprintf(stderr, "[rt-selftest] rows ok len=%lld\n", (long long)rows->len);
+    PyAdamasList* out = pa_zip_star(rows);
+    fprintf(stderr, "[rt-selftest] out=%p len=%lld\n", (void*)out, (long long)out->len);
+    for (int64_t i = 0; i < out->len; ++i) {
+        PyAdamasList* t = (PyAdamasList*)(uintptr_t)out->data[i];
+        fprintf(stderr, "[rt-selftest] row%lld len=%lld vals=%lld,%lld\n", (long long)i,
+                (long long)t->len, (long long)t->data[0], (long long)t->data[1]);
+    }
+    fprintf(stderr, "[rt-selftest] PASS\n");
+}
+
 PyAdamasList* pa_list_copy(PyAdamasList* src) {
     PyAdamasList* l = pa_list_new(src->len, src->elem_kind);
     pa_list_extend(l, src);

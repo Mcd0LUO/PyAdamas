@@ -1576,6 +1576,9 @@ void pa_rc_dec_heap_batch(int64_t* vals, int64_t n);
 int64_t* list_buf_grow(PyAdamasList* l, int64_t ncap);
 /* elem_kind 见 rt_internal.h 顶部：0/1/2/3/4。4 = 全 float（非堆 double）。 */
 PyAdamasList* pa_list_new(int64_t cap, int64_t elem_kind);
+PyAdamasList* pa_any_as_list(int64_t v);
+PyAdamasList* pa_zip_star(PyAdamasList* rows);
+void pa_rt_selftest(void);
 /* 定长元组构造（元素个数 <= 4）。elem_kind == 0 时用 untracked 分配：
    元组不可变且元素全非堆 -> 不可能成环 -> 不必进 GC 堆链。 */
 PyAdamasList* pa_tuple_new_filled(int64_t n, int64_t elem_kind, int64_t a, int64_t b,

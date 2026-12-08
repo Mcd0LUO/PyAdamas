@@ -3874,6 +3874,7 @@ void pa_gc_init(void** roots, int64_t n_roots, void* stack_top) {
 /* 入口调用：按环境变量打开 RC/GC 统计。统计关闭时热路径只有一个
    可预测的全局分支。 */
 void pa_rc_stats_init(void) {
+    if (getenv("PYADAMAS_RT_SELFTEST")) pa_rt_selftest();
     if (getenv("PYADAMAS_WEAKREF_SELFTEST")) pa_weakref_selftest();
     if (!getenv("PYADAMAS_RC_STATS")) return;
     rc_stats_on = 1;

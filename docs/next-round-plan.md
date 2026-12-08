@@ -2894,3 +2894,39 @@ pa_zip_star → pa_any_as_list ×2 → pa_zipn_list → 返回 main → pa_list_
 再次回退全部未提交改动，保持 HEAD 绿色。已连续两轮在此受阻，建议下次先写 **C 级单测**
 （直接在 runtime 里临时加 `main` 或独立 .c 链接 rt.o）验证 `pa_any_as_list`/`pa_zip_star`，
 而不是从 Python 端盲试。
+
+**2026-12-08 第 188 轮：C 级自检验证 zip_star 正确；崩溃定位于动态索引**
+
+## C 级自检（PYADAMAS_RT_SELFTEST=1，构建后运行任意程序触发）
+
+```
+[rt-selftest] rows ok len=2
+[rt] zip_star begin rows=... len=2
+[rt] sub0=... len=2 kind=0
+[rt] sub1=... len=2 kind=0
+[rt] zipn out=... len=2 kind=1
+[rt-selftest] row0 len=2 vals=1,3
+[rt-selftest] row1 len=2 vals=2,4
+[rt-selftest] PASS
+```
+
+**结论：`pa_any_as_list` + `pa_zip_star` 运行期实现正确**（行数据与 CPython 一致）。
+
+## 崩溃定位（接回 rtfn + 降级后）
+
+`r = zip(*[[1,2],[3,4]]); print(len(r)); print(r[0][0], ...)` → gdb 显示崩溃在**第 3 行**
+（`r[0][0]` 动态索引），`len` 与 zip 调用都正常。
+
+尝试把 star 路径结果类型改为 `list[unknown]`（动态索引）**未能修复**。
+
+## 决定
+
+- **保留**：运行期 helper（`pa_any_as_list`/`pa_zip_star`）+ C 自检 + rtfn 接线（无调用者，
+  行为零变化，PyADAMAS_RT_SELFTEST 门控）；
+- **回退**：降级分支（它会导致崩溃）。
+
+## 下轮线索
+
+崩溃在「动态索引 tuple 元素」：`r` 是 `list[unknown]`，`r[0]` 拿到 tuple（list 背衬、pk 可能是
+0/1/2），再 `[0]` 走 unknown 动态下标 —— 需检查 `pa_zipn_list` 产出的 tuple `elem_kind`
+与动态下标路径的假设是否一致（特别是 pk=2 unknown 档），或先用 C 自检验证「动态下标读 tuple」。

@@ -762,5 +762,7 @@ enum class RtFn : uint16_t {
     WeakNew,               // (payload) -> ref*  weakref.ref(obj)
     WeakGet,               // (ref*) -> payload|0  弱引用读取
     JsonDumpsAny,          // (value, indent) -> str*  动态 JSON 序列化
+    AnyAsList,             // (value) -> list*  任意 iterable 物化
+    ZipStar,               // (list*) -> list*  zip(*rows)
 };
 #include "ir/rtfn_names.h"

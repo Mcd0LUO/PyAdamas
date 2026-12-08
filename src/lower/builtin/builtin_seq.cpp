@@ -367,6 +367,17 @@ VReg Lowerer::lower_builtin_seq(const std::string& name, Call& c) {
     }
 
     if (name == "zip") {
+        /* 0.954：zip(*rows) —— 单 Starred 实参走动态物化（逐元素 pa_any_as_list → pa_zipn_list）。
+           星号展开后的参数个数编译期未知，无法走静态多参路径。 */
+        if (c.args.size() == 1 && c.args[0]->kind == ExprKind::Starred) {
+            Expr& inner = *static_cast<Starred&>(*c.args[0]).value;
+            VReg outer = expr(inner);
+            /* 星号展开后元素个数/类型未知：结果按 list[unknown] 标注，索引走动态路径。 */
+            TypePtr ty = mk_list(t_unknown());
+            VReg out = call_runtime(RtFn::ZipStar, ty, {outer});
+            push_temp(out);
+            return out;
+        }
         if (c.args.size() < 2) {
             err(c.line, c.col, "zip() expects at least two iterables");
             return const_none();

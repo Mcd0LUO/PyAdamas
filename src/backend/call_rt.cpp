@@ -11,6 +11,10 @@ namespace pyadamas {
 
 void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
     switch (fn) {
+        case RtFn::AnyAsList:        // (value) -> list*
+        case RtFn::ZipStar:          // (list*) -> list*
+            gen_rt_i1(in);
+            break;
         case RtFn::EhLand:
             // landing pad 入口：展开包装指针由 personality 放进 %rax（GR0），
             // 不占普通实参位；直接搬到第一个整型实参寄存器。
