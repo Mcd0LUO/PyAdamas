@@ -2223,3 +2223,33 @@ ld -r rc 0 merged 15576
 
 技术路径**已验证可行**（切分/重命名/并行汇编/合并全链条跑通），剩余是正确性细节
 与接入 driver 的工程化，预估再 1–2 轮。
+
+**2026-12-08 第 159 轮：并行 as —— 最终链接暴露关键缺失（标签需 .globl）**
+
+把 PoC 合并对象与运行期对象链接：
+
+```
+cc -o split_bin merged.o build/lead/rt.o -lm -ldl
+# warning: relocation against `paL$str2' in read-only section `.text'
+# undefined reference to `paL$decslow_4'
+# undefined reference to `paL$decdone_5'
+```
+
+## 根因
+
+GNU as 里**未声明 `.globl` 的标签是对象内局部符号**，不能跨 `.o` 引用。第 158 轮只做了
+`.Lxxx → paL$xxx` 的**文本重命名**，没有把它们提升为全局符号 —— 所以块间跳转在链接期
+变成 undefined reference。
+
+## 修法（下一轮第一步）
+
+重命名时同时为每个标签输出一行 `.globl paL$xxx`（或把标签本身改成唯一全局名并在
+文件头统一 `.globl` 列表）。之后：
+
+1. 重新做 4 块并行汇编 + `ld -r`；
+2. 与 `rt.o` 链接 → 跑 `01_basics` 并与正常构建逐字节对比；
+3. 行为一致后再补 CFI/size 细节与加速比测量。
+
+## 进展评估
+
+整条链只剩这一个阻塞点（标签可见性），修复后即可进入行为验证。
