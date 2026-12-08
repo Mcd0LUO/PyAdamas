@@ -574,6 +574,25 @@ PyAdamasStr* pa_json_dumps(int64_t v, PyAdamasStr* desc, int64_t indent,
     return out;
 }
 
+/* 0.954：**动态 JSON 序列化**（任意值）——用于混合类型容器，例如
+   `json.dumps({"a": 1, "b": "x"})` / `json.dumps([1, "a", None])`。
+   静态路径（带类型描述符）在编译期就知道布局；这条路径按运行期实际种类递归。
+   复用现有的 jb_any_value（json.stringify 已在用，0.936）。 */
+PyAdamasStr* pa_json_dumps_any(int64_t v, int64_t indent) {
+    if (indent != J_INDENT_NONE && indent > 65536)
+        pa_raise_c("ValueError", "json: indent too large");
+    JBuf b = {0};
+    b.indent = indent;
+    b.item_sep = indent == J_INDENT_NONE ? ", " : ",";
+    b.item_sep_len = indent == J_INDENT_NONE ? 2 : 1;
+    b.key_sep = ": ";
+    b.key_sep_len = 2;
+    jb_any_value(&b, v, 0);
+    PyAdamasStr* out = str_new(b.buf ? b.buf : "", (int64_t)b.len);
+    free(b.buf);
+    return out;
+}
+
 /* ── 解析 ───────────────────────────────────────────────────── */
 
 typedef struct {

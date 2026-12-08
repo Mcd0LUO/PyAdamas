@@ -482,6 +482,7 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
         case RtFn::ExcClassIsA:        // P4：(name, cls)
         case RtFn::ExcSubclass:        // P4：(cls_a, cls_b)
         case RtFn::ExcClassValueNew:   // P4：(cls, msg|0)
+        case RtFn::JsonDumpsAny:      // (value, indent)
         case RtFn::ExcClassValueNewArgs: // P4：(cls, args)
         case RtFn::TimeStrftime:
         case RtFn::MethodCall0:        // P4：(obj, method)

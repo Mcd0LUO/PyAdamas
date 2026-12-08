@@ -771,6 +771,7 @@ inline const char* rt_name(RtFn f) {
         case RtFn::SetCmp: return "pa_set_cmp";
         case RtFn::WeakNew: return "pa_weakref_new";
         case RtFn::WeakGet: return "pa_weakref_get";
+        case RtFn::JsonDumpsAny: return "pa_json_dumps_any";
     }
     return "?";
 }
