@@ -2143,3 +2143,19 @@ python3 tools/as_profile.py [份数=300] [每项重复=3]
 3. **`asm` 子命令 stdout 缓冲**：只影响调试工具，不影响 build。
 
 现状总结：`build -O2` = 240ms（check 35 + codegen ~17 + as 188）→ 优化重心明确在 as。
+
+**2026-12-08 第 156 轮：Python 3.12 时代 API 探测（全部已支持）**
+
+| API | 结果 |
+|---|---|
+| `functools.cache`（3.9）| ✅ 可用（输出 6 6）|
+| `itertools.pairwise`（3.10）| ✅ `[(1, 2), (2, 3)]` |
+| `math.sumprod`（3.12）| ✅ `11` |
+| `itertools.batched`（3.12）| ✅ `[(1, 2), (3,)]` |
+
+全部与 CPython 逐字节一致，**无缺口**。
+
+## 本轮意义
+
+说明 PA 的 stdlib 覆盖已超出「常用子集」，连 3.12 新 API 都已具备。结合第 110–156 轮
+的连续探测（方法/构造器/模块函数/属性/helpers），**功能面已无可低成本补齐的缺口**。
