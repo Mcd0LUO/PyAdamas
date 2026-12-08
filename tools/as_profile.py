@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """as_profile.py —— 大文件编译各阶段计时（多次取中位数，口径固定）。
 
+注意：`asm` 子命令把 3MB+ 汇编写到 stdout，逐行刷写使其耗时远超 codegen
+（第 154 轮实测：asm 1388ms vs build 全流程 240ms）——codegen 时间请用
+「build 总时长 − as 时长 − check 时长」估算，不要用 asm 子命令。
+
 用法：python3 tools/as_profile.py [重复份数，默认 300] [每项重复次数，默认 3]
 输出：check / asm 生成 / as 汇编 / build 全流程 的中位数毫秒数与产物大小。
 口径：源文件 = tests/run/01_basics.py 重复 N 份（默认 300 ≈ 6900 行）。
