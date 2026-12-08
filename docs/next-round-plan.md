@@ -1190,3 +1190,35 @@ _   = call.rt pa_rc_dec(%o)
 导致 `broken string`；另外 `fprintf` 里的 `(int)` 强转会触发 `-Werror=old-style-cast`。
 正确做法：把要插入的 C++ 代码**先写到文件**，再用 python 只做文本拼接。
 
+
+**2026-12-08 第 72 轮：模块级 str 拼接优化的索引陷阱（再次回退，附全部观测）**
+
+第 71 轮的回退记录后重做，仍未能匹配。本轮拿到的最有价值的一条观测：
+
+```
+[iadd-g] win: %14 = load.slot s0 | store.global g1, %14 | %18 = bin.add %16, %17
+             | %17 = const.str #3 | %18 = bin.add %16, %17
+```
+
+即调试里 `bin` 取的是 `ins[i]`，但打印出来 `ins[i+1]`/`ins[i+2]` 的文本与
+`ir` 模式 dump 的顺序**不一致**（同一份 IR 里看起来有两条相同的 `%18 = bin.add`）。
+这说明 `Inst::text()` 的输出与 `bb.insts` 的下标顺序在该形状上对不上 —— 要么
+`text()` 对某些指令有额外展开，要么存在我没注意的**并行复制/phi 指令**。
+
+**结论：不要再靠 op 枚举值 + 文本对照去猜窗口**。下一步必须先把 `bb.insts` 按
+下标 `100%% 忠实`地 dump 出来（用 `ins[k].op`/`idx`/`dst`/`a`/`b` 字段而不是 `text()`），
+确认真正的指令序列后再写匹配器。
+
+## 已确定可用的部分（保留）
+
+- 模块级形状不含 RcTemp/RcTempTake（与局部版不同）；
+- `pa_str_iadd_slot` 对全局安全（`rc==1` 快路径，有别名走慢路径）；
+- 改写目标：`GlobalAddr g` + `call StrAddSlot(ga, b)`，并删掉后续 load/store/rc_dec 三条；
+- `str_iadd_refine` 确实会在 `__pa_main` 上执行（本次调试已打印 `enter fn=__pa_main blocks=7`）。
+
+## 工具经验（重要）
+
+用 python 生成 C++ 调试代码时反复踩坑：`chr(10)` 落在 C++ 字符串字面量内部会变成真换行、
+`\\n` 的转义层数也容易错。**正确姿势：把 C++ 片段用编辑器工具直接写成文件，python 只做
+按标记的整段文本拼接，绝不手工构造转义。**
+
