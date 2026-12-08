@@ -158,7 +158,7 @@ std::string elf_build_id_hex(const char* path) {
                 std::string hex;
                 hex.reserve(static_cast<size_t>(descsz) * 2);
                 for (size_t i = 0; i < descsz; ++i) {
-                    const unsigned char b = notes[name_off + i];
+                    const unsigned char b = notes[name_end + i];  // desc 在 name 之后（4 对齐）
                     hex.push_back(k_hex[b >> 4]);
                     hex.push_back(k_hex[b & 0x0f]);
                 }
