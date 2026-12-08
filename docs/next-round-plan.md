@@ -1855,3 +1855,18 @@ sorted(key=..., reverse=)、encode/decode 往返）。
 
 `math.comb/perm/isqrt/tau/inf/nan/copysign/fmod/nextafter`、`sys.maxsize/platform`、
 `os.sep/linesep/getpid`、`os.path.join` —— 全部与 CPython 一致，无需补齐。
+
+**2026-12-08 第 124 轮：第 120–123 轮改动后的 quick 闸门复跑 —— 全部通过**
+
+| 闸门 | 结果 |
+|---|---|
+| suite | 216 ran ok / 0 失败 |
+| difftest | 154 / 0 |
+| check_size | PASS |
+| binary_size | PASS |
+| win64_target | PASS（asm 8 例 + COFF 3 例 + 链接 PE32+ + wine 实跑 12 例逐字节一致）|
+| mn_skeleton | PASS（M=3/M=8 输出一致）|
+| avx512_vect | SKIP（perf_event_paranoid=4，本机限制）|
+
+说明：第 120 轮（chain 变长）、第 122 轮（range 属性）都改过降级/类型检查，
+这轮闸门覆盖了 `win64_target` 与 `mn_skeleton` 两个上次未复跑的项，未见回归。
