@@ -1996,3 +1996,31 @@ WeakSet 第 142 轮已改用生成器形态，`list(ws)` 走合法路径。
 
 如果将来要支持，正确做法是：`__iter__` 返回 `Iterator` 协议对象（需先有 `__next__` 的
 静态类型与运行期检查），而不是放宽到 list。
+
+**2026-12-08 第 148 轮：threading.Lock 调研——可复用 asyncio.Lock 基础设施**
+
+发现：运行期锁原语**已存在**：
+
+```
+runtime/rt_task.c: pa_lock_new / pa_lock_acquire / pa_lock_release / pa_lock_locked
+src/ir/rtfn.def: RTFN(LockNew, none) / LockAcquire(i1) / LockRelease(i1) / LockLocked(i1)
+```
+
+且 `asyncio.Lock` 已经完整接入：类型 `TyKind::AsyncLock`（`mk_async_lock()`）、
+`typecheck/call_method.cpp:289` 的方法表、`lower/call_asyncio.cpp:60` 的构造、
+`typecheck/builtin_sigs.cpp:136` 的模块签名。
+
+**`threading.Lock` 的最小实现路径（下轮可直接做）**：
+
+1. `stdlib/threading.py`：`class Lock` 包一层 `_lock_new/acquire/release/locked`，
+   提供 `acquire/release/locked/__enter__/__exit__`；
+2. 四个内建名注册（参照 `_weakref_new/_weakref_get` 的做法：typecheck 白名单 + 返回类型 +
+   `lower/builtin/*` 发对应 RtFn）——注意 `LockNew` 返回 `void*`，Python 侧存成 int 句柄即可，
+   或直接复用 `mk_async_lock()` 类型；
+3. `src/driver/modules.cpp` 登记 `threading`（`ModuleKind::Python`）；
+4. 测试：单线程 `with lock:` 嵌套/重入外行为（CPython 非重入信号量：二次 acquire 阻塞——
+   单线程测试只覆盖 acquire→release→locked 三态）。
+
+**限制说明（必须写进 docs）**：PA 当前是 M:N 协作式 vthread，`pa_lock_*` 语义服务该模型；
+`threading.Lock` 暴露后**不承诺** 真 OS 线程并发安全（RC/GC 未原子化），
+文档需标注「仅 vthread 协作模型下有效」。
