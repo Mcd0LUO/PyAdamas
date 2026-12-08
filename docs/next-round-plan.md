@@ -2048,3 +2048,18 @@ src/ir/rtfn.def: RTFN(LockNew, none) / LockAcquire(i1) / LockRelease(i1) / LockL
 | 新增用例 `tests/run/threading_lock.py` | 通过 |
 | 全量套件 | **732 ran ok** |
 | quick 闸门（含 win64/wine 12 例）| **全部 PASS** |
+
+**2026-12-08 第 151 轮：`pyadamas run` 启动开销测量（编译速度维度）**
+
+```
+run（01_basics，三次）：0.25s（冷缓存） / 0.16s / 0.15s
+build（同文件）          ：0.15s
+check（同文件）          ：<0.01s
+```
+
+结论：`run` 的耗时 ≈ `build` + 执行，程序缓存生效（第二次起 0.15s）；没有额外的驱动层开销。
+编译速度的瓶颈仍在小文件不显著、大文件在 `as`（第 110 轮测得 9000 行文件 as 803ms 占 59%）。
+
+可继续方向（收益/风险待评）：
+1. `as` 调用次数/参数优化（`-O`/分段汇编/并行汇编）——需先做 as 分阶段计时；
+2. 程序缓存键的命中率统计（若冷缓存占比高，则 as 优化收益更大）。
