@@ -101,3 +101,18 @@ PYADAMAS_TEST_ASAN=1 PYADAMAS_TEST_JOBS=8 bash tests/run_tests.sh build/gfix bui
 ```
 
 结论：weakref 旁表核心（第 2 步）**ASan 干净**，可继续做 RtFn 接线（第 3 步）。
+
+**2026-12-08 第 130 轮：weakref 核心改动后的 quick 闸门 —— 全部通过**
+
+`ebdbabda`（旁表核心 + 新 RC kind）之后复跑：
+
+| 闸门 | 结果 |
+|---|---|
+| suite | 216 / 0 |
+| difftest | 154 / 0 |
+| check_size | PASS |
+| binary_size | PASS |
+| win64_target | PASS（wine 12 例逐字节一致）|
+| mn_skeleton | PASS |
+
+结论：新 RC kind 与 hook 插入点没有影响产物体积、跨平台与并发路径。
