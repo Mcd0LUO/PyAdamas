@@ -2024,3 +2024,27 @@ src/ir/rtfn.def: RTFN(LockNew, none) / LockAcquire(i1) / LockRelease(i1) / LockL
 **限制说明（必须写进 docs）**：PA 当前是 M:N 协作式 vthread，`pa_lock_*` 语义服务该模型；
 `threading.Lock` 暴露后**不承诺** 真 OS 线程并发安全（RC/GC 未原子化），
 文档需标注「仅 vthread 协作模型下有效」。
+
+**2026-12-08 第 149–150 轮：threading 最小切片 + 闸门全绿**
+
+## 交付
+
+`threading.Lock`（纯 Python，0.953）：`acquire(blocking=True)/release/locked/with`。
+
+⚠️ 限制（模块 docstring 已写清）：
+- 非竞争语义与 CPython 一致；`acquire(blocking=False)` 竞争时返回 False；
+- **阻塞式 acquire 在已持有时抛 RuntimeError**（CPython 阻塞）：协作式 vthread 无同步条件变量；
+- 不承诺真 OS 线程并发（RC/GC 未原子化）。
+
+## 探索记录（避免重走）
+
+运行期 `pa_lock_*`（`runtime/rt_task.c`）是 **asyncio future 语义**（acquire 返回 future、
+构造需 `loop_ensure()`），**不能**直接暴露为同步 `threading.Lock` —— 实测段错误（future 无人 await）。
+
+## 验证
+
+| 项 | 结果 |
+|---|---|
+| 新增用例 `tests/run/threading_lock.py` | 通过 |
+| 全量套件 | **732 ran ok** |
+| quick 闸门（含 win64/wine 12 例）| **全部 PASS** |
