@@ -1,8 +1,8 @@
-// opt/vect_planner_loop.cpp —— 通用循环向量化的入口 VectPlanner::try_loop
+// backend/vect_planner_loop.cpp —— 通用循环向量化的入口 VectPlanner::try_loop
 //
 // 阶段 A4 第 3 步：从 AsmGen::try_vect_loop（原 src/backend/vect.cpp）整体搬来。
 #include <charconv>
-#include "opt/vect_planner.h"
+#include "backend/vect_planner.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -40,8 +40,8 @@ bool VectPlanner::try_loop(const Block& b) {
         for (MReg r : hi)
             if (gen_.xmm_high_free(r)) L.xmm_pool.push_back(r);
     }
-    L.body_bi = gen_.cur_block_;
-    if (L.body_bi < 0 || L.body_bi >= static_cast<int>(gen_.f_->blocks.size())) return false;
+    L.body_bi = gen_.cur_block();
+    if (L.body_bi < 0 || L.body_bi >= static_cast<int>(gen_.cur_func()->blocks.size())) return false;
     // 体块规模上限（保守）：128 条 IR 指令。原 64 条把「访问多但形状规整」的
     // 循环挡在门外（nbody advance 的内层 j 循环 113 条），而规模本身不是正确性
     // 问题 —— 后面的角色/别名/守卫/寄存器分析才是。放宽只会多尝试，失败仍拒绝。
@@ -55,11 +55,11 @@ bool VectPlanner::try_loop(const Block& b) {
     //          （load sJ / add 1 / store sJ）。手写的 `while i < n: …; i += 1`
     //          降成后者，以前整段被跳过 —— 而它是最常见的手写形式。
     L.incr_bi = L.BI.back().target;
-    if (L.incr_bi < 0 || L.incr_bi >= static_cast<int>(gen_.f_->blocks.size()) || L.incr_bi == L.body_bi)
+    if (L.incr_bi < 0 || L.incr_bi >= static_cast<int>(gen_.cur_func()->blocks.size()) || L.incr_bi == L.body_bi)
         return false;
     int step_slot = -1;
     {
-        const auto& INC = gen_.f_->blocks[static_cast<size_t>(L.incr_bi)].insts;
+        const auto& INC = gen_.cur_func()->blocks[static_cast<size_t>(L.incr_bi)].insts;
         bool shaped = false;
         if (!INC.empty() && INC[0].op == IrOp::LoadSlot) {
             L.sJ = INC[0].idx;
@@ -79,8 +79,8 @@ bool VectPlanner::try_loop(const Block& b) {
     L.has_stride = step_slot >= 0;
     L.step_slot_hint = step_slot;
     if (L.has_stride && !stride_loop_check(L)) return false;
-    if (L.sJ < 0 || L.sJ >= static_cast<int>(gen_.f_->slot_ty.size())) return false;
-    { TypePtr tj = gen_.f_->slot_ty[static_cast<size_t>(L.sJ)];
+    if (L.sJ < 0 || L.sJ >= static_cast<int>(gen_.cur_func()->slot_ty.size())) return false;
+    { TypePtr tj = gen_.cur_func()->slot_ty[static_cast<size_t>(L.sJ)];
       if (!tj || tj->kind != TyKind::Int) return false; }
     if (!gen_.simd_slot_unaddressed(L.sJ)) return false;
     // 循环三块 op 白名单：除 math.sqrt 外无调用/全局写/取地址（下标读写放行，
@@ -92,8 +92,8 @@ bool VectPlanner::try_loop(const Block& b) {
 
     // ── 槽分析：j-alias / reduction / 体局部临时 / 其余写一律拒绝 ─────────
     // 收集三块内所有槽写/读位置。
-    for (int bi = 0; bi < static_cast<int>(gen_.f_->blocks.size()); ++bi)
-        for (const Inst& in : gen_.f_->blocks[static_cast<size_t>(bi)].insts) {
+    for (int bi = 0; bi < static_cast<int>(gen_.cur_func()->blocks.size()); ++bi)
+        for (const Inst& in : gen_.cur_func()->blocks[static_cast<size_t>(bi)].insts) {
             if (in.op == IrOp::SlotAddr) {
                 // 任何被取地址的槽都不能跟踪（间接读写）→ 若涉及本循环槽则拒绝。
                 L.si[in.idx].outside_read = true;           // 保守标记
@@ -134,8 +134,8 @@ bool VectPlanner::try_loop(const Block& b) {
             if (info.writers != 1 || info.store_pos < 0 || info.outside_read ||
                 info.read_before_store || !gen_.simd_slot_unaddressed(slot)) continue;
             if (!L.is_jalias_load(info.store_val)) continue;
-            TypePtr ty = slot < static_cast<int>(gen_.f_->slot_ty.size())
-                             ? gen_.f_->slot_ty[static_cast<size_t>(slot)] : nullptr;
+            TypePtr ty = slot < static_cast<int>(gen_.cur_func()->slot_ty.size())
+                             ? gen_.cur_func()->slot_ty[static_cast<size_t>(slot)] : nullptr;
             if (!ty || ty->kind != TyKind::Int) continue;
             L.jalias.push_back(slot);
             changed = true;
@@ -145,7 +145,7 @@ bool VectPlanner::try_loop(const Block& b) {
     // reduction 槽（可多个并行）：体块内恰一写一读，写值 = 读值 ± expr，读在写前；
     // 各累加器独立向量寄存器，出口各自写回（float 保序或 packed，int paddq 水平求和）。
     // expr 含另一 acc 的读 → loads!=1 或 classify Acc → 保守拒绝（跨累加器依赖不证）。
-    using Red = VRed;                   // 定义在 opt/vect_planner.h（4-lane 也要读）
+    using Red = VRed;                   // 定义在 backend/vect_planner.h（4-lane 也要读）
     using Access = VAccess;             // 同上：下标访问描述只有一份
     for (auto& [slot, info] : L.si) {
         if (L.slot_is_jalias(slot) || slot == L.sJ) continue;
@@ -153,8 +153,8 @@ bool VectPlanner::try_loop(const Block& b) {
         // acc 槽的读**必须**在写前（读旧值→写新值）；loads==1 保证无其它循环内读。
         // 注意与临时槽判据相反：临时槽要求读全在写后（!read_before_store）。
         if (!info.read_before_store || !gen_.simd_slot_unaddressed(slot)) continue;
-        TypePtr ty = slot < static_cast<int>(gen_.f_->slot_ty.size())
-                         ? gen_.f_->slot_ty[static_cast<size_t>(slot)] : nullptr;
+        TypePtr ty = slot < static_cast<int>(gen_.cur_func()->slot_ty.size())
+                         ? gen_.cur_func()->slot_ty[static_cast<size_t>(slot)] : nullptr;
         if (!ty || (ty->kind != TyKind::Float && ty->kind != TyKind::Int)) continue;
         if (ir_is_heap(ty)) continue;
         // 找体块内的 load（acc 旧值）与 store。
@@ -195,8 +195,8 @@ bool VectPlanner::try_loop(const Block& b) {
         if (info.writers == 0) continue;                  // 只读槽：不变量候选
         if (info.writers == 1 && info.store_pos >= 0 && !info.outside_read &&
             !info.read_before_store && gen_.simd_slot_unaddressed(slot)) {
-            TypePtr ty = slot < static_cast<int>(gen_.f_->slot_ty.size())
-                             ? gen_.f_->slot_ty[static_cast<size_t>(slot)] : nullptr;
+            TypePtr ty = slot < static_cast<int>(gen_.cur_func()->slot_ty.size())
+                             ? gen_.cur_func()->slot_ty[static_cast<size_t>(slot)] : nullptr;
             if (ty && !ir_is_heap(ty) &&
                 (ty->kind == TyKind::Float || ty->kind == TyKind::Int)) {
                 L.temp_slots.push_back(slot);
@@ -688,7 +688,7 @@ bool VectPlanner::try_loop(const Block& b) {
     gen_.vect_j_span(L.BI, L.role, L.cls, &L.j_first, &L.j_last);
     // 32 位守卫快路径分析（可选，失败不影响向量化）：索引算术里的 i64 乘 /
     // 除 2^m / 转 double 在运行期守卫下可缩成单指令序列，见
-    // opt/vect_planner_intfast.cpp。
+    // backend/vect_planner_intfast.cpp。
     L.int_fast_plan();
     // float 保序提取会 movhlps 破坏 expr 寄存器：expr 末次使用晚于本 RedStore
     //（被另一 reduction/map 存储共享）时必须用 scratch 副本提取。先占 FSCR。

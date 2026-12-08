@@ -1,6 +1,6 @@
-// opt/vect_planner.cpp —— 见 docs/vect-planner-design.md
+// backend/vect_planner.cpp —— 见 docs/vect-planner-design.md
 #include <charconv>
-#include "opt/vect_planner.h"
+#include "backend/vect_planner.h"
 
 #include <algorithm>
 #include <climits>
@@ -35,7 +35,7 @@ void VectPlanner::Loop::pshufd(int64_t imm, MReg r) const {
     ins.ops.push_back(AsmGen::op_imm(imm));
     ins.ops.push_back(AsmGen::op_reg(r));
     ins.ops.push_back(AsmGen::op_reg(r));
-    gen_.emit_.out.push_instr(std::move(ins));
+    gen_.emit_instr(std::move(ins));
 }
 
 
@@ -131,7 +131,7 @@ VectPlanner::Loop::VK VectPlanner::Loop::classify(VReg v) {
             VK ka = classify(d->a);
             VK kb = intdiv2 ? VK::InvI : classify(d->b);
             bool fa = ir_is_float(gen_.ty_of(d->a)), fb = ir_is_float(gen_.ty_of(d->b));
-            // 判据的唯一出处在 opt/vect_rules.h（具名、带注释、带编译期真值表）。
+            // 判据的唯一出处在 backend/vect_rules.h（具名、带注释、带编译期真值表）。
             // 归纳变量 J 算 VecI：发射期物化成 [j, j+1]，见 backend/vect_jvec.cpp。
             using vect::float_operand_ok;
             using vect::int_operand_ok;

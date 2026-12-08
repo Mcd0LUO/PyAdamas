@@ -37,12 +37,12 @@
 #include "backend/emit_sink.h"
 #include "backend/slot_query.h"
 #include "backend/value_query.h"
-#include "opt/vect_planner.h"
+#include "backend/vect_planner.h"
 #include "backend/emitter.h"
 #include "backend/frame.h"
 #include "backend/reg_alloc.h"
 #include "backend/tag_lower.h"
-#include "opt/vect_rules.h"
+#include "backend/vect_rules.h"
 #include "common/pa_format.h"
 
 namespace pyadamas {
@@ -197,14 +197,11 @@ inline std::string asm_escape(const std::string& s) {
 std::string tls_sym(const char* name);
 
 class AsmGen : public EmitSink, public ValueQuery, public SlotQuery {
-    // 过渡期：VectPlanner 需要 op_imm / op_reg 这两个纯操作数工厂（它们是
-    // AsmGen 的私有 static）。阶段 3 完成后应把这两个工厂挪到 backend/mach_instr.h
-    // 成为自由函数，届时删掉这行 friend。
-    friend class VectPlanner;
-    // 阶段 A4 第 2 步：Loop 的方法体（opt/vect_planner.cpp）要调 AsmGen 的私有
-    // 分析/发射辅助（simd_outside / simd_slot_unaddressed / simd_scratch_safe /
-    // op_imm / op_reg / emit_ 等）。同样应在阶段 3 完成后收掉。
-    friend struct VectPlanner::Loop;
+    // 向量化器（backend/vect_planner*）现在是同模块的后端 pass：它需要的分析/
+    // 发射辅助由 backend/core.h 里的公开段（emit.h / vect_gates.h / vect.h 三个
+    // 类体片段）提供，当前函数状态由下面两个访问器读取。原来两处跨类
+    // friend（VectPlanner / VectPlanner::Loop）已删除
+    // （docs/arch/11-abstractions.md R2）；只改可见性，行为不变。
 public:
         std::string gen(const IRModule& m);
         // 整程序没有任何 unknown 值、也不涉及 asyncio/生成器运行时：入口
@@ -226,6 +223,10 @@ public:
         // 在 P3 shadow tag 之上追加 NONE/BOOL 与精确堆子类 tag，解锁
         // isinstance/repr/pprint。关闭时 tag 编号/判定逐字沿用 P3（asm 不变）。
         void set_type_tags(bool v) { tag_.type_tags = v; }
+
+        // 向量化器读取的当前函数状态（原 friend 直接读私有字段 f_ / cur_block_）。
+        const IRFunction* cur_func() const { return f_; }
+        int cur_block() const { return cur_block_; }
 
 private:
     const std::string& global_label(int i) const {

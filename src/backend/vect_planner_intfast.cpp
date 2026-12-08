@@ -1,4 +1,4 @@
-// opt/vect_planner_intfast.cpp —— 通用向量化：int64 索引算术的 32 位守卫快路径
+// backend/vect_planner_intfast.cpp —— 通用向量化：int64 索引算术的 32 位守卫快路径
 //
 // 背景：通用路径要对**任意 i64** 保持与标量逐位一致，所以 int 乘 / // 2^m /
 // i64→f64 折算都是完整 64 位模拟（3 次 pmuludq 拼装 / 符号修正右移 / 拆高低

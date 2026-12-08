@@ -1,6 +1,6 @@
-// opt/vect_planner.cpp —— 见 docs/vect-planner-design.md
+// backend/vect_planner.cpp —— 见 docs/vect-planner-design.md
 #include <charconv>
-#include "opt/vect_planner.h"
+#include "backend/vect_planner.h"
 
 #include <algorithm>
 #include <climits>

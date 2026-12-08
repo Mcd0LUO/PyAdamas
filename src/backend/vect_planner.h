@@ -1,4 +1,4 @@
-// opt/vect_planner.h —— 向量化器协作对象（阶段 3 第一块，逐方法搬）
+// backend/vect_planner.h —— 向量化器协作对象（阶段 3 第一块，逐方法搬）
 #pragma once
 
 #include <cstddef>
@@ -15,11 +15,11 @@
 #include "backend/mach_instr.h"
 #include "backend/slot_query.h"
 #include "backend/value_query.h"
-#include "opt/vect_rules.h"
+#include "backend/vect_rules.h"
 
 namespace pyadamas {
 
-// AsmGen 只在这里前向声明：Loop 持有它的引用，方法体定义在 opt/vect_planner.cpp
+// AsmGen 只在这里前向声明：Loop 持有它的引用，方法体定义在 backend/vect_planner.cpp
 // （那里已 include backend/impl.h，AsmGen 完整）。
 class AsmGen;
 
@@ -62,7 +62,7 @@ struct VDisjointGuard {
 // InvF/InvI 是循环不变量（setup 广播）；J 是归纳变量；Affine 是 j+常量
 //（只用于下标位移）；VecF/VecI 是逐 lane 计算的 2-lane 值；Acc 是
 // reduction 累加器旧值；Fail 不可向量化。
-// 分类枚举与判据的唯一出处在 opt/vect_rules.h（具名 + 编译期真值表）。
+// 分类枚举与判据的唯一出处在 backend/vect_rules.h（具名 + 编译期真值表）。
 struct VClass {
     vect::VK kind = vect::VK::Fail;
     int64_t off = 0;          // Affine：j+off；Convert j_src：[j+off, j+off+1]
@@ -162,11 +162,11 @@ class VectPlanner {
 public:
     // 一次 try_vect_loop 调用的全部局部状态 + 原 21 个捕获 lambda 变成的
     // 成员方法（阶段 A4 第 1/2 步）。来源：src/backend/vect.cpp 的
-    // try_vect_loop；方法体在 opt/vect_planner.cpp。
+    // try_vect_loop；方法体在 backend/vect_planner.cpp。
     struct Loop {
         // 一次调用的上下文：owner_ 提供 VectPlanner 的接口，gen_ 提供 AsmGen
-        // 的私有分析/发射辅助（AsmGen 里 friend struct VectPlanner::Loop），BI
-        // 是体块指令表。构造于 try_vect_loop 入口。
+        // 的分析/发射辅助（P0-3 起是 AsmGen 的公开协作面，不再是 friend），
+        // BI 是体块指令表。构造于 try_vect_loop 入口。
         Loop(VectPlanner& owner, AsmGen& gen, const std::vector<Inst>& insts)
             : owner_(owner), gen_(gen), BI(insts) {
             // 4-lane 发射器（backend/vect_avx2.cpp）经 VAvx2Ctx 的
@@ -230,7 +230,7 @@ public:
         std::vector<std::string> lists;                // 数组键（确定性顺序）
         std::vector<AffEq> inv_eq;                     // 入口 inv 判等守卫
         std::vector<VDisjointGuard> dj_guards;         // 跨组地址区间不相交守卫
-        // 32 位守卫快路径（0.418，实现在 opt/vect_planner_intfast.cpp）：int64 索引
+        // 32 位守卫快路径（0.418，实现在 backend/vect_planner_intfast.cpp）：int64 索引
         // 算术在运行期守卫（n<=K、inv>=0、inv+n<=K）下 < 2^31 时，用 pmuludq
         // 单条乘 + psrlq 除 2^m + pshufd/cvtdq2pd 单条折算；守卫失败跳标量尾。
         bool intfast = false;
@@ -283,8 +283,8 @@ public:
         bool is_red_add(VReg v) const;
         bool slot_is_temp(int slot) const;
         VReg temp_store_val(int slot) const;
-        bool vect_alias_plan();   // 别名 / 跨 lane 依赖分析（阶段 B5，实现在 opt/vect_planner.cpp）
-        // 32 位守卫快路径（0.418）：分析与守卫发射见 opt/vect_planner_intfast.cpp。
+        bool vect_alias_plan();   // 别名 / 跨 lane 依赖分析（阶段 B5，实现在 backend/vect_planner.cpp）
+        // 32 位守卫快路径（0.418）：分析与守卫发射见 backend/vect_planner_intfast.cpp。
         bool int_fast_plan();
         bool int_fast_bound(VReg v, int64_t K, int64_t* ub,
                             std::unordered_set<VReg>* invs, bool* has_mul);
@@ -321,11 +321,11 @@ public:
     // ── 通用循环向量化入口（阶段 A4 第 3 步：从 AsmGen::try_vect_loop 搬来）──
     // 识别可数 for + 逐元素 map/reduction，匹配成功发「守卫 + SSE2 向量循环 +
     // jmp cond」，返回 true；不匹配返回 false，一个字节不发。实现见
-    // opt/vect_planner_loop.cpp（AsmGen::try_vect_loop 留一行转发）。
+    // backend/vect_planner_loop.cpp（AsmGen::try_vect_loop 留一行转发）。
     bool plan_aliases(Loop& L);  // 0.587：别名/依赖规划
     bool try_loop(const Block& b);
     // 不变量步长（q += p）的形状校验 / 入口守卫与推进量发射，见
-    // opt/vect_planner_stride.cpp。
+    // backend/vect_planner_stride.cpp。
     bool stride_loop_check(Loop& L);
     void stride_loop_prologue(Loop& L);
 
@@ -376,7 +376,7 @@ private:
     EmitSink& emit_;
     ValueQuery& val_;
     SlotQuery& slot_;
-    // try_loop 里原样保留的 AsmGen 私有辅助/成员访问走这个引用（friend）。
+    // try_loop 里原样保留的 AsmGen 辅助/成员访问走这个引用（同模块公开面）。
     AsmGen& gen_;
 };
 
