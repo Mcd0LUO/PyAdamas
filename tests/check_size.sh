@@ -166,4 +166,29 @@ check_heavy src/typecheck/types.h 'algorithm|ranges'
 check_heavy src/lower/impl.h 'cstdlib|limits|set'
 check_heavy src/common/ast.h 'variant'
 check_heavy src/cimport/pydecl.h 'cmath|cstdio|cstdlib'
+
+# 结构预算（P1）：头文件传递扇入 + 类方法/字段数。预算只降不升，口径与当前值
+# 写在 tools/check_structure.py 文件头；超限会打印 当前值/预算 并 exit 1。
+if ! python3 "$(dirname "$0")/../tools/check_structure.py" >/tmp/pya_structure.log 2>&1; then
+    echo "结果：结构预算超限（详见 /tmp/pya_structure.log）："
+    grep '超限' /tmp/pya_structure.log | head -10
+    exit 1
+fi
+
+# opt pass 顺序契约（P1）：src/opt/opt.cpp 的 opt_stats_run 注册顺序必须与顶部契约表
+# 和 tools/check_pass_order.py 的 EXPECTED 一致；新增 pass 未登记在这里拦住。
+if ! python3 "$(dirname "$0")/../tools/check_pass_order.py" >/tmp/pya_pass_order.log 2>&1; then
+    echo "结果：opt pass 顺序契约失败（详见 /tmp/pya_pass_order.log）："
+    head -5 /tmp/pya_pass_order.log
+    exit 1
+fi
+
+# 文档数字校验（P1）：docs/arch/00-overview.md 的「现状」数字必须与仓库一致
+# （cpp 数、短 cpp 数、pass 数、typecheck.h 传递扇入）。
+if ! python3 "$(dirname "$0")/../tools/check_doc_numbers.py" >/tmp/pya_doc_numbers.log 2>&1; then
+    echo "结果：文档数字校验失败（详见 /tmp/pya_doc_numbers.log）："
+    head -5 /tmp/pya_doc_numbers.log
+    exit 1
+fi
+
 echo "结果：文件规模检查通过。"
