@@ -263,6 +263,10 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
             return mk_list(mk_tuple({t_int(), e}));
         }
         if (n == "zip") {
+            /* 0.954：zip(*rows) 的元素个数/类型运行期才知道 → list[unknown]，
+               与降级层（RtFn::ZipStar）的产出类型保持一致。 */
+            if (c.args.size() == 1 && c.args[0]->kind == ExprKind::Starred)
+                return mk_list(t_unknown());
             std::vector<TypePtr> elems;
             for (auto& t : a) elems.push_back(iter_elem(t, c.line, c.col));
             return mk_list(mk_tuple(std::move(elems)));
