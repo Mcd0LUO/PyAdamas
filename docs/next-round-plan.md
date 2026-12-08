@@ -3553,3 +3553,38 @@ ASan 全量里也通过（末行 `Multi Base`），说明第 208 轮修复对跨
 
 入口模块所有 classmethod 构造改走运行期 ctor：会经过 `pa_class_ctor` + CallPtr，需确认
 参数约定（ctor 是函数指针，参数逐个压栈）与异常传播；先跑 classmethod 相关子集。
+
+**2026-12-08 第 211 轮：classmethod `cls()` 构造修复 —— 主体成功，实例路径回归，回退**
+
+## 落地四点后的结果
+
+| 表达式 | PA | CPython | 判定 |
+|---|---|---|---|
+| `P.who()/Q.who()` | `P Q` | `P Q` | ✅ |
+| `isinstance(Q.make(), Q)` | True | True | ✅ **构造正确** |
+| `Q.make().v` | 7 | 7 | ✅ |
+| `module:inherit_import` | `Multi Base` | 同 | ✅ |
+| `p.cm()`（**实例**接收者）| **None** | `P` | ❌ **回归** |
+
+## 结论与根因
+
+- 四点方案（`class_self_dynamic=true`、调用点传类对象、typecheck 标 `value_used`）让
+  **类接收者**路径全部正确（含构造）；
+- **实例接收者**的 classmethod 调用（`p.cm()`）传的 cls 值是 `class_object_for(P)`，
+  但 P 只作为实例类型使用、`value_used=false` → 类对象全局为 0 → `ClassNameAny(0)`
+  → 表里没有 0 → None。
+- 补充实验：让 `pa_class_name_any` 对**实例指针**从 vtable 元数据取类名（meta[0]=mro，
+  
+  mro[1][4]=限定名）——仍未生效，说明该路径传进来的根本不是实例指针（是 0）。
+
+## 下轮修法（明确）
+
+在 typecheck 的**实例方法解析**里，若解析到 `MethodKind::ClassMethod`，同样把接收者类
+`ClassInfo::value_used = true`（目前只对类接收者标记，`call_forms.cpp` 的 cls_recv 分支）。
+之后实例路径的 `class_object_for(P)` 才会是真实类对象指针 → `ClassNameAny` 正确。
+
+验证后需跑：套件 + difftest + 全量 ASan（codegen+runtime 都动）。
+
+## 本轮处理
+
+回退全部 src/runtime 改动（保留文档），保持 HEAD 绿状态。
