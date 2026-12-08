@@ -172,6 +172,12 @@ VReg Lowerer::lower_method_str(Attribute& at, Call& c, VReg recv) {
         VReg sub = need_str(0);
         return emit_op(StrOp::Count, t_int(), sub, kNoReg, kNoReg);
     }
+    if (at.attr == "expandtabs") {
+        // 0.952：tabsize 默认 8；tabsize <= 0 时删除制表符（CPython 口径）。
+        if (!arg_count(0, 1)) return const_none();
+        VReg tabsz = need_int(0, 8);
+        return emit_op(StrOp::ExpandTabs, t_str(), tabsz, kNoReg, kNoReg);
+    }
     if (at.attr == "zfill") {
         if (!arg_count(1, 1)) return const_none();
         VReg width = need_int(0, 0);

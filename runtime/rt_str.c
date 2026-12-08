@@ -1729,6 +1729,33 @@ int64_t pa_str_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_
             }
             return (int64_t)str_seal_n(out, s->pub);
         }
+        case 37: { /* expandtabs */
+            /* 制表符展开：列号按**码点**推进（与 CPython 一致）；tabsize <= 0
+               时制表符被去掉；非 ASCII 字节原样透传。 */
+            int64_t tabs = a0;
+            if (tabs < 0) tabs = 0;
+            const int64_t per = tabs > 0 ? tabs : 1;
+            char* buf = (char*)malloc((size_t)(s->len * per + 16));
+            if (!buf) panic_c("expandtabs: out of memory");
+            int64_t o = 0, col = 0;
+            for (int64_t i = 0; i < s->len; ++i) {
+                unsigned char ch = (unsigned char)s->data[i];
+                if (ch == '\t') {
+                    if (tabs > 0) {
+                        int64_t n = tabs - (col % tabs);
+                        for (int64_t k = 0; k < n; ++k) buf[o++] = ' ';
+                        col += n;
+                    }
+                } else {
+                    buf[o++] = (char)ch;
+                    if ((ch & 0xC0) != 0x80) ++col;  /* 续字节不推进列 */
+                }
+            }
+            PyAdamasStr* out = str_alloc_raw(o);
+            if (o) memcpy((char*)out->data, buf, (size_t)o);
+            free(buf);
+            return (int64_t)str_seal(out);
+        }
         case 23:   /* isdigit */
         case 24:   /* isalpha */
         case 25:   /* isspace */
