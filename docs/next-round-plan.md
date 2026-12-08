@@ -2830,3 +2830,37 @@ ASan 证据链现在是干净的：rc=0 + 736/0 + 无 sanitizer 报告。
 ## 本轮未实现的原因
 
 仍需 runtime + rtfn + lowering 三段接线并跑构建/测试/ASan 闭环；本轮上下文只够完成调研。
+
+**2026-12-08 第 186 轮：`zip(*xs)` 实现尝试 —— 崩溃未定位，按纪律回退**
+
+## 已完成的接线（全部回退）
+
+1. 运行期 `pa_any_as_list(v)`：nanbox 解标签 → 按 RC kind 分发（LIST/TUPLE→`pa_list_copy`、
+   STR、DICT→keys、DEQUE），其他报 TypeError；
+2. 运行期 `pa_zip_star(rows)`：逐元素 `pa_any_as_list` → `pa_list_append(heap=1)` → `pa_zipn_list`；
+3. rtfn 接线（`AnyAsList`/`ZipStar` i1）+ `call_rt` 编组；
+4. 降级：zip 分支检测单 `Starred` 实参 → `RtFn::ZipStar`。
+
+## 结果
+
+构建通过，但运行 **SIGSEGV**（gdb 栈只显示在生成的 main 里，无可读运行时帧）。
+排查过程：
+
+- 修正 `pa_list_append` 的 heap 参数（2 → 1，list 接管引用）；仍崩；
+- 加步骤探针时 Python 内嵌 C 字符串的转义再次破坏源文件（本会话第 3 次同类事故），
+  不得不整函数重写恢复；重写后构建通过但程序**静默无输出**（疑似更早的崩溃点/退出码非 0）。
+
+## 决定
+
+**回退全部未提交改动**（保持 HEAD `7d723674` 的绿色状态）。原因：
+1. 剩余上下文不足以完成「定位-修复-验证」闭环；
+2. 继续在半盲状态下改 runtime 会产生未验证的内存操作代码，风险高于收益；
+3. 崩溃点尚未定位（可能涉及 tuple/list 背衬的 elem_kind 不一致或 GC pin 语义），
+   需要专门的调试窗口。
+
+## 下轮继续的线索
+
+- 用 `gdb` 在 `pa_zip_star`/`pa_any_as_list` 下断点（本次崩溃发生在生成 main，说明调用或
+  返回后的首次使用就崩了，可能是返回值/参数编组问题而非函数内部）；
+- 优先验证 `pa_zip_star` 是否被正确调用：先做一个只调 `pa_any_as_list` 的最小 C 单测；
+- 注意 `pa_rc_temp` 与 `PA_PIN_SCOPE` 的配对，以及 `pa_zipn_list` 对 rows 元素 elem_kind 的假设。
