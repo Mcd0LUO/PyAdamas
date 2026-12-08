@@ -170,3 +170,26 @@ class ref:
 - `weakref.ref` 可用（`b758e3cd`），三态 + 多重 ref 与 CPython 一致；
 - quick 闸门全绿（`0db1b08a` 记录）；
 - 性能 A/B 无回退（本轮）。
+
+## 9. WeakValueDictionary 受阻记录（第 137 轮）
+
+设计了纯 Python 版 `WeakValueDictionary`（并行列表存键 + ref），但**编译失败**：
+
+```
+self._vs[i]()   # error: function '__init__' missing required argument: 'obj'
+```
+
+即「**索引/元素访问得到的 ref 类型值被当成类构造器**」，而 `for r in refs: r()` 的
+**迭代路径**能正确解析成实例 `__call__`（WeakSet 因此可用）。
+
+两种规避都验证无效：
+1. dict 值类型（`self._vals[k]()`）—— 同样按构造器解析；
+2. 并行列表索引（`self._vs[i]()`）—— 同上。
+
+**结论**：需要一个通用修复——「值类型是类实例时，调用解析必须优先 `__call__`，
+而不是 `Class(...)` 构造」。这是 typecheck 的 call 解析问题（不是 weakref 特有），
+影响所有「把可调用实例存进容器再取出调用」的代码。
+
+修复落点（下一轮）：`src/typecheck/call_value.cpp` 里区分「类型名调用 = 构造」与
+「实例值调用 = __call__」——目前对容器元素类型丢失了「这是值不是类型名」的信息。
+修好后 WeakValueDictionary 可直接照第 137 轮的草稿（见 git 历史 `33e24de1` 之后未提交版本）。
