@@ -236,23 +236,22 @@ VReg Lowerer::lower_builtin_seq(const std::string& name, Call& c) {
             push_temp(xs);
             return xs;
         }
-        if (!xt || (xt->kind != TyKind::List && xt->kind != TyKind::Tuple &&
-                    xt->kind != TyKind::Str && xt->kind != TyKind::Bytes &&
-                    xt->kind != TyKind::Dict &&
-                    xt->kind != TyKind::Set && xt->kind != TyKind::File &&
-                    xt->kind != TyKind::Range && xt->kind != TyKind::Generator)) {
+        // 0.952：用户类可迭代对象（__iter__ 返回生成器）——先试物化，成功就跳过
+        // 下面的内建容器白名单检查。helper 对不匹配的类型不产生任何代码。
+        TypePtr uet_pre = t_unknown();
+        VReg ul_pre = user_iter_to_list(c.args[0].get(), xt, uet_pre);
+        if (ul_pre == kNoReg &&
+            (!xt || (xt->kind != TyKind::List && xt->kind != TyKind::Tuple &&
+                     xt->kind != TyKind::Str && xt->kind != TyKind::Bytes &&
+                     xt->kind != TyKind::Dict &&
+                     xt->kind != TyKind::Set && xt->kind != TyKind::File &&
+                     xt->kind != TyKind::Range && xt->kind != TyKind::Generator))) {
             err(c.args[0]->line, c.args[0]->col,
                 pa_format("{}() cannot iterate over '{}'", name, type_name(xt)));
             return const_none();
         }
-        TypePtr se = t_unknown();
-        VReg x;
-        {
-            TypePtr uet = t_unknown();
-            VReg ul = user_iter_to_list(c.args[0].get(), xt, uet);
-            if (ul != kNoReg) { x = ul; se = uet; }
-            else x = seq_as_list(c.args[0].get(), se);
-        }
+        TypePtr se = uet_pre;
+        VReg x = ul_pre != kNoReg ? ul_pre : seq_as_list(c.args[0].get(), se);
         TypePtr ty = tc_.type_of(&c);
         if (!ty || ty->kind != TyKind::List) ty = mk_list(se);
 

@@ -33,11 +33,15 @@ VReg Lowerer::lower_minmax(Call& c, bool is_min) {
 
     if (c.args.size() == 1) {
         TypePtr seq_ty = tc_.type_of(c.args[0].get());
-        bool ok = seq_ty && (seq_ty->kind == TyKind::List || seq_ty->kind == TyKind::Tuple ||
-                             seq_ty->kind == TyKind::Str || seq_ty->kind == TyKind::Bytes ||
-                             seq_ty->kind == TyKind::Dict ||
-                             seq_ty->kind == TyKind::Set || seq_ty->kind == TyKind::Range ||
-                             seq_ty->kind == TyKind::Generator);
+        // 0.952：用户类可迭代对象（__iter__ 返回生成器）先物化成 list。
+        TypePtr uet_mm = t_unknown();
+        VReg ul_mm = user_iter_to_list(c.args[0].get(), seq_ty, uet_mm);
+        bool ok = ul_mm != kNoReg ||
+                  (seq_ty && (seq_ty->kind == TyKind::List || seq_ty->kind == TyKind::Tuple ||
+                              seq_ty->kind == TyKind::Str || seq_ty->kind == TyKind::Bytes ||
+                              seq_ty->kind == TyKind::Dict ||
+                              seq_ty->kind == TyKind::Set || seq_ty->kind == TyKind::Range ||
+                              seq_ty->kind == TyKind::Generator));
         if (!ok) {
             err(c.args[0]->line, c.args[0]->col,
                 pa_format("cannot iterate over '{}' in {}()", type_name(seq_ty),
@@ -52,6 +56,11 @@ VReg Lowerer::lower_minmax(Call& c, bool is_min) {
         // str 同理物化成 list[str]：逐下标回调 pa_str_char_at 是 O(n^2)，
         // 一次物化是 O(n)，与今天 list 路径的成本一致。
         VReg seq_conv = kNoReg;
+        if (ul_mm != kNoReg) {
+            seq_conv = ul_mm;
+            seq_ty = mk_list(uet_mm);
+            elem_ty = uet_mm;
+        }
         if (seq_ty->kind == TyKind::Bytes) {
             seq_conv = call_runtime(RtFn::BytesToList, mk_list(t_int()), {expr(*c.args[0])});
             push_temp(seq_conv);
