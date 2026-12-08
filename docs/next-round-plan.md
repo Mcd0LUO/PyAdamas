@@ -853,3 +853,25 @@ IR 形态」与「`seq_as_list` 返回值」之间 —— 下次要动就得先 
 
 **优先级判断**：`(*t, x)` 是低频写法（列表版本已支持，覆盖绝大多数用法），不值得再投入。
 
+
+**2026-12-08 第 59 轮：`unknown` 重复路径的边界（多调用点才失效）**
+
+第 58 轮给 `pa_any_arith` 加了 `str * int` / `int * str` 重复。本轮补测发现**边界清楚**：
+
+| 形态 | 结果 |
+|---|---|
+| `def rep(x, n): return x * n` + **单个**调用点 `rep('ab', 2)` | ✅ `abab` |
+| 同上 + `rep('ab', 0)` / `rep('ab', 1)` / `rep([1,2], 2)`（各自单独成文件）| ✅ |
+| `def mul2(x): return x * 2` + `mul2('ab')`（右侧是 int 字面量）| ✅ |
+| **同一个函数有多个调用点、且实参类型混合**（str 与 list 混）| ❌ `TypeError: unsupported operand type(s) for str` |
+
+原因推测：多个调用点时函数无法按实参类型特化，形参统一成 unknown 走 `pa_any_arith`；
+此时 `y` 的 `desc` 也是 unknown，`any_decode_typed` 解出的 kind 可能不是 `ANY_INT`，
+于是我的 `y.kind == ANY_INT` 判定不成立 → 落回原来的报错分支。
+
+**下轮修法**：`runtime/rt_any.c` 的 str 分支里把「整数判定」放宽为「非 str/非 big 的
+标量都按 int 处理」（或调既有的 any→int 转换助手），而不是严格等 `ANY_INT`。
+
+**现状评估**：这是「部分可用」而不是完全不可用，且原状态是完全报错 —— 仍是净改善。
+全量套件 698/0、difftest 635/0 保持。
+
