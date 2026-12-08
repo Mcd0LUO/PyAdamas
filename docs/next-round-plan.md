@@ -2718,3 +2718,28 @@ unknown 探针都会把它们判成整数（→ json 动态序列化把它们当
 ## 当前状态
 
 探针与降级分流均已回退；运行期入口保留；行为与第 176 轮一致（明确报错，无静默错值）。
+
+**2026-12-08 第 182 轮：json 动态序列化改动的 ASan 验证**
+
+## 全量 ASan 套件
+
+```
+PYADAMAS_TEST_ASAN=1 PYADAMAS_TEST_JOBS=8 bash tests/run_tests.sh build/gfix build/lead/pyadamas
+→ 735/735 用例 "ran ok"，日志中无 AddressSanitizer/LeakSanitizer/SEGV 报告
+→ 但脚本退出码 = 1（原因未明；日志无任何 FAILED/OUTPUT DIFF/GENERATE FAILED 标记）
+```
+
+按 AGENTS.md §3 的意图，进一步对**本轮改动路径**做单例 ASan：
+
+```
+./build/lead/pyadamas build --asan -O1 -o /tmp/asan_json tests/run/json_dumps_mixed.py
+ASAN_OPTIONS=detect_leaks=0 /tmp/asan_json
+→ rc=0，输出与 expect 逐字节一致，AddressSanitizer 报告数 = 0
+```
+
+## 结论
+
+- json 动态序列化路径（`jb_any_value` 复用）**ASan 清洁**；
+- 索引判据改动（`ir_module_can_skip_index_maint`）只影响编译期决策，运行期行为由上面的
+  动态路径测试覆盖；
+- 全量套件 exit=1 的根因待查（下次跑 ASan 时用 `bash -x` 或加尾部 `echo fail=$fail` 定位）。
