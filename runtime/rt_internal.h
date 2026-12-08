@@ -489,6 +489,7 @@ enum {
     PYADAMAS_RC_OBJ_VT,  /* vt */
     PYADAMAS_RC_OBJ_CHAN,  /* chan */
     PYADAMAS_RC_OBJ_SEM,   /* sem */
+    PYADAMAS_RC_WEAKREF,  /* weakref（0.953）：旁表节点，无堆出边 */
 };
 
 #define PYADAMAS_RC_OBJ_FIRST ((int64_t)PYADAMAS_RC_OBJ_GEN)
@@ -1294,6 +1295,12 @@ int64_t pa_tuple_inline_finish(int64_t base);
 
 /* weakref：目标最后一个引用归零时调用（参数是 payload 指针）。 */
 extern void (*pa_weak_hook)(void*);
+
+/* weakref 最小切片（0.953）：创建/读取 + 自检。 */
+void pa_weakref_enable(void);
+int64_t pa_weakref_new(int64_t payload);
+int64_t pa_weakref_get(int64_t refobj);
+void pa_weakref_selftest(void);
 void closure_destroy(void* p);
 void closure_gc_release(void* p);
 void* pa_closure_new(int64_t code, int64_t n_caps);

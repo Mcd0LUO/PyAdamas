@@ -31,6 +31,8 @@ void pa_rc_release_indirect(void* p) {
     PyAdamasRc* h = (PyAdamasRc*)p - 1;
     (void)h;  /* 0.695: release 已在 kind 表 / 类元数据里 */
 }
+static void pa_weakref_dtor_forward(void* p);
+
 const PaRcOps pa_rc_ops[64] = {
     /* STR      */ {NULL, NULL},
     /* LIST     */ {list_destroy, list_gc_release},
@@ -71,6 +73,7 @@ const PaRcOps pa_rc_ops[64] = {
     /* OBJ_VT */ {vt_destroy, NULL},
     /* OBJ_CHAN */ {chan_destroy, NULL},
     /* OBJ_SEM */ {sem_destroy, NULL},
+    /* WEAKREF */ {pa_weakref_dtor_forward, NULL},
 };  /* 其余下标默认 NULL（静态区零初始化） */
 
 /* ══════════════════════════════════════════════════════════════════
@@ -3871,6 +3874,7 @@ void pa_gc_init(void** roots, int64_t n_roots, void* stack_top) {
 /* 入口调用：按环境变量打开 RC/GC 统计。统计关闭时热路径只有一个
    可预测的全局分支。 */
 void pa_rc_stats_init(void) {
+    if (getenv("PYADAMAS_WEAKREF_SELFTEST")) pa_weakref_selftest();
     if (!getenv("PYADAMAS_RC_STATS")) return;
     rc_stats_on = 1;
     atexit(rc_stats_dump);
@@ -4859,3 +4863,77 @@ void pa_rc_dec(void* p) {
     }
     h->rc--;
 }
+
+/* ── weakref 最小切片（0.953 第 2 步）：旁表 + 释放钩子 ────────────────
+   对象布局：RC 头 + payload{target, next, prev}。target 是目标 payload 指针，
+   **不持有引用**（否则目标永不释放）；目标最后一个引用归零时 pa_weak_hook 通知，
+   把匹配的 ref->target 置 0。ref 自己的 dtor 从旁表摘链（防 UAF）。
+   旁表用单链表：ref 数量通常极少，目标死亡时 O(n) 清扫足够；等 Python API
+   稳定后再按施工图换哈希。 */
+typedef struct PaWeakRefObj {
+    int64_t target;              /* 目标 payload；0 = 已失效 */
+    struct PaWeakRefObj* next;
+    struct PaWeakRefObj* prev;
+} PaWeakRefObj;
+
+static PaWeakRefObj* pa_weakref_head;
+
+static void pa_weakref_dtor(void* p) {
+    PaWeakRefObj* w = (PaWeakRefObj*)p;
+    if (w->prev) w->prev->next = w->next;
+    else pa_weakref_head = w->next;
+    if (w->next) w->next->prev = w->prev;
+}
+
+static void pa_weakref_target_dying(void* payload) {
+    const int64_t pv = (int64_t)(uintptr_t)payload;
+    for (PaWeakRefObj* w = pa_weakref_head; w; w = w->next)
+        if (w->target == pv) w->target = 0;
+}
+
+void pa_weakref_enable(void) {
+    if (!pa_weak_hook) pa_weak_hook = pa_weakref_target_dying;
+}
+
+int64_t pa_weakref_new(int64_t payload) {
+    pa_weakref_enable();
+    PaWeakRefObj* w = (PaWeakRefObj*)rc_alloc((int64_t)sizeof(PaWeakRefObj),
+                                              pa_weakref_dtor, NULL,
+                                              PYADAMAS_RC_WEAKREF);
+    w->target = payload;
+    w->prev = NULL;
+    w->next = pa_weakref_head;
+    if (pa_weakref_head) pa_weakref_head->prev = w;
+    pa_weakref_head = w;
+    return (int64_t)(uintptr_t)w;
+}
+
+int64_t pa_weakref_get(int64_t refobj) {
+    if (!refobj) return 0;
+    return ((PaWeakRefObj*)(uintptr_t)refobj)->target;
+}
+
+/* 自检（PYADAMAS_WEAKREF_SELFTEST=1）：目标释放后 ref 自动失效。 */
+void pa_weakref_selftest(void);
+void pa_weakref_selftest(void) {
+    PyAdamasStr* t = str_alloc_raw(3);  /* 选一个普通 RC 叶子当目标 */
+    int64_t ref = pa_weakref_new((int64_t)(uintptr_t)t);
+    if (pa_weakref_get(ref) == 0) {
+        fprintf(stderr, "[weakref-selftest] FAIL: 目标存活时 ref 为空\n");
+        return;
+    }
+    int64_t ref2 = pa_weakref_new((int64_t)(uintptr_t)t);
+    pa_rc_dec(t);  /* 最后一个引用 → 触发 hook */
+    if (pa_weakref_get(ref) != 0 || pa_weakref_get(ref2) != 0) {
+        fprintf(stderr, "[weakref-selftest] FAIL: 目标已释放但 ref 仍非空\n");
+        return;
+    }
+    pa_rc_dec((void*)(uintptr_t)ref);
+    pa_rc_dec((void*)(uintptr_t)ref2);
+    if (pa_weakref_head != NULL) {
+        fprintf(stderr, "[weakref-selftest] FAIL: ref 释放后旁表未清空\n");
+        return;
+    }
+    fprintf(stderr, "[weakref-selftest] PASS\n");
+}
+static void pa_weakref_dtor_forward(void* p) { pa_weakref_dtor(p); }
