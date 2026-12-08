@@ -456,6 +456,14 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
             if (!need(1, 1)) return t_int();
             return t_int();
         }
+        if (n == "_weakref_new") {
+            if (!need(1, 1)) return t_int();
+            return t_int();
+        }
+        if (n == "_weakref_get") {
+            if (!need(1, 1)) return t_unknown();
+            return t_unknown();
+        }
         if (n == "issubclass") {
             if (!need(2, 2)) return t_bool();
             return t_bool();

@@ -273,6 +273,23 @@ VReg Lowerer::lower_builtin_reflect(const std::string& name, Call& c) {
         return retype(s, mk_typeobj(t ? t : t_unknown()));
     }
 
+    // weakref 最小切片（0.953）：stdlib/weakref.py 的底层原语。
+    if (name == "_weakref_new") {
+        if (c.args.size() != 1) {
+            err(c.line, c.col, "_weakref_new() takes exactly one argument");
+            return const_int(0);
+        }
+        VReg target = expr(*c.args[0]);
+        return call_runtime(RtFn::WeakNew, t_int(), {target});
+    }
+    if (name == "_weakref_get") {
+        if (c.args.size() != 1) {
+            err(c.line, c.col, "_weakref_get() takes exactly one argument");
+            return const_int(0);
+        }
+        VReg r = expr(*c.args[0]);
+        return call_runtime(RtFn::WeakGet, t_unknown(), {r});
+    }
     if (name == "id") {
         if (c.args.size() != 1) {
             err(c.line, c.col, "id() takes exactly one argument");

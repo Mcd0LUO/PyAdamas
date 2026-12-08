@@ -595,6 +595,8 @@ bool TypeChecker::is_builtin_callable(const std::string& n) {
             "bool",   "list",   "dict",   "tuple", "set",     "ord",    "chr",
             "repr",   "any",    "all",    "round", "isinstance", "input", "type",
             "map",    "filter", "divmod", "pow",   "hex",     "bin",    "oct",
+            // weakref 最小切片（0.953）：stdlib/weakref.py 内部原语
+            "_weakref_new", "_weakref_get",
             // 装饰器/元编程名字：staticmethod / classmethod / property /
             // lru_cache / wraps 已实现；abstractmethod / dataclass 等其余名字
             // 只做解析，避免真实代码在第一行就报未定义、淹没真正的类型错误
