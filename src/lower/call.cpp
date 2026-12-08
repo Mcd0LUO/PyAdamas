@@ -718,7 +718,6 @@ VReg Lowerer::lower_call(Call& c) {
             return d;
         }
     }
-    // 0.952：类型名上的构造器（与 dict.fromkeys 同一位置，先于 blanket 报错）。
     if (auto* ua0 = dynamic_cast<Attribute*>(c.func.get())) {
         if (auto* uvn0 = dynamic_cast<Name*>(ua0->value.get());
             uvn0 && TypeChecker::is_type_name(uvn0->id)) {
@@ -771,7 +770,6 @@ VReg Lowerer::lower_call(Call& c) {
             }
         }
     }
-    // 0.952：**内建类型名上的「未绑定方法」调用一律明确报错**。
     //
     // `int.bit_length(x)` / `str.capitalize(s)` / `dict.keys(d)` 这类写法在
     // typecheck/expr_attr.cpp 里落到「类型上的未绑定方法」分支返回 unknown，

@@ -566,6 +566,8 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
         case RtFn::EhRaisePrepValue:    /* (v, cause|0, slot_addr) */
         case RtFn::EhRaisePrepInstance: /* (inst, type, slot_addr) */
         case RtFn::AnyTypeIs:    /* (v, tag, code) */
+        case RtFn::IterProduct:  /* (list*, kind, repeat) */
+        case RtFn::SetCmp:       /* (set, set, op) */
         case RtFn::ListAppend:   /* (list*, v, heap) */
         case RtFn::DynCheck:     /* 0.904 B1：(v, kind, cid) -> void */
         case RtFn::BufferSetI64: /* 0.536：(buffer*, i64 i, v) */
@@ -610,8 +612,6 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
         case RtFn::ListExtend:
         case RtFn::ListInplaceRepeat:
         case RtFn::SetUnion:
-        case RtFn::IterProduct:
-        case RtFn::SetCmp:
         case RtFn::SetIntersect:
         case RtFn::SetDifference:
         case RtFn::SetSymDiff:
