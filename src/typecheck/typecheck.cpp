@@ -21,9 +21,15 @@ static void collect_class_names(const std::vector<StmtPtr>& body, std::set<std::
     for (auto& sp : body) {
         if (!sp) continue;
         switch (sp->kind) {
-            case StmtKind::ClassDef:
-                out.insert(static_cast<ClassDef&>(*sp).name);
+            case StmtKind::ClassDef: {
+                auto& cd = static_cast<ClassDef&>(*sp);
+                out.insert(cd.name);
+                // 0.952：**类体内的绑定也要收**。`class C:` 里定义的类型别名 /
+                // 嵌套类在注解里被引用（实测 `_pyrepl/reader.py` 的 RefreshCache、
+                // `typing.py` 的 F 都是这样），不递归就会误报 `unknown type`。
+                collect_class_names(cd.body, out);
                 break;
+            }
             case StmtKind::FunctionDef:
                 // 函数名本身也是模块级绑定（注解里可能引用它当类型）。
                 out.insert(static_cast<FunctionDef&>(*sp).name);
