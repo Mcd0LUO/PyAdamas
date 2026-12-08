@@ -2440,3 +2440,37 @@ tools/as_profile.py、若干文档）。
 
 ## 其余 11 项探测全部与 CPython 一致（split/join/zfill/center/ljust/rjust/strip/
 replace/find/rfind/swapcase/title/partition/大小写）
+
+**2026-12-08 第 170 轮：探测发现「星号展开 + 变参内建」缺口**
+
+## 已支持
+
+```python
+def f(a, b): return a + b
+f(*[1, 2])      # ✅ 3
+print(*[1, 2])  # ✅ 1 2
+```
+
+## 缺口：`zip(*list_of_iterables)` 等变参内建
+
+```python
+list(zip(*[[1, 2], [3, 4]]))
+# error: zip() expects at least two iterables
+# CPython: [(1, 3), (2, 4)]
+```
+
+根因：降级层 `lower_zip` 按 `c.args.size()` 判断参数个数，单个 `Starred` 实参被当成 1 个；
+而星号展开后的真实个数运行期才知道。
+
+## 实现路径（中等工程，下轮或择机）
+
+1. 运行期加 `pa_any_as_list(int64_t v)`：按 RC kind 分发（list/tuple/str/dict/set/range/gen），
+   返回拥有引用的 list；**目前没有这个助手**（grep 确认）；
+2. 降级：检测到单 Starred 实参时，求值该 list → 逐元素调用 `pa_any_as_list` 拼成 rows →
+   `pa_zipn_list(rows)`；
+3. 同样的模式适用于 `min/max(*args)`、`sum(*args)`、`print(*args)`（print 已支持）等变参内建。
+
+## 本轮其余探测全部一致（10 项）
+
+`dict.update(k=v)`、`setdefault`、`{**a, **b}`、`dict | dict`、`list.extend/insert/remove/pop`、
+`list + list`、`list * n`、嵌套容器变异、`zip(a, b)` 两参形式 —— 与 CPython 逐字节一致。
