@@ -2684,3 +2684,37 @@ switch (h->kind) { JSONNULL/JSONBOOL/STR/CPYFLOAT/LIST/DICT/BIGINT ... }
 ## 现状
 
 运行期入口保留、降级分流回退（行为与第 176 轮一致，无静默错值）。
+
+**2026-12-08 第 179 轮：json 动态路径根因定位 —— 活着的 dict 被判为非堆**
+
+## 探针输出（`PA_JSON_DBG=1`）
+
+```
+[json-dbg] v=110655689306464 is_heap=0 ptr_tag=0
+```
+
+`v` 是一个**正常的堆地址**（≈0x64A0...，mmap 区），但 `pa_unknown_is_heap(v)` 返回 0：
+`pa_nanbox_is_ptr` 不命中（裸指针），随后 `rc_index_has(v - HDR)` 也不命中。
+
+## 结论
+
+**「活着的容器对象不在 RC 索引里」** —— 与第 106 轮（readonly 模式 untracked 叶子）、
+第 108 轮（内联元组）、第 115 轮（静态字面量）**同一类缺陷**，这次轮到「含 unknown 值的
+dict/list 内联构造路径」：在 `index_readonly` 模式下这些对象没有登记，任何按索引做的
+unknown 探针都会把它们判成整数（→ json 动态序列化把它们当数字打印）。
+
+这也解释了为什么 jb_any_value 在 unknown 域内部工作正常（那里的容器来自静态路径/已登记），
+而顶层传入的新构造容器会失败。
+
+## 下轮修复方向（明确）
+
+1. 找到含 unknown 元素的内联 dict/list 构造代码（codegen 内联快速路径或 `pa_dict_new` 调用点），
+   确认它在 `index_readonly` 时的登记行为；
+2. 与第 108/115 轮同口径：readonly 时改用 `rc_index_put_leaf` 登记叶子/容器，
+   或把「含 unknown 值字面量」纳入分析层的「禁止关索引」判据；
+3. 验证顺序：探针确认 `is_heap=1` → 重接降级分流 → 对照 CPython 输出 → 套件 + difftest
+   → **ASan**（改 RC 索引路径）。
+
+## 当前状态
+
+探针与降级分流均已回退；运行期入口保留；行为与第 176 轮一致（明确报错，无静默错值）。
