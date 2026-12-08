@@ -1347,3 +1347,39 @@ _   = call.rt pa_rc_dec(%o)
 这两项按优先级仍排在 None/0 分家②之后。本轮不做半成品——半实现的 threading
 会让用户以为线程安全，比明确失败更糟；weakref 半实现会在 GC 下静默崩溃。
 
+
+**2026-12-08 第 95 轮：未标注 set 的 add/销毁泄漏 —— 判别矩阵与剩余线索**
+
+第 94 轮修好了 deque pop/popleft 与 set.pop 的同类泄漏。本轮继续追剩余的
+「未标注 set + add(堆值)」泄漏，已缩小到几个判别事实：
+
+| 形态（20 万次）| 峰值 RSS | 结论 |
+|---|---|---|
+| `s = set(); s.add("x"*50)`（每轮新 set）| 29,260 KB | **泄漏** |
+| `s: set[str] = set(); s.add(...)` | 1,620 KB | 正常 |
+| `s.add(i)`（非堆）| 1,608 KB | 正常 |
+| `s = set()` + add + `discard(...)` | 1,584 KB | 正常 |
+| `s.clear()`（未标注）| 29,996 KB | **泄漏** |
+| `s = set()` 重新赋值（销毁旧 set）| 30,016 KB | **泄漏** |
+| `d = {}; d["k"] = "x"*50`（未标注 dict）| 1,620 KB | 正常 |
+| `d: dict[str,str] = {}` 同形态 | 1,580 KB | 正常 |
+
+**关键判别**：同样的运行时 `pa_dict_set` / `dict_destroy`，未标注 **dict** 不泄漏，
+未标注 **set** 泄漏 → 问题在 `set.add` 的降级（或 set 构造的 key_own），不在运行时销毁。
+
+```cpp
+// src/lower/method/method_containers.cpp:215
+VReg v = expr(*c.args[0]);
+v = coerce(v, tc_.type_of(c.args[0].get()), et);
+retain_elem(v, own_kind(et));      // et = unknown -> own_kind = 2
+call_void(RtFn::DictSet, {recv, v, const_int(0)});
+```
+
+标注路径 `own_kind(str) = 1` 不泄漏、未知路径 `2` 泄漏，且 `discard` 正常 ——
+说明 `retain_elem(v, 2)` 的增量与 set 销毁/clear 的减量**只在 key_own==2 时不成对**。
+
+**下轮入手**：给 `pa_dict_set` 的 set 分支与 `dict_destroy` 加一次带日志的计数验证
+（或临时在 `pa_own_inc/dec` 里按 own==2 计数），确认到底哪一侧少了一次；
+也可先试「`set()` 空构造时把 key_own 从 2 改成 1」——因为 `add` 的 retain_elem 已经
+按值的实际堆性处理，key_own=1 会让销毁侧走 `pa_rc_dec` 而不是 `rc_dec_unknown`。
+
