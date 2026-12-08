@@ -1505,3 +1505,46 @@ for i in range(200000):
 
 注意：本轮已排除「`ir_module_can_skip_index_maint` 放行 unknown 容器」是充分原因 ——
 关掉该放行后泄漏仍在。
+
+**2026-12-08 第 99 轮：索引统计 + 一个重要的实验方法坑（progcache）**
+
+## 新增事实
+
+1. `PYADAMAS_RC_INDEX_STATS=1` 对复现程序：
+   ```
+   [rcidx] has=45 ... leaf_queries=0 leaf_hit=0 miss=45
+   [rcidx] put=0 del=0 peak cap=0 live=0
+   ```
+   → **索引在本程序的整个生命周期里从未维护过**（put=0），45 次查询全 miss。
+2. `rc_index_put_ctx` 开头即 `if (rc_index_off || rc_index_readonly) return;`，
+   插桩确认 put 时 `off=0 ro=1` → **`rc_index_readonly=1`** 是直接原因。
+3. `TyKind` 序号确认：`Set=18`，且全局 `s` 的 `sub0=0`（`Unknown=0`），
+   即 IR 分析**确实看得到** `set[unknown]`。
+
+## 实验方法上的坑（本轮最大教训）
+
+**`pyadamas build` 会走程序缓存，导致「改了编译器但测得还是旧行为」**。
+本轮多次出现「改了分析函数、asm 子命令输出确实变了，但二进制行为/内存数字不变」，
+最后定位到缓存把旧的编译产物直接复用。以后验证编译器行为改动必须：
+
+```bash
+PYADAMAS_NO_PROGCACHE=1 PYADAMAS_CACHE_DIR=/tmp/cache_xxx ./build/lead/pyadamas build -O2 -o /tmp/bin_xxx <unique_source>.py
+```
+（源文件内容也要唯一化，例如加注释。）
+
+另一个坑：`pyadamas asm` 子命令把 `index_readonly` 参数**写死 false**（main.cpp:586），
+所以用 `asm` 看是否发射 `pa_set_index_readonly` 永远看不到——只能看 `build` 产物的
+`objdump -d <bin> | grep pa_set_index_readonly`。
+
+## 仍未解决
+
+在 `unknown_only_in_containers()` 里把「装 unknown 的容器」判为不安全（该改动能
+让分析函数对 `set[unknown]` 返回 false）后，**最终二进制里仍然存在
+`pa_set_index_readonly` 调用**（objdump 计数 2），泄漏不变。
+说明发射该调用的路径不是 `src/driver/build.cpp:781` 那一条（单文件 `build` 可能走
+别的入口），下轮先用 `PYADAMAS_PROGCACHE_DEBUG=1` + 在 `generate_asm` 入口打印
+`index_readonly` 实参，确认到底谁传的 true。
+
+## 当前状态
+
+工作区干净、无代码改动（所有插桩已 revert），全量套件 **716 / 0**。
