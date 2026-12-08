@@ -765,6 +765,9 @@ inline const char* rt_name(RtFn f) {
         case RtFn::IntToBytes: return "pa_int_to_bytes";
         case RtFn::IntAsRatio: return "pa_int_as_integer_ratio";
         case RtFn::FloatAsRatio: return "pa_float_as_integer_ratio";
+        case RtFn::IntFromBytes: return "pa_int_from_bytes";
+        case RtFn::FloatFromHex: return "pa_float_fromhex";
+        case RtFn::BytesFromHex: return "pa_bytes_fromhex";
     }
     return "?";
 }

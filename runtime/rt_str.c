@@ -756,6 +756,59 @@ PyAdamasStr* pa_float_hex(double x) {
 }
 
 /* 0.952：int.to_bytes(length, byteorder) —— bytes 在 PA 里就是 str 表示。 */
+/* 0.952：int.from_bytes(str*, little) —— bytes 在 PA 里与 str 同表示。 */
+int64_t pa_int_from_bytes(PyAdamasStr* s, int64_t little) {
+    if (!s) return 0;
+    uint64_t u = 0;
+    int64_t n = s->len;
+    if (n > 8) n = 8;  /* 超出 i64 的部分截断（CPython 会溢出报错；这里只保留低 64 位） */
+    for (int64_t i = 0; i < n; ++i) {
+        const uint8_t b = (uint8_t)s->data[i];
+        const int64_t shift = little ? (8 * i) : (8 * (n - 1 - i));
+        u |= (uint64_t)b << (uint64_t)shift;
+    }
+    return (int64_t)u;
+}
+
+/* 0.952：float.fromhex(str*) —— C 的 strtod 在 C99 起接受十六进制浮点。 */
+double pa_float_fromhex(PyAdamasStr* s) {
+    if (!s) return 0.0;
+    char buf[128];
+    int64_t n = s->len;
+    if (n > (int64_t)sizeof buf - 1) n = (int64_t)sizeof buf - 1;
+    memcpy(buf, s->data, (size_t)n);
+    buf[n] = 0;
+    while (n > 0 && (buf[n - 1] == ' ' || buf[n - 1] == '\t')) buf[--n] = 0;
+    char* end = NULL;
+    double v = strtod(buf, &end);
+    if (end == buf) pa_raise_c("ValueError", "invalid hexadecimal floating-point string");
+    return v;
+}
+
+/* 0.952：bytes.fromhex(str*) —— 忽略空白，每两个十六进制数字一个字节。 */
+PyAdamasStr* pa_bytes_fromhex(PyAdamasStr* s) {
+    if (!s) return str_new("", 0);
+    int64_t cap = s->len / 2 + 1;
+    char* buf = (char*)malloc((size_t)cap + 1);
+    if (!buf) panic_c("bytes.fromhex: out of memory");
+    int64_t o = 0;
+    int hi = -1;
+    for (int64_t i = 0; i < s->len; ++i) {
+        const char c = s->data[i];
+        int d;
+        if (c >= '0' && c <= '9') d = c - '0';
+        else if (c >= 'a' && c <= 'f') d = c - 'a' + 10;
+        else if (c >= 'A' && c <= 'F') d = c - 'A' + 10;
+        else if (c == ' ' || c == '\t' || c == '\n' || c == '\r') continue;
+        else { free(buf); pa_raise_c("ValueError", "non-hexadecimal number found in bytes.fromhex()"); return str_new("", 0); }
+        if (hi < 0) hi = d; else { buf[o++] = (char)((hi << 4) | d); hi = -1; }
+    }
+    if (hi >= 0) { free(buf); pa_raise_c("ValueError", "non-hexadecimal number found in bytes.fromhex()"); return str_new("", 0); }
+    PyAdamasStr* out = str_new(buf, o);
+    free(buf);
+    return out;
+}
+
 PyAdamasStr* pa_int_to_bytes(int64_t v, int64_t n, int64_t little) {
     if (n < 0) pa_raise_c("ValueError", "length argument must be non-negative");
     if (n > 4096) pa_raise_c("OverflowError", "int.to_bytes: length too large");

@@ -482,6 +482,29 @@ TypePtr TypeChecker::call_attr(Attribute& a, Call& c) {
         // int.bit_length / type.__new__ 这类「类型上的未绑定方法」：
         // 接收者不是值，没有可检查的方法表
         if (auto* vn = dynamic_cast<Name*>(a.value.get()); vn && is_type_name(vn->id)) {
+        // 0.952：`int.from_bytes` / `float.fromhex` / `bytes.fromhex` 这些
+        // 「类型名上的构造器」—— 与 dict.fromkeys 同一处理位置。
+        if (vn->id == "int" && a.attr == "from_bytes") {
+            if (c.args.size() < 1 || c.args.size() > 2)
+                err(c.line, c.col, "int.from_bytes() takes 1 or 2 arguments");
+            for (auto& arg : c.args) expr(*arg);
+            for (auto& kw : c.keywords) expr(*kw.value);
+            return t_int();
+        }
+        if (vn->id == "float" && a.attr == "fromhex") {
+            if (c.args.size() != 1)
+                err(c.line, c.col, "float.fromhex() takes 1 argument");
+            for (auto& arg : c.args) expr(*arg);
+            for (auto& kw : c.keywords) expr(*kw.value);
+            return t_float();
+        }
+        if (vn->id == "bytes" && a.attr == "fromhex") {
+            if (c.args.size() != 1)
+                err(c.line, c.col, "bytes.fromhex() takes 1 argument");
+            for (auto& arg : c.args) expr(*arg);
+            for (auto& kw : c.keywords) expr(*kw.value);
+            return t_bytes();
+        }
         // 0.952: dict.fromkeys(iterable[, value]) -> dict[key_type, value_type]
         if (vn->id == "dict" && a.attr == "fromkeys") {
             TypePtr kt = t_unknown();

@@ -718,6 +718,59 @@ VReg Lowerer::lower_call(Call& c) {
             return d;
         }
     }
+    // 0.952：类型名上的构造器（与 dict.fromkeys 同一位置，先于 blanket 报错）。
+    if (auto* ua0 = dynamic_cast<Attribute*>(c.func.get())) {
+        if (auto* uvn0 = dynamic_cast<Name*>(ua0->value.get());
+            uvn0 && TypeChecker::is_type_name(uvn0->id)) {
+            if (uvn0->id == "int" && ua0->attr == "from_bytes") {
+                if (c.args.empty() || c.args.size() > 2) {
+                    err(c.line, c.col, "int.from_bytes() takes 1 or 2 arguments");
+                    for (auto& a : c.args) expr(*a);
+                    return const_none();
+                }
+                VReg bv = expr(*c.args[0]);
+                VReg little = const_int(0);
+                if (c.args.size() == 2) {
+                    std::string order;
+                    if (auto* sarg = dynamic_cast<Constant*>(c.args[1].get());
+                        sarg && sarg->ck == Constant::CK::Str)
+                        order = sarg->s;
+                    else if (auto* nm = dynamic_cast<Name*>(c.args[1].get()))
+                        order = nm->id;
+                    else {
+                        err(c.args[1]->line, c.args[1]->col,
+                            "int.from_bytes() byteorder must be a literal 'big' or 'little'");
+                        return const_none();
+                    }
+                    if (order != "big" && order != "little") {
+                        err(c.args[1]->line, c.args[1]->col,
+                            "int.from_bytes() byteorder must be a literal 'big' or 'little'");
+                        return const_none();
+                    }
+                    little = const_int(order == "little" ? 1 : 0);
+                }
+                return call_runtime(RtFn::IntFromBytes, t_int(), {bv, little});
+            }
+            if (uvn0->id == "float" && ua0->attr == "fromhex") {
+                if (c.args.size() != 1) {
+                    err(c.line, c.col, "float.fromhex() takes 1 argument");
+                    for (auto& a : c.args) expr(*a);
+                    return const_none();
+                }
+                VReg sv = expr(*c.args[0]);
+                return call_runtime(RtFn::FloatFromHex, t_float(), {sv});
+            }
+            if (uvn0->id == "bytes" && ua0->attr == "fromhex") {
+                if (c.args.size() != 1) {
+                    err(c.line, c.col, "bytes.fromhex() takes 1 argument");
+                    for (auto& a : c.args) expr(*a);
+                    return const_none();
+                }
+                VReg sv = expr(*c.args[0]);
+                return call_runtime(RtFn::BytesFromHex, t_bytes(), {sv});
+            }
+        }
+    }
     // 0.952：**内建类型名上的「未绑定方法」调用一律明确报错**。
     //
     // `int.bit_length(x)` / `str.capitalize(s)` / `dict.keys(d)` 这类写法在
