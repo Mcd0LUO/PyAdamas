@@ -459,7 +459,7 @@ static bool setup_program(Program& prog, const std::string& path,
         auto gate = [o3](const char* name) {
             const char* e = std::getenv(name);
             if (!e) return o3;
-            return std::string_view(e) != "0" && e[0] != '\0';
+            return std::string_view(e) != "0" && e[0] != 0;
         };
         // callee-saved 提升增强（PYADAMAS_RA_OPT，默认关）：0.847 实测收益混合
         //（nqueens -1.0%% 变差、b1 +0.1%% 变好，44 案合计中性），**不进 -O3**，
@@ -472,7 +472,7 @@ static bool setup_program(Program& prog, const std::string& path,
         // 指令数与「关掉向量化」逐位相同）。留显式报错而不是静默忽略，免得
         // A/B 脚本以为自己在跑特化路径却拿到同一份产物。
         if (const char* se = std::getenv("PYADAMAS_SIMD");
-            se != nullptr && std::string_view(se) != "0" && se[0] != '\0') {
+            se != nullptr && std::string_view(se) != "0" && se[0] != 0) {
             std::fprintf(stderr,
                          "error: PYADAMAS_SIMD 已删除（特化 SIMD 模板对当前 IR 全部"
                          "失配，见 docs/simd-vectorization-design.md 与 CHANGELOG "
@@ -526,8 +526,17 @@ static bool setup_program(Program& prog, const std::string& path,
         prog.inline_opt = gate("PYADAMAS_INLINE_OPT");
         // 只读借用槽细化：PYADAMAS_BORROW_OPT=1 开启（O3 默认开），参与缓存失效。
         prog.borrow_opt = gate("PYADAMAS_BORROW_OPT");
-        // `s = s + t` 唯一所有者原地追加：PYADAMAS_STR_IADD=1 开启（O3 默认开）。
-        prog.str_iadd = gate("PYADAMAS_STR_IADD");
+        // `s = s + t` 唯一所有者原地追加：**0.952 起 -O2 默认开**（原来只在 O3）。
+        //
+        // 循环里 `s = s + t` 不开这个优化是 O(n²)：每轮重新分配并拷贝整个串。
+        // 实测 N=200000 次拼接：1.11 s → 0.00 s；这是当前最大的运行期性能陷阱。
+        // 安全性由 difftest 兜底（它比对的正是 -O0 与 -O2 的输出是否一致，
+        // 原地追加语义一旦出错会立刻暴露）。PYADAMAS_STR_IADD=0 仍可关掉做 A/B。
+        {
+            const char* e = std::getenv("PYADAMAS_STR_IADD");
+            prog.str_iadd = e ? (std::string_view(e) != "0" && e[0] != 0)
+                              : opt_level >= 2;
+        }
         // 唯一持有者 list 后缀原地收缩（B2）：PYADAMAS_LIST_SUFFIX=1 开（O3 默认开）。
         prog.list_suffix = gate("PYADAMAS_LIST_SUFFIX");
         // 运行期类型标签（0.528 起**默认开**）：PYADAMAS_TYPE_TAGS=0 可关。
