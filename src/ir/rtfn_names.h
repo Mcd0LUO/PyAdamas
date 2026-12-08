@@ -490,6 +490,7 @@ inline const char* rt_name(RtFn f) {
         case RtFn::OsPathAbspath: return "pa_os_path_abspath";
         case RtFn::OsPathExpanduser: return "pa_os_path_expanduser";
         case RtFn::IterChain: return "pa_itertools_chain";
+        case RtFn::ChainFromIterable: return "pa_iter_chain_from_iterable";
         case RtFn::IterRepeat: return "pa_itertools_repeat";
         case RtFn::IterProduct: return "pa_itertools_product";
         case RtFn::IterPermutations: return "pa_itertools_permutations";

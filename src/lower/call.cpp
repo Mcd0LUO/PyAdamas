@@ -600,6 +600,28 @@ VReg Lowerer::lower_construct(Call& c, const ClassInfoPtr& cls) {
 }
 
 VReg Lowerer::lower_call(Call& c) {
+    // 0.952：itertools.chain.from_iterable(xs) —— 摊平成列表。运行期按子迭代
+    // 对象的 RC kind 分派（list/tuple/range），与 itertools.chain 的简化模型一致。
+    if (auto* fa = dynamic_cast<Attribute*>(c.func.get())) {
+        auto* inner = dynamic_cast<Attribute*>(fa->value.get());
+        if (inner && inner->attr == "chain" && fa->attr == "from_iterable") {
+            if (c.args.size() != 1) {
+                err(c.line, c.col,
+                    pa_format("itertools.chain.from_iterable() expects 1 argument, got {}",
+                                c.args.size()));
+                for (auto& arg : c.args) expr(*arg);
+                return const_none();
+            }
+            TypePtr elem = t_unknown();
+            VReg outer = seq_as_list(c.args[0].get(), elem);
+            TypePtr rt = tc_.type_of(&c);
+            if (!rt || rt->kind != TyKind::List) rt = mk_list(t_unknown());
+            VReg v = call_runtime(RtFn::ChainFromIterable, rt, {outer});
+            push_temp(v);
+            return v;
+        }
+    }
+
     ++side_effect_seq_;
     // 0.952: dict.fromkeys(iterable[, value]) -- 用可迭代的每个元素当键建字典。
     // 实现在这里做（而不是另开 RtFn）：复用 seq_as_list + DictNew + DictSet，

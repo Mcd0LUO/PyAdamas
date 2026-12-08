@@ -1290,6 +1290,7 @@ static inline void pa_free_cleanup_(void* pp) {
 #define PA_FREE_RELEASE(var) (_pa_free_##var = NULL)
 void pa_rc_shutdown(void);
 void pa_register_literals(void** objs, int64_t n);
+int64_t pa_tuple_inline_finish(int64_t base);
 void closure_destroy(void* p);
 void closure_gc_release(void* p);
 void* pa_closure_new(int64_t code, int64_t n_caps);
@@ -2146,6 +2147,7 @@ void pa_time_sleep(double seconds);
 
 /* ── itertools / collections 的静态特化辅助 ─────────────────────── */
 PyAdamasList* pa_itertools_chain(PyAdamasList* a, PyAdamasList* b, int64_t elem_kind);
+PyAdamasList* pa_iter_chain_from_iterable(PyAdamasList* outer);
 PyAdamasList* pa_itertools_repeat(int64_t v, int64_t n, int64_t elem_kind);
 /* seqs 是一个 kind 0 的临时列表，data 里直接装源列表指针（不持所有权）。 */
 PyAdamasList* pa_itertools_product(PyAdamasList* seqs, int64_t elem_kind);

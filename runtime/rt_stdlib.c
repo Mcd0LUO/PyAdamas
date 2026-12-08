@@ -4,6 +4,36 @@
 // 这里只提供类型无关的机械操作（元素所有权类别由调用点传入）。
 #include "rt_internal.h"
 
+/* 0.952：itertools.chain.from_iterable(xs) —— 把「可迭代的迭代对象」摊平成列表。
+   子迭代对象按运行时 RC kind 分派：list/tuple（同表示）、range；其余明确报错。 */
+PyAdamasList* pa_iter_chain_from_iterable(PyAdamasList* outer) {
+    PyAdamasList* out = pa_list_new(0, 2);
+    for (int64_t i = 0; i < outer->len; ++i) {
+        int64_t v = outer->data[i];
+        if (!pa_unknown_is_heap(v))
+            pa_raise_c("TypeError", "itertools.chain.from_iterable() got a non-iterable element");
+        PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)((uint64_t)v - (uint64_t)PYADAMAS_RC_HDR);
+        if (h->kind == PYADAMAS_RC_LIST) {
+            PyAdamasList* src = (PyAdamasList*)(uintptr_t)v;
+            for (int64_t k = 0; k < src->len; ++k) {
+                int64_t e = src->data[k];
+                if (src->elem_kind == 1) pa_rc_inc((void*)(uintptr_t)e);
+                else if (src->elem_kind == 2) pa_rc_inc_unknown(e);
+                pa_list_append(out, e, 2);
+            }
+            continue;
+        }
+        if (h->kind == PYADAMAS_RC_RANGE) {
+            PyAdamasRange* r = (PyAdamasRange*)(uintptr_t)v;
+            int64_t n = pa_range_len(r), st = pa_range_first(r), step = pa_range_step(r);
+            for (int64_t k = 0; k < n; ++k) pa_list_append(out, st + k * step, 2);
+            continue;
+        }
+        pa_raise_c("TypeError", "itertools.chain.from_iterable() got a non-iterable element");
+    }
+    return out;
+}
+
 PyAdamasList* pa_itertools_chain(PyAdamasList* a, PyAdamasList* b, int64_t elem_kind) {
     PyAdamasList* out = pa_list_new(a->len + b->len, elem_kind);
     pa_list_extend(out, a);

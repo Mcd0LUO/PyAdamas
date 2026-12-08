@@ -57,7 +57,17 @@ void AsmGen::gen_tuple_inline(const Inst& in) {
         // rc_alloc_core 返回 h+1，内联路径必须一致。漏了这
         // 步会把头指针当对象值存进槽，dec 时 p-1 落到前一个
         // 对象内部，池链被Interior指针污染（0.280 调试实录）。
-        line("leaq 32(%rax), %rax");
+        // 0.952：索引维护模式下，内联池元组必须补登记 —— 快路径不经过 rc_link，
+        // 对象不在 RC 索引里，而 pa_unknown_is_heap 在索引维护时只查索引，
+        // 于是这类元组进入 unknown 域会被判非堆（判等静默错值 / 运行时按对象
+        // 分派的功能失效）。不维护索引的模块（编译期已知）按 0.952 的分析
+        // 保证没有 unknown 值，保持原样以零开销。
+        if (!disable_unknown_index_ && !index_readonly_) {
+            line("movq %rax, %rdi");
+            line("call pa_tuple_inline_finish");
+        } else {
+            line("leaq 32(%rax), %rax");
+        }
         emit_jmp("jmp", done);
         label(slow);
         emit_imm(MOp::kMovq, static_cast<int64_t>(n), arg_reg_i(0));

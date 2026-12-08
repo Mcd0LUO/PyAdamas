@@ -352,6 +352,7 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
         case RtFn::AnyNegT:
         case RtFn::AnyLen:            // (i64) -> i64  unknown 上的 len（0.951）
         case RtFn::ZipNList:          // (list<list>) -> list<tuple>  3+ 参 zip
+        case RtFn::ChainFromIterable:
             gen_rt_i1(in);
             break;
         case RtFn::ListNew:

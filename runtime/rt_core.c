@@ -2045,6 +2045,19 @@ static int rc_index_has_ctx(PyAdamasRc* h) {
 /* 代码生成把静态字符串字面量指针列表放在 .Lstrtab，模块入口在跑用户
    代码前调用这里登记。字面量 rc=0x80000000 永生，不进 GC 堆链，但
    unknown 值的运行期类型检查要靠 RC 索引确认指针确实指向 PyAdamasStr。 */
+/* 0.952：内联池元组（kind0，`tuple.new` 快路径）补登记。
+ * 快路径直接弹池、不经过 rc_link，对象既不在堆链也不在 RC 索引里；
+ * 而 pa_unknown_is_heap 在索引维护模式下只查索引 → 这类元组进入 unknown 域
+ * （容器元素、enumerate 产物等）会被判成非堆：判等静默错值、chain.from_iterable
+ * 等按对象分派的运行时功能失效。
+ * 生成代码只在「本模块维护索引」时调用这里（编译器知道模式）；
+ * 不维护索引的模块按第 106 轮的分析保证没有 unknown 值，无需登记。
+ */
+int64_t pa_tuple_inline_finish(int64_t base) {
+    rc_index_put((PyAdamasRc*)(uintptr_t)base);
+    return base + PYADAMAS_RC_HDR;
+}
+
 void pa_register_literals(void** objs, int64_t n) {
     for (int64_t i = 0; i < n; ++i) {
         if (!objs[i]) continue;

@@ -451,6 +451,7 @@ enum class RtFn : uint16_t {
     OsPathAbspath,         // (str*) -> str*
     OsPathExpanduser,      // (str*) -> str*
     IterChain,             // (list* a, list* b, i64 elem_kind) -> list*
+    ChainFromIterable,     // (list* outer) -> list*；摊平可迭代的迭代对象
     IterRepeat,            // (i64 v, i64 n, i64 elem_kind) -> list*
     IterProduct,           // (list* seqs, i64 elem_kind) -> list*；seqs 里装源列表
     IterPermutations,      // (list* pool, i64 r, i64 elem_kind) -> list*；r < 0 表示 len

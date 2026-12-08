@@ -27,6 +27,38 @@ TypePtr literal_type(const LiteralValue& lit) {
 }  // namespace
 
 TypePtr TypeChecker::call(Call& c) {
+        // 0.952：itertools.chain.from_iterable(xs) —— chain 是函数对象，其上的
+        // from_iterable 在类型系统里没有方法表，这里按语法形态特判。
+        if (auto* fa = dynamic_cast<Attribute*>(c.func.get())) {
+            if (auto* inner = dynamic_cast<Attribute*>(fa->value.get())) {
+                if (auto* n = dynamic_cast<Name*>(inner->value.get());
+                    n && inner->attr == "chain" && fa->attr == "from_iterable") {
+                    if (auto mod = lookup_module_alias(n->id);
+                        mod && mod->builtin && mod->name == "itertools") {
+                        if (!c.keywords.empty()) {
+                            err(c.line, c.col,
+                                "itertools.chain.from_iterable() does not take keyword arguments");
+                            for (auto& kw : c.keywords) expr(*kw.value);
+                        }
+                        if (c.args.size() != 1) {
+                            err(c.line, c.col,
+                                pa_format("itertools.chain.from_iterable() expects 1 argument, got {}",
+                                            c.args.size()));
+                            for (auto& arg : c.args) expr(*arg);
+                            return mk_list(t_unknown());
+                        }
+                        TypePtr at = expr(*c.args[0]);
+                        if (at && at->kind != TyKind::Unknown && at->kind != TyKind::List &&
+                            at->kind != TyKind::Tuple && at->kind != TyKind::Set &&
+                            at->kind != TyKind::Range)
+                            err(c.args[0]->line, c.args[0]->col,
+                                "itertools.chain.from_iterable() expects an iterable");
+                        return mk_list(t_unknown());
+                    }
+                }
+            }
+        }
+
         // 按被调表达式形态分流：名字、属性、任意值。
         if (auto* n = dynamic_cast<Name*>(c.func.get())) return call_name(*n, c);
         if (auto* a = dynamic_cast<Attribute*>(c.func.get())) return call_attr(*a, c);
