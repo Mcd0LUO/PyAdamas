@@ -1600,3 +1600,51 @@ if (!pa_unknown_is_heap(a) || !pa_unknown_is_heap(b)) return 0;   // rt_list.c:1
 2. 重跑 `container_eq_tuple_arity` 确认 True；
 3. 再应用 `ir_module_can_skip_index_maint` 的容器元素检查，验证泄漏 1.6MB 且套件全绿；
 4. 最后跑 difftest（因为改了 codegen 发射的索引模式调用）。
+
+**2026-12-08 第 101 轮：根因再下一层 —— untracked leaf（kind0 小元组）不进 RC 索引**
+
+## 判别实验证据
+
+对 `unknown_kind_value_eq` 插桩（`PA_EQ_DBG=1`），比较两种索引模式：
+
+```
+=== 索引关闭（exact-RC）===
+[ueq] a=<tuple ptr> heap_a=1 heap_b=1    ← 探针命中，继续按内容递归 → True
+
+=== 索引维护开启 ===
+[ueq] a=<tuple ptr> heap_a=0 heap_b=0    ← 探针 miss → `return 0` → False
+```
+
+`pa_unknown_is_heap` 的内联快路是：
+
+```c
+if (rc_index_has(h)) return 1;
+if (!rc_index_off) return 0;      // ← 索引开着就直接否掉，不走 slow 回退
+return pa_unknown_is_heap_slow(v);
+```
+
+索引关闭时 slow 路径靠 `h->marked == PYADAMAS_RC_UNTRACKED` 命中；索引开启时
+**根本不查 marked**，于是「不在索引里的 untracked leaf」被判成非堆。
+
+## 结论：缺陷链现在是三层
+
+1. `ir_module_can_skip_index_maint` 放行「装 unknown 的容器」→ 关索引（第 100 轮确定）；
+2. 打开索引后，`pa_unknown_is_heap` 对 **untracked leaf（kind0 小元组等）** 恒 false，
+   因为它们既不在页位图/哈希索引里，探针也不回退查 `marked`；
+3. `unknown_kind_value_eq` 把探针结果当语义判据（`if (!probe(a)||!probe(b)) return 0`），
+   于是索引模式改变了判等结果。
+
+## 下轮施工（按顺序，每步都要跑套件）
+
+1. **`rc_link` 的 untracked 分支**：索引开启时也 `rc_index_put(h)`
+   （与 `gc_leaf_mode` 对字符串的处理同构）；
+2. **`rc_unlink` 的 untracked 分支**必须对应 `rc_index_del(h)`，否则地址复用会造成
+   假阳性（这是必须成对改的点，不能只改一半）；
+3. 跑 `container_eq_tuple_arity` 应恢复 True；
+4. 再应用 `ir_module_can_skip_index_maint` 的容器元素检查，验证未标注 set 泄漏
+   （30,036 KB → 1,596 KB）且套件全绿；
+5. 最后跑 `build --asan` 单例 + 全量套件（改的是 RC 索引，按 AGENTS.md §3 必须 ASan）。
+
+## 当前状态
+
+所有插桩与实验改动已 revert；工作区干净、全量套件 **716 / 0**。
