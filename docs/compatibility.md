@@ -317,6 +317,14 @@ class Box:
 for v in Box(): print(v)    # ok（装饰后也一样）
 ```
 
+**已关闭（0.952）**：`list(obj)` / `tuple(obj)` / `set(obj)` / `sorted(obj)` / `sum(obj)` /
+`min(obj)` / `max(obj)` / 推导式 `[x for x in obj]` **全部支持**用户类可迭代对象（`__iter__`
+返回生成器）。实现：`Lowerer::user_iter_to_list[_v]`（`lower/builtin/builtin_container.cpp`）
+复用 `stmt_for` 的迭代器构造，把任意迭代器物化成 list，再接到各入口（类型白名单检查之前）。
+回归用例：`tests/run/user_iterable_builtins.py`、`tests/run/comprehension_user_iterable.py`、
+`tests/run/list_user_iterable.py`。
+
+原记录（保留以便追溯）：
 真正的缺口是 `list(obj)` / `tuple(obj)` / `set(obj)` / `sorted(obj)` / `sum(obj)`：
 
 ```python

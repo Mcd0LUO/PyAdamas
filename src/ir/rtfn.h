@@ -202,6 +202,7 @@ enum class RtFn : uint16_t {
     IntBitLength, // (i64) -> i64
     EnumerateList,// (list*) -> list*  元素是 [i, v] 对
     Zip2List,
+    EnumerateListStart,  // (list, start) -> list<tuple>
     ZipNList,  // (list<list>) -> list<tuple>  3+ 参 zip     // (list*, list*) -> list*
     SetFromList,  // (list*, i64 key_kind, i64 key_own) -> dict*
     DictFromPairs, // (list*, kk, ko, vo, hslot, eslot) -> dict* 元素是 (k, v)

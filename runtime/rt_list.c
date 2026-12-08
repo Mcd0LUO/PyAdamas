@@ -1490,6 +1490,26 @@ PyAdamasList* pa_list_sorted_by(PyAdamasList* src, PyAdamasList* keys, int64_t k
     return l;
 }
 
+/* 0.952：`enumerate(xs, start)` —— 索引从 start 开始（原来只支持单参）。 */
+PyAdamasList* pa_enumerate_list_start(PyAdamasList* seq, int64_t start) {
+    int64_t n = seq->len;
+    PyAdamasList* out = pa_list_new(n, 1);
+    pa_gc_pin(out);
+    int sk = (int)seq->elem_kind;
+    int pk = (sk == 0 || sk == 4) ? 0 : 2;
+    for (int64_t i = 0; i < n; ++i) {
+        int64_t ev = seq->data[i];
+        PyAdamasList* pair = pa_list_new(2, pk);
+        pair->len = 2;
+        pair->data[0] = start + i;
+        pair->data[1] = ev;
+        pa_own_inc(list_own_kind(seq->elem_kind), ev);
+        pa_rc_inc(pair);
+        pa_list_append(out, (int64_t)pair, 1);
+    }
+    pa_gc_unpin(out);
+    return out;
+}
 PyAdamasList* pa_enumerate_list(PyAdamasList* seq) {
     int64_t n = seq->len;
     PyAdamasList* out = pa_list_new(n, 1);  // 外层元素是 pair（堆）

@@ -450,9 +450,20 @@ VReg Lowerer::lower_builtin_seq(const std::string& name, Call& c) {
     }
 
     if (name == "enumerate") {
-        if (c.args.size() != 1) {
-            err(c.line, c.col, "enumerate() supports exactly one argument (no start=)");
+        // 0.952：支持 `enumerate(xs, start)`（原来只收单参）。
+        if (c.args.empty() || c.args.size() > 2) {
+            err(c.line, c.col, "enumerate() takes 1 or 2 arguments");
             return const_none();
+        }
+        VReg estart = const_int(0);
+        if (c.args.size() == 2) {
+            TypePtr st = tc_.type_of(c.args[1].get());
+            VReg sv = expr(*c.args[1]);
+            if (!st || (st->kind != TyKind::Int && st->kind != TyKind::Bool))
+                err(c.args[1]->line, c.args[1]->col,
+                    pa_format("enumerate() start must be an int, got '{}'",
+                                type_name(st)));
+            estart = coerce(sv, st, t_int());
         }
         TypePtr xt = tc_.type_of(c.args[0].get());
         if (xt && xt->kind == TyKind::Deque) {
@@ -482,8 +493,13 @@ VReg Lowerer::lower_builtin_seq(const std::string& name, Call& c) {
         if (!ty || ty->kind != TyKind::List) ty = mk_list(mk_tuple({t_int(), se}));
         Inst in;
         in.op = IrOp::CallRt;
-        in.imm = static_cast<int64_t>(RtFn::EnumerateList);
-        in.args = {x};
+        if (c.args.size() == 2) {
+            in.imm = static_cast<int64_t>(RtFn::EnumerateListStart);
+            in.args = {x, estart};
+        } else {
+            in.imm = static_cast<int64_t>(RtFn::EnumerateList);
+            in.args = {x};
+        }
         in.ty = ty;
         VReg l = def(ty, std::move(in));
         push_temp(l);

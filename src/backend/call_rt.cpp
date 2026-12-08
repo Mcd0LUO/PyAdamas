@@ -356,6 +356,7 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
         case RtFn::ListNew:
         case RtFn::ClassMethod:
         case RtFn::Zip2List:
+        case RtFn::EnumerateListStart:
         case RtFn::MathGcd:
         case RtFn::MathLcm:
         case RtFn::MathComb:
