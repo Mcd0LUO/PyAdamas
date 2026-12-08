@@ -67,10 +67,18 @@ std::optional<TypePtr> TypeChecker::json_call(const std::string& member, Call& c
             return t_str();
         }
         if (member == "loads") {
-            // loads(text, sample)：样例值只提供静态类型，运行时不求值。
+            // loads(text[, sample])：
+            //   - 单参：动态 JSON（同 json.parse），返回 unknown；
+            //   - 两参：样例值只提供静态类型，运行时不求值。
+            if (a.size() == 1) {
+                if (a[0] && !is_unknown(a[0]) && a[0]->kind != TyKind::Str)
+                    err(c.args[0]->line, c.args[0]->col,
+                        pa_format("json.loads() expects a str, got '{}'", type_name(a[0])));
+                return t_unknown();
+            }
             if (a.size() != 2) {
                 err(c.line, c.col,
-                    pa_format("json.loads() expects 2 arguments (text, sample), got {}",
+                    pa_format("json.loads() expects 1 or 2 arguments (text[, sample]), got {}",
                                 a.size()));
                 return t_unknown();
             }

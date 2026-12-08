@@ -254,9 +254,19 @@ VReg Lowerer::lower_json(const std::string& member, Call& c) {
         return call_runtime(RtFn::JsonLoad, t_unknown(), {fp});
     }
     if (member == "loads") {
+        // 0.952：`json.loads(text)` 单参 = 动态 JSON（与 json.parse 同一条路径，
+        // 返回 unknown）。CPython 的 loads 本来就没有 sample 参数；原来的两参
+        // 形态是 PyAdamas 用「样例值」换静态类型的扩展，保留不变。
+        if (c.args.size() == 1) {
+            VReg text0 = expr(*c.args[0]);
+            text0 = coerce(text0, tc_.type_of(c.args[0].get()), t_str());
+            VReg v0 = call_runtime(RtFn::JsonParse, t_unknown(), {text0});
+            push_temp_unknown(v0);
+            return v0;
+        }
         if (c.args.size() != 2) {
             err(c.line, c.col,
-                pa_format("json.loads() expects 2 arguments (text, sample), got {}",
+                pa_format("json.loads() expects 1 or 2 arguments (text[, sample]), got {}",
                             c.args.size()));
             return const_none();
         }
