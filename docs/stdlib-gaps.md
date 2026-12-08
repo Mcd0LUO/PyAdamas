@@ -95,7 +95,7 @@
 | **decimal** | **受限** | 整数没有任意精度（溢出回绕 int64），Decimal 无法正确实现 | 编译失败 |
 | **unicodedata** | **受限** | 字符串是字节串，没有 Unicode 码点/字符表 | 编译失败 |
 | **threading** | **受限** | 运行时无线程/锁原语 | 编译失败 |
-| **weakref** | **受限** | 无弱引用（README：无 `__del__`/弱引用） | 编译失败 |
+| **weakref** | **最小切片可用** | `weakref.ref`（目标释放后 `r()` 变 None；三态与多重 ref 已测）。不做 WeakValueDictionary/WeakSet/finalize/WeakMethod（第二阶段）| 已测 |
 | **inspect** | **受限** | 无运行期反射（无 `__code__`/`__dict__`） | 编译失败 |
 | **traceback** | Python 源（0.446 实测可用） | 格式化 sys.exc_info + __pa_tb_frames；无完整 traceback 对象语义 | 通过（已登记模块表） |
 | **pickle** | **受限** | 无反序列化/类型内省能力 | 编译失败 |
