@@ -1818,3 +1818,19 @@ readonly 探针修复（第 106 轮）后重做 `chain.from_iterable`：list 形
 1. `threading` / `weakref`：需运行期线程化 / 弱引用能力（评估见第 93 轮记录），中等偏大；
 2. bytes 少量方法；
 3. None==0 / int 回绕：**有意取舍**，不修。
+
+**2026-12-08 第 121 轮：API 扫尾探测（记录一个缺口）**
+
+对常用 API 再扫一轮，除下列一项外全部已有支持：
+
+- **`range` 对象的 `.start/.stop/.step` 属性缺失**：
+  `typecheck` 报 `'range[int]' object has no attribute 'start'`。
+  运行期已有 `pa_range_first/pa_range_step/pa_range_stop`（`rtfn.def` 209+，
+  `EF_FOR` 降级在用），只差属性读的接线（typecheck 属性分支 + 降级 `RangeFirst` 等）。
+  下轮工作量约 30 行，属低风险补齐。
+
+其余探测项均已通过（split/rsplit 带 maxsplit、splitlines(keepends)、enumerate(start)、
+zip(strict)、dict views 相等、find/index 带 start、% 格式化、str.format、
+sorted(key=..., reverse=)、encode/decode 往返）。
+
+当前 HEAD `5bf2032b`，全量套件 726/0、difftest 663/0、quick 闸门全 PASS。
