@@ -63,8 +63,14 @@ void AsmGen::gen_tuple_inline(const Inst& in) {
         // 分派的功能失效）。不维护索引的模块（编译期已知）按 0.952 的分析
         // 保证没有 unknown 值，保持原样以零开销。
         if (!disable_unknown_index_ && !index_readonly_) {
-            line("movq %rax, %rdi");
+            // Win64 调用必须预留 32 字节影子空间（target_abi().shadow_space），
+            // 否则被调方写参数区会砸到本帧栈槽 —— 实现在下一段代码才炸
+            // （wine 跑 33_builtins 表现为 rc=5）。
+            const int shadow = target_abi().shadow_space;
+            if (shadow) line(pa_format("subq ${}, %rsp", shadow));
+            line(pa_format("movq %rax, {}", arg_reg_i(0)));
             line("call pa_tuple_inline_finish");
+            if (shadow) line(pa_format("addq ${}, %rsp", shadow));
         } else {
             line("leaq 32(%rax), %rax");
         }
