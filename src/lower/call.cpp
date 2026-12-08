@@ -601,6 +601,19 @@ VReg Lowerer::lower_construct(Call& c, const ClassInfoPtr& cls) {
 
 VReg Lowerer::lower_call(Call& c) {
     ++side_effect_seq_;
+    // 0.952：`dict.fromkeys(...)` 目前没有降级实现。原来它落到「类型上的未绑定方法」
+    // 分支（typecheck/expr_attr.cpp 返回 unknown），降级静默产出 None —— **静默错值**。
+    // 先明确报错（docs/next-round-plan.md 的长尾 API 清单里有它，按需再实现）。
+    if (auto* ca = dynamic_cast<Attribute*>(c.func.get()); ca && ca->attr == "fromkeys") {
+        if (auto* cvn = dynamic_cast<Name*>(ca->value.get());
+            cvn && cvn->id == "dict") {
+            err(c.line, c.col,
+                "dict.fromkeys() is not supported by the code generator yet");
+            for (auto& a : c.args) expr(*a);
+            for (auto& kw : c.keywords) expr(*kw.value);
+            return const_none();
+        }
+    }
     // B1-min（0.535）：被调者是绑定了方法的局部变量 —— 还原成对接收者的方法调用。
     if (c.func->kind == ExprKind::Name) {
         auto it = st_->bm_names.find(static_cast<Name&>(*c.func).id);
