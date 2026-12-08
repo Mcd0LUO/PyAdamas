@@ -19,7 +19,11 @@ namespace pyadamas {
 
 namespace {
 
-void print_snippet(const std::string& source, int line, int col) {
+// 本轮 P1-4：并行构建的诊断缓冲开关（见 util.h）。
+thread_local std::string* t_capture = nullptr;
+
+// 把「源码行 + 插入符」写进 out；默认路径再原样 fwrite 到 stderr。
+void snippet_text(std::string& out, const std::string& source, int line, int col) {
     if (line <= 0) return;
     size_t cur = 1;
     size_t begin = 0;
@@ -62,10 +66,15 @@ void print_snippet(const std::string& source, int line, int col) {
     if (caret >= start + len) caret_pad = shown.size();
 
     const char* ellipsis = start ? "..." : "";
-    std::fprintf(stderr, "  %5d | %s%.*s\n", line, ellipsis, static_cast<int>(shown.size()),
-                 shown.data());
+    out += pa_format("  {:5d} | {}{}\n", line, ellipsis, std::string_view(shown));
     std::string pad(std::strlen(ellipsis) + caret_pad, ' ');
-    std::fprintf(stderr, "        | %s^\n", pad.c_str());
+    out += pa_format("        | {}^\n", pad);
+}
+
+void print_snippet(const std::string& source, int line, int col) {
+    std::string text;
+    snippet_text(text, source, line, col);
+    if (!text.empty()) std::fwrite(text.data(), 1, text.size(), stderr);
 }
 
 // P1-3：--json-diagnostics 的全局开关。编译器是单线程驱动的，文件作用域
@@ -115,10 +124,20 @@ void emit_json_diag(std::string_view file, int line, int col, std::string_view c
     out += "\",\"message\":\"";
     json_escape_into(out, msg);
     out += "\"}\n";
-    std::fwrite(out.data(), 1, out.size(), stderr);
+    diag_write(out);
 }
 
 }  // namespace
+
+void diag_capture_begin(std::string* out) { t_capture = out; }
+void diag_capture_end() { t_capture = nullptr; }
+void diag_write(std::string_view text) {
+    if (t_capture != nullptr) {
+        t_capture->append(text.data(), text.size());
+        return;
+    }
+    std::fwrite(text.data(), 1, text.size(), stderr);
+}
 
 void set_json_diagnostics(bool on) { g_json_diagnostics = on; }
 bool json_diagnostics() { return g_json_diagnostics; }
@@ -138,6 +157,11 @@ void report(const std::string& path, const std::string& source, int line, int co
         emit_json_diag(path, line, col, code, msg);
         return;
     }
+    if (t_capture != nullptr) {
+        *t_capture += pa_format("{}:{}:{}: error: {}\n", path, line, col, msg);
+        snippet_text(*t_capture, source, line, col);
+        return;
+    }
     std::fprintf(stderr, "%s:%d:%d: error: %.*s\n", path.c_str(), line, col,
                  static_cast<int>(msg.size()), msg.data());
     print_snippet(source, line, col);
@@ -147,6 +171,10 @@ void report_no_snippet(const std::string& path, int line, int col, std::string_v
                        std::string_view code) {
     if (g_json_diagnostics) {
         emit_json_diag(path, line, col, code, msg);
+        return;
+    }
+    if (t_capture != nullptr) {
+        *t_capture += pa_format("{}:{}:{}: error: {}\n", path, line, col, msg);
         return;
     }
     std::fprintf(stderr, "%s:%d:%d: error: %.*s\n", path.c_str(), line, col,
