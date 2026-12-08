@@ -3412,3 +3412,44 @@ print(B.who())   # PA: A   CPython: B   ← 静默错值
 ## 本轮处理
 
 回退 src 改动，保留文档；HEAD 回 `5ac2c810` 绿状态。
+
+**2026-12-08 第 207 轮：确认 module 测试假绿 + 语义 bug 真实存在**
+
+## 决定性实验
+
+```bash
+rm -rf /tmp/fc207
+PYADAMAS_CACHE_DIR=/tmp/fc207 ./build/lead/pyadamas run --rebuild \
+    -o /tmp/ii207 tests/modules/inherit_import/main.py
+# 实际末两行:  True True / Base Base
+# 期望末两行:  True True / Multi Base      ← Multi.who() 拿到 Base
+```
+
+同一用例在**默认缓存目录**下通过（普通全量套件 739 ok），在**全新缓存目录**下失败。
+结论：
+
+1. `Multi.who()`（继承的 classmethod，跨模块）返回 `Base` —— **语义 bug 真实存在**；
+2. 普通套件的绿是**旧模块产物缓存造成的假绿**；
+3. `toolchain_id()` 已含 `/proc/self/exe` 摘要与 runtime .o 摘要（`build_cache.cpp:139-143`），
+   所以不是缓存键缺指纹，而是 **manifest 校验/命中路径**在某个环节放过了陈旧条目
+   （需查 `build_manifest.cpp` 的 toolchain 比对与 `--rebuild` 传播范围）。
+
+## 下轮任务（两条线）
+
+### A. 测试可信度（优先，防止继续假绿）
+
+- 让 module 测试在 `run_tests.sh` 里用**隔离缓存目录**（如 `PYADAMAS_CACHE_DIR=$modlog/cache`
+  或 `mktemp -d`），保证每个用例的模块产物都是本次编译器生成；
+- 代价：module 测试会变慢（每例重编依赖），先实测耗时；必要时只对 `modules/` 全量重编一次
+  共享缓存（在所有用例开始前预热），而不是每例隔离。
+
+### B. 语义修复
+
+- 恢复第 205 轮验证过的静态路径修法（cls 传类 id + cid→类名表 + `__name__` 按 id 查）；
+- 动态路径 `emit_dynamic_method`：统一也传类 id + 登记（205 轮该改动导致 SIGSEGV，需
+  先读全部 4 个调用点，确认 `pass_cls` 语义与 `cls_obj` 来源后再改）；
+- 修好后把 module 测试在**隔离缓存**下跑一遍作为真判据。
+
+## 本轮处理
+
+无代码改动（只记录证据）。
