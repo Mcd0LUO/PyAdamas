@@ -325,7 +325,15 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
         {
             size_t ninst = 0;
             for (const auto& b : f.blocks) ninst += b.insts.size();
-            emit_.out.reserve(emit_.out.size() + ninst * 20 + 256);
+            // 0.952（性能，O(n²) → 线性）：MachFunc 的 items/insts 是**跨函数累积**的，
+            // 而这里原来传 `emit_.out.size() + ninst*20 + 256`（size() 是全局字节数），
+            // 于是每个函数都按「已输出总量」去 reserve —— 精确 reserve 每次都会
+            // 重新分配并拷贝全部已有条目，N 个函数就是 O(N²)。
+            // 实测：2000 个平凡函数 asm 19.3s（check 只要 0.03s），而输出体积是线性的；
+            // 换成 200 个函数×10 条语句只要 0.21s —— 代价随**函数个数**平方增长。
+            // 改成：按**本函数**的指令数估算，且只在容量明显不足时按 2 倍几何增长。
+            const size_t need = ninst * 20 + 256;
+            if (need > emit_.out.items.capacity() / 2) emit_.out.reserve(need * 2);
         }
 
         emit_.out += pa_format("\n# ---- {} ({}) ----\n", f.name, type_name(f.ret));
