@@ -18,6 +18,14 @@ bool Lowerer::json_descible(const TypePtr& t) {
             return true;
         case TyKind::List:
             return !t->sub.empty() && json_descible(t->sub[0]);
+        case TyKind::Tuple: {
+            /* 异构 tuple（如 (1, "x", False)）必须走静态描述符：动态路径丢失
+               bool/None 的类型信息（实测 False 输出 0）。*/
+            if (t->sub.empty()) return false;
+            for (const auto& e : t->sub)
+                if (!json_descible(e)) return false;
+            return true;
+        }
         case TyKind::Dict:
             if (t->sub.size() < 2) return false;
             if (!json_descible(t->sub[1])) return false;
