@@ -2035,6 +2035,7 @@ PyAdamasPath* pa_path_join(PyAdamasPath* p, PyAdamasStr* s);
 PyAdamasStr* pa_path_name(PyAdamasPath* p);
 PyAdamasStr* pa_path_suffix(PyAdamasPath* p);
 PyAdamasPath* pa_path_with_suffix(PyAdamasPath* p, PyAdamasStr* suffix);
+PyAdamasPath* pa_path_with_name(PyAdamasPath* p, PyAdamasStr* name);
 PyAdamasList* pa_path_parts(PyAdamasPath* p);
 PyAdamasStr* pa_path_stem(PyAdamasPath* p);
 PyAdamasPath* pa_path_parent(PyAdamasPath* p);

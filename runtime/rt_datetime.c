@@ -608,6 +608,35 @@ PyAdamasPath* pa_path_with_suffix(PyAdamasPath* p, PyAdamasStr* suffix) {
     return pa_path_adopt(str_seal(out));
 }
 
+
+// 0.952：Path.with_name(name) —— 替换最后一段文件名。
+// CPython 语义：name 为空 / 含斜杠、路径为空、路径以斜杠结尾都抛 ValueError。
+// 0.952: Path.with_name(name) -- replace the last path component.
+// CPython semantics: empty name, name containing '/', empty path, and paths
+// whose last component is '.' or '..' all raise ValueError.
+PyAdamasPath* pa_path_with_name(PyAdamasPath* p, PyAdamasStr* name) {
+    PyAdamasStr* s = p->path;
+    int64_t n = s ? s->len : 0;
+    int64_t nn = name ? name->len : 0;
+    if (nn == 0) pa_raise_c("ValueError", "empty name");
+    for (int64_t i = 0; i < nn; ++i)
+        if (name->data[i] == '/') pa_raise_c("ValueError", "Invalid name");
+    if (n == 0) pa_raise_c("ValueError", "empty path has no name");
+    int64_t start = path_last_seg(s->data, n);
+    int64_t end = n;
+    while (end > start && s->data[end - 1] == '/') --end;
+    if (end == start) pa_raise_c("ValueError", "has an empty name");
+    // CPython treats '.' and '..' as having no name (PurePath("").name == "").
+    if (end - start == 1 && s->data[start] == '.')
+        pa_raise_c("ValueError", "empty name");
+    if (end - start == 2 && s->data[start] == '.' && s->data[start + 1] == '.')
+        pa_raise_c("ValueError", "empty name");
+    PyAdamasStr* out = str_alloc_raw(start + nn);
+    if (start) memcpy((char*)out->data, s->data, (size_t)start);
+    if (nn) memcpy((char*)out->data + start, name->data, (size_t)nn);
+    return pa_path_adopt(str_seal(out));
+}
+
 PyAdamasList* pa_path_parts(PyAdamasPath* p) {
     PyAdamasStr* s = p->path;
     int64_t n = s ? s->len : 0;

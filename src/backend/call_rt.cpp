@@ -463,6 +463,7 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
         case RtFn::PathGlob:
         case RtFn::PathRelativeTo:
         case RtFn::PathWithSuffix:
+        case RtFn::PathWithName:
         case RtFn::PopenSendSignal:
         case RtFn::PopenCommunicate:
         case RtFn::AsyncioGather:

@@ -634,7 +634,8 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
             }
             // 返回类型按接收者特化（pysig 用 object 占位）。
             if (name == "iterdir" || name == "glob") return mk_list(new_ty(TyKind::Path));
-            if (name == "with_suffix" || name == "joinpath" || name == "relative_to" ||
+            if (name == "with_suffix" || name == "with_name" || name == "joinpath" ||
+                name == "relative_to" ||
                 name == "resolve" || name == "absolute")
                 return new_ty(TyKind::Path);
             return fn->ret_known ? fn->ret : t_unknown();

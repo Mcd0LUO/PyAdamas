@@ -50,7 +50,7 @@
 | itertools | 原生 + Python 扩展 | 有 chain/islice/product/permutations/combinations/zip_longest/accumulate/repeat + takewhile/dropwhile/groupby/filterfalse/pairwise/compress + **starmap(arity 1~4)/tee(返回 list 副本)/chain_iterables(chain.from_iterable 的顶层函数替代)**；仍缺 count/cycle（第 9.1 节） | 通过（521 对拍） |
 | functools | 原生 + Python 扩展 | reduce/wraps/partial/lru_cache + WRAPPER_*/update_wrapper/cache + **cmp_to_key（可变 key + 增量排名，第 9.2 节）**；仍缺 cached_property/total_ordering/singledispatch | 通过（521 对拍） |
 | datetime | 原生 | 构造/isoformat/字段可用；**缺 `strptime`；`datetime.datetime.now()` 链式类方法不可用** | 通过 |
-| pathlib | 原生 | Path、/、name/suffix/parent、exists/read_text/write_text/read_bytes/write_bytes/iterdir/glob 可用；**joinpath 只收 1 参数、with_name 缺失（需改 src/，第 9.5 节）** | 通过（bytes/iterdir 已实测） |
+| pathlib | 原生 | Path、/、name/suffix/parent、exists/read_text/write_text/read_bytes/write_bytes/iterdir/glob 可用；joinpath 变长、with_name 均已于 0.952 补齐 | 通过（bytes/iterdir 已实测） |
 | codecs | 待登记 | `stdlib/codecs.py` 已实现 encode/decode 薄包装；模块表尚无条目，import 报 not registered（第 9.4 节） | 待登记 |
 | random | 原生 | random/seed/randint/uniform/choice/shuffle/randrange/getrandbits/gauss 可用 | 通过 |
 | time | 原生 | time/monotonic/perf_counter/sleep/`strftime`/`localtime`/`gmtime`/`mktime` 可用；struct_time 用 **9 元 int 元组**表示（与 CPython 下标语义一致：wday 周一=0、yday 1-based），**不支持 `t.tm_year` 字段名**（用 `t[0]`） | 通过 |

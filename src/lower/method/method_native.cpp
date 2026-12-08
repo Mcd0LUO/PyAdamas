@@ -285,6 +285,16 @@ VReg Lowerer::lower_method_native(Attribute& at, Call& c, VReg recv, TypePtr rec
             push_temp(v);
             return v;
         }
+        if (at.attr == "with_name") {
+            // 0.952: Path.with_name(name) -- replace the last component.
+            if (!count(1)) return const_none();
+            VReg nm = expr(*c.args[0]);
+            nm = coerce(nm, tc_.type_of(c.args[0].get()), t_str());
+            VReg v = call_runtime(RtFn::PathWithName, new_ty(TyKind::Path),
+                                  {recv, nm});
+            push_temp(v);
+            return v;
+        }
         if (at.attr == "unlink") {
             if (!count(0)) return const_none();
             VReg s = call_runtime(RtFn::PathStr, t_str(), {recv});

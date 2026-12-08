@@ -542,6 +542,7 @@ enum class RtFn : uint16_t {
     PathGlob,              // (path*, str*) -> list[path]*
     PathMkdir,             // (path*, mode, parents, exist_ok) -> i64
     PathWithSuffix,        // (path*, str*) -> path*
+    PathWithName,          // 0.952：(path*, str*) -> path*
     PathParts,             // (path*) -> list[str]*
     PathReadBytes,         // (path*) -> bytes*
     PathWriteBytes,        // (path*, bytes*) -> i64

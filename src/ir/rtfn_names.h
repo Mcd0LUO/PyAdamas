@@ -577,6 +577,7 @@ inline const char* rt_name(RtFn f) {
         case RtFn::PathGlob: return "pa_path_glob";
         case RtFn::PathMkdir: return "pa_path_mkdir";
         case RtFn::PathWithSuffix: return "pa_path_with_suffix";
+        case RtFn::PathWithName: return "pa_path_with_name";
         case RtFn::PathParts: return "pa_path_parts";
         case RtFn::PathReadBytes: return "pa_path_read_bytes";
         case RtFn::PathWriteBytes: return "pa_path_write_bytes";
