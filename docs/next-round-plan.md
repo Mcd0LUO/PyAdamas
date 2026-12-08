@@ -2807,3 +2807,26 @@ ASan 证据链现在是干净的：rc=0 + 736/0 + 无 sanitizer 报告。
 | 全量套件 | 736 / 0 |
 | 全量 difftest | 673 / 0 |
 | 全量 ASan | 736 / 0，rc=0 |
+
+**2026-12-08 第 185 轮：`zip(*xs)` 实施调研（修正第 172 轮拆解）**
+
+## 新发现
+
+1. **没有独立的 `PyAdamasTuple` 结构**：tuple 是 **list 背衬**（`pa_tuple_new_filled` 生成的是
+   list 同布局对象，仅 RC kind/标记不同）。因此 `pa_tuple_to_list` 不需要新增 C 结构处理，
+   只需按 kind 分支做一次 list 拷贝（或复用现有 `pa_list_copy`）；
+2. `pa_list_new(cap, elem_kind)` + `pa_list_append(l, v, heap)` 是标准构造 API；
+3. set 底层就是 `PyAdamasDict`，`pa_dict_keys` 可直接得到 set 的键 list（与迭代顺序一致）。
+
+## 修正后的实施顺序（更短）
+
+1. 写 `pa_any_as_list(int64_t v)`：nanbox 解标签 → 按 RC kind 分发：
+   LIST/TUPLE → `pa_list_copy`；STR/BYTES/RANGE/DEQUE/DICT/SET → 现有 to_list / keys 助手；
+   GEN 及其他 → `pa_raise_c("TypeError", "zip() argument is not iterable")`；
+2. rtfn 接线（`AnyAsList` i1）+ regen；
+3. `lower_zip`：检测单 Starred 实参 → 物化外层 list → 逐元素 `pa_any_as_list` 拼 rows → `ZipNList`；
+4. 测试（list/tuple/range/str 元素、异构、不可迭代报错）。
+
+## 本轮未实现的原因
+
+仍需 runtime + rtfn + lowering 三段接线并跑构建/测试/ASan 闭环；本轮上下文只够完成调研。
