@@ -3235,3 +3235,31 @@ int64_t pa_minmax_by_keys(PyAdamasList* seq, PyAdamasList* keys, int64_t kind,
 
 当前状态：套件 738/0、difftest 676/0、ASan 737/0（第 191）。
 剩余缺口：min/max(key=)（3 轮攻坚，阻塞点已收窄）、map 多参、weakref.finalize、真线程化。
+
+**2026-12-08 第 201 轮：min/max(key=) —— 崩溃定位到 sorted_by 早期读取 keys**
+
+## 本轮观察
+
+1. `sorted(["bb","a"], key=len)` 正常（`['a', 'bb']`）→ 键表机制本身可用；
+2. Python 端 `min(["bb","a"], key=len)` → SIGSEGV，gdb 栈：
+
+```
+#0 pa_list_sorted_by ()          ← 崩在这里（+66 字节，函数早期）
+#1 pa_minmax_by_keys ()
+#2 pyadamas_fn_0__pa_main ()
+```
+
+3. 添加在 `pa_minmax_by_keys` 入口的 `PA_MM_DBG` 探针**没有输出** —— 说明当前运行期二进制里
+   helper 仍是第 198 轮提交的 **sorted_by 版本**（第 199 轮清理时把线性扫描重写版回退了），
+   且崩溃发生在探针之后的 `pa_list_sorted_by` 内部早期（大概率是 `keys` 指针无效/为 0，
+   即 `build_sort_keys` 在该调用点返回了 `kNoReg` 而未被检查）。
+
+## 下一步（明确）
+
+1. 恢复**线性扫描版** helper（第 199 轮写过、C 自检通过；不依赖 sorted_by 的 `g_sort_*` 全局）；
+2. 降级层在 `keys == kNoReg` 时明确报错（别把 kNoReg 当实参传）；
+3. 用 `PA_MM_DBG` 确认实参后再跑全套件 + difftest。
+
+## 处理
+
+回退本轮 src 改动（保留文档），工作区干净。
