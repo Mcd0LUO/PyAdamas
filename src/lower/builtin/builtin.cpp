@@ -49,7 +49,9 @@ VReg Lowerer::lower_builtin_call(const std::string& name, Call& c) {
         }
         c.keywords.clear();
     }
-    if (!c.keywords.empty() && name != "dict" && name != "open" && name != "sorted") {
+    // 0.952：min/max 的 default= 也要放行（由 lower_minmax 自己校验）。
+    if (!c.keywords.empty() && name != "dict" && name != "open" && name != "sorted" &&
+        name != "min" && name != "max") {
         err(c.line, c.col, pa_format("{}() does not take keyword arguments here", name));
     }
 

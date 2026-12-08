@@ -25,6 +25,36 @@ VReg Lowerer::lower_minmax(Call& c, bool is_min) {
     // 统一走 lower_cmp_single（0.633）：它按静态类型分派——big 走 pa_big_cmp、
     // 字符串走内容比较、unknown 走 pa_any_cmp 的动态分派、float 走 SSE 比较。
     // 原来只特判了 big，且生成器路径干脆没用它（`min(generator of big)` 段错误）。
+    // 0.952：`min(xs, default=d)` / `max(...)`。空序列时返回 default 而不是抛
+    // ValueError（CPython 语义）。实现上把两处「空 → raise」改成「空 → 返回
+    // default」，并禁用 SIMD 快捷路径（它在空表时直接抛，绕不过默认值）。
+    VReg defv = kNoReg;
+    TypePtr def_ty;
+    for (auto& kw : c.keywords) {
+        if (kw.arg != "default") {
+            err(kw.value->line, kw.value->col,
+                pa_format("{}() got an unexpected keyword '{}'", is_min ? "min" : "max",
+                          kw.arg));
+            return const_none();
+        }
+        def_ty = tc_.type_of(kw.value.get());
+        defv = expr(*kw.value);
+    }
+    if (defv != kNoReg) {
+        // 结果类型跟 default 走：`min([], default=None)` 的结果是 Optional[...]。
+        if (!acc_ty || acc_ty->kind == TyKind::Unknown) {
+            acc_ty = def_ty ? def_ty : t_unknown();
+        } else if (def_ty && def_ty->kind == TyKind::None &&
+                   acc_ty->kind != TyKind::None && acc_ty->kind != TyKind::Optional) {
+            acc_ty = mk_optional(acc_ty);
+        }
+        if (!is_num(acc_ty) && acc_ty->kind != TyKind::Str && acc_ty->kind != TyKind::None) {
+            err(c.line, c.col,
+                pa_format("{}() with default= requires numbers, strings or None",
+                          is_min ? "min" : "max"));
+            return const_none();
+        }
+    }
     auto take_new = [&](VReg cand, const TypePtr& ty) -> VReg {
         VReg cur = load_slot(best, ty);
         return lower_cmp_single(cand, ty, cur, ty, is_min ? CmpOp::Lt : CmpOp::Gt, c.line,
@@ -160,17 +190,25 @@ VReg Lowerer::lower_minmax(Call& c, bool is_min) {
             be.target2 = done_b;
             emit(std::move(be));
             switch_to(empty_b);
-            call_void(raise_rt(RtFn::Raise), {const_str("ValueError"),
-                                    const_str(is_min ? "min() iterable argument is empty"
-                                                     : "max() iterable argument is empty")});
-            end_unreachable();  // Raise 是 noreturn
+            if (defv != kNoReg) {
+                store_slot(best, coerce(defv, def_ty, acc_ty));
+                Inst jd;
+                jd.op = IrOp::Jump;
+                jd.target = done_b;
+                emit(std::move(jd));
+            } else {
+                call_void(raise_rt(RtFn::Raise), {const_str("ValueError"),
+                                        const_str(is_min ? "min() iterable argument is empty"
+                                                         : "max() iterable argument is empty")});
+                end_unreachable();  // Raise 是 noreturn
+            }
             switch_to(done_b);
             return load_slot(best, acc_ty);
         }
 
         // SIMD min/max：int/bool 列表用 AVX2 归约；float 仍走标量以保持
         // NaN 下的比较顺序语义。
-        if (opts_.opt_level >= 2 &&
+        if (defv == kNoReg && opts_.opt_level >= 2 &&
             (seq_ty->kind == TyKind::List || seq_ty->kind == TyKind::Tuple) &&
             (elem_ty->kind == TyKind::Int || elem_ty->kind == TyKind::Bool) &&
             (acc_ty->kind == TyKind::Int || acc_ty->kind == TyKind::Bool)) {
@@ -191,6 +229,7 @@ VReg Lowerer::lower_minmax(Call& c, bool is_min) {
 
         int empty_b = new_block("minmax.empty");
         int nonempty_b = new_block("minmax.nonempty");
+        int done_b = new_block("minmax.done");
         Inst ce;
         ce.op = IrOp::Cmp;
         ce.cop = CmpKind::Eq;
@@ -204,10 +243,19 @@ VReg Lowerer::lower_minmax(Call& c, bool is_min) {
         be.target2 = nonempty_b;
         emit(std::move(be));
         switch_to(empty_b);
-        call_void(raise_rt(RtFn::Raise), {const_str("ValueError"),
-                                const_str(is_min ? "min() iterable argument is empty"
-                                                 : "max() iterable argument is empty")});
-        end_unreachable();  // Raise 是 noreturn
+        if (defv != kNoReg) {
+            // 空序列 + default：把默认值当结果，跳到汇合块（不能掉进非空路径）。
+            store_slot(best, coerce(defv, def_ty, acc_ty));
+            Inst jd;
+            jd.op = IrOp::Jump;
+            jd.target = done_b;
+            emit(std::move(jd));
+        } else {
+            call_void(raise_rt(RtFn::Raise), {const_str("ValueError"),
+                                    const_str(is_min ? "min() iterable argument is empty"
+                                                     : "max() iterable argument is empty")});
+            end_unreachable();  // Raise 是 noreturn
+        }
         switch_to(nonempty_b);
 
         auto elem_at = [&](VReg idx) -> VReg {
@@ -283,6 +331,11 @@ VReg Lowerer::lower_minmax(Call& c, bool is_min) {
         emit(std::move(jb));
 
         switch_to(end);
+        Inst jend;
+        jend.op = IrOp::Jump;
+        jend.target = done_b;
+        emit(std::move(jend));
+        switch_to(done_b);
         return load_slot(best, acc_ty);
     }
 
