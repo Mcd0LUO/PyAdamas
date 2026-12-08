@@ -11,6 +11,9 @@ namespace pyadamas {
 
 void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
     switch (fn) {
+        case RtFn::ClassNameAny:     // (ptr|cid) -> str
+            gen_rt_i1(in);
+            break;
         case RtFn::AnyAsList:        // (value) -> list*
         case RtFn::ZipStar:          // (list*) -> list*
             gen_rt_i1(in);
@@ -363,6 +366,9 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
         case RtFn::IntAsRatio:
         case RtFn::ChainFromIterable:
             gen_rt_i1(in);
+            break;
+        case RtFn::ClassRegName:     // (cid, name) -> void
+            gen_rt_i2(in);
             break;
         case RtFn::ListNew:
         case RtFn::ClassMethod:

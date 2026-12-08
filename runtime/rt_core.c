@@ -4681,6 +4681,7 @@ void pa_gc_collect(void) { gc_collect(1); }
 
 // 程序退出：所有还活着的堆对象（包括环）一次性还给系统。
 void pa_gc_shutdown(void) {
+    pa_class_names_shutdown();
     pa_any_stats_dump();
     pa_heap_drain_all();
     // 增量标记进行到一半就退出时（gc_incr_state != 0），先收尾：完成晋升/

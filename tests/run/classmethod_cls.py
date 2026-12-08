@@ -1,4 +1,4 @@
-# classmethod 内的 cls（0.954）：cls.__name__ 此前静默返回 None。
+# classmethod 的 cls（0.954）：cls.__name__ 取运行期实际类（继承调用取子类）。
 class P:
     v = 7
 
@@ -26,5 +26,5 @@ print(p.cm())
 
 # --- expect ---
 # P 7 P
-# P
+# Q
 # P

@@ -775,6 +775,8 @@ inline const char* rt_name(RtFn f) {
         case RtFn::AnyAsList: return "pa_any_as_list";
         case RtFn::ZipStar: return "pa_zip_star";
         case RtFn::MinMaxByKeys: return "pa_minmax_by_keys";
+        case RtFn::ClassNameAny: return "pa_class_name_any";
+        case RtFn::ClassRegName: return "pa_class_register_name";
     }
     return "?";
 }

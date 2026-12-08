@@ -233,6 +233,56 @@ void* pa_class_method(void* cls, int64_t slot) {
     return (void*)(uintptr_t)c->vtable[slot];
 }
 
+/* ── cid → 类名表（0.954）────────────────────────────────────────
+   @classmethod 的 cls 有两种运行期表示：
+   - 静态直调路径传**类 id**（小整数，见 lower/method/method.cpp）；
+   - 动态分派路径传**类对象指针**（emit_dynamic_method）。
+   继承调用时方法体只有声明类一份，cls.__name__ 必须用运行期真正的类 →
+   pa_class_name_any 按值的形态分派（>=64KB 视为堆指针，否则按 cid 查表）。
+   指针路径等价旧 ClassName；cid 路径查登记表（调用点用 ClassRegName 登记）。
+   表项名字 +1 引用，pa_gc_shutdown 统一释放。 */
+static PyAdamasStr** g_cid_names = NULL;
+static int64_t g_cid_names_cap = 0;
+
+void pa_class_register_name(int64_t cid, PyAdamasStr* name) {
+    if (cid < 0 || !name) return;
+    if (cid >= g_cid_names_cap) {
+        int64_t cap = g_cid_names_cap ? g_cid_names_cap : 8;
+        while (cap <= cid) cap <<= 1;
+        PyAdamasStr** p = (PyAdamasStr**)realloc(g_cid_names, sizeof(PyAdamasStr*) * (size_t)cap);
+        if (!p) return;
+        g_cid_names = p;
+        for (int64_t i = g_cid_names_cap; i < cap; ++i) g_cid_names[i] = NULL;
+        g_cid_names_cap = cap;
+    }
+    if (!g_cid_names[cid]) {
+        pa_rc_inc(name);
+        g_cid_names[cid] = name;
+    }
+}
+
+PyAdamasStr* pa_class_name_any(int64_t v) {
+    if (v >= 65536 && pa_unknown_is_heap(v)) return pa_class_name((void*)(uintptr_t)v);
+    if (v < 0 || v >= g_cid_names_cap || !g_cid_names[v]) return pa_str_none();
+    PyAdamasStr* name = g_cid_names[v];
+    const char* p = name->data;
+    const char* dot = NULL;
+    for (const char* q = p; *q; ++q)
+        if (*q == '.') dot = q;
+    const char* start = dot ? dot + 1 : p;
+    int64_t len = dot ? name->len - (int64_t)(start - p) : name->len;
+    return str_new(start, len);
+}
+
+void pa_class_names_shutdown(void) {
+    if (!g_cid_names) return;
+    for (int64_t i = 0; i < g_cid_names_cap; ++i)
+        if (g_cid_names[i]) pa_rc_dec(g_cid_names[i]);
+    free(g_cid_names);
+    g_cid_names = NULL;
+    g_cid_names_cap = 0;
+}
+
 PyAdamasStr* pa_class_name(void* cls) {
     PyAdamasClass* c = as_class(cls);
     if (!c || !c->name) return pa_str_none();

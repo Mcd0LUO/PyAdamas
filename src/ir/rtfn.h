@@ -765,5 +765,7 @@ enum class RtFn : uint16_t {
     AnyAsList,             // (value) -> list*  任意 iterable 物化
     ZipStar,               // (list*) -> list*  zip(*rows)
     MinMaxByKeys,          // (seq, keys, kind, desc, want_max) -> value  min/max(key=)
+    ClassNameAny,          // (ptr|cid) -> str  类对象或类 id 的 __name__
+    ClassRegName,          // (cid, name) -> void  登记 cid→类名
 };
 #include "ir/rtfn_names.h"

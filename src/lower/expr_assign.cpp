@@ -233,17 +233,11 @@ VReg Lowerer::expr(Expr& e) {
             bool from_class_obj = false;
             if (ot && ot->kind == TyKind::ClassObj) {
                 if (a.attr == "__name__") {
-                    /* 0.954：类信息编译期已知 → 直接给类名常量。
-                       原来走运行期 ClassName(类对象值)，但 @classmethod 的 cls 在
-                       运行期是 0（class 不随调用传递）→ ClassName(0) 静默返回 None
-                       （第 192 轮：classmethod 内 cls.__name__ 打印 None）。 */
-                    if (!ot->sub.empty() && ot->sub[0] &&
-                        ot->sub[0]->kind == TyKind::Class && ot->sub[0]->cls) {
-                        (void)expr(*a.value);
-                        return const_str(ot->sub[0]->cls->name);
-                    }
+                    /* 0.954：cls / 类值运行期有两种表示（类 id 或类对象指针），
+                       统一走 pa_class_name_any 按形态分派。静态类名常量会让继承
+                       调用拿到父类名（第 203 轮 ASan 发现）。 */
                     VReg cv = expr(*a.value);
-                    VReg s = call_runtime(RtFn::ClassName, t_str(), {cv});
+                    VReg s = call_runtime(RtFn::ClassNameAny, t_str(), {cv});
                     push_temp(s);
                     return s;
                 }

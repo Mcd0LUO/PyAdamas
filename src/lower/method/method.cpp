@@ -358,7 +358,13 @@ VReg Lowerer::lower_method_call(Attribute& at, Call& c) {
             cd.op = IrOp::CallDirect;
             cd.idx = Operand::func(vt[m->slot]);
             // 类方法的 cls 占第一个实参位：传所属类的 id，纯整数不参与 rc
-            if (m->kind == MethodKind::ClassMethod) cd.args.push_back(const_int(cid->second));
+            if (m->kind == MethodKind::ClassMethod) {
+                /* 0.954：登记 cid→类名（cls.__name__ 按运行期 id 查实际类名；
+                   继承调用时 cls 是接收者类）。 */
+                call_runtime(RtFn::ClassRegName, t_none(),
+                             {const_int(cid->second), const_str(cls->name)});
+                cd.args.push_back(const_int(cid->second));
+            }
             for (VReg a : args) cd.args.push_back(a);
             TypePtr rt = m->call_sig->ret ? m->call_sig->ret : t_none();
             return def_heap(rt, std::move(cd));

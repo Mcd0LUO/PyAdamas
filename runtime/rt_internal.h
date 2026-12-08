@@ -1751,6 +1751,9 @@ extern int pa_in_user_del;
 /* 程序里是否存在带 __del__ 的类（codegen 强定义时置 1）。 */
 extern int64_t pa_has_del_classes;
 PyAdamasStr* pa_class_name(void* cls);
+PyAdamasStr* pa_class_name_any(int64_t v);
+void pa_class_register_name(int64_t cid, PyAdamasStr* name);
+void pa_class_names_shutdown(void);
 PyAdamasStr* pa_class_repr(void* cls);
 int64_t pa_isinstance_class(void* obj, void* cls);
 void* pa_super_lookup(void* obj, PyAdamasStr* after_qualname, int64_t slot,

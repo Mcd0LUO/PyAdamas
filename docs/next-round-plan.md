@@ -3453,3 +3453,41 @@ PYADAMAS_CACHE_DIR=/tmp/fc207 ./build/lead/pyadamas run --rebuild \
 ## 本轮处理
 
 无代码改动（只记录证据）。
+
+**2026-12-08 第 208 轮：继承 classmethod `cls.__name__` 修复成功（统一运行时按形态分派）**
+
+## 实现
+
+1. 运行期 `pa_class_name_any(v)`：类指针（>=64KB 且堆探针为真）→ `pa_class_name`；
+   否则按**类 id** 查 cid→类名登记表（`pa_class_register_name`，名字 +1 引用、
+   `pa_gc_shutdown` 释放）；
+2. rtfn `ClassNameAny`(i1) / `ClassRegName`(i2)；
+3. 降级：`ClassObj.__name__` 统一走 `ClassNameAny(值)`；静态类方法调用点传 cid 并登记；
+   动态路径（`emit_dynamic_method`）保持传类对象指针不动（`ClassNameAny` 兼容）。
+
+## 验证
+
+- 最小复现：`B.who()`→B、`A.who()`→A ✓；
+- `module:inherit_import`：末行 `Multi Base` ✓（等价真判据，全新缓存目录也过）；
+- 全量套件 739 ok（仅本用例旧期望需更新）；difftest 677/0；check_size 通过。
+
+## 新发现的已知缺口（记录，未修）
+
+`@classmethod` 内 `cls()` **构造**在**静态路径**仍返回**声明类**实例：
+
+```python
+class P:
+    @classmethod
+    def make(cls): return cls()
+class Q(P): pass
+type(Q.make()).__name__   # PA: P   CPython: Q
+```
+
+动态路径（跨模块）是正确的（module 测试 `isinstance(s2, Sub2)` 通过）。修法需要构造器也按
+运行期 cls 分派（`pa_class_ctor` 已有，但静态路径传的是 cid，需要 cid→类对象表或
+`pa_class_make_by_id`）。
+
+## 待办
+
+- 下一轮：cid→类对象表 + 构造运行期分派；
+- 还需对本次 runtime 改动跑**全量 ASan**（表/引用是新分配路径）。
