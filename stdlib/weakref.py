@@ -67,13 +67,13 @@ class WeakSet:
         return len(self._refs)
 
     def __iter__(self):
+        # 生成器形态：`list(ws)` 依赖「__iter__ 返回生成器」这条通用物化路径
+        #（返回 list 迭代器时 `list()` 内建会报 cannot iterate over）。
         self._purge()
-        out = []
         for r in self._refs:
             v = r()
             if v is not None:
-                out.append(v)
-        return iter(out)
+                yield v
 
     def clear(self):
         self._refs = []
