@@ -53,7 +53,9 @@ VReg Lowerer::lower_itertools(const std::string& member, Call& c) {
                             c.args.size()));
             return const_none();
         }
-        VReg x = expr(*c.args[0]);
+        // 0.952：非 list 的可迭代先物化成 list（range/tuple/str/dict/set/generator）。
+        TypePtr elem_out;
+        VReg x = seq_as_list(c.args[0].get(), elem_out);
         VReg start = const_int(0);
         VReg stop = const_int(0);
         if (c.args.size() == 2) {

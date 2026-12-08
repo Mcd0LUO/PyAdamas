@@ -278,9 +278,14 @@ std::optional<TypePtr> TypeChecker::itertools_call(const std::string& member, Ca
                     pa_format("itertools.islice() expects 2 or 3 arguments, got {}", a.size()));
                 return mk_list(t_unknown());
             }
-            if (!is_list(a[0]) && !is_unknown(a[0]))
+            // 0.952：islice 接受任意可迭代（range/tuple/str/dict/set/generator 都先物化）。
+            if (a[0] && !is_list(a[0]) && !is_unknown(a[0]) &&
+                a[0]->kind != TyKind::Range && a[0]->kind != TyKind::Tuple &&
+                a[0]->kind != TyKind::Str && a[0]->kind != TyKind::Bytes &&
+                a[0]->kind != TyKind::Dict && a[0]->kind != TyKind::Set &&
+                a[0]->kind != TyKind::Generator)
                 err(c.args[0]->line, c.args[0]->col,
-                    pa_format("itertools.islice() expects a list, got '{}'",
+                    pa_format("itertools.islice() expects an iterable, got '{}'",
                                 type_name(a[0])));
             for (size_t i = 1; i < a.size(); ++i)
                 if (a[i] && !is_unknown(a[i]) && a[i]->kind != TyKind::Int)
