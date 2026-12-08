@@ -429,9 +429,13 @@ static bool unknown_only_in_containers(const TypePtr& t, int depth) {
         case TyKind::List:
         case TyKind::Set:
         case TyKind::Tuple:
-            return true;    // 元素由位图覆盖，不往子类型下钻
         case TyKind::Dict:
-            // key 走 key_kind 的哈希比较，不参与 dec；value 由 own_kind + 位图覆盖。
+            // 0.952：**装 unknown 的容器不安全**。元素类型是 unknown 时容器的
+            // own 类别是 2（未定型），销毁 / clear 走 pa_own_dec(2, v) →
+            // pa_rc_dec_unknown(v) → 查 RC 索引；索引维护一关探针恒 false，
+            // 堆元素永不释放（未标注 set 20 万次 add/clear 泄漏 30MB）。
+            for (const auto& sub : t->sub)
+                if (!unknown_only_in_containers(sub, depth + 1)) return false;
             return true;
         case TyKind::Optional:
             // Optional[unknown] 等价于裸 unknown。
@@ -507,6 +511,9 @@ bool ir_module_can_skip_index_maint(const IRModule& m) {
             case TyKind::Set:
             case TyKind::Range:
             case TyKind::Optional:
+                // 0.952：容器元素含 unknown 时，销毁/clear 的释放走 RC 索引探针，
+                // 不能关闭索引维护。
+                if (!unknown_only_in_containers(g.ty, 0)) return false;
                 break;
             default:
                 // Class / File / Popen / Regex / DateTime … 都可能依赖索引。

@@ -2196,6 +2196,11 @@ void rc_link(PyAdamasRc* h) {
         h->prev = NULL;
         h->next = NULL;
         h->marked = PYADAMAS_RC_UNTRACKED;
+        // 0.952：索引开启时仍要登记 —— unknown 探针（pa_unknown_is_heap）靠索引
+        // 识别堆对象；漏登记会让容器里的这类值（kind0 小元组等）永不释放、
+        // 判等走错分支。与下面 gc_leaf_mode 对字符串的处理同构。
+        if (__builtin_expect(rc_index_off == 0 && rc_index_readonly == 0, 1))
+            rc_index_put(h);
         return;
     }
     // 索引叶子（str/bytes）：不进链、不进新生代、不参与 GC 记账，但必须
@@ -2229,7 +2234,11 @@ void rc_link(PyAdamasRc* h) {
 }
 
 void rc_unlink(PyAdamasRc* h) {
-    if (h->marked & PYADAMAS_RC_UNTRACKED) return;
+    if (h->marked & PYADAMAS_RC_UNTRACKED) {
+        if (__builtin_expect(rc_index_off == 0 && rc_index_readonly == 0, 1))
+            rc_index_del(h);
+        return;
+    }
     // 索引叶子不在堆链 / 新生代上，只需要撤销索引成员资格。
     if (h->marked & PYADAMAS_RC_LEAF) {
         rc_index_del(h);
@@ -2414,6 +2423,11 @@ static void* rc_alloc_core(int64_t size, void (*dtor)(void*), void (*release)(vo
         h->prev = NULL;
         h->next = NULL;
         h->marked = PYADAMAS_RC_UNTRACKED;
+        /* 0.952：索引开启时仍要登记 —— pa_unknown_is_heap 在索引开启时只查
+           索引；漏登记会让这类对象（kind0 小元组等）在 unknown 域被当成
+           非堆（判等走错分支、容器里永不释放）。unlink 侧已配对删除。 */
+        if (__builtin_expect(rc_index_off == 0 && rc_index_readonly == 0, 1))
+            rc_index_put(h);
     } else if (kind == PYADAMAS_RC_STR && gc_untracked_leaves) {
         // exact-RC 默认模式：str 是叶子（与 rc_leaf_untracked 的判定一致），
         // 直接置 UNTRACKED。rc_link 里必然走到同一分支，这里内联掉那次
@@ -2421,6 +2435,8 @@ static void* rc_alloc_core(int64_t size, void (*dtor)(void*), void (*release)(vo
         h->prev = NULL;
         h->next = NULL;
         h->marked = PYADAMAS_RC_UNTRACKED;
+        if (__builtin_expect(rc_index_off == 0 && rc_index_readonly == 0, 1))
+            rc_index_put(h);
     } else if (leaf && gc_leaf_mode) {
         // 调用方保证出边全是叶子/标量（dict[str, 标量]）：不可能成环，
         // 不进堆链/新生代；但要留在 rc_index 里，unknown 域的探针靠它
