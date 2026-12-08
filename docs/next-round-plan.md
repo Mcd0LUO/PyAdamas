@@ -2393,3 +2393,21 @@ tools/as_profile.py、若干文档）。
 | 内存 RSS | 1.59–1.63 MB（红线 2.2MB）| 123 |
 | 运行期 A/B | -1.0% / -1.3%（无回退）| 118 / 135 |
 | 编译速度 | build -O2 240ms（as 188ms 占 78%）| 154 |
+
+**2026-12-08 第 165 轮：A/B 性能复查（近 30 轮改动无回退）**
+
+当前 `bd046281`（含 weakref 三项、threading.Lock、call_value 实例调用修正）对比
+`e7be2a0b`（weakref 引入前），realistic 6 例、交替测量 11 轮中位数：
+
+| 用例 | 变化 |
+|---|---|
+| dict_wordfreq | -0.6% |
+| obj_dispatch | +0.7% |
+| queue_sim | +0.9% |
+| rec_memo | -0.6% |
+| sort_struct | +0.0% |
+| str_build | -1.6% |
+| **总计** | **-0.1%** |
+
+结论：**无可测回退**（符号有正有负、幅度在噪声内）。与第 118 轮（-1.0%）和第 135 轮
+（-1.3%）两次 A/B 一致 —— weakref/threading 相关改动对基准程序零成本。
