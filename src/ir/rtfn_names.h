@@ -188,6 +188,7 @@ inline const char* rt_name(RtFn f) {
         case RtFn::ListSort: return "pa_list_sort";
         case RtFn::SortedList: return "pa_sorted_list";
         case RtFn::ListSortedBy: return "pa_list_sorted_by";
+        case RtFn::ListSortByInplace: return "pa_list_sort_by_inplace";
         case RtFn::ListIndex: return "pa_list_index";
         case RtFn::ListCount: return "pa_list_count";
         case RtFn::ListInsert: return "pa_list_insert";

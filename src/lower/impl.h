@@ -538,6 +538,8 @@ void emit_rethrow_from_slots(int ts, int msgs);
     VReg lower_builtin_text(const std::string& name, Call& c);
     VReg lower_builtin_misc(const std::string& name, Call& c);
     VReg lower_minmax(Call& c, bool is_min);
+    // 0.952：sorted/list.sort 共用的键表构建（提取自 sorted(key=)）。
+    VReg build_sort_keys(Call& c, VReg seq, TypePtr se, Expr* key_expr, TypePtr& kret_out);
     VReg lower_sum(Call& c);
     VReg lower_anyall(Call& c, bool is_any);
     VReg lower_print(Call& c);

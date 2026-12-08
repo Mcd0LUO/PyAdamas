@@ -1817,6 +1817,8 @@ int64_t chain_dict_eq(PyAdamasDict* a, PyAdamasDict* b, const uint8_t* chain, in
 int64_t pa_list_contains(PyAdamasList* l, int64_t v, int64_t kind);
 PyAdamasList* pa_list_sorted_by(PyAdamasList* src, PyAdamasList* keys, int64_t kind,
                                 PyAdamasStr* desc);
+void pa_list_sort_by_inplace(PyAdamasList* dst, PyAdamasList* keys, int64_t kind,
+                             PyAdamasStr* desc);
 int64_t pa_list_eq(PyAdamasList* a, PyAdamasList* b, PyAdamasStr* chain);
 int64_t pa_str_contains(PyAdamasStr* hay, PyAdamasStr* needle);
 void slice_bounds(int64_t len, int64_t start, int64_t stop, int64_t step, int64_t* out_start, int64_t* out_stop, int64_t* out_step);

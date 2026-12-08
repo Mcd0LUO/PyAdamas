@@ -515,9 +515,10 @@ VReg Lowerer::lower_method_seq(Attribute& at, Call& c, VReg recv, TypePtr recv_t
             err(c.line, c.col, "list.sort() takes no positional arguments");
             return const_none();
         }
-        // 0.952：reverse= 只接受字面量 True/False（与 sorted 同口径）；
-        // key= 仍需复用 sorted 的键排序机制，暂不支持。
+        // 0.952：reverse= 只接受字面量 True/False；key= 复用 sorted 的键表
+        // 构建（build_sort_keys），再用 pa_list_sort_by_inplace 原地重排。
         bool reverse = false;
+        Expr* key_expr = nullptr;
         for (auto& kw : c.keywords) {
             if (kw.arg == "reverse") {
                 auto* lit = dynamic_cast<Constant*>(kw.value.get());
@@ -528,15 +529,20 @@ VReg Lowerer::lower_method_seq(Attribute& at, Call& c, VReg recv, TypePtr recv_t
                         "list.sort(reverse=...) requires a literal True/False");
                 }
             } else if (kw.arg == "key") {
-                err(kw.value->line, kw.value->col,
-                    "list.sort(key=...) is not supported by the code generator yet");
-                return const_none();
+                key_expr = kw.value.get();
             } else {
                 err(kw.value->line, kw.value->col,
                     pa_format("list.sort() got an unexpected keyword '{}'", kw.arg));
             }
         }
-        call_void(RtFn::ListSort, {recv, const_int(sort_kind(et)), const_str(sort_desc(et))});
+        if (key_expr) {
+            TypePtr kret;
+            VReg keys = build_sort_keys(c, recv, et, key_expr, kret);
+            call_void(RtFn::ListSortByInplace,
+                      {recv, keys, const_int(sort_kind(kret)), const_str(sort_desc(kret))});
+        } else {
+            call_void(RtFn::ListSort, {recv, const_int(sort_kind(et)), const_str(sort_desc(et))});
+        }
         if (reverse) call_void(RtFn::ListReverse, {recv});
         return const_none();
     }

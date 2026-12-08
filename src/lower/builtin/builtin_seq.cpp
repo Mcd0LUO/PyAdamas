@@ -264,148 +264,8 @@ VReg Lowerer::lower_builtin_seq(const std::string& name, Call& c) {
         // big 元素已支持：排序描述符里用 'b'，运行时 pa_big_cmp 按值比。
         VReg l;
         if (key_expr) {
-            TypePtr kt0 = tc_.type_of(key_expr);
-            if (!kt0 || kt0->kind != TyKind::Func || !kt0->fn) {
-                err(key_expr->line, key_expr->col,
-                    "sorted() 'key' must be a function taking one argument");
-                return const_none();
-            }
-            // 内建函数没有闭包对象，不能按用户函数那样调用。len 特判成取长度，
-            // 其它内建函数明确报错——宁可报错，也不要静默排错。
-            bool key_builtin = kt0->fn->unchecked;
-            bool key_is_len = key_builtin && kt0->fn->name == "len";
-            // 0.952：`key=abs` 也特判（与 key=len 同一模式）——内建函数没有闭包
-            // 对象，不能按用户函数那样调用。
-            bool key_is_abs = key_builtin && kt0->fn->name == "abs";
-            if (key_builtin && !key_is_len && !key_is_abs) {
-                err(key_expr->line, key_expr->col,
-                    pa_format("sorted() 'key' does not support the builtin '{}'",
-                                kt0->fn->name));
-                return const_none();
-            }
-            if (!key_builtin && kt0->fn->pos.size() != 1 && !kt0->fn->varargs) {
-                err(key_expr->line, key_expr->col,
-                    "sorted() 'key' must be a function taking one argument");
-                return const_none();
-            }
-            TypePtr kret = (kt0->fn->ret_known && kt0->fn->ret) ? kt0->fn->ret
-                                                                 : t_unknown();
-            // key=abs 的键类型跟随**元素**类型：float 元素要按浮点比较，不能退 i64。
-            if (key_is_abs) kret = (se && se->kind == TyKind::Float) ? t_float() : t_int();
-            // key 是恒等函数（lambda x: x / def k(x): return x，lambda 已
-            // 脱糖成合成 def）且元素是 u64：键域跟随元素类型走无符号比较。
-            // 无标注函数的返回类型推不出来，退机器字有符号比较会把 ≥2^63
-            // 的 u64 键排错（P1 收尾）。只对 u64 元素开这个口子——其它类型
-            // 的既有路径逐字不动。
-            if (is_unknown(kret) && se && se->kind == TyKind::U64 && !key_builtin) {
-                const FuncInfo* ksig = kt0->fn->outer ? kt0->fn->outer : kt0->fn.get();
-                const FunctionDef* kd = tc_.signature_def(ksig);
-                if (kd && kd->decorators.empty() && !kd->is_async &&
-                    kd->body.size() == 1 && kd->body[0]->kind == StmtKind::Return &&
-                    kt0->fn->pos.size() == 1 && !kt0->fn->varargs) {
-                    const auto& ret = static_cast<const Return&>(*kd->body[0]);
-                    if (ret.value && ret.value->kind == ExprKind::Name &&
-                        static_cast<const Name&>(*ret.value).id == kt0->fn->pos[0].name)
-                        kret = se;
-                }
-            }
-            if (has_big_value(kret)) {
-                err(c.line, c.col, "sorting big keys is not supported");
-                return const_none();
-            }
-            TypePtr pty = kt0->fn->pos.empty() ? t_unknown() : kt0->fn->pos[0].ty;
-            // key=abs 的形参类型按**元素**类型走：内建 abs 的签名是 int，
-            // 用它 coerce float 元素会把键截断成整数（排序结果静默错）。
-            if (key_is_abs && se) pty = se;
-
-            VReg fn = expr(*key_expr);
-            // 键表按「元素静态种类」建：kret 可能是 unknown（返回类型没
-            // 标注/推断不出来），而实际返回的是堆 str 时，unknown 表销毁
-            // 走注册表是安全的；反过来标的堆类型也一致。历史上这里传的是
-            // own_kind(kret) 且列表 append 之后没有 take，堆键每轮被
-            // 双重释放（N18：sorted(key=返回 str) 规模化 rc 崩）。
-            // A1（0.903）：键表种类必须与写入点的 heap 参数（heap_arg 4）一致，
-            // 否则 float 键会把键表降级成 kind2、销毁时对 double 位模式做探针。
-            VReg keys = call_runtime(RtFn::ListNew, mk_list(kret),
-                                      {const_int(0), const_int(list_kind_filled(mk_list(kret)))});
-            push_temp(keys);
-
-            // keys = [f(e) for e in vals]
-            int idx = new_temp_slot(t_int());
-            store_slot(idx, const_int(0));
-            Inst ln;
-            ln.op = IrOp::Len;
-            ln.a = x;
-            VReg n = def(t_int(), std::move(ln));
-            int cond = new_block("sortkey.cond");
-            int body = new_block("sortkey.body");
-            int end = new_block("sortkey.end");
-            Inst j;
-            j.op = IrOp::Jump;
-            j.target = cond;
-            emit(std::move(j));
-            switch_to(cond);
-            Inst more;
-            more.op = IrOp::Cmp;
-            more.cop = CmpKind::Lt;
-            more.a = load_slot(idx, t_int());
-            more.b = n;
-            VReg more_v = def(t_bool(), std::move(more));
-            Inst br;
-            br.op = IrOp::Branch;
-            br.a = more_v;
-            br.target = body;
-            br.target2 = end;
-            emit(std::move(br));
-            switch_to(body);
-            Inst get;
-            get.op = IrOp::IndexLoad;
-            get.a = x;
-            get.b = load_slot(idx, t_int());
-            VReg ev = def(se, std::move(get));
-            ev = coerce(ev, se, pty);
-            VReg kv;
-            if (key_is_len) {
-                // key=len：直接取长度，不走闭包调用
-                Inst ln2;
-                ln2.op = IrOp::Len;
-                ln2.a = ev;
-                kv = def(t_int(), std::move(ln2));
-            } else if (key_is_abs) {
-                // key=abs：整数走 AbsI64，浮点走 MathFabs（结果类型与 kret 一致）
-                if (kret && kret->kind == TyKind::Float)
-                    kv = call_runtime(RtFn::MathFabs, t_float(), {ev});
-                else
-                    kv = call_runtime(RtFn::AbsI64, t_int(), {ev});
-            } else {
-                Inst call;
-                call.op = IrOp::Call;
-                call.a = fn;
-                call.args = {ev};
-                kv = def_heap(kret, std::move(call));
-            }
-            // 键表的元素所有权：和普通容器写入同一条纪律（先 take/prep
-            // 再 append），不能只 append —— 键表销毁时会按元素种类 dec，
-            // 少了这次 retain 就是「双重释放」（N18）。kret 是 unknown
-            // 时 store_list_elem 走运行时探针定型。
-            TypePtr keys_ty = mk_list(kret);
-            bool kowned = move_fresh(kv, kret);
-            store_list_elem(keys, keys_ty, kv, kowned);
-            call_void(RtFn::ListAppend, {keys, kv, heap_arg(kret)});
-            Inst inc;
-            inc.op = IrOp::Bin;
-            inc.bop = BinKind::Add;
-            inc.a = load_slot(idx, t_int());
-            inc.b = const_int(1);
-            store_slot(idx, def(t_int(), std::move(inc)));
-            {
-                Inst jj;
-                jj.op = IrOp::Jump;
-                jj.target = cond;
-                emit(std::move(jj));
-            }
-            switch_to(end);
-
+            TypePtr kret;
+            VReg keys = build_sort_keys(c, x, se, key_expr, kret);
             Inst in2;
             in2.op = IrOp::CallRt;
             in2.imm = static_cast<int64_t>(RtFn::ListSortedBy);
@@ -618,6 +478,152 @@ VReg Lowerer::lower_builtin_seq(const std::string& name, Call& c) {
     }
 
     return kNoReg;
+}
+
+VReg Lowerer::build_sort_keys(Call& c, VReg seq, TypePtr se, Expr* key_expr,
+                              TypePtr& kret_out) {
+    TypePtr kt0 = tc_.type_of(key_expr);
+    if (!kt0 || kt0->kind != TyKind::Func || !kt0->fn) {
+        err(key_expr->line, key_expr->col,
+            "sorted() 'key' must be a function taking one argument");
+        return const_none();
+    }
+    // 内建函数没有闭包对象，不能按用户函数那样调用。len 特判成取长度，
+    // 其它内建函数明确报错——宁可报错，也不要静默排错。
+    bool key_builtin = kt0->fn->unchecked;
+    bool key_is_len = key_builtin && kt0->fn->name == "len";
+    // 0.952：`key=abs` 也特判（与 key=len 同一模式）——内建函数没有闭包
+    // 对象，不能按用户函数那样调用。
+    bool key_is_abs = key_builtin && kt0->fn->name == "abs";
+    if (key_builtin && !key_is_len && !key_is_abs) {
+        err(key_expr->line, key_expr->col,
+            pa_format("sorted() 'key' does not support the builtin '{}'",
+                        kt0->fn->name));
+        return const_none();
+    }
+    if (!key_builtin && kt0->fn->pos.size() != 1 && !kt0->fn->varargs) {
+        err(key_expr->line, key_expr->col,
+            "sorted() 'key' must be a function taking one argument");
+        return const_none();
+    }
+    kret_out = (kt0->fn->ret_known && kt0->fn->ret) ? kt0->fn->ret
+                                                         : t_unknown();
+    // key=abs 的键类型跟随**元素**类型：float 元素要按浮点比较，不能退 i64。
+    if (key_is_abs) kret_out = (se && se->kind == TyKind::Float) ? t_float() : t_int();
+    // key 是恒等函数（lambda seq: seq / def k(seq): return seq，lambda 已
+    // 脱糖成合成 def）且元素是 u64：键域跟随元素类型走无符号比较。
+    // 无标注函数的返回类型推不出来，退机器字有符号比较会把 ≥2^63
+    // 的 u64 键排错（P1 收尾）。只对 u64 元素开这个口子——其它类型
+    // 的既有路径逐字不动。
+    if (is_unknown(kret_out) && se && se->kind == TyKind::U64 && !key_builtin) {
+        const FuncInfo* ksig = kt0->fn->outer ? kt0->fn->outer : kt0->fn.get();
+        const FunctionDef* kd = tc_.signature_def(ksig);
+        if (kd && kd->decorators.empty() && !kd->is_async &&
+            kd->body.size() == 1 && kd->body[0]->kind == StmtKind::Return &&
+            kt0->fn->pos.size() == 1 && !kt0->fn->varargs) {
+            const auto& ret = static_cast<const Return&>(*kd->body[0]);
+            if (ret.value && ret.value->kind == ExprKind::Name &&
+                static_cast<const Name&>(*ret.value).id == kt0->fn->pos[0].name)
+                kret_out = se;
+        }
+    }
+    if (has_big_value(kret_out)) {
+        err(c.line, c.col, "sorting big keys is not supported");
+        return const_none();
+    }
+    TypePtr pty = kt0->fn->pos.empty() ? t_unknown() : kt0->fn->pos[0].ty;
+    // key=abs 的形参类型按**元素**类型走：内建 abs 的签名是 int，
+    // 用它 coerce float 元素会把键截断成整数（排序结果静默错）。
+    if (key_is_abs && se) pty = se;
+
+    VReg fn = expr(*key_expr);
+    // 键表按「元素静态种类」建：kret_out 可能是 unknown（返回类型没
+    // 标注/推断不出来），而实际返回的是堆 str 时，unknown 表销毁
+    // 走注册表是安全的；反过来标的堆类型也一致。历史上这里传的是
+    // own_kind(kret_out) 且列表 append 之后没有 take，堆键每轮被
+    // 双重释放（N18：sorted(key=返回 str) 规模化 rc 崩）。
+    // A1（0.903）：键表种类必须与写入点的 heap 参数（heap_arg 4）一致，
+    // 否则 float 键会把键表降级成 kind2、销毁时对 double 位模式做探针。
+    VReg keys = call_runtime(RtFn::ListNew, mk_list(kret_out),
+                              {const_int(0), const_int(list_kind_filled(mk_list(kret_out)))});
+    push_temp(keys);
+
+    // keys = [f(e) for e in vals]
+    int idx = new_temp_slot(t_int());
+    store_slot(idx, const_int(0));
+    Inst ln;
+    ln.op = IrOp::Len;
+    ln.a = seq;
+    VReg n = def(t_int(), std::move(ln));
+    int cond = new_block("sortkey.cond");
+    int body = new_block("sortkey.body");
+    int end = new_block("sortkey.end");
+    Inst j;
+    j.op = IrOp::Jump;
+    j.target = cond;
+    emit(std::move(j));
+    switch_to(cond);
+    Inst more;
+    more.op = IrOp::Cmp;
+    more.cop = CmpKind::Lt;
+    more.a = load_slot(idx, t_int());
+    more.b = n;
+    VReg more_v = def(t_bool(), std::move(more));
+    Inst br;
+    br.op = IrOp::Branch;
+    br.a = more_v;
+    br.target = body;
+    br.target2 = end;
+    emit(std::move(br));
+    switch_to(body);
+    Inst get;
+    get.op = IrOp::IndexLoad;
+    get.a = seq;
+    get.b = load_slot(idx, t_int());
+    VReg ev = def(se, std::move(get));
+    ev = coerce(ev, se, pty);
+    VReg kv;
+    if (key_is_len) {
+        // key=len：直接取长度，不走闭包调用
+        Inst ln2;
+        ln2.op = IrOp::Len;
+        ln2.a = ev;
+        kv = def(t_int(), std::move(ln2));
+    } else if (key_is_abs) {
+        // key=abs：整数走 AbsI64，浮点走 MathFabs（结果类型与 kret_out 一致）
+        if (kret_out && kret_out->kind == TyKind::Float)
+            kv = call_runtime(RtFn::MathFabs, t_float(), {ev});
+        else
+            kv = call_runtime(RtFn::AbsI64, t_int(), {ev});
+    } else {
+        Inst call;
+        call.op = IrOp::Call;
+        call.a = fn;
+        call.args = {ev};
+        kv = def_heap(kret_out, std::move(call));
+    }
+    // 键表的元素所有权：和普通容器写入同一条纪律（先 take/prep
+    // 再 append），不能只 append —— 键表销毁时会按元素种类 dec，
+    // 少了这次 retain 就是「双重释放」（N18）。kret_out 是 unknown
+    // 时 store_list_elem 走运行时探针定型。
+    TypePtr keys_ty = mk_list(kret_out);
+    bool kowned = move_fresh(kv, kret_out);
+    store_list_elem(keys, keys_ty, kv, kowned);
+    call_void(RtFn::ListAppend, {keys, kv, heap_arg(kret_out)});
+    Inst inc;
+    inc.op = IrOp::Bin;
+    inc.bop = BinKind::Add;
+    inc.a = load_slot(idx, t_int());
+    inc.b = const_int(1);
+    store_slot(idx, def(t_int(), std::move(inc)));
+    {
+        Inst jj;
+        jj.op = IrOp::Jump;
+        jj.target = cond;
+        emit(std::move(jj));
+    }
+    switch_to(end);
+    return keys;
 }
 
 }  // namespace pyadamas

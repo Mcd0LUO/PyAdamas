@@ -511,6 +511,7 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
         case RtFn::InterpNew:  // 0.567：(value, expr, conv, fmt)
         case RtFn::DictEq:
         case RtFn::ListSortedBy:
+        case RtFn::ListSortByInplace:
         case RtFn::DictBump:
         case RtFn::DictTryGet:  // 实际在 gen_call_rt 特判发射，这里只为穷尽
             gen_rt_i4(in);

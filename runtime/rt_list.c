@@ -1500,6 +1500,47 @@ PyAdamasList* pa_list_sorted_by(PyAdamasList* src, PyAdamasList* keys, int64_t k
     return l;
 }
 
+
+/* 0.952: list.sort(key=...) -- sort the list in place by precomputed keys.
+   Same permutation logic as pa_list_sorted_by, but applies it to dst directly
+   (elements are only reordered, so no refcount changes). */
+void pa_list_sort_by_inplace(PyAdamasList* dst, PyAdamasList* keys, int64_t kind,
+                             PyAdamasStr* desc) {
+    int64_t n = dst->len;
+    if (n < 2) return;
+    /* kind2 位图无法跟随重排，保守丢弃（与 pa_list_sort 同口径）。 */
+    if (dst->elem_kind == 2) pa_list_drop_bits(dst);
+    if (!keys || keys->len != n) {
+        pa_list_sort(dst, kind, desc);
+        return;
+    }
+    int fam = 0;
+    if (kind == 3 || kind == 6) {
+        fam = uk_sort_family(keys, NULL, kind == 3);
+        if (!fam) return;  /* pa_raise_c does not return */
+    }
+    int64_t* idx = (int64_t*)malloc(sizeof(int64_t) * (size_t)n);
+    if (!idx) {
+        pa_list_sort(dst, kind, desc);
+        return;
+    }
+    for (int64_t i = 0; i < n; ++i) idx[i] = i;
+    g_sort_keys = keys->data;
+    g_sort_kind = kind;
+    g_sort_family = fam;
+    g_sort_desc = (kind == 4 && desc && desc->len > 0) ? (const uint8_t*)desc->data : 0;
+    qsort(idx, (size_t)n, sizeof(int64_t), cmp_sort_by_idx);
+    g_sort_keys = 0;
+    g_sort_family = 0;
+    g_sort_desc = 0;
+    int64_t* tmp = (int64_t*)malloc(sizeof(int64_t) * (size_t)n);
+    if (tmp) {
+        for (int64_t i = 0; i < n; ++i) tmp[i] = dst->data[idx[i]];
+        for (int64_t i = 0; i < n; ++i) dst->data[i] = tmp[i];
+        free(tmp);
+    }
+    free(idx);
+}
 /* 0.952：`enumerate(xs, start)` —— 索引从 start 开始（原来只支持单参）。 */
 PyAdamasList* pa_enumerate_list_start(PyAdamasList* seq, int64_t start) {
     int64_t n = seq->len;
