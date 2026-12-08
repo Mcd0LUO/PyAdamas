@@ -745,3 +745,29 @@ if (b.op == Tok::SLASH && ty && ty->kind == TyKind::Float) {
 **教训**：浮点除法在 SIMD 用例里出现，说明这类「在表达式中间插控制流」的改动必须
 先跑 SIMD/向量化相关用例（`288_*`、`bench`），不能只看通用套件。
 
+
+**2026-12-08 第 46 轮：更正 —— 浮点除零得 inf 是**已文档化的设计口径**，不是 bug**
+
+第 44 轮把 `1 / 0` 得到 `inf` 判成「P0 静默错值」，第 45/46 两轮尝试修复
+（IR 插分支 / 运行期 `pa_float_div` 调用），两次都让 `288_simd_nbody_scalar` 变红。
+
+**本轮看了那个用例的注释才发现真相**：
+
+> `# 期望输出 flag-on==off==O0==O1。d2=0 case  pyadamas 浮点除零得 inf/nan（divsd 语义），
+> CPython 抛 ZeroDivisionError —— 设计口径差异（docs §10），不与 CPython 对拍该 case。`
+
+也就是说：**PyAdamas 有意采用 IEEE 754 语义**（保留 `divsd`，不插零检查），
+`tests/run/288_simd_nbody_scalar.py` 正是把这个口径**钉住**的回归用例（它的
+`dt / (d2 * math.sqrt(d2))` 在 `d2 = 0` 时得到 inf/nan，是期望行为）。
+
+**结论**：
+1. **不是 bug**，不应修。第 44/45 轮的两条笔记作废（已在本条更正，历史记录保留以便追溯）。
+2. 顺带验证了「注释里的设计口径」的重要性：**改动前应先看相关用例的注释与 docs §10**，
+   而不是只跟 CPython 比。
+3. 其它 `//` / `%` 的 `ZeroDivisionError` 文案仍是 PyAdamas 自己的（`integer division or
+   modulo by zero`），也不需要对齐 CPython —— 同一口径。
+
+**教训（写给后续轮次）**：判「静默错值」之前先查两件事：
+- 相关 `tests/run/` 用例的头部注释；
+- `docs/` 里有没有记录这个设计口径（本项目有 §10 这类设计差异清单）。
+
