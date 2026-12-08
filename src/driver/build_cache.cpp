@@ -14,6 +14,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#if defined(__linux__)
+#include <elf.h>
+#endif
 #include <expected>
 #include <string_view>
 #include <filesystem>
@@ -97,6 +100,79 @@ uint64_t file_digest(const char* path) {
     if (!pyadamas::hash_file(path, h)) return 0;
     return h;
 }
+
+namespace {
+
+#if defined(__linux__)
+uint32_t note_u32le(const unsigned char* p) {
+    return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
+           (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
+}
+
+// 读 ELF 可执行文件的 GNU build-id（小写 hex，不带分隔符）；失败返回空串。
+//
+// 只读 ELF header + program headers + 命中 PT_NOTE 的那一小段（本机是 36
+// 字节），成本 O(1)，与二进制大小无关。build-id 由链接器在最终链接时写进
+// `.note.gnu.build-id`（GNU ld 默认 --build-id=sha1）；等价性论证见
+// toolchain_id() 里的注释。任何一步不对（非 ELF64 / 无 PT_NOTE / 无该 note /
+// 越界 / 坏 note 链）都返回空串，由调用方回退到整文件内容摘要。
+std::string elf_build_id_hex(const char* path) {
+    const int fd = ::open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return {};
+    struct FdCloser {
+        int fd_;
+        ~FdCloser() { ::close(fd_); }
+    } closer{fd};
+    Elf64_Ehdr eh{};
+    if (::pread(fd, &eh, sizeof eh, 0) != static_cast<ssize_t>(sizeof eh)) return {};
+    if (std::memcmp(eh.e_ident, ELFMAG, SELFMAG) != 0) return {};
+    if (eh.e_ident[EI_CLASS] != ELFCLASS64 || eh.e_ident[EI_DATA] != ELFDATA2LSB) return {};
+    if (eh.e_phentsize != sizeof(Elf64_Phdr) || eh.e_phnum == 0 || eh.e_phnum > 512) return {};
+    std::vector<Elf64_Phdr> phdrs(eh.e_phnum);
+    const size_t ph_bytes = phdrs.size() * sizeof(Elf64_Phdr);
+    if (::pread(fd, phdrs.data(), ph_bytes, static_cast<off_t>(eh.e_phoff)) !=
+        static_cast<ssize_t>(ph_bytes))
+        return {};
+    for (const Elf64_Phdr& seg : phdrs) {
+        // build-id 在某个 PT_NOTE 段里（通常与 .note.gnu.property / ABI-tag
+        // 分段）；逐段扫，找不到再试下一个。
+        if (seg.p_type != PT_NOTE || seg.p_filesz < 12 || seg.p_filesz > (1u << 20)) continue;
+        std::vector<unsigned char> notes(static_cast<size_t>(seg.p_filesz));
+        if (::pread(fd, notes.data(), notes.size(), static_cast<off_t>(seg.p_offset)) !=
+            static_cast<ssize_t>(notes.size()))
+            continue;
+        size_t off = 0;
+        while (off + 12 <= notes.size()) {
+            // note 布局：namesz(u32) descsz(u32) type(u32) name[] (4 对齐) desc[]
+            const uint64_t namesz = note_u32le(&notes[off]);
+            const uint64_t descsz = note_u32le(&notes[off + 4]);
+            const uint32_t type = note_u32le(&notes[off + 8]);
+            const size_t name_off = off + 12;
+            const uint64_t name_end =
+                name_off + ((namesz + 3) & ~static_cast<uint64_t>(3));
+            const uint64_t desc_end = name_end + ((descsz + 3) & ~static_cast<uint64_t>(3));
+            if (desc_end > notes.size() || desc_end <= off) break;  // 坏 note：放弃该段
+            if (type == NT_GNU_BUILD_ID && namesz == 4 && descsz >= 1 && descsz <= 64 &&
+                std::memcmp(&notes[name_off], "GNU", 4) == 0) {
+                static constexpr char k_hex[] = "0123456789abcdef";
+                std::string hex;
+                hex.reserve(static_cast<size_t>(descsz) * 2);
+                for (size_t i = 0; i < descsz; ++i) {
+                    const unsigned char b = notes[name_off + i];
+                    hex.push_back(k_hex[b >> 4]);
+                    hex.push_back(k_hex[b & 0x0f]);
+                }
+                return hex;
+            }
+            off = static_cast<size_t>(desc_end);
+        }
+    }
+    return {};
+}
+#endif  // __linux__
+
+}  // namespace
+
 std::string toolchain_id() {
     if (const char* over = std::getenv("PYADAMAS_TOOLCHAIN_ID"); over && over[0] != '\0')
         return pa_format("env:{}", over);
@@ -134,8 +210,36 @@ std::string toolchain_id() {
         unsigned long long dbg = 0;
         if (debug_alloc_runtime_enabled())
             dbg = static_cast<unsigned long long>(file_digest(PYADAMAS_RT_DEBUG_OBJ));
-        return pa_format("exe:{:016x}|rt:{:016x}|dbg:{:016x}|fmt:{}|abi:{}|nb:{}|nbi:{}|cg:{}",
-                           static_cast<unsigned long long>(file_digest("/proc/self/exe")),
+        // ── exe 身份：优先读 ELF build-id（P0-1）────────────────────────
+        // 旧实现每次都把 /proc/self/exe 整个文件做内容摘要：开发构建带 -g
+        // 时本机实测 313 MB，一次 build 固定烧 ~150 ms（docs/arch/13-complexity.md
+        // C1：占全缓存命中路径 161 ms 的 90%+、queue_sim build 227 ms 的 73%）。
+        //
+        // 为什么 build-id 与整文件内容摘要在「缓存身份」上等价（不削弱
+        // 「二进制内容变 → 缓存失效」）：build-id 是链接器在**最终链接**时
+        // 对链接镜像算的密码学摘要（本机 gcc 默认 --build-id=sha1），写进
+        // .note.gnu.build-id；而编译器行为只可能随「链接进镜像的代码/数据」
+        // 变化，这些字节全部参与该摘要 —— 链接内容变 → id 变；同一构建 →
+        // id 同（可复现链接）。唯一不等价的情形是「链接后原地改写二进制」
+        // （strip/objcopy）：它们不改行为，id 不变恰是想要的；我们的构建
+        // 系统也不做这种改写。
+        //
+        // 格式从 `exe:<16hex>` 变成 `bid:<hex>`：旧 manifest 的 toolchain
+        // 字段一次性全部不匹配 → 旧条目就地重编重写（modcache 目录键本就不
+        // 含 toolchain_id，不是正确性洞；progcache 按 key 全量失效一次）。
+        // 这是换编译器本来就会发生的「一次性全 miss」，不会残留脏命中。
+        std::string exe_id;
+#if defined(__linux__)
+        {
+            std::string bid = elf_build_id_hex("/proc/self/exe");
+            if (!bid.empty()) exe_id = pa_format("bid:{}", bid);
+        }
+#endif
+        if (exe_id.empty())  // 拿不到 build-id：回退旧行为，正确性优先
+            exe_id = pa_format("exe:{:016x}",
+                               static_cast<unsigned long long>(file_digest("/proc/self/exe")));
+        return pa_format("{}|rt:{:016x}|dbg:{:016x}|fmt:{}|abi:{}|nb:{}|nbi:{}|cg:{}",
+                           exe_id,
                            static_cast<unsigned long long>(file_digest(PYADAMAS_RT_OBJ)),
                            dbg, pyadamas::kModuleFormatVersion,
                            pyadamas::kModuleAbiVersion, nb, nbi, cg);
