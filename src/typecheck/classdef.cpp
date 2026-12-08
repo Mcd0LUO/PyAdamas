@@ -390,7 +390,12 @@ void TypeChecker::classdef(ClassDef& c) {
                     err(f.line, f.col,
                         pa_format("method '{}' must take 'self' as first parameter", f.name));
                 } else if (is_unknown(m.sig->pos[0].ty)) {
-                    m.sig->pos[0].ty = mk_class(cls.get());
+                    /* @classmethod 的首参是**类对象**（cls），不是实例；标成 ClassObj
+                       让 cls.__name__ / cls.类属性 / cls() 走静态解析。此前一律标成
+                       实例类型 → cls.__name__ 走动态属性路径静默返回 None（第 192 轮）。 */
+                    m.sig->pos[0].ty = kind == MethodKind::ClassMethod
+                                           ? mk_class_obj(mk_class(cls.get()))
+                                           : mk_class(cls.get());
                 }
                 m.slot = intern_method_slot(f.name);
             } else if (kind == MethodKind::Static) {
