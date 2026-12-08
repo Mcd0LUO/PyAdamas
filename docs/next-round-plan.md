@@ -1548,3 +1548,55 @@ PYADAMAS_NO_PROGCACHE=1 PYADAMAS_CACHE_DIR=/tmp/cache_xxx ./build/lead/pyadamas 
 ## 当前状态
 
 工作区干净、无代码改动（所有插桩已 revert），全量套件 **716 / 0**。
+
+**2026-12-08 第 100 轮：找到真正的触发点，但修复触发第二个 latent bug（已 revert）**
+
+## 触发点（确定）
+
+`ir_module_can_skip_index_maint()` 的 globals 循环里，容器类型（List/Dict/Tuple/Set）
+**直接 break 放行**，从不检查元素类型是否含 unknown。于是 `s = set()`（`set[unknown]`）
+的模块被判为「可关闭索引维护」→ 发射 `pa_set_index_readonly` → 字符串不进 RC 索引 →
+`pa_unknown_is_heap` 恒 false → 容器销毁/clear 的 `pa_own_dec(2,…)` 不 dec → 泄漏。
+
+## 修复尝试（有效，但触发回归）
+
+在 globals 循环加 `if (!unknown_only_in_containers(g.ty, 0)) return false;`，
+并让 `unknown_only_in_containers` 对容器递归下钻（元素含 unknown → 不安全）：
+
+| 指标 | 修复前 | 修复后 |
+|---|---|---|
+| 未标注 set 20 万次 add/clear | 30,036 KB | **1,596 KB** |
+| 索引统计 put | 0 | 200,265 |
+| 发射 `pa_set_index_readonly` | 1 | 0 |
+
+**但回归**：`tests/run/container_eq_tuple_arity.py` 的 `nested-tuple-eq` 由 True 变 False。
+
+## 判别实验（关键结论）
+
+| 编译器 | 索引模式 | nested-tuple-eq |
+|---|---|---|
+| 旧编译器 + `import sys`（触发 disable 分支）| 索引关闭 | **True** ✓ |
+| 打了修复的编译器 | 索引维护开启 | **False** ✗ |
+
+→ **索引维护模式会改变嵌套元组判等结果**，这是 `runtime/rt_list.c` 里
+`unknown_kind_value_eq` 的 latent bug：
+
+```c
+if (!pa_unknown_is_heap(a) || !pa_unknown_is_heap(b)) return 0;   // rt_list.c:1843
+```
+
+它把「探针能否识别堆对象」当成语义判据，而探针结果依赖运行时索引模式。
+（`RC_TUPLE` 也不在下面的 LIST 递归分支里，落到 `return 0`。）
+
+## 处理
+
+两处改动都已 revert：**先修 `unknown_kind_value_eq` 的模式依赖，再启用索引修复**。
+工作区干净、全量套件 **716 / 0**。
+
+## 下轮施工顺序
+
+1. `runtime/rt_list.c` 的 `unknown_kind_value_eq`：容器判等不依赖 `pa_unknown_is_heap`
+   的模式差异（补 `RC_TUPLE` 分支 + 用显式类型分派而非探针）；
+2. 重跑 `container_eq_tuple_arity` 确认 True；
+3. 再应用 `ir_module_can_skip_index_maint` 的容器元素检查，验证泄漏 1.6MB 且套件全绿；
+4. 最后跑 difftest（因为改了 codegen 发射的索引模式调用）。
