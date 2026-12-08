@@ -2310,3 +2310,36 @@ link rc 1           # 最终链接失败
 
 这条线**正确性风险仍在预期内但收敛速度慢**（每轮暴露一个段/符号细节）。若继续，
 下一轮按修法 3（按 section 分组再切）实现，这是消除段归属问题的确定性方案。
+
+**2026-12-08 第 162 轮：并行 as 决断 —— 暂缓（post-processing 路线成本过高）**
+
+## 第 5 次尝试（按 section 分组再切）
+
+把汇编按 section 分组（10 段：`.data.rel.ro`×5 / `.bss` / `.rodata` / `.text`×2 / `.note.GNU-stack`），
+只拆 `.text` 段为 4 块，其余整段保留 → 13 个 chunk **全部汇编通过**、`ld -r` 通过，
+但最终链接仍失败：
+
+```
+warning: relocation against `pyadamas$...$roots' in read-only section `.text'
+```
+
+## 累计阻塞点（5 个，逐个暴露）
+
+1. `.L` 标签是汇编文件作用域 → 重命名；
+2. 重命名后标签仍是对象内局部符号 → 需 `.globl`；
+3. 块头缺 `.file` → `.loc` 报 unassigned file number；
+4. 块头缺 section 上下文 / 数据段落入 `.text` → 按 section 分组；
+5. **跨块绝对重定位**（数据符号被 `.text` 引用）在 PIE 下仍需 read-only 段重定位 →
+   需要理解 codegen 的符号引用方式（绝对 vs RIP-relative）并改写，属**编译器代码**改动。
+
+## 决断
+
+**暂缓并行 as**。理由：post-processing 汇编文本的路线已连续 5 轮暴露不同层面的 ABI/段/重定位
+细节，每修一个都在逼近「正确方案其实是让 codegen 原生输出可独立汇编的多个 `.s`」——
+那是另一量级的改动（每函数独立 section + CFI + 符号可见性设计），**不是本会话剩余预算
+能完成并验证的工程**。ROI 评估：潜在收益 build 240ms→~110ms，成本 5+ 轮以上且有正确性风险。
+
+## 若未来重启（正确路径）
+
+由 codegen 直接产出**按函数分组的 .s 片段**（每个函数一个 `.text.fn` 段 + 独立 CFI），
+driver 只做「并行 as + ld -r」；不做文本后处理。这会同时解决上面 1–5 全部问题。
