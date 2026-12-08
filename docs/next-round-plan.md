@@ -1222,3 +1222,39 @@ _   = call.rt pa_rc_dec(%o)
 `\\n` 的转义层数也容易错。**正确姿势：把 C++ 片段用编辑器工具直接写成文件，python 只做
 按标记的整段文本拼接，绝不手工构造转义。**
 
+
+**2026-12-08 第 77 轮：性能与内存快照（str_iadd 默认开 + 递归守卫之后）**
+
+本机实测（`-O2`，每个程序取 3 次最好值；CPython 3.14 同机同次），单位秒：
+
+| 程序 | PyAdamas | CPython | 加速 |
+|---|---|---|---|
+| dict_wordfreq | 0.25 | 1.68 | 6.7× |
+| obj_dispatch | 0.32 | 12.61 | **39.4×** |
+| queue_sim | 0.21 | 1.13 | 5.4× |
+| rec_memo | 0.25 | 1.12 | 4.5× |
+| sort_struct | 0.37 | 1.67 | 4.5× |
+| str_build | 0.13 | 0.82 | 6.3× |
+
+**峰值内存**（`/usr/bin/time -f '%M'`，KB）：
+
+| 程序 | PyAdamas | CPython | 比值 |
+|---|---|---|---|
+| dict_wordfreq | 1628 | 9460 | 0.17 |
+| obj_dispatch | 1576 | 9468 | 0.17 |
+| queue_sim | 1580 | 9440 | 0.17 |
+| rec_memo | 1628 | 9500 | 0.17 |
+| sort_struct | 1612 | 9460 | 0.17 |
+| str_build | 1588 | 9516 | 0.17 |
+
+即 **内存约为 CPython 的 1/6**（6× 省），运行期 **4.5×~39× 快**。
+
+注：`rec_memo`/`sort_struct` 的 4.5× 是当前最弱的两项，属递归调用与排序回调的固有开销；
+改动前后同条件复测差异在噪声内。
+
+**尚未做的两个已知小缺口**（本轮探测确认，留作下轮）：
+1. `min(xs, default=0)` / `max(...)` —— 报 `does not take keyword arguments`；
+2. `list.sort(key=f)` —— 报 `not supported by the code generator yet`（`sorted(key=)` 已支持）。
+   实现要点：`lower_minmax`（`src/lower/aggregate.cpp:9`）与 `method_containers.cpp:502`；
+   `sort(key=)` 需要「键表 + ListSortedBy」后再把结果写回原 list（找/加 `pa_list_clear`）。
+
