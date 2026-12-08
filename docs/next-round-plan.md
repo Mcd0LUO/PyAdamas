@@ -2994,3 +2994,42 @@ PYADAMAS_TEST_ASAN=1 PYADAMAS_TEST_JOBS=8 bash tests/run_tests.sh build/gfix bui
 | 全量 difftest | 674 / 0 |
 | 全量 ASan | **737 / 0（rc=0，无报错）** |
 | 剩余功能缺口 | `weakref.finalize`/`WeakMethod`、真线程化 |
+
+**2026-12-08 第 192 轮：探测发现 classmethod 内 cls.<attr> 静默返回 None**
+
+## 复现
+
+```python
+class P:
+    @classmethod
+    def cm(cls): return cls.__name__
+
+print(P.cm())      # PA: None    CPython: P   ← 静默错值
+```
+
+对照实验：
+
+| 表达式 | PA | CPython |
+|---|---|---|
+| `P.__name__`（类外）| `P` | `P` ✅ |
+| `type(P()).__name__` | `P` | `P` ✅ |
+| classmethod 返回 `cls.v`（类属性）| 7 | 7 ✅ |
+| classmethod 返回 `cls.__name__` | **None** | `P` ❌ |
+
+## 根因假设
+
+classmethod 的 `cls` 形参在 typecheck 里很可能被标成 `unknown`（而不是当前类的 ClassObj），
+于是 `cls.__name__` 走 unknown 动态属性路径 `RtFn::DynGetAttr`；该路径对类对象上不存在的
+名字（`__name__` 未在动态属性表里）返回 0（None）而不是抛 AttributeError → 静默错值。
+
+## 修复方向（下轮）
+
+1. typecheck：`@classmethod` 的 `cls` 形参标为当前类的 ClassObj，让 `cls.X` 走静态解析
+   （`cls.__name__` 需专门 dunder 属性分支）；
+2. 若 cls 保持 unknown：让 DynGetAttr 在类对象缺失属性时抛 AttributeError，不返回 None；
+3. 补测试：classmethod 内 `cls.__name__` / 类属性 / `cls()` 构造 / `cls.方法()`。
+
+## 本轮其余探测全部一致
+
+切片（步长/负步长/切片赋值/`del l[::3]`/tuple/str）、嵌套与 dict 推导式、enumerate 解包、
+继承 + super() 链、@property/@staticmethod/@classmethod（除上述外）、__add__/__eq__/__repr__。
