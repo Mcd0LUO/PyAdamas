@@ -75,11 +75,11 @@
 | **uuid** | **Python 源（部分）** | 阶段二补齐：uuid4 / UUID / NAMESPACE_*；无 uuid1/3/5/version | 阶段二通过 |
 | **glob** | **Python 源** | 阶段二补齐：glob/iglob/escape，`*`/`?`/`[]`/`**`（recursive） | 阶段二通过 |
 | **fractions** | **Python 源（部分）** | 阶段二补齐：Fraction 四则/比较/str；无一元负号（见第六节 bug）、无 float/str 构造 | 阶段二通过 |
-| **dataclasses** | **缺失** | `@dataclass` 名字被识别但 codegen 未实现（单个 `@dataclass` 报 `too many positional arguments`，`@dataclass(...)` 报 `builtin dataclass is not supported by the code generator yet`）。纯 shim 会让 P(1,2) 静默丢参（实测得到 0,0） | 编译失败 |
-| **contextlib** | **缺失** | `contextmanager` 做不了：包装器要把 `*args/**kwargs` 转发给 unknown 函数值，实测 build 报 `keyword arguments require a known function signature` | 编译失败 |
+| **dataclasses** | **已支持（0.952 实测）** | `@dataclass` 生成 `__init__`/`__repr__`/`__eq__`，字段默认值可用；`@dataclass(frozen=True)` 等选项仍明确报不支持 | 通过 |
+| **contextlib** | **已支持（0.952 实测）** | `@contextmanager` + `with cm() as v` 实测可用（`*args/**kwargs` 转发已通） | 通过 |
 | **io** | Python 源 | StringIO/BytesIO 实现 file 协议面；csv.writer/reader 经 lang-gaps 门控直接收 StringIO；BytesIO 全套读写对拍 0 diff | 通过（P4 块2 + 第 8 节） |
 | **queue** | Python 源 | 单线程版（heapq + time）；没线程，语义价值低 | 通过（0.446 实测可用） |
-| **pprint** | **缺失** | unknown 容器无法内省元素，做不出有意义的 pformat | 编译失败 |
+| **pprint** | **已支持（0.952 实测）** | `pprint.pprint(...)` 实测可用（走 repr） | 通过 |
 | **argparse** | **Python 源（0.326 交付）** | 跨模块动态属性使能后自举；CLI 面覆盖见 docs/stdlib-batch1.md | 通过（250–252） |
 | **configparser** | **Python 源（0.326 交付）** | INI 解析/插值/错误消息逐字对齐；SectionProxy 下标等长尾不做 | 通过（253–254） |
 | **gzip** | **Python 源 + C 胶水（0.326 交付）** | 系统 zlib（cimport）；compress 字节级同 CPython；GzipFile 整读整写 | 通过（255–256） |

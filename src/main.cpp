@@ -854,6 +854,12 @@ static int parse_options(int argc, char** argv, Options& o) {
             break;
         }
         else if (o.mode.empty() && std::ranges::find(kModes, a) != kModes.end()) o.mode = a;
+        else if (a.size() > 1 && a[0] == '-') {
+            // 0.952：未知选项必须报错。原来一律当文件路径静默吞掉（`--rebild`
+            // 会被当成输入文件名，导致「拼错 flag 但 rc=0」）。
+            std::fprintf(stderr, "error: unknown option '%s'\n", a.c_str());
+            return 2;
+        }
         else o.path = a;
     }
     return 0;
@@ -924,6 +930,26 @@ static int run_compiler(Options& o) {
 }
 
 int main(int argc, char** argv) {
+    // 0.952：`--help` / `--version` 是全局选项，先于模式解析处理。
+    // 原来它们会掉进 parse_options 末尾的 `else o.path = a`，被当成文件路径
+    // （`error: cannot open '--help'`，rc=1）。
+    for (int i = 1; i < argc; ++i) {
+        std::string a = argv[i];
+        if (a == "--help" || a == "-h") {
+            std::printf("pyadamas %s\n", pyadamas::kCompilerVersion);
+            std::printf(
+                "\nusage: %s [tokens|ast|types|check|ir|asm|build|run|deps|cdecl|resolve] "
+                "[-O0|-O1|-O2|-O3] [--fast-math] [--no-zero-cost-exc] [--syntax] "
+                "[--asan|--ubsan] [-o out|--out out] [--json] [--locked] "
+                "[--manifest file] [--module-map file] <file.py>\n",
+                argv[0]);
+            return 0;
+        }
+        if (a == "--version" || a == "-V") {
+            std::printf("pyadamas %s\n", pyadamas::kCompilerVersion);
+            return 0;
+        }
+    }
     if (argc < 2) {
         std::fprintf(stderr,
                      "pyadamas —— Python 语法外壳的编译器\n"

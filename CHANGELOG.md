@@ -9,6 +9,24 @@
 
 <!-- 0.559–0.632 的条目在 2026-11-26 的一次文件回退中丢失，未恢复；逐条记录见 `git log --oneline 0.559..0.632` 与 `docs/refactor-plan.md`。以下从 0.633 起重续。 -->
 
+## [0.952] - 2026-12-08
+
+> **修一批静默错值与语义缺口（共 ~40 项），并把「未实现 API 静默返回 None」整类堵掉。**
+>
+> **① P0 段错误**：`@decorator` + `*args` 包装、`@wraps` 嵌套场景、`zip()` 类实例、
+> `len()` 收到标量（unknown 路径）、`functools.reduce` 同类洞。
+>
+> **② 静默错值（本轮重点）**：内建类型名上的未绑定方法调用（`dict.fromkeys`、
+> `int.bit_length`…7 种形态）原来静默产出 None，现明确报错；`dict.fromkeys` 同源。
+> **③ 语义缺口**：`{**a, **b}` 字典解包、`dict(d)` 拷贝、`dict.update(**kwargs)`、
+> `str.swapcase/partition/rpartition`、`bytes.hex`、`zip` 3+ 参、`zip(strict=False)`、
+> `enumerate(start=)`、`list.sort(reverse=)`、`sorted(key=abs)`、Path 归一化、
+> 用户类可迭代对象接进 7 个内置构造函数 + 推导式。
+>
+> **④ 闸门**：`perf` 不可用时显式 SKIP（新增 `CHECKALL_STRICT_PERF`）；修 `check_size`
+> 的 RtFn 编组检查（正则漏 `f4` + 8 个两参函数误入 f4 组）。
+>
+> **⑤ CLI**：`--help` / `--version` 可用；未知选项不再被静默当成文件路径（`--rebild` 报错 rc=2）。
 ## [0.951] - 2026-12-07
 
 > **修多态退化丢容器结构 + 裸容器形参洞填充（两件配套的事：前者补上后者的安全前提）。**
