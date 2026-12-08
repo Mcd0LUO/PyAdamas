@@ -3033,3 +3033,38 @@ classmethod 的 `cls` 形参在 typecheck 里很可能被标成 `unknown`（而�
 
 切片（步长/负步长/切片赋值/`del l[::3]`/tuple/str）、嵌套与 dict 推导式、enumerate 解包、
 继承 + super() 链、@property/@staticmethod/@classmethod（除上述外）、__add__/__eq__/__repr__。
+
+**2026-12-08 第 194 轮：`isinstance(e, Exception)` 缺口定位（未修完，已回退）**
+
+## 缺陷
+
+```python
+try:
+    raise ValueError("boom")
+except ValueError as e:
+    print(isinstance(e, Exception))   # error: isinstance() second argument must be a class or builtin type
+# CPython: True
+```
+
+同批探测其余 10 项全部一致：自定义异常 `str(e)`/`e.args`、`*args/**kwargs`、默认参数与
+仅关键字参数、`nonlocal`、`global`、`isinstance(1, int)`。
+
+## 定位过程
+
+1. 错误在**降级层**抛出（`builtin_reflect.cpp:158`），不是 typecheck；
+2. typecheck 的 `valid()` 已放行 ClassObj/TypeObj/Class；补 Exception/Func 分支仍报错；
+3. 推断：`Exception`（及内建异常名）在**值位置**落到 `lower/expr_assign.cpp` 的
+   「名字 → TypeObj(名字字符串)」路径，于是 `isinstance` 第二参拿到 TypeObj 而非类对象/异常类型；
+4. 尝试让内建异常名无条件走 `ExcClassObj`（去掉 `opts_.lang_gaps &&` 门控）**仍报错** ——
+   说明异常名在那段代码更早的分支就被 TypeObj 路径提前返回，需重排该 Name 分支顺序。
+
+## 处理
+
+**回退本轮全部源码改动**（typecheck valid 补丁 + 门控改动），保持 HEAD 绿色。
+
+## 下轮线索（明确）
+
+1. 读 `lower/expr_assign.cpp` 的 Name 分支完整条件链，确认 `Exception` 命中哪一条；
+2. 目标：内建异常名在值位置产出 `ExcClassObj`（ClassObj[Exception] 类型）；
+3. 另一路：`isinstance` 降级对 TypeObj 第二参（运行期值是类名字符串）增加分支——
+   按名字字符串查异常表判断；但更干净的是修 Name 分支。
