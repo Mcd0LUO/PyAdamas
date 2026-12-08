@@ -1468,3 +1468,40 @@ for i in range(200000):
 
 修好探针后，deque/set.pop 之外的「unknown 容器存堆值」类泄漏应一并消失 —— 这类
 泄漏不是 set 特有，而是 **unknown 探针对 leaf（str）失效** 这一个根因。
+
+**2026-12-08 第 98 轮：set 泄漏根因追到「叶子模式的索引维护跳过」，但未定因**
+
+本轮插桩（全部已 revert，工作区干净）确认了两件事，并推翻了一条假设：
+
+## 确认 1：字符串走的是 leaf 模式（`gc_leaf_mode=1`）
+
+```
+[link-str] untracked=0 leaf=1 off=0 ro=1
+```
+
+→ `rc_link` 的叶子分支只在 `rc_index_off == 0 && rc_index_readonly == 0` 时
+`rc_index_put(h)`；当时 `rc_index_readonly == 1`（模块被判定可跳过索引维护），
+**字符串不进 RC 索引**，于是 `pa_unknown_is_heap` 恒 false。
+
+## 尝试的修法（已 revert，因为没修好）
+
+改 `src/ir/ir.cpp` 的 `unknown_only_in_containers()`：装 unknown 的容器不再当作
+「不需要索引」（元素 unknown → own 类别 2 → 销毁走 `pa_rc_dec_unknown` 探针 → 依赖索引）。
+
+验证结果：
+- `pyadamas asm` 确认 `pa_set_index_readonly` **不再出现**（改动生效）；
+- 但泄漏**依旧**（`s2_clear` 30,024 KB、`sz1000` 214,364 KB）。
+
+→ 说明 `rc_index_readonly` 不是本泄漏的必要条件，或者还有第二条路径让字符串不进索引。
+**为避免未验证的改动带来性能回退（该优化是 bench_rc_gen 省 22ms 的依据），已全部 revert。**
+
+## 下轮入口
+
+在**不改 IR** 的前提下，先回答「字符串到底进没进索引」：
+1. 用 `PYADAMAS_RC_INDEX_STATS=1`（已有统计）看 `ist_leaf_hit` / `ist_miss`；
+2. 或在 `rc_index_put` 里对 `kind==STR` 计数，确认叶子是否走 put；
+3. 若确认进索引，则探针失败另有原因（例如 `rc_index_has` 的 per-M 上下文 toggling，0.888）；
+4. 若确认没进索引，再看哪个判据让它跳过（`rc_index_readonly` / `gc_leaf_mode` / `rc_index_off` 三者的组合）。
+
+注意：本轮已排除「`ir_module_can_skip_index_maint` 放行 unknown 容器」是充分原因 ——
+关掉该放行后泄漏仍在。
