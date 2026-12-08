@@ -1790,3 +1790,31 @@ readonly 探针修复（第 106 轮）后重做 `chain.from_iterable`：list 形
 3. 若只有静态字面量这一种情况缺索引，可在 `pa_register_literals` 增加元组字面量表。
 
 所有改动已 revert，工作区干净。
+
+**2026-12-08 第 110–118 轮：功能批 + 性能验证（全绿）**
+
+## 第 110–117 轮落地清单
+
+| 轮 | 内容 |
+|---|---|
+| 110 | `float.is_integer` / `float.hex` / `int.to_bytes`（原静默返回 None）；降级兜底改为明确报错 |
+| 111 | `int/float.as_integer_ratio`、`conjugate`（同批静默方法）|
+| 112 | `int.from_bytes` / `float.fromhex` / `bytes.fromhex` 三个类型构造器 |
+| 113 | set 更新方法（`difference_update` 等）+ 子集比较运算符 |
+| 114 | `itertools.product(..., repeat=N)` |
+| 115 | `str.translate`（顺带修 readonly 模式下静态串不进索引）|
+| 116 | 修 check_size（call.cpp 行数 + IterProduct/SetCmp 编组归位）|
+| 117 | 修 win64 崩溃（内联元组登记按目标 ABI 传参 + 影子空间）|
+
+## 验证（第 118 轮）
+
+- **quick 闸门全部通过**（suite 216/0、difftest 154/0、check_size、binary_size、win64_target、mn_skeleton）；
+- 全量套件 **724 / 0**、全量 difftest **661 / 0**；
+- A/B 性能（对比第 109 轮基线 `61c25065`，realistic 6 例交替 5 轮中位数）：
+  **总计 1887.60ms → 1868.18ms（-1.0%）**，无回退（str_build -4.8%、obj_dispatch -2.8%）。
+
+## 剩余已知项
+
+1. `threading` / `weakref`：需运行期线程化 / 弱引用能力（评估见第 93 轮记录），中等偏大；
+2. bytes 少量方法；
+3. None==0 / int 回绕：**有意取舍**，不修。
