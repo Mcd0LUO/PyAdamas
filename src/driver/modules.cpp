@@ -205,6 +205,7 @@ inline constexpr ModuleEntry kModuleTable[] = {
     {"urllib.parse", ModuleKind::Python, "urllib/parse.py", ""},
     {"urllib.request", ModuleKind::Python, "urllib/request.py", "urllib.error"},
     {"weakref", ModuleKind::Python, "weakref.py", ""},
+    {"threading", ModuleKind::Python, "threading.py", ""},
     {"uuid", ModuleKind::Python, "uuid.py", "random"},
     {"zipfile", ModuleKind::Python, "zipfile.py", "zlib,_gzipio,os,os.path"},
     {"zlib", ModuleKind::Python, "zlib.py", ""},
