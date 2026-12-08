@@ -73,3 +73,19 @@ if (__builtin_expect(pa_weak_hook != NULL, 0)) pa_weak_hook(h);
 两者独立。`threading` 的前置是「RC/GC 原子化 + 每 M 堆 + GIL 或每线程堆模型」，
 成本远高于 weakref；建议先做 weakref（旁表 + hook，不改布局），再做 threading 最小切片
 （仅 `Lock`，并明确标注「只保证互斥」）。
+
+## 7. 实现约束（第 127 轮调研，实做前必读）
+
+1. **运行期文件是显式清单，不是 glob**：`CMakeLists.txt:258` 的
+   `PYADAMAS_RT_PARTS` 列举所有 `runtime/rt_*.c`；新增 `rt_weakref.c` 必须同时
+   加进这个列表（win64 侧 line 352 复用同一变量）。
+2. **新增 RC kind 的位置有硬约束**：`rt_internal.h` 里 `OBJ_*` 子 kind 是**连续编号**，
+   `pa_rc_kind_is_obj_payload` 用区间判定；新增 kind 要么放在 OBJ 区间之外（并检查
+   GC 扫描 switch 的 default 分支），要么插进区间并同步 `OBJ_LAST`。
+   最小切片建议：**不改 RC kind**，把 weakref 对象做成「payload 里带 {target,next} 的
+   普通 RC 对象」，用 `rc_alloc(size, dtor, NULL, <选定的既有叶子 kind>)` —— 但需要先确认
+   该 kind 的 GC 分类语义（叶子/可扫描），否则会漏扫或误扫。
+3. **旁表放哪**：为免动 CMake 清单，最小实现可先写在 `rt_core.c`（hook 已在同文件）；
+   等 Python API 稳定后再拆 `rt_weakref.c`。
+4. 语义验证顺序不变：C 层自检（目标释放 → ref.target=0）→ RtFn → typecheck/降级 →
+   `stdlib/weakref.py` 桩 → 三态测试 → **全量 ASan**。
