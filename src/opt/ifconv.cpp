@@ -82,20 +82,24 @@ int def_index_in_block(const Block& b, VReg v) {
     return -1;
 }
 
-// 统计「所有终点来自哪些块」的入边数。
-int pred_count(const IRFunction& fn, int bi) {
-    int n = 0;
+// 入口一次性预计算每个块的入边数（与逐候选整函数扫描 pred_count 逐位等价）：
+// 只数非空块最后一条指令的 Jump/Branch 出边，Branch 两个目标相同则计两次。
+// if-conversion / 尾块合并改变 CFG 时按边增删增量维护，因此每个候选查询看到的
+// 计数与当场重算 pred_count 完全一致；单函数多块时不再 O(nb^2)。
+std::vector<int> build_pred_counts(const IRFunction& fn) {
+    const int nb = static_cast<int>(fn.blocks.size());
+    std::vector<int> preds(static_cast<size_t>(nb), 0);
     for (const Block& b : fn.blocks) {
         if (b.insts.empty()) continue;
         const Inst& t = b.insts.back();
         if (t.op == IrOp::Jump) {
-            if (t.target == bi) ++n;
+            if (t.target >= 0 && t.target < nb) ++preds[static_cast<size_t>(t.target)];
         } else if (t.op == IrOp::Branch) {
-            if (t.target == bi) ++n;
-            if (t.target2 == bi) ++n;
+            if (t.target >= 0 && t.target < nb) ++preds[static_cast<size_t>(t.target)];
+            if (t.target2 >= 0 && t.target2 < nb) ++preds[static_cast<size_t>(t.target2)];
         }
     }
-    return n;
+    return preds;
 }
 
 VReg alloc_vreg(IRFunction& fn, TypePtr ty) {
@@ -115,6 +119,7 @@ bool if_convert_accumulators(IRFunction& fn) {
             if (in.op == IrOp::EhBegin || in.op == IrOp::EhEnd ||
                 in.op == IrOp::EhLandingPad)
                 return false;
+    std::vector<int> preds = build_pred_counts(fn);
     const auto consts = collect_int_consts(fn);
     bool changed = false;
     const int nb = static_cast<int>(fn.blocks.size());
@@ -132,7 +137,7 @@ bool if_convert_accumulators(IRFunction& fn) {
         if (T.insts.size() < 2) continue;
         if (T.insts.back().op != IrOp::Jump || T.insts.back().target != mb) continue;
         // then 块的唯一前驱必须是 cond 块。
-        if (pred_count(fn, tb) != 1) continue;
+        if (preds[static_cast<size_t>(tb)] != 1) continue;
         // 条件必须是 bool vreg（0/1 语义）。
         const VReg cond = term.a;
         if (cond == kNoReg || cond >= fn.vreg_ty.size()) continue;
@@ -223,6 +228,10 @@ bool if_convert_accumulators(IRFunction& fn) {
         C.insts.push_back(sj);
         C.insts.push_back(jmp);
         T.insts.clear();             // then 块变空（不可达；verifier 允许空块）
+        // 增量维护 preds：C 的 branch（→tb/→mb）换成 jump→mb，T 的 jump→mb 随
+        // 清空消失；净变化 tb -1、mb -1（branch 对 mb 的那条边由新 jump 补回）。
+        --preds[static_cast<size_t>(tb)];
+        --preds[static_cast<size_t>(mb)];
         changed = true;
     }
     // 尾块合并：C 以 jump M 结尾且 M 只有一个前驱 C 时，把 M 的指令接进 C。
@@ -243,10 +252,13 @@ bool if_convert_accumulators(IRFunction& fn) {
             if (mb < ci) continue;
             Block& M = fn.blocks[static_cast<size_t>(mb)];
             if (M.insts.empty()) continue;
-            if (pred_count(fn, mb) != 1) continue;
+            if (preds[static_cast<size_t>(mb)] != 1) continue;
             C.insts.pop_back();
             for (const Inst& in : M.insts) C.insts.push_back(in);
             M.insts.clear();
+            // 增量维护 preds：C 的 jump→mb 消失；M 的终止符搬进 C，它指向的块
+            // 入边数不变（来源从 M 换成 C）。净变化只有 mb -1。
+            --preds[static_cast<size_t>(mb)];
             merged = true;
             changed = true;
         }

@@ -1033,8 +1033,69 @@ bool rotate_one_loop(IRFunction& fn) {
     return false;
 }
 
+// rotate_loops_function 的 O(nb+边) 前置判断：CFG 没有环（没有回边）时
+// rotate_one_loop 不可能成功 —— 它需要一条 B→h 且 B 从 h 可达的回边。
+//
+// 单函数多块但没有循环的函数（典型：5120 个 if ≈10k 块）里，rotate_one_loop
+// 会对每个候选头块做一次整图 DFS + 全块扫描（最坏 O(nb^2)），外层最多 24 轮；
+// 这里先用 Kahn 拓扑排序判环：吃不完所有块 ⇔ 有环，没有就直接返回。
+// 出边口径与 build_cfg 一致（Jump/Branch 目标；空块/非终止符块顺序贯穿到下一块）；
+// 空块的顺序贯穿是 rotate_one_loop 的 DFS 没有的额外边，只会多判出环，
+// 因此「判出无环 ⇒ 一定没有可旋转的回边」成立，不会漏掉真正的循环。
+static bool cfg_has_cycle(const IRFunction& fn) {
+    const int nb = static_cast<int>(fn.blocks.size());
+    if (nb < 2) return false;
+    std::vector<int> indeg(static_cast<size_t>(nb), 0);
+    std::vector<int> succ1(static_cast<size_t>(nb), -1);
+    std::vector<int> succ2(static_cast<size_t>(nb), -1);
+    auto note_succ = [&](int src, int tgt) {
+        if (tgt < 0 || tgt >= nb) return;
+        if (succ1[static_cast<size_t>(src)] < 0)
+            succ1[static_cast<size_t>(src)] = tgt;
+        else
+            succ2[static_cast<size_t>(src)] = tgt;
+        ++indeg[static_cast<size_t>(tgt)];
+    };
+    for (int b = 0; b < nb; ++b) {
+        const auto& insts = fn.blocks[static_cast<size_t>(b)].insts;
+        if (insts.empty()) {
+            if (b + 1 < nb) note_succ(b, b + 1);
+            continue;
+        }
+        const Inst& last = insts.back();
+        if (last.op == IrOp::Jump) {
+            note_succ(b, last.target);
+        } else if (last.op == IrOp::Branch) {
+            note_succ(b, last.target);
+            note_succ(b, last.target2);
+        } else if (last.op != IrOp::Return && last.op != IrOp::GenYield &&
+                   last.op != IrOp::GenAwait && last.op != IrOp::GenRethrow &&
+                   last.op != IrOp::GenDone) {
+            if (b + 1 < nb) note_succ(b, b + 1);
+        }
+    }
+    std::vector<int> work;
+    work.reserve(static_cast<size_t>(nb));
+    for (int b = 0; b < nb; ++b)
+        if (indeg[static_cast<size_t>(b)] == 0) work.push_back(b);
+    int seen = 0;
+    while (!work.empty()) {
+        const int b = work.back();
+        work.pop_back();
+        ++seen;
+        const size_t bi = static_cast<size_t>(b);
+        for (int k = 0; k < 2; ++k) {
+            const int s = k == 0 ? succ1[bi] : succ2[bi];
+            if (s < 0) continue;
+            if (--indeg[static_cast<size_t>(s)] == 0) work.push_back(s);
+        }
+    }
+    return seen < nb;
+}
+
 bool rotate_loops_function(IRFunction& fn) {
     if (fn.has_handlers || fn.is_generator) return false;
+    if (!cfg_has_cycle(fn)) return false;
     bool any = false;
     for (int i = 0; i < 24; ++i)
         if (rotate_one_loop(fn)) any = true;
