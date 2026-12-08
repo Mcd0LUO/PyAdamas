@@ -1425,3 +1425,46 @@ for i in range(200000):
     s = set()
     s.add("x" * 50)
 ```
+
+**2026-12-08 第 97 轮：set 泄漏 —— 探针 `pa_unknown_is_heap` 对堆字符串返回 0（关键证据）**
+
+对第 96 轮的结论做一次**重要修正**：之前用「未标注 dict 不泄漏」作为对照，本轮插桩发现
+那个对照是**假对照**——`d = {}; d["k"] = "x" * 50` 被类型推断细化成了 `dict[str,str]`，
+`val_own=1` 走的是**标注路径**，根本没走 unknown 探针。
+
+## 插桩结果（`PA_SET_DBG=1`，已在提交前 revert）
+
+```
+=== dict value（推断后 val_own=1，非 unknown 路径）===
+[note] key_own=1 val_own=1 key_heap=1 val_heap=1
+
+=== set key（未标注，key_own=2）===
+[note] key_own=2 val_own=0 key_heap=0 val_heap=-1
+[note] key_own=2 val_own=0 key_heap=0 val_heap=-1
+[clear]  key_own=2 val_own=0 len=1 saw_heap=0
+[destroy] key_own=2 val_own=0 len=0 saw_heap=0 key_kind=3
+```
+
+**决定性事实**：
+1. set 的键是一个**合法的堆字符串**（头部 kind=0、rc=2，`pa_str_repeat` 产生），
+   但 `pa_unknown_is_heap(key)` 返回 **0** → `dict_note_heap` 不置 `saw_heap`；
+2. 因此 `clear`/销毁时 `pa_own_dec(2, key)` → `pa_rc_dec_unknown(key)` 同样判 0 →
+   **不 dec** → 每个元素泄漏一次（与实测 92 字节/次吻合）；
+3. `rc_index_has(h)` 与 slow 路径都返回 0，而 `h->kind/rc` 读出来是正常值。
+
+## 下轮唯一入口
+
+直接查 `rc_index_has`：为什么 `pa_str_repeat` 产生的字符串不在 RC 索引里（而
+`pa_unknown_is_heap` 对该指针判 false）。可疑点：`pa_heap_per_m_fast` 的 per-M 索引
+上下文（0.888）在主 M 与当前 M 之间的 toggling；`rc_index_put` 在字符串分配时是否被调用。
+最小复现不变：
+
+```python
+s = set()
+for i in range(200000):
+    s.add("x" * 50)
+    s.clear()
+```
+
+修好探针后，deque/set.pop 之外的「unknown 容器存堆值」类泄漏应一并消失 —— 这类
+泄漏不是 set 特有，而是 **unknown 探针对 leaf（str）失效** 这一个根因。
