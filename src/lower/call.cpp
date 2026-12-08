@@ -601,14 +601,18 @@ VReg Lowerer::lower_construct(Call& c, const ClassInfoPtr& cls) {
 
 VReg Lowerer::lower_call(Call& c) {
     ++side_effect_seq_;
-    // 0.952：`dict.fromkeys(...)` 目前没有降级实现。原来它落到「类型上的未绑定方法」
-    // 分支（typecheck/expr_attr.cpp 返回 unknown），降级静默产出 None —— **静默错值**。
-    // 先明确报错（docs/next-round-plan.md 的长尾 API 清单里有它，按需再实现）。
-    if (auto* ca = dynamic_cast<Attribute*>(c.func.get()); ca && ca->attr == "fromkeys") {
-        if (auto* cvn = dynamic_cast<Name*>(ca->value.get());
-            cvn && cvn->id == "dict") {
+    // 0.952：**内建类型名上的「未绑定方法」调用一律明确报错**。
+    //
+    // `int.bit_length(x)` / `str.capitalize(s)` / `dict.keys(d)` 这类写法在
+    // typecheck/expr_attr.cpp 里落到「类型上的未绑定方法」分支返回 unknown，
+    // 降级层没有实现 —— 于是**静默产出 None**（实测 7 种形态全部输出 0，而 CPython
+    // 分别给出 3 / 'Abc' / ...）。这是整类的静默错值，一起堵掉。
+    if (auto* ua = dynamic_cast<Attribute*>(c.func.get())) {
+        if (auto* uvn = dynamic_cast<Name*>(ua->value.get());
+            uvn && TypeChecker::is_type_name(uvn->id)) {
             err(c.line, c.col,
-                "dict.fromkeys() is not supported by the code generator yet");
+                pa_format("unbound method '{}.{}()' is not supported by the code generator",
+                            uvn->id, ua->attr));
             for (auto& a : c.args) expr(*a);
             for (auto& kw : c.keywords) expr(*kw.value);
             return const_none();
