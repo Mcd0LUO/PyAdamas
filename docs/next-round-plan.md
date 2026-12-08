@@ -2498,3 +2498,35 @@ list(zip(*[[1, 2], [3, 4]]))
 1. 变参内建 + 星号展开（`zip(*xs)` 等，需 `pa_any_as_list`，中等工程）；
 2. `weakref.finalize` / `WeakMethod`（需运行期回调）；
 3. 真线程化（RC/GC 原子化）。
+
+**2026-12-08 第 172 轮：`zip(*xs)` 实施的依赖清点（代码落地前的最后一步）**
+
+## 现状：运行期已有 / 缺失
+
+已有：
+- `pa_str_to_list` / `pa_bytes_to_list` / `pa_range_to_list` / `pa_deque_to_list`（StrToList 等 RtFn）
+- `pa_dict_keys`（DictKeys RtFn）→ 可作为 dict 的 list 化
+- `pa_list_copy`（ListCopy RtFn）→ list 自身的拷贝
+
+**缺失**（`pa_any_as_list` 需要）：
+- `pa_tuple_to_list`（tuple → list）
+- `pa_set_to_list`（set → list，可用 `pa_dict_keys` 语义等价实现：set 底层就是 dict）
+- `pa_gen_to_list`（生成器物化 —— 需调度器配合，最复杂；可先不支持生成器，报 TypeError）
+
+## 实施拆解（下轮按序做）
+
+1. `runtime/rt_list.c`：加 `pa_tuple_to_list(PyAdamasTuple*)` + `pa_set_to_list(PyAdamasDict*)`
+   （各自返回拥有引用的 list，元素按 own_kind 保留）；
+2. `runtime/rt_list.c`：加 `pa_any_as_list(int64_t v)`：nanbox 解标签 → 按 RC kind 分发到
+   上面的 helper；未知/生成器 → `pa_raise_c("TypeError", ...)`；
+3. `rt_internal.h` 声明 + `rtfn.def` 两项 + `call_rt.cpp` 编组 + regen；
+4. `lower/builtin/builtin_seq.cpp` 的 zip 分支：检测「单 Starred 实参」→ 求值外层 list →
+   逐元素 `pa_any_as_list` 拼 rows → `ZipNList`；
+5. 测试 `zip(*[[1,2],[3,4]])`、`zip(*((1,2),(3,4)))`、`zip(*(x for x in ...))`（生成器可报错）；
+6. 同样模式扩展到 `min/max(*args)`、`sum(*args)`（可选）。
+
+## 本轮未改代码的原因
+
+该工作跨 runtime + lowering + rtfn 接线，需要完整实现-构建-测试-ASan 循环（runtime 新增
+分配路径 → 按 AGENTS.md §3 还要跑 ASan）。会话剩余上下文不足以一次性完成并验证，
+按纪律不以半成品落库。
