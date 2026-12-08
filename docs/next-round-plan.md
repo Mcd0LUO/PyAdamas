@@ -2651,3 +2651,36 @@ B. **新写动态序列化器**：`pa_json_dumps_any` 内部改用 `pa_unknown_i
    但需 ~100 行并处理 RC 保留/释放与嵌套。
 
 推荐 B：表示假设是这次失败的唯一原因，绕开它比适配更直接。
+
+**2026-12-08 第 178 轮：json 动态路径表示问题的进一步定位（未解决）**
+
+## 已排除 / 已确认
+
+`json_classify(v)`（rt_json.c:1237）的判定链：
+
+```c
+if (!pa_unknown_is_heap(v)) return JC_NONHEAP;
+if (pa_nanbox_is_ptr(v)) v = pa_nanbox_untag_ptr(v);
+PyAdamasRc* h = (PyAdamasRc*)((uint64_t)v - PYADAMAS_RC_HDR);
+switch (h->kind) { JSONNULL/JSONBOOL/STR/CPYFLOAT/LIST/DICT/BIGINT ... }
+```
+
+`pa_unknown_is_heap`（rt_internal.h:1057）对裸指针的判定：
+`pa_nanbox_is_ptr(v)`（高 16 位 == PTR_TAG，裸堆指针恒 0x0000 不命中）→ 然后 `rc_index_has(h)`。
+
+实测输出是「按整数打印的指针值」→ 说明 `pa_unknown_is_heap` 对传入值返回了 false，
+或传入值根本不是 dict 本身。可能原因（下轮用 `fprintf` 探针确认）：
+
+1. 顶层实参不是 dict 指针（降级传错 VReg / 参数编组顺序）；
+2. dict 未被 RC 索引登记（如走 `pa_dict_new` 的非 tracked 分支或 readonly 索引模式）；
+3. 值实际是 **tagged 指针**但 tag 常量与 `pa_nanbox_is_ptr` 的期望不同（两套编码并存）。
+
+## 下轮定位方法
+
+在 `pa_json_dumps_any` 入口加 `fprintf(stderr, "v=%lld is_heap=%d ptr_tag=%d rc_index=%d\n", ...)`
+（或临时用 `PA_JSON_DBG` 环境变量门控），配合重新接上降级分流跑一次即可区分 1/2/3。
+注意：探针只用于定位，定位后删除。
+
+## 现状
+
+运行期入口保留、降级分流回退（行为与第 176 轮一致，无静默错值）。
