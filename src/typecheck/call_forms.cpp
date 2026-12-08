@@ -586,6 +586,11 @@ TypePtr TypeChecker::call_attr(Attribute& a, Call& c) {
                 return f->ty->fn->ret ? f->ty->fn->ret : t_unknown();
             }
         }
+        // 0.954：类名接收者的 @classmethod 调用会传运行期类对象，需保证类对象全局存在。
+        if (cls_recv && ot && ot->kind == TyKind::Class && ot->cls) {
+            const MethodInfo* cm = ot->cls->method(a.attr);
+            if (cm && cm->kind == MethodKind::ClassMethod) ot->cls->value_used = true;
+        }
         return method_call(ot, a.attr, c, is_self_attr(a));
     }
 

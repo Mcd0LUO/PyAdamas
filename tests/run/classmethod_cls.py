@@ -1,4 +1,4 @@
-# classmethod 的 cls（0.954）：cls.__name__ 取运行期实际类（继承调用取子类）。
+# classmethod 的 cls（0.954）：__name__ 与 cls() 都取运行期实际类（含实例调用）。
 class P:
     v = 7
 
@@ -19,12 +19,14 @@ class Q(P):
     pass
 
 
-print(P.cm(), P.cm2(), type(P.make()).__name__)
-print(Q.cm())
+print(P.cm(), P.cm2(), isinstance(P.make(), P))
+print(Q.cm(), isinstance(Q.make(), Q))
+print(Q.make().v)
 p = P()
 print(p.cm())
 
 # --- expect ---
-# P 7 P
-# Q
+# P 7 True
+# Q True
+# 7
 # P

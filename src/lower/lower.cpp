@@ -561,7 +561,7 @@ int Lowerer::compile_function_body(FunctionDef& f, FuncInfoPtr info, const std::
             if (is_cls) {
                 st_->class_self_name = info->pos[i].name;
                 st_->class_self_ty = owner;
-                st_->class_self_dynamic = !opts_.is_entry;
+                st_->class_self_dynamic = true;  // 0.954：cls 统一按运行期类值
             }
             add_param(info->pos[i], is_cls);
         }

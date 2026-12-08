@@ -359,11 +359,8 @@ VReg Lowerer::lower_method_call(Attribute& at, Call& c) {
             cd.idx = Operand::func(vt[m->slot]);
             // 类方法的 cls 占第一个实参位：传所属类的 id，纯整数不参与 rc
             if (m->kind == MethodKind::ClassMethod) {
-                /* 0.954：登记 cid→类名（cls.__name__ 按运行期 id 查实际类名；
-                   继承调用时 cls 是接收者类）。 */
-                call_runtime(RtFn::ClassRegName, t_none(),
-                             {const_int(cid->second), const_str(cls->name)});
-                cd.args.push_back(const_int(cid->second));
+                /* 0.954：cls 传**实际类对象**（继承调用时是接收者类）。 */
+                cd.args.push_back(class_object_for(cls));
             }
             for (VReg a : args) cd.args.push_back(a);
             TypePtr rt = m->call_sig->ret ? m->call_sig->ret : t_none();
@@ -485,10 +482,10 @@ VReg Lowerer::lower_method_call(Attribute& at, Call& c) {
             VReg obj = class_object_for(recv_ty->cls);
             return emit_dynamic_method(obj, m, true, std::move(args));
         }
-        // 类方法在实例上调用时，cls 仍占第一个实参位；传静态类型对应的类 id
+        // 0.954：类方法在实例上调用时，cls 仍占第一个实参位；传**类对象**
+        // （与类接收者路径一致），cls.__name__ / cls() 才能拿到实际类。
         if (m->kind == MethodKind::ClassMethod) {
-            auto cid = class_ids_.find(recv_ty->cls);
-            args.insert(args.begin(), const_int(cid == class_ids_.end() ? 0 : cid->second));
+            args.insert(args.begin(), class_object_for(recv_ty->cls));
         }
         // 终态类（本模块没有任何类继承它）：vtable 槽在编译期就能解析成
         // 具体实现，直接调用，省掉两次查表和间接跳转，也让内联器能接上。

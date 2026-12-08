@@ -85,6 +85,8 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
                     pa_format("'{}' object has no method '{}'", recv->cls->name, name));
                 return t_unknown();
             }
+            // 0.954：实例接收者的 @classmethod（p.cm()）也传运行期类对象。
+            if (m->kind == MethodKind::ClassMethod) recv->cls->value_used = true;
             auto r = m->call_sig ? check_args(m->call_sig, c) : t_unknown();
             return r;
         }
