@@ -81,6 +81,21 @@ VReg Lowerer::expr(Expr& e) {
             }
             // 类名在值位置：取类定义点写好的运行期类对象单例。
             if (!is_local(n.id) && classes_.count(n.id)) return local_class_object(n.id);
+            // P4（lang_gaps）：内建异常类在值位置 → 运行期类对象单例。
+            // 以前这里落到 LoadGlobal 读一个不存在的空槽（值退化成 0，
+            // contextlib.suppress 的同一性/比较全丢）。现在发 ExcClassObj：
+            // 运行期按名字缓存单例（+1 引用），静态类型 ClassObj 带 CLASS tag。
+            if (TypeChecker::is_exception_type(n.id) && !is_local(n.id) &&
+                !st_->globals_decl.count(n.id) &&
+                !(st_->scope && st_->scope->vars.count(n.id)) &&
+                !(tc_.module_scope() && tc_.module_scope()->vars.count(n.id))) {
+                TypePtr tt = tc_.type_of(&e);
+                if (!tt || tt->kind != TyKind::ClassObj)
+                    tt = mk_class_obj(mk_exception(n.id));
+                VReg obj = call_runtime(RtFn::ExcClassObj, tt, {const_str(n.id)});
+                push_temp(obj);
+                return obj;
+            }
             // 类型名在值位置：机器表示是类型名字符串（与 type(x) 同口径），
             // 不能 LoadGlobal 读一个不存在的空槽（那会让 int/float 值全为 0，
             // `t is int` 恒真）。用户自定义的同名绑定优先。
@@ -91,21 +106,6 @@ VReg Lowerer::expr(Expr& e) {
                 TypePtr tt = tc_.type_of(&e);
                 if (!tt || tt->kind != TyKind::TypeObj) tt = mk_typeobj(nullptr);
                 return retype(const_str(n.id), tt);
-            }
-            // P4（lang_gaps）：内建异常类在值位置 → 运行期类对象单例。
-            // 以前这里落到 LoadGlobal 读一个不存在的空槽（值退化成 0，
-            // contextlib.suppress 的同一性/比较全丢）。现在发 ExcClassObj：
-            // 运行期按名字缓存单例（+1 引用），静态类型 ClassObj 带 CLASS tag。
-            if (opts_.lang_gaps && TypeChecker::is_exception_type(n.id) && !is_local(n.id) &&
-                !st_->globals_decl.count(n.id) &&
-                !(st_->scope && st_->scope->vars.count(n.id)) &&
-                !(tc_.module_scope() && tc_.module_scope()->vars.count(n.id))) {
-                TypePtr tt = tc_.type_of(&e);
-                if (tt && tt->kind == TyKind::ClassObj) {
-                    VReg obj = call_runtime(RtFn::ExcClassObj, tt, {const_str(n.id)});
-                    push_temp(obj);
-                    return obj;
-                }
             }
             if (st_->globals_decl.count(n.id) || !is_local(n.id)) {
                 Inst in;

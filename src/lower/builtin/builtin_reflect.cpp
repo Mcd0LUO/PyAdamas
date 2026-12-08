@@ -137,6 +137,18 @@ VReg Lowerer::lower_builtin_reflect(const std::string& name, Call& c) {
                 if (!has_tag) return const_bool(false);
                 return call_runtime(fn, t_bool(), {obj()});
             }
+            /* 0.954：第二参是**内建异常类名**（如 isinstance(e, Exception)）时，
+               直接按名字查异常父子链 —— 它的静态类型是 TypeObj（名字字符串），
+               原先落到 class_of_target 失败报「must be a class」。 */
+            if (auto* tn = dynamic_cast<Name*>(c.args[1].get());
+                tn && TypeChecker::is_exception_type(tn->id)) {
+                TypePtr st0 = tc_.type_of(c.args[0].get());
+                if (st0 && st0->kind != TyKind::Unknown && st0->kind != TyKind::Exception &&
+                    st0->kind != TyKind::Class)
+                    return const_bool(false);
+                return call_runtime(RtFn::IsException, t_bool(),
+                                    {obj(), const_str(tn->id)});
+            }
             // P4（lang_gaps）：异常类对象当 isinstance 目标（isinstance(e,
             // ValueError)，ValueError 是 ClassObj[Exception] 值）。运行期按
             // 异常值的类型名走 exc_is_a 父子链；富异常实例由 pa_is_exc 的
