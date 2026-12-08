@@ -198,6 +198,8 @@ std::string toolchain_id() {
                               "PYADAMAS_RA_OPT", "PYADAMAS_BORROW_OPT",
                               "PYADAMAS_LOOP_OPT", "PYADAMAS_INLINE_OPT",
                               "PYADAMAS_STR_IADD", "PYADAMAS_SIMD",
+                              "PYADAMAS_ALIGN_CHECK", "PYADAMAS_FORCE_UNKNOWN_INDEX",
+                              "PYADAMAS_CDECL_CPP",
                               "PYADAMAS_LANG_GAPS", "PYADAMAS_TYPE_TAGS",
                               "PYADAMAS_STRICT_CONTRACT", "PYADAMAS_LIST_SUFFIX",
                               "PYADAMAS_ZERO_COST_EXC"}) {

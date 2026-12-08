@@ -30,7 +30,7 @@
 # build_cache.cpp 缓存键（否则 checker 报漏键，或在 .def 显式写 cache=gap 并给出理由）→ 跑
 #   python3 tools/check_config_registry.py
 
-PYADAMAS_ALIGN_CHECK | env | diagnostic | off | 1 | gap | docs/stack-alignment.md | 每个函数入口插入 rsp 对齐自检（不齐 ud2），用于定位栈对齐破坏；会改 asm，但未进缓存键（已知缺口）
+PYADAMAS_ALIGN_CHECK | env | diagnostic | off | 1 | key | docs/stack-alignment.md | 每个函数入口插入 rsp 对齐自检（不齐 ud2），用于定位栈对齐破坏；会改 asm，已进缓存键
 PYADAMAS_AS_EXECUTABLE | macro | stable | 空串（回退 cc -c） | 0 | n-a | - | configure 探测到的 as 路径；ELF 目标直调汇编省一次 gcc 驱动
 PYADAMAS_AVX2 | env | stable | on | 1 | key | docs/vectorization-generalization.md | 通用向量化的 4-lane AVX2 发射路径；=0 关闭（运行期仍按 CPU 派发）
 PYADAMAS_AVX512 | env | stable | on | 1 | key | docs/avx512-plan.md | 8-lane AVX-512 向量化发射；=0 关闭
@@ -42,7 +42,7 @@ PYADAMAS_CACHE_MAX_ENTRIES | env | diagnostic | 512 | 0 | n-a | docs/development
 PYADAMAS_CACHE_MAX_MB | env | diagnostic | 512 | 0 | n-a | docs/development.md | modcache 总字节上限 MiB（0=不限）
 PYADAMAS_CANARY | env | diagnostic | off | 0 | n-a | docs/memory-debug.md | 链接分配器 canary 调试版运行时（需 rt_allocdbg.o 已构建）
 PYADAMAS_CC_FLAGS | env | diagnostic | 空串 | 0 | n-a | docs/development.md | 额外 cc 编译/链接 flags；--asan 内部 setenv 传入 sanitizer 选项
-PYADAMAS_CDECL_CPP | env | experimental | cc | 1 | gap | docs/arch/12-architecture.md | cimport 预处理所用 C 编译器；换编译器可能改变展开结果（未进缓存键，已知缺口）
+PYADAMAS_CDECL_CPP | env | experimental | cc | 1 | key | docs/arch/12-architecture.md | cimport 预处理所用 C 编译器；换编译器会改变展开结果，已进缓存键
 PYADAMAS_CHECK_TYPE_OWNERSHIP | macro | diagnostic | 未定义 | 0 | n-a | - | 手动 -D 打开：读 TypePtr/类 alive 标志校验（仅调试，发现 UAF）
 PYADAMAS_CROSS_CC | env | stable | x86_64-w64-mingw32-gcc | 0 | n-a | docs/targets.md | Win64 目标的交叉汇编/链接器路径
 PYADAMAS_DEVIRT_DBG | env | diagnostic | off | 0 | n-a | docs/inline-devirt-design.md | 打印去虚拟化/函数变量间接调用优化决策
@@ -51,7 +51,7 @@ PYADAMAS_DIAG_UNKNOWN_INDEX | env | diagnostic | off | 0 | n-a | docs/frontend-f
 PYADAMAS_DUMP_LAYOUT | env | diagnostic | off | 0 | n-a | docs/mi-layout.md | 打印类的多继承字段布局（base 偏移、字段索引）
 PYADAMAS_EXC_DIRECT | env | experimental | off | 1 | key | docs/experiment-switches.md | 同帧 raise 直接跳 landing pad（绕开 _Unwind）；设置为任何值即开启
 PYADAMAS_EXC_TRACE | runtime-env | diagnostic | off | 0 | n-a | docs/development.md | runtime/rt_diag.c 读取：追踪异常对象生命周期（诊断输出）
-PYADAMAS_FORCE_UNKNOWN_INDEX | env | diagnostic | off | 1 | gap | docs/codegen.md | 强制保留堆索引做 A/B 对照；会改 asm，但 manifest 只写不校验（已知缺口）
+PYADAMAS_FORCE_UNKNOWN_INDEX | env | diagnostic | off | 1 | key | docs/codegen.md | 强制保留堆索引做 A/B 对照；会改 asm，已进缓存键
 PYADAMAS_FRAME_DBG | env | diagnostic | off | 0 | n-a | - | 打印每个函数的帧布局统计
 PYADAMAS_GC_BARRIER | env | experimental | off | 1 | key | docs/experiment-switches.md | 增量标记插入写屏障的 codegen 门控（=1 才发 pa_gc_write_barrier）
 PYADAMAS_GC_DISABLE | runtime-env | stable | off | 0 | n-a | docs/runtime.md | runtime/rt_core.c 读取：完全不跑 GC（纯 RC/泄漏）

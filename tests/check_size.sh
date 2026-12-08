@@ -191,4 +191,12 @@ if ! python3 "$(dirname "$0")/../tools/check_doc_numbers.py" >/tmp/pya_doc_numbe
     exit 1
 fi
 
+# 配置注册表（P1）：src 的 PYADAMAS_* 必须全部登记；affects_codegen 的必须进缓存键。
+# 详见 docs/config-registry.md 与 tools/config_registry.def。
+if ! python3 "$(dirname "$0")/../tools/check_config_registry.py" --strict >/tmp/pya_config_registry.log 2>&1; then
+    echo "结果：配置注册表校验失败（详见 /tmp/pya_config_registry.log）："
+    head -5 /tmp/pya_config_registry.log
+    exit 1
+fi
+
 echo "结果：文件规模检查通过。"

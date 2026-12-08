@@ -49,7 +49,7 @@
 #include <vector>
 
 #include "ir/ops.h"     // RtFn + rt_name()
-#include "ir/module.h"     // ModuleInfo / TypePtr / FuncInfo / LiteralValue
+#include "model/module_info.h"  // ModuleInfo（P1-1a）+ TypePtr/FuncInfo/LiteralValue（经 typecheck/types.h）
 #include "cimport/pydecl.h"     // 共用声明文件前端（Lexer/Parser/AST 白名单/装饰器/字面量）
 #include "typecheck/typecheck.h"  // TypeChecker::parse_annotation_for_decl
 

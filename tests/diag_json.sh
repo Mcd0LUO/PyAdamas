@@ -22,6 +22,12 @@ if [ -z "$PA" ] || [ ! -x "$PA" ]; then
     exit 2
 fi
 
+# 允许传相对路径：后面会 cd 进临时目录，先把 PA 归一成绝对路径。
+case "$PA" in
+    /*) ;;
+    *) PA=$(cd "$(dirname "$PA")" && pwd)/$(basename "$PA") ;;
+esac
+
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 cd "$WORK" || exit 2
