@@ -1714,3 +1714,48 @@ micro-trim 伪指令收益 <15% 且会牺牲可调试性。
 差异（无解释器/无对象头冗余），不是某个用例的特例。
 
 注：本表与之前记录的「内存约 1/6」一致，可作为回归基线；任何用例超出 2.2 MB 应视为回归。
+
+**2026-12-08 第 105 轮：stdlib 探测 + `chain.from_iterable` 受阻于 readonly 探针缺口**
+
+## 探测结论（大量 API 已支持，勿重复实现）
+
+实测**已可用**（与 CPython 逐字节一致）：`functools.reduce`、`itertools.accumulate` /
+`takewhile` / `dropwhile` / `compress` / `pairwise`、`random.shuffle` / `sample` / `uniform`、
+`json.dumps(ensure_ascii=False)`、`string.capwords`、`functools.lru_cache`。
+
+唯一缺口：**`itertools.chain.from_iterable(xs)`**（`chain` 是函数对象，无方法表）。
+
+## 尝试实现（90% 完成，已 revert）
+
+已写成并接线通：
+1. `runtime/rt_stdlib.c` 的 `pa_iter_chain_from_iterable(outer)`：按 RC kind 摊平
+   list/tuple/range 子迭代对象，元素按 `pa_own_inc(2,…)` + `pa_list_append(…,2)` 写入；
+2. `rtfn.def` / `rtfn.h` / `rtfn_names.h` / `backend/call_rt.cpp`（i1 编组）四件套；
+3. 类型检查 `TypeChecker::call` 的语法形态特判；
+4. 降级 `lower_call` 的 `seq_as_list` + `CallRt` 发射。
+
+**测得结果**：`chain.from_iterable([[1,2],[3]])` → `[1, 2, 3]` ✓；
+元组/range 版本报 `got a non-iterable element` ✗。
+
+## 根因（与前几轮泄漏同源）
+
+元组（`elem_kind==0`）用 `rc_alloc_untracked_ex` 分配 → **untracked 叶子**。
+本模块没有容器全局（只有 `__name__`/`__file__`），`ir_module_can_skip_index_maint`
+仍判可跳过索引维护 → `rc_index_readonly=1` → 叶子不进索引，而
+`pa_unknown_is_heap` 在 `rc_index_off==0`（readonly 也满足）时**直接返回 0**，
+于是运行期无法把元组识别成堆对象 → 摊平逻辑判非可迭代。
+
+也就是说：第 102 轮修好的只是「**需要索引的模块**不再关索引」，
+但 readonly 模式下 untracked 叶子仍不可探测 —— 这是同一根因的剩余半边。
+
+## 下轮入口
+
+`pa_unknown_is_heap` 的早退条件是 `if (!rc_index_off) return 0;`。
+readonly 模式下索引不维护但**查询仍可做**（能命中启动期对象），需要区分
+「索引未维护」与「索引可靠」：
+1. 方案 A：readonly 模式下也索引 **untracked/leaf**（页位图），只跳过容器哈希索引；
+   需量化对 bench_rc_gen 的影响；
+2. 方案 B：探针在 `rc_index_readonly` 时回退 slow path（靠 `marked` 判 leaf），
+   风险是任意大整数被当地址解引用 —— 需要额外的地址有效性护栏。
+
+本轮所有改动已 revert，工作区干净。
