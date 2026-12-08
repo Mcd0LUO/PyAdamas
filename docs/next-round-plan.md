@@ -3588,3 +3588,35 @@ ASan 全量里也通过（末行 `Multi Base`），说明第 208 轮修复对跨
 ## 本轮处理
 
 回退全部 src/runtime 改动（保留文档），保持 HEAD 绿状态。
+
+**2026-12-08 第 212 轮：classmethod cls() 构造修复 —— 构造/名字全对，实例路径仍 None**
+
+## 五点方案（构造 + value_used 双处标记）结果
+
+| 表达式 | PA | CPython |
+|---|---|---|
+| `P.who()/Q.who()` | `P Q` | ✅ |
+| `isinstance(Q.make(), Q) / (P.make(), P)` | True True | ✅ **构造正确** |
+| `Q.v` | 7 | ✅ |
+| `p.who()`（实例接收者）| **None** | `P` ❌ |
+
+## 已排除
+
+- typecheck 已在**类接收者**（call_forms）与**实例接收者**（method_call，TyKind::Class 分支）
+  两处标记 `value_used`；
+- 运行期 `pa_class_name_any` 已加**实例分支**（vtable meta → 类名），但 `p.who()` 仍 None →
+  说明实例 classmethod 调用传入 cls 的**值既不是类对象也不是实例指针**（可能是 0 或其它占位），
+  需要在降级层定位具体调用路径；
+- 探针插入时 Python 内嵌 C 字符串转义**第 7 次**破坏源文件（已用「删行」修复并恢复构建）。
+
+## 下轮做法（避免转义事故）
+
+1. 把探针代码先用 `tools.write` 写成独立文件，再用 python 按**标记行**插入（不拼 C 字符串）；
+2. 在 `pa_class_name_any` 入口打印传入值，确认 `p.who()` 的 cls 实参；
+3. 若为 0：查 `lower/method/method.cpp` 中**实例接收者 + ClassMethod** 的具体分支
+   （约 324/386/483 行），确认 `emit_dynamic_method` 的 `pass_cls` 与 `obj` 来源；
+4. 修好后跑 套件 + difftest + 全量 ASan，并把 `p.who()`/`Q.make()` 一起写进用例。
+
+## 本轮处理
+
+回退 src/runtime 到 HEAD 绿状态（构造修复留待下轮完整交付）；保留文档。
