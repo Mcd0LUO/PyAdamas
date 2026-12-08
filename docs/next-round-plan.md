@@ -3641,3 +3641,23 @@ PYADAMAS_TEST_ASAN=1 PYADAMAS_TEST_JOBS=8 bash tests/run_tests.sh build/gfix bui
 | 全量 difftest | 677 / 0 |
 | 全量 ASan | **740 / 0（rc=0）** |
 | 剩余缺口 | `map` 多参、`weakref.finalize`、真线程化 |
+
+**2026-12-08 第 216 轮：zip_longest(fillvalue) 改动的全量 ASan（通过）**
+
+```
+PYADAMAS_TEST_ASAN=1 PYADAMAS_TEST_JOBS=8 bash tests/run_tests.sh build/gfix build/lead/pyadamas
+→ rc=0, 741/741 ran ok
+→ 无 OUTPUT DIFF / FAILED / AddressSanitizer / LeakSanitizer
+```
+
+覆盖新增运行期 `pa_itertools_zip_longest_fill`（fill 值 retain 语义、临时 list 构造）与
+i3 编组接线。
+
+## 四维度证据（当前）
+
+| 维度 | 数字 |
+|---|---|
+| 全量套件 | 741 / 0 |
+| 全量 difftest | 678 / 0 |
+| 全量 ASan | **741 / 0（rc=0）** |
+| 剩余缺口 | `map` 多参、`weakref.finalize`、真线程化 |
