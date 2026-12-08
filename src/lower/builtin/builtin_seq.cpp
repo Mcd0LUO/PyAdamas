@@ -546,6 +546,9 @@ VReg Lowerer::build_sort_keys(Call& c, VReg seq, TypePtr se, Expr* key_expr,
         }
         kret_out = (kt0->fn->ret_known && kt0->fn->ret) ? kt0->fn->ret
                                                              : t_unknown();
+        // key=len 的键恒为 int；内建 len 的 signature ret 可能是 unknown，
+        // 那会让 kind 退 3（min/max(key=len) 走不支持域）。
+        if (key_is_len) kret_out = t_int();
         // key=abs 的键类型跟随**元素**类型：float 元素要按浮点比较，不能退 i64。
         if (key_is_abs) kret_out = (se && se->kind == TyKind::Float) ? t_float() : t_int();
         // key 是恒等函数（lambda seq: seq / def k(seq): return seq，lambda 已

@@ -11,7 +11,6 @@ namespace pyadamas {
 
 void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
     switch (fn) {
-        case RtFn::MinMaxByKeys:     // (seq, keys, kind, desc, want_max)
         case RtFn::AnyAsList:        // (value) -> list*
         case RtFn::ZipStar:          // (list*) -> list*
             gen_rt_i1(in);
@@ -592,6 +591,9 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
         case RtFn::AnyArith:     /* (op, a, b, desc_a, desc_b) */
         case RtFn::AnyCmp:
         case RtFn::ListIndex:    /* 0.952：(list, v, kind, start, stop) */
+        case RtFn::MinMaxByKeys:     // (seq, keys, kind, desc, want_max)
+            gen_rt_i5(in);
+            break;
             gen_rt_i5(in);
             break;
         case RtFn::ClassNew:

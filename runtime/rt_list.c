@@ -1535,22 +1535,51 @@ static int cmp_sort_by_idx(const void* pa, const void* pb) {
 /* 0.954：min/max(key=f) —— 复用 sorted_by 的比较器（键已由编译器物化），
    取排序后首/尾元素。O(n log n) 但正确性优先；比较语义（big/str/float/unknown/\
    用户 __lt__ 族校验）与 sorted(key=) 完全一致。 */
+/* 0.954：min/max(key=f) —— 按已物化的键表线性扫描（O(n)）。
+   kind 与 sort_kind 一致：0=int/bool、1=float、2=str；其余（元组/严格 unknown 域）
+   明确报错，不静默错值。返回 seq 中对应元素（保留引用）。 */
 int64_t pa_minmax_by_keys(PyAdamasList* seq, PyAdamasList* keys, int64_t kind,
                           PyAdamasStr* desc, int64_t want_max) {
-    if (seq->len == 0) {
-        pa_raise_c("ValueError", want_max ? "max() arg is an empty sequence"
-                                           : "min() arg is an empty sequence");
+if (getenv("PA_MM_DBG")) {
+        fprintf(stderr, "[mm] seq=%p slen=%lld keys=%p klen=%lld kind=%lld want=%lld\n",
+                (void*)seq, (long long)(seq ? seq->len : -1), (void*)keys,
+                (long long)(keys ? keys->len : -1), (long long)kind, (long long)want_max);
     }
-    PyAdamasList* l = pa_list_sorted_by(seq, keys, kind, desc);
-    if (!l) return 0;  /* pa_raise_c 不返回 */
-    if (l->len == 0) {
-        pa_rc_dec(l);
-        pa_raise_c("ValueError", want_max ? "max() arg is an empty sequence"
-                                           : "min() arg is an empty sequence");
+    (void)desc;
+    const char* empty_msg = want_max ? "max() arg is an empty sequence"
+                                     : "min() arg is an empty sequence";
+    if (!seq) pa_raise_c("TypeError", "min/max expects an iterable");
+    if (seq->len == 0) pa_raise_c("ValueError", empty_msg);
+    if (!keys || keys->len != seq->len)
+        pa_raise_c("RuntimeError", "min/max: key table size mismatch");
+    if (kind != 0 && kind != 1 && kind != 2)
+        pa_raise_c("TypeError", "min/max(key=) is not supported for this key type yet");
+    int64_t bi = 0;
+    for (int64_t i = 1; i < seq->len; ++i) {
+        int better = 0;
+        if (kind == 0) {
+            int64_t a = keys->data[i], b = keys->data[bi];
+            better = want_max ? (a > b) : (a < b);
+        } else if (kind == 1) {
+            double a, b;
+            memcpy(&a, &keys->data[i], sizeof a);
+            memcpy(&b, &keys->data[bi], sizeof b);
+            better = want_max ? (a > b) : (a < b);
+        } else {
+            int64_t pa = keys->data[i], pb = keys->data[bi];
+            if (pa_nanbox_is_ptr(pa)) pa = pa_nanbox_untag_ptr(pa);
+            if (pa_nanbox_is_ptr(pb)) pb = pa_nanbox_untag_ptr(pb);
+            PyAdamasStr* sa = (PyAdamasStr*)(uintptr_t)pa;
+            PyAdamasStr* sb = (PyAdamasStr*)(uintptr_t)pb;
+            int64_t n = sa->len < sb->len ? sa->len : sb->len;
+            int c = n ? memcmp(sa->data, sb->data, (size_t)n) : 0;
+            if (c == 0) c = (sa->len < sb->len) ? -1 : (sa->len > sb->len ? 1 : 0);
+            better = want_max ? (c > 0) : (c < 0);
+        }
+        if (better) bi = i;
     }
-    int64_t v = l->data[want_max ? l->len - 1 : 0];
+    int64_t v = seq->data[bi];
     pa_rc_inc_unknown(v);
-    pa_rc_dec(l);
     return v;
 }
 

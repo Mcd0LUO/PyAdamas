@@ -30,7 +30,9 @@ VReg Lowerer::lower_minmax(Call& c, bool is_min) {
     // default」，并禁用 SIMD 快捷路径（它在空表时直接抛，绕不过默认值）。
     VReg defv = kNoReg;
     TypePtr def_ty;
+    Expr* key_expr = nullptr;
     for (auto& kw : c.keywords) {
+        if (kw.arg == "key") { key_expr = kw.value.get(); continue; }
         if (kw.arg != "default") {
             err(kw.value->line, kw.value->col,
                 pa_format("{}() got an unexpected keyword '{}'", is_min ? "min" : "max",
@@ -54,6 +56,41 @@ VReg Lowerer::lower_minmax(Call& c, bool is_min) {
                           is_min ? "min" : "max"));
             return const_none();
         }
+    }
+    // 0.954：min/max(key=f) —— 键表物化与 sorted(key=) 同路径；运行期线性扫描。
+    if (key_expr != nullptr) {
+        if (c.args.size() != 1) {
+            err(c.line, c.col, pa_format("{}() with key= requires exactly one iterable", is_min ? "min" : "max"));
+            return const_none();
+        }
+        // 目前只支持 key=len（键为 int，走运行期线性扫描的 kind 0 分派）；
+        // key=abs 的生成代码路径会崩（第 202 轮实测），其余 key 明确报错。
+        bool key_ok = false;
+        if (auto* kn = dynamic_cast<Name*>(key_expr); kn && kn->id == "len") key_ok = true;
+        if (!key_ok) {
+            err(key_expr->line, key_expr->col,
+                pa_format("{}() with key= currently supports only key=len",
+                            is_min ? "min" : "max"));
+            return const_none();
+        }
+        TypePtr se = t_unknown();
+        VReg x = seq_as_list(c.args[0].get(), se);
+        if (x == kNoReg) {
+            err(c.args[0]->line, c.args[0]->col, "cannot iterate in min/max(key=)");
+            return const_none();
+        }
+        TypePtr kret;
+        VReg keys = build_sort_keys(c, x, se, key_expr, kret);
+        if (keys == kNoReg) {
+            err(c.line, c.col, "min/max(key=): cannot build key table");
+            return const_none();
+        }
+        TypePtr rty = se ? se : t_unknown();
+        VReg v = call_runtime(RtFn::MinMaxByKeys, rty,
+                              {x, keys, const_int(sort_kind(kret)), const_str(sort_desc(kret)),
+                               const_int(is_min ? 0 : 1)});
+        push_temp(v);
+        return v;
     }
     auto take_new = [&](VReg cand, const TypePtr& ty) -> VReg {
         VReg cur = load_slot(best, ty);
