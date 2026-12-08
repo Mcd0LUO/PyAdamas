@@ -202,6 +202,11 @@ TypePtr TypeChecker::expr_attribute(Attribute& a) {
             pa_format("'datetime' object has no attribute '{}'", a.attr));
         return t_unknown();
     }
+    if (ot->kind == TyKind::Range) {
+        if (a.attr == "start" || a.attr == "stop" || a.attr == "step") return t_int();
+        err(a.line, a.col, pa_format("'range' object has no attribute '{}'", a.attr));
+        return t_unknown();
+    }
     if (ot->kind == TyKind::TimeDelta) {
         if (a.attr == "days" || a.attr == "seconds" ||
             a.attr == "microseconds")

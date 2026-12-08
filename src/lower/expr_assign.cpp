@@ -642,6 +642,21 @@ VReg Lowerer::expr(Expr& e) {
                 if (opt) obj = guard_not_none(obj, pa_format("attribute '{}'", a.attr));
                 return call_runtime(RtFn::DynGetAttr, t_unknown(), {obj, const_str(a.attr)});
             }
+            {
+                TypePtr rt = tc_.type_of(a.value.get());
+                if (rt && rt->kind == TyKind::Range) {
+                    if (a.attr == "start" || a.attr == "stop" || a.attr == "step") {
+                        VReg r = expr(*a.value);
+                        RtFn fn = a.attr == "start"   ? RtFn::RangeFirst
+                                  : a.attr == "stop"  ? RtFn::RangeStop
+                                                      : RtFn::RangeStep;
+                        return call_runtime(fn, t_int(), {r});
+                    }
+                    err(e.line, e.col,
+                        pa_format("'range' object has no attribute '{}'", a.attr));
+                    return const_none();
+                }
+            }
             err(e.line, e.col, "attribute access is only supported as a method call");
             return const_none();
         }
