@@ -875,3 +875,55 @@ IR 形态」与「`seq_as_list` 返回值」之间 —— 下次要动就得先 
 **现状评估**：这是「部分可用」而不是完全不可用，且原状态是完全报错 —— 仍是净改善。
 全量套件 698/0、difftest 635/0 保持。
 
+
+**2026-12-08 第 62 轮：外部评测反馈的落地计划 + 漏 return 检查的进展**
+
+## 1. 漏 return 静默返回 0（最高优先级，**已实现但需收窄**）
+
+复现：`def g(x: int) -> int: if x > 0: return x` → `g(-5)` 打印 **0**（CPython 是 None，
+静态语言应编译期报错）。
+
+**已实现的判定**（`typecheck/func.cpp`，`stmts(f.body)` 之后，本轮已回退待重做）：
+保守的「块是否必然终止」分析 `block_terminates`：return / raise / `if` 所有分支都终止 /
+`while True` 且无 break / with 体终止 / try 全终止；其它一律算「可能不返回」。
+条件：`!f.is_async && info->ret && ret 不是 None/Unknown/Generator/AsyncGenerator/
+Coroutine`，且不是「体只有一条 Constant 语句」（抽象方法桩）。
+
+**实测结果**：复现用例正确报 `'g' may not return a value on all paths`；**但误杀严重**：
+- 全量套件 **698 → 682**（16 个）；
+- 前端基线 default **504 → 493**、old **506 → 494**。
+
+**注意两个实现细节**：
+- `info->ret_known` 在 `funcdef_impl` 这个阶段还是 **false**（即使写了 `-> int`），不能拿它当
+  判据，要用 `info->ret` 是否 unknown/None 判断；
+- `If` 是 **branches + orelse** 结构（不是 test/body），`While` 的字段是 `cond`。
+
+**下轮收窄方向**：先跑 `frontend_baseline.sh` 找 1~2 个新失败的 stdlib 文件，看它们用什么
+模式（大概率是 `raise NotImplementedError` 结尾的空实现、`while True` 里 break 在嵌套
+`try` 内、或 `for`+`else` 收敛）。逐类补进 `stmt_terminates` 的白名单，直到基线回到
+504/506。
+
+## 2. 类型名拼错静默当 unknown（待做）
+
+`def f(a: intt, b: flt) -> intt: return 3` 编译通过、输出 3。应在标注解析处报未知类型名。
+
+## 3. CLI `--help` / `--version` 不可用（待做）
+
+`pyadamas --help` → `error: cannot open '--help'`；拼错 flag（`--rebild`）被静默吞掉。
+应在 driver 入口解析全局 flag：`--help`/`--version` 正常输出并 rc=0；未知 flag 报错并非零退出。
+
+## 4. asm 阶段 O(n²)（性能，待做）
+
+`check` 很快，但 2000 个 def 的 asm 要 19s —— 与已修的 typecheck 前向链是不同位置，
+是下一个可量化瓶颈。
+
+## 5. 文档漂移（待做，便宜）
+
+- `docs/next-round-plan.md:42` 仍把已修好的 len P0 写成「建议最先做」；
+- `docs/stdlib-gaps.md:78/79/82` 仍说 dataclasses/contextlib/pprint 缺失（实测可用）；
+- `CHANGELOG` 停在 0.951，而提交里已在写 0.952。
+
+## 6. 生态短板（长期）
+
+threading/socket/ssl/sqlite3 无模块、无 pip、无 CPython C API、无编辑器扩展。
+
