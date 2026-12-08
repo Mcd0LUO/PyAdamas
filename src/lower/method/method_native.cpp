@@ -410,7 +410,13 @@ VReg Lowerer::lower_method_native(Attribute& at, Call& c, VReg recv, TypePtr rec
             if (!rt || rt->kind == TyKind::Unknown) rt = et;
             VReg v = call_runtime(
                 at.attr == "pop" ? RtFn::DequePop : RtFn::DequePopleft, rt, {recv});
-            if (ir_is_heap(rt)) push_temp(v);
+            // 0.952（修内存泄漏）：pop/popleft 返回的是**转移引用**，调用方要负责
+            // 释放。原来只在 `ir_is_heap(rt)` 时登记临时，而未标注 deque 的元素类型
+            // 是 unknown（`ir_is_heap(unknown) == false`），于是每次 popleft 泄漏
+            // 一个引用 —— 实测 20 万次 append+popleft 新鲜字符串 40.7 MB，
+            // 而 `deque[str]` 只有 1.6 MB。unknown 走 push_temp_unknown。
+            if (rt && rt->kind == TyKind::Unknown) push_temp_unknown(v);
+            else if (ir_is_heap(rt)) push_temp(v);
             return v;
         }
         if (at.attr == "rotate") {
