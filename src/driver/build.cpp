@@ -23,12 +23,14 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <sstream>
 #include <string>
 #include <string_view>
 #include <sys/stat.h>
+#include <thread>
 #include <vector>
 
 #include "common/ast.h"
@@ -476,9 +478,34 @@ pyadamas::ModuleInfoPtr program_module(Program& p, const std::string& name) {
     return unit_info();
 }
 
-bool build_unit(Program& p, ModuleUnit& u, bool emit_object, bool entry_ir) {
+// ── 并行模块构建（P1-4，PYADAMAS_JOBS>1）────────────────────────────
+// build_unit 拆成三段：
+//   front ：类型检查 + 模块接口（含 interface_hash 定稿）；
+//   emit  ：lower + opt + codegen（生成 u.asm_text）；
+//   finish：as 汇编 + 接口/manifest 落盘。
+// 并行构建只把 finish 放到 worker 线程（as 是每模块 2–5ms 的进程启动税，
+// 在 flat128 上占 --rebuild 的大头），front/emit 严格串行、按 p.order 执行：
+//   * TypeChecker 通过 program_module 读依赖模块 info，「接口何时可见」是
+//     串行语义的一部分；
+//   * lower 会写导入类接口上的 needs_dict（builtin_reflect 等），这是跨模块
+//     共享可变状态，串行才能保持与默认路径一致的可见顺序。
+// 因此 JOBS>1 与 JOBS=1 的 asm/产物逐字节相同，唯一变化是 as+落盘并发。
+// 默认 JOBS=1 时 build_unit() 连续调用 front/emit/finish，行为与拆分前相同。
+struct UnitTiming {
+    std::chrono::steady_clock::time_point t0{};  // front 开始
+    std::chrono::steady_clock::time_point t1{};  // check 结束
+    std::chrono::steady_clock::time_point t2{};  // lower 结束
+    std::chrono::steady_clock::time_point t3{};  // generate_asm 结束
+};
+enum class UnitStage { kError, kDone, kEmit };
+
+// 模块缓存 manifest 写入串行化：write_manifest 内部的淘汰记账（.cache_gc
+// 读-改-写 + atexit 注册）是进程级共享状态，不是设计成多线程的。
+std::mutex g_manifest_mutex;
+
+UnitStage build_unit_front(Program& p, ModuleUnit& u, bool emit_object, bool entry_ir,
+                           bool early_iface, std::string* early_iface_bytes, UnitTiming& tm) {
     auto now = [] { return std::chrono::steady_clock::now(); };
-    const bool timing = std::getenv("PYADAMAS_TIMING") != nullptr;
     auto t0 = now();
     auto tc = std::make_shared<pyadamas::TypeChecker>(u.path);
     tc->set_module_lookup([&p](const std::string& name) -> pyadamas::ModuleInfoPtr {
@@ -491,13 +518,15 @@ bool build_unit(Program& p, ModuleUnit& u, bool emit_object, bool entry_ir) {
     tc->set_lang_gaps(p.lang_gaps);
     tc->check(*u.ast);
     auto t1 = now();
+    tm.t0 = t0;
+    tm.t1 = t1;
     if (!tc->diags().empty()) {
         for (auto& d : tc->diags()) report(u.path, u.source, d.line, d.col, d.msg, d.code);
         // --json-diagnostics：stderr 只允许诊断 JSON 行，计数摘要不输出。
         if (!pyadamas::json_diagnostics())
             std::fprintf(stderr, "%zu error%s in %s\n", tc->diags().size(),
                          tc->diags().size() == 1 ? "" : "s", u.path.c_str());
-        return false;
+        return UnitStage::kError;
     }
     // 0.868（M1）：静态边界契约（opt-in：PYADAMAS_STRICT_CONTRACT=1）。
     // 0.870：入口模块没有导出面，契约只检查库模块。
@@ -510,7 +539,7 @@ bool build_unit(Program& p, ModuleUnit& u, bool emit_object, bool entry_ir) {
             if (!pyadamas::json_diagnostics())
                 std::fprintf(stderr, "%zu error%s in %s\n", contract_errors.size(),
                              contract_errors.size() == 1 ? "" : "s", u.path.c_str());
-            return false;
+            return UnitStage::kError;
         }
     }
     u.tc = tc;
@@ -639,7 +668,7 @@ bool build_unit(Program& p, ModuleUnit& u, bool emit_object, bool entry_ir) {
                     }
                     if (conflict) break;
                 }
-                if (conflict) return false;
+                if (conflict) return UnitStage::kError;
                 for (auto& [key, m] : by_key) {
                     pyadamas::MethodInfo nm;
                     nm.name = m.name;
@@ -705,7 +734,7 @@ bool build_unit(Program& p, ModuleUnit& u, bool emit_object, bool entry_ir) {
         if (!bytes) {
             report(u.path, u.source, 0, 0,
                    pa_format("cannot encode module interface: {}", bytes.error()));
-            return false;
+            return UnitStage::kError;
         }
         auto iface_loader = [&p](const std::string& name) -> pyadamas::ModuleInfoPtr {
             auto it = p.units.find(name);
@@ -717,15 +746,41 @@ bool build_unit(Program& p, ModuleUnit& u, bool emit_object, bool entry_ir) {
         if (!norm) {
             report(u.path, u.source, 0, 0,
                    pa_format("cannot decode module interface: {}", norm.error()));
-            return false;
+            return UnitStage::kError;
         }
         (*norm)->interface_hash = pyadamas::hex64(pyadamas::fnv1a64(*bytes));
         info = *norm;
     }
     u.info = info;
 
-    if (!emit_object && !entry_ir) return true;
-    if (entry_ir && !u.is_entry) return true;
+    // 并行前段：接口二进制与 interface_hash 在此定稿。依赖方的 try_cache /
+    // manifest 在前段就要读到它（串行路径里它们在后段的 asm 之后才设置，
+    // 但前段串行执行时不会被任何模块读到 —— 见 prepare_program 的说明）。
+    if (early_iface && !u.is_entry) {
+        auto bytes = pyadamas::encode_module_interface(*info);
+        if (!bytes) {
+            report(u.path, u.source, 0, 0,
+                   pa_format("cannot export module interface: {}", bytes.error()));
+            return UnitStage::kError;
+        }
+        info->interface_hash = pyadamas::hex64(pyadamas::fnv1a64(*bytes));
+        *early_iface_bytes = std::move(*bytes);
+    }
+    if (!emit_object && !entry_ir) return UnitStage::kDone;
+    if (entry_ir && !u.is_entry) return UnitStage::kDone;
+    return UnitStage::kEmit;
+}
+
+// 后端阶段 1（emit）：lower + opt + codegen，产出 u.asm_text。
+// 串行执行（并行模式下同样在前段串行跑）：lower 会写导入类接口上的
+// needs_dict（builtin_reflect / expr_assign 等），这是跨模块共享可变状态，
+// 串行才能与默认路径的可见顺序一致。
+bool build_unit_emit(Program& p, ModuleUnit& u, bool emit_object, bool entry_ir,
+                     UnitTiming& tm) {
+    auto now = [] { return std::chrono::steady_clock::now(); };
+    const bool timing = std::getenv("PYADAMAS_TIMING") != nullptr;
+    const auto t0 = tm.t0;
+    const auto t1 = tm.t1;
 
     pyadamas::LowerOptions opt;
     opt.module_symbol = u.name;
@@ -746,13 +801,14 @@ bool build_unit(Program& p, ModuleUnit& u, bool emit_object, bool entry_ir) {
     opt.module_lookup = [&p](const std::string& name) -> pyadamas::ModuleInfoPtr {
         return program_module(p, name);
     };
-    auto lr = pyadamas::lower_module(*u.ast, *tc, u.path, opt);
-    auto t2 = now();
+    auto lr = pyadamas::lower_module(*u.ast, *u.tc, u.path, opt);
+    const auto t2 = now();
     if (!lr.errors.empty()) {
         for (auto& e : lr.errors) report(u.path, u.source, e.line, e.col, e.msg, e.code);
         if (!pyadamas::json_diagnostics())
-            std::fprintf(stderr, "%zu error%s in code generation (%s)\n", lr.errors.size(),
-                         lr.errors.size() == 1 ? "" : "s", u.path.c_str());
+            pyadamas::diag_write(pa_format("{} error{} in code generation ({})\n",
+                                           lr.errors.size(),
+                                           lr.errors.size() == 1 ? "" : "s", u.path));
         return false;
     }
     u.needs_unknown_index = pyadamas::ir_module_needs_unknown_index(lr.mod);
@@ -788,28 +844,50 @@ bool build_unit(Program& p, ModuleUnit& u, bool emit_object, bool entry_ir) {
                                         p.ra_opt, p.inline_opt,
                                         p.type_tags, p.vect, p.needs_dynamic_big,
                                         p.vect_fastfloat);
-    auto t3 = now();
+    tm.t2 = t2;
+    tm.t3 = now();
+    return true;
+}
+
+// 后端阶段 2（finish）：as 汇编 + 接口/manifest 落盘。
+// 并行模式下由 worker 线程执行：只碰本模块的文件（路径互不相同）、进程级
+// 原子的临时文件名，以及需要互斥的 manifest 缓存记账；不写 Program。
+bool build_unit_finish(Program& p, ModuleUnit& u, bool early_iface,
+                       const std::string* early_iface_bytes, const UnitTiming& tm,
+                       bool parallel) {
+    const bool timing = std::getenv("PYADAMAS_TIMING") != nullptr;
     std::string err;
     if (!assemble_object(u, err)) {
-        std::fprintf(stderr, "%s: error: %s\n", u.path.c_str(), err.c_str());
+        pyadamas::diag_write(pa_format("{}: error: {}\n", u.path, err));
         return false;
     }
-    auto t4 = now();
+    const auto t4 = std::chrono::steady_clock::now();
     if (timing) {
         auto ms = [](auto a, auto b) {
             return std::chrono::duration<double, std::milli>(b - a).count();
         };
         std::fprintf(stderr, "[timing] %s check=%.1f lower=%.1f asm=%.1f cc=%.1f ms\n",
-                     u.name.c_str(), ms(t0, t1), ms(t1, t2), ms(t2, t3), ms(t3, t4));
+                     u.name.c_str(), ms(tm.t0, tm.t1), ms(tm.t1, tm.t2), ms(tm.t2, tm.t3),
+                     ms(tm.t3, t4));
     }
     if (!u.is_entry) {
-        auto bytes = pyadamas::encode_module_interface(*info);
-        if (!bytes) {
-            report(u.path, u.source, 1, 1,
-                   pa_format("cannot export module interface: {}", bytes.error()));
-            return false;
+        std::string encoded;
+        const std::string* bytes = nullptr;
+        if (early_iface && early_iface_bytes != nullptr) {
+            // 前段已经编码并算好 interface_hash：写出同一份字节（与串行路径
+            // 里「asm 之后重新编码」得到的字节相同 —— 都是 *u.info 的编码）。
+            bytes = early_iface_bytes;
+        } else {
+            auto enc = pyadamas::encode_module_interface(*u.info);
+            if (!enc) {
+                report(u.path, u.source, 1, 1,
+                       pa_format("cannot export module interface: {}", enc.error()));
+                return false;
+            }
+            u.info->interface_hash = pyadamas::hex64(pyadamas::fnv1a64(*enc));
+            encoded = std::move(*enc);
+            bytes = &encoded;
         }
-        info->interface_hash = pyadamas::hex64(pyadamas::fnv1a64(*bytes));
         std::error_code ec;
         std::filesystem::create_directories(u.cache_dir, ec);
         if (!write_atomic(u.iface_path, *bytes)) {
@@ -817,8 +895,103 @@ bool build_unit(Program& p, ModuleUnit& u, bool emit_object, bool entry_ir) {
             return false;
         }
     }
-    write_manifest(p, u);
+    if (parallel) {
+        std::lock_guard<std::mutex> lock(g_manifest_mutex);
+        write_manifest(p, u);
+    } else {
+        write_manifest(p, u);
+    }
     return true;
+}
+
+// 默认（串行）路径：三段紧邻执行，行为与拆分前等价。
+bool build_unit(Program& p, ModuleUnit& u, bool emit_object, bool entry_ir) {
+    UnitTiming tm;
+    std::string iface_bytes;
+    auto stage = build_unit_front(p, u, emit_object, entry_ir, false, &iface_bytes, tm);
+    if (stage == UnitStage::kError) return false;
+    if (stage == UnitStage::kDone) return true;
+    if (!build_unit_emit(p, u, emit_object, entry_ir, tm)) return false;
+    if (entry_ir || !emit_object) return true;
+    return build_unit_finish(p, u, false, nullptr, tm, false);
+}
+
+// PYADAMAS_JOBS：0/1/未设 → 串行（默认，与原行为逐字节一致）；上限 8。
+int env_parallel_jobs() {
+    const char* v = std::getenv("PYADAMAS_JOBS");
+    if (v == nullptr || *v == '\0') return 1;
+    char* end = nullptr;
+    const long n = std::strtol(v, &end, 10);
+    if (end == v || n <= 1) return 1;
+    return static_cast<int>(std::min<long>(n, 8));
+}
+
+// 并行构建（P1-4，安全子集）：front/emit 严格串行，只有 finish（as + 落盘）
+// 并行 —— as 是每模块一次 ~2–5ms 的外部进程，flat128 上占 --rebuild 大头，
+// 而它只读本模块的 asm_text/路径，不碰任何跨模块共享状态。
+//   * 生成物（mod.s/mod.o/接口）与串行路径逐字节相同（同一份汇编、同一条
+//     as 命令），JOBS 只改 as 的并发度；
+//   * 缓存写仍是原有原子写 + flock；manifest 的进程级淘汰记账加互斥；
+//   * worker 的诊断按 p.order 缓冲、join 后顺序输出；失败时干净 join。
+bool build_parallel(Program& p, int jobs) {
+    std::vector<ModuleUnit*> tasks;  // 需要 finish 的模块（与 p.order 同序）
+    std::vector<UnitTiming> timings;
+    std::vector<std::string> iface_bytes;
+    tasks.reserve(p.order.size());
+    timings.reserve(p.order.size());
+    iface_bytes.reserve(p.order.size());
+
+    // 阶段 1：串行（try_cache + front + emit），顺序与默认路径完全相同。
+    for (auto* u : p.order) {
+        if (try_cache(p, *u)) {
+            if (p.verbose)
+                std::fprintf(stderr, "note: cached module %s\n", u->name.c_str());
+            continue;
+        }
+        if (p.verbose) std::fprintf(stderr, "note: building module %s\n", u->name.c_str());
+        UnitTiming tm;
+        std::string bytes;
+        const auto stage = build_unit_front(p, *u, true, false, true, &bytes, tm);
+        if (stage == UnitStage::kError) return false;
+        if (stage != UnitStage::kEmit) continue;  // emit_object=true 时不会发生
+        if (!build_unit_emit(p, *u, true, false, tm)) return false;
+        tasks.push_back(u);
+        timings.push_back(tm);
+        iface_bytes.push_back(std::move(bytes));
+    }
+    if (tasks.empty()) return true;
+
+    // 阶段 2：并行 as + 落盘（所有模块一视同仁：asm 已在串行阶段定型）。
+    const size_t count = tasks.size();
+    std::vector<std::string> diag(count);
+    std::vector<char> ok(count, 1);
+    std::atomic<size_t> next{0};
+    std::atomic<bool> failed{false};
+    const int nthreads = static_cast<int>(std::min<size_t>(static_cast<size_t>(jobs), count));
+    std::vector<std::thread> workers;
+    workers.reserve(static_cast<size_t>(nthreads));
+    for (int t = 0; t < nthreads; ++t) {
+        workers.emplace_back([&] {
+            for (;;) {
+                const size_t i = next.fetch_add(1, std::memory_order_relaxed);
+                if (i >= count || failed.load(std::memory_order_relaxed)) break;
+                pyadamas::diag_capture_begin(&diag[i]);
+                const bool good = build_unit_finish(p, *tasks[i], true, &iface_bytes[i],
+                                                    timings[i], true);
+                pyadamas::diag_capture_end();
+                if (good) continue;
+                ok[i] = 0;
+                failed.store(true, std::memory_order_relaxed);
+            }
+        });
+    }
+    for (auto& th : workers) th.join();  // 失败也先 join 全部 worker，干净退出
+    bool any_failed = false;
+    for (size_t i = 0; i < count; ++i) {
+        if (!diag[i].empty()) pyadamas::diag_write(diag[i]);
+        if (ok[i] == 0) any_failed = true;
+    }
+    return !any_failed;
 }
 
 }  // namespace
@@ -874,6 +1047,11 @@ bool prepare_program(Program& p, bool emit_objects, bool entry_ir) {
     // 都靠堆注册表确认「这个机器字确实是堆对象」。任一模块需要就整程序建表：
     // 索引一旦关闭，探针恒假，等值 BigInt 会被当成两个不同指针。
     if (p.needs_dynamic_big) p.needs_unknown_index = true;
+    // P1-4：多模块构建并行（默认关）。只在产对象的 build/run 路径生效；
+    // 实现是安全子集（front/emit 串行，仅 as+落盘并行），见 build_parallel。
+    const int jobs = env_parallel_jobs();
+    if (jobs > 1 && emit_objects && !entry_ir && p.order.size() > 1)
+        return build_parallel(p, jobs);
     for (auto* u : p.order) {
         if (emit_objects && try_cache(p, *u)) {
             if (emit_objects && p.verbose)

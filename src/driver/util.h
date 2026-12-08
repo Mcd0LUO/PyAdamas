@@ -22,6 +22,14 @@ void report(const std::string& path, const std::string& source, int line, int co
 // `fprintf(stderr, "%s:%d:%d: error: ...")` 逐字节相同（check 的依赖加载路径用）。
 void report_no_snippet(const std::string& path, int line, int col, std::string_view msg,
                        std::string_view code = {});
+
+// P1-4：并行构建（PYADAMAS_JOBS>1）的诊断缓冲。worker 线程先
+// diag_capture_begin(&buf)，此后本线程的 report()/diag_write() 输出都追加到
+// buf，diag_capture_end() 后恢复。主线程 join 后按模块顺序 diag_write(buf)。
+// 未开启捕获时 diag_write 直接 fwrite(stderr)，默认路径逐字节不变。
+void diag_capture_begin(std::string* out);
+void diag_capture_end();
+void diag_write(std::string_view text);
 std::string shell_quote(const std::string& s);
 std::expected<std::string, std::string> make_temp(const char* suffix);
 
