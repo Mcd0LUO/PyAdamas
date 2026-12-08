@@ -630,11 +630,23 @@ static int64_t pa_any_arith_raw(int64_t op, int64_t a, int64_t b, int64_t desc_a
     if (x.kind == ANY_STR || y.kind == ANY_STR) {
         if (op == PA_ANY_MUL) {
             /* 0.952：unknown 域也要支持字符串重复（静态类型下早就支持，动态路径
-               原来直接抛 TypeError —— 同一个表达式因实参类型不同而行为不同）。 */
-            if (x.kind == ANY_STR && y.kind == ANY_INT)
-                return (int64_t)(uintptr_t)pa_str_repeat(x.s, y.i);
-            if (y.kind == ANY_STR && x.kind == ANY_INT)
-                return (int64_t)(uintptr_t)pa_str_repeat(y.s, x.i);
+               原来直接抛 TypeError —— 同一个表达式因实参类型不同而行为不同）。
+               次数的判定要宽松：多调用点（函数无法特化）时形参统一按 unknown
+               传，裸整数可能被 any_decode 归到 ANY_OTHER（非堆标量）。 */
+            int l_str = x.kind == ANY_STR, r_str = y.kind == ANY_STR;
+            if (l_str || r_str) {
+                AnyVal* o = l_str ? &y : &x;
+                int64_t n = 0;
+                int ok = 1;
+                if (o->kind == ANY_INT) n = o->i;
+                else if (o->kind == ANY_FLOAT) n = (int64_t)o->f;
+                else if (o->kind == ANY_OTHER && !pa_unknown_is_heap(o->i)) n = o->i;
+                else ok = 0;
+                if (!ok)
+                    pa_raise_c("TypeError",
+                               "can't multiply sequence by non-int of type 'object'");
+                return (int64_t)(uintptr_t)pa_str_repeat(l_str ? x.s : y.s, n);
+            }
         }
         if (op != PA_ANY_ADD || x.kind != ANY_STR || y.kind != ANY_STR)
             pa_raise_c("TypeError", "unsupported operand type(s) for str");
@@ -1054,6 +1066,25 @@ PaAnyPair pa_any_arith_t(int64_t op, int64_t a, int64_t tag_a,
     if (x.kind == ANY_BIG || y.kind == ANY_BIG) return any_big_arith(op, x, y);
 
     if (x.kind == ANY_STR || y.kind == ANY_STR) {
+        /* 0.952：tag 版同样支持 `str * int` / `int * str` 重复（与 raw 版逐条一致）。 */
+        if (op == PA_ANY_MUL) {
+            int l_str = x.kind == ANY_STR, r_str = y.kind == ANY_STR;
+            if (l_str || r_str) {
+                AnyVal* o = l_str ? &y : &x;
+                int64_t n = 0;
+                int ok = 1;
+                if (o->kind == ANY_INT) n = o->i;
+                else if (o->kind == ANY_FLOAT) n = (int64_t)o->f;
+                else if (o->kind == ANY_OTHER && !pa_unknown_is_heap(o->i)) n = o->i;
+                else ok = 0;
+                if (!ok)
+                    pa_raise_c("TypeError",
+                               "can't multiply sequence by non-int of type 'object'");
+                PyAdamasStr* rp = pa_str_repeat(l_str ? x.s : y.s, n);
+                PaAnyPair q = {(int64_t)(uintptr_t)rp, PA_TAG_STR};
+                return q;
+            }
+        }
         if (op != PA_ANY_ADD || x.kind != ANY_STR || y.kind != ANY_STR)
             pa_raise_c("TypeError", "unsupported operand type(s) for str");
         PyAdamasStr* s = pa_str_concat(x.s, y.s);
