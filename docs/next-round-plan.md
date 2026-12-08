@@ -2619,3 +2619,35 @@ CPython 输出对应 JSON（`{"a": 1, "b": "x"}` / `[1, "a", null]` / …）。
 
 `json.loads` 返回的容器元素类型也应是 unknown 而非报错；`re` 的 group 访问在 None 检查后
 应可正常（PA 的 maybe-None 要求是正确的严格性，非缺陷）。
+
+**2026-12-08 第 177 轮：json 动态序列化 — 降级接线受阻（表示层不匹配），已回退**
+
+## 本轮尝试
+
+1. 新增 `Lowerer::json_descible(t)`：判定静态描述符能否构造（unknown/联合/可选容器 → 不可）；
+2. dumps 降级：不可描述时改发 `RtFn::JsonDumpsAny`（第 176 轮已接好的运行期入口）。
+
+## 结果：**输出裸指针，静默错值**
+
+```
+json.dumps({"a": 1, "b": "x"})   # PA: 111023623143776   CPython: {"a": 1, "b": "x"}
+```
+
+根因：`jb_any_value` 期望 **unknown 域表示**（tagged int / imm / boxed 指针），而静态降级传入的是
+**按静态类型直接求值的裸指针**；`json_classify` 认不出 → 落到 JC_NONHEAP 当整数打印。
+
+## 处理
+
+- **立即回退降级分流**（恢复为原来的明确编译错误，绝不保留静默错值）；
+- 保留第 176 轮的运行期入口 `pa_json_dumps_any` 与 `json_descible` 助手（下轮复用）；
+- 套件不受影响（回退后行为与第 176 轮一致）。
+
+## 下轮正确做法（二选一）
+
+A. **表示适配**：把静态值装箱成 unknown 域表示再进 `jb_any_value`（需查运行期是否有
+   “值 + 静态类型 → unknown 表示”的装箱 helper；`pa_any_*` 族可能有）；
+B. **新写动态序列化器**：`pa_json_dumps_any` 内部改用 `pa_unknown_is_heap` + RC kind 直接
+   分发（list/tuple/str/big/dict/set…），不再依赖 `jb_any_value` 的表示假设 —— 更稳，
+   但需 ~100 行并处理 RC 保留/释放与嵌套。
+
+推荐 B：表示假设是这次失败的唯一原因，绕开它比适配更直接。

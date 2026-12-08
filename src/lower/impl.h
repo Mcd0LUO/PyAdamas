@@ -426,6 +426,7 @@ void emit_rethrow_from_slots(int ts, int msgs);
     VReg lower_random_extra(const std::string& member, Call& c);
     VReg lower_json(const std::string& member, Call& c);
     // 把静态类型编码成 json 运行时描述符；不支持的类型就地报错。
+    bool json_descible(const TypePtr& t);
     bool json_desc(const TypePtr& t, std::string& out, int line, int col,
                    bool for_loads = false);
     // json.stringify 用：静态类型编码成描述符，unknown（以及运行期才能定型的

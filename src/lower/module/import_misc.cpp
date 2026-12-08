@@ -5,6 +5,32 @@
 
 namespace pyadamas {
 
+/* 0.954：静态描述符是否可构造 —— 不可构造（unknown/联合/可选/未定型容器）时
+   dumps 走运行期动态路径 pa_json_dumps_any（jb_any_value 按实际种类递归）。 */
+bool Lowerer::json_descible(const TypePtr& t) {
+    if (!t) return false;
+    switch (t->kind) {
+        case TyKind::None:
+        case TyKind::Bool:
+        case TyKind::Int:
+        case TyKind::Float:
+        case TyKind::Str:
+            return true;
+        case TyKind::List:
+            return !t->sub.empty() && json_descible(t->sub[0]);
+        case TyKind::Dict:
+            if (t->sub.size() < 2) return false;
+            if (!json_descible(t->sub[1])) return false;
+            return t->sub[0] && (t->sub[0]->kind == TyKind::Str ||
+                                 t->sub[0]->kind == TyKind::Int ||
+                                 t->sub[0]->kind == TyKind::Float ||
+                                 t->sub[0]->kind == TyKind::Bool ||
+                                 t->sub[0]->kind == TyKind::None);
+        default:
+            return false;
+    }
+}
+
 bool Lowerer::json_desc(const TypePtr& t, std::string& out, int line, int col,
                         bool for_loads) {
     if (!t || t->kind == TyKind::Unknown) {
