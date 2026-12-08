@@ -1031,3 +1031,59 @@ BaseException、bytearray、memoryview、type）—— 这些补进 `parse_annot
 要么实现 PEP 695（独立工程），要么对 stdlib 的 `test/` 目录放宽 —— 后者属于口径调整，
 不建议在正确性收紧里混入。
 
+
+**2026-12-08 第 68 轮：asm 阶段 O(n²) 的量化与 profile（已定位到 emit_function）**
+
+## 复现与规模
+
+生成 N 个平凡函数（`def fI(x: int) -> int: return x + I`）：
+
+| 阶段 | N=2000 |
+|---|---|
+| `check` | **0.03 s** |
+| `ir` | **0.09 s** |
+| `asm` | **19.30 s** |
+| `build` | **20.19 s** |
+
+规模曲线（asm）：**250 → 0.24s、500 → 0.87s、1000 → 3.68s**（2× N 得 3.6~4.2× 时间）
+→ 确认**平方级**。
+
+**输出体积是线性的**（asm 行数 N=100:14785、200:29285、400:58285），所以不是「重复发射」，
+而是 asm 内部算法问题。
+
+## callgrind（N=100，总 105.7M Ir）
+
+```
+17.56%  char_traits.h : AsmGen::emit_function        <- 字符串构造内联
+16.19%  basic_string.h: AsmGen::emit_function
+16.03%  mach_instr.h  : AsmGen::emit_function        <- MOpVec 操作内联
+ 5.85%  mach_instr.h  : MOpVec::~MOpVec()
+ 4.51%  stl_uninitialized.h : emit_function
+ 2.71%  stl_vector.h  : emit_function
+ 2.34%  MOpVec::~MOpVec()
+ 1.90%  _int_malloc
+ 1.56%  MOpVec::~MOpVec()
+```
+
+`emit_function` 连同其内联的 string/vector 操作占 **~60%**；`MOpVec` 的构造/析构合计 ~10%；
+malloc/free ~5%。
+
+**关键数字**：`mach_instr.h` 里 `emit_function` 的内层调用在 N=100 时命中 **407,700 次**
+（≈4077 次/函数）—— 对一个只有 10 来条 IR 的平凡函数来说异常高，说明**每条指令的成本
+被放大了 ~100 倍**，符合平方增长特征。
+
+## 已排除
+
+- **不是重复发射**：输出行数线性；
+- **不是 `assign_vreg_slots`**：它是每函数一遍的线性扫描（`regalloc.cpp:112`，注释里还记着
+  之前修过一个同处的 O(n²)）；
+- **不是 IR 生成**：`ir` 模式 0.09s。
+
+## 下轮入手点
+
+1. 在 `src/backend/block.cpp:185 emit_function` 里找**每条指令都扫一遍全局**的地方：
+   典型嫌疑是「按名字/vreg 线性查找」（块标签、槽位、符号表）与「每指令重新构造
+   `MOpVec`」；
+2. 用 `--dump-ir` 或临时计数确认「每条指令调用了哪个 helper 多少次」；
+3. 修完用同样的 N=250/500/1000/2000 曲线验证（目标：N=2000 从 19s 降到 <1s）。
+
