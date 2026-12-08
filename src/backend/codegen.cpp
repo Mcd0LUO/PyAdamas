@@ -5,6 +5,7 @@
 #include "backend/eh_emit.h"
 #include "ir/module.h"  // fnv1a64：类元数据的稳定 cid（0.531）
 
+#include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
