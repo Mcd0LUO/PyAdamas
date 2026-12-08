@@ -601,6 +601,101 @@ VReg Lowerer::lower_construct(Call& c, const ClassInfoPtr& cls) {
 
 VReg Lowerer::lower_call(Call& c) {
     ++side_effect_seq_;
+    // 0.952: dict.fromkeys(iterable[, value]) -- 用可迭代的每个元素当键建字典。
+    // 实现在这里做（而不是另开 RtFn）：复用 seq_as_list + DictNew + DictSet，
+    // 与 dict(**kwargs) 的插入路径同一套所有权纪律。
+    if (auto* ua2 = dynamic_cast<Attribute*>(c.func.get())) {
+        auto* uvn2 = dynamic_cast<Name*>(ua2->value.get());
+        if (uvn2 && uvn2->id == "dict" && ua2->attr == "fromkeys") {
+            if (c.args.empty() || c.args.size() > 2) {
+                err(c.line, c.col, "dict.fromkeys() takes 1 or 2 arguments");
+                for (auto& a : c.args) expr(*a);
+                return const_none();
+            }
+            TypePtr kt = t_unknown();
+            VReg xs = seq_as_list(c.args[0].get(), kt);
+            if (!kt) kt = t_unknown();
+            TypePtr vt = t_none();
+            VReg vv = kNoReg;
+            if (c.args.size() >= 2) {
+                vt = tc_.type_of(c.args[1].get());
+                vv = expr(*c.args[1]);
+            }
+            for (auto& kw : c.keywords) {
+                if (kw.arg == "value") {
+                    vt = tc_.type_of(kw.value.get());
+                    vv = expr(*kw.value);
+                } else {
+                    err(kw.value->line, kw.value->col,
+                        pa_format("dict.fromkeys() got an unexpected keyword '{}'", kw.arg));
+                }
+            }
+            if (!vt) vt = t_unknown();
+            if (vv == kNoReg) vv = const_none();
+            TypePtr dty = mk_dict(kt, vt);
+            auto [hslot, eslot] = dunder_key_slots(kt);
+            int kk = hash_key_kind(kt), ko = own_kind(kt), vo = own_kind(vt);
+            VReg d = call_runtime(RtFn::DictNew, dty,
+                                  {const_int(kk), const_int(ko), const_int(vo),
+                                   const_int(hslot), const_int(eslot)});
+            push_temp(d);
+            VReg n = def(t_int(), [&] {
+                Inst ln;
+                ln.op = IrOp::Len;
+                ln.a = xs;
+                return ln;
+            }());
+            int idx = new_temp_slot(t_int());
+            store_slot(idx, const_int(0));
+            int cond = new_block("fromkeys.cond");
+            int body = new_block("fromkeys.body");
+            int end = new_block("fromkeys.end");
+            {
+                Inst j;
+                j.op = IrOp::Jump;
+                j.target = cond;
+                emit(std::move(j));
+            }
+            switch_to(cond);
+            {
+                Inst cmp;
+                cmp.op = IrOp::Cmp;
+                cmp.cop = CmpKind::Lt;
+                cmp.a = load_slot(idx, t_int());
+                cmp.b = n;
+                VReg cv = def(t_bool(), std::move(cmp));
+                Inst br;
+                br.op = IrOp::Branch;
+                br.a = cv;
+                br.target = body;
+                br.target2 = end;
+                emit(std::move(br));
+            }
+            switch_to(body);
+            {
+                Inst get;
+                get.op = IrOp::IndexLoad;
+                get.a = xs;
+                get.b = load_slot(idx, t_int());
+                VReg k = def(kt, std::move(get));
+                retain_elem(k, ko);
+                retain_elem(vv, vo);
+                call_void(RtFn::DictSet, {d, k, vv});
+                Inst inc;
+                inc.op = IrOp::Bin;
+                inc.bop = BinKind::Add;
+                inc.a = load_slot(idx, t_int());
+                inc.b = const_int(1);
+                store_slot(idx, def(t_int(), std::move(inc)));
+                Inst jj;
+                jj.op = IrOp::Jump;
+                jj.target = cond;
+                emit(std::move(jj));
+            }
+            switch_to(end);
+            return d;
+        }
+    }
     // 0.952：**内建类型名上的「未绑定方法」调用一律明确报错**。
     //
     // `int.bit_length(x)` / `str.capitalize(s)` / `dict.keys(d)` 这类写法在
