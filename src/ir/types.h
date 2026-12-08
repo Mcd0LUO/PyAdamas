@@ -9,7 +9,11 @@
 #include <vector>
 
 #include "ir/ops.h"
-#include "typecheck/typecheck.h"
+// CKind（typecheck/types.h 的 Type::celem/IRExtern 用到）由 cimport 定义，
+// 必须先进来：typecheck/types.h 自身不 include cimport/cimport.h，靠调用方
+// 的包含顺序（P0-2 之前是 typecheck/typecheck.h 先 include 了它）。
+#include "cimport/cimport.h"
+#include "typecheck/types.h"
 #include "common/pa_format.h"
 
 namespace pyadamas {

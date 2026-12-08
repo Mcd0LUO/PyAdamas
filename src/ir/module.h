@@ -12,7 +12,9 @@
 #include <set>
 #include <string>
 
-#include "typecheck/typecheck.h"
+// typecheck/types.h 里的 CKind（Type/ClassInfo 字段）由 cimport 定义，须先包含。
+#include "cimport/cimport.h"
+#include "typecheck/types.h"
 
 namespace pyadamas {
 
