@@ -466,9 +466,41 @@ VReg Lowerer::lower_builtin_seq(const std::string& name, Call& c) {
     }
 
     if (name == "zip") {
-        if (c.args.size() != 2) {
-            err(c.line, c.col, "zip() supports exactly two iterables for now");
+        if (c.args.size() < 2) {
+            err(c.line, c.col, "zip() expects at least two iterables");
             return const_none();
+        }
+        // 0.952：**3+ 参形式**。把每个实参物化成 list 再交给运行期的 pa_zipn_list。
+        if (c.args.size() > 2) {
+            for (auto& arg : c.args) {
+                TypePtr xt = tc_.type_of(arg.get());
+                if (!xt ||
+                    (xt->kind != TyKind::List && xt->kind != TyKind::Tuple &&
+                     xt->kind != TyKind::Str && xt->kind != TyKind::Bytes &&
+                     xt->kind != TyKind::Dict && xt->kind != TyKind::Set &&
+                     xt->kind != TyKind::File && xt->kind != TyKind::Range &&
+                     xt->kind != TyKind::Generator)) {
+                    err(arg->line, arg->col,
+                        pa_format("zip() cannot iterate over '{}'", type_name(xt)));
+                    return const_none();
+                }
+            }
+            TypePtr rows_ty = mk_list(mk_list(t_unknown()));
+            VReg rows = call_runtime(RtFn::ListNew, rows_ty,
+                                     {const_int(static_cast<int64_t>(c.args.size())),
+                                      const_int(list_kind_filled(rows_ty))});
+            push_temp(rows);
+            std::vector<TypePtr> elems;
+            for (auto& arg : c.args) {
+                TypePtr se = t_unknown();
+                VReg col = seq_as_list(arg.get(), se);
+                elems.push_back(se);
+                retain_elem(col, 1);
+                call_void(RtFn::ListAppend, {rows, col, const_int(1)});
+            }
+            TypePtr ty = tc_.type_of(&c);
+            if (!ty || ty->kind != TyKind::List) ty = mk_list(mk_tuple(elems));
+            return call_runtime(RtFn::ZipNList, ty, {rows});
         }
         // 0.952（P0 崩溃）：**参数必须是可迭代的内建容器**。
         //

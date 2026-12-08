@@ -195,6 +195,7 @@ inline const char* rt_name(RtFn f) {
         case RtFn::IntBitLength: return "pa_int_bit_length";
         case RtFn::EnumerateList: return "pa_enumerate_list";
         case RtFn::Zip2List: return "pa_zip2_list";
+        case RtFn::ZipNList: return "pa_zipn_list";
         case RtFn::SetFromList: return "pa_set_from_list";
         case RtFn::DictFromPairs: return "pa_dict_from_pairs";
         case RtFn::RangeNew: return "pa_range_new";

@@ -1632,6 +1632,7 @@ void pa_list_insert(PyAdamasList* l, int64_t i, int64_t v, int64_t heap);
 void pa_list_reverse(PyAdamasList* l);
 int64_t pa_int_bit_length(int64_t v);
 PyAdamasList* pa_enumerate_list(PyAdamasList* seq);
+PyAdamasList* pa_zipn_list(PyAdamasList* rows);
 PyAdamasList* pa_zip2_list(PyAdamasList* a, PyAdamasList* b);
 PyAdamasDict* pa_dict_from_pairs(PyAdamasList* src, int64_t key_kind, int64_t key_own,
                               int64_t val_own, int64_t hash_slot, int64_t eq_slot);

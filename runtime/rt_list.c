@@ -1514,6 +1514,50 @@ PyAdamasList* pa_enumerate_list(PyAdamasList* seq) {
     return out;
 }
 
+/* 0.952：`zip(a, b, c, ...)` 的 3+ 参数形式（原来只支持 2 个）。
+
+   入参 rows 是「每个可迭代对象物化后的 list」组成的 list；
+   结果长度取各列最小值（CPython 语义），每个元素是 k 元组。 */
+PyAdamasList* pa_zipn_list(PyAdamasList* rows) {
+    if (!rows || rows->len == 0) return pa_list_new(0, 1);
+    int64_t k = rows->len;
+    int64_t n = -1;
+    for (int64_t i = 0; i < k; ++i) {
+        PyAdamasList* c = (PyAdamasList*)(uintptr_t)rows->data[i];
+        if (!c) return pa_list_new(0, 1);
+        if (n < 0 || c->len < n) n = c->len;
+    }
+    if (n < 0) n = 0;
+    int* oks = (int*)malloc(sizeof(int) * (size_t)k);
+    if (!oks) pa_raise_c("MemoryError", "zip");
+    int all_heap = 1, all_scalar = 1;
+    for (int64_t j = 0; j < k; ++j) {
+        PyAdamasList* c = (PyAdamasList*)(uintptr_t)rows->data[j];
+        oks[j] = list_own_kind(c->elem_kind);
+        if (oks[j] == 1) all_scalar = 0;
+        else all_heap = 0;
+    }
+    int pk = all_heap ? 1 : (all_scalar ? 0 : 2);
+    PyAdamasList* out = pa_list_new(n, 1);
+    pa_gc_pin(out);
+    pa_gc_pin(rows);
+    for (int64_t i = 0; i < n; ++i) {
+        PyAdamasList* tup = pa_list_new(k, pk);
+        tup->len = k;
+        for (int64_t j = 0; j < k; ++j) {
+            PyAdamasList* c = (PyAdamasList*)(uintptr_t)rows->data[j];
+            int64_t v = c->data[i];
+            tup->data[j] = v;
+            if (oks[j] == 1) pa_rc_inc((void*)(uintptr_t)v);
+        }
+        pa_rc_inc(tup);
+        pa_list_append(out, (int64_t)tup, 1);
+    }
+    pa_gc_unpin(rows);
+    pa_gc_unpin(out);
+    free(oks);
+    return out;
+}
 PyAdamasList* pa_zip2_list(PyAdamasList* a, PyAdamasList* b) {
     int64_t n = a->len < b->len ? a->len : b->len;
     int ka = a->elem_kind, kb = b->elem_kind;

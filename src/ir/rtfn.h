@@ -201,7 +201,8 @@ enum class RtFn : uint16_t {
     ListReverse,  // (list*) -> void  原地反转
     IntBitLength, // (i64) -> i64
     EnumerateList,// (list*) -> list*  元素是 [i, v] 对
-    Zip2List,     // (list*, list*) -> list*
+    Zip2List,
+    ZipNList,  // (list<list>) -> list<tuple>  3+ 参 zip     // (list*, list*) -> list*
     SetFromList,  // (list*, i64 key_kind, i64 key_own) -> dict*
     DictFromPairs, // (list*, kk, ko, vo, hslot, eslot) -> dict* 元素是 (k, v)
     RangeNew,     // (i64 start, i64 stop, i64 step) -> range*
