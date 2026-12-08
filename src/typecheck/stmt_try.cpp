@@ -1,12 +1,11 @@
 // typecheck/stmt_forms.cpp —— stmt 按语句形态拆分
-#include "driver/build.h"
 #include "typecheck/typecheck.h"
 
 #include <algorithm>
 #include <filesystem>
 #include <set>
 
-#include "ir/module.h"
+#include "model/module_info.h"
 #include "common/pa_format.h"
 #include <optional>
 #include <unordered_map>

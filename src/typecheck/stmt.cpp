@@ -1,11 +1,10 @@
 // typecheck/stmt.cpp —— 语句类型检查：控制流、try/with、赋值与解包
-#include "driver/build.h"
 #include "typecheck/typecheck.h"
 
 #include <filesystem>
 #include <set>
 
-#include "ir/module.h"
+#include "model/module_info.h"
 #include "common/pa_format.h"
 #include <algorithm>
 #include <unordered_map>
