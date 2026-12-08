@@ -1965,3 +1965,16 @@ imports: 171/626
 
 配合第 118 轮（运行期 -1.0%）与第 135 轮（weakref 钩子 -1.3%）的 A/B，
 四个维度（正确性 / 内存 / 运行期性能 / 前端编译速度）在最近 30 轮均有实测无回退证据。
+
+**2026-12-08 第 143 轮：quick 闸门全绿（第 140 轮后 weakref/stdlib 改动复验）**
+
+| 闸门 | 结果 |
+|---|---|
+| suite | 216 / 0 |
+| difftest | 154 / 0 |
+| check_size / binary_size | PASS |
+| win64_target | PASS（wine 12 例逐字节一致）|
+| mn_skeleton | PASS |
+
+覆盖第 140 轮之后的所有改动：call_value 实例调用修正、WeakValueDictionary、
+WeakSet 生成器物化（`list(ws)`）。四维度（正确性/内存/性能/前端）无回退证据链完整。
