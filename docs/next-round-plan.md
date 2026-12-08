@@ -1312,3 +1312,38 @@ _   = call.rt pa_rc_dec(%o)
 `(msg, *args)` + `%` 延迟格式化（CPython 语义：仅当该级别启用时才格式化）；
 `basicConfig` 要接受 `filename`/`filemode` 并接 FileHandler。
 
+
+**2026-12-08 第 93 轮：Unicode 修复 + threading/weakref 评估**
+
+## 已修：Unicode 字母判定
+
+`runtime/rt_str.c` 新增 `cp_is_letter()`（常见文字区块表），`isalpha`/`isalnum` 的
+非 ASCII 分支改用它：`"中"`.isalpha() 由 False → **True**，与 CPython 一致。
+（`isupper`/`islower` 对非 ASCII 仍按「无大小写」处理，属下一批候选。）
+
+## threading / weakref：需要运行期能力，非 stdlib 源码可补
+
+实测两者都是 `import` 直接编译失败（模块完全不存在）。真实阻塞点：
+
+### threading
+1. **RC/GC 不是线程安全的**：`pa_rc_inc/dec`、GC 根扫描、帧堆槽都无原子操作/锁；
+2. 没有线程启动原语（要能把编译产物当作线程入口跑）；
+3. 没有 GIL 或每线程堆的模型。
+
+最小可行切片（若要做）：`pthread_mutex` 实现的 `threading.Lock`，**并明确标注
+「只保证互斥，不保证 CPython 内存模型」**；`threading.Thread` 仍需要运行期线程化，
+风险高，不建议在没有 RC 原子化之前做。
+
+### weakref
+1. RC 释放点在 `rt_core.c` 的 `pa_rc_dec` 路径，没有「观察者列表」机制；
+2. GC 标记/清扫也要能通知弱引用（`weakref.ref` 变 None）。
+
+最小可行切片：给 RC 头加一个 `weak_head` 指针链（分配 +8 字节或侧表），
+`pa_rc_dec` 归零时遍历链把 `ref->obj` 置 0；需要处理「弱引用对象先死」与
+「目标先死」两侧的顺序，以及 ASan 下的泄漏检查。属**中等偏大**工程。
+
+### 结论
+
+这两项按优先级仍排在 None/0 分家②之后。本轮不做半成品——半实现的 threading
+会让用户以为线程安全，比明确失败更糟；weakref 半实现会在 GC 下静默崩溃。
+
