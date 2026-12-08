@@ -88,6 +88,143 @@ bool TypeChecker::reserve_imported_method_slots(const ClassInfo* cls, int line, 
     return ok;
 }
 
+// 0.952：**「所有路径都 return 了吗」的保守判定**（用于返回类型非 None 的函数）。
+//
+// 只认能证明会终止的形状：return / raise / if-elif-else 全部分支终止 /
+// `while True` 且体内无 break / with 体终止 / try 全终止。其它一律当「可能不返回」
+// —— 宁可漏报，不可误杀（AGENTS.md 的误杀纪律）。
+static bool stmt_terminates(const Stmt& s);
+
+static bool block_terminates(const std::vector<StmtPtr>& body) {
+    for (auto& st : body) {
+        if (!st) continue;
+        if (stmt_terminates(*st)) return true;
+    }
+    return false;
+}
+
+static bool has_break(const std::vector<StmtPtr>& body);
+
+static bool stmt_has_break(const Stmt& s) {
+    switch (s.kind) {
+        case StmtKind::Break: return true;
+        case StmtKind::If: {
+            auto& i = static_cast<const If&>(s);
+            for (auto& br : i.branches)
+                if (has_break(br.body)) return true;
+            return has_break(i.orelse);
+        }
+        case StmtKind::While: {
+            auto& w = static_cast<const While&>(s);
+            return has_break(w.body) || has_break(w.orelse);
+        }
+        case StmtKind::For: return has_break(static_cast<const For&>(s).body);
+        case StmtKind::With: return has_break(static_cast<const With&>(s).body);
+        case StmtKind::Try: {
+            auto& t = static_cast<const Try&>(s);
+            if (has_break(t.body)) return true;
+            for (auto& h : t.handlers)
+                if (has_break(h.body)) return true;
+            return has_break(t.orelse) || has_break(t.finalbody);
+        }
+        default: return false;
+    }
+}
+
+static bool has_break(const std::vector<StmtPtr>& body) {
+    for (auto& st : body)
+        if (st && stmt_has_break(*st)) return true;
+    return false;
+}
+
+static bool stmt_terminates(const Stmt& s) {
+    switch (s.kind) {
+        case StmtKind::Return:
+        case StmtKind::Raise:
+            return true;
+        case StmtKind::If: {
+            auto& i = static_cast<const If&>(s);
+            if (i.orelse.empty()) return false;
+            for (auto& br : i.branches)
+                if (!block_terminates(br.body)) return false;
+            return block_terminates(i.orelse);
+        }
+        case StmtKind::While: {
+            auto& w = static_cast<const While&>(s);
+            // `while True:` 且体内无 break：正常控制流出不来。
+            if (!w.cond || w.cond->kind != ExprKind::Constant) return false;
+            auto& c = static_cast<const Constant&>(*w.cond);
+            // `while True:` 之外，`while 1:` / `while -1:` 这类常量真值同样
+            // 是无限循环（CPython 里很常见）。
+            bool truthy = false;
+            if (c.ck == Constant::CK::Bool) truthy = c.b;
+            else if (c.ck == Constant::CK::Int) truthy = c.i != 0;
+            else if (c.ck == Constant::CK::Float) truthy = c.f != 0.0;
+            if (!truthy) return false;
+            return !has_break(w.body);
+        }
+        case StmtKind::With: return block_terminates(static_cast<const With&>(s).body);
+        case StmtKind::Try: {
+            auto& t = static_cast<const Try&>(s);
+            if (!t.finalbody.empty() && block_terminates(t.finalbody)) return true;
+            if (!block_terminates(t.body)) return false;
+            if (t.handlers.empty()) return false;
+            for (auto& h : t.handlers)
+                if (!block_terminates(h.body)) return false;
+            return true;
+        }
+        default: return false;
+    }
+}
+// 0.952：**跳过来不及证明的形态**。生成器（yield）、try/finally、match 这三类
+// 的终止性分析很容易误杀（实测第一版误杀 10 个用例），直接整函数跳过检查：
+// 宁可漏报，也不要把能跑的代码判死。
+// 桩函数体：只有 docstring / `pass` / `...`（抽象方法、Protocol、类型存根都这样）。
+// 这类函数天然没有 return，不能算漏 return。
+static bool is_stub_body(const std::vector<StmtPtr>& body) {
+    for (auto& st : body) {
+        if (!st) continue;
+        if (st->kind == StmtKind::Pass) continue;
+        if (st->kind == StmtKind::Expr) {
+            auto& es = static_cast<const ExprStmt&>(*st);
+            if (es.value && es.value->kind == ExprKind::Constant) continue;
+        }
+        return false;
+    }
+    return true;
+}
+
+static bool stmt_has_hard_form(const Stmt& s);
+
+static bool block_has_hard_form(const std::vector<StmtPtr>& body) {
+    for (auto& st : body)
+        if (st && stmt_has_hard_form(*st)) return true;
+    return false;
+}
+
+static bool stmt_has_hard_form(const Stmt& s) {
+    switch (s.kind) {
+        case StmtKind::Try:
+        case StmtKind::Match:
+            return true;
+        case StmtKind::If: {
+            auto& i = static_cast<const If&>(s);
+            for (auto& br : i.branches)
+                if (block_has_hard_form(br.body)) return true;
+            return block_has_hard_form(i.orelse);
+        }
+        case StmtKind::While:
+            return block_has_hard_form(static_cast<const While&>(s).body);
+        case StmtKind::For:
+            // for 循环的终止性要用「循环必然在某轮返回」来证明，代价高且易误杀；
+            // 整函数跳过（宁可漏报）。
+            return true;
+        case StmtKind::With:
+            return block_has_hard_form(static_cast<const With&>(s).body);
+        default:
+            return false;
+    }
+}
 void TypeChecker::funcdef_impl(FunctionDef& f, const ClassInfoPtr& owner) {
         if (!func_owners_.count(&f)) {
             func_owners_[&f] = owner;
@@ -272,6 +409,26 @@ void TypeChecker::funcdef_impl(FunctionDef& f, const ClassInfoPtr& owner) {
         if (owner_is_cmethod && !info->pos.empty()) cur_cls_name_ = info->pos[0].name;
         // 嵌套函数不改它：闭包捕获的 self 还是外层那个名字
         stmts(f.body);
+        // 0.952（静默错值）：**返回类型非 None 的函数必须所有路径都 return**。
+        // 原来漏 return 会静默返回 0（`def g(x:int)->int: if x>0: return x` 的
+        // g(-5) 打印 0），静态语言里应该在编译期拦住。
+        //
+        // 收窄口径（宁可漏报不误杀）：函数体里出现 yield / try / match 就整函数跳过
+        // ——这三类的终止性分析实测误杀 10 个既有用例（生成器、finally、match 穷尽）。
+        // 只对「if/else 分支都返回」「return/raise 结尾」这类能证明的形态报错。
+        // 注意：`info->is_generator` 要到函数末尾才置位，这里用 `saw_yield_`
+        // （身体检查期间已在 expr 里置位）判断生成器。
+        if (!f.is_async && info->ret && !info->is_generator && !saw_yield_ &&
+            info->ret->kind != TyKind::None && info->ret->kind != TyKind::Unknown &&
+            info->ret->kind != TyKind::Generator &&
+            info->ret->kind != TyKind::AsyncGenerator &&
+            info->ret->kind != TyKind::Coroutine &&
+            !block_has_hard_form(f.body) &&
+            !is_stub_body(f.body) &&
+            !block_terminates(f.body)) {
+            err(f.line, f.col,
+                pa_format("'{}' may not return a value on all paths", f.name));
+        }
         if (type_stats_on_) {
             std::set<std::string> pnames;
             auto note_param = [&](const Param& p) {
