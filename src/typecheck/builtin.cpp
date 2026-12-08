@@ -311,6 +311,11 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
         }
         if (n == "dict") {
             if (a.size() == 1) {
+                // 0.952：`dict(other_dict)` 是拷贝，元素类型直接沿用实参。
+                // 原来落到末尾的 `dict[unknown, unknown]`，静态类型看不见 →
+                // `print(dict(d))` 走 unknown 分支把值当机器字打印（实测输出乱码）。
+                if (a[0] && a[0]->kind == TyKind::Dict && a[0]->sub.size() >= 2)
+                    return mk_dict(a[0]->sub[0], a[0]->sub[1]);
                 TypePtr et = iter_elem(a[0], c.line, c.col);
                 if (et && (et->kind == TyKind::Tuple || et->kind == TyKind::List) &&
                     et->sub.size() == 2)
