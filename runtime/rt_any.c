@@ -626,8 +626,16 @@ static int64_t pa_any_arith_raw(int64_t op, int64_t a, int64_t b, int64_t desc_a
 
     if (x.kind == ANY_BIG || y.kind == ANY_BIG) return any_big_arith(op, x, y).v;
 
-    /* str 拼接：与 CPython 一致，只允许两边都是 str（str + 非 str 报错）。 */
+    /* str 拼接 / 重复：与 CPython 一致（`str + str`、`str * int`、`int * str`）。 */
     if (x.kind == ANY_STR || y.kind == ANY_STR) {
+        if (op == PA_ANY_MUL) {
+            /* 0.952：unknown 域也要支持字符串重复（静态类型下早就支持，动态路径
+               原来直接抛 TypeError —— 同一个表达式因实参类型不同而行为不同）。 */
+            if (x.kind == ANY_STR && y.kind == ANY_INT)
+                return (int64_t)(uintptr_t)pa_str_repeat(x.s, y.i);
+            if (y.kind == ANY_STR && x.kind == ANY_INT)
+                return (int64_t)(uintptr_t)pa_str_repeat(y.s, x.i);
+        }
         if (op != PA_ANY_ADD || x.kind != ANY_STR || y.kind != ANY_STR)
             pa_raise_c("TypeError", "unsupported operand type(s) for str");
         PyAdamasStr* s = pa_str_concat(x.s, y.s);
