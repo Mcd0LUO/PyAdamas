@@ -10,6 +10,49 @@ namespace pyadamas {
 
 using namespace optdetail;
 
+// ─────────────────────────────────────────────────────────────────────────────
+// PASS ORDER CONTRACT —— O1/O2 的固定 pass 顺序（tools/check_pass_order.py 校验）
+//
+// 24 个 opt_stats_run 的静态顺序即本表顺序；19 个不同变换，6 处重复调度
+// （inline×2、forward_slot_loads×2、fuse_dict_tryget×2、if_convert_accumulators×2、
+// cse×2、fold×2——fold 走 opt_stats_observe 未注册，见「注 1」）。
+// 顺序硬编码在 optimize_ir() 里是刻意的：pass 之间有真实的次序依赖，不是可扩展框架。
+// 改动规则：改顺序 / 新增 pass 必须同时更新本表 + tools/check_pass_order.py 的 EXPECTED；
+// 新增 pass 还要同步 tools/check_doc_numbers.py 校验的 pass 计数（docs/arch/00-overview.md「24 个 pass」）。
+//
+//  序号  pass 名                     依赖的前序 pass        为什么在这里 / 为什么重复
+// PASS-ORDER-BEGIN
+//   1  inline#1                    fold_dce              首轮 fold 清常量/DCE 后第一轮内联静态小函数（内联会引入新的常量操作数）
+//   2  rewrite_direct_calls        inline#1              内联后把剩余静态调用改成直接调用（调用图不变，只是边的种类变了）
+//   3  inline#2                    rewrite_direct_calls  直接化产生新的 call.direct：静态可解析的闭包调用现在也是直接下标，给第二轮内联机会
+//   4  self_unroll                 inline#2              纯标量自递归单层展开（fib 形态）；放常规内联后：递归 callee 常规内联本就跳过，克隆体里的自调用不会再命中
+//   5  exc_direct                  inline#2              跨函数 raise 内联后才知道自己在保护区里；且必须早于 LICM/ifconv——它用块布局下标区间判保护区，依赖 fn.blocks 顺序=布局顺序
+//   6  licm                        exc_direct            内联/直接化后的 CFG 再做循环不变量外提
+//   7  forward_slot_loads#1        licm                  短路布尔经临时槽往返：转发+分支线程化，让 cmp+branch 融合
+//   8  forward_global_loads        forward_slot_loads#1  全局赋值后立即读回（模块级循环变量当 self）：转发掉 load.global
+//   9  fuse_dict_bump              forward_global_loads  字典计数器融合 d[k]=d.get(k,def)+delta；放内联后（可能带进新形态）、CSE 前
+//  10  fuse_dict_tryget            fuse_dict_bump        contains+get 双查找融合；放内联后、bump 后（两类形态互不重叠）
+//  11  if_convert_accumulators#1   fuse_dict_tryget      简单菱形 if 压成单块；放全局寄存器化之前：先简化 CFG，让提升看到单块循环体（向量化器的第一道门）
+//  12  promote_globals_in_loops    if_convert_accumulators#1 循环内全局标量寄存器化；入口模块私有标量全局允许循环体有用户调用（实测全局访问慢 8.7 倍）
+//  13  fuse_dict_tryget#2          promote_globals_in_loops 提升把 global 变 slot 后 same_slot 判据才可能满足（融合器只认 load.slot）；再跑纯结构融合
+//  14  if_convert_accumulators#2   fuse_dict_tryget#2    提升把模块级累加器变成槽后，之前因「累加器是全局」被拒的菱形此刻满足「槽累加器 ±1」判据；判据/变换与 #11 完全相同
+//  15  version_bounds_function     if_convert_accumulators#2 循环内不变量的检查型下标：入口检一次边界，通过则走无检查的循环副本
+//  16  rotate_loops_function       version_bounds_function 最后做循环旋转：体块回边改走条件 latch，消掉每轮的无条件跳转
+//  17  forward_slot_loads#2        rotate_loops_function 旋转后 CFG 变了，再收一次新的 load+branch 形态（#7 的补充轮）
+//  18  cse#1                       forward_slot_loads#2  跨块 CSE：条件块算过的纯表达式（如循环条件里的 zr*zr）在体块里复用
+//  19  dedup_block_loads           cse#1                 LOOP_OPT&4 门控：循环体块去重；loop_opt 链路顺序为 去重→CSE→线程化→仿射 BCE
+//  20  cse#2                       dedup_block_loads     LOOP_OPT&4 门控：去重合并块后暴露的公共表达式再收一遍（与 cse#1 同判据，输入形态不同）
+//  21  thread_jump_blocks          cse#2                 LOOP_OPT&1 门控：跳转线程化，消掉串联的空块跳转
+//  22  version_bounds_affine       thread_jump_blocks    LOOP_OPT&2 门控：仿射 BCE；要求循环体调用的函数保证 list len/elem_kind 不变（shape_inert 分析）
+//  23  rc_redundant_pairs          version_bounds_affine 所有 CFG 变换之后：内联/旋转产生新的相邻 temp/temp_take 对，再消除 RC 冗余
+//  24  rc_unknown_specialize       rc_redundant_pairs    静态类型已知的堆值不走 unknown 注册表查询（槽从 unknown 升级后残留的 dec_unknown）；最后一步
+// PASS-ORDER-END
+//
+// 注 1：fold_dce 不用 opt_stats_run 注册（走 opt_stats_observe），在首尾各跑一次：
+//       开头给内联/融合前清常量与死块；结尾折叠内联带进来的实参常量、清失效 load.global/func.addr。
+// 注 2：#19/#20 仅 LOOP_OPT&4、#21 仅 LOOP_OPT&1、#22 仅 LOOP_OPT&2 执行；静态源码顺序即本表顺序，
+//       运行时由门控决定（flag-off 不进入，opt_stats 也不会统计）。
+
 void optimize_ir(IRModule& m, int opt_level, int loop_opt, bool inline_opt) {
     if (opt_level < 2) return;
 
