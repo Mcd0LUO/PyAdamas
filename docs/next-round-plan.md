@@ -676,3 +676,44 @@ max([], default=-1)          # 同上
 `min/max` 位置参数、`dict.pop(k, d)` / `setdefault` / `get(k)`、`str.split(sep, n)` /
 `replace(old, new, n)` / `count` / `find(start)` / `center(w, fill)`、`range` 全套。
 
+
+**2026-12-08 第 44 轮：发现静默错值 —— 浮点除法 / 零返回 inf（P0，未修）**
+
+```python
+print(1 / 2)        # 0.5  ✅
+print(1.0 / 0.0)    # PyAdamas: inf    CPython: ZeroDivisionError
+print(1 / 0)        # PyAdamas: inf    CPython: ZeroDivisionError
+```
+
+**这是静默错值**（不崩、不报错，结果错），按 AGENTS.md 属最高优先级。整数除法
+`//` 和 `%` 已正确抛 `ZeroDivisionError: integer division or modulo by zero`，只有
+**真除 `/`**（结果类型 float）没有零检查 —— IEEE 754 直接给 `inf`。
+
+**修法（下轮施工图）**：`src/lower/expr_ops.cpp` 的 float 分支里，`Inst in;` 之前
+（约 365 行，`if (ty && ty->kind == TyKind::Float)` 那段之后）：
+```cpp
+if (b.op == Tok::SLASH && ty && ty->kind == TyKind::Float) {
+    // r 此时已是 float。浮点比较要用 lower_cmp_single（SSE），裸 IrOp::Cmp 没有
+    // float 路径（文档里 0.633 记录过）。
+    VReg is_zero = lower_cmp_single(r, t_float(), const_float(0.0), t_float(),
+                                    CmpOp::Eq, b.line, b.col);
+    int bad = new_block("div.zero");
+    int ok = new_block("div.ok");
+    branch(is_zero, bad, ok);
+    switch_to(bad);
+    call_void(raise_rt(RtFn::Raise), {const_str("ZeroDivisionError"),
+                           const_str("float division by zero")});
+    end_unreachable();
+    switch_to(ok);
+}
+```
+注意：
+- CPython 的文案是 `float division by zero`（`1/0` 与 `1.0/0.0` 都是这条）；
+- 这条分支对**每次** float 除法都多一次比较 + 分支，热路径有成本；如果性能敏感，
+  可考虑只在 `opt_level < 2` 或非字面量除数时插入（但语义一致性优先，先全插再看基准）；
+- 用例要覆盖：`1/0`、`1.0/0.0`、`0.0/0.0`、`x/y` 其中 y 运行时为 0、以及 `try/except`
+  接住；同时确认 `1/2`、`4/2`、负数除法不受影响。
+
+**同轮附带发现（文案差异，非错值）**：`KeyError` 打 `key not found` 而非 `'k'`；
+`IndexError` 的 `pop`/`index` 文案与 CPython 不同。优先级低于上面的除零。
+
