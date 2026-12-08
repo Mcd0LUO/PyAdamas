@@ -3068,3 +3068,39 @@ except ValueError as e:
 2. 目标：内建异常名在值位置产出 `ExcClassObj`（ClassObj[Exception] 类型）；
 3. 另一路：`isinstance` 降级对 TypeObj 第二参（运行期值是类名字符串）增加分支——
    按名字字符串查异常表判断；但更干净的是修 Name 分支。
+
+**2026-12-08 第 196 轮：内建组合探测 —— 发现两个缺口**
+
+## 缺口 1：`map(f, it1, it2, ...)` 多可迭代参数
+
+```python
+list(map(lambda x, y: x + y, [1, 2], [10, 20]))
+# error: builtin 'map' is not supported by the code generator yet
+# CPython: [11, 22]
+```
+
+单可迭代 `map(str, xs)` 正常。
+
+## 缺口 2：`min(..., key=f)` / `max(..., key=f)`
+
+```python
+min(["bb", "a", "ccc"], key=len)   # error: min() got an unexpected keyword 'key'
+max([1, -3, 2], key=abs)            # 同上
+```
+
+**影响面大**：`min/max + key=` 是常见写法（选最长字符串、按绝对值取大等）。
+
+## 实现路径
+
+1. **min/max key=**：参照 `sorted(key=)` 的既有实现（`build_sort_keys` 把每个元素的键
+   物化成一个 list，再按同样下标回查原元素）；min/max 只需要线性扫描找最优下标，
+   不需要排序 → 复用「键物化 + 单遍比较」即可，工作量约与 sorted 的 key 支持相当的一半；
+2. **map 多参**：参照 `zip(a, b)` 的物化路径（多 list 对齐取元素），或直接 desugar 成
+   `[f(a[i], b[i]) for i in range(min(len))]`——后者需要循环降级，较复杂；
+   更轻的做法：运行时 `pa_mapn_list(lists, fn?)` 需要回调生成代码（PA 暂无函数指针），
+   因此建议走「编译器内联循环」而不是运行期回调。
+
+## 本轮其余 11 项全部一致
+
+`filter(None, ...)`、`sum(start=)`、`round` 银行家舍入、`int(s, base)`、`float` 解析、
+bytes 构造/split/join/strip/find/count、str center/zfill/casefold/expandtabs、单参 map。
