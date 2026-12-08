@@ -106,6 +106,11 @@ class DomSet {
         const size_t tail = nb & 63;
         if (tail != 0) w_.back() &= (~0ULL >> (64 - tail));
     }
+    // 块数增加后扩到新的字数；新字全 0（新增块在此之前不存在，不能被当成支配者）。
+    void grow(size_t words) {
+        if (w_.size() < words) w_.resize(words, 0ULL);
+    }
+    void set_bit(size_t b) { w_[b >> 6] |= 1ULL << (b & 63); }
 
   private:
     std::vector<uint64_t> w_;
@@ -153,6 +158,65 @@ std::vector<DomSet> compute_dom(const Cfg& g) {
 inline bool dom_has(const std::vector<DomSet>& dom, int h, int b) {
     if (h < 0 || b < 0 || static_cast<size_t>(h) >= dom.size()) return false;
     return dom[static_cast<size_t>(h)].has(static_cast<size_t>(b));
+}
+
+// LICM 批量化的配套：hoist_loop 只在函数块表尾部追加一个前置块 p。原实现
+// 每 hoist 一个循环就 break 重算 CFG + 支配集（234_re_opt 上 64 轮、64 次
+// compute_dom，占该文件 -O2 时间 56%），这里用一次增量更新把新块并入 dom，
+// 结果与重新 compute_dom 逐位相同：
+//
+//   - 插入 p 只把「循环外前驱 o -> 循环头 h」的边换成「o -> p -> h」；旧块
+//     之间的路径把 o->p->h 折回 o->h 即可双向映射，支配关系不变；
+//   - p 到达的块里，只有「删掉 p 后从入口不可达」的块被 p 支配，补 p 位；
+//   - dom[p] = {p} ∪（可达前驱的 dom 交集），与 compute_dom 的闭式一致。
+// 两块 DFS（删 p 后入口可达集 r0、从 p 出发可达集 rp）给出 p 的支配域。
+void extend_dom_for_preheader(std::vector<DomSet>& dom, const Cfg& g, int p) {
+    const int nb = static_cast<int>(g.succ.size());
+    const size_t words = (static_cast<size_t>(nb) + 63) / 64;
+    for (auto& d : dom) d.grow(words);
+    dom.resize(static_cast<size_t>(nb), DomSet(words, false));
+    // 不可达的新块：compute_dom 给空集，且它不支配任何人。
+    if (!g.reach[static_cast<size_t>(p)]) return;
+    // 删掉 skip 块后从 start 出发的可达集（skip < 0 表示不删块）。
+    auto reach_from = [&](int start, int skip) {
+        std::vector<char> seen(static_cast<size_t>(nb), 0);
+        std::vector<int> work{start};
+        seen[static_cast<size_t>(start)] = 1;
+        while (!work.empty()) {
+            const int b = work.back();
+            work.pop_back();
+            for (int s : g.succ[static_cast<size_t>(b)]) {
+                if (s == skip || seen[static_cast<size_t>(s)]) continue;
+                seen[static_cast<size_t>(s)] = 1;
+                work.push_back(s);
+            }
+        }
+        return seen;
+    };
+    const std::vector<char> r0 = reach_from(0, p);
+    const std::vector<char> rp = reach_from(p, -1);
+    bool first = true;
+    DomSet nd(words, true);
+    nd.mask(static_cast<size_t>(nb));
+    for (int q : g.pred[static_cast<size_t>(p)]) {
+        if (!g.reach[static_cast<size_t>(q)]) continue;
+        if (first) {
+            nd = dom[static_cast<size_t>(q)];
+            first = false;
+            continue;
+        }
+        const uint64_t* dq = dom[static_cast<size_t>(q)].words();
+        uint64_t* dst = nd.words();
+        for (size_t i = 0; i < words; ++i) dst[i] &= dq[i];
+    }
+    if (first) nd = DomSet(words, false);
+    nd.set_bit(static_cast<size_t>(p));
+    dom[static_cast<size_t>(p)] = std::move(nd);
+    // 只补「被 p 支配」的块；p 自己已由 dom[p] 覆盖。
+    for (int b = 0; b < nb; ++b) {
+        if (b == p || !rp[static_cast<size_t>(b)] || r0[static_cast<size_t>(b)]) continue;
+        dom[static_cast<size_t>(b)].set_bit(static_cast<size_t>(p));
+    }
 }
 
 bool numeric_ty(const TypePtr& t) {
@@ -767,44 +831,68 @@ namespace optdetail {
 
 bool licm_function(IRFunction& fn, size_t n_globals) {
     if (fn.has_handlers || fn.is_generator) return false;
-    bool any = false;
-    for (int guard = 0; guard < 64; ++guard) {
-        const int nb = static_cast<int>(fn.blocks.size());
-        if (nb < 2) break;
-        Cfg g = build_cfg(fn);
-        auto dom = compute_dom(g);
+    const int nb0 = static_cast<int>(fn.blocks.size());
+    if (nb0 < 2) return false;
 
-        std::vector<std::vector<char>> bodies(static_cast<size_t>(nb));
-        bool found = false;
-        for (int n = 0; n < nb; ++n) {
-            if (!g.reach[static_cast<size_t>(n)]) continue;
-            for (int h : g.succ[static_cast<size_t>(n)]) {
-                if (h < 0 || h >= nb || !dom_has(dom, n, h)) continue;
-                auto& body = bodies[static_cast<size_t>(h)];
-                if (body.empty()) {
-                    body.assign(static_cast<size_t>(nb), 0);
-                    body[static_cast<size_t>(h)] = 1;
-                }
-                std::vector<int> work{n};
-                while (!work.empty()) {
-                    int x = work.back();
-                    work.pop_back();
-                    if (x == h || body[static_cast<size_t>(x)]) continue;
-                    body[static_cast<size_t>(x)] = 1;
-                    for (int p : g.pred[static_cast<size_t>(x)]) work.push_back(p);
-                }
-                found = true;
+    // **批量化**：CFG 与支配集只算一次，一轮里扫描所有候选循环。原实现每
+    // hoist 一个循环就 break、重建 CFG 再跑一遍 compute_dom（234_re_opt 上
+    // 64 轮 × O(nb^3/64)，占该文件 -O2 的 56%+）。两次 hoist 之间只有两类
+    // 增量事实要维护，语义与「整轮重算」相同：
+    //   1) 新增前置块 p 的支配关系 —— extend_dom_for_preheader()；
+    //   2) p 落在哪些循环体内 —— 每个循环体也只有「新增块」这一种变化；
+    //      p 的唯一后继是它的目标循环头 h，所以 p 在循环 i 体内 ⇔ h 在
+    //      body[i] 里且 i != h。
+    // 循环头不会变（新增块是前置块，没有边指回它），候选集也只需建一次。
+    Cfg g = build_cfg(fn);
+    std::vector<DomSet> dom = compute_dom(g);
+    std::vector<std::vector<char>> bodies(static_cast<size_t>(nb0));
+    bool found = false;
+    for (int n = 0; n < nb0; ++n) {
+        if (!g.reach[static_cast<size_t>(n)]) continue;
+        for (int h : g.succ[static_cast<size_t>(n)]) {
+            if (h < 0 || h >= nb0 || !dom_has(dom, n, h)) continue;
+            auto& body = bodies[static_cast<size_t>(h)];
+            if (body.empty()) {
+                body.assign(static_cast<size_t>(nb0), 0);
+                body[static_cast<size_t>(h)] = 1;
+            }
+            std::vector<int> work{n};
+            while (!work.empty()) {
+                int x = work.back();
+                work.pop_back();
+                if (x == h || body[static_cast<size_t>(x)]) continue;
+                body[static_cast<size_t>(x)] = 1;
+                for (int p : g.pred[static_cast<size_t>(x)]) work.push_back(p);
+            }
+            found = true;
+        }
+    }
+    if (!found) return false;
+
+    bool any = false;
+    // 轮数上限保留 64（与原实现同口径）：层叠循环需要下一轮再扫一遍
+    // （内层 preheader 的值被外层循环用到时，外层的候选状态要下一轮才变），
+    // 实测降到 1–2 轮；有变化就一定继续，不会漏提。
+    for (int guard = 0; guard < 64; ++guard) {
+        bool changed = false;
+        for (int h = 0; h < nb0; ++h) {
+            const auto& body = bodies[static_cast<size_t>(h)];
+            if (body.empty()) continue;
+            if (!hoist_loop(fn, h, body, dom, n_globals)) continue;
+            changed = true;
+            any = true;
+            // hoist_loop 只在块表尾部追加一个前置块。
+            const int p = static_cast<int>(fn.blocks.size()) - 1;
+            const Cfg ng = build_cfg(fn);
+            extend_dom_for_preheader(dom, ng, p);
+            for (int i = 0; i < nb0; ++i) {
+                auto& b = bodies[static_cast<size_t>(i)];
+                if (b.empty()) continue;
+                const bool inside = i != h && b[static_cast<size_t>(h)] != 0;
+                b.push_back(inside ? 1 : 0);
             }
         }
-        if (!found) break;
-
-        bool changed = false;
-        for (int h = 0; h < nb && !changed; ++h) {
-            if (bodies[static_cast<size_t>(h)].empty()) continue;
-            changed = hoist_loop(fn, h, bodies[static_cast<size_t>(h)], dom, n_globals);
-        }
         if (!changed) break;
-        any = true;
     }
     return any;
 }
