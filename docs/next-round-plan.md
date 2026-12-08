@@ -3491,3 +3491,30 @@ type(Q.make()).__name__   # PA: P   CPython: Q
 
 - 下一轮：cid→类对象表 + 构造运行期分派；
 - 还需对本次 runtime 改动跑**全量 ASan**（表/引用是新分配路径）。
+
+**2026-12-08 第 209 轮：class name runtime 改动的全量 ASan 验证（通过）**
+
+```
+PYADAMAS_TEST_ASAN=1 PYADAMAS_TEST_JOBS=8 bash tests/run_tests.sh build/gfix build/lead/pyadamas
+→ rc=0, 740/740 ran ok
+→ 无 OUTPUT DIFF / FAILED / AddressSanitizer / LeakSanitizer 报告
+```
+
+覆盖第 208 轮全部 runtime 改动：
+
+- `pa_class_name_any`（类指针/cid 双形态分派）；
+- `pa_class_register_name`（cid→类名表，名字 +1 引用）；
+- `pa_class_names_shutdown`（GC 关闭统一释放）；
+- `ClassNameAny`/`ClassRegName` rtfn 接线与降级改动。
+
+**关键回归确认**：此前只有 ASan（fresh cache）才暴露的 `module:inherit_import` 现在在
+ASan 全量里也通过（末行 `Multi Base`），说明第 208 轮修复对跨模块动态路径同样生效。
+
+## 当前四维度证据
+
+| 维度 | 数字 |
+|---|---|
+| 全量套件 | 740 / 0 |
+| 全量 difftest | 677 / 0 |
+| 全量 ASan | **740 / 0（rc=0）** |
+| 剩余缺口 | classmethod `cls()` 构造（静态路径）、`map` 多参、`weakref.finalize`、真线程化 |
