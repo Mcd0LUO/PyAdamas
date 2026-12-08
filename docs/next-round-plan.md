@@ -3174,3 +3174,29 @@ int64_t pa_minmax_by_keys(PyAdamasList* seq, PyAdamasList* keys, int64_t kind,
 
 下轮先用 C 级自检（复用 PYADAMAS_RT_SELFTEST 机制）直接构造 seq/keys 调 helper，
 确认运行期签名/编组正确后，再回头调降级层的 keys 构造方式。
+
+**2026-12-08 第 199 轮：min/max(key=) 第二轮 —— 修好参数编组，仍崩溃**
+
+## 本轮进展（逐个排除）
+
+1. 用探针确认 **参数编组错误**：`keys=0x1`、`want` 是垃圾 → 原因是 `MinMaxByKeys`
+   被插在 AnyAsList/ZipStar 旁边的 **i1** 组（只传 1 个参数）。修法：直接在真 i5 组的
+   `gen_rt_i5(in);` 前插入自带 `gen_rt_i5(in); break;` 的 case（第 6 次踩编组组陷阱，
+   教训：编组组的边界不是「switch 顶部」，必须紧贴 `gen_rt_iX` 调用行）；
+2. 编组修好后不再崩溃在传参，改为 `TypeError: min/max(key=) is not supported` ——
+   因为 `key=len` 的键类型推成 unknown（kind 3）。补 `key_is_len → kret=int` 后，
+   进入比较逻辑；
+3. 比较逻辑仍 **SIGSEGV**（kind 0 下只会读 keys->data 与 seq->data，故怀疑 keys 列表的
+   elem_kind 与写入点的 heap 参数不一致，使 int 键被当成堆指针保留/释放，或 seq 元素
+   已被 GC）。
+
+## 处理
+
+回退全部 src 改动（含 key_is_len 的类型修正，避免未经测试影响 sorted 路径）；
+保留运行期 helper + rtfn 接线（无调用者，行为零变化）。
+
+## 下轮线索（收敛到一点）
+
+用 C 级自检直接构造：`seq=list[str]`、`keys=list[int]`（raw ints）、`kind=0` 调 helper，
+确认 helper 本身正确；再用 `pyadamas asm` 对比 sorted(key=len) 调用点里 keys 列表的
+`ListNew` elem_kind 与 append 的 heap 参数，逐参数核对 build_sort_keys 的产出约定。
