@@ -1154,3 +1154,39 @@ str_iadd 默认打开（-O2 起）：循环里 `s = s + t` 从 O(n²) 变 O(n)
 模块级变量走的是全局/模块命名空间路径。下一步：让模块级唯一持有者的拼接也走
 `pa_str_iadd_slot` 类入口（或把他们也降级成本地槽再拼接）。
 
+
+**2026-12-08 第 71 轮：模块级 str 拼接优化未成（附精确线索）**
+
+上轮把 `str_iadd` 默认打开（-O2 起），函数内 `s = s + t` 已从 O(n²) 变 O(n)。
+本轮尝试覆盖**模块级**拼接，未完成，改动已回退（工作区干净）。
+
+## 已确认的事实（下次直接可用）
+
+1. **模块级 IR 形状**（5 条，无 RcTemp/RcTempTake，与局部版不同）：
+```
+%a  = load.global g          // 当前值
+%r  = bin.add %a, %b  ; str  // %b 通常在窗口**之外**定义（循环不变量被外提）
+%o  = load.global g          // 旧值，供 dec
+store.global g, %r
+_   = call.rt pa_rc_dec(%o)
+```
+2. **运行期 `pa_str_iadd_slot` 对全局同样安全**（`rt_core.c:3118`）：快路径只在
+   `h->rc == 1` 时原地追加；有别名走慢路径重新分配并 dec 旧串 —— 与原 IR 语义一致。
+   所以只要把上面的窗口改写成 `GlobalAddr g` + `call StrAddSlot(ga, %b)` 并删掉后三条即可。
+3. **`str_iadd_refine` 确实会跑在 `__pa_main` 上**：`finalize_borrow_slots()` 在
+   `lower.cpp:430`（模块主）与 `lower.cpp:642`（普通函数）两处都被调用。
+4. `IrOp::GlobalAddr` 的 `idx = lg.idx` 即可（与 `class.cpp` 里类对象单例的写法一致）。
+
+## 未解的疑点
+
+按 5 条窗口写的匹配器**没有匹配上**（IR 未被改写、性能无变化 1.08s）。已加的调试输出
+没跑到（说明在更早的 `continue` 就退出了），最可能是 `bin.a != lg.dst` 或
+`lg.op != LoadGlobal` —— 需要把调试打印放在**窗口最前面**，输出 `prev.op / bin.a / bin.b`
+才能定位。
+
+## 踩到的工具坑（记下来避免重复）
+
+用 `python3 -c` 拼 C++ 代码时，`chr(10)` 若出现在**C++ 字符串字面量内部**会生成真实换行，
+导致 `broken string`；另外 `fprintf` 里的 `(int)` 强转会触发 `-Werror=old-style-cast`。
+正确做法：把要插入的 C++ 代码**先写到文件**，再用 python 只做文本拼接。
+
