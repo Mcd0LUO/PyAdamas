@@ -366,16 +366,12 @@ VReg Lowerer::lower_str_format(Attribute& at, Call& c) {
             "use an f-string (f'...') instead");
         return const_none();
     }
-    if (!c.keywords.empty()) {
-        err(c.line, c.col,
-            "str.format() with keyword fields is not supported yet; "
-            "use an f-string (f'...') instead");
-        return const_none();
-    }
+
     struct Piece {
         bool field = false;
         std::string text;
         int idx = -1;
+        int kw = -1;     // 0.952: keyword field index into c.keywords (-1 = positional)
         char conv = 0;   // 0 / 's' / 'r'
         std::string spec;   // 冒号后的格式说明符（原样交给运行期的 fmt_parse）
     };
@@ -403,6 +399,16 @@ VReg Lowerer::lower_str_format(Attribute& at, Call& c) {
             size_t j = i + 1;
             std::string num;
             while (j < p.size() && p[j] >= '0' && p[j] <= '9') num.push_back(p[j++]);
+            // 0.952: keyword field `{name}` (identifier starting with a letter/underscore).
+            std::string ident;
+            if (num.empty() && j < p.size() &&
+                ((p[j] >= 'a' && p[j] <= 'z') || (p[j] >= 'A' && p[j] <= 'Z') ||
+                 p[j] == '_')) {
+                while (j < p.size() &&
+                       ((p[j] >= 'a' && p[j] <= 'z') || (p[j] >= 'A' && p[j] <= 'Z') ||
+                        (p[j] >= '0' && p[j] <= '9') || p[j] == '_'))
+                    ident.push_back(p[j++]);
+            }
             // 格式说明符：`{:` 之后到匹配的 `}` 之间的原文，交给运行期的
             // `fmt_parse`（与 f-string 完全同一条路径）。
             //
@@ -468,6 +474,20 @@ VReg Lowerer::lower_str_format(Attribute& at, Call& c) {
             q.field = true;
             q.spec = spec;
             q.conv = conv;
+            if (!ident.empty()) {
+                int ki = -1;
+                for (size_t k = 0; k < c.keywords.size(); ++k)
+                    if (c.keywords[k].arg == ident) { ki = static_cast<int>(k); break; }
+                if (ki < 0) {
+                    err(c.line, c.col,
+                        pa_format("KeyError: '{}' not found in format arguments", ident));
+                    return const_none();
+                }
+                q.kw = ki;
+                pieces.push_back(std::move(q));
+                i = j;
+                continue;
+            }
             if (num.empty()) {
                 if (used_manual) {
                     err(c.line, c.col,
@@ -513,6 +533,15 @@ VReg Lowerer::lower_str_format(Attribute& at, Call& c) {
         argt.push_back(tc_.type_of(a.get()));
         argv.push_back(expr(*a));
     }
+    // 0.952: keyword field values are evaluated once, in source order.
+    std::vector<VReg> kwv;
+    std::vector<TypePtr> kwt;
+    kwv.reserve(c.keywords.size());
+    kwt.reserve(c.keywords.size());
+    for (auto& kw : c.keywords) {
+        kwt.push_back(tc_.type_of(kw.value.get()));
+        kwv.push_back(expr(*kw.value));
+    }
     // **必须从空串开始、每段都走 StrConcat**：这样结果永远是**新分配**的堆
     // 字符串（方法返回值按「新引用」约定交给调用方）。第一版偷懒让单个字段直接
     // 当结果返回，于是 `'{}'.format('s')` 把**借用的**字符串字面量交出去，调用方
@@ -524,14 +553,21 @@ VReg Lowerer::lower_str_format(Attribute& at, Call& c) {
         if (!pc.field) {
             s = const_str(pc.text);
         } else {
-            if (pc.idx < 0 || static_cast<size_t>(pc.idx) >= argv.size()) {
-                err(c.line, c.col,
-                    pa_format("Replacement index {} out of range for positional args tuple",
-                              pc.idx));
-                return const_none();
+            TypePtr t;
+            VReg v;
+            if (pc.kw >= 0) {
+                t = kwt[static_cast<size_t>(pc.kw)];
+                v = kwv[static_cast<size_t>(pc.kw)];
+            } else {
+                if (pc.idx < 0 || static_cast<size_t>(pc.idx) >= argv.size()) {
+                    err(c.line, c.col,
+                        pa_format("Replacement index {} out of range for positional args tuple",
+                                  pc.idx));
+                    return const_none();
+                }
+                t = argt[static_cast<size_t>(pc.idx)];
+                v = argv[static_cast<size_t>(pc.idx)];
             }
-            TypePtr t = argt[static_cast<size_t>(pc.idx)];
-            VReg v = argv[static_cast<size_t>(pc.idx)];
             // 按静态类型走 f-string 同款的 `Fmt*`（空 spec）—— 它们**总是返回
             // 新分配的字符串**，所有权干净。第一版用 `convert_to(v, t, str)`，
             // 浮点那条路返回的不是新建堆引用，`push_temp` 后释放到野值上，实测
