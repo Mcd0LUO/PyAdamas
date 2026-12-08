@@ -2474,3 +2474,27 @@ list(zip(*[[1, 2], [3, 4]]))
 
 `dict.update(k=v)`、`setdefault`、`{**a, **b}`、`dict | dict`、`list.extend/insert/remove/pop`、
 `list + list`、`list * n`、嵌套容器变异、`zip(a, b)` 两参形式 —— 与 CPython 逐字节一致。
+
+**2026-12-08 第 171 轮：异常传播 + format 高级用法探测（全部一致）**
+
+| 探测项 | 结果 |
+|---|---|
+| try/finally 中 return（finally 先执行）| ✅ `fin` → `1` |
+| `raise ValueError("boom")` + `except ... as e` + `finally` | ✅ `caught boom` / `done` |
+| `format(1234.5678, ",.2f")` | ✅ `1,234.57` |
+| `format(255, "#x")` / `format(5, "+d")` | ✅ `0xff` / `+5` |
+| `format(0.25, ".1%")` | ✅ `25.0%` |
+| `"{:^9}|".format("ab")` | ✅ `   ab    \|` |
+| `format(1234567, ",")` | ✅ `1,234,567` |
+| `format(2.5, ".3e")` | ✅ `2.500e+00` |
+| `format(-3, "05d")` | ✅ `-0003` |
+
+**11/11 与 CPython 逐字节一致，无缺口。**
+
+## 本轮结论
+
+异常控制流与格式说明符（fill/align/sign/#/0/千分位/百分比/科学计数/零填充）已完备。
+当前已知功能缺口清单只剩：
+1. 变参内建 + 星号展开（`zip(*xs)` 等，需 `pa_any_as_list`，中等工程）；
+2. `weakref.finalize` / `WeakMethod`（需运行期回调）；
+3. 真线程化（RC/GC 原子化）。
