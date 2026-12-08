@@ -74,7 +74,7 @@
 | **collections.abc** | **Python 源（桩）** | 阶段二补齐 `stdlib/collections/abc.py`；`isinstance` 恒 False；`from collections import abc` 不支持 | 阶段二通过 |
 | **uuid** | **Python 源（部分）** | 阶段二补齐：uuid4 / UUID / NAMESPACE_*；无 uuid1/3/5/version | 阶段二通过 |
 | **glob** | **Python 源** | 阶段二补齐：glob/iglob/escape，`*`/`?`/`[]`/`**`（recursive） | 阶段二通过 |
-| **fractions** | **Python 源（部分）** | 阶段二补齐：Fraction 四则/比较/str；无一元负号（见第六节 bug）、无 float/str 构造 | 阶段二通过 |
+| **fractions** | **Python 源（部分）** | 阶段二补齐：Fraction 四则/比较/str；0.952 起支持一元负号/正号/abs()/float()；仍不支持 float/str 构造 | 通过 |
 | **dataclasses** | **已支持（0.952 实测）** | `@dataclass` 生成 `__init__`/`__repr__`/`__eq__`，字段默认值可用；`@dataclass(frozen=True)` 等选项仍明确报不支持 | 通过 |
 | **contextlib** | **已支持（0.952 实测）** | `@contextmanager` + `with cm() as v` 实测可用（`*args/**kwargs` 转发已通） | 通过 |
 | **io** | Python 源 | StringIO/BytesIO 实现 file 协议面；csv.writer/reader 经 lang-gaps 门控直接收 StringIO；BytesIO 全套读写对拍 0 diff | 通过（P4 块2 + 第 8 节） |

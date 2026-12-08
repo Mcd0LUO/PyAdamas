@@ -11,11 +11,9 @@ Fraction 用两个 **big**（任意精度整数）字段保存规范化后的分
 语义边界（与 CPython 的差异，均为有意）：
 - 构造只接受 big/int（int 会提升成 big）；不支持 float/str/Decimal
   构造，也不接受 Fraction 作实参。
-- **不定义一元负号 `__neg__`**：本轮保持公开 API 原样（0.357 的编译器
-  已支持用户类一元 dunder，这是刻意的 API 边界，不是绕 bug）。要取反
-  请写 `Fraction(0, 1) - x`；对 Fraction 直接写 `-x` 是编译期错误
-  （bad operand type for unary -）。
-- abs()/float()/math.floor() 不支持；哈希值是本模块自己的折叠
+- 0.952 起支持一元负号 `__neg__` / `__pos__` / `__abs__` / `__float__`
+  （编译器早已支持用户类一元 dunder，此前是模块侧的保守限制）。
+- math.floor() 仍不支持；哈希值是本模块自己的折叠
   （`cast_i64(n * 31 + d)`），与 CPython 的数值不同，但满足
   「相等对象哈希相等」的契约。
 - 公开字符串形式不变：str 为 `n` 或 `n/d`，repr 为
@@ -54,6 +52,21 @@ class Fraction:
             denominator = denominator // g
         self.numerator = numerator
         self.denominator = denominator
+
+    def __neg__(self) -> Fraction:
+        """一元负号：分子取反（分母恒正）。0.952 起可用。"""
+        return Fraction(-self.numerator, self.denominator)
+
+    def __pos__(self) -> Fraction:
+        return Fraction(self.numerator, self.denominator)
+
+    def __abs__(self) -> Fraction:
+        """绝对值：分子取绝对值。"""
+        return Fraction(abs(self.numerator), self.denominator)
+
+    def __float__(self) -> float:
+        """转 float（分子/分母各自转 float 后相除）。"""
+        return float(self.numerator) / float(self.denominator)
 
     def __add__(self, o: Fraction) -> Fraction:
         return Fraction(self.numerator * o.denominator + o.numerator * self.denominator,
