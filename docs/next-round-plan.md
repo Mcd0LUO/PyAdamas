@@ -3661,3 +3661,31 @@ i3 编组接线。
 | 全量 difftest | 678 / 0 |
 | 全量 ASan | **741 / 0（rc=0）** |
 | 剩余缺口 | `map` 多参、`weakref.finalize`、真线程化 |
+
+**2026-12-08 第 217 轮：换域探测（math/collections/random/sys/格式化/re/json/pathlib/copy/operator…）**
+
+## 一致（20+ 项）
+
+math（floor/ceil/gcd/factorial/sqrt/isclose/log/log2/pow）、collections（Counter/defaultdict/deque 的
+appendleft/rotate/popleft）、random.seed/randint、sys.version_info/platform、str.format 对齐与进制、
+f-string 嵌套格式、re match/group/findall/sub、json dumps(sort_keys)/loads 往返、
+pathlib.Path（name/suffix/parent/stem、`/` 运算）、operator.add/itemgetter、copy.copy/deepcopy（容器）、
+string.ascii_lowercase/digits、fnmatch、textwrap.wrap、hashlib.sha256/md5。
+
+## 新缺口 / 偏差
+
+1. **`pathlib.PurePosixPath` 缺失**（`from pathlib import PurePosixPath` 报
+   「module 'pathlib' has no attribute」）。`Path` 齐全；补 PurePosixPath 需要 pysig 类 +
+   `module_ctor` + `lower_pathlib` + 类型检查多处接线（参照 `stdlib/sigs/pathlib.pysig`）；
+2. **`pathlib.Path.parts` 返回 list，CPython 返回 tuple**（`['/','x','y']` vs `('/','x','y')`）——
+   输出可见偏差，运行期 `pa_path_parts` 应构造 tuple 或类型标注改 tuple；
+3. （既有已知限制复现）异构容器元素上的**动态方法调用**：
+
+```python
+a = [1, [2]]          # list[unknown]
+b = copy.deepcopy(a)
+b[1].append(3)        # TypeError: dynamic method call: receiver is not an instance
+```
+
+   与 `docs/next-round-plan.md §2.7` 记录一致（内建容器的动态方法分派整条未实现，因为
+   list/tuple/set/dict 运行期共用 RC kind，分不清会静默错值）。
