@@ -3518,3 +3518,38 @@ ASan 全量里也通过（末行 `Multi Base`），说明第 208 轮修复对跨
 | 全量 difftest | 677 / 0 |
 | 全量 ASan | **740 / 0（rc=0）** |
 | 剩余缺口 | classmethod `cls()` 构造（静态路径）、`map` 多参、`weakref.finalize`、真线程化 |
+
+**2026-12-08 第 210 轮：classmethod `cls()` 构造修复施工图（已定位四处修改点）**
+
+## 现状确认
+
+- 非入口模块（库）里 classmethod 体：`class_self_dynamic = true` → `cls()` 走运行期
+  `pa_class_ctor(类对象指针)` 构造、`pass_cls` 传指针 → **语义正确**（module 测试
+  `isinstance(s2, Sub2)` 通过可证）；
+- **入口模块**里 `class_self_dynamic = !opts_.is_entry` → **false** → `cls()` 按静态类型展开，
+  构造声明类 P → `type(Q.make()).__name__` 得到 `P`（应为 `Q`）。
+
+## 施工点（精确位置）
+
+1. `src/lower/lower.cpp:564`：
+   `st_->class_self_dynamic = !opts_.is_entry;` → 改为 **始终 true**（classmethod 的 cls
+   统一按运行期类值处理；`class_object_for` 会返回 cls 槽值）；
+2. `src/lower/method/method.cpp` 静态类方法调用点（当前第 ~361 行）：把
+   `cd.args.push_back(const_int(cid->second))` 改为 `class_object_for(cls)`（传**类对象指针**），
+   并保留 `pa_class_register_name` 登记（供 cid 形态的旧路径兼容）；
+3. **typecheck**：在解析「类名接收者的类方法调用」时，把该类的 `ClassInfo::value_used` 置 true
+   （参照 `src/typecheck/expr.cpp:112` 的类值用法标记）——否则 `__pyadamas$class$Q` 全局为 0，
+   传指针会得到 0（这正是第 206 轮 `B.who()` 返回 None 的原因）；
+4. `src/lower/call.cpp:910` 的构造动态分支已有（依赖 `class_self_dynamic`），改 1 后自动生效。
+
+## 验证清单（下轮）
+
+- `classmethod_cls.py` 增加 `type(Q.make()).__name__ == "Q"`；
+- 最小复现四态：`A.who/A()`、`B.who/B()`、`cls.v`、`cls.方法()`；
+- module:inherit_import（fresh cache 目录）；
+- 全量套件 + difftest + **全量 ASan**（改 codegen + 新增类对象全局）。
+
+## 风险
+
+入口模块所有 classmethod 构造改走运行期 ctor：会经过 `pa_class_ctor` + CallPtr，需确认
+参数约定（ctor 是函数指针，参数逐个压栈）与异常传播；先跑 classmethod 相关子集。
