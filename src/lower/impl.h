@@ -589,6 +589,8 @@ void emit_rethrow_from_slots(int ts, int msgs);
     VReg dunder_bool(VReg v, TypePtr ty);
     // 把已知类型的值物化成 list（seq_as_list 的核心，供 VReg 复用）。
     VReg value_as_list(VReg x, TypePtr xt, TypePtr& elem_out);
+    // 用户类可迭代对象（有 __iter__ 且返回 Generator）物化成 list；否则 kNoReg。
+    VReg user_iter_to_list(Expr* e, TypePtr xt, TypePtr& elem_out);
     // 容器元素隐式数值提升（list[int] → list[float] / tuple 同理）：
     // 逐元素转换并重新分配。不支持时返回 kNoReg。
     VReg promote_container(VReg v, TypePtr from, TypePtr to);

@@ -4,6 +4,34 @@
 
 namespace pyadamas {
 
+// 0.952：**把用户类可迭代对象物化成 list**（docs/compatibility.md 0.490 缺口）。
+//
+// `for x in obj` 早就支持（stmt_for 走 dunder_call("__iter__")），但 list()/set()/
+// sorted()/sum() 这些构造函数只认内建容器。这里复用同一条迭代器构造：调
+// __iter__ 拿到生成器，用 emit_gen_for_each 逐元素收进新列表；不是可迭代类时
+// 返回 kNoReg（调用点继续走原来的报错/分支）。
+VReg Lowerer::user_iter_to_list(Expr* e, TypePtr xt, TypePtr& elem_out) {
+    elem_out = t_unknown();
+    if (!xt || xt->kind != TyKind::Class || !xt->cls) return kNoReg;
+    const MethodInfo* im = xt->cls->method("__iter__");
+    TypePtr rt = (im && im->call_sig) ? im->call_sig->ret : nullptr;
+    if (!im || im->slot < 0 || !rt || rt->kind != TyKind::Generator) return kNoReg;
+    TypePtr et0 = rt->sub.empty() ? t_unknown() : rt->sub[0];
+    VReg obj = expr(*e);
+    VReg it = dunder_call(obj, xt, "__iter__", {}, rt);
+    if (it == kNoReg) return kNoReg;
+    TypePtr lty = mk_list(et0);
+    VReg out = call_runtime(RtFn::ListNew, lty,
+                            {const_int(0), const_int(list_kind_filled(lty))});
+    push_temp(out);
+    int ok0 = own_kind(et0);
+    emit_gen_for_each(it, rt, [&](VReg ev, TypePtr, int, int) {
+        if (!move_fresh(ev, et0)) retain_elem(ev, ok0);
+        call_void(RtFn::ListAppend, {out, ev, heap_arg(et0)});
+    });
+    elem_out = et0;
+    return out;
+}
 VReg Lowerer::lower_builtin_container(const std::string& name, Call& c) {
     if (name == "list" || name == "tuple") {
         TypePtr ty = tc_.type_of(&c);
@@ -47,30 +75,13 @@ VReg Lowerer::lower_builtin_container(const std::string& name, Call& c) {
             push_temp(l);
             return retype(l, result_ty());
         }
-        // 0.952：用户类可迭代对象（docs/compatibility.md 0.490 记的缺口）。
-        // `for x in obj` 早就支持（stmt_for 走 dunder_call("__iter__")），但
-        // `list(obj)` / `sorted(obj)` 这些构造函数只认内建容器。这里复用同一条
-        // 迭代器构造：调 __iter__ 拿到生成器，用 emit_gen_for_each 逐元素收进新列表。
-        if (xt->kind == TyKind::Class && xt->cls) {
-            const MethodInfo* im = xt->cls->method("__iter__");
-            TypePtr rt = (im && im->call_sig) ? im->call_sig->ret : nullptr;
-            if (im && im->slot >= 0 && rt && rt->kind == TyKind::Generator) {
-                TypePtr et0 = rt->sub.empty() ? t_unknown() : rt->sub[0];
-                VReg obj = expr(*c.args[0]);
-                VReg it = dunder_call(obj, xt, "__iter__", {}, rt);
-                if (it != kNoReg) {
-                    TypePtr lty = mk_list(et0);
-                    VReg out = call_runtime(RtFn::ListNew, lty,
-                                            {const_int(0),
-                                             const_int(list_kind_filled(lty))});
-                    push_temp(out);
-                    int ok0 = own_kind(et0);
-                    emit_gen_for_each(it, rt, [&](VReg ev, TypePtr, int, int) {
-                        if (!move_fresh(ev, et0)) retain_elem(ev, ok0);
-                        call_void(RtFn::ListAppend, {out, ev, heap_arg(et0)});
-                    });
-                    return retype(out, result_ty());
-                }
+        // 0.952：用户类可迭代对象（docs/compatibility.md 0.490 缺口）。
+        {
+            TypePtr uet = t_unknown();
+            if (VReg ul = user_iter_to_list(c.args[0].get(), xt, uet); ul != kNoReg) {
+                // tuple 与 list 同表示（既有路径也是 retype），直接沿用。
+                (void)as_tuple;
+                return retype(ul, result_ty());
             }
         }
         if (xt->kind != TyKind::List && xt->kind != TyKind::Tuple &&
@@ -220,7 +231,13 @@ VReg Lowerer::lower_builtin_container(const std::string& name, Call& c) {
             return const_none();
         }
         TypePtr se = t_unknown();
-        VReg x = seq_as_list(c.args[0].get(), se);
+        VReg x;
+        {
+            TypePtr uet = t_unknown();
+            VReg ul = user_iter_to_list(c.args[0].get(), xt, uet);
+            if (ul != kNoReg) { x = ul; se = uet; }
+            else x = seq_as_list(c.args[0].get(), se);
+        }
         Inst in;
         in.op = IrOp::CallRt;
         in.imm = static_cast<int64_t>(RtFn::SetFromList);

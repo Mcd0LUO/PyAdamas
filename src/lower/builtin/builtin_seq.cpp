@@ -246,7 +246,13 @@ VReg Lowerer::lower_builtin_seq(const std::string& name, Call& c) {
             return const_none();
         }
         TypePtr se = t_unknown();
-        VReg x = seq_as_list(c.args[0].get(), se);
+        VReg x;
+        {
+            TypePtr uet = t_unknown();
+            VReg ul = user_iter_to_list(c.args[0].get(), xt, uet);
+            if (ul != kNoReg) { x = ul; se = uet; }
+            else x = seq_as_list(c.args[0].get(), se);
+        }
         TypePtr ty = tc_.type_of(&c);
         if (!ty || ty->kind != TyKind::List) ty = mk_list(se);
 
@@ -466,7 +472,13 @@ VReg Lowerer::lower_builtin_seq(const std::string& name, Call& c) {
             return const_none();
         }
         TypePtr se = t_unknown();
-        VReg x = seq_as_list(c.args[0].get(), se);
+        VReg x;
+        {
+            TypePtr uet = t_unknown();
+            VReg ul = user_iter_to_list(c.args[0].get(), xt, uet);
+            if (ul != kNoReg) { x = ul; se = uet; }
+            else x = seq_as_list(c.args[0].get(), se);
+        }
         TypePtr ty = tc_.type_of(&c);
         if (!ty || ty->kind != TyKind::List) ty = mk_list(mk_tuple({t_int(), se}));
         Inst in;
