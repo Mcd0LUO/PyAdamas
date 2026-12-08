@@ -927,3 +927,51 @@ Coroutine`，且不是「体只有一条 Constant 语句」（抽象方法桩）
 
 threading/socket/ssl/sqlite3 无模块、无 pip、无 CPython C API、无编辑器扩展。
 
+
+**2026-12-08 第 64 轮：类型名拼错检查的实现 + 误报样本（改动已回退，待收窄）**
+
+## 目标
+
+`def f(a: intt, b: flt) -> intt` 原来编译通过（未知类型名静默当 unknown）。
+
+## 已实现（有效）
+
+在 `typecheck/annotation.cpp` 的 Name 分支末尾：
+- 作用域里有绑定（`lookup(id)`）或全模块声明过该类（新加的 `decl_class_names_` 预扫描）→ 保持 unknown；
+- 否则报 `unknown type '<name>'`。
+
+实测：`intt`/`flt` 正确报错；**前向引用** `def f(a: C)` 写在 `class C` 之前正确放行
+（预扫描递归收集 ClassDef 名字，覆盖 if/while/for/with/try 体内）。
+
+**实现细节（下次直接照抄）**：
+- `TypeChecker` 加 `std::set<std::string> decl_class_names_`（需要 `#include <set>`）；
+- 在 `check` 的 `hoist_import_bindings` 之前调 `collect_class_names(m.body, decl_class_names_)`；
+- 该函数是递归静态函数，放 `namespace pyadamas {` 之后。
+
+## 为什么回退：前端基线掉 16 个文件
+
+全量套件 **698/0 无回归**；但前端基线 default **504 → 488**、old **506 → 489**、imports
+**173 → 170**。
+
+**误报样本（对 /usr/lib/python3.14 全量采样，按出现次数）**：
+
+```
+      3 unknown type 'BaseException'
+      2 unknown type 'bytearray'
+      2 unknown type 'T'          <- TypeVar
+      2 unknown type 'StrPath'    <- 类型别名
+      2 unknown type 'RunTests'   <- stdlib 测试文件里的动态名
+      2 unknown type 'Exception'
+      1 unknown type 'type' / 'time' / 'memoryview' / 'no_such_name' / 'a' / 'WorkerRunTests'
+```
+
+**结论**：绝大多数误报是「**内建异常名 / 内建类型名没进注解解析表**」（Exception、
+BaseException、bytearray、memoryview、type）—— 这些补进 `parse_annotation_impl` 的
+内建名表就能消掉。剩下 `T`（TypeVar）、`StrPath`（别名）由 `lookup` 覆盖；最后
+`RunTests` / `no_such_name` / `a` 来自 stdlib 的**测试文件**（名字是动态构造的），
+这类会和基线口径冲突。
+
+**下轮两条路（二选一）**：
+1. 补内建名表后重测，若基线回到 504/506 就落地（`RunTests` 那几个可能在 `test/` 目录，
+   可考虑对 `test/` 下的文件放宽）；
+2. 或改成**只对「与已知类型名编辑距离 ≤1」的名字报错**（`intt`→`int`），彻底避免与基线冲突。
