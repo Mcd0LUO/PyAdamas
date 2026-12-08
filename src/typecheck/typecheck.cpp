@@ -1,11 +1,10 @@
 // typecheck/typecheck.cpp —— 类型检查驱动：作用域、声明收集、函数签名、注解解析
-#include "driver/build.h"
 #include "typecheck/typecheck.h"
 #include <cstdio>
 
 #include <deque>
 
-#include "ir/module.h"
+#include "model/module_info.h"
 #include "common/pa_format.h"
 #include <optional>
 #include <unordered_set>

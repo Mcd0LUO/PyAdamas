@@ -1,11 +1,10 @@
 // typecheck/call_forms.cpp —— call 按被调表达式形态拆分
-#include "driver/build.h"
 #include "typecheck/typecheck.h"
 #include <cstdio>
 
 #include "common/re_groups.h"
 
-#include "ir/module.h"
+#include "model/module_info.h"
 #include "common/pa_format.h"
 
 namespace pyadamas {

@@ -6,7 +6,7 @@
 // （typing.py 里到处是 Forward 字符串）。深度 8 的兜底在 impl 里。
 #include "typecheck/typecheck.h"
 
-#include "ir/module.h"
+#include "model/module_info.h"
 #include "syntax/lexer.h"
 #include "syntax/parser.h"
 

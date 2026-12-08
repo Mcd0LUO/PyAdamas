@@ -2,7 +2,7 @@
 #include "typecheck/typecheck.h"
 #include <cstdio>
 
-#include "ir/module.h"
+#include "model/module_info.h"
 
 #include "cimport/native_sigs.h"
 #include "common/pa_format.h"

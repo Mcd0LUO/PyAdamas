@@ -1,7 +1,7 @@
 // typecheck/expr.cpp —— 表达式类型检查：运算、容器、推导式、迭代
 #include "typecheck/typecheck.h"
 
-#include "ir/module.h"
+#include "model/module_info.h"
 #include "common/pa_format.h"
 #include <cstdio>
 #include <cctype>

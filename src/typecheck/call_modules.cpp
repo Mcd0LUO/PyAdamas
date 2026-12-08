@@ -1,7 +1,7 @@
 // typecheck/call_modules.cpp —— 标准库模块调用的类型规则
 #include "typecheck/typecheck.h"
 
-#include "ir/module.h"
+#include "model/module_info.h"
 #include "common/pa_format.h"
 #include <optional>
 #include <unordered_map>

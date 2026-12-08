@@ -3,10 +3,9 @@
 // 文件规模硬限制 1200 行：P4 语言缺口给 typecheck/expr.cpp 加了异常类当值
 // 的类型分支后超限，把最大的 Attribute case 按职责拆到这里。逻辑逐字搬移，
 // 不改语义（门控关时 asm 逐字节不变的闸门要求）。
-#include "driver/build.h"
 #include "typecheck/typecheck.h"
 
-#include "ir/module.h"
+#include "model/module_info.h"
 #include "common/pa_format.h"
 #include <cstdio>
 

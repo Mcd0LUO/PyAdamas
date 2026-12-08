@@ -2,7 +2,7 @@
 //
 // 只放数据：模块名 → 全局名 → 类型。多模块构建时由 program_module
 // 调用，类型检查直接复用同一份签名。
-#include "driver/build.h"
+#include "typecheck/builtin_sigs.h"
 
 #include "cimport/native_sigs.h"  // 声明式原生模块签名（P0）
 #include "common/pa_format.h"

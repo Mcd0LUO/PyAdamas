@@ -2,7 +2,7 @@
 #include "typecheck/typecheck.h"
 #include "typecheck/contract.h"
 
-#include "ir/module.h"
+#include "model/module_info.h"
 #include "common/pa_format.h"
 #include <algorithm>
 #include <ranges>
