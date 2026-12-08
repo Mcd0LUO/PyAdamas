@@ -1380,6 +1380,34 @@ PyAdamasStr* pa_str_capwords(PyAdamasStr* s) {
    「输出串的 pub」。大小写/字符类别仍只认 ASCII（已知差异，见
    compatibility.md）。 */
 
+
+/* 0.952：非 ASCII 码点按「常见文字区块」判字母 —— 不是完整 Unicode 表，
+   但覆盖中文/日文/韩文/希腊/西里尔/拉丁扩展等常用文字区，让
+   `"中".isalpha()` 与 CPython 一致；emoji / 标点仍判 False。 */
+static int cp_is_letter(uint32_t cp) {
+    if (cp < 0x80) return sm_is_alpha((char)cp);
+    if (cp == 0xAA || cp == 0xB5 || cp == 0xBA) return 1;
+    if (cp >= 0xC0 && cp <= 0xD6) return 1;
+    if (cp >= 0xD8 && cp <= 0xF6) return 1;
+    if (cp >= 0xF8 && cp <= 0x2FF) return 1;
+    if (cp >= 0x370 && cp <= 0x3FF) return 1;   /* 希腊 */
+    if (cp >= 0x400 && cp <= 0x52F) return 1;   /* 西里尔 */
+    if (cp >= 0x531 && cp <= 0x58F) return 1;   /* 亚美尼亚 */
+    if (cp >= 0x5D0 && cp <= 0x5EA) return 1;   /* 希伯来 */
+    if (cp >= 0x620 && cp <= 0x64A) return 1;   /* 阿拉伯 */
+    if (cp >= 0x900 && cp <= 0x97F) return 1;   /* 天城文 */
+    if (cp >= 0xE00 && cp <= 0xE7F) return 1;   /* 泰文 */
+    if (cp >= 0x1E00 && cp <= 0x1FFF) return 1; /* 拉丁扩展附加 */
+    if (cp >= 0x3040 && cp <= 0x30FF) return 1; /* 平假名/片假名 */
+    if (cp >= 0x3400 && cp <= 0x4DBF) return 1; /* CJK 扩展 A */
+    if (cp >= 0x4E00 && cp <= 0x9FFF) return 1; /* CJK 基本区 */
+    if (cp >= 0xAC00 && cp <= 0xD7A3) return 1; /* 韩文音节 */
+    if (cp >= 0xF900 && cp <= 0xFAFF) return 1; /* CJK 兼容 */
+    if (cp >= 0xFF21 && cp <= 0xFF3A) return 1; /* 全角大写 */
+    if (cp >= 0xFF41 && cp <= 0xFF5A) return 1; /* 全角小写 */
+    if (cp >= 0x20000 && cp <= 0x2FA1F) return 1; /* CJK 扩展 B+ */
+    return 0;
+}
 int64_t pa_str_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_t a2) {
     switch (op) {
         case 0:   /* upper */
@@ -1771,10 +1799,12 @@ int64_t pa_str_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_
                 /* 非 ASCII 码点按「非字母/非数字/非空白」处理（已知差异，
                    见 compatibility.md）；对 isupper/islower 它不影响 cased。 */
                 char c = cp < 0x80 ? (char)cp : (char)1;
+                // 0.952：非 ASCII 走 Unicode 字母区块表（isalpha/isalnum 用）。
+                const int uni_alpha = cp_is_letter(cp);
                 int ok = 0;
                 switch (op) {
                     case 23: ok = sm_is_digit(c); break;
-                    case 24: ok = sm_is_alpha(c); break;
+                    case 24: ok = cp < 0x80 ? sm_is_alpha(c) : uni_alpha; break;
                     case 25: ok = sm_is_space(c); break;
                     case 26:
                         if (sm_is_alpha(c)) {
@@ -1792,7 +1822,7 @@ int64_t pa_str_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_
                             ok = 1;
                         }
                         break;
-                    default: ok = sm_is_alnum(c); break;
+                    default: ok = cp < 0x80 ? sm_is_alnum(c) : uni_alpha; break;
                 }
                 if (!ok) return 0;
                 off += n;
