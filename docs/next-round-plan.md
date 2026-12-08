@@ -2782,3 +2782,28 @@ bool/None 都能正确输出）；不可描述时才回退动态路径。
    这是本会话第 2 次因只看数量而漏掉失败（第 90 轮同类）；
 2. 动态序列化会丢失静态类型信息（bool/None），**能静态描述的类型必须走静态路径**，
    动态只作为异构容器（元素真的未知）的兜底。
+
+**2026-12-08 第 184 轮：全量 ASan 复跑通过（确认第 183 轮修复有效）**
+
+```
+PYADAMAS_TEST_ASAN=1 PYADAMAS_TEST_JOBS=8 bash tests/run_tests.sh build/gfix build/lead/pyadamas
+→ rc=0
+→ 736/736 用例 ran ok
+→ 无 MISSED / WRONG / OUTPUT DIFF / FAILED / AddressSanitizer 任何标记
+```
+
+## 结论
+
+第 182 轮的 `exit=1` 被**完全解释并修复**：真因是 `json.dumps((1, "x", False))` 走动态路径
+把 bool 输出成 0（53_json OUTPUT DIFF），第 183 轮给 `json_descible` 补 Tuple 分支后恢复。
+ASan 证据链现在是干净的：rc=0 + 736/0 + 无 sanitizer 报告。
+
+## json 混合类型功能最终状态
+
+| 项 | 结果 |
+|---|---|
+| 异构 dict/list 序列化 | ✅ 与 CPython 逐字节一致 |
+| 异构 tuple | ✅ 走静态描述符（bool/None 保真）|
+| 全量套件 | 736 / 0 |
+| 全量 difftest | 673 / 0 |
+| 全量 ASan | 736 / 0，rc=0 |
