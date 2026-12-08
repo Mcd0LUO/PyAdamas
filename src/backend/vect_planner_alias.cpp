@@ -1,5 +1,5 @@
 #include <charconv>
-#include "opt/vect_planner.h"
+#include "backend/vect_planner.h"
 #include "backend/impl.h"
 #include <algorithm>
 #include <string>
@@ -21,7 +21,7 @@ bool VectPlanner::plan_aliases(Loop& L) {
     }
     for (auto& [lv, accs] : L.by_list) L.lists.push_back(lv);
     // ── 别名 / 跨 lane 依赖分析（阶段 B5 阶段 4）：实现在
-    // opt/vect_planner.cpp 的 Loop::vect_alias_plan（按 (list, coef) 分组
+    // backend/vect_planner.cpp 的 Loop::vect_alias_plan（按 (list, coef) 分组
     // 证明跨 lane 无依赖：同组偏移差判定 + 异组运行期区间不相交守卫）。
     if (!L.vect_alias_plan()) return false;
 

@@ -1,10 +1,10 @@
-// opt/vect_rules_test.cpp —— opt/vect_rules.h / common/intmath.h 的编译期真值表。
+// backend/vect_rules_test.cpp —— backend/vect_rules.h / common/intmath.h 的编译期真值表。
 //
 // 这个翻译单元不产生任何代码，只靠 static_assert 在**每次构建**时验证判据。
 // 改动任何一条规则，这里都会立刻报错或者需要同步补真值 —— 这正是 0.391 那类
 // 故障（规则藏在 lambda 里、没人知道它的存在）的解药。
 #include "common/intmath.h"
-#include "opt/vect_rules.h"
+#include "backend/vect_rules.h"
 
 namespace {
 using pyadamas::is_pow2;

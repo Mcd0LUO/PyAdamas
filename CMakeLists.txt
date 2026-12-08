@@ -208,14 +208,14 @@ src/opt/intloop.cpp
   src/backend/vect_avx512.cpp
   src/backend/vect_gates.cpp
   src/backend/vect_jvec.cpp
-  src/opt/vect_planner.cpp
-            src/opt/vect_planner_pred.cpp
-  src/opt/vect_planner_loop.cpp
-  src/opt/vect_planner_alias.cpp
+  src/backend/vect_planner.cpp
+            src/backend/vect_planner_pred.cpp
+  src/backend/vect_planner_loop.cpp
+  src/backend/vect_planner_alias.cpp
   src/backend/masked.cpp
-  src/opt/vect_planner_stride.cpp
-  src/opt/vect_planner_intfast.cpp
-  src/opt/vect_rules_test.cpp
+  src/backend/vect_planner_stride.cpp
+  src/backend/vect_planner_intfast.cpp
+  src/backend/vect_rules_test.cpp
   src/backend/call_rt.cpp
             src/backend/call_rt_helpers.cpp
   src/backend/call_rc.cpp

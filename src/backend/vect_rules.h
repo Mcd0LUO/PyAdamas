@@ -1,10 +1,10 @@
-// opt/vect_rules.h —— 向量化判据的唯一出处
+// backend/vect_rules.h —— 向量化判据的唯一出处
 //
 // 这些判据以前是 try_vect_loop 里的匿名 lambda（int_ok / float_ok），没有名字、
 // 没有注释、没有测试 —— 0.391 的故障就出在这里：归纳变量 VK::J 曾经不在
 // int_ok 里，于是「j 参与算术」的循环整段判 Fail，而没有任何地方记录过这条规则。
 //
-// 现在它们是具名、带文档、带编译期测试（opt/vect_rules_test.cpp）的纯函数。
+// 现在它们是具名、带文档、带编译期测试（backend/vect_rules_test.cpp）的纯函数。
 // 新增一条规则时：先在这里加判据 + 注释（为什么），再在测试文件里补齐真值表。
 #pragma once
 

@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <cstdio>
 
-#include "opt/opt.h"
 #include "common/pa_format.h"
 #include <unordered_map>
 #include <map>

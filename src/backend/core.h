@@ -104,6 +104,12 @@
             emit_.out.push(e.item);
     }
 
+    // ── 同模块协作面（P0-3）：发射原语 + 向量化成员 ────────────────
+    // 向量化器（backend/vect_planner*）是同模块的后端 pass：它要发指令、读
+    // 槽/vreg 操作数、跑向量化判据。这些成员原先靠 friend 穿透 AsmGen，现在
+    // 显式放进公开段（只改可见性，行为不变）。
+    // emit.h / vect_gates.h / vect.h 是类体片段，跟随这一段一起展开。
+public:
     // 列 0 的标签（函数标签、数据段符号）。
     void label(const std::string& s) override { emit_.out.push_label(s, false); }
     // 直接塞一条已构造好的结构化指令。
@@ -128,6 +134,7 @@
     // 逐位相同），见 docs/simd-vectorization-design.md 与 CHANGELOG 0.480。
 #include "backend/vect_gates.h"
 #include "backend/vect.h"
+private:
     // ── 目标相关的汇编指示符 ────────────────────────────────────
     // ELF/GNU as 的 .cfi_*、.type、.size、.note.GNU-stack 在 COFF 目标上
     // 要么非法要么被忽略，所以按 TargetABI::gnu_cfi 关掉。关掉后 Windows
@@ -194,6 +201,8 @@
     // 数字后缀标签（.Lvt3 / .Ldtor2 这类）：to_chars 直拼。
     static std::string num_label(const char* prefix, int64_t n);
 
+    // 向量化器用标签工厂（原 friend 访问）。
+public:
     // 标签工厂：to_chars 直拼，免 std::format（RC 序列每条 2-3 个标签，
     // 是 vformat 热点的大头）。
     std::string fresh_label(const char* tag) override {
@@ -206,6 +215,7 @@
         return s;
     }
 
+private:
     static std::string func_label(int i) {
         std::string s = ".Lf";
         char buf[24];
@@ -219,7 +229,10 @@
     // 统一调用约定的 shim 入口标签（见 ir/types.h 的 closure_needs_shim）。
     static std::string shim_label(int i);
 
+    // 向量化器读块标签（原 friend 访问）。
+public:
     std::string block_label(int bi) const { return block_labels_[static_cast<size_t>(bi)]; }
+private:
 
     // 槽位一律相对 rsp：帧的布局是
     //   [出参区 frame_.out_bytes][槽位区 slot0…][帧记录][push 的 callee-saved][返回地址]
@@ -280,6 +293,8 @@
     const std::string& smem(int slot) const { return smem_mop(slot).text; }
     const std::string& gen_smem(int slot) const { return gen_smem_mop(slot).text; }
 
+    // 向量化器读槽/vreg 操作数（原 friend 访问 SlotQuery/EmitSink 的 override）。
+public:
     // 变量的现在位置：寄存器（提升过）或栈槽。结构化版本。
     const MOperand& slot_mop(int slot) const override {
         if (gen_) return gen_smem_mop(slot);
@@ -303,6 +318,7 @@
     }
     const std::string& src_op(VReg r) const { return src_mop(r).text; }
 
+private:
     // 把 src 搬进 dst 操作数。两个都是内存时 x86 没有 mem-to-mem，
     // 中间过一下 rax。
     static bool is_mem_operand(const std::string& s);
@@ -331,7 +347,10 @@
     // 于是和 s[i] 的结果是同一个指针（见 gen_inst 的 ConstStr 分支）。
     int char_tab_literal(int idx) const;
 
+public:
+    // 向量化器查 vreg 类型（原 friend 访问 ValueQuery 的 override）。
     TypePtr ty_of(VReg r) const override;
+private:
 
     bool is_fp(VReg r) const { return ir_is_float(ty_of(r)); }
     // ── 函数 ────────────────────────────────────────────────────
