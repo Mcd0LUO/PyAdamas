@@ -1899,6 +1899,8 @@ double pa_math_degrees(double x);
 double pa_math_radians(double x);
 int64_t pa_math_trunc(double x);
 int64_t pa_float_is_integer(double x);
+int64_t pa_int_as_integer_ratio(int64_t v);
+int64_t pa_float_as_integer_ratio(double x);
 PyAdamasStr* pa_float_hex(double x);
 PyAdamasStr* pa_int_to_bytes(int64_t v, int64_t n, int64_t little);
 double pa_math_copysign(double x, double y);

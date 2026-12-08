@@ -753,5 +753,7 @@ enum class RtFn : uint16_t {
     FloatIsInteger,        // (f64) -> bool  float.is_integer()
     FloatHex,              // (f64) -> str*  float.hex()
     IntToBytes,            // (i64 v, i64 n, i64 little) -> str*  int.to_bytes()
+    IntAsRatio,            // (i64) -> tuple*  int.as_integer_ratio()
+    FloatAsRatio,          // (f64) -> tuple*  float.as_integer_ratio()
 };
 #include "ir/rtfn_names.h"

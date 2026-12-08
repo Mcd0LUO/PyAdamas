@@ -56,6 +56,42 @@ double pa_math_hypot(double x, double y) { return hypot(x, y); }
 double pa_math_degrees(double x) { return x * (180.0 / M_PI); }
 double pa_math_radians(double x) { return x * (M_PI / 180.0); }
 /* 0.952：float.is_integer()。trunc 返回 int64，超大浮点会溢出，这里直接比。 */
+/* 0.952：int/float.as_integer_ratio()。float 版用 frexp 精确分解（53 位有效位），
+   再按 gcd 约分；超出 i64 表示范围时明确 OverflowError（CPython 返回 big，
+   本实现暂不做 big 元组）。 */
+static int64_t ratio_gcd(int64_t a, int64_t b) {
+    if (a < 0) a = -a;
+    if (b < 0) b = -b;
+    while (b) { int64_t t = a % b; a = b; b = t; }
+    return a;
+}
+
+int64_t pa_int_as_integer_ratio(int64_t v) {
+    return (int64_t)pa_tuple_new_filled(2, 0, v, 1, 0, 0);
+}
+
+int64_t pa_float_as_integer_ratio(double x) {
+    if (!isfinite(x)) pa_raise_c("ValueError", "cannot convert Infinity/NaN to integer ratio");
+    if (x == 0.0) return (int64_t)pa_tuple_new_filled(2, 0, 0, 1, 0, 0);
+    int e = 0;
+    double m = frexp(x, &e);            /* |x| = m * 2^e, 0.5 <= |m| < 1 */
+    int64_t num = (int64_t)ldexp(m, 53); /* 精确的 53 位有效整数（带符号） */
+    int64_t den = 1;
+    int64_t shift = 53 - (int64_t)e;
+    if (shift > 0) {
+        if (shift >= 62) pa_raise_c("OverflowError", "as_integer_ratio: denominator out of range");
+        den = (int64_t)1 << shift;
+    } else if (shift < 0) {
+        if (-shift >= 62) pa_raise_c("OverflowError", "as_integer_ratio: numerator out of range");
+        num <<= -shift;
+    }
+    int64_t g = ratio_gcd(num, den);
+    num /= g;
+    den /= g;
+    if (den < 0) { num = -num; den = -den; }
+    return (int64_t)pa_tuple_new_filled(2, 0, num, den, 0, 0);
+}
+
 int64_t pa_float_is_integer(double x) {
     return (isfinite(x) && x == trunc(x)) ? 1 : 0;
 }

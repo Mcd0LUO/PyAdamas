@@ -598,6 +598,27 @@ VReg Lowerer::lower_method_call(Attribute& at, Call& c) {
         }
         return call_runtime(RtFn::FloatIsInteger, t_bool(), {recv});
     }
+    if (recv_ty && at.attr == "conjugate") {
+        if (!c.args.empty()) {
+            err(c.line, c.col, "conjugate() takes no arguments");
+            return const_none();
+        }
+        return recv;
+    }
+    if (recv_ty && recv_ty->kind == TyKind::Float && at.attr == "as_integer_ratio") {
+        if (!c.args.empty()) {
+            err(c.line, c.col, "as_integer_ratio() takes no arguments");
+            return const_none();
+        }
+        return call_runtime(RtFn::FloatAsRatio, mk_tuple({t_int(), t_int()}), {recv});
+    }
+    if (recv_ty && is_int_like(recv_ty) && at.attr == "as_integer_ratio") {
+        if (!c.args.empty()) {
+            err(c.line, c.col, "as_integer_ratio() takes no arguments");
+            return const_none();
+        }
+        return call_runtime(RtFn::IntAsRatio, mk_tuple({t_int(), t_int()}), {recv});
+    }
     if (recv_ty && recv_ty->kind == TyKind::Float && at.attr == "hex") {
         if (!c.args.empty()) {
             err(c.line, c.col, "hex() takes no arguments");

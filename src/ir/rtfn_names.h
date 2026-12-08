@@ -763,6 +763,8 @@ inline const char* rt_name(RtFn f) {
         case RtFn::FloatIsInteger: return "pa_float_is_integer";
         case RtFn::FloatHex: return "pa_float_hex";
         case RtFn::IntToBytes: return "pa_int_to_bytes";
+        case RtFn::IntAsRatio: return "pa_int_as_integer_ratio";
+        case RtFn::FloatAsRatio: return "pa_float_as_integer_ratio";
     }
     return "?";
 }
