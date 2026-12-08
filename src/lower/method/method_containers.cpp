@@ -256,7 +256,10 @@ VReg Lowerer::lower_method_set(Attribute& at, Call& c, VReg recv, TypePtr recv_t
             return const_none();
         }
         VReg v = call_runtime(RtFn::DictPopLast, et, {recv});
-        if (ir_is_heap(et)) push_temp(v);
+        // 0.952（修内存泄漏，同 deque pop/popleft）：返回值是转移引用，未标注 set
+        // 的元素类型是 unknown（`ir_is_heap(unknown)==false`），原来从不登记释放。
+        if (et && et->kind == TyKind::Unknown) push_temp_unknown(v);
+        else if (ir_is_heap(et)) push_temp(v);
         return v;
     }
     if (at.attr == "clear") {
