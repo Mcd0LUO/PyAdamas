@@ -119,7 +119,18 @@ TypePtr TypeChecker::parse_annotation_impl(Expr* e, int line, int depth) {
             if (auto* sym = lookup(id);
                 sym && sym->ty && sym->ty->kind == TyKind::Class)
                 return sym->ty;
-            // 前向引用或自造类型：不阻断检查
+            // 前向引用 / 类型别名 / TypeVar：作用域里绑过这个名字就放过。
+            if (lookup(id) || decl_class_names_.count(id)) return t_unknown();
+            // 0.952：内建异常类名与几个有运行期实现但没单独 TyKind 的内建名，
+            // 注解里出现是合法的（实测 stdlib 里 BaseException / Exception /
+            // bytearray / memoryview / type 都出现过），不要当拼错。
+            if (is_exception_name(id)) return mk_exception(id);
+            if (id == "bytearray") return t_bytes();
+            if (id == "memoryview" || id == "type" || id == "time")
+                return t_unknown();
+            // 0.952（静默错值）：既不是内建类型、不是已知类/结构体、作用域里
+            // 也没有这个绑定 —— 拼错的类型名。原来静默当 unknown 放行。
+            err(n->line, n->col, pa_format("unknown type '{}'", id));
             return t_unknown();
         }
         if (auto* c = dynamic_cast<Constant*>(e)) {

@@ -14,6 +14,47 @@
 #include <cstdlib>
 
 namespace pyadamas {
+// 0.952：**预收集全模块的类名**。注解里的前向引用（`def f(a: C)` 写在 `class C`
+// 之前）在 `classes_` 里还没有，`unknown type` 检查会误杀。先把类名扫进一个集合，
+// 供 `parse_annotation_impl` 判断「这个名字到底有没有声明过」。
+static void collect_class_names(const std::vector<StmtPtr>& body, std::set<std::string>& out) {
+    for (auto& sp : body) {
+        if (!sp) continue;
+        switch (sp->kind) {
+            case StmtKind::ClassDef:
+                out.insert(static_cast<ClassDef&>(*sp).name);
+                break;
+            case StmtKind::FunctionDef:
+                collect_class_names(static_cast<FunctionDef&>(*sp).body, out);
+                break;
+            case StmtKind::If: {
+                auto& i = static_cast<If&>(*sp);
+                for (auto& br : i.branches) collect_class_names(br.body, out);
+                collect_class_names(i.orelse, out);
+                break;
+            }
+            case StmtKind::While:
+                collect_class_names(static_cast<While&>(*sp).body, out);
+                break;
+            case StmtKind::For:
+                collect_class_names(static_cast<For&>(*sp).body, out);
+                break;
+            case StmtKind::With:
+                collect_class_names(static_cast<With&>(*sp).body, out);
+                break;
+            case StmtKind::Try: {
+                auto& t = static_cast<Try&>(*sp);
+                collect_class_names(t.body, out);
+                for (auto& h : t.handlers) collect_class_names(h.body, out);
+                collect_class_names(t.orelse, out);
+                collect_class_names(t.finalbody, out);
+                break;
+            }
+            default: break;
+        }
+    }
+}
+
 
 // 所有权契约的运行时校验：TypeChecker 析构后，它拥有的 ClassInfo/
 // StructInfo 全部标死。Type::cls / Type::st 是裸指针，若在此时被访问，
@@ -39,6 +80,7 @@ void TypeChecker::check_once(Module& m) {
         // 成 unknown，一路带到降级层报「attribute access is only supported
         // as a method call」。先把顶层导入的绑定登记进模块作用域，签名构建
         // 期就能看到这些类。正式 stmt_import 稍后照常执行（重复登记幂等）。
+        collect_class_names(m.body, decl_class_names_);
         hoist_import_bindings(m.body);
         collect_toplevel(m.body);
         hoist_module_bindings(m.body);

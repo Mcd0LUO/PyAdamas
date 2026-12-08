@@ -14,6 +14,7 @@
 #include <optional>
 #include <utility>
 #include <memory>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -200,6 +201,8 @@ private:
     ModuleLookup module_lookup_;
     bool lenient_imports_ = false;
     bool strict_module_names_ = false;
+    // 0.952：全模块声明过的类名（含前向引用），供注解里的 unknown 类型检查用。
+    std::set<std::string> decl_class_names_;
     bool lang_gaps_ = false;
     std::vector<std::string> cinclude_dirs_;
     // cimport 绑定名 → 声明；extern_by_fn_ 把类型系统里的 FuncInfo 指回
