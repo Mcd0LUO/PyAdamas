@@ -147,3 +147,26 @@ class ref:
    `unknown`，让 `None if v == 0 else v` 走 unknown 语义（PA 已支持 unknown 值比较与返回）。
 
 实施后三态测试：`r() is not None` → `del obj; r() is None`；多重 ref；ref 先死。
+
+**2026-12-08 第 135 轮：weakref 释放钩子的性能开销 A/B（结论：噪声内）**
+
+对比加钩子之前的提交 `e7be2a0b`（realistic 6 例，交替测量中位数）：
+
+| 用例 | 5 轮 | 11 轮 |
+|---|---|---|
+| dict_wordfreq | +2.8% | +3.2% |
+| obj_dispatch | -0.6% | -0.5% |
+| queue_sim | -0.4% | -9.6% |
+| rec_memo | -0.7% | +2.3% |
+| sort_struct | +2.3% | -2.8% |
+| str_build | -0.0% | +0.5% |
+| **总计** | **+0.7%** | **-1.3%** |
+
+5 轮 +0.7%、11 轮 -1.3%，符号相反且幅度在共享机噪声内 → **钩子分支无可测开销**
+（`__builtin_expect(pa_weak_hook != NULL, 0)` 只多一条可预测判空）。
+
+## 第 133–135 轮交付
+
+- `weakref.ref` 可用（`b758e3cd`），三态 + 多重 ref 与 CPython 一致；
+- quick 闸门全绿（`0db1b08a` 记录）；
+- 性能 A/B 无回退（本轮）。
