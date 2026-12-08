@@ -32,7 +32,7 @@ def machine() -> str:
 
 def release() -> str:
     """内核版本：读 PYADAMAS_OS_RELEASE，缺失返回空串。"""
-    return os.getenv("PYADAMAS_OS_RELEASE")
+    return os.getenv("PYADAMAS_OS_RELEASE", "")
 
 
 def python_version() -> str:

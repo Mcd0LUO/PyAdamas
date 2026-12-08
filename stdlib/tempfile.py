@@ -48,7 +48,7 @@ def gettempdir() -> str:
     candidates: list[str] = []
     for name in ["TMPDIR", "TEMP", "TMP"]:
         v = os.getenv(name)
-        if len(v) > 0:
+        if v is not None and len(v) > 0:
             candidates.append(v)
     candidates.append("/tmp")
     candidates.append("/var/tmp")

@@ -135,7 +135,9 @@ PyAdamasList* pa_os_listdir(PyAdamasStr* path) {
 
 PyAdamasStr* pa_os_getenv(PyAdamasStr* name, PyAdamasStr* def) {
     const char* v = getenv(name->data);
-    if (!v) return str_new(def->data, def->len);
+    // 0.952：没给 default 时返回 NULL（None）。堆类型的 None 就是 NULL 指针，
+    // 与空串（非 NULL）可区分 —— 这是 None/0 分家在堆类型上的那一半。
+    if (!v) return def ? str_new(def->data, def->len) : NULL;
     return str_new(v, (int64_t)strlen(v));
 }
 

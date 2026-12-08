@@ -284,7 +284,7 @@ def which(cmd: str, mode: int = 1, path: object = None) -> object:
         return None
     p: str = ""
     if path is None:
-        p = os.getenv("PATH")
+        p = os.getenv("PATH", "")
     else:
         p = path
     if len(p) == 0:

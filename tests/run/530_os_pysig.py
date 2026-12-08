@@ -11,7 +11,8 @@ print("getcwd", isinstance(os.getcwd(), str))
 print("getpid", os.getpid() > 0)
 print("cpu_count", os.cpu_count() > 0)
 print("getenv", os.getenv("PATH") != "")
-print("getenv_default", repr(os.getenv("__SB5_NO_SUCH_VAR__", "")))
+print("getenv_missing_is_none", os.getenv("__SB5_NO_SUCH_VAR__") is None)
+print("getenv_default_empty", os.getenv("__SB5_NO_SUCH_VAR__", "") == "")
 
 # 文件系统操作（用临时目录，对拍文件存在性而非路径字符串）
 d = "/tmp/sb5_os_pysig_528test"
@@ -45,7 +46,8 @@ print("from_import", getpid() == os.getpid(), F_OK == os.F_OK)
 # getpid True
 # cpu_count True
 # getenv True
-# getenv_default ''
+# getenv_missing_is_none True
+# getenv_default_empty True
 # mkdir True
 # makedirs True
 # listdir ['a', 't.txt']

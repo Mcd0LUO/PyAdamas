@@ -41,8 +41,9 @@ def remove(path: str) -> None: pass
 def unlink(path: str) -> None: pass
 def chdir(path: str) -> None: pass
 def listdir(path: str) -> list[str]: pass
-# getenv(name, default="")：CPython 缺失返回 None，PA 用空串默认值。
-def getenv(name: str, default: str = "") -> str: pass
+# getenv(name, default=None)：与 CPython 一致，缺失且没给默认值时返回 None。
+# （0.952：堆类型的 None 用 NULL 指针表示，与空串可区分，不再用空串顶替。）
+def getenv(name: str, default: str | None = None) -> str | None: pass
 
 # 双参函数。
 def rename(src: str, dst: str) -> None: pass

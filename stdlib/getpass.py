@@ -15,13 +15,13 @@ import os
 
 def getuser() -> str:
     """返回当前用户名：USER > LOGNAME > USERNAME > "unknown"。"""
-    u = os.getenv("USER")
+    u = os.getenv("USER", "")
     if u != "":
         return u
-    u = os.getenv("LOGNAME")
+    u = os.getenv("LOGNAME", "")
     if u != "":
         return u
-    u = os.getenv("USERNAME")
+    u = os.getenv("USERNAME", "")
     if u != "":
         return u
     return "unknown"
