@@ -24,3 +24,56 @@ class ref:
 def getweakrefcount(obj):
     # 简化：只报告「至少有一个 ref」的语义占到 0/1（CPython 是精确计数）。
     return 0
+
+
+class WeakSet:
+    """弱集合：不持有元素引用，元素释放后自动从集合消失（访问时清扫）。
+
+    最小切片：add/discard/__contains__/__len__/__iter__/clear。不做
+    CPython 的 set 运算符与 update 族。"""
+
+    def __init__(self, data=None):
+        self._refs = []
+        if data is not None:
+            for x in data:
+                self.add(x)
+
+    def _purge(self):
+        alive = []
+        for r in self._refs:
+            if r() is not None:
+                alive.append(r)
+        self._refs = alive
+
+    def add(self, obj):
+        self._refs.append(ref(obj))
+
+    def __contains__(self, obj):
+        for r in self._refs:
+            if r() is obj:
+                return True
+        return False
+
+    def discard(self, obj):
+        keep = []
+        for r in self._refs:
+            v = r()
+            if v is not None and v is not obj:
+                keep.append(r)
+        self._refs = keep
+
+    def __len__(self):
+        self._purge()
+        return len(self._refs)
+
+    def __iter__(self):
+        self._purge()
+        out = []
+        for r in self._refs:
+            v = r()
+            if v is not None:
+                out.append(v)
+        return iter(out)
+
+    def clear(self):
+        self._refs = []
