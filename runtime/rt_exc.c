@@ -893,6 +893,50 @@ void pa_raise_c(const char* type, const char* msg) {
     pa_trace_capture(pending_exc, PA_CAP_NEW);
     exc_longjmp();
 }
+/* ── 递归栈守卫（0.952）────────────────────────────────────────
+ * 深递归原来直接 SIGSEGV（`r(1000000)` → rc=139）。函数序言里把 %rsp 与
+ * pa_stack_floor 比较，越界就抛 RecursionError —— 与 CPython 对齐。
+ *
+ * 用栈指针而不是深度计数：开销只是一条 cmp + 一条 jae，而且大帧函数
+ *（局部变量多）也能被正确拦住。栈上限从 RLIMIT_STACK 取，留 256KB 余量给
+ * 守卫函数自己与异常展开用。
+ *
+ * Windows（win64 目标）上 `_WIN32` 分支不初始化 pa_stack_floor，保持 0，
+ * 序言里的 `cmpq pa_stack_floor(%rip), %rsp` 恒为「不越界」，行为不变。
+ */
+void* pa_stack_floor = 0;
+// 主栈的真实范围：守卫只在「当前栈指针确实落在主栈里」时抛异常。
+// vthread（绿线程）跑在 mmap 出来的独立栈上，地址与主栈无关；它们有自己的
+// 越界检查（rt_vthread.c 校验 ctx.sp 是否在 swap_bottom..bottom+size 内），
+// 这里放行以免把正常的 vthread 运行误判成递归过深。
+static uintptr_t pa_main_stack_base = 0;
+static uintptr_t pa_main_stack_size = 0;
+
+#if !defined(_WIN32)
+#include <sys/resource.h>
+static void __attribute__((constructor)) pa_stack_guard_ctor(void) {
+    const uintptr_t here = (uintptr_t)__builtin_frame_address(0);
+    size_t size = (size_t)8 << 20;
+    struct rlimit rl;
+    if (getrlimit(RLIMIT_STACK, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY && rl.rlim_cur > 0 &&
+        rl.rlim_cur <= ((size_t)1 << 34))
+        size = (size_t)rl.rlim_cur;
+    const size_t margin = (size_t)256 << 10;
+    if (size <= margin * 4) return;
+    pa_main_stack_base = here;
+    pa_main_stack_size = size;
+    pa_stack_floor = (void*)(here - size + margin);
+}
+#endif
+void pa_recursion_guard(void) {
+    const uintptr_t sp = (uintptr_t)__builtin_frame_address(0);
+    // 不在主栈范围内（vthread 的独立栈等）→ 不做判断。
+    if (pa_main_stack_base == 0 || sp > pa_main_stack_base ||
+        pa_main_stack_base - sp > pa_main_stack_size)
+        return;
+    pa_raise_c("RecursionError", "maximum recursion depth exceeded");
+}
+
 
 
 /* ── 异常值对象 ───────────────────────────────────────────────── */

@@ -528,6 +528,15 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
                 mark(term.target2);
             }
         }
+        // 0.952：**递归栈守卫**。深递归原来直接 SIGSEGV；序言里比较 %rsp 与
+        // 运行期的 pa_stack_floor（RLIMIT_STACK - 256KB），越界抛 RecursionError。
+        // 数字标号 1f 是 gas 的局部标号，可在同一函数里重复使用。
+        if (!f.blocks.empty()) {
+            line("cmpq pa_stack_floor(%rip), %rsp");
+            line("jae 1f");
+            line("call pa_recursion_guard");
+            line("1:");
+        }
         for (size_t bi = 0; bi < f.blocks.size(); ++bi) {
             cur_block_ = static_cast<int>(bi);
             // 32 字节（DSB uop 缓存的窗口粒度）：16 字节对齐只稳定取指，
