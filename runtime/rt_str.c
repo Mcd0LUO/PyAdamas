@@ -2015,6 +2015,47 @@ int64_t pa_str_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_
             PA_PIN_RELEASE(out);
             return (int64_t)out;
         }
+        case 41: { /* rsplit(None, maxsplit)：从右往左按空白切，剩余整段保留（只剥尾部空白） */
+            int64_t maxsplit = a0;
+            PyAdamasList* out = pa_list_new(8, 1);
+            PA_PIN_SCOPE(out);
+            int64_t n = s->len, e = n, done = 0;
+#define PA_IS_SP(c) ((unsigned char)(c) == ' ' || (unsigned char)(c) == '\t' || \
+                     (unsigned char)(c) == '\n' || (unsigned char)(c) == '\r' || \
+                     (unsigned char)(c) == '\f' || (unsigned char)(c) == '\v')
+            while (e > 0 && PA_IS_SP(s->data[e - 1])) --e;
+            int64_t cap = 8, cnt = 0;
+            int64_t* starts = (int64_t*)malloc((size_t)cap * sizeof(int64_t));
+            int64_t* ends = (int64_t*)malloc((size_t)cap * sizeof(int64_t));
+            if (!starts || !ends) panic_c("rsplit: out of memory");
+            while (e > 0 && (maxsplit < 0 || done < maxsplit)) {
+                int64_t a = e;
+                while (a > 0 && !PA_IS_SP(s->data[a - 1])) --a;
+                if (cnt == cap) {
+                    cap *= 2;
+                    starts = (int64_t*)realloc(starts, (size_t)cap * sizeof(int64_t));
+                    ends = (int64_t*)realloc(ends, (size_t)cap * sizeof(int64_t));
+                    if (!starts || !ends) panic_c("rsplit: out of memory");
+                }
+                starts[cnt] = a;
+                ends[cnt] = e;
+                ++cnt;
+                ++done;
+                e = a;
+                while (e > 0 && PA_IS_SP(s->data[e - 1])) --e;
+            }
+            if (e > 0) {
+                /* maxsplit 触顶：剩余段保留前导空白，尾部空白已在上面的跳过中剥离 */
+                sm_push_str(out, str_new(s->data, e));
+            }
+            for (int64_t i = cnt - 1; i >= 0; --i)
+                sm_push_str(out, str_new(s->data + starts[i], ends[i] - starts[i]));
+            free(starts);
+            free(ends);
+#undef PA_IS_SP
+            PA_PIN_RELEASE(out);
+            return (int64_t)out;
+        }
         case 23:   /* isdigit */
         case 24:   /* isalpha */
         case 25:   /* isspace */

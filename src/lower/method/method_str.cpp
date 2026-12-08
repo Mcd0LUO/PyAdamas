@@ -110,6 +110,12 @@ VReg Lowerer::lower_method_str(Attribute& at, Call& c, VReg recv) {
         TypePtr lt = mk_list(t_str());
         if (c.args.empty())
             return emit_op(StrOp::SplitWs, lt, kNoReg, kNoReg, kNoReg);
+        // 0.953：rsplit(None, maxsplit) —— None 表示按空白从右往左分割。
+        if (auto* ncon = dynamic_cast<Constant*>(c.args[0].get());
+            ncon && ncon->ck == Constant::CK::None) {
+            VReg maxsplit = need_int(1, -1);
+            return emit_op(StrOp::RSplitWsMax, lt, maxsplit, kNoReg, kNoReg);
+        }
         VReg sep = need_str(0);
         VReg maxsplit = need_int(1, -1);
         return emit_op(StrOp::RSplit, lt, sep, maxsplit, kNoReg);
