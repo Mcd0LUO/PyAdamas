@@ -193,3 +193,20 @@ self._vs[i]()   # error: function '__init__' missing required argument: 'obj'
 修复落点（下一轮）：`src/typecheck/call_value.cpp` 里区分「类型名调用 = 构造」与
 「实例值调用 = __call__」——目前对容器元素类型丢失了「这是值不是类型名」的信息。
 修好后 WeakValueDictionary 可直接照第 137 轮的草稿（见 git 历史 `33e24de1` 之后未提交版本）。
+
+**2026-12-08 第 145 轮：WeakKeyDictionary 受阻记录**
+
+尝试纯 Python 版 `WeakKeyDictionary`（键弱引用、值强持，复用 `ref` + 并行列表），
+编译与构造通过，但**语义有错值**：
+
+```
+PA:       1 None [2]     # d.get(k2) 返回 None
+CPython:  1 2 [2]        # 应返回 2
+```
+
+而同一时刻 `d.pop(k2)` 能取到 2（`_idx` 在 pop 里工作正常），说明不是简单的**键比对**
+问题（`is`/`==` 两种写法都试过）。怀疑与「purge 重建列表后字段类型/列表身份」相关，
+需单独排查（可写最小复现：类内 `__len__` 重建 list 后，下一方法对同字段索引读回）。
+
+**已回退**，weakref 保持 `ref` / `WeakSet` / `WeakValueDictionary` 三个能力（测试全过）。
+下一轮若继续此线，先写最小复现定位 `_purge` 重建列表后的字段读取行为。
