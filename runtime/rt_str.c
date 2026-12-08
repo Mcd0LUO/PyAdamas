@@ -1984,6 +1984,37 @@ int64_t pa_str_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_
             PA_PIN_RELEASE(out);
             return (int64_t)out;
         }
+        case 40: { /* split(None, maxsplit)：按空白切，至多 maxsplit 次，剩余整段保留 */
+            int64_t maxsplit = a0;
+            PyAdamasList* out = pa_list_new(8, 1);
+            PA_PIN_SCOPE(out);
+            int64_t i = 0, n = s->len, done = 0;
+            while (i < n && ((unsigned char)s->data[i] == ' ' || (unsigned char)s->data[i] == '\t' ||
+                             (unsigned char)s->data[i] == '\n' || (unsigned char)s->data[i] == '\r' ||
+                             (unsigned char)s->data[i] == '\f' || (unsigned char)s->data[i] == '\v'))
+                ++i;
+            while (i < n && (maxsplit < 0 || done < maxsplit)) {
+                int64_t j = i;
+                while (j < n && !((unsigned char)s->data[j] == ' ' || (unsigned char)s->data[j] == '\t' ||
+                                  (unsigned char)s->data[j] == '\n' || (unsigned char)s->data[j] == '\r' ||
+                                  (unsigned char)s->data[j] == '\f' || (unsigned char)s->data[j] == '\v'))
+                    ++j;
+                sm_push_str(out, str_new(s->data + i, j - i));
+                ++done;
+                while (j < n && ((unsigned char)s->data[j] == ' ' || (unsigned char)s->data[j] == '\t' ||
+                                 (unsigned char)s->data[j] == '\n' || (unsigned char)s->data[j] == '\r' ||
+                                 (unsigned char)s->data[j] == '\f' || (unsigned char)s->data[j] == '\v'))
+                    ++j;
+                i = j;
+            }
+            if (i < n) {
+                /* maxsplit 触顶后的剩余段：CPython 只剥前导空白，**保留尾部空白**
+                   （"  a  b  ".split(None, 0) == ["a  b  "]）。 */
+                sm_push_str(out, str_new(s->data + i, n - i));
+            }
+            PA_PIN_RELEASE(out);
+            return (int64_t)out;
+        }
         case 23:   /* isdigit */
         case 24:   /* isalpha */
         case 25:   /* isspace */

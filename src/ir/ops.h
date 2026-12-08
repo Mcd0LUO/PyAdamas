@@ -73,6 +73,7 @@ enum class StrOp : int64_t {
     ExpandTabs, // 0.952：制表符展开（列号按码点，tabsize<=0 时删除）
     Translate,  // 0.952：按码点查表替换删（表：dict[int, str|None|int]）
     RSplit,     // 0.953：从右往左按分隔符分割（maxsplit 语义同 CPython）
+    SplitWsMax, // 0.953：split(None, maxsplit) —— 按空白分割且限次数
 };
 
 enum class IrOp : uint8_t {
