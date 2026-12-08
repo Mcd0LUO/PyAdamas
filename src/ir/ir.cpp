@@ -524,6 +524,21 @@ bool ir_module_can_skip_index_maint(const IRModule& m) {
         const IRFunction& f = *fp;
         for (const auto& b : f.blocks)
             for (const auto& in : b.insts) {
+                // 0.952：只要指令里出现 unknown 结果/操作数，运行期就可能走
+                // pa_unknown_is_heap 探针；readonly 模式（不维护索引）下探针对
+                // untracked 叶子失效（判等静默错值 / 容器元素泄漏）。
+                // 所以含 unknown 的模块一律不允许关闭索引维护。
+                {
+                    auto unk = [](const TypePtr& t) {
+                        return t && t->kind == TyKind::Unknown;
+                    };
+                    if (unk(in.ty)) return false;
+                    for (VReg r : in.args)
+                        if (r < static_cast<VReg>(f.vreg_ty.size()) && unk(f.vreg_ty[r])) return false;
+                    for (VReg r : {in.dst, in.a, in.b, in.c})
+                        if (r != kNoReg && r < static_cast<VReg>(f.vreg_ty.size()) && unk(f.vreg_ty[r]))
+                            return false;
+                }
                 if (in.op != IrOp::CallRt) continue;
                 RtFn fn = static_cast<RtFn>(in.imm);
                 switch (fn) {
