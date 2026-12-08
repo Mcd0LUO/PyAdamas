@@ -714,6 +714,60 @@ PyAdamasStr* pa_str_any(int64_t v) {
     return pa_str_from_i64(v);
 }
 
+/* 0.952：float.hex() —— CPython 口径 `0x1.XXXXp+N`：C 的 %a 会省掉尾随 0，
+   这里补成 13 位小数位（IEEE double 精确表示位）。零与 -0 的特例按 CPython。 */
+PyAdamasStr* pa_float_hex(double x) {
+    if (x == 0.0) {
+        const int neg = signbit(x) ? 1 : 0;
+        const char* z = neg ? "-0x0.0p+0" : "0x0.0p+0";
+        return str_new(z, (int64_t)strlen(z));
+    }
+    char buf[64];
+    snprintf(buf, sizeof buf, "%a", x);
+    /* 形如 [-]0x1.abcp+3；拆出符号/尾数/指数，尾数补到 13 位。 */
+    char out[96];
+    char* o = out;
+    const char* p = buf;
+    if (*p == '-') { *o++ = *p++; }
+    char mant[40];
+    int mi = 0;
+    while (*p && *p != 'p') mant[mi++] = *p++;
+    mant[mi] = 0;
+    int exp = 0;
+    if (*p == 'p') exp = (int)strtol(p + 1, NULL, 10);
+    char ipart[40] = "0";
+    char frac[64] = "";
+    const char* dot = strchr(mant, '.');
+    if (dot) {
+        size_t il = (size_t)(dot - mant);
+        if (il > sizeof ipart - 1) il = sizeof ipart - 1;
+        memcpy(ipart, mant, il);
+        ipart[il] = 0;
+        snprintf(frac, sizeof frac, "%s", dot + 1);
+    } else {
+        snprintf(ipart, sizeof ipart, "%s", mant);
+    }
+    char pad[16];
+    memset(pad, '0', 13);
+    pad[13] = 0;
+    for (int k = 0; k < 13 && frac[k]; ++k) pad[k] = frac[k];
+    snprintf(o, (size_t)(sizeof out - (size_t)(o - out)), "%s.%sp%+d", ipart, pad, exp);
+    return str_new(out, (int64_t)strlen(out));
+}
+
+/* 0.952：int.to_bytes(length, byteorder) —— bytes 在 PA 里就是 str 表示。 */
+PyAdamasStr* pa_int_to_bytes(int64_t v, int64_t n, int64_t little) {
+    if (n < 0) pa_raise_c("ValueError", "length argument must be non-negative");
+    if (n > 4096) pa_raise_c("OverflowError", "int.to_bytes: length too large");
+    char buf[4096];
+    uint64_t u = (uint64_t)v;
+    for (int64_t i = 0; i < n; ++i) {
+        int64_t pos = little ? i : (n - 1 - i);
+        buf[pos] = (char)((u >> (8 * (uint64_t)i)) & 0xFF);
+    }
+    return str_new(buf, n);
+}
+
 PyAdamasStr* pa_str_from_f64(double v) {
     char buf[64];
     format_double(buf, sizeof buf, v);

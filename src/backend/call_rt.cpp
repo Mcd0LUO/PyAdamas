@@ -535,6 +535,7 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
         case RtFn::RegexEnd:
         case RtFn::RegexSpan:
         case RtFn::FileConfig:
+        case RtFn::IntToBytes:
         case RtFn::IterChain:
         case RtFn::IterRepeat:
         case RtFn::IterPermutations:
@@ -712,6 +713,8 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
         case RtFn::MathErfc:
         case RtFn::MathGamma:
         case RtFn::MathLgamma:
+        case RtFn::FloatIsInteger:
+        case RtFn::FloatHex:
         case RtFn::MathUlp:
         case RtFn::MathFrexp:
         case RtFn::MathModf:

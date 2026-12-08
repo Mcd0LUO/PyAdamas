@@ -589,6 +589,57 @@ VReg Lowerer::lower_method_call(Attribute& at, Call& c) {
 
     if (recv_ty && (recv_ty->kind == TyKind::List || recv_ty->kind == TyKind::Tuple)) return lower_method_seq(at, c, recv, recv_ty);
 
+    // 0.952：float / int 的若干方法。此前 typecheck 放行但降级走到末尾兜底的
+    // `const_none()` —— 静默返回 0（如 `2.0.is_integer()` 打印 0 而非 True）。
+    if (recv_ty && recv_ty->kind == TyKind::Float && at.attr == "is_integer") {
+        if (!c.args.empty()) {
+            err(c.line, c.col, "is_integer() takes no arguments");
+            return const_none();
+        }
+        return call_runtime(RtFn::FloatIsInteger, t_bool(), {recv});
+    }
+    if (recv_ty && recv_ty->kind == TyKind::Float && at.attr == "hex") {
+        if (!c.args.empty()) {
+            err(c.line, c.col, "hex() takes no arguments");
+            return const_none();
+        }
+        return call_runtime(RtFn::FloatHex, t_str(), {recv});
+    }
+    if (recv_ty && (is_int_like(recv_ty) || recv_ty->kind == TyKind::Bool) &&
+        at.attr == "is_integer") {
+        for (auto& a : c.args) expr(*a);
+        if (!c.args.empty()) {
+            err(c.line, c.col, "is_integer() takes no arguments");
+            return const_none();
+        }
+        return const_bool(true);
+    }
+    if (recv_ty && is_int_like(recv_ty) && at.attr == "to_bytes") {
+        if (c.args.empty() || c.args.size() > 2) {
+            err(c.line, c.col, "to_bytes() takes 1 or 2 arguments");
+            for (auto& a : c.args) expr(*a);
+            return const_none();
+        }
+        VReg n = coerce(expr(*c.args[0]), tc_.type_of(c.args[0].get()), t_int());
+        VReg little = const_int(0);
+        if (c.args.size() == 2) {
+            auto* sarg = dynamic_cast<Constant*>(c.args[1].get());
+            const std::string* order = nullptr;
+            std::string order_buf;
+            if (sarg && sarg->ck == Constant::CK::Str) { order = &sarg->s; }
+            else if (auto* nm = dynamic_cast<Name*>(c.args[1].get())) {
+                order_buf = nm->id;
+                order = &order_buf;
+            }
+            if (!order || (*order != "big" && *order != "little")) {
+                err(c.args[1]->line, c.args[1]->col,
+                    "to_bytes() byteorder must be a literal 'big' or 'little'");
+                return const_none();
+            }
+            little = const_int(*order == "little" ? 1 : 0);
+        }
+        return call_runtime(RtFn::IntToBytes, t_str(), {recv, n, little});
+    }
     if (recv_ty && is_int_like(recv_ty) && at.attr == "bit_length") return lower_method_int(c, recv);
     if (recv_ty && is_int_like(recv_ty) && at.attr == "bit_count") {
         if (!c.args.empty()) {
@@ -603,6 +654,13 @@ VReg Lowerer::lower_method_call(Attribute& at, Call& c) {
     // kwonly/kwargs）由运行期抛 TypeError（宁报错不静默错值），见 docs/m3-dynamic-call-plan.md。
     if (!recv_ty || recv_ty->kind == TyKind::Unknown || is_union_ty(recv_ty))
         return lower_dynamic_method_call(at, c);
+    // 0.952：**这里必须报错**。原来直接 `return const_none()`，而 typecheck 已经
+    // 按真实签名放行（例如 float.is_integer 返回 bool）——于是运行期拿到 0，
+    // 是典型的「编译通过、结果静默错值」。宁报错不静默。
+    err(c.line, c.col,
+        pa_format("'{}' has no lowering for method '{}' yet",
+                    type_name(recv_ty), at.attr));
+    for (auto& a : c.args) expr(*a);
     return const_none();
 }
 

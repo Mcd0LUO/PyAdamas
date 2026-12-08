@@ -760,6 +760,9 @@ inline const char* rt_name(RtFn f) {
         case RtFn::DynResolveSite: return "pa_dyn_resolve_site";
         case RtFn::DynGetAttr: return "pa_dyn_get_attr";
         case RtFn::DynSetAttr: return "pa_dyn_set_attr";
+        case RtFn::FloatIsInteger: return "pa_float_is_integer";
+        case RtFn::FloatHex: return "pa_float_hex";
+        case RtFn::IntToBytes: return "pa_int_to_bytes";
     }
     return "?";
 }

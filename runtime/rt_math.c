@@ -55,6 +55,11 @@ double pa_math_atan2(double y, double x) { return atan2(y, x); }
 double pa_math_hypot(double x, double y) { return hypot(x, y); }
 double pa_math_degrees(double x) { return x * (180.0 / M_PI); }
 double pa_math_radians(double x) { return x * (M_PI / 180.0); }
+/* 0.952：float.is_integer()。trunc 返回 int64，超大浮点会溢出，这里直接比。 */
+int64_t pa_float_is_integer(double x) {
+    return (isfinite(x) && x == trunc(x)) ? 1 : 0;
+}
+
 int64_t pa_math_trunc(double x) { return math_f2i_checked(trunc(x)); }
 double pa_math_copysign(double x, double y) { return copysign(x, y); }
 int64_t pa_math_isnan(double x) { return isnan(x) ? 1 : 0; }
