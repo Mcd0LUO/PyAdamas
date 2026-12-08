@@ -1834,3 +1834,24 @@ zip(strict)、dict views 相等、find/index 带 start、% 格式化、str.forma
 sorted(key=..., reverse=)、encode/decode 往返）。
 
 当前 HEAD `5bf2032b`，全量套件 726/0、difftest 663/0、quick 闸门全 PASS。
+
+**2026-12-08 第 123 轮：近期改动的内存/API 复查（全部通过）**
+
+## 内存基线复查（第 110–122 轮含 RC 索引/静态串改动之后）
+
+| 基准 | 当前 RSS | 第 104 轮基线 | 红线 |
+|---|---|---|---|
+| dict_wordfreq | 1,608 KB | 1,576 KB | 2.2 MB |
+| obj_dispatch | 1,620 KB | 1,592 KB | 2.2 MB |
+| queue_sim | 1,596 KB | 1,612 KB | 2.2 MB |
+| rec_memo | 1,588 KB | 1,596 KB | 2.2 MB |
+| sort_struct | 1,632 KB | 1,580 KB | 2.2 MB |
+| str_build | 1,616 KB | 1,616 KB | 2.2 MB |
+
+全部在基线 ±40KB 内、远低于 2.2MB 红线 —— 静态串索引（第 115 轮）与内联元组登记（第 108 轮）
+没有带来可测的内存增长。
+
+## 模块级 API 复扫
+
+`math.comb/perm/isqrt/tau/inf/nan/copysign/fmod/nextafter`、`sys.maxsize/platform`、
+`os.sep/linesep/getpid`、`os.path.join` —— 全部与 CPython 一致，无需补齐。
