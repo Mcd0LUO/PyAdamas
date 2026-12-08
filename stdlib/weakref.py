@@ -77,3 +77,97 @@ class WeakSet:
 
     def clear(self):
         self._refs = []
+
+
+class WeakValueDictionary:
+    """弱值字典：值不持有引用，值释放后条目自动消失（访问时清扫）。
+
+    最小切片：__setitem__/__getitem__/get/__contains__/__len__/items/keys/values/pop。
+    内部用并行列表（键列表 + ref 列表）而不是 dict：dict 的值类型会被
+    typecheck 推成构造器，`self._vals[k]()` 会被当成 Class(...) 构造调用。"""
+
+    def __init__(self, data=None):
+        self._ks = []
+        self._vs = []
+        if data is not None:
+            for k in data:
+                self[k] = data[k]
+
+    def _idx(self, k):
+        for i in range(len(self._ks)):
+            if self._ks[i] == k:
+                return i
+        return -1
+
+    def _purge(self):
+        nk = []
+        nv = []
+        for i in range(len(self._ks)):
+            if self._vs[i]() is not None:
+                nk.append(self._ks[i])
+                nv.append(self._vs[i])
+        self._ks = nk
+        self._vs = nv
+
+    def __setitem__(self, k, v):
+        i = self._idx(k)
+        if i >= 0:
+            self._vs[i] = ref(v)
+        else:
+            self._ks.append(k)
+            self._vs.append(ref(v))
+
+    def __getitem__(self, k):
+        i = self._idx(k)
+        if i < 0:
+            raise KeyError(k)
+        v = self._vs[i]()
+        if v is None:
+            raise KeyError(k)
+        return v
+
+    def get(self, k):
+        # 最小切片：不支持 CPython 的 get(key, default)——静态类型下 default
+        # 与返回值会统一成 int，None 会被当成 0（PA 既有的 None/int 取舍）。
+        i = self._idx(k)
+        if i < 0:
+            return None
+        v = self._vs[i]()
+        return v
+
+    def __contains__(self, k):
+        return self.get(k) is not None
+
+    def __len__(self):
+        self._purge()
+        return len(self._ks)
+
+    def keys(self):
+        self._purge()
+        out = []
+        for k in self._ks:
+            out.append(k)
+        return out
+
+    def values(self):
+        self._purge()
+        out = []
+        for r in self._vs:
+            out.append(r())
+        return out
+
+    def items(self):
+        self._purge()
+        out = []
+        for i in range(len(self._ks)):
+            out.append((self._ks[i], self._vs[i]()))
+        return out
+
+    def pop(self, k, default=None):
+        i = self._idx(k)
+        if i < 0:
+            return default
+        v = self._vs[i]()
+        self._ks.pop(i)
+        self._vs.pop(i)
+        return v

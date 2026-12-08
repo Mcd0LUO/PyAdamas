@@ -68,7 +68,11 @@ TypePtr TypeChecker::call_value(Call& c) {
     if (ft->kind == TyKind::Class) {
         // 类类型既可能是类本身，也可能是实例值：类名以外的来源
         // （变量、调用结果）都是实例，调用走 __call__。
-        bool is_instance = !class_value && c.func->kind == ExprKind::Call;
+        // 类名的来源是「构造」，其余任何形态（变量、下标 a[0]、属性、调用结果…）
+        // 都是**实例值**，调用必须走 __call__。0.953 前这里只把 Call 形态当实例，
+        // 于是 a[0]() / d[1]() 被误当成重新构造 —— 静默错值（实测打印 <C object>
+        // 而不是 __call__ 的返回值）。
+        bool is_instance = !class_value;
         if (!class_value)
             if (auto* cn = dynamic_cast<Name*>(c.func.get()))
                 is_instance = !name_is_class(*cn);
