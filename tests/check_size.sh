@@ -108,6 +108,16 @@ if ! python3 "$(dirname "$0")/../tools/gen_rtfn.py" --check >/dev/null 2>&1; the
     exit 1
 fi
 
+# 位置 ABI（P0-5）：src/ir/ops.h 的 enum class StrOp 序号就是 lower 传给
+# runtime/rt_str.c pa_str_method 的操作码，C 侧按 `case N:` 分派；两侧错位
+# 只会静默调错方法。已知例外（33=Decode）在 tools/check_str_ops.py 里显式
+# 登记并附证据，出现新的不一致必须失败，不允许静默放过。
+if ! python3 "$(dirname "$0")/../tools/check_str_ops.py" >/tmp/pya_str_ops.log 2>&1; then
+    echo "结果：StrOp 枚举序号与 pa_str_method 的 case 编号不一致："
+    head -10 /tmp/pya_str_ops.log
+    exit 1
+fi
+
 # 分层依赖：模块只允许向上依赖（common <- syntax <- typecheck <- lower <- opt <- backend <- driver）。
 if ! bash "$(dirname "$0")/../tools/check_layers.sh" >/dev/null 2>&1; then
     echo "结果：分层依赖检查失败（运行 tools/check_layers.sh 看详情）。"
