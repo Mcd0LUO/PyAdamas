@@ -742,6 +742,16 @@ int64_t pa_int_bit_length(int64_t v) {
     }
     return n;
 }
+int64_t pa_int_bit_count(int64_t v) {
+    // CPython: bit_count() 统计**绝对值**的二进制 1 的个数（(-5).bit_count() == 3）。
+    uint64_t x = v < 0 ? (uint64_t)(-(v + 1)) + 1 : (uint64_t)v;
+    int64_t n = 0;
+    while (x) {
+        x &= x - 1;
+        ++n;
+    }
+    return n;
+}
 
 /* ── 排序：Timsort ────────────────────────────────────────────
    和 CPython 的 list.sort / sorted 同款算法：稳定、自适应。

@@ -193,6 +193,7 @@ inline const char* rt_name(RtFn f) {
         case RtFn::ListInsert: return "pa_list_insert";
         case RtFn::ListReverse: return "pa_list_reverse";
         case RtFn::IntBitLength: return "pa_int_bit_length";
+        case RtFn::IntBitCount: return "pa_int_bit_count";
         case RtFn::EnumerateList: return "pa_enumerate_list";
         case RtFn::Zip2List: return "pa_zip2_list";
         case RtFn::EnumerateListStart: return "pa_enumerate_list_start";

@@ -590,6 +590,13 @@ VReg Lowerer::lower_method_call(Attribute& at, Call& c) {
     if (recv_ty && (recv_ty->kind == TyKind::List || recv_ty->kind == TyKind::Tuple)) return lower_method_seq(at, c, recv, recv_ty);
 
     if (recv_ty && is_int_like(recv_ty) && at.attr == "bit_length") return lower_method_int(c, recv);
+    if (recv_ty && is_int_like(recv_ty) && at.attr == "bit_count") {
+        if (!c.args.empty()) {
+            err(c.line, c.col, "bit_count() takes no arguments");
+            return const_none();
+        }
+        return call_runtime(RtFn::IntBitCount, t_int(), {recv});
+    }
 
     // 0.875（M3）：接收者类型不可用（unknown / 联合）时走动态车道：运行期按名字
     // 解析方法并带单态缓存。真实 ABI 与统一调用约定不兼容的签名（float/varargs/

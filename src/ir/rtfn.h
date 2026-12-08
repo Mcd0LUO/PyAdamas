@@ -200,6 +200,7 @@ enum class RtFn : uint16_t {
     ListInsert,   // (list*, i64 idx, i64 v, i64 heap) -> void（0.303）
     ListReverse,  // (list*) -> void  原地反转
     IntBitLength, // (i64) -> i64
+    IntBitCount,  // 0.952：(i64) -> i64（abs 的 popcount）
     EnumerateList,// (list*) -> list*  元素是 [i, v] 对
     Zip2List,
     EnumerateListStart,  // (list, start) -> list<tuple>

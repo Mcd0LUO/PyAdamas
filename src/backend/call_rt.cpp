@@ -131,6 +131,7 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
         case RtFn::EnumerateList:
         case RtFn::ListReverse:
         case RtFn::IntBitLength:
+        case RtFn::IntBitCount:
         case RtFn::VtSpawn:
         case RtFn::VtJoin:
         case RtFn::VtSleep:
