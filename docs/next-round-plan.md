@@ -3104,3 +3104,46 @@ max([1, -3, 2], key=abs)            # 同上
 
 `filter(None, ...)`、`sum(start=)`、`round` 银行家舍入、`int(s, base)`、`float` 解析、
 bytes 构造/split/join/strip/find/count、str center/zfill/casefold/expandtabs、单参 map。
+
+**2026-12-08 第 197 轮：min/max(key=) 施工调研（结构已摸清）**
+
+## 现状
+
+- `lower_minmax`（`src/lower/aggregate.cpp:9`）当前只接受关键字 `default`；`key` 会报
+  「min() got an unexpected keyword 'key'」；
+- `sorted(key=)` 的机制现成可用：
+  - `Lowerer::build_sort_keys(c, seq, elem_ty, key_expr, kret)` → 键 list（unknown 域）；
+  - 运行期比较器由 `pa_list_sorted_by(src, keys, kind, desc)` 内部使用（包括用户 `__lt__`
+    族校验、big/str/float/unknown 分派、`g_sort_*` 全局）；
+  - 键的 sort_kind/sort_desc 由 `sort_kind(kret)` / `sort_desc(kret)` 生成。
+
+## 最小实现方案（下轮可直接写）
+
+1. 运行期 `rt_list.c` 新增：
+
+```c
+/* min/max by keys：复用 sorted_by 的比较器，取排序首/尾元素（正确性优先，O(n log n)） */
+int64_t pa_minmax_by_keys(PyAdamasList* seq, PyAdamasList* keys, int64_t kind,
+                          PyAdamasStr* desc, int64_t want_max) {
+    PyAdamasList* l = pa_list_sorted_by(seq, keys, kind, desc);
+    if (!l) return 0;                       /* pa_raise_c 不返回 */
+    if (l->len == 0) { pa_rc_dec(l); pa_raise_c("ValueError", "min/max arg is empty"); }
+    int64_t v = l->data[want_max ? l->len - 1 : 0];
+    pa_rc_inc_unknown(v);
+    pa_rc_dec(l);
+    return v;
+}
+```
+
+2. rtfn 接线 `MinMaxByKeys`（i5）+ call_rt 编组 + regen；
+3. `lower_minmax`：
+   - 关键字循环允许 `key`（与 default 共存）；
+   - 单实参路径：`seq_as_list`-style 物化 → `build_sort_keys` → 调 helper；
+   - 结果按元素类型 `retype`（unknown → se）；
+   - `default=` 与 key 共存：空表时先走已有 default 分支（不改 helper 语义）。
+4. 测试：`min(key=len)`、`max(key=abs)`、`min("abc")` 字符、空表报错、与 default 组合。
+
+## 复杂度说明
+
+用 sorted_by 是 O(n log n)；若要 O(n)，需要在 `rt_list.c` 里暴露比较器（`g_sort_*` 已存在，
+可写同口径的单遍 `uk_cmp` 封装），属第二阶段优化。
