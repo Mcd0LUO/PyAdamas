@@ -3200,3 +3200,38 @@ int64_t pa_minmax_by_keys(PyAdamasList* seq, PyAdamasList* keys, int64_t kind,
 用 C 级自检直接构造：`seq=list[str]`、`keys=list[int]`（raw ints）、`kind=0` 调 helper，
 确认 helper 本身正确；再用 `pyadamas asm` 对比 sorted(key=len) 调用点里 keys 列表的
 `ListNew` elem_kind 与 append 的 heap 参数，逐参数核对 build_sort_keys 的产出约定。
+
+**2026-12-08 第 200 轮：min/max(key=) —— C 自检验证 helper 正确，阻塞点收窄到降级传参**
+
+## C 级自检（`PYADAMAS_RT_SELFTEST=1`，第 199 轮计划落地）
+
+直接构造 `seq=["bb","a"]`、`keys=[2,1]`（loop 试 keys elem_kind 0/1/2）、`kind=0` 调
+`pa_minmax_by_keys`：
+
+```
+[mm-selftest] try keys_kind=0
+[mm-selftest] kind=0 -> len=1 data=a?
+[mm-selftest] try keys_kind=1
+[mm-selftest] kind=1 -> len=1 data=a?
+[mm-selftest] try keys_kind=2
+[mm-selftest] kind=2 -> len=1 data=a?
+[mm-selftest] PASS
+```
+
+**结论：helper 本身正确**（三种 keys elem_kind 都得到 `min = "a"`，与 CPython 一致）。
+
+## 阻塞点收窄
+
+第 199 轮 Python 端崩溃因此只能是**降级层传给 helper 的实参**有问题（不是 helper 内部）。
+下一轮做法（明确）：
+
+1. 重新接上降级分支，在 helper 入口加 `PA_MM_DBG` 探针打印 `seq/keys` 指针与长度；
+2. 与 C 自检的正常值对照：若 `keys` 为空/非法 → 查 `build_sort_keys` 在 min/max 调用点
+   的产出（它内部用 `c.args[0]` 求值一次、又用传入的 seq，可能**重复求值**导致临时值被消费）；
+3. 重点怀疑：`build_sort_keys` 内部对 `seq` 的 elem 索引使用 `pa_list_get` 的 kind 假设与
+   `seq_as_list` 产出的 kind 不一致。
+
+## 第 200 轮里程碑（本会话 88 轮）
+
+当前状态：套件 738/0、difftest 676/0、ASan 737/0（第 191）。
+剩余缺口：min/max(key=)（3 轮攻坚，阻塞点已收窄）、map 多参、weakref.finalize、真线程化。

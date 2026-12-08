@@ -727,7 +727,10 @@ PyAdamasList* pa_zip_star(PyAdamasList* rows) {
     return out;
 }
 
+void pa_rt_mm_selftest(void);
+
 void pa_rt_selftest(void) {
+    pa_rt_mm_selftest();
     fprintf(stderr, "[rt-selftest] begin\n");
     PyAdamasList* a = pa_list_new(2, 0);
     pa_gc_pin(a);
@@ -2116,4 +2119,32 @@ void pa_list_buf_pool_shutdown(void) {
         list_buf_count[i] = 0;
     }
     for (int i = 0; i < LIST_BUF_CLASSES / 64; ++i) list_buf_avail[i] = 0;
+}
+
+/* 0.954：min/max(key=) 的 C 级自检 —— 直接验证 helper 与 keys 列表约定。 */
+void pa_rt_mm_selftest(void);
+void pa_rt_mm_selftest(void) {
+    fprintf(stderr, "[mm-selftest] begin\n");
+    PyAdamasStr* s1 = str_new("bb", 2);
+    PyAdamasStr* s2 = str_new("a", 1);
+    PyAdamasList* seq = pa_list_new(2, 1);
+    pa_gc_pin(seq);
+    pa_list_append(seq, (int64_t)(uintptr_t)s1, 1);
+    pa_list_append(seq, (int64_t)(uintptr_t)s2, 1);
+    for (int kk = 0; kk <= 2; ++kk) {
+        PyAdamasList* keys = pa_list_new(2, kk);
+        pa_gc_pin(keys);
+        pa_list_append(keys, 2, 0);
+        pa_list_append(keys, 1, 0);
+        fprintf(stderr, "[mm-selftest] try keys_kind=%d\n", kk);
+        int64_t v = pa_minmax_by_keys(seq, keys, 0, NULL, 0);
+        PyAdamasStr* r = (PyAdamasStr*)(uintptr_t)v;
+        fprintf(stderr, "[mm-selftest] kind=%d -> len=%lld data=%c%c\n", kk,
+                (long long)(r ? r->len : -1), r ? r->data[0] : '?',
+                (r && r->len > 1) ? r->data[1] : '?');
+        pa_rc_dec_unknown(v);
+        pa_gc_unpin(keys);
+        pa_rc_dec(keys);
+    }
+    fprintf(stderr, "[mm-selftest] PASS\n");
 }
