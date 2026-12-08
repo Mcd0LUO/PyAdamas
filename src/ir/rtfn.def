@@ -191,7 +191,7 @@ RTFN(ListReversed, "pa_list_reversed", i1)
 RTFN(ListSort, "pa_list_sort", i3)
 RTFN(SortedList, "pa_sorted_list", i3)
 RTFN(ListSortedBy, "pa_list_sorted_by", i4)
-RTFN(ListIndex, "pa_list_index", i3)
+RTFN(ListIndex, "pa_list_index", i5)  /* 0.952：加 start/stop */
 RTFN(ListCount, "pa_list_count", i3)
 RTFN(ListInsert, "pa_list_insert", i4)
 RTFN(ListReverse, "pa_list_reverse", i1)

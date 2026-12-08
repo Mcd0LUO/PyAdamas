@@ -1,5 +1,6 @@
 // lower/method_containers.cpp —— dict / set / list / tuple 的方法调用降级
 #include "lower/impl.h"
+#include <limits>
 #include "common/pa_format.h"
 
 namespace pyadamas {
@@ -417,7 +418,9 @@ VReg Lowerer::lower_method_seq(Attribute& at, Call& c, VReg recv, TypePtr recv_t
             return const_none();
         }
         VReg v = elem_arg(0);
-        VReg idx = call_runtime(RtFn::ListIndex, t_int(), {recv, v, const_int(ek)});
+        VReg idx = call_runtime(RtFn::ListIndex, t_int(),
+                                 {recv, v, const_int(ek), const_int(0),
+                                  const_int(std::numeric_limits<int64_t>::max())});
         call_void(RtFn::ListDelIndex, {recv, idx});
         return const_none();
     }
@@ -467,12 +470,20 @@ VReg Lowerer::lower_method_seq(Attribute& at, Call& c, VReg recv, TypePtr recv_t
         return const_none();
     }
     if (at.attr == "index") {
-        if (c.args.size() != 1) {
-            err(c.line, c.col, "index() takes exactly one argument");
+        // 0.952：支持 list.index(x[, start[, end]])（CPython 语义，负下标归一）。
+        if (c.args.empty() || c.args.size() > 3) {
+            err(c.line, c.col, "index() takes 1 to 3 arguments");
             return const_none();
         }
         VReg v = elem_arg(0);
-        return call_runtime(RtFn::ListIndex, t_int(), {recv, v, const_int(ek)});
+        VReg start = c.args.size() >= 2
+                         ? coerce(expr(*c.args[1]), tc_.type_of(c.args[1].get()), t_int())
+                         : const_int(0);
+        VReg stop = c.args.size() >= 3
+                        ? coerce(expr(*c.args[2]), tc_.type_of(c.args[2].get()), t_int())
+                        : const_int(std::numeric_limits<int64_t>::max());
+        return call_runtime(RtFn::ListIndex, t_int(),
+                            {recv, v, const_int(ek), start, stop});
     }
     if (at.attr == "count") {
         if (c.args.size() != 1) {

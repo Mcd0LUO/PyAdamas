@@ -1918,8 +1918,18 @@ int64_t pa_list_eq(PyAdamasList* a, PyAdamasList* b, PyAdamasStr* chain) {
     return chain_list_eq(a, b, (const uint8_t*)chain->data, chain->len, 0);
 }
 
-int64_t pa_list_index(PyAdamasList* l, int64_t v, int64_t kind) {
-    for (int64_t i = 0; i < l->len; ++i)
+int64_t pa_list_index(PyAdamasList* l, int64_t v, int64_t kind, int64_t start,
+                      int64_t stop) {
+    /* 0.952：支持 list.index(x, start[, end])。CPython 语义：负下标按 len 归一，*/
+    /* start 夹到 [0, n]，stop 夹到 [0, n]；start >= stop 时直接抛 ValueError。 */
+    const int64_t n = l->len;
+    int64_t b = start;
+    int64_t e = stop;
+    if (b < 0) b += n;
+    if (b < 0) b = 0;
+    if (e < 0) e += n;
+    if (e > n) e = n;
+    for (int64_t i = b; i < e; ++i)
         if (list_value_eq(kind, l->data[i], v)) return i;
     pa_raise_c("ValueError", "value is not in list");
 }

@@ -1625,7 +1625,7 @@ PyAdamasList* pa_list_reversed(PyAdamasList* src);
 /* 0.312：kind 4 = 容器元素按 desc 字典序（描述符串常量，标量种类传空串）。 */
 void pa_list_sort(PyAdamasList* l, int64_t kind, PyAdamasStr* desc);
 PyAdamasList* pa_sorted_list(PyAdamasList* src, int64_t kind, PyAdamasStr* desc);
-int64_t pa_list_index(PyAdamasList* l, int64_t v, int64_t kind);
+int64_t pa_list_index(PyAdamasList* l, int64_t v, int64_t kind, int64_t start, int64_t stop);
 int64_t pa_list_count(PyAdamasList* l, int64_t v, int64_t kind);
 /* 0.303：heap 同 pa_list_set —— 新值静态种类，插入时维护种类/位图。 */
 void pa_list_insert(PyAdamasList* l, int64_t i, int64_t v, int64_t heap);

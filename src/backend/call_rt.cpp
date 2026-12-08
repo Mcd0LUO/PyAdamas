@@ -523,7 +523,6 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
         case RtFn::DictGetOr:
         case RtFn::DictRemove:
         case RtFn::RangeNew:
-        case RtFn::ListIndex:
         case RtFn::ListCount:
         case RtFn::RegexCompile:
         case RtFn::RegexFindAll:
@@ -574,6 +573,7 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
         case RtFn::AnyBigBinary:
         case RtFn::AnyArith:     /* (op, a, b, desc_a, desc_b) */
         case RtFn::AnyCmp:
+        case RtFn::ListIndex:    /* 0.952：(list, v, kind, start, stop) */
             gen_rt_i5(in);
             break;
         case RtFn::ClassNew:
