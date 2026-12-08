@@ -793,3 +793,36 @@ if (b.op == Tok::SLASH && ty && ty->kind == TyKind::Float) {
 再走「list → tuple」的既有转换（`tuple(obj)` 那条，`retype`），而不是在累积循环里
 直接把 acc 当元组用。
 
+
+**2026-12-08 第 53 轮：元组星号解包（第二次尝试，ASan 确认仍崩，回退）**
+
+这次改用「先按列表构造、再 `retype` 成元组」的稳路径（第 52 轮是直接在累积循环里当元组用）：
+```cpp
+if (is_tuple && has_star) {
+    TypePtr lty = mk_list(t_unknown());
+    VReg l = lower_list_like(elts, lty, false);
+    return retype(l, ty);
+}
+```
+
+**ASan 结果**：`print((*t, 2))` 在 `__pa_main` 里读地址 **0x1** 段错误。
+
+**已排除的假设**：
+- 不是静态类型的问题：把结果类型强成 variadic `mk_tuple({t_unknown()})` 后**照样崩**；
+- 不是列表解包本身的问题：`[*(1,), 2]` 正常（同一个累积路径）；
+- 不是 `ListExtend` 吃元组的问题：列表路径吃元组正常；
+- 不是 `tuple(list)` 转换的问题：`print(tuple([1, 2]))` 正常。
+
+**剩余可疑点**：`retype(list_value, tuple_ty)` 在**返回值所有权**上的处理。列表路径返回 `acc`
+直接给调用方（可能是 temp 语义），而元组路径多经一层 `retype`；ASan 报的是读 0x1，说明拿着
+某个「1」当指针 —— 更像**返回值的 vreg/槽位被当成元组指针**，而不是数据本身坏了。
+
+**下轮建议**：
+1. 对比 `tuple([1,2])` 的 IR 与 `(*t, 2)` 的 IR（`--dump-ir` 或 `opt_stats`），看 `retype` 后
+   的类型标注与后续 print 的取值路径差异；
+2. 或者**改在 typecheck/desugar 层**做：把 `(*t, x)` 脱糖成 `tuple((*t, x))` 形式，
+   复用已经验证的列表解包 + `tuple()` 转换，完全不碰降级的元组字面量路径。
+
+**结论：这个小特性两轮未成，先搁置**（`docs/next-round-plan.md` 里保留线索）。优先级低于
+迭代器对象、堆槽守卫等结构性问题。
+
