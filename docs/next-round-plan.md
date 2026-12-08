@@ -1978,3 +1978,21 @@ imports: 171/626
 
 覆盖第 140 轮之后的所有改动：call_value 实例调用修正、WeakValueDictionary、
 WeakSet 生成器物化（`list(ws)`）。四维度（正确性/内存/性能/前端）无回退证据链完整。
+
+**2026-12-08 第 144 轮：`list()` 物化路径的设计决策（不做 list-返回型 `__iter__`）**
+
+背景：`user_iter_to_list` 只接受「`__iter__` 返回**生成器**」的用户类（0.952）。
+曾考虑扩展到「`__iter__` 返回 list」的形态（运行期 `pa_list_copy` 已具备），但：
+
+```python
+# CPython 明确拒绝：
+class W:
+    def __iter__(self): return [1, 2]
+iter(W())   # TypeError: iter() returned non-iterator of type 'list'
+```
+
+**结论：不实现。** 接收它会让 PA 接受非法 Python（与「逐字节对齐 CPython」口径冲突）。
+WeakSet 第 142 轮已改用生成器形态，`list(ws)` 走合法路径。
+
+如果将来要支持，正确做法是：`__iter__` 返回 `Iterator` 协议对象（需先有 `__next__` 的
+静态类型与运行期检查），而不是放宽到 list。
