@@ -611,6 +611,7 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
         case RtFn::ListExtend:
         case RtFn::ListInplaceRepeat:
         case RtFn::SetUnion:
+        case RtFn::SetCmp:
         case RtFn::SetIntersect:
         case RtFn::SetDifference:
         case RtFn::SetSymDiff:

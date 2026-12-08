@@ -847,6 +847,25 @@ int64_t chain_set_eq(PyAdamasDict* a, PyAdamasDict* b, const uint8_t* chain, int
     return 1;
 }
 
+/* 0.952：集合的大小比较 = 子集/真子集关系（CPython 语义）。
+   op：0 => <=，1 => <，2 => >=，3 => >。 */
+int64_t pa_set_cmp(PyAdamasDict* a, PyAdamasDict* b, int64_t op) {
+    const int64_t strict = (op == 1 || op == 3) ? 1 : 0;
+    const int64_t want_super = (op == 2 || op == 3) ? 1 : 0;
+    PyAdamasDict* small = want_super ? b : a;
+    PyAdamasDict* big = want_super ? a : b;
+    if (small->len > big->len) return 0;
+    if (strict && small->len == big->len) return 0;
+    PyAdamasList* ks = pa_dict_keys(small);
+    if (!ks) return 1;
+    int64_t ok = 1;
+    for (int64_t i = 0; i < ks->len; ++i) {
+        if (!pa_dict_contains(big, ks->data[i])) { ok = 0; break; }
+    }
+    pa_rc_dec(ks);
+    return ok;
+}
+
 int64_t pa_set_eq(PyAdamasDict* a, PyAdamasDict* b) {
     return chain_set_eq(a, b, 0, 0, 0);
 }

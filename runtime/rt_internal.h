@@ -1671,6 +1671,7 @@ int64_t pa_dict_eq(PyAdamasDict* a, PyAdamasDict* b, PyAdamasStr* chain);
 int64_t chain_set_eq(PyAdamasDict* a, PyAdamasDict* b, const uint8_t* chain, int64_t len,
                      int64_t depth);
 int64_t pa_set_eq(PyAdamasDict* a, PyAdamasDict* b);
+int64_t pa_set_cmp(PyAdamasDict* a, PyAdamasDict* b, int64_t op);
 void pa_dict_update(PyAdamasDict* dst, PyAdamasDict* src);
 /* set 的原地运算（`s &= t` / `s -= t` / `s ^= t`）：set 复用 dict。 */
 void pa_set_intersect_update(PyAdamasDict* s, PyAdamasDict* t);

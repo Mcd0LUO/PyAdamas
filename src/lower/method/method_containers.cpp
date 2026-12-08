@@ -312,6 +312,27 @@ VReg Lowerer::lower_method_set(Attribute& at, Call& c, VReg recv, TypePtr recv_t
         st_->fresh_vregs.insert(v);
         return v;
     }
+    // 0.952：集合更新方法（difference_update 等）—— 运行期早有对应入口。
+    if (at.attr == "difference_update" || at.attr == "intersection_update" ||
+        at.attr == "symmetric_difference_update") {
+        if (c.args.size() != 1) {
+            err(c.line, c.col,
+                pa_format("set.{}() takes exactly one argument", at.attr));
+            return const_none();
+        }
+        VReg r = expr(*c.args[0]);
+        TypePtr ot = tc_.type_of(c.args[0].get());
+        if (!ot || (ot->kind != TyKind::Set && ot->kind != TyKind::Unknown)) {
+            err(c.args[0]->line, c.args[0]->col,
+                pa_format("set.{}() expects a set argument", at.attr));
+            return const_none();
+        }
+        RtFn fn = at.attr == "difference_update"            ? RtFn::SetDifferenceUpdate
+                  : at.attr == "intersection_update"        ? RtFn::SetIntersectUpdate
+                                                            : RtFn::SetSymdiffUpdate;
+        call_void(fn, {recv, r});
+        return const_none();
+    }
     // 0.952：**集合谓词**（issubset / issuperset / isdisjoint）。
     //
     // 没有独立的 len 入口，用已有的 SetEq 表达（各自只多分配 1–2 个临时 set，

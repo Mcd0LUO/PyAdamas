@@ -219,6 +219,14 @@ VReg Lowerer::lower_cmp_single(VReg l, TypePtr lt, VReg r, TypePtr rt, CmpOp op,
                 return t && (t->kind == TyKind::List || t->kind == TyKind::Tuple ||
                              t->kind == TyKind::Dict || t->kind == TyKind::Set);
             };
+            // 0.952：**集合比较**已经有运行期入口（子集/真子集关系），不再报错。
+            if (cl && cr && cl->kind == TyKind::Set && cr->kind == TyKind::Set) {
+                const int64_t mode = op == CmpOp::Le ? 0
+                                     : op == CmpOp::Lt ? 1
+                                     : op == CmpOp::Ge ? 2
+                                                       : 3;
+                return call_runtime(RtFn::SetCmp, t_bool(), {l, r, const_int(mode)});
+            }
             if (container(cl) || container(cr)) {
                 const TypePtr& bad = container(cl) ? cl : cr;
                 err(line, col,
