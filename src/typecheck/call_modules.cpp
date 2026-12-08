@@ -501,6 +501,30 @@ std::optional<TypePtr> TypeChecker::operator_call(const std::string& member, Cal
 }
 
 std::optional<TypePtr> TypeChecker::collections_call(const std::string& member, Call& c) {
+        if (member == "OrderedDict") {
+            // 0.952：OrderedDict(iterable) —— 与 dict(x) 同一口径（PyAdamas 的 dict 保序）。
+            if (!c.keywords.empty()) {
+                err(c.line, c.col, "collections.OrderedDict() does not take keyword arguments");
+                for (auto& kw : c.keywords) expr(*kw.value);
+            }
+            if (c.args.size() > 1) {
+                err(c.line, c.col,
+                    pa_format("collections.OrderedDict() expects at most 1 argument, got {}",
+                                c.args.size()));
+                for (auto& arg : c.args) expr(*arg);
+                return mk_dict(t_unknown(), t_unknown());
+            }
+            if (c.args.empty()) return mk_dict(t_str(), t_unknown());
+            TypePtr xt = expr(*c.args[0]);
+            if (xt && xt->kind == TyKind::Dict && xt->sub.size() >= 2)
+                return mk_dict(xt->sub[0], xt->sub[1]);
+            TypePtr et = iter_elem(xt, c.line, c.col);
+            if (et && (et->kind == TyKind::Tuple || et->kind == TyKind::List) &&
+                et->sub.size() == 2)
+                return mk_dict(et->sub[0], et->sub[1]);
+            if (et && et->kind == TyKind::Str) return mk_dict(t_str(), t_str());
+            return mk_dict(t_unknown(), t_unknown());
+        }
         if (member == "defaultdict") {
             if (!c.keywords.empty()) {
                 err(c.line, c.col, "collections.defaultdict() does not take keyword arguments");

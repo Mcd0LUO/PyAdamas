@@ -85,11 +85,16 @@ VReg Lowerer::lower_collections(const std::string& member, Call& c) {
         return v;
     }
     if (member == "OrderedDict") {
-        // pyadamas 的 dict 本来就按插入序保存，OrderedDict 直接当空 dict 用。
-        if (!c.args.empty()) {
-            err(c.line, c.col, "collections.OrderedDict() takes no arguments in pyadamas");
+        // 0.952：OrderedDict(iterable) 复用 dict(x) 的既有构造路径
+        // （dict 拷贝 / 二元组可迭代），没有第二套实现。
+        if (c.args.size() > 1) {
+            err(c.line, c.col,
+                pa_format("collections.OrderedDict() expects at most 1 argument, got {}",
+                            c.args.size()));
             return const_none();
         }
+        if (!c.args.empty()) return lower_builtin_call("dict", c);
+        // pyadamas 的 dict 本来就按插入序保存，空 OrderedDict 直接当空 dict 用。
         DictExpr empty;
         empty.line = c.line;
         empty.col = c.col;

@@ -281,8 +281,20 @@ pyadamas::ModuleInfoPtr builtin_module(const std::string& name) {
             f->ret_known = true;
             func_with("Counter", f);
         }
-        // OrderedDict：PyAdamas 的 dict 保序，直接当空 dict 用。
-        func("OrderedDict", {}, pyadamas::mk_dict(pyadamas::t_str(), pyadamas::t_unknown()));
+        // OrderedDict(iterable=None)：PyAdamas 的 dict 保序，OrderedDict 就是 dict。
+        // 0.952：支持 OrderedDict(可迭代) —— 之前只允许空构造。
+        {
+            auto f = std::make_shared<pyadamas::FuncInfo>();
+            f->name = "collections.OrderedDict";
+            pyadamas::Param p;
+            p.name = "iterable";
+            p.ty = pyadamas::t_unknown();
+            p.has_default = true;
+            f->pos.push_back(std::move(p));
+            f->ret = pyadamas::mk_dict(pyadamas::t_str(), pyadamas::t_unknown());
+            f->ret_known = true;
+            func_with("OrderedDict", f);
+        }
         // defaultdict：签名只用于 from-import；K/V 在 collections_call 里按工厂推。
         {
             auto f = std::make_shared<pyadamas::FuncInfo>();
