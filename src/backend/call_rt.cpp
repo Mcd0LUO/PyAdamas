@@ -334,6 +334,8 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
         case RtFn::ReprAny:
         // P3 tag 版：实际在 gen_call_rt 里由 gen_any_tagged 整段发射
         // （tag 装填 + 双字返回），这里只为 switch 穷尽。
+        case RtFn::WeakNew:      /* (payload) -> ref* */
+        case RtFn::WeakGet:      /* (ref*) -> payload|0 */
         case RtFn::AnyToF64T:
         case RtFn::AnyToI64T:
         case RtFn::AnyIsFloatT:

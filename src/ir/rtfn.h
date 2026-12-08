@@ -759,5 +759,7 @@ enum class RtFn : uint16_t {
     FloatFromHex,          // (str*) -> f64  float.fromhex()
     BytesFromHex,          // (str*) -> str*  bytes.fromhex()
     SetCmp,                // (set, set, op) -> bool  子集/真子集比较
+    WeakNew,               // (payload) -> ref*  weakref.ref(obj)
+    WeakGet,               // (ref*) -> payload|0  弱引用读取
 };
 #include "ir/rtfn_names.h"

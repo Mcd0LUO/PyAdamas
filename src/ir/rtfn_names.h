@@ -769,6 +769,8 @@ inline const char* rt_name(RtFn f) {
         case RtFn::FloatFromHex: return "pa_float_fromhex";
         case RtFn::BytesFromHex: return "pa_bytes_fromhex";
         case RtFn::SetCmp: return "pa_set_cmp";
+        case RtFn::WeakNew: return "pa_weakref_new";
+        case RtFn::WeakGet: return "pa_weakref_get";
     }
     return "?";
 }
