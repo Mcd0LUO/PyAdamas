@@ -1292,6 +1292,32 @@ void rc_index_del(PyAdamasRc* h) {
     idx_ctx_shared = saved;
 }
 
+/* 0.952：readonly 模式（索引维护被关闭）下仍要登记**叶子**。
+ *
+ * 背景：`pa_unknown_is_heap` 在索引开启时只查索引（`rc_index_has`），不在索引里
+ * 就判非堆。readonly 模式原本连叶子都不登记，于是 unknown 域里的 untracked 叶子
+ * （kind0 小元组、字符串）全被判成非堆：
+ *   - 判等走错分支（静默错值）：`list(enumerate([(1,2)]))[0][1] == (1,2)` → False；
+ *   - 容器里的这类元素永不释放（内存泄漏）。
+ * readonly 的性能目标是「不维护容器哈希索引」，叶子（页位图）开销小得多，
+ * 且查询侧本来就没关 —— 补上登记即可恢复探针精度。
+ */
+void rc_index_put_leaf(PyAdamasRc* h) {
+    if (rc_index_off) return;
+    int saved_ro = rc_index_readonly;
+    rc_index_readonly = 0;
+    rc_index_put(h);
+    rc_index_readonly = saved_ro;
+}
+
+void rc_index_del_leaf(PyAdamasRc* h) {
+    if (rc_index_off) return;
+    int saved_ro = rc_index_readonly;
+    rc_index_readonly = 0;
+    rc_index_del(h);
+    rc_index_readonly = saved_ro;
+}
+
 int rc_index_has(PyAdamasRc* h) {
     if (!pa_heap_per_m_fast) return rc_index_has_ctx(h);
     int saved = idx_ctx_shared;
@@ -2201,6 +2227,8 @@ void rc_link(PyAdamasRc* h) {
         // 判等走错分支。与下面 gc_leaf_mode 对字符串的处理同构。
         if (__builtin_expect(rc_index_off == 0 && rc_index_readonly == 0, 1))
             rc_index_put(h);
+        else if (rc_index_off == 0)
+            rc_index_put_leaf(h);
         return;
     }
     // 索引叶子（str/bytes）：不进链、不进新生代、不参与 GC 记账，但必须
@@ -2212,6 +2240,8 @@ void rc_link(PyAdamasRc* h) {
         h->marked = PYADAMAS_RC_LEAF;
         if (__builtin_expect(rc_index_off == 0 && rc_index_readonly == 0, 1))
             rc_index_put(h);
+        else if (rc_index_off == 0)
+            rc_index_put_leaf(h);
         return;
     }
     h->prev = NULL;
@@ -2237,11 +2267,14 @@ void rc_unlink(PyAdamasRc* h) {
     if (h->marked & PYADAMAS_RC_UNTRACKED) {
         if (__builtin_expect(rc_index_off == 0 && rc_index_readonly == 0, 1))
             rc_index_del(h);
+        else if (rc_index_off == 0)
+            rc_index_del_leaf(h);
         return;
     }
     // 索引叶子不在堆链 / 新生代上，只需要撤销索引成员资格。
     if (h->marked & PYADAMAS_RC_LEAF) {
-        rc_index_del(h);
+        if (rc_index_readonly && rc_index_off == 0) rc_index_del_leaf(h);
+        else rc_index_del(h);
         return;
     }
     // 正常 RC 释放时把新生代 O(1) 摘掉；收集期间由收集器统一收尾。
@@ -2425,9 +2458,13 @@ static void* rc_alloc_core(int64_t size, void (*dtor)(void*), void (*release)(vo
         h->marked = PYADAMAS_RC_UNTRACKED;
         /* 0.952：索引开启时仍要登记 —— pa_unknown_is_heap 在索引开启时只查
            索引；漏登记会让这类对象（kind0 小元组等）在 unknown 域被当成
-           非堆（判等走错分支、容器里永不释放）。unlink 侧已配对删除。 */
+           非堆（判等走错分支、容器里永不释放）。unlink 侧已配对删除。
+           readonly 模式（不维护容器索引）同样要登记叶子，否则探针在
+           这类模块里恒 false（静默错值）。 */
         if (__builtin_expect(rc_index_off == 0 && rc_index_readonly == 0, 1))
             rc_index_put(h);
+        else if (rc_index_off == 0)
+            rc_index_put_leaf(h);
     } else if (kind == PYADAMAS_RC_STR && gc_untracked_leaves) {
         // exact-RC 默认模式：str 是叶子（与 rc_leaf_untracked 的判定一致），
         // 直接置 UNTRACKED。rc_link 里必然走到同一分支，这里内联掉那次
@@ -2437,6 +2474,8 @@ static void* rc_alloc_core(int64_t size, void (*dtor)(void*), void (*release)(vo
         h->marked = PYADAMAS_RC_UNTRACKED;
         if (__builtin_expect(rc_index_off == 0 && rc_index_readonly == 0, 1))
             rc_index_put(h);
+        else if (rc_index_off == 0)
+            rc_index_put_leaf(h);
     } else if (leaf && gc_leaf_mode) {
         // 调用方保证出边全是叶子/标量（dict[str, 标量]）：不可能成环，
         // 不进堆链/新生代；但要留在 rc_index 里，unknown 域的探针靠它
