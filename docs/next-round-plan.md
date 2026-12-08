@@ -2973,3 +2973,24 @@ C 层已验证：
 1. 用 `pyadamas asm` 看 `zip(*[[1,2],[3,4]])` 生成代码中 ZipStar 调用点前后；
 2. 对比 3+ 参 `zip(a, b)` 的调用点（已知正常）差异；
 3. 尝试把降级改成「调用后立即存入局部槽」再使用，排除临时值生命周期问题。
+
+**2026-12-08 第 191 轮：zip(*rows) 改动的全量 ASan 验证（通过）**
+
+```
+PYADAMAS_TEST_ASAN=1 PYADAMAS_TEST_JOBS=8 bash tests/run_tests.sh build/gfix build/lead/pyadamas
+→ rc=0
+→ 737/737 用例 ran ok
+→ 无 MISSED / WRONG / OUTPUT DIFF / FAILED / AddressSanitizer / LeakSanitizer 标记
+```
+
+覆盖第 190 轮的全部改动：运行期新增 `pa_any_as_list`（动态物化，含 RC 引用管理）、
+`pa_zip_star`（嵌套 list 构造 + zipn 调用），以及 typecheck/lowering 的类型统一。
+
+## 当前四维度证据快照
+
+| 维度 | 最新数字 |
+|---|---|
+| 全量套件 | 737 / 0 |
+| 全量 difftest | 674 / 0 |
+| 全量 ASan | **737 / 0（rc=0，无报错）** |
+| 剩余功能缺口 | `weakref.finalize`/`WeakMethod`、真线程化 |
