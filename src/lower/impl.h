@@ -132,7 +132,8 @@ private:
 
     // ── 错误 ────────────────────────────────────────────────────
 
-    void err(int line, int col, std::string msg);
+    // P1-3：code 可选（默认空 = 未分配），填了直接进 JSON 诊断的 code 字段。
+    void err(int line, int col, std::string msg, std::string code = {});
 
     void unsupported(const Stmt& s, const char* what);
 

@@ -169,9 +169,11 @@ std::optional<Frontend> run_frontend(const std::string& path, const std::string&
     }
     fe.tc.check(*fe.mod);
     if (!fe.tc.diags().empty()) {
-        for (const auto& d : fe.tc.diags()) report(path, source, d.line, d.col, d.msg);
-        std::fprintf(stderr, "%zu error%s\n", fe.tc.diags().size(),
-                     fe.tc.diags().size() == 1 ? "" : "s");
+        for (const auto& d : fe.tc.diags()) report(path, source, d.line, d.col, d.msg, d.code);
+        // --json-diagnostics：stderr 只允许诊断 JSON 行，计数摘要不输出。
+        if (!pyadamas::json_diagnostics())
+            std::fprintf(stderr, "%zu error%s\n", fe.tc.diags().size(),
+                         fe.tc.diags().size() == 1 ? "" : "s");
         return std::nullopt;
     }
     // 0.868（M1）：静态边界契约（opt-in：PYADAMAS_STRICT_CONTRACT=1）。
@@ -181,8 +183,9 @@ std::optional<Frontend> run_frontend(const std::string& path, const std::string&
         auto contract_errors = pyadamas::check_module_contract(fe.tc, fe.mod.get());
         if (!contract_errors.empty()) {
             for (const auto& m : contract_errors) report(path, source, 0, 0, m);
-            std::fprintf(stderr, "%zu error%s\n", contract_errors.size(),
-                         contract_errors.size() == 1 ? "" : "s");
+            if (!pyadamas::json_diagnostics())
+                std::fprintf(stderr, "%zu error%s\n", contract_errors.size(),
+                             contract_errors.size() == 1 ? "" : "s");
             return std::nullopt;
         }
     }
@@ -713,7 +716,10 @@ static int cmd_frontend(const std::string& path, const std::string& src,
             }
             // 0.571：未建模构造默认**可见**。以前只在 -v 时打印，等于默认静默放过；
             // 「不支持就是不支持」的前提是用户看得见。--no-unsupported-note 可关。
-            if (!fe->tc.unsupported.empty() && !no_unsupported_note) {
+            // JSON 模式只输出诊断对象；note 不是诊断，且会破坏「每行一个
+            // JSON 对象」的可机读契约，故不输出（默认模式不变）。
+            if (!fe->tc.unsupported.empty() && !no_unsupported_note &&
+                !pyadamas::json_diagnostics()) {
                 auto& uns = fe->tc.unsupported;
                 std::ranges::sort(uns);
                 auto uniq = std::ranges::unique(uns);
@@ -786,6 +792,8 @@ struct Options {
     bool no_imports = false;
     bool lenient_names = false;
     bool json_out = false;
+    // P1-3：诊断输出改机读 JSON（每行一个对象）；默认关，关时输出逐字节不变。
+    bool json_diagnostics = false;
     std::string module_map_path;
     std::string manifest_flag;
     bool locked = false;
@@ -805,6 +813,7 @@ static int parse_options(int argc, char** argv, Options& o) {
         else if (a == "--no-imports") o.no_imports = true;
         else if (a == "--lenient-names") o.lenient_names = true;
         else if (a == "--json") o.json_out = true;
+        else if (a == "--json-diagnostics") o.json_diagnostics = true;
         else if (a.starts_with("--out=")) o.output = a.substr(6);
         else if (a == "--out" && i + 1 < argc) o.output = argv[++i];
         else if (a.starts_with("--module-map=")) o.module_map_path = a.substr(13);
@@ -929,9 +938,9 @@ static int run_compiler(Options& o) {
         // build / run：模块各自汇编成 .o，再链接。
         return cmd_build_or_run(prog, o.mode, o.prog_args, o.output, o.path);
     } catch (const pyadamas::LexError& e) {
-        report(o.path, *src, e.line, e.col, e.what());
+        report(o.path, *src, e.line, e.col, e.what(), e.code);
     } catch (const pyadamas::ParseError& e) {
-        report(o.path, *src, e.line, e.col, e.what());
+        report(o.path, *src, e.line, e.col, e.what(), e.code);
     } catch (const std::exception& e) {
         std::fprintf(stderr, "%s: internal error: %s\n", o.path.c_str(), e.what());
     }
@@ -949,7 +958,7 @@ int main(int argc, char** argv) {
             std::printf(
                 "\nusage: %s [tokens|ast|types|check|ir|asm|build|run|deps|cdecl|resolve] "
                 "[-O0|-O1|-O2|-O3] [--fast-math] [--no-zero-cost-exc] [--syntax] "
-                "[--asan|--ubsan] [-o out|--out out] [--json] [--locked] "
+                "[--asan|--ubsan] [-o out|--out out] [--json] [--json-diagnostics] [--locked] "
                 "[--manifest file] [--module-map file] <file.py>\n",
                 argv[0]);
             return 0;
@@ -965,7 +974,7 @@ int main(int argc, char** argv) {
                      "\n"
                      "usage: %s [tokens|ast|types|check|ir|asm|build|run|deps|cdecl|resolve] "
                      "[-O0|-O1|-O2|-O3] [--fast-math] [--no-zero-cost-exc] [--syntax] "
-                     "[--asan|--ubsan] [-o out|--out out] [--json] [--locked] "
+                     "[--asan|--ubsan] [-o out|--out out] [--json] [--json-diagnostics] [--locked] "
                      "[--manifest file] [--module-map file] <file.py>\n",
                      argv[0]);
         return 2;
@@ -974,5 +983,7 @@ int main(int argc, char** argv) {
     Options o;
 
     if (int rc = parse_options(argc, argv, o)) return rc;
+    // P1-3：在产出任何诊断之前打开 JSON 模式。
+    if (o.json_diagnostics) pyadamas::set_json_diagnostics(true);
     return run_compiler(o);
 }

@@ -230,7 +230,7 @@ pyadamas::ModuleInfoPtr check_load_file(CheckCtx& ctx, const std::string& name,
             !(sys_module && !std::getenv("PYADAMAS_STRICT_CONTRACT_DEPS"))) {
             auto contract_errors = pyadamas::check_module_contract(*tc, mod.get());
             for (const auto& m : contract_errors)
-                std::fprintf(stderr, "%s:0:0: error: %s\n", path.c_str(), m.c_str());
+                report_no_snippet(path, 0, 0, m);
             g_check_hard_errors += static_cast<int>(contract_errors.size());
         }
         ctx.keep_alive.push_back(tc);
@@ -259,14 +259,12 @@ pyadamas::ModuleInfoPtr check_load_file(CheckCtx& ctx, const std::string& name,
         // 0.665：依赖的语法错以前被 catch(...) 吞成「模块缺失」，于是 check 报
         // ok、build 才报错。这里显式打出来并计入硬错误，由 main 决定退出码。
         ctx.loading.erase(name);
-        std::fprintf(stderr, "%s:%d:%d: error: %s\n", path.c_str(), e.line, e.col,
-                     e.what());
+        report_no_snippet(path, e.line, e.col, e.what(), e.code);
         ++g_check_hard_errors;
         return nullptr;
     } catch (const pyadamas::LexError& e) {
         ctx.loading.erase(name);
-        std::fprintf(stderr, "%s:%d:%d: error: %s\n", path.c_str(), e.line, e.col,
-                     e.what());
+        report_no_snippet(path, e.line, e.col, e.what(), e.code);
         ++g_check_hard_errors;
         return nullptr;
     } catch (...) {

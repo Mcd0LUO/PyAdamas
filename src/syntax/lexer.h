@@ -25,8 +25,12 @@ namespace pyadamas {
 
 struct LexError : std::runtime_error {
     int line, col;
-    LexError(std::string msg, int ln, int cl)
-        : std::runtime_error(std::move(msg)), line(ln), col(cl) {}
+    // P1-3：机读错误码。初版按错误阶段给统一码（词法 E1001 / 语法 E1002，
+    // 见 parser.h）；细分码后续再填，空串 = 未分配。默认参数保证既有 throw
+    // 点零改动；默认消息与控制流不变。
+    std::string code;
+    LexError(std::string msg, int ln, int cl, std::string c = "E1001")
+        : std::runtime_error(std::move(msg)), line(ln), col(cl), code(std::move(c)) {}
 };
 
 // ── 转义解码 ──────────────────────────────────────────────────────

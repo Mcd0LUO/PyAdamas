@@ -5,12 +5,13 @@
 
 namespace pyadamas {
 
-    void Lowerer::err(int line, int col, std::string msg) {
-        errors_.push_back({line, col, std::move(msg)});
+    void Lowerer::err(int line, int col, std::string msg, std::string code) {
+        errors_.push_back({line, col, std::move(msg), std::move(code)});
     }
 
     void Lowerer::unsupported(const Stmt& s, const char* what) {
-        err(s.line, s.col, pa_format("{} is not supported by the code generator yet", what));
+        err(s.line, s.col, pa_format("{} is not supported by the code generator yet", what),
+            "E3001");
     }
 
     int Lowerer::new_block(std::string name) {

@@ -20,6 +20,8 @@ struct LowerError {
     int line = 1;
     int col = 1;
     std::string msg;
+    // P1-3：可机读错误码；空串 = 尚未分配（放最后，聚合初始化兼容）。
+    std::string code;
 };
 
 struct LowerResult {
