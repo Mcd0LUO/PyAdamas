@@ -400,7 +400,7 @@ VReg Lowerer::expr(Expr& e) {
                     return s;
                 }
                 if (a.attr == "parts") {
-                    TypePtr lt = mk_list(t_str());
+                    TypePtr lt = mk_tuple_rest(t_str());
                     VReg v = call_runtime(RtFn::PathParts, lt, {pv});
                     push_temp(v);
                     return v;

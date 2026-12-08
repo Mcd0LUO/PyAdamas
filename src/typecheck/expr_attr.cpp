@@ -219,7 +219,7 @@ TypePtr TypeChecker::expr_attribute(Attribute& a) {
         if (a.attr == "name" || a.attr == "stem" || a.attr == "suffix")
             return t_str();
         if (a.attr == "parent") return new_ty(TyKind::Path);
-        if (a.attr == "parts") return mk_list(t_str());
+        if (a.attr == "parts") return mk_tuple_rest(t_str());  // 0.956：CPython 返回 tuple
         err(a.line, a.col,
             pa_format("'pathlib.Path' object has no attribute '{}'", a.attr));
         return t_unknown();
