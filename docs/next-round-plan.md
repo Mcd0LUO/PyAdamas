@@ -2584,3 +2584,38 @@ list(zip(*[[1, 2], [3, 4]]))
 
 结论：`str.rsplit` / `split(None, n)` / `rsplit(None, n)` 的 runtime 与降级改动无跨平台、
 产物体积、并发路径回归。
+
+**2026-12-08 第 175 轮：发现高优先级缺口 —— `json.dumps` 不支持混合类型容器**
+
+## 缺陷
+
+```python
+json.dumps({"a": 1, "b": "x"})     # error: json needs a statically known type
+json.dumps([1, "a", None])          # error: json needs a statically known type
+json.dumps({"a": [1, 2], "b": None, "c": True, "d": 1.5})  # 同上
+```
+
+CPython 输出对应 JSON（`{"a": 1, "b": "x"}` / `[1, "a", null]` / …）。
+
+**这是真实代码里最常见的 JSON 用法**（异构字典/数组），影响面大于此前记录的三项缺口。
+
+## 根因
+
+类型检查要求 `json.dumps` 的实参类型**静态完全已知**（同构容器）；异构容器推理成
+`dict[str, unknown]` / `list[unknown]` → 拒绝。运行期也没有「任意值 → JSON」的动态序列化入口
+（现有 RtFn 只有 `JsonDumps`/`JsonDump` 等静态编组版，`rtfn.def:508+`）。
+
+## 实现路径（建议下轮开工）
+
+1. `runtime/rt_json.c` 新增 `pa_json_dumps_any(int64_t v, int64_t indent)`：
+   按 RC kind 递归序列化 —— STR（转义）/ INT / FLOAT / BOOL / NONE 盒 / LIST / TUPLE /
+   DICT（值递归 any，键必须 str）/ 其他 → `TypeError: Object of type X is not JSON serializable`；
+2. `rtfn.def` 加 `JsonDumpsAny`（i2 = 值 + indent）+ 头文件 + `call_rt.cpp` 编组 + regen；
+3. 类型检查：`json.dumps`/`dump` 在实参含 unknown/异构时**放行**并标记为动态路径；
+4. 降级：静态可判定同构时走现有高效静态路径，否则走 `pa_json_dumps_any`；
+5. 测试：异构 dict/list、嵌套、None/bool/float、非 str 键报 TypeError、不可序列化对象报错。
+
+## 同类检查（TODO）
+
+`json.loads` 返回的容器元素类型也应是 unknown 而非报错；`re` 的 group 访问在 None 检查后
+应可正常（PA 的 maybe-None 要求是正确的严格性，非缺陷）。
