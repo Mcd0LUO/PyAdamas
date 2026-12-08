@@ -116,3 +116,34 @@ PYADAMAS_TEST_ASAN=1 PYADAMAS_TEST_JOBS=8 bash tests/run_tests.sh build/gfix bui
 | mn_skeleton | PASS |
 
 结论：新 RC kind 与 hook 插入点没有影响产物体积、跨平台与并发路径。
+
+## 8. Python 面的可行路径（第 132 轮调研结论）
+
+**问题**：`r = weakref.ref(obj); r()` 要求 weakref 对象**可调用**。查证结果：
+
+- `pa_cpy_call(module, attr, args)` 只服务「C Python 模块调用」，不处理任意 unknown 值调用；
+- 但 PA **原生支持 `__call__` dunder**：类型检查 `call_value.cpp:76`、
+  降级 `call.cpp:975` 都会对类实例查 `__call__` 并做 dunder 派发。
+
+**结论：用「类实例 + `__call__`」实现，而不是新增动态调用机制。**
+
+```python
+# stdlib/weakref.py（桩，0.953）
+import weakref_native as _wr   # 或直接复用内建 _weakref_new/_weakref_get
+
+class ref:
+    def __init__(self, obj):
+        self._t = _wr.new(obj)      # 存 payload（int），不持有引用
+    def __call__(self):
+        v = _wr.get(self._t)
+        return None if v == 0 else v  # 目标已释放 → None
+```
+
+需要先解决的两点（下轮顺序）：
+
+1. 把 `pa_weakref_new/get` 暴露成**内建函数**或一个 `weakref_native` 原生模块
+   （参照 `itertools` 的注册方式；这两个 RtFn 已经接好，缺的是 Python 可见的入口）；
+2. `self._t` 是 int、`v` 是 payload 指针 —— `_wr.get` 的返回类型在 typecheck 里应标
+   `unknown`，让 `None if v == 0 else v` 走 unknown 语义（PA 已支持 unknown 值比较与返回）。
+
+实施后三态测试：`r() is not None` → `del obj; r() is None`；多重 ref；ref 先死。
