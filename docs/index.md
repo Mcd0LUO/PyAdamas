@@ -82,6 +82,7 @@
   [stdlib-batch4.md](stdlib-batch4.md)、[stdlib-batch6.md](stdlib-batch6.md)、[stdlib-batch7.md](stdlib-batch7.md)
   （批次 5 不存在）、[stdlib-round2.md](stdlib-round2.md)（标准库第二轮优化）
 - **weakref 施工图**：[weakref-design.md](weakref-design.md)（旁表 + 释放 hook，不改 RC 头布局；threading 前置条件评估）
+- **设计评审（2026-12-08 第二轮）**：[arch/00-overview.md](arch/00-overview.md)（抽象合理度 / 架构优雅度 / 编译复杂度；三份子报告与 P0–P2 迁移序列）
 - **性能方向（2026-12-08 三路研讨）**：[perf/00-overview.md](perf/00-overview.md)（消 RC / 消 GC / 消对象 / 确定性的技术全景、三份子报告、P0–P2 路线与立项门槛）
 - **语料 / 流程 / 历史**：[daily-corpus.md](daily-corpus.md)（日常语料口径）、
   [iteration-roadmap.md](iteration-roadmap.md)、[optimization-roadmap.md](optimization-roadmap.md)、

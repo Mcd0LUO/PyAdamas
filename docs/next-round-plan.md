@@ -3263,3 +3263,51 @@ int64_t pa_minmax_by_keys(PyAdamasList* seq, PyAdamasList* keys, int64_t kind,
 ## 处理
 
 回退本轮 src 改动（保留文档），工作区干净。
+
+**2026-12-08 第 203 轮：ASan 复跑发现真回归 —— 继承的 classmethod `cls.__name__` 返回声明类**
+
+## 现象（ASan 全量套件）
+
+```
+PYADAMAS_TEST_ASAN=1 ... run_tests.sh → rc=1, 739 ok
+  module:inherit_import        OUTPUT DIFF
+```
+
+两次全量 ASan 均复现（非抖动）。手动运行 `tests/modules/inherit_import` 的实际差异：
+
+| 表达式 | PA | 期望(CPython) |
+|---|---|---|
+| `Sub2.who()`（继承自 Base 的 @classmethod）| `Base` | `Sub2` |
+| `Multi.who()` | `Base` | `Multi` |
+
+最小复现（普通构建也错，非 ASan 特有）：
+
+```python
+class A:
+    @classmethod
+    def who(cls): return cls.__name__
+class B(A): pass
+print(B.who())   # PA: A   CPython: B   ← 静默错值
+```
+
+## 根因
+
+第 193 轮把 classmethod 的 `cls` 标成 `ClassObj[声明类]`，并把 `cls.__name__` 降级为
+**静态类名常量**。这对「直接调用声明类」是正确的，但继承调用时方法体只有一份（编译在
+声明类那一份里），静态常量始终是声明类名 → 子类调用得到父类名。
+
+## 正解（下轮实施）
+
+1. 调用点**已经**把所属类 id 作为第一个实参传给 classmethod（`lower/method/method.cpp:361`，
+   `const_int(cid->second)`），所以运行期拿得到真正的 cls id；
+2. 运行期需要 id→类名映射：`rt_class.c` 的 `pa_class_new(cid, ...)` 已经知道 cid 与 name，
+   加一个按 cid 注册的类对象表（或 cid→name 串表），提供
+   `PyAdamasStr* pa_class_name_by_id(int64_t cid)`；
+3. `cls.__name__` 降级改为：cls 值（id）→ `RtFn::ClassNameById` → str（新字符串）；
+4. 注意 `cls()` 构造、`cls.类属性` 等已按 vtable/静态展开工作，不在此次范围。
+
+## 附：套件口径疑点（下轮查）
+
+普通全量套件（第 202 轮）报 739 ok 未报该 module 测试失败，但普通构建直接最小复现也是
+错的 —— 说明 **module 测试可能复用了旧的模块产物缓存**（`run --rebuild` 是否只重建主模块
+而导入的 `lib.pya` 走缓存，需核对 `tests/run_tests.sh` 的 env 与 progcache 键）。
