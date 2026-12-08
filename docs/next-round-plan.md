@@ -3311,3 +3311,39 @@ print(B.who())   # PA: A   CPython: B   ← 静默错值
 普通全量套件（第 202 轮）报 739 ok 未报该 module 测试失败，但普通构建直接最小复现也是
 错的 —— 说明 **module 测试可能复用了旧的模块产物缓存**（`run --rebuild` 是否只重建主模块
 而导入的 `lib.pya` 走缓存，需核对 `tests/run_tests.sh` 的 env 与 progcache 键）。
+
+**2026-12-08 第 204 轮：classmethod `cls.__name__` 修复尝试 —— 方向对，注册时机错**
+
+## 已完成验证的部分
+
+新增运行期 `pa_class_register_name(cid, name)` / `pa_class_name_by_id(cid)`（cid→类名表，
+名字 +1 引用，`pa_gc_shutdown` 统一释放），`pa_class_new` 里 cid>=0 自动登记；rtfn
+`ClassNameById`（i1）+ 降级 `cls.__name__` 改为按运行期 id 查。
+
+结果：**最小复现修复成功** —— `A.who()`→`A`、`B.who()`→`B`（与 CPython 一致）。
+
+## 但暴露两个问题（导致 5 个用例回归 + module 用例仍错）
+
+1. **类值 `__name__` 与 cls 的表示不同**：
+   - classmethod 的 `cls` 运行期是**类 id（小整数）**；
+   - 普通类名当值（`P.__name__`）运行期是**类对象指针**；
+   两者静态类型都是 ClassObj → 无法用同一 runtime 函数处理。需要按
+   `st_->class_self_name` 区分（lower 已有该字段：`lower/lower.cpp:560` 设置）。
+
+2. **cid→名字表只在类对象创建时才登记**：没有当值用过的类（如 `Multi`）根本没建类对象，
+   于是表里没有它的 cid → `Multi.who()` 返回 None。需要**模块初始化时为所有类登记**
+   cid+名字（或让调用点顺带把类名传进去）。
+
+回归用例：`138_class_value.py` / `139_class_decorator.py` / `340_exc_class_value.py` /
+`classmethod_cls.py` / `module:classes`。
+
+## 下轮正解（两处结合）
+
+1. 降级：`ClassObj.__name__` 分两路 —— Name 且等于 `st_->class_self_name` → `ClassNameById`；
+   否则 → 旧 `ClassName(类对象指针)`；
+2. 模块初始化：为每个类发射 `pa_class_register_name(cid, const_str(name))`（或在建类对象处
+   统一登记），使所有类的 cid 都有名字。
+
+## 本轮处理
+
+回退全部 src 改动（保留文档），HEAD 回到 `c5730b9e` 的绿状态。
