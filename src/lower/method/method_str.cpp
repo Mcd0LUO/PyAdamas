@@ -279,10 +279,15 @@ VReg Lowerer::lower_method_bytes(Attribute& at, Call& c, VReg recv) {
         if (ir_is_heap(ret)) push_temp(v);
         return v;
     };
-    if (at.attr == "upper" || at.attr == "lower") {
+    if (at.attr == "upper" || at.attr == "lower" || at.attr == "capitalize" ||
+        at.attr == "title" || at.attr == "swapcase") {
         if (!arg_count(0, 0)) return const_none();
-        return emit(at.attr == "upper" ? StrOp::Upper : StrOp::Lower, t_bytes(),
-                    kNoReg, kNoReg, kNoReg);
+        StrOp op = at.attr == "upper"      ? StrOp::Upper
+                   : at.attr == "lower"    ? StrOp::Lower
+                   : at.attr == "title"    ? StrOp::Title
+                   : at.attr == "swapcase" ? StrOp::SwapCase
+                                            : StrOp::Capitalize;
+        return emit(op, t_bytes(), kNoReg, kNoReg, kNoReg);
     }
     if (at.attr == "strip" || at.attr == "lstrip" || at.attr == "rstrip") {
         if (!arg_count(0, 1)) return const_none();

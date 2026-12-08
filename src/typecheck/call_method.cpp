@@ -452,6 +452,10 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
                 argc(0, 1);
                 return t_bytes();
             }
+            if (name == "capitalize" || name == "title" || name == "swapcase") {
+                argc(0, 0);
+                return t_bytes();
+            }
             if (name == "startswith" || name == "endswith") {
                 argc(1, 1);
                 return t_bool();

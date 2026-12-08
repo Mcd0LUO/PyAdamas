@@ -2074,6 +2074,11 @@ int64_t pa_str_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_
    上等价，但 strip(chars)/find 下标/宽度这些必须走字节口径。 */
 int64_t pa_bytes_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_t a2) {
     switch (op) {
+        case 21: /* capitalize */
+        case 22: /* title */
+        case 36: /* swapcase */
+            /* ASCII 字节语义与 str 的 ASCII 部分一致：借道，结果仍是 bytes 表示。 */
+            return pa_str_method(s, op, a0, a1, a2);
         case 0:   /* upper */
         case 1: { /* lower */
             PyAdamasStr* out = str_alloc_raw(s->len);
