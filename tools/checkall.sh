@@ -641,6 +641,20 @@ gate_mn() {
 }
 
 # ── 闸门 7：工作区干净检查 ──────────────────────────────────────
+# ── 闸门 9：缓存键行为（P1-B）──────────────────────────────────
+# tools/config_registry.def 里 affects_codegen=1 的每个开关翻转一次，
+# 断言缓存必 miss（静态对账只能证明「名字出现在键代码里」，不能证明行为）。
+# 只在 --full 跑：25 个开关约 12s。
+gate_cache_key() {
+    local t0 rc
+    t0=$(timer_start)
+    echo "──── [9] 缓存键行为（翻转 codegen 开关必 miss）────"
+    PYADAMAS_BIN="$BIN" bash "$ROOT/tests/cache_key_test.sh" --full --bin "$BIN" 2>&1 | tail -3
+    rc=${PIPESTATUS[0]}
+    record "cache_key" "$(timer_end "$t0")" "$rc" "" "bash tests/cache_key_test.sh --full"
+    return 0
+}
+
 gate_git() {
     local t0 rc=0 out n=0
     t0=$(timer_start)
@@ -715,6 +729,7 @@ case "$MODE" in
         gate_win64
         gate_avx512
         gate_mn
+        gate_cache_key
         gate_bench_modes
         gate_vect
         gate_git
