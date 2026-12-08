@@ -1291,6 +1291,9 @@ static inline void pa_free_cleanup_(void* pp) {
 void pa_rc_shutdown(void);
 void pa_register_literals(void** objs, int64_t n);
 int64_t pa_tuple_inline_finish(int64_t base);
+
+/* weakref：目标最后一个引用归零时调用（参数是 payload 指针）。 */
+extern void (*pa_weak_hook)(void*);
 void closure_destroy(void* p);
 void closure_gc_release(void* p);
 void* pa_closure_new(int64_t code, int64_t n_caps);

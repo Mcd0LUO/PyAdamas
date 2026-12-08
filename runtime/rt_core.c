@@ -797,6 +797,9 @@ static void gc_phase_dec(PyAdamasRc* h, void* p) {
    0.303：非 static —— rt_internal.h 的共享探针快路要读它判断是否
    exact-RC 模式（常规模式 rc_index_has 命中即返回，省一层函数调用）。 */
 int rc_index_off;
+
+/* weakref 释放钩子：NULL 时零开销；pa_weakref_enable() 安装。 */
+void (*pa_weak_hook)(void*);
 /* **只读模式**：索引维护关闭，但查询仍然工作（返回「不知道」）。
  *
  * 用途见 docs/roadmap.md 的方案 C：编译器能证明一个模块从不做「反查这个字
@@ -2735,6 +2738,9 @@ void pa_rc_dec_slow(void* p) {
         return;
     }
     if (atomic_zero || --h->rc == 0) {
+        /* weakref 释放钩子（0.953）：只有安装过才多一次可预测判空。
+           必须在本对象任何字段被释放前调用 —— 弱引用方会读目标存活状态。 */
+        if (__builtin_expect(pa_weak_hook != NULL, 0)) pa_weak_hook((void*)p);
     // 0.865：释放归属统计（owner != 当前 M = 跨 M 释放，per-M 隔离堆的硬约束）。
     if (mstat_on > 0) {
         int msl = mstat_slot();
