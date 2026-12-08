@@ -482,61 +482,89 @@ VReg Lowerer::lower_builtin_seq(const std::string& name, Call& c) {
 
 VReg Lowerer::build_sort_keys(Call& c, VReg seq, TypePtr se, Expr* key_expr,
                               TypePtr& kret_out) {
-    TypePtr kt0 = tc_.type_of(key_expr);
-    if (!kt0 || kt0->kind != TyKind::Func || !kt0->fn) {
-        err(key_expr->line, key_expr->col,
-            "sorted() 'key' must be a function taking one argument");
-        return const_none();
-    }
-    // 内建函数没有闭包对象，不能按用户函数那样调用。len 特判成取长度，
-    // 其它内建函数明确报错——宁可报错，也不要静默排错。
-    bool key_builtin = kt0->fn->unchecked;
-    bool key_is_len = key_builtin && kt0->fn->name == "len";
-    // 0.952：`key=abs` 也特判（与 key=len 同一模式）——内建函数没有闭包
-    // 对象，不能按用户函数那样调用。
-    bool key_is_abs = key_builtin && kt0->fn->name == "abs";
-    if (key_builtin && !key_is_len && !key_is_abs) {
-        err(key_expr->line, key_expr->col,
-            pa_format("sorted() 'key' does not support the builtin '{}'",
-                        kt0->fn->name));
-        return const_none();
-    }
-    if (!key_builtin && kt0->fn->pos.size() != 1 && !kt0->fn->varargs) {
-        err(key_expr->line, key_expr->col,
-            "sorted() 'key' must be a function taking one argument");
-        return const_none();
-    }
-    kret_out = (kt0->fn->ret_known && kt0->fn->ret) ? kt0->fn->ret
-                                                         : t_unknown();
-    // key=abs 的键类型跟随**元素**类型：float 元素要按浮点比较，不能退 i64。
-    if (key_is_abs) kret_out = (se && se->kind == TyKind::Float) ? t_float() : t_int();
-    // key 是恒等函数（lambda seq: seq / def k(seq): return seq，lambda 已
-    // 脱糖成合成 def）且元素是 u64：键域跟随元素类型走无符号比较。
-    // 无标注函数的返回类型推不出来，退机器字有符号比较会把 ≥2^63
-    // 的 u64 键排错（P1 收尾）。只对 u64 元素开这个口子——其它类型
-    // 的既有路径逐字不动。
-    if (is_unknown(kret_out) && se && se->kind == TyKind::U64 && !key_builtin) {
-        const FuncInfo* ksig = kt0->fn->outer ? kt0->fn->outer : kt0->fn.get();
-        const FunctionDef* kd = tc_.signature_def(ksig);
-        if (kd && kd->decorators.empty() && !kd->is_async &&
-            kd->body.size() == 1 && kd->body[0]->kind == StmtKind::Return &&
-            kt0->fn->pos.size() == 1 && !kt0->fn->varargs) {
-            const auto& ret = static_cast<const Return&>(*kd->body[0]);
-            if (ret.value && ret.value->kind == ExprKind::Name &&
-                static_cast<const Name&>(*ret.value).id == kt0->fn->pos[0].name)
-                kret_out = se;
+    // 0.952：`key=str.lower` 这类「类型名上的绑定方法」——按元素类型生成
+    // StrOp 调用（与 str 方法本身同一条运行期路径）。
+    int key_str_op = -1;
+    if (auto* kat = dynamic_cast<Attribute*>(key_expr)) {
+        if (auto* kn = dynamic_cast<Name*>(kat->value.get());
+            kn && kn->id == "str" && se && se->kind == TyKind::Str) {
+            const std::string& m = kat->attr;
+            if (m == "lower") key_str_op = static_cast<int>(StrOp::Lower);
+            else if (m == "upper") key_str_op = static_cast<int>(StrOp::Upper);
+            else if (m == "strip") key_str_op = static_cast<int>(StrOp::Strip);
+            else if (m == "lstrip") key_str_op = static_cast<int>(StrOp::LStrip);
+            else if (m == "rstrip") key_str_op = static_cast<int>(StrOp::RStrip);
+            else if (m == "capitalize") key_str_op = static_cast<int>(StrOp::Capitalize);
+            else if (m == "title") key_str_op = static_cast<int>(StrOp::Title);
+            else if (m == "swapcase") key_str_op = static_cast<int>(StrOp::SwapCase);
         }
     }
-    if (has_big_value(kret_out)) {
-        err(c.line, c.col, "sorting big keys is not supported");
-        return const_none();
-    }
-    TypePtr pty = kt0->fn->pos.empty() ? t_unknown() : kt0->fn->pos[0].ty;
-    // key=abs 的形参类型按**元素**类型走：内建 abs 的签名是 int，
-    // 用它 coerce float 元素会把键截断成整数（排序结果静默错）。
-    if (key_is_abs && se) pty = se;
+    bool key_builtin = false;
+    bool key_is_len = false;
+    bool key_is_abs = false;
+    TypePtr pty = t_unknown();
+    VReg fn = kNoReg;
+    TypePtr kt0;
+    if (key_str_op >= 0) {
+        kret_out = t_str();
+        pty = t_str();
+    } else {
+        kt0 = tc_.type_of(key_expr);
+        if (!kt0 || kt0->kind != TyKind::Func || !kt0->fn) {
+            err(key_expr->line, key_expr->col,
+                "sorted() 'key' must be a function taking one argument");
+            return const_none();
+        }
+        // 内建函数没有闭包对象，不能按用户函数那样调用。len 特判成取长度，
+        // 其它内建函数明确报错——宁可报错，也不要静默排错。
+        key_builtin = kt0->fn->unchecked;
+        key_is_len = key_builtin && kt0->fn->name == "len";
+        // 0.952：`key=abs` 也特判（与 key=len 同一模式）——内建函数没有闭包
+        // 对象，不能按用户函数那样调用。
+        key_is_abs = key_builtin && kt0->fn->name == "abs";
+        if (key_builtin && !key_is_len && !key_is_abs) {
+            err(key_expr->line, key_expr->col,
+                pa_format("sorted() 'key' does not support the builtin '{}'",
+                            kt0->fn->name));
+            return const_none();
+        }
+        if (!key_builtin && kt0->fn->pos.size() != 1 && !kt0->fn->varargs) {
+            err(key_expr->line, key_expr->col,
+                "sorted() 'key' must be a function taking one argument");
+            return const_none();
+        }
+        kret_out = (kt0->fn->ret_known && kt0->fn->ret) ? kt0->fn->ret
+                                                             : t_unknown();
+        // key=abs 的键类型跟随**元素**类型：float 元素要按浮点比较，不能退 i64。
+        if (key_is_abs) kret_out = (se && se->kind == TyKind::Float) ? t_float() : t_int();
+        // key 是恒等函数（lambda seq: seq / def k(seq): return seq，lambda 已
+        // 脱糖成合成 def）且元素是 u64：键域跟随元素类型走无符号比较。
+        // 无标注函数的返回类型推不出来，退机器字有符号比较会把 ≥2^63
+        // 的 u64 键排错（P1 收尾）。只对 u64 元素开这个口子——其它类型
+        // 的既有路径逐字不动。
+        if (is_unknown(kret_out) && se && se->kind == TyKind::U64 && !key_builtin) {
+            const FuncInfo* ksig = kt0->fn->outer ? kt0->fn->outer : kt0->fn.get();
+            const FunctionDef* kd = tc_.signature_def(ksig);
+            if (kd && kd->decorators.empty() && !kd->is_async &&
+                kd->body.size() == 1 && kd->body[0]->kind == StmtKind::Return &&
+                kt0->fn->pos.size() == 1 && !kt0->fn->varargs) {
+                const auto& ret = static_cast<const Return&>(*kd->body[0]);
+                if (ret.value && ret.value->kind == ExprKind::Name &&
+                    static_cast<const Name&>(*ret.value).id == kt0->fn->pos[0].name)
+                    kret_out = se;
+            }
+        }
+        if (has_big_value(kret_out)) {
+            err(c.line, c.col, "sorting big keys is not supported");
+            return const_none();
+        }
+        pty = kt0->fn->pos.empty() ? t_unknown() : kt0->fn->pos[0].ty;
+        // key=abs 的形参类型按**元素**类型走：内建 abs 的签名是 int，
+        // 用它 coerce float 元素会把键截断成整数（排序结果静默错）。
+        if (key_is_abs && se) pty = se;
 
-    VReg fn = expr(*key_expr);
+        fn = expr(*key_expr);
+    }
     // 键表按「元素静态种类」建：kret_out 可能是 unknown（返回类型没
     // 标注/推断不出来），而实际返回的是堆 str 时，unknown 表销毁
     // 走注册表是安全的；反过来标的堆类型也一致。历史上这里传的是
@@ -583,7 +611,12 @@ VReg Lowerer::build_sort_keys(Call& c, VReg seq, TypePtr se, Expr* key_expr,
     VReg ev = def(se, std::move(get));
     ev = coerce(ev, se, pty);
     VReg kv;
-    if (key_is_len) {
+    if (key_str_op >= 0) {
+        // key=str.lower 等：直接走 str 方法的运行期入口。
+        kv = call_runtime(RtFn::StrMethod, t_str(),
+                          {ev, const_int(key_str_op), const_int(0), const_int(0),
+                           const_int(0)});
+    } else if (key_is_len) {
         // key=len：直接取长度，不走闭包调用
         Inst ln2;
         ln2.op = IrOp::Len;
