@@ -2411,3 +2411,32 @@ tools/as_profile.py、若干文档）。
 
 结论：**无可测回退**（符号有正有负、幅度在噪声内）。与第 118 轮（-1.0%）和第 135 轮
 （-1.3%）两次 A/B 一致 —— weakref/threading 相关改动对基准程序零成本。
+
+**2026-12-08 第 166 轮：字符串探测发现两个真实缺口**
+
+## 缺口 1：`str.rsplit()` 未支持
+
+```python
+"a.b.c".rsplit(".", 1)   # error: str method 'rsplit' is not supported by the code generator yet
+# CPython: ['a.b', 'c']
+```
+
+- 类型检查侧：`rsplit` 已在允许名单（与 split 同组）；缺的是**降级实现**；
+- 实现路径：运行期 `pa_str_split` 已有正序版本，加 `pa_str_rsplit`（从右往左找分隔符，
+  `maxsplit` 语义与 CPython 一致：只做有限次分割，剩余部分整段落入最后一段）；
+- 落点：`runtime/rt_str.c` 新增函数 + StrOp 新枚举值 + `lower/method/method_str.cpp` 分支 +
+  `rtfn`/call_rt 接线（若走 StrMethod 则无需新 RtFn）。
+
+## 缺口 2：`split(None, maxsplit)` 不接受 `None` 分隔符
+
+```python
+"one two".split(None, 1)   # error: str.split() expects a string argument
+# CPython: ['one', 'two']
+```
+
+- CPython 里 `sep=None` 表示「按空白分割」；PA 的 split 要求 sep 必须是 str；
+- 修法：降级层把 `None` 常量实参改写成 SplitWs 路径并透传 maxsplit（需查 SplitWs 是否
+  已支持 maxsplit，若否则一并补）。
+
+## 其余 11 项探测全部与 CPython 一致（split/join/zfill/center/ljust/rjust/strip/
+replace/find/rfind/swapcase/title/partition/大小写）
