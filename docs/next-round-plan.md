@@ -2930,3 +2930,46 @@ pa_zip_star → pa_any_as_list ×2 → pa_zipn_list → 返回 main → pa_list_
 崩溃在「动态索引 tuple 元素」：`r` 是 `list[unknown]`，`r[0]` 拿到 tuple（list 背衬、pk 可能是
 0/1/2），再 `[0]` 走 unknown 动态下标 —— 需检查 `pa_zipn_list` 产出的 tuple `elem_kind`
 与动态下标路径的假设是否一致（特别是 pk=2 unknown 档），或先用 C 自检验证「动态下标读 tuple」。
+
+**2026-12-08 第 189 轮：C 级自检覆盖动态索引——运行期全路径 PASS，缺陷隔离到生成代码层**
+
+## 自检扩展（PYADAMAS_RT_SELFTEST=1）
+
+在 `pa_rt_selftest` 里复现生成代码的完整访问路径：
+
+```
+out = pa_zip_star(rows)                     // [ (1,3), (2,4) ]
+row0 = pa_any_index(out, 0)                 // unknown 域第一层下标
+c00  = pa_any_index(row0, 0)                // 第二层下标（tuple 元素）
+```
+
+输出：
+
+```
+[rt-selftest] out=0x... len=2
+[rt-selftest] row0=97559327945744
+[rt-selftest] c00=1
+[rt-selftest] c01=3
+[rt-selftest] PASS
+```
+
+**运行期全路径（物化 → zipn → 动态索引两层）正确。**
+
+## 结论：缺陷在生成代码/降级交互层
+
+C 层已验证：
+1. `pa_any_as_list` / `pa_zip_star` 数据正确（第 188 轮）；
+2. `pa_any_index` 对 zip 结果的两层动态索引正确（本轮）。
+
+而 Python 端在 `r[0][0]` 处 SIGSEGV → 问题在**编译产物**对 star-zip 结果的使用方式，
+可能点：
+
+- 返回值的 GC/RC 记账（RtFn 返回是否被当堆对象处理）；
+- 生成代码里对 `list[unknown]` 下标与 unknown 打印的类型假设；
+- 我们 lowering 注入的 `RtFn::ZipStar` 调用与外层表达式求值顺序/临时栈交互。
+
+## 下轮做法
+
+1. 用 `pyadamas asm` 看 `zip(*[[1,2],[3,4]])` 生成代码中 ZipStar 调用点前后；
+2. 对比 3+ 参 `zip(a, b)` 的调用点（已知正常）差异；
+3. 尝试把降级改成「调用后立即存入局部槽」再使用，排除临时值生命周期问题。

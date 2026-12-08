@@ -743,14 +743,15 @@ void pa_rt_selftest(void) {
     pa_list_append(rows, (int64_t)(uintptr_t)a, 1);
     pa_rc_inc(b);
     pa_list_append(rows, (int64_t)(uintptr_t)b, 1);
-    fprintf(stderr, "[rt-selftest] rows ok len=%lld\n", (long long)rows->len);
     PyAdamasList* out = pa_zip_star(rows);
     fprintf(stderr, "[rt-selftest] out=%p len=%lld\n", (void*)out, (long long)out->len);
-    for (int64_t i = 0; i < out->len; ++i) {
-        PyAdamasList* t = (PyAdamasList*)(uintptr_t)out->data[i];
-        fprintf(stderr, "[rt-selftest] row%lld len=%lld vals=%lld,%lld\n", (long long)i,
-                (long long)t->len, (long long)t->data[0], (long long)t->data[1]);
-    }
+    /* 复现生成代码路径：unknown 域动态索引两层 */
+    int64_t row0 = pa_any_index((int64_t)(uintptr_t)out, 0);
+    fprintf(stderr, "[rt-selftest] row0=%lld\n", (long long)row0);
+    int64_t c00 = pa_any_index(row0, 0);
+    fprintf(stderr, "[rt-selftest] c00=%lld\n", (long long)c00);
+    int64_t c01 = pa_any_index(row0, 1);
+    fprintf(stderr, "[rt-selftest] c01=%lld\n", (long long)c01);
     fprintf(stderr, "[rt-selftest] PASS\n");
 }
 
