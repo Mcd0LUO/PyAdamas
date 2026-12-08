@@ -830,6 +830,11 @@ PyAdamasStr* pa_percent_format(PyAdamasStr* pat, PyAdamasList* args, PyAdamasStr
                     tmp = pa_str_from_f64(dv);
                     sv = tmp;
                     tmp_owned = 1;
+                } else if (dt == 'x' || dt == 'u') {
+                    /* 0.952：未知元素（变长 tuple / unknown 值）按运行时类型转串。 */
+                    tmp = conv == 'r' ? pa_repr_any(raw) : pa_str_any(raw);
+                    sv = tmp;
+                    tmp_owned = 1;
                 } else {
                     pa_raise_c("TypeError", "unsupported format argument type");
                 }

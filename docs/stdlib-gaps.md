@@ -64,7 +64,7 @@
 | bisect | Python 源 | 只支持 `list[int]`；float 扩展尝试失败（类型系统限制，见第 8 节） | 通过（第 8 节对拍） |
 | hashlib | Python 源 | md5/sha1/sha256 | 通过 |
 | hmac | Python 源 | new/update/digest/hexdigest | 通过 |
-| logging | Python 源 | 等级/Logger/basicConfig + **FileHandler/StreamHandler/Formatter/addHandler/setFormatter/setLevel（第 9.3 节）**；无 Filter/propagate/层级 logger | 通过（521 对拍） |
+| logging | Python 源 | 等级常量/getLogger/basicConfig(level=, filename=, filemode=)/Formatter/Handler/FileHandler/StreamHandler；logger.info("%s", x) 这类 %-格式化参数 0.952 起支持 | 通过 |
 | statistics | Python 源 | 0.352：mean/fmean/median 家族/median_grouped/mode/multimode/pvariance/variance/pstdev/stdev/geometric_mean/harmonic_mean/quantiles/covariance/correlation/linear_regression；mode 多峰返回首现、multimode 首现序；float 近似（无 BigInt，精度边界见模块头） | 通过 |
 | textwrap | Python 源 | **阶段二补 `TextWrapper` 类**；仍不做 exceed/break 语义 | 通过 |
 | csv | Python 源 | **阶段二补 `DictReader`（函数式）/`DictWriter`**；仍无 dialect | 通过 |

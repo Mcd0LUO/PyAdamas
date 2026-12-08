@@ -59,7 +59,9 @@ VReg Lowerer::lower_percent_format(BinOp& b, TypePtr lt, TypePtr ty) {
     std::vector<TypePtr> argtys;
     // CPython 把固定长度 tuple 当作参数列表（含 0/1 个元素）；
     // list 仍按单个值处理，暂不支持。
-    bool tuple_args = rt && rt->kind == TyKind::Tuple && !rt->variadic;
+    // 0.952：变长 tuple（`*args`）同样按参数列表处理 —— CPython 的 `%` 对任何
+    // tuple 都解包。变长时元素类型编译期未知，desc 留空，由运行期按未知值转换。
+    bool tuple_args = rt && rt->kind == TyKind::Tuple;
     if (tuple_args) argtys = rt->sub;
     else argtys.push_back(rt);
     std::string desc;

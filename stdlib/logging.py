@@ -96,10 +96,10 @@ class FileHandler(Handler):
     """输出到文件；打开文件用 "w"，构造时会截断已有文件。"""
     f: file
 
-    def __init__(self, filename: str) -> None:
+    def __init__(self, filename: str, mode: str = "w") -> None:
         self.level = 0
         self.formatter = Formatter()
-        self.f = open(filename, "w")
+        self.f = open(filename, mode)
 
     def emit(self, levelname: str, name: str, message: str) -> None:
         s: str = self.formatter.format(levelname, name, message)
@@ -144,9 +144,11 @@ class Logger:
     def isEnabledFor(self, level: int) -> bool:
         return level >= self.getEffectiveLevel()
 
-    def log(self, level: int, msg: str) -> None:
+    def log(self, level: int, msg: str, *args: object) -> None:
         if level < self.getEffectiveLevel():
             return
+        if len(args) > 0:
+            msg = msg % args
         levelname: str = getLevelName(level)
         if len(self.handlers) == 0:
             sys.stderr.write(levelname + ":" + self.name + ":" + msg + "\n")
@@ -156,35 +158,39 @@ class Logger:
             self.handlers[i].emit(levelname, self.name, msg)
             i += 1
 
-    def debug(self, msg: str) -> None:
-        self.log(DEBUG, msg)
+    def debug(self, msg: str, *args: object) -> None:
+        self.log(DEBUG, msg, *args)
 
-    def info(self, msg: str) -> None:
-        self.log(INFO, msg)
+    def info(self, msg: str, *args: object) -> None:
+        self.log(INFO, msg, *args)
 
-    def warning(self, msg: str) -> None:
-        self.log(WARNING, msg)
+    def warning(self, msg: str, *args: object) -> None:
+        self.log(WARNING, msg, *args)
 
-    def warn(self, msg: str) -> None:
-        self.log(WARNING, msg)
+    def warn(self, msg: str, *args: object) -> None:
+        self.log(WARNING, msg, *args)
 
-    def error(self, msg: str) -> None:
-        self.log(ERROR, msg)
+    def error(self, msg: str, *args: object) -> None:
+        self.log(ERROR, msg, *args)
 
-    def critical(self, msg: str) -> None:
-        self.log(CRITICAL, msg)
+    def critical(self, msg: str, *args: object) -> None:
+        self.log(CRITICAL, msg, *args)
 
-    def exception(self, msg: str) -> None:
-        self.log(ERROR, msg)
+    def exception(self, msg: str, *args: object) -> None:
+        self.log(ERROR, msg, *args)
 
 
 _root_level: int = WARNING
 _loggers: dict[str, Logger] = {}
 
 
-def basicConfig(level: int = WARNING) -> None:
+def basicConfig(level: int = WARNING, filename: str = "", filemode: str = "a") -> None:
     global _root_level
     _root_level = level
+    lg = getLogger("root")
+    lg.setLevel(level)
+    if len(filename) > 0:
+        lg.addHandler(FileHandler(filename, filemode))
 
 
 def getLogger(name: str = "root") -> Logger:
@@ -205,41 +211,41 @@ def isEnabledFor(level: int) -> bool:
     return lg.isEnabledFor(level)
 
 
-def log(level: int, msg: str) -> None:
+def log(level: int, msg: str, *args: object) -> None:
     lg = getLogger("root")
-    lg.log(level, msg)
+    lg.log(level, msg, *args)
 
 
-def debug(msg: str) -> None:
+def debug(msg: str, *args: object) -> None:
     lg = getLogger("root")
-    lg.debug(msg)
+    lg.debug(msg, *args)
 
 
-def info(msg: str) -> None:
+def info(msg: str, *args: object) -> None:
     lg = getLogger("root")
-    lg.info(msg)
+    lg.info(msg, *args)
 
 
-def warning(msg: str) -> None:
+def warning(msg: str, *args: object) -> None:
     lg = getLogger("root")
-    lg.warning(msg)
+    lg.warning(msg, *args)
 
 
-def warn(msg: str) -> None:
+def warn(msg: str, *args: object) -> None:
     lg = getLogger("root")
-    lg.warn(msg)
+    lg.warn(msg, *args)
 
 
-def error(msg: str) -> None:
+def error(msg: str, *args: object) -> None:
     lg = getLogger("root")
-    lg.error(msg)
+    lg.error(msg, *args)
 
 
-def critical(msg: str) -> None:
+def critical(msg: str, *args: object) -> None:
     lg = getLogger("root")
-    lg.critical(msg)
+    lg.critical(msg, *args)
 
 
-def exception(msg: str) -> None:
+def exception(msg: str, *args: object) -> None:
     lg = getLogger("root")
-    lg.exception(msg)
+    lg.exception(msg, *args)
