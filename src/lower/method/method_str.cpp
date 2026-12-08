@@ -97,6 +97,17 @@ VReg Lowerer::lower_method_str(Attribute& at, Call& c, VReg recv) {
         VReg maxsplit = need_int(1, -1);
         return emit_op(StrOp::SplitSep, lt, sep, maxsplit, kNoReg);
     }
+    if (at.attr == "rsplit") {
+        // 0.953：rsplit() 无参时结果与 split() 相同（都按空白、maxsplit 无限）；
+        // 带参时走 RSplit（从右往左至多 maxsplit 次分割）。
+        if (!arg_count(0, 2)) return const_none();
+        TypePtr lt = mk_list(t_str());
+        if (c.args.empty())
+            return emit_op(StrOp::SplitWs, lt, kNoReg, kNoReg, kNoReg);
+        VReg sep = need_str(0);
+        VReg maxsplit = need_int(1, -1);
+        return emit_op(StrOp::RSplit, lt, sep, maxsplit, kNoReg);
+    }
     if (at.attr == "splitlines") {
         if (!arg_count(0, 0)) return const_none();
         return emit_op(StrOp::SplitLines, mk_list(t_str()), kNoReg, kNoReg, kNoReg);

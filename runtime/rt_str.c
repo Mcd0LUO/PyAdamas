@@ -1943,6 +1943,47 @@ int64_t pa_str_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_
             free(buf);
             return (int64_t)str_seal(out);
         }
+        case 39: { /* rsplit(sep, maxsplit)：从右往左找分隔符，结果顺序仍从左到右 */
+            PyAdamasStr* sep = (PyAdamasStr*)a0;
+            int64_t maxsplit = a1;
+            if (sep->len == 0) pa_raise_c("ValueError", "empty separator");
+            /* 先从右往左记录至多 maxsplit 个分隔符位置（倒序），再翻转成升序。 */
+            int64_t m = 0;
+            int64_t* marks = NULL;
+            int64_t pos = s->len;
+            while (maxsplit < 0 || m < maxsplit) {
+                if (pos < sep->len) break;
+                int64_t k = -1;
+                for (int64_t i = pos - sep->len; i >= 0; --i) {
+                    if (memcmp(s->data + i, sep->data, (size_t)sep->len) == 0) {
+                        k = i;
+                        break;
+                    }
+                }
+                if (k < 0) break;
+                int64_t* nm = (int64_t*)realloc(marks, (size_t)(m + 1) * sizeof(int64_t));
+                if (!nm) panic_c("rsplit: out of memory");
+                marks = nm;
+                marks[m++] = k;
+                pos = k;
+            }
+            for (int64_t i = 0, j = m - 1; i < j; ++i, --j) {
+                int64_t tmp = marks[i];
+                marks[i] = marks[j];
+                marks[j] = tmp;
+            }
+            PyAdamasList* out = pa_list_new(8, 1);
+            PA_PIN_SCOPE(out);
+            int64_t start = 0;
+            for (int64_t i = 0; i < m; ++i) {
+                sm_push_str(out, str_new(s->data + start, marks[i] - start));
+                start = marks[i] + sep->len;
+            }
+            sm_push_str(out, str_new(s->data + start, s->len - start));
+            free(marks);
+            PA_PIN_RELEASE(out);
+            return (int64_t)out;
+        }
         case 23:   /* isdigit */
         case 24:   /* isalpha */
         case 25:   /* isspace */
