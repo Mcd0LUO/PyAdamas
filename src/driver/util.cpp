@@ -68,7 +68,60 @@ void print_snippet(const std::string& source, int line, int col) {
     std::fprintf(stderr, "        | %s^\n", pad.c_str());
 }
 
+// P1-3：--json-diagnostics 的全局开关。编译器是单线程驱动的，文件作用域
+// 布尔即可；默认 false 时所有输出路径与旧版逐字节相同。
+bool g_json_diagnostics = false;
+
+void json_escape_into(std::string& out, std::string_view s) {
+    constexpr char kHex[] = "0123456789abcdef";
+    for (char ch : s) {
+        const unsigned char c = static_cast<unsigned char>(ch);
+        switch (c) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\b': out += "\\b"; break;
+            case '\f': out += "\\f"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if (c < 0x20) {
+                    // 其余控制字符：\u00XX（JSON 转义，保证 json.loads 可解析）
+                    out += "\\u00";
+                    out.push_back(kHex[c >> 4]);
+                    out.push_back(kHex[c & 0xF]);
+                } else {
+                    // UTF-8 字节原样透传（JSON 字符串允许 UTF-8）
+                    out.push_back(static_cast<char>(c));
+                }
+        }
+    }
+}
+
+// 一条诊断 = 一行 JSON。字段顺序**固定**为 file,line,col,severity,code,message，
+// 这是 pya-lsp/CI 的跨仓库契约（docs/arch/00-overview.md P1-3）。
+void emit_json_diag(std::string_view file, int line, int col, std::string_view code,
+                    std::string_view msg) {
+    std::string out;
+    out.reserve(file.size() + msg.size() + 96);
+    out += "{\"file\":\"";
+    json_escape_into(out, file);
+    out += "\",\"line\":";
+    out += std::to_string(line);
+    out += ",\"col\":";
+    out += std::to_string(col);
+    out += ",\"severity\":\"error\",\"code\":\"";
+    json_escape_into(out, code);
+    out += "\",\"message\":\"";
+    json_escape_into(out, msg);
+    out += "\"}\n";
+    std::fwrite(out.data(), 1, out.size(), stderr);
+}
+
 }  // namespace
+
+void set_json_diagnostics(bool on) { g_json_diagnostics = on; }
+bool json_diagnostics() { return g_json_diagnostics; }
 
 std::expected<std::string, std::string> read_file(const std::string& path) {
     std::ifstream in(path, std::ios::binary);
@@ -80,10 +133,24 @@ std::expected<std::string, std::string> read_file(const std::string& path) {
 }
 
 void report(const std::string& path, const std::string& source, int line, int col,
-            std::string_view msg) {
+            std::string_view msg, std::string_view code) {
+    if (g_json_diagnostics) {
+        emit_json_diag(path, line, col, code, msg);
+        return;
+    }
     std::fprintf(stderr, "%s:%d:%d: error: %.*s\n", path.c_str(), line, col,
                  static_cast<int>(msg.size()), msg.data());
     print_snippet(source, line, col);
+}
+
+void report_no_snippet(const std::string& path, int line, int col, std::string_view msg,
+                       std::string_view code) {
+    if (g_json_diagnostics) {
+        emit_json_diag(path, line, col, code, msg);
+        return;
+    }
+    std::fprintf(stderr, "%s:%d:%d: error: %.*s\n", path.c_str(), line, col,
+                 static_cast<int>(msg.size()), msg.data());
 }
 
 std::string shell_quote(const std::string& s) {

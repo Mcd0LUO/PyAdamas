@@ -25,8 +25,10 @@ namespace pyadamas {
 
 struct ParseError : std::runtime_error {
     int line, col;
-    ParseError(std::string msg, int ln, int cl)
-        : std::runtime_error(std::move(msg)), line(ln), col(cl) {}
+    // P1-3：机读错误码（初版按阶段统一：E1002；细分码后续再填，空串 = 未分配）。
+    std::string code;
+    ParseError(std::string msg, int ln, int cl, std::string c = "E1002")
+        : std::runtime_error(std::move(msg)), line(ln), col(cl), code(std::move(c)) {}
 };
 
 class Parser {

@@ -353,8 +353,9 @@ private:
     // 否则报 module 'x' has no attribute 'y'。五个使用点都走这里，消息只有一份。
     void err_member(const std::string& module, const std::string& name, int line, int col);
 
-    void err(int line, int col, std::string msg) {
-        diags_.push_back({line, col, std::move(msg)});
+    // P1-3：code 可选（默认空 = 未分配）；填了就直接进 JSON 诊断的 code 字段。
+    void err(int line, int col, std::string msg, std::string code = {}) {
+        diags_.push_back({line, col, std::move(msg), std::move(code)});
     }
 
     // ── 作用域 ──────────────────────────────────────────────────

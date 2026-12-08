@@ -254,10 +254,10 @@ FuncInfoPtr TypeChecker::build_sig(FunctionDef& f) {
 void TypeChecker::err_member(const std::string& module, const std::string& name, int line,
                               int col) {
     if (auto msg = reject_message(module, name); !msg.empty()) {
-        err(line, col, msg);
+        err(line, col, msg, "E2001");
         return;
     }
-    err(line, col, pa_format("module '{}' has no attribute '{}'", module, name));
+    err(line, col, pa_format("module '{}' has no attribute '{}'", module, name), "E2001");
 }
 
 }  // namespace pyadamas

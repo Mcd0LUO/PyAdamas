@@ -99,9 +99,9 @@ bool parse_unit(ModuleUnit& u) {
         pyadamas::desugar_lambdas(*u.ast);
         return true;
     } catch (const pyadamas::LexError& e) {
-        report(u.path, u.source, e.line, e.col, e.what());
+        report(u.path, u.source, e.line, e.col, e.what(), e.code);
     } catch (const pyadamas::ParseError& e) {
-        report(u.path, u.source, e.line, e.col, e.what());
+        report(u.path, u.source, e.line, e.col, e.what(), e.code);
     }
     return false;
 }
@@ -492,9 +492,11 @@ bool build_unit(Program& p, ModuleUnit& u, bool emit_object, bool entry_ir) {
     tc->check(*u.ast);
     auto t1 = now();
     if (!tc->diags().empty()) {
-        for (auto& d : tc->diags()) report(u.path, u.source, d.line, d.col, d.msg);
-        std::fprintf(stderr, "%zu error%s in %s\n", tc->diags().size(),
-                     tc->diags().size() == 1 ? "" : "s", u.path.c_str());
+        for (auto& d : tc->diags()) report(u.path, u.source, d.line, d.col, d.msg, d.code);
+        // --json-diagnostics：stderr 只允许诊断 JSON 行，计数摘要不输出。
+        if (!pyadamas::json_diagnostics())
+            std::fprintf(stderr, "%zu error%s in %s\n", tc->diags().size(),
+                         tc->diags().size() == 1 ? "" : "s", u.path.c_str());
         return false;
     }
     // 0.868（M1）：静态边界契约（opt-in：PYADAMAS_STRICT_CONTRACT=1）。
@@ -505,8 +507,9 @@ bool build_unit(Program& p, ModuleUnit& u, bool emit_object, bool entry_ir) {
         auto contract_errors = pyadamas::check_module_contract(*tc, u.ast.get());
         if (!contract_errors.empty()) {
             for (const auto& m : contract_errors) report(u.path, u.source, 0, 0, m);
-            std::fprintf(stderr, "%zu error%s in %s\n", contract_errors.size(),
-                         contract_errors.size() == 1 ? "" : "s", u.path.c_str());
+            if (!pyadamas::json_diagnostics())
+                std::fprintf(stderr, "%zu error%s in %s\n", contract_errors.size(),
+                             contract_errors.size() == 1 ? "" : "s", u.path.c_str());
             return false;
         }
     }
@@ -746,9 +749,10 @@ bool build_unit(Program& p, ModuleUnit& u, bool emit_object, bool entry_ir) {
     auto lr = pyadamas::lower_module(*u.ast, *tc, u.path, opt);
     auto t2 = now();
     if (!lr.errors.empty()) {
-        for (auto& e : lr.errors) report(u.path, u.source, e.line, e.col, e.msg);
-        std::fprintf(stderr, "%zu error%s in code generation (%s)\n", lr.errors.size(),
-                     lr.errors.size() == 1 ? "" : "s", u.path.c_str());
+        for (auto& e : lr.errors) report(u.path, u.source, e.line, e.col, e.msg, e.code);
+        if (!pyadamas::json_diagnostics())
+            std::fprintf(stderr, "%zu error%s in code generation (%s)\n", lr.errors.size(),
+                         lr.errors.size() == 1 ? "" : "s", u.path.c_str());
         return false;
     }
     u.needs_unknown_index = pyadamas::ir_module_needs_unknown_index(lr.mod);
