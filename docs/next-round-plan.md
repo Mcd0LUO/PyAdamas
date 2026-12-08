@@ -1897,3 +1897,54 @@ sorted(key=..., reverse=)、encode/decode 往返）。
 
 → `win64_target`（wine 实跑 12 例）在高并发闸门下偶发失败，属**环境抖动**，
 不是代码回归。判定方法：单跑脚本 + 复跑闸门，两者都过即视为抖动（与 `mn_skeleton` 同类）。
+
+## 第 112–140 轮总账（目标：修复已知问题 + 持续压性能/内存/编译/正确性）
+
+### 正确性（静默错值修复）
+
+| 缺陷 | 影响 | 状态 |
+|---|---|---|
+| 漏 return 检查缺失 | 语义 | ✅（收窄版，零基线代价）|
+| `float.is_integer` / `float.hex` / `int.to_bytes` | 静默返回 None | ✅ |
+| `int/float.as_integer_ratio` / `conjugate` | 静默返回 None | ✅ |
+| 降级兜底 `const_none()` | 静默 0/None | ✅ 改成明确报错 |
+| `int.from_bytes` / `float.fromhex` / `bytes.fromhex` | 编译报错 | ✅ |
+| set 更新方法 / 子集比较 | 编译报错 | ✅ |
+| `itertools.product(repeat=)` / `chain` 变长 | 编译报错 | ✅ |
+| `str.translate` + readonly 静态串索引 | 乱码静默错值 | ✅ |
+| **容器内可调用实例被当构造器**（`a[0]()` 返回新对象）| **静默错值** | ✅ 第 138 轮 |
+| `range.start/stop/step` | 编译报错 | ✅ |
+| `bytes.capitalize/title/swapcase` | 编译报错 | ✅ |
+| Win64 内联元组调用 ABI（%rdi vs %rcx + 影子空间）| Win64 崩溃 | ✅ 第 117 轮 |
+
+### 内存（泄漏/索引）
+
+- 未标注 set/deque 装字符串：30MB → 1.6MB（第 108 轮，三层根因）|
+- readonly 模式 untracked 叶子补登记（第 106 轮思想延续）；
+- 静态字面量在 readonly 下不进索引（第 115 轮修，顺带修 `str.translate` 乱码）；
+- 6 基准峰值 RSS 1.59–1.63MB，红线 2.2MB（第 123 轮复查）。
+
+### 弱引用（新能力，第 125–140 轮）
+
+| 能力 | 状态 | 证据 |
+|---|---|---|
+| `weakref.ref` | ✅ | 三态 + 多重 ref 与 CPython 一致；全量 ASan 727/0 |
+| `weakref.WeakSet` | ✅ | 死元素自动消失 |
+| `weakref.WeakValueDictionary` | ✅ | 第 138 轮解锁 |
+| `finalize` / `WeakMethod` | ⏳ | 需运行期回调 Python 可调用对象 |
+
+### 闸门与性能
+
+- quick 闸门全绿（第 139 轮复跑，含 win64/COFF/wine 12 例）；
+- 全量套件 **731/0**，difftest **668/0**；
+- A/B 性能：功能批 -1.0%（第 118 轮）、weakref 钩子 -1.3%（第 135 轮，11 轮）；
+- 编译速度基线未回退（未复测，前值：9000 行文件 check 12/lower 222/asm 330/as 803ms）。
+
+### 下一阶段施工清单（按优先级）
+
+1. **`threading` 最小切片**：先做「单线程语义 + Lock（pthread_mutex）」并明确标注不做
+   跨线程 RC/GC 安全；真正的多线程需 RC/GC 原子化 + 每 M 堆（大工程）。
+2. **`list()` / `tuple()` 等对自定义 `__iter__` 类的通用迭代**（第 136 轮发现的通用缺口，
+   `list(ws)` 报错）。
+3. `weakref.finalize`（运行期 hook 需要能回调生成代码里的函数，需先解决函数指针的通用表示）。
+4. 编译速度：as 占 59%（9000 行文件），可研究 as 调用次数/参数；perf_event 不可用，度量受限。
