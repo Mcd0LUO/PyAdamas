@@ -81,6 +81,7 @@
   [stdlib-batch1.md](stdlib-batch1.md)、[stdlib-batch2.md](stdlib-batch2.md)、[stdlib-batch3.md](stdlib-batch3.md)、
   [stdlib-batch4.md](stdlib-batch4.md)、[stdlib-batch6.md](stdlib-batch6.md)、[stdlib-batch7.md](stdlib-batch7.md)
   （批次 5 不存在）、[stdlib-round2.md](stdlib-round2.md)（标准库第二轮优化）
+- **性能方向（2026-12-08 三路研讨）**：[perf/00-overview.md](perf/00-overview.md)（消 RC / 消 GC / 消对象 / 确定性的技术全景、三份子报告、P0–P2 路线与立项门槛）
 - **语料 / 流程 / 历史**：[daily-corpus.md](daily-corpus.md)（日常语料口径）、
   [iteration-roadmap.md](iteration-roadmap.md)、[optimization-roadmap.md](optimization-roadmap.md)、
   [nightly-roadmap.md](nightly-roadmap.md)、[overnight-plan.md](overnight-plan.md)、
