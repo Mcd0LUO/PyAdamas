@@ -16,8 +16,16 @@ VReg Lowerer::user_iter_to_list(Expr* e, TypePtr xt, TypePtr& elem_out) {
     const MethodInfo* im = xt->cls->method("__iter__");
     TypePtr rt = (im && im->call_sig) ? im->call_sig->ret : nullptr;
     if (!im || im->slot < 0 || !rt || rt->kind != TyKind::Generator) return kNoReg;
+    return user_iter_to_list_v(expr(*e), xt, elem_out);
+}
+
+VReg Lowerer::user_iter_to_list_v(VReg obj, TypePtr xt, TypePtr& elem_out) {
+    elem_out = t_unknown();
+    if (!xt || xt->kind != TyKind::Class || !xt->cls) return kNoReg;
+    const MethodInfo* im = xt->cls->method("__iter__");
+    TypePtr rt = (im && im->call_sig) ? im->call_sig->ret : nullptr;
+    if (!im || im->slot < 0 || !rt || rt->kind != TyKind::Generator) return kNoReg;
     TypePtr et0 = rt->sub.empty() ? t_unknown() : rt->sub[0];
-    VReg obj = expr(*e);
     VReg it = dunder_call(obj, xt, "__iter__", {}, rt);
     if (it == kNoReg) return kNoReg;
     TypePtr lty = mk_list(et0);

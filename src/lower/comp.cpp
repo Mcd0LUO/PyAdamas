@@ -311,6 +311,16 @@ VReg Lowerer::lower_comp(Expr& e) {
             seq = enum_member_list(ec);
             sty = mk_list(mk_class(const_cast<ClassInfo*>(ec)));
         }
+        // 0.952：用户类可迭代对象（__iter__ 返回生成器）先物化成 list。
+        // 与内置构造函数（list/sorted/sum/...）走同一个 helper，口径一致。
+        if (sty && sty->kind == TyKind::Class) {
+            TypePtr uet = t_unknown();
+            VReg ul = user_iter_to_list_v(seq, sty, uet);
+            if (ul != kNoReg) {
+                seq = ul;
+                sty = mk_list(uet);
+            }
+        }
         bool ok = sty && (sty->kind == TyKind::List || sty->kind == TyKind::Tuple ||
                           sty->kind == TyKind::Str || sty->kind == TyKind::Dict ||
                           sty->kind == TyKind::Set || sty->kind == TyKind::Range);
