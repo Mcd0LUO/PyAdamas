@@ -2568,3 +2568,19 @@ list(zip(*[[1, 2], [3, 4]]))
 | 内存 RSS | 1.59–1.63 MB（第 123 轮）|
 | 运行期 A/B | -0.1%（第 165 轮，11 轮中位数）|
 | 编译速度 | build -O2 240ms（as 188ms ≈78%，6900 行）|
+
+**2026-12-08 第 174 轮：quick 闸门复验（字符串分割族改动之后）**
+
+第 166–169 轮改动了 runtime（`rt_str.c` 三个新 case）与降级（split/rsplit 分支），
+复跑完整闸门：
+
+| 闸门 | 结果 |
+|---|---|
+| suite | 216 / 0 |
+| difftest | 154 / 0 |
+| check_size / binary_size | PASS |
+| win64_target | PASS（wine 12 例逐字节一致）|
+| mn_skeleton | PASS |
+
+结论：`str.rsplit` / `split(None, n)` / `rsplit(None, n)` 的 runtime 与降级改动无跨平台、
+产物体积、并发路径回归。
