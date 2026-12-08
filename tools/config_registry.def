@@ -1,0 +1,123 @@
+# pyadamas 编译器侧 PYADAMAS_* 配置注册表（P1-2 前半）
+#
+# 事实源：src/ 里出现的全部 PYADAMAS_* 标识符（实测 91 个）。只在 .def 里登记一次；
+# tools/check_config_registry.py 会反向扫描 src/ 校验 100% 覆盖，防止新开关只写 getenv 不登记。
+#
+# 格式：'|' 分隔 8 列；首尾空白忽略；空文档锚点写 '-'。
+#   name | kind | category | default | codegen | cache | doc | purpose
+#
+# kind:
+#   env            src 通过 std::getenv / gate() / env_limit() 真正读取的环境变量
+#   macro          编译期 -D 宏（CMake target_compile_definitions 或手动 -D）
+#   runtime-env    由 runtime/ 的 C 代码读取；src 里只在注释中引用
+#   test-harness   测试脚本读取的环境变量；编译器本身不读
+#   stale          已无读取点（仅注释/缓存键残留），保留登记待清理
+# category: stable | experimental | diagnostic
+#   stable         已结账、行为稳定的开关（含默认开）
+#   experimental   实验/opt-in 中，可能被删或默认值会变
+#   diagnostic     只影响 stderr 输出/校验，不改变正常产物语义
+# default:        不设该变量时的行为（off / on / auto / 数值 / 路径 / 未设 / n-a）
+# codegen:        是否改变生成的 asm/目标文件（0/1）
+# cache:          codegen=1 的条目如何进入缓存身份：
+#                   key       名字出现在 src/driver/build_cache.cpp 的缓存键代码里
+#                   manifest  经 manifest 字段校验（当前无条目使用）
+#                   gap       影响 codegen 但缓存键未覆盖 → 已知缺口（checker 默认 warning）
+#                 codegen=0 一律写 n-a
+# doc:            文档锚点（仓库相对路径，可 '-'）
+# purpose:        一句话用途，不含 '|'
+#
+# 新增开关流程：先在代码里读 getenv → 在 .def 追加一行 → affects codegen 的必须同时进
+# build_cache.cpp 缓存键（否则 checker 报漏键，或在 .def 显式写 cache=gap 并给出理由）→ 跑
+#   python3 tools/check_config_registry.py
+
+PYADAMAS_ALIGN_CHECK | env | diagnostic | off | 1 | gap | docs/stack-alignment.md | 每个函数入口插入 rsp 对齐自检（不齐 ud2），用于定位栈对齐破坏；会改 asm，但未进缓存键（已知缺口）
+PYADAMAS_AS_EXECUTABLE | macro | stable | 空串（回退 cc -c） | 0 | n-a | - | configure 探测到的 as 路径；ELF 目标直调汇编省一次 gcc 驱动
+PYADAMAS_AVX2 | env | stable | on | 1 | key | docs/vectorization-generalization.md | 通用向量化的 4-lane AVX2 发射路径；=0 关闭（运行期仍按 CPU 派发）
+PYADAMAS_AVX512 | env | stable | on | 1 | key | docs/avx512-plan.md | 8-lane AVX-512 向量化发射；=0 关闭
+PYADAMAS_BORROW_DBG | env | diagnostic | off | 0 | n-a | docs/borrow-loop-design.md | 打印借用槽细化的命中/放弃原因
+PYADAMAS_BORROW_OPT | env | experimental | off（-O3 开） | 1 | key | docs/experiment-switches.md | 只读借用槽细化：命中时消 RC，未命中 asm 不变
+PYADAMAS_BORROW_OPT_STATS | env | diagnostic | off | 0 | n-a | docs/borrow-loop-design.md | 借用细化统计（命中数/收益）
+PYADAMAS_CACHE_DIR | env | stable | PYADAMAS_MODCACHE_DIR | 0 | n-a | docs/experiment-switches.md | modcache 根目录覆盖（A/B 时两侧用独立缓存）
+PYADAMAS_CACHE_MAX_ENTRIES | env | diagnostic | 512 | 0 | n-a | docs/development.md | modcache 条目数上限（0=不限），超出按 mtime 淘汰
+PYADAMAS_CACHE_MAX_MB | env | diagnostic | 512 | 0 | n-a | docs/development.md | modcache 总字节上限 MiB（0=不限）
+PYADAMAS_CANARY | env | diagnostic | off | 0 | n-a | docs/memory-debug.md | 链接分配器 canary 调试版运行时（需 rt_allocdbg.o 已构建）
+PYADAMAS_CC_FLAGS | env | diagnostic | 空串 | 0 | n-a | docs/development.md | 额外 cc 编译/链接 flags；--asan 内部 setenv 传入 sanitizer 选项
+PYADAMAS_CDECL_CPP | env | experimental | cc | 1 | gap | docs/arch/12-architecture.md | cimport 预处理所用 C 编译器；换编译器可能改变展开结果（未进缓存键，已知缺口）
+PYADAMAS_CHECK_TYPE_OWNERSHIP | macro | diagnostic | 未定义 | 0 | n-a | - | 手动 -D 打开：读 TypePtr/类 alive 标志校验（仅调试，发现 UAF）
+PYADAMAS_CROSS_CC | env | stable | x86_64-w64-mingw32-gcc | 0 | n-a | docs/targets.md | Win64 目标的交叉汇编/链接器路径
+PYADAMAS_DEVIRT_DBG | env | diagnostic | off | 0 | n-a | docs/inline-devirt-design.md | 打印去虚拟化/函数变量间接调用优化决策
+PYADAMAS_DIAG_TYPEREF | env | diagnostic | off | 0 | n-a | - | 打印类型引用诊断（module 级）
+PYADAMAS_DIAG_UNKNOWN_INDEX | env | diagnostic | off | 0 | n-a | docs/frontend-fixes.md | 打印 unknown 索引需求判定（A/B 诊断）
+PYADAMAS_DUMP_LAYOUT | env | diagnostic | off | 0 | n-a | docs/mi-layout.md | 打印类的多继承字段布局（base 偏移、字段索引）
+PYADAMAS_EXC_DIRECT | env | experimental | off | 1 | key | docs/experiment-switches.md | 同帧 raise 直接跳 landing pad（绕开 _Unwind）；设置为任何值即开启
+PYADAMAS_EXC_TRACE | runtime-env | diagnostic | off | 0 | n-a | docs/development.md | runtime/rt_diag.c 读取：追踪异常对象生命周期（诊断输出）
+PYADAMAS_FORCE_UNKNOWN_INDEX | env | diagnostic | off | 1 | gap | docs/codegen.md | 强制保留堆索引做 A/B 对照；会改 asm，但 manifest 只写不校验（已知缺口）
+PYADAMAS_FRAME_DBG | env | diagnostic | off | 0 | n-a | - | 打印每个函数的帧布局统计
+PYADAMAS_GC_BARRIER | env | experimental | off | 1 | key | docs/experiment-switches.md | 增量标记插入写屏障的 codegen 门控（=1 才发 pa_gc_write_barrier）
+PYADAMAS_GC_DISABLE | runtime-env | stable | off | 0 | n-a | docs/runtime.md | runtime/rt_core.c 读取：完全不跑 GC（纯 RC/泄漏）
+PYADAMAS_GC_INCR_MARK | runtime-env | experimental | off | 0 | n-a | docs/gc-concurrent-mark-design.md | runtime/rt_core.c 读取：GC 阶段1 增量标记总开关（须配 GC_BARRIER）
+PYADAMAS_GC_SECTIONS | env | stable | on | 0 | n-a | docs/semantics-audit-playbook.md | 链接期 --gc-sections（=0 关）；只影响链接，不影响 codegen
+PYADAMAS_GRELDBG | stale | diagnostic | n-a | 0 | n-a | - | 旧全局重定位调试开关：src 仅注释引用，无读取点（已废弃，待清理）
+PYADAMAS_GUARD | env | diagnostic | off | 0 | n-a | docs/memory-debug.md | 链接分配器 guard-page 调试版运行时
+PYADAMAS_INLINE_DBG | env | diagnostic | off | 0 | n-a | docs/inline-devirt-design.md | 打印内联/去虚拟化决策
+PYADAMAS_INLINE_OPT | env | experimental | off（-O3 开） | 1 | key | docs/experiment-switches.md | 内联/devirt 深化
+PYADAMAS_IR_CHECK | env | diagnostic | off | 0 | n-a | docs/ir.md | lowering 后 IR 结构自检（失败 abort）
+PYADAMAS_LANG_GAPS | env | experimental | auto（dataclass 按需开） | 1 | key | docs/experiment-switches.md | P4 语言缺口语义（异常类当值/FileLike/dataclass/traceback）；=1 强制开、=0 强制关
+PYADAMAS_LD_EXECUTABLE | macro | stable | 空串（回退 cc） | 0 | n-a | - | configure 探测到的 ld 路径（direct-ld 吞吐优化）
+PYADAMAS_LD_FLAGS | macro | stable | 空串 | 0 | n-a | - | direct-ld 前缀 flags（crt/库路径）
+PYADAMAS_LD_TAIL | macro | stable | 空串 | 0 | n-a | - | direct-ld 尾部 flags（-lgcc/-lc 等）
+PYADAMAS_LIST_SUFFIX | env | experimental | off（-O3 开） | 1 | key | docs/list-suffix-design.md | 唯一持有者 list 后缀原地收缩
+PYADAMAS_LI_STATS | env | diagnostic | off | 0 | n-a | docs/regalloc.md | 打印每个函数的活跃区间/寄存器压力统计
+PYADAMAS_LOOP_OPT | env | stable | 3 | 1 | key | docs/experiment-switches.md | 整数循环优化位掩码（bit0 跳转线程化、bit1 仿射 BCE；1→3、0→0）
+PYADAMAS_MASKED_DBG | env | diagnostic | off | 0 | n-a | docs/vectorization-coverage.md | masked（掩码）向量化路径调试输出
+PYADAMAS_MI_DEBUG | env | diagnostic | off | 0 | n-a | docs/mi-layout.md | 多继承布局护栏的判定过程输出
+PYADAMAS_MI_UNSAFE | env | experimental | off | 0 | n-a | docs/mi-layout.md | 临时绕过多继承布局护栏（thunk 落地前阶段验收用）
+PYADAMAS_MODCACHE_DIR | macro | stable | ${CMAKE_BINARY_DIR}/modcache | 0 | n-a | docs/development.md | configure 写入的默认 modcache 目录
+PYADAMAS_MODULE_VERSION | env | experimental | 0 | 0 | n-a | docs/package-management-design.md | 覆盖模块版本坐标（CI/单测用）；进 mangling 与缓存键，不改指令
+PYADAMAS_NANBOX | env | experimental | off | 1 | key | docs/nan-boxing-design.md | NaN-boxing 表示实验总开关（main/codegen 认值、lower 只认是否存在，口径不一致）
+PYADAMAS_NANBOX_IMM | env | experimental | off | 1 | key | docs/nan-boxing-design.md | nanbox 立即数编码实验
+PYADAMAS_NANBOX_INT_TAG | env | experimental | off | 1 | key | docs/nan-boxing-design.md | nanbox int-tag 表示实验
+PYADAMAS_NANBOX_TAGS | env | experimental | off | 1 | key | docs/nan-boxing-design.md | nanbox 模式下保留 P3 tag ABI 的逃生口
+PYADAMAS_NO_BOUNDS | env | diagnostic | off | 1 | key | docs/bounds-elimination-attempt.md | 全部索引访问去边界检查（只用于测优化上界，绝不能用于正常编译）
+PYADAMAS_NO_DIRECT_LD | env | diagnostic | off | 0 | n-a | - | 禁用 direct-ld，强制回退 cc 链接（A/B 诊断）
+PYADAMAS_NO_FPLIVE | env | diagnostic | off | 1 | key | docs/regalloc.md | 关浮点活跃性提升，退回全量 spill（寄存器分配 A/B）
+PYADAMAS_NO_PROGCACHE | env | diagnostic | off | 0 | n-a | docs/development.md | 禁用程序级（progcache）缓存
+PYADAMAS_NO_RA | env | diagnostic | off | 1 | key | docs/regalloc.md | 关闭寄存器分配（全 spill 基线，A/B 用）
+PYADAMAS_OPT_STATS | env | diagnostic | off | 0 | n-a | docs/semantics-audit-playbook.md | 打印各优化遍改了多少 IR（哪些遍真正生效）
+PYADAMAS_PCH | macro | stable | off | 0 | n-a | docs/compile-speed.md | CMake option：预编译公共标准库头（冷构建/CI 用）
+PYADAMAS_PROGCACHE_DEBUG | env | diagnostic | off | 0 | n-a | docs/development.md | progcache 命中/失效调试输出
+PYADAMAS_RA_DEBUG | env | diagnostic | off | 0 | n-a | docs/regalloc.md | 寄存器分配过程调试输出
+PYADAMAS_RA_GRAPH | env | experimental | 未设（设非 0 → rc=2） | 0 | n-a | docs/experiment-switches.md | 已删除：图着色分配器只留报错口，防止 A/B 脚本误以为在跑另一条路径
+PYADAMAS_RA_LIVENESS_STATS | stale | diagnostic | n-a | 0 | n-a | docs/regalloc-architecture.md | 旧活跃性统计开关：src 仅注释引用，无读取点（已废弃，待清理）
+PYADAMAS_RA_OPT | env | experimental | off | 1 | key | docs/ra-opt-design.md | callee-saved 提升增强（实测混合收益，不进 -O3）
+PYADAMAS_RA_POOLCAP | env | experimental | 未设（完整池） | 1 | key | docs/regalloc.md | 把槽寄存器池限制到 N 个，用于量化寄存器容量价值
+PYADAMAS_RA_SPLIT | env | experimental | 未设（设非 0 → rc=2） | 0 | n-a | docs/experiment-switches.md | 已删除：split 分配器只留报错口（会死循环/算错值）
+PYADAMAS_RT_ASAN_OBJ | macro | stable | ${CMAKE_BINARY_DIR}/rt_asan.o | 0 | n-a | docs/testing.md | configure 写入的 ASan 插桩运行期对象路径
+PYADAMAS_RT_DEBUG_OBJ | macro | stable | ${CMAKE_BINARY_DIR}/rt_allocdbg.o | 0 | n-a | docs/memory-debug.md | configure 写入的分配器调试版运行期对象路径
+PYADAMAS_RT_OBJ | macro | stable | ${CMAKE_BINARY_DIR}/rt.o | 0 | n-a | docs/runtime.md | configure 写入的默认运行期对象路径（也是缓存指纹的一部分）
+PYADAMAS_RT_WIN64_FULL_OBJ | macro | stable | ${CMAKE_BINARY_DIR}/rt_win64_full.a | 0 | n-a | docs/targets.md | configure 写入的 Win64 全运行期静态库路径
+PYADAMAS_RT_WIN64_MIN_OBJ | macro | stable | ${CMAKE_BINARY_DIR}/rt_win_min.o | 0 | n-a | docs/targets.md | configure 写入的 Win64 最小运行期对象路径
+PYADAMAS_SIMD | env | experimental | 未设（设非 0 → rc=2） | 0 | n-a | docs/experiment-switches.md | 已删除：特化 SIMD 模板只留报错口；缓存键里仍残留该名字（待清理）
+PYADAMAS_SPLIT_MAXREG | env | experimental | 未设（设非空 → rc=2） | 0 | n-a | docs/experiment-switches.md | 已删除：随 RA_SPLIT 删除，设了即报错
+PYADAMAS_STDLIB | env | stable | 空串（回退 STDLIB_DIR） | 0 | n-a | docs/module-hole-abi.md | 覆盖 stdlib 目录（发布版二进制定位用）
+PYADAMAS_STDLIB_DIR | macro | stable | <repo>/stdlib | 0 | n-a | docs/development.md | configure 写入的编译期 stdlib 路径
+PYADAMAS_STRICT_CONTRACT | env | stable | on | 0 | n-a | docs/static-boundary-contract.md | M1 静态边界契约；=0 关闭（只在类型检查期拒绝，不改 codegen）
+PYADAMAS_STRICT_CONTRACT_DEPS | env | stable | off | 0 | n-a | docs/static-boundary-contract.md | 对依赖模块也强制契约检查（否则只查导出面）
+PYADAMAS_STRICT_CONTRACT_ENTRY | env | stable | off | 0 | n-a | docs/static-boundary-contract.md | 对入口程序模块也跑契约检查
+PYADAMAS_STR_IADD | env | experimental | off（-O2 起开） | 1 | key | docs/str-iadd-design.md | s = s + t 唯一所有者原地追加（把 O(n^2) 拼接降为 O(1)）
+PYADAMAS_STR_IADD_DBG | env | diagnostic | off | 0 | n-a | docs/str-iadd-design.md | str iadd 命中/放弃调试输出
+PYADAMAS_SUPER_DEBUG | env | diagnostic | off | 0 | n-a | - | 多继承 thunk/父类调用调试输出
+PYADAMAS_TEST_ASAN | test-harness | diagnostic | off | 0 | n-a | docs/testing.md | 测试套件用：ASan 模式标记（tests/run_tests.sh 读，编译器不读）
+PYADAMAS_TIMING | env | diagnostic | off | 0 | n-a | docs/arch/13-complexity.md | 打印 check/lower/codegen/link 各阶段耗时
+PYADAMAS_TOOLCHAIN_ID | env | diagnostic | 未设 | 0 | n-a | docs/arch/13-complexity.md | 覆盖缓存指纹里的 toolchain 段（调试/CI）
+PYADAMAS_TYPE_STATS | env | diagnostic | off | 0 | n-a | docs/frontend-gaps.md | 打印类型检查统计（类型分布/未收敛点）
+PYADAMAS_TYPE_TAGS | env | stable | auto（isinstance 按需开） | 1 | key | docs/type-tags-landing.md | 运行期类型标签；=1 强制开、=0 强制关
+PYADAMAS_VECT | env | stable | on | 1 | key | docs/vectorization-generalization.md | 通用循环自动向量化；=0 显式关
+PYADAMAS_VECT_DBG | env | diagnostic | off | 0 | n-a | docs/vectorization-generalization.md | 向量化 planner 匹配/发射调试输出
+PYADAMAS_VECT_FASTFLOAT | env | experimental | off | 1 | key | docs/experiment-switches.md | 浮点归约 packed 累加（不保序，与标量逐位结果可能不同）
+PYADAMAS_VERIFY_IR | env | diagnostic | 0 | 0 | n-a | docs/ir-verify.md | IR 校验模式：1=报告、2=违规中止编译
+PYADAMAS_VERSION | macro | stable | CHANGELOG 最新版本 | 0 | n-a | docs/compile-speed.md | 编译器版本串（只生成一个头、只被 ir/version.cpp 包含）
+PYADAMAS_VT_ISOLATE | env | experimental | off | 0 | n-a | docs/mn-concurrency-design.md | P2 隔离模式：go/make_chan 只允许标量等静态边界检查
+PYADAMAS_WIN64_CC | macro | stable | x86_64-w64-mingw32-gcc（探测） | 0 | n-a | docs/targets.md | configure 探测到的 Win64 交叉 gcc 路径
+PYADAMAS_WIN64_RT | env | experimental | 空串（回退 RT_WIN64_*） | 0 | n-a | docs/targets.md | 覆盖 Win64 运行期对象路径
+PYADAMAS_ZERO_COST_EXC | stale | diagnostic | n-a | 0 | n-a | - | 陈旧环境变量名：只在 build_cache.cpp 缓存键里残留；真实开关是 CLI --zero-cost-exc，经 manifest 校验
