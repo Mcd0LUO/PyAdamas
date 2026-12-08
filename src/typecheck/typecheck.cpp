@@ -25,8 +25,36 @@ static void collect_class_names(const std::vector<StmtPtr>& body, std::set<std::
                 out.insert(static_cast<ClassDef&>(*sp).name);
                 break;
             case StmtKind::FunctionDef:
+                // 函数名本身也是模块级绑定（注解里可能引用它当类型）。
+                out.insert(static_cast<FunctionDef&>(*sp).name);
                 collect_class_names(static_cast<FunctionDef&>(*sp).body, out);
                 break;
+            case StmtKind::Assign: {
+                // `T = TypeVar('T')`、`StrPath = Union[...]` 这类**赋值绑定**：
+                // 函数签名在 collect_toplevel 阶段就构建，那时赋值语句还没执行，
+                // 光靠 lookup() 看不到它们 —— 预先扫进集合。
+                auto& a = static_cast<Assign&>(*sp);
+                for (auto& t : a.targets)
+                    if (auto* tn = dynamic_cast<Name*>(t.get())) out.insert(tn->id);
+                break;
+            }
+            case StmtKind::AnnAssign: {
+                auto& a = static_cast<AnnAssign&>(*sp);
+                if (auto* tn = dynamic_cast<Name*>(a.target.get())) out.insert(tn->id);
+                break;
+            }
+            case StmtKind::Import: {
+                auto& im = static_cast<Import&>(*sp);
+                for (auto& al : im.names)
+                    out.insert(al.asname.empty() ? al.name : al.asname);
+                break;
+            }
+            case StmtKind::ImportFrom: {
+                auto& im = static_cast<ImportFrom&>(*sp);
+                for (auto& al : im.names)
+                    out.insert(al.asname.empty() ? al.name : al.asname);
+                break;
+            }
             case StmtKind::If: {
                 auto& i = static_cast<If&>(*sp);
                 for (auto& br : i.branches) collect_class_names(br.body, out);
