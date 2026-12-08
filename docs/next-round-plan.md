@@ -2743,3 +2743,42 @@ ASAN_OPTIONS=detect_leaks=0 /tmp/asan_json
 - 索引判据改动（`ir_module_can_skip_index_maint`）只影响编译期决策，运行期行为由上面的
   动态路径测试覆盖；
 - 全量套件 exit=1 的根因待查（下次跑 ASan 时用 `bash -x` 或加尾部 `echo fail=$fail` 定位）。
+
+**2026-12-08 第 183 轮：ASan exit=1 根因找到并修复 —— json 动态路径丢失 tuple 类型信息**
+
+## 根因
+
+第 182 轮 ASan 套件 `rc=1` 的真凶在日志里：
+
+```
+53_json.py   OUTPUT DIFF
+8c8
+< [1, "x", false]     # CPython/期望
+---
+> [1, "x", 0]         # PA
+```
+
+来源是 `json.dumps((1, "x", False))`：`json_descible` 没有 `Tuple` 分支 → 异构 tuple 被分流到
+**动态序列化** → 动态路径按 RC kind 判型时，bool 在未知域里就是整数 0/1（无类型标签），
+于是 `False` 打印成 `0`。普通套件此前只统计 `ran ok` 数量、没扫失败标记，所以一直没暴露。
+
+## 修复
+
+`json_descible` 增补 `Tuple` 分支：元素全部可描述时走**静态描述符**（保留每个元素的静态类型，
+bool/None 都能正确输出）；不可描述时才回退动态路径。
+
+## 验证
+
+| 项 | 结果 |
+|---|---|
+| `53_json.py` 第 8 行 | `[1, "x", false]` ✅ |
+| 全量套件 | **736 ran ok / 0 失败**（含新增 `json_dumps_mixed`）|
+| 全量 difftest | **673 / 0** |
+| `check_size` | 通过 |
+
+## 教训（重要）
+
+1. **统计 `ran ok` 数量不等于套件通过**——必须同时 grep `OUTPUT DIFF/FAILED/MISSED/WRONG`；
+   这是本会话第 2 次因只看数量而漏掉失败（第 90 轮同类）；
+2. 动态序列化会丢失静态类型信息（bool/None），**能静态描述的类型必须走静态路径**，
+   动态只作为异构容器（元素真的未知）的兜底。
