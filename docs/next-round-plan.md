@@ -2864,3 +2864,33 @@ ASan 证据链现在是干净的：rc=0 + 736/0 + 无 sanitizer 报告。
   返回后的首次使用就崩了，可能是返回值/参数编组问题而非函数内部）；
 - 优先验证 `pa_zip_star` 是否被正确调用：先做一个只调 `pa_any_as_list` 的最小 C 单测；
 - 注意 `pa_rc_temp` 与 `PA_PIN_SCOPE` 的配对，以及 `pa_zipn_list` 对 rows 元素 elem_kind 的假设。
+
+**2026-12-08 第 187 轮：`zip(*xs)` 第二轮尝试 —— 崩溃点收窄，仍回退**
+
+## 本轮进展
+
+用 gdb 多点断点确认调用序列正常：
+
+```
+pa_zip_star → pa_any_as_list ×2 → pa_zipn_list → 返回 main → pa_list_copy → SIGSEGV
+```
+
+进一步隔离（`r = zip(*[[1,2],[3,4]]); print(len(r)); print(r)`）：**rc=1 且完全无输出**，
+说明崩溃发生在 `zip_star` 返回后**立即**（连 len 都没执行）——即返回值/内存已被破坏，
+不是打印路径的问题。
+
+## 可疑点（下轮直接验证）
+
+1. `pa_list_new(rows->len, 1)` 的 elem_kind 是否正确（rows 元素是 list，own/heap 编码可能不是裸 1）；
+2. `pa_list_append(lists, sub, 1)` 的所有权约定：lowering 里 3+ 参 zip 是「先 `retain_elem(col,1)`
+   再 `ListAppend(rows, col, 1)`」，说明 append **不** 自行 retain；我的实现把 rc=1 的 sub 直接 append
+   并在函数尾 `pa_rc_dec(lists)` —— 若 append 实际会 retain，则 sub 少一次 dec（泄漏而非崩溃）；
+   若 elem_kind 标错导致 destroy 时把 int 当指针 dec，则会崩溃；
+3. `pa_zipn_list` 从 `c->elem_kind` 推 `list_own_kind`，若我构造的 sub 列表 elem_kind 与数据不符，
+   会推错 tuple 的元素类别（pk），后续按错类别访问。
+
+## 决定
+
+再次回退全部未提交改动，保持 HEAD 绿色。已连续两轮在此受阻，建议下次先写 **C 级单测**
+（直接在 runtime 里临时加 `main` 或独立 .c 链接 rt.o）验证 `pa_any_as_list`/`pa_zip_star`，
+而不是从 Python 端盲试。
