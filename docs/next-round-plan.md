@@ -3347,3 +3347,34 @@ print(B.who())   # PA: A   CPython: B   ← 静默错值
 ## 本轮处理
 
 回退全部 src 改动（保留文档），HEAD 回到 `c5730b9e` 的绿状态。
+
+**2026-12-08 第 205 轮：classmethod `cls.__name__` 修复第二轮 —— 静态路径成功，动态路径崩溃**
+
+## 已验证成功（静态路径）
+
+- 运行期 cid→类名表（`pa_class_register_name` / `pa_class_name_by_id`，名字 +1 引用，
+  GC 关闭统一释放）；
+- rtfn `ClassNameById`(i1) / `ClassRegName`(i2) / `ClassCid`(i1)；
+- 降级分路：`ClassObj.__name__` 中「Name 且等于 `st_->class_self_name`」→ 按运行期 id 查，
+  其余 → 旧 `ClassName(类对象指针)`；
+- 静态类方法调用点先登记 cid→类名；
+- **最小复现全对**：`A.who()`→A、`B.who()`→B（CPython 一致）；`classmethod_cls.py` 只需把
+  旧错误期望（`Q.cm()` 原写 P）改为 CPython 的 `Q`。
+
+## 未解决（动态路径）
+
+`tests/modules/inherit_import` 仍错（`Multi.who()` → None）：跨模块/动态分派走
+`emit_dynamic_method`，它把**类对象指针**当 cls 传入，与静态路径的**类 id** 表示不一致。
+尝试把动态路径也改成传 id + 登记，结果 **SIGSEGV**（未定位，上下文不足）。
+
+## 下轮做法
+
+1. 先只保留静态路径修复（最小复现 + 138/139/340/classmethod_cls 全过），确认套件绿；
+2. 动态路径单独处理：读 `emit_dynamic_method` 的所有调用点，确认 `pass_cls` 语义与
+   `cls_obj` 的来源（类对象指针 vs 生成代码里的常量）；
+3. 目标：动态路径也传 id + 登记，且 `cls()` 构造路径不受影响（构造可能依赖指针/静态展开）；
+4. 全量套件 + difftest + ASan（runtime 改了表）。
+
+## 本轮处理
+
+回退全部 src 改动（保留文档），HEAD 回 `c5730b9e` 绿状态。
