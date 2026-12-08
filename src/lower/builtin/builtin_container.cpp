@@ -47,6 +47,32 @@ VReg Lowerer::lower_builtin_container(const std::string& name, Call& c) {
             push_temp(l);
             return retype(l, result_ty());
         }
+        // 0.952：用户类可迭代对象（docs/compatibility.md 0.490 记的缺口）。
+        // `for x in obj` 早就支持（stmt_for 走 dunder_call("__iter__")），但
+        // `list(obj)` / `sorted(obj)` 这些构造函数只认内建容器。这里复用同一条
+        // 迭代器构造：调 __iter__ 拿到生成器，用 emit_gen_for_each 逐元素收进新列表。
+        if (xt->kind == TyKind::Class && xt->cls) {
+            const MethodInfo* im = xt->cls->method("__iter__");
+            TypePtr rt = (im && im->call_sig) ? im->call_sig->ret : nullptr;
+            if (im && im->slot >= 0 && rt && rt->kind == TyKind::Generator) {
+                TypePtr et0 = rt->sub.empty() ? t_unknown() : rt->sub[0];
+                VReg obj = expr(*c.args[0]);
+                VReg it = dunder_call(obj, xt, "__iter__", {}, rt);
+                if (it != kNoReg) {
+                    TypePtr lty = mk_list(et0);
+                    VReg out = call_runtime(RtFn::ListNew, lty,
+                                            {const_int(0),
+                                             const_int(list_kind_filled(lty))});
+                    push_temp(out);
+                    int ok0 = own_kind(et0);
+                    emit_gen_for_each(it, rt, [&](VReg ev, TypePtr, int, int) {
+                        if (!move_fresh(ev, et0)) retain_elem(ev, ok0);
+                        call_void(RtFn::ListAppend, {out, ev, heap_arg(et0)});
+                    });
+                    return retype(out, result_ty());
+                }
+            }
+        }
         if (xt->kind != TyKind::List && xt->kind != TyKind::Tuple &&
             xt->kind != TyKind::Str && xt->kind != TyKind::Bytes &&
             xt->kind != TyKind::Dict &&
