@@ -68,12 +68,15 @@ static PyAdamasList* iter_seq_at(PyAdamasList* seqs, int64_t i) {
     return (PyAdamasList*)seqs->data[i];
 }
 
-PyAdamasList* pa_itertools_product(PyAdamasList* seqs, int64_t elem_kind) {
-    int64_t n = seqs->len;
+PyAdamasList* pa_itertools_product(PyAdamasList* seqs, int64_t elem_kind, int64_t repeat) {
+    const int64_t orig_n = seqs->len;
+    if (repeat < 0) repeat = 0;
+    if (orig_n != 0 && repeat > INT64_MAX / orig_n) repeat = 1; /* 溢出退化为 1 次 */
+    int64_t n = orig_n * repeat;
     int64_t total = 1;
     int has_empty = 0;
     for (int64_t i = 0; i < n; ++i) {
-        int64_t len = iter_seq_at(seqs, i)->len;
+        int64_t len = iter_seq_at(seqs, i % orig_n)->len;
         if (len == 0) {
             has_empty = 1;
             total = 0;
@@ -108,10 +111,10 @@ PyAdamasList* pa_itertools_product(PyAdamasList* seqs, int64_t elem_kind) {
     PA_FREE_SCOPE(vals);
     if (!idx || !vals) panic_c("out of memory");
     while (1) {
-        for (int64_t i = 0; i < n; ++i) vals[i] = iter_seq_at(seqs, i)->data[idx[i]];
+        for (int64_t i = 0; i < n; ++i) vals[i] = iter_seq_at(seqs, i % orig_n)->data[idx[i]];
         iter_push_tuple(out, vals, n, elem_kind);
         int64_t k = n - 1;
-        while (k >= 0 && ++idx[k] == iter_seq_at(seqs, k)->len) {
+        while (k >= 0 && ++idx[k] == iter_seq_at(seqs, k % orig_n)->len) {
             idx[k] = 0;
             --k;
         }

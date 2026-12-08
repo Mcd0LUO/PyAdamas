@@ -246,10 +246,26 @@ std::optional<TypePtr> TypeChecker::itertools_call(const std::string& member, Ca
             member != "combinations_with_replacement" && member != "zip_longest" &&
             member != "accumulate")
             return std::nullopt;
+        // 0.952：只有 product 接受关键字（repeat=N，CPython 语义）。
+        int64_t repeat_n = 1;
         if (!c.keywords.empty()) {
-            err(c.line, c.col,
-                pa_format("itertools.{}() does not take keyword arguments", member));
-            for (auto& kw : c.keywords) expr(*kw.value);
+            for (auto& kw : c.keywords) {
+                TypePtr kwt = expr(*kw.value);
+                (void)kwt;
+                if (member == "product" && kw.arg == "repeat") {
+                    auto* con = dynamic_cast<Constant*>(kw.value.get());
+                    if (!con || con->ck != Constant::CK::Int || con->i < 0) {
+                        err(kw.value->line, kw.value->col,
+                            "itertools.product() repeat must be a non-negative integer literal");
+                    } else {
+                        repeat_n = con->i;
+                    }
+                    continue;
+                }
+                err(kw.value->line, kw.value->col,
+                    pa_format("itertools.{}() got an unexpected keyword '{}'",
+                                member, kw.arg));
+            }
         }
         std::vector<TypePtr> a;
         for (auto& arg : c.args) a.push_back(expr(*arg));
@@ -303,6 +319,15 @@ std::optional<TypePtr> TypeChecker::itertools_call(const std::string& member, Ca
                         pa_format("itertools.product() expects lists, got '{}'",
                                     type_name(a[i])));
                 elems.push_back(elem_of(a[i]));
+            }
+            // repeat=N：元素元组变长 N 倍（CPython：product(*its, repeat=N)
+            // 等价于对 each 输入重复 N 次的笛卡尔积）。
+            if (repeat_n > 1) {
+                std::vector<TypePtr> rep;
+                rep.reserve(elems.size() * static_cast<size_t>(repeat_n));
+                for (int64_t r = 0; r < repeat_n; ++r)
+                    for (auto& e : elems) rep.push_back(e);
+                elems = std::move(rep);
             }
             return mk_list(mk_tuple(std::move(elems)));
         }

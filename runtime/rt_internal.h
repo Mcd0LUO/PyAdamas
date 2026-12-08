@@ -2159,7 +2159,7 @@ PyAdamasList* pa_itertools_chain(PyAdamasList* a, PyAdamasList* b, int64_t elem_
 PyAdamasList* pa_iter_chain_from_iterable(PyAdamasList* outer);
 PyAdamasList* pa_itertools_repeat(int64_t v, int64_t n, int64_t elem_kind);
 /* seqs 是一个 kind 0 的临时列表，data 里直接装源列表指针（不持所有权）。 */
-PyAdamasList* pa_itertools_product(PyAdamasList* seqs, int64_t elem_kind);
+PyAdamasList* pa_itertools_product(PyAdamasList* seqs, int64_t elem_kind, int64_t repeat);
 PyAdamasList* pa_itertools_permutations(PyAdamasList* pool, int64_t r, int64_t elem_kind);
 PyAdamasList* pa_itertools_combinations(PyAdamasList* pool, int64_t r, int64_t elem_kind);
 PyAdamasList* pa_itertools_combinations_wr(PyAdamasList* pool, int64_t r,

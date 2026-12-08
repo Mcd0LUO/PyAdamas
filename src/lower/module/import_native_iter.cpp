@@ -10,9 +10,25 @@ namespace pyadamas {
 // import_native_iter.cpp —— itertools/itemgetter 内建降级（0.821 从 import_native.cpp 拆出）
 
 VReg Lowerer::lower_itertools(const std::string& member, Call& c) {
+    // 0.952：只有 product 接受 repeat=N（其余成员仍明确拒绝关键字）。
+    int64_t repeat_n = 1;
     if (!c.keywords.empty()) {
-        err(c.line, c.col,
-            pa_format("itertools.{}() does not take keyword arguments", member));
+        for (auto& kw : c.keywords) {
+            if (member == "product" && kw.arg == "repeat") {
+                auto* con = dynamic_cast<Constant*>(kw.value.get());
+                if (!con || con->ck != Constant::CK::Int || con->i < 0) {
+                    err(kw.value->line, kw.value->col,
+                        "itertools.product() repeat must be a non-negative integer literal");
+                } else {
+                    repeat_n = con->i;
+                }
+                continue;
+            }
+            err(kw.value->line, kw.value->col,
+                pa_format("itertools.{}() got an unexpected keyword '{}'",
+                            member, kw.arg));
+            expr(*kw.value);
+        }
     }
     // 把若干个列表实参装进一个临时 kind 0 列表，交给运行时的变参辅助函数。
     // kind 0 表示不持有元素引用：临时列表销毁时不会去 dec 源列表。
@@ -86,7 +102,7 @@ VReg Lowerer::lower_itertools(const std::string& member, Call& c) {
         TypePtr rt = tc_.type_of(&c);
         VReg seqs = pack_seqs(0, c.args.size());
         VReg out = call_runtime(RtFn::IterProduct, rt,
-                                {seqs, const_int(tuple_elem_kind(rt))});
+                                {seqs, const_int(tuple_elem_kind(rt)), const_int(repeat_n)});
         push_temp(out);
         return out;
     }

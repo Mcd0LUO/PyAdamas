@@ -382,7 +382,6 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
         case RtFn::StrRepeat:
         case RtFn::ListRepeat:
         case RtFn::B64Encode:
-        case RtFn::IterProduct:
         case RtFn::IterZipLongest:
         case RtFn::IterAccumulate:
         case RtFn::BytesAt:
@@ -611,6 +610,7 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
         case RtFn::ListExtend:
         case RtFn::ListInplaceRepeat:
         case RtFn::SetUnion:
+        case RtFn::IterProduct:
         case RtFn::SetCmp:
         case RtFn::SetIntersect:
         case RtFn::SetDifference:
