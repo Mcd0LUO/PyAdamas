@@ -439,3 +439,28 @@ PyAdamasList* pa_collections_most_common(PyAdamasDict* d, int64_t n) {
     free(arr);
     return out;
 }
+
+/* zip_longest(fillvalue=f)（0.955）：短序列缺位补 f（默认 None=0）。 */
+PyAdamasList* pa_itertools_zip_longest_fill(PyAdamasList* seqs, int64_t elem_kind,
+                                            int64_t fill) {
+    int64_t n = seqs->len;
+    int64_t maxlen = 0;
+    for (int64_t i = 0; i < n; ++i) {
+        int64_t len = iter_seq_at(seqs, i)->len;
+        if (len > maxlen) maxlen = len;
+    }
+    PyAdamasList* out = pa_list_new(maxlen, 1);
+    int64_t* vals = (int64_t*)malloc((size_t)(n ? n : 1) * sizeof(int64_t));
+    if (!vals) panic_c("out of memory");
+    pa_gc_pin(out);
+    for (int64_t row = 0; row < maxlen; ++row) {
+        for (int64_t i = 0; i < n; ++i) {
+            PyAdamasList* s = iter_seq_at(seqs, i);
+            vals[i] = row < s->len ? s->data[row] : fill;
+        }
+        iter_push_tuple(out, vals, n, elem_kind);
+    }
+    pa_gc_unpin(out);
+    free(vals);
+    return out;
+}

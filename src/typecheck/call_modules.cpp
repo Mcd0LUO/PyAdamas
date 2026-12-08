@@ -252,6 +252,14 @@ std::optional<TypePtr> TypeChecker::itertools_call(const std::string& member, Ca
             for (auto& kw : c.keywords) {
                 TypePtr kwt = expr(*kw.value);
                 (void)kwt;
+                if (member == "zip_longest" && kw.arg == "fillvalue") {
+                    // 0.955：目前只支持整数字面量（堆值需要 unknown 域装箱，未做）。
+                    if (kwt && !is_unknown(kwt) && !is_num(kwt) &&
+                        !(kwt->kind == TyKind::Int))
+                        err(kw.value->line, kw.value->col,
+                            "itertools.zip_longest() fillvalue must be an integer");
+                    continue;
+                }
                 if (member == "product" && kw.arg == "repeat") {
                     auto* con = dynamic_cast<Constant*>(kw.value.get());
                     if (!con || con->ck != Constant::CK::Int || con->i < 0) {

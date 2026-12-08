@@ -767,5 +767,6 @@ enum class RtFn : uint16_t {
     MinMaxByKeys,          // (seq, keys, kind, desc, want_max) -> value  min/max(key=)
     ClassNameAny,          // (ptr|cid) -> str  类对象或类 id 的 __name__
     ClassRegName,          // (cid, name) -> void  登记 cid→类名
+    IterZipLongestFill,    // (seqs, elem_kind, fill) -> list  带 fillvalue 的 zip_longest
 };
 #include "ir/rtfn_names.h"

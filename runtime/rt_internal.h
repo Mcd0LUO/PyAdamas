@@ -2183,6 +2183,8 @@ PyAdamasList* pa_itertools_combinations(PyAdamasList* pool, int64_t r, int64_t e
 PyAdamasList* pa_itertools_combinations_wr(PyAdamasList* pool, int64_t r,
                                            int64_t elem_kind);
 PyAdamasList* pa_itertools_zip_longest(PyAdamasList* seqs, int64_t elem_kind);
+PyAdamasList* pa_itertools_zip_longest_fill(PyAdamasList* seqs, int64_t elem_kind,
+                                            int64_t fill);
 PyAdamasList* pa_itertools_accumulate(PyAdamasList* xs, int64_t is_float);
 int64_t pa_functools_reduce(void* fn, PyAdamasList* xs, int64_t init, int64_t has_init);
 double pa_functools_reduce_f(void* fn, PyAdamasList* xs, double init, int64_t has_init);

@@ -12,8 +12,13 @@ namespace pyadamas {
 VReg Lowerer::lower_itertools(const std::string& member, Call& c) {
     // 0.952：只有 product 接受 repeat=N（其余成员仍明确拒绝关键字）。
     int64_t repeat_n = 1;
+    Expr* fill_expr = nullptr;
     if (!c.keywords.empty()) {
         for (auto& kw : c.keywords) {
+            if (member == "zip_longest" && kw.arg == "fillvalue") {
+                fill_expr = kw.value.get();
+                continue;
+            }
             if (member == "product" && kw.arg == "repeat") {
                 auto* con = dynamic_cast<Constant*>(kw.value.get());
                 if (!con || con->ck != Constant::CK::Int || con->i < 0) {
@@ -141,8 +146,11 @@ VReg Lowerer::lower_itertools(const std::string& member, Call& c) {
         }
         TypePtr rt = tc_.type_of(&c);
         VReg seqs = pack_seqs(0, c.args.size());
-        VReg out = call_runtime(RtFn::IterZipLongest, rt,
-                                {seqs, const_int(tuple_elem_kind(rt))});
+        VReg out = fill_expr != nullptr
+                       ? call_runtime(RtFn::IterZipLongestFill, rt,
+                                      {seqs, const_int(tuple_elem_kind(rt)), expr(*fill_expr)})
+                       : call_runtime(RtFn::IterZipLongest, rt,
+                                      {seqs, const_int(tuple_elem_kind(rt))});
         push_temp(out);
         return out;
     }
