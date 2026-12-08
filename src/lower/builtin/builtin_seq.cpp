@@ -269,7 +269,10 @@ VReg Lowerer::lower_builtin_seq(const std::string& name, Call& c) {
             // 其它内建函数明确报错——宁可报错，也不要静默排错。
             bool key_builtin = kt0->fn->unchecked;
             bool key_is_len = key_builtin && kt0->fn->name == "len";
-            if (key_builtin && !key_is_len) {
+            // 0.952：`key=abs` 也特判（与 key=len 同一模式）——内建函数没有闭包
+            // 对象，不能按用户函数那样调用。
+            bool key_is_abs = key_builtin && kt0->fn->name == "abs";
+            if (key_builtin && !key_is_len && !key_is_abs) {
                 err(key_expr->line, key_expr->col,
                     pa_format("sorted() 'key' does not support the builtin '{}'",
                                 kt0->fn->name));
@@ -282,6 +285,8 @@ VReg Lowerer::lower_builtin_seq(const std::string& name, Call& c) {
             }
             TypePtr kret = (kt0->fn->ret_known && kt0->fn->ret) ? kt0->fn->ret
                                                                  : t_unknown();
+            // key=abs 的键类型跟随**元素**类型：float 元素要按浮点比较，不能退 i64。
+            if (key_is_abs) kret = (se && se->kind == TyKind::Float) ? t_float() : t_int();
             // key 是恒等函数（lambda x: x / def k(x): return x，lambda 已
             // 脱糖成合成 def）且元素是 u64：键域跟随元素类型走无符号比较。
             // 无标注函数的返回类型推不出来，退机器字有符号比较会把 ≥2^63
@@ -304,6 +309,9 @@ VReg Lowerer::lower_builtin_seq(const std::string& name, Call& c) {
                 return const_none();
             }
             TypePtr pty = kt0->fn->pos.empty() ? t_unknown() : kt0->fn->pos[0].ty;
+            // key=abs 的形参类型按**元素**类型走：内建 abs 的签名是 int，
+            // 用它 coerce float 元素会把键截断成整数（排序结果静默错）。
+            if (key_is_abs && se) pty = se;
 
             VReg fn = expr(*key_expr);
             // 键表按「元素静态种类」建：kret 可能是 unknown（返回类型没
@@ -358,6 +366,12 @@ VReg Lowerer::lower_builtin_seq(const std::string& name, Call& c) {
                 ln2.op = IrOp::Len;
                 ln2.a = ev;
                 kv = def(t_int(), std::move(ln2));
+            } else if (key_is_abs) {
+                // key=abs：整数走 AbsI64，浮点走 MathFabs（结果类型与 kret 一致）
+                if (kret && kret->kind == TyKind::Float)
+                    kv = call_runtime(RtFn::MathFabs, t_float(), {ev});
+                else
+                    kv = call_runtime(RtFn::AbsI64, t_int(), {ev});
             } else {
                 Inst call;
                 call.op = IrOp::Call;
