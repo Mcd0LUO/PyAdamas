@@ -87,7 +87,7 @@ def check_groups():
         if m:
             labels.append(m.group(1))
             continue
-        g = re.search(r'gen_rt_(i[1-6]|f[1-3]|none)\s*\(', ls)
+        g = re.search(r'gen_rt_(i[1-6]|f[1-6]|none)\s*\(', ls)
         if g and labels:
             for l in labels:
                 pairs[l] = g.group(1)

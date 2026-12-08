@@ -720,6 +720,9 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
         case RtFn::AsyncTimeoutNew:
             gen_rt_f1(in);
             break;
+        case RtFn::MathIsclose:   /* (a, b, rel_tol, abs_tol) 真正的四参 */
+            gen_rt_f4(in);
+            break;
         case RtFn::ComplexNew:
         case RtFn::MathPow:
         case RtFn::MathFmod:
@@ -728,9 +731,6 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
         case RtFn::MathCopysign:
         case RtFn::MathNextafter:
         case RtFn::MathRemainder:
-        case RtFn::MathIsclose:
-            gen_rt_f4(in);
-            break;
         case RtFn::MathLog:
         case RtFn::RandGUniform:
         case RtFn::RandGNormalvariate:
