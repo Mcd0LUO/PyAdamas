@@ -204,6 +204,14 @@ VReg Lowerer::lower_json(const std::string& member, Call& c) {
                          bin(BinKind::Shl, ensure_ascii, const_int(1)));
         flags = bin(BinKind::BitOr, flags, bin(BinKind::Shl, allow_nan, const_int(2)));
         TypePtr vt = tc_.type_of(c.args[0].get());
+        /* 0.954：异构/未知容器（{"a": 1, "b": "x"}）静态描述符构造不出来，
+           走运行期动态序列化（jb_any_value，按实际种类递归）。 */
+        if (!json_descible(vt)) {
+            VReg dv = expr(*c.args[0]);
+            VReg ds = call_runtime(RtFn::JsonDumpsAny, t_str(), {dv, indent});
+            push_temp(ds);
+            return ds;
+        }
         std::string desc;
         if (!json_desc(vt, desc, c.args[0]->line, c.args[0]->col)) return const_none();
         if (vt && vt->kind == TyKind::None) return const_str("null");
