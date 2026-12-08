@@ -35,7 +35,8 @@ class Path:
     def glob(self, pattern: str) -> object: pass
 
     @native("pa_path_join")
-    def joinpath(self, other: object) -> object: pass
+    # 0.952：CPython 的 joinpath(*others) 是变长；原来只收 1 个实参。
+    def joinpath(self, *parts: object) -> object: pass
     @native("pa_path_relative_to")
     def relative_to(self, other: object) -> object: pass
     @native("pa_path_with_suffix")

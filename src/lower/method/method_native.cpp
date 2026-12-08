@@ -228,11 +228,16 @@ VReg Lowerer::lower_method_native(Attribute& at, Call& c, VReg recv, TypePtr rec
             return r;
         };
         if (at.attr == "joinpath") {
-            if (!count(1)) return const_none();
-            VReg s = path_arg(c.args[0]);
-            VReg v = call_runtime(RtFn::PathJoin, new_ty(TyKind::Path), {recv, s});
-            push_temp(v);
-            return v;
+            // 0.952：joinpath(*parts) 变长——逐个链式拼接；0 个实参返回自身副本。
+            VReg cur = recv;
+            VReg copy = kNoReg;
+            for (auto& a : c.args) {
+                VReg s = path_arg(a);
+                cur = call_runtime(RtFn::PathJoin, new_ty(TyKind::Path), {cur, s});
+                push_temp(cur);
+                copy = cur;
+            }
+            return copy == kNoReg ? cur : copy;
         }
         if (at.attr == "relative_to") {
             if (!count(1)) return const_none();
