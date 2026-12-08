@@ -345,7 +345,8 @@ VReg Lowerer::lower_method_seq(Attribute& at, Call& c, VReg recv, TypePtr recv_t
     int ek = key_kind(et);        // in/index/count 的比较种类
     int lk = list_kind(recv_ty);  // 容器元素的堆种类
     bool is_list = recv_ty->kind == TyKind::List;
-    if (!c.keywords.empty()) {
+    // 0.952：`list.sort(reverse=...)` 支持，其它方法仍不接受关键字。
+    if (!c.keywords.empty() && !(at.attr == "sort" && is_list)) {
         err(c.line, c.col,
             pa_format("{}.{}() does not take keyword arguments",
                         is_list ? "list" : "tuple", at.attr));
@@ -486,11 +487,33 @@ VReg Lowerer::lower_method_seq(Attribute& at, Call& c, VReg recv, TypePtr recv_t
         return const_none();
     }
     if (at.attr == "sort" && is_list) {
-        if (!c.args.empty() || !c.keywords.empty()) {
-            err(c.line, c.col, "list.sort() key=/reverse= are not supported yet");
+        if (!c.args.empty()) {
+            err(c.line, c.col, "list.sort() takes no positional arguments");
             return const_none();
         }
+        // 0.952：reverse= 只接受字面量 True/False（与 sorted 同口径）；
+        // key= 仍需复用 sorted 的键排序机制，暂不支持。
+        bool reverse = false;
+        for (auto& kw : c.keywords) {
+            if (kw.arg == "reverse") {
+                auto* lit = dynamic_cast<Constant*>(kw.value.get());
+                if (lit && lit->ck == Constant::CK::Bool) {
+                    reverse = lit->b;
+                } else {
+                    err(kw.value->line, kw.value->col,
+                        "list.sort(reverse=...) requires a literal True/False");
+                }
+            } else if (kw.arg == "key") {
+                err(kw.value->line, kw.value->col,
+                    "list.sort(key=...) is not supported by the code generator yet");
+                return const_none();
+            } else {
+                err(kw.value->line, kw.value->col,
+                    pa_format("list.sort() got an unexpected keyword '{}'", kw.arg));
+            }
+        }
         call_void(RtFn::ListSort, {recv, const_int(sort_kind(et)), const_str(sort_desc(et))});
+        if (reverse) call_void(RtFn::ListReverse, {recv});
         return const_none();
     }
     err(c.line, c.col, pa_format("method '{}' is not supported by the code generator yet",
