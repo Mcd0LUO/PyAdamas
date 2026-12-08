@@ -274,19 +274,21 @@ std::optional<TypePtr> TypeChecker::itertools_call(const std::string& member, Ca
             return t && t->kind == TyKind::List && !t->sub.empty() ? t->sub[0] : t_unknown();
         };
         if (member == "chain") {
-            if (a.size() != 2) {
+            // 0.952：CPython 的 chain(*its) 是变长；这里支持 >=2 个列表。
+            if (a.size() < 2) {
                 err(c.line, c.col,
-                    pa_format("itertools.chain() expects 2 arguments, got {}", a.size()));
+                    pa_format("itertools.chain() expects at least 2 arguments, got {}",
+                                a.size()));
                 return mk_list(t_unknown());
             }
-            for (size_t i = 0; i < 2; ++i)
+            for (size_t i = 0; i < a.size(); ++i)
                 if (!is_list(a[i]) && !is_unknown(a[i]))
                     err(c.args[i]->line, c.args[i]->col,
                         pa_format("itertools.chain() expects lists, got '{}'",
                                     type_name(a[i])));
-            TypePtr ea = elem_of(a[0]);
-            TypePtr eb = elem_of(a[1]);
-            return mk_list(join(ea, eb));
+            TypePtr et = elem_of(a[0]);
+            for (size_t i = 1; i < a.size(); ++i) et = join(et, elem_of(a[i]));
+            return mk_list(et);
         }
         if (member == "islice") {
             if (a.size() != 2 && a.size() != 3) {

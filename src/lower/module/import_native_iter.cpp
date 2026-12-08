@@ -50,17 +50,23 @@ VReg Lowerer::lower_itertools(const std::string& member, Call& c) {
         return 2;
     };
     if (member == "chain") {
-        if (c.args.size() != 2) {
+        // 0.952：变长 —— 逐对折叠 IterChain（实参求值顺序保持从左到右）。
+        if (c.args.size() < 2) {
             err(c.line, c.col,
-                pa_format("itertools.chain() expects 2 arguments, got {}", c.args.size()));
+                pa_format("itertools.chain() expects at least 2 arguments, got {}",
+                            c.args.size()));
             return const_none();
         }
         TypePtr rt = tc_.type_of(&c);
-        VReg a = expr(*c.args[0]);
-        VReg b = expr(*c.args[1]);
-        VReg v = call_runtime(RtFn::IterChain, rt, {a, b, const_int(list_kind_filled(rt))});
-        push_temp(v);
-        return v;
+        TypePtr lt = (rt && rt->kind == TyKind::List) ? rt : mk_list(t_unknown());
+        const int kind = list_kind_filled(lt);
+        VReg acc = expr(*c.args[0]);
+        for (size_t i = 1; i < c.args.size(); ++i) {
+            VReg b = expr(*c.args[i]);
+            acc = call_runtime(RtFn::IterChain, lt, {acc, b, const_int(kind)});
+            push_temp(acc);
+        }
+        return acc;
     }
     if (member == "islice") {
         if (c.args.size() != 2 && c.args.size() != 3) {
