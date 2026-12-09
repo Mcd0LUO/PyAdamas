@@ -380,10 +380,16 @@
   + int/float/bool/str/bytes/list/dict/tuple/set 字段（容器递归查元素）。
   **v2（bootstrap 轮）追加**：`field(default=X)`（X 为字面量）与
   `field(default_factory=F)`（F = list/dict/set/str/bytes 或零参函数）。
-  以下门控开时**编译期明确报错**（tests/fail/352-358 钉住）：
-  frozen/order/kw_only/slots/unsafe_hash/init=False 等装饰器选项、
+  **v3（R14 selfhost3）追加**：`frozen=True` 接受（**接受标记、不静态强制
+  不可变**——CPython 的 FrozenInstanceError 不复刻，与 `__slots__` 同口径）；
+  默认值放宽到**编译期可折叠的常量表达式**（整数/浮点/字符串/字节串的
+  算术与移位、一元正负号、模块级字面量常量；折叠复用 `literal_of_expr`，
+  接口仍按字面量编码）；**裸容器 / Any 字段**（元素进动态域，repr 走
+  ReprAny 探针、`==` 逐元素动态比较）。
+  以下门控开时**编译期明确报错**（tests/fail/353-358 钉住）：
+  order/kw_only/slots/unsafe_hash/init=False 等装饰器选项、
   位置装饰器参、多装饰器、继承、field() 的其它选项（init/repr/compare/
-  hash/kw_only/metadata）、field(default=[]) 这类可变字面量、非字面量默认、
+  hash/kw_only/metadata）、field(default=[]) 这类可变字面量、不可折叠的默认值、
   默认参序违规、未解析/不支持标注、字段名撞合成局部
   （self/other/__pa_dc_o）。
 - **unhashable**：合成 __eq__ 无 __hash__ → 既有规则
@@ -442,5 +448,6 @@
 - **traceback 链格式化 / tb 属性面**：format_exception（cause/context
   链）、TracebackType.tb_frame/tb_lineno 等属性面不在本轮（块3 边界4）。
 **dataclass 进阶**：继承/frozen/order/kw_only/slots/ClassVar/InitVar/
-  类类型字段（含容器元素为类）/Optional 字段不在 v2（块4 负面清单）；
-  field(default/default_factory) 已由 bootstrap 轮落地。
+  类类型字段（含容器元素为类）/Optional 字段不在 v3（块4 负面清单）；
+  field(default/default_factory) 已由 bootstrap 轮落地；frozen（接受标记）、
+  常量表达式默认、裸容器/Any 字段已由 R14 v3 落地。

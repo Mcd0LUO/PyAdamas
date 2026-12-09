@@ -13,6 +13,9 @@
 // 工厂字段合成为 Optional[T] + None 默认参 + `if x is None: self.x = <factory>`
 // 分支（默认参数目前只能收字面量，见 typecheck_sig.cpp 的 literal_of），
 // 因此每个实例拿到独立的空容器/工厂返回值，不共享可变默认值。
+// v3（R14 selfhost3）：frozen=True 接受（接受标记、不静态强制不可变，与
+// __slots__ 同口径）；默认值放宽到编译期可折叠的常量表达式（1 << 62、
+// 2 ** 10、-1、模块级字面量常量）；裸容器/Any 字段（元素动态域）接受。
 //
 // CPython 口径：用户已定义的 __init__/__repr__/__eq__ 不覆盖（逐方法判）；
 // 定义 __eq__ 无 __hash__ → unhashable（lower_builtin_reflect 既有规则自动
@@ -70,6 +73,25 @@ ExprPtr clone_annotation(const Expr* e) {
                 if (!c) return nullptr;
                 n->elts.push_back(std::move(c));
             }
+            n->line = e->line; n->col = e->col;
+            return n;
+        }
+        // v3：常量表达式默认值（1 << 62 / 2 ** 10 / -1）要能克隆进合成
+        // __init__ 的默认参位置；可折叠性由调用方 const_fold_expr 判定。
+        case ExprKind::BinOp: {
+            auto& b = *static_cast<const BinOp*>(e);
+            auto l = clone_annotation(b.left.get());
+            auto r = clone_annotation(b.right.get());
+            if (!l || !r) return nullptr;
+            auto n = std::make_unique<BinOp>(b.op, std::move(l), std::move(r));
+            n->line = e->line; n->col = e->col;
+            return n;
+        }
+        case ExprKind::UnaryOp: {
+            auto& u = *static_cast<const UnaryOp*>(e);
+            auto v = clone_annotation(u.operand.get());
+            if (!v) return nullptr;
+            auto n = std::make_unique<UnaryOp>(u.op, std::move(v));
             n->line = e->line; n->col = e->col;
             return n;
         }
@@ -179,6 +201,10 @@ bool dc_field_type_ok(const TypePtr& t, int depth = 0) {
         case TyKind::Int: case TyKind::Float: case TyKind::Bool:
         case TyKind::Str: case TyKind::Bytes:
             return true;
+        // v3：裸容器元素 / 显式 Any 字段 → 动态域（repr 走 ReprAny 探针，
+        // == 逐元素动态比较）。类类型字段仍不在 v1 范围。
+        case TyKind::Unknown:
+            return true;
         case TyKind::List: case TyKind::Set:
             return !t->sub.empty() && dc_field_type_ok(t->sub[0], depth + 1);
         case TyKind::Dict:
@@ -246,13 +272,24 @@ void TypeChecker::expand_dataclass(ClassDef& c, ClassInfoPtr& cls) {
             return;
         }
         for (auto& kw : dcall->keywords) {
-            bool ok = (kw.arg == "init" || kw.arg == "repr" || kw.arg == "eq") &&
-                      kw.value->kind == ExprKind::Constant &&
-                      static_cast<const Constant*>(kw.value.get())->ck == Constant::CK::Bool &&
+            const bool is_bool = kw.value->kind == ExprKind::Constant &&
+                static_cast<const Constant*>(kw.value.get())->ck == Constant::CK::Bool;
+            // v3：frozen=True 接受。pa 的 dataclass 是编译期展开，不可变性
+            // 不做静态强制（与 __slots__ 同口径：接受标记、不建模语义）；
+            // CPython 的 FrozenInstanceError 不复刻，见 docs/lang-gaps-landing.md。
+            if (kw.arg == "frozen") {
+                if (!is_bool) {
+                    reject("decorator option 'frozen' must be a bool literal");
+                    return;
+                }
+                continue;
+            }
+            bool ok = is_bool &&
+                      (kw.arg == "init" || kw.arg == "repr" || kw.arg == "eq") &&
                       static_cast<const Constant*>(kw.value.get())->b;
             if (!ok) {
                 reject("decorator option '" + kw.arg + "' is not supported "
-                            "(frozen/order/kw_only/slots/unsafe_hash/field defaults)");
+                            "(order/kw_only/slots/unsafe_hash/init=False/repr=False/eq=False)");
                 return;
             }
         }
@@ -362,7 +399,9 @@ void TypeChecker::expand_dataclass(ClassDef& c, ClassInfoPtr& cls) {
                     fd[fi].kind = DcFieldDefault::Kind::Factory;
                     fd[fi].factory = fname;
                 } else {
-                    if (lit->kind != ExprKind::Constant) {
+                    // v3：常量表达式（含 1 << 62、模块级字面量常量）折叠成
+                    // 接口可表示的字面量；真正的非字面量仍拒绝。
+                    if (lit->kind != ExprKind::Constant && !const_fold_expr(lit)) {
                         reject("dataclasses.field(default=...) must be a literal constant in v1");
                         return;
                     }
@@ -370,10 +409,13 @@ void TypeChecker::expand_dataclass(ClassDef& c, ClassInfoPtr& cls) {
                     fd[fi].lit = lit;
                 }
             }
-            // field(...) 已在上面分支校验并登记；其余非常量/default 字面量一律拒绝。
+            // field(...) 已在上面分支校验并登记；其余能编译期折叠成字面量的
+            // 常量表达式（v3）放行，依赖运行期的形态一律拒绝。
             if (d->kind != ExprKind::Constant && d->kind != ExprKind::Call) {
-                reject("non-literal default for field '" + f.name + "'");
-                return;
+                if (!const_fold_expr(d)) {
+                    reject("non-literal default for field '" + f.name + "'");
+                    return;
+                }
             }
         }
     }
