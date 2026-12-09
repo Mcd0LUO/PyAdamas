@@ -55,6 +55,41 @@ struct VDisjointGuard {
     int64_t wmin = 0, wmax = 0, rmin = 0, rmax = 0;
 };
 
+// 守卫 prologue 的块内可用值缓存（R8，PYADAMAS_VECT_GUARD_PROV 门控）。
+//
+// 背景：向量循环入口的「守卫 + setup」是每个外层迭代重发一次的直线段，其中
+// 同一 list 对象指针、同一 inv 来源会被多个守卫/基址发射点反复从槽装进
+// %rax/%rcx（nbody 的 j 入口每 20 万次进入：obj 装 5 次、inv 装 6 次）。
+//
+// 做法：段内第一次用到某个**内存操作数**时，把它装进一个段内专用 scratch
+// （pool = ABI 的 caller-saved scratch 里第 3/4 个，SysV/Win64 都是 %r10/%r11，
+// 不进槽分配/跨块提升池）并记账；后续使用点直接拿该寄存器当操作数。
+// 安全性（构造性）：
+//   * 该直线段内没有任何发射器写 %r10/%r11 —— 守卫/基址/广播/计数器只用
+//     rax/rcx/rdx 与 gpr_pool 里的基址寄存器；槽寄存器与跨块提升都在
+//     callee-saved 段或 %r8/%r9 块内临时池。
+//   * 段内无回边；所有分支目标都在「首次装载」之后（被支配），因此缓存
+//     寄存器在任何目标处都持有该值。
+//   * 段内没有任何 StoreSlot / 间接写存 —— 被缓存的内存操作数不会被改写；
+//     段内也没有调用（否则 caller-saved 会被破坏）。
+//   * 缓存只在「守卫 + setup」段内查询：向量体、标量尾、kinit 之后不再查。
+// 容量满 / 操作数不是内存操作数 / 开关关闭 → 返回 false，调用方走原序列；
+// 于是 =0 时发射序列与改动前逐字节相同。
+struct VGuardProv {
+    static constexpr int kCap = 2;
+    bool on = false;
+    int n = 0;
+    MReg pool[kCap] = {kMRegNone, kMRegNone};
+    MReg reg[kCap] = {kMRegNone, kMRegNone};
+    std::string key[kCap];
+    // 已缓存值（未命中返回 kMRegNone）。
+    MReg find(const std::string& k) const {
+        for (int i = 0; i < n; ++i)
+            if (key[i] == k) return reg[i];
+        return kMRegNone;
+    }
+};
+
 // 向量值分类（try_vect_loop 的分析结果）。原为 AsmGen 的内嵌类型，阶段 3
 // 第 6 步随常量归并方法搬到 VectPlanner：backend/vect_jvec.cpp 的寄存器规划
 // （同值常量归并 / 归纳变量生命周期 / 临时值线性扫描）要读同一份分类，判据
@@ -384,11 +419,27 @@ public:
     // tail（保守标量）。参数越界/来源不可安全读 → 返回 false（拒绝整段）。
     bool vect_affine_disjoint(const AffBase& w, int64_t wmin, int64_t wmax,
                               const AffBase& r, int64_t rmin, int64_t rmax,
-                              MReg jreg, const MOperand& n_op, const std::string& tail);
+                              MReg jreg, const MOperand& n_op, const std::string& tail,
+                              VGuardProv* P = nullptr);
     bool vect_affine_guard(const MOperand& list_obj, const AffBase& b,
-                           const MOperand& n_op, const std::string& tail);
-    void vect_affine_base(const MOperand& list_obj, const AffBase& b, MReg reg);
-    void vect_affine_inv_eq(const AffEq& eq, const std::string& tail);
+                           const MOperand& n_op, const std::string& tail,
+                           VGuardProv* P = nullptr);
+    void vect_affine_base(const MOperand& list_obj, const AffBase& b, MReg reg,
+                          VGuardProv* P = nullptr);
+    void vect_affine_inv_eq(const AffEq& eq, const std::string& tail,
+                            VGuardProv* P = nullptr);
+    // 守卫 prologue 值缓存（R8，见 VGuardProv）：把 src 装进段内 scratch 并
+    // 返回；已缓存直接返回同一寄存器（零指令）。返回 false = 不可用（开关关/
+    // 非内存操作数/容量满），调用方走原装载序列。
+    bool prov_reg(VGuardProv& P, const MOperand& src, MReg* out);
+    // 按目标 ABI 初始化缓存（开关关 / scratch 不足 → P.on=false，零改动）。
+    VGuardProv make_prov() const;
+    // 返回 src 的寄存器形式：命中缓存 → 缓存寄存器（零指令）；否则发
+    // movq src→dflt 并返回 dflt（=0 时与原发射序列逐字节相同）。
+    MReg prov_load(VGuardProv& P, const MOperand& src, MReg dflt);
+    // 入口 kind 守卫（每 list 一次：elem_kind 必须在入口一次证完，向量路径
+    // 不做逐元素检查）。从 try_loop 搬出，实现见 backend/vect_planner.cpp。
+    bool emit_kind_guards(Loop& L, VGuardProv& P, bool float_list);
 
 private:
     EmitSink& emit_;

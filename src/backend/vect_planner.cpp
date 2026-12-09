@@ -242,7 +242,60 @@ bool VectPlanner::Loop::vect_alias_plan() {
     }
     return true;
 }
+// ── 守卫 prologue 值缓存（R8，PYADAMAS_VECT_GUARD_PROV）───────────────
+// 见 vect_planner.h 的 VGuardProv。只在「守卫 + setup」直线段内使用：同一
+// 入口可读内存操作数（槽/全局）只装一次，后续守卫/基址发射点直接复用寄存器。
+// 判据只有「操作数是不是内存操作数」+ 容量，没有基准名/循环形状特判。
+bool VectPlanner::prov_reg(VGuardProv& P, const MOperand& src, MReg* out) {
+    if (!P.on) return false;
+    // 寄存器操作数本来就不花装载（直接当操作数用），缓存它没有收益。
+    if (src.kind != MOperandKind::Mem) return false;
+    const MReg hit = P.find(src.text);
+    if (hit != kMRegNone) { *out = hit; return true; }
+    if (P.n >= VGuardProv::kCap) return false;
+    MReg r = P.pool[P.n];
+    if (r == kMRegNone) return false;
+    emit_.emit2(MOp::kMovq, src, mreg_operand(r));
+    P.key[P.n] = src.text;
+    P.reg[P.n] = r;
+    ++P.n;
+    *out = r;
+    return true;
+}
+VGuardProv VectPlanner::make_prov() const {
+    VGuardProv P;
+    if (!vect_guard_prov_on() || target_abi().n_scratch < 4) return P;
+    P.on = true;
+    P.pool[0] = mreg_from_name(target_abi().scratch[2]);
+    P.pool[1] = mreg_from_name(target_abi().scratch[3]);
+    return P;
+}
+MReg VectPlanner::prov_load(VGuardProv& P, const MOperand& src, MReg dflt) {
+    MReg r = kMRegNone;
+    if (prov_reg(P, src, &r)) return r;
+    emit_.emit2(MOp::kMovq, src, mreg_operand(dflt));
+    return dflt;
+}
 // 跨组（不同 coef）地址区间不相交守卫（阶段 B5 阶段 4）。
+// 入口 kind 守卫（从 try_loop 搬出，发射序列不变）：每 list 一次，要求
+// elem_kind 在入口就证明是「非堆 8 字节元素」（kind&~4==0）—— 向量路径不做
+// 逐元素检查，类型/kind 必须在入口一次证完；kind==4 是 0.903 A1 起的
+// list[float] 口径，与 kind==0 都走内联 movsd，逐位一致。
+bool VectPlanner::emit_kind_guards(Loop& L, VGuardProv& P, bool float_list) {
+    for (const std::string& lk : L.lists) {
+        // 守卫 prologue 值缓存（R8）：list 对象指针在后续守卫/基址发射点复用。
+        const MReg orr = prov_load(P, L.list_base_mop(L.list_rep[lk]), kRax);
+        if (float_list && L.list_elem_float(L.list_rep[lk]) == 0) {
+            emit_.emit2(MOp::kMovq, AsmGen::op_mem(orr, 24), kRax);
+            emit_.emit_imm(MOp::kAndq, -5, kRax);
+            emit_.emit_jmp(MOp::kJne, L.tail);
+        } else {
+            emit_.emit_imm(MOp::kCmpq, 0, AsmGen::op_mem(orr, 24));
+            emit_.emit_jmp(MOp::kJne, L.tail);
+        }
+    }
+    return true;
+}
 // 2-lane 向量循环里两个 lane 的地址分别是 inv + coef*j + off 与
 // inv + coef*(j+1) + off。只要「写组的地址区间」与「读组的地址区间」不相交，
 // 所有 lane 的写地址与读地址就互不相同，跨 lane 依赖不可能存在。区间用
@@ -251,7 +304,7 @@ bool VectPlanner::Loop::vect_alias_plan() {
 bool VectPlanner::vect_affine_disjoint(const AffBase& w, int64_t wmin, int64_t wmax,
                                        const AffBase& r, int64_t rmin, int64_t rmax,
                                        MReg jreg, const MOperand& n_op,
-                                       const std::string& tail) {
+                                       const std::string& tail, VGuardProv* P) {
     // PYADAMAS_VECT_GUARD_OPT（默认开；=0 逐字节回退旧序列）：区间端点直接算进
     // 结果寄存器（kRax / kRcx），无 inv 时不再发「movq $0 + addq」两步；折叠成
     // 编译期常量的端点不回写寄存器，比较处直接 cmpq $imm。判据只有「inv 是否
@@ -259,6 +312,11 @@ bool VectPlanner::vect_affine_disjoint(const AffBase& w, int64_t wmin, int64_t w
     // 直接路径的每一步加法后仍发 jo → 跳标量尾（保守退出，语义不变）。
     const bool opt = vect_guard_opt_on();
     VGuardVal lo_w, hi_r, hi_w, lo_r;
+    // 段内可用值缓存（R8）：返回持有 src 的寄存器；未命中/关闭 → kMRegNone。
+    auto cached = [&](const MOperand& src) -> MReg {
+        MReg r = kMRegNone;
+        return (P != nullptr && prov_reg(*P, src, &r)) ? r : kMRegNone;
+    };
     // lo(g, off) = inv + coef*j + off  → kRax
     auto lo_of = [&](const AffBase& b, int64_t off, VGuardVal* out) -> bool {
         if (b.inv != kNoReg && !AsmGen::simd_scratch_safe(b.inv_src)) return false;
@@ -267,6 +325,19 @@ bool VectPlanner::vect_affine_disjoint(const AffBase& w, int64_t wmin, int64_t w
                 if (opt) { out->kind = VGuardVal::Kind::kConst; out->imm = off; return true; }
                 emit_.emit_imm(MOp::kMovq, off, kRax);
             } else {
+                // 缓存命中：off==0 时端点就是缓存寄存器（零指令）；要加位移时
+                // 仍走 rax（addq + jo 的溢出语义不变，只是少了装载）。
+                MReg ir = cached(b.inv_src);
+                if (ir != kMRegNone) {
+                    if (off != 0) {
+                        emit_.emit2(MOp::kMovq, mreg_operand(ir), mreg_operand(kRax));
+                        emit_.emit_imm(MOp::kAddq, off, kRax);
+                        emit_.emit_jmp("jo", tail);
+                        ir = kRax;
+                    }
+                    out->reg = ir;
+                    return true;
+                }
                 emit_.emit2(MOp::kMovq, b.inv_src, kRax);
                 if (off != 0) { emit_.emit_imm(MOp::kAddq, off, kRax); emit_.emit_jmp("jo", tail); }
             }
@@ -316,6 +387,22 @@ bool VectPlanner::vect_affine_disjoint(const AffBase& w, int64_t wmin, int64_t w
                 const int64_t d = off - b.coef;
                 if (d != 0) { emit_.emit_imm(MOp::kAddq, d, kRcx); emit_.emit_jmp("jo", tail); }
                 out->reg = kRcx;
+                return true;
+            }
+        }
+        // 段内可用值缓存（R8）：coef==0 的端点 = inv(+off)，命中缓存时
+        // off==0 直接零指令（reg 就是缓存寄存器），否则只省装载。
+        if (b.inv != kNoReg && b.coef == 0) {
+            const MReg ir = cached(b.inv_src);
+            if (ir != kMRegNone) {
+                if (off != 0) {
+                    emit_.emit2(MOp::kMovq, mreg_operand(ir), mreg_operand(kRcx));
+                    emit_.emit_imm(MOp::kAddq, off, kRcx);
+                    emit_.emit_jmp("jo", tail);
+                    out->reg = kRcx;
+                } else {
+                    out->reg = ir;
+                }
                 return true;
             }
         }
@@ -383,7 +470,8 @@ void VectPlanner::vect_jvec2(MReg jreg, int64_t off, MReg dst, MReg scr) {
 }
 
 bool VectPlanner::vect_affine_guard(const MOperand& list_obj, const AffBase& b,
-                               const MOperand& n_op, const std::string& tail) {
+                               const MOperand& n_op, const std::string& tail,
+                               VGuardProv* P) {
     const int64_t coef = b.coef;
     const int64_t off = b.off_max;
     // PYADAMAS_VECT_GUARD_OPT（默认开；=0 逐字节回退）：上界是编译期常量时直接
@@ -404,15 +492,21 @@ bool VectPlanner::vect_affine_guard(const MOperand& list_obj, const AffBase& b,
             if (opt) {
                 // 非负与上界一次算完：rax = inv + off（off_min>=0 由 plan_ok 保证），
                 // 比较用 cmpq %rax, 0(obj)（flags = len - idx），不再单独载 len。
-                emit_.emit2(MOp::kMovq, iv, kRax);
-                emit_.emit2(MOp::kTestq, kRax, kRax);
+                // 段内可用值缓存（R8）：inv 已在段内寄存器里时免装载（测试点/比较
+                // 点直接用该寄存器），装载序列与溢出检查逐条保留。
+                MReg ir = kRax;
+                if (P != nullptr) ir = prov_load(*P, iv, kRax);
+                emit_.emit2(MOp::kTestq, mreg_operand(ir), mreg_operand(ir));
                 emit_.emit_jmp(MOp::kJs, tail);              // inv < 0 → 标量
                 if (off != 0) {
+                    if (ir != kRax) emit_.emit2(MOp::kMovq, mreg_operand(ir), mreg_operand(kRax));
                     emit_.emit_imm(MOp::kAddq, off, kRax);   // rax = inv + off_max
                     emit_.emit_jmp("jo", tail);              // 溢出 → 标量
+                    ir = kRax;
                 }
-                emit_.emit2(MOp::kMovq, list_obj, kRcx);
-                emit_.emit2(MOp::kCmpq, kRax, AsmGen::op_mem(kRcx, 0));
+                MReg orr = kRcx;
+                if (P != nullptr) orr = prov_load(*P, list_obj, kRcx);
+                emit_.emit2(MOp::kCmpq, mreg_operand(ir), AsmGen::op_mem(orr, 0));
                 emit_.emit_jmp(MOp::kJle, tail);             // len <= idx → 标量
                 return true;
             }
@@ -427,8 +521,9 @@ bool VectPlanner::vect_affine_guard(const MOperand& list_obj, const AffBase& b,
         } else {
             if (opt) {
                 // 常量下标：cmpq $off, 0(obj) 一条比较替代 movq $off + movq len + cmpq。
-                emit_.emit2(MOp::kMovq, list_obj, kRax);
-                emit_.emit_imm(MOp::kCmpq, off, AsmGen::op_mem(kRax, 0));
+                MReg orr = kRax;
+                if (P != nullptr) orr = prov_load(*P, list_obj, kRax);
+                emit_.emit_imm(MOp::kCmpq, off, AsmGen::op_mem(orr, 0));
                 emit_.emit_jmp(MOp::kJle, tail);             // len <= idx → 标量
                 return true;
             }
@@ -448,9 +543,14 @@ bool VectPlanner::vect_affine_guard(const MOperand& list_obj, const AffBase& b,
     // 非负守卫：inv + off_min >= 0。inv 可能为负（i*N 在 i 为负时不保证），
     // 负下标会变成 Python 的从尾部索引 → 语义不同，必须走标量。
     if (b.inv != kNoReg) {
-        emit_.emit2(MOp::kMovq, iv, kRax);
-        if (b.off_min != 0) emit_.emit_imm(MOp::kAddq, b.off_min, kRax);
-        emit_.emit2(MOp::kTestq, kRax, kRax);
+        MReg ir = kRax;
+        if (P != nullptr) ir = prov_load(*P, iv, kRax);
+        if (b.off_min != 0) {
+            if (ir != kRax) emit_.emit2(MOp::kMovq, mreg_operand(ir), mreg_operand(kRax));
+            emit_.emit_imm(MOp::kAddq, b.off_min, kRax);
+            ir = kRax;
+        }
+        emit_.emit2(MOp::kTestq, mreg_operand(ir), mreg_operand(ir));
         emit_.emit_jmp(MOp::kJs, tail);
     }
     // 上界守卫：value = coef*(n-1) + inv + off_max，要求 value < len。
@@ -466,8 +566,9 @@ bool VectPlanner::vect_affine_guard(const MOperand& list_obj, const AffBase& b,
     if (nf.kind == VectNConstFold::Kind::kConst && opt) {
         // 上界是编译期常量：直接 cmpq $imm, 0(obj)（flags = len - value），
         // 省掉旧序列的「movq $imm + movq len」两条。
-        emit_.emit2(MOp::kMovq, list_obj, kRax);
-        emit_.emit_imm(MOp::kCmpq, nf.value, AsmGen::op_mem(kRax, 0));
+        MReg orr = kRax;
+        if (P != nullptr) orr = prov_load(*P, list_obj, kRax);
+        emit_.emit_imm(MOp::kCmpq, nf.value, AsmGen::op_mem(orr, 0));
         emit_.emit_jmp(MOp::kJle, tail);                             // len <= value → 标量
         return true;
     }
@@ -488,31 +589,41 @@ bool VectPlanner::vect_affine_guard(const MOperand& list_obj, const AffBase& b,
             emit_.emit_jmp("jo", tail);
         }
     }
-    emit_.emit2(MOp::kMovq, list_obj, kRax);
-    emit_.emit2(MOp::kMovq, AsmGen::op_mem(kRax, 0), kRdx);              // len
+    MReg orr = kRax;
+    if (P != nullptr) orr = prov_load(*P, list_obj, kRax);
+    emit_.emit2(MOp::kMovq, AsmGen::op_mem(orr, 0), kRdx);              // len
     emit_.emit2(MOp::kCmpq, kRcx, kRdx);
     emit_.emit_jmp(MOp::kJle, tail);                             // len <= value → 标量
     return true;
 }
 
-void VectPlanner::vect_affine_base(const MOperand& list_obj, const AffBase& b, MReg reg) {
-    emit_.emit2(MOp::kMovq, list_obj, kRax);
-    emit_.emit2(MOp::kMovq, AsmGen::op_mem(kRax, 16), reg);              // data 指针常驻
+void VectPlanner::vect_affine_base(const MOperand& list_obj, const AffBase& b, MReg reg,
+                                   VGuardProv* P) {
+    // 段内可用值缓存（R8）：list 对象指针与 inv 来源在守卫段里通常已经装过，
+    // 这里直接用缓存寄存器（每个 base 省 1–2 条装载）。
+    MReg orr = kRax;
+    if (P != nullptr) orr = prov_load(*P, list_obj, kRax);
+    emit_.emit2(MOp::kMovq, AsmGen::op_mem(orr, 16), reg);              // data 指针常驻
     if (b.inv == kNoReg) return;
-    emit_.emit2(MOp::kMovq, b.inv_src, kRax);                    // 入口可读的 inv 来源
-    emit_.emit2(MOp::kLeaq, AsmGen::op_mem(reg, kRax, 8), reg);          // reg = data + inv*8
+    MReg ir = kRax;
+    if (P != nullptr) ir = prov_load(*P, b.inv_src, kRax);
+    emit_.emit2(MOp::kLeaq, AsmGen::op_mem(reg, ir, 8), reg);          // reg = data + inv*8
 }
 
-void VectPlanner::vect_affine_inv_eq(const AffEq& eq, const std::string& tail) {
+void VectPlanner::vect_affine_inv_eq(const AffEq& eq, const std::string& tail,
+                                     VGuardProv* P) {
     if (eq.x == kNoReg && eq.y == kNoReg) return;
     if (eq.x == kNoReg || eq.y == kNoReg) {                // 与「无 inv」比较 = 比 0
-        emit_.emit2(MOp::kMovq, eq.x == kNoReg ? eq.ym : eq.xm, kRax);
-        emit_.emit2(MOp::kTestq, kRax, kRax);
+        const MOperand& src = eq.x == kNoReg ? eq.ym : eq.xm;
+        MReg r = kRax;
+        if (P != nullptr) r = prov_load(*P, src, kRax);
+        emit_.emit2(MOp::kTestq, mreg_operand(r), mreg_operand(r));
         emit_.emit_jmp(MOp::kJne, tail);
         return;
     }
-    emit_.emit2(MOp::kMovq, eq.xm, kRax);
-    emit_.emit2(MOp::kCmpq, eq.ym, kRax);
+    MReg xr = kRax;
+    if (P != nullptr) xr = prov_load(*P, eq.xm, kRax);
+    emit_.emit2(MOp::kCmpq, eq.ym, mreg_operand(xr));
     emit_.emit_jmp(MOp::kJne, tail);
 }
 
