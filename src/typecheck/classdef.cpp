@@ -715,6 +715,20 @@ void TypeChecker::classdef(ClassDef& c) {
         class_body_cls_ = saved_body_cls;  // 方法默认值已在外层检查完
         // 无标注方法的返回类型是检查完才推断出来的，调用签名要重新切一份
         for (auto& m : cls->methods) rebuild_call_sig(m);
+        // P4（dynattr）：CPython 动态属性协议。类定义完成时按 MRO 解析一次
+        // __getattr__/__getattribute__ 的方法槽，记在 ClassInfo 上（接口会
+        // 编码这四个值，导入方跨模块一致）。必须放在 rebuild_call_sig 之后：
+        // 未标注方法的返回类型这时才回填，float 返回位要靠它。
+        cls->getattr_slot = -1;
+        cls->getattribute_slot = -1;
+        cls->getattr_ret_float = false;
+        cls->getattribute_ret_float = false;
+        if (const MethodInfo* gm = dynattr_dunder(cls.get(), "__getattr__",
+                                                  &cls->getattr_ret_float))
+            cls->getattr_slot = gm->slot;
+        if (const MethodInfo* ga = dynattr_dunder(cls.get(), "__getattribute__",
+                                                  &cls->getattribute_ret_float))
+            cls->getattribute_slot = ga->slot;
         if (cls->is_exception_class) {
             // 有自有字段或方法（含 __init__/__str__）的异常类在 except as e
             // 时给真实实例；否则保持扁平 Exception 值。

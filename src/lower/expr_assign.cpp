@@ -164,6 +164,26 @@ VReg Lowerer::expr(Expr& e) {
         }
         case ExprKind::Attribute: {
             auto& a = static_cast<Attribute&>(e);
+            // P4（dynattr）：CPython 动态属性协议派发。__getattribute__ 覆盖
+            // **所有**实例属性读；__getattr__ 只在静态成员全缺失时兜底。
+            // 两者都是普通方法槽，VCall 按对象 vtable 分派（子类覆写同槽生效，
+            // 跨模块导入的类槽号由定义模块的接口带过来）。
+            // 返回类型：拿得到 MethodInfo 就按声明签名解释（float 走 xmm、堆值
+            // 登记临时栈）；只有跨模块继承拿不到签名时按接口里的 float 位 /
+            // unknown 域解释。
+            auto dynattr_attr_call = [&](VReg obj, const ClassInfo* cls, const char* dunder,
+                                         int slot, bool ret_float) -> VReg {
+                TypePtr rt = nullptr;
+                if (const MethodInfo* m = cls->method(dunder))
+                    if (m->call_sig && m->call_sig->ret) rt = m->call_sig->ret;
+                if (!rt) rt = ret_float ? t_float() : t_unknown();
+                Inst vc;
+                vc.op = IrOp::VCall;
+                vc.a = obj;
+                vc.imm = slot;
+                vc.args.push_back(const_str(a.attr));
+                return def_heap(rt, std::move(vc));
+            };
             if (auto* n = dynamic_cast<Name*>(a.value.get())) {
                 if (const CImportDecl* cd = tc_.cmodule(n->id)) {
                     for (auto& k : cd->consts) {
@@ -582,6 +602,16 @@ VReg Lowerer::expr(Expr& e) {
                         return const_none();
                     }
                 }
+                // P4（dynattr）：__getattribute__ 覆盖所有实例属性读（含静态命中
+                // 的字段/方法/property/类属性）。类对象接收者（C.x / mod.C.x）
+                // 读的是类对象/元类属性，不走实例协议。
+                if (!from_class_obj && ot->cls->getattribute_slot >= 0) {
+                    VReg obj = expr(*a.value);
+                    if (opt) obj = guard_not_none(obj, pa_format("attribute '{}'", a.attr));
+                    return dynattr_attr_call(obj, ot->cls, "__getattribute__",
+                                             ot->cls->getattribute_slot,
+                                             ot->cls->getattribute_ret_float);
+                }
                 // P2 附带：类对象上读 @property（mod.K.p）会把类对象当 self 传给
                 // getter，读实例字段时直接段错误（改动前实测 exit 139）。单文件
                 // 的类接收者分支对 property 名是编译期报错的，这里对齐。
@@ -634,6 +664,20 @@ VReg Lowerer::expr(Expr& e) {
                         pa_format("class '{}' has no attribute '{}'", ot->cls->name,
                                     a.attr));
                     return const_none();
+                }
+                // P4（dynattr）：静态查不到，但类（或 MRO）声明了 __getattr__ →
+                // 运行期按方法槽调用（CPython 语义）。不再降级成「动态 dict
+                // 读缺省 0」——那会把 __getattr__ 的返回值静默吞掉。
+                // 已知边界：类同时开了动态属性槽（needs_dict，setattr 过非字面量
+                // 名字）时，CPython 的实例字典优先于 __getattr__；静态分不清名字
+                // 在不在 dict，这里直接走 __getattr__（dict 命中的名字会拿到
+                // __getattr__ 的值）。当前套件/标准库没有这种混合形态的语料。
+                if (ot->cls->getattr_slot >= 0) {
+                    VReg obj = expr(*a.value);
+                    if (opt) obj = guard_not_none(obj, pa_format("attribute '{}'", a.attr));
+                    return dynattr_attr_call(obj, ot->cls, "__getattr__",
+                                             ot->cls->getattr_slot,
+                                             ot->cls->getattr_ret_float);
                 }
                 // 静态没有这个属性：查运行期动态属性表。
                 dict_audit::write("lower", mod_.source_path, ot->cls,

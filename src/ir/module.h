@@ -36,7 +36,9 @@ namespace pyadamas {
 // 全量重编（以前是 -DPYADAMAS_VERSION 进全部 TU 的编译命令）。
 extern const char* const kCompilerVersion;
 
-inline constexpr uint16_t kModuleFormatVersion = 20;  // A8-4：is_enum + enum_members（A8-3：class_attrs 段）
+// 21：类记录追加 __getattr__/__getattribute__ 的解析槽与 float 返回位
+//     （P4 dynattr：动态属性协议跨模块一致）。旧 .pya 判失效并重编。
+inline constexpr uint16_t kModuleFormatVersion = 21;  // 20=A8-4：is_enum + enum_members
 inline constexpr uint16_t kModuleAbiVersion = 2;  // 0.693：类元数据 8→10 字（rc 头压缩）
 
 std::expected<std::string, std::string> encode_module_interface(const ModuleInfo& info);

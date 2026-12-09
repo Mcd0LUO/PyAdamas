@@ -87,6 +87,13 @@ pyadamas::ModuleInfoPtr check_build_info(pyadamas::TypeChecker& tc,
             // 才存在」的类会误报 "'Namespace' object has no attribute 'input'"
             // （0.484 pya-lsp 缺口 2 的误杀，3 个 tests/run 用例回归）。
             flat->needs_dict = cls->needs_dict;
+            // P4（dynattr）：CPython 动态属性协议（解析槽 + float 返回位）。
+            // check 侧接口要和 build 侧同口径，否则 check --imports 与 build
+            // 对同一个类会看到不同的成员面。
+            flat->getattr_slot = cls->getattr_slot;
+            flat->getattribute_slot = cls->getattribute_slot;
+            flat->getattr_ret_float = cls->getattr_ret_float;
+            flat->getattribute_ret_float = cls->getattribute_ret_float;
             for (auto it = chain.rbegin(); it != chain.rend(); ++it)
                 for (auto& f : (*it)->fields) flat->fields.push_back(f);
             if (const auto* ma = cls->match_args_of()) flat->match_args = *ma;
