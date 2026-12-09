@@ -149,11 +149,11 @@ VReg Lowerer::load_global(int gi, TypePtr ty) {
 void Lowerer::release_slots() {
     // 出口释放可能发生在槽还没被标记 owned 之前（见 lower/impl_rc.h 的
     // EarlyReleaseSite）。这里只记账，补齐在函数体降级结束后做。
-    if (releasing_at_return_) {
+    if (rc_state_.releasing_at_return_) {
         EarlyReleaseSite site;
         site.blk = st_->blk;
         site.owned = st_->fn->slot_owned;
-        early_release_sites_.push_back(std::move(site));
+        rc_state_.early_release_sites_.push_back(std::move(site));
     }
     VReg zero = kNoReg;
     for (size_t s = 0; s < st_->fn->slot_ty.size(); ++s) {
@@ -185,9 +185,9 @@ void Lowerer::release_slots() {
     }}
 
 void Lowerer::fixup_early_releases() {
-    if (early_release_sites_.empty()) return;
+    if (rc_state_.early_release_sites_.empty()) return;
     IRFunction& fn = *st_->fn;
-    for (auto& site : early_release_sites_) {
+    for (auto& site : rc_state_.early_release_sites_) {
         if (site.blk < 0 || static_cast<size_t>(site.blk) >= fn.blocks.size()) continue;
         auto& insts = fn.blocks[static_cast<size_t>(site.blk)].insts;
         // 出口块一定以 Return 收尾：补的 dec 必须排在它前面。
@@ -231,7 +231,7 @@ void Lowerer::fixup_early_releases() {
         for (auto& x : extra) insts.push_back(std::move(x));
         insts.push_back(std::move(ret));
     }
-    early_release_sites_.clear();
+    rc_state_.early_release_sites_.clear();
 }
 
 void Lowerer::release_globals() {
@@ -268,9 +268,9 @@ void Lowerer::emit_return(VReg v, TypePtr vty, bool already_owned) {
     if (already_owned) {
         // 调用方已在清理之前接管了返回值，这里只做出口的槽/全局释放。
         if (st_->fn_mark != kNoReg && st_->rc_pushes > 0) rc_cleanup(st_->fn_mark);
-        releasing_at_return_ = true;
+        rc_state_.releasing_at_return_ = true;
         release_slots();
-        releasing_at_return_ = false;
+        rc_state_.releasing_at_return_ = false;
         if (st_->is_entry) {
             call_void(RtFn::VtShutdown, {});
             release_globals();
@@ -320,9 +320,9 @@ void Lowerer::emit_return(VReg v, TypePtr vty, bool already_owned) {
             call_void(RtFn::RcIncUnknown, {v});
     }
     if (st_->fn_mark != kNoReg && st_->rc_pushes > 0) rc_cleanup(st_->fn_mark);
-    releasing_at_return_ = true;
+    rc_state_.releasing_at_return_ = true;
     release_slots();
-    releasing_at_return_ = false;
+    rc_state_.releasing_at_return_ = false;
     if (st_->is_entry) {
         // vthread 先验：退出前 drain 剩余 vthread、打印未 join 异常、
         // 放弃永久阻塞者（docs/vthread-design.md §退出语义）。

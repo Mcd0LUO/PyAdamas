@@ -17,8 +17,8 @@ ModuleInfoPtr Lowerer::resolve_module_alias(const std::string& name) const {
         auto it = st_->modules.find(name);
         if (it != st_->modules.end()) return it->second;
     }
-    auto it = module_aliases_.find(name);
-    if (it != module_aliases_.end()) return it->second;
+    auto it = mod_state_.module_aliases_.find(name);
+    if (it != mod_state_.module_aliases_.end()) return it->second;
     // 真正的局部变量 / 推导式变量仍然遮蔽模块别名。
     if (st_ && st_->slots.count(name)) return nullptr;
     if (comp_slot(name) >= 0) return nullptr;
@@ -27,7 +27,7 @@ ModuleInfoPtr Lowerer::resolve_module_alias(const std::string& name) const {
 
 const ImportedClass* Lowerer::find_imported_class(const ClassInfo* cls) {
     if (!cls) return nullptr;
-    for (auto& [name, ic] : imported_classes_)
+    for (auto& [name, ic] : mod_state_.imported_classes_)
         if (ic.cls.get() == cls) return &ic;
     auto scan = [&](const ModuleInfoPtr& mod) -> const ImportedClass* {
         if (!mod) return nullptr;
@@ -39,7 +39,7 @@ const ImportedClass* Lowerer::find_imported_class(const ClassInfo* cls) {
         for (auto& [name, mod] : st_->modules)
             if (const ImportedClass* ic = scan(mod)) return ic;
     }
-    for (auto& [name, mod] : module_aliases_)
+    for (auto& [name, mod] : mod_state_.module_aliases_)
         if (const ImportedClass* ic = scan(mod)) return ic;
     return nullptr;
 }
@@ -63,8 +63,8 @@ void Lowerer::ensure_module_init(const ModuleInfoPtr& mod) {
 }
 
 int Lowerer::extern_global(const std::string& symbol, const std::string& debug_name, TypePtr ty) {
-    auto it = extern_globals_.find(symbol);
-    if (it != extern_globals_.end()) {
+    auto it = mod_state_.extern_globals_.find(symbol);
+    if (it != mod_state_.extern_globals_.end()) {
         auto& g = mod_.globals[it->second];
         if (ty && g.ty && g.ty->kind == TyKind::Unknown) g.ty = ty;
         return it->second;
@@ -76,7 +76,7 @@ int Lowerer::extern_global(const std::string& symbol, const std::string& debug_n
     g.external = true;
     int id = static_cast<int>(mod_.globals.size());
     mod_.globals.push_back(std::move(g));
-    extern_globals_[symbol] = id;
+    mod_state_.extern_globals_[symbol] = id;
     return id;
 }
 
@@ -382,7 +382,7 @@ void Lowerer::lower_import(Import& im) {
         // 原生 + stdlib 扩展源的模块也要跑扩展模块 init（原生模块自身没
         // 有运行期对象，但扩展全局需要初始化）。
         if (!mod->builtin || mod->source_init) ensure_module_init(mod);
-        if (st_->is_module_top) module_aliases_[bind] = mod;
+        if (st_->is_module_top) mod_state_.module_aliases_[bind] = mod;
         else st_->modules[bind] = mod;
     }
 }
@@ -421,7 +421,7 @@ void Lowerer::lower_import_from(ImportFrom& im) {
                     pa_format("cannot resolve CPython module '{}'", al.name));
                 continue;
             }
-            if (st_->is_module_top) module_aliases_[bind] = child;
+            if (st_->is_module_top) mod_state_.module_aliases_[bind] = child;
             else st_->modules[bind] = child;
         }
         return;
@@ -430,7 +430,7 @@ void Lowerer::lower_import_from(ImportFrom& im) {
         for (auto& [name, ty] : mod->globals) {
             if (name.empty() || name[0] == '_') continue;
             if (mod->builtin && (native_fn(mod->name, name) || module_ctor(mod->name, name))) {
-                native_aliases_[name] = NativeRef{mod->name, name};
+                mod_state_.native_aliases_[name] = NativeRef{mod->name, name};
                 continue;
             }
             VReg bv;
@@ -446,7 +446,7 @@ void Lowerer::lower_import_from(ImportFrom& im) {
             bind_name_value(name, v, ty);
         }
         for (auto& [name, ic] : mod->classes)
-            if (!name.empty() && name[0] != '_') imported_classes_[name] = ic;
+            if (!name.empty() && name[0] != '_') mod_state_.imported_classes_[name] = ic;
         return;
     }
     for (auto& al : im.names) {
@@ -466,7 +466,7 @@ void Lowerer::lower_import_from(ImportFrom& im) {
                 }
             }
             if (native_fn(mod->name, al.name) || module_ctor(mod->name, al.name)) {
-                native_aliases_[bind] = NativeRef{mod->name, al.name};
+                mod_state_.native_aliases_[bind] = NativeRef{mod->name, al.name};
                 continue;
             }
             VReg bv;
@@ -480,7 +480,7 @@ void Lowerer::lower_import_from(ImportFrom& im) {
             continue;
         }
         if (auto ci = mod->classes.find(al.name); ci != mod->classes.end()) {
-            imported_classes_[bind] = ci->second;
+            mod_state_.imported_classes_[bind] = ci->second;
             continue;
         }
         auto it = mod->globals.find(al.name);
@@ -490,7 +490,7 @@ void Lowerer::lower_import_from(ImportFrom& im) {
                 // 否则它的函数全局还是 0，后面 sub.f() 就是 call 0（SIGSEGV）。
                 // 父模块的 init 不保证会 import 子模块（__init__.py 可能什么都不写）。
                 if (!child->builtin || child->source_init) ensure_module_init(child);
-                if (st_->is_module_top) module_aliases_[bind] = child;
+                if (st_->is_module_top) mod_state_.module_aliases_[bind] = child;
                 else st_->modules[bind] = child;
                 continue;
             }

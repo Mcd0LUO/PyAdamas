@@ -476,8 +476,8 @@ void Lowerer::emit_dyn_assign_check(VReg v, TypePtr want) {
     // 通过后，元素被当类实例用仍会段错误）。其他堆元素列表做种类检查即可
     // （zipfile 之类的 cast/isinstance 动态写法不会被误伤）。
     if (et->kind == TyKind::Class && et->cls) {
-        auto it = class_ids_.find(et->cls);
-        if (it != class_ids_.end()) {
+        auto it = class_state_.class_ids_.find(et->cls);
+        if (it != class_state_.class_ids_.end()) {
             call_void(RtFn::DynCheck, {v, const_int(2), const_int(it->second)});
             return;
         }

@@ -177,8 +177,8 @@ VReg Lowerer::lower_builtin_reflect(const std::string& name, Call& c) {
                 return call_runtime(RtFn::IsException, t_bool(),
                                     {obj(), const_str(target->name)});
             }
-            auto cid = class_ids_.find(target);
-            if (cid == class_ids_.end()) {
+            auto cid = class_state_.class_ids_.find(target);
+            if (cid == class_state_.class_ids_.end()) {
                 std::string qual = target->origin_qualname;
                 if (qual.empty()) {
                     auto scan = [&](const std::unordered_map<std::string, ModuleInfoPtr>& mods) {
@@ -192,7 +192,7 @@ VReg Lowerer::lower_builtin_reflect(const std::string& name, Call& c) {
                         }
                     };
                     scan(st_->modules);
-                    if (qual.empty()) scan(module_aliases_);
+                    if (qual.empty()) scan(mod_state_.module_aliases_);
                 }
                 if (qual.empty()) {
                     err(c.args[1]->line, c.args[1]->col,
@@ -269,7 +269,7 @@ VReg Lowerer::lower_builtin_reflect(const std::string& name, Call& c) {
         if (arg->kind == ExprKind::Name) {
             auto& id = static_cast<Name*>(arg)->id;
             skip_eval = !is_bound_here(id) &&
-                        (classes_.count(id) || imported_classes_.count(id) ||
+                        (class_state_.classes_.count(id) || mod_state_.imported_classes_.count(id) ||
                          TcQuery::is_builtin_name(id));
         }
         // 异常值：type(e) 的类名是运行期的（except Exception 捕获到的可能
@@ -651,7 +651,7 @@ VReg Lowerer::lower_builtin_reflect(const std::string& name, Call& c) {
         if (c.args.empty()) {
             for (auto& [n, s] : st_->slots) names.push_back(n);
             if (st_->is_module_top)
-                for (auto& [n, gi] : global_ids_) names.push_back(n);
+                for (auto& [n, gi] : mod_state_.global_ids_) names.push_back(n);
         } else {
             TypePtr ot = tc_.type_of(c.args[0].get());
             if (ot && ot->kind == TyKind::Class && ot->cls) {

@@ -180,13 +180,13 @@ VReg Lowerer::lower_method_call(Attribute& at, Call& c) {
                 st_->slots.count(st_->class_self_name) ? st_->slots[st_->class_self_name] : -1;
             return slot >= 0 ? load_slot(slot, t_int()) : const_int(0);
         }
-        if (class_ids_.count(klass)) return local_class_object(klass->name);
-        for (auto& [alias, ic] : imported_classes_)
+        if (class_state_.class_ids_.count(klass)) return local_class_object(klass->name);
+        for (auto& [alias, ic] : mod_state_.imported_classes_)
             if (ic.cls.get() == klass) return imported_class_object(ic);
         for (auto& [alias, mod] : st_->modules)
             for (auto& ce : mod->classes)
                 if (ce.second.cls.get() == klass) return imported_class_object(ce.second);
-        for (auto& [alias, mod] : module_aliases_)
+        for (auto& [alias, mod] : mod_state_.module_aliases_)
             for (auto& ce : mod->classes)
                 if (ce.second.cls.get() == klass) return imported_class_object(ce.second);
         err(at.line, at.col,
@@ -215,9 +215,9 @@ VReg Lowerer::lower_method_call(Attribute& at, Call& c) {
         if (!st_->class_self_name.empty() && n->id == st_->class_self_name &&
             st_->class_self_ty) {
             class_recv = st_->class_self_ty;
-        } else if (!is_bound_here(n->id) && !imported_classes_.count(n->id)) {
-            auto cit = classes_.find(n->id);
-            if (cit != classes_.end() && cit->second && !cit->second->is_exception_class)
+        } else if (!is_bound_here(n->id) && !mod_state_.imported_classes_.count(n->id)) {
+            auto cit = class_state_.classes_.find(n->id);
+            if (cit != class_state_.classes_.end() && cit->second && !cit->second->is_exception_class)
                 class_recv = cit->second.get();
         }
     } else if (at.value && at.value->kind == ExprKind::Attribute) {
@@ -273,8 +273,8 @@ VReg Lowerer::lower_method_call(Attribute& at, Call& c) {
             if (m->kind == MethodKind::Normal) {
                 // C.m(obj, ...)：self 由调用方显式传入，直调最终实现。
                 if (!m->sig) return const_none();
-                auto ncid = class_ids_.find(cls);
-                if (ncid == class_ids_.end()) {
+                auto ncid = class_state_.class_ids_.find(cls);
+                if (ncid == class_state_.class_ids_.end()) {
                     err(c.line, c.col,
                         pa_format("method '{}.{}' is not available here", cls->name,
                                     at.attr));
@@ -341,8 +341,8 @@ VReg Lowerer::lower_method_call(Attribute& at, Call& c) {
             if (!m->call_sig) return const_none();
             // 用接收者类的 vtable：类方法在子类里会重新编一份，槽位指向
             // 子类特化的实现；静态方法继承时也应当按 MRO 解析到最终覆盖。
-            auto cid = class_ids_.find(cls);
-            if (cid == class_ids_.end()) {
+            auto cid = class_state_.class_ids_.find(cls);
+            if (cid == class_state_.class_ids_.end()) {
                 err(c.line, c.col,
                     pa_format("static method '{}.{}' is not available here", cls->name,
                                 at.attr));
@@ -370,8 +370,8 @@ VReg Lowerer::lower_method_call(Attribute& at, Call& c) {
     }
     // from m import C 后 C.method(...)：导入类的类接收者。
     if (auto* n = dynamic_cast<Name*>(at.value.get())) {
-        auto iit = imported_classes_.find(n->id);
-        if (iit != imported_classes_.end()) {
+        auto iit = mod_state_.imported_classes_.find(n->id);
+        if (iit != mod_state_.imported_classes_.end()) {
             const ImportedClass& ic = iit->second;
             const MethodInfo* m = ic.cls->method(at.attr);
             if (!m) {
@@ -492,9 +492,9 @@ VReg Lowerer::lower_method_call(Attribute& at, Call& c) {
         // 具体实现，直接调用，省掉两次查表和间接跳转，也让内联器能接上。
         if ((m->kind == MethodKind::Normal || m->kind == MethodKind::Static ||
              m->kind == MethodKind::ClassMethod) &&
-            sealed_classes_.count(recv_ty->cls)) {
-            auto cid = class_ids_.find(recv_ty->cls);
-            if (cid != class_ids_.end() && m->slot >= 0) {
+            class_state_.sealed_classes_.count(recv_ty->cls)) {
+            auto cid = class_state_.class_ids_.find(recv_ty->cls);
+            if (cid != class_state_.class_ids_.end() && m->slot >= 0) {
                 const auto& vt = mod_.classes[static_cast<size_t>(cid->second)].vtable;
                 if (m->slot < static_cast<int>(vt.size())) {
                     int fidx = vt[static_cast<size_t>(m->slot)];

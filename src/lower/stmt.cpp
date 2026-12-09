@@ -25,14 +25,14 @@ void Lowerer::stmt(Stmt& s) {
     auto mark_comp = [&](Expr* v) {
         if (v && (v->kind == ExprKind::ListComp || v->kind == ExprKind::SetComp ||
                   v->kind == ExprKind::DictComp || v->kind == ExprKind::GeneratorExp))
-            comp_ctx_node_ = v;
+            gen_state_.comp_ctx_node_ = v;
     };
     switch (s.kind) {
         case StmtKind::Expr: {
             auto& es = static_cast<ExprStmt&>(s);
             mark_comp(es.value.get());
             expr(*es.value);
-            comp_ctx_node_ = nullptr;
+            gen_state_.comp_ctx_node_ = nullptr;
             break;
         }
         case StmtKind::Assign: {
@@ -83,7 +83,7 @@ void Lowerer::stmt(Stmt& s) {
             }
             VReg v = expr(*a.value);
             want_f64_ret_ = false;
-            comp_ctx_node_ = nullptr;
+            gen_state_.comp_ctx_node_ = nullptr;
             TypePtr vt = tc_.type_of(a.value.get());
             if (f64_hint && vreg_ty(v) && vreg_ty(v)->kind == TyKind::Float) vt = vreg_ty(v);
             for (auto& t : a.targets) assign_to(*t, v, vt);
@@ -143,8 +143,8 @@ void Lowerer::stmt(Stmt& s) {
                 auto& call = static_cast<Call&>(*a.value);
                 bool is_queue = false;
                 if (call.func->kind == ExprKind::Name) {
-                    auto it = native_aliases_.find(static_cast<Name&>(*call.func).id);
-                    is_queue = it != native_aliases_.end() &&
+                    auto it = mod_state_.native_aliases_.find(static_cast<Name&>(*call.func).id);
+                    is_queue = it != mod_state_.native_aliases_.end() &&
                                it->second.module == "asyncio" &&
                                it->second.member == "Queue";
                 } else if (call.func->kind == ExprKind::Attribute) {
@@ -171,7 +171,7 @@ void Lowerer::stmt(Stmt& s) {
                 v = expr(*a.value);
             pending_queue_ty_ = nullptr;
             pending_ctor_ty_ = nullptr;
-            comp_ctx_node_ = nullptr;
+            gen_state_.comp_ctx_node_ = nullptr;
             // RHS 静态类型是 unknown 时按**源类型**走转换：标注 float 的
             // 目标要把 unknown 域里的 CPYFLOAT 盒解出来（unknown → float 的
             // 约定就是盒，见 convert_to / 247_unknown_float_tag）。把标注类型
@@ -188,7 +188,7 @@ void Lowerer::stmt(Stmt& s) {
             if (st_->is_generator) {
                 mark_comp(r.value.get());
                 VReg v = r.value ? expr(*r.value) : kNoReg;
-                comp_ctx_node_ = nullptr;
+                gen_state_.comp_ctx_node_ = nullptr;
                 if (st_->is_coroutine && !st_->is_async_generator) {
                     // 协程的返回值要送到 await 处（或 asyncio.run）。
                     if (v != kNoReg && st_->async_result)

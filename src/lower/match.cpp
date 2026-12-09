@@ -482,8 +482,8 @@ void Lowerer::lower_pattern(Pattern& p, VReg value, TypePtr ty, int fail, bool i
                 auto mit = st_->modules.find(mod_name);
                 if (mit != st_->modules.end()) mod = mit->second;
                 else {
-                    auto ait = module_aliases_.find(mod_name);
-                    if (ait != module_aliases_.end()) mod = ait->second;
+                    auto ait = mod_state_.module_aliases_.find(mod_name);
+                    if (ait != mod_state_.module_aliases_.end()) mod = ait->second;
                 }
                 ClassInfoPtr pc;
                 if (mod) {
@@ -527,8 +527,8 @@ void Lowerer::lower_pattern(Pattern& p, VReg value, TypePtr ty, int fail, bool i
                     pa_format("class pattern '{}' could not be resolved", p.cls));
                 return;
             }
-            auto cit = classes_.find(p.cls);
-            if (cit != classes_.end() && cit->second) {
+            auto cit = class_state_.classes_.find(p.cls);
+            if (cit != class_state_.classes_.end() && cit->second) {
                 const ClassInfoPtr& pc = cit->second;
                 if (pc->is_exception_class) {
                     if (!p.positional.empty() || !p.attrs.empty()) {
@@ -540,8 +540,8 @@ void Lowerer::lower_pattern(Pattern& p, VReg value, TypePtr ty, int fail, bool i
                                       {value, const_str(pc->name)}));
                     return;
                 }
-                auto cid = class_ids_.find(pc.get());
-                if (cid == class_ids_.end()) {
+                auto cid = class_state_.class_ids_.find(pc.get());
+                if (cid == class_state_.class_ids_.end()) {
                     err(p.line, p.col,
                         pa_format("class '{}' is not available for pattern matching",
                                     pc->name));

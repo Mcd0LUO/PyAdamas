@@ -11,7 +11,7 @@
 namespace pyadamas {
 
 int Lowerer::class_attr_global(const ClassInfo* owner, const std::string& name, TypePtr ty) {
-    auto& m = class_attr_globals_[owner];
+    auto& m = class_state_.class_attr_globals_[owner];
     auto it = m.find(name);
     if (it != m.end()) {
         // 先用到后定义（方法体里读类属性）：把后来才知道的类型补上
@@ -119,7 +119,7 @@ void Lowerer::class_attr_store(const ClassInfo* recv, const ClassAttrInfo* ca, V
 // 派发。没有任何子类覆盖这个属性时退化成一次直接读，不产生额外开销。
 VReg Lowerer::class_attr_load_dyn(VReg obj, const ClassInfo* stat, const ClassAttrInfo* ca) {
     std::vector<std::pair<const ClassInfo*, const ClassAttrInfo*>> overrides;
-    for (auto& [name, ptr] : classes_) {
+    for (auto& [name, ptr] : class_state_.classes_) {
         const ClassInfo* k = ptr.get();
         if (!k || k == stat) continue;
         bool derived = false;
@@ -133,7 +133,7 @@ VReg Lowerer::class_attr_load_dyn(VReg obj, const ClassInfo* stat, const ClassAt
         // 原来这里跳过「自己没覆盖」的类，运行期命中的是 C 时就会退回 A 的旧值。
         overrides.push_back({k, kca});
     }
-    // classes_ 是 unordered_map：不排序的话，类属性动态派发的 if-链顺序随哈希桶变化，
+    // class_state_.classes_ 是 unordered_map：不排序的话，类属性动态派发的 if-链顺序随哈希桶变化，
     // 生成的代码会因此漂移（difftest 曾在跨 TU 时抓到过同类问题）。
     std::sort(overrides.begin(), overrides.end(),
               [](const auto& a, const auto& b) { return a.first->name < b.first->name; });
@@ -143,8 +143,8 @@ VReg Lowerer::class_attr_load_dyn(VReg obj, const ClassInfo* stat, const ClassAt
     int end = new_block("cattr.dyn.end");
     VReg cid = call_runtime(RtFn::ObjClassId, t_int(), {obj});
     for (auto& [k, kca] : overrides) {
-        auto idit = class_ids_.find(k);
-        if (idit == class_ids_.end()) continue;
+        auto idit = class_state_.class_ids_.find(k);
+        if (idit == class_state_.class_ids_.end()) continue;
         int hit = new_block("cattr.dyn.hit");
         int next = new_block("cattr.dyn.next");
 
@@ -189,7 +189,7 @@ bool Lowerer::is_class_receiver(const Attribute& a) {
     if (!n) return false;
     if (!st_->class_self_name.empty() && n->id == st_->class_self_name) return true;
     if (is_bound_here(n->id)) return false;
-    return classes_.count(n->id) > 0;
+    return class_state_.classes_.count(n->id) > 0;
 }
 
 // 类接收者对应的类。@classmethod 的 cls 要用本帧静态绑定的那个类，
@@ -199,19 +199,19 @@ const ClassInfo* Lowerer::class_receiver_cls(const Attribute& a, TypePtr ot) {
         if (!st_->class_self_name.empty() && n->id == st_->class_self_name)
             return st_->class_self_ty;
         if (!is_bound_here(n->id)) {
-            auto it = classes_.find(n->id);
-            if (it != classes_.end() && it->second) return it->second.get();
+            auto it = class_state_.classes_.find(n->id);
+            if (it != class_state_.classes_.end() && it->second) return it->second.get();
         }
     }
     return (ot && ot->kind == TyKind::Class) ? ot->cls : nullptr;
 }
 
 void Lowerer::lower_classdef(ClassDef& c) {
-    auto it = classes_.find(c.name);
-    if (it == classes_.end()) return;
+    auto it = class_state_.classes_.find(c.name);
+    if (it == class_state_.classes_.end()) return;
     const ClassInfoPtr& ci = it->second;
-    auto cid_it = class_ids_.find(ci.get());
-    if (cid_it == class_ids_.end()) {
+    auto cid_it = class_state_.class_ids_.find(ci.get());
+    if (cid_it == class_state_.class_ids_.end()) {
         unsupported(c, "'class' inside a function");
         return;
     }
@@ -261,7 +261,7 @@ void Lowerer::lower_classdef(ClassDef& c) {
     for (size_t mi = 1; mi < ci->mro.size(); ++mi) {
         const ClassInfo* k = ci->mro[mi];
         if (!k) continue;
-        auto kit = class_ids_.find(k);
+        auto kit = class_state_.class_ids_.find(k);
         for (const MethodInfo& km : k->methods) {
             if (km.slot < 0) continue;
             std::string key = method_slot_key(km.name, km.kind);
@@ -269,7 +269,7 @@ void Lowerer::lower_classdef(ClassDef& c) {
             add_slot(p, km.slot, key);
             for (int a : km.aliases) add_slot(p, a, key);
             if (p.has_winner) continue;
-            if (kit != class_ids_.end()) {
+            if (kit != class_state_.class_ids_.end()) {
                 const auto& kv = mod_.classes[kit->second].vtable;
                 const auto& ke = mod_.classes[kit->second].vtable_ext;
                 if (km.slot < static_cast<int>(kv.size()) && kv[km.slot] >= 0) {
@@ -504,8 +504,8 @@ void Lowerer::lower_classdef(ClassDef& c) {
             if (!m || !ca) continue;
             TypePtr fty = new_ty(TyKind::Func);
             fty->fn = m->sig;
-            auto cmit = closure_meta_.find(&f);
-            const ClosureMeta* meta = cmit == closure_meta_.end() ? nullptr : &cmit->second;
+            auto cmit = mod_state_.closure_meta_.find(&f);
+            const ClosureMeta* meta = cmit == mod_state_.closure_meta_.end() ? nullptr : &cmit->second;
             VReg cur;
             if (!meta || meta->env.empty()) {
                 Inst fa;

@@ -71,7 +71,7 @@ VReg Lowerer::lower_yield(Expr& y) {
 // close 通过重放 finally 体来清理；体里还有挂起点时 CPython 会报
 // RuntimeError: generator ignored GeneratorExit，而不是真的再挂起一次。
 bool Lowerer::reject_suspend_in_close() {
-    if (close_replay_depth_ <= 0) return false;
+    if (gen_state_.close_replay_depth_ <= 0) return false;
     const char* what = st_->is_async_generator ? "async generator ignored GeneratorExit"
                        : st_->is_coroutine     ? "coroutine ignored GeneratorExit"
                                                : "generator ignored GeneratorExit";

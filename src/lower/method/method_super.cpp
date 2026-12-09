@@ -8,8 +8,8 @@
 namespace pyadamas {
 
 VReg Lowerer::lower_super_call(Attribute& at, Call& c) {
-    auto fit = fn_owner_class_.find(st_->fn);
-    const ClassInfo* owner = fit == fn_owner_class_.end() ? nullptr : fit->second;
+    auto fit = class_state_.fn_owner_class_.find(st_->fn);
+    const ClassInfo* owner = fit == class_state_.fn_owner_class_.end() ? nullptr : fit->second;
     if (!owner) {
         err(c.line, c.col, "super() is only supported directly inside a method body");
         return const_none();
@@ -78,8 +78,8 @@ VReg Lowerer::lower_super_call(Attribute& at, Call& c) {
         err(c.line, c.col, pa_format("super().{} has no known signature", at.attr));
         return const_none();
     }
-    auto cid = class_ids_.find(owner);
-    if (cid == class_ids_.end()) {
+    auto cid = class_state_.class_ids_.find(owner);
+    if (cid == class_state_.class_ids_.end()) {
         err(c.line, c.col, "super() is not available for this class");
         return const_none();
     }
@@ -92,8 +92,8 @@ VReg Lowerer::lower_super_call(Attribute& at, Call& c) {
     // 不能走「先挪 self 再 SuperVCall」：运行期分派用 self 指针查对象所属类。
     if (declaring && declaring != owner) {
         int block = mi_block_offset(owner, declaring);
-        auto dcid = class_ids_.find(declaring);
-        if (block > 0 && dcid != class_ids_.end() && m->slot >= 0 &&
+        auto dcid = class_state_.class_ids_.find(declaring);
+        if (block > 0 && dcid != class_state_.class_ids_.end() && m->slot >= 0 &&
             m->slot < static_cast<int>(mod_.classes[static_cast<size_t>(dcid->second)].vtable.size())) {
             int tfidx = mod_.classes[static_cast<size_t>(dcid->second)].vtable[static_cast<size_t>(m->slot)];
             if (tfidx >= 0 && tfidx < static_cast<int>(mod_.funcs.size()) &&

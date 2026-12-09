@@ -308,12 +308,8 @@
     // 槽属性给这些出口补齐缺失的释放。只补「最终 owned、但该出口发射时还
     // 没 owned」的 unknown 槽；borrow 槽与始终借用的 unknown 槽一律不动，
     // 所以不会多减。
-    struct EarlyReleaseSite {
-        int blk = -1;
-        std::vector<bool> owned;  // 该出口发射那一刻的 slot_owned 快照
-    };
-    std::vector<EarlyReleaseSite> early_release_sites_;
-    bool releasing_at_return_ = false;
+    // 记录站点（EarlyReleaseSite）与查询状态在 RcState（lower/lower_state.h），
+    // 访问点写作 rc_state_.early_release_sites_ / rc_state_.releasing_at_return_。
     void fixup_early_releases();
 
 

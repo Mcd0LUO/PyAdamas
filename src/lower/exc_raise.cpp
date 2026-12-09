@@ -119,13 +119,13 @@ void Lowerer::lower_raise(Raise& r) {
             return;
         }
         if (icls && icls->is_exception_class && icls->is_rich_exception &&
-            classes_.count(icls->name)) {
+            class_state_.classes_.count(icls->name)) {
             // 富异常类值裸 raise：零参构造实例后抛实例。
             Call ctor;
             ctor.line = r.line;
             ctor.col = r.col;
             ctor.func = std::make_unique<Name>(icls->name);
-            VReg inst = lower_construct(ctor, classes_[icls->name]);
+            VReg inst = lower_construct(ctor, class_state_.classes_[icls->name]);
             call_void(RtFn::RaiseInstance, {inst, const_str(icls->name)});
             return;
         }
