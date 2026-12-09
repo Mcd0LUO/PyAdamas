@@ -119,6 +119,7 @@ void AsmGen::assign_vreg_slots() {
         use_count_.assign(nv, 0);
         cross_block_.assign(nv, false);
         def_block_.assign(nv, -1);
+        vreg_const_str_.assign(nv, -1);
         if (nv == 0) return;
         const int nb = static_cast<int>(f_->blocks.size());
         if (nb == 0) return;
@@ -161,6 +162,7 @@ void AsmGen::assign_vreg_slots() {
                     def_block_[in.dst] = b;
                     ++def_count[in.dst];
                     bdef.set(in.dst);
+                    if (in.op == IrOp::ConstStr) vreg_const_str_[in.dst] = in.idx;
                 }
                 ++pos;
             }

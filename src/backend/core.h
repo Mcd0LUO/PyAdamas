@@ -398,6 +398,10 @@ private:
     // 单次使用的整数 Bin 结果被紧邻的调用实参 / return 消费：留在 %rax，
     // 跳过「临时槽 store + load」的往返（fib 这类递归每个调用省 2 条）。
     bool can_fuse_bin_value_use(const Inst& in, const Inst& nx) const;
+    // R15：str(int) 转换结果只被紧邻的 CallRt 实参消费时留在 %rax，省掉
+    // 「结果 store 到临时槽 → 调用的实参装载 load 回来」两条。值的存活窗口
+    // 只有相邻两条指令；结果串是 rc=1 的新对象，只作实参传递，无根扫描需求。
+    bool can_fuse_str_convert_arg(const Inst& in, const Inst& nx) const;
     // 直接调用（CallDirect）返回的单字整数只被后面的整数 Bin 用一次：结果
     // 留在 %rax 直接参与运算，跳过「返回值落临时槽 + Bin 再 load 回来」。
     // 中间允许夹至多 kCallFuseSkip 条整数常量定义（ConstInt 只写自己的槽
@@ -451,6 +455,20 @@ private:
 
     // 浮点比较 + 分支：ucomisd 直接吃标志位，NaN 走 jp 排除。
     void gen_cmp_branch_fp(const Inst& in, const Inst& br);
+
+    // ── PYADAMAS_CMP_STRCONST（R15，默认开）：字符串与编译期字面量比较 ──
+    //
+    // 一侧是编译期 str 字面量（<=8 字节）时，长度与 UTF-8 字节都已知：长度
+    // 检查和逐字节比较直接吃立即数，省掉常量侧两条 len 检查、data 指针装载
+    // 与常量寄存器搬运；非等值形态落回 pa_str_eq。字节串相等 ⟺ 字符串相等
+    // （UTF-8 单射），所以非 ASCII 字面量同样成立。
+    // cmp_strconst_operand 返回字面量并给出「另一侧/字面量侧」vreg；
+    // gen_cmp_strconst_branch 是 Cmp+Branch 融合形态（can_fuse_branch 放行）。
+    const IRStringLit* cmp_strconst_operand(const Inst& in, VReg* xv, VReg* cv) const;
+    void gen_cmp_strconst_branch(const Inst& in, const Inst& br);
+    // str(int) 个位数内联快路径的开关（默认开；=0 逐字节回退到运行时调用）。
+    // 同时门控「整数 Bin 结果直接喂 str(int)」的 %rax 融合。
+    static bool str_int_inline_on();
 
         void gen_block(const Block& b);
     bool try_forward_global_across_rc(const Block& b, size_t at, size_t& load_pos,
