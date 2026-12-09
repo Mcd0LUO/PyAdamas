@@ -505,6 +505,23 @@ static __attribute__((noinline)) PyAdamasStr* str_concat_fused(PyAdamasStr* s,
    是纯浪费，所以默认走原来的两段 memcpy、chash 留 0 懒算。 */
 PyAdamasStr* pa_str_concat(PyAdamasStr* a, PyAdamasStr* b) {
     const int64_t n = a->len + b->len;
+    /* 0.953（R10）：短结果（落 SSO 区）的拼接走「一次分配 + 就地字节拷贝」。
+       原路径对 <=7 字节的结果也要两次 memcpy 调用（PLT）+ str_seal_n 调用，
+       wordfreq 实测每次拼接在 memcpy 上就花 38 Ir；字节数恒 <=7，直接逐字节
+       拷贝（源串只保证 len 字节可读，不能整字读；SSO 目标串的 data 指向
+       自身 hash 字段的 8 字节，写满安全）。pub 直接相加与 seal_n 等价。 */
+    if (__builtin_expect(n <= PYADAMAS_STR_INLINE_MAX, 0)) {
+        PyAdamasStr* ss = str_alloc_raw(n);
+        char* sp = (char*)ss->data;
+        const char* ad = a->data;
+        const char* bd = b->data;
+        int64_t k = 0;
+        while (k < a->len) { sp[k] = ad[k]; ++k; }
+        while (k < n) { sp[k] = bd[k - a->len]; ++k; }
+        sp[n] = '\0';
+        ss->pub = a->pub + b->pub;
+        return ss;
+    }
     PyAdamasStr* s = str_alloc_raw(n);
     if (__builtin_expect(pa_env_str_fused && n <= 8 && n > 0, 0))
         return str_concat_fused(s, a, b);

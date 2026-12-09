@@ -700,10 +700,34 @@ int strdict_key_eq(PyAdamasStr* a, PyAdamasStr* b) {
     if (n != b->len) return 0;
     const unsigned char* x = (const unsigned char*)a->data;
     const unsigned char* y = (const unsigned char*)b->data;
+    /* 0.953（R10）：len<=7 的短键按 4 字节（2/1 字节）块比较，替代逐字节
+       循环。wordfreq 的 str 键平均 3.9 字节，逐字节路径每字节 6 Ir（movzbl/
+       cmp/jne/add/cmp/jne）；这里只读 [0,len) 范围内的字节 —— 前缀 4 字节
+       + 末尾 4 字节（两者在 len=4..7 时重叠覆盖全部字节），SSO 字符区与
+       字面量字符区都保证 len 字节可读，不会越界。n<4 用 1/2 字节精确读。 */
     if (n <= 7) {
-        for (int64_t i = 0; i < n; ++i)
-            if (x[i] != y[i]) return 0;
-        return 1;
+        if (n >= 4) {
+            uint32_t u, v;
+            memcpy(&u, x, 4);
+            memcpy(&v, y, 4);
+            if (u != v) return 0;
+            memcpy(&u, x + n - 4, 4);
+            memcpy(&v, y + n - 4, 4);
+            return u == v;
+        }
+        if (n == 0) return 1;
+        if (n == 1) return x[0] == y[0];
+        if (n == 2) {
+            uint16_t u, v;
+            memcpy(&u, x, 2);
+            memcpy(&v, y, 2);
+            return u == v;
+        }
+        /* n == 3：2 字节前缀 + 尾字节。 */
+        uint16_t u, v;
+        memcpy(&u, x, 2);
+        memcpy(&v, y, 2);
+        return u == v && x[2] == y[2];
     }
     if (n == 8) {
         uint64_t u = 0, v = 0;

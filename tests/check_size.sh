@@ -173,6 +173,7 @@ check_heavy src/typecheck/types.h 'algorithm|ranges'
 check_heavy src/lower/impl.h 'algorithm|cstdlib|limits|set'  # R9：正文无算法符号使用，57 个 lower TU 的 <algorithm> 唯一提供者（§14）
 check_heavy src/common/ast.h 'variant'
 check_heavy src/cimport/pydecl.h 'cmath|cstdio|cstdlib'
+check_heavy src/ir/module.h 'expected|functional'  # R10：编解码拆到 ir/module_io.h（扇入 134）
 
 # 结构预算（P1）：头文件传递扇入 + 类方法/字段数。预算只降不升，口径与当前值
 # 写在 tools/check_structure.py 文件头；超限会打印 当前值/预算 并 exit 1。

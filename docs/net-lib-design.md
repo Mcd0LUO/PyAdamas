@@ -182,3 +182,52 @@ stream 4KB：6 → 2 次/条消息。M=8 侧的耗时仍由既有 M>1 调度路�
 mn_* 共 21 例全 OK。改 runtime 的 ASan 用例（lead 侧跑）：`net_vthread`、`net_udp_vthread`、
 `net_poll_stress`、`net_udp_edge`、`net_wait`、`mn_container_workers`（recv 零拷贝 +
 非阻塞记账 + 挂起前释放路径）。
+
+## 附录：M>1 并行网络 IO 的 fd 等待集与 run queue（0.952 后，netio2 轮）
+
+0.952 的网络快速路径只在 M=1 口径验收过；M>1 的 pp/stream/fan-in/UDP 会偶发
+挂死或段错误（R9 的 per-M cond 原型 1/5 段错误即此）。本轮定位到两个独立问题：
+
+1. **fd 等待集是全局单例，却被多个 M 并发读写（根因，已修）**。
+   `vt_poll_fds/vt_poll_vts/vt_poll_n` 原来只在 M0 的调度器里 poll，但 M>1 时
+   任意 worker M 上的 vthread 在 `pa_vt_wait_fd(_nowait)` 里直接 `vt_poll_add/remove`
+   这些全局数组（无锁）：`vt_poll_n++` 丢更新、`poll()` 期间数组被改写，
+   结果是被等待的 fd 从集合里「消失」（挂死）或条目错位（唤醒错误的 vthread →
+   双重 resume/踩栈 → 段错误）。实测 master：M=8 pp 8 对 6/6 次挂死；fan-in M=3 8/8 超时。
+   **修法**：等待集按 M 私有（`PaVtM.poll_fds/poll_vts/poll_n`），每个 M 只登记、
+   只 poll 自己 vthread 的 fd，跨 M 零共享。
+2. **run queue 唤醒是全局 broadcast（惊群，已修）**。所有 M 共享一把 `vt_q_lock`
+   和一个 `vt_q_cond`，每次 `rq_push` 都 broadcast 唤醒全部空闲 M，只有一个 M
+   有活干。**修法**：per-M `q_lock/q_cond`，入队只 signal home M；join/静默握手
+   等全局路径仍用 `vt_q_lock`，退出时逐 M broadcast。
+
+**实测**（`tools/netbench/bench_netio.py` + `tools/netbench/ab.py` 口径；本机 48 核
+容器、负载 ~8、`taskset -c 40-47`；M=8、每个场景 5 次中位，单位 ms）：
+
+| 场景 | master（成功次数） | 本轮 | 加速 |
+|---|---|---|---|
+| pp 1 对 3000 轮 | 114.5（1/6 成功） | 60.3 | 1.90× |
+| pp 8 对 800 轮 | 全部挂死（0/6） | 21.2 | — |
+| pp 32 对 300 轮 | —（0/5 挂死） | 46.2 | — |
+| stream 4KB 4000 条 | 27.6 | 18.1 | 1.52× |
+| stream 64B 8000 条 | 20.4 | 21.5 | ≈1.0× |
+| UDP 1 对 3000 轮 | 121.6（2/6 成功） | 87.0 | 1.40× |
+| UDP 8 对 800 轮 | 跑不完（挂死） | 28.2 | — |
+| fan-in 16×100 轮 | 38.0（1/6 成功） | 9.3 | 4.1× |
+
+per-M 条件变量相对「只修等待集」的额外收益（同口径 5 次中位）：pp 1 对 1.60×、
+pp 8 对 1.43×、fan-in 1.80×、UDP 1 对 1.46×、UDP 8 对 1.16×、stream 4KB 1.06×、
+stream 64B 0.97×。M=1 路径与 master 在噪声内（中位比 0.99–1.11，负载 ~8）。
+
+**稳定性**：pp8/stream4k/udp8/fanin/pp32 五个场景 `PYADAMAS_NET_FASTIO=1/0` 各 50 轮、
+M=8，共 494/500 通过（6 次失败全部是下面「残余风险」里既有的 refcount 竞态；
+pp8/stream4k/udp8/fanin 四场景 398/400）；新回归用例 `tests/run/net_mn_pp.py`
+（8 对 ping-pong）M=1/3/8 逐字节一致。
+
+**残余风险（未修，非本轮引入）**：no-GIL M>1 下 `go`/`join` 高频 churn 仍偶发
+`refcount decrement on a freed object`（VT 句柄重复 dec）——pp32 压测 ~1/50、
+把等待集修复单独拿出来（保留 master 全局条件变量）同样出现（7/500），
+`PYADAMAS_VT_NO_GIL=0`（GIL 模式）下 0/60。属调度的 VT 生命周期既有竞态
+（设计文档 0.902/0.903 记录的 churn 期残留），不是本轮两个改动引入；
+`PYADAMAS_NET_FASTIO=0` 同样可复现，与零拷贝收包无关。
+

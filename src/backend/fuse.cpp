@@ -306,12 +306,17 @@ bool AsmGen::can_fuse_bin_cmp_branch(const Inst& in, const Inst& nx,
 
 // 开关：默认开；PYADAMAS_FWD_TEMP=0 显式关闭（产物逐字节回到旧行为）。
 // 函数内 static：每个进程读一次环境变量，热路径零开销。
-// load.global 直用（FWD_TEMP 规则 2）：默认关（opt-in，=1 开）。实测 fib 上
-// 有 +6.06% Ir 回归（+1 Ir/调用，机制未定位），先隔离为 opt-in。
+//
+// load.global 直用（FWD_TEMP 规则 2）：R10 起**默认开**（=0 逐字节回退）。
+// 历史负结论「fib +6.06% Ir」已定位为无关的代码布局假象：函数入口标签
+// .LfN 排在 .p2align 5 之前，直接调用先执行对齐填充 nop；该融合让 __pa_main
+// 的代码缩短，填充 nop 被拆成两条，fib 每次自调用多付 1 条 nop。R10 修好
+// 标签位置（PYADAMAS_FN_ALIGN）后复测：fib 由 +6.04% 变为 ±0.00%，其余
+// 11 基准 Ir 不变或下降（sieve −7.65%）。
 bool AsmGen::fwd_global_on() {
     static const bool on = [] {
         const char* v = std::getenv("PYADAMAS_FWD_GLOBAL");
-        return v != nullptr && v[0] == '1' && v[1] == '\0';
+        return !(v != nullptr && v[0] == '0' && v[1] == '\0');
     }();
     return on;
 }

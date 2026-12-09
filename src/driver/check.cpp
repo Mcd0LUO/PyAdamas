@@ -19,6 +19,7 @@
 #include "syntax/desugar.h"
 #include "syntax/lexer.h"
 #include "ir/module.h"
+#include "ir/module_io.h"  // encode/decode_module_interface（R10 头拆分）
 #include "syntax/parser.h"
 #include "typecheck/typecheck.h"
 #include "typecheck/contract.h"

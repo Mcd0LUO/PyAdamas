@@ -15,12 +15,29 @@
 //   * CallRt(sqrt) 的负数守卫在 hi_only 下跳 tf_redo（回退标量尾），不跳 tail：
 //     此时 JREG 已被减 1，回退前要先恢复。
 #include <charconv>
+#include <climits>
+#include <cstdlib>
+#include <cstring>
 
 #include "backend/vect_planner.h"
 
 #include "backend/impl.h"   // AsmGen 完整定义
 
 namespace pyadamas {
+
+namespace {
+// PYADAMAS_VECT_IMMSTORE（默认开；=0 逐字节回退）：向量循环里「跨步/散射写
+// 常量整数」的 lane 写出用 `movq $imm, m64` 一条指令，替代「广播值 movsd +
+// movhlps 抽高 lane + movsd」三条。判据只有「写出值是编译期整型常量且能放进
+// imm32」+ 该形状本来就逐 lane 标量 store，与循环形状/基准无关。
+bool vect_immstore_on() {
+    static const bool on = [] {
+        const char* e = std::getenv("PYADAMAS_VECT_IMMSTORE");
+        return !(e != nullptr && std::strcmp(e, "0") == 0);
+    }();
+    return on;
+}
+}  // namespace
 
 bool VectPlanner::Loop::emit_body(bool hi_only) {
     for (size_t i = 0; i < BI.size(); ++i) {
@@ -204,11 +221,27 @@ bool VectPlanner::Loop::emit_body(bool hi_only) {
                 MReg rc = xmm_of(in.c);
                 if (rc == kMRegNone) return false;
                 MReg bs = bases[static_cast<size_t>(a.bidx)].reg;
+                // 常量整数散射写（通用）：写出值若是编译期整型常量且能放进
+                // imm32，x86-64 的 `movq $imm, m64` 一条指令就能逐 lane 写内存，
+                // 不必「广播值 → movsd + movhlps 抽高 lane → 再 movsd」。
+                // 只影响每 lane 一条标量 store 的形状（跨步/散射），连续形状
+                // 仍是单条 movupd，不在此列。判据只看 IR 常量，无形状特判。
+                const Inst* cdef = gen_.simd_def(in.c);
+                const bool imm_store = vect_immstore_on() && cdef != nullptr &&
+                                       cdef->op == IrOp::ConstInt &&
+                                       cdef->imm >= INT32_MIN && cdef->imm <= INT32_MAX;
                 if (has_stride && a.coef == 1) {
                     // 不变量步长散射写：lane0 → base + q*8 + off*8；
                     // lane1 → base + (q+p)*8 + off*8（高 lane 抽出后 movsd）。
                     // hi-only 尾处理不支持步长形状（入口判定已排除）。
                     if (hi_only) return false;
+                    if (imm_store) {
+                        gen_.emit2(MOp::kMovq, AsmGen::op_imm(cdef->imm),
+                                   AsmGen::op_mem(bs, JREG, 8, a.off * 8));
+                        gen_.emit2(MOp::kMovq, AsmGen::op_imm(cdef->imm),
+                                   AsmGen::op_mem(bs, J1REG, 8, a.off * 8));
+                        break;
+                    }
                     if (SCATMP == kMRegNone) return false;
                     gen_.emit2(MOp::kMovsd, rc, AsmGen::op_mem(bs, JREG, 8, a.off * 8));
                     gen_.emit2(MOp::kMovhlps, rc, SCATMP);
@@ -228,6 +261,15 @@ bool VectPlanner::Loop::emit_body(bool hi_only) {
                 } else {
                     // 散射写：lane0 → base + K + off*8（K 已按 coef*16 跨步），
                     // lane1 → 再 + coef*8。x86 没有 packed scatter，两条 movsd。
+                    if (imm_store) {
+                        MReg kb = kreg[a.coef];
+                        if (!hi_only)
+                            gen_.emit2(MOp::kMovq, AsmGen::op_imm(cdef->imm),
+                                       AsmGen::op_mem(bs, kb, 1, a.off * 8));
+                        gen_.emit2(MOp::kMovq, AsmGen::op_imm(cdef->imm),
+                                   AsmGen::op_mem(bs, kb, 1, (a.off + a.coef) * 8));
+                        break;
+                    }
                     if (SCATMP == kMRegNone) return false;      // 不应发生
                     MReg kb = kreg[a.coef];
                     if (!hi_only)

@@ -14,6 +14,31 @@
 
 namespace pyadamas {
 
+namespace {
+// PYADAMAS_FN_ALIGN（默认开；=0 逐字节回退旧的「标签在 .p2align 之前」布局）：
+// .LfN 是 entry_ref（直接调用/入口引用）的目标。标签若排在 .p2align 5 之前，
+// 每次 call 都要先执行对齐填充的 nop 串才落到函数体。实测 fib(32)（约 7.05M
+// 次自调用）每次调用多 1 条 nop（11 字节 data16 nop），Ir +7.05M（+6.0%）。
+// 对齐后标签与函数体入口同址，填充不再被执行。
+bool fn_align_on() {
+    static const bool on = [] {
+        const char* e = std::getenv("PYADAMAS_FN_ALIGN");
+        return !(e != nullptr && std::strcmp(e, "0") == 0);
+    }();
+    return on;
+}
+
+// PYADAMAS_ALIGN_COND（默认开，=0 回退）：循环头对齐只给「以条件分支结尾」
+// 的候选块。见 emit_function 里 loop_header 过滤处。
+bool align_cond_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_ALIGN_COND");
+        return !(v && v[0] == '0' && v[1] == '\0');
+    }();
+    return on;
+}
+}  // namespace
+
 // O2：只清零「可能读到未赋值值」的槽。对每个块做 must 数据流：
 // in = 所有前驱 out 的交集；out = in ∪ 块内 store。LoadSlot 遇到
 // 不在 assigned 集合里的槽就需要序言清零；StoreSlot 标记已赋值。
@@ -363,6 +388,10 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
         }
 
         emit_.out += pa_format("\n# ---- {} ({}) ----\n", f.name, type_name(f.ret));
+        // PYADAMAS_FN_ALIGN：**对齐必须在 .LfN 之前**（标签是 entry_ref 的
+        // 调用目标，见 fn_align_on 注释）；=0 回退到旧布局（标签在前）。
+        const bool align_first = fn_align_on();
+        if (align_first) emit_.out += "\t.p2align 5\n";
         label(func_label(fi));
         if (dbg_on_) {
             // 函数起点也登记一项：生成器/协程帧只保存 resume 代码地址，
@@ -373,7 +402,7 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
         }
         // 可读的函数别名，供 addr2line / nm / gdb 定位；.LfN 仍是内部跳转名。
         // （fname 在 prepare_eh_plan 之前就算好了，见上面的注释。）
-        emit_.out += "\t.p2align 5\n";
+        if (!align_first) emit_.out += "\t.p2align 5\n";
         if (inline_opt_) label(func_label(fi) + "e");  // P0 对齐入口别名（docs/inline-devirt-design.md §2）
         emit_type_func(fname);
         emit_.out += fname + ":\n";
@@ -552,6 +581,37 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
             else if (term.op == IrOp::Branch) {
                 mark(term.target);
                 mark(term.target2);
+            }
+        }
+        // PYADAMAS_ALIGN_COND（默认开，=0 回退到旧行为）：**只对齐以条件分支
+        // 结尾的候选块。**
+        //
+        // 上面「回边目标即循环头」是廉价近似（注释也写明不做支配分析）：它会把
+        // 循环体内被后向跳转命中的 continue/收敛块也标成「循环头」。这类块常常
+        // 是上一块条件分支的 fall-through 落点 —— 对齐填充因此落在**执行路径**
+        // 上，每轮白跑。nqueens 的 for.incr（continue 落点）实测每轮 3 条 nop，
+        // 7,188,128 轮 × 3 = 21.6M 指令，占全程序 7.9% Ir。
+        //
+        // 真正的循环头以循环条件结尾（Branch）：填充只在跳入时被跳过、不执行，
+        // 同时保住热循环入口的 32B 对齐（反例实测：把热循环头的对齐也去掉，
+        // uop cache 命中变差，nqueens 墙钟 −11%，Ir 少了也没用）。
+        // 判据纯 IR 结构（块终止指令 + 前驱 fall-through 关系），与程序无关。
+        if (align_cond_on()) {
+            for (size_t bi = 1; bi < f.blocks.size(); ++bi) {
+                if (!loop_header[bi]) continue;
+                const auto& blk = f.blocks[bi];
+                // 以条件分支结尾：保留对齐（真正的循环头形态）。
+                if (!blk.insts.empty() && blk.insts.back().op == IrOp::Branch) continue;
+                // 只有「上一块会顺序落入本块」时填充才会被执行；此时跳过对齐。
+                const auto& prev = f.blocks[bi - 1];
+                if (prev.insts.empty()) {
+                    loop_header[bi] = false;
+                    continue;
+                }
+                const Inst& pt = prev.insts.back();
+                if (pt.op == IrOp::Branch &&
+                    (pt.target == static_cast<int>(bi) || pt.target2 == static_cast<int>(bi)))
+                    loop_header[bi] = false;
             }
         }
         // 0.952：**递归栈守卫**。深递归原来直接 SIGSEGV；序言里比较 %rsp 与

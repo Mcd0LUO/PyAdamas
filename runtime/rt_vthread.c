@@ -77,6 +77,9 @@ typedef struct {
     uintptr_t sp, rbx, rbp, r12, r13, r14, r15, rip, rdi;
 } PaVtCtx;
 
+/* fd 等待集上限（per-M）：满了退化成 1ms 轮询（见 pa_vt_wait_fd）。 */
+#define VT_POLL_MAX 1024
+
 typedef struct PaVt {
     int64_t magic;
     /* 0.951（并发审计 P1-1）：本 VT 是不是某个 M 的调度器上下文。
@@ -154,9 +157,22 @@ typedef struct PaVtM {
     PyAdamasList* rq;     /* runnable 队列（借用指针，调度器引用保活） */
     PaVt* timers;         /* sleep 中的 VT（intrusive） */
     int id;
+    /* netio2：per-M run queue 锁/条件变量。原先所有 M 共享一把 vt_q_lock +
+       一个 vt_q_cond，每次 rq_push 都 broadcast 唤醒全部空闲 M（惊群）；
+       M 越多空转越贵。现在入队只 signal home M 的条件变量。 */
+    pthread_mutex_t q_lock;
+    pthread_cond_t q_cond;
+    /* netio2：per-M fd 等待集。原先 vt_poll_* 是全局单例，只在 M0 上 poll，
+       而 M>1 时各 worker M 上的 vthread 直接并发地 vt_poll_add/remove 它 ——
+       无锁数据竞争（vt_poll_n++ 丢更新、poll 期间数组被改写），实测 pp 8 对
+       M=8 首次即挂死。现在等待集归所属 M 独占：只有该 M 的调度器线程读写。 */
+    struct pollfd poll_fds[VT_POLL_MAX];
+    PaVt* poll_vts[VT_POLL_MAX];
+    int poll_n;
 } PaVtM;
 
-static PaVtM vt_m0;
+static PaVtM vt_m0 = { .q_lock = PTHREAD_MUTEX_INITIALIZER,
+                       .q_cond = PTHREAD_COND_INITIALIZER };
 static _Thread_local PaVtM* vt_tls_m;   /* 非 M0 线程用它自己的 M 状态 */
 static PaVtM* vt_this(void) { return vt_tls_m ? vt_tls_m : &vt_m0; }
 #define VTM vt_this()
@@ -178,6 +194,7 @@ static int vt_ready_n;
 static pthread_t vt_worker_tid[8];
 static PaVtM vt_worker_m[8];
 static int vt_worker_n;
+static PaVtM* vt_m_of(int id) { return id <= 0 ? &vt_m0 : &vt_worker_m[id - 1]; }
 static void vt_sched_ensure(void);   /* worker 初始化期要用（定义在调度器段） */
 static void vt_sched_loop(void);     /* worker 直接跑调度循环（0.763） */
 
@@ -186,7 +203,6 @@ static void vt_sched_loop(void);     /* worker 直接跑调度循环（0.763） 
    各 M 只从自己的队列取，减少全局队列上的扫描/竞争；GC 根表注册每个队列。 */
 static PyAdamasList* vt_m_rq[8];
 static pthread_mutex_t vt_q_lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t vt_q_cond = PTHREAD_COND_INITIALIZER;
 static void* vt_mn_roots[8];
 static int vt_trace;   /* PYADAMAS_VT_TRACE=1：每个 vthread 恢复时打印执行它的 M id */
 static volatile int vt_busy;   /* 正在执行用户代码的 M 数（drain 判定用） */
@@ -638,6 +654,8 @@ static void vt_m_start_workers(int n) {
     if (vt_worker_n > 7) vt_worker_n = 7;
     for (int i = 0; i < vt_worker_n; ++i) {
         vt_worker_m[i].id = i + 1;
+        pthread_mutex_init(&vt_worker_m[i].q_lock, NULL);
+        pthread_cond_init(&vt_worker_m[i].q_cond, NULL);
         if (pthread_create(&vt_worker_tid[i], NULL, vt_worker_main, &vt_worker_m[i]) != 0) {
             vt_worker_n = i;
             break;
@@ -759,17 +777,22 @@ static inline void rq_entry_dec(PaVt* v) { if (vt_rq_refs) pa_rc_dec(v); }
 
 static int64_t rq_len(void) {
     if (vt_nm <= 1) return vt_rq ? vt_rq->len : 0;
-    pthread_mutex_lock(&vt_q_lock);
     int64_t n = 0;
-    for (int mi = 0; mi < vt_nm; ++mi)
+    /* per-M 锁逐个读（不嵌套，避免锁序问题；只用于 drain/诊断判定）。 */
+    for (int mi = 0; mi < vt_nm; ++mi) {
+        PaVtM* m = vt_m_of(mi);
+        pthread_mutex_lock(&m->q_lock);
         if (vt_m_rq[mi]) n += vt_m_rq[mi]->len;
-    pthread_mutex_unlock(&vt_q_lock);
+        pthread_mutex_unlock(&m->q_lock);
+    }
     return n;
 }
 static void rq_push_at(PaVt* v, int line) {
     if (vt_nm <= 1) { pa_list_append(vt_rq, (int64_t)v, 1); return; }
-    pthread_mutex_lock(&vt_q_lock);
-    PyAdamasList* q = vt_m_rq[v->home_m < vt_nm ? v->home_m : 0];
+    int home = v->home_m < vt_nm ? v->home_m : 0;
+    PaVtM* hm = vt_m_of(home);
+    pthread_mutex_lock(&hm->q_lock);
+    PyAdamasList* q = vt_m_rq[home];
     for (int64_t k = 0; k < q->len; ++k) {
         if (q->data[k] == (int64_t)v) {
             /* 幂等入队：同一 VT 已在队列则不再重复 push（重复入队会导致同一 vthread 被两个 M
@@ -777,14 +800,15 @@ static void rq_push_at(PaVt* v, int line) {
                根因仍在查；这里先消除「重复入队 → 双重 resume」这条放大路径。 */
             if (getenv("PYADAMAS_VT_RQCHECK"))
                 fprintf(stderr, "[rq-dup] line=%d vt=%lld state=%lld\n", line, (long long)v->id, (long long)v->state);
-            pthread_mutex_unlock(&vt_q_lock);
+            pthread_mutex_unlock(&hm->q_lock);
             return;
         }
     }
     rq_entry_inc(v);   /* 条目持引用：见上方说明 */
     pa_list_append(q, (int64_t)v, 1);
-    pthread_cond_broadcast(&vt_q_cond);
-    pthread_mutex_unlock(&vt_q_lock);
+    /* 只叫醒 home M（该队列唯一的消费者），不再 broadcast 全部空闲 M。 */
+    pthread_cond_signal(&hm->q_cond);
+    pthread_mutex_unlock(&hm->q_lock);
 }
 static PaVt* rq_pop(void) {
     if (vt_nm <= 1) {
@@ -795,10 +819,10 @@ static PaVt* rq_pop(void) {
        0.903：返回的条目自带一份引用（rq_entry_inc），由调用方在 resume 前/丢弃时
        rq_entry_dec。 */
     PyAdamasList* q = vt_m_rq[VTM->id];
-    pthread_mutex_lock(&vt_q_lock);
+    pthread_mutex_lock(&VTM->q_lock);
     PaVt* v = (q && q->len > 0) ? (PaVt*)(uintptr_t)list_take_at(q, 0) : NULL;
     if (v) __atomic_add_fetch(&vt_inflight, 1, __ATOMIC_SEQ_CST);
-    pthread_mutex_unlock(&vt_q_lock);
+    pthread_mutex_unlock(&VTM->q_lock);
     return v;
 }
 /* 被唤醒的 vthread 可能已被 wake 方 rq_push；它自己的 vt_block 循环经
@@ -807,50 +831,52 @@ static PaVt* rq_pop(void) {
 static void rq_discard(PaVt* v) {
     PyAdamasList* q = vt_nm <= 1 ? vt_rq : vt_m_rq[v->home_m < vt_nm ? v->home_m : 0];
     if (!q) return;
-    if (vt_nm > 1) pthread_mutex_lock(&vt_q_lock);
+    PaVtM* hm = vt_m_of(v->home_m < vt_nm ? v->home_m : 0);
+    if (vt_nm > 1) pthread_mutex_lock(&hm->q_lock);
     int found = 0;
     for (int64_t i = 0; i < q->len; ++i)
         if (q->data[i] == (int64_t)v) { list_take_at(q, i); found = 1; break; }
-    if (vt_nm > 1) pthread_mutex_unlock(&vt_q_lock);
+    if (vt_nm > 1) pthread_mutex_unlock(&hm->q_lock);
     /* 0.903：摘掉的条目同时归还它持有的引用（dec 放锁外：可能级联销毁 VT）。 */
     if (found) rq_entry_dec(v);
 }
 
 /* ── fd 就绪等待（0.736）：事件驱动让出，替代 net 的 1ms 轮询 ──
-   单 M 调度器内是普通数组；只在调度器线程（同一 OS 线程）访问，零锁。
-   上限 1024：满了退化成 1ms 轮询（见 pa_vt_wait_fd）。 */
-#define VT_POLL_MAX 1024
-static struct pollfd vt_poll_fds[VT_POLL_MAX];
-static PaVt* vt_poll_vts[VT_POLL_MAX];
-static int vt_poll_n;
+   netio2：等待集**按 M 私有**（PaVtM.poll_*），只有该 M 的调度器线程
+   （也就是发起等待的 vthread 所在的 OS 线程）访问，零锁。原先全局单例在
+   M>1 下被多个 worker M 并发读写（vt_poll_n++ 丢更新 / poll 期间数组被改），
+   是 M=8 网络并发挂死/段错误的根因。上限 1024：满了退化成 1ms 轮询。 */
 
 static int vt_poll_add(int fd, short events, PaVt* self) {
-    if (vt_poll_n >= VT_POLL_MAX) return -1;
-    int i = vt_poll_n++;
-    vt_poll_fds[i].fd = fd;
-    vt_poll_fds[i].events = events;
-    vt_poll_fds[i].revents = 0;
-    vt_poll_vts[i] = self;
+    PaVtM* m = VTM;
+    if (m->poll_n >= VT_POLL_MAX) return -1;
+    int i = m->poll_n++;
+    m->poll_fds[i].fd = fd;
+    m->poll_fds[i].events = events;
+    m->poll_fds[i].revents = 0;
+    m->poll_vts[i] = self;
     return i;
 }
 
 static void vt_poll_remove_at(int i) {
-    int last = --vt_poll_n;
-    vt_poll_fds[i] = vt_poll_fds[last];
-    vt_poll_vts[i] = vt_poll_vts[last];
+    PaVtM* m = VTM;
+    int last = --m->poll_n;
+    m->poll_fds[i] = m->poll_fds[last];
+    m->poll_vts[i] = m->poll_vts[last];
 }
 
 /* poll 一次 fd 集合；就绪的 vthread 标 fd_ready 并推入 rq。 */
 static int vt_poll_ready(int wait_ms) {
-    if (vt_poll_n == 0) return 0;
-    int rc = poll(vt_poll_fds, (nfds_t)vt_poll_n, wait_ms);
+    PaVtM* m = VTM;
+    if (m->poll_n == 0) return 0;
+    int rc = poll(m->poll_fds, (nfds_t)m->poll_n, wait_ms);
     if (rc <= 0) return 0;
     int woke = 0;
-    for (int i = 0; i < vt_poll_n;) {
-        short re = vt_poll_fds[i].revents;
+    for (int i = 0; i < m->poll_n;) {
+        short re = m->poll_fds[i].revents;
         if (re == 0) { ++i; continue; }
-        PaVt* v = vt_poll_vts[i];
-        short want = vt_poll_fds[i].events;
+        PaVt* v = m->poll_vts[i];
+        short want = m->poll_fds[i].events;
         int64_t mask = 0;
         if (re & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) {
             if (want & POLLIN) mask |= 1;
@@ -1019,22 +1045,24 @@ static void vt_sched_loop(void) {
                 int64_t w = earliest > now ? earliest - now : 0;
                 /* 0.905：不能只 nanosleep 到最早的 timer —— 别的 M 可能在这期间
                    rq_push 新 vthread 到本 M 的队列（spawn/唤醒），nanosleep 期间
-                   收不到 broadcast，要等 timer 到期才处理，表现为「同一 M 上
+                   收不到唤醒，要等 timer 到期才处理，表现为「同一 M 上
                    第 2 个 sleep vthread 被推迟一整轮」（n=4/M=2 实测 120ms）。
-                   改成在 vt_q_cond 上带 deadline 等待：新工作入队立刻唤醒。 */
+                   改成在本 M 条件变量上带 deadline 等待：新工作入队立刻唤醒。 */
                 if (w > 0) {
                     struct timespec ts;
                     clock_gettime(CLOCK_REALTIME, &ts);
                     ts.tv_sec += (time_t)(w / 1000);
                     ts.tv_nsec += (long)(w % 1000) * 1000000L;
                     if (ts.tv_nsec >= 1000000000L) { ts.tv_sec += 1; ts.tv_nsec -= 1000000000L; }
-                    pthread_mutex_lock(&vt_q_lock);
+                    pthread_mutex_lock(&VTM->q_lock);
                     PyAdamasList* own = (VTM->id >= 0 && VTM->id < vt_nm) ? vt_m_rq[VTM->id] : NULL;
                     if (!vt_stop && (!own || own->len == 0))
-                        pthread_cond_timedwait(&vt_q_cond, &vt_q_lock, &ts);
-                    pthread_mutex_unlock(&vt_q_lock);
+                        pthread_cond_timedwait(&VTM->q_cond, &VTM->q_lock, &ts);
+                    pthread_mutex_unlock(&VTM->q_lock);
                 }
-            } else if (VTM == &vt_m0 && vt_poll_n > 0) {
+            } else if (VTM->poll_n > 0) {
+                /* netio2：每个 M 只 poll 自己登记的 fd（等待集已按 M 私有），
+                   不再由 M0 代轮询全部 M 的等待者。 */
                 vt_poll_ready(2);
             } else {
                 /* 0.858：per-M 队列后，push 只会唤醒 home M；空闲 M 若只靠 2ms 轮询，
@@ -1044,11 +1072,11 @@ static void vt_sched_loop(void) {
                 clock_gettime(CLOCK_REALTIME, &ts);
                 ts.tv_nsec += 2000000L;
                 if (ts.tv_nsec >= 1000000000L) { ts.tv_sec += 1; ts.tv_nsec -= 1000000000L; }
-                pthread_mutex_lock(&vt_q_lock);
+                pthread_mutex_lock(&VTM->q_lock);
                 PyAdamasList* own = (VTM->id >= 0 && VTM->id < vt_nm) ? vt_m_rq[VTM->id] : NULL;
                 if (!vt_stop && (!own || own->len == 0))
-                    pthread_cond_timedwait(&vt_q_cond, &vt_q_lock, &ts);
-                pthread_mutex_unlock(&vt_q_lock);
+                    pthread_cond_timedwait(&VTM->q_cond, &VTM->q_lock, &ts);
+                pthread_mutex_unlock(&VTM->q_lock);
             }
             gil_lock();
             int64_t now = vt_now_ms();
@@ -1069,7 +1097,7 @@ static void vt_sched_loop(void) {
             }
         }
         if (!next) {
-            if (vt_timers || vt_poll_n > 0) {
+            if (vt_timers || VTM->poll_n > 0) {
                 int64_t wait_ms = -1;
                 int64_t now = vt_now_ms();
                 if (vt_timers) {
@@ -1078,7 +1106,7 @@ static void vt_sched_loop(void) {
                         if (t->wake_ms < earliest) earliest = t->wake_ms;
                     wait_ms = earliest > now ? earliest - now : 0;
                 }
-                if (vt_poll_n > 0 && wait_ms != 0) vt_poll_ready(wait_ms < 0 ? -1 : (int)wait_ms);
+                if (VTM->poll_n > 0 && wait_ms != 0) vt_poll_ready(wait_ms < 0 ? -1 : (int)wait_ms);
                 now = vt_now_ms();
                 PaVt** pp = &vt_timers;
                 while (*pp) {
@@ -1589,6 +1617,17 @@ static void vt_abandon(PaVt* vt) {
 /* 入口退出时调用（release_globals 之前）：把剩余 vthread 跑完（drain），
    打印未 join 的死亡异常，放弃永久阻塞者。与 Go 的「main 返回即杀」不同：
    先验取确定性 drain，方便 expect 钉输出（文档写明）。 */
+/* netio2：把信号发给每个 M 自己的条件变量（原先是对全局 vt_q_cond broadcast，
+   现在没有全局 cond 了）。用于静默握手/退出唤醒。 */
+static void vt_wake_all_ms(void) {
+    for (int i = 0; i <= vt_worker_n && i < 8; ++i) {
+        PaVtM* m = vt_m_of(i);
+        pthread_mutex_lock(&m->q_lock);
+        pthread_cond_broadcast(&m->q_cond);
+        pthread_mutex_unlock(&m->q_lock);
+    }
+}
+
 /* 0.900：等所有 worker 停到调度循环顶部（最多 ~2s，超时就继续，避免永久挂）。
    返回后 worker 不再碰堆；调用方随后可以安全拆堆/索引。 */
 static void vt_quiet_begin(void) {
@@ -1597,18 +1636,14 @@ static void vt_quiet_begin(void) {
     if (vt_worker_n <= 0 || !vt_no_gil) return;
     __atomic_store_n(&vt_quiet_acked, 0, __ATOMIC_SEQ_CST);
     __atomic_store_n(&vt_quiet_req, 1, __ATOMIC_SEQ_CST);
-    pthread_mutex_lock(&vt_q_lock);
-    pthread_cond_broadcast(&vt_q_cond);
-    pthread_mutex_unlock(&vt_q_lock);
+    vt_wake_all_ms();
     /* root 此刻持 GIL；worker 若卡在 gil_lock 就永远到不了顶部 ack——先放锁再等。 */
     gil_unlock();
     /* 等 worker 全部停到循环顶部（最多 2s；broadcast 唤醒 cond 等待者）。 */
     for (int i = 0; i < 2000; ++i) {
         if (__atomic_load_n(&vt_quiet_acked, __ATOMIC_ACQUIRE) >= vt_worker_n) return;
         if ((i & 7) == 0) {
-            pthread_mutex_lock(&vt_q_lock);
-            pthread_cond_broadcast(&vt_q_cond);
-            pthread_mutex_unlock(&vt_q_lock);
+            vt_wake_all_ms();
         }
         struct timespec ts = {0, 1000000L};  /* 1ms */
         nanosleep(&ts, NULL);
@@ -1683,10 +1718,8 @@ void pa_vt_shutdown(void) {
     /* M>1：放行静默的 worker 并通知退出（此时拆堆已完成）。 */
     if (vt_worker_n > 0) {
         __atomic_store_n(&vt_quiet_req, 0, __ATOMIC_SEQ_CST);
-        pthread_mutex_lock(&vt_q_lock);
         vt_stop = 1;
-        pthread_cond_broadcast(&vt_q_cond);
-        pthread_mutex_unlock(&vt_q_lock);
+        vt_wake_all_ms();
         gil_unlock();   /* root 已跑完用户代码，放锁让 worker 退出 */
         for (int i = 0; i < vt_worker_n; ++i) pthread_join(vt_worker_tid[i], NULL);
         vt_worker_n = 0;

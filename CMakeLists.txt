@@ -424,6 +424,12 @@ add_custom_target(pyadamas_rt_debug ALL DEPENDS "${PYADAMAS_RT_DEBUG_OBJ}")
 
 
 option(PYADAMAS_PCH "预编译公共标准库头（每个配置独立 PCH，flags 自动匹配）" OFF)
+# R10：PCH 二级选项 —— 在标准库头之外再把高扇入项目头（common/pa_format.h、
+# common/token.h、common/ast.h、common/type.h、cimport/cimport.h、ir/module.h）预编译。
+# 单 TU -fsyntax-only 实测比只预编译 std 头再快一截（见 docs/compile-speed.md §15），
+# 但项目头一改就整份 PCH 失效（多花一次 PCH 构建），所以只在冷构建/CI 显式开。
+# 默认 OFF；PYADAMAS_PCH=OFF 时本选项无效果。与 ccache 互斥的结论不变。
+option(PYADAMAS_PCH_PROJECT "PCH 额外包含高扇入项目头（需 PYADAMAS_PCH=ON）" OFF)
 option(PYADAMAS_MODULE_SCAN "C++23 模块扫描（项目未用 C++ modules；默认关：省 89 遍 -E 扫描、去掉 -fmodules-ts 注入、兼容 ccache）" OFF)
 
 add_executable(pyadamas ${PYADAMAS_SOURCES})
@@ -434,7 +440,18 @@ if(PYADAMAS_PCH)
   # 单 TU 重编 -8~-18%；但 PCH 编译对 ccache 不可缓存（实测 100% uncacheable），
   # 会抵消 ccache 在日常编辑上的收益 —— 所以默认仍 OFF，冷构建/CI 可显式 -DPYADAMAS_PCH=ON。
   # 数据见 docs/compile-speed.md §11。
-  target_precompile_headers(pyadamas PRIVATE src/common/pch_std.h)
+  if(PYADAMAS_PCH_PROJECT)
+    # 二级 PCH：std 头 + 高扇入项目头。注意它包含 ir/module.h 的符号命名部分；
+    # 接口编解码的 <expected>/<functional> 已拆到 ir/module_io.h，不进 PCH。
+    target_precompile_headers(pyadamas PRIVATE src/common/pch_project.h)
+    # cdecl 解析器有三处自己的 `struct Tok`（cdecl_internal.h），与 common/token.h
+    # 的 `enum class Tok` 同名不同类；这三个 TU 不能吃含 token.h 的 PCH，显式跳过。
+    set_source_files_properties(
+      src/cimport/cdecl.cpp src/cimport/cdecl_parse.cpp src/cimport/cdecl_eval.cpp
+      PROPERTIES SKIP_PRECOMPILE_HEADERS TRUE)
+  else()
+    target_precompile_headers(pyadamas PRIVATE src/common/pch_std.h)
+  endif()
 endif()
 if(NOT PYADAMAS_MODULE_SCAN)
   # 源码里没有任何 C++ module 声明/import。CMake 4 对 C++23 默认开模块扫描：
