@@ -163,6 +163,7 @@ flip_value() {
         PYADAMAS_FORCE_UNKNOWN_INDEX) echo 1 ;;
         PYADAMAS_GC_BARRIER)         echo 1 ;;
         PYADAMAS_INLINE_OPT)         echo 1 ;;   # 同上（-O3 开）
+        PYADAMAS_JOBS_EMIT)          echo 3 ;;   # 0→3：模式位进 toolchain_id（P2-S2）
         PYADAMAS_LANG_GAPS)          echo 1 ;;
         PYADAMAS_LIST_SUFFIX)        echo 1 ;;   # 同上（-O3 开）
         PYADAMAS_LOOP_OPT)           echo 0 ;;   # 数值掩码，默认 3
