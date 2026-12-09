@@ -157,6 +157,7 @@ flip_value() {
         PYADAMAS_ALIGN_CHECK)        echo 1 ;;   # 默认 off，存在性
         PYADAMAS_AVX2)               echo 0 ;;   # 默认 on
         PYADAMAS_AVX512)             echo 0 ;;   # 默认 on
+        PYADAMAS_BCE)                echo 1 ;;   # R2b 边界消除扩展，默认 off，存在性
         PYADAMAS_BORROW_OPT)         echo 1 ;;   # -O3 才默认开，-O2 下 off
         PYADAMAS_CDECL_CPP)          echo cc ;;  # 显式设为默认值：unset→set 必须改变缓存身份
         PYADAMAS_DEVIRT_VCALL)       echo 1 ;;   # 默认 off，存在性开关（改 asm）

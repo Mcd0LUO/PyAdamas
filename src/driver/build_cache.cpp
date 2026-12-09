@@ -200,7 +200,7 @@ std::string toolchain_id() {
                               "PYADAMAS_NO_FPLIVE", "PYADAMAS_RA_POOLCAP",
                               "PYADAMAS_RA_OPT", "PYADAMAS_BORROW_OPT",
                               "PYADAMAS_MIR", "PYADAMAS_MIR_AGGRESSIVE",
-                              "PYADAMAS_LOOP_OPT", "PYADAMAS_INLINE_OPT",
+                              "PYADAMAS_LOOP_OPT", "PYADAMAS_BCE", "PYADAMAS_INLINE_OPT",
                               "PYADAMAS_INLINE_STRDICT",
                               "PYADAMAS_INLINE_LIST",
                               "PYADAMAS_STR_IADD", "PYADAMAS_SIMD",
