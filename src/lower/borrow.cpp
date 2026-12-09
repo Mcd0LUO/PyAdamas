@@ -928,7 +928,7 @@ void borrow_readonly_slots(IRFunction& fn, const IRModule& mod) {
 
 void Lowerer::finalize_borrow_slots() {
     str_iadd_refine(*st_->fn, opts_.str_iadd);   // B1：-O3 / PYADAMAS_STR_IADD=1
-    list_suffix_refine(*st_->fn, opts_.list_suffix);   // B2：-O3 / PYADAMAS_LIST_SUFFIX=1
+    list_suffix_refine(*st_->fn, opts_.list_suffix);   // B2：-O2 起默认开 / PYADAMAS_LIST_SUFFIX=0 关
     if (!opts_.borrow_opt) return;
     borrow_readonly_slots(*st_->fn, mod_);
 }

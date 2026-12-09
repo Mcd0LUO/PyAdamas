@@ -99,7 +99,7 @@ load / field.get / list.get 只是借用，不增加计数；
 | 实验 | 合成/单例 | 日常语料 | 现状 |
 |---|---|---|---|
 | `STR_IADD`（`s = s + t` 唯一所有者原地追加） | 累积循环 **−86.1% 指令**，15→7ms | 44 案合计 **−0.01%**；命中案 b1 −1.07%、c1 −0.49% | 默认关，`-O3` 开（`experiment-switches.md:19`） |
-| `LIST_SUFFIX`（唯一持有者 list 后缀原地收缩） | queue_sim 指令 **−1.35%**，182→171ms | 44 案 O2 合计 **−0.15%** | 默认关，`-O3` 开（`:20`） |
+| `LIST_SUFFIX`（唯一持有者 list 后缀原地收缩） | queue_sim 指令 **−33.4%**（1.532B→1.020B）、墙钟 **1.5–1.6×**（R14 连带删每轮空表 prologue 后） | 12 基准 O2 合计 ±25 Ir（0 命中）；realistic 仅 queue_sim 命中，其余 ±100 Ir | **R14 起 -O2 默认开**（`PYADAMAS_LIST_SUFFIX=0` 回退；`experiment-switches.md:23`） |
 
 ### 1.7 硬约束（语义 / ABI / 正确性）——任何新方案都要先过这几关
 
