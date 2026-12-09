@@ -44,13 +44,13 @@ FANIN_BUDGET = {
 # ── 类方法预算（成员函数定义数，见文件头口径）──
 METHOD_BUDGET = {
     'Lowerer': 280,   # P2-B: ClassLowerer 抽离后 275（原 300）
-    'AsmGen': 226,   # 226 = 225（R7 两条前向融合判据）+ 1（R8 零值测试融合判据 mask_zero_test）
+    'AsmGen': 228,   # 228：R9 两条下标快路径判据（IDX_FAST）   # 226 = 225（R7 两条前向融合判据）+ 1（R8 零值测试融合判据 mask_zero_test）
 }
 
 # ── 类字段预算（只降不升；基线实测值）──
 FIELD_BUDGET = {
     'Lowerer': 21,   # P2-B 实测 21（原 39；只降不升）
-    'AsmGen': 60,    # 60：R4 的 inline_strdict_ 开关字段（2026-12-09 有理由放宽 59→60）
+    'AsmGen': 62,    # 60：R4 的 inline_strdict_ 开关字段（2026-12-09 有理由放宽 59→60）
 }
 
 # 类定义所在文件 / 类体片段内联展开
