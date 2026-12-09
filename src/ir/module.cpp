@@ -1,4 +1,5 @@
 #include "ir/module.h"
+#include "typecheck/dict_audit.h"
 #include <cctype>
 #include <cstdlib>
 
@@ -902,7 +903,13 @@ std::expected<ModuleInfoPtr, std::string> decode_module_interface(
             cls->has_init = d.u8() != 0;
             cls->complete = d.u8() != 0;
             cls->open = d.u8() != 0;
-            cls->needs_dict = d.u8() != 0;
+            // 接口解码是导入类 flat 记录的初始化点：置位等价于定义模块 front
+            // 阶段已置位（接口在 front 末编码，lower 的写不会进接口）。S0 审计
+            // 把它记成 front 写，否则导入方 lower 的重复写会被误判成首次置位。
+            const bool decoded_needs_dict = d.u8() != 0;
+            if (decoded_needs_dict)
+                dict_audit::write("front", info->source_path, cls.get(), "iface:decode");
+            cls->needs_dict = decoded_needs_dict;
             cls->is_exception_class = d.u8() != 0;
             cls->is_rich_exception = d.u8() != 0;
             cls->exc_parent = d.str();

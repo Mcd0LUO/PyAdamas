@@ -1,4 +1,5 @@
 // typecheck/builtin.cpp —— 内置函数调用的类型分派
+#include "typecheck/dict_audit.h"
 #include "typecheck/typecheck.h"
 #include <cstdio>
 #include "common/pa_format.h"
@@ -493,7 +494,11 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
             // CPython 最常见的动态判别写法，check 一律放过返回 unknown，
             // 交给 build 阶段决定是否支持。
             if (!an) {
-                if (ot && ot->kind == TyKind::Class && ot->cls) ot->cls->needs_dict = true;
+                if (ot && ot->kind == TyKind::Class && ot->cls) {
+                    dict_audit::write("front", file(), ot->cls,
+                                      "tc:builtin:nonliteral-name");
+                    ot->cls->needs_dict = true;
+                }
                 if (ot && ot->kind != TyKind::Unknown && ot->kind != TyKind::Class)
                     return n == "hasattr" ? t_bool() : n == "getattr" ? t_unknown() : t_none();
                 return n == "hasattr" ? t_bool()
@@ -517,6 +522,8 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
             // 静态布局里没有这个字段：hasattr 结果是「运行时查动态属性表」
             //（类带槽时），不再静态判死。
             if (n == "hasattr") {
+                dict_audit::write("front", file(), ot->cls,
+                                  "tc:builtin:hasattr-missing");
                 ot->cls->needs_dict = true;
 
                 return t_bool();
@@ -542,6 +549,8 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
             }
             // 静态没有这个字段：setattr 落到运行期动态属性表。
             if (n == "setattr") {
+                dict_audit::write("front", file(), ot->cls,
+                                  "tc:builtin:setattr-missing");
                 ot->cls->needs_dict = true;
 
                 return t_none();
@@ -553,12 +562,15 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
             }
             if (ot->cls->is_open()) return t_unknown();
             if (n == "getattr" && a.size() == 3) {
+                dict_audit::write("front", file(), ot->cls,
+                                  "tc:builtin:getattr-default");
                 ot->cls->needs_dict = true;
 
                 return a[2];
             }
             // 类已开启动态属性（本模块或定义模块 setattr 过）：字面量名
             // 的 getattr 也落运行期 dict，与直接读 args.x 同口径。
+            dict_audit::read("front", file(), ot->cls, "tc:builtin:getattr-literal");
             if (n == "getattr" && ot->cls->needs_dict) return t_unknown();
             err(c.line, c.col,
                 pa_format("'{}' object has no field '{}'", ot->cls->name, *an));

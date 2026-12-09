@@ -3,6 +3,7 @@
 // 文件规模硬限制 1200 行：P4 语言缺口给 typecheck/expr.cpp 加了异常类当值
 // 的类型分支后超限，把最大的 Attribute case 按职责拆到这里。逻辑逐字搬移，
 // 不改语义（门控关时 asm 逐字节不变的闸门要求）。
+#include "typecheck/dict_audit.h"
 #include "typecheck/typecheck.h"
 
 #include "model/module_info.h"
@@ -383,6 +384,7 @@ TypePtr TypeChecker::expr_attribute(Attribute& a) {
         // 类已因 setattr/hasattr/getattr 或非字面量名字开启了动态属性：
         // 读取落到运行期 dict。注意不能因为一次普通读取就 self-mark，
         // 否则拼错的字段名会被当成动态属性静默放过。
+        dict_audit::read("front", file(), ot->cls, "tc:expr-attr:needs-dict-gate");
         if (ot->cls->needs_dict) return t_unknown();
         err(a.line, a.col,
             pa_format("'{}' object has no attribute '{}'", ot->cls->name, a.attr), "E2001");
