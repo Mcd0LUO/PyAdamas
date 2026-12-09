@@ -57,7 +57,7 @@
 **这 7 条边目前全为 0，所以它「通过」**；上表 7 对双向边没有一条在检查范围内。`docs/architecture.md:63` 的「严格单向，没有环」是被自己的图证伪的。
 
 最贵的一行是 `ir/module.h:15` 的 `#include "typecheck/typecheck.h"`：它让 `typecheck.h` 的传递扇入达到 **184/211 TU（87%）**；P0 的 include 归位先降到 118，
-P1-B 把类型内核下沉到 `common/type.h` 后为 **94/211 TU（44%）**——「改 TypeChecker 类不再重编整个 backend/opt」。
+P1-B 的类型内核下沉到 `common/type.h` 后为 94/211；P1-C 让 lower 走 `TcQuery` 窄接口后为 **44/212 TU（21%）**——「改 TypeChecker 类不再重编整个 backend/opt」。
 
 配置面同样是「手工清单 vs 实际读取点」的账：编译器侧 `PYADAMAS_*` 唯一名 **91**（runtime 129、tools 32，三者去重 **219**），
 `docs/experiment-switches.md` 只登记 **33** 个；`Program` 有 19 个 bool + 2 个 int 开关，每个都要求手工参与模块缓存失效。
@@ -90,7 +90,7 @@ P1-B 把类型内核下沉到 `common/type.h` 后为 **94/211 TU（44%）**—�
 
 | 交叉点 | A 组（抽象） | B 组（架构） | C 组（复杂度） | 结论 |
 |---|---|---|---|---|
-| `typecheck.h` 184→118→94/211 | 类型概念四套表示、缺 traits 表 | 模型放错层，2 行 include 先 −36% | P1-B 后改它 = 44% TU 重编 | **P0：include 归位；P1-B：类型内核下沉（已落地）** |
+| `typecheck.h` 184→118→94→44/212 | 类型概念四套表示、缺 traits 表 | 模型放错层，2 行 include 先 −36% | P1-C 后改它 = 21% TU 重编 | **P0/P1-B/P1-C 均已落地** |
 | `opt/vect_planner*` | 跨模块 friend、位置错 | 目录环、31% 的 opt | 向量化是后端 pass | **P0：搬回 backend（半天）** |
 | 缓存身份 | —（A 不涉） | 「缓存设计对，身份定义软」 | toolchain hash 占 97.9% build Ir | **P0：toolchain_id 读 build-id** |
 
@@ -134,12 +134,12 @@ P1-B 把类型内核下沉到 `common/type.h` 后为 **94/211 TU（44%）**—�
 
 这次评审最容易走偏的是把「优雅」等同于「目录少、类小、文件短」。我的判据是三条：
 
-1. **变更局部性**：改一个语义，要动几个文件、重编几个 TU、跑几道闸门。本项目的数字是 4（str 方法）/ 16（IR 指令）/ 32（TyKind）/ 44% TU（typecheck.h，P1-B 后）——这是最大的不优雅。
+1. **变更局部性**：改一个语义，要动几个文件、重编几个 TU、跑几道闸门。本项目的数字是 4（str 方法）/ 16（IR 指令）/ 32（TyKind）/ 21% TU（typecheck.h，P1-C 后）——这是最大的不优雅。
 2. **概念单一落点**：同一个概念有没有唯一的定义处和不变量检查。`ClassInfo`、`rtfn.def` 做到了；`Type`/签名/StrOp 没有。
 3. **不变量可执行**：约定是写在注释里，还是能被闸门证明。这里的强项恰恰是很多编译器项目缺的：asm 逐字节、difftest、`verify_ir`、rtfn 三重校验、strict contract、判负归档。
 
 按这三条，正确的动作不是「大重构」，而是：**把共享模型移回正确的层（提高局部性）+ 把隐式约定变成生成式闸门（提高可执行性）**。
-这也解释了为什么 `modularization.md` 的 AsmGen 协作对象抽取是成功的（改函数体 54s→7.9s），而「按行数继续切文件」不是——105/211 个 .cpp 已经 ≤300 行，再切只改路径不改耦合。
+这也解释了为什么 `modularization.md` 的 AsmGen 协作对象抽取是成功的（改函数体 54s→7.9s），而「按行数继续切文件」不是——106/212 个 .cpp 已经 ≤300 行，再切只改路径不改耦合。
 
 ---
 
@@ -196,7 +196,7 @@ P1-B 把类型内核下沉到 `common/type.h` 后为 **94/211 TU（44%）**—�
 | 「`PYADAMAS_*` 668 个」 | 唯一名：src 91 / runtime 129 / tools 32，去重 **219**；668 是「文件:变量」出现行数（lead 口径错误） | 11 §1 #21；12 §1.4 |
 | `docs/architecture.md:63` 「严格单向，没有环」 | 7 对双向边；`typecheck→driver` 14、`opt↔backend` 10/2、`ir→typecheck` 2 | 12 §1.2 |
 | `docs/ir.md:40-45` 用 `uses_of/def_of` 论证「不需要 SSA」 | 这三张索引 0.3xx 已删除（`src/ir/types.h:254`、`ir/ir.cpp:64`），文档仍在引用 | lead 复核；11 附录 |
-| `docs/modularization.md:7` 基线 124 cpp / 73.9k 行 | 现状 211 cpp / 96.1k 行（+70% cpp、+30% 行数） | 12 §1.1 |
+| `docs/modularization.md:7` 基线 124 cpp / 73.9k 行 | 现状 212 cpp / 97021 行（+71% cpp、+30% 行数） | 12 §1.1 |
 
 ---
 
@@ -204,6 +204,6 @@ P1-B 把类型内核下沉到 `common/type.h` 后为 **94/211 TU（44%）**—�
 
 1. **P0-1 `toolchain_id` 读 build-id**（0.5–1 人日）——全缓存命中 37×，单文件 build 3.7×，零算法风险。
 2. **P0-4 opt 三处预过滤 + LICM 批量**（2–3 人日）——把大函数从 n^2.2 拉回线性，最坏 6–10×。
-3. **P0-2 + P0-3 模型归位**（1 人日）——2 行 include + 一次目录移动，先把 87% TU 的放大面降到 44%（P1-B 类型内核下沉后），并消掉 4 个目录环。
+3. **P0-2 + P0-3 模型归位**（1 人日）——2 行 include + 一次目录移动，先把 87% TU 的放大面降到 21%（P1-C 窄接口后），并消掉 4 个目录环。
 
 三件合计约 4–5 人日，全部可用「asm 逐字节 + 套件 + difftest」验收；做完之后再决定 P1 的 8–12 人日要不要在 0.96 前占位。
