@@ -92,8 +92,22 @@ std::string generate_asm(const IRModule& m, bool disable_unknown_index,
                          bool zero_cost_exc, bool index_readonly,
                          bool ra_opt,
                          bool inline_opt, bool type_tags, bool vect, bool needs_dynamic_big,
-                         bool vect_fastfloat) {
+                         bool vect_fastfloat, bool mir) {
     AsmGen g;
+    // PYADAMAS_MIR_SELFTEST=1：verifier 自检（合法 MIR 通过、三类非法 MIR 被拒）。
+    // 放在任何编译路径之前，只跑一次；失败即 abort，不让非法计划静默通过。
+    static const bool selftest_ok = [] {
+        const char* st = std::getenv("PYADAMAS_MIR_SELFTEST");
+        if (!st || st[0] == '0' || st[0] == 0) return true;
+        std::string err;
+        if (!mir::selftest(&err)) {
+            std::fprintf(stderr, "[mir] verifier selftest FAILED: %s\n", err.c_str());
+            return false;
+        }
+        std::fprintf(stderr, "[mir] verifier selftest OK (valid accepted, 3 invalid rejected)\n");
+        return true;
+    }();
+    if (!selftest_ok) std::abort();
     // Erased big keys (and UNK shadow tags) rely on the live RC index, even
     // if the module that creates the BigInt has no local dynamic operations.
     g.set_disable_unknown_index(disable_unknown_index && !needs_dynamic_big);
@@ -104,6 +118,7 @@ std::string generate_asm(const IRModule& m, bool disable_unknown_index,
     g.set_type_tags(type_tags);
     g.set_vect(vect);
     g.set_vect_fastfloat(vect_fastfloat);
+    g.set_mir(mir);
     return g.gen(m);
 }
 

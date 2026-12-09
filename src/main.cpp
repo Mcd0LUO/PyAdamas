@@ -474,6 +474,10 @@ static bool setup_program(Program& prog, const std::string& path,
         // 需要时显式 PYADAMAS_RA_OPT=1。参与缓存失效。
         prog.ra_opt = std::getenv("PYADAMAS_RA_OPT") != nullptr &&
                       std::string_view(std::getenv("PYADAMAS_RA_OPT")) != "0";
+        // P-A MIR 原型（PYADAMAS_MIR，默认关）：支持子集函数走 MIR+RA。
+        // 默认不设 = 旧的 AsmGen 路径，asm 逐字节不变；参与缓存失效。
+        const char* mir_env = std::getenv("PYADAMAS_MIR");
+        prog.mir = mir_env != nullptr && std::string_view(mir_env) != "0";
         // 特化 SIMD 模板（backend/simd*.cpp，PYADAMAS_SIMD）**0.480 已整段删除**：
         // 它们是照着 bench/compare 里几个程序的循环体写死的 IR 形状模板，默认关；
         // 通用向量化（0.384）落地后它们一次都没再匹配上（12 基准 asm 零标记、
@@ -594,7 +598,7 @@ static int cmd_ir_asm(pyadamas::Program& prog, const std::string& mode) {
                     *prog.entry->ir, !prog.needs_unknown_index, prog.zero_cost_exc,
                     false, prog.ra_opt,
                     prog.inline_opt, prog.type_tags, prog.vect, prog.needs_dynamic_big,
-                    prog.vect_fastfloat);
+                    prog.vect_fastfloat, prog.mir);
                 auto b = std::chrono::steady_clock::now();
                 if (std::getenv("PYADAMAS_TIMING"))
                     std::fprintf(stderr, "[timing] codegen=%.1f ms\n",
