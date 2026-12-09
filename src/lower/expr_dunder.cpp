@@ -137,6 +137,19 @@ VReg Lowerer::truth_bool(VReg v, TypePtr ty) {
     // CPython：先 __bool__，没有再按 __len__ 是否非零；都没有时按指针判空。
     VReg b = dunder_bool(v, ty);
     if (b != kNoReg) return b;
+    // PYADAMAS_NARROW_FALSY：Optional 的真值必须同时考虑 None 与空容器/空串。
+    // 旧路径把 Optional 当指针判空：(a) 空串/空容器（非零指针）被当成真，
+    // 走错分支（`if s:` 在 s="" 时本应为假）；(b) 窄化后槽的最终类型是 T
+    // 而条件处 v 仍可能是 None 时，emit_truth 按容器解引用 NULL → SIGSEGV
+    // （`if not v: v = [0]` 的实测形态）。运行期 pa_truth_unknown 按 RC kind
+    // 看 str/list/dict 的长度、None（0）为假，正好是 Python 真值语义。
+    // 浮点/复数内层保持旧行为：它们的槽表示不是指针，交给 emit_truth 的浮点
+    // 真值路径（Optional[float] 目前不是完整支持的表示）。
+    if (narrow_falsy_on() && ty && ty->kind == TyKind::Optional) {
+        TypePtr inner = ty->sub.empty() ? nullptr : ty->sub[0];
+        if (!(inner && (ir_is_float(inner) || inner->kind == TyKind::Complex)))
+            return call_runtime(RtFn::TruthAny, t_bool(), {v});
+    }
     // P3 big：真值按值（nd != 0），不能按指针判空（永生字面量地址恒非零）。
     if (ty && ty->kind == TyKind::Big) {
         Inst in;

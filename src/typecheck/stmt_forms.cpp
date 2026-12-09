@@ -539,7 +539,12 @@ void TypeChecker::stmt_if(If& f) {
             restore_types();
             expr(*b.cond);
             auto ns = narrow_all(*b.cond, true);
+            // PYADAMAS_NARROW_FALSY：`if not v:` 的真值分支正是 v 的假值分支。
+            // 类型仍保守地保持 T|None（空容器用法不受影响），但分支内赋值
+            // 会直接换型（declare 的赋值即定型），出口 merge 于是得到 T。
+            auto flow = mark_falsy_flow(*b.cond, true);
             stmts_block(b.body);
+            unmark_falsy_flow(flow);
             // 先合并再恢复窄化（0.498）：`if x is None: x = 0` 之后，分支末尾的
             // 类型是 int（赋值 + 窄化），恢复在前会让 merge 又看到 Optional，
             // 合并结果退回归声明类型，下一步 `x + 1` 就误报 may be None。
@@ -554,7 +559,15 @@ void TypeChecker::stmt_if(If& f) {
         // `if x is None: x = 0` 之后没有 else，但走到下一句时条件必为假，
         // x 就是非 None；漏了这条，分支合并会把 Optional 又并回来。
         if (f.branches.size() == 1) ns = narrow_all(*f.branches[0].cond, false);
+        // else 分支成立 ⟺ 所有条件为假：`if v: ... else:` 的 else 正是 v 的
+        // 假值分支，同样登记「赋值即定型」。
+        std::vector<const Symbol*> flow;
+        for (auto& b : f.branches) {
+            auto add = mark_falsy_flow(*b.cond, false);
+            flow.insert(flow.end(), add.begin(), add.end());
+        }
         stmts_block(f.orelse);
+        unmark_falsy_flow(flow);
         merge_in();
         for (auto it = ns.rbegin(); it != ns.rend(); ++it) restore_narrowing(*it);
         // 写回：类型取各分支上界，分支里新出现的名字保留
@@ -578,7 +591,12 @@ void TypeChecker::stmt_while(While& w) {
         // 循环体内条件必为真（0.498）：`while cur is not None: cur = cur.next`
         // 里 cur 在体内是非 None。退出后不做反向窄化（循环可能零次执行）。
         auto ns = narrow_all(*w.cond, true);
+        // 假值守卫的赋值即定型不能穿过循环（循环可能零次执行），体外仍按
+        // 原类型保守检查 —— 与既有「循环窄化不反向外泄」同口径。
+        auto saved_falsy = falsy_flow_;
+        falsy_flow_.clear();
         stmts_block(w.body);
+        falsy_flow_ = saved_falsy;
         for (auto it = ns.rbegin(); it != ns.rend(); ++it) restore_narrowing(*it);
         --loop_depth_;
         stmts_block(w.orelse);
@@ -685,7 +703,10 @@ void TypeChecker::stmt_for(For& f) {
             sit->second.ty = b.body;
         }
         ++loop_depth_;
+        auto saved_falsy = falsy_flow_;
+        falsy_flow_.clear();
         stmts_block(f.body);
+        falsy_flow_ = saved_falsy;
         --loop_depth_;
         for (auto& b : binds) {
             auto sit = b.sc->vars.find(b.name);

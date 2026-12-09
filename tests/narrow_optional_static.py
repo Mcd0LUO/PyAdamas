@@ -17,3 +17,27 @@ def guard(b: bytes | None) -> int:
     if b is None:
         return -1
     return len(b)
+
+
+# R13（PYADAMAS_NARROW_FALSY）：假值守卫（`if not v:` / `if v:` 的 else）里
+# 赋值即定型。分支内类型保守地保持 T|None（空容器用法不受影响），赋值后
+# 槽换成赋值类型，出口 merge 得到确定类型。
+def falsy_assign(xs: list[int] | None) -> int:
+    if not xs:
+        xs = []
+    xs.append(1)
+    return len(xs)
+
+
+def else_assign(xs: list[int] | None) -> int:
+    if xs:
+        return len(xs)
+    else:
+        xs = [0]
+    return len(xs) + xs[0]
+
+
+def falsy_str(s: str | None) -> str:
+    if not s:
+        s = ""
+    return s + "!"

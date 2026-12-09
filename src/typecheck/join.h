@@ -411,6 +411,40 @@ inline bool narrow_flow_on() {
     return on;
 }
 
+// PYADAMAS_NARROW_FALSY（默认开；=0 回退旧行为）：
+//   `if not v:` 的**假值分支**里，v 的静态类型保守地还是 T|None（None 和空
+//   容器都是假值，收窄成任何一个都会误杀：收成 T 会放行 None 的方法调用，
+//   收成 None 会误杀空容器用法），但分支内一旦给 v 赋值，槽就是赋值的确切
+//   类型（赋值即定型）。于是分支出口 merge 得到确定类型：
+//       v = d.get(k)          # list[int] | None
+//       if not v: v = [0]     # 分支内赋值 → 槽 = list[int]
+//       len(v)                # join(list, list) = list（不再是 Optional）
+//   只改静态类型，但会改变 None 守卫/表示的生成 → codegen=1。
+inline bool narrow_falsy_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_NARROW_FALSY");
+        return !(v != nullptr && v[0] == '0' && v[1] == '\0');
+    }();
+    return on;
+}
+
+// PYADAMAS_UNKNOWN_DIV（默认开；=0 回退旧行为）：
+//   `/` 有一侧 unknown 时不再一律伪造 float。另一侧是数值（int/float/bool/
+//   big/定宽整数）时 float 是正确的 Python 语义（int/int 也是 float）；另一侧
+//   是 str/bytes/容器/类实例时，`/` 要么是运行期 TypeError、要么是自定义
+//   __truediv__（pathlib.Path / str 就是 Path），静态类型不能猜。旧规则一律
+//   float 的实测代价：单文件 check 不解析 import，pathlib.Path 在 check 口径下
+//   是 unknown，`root / "x"` 被判成 float，下游 `.read_text()` 全报
+//   "float object has no method"（tools/*.py 的最大单点误报簇）。保持 unknown
+//   交给动态车道，诊断正确性优先。
+inline bool unknown_div_defer_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_UNKNOWN_DIV");
+        return !(v != nullptr && v[0] == '0' && v[1] == '\0');
+    }();
+    return on;
+}
+
 // 赋值的兼容性：允许 int -> float 的隐式提升，Unknown 与任何类型兼容
 inline bool assignable(const TypePtr& dst, const TypePtr& src) {
     // 联合目标（0.488 修 Bug A）：任一成员能接住就行，**不能**走下面的

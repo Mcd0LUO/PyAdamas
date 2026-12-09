@@ -382,4 +382,57 @@ TypeChecker::Narrowing TypeChecker::narrow_on(Expr& cond, bool truthy) {
     }
 
 
+// ── PYADAMAS_NARROW_FALSY：假值守卫分支的赋值即定型 ──────────────────
+// `if not v:` 的进入分支里，Optional[T] 的 v 可能是 None 也可能是空容器；
+// 静态类型保持 T|None（保守：空容器的属性/方法照旧按容器检查，不误判成
+// None），但分支内一旦赋值，槽里就是赋值的确切类型。没有这条，declare()
+// 会把 T 并回 T|None，`if not v: v = [0]` 之后 len(v) 继续报 may be None
+// （tools/*.py 的 shape；R12 已修 `is None` 方向，本条补假值方向）。
+static bool ty_may_be_none(const TypePtr& t) {
+    if (!t) return false;
+    if (t->kind == TyKind::Optional || t->kind == TyKind::None) return true;
+    if (is_union_ty(t))
+        for (auto& m : t->sub)
+            if (m && m->kind == TyKind::None) return true;
+    return false;
+}
+
+void TypeChecker::collect_falsy_names(Expr& cond, bool truthy,
+                                        std::vector<Name*>& out) {
+    // 与 narrow_all 同一套极性规则：`A and B` 为真 / `A or B` 为假时，
+    // 子条件按同一极性成立；`not A` 翻转极性；裸名字为假即该名字是假值。
+    if (cond.kind == ExprKind::BoolOp) {
+        auto& b = static_cast<BoolOp&>(cond);
+        const bool conj = b.op == Tok::KW_AND;
+        if (conj == truthy)
+            for (auto& v : b.values) collect_falsy_names(*v, truthy, out);
+        return;
+    }
+    if (cond.kind == ExprKind::UnaryOp) {
+        auto& u = static_cast<UnaryOp&>(cond);
+        if (u.op == Tok::KW_NOT) collect_falsy_names(*u.operand, !truthy, out);
+        return;
+    }
+    if (!truthy) {
+        if (Name* n = narrow_name_of(&cond)) out.push_back(n);
+    }
+}
+
+std::vector<const Symbol*> TypeChecker::mark_falsy_flow(Expr& cond, bool truthy) {
+    std::vector<const Symbol*> added;
+    if (!narrow_falsy_on()) return added;
+    std::vector<Name*> names;
+    collect_falsy_names(cond, truthy, names);
+    for (Name* n : names) {
+        Symbol* s = lookup(n->id);
+        if (!s || !ty_may_be_none(s->ty)) continue;
+        if (falsy_flow_.insert(s).second) added.push_back(s);
+    }
+    return added;
+}
+
+void TypeChecker::unmark_falsy_flow(const std::vector<const Symbol*>& added) {
+    for (const Symbol* s : added) falsy_flow_.erase(s);
+}
+
 }  // namespace pyadamas
