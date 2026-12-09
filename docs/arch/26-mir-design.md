@@ -136,7 +136,7 @@ emit_function:
 # 1) 默认路径 asm 逐字节不变
 PYADAMAS_MODCACHE_DIR=/tmp/mc-a bash tools/checkall.sh --quick
 # 2) verifier 自检（合法通过 + 3 类非法被拒）
-PYADAMAS_MIR_SELFTEST=1 build/lead/pyadamas asm tests/run/fib.py >/dev/null
+PYADAMAS_MIR_SELFTEST=1 build/lead/pyadamas asm bench/compare/fib.py >/dev/null
 # 3) MIR 开启：行为正确性
 PYADAMAS_MIR=1 build/lead/pyadamas build -O2 -o /tmp/t_nbody bench/compare/nbody.py && /tmp/t_nbody
 PYADAMAS_MIR=1 bash tests/run_tests.sh build/lead build/lead/pyadamas

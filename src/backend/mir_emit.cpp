@@ -133,8 +133,12 @@ void AsmGen::emit_mir_inst(const mir::Inst& in) {
             if (d.kind != MOperandKind::Reg) {
                 emit2(MOp::kMovq, sa, kRax);
                 op = mreg_operand(kRax);
-            } else if (d.text != sa.text) {
-                emit2(MOp::kMovq, sa, d);
+            } else {
+                // 目标/左操作数都在寄存器：先抄左操作数（相等则免），运算落 d。
+                // **op 必须跟随 d**——留在 sa 会把结果写进左操作数寄存器/内存，
+                // 内存左操作数时更会生成 `addq mem, mem` 非法指令。
+                if (d.text != sa.text) emit2(MOp::kMovq, sa, d);
+                op = d;
             }
             const MOp mop = in.op == mir::Op::Add     ? MOp::kAddq
                             : in.op == mir::Op::Sub   ? MOp::kSubq
@@ -161,8 +165,9 @@ void AsmGen::emit_mir_inst(const mir::Inst& in) {
             if (d.kind != MOperandKind::Reg) {
                 emit2(MOp::kMovq, sa, kRax);
                 op = mreg_operand(kRax);
-            } else if (d.text != sa.text) {
-                emit2(MOp::kMovq, sa, d);
+            } else {
+                if (d.text != sa.text) emit2(MOp::kMovq, sa, d);
+                op = d;
             }
             emit2(MOp::kMovq, sb, kRcx);
             emit2(in.op == mir::Op::Shl ? MOp::kShlq : MOp::kSarq, kCl, op);
@@ -180,8 +185,9 @@ void AsmGen::emit_mir_inst(const mir::Inst& in) {
             if (d.kind != MOperandKind::Reg) {
                 emit2(MOp::kMovsd, sa, kXmm0);
                 op = mreg_operand(kXmm0);
-            } else if (d.text != sa.text) {
-                emit2(MOp::kMovsd, sa, d);
+            } else {
+                if (d.text != sa.text) emit2(MOp::kMovsd, sa, d);
+                op = d;
             }
             const MOp mop = in.op == mir::Op::FAdd   ? MOp::kAddsd
                             : in.op == mir::Op::FSub ? MOp::kSubsd
@@ -265,8 +271,9 @@ void AsmGen::emit_mir_inst(const mir::Inst& in) {
             if (d.kind != MOperandKind::Reg) {
                 emit2(MOp::kMovq, sa, kRax);
                 op = mreg_operand(kRax);
-            } else if (d.text != sa.text) {
-                emit2(MOp::kMovq, sa, d);
+            } else {
+                if (d.text != sa.text) emit2(MOp::kMovq, sa, d);
+                op = d;
             }
             emit1(in.op == mir::Op::Neg ? MOp::kNegq : MOp::kNotq, op);
             if (d.kind != MOperandKind::Reg) emit2(MOp::kMovq, kRax, d);
@@ -370,6 +377,10 @@ void AsmGen::emit_mir_inst(const mir::Inst& in) {
             return;
         }
         case mir::Op::Fallback: {
+            const bool fp_dst =
+                in.dst >= 0 && static_cast<size_t>(in.dst) < f.vreg_ty.size() &&
+                f.vreg_ty[static_cast<size_t>(in.dst)] &&
+                f.vreg_ty[static_cast<size_t>(in.dst)]->kind == TyKind::Float;
             // 立即数折叠的值没有定义指令：先物化回自己的栈槽，旧发射器才读得到。
             for (int32_t v : in.uses)
                 if (is_imm(v))
@@ -388,8 +399,21 @@ void AsmGen::emit_mir_inst(const mir::Inst& in) {
             dst_loc_.clear();
             block_stores_.clear();
             block_use_.reset_first_use();
+            // 浮点 dst 的 fallback：旧发射器有路径假定 dst_mop 是可写的 xmm 寄存器
+            // （如 gen_bin_fp 快路径 `move_fp(d, sa); emit2(kMulsd, sb, d)`）。MIR 下
+            // dst 默认是 vreg 栈槽（内存），两步都会生成 SSE 非法编码。这里借一个
+            // xmm 临时候选作 dst_loc_，emit 后把结果写回 vreg 栈槽。
+            // 用 xmm3（fp 临时池首项）而非 xmm0-2：旧发射器把 xmm0-2 当固定 scratch。
+            // 安全性：MIR 只给「区间内部不跨 fallback」的浮点值分 xmm，因此本指令位置
+            // 不会有活着的 MIR 浮点寄存器值被借用的 xmm3 覆盖。
+            if (fp_dst) dst_loc_ = mreg_operand(mreg_from_name(kFpTempRegs[0]));
             // 3) 交给旧发射器（唯一次语义实现）。
             gen_inst(*ra_.mir_plan->fn.ir_insts[static_cast<size_t>(in.ir_pos)]);
+            if (fp_dst) {
+                emit2(MOp::kMovsd, mreg_operand(mreg_from_name(kFpTempRegs[0])),
+                      vreg_mem_[static_cast<size_t>(in.dst)]);
+                dst_loc_.clear();
+            }
             // 4) dst 在寄存器 → 从栈槽装回。
             if (in.dst >= 0) {
                 if (const MOperand* g = gpr_loc(in.dst))

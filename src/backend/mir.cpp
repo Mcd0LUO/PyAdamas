@@ -446,10 +446,13 @@ std::vector<LiveInterval> build_live_intervals(const Function& fn, const Livenes
         li.start = start;
         li.end = end;
         li.klass = fn.klass[v];
-        // 定义点之后的 fallback 才算「跨调用」；定义总是一个指令。
+        // 区间内出现 fallback 即「跨调用」。**唯一例外是定义该值的那条 fallback
+        // 自身**（p == dv，emit 完会把结果写回槽/寄存器，安全）。不能只查
+        // p > dv：循环回边会让 fallback 落在定义点之前（body 定义、header 调用），
+        // 那种 xmm 值同样会被 call 打掉，漏判就是静默错值。
         auto it = std::lower_bound(fb_pos.begin(), fb_pos.end(), start);
         for (; it != fb_pos.end() && *it < end; ++it)
-            if (*it > dv) {
+            if (*it != dv) {
                 li.crosses_fallback = true;
                 break;
             }
