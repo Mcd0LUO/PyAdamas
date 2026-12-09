@@ -446,10 +446,13 @@ std::vector<LiveInterval> build_live_intervals(const Function& fn, const Livenes
         li.start = start;
         li.end = end;
         li.klass = fn.klass[v];
-        // 定义点之后的 fallback 才算「跨调用」；定义总是一个指令。
+        // 区间内出现 fallback 即「跨调用」。**唯一例外是定义该值的那条 fallback
+        // 自身**（p == dv，emit 完会把结果写回槽/寄存器，安全）。不能只查
+        // p > dv：循环回边会让 fallback 落在定义点之前（body 定义、header 调用），
+        // 那种 xmm 值同样会被 call 打掉，漏判就是静默错值。
         auto it = std::lower_bound(fb_pos.begin(), fb_pos.end(), start);
         for (; it != fb_pos.end() && *it < end; ++it)
-            if (*it > dv) {
+            if (*it != dv) {
                 li.crosses_fallback = true;
                 break;
             }
@@ -643,9 +646,10 @@ bool build_plan(const IRFunction& f, Plan* out, std::string* err) {
         for (const Inst& in : b.insts)
             if (in.op == Op::Fallback) out->fallback_count++;
     int64_t saved = 0;
+    // alloc 已在上面 move 进 out->alloc：这里必须读 out->alloc（moved-from vector 为空）。
     for (const LiveInterval& r : out->intervals)
-        if (alloc.gpr[static_cast<size_t>(r.value)] >= 0 ||
-            alloc.xmm[static_cast<size_t>(r.value)] >= 0)
+        if (out->alloc.gpr[static_cast<size_t>(r.value)] >= 0 ||
+            out->alloc.xmm[static_cast<size_t>(r.value)] >= 0)
             saved += (r.end - r.start);
     out->saved_positions = saved;
     return true;

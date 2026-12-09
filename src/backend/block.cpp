@@ -186,6 +186,10 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
         f_ = &f;
         fi_ = fi;
         gen_ = f.is_generator;
+        // 每个函数入口清空 MIR 计划：prepare_mir 只在非生成器分支调用，
+        // 生成器/（异常路径提前返回的）函数若不在这里清，会带着上一个函数的
+        // 计划去 emit_mir_body —— 重复块标签 + 覆盖 n_saved_regs_（实测踩到）。
+        ra_.mir_plan.reset();
         n_slots_ = static_cast<int>(f.slot_ty.size());
         frame_rec_ = false;
         frame_.owned.clear();
