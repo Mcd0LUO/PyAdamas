@@ -64,7 +64,58 @@ bool vect_temp_dead_on() {
     return on;
 }
 
+// PYADAMAS_VECT_TAIL_FAST（默认开）：2-lane 向量循环的尾处理泛化。
+//
+// 问题：SSE2 2-lane 循环只覆盖偶数个元素；退出时若余 1 个元素，原实现经 cond
+// 回体块、入口守卫失败后跳标量尾——那是一条「逐元素全检查」的路径（每个下标
+// 取/存都要 kind+len+负索引检查，且代码是 lowering 的栈式标量体）。对 trip 很小
+// 的循环，这条尾在总指令数里占大头。
+//
+// 修法（纯通用，无基准名/形状特判）：把向量循环体按「hi-only」模式再发一次——
+// 两个 lane 按 [n-2, n-1] 计算，lane0（n-2）是上一对已处理过的元素、只作垃圾
+// 丢弃，只保留 lane1（n-1，真正的余数）的写。前提复用入口已经证完的
+// len/kind/负索引/别名/不交叠守卫结论：index(j) 对 0<=j<=n-1 在界内且非负
+//（affine 守卫对上界取 j=n-1、下界取 inv+off_min，coef>=0 单调），所以 lane n-2
+// 也在界内；lane0 的读不改内存，lane0 的写被屏蔽 → 逐位结果与标量尾相同。
+// 两条来路都进同一条 hi 尾：入口 trip==1（j+1==n）与成对循环退出时 j==n-1。
+// 关闭：PYADAMAS_VECT_TAIL_FAST=0 产出的 asm 与改动前逐字节相同（所有新发射点
+// 都在 if (L.tf) 里，判据失败零字节）。
+bool vect_tail_fast_on() {
+    static const bool on = [] {
+        const char* e = std::getenv("PYADAMAS_VECT_TAIL_FAST");
+        return !(e != nullptr && std::strcmp(e, "0") == 0);
+    }();
+    return on;
+}
+
 }  // namespace
+
+// R5 尾快路径的形状/寄存器可行性判定（分析全部完成后调用；判据只有 IR 结构与
+// 寄存器分配结果，无基准名/循环形状特判）。AVX 相关收紧在 try_loop 发射点做
+//（那里才有 L.avx_int 的结论）。
+bool VectPlanner::Loop::tf_ok() const {
+    if (!vect_tail_fast_on()) return false;
+    // 1) 不变量步长（lane 是 q / q+p）的退出条件是 J1 < n，尾部语义不同。
+    if (has_stride) return false;
+    // 2) packed 浮点累加（PYADAMAS_VECT_FASTFLOAT）没有「只加高 lane」的形态。
+    if (gen_.vect_fastfloat())
+        for (const Red& r : reds) if (r.is_float) return false;
+    // 3) hi-only 体的写只要涉及 map 写就要抽高 lane 的 scratch（SCATMP；正常
+    // 路径在散射写/累加写时才分配它）。没有写的循环（纯归约）不需要。
+    bool any_write = false;
+    for (const Access& a : accesses) if (a.write) any_write = true;
+    if (any_write && SCATMP == kMRegNone) return false;
+    // 4) int 归约的 hi-only 累加用 HSCR 当 scratch（出口水平求和之前是死值）。
+    for (const Red& r : reds)
+        if (!r.is_float && HSCR == kMRegNone) return false;
+    // 5) float 归约的 hi-only 提取在 expr 被共享时要 FSCR 副本。
+    for (const Red& r : reds) {
+        if (!r.is_float) continue;
+        auto lu = last_use.find(resolve_src(r.expr));
+        if (lu != last_use.end() && lu->second > r.store_pos && FSCR == kMRegNone) return false;
+    }
+    return true;
+}
 
 bool VectPlanner::try_loop(const Block& b) {
     if (!gen_.vect_func_ok()) return false;
@@ -787,9 +838,43 @@ bool VectPlanner::try_loop(const Block& b) {
         L.JVEC = plan.jvec;
     }
 
+    // ── AVX2 4-lane（整数路径，运行时派发）──────────────────────────────
+    // 体块里只要出现浮点值（VecF/InvF）或浮点累加器，就整段留给 SSE2 2-lane：
+    // 浮点 reduction 必须保序（逐位一致），4-lane 拿不到收益（文档 §P3）。
+    // 判据只有 IR 结构（分类结果），没有任何基准名/基准字面量。
+    for (auto& [v, cc] : L.cls)
+        if (cc.kind == vect::VK::VecF || cc.kind == vect::VK::InvF) L.avx_int = false;
+    for (const Red& r : L.reds) if (r.is_float) L.avx_int = false;
+    // coef==0 的不变量下标元素装载只在 SSE2 2-lane 里做了广播；4-lane 发射器
+    // 没有这条路径 → 含这类访问的循环整段留给 SSE2。
+    for (const Access& a : L.accesses) if (a.coef == 0) L.avx_int = false;
+    // 重复地址累加写只有 SSE2 序列（4-lane 发射器不认这个角色）→ 也留给 SSE2。
+    for (Role r : L.role) if (r == Role::AccStore) L.avx_int = false;
+    // 4-lane 发射器没有 Cmp 序列 -> SSE2 2-lane。
+    if (L.has_cmp) L.avx_int = false;
+    // 跨组地址区间不相交守卫只有 SSE2 序列（4-lane 发射器不认）→ 留给 SSE2。
+    if (!L.dj_guards.empty()) L.avx_int = false;
+    // 不变量步长（两 lane 是 q / q+p 的散射访问）只有 SSE2 序列。
+    if (L.has_stride) L.avx_int = false;
+
     // ── 全部分析通过 → 发射向量前奏 ──────────────────────────────────────
     L.tail = gen_.fresh_label("vecttail");
     L.vec = gen_.fresh_label("vectvec");
+    // R5 尾处理（PYADAMAS_VECT_TAIL_FAST，默认开；=0 逐字节回退）：2-lane 覆盖不到
+    // 的奇余数（恰 1 个元素）不再走「逐元素全检查」的标量体。判据 tf_ok() 只看本循环
+    // 的形状/寄存器可行性（无 AVX 4/8-lane 段、无步长形状、无 packed 浮点累加、有
+    // hi-only 写所需的 scratch），与基准名/循环形状无关。
+    // 含 AVX 4/8-lane 发射段的循环不启用：它们的退出/余数约定与本路径不同（余数
+    // 仍走标量），判据是发射器结构（avx_int / avx512f 尝试条件），不是基准形状。
+    // AVX-512F 纯浮点 map 段只在 pa_cpu_avx512 非 0 时进入，否则先跳 2-lane 循环
+    // （见 backend/vect_avx512.cpp 的入口分派），所以它与尾快路径可共存：AVX-512
+    // 段自己的退出按 8 的倍数取整后跳标量尾，不会与这里的 hi 尾交错。
+    L.tf = L.tf_ok() && !L.avx_int;
+    if (L.tf) {
+        L.tf_odd = gen_.fresh_label("vecttfodd");
+        L.tf_redo = gen_.fresh_label("vecttfrd");
+        L.tf_red = gen_.fresh_label("vecttfrd0");
+    }
     if (std::getenv("PYADAMAS_VECT_DBG"))
         std::fprintf(stderr, "[vect] vectorize loop body bb%d (sJ=%d reds=%zu lists=%zu inv=%zu)\n",
                      L.body_bi, L.sJ, L.reds.size(), L.lists.size(), L.uniq_inv.size());
@@ -799,7 +884,9 @@ bool VectPlanner::try_loop(const Block& b) {
     // 守卫：j+1<n、j>=0。
     gen_.emit2(MOp::kLeaq, AsmGen::op_mem(L.JREG, 1), kRax);
     gen_.emit2(MOp::kCmpq, L.n_op, kRax);
-    gen_.emit_jmp(MOp::kJge, L.tail);
+    // 尾快路径：j+1 == n（恰余 1 个元素）也要跑完守卫+setup，再由入口分派进 hi-only
+    // 尾；j+1 > n（trip<=0，cond 已排除）才直接标量。非尾快路径与改动前逐字节相同。
+    gen_.emit_jmp(L.tf ? MOp::kJg : MOp::kJge, L.tail);
     gen_.emit2(MOp::kTestq, L.JREG, L.JREG);
     gen_.emit_jmp(MOp::kJs, L.tail);
 
@@ -886,24 +973,19 @@ bool VectPlanner::try_loop(const Block& b) {
     // 跨步计数器初始化：K = coef*8*j（j 已从栈提到 JREG）。
     for (int64_t c : L.kcoefs) vect_affine_kinit(L.kreg[c], L.JREG, c);
 
-    // ── AVX2 4-lane（整数路径，运行时派发）──────────────────────────────
-    // 体块里只要出现浮点值（VecF/InvF）或浮点累加器，就整段留给 SSE2 2-lane：
-    // 浮点 reduction 必须保序（逐位一致），4-lane 拿不到收益（文档 §P3）。
-    // 判据只有 IR 结构（分类结果），没有任何基准名/基准字面量。
-    for (auto& [v, cc] : L.cls)
-        if (cc.kind == vect::VK::VecF || cc.kind == vect::VK::InvF) L.avx_int = false;
-    for (const Red& r : L.reds) if (r.is_float) L.avx_int = false;
-    // coef==0 的不变量下标元素装载只在 SSE2 2-lane 里做了广播；4-lane 发射器
-    // 没有这条路径 → 含这类访问的循环整段留给 SSE2。
-    for (const Access& a : L.accesses) if (a.coef == 0) L.avx_int = false;
-    // 重复地址累加写只有 SSE2 序列（4-lane 发射器不认这个角色）→ 也留给 SSE2。
-    for (Role r : L.role) if (r == Role::AccStore) L.avx_int = false;
-    // 4-lane 发射器没有 Cmp 序列 -> SSE2 2-lane。
-    if (L.has_cmp) L.avx_int = false;
-    // 跨组地址区间不相交守卫只有 SSE2 序列（4-lane 发射器不认）→ 留给 SSE2。
-    if (!L.dj_guards.empty()) L.avx_int = false;
-    // 不变量步长（两 lane 是 q / q+p 的散射访问）只有 SSE2 序列。
-    if (L.has_stride) L.avx_int = false;
+    // ── R5 尾快路径：入口分派 ──────────────────────────────────────────
+    if (L.tf) {
+        // 入口分派：trip==1（j+1 == n，恰 1 个元素）→ hi-only 尾；否则成对路径。
+        // 两条路径共用上面已证完的 kind/len/别名/不交叠守卫结论。
+        const std::string pair_entry = gen_.fresh_label("vecttfp");
+        gen_.emit2(MOp::kLeaq, AsmGen::op_mem(L.JREG, 1), kRax);
+        gen_.emit2(MOp::kCmpq, L.n_op, kRax);
+        gen_.emit_jmp(MOp::kJl, pair_entry);
+        gen_.emit2(MOp::kTestq, L.JREG, L.JREG);
+        gen_.emit_jmp(MOp::kJe, L.tail);   // j==0（n==1）：无 lane j-1，回标量
+        gen_.emit_jmp(MOp::kJmp, L.tf_odd);
+        gen_.label(pair_entry);
+    }
     L.avx.body = &L.BI; L.avx.role = &L.role; L.avx.acc = &L.accesses; L.avx.acc_at = &L.acc_at;
     L.avx.bases = &L.bases; L.avx.reds = &L.reds; L.avx.xmm_of = &L.xmm_of_fn;
     L.avx.uniq_inv = &L.uniq_inv; L.avx.inv_reg = &L.inv_reg;
@@ -932,265 +1014,8 @@ bool VectPlanner::try_loop(const Block& b) {
     // pshufd 三操作数形式（本 GAS 不接受两操作数写法，同 backend/simd.cpp）。
     // 向量循环体。
     gen_.label(L.vec);
-    for (size_t i = 0; i < L.BI.size(); ++i) {
-        const Inst& in = L.BI[i];
-        switch (L.role[i]) {
-            case Role::Load: {
-                VReg r = L.resolve_src(in.dst);
-                MReg rd = L.tmp_reg[r];
-                const Access& a = L.accesses[static_cast<size_t>(L.acc_at[i])];
-                // coef==0（循环内不变下标）不需要跨步计数器，发射侧走广播装载。
-                MReg kb = (a.coef == 1 || a.coef == 0) ? kMRegNone : L.kreg[a.coef];
-                vect_affine_load(L.bases[static_cast<size_t>(a.bidx)].reg, L.JREG, kb,
-                                 a.coef, a.off, rd, L.GSCR);
-                break;
-            }
-            case Role::Bin: {
-                VReg r = L.resolve_src(in.dst);
-                MReg rd = L.tmp_reg[r];
-                // P5b：归纳变量当整数算术操作数 —— 本轮首个使用点物化一次
-                // [j, j+1]（序列与 Convert 的 j_src 分支同一份）。
-                if (L.JVEC != kMRegNone && static_cast<int>(i) == L.j_first)
-                    vect_jvec2(L.JREG, 0, L.JVEC, L.SEQ1);
-                if (in.op == IrOp::Cmp) {
-                    // 整数 Eq/Ne -> 0/1 的 64 位 lane（与标量 sete/setne 一致）：
-                    //   t = pcmpeqd(a,b); SEQ1 = swap_adjacent_dwords(t)（B1）;
-                    //   t &= SEQ1（64 位 lane 全 1 <=> 两半都相等）；Ne 取反；t >>= 63。
-                    MReg ra = L.xmm_of(in.a);
-                    MReg rb = L.xmm_of(in.b);
-                    if (ra == kMRegNone || rb == kMRegNone || L.SEQ1 == kMRegNone) return false;
-                    if (rd != ra) gen_.emit2(MOp::kMovapd, ra, rd);
-                    gen_.emit2(MOp::kPcmpeqd, rb, rd);
-                    gen_.emit2(MOp::kMovapd, rd, L.SEQ1);
-                    L.pshufd(0xB1, L.SEQ1);
-                    gen_.emit2(MOp::kPand, L.SEQ1, rd);
-                    if (in.cop == CmpKind::Ne) {
-                        gen_.emit2(MOp::kPcmpeqd, L.SEQ1, L.SEQ1);
-                        gen_.emit2(MOp::kPxor, L.SEQ1, rd);
-                    }
-                    gen_.emit_imm(MOp::kPsrlq, 63, rd);
-                    break;
-                }                if (in.op == IrOp::Convert) {
-                    // i64→f64 折算（与标量 cvtsi2sdq 逐位一致，任意 i64）：
-                    //   x = hi_s*2^32 + lo_u（hi_s 算术高32 ∈ [-2^31,2^31)，
-                    //   lo_u 无符号低32 ∈ [0,2^32)）。hi_f=cvtdq2pd(hi_s) 精确
-                    //   （|hi_s|<2^53），×2^32 是 2 的幂缩放仍精确；lo 修正：
-                    //   psrad(lo,31) 符号掩码 → cvtdq2pd = -1.0/0.0 → ×2^32 =
-                    //   -2^32/+0.0 → lo_s_f 减之 = lo_u（精确，<2^53；lo=0 时
-                    //   +0-+0=+0）。末条 addpd 两精确操作数之和恰为整数 x →
-                    //   单次 RN 舍入 = cvtsi2sdq(x)（任何 MXCSR 舍入模式同理，
-                    //   中间量全精确）。INT64_MIN：hi_s=-2^31, lo_u=0 → -2^63 精确。
-                    const VClass& cc = L.cls[r];
-                    if (L.intfast_conv.count(r) != 0) {
-                        // 32 位守卫快路径（0.418）：守卫保证值在 [0, 2^31)。
-                        // 取两个 lane 的低 32 位（dword 0/2）后一条 cvtdq2pd
-                        // 精确折算，代替拆高低 32 位的 13 条通用序列。
-                        MReg ra = L.xmm_of(in.a);
-                        if (ra == kMRegNone) return false;
-                        if (rd != ra) gen_.emit2(MOp::kMovapd, ra, rd);
-                        L.pshufd(0x88, rd);              // [lo0, lo1, lo0, lo1]
-                        gen_.emit2(MOp::kCvtdq2pd, rd, rd);
-                        break;
-                    }
-                    if (cc.j_src) {
-                        // 构造 [j+off, j+off+1]（j 任意 i64，折算无需范围守卫）。
-                        vect_jvec2(L.JREG, cc.off, rd, L.SEQ1);
-                    } else {
-                        MReg ra = L.xmm_of(in.a);
-                        if (ra == kMRegNone) return false;  // 不应发生（dry-run 完备）
-                        if (rd != ra) gen_.emit2(MOp::kMovapd, ra, rd);
-                    }
-                    // 注意 cvtdq2pd 源是 m64：转 dword0/dword1（低 64 位内
-                    // 两个 i32），不是每 lane 低 32。2-lane i64 向量 dword 布局
-                    // [lo0,hi0,lo1,hi1] → pshufd 0xDD 聚 [hi0,hi1]、0x88 聚
-                    // [lo0,lo1] 到低 64 位再转。
-                    gen_.emit2(MOp::kMovapd, rd, L.SEQ1);
-                    L.pshufd(0xDD, L.SEQ1);                    // [hi0,hi1,hi0,hi1]
-                    gen_.emit2(MOp::kCvtdq2pd, L.SEQ1, L.SEQ1);     // hi_s 按 signed i32，精确
-                    gen_.emit2(MOp::kMulpd, L.TWO32, L.SEQ1);       // hi_f*2^32 精确
-                    gen_.emit2(MOp::kMovapd, rd, L.SEQ2);
-                    gen_.emit_imm(MOp::kPsrad, 31, L.SEQ2);       // 逐 dword 符号掩码
-                    L.pshufd(0x88, L.SEQ2);                    // [s(lo0),s(lo1),...]
-                    gen_.emit2(MOp::kCvtdq2pd, L.SEQ2, L.SEQ2);     // -1.0 / 0.0
-                    gen_.emit2(MOp::kMulpd, L.TWO32, L.SEQ2);       // -2^32 / +0.0
-                    L.pshufd(0x88, rd);                      // [lo0,lo1,lo0,lo1]
-                    gen_.emit2(MOp::kCvtdq2pd, rd, rd);         // lo_s_f（signed i32）
-                    gen_.emit2(MOp::kSubpd, L.SEQ2, rd);          // lo_u_f 精确
-                    gen_.emit2(MOp::kAddpd, L.SEQ1, rd);          // 单次舍入 = cvtsi2sdq
-                    break;
-                }
-                if (in.op == IrOp::CallRt) {
-                    // math.sqrt 的 2-lane 序列（与标量 sqrtsd fast path 逐位一致）：
-                    // 低/高 lane 分别 sqrtsd，movlhps 拼回。任一 lane 为负（或
-                    // NaN → 走标量只是慢一点，结果同 NaN）跳标量尾；x<0 的
-                    // ValueError 由标量路径按原时机抛出。
-                    MReg ra = L.xmm_of(in.args[0]);
-                    if (ra == kMRegNone) return false;   // 不应发生（dry-run 完备）
-                    if (rd != ra) gen_.emit2(MOp::kMovapd, ra, rd);
-                    gen_.emit2(MOp::kXorpd, L.SQRZ, L.SQRZ);       // 0.0（借用 scratch，现清）
-                    gen_.emit2(MOp::kComisd, L.SQRZ, rd);          // rd ? 0
-                    gen_.emit_jmp(MOp::kJb, L.tail);               // rd<0 或 NaN → 标量尾
-                    gen_.emit2(MOp::kMovapd, rd, L.SQRTMP);
-                    gen_.emit2(MOp::kMovhlps, L.SQRTMP, L.SQRTMP); // 高 lane 复制到低
-                    gen_.emit2(MOp::kComisd, L.SQRZ, L.SQRTMP);
-                    gen_.emit_jmp(MOp::kJb, L.tail);
-                    gen_.emit2(MOp::kSqrtsd, rd, rd);              // 低 lane sqrt
-                    gen_.emit2(MOp::kSqrtsd, L.SQRTMP, L.SQRTMP);  // 高 lane sqrt
-                    gen_.emit2(MOp::kMovlhps, L.SQRTMP, rd);       // rd.hi = sqrt(hi)
-                    break;
-                }
-                // int // 与 %（除数为 2 的幂常量）：只读被除数，除数只用
-                // 编译期移位量（不占寄存器、不参与广播）。
-                int dsh = -1;
-                const bool intdiv2 =
-                    (in.bop == BinKind::FloorDiv || in.bop == BinKind::Mod) &&
-                    vect_div_pow2(in.b, &dsh);
-                MReg ra = L.xmm_of(in.a);
-                MReg rb = intdiv2 ? kMRegNone : L.xmm_of(in.b);
-                if (ra == kMRegNone || (!intdiv2 && rb == kMRegNone)) return false;  // 不应发生
-                if (intdiv2 && in.bop == BinKind::FloorDiv && dsh > 0 &&
-                    L.SEQ1 == kMRegNone) return false;                     // 不应发生
-                if (rd != ra) gen_.emit2(MOp::kMovapd, ra, rd);
-                if (intdiv2) {
-                    if (in.bop == BinKind::FloorDiv && L.intfast_div.count(r) != 0) {
-                        // 32 位守卫快路径：被除数非负 → 逻辑右移就是 floor 除
-                        // 2^m（标量 sarq 对非负值同结果），省掉符号修正合成。
-                        if (dsh > 0) gen_.emit_imm(MOp::kPsrlq, dsh, rd);
-                        break;
-                    }
-                    vect_intdiv2(rd, L.SEQ1, in.bop == BinKind::Mod, dsh);
-                    break;
-                }
-                const bool is_int = gen_.ty_of(in.dst) && gen_.ty_of(in.dst)->kind == TyKind::Int;
-                MOp op = MOp::kAddpd;
-                if (is_int) {
-                    if (in.bop == BinKind::Mul) {
-                        if (L.intfast_mul.count(r) != 0) {
-                            // 32 位守卫快路径：两操作数非负且 < 2^32，pmuludq
-                            // 逐 lane 取低 32 位无符号乘 = 精确 64 位积，无需
-                            // 交叉项拼装与符号修正（10 条 → 1 条）。
-                            gen_.emit2(MOp::kPmuludq, rb, rd);
-                            break;
-                        }
-                        // 全 i64 乘重建（rd=A 已装好，rb=B 保持不动）：
-                        //   a*b mod 2^64 = a_lo*b_lo + ((a_lo*b_hi + a_hi*b_lo) mod 2^32)<<32
-                        // a_lo/a_hi 是 64 位 lane 的低/高 32 位（无符号拆半，对负数
-                        // 补码同样成立）。pmuludq 逐 lane 取低 32 位无符号乘 → 精确
-                        // 64 位积（<2^64）；paddq/psllq 的模 2^64/丢高位恰好实现上式
-                        // 的 mod 2^32 与 <<32 → 与标量 imulq 低 64 位逐位一致，
-                        // 任意 i64（含负数/INT64_MIN）无需值域守卫。
-                        gen_.emit2(MOp::kMovapd, rb, L.SEQ1);
-                        gen_.emit_imm(MOp::kPsrlq, 32, L.SEQ1);      // SEQ1 = b_hi
-                        gen_.emit2(MOp::kPmuludq, rd, L.SEQ1);       // SEQ1 = a_lo*b_hi
-                        gen_.emit2(MOp::kMovapd, rd, L.SEQ2);
-                        gen_.emit_imm(MOp::kPsrlq, 32, L.SEQ2);      // SEQ2 = a_hi
-                        gen_.emit2(MOp::kPmuludq, rb, L.SEQ2);       // SEQ2 = b_lo*a_hi
-                        gen_.emit2(MOp::kPaddq, L.SEQ2, L.SEQ1);       // 交叉项和（mod 2^64）
-                        gen_.emit_imm(MOp::kPsllq, 32, L.SEQ1);      // 只留低 32 并 <<32
-                        gen_.emit2(MOp::kPmuludq, rb, rd);         // rd = a_lo*b_lo（精确）
-                        gen_.emit2(MOp::kPaddq, L.SEQ1, rd);         // rd = a*b mod 2^64
-                        break;
-                    }
-                    switch (in.bop) {
-                        case BinKind::Add: op = MOp::kPaddq; break;
-                        case BinKind::Sub: op = MOp::kPsubq; break;
-                        default: return false;
-                    }
-                } else {
-                    switch (in.bop) {
-                        case BinKind::Add: op = MOp::kAddpd; break;
-                        case BinKind::Sub: op = MOp::kSubpd; break;
-                        case BinKind::Mul: op = MOp::kMulpd; break;
-                        case BinKind::Div: op = MOp::kDivpd; break;
-                        default: return false;
-                    }
-                }
-                gen_.emit2(op, rb, rd);
-                break;
-            }
-            case Role::MapStore: {
-                const Access& a = L.accesses[static_cast<size_t>(L.acc_at[i])];
-                MReg rc = L.xmm_of(in.c);
-                if (rc == kMRegNone) return false;
-                MReg bs = L.bases[static_cast<size_t>(a.bidx)].reg;
-                if (L.has_stride && a.coef == 1) {
-                    // 不变量步长散射写：lane0 → base + q*8 + off*8；
-                    // lane1 → base + (q+p)*8 + off*8（高 lane 抽出后 movsd）。
-                    if (L.SCATMP == kMRegNone) return false;
-                    gen_.emit2(MOp::kMovsd, rc, AsmGen::op_mem(bs, L.JREG, 8, a.off * 8));
-                    gen_.emit2(MOp::kMovhlps, rc, L.SCATMP);
-                    gen_.emit2(MOp::kMovsd, L.SCATMP,
-                               AsmGen::op_mem(bs, L.J1REG, 8, a.off * 8));
-                } else if (a.coef == 1) {
-                    vect_affine_store(bs, L.JREG, a.off, rc);
-                } else {
-                    // 散射写：lane0 → base + K + off*8（K 已按 coef*16 跨步），
-                    // lane1 → 再 + coef*8。x86 没有 packed scatter，两条 movsd。
-                    if (L.SCATMP == kMRegNone) return false;      // 不应发生
-                    MReg kb = L.kreg[a.coef];
-                    gen_.emit2(MOp::kMovsd, rc, AsmGen::op_mem(bs, kb, 1, a.off * 8));
-                    gen_.emit2(MOp::kMovhlps, rc, L.SCATMP);      // SCATMP.lo = rc.hi
-                    gen_.emit2(MOp::kMovsd, L.SCATMP,
-                               AsmGen::op_mem(bs, kb, 1, (a.off + a.coef) * 8));
-                }
-                break;
-            }
-            case Role::AccStore: {
-                // 重复地址原地累加写：两个 lane 写同一地址 → 有序合并成一次写。
-                //   tt = 配对的广播装载寄存器 [t, t]
-                //   ACCTMP.lo = et.hi（lane1 的增量）
-                //   tt.lo = (t ± e0) ± e1      ← 两条单精度标量运算，顺序/舍入与
-                //                                标量逐位一致（保序）
-                //   store tt.lo → addr
-                const Access& a = L.accesses[static_cast<size_t>(L.acc_at[i])];
-                auto asi = L.acc_store_at.find(static_cast<int>(i));
-                if (asi == L.acc_store_at.end() || L.ACCTMP == kMRegNone) return false;
-                const VAccStore& as = L.acc_stores[static_cast<size_t>(asi->second)];
-                MReg tt = L.xmm_of(as.load);
-                MReg et = L.xmm_of(as.expr);
-                if (tt == kMRegNone || et == kMRegNone) return false;
-                gen_.emit2(MOp::kMovhlps, et, L.ACCTMP);       // ACCTMP.lo = et.hi
-                const MOp fop = as.is_sub ? MOp::kSubsd : MOp::kAddsd;
-                gen_.emit2(fop, et, tt);                        // tt.lo = t ± e0
-                gen_.emit2(fop, L.ACCTMP, tt);                  // tt.lo = (t ± e0) ± e1
-                gen_.emit2(MOp::kMovsd, tt,
-                           AsmGen::op_mem(L.bases[static_cast<size_t>(a.bidx)].reg, a.off * 8));
-                break;
-            }
-            case Role::RedStore: {
-                const Red* rp = L.red_of_slot(in.idx);
-                if (!rp) return false;                    // 不应发生
-                MReg re = L.xmm_of(rp->expr);
-                if (re == kMRegNone) return false;
-                if (rp->is_float && gen_.vect_fastfloat()) {
-                    // packed 累加：acc[0..1] += expr[0..1]，两条独立链；不保序（默认关）。
-                    gen_.emit2(MOp::kAddpd, re, rp->XT);
-                } else if (rp->is_float) {
-                    // 保序提取累加：acc += e0; acc += e1（或 acc -= e0; acc -= e1，
-                    // 减号归约按同一 lane 顺序 subsd → 与标量逐位一致）。
-                    // expr 被共享（末次使用晚于本 store）→ scratch 副本提取，
-                    // 不破坏后续使用者。
-                    MReg ex = re;
-                    auto lu = L.last_use.find(L.resolve_src(rp->expr));
-                    if (lu != L.last_use.end() && lu->second > rp->store_pos) {
-                        if (L.FSCR == kMRegNone) return false;  // 不应发生
-                        gen_.emit2(MOp::kMovapd, re, L.FSCR);
-                        ex = L.FSCR;
-                    }
-                    const MOp fop = rp->is_sub ? MOp::kSubsd : MOp::kAddsd;
-                    gen_.emit2(fop, ex, rp->XT);
-                    gen_.emit2(MOp::kMovhlps, ex, ex);
-                    gen_.emit2(fop, ex, rp->XT);
-                    if (rp->acc_stack) gen_.emit2(MOp::kMovsd, rp->XT, rp->loc);
-                } else {
-                    // int：paddq 2-lane 累加（模 2^64 精确），出口水平求和。
-                    gen_.emit2(MOp::kPaddq, re, rp->IACC);
-                }
-                break;
-            }
-            default: break;
-        }
-    }
+    // ── 向量循环体（SSE2 2-lane 常规成对发射；实现在 backend/vect_planner_body.cpp）──
+    if (!L.emit_body(false)) return false;
     // 跨步计数器推进：一条向量迭代消费 2 个 lane，各跨 coef 个元素。
     for (int64_t c : L.kcoefs) vect_affine_step(L.kreg[c], c);
     if (L.has_stride) {
@@ -1209,9 +1034,18 @@ bool VectPlanner::try_loop(const Block& b) {
     gen_.emit2(MOp::kCmpq, L.n_op, kRax);
     gen_.emit_jmp(MOp::kJl, L.vec);
     }
+    // R5：成对循环退出时 j == n（偶数，无余数）或 j == n-1（奇余 1）。后者进 hi-only
+    // 尾（与入口 trip==1 分派同一条 tf_odd 路径：两处的 JREG 都恰是 n-1）。
+    if (L.tf) {
+        gen_.emit2(MOp::kLeaq, AsmGen::op_mem(L.JREG, 1), kRax);
+        gen_.emit2(MOp::kCmpq, L.n_op, kRax);
+        gen_.emit_jmp(MOp::kJe, L.tf_odd);
+    }
     if (L.avx2) gen_.label(L.vexit);            // AVX2 段与 SSE2 段在此汇合
     if (L.avx512) gen_.label(L.vexit512);       // AVX-512 段出口（同址）
     if (L.avx512f) gen_.label(L.vexitf);        // AVX-512F 浮点 map 段出口（同址）
+    // R5：归约出口。hi-only 尾体（与 AVX 出口）都跳到这里，再做水平求和。
+    if (L.tf) gen_.label(L.tf_red);
     // 出口：各 int reduction 水平求和写回槽（标量尾/cond/end 读最新）。
     // HSCR 先占且不与任何 IACC 冲突；逐个求和写回，相互独立。
     for (const Red& r : L.reds) {
@@ -1230,6 +1064,27 @@ bool VectPlanner::try_loop(const Block& b) {
     }
     // jmp cond：j==n 精确退出；j==n-1 经 cond 回体块走标量尾（入口守卫失败）。
     gen_.emit_jmp(MOp::kJmp, gen_.block_label(L.cond_bi));
+    // ── R5 hi-only 尾（PHA：PYADAMAS_VECT_TAIL_FAST，默认开；=0 零字节发射）──────
+    // 两条来路都保证 JREG == n-1、K == coef*8*(n-1)（入口 trip==1 时 setup 已按
+    // j=n-1 初始化；成对循环退出时 j 正是 n-1）。hi 体按 lanes [n-2, n-1] 计算，     // 只保留 lane1（= 尚未处理的 n-1）的写；lane0 是上一对已处理的元素。
+    // 地址合法性：入口守卫已证明 index(j) 对任意 0<=j<=n-1 在界内且非负（affine
+    // 守卫对 j=n-1 取上界、对 inv+off_min 取下界，coef>=0 → 单调），lane n-2 在界内。
+    if (L.tf) {
+        gen_.label(L.tf_odd);
+        gen_.emit2(MOp::kLeaq, AsmGen::op_mem(L.JREG, -1), L.JREG);   // JREG = n-2
+        if (L.j_stack) gen_.emit2(MOp::kMovq, L.JREG, jloc);
+        for (int64_t c : L.kcoefs) gen_.emit_imm(MOp::kSubq, c * 8, L.kreg[c]);
+        if (!L.emit_body(true)) return false;                        // hi-only 体
+        gen_.emit_imm(MOp::kAddq, 2, L.JREG);                        // JREG = n
+        if (L.j_stack) gen_.emit2(MOp::kMovq, L.JREG, jloc);
+        gen_.emit_jmp(MOp::kJmp, L.tf_red);
+        // hi 体内部的 sqrt 负数守卫回退：lane1 的值域与它上次被处理时相同，实际不会
+        // 触发；真触发时把 JREG 恢复成 n-1 再交原标量尾（语义原样）。
+        gen_.label(L.tf_redo);
+        gen_.emit_imm(MOp::kAddq, 1, L.JREG);
+        if (L.j_stack) gen_.emit2(MOp::kMovq, L.JREG, jloc);
+        gen_.emit_jmp(MOp::kJmp, L.tail);
+    }
     gen_.label(L.tail);                                          // 其后 gen_block 照常发标量体
     return true;
 }

@@ -216,6 +216,7 @@ src/opt/intloop.cpp
   src/backend/vect_planner.cpp
             src/backend/vect_planner_pred.cpp
   src/backend/vect_planner_loop.cpp
+  src/backend/vect_planner_body.cpp
   src/backend/vect_planner_alias.cpp
   src/backend/masked.cpp
   src/backend/vect_planner_stride.cpp

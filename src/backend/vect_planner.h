@@ -266,6 +266,15 @@ public:
         // ── 发射 ──
         std::string tail;             // 标量尾标签
         std::string vec;              // 向量循环标签
+        // R5 尾处理（PYADAMAS_VECT_TAIL_FAST，默认开）：2-lane 覆盖不到的「余 1
+        // 个元素」不再走逐元素全检查的标量体，而是用 hi-only 向量体补一次
+        // （lane0 = 已处理过的元素，只保 lane1 的写）。三个标签：
+        //   tf_odd  = hi-only 尾入口（JREG == n-1，两条来路：入口 trip==1 分派、
+        //             成对循环退出后 j+1==n）；
+        //   tf_redo = hi 体内部的 sqrt 负数守卫回退（先恢复 JREG 再跳标记量尾）；
+        //   tf_red  = 归约出口（hi 体与 AVX 出口共用）。
+        bool tf = false;              // 本次循环是否启用尾快路径
+        std::string tf_odd, tf_redo, tf_red;
         bool avx_int = true;          // 体块纯整数 → 可走 4-lane
         VAvx2Ctx avx;                 // AVX2 发射上下文
         std::string vexit;            // 两条循环的公共出口标签
@@ -277,6 +286,12 @@ public:
 
         // ── 方法（阶段 A4 第 2 步：原捕获 lambda）──
         bool in_loop(int bi) const;
+        // R5：SSE2 2-lane 向量循环体的发射（实现在 backend/vect_planner_body.cpp）。
+        // hi_only=false 是常规成对发射；hi_only=true 只保留高 lane 的写，供尾处理
+        // 复用同一份发射代码（判据只有这一个布尔量，无基准名/形状特判）。
+        bool emit_body(bool hi_only);
+        // R5：尾快路径的形状/寄存器可行性判定（分析全部完成后、发射前调用）。
+        bool tf_ok() const;
         bool slot_is_jalias(int slot) const;
         bool slot_is_red(int slot) const;
         Red* red_of_slot(int slot);

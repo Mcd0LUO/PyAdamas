@@ -130,6 +130,7 @@ PYADAMAS_VECT_DBG | env | diagnostic | off | 0 | n-a | docs/vectorization-genera
 PYADAMAS_VECT_FASTFLOAT | env | experimental | off | 1 | key | docs/experiment-switches.md | 浮点归约 packed 累加（不保序，与标量逐位结果可能不同）
 PYADAMAS_VECT_FLOAT_LIST | env | stable | on | 1 | key | docs/experiment-switches.md | 修浮点 list 的向量路径回归：入口 kind 守卫放行 elem_kind==4（0.903 A1 起 list[float] 是 kind4，老守卫只认 0 → 浮点向量路径整段死代码）；默认开，=0 回退旧守卫
 PYADAMAS_VECT_TEMP_DEAD | env | experimental | on | 1 | key | docs/arch/33-r3-vector-regression.md | 循环出口死值判定：临时槽/j-alias 槽被兄弟循环共用时，循环内的写若在出口之后读到前必先被重写，则允许向量化并跳过该死 store（nbody for i in range(5) 更新循环）；默认开，=0 回退旧 outside_read 判据
+PYADAMAS_VECT_TAIL_FAST | env | experimental | on | 1 | key | docs/arch/35-r5-tail-fast.md | 2-lane 向量循环的尾处理泛化：余 1 个元素时按 hi-only 模式再发一次向量体（只保 lane1 的写），复用入口已证的 len/kind/负索引/别名守卫，不再走逐元素全检查的标量体；默认开，=0 与改动前逐字节相同
 PYADAMAS_VERIFY_IR | env | diagnostic | 0 | 0 | n-a | docs/ir-verify.md | IR 校验模式：1=报告、2=违规中止编译
 PYADAMAS_VERSION | macro | stable | CHANGELOG 最新版本 | 0 | n-a | docs/compile-speed.md | 编译器版本串（只生成一个头、只被 ir/version.cpp 包含）
 PYADAMAS_VT_ISOLATE | env | experimental | off | 0 | n-a | docs/mn-concurrency-design.md | P2 隔离模式：go/make_chan 只允许标量等静态边界检查
