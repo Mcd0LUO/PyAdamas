@@ -62,6 +62,7 @@ PYADAMAS_GC_SECTIONS | env | stable | on | 0 | n-a | docs/semantics-audit-playbo
 PYADAMAS_GRELDBG | stale | diagnostic | n-a | 0 | n-a | - | 旧全局重定位调试开关：src 仅注释引用，无读取点（已废弃，待清理）
 PYADAMAS_GUARD | env | diagnostic | off | 0 | n-a | docs/memory-debug.md | 链接分配器 guard-page 调试版运行时
 PYADAMAS_INLINE_DBG | env | diagnostic | off | 0 | n-a | docs/inline-devirt-design.md | 打印内联/去虚拟化决策
+PYADAMAS_INLINE_LIST | env | experimental | off | 1 | key | docs/experiment-switches.md | call.rt pa_list_get/pa_list_set 的内联下标快路径（R2 容器内联实验，backend/inline_containers.cpp；门控关逐字节不变）
 PYADAMAS_INLINE_OPT | env | experimental | off（-O3 开） | 1 | key | docs/experiment-switches.md | 内联/devirt 深化
 PYADAMAS_INLINE_STRDICT | env | experimental | off | 1 | key | docs/experiment-switches.md | R4：dict[str,标量] 专用快入口（chash + 开放寻址探测内联）
 PYADAMAS_IR_CHECK | env | diagnostic | off | 0 | n-a | docs/ir.md | lowering 后 IR 结构自检（失败 abort）

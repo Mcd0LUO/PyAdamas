@@ -481,6 +481,11 @@ private:
     void gen_tuple_inline(const Inst& in);
     void gen_append_inline(const Inst& in);
     void gen_str_index_inline(const Inst& in);
+    // PYADAMAS_INLINE_LIST（R2，默认关）：call.rt pa_list_get / pa_list_set 的
+    // 内联下标快路径（定义在 backend/inline_containers.cpp）。返回 true 表示
+    // 这条指令已整条发完；门控关时恒 false，生成代码与基线逐字节相同。
+    bool gen_list_rt_inline(const Inst& in, RtFn fn);
+    static bool inline_list_enabled();
 
         void gen_index_load(const Inst& in);
 

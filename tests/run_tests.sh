@@ -139,6 +139,11 @@ test_extra_env() {
     if sed -n '1,8p' "$1" | grep -q '^# pyadamas: vdevirt'; then
         extra="$extra PYADAMAS_DEVIRT_VCALL=1"
     fi
+    # 容器访问全内联（R2，默认关）：call.rt pa_list_get/set 内联路径的语义
+    # 用例必须带门控编译，否则跑的是运行时调用，内联序列一次都覆盖不到。
+    if sed -n '1,8p' "$1" | grep -q '^# pyadamas: inline-list'; then
+        extra="$extra PYADAMAS_INLINE_LIST=1"
+    fi
     # B2 list 后缀原地收缩（0.846，-O3 默认开）：形态用例必须带门控编译。
     if sed -n '1,8p' "$1" | grep -q '^# pyadamas: list-suffix'; then
         extra="$extra PYADAMAS_LIST_SUFFIX=1"
@@ -199,6 +204,10 @@ run_test() {
     # 虚调用去虚拟化（默认关，vdevirt.py 等语义钉子必须开）。
     if sed -n '1,8p' "$f" | grep -q '^# pyadamas: vdevirt'; then
         extra="$extra PYADAMAS_DEVIRT_VCALL=1"
+    fi
+    # 容器访问全内联（R2，默认关，inline_list_smoke.py 必须开）。
+    if sed -n '1,8p' "$f" | grep -q '^# pyadamas: inline-list'; then
+        extra="$extra PYADAMAS_INLINE_LIST=1"
     fi
     # 0.846/0.860：门控用例（list 后缀收缩 / P2 隔离模式）。
     if sed -n '1,8p' "$f" | grep -q '^# pyadamas: list-suffix'; then

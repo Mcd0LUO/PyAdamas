@@ -200,6 +200,7 @@ std::string toolchain_id() {
                               "PYADAMAS_RA_OPT", "PYADAMAS_BORROW_OPT",
                               "PYADAMAS_LOOP_OPT", "PYADAMAS_INLINE_OPT",
                               "PYADAMAS_INLINE_STRDICT",
+                              "PYADAMAS_INLINE_LIST",
                               "PYADAMAS_STR_IADD", "PYADAMAS_SIMD",
                               "PYADAMAS_ALIGN_CHECK", "PYADAMAS_FORCE_UNKNOWN_INDEX",
                               "PYADAMAS_CDECL_CPP",
