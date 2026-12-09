@@ -1,5 +1,7 @@
 // Inline fast paths for common container operations.
 #include <charconv>
+#include <cstdlib>
+#include <string_view>
 #include "backend/impl.h"
 
 namespace pyadamas {
@@ -189,6 +191,128 @@ void AsmGen::gen_str_index_inline(const Inst& in) {
         label(done);
         emit2(MOp::kMovq, kRax, dst_mop(in.dst));
         return;
+}
+
+// ── PYADAMAS_INLINE_LIST（R2 容器访问内联，默认关）────────────────────
+//
+// 0.952 的降级器已经把绝大多数下标降成 IndexLoad / IndexStore，codegen 对它们
+// 有「无符号比较挡越界 + 静态类型载荷」的快路径（backend/call.cpp 的
+// gen_index_load、backend/index.cpp 的 gen_index_store）。仍走 call.rt 的只剩
+// 少数特化路径：time.struct_time 的字段/下标读（lower/expr_container.cpp、
+// lower/expr_assign.cpp → RtFn::ListGet）、os.stat_result 的字段读（同样
+// ListGet）与 datetime.replace 的字段表写（lower/method/method_native.cpp →
+// RtFn::ListSet）。
+//
+// 本开关把这两条 call.rt 也内联成「边界检查 + 静态类型载荷读写」：
+//   - 接收者只认**运行期布局是 PyAdamasList** 的静态类型（list/tuple/
+//     struct_time/stat_result），其它一概不碰；
+//   - ListGet：一次无符号比较同时挡负下标与越界（负数按无符号是极大值），
+//     命中直接读 data[i]，静态类型是 float 时按 double 落位（不经过 GPR 往返）；
+//   - ListSet：只内联「静态非堆标量值 + heap 实参为立即数 0」形态，且运行期
+//     elem_kind == 0 才写（kind0 元素必是标量，旧值释放是空操作）；kind1/2/3/4
+//     一律落回运行时（位图/种类升级/RC 维护都在那边）；
+//   - 慢路径原样调用 pa_list_get / pa_list_set：负下标归一化、越界 IndexError、
+//     种类维护语义与基线逐位一致。
+//
+// 默认关：门控关时 gen_list_rt_inline 第一步返回 false，call.rt 序列逐字节与
+// 基线相同。开关参与缓存身份（src/driver/build_cache.cpp 的 cg 列表），
+// A/B 切换不会误命中模块缓存。
+bool AsmGen::inline_list_enabled() {
+    static const bool on = [] {
+        const char* e = std::getenv("PYADAMAS_INLINE_LIST");
+        return e != nullptr && e[0] != '\0' && std::string_view(e) != "0";
+    }();
+    return on;
+}
+
+bool AsmGen::gen_list_rt_inline(const Inst& in, RtFn fn) {
+    if (!inline_list_enabled() || opt_ < 1) return false;
+    if (fn != RtFn::ListGet && fn != RtFn::ListSet) return false;
+    if (in.args.empty()) return false;
+    // 接收者静态类型必须能证明运行期是 PyAdamasList（+0 len / +16 data /
+    // +24 elem_kind）。str/bytes/dict/unknown 及 Optional 一律不碰。
+    TypePtr ot = ty_of(in.args[0]);
+    const bool list_layout =
+        ot && (ot->kind == TyKind::List || ot->kind == TyKind::Tuple ||
+               ot->kind == TyKind::StructTime || ot->kind == TyKind::StatResult);
+    if (!list_layout || vreg_tagged(in.args[0])) return false;
+    const MReg r0 = mreg_from_name(arg_reg_i(0));
+    const MReg r1 = mreg_from_name(arg_reg_i(1));
+    const MReg sp = mreg_from_name(target_abi().scratch_ptr);
+    if (fn == RtFn::ListGet) {
+        // (list*, i64) -> i64。越界/负下标由 pa_list_get 归一化并抛 IndexError。
+        if (in.args.size() != 2) return false;
+        const bool use_dst = !dst_unused(in);
+        TypePtr rt = use_dst ? ty_of(in.dst) : nullptr;
+        if (use_dst && (!rt || rt->kind == TyKind::Unknown)) return false;
+        if (use_dst && vreg_tagged(in.dst)) return false;
+        const std::string slow = fresh_label("ligslow");
+        const std::string done = fresh_label("ligdone");
+        emit2(MOp::kMovq, src_mop(in.args[0]), r0);
+        emit2(MOp::kMovq, src_mop(in.args[1]), r1);
+        emit2(MOp::kMovq, op_mem(r0, 0), sp);
+        // 一次无符号比较同时挡负下标与越界：负数按无符号是极大值。
+        emit2(MOp::kCmpq, sp, r1);
+        emit_jmp(MOp::kJae, slow);
+        emit2(MOp::kMovq, op_mem(r0, 16), sp);
+        if (use_dst) {
+            if (rt->kind == TyKind::Float) {
+                emit2(MOp::kMovsd, op_mem(sp, r1, 8), kXmm0);
+                move_fp(dst_mop(in.dst), mreg_operand(kXmm0));
+            } else {
+                emit2(MOp::kMovq, op_mem(sp, r1, 8), kRax);
+                move_to(dst_mop(in.dst), mreg_operand(kRax));
+            }
+        }
+        emit_jmp(MOp::kJmp, done);
+        label(slow);
+        // 冷路：实参已在 arg 寄存器里（r0/r1 未被改），补浮点槽落盘即可。
+        spill_fp_slots();
+        line("call pa_list_get");
+        reload_fp_slots();
+        if (use_dst) {
+            if (rt->kind == TyKind::Float) {
+                emit2(MOp::kMovq, kRax, kXmm0);
+                move_fp(dst_mop(in.dst), mreg_operand(kXmm0));
+            } else {
+                move_to(dst_mop(in.dst), mreg_operand(kRax));
+            }
+        }
+        label(done);
+        return true;
+    }
+    // ListSet：只内联「静态非堆标量值 + heap 立即数 0」形态。运行时
+    // pa_list_set 在那形态下只剩：边界归一化/检查、data[i]=v、按写入前 kind
+    // 释放旧值（kind0 元素必是标量 → 空操作）。kind0 以外全部落回运行时。
+    if (in.args.size() != 4) return false;
+    const MOperand& hs = src_mop(in.args[3]);
+    if (hs.kind != MOperandKind::Imm || hs.imm != 0) return false;
+    TypePtr vt = ty_of(in.args[2]);
+    if (!vt || vt->kind == TyKind::Unknown || ir_is_float(vt) || ir_is_heap(vt))
+        return false;
+    if (vreg_tagged(in.args[2])) return false;
+    const std::string slow = fresh_label("lisslow");
+    const std::string done = fresh_label("lisdone");
+    emit2(MOp::kMovq, src_mop(in.args[0]), r0);
+    emit2(MOp::kMovq, src_mop(in.args[1]), r1);
+    emit2(MOp::kMovq, op_mem(r0, 0), sp);
+    emit2(MOp::kCmpq, sp, r1);
+    emit_jmp(MOp::kJae, slow);
+    emit_imm(MOp::kCmpq, 0, op_mem(r0, 24));
+    emit_jmp(MOp::kJne, slow);
+    emit2(MOp::kMovq, op_mem(r0, 16), sp);
+    emit2(MOp::kMovq, src_mop(in.args[2]), kRax);
+    emit2(MOp::kMovq, kRax, op_mem(sp, r1, 8));
+    emit_jmp(MOp::kJmp, done);
+    label(slow);
+    // 冷路：重装第 3/4 个实参（scratch_ptr 在 SysV 上就是第 3 个实参寄存器）。
+    emit2(MOp::kMovq, src_mop(in.args[2]), arg_reg_i(2));
+    emit_imm(MOp::kMovq, 0, arg_reg_i(3));
+    spill_fp_slots();
+    line("call pa_list_set");
+    reload_fp_slots();
+    label(done);
+    return true;
 }
 
 }  // namespace pyadamas

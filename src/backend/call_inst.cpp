@@ -174,6 +174,12 @@ void AsmGen::gen_call_rt(const Inst& in) {
             move_fp(dst_op(in.dst), "%xmm0");
             return;
         }
+        // ── PYADAMAS_INLINE_LIST（R2，默认关）：call.rt 列表下标内联 ──
+        // 降级器大多已发 IndexLoad/IndexStore；这两条 call.rt 只剩特化路径
+        // （time.struct_time / os.stat_result 的字段读、datetime.replace 的
+        // 字段表写）。门控关时这里第一步返回 false，call 序列逐字节不变。
+        // 实现在 backend/inline_containers.cpp，返回 true 表示已整条发完。
+        if (gen_list_rt_inline(in, fn)) return;
         // ── RC 记账的内联快路径 ──────────────────────────────────
         //
         // pa_rc_inc / pa_rc_dec / pa_rc_mark / pa_rc_cleanup 原来每次都
