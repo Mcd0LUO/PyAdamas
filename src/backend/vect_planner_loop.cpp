@@ -48,6 +48,22 @@ bool vect_float_list_on() {
     return on;
 }
 
+// PYADAMAS_VECT_TEMP_DEAD（默认开）：循环出口死值判定。
+//
+// lowering 的临时槽是**函数级**复用的：兄弟循环（如 nbody advance 的中层 i
+// 循环与末尾 for i in range(5) 更新循环）会共用同一个槽号。旧判据见到
+// 「循环内写、循环外读」就整段拒绝向量化，但其中绝大多数是死值：读它的兄弟
+// 循环在读到之前会先重写该槽。打开后该条件改由 simd_slot_dead_after_loop
+// 判定（从循环出口出发、读到之前是否必先写），死值才跳过该 store。
+// 默认开（通用改进）；=0 回退到旧判据（产物与改动前逐字节相同）。
+bool vect_temp_dead_on() {
+    static const bool on = [] {
+        const char* e = std::getenv("PYADAMAS_VECT_TEMP_DEAD");
+        return !(e != nullptr && std::strcmp(e, "0") == 0);
+    }();
+    return on;
+}
+
 }  // namespace
 
 bool VectPlanner::try_loop(const Block& b) {
@@ -140,6 +156,28 @@ bool VectPlanner::try_loop(const Block& b) {
     // 早于该槽的唯一存储 → read_before_store（否则误判临时槽 → classify 自环）。
     for (auto& [slot, info] : L.si)
         info.read_before_store = (info.store_pos >= 0 && info.min_load_pos < info.store_pos);
+    // ── 循环出口死值（PYADAMAS_VECT_TEMP_DEAD，默认开）─────────────────
+    // outside_read 不再是临时槽/j-alias 槽的硬拒绝条件：只有「循环出口之后
+    // 还能读到本循环写的值」才是真依赖。simd_slot_dead_after_loop 从出口块
+    // end_bi 出发判定「读到之前必先重写」；成立 → 循环内的最后一次写是死值，
+    // 可以跳过 store（标量尾照常写，见角色判定的 Skip 分支）。
+    // 缓存按槽号：同一次 try_loop 里 j-alias/临时槽两轮判定都会问。
+    const bool dead_relax = vect_temp_dead_on();
+    std::unordered_map<int, bool> dead_after_cache;
+    auto temp_dead_ok = [&](int slot) {
+        auto it = dead_after_cache.find(slot);
+        if (it != dead_after_cache.end()) return it->second;
+        const auto& sinfo = L.si[slot];
+        bool ok;
+        if (!dead_relax)
+            ok = !sinfo.outside_read;          // =0：旧判据（逐字节回退）
+        else if (sinfo.writers == 0 || !sinfo.outside_read)
+            ok = true;
+        else
+            ok = gen_.simd_slot_dead_after_loop(slot, L.end_bi);
+        dead_after_cache.emplace(slot, ok);
+        return ok;
+    };
     // sJ：只被 incr 写一次。
     if (L.si[L.sJ].writers != 1) return false;
 
@@ -154,7 +192,7 @@ bool VectPlanner::try_loop(const Block& b) {
             bool already = false;
             for (int s : L.jalias) if (s == slot) already = true;
             if (already) continue;
-            if (info.writers != 1 || info.store_pos < 0 || info.outside_read ||
+            if (info.writers != 1 || info.store_pos < 0 || !temp_dead_ok(slot) ||
                 info.read_before_store || !gen_.simd_slot_unaddressed(slot)) continue;
             if (!L.is_jalias_load(info.store_val)) continue;
             TypePtr ty = slot < static_cast<int>(gen_.cur_func()->slot_ty.size())
@@ -216,7 +254,7 @@ bool VectPlanner::try_loop(const Block& b) {
     for (auto& [slot, info] : L.si) {
         if (slot == L.sJ || L.slot_is_jalias(slot) || L.slot_is_red(slot)) continue;
         if (info.writers == 0) continue;                  // 只读槽：不变量候选
-        if (info.writers == 1 && info.store_pos >= 0 && !info.outside_read &&
+        if (info.writers == 1 && info.store_pos >= 0 && temp_dead_ok(slot) &&
             !info.read_before_store && gen_.simd_slot_unaddressed(slot)) {
             TypePtr ty = slot < static_cast<int>(gen_.cur_func()->slot_ty.size())
                              ? gen_.cur_func()->slot_ty[static_cast<size_t>(slot)] : nullptr;

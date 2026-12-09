@@ -139,6 +139,67 @@ bool AsmGen::simd_slot_stable(VReg v, int cond_bi, int body_bi, int incr_bi) con
             if (in.op == IrOp::StoreSlot && in.idx == sl) return false;
     return true;
 }
+// 向量化：槽 slot 的「循环内最后写」是否是死值 —— 从循环出口块 exit_bi 出发，
+// 若**所有**可达路径都在读到该槽之前先重写了它（或直接 return），则循环里
+// 对它的写可以被跳过（向量体不发射该 store）。
+//
+// 用途：lowering 的临时槽是**函数级**复用的（兄弟循环共用同一个槽号）。一个
+// 槽在本循环内单写、读全在写后，但循环外的兄弟循环也读写它时，原来的
+// outside_read 一律拒绝；其中只有「从本循环出口之后还能读到本循环写的值」
+// 才是真依赖。该判据让「循环内写、循环后的值已死」的临时槽/j-alias 槽仍可
+// 向量化（先跳过写，标量尾照常写；死值不可观测）。
+//
+// 判据只看 IR 结构与 CFG 后继，没有基准/形状特化：
+//   * 块内按顺序扫描：先遇到 LoadSlot(slot) → 活（false）；先遇到
+//     StoreSlot(slot) → 该路径被杀（不再向后继展开）；其它带 idx==slot 的
+//     指令（如运行时写槽的 DictTryGet）语义无法静态确定 → 保守当作活；
+//   * 块尾按后继展开（Jump/Branch 双目标/顺序落空），已展开过的块不重复；
+//     纯环不影响「读到写前」的可达性，跳过是安全的；
+//   * 函数带异常 handler / 零开销 EH 区域时，异常展开可能绕过 CFG 后继读到
+//     槽 → 一律返回 false（保守）。
+bool AsmGen::simd_slot_dead_after_loop(int slot, int exit_bi) const {
+    if (f_ == nullptr || slot < 0) return false;
+    const int nb = static_cast<int>(f_->blocks.size());
+    if (exit_bi < 0 || exit_bi >= nb) return false;
+    if (f_->has_handlers || !f_->eh_regions.empty()) return false;
+    std::vector<char> seen(static_cast<size_t>(nb), 0);
+    std::vector<int> work;
+    work.push_back(exit_bi);
+    while (!work.empty()) {
+        const int b = work.back();
+        work.pop_back();
+        if (b < 0 || b >= nb || seen[static_cast<size_t>(b)]) continue;
+        seen[static_cast<size_t>(b)] = 1;
+        const auto& insts = f_->blocks[static_cast<size_t>(b)].insts;
+        bool killed = false;
+        for (const Inst& in : insts) {
+            if (in.idx != slot) continue;
+            if (in.op == IrOp::LoadSlot) return false;          // 读到旧值 → 活
+            if (in.op == IrOp::StoreSlot) { killed = true; break; }  // 先写 → 死
+            return false;   // 其它写槽形态（运行时直写）→ 不可静态判定，保守
+        }
+        if (killed) continue;
+        auto push = [&](int t) {
+            if (t >= 0 && t < nb) work.push_back(t);
+        };
+        if (insts.empty()) { push(b + 1); continue; }
+        switch (insts.back().op) {
+            case IrOp::Jump: push(insts.back().target); break;
+            case IrOp::Branch:
+                push(insts.back().target);
+                push(insts.back().target2);
+                break;
+            case IrOp::Return:
+            case IrOp::GenYield:
+            case IrOp::GenAwait:
+            case IrOp::GenRethrow:
+            case IrOp::GenDone:
+                break;
+            default: push(b + 1); break;
+        }
+    }
+    return true;
+}
 bool AsmGen::simd_scratch_safe(const MOperand& o) {
     if (o.kind != MOperandKind::Reg) return true;
     MReg r = o.reg;
