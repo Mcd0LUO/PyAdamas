@@ -2,8 +2,10 @@
 //
 // 设计见 docs/vectorization-generalization.md §「P3 · 4-lane（AVX2）」。
 //
-// 范围**只有整数路径**：int map（out[j] = a[j]*2 + 1）与 int reduction
-// （s += a[j]*b[j]）发 4 lane ymm。浮点路径**保持** SSE2 2-lane —— 浮点
+// 范围**只有整数路径**：int map（out[j] = a[j]*2 + 1）、int reduction
+// （s += a[j]*b[j]）以及整数 Eq/Ne 比较的 predicate 归约（s += (a[j] == c)，
+// R9 起支持，vpcmpeqq 逐 64 位 lane + >>63）发 4 lane ymm。
+// 浮点路径**保持** SSE2 2-lane —— 浮点
 // reduction 必须保序累加（逐位一致），4-lane 分批累加拿不到收益也不允许
 // 换语义（文档 §P3 与 §5）。
 //
@@ -45,11 +47,12 @@ namespace {
 struct Avx2Step {
     // Div / Mod：整数 // 与 %（除数是 2 的幂常量，判据与 2-lane 同源，见
     // codegen_vect_intdiv.cpp）。除数不占寄存器，只用编译期移位量 sh。
-    enum Kind : uint8_t { Load, Add, Sub, Mul, Div, Mod, Store, Red } kind = Load;
+    enum Kind : uint8_t { Load, Add, Sub, Mul, Div, Mod, Cmp, Store, Red } kind = Load;
     int sh = 0;               // Div / Mod 的移位量 m（除数 == 2^m）
-    MReg dst = kMRegNone;     // Load / Add / Sub / Mul / Div / Mod 的目标
-    MReg a = kMRegNone;       // Add / Sub / Mul / Div / Mod 左操作数
-    MReg b = kMRegNone;       // Add / Sub / Mul 右操作数
+    CmpKind cop = CmpKind::Eq;  // Cmp 的比较种类（只支持 int Eq/Ne，与 2-lane 同口径）
+    MReg dst = kMRegNone;     // Load / Add / Sub / Mul / Div / Mod / Cmp 的目标
+    MReg a = kMRegNone;       // Add / Sub / Mul / Div / Mod / Cmp 左操作数
+    MReg b = kMRegNone;       // Add / Sub / Mul / Cmp 右操作数
     MReg base = kMRegNone;    // Load / Store 的基址（data + inv*8）
     MReg src = kMRegNone;     // Store 的值 / Red 的累加器
     MReg expr = kMRegNone;    // Red 的表达式
@@ -133,6 +136,28 @@ bool AsmGen::vect_avx2_emit(const VAvx2Ctx& c, std::string* vexit) {
                 break;
             }
             case VRole::Bin: {
+                // R9：整数 Eq/Ne 比较（`count += (a[i] == c)` 这类 predicate 归约）
+                // 的 4-lane 序列。AVX2 有 64 位 lane 的 vpcmpeqq，不需要 2-lane 的
+                // dword 双半掩码合成；语义同为「每 lane 0/1」，与标量 setcc 一致。
+                // 有序比较 / 非整型操作数（含指针判等）仍整段留给 SSE2 2-lane。
+                if (in.op == IrOp::Cmp) {
+                    auto int_like = [](const TypePtr& t) {
+                        return t && (t->kind == TyKind::Int || t->kind == TyKind::Bool);
+                    };
+                    if (in.cop != CmpKind::Eq && in.cop != CmpKind::Ne) return false;
+                    if (!int_like(ty_of(in.a)) || !int_like(ty_of(in.b))) return false;
+                    s.kind = Avx2Step::Cmp;
+                    s.cop = in.cop;
+                    s.dst = (*c.xmm_of)(in.dst);
+                    s.a = (*c.xmm_of)(in.a);
+                    s.b = (*c.xmm_of)(in.b);
+                    if (!in_xmm_pool(s.dst) || !in_xmm_pool(s.a) || !in_xmm_pool(s.b))
+                        return false;
+                    // Ne 取反要一份全 1 掩码：借 SEQ1（has_cmp 时 planner 必分配）。
+                    if (in.cop == CmpKind::Ne && !in_xmm_pool(c.seq1)) return false;
+                    if (c.has_j && (s.a == c.jvec || s.b == c.jvec)) need_j = true;
+                    break;
+                }
                 // 4-lane 只认 int 加/减/乘；Convert（i64→f64）留在 2-lane。
                 if (in.op == IrOp::Convert) return false;
                 TypePtr td = ty_of(in.dst);
@@ -351,6 +376,17 @@ bool AsmGen::vect_avx2_emit(const VAvx2Ctx& c, std::string* vexit) {
                 }
                 line("vpsllq $" + std::to_string(64 - s.sh) + ", " + yr(s.a) + ", " + yr(s.dst));
                 line("vpsrlq $" + std::to_string(64 - s.sh) + ", " + yr(s.dst) + ", " + yr(s.dst));
+                break;
+            case Avx2Step::Cmp:
+                // 每 64 位 lane 的整数 Eq/Ne → 0/1（与标量 sete/setne 一致）：
+                // vpcmpeqq 逐 lane 出全 1/全 0；逻辑右移 63 得 0/1；Ne 再与
+                // 全 1 掩码异或取反。vpcmpeqq 是 AVX2（VEX.256）指令。
+                line("vpcmpeqq " + yr(s.b) + ", " + yr(s.a) + ", " + yr(s.dst));
+                if (s.cop == CmpKind::Ne) {
+                    line("vpcmpeqd " + yr(c.seq1) + ", " + yr(c.seq1) + ", " + yr(c.seq1));
+                    line("vpxor " + yr(c.seq1) + ", " + yr(s.dst) + ", " + yr(s.dst));
+                }
+                line("vpsrlq $63, " + yr(s.dst) + ", " + yr(s.dst));
                 break;
             case Avx2Step::Store:
                 line("vmovupd " + yr(s.src) + ", " + mem_op(s.off * 8, s.base, c.jreg, 8));
