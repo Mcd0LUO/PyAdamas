@@ -57,7 +57,7 @@
 **这 7 条边目前全为 0，所以它「通过」**；上表 7 对双向边没有一条在检查范围内。`docs/architecture.md:63` 的「严格单向，没有环」是被自己的图证伪的。
 
 最贵的一行是 `ir/module.h:15` 的 `#include "typecheck/typecheck.h"`：它让 `typecheck.h` 的传递扇入达到 **184/211 TU（87%）**；P0 的 include 归位先降到 118，
-P1-B 的类型内核下沉到 `common/type.h` 后为 94/211；P1-C 让 lower 走 `TcQuery` 窄接口、front 拆出 `driver/build_units.cpp` 后为 45/213；P2-3 把 `.pysig` 注解解析抽成 `typecheck/annotation.h` 窄接口、`cimport/native_sigs.h` 不再 include `typecheck.h` 后为 **39/213 TU（18%）**——「改 TypeChecker 类不再重编整个 backend/opt」。
+P1-B 的类型内核下沉到 `common/type.h` 后为 94/211；P1-C 让 lower 走 `TcQuery` 窄接口、front 拆出 `driver/build_units.cpp` 后为 45/213；P2-3 把 `.pysig` 注解解析抽成 `typecheck/annotation.h` 窄接口、`cimport/native_sigs.h` 不再 include `typecheck.h` 后为 **40/213 TU（19%）**——「改 TypeChecker 类不再重编整个 backend/opt」。
 
 配置面同样是「手工清单 vs 实际读取点」的账：编译器侧 `PYADAMAS_*` 唯一名 **91**（runtime 129、tools 32，三者去重 **219**），
 `docs/experiment-switches.md` 只登记 **33** 个；`Program` 有 19 个 bool + 2 个 int 开关，每个都要求手工参与模块缓存失效。
@@ -90,7 +90,7 @@ P1-B 的类型内核下沉到 `common/type.h` 后为 94/211；P1-C 让 lower 走
 
 | 交叉点 | A 组（抽象） | B 组（架构） | C 组（复杂度） | 结论 |
 |---|---|---|---|---|
-| `typecheck.h` 184→118→94→45→39/213 | 类型概念四套表示、缺 traits 表 | 模型放错层，2 行 include 先 −36% | P2-3 后改它 = 18% TU 重编 | **P0/P1-B/P1-C/P2-3 均已落地** |
+| `typecheck.h` 184→118→94→45→40/213 | 类型概念四套表示、缺 traits 表 | 模型放错层，2 行 include 先 −36% | P2-3 后改它 = 18% TU 重编 | **P0/P1-B/P1-C/P2-3 均已落地** |
 | `opt/vect_planner*` | 跨模块 friend、位置错 | 目录环、31% 的 opt | 向量化是后端 pass | **P0：搬回 backend（半天）** |
 | 缓存身份 | —（A 不涉） | 「缓存设计对，身份定义软」 | toolchain hash 占 97.9% build Ir | **P0：toolchain_id 读 build-id** |
 
