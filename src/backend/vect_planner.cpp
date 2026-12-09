@@ -314,8 +314,8 @@ bool VectPlanner::vect_affine_disjoint(const AffBase& w, int64_t wmin, int64_t w
     VGuardVal lo_w, hi_r, hi_w, lo_r;
     // 段内可用值缓存（R8）：返回持有 src 的寄存器；未命中/关闭 → kMRegNone。
     auto cached = [&](const MOperand& src) -> MReg {
-        MReg r = kMRegNone;
-        return (P != nullptr && prov_reg(*P, src, &r)) ? r : kMRegNone;
+        MReg hit = kMRegNone;
+        return (P != nullptr && prov_reg(*P, src, &hit)) ? hit : kMRegNone;
     };
     // lo(g, off) = inv + coef*j + off  → kRax
     auto lo_of = [&](const AffBase& b, int64_t off, VGuardVal* out) -> bool {
