@@ -239,7 +239,9 @@ inline constexpr TyKindTraits ty_kind_traits[kTyKindCount] = {
     /* Path             */ {true, false, 0, true, kTagHeap, kTagHeap, false, 33, "pathlib.Path"},
     /* Deque            */ {true, false, 0, true, kTagHeap, kTagHeap, false, 30, "collections.deque"},
     /* Struct           */ {true, false, 0, true, kTagHeap, kTagHeap, false, 27, "struct"},
-    /* StructPtr        */ {true, false, 0, true, kTagUnk, kTagUnk, false, 28, "ptr"},
+    // StructPtr 不是 RC 对象（旧 ir_is_heap 也不含它）：addr(struct) 得到的裸指针
+    // 可能指向 C 内存；标 heap=true 会让 RC dec 落到非堆指针上（104_cstruct 崩）。
+    /* StructPtr        */ {false, false, 0, true, kTagUnk, kTagUnk, false, 28, "ptr"},
     /* DYLIB            */ {false, false, 0, true, kTagUnk, kTagUnk, false, 0xFF, "dylib"},
     /* VThread          */ {true, false, 0, true, kTagHeap, kTagHeap, false, 0xFF, "vthread"},
     /* Chan             */ {true, false, 0, true, kTagHeap, kTagHeap, false, 0xFF, "chan"},
