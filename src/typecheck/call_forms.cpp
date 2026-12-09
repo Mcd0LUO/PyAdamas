@@ -79,11 +79,11 @@ TypePtr TypeChecker::call_name(Name& n, Call& c) {
         // 后者把结构体值变成 ptr[T]，可以交给 C 函数。
         if (!lookup(n.id) && (n.id == "sizeof" || n.id == "addr")) {
             if (!c.keywords.empty()) {
-                err(c.line, c.col, pa_format("{}() takes no keyword arguments", n.id));
+                err(c.line, c.col, pa_format("{}() takes no keyword arguments", n.id), "E2003");
                 for (auto& kw : c.keywords) expr(*kw.value);
             }
             if (c.args.size() != 1) {
-                err(c.line, c.col, pa_format("{}() takes exactly one argument", n.id));
+                err(c.line, c.col, pa_format("{}() takes exactly one argument", n.id), "E2003");
                 for (auto& arg : c.args) expr(*arg);
                 return n.id == "sizeof" ? t_int() : t_unknown();
             }
@@ -337,7 +337,7 @@ TypePtr TypeChecker::call_attr(Attribute& a, Call& c) {
                         check_args(ci->second.ctor_sig, c);
                     } else if (!c.args.empty() || !c.keywords.empty()) {
                         err(c.line, c.col,
-                            pa_format("'{}' takes no arguments", cls->name));
+                            pa_format("'{}' takes no arguments", cls->name), "E2003");
                         for (auto& arg : c.args) expr(*arg);
                         for (auto& kw : c.keywords) expr(*kw.value);
                     }
@@ -485,7 +485,7 @@ TypePtr TypeChecker::call_attr(Attribute& a, Call& c) {
         // 「类型名上的构造器」—— 与 dict.fromkeys 同一处理位置。
         if (vn->id == "int" && a.attr == "from_bytes") {
             if (c.args.size() < 1 || c.args.size() > 2)
-                err(c.line, c.col, "int.from_bytes() takes 1 or 2 arguments");
+                err(c.line, c.col, "int.from_bytes() takes 1 or 2 arguments", "E2003");
             for (auto& arg : c.args) expr(*arg);
             for (auto& kw : c.keywords) expr(*kw.value);
             return t_int();
@@ -522,7 +522,7 @@ TypePtr TypeChecker::call_attr(Attribute& a, Call& c) {
                 vt = expr(*kw.value);
             }
             if (c.args.size() > 2)
-                err(c.line, c.col, "dict.fromkeys() takes at most 2 arguments");
+                err(c.line, c.col, "dict.fromkeys() takes at most 2 arguments", "E2003");
             return mk_dict(kt ? kt : t_unknown(), vt ? vt : t_unknown());
         }
             for (auto& arg : c.args) expr(*arg);

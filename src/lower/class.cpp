@@ -220,7 +220,7 @@ void Lowerer::lower_classdef(ClassDef& c) {
         // 注册父子关系供 except 按类型匹配。富异常（有字段/方法）另外走
         // 下面的普通类布局建 vtable/字段；pass-only 保持扁平。
         if (!c.decorators.empty()) {
-            err(c.line, c.col, "class decorators on exception classes are not supported yet");
+            err(c.line, c.col, "class decorators on exception classes are not supported yet", "E3001");
             return;
         }
         call_void(RtFn::ExcRegister, {const_str(ci->name), const_str(ci->exc_parent)});

@@ -174,7 +174,7 @@ VReg Lowerer::lower_builtin_container(const std::string& name, Call& c) {
         push_temp(d);
         for (auto& kw : c.keywords) {
             if (kw.arg.empty()) {
-                err(kw.value->line, kw.value->col, "'**' is not supported in dict()");
+                err(kw.value->line, kw.value->col, "'**' is not supported in dict()", "E3001");
                 continue;
             }
             VReg v = expr(*kw.value);

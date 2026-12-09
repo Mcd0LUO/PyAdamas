@@ -88,7 +88,8 @@ TypePtr TypeChecker::expr(Expr& e) {
                 // 0.537：同一块内 `del y` 之后再读 y → 报错（CPython 是 NameError）。
                 if (deleted_names_.count(n.id)) {
                     err(n.line, n.col,
-                        pa_format("name '{}' is not defined (deleted above)", n.id));
+                        pa_format("name '{}' is not defined (deleted above)", n.id),
+                        "E2001");
                     return t_unknown();
                 }
                 // 类体命名空间优先于模块全局：Python 的类体里，前面几行
@@ -150,7 +151,7 @@ TypePtr TypeChecker::expr(Expr& e) {
                 // 静态无从判断；只在函数体内确定性报错。类体/模块体
                 // 的名字可能在后文或其它模块定义，conservative 放过。
                 if (cur_fn_scope_ || strict_module_names_)
-                    err(n.line, n.col, pa_format("undefined name '{}'", n.id));
+                    err(n.line, n.col, pa_format("undefined name '{}'", n.id), "E2001");
                 else
                     unsupported.push_back("undefined module-scope name '" + n.id + "'");
                 return t_unknown();

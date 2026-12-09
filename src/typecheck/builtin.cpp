@@ -24,10 +24,10 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
             else if (tn == "str") elem = t_str();
             else if (tn == "unknown" || tn == "Any") elem = t_unknown();
             else err(c.args[0]->line, c.args[0]->col,
-                     "make_chan() element type must be int/float/str/unknown");
+                     "make_chan() element type must be int/float/str/unknown", "E2002");
             TypePtr ct = expr(*c.args[1]);
             if (!is_unknown(ct) && ct && !is_int_like(ct))
-                err(c.args[1]->line, c.args[1]->col, "make_chan() capacity must be int");
+                err(c.args[1]->line, c.args[1]->col, "make_chan() capacity must be int", "E2002");
             // 0.860（P2 隔离模式）：channel 只允许标量元素（跨 M 不传堆引用）。
             if (std::getenv("PYADAMAS_VT_ISOLATE") &&
                 (elem->kind == TyKind::Str || elem->kind == TyKind::Unknown))
@@ -56,7 +56,7 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
                 return t_unknown();
             }
             if (c.args.size() != 1 || !c.keywords.empty()) {
-                err(c.line, c.col, pa_format("'{}' expects exactly 1 argument", n));
+                err(c.line, c.col, pa_format("'{}' expects exactly 1 argument", n), "E2003");
                 return to;
             }
             TypePtr from = a.empty() ? t_unknown() : a[0];
@@ -75,7 +75,7 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
                     pa_format("'{}' expects {} argument{}, got {}", n,
                                 lo == hi ? std::to_string(lo)
                                          : pa_format("{}..{}", lo, hi),
-                                hi == 1 ? "" : "s", a.size()));
+                                hi == 1 ? "" : "s", a.size()), "E2003");
                 return false;
             }
             return true;
@@ -98,7 +98,7 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
                 }
                 if (kw.arg != "sep" && kw.arg != "end" && kw.arg != "file" && kw.arg != "flush") {
                     err(kw.value->line, kw.value->col,
-                        pa_format("print() got an unexpected keyword argument '{}'", kw.arg));
+                        pa_format("print() got an unexpected keyword argument '{}'", kw.arg), "E2003");
                     continue;
                 }
                 TypePtr kt = kwt[i];
@@ -111,13 +111,13 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
                     if (!is_unknown(kt) && kt && kt->kind != TyKind::Bool &&
                         kt->kind != TyKind::Int)
                         err(kw.value->line, kw.value->col,
-                            "print() flush must be a bool");
+                            "print() flush must be a bool", "E2002");
                     continue;
                 }
                 if (!is_unknown(kt) && (!kt || kt->kind != TyKind::Str))
                     err(kw.value->line, kw.value->col,
                         pa_format("print() '{}' must be a string, got '{}'", kw.arg,
-                                    type_name(kt)));
+                                    type_name(kt)), "E2002");
             }
             return t_none();
         }
@@ -155,7 +155,7 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
             }
             if (!is_unknown(a[0]) && !is_int_like(a[0]))
                 err(c.line, c.col,
-                    pa_format("'{}' size must be int, got '{}'", n, type_name(a[0])));
+                    pa_format("'{}' size must be int, got '{}'", n, type_name(a[0])), "E2002");
             {
                 TypePtr b = mk_buffer(n == "buffer_i32" ? t_int() : t_float());
                 b->celem = n == "buffer" ? CKind::Float
@@ -185,7 +185,7 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
             for (auto& t : a)
                 if (!is_unknown(t) && !is_int_like(t))
                     err(c.line, c.col,
-                        pa_format("'range' argument must be int, got '{}'", type_name(t)));
+                        pa_format("'range' argument must be int, got '{}'", type_name(t)), "E2002");
             // range 是惰性对象，不是列表：range(10**9) 不造十个亿元素。
             return mk_range(t_int());
         }
@@ -285,11 +285,11 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
             if (container || (seq && !str_ok))
                 err(c.line, c.col,
                     pa_format("{}() argument must be a number or a string, not '{}'",
-                                n, type_name(a[0])));
+                                n, type_name(a[0])), "E2002");
         }
         if (n == "int") {
             if (a.size() > 2)
-                err(c.line, c.col, pa_format("int() takes at most 2 arguments, got {}", a.size()));
+                err(c.line, c.col, pa_format("int() takes at most 2 arguments, got {}", a.size()), "E2003");
             else if (a.size() == 2 && !is_unknown(a[0]) && (!a[0] || a[0]->kind != TyKind::Str))
                 err(c.line, c.col,
                     pa_format("int() can't convert non-string with explicit base: '{}'",
@@ -434,7 +434,7 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
                 };
             if (!valid(tt))
                 err(c.args[1]->line, c.args[1]->col,
-                    "isinstance() second argument must be a class or builtin type");
+                    "isinstance() second argument must be a class or builtin type", "E2002");
             return t_bool();
         }
         if (n == "callable") {
@@ -453,7 +453,7 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
         }
         if (n == "frozenset") {
             if (a.size() > 1)
-                err(c.line, c.col, "frozenset() takes at most one argument");
+                err(c.line, c.col, "frozenset() takes at most one argument", "E2003");
             return a.empty() ? mk_set(t_unknown()) : mk_set(iter_elem(a[0], c.line, c.col));
         }
         if (n == "id") {
@@ -607,7 +607,7 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
         }
         if (n == "complex") {
             if (a.size() > 2)
-                err(c.line, c.col, pa_format("complex() takes at most 2 arguments, got {}", a.size()));
+                err(c.line, c.col, pa_format("complex() takes at most 2 arguments, got {}", a.size()), "E2003");
             return t_complex();
         }
         if (n == "open") {
@@ -617,7 +617,7 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
             std::vector<TypePtr> bound(kNP, nullptr);
             std::vector<Expr*> bexpr(kNP, nullptr);
             if (a.size() > kNP) {
-                err(c.line, c.col, "open() takes at most 8 arguments");
+                err(c.line, c.col, "open() takes at most 8 arguments", "E2003");
                 return t_file();
             }
             for (size_t i = 0; i < a.size(); ++i) {
@@ -636,12 +636,12 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
                     if (k == kParams[p]) idx = p;
                 if (idx < 0) {
                     err(ve->line, ve->col,
-                        pa_format("open() got an unexpected keyword argument '{}'", k));
+                        pa_format("open() got an unexpected keyword argument '{}'", k), "E2003");
                     continue;
                 }
                 if (bound[static_cast<size_t>(idx)]) {
                     err(ve->line, ve->col,
-                        pa_format("open() got multiple values for argument '{}'", k));
+                        pa_format("open() got multiple values for argument '{}'", k), "E2003");
                     continue;
                 }
                 bound[static_cast<size_t>(idx)] = kwt[i];
@@ -659,17 +659,17 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
                 !is_int_like(bound[0]))
                 err(c.line, c.col,
                     pa_format("open() file must be a path string or file descriptor, got '{}'",
-                                type_name(bound[0])));
-            if (!str_or_none(bound[1])) err(c.line, c.col, "open() mode must be a string");
+                                type_name(bound[0])), "E2002");
+            if (!str_or_none(bound[1])) err(c.line, c.col, "open() mode must be a string", "E2002");
             if (!int_like(bound[2]))
                 err(c.line, c.col, "open() buffering must be an integer");
             if (!str_or_none(bound[3]))
-                err(c.line, c.col, "open() encoding must be a string or None");
+                err(c.line, c.col, "open() encoding must be a string or None", "E2002");
             if (!str_or_none(bound[4]))
-                err(c.line, c.col, "open() errors must be a string or None");
+                err(c.line, c.col, "open() errors must be a string or None", "E2002");
             if (!str_or_none(bound[5]))
-                err(c.line, c.col, "open() newline must be a string or None");
-            if (!int_like(bound[6])) err(c.line, c.col, "open() closefd must be a bool");
+                err(c.line, c.col, "open() newline must be a string or None", "E2002");
+            if (!int_like(bound[6])) err(c.line, c.col, "open() closefd must be a bool", "E2002");
             if (bound[7]) {
                 err(c.line, c.col, "open() opener= is not supported by the code generator");
                 return t_file();
@@ -678,7 +678,7 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
         }
         if (n == "format") {
             if (a.size() != 2 && !(a.size() == 1 && a[0] && a[0]->kind == TyKind::Big))
-                err(c.line, c.col, "format() takes exactly two arguments");
+                err(c.line, c.col, "format() takes exactly two arguments", "E2003");
             return t_str();
         }
         if (n == "slice") {
@@ -693,11 +693,11 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
             if (!is_unknown(ot))
                 err(c.args[0]->line, c.args[0]->col,
                     pa_format("vars() argument must be a class instance, got '{}'",
-                                type_name(ot)));
+                                type_name(ot)), "E2002");
             return mk_dict(t_str(), t_unknown());
         }
         if (n == "dir") {
-            if (a.size() > 1) err(c.line, c.col, "dir() takes at most one argument");
+            if (a.size() > 1) err(c.line, c.col, "dir() takes at most one argument", "E2003");
             return mk_list(t_str());
         }
         if (n == "super" ||
@@ -721,7 +721,7 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
             if (a.empty()) return t_bytes();
             if (a.size() > 2) {
                 err(c.line, c.col,
-                    pa_format("bytes() expects at most 2 arguments, got {}", a.size()));
+                    pa_format("bytes() expects at most 2 arguments, got {}", a.size()), "E2003");
                 return t_bytes();
             }
             // 第二参是编码/错误（str/None）只影响语义，不影响类型；
@@ -739,7 +739,7 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
             if (!ok)
                 err(c.args[0]->line, c.args[0]->col,
                     pa_format("bytes() argument must be a bytes-like or iterable of int, got '{}'",
-                                type_name(at)));
+                                type_name(at)), "E2002");
             return t_bytes();
         }
         (void)need;

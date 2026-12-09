@@ -166,7 +166,8 @@ VReg Lowerer::lower_builtin_seq(const std::string& name, Call& c) {
         if (!it || it->kind == TyKind::Unknown) return expr(*c.args[0]);
         err(c.line, c.col,
             pa_format("iter() of '{}' is not supported by the code generator yet",
-                        type_name(it)));
+                        type_name(it)),
+            "E3001");
         return const_none();
     }
 
@@ -570,7 +571,7 @@ VReg Lowerer::build_sort_keys(Call& c, VReg seq, TypePtr se, Expr* key_expr,
             }
         }
         if (has_big_value(kret_out)) {
-            err(c.line, c.col, "sorting big keys is not supported");
+            err(c.line, c.col, "sorting big keys is not supported", "E3001");
             return const_none();
         }
         pty = kt0->fn->pos.empty() ? t_unknown() : kt0->fn->pos[0].ty;

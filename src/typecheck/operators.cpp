@@ -179,7 +179,8 @@ TypePtr TypeChecker::binop_type(Tok op, TypePtr l, TypePtr r, int line, int col,
             if (r->kind != TyKind::Str && !is_unknown(r)) {
                 err(line, col,
                     pa_format("unsupported operand type(s) for /: 'pathlib.Path' and '{}'",
-                                type_name(r)));
+                                type_name(r)),
+                    "E2002");
                 return t_unknown();
             }
             return new_ty(TyKind::Path);
@@ -187,7 +188,8 @@ TypePtr TypeChecker::binop_type(Tok op, TypePtr l, TypePtr r, int line, int col,
         auto bad = [&]() {
             err(line, col,
                 pa_format("unsupported operand type(s) for {}: '{}' and '{}'", tok_name(op),
-                            type_name(l), type_name(r)));
+                            type_name(l), type_name(r)),
+                "E2002");
             return t_unknown();
         };
         // 元组重复的结果长度运行期才知道，静态类型记成变长；异构元素按 unknown。

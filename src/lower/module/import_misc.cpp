@@ -371,7 +371,7 @@ VReg Lowerer::build_lru_wrapper(const std::string& base, VReg fnv, TypePtr fty,
         if (!ok) {
             err(line, col,
                 pa_format("@lru_cache parameter '{}' has unsupported key type '{}'",
-                            fn_param_name(fn, i), type_name(t)));
+                            fn_param_name(fn, i), type_name(t)), "E3001");
             return fnv;
         }
     }
@@ -603,7 +603,7 @@ VReg Lowerer::lower_functools(const std::string& member, Call& c) {
             VReg conv = promote_container(xs, mk_list(elem), mk_list(t_float()));
             if (conv == kNoReg) {
                 err(c.args[1]->line, c.args[1]->col,
-                    "reduce() over this element type is not supported yet");
+                    "reduce() over this element type is not supported yet", "E3001");
                 return const_none();
             }
             xs = conv;
@@ -648,7 +648,7 @@ VReg Lowerer::lower_functools(const std::string& member, Call& c) {
         for (auto& kw : c.keywords) expr(*kw.value);
         return const_none();
     }
-    err(c.line, c.col, pa_format("functools.{} is not supported", member));
+    err(c.line, c.col, pa_format("functools.{} is not supported", member), "E3001");
     return const_none();
 }
 

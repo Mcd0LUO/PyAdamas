@@ -145,7 +145,7 @@ VReg Lowerer::lower_operator(const std::string& member, Call& c) {
     }
     if (member == "attrgetter") {
         eval_all();
-        err(c.line, c.col, "operator.attrgetter() is not supported yet");
+        err(c.line, c.col, "operator.attrgetter() is not supported yet", "E3001");
         return const_none();
     }
     if (auto it = kBin.find(member); it != kBin.end()) {
@@ -193,12 +193,12 @@ VReg Lowerer::lower_operator(const std::string& member, Call& c) {
             err(c.line, c.col,
                 pa_format("operator.{}() on '{}' is not supported by the code generator "
                             "yet",
-                            member, type_name(rt)));
+                            member, type_name(rt)), "E3001");
             return const_none();
         }
         if (rt && rt->kind == TyKind::Str && member != "add" && member != "concat") {
             err(c.line, c.col,
-                pa_format("operator.{}() on 'str' is not supported", member));
+                pa_format("operator.{}() on 'str' is not supported", member), "E3001");
             return const_none();
         }
         if (rt && rt->kind == TyKind::Float) {
@@ -391,7 +391,7 @@ VReg Lowerer::lower_operator(const std::string& member, Call& c) {
             return call_runtime(RtFn::RangeContains, t_bool(), {cont, item});
         }
         err(c.line, c.col, pa_format("operator.contains() on '{}' is not supported",
-                                       type_name(ct)));
+                                       type_name(ct)), "E3001");
         return const_bool(false);
     }
     // getitem
@@ -422,7 +422,7 @@ VReg Lowerer::lower_operator(const std::string& member, Call& c) {
         return def(rt, std::move(in));
     }
     err(c.line, c.col,
-        pa_format("operator.getitem() on '{}' is not supported", type_name(ot)));
+        pa_format("operator.getitem() on '{}' is not supported", type_name(ot)), "E3001");
     return const_none();
 }
 

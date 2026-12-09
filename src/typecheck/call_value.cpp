@@ -34,7 +34,8 @@ TypePtr TypeChecker::call_value(Call& c) {
             err(c.line, c.col,
                 pa_format("'{}' takes {} positional argument{} but {} were given",
                             st->name, st->fields.size(),
-                            st->fields.size() == 1 ? "" : "s", c.args.size()));
+                            st->fields.size() == 1 ? "" : "s", c.args.size()),
+                "E2003");
         }
         for (size_t i = 0; i < c.args.size() && i < st->fields.size(); ++i) {
             TypePtr at = expr(*c.args[i]);
@@ -42,7 +43,8 @@ TypePtr TypeChecker::call_value(Call& c) {
             if (!assignable(f.ty, at))
                 err(c.args[i]->line, c.args[i]->col,
                     pa_format("field '{}' of '{}' expects '{}', got '{}'", f.name,
-                                st->name, type_name(f.ty), type_name(at)));
+                                st->name, type_name(f.ty), type_name(at)),
+                    "E2002");
         }
         for (size_t i = st->fields.size(); i < c.args.size(); ++i) expr(*c.args[i]);
         return mk_struct(st);

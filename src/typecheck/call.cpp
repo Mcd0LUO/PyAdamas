@@ -136,7 +136,8 @@ TypePtr TypeChecker::check_args(const FuncInfoPtr& fn, Call& c) {
         if (!has_dynamic_star && positional.size() > npos && !fn->varargs) {
             err(c.line, c.col,
                 pa_format("function '{}' takes {} positional argument{} but {} were given",
-                            fn->name, npos, npos == 1 ? "" : "s", positional.size()));
+                            fn->name, npos, npos == 1 ? "" : "s", positional.size()),
+                "E2003");
         }
 
         // cimport 的 ptr/ptr[T]：除原始地址外，还接受底层布局兼容的缓冲区。
@@ -297,7 +298,8 @@ TypePtr TypeChecker::check_args(const FuncInfoPtr& fn, Call& c) {
                     }
                     err(line, col,
                         pa_format("argument '{}' of '{}' expects {}, got '{}'", p.name,
-                                    fn->name, want, type_name(ty)));
+                                    fn->name, want, type_name(ty)),
+                        "E2002");
                     return;
                 }
             }
@@ -387,7 +389,8 @@ TypePtr TypeChecker::check_args(const FuncInfoPtr& fn, Call& c) {
             if (p.name == "self" && ty && ty->kind == TyKind::Class) return;
             err(line, col,
                 pa_format("argument '{}' of '{}' expects '{}', got '{}'", p.name, fn->name,
-                            type_name(p.ty), type_name(ty)));
+                            type_name(p.ty), type_name(ty)),
+                "E2002");
         };
 
         size_t pos_i = 0;

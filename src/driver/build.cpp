@@ -243,12 +243,12 @@ bool visit_unit(Program& p, ModuleUnit& u, std::vector<ModuleUnit*>& stack) {
         }()
                               : valid_module_name(req.name);
         if (!name_ok) {
-            report(u.path, u.source, req.line, req.col, "invalid module name");
+            report(u.path, u.source, req.line, req.col, "invalid module name", "E4001");
             return false;
         }
         if (req.name == "__entry__") {
             report(u.path, u.source, req.line, req.col,
-                   "'__entry__' is reserved for the entry module");
+                   "'__entry__' is reserved for the entry module", "E4001");
             return false;
         }
         // 纯原生模块没有源文件/对象，只提供编译期接口；原生 + stdlib
@@ -269,11 +269,12 @@ bool visit_unit(Program& p, ModuleUnit& u, std::vector<ModuleUnit*>& stack) {
                 report(u.path, u.source, req.line, req.col,
                        pa_format("'{}' is a C declaration file (.cpya): use "
                                    "'cimport {}' instead of 'import {}'",
-                                   req.name, req.name, req.name));
+                                   req.name, req.name, req.name),
+                       "E4001");
                 return false;
             }
             report(u.path, u.source, req.line, req.col,
-                   pa_format("cannot find module '{}'", req.name));
+                   pa_format("cannot find module '{}'", req.name), "E4001");
             return false;
         }
         std::string canonical = canonical_path(found->path);
@@ -281,7 +282,8 @@ bool visit_unit(Program& p, ModuleUnit& u, std::vector<ModuleUnit*>& stack) {
         if (!entry && path_under_stdlib(canonical)) {
             report(u.path, u.source, req.line, req.col,
                    pa_format("stdlib module '{}' is not registered in the builtin module table",
-                               req.name));
+                               req.name),
+                   "E4001");
             return false;
         }
         auto it = p.units.find(req.name);
@@ -289,7 +291,8 @@ bool visit_unit(Program& p, ModuleUnit& u, std::vector<ModuleUnit*>& stack) {
         if (it != p.units.end()) {
             if (it->second->path != canonical) {
                 report(u.path, u.source, req.line, req.col,
-                       pa_format("module '{}' resolves to two different files", req.name));
+                       pa_format("module '{}' resolves to two different files", req.name),
+                       "E4001");
                 return false;
             }
             dep = it->second.get();
@@ -535,7 +538,8 @@ UnitStage build_unit_front(Program& p, ModuleUnit& u, bool emit_object, bool ent
           !std::getenv("PYADAMAS_STRICT_CONTRACT_DEPS"))) {
         auto contract_errors = pyadamas::check_module_contract(*tc, u.ast.get());
         if (!contract_errors.empty()) {
-            for (const auto& m : contract_errors) report(u.path, u.source, 0, 0, m);
+            for (const auto& m : contract_errors)
+                report(u.path, u.source, 0, 0, m, "E4002");
             if (!pyadamas::json_diagnostics())
                 std::fprintf(stderr, "%zu error%s in %s\n", contract_errors.size(),
                              contract_errors.size() == 1 ? "" : "s", u.path.c_str());

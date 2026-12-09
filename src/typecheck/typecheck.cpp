@@ -481,7 +481,8 @@ void TypeChecker::declare(const std::string& name, TypePtr ty, int line, int col
                     pa_format("cannot assign '{}' to '{}' variable '{}' "
                                 "(annotated at line {})",
                                 type_name(ty), type_name(sit->second.first), name,
-                                sit->second.second));
+                                sit->second.second),
+                    "E2002");
                 return;
             }
         }
@@ -549,7 +550,8 @@ void TypeChecker::declare(const std::string& name, TypePtr ty, int line, int col
             if (!assigning_none && !assignable(sym.ty, ty))
                 err(line, col,
                     pa_format("cannot assign '{}' to '{}' variable '{}'", type_name(ty),
-                                type_name(sym.ty), name));
+                                type_name(sym.ty), name),
+                    "E2002");
             return;
         }
         if (assigning_none) return;  // 保持已有类型，不清空也不收窄

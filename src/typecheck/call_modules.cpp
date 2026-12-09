@@ -21,11 +21,11 @@ std::optional<TypePtr> TypeChecker::asyncio_call(const std::string& member, Call
         for (auto& arg : c.args) a.push_back(expr(*arg));
         for (auto& kw : c.keywords) expr(*kw.value);
         if (!c.keywords.empty())
-            err(c.line, c.col, pa_format("asyncio.{}() does not take keyword arguments", member));
+            err(c.line, c.col, pa_format("asyncio.{}() does not take keyword arguments", member), "E2003");
 
         if (member == "run") {
             if (a.size() != 1) {
-                err(c.line, c.col, pa_format("asyncio.run() expects 1 argument, got {}", a.size()));
+                err(c.line, c.col, pa_format("asyncio.run() expects 1 argument, got {}", a.size()), "E2003");
                 return t_unknown();
             }
             if (!a[0] || a[0]->kind == TyKind::Unknown) return t_unknown();
@@ -39,32 +39,32 @@ std::optional<TypePtr> TypeChecker::asyncio_call(const std::string& member, Call
         if (member == "sleep") {
             if (a.size() != 1) {
                 err(c.line, c.col,
-                    pa_format("asyncio.sleep() expects 1 argument, got {}", a.size()));
+                    pa_format("asyncio.sleep() expects 1 argument, got {}", a.size()), "E2003");
             } else if (!is_unknown(a[0]) && !is_num(a[0])) {
                 err(c.line, c.col,
                     pa_format("asyncio.sleep() delay must be a number, got '{}'",
-                                type_name(a[0])));
+                                type_name(a[0])), "E2002");
             }
             return mk_coroutine(t_none());
         }
 
         if (member == "Future") {
             if (!a.empty() || !c.keywords.empty())
-                err(c.line, c.col, "asyncio.Future() takes no arguments");
+                err(c.line, c.col, "asyncio.Future() takes no arguments", "E2003");
             return mk_future(t_unknown());
         }
 
         if (member == "Event") {
-            if (!a.empty()) err(c.line, c.col, "asyncio.Event() takes no arguments");
+            if (!a.empty()) err(c.line, c.col, "asyncio.Event() takes no arguments", "E2003");
             return mk_async_event();
         }
         if (member == "Lock") {
-            if (!a.empty()) err(c.line, c.col, "asyncio.Lock() takes no arguments");
+            if (!a.empty()) err(c.line, c.col, "asyncio.Lock() takes no arguments", "E2003");
             return mk_async_lock();
         }
         if (member == "Queue") {
             if (a.size() > 1)
-                err(c.line, c.col, "asyncio.Queue() takes at most one argument");
+                err(c.line, c.col, "asyncio.Queue() takes at most one argument", "E2003");
             if (a.size() == 1 && !is_unknown(a[0]) && a[0]->kind != TyKind::Int)
                 err(c.line, c.col,
                     pa_format("asyncio.Queue() maxsize must be an int, got '{}'",
@@ -74,7 +74,7 @@ std::optional<TypePtr> TypeChecker::asyncio_call(const std::string& member, Call
 
         if (member == "Semaphore") {
             if (a.size() > 1)
-                err(c.line, c.col, "asyncio.Semaphore() takes at most one argument");
+                err(c.line, c.col, "asyncio.Semaphore() takes at most one argument", "E2003");
             if (a.size() == 1 && !is_unknown(a[0]) && a[0]->kind != TyKind::Int)
                 err(c.line, c.col,
                     pa_format("asyncio.Semaphore() value must be an int, got '{}'",
@@ -83,18 +83,18 @@ std::optional<TypePtr> TypeChecker::asyncio_call(const std::string& member, Call
         }
 
         if (member == "TaskGroup") {
-            if (!a.empty()) err(c.line, c.col, "asyncio.TaskGroup() takes no arguments");
+            if (!a.empty()) err(c.line, c.col, "asyncio.TaskGroup() takes no arguments", "E2003");
             return mk_async_taskgroup();
         }
 
         if (member == "timeout") {
             if (a.size() != 1) {
                 err(c.line, c.col,
-                    pa_format("asyncio.timeout() expects 1 argument, got {}", a.size()));
+                    pa_format("asyncio.timeout() expects 1 argument, got {}", a.size()), "E2003");
             } else if (!is_unknown(a[0]) && !is_num(a[0])) {
                 err(c.line, c.col,
                     pa_format("asyncio.timeout() delay must be a number, got '{}'",
-                                type_name(a[0])));
+                                type_name(a[0])), "E2002");
             }
             return mk_async_timeout();
         }
@@ -102,13 +102,13 @@ std::optional<TypePtr> TypeChecker::asyncio_call(const std::string& member, Call
         if (member == "wait_for") {
             if (a.size() != 2) {
                 err(c.line, c.col,
-                    pa_format("asyncio.wait_for() expects 2 arguments, got {}", a.size()));
+                    pa_format("asyncio.wait_for() expects 2 arguments, got {}", a.size()), "E2003");
                 return t_unknown();
             }
             if (!is_unknown(a[1]) && !is_num(a[1]))
                 err(c.line, c.col,
                     pa_format("asyncio.wait_for() timeout must be a number, got '{}'",
-                                type_name(a[1])));
+                                type_name(a[1])), "E2002");
             TypePtr res = t_unknown();
             if (a[0] && (a[0]->kind == TyKind::Coroutine || a[0]->kind == TyKind::Task ||
                          a[0]->kind == TyKind::Future) &&
@@ -120,7 +120,7 @@ std::optional<TypePtr> TypeChecker::asyncio_call(const std::string& member, Call
         if (member == "wait_readable" || member == "wait_writable") {
             if (a.size() != 1) {
                 err(c.line, c.col,
-                    pa_format("asyncio.{}() expects 1 argument, got {}", member, a.size()));
+                    pa_format("asyncio.{}() expects 1 argument, got {}", member, a.size()), "E2003");
             } else if (!is_unknown(a[0]) && a[0]->kind != TyKind::Int) {
                 err(c.line, c.col,
                     pa_format("asyncio.{}() expects an int fd, got '{}'", member,
@@ -132,7 +132,7 @@ std::optional<TypePtr> TypeChecker::asyncio_call(const std::string& member, Call
         if (member == "create_task") {
             if (a.size() != 1) {
                 err(c.line, c.col,
-                    pa_format("asyncio.create_task() expects 1 argument, got {}", a.size()));
+                    pa_format("asyncio.create_task() expects 1 argument, got {}", a.size()), "E2003");
                 return mk_task(t_unknown());
             }
             if (!a[0] || a[0]->kind == TyKind::Unknown) return mk_task(t_unknown());
@@ -174,7 +174,7 @@ std::optional<TypePtr> TypeChecker::random_call(const std::string& member, Call&
                 } else {
                     err(kw.value->line, kw.value->col,
                         pa_format("random.{}() got an unexpected keyword argument '{}'",
-                                    member, kw.arg));
+                                    member, kw.arg), "E2003");
                 }
             }
             // sample 用位置参数 (seq, k)；choices 跟 CPython 一样用 k= 关键字。
@@ -182,7 +182,7 @@ std::optional<TypePtr> TypeChecker::random_call(const std::string& member, Call&
             if (a.size() != want) {
                 err(c.line, c.col,
                     pa_format("random.{}() takes {} positional argument{}, got {}", member, want,
-                                want == 1 ? "" : "s", a.size()));
+                                want == 1 ? "" : "s", a.size()), "E2003");
                 return mk_list(t_unknown());
             }
             TypePtr kty = member == "sample" ? (a.size() > 1 ? a[1] : nullptr) : kt;
@@ -209,13 +209,13 @@ std::optional<TypePtr> TypeChecker::random_call(const std::string& member, Call&
         if (member != "choice" && member != "shuffle") return std::nullopt;
         if (!c.keywords.empty()) {
             err(c.line, c.col,
-                pa_format("random.{}() does not take keyword arguments", member));
+                pa_format("random.{}() does not take keyword arguments", member), "E2003");
             for (auto& kw : c.keywords) expr(*kw.value);
         }
         if (c.args.size() != 1) {
             for (auto& arg : c.args) expr(*arg);
             err(c.line, c.col,
-                pa_format("random.{}() expects 1 argument, got {}", member, c.args.size()));
+                pa_format("random.{}() expects 1 argument, got {}", member, c.args.size()), "E2003");
             return t_unknown();
         }
         TypePtr st = expr(*c.args[0]);
@@ -264,7 +264,7 @@ std::optional<TypePtr> TypeChecker::itertools_call(const std::string& member, Ca
                     auto* con = dynamic_cast<Constant*>(kw.value.get());
                     if (!con || con->ck != Constant::CK::Int || con->i < 0) {
                         err(kw.value->line, kw.value->col,
-                            "itertools.product() repeat must be a non-negative integer literal");
+                            "itertools.product() repeat must be a non-negative integer literal", "E2002");
                     } else {
                         repeat_n = con->i;
                     }
@@ -286,7 +286,7 @@ std::optional<TypePtr> TypeChecker::itertools_call(const std::string& member, Ca
             if (a.size() < 2) {
                 err(c.line, c.col,
                     pa_format("itertools.chain() expects at least 2 arguments, got {}",
-                                a.size()));
+                                a.size()), "E2003");
                 return mk_list(t_unknown());
             }
             for (size_t i = 0; i < a.size(); ++i)
@@ -301,7 +301,7 @@ std::optional<TypePtr> TypeChecker::itertools_call(const std::string& member, Ca
         if (member == "islice") {
             if (a.size() != 2 && a.size() != 3) {
                 err(c.line, c.col,
-                    pa_format("itertools.islice() expects 2 or 3 arguments, got {}", a.size()));
+                    pa_format("itertools.islice() expects 2 or 3 arguments, got {}", a.size()), "E2003");
                 return mk_list(t_unknown());
             }
             // 0.952：islice 接受任意可迭代（range/tuple/str/dict/set/generator 都先物化）。
@@ -316,7 +316,7 @@ std::optional<TypePtr> TypeChecker::itertools_call(const std::string& member, Ca
             for (size_t i = 1; i < a.size(); ++i)
                 if (a[i] && !is_unknown(a[i]) && a[i]->kind != TyKind::Int)
                     err(c.args[i]->line, c.args[i]->col,
-                        "itertools.islice() indices must be int");
+                        "itertools.islice() indices must be int", "E2002");
             return is_list(a[0]) ? a[0] : mk_list(t_unknown());
         }
         if (member == "product") {
@@ -348,7 +348,7 @@ std::optional<TypePtr> TypeChecker::itertools_call(const std::string& member, Ca
             if (!argc_ok) {
                 err(c.line, c.col,
                     pa_format("itertools.{}() expects {} arguments, got {}", member,
-                                member == "permutations" ? "1 or 2" : "2", a.size()));
+                                member == "permutations" ? "1 or 2" : "2", a.size()), "E2003");
                 return mk_list(mk_tuple_rest(t_unknown()));
             }
             if (!is_list(a[0]) && !is_unknown(a[0]))
@@ -357,12 +357,12 @@ std::optional<TypePtr> TypeChecker::itertools_call(const std::string& member, Ca
                                 type_name(a[0])));
             if (a.size() > 1 && a[1] && !is_unknown(a[1]) && a[1]->kind != TyKind::Int)
                 err(c.args[1]->line, c.args[1]->col,
-                    pa_format("itertools.{}() r must be int", member));
+                    pa_format("itertools.{}() r must be int", member), "E2002");
             return mk_list(mk_tuple_rest(elem_of(a[0])));
         }
         if (member == "zip_longest") {
             if (a.empty()) {
-                err(c.line, c.col, "itertools.zip_longest() expects at least 1 argument");
+                err(c.line, c.col, "itertools.zip_longest() expects at least 1 argument", "E2003");
                 return mk_list(mk_tuple_rest(t_unknown()));
             }
             // 短的序列用 None 补齐：每一列的类型是 Optional[elem]。
@@ -380,7 +380,7 @@ std::optional<TypePtr> TypeChecker::itertools_call(const std::string& member, Ca
         if (member == "accumulate") {
             if (a.size() != 1) {
                 err(c.line, c.col,
-                    pa_format("itertools.accumulate() expects 1 argument, got {}", a.size()));
+                    pa_format("itertools.accumulate() expects 1 argument, got {}", a.size()), "E2003");
                 return mk_list(t_unknown());
             }
             if (!is_list(a[0]) && !is_unknown(a[0]))
@@ -399,11 +399,11 @@ std::optional<TypePtr> TypeChecker::itertools_call(const std::string& member, Ca
         // repeat(x, n)
         if (a.size() != 2) {
             err(c.line, c.col,
-                pa_format("itertools.repeat() expects 2 arguments, got {}", a.size()));
+                pa_format("itertools.repeat() expects 2 arguments, got {}", a.size()), "E2003");
             return mk_list(t_unknown());
         }
         if (a[1] && !is_unknown(a[1]) && a[1]->kind != TyKind::Int)
-            err(c.args[1]->line, c.args[1]->col, "itertools.repeat() count must be int");
+            err(c.args[1]->line, c.args[1]->col, "itertools.repeat() count must be int", "E2002");
         return mk_list(a[0] ? a[0] : t_unknown());
 }
 
@@ -430,7 +430,7 @@ std::optional<TypePtr> TypeChecker::operator_call(const std::string& member, Cal
         if (!known) return std::nullopt;
         if (!c.keywords.empty()) {
             err(c.line, c.col,
-                pa_format("operator.{}() does not take keyword arguments", member));
+                pa_format("operator.{}() does not take keyword arguments", member), "E2003");
             for (auto& kw : c.keywords) expr(*kw.value);
         }
         std::vector<TypePtr> a;
@@ -439,12 +439,12 @@ std::optional<TypePtr> TypeChecker::operator_call(const std::string& member, Cal
             if (a.size() == n) return true;
             err(c.line, c.col,
                 pa_format("operator.{}() expects {} argument{}, got {}", member, n,
-                            n == 1 ? "" : "s", a.size()));
+                            n == 1 ? "" : "s", a.size()), "E2003");
             return false;
         };
         if (member == "itemgetter") {
             if (a.empty()) {
-                err(c.line, c.col, "operator.itemgetter() expects at least 1 argument");
+                err(c.line, c.col, "operator.itemgetter() expects at least 1 argument", "E2003");
             }
             for (size_t i = 0; i < a.size(); ++i)
                 if (a[i] && !is_unknown(a[i]) && a[i]->kind != TyKind::Int)
@@ -539,13 +539,13 @@ std::optional<TypePtr> TypeChecker::collections_call(const std::string& member, 
         if (member == "OrderedDict") {
             // 0.952：OrderedDict(iterable) —— 与 dict(x) 同一口径（PyAdamas 的 dict 保序）。
             if (!c.keywords.empty()) {
-                err(c.line, c.col, "collections.OrderedDict() does not take keyword arguments");
+                err(c.line, c.col, "collections.OrderedDict() does not take keyword arguments", "E2003");
                 for (auto& kw : c.keywords) expr(*kw.value);
             }
             if (c.args.size() > 1) {
                 err(c.line, c.col,
                     pa_format("collections.OrderedDict() expects at most 1 argument, got {}",
-                                c.args.size()));
+                                c.args.size()), "E2003");
                 for (auto& arg : c.args) expr(*arg);
                 return mk_dict(t_unknown(), t_unknown());
             }
@@ -562,13 +562,13 @@ std::optional<TypePtr> TypeChecker::collections_call(const std::string& member, 
         }
         if (member == "defaultdict") {
             if (!c.keywords.empty()) {
-                err(c.line, c.col, "collections.defaultdict() does not take keyword arguments");
+                err(c.line, c.col, "collections.defaultdict() does not take keyword arguments", "E2003");
                 for (auto& kw : c.keywords) expr(*kw.value);
             }
             if (c.args.size() > 2) {
                 err(c.line, c.col,
                     pa_format("collections.defaultdict() expects at most 2 arguments, got {}",
-                                c.args.size()));
+                                c.args.size()), "E2003");
                 for (auto& arg : c.args) expr(*arg);
                 return mk_dict(t_unknown(), t_unknown());
             }
@@ -613,7 +613,7 @@ std::optional<TypePtr> TypeChecker::collections_call(const std::string& member, 
                     err(c.args[1]->line, c.args[1]->col,
                         pa_format("collections.defaultdict() initial value must be a dict, got "
                                     "'{}'",
-                                    type_name(init)));
+                                    type_name(init)), "E2002");
                 }
             }
             return mk_dict(kt, vt);
@@ -622,7 +622,7 @@ std::optional<TypePtr> TypeChecker::collections_call(const std::string& member, 
             if (c.args.size() > 2) {
                 err(c.line, c.col,
                     pa_format("collections.deque() expects at most 2 arguments, got {}",
-                                c.args.size()));
+                                c.args.size()), "E2003");
                 for (auto& arg : c.args) expr(*arg);
                 for (auto& kw : c.keywords) expr(*kw.value);
                 return mk_deque(t_unknown());
@@ -659,21 +659,21 @@ std::optional<TypePtr> TypeChecker::collections_call(const std::string& member, 
                     err(kw.value->line, kw.value->col,
                         pa_format("collections.deque() got an unexpected keyword argument "
                                     "'{}'",
-                                    kw.arg));
+                                    kw.arg), "E2003");
                 }
             }
             return mk_deque(et);
         }
         if (member != "Counter") return std::nullopt;
         if (!c.keywords.empty()) {
-            err(c.line, c.col, "collections.Counter() does not take keyword arguments");
+            err(c.line, c.col, "collections.Counter() does not take keyword arguments", "E2003");
             for (auto& kw : c.keywords) expr(*kw.value);
         }
         std::vector<TypePtr> a;
         for (auto& arg : c.args) a.push_back(expr(*arg));
         if (a.size() != 1) {
             err(c.line, c.col,
-                pa_format("collections.Counter() expects 1 argument, got {}", a.size()));
+                pa_format("collections.Counter() expects 1 argument, got {}", a.size()), "E2003");
             return mk_dict(t_unknown(), t_int());
         }
         TypePtr et = t_unknown();
@@ -693,7 +693,7 @@ std::optional<TypePtr> TypeChecker::collections_call(const std::string& member, 
 std::optional<TypePtr> TypeChecker::functools_call(const std::string& member, Call& c) {
         if (member == "reduce") {
             if (!c.keywords.empty()) {
-                err(c.line, c.col, "functools.reduce() does not take keyword arguments");
+                err(c.line, c.col, "functools.reduce() does not take keyword arguments", "E2003");
                 for (auto& kw : c.keywords) expr(*kw.value);
             }
             std::vector<TypePtr> a;
@@ -701,7 +701,7 @@ std::optional<TypePtr> TypeChecker::functools_call(const std::string& member, Ca
             if (a.size() < 2 || a.size() > 3) {
                 err(c.line, c.col,
                     pa_format("functools.reduce() expects 2 or 3 arguments, got {}",
-                                a.size()));
+                                a.size()), "E2003");
                 return t_unknown();
             }
             if (a[0] && !is_unknown(a[0]) && a[0]->kind != TyKind::Func &&
@@ -766,14 +766,14 @@ std::optional<TypePtr> TypeChecker::functools_call(const std::string& member, Ca
         }
         if (member == "wraps") {
             if (!c.keywords.empty()) {
-                err(c.line, c.col, "functools.wraps() does not take keyword arguments");
+                err(c.line, c.col, "functools.wraps() does not take keyword arguments", "E2003");
                 for (auto& kw : c.keywords) expr(*kw.value);
             }
             std::vector<TypePtr> a;
             for (auto& arg : c.args) a.push_back(expr(*arg));
             if (a.size() != 1) {
                 err(c.line, c.col,
-                    pa_format("functools.wraps() expects 1 argument, got {}", a.size()));
+                    pa_format("functools.wraps() expects 1 argument, got {}", a.size()), "E2003");
             }
             // 只当装饰器用：返回 unknown，装饰器那一步会因为「看不出来」
             // 保留被装饰函数原有的签名——正是 wraps 的语义。
@@ -794,7 +794,7 @@ std::optional<TypePtr> TypeChecker::functools_call(const std::string& member, Ca
             std::vector<TypePtr> kwtys;
             for (auto& kw : c.keywords) kwtys.push_back(expr(*kw.value));
             if (a.empty()) {
-                err(c.line, c.col, "functools.partial() expects at least 1 argument");
+                err(c.line, c.col, "functools.partial() expects at least 1 argument", "E2003");
                 return t_unknown();
             }
             TypePtr ft = a[0];
@@ -827,7 +827,7 @@ std::optional<TypePtr> TypeChecker::functools_call(const std::string& member, Ca
                 if (bound[static_cast<size_t>(idx)]) {
                     err(ae.line, ae.col,
                         pa_format("functools.partial() got multiple values for argument '{}'",
-                                    param_name(idx)));
+                                    param_name(idx)), "E2003");
                     return;
                 }
                 bound[static_cast<size_t>(idx)] = true;
@@ -836,7 +836,7 @@ std::optional<TypePtr> TypeChecker::functools_call(const std::string& member, Ca
                 if (!is_unknown(pt) && !is_unknown(at) && !assignable(pt, at)) {
                     err(ae.line, ae.col,
                         pa_format("functools.partial() argument '{}' expects '{}', got '{}'",
-                                    param_name(idx), type_name(pt), type_name(at)));
+                                    param_name(idx), type_name(pt), type_name(at)), "E2002");
                 }
             };
             size_t extra_pos = a.size() - 1;
@@ -844,7 +844,7 @@ std::optional<TypePtr> TypeChecker::functools_call(const std::string& member, Ca
                 err(c.args[static_cast<size_t>(npos) + 1]->line,
                     c.args[static_cast<size_t>(npos) + 1]->col,
                     pa_format("functools.partial() takes at most {} positional arguments",
-                                npos));
+                                npos), "E2003");
                 extra_pos = static_cast<size_t>(npos);
             }
             for (size_t i = 0; i < extra_pos; ++i)
@@ -863,7 +863,7 @@ std::optional<TypePtr> TypeChecker::functools_call(const std::string& member, Ca
                 if (idx < 0) {
                     err(c.keywords[k].value->line, c.keywords[k].value->col,
                         pa_format("functools.partial() got an unexpected keyword argument '{}'",
-                                    name));
+                                    name), "E2003");
                     continue;
                 }
                 if (idx < static_cast<int>(fn->n_posonly)) {
@@ -902,14 +902,14 @@ std::optional<TypePtr> TypeChecker::functools_call(const std::string& member, Ca
             // 装饰器参数：maxsize / typed。参数只求值；缓存策略在降级期决定。
             if (c.args.size() > 1)
                 err(c.line, c.col,
-                    "functools.lru_cache() takes at most 1 positional argument");
+                    "functools.lru_cache() takes at most 1 positional argument", "E2003");
             for (auto& arg : c.args) expr(*arg);
             for (auto& kw : c.keywords) {
                 expr(*kw.value);
                 if (kw.arg != "maxsize" && kw.arg != "typed")
                     err(kw.value->line, kw.value->col,
                         pa_format("functools.lru_cache() got an unexpected keyword argument '{}'",
-                                    kw.arg));
+                                    kw.arg), "E2003");
             }
             return t_unknown();
         }

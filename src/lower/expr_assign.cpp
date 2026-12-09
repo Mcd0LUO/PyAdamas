@@ -669,15 +669,15 @@ VReg Lowerer::expr(Expr& e) {
             return const_none();
         }
         case ExprKind::Slice:
-            err(e.line, e.col, "slice is not supported by the code generator yet");
+            err(e.line, e.col, "slice is not supported by the code generator yet", "E3001");
             return const_none();
         case ExprKind::Lambda:
             err(e.line, e.col,
-                "lambda in a class-body value is not supported by the code generator yet");
+                "lambda in a class-body value is not supported by the code generator yet", "E3001");
             return const_none();
         default:
             err(e.line, e.col, pa_format("expression kind {} is not supported by the code generator",
-                                          static_cast<int>(e.kind)));
+                                          static_cast<int>(e.kind)), "E3001");
             return const_none();
     }
 }

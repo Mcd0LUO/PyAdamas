@@ -248,7 +248,7 @@ VReg Lowerer::lower_method_str(Attribute& at, Call& c, VReg recv) {
         return emit_op(op, t_bool(), kNoReg, kNoReg, kNoReg);
     }
     err(c.line, c.col,
-        pa_format("str method '{}' is not supported by the code generator yet", at.attr));
+        pa_format("str method '{}' is not supported by the code generator yet", at.attr), "E3001");
     return const_none();
 }
 
@@ -379,7 +379,7 @@ VReg Lowerer::lower_method_bytes(Attribute& at, Call& c, VReg recv) {
         }
         return emit(StrOp::Join, t_bytes(), parts, kNoReg, kNoReg);
     }
-    err(c.line, c.col, pa_format("bytes method '{}' is not supported", at.attr));
+    err(c.line, c.col, pa_format("bytes method '{}' is not supported", at.attr), "E3001");
     return const_none();
 }
 
@@ -471,7 +471,7 @@ VReg Lowerer::lower_str_format(Attribute& at, Call& c) {
                 if (cf == 'a') {
                     err(c.line, c.col,
                         "str.format() ascii conversion ('{!a}') is not supported yet; "
-                        "use an f-string (f'{x!a}') instead");
+                        "use an f-string (f'{x!a}') instead", "E3001");
                     return const_none();
                 }
                 conv = cf;
@@ -485,7 +485,7 @@ VReg Lowerer::lower_str_format(Attribute& at, Call& c) {
                     if (p[j] == '{') {
                         err(c.line, c.col,
                             "str.format() nested format specifiers (e.g. '{:{w}}') are not "
-                            "supported yet; use an f-string instead");
+                            "supported yet; use an f-string instead", "E3001");
                         return const_none();
                     }
                     if (p[j] == '}') {
@@ -503,7 +503,7 @@ VReg Lowerer::lower_str_format(Attribute& at, Call& c) {
             if (j < p.size() && (p[j] == '.' || p[j] == '[')) {
                 err(c.line, c.col,
                     "str.format() attribute/index fields are not supported yet; "
-                    "use an f-string instead");
+                    "use an f-string instead", "E3001");
                 return const_none();
             }
             if (j >= p.size() || p[j] != '}') {

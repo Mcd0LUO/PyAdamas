@@ -82,7 +82,7 @@ VReg Lowerer::lower_method_random(Attribute& at, Call& c, VReg recv) {
         return const_none();
     }
     err(c.line, c.col,
-        pa_format("random.Random method '{}' is not supported", at.attr));
+        pa_format("random.Random method '{}' is not supported", at.attr), "E3001");
     return const_none();
 }
 
@@ -173,7 +173,7 @@ VReg Lowerer::lower_method_regex(Attribute& at, Call& c, VReg recv) {
         return l;
     }
     err(c.line, c.col,
-        pa_format("re.Pattern method '{}' is not supported", at.attr));
+        pa_format("re.Pattern method '{}' is not supported", at.attr), "E3001");
     return const_none();
 }
 
@@ -273,7 +273,7 @@ VReg Lowerer::lower_method_match(Attribute& at, Call& c, VReg recv) {
         push_temp(t);
         return t;
     }
-    err(c.line, c.col, pa_format("re.Match method '{}' is not supported", at.attr));
+    err(c.line, c.col, pa_format("re.Match method '{}' is not supported", at.attr), "E3001");
     return const_none();
 }
 
@@ -397,7 +397,7 @@ VReg Lowerer::lower_method_file(Attribute& at, Call& c, VReg recv) {
         return const_none();
     }
     err(c.line, c.col,
-        pa_format("file method '{}' is not supported (use 'with open(...)')", at.attr));
+        pa_format("file method '{}' is not supported (use 'with open(...)')", at.attr), "E3001");
     return const_none();
 }
 

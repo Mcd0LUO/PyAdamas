@@ -125,7 +125,7 @@ VReg Lowerer::lower_cimport_call(Attribute& at, Call& c) {
                 k = CKind::Int;
             } else {
                 err(srcs[i]->line, srcs[i]->col,
-                    pa_format("varargs argument type '{}' is not supported", type_name(aty)));
+                    pa_format("varargs argument type '{}' is not supported", type_name(aty)), "E3001");
             }
             if (k == CKind::OptStr) v = coerce(v, aty, t_str());
             cargs.push_back(static_cast<uint8_t>(k));

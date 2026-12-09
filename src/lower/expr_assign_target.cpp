@@ -47,7 +47,7 @@ void Lowerer::assign_to(Expr& target, VReg v, TypePtr vty) {
                         err(target.line, target.col,
                             pa_format("'{}' cannot be stored into '{}': element type "
                                         "conversion is not supported by the code generator yet",
-                                        type_name(src_ty), type_name(want)));
+                                        type_name(src_ty), type_name(want)), "E3001");
                     else
                         v = conv;
                 }
@@ -71,7 +71,7 @@ void Lowerer::assign_to(Expr& target, VReg v, TypePtr vty) {
                         err(target.line, target.col,
                             pa_format("'{}' cannot be stored into '{}': element type "
                                         "conversion is not supported by the code generator yet",
-                                        type_name(src_ty), type_name(want)));
+                                        type_name(src_ty), type_name(want)), "E3001");
                     else
                         v = conv;
                 }
@@ -89,7 +89,7 @@ void Lowerer::assign_to(Expr& target, VReg v, TypePtr vty) {
                         err(target.line, target.col,
                             pa_format("'{}' cannot be stored into '{}': element type "
                                         "conversion is not supported by the code generator yet",
-                                        type_name(src_ty), type_name(want)));
+                                        type_name(src_ty), type_name(want)), "E3001");
                     else
                         v = conv;
                 }
@@ -106,7 +106,8 @@ void Lowerer::assign_to(Expr& target, VReg v, TypePtr vty) {
                 if (!elts[i]) continue;
                 if (elts[i]->kind == ExprKind::Starred) {
                     err(elts[i]->line, elts[i]->col,
-                        "starred unpacking is not supported by the code generator yet");
+                        "starred unpacking is not supported by the code generator yet",
+                        "E3001");
                     continue;
                 }
                 // 元素类型优先取**源序列**里的静态类型。模块级
@@ -148,7 +149,7 @@ void Lowerer::assign_to(Expr& target, VReg v, TypePtr vty) {
                         mod && mod->builtin && mod->name == "os") {
                         err(target.line, target.col,
                             "os.environ is a read-only snapshot; setting environment "
-                            "variables is not supported by the code generator yet");
+                            "variables is not supported by the code generator yet", "E3001");
                         break;
                     }
                 }
@@ -437,11 +438,11 @@ void Lowerer::assign_to(Expr& target, VReg v, TypePtr vty) {
                     break;
                 }
             }
-            err(target.line, target.col, "unsupported assignment target");
+            err(target.line, target.col, "unsupported assignment target", "E3001");
             break;
         }
         default:
-            err(target.line, target.col, "unsupported assignment target");
+            err(target.line, target.col, "unsupported assignment target", "E3001");
             break;
     }
 }

@@ -182,7 +182,7 @@ std::optional<Frontend> run_frontend(const std::string& path, const std::string&
         std::getenv("PYADAMAS_STRICT_CONTRACT_ENTRY")) {
         auto contract_errors = pyadamas::check_module_contract(fe.tc, fe.mod.get());
         if (!contract_errors.empty()) {
-            for (const auto& m : contract_errors) report(path, source, 0, 0, m);
+            for (const auto& m : contract_errors) report(path, source, 0, 0, m, "E4002");
             if (!pyadamas::json_diagnostics())
                 std::fprintf(stderr, "%zu error%s\n", contract_errors.size(),
                              contract_errors.size() == 1 ? "" : "s");

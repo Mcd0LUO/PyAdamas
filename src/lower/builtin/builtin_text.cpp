@@ -52,7 +52,7 @@ VReg Lowerer::lower_builtin_text(const std::string& name, Call& c) {
                     err(c.line, c.col,
                         pa_format("repr() of a variadic tuple with element type '{}' "
                                     "is not supported yet",
-                                    type_name(et->sub[0])));
+                                    type_name(et->sub[0])), "E3001");
                     return const_str("");
                 }
                 if (homo) {
@@ -73,7 +73,7 @@ VReg Lowerer::lower_builtin_text(const std::string& name, Call& c) {
                 err(c.line, c.col,
                     pa_format("repr() of a tuple element of type '{}' is not "
                                 "supported yet",
-                                type_name(et)));
+                                type_name(et)), "E3001");
                 return const_str("");
             }
             acc = concat(acc, piece);
@@ -107,7 +107,7 @@ VReg Lowerer::lower_builtin_text(const std::string& name, Call& c) {
             err(c.line, c.col,
                 pa_format("repr()/str() of a variadic tuple with element type '{}' "
                             "is not supported yet",
-                            type_name(et)));
+                            type_name(et)), "E3001");
             return const_str("");
         }
         return tuple_repr_any(tuple_repr_any, t, v);
@@ -379,7 +379,7 @@ VReg Lowerer::lower_builtin_text(const std::string& name, Call& c) {
         }
         err(c.line, c.col,
             pa_format("repr() of '{}' is not supported by the code generator yet",
-                        type_name(t)));
+                        type_name(t)), "E3001");
         return const_str("");
     }
 
@@ -414,7 +414,7 @@ VReg Lowerer::lower_builtin_text(const std::string& name, Call& c) {
         else if (vt && vt->kind == TyKind::Big) fn = RtFn::BigFmt;
         else if (!vt || (!is_int_kind(vt->kind) && vt->kind != TyKind::Unknown)) {
             err(c.line, c.col,
-                pa_format("format() of '{}' is not supported yet", type_name(vt)));
+                pa_format("format() of '{}' is not supported yet", type_name(vt)), "E3001");
             return const_str("");
         }
         VReg v = expr(*c.args[0]);

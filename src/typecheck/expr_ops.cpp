@@ -81,11 +81,13 @@ void TypeChecker::compare_type(CmpOp op, TypePtr l, TypePtr r, int line, int col
                     err(line, col,
                         pa_format("'{}' and '{}' are not orderable (no matching "
                                     "__lt__/__le__/__gt__/__ge__)",
-                                    type_name(l), type_name(r)));
+                                    type_name(l), type_name(r)),
+                        "E2002");
                     return;
                 }
                 err(line, col,
-                    pa_format("'{}' and '{}' are not orderable", type_name(l), type_name(r)));
+                    pa_format("'{}' and '{}' are not orderable", type_name(l), type_name(r)),
+                    "E2002");
                 return;
             case CmpOp::In:
             case CmpOp::NotIn:
@@ -96,7 +98,8 @@ void TypeChecker::compare_type(CmpOp op, TypePtr l, TypePtr r, int line, int col
                     return;
                 // 类可能实现了 __iter__（或从外部基类继承），静态上看不见
                 if (r->kind == TyKind::Class) return;
-                err(line, col, pa_format("argument of type '{}' is not iterable", type_name(r)));
+                err(line, col,
+                    pa_format("argument of type '{}' is not iterable", type_name(r)), "E2002");
                 return;
         }
     }
@@ -112,24 +115,24 @@ TypePtr TypeChecker::subscript_type(TypePtr obj, TypePtr idx, int line, int col)
         switch (obj->kind) {
             case TyKind::List:
                 if (!is_unknown(idx) && !is_int_like(idx))
-                    err(line, col, pa_format("list index must be int, got '{}'", type_name(idx)));
+                    err(line, col, pa_format("list index must be int, got '{}'", type_name(idx)), "E2002");
                 return obj->sub[0];
             case TyKind::Buffer:  // 0.536：连续内存按下标读写
                 if (!is_unknown(idx) && !is_int_like(idx))
-                    err(line, col, pa_format("buffer index must be int, got '{}'", type_name(idx)));
+                    err(line, col, pa_format("buffer index must be int, got '{}'", type_name(idx)), "E2002");
                 return obj->sub.empty() ? t_unknown() : obj->sub[0];
             case TyKind::Range:
                 if (!is_unknown(idx) && !is_int_like(idx))
-                    err(line, col, pa_format("range index must be int, got '{}'", type_name(idx)));
+                    err(line, col, pa_format("range index must be int, got '{}'", type_name(idx)), "E2002");
                 return obj->sub.empty() ? t_int() : obj->sub[0];
             case TyKind::Str:
                 if (!is_unknown(idx) && !is_int_like(idx))
-                    err(line, col, pa_format("string index must be int, got '{}'", type_name(idx)));
+                    err(line, col, pa_format("string index must be int, got '{}'", type_name(idx)), "E2002");
                 return t_str();
             case TyKind::Bytes:
                 // bytes 下标取的是那个字节的整数值，不是单字节切片
                 if (!is_unknown(idx) && !is_int_like(idx))
-                    err(line, col, pa_format("bytes index must be int, got '{}'", type_name(idx)));
+                    err(line, col, pa_format("bytes index must be int, got '{}'", type_name(idx)), "E2002");
                 return t_int();
             case TyKind::Tuple:
                 // 长度不定的元组，下标拿到的就是元素类型
@@ -162,7 +165,8 @@ TypePtr TypeChecker::subscript_type(TypePtr obj, TypePtr idx, int line, int col)
                     }
                     return t_unknown();
                 }
-                err(line, col, pa_format("'{}' object is not subscriptable", type_name(obj)));
+                err(line, col,
+                    pa_format("'{}' object is not subscriptable", type_name(obj)), "E2002");
                 return t_unknown();
         }
     }
@@ -212,7 +216,8 @@ TypePtr TypeChecker::iter_elem(TypePtr it, int line, int col) {
                     }
                     return t_unknown();
                 }
-                err(line, col, pa_format("'{}' object is not iterable", type_name(it)));
+                err(line, col, pa_format("'{}' object is not iterable", type_name(it)),
+                    "E2002");
                 return t_unknown();
         }
     }

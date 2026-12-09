@@ -124,11 +124,11 @@ void Lowerer::delete_target(Expr& target) {
                 store_field(f->ty, obj, off, const_none());
                 return;
             }
-            err(target.line, target.col, "unsupported del target");
+            err(target.line, target.col, "unsupported del target", "E3001");
             return;
         }
         default:
-            err(target.line, target.col, "unsupported del target");
+            err(target.line, target.col, "unsupported del target", "E3001");
             return;
     }
 }

@@ -38,7 +38,7 @@ VReg Lowerer::lower_builtin_call(const std::string& name, Call& c) {
             auto* lit = dynamic_cast<Constant*>(kw.value.get());
             if (lit && lit->ck == Constant::CK::Bool && lit->b) {
                 err(kw.value->line, kw.value->col,
-                    "zip(strict=True) is not supported by the code generator yet");
+                    "zip(strict=True) is not supported by the code generator yet", "E3001");
                 continue;
             }
             if (!lit) {
@@ -64,7 +64,8 @@ VReg Lowerer::lower_builtin_call(const std::string& name, Call& c) {
     if (VReg r = lower_builtin_misc(name, c); r != kNoReg) return r;
     if (VReg r = lower_builtin_vthread(name, c); r != kNoReg) return r;
 
-    err(c.line, c.col, pa_format("builtin '{}' is not supported by the code generator yet", name));
+    err(c.line, c.col,
+        pa_format("builtin '{}' is not supported by the code generator yet", name), "E3001");
     return const_none();
 }
 

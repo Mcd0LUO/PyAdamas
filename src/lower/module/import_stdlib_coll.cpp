@@ -38,7 +38,7 @@ VReg Lowerer::lower_collections(const std::string& member, Call& c) {
                     expr(*c.args[0]);
                     err(c.args[0]->line, c.args[0]->col,
                         pa_format("collections.defaultdict() factory '{}' is not supported",
-                                    n->id));
+                                    n->id), "E3001");
                 }
             } else if (none && none->ck == Constant::CK::None) {
                 expr(*c.args[0]);
@@ -139,7 +139,7 @@ VReg Lowerer::lower_collections(const std::string& member, Call& c) {
         push_temp(v);
         return v;
     }
-    err(c.line, c.col, pa_format("collections.{} is not supported", member));
+    err(c.line, c.col, pa_format("collections.{} is not supported", member), "E3001");
     return const_none();
 }
 

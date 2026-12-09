@@ -202,7 +202,7 @@ VReg Lowerer::lower_method_dict(Attribute& at, Call& c, VReg recv, TypePtr recv_
         return v;
     }
     err(c.line, c.col,
-        pa_format("dict method '{}' is not supported by the code generator yet", at.attr));
+        pa_format("dict method '{}' is not supported by the code generator yet", at.attr), "E3001");
     return const_none();
 }
 
@@ -372,7 +372,7 @@ VReg Lowerer::lower_method_set(Attribute& at, Call& c, VReg recv, TypePtr recv_t
         return call_runtime(RtFn::SetEq, t_bool(), {lhs, rhs});
     }
     err(c.line, c.col,
-        pa_format("set method '{}' is not supported by the code generator yet", at.attr));
+        pa_format("set method '{}' is not supported by the code generator yet", at.attr), "E3001");
     return const_none();
 }
 
@@ -572,7 +572,7 @@ VReg Lowerer::lower_method_seq(Attribute& at, Call& c, VReg recv, TypePtr recv_t
         return const_none();
     }
     err(c.line, c.col, pa_format("method '{}' is not supported by the code generator yet",
-                                   at.attr));
+                                   at.attr), "E3001");
     return const_none();
 }
 

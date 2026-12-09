@@ -46,7 +46,7 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
         // C3（0.534）：complex.conjugate() -> complex（无参数）。
         if (recv && recv->kind == TyKind::Complex && name == "conjugate") {
             if (!a.empty() || !c.keywords.empty()) {
-                err(c.line, c.col, "conjugate() takes no arguments");
+                err(c.line, c.col, "conjugate() takes no arguments", "E2003");
                 return t_complex();
             }
             return t_complex();
@@ -57,7 +57,7 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
                 err(c.line, c.col,
                     pa_format("'{}.{}' expects {} argument{}, got {}", type_name(recv), name,
                                 lo == hi ? std::to_string(lo) : pa_format("{}..{}", lo, hi),
-                                hi == 1 ? "" : "s", a.size()));
+                                hi == 1 ? "" : "s", a.size()), "E2003");
             }
         };
         auto elem = [&]() { return recv->sub.empty() ? t_unknown() : recv->sub[0]; };
@@ -94,14 +94,14 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
         if (recv->kind == TyKind::Random) {
             if (!c.keywords.empty())
                 err(c.line, c.col,
-                    pa_format("random.Random.{}() does not take keyword arguments", name));
+                    pa_format("random.Random.{}() does not take keyword arguments", name), "E2003");
             // 方法表来自 .pysig 的 `class Random`（nativesig::class_info），不再硬编码。
             const auto* cls = nativesig::class_info("random", "Random");
             if (!cls) return t_unknown();
             auto it = cls->methods.find(name);
             if (it == cls->methods.end()) {
                 err(c.line, c.col,
-                    pa_format("class 'Random' has no attribute '{}'", name));
+                    pa_format("class 'Random' has no attribute '{}'", name), "E2001");
                 return t_unknown();
             }
             const FuncInfoPtr& fn = it->second;
@@ -119,7 +119,7 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
                 if (assignable(want, got)) continue;
                 err(c.args[i]->line, c.args[i]->col,
                     pa_format("argument '{}' of 'random.Random.{}' expects '{}', got '{}'",
-                                fn->pos[i].name, name, type_name(want), type_name(got)));
+                                fn->pos[i].name, name, type_name(want), type_name(got)), "E2002");
             }
             if (fn->ret_specialized) {
                 // @ret_specialized：与硬编码 choice 同口径——序列的元素类型。
@@ -444,7 +444,7 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
 
         if (recv->kind == TyKind::Bytes) {
             if (!c.keywords.empty())
-                err(c.line, c.col, pa_format("bytes.{}() does not take keyword arguments", name));
+                err(c.line, c.col, pa_format("bytes.{}() does not take keyword arguments", name), "E2003");
             if (name == "decode") {
                 argc(0, 2);
                 return t_str();
@@ -546,13 +546,13 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
             // replace 是唯一允许关键字参数的方法（原有口径）。
             if (!c.keywords.empty() && !(is_dt && name == "replace"))
                 err(c.line, c.col,
-                    pa_format("datetime.{}() does not take keyword arguments", name));
+                    pa_format("datetime.{}() does not take keyword arguments", name), "E2003");
             const auto* info = nativesig::class_info("datetime", cls);
             if (!info) return t_unknown();
             auto it = info->methods.find(name);
             if (it == info->methods.end()) {
                 err(c.line, c.col,
-                    pa_format("class '{}' has no attribute '{}'", cls, name));
+                    pa_format("class '{}' has no attribute '{}'", cls, name), "E2001");
                 return t_unknown();
             }
             const FuncInfoPtr& fn = it->second;
@@ -569,7 +569,7 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
                 if (assignable(want, got)) continue;
                 err(c.args[i]->line, c.args[i]->col,
                     pa_format("argument '{}' of 'datetime.{}.{}' expects '{}', got '{}'",
-                                fn->pos[i].name, cls, name, type_name(want), type_name(got)));
+                                fn->pos[i].name, cls, name, type_name(want), type_name(got)), "E2002");
             }
             // replace 的关键字集合校验保留（原有口径）。
             if (is_dt && name == "replace") {
@@ -581,7 +581,7 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
                         err(kw.value->line, kw.value->col,
                             pa_format("datetime.replace() got an unexpected keyword "
                                         "argument '{}'",
-                                        kw.arg));
+                                        kw.arg), "E2003");
                     }
                 }
                 return new_ty(TyKind::DateTime);
@@ -602,14 +602,14 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
                         err(kw.value->line, kw.value->col,
                             pa_format("pathlib.Path.mkdir() got an unexpected keyword "
                                         "argument '{}'",
-                                        kw.arg));
+                                        kw.arg), "E2003");
                     }
                 }
                 return t_none();
             }
             if (!c.keywords.empty())
                 err(c.line, c.col,
-                    pa_format("pathlib.Path.{}() does not take keyword arguments", name));
+                    pa_format("pathlib.Path.{}() does not take keyword arguments", name), "E2003");
             // unlink/rmdir 没有 pa_path_* 运行期入口（降级是 PathStr + OsRemove/
             // OsRmdir），声明文件表达不了，保留在这里。
             if (name == "unlink" || name == "rmdir") {
@@ -636,7 +636,7 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
                 if (assignable(want, got)) continue;
                 err(c.args[i]->line, c.args[i]->col,
                     pa_format("argument '{}' of 'pathlib.Path.{}' expects '{}', got '{}'",
-                                fn->pos[i].name, name, type_name(want), type_name(got)));
+                                fn->pos[i].name, name, type_name(want), type_name(got)), "E2002");
             }
             // 返回类型按接收者特化（pysig 用 object 占位）。
             if (name == "iterdir" || name == "glob") return mk_list(new_ty(TyKind::Path));
@@ -649,13 +649,13 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
         if (recv->kind == TyKind::Deque) {
             if (!c.keywords.empty())
                 err(c.line, c.col,
-                    pa_format("collections.deque.{}() does not take keyword arguments", name));
+                    pa_format("collections.deque.{}() does not take keyword arguments", name), "E2003");
             const auto* info = nativesig::class_info("collections", "deque");
             if (!info) return t_unknown();
             auto it = info->methods.find(name);
             if (it == info->methods.end()) {
                 err(c.line, c.col,
-                    pa_format("class 'deque' has no attribute '{}'", name));
+                    pa_format("class 'deque' has no attribute '{}'", name), "E2001");
                 return t_unknown();
             }
             const FuncInfoPtr& fn = it->second;
@@ -671,7 +671,7 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
                 if (assignable(want, got)) continue;
                 err(c.args[i]->line, c.args[i]->col,
                     pa_format("argument '{}' of 'collections.deque.{}' expects '{}', got '{}'",
-                                fn->pos[i].name, name, type_name(want), type_name(got)));
+                                fn->pos[i].name, name, type_name(want), type_name(got)), "E2002");
             }
             // pop/popleft/copy 返回接收者的元素类型（pysig 用 object 占位）。
             if (name == "pop" || name == "popleft") return elem();
@@ -687,7 +687,7 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
                     } else {
                         err(kw.value->line, kw.value->col,
                             pa_format("Popen.wait() got an unexpected keyword argument '{}'",
-                                        kw.arg));
+                                        kw.arg), "E2003");
                     }
                 }
                 return t_int();
@@ -701,7 +701,7 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
                         err(kw.value->line, kw.value->col,
                             pa_format("Popen.communicate() got an unexpected keyword "
                                         "argument '{}'",
-                                        kw.arg));
+                                        kw.arg), "E2003");
                     }
                 }
                 return mk_tuple({t_str(), t_str()});
@@ -709,13 +709,13 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
             if (name == "kill" || name == "terminate") {
                 if (!c.keywords.empty())
                     err(c.line, c.col,
-                        pa_format("Popen.{}() does not take keyword arguments", name));
+                        pa_format("Popen.{}() does not take keyword arguments", name), "E2003");
                 argc(0, 0);
                 return t_none();
             }
             if (name == "send_signal") {
                 if (!c.keywords.empty())
-                    err(c.line, c.col, "Popen.send_signal() does not take keyword arguments");
+                    err(c.line, c.col, "Popen.send_signal() does not take keyword arguments", "E2003");
                 argc(1, 1);
                 return t_none();
             }
@@ -728,13 +728,13 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
             const char* cls = is_pattern ? "Pattern" : "Match";
             if (!c.keywords.empty())
                 err(c.line, c.col,
-                    pa_format("re.{}.{}() does not take keyword arguments", cls, name));
+                    pa_format("re.{}.{}() does not take keyword arguments", cls, name), "E2003");
             const auto* info = nativesig::class_info(mod, cls);
             if (!info) return t_unknown();
             auto it = info->methods.find(name);
             if (it == info->methods.end()) {
                 err(c.line, c.col,
-                    pa_format("class '{}' has no attribute '{}'", cls, name));
+                    pa_format("class '{}' has no attribute '{}'", cls, name), "E2001");
                 return t_unknown();
             }
             const FuncInfoPtr& fn = it->second;
@@ -751,7 +751,7 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
                 if (assignable(want, got)) continue;
                 err(c.args[i]->line, c.args[i]->col,
                     pa_format("argument '{}' of 're.{}.{}' expects '{}', got '{}'",
-                                fn->pos[i].name, cls, name, type_name(want), type_name(got)));
+                                fn->pos[i].name, cls, name, type_name(want), type_name(got)), "E2002");
             }
             // sub 的 repl 回调形参：re.sub 的 repl 一定吃一个 Match。
             if (is_pattern && name == "sub" && a.size() >= 1 && a[0] &&
@@ -797,7 +797,7 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
             if (name == "write") {
                 argc(1, 1);
                 if (!a.empty() && !is_unknown(a[0]) && (!a[0] || a[0]->kind != TyKind::Str))
-                    err(c.line, c.col, "write() expects a string argument");
+                    err(c.line, c.col, "write() expects a string argument", "E2002");
                 return t_int();
             }
             if (name == "writelines") {
@@ -865,7 +865,7 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
                 argc(0, 1);
                 if (a.size() == 1 && a[0] && !is_unknown(a[0]) &&
                     a[0]->kind != TyKind::Int)
-                    err(c.line, c.col, "most_common() count must be int");
+                    err(c.line, c.col, "most_common() count must be int", "E2002");
                 if (vt && !is_unknown(vt) && vt->kind != TyKind::Int)
                     err(c.line, c.col, "most_common() expects a dict with int values");
                 return mk_list(mk_tuple({kt, t_int()}));

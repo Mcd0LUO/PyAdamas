@@ -196,7 +196,7 @@ VReg Lowerer::lower_builtin_reflect(const std::string& name, Call& c) {
                 }
                 if (qual.empty()) {
                     err(c.args[1]->line, c.args[1]->col,
-                        "isinstance() with an imported class is not supported yet");
+                        "isinstance() with an imported class is not supported yet", "E3001");
                     return const_bool(false);
                 }
                 // 0.531：按限定名的 FNV-1a 64 做整数 MRO 比较（元数据第 8 个字），
@@ -348,7 +348,7 @@ VReg Lowerer::lower_builtin_reflect(const std::string& name, Call& c) {
         }
         err(c.args[0]->line, c.args[0]->col,
             pa_format("hash() of '{}' is not supported yet (int/bool/str/float)",
-                        type_name(t)));
+                        type_name(t)), "E3001");
         return const_int(0);
     }
 
@@ -367,7 +367,7 @@ VReg Lowerer::lower_builtin_reflect(const std::string& name, Call& c) {
         if (!is_class && !is_builtin_name) (void)expr(*c.args[0]);  // 求值副作用
         if (!t || t->kind == TyKind::Unknown) {
             err(c.args[0]->line, c.args[0]->col,
-                "callable() of an unknown value is not supported yet");
+                "callable() of an unknown value is not supported yet", "E3001");
             return const_bool(false);
         }
         return const_bool(is_class || is_builtin_name || t->kind == TyKind::Func);
@@ -663,7 +663,7 @@ VReg Lowerer::lower_builtin_reflect(const std::string& name, Call& c) {
                 }
             } else if (ot && ot->kind != TyKind::Unknown) {
                 err(c.args[0]->line, c.args[0]->col,
-                    pa_format("dir() is not supported for '{}'", type_name(ot)));
+                    pa_format("dir() is not supported for '{}'", type_name(ot)), "E3001");
                 return const_none();
             }
             // 实参照常求值一次（可能带副作用）。

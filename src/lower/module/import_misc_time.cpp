@@ -119,7 +119,7 @@ VReg Lowerer::lower_datetime(const std::string& member, Call& c) {
         push_temp(v);
         return v;
     }
-    err(c.line, c.col, pa_format("datetime.{} is not supported", member));
+    err(c.line, c.col, pa_format("datetime.{} is not supported", member), "E3001");
     return const_none();
 }
 
@@ -140,7 +140,7 @@ VReg Lowerer::lower_pathlib(const std::string& member, Call& c) {
         push_temp(v);
         return v;
     }
-    err(c.line, c.col, pa_format("pathlib.{} is not supported", member));
+    err(c.line, c.col, pa_format("pathlib.{} is not supported", member), "E3001");
     return const_none();
 }
 
@@ -379,7 +379,7 @@ VReg Lowerer::lower_json(const std::string& member, Call& c) {
             return r;
         }
     }
-    err(c.line, c.col, pa_format("json.{} is not supported", member));
+    err(c.line, c.col, pa_format("json.{} is not supported", member), "E3001");
     return const_none();
 }
 

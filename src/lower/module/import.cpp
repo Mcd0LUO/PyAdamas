@@ -88,7 +88,7 @@ std::optional<int> Lowerer::module_member(Attribute& at, ModuleInfoPtr* owner) {
     auto it = mod->globals.find(at.attr);
     if (it == mod->globals.end()) {
         err(at.line, at.col,
-            pa_format("module '{}' has no attribute '{}'", n->id, at.attr));
+            pa_format("module '{}' has no attribute '{}'", n->id, at.attr), "E2001");
         return std::nullopt;
     }
     if (it->second && it->second->kind == TyKind::Class) {
@@ -376,7 +376,7 @@ void Lowerer::lower_import(Import& im) {
         }
         auto mod = opts_.module_lookup(al.name);
         if (!mod) {
-            err(im.line, im.col, pa_format("cannot resolve module '{}'", al.name));
+            err(im.line, im.col, pa_format("cannot resolve module '{}'", al.name), "E4001");
             continue;
         }
         // 原生 + stdlib 扩展源的模块也要跑扩展模块 init（原生模块自身没
@@ -393,7 +393,7 @@ void Lowerer::lower_import_from(ImportFrom& im) {
     // 按 FuncInfo::c_lazy 拦截，符号地址在首次调用时经 dlsym 解析。
     if (im.level == 0 && im.module == "c") return;
     if (im.level != 0 || im.module.empty()) {
-        err(im.line, im.col, "relative imports are not supported yet");
+        err(im.line, im.col, "relative imports are not supported yet", "E3001");
         return;
     }
     if (!opts_.module_lookup) {
@@ -402,7 +402,7 @@ void Lowerer::lower_import_from(ImportFrom& im) {
     }
     auto mod = opts_.module_lookup(im.module);
     if (!mod) {
-        err(im.line, im.col, pa_format("cannot resolve module '{}'", im.module));
+        err(im.line, im.col, pa_format("cannot resolve module '{}'", im.module), "E4001");
         return;
     }
     if (!mod->builtin || mod->source_init) ensure_module_init(mod);
@@ -410,7 +410,7 @@ void Lowerer::lower_import_from(ImportFrom& im) {
         // from python import <module>：登记 CPython 模块代理别名。没有
         // 运行期模块对象，不发 ImportModule；调用走 lower_cpy_call。
         if (im.names.size() == 1 && im.names[0].name == "*") {
-            err(im.line, im.col, "from python import * is not supported");
+            err(im.line, im.col, "from python import * is not supported", "E3001");
             return;
         }
         for (auto& al : im.names) {
@@ -476,7 +476,7 @@ void Lowerer::lower_import_from(ImportFrom& im) {
                 continue;
             }
             err(im.line, im.col,
-                pa_format("module '{}' has no attribute '{}'", im.module, al.name));
+                pa_format("module '{}' has no attribute '{}'", im.module, al.name), "E2001");
             continue;
         }
         if (auto ci = mod->classes.find(al.name); ci != mod->classes.end()) {
@@ -495,7 +495,7 @@ void Lowerer::lower_import_from(ImportFrom& im) {
                 continue;
             }
             err(im.line, im.col,
-                pa_format("module '{}' has no attribute '{}'", im.module, al.name));
+                pa_format("module '{}' has no attribute '{}'", im.module, al.name), "E2001");
             continue;
         }
         int gi = extern_global(module_global_symbol(mod->name, al.name),

@@ -137,7 +137,7 @@ VReg Lowerer::lower_random_extra(const std::string& member, Call& c) {
         push_temp(v);
         return v;
     }
-    err(c.line, c.col, pa_format("random.{} is not supported", member));
+    err(c.line, c.col, pa_format("random.{} is not supported", member), "E3001");
     return const_none();
 }
 

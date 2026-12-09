@@ -358,7 +358,7 @@ VReg Lowerer::lower_list_like(std::vector<ExprPtr>& elts, TypePtr ty, bool is_tu
     for (size_t i = 0; i < elts.size(); ++i) {
         auto& e = elts[i];
         if (e->kind == ExprKind::Starred) {
-            err(e->line, e->col, "starred element is not supported by the code generator yet");
+            err(e->line, e->col, "starred element is not supported by the code generator yet", "E3001");
             continue;
         }
         VReg v = expr(*e);

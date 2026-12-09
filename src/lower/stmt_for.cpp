@@ -442,7 +442,7 @@ void Lowerer::lower_for_seq(For& f) {
                     seq_ty->kind != TyKind::Str && seq_ty->kind != TyKind::Dict &&
                     seq_ty->kind != TyKind::Set)) {
         err(f.iter->line, f.iter->col,
-            pa_format("cannot iterate over '{}' in the code generator", type_name(seq_ty)));
+            pa_format("cannot iterate over '{}' in the code generator", type_name(seq_ty)), "E3001");
         return;
     }
 
