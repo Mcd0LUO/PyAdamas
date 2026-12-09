@@ -87,6 +87,7 @@
 - **甩开 Go：性能归因与路线（讨论稿，2026-12-09）**：[arch/24-beating-go.md](arch/24-beating-go.md)（指令数口径、容器/RA 热点、R1–R8 路线）
 - **更优雅的架构：LLVM 可吸收清单与扬弃（讨论稿，2026-12-09）**：[arch/25-architecture-evolution.md](arch/25-architecture-evolution.md)（MIR/RA、PassManager、Options、扬弃清单）
  - **MIR 层 + live-interval 寄存器分配原型（P-A，2026-12-09）**：[arch/26-mir-design.md](arch/26-mir-design.md)（MIR 数据模型、IR→MIR 转换子集、区间包络、线性扫描 RA、verifier、接线与回退点）
+- **P6 结果（2026-12-09）**：[arch/27-p6-results.md](arch/27-p6-results.md)（devirt 静态特化、P0 三项、R4/R2 原型、MIR 首版判负留档）
 - **P5 结果（2026-12-09）**：[arch/23-p5-results.md](arch/23-p5-results.md)（P0 收尾：内建 getattr/hasattr、unknown 方法调用；p1 遗留 devirt 移植；旧分支结账）
 - **P4 结果（2026-12-09）**：[arch/22-p4-results.md](arch/22-p4-results.md)（动态属性补全、S2 两轮 front + mode3 并行、并行默认化评估）
 - **P3 结果（2026-12-09）**：[arch/20-p3-results.md](arch/20-p3-results.md)（P0 动态属性派发、S1 重叠流水、S2 全局合并、build.cpp 拆分）
