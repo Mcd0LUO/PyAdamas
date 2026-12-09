@@ -236,6 +236,15 @@ public:
     std::string block_label(int bi) const { return block_labels_[static_cast<size_t>(bi)]; }
 private:
 
+    // PYADAMAS_BLOCK_LAYOUT：b 是否就是当前块在发射顺序里的下一块
+    // （是则无条件跳可省、条件分支可反转成单条条件跳）。未重排时
+    // layout_next_[cur_block_] == cur_block_ + 1，判据与旧实现完全相同。
+    bool layout_next_is(int b) const {
+        return cur_block_ >= 0 &&
+               static_cast<size_t>(cur_block_) < layout_next_.size() &&
+               layout_next_[static_cast<size_t>(cur_block_)] == b;
+    }
+
     // 槽位一律相对 rsp：帧的布局是
     //   [出参区 frame_.out_bytes][槽位区 slot0…][帧记录][push 的 callee-saved][返回地址]
     // rsp 在函数体里从头到尾不动（出参区一次性预留，调用点不再 subq，

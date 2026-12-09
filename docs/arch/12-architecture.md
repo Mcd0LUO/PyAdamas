@@ -347,3 +347,4 @@
 > **预算备注（2026-12-09 R8，collatzint）**：AsmGen 方法预算 225→226 —— 新增零值测试融合判据 `mask_zero_test`（一条方法，见 `docs/arch/43-r8-testfuse.md`）；字段预算不变（60，融合状态全部是 `gen_block` 的局部变量，不进类成员）。
 
 > **预算备注（2026-12-10 R9）**：AsmGen 方法 226→228、字段 60→62 —— R9 的下标 unchecked 快路径新增两条判据与两个开关字段（`PYADAMAS_IDX_FAST`），有理由放宽并在此记录。
+> **预算备注（2026-12-10 R11，collatz2）**：AsmGen 方法 228→229、字段 62→63 —— 基本块发射顺序重排（`PYADAMAS_BLOCK_LAYOUT`，backend/layout.cpp）需要一个「发射顺序下一块」查询（`layout_next_is`，替换 4 处 `cur_block_ + 1` 判据）与一个 `layout_next_` 状态字段；算法本体在自由函数 `compute_block_layout`（新 TU，不占 AsmGen 方法预算）。字段/方法各 +1，有理由放宽并在此记录。

@@ -418,9 +418,19 @@ void AsmGen::gen_branch(const Inst& in) {
             emit2(MOp::kMovsd, src_mop(in.a), kXmm0);
             emit2(MOp::kXorpd, kXmm1, kXmm1);
             emit2(MOp::kUcomisd, kXmm1, kXmm0);
-            emit_jmp(MOp::kJne, block_label(in.target));
-            emit_jmp(MOp::kJp, block_label(in.target));
-            emit_jmp(MOp::kJmp, block_label(in.target2));
+            // PYADAMAS_BLOCK_LAYOUT：真/假分支块有一个是发射顺序的下一块时，
+            // 省掉无条件跳（等价化简）：
+            //   假块在下一块 -> 只要 jne target（非零/NaN 走真分支，零落假块）；
+            //   真块在下一块 -> 只要 je target2（零走假分支，其余落真块）。
+            if (opt_ >= 2 && layout_next_is(in.target2)) {
+                emit_jmp(MOp::kJne, block_label(in.target));
+            } else if (opt_ >= 2 && layout_next_is(in.target)) {
+                emit_jmp(MOp::kJe, block_label(in.target2));
+            } else {
+                emit_jmp(MOp::kJne, block_label(in.target));
+                emit_jmp(MOp::kJp, block_label(in.target));
+                emit_jmp(MOp::kJmp, block_label(in.target2));
+            }
             return;
         }
         if (ty && (ty->kind == TyKind::Str || ty->kind == TyKind::List ||
@@ -428,8 +438,14 @@ void AsmGen::gen_branch(const Inst& in) {
                    ty->kind == TyKind::Set)) {
             emit2(MOp::kMovq, src_mop(in.a), kRax);
             emit_imm(MOp::kCmpq, 0, op_mem(kRax));
-            emit_jmp(MOp::kJne, block_label(in.target));
-            emit_jmp(MOp::kJmp, block_label(in.target2));
+            if (opt_ >= 2 && layout_next_is(in.target2)) {
+                emit_jmp(MOp::kJne, block_label(in.target));
+            } else if (opt_ >= 2 && layout_next_is(in.target)) {
+                emit_jmp(MOp::kJe, block_label(in.target2));
+            } else {
+                emit_jmp(MOp::kJne, block_label(in.target));
+                emit_jmp(MOp::kJmp, block_label(in.target2));
+            }
             return;
         }
         if (ty && ty->kind == TyKind::Complex) {
@@ -447,14 +463,14 @@ void AsmGen::gen_branch(const Inst& in) {
         if (sa.kind == MOperandKind::Imm) {
             long long v = static_cast<long long>(sa.imm);
             int tgt = v ? in.target : in.target2;
-            if (!(opt_ >= 2 && tgt == cur_block_ + 1))
+            if (!(opt_ >= 2 && layout_next_is(tgt)))
                 emit_jmp(MOp::kJmp, block_label(tgt));
             return;
         }
         emit_imm(MOp::kCmpq, 0, sa);
-        if (opt_ >= 2 && in.target2 == cur_block_ + 1) {
+        if (opt_ >= 2 && layout_next_is(in.target2)) {
             emit_jmp(MOp::kJne, block_label(in.target));
-        } else if (opt_ >= 2 && in.target == cur_block_ + 1) {
+        } else if (opt_ >= 2 && layout_next_is(in.target)) {
             emit_jmp(MOp::kJe, block_label(in.target2));
         } else {
             emit_jmp(MOp::kJne, block_label(in.target));

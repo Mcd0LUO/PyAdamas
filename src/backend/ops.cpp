@@ -256,7 +256,7 @@ void AsmGen::gen_inst(const Inst& in) {
                 break;
             }
             case IrOp::Jump:
-                if (!(opt_ >= 2 && in.target == cur_block_ + 1))
+                if (!(opt_ >= 2 && layout_next_is(in.target)))
                     emit_jmp("jmp", block_label(in.target));
                 break;
             case IrOp::Branch: gen_branch(in); break;

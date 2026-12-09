@@ -39,6 +39,7 @@ PYADAMAS_APPEND_IMM | env | experimental | on | 1 | key | docs/experiment-switch
 PYADAMAS_AVX2 | env | stable | on | 1 | key | docs/vectorization-generalization.md | 通用向量化的 4-lane AVX2 发射路径；=0 关闭（运行期仍按 CPU 派发）
 PYADAMAS_AVX2_CMP | env | experimental | on | 1 | key | - | AVX2 4-lane 的整数 Eq/Ne 比较序列（R9：vpcmpeqq 逐 64 位 lane，predicate 归约 4-lane 化）；默认开，=0 恢复基线（含 Cmp 的循环留给 SSE2 2-lane）
 PYADAMAS_AVX512 | env | stable | on | 1 | key | docs/avx512-plan.md | 8-lane AVX-512 向量化发射；=0 关闭
+PYADAMAS_BLOCK_LAYOUT | env | experimental | on | 1 | key | docs/experiment-switches.md | R11 基本块发射顺序重排：支配/自然循环深度 + 静态分支概率做最大权 fall-through 匹配（Kuhn 增广 + 破环），热点后继成为发射顺序下一块，消掉无条件 jmp 与双跳分支的第二条 jmp；预测 collatz −21.0% Ir、fannkuch −2.1%；默认开，=0 逐字节回退 IR 原序
 PYADAMAS_BORROW_DBG | env | diagnostic | off | 0 | n-a | docs/borrow-loop-design.md | 打印借用槽细化的命中/放弃原因
 PYADAMAS_BORROW_OPT | env | experimental | off（-O3 开） | 1 | key | docs/experiment-switches.md | 只读借用槽细化：命中时消 RC，未命中 asm 不变
 PYADAMAS_BORROW_OPT_STATS | env | diagnostic | off | 0 | n-a | docs/borrow-loop-design.md | 借用细化统计（命中数/收益）

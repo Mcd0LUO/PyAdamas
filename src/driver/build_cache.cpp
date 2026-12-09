@@ -219,6 +219,7 @@ std::string toolchain_id() {
                               "PYADAMAS_INT_TESTFUSE",
                               "PYADAMAS_IDX_FAST",
                               "PYADAMAS_ALIGN_COND",
+                              "PYADAMAS_BLOCK_LAYOUT",
                               "PYADAMAS_INT_INPLACE_DIV",
                               "PYADAMAS_ALIGN_CHECK", "PYADAMAS_FORCE_UNKNOWN_INDEX",
                               "PYADAMAS_CDECL_CPP",
