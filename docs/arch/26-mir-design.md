@@ -148,3 +148,44 @@ PYADAMAS_MIR=1 PYADAMAS_MIR_DEBUG=1 build/lead/pyadamas asm tests/run/fib.py >/d
 ```
 
 MIR 与模块缓存键联动：A/B 时两侧用独立 `PYADAMAS_MODCACHE_DIR`。
+
+## 11. P10 块级混合发射（`PYADAMAS_MIR_BLOCK=1`，默认关）
+
+MIR 默认路径（逐指令 Fallback）在「函数里 fallback 落在循环中或密度>5%」时整函数
+回退。P10 把它改成**按块回退**：含任意 Fallback 指令的基本块整块交给旧发射器
+（`gen_block`，去掉终止指令后单独发终止指令），其 live-in 值在块入口从 RA 寄存器
+物化回 vreg 栈槽、live-out 值在终止指令前装回 RA 寄存器；纯原生块继续走 MIR。
+实现见 `src/backend/mir_emit.cpp`（`emit_mir_old_block` / `mir_transfer_live`）。
+
+门槛：保留 P-A2 的向量化保护，且本轮取更保守的口径——**有回边的函数仍整段回退**
+（通用/掩码向量化都挂在循环上，逐循环证明「不会被向量化」需要复刻两套 matcher，
+漏判就是静默性能回退）。所以混合只用于无回边函数（分支/递归/直线代码）；
+nbody/spectral 全部函数仍走旧路径，`MIR=1` 与 `MIR=1+BLOCK=1` 的 asm 都应与默认
+逐字节相同。混合块的旧发射不做向量化（`skip_vect_one_block_`），但保留旧路径的
+块内融合（含终止指令的 `Cmp; Branch` 对用 `gen_cmp_branch` 单独发，避免分支密集
+函数丢融合）。
+
+静态统计（口径：`build/lead/pyadamas ir` dump + 复刻 `ir_to_mir` 的指令分类，
+tests/run 693 个 + bench/compare 13 个文件共 4126 个函数；non-dynamic）：P-A2 已接
+186 个函数，混合口径新增 **50** 个（全部是 gate-A 的「密度>5%」失败者；均为无回边
+函数），覆盖 209 块 / 93 个 MIR 原生块 / 1098 条 IR 指令；bench 里新增 fib.fib_1、
+binary_trees.check_4 两个小函数。spectral.eval_a 是单块函数（唯一块含 fallback），
+按块回退无法覆盖，仍整段回退——需要指令级 run 回退或把 convert/floordiv 转原生（P-A4）。
+
+已知限制/风险：（1）混合块不走旧路径的槽提升/块内临时寄存器池（MIR 路径本就不
+分配它们），旧块密集的函数可能有动态回退；（2）旧块若默认路径本可向量化会被抢掉
+——已用「有回边整段回退」规避；（3）`MIR=1` 仍逐字节不变（默认关），`BLOCK=1` 的
+suite/difftest/bench 需独立跑（见下）。
+
+```bash
+# 默认路径 & MIR=1 回归：应与 P-A2 完全一致
+PYADAMAS_MODCACHE_DIR=/tmp/mc-a bash tools/checkall.sh --quick
+PYADAMAS_MIR=1 PYADAMAS_MODCACHE_DIR=/tmp/mc-b build/lead/pyadamas asm bench/compare/nbody.py | sha256sum
+# 混合模式：suite + difftest + nbody/spectral asm 不变
+PYADAMAS_MIR=1 PYADAMAS_MIR_BLOCK=1 bash tests/run_tests.sh build/lead build/lead/pyadamas
+PYADAMAS_MIR=1 PYADAMAS_MIR_BLOCK=1 PYADAMAS_TEST_JOBS=8 bash tools/difftest.sh build/lead/pyadamas
+PYADAMAS_MIR=1 PYADAMAS_MIR_BLOCK=1 PYADAMAS_MIR_DEBUG=1 build/lead/pyadamas asm tests/run/fib.py >/dev/null 2>/tmp/mir.log
+# 统计：grep 'mode=hybrid' / 'skip .*hybrid' / 'mode=mirstrict' 三类函数数
+```
+
+新增开关参与模块缓存键（`src/driver/build_cache.cpp`），见 `tools/config_registry.def`。

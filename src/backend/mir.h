@@ -151,6 +151,16 @@ struct Plan {
     std::vector<std::vector<int32_t>> live_after_fallback;  // 与 flat 对齐（非 fallback 为空）
     int fallback_count = 0;
     int64_t saved_positions = 0;  // 诊断：估算省下的栈往返条数
+    // ── P10 块级混合发射（PYADAMAS_MIR_BLOCK=1，默认关）──────────
+    // block_old[b] != 0：该块含至少一条 Fallback 指令，整块交给旧发射器
+    // （gen_block）发射；其余块走 MIR 原生发射。hybrid=true 时 emit_mir_body
+    // 按这个标记分派。默认 hybrid=false → 逐指令 fallback（P-A2 语义）。
+    std::vector<uint8_t> block_old;
+    int n_old_blocks = 0;
+    int n_native_blocks = 0;
+    int n_native_insts = 0;
+    int n_old_insts = 0;
+    bool hybrid = false;
 };
 
 // 构建整套计划（转换 + 活跃性 + RA + verifier）。失败返回 false 并填 err。

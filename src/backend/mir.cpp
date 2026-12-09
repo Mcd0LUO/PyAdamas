@@ -645,6 +645,27 @@ bool build_plan(const IRFunction& f, Plan* out, std::string* err) {
     for (const Block& b : out->fn.blocks)
         for (const Inst& in : b.insts)
             if (in.op == Op::Fallback) out->fallback_count++;
+    // P10：块级混合发射的块分类。含任意 Fallback 的块整块交给旧发射器；
+    // 纯原生块继续走 MIR。MIR 发射器按 block_old 分派（见 mir_emit.cpp）。
+    out->block_old.assign(out->fn.blocks.size(), 0);
+    for (size_t bi = 0; bi < out->fn.blocks.size(); ++bi) {
+        const Block& b = out->fn.blocks[bi];
+        bool old = false;
+        for (const Inst& in : b.insts) {
+            if (in.op == Op::Fallback) {
+                old = true;
+                break;
+            }
+        }
+        out->block_old[bi] = old ? 1 : 0;
+        if (old) {
+            ++out->n_old_blocks;
+            out->n_old_insts += static_cast<int>(b.insts.size());
+        } else {
+            ++out->n_native_blocks;
+            out->n_native_insts += static_cast<int>(b.insts.size());
+        }
+    }
     int64_t saved = 0;
     // alloc 已在上面 move 进 out->alloc：这里必须读 out->alloc（moved-from vector 为空）。
     for (const LiveInterval& r : out->intervals)
