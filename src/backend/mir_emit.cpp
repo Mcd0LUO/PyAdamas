@@ -9,6 +9,9 @@
 #include <cstring>
 #include <memory>
 #include <charconv>
+#include <algorithm>
+#include <climits>
+#include <vector>
 
 #include "backend/impl.h"
 
@@ -19,6 +22,90 @@ constexpr int kMirXmmPool = 5;  // 与 mir.cpp 的 linear_scan_allocate 对齐
 bool mir_debug_env() {
     const char* e = std::getenv("PYADAMAS_MIR_DEBUG");
     return e && e[0] != '\0' && std::string_view(e) != "0";
+}
+
+// P-A2 实验开关（默认关）：关闭「MIR 必慢」函数门槛，回到首版「支持子集
+// 就接 MIR」。只在继续优化 fallback/向量化接线时用；默认安全模式见
+// mir_profit_gate()。会改变生成代码，因此参与模块缓存键。
+bool mir_aggressive_env() {
+    const char* e = std::getenv("PYADAMAS_MIR_AGGRESSIVE");
+    return e && e[0] != '\0' && std::string_view(e) != "0";
+}
+
+// 安全模式门槛：返回非空 = 该函数默认不走 MIR（整函数回退旧发射器）。
+//
+// 首版（P6）实测 nbody +42%、spectral +75% 的指令数，根因不是「MIR 不进
+// 向量化」一句话，而是两条结构性损失：
+//   1) MIR 函数不经过 gen_block，所以 try_vect_loop 不执行 —— 默认向量化
+//      （-O2 默认开）能覆盖的热循环整段丢失。spectral 的 mul_ata/mul_a 内层
+//      归约被默认路径编成 SSE2 2-lane 且把 eval_a 公式内联，MIR 路径退回
+//      标量 + 真调用（eval_a 7.2M 次，43.6% 的总 Ir）。
+//   2) 每条 Fallback 必须把寄存器操作数写回 vreg 栈槽（旧发射器只读栈槽），
+//      且清空 const_val_/global_imm_ 后旧发射器看不到 MIR 的立即数折叠 ——
+//      eval_a 里的 `// 2` 从一条 sarq 退化成带除零/溢出检查的通用 idiv 序列。
+//      循环内的 fallback 代价按行程数放大（nbody advance 内层每轮 10 次
+//      list 访问 + 1 次 sqrt 调用）。
+// 这两项在「有回边的函数 + fallback 落在循环里」时是结构性亏损，靠 RA 的
+// 寄存器收益补不回来；门槛把它们挡在 MIR 之外，保证 PYADAMAS_MIR=1 不慢于
+// 默认。收益侧留给 P-A2 后续（fallback 物化改造 / 槽提升 / 向量化接线）。
+const char* mir_profit_gate(const IRFunction& f, const mir::Plan& plan) {
+    const int nb = static_cast<int>(f.blocks.size());
+    // 回边：块末尾跳转目标 ≤ 当前块号。IR 块按支配序/源序排列，反向跳即回边。
+    // 用 [target, bi] 区间保守近似循环体（不做支配分析，只会多判，安全）。
+    std::vector<int> loop_lo(static_cast<size_t>(nb), INT_MAX);
+    bool has_back_edge = false;
+    for (int bi = 0; bi < nb; ++bi) {
+        const Block& b = f.blocks[static_cast<size_t>(bi)];
+        if (b.insts.empty()) continue;
+        const Inst& t = b.insts.back();
+        auto mark = [&](int32_t target) {
+            if (target < 0 || target >= nb || target > bi) return;
+            has_back_edge = true;
+            int& lo = loop_lo[static_cast<size_t>(bi)];
+            lo = std::min(lo, static_cast<int>(target));
+        };
+        if (t.op == IrOp::Jump) {
+            mark(t.target);
+        } else if (t.op == IrOp::Branch) {
+            mark(t.target);
+            mark(t.target2);
+        }
+    }
+    std::vector<char> in_loop(static_cast<size_t>(nb), 0);
+    for (int bi = 0; bi < nb; ++bi) {
+        const int lo = loop_lo[static_cast<size_t>(bi)];
+        if (lo == INT_MAX) continue;
+        for (int k = lo; k <= bi; ++k) in_loop[static_cast<size_t>(k)] = 1;
+    }
+    // 门槛 A：循环内出现 Fallback（每条 fallback 的物化/常量识别损失乘行程
+    // 数）；或 fallback 密度 > 5%（每 20 条 IR 指令至少 1 条 fallback）。
+    for (size_t bi = 0; bi < plan.fn.blocks.size(); ++bi) {
+        if (bi < in_loop.size() && in_loop[bi] == 0) continue;
+        for (const mir::Inst& in : plan.fn.blocks[bi].insts)
+            if (in.op == mir::Op::Fallback) return "fallback in loop";
+    }
+    if (plan.fallback_count > 0 && plan.fallback_count * 20 > plan.fn.n_pos)
+        return "fallback density > 5%";
+    // 门槛 B：可向量化热循环（回边 + 浮点数组访问）。默认向量化只挂在旧
+    // gen_block 上；MIR 接不到就是净损失。
+    if (has_back_edge) {
+        for (const Block& b : f.blocks) {
+            for (const Inst& in : b.insts) {
+                switch (in.op) {
+                    case IrOp::IndexLoad:
+                    case IrOp::IndexLoadUnchecked:
+                    case IrOp::IndexStore:
+                    case IrOp::IndexStoreUnchecked:
+                        if (in.ty && in.ty->kind == TyKind::Float)
+                            return "vectorizable fp array loop";
+                        break;
+                    default:
+                        break;
+                }
+            }
+        }
+    }
+    return nullptr;
 }
 }  // namespace
 
@@ -50,6 +137,15 @@ bool AsmGen::prepare_mir(const IRFunction& f) {
         if (mir_debug_env())
             std::fprintf(stderr, "[mir] skip %s: %s\n", f.name.c_str(), err.c_str());
         return false;
+    }
+    // P-A2：默认安全模式只让「MIR 不会比旧路径慢」的函数走 MIR。
+    if (!mir_aggressive_env()) {
+        if (const char* why = mir_profit_gate(f, *plan)) {
+            if (mir_debug_env())
+                std::fprintf(stderr, "[mir] skip %s: profit gate: %s\n",
+                             f.name.c_str(), why);
+            return false;
+        }
     }
     n_saved_regs_ = plan->alloc.n_gpr;
     if (mir_debug_env())
@@ -433,6 +529,13 @@ void AsmGen::emit_mir_body() {
     global_imm_.clear();
     vreg_reg_.clear();
     dst_loc_.clear();
+    // P-A2：把 MIR 的立即数折叠结果重新登记成旧发射器的整函数立即数表。
+    // Fallback 仍会把操作数物化回栈槽（保守路径，行为不变），但旧发射器的
+    // 常量识别（src_mop → global_imm_）恢复：`x // 2` 等常数除/取模重新走
+    // 强度削减，而不是每条 fallback 都退化成通用 idiv 序列。
+    for (size_t v = 0; v < fn.immable.size(); ++v)
+        if (fn.immable[v] != 0)
+            global_imm_[static_cast<VReg>(v)] = op_imm(fn.imm_val[v]);
     for (size_t bi = 0; bi < fn.blocks.size(); ++bi) {
         cur_block_ = static_cast<int>(bi);
         label(block_label(static_cast<int>(bi)));
