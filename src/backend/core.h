@@ -408,6 +408,17 @@ private:
     static bool temp_fwd_on();
     static bool fwd_global_on();  // FWD_TEMP 规则 2（load.global 直用），默认关
 
+    // ── PYADAMAS_INT_TESTFUSE（默认开）：零值测试的掩码运算整条免发 ──
+    //
+    // 形状：`%a = bin.bitand %x, M` 或 `%a = bin.mod %x, 2^k`（%a 单次使用、
+    // 不跨块），紧随 `%c = cmp.eq/ne %a, 0` 且该 Cmp 与 Branch 融合（后半段由
+    // 调用点的 can_fuse_branch 保证）。此时 %a 的值只为「与 0 相等性」而存在：
+    // 整条 Bin 不发，改发一条 `testq $M, %x`。testq 用 AND 语义置 ZF，
+    // ZF == ((x & M) == 0)，与原序列 `and/mod; cmpq $0` 送给分支的 ZF 相同；
+    // 分支只消费 ZF（CondJump 语义不变），于是不改变任何可观察行为。
+    // 典型命中：collatz `if n % 2 == 0` 的 `mov+and+cmp` 三条并成一条。
+    bool mask_zero_test(const Inst& in, const Inst& nx, VReg* src,
+                        int64_t* mask) const;
     // BinKind 是否满足交换律（b 已在 %rax 时可交换两个操作数就地算）。
     static bool bin_commutative(BinKind b);
 

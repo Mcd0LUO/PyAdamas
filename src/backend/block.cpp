@@ -722,6 +722,38 @@ void AsmGen::gen_block(const Block& b) {
                 continue;
             }
 
+            // PYADAMAS_INT_TESTFUSE（默认开）：`x & M` / `x % 2^k` 的结果只被
+            // 紧邻的 `cmp.eq/ne ..., 0` + branch 用于零值判定 -> 这一组三条
+            // （Bin、Cmp、Branch）合成一条 `testq $M, x` + 条件跳转。整组在
+            // 同一次循环里消费，不跨迭代留状态。
+            {
+                VReg tf_src = kNoReg;
+                int64_t tf_mask = 0;
+                if (i + 2 < b.insts.size() &&
+                    can_fuse_branch(b.insts[i + 1], b.insts[i + 2]) &&
+                    mask_zero_test(in, b.insts[i + 1], &tf_src, &tf_mask)) {
+                    const Inst& cmp = b.insts[i + 1];
+                    const Inst& br = b.insts[i + 2];
+                    set_loc(in.line);
+                    comment_inst(in);
+                    comment(pa_format("{} -> testq zero-test (fused)", cmp.text()));
+                    emit_imm(MOp::kTestq, tf_mask, src_mop(tf_src));
+                    const bool eq = cmp.cop == CmpKind::Eq;
+                    const MOp jcc = eq ? MOp::kJe : MOp::kJne;
+                    const MOp inv = eq ? MOp::kJne : MOp::kJe;
+                    if (opt_ >= 2 && br.target == cur_block_ + 1) {
+                        emit_jmp(inv, block_label(br.target2));
+                    } else if (opt_ >= 2 && br.target2 == cur_block_ + 1) {
+                        emit_jmp(jcc, block_label(br.target));
+                    } else {
+                        emit_jmp(jcc, block_label(br.target));
+                        emit_jmp(MOp::kJmp, block_label(br.target2));
+                    }
+                    i += 3;
+                    continue;
+                }
+            }
+
             // 比较 + 分支连在一起时不需要把布尔值真的算出来
             if (i + 1 < b.insts.size() && can_fuse_branch(in, b.insts[i + 1])) {
                 dst_loc_.clear();

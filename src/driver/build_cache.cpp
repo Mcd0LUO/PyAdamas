@@ -212,6 +212,8 @@ std::string toolchain_id() {
                               "PYADAMAS_INLINE_LIST",
                               "PYADAMAS_STR_IADD", "PYADAMAS_SIMD",
                               "PYADAMAS_FWD_TEMP", "PYADAMAS_FWD_GLOBAL",
+                              "PYADAMAS_INT_TESTFUSE",
+                              "PYADAMAS_INT_INPLACE_DIV",
                               "PYADAMAS_ALIGN_CHECK", "PYADAMAS_FORCE_UNKNOWN_INDEX",
                               "PYADAMAS_CDECL_CPP",
                               "PYADAMAS_LANG_GAPS", "PYADAMAS_TYPE_TAGS",

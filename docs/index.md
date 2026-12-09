@@ -90,6 +90,7 @@
  - **MIR 层 + live-interval 寄存器分配原型（P-A，2026-12-09）**：[arch/26-mir-design.md](arch/26-mir-design.md)（MIR 数据模型、IR→MIR 转换子集、区间包络、线性扫描 RA、verifier、接线与回退点）
 - **R5 结果（2026-12-09）**：[arch/37-r5-results.md](arch/37-r5-results.md)（向量尾 hi-only 再发、上界折叠；nbody Ir −24%）
 - **R7 结果（2026-12-09）**：[arch/42-r7-results.md](arch/42-r7-results.md)（nbody 余量、前向融合、str(int) 驻留；wordfreq −29%）
+- **R8 整数热点指令选择（2026-12-09）**：[arch/43-r8-testfuse.md](arch/43-r8-testfuse.md)（零值测试融合 + 幂除就地算；collatz Ir 预测 −25.84%，其余 11 例 ±0）
 - **R6 结果（2026-12-09）**：[arch/40-r6-results.md](arch/40-r6-results.md)（向量体死值/装载合并 + 守卫减量；nbody Ir −6.54%）
 - **R7 nbody 剩余热点（2026-12-09）**：[arch/41-r7-nbody-rest.md](arch/41-r7-nbody-rest.md)（不变量广播死值过滤 + 跨组不交叠证明后的装载合并；nbody Ir −5.58%，asm 探针口径）
 - **R6 守卫减量（2026-12-09）**：[arch/39-r6-guard-opt.md](arch/39-r6-guard-opt.md)（守卫端点直算 + 编译期常量比较；nbody Ir −3.20%，其余 11 用例逐字节不变）

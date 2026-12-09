@@ -18,6 +18,17 @@ bool no_bounds_probe() {
     static const bool v = std::getenv("PYADAMAS_NO_BOUNDS") != nullptr;
     return v;
 }
+
+// PYADAMAS_INT_INPLACE_DIV：默认开；=0 关闭「目标位置就是左操作数寄存器时
+// 2 的幂除数/取模就地算」这条指令选择（产物逐字节回到旧行为）。开关只在编译
+// 期读一次，不进热路径。
+bool int_inplace_div_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_INT_INPLACE_DIV");
+        return !(v != nullptr && v[0] == '0' && v[1] == '\0');
+    }();
+    return on;
+}
 }  // namespace
 
 
@@ -459,7 +470,31 @@ void AsmGen::gen_bin_int(const Inst& in) {
                     emit2(MOp::kMovq, sb, kRcx);
                     emit2(MOp::kSarq, kCl, d);
                     return;
-                default: break;  // 除法/取模/幂要用 rax/rdx，走通用路径
+                // 2 的幂除数 / 取模：gen_div_const 的幂快路径本来就是在同一个
+                // 寄存器上发一条 AND / SAR —— `x % 2^k` == `x & (2^k-1)`、
+                // `x // 2^k` == 算术右移，补码下对负数与 INT64_MIN 都成立
+                // （证明见 div_const.cpp 的幂快路径注释）。目标位置就是左操作数
+                // 所在寄存器时可以直接就地算：`n = n // 2` 从
+                // `mov n,rax; sar $1,rax; mov rax,n` 三条变一条
+                // （collatz 内层循环每轮一次，约占该例 10% 指令数）。
+                // 只接 >1 的正 2 的幂；负数/非幂除数继续走 gen_div_const 通用路径。
+                case BinKind::FloorDiv:
+                case BinKind::Mod:
+                    if (opt_ >= 2 && int_inplace_div_on()) {
+                        const int64_t divisor = sb.kind == MOperandKind::Imm ? sb.imm : 0;
+                        if (divisor > 1 && divisor <= INT32_MAX &&
+                            (divisor & (divisor - 1)) == 0) {
+                            const int pl = pow2_log2(divisor);
+                            if (in.bop == BinKind::Mod) {
+                                emit_imm(MOp::kAndq, divisor - 1, d);
+                            } else {
+                                emit_imm(MOp::kSarq, pl, d);
+                            }
+                            return;
+                        }
+                    }
+                    break;
+                default: break;  // / 与 ** 要用 rax/rdx，走通用路径
             }
         }
 

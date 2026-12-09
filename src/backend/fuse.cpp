@@ -6,6 +6,7 @@
 // 从 backend/block.cpp 拆出（该文件超 1200 行硬限），行为零变化。
 #include <charconv>
 #include "backend/impl.h"
+#include "backend/div.h"
 #include "common/pa_format.h"
 
 namespace pyadamas {
@@ -321,6 +322,80 @@ bool AsmGen::temp_fwd_on() {
         return !(v != nullptr && v[0] == '0' && v[1] == '\0');
     }();
     return on;
+}
+
+// 开关：默认开；PYADAMAS_INT_TESTFUSE=0 显式关闭（产物逐字节回到旧行为）。
+// 函数内 static：每个进程读一次环境变量，热路径零开销。
+static bool int_testfuse_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_INT_TESTFUSE");
+        return !(v != nullptr && v[0] == '0' && v[1] == '\0');
+    }();
+    return on;
+}
+
+// 判据（纯 IR 结构，不含程序名/循环形状/字面量特判）：
+//   * in 是整数 Bin：BitAnd（一侧是编译期常量 M）或 Mod（除数是 2^k，k>=1，
+//     d <= 2^31 —— 与 gen_div_const 的「正 2 的幂」快路径同一族：Python 语义
+//     下 x % 2^k 的零值性 == (x & (2^k-1)) 的零值性，对负数/INT64_MIN 都成立）；
+//   * in.dst 只在本块被用一次、不跨块：唯一读者就是紧邻的 nx；
+//   * nx 是 Cmp，cop 为 Eq/Ne，一侧是 in.dst、另一侧是常量 0（左右都认，
+//     Eq/Ne 对称）；
+//   * 掩码落在 [0, 0x7fffffff]：testq 的 imm32 按符号扩展，只有非负掩码才与
+//     64 位常量逐位一致（也正是幂模的掩码范围）；
+//   * 被测操作数此刻已经能当 testq 的 r/m64 直接操作数（寄存器/内存），
+//     相邻 ⇒ 发射点与判定点之间没有第三条指令，操作数位置不会变。
+bool AsmGen::mask_zero_test(const Inst& in, const Inst& nx, VReg* src,
+                            int64_t* mask) const {
+        if (opt_ < 2) return false;
+        if (!int_testfuse_on()) return false;
+        if (in.op != IrOp::Bin || in.dst == kNoReg) return false;
+        if (in.bop != BinKind::BitAnd && in.bop != BinKind::Mod) return false;
+        if (in.dst >= static_cast<VReg>(use_count_.size())) return false;
+        if (use_count_[in.dst] != 1 || cross_block_[in.dst]) return false;
+        TypePtr t = ty_of(in.dst);
+        if (!t || ir_is_float(t) || t->kind == TyKind::Unknown) return false;
+        // 只接默认的 int（i64）：定宽整数走 gen_bin_int_fixed 的另一套归一化/
+        // 宽度回绕路径，零值等价性未逐宽度实测，先不收（对 12 基准零影响）。
+        if (t->kind != TyKind::Int) return false;
+        if (tag_.tags_enabled && vreg_tagged(in.dst)) return false;
+        if (nx.op != IrOp::Cmp) return false;
+        if (nx.cop != CmpKind::Eq && nx.cop != CmpKind::Ne) return false;
+        if (nx.dst == kNoReg || !single_use_in_block(nx.dst)) return false;
+        VReg zero = kNoReg;
+        if (nx.a == in.dst) zero = nx.b;
+        else if (nx.b == in.dst) zero = nx.a;
+        else return false;
+        const MOperand& z = src_mop(zero);
+        if (z.kind != MOperandKind::Imm || z.imm != 0) return false;
+        int64_t m = -1;
+        VReg x = kNoReg;
+        if (in.bop == BinKind::BitAnd) {
+            const MOperand& oa = src_mop(in.a);
+            const MOperand& ob = src_mop(in.b);
+            if (oa.kind == MOperandKind::Imm && ob.kind != MOperandKind::Imm) {
+                m = oa.imm;
+                x = in.b;
+            } else if (ob.kind == MOperandKind::Imm && oa.kind != MOperandKind::Imm) {
+                m = ob.imm;
+                x = in.a;
+            } else {
+                return false;
+            }
+        } else {
+            int64_t d = 0;
+            if (!operand_const_imm(src_op(in.b), &d)) return false;
+            if (d <= 1 || d > (int64_t{1} << 31) || (d & (d - 1)) != 0) return false;
+            m = d - 1;
+            x = in.a;
+        }
+        if (m < 0 || m > 0x7fffffff) return false;
+        if (x == kNoReg) return false;
+        const MOperand& xm = src_mop(x);
+        if (xm.kind != MOperandKind::Reg && !is_mem_mop(xm)) return false;
+        *src = x;
+        *mask = m;
+        return true;
 }
 
 // ── 单次使用的「取值类」生产者与紧邻消费者融合（PYADAMAS_FWD_TEMP，默认开）──
