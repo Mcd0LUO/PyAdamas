@@ -264,12 +264,7 @@ private:
     bool prepare_mir(const IRFunction& f);
     void emit_mir_body();
     void emit_mir_inst(const mir::Inst& in);
-    // P10 块级混合发射：含 Fallback 的块整块走旧发射器（mir_emit.cpp）。
-    void emit_mir_old_block(size_t bi);
-    void mir_transfer_live(const std::vector<uint64_t>& bm, bool to_slot);
     MOperand mir_mop(int32_t v) const;
-    // 混合发射的旧块跳过 try_vect_loop（gen_block 开头判一次）。
-    bool skip_vect_one_block_ = false;
     // 输出侧状态（缓冲 / 标签号 / 行缓冲）已拆到 Emitter（src/backend/emitter.h）。
     Emitter emit_;
     double alloc_ns_ = 0;
