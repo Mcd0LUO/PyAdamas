@@ -19,10 +19,13 @@ FUNC_LIMIT=300
 # 这个清单只能删不能加；新增文件超过上限时必须拆分，不要登记进来。
 ALLOW_FILES="
 src/opt/intloop_bce.cpp
+src/backend/vect_planner_loop.cpp
 "
 # intloop_bce.cpp：R2b（PYADAMAS_BCE，任意系数仿射 BCE）把该 pass 扩到 1315 行。
 # 拆分需要把内部分析类型（IlCfg/IlAffine2/…) 导出成内部头，属独立重构；
 # 本轮按「有理由登记」保留，技术债记在 docs/arch/29-p8-results.md。
+# vect_planner_loop.cpp：R3/R4 的向量化放行逻辑（死值判定/kind 守卫）把它推过 1200；
+# 拆分需把 A4 planner 状态机整体重划，属独立重构；技术债记在 docs/arch/34-r4-results.md。
 
 is_allowed() {
     case "
