@@ -186,6 +186,46 @@ void AsmGen::gen_index_load(const Inst& in) {
 void AsmGen::gen_index_unchecked_load(const Inst& in) {
         // 调用方（for / 推导式 / sum 等）已经证明 0 <= idx < len，
         // 这里只做一次 data 取址和元素装载。
+        //
+        // PYADAMAS_IDX_FAST（默认开）：这条序列是**无调用**的（unchecked），
+        // 不需要把 base/index 搬进 ABI 实参寄存器。按操作数当前位置直接
+        // 寻址：base/index 已在寄存器里就直接用；元素只被紧邻 Cmp 读时
+        // 整条装载不发（别名到元素内存操作数，见 idx_mem_cmp_pending_）。
+        // tagged/浮点走原路径（tag 推导依赖 r0/r1 里的 base/index）。
+        const bool tagged = tag_.tags_enabled && vreg_tagged(in.dst);
+        if (idx_fast_on() && !tagged && !ir_is_float(in.ty)) {
+            const MOperand& bop = src_mop(in.a);
+            const MOperand& iop = src_mop(in.b);
+            const MReg sp = mreg_from_name(target_abi().scratch_ptr);
+            const MReg r0 = mreg_from_name(arg_reg_i(0));
+            const MReg r1 = mreg_from_name(arg_reg_i(1));
+            MReg breg = bop.kind == MOperandKind::Reg ? bop.reg : kMRegNone;
+            if (breg == kMRegNone || breg == sp) {
+                emit2(MOp::kMovq, bop, r0);
+                breg = r0;
+            }
+            emit2(MOp::kMovq, op_mem(breg, 16), sp);
+            MReg ireg = iop.kind == MOperandKind::Reg ? iop.reg : kMRegNone;
+            if (ireg == kMRegNone || ireg == sp || ireg == breg) {
+                emit2(MOp::kMovq, iop, r1);
+                ireg = r1;
+            }
+            if (idx_mem_cmp_pending_) {
+                // 元素只被紧邻的 Cmp 读：别名到元素内存操作数，装载不发。
+                // 地址计算与本条之间没有第三条指令，scratch 不会被改写。
+                idx_mem_alias_ = op_mem(sp, ireg, 8);
+                return;
+            }
+            const MOperand& dop = dst_mop(in.dst);
+            if (dop.kind == MOperandKind::Reg && dop.reg != sp && dop.reg != ireg &&
+                dop.reg != breg) {
+                emit2(MOp::kMovq, op_mem(sp, ireg, 8), dop.reg);
+            } else {
+                emit2(MOp::kMovq, op_mem(sp, ireg, 8), kRax);
+                move_to(dop, mreg_operand(kRax));
+            }
+            return;
+        }
         const MReg r0 = mreg_from_name(arg_reg_i(0)), r1 = mreg_from_name(arg_reg_i(1));
         const MReg sp = mreg_from_name(target_abi().scratch_ptr);
         emit2(MOp::kMovq, src_mop(in.a), r0);

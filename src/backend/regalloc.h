@@ -47,6 +47,11 @@
     // （通常是一个变量寄存器），此时 mem(dst) 完全不参与。
     MOperand dst_loc_;
 
+    // PYADAMAS_IDX_FAST：IndexLoadUnchecked 元素只被紧邻 Cmp 读时，按需把
+    // 「元素自己的内存操作数」留给 block 循环作为 alias（装载整条不发）。
+    MOperand idx_mem_alias_;
+    bool idx_mem_cmp_pending_ = false;
+
     std::vector<int> use_count_;
     std::vector<bool> cross_block_;
 
