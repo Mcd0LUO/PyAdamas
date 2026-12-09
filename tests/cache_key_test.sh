@@ -155,6 +155,7 @@ flip_value() {
     local n=$1
     case "$n" in
         PYADAMAS_ALIGN_CHECK)        echo 1 ;;   # 默认 off，存在性
+        PYADAMAS_APPEND_FILL_HEAP)   echo 0 ;;   # 默认 on → =0 回退（R12）
         PYADAMAS_AVX2)               echo 0 ;;   # 默认 on
         PYADAMAS_AVX512)             echo 0 ;;   # 默认 on
         PYADAMAS_BCE)                echo 1 ;;   # R2b 边界消除扩展，默认 off，存在性
