@@ -158,6 +158,11 @@ test_extra_env() {
     if sed -n '1,8p' "$1" | grep -q '^# pyadamas: list-suffix'; then
         extra="$extra PYADAMAS_LIST_SUFFIX=1"
     fi
+    # 只读借用细化（PYADAMAS_BORROW_OPT，默认 0 关 / -O3 开）：借用语义用例
+    # 必须显式开门控（套件默认 -O2），否则跑的是未优化的旧路径。
+    if sed -n '1,8p' "$1" | grep -q '^# pyadamas: borrow'; then
+        extra="$extra PYADAMAS_BORROW_OPT=1"
+    fi
     # P2 隔离模式（0.860）：跨 M 只允许标量/int channel 的语义用例。
     if sed -n '1,8p' "$1" | grep -q '^# pyadamas: vt-isolate'; then
         extra="$extra PYADAMAS_VT_ISOLATE=1"
@@ -230,6 +235,10 @@ run_test() {
     # 0.846/0.860：门控用例（list 后缀收缩 / P2 隔离模式）。
     if sed -n '1,8p' "$f" | grep -q '^# pyadamas: list-suffix'; then
         extra="$extra PYADAMAS_LIST_SUFFIX=1"
+    fi
+    # 只读借用细化（默认 0 关 / -O3 开）：借用语义用例显式开门控。
+    if sed -n '1,8p' "$f" | grep -q '^# pyadamas: borrow'; then
+        extra="$extra PYADAMAS_BORROW_OPT=1"
     fi
     if sed -n '1,8p' "$f" | grep -q '^# pyadamas: vt-isolate'; then
         extra="$extra PYADAMAS_VT_ISOLATE=1"
