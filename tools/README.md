@@ -146,6 +146,23 @@ python3 tools/audit_dict_writes.py --selftest             # 不依赖编译器�
 注意：必须 `--rebuild`（modcache/progcache 命中会跳过 front/lower，日志为空）；
 审计开关不参与缓存键。
 
+## netbench/ —— 网络 IO 基准与门禁
+
+`tools/netbench/bench_netio.py` 是四个场景的确定性基准（pp / stream / udp / fanin，全部
+只打印 ops/bytes/ns 整数）；`gate.py` 是它的**可重复 A/B 门禁**：同一份 .s 分别与
+基线/候选运行期对象链接（不重建编译器），交替 A/B、绑核、多轮，用逐轮配对中位比
+（`pair_x`）判定，阈值超限退出码非 0。`--stability N` 做 M=1/3/8 的重复稳定性压测。
+`build_rt.sh`（重组 rt.o）/ `check_rt.sh`（新旧 rt.o 逐字节比对用例输出）是底层工具。
+
+```bash
+python3 tools/netbench/gate.py --runs 7 --ms 1,3,8          # 全场景门禁
+python3 tools/netbench/gate.py --stability 100 --stability-only --ms 1,3,8
+bash tools/netbench/check_rt.sh /tmp/netout                # 功能：M=1/3/8 输出逐字节比对
+```
+
+口径与实测见 `docs/net-lib-design.md` 的 R15 附录。改 `runtime/rt_net.c`、
+`runtime/rt_vthread.c` 的提交应附一次 `gate.py` 表。
+
 ## 其它
 
 - `lsda_ref/` —— LSDA 字节格式的参考实现；
