@@ -7,7 +7,21 @@
 
 #include "rt_internal.h"
 
-// rt_dyn.c 的实例/错误路径引用 rc_index_has / pa_raise_c；本测试只走纯函数路径，给 stub。
+// rt_dyn.c 的实例/错误路径引用 rc_index_has / pa_raise_c / 属性表；本测试只走纯函数路径，给 stub。
+int64_t pa_attr_has(void* obj, PyAdamasStr* name) {
+    (void)obj;
+    (void)name;
+    return 0;
+}
+int64_t pa_attr_get(void* obj, PyAdamasStr* name, int64_t dflt) {
+    (void)obj;
+    (void)name;
+    return dflt;
+}
+double pa_any_to_f64(int64_t v) {
+    (void)v;
+    return 0.0;
+}
 int rc_index_has(PyAdamasRc* h) {
     (void)h;
     return 0;
