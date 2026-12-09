@@ -87,3 +87,32 @@ ASan global-buffer-overflow）——改成**传 list 值、返回同一个 list*
 - 只认「新建空表 + copy_range + 立即自赋值」这一种形状；`pending = pending[head:]`、`del pending[:k]`
   等其它等价写法不在此遍覆盖范围（可后续复用 runtime 函数单独接）。
 - 依赖 `s` 是唯一持有者；有任何别名（另一个槽/全局/容器/用户调用持有）就跳过。
+
+## 8. R14：删 prologue + -O2 默认开（2026-12-10）
+
+R13 的基线复核发现 **§5 的收益被 prologue 抵消**：改写只截断到 copy_range 之前，
+`%m = list.new{}` 的 alloc/load/store/dec 仍然每轮执行（callgrind：queue_sim 1.531B Ir，
+其中 ~277M 就是这笔空表分配 + 出口销毁）。所以「−1.35%」基本是噪声级。
+
+R14 改动：
+1. **prologue 连带删除**（`list_suffix.cpp`）。降级期形状是 6 条：
+   `MakeList, rc_temp(%m), rc_temp_take(%m), load d, store d, rc_dec_unknown(old)`
+   （temp push/take 是表达式临时栈的成对操作，删掉净作用为零）。fail-closed 条件：
+   - 这 6 条位置连续（MakeList 紧邻、store 前一条是 load d）；
+   - `%m` 的全部使用都在窗口内（= temp 调用数 + store 一次）、`%old` 只被末尾 dec 用；
+   - `d` 在全函数只有两类写：本 prologue、出口 `store d, 0`；
+   - `d` 在循环内没有其它读取（只允许 prologue 的旧值读、copy_range 的 dst 实参读 ——
+     两者分别随 prologue 删除 / copy_range 截断消失；T 块改写后不可达不算）；
+   - 出口清理含 `load.slot d → rc_dec`（删 prologue 后 d 恒为 slot 初值 0，dec(0) 无副作用）。
+   任一不满足就保留原 prologue（不改变旧行为）。
+2. **门控默认化**：`PYADAMAS_LIST_SUFFIX` 从「-O3 默认开」改为「**-O2 起默认开**」，
+   `=0` 回退；manifest 行 `listsuffix` + `src/driver/build_cache.cpp` 缓存键早已登记。
+
+实测（callgrind Ir，本机，-O2，私有构建 /tmp）：
+- queue_sim：1,531,736,368 → **1,020,240,618（−33.4%）**；墙钟 min-of-7 三组
+  214/403/409ms → 141/253/260ms（**1.5–1.6×**，Go 同机 48–72ms）；
+- 12 基准（sieve/collatz/nqueens/nbody/spectral_norm/fib/matmul/binary_trees/fannkuch/
+  fasta/mandelbrot/wordfreq）O2 全部 ±25 Ir（≤0.0002%）；realistic 另外 5 例 ±100 Ir；
+- 语义：`tests/run/list_suffix_rebuild.py`（既有）与临时 alias/空区间/多轮用例默认档、
+  O3 档、`=0` 档输出一致；queue_sim 二进制 valgrind memcheck 0 errors / 0 definitely lost。
+- 未验证：全量闸门/difftest/ASan 由 lead 在合并后跑（见 R14 交付说明）。

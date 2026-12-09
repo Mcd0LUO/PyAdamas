@@ -101,7 +101,7 @@ struct Program {
     // 只读 str 累积的原地追加（是否随 -O3 默认开，见 docs/str-iadd-design.md）：
     // 改变 IR 与生成代码，必须写进模块缓存清单参与失效。
     bool str_iadd = false;
-    // 唯一持有者 list 的后缀原地收缩（B2，-O3 默认开）：见 lower/list_suffix.cpp。
+    // 唯一持有者 list 的后缀原地收缩（B2，-O2 起默认开）：见 lower/list_suffix.cpp。
     bool list_suffix = false;
     // dict[str, 标量]/set[str] 专用快入口（PYADAMAS_INLINE_STRDICT，默认开，R4b；=0 回退）：
     // 改变生成代码（调用符号），必须写进模块缓存清单参与失效。
