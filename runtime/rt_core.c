@@ -1728,30 +1728,80 @@ typedef struct RcPageEnt {
 
 /* 0.885b：rc_page_tab/cap/fill/live 在 PaHeap。 */
 
-static inline size_t rc_page_slot(uintptr_t base) {
+/* R13（realbench）：页表视图 —— 把「本 M / 共享表」的选择与 pa_heap()
+   解析在**一次 put/del/has 之内只做一次**，之后只走指针。
+ *
+ * 旧实现每读一个字段就展开一次下标宏（rc_page_tab/cap/fill/live 各是一次
+ * idx_ctx_shared 判定 + pa_heap() 定位），而 pa_heap() 本身带 per-M 判定 +
+ * 惰性阈值检查；rc_page_find 的探测循环里每轮还要再展开一次。实测 b1/
+ * b2 这类保持 RC 索引的字符串密集程序里，索引 put/del 合计占 17-21% 的
+ * 指令（callgrind：rc_index_put_ctx 118 Ir/次、rc_index_del_ctx 91 Ir/次），
+ * 其中相当一部分是同一操作内的重复宏解析。
+ *
+ * 视图里存的是「表变量本身的地址」而不是表内容：rehash 只改 tab/cap/
+ * fill/live 指向的值，视图对调用方始终有效（不会悬空）。语义与逐字段展开
+ * 宏逐条相同 —— 只是把重复解析收敛成一次。 */
+typedef struct RcPageView {
+    RcPageEnt** tab;
+    size_t* cap;
+    size_t* fill;
+    size_t* live;
+} RcPageView;
+
+/* 下面要直接写 PaHeap 的字段名，临时撤掉同名的对象式选择宏，视图函数之后
+   按原样恢复（对象式宏的替换列表里 pa_heap()->rc_page_tab 是自引用，恢复后
+   不会递归展开）。 */
+#undef rc_page_tab
+#undef rc_page_cap
+#undef rc_page_fill
+#undef rc_page_live
+
+static inline __attribute__((always_inline)) RcPageView rc_page_view(void) {
+    RcPageView v;
+    if (idx_ctx_shared) {
+        v.tab = &g_shared_rc_page_tab;
+        v.cap = &g_shared_rc_page_cap;
+        v.fill = &g_shared_rc_page_fill;
+        v.live = &g_shared_rc_page_live;
+    } else {
+        PaHeap* hp = pa_heap();
+        v.tab = &hp->rc_page_tab;
+        v.cap = &hp->rc_page_cap;
+        v.fill = &hp->rc_page_fill;
+        v.live = &hp->rc_page_live;
+    }
+    return v;
+}
+
+#define rc_page_tab (*(idx_ctx_shared ? &g_shared_rc_page_tab : &pa_heap()->rc_page_tab))
+#define rc_page_cap (*(idx_ctx_shared ? &g_shared_rc_page_cap : &pa_heap()->rc_page_cap))
+#define rc_page_fill (*(idx_ctx_shared ? &g_shared_rc_page_fill : &pa_heap()->rc_page_fill))
+#define rc_page_live (*(idx_ctx_shared ? &g_shared_rc_page_live : &pa_heap()->rc_page_live))
+
+static inline size_t rc_page_slot(uintptr_t base, size_t cap) {
     uint64_t x = (uint64_t)(base >> LEAF_PAGE_SHIFT);
     x *= 0x9e3779b97f4a7c15ull;
     x ^= x >> 32;
-    return (size_t)x & (rc_page_cap - 1);
+    return (size_t)x & (cap - 1);
 }
 
-static void rc_page_rehash(size_t ncap) {
-    RcPageEnt* old = rc_page_tab;
-    size_t ocap = rc_page_cap;
+static void rc_page_rehash(RcPageView* v, size_t ncap) {
+    RcPageEnt* old = *v->tab;
+    size_t ocap = *v->cap;
     RcPageEnt* nt = (RcPageEnt*)calloc(ncap, sizeof(RcPageEnt));
     if (!nt) panic_c("out of memory");
-    rc_page_tab = nt;
-    rc_page_cap = ncap;
-    rc_page_fill = 0;
+    *v->tab = nt;
+    *v->cap = ncap;
+    *v->fill = 0;
     if (rc_istats_on && (size_t)ist_page_cap_peak < ncap)
         ist_page_cap_peak = (int64_t)ncap;
     for (size_t i = 0; i < ocap; ++i) {
         if (old[i].base == RC_PAGE_EMPTY || old[i].base == RC_PAGE_TOMB) continue;
-        size_t s = rc_page_slot(old[i].base);
-        while (rc_page_tab[s].base != RC_PAGE_EMPTY)
+        size_t s = rc_page_slot(old[i].base, ncap);
+        while (nt[s].base != RC_PAGE_EMPTY)
             s = (s + 1) & (ncap - 1);
-        rc_page_tab[s] = old[i];
-        rc_page_fill++;
+        nt[s] = old[i];
+        (*v->fill)++;
     }
     free(old);
 }
@@ -1760,62 +1810,68 @@ static void rc_page_rehash(size_t ncap) {
 /* always_inline：索引页探测在每次 put/has/del 上，和 pa_heap 同属「不能
    因 TU 变长被踢出内联」的小热函数（实测被 outlined 后 binary_trees 的
    rc_page_find 从 0 变成 49 万 Ir）。 */
-static inline __attribute__((always_inline)) RcPageEnt* rc_page_find(uintptr_t base) {
-    size_t s = rc_page_slot(base);
+static inline __attribute__((always_inline)) RcPageEnt* rc_page_find(const RcPageView* v,
+                                                                     uintptr_t base) {
+    const size_t cap = *v->cap;
+    RcPageEnt* tab = *v->tab;
+    size_t s = rc_page_slot(base, cap);
     for (;;) {
-        RcPageEnt* e = &rc_page_tab[s];
+        RcPageEnt* e = &tab[s];
         if (e->base == base) return e;
         if (e->base == RC_PAGE_EMPTY) return NULL;
-        s = (s + 1) & (rc_page_cap - 1);
+        s = (s + 1) & (cap - 1);
     }
 }
 
-static inline RcPageEnt* rc_page_obtain(uintptr_t base) {
-    size_t s = rc_page_slot(base);
+static inline RcPageEnt* rc_page_obtain(const RcPageView* v, uintptr_t base) {
+    const size_t cap = *v->cap;
+    RcPageEnt* tab = *v->tab;
+    size_t s = rc_page_slot(base, cap);
     size_t tomb = (size_t)-1;
     for (;;) {
-        RcPageEnt* e = &rc_page_tab[s];
+        RcPageEnt* e = &tab[s];
         if (e->base == base) return e;
         if (e->base == RC_PAGE_EMPTY) break;
         if (e->base == RC_PAGE_TOMB && tomb == (size_t)-1) tomb = s;
-        s = (s + 1) & (rc_page_cap - 1);
+        s = (s + 1) & (cap - 1);
     }
     if (tomb != (size_t)-1) s = tomb;   /* 复用墓碑，不增加 fill */
-    else rc_page_fill++;
-    RcPageEnt* e = &rc_page_tab[s];
+    else (*v->fill)++;
+    RcPageEnt* e = &tab[s];
     e->base = base;
     e->live = 0;
     memset(e->bits, 0, sizeof e->bits);
-    rc_page_live++;
+    (*v->live)++;
     return e;
 }
 
 static void rc_page_put(PyAdamasRc* h) {
+    RcPageView v = rc_page_view();
     uintptr_t a = (uintptr_t)h;
     uintptr_t base = a & ~LEAF_PAGE_MASK;
-    if (rc_page_cap == 0) {
-        rc_page_rehash(64);
-    } else if ((rc_page_fill + 1) * 2 >= rc_page_cap) {
+    if (*v.cap == 0) {
+        rc_page_rehash(&v, 64);
+    } else if ((*v.fill + 1) * 2 >= *v.cap) {
         // 活页少、墓碑多时原地压缩，否则翻倍（与主哈希同策略）。
-        size_t ncap = (rc_page_live + 1) * 4 >= rc_page_cap ? rc_page_cap * 2
-                                                           : rc_page_cap;
-        rc_page_rehash(ncap);
+        size_t ncap = (*v.live + 1) * 4 >= *v.cap ? *v.cap * 2 : *v.cap;
+        rc_page_rehash(&v, ncap);
     }
-    RcPageEnt* e = rc_page_obtain(base);
+    RcPageEnt* e = rc_page_obtain(&v, base);
     size_t slot = (a & LEAF_PAGE_MASK) >> 4;
     uint64_t bit = (uint64_t)1 << (slot & 63);
     if (!(e->bits[slot >> 6] & bit)) {
         e->bits[slot >> 6] |= bit;
         e->live++;
     }
-    if (rc_istats_on && (size_t)ist_page_peak < rc_page_live)
-        ist_page_peak = (int64_t)rc_page_live;
+    if (rc_istats_on && (size_t)ist_page_peak < *v.live)
+        ist_page_peak = (int64_t)*v.live;
 }
 
 static void rc_page_del(PyAdamasRc* h) {
-    if (rc_page_cap == 0) return;
+    RcPageView v = rc_page_view();
+    if (*v.cap == 0) return;
     uintptr_t a = (uintptr_t)h;
-    RcPageEnt* e = rc_page_find(a & ~LEAF_PAGE_MASK);
+    RcPageEnt* e = rc_page_find(&v, a & ~LEAF_PAGE_MASK);
     if (!e) return;
     size_t slot = (a & LEAF_PAGE_MASK) >> 4;
     uint64_t bit = (uint64_t)1 << (slot & 63);
@@ -1827,15 +1883,16 @@ static void rc_page_del(PyAdamasRc* h) {
            表里是最难查的一类假阳性，干脆不留。 */
         memset(e->bits, 0, sizeof e->bits);
         e->base = RC_PAGE_TOMB;
-        rc_page_live--;
+        (*v.live)--;
     }
 }
 
 /* 注意：h 可能是任意整数减过头的地址，**不能解引用**。 */
 static inline int rc_page_has(const PyAdamasRc* h) {
-    if (rc_page_cap == 0) return 0;
+    RcPageView v = rc_page_view();
+    if (*v.cap == 0) return 0;
     uintptr_t a = (uintptr_t)h;
-    const RcPageEnt* e = rc_page_find(a & ~LEAF_PAGE_MASK);
+    const RcPageEnt* e = rc_page_find(&v, a & ~LEAF_PAGE_MASK);
     if (!e) return 0;
     size_t slot = (a & LEAF_PAGE_MASK) >> 4;
     return (int)((e->bits[slot >> 6] >> (slot & 63)) & 1);
