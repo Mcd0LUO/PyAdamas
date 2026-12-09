@@ -189,6 +189,16 @@ struct VAvx2Ctx {
     // 拼高 128 位）。jvec == kMRegNone → 体块里没有 j 参与算术。
     MReg jvec = kMRegNone;
     bool has_j = false;
+    // 不变量步长（q += p）形状的 4-lane 散射写（R12，PYADAMAS_AVX2_SCATTER）：
+    // 体块只有一条跨步下标写，4 lane 的真实下标是 q、q+p、q+2p、q+3p。2-lane
+    // 侧由 stride_loop_prologue 把 q+p（j1）与 2p（s2）放进 GPR，且该 prologue
+    // 在 4-lane 段之前发射（派发失败跳 2-lane 入口时 J1/S2 已就绪）。4-lane 段
+    // 只支持「写出值是 imm32 编译期整型常量」的形态：4 个逐 lane 标量 store，
+    // 不发任何 VEX 指令，因此不做 pa_cpu_avx2 运行时派发。
+    bool has_stride = false;
+    MReg j1 = kMRegNone;          // q + p（2-lane 第二 lane 的下标；4-lane 段复用为 q+3p）
+    MReg s2 = kMRegNone;          // 2p（每轮 2 lane 的推进量）
+    int stride_slot = -1;         // 步长 p 的槽（退出时把 JREG 还原成 q）
     const std::string* vec = nullptr;   // SSE2 2-lane 循环标签（回退目标）
     bool int_ok = false;      // 体块全是 int 值（无任何 VecF/InvF/float acc）
 };

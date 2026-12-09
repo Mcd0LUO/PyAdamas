@@ -36,6 +36,7 @@
 | [ivsr-negative-result.md](ivsr-negative-result.md) | 归纳变量强度削减（IVSR）为什么在 nbody 上运行时间退步 15.7%？ | `src/opt/loop.cpp` |
 | [str-codepoints.md](str-codepoints.md) | 字符串码点语义 S1/S2 做了什么、S3 还剩什么？ | `runtime/rt_str.c` `src/lower/builtin/builtin.cpp` |
 | [stdlib-gaps.md](stdlib-gaps.md) | 51 个常用 CPython 模块哪些可用、哪些卡在编译器能力上？ | `stdlib/*.py` `src/driver/build.cpp` |
+| [self-hosting.md](self-hosting.md) | 自举铺路：三类语料实测缺口审计、Top 缺口排序、P0–P2 阶段计划与 fixed-point 验收口径 | `src/typecheck/` `stdlib/` `tools/` |
 | [nightly-summary.md](nightly-summary.md) | 2026-11-22/23 夜间迭代 + 白天语义审计的总账：模块化、性能两张表、向量化覆盖、bug 清单、剩余工作 | — |
 | [big-landing.md](big-landing.md) | 定宽大整数 `big` 怎么落地？静态/动态接入与剩余缺口 | `src/typecheck/` `runtime/rt_big.c` |
 | [testing.md](testing.md) | 全闸门怎么跑：checkall 三种模式、并行度、性能基线与并发安全 | `tools/checkall.sh` `tests/` |
@@ -90,6 +91,7 @@
  - **MIR 层 + live-interval 寄存器分配原型（P-A，2026-12-09）**：[arch/26-mir-design.md](arch/26-mir-design.md)（MIR 数据模型、IR→MIR 转换子集、区间包络、线性扫描 RA、verifier、接线与回退点）
 - **R5 结果（2026-12-09）**：[arch/37-r5-results.md](arch/37-r5-results.md)（向量尾 hi-only 再发、上界折叠；nbody Ir −24%）
 - **R7 结果（2026-12-09）**：[arch/42-r7-results.md](arch/42-r7-results.md)（nbody 余量、前向融合、str(int) 驻留；wordfreq −29%）
+- **R12 结果（2026-12-10）**：[arch/49-r12-results.md](arch/49-r12-results.md)（循环旋转、RA 冷块降权、跨步散射、append 堆泛化、None 窄化；nqueens −12.0%、sieve −30.4%）
 - **R11 结果（2026-12-10）**：[arch/48-r11-results.md](arch/48-r11-results.md)（append 填充、块布局、slot copy、no-GIL RC、自举审计；sieve −57.9%、collatz −21.1%）
 - **R10 结果（2026-12-10）**：[arch/47-r10-results.md](arch/47-r10-results.md)（对齐/立即数/短串快路径、M>1 网络、PCH 评估；sieve −15.4%、wordfreq −11.8%）
 - **R9 结果（2026-12-10）**：[arch/46-r9-results.md](arch/46-r9-results.md)（sieve −22.3%、nqueens −5.8%、编译头文件清理）

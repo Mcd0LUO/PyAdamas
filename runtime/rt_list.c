@@ -505,23 +505,72 @@ static void list_fill_i64(int64_t* d, int64_t n, int64_t v) {
 }
 #endif
 
+/* 批量把位图的 [from, to) 置 1（heap 1 填充用）。调用方保证位图容量 >= to。
+    中间整字直接写 ~0；头尾按位或 —— 尾部超出 to 的位保持原样（那些位属于
+    后续元素，任何写入点都会先维护自己的位再写值）。 */
+static void list_fill_bits_set(uint64_t* bits, int64_t from, int64_t to) {
+    int64_t i = from;
+    while (i < to && (i & 63) != 0) {
+        bits[i >> 6] |= UINT64_C(1) << (i & 63);
+        ++i;
+    }
+    while (i + 64 <= to) {
+        bits[i >> 6] = ~UINT64_C(0);
+        i += 64;
+    }
+    while (i < to) {
+        bits[i >> 6] |= UINT64_C(1) << (i & 63);
+        ++i;
+    }
+}
+
+/* heap 1 填充：一次为 n 个副本各获取一个引用，等价于 n 次 pa_rc_inc(v)。
+    快路径把计数一次加到位；统计模式/已死对象/会碰到永生哨兵的边角退回逐次
+    调用 —— 统计口径与 panic 文案和逐元素 append 完全一致。
+    调用约定：必须在元素写入与 len 发布之前调用（rc 先于元素可见）。 */
+static void list_fill_rc_inc(int64_t v, int64_t n) {
+    void* p = (void*)(uintptr_t)v;
+    if (!p) return;  /* 0 字（None）：n 次 inc(NULL) 全是 no-op */
+    PyAdamasRc* h = (PyAdamasRc*)p - 1;
+    if (__builtin_expect(pa_rc_stats_on_fast != 0, 0)) goto per_elem;
+    if (__builtin_expect(h->rc == PYADAMAS_RC_IMMORTAL, 0)) return;
+    /* rc == 0（已死）要保留逐次调用的 panic；rc >= 永生哨兵是异常值，
+       同样退回逐次。n 太大（一次加会跨过哨兵）也退回。 */
+    if (__builtin_expect(h->rc == 0 || h->rc >= PYADAMAS_RC_IMMORTAL, 0)) goto per_elem;
+    if (n > (int64_t)PYADAMAS_RC_IMMORTAL) goto per_elem;
+    if ((uint64_t)h->rc + (uint64_t)n >= PYADAMAS_RC_IMMORTAL) goto per_elem;
+    if (__builtin_expect(pa_rc_atomic_enabled != 0, 0)) {
+        __atomic_add_fetch(&h->rc, (uint32_t)n, __ATOMIC_SEQ_CST);
+        return;
+    }
+    h->rc += (uint32_t)n;
+    return;
+per_elem:
+    for (int64_t i = 0; i < n; ++i) pa_rc_inc(p);
+}
+
 /* append 填充惯用法：while i < N: l.append(v); i = i + 1 的批量版。
-   降级器（lower/idiom.cpp 的 lower_append_fill_idiom）识别后一次调用替代
+   降级器（lower/stmt.cpp 的 lower_append_fill_idiom）识别后一次调用替代
    整个循环。语义与逐元素 append 完全一致：
 
-   - 快路径：值是非堆标量（heap 0）或全 float（heap 4），且容器运行期种类
+   - 快路径（heap 0 / 4，R11）：值是非堆标量或全 float，且容器运行期种类
      与静态种类一致（0 / 4），或容器是未定型空表（kind 3，采用静态种类）。
      一次扩容到 len + n，然后批量写值、len 一次性更新 —— 元素没有任何
      RC/位图/种类维护（kind 0/4 恒无位图，非堆值无引用）。
-   - 慢路径：种类不一致（静态 list[int] 的变量通过 unknown 别名装着 kind
-     1/2/4 的表、或空表已被写成别的种类）时逐元素 pa_list_append —— 与
-     原循环生成的调用**逐位一致**（本惯用法接受的静态种类组合下，降级器
-     对 append 不会额外发 pa_list_prep：lk == vk）。
+   - 快路径（heap 1，R12）：值确定是堆对象（str/list/dict/实例…）。一次
+     扩容，种类与位图按 pa_list_append 同口径维护，引用一次加 n 个，元素
+     批量写，**len 最后才发布** —— GC（含增量标记的后台扫描线程）只能看到
+     旧 len，看不到「长度已加、元素未写」的中间态；发布前调一次插入屏障
+     （n 个副本是同一个对象，标灰一次足够）。
+   - 慢路径：种类不一致（静态 list[str] 的变量通过 unknown 别名装着 kind
+     0/4 的表、或空表已被写成别的种类）时逐元素 pa_rc_inc + pa_list_append
+     —— 与逐元素 append 的调用序列**逐位一致**（本惯用法接受的静态种类
+     组合下，降级器对 append 不会额外发 pa_list_prep：lk == vk）。
    - n <= 0 无操作。len + n 溢出时改走慢路径（原循环会一直 append 到
      OOM；慢路径的 OOM 行为与它一致）。
-   - 快路径不调 pa_gc_insert_barrier：非堆标量不是堆指针，插入屏障对它
+   - 非堆快路径不调 pa_gc_insert_barrier：非堆标量不是堆指针，插入屏障对它
      恒为 no-op（见 rt_internal.h 的 pa_gc_insert_barrier 注释）。
-   heap 是值的静态种类（0 非堆 / 4 float），与 pa_list_append 同名参数同口径。 */
+   heap 是值的静态种类（0 非堆 / 1 堆 / 4 float），与 pa_list_append 同名参数同口径。 */
 void pa_list_fill(PyAdamasList* l, int64_t v, int64_t n, int64_t heap) {
     if (!l || n <= 0) return;
     int kind = (int)l->elem_kind;
@@ -535,8 +584,37 @@ void pa_list_fill(PyAdamasList* l, int64_t v, int64_t n, int64_t heap) {
         l->len = total;
         return;
     }
+    if (heap == 1) {
+        /* kind 1/2 与堆值恒兼容；kind 3 只可能是未定型空表。kind 0/4 是
+           种类冲突（静态 list[str] 的变量经 unknown 别名装着标量表）→ 慢路径。 */
+        if (kind != 1 && kind != 2 && !(kind == 3 && l->len == 0)) goto slow;
+        if (l->len > INT64_MAX - n) goto slow;
+        int64_t total = l->len + n;
+        if (total > l->cap) {
+            list_buf_grow(l, total);
+            if (l->heap_bits) list_bits_reserve(l, l->cap);
+        }
+        if (kind == 3) {
+            l->elem_kind = 1;  /* 未定型空表按静态种类定型（同 append） */
+        } else if (kind == 2) {
+            /* 位图口径同 pa_list_append：kind2 有图才维护；len==0 时按
+               append 的规则补图。新元素全是堆值 → 新位一律置 1。 */
+            if (!l->heap_bits && l->len == 0) list_bits_reserve(l, l->cap);
+            if (l->heap_bits) list_fill_bits_set(l->heap_bits, l->len, total);
+        }
+        /* GC 安全点：标灰 → 加引用 → 写元素 → 最后发布 len。 */
+        pa_gc_insert_barrier(v);
+        list_fill_rc_inc(v, n);
+        list_fill_i64(l->data + l->len, n, v);
+        l->len = total;
+        return;
+    }
 slow:
-    for (int64_t i = 0; i < n; ++i) pa_list_append(l, v, heap);
+    for (int64_t i = 0; i < n; ++i) {
+        /* 元素所有权：与降级器 store_list_elem 在 lk==vk 时发的 rc_inc 同口径。 */
+        if (heap == 1) pa_rc_inc((void*)(uintptr_t)v);
+        pa_list_append(l, v, heap);
+    }
 }
 
 /* 切片拷贝惯用法：for k in range(lo, hi): dst.append(src[k]) 的批量版。

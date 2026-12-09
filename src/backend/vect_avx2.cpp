@@ -34,9 +34,11 @@
 #include <charconv>
 #include "backend/impl.h"
 
+#include <climits>
 #include <cstdio>
 #include <algorithm>
 #include <cstdlib>
+#include <cstring>
 
 namespace pyadamas {
 
@@ -47,6 +49,36 @@ bool vect_avx2_cmp_on() {
         const bool cmp_on = !(c != nullptr && c[0] == '0' && c[1] == '\0');
         const bool avx2_on = !(a != nullptr && a[0] == '0' && a[1] == '\0');
         return cmp_on && avx2_on;
+    }();
+    return on;
+}
+
+// R12：不变量步长（q += p）的 4-lane 跨步散射写（PYADAMAS_AVX2_SCATTER，
+// 默认开）。判据只有 IR 结构（步长形状 + 写出值是 imm32 常量 + 寄存器够），
+// 无基准名/形状特判；=0 时 planner 把步长循环整段留给 SSE2，产物与基线
+// 逐字节相同。
+bool vect_avx2_scatter_on() {
+    static const bool on = [] {
+        const char* e = std::getenv("PYADAMAS_AVX2_SCATTER");
+        return !(e != nullptr && std::strcmp(e, "0") == 0);
+    }();
+    return on;
+}
+
+// R12：4-lane Eq 谓词归约融合（PYADAMAS_AVX2_CMPFUSE，默认开）。
+//
+// 形态：`acc += (a[i] == c)` —— 4-lane 里比较结果是逐 64 位 lane 的 0/1，
+// 紧接着被 vpaddq 累加。若 0/1 结果只被归约的加法使用（使用点 1 个）且
+// 比较步骤与归约步骤相邻，则 vpcmpeqq 的全 1/0 掩码可以**直接**从累加器
+// 里减掉（-(-1) = +1）：省掉 vpsrlq $63 与 vpaddq 两条，每 4 个元素只留
+// vpcmpeqq + vpsubq。每 lane 的累加值模 2^64 与「先转 0/1 再 paddq」逐位
+// 相同（减法/加法在 Z/2^64 上同一群），出口水平求和不变。
+// 只融合 Eq（Ne 需要额外全 1 掩码取反）；判据只有 IR 使用关系，无基准特判。
+// =0 时回到「vpcmpeqq + vpsrlq + vpaddq」的原序列（产物逐字节回退）。
+bool vect_avx2_cmpfuse_on() {
+    static const bool on = [] {
+        const char* e = std::getenv("PYADAMAS_AVX2_CMPFUSE");
+        return !(e != nullptr && std::strcmp(e, "0") == 0);
     }();
     return on;
 }
@@ -70,6 +102,9 @@ struct Avx2Step {
     MReg k = kMRegNone;       // coef>1 的运行期跨步计数器
     int64_t coef = 1;
     int64_t off = 0;
+    VReg vdst = kNoReg;       // Cmp 的结果 vreg（谓词归约融合用：数使用点）
+    bool skip = false;        // 已融合进 Red 的 Cmp（不单独发射）
+    bool fused_cmp = false;   // Red：表达式是紧邻的 Eq 比较结果 → vpcmpeqq+vpsubq
 };
 
 // 编译期开关：PYADAMAS_AVX2=0 时不发 4-lane（只发 SSE2），默认开。
@@ -111,6 +146,9 @@ bool AsmGen::vect_avx2_emit(const VAvx2Ctx& c, std::string* vexit) {
         return false;
     // j 必须是真寄存器（栈上 j 已在前奏提到 JREG），且不能是 rax（循环临时）。
     if (!gpr_scratch_ok(c.jreg) || c.jreg == kRax) return false;
+
+    // 不变量步长（q += p）形状走独立的 4-lane 散射写发射器（见文件末尾）。
+    if (c.has_stride) return vect_avx2_scatter_emit(c, vexit);
 
     // ── 1) 计划：把体块摊平成 4-lane 步骤 ────────────────────────────────
     std::vector<Avx2Step> steps;
@@ -162,6 +200,7 @@ bool AsmGen::vect_avx2_emit(const VAvx2Ctx& c, std::string* vexit) {
                     s.dst = (*c.xmm_of)(in.dst);
                     s.a = (*c.xmm_of)(in.a);
                     s.b = (*c.xmm_of)(in.b);
+                    s.vdst = in.dst;
                     if (!in_xmm_pool(s.dst) || !in_xmm_pool(s.a) || !in_xmm_pool(s.b))
                         return false;
                     // Ne 取反要一份全 1 掩码：借 SEQ1（has_cmp 时 planner 必分配）。
@@ -243,6 +282,33 @@ bool AsmGen::vect_avx2_emit(const VAvx2Ctx& c, std::string* vexit) {
     }
     if (steps.empty()) return false;
     if (need_mul && (!in_xmm_pool(c.seq1) || !in_xmm_pool(c.seq2))) return false;
+    // R12：Eq 谓词归约融合（PYADAMAS_AVX2_CMPFUSE，默认开）。Cmp 步骤与
+    // Red 步骤相邻、Cmp 的结果 vreg 在体块里只有归约加法一个使用点时，
+    // 把「vpcmpeqq → 0/1 → vpaddq」压成「vpcmpeqq → vpsubq」两条。
+    // 掩码用 SEQ1（has_cmp 时 planner 必分配，且它在单条步骤内原子使用、
+    // 跨指令不 live），不使用 Cmp 的 dst 寄存器（它的活跃区间已结束，可能
+    // 已被后面的临时值复用）。
+    if (vect_avx2_cmpfuse_on() && in_xmm_pool(c.seq1)) {
+        for (size_t i = 0; i + 1 < steps.size(); ++i) {
+            Avx2Step& cs = steps[i];
+            Avx2Step& rr = steps[i + 1];
+            if (cs.kind != Avx2Step::Cmp || cs.cop != CmpKind::Eq || cs.skip) continue;
+            if (rr.kind != Avx2Step::Red || rr.fused_cmp) continue;
+            if (cs.dst != rr.expr || cs.vdst == kNoReg) continue;
+            int uses = 0;
+            for (const Inst& in : *c.body) {
+                if (in.a == cs.vdst) ++uses;
+                if (in.b == cs.vdst) ++uses;
+                if (in.c == cs.vdst) ++uses;
+                for (VReg ar : in.args) if (ar == cs.vdst) ++uses;
+            }
+            if (uses != 1) continue;
+            cs.skip = true;
+            rr.fused_cmp = true;
+            rr.a = cs.a;
+            rr.b = cs.b;
+        }
+    }
     if (need_div && !in_xmm_pool(c.seq1)) return false;
     // 归纳变量 4-lane 物化：借用任一序列/gather/水平求和 scratch 拼高 128 位
     //（物化在循环体最前面原子完成，之后 scratch 才被各自的步骤复用）。
@@ -299,6 +365,7 @@ bool AsmGen::vect_avx2_emit(const VAvx2Ctx& c, std::string* vexit) {
     label(v4);
     bool j_built = false;
     for (const Avx2Step& s : steps) {
+        if (s.skip) continue;                  // 已融合进相邻 Red 的 Cmp
         // P5b：归纳变量物化 —— 首个使用点（每轮迭代一次）拼 [j, j+1, j+2, j+3]。
         // 低 128 位用 vmovq/vpinsrq 从 JREG 直接拼进 xmm(jvec)，高 128 位拼到
         // jscr 再 vinserti128 插入。j 是任意 i64（含负数），与 2-lane 路径
@@ -403,6 +470,13 @@ bool AsmGen::vect_avx2_emit(const VAvx2Ctx& c, std::string* vexit) {
                 line("vmovupd " + yr(s.src) + ", " + mem_op(s.off * 8, s.base, c.jreg, 8));
                 break;
             case Avx2Step::Red:
+                if (s.fused_cmp) {
+                    // Eq 谓词归约融合：掩码（全 1 = 相等）直接 vpsubq 从累加器
+                    // 减掉 → 每个相等元素 +1；模 2^64 与先转 0/1 再 paddq 同值。
+                    line("vpcmpeqq " + yr(s.b) + ", " + yr(s.a) + ", " + yr(c.seq1));
+                    line("vpsubq " + yr(c.seq1) + ", " + yr(s.src) + ", " + yr(s.src));
+                    break;
+                }
                 // paddq 模 2^64 精确（加法结合律/交换律成立）→ 与标量逐位一致。
                 line("vpaddq " + yr(s.expr) + ", " + yr(s.src) + ", " + yr(s.src));
                 break;
@@ -424,6 +498,141 @@ bool AsmGen::vect_avx2_emit(const VAvx2Ctx& c, std::string* vexit) {
     // 离开 AVX2 段前清 YMM 高位：后面是 legacy SSE（水平求和/标量尾）。
     line("vzeroupper");
     emit_jmp(MOp::kJmp, *vexit);
+    return true;
+}
+
+// ── R12：不变量步长（q += p）形状的 4-lane 跨步散射写 ──────────────────────
+//
+// 形状（stride_loop_check 已在规划期证完）：体块恰好一条「跨步下标写」
+// xs[q] = v，q 是归纳变量、每轮 q += p（p 是循环不变 int 槽）。2-lane 侧发的是
+// 「lane0 = movq $imm,(base,q,8) / lane1 = movq $imm,(base,q+p,8) / q += 2p」，
+// 每 2 个元素 6 条 = 3.0 条/元素。
+//
+// 4-lane：lane 下标是 q、q+p、q+2p、q+3p。把 J1REG（= q+p）复用成全下标
+// J3 = q+3p，再算三个「负基址」base-8p / base-16p / base-24p：
+//     (base-24p) + (q+3p)*8 = base + q*8        （lane 0）
+//     (base-16p) + (q+3p)*8 = base + (q+p)*8    （lane 1）
+//     (base- 8p) + (q+3p)*8 = base + (q+2p)*8   （lane 2）
+//      base      + (q+3p)*8 = base + (q+3p)*8   （lane 3）
+// 每轮 4 条 movq $imm + lea(J3 += 4p) + cmp + jl = 7 条 / 4 个元素 = 1.75 条/元素，
+// 比 2-lane 的 3.0 条/元素省 1.25 条/元素。
+//
+// 为什么不做 pa_cpu_avx2 运行时派发：本段一条 VEX 指令都不发（全是标量 store
+// 与 GPR 算术），在任何 x86-64 上都安全，所以直接进入。写出的值必须是编译期
+// int32 常量（判据与 PYADAMAS_VECT_IMMSTORE 同源）；其余写值形态返回 false，
+// 整段留给 SSE2（零字节发射）。
+//
+// 安全性：入口条件 q+3p < n（且无符号溢出）保证 4 个下标都在 [0,n)；仿射守卫
+// 已证 [0,n) 在 list 范围内；p>=1 由 stride_loop_prologue 证完。退出时 q 从
+// J3 反算（q = J3-3p）写回 j 的 home，余下 0..3 个元素交标量尾（语义原样）。
+bool AsmGen::vect_avx2_scatter_emit(const VAvx2Ctx& c, std::string* vexit) {
+    if (vexit == nullptr || !c.has_stride || !vect_avx2_scatter_on()) return false;
+    if (c.body == nullptr || c.role == nullptr || c.acc == nullptr || c.acc_at == nullptr ||
+        c.bases == nullptr || c.kcoefs == nullptr || c.kreg == nullptr || c.vec == nullptr)
+        return false;
+    if (!c.int_ok) return false;
+    if (!gpr_scratch_ok(c.jreg) || c.jreg == kRax) return false;
+    if (!gpr_scratch_ok(c.j1) || c.j1 == kRax || c.j1 == c.jreg) return false;
+    if (!gpr_scratch_ok(c.s2) || c.s2 == kRax || c.s2 == c.jreg || c.s2 == c.j1) return false;
+    if (c.stride_slot < 0) return false;
+    // 跨步形状没有 coef>1 的访问（下标就是归纳变量本身），kcoef 必须是空的。
+    if (!c.kcoefs->empty()) return false;
+
+    // ── 1) 计划（dry-run）：只接受「一条跨步下标写 + imm32 常量写值」──────
+    const VAccess* sa = nullptr;
+    int64_t imm_val = 0;
+    for (size_t i = 0; i < c.body->size(); ++i) {
+        const VRole r = (*c.role)[i];
+        if (r == VRole::Skip) continue;
+        if (r != VRole::MapStore) return false;   // 归约/装载/累加写：留给 SSE2
+        if (sa != nullptr) return false;
+        const Inst& in = (*c.body)[i];
+        const int at = (*c.acc_at)[i];
+        if (at < 0 || static_cast<size_t>(at) >= c.acc->size()) return false;
+        const VAccess& a = (*c.acc)[static_cast<size_t>(at)];
+        if (a.coef != 1 || a.inv != kNoReg) return false;   // 真实下标必须恰是 q
+        if (a.off < 0 || a.off > kAffMaxOff) return false;
+        if (a.bidx < 0 || static_cast<size_t>(a.bidx) >= c.bases->size()) return false;
+        const Inst* cd = simd_def(in.c);
+        if (cd == nullptr || cd->op != IrOp::ConstInt) return false;
+        if (cd->imm < INT32_MIN || cd->imm > INT32_MAX) return false;
+        imm_val = cd->imm;
+        sa = &a;
+    }
+    if (sa == nullptr) return false;
+    const MReg base = (*c.bases)[static_cast<size_t>(sa->bidx)].reg;
+    if (!gpr_scratch_ok(base)) return false;
+    // 三个负基址寄存器：不能撞上 base / jreg / j1 / s2 / kreg / 彼此。
+    MReg extra[3] = {kMRegNone, kMRegNone, kMRegNone};
+    int ne = 0;
+    auto try_take = [&](MReg r) {
+        if (ne >= 3 || r == kMRegNone || r == kRax) return;
+        if (r == c.jreg || r == c.j1 || r == c.s2 || r == base) return;
+        for (const auto& kv : *c.kreg)
+            if (kv.second == r) return;
+        for (int k2 = 0; k2 < ne; ++k2)
+            if (extra[k2] == r) return;
+        extra[ne++] = r;
+    };
+    // r8-r11 是否被本函数「跨块 vreg 提升」占用（整函数独占；块内临时值都在
+    // 向量代码之后才定义，不受影响）。判据与 xmm_high_free 同口径。
+    auto gpr_free = [&](MReg r) {
+        if (r < kR8 || r > kR11) return false;
+        for (const MOperand& loc : ra_.slot_reg)
+            if (loc.kind == MOperandKind::Reg && loc.reg == r) return false;
+        for (size_t v = 0; v < vreg_reg_.size(); ++v) {
+            if (v >= cross_block_.size() || !cross_block_[v]) continue;
+            const MOperand& loc = vreg_reg_[v];
+            if (loc.kind == MOperandKind::Reg && loc.reg == r) return false;
+        }
+        return true;
+    };
+    // rsi：2-lane 侧只有 j 落在栈上时才是 JREG；否则 4-lane 段可以自由使用
+    //（它不在 callee 槽池里，也不可能被跨块 vreg 提升占用）。
+    if (c.jreg != kRsi) try_take(kRsi);
+    for (MReg r : {kR8, kR9, kR10, kR11})
+        if (gpr_free(r)) try_take(r);
+    if (ne < 3) return false;
+
+    // ── 2) 发射 ──────────────────────────────────────────────────────────
+    auto gr = [](MReg r) { return std::string(mreg_name(r)); };
+    const std::string vexit_lbl = fresh_label("vectexit");
+    const std::string v4 = fresh_label("vect4s");
+    *vexit = vexit_lbl;
+    if (std::getenv("PYADAMAS_VECT_DBG"))
+        std::fprintf(stderr, "[vect] avx2 4-lane scatter (stride store imm=%lld)\n",
+                     static_cast<long long>(imm_val));
+    comment("VECT AVX2 4-lane scatter: stride store (imm32), 4x movq, no VEX");
+    // 入口：4 个 lane 都必须 < n ⇔ q+3p < n（p>=1，下标单调）。q+3p = J1+2p；
+    // 结果为负 = 溢出 → 2-lane（与 stride prologue 的 js 判据同口径）。
+    emit2(MOp::kLeaq, op_mem(c.j1, c.s2, 1), kRax);
+    emit2(MOp::kTestq, kRax, kRax);
+    emit_jmp(MOp::kJs, *c.vec);
+    emit2(MOp::kCmpq, c.n_op, kRax);
+    emit_jmp(MOp::kJge, *c.vec);
+    // 三个负基址 + 全下标 J3 = q+3p：8p = 4*(2p)。
+    line("leaq 0(," + gr(c.s2) + ",4), " + gr(c.j1));      // j1 = 8p
+    line("negq " + gr(c.j1));                              // j1 = -8p
+    line("leaq (" + gr(base) + "," + gr(c.j1) + "), " + gr(extra[0]));
+    line("leaq (" + gr(extra[0]) + "," + gr(c.j1) + "), " + gr(extra[1]));
+    line("leaq (" + gr(extra[1]) + "," + gr(c.j1) + "), " + gr(extra[2]));
+    emit2(MOp::kMovq, kRax, c.j1);                         // J3 = q+3p
+    label(v4);
+    emit2(MOp::kMovq, op_imm(imm_val), op_mem(base, c.j1, 8, sa->off * 8));
+    emit2(MOp::kMovq, op_imm(imm_val), op_mem(extra[0], c.j1, 8, sa->off * 8));
+    emit2(MOp::kMovq, op_imm(imm_val), op_mem(extra[1], c.j1, 8, sa->off * 8));
+    emit2(MOp::kMovq, op_imm(imm_val), op_mem(extra[2], c.j1, 8, sa->off * 8));
+    line("leaq (" + gr(c.j1) + "," + gr(c.s2) + ",2), " + gr(c.j1));   // J3 += 4p
+    emit2(MOp::kCmpq, c.n_op, c.j1);
+    emit_jmp(MOp::kJl, v4);
+    // 出口：q = J3 - 3p（3p = 2p + p），写回 j 的 home（寄存器或栈槽），
+    // 余下 0..3 个元素由标量尾按原语义逐个处理。
+    emit2(MOp::kMovq, slot_mop(c.stride_slot), kRax);
+    emit2(MOp::kLeaq, op_mem(kRax, kRax, 2), kRax);        // 3p
+    emit2(MOp::kSubq, kRax, c.j1);                         // q
+    if (c.j_stack) emit2(MOp::kMovq, c.j1, c.jloc);
+    else emit2(MOp::kMovq, c.j1, c.jreg);
+    emit_jmp(MOp::kJmp, vexit_lbl);
     return true;
 }
 

@@ -214,6 +214,21 @@ bool ilv_guard_slim_on() {
     return on;
 }
 
+// PYADAMAS_ILV_GUARD_V2（默认开）：R12 守卫再削。R11 的 SLIM 用「基址/长度按
+// 槽缓存」省重复 load，但缓存值必须跨检查块存活 → 每个列表多一对「存基址 +
+// 重载」（nqueens 实测比不缓存多 3 条/次进入，其它 11 基准 ±30 条 = 噪声）。
+// V2 改成不缓存（单次使用时直接算更便宜），只保留真正的便宜化：off 是编译期
+// 常量 0 时省掉 bound-1+0 的 add、恒真的 off>=0、以及可被 max<len 覆盖的回绕
+// 检查（bound-1<0 时版本化循环一次都不执行，克隆体无 unchecked 访问）。
+// =0 回到 R11 行为（缓存版 SLIM）。
+bool ilv_guard_v2_on() {
+    static const bool on = [] {
+        const char* e = std::getenv("PYADAMAS_ILV_GUARD_V2");
+        return !(e != nullptr && e[0] == '0' && e[1] == '\0');
+    }();
+    return on;
+}
+
 // 扩展仿射式：idx = coeff*IV + cst + Σoffs。coeff>=0（负数保守拒绝）；
 // cst 为编译期常量；offs 每项的系数固定 +1，且必须是循环外定义、支配头的
 // 不变量（守卫里逐个证 >= 0）。
@@ -1063,10 +1078,14 @@ bool version_bounds_affine_loop(IRFunction& fn, int h, const std::vector<char>& 
     // 多个仿射候选、以及 kind 守卫都会反复用同一个基址，重复 load.slot
     // 是纯冗余（nqueens 每调用 3 条；kind 守卫与长度守卫各 load 一次）。
     const bool slim = ilv_guard_slim_on();
+    const bool v2 = ilv_guard_v2_on();
+    // R12/V2 不做基址/长度缓存：缓存值跨检查块要用栈槽中转，单次使用时比
+    // 直接重算（load.slot + 取字段）更贵；nqueens 的 3 个列表都是单次使用。
+    const bool cache_dup = slim && !v2;
     std::unordered_map<int, VReg> base_cache, len_cache;
     auto base_of = [&](int bs) -> VReg {
         auto it = base_cache.find(bs);
-        if (slim && it != base_cache.end()) return it->second;
+        if (cache_dup && it != base_cache.end()) return it->second;
         VReg base = alloc_v(fn.slot_ty[static_cast<size_t>(bs)], 0);
         Inst in;
         in.op = IrOp::LoadSlot;
@@ -1074,12 +1093,12 @@ bool version_bounds_affine_loop(IRFunction& fn, int h, const std::vector<char>& 
         in.dst = base;
         in.ty = fn.slot_ty[static_cast<size_t>(bs)];
         emitc(in);
-        if (slim) base_cache.emplace(bs, base);
+        if (cache_dup) base_cache.emplace(bs, base);
         return base;
     };
     auto len_of = [&](int bs) -> VReg {
         auto it = len_cache.find(bs);
-        if (slim && it != len_cache.end()) return it->second;
+        if (cache_dup && it != len_cache.end()) return it->second;
         VReg len = alloc_v(t_int(), 1);
         Inst in;
         in.op = IrOp::Len;
@@ -1087,10 +1106,18 @@ bool version_bounds_affine_loop(IRFunction& fn, int h, const std::vector<char>& 
         in.dst = len;
         in.ty = t_int();
         emitc(in);
-        if (slim) len_cache.emplace(bs, len);
+        if (cache_dup) len_cache.emplace(bs, len);
         return len;
     };
     std::set<std::tuple<int, int, VReg, VReg>> guard_done;
+    // off 是否为编译期常量 0：仿射分析对 a[IV] 形态给出的 off 是函数体里的
+    // const 0 vreg（不是 kNoReg，也不是本守卫新建的 zero），只比对同一个
+    // vreg 会让下面的便宜化失效（nqueens 的 cols[c]）。
+    auto is_const_zero = [&](VReg v) {
+        if (v == kNoReg || v >= nv || ndefs[v] != 1) return false;
+        const IlDef& d = defs[v];
+        return d.in && d.in->op == IrOp::ConstInt && d.in->imm == 0;
+    };
     for (const auto& c : cands) {
         auto gk = std::make_tuple(c.base_slot, c.coeff, c.off, c.off2);
         if (!guard_done.insert(gk).second) continue;
@@ -1111,7 +1138,9 @@ bool version_bounds_affine_loop(IRFunction& fn, int h, const std::vector<char>& 
         }
         // off == 0 的便宜化：max = bound-1 + 0 就是 bound-1 本身，不用
         // 再发一条 add；'off >= 0' 也恒真（0 >= 0），守卫检查整条省掉。
-        const bool off_is_zero = slim && off == zero;
+        // R12/V2：off 是编译期常量 0 时同样成立；V2 关时保持 R11 判据。
+        const bool off_is_zero = v2 ? (off == zero || is_const_zero(off))
+                                    : (slim && off == zero);
         VReg max = off;
         if (c.coeff == 1 && !off_is_zero) {
             VReg bm1 = gbound_m1;
@@ -1140,7 +1169,15 @@ bool version_bounds_affine_loop(IRFunction& fn, int h, const std::vector<char>& 
             checks.push_back(Check{off, len, CmpKind::Lt});    // max < len
         } else {
             if (!off_is_zero) checks.push_back(Check{off, zero, CmpKind::Ge});  // off >= 0
-            checks.push_back(Check{max, off, CmpKind::Ge});    // 回绕检测
+            // 回绕检测：off_is_zero 时 max = bound-1，若 bound-1 < 0 则 IV 区间
+            // [0,bound-1] 为空 ⇒ 版本化循环一次都不执行，克隆体里的 unchecked
+            // 访问不会发生；这条检查只可能挡掉本来就不执行的循环，故整条省掉
+            // （不能假设 bound-1 >= 0：守卫在 bound<=0 时放行是安全的）。
+            // 前提 t_in：只有「条件成立进循环体」时 IV 区间才是 [0,bound-1]。
+            // body 在条件不成立时进入（t_in=false）的循环只会在 bound<=0 时
+            // 执行，此时这条检查是唯一的兜底（R11 靠它落回检查路径），不能省。
+            if (!(v2 && off_is_zero && t_in))
+                checks.push_back(Check{max, off, CmpKind::Ge});  // 回绕检测
             checks.push_back(Check{max, len, CmpKind::Lt});    // max < len
         }
     }
@@ -1287,6 +1324,8 @@ bool version_bounds_affine_loop(IRFunction& fn, int h, const std::vector<char>& 
     fn.blocks.insert(fn.blocks.begin() + clone_base,
                      std::make_move_iterator(clones.begin()),
                      std::make_move_iterator(clones.end()));
+    // R12：原循环体现在只从守卫失败边进入 = 回退冷路径（见 Block::cold）。
+    for (int b : body_sorted) fn.blocks[static_cast<size_t>(b)].cold = true;
     fn.rebuild_use_def();
     return true;
 }

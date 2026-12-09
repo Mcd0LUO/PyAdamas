@@ -16,8 +16,8 @@
 #   python3 tools/check_pass_order.py --file F    # 检查指定文件（调试用）
 #   python3 tools/check_pass_order.py --selftest  # 自检：注入顺序错误必须报红，全绿 exit 0
 #
-# 口径：只解析 opt_stats_run 的注册点（24 个）；fold_dce 走 opt_stats_observe，
-# 不在这 24 个里（首尾各一次，见 opt.cpp 注释「注 1」）。
+# 口径：只解析 opt_stats_run 的注册点（25 个）；fold_dce 走 opt_stats_observe，
+# 不在这 25 个里（首尾各一次，见 opt.cpp 注释「注 1」）。
 import os
 import re
 import sys
@@ -25,7 +25,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OPT_CPP = os.path.join(ROOT, 'src', 'opt', 'opt.cpp')
 
-# O1/O2 pass 固定顺序（24 个 opt_stats_run；19 个不同变换）。
+# O1/O2 pass 固定顺序（25 个 opt_stats_run；19 个不同变换）。
 # 改这里 = 改契约：必须同步改 src/opt/opt.cpp 顶部契约表，并在提交信息里说明理由。
 EXPECTED = [
     'inline#1',
@@ -43,13 +43,14 @@ EXPECTED = [
     'fuse_dict_tryget#2',
     'if_convert_accumulators#2',
     'version_bounds_function',
-    'rotate_loops_function',
+    'rotate_loops_function#1',
     'forward_slot_loads#2',
     'cse#1',
     'dedup_block_loads',
     'cse#2',
     'thread_jump_blocks',
     'version_bounds_affine',
+    'rotate_loops_function#2',
     'rc_redundant_pairs',
     'rc_unknown_specialize',
 ]

@@ -170,6 +170,11 @@ struct Block {
     uint32_t id = 0;
     std::string name;
     std::vector<Inst> insts;
+    // R12：版本化（opt/loop.cpp 的 ver.guard / opt/intloop_bce.cpp 的
+    // ilv.guard）克隆出的**原循环体**块 —— 守卫通过后只从失败边进入，
+    // 是回退冷路径。后端寄存器分配据此降权（PYADAMAS_RA_COLDW），避免
+    // 回退路径的克隆副本抢走热副本的 callee-saved。纯启发式，不改语义。
+    bool cold = false;
 
     bool terminated() const {
         return !insts.empty() && is_terminator(insts.back());

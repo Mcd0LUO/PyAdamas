@@ -367,6 +367,25 @@ bool append_fill_enabled() {
     return on;
 }
 
+// 堆元素泛化开关（R12，默认开；PYADAMAS_APPEND_FILL_HEAP=0 时判据退回 R11 的
+// 非堆标量/全 float 范围，生成码与 R11 逐字节一致）。
+bool append_fill_heap_enabled() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_APPEND_FILL_HEAP");
+        return !(v != nullptr && v[0] == '0' && v[1] == '\0');
+    }();
+    return on;
+}
+
+// 堆元素的填充值必须「不分配新对象」：常量字面量（str/bytes/big 是模块内
+// 永生对象）与名字加载（借用已有对象）都满足 —— 逐轮 append 写入的就是同一个
+// 对象，批量填充 n 个副本与逐轮求值在对象身份上完全等价。
+// 反例：`l.append(a + b)`（str 拼接）每轮新建对象，批量化会把 n 个元素变成
+// 同一对象（`l[0] is l[1]` 从 False 变 True），因此不匹配。
+bool fill_heap_value_noalloc(const Expr& e) {
+    return e.kind == ExprKind::Constant || e.kind == ExprKind::Name;
+}
+
 // 纯表达式白名单：常量 / 名字 / 一元 / 二元 / 比较 / 布尔运算的递归组合。
 // 这些东西不含调用、属性读、yield/await，每轮求值结果只取决于名字，而循环
 // 体除了循环变量之外不改任何名字 —— 所以「只求值一次」与逐轮求值等价。
@@ -484,8 +503,9 @@ std::string fill_inc_name(const Stmt& s) {
 //   2. append 的值与终止边界 N 是纯表达式（常量/名字/一元/二元/比较/布尔
 //      的递归组合）且不引用 i ⇒ 每轮求值结果相同，可以只求值一次；调用、
 //      属性读（property 可能跑用户代码）、推导式等一律不算纯；
-//   3. 静态元素类型非堆（int/bool/None/定宽整数）或全 float —— 批量写不
-//      涉及 RC/位图/写屏障；堆元素列表（list[str] 等）留给后续扩展；
+//   3. 静态元素类型非堆（int/bool/None/定宽整数）或全 float（R11），或确定
+//      是堆对象且填充值不分配对象（R12：list[str]/对象列表，堆元素逐元素
+//      rc_inc 由运行时批量完成，len 最后发布保证 GC 看不到中间态）；
 //   4. 当前不在 try/with/finally 里（cleanups 空）：批量版赶上 OOM 时
 //      「已填部分」与逐元素版的进度不同，这种差异只在异常展开路径上可见，
 //      与既有切片拷贝惯用法（lower_copy_range_idiom）同一口径；
@@ -546,7 +566,24 @@ bool Lowerer::lower_append_fill_idiom(While& f) {
     if (!lt || lt->kind != TyKind::List || lt->sub.empty() || !lt->sub[0]) return false;
     TypePtr et = lt->sub[0];
     const int heap = write_kind(et);  // 与 append 的 heap 实参同口径（4 = float）
-    if (heap != 0 && heap != 4) return false;
+    if (heap == 1) {
+        // R12：堆元素泛化（list[str] / 对象列表 / list[bytes]…）。额外护栏：
+        //  ① Optional/None 元素拒绝：逐元素 append 时 None（0 字）会经
+        //     pa_list_prep 把容器降级成 kind2，批量快路径不复制这条降级；
+        //  ② 值的静态种类必须确定是堆且与容器静态种类一致（unknown 值在
+        //     逐元素路径要过 prep，批量路径没有）；
+        //  ③ 值表达式不分配对象（常量/名字）：批量填充写入同一个对象 n 次，
+        //     与逐轮 append 同一对象的身份语义一致；每轮新建对象的表达式
+        //     （如 str 拼接）会把 n 个元素变成同一对象，必须拒绝。
+        if (!append_fill_heap_enabled()) return false;
+        if (et->kind == TyKind::Optional || et->kind == TyKind::None) return false;
+        TypePtr vty = tc_.type_of(&value);
+        if (!vty || vty->kind == TyKind::Optional || vty->kind == TyKind::Unknown) return false;
+        if (write_kind(vty) != 1 || list_kind(lt) != 1) return false;
+        if (!fill_heap_value_noalloc(value)) return false;
+    } else if (heap != 0 && heap != 4) {
+        return false;
+    }
     if (!fill_pure_expr(bound) || fill_refs_name(bound, loop_var)) return false;
     if (!fill_pure_expr(value) || fill_refs_name(value, loop_var)) return false;
     if (is_cell(loop_var) || is_env(loop_var) || comp_slot(loop_var) >= 0) return false;

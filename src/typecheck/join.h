@@ -4,6 +4,8 @@
 // 由 typecheck/types.h 末尾统一包含，不要单独 include。
 #pragma once
 
+#include <cstdlib>
+
 #include "typecheck/types.h"
 
 namespace pyadamas {
@@ -34,6 +36,35 @@ inline TypePtr mk_union(const TypePtr& a, const TypePtr& b) {
     if (ms.size() == 1) return ms[0];
     auto t = new_ty(TyKind::Unknown);
     t->sub = std::move(ms);
+    return t;
+}
+
+// 真值方向去 None（窄化与 `or` 结果类型推导共用）：
+//   Optional[T]        → T
+//   含 None 成员的联合   → 去掉 None 后的联合
+//   其余（裸 None/具体类型）→ 原样返回
+// ptr[T] 的可空性是裸指针语义（celem/cdims 非 None），不是 Python None，不动。
+inline TypePtr strip_none(const TypePtr& t) {
+    if (!t) return t;
+    if (t->kind == TyKind::Optional) {
+        if (t->celem != CKind::None || !t->cdims.empty()) return t;
+        return t->sub.empty() ? t_unknown() : t->sub[0];
+    }
+    if (is_union_ty(t)) {
+        std::vector<TypePtr> keep;
+        bool removed = false;
+        for (auto& m : t->sub) {
+            if (m && m->kind == TyKind::None) {
+                removed = true;
+                continue;
+            }
+            keep.push_back(m);
+        }
+        if (!removed) return t;
+        TypePtr acc = nullptr;
+        for (auto& m : keep) acc = acc ? mk_union(acc, m) : m;
+        return acc;  // 只剩 None 时返回 nullptr（调用方按「无值可留」处理）
+    }
     return t;
 }
 
@@ -365,6 +396,20 @@ inline TypePtr join(const TypePtr& a, const TypePtr& b) { return join_into(a, b)
 // TypeChecker 成员；整个进程共享同一个门控值，由 set_lang_gaps 写入。
 // 门控关时恒 false，下面的 FileLike 放宽分支永不命中（asm/行为不变）。
 inline bool& lang_gaps_enabled() { static bool v = false; return v; }
+
+// PYADAMAS_NARROW_FLOW（默认开；=0 逐字节回退旧窄化行为）：
+//   1) `if v is None: v = ...` 的**真值分支**把 v 收窄成 None，于是分支内
+//      赋值走 declare() 的「None 占位赋确定值」路径，分支合并后不再是 T|None；
+//   2) `x = f() or default` 的结果类型对非末位操作数去掉 None（None 是假值，
+//      不可能成为 `or` 的返回值）。
+// 两者都只改静态类型（槽表示不变），但会改变 guard 的生成 → codegen=1。
+inline bool narrow_flow_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_NARROW_FLOW");
+        return !(v != nullptr && v[0] == '0' && v[1] == '\0');
+    }();
+    return on;
+}
 
 // 赋值的兼容性：允许 int -> float 的隐式提升，Unknown 与任何类型兼容
 inline bool assignable(const TypePtr& dst, const TypePtr& src) {

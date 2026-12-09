@@ -64,6 +64,9 @@ bool AsmGen::vect_avx512_emit(const VAvx2Ctx& c, std::string* vexit,
     if (!gpr_scratch_ok512(c.jreg) || c.jreg == kRax) return false;
     // 本轮不支持跨步访问 / 归纳变量物化（coef != 1 或 has_j）。
     if (c.has_j) return false;
+    // R12：不变量步长（q += p）的跨步散射写由 4-lane 发射器处理（AVX-512
+    // 只有 4-lane 的计划器认识 stride，8-lane 没有跨步写路径）→ 零字节拒绝。
+    if (c.has_stride) return false;
     for (int64_t co : *c.kcoefs)
         if (co != 1) return false;
 
@@ -280,6 +283,7 @@ bool AsmGen::vect_avx512f_emit(const VAvx2Ctx& c, std::string* vexit) {
         return false;
     if (!gpr_scratch_ok512(c.jreg) || c.jreg == kRax) return false;
     if (c.has_j) return false;
+    if (c.has_stride) return false;               // 跨步写不在 8-lane 浮点 map 范围
     if (!c.reds->empty()) return false;           // 浮点归约必须保序
     for (int64_t co : *c.kcoefs)
         if (co != 1) return false;

@@ -37,8 +37,11 @@ PYADAMAS_AUDIT_DICT_WRITES | env | diagnostic | off | 0 | n-a | docs/arch/16-par
 PYADAMAS_APPEND_GUARD | env | experimental | on | 1 | key | - | append 内联快路径守卫最小化（R9）：静态非堆值（heap 0/4）省掉写屏障+位图检查、堆值（heap 1）省掉位图检查，只留 kind 比较；默认开，=0 回退旧守卫序列
 PYADAMAS_APPEND_IMM | env | experimental | on | 1 | key | docs/experiment-switches.md | append 值为编译期整型常量（imm32）时快路径直接 movq $imm, m64 写元素，省常量→%rsi 中转（每轮 1 条；R10 sieve 实测 −4.3% Ir）；默认开，=0 逐字节回退
 PYADAMAS_APPEND_FILL | env | experimental | on | 1 | key | docs/experiment-switches.md | append 填充惯用法（R11）：while i < N: xs.append(v); i = i + 1（v 为常量/循环不变量、xs 静态非堆标量或全 float）批量改为一次 pa_list_fill（容量一次到位 + AVX2 批量写 + len 一次更新）；默认开，=0 时降级器不识别、生成码与基线逐字节一致
+PYADAMAS_APPEND_FILL_HEAP | env | experimental | on | 1 | key | docs/experiment-switches.md | R12 append 填充堆元素泛化：判据从「静态非堆标量/全 float」放宽到「静态确定是堆对象且填充值不分配对象（常量/名字）」→ list[str]/对象列表也走一次 pa_list_fill（批量扩容 + 引用一次加 n + 元素批量写 + len 最后发布，GC 插入屏障一次）；默认开，=0 时判据退回 R11 范围、生成码与 R11 逐字节一致
 PYADAMAS_AVX2 | env | stable | on | 1 | key | docs/vectorization-generalization.md | 通用向量化的 4-lane AVX2 发射路径；=0 关闭（运行期仍按 CPU 派发）
 PYADAMAS_AVX2_CMP | env | experimental | on | 1 | key | - | AVX2 4-lane 的整数 Eq/Ne 比较序列（R9：vpcmpeqq 逐 64 位 lane，predicate 归约 4-lane 化）；默认开，=0 恢复基线（含 Cmp 的循环留给 SSE2 2-lane）
+PYADAMAS_AVX2_SCATTER | env | experimental | on | 1 | key | docs/experiment-switches.md | 不变量步长（q += p）的 4-lane 跨步散射写（R12）：体块恰一条跨步下标写且写值是 imm32 常量时，lane 0..3 的地址 q/q+p/q+2p/q+3p 各发一条 movq $imm, m64，每轮推进 4p（每 4 元素 7 条，替代 2-lane 的每 2 元素 6 条）；无 VEX 指令，不做 CPU 派发；默认开，=0 时 planner 把步长循环留给 SSE2、产物逐字节回退
+PYADAMAS_AVX2_CMPFUSE | env | experimental | on | 1 | key | docs/experiment-switches.md | 4-lane Eq 谓词归约融合（R12）：acc += (a[i]==c) 的 0/1 结果只被归约加法使用且比较与归约步骤相邻时，用 vpsubq 直接减全 1 掩码（每 4 元素省 vpsrlq+vpaddq 两条）；默认开，=0 恢复 vpcmpeqq+vpsrlq+vpaddq
 PYADAMAS_AVX512 | env | stable | on | 1 | key | docs/avx512-plan.md | 8-lane AVX-512 向量化发射；=0 关闭
 PYADAMAS_BLOCK_LAYOUT | env | experimental | on | 1 | key | docs/experiment-switches.md | R11 基本块发射顺序重排：支配/自然循环深度 + 静态分支概率做最大权 fall-through 匹配（Kuhn 增广 + 破环），热点后继成为发射顺序下一块，消掉无条件 jmp 与双跳分支的第二条 jmp；预测 collatz −21.0% Ir、fannkuch −2.1%；默认开，=0 逐字节回退 IR 原序
 PYADAMAS_BORROW_DBG | env | diagnostic | off | 0 | n-a | docs/borrow-loop-design.md | 打印借用槽细化的命中/放弃原因
@@ -74,6 +77,7 @@ PYADAMAS_GUARD | env | diagnostic | off | 0 | n-a | docs/memory-debug.md | 链�
 PYADAMAS_INLINE_DBG | env | diagnostic | off | 0 | n-a | docs/inline-devirt-design.md | 打印内联/去虚拟化决策
 PYADAMAS_IDX_FAST | env | stable | on | 1 | key | docs/experiment-switches.md | R9 下标 unchecked 快路径：无调用直线序列直接寻址、单次使用元素值别名到 Cmp 内存操作数、kind0 存储直接写；默认开，=0 逐字节回退
 PYADAMAS_ILV_GUARD_SLIM | env | experimental | on | 1 | key | - | 仿射版本化守卫强度削减（R11）：同槽基址/长度在守卫里只 load 一次（长度守卫与 kind 守卫复用），仿射偏移恒 0 时省掉 bound-1+0 的 add 与恒真的 off>=0 检查（nqueens 每次 place 守卫 −8 条）；默认开，=0 逐字节回退
+PYADAMAS_ILV_GUARD_V2 | env | experimental | on | 1 | key | - | 仿射版本化守卫再削（R12）：取消 R11 的基址/长度缓存（缓存值跨检查块要栈中转，nqueens 比不缓存多 3 条/次；其它 11 基准 ±30 条噪声），并把「off 是编译期常量 0」纳入便宜化：省 bound-1+0 的 add、恒真 off>=0、以及可被 max<len 覆盖的回绕检查（bound-1<0 时循环不执行）；默认开，=0 回到 R11 缓存版行为
 PYADAMAS_INLINE_LIST | env | experimental | off | 1 | key | docs/experiment-switches.md | call.rt pa_list_get/pa_list_set 的内联下标快路径（R2 容器内联实验，backend/inline_containers.cpp；门控关逐字节不变）
 PYADAMAS_INLINE_OPT | env | experimental | off（-O3 开） | 1 | key | docs/experiment-switches.md | 内联/devirt 深化
 PYADAMAS_INLINE_STRDICT | env | stable | on | 1 | key | docs/experiment-switches.md | R4b：dict[str,标量]/set[str] 专用快入口（chash + 开放寻址探测内联；调用点形状收窄，回落尾调用化）；默认开，=0 回退通用入口
@@ -90,6 +94,7 @@ PYADAMAS_LD_TAIL | macro | stable | 空串 | 0 | n-a | - | direct-ld 尾部 flag
 PYADAMAS_LIST_SUFFIX | env | experimental | off（-O3 开） | 1 | key | docs/list-suffix-design.md | 唯一持有者 list 后缀原地收缩
 PYADAMAS_LI_STATS | env | diagnostic | off | 0 | n-a | docs/regalloc.md | 打印每个函数的活跃区间/寄存器压力统计
 PYADAMAS_LOOP_OPT | env | stable | 3 | 1 | key | docs/experiment-switches.md | 整数循环优化位掩码（bit0 跳转线程化、bit1 仿射 BCE；1→3、0→0）
+PYADAMAS_LOOP_ROTATE | env | experimental | on | 1 | key | docs/experiment-switches.md | 循环旋转泛化（R12）：头块 branch 后继不必是回边块（for/continue 多块循环体也能旋转），把 B→头块的无条件 jmp 换成 B→latch（头块条件克隆），条件求值次数不变；默认开，=0 只保留旧形状（单块循环体）产物逐字节回退
 PYADAMAS_BCE | env | experimental | off | 1 | key | docs/intloop-design.md | R2b 扩展：任意正系数仿射下标+非零 IV 初值+float kind4 守卫合并的边界消除（LOOP_OPT bit1 的扩展，默认关，opt/intloop_bce.cpp）
 PYADAMAS_MASKED_DBG | env | diagnostic | off | 0 | n-a | docs/vectorization-coverage.md | masked（掩码）向量化路径调试输出
 PYADAMAS_MI_DEBUG | env | diagnostic | off | 0 | n-a | docs/mi-layout.md | 多继承布局护栏的判定过程输出
@@ -104,6 +109,7 @@ PYADAMAS_NANBOX | env | experimental | off | 1 | key | docs/nan-boxing-design.md
 PYADAMAS_NANBOX_IMM | env | experimental | off | 1 | key | docs/nan-boxing-design.md | nanbox 立即数编码实验
 PYADAMAS_NANBOX_INT_TAG | env | experimental | off | 1 | key | docs/nan-boxing-design.md | nanbox int-tag 表示实验
 PYADAMAS_NANBOX_TAGS | env | experimental | off | 1 | key | docs/nan-boxing-design.md | nanbox 模式下保留 P3 tag ABI 的逃生口
+PYADAMAS_NARROW_FLOW | env | experimental | on | 1 | key | docs/type-narrowing.md | R12 赋值感知的 None 窄化（自举 P0）：`if v is None:` 真值分支把 Optional 槽窄化成 None，分支内 `v = ...` 换类型，分支合并后是确定类型；`a or b` 对非末位操作数去掉 None（None 是假值）。默认开，=0 逐字节回退旧窄化（13 条 tools/*.py 的 may-be-None 复现）
 PYADAMAS_NET_FASTIO | runtime-env | stable | on | 0 | n-a | docs/net-lib-design.md | runtime/rt_net.c 读取：net IO 快速路径（MSG_DONTWAIT 先试 + EAGAIN 才挂起 + 调度器 poll 集零预检 + recv 直接收进目标串）；默认开，=0 逐位回退旧路径
 PYADAMAS_NO_BOUNDS | env | diagnostic | off | 1 | key | docs/bounds-elimination-attempt.md | 全部索引访问去边界检查（只用于测优化上界，绝不能用于正常编译）
 PYADAMAS_NO_DIRECT_LD | env | diagnostic | off | 0 | n-a | - | 禁用 direct-ld，强制回退 cc 链接（A/B 诊断）
@@ -118,6 +124,8 @@ PYADAMAS_RA_DEBUG | env | diagnostic | off | 0 | n-a | docs/regalloc.md | 寄存
 PYADAMAS_RA_GRAPH | env | experimental | 未设（设非 0 → rc=2） | 0 | n-a | docs/experiment-switches.md | 已删除：图着色分配器只留报错口，防止 A/B 脚本误以为在跑另一条路径
 PYADAMAS_RA_LIVENESS_STATS | stale | diagnostic | n-a | 0 | n-a | docs/regalloc-architecture.md | 旧活跃性统计开关：src 仅注释引用，无读取点（已废弃，待清理）
 PYADAMAS_RA_OPT | env | experimental | off | 1 | key | docs/ra-opt-design.md | callee-saved 提升增强（实测混合收益，不进 -O3）
+PYADAMAS_RA_COLDW | env | experimental | on | 1 | key | - | callee-saved 候选按版本化回退块降权（R12）：版本化克隆出的原循环体（Block::cold）里的使用点不计循环深度，热副本优先拿 callee-saved（nqueens place_1 的 row+c 热副本从栈搬进 %r15/%rbp）；默认开，=0 逐字节回退
+PYADAMAS_RA_SLOTALIAS | env | experimental | on | 1 | key | docs/ra-opt-design.md | 只读音寄存器别名（R12 默认开，原 RA_OPT 的 P2）：只读参数槽整函数驻留 callee-saved、且该寄存器无第二个槽认领时，load.slot 出来的 vreg 直接别名槽寄存器（不占新寄存器），nqueens place_1 省 4~6 条拷贝写；=0 回退到别名关闭（RA_OPT 的 P1 仍默认关）
 PYADAMAS_RA_POOLCAP | env | experimental | 未设（完整池） | 1 | key | docs/regalloc.md | 把槽寄存器池限制到 N 个，用于量化寄存器容量价值
 PYADAMAS_RA_SPLIT | env | experimental | 未设（设非 0 → rc=2） | 0 | n-a | docs/experiment-switches.md | 已删除：split 分配器只留报错口（会死循环/算错值）
 PYADAMAS_RT_ASAN_OBJ | macro | stable | ${CMAKE_BINARY_DIR}/rt_asan.o | 0 | n-a | docs/testing.md | configure 写入的 ASan 插桩运行期对象路径
