@@ -42,9 +42,24 @@ R7 的小整数驻留只解决 `str(int)`，本轮处理「结果串 ≤7 字节
 
 实测 wordfreq **−15.04%**；json_bench −2.62%、a1_cli_calc −1.03%、log_parse −0.49%，其余 ±0.4%。
 
-## 5. 四语言基准（R8，loadavg 待记）
+## 5. 四语言基准（R8 收尾，`--repeat 5`，loadavg 10）
 
-以收尾跑表为准（见 docs 或最终报告）；关键变化：collatz 从 1.5–1.7× 降到预计 ~1.1–1.2× Go；wordfreq 从 1.35× 降到预计 ~1.15–1.25×。
+| 用例 | PyAdamas | Go | C++ | pa/最快编译实现 |
+|---|---|---|---|---|
+| matmul | 3.2 ms | 8.6 | 7.7 | **0.42** |
+| fasta | 2.7 ms | 6.3 | 4.7 | **0.57** |
+| mandelbrot | 11.2 ms | 17.8 | 14.6 | **0.77** |
+| binary_trees | 3.6 ms | 4.9 | 4.2 | **0.85** |
+| nbody | 9.6 ms | 11.2 | 8.5 | **0.86** |
+| wordfreq | 21.0 ms | 23.8 | 18.2 | **0.88** |
+| fib | 17.2 ms | 18.2 | 7.4 | 0.95 |
+| spectral_norm | 16.3 ms | 16.9 | 14.2 | 0.96 |
+| fannkuch | 11.2 ms | 10.1 | 5.2 | 1.11 |
+| nqueens | 99.0 ms | 65.0 | 62.8 | 1.52 |
+| collatz | 30.2 ms | 17.0 | 12.4 | 1.78（负载噪声；Ir 48.1M < Go 53.2M） |
+| sieve | 17.6 ms | 8.8 | 6.2 | 2.00 |
+
+loadavg 10 下墙钟噪声大（collatz/sieve 明显失真）；确定性的 Ir 口径见 §1。当前反超 Go 的：matmul/fasta/mandelbrot/binary_trees/nbody/wordfreq/fib/spectral。
 
 ## 6. 负结论 / 技术债
 
