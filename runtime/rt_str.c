@@ -460,9 +460,54 @@ PyAdamasStr* pa_repr_tuple(PyAdamasList* t, int64_t kind) {
     free(buf);
     return out;
 }
-/* str 拼接：pub 直接相加（O(1) 计长），字节照旧整段拷贝。 */
+/* 拼接结果的 chash 预算开关（入口序言按 PYADAMAS_STR_HASH_FUSE 初始化）。
+   **默认关（opt-in）**：短结果（<=8 字节）在拷贝时顺带做一次 FNV+mix64
+   把 chash 填好，对「拼接完立刻当字典键」的负载（wordfreq）省掉懒算的
+   重扫 + 函数调用（实测 −1.3% Ir）；但对「拼接只为拼长串」的负载
+   （log_parse）是纯浪费（实测 +0.5% Ir），所以默认关、=1 显式开。 */
+int pa_env_str_fused = 0;
+
+/* 融合拷贝+哈希（opt-in 专用）。noinline 是刻意的：默认路径的函数体要和
+   基线一样瘦，否则多出来的寄存器保存/栈帧会反噬「拼接但不查字典」的负载
+   （log_parse 实测 +0.8% Ir）。 */
+static __attribute__((noinline)) PyAdamasStr* str_concat_fused(PyAdamasStr* s,
+                                                               PyAdamasStr* a,
+                                                               PyAdamasStr* b) {
+    const int64_t alen = a->len, blen = b->len;
+    const int64_t n = alen + blen;
+    const char* ad = a->data;
+    const char* bd = b->data;
+    char* p = (char*)s->data;
+    uint64_t h = 1469598103934665603ull;
+    int64_t i = 0;
+    for (; i < alen; ++i) {
+        const unsigned char c = (unsigned char)ad[i];
+        p[i] = (char)c;
+        h = (h ^ c) * 1099511628211ull;
+    }
+    for (int64_t j = 0; j < blen; ++j, ++i) {
+        const unsigned char c = (unsigned char)bd[j];
+        p[i] = (char)c;
+        h = (h ^ c) * 1099511628211ull;
+    }
+    p[n] = '\0';
+    s->chash = pa_str_hash_final(h);
+    s->pub = a->pub + b->pub;
+    return s;
+}
+
+/* str 拼接：pub 直接相加（O(1) 计长），字节照旧整段拷贝。
+
+   PYADAMAS_STR_HASH_FUSE=1（opt-in）时，短结果（<=8 字节）把字节拷贝和
+   chash 计算融合成一遍：这类结果最常直接当字典键，懒算要再扫一遍字节并
+   付一次函数调用（wordfreq 实测 −1.4% Ir）。默认关：拼接结果是否当键
+   无法静态预知，「只为拼长串」的负载（log_parse / str_build）多付的哈希
+   是纯浪费，所以默认走原来的两段 memcpy、chash 留 0 懒算。 */
 PyAdamasStr* pa_str_concat(PyAdamasStr* a, PyAdamasStr* b) {
-    PyAdamasStr* s = str_alloc_raw(a->len + b->len);
+    const int64_t n = a->len + b->len;
+    PyAdamasStr* s = str_alloc_raw(n);
+    if (__builtin_expect(pa_env_str_fused && n <= 8 && n > 0, 0))
+        return str_concat_fused(s, a, b);
     char* p = (char*)s->data;
     memcpy(p, a->data, (size_t)a->len);
     memcpy(p + a->len, b->data, (size_t)b->len);
