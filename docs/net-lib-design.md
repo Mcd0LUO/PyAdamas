@@ -131,3 +131,54 @@ int 值域，level/name 直接透传（SOL_SOCKET/SO_*、IPPROTO_TCP/TCP_* 等�
 
 `tests/run/net_udp_edge.py`：超时 0 无数据 → `wait_readable` False；非阻塞空 `recvfrom` 抛 OSError；
 自发自收 UDP loopback 内容/端口一致；非法主机名 `resolve` 抛 OSError。
+
+## 附录：网络 IO 快速路径（0.952，netio 轮）
+
+背景：0.735 起的 net 模块在每个 send/recv/recvfrom/accept 前都做 `fcntl(F_GETFL)` 判
+「用户是否把 fd 设成非阻塞」，再 `poll(0)` 探一次就绪，最后才 syscall。数据已就绪的
+一个 IO 因此要 3 次系统调用；socketpair ping-pong 一轮（4 次 IO + 2 次调度器唤醒）
+实测 14 次系统调用，系统调用占了 RTT 的大头。
+
+**快速路径（`PYADAMAS_NET_FASTIO`，默认开；`=0` 逐位回退旧路径）**
+
+1. **先做 IO，再决定等不等**：send/send_all/recv/recvfrom 直接带 `MSG_DONTWAIT` 调
+   syscall。就绪路径 1 次系统调用；拿到 `EAGAIN` 才 `fcntl` 判用户语义（显式非阻塞 →
+   按 CPython 语义抛 `BlockingIOError`，否则等就绪重试）。`MSG_DONTWAIT` 是单次调用
+   标志，不改 fd 的 `O_NONBLOCK`，阻塞/非阻塞语义与旧路径逐条一致。
+   accept 没有单次非阻塞标志，改为 `poll(0)` 探就绪 + `accept4(SOCK_CLOEXEC)`。
+2. **调度器 poll 集零预检**：`pa_vt_wait_fd_nowait()`（rt_vthread.c）用于「调用方刚拿到
+   EAGAIN、已确知未就绪」的挂起，省掉 `pa_vt_wait_fd` 的 `poll(0)` 预检。
+3. **用户 O_NONBLOCK 记账**：net 自己创建/关闭 fd、`set_nonblocking` 是唯一改状态的
+   入口，于是在创建/close/set_nonblocking 处记账（4096 项、`_Atomic unsigned char`、
+   relaxed），EAGAIN 路径零 `fcntl`。查不到记录的外来 fd（os.open/os.dup）不缓存、仍走
+   `fcntl`。已知边界：绕过 `net.close`（如 `os.close`）关闭 fd 后该 fd 号被外部复用并按
+   net API 使用时，记账可能过期；`PYADAMAS_NET_FASTIO=0` 整体回退。
+4. **recv/recvfrom 直接收进目标串**：`str_alloc_raw(n)` 后把数据 recv 进 `s->data`，
+   省掉临时 `malloc + memcpy + free`。注意 EAGAIN 时先 `pa_rc_dec` 再挂起：vthread
+   挂起时 C 帧不被 GC 扫描，堆对象不能跨挂起点（见 rt_net.c `net_wait_ready` 注释）。
+5. **数字主机名快路径**：`net_resolve4()` 先用 `inet_pton` 试数字点分地址，命中就不走
+   `getaddrinfo`（实测 286ns → 32ns/次，含端口串 snprintf）；非数字主机名原样回落。
+6. `socket/socketpair/socket_dgram` 走 `SOCK_CLOEXEC`、accept 走 `accept4`，省掉
+   每个 fd 2 次 fcntl。
+
+**实测**（`tools/netbench/ab.py`：同一份 .s 分别链接基线/改动运行期，交替测量取中位数；
+本机 48 核、负载 ~8；`taskset -c 30` 固定单核；M=1）
+
+| 场景 | 基线 | 优化后 | 加速 |
+|---|---|---|---|
+| socketpair ping-pong 8B（1 对） | 23.1 ms / 3000 RTT | 19.3 ms | **1.19x** |
+| stream 4KB（单向 2 万条） | 85.5 ms | 54.6 ms | **1.57x**（958 → 1499 MB/s） |
+| stream 64B（4 万条） | 118.0 ms | 85.5 ms | **1.38x**（21.7 → 29.9 MB/s） |
+| fan-in 16 等待者 ×200 轮 | 24.6 ms | 18.8 ms | **1.31x** |
+| UDP ping-pong 64B（1 对） | 41.8 ms / 3000 RTT | 38.6 ms | 1.08x |
+| pp 8 对（走满调度器） | 80.9 ms | 76.7 ms | 1.06x |
+
+系统调用数（strace -c，ping-pong 1000 RTT）：14 → 8 次/RTT；UDP：10 → 8；
+stream 4KB：6 → 2 次/条消息。M=8 侧的耗时仍由既有 M>1 调度路径（per-M 队列 +
+2ms 条件变量等待 + 惊群广播）主导，本轮不动；M=1 是默认路径，收益即上表。
+
+**功能验证（不重建编译器）**：`tools/netbench/check_rt.sh` 用基线编译器把用例编成 .s，
+分别与旧/新 `rt.o`（`ld -r` 重组）链接，M=1/3/8 下输出逐字节比较：net_* / *vthread* /
+mn_* 共 21 例全 OK。改 runtime 的 ASan 用例（lead 侧跑）：`net_vthread`、`net_udp_vthread`、
+`net_poll_stress`、`net_udp_edge`、`net_wait`、`mn_container_workers`（recv 零拷贝 +
+非阻塞记账 + 挂起前释放路径）。

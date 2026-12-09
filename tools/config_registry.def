@@ -95,6 +95,7 @@ PYADAMAS_NANBOX | env | experimental | off | 1 | key | docs/nan-boxing-design.md
 PYADAMAS_NANBOX_IMM | env | experimental | off | 1 | key | docs/nan-boxing-design.md | nanbox 立即数编码实验
 PYADAMAS_NANBOX_INT_TAG | env | experimental | off | 1 | key | docs/nan-boxing-design.md | nanbox int-tag 表示实验
 PYADAMAS_NANBOX_TAGS | env | experimental | off | 1 | key | docs/nan-boxing-design.md | nanbox 模式下保留 P3 tag ABI 的逃生口
+PYADAMAS_NET_FASTIO | runtime-env | stable | on | 0 | n-a | docs/net-lib-design.md | runtime/rt_net.c 读取：net IO 快速路径（MSG_DONTWAIT 先试 + EAGAIN 才挂起 + 调度器 poll 集零预检 + recv 直接收进目标串）；默认开，=0 逐位回退旧路径
 PYADAMAS_NO_BOUNDS | env | diagnostic | off | 1 | key | docs/bounds-elimination-attempt.md | 全部索引访问去边界检查（只用于测优化上界，绝不能用于正常编译）
 PYADAMAS_NO_DIRECT_LD | env | diagnostic | off | 0 | n-a | - | 禁用 direct-ld，强制回退 cc 链接（A/B 诊断）
 PYADAMAS_NO_FPLIVE | env | diagnostic | off | 1 | key | docs/regalloc.md | 关浮点活跃性提升，退回全量 spill（寄存器分配 A/B）
