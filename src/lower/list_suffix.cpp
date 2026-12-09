@@ -27,6 +27,7 @@
 #include <cstdlib>
 #include <cstdio>
 #include <unordered_set>
+#include "typecheck/types.h"
 
 namespace pyadamas {
 namespace {

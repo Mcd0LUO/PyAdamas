@@ -1,6 +1,7 @@
 // lower/expr_dunder.cpp —— dunder 协议、类型转换与 f-string
 #include "lower/impl.h"
 #include "common/pa_format.h"
+#include "typecheck/types.h"
 
 namespace pyadamas {
 

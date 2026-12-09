@@ -16,7 +16,7 @@
 #include <utility>
 #include <vector>
 
-#include "ir/types.h"
+#include "common/type.h"  // VReg（IR 与块级位集共用编号类型）
 
 namespace pyadamas {
 

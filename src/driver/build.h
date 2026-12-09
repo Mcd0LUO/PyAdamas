@@ -11,10 +11,11 @@
 #include "ir/ir.h"
 #include "ir/module.h"
 #include "ir/module_map.h"
-#include "typecheck/typecheck.h"
 #include "typecheck/builtin_sigs.h"  // builtin_module / reject_message（P1-1a 从本头拆出）
 
 namespace pyadamas {
+
+class TypeChecker;  // 只以 shared_ptr 持有，完整定义只在构造/调用点的 .cpp 里需要
 
 struct ModuleUnit {
     std::string key;           // 内部映射键；入口是 "@entry"

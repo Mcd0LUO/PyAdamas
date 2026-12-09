@@ -6,6 +6,7 @@
 #include "common/pa_format.h"
 #include <unordered_map>
 #include <map>
+#include "typecheck/types.h"
 
 namespace pyadamas {
 

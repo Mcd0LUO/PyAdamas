@@ -5,6 +5,7 @@
 // 调用点推断/标注。契约是 ctypes 式的——调用方对 ABI 负责。
 #include "lower/impl.h"
 #include "common/pa_format.h"
+#include "typecheck/typecheck.h"
 
 namespace pyadamas {
 

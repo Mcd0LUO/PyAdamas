@@ -3,6 +3,7 @@
 #include "common/pa_format.h"
 #include <functional>
 #include <algorithm>
+#include "typecheck/typecheck.h"
 
 namespace pyadamas {
 

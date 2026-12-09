@@ -3,6 +3,7 @@
 #include "common/pa_format.h"
 #include <algorithm>
 #include <unordered_set>
+#include "typecheck/typecheck.h"
 
 namespace pyadamas {
 

@@ -4,6 +4,7 @@
 // ——类体语句是在当前函数帧里降级的，它的 try/with/return 都算在本函数头上。
 #include "lower/impl.h"
 #include <functional>
+#include "typecheck/types.h"
 
 namespace pyadamas {
 

@@ -1,5 +1,6 @@
 // ir/verify.cpp —— IR 不变量校验
 #include "ir/verify.h"
+#include "typecheck/types.h"  // type_name（显示/诊断用；IR 数据本身只依赖 common/type.h）
 
 #include <cstdio>
 #include <cstdlib>
