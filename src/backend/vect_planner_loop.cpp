@@ -38,11 +38,12 @@ uint64_t f64_bits(double x) {
 // 全 float），int list 不变（仍只认 0）。kind 4 与 0 都是「非堆 8 字节元素」，
 // 向量装载的 raw 位模式、向量写出的 raw movsd 与标量 index.get/set 的
 // kind∈{0,4} 内联快路径（backend/index.cpp）逐位等价，且存储不改变种类。
-// 默认关 → 产物逐字节不变。
+// 默认开（2026-12-09 R3 修复）：这是「静默失去优化」的回归修复，不是新能力；
+// PYADAMAS_VECT_FLOAT_LIST=0 可回退到旧守卫（用于 A/B 与应急）。
 bool vect_float_list_on() {
     static const bool on = [] {
         const char* e = std::getenv("PYADAMAS_VECT_FLOAT_LIST");
-        return e != nullptr && e[0] != '\0' && std::strcmp(e, "0") != 0;
+        return !(e != nullptr && std::strcmp(e, "0") == 0);
     }();
     return on;
 }
