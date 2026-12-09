@@ -153,9 +153,9 @@ void AsmGen::gen_cmp_branch(const Inst& in, const Inst& br) {
             case CmpKind::Ne: jcc = MOp::kJne; inv = MOp::kJe; break;
         }
         // O2：一边就是下一个块时，用反向条件跳走另一边，省掉无条件跳。
-        if (opt_ >= 2 && br.target == cur_block_ + 1) {
+        if (opt_ >= 2 && layout_next_is(br.target)) {
             emit_jmp(inv, block_label(br.target2));
-        } else if (opt_ >= 2 && br.target2 == cur_block_ + 1) {
+        } else if (opt_ >= 2 && layout_next_is(br.target2)) {
             emit_jmp(jcc, block_label(br.target));
         } else {
             emit_jmp(jcc, block_label(br.target));
@@ -193,11 +193,11 @@ void AsmGen::gen_cmp_branch_fp(const Inst& in, const Inst& br) {
         // NaN 时 PF=1：!= 的结果应为真，不能直接 je。单独把无序跳到真分支，
         // 再按 ZF 分真/假；其它比较的 jp 在下面按 ordered 处理。
         if (in.cop == CmpKind::Ne) {
-            if (opt_ >= 2 && br.target == cur_block_ + 1) {
+            if (opt_ >= 2 && layout_next_is(br.target)) {
                 // 真块就是下一块：NaN 和不等都落到 fallthrough，相等跳假。
                 emit_jmp(MOp::kJp, block_label(br.target));
                 emit_jmp(MOp::kJe, block_label(br.target2));
-            } else if (opt_ >= 2 && br.target2 == cur_block_ + 1) {
+            } else if (opt_ >= 2 && layout_next_is(br.target2)) {
                 // 假块就是下一块：NaN 和不等跳真，相等 fallthrough 到假。
                 emit_jmp(MOp::kJp, block_label(br.target));
                 emit_jmp(MOp::kJne, block_label(br.target));
@@ -210,10 +210,10 @@ void AsmGen::gen_cmp_branch_fp(const Inst& in, const Inst& br) {
         }
         // 有序比较的 ja/jae 本身已排除无序，ordered=false 时不需要 jp。
         // 之后的落点选择与整型版本一致，利用「目标块就是下一块」省掉无条件跳。
-        if (opt_ >= 2 && br.target == cur_block_ + 1) {
+        if (opt_ >= 2 && layout_next_is(br.target)) {
             if (ordered) emit_jmp(MOp::kJp, block_label(br.target2));
             emit_jmp(inv, block_label(br.target2));
-        } else if (opt_ >= 2 && br.target2 == cur_block_ + 1) {
+        } else if (opt_ >= 2 && layout_next_is(br.target2)) {
             if (ordered) emit_jmp(MOp::kJp, block_label(br.target2));
             emit_jmp(jcc, block_label(br.target));
         } else {

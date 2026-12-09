@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstring>
 #include "backend/impl.h"
+#include "backend/layout.h"
 
 #include <cctype>
 #include "common/pa_format.h"
@@ -210,6 +211,8 @@ void AsmGen::build_frame_scan_info(const IRFunction& f) {
 void AsmGen::emit_function(const IRFunction& f, int fi) {
         f_ = &f;
         fi_ = fi;
+        cur_block_ = -1;
+        layout_next_.clear();
         gen_ = f.is_generator;
         // 每个函数入口清空 MIR 计划：prepare_mir 只在非生成器分支调用，
         // 生成器/（异常路径提前返回的）函数若不在这里清，会带着上一个函数的
@@ -596,7 +599,26 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
         // 同时保住热循环入口的 32B 对齐（反例实测：把热循环头的对齐也去掉，
         // uop cache 命中变差，nqueens 墙钟 −11%，Ir 少了也没用）。
         // 判据纯 IR 结构（块终止指令 + 前驱 fall-through 关系），与程序无关。
-        if (align_cond_on()) {
+        // PYADAMAS_BLOCK_LAYOUT：基本块发射顺序重排（默认开，=0 回退）。
+        // 布局只改「块按什么顺序发射」；终止指令的 fall-through 判据统一从
+        // 「IR 下一块」改成「发射顺序下一块」（layout_next_）。回退/无收益
+        // （order 为空）时 layout_next_[b] = b + 1，与旧行为逐字节相同。
+        std::vector<int> emit_order;
+        bool layout_reordered = false;
+        {
+            const size_t nb = f.blocks.size();
+            if (opt_ >= 2 && !ra_.mir_plan) emit_order = compute_block_layout(f);
+            if (emit_order.size() != nb) {
+                emit_order.resize(nb);
+                for (size_t i = 0; i < nb; ++i) emit_order[i] = static_cast<int>(i);
+            } else {
+                layout_reordered = true;
+            }
+            layout_next_.assign(nb, -1);
+            for (size_t i = 0; i + 1 < nb; ++i)
+                layout_next_[static_cast<size_t>(emit_order[i])] = emit_order[i + 1];
+        }
+        if (!layout_reordered && align_cond_on()) {
             for (size_t bi = 1; bi < f.blocks.size(); ++bi) {
                 if (!loop_header[bi]) continue;
                 const auto& blk = f.blocks[bi];
@@ -628,20 +650,51 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
         if (ra_.mir_plan) {
             emit_mir_body();
         } else {
-            for (size_t bi = 0; bi < f.blocks.size(); ++bi) {
-                cur_block_ = static_cast<int>(bi);
+            for (size_t k = 0; k < emit_order.size(); ++k) {
+                const int bi = emit_order[k];
+                cur_block_ = bi;
+                // 重排后：上一块若按 fall-through 落进本块，对齐填充会落在
+                // 执行路径上（R10 ALIGN_COND 同一问题的推广）→ 本块不填充。
+                bool prev_falls = false;
+                if (layout_reordered && k > 0) {
+                    const int pb = emit_order[k - 1];
+                    if (pb >= 0 && static_cast<size_t>(pb) < layout_next_.size() &&
+                        layout_next_[static_cast<size_t>(pb)] == bi) {
+                        const Block& pbk = f.blocks[static_cast<size_t>(pb)];
+                        if (pbk.insts.empty()) {
+                            prev_falls = true;
+                        } else {
+                            const Inst& pt = pbk.insts.back();
+                            if (pt.op == IrOp::Jump) {
+                                prev_falls = pt.target == bi;
+                            } else if (pt.op == IrOp::Branch) {
+                                prev_falls = pt.target == bi || pt.target2 == bi;
+                            } else if (is_terminator(pt)) {
+                                // Return / 生成器终止 / 不返回的运行时调用：
+                                // 控制不落到下一块，对齐填充不可达。
+                                prev_falls = false;
+                            } else {
+                                prev_falls = true;
+                            }
+                        }
+                    }
+                }
                 // 32 字节（DSB uop 缓存的窗口粒度）：16 字节对齐只稳定取指，
                 // 上游代码尺寸变化仍会把热循环的 uop 挤出 DSB（obj_dispatch
                 // 实测 MITE uops +176M、cycles +9%）；32 字节对齐后大部分恢复。
                 // 64 字节无进一步收益（DSB 组冲突不由入口对齐 alone 解决）。
-                if (loop_header[bi]) line(".p2align 5");
-                label(block_label(static_cast<int>(bi)));
-                gen_block(f.blocks[bi]);
+                if (loop_header[static_cast<size_t>(bi)] &&
+                    (!layout_reordered || !prev_falls))
+                    line(".p2align 5");
+                label(block_label(bi));
+                gen_block(f.blocks[static_cast<size_t>(bi)]);
             }
         }
 
-        bool empty_func = f.blocks.empty() || f.blocks.back().insts.empty();
-        if (empty_func || !f.blocks.back().terminated()) {
+        // 重排后「最后发射的块」才决定会不会掉出函数末尾（旧实现两者相同）。
+        const int last_bi = emit_order.empty() ? -1 : emit_order.back();
+        bool empty_func = last_bi < 0 || f.blocks[static_cast<size_t>(last_bi)].insts.empty();
+        if (empty_func || !f.blocks[static_cast<size_t>(last_bi)].terminated()) {
             // 正常路径不会走到这里，除非 lower 漏了终止指令
             line("xorl %eax, %eax");
             emit_epilogue();
@@ -801,9 +854,9 @@ void AsmGen::gen_block(const Block& b) {
                     const bool eq = cmp.cop == CmpKind::Eq;
                     const MOp jcc = eq ? MOp::kJe : MOp::kJne;
                     const MOp inv = eq ? MOp::kJne : MOp::kJe;
-                    if (opt_ >= 2 && br.target == cur_block_ + 1) {
+                    if (opt_ >= 2 && layout_next_is(br.target)) {
                         emit_jmp(inv, block_label(br.target2));
-                    } else if (opt_ >= 2 && br.target2 == cur_block_ + 1) {
+                    } else if (opt_ >= 2 && layout_next_is(br.target2)) {
                         emit_jmp(jcc, block_label(br.target));
                     } else {
                         emit_jmp(jcc, block_label(br.target));

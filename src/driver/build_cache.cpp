@@ -222,6 +222,7 @@ std::string toolchain_id() {
                               "PYADAMAS_ILV_GUARD_SLIM",
                               "PYADAMAS_SLOT_COPY",
                               "PYADAMAS_ALIGN_COND",
+                              "PYADAMAS_BLOCK_LAYOUT",
                               "PYADAMAS_INT_INPLACE_DIV",
                               "PYADAMAS_ALIGN_CHECK", "PYADAMAS_FORCE_UNKNOWN_INDEX",
                               "PYADAMAS_CDECL_CPP",
