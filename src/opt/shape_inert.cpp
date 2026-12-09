@@ -23,6 +23,7 @@ std::vector<char> shape_inert_functions(const IRModule& m) {
             case RtFn::ListPrep: case RtFn::ListInsert: case RtFn::ListDelIndex:
             case RtFn::ListSliceAssign: case RtFn::ListSliceDel:
             case RtFn::ListExtend: case RtFn::ListInplaceRepeat:
+            case RtFn::ListFill:
             case RtFn::ListReverse: case RtFn::ListSort:
             case RtFn::DictSet: case RtFn::DictRemove: case RtFn::DictClear:
             case RtFn::DictUpdate: case RtFn::DictBump:

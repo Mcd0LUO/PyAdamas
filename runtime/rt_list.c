@@ -477,6 +477,68 @@ void pa_list_append(PyAdamasList* l, int64_t v, int64_t heap) {
     l->data[l->len++] = v;
 }
 
+/* 批量填充辅助：把 n 个 v 写进 d（调用方保证容量、n > 0）。
+   x86-64 + GCC 下按 AVX2 32 字节 lane 展开（runtime 里已有同款
+   __attribute__((target("avx2"))) 先例，见文件末尾的归约函数）；
+   其它目标用普通标量循环，gcc -O2 会自动向量化。 */
+#if defined(__x86_64__) && defined(__GNUC__)
+__attribute__((target("avx2")))
+static void list_fill_i64(int64_t* d, int64_t n, int64_t v) {
+    __m256i vb = _mm256_set1_epi64x(v);
+    int64_t i = 0;
+    for (; i + 32 <= n; i += 32) {
+        _mm256_storeu_si256((__m256i*)(d + i), vb);
+        _mm256_storeu_si256((__m256i*)(d + i + 4), vb);
+        _mm256_storeu_si256((__m256i*)(d + i + 8), vb);
+        _mm256_storeu_si256((__m256i*)(d + i + 12), vb);
+        _mm256_storeu_si256((__m256i*)(d + i + 16), vb);
+        _mm256_storeu_si256((__m256i*)(d + i + 20), vb);
+        _mm256_storeu_si256((__m256i*)(d + i + 24), vb);
+        _mm256_storeu_si256((__m256i*)(d + i + 28), vb);
+    }
+    for (; i + 4 <= n; i += 4) _mm256_storeu_si256((__m256i*)(d + i), vb);
+    for (; i < n; ++i) d[i] = v;
+}
+#else
+static void list_fill_i64(int64_t* d, int64_t n, int64_t v) {
+    for (int64_t i = 0; i < n; ++i) d[i] = v;
+}
+#endif
+
+/* append 填充惯用法：while i < N: l.append(v); i = i + 1 的批量版。
+   降级器（lower/idiom.cpp 的 lower_append_fill_idiom）识别后一次调用替代
+   整个循环。语义与逐元素 append 完全一致：
+
+   - 快路径：值是非堆标量（heap 0）或全 float（heap 4），且容器运行期种类
+     与静态种类一致（0 / 4），或容器是未定型空表（kind 3，采用静态种类）。
+     一次扩容到 len + n，然后批量写值、len 一次性更新 —— 元素没有任何
+     RC/位图/种类维护（kind 0/4 恒无位图，非堆值无引用）。
+   - 慢路径：种类不一致（静态 list[int] 的变量通过 unknown 别名装着 kind
+     1/2/4 的表、或空表已被写成别的种类）时逐元素 pa_list_append —— 与
+     原循环生成的调用**逐位一致**（本惯用法接受的静态种类组合下，降级器
+     对 append 不会额外发 pa_list_prep：lk == vk）。
+   - n <= 0 无操作。len + n 溢出时改走慢路径（原循环会一直 append 到
+     OOM；慢路径的 OOM 行为与它一致）。
+   - 快路径不调 pa_gc_insert_barrier：非堆标量不是堆指针，插入屏障对它
+     恒为 no-op（见 rt_internal.h 的 pa_gc_insert_barrier 注释）。
+   heap 是值的静态种类（0 非堆 / 4 float），与 pa_list_append 同名参数同口径。 */
+void pa_list_fill(PyAdamasList* l, int64_t v, int64_t n, int64_t heap) {
+    if (!l || n <= 0) return;
+    int kind = (int)l->elem_kind;
+    if ((heap == 0 || heap == 4) &&
+        (kind == (int)heap || (kind == 3 && l->len == 0))) {
+        if (l->len > INT64_MAX - n) goto slow;
+        int64_t total = l->len + n;
+        if (total > l->cap) list_buf_grow(l, total);
+        if (kind == 3) l->elem_kind = heap;  /* 未定型空表按静态种类定型 */
+        list_fill_i64(l->data + l->len, n, v);
+        l->len = total;
+        return;
+    }
+slow:
+    for (int64_t i = 0; i < n; ++i) pa_list_append(l, v, heap);
+}
+
 /* 切片拷贝惯用法：for k in range(lo, hi): dst.append(src[k]) 的批量版。
    降级器识别后一次调用替代整个循环（省逐元素 append 调用 + 容量检查 +
    生成代码循环开销）。语义与逐元素 prep+append 完全一致：

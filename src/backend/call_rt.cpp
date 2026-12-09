@@ -665,6 +665,7 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
         case RtFn::BytesSlice:
         case RtFn::RandRange:
         case RtFn::PathMkdir:
+        case RtFn::ListFill:     /* (list*, v, n, heap) */
             gen_rt_i4(in);
             break;
         case RtFn::DictNew:
