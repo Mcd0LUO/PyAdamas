@@ -811,6 +811,24 @@ void pa_dict_set_str(PyAdamasDict* d, int64_t key, int64_t val) {
     pa_dict_set(d, key, val);
 }
 
+/* d[k] = d.get(k, def) + delta 的融合入口（opt/dict_bump.cpp 的形态）：
+   命中路径只做「探测 + 整数加 + 写值」，与 pa_dict_bump 相同 —— val_own==0
+   时旧值没有 RC 操作、没有状探针；未命中交回 pa_dict_bump（补 key 引用 +
+   插入，语义完全复用）。bump 的命中路径本来就不碰写屏障，所以这里不需要
+   增量标记守卫。 */
+void pa_dict_bump_str(PyAdamasDict* d, int64_t key, int64_t def, int64_t delta) {
+    if (__builtin_expect((d)->key_kind == 1 && (d)->hash_slot < 0 &&
+                         (d)->eq_slot < 0 && (d)->key_own == 1 && (d)->val_own == 0, 1)) {
+        PyAdamasStr* s = (PyAdamasStr*)(uintptr_t)key;
+        int64_t e = strdict_lookup(d, s, strdict_hash(s));
+        if (e >= 0) {
+            d->entries[e].val += delta;
+            return;
+        }
+    }
+    pa_dict_bump(d, key, def, delta);
+}
+
 /* order 是链表快照：删除会让它失效，下一次按序号访问时重建。遍历本身
    是 O(n)，这层重建不改变摊还代价，却让按序访问保持 O(1)。 */
 static void dict_ensure_order(PyAdamasDict* d) {

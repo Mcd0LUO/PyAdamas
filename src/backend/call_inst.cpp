@@ -292,7 +292,7 @@ void AsmGen::gen_call_rt(const Inst& in) {
         gen_rt_args(in, fn);
         spill_fp_slots();
         // R4（PYADAMAS_INLINE_STRDICT=1，默认关）：dict[str, 标量] 的
-        // 取/写/存在性调用换成专用快入口（运行期内联 chash+开放寻址探测，
+        // 取/写/存在性/bump 调用换成专用快入口（运行期内联 chash+开放寻址探测，
         // 未命中/非 str 键域回落原入口）。关闭时调用符号与实参编组逐字不变。
         const char* callee = rt_name(fn);
         if (inline_strdict_) {
@@ -302,6 +302,7 @@ void AsmGen::gen_call_rt(const Inst& in) {
                 case RtFn::DictContains: callee = "pa_dict_contains_str"; break;
                 case RtFn::DictGetOr: callee = "pa_dict_get_or_str"; break;
                 case RtFn::DictGetOpt: callee = "pa_dict_get_opt_str"; break;
+                case RtFn::DictBump: callee = "pa_dict_bump_str"; break;
                 default: break;
             }
         }

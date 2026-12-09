@@ -1682,6 +1682,9 @@ int64_t pa_dict_contains_str(PyAdamasDict* d, int64_t key);
 int64_t pa_dict_try_get_str(PyAdamasDict* d, int64_t key, int64_t* out);
 int64_t pa_dict_get_or_str(PyAdamasDict* d, int64_t key, int64_t def);
 int64_t pa_dict_get_opt_str(PyAdamasDict* d, int64_t key);
+void pa_dict_bump_str(PyAdamasDict* d, int64_t key, int64_t def, int64_t delta);
+/* d[k] = d.get(k, def) + delta 融合（opt/dict_bump.cpp）；定义在 rt_dict.c 末尾。 */
+void pa_dict_bump(PyAdamasDict* d, int64_t key, int64_t def, int64_t delta);
 int64_t pa_dict_key_at(PyAdamasDict* d, int64_t i);
 int64_t pa_dict_val_at(PyAdamasDict* d, int64_t i);
 int64_t pa_dict_get_or(PyAdamasDict* d, int64_t key, int64_t def);

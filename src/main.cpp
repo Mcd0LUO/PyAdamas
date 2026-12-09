@@ -548,7 +548,7 @@ static bool setup_program(Program& prog, const std::string& path,
         prog.list_suffix = gate("PYADAMAS_LIST_SUFFIX");
         // R4：dict[str, 标量] 专用快入口（PYADAMAS_INLINE_STRDICT=1，默认关，
         // 任何 -O 档都不默认开）。只换 DictGet/DictSet/DictContains/
-        // DictTryGet/GetOr/GetOpt 的调用目标，不换实参编组；参与缓存失效。
+        // DictTryGet/GetOr/GetOpt/Bump 的调用目标，不换实参编组；参与缓存失效。
         {
             const char* e = std::getenv("PYADAMAS_INLINE_STRDICT");
             prog.inline_strdict = e && std::string_view(e) != "0" && e[0] != 0;

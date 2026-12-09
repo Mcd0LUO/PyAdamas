@@ -220,7 +220,7 @@ public:
         bool vect_fastfloat() const { return vect_fastfloat_; }
         void set_inline_opt(bool v) { inline_opt_ = v; }  // PYADAMAS_INLINE_OPT，默认关
         // dict[str, 标量] 专用快入口（PYADAMAS_INLINE_STRDICT，默认关，R4）：
-        // 把 DictGet/DictSet/DictContains/DictTryGet/GetOr/GetOpt 的调用目标
+        // 把 DictGet/DictSet/DictContains/DictTryGet/GetOr/GetOpt/Bump 的调用目标
         // 换成 runtime/rt_dict.c 的 pa_dict_*_str（chash 缓存 + 开放寻址探测
         // 内联，未命中/非 str 键域回落原入口）。关闭时调用符号逐字不变。
         void set_inline_strdict(bool v) { inline_strdict_ = v; }
