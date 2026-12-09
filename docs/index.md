@@ -83,6 +83,7 @@
   [stdlib-batch4.md](stdlib-batch4.md)、[stdlib-batch6.md](stdlib-batch6.md)、[stdlib-batch7.md](stdlib-batch7.md)
   （批次 5 不存在）、[stdlib-round2.md](stdlib-round2.md)（标准库第二轮优化）
 - **weakref 施工图**：[weakref-design.md](weakref-design.md)（旁表 + 释放 hook，不改 RC 头布局；threading 前置条件评估）
+- **P2-1 Lowerer 拆分计划（2026-12-09）**：[arch/15-lowerer-split-plan.md](arch/15-lowerer-split-plan.md)（6 个候选协作对象、不拆清单、Phase 1 状态分组）
 - **P0/P1 收尾（2026-12-09）**：[arch/14-p1-closeout.md](arch/14-p1-closeout.md)（最终数字、交付清单、明确结案项与经验）
 - **设计评审（2026-12-08 第二轮）**：[arch/00-overview.md](arch/00-overview.md)（抽象合理度 / 架构优雅度 / 编译复杂度；三份子报告与 P0–P2 迁移序列）
 - **性能方向（2026-12-08 三路研讨）**：[perf/00-overview.md](perf/00-overview.md)（消 RC / 消 GC / 消对象 / 确定性的技术全景、三份子报告、P0–P2 路线与立项门槛）
