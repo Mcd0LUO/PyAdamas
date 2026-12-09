@@ -1,5 +1,6 @@
 // Inline fast paths for common container operations.
 #include <charconv>
+#include <climits>
 #include <cstdlib>
 #include <string_view>
 #include "backend/impl.h"
@@ -103,6 +104,18 @@ bool append_guard_min() {
     return on;
 }
 
+// PYADAMAS_APPEND_IMM（默认开；=0 逐字节回退）：append 的值是编译期整型
+// 常量且能放进 imm32 时，快路径用一条 `movq $imm, m64` 直接写元素，省掉
+// 「movq $imm, %rsi + movq %rsi, (data,len,8)」里的寄存器中转（每轮 1 条）。
+// 慢路径（扩容/种类升级）在 call 前补装 %rsi 实参，语义不变。
+bool append_imm_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_APPEND_IMM");
+        return !(v != nullptr && v[0] == '0' && v[1] == '\0');
+    }();
+    return on;
+}
+
 }  // namespace
 
 // list.append 内联快路径（0.282）：len<cap（不扩容）、heap_bits==NULL
@@ -129,8 +142,12 @@ void AsmGen::gen_append_inline(const Inst& in) {
     if (hs.kind == MOperandKind::Imm) heap = hs.imm;
     std::string slow = fresh_label("appslow");
     std::string done = fresh_label("appdone");
+    // 常量值：快路径直接立即数写，慢路径再补装实参寄存器。
+    const MOperand vs = src_mop(in.args[1]);
+    const bool v_imm = append_imm_on() && vs.kind == MOperandKind::Imm &&
+                       vs.imm >= INT32_MIN && vs.imm <= INT32_MAX;
     emit2(MOp::kMovq, src_mop(in.args[0]), lr);
-    emit2(MOp::kMovq, src_mop(in.args[1]), vr);
+    if (!v_imm) emit2(MOp::kMovq, vs, vr);
     emit2(MOp::kMovq, op_mem(lr), kRax);
     emit2(MOp::kCmpq, op_mem(lr, 8), kRax);
     emit_jmp(MOp::kJge, slow);
@@ -181,10 +198,14 @@ void AsmGen::gen_append_inline(const Inst& in) {
         }
     }
     emit2(MOp::kMovq, op_mem(lr, 16), kR10);
-    emit2(MOp::kMovq, vr, op_mem(kR10, kRax, 8));
+    if (v_imm)
+        emit2(MOp::kMovq, op_imm(vs.imm), op_mem(kR10, kRax, 8));
+    else
+        emit2(MOp::kMovq, vr, op_mem(kR10, kRax, 8));
     emit1(MOp::kIncq, op_mem(lr));
     emit_jmp(MOp::kJmp, done);
     label(slow);
+    if (v_imm) emit2(MOp::kMovq, op_imm(vs.imm), vr);
     emit_arg(2, false, 2, src_mop(in.args[2]));
     spill_fp_slots();
     line("call pa_list_append");
