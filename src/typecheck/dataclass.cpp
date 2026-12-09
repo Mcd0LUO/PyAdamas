@@ -9,6 +9,10 @@
 // 继承 dataclass / field() / frozen / order / kw_only / 非字面量默认 /
 // 可变字面量默认 / 默认参序违规 → 编译期明确报错（门控开才报；门控关时
 // 这些程序本来就编不过或构造不工作，行为逐字不变）。
+// v2（bootstrap 轮）：field(default=...) / field(default_factory=...) 落地。
+// 工厂字段合成为 Optional[T] + None 默认参 + `if x is None: self.x = <factory>`
+// 分支（默认参数目前只能收字面量，见 typecheck_sig.cpp 的 literal_of），
+// 因此每个实例拿到独立的空容器/工厂返回值，不共享可变默认值。
 //
 // CPython 口径：用户已定义的 __init__/__repr__/__eq__ 不覆盖（逐方法判）；
 // 定义 __eq__ 无 __hash__ → unhashable（lower_builtin_reflect 既有规则自动
@@ -102,6 +106,72 @@ ExprPtr mk_add(ExprPtr l, ExprPtr r, int line, int col) {
     return n;
 }
 
+ExprPtr mk_none(int line, int col) {
+    auto n = std::make_unique<Constant>();
+    n->ck = Constant::CK::None;
+    n->line = line; n->col = col;
+    return n;
+}
+
+// Optional[T] 标注：注解解析器按名字识别 Optional（不要求真的 import typing）。
+ExprPtr mk_optional(ExprPtr inner, int line, int col) {
+    auto n = std::make_unique<Subscript>();
+    n->value = mk_name("Optional", line, col);
+    n->slice = std::move(inner);
+    n->line = line; n->col = col;
+    return n;
+}
+
+// 内建空容器工厂 → 字面量默认值。set 返回 nullptr：空集合字面量在
+// 解析层不存在（`{}` 是 dict），统一回落成零参调用 set()。
+ExprPtr mk_empty_container(const std::string& factory, int line, int col) {
+    if (factory == "list") {
+        auto n = std::make_unique<ListExpr>();
+        n->line = line; n->col = col;
+        return n;
+    }
+    if (factory == "dict") {
+        auto n = std::make_unique<DictExpr>();
+        n->line = line; n->col = col;
+        return n;
+    }
+    if (factory == "str") return mk_str("", line, col);
+    if (factory == "bytes") {
+        auto n = std::make_unique<Constant>();
+        n->ck = Constant::CK::Bytes;
+        n->line = line; n->col = col;
+        return n;
+    }
+    return nullptr;
+}
+
+ExprPtr mk_zero_arg_call(const std::string& fn, int line, int col) {
+    auto n = std::make_unique<Call>();
+    n->func = mk_name(fn, line, col);
+    n->line = line; n->col = col;
+    return n;
+}
+
+// 字段初值是不是 dataclasses.field(...)（裸 field / dataclasses.field）。
+bool field_callee(const Expr* e) {
+    if (!e) return false;
+    if (e->kind == ExprKind::Name)
+        return static_cast<const Name*>(e)->id == "field";
+    if (e->kind == ExprKind::Attribute) {
+        auto& a = *static_cast<const Attribute*>(e);
+        return a.attr == "field" && a.value && a.value->kind == ExprKind::Name &&
+               static_cast<const Name*>(a.value.get())->id == "dataclasses";
+    }
+    return false;
+}
+
+// 字段初值形态：普通字面量 / field(default=X) / field(default_factory=F)。
+struct DcFieldDefault {
+    enum class Kind : uint8_t { Literal, FieldLit, Factory } kind = Kind::Literal;
+    const Expr* lit = nullptr;  // FieldLit：field(default=X) 里的 X
+    std::string factory;        // Factory：工厂名
+};
+
 // 字段类型是否在 v1 允许集合里（容器递归查元素）。
 bool dc_field_type_ok(const TypePtr& t, int depth = 0) {
     if (!t || depth > 8) return false;
@@ -136,6 +206,11 @@ bool body_has_method(const ClassDef& c, const std::string& name) {
 }  // namespace
 
 void TypeChecker::expand_dataclass(ClassDef& c, ClassInfoPtr& cls) {
+    // result-hint 重查（typecheck/infer.cpp：collect_result_hints 会新建
+    // TypeChecker 对同一份 Module AST 再跑 check_once）时，合成方法已经
+    // 在 c.body 里、类体初值也已改写。展开只做一次，重查轮复用既有产物。
+    if (c.dc_expanded) return;
+    c.dc_expanded = true;
     const int line = c.line, col = c.col;
     auto reject = [&](const std::string& msg) {
         err(line, col, pa_format("dataclass '{}': {} (lang-gaps v1)", c.name, msg));
@@ -191,7 +266,9 @@ void TypeChecker::expand_dataclass(ClassDef& c, ClassInfoPtr& cls) {
 
     // ── 字段检查 ──
     bool seen_default = false;
-    for (auto& f : cls->fields) {
+    std::vector<DcFieldDefault> fd(cls->fields.size());
+    for (size_t fi = 0; fi < cls->fields.size(); ++fi) {
+        auto& f = cls->fields[fi];
         if (f.name == "self" || f.name == "other" || f.name == "__pa_dc_o") {
             reject("field name '" + f.name + "' collides with synthesized method locals");
             return;
@@ -201,7 +278,14 @@ void TypeChecker::expand_dataclass(ClassDef& c, ClassInfoPtr& cls) {
                         "(v1: int/float/bool/str/bytes/list/dict/tuple/set)");
             return;
         }
-        if (f.has_default) {
+        if (!f.has_default) {
+            if (seen_default) {
+                reject("non-default argument '" + f.name + "' follows default argument");
+                return;
+            }
+            continue;
+        }
+        {
             seen_default = true;
             const Expr* d = f.default_expr;
             if (!d) {
@@ -211,20 +295,116 @@ void TypeChecker::expand_dataclass(ClassDef& c, ClassInfoPtr& cls) {
             if (d->kind == ExprKind::List || d->kind == ExprKind::Dict ||
                 d->kind == ExprKind::Set) {
                 reject("mutable default for field '" + f.name +
-                            "' (use dataclasses.field(default_factory=...) — not supported in v1)");
+                            "' (use dataclasses.field(default_factory=...))");
                 return;
             }
             if (d->kind == ExprKind::Call) {
-                reject("dataclasses.field() / call defaults are not supported");
-                return;
+                // v2：dataclasses.field(default=...) / field(default_factory=...)
+                const auto& call = *static_cast<const Call*>(d);
+                if (!field_callee(call.func.get())) {
+                    reject("call default for field '" + f.name +
+                                "' is not a dataclasses.field(...) descriptor");
+                    return;
+                }
+                if (!call.args.empty()) {
+                    reject("dataclasses.field() positional arguments are not supported");
+                    return;
+                }
+                const Expr* lit = nullptr;
+                const Expr* fac = nullptr;
+                for (auto& kw : call.keywords) {
+                    if (kw.arg.empty()) {
+                        reject("dataclasses.field(**kwargs) is not supported");
+                        return;
+                    }
+                    if (kw.arg == "default") lit = kw.value.get();
+                    else if (kw.arg == "default_factory") fac = kw.value.get();
+                    else {
+                        reject("dataclasses.field() option '" + kw.arg +
+                                    "' is not supported in v1");
+                        return;
+                    }
+                }
+                if (lit && fac) {
+                    reject("dataclasses.field() cannot specify both default and default_factory");
+                    return;
+                }
+                if (!lit && !fac) {
+                    reject("dataclasses.field() requires default or default_factory in v1");
+                    return;
+                }
+                if (fac) {
+                    if (fac->kind != ExprKind::Name) {
+                        reject("default_factory must be a plain name in v1");
+                        return;
+                    }
+                    const std::string& fname = static_cast<const Name*>(fac)->id;
+                    // 内建工厂与字段类型必须匹配；其它名字按零参函数处理，
+                    // 赋值处由正常类型检查兜底。
+                    bool builtin = true;
+                    TyKind want = TyKind::Int;
+                    if (fname == "list") want = TyKind::List;
+                    else if (fname == "dict") want = TyKind::Dict;
+                    else if (fname == "set") want = TyKind::Set;
+                    else if (fname == "str") want = TyKind::Str;
+                    else if (fname == "bytes") want = TyKind::Bytes;
+                    else if (fname == "tuple" || fname == "frozenset") {
+                        reject("default_factory=" + fname + " is not supported in v1");
+                        return;
+                    } else {
+                        builtin = false;
+                    }
+                    if (builtin && f.ty->kind != want) {
+                        reject("default_factory=" + fname + " does not match field '" +
+                                    f.name + "' type");
+                        return;
+                    }
+                    fd[fi].kind = DcFieldDefault::Kind::Factory;
+                    fd[fi].factory = fname;
+                } else {
+                    if (lit->kind != ExprKind::Constant) {
+                        reject("dataclasses.field(default=...) must be a literal constant in v1");
+                        return;
+                    }
+                    fd[fi].kind = DcFieldDefault::Kind::FieldLit;
+                    fd[fi].lit = lit;
+                }
             }
-            if (d->kind != ExprKind::Constant) {
+            // field(...) 已在上面分支校验并登记；其余非常量/default 字面量一律拒绝。
+            if (d->kind != ExprKind::Constant && d->kind != ExprKind::Call) {
                 reject("non-literal default for field '" + f.name + "'");
                 return;
             }
-        } else if (seen_default) {
-            reject("non-default argument '" + f.name + "' follows default argument");
-            return;
+        }
+    }
+
+    // ── field() 描述符落地：工厂字段清空类体初值（改由 __init__ 分支生成），
+    //    field(default=X) 把类体初值换成 X 的字面量副本（保留类属性口径）──
+    for (size_t fi = 0; fi < cls->fields.size(); ++fi) {
+        auto& f = cls->fields[fi];
+        if (!f.has_default || fd[fi].kind == DcFieldDefault::Kind::Literal) continue;
+        const bool is_factory = fd[fi].kind == DcFieldDefault::Kind::Factory;
+        for (auto& s : c.body) {
+            if (s->kind != StmtKind::AnnAssign) continue;
+            auto& as = static_cast<AnnAssign&>(*s);
+            if (as.target->kind != ExprKind::Name ||
+                static_cast<Name&>(*as.target).id != f.name) continue;
+            if (is_factory) {
+                as.value.reset();
+                f.has_default = false;
+                f.default_expr = nullptr;
+                f.default_lit.reset();
+            } else {
+                ExprPtr v = clone_annotation(fd[fi].lit);
+                if (!v) {
+                    reject("field '" + f.name + "' default form is not supported");
+                    return;
+                }
+                as.value = std::move(v);
+                f.default_expr = as.value.get();
+                f.default_lit = const_fold_expr(as.value.get());
+            }
+            break;
         }
     }
 
@@ -235,7 +415,8 @@ void TypeChecker::expand_dataclass(ClassDef& c, ClassInfoPtr& cls) {
         fn->line = line; fn->col = col;
         Arg self; self.name = "self";
         fn->args.args.push_back(std::move(self));
-        for (auto& f : cls->fields) {
+        for (size_t fi = 0; fi < cls->fields.size(); ++fi) {
+            auto& f = cls->fields[fi];
             Arg a;
             a.name = f.name;
             // 标注从字段 AnnAssign 克隆（类型已检查过，形态必在克隆器覆盖内）。
@@ -254,12 +435,46 @@ void TypeChecker::expand_dataclass(ClassDef& c, ClassInfoPtr& cls) {
                 reject("field '" + f.name + "' annotation form is not supported");
                 return;
             }
+            const bool factory = fd[fi].kind == DcFieldDefault::Kind::Factory;
+            // 工厂字段的默认参必须是可序列化字面量（默认参数只收字面量），
+            // 所以形参放宽成 Optional[T] = None，实例化在函数体内做。
+            if (factory) a.annotation = mk_optional(std::move(a.annotation), line, col);
             fn->args.args.push_back(std::move(a));
-            if (f.has_default)
+            if (factory)
+                fn->args.defaults.push_back(mk_none(line, col));
+            else if (f.has_default)
                 fn->args.defaults.push_back(clone_annotation(f.default_expr));
         }
         fn->returns = mk_name("None", line, col);
-        for (auto& f : cls->fields) {
+        for (size_t fi = 0; fi < cls->fields.size(); ++fi) {
+            auto& f = cls->fields[fi];
+            if (fd[fi].kind == DcFieldDefault::Kind::Factory) {
+                // if f is None: self.f = <factory>  else: self.f = f
+                ExprPtr made = mk_empty_container(fd[fi].factory, line, col);
+                if (!made) made = mk_zero_arg_call(fd[fi].factory, line, col);
+                auto cond = std::make_unique<Compare>();
+                cond->left = mk_name(f.name, line, col);
+                cond->ops.push_back(CmpOp::Is);
+                cond->comparators.push_back(mk_none(line, col));
+                cond->line = line; cond->col = col;
+                If::Branch br;
+                br.cond = std::move(cond);
+                auto as = std::make_unique<Assign>();
+                as->line = line; as->col = col;
+                as->targets.push_back(mk_attr(mk_name("self", line, col), f.name, line, col));
+                as->value = std::move(made);
+                br.body.push_back(std::move(as));
+                auto ifstmt = std::make_unique<If>();
+                ifstmt->line = line; ifstmt->col = col;
+                ifstmt->branches.push_back(std::move(br));
+                auto as2 = std::make_unique<Assign>();
+                as2->line = line; as2->col = col;
+                as2->targets.push_back(mk_attr(mk_name("self", line, col), f.name, line, col));
+                as2->value = mk_name(f.name, line, col);
+                ifstmt->orelse.push_back(std::move(as2));
+                fn->body.push_back(std::move(ifstmt));
+                continue;
+            }
             auto as = std::make_unique<Assign>();
             as->line = line; as->col = col;
             as->targets.push_back(mk_attr(mk_name("self", line, col), f.name, line, col));
