@@ -128,7 +128,6 @@ PYADAMAS_TYPE_TAGS | env | stable | auto（isinstance 按需开） | 1 | key | d
 PYADAMAS_VECT | env | stable | on | 1 | key | docs/vectorization-generalization.md | 通用循环自动向量化；=0 显式关
 PYADAMAS_VECT_DBG | env | diagnostic | off | 0 | n-a | docs/vectorization-generalization.md | 向量化 planner 匹配/发射调试输出
 PYADAMAS_VECT_FASTFLOAT | env | experimental | off | 1 | key | docs/experiment-switches.md | 浮点归约 packed 累加（不保序，与标量逐位结果可能不同）
-PYADAMAS_VECT_F64WIDE | env | experimental | off | 1 | key | docs/vectorization-generalization.md | 8-lane AVX-512 浮点宽循环（保序 addsd 累加）；=0 关闭
 PYADAMAS_VECT_FLOAT_LIST | env | stable | on | 1 | key | docs/experiment-switches.md | 修浮点 list 的向量路径回归：入口 kind 守卫放行 elem_kind==4（0.903 A1 起 list[float] 是 kind4，老守卫只认 0 → 浮点向量路径整段死代码）；默认开，=0 回退旧守卫
 PYADAMAS_VERIFY_IR | env | diagnostic | 0 | 0 | n-a | docs/ir-verify.md | IR 校验模式：1=报告、2=违规中止编译
 PYADAMAS_VERSION | macro | stable | CHANGELOG 最新版本 | 0 | n-a | docs/compile-speed.md | 编译器版本串（只生成一个头、只被 ir/version.cpp 包含）

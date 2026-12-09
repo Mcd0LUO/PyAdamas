@@ -156,13 +156,6 @@ struct VAvx2Ctx {
     bool has_j = false;
     const std::string* vec = nullptr;   // SSE2 2-lane 循环标签（回退目标）
     bool int_ok = false;      // 体块全是 int 值（无任何 VecF/InvF/float acc）
-
-    // ── P11 · R3 · 8-lane 浮点宽段（backend/vect_f64wide.cpp）──────────────
-    // 快路径判据沿用 2-lane 的 int_fast_plan 集合（同一份分析，不重新推）。
-    const std::function<VReg(VReg)>* resolve = nullptr;   // vreg 别名解析
-    const std::unordered_set<VReg>* fast_mul = nullptr;   // int 乘 pmuludq 快路径
-    const std::unordered_set<VReg>* fast_div = nullptr;   // // 2^m psrlq 快路径
-    const std::unordered_set<VReg>* fast_conv = nullptr;  // i64→f64 折算快路径
 };
 
 class VectPlanner {
@@ -180,9 +173,6 @@ public:
             // std::function 回调查寄存器；xmm_of 现在是方法，这里存绑定 this
             // 的适配器（跨文件接口 VAvx2Ctx 保持不变）。
             xmm_of_fn = [this](VReg v) { return xmm_of(v); };
-            // 8-lane 浮点宽段（vect_f64wide.cpp）查 int_fast_plan 的集合要用
-            // 同一份 resolve_src；这里存绑定 this 的适配器。
-            resolve_fn = [this](VReg v) { return resolve_src(v); };
         }
         // 方法体里沿用的类型别名（与 backend/vect.cpp 的局部别名同义）。
         using Red = VRed;
@@ -284,10 +274,6 @@ public:
         bool avx2 = false;            // 是否发了 AVX2 4-lane 段
         bool avx512 = false;          // 是否发了 AVX-512 8-lane 段
         bool avx512f = false;         // 是否发了 AVX-512F 8-lane 浮点 map 段
-        // 8-lane 浮点宽段（P11 · R3，PYADAMAS_VECT_F64WIDE=1，默认关）。
-        bool f64w = false;            // 是否发了 8-lane 浮点（保序累加）段
-        std::string vexitf64;         // 8-lane 浮点段出口标签
-        std::function<VReg(VReg)> resolve_fn;  // resolve_src 的跨文件适配器
 
         // ── 方法（阶段 A4 第 2 步：原捕获 lambda）──
         bool in_loop(int bi) const;

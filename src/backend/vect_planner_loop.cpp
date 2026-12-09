@@ -765,24 +765,10 @@ bool VectPlanner::try_loop(const Block& b) {
     gen_.emit2(MOp::kTestq, L.JREG, L.JREG);
     gen_.emit_jmp(MOp::kJs, L.tail);
 
-    // 每 list：elem_kind 校验（守护 IndexError/类型升级语义：向量路径不做逐
-    // 元素检查，所以元素类型/kind 必须在入口一次证完）。
-    // P11 · R3 修正：0.903（A1）起 list[float] 的运行期 elem_kind 是 4（全
-    // double 裸位模式，见 runtime/rt_list.c pa_list_prep）；而原守卫只认 0 ——
-    // typed list 之后所有 list[float] 循环都会被它拒掉，2-lane 浮点路径实际
-    // 成了死代码。门控开（PYADAMAS_VECT_F64WIDE=1）时按 list 的静态元素类型
-    // 发精确 kind：float → 4、int → 0；门控关时保持原来的 0（默认 asm 逐字节
-    // 不变）。kind 4 = 非堆元素，与 0 的回收/GC 语义同口径，读取用 movupd。
-    std::unordered_map<std::string, int> kind_expect;
-    if (gen_.vect_f64w_enabled()) {
-        for (const std::string& lk : L.lists) {
-            const int ek = L.list_elem_float(L.list_rep[lk]);
-            kind_expect[lk] = (ek == 0) ? 4 : 0;   // ek==0 是 float；其余保守 0
-        }
-    }
+    // 每 list：kind==0（守护 IndexError/类型升级语义：向量路径不做逐元素检查，
+    // 所以元素类型/kind 必须在入口一次证完）。
     for (const std::string& lk : L.lists) {
         gen_.emit2(MOp::kMovq, L.list_base_mop(L.list_rep[lk]), kRax);
-        auto ke = kind_expect.find(lk);
         if (vect_float_list_on() && L.list_elem_float(L.list_rep[lk]) == 0) {
             // 浮点 list：0.903 A1 起静态 list[float] 的 elem_kind 是 4（全 float），
             // 旧口径是 0。两者都表示「元素是非堆 8 字节值」：装载 raw 位模式与
@@ -793,8 +779,7 @@ bool VectPlanner::try_loop(const Block& b) {
             gen_.emit_imm(MOp::kAndq, -5, kRax);
             gen_.emit_jmp(MOp::kJne, L.tail);
         } else {
-            gen_.emit_imm(MOp::kCmpq, ke == kind_expect.end() ? 0 : ke->second,
-                          AsmGen::op_mem(kRax, 24));
+            gen_.emit_imm(MOp::kCmpq, 0, AsmGen::op_mem(kRax, 24));
             gen_.emit_jmp(MOp::kJne, L.tail);
         }
     }
@@ -889,9 +874,6 @@ bool VectPlanner::try_loop(const Block& b) {
     L.avx.gscr = L.GSCR; L.avx.seq1 = L.SEQ1; L.avx.seq2 = L.SEQ2; L.avx.hscr = L.HSCR;
     L.avx.jvec = L.JVEC; L.avx.has_j = (L.JVEC != kMRegNone);
     L.avx.vec = &L.vec; L.avx.int_ok = L.avx_int;
-    L.avx.resolve = &L.resolve_fn;
-    L.avx.fast_mul = &L.intfast_mul; L.avx.fast_div = &L.intfast_div;
-    L.avx.fast_conv = &L.intfast_conv;
     // AVX-512 8-lane 先发；无 AVX512 或形状不支持时跳 AVX2 4-lane 入口。
     if (L.avx_int) {
         const std::string avx2_entry = gen_.fresh_label("vect4e");
@@ -904,24 +886,6 @@ bool VectPlanner::try_loop(const Block& b) {
     // 逐元素运算相互独立，语义与 2-lane/标量逐位一致。浮点归约仍留 SSE2 保序。
     if (L.reds.empty() && !L.has_cmp && L.dj_guards.empty() && !L.has_stride)
         L.avx512f = gen_.vect_avx512f_emit(L.avx, &L.vexitf);
-
-    // ── 8-lane 浮点宽段（P11 · R3，PYADAMAS_VECT_F64WIDE=1，默认关）────────
-    // 归约保序：表达式（i64 下标算术 / i64→f64 折算 / 除 / 乘）扩到 zmm 逐
-    // lane 并行算，归约点仍按 lane 顺序 0..7 逐个 addsd 到标量累加器 —— 舍入
-    // 序列与标量相同，逐位一致。形状不支持 → 不发（下面的 SSE2 2-lane 循环）。
-    bool f64w_try = gen_.vect_f64w_enabled();
-    if (f64w_try) {
-        if (L.reds.empty() || L.has_cmp || L.has_sqrt || L.has_stride ||
-            !L.dj_guards.empty() || !L.acc_stores.empty() || !L.kcoefs.empty() ||
-            L.intfast_conv.empty() || L.intfast_mul.empty() || L.intfast_div.empty() ||
-            gen_.vect_fastfloat())   // packed 累加（不保序）与宽段正交，别混用
-            f64w_try = false;
-        for (const Red& r : L.reds)
-            if (!r.is_float || r.acc_stack || r.is_sub) f64w_try = false;
-        for (const Access& a : L.accesses)
-            if (a.coef != 1) f64w_try = false;
-    }
-    if (f64w_try) L.f64w = gen_.vect_f64w_emit(L.avx, L.vec, &L.vexitf64);
 
     // 不变步长（两 lane = q / q+p）的入口守卫与推进量：放在所有入口守卫/基址
     // 装载**之后**发射，避免 S2REG/J1REG 被守卫代码当 scratch（rcx/rdx）覆写。
@@ -1210,7 +1174,6 @@ bool VectPlanner::try_loop(const Block& b) {
     if (L.avx2) gen_.label(L.vexit);            // AVX2 段与 SSE2 段在此汇合
     if (L.avx512) gen_.label(L.vexit512);       // AVX-512 段出口（同址）
     if (L.avx512f) gen_.label(L.vexitf);        // AVX-512F 浮点 map 段出口（同址）
-    if (L.f64w) gen_.label(L.vexitf64);         // 8-lane 浮点宽段出口（同址）
     // 出口：各 int reduction 水平求和写回槽（标量尾/cond/end 读最新）。
     // HSCR 先占且不与任何 IACC 冲突；逐个求和写回，相互独立。
     for (const Red& r : L.reds) {

@@ -83,18 +83,6 @@
     // 8-lane AVX-512F 纯浮点 map（无归约）：失败/无 AVX512 时跳 *c.vec。
     bool vect_avx512f_emit(const VAvx2Ctx& ctx, std::string* vexit);
 
-    // ── P11 · R3 · 8-lane 浮点（保序累加，PYADAMAS_VECT_F64WIDE=1，默认关）──
-    // 浮点归约的「逐位一致」只约束水平累加顺序：表达式（整数下标算术 /
-    // i64→f64 折算 / 除 / 乘）在 zmm 里逐 lane 并行算，归约点按 lane 顺序
-    // 0..7 逐个 addsd 进标量累加器 —— 与标量/2-lane 的舍入序列完全相同。
-    // 门控默认关：关时连标签都不生成，默认 asm 逐字节不变。
-    bool vect_f64w_enabled() const;
-    // 发射「运行时派发 pa_cpu_avx512 + 8-lane 循环」；形状不支持时**一个字节
-    // 都不发**并返回 false。*vexit 收回循环出口标签（调用方在既有 SSE2 出口区
-    // label 出来）；fallback 是 2-lane 回退入口（c.vec）。
-    bool vect_f64w_emit(const VAvx2Ctx& ctx, const std::string& fallback,
-                        std::string* vexit);
-
     // 仿射下标解析（递归；depth 仅防病态深链）。成功 = 可折进寻址的仿射式。
     AffIdx vect_affine_index(VReg v, const std::vector<int>& jalias,
                              const std::function<bool(VReg)>& inv_ok,
