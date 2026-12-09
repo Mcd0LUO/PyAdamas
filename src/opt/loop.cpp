@@ -822,6 +822,8 @@ bool version_bounds_loop(IRFunction& fn, int h, const std::vector<char>& body,
     fn.blocks.push_back(std::move(fb));
 
     for (auto& c : clones) fn.blocks.push_back(std::move(c));
+    // R12：原循环体现在只从守卫失败边进入 = 回退冷路径（见 Block::cold）。
+    for (int b : body_sorted) fn.blocks[static_cast<size_t>(b)].cold = true;
     return true;
 }
 

@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <ranges>
 #include <climits>
+#include <cstdlib>
 
 namespace pyadamas {
 
@@ -315,6 +316,18 @@ void AsmGen::assign_block_temp_regs() {
  *
  * 现状保留原版的两趟分配，跨块浮点 vreg 只在「无调用」函数里提升
  * （那里没有调用点 spill 开销，纯赚）。 */
+// PYADAMAS_RA_SLOTALIAS（默认开）：只读音寄存器别名（原 RA_OPT 的 P2）。
+// 只读参数槽整函数驻留在 callee-saved 时，``v = load.slot s`` 的值恒等于槽
+// 寄存器，直接别名掉这条 load（不占新寄存器、不改 n_saved_regs_）。R12 默认
+// 打开这一步（RA_OPT 的 P1 同块跨调用提升仍默认关）。=0 回退到只做跨块提升。
+static bool ra_slot_alias_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_RA_SLOTALIAS");
+        return !(v != nullptr && v[0] == '0' && v[1] == '\0');
+    }();
+    return on;
+}
+
 void AsmGen::assign_global_vreg_regs() {
         // **每个函数都要清空**：这些是 AsmGen 的成员，跨函数累积。
         //
@@ -362,13 +375,23 @@ void AsmGen::assign_global_vreg_regs() {
         // 使用点按所在块的循环深度加权：内层循环里读一次，实际执行次数
         // 是循环外读一次的几十倍，寄存器应该给它。
         std::vector<int> depth = block_loop_depth(*f_);
+        // R12：版本化回退块（Block::cold，见 opt/loop.cpp / opt/intloop_bce.cpp）
+        // 里的使用不给循环深度加权。守卫通过是版本化被选中的前提；回退路径
+        // 的克隆副本（原循环体里的 row+c 等）与热副本静态 weight 相同，会靠
+        // vreg 编号小抢走本就不多的 callee-saved 寄存器（nqueens 热循环每轮
+        // 多 2 次栈往返）。PYADAMAS_RA_COLDW=0 回退到纯深度加权。
+        static const bool coldw = [] {
+            const char* v = std::getenv("PYADAMAS_RA_COLDW");
+            return !(v != nullptr && v[0] == '0' && v[1] == '\0');
+        }();
         std::vector<int64_t> weight(nv, 0);
         {
             int bi = 0;
             for (const auto& b : f_->blocks) {
                 int d = depth[static_cast<size_t>(bi)];
                 int64_t w = 1;
-                for (int i = 0; i < d && i < 4; ++i) w *= 10;
+                if (!(coldw && b.cold))
+                    for (int i = 0; i < d && i < 4; ++i) w *= 10;
                 auto add = [&](VReg r) {
                     if (r != kNoReg && r < nv) weight[r] += w;
                 };
@@ -397,15 +420,19 @@ void AsmGen::assign_global_vreg_regs() {
             if (block_use_.is_rc_mark(static_cast<VReg>(v))) continue;
             cands.push_back(Cand{static_cast<int>(v), static_cast<int>(weight[v])});
         }
-        // RA_OPT（默认关）：P2 只读槽 load 别名 + P1 同块调用块候选。
-        // 关闭时整段跳过，候选池与基线逐位相同（asm 逐字节不变）。
-        // 门槛（opt_>=2 / 非生成器 / 非 has_handlers）由本函数入口统一把守。
+        // P2 只读槽 load 别名（RA_SLOTALIAS，R12 默认开）+ P1 同块调用块候选
+        // （RA_OPT，默认关）。两者都没开时整段跳过，候选池与基线逐位相同
+        // （asm 逐字节不变）。门槛（opt_>=2 / 非生成器 / 非 has_handlers）由
+        // 本函数入口统一把守。
         std::vector<Cand> ra_extra;
-        if (ra_opt_) {
+        const bool slot_alias = ra_opt_ || ra_slot_alias_on();
+        if (slot_alias) {
             const std::vector<char> aliased = ra_opt_readonly_alias();
-            for (const auto& [v, w] : ra_opt_call_block_cands(weight))
-                if (!aliased[static_cast<size_t>(v)])
-                    ra_extra.push_back(Cand{v, w});
+            if (ra_opt_) {
+                for (const auto& [v, w] : ra_opt_call_block_cands(weight))
+                    if (!aliased[static_cast<size_t>(v)])
+                        ra_extra.push_back(Cand{v, w});
+            }
             // 已别名的 vreg 已有位置（槽寄存器），从候选池剔除，
             // 不再另占一个寄存器。
             std::erase_if(cands, [&](const Cand& c) {
@@ -414,7 +441,7 @@ void AsmGen::assign_global_vreg_regs() {
         }
         // flag-on 时候选可能全被别名剔除：整型分配循环空转即可，后面的
         // 无调用块临时池 / 浮点提升路径照常走（与「原本有候选」一致）。
-        if (cands.empty() && !ra_opt_) return;
+        if (cands.empty() && !slot_alias) return;
         std::ranges::sort(cands, [](const Cand& a, const Cand& b) {
             return a.uses != b.uses ? a.uses > b.uses : a.v < b.v;
         });
