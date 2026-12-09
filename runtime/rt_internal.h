@@ -269,6 +269,10 @@ typedef struct {
     int64_t chash;
 } PyAdamasStr;
 
+/* SSO 短串的字节长度上界（字符内联在 PyAdamasStr::hash 的 8 字节里）。
+   rt_core.c 的 str_alloc_raw / rt_str.c 的 pa_str_concat 共用这一个定义。 */
+#define PYADAMAS_STR_INLINE_MAX 7
+
 /* 字符串迭代游标：cp 是上次取出的码点下标，off 是它之后的下一个字节偏移。
    顺序访问（i == cp+1）命中时只读一个码点，O(1)；否则退回从头扫。
    降级器为每个 for/推导式循环分配一对 int64 槽，循环入口重置成 -1/0。 */
