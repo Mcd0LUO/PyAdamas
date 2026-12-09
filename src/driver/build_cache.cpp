@@ -217,6 +217,7 @@ std::string toolchain_id() {
                               "PYADAMAS_APPEND_GUARD",
                               "PYADAMAS_APPEND_IMM",
                               "PYADAMAS_APPEND_FILL",
+                              "PYADAMAS_APPEND_FILL_HEAP",
                               "PYADAMAS_FWD_TEMP", "PYADAMAS_FWD_GLOBAL",
                               "PYADAMAS_FN_ALIGN", "PYADAMAS_VECT_IMMSTORE",
                               "PYADAMAS_INT_TESTFUSE",

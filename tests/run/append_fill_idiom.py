@@ -4,7 +4,7 @@
 # 零迭代（循环体不得被求值）、i += 1 / i = 1 + i / 自增在前的写法、
 # AVX2 尾巴边界长度、别名可见性、循环结束后 i == n；以及各种不匹配形状
 # 走通用循环的回归（值依赖 i、步长 2、<=、while-else、堆元素、循环体多条
-# 语句、循环内改长度）。
+# 语句、循环内改长度；每轮新建对象的堆值不匹配见 append_fill_heap.py）。
 
 
 def build_const(n: int) -> list:
@@ -146,7 +146,7 @@ while i < 3:
 else:
     print('else ran', len(we))
 
-# 堆元素列表（str）不匹配：逐元素 append。
+# 堆元素（str 常量）：R12 起走批量填充快路径，输出必须与逐元素一致。
 ss: list[str] = []
 i = 0
 while i < 4:

@@ -37,6 +37,7 @@ PYADAMAS_AUDIT_DICT_WRITES | env | diagnostic | off | 0 | n-a | docs/arch/16-par
 PYADAMAS_APPEND_GUARD | env | experimental | on | 1 | key | - | append 内联快路径守卫最小化（R9）：静态非堆值（heap 0/4）省掉写屏障+位图检查、堆值（heap 1）省掉位图检查，只留 kind 比较；默认开，=0 回退旧守卫序列
 PYADAMAS_APPEND_IMM | env | experimental | on | 1 | key | docs/experiment-switches.md | append 值为编译期整型常量（imm32）时快路径直接 movq $imm, m64 写元素，省常量→%rsi 中转（每轮 1 条；R10 sieve 实测 −4.3% Ir）；默认开，=0 逐字节回退
 PYADAMAS_APPEND_FILL | env | experimental | on | 1 | key | docs/experiment-switches.md | append 填充惯用法（R11）：while i < N: xs.append(v); i = i + 1（v 为常量/循环不变量、xs 静态非堆标量或全 float）批量改为一次 pa_list_fill（容量一次到位 + AVX2 批量写 + len 一次更新）；默认开，=0 时降级器不识别、生成码与基线逐字节一致
+PYADAMAS_APPEND_FILL_HEAP | env | experimental | on | 1 | key | docs/experiment-switches.md | R12 append 填充堆元素泛化：判据从「静态非堆标量/全 float」放宽到「静态确定是堆对象且填充值不分配对象（常量/名字）」→ list[str]/对象列表也走一次 pa_list_fill（批量扩容 + 引用一次加 n + 元素批量写 + len 最后发布，GC 插入屏障一次）；默认开，=0 时判据退回 R11 范围、生成码与 R11 逐字节一致
 PYADAMAS_AVX2 | env | stable | on | 1 | key | docs/vectorization-generalization.md | 通用向量化的 4-lane AVX2 发射路径；=0 关闭（运行期仍按 CPU 派发）
 PYADAMAS_AVX2_CMP | env | experimental | on | 1 | key | - | AVX2 4-lane 的整数 Eq/Ne 比较序列（R9：vpcmpeqq 逐 64 位 lane，predicate 归约 4-lane 化）；默认开，=0 恢复基线（含 Cmp 的循环留给 SSE2 2-lane）
 PYADAMAS_AVX2_SCATTER | env | experimental | on | 1 | key | docs/experiment-switches.md | 不变量步长（q += p）的 4-lane 跨步散射写（R12）：体块恰一条跨步下标写且写值是 imm32 常量时，lane 0..3 的地址 q/q+p/q+2p/q+3p 各发一条 movq $imm, m64，每轮推进 4p（每 4 元素 7 条，替代 2-lane 的每 2 元素 6 条）；无 VEX 指令，不做 CPU 派发；默认开，=0 时 planner 把步长循环留给 SSE2、产物逐字节回退
