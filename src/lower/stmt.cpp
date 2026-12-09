@@ -281,7 +281,7 @@ void Lowerer::stmt(Stmt& s) {
         case StmtKind::Match: lower_match(static_cast<Match&>(s)); break;
         case StmtKind::Raise: lower_raise(static_cast<Raise&>(s)); break;
         case StmtKind::With: lower_with(static_cast<With&>(s)); break;
-        case StmtKind::ClassDef: lower_classdef(static_cast<ClassDef&>(s)); break;
+        case StmtKind::ClassDef: class_lower_.lower_classdef(static_cast<ClassDef&>(s)); break;
         case StmtKind::StructDef: break;  // 纯编译期声明，不生成代码
         case StmtKind::Import: lower_import(static_cast<Import&>(s)); break;
         case StmtKind::CImport:

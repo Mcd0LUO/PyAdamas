@@ -418,7 +418,7 @@ std::vector<VReg> Lowerer::bind_args(Call& c, const FuncInfoPtr& info, FunctionD
 // 的外部全局）与 enum_members（导入类是接口里的编译期表）。
 VReg Lowerer::lower_construct(Call& c, const ClassInfoPtr& cls) {
     auto cid_it = class_state_.class_ids_.find(cls.get());
-    if (cls->is_enum) return lower_enum_by_value(c, cls.get());
+    if (cls->is_enum) return class_lower_.lower_enum_by_value(c, cls.get());
 
     if (cid_it == class_state_.class_ids_.end()) {
         err(c.line, c.col,
@@ -488,7 +488,7 @@ VReg Lowerer::lower_construct(Call& c, const ClassInfoPtr& cls) {
             const ClassAttrInfo* ca = cls->class_attr(f.name);
             if (!ca) continue;
             int off = static_cast<int>(8 * (1 + cls->field_index(f.name)));
-            VReg v = class_attr_load(cls.get(), ca);
+            VReg v = class_lower_.class_attr_load(cls.get(), ca);
             v = coerce(v, vreg_ty(v), f.ty);
             store_field(f.ty, obj, off, v);
         }

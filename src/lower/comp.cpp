@@ -309,7 +309,7 @@ VReg Lowerer::lower_comp(Expr& e) {
         if (sty && sty->kind == TyKind::ClassObj && !sty->sub.empty() && sty->sub[0] &&
             sty->sub[0]->cls && sty->sub[0]->cls->is_enum) {
             const ClassInfo* ec = sty->sub[0]->cls;
-            seq = enum_member_list(ec);
+            seq = class_lower_.enum_member_list(ec);
             sty = mk_list(mk_class(const_cast<ClassInfo*>(ec)));
         }
         // 0.952：用户类可迭代对象（__iter__ 返回生成器）先物化成 list。

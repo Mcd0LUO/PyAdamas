@@ -34,12 +34,12 @@ VReg Lowerer::lower_method_value(Attribute& at) {
         return const_none();
     }
 
-    bool class_recv = is_class_receiver(at);
+    bool class_recv = class_lower_.is_class_receiver(at);
     const ClassInfo* cls = nullptr;
     VReg recv = kNoReg;
     TypePtr recv_ty = nullptr;
     if (class_recv) {
-        cls = class_receiver_cls(at, strip_optional(tc_.type_of(at.value.get())));
+        cls = class_lower_.class_receiver_cls(at, strip_optional(tc_.type_of(at.value.get())));
         if (!cls) {
             err(at.line, at.col,
                 pa_format("method value '{}.{}' is not available here", at.attr, at.attr));
@@ -151,7 +151,7 @@ VReg Lowerer::lower_method_value(Attribute& at) {
 
     VReg r = kNoReg;
     if (decorated) {
-        VReg fv = class_attr_load_dyn(self, cls, ca);
+        VReg fv = class_lower_.class_attr_load_dyn(self, cls, ca);
         Inst in;
         in.op = IrOp::Call;
         in.a = fv;

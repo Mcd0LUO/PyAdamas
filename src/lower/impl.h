@@ -18,6 +18,7 @@
 #include "lower/func_ctx.h"
 #include "lower/ops_map.h"
 #include "lower/lower_state.h"
+#include "lower/class_lower.h"
 #include "ir/module.h"
 #include "typecheck/tc_query.h"
 
@@ -39,7 +40,8 @@ void walk_stmt_tree(std::vector<StmtPtr>& body, const std::function<void(Stmt&)>
 class Lowerer {
 public:
     Lowerer(IRModule& m, TcQuery tc, std::string file, LowerOptions options = {})
-        : mod_(m), tc_(std::move(tc)), file_(std::move(file)), opts_(std::move(options)) {}
+        : mod_(m), tc_(std::move(tc)), file_(std::move(file)), opts_(std::move(options)),
+          class_lower_(*this) {}
 
     void run(Module& ast);
 
@@ -68,6 +70,12 @@ private:
     GenState gen_state_;       // 生成器/协程挂起上下文
     ExcState exc_state_;       // 零开销异常保护区栈
     RcState rc_state_;         // RC 早返回补丁
+
+    // 类/枚举域协作对象（P2-B3 Phase 2）：无自有状态，只持本对象的引用；
+    // 声明见 lower/class_lower.h，实现在 lower/class_lower.cpp（mi thunk 在
+    // lower/mi_thunk.cpp）。生成码不变（纯编译期计算）。
+    friend class ClassLowerer;
+    ClassLowerer class_lower_;
 
     std::vector<std::unique_ptr<FuncCtx>> frames_;
     FuncCtx* st_ = nullptr;
@@ -320,16 +328,14 @@ void emit_rethrow_from_slots(int ts, int msgs);
     bool builtin_value(const std::string& module, const std::string& member, VReg& out,
                        TypePtr& ty);
     static std::optional<RtFn> native_fn(const std::string& module, const std::string& member);
-    int compile_ctor_wrapper(ClassDef& clsdef, const ClassInfoPtr& ci, int cid);
-    // 多继承 adjustor thunk（0.509）：self += delta 后直调真实实现，拿自己的
-    // fidx 填进子类 vtable 对应槽（定义在 lower/mi_thunk.cpp）。
-    int build_mi_thunk(int target_fidx, int delta_bytes);
-    void install_mi_thunks(const ClassInfoPtr& ci, int cid);
+    // 类构造包装 / 多继承 adjustor thunk：ClassLowerer（lower/class_lower.h）。
 
     // ── 类 ──────────────────────────────────────────────────────
+    // 类属性读写、类定义降级、enum 成员表、ctor 包装、mi thunk 都在
+    // ClassLowerer（lower/class_lower.h + lower/class_lower.cpp）；这里只留
+    // 预扫描与函数体编译（与类体共享同一批函数/闭包表）。
 
     void collect_classes(std::vector<StmtPtr>& body);
-    void lower_classdef(ClassDef& c);
 
     // 把一个函数体编译成 IRFunction，返回它的下标。普通函数和方法共用。
     int compile_function_body(FunctionDef& f, FuncInfoPtr info, const std::string& label,
@@ -400,8 +406,6 @@ void emit_rethrow_from_slots(int ts, int msgs);
     VReg lower_cpy_call(const std::string& proxy_name, const std::string& attr, Call& c);
 
     VReg lower_construct(Call& c, const ClassInfoPtr& cls);
-    // A8-4：enum 按值反查成员（本模块 + 导入类共用）。
-    VReg lower_enum_by_value(Call& c, const ClassInfo* cls);
 
     // 按签名重排实参：位置、关键字、默认值、数值转换。
     std::vector<VReg> bind_args(Call& c, const FuncInfoPtr& info, FunctionDef* defn);
@@ -448,25 +452,8 @@ void emit_rethrow_from_slots(int ts, int msgs);
     // 0.904 B1：Any/unknown 值写入有标注目标时的运行期健全性检查（失败抛 TypeError）。
     void emit_dyn_assign_check(VReg v, TypePtr want);
 
-    // 类属性：每个 (声明类, 名字) 在模块里占一个隐藏全局，子类共用同一份。
-    struct ClassAttrStorage {
-        int slot = -1;    // 存储槽
-        int flag = -1;    // 子类「已拥有自己一份」的标志；-1 表示无需判断
-        int parent = -1;  // 标志为 0 时读哪里
-    };
-    int class_attr_global(const ClassInfo* owner, const std::string& name, TypePtr ty);
-    // A8-3：类属性声明者那份的存储槽（导入类是定义模块的外部全局）。
-    int class_attr_decl_slot(const ClassAttrInfo* ca);
-    ClassAttrStorage class_attr_storage(const ClassInfo* recv, const ClassAttrInfo* ca);
-    int class_attr_slot(const ClassInfo* recv, const ClassAttrInfo* ca);
-    VReg class_attr_load(const ClassInfo* recv, const ClassAttrInfo* ca);
-    // enum 成员表物化成 list（list(Color) / for c in Color）。
-    VReg enum_member_list(const ClassInfo* cls);
-    VReg class_attr_load_dyn(VReg obj, const ClassInfo* stat, const ClassAttrInfo* ca);
-    void class_attr_store(const ClassInfo* recv, const ClassAttrInfo* ca, VReg v, TypePtr vty);
-    // 接收者是类本身（`C.x` / @classmethod 的 `cls.x`）而不是实例
-    bool is_class_receiver(const Attribute& a);
-    const ClassInfo* class_receiver_cls(const Attribute& a, TypePtr ot);
+    // 类属性读写 / 类接收者判定：ClassLowerer（lower/class_lower.h），
+    // 调用点写 class_lower_.x(...)。
 
     // ── 表达式 ──────────────────────────────────────────────────
 

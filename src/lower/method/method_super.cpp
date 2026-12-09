@@ -58,7 +58,7 @@ VReg Lowerer::lower_super_call(Attribute& at, Call& c) {
                             declaring ? declaring->name : owner->name, at.attr));
             return const_none();
         }
-        VReg fv = class_attr_load(declaring, ca);
+        VReg fv = class_lower_.class_attr_load(declaring, ca);
         std::vector<VReg> args = bind_args(c, m->call_sig, nullptr);
         const IRParam& selfp = st_->fn->params.front();
         args.insert(args.begin(), load_slot(selfp.slot, selfp.ty));
