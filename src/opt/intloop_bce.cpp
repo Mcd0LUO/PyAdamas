@@ -218,11 +218,12 @@ constexpr int64_t kIlMaxCoeff = int64_t{1} << 40;
 bool version_bounds_affine_loop(IRFunction& fn, int h, const std::vector<char>& body,
                                 const std::vector<std::vector<char>>& dom,
                                 const std::vector<char>& is_header,
-                                const std::vector<char>* shape_inert) {
+                                const std::vector<char>* shape_inert, bool allow_ext) {
     const int nb = static_cast<int>(fn.blocks.size());
     const auto in_loop = [&](int b) { return body[static_cast<size_t>(b)] != 0; };
     // PYADAMAS_BCE=1 才放宽 R2b 的三条限制；默认关闭时下面所有 ext 分支都不进。
-    const bool ext = bce_ext_on();
+    // allow_ext=false 强制走旧分析（R2b 扩展失败时的回退，见调用点）。
+    const bool ext = allow_ext && bce_ext_on();
 
     // 只版本化含「形状不变直接调用」的循环：纯算术循环（matmul 等）版本化会
     // 因克隆拉长活跃区间而丢寄存器（历史实测 +400%）；含调用的循环本来就有
@@ -729,6 +730,15 @@ bool version_bounds_affine_loop(IRFunction& fn, int h, const std::vector<char>& 
         for (const auto& kv : slot_hk_mask) {
             if (kv.second == 3) return false;
         }
+        // 扩展只服务「非 ±1 系数」形态（nbody 的 i*7）：纯 ±1 仿射交给旧
+        // 分析，避免扩展克隆抢走默认向量化（matmul 内层 ±1 点积，实测
+        // clone 后 xmm 行 50→3、Ir +451%）。旧路径本身对纯算术循环不版本化。
+        {
+            bool needs_ext = false;
+            for (const auto& c2 : cands2)
+                if (c2.coeff > 1) { needs_ext = true; break; }
+            if (!needs_ext) return false;
+        }
         // 负常量偏移（a[c*i-2]）的负下标回绕语义交给检查路径：扩展路径只证
         // 「全部下标 >= 0」，负偏移一律不进克隆。
         for (const auto& c2 : cands2)
@@ -748,7 +758,7 @@ bool version_bounds_affine_loop(IRFunction& fn, int h, const std::vector<char>& 
                 const __int128 p = static_cast<__int128>(c2.coeff) * (bval - 1);
                 if (p < INT64_MIN || p > INT64_MAX) return false;
             }
-        } else if (ncand < 2) {
+        } else if (ncand < 3) {
             return false;
         }
     } else {
@@ -1299,8 +1309,14 @@ bool version_bounds_affine_function(IRFunction& fn, const std::vector<char>* sha
         for (int h = 0; h < nb; ++h) {
             if (bodies[static_cast<size_t>(h)].empty() || done.contains(h)) continue;
             done.insert(h);
-            if (version_bounds_affine_loop(fn, h, bodies[static_cast<size_t>(h)], dom,
-                                           is_header, shape_inert)) {
+            // R2b 扩展失败时不放弃：回退旧 ±1 分析（旧路径的状态机与守卫发射
+            // 不变），保证「扩展开启」不会因为更严格的扩展门槛而丢掉旧收益。
+            bool ok = version_bounds_affine_loop(fn, h, bodies[static_cast<size_t>(h)], dom,
+                                                 is_header, shape_inert, true);
+            if (!ok)
+                ok = version_bounds_affine_loop(fn, h, bodies[static_cast<size_t>(h)], dom,
+                                                is_header, shape_inert, false);
+            if (ok) {
                 changed = true;
                 any = true;
                 break;  // 块表变了，重建 CFG 再来
