@@ -326,11 +326,22 @@ TypePtr TypeChecker::expr(Expr& e) {
                 for (size_t vi = 0; vi < b.values.size(); ++vi) {
                     auto& v = b.values[vi];
                     auto t = expr(*v);
-                    has_big |= t->kind == TyKind::Big;
-                    has_other |= t->kind != TyKind::Big;
-                    has_float |= t->kind == TyKind::Float;
-                    has_int |= t->kind == TyKind::Int || t->kind == TyKind::Bool;
-                    acc = acc ? join(acc, t) : t;
+                    // PYADAMAS_NARROW_FLOW：`a or b` 只在 a 为**假**时求 b，
+                    // None 是假值 ⇒ 非末位操作数的 None 永远不会成为结果。
+                    // 不去掉的话 `v = d.get(k) or []` 的类型还是 list|None，
+                    // 下一句 len(v) 就报 "list|None has no len()"。
+                    TypePtr eff = t;
+                    if (narrow_flow_on() && b.op == Tok::KW_OR && vi + 1 < b.values.size()) {
+                        eff = strip_none(t);
+                        if (eff && eff->kind == TyKind::None) eff = nullptr;  // 字面量 None
+                    }
+                    if (eff) {
+                        has_big |= eff->kind == TyKind::Big;
+                        has_other |= eff->kind != TyKind::Big;
+                        has_float |= eff->kind == TyKind::Float;
+                        has_int |= eff->kind == TyKind::Int || eff->kind == TyKind::Bool;
+                        acc = acc ? join(acc, eff) : eff;
+                    }
                     if (vi + 1 < b.values.size()) {
                         auto n = narrow_on(*v, b.op == Tok::KW_AND);
                         if (n.sym) active.push_back(n);

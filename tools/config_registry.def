@@ -104,6 +104,7 @@ PYADAMAS_NANBOX | env | experimental | off | 1 | key | docs/nan-boxing-design.md
 PYADAMAS_NANBOX_IMM | env | experimental | off | 1 | key | docs/nan-boxing-design.md | nanbox 立即数编码实验
 PYADAMAS_NANBOX_INT_TAG | env | experimental | off | 1 | key | docs/nan-boxing-design.md | nanbox int-tag 表示实验
 PYADAMAS_NANBOX_TAGS | env | experimental | off | 1 | key | docs/nan-boxing-design.md | nanbox 模式下保留 P3 tag ABI 的逃生口
+PYADAMAS_NARROW_FLOW | env | experimental | on | 1 | key | docs/type-narrowing.md | R12 赋值感知的 None 窄化（自举 P0）：`if v is None:` 真值分支把 Optional 槽窄化成 None，分支内 `v = ...` 换类型，分支合并后是确定类型；`a or b` 对非末位操作数去掉 None（None 是假值）。默认开，=0 逐字节回退旧窄化（13 条 tools/*.py 的 may-be-None 复现）
 PYADAMAS_NET_FASTIO | runtime-env | stable | on | 0 | n-a | docs/net-lib-design.md | runtime/rt_net.c 读取：net IO 快速路径（MSG_DONTWAIT 先试 + EAGAIN 才挂起 + 调度器 poll 集零预检 + recv 直接收进目标串）；默认开，=0 逐位回退旧路径
 PYADAMAS_NO_BOUNDS | env | diagnostic | off | 1 | key | docs/bounds-elimination-attempt.md | 全部索引访问去边界检查（只用于测优化上界，绝不能用于正常编译）
 PYADAMAS_NO_DIRECT_LD | env | diagnostic | off | 0 | n-a | - | 禁用 direct-ld，强制回退 cc 链接（A/B 诊断）

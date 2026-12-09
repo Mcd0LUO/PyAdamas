@@ -24,6 +24,8 @@ FILES=(
     tests/run/empty_container_truth.py
     # 窄化三类假阳性（walrus / isinstance）：-O0 下也要成立
     tests/run/narrow_walrus_isinstance.py
+    # R12：赋值感知 None 窄化（is None 分支赋值 / or 去 None），-O0..-O3 输出一致
+    tests/run/narrow_none_reassign.py
     # 0.846/0.847：-O3 默认打开 borrow_opt / str_iadd，语义必须与低档一致
     tests/run/str_iadd_accum.py
 )
