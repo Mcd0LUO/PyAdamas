@@ -119,6 +119,11 @@ test_extra_env() {
     if sed -n '1,8p' "$1" | grep -q '^# pyadamas: loop-opt'; then
         extra="$extra PYADAMAS_LOOP_OPT=1"
     fi
+    # R2b 边界消除扩展（默认关）：任意系数仿射下标 / float kind4 守卫合并的
+    # 语义用例必须带门控编译，否则跑的是旧路径，克隆循环一次都覆盖不到。
+    if sed -n '1,8p' "$1" | grep -q '^# pyadamas: bce'; then
+        extra="$extra PYADAMAS_BCE=1"
+    fi
     # 特化 SIMD（0.384 起默认关，只作对照）：守向量化路径的用例必须显式开，
     # 否则测的是标量 fallback，路径里的错代码一次都跑不到。
     if sed -n '1,8p' "$1" | grep -q '^# pyadamas: simd'; then
@@ -200,6 +205,10 @@ run_test() {
     # 整数循环优化（loop-opt，默认关）：仿射 BCE 的回归用例必须带门控编译。
     if sed -n '1,8p' "$f" | grep -q '^# pyadamas: loop-opt'; then
         extra="$extra PYADAMAS_LOOP_OPT=1"
+    fi
+    # R2b 边界消除扩展（默认关）：语义用例带门控编译。
+    if sed -n '1,8p' "$f" | grep -q '^# pyadamas: bce'; then
+        extra="$extra PYADAMAS_BCE=1"
     fi
     # 虚调用去虚拟化（默认关，vdevirt.py 等语义钉子必须开）。
     if sed -n '1,8p' "$f" | grep -q '^# pyadamas: vdevirt'; then
