@@ -699,7 +699,8 @@ bool build_parallel_merge(Program& p) {
             dict_demand::install(&u.lower_dict_demands);
             tasks[i].lower_ok = build_unit_lower(p, u, false, tasks[i].tm);
             if (!tasks[i].lower_ok) round1_errors = true;
-            u.ir.reset();
+            // IR 留给后面的并行 codegen 阶段（无需求快路径直接用它）；需要
+            // 第二轮时由 reset_round() 统一释放（它在重解析前清 u.ir）。
         }
         dict_demand::install(nullptr);
     }
@@ -796,9 +797,17 @@ bool build_parallel_merge(Program& p) {
         ModuleUnit& u = *t.unit;
         pyadamas::diag_capture_begin(&t.emit_diag);
         try {
-            build_unit_codegen(p, u, t.tm);
-            u.ir.reset();
-            t.emit_ok = build_unit_finish(p, u, false, nullptr, t.tm, true);
+            if (!u.ir) {
+                // 生命周期断言：到这里所有模块都应已 lower 完（无需求快路径
+                // 复用第一轮 IR，两轮路径用第二轮 IR）。缺失 = 上面的流水线
+                // 状态错误，报内部错误而不是解空 optional（UB/段错误）。
+                report_internal_error(u.path, "mode3: module IR missing before codegen");
+                t.emit_ok = false;
+            } else {
+                build_unit_codegen(p, u, t.tm);
+                u.ir.reset();
+                t.emit_ok = build_unit_finish(p, u, false, nullptr, t.tm, true);
+            }
         } catch (const std::exception& e) {
             report_internal_error(u.path, e.what());
             t.emit_ok = false;
