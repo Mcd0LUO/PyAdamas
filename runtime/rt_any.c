@@ -167,12 +167,20 @@ static void any_decode(int64_t v, AnyVal* o) {
    RC 索引识别堆指针。 */
 static void any_fcache_roots_ensure(void);  /* 定义在下面的缓存段 */
 /* 0.864：统一调用约定的 float 形参入口（unknown 域装箱路径）。
-   w 是调用点按 unknown 域装箱出来的 CPYFLOAT 指针（由 TLS 标志 pa_dyn_argbox 保证），
-   这里只做解盒，不做任何堆探针（double 位模式当指针探会越界）。 */
+   w 是调用点按 unknown 域装箱出来的 CPYFLOAT 指针（由 TLS 标志 pa_dyn_argbox 保证）。
+
+   P5 收尾：调用点只在实参**静态类型是 float** 时装箱；调用点的形参声明是
+   float、实参静态类型是 int 时原样传整数字（int→float 的隐式转换由被调侧
+   负责，与 .Ldynw 包装器用 pa_any_to_f64 同口径）。原实现无条件把 w 当指针
+   读 RC 头，整数实参在这里会段错误（动态方法调用/绑定的兜底闭包路径都能
+   走到）。这里先做安全分类：小整数直接转；大整数/负数机器字经堆探针判非堆
+   后按 int64 转；只有确认是堆对象才读头部。 */
 double pa_dyn_unbox_f64(int64_t w) {
     if (__builtin_expect(pa_any_stats_on, 0)) pa_any_census(w);
     double d = 0.0;
     if (!w) return d;
+    if ((uint64_t)w < 65536) return (double)(int64_t)w;
+    if (!pa_unknown_is_heap(w)) return (double)(int64_t)w;
     PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)w - 1;
     if (h->kind != PYADAMAS_RC_CPYFLOAT) return d;
     memcpy(&d, (void*)(uintptr_t)w, sizeof d);

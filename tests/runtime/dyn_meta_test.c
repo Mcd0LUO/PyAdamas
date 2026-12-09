@@ -47,6 +47,47 @@ void pa_gc_write_barrier(int64_t v) {
     (void)v;
 }
 
+// P5 收尾：rt_dyn.c 的完整解析/兜底路径引用 unknown 堆探针（static inline
+// pa_unknown_is_heap 展开后用到这些符号）与兜底闭包构造。测试只走纯函数
+// 路径（名字 → 槽），这里全部 stub。
+int pa_any_stats_on;
+int pa_nanbox_int_tag;
+int64_t pa_stat_unknown_is_heap;
+int pa_unknown_is_heap_slow(int64_t v) {
+    (void)v;
+    return 0;
+}
+
+void pa_rc_temp_unknown(int64_t v) {
+    (void)v;
+}
+
+void pa_rc_temp(void* p) {
+    (void)p;
+}
+
+void pa_rc_temp_take(void* p) {
+    (void)p;
+}
+
+PyAdamasList* pa_list_new(int64_t cap, int64_t elem_kind) {
+    (void)cap;
+    (void)elem_kind;
+    return NULL;
+}
+
+void pa_list_append(PyAdamasList* l, int64_t v, int64_t heap) {
+    (void)l;
+    (void)v;
+    (void)heap;
+}
+
+void* pa_closure_new(int64_t code, int64_t n_caps) {
+    (void)code;
+    (void)n_caps;
+    return NULL;
+}
+
 int main(void) {
     // 基类：get -> slot 0。
     static int64_t base_names[] = {1, (int64_t)(uintptr_t)"get", 0, 0, 0, 0, 0};

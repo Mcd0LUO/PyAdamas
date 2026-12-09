@@ -1732,7 +1732,10 @@ int64_t pa_dyn_slot_cached(int64_t* cache, int64_t* vt, const char* name);
 void* pa_dyn_fn_cached(int64_t* cache, int64_t* vt, const char* name);
 /* 0.875：动态方法调用点解析。返回闭包的 code 指针（env=0），带单态缓存；
    签名不安全（float/varargs/kwonly/kwargs）或 argc != max_args 时抛 TypeError。 */
-int64_t pa_dyn_resolve_site(int64_t site, void* obj, PyAdamasStr* name, int64_t argc);
+/* P5 收尾：adapter = 降级层按站点实参数生成的「丢 self」转发函数代码地址；
+ * 名字表失配且属性回调取到绑定可调用值时用它包一层。 */
+int64_t pa_dyn_resolve_site(int64_t site, void* obj, PyAdamasStr* name, int64_t argc,
+                            int64_t adapter);
 /* 0.877：动态属性读（普通字段，沿 MRO 链）；找不到抛 AttributeError。 */
 int64_t pa_dyn_get_attr(void* obj, PyAdamasStr* name);
 /* P5 dynattr：接收者静态类已知的「实例 dict 优先 → __getattr__」派发。

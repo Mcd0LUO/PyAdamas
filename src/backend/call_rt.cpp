@@ -856,6 +856,8 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
             gen_rt_i3(in);
             break;
         case RtFn::DynGetAttr:  // (obj, name) -> unknown
+        case RtFn::DynGetAttrNeed:  // (obj, name) -> unknown（完整解析，缺属性抛）
+        case RtFn::DynHasAttr:      // (obj, name) -> bool（完整解析）
         case RtFn::NetListen:
         case RtFn::NetSend:
         case RtFn::NetSendAll:
@@ -876,8 +878,10 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
             break;
         case RtFn::NetSendTo:
         case RtFn::NetSetSockoptInt:
-        case RtFn::DynResolveSite:  // (site, obj, name, argc) -> closure code
             gen_rt_i4(in);
+            break;
+        case RtFn::DynResolveSite:  // (site, obj, name, argc, adapter) -> closure code
+            gen_rt_i5(in);
             break;
         case RtFn::NetRecvFrom:
             gen_rt_i2(in);
@@ -885,6 +889,7 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
         case RtFn::DynSetAttr:  // (obj, name, value) -> void
         case RtFn::DynAttrGet:   // P5：(obj, name, __getattr__ 槽) -> unknown
         case RtFn::DynAttrGetF:  // P5：同上，返回 double 位模式（静态 float 域）
+        case RtFn::DynGetAttrOr: // P5 收尾：(obj, name, dflt) -> unknown（完整解析）
         case RtFn::NetGetSockoptInt:
             gen_rt_i3(in);
             break;

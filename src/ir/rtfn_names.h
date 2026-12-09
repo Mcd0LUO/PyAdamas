@@ -780,6 +780,9 @@ inline const char* rt_name(RtFn f) {
         case RtFn::IterZipLongestFill: return "pa_itertools_zip_longest_fill";
         case RtFn::DynAttrGet: return "pa_dyn_attr_get";
         case RtFn::DynAttrGetF: return "pa_dyn_attr_get_f";
+        case RtFn::DynGetAttrOr: return "pa_dyn_get_attr_or";
+        case RtFn::DynGetAttrNeed: return "pa_dyn_get_attr_need";
+        case RtFn::DynHasAttr: return "pa_dyn_has_attr";
     }
     return "?";
 }
