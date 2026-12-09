@@ -119,6 +119,11 @@ test_extra_env() {
     if sed -n '1,8p' "$1" | grep -q '^# pyadamas: loop-opt'; then
         extra="$extra PYADAMAS_LOOP_OPT=1"
     fi
+    # R2b 边界消除扩展（默认关）：任意系数仿射下标 / float kind4 守卫合并的
+    # 语义用例必须带门控编译，否则跑的是旧路径，克隆循环一次都覆盖不到。
+    if sed -n '1,8p' "$1" | grep -q '^# pyadamas: bce'; then
+        extra="$extra PYADAMAS_BCE=1"
+    fi
     # 特化 SIMD（0.384 起默认关，只作对照）：守向量化路径的用例必须显式开，
     # 否则测的是标量 fallback，路径里的错代码一次都跑不到。
     if sed -n '1,8p' "$1" | grep -q '^# pyadamas: simd'; then
@@ -138,6 +143,11 @@ test_extra_env() {
     # 否则测的是老路径，pass 里改坏 IR 一次都跑不到。
     if sed -n '1,8p' "$1" | grep -q '^# pyadamas: vdevirt'; then
         extra="$extra PYADAMAS_DEVIRT_VCALL=1"
+    fi
+    # 多实现 VCall 的 2 路守卫直调（默认关，P8）：语义钉子必须带门控编译，
+    # 否则跑的是原 vcall，守卫命中/回退两条路径一次都覆盖不到。
+    if sed -n '1,8p' "$1" | grep -q '^# pyadamas: devirt-guard'; then
+        extra="$extra PYADAMAS_DEVIRT_GUARD=1"
     fi
     # 容器访问全内联（R2，默认关）：call.rt pa_list_get/set 内联路径的语义
     # 用例必须带门控编译，否则跑的是运行时调用，内联序列一次都覆盖不到。
@@ -201,9 +211,17 @@ run_test() {
     if sed -n '1,8p' "$f" | grep -q '^# pyadamas: loop-opt'; then
         extra="$extra PYADAMAS_LOOP_OPT=1"
     fi
+    # R2b 边界消除扩展（默认关）：语义用例带门控编译。
+    if sed -n '1,8p' "$f" | grep -q '^# pyadamas: bce'; then
+        extra="$extra PYADAMAS_BCE=1"
+    fi
     # 虚调用去虚拟化（默认关，vdevirt.py 等语义钉子必须开）。
     if sed -n '1,8p' "$f" | grep -q '^# pyadamas: vdevirt'; then
         extra="$extra PYADAMAS_DEVIRT_VCALL=1"
+    fi
+    # 多实现 VCall 的 2 路守卫直调（默认关，P8）。
+    if sed -n '1,8p' "$f" | grep -q '^# pyadamas: devirt-guard'; then
+        extra="$extra PYADAMAS_DEVIRT_GUARD=1"
     fi
     # 容器访问全内联（R2，默认关，inline_list_smoke.py 必须开）。
     if sed -n '1,8p' "$f" | grep -q '^# pyadamas: inline-list'; then

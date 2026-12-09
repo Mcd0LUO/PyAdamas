@@ -214,7 +214,13 @@ void AsmGen::gen_inst(const Inst& in) {
             case IrOp::PtrLoad: gen_ptr_load(in); break;
             case IrOp::PtrStore: gen_ptr_store(in); break;
             case IrOp::VCall:
-                if (!gen_guarded_vcall(in)) gen_vcall(in);
+                // 2 路守卫直调（P8，PYADAMAS_DEVIRT_GUARD，IR 级标注）：优先用
+                // inline 路径（叶子内联/INLINE_OPT P2 守卫直调更彻底），没命中
+                // 再看 IR 级静态候选，最后回退原 vcall。标注为空时
+                // gen_guarded_vcall_ir 一次分支即返回，默认路径不变。
+                if (gen_guarded_vcall(in)) break;
+                if (gen_guarded_vcall_ir(in)) break;
+                gen_vcall(in);
                 break;
             case IrOp::VCallStatic: gen_vcall_static(in); break;
             case IrOp::SuperVCall: gen_super_vcall(in); break;

@@ -76,6 +76,25 @@ void optimize_ir(IRModule& m, int opt_level, int loop_opt, bool inline_opt) {
                 opt_stats_observe("devirt_vcall", opt_fp(*m.funcs[i]) != before[i]);
     }
 
+    // 2 路守卫直调（opt/devirt.cpp 的 devirt_guard_module，PYADAMAS_DEVIRT_GUARD
+    // 门控，默认关）：多实现 VCall 的调用点静态候选 ≤2 时标注 Inst::guard_fn*，
+    // 后端发射「比较实现指针 → 命中直调 / 未命中回退原 vcall」。必须与
+    // devirt_vcall 同点（内联之前：内联只认 call.direct，看不见 VCall）。
+    // 开这个门控时 A/B 规则一并执行（单实现仍然直调）；两个开关都开时
+    // devirt_vcall 先跑，本 pass 只补 A/B 的剩余点（枚举/标注是幂等的）。
+    if (devirt_guard_on()) {
+        const bool stats = opt_stats_on();
+        std::vector<uint64_t> before;
+        if (stats) {
+            before.reserve(m.funcs.size());
+            for (auto& fptr : m.funcs) before.push_back(opt_fp(*fptr));
+        }
+        devirt_guard_module(m);
+        if (stats)
+            for (size_t i = 0; i < m.funcs.size(); ++i)
+                opt_stats_observe("devirt_guard", opt_fp(*m.funcs[i]) != before[i]);
+    }
+
     // 常量折叠 + 常量分支化简 + DCE。内联会引入新的常量操作数，
     // 所以在内联前后各跑一遍。
     auto fold_all = [&]() {
