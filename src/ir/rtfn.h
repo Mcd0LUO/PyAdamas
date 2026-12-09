@@ -747,7 +747,7 @@ enum class RtFn : uint16_t {
     NetGetsocknameHost,    // (fd) -> 本端 IPv4 str*
     NetSetSockoptInt,      // (fd, level, name, value) -> void
     NetGetSockoptInt,      // (fd, level, name) -> i64
-    DynResolveSite,        // (site, obj, name str*, argc) -> closure*  动态方法调用点（单态缓存）
+    DynResolveSite,        // (site, obj, name str*, argc, adapter code) -> closure*  动态方法调用点（单态缓存）
     DynGetAttr,            // (obj, name str*) -> unknown  动态属性读（字段，含 MRO 链）
     DynSetAttr,            // (obj, name str*, value) -> void  动态属性写（字段）
     FloatIsInteger,        // (f64) -> bool  float.is_integer()
@@ -770,5 +770,8 @@ enum class RtFn : uint16_t {
     IterZipLongestFill,    // (seqs, elem_kind, fill) -> list  带 fillvalue 的 zip_longest
     DynAttrGet,            // (obj, name str*, slot) -> unknown  dict 优先 → __getattr__
     DynAttrGetF,           // (obj, name str*, slot) -> f64 位模式 同上（float 返回域）
+    DynGetAttrOr,          // (obj, name str*, dflt) -> unknown  完整解析；缺属性 → dflt（拥有引用）
+    DynGetAttrNeed,        // (obj, name str*) -> unknown  完整解析；缺属性 → AttributeError
+    DynHasAttr,            // (obj, name str*) -> bool  完整解析（含 dict/字段/方法/dunder）
 };
 #include "ir/rtfn_names.h"

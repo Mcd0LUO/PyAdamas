@@ -497,6 +497,9 @@ void emit_rethrow_from_slots(int ts, int msgs);
     VReg lower_method_call(Attribute& at, Call& c);
     // 0.875：unknown/联合接收者的动态方法调用（运行期名字解析 + 单态 cache）。
     VReg lower_dynamic_method_call(Attribute& at, Call& c);
+    // P5 收尾：兜底可调用值的绑定适配器（收 (self, a0..) → 调 (a0..)）。
+    // 返回模块内 IR 函数下标；同一 argc 复用同一份。
+    int dyn_bound_adapter(int argc);
     // ── P5（dynattr）收尾：动态属性协议（expr_assign.cpp / method.cpp）──
     // 构造一次 obj.<dunder>(name) 的 VCall（__getattr__ / __getattribute__）。
     VReg dynattr_attr_call(VReg obj, const ClassInfo* cls, const char* dunder, int slot,

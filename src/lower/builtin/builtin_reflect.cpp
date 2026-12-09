@@ -450,8 +450,12 @@ VReg Lowerer::lower_builtin_reflect(const std::string& name, Call& c) {
             auto& cc = static_cast<Constant&>(*name_expr);
             if (cc.ck == Constant::CK::Str) an = &cc.s;
         }
-        // 属性名不是字面量：只能走运行期动态属性表。只有类实例能办，
-        // 其它接收者（模块/函数/常量）没有 dict 槽，直接拒绝。
+        // 属性名不是字面量：走运行期「完整解析」入口。只有类实例能办，
+        // 其它接收者（模块/函数/常量）没有属性协议，直接拒绝。
+        // P5 收尾：旧实现落 pa_attr_get/pa_attr_has（只看动态 dict），静态字段、
+        // 实例 dict 之外的方法、__getattr__ 全都不认 —— 静默返回缺省/False。
+        // 现在与 pa_dyn_get_attr 同一条链：__getattribute__ → dict → MRO 字段
+        // → __getattr__；hasattr 额外认「方法名」与「类声明了钩子」。
         if (!an) {
             TypePtr r = strip_optional(tc_.type_of(c.args[0].get()));
             if (r && r->kind == TyKind::Class && r->cls) {
@@ -461,15 +465,25 @@ VReg Lowerer::lower_builtin_reflect(const std::string& name, Call& c) {
                 VReg obj = expr(*c.args[0]);
                 VReg nm = expr(*c.args[1]);
                 if (name == "hasattr")
-                    return call_runtime(RtFn::AttrHas, t_bool(), {obj, nm});
+                    return call_runtime(RtFn::DynHasAttr, t_bool(), {obj, nm});
                 if (name == "setattr") {
                     // 与字面量名路径同口径：float 装箱进 unknown，堆值 retain。
                     VReg v = coerce(expr(*c.args[2]), tc_.type_of(c.args[2].get()), t_unknown());
                     call_void(RtFn::AttrSet, {obj, nm, v});
                     return const_none();
                 }
-                VReg dflt = c.args.size() == 3 ? expr(*c.args[2]) : const_int(0);
-                return call_runtime(RtFn::AttrGet, t_unknown(), {obj, nm, dflt});
+                // 2 参：缺属性抛 AttributeError（CPython 语义，旧实现静默给 0）。
+                if (c.args.size() != 3) {
+                    VReg v = call_runtime(RtFn::DynGetAttrNeed, t_unknown(), {obj, nm});
+                    // 运行期入口返回**拥有引用**（dict/字段命中先 inc，dunder 返回
+                    // 值本来就是调用方所有权）：登记进临时栈。
+                    push_temp_unknown(v);
+                    return v;
+                }
+                VReg dflt = expr(*c.args[2]);
+                VReg v = call_runtime(RtFn::DynGetAttrOr, t_unknown(), {obj, nm, dflt});
+                push_temp_unknown(v);
+                return v;
             }
             err(name_expr->line, name_expr->col,
                 pa_format("{}() attribute name must be a string literal", name));

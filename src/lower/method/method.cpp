@@ -776,6 +776,7 @@ VReg Lowerer::lower_dynamic_method_call(Attribute& at, Call& c) {
     VReg self = expr(*at.value);
     std::vector<VReg> args;
     args.reserve(c.args.size());
+    bool boxed = false;
     for (auto& a : c.args) {
         TypePtr aty = tc_.type_of(a.get());
         if (!aty || aty->kind == TyKind::Unknown) {
@@ -787,14 +788,29 @@ VReg Lowerer::lower_dynamic_method_call(Attribute& at, Call& c) {
         }
         VReg av = expr(*a);
         // float 实参按 unknown 域装箱（包装器负责解盒）；其余按字直接传。
-        if (ir_is_float(aty)) av = coerce(av, aty, t_unknown());
+        if (ir_is_float(aty)) {
+            av = coerce(av, aty, t_unknown());
+            boxed = true;
+        }
         args.push_back(av);
     }
     const int64_t site = next_dyn_site_++;
     VReg name = const_str(at.attr);
+    // P5 收尾：名字表失配时运行期还会尝试「实例 dict / __getattr__ → 可调用值」。
+    // 那种值已经是绑定好的（只收调用实参），与站点「self 排第 0」的约定差一个
+    // 实参；按 argc 生成一个静态适配器，运行期把目标闭包装进它的 cell。
+    const int argc = static_cast<int>(args.size());
+    // 适配器形参要装下 self + argc（统一约定 6 个整型寄存器）：超过就传 0，
+    // 运行期兜底路径报清晰 TypeError（方法路径不受影响）。
+    VReg adapter = const_int(0);
+    if (argc <= 5) {
+        Inst fc;
+        fc.op = IrOp::FuncCode;
+        fc.imm = dyn_bound_adapter(argc);
+        adapter = def(t_int(), std::move(fc));
+    }
     VReg clos = call_runtime(RtFn::DynResolveSite, t_unknown(),
-                             {const_int(site), self, name,
-                              const_int(static_cast<int64_t>(args.size()))});
+                             {const_int(site), self, name, const_int(argc), adapter});
     // 复用间接调用的统一约定：self 是第 0 个实参，其余按位置进整型寄存器。
     Inst in;
     in.op = IrOp::Call;
@@ -802,8 +818,72 @@ VReg Lowerer::lower_dynamic_method_call(Attribute& at, Call& c) {
     in.args.push_back(self);
     for (VReg a : args) in.args.push_back(a);
     in.ty = t_unknown();
+    in.dyn_boxed_args = boxed;
     in.line = c.line;
     return def_heap(t_unknown(), std::move(in));
+}
+
+// P5 收尾：动态方法调用点的兜底适配器。
+//
+// 站点统一约定把 self 排在第 0 个实参（未绑定方法体需要它）；但实例 dict /
+// __getattr__ 取到的可调用值是**绑定好的闭包**（只收调用实参）。运行期没有
+// 签名信息，无法在 C 里重排实参，所以按站点实参数生成一个静态转发函数：
+//   __pa_dynbound_<argc>(self, a0, ..., a_{argc-1}) {
+//       target = <cell[0]>;              // 运行期填进来的目标闭包
+//       return target(a0, ..., a_{argc-1});
+//   }
+// 它的形参全部按 unknown 机器字收（与统一约定逐位一致），内部按同样的统一
+// 约定间接调用目标闭包；float 实参由调用点装箱、由被调 shim 解盒。
+int Lowerer::dyn_bound_adapter(int argc) {
+    // 按 argc 复用：函数名带 argc，直接查模块函数表（不额外占类成员预算）。
+    const std::string adname = pa_format("__pa_dynbound_{}", argc);
+    for (size_t i = 0; i < mod_.funcs.size(); ++i)
+        if (mod_.funcs[i]->name == adname) return static_cast<int>(i);
+    TypePtr ut = t_unknown();
+    IRFunction* wf = mod_.add_func(adname);
+    const int widx = static_cast<int>(mod_.funcs.size()) - 1;
+    wf->ret = ut;
+    push_frame(wf, nullptr);
+    int entry = new_block("entry");
+    switch_to(entry);
+    st_->fn_mark = rc_mark_at(st_->fn_mark_block, st_->fn_mark_pos);
+    // 环境槽：%r10 = 运行期造的适配器闭包，+16 起第一个 capture 是 cell。
+    int es = wf->new_slot(ut);
+    st_->env_slot = es;
+    wf->env_slot = es;
+    st_->borrow_slots.insert(es);
+    // 形参：self（丢弃）+ argc 个转发实参。
+    int self_slot = wf->new_slot(ut);
+    wf->params.push_back(IRParam{"self", ut, self_slot});
+    std::vector<int> arg_slots;
+    for (int i = 0; i < argc; ++i) {
+        int s = wf->new_slot(ut);
+        wf->params.push_back(IRParam{pa_format("a{}", i), ut, s});
+        arg_slots.push_back(s);
+    }
+    inc_params();
+    // 闭包捕获的 cell（单元素 list[unknown]）里是目标可调用值。
+    VReg env = load_slot(es, ut);
+    VReg cell = field_load(env, 16, mk_list(ut));
+    Inst ix;
+    ix.op = IrOp::IndexLoad;
+    ix.a = cell;
+    ix.b = const_int(0);
+    ix.ty = ut;
+    VReg target = def(ut, std::move(ix));
+    std::vector<VReg> fargs;
+    for (int s : arg_slots) fargs.push_back(load_slot(s, ut));
+    Inst call;
+    call.op = IrOp::Call;
+    call.a = target;
+    call.args = std::move(fargs);
+    call.ty = ut;
+    // 调用点的 float 实参已按 unknown 域装箱：通知目标 shim 先解盒。
+    call.dyn_boxed_args = true;
+    VReg r = def_heap(ut, std::move(call));
+    emit_return(r, ut);
+    pop_frame();
+    return widx;
 }
 
 // SysV x86-64 聚合分类：每个 8 字节 chunk 只含 double 字段时走 SSE，

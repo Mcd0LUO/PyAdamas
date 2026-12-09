@@ -65,6 +65,9 @@ RtClass classify_rt(RtFn f, int& recv) {
         case RtFn::AnyIsFloatT: case RtFn::AnyToF64T: case RtFn::AnyToI64T:
         case RtFn::AnyLoadTag: case RtFn::AnyIterList: case RtFn::AnyTypeIs:
         case RtFn::AnyDictItems:
+        // P5 收尾：内建 getattr()/hasattr() 的完整解析入口。getattr 的链可能
+        // 调 __getattribute__/__getattr__（跑用户代码）；hasattr 只探表。
+        case RtFn::DynGetAttrOr: case RtFn::DynGetAttrNeed:
         case RtFn::FuncReduce: case RtFn::FuncReduceF: case RtFn::RegexSubFn:
         case RtFn::JsonDumps: case RtFn::DYLIBLoad: case RtFn::DYLIBClose:
             return RtClass::Dispatch;
@@ -109,6 +112,7 @@ RtClass classify_rt(RtFn f, int& recv) {
         case RtFn::ClassNew:
         case RtFn::ClassCtor: case RtFn::ClassMethod: case RtFn::SuperLookup:
         case RtFn::AttrGet: case RtFn::AttrHas: case RtFn::AttrDict: case RtFn::AttrSet:
+        case RtFn::DynHasAttr:
         case RtFn::ComplexNew: case RtFn::ComplexAdd: case RtFn::ComplexSub: case RtFn::ComplexMul:
         case RtFn::ComplexDiv: case RtFn::ComplexNeg: case RtFn::ComplexAbs: case RtFn::ComplexStr:
         case RtFn::ComplexEq: case RtFn::ComplexTruth:
