@@ -9,40 +9,9 @@
 #include <string>
 #include <vector>
 
-namespace pyadamas {
+#include "common/type.h"  // CKind（Type::celem 与 .cpya 声明共用，唯一一份）
 
-// 一个外部参数/返回值在调用边界上的种类。指针统一按整数传递。
-enum class CKind : uint8_t {
-    None,
-    Int,      // long (i64)
-    Int32,    // int
-    UInt32,   // unsigned
-    Float,    // double
-    Float32,  // C float（单精度）：PyAdamas 侧仍是 double，边界做 cvt 转换
-    Bool,     // _Bool
-    Str,      // char*（非空）
-    Ptr,      // void* / T*
-    OptStr,   // 可空 char*
-    // 带字段的 .cpya struct 按值传递；结构体名记在 ptr_struct/ret_struct。
-    Struct,
-    // C 回调参数（函数指针）：调用点传入 PyAdamas 函数，由生成的跳板适配。
-    Callback,
-    // 以下只由 lower 在调用点根据实参类型选择，.cpya 不能声明：
-    // 把 list/bytes 的连续 data 指针传给 C。
-    BufF64,   // list[float] -> double*
-    BufI64,   // list[int] -> long*
-    BufBytes, // bytes -> uint8_t*
-    // 0.536：pa_buffer 的连续 data 指针（data 在对象 +8）。
-    BufBuffer,
-    // P1 收尾：窄/无符号 C 类型，PyAdamas 侧映射到定宽 TyKind（i8/i16/
-    // u8/u16/u64）。追加在末尾，既有枚举值不变。既有 int/int32/uint32
-    // 仍映射到默认 int（改它们会动既有程序的提升语义，不做）。
-    Int8,     // char / int8（x86 char 默认 signed）
-    Int16,    // short / int16
-    UInt8,    // unsigned char / uint8
-    UInt16,   // unsigned short / uint16
-    UInt64,   // unsigned long / uint64
-};
+namespace pyadamas {
 
 struct CParam {
     std::string name;

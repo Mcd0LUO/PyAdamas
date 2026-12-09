@@ -5,6 +5,7 @@
 #include "cimport/native_sigs.h"  // 子模块属性链（os.path.*）的声明式签名
 #include "common/pa_format.h"
 #include "lower/method/method_internal.h"
+#include "typecheck/typecheck.h"
 
 namespace pyadamas {
 

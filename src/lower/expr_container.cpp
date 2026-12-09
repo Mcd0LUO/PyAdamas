@@ -4,6 +4,7 @@
 #include <limits>
 #include <cstdlib>
 #include <cstdio>
+#include "typecheck/typecheck.h"
 
 namespace pyadamas {
 

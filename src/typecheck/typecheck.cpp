@@ -772,4 +772,18 @@ void TypeChecker::hoist_global_decls(std::vector<StmtPtr>& body) {
         }
     }
 
+// Func 签名相等（common/type.h 里 type_eq 的 Func 分支）：需要 FuncInfo 完整
+// 定义，故实现留在类型检查层。
+bool type_eq_func_sig(const TypePtr& a, const TypePtr& b) {
+    if (!a->fn || !b->fn) return a->fn == b->fn;
+    if (a->fn->pos.size() != b->fn->pos.size() ||
+        a->fn->kwonly.size() != b->fn->kwonly.size())
+        return false;
+    for (size_t i = 0; i < a->fn->pos.size(); ++i)
+        if (!type_eq(a->fn->pos[i].ty, b->fn->pos[i].ty)) return false;
+    for (size_t i = 0; i < a->fn->kwonly.size(); ++i)
+        if (!type_eq(a->fn->kwonly[i].ty, b->fn->kwonly[i].ty)) return false;
+    return type_eq(a->fn->ret, b->fn->ret);
+}
+
 }  // namespace pyadamas

@@ -3,6 +3,7 @@
 // 打印器的用处不只是调试：`pyadamas ir x.py` 的输出是降级阶段的验收标准。
 // 每条指令都带结果类型注释，能一眼看出前端推出来的类型对不对。
 #include "ir/ir.h"
+#include "typecheck/types.h"  // type_name / FuncInfo（IR dump 用；IR 数据本身只依赖 common/type.h）
 
 #include <charconv>
 #include <deque>

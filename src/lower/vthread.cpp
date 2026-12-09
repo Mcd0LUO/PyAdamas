@@ -6,6 +6,7 @@
 // 被调函数不需要任何标注——无色。
 #include "lower/impl.h"
 #include "common/pa_format.h"
+#include "typecheck/typecheck.h"
 
 namespace pyadamas {
 

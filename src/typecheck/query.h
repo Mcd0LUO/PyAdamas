@@ -1,6 +1,7 @@
-// typecheck/query.h —— 类型判定与显示（is_num/type_eq/type_name）
+// typecheck/query.h —— 类型显示（type_name）与 Func 签名相等
 //
-// typecheck/types.h 的组成部分（纯代码移动，声明顺序不变）：
+// 纯判定（is_num/is_unknown/type_eq 主体）已下沉 common/type.h；这里只剩
+// 需要 FuncInfo/ClassInfo/StructInfo 完整定义的显示逻辑。
 // 由 typecheck/types.h 末尾统一包含，不要单独 include。
 #pragma once
 
@@ -9,39 +10,7 @@
 
 namespace pyadamas {
 
-// ── 判定与显示 ────────────────────────────────────────────────────
-
-inline bool is_num(const TypePtr& t) {
-    return t && (is_int_kind(t->kind) || t->kind == TyKind::Float ||
-                 t->kind == TyKind::Bool || t->kind == TyKind::Big);
-}
-inline bool is_unknown(const TypePtr& t) { return !t || t->kind == TyKind::Unknown; }
-
-inline bool type_eq(const TypePtr& a, const TypePtr& b) {
-    if (a == b) return true;
-    if (!a || !b) return false;
-    if (a->kind != b->kind) return false;
-    if (a->kind == TyKind::Func) {
-        if (!a->fn || !b->fn) return a->fn == b->fn;
-        if (a->fn->pos.size() != b->fn->pos.size() ||
-            a->fn->kwonly.size() != b->fn->kwonly.size())
-            return false;
-        for (size_t i = 0; i < a->fn->pos.size(); ++i)
-            if (!type_eq(a->fn->pos[i].ty, b->fn->pos[i].ty)) return false;
-        for (size_t i = 0; i < a->fn->kwonly.size(); ++i)
-            if (!type_eq(a->fn->kwonly[i].ty, b->fn->kwonly[i].ty)) return false;
-        return type_eq(a->fn->ret, b->fn->ret);
-    }
-    if (a->kind == TyKind::BoundMethod) return a->name == b->name && type_eq(a->sub[0], b->sub[0]);
-    if (a->kind == TyKind::Class) return a->cls == b->cls;
-    if (a->kind == TyKind::Struct || a->kind == TyKind::StructPtr) return a->st == b->st;
-    if (a->kind == TyKind::Exception) return true;  // 异常值统一按 Exception 处理
-    if (a->kind == TyKind::Tuple && a->variadic != b->variadic) return false;
-    if (a->sub.size() != b->sub.size()) return false;
-    for (size_t i = 0; i < a->sub.size(); ++i)
-        if (!type_eq(a->sub[i], b->sub[i])) return false;
-    return true;
-}
+// ── 显示 ──────────────────────────────────────────────────────────
 
 inline std::string type_name_impl(const TypePtr& t, int depth) {
     if (!t) return "unknown";
@@ -56,21 +25,6 @@ inline std::string type_name_impl(const TypePtr& t, int depth) {
             }
             return out;
         }
-        case TyKind::None: return "None";
-        case TyKind::Bool: return "bool";
-        case TyKind::Int: return "int";
-        case TyKind::I8: return "i8";
-        case TyKind::I16: return "i16";
-        case TyKind::I32: return "i32";
-        case TyKind::U8: return "u8";
-        case TyKind::U16: return "u16";
-        case TyKind::U32: return "u32";
-        case TyKind::U64: return "u64";
-        case TyKind::Big: return "big";
-        case TyKind::Float: return "float";
-        case TyKind::Complex: return "complex";
-        case TyKind::Str: return "str";
-        case TyKind::Bytes: return "bytes";
         case TyKind::List:
             return t->sub.empty() ? "list"
                                   : pa_format("list[{}]", type_name_impl(t->sub[0], depth + 1));
@@ -163,15 +117,9 @@ inline std::string type_name_impl(const TypePtr& t, int depth) {
         case TyKind::Future:
             return t->sub.empty() ? "future"
                                   : pa_format("future[{}]", type_name_impl(t->sub[0], depth + 1));
-        case TyKind::TypeObj: return "type";
         case TyKind::ClassObj:
             return t->sub.empty() ? "type"
                                   : pa_format("type[{}]", type_name_impl(t->sub[0], depth + 1));
-        case TyKind::AsyncTimeout: return "asyncio.Timeout";
-        case TyKind::AsyncTaskGroup: return "asyncio.TaskGroup";
-        case TyKind::AsyncSemaphore: return "asyncio.Semaphore";
-        case TyKind::AsyncEvent: return "asyncio.Event";
-        case TyKind::AsyncLock: return "asyncio.Lock";
         case TyKind::AsyncQueue:
             return t->sub.empty()
                        ? "asyncio.Queue"
@@ -179,29 +127,13 @@ inline std::string type_name_impl(const TypePtr& t, int depth) {
                                      type_name_impl(t->sub[0], depth + 1));
         case TyKind::Exception:
             return t->name.empty() ? "Exception" : t->name;
-        case TyKind::File: return "file";
-        case TyKind::Template: return "Template";
-        case TyKind::Random: return "random.Random";
-        case TyKind::CompletedProcess: return "subprocess.CompletedProcess";
-        case TyKind::StatResult: return "os.stat_result";
-        case TyKind::StructTime: return "time.struct_time";
-        case TyKind::UnameInfo: return "posix.uname_result";
-        case TyKind::FloatInfo: return "sys.float_info";
-        case TyKind::SysFlags: return "sys.flags";
-        case TyKind::Popen: return "subprocess.Popen";
-        case TyKind::Regex: return "re.Pattern";
-        case TyKind::Match: return "re.Match";
-        case TyKind::DateTime: return "datetime";
-        case TyKind::TimeDelta: return "timedelta";
-        case TyKind::Path: return "pathlib.Path";
-        case TyKind::Deque: return "collections.deque";
-        case TyKind::DYLIB: return "dylib";
-        case TyKind::VThread: return "vthread";
         case TyKind::Chan:
             return t->sub.empty() ? "chan"
                                   : pa_format("chan[{}]", type_name_impl(t->sub[0], depth + 1));
+        default:
+            // 叶子 kind 的显示名在 traits 表里（common/type.h）。
+            return traits_of(t->kind).display;
     }
-    return "?";
 }
 
 inline std::string type_name(const TypePtr& t) { return type_name_impl(t, 0); }
@@ -229,5 +161,7 @@ inline std::string bare_type_name(const TypePtr& t) {
     }
 }
 
+// Func 签名相等（common/type.h 的 type_eq 调用）：需要 FuncInfo 完整定义。
+bool type_eq_func_sig(const TypePtr& a, const TypePtr& b);
 
 }  // namespace pyadamas

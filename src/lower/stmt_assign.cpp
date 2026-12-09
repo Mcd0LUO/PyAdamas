@@ -5,6 +5,7 @@
 #include "lower/impl.h"
 #include "lower/any_desc.h"
 #include "common/pa_format.h"
+#include "typecheck/typecheck.h"
 
 namespace pyadamas {
 

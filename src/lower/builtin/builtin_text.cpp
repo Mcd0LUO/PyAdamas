@@ -1,6 +1,7 @@
 // lower/builtin_text.cpp —— 内置函数：文本表示与标量转换
 #include "lower/impl.h"
 #include "common/pa_format.h"
+#include "typecheck/typecheck.h"
 
 namespace pyadamas {
 

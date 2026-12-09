@@ -6,6 +6,7 @@
 #include <functional>
 #include <algorithm>
 #include <unordered_map>
+#include "typecheck/typecheck.h"
 
 namespace pyadamas {
 

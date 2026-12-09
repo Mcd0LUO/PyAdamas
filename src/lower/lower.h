@@ -5,9 +5,14 @@
 #include <vector>
 
 #include "ir/ir.h"
-#include "typecheck/typecheck.h"
+#include "typecheck/types.h"   // TypePtr/ClassInfo/ModuleLookup/Module（AST）
+#include "typecheck/tc_state.h"  // Scope/Symbol/PartialPlan（降级期查询类型检查结果）
 
 namespace pyadamas {
+
+// 降级器只读类型检查结果；TypeChecker 的完整定义由各实现文件按需 include
+// （P1-1b：本头不再把 typecheck/typecheck.h 传递给全部 lower TU）。
+class TypeChecker;
 
 // 0.917（NaN-boxing 阶段 2b）：编译期开关（PYADAMAS_NANBOX）。
 // 定义放 .cpp：impl.h 不引 <cstdlib>（compile-speed 约束）。

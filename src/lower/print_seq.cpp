@@ -2,6 +2,7 @@
 #include "lower/impl.h"
 #include "common/pa_format.h"
 #include <functional>
+#include "typecheck/types.h"
 
 namespace pyadamas {
 

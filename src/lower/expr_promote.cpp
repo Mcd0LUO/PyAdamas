@@ -1,6 +1,7 @@
 // lower/expr.cpp —— 表达式降级：容器提升与公共入口
 #include "lower/impl.h"
 #include "common/pa_format.h"
+#include "typecheck/types.h"
 
 namespace pyadamas {
 

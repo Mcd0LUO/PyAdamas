@@ -1,4 +1,7 @@
-// typecheck/types.h —— 类型模型（Type / FuncInfo / ClassInfo 与工厂）
+// typecheck/types.h —— 类型检查层的声明模型（ClassInfo/FuncInfo/StructInfo 与相关工厂）
+//
+// 类型内核（TyKind/Type/TypePtr/纯判定/工厂/traits）在 common/type.h；
+// 本头只留依赖 AST 指针的编译期模型。promote/query/join 仍在本头末尾统一包含。
 #pragma once
 
 #include <cstdint>
@@ -12,90 +15,11 @@
 #include <vector>
 
 #include "common/ast.h"
+#include "common/type.h"
 
 namespace pyadamas {
 
-// ════════════════════════════════════════════════════════════════════
-//  类型表示
-// ════════════════════════════════════════════════════════════════════
-
-enum class TyKind : uint8_t {
-    Unknown,  // 推断失败 / 放弃检查
-    None,     // None
-    Bool,
-    Int,  // 默认整数 = i64 机器字；定宽标注用下面的 I8..U64
-    // ── 定宽整数（P1，docs/numeric-types-design.md §1）──
-    // 机器表示统一 8 字节 i64 槽：有符号在槽内**符号扩展**，无符号**零扩展**。
-    // 运算按宽度截断回绕（C 式），不是 CPython 无限精度；要无限精度用 big（P3）。
-    // I64 不单列：Int 就是 i64（i64/long 标注解析成 Int）。
-    I8,   // i8 / char（char = i8 别名，C 式字节）
-    I16,  // i16 / short
-    I32,  // i32
-    U8,   // u8 / uchar
-    U16,  // u16
-    U32,  // u32
-    U64,  // u64（无符号 64 位：存储与 Int 同为 i64 槽，语义无符号）
-    Float,
-    Complex,
-    Str,
-    Bytes,  // b"..."：运行时和 str 同一套表示，类型上区分
-    List,
-    Range,   // range 对象：惰性序列，sub[0] 是元素类型（int）
-    Buffer,  // 0.536：RC 管理的连续内存（runtime pa_buffer）；sub[0] 是元素类型
-    Set,
-    Dict,
-    Tuple,
-    Optional,   // sub[0] 是内层类型；None 是合法值
-    Func,
-    BoundMethod,  // 尚未调用的方法，sub[0] 是接收者
-    Class,        // 类实例，cls 指向编译期确定的布局
-    Generator,    // sub[0] 是 yield 产生的元素类型
-    Coroutine,    // sub[0] 是 await / asyncio.run 得到的结果类型
-    Task,         // asyncio.create_task 返回的已调度协程；sub[0] 是结果类型
-    AsyncGenerator, // async def + yield；sub[0] 是产出类型
-    Future,       // asyncio.Future；sub[0] 是结果类型
-    AsyncEvent,   // asyncio.Event
-    AsyncLock,    // asyncio.Lock
-    AsyncQueue,   // asyncio.Queue；sub[0] 是元素类型
-    TypeObj,      // type(x) 的类型对象；sub[0] 是被表示的类型
-    ClassObj,     // 类名当值：运行期类对象；sub[0] 是 mk_class(cls)
-    AsyncTimeout, // asyncio.timeout
-    AsyncTaskGroup, // asyncio.TaskGroup
-    AsyncSemaphore, // asyncio.Semaphore
-    Exception,    // 异常值（type name 放在 Type::name）；args 是 message 列表
-    File,         // open() 返回的文件对象
-    Random,       // random.Random() 返回的随机数生成器
-    CompletedProcess,  // subprocess.run() 返回的结果对象
-    StatResult,        // os.stat()/lstat() 的结果对象（10 个整数属性）
-    StructTime,        // time.localtime()/gmtime()/strptime() 的结果（9 个 tm_* 属性）
-    UnameInfo,         // os.uname() 的结果（5 个字符串属性）
-    FloatInfo,         // sys.float_info（11 个属性，float/int 混合；属性走原生 getter）
-    SysFlags,          // sys.flags（14 个 int 属性；值为 pyadamas 的实际值，全 0）
-    Popen,        // subprocess.Popen() 返回的进程句柄
-    Regex,        // re.compile() 返回的 Pattern
-    Match,        // re.search()/match() 返回的 Match
-    DateTime,     // datetime.date / datetime.datetime
-    TimeDelta,    // datetime.timedelta
-    Path,         // pathlib.Path
-    Deque,        // collections.deque
-    Struct,       // 值类型 struct 的实例，st 指向编译期布局
-    StructPtr,    // addr(struct) 得到的指针；机器表示与 Struct 相同
-    DYLIB,         // dylib.load() 的动态库句柄；机器表示是 dlopen 返回的整数地址
-    VThread,      // go f(args) 返回的虚拟线程 handle（vthread 先验）
-    Chan,         // make_chan(T, cap) 通道；sub[0] 是元素类型
-    // ── P3（docs/numeric-types-design.md §1/§4）──追加在尾部，既有编号不动。
-    Big,          // big：任意精度整数，BigInt 堆对象（rt_big.c），BIG tag=12
-    Template,     // 0.567：PEP 750 t"..." 的结果；Interpolation 也用这个 kind
-
-};
-
-struct Type;
-using TypePtr = std::shared_ptr<Type>;
-struct FuncInfo;
-using FuncInfoPtr = std::shared_ptr<FuncInfo>;
-struct ClassInfo;
-using ClassInfoPtr = std::shared_ptr<ClassInfo>;
-struct StructInfo;
+// 跨模块接口模型（定义在 model/module_info.h，本头只前向声明 + 查找回调）。
 struct ModuleInfo;
 using ModuleInfoPtr = std::shared_ptr<ModuleInfo>;
 using ModuleLookup = std::function<ModuleInfoPtr(const std::string&)>;
@@ -117,62 +41,6 @@ struct LiteralValue {
 // 常量表达式 → 可序列化字面量；非 Constant 返回 nullopt。
 std::optional<LiteralValue> literal_of_expr(const Expr* e);
 
-struct Type {
-    TyKind kind = TyKind::Unknown;
-    // List/Set: [elem]   Dict: [key, val]   Tuple: elems
-    // BoundMethod: [recv]   Optional: [inner]
-    std::vector<TypePtr> sub;
-    FuncInfoPtr fn;    // kind == Func
-    // kind == Class。裸指针：ClassInfo 由 TypeChecker 拥有，而 ClassInfo
-    // 的字段类型又指回 Type —— 两边都用 shared_ptr 会成环，永远不会释放。
-    ClassInfo* cls = nullptr;
-    // kind == Struct / StructPtr。所有权在 TypeChecker::all_structs_。
-    StructInfo* st = nullptr;
-    std::string name;  // BoundMethod 的方法名
-    // 元素类型是否由标注固定。字面量推出来的容器是「开放」的：
-    // d = {}; d['k'] = 1; d['k2'] = 's' 在 Python 里合法，
-    // 只有 x: dict[str, int] 才应该拒绝 's'。
-    bool locked = false;
-    // Tuple 专用：长度不定（tuple(x)、切片、*args）。元素类型只有 sub[0]。
-    // 不区分「长度不定」和「单元素元组」会造成 (1,) 与 tuple(x) 混淆，
-    // `a, b = t[-2:]` 会被误报成「不能把 1 个值拆成 2 个」。
-    bool variadic = false;
-    // kind == Optional 且内层是 int 的 C 指针（ptr[T]）：T 的机器种类。
-    // 用于 `p[i]` 解引用；None 表示不透明指针（ptr / void*）。
-    CKind celem = CKind::None;
-    // .cpya 定长数组字段的「地址视图」：非空表示这个地址还要再走
-    // cdims.size() 层下标（每步 elem_size * prod(cdims[1:]) 字节）。
-    // 1 维数组不设置（直接按 ptr[T] 语义处理 p[i]）；只有多维数组的
-    // 中间层需要它区分「取地址」还是「读元素」。
-    std::vector<int64_t> cdims;
-};
-
-// 判断 needle 是否出现在 hay 的子树里。容器元素类型可能指向容器自身
-// （d['k'] = d），直接写进 sub 会形成环，打印类型时无限递归。
-inline bool type_contains(const TypePtr& hay, const TypePtr& needle, int depth = 0) {
-    if (!hay || depth > 8) return false;
-    if (hay == needle) return true;
-    for (auto& s : hay->sub)
-        if (type_contains(s, needle, depth + 1)) return true;
-    return false;
-}
-
-inline void lock_type(const TypePtr& t) {
-    if (!t) return;
-    switch (t->kind) {
-        case TyKind::List:
-        case TyKind::Set:
-        case TyKind::Dict:
-        case TyKind::Tuple:
-        case TyKind::Optional:
-            break;
-        default:
-            return;  // 标量类型是共享单例，不要改
-    }
-    if (t->locked) return;
-    t->locked = true;
-    for (auto& s : t->sub) lock_type(s);
-}
 
 // 一个形参。以前用 pnames/ptypes/has_default 三条平行数组，结果
 // 关键字参数被算进了「位置参数个数」，`def f(a, *, b)` 会接受 f(1, 2)。
@@ -704,243 +572,60 @@ inline std::string unimplemented_abstract(const ClassInfo* cls) {
 }
 
 
-// ── 工厂 ──────────────────────────────────────────────────────────
 
-inline TypePtr new_ty(TyKind k) {
-    auto t = std::make_shared<Type>();
-    t->kind = k;
-    return t;
-}
-
-inline const TypePtr& t_unknown() {
-    static TypePtr v = new_ty(TyKind::Unknown);
-    return v;
-}
-inline const TypePtr& t_none() {
-    static TypePtr v = new_ty(TyKind::None);
-    return v;
-}
-inline const TypePtr& t_bool() {
-    static TypePtr v = new_ty(TyKind::Bool);
-    return v;
-}
-inline const TypePtr& t_int() {
-    static TypePtr v = new_ty(TyKind::Int);
-    return v;
-}
-// 定宽整数单例。标注解析、提升结果、cast 目标都用它们，
-// 这样同一种宽度/符号在世界里只有一个 Type 节点（type_eq 走指针等值）。
-inline const TypePtr& t_i8() {
-    static TypePtr v = new_ty(TyKind::I8);
-    return v;
-}
-inline const TypePtr& t_i16() {
-    static TypePtr v = new_ty(TyKind::I16);
-    return v;
-}
-inline const TypePtr& t_i32() {
-    static TypePtr v = new_ty(TyKind::I32);
-    return v;
-}
-inline const TypePtr& t_u8() {
-    static TypePtr v = new_ty(TyKind::U8);
-    return v;
-}
-inline const TypePtr& t_u16() {
-    static TypePtr v = new_ty(TyKind::U16);
-    return v;
-}
-inline const TypePtr& t_u32() {
-    static TypePtr v = new_ty(TyKind::U32);
-    return v;
-}
-inline const TypePtr& t_u64() {
-    static TypePtr v = new_ty(TyKind::U64);
-    return v;
-}
-// P3 big 单例（t_big 定义在后面，先前向声明）。
-inline const TypePtr& t_big();
-// 显式转换函数名（cast_i8 / cast_u8 / ...）→ 目标类型。不是 cast 名返回 nullptr。
-inline TypePtr cast_target_of(std::string_view n) {
-    if (n == "cast_i8") return t_i8();
-    if (n == "cast_i16") return t_i16();
-    if (n == "cast_i32") return t_i32();
-    if (n == "cast_i64" || n == "cast_int") return t_int();
-    if (n == "cast_u8") return t_u8();
-    if (n == "cast_u16") return t_u16();
-    if (n == "cast_u32") return t_u32();
-    if (n == "cast_u64") return t_u64();
-    // P3：cast_big（int/定宽/bool/float/str → big）。
-    if (n == "cast_big") return t_big();
-    return nullptr;
-}
-
-// 按 TyKind 取定宽单例；不是整数返回 nullptr。
-inline TypePtr int_ty_of(TyKind k) {
-    switch (k) {
-        case TyKind::I8: return t_i8();
-        case TyKind::I16: return t_i16();
-        case TyKind::I32: return t_i32();
-        case TyKind::Int: return t_int();
-        case TyKind::U8: return t_u8();
-        case TyKind::U16: return t_u16();
-        case TyKind::U32: return t_u32();
-        case TyKind::U64: return t_u64();
-        default: return nullptr;
+// IR 机器类映射：需要 StructInfo 完整定义（c_struct），故放在本头。
+inline bool ir_is_ref(const TypePtr& t) {
+    if (!t) return false;
+    switch (t->kind) {
+        case TyKind::Str:
+        case TyKind::Bytes:
+        case TyKind::List:
+        case TyKind::Set:
+        case TyKind::Dict:
+        case TyKind::Tuple:
+        case TyKind::Func:
+        case TyKind::BoundMethod:
+        case TyKind::Class:
+        // 值类型结构体（包括 .cpya 声明的 C 结构体）都由 pa_struct_new
+        // 分配，带 RC 头；只有 StructPtr 才可能是没有 RC 头的 C 指针。
+        case TyKind::Struct: return true;
+        case TyKind::StructPtr: return t->st && !t->st->c_struct;
+        case TyKind::Generator:
+        case TyKind::Coroutine:
+        case TyKind::Task:
+        case TyKind::AsyncGenerator:
+        case TyKind::Future:
+        case TyKind::AsyncEvent:
+        case TyKind::AsyncLock:
+        case TyKind::AsyncQueue:
+        case TyKind::TypeObj:
+        case TyKind::ClassObj:
+        case TyKind::AsyncTimeout:
+        case TyKind::AsyncTaskGroup:
+        case TyKind::AsyncSemaphore:
+        case TyKind::Exception:
+        case TyKind::Range:
+        case TyKind::Complex:
+        case TyKind::File:
+        case TyKind::Random:
+        case TyKind::CompletedProcess:
+        case TyKind::StatResult:
+        case TyKind::StructTime:
+        case TyKind::UnameInfo:
+        case TyKind::FloatInfo:
+        case TyKind::SysFlags:
+        case TyKind::Popen:
+        case TyKind::Regex:
+        case TyKind::Match:
+        case TyKind::DateTime:
+        case TyKind::TimeDelta:
+        case TyKind::Path:
+        case TyKind::Deque:
+        case TyKind::VThread:
+        case TyKind::Chan:
+        case TyKind::Big: return true;
+        default: return false;
     }
-}
-inline const TypePtr& t_float() {
-    static TypePtr v = new_ty(TyKind::Float);
-    return v;
-}
-// P3：big 单例（与定宽单例同口径，type_eq 走指针等值）。
-inline const TypePtr& t_big() {
-    static TypePtr v = new_ty(TyKind::Big);
-    return v;
-}
-inline const TypePtr& t_complex() {
-    static TypePtr v = new_ty(TyKind::Complex);
-    return v;
-}
-// 0.567：t-string 的 Template / Interpolation（同一 kind，属性名区分）。
-inline TypePtr t_template() {
-    static TypePtr v = new_ty(TyKind::Template);
-    return v;
-}
-
-inline const TypePtr& t_str() {
-    static TypePtr v = new_ty(TyKind::Str);
-    return v;
-}
-inline const TypePtr& t_bytes() {
-    static TypePtr v = new_ty(TyKind::Bytes);
-    return v;
-}
-inline const TypePtr& t_file() {
-    static TypePtr v = new_ty(TyKind::File);
-    return v;
-}
-inline const TypePtr& t_random() {
-    static TypePtr v = new_ty(TyKind::Random);
-    return v;
-}
-inline const TypePtr& t_completed() {
-    static TypePtr v = new_ty(TyKind::CompletedProcess);
-    return v;
-}
-inline const TypePtr& t_float_info() {
-    static TypePtr v = new_ty(TyKind::FloatInfo);
-    return v;
-}
-inline const TypePtr& t_sys_flags() {
-    static TypePtr v = new_ty(TyKind::SysFlags);
-    return v;
-}
-inline const TypePtr& t_uname() {
-    static TypePtr v = new_ty(TyKind::UnameInfo);
-    return v;
-}
-inline const TypePtr& t_struct_time() {
-    static TypePtr v = new_ty(TyKind::StructTime);
-    return v;
-}
-inline const TypePtr& t_stat() {
-    static TypePtr v = new_ty(TyKind::StatResult);
-    return v;
-}
-inline const TypePtr& t_popen() {
-    static TypePtr v = new_ty(TyKind::Popen);
-    return v;
-}
-inline const TypePtr& t_regex() {
-    static TypePtr v = new_ty(TyKind::Regex);
-    return v;
-}
-inline const TypePtr& t_match() {
-    static TypePtr v = new_ty(TyKind::Match);
-    return v;
-}
-inline const TypePtr& t_dylib() {
-    static TypePtr v = new_ty(TyKind::DYLIB);
-    return v;
-}
-
-// 可变的类型洞：容器元素类型未知时用它占位，后续插入时原地填上
-inline TypePtr fresh_hole() { return new_ty(TyKind::Unknown); }
-
-// ── 联合类型（0.488 修 Bug A）────────────────────────────────────
-// `int | str` 这类「成员互不可赋值」的联合，以前在 parse_annotation 里落到
-// join() 的兜底 t_unknown() 单例，于是**任何值都能赋进去**（`x: int | str = 1.5`
-// 静默通过，float 的 double 位模式一路流到运行期）。
-//
-// 表示法：TyKind::Unknown + 非空 sub（成员表）。刻意复用 Unknown：
-//   * 运行期表示、降级、coercion 全部沿用 unknown 的 8 字节字，零代码生成改动；
-//   * 所有 `kind == Unknown` 的宽松路径照旧（不引入新的误杀面）。
-// 只有两处要认它：assignable（目标侧按成员逐个判）与 type_name（打印）。
-// 洞（fresh_hole）与联合的区别就是 sub 是否为空。
-inline bool is_union_ty(const TypePtr& t) {
-    return t && t->kind == TyKind::Unknown && !t->sub.empty() && t.get() != t_unknown().get();
-}
-
-
-inline TypePtr mk_list(TypePtr e) {
-    auto t = new_ty(TyKind::List);
-    t->sub.push_back(std::move(e));
-    return t;
-}
-inline TypePtr mk_deque(TypePtr e) {
-    auto t = new_ty(TyKind::Deque);
-    t->sub.push_back(std::move(e));
-    return t;
-}
-inline TypePtr mk_buffer(TypePtr e) {  // 0.536：连续内存（float64/int64/i32/f32）
-    auto t = new_ty(TyKind::Buffer);
-    t->sub.push_back(std::move(e));
-    return t;
-}
-inline TypePtr mk_range(TypePtr e) {
-    auto t = new_ty(TyKind::Range);
-    t->sub.push_back(std::move(e));
-    return t;
-}
-inline TypePtr mk_set(TypePtr e) {
-    auto t = new_ty(TyKind::Set);
-    t->sub.push_back(std::move(e));
-    return t;
-}
-inline TypePtr mk_dict(TypePtr k, TypePtr v) {
-    auto t = new_ty(TyKind::Dict);
-    t->sub.push_back(std::move(k));
-    t->sub.push_back(std::move(v));
-    return t;
-}
-inline TypePtr mk_tuple(std::vector<TypePtr> elems) {
-    auto t = new_ty(TyKind::Tuple);
-    t->sub = std::move(elems);
-    return t;
-}
-// 长度未知、元素同构的元组：tuple(x)、t[a:b]、*args
-inline TypePtr mk_tuple_rest(TypePtr elem) {
-    auto t = mk_tuple({std::move(elem)});
-    t->variadic = true;
-    return t;
-}
-inline TypePtr mk_optional(TypePtr inner) {
-    if (!inner || inner->kind == TyKind::Unknown || inner->kind == TyKind::None) return t_unknown();
-    auto t = new_ty(TyKind::Optional);
-    t->sub.push_back(std::move(inner));
-    return t;
-}
-
-inline TypePtr mk_struct(StructInfo* s) {
-    auto t = new_ty(TyKind::Struct);
-    t->st = s;
-    return t;
-}
-inline TypePtr mk_struct_ptr(StructInfo* s) {
-    auto t = new_ty(TyKind::StructPtr);
-    t->st = s;
-    return t;
 }
 
 // .cpya 的 C 类型 → PyAdamas 类型。指针统一当作 Optional[int]：
@@ -1005,12 +690,6 @@ inline TypePtr c_array_view_type(const StructFieldInfo& f) {
     return v;
 }
 
-inline TypePtr mk_bound(TypePtr recv, std::string method) {
-    auto t = new_ty(TyKind::BoundMethod);
-    t->sub.push_back(std::move(recv));
-    t->name = std::move(method);
-    return t;
-}
 // 方法值的类型：把 `obj.m` / `C.m` 当成普通函数值。
 // class_recv 为真表示接收者是类本身（`C.m`），普通方法按 Python 3 保持
 // 未绑定（self 仍是第一个形参）；实例上取到的是绑定方法，self 去掉。
@@ -1042,77 +721,6 @@ inline TypePtr mk_method_value(const MethodInfo& m, bool class_recv) {
     t->fn = std::move(fn);
     return t;
 }
-inline TypePtr mk_class(ClassInfo* c) {
-    auto t = new_ty(TyKind::Class);
-    t->cls = c;
-    return t;
-}
-// Generator[Y, S, R]：sub[0]=yield 类型，sub[1]=send 值类型，
-// sub[2]=return 值类型（StopIteration.value，目前只做记录）。
-inline TypePtr mk_generator(TypePtr elem, TypePtr send = nullptr, TypePtr result = nullptr) {
-    auto t = new_ty(TyKind::Generator);
-    t->sub.push_back(std::move(elem));
-    if (send || result) t->sub.push_back(std::move(send));
-    if (result) t->sub.push_back(std::move(result));
-    return t;
-}
-inline TypePtr mk_coroutine(TypePtr result) {
-    auto t = new_ty(TyKind::Coroutine);
-    t->sub.push_back(std::move(result));
-    return t;
-}
-inline TypePtr mk_task(TypePtr result) {
-    auto t = new_ty(TyKind::Task);
-    t->sub.push_back(std::move(result));
-    return t;
-}
-inline TypePtr mk_async_generator(TypePtr elem) {
-    auto t = new_ty(TyKind::AsyncGenerator);
-    t->sub.push_back(std::move(elem));
-    return t;
-}
-inline TypePtr mk_future(TypePtr result) {
-    auto t = new_ty(TyKind::Future);
-    t->sub.push_back(std::move(result));
-    return t;
-}
-inline TypePtr mk_typeobj(TypePtr inner) {
-    auto t = new_ty(TyKind::TypeObj);
-    t->sub.push_back(std::move(inner));
-    return t;
-}
-inline TypePtr mk_class_obj(TypePtr cls_ty) {
-    auto t = new_ty(TyKind::ClassObj);
-    t->sub.push_back(std::move(cls_ty));
-    return t;
-}
-// 类对象类型里的 ClassInfo；不是类对象返回 nullptr。
-inline ClassInfo* class_obj_cls(const TypePtr& t) {
-    if (!t || t->kind != TyKind::ClassObj || t->sub.empty() || !t->sub[0]) return nullptr;
-    return t->sub[0]->kind == TyKind::Class ? t->sub[0]->cls : nullptr;
-}
-inline TypePtr mk_async_timeout() { return new_ty(TyKind::AsyncTimeout); }
-inline TypePtr mk_async_taskgroup() { return new_ty(TyKind::AsyncTaskGroup); }
-inline TypePtr mk_async_semaphore() { return new_ty(TyKind::AsyncSemaphore); }
-inline TypePtr mk_async_event() { return new_ty(TyKind::AsyncEvent); }
-inline TypePtr mk_async_lock() { return new_ty(TyKind::AsyncLock); }
-inline TypePtr mk_async_queue(TypePtr elem) {
-    auto t = new_ty(TyKind::AsyncQueue);
-    t->sub.push_back(std::move(elem));
-    return t;
-}
-inline TypePtr mk_exception(const std::string& name) {
-    auto t = new_ty(TyKind::Exception);
-    t->name = name;
-    return t;
-}
-inline TypePtr mk_vthread() { return new_ty(TyKind::VThread); }
-inline TypePtr mk_chan(TypePtr elem) {
-    auto t = new_ty(TyKind::Chan);
-    t->sub.push_back(std::move(elem));
-    return t;
-}
-
 
 }  // namespace pyadamas
 

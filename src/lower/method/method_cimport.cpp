@@ -7,6 +7,7 @@
 
 #include "cimport/native_sigs.h"
 #include "common/pa_format.h"
+#include "typecheck/typecheck.h"
 
 namespace pyadamas {
 namespace {

@@ -1,6 +1,7 @@
 // lower/builtin.cpp —— 内置函数调用降级的总入口
 #include "lower/impl.h"
 #include "common/pa_format.h"
+#include "typecheck/typecheck.h"
 
 namespace pyadamas {
 

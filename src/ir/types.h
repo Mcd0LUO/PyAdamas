@@ -9,21 +9,10 @@
 #include <vector>
 
 #include "ir/ops.h"
-// CKind（typecheck/types.h 的 Type::celem/IRExtern 用到）由 cimport 定义，
-// 必须先进来：typecheck/types.h 自身不 include cimport/cimport.h，靠调用方
-// 的包含顺序（P0-2 之前是 typecheck/typecheck.h 先 include 了它）。
-#include "cimport/cimport.h"
-#include "typecheck/types.h"
+#include "common/type.h"   // 类型内核：TyKind/Type/TypePtr/工厂/纯判定
 #include "common/pa_format.h"
 
 namespace pyadamas {
-
-using VReg = uint32_t;
-inline constexpr VReg kNoReg = 0xFFFFFFFFu;
-
-// 定义在文件末尾（依赖 TyKind 的完整列表）。
-inline bool ir_is_heap(const TypePtr& t);
-
 
 // ── 带 tag 的索引操作数 ─────────────────────────────────────────
 //
@@ -555,120 +544,6 @@ inline bool closure_needs_shim(const IRFunction& f) {
     // 到寄存器 + 栈的正确位置。
     if (f.is_generator) return false;
     return true;
-}
-
-// 引用计数管理的堆类型。unknown 故意不算：它的机器表示可能是整数，
-// 按指针 dec 会直接段错误。宁可泄漏，不可误杀。
-inline bool ir_is_heap(const TypePtr& t) {
-    if (!t) return false;
-    switch (t->kind) {
-        case TyKind::Str:
-        case TyKind::Bytes:
-        case TyKind::List:
-        case TyKind::Tuple:
-        case TyKind::Class:
-        case TyKind::Func:  // 静态闭包永生，堆闭包引用计数
-        case TyKind::Dict:
-        case TyKind::Set:
-        case TyKind::Generator:
-        case TyKind::Coroutine:
-        case TyKind::Task:
-        case TyKind::AsyncGenerator:
-        case TyKind::Future:
-        case TyKind::AsyncEvent:
-        case TyKind::AsyncLock:
-        case TyKind::AsyncQueue:
-        case TyKind::Buffer:  // 0.537: RC-managed contiguous memory
-        case TyKind::TypeObj:
-        case TyKind::ClassObj:
-        case TyKind::AsyncTimeout:
-        case TyKind::AsyncTaskGroup:
-        case TyKind::AsyncSemaphore:
-        case TyKind::Exception:  // 异常值：堆对象，args 列表归它所有
-        case TyKind::Range:  // range 对象：堆上的惰性序列
-        case TyKind::Complex:
-        case TyKind::File:
-        case TyKind::Random:
-        case TyKind::CompletedProcess:
-        case TyKind::StatResult:
-        case TyKind::StructTime:
-        case TyKind::UnameInfo:
-        case TyKind::FloatInfo:
-        case TyKind::SysFlags:
-        case TyKind::Popen:
-        case TyKind::Regex:
-        case TyKind::Match:
-        case TyKind::DateTime:
-        case TyKind::TimeDelta:
-        case TyKind::Path:
-        case TyKind::Deque:
-        case TyKind::Struct:
-        case TyKind::VThread:
-        case TyKind::Chan:
-        case TyKind::Big:   // P3：BigInt 堆对象（RC 管理，BIG tag=12）
-            return true;
-        case TyKind::Optional:
-            return !t->sub.empty() && ir_is_heap(t->sub[0]);
-        default:
-            return false;
-    }
-}
-
-// 指针类：需要按地址传递 / 取字段的类型
-inline bool ir_is_ref(const TypePtr& t) {
-    if (!t) return false;
-    switch (t->kind) {
-        case TyKind::Str:
-        case TyKind::Bytes:
-        case TyKind::List:
-        case TyKind::Set:
-        case TyKind::Dict:
-        case TyKind::Tuple:
-        case TyKind::Func:
-        case TyKind::BoundMethod:
-        case TyKind::Class:
-        // 值类型结构体（包括 .cpya 声明的 C 结构体）都由 pa_struct_new
-        // 分配，带 RC 头；只有 StructPtr 才可能是没有 RC 头的 C 指针。
-        case TyKind::Struct: return true;
-        case TyKind::StructPtr: return t->st && !t->st->c_struct;
-        case TyKind::Generator:
-        case TyKind::Coroutine:
-        case TyKind::Task:
-        case TyKind::AsyncGenerator:
-        case TyKind::Future:
-        case TyKind::AsyncEvent:
-        case TyKind::AsyncLock:
-        case TyKind::AsyncQueue:
-        case TyKind::TypeObj:
-        case TyKind::ClassObj:
-        case TyKind::AsyncTimeout:
-        case TyKind::AsyncTaskGroup:
-        case TyKind::AsyncSemaphore:
-        case TyKind::Exception:
-        case TyKind::Range:
-        case TyKind::Complex:
-        case TyKind::File:
-        case TyKind::Random:
-        case TyKind::CompletedProcess:
-        case TyKind::StatResult:
-        case TyKind::StructTime:
-        case TyKind::UnameInfo:
-        case TyKind::FloatInfo:
-        case TyKind::SysFlags:
-        case TyKind::Popen:
-        case TyKind::Regex:
-        case TyKind::Match:
-        case TyKind::DateTime:
-        case TyKind::TimeDelta:
-        case TyKind::Path:
-        case TyKind::Deque:
-        case TyKind::VThread:
-        case TyKind::Chan:
-        case TyKind::Big:   // P3：按地址传递（BigInt 堆指针）
-            return true;
-        default:
-            return false;
-    }
 }
 
 inline bool ir_is_int_like(const TypePtr& t) {

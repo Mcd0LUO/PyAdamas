@@ -1,6 +1,7 @@
 // lower/builtin_container.cpp —— 内置函数：容器构造
 #include "lower/impl.h"
 #include "common/pa_format.h"
+#include "typecheck/typecheck.h"
 
 namespace pyadamas {
 

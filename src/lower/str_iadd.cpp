@@ -4,6 +4,7 @@
 #include "lower/impl.h"
 #include <cstdlib>
 #include <cstdio>
+#include "typecheck/types.h"
 
 namespace pyadamas {
 namespace {

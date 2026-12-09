@@ -4,6 +4,7 @@
 #include "lower/borrow_internal.h"
 
 #include <cstdlib>
+#include "typecheck/types.h"
 
 namespace pyadamas {
 

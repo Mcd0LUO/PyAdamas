@@ -84,6 +84,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include "typecheck/types.h"
 
 namespace pyadamas {
 
