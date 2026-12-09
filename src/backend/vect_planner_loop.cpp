@@ -25,6 +25,28 @@ uint64_t f64_bits(double x) {
     return u;
 }
 
+// PYADAMAS_VECT_FLOAT_LIST（默认关）：修浮点 list 的向量路径回归。
+//
+// 0.903（A1）把静态 list[float] 的运行期 elem_kind 从 0 改成了 4（全 double），
+// 但通用向量化的入口 kind 守卫一直只认 0（见本文件下方「每 list：kind==0」），
+// 于是**所有浮点 list 循环的向量路径从 A1 起整段是死代码**：每次进入循环都在
+// 第 4 条守卫（kind）处跳出、整段退回标量尾。nbody 的内层 j 循环（stride-7
+// AoS，trip 4/3/2/1）与 spectral_norm 的 mul_ata/mul_a 内层（float 归约）都
+// 受影响；属于「静默失去优化」而非「变慢」（死守卫代价 ~3M Ir）。
+//
+// 打开后：浮点 list 的守卫改认 elem_kind ∈ {0,4}（0 = A1 前旧口径，4 = A1 后
+// 全 float），int list 不变（仍只认 0）。kind 4 与 0 都是「非堆 8 字节元素」，
+// 向量装载的 raw 位模式、向量写出的 raw movsd 与标量 index.get/set 的
+// kind∈{0,4} 内联快路径（backend/index.cpp）逐位等价，且存储不改变种类。
+// 默认关 → 产物逐字节不变。
+bool vect_float_list_on() {
+    static const bool on = [] {
+        const char* e = std::getenv("PYADAMAS_VECT_FLOAT_LIST");
+        return e != nullptr && e[0] != '\0' && std::strcmp(e, "0") != 0;
+    }();
+    return on;
+}
+
 }  // namespace
 
 bool VectPlanner::try_loop(const Block& b) {
@@ -746,8 +768,19 @@ bool VectPlanner::try_loop(const Block& b) {
     // 所以元素类型/kind 必须在入口一次证完）。
     for (const std::string& lk : L.lists) {
         gen_.emit2(MOp::kMovq, L.list_base_mop(L.list_rep[lk]), kRax);
-        gen_.emit_imm(MOp::kCmpq, 0, AsmGen::op_mem(kRax, 24));
-        gen_.emit_jmp(MOp::kJne, L.tail);
+        if (vect_float_list_on() && L.list_elem_float(L.list_rep[lk]) == 0) {
+            // 浮点 list：0.903 A1 起静态 list[float] 的 elem_kind 是 4（全 float），
+            // 旧口径是 0。两者都表示「元素是非堆 8 字节值」：装载 raw 位模式与
+            // 标量 float 快路径（backend/index.cpp：kind∈{0,4} 都走内联 movsd）
+            // 逐位一致；存储也不改种类 → 两者都放行。kind & ~4 == 0 一次判完
+            // （与 inline_containers 的 kind0|4 合并判据同口径）。
+            gen_.emit2(MOp::kMovq, AsmGen::op_mem(kRax, 24), kRax);
+            gen_.emit_imm(MOp::kAndq, -5, kRax);
+            gen_.emit_jmp(MOp::kJne, L.tail);
+        } else {
+            gen_.emit_imm(MOp::kCmpq, 0, AsmGen::op_mem(kRax, 24));
+            gen_.emit_jmp(MOp::kJne, L.tail);
+        }
     }
     // 每基址键：0 <= coef*(n-1)+inv+off < len（逐步 jo 溢出检查 → 跳标量）。
     for (const AffBase& bb : L.bases)
