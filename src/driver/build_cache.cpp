@@ -192,6 +192,7 @@ std::string toolchain_id() {
         std::string cg;
         for (const char* k : {"PYADAMAS_VECT", "PYADAMAS_VECT_FASTFLOAT",
                               "PYADAMAS_VECT_FLOAT_LIST",
+                              "PYADAMAS_VECT_TEMP_DEAD",
                               "PYADAMAS_AVX2", "PYADAMAS_AVX512",
                               "PYADAMAS_NO_BOUNDS", "PYADAMAS_EXC_DIRECT",
                               "PYADAMAS_DEVIRT_VCALL",

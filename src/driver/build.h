@@ -103,7 +103,7 @@ struct Program {
     bool str_iadd = false;
     // 唯一持有者 list 的后缀原地收缩（B2，-O3 默认开）：见 lower/list_suffix.cpp。
     bool list_suffix = false;
-    // dict[str, 标量] 专用快入口（PYADAMAS_INLINE_STRDICT，默认关，R4）：
+    // dict[str, 标量]/set[str] 专用快入口（PYADAMAS_INLINE_STRDICT，默认开，R4b；=0 回退）：
     // 改变生成代码（调用符号），必须写进模块缓存清单参与失效。
     bool inline_strdict = false;
     // 运行期类型标签（PYADAMAS_TYPE_TAGS，默认关）：在 P3 shadow tag 之上
