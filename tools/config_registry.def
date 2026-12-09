@@ -134,6 +134,7 @@ PYADAMAS_VECT_GUARD_OPT | env | experimental | on | 1 | key | docs/arch/38-r6-gu
 PYADAMAS_VECT_TEMP_DEAD | env | experimental | on | 1 | key | docs/arch/33-r3-vector-regression.md | 循环出口死值判定：临时槽/j-alias 槽被兄弟循环共用时，循环内的写若在出口之后读到前必先被重写，则允许向量化并跳过该死 store（nbody for i in range(5) 更新循环）；默认开，=0 回退旧 outside_read 判据
 PYADAMAS_VECT_TAIL_FAST | env | experimental | on | 1 | key | docs/arch/35-r5-tail-fast.md | 2-lane 向量循环的尾处理泛化：余 1 个元素时按 hi-only 模式再发一次向量体（只保 lane1 的写），复用入口已证的 len/kind/负索引/别名守卫，不再走逐元素全检查的标量体；默认开，=0 与改动前逐字节相同
 PYADAMAS_VECT_BODY_CLEAN | env | experimental | on | 1 | key | docs/arch/38-r6-vect-body-clean.md | 向量循环体通用清理（R6）：①死值消除扩展到所有向量循环（原只覆盖含 coef==0 广播装载的循环），删掉「只被折叠仿射下标使用」的向量整数运算（如 i*7 的 i64 乘法重建）；②同一仿射下标（同 list/coef/inv/off）的重复 IndexLoad 合并到首个装载，逐 lane 同元素，安全性由「两次装载之间的写必须不同 list 或同 (coef,inv) 且 off 不同」保证；默认开，=0 与改动前逐字节相同
+PYADAMAS_VECT_PRO_CLEAN | env | experimental | on | 1 | key | docs/arch/41-r7-nbody-rest.md | 向量循环通用清理（R7）：①不变量广播清单按死值消除后的存活集合过滤（classify 早于 DCE 收集的 InvI/InvF 里只被死值指令使用的广播不再发 setup）；②跨组地址区间不相交守卫（dj_guards）证明后的同仿射下标重复 IndexLoad 合并（跨 (coef,inv) 组的写被证明不可能命中该元素时也允许合并）；默认开，=0 与 R6 逐字节相同
 PYADAMAS_VERIFY_IR | env | diagnostic | 0 | 0 | n-a | docs/ir-verify.md | IR 校验模式：1=报告、2=违规中止编译
 PYADAMAS_VERSION | macro | stable | CHANGELOG 最新版本 | 0 | n-a | docs/compile-speed.md | 编译器版本串（只生成一个头、只被 ir/version.cpp 包含）
 PYADAMAS_VT_ISOLATE | env | experimental | off | 0 | n-a | docs/mn-concurrency-design.md | P2 隔离模式：go/make_chan 只允许标量等静态边界检查

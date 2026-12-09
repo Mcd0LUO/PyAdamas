@@ -109,6 +109,23 @@ bool vect_body_clean_on() {
     return on;
 }
 
+// PYADAMAS_VECT_PRO_CLEAN（默认开，R7）：本轮两处通用清理，判据只有 IR 使用
+// 关系与入口已证的守卫结论，无基准名/循环形状特判：
+//  1) 不变量广播清单按**死值消除后**的存活集合过滤：classify 在角色判定阶段
+//     就把 InvI/InvF 操作数记进 inv_floats/inv_ints（早于 DCE），于是「只被
+//     死值指令使用」的常量/槽广播逃过 R6 的存活过滤，白占一个 xmm 和 3 条
+//     setup 指令（nbody 内层 j 体的常量 7 广播即此）。
+//  2) 跨组「地址区间不相交」守卫证明后的重复装载合并（实现见
+//     backend/vect_planner_alias.cpp 的 load_cse_disjoint）。
+// 默认开；=0 时两处都不做，产物与 R6 逐字节相同。
+bool vect_pro_clean_on() {
+    static const bool on = [] {
+        const char* e = std::getenv("PYADAMAS_VECT_PRO_CLEAN");
+        return !(e != nullptr && std::strcmp(e, "0") == 0);
+    }();
+    return on;
+}
+
 }  // namespace
 
 // R5 尾快路径的形状/寄存器可行性判定（分析全部完成后调用；判据只有 IR 结构与
@@ -577,6 +594,7 @@ bool VectPlanner::try_loop(const Block& b) {
     bool has_bcast = false;
     for (const Access& a : L.accesses) if (a.coef == 0) has_bcast = true;
     const bool body_clean = vect_body_clean_on();
+    const bool pro_clean = vect_pro_clean_on();
     const bool dead_all = has_bcast || body_clean;   // =0：旧判据（逐字节回退）
     std::unordered_set<VReg> needed;
     if (dead_all) {
@@ -647,6 +665,21 @@ bool VectPlanner::try_loop(const Block& b) {
                 L.has_j_operand = true;
         }
     }
+    // ── 不变量广播清单按存活集合过滤（PYADAMAS_VECT_PRO_CLEAN）──────────
+    // classify 在角色判定阶段（死值消除之前）就把 InvI/InvF 操作数记进了
+    // inv_floats/inv_ints，R6 的存活过滤只作用于后面从 cls 补收的那一遍，
+    // 于是「只被死值指令使用」的广播仍在清单里 → 白发 2-3 条 setup（还占一个
+    // xmm）。这里在死值消除之后按同一份 needed 集合把两份清单直接过滤。
+    if (pro_clean && dead_all) {
+        auto live = [&](VReg v) { return needed.count(L.resolve_src(v)) != 0; };
+        auto drop = [&](std::vector<VReg>& vs) {
+            vs.erase(std::remove_if(vs.begin(), vs.end(),
+                                    [&](VReg v) { return !live(v); }),
+                     vs.end());
+        };
+        drop(L.inv_floats);
+        drop(L.inv_ints);
+    }
     // 不变量广播清单补全：classify 只在 float 常量/float 槽/int Bin 操作数处
     // 收集，但 ConstInt 还可直接出现在 map 存储值（c[i]=1）或 reduction expr
     // （s+=1）——这些 InvI 同样要广播。漏收 → 发射期 xmm_of 查无寄存器 →
@@ -707,6 +740,9 @@ bool VectPlanner::try_loop(const Block& b) {
     }
 
     if (!plan_aliases(L)) return false;
+
+    // ── 跨组不交叠守卫证明后的重复装载合并（PYADAMAS_VECT_PRO_CLEAN）─────
+    if (pro_clean) L.load_cse_disjoint();
 
     // ── 寄存器分配可行性（发射前 dry-run）────────────────────────────────
     // GPR：j（提升 GPR 或 rsi 工作）；data 指针每 list 一个；rax 循环临时。
