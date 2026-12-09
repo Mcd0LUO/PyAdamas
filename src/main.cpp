@@ -66,6 +66,8 @@
 
 using pyadamas::read_file;
 using pyadamas::report;
+using pyadamas::report_error;
+using pyadamas::report_internal_error;
 using pyadamas::shell_quote;
 using pyadamas::make_temp;
 using pyadamas::Program;
@@ -204,9 +206,8 @@ bool attach_module_input(pyadamas::Program& prog, const std::string& entry_path,
                          bool locked) {
     if (!module_map_path.empty()) {
         if (locked) {
-            std::fprintf(stderr,
-                         "error: --locked cannot be combined with --module-map: with a manifest "
-                         "the lock is the map\n");
+            report_error("--locked cannot be combined with --module-map: with a manifest the "
+                         "lock is the map", "E4003");
             return false;
         }
         // 显式 --module-map 是 legacy 逃生口：它优先于清单。但清单项目里
@@ -214,7 +215,8 @@ bool attach_module_input(pyadamas::Program& prog, const std::string& entry_path,
         const std::string seen_manifest =
             !manifest_flag.empty() ? manifest_flag
                                    : pyadamas::find_manifest(entry_path).value_or("");
-        if (!seen_manifest.empty())
+        // --json-diagnostics：stderr 只允许诊断 JSON 行，note 不是诊断，不输出。
+        if (!seen_manifest.empty() && !pyadamas::json_diagnostics())
             std::fprintf(stderr,
                          "note: --module-map was given; ignoring '%s' and its lock for this "
                          "build\n",
@@ -222,7 +224,7 @@ bool attach_module_input(pyadamas::Program& prog, const std::string& entry_path,
         std::string err;
         auto map = pyadamas::load_module_map(module_map_path, err);
         if (!map) {
-            std::fprintf(stderr, "error: %s\n", err.c_str());
+            report_error(err, "E4004");
             return false;
         }
         prog.module_map = std::make_shared<pyadamas::ModuleMap>(std::move(*map));
@@ -233,10 +235,10 @@ bool attach_module_input(pyadamas::Program& prog, const std::string& entry_path,
     if (manifest_path.empty()) manifest_path = pyadamas::find_manifest(entry_path).value_or("");
     if (manifest_path.empty()) {
         if (locked) {
-            std::fprintf(stderr,
-                         "error: --locked needs a pyadamas.toml (none found from '%s' upward); "
-                         "drop --locked for a manifest-less project\n",
-                         entry_path.c_str());
+            report_error(pa_format("--locked needs a pyadamas.toml (none found from '{}' "
+                                   "upward); drop --locked for a manifest-less project",
+                                   entry_path),
+                         "E4003");
             return false;
         }
         return true;  // 无清单：保持现有行为
@@ -259,21 +261,21 @@ bool attach_module_input(pyadamas::Program& prog, const std::string& entry_path,
         if (!lock_exists) {
             // 「锁缺失」也是一种不一致：把「将会写出的锁」全部按新增打出来。
             const std::string diff = pyadamas::diff_locks(*want, pyadamas::Lock{});
-            std::fprintf(stderr,
-                         "error: pyadamas.lock is missing (--locked); run 'pyadamas resolve' to "
-                         "create it\n%s",
-                         diff.c_str());
+            std::string msg =
+                "pyadamas.lock is missing (--locked); run 'pyadamas resolve' to create it\n" +
+                diff;
+            if (!msg.empty() && msg.back() == '\n') msg.pop_back();
+            report_error(msg, "E4004");
             return false;
         }
         auto got = pyadamas::read_lock(lock_file);
         if (!got) return false;
         const std::string diff = pyadamas::diff_locks(*want, *got);
         if (!diff.empty()) {
-            std::fprintf(stderr,
-                         "error: pyadamas.lock is out of date: the manifest or a dependency "
-                         "source changed\n%s"
-                         "  run 'pyadamas resolve' to update the lock, or revert the change\n",
-                         diff.c_str());
+            const std::string msg =
+                "pyadamas.lock is out of date: the manifest or a dependency source changed\n" +
+                diff + "  run 'pyadamas resolve' to update the lock, or revert the change";
+            report_error(msg, "E4004");
             return false;
         }
         chosen = std::move(*got);
@@ -288,18 +290,21 @@ bool attach_module_input(pyadamas::Program& prog, const std::string& entry_path,
                 chosen = std::move(*got);
                 have_lock = true;
             } else {
-                std::fprintf(stderr,
+                if (!pyadamas::json_diagnostics())
+                    std::fprintf(stderr,
                              "note: pyadamas.lock is out of date; building from pyadamas.toml "
                              "(run 'pyadamas resolve' to update the lock)\n%s",
                              diff.c_str());
             }
         } else {
-            std::fprintf(stderr,
+            if (!pyadamas::json_diagnostics())
+                std::fprintf(stderr,
                          "note: pyadamas.lock cannot be read; building from pyadamas.toml "
                          "(run 'pyadamas resolve' to rewrite it)\n");
         }
     } else {
-        std::fprintf(stderr,
+        if (!pyadamas::json_diagnostics())
+            std::fprintf(stderr,
                      "note: no pyadamas.lock yet; building from pyadamas.toml "
                      "(run 'pyadamas resolve' to pin it)\n");
     }
@@ -339,12 +344,12 @@ static int cmd_deps(const std::string& path,
             } else {
                 std::ofstream out(output, std::ios::binary);
                 if (!out) {
-                    std::fprintf(stderr, "error: cannot write '%s'\n", output.c_str());
+                    report_error(pa_format("cannot write '{}'", output), "E4005");
                     return 1;
                 }
                 out << json;
                 if (!out) {
-                    std::fprintf(stderr, "error: cannot write '%s'\n", output.c_str());
+                    report_error(pa_format("cannot write '{}'", output), "E4005");
                     return 1;
                 }
             }
@@ -357,10 +362,10 @@ static int cmd_resolve(const std::string& path, const std::string& manifest_flag
         std::string manifest_path = manifest_flag;
         if (manifest_path.empty()) manifest_path = pyadamas::find_manifest(path).value_or("");
         if (manifest_path.empty()) {
-            std::fprintf(stderr,
-                         "error: no pyadamas.toml found from '%s' upward; run resolve inside a "
-                         "package project or pass --manifest <file>\n",
-                         path.empty() ? "." : path.c_str());
+            report_error(pa_format("no pyadamas.toml found from '{}' upward; run resolve "
+                                   "inside a package project or pass --manifest <file>",
+                                   path.empty() ? "." : path),
+                         "E4004");
             return 1;
         }
         auto manifest = pyadamas::load_manifest(manifest_path);
@@ -380,19 +385,19 @@ static int cmd_cdecl(const std::string& path, const std::string& output,
                        const std::vector<std::string>& cdecl_links,
                        const std::vector<std::string>& include_dirs) {
         if (output.empty()) {
-            std::fprintf(stderr, "error: cdecl needs '-o <out.cpya>'\n");
+            report_error("cdecl needs '-o <out.cpya>'", "E4003");
             return 2;
         }
         std::string module = std::filesystem::path(output).stem().string();
         std::string err;
         std::string text = pyadamas::cdecl_generate(path, module, cdecl_links, include_dirs, err);
         if (text.empty()) {
-            std::fprintf(stderr, "error: %s\n", err.c_str());
+            report_error(err, "E4006");
             return 1;
         }
         std::ofstream out(output, std::ios::binary);
         if (!out) {
-            std::fprintf(stderr, "error: cannot write '%s'\n", output.c_str());
+            report_error(pa_format("cannot write '{}'", output), "E4005");
             return 1;
         }
         out << text;
@@ -430,16 +435,16 @@ static bool setup_program(Program& prog, const std::string& path,
         // 自己在跑另一条分配路径，静默跑默认路径会拿到假数据。
         if (const char* sp = std::getenv("PYADAMAS_RA_SPLIT");
             sp != nullptr && std::string_view(sp) != "0" && sp[0] != '\0') {
-            std::fprintf(stderr,
-                         "error: PYADAMAS_RA_SPLIT 已删除（split 分配器会死循环/"
-                         "算错值），见 docs/regalloc.md\n");
+            report_error("PYADAMAS_RA_SPLIT 已删除（split 分配器会死循环/算错值），"
+                         "见 docs/regalloc.md",
+                         "E4003");
             return 2;
         }
         if (const char* sc = std::getenv("PYADAMAS_SPLIT_MAXREG");
             sc != nullptr && sc[0] != '\0') {
-            std::fprintf(stderr,
-                         "error: PYADAMAS_SPLIT_MAXREG 已删除（只对已删除的 split "
-                         "分配器有效），见 docs/regalloc.md\n");
+            report_error("PYADAMAS_SPLIT_MAXREG 已删除（只对已删除的 split 分配器有效），"
+                         "见 docs/regalloc.md",
+                         "E4003");
             return 2;
         }
         // 图着色分配器（PYADAMAS_RA_GRAPH）已整段删除：它在 -O2 下会把
@@ -449,9 +454,9 @@ static bool setup_program(Program& prog, const std::string& path,
         // 分配路径拿到假数据。
         if (const char* rg = std::getenv("PYADAMAS_RA_GRAPH");
             rg != nullptr && std::string_view(rg) != "0" && rg[0] != '\0') {
-            std::fprintf(stderr,
-                         "error: PYADAMAS_RA_GRAPH 已移除（图着色分配器会在 -O2 下"
-                         "生成错误代码，见 docs/regalloc.md）\n");
+            report_error("PYADAMAS_RA_GRAPH 已移除（图着色分配器会在 -O2 下生成错误代码，"
+                         "见 docs/regalloc.md）",
+                         "E4003");
             return 2;
         }
         // -O3（0.847）：默认打开三类实测非负的 opt-in 改动——inline_opt、
@@ -476,10 +481,9 @@ static bool setup_program(Program& prog, const std::string& path,
         // A/B 脚本以为自己在跑特化路径却拿到同一份产物。
         if (const char* se = std::getenv("PYADAMAS_SIMD");
             se != nullptr && std::string_view(se) != "0" && se[0] != 0) {
-            std::fprintf(stderr,
-                         "error: PYADAMAS_SIMD 已删除（特化 SIMD 模板对当前 IR 全部"
-                         "失配，见 docs/simd-vectorization-design.md 与 CHANGELOG "
-                         "0.480）\n");
+            report_error("PYADAMAS_SIMD 已删除（特化 SIMD 模板对当前 IR 全部失配，"
+                         "见 docs/simd-vectorization-design.md 与 CHANGELOG 0.480）",
+                         "E4003");
             return 2;
         }
         // 通用循环自动向量化（**默认开**，0.384）：认任意可数循环的
@@ -614,7 +618,7 @@ static int cmd_build_or_run(pyadamas::Program& prog, const std::string& mode,
             if (mode == "run") {
                 auto tmp = make_temp("");
                 if (!tmp) {
-                    std::fprintf(stderr, "error: %s\n", tmp.error().c_str());
+                    report_error(tmp.error(), "E4005");
                     return 1;
                 }
                 out = *tmp;
@@ -628,7 +632,7 @@ static int cmd_build_or_run(pyadamas::Program& prog, const std::string& mode,
         }
         if (prog.compile_only) {
             if (mode == "run") {
-                std::fprintf(stderr, "error: --compile-only 不能和 run 一起用\n");
+                report_error("--compile-only 不能和 run 一起用", "E4003");
                 return 1;
             }
             // 只把入口模块的目标文件交付给调用方；其余模块对象留在缓存目录（-v 打印）。
@@ -642,8 +646,8 @@ static int cmd_build_or_run(pyadamas::Program& prog, const std::string& mode,
             std::filesystem::copy_file(prog.entry->obj_path, obj_out,
                                        std::filesystem::copy_options::overwrite_existing, ec);
             if (ec) {
-                std::fprintf(stderr, "error: cannot write '%s': %s\n", obj_out.c_str(),
-                             ec.message().c_str());
+                report_error(pa_format("cannot write '{}': {}", obj_out, ec.message()),
+                             "E4005");
                 return 1;
             }
             if (prog.verbose) {
@@ -843,8 +847,8 @@ static int parse_options(int argc, char** argv, Options& o) {
             else if (v == "2") o.opt_level = 2;
             else if (v == "3") o.opt_level = 3;
             else {
-                std::fprintf(stderr, "error: invalid optimization level '%s' (expected 0,1,2)\n",
-                             v.c_str());
+                report_error(pa_format("invalid optimization level '{}' (expected 0,1,2)", v),
+                             "E4003");
                 return 2;
             }
         }
@@ -854,10 +858,10 @@ static int parse_options(int argc, char** argv, Options& o) {
             const char* want = argv[i] + 9;
             const pyadamas::TargetABI* abi = pyadamas::find_target_abi(want);
             if (!abi) {
-                std::fprintf(stderr,
-                             "error: unknown target '%s' (expected x86_64-sysv, "
-                             "x86_64-win64)\n",
-                             want);
+                report_error(pa_format("unknown target '{}' (expected x86_64-sysv, "
+                                       "x86_64-win64)",
+                                       want),
+                             "E4003");
                 return 2;
             }
             pyadamas::set_target_abi(abi);
@@ -875,7 +879,7 @@ static int parse_options(int argc, char** argv, Options& o) {
         else if (a.size() > 1 && a[0] == '-') {
             // 0.952：未知选项必须报错。原来一律当文件路径静默吞掉（`--rebild`
             // 会被当成输入文件名，导致「拼错 flag 但 rc=0」）。
-            std::fprintf(stderr, "error: unknown option '%s'\n", a.c_str());
+            report_error(pa_format("unknown option '{}'", a), "E4003");
             return 2;
         }
         else o.path = a;
@@ -888,15 +892,14 @@ static int run_compiler(Options& o) {
     if (o.mode.empty()) o.mode = "ast";
     // resolve 可以只给项目目录（甚至什么都不给：用 cwd），不需要入口文件。
     if (o.path.empty() && o.mode != "resolve") {
-        std::fprintf(stderr, "error: no input file\n");
+        report_error("no input file", "E4003");
         return 2;
     }
     const bool package_mode = o.mode == "resolve" || o.mode == "deps" || o.mode == "asm" ||
                               o.mode == "ir" || o.mode == "build" || o.mode == "run";
     if (!package_mode && (o.locked || !o.manifest_flag.empty())) {
-        std::fprintf(stderr,
-                     "error: --locked/--manifest are only supported by "
-                     "resolve/build/run/asm/ir/deps\n");
+        report_error("--locked/--manifest are only supported by resolve/build/run/asm/ir/deps",
+                     "E4003");
         return 2;
     }
 
@@ -909,7 +912,7 @@ static int run_compiler(Options& o) {
 
     auto src = read_file(o.path);
     if (!src) {
-        std::fprintf(stderr, "error: %s\n", src.error().c_str());
+        report_error(src.error(), "E4005");
         return 1;
     }
 
@@ -942,7 +945,7 @@ static int run_compiler(Options& o) {
     } catch (const pyadamas::ParseError& e) {
         report(o.path, *src, e.line, e.col, e.what(), e.code);
     } catch (const std::exception& e) {
-        std::fprintf(stderr, "%s: internal error: %s\n", o.path.c_str(), e.what());
+        report_internal_error(o.path, e.what());
     }
     return 1;
 }
@@ -982,8 +985,25 @@ int main(int argc, char** argv) {
 
     Options o;
 
+    // P2-5：CLI 解析阶段的诊断（E4003）也要遵守 --json-diagnostics，所以在
+    // parse_options 之前先打开开关。预扫描跳过会吃掉下一个参数的选项（与
+    // parse_options 一致），并在 '--' 处停止（其后是 run 的程序参数）。
+    // 默认模式（无该 flag）不受影响：输出逐字节不变。
+    for (int i = 1; i < argc; ++i) {
+        std::string_view a = argv[i];
+        if (a == "--") break;
+        if (a == "--json-diagnostics") {
+            pyadamas::set_json_diagnostics(true);
+            break;
+        }
+        if (a == "-o" || a == "--out" || a == "--module-map" || a == "--manifest" ||
+            a == "--link" || a == "-I")
+            ++i;  // 这些选项消费下一个参数（不能把它当 flag）
+    }
+
     if (int rc = parse_options(argc, argv, o)) return rc;
-    // P1-3：在产出任何诊断之前打开 JSON 模式。
+    // P1-3：在产出任何诊断之前打开 JSON 模式（P2-5：解析阶段的诊断由上面的
+    // 预扫描提前打开；这里处理剩余的兜底路径）。
     if (o.json_diagnostics) pyadamas::set_json_diagnostics(true);
     return run_compiler(o);
 }

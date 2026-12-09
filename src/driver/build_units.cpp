@@ -77,7 +77,7 @@ UnitStage build_unit_front(Program& p, ModuleUnit& u, bool emit_object, bool ent
           !std::getenv("PYADAMAS_STRICT_CONTRACT_DEPS"))) {
         auto contract_errors = pyadamas::check_module_contract(*tc, u.ast.get());
         if (!contract_errors.empty()) {
-            for (const auto& m : contract_errors) report(u.path, u.source, 0, 0, m);
+            for (const auto& m : contract_errors) report(u.path, u.source, 0, 0, m, "E4002");
             if (!pyadamas::json_diagnostics())
                 std::fprintf(stderr, "%zu error%s in %s\n", contract_errors.size(),
                              contract_errors.size() == 1 ? "" : "s", u.path.c_str());
@@ -193,7 +193,8 @@ UnitStage build_unit_front(Program& p, ModuleUnit& u, bool emit_object, bool ent
                                 report(u.path, u.source, 0, 0,
                                        pa_format("method slot {} of '{}' is used by both "
                                                    "'{}' and '{}' (cross-module slot conflict)",
-                                                   slot, name, sit->second, key));
+                                                   slot, name, sit->second, key),
+                                        "E5001");
                                 conflict = true;
                                 return false;
                             }
@@ -275,7 +276,7 @@ UnitStage build_unit_front(Program& p, ModuleUnit& u, bool emit_object, bool ent
         auto bytes = pyadamas::encode_module_interface(*info);
         if (!bytes) {
             report(u.path, u.source, 0, 0,
-                   pa_format("cannot encode module interface: {}", bytes.error()));
+                   pa_format("cannot encode module interface: {}", bytes.error()), "E4004");
             return UnitStage::kError;
         }
         auto iface_loader = [&p](const std::string& name) -> pyadamas::ModuleInfoPtr {
@@ -287,7 +288,7 @@ UnitStage build_unit_front(Program& p, ModuleUnit& u, bool emit_object, bool ent
         auto norm = pyadamas::decode_module_interface(*bytes, u.path, iface_loader);
         if (!norm) {
             report(u.path, u.source, 0, 0,
-                   pa_format("cannot decode module interface: {}", norm.error()));
+                   pa_format("cannot decode module interface: {}", norm.error()), "E4004");
             return UnitStage::kError;
         }
         (*norm)->interface_hash = pyadamas::hex64(pyadamas::fnv1a64(*bytes));
@@ -302,7 +303,7 @@ UnitStage build_unit_front(Program& p, ModuleUnit& u, bool emit_object, bool ent
         auto bytes = pyadamas::encode_module_interface(*info);
         if (!bytes) {
             report(u.path, u.source, 0, 0,
-                   pa_format("cannot export module interface: {}", bytes.error()));
+                   pa_format("cannot export module interface: {}", bytes.error()), "E4004");
             return UnitStage::kError;
         }
         info->interface_hash = pyadamas::hex64(pyadamas::fnv1a64(*bytes));
