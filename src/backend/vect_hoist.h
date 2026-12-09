@@ -15,6 +15,13 @@ namespace pyadamas {
 // PYADAMAS_VECT_HOIST（默认开；=0 回退旧发射序列，产物逐字节不变）。
 bool vect_hoist_on();
 
+// PYADAMAS_VECT_GUARD_OPT（默认开；=0 回退旧守卫发射序列，产物逐字节不变）。
+// 向量循环入口守卫的通用减量：守卫里由归纳变量/不变量派生的地址算术直接算进
+// 结果寄存器（省掉「movq $0 + addq」两条），折叠成编译期常量的边界直接以
+// cmpq $imm 比较（省掉「movq $imm + cmpq」一条）。判据只有「操作数是不是常量」
+// 与「inv 是否存在」，无基准名/循环形状特判。
+bool vect_guard_opt_on();
+
 // movq 立即数的可编码范围（符号扩展 32 位）；超出范围原码走 movabs，折了不省。
 constexpr bool vect_imm_movq_fits(int64_t v) {
     return v >= std::numeric_limits<int32_t>::min() && v <= std::numeric_limits<int32_t>::max();
