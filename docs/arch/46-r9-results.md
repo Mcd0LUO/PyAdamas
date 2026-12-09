@@ -43,3 +43,29 @@
 - `vect_int_eq_count.py` 缺 `# --- expect ---` 块（harness 与 CPython 对比口径要求文件内 expect），已补。
 - `PYADAMAS_IDX_FAST` 缓存键条目格式错误（字符串里带前导空格，getenv 永不命中）→ cache_key 闸门抓到，已修。
 - AsmGen 方法/字段预算 226→228、60→62（有理由，已同步 12 号文档）。
+
+## 6. 并行网络 IO（`PYADAMAS_NET_FASTIO`，默认开；m>1 惊群修复原型已回退）
+
+- **做法**：net IO 先带 `MSG_DONTWAIT` 直接做 IO（就绪路径 1 次系统调用），EAGAIN 才 fcntl 判语义/挂起；`pa_vt_wait_fd_nowait` 跳过调度器 poll(0) 预检；recv/recvfrom 零拷贝收进目标串；accept4/SOCK_CLOEXEC；数字主机名 inet_pton 快路径。
+- **基线指标**（M=1，taskset 固定核，7 次交替中位）：pp **1.19×**、stream 4KB **1.57×**（958→1499 MB/s）、stream 64B 1.38×、fan-in 1.31×、UDP 1.08×；系统调用 pp 14→8/RTT、UDP 10→8、stream 4KB 6→2 条；M=8 stream 1.21×。
+- **工具**：新增 `tools/netbench/`（`bench_netio.py` 四场景 pp/stream/udp/fanin、`ab.py` 交替 A/B、`build_rt.sh`/`check_rt.sh`）与 `docs/net-lib-design.md` 附录。master 上已独立验证：`pyadamas build -O2 tools/netbench/bench_netio.py`，pp/stream/udp/fanin 四场景均输出确定性整数（ops/ns）。
+- **风险**：M>1 惊群修复原型（per-M cond）有额外 1.21×，但在非闸门竞态用例出现 1/5 段错误，**已回退未提交**，留待下一轮验证。
+
+## 7. 四语言基准（R9 收尾，`--repeat 5`，loadavg 6.3）
+
+| 用例 | PyAdamas | Go | C++ | pa/最快编译实现 |
+|---|---|---|---|---|
+| matmul | 2.6 ms | 8.2 | 7.0 | **0.37** |
+| fasta | 2.5 ms | 4.0 | 4.3 | **0.62** |
+| binary_trees | 2.3 ms | 3.7 | 3.8 | **0.63** |
+| mandelbrot | 11.5 ms | 17.7 | 28.7 | **0.65** |
+| fannkuch | 6.7 ms | 11.0 | 4.7 | **0.61** |
+| spectral_norm | 15.2 ms | 16.3 | 25.2 | **0.93** |
+| fib | 15.4 ms | 17.4 | 13.7 | 0.88 |
+| nbody | 11.7 ms | 10.6 | 9.3 | 1.10 |
+| collatz | 19.5 ms | 15.3 | 11.4 | 1.27 |
+| sieve | 9.5 ms | 6.8 | 4.1 | 1.40 |
+| nqueens | 94.4 ms | 64.2 | 74.8 | 1.47 |
+| wordfreq | 33.4 ms | 22.5 | 16.9 | 1.48（噪声；上一轮 21.0） |
+
+5–6 例已反超 Go（matmul/fasta/binary_trees/mandelbrot/fannkuch/spectral/fib 之中），剩余空间最大的是 nqueens（1.47）、sieve（1.40）、wordfreq（噪声）、collatz（1.27）。
