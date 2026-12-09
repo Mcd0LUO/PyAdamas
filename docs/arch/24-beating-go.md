@@ -44,14 +44,20 @@
 
 1. **collatz / fib 的指令数已经和 Go 持平**（甚至略少）——它们的墙钟差距（0.951 表里 collatz 2.0×、fib 0.88×）
    不是「多做了指令」，而是**同样的指令跑得更慢（IPC 低）**：临时值在栈上，store→load 转发延迟拖住依赖链；间接调用与分支预测也更差。
-2. **nbody / spectral_norm 是真·多做了一倍指令**（2.1–2.4×）：每个元素访问都是 `call pa_list_get/set`，
-   每个算术结果都 `mov` 进栈再读回来。
+2. **nbody / spectral_norm 是真·多做了一倍指令**（2.1–2.4×）：每个算术结果都 `mov` 进栈再读回来；
+   每个元素访问还有边界检查与 `list[float]` 的 kind 守卫（见下方勘误：列表访问本身早已内联）。
+
+> **勘误（2026-12-09 晚，R2 实测）**：`pa_list_get/set` 自 0.287–0.303 起已**默认内联**，动态调用数为 0；
+> asm 里静态出现的 `call pa_list_*` 是越界/kind 不匹配的**慢路径边**，不能当热调用证据。
+> 容器侧真正的剩余开销是：① 每次访问 3 条边界比较（nbody `NO_BOUNDS=1` 上界 **−19.6%**）；
+> ② `list[float]` set 的 kind 守卫（约 7%）；③ RC/tag 往返。nbody/spectral 的指令差主要来自
+> **槽位 spill**（下一节）和上述边界/守卫，而不是容器调用。
 
 ## 2. 逐例归因（都有代码/asm 证据）
 
 ### 2.1 nbody / spectral_norm：容器调用 + 槽位 spill
 
-`spectral_norm` 编译后 asm 的静态调用统计（`asm -O2`，`build/lead`）：
+`spectral_norm` 编译后 asm 的静态调用统计（`asm -O2`，`build/lead`）——这些是**慢路径边**，不是热调用：
 
 ```text
 12 call pa_list_set    8 call pa_list_get    5 call pa_rc_inc_slow   16 call pa_rc_dec_slow
@@ -76,10 +82,10 @@ movq %rax, 40(%rsp)      # %13 = %11//2    → 栈
 ```
 
 同样的算式在 Go 里是 4–5 条寄存器指令。`eval_a` 在 `spectral_norm` 内层被调用 128k 次（N=80 时），
-这层开销直接体现在 2.09× Ir 上。`nbody` 更重：静态 132 个 `pa_list_set` / 39 个 `pa_list_get`。
+`eval_a` 的槽位往返 + 调用本身就是 spectral 的主要指令差来源。
 
 **边界检查的独立上界**（`PYADAMAS_NO_BOUNDS=1` 强制无检查）：nbody Ir 8.72M → 7.01M（**−19.6%**），
-spectral 5.95M → 5.56M（−6.5%）。所以边界检查是第二层，第一层是「调用 + 栈往返」。
+spectral 5.95M → 5.56M（−6.5%）。容器侧剩余的独立大头是边界检查；「槽位往返 + tag/kind 守卫」仍在第一层。
 
 ### 2.2 为什么寄存器分配没兜住（现状的限制）
 
@@ -101,7 +107,7 @@ Go 用 `map[string]int`（哈希缓存在 string header 上、开放寻址），
 
 ### 2.4 nqueens / collatz / fib：IPC 与调用开销
 
-- nqueens：递归 + 3 个 `list` 参数 + 每层 3 次下标读写。列表元素是 int，但访问仍是调用；Ir 1.21×，墙钟 1.33×。
+- nqueens：递归 + 3 个 `list` 参数 + 每层 3 次下标读写。访问已是内联快路径 + 边界检查（int kind0）；剩余是递归调用与槽位往返。Ir 1.21×，墙钟 1.33×。
 - collatz：Ir 1.01×，墙钟 0.951 表 2.0×（今天现场 1.2×，噪声）。纯整数循环，差距在栈往返依赖链与 `%`/`//` 的指令选择。
 - fib：Ir 0.97×（和 Go 持平；Go 每次调用有栈增长检查，pyadamas 有递归/栈溢出检查，两者相抵），
   但 C++ 只有 1.49M（无 RC、寄存器分配充分）。这是「代码质量」差距，不是算法差距。
@@ -116,7 +122,7 @@ matmul / mandelbrot / sieve 靠**通用向量化**赢（0.39×/1.10×/0.91×）�
 | 编号 | 动作 | 预期收益 | 成本 | 依赖 |
 |---|---|---|---|---|
 | **R1** | **MIR 层 + live-interval 贪心 RA**：IR→MIR（virtual reg / machine op / slot），线性扫描或 LLVM `RegAllocGreedy` 式贪心，跨块+跨调用；块内 vreg 不再落栈；peephole 收尾 | nbody/spectral Ir **−20~30%**、IPC +10–20%；collatz/nqueens **−5~15%** | 3–5 人周 | 无 |
-| **R2** | **容器访问内联 + 类型化容器**：`pa_list_get/set` 生成内联快路径（边界检查 + elem_kind + 慢路径 fallback）；`list[float]`/`list[int]` 直接下标无 tag 分发；`range(n)` 循环的边界检查版本化/消除（有 `docs/bounds-elimination-attempt.md` 的失败记录，需按 MIR 重做） | nbody/spectral Ir **再 −20~40%**（NO_BOUNDS 上界 −20% / −6.5%，加上调用消除更大）；nqueens −10~20% | 2–3 人周 | R1（或可与 R1 并行做） |
+| **R2b** | **循环边界消除 + float kind 守卫合并**（原 R2「容器调用内联」已在 0.287–0.303 默认落地）：任意系数仿射下标（`i*7`）+ `list[float]` kind4 守卫；带版本化回退 | nbody Ir **−20%+**（NO_BOUNDS 上界 −19.6%）、spectral −6.5%+；nqueens −5~10% | 2–3 人周 | R1（或先独立做） |
 | **R3** | **类型化数组上的 SIMD**：R2 之后 `list[float]` 是连续 f64，nbody/spectral 的点积/力累加可向量化 4–8 宽 | nbody/spectral **1.5–3×**（Go 基本不自动向量化 → 这是「甩开」而不是「追平」的关键） | 2–4 人周 | R2 |
 | **R4** | **字符串/字典快路径**：string 头缓存 hash；dict 内联探测（开放寻址/小表线性）；`str + str`/`str(int)` 快路径；str 常量折叠 | wordfreq **−20~30%** | 2 人周 | 无 |
 | **R5** | **内联与专化**：cost model（LLVM `InlineCost` 思路）+ 小函数（eval_a/steps 类）在 -O2 就内联；跨函数常量传播/参数专化 | 标量循环 −5~15% | 2 人周 | R1（MIR 后内联更安全） |
