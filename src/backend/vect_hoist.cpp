@@ -56,4 +56,12 @@ bool vect_guard_opt_on() {
     return on;
 }
 
+bool vect_guard_prov_on() {
+    static const bool on = [] {
+        const char* e = std::getenv("PYADAMAS_VECT_GUARD_PROV");
+        return !(e != nullptr && std::strcmp(e, "0") == 0);
+    }();
+    return on;
+}
+
 }  // namespace pyadamas

@@ -68,6 +68,8 @@ PYADAMAS_INLINE_DBG | env | diagnostic | off | 0 | n-a | docs/inline-devirt-desi
 PYADAMAS_INLINE_LIST | env | experimental | off | 1 | key | docs/experiment-switches.md | call.rt pa_list_get/pa_list_set 的内联下标快路径（R2 容器内联实验，backend/inline_containers.cpp；门控关逐字节不变）
 PYADAMAS_INLINE_OPT | env | experimental | off（-O3 开） | 1 | key | docs/experiment-switches.md | 内联/devirt 深化
 PYADAMAS_INLINE_STRDICT | env | stable | on | 1 | key | docs/experiment-switches.md | R4b：dict[str,标量]/set[str] 专用快入口（chash + 开放寻址探测内联；调用点形状收窄，回落尾调用化）；默认开，=0 回退通用入口
+PYADAMAS_INT_TESTFUSE | env | experimental | on | 1 | key | docs/arch/43-r8-testfuse.md | 零值测试的掩码运算整条免发：`x & M` / `x % 2^k` 的结果只被紧邻的 `cmp.eq/ne ..., 0`+branch 用于零值判定时，改发一条 `testq $M, x`（collatz `if n % 2 == 0` 每轮 3 条并成 1 条）；默认开，=0 产物逐字节回退
+PYADAMAS_INT_INPLACE_DIV | env | experimental | on | 1 | key | docs/arch/43-r8-testfuse.md | 2 的幂除数/取模在「目标位置 == 左操作数寄存器」时就地算（`n = n // 2` 从 mov+sar+mov 三条变 sar 一条）；默认开，=0 产物逐字节回退
 PYADAMAS_IR_CHECK | env | diagnostic | off | 0 | n-a | docs/ir.md | lowering 后 IR 结构自检（失败 abort）
 PYADAMAS_JOBS | env | experimental | auto（min(8,核数)） | 0 | n-a | docs/arch/21-parallel-default.md | 模块构建并行度：worker 数（0/1=串行，上限 8）；不改生成物
 PYADAMAS_JOBS_CODEGEN | env | experimental | on（JOBS>1 时） | 0 | n-a | docs/arch/21-parallel-default.md | 需 PYADAMAS_JOBS>1：lower 串行 + 已 lower 模块的 codegen/as 流水并行；只改调度，不改生成物
@@ -121,6 +123,7 @@ PYADAMAS_STRICT_CONTRACT_DEPS | env | stable | off | 0 | n-a | docs/static-bound
 PYADAMAS_STRICT_CONTRACT_ENTRY | env | stable | off | 0 | n-a | docs/static-boundary-contract.md | 对入口程序模块也跑契约检查
 PYADAMAS_STR_IADD | env | experimental | off（-O2 起开） | 1 | key | docs/str-iadd-design.md | s = s + t 唯一所有者原地追加（把 O(n^2) 拼接降为 O(1)）
 PYADAMAS_STR_IADD_DBG | env | diagnostic | off | 0 | n-a | docs/str-iadd-design.md | str iadd 命中/放弃调试输出
+PYADAMAS_STR_HASH_FUSE | runtime-env | experimental | off | 0 | n-a | docs/runtime.md | runtime/rt_core.c 读取：拼接结果（<=8 字节）在拷贝字节时顺带算好 chash（FNV+mix64 与 dict_str_hash 同一实现），默认关、=1 开启；仅影响运行期行为不进 codegen
 PYADAMAS_STR_INT_CACHE | runtime-env | stable | on | 0 | n-a | docs/runtime.md | runtime/rt_core.c 读取：str(int) 的小整数（绝对值 <1000）十进制串驻留表（零分配、零 RC、chash 预算），默认开；=0 回退每次新分配
 PYADAMAS_SUPER_DEBUG | env | diagnostic | off | 0 | n-a | - | 多继承 thunk/父类调用调试输出
 PYADAMAS_TEST_ASAN | test-harness | diagnostic | off | 0 | n-a | docs/testing.md | 测试套件用：ASan 模式标记（tests/run_tests.sh 读，编译器不读）
@@ -134,6 +137,7 @@ PYADAMAS_VECT_FASTFLOAT | env | experimental | off | 1 | key | docs/experiment-s
 PYADAMAS_VECT_FLOAT_LIST | env | stable | on | 1 | key | docs/experiment-switches.md | 修浮点 list 的向量路径回归：入口 kind 守卫放行 elem_kind==4（0.903 A1 起 list[float] 是 kind4，老守卫只认 0 → 浮点向量路径整段死代码）；默认开，=0 回退旧守卫
 PYADAMAS_VECT_HOIST | env | experimental | on | 1 | key | docs/arch/36-r5-vect-hoist.md | 向量循环入口守卫 setup 的编译期提升：守卫上界 coef*(n-1)+off 在上界 n 是常量、无运行期 inv 时折成一条 mov（替代 mov imul jo add jo），编译期即溢出则发无条件 jmp 标量尾；默认开，=0 回退旧发射序列（产物逐字节不变）
 PYADAMAS_VECT_GUARD_OPT | env | experimental | on | 1 | key | docs/arch/39-r6-guard-opt.md | 向量循环入口守卫的通用减量：区间不相交守卫的端点直接算进结果寄存器（无 inv 时省掉 movq $0 + addq 两条），折叠成编译期常量的上界/端点直接 cmpq $imm 比较（省掉 movq $imm），coef==0 的不变量下标守卫复用非负检查里已算的 inv+off；默认开，=0 回退旧守卫发射序列（产物逐字节不变）
+PYADAMAS_VECT_GUARD_PROV | env | experimental | on | 1 | key | docs/arch/43-r8-guard-prov.md | 向量循环入口「守卫 + setup」直线段的块内可用值缓存：同一入口可读内存操作数（list 对象指针 / inv 来源）只装一次进段内 scratch（%r10/%r11），后续守卫/基址发射点直接复用该寄存器（nbody j 入口每 20 万次省 7 条）；默认开，=0 回退旧发射序列（产物逐字节不变）
 PYADAMAS_VECT_TEMP_DEAD | env | experimental | on | 1 | key | docs/arch/33-r3-vector-regression.md | 循环出口死值判定：临时槽/j-alias 槽被兄弟循环共用时，循环内的写若在出口之后读到前必先被重写，则允许向量化并跳过该死 store（nbody for i in range(5) 更新循环）；默认开，=0 回退旧 outside_read 判据
 PYADAMAS_VECT_TAIL_FAST | env | experimental | on | 1 | key | docs/arch/35-r5-tail-fast.md | 2-lane 向量循环的尾处理泛化：余 1 个元素时按 hi-only 模式再发一次向量体（只保 lane1 的写），复用入口已证的 len/kind/负索引/别名守卫，不再走逐元素全检查的标量体；默认开，=0 与改动前逐字节相同
 PYADAMAS_VECT_BODY_CLEAN | env | experimental | on | 1 | key | docs/arch/38-r6-vect-body-clean.md | 向量循环体通用清理（R6）：①死值消除扩展到所有向量循环（原只覆盖含 coef==0 广播装载的循环），删掉「只被折叠仿射下标使用」的向量整数运算（如 i*7 的 i64 乘法重建）；②同一仿射下标（同 list/coef/inv/off）的重复 IndexLoad 合并到首个装载，逐 lane 同元素，安全性由「两次装载之间的写必须不同 list 或同 (coef,inv) 且 off 不同」保证；默认开，=0 与改动前逐字节相同

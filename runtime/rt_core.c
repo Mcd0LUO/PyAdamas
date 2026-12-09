@@ -414,7 +414,13 @@ typedef struct PaHeap {
    是一次可预测的分支；不可能为了省体积把它做成函数调用。 */
 static PaHeap g_heaps[16];   /* 零初值 → .bss */
 
-static inline PaHeap* pa_heap(void) {
+/* always_inline 是硬性要求（原注释这里就写着「不可能为了省体积把它做成
+   函数调用」）：热路径（每次分配/释放）都走它，一旦被 GCC 因为 TU 变长
+   而踢出内联，rc_alloc_core / rc_unlink / pa_rc_dec_slow 的每条内存路径
+   都多一次 call/ret。实测 rt_core.c 只加了几十行无关代码，queue_sim 的
+   pa_heap 就从 9.6M Ir 涨到 22.9M（+13.3M）—— 这是 inlining 决策漂移，
+   不是逻辑改动，固定住它避免后续再次漂移。 */
+static inline __attribute__((always_inline)) PaHeap* pa_heap(void) {
     // 0.881（实验）：PYADAMAS_HEAP_PER_M=1 时按 TLS pa_cur_m 索引（每 M 一份 GC 记账）。
     // 默认 0 = 单实例，行为与 0.880 完全一致；隔离模式语料用于验证。
     static int per_m = -1;
@@ -1065,6 +1071,82 @@ static void str_pool_put(PyAdamasRc* h) {
     str_pool_count[c]++;
 }
 
+/* ── SSO 串（len<=7）专用分配/释放快路径 ─────────────────────────────
+   len<=7 的串把字符内联在 PyAdamasStr::hash 里，对象大小恒为
+   sizeof(PyAdamasStr)（40 字节，落 str_pool 第 4 档）。通用 rc_alloc_core
+   对这类固定形状的分配要付「kind 分派 + GC 阈值记账 + per-M 路由 +
+   诊断钩子」的一整套判断，而其中绝大多数对 exact-RC 叶子串是常量。
+
+   门槛（任一不满足就回落通用路径，语义逐位相同）：
+     * exact-RC 叶子模式（gc_untracked_leaves）且索引关闭（rc_index_off）：
+       字符串不进索引/堆链、不驱动 GC 阈值，热路径只需 rc/pad/marked；
+     * 单 M 堆（!pa_heap_per_m_fast）：跨 M 延迟释放队列的排空仍在通用路径；
+     * 诊断全关（mstat_on==0 && pa_diag_rc_on==0）：-1（未初始化）也回落，
+       让通用路径完成 getenv 初始化；统计开启时保持原有逐项记账。
+   非 exact-RC / 索引开启 / 保守 GC / 诊断模式下走原路径，行为不变。 */
+#define STR_SSO_OBJ_SIZE ((int64_t)sizeof(PyAdamasStr))
+#define STR_SSO_CLASS ((int)((STR_SSO_OBJ_SIZE + 7) / 8) - 1)
+
+/* 快路径模式缓存：入口序言（pa_static_strs_init，在所有用户代码之前）把
+   所有前提一次性判好写进这个全局，热路径只剩一次 load + 可预测分支。
+   0（默认，含「序言没跑过」）= 一律走通用路径，语义与改动前逐位相同。 */
+int pa_str_sso_fast;
+
+static inline int str_sso_fast_ok(void) {
+#ifdef PYADAMAS_ALLOC_DEBUG
+    /* 分配器调试版（canary/guard）的块布局与池不兼容：一律走通用路径。 */
+    return 0;
+#else
+    return pa_str_sso_fast;
+#endif
+}
+
+/* 一次性判定（pa_static_strs_init 调用）。条件与 str_sso_alloc_fast 的
+   前提一一对应；任一为假就回通用路径。 */
+void pa_str_fast_mode_init(void) {
+#ifdef PYADAMAS_ALLOC_DEBUG
+    pa_str_sso_fast = 0;
+#else
+    /* PYADAMAS_VT_STATS 的 mstat_on 原本由 rc_alloc_core 懒初始化；这里提前
+       定死，保证快路径的「统计关闭」判断不依赖「是否发生过一次通用分配」。 */
+    if (mstat_on < 0) mstat_on = getenv("PYADAMAS_VT_STATS") ? 1 : 0;
+    const int diag_on = pa_diag_rc_init();
+    pa_str_sso_fast = (gc_untracked_leaves && rc_index_off && !pa_heap_per_m_fast &&
+                       mstat_on == 0 && diag_on == 0)
+                          ? 1
+                          : 0;
+#endif
+}
+
+static inline PyAdamasStr* str_sso_alloc_fast(void) {
+    PyAdamasRc* h = str_pool_get(STR_SSO_OBJ_SIZE);
+    if (__builtin_expect(!h, 0)) {
+        h = (PyAdamasRc*)PA_DBG_MALLOC(STR_SSO_OBJ_SIZE);
+        if (!h) panic_c("out of memory");
+        h->size = (uint32_t)STR_SSO_OBJ_SIZE;
+        h->kind = (uint8_t)PYADAMAS_RC_STR;
+    }
+    h->rc = 1;
+    h->pad = (uint16_t)pa_cur_m;
+    h->prev = NULL;
+    h->next = NULL;
+    h->marked = PYADAMAS_RC_UNTRACKED;
+    return (PyAdamasStr*)((char*)h + PYADAMAS_RC_HDR);
+}
+
+/* 与 str_sso_alloc_fast 配对的释放：SSO 块固定第 4 档，直接挂回池。
+   调用点已确认 marked==UNTRACKED（不进索引）、无 dtor、size==40。 */
+static inline void str_sso_free_fast(PyAdamasRc* h) {
+    if (__builtin_expect(str_pool_count[STR_SSO_CLASS] >= STR_POOL_MAX_SMALL, 0)) {
+        PA_DBG_FREE(h);
+        return;
+    }
+    h->next = str_pool[STR_SSO_CLASS];
+    h->prev = NULL;
+    str_pool[STR_SSO_CLASS] = h;
+    str_pool_count[STR_SSO_CLASS]++;
+}
+
 /* 列表结构体 freelist：PyAdamasList 固定 32 字节，单独一档。data 缓冲
    由 rt_list.c 的 list_buf_pool 管理。 */
 #define LIST_POOL_MAX 64
@@ -1673,7 +1755,10 @@ static void rc_page_rehash(size_t ncap) {
 }
 
 /* 取/建一个页表项；返回 NULL 表示只查不建（has 用）。 */
-static inline RcPageEnt* rc_page_find(uintptr_t base) {
+/* always_inline：索引页探测在每次 put/has/del 上，和 pa_heap 同属「不能
+   因 TU 变长被踢出内联」的小热函数（实测被 outlined 后 binary_trees 的
+   rc_page_find 从 0 变成 49 万 Ir）。 */
+static inline __attribute__((always_inline)) RcPageEnt* rc_page_find(uintptr_t base) {
     size_t s = rc_page_slot(base);
     for (;;) {
         RcPageEnt* e = &rc_page_tab[s];
@@ -2744,6 +2829,21 @@ void pa_rc_dec_slow(void* p) {
         /* weakref 释放钩子（0.953）：只有安装过才多一次可预测判空。
            必须在本对象任何字段被释放前调用 —— 弱引用方会读目标存活状态。 */
         if (__builtin_expect(pa_weak_hook != NULL, 0)) pa_weak_hook((void*)p);
+        /* SSO 串释放快路径（与 str_sso_alloc_fast 配对）：exact-RC 下字符串
+           是 untracked leaf、dtor 恒 NULL、不进索引 —— 直接按固定档位挂回
+           str_pool，省掉后面的归属统计/诊断/__del__/unlink/dtor 分派与
+           str_pool_put 的通用入口（码点索引检查 + 档位计算）。先比 kind
+           （非串对象一次比较就退出），统计/诊断开启或形状不符时照旧走通用
+           路径，逐位同语义。 */
+        if (__builtin_expect(h->kind == PYADAMAS_RC_STR, 1) &&
+            __builtin_expect(pa_str_sso_fast && h->marked == PYADAMAS_RC_UNTRACKED &&
+                                 h->size == (uint32_t)STR_SSO_OBJ_SIZE &&
+                                 mstat_on == 0 && !rc_stats_on && pa_diag_rc_on == 0 &&
+                                 !pa_has_del_classes,
+                             1)) {
+            str_sso_free_fast(h);
+            return;
+        }
     // 0.865：释放归属统计（owner != 当前 M = 跨 M 释放，per-M 隔离堆的硬约束）。
     if (mstat_on > 0) {
         int msl = mstat_slot();
@@ -3142,8 +3242,10 @@ int str_cp_encode(uint32_t cp, char* out) {
 PyAdamasStr* str_alloc_raw(int64_t len) {
     if (len < 0) panic_c("negative string length");
     if (len <= STR_INLINE_MAX) {
-        PyAdamasStr* s =
-            (PyAdamasStr*)rc_alloc((int64_t)sizeof(PyAdamasStr), NULL, NULL, PYADAMAS_RC_STR);
+        PyAdamasStr* s = str_sso_fast_ok() ? str_sso_alloc_fast() : NULL;
+        if (__builtin_expect(!s, 0))
+            s = (PyAdamasStr*)rc_alloc((int64_t)sizeof(PyAdamasStr), NULL, NULL,
+                                       PYADAMAS_RC_STR);
         s->len = len;
         s->pub = -1;
         s->chash = 0;
@@ -3169,8 +3271,10 @@ PyAdamasStr* str_alloc_raw_cap(int64_t len, int64_t cap) {
     if (len < 0) panic_c("negative string length");
     if (cap < len) cap = len;
     if (len <= STR_INLINE_MAX) {
-        PyAdamasStr* s =
-            (PyAdamasStr*)rc_alloc((int64_t)sizeof(PyAdamasStr), NULL, NULL, PYADAMAS_RC_STR);
+        PyAdamasStr* s = str_sso_fast_ok() ? str_sso_alloc_fast() : NULL;
+        if (__builtin_expect(!s, 0))
+            s = (PyAdamasStr*)rc_alloc((int64_t)sizeof(PyAdamasStr), NULL, NULL,
+                                       PYADAMAS_RC_STR);
         s->len = len;
         s->pub = -1;
         s->chash = 0;
@@ -3368,6 +3472,16 @@ static void static_strs_init(void) {
         pa_str_int_cache_limit =
             (ic && ic[0] == '0' && ic[1] == '\0') ? 0 : PA_INT_STR_CACHE_N;
     }
+    /* 拼接结果 chash 预算开关（默认关；=1 开启，见 docs/runtime.md）。 */
+    {
+        const char* hf = getenv("PYADAMAS_STR_HASH_FUSE");
+        pa_env_str_fused = (hf && hf[0] == '1' && hf[1] == '\0');
+    }
+    /* SSO 串分配/释放快路径模式：所有前提在这里一次判好（热路径只读一个
+       全局）。必须在 pa_disable_unknown_index 之后调用 —— 生成代码的
+       main 序言顺序是 pa_gc_init -> pa_disable_unknown_index ->
+       pa_static_strs_init。 */
+    pa_str_fast_mode_init();
     static_strs_ready = 1;
 }
 

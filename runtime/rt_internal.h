@@ -866,6 +866,8 @@ extern PA_MT_TLS int64_t pa_exc_node_depth;
 
 /* 运行时诊断（rt_diag.c）。不设环境变量时全部是空操作。 */
 extern int pa_diag_rc_on;   /* -1=未初始化, 0=关闭, 1=开启 */
+/* 一次性初始化 RC 追踪开关并返回最终值（0=关/1=开）。 */
+int pa_diag_rc_init(void);
 void pa_diag_rc_alloc(void* p, int64_t size, int32_t kind);
 void pa_diag_rc_free(void* p, int32_t kind);
 void pa_diag_temp(const char* what, void* p, int64_t depth);
@@ -1305,6 +1307,10 @@ void closure_destroy(void* p);
 void closure_gc_release(void* p);
 void* pa_closure_new(int64_t code, int64_t n_caps);
 PyAdamasStr* str_alloc_raw(int64_t len);
+/* SSO 串（len<=7）专用分配/释放快路径的模式位：由入口序言
+   （pa_static_strs_init -> pa_str_fast_mode_init）一次性判定，
+   0 = 一律走通用 rc_alloc_core/str_pool_put（语义与改动前逐位相同）。 */
+extern int pa_str_sso_fast;
 PyAdamasStr* str_seal(PyAdamasStr* s);
 PyAdamasStr* str_seal_n(PyAdamasStr* s, int64_t pub);
 PyAdamasStr* str_new(const char* p, int64_t len);
@@ -1665,6 +1671,25 @@ double pa_list_sum_f64(PyAdamasList* l, double start);
 int64_t pa_list_min_i64(PyAdamasList* l);
 int64_t pa_list_max_i64(PyAdamasList* l);
 uint64_t mix64(uint64_t x);
+/* 字符串内容哈希：FNV-1a + mix64。唯一实现（dict_str_hash / 拼接结果预算
+   都走这里），保证 chash 与懒算路径逐位一致。
+   预算时机见 pa_str_concat：长度 <=8 的结果在拷贝时顺带算出 chash
+   （PYADAMAS_STR_HASH_FUSE，默认关、=1 开启；关时仍走懒算）。 */
+static inline int64_t pa_str_hash_final(uint64_t h) {
+    h = mix64(h);
+    return (int64_t)(h ? h : 1);
+}
+static inline int64_t pa_str_hash_bytes(const char* d, int64_t n) {
+    uint64_t h = 1469598103934665603ull;
+    for (int64_t i = 0; i < n; ++i) {
+        h ^= (unsigned char)d[i];
+        h *= 1099511628211ull;
+    }
+    return pa_str_hash_final(h);
+}
+/* 拼接结果 chash 预算开关：入口序言按 PYADAMAS_STR_HASH_FUSE 初始化
+   （默认 0；=1 开启，回退口径是「首次当字典键时才懒算」）。 */
+extern int pa_env_str_fused;
 int64_t dict_hash_value(int64_t kind, int64_t v);
 int dict_key_eq(int64_t kind, int64_t a, int64_t b);
 void dict_destroy(void* p);

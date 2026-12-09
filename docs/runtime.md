@@ -122,6 +122,28 @@ tagged-value 级别的 SSO，只是省掉短串的尾部字符区。
 在 PIE + RELRO 下是只读的，运行时不能在上面做懒缓存。因此 `d["长键"]` 这类
 重复查找不再每次重扫整串。
 
+**SSO 串有专属分配/释放快路径**（R8，默认开，无独立开关——只在
+「exact-RC（索引关闭）+ 单 M 堆 + 诊断全关」这一默认组合下启用，其余组合
+自动回落通用 `rc_alloc_core`/`str_pool_put`，语义逐位相同）。`len<=7` 的对象
+大小恒为 `sizeof(PyAdamasStr)`（40 字节、池第 4 档），通用分配器要付的
+「kind 分派 + GC 阈值记账 + per-M 路由 + 诊断钩子」对它是常量；快路径把
+模式位在入口序言（`pa_static_strs_init -> pa_str_fast_mode_init`）一次性判好，
+热路径只剩池命中 → 写头 → 返回，释放则跳过归属统计/__del__/unlink/dtor 分派
+直接挂回同档池。**wordfreq Ir −15.0%**（142.3M → 120.9M，callgrind Ir；
+控制组用同一 harness 从 e042f4fb runtime 重编），其余基准 ±0.0~−0.5%：
+queue_sim −0.39%、log_parse −0.49%、binary_trees −0.32%、dict_wordfreq
+−0.15%、rec_memo −0.09%、nbody −0.01%（输出全部逐字节一致）。注意
+`pa_heap()`/`rc_page_find()` 这类热小函数固定 `always_inline`——rt_core.c
+变长会让 GCC 把它们踢出内联，queue_sim 曾因此 +1.9%（见代码注释）。
+
+`PYADAMAS_STR_HASH_FUSE`（`runtime-env`，默认 **关**，`=1` 开）：拼接结果
+`<=8` 字节时把字节拷贝与 `chash` 计算融合成一遍（FNV-1a + mix64，与
+`dict_str_hash` 同一实现 `pa_str_hash_bytes`），等价于把「首次当字典键」的
+懒算提前到构造点。对「拼完立刻当字典键」的负载是净赢（wordfreq 再 −1.4%），
+对「只为拼长串」的负载是纯浪费（log_parse +0.8%），因此默认关。
+默认关时 chash 留 0，走原来的懒算路径；两条路径共用同一
+`pa_str_hash_bytes`，哈希值逐位一致。
+
 单码点字符串（`s[i]`、`for c in s`、`chr()`）和 `"True"/"False"/"None"`
 的转换结果是**静态永生对象**：`char_tab[256]` 一次性初始化好全部 256 个槽位
 （索引开启时同时登记进 RC 索引），其中 0x00–0x7F 是合法单码点 UTF-8
