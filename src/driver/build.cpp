@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <expected>
 #include <string_view>
 #include <filesystem>
@@ -470,10 +471,13 @@ bool try_cache(Program& p, ModuleUnit& u) {
 //     needs_dict 的可见顺序都是串行语义的一部分。
 //   * PYADAMAS_JOBS_EMIT=1：把「无 import 的自包含模块」整段放 worker —— 它们
 //     不读别人的接口、不写导入类接口，彼此没有可见性依赖（见 build_parallel）。
+//   * PYADAMAS_JOBS_EMIT=2：P2-C1 S1 / P4-S1p 流水 —— front 仍按 p.order 串行，
+//     随后冻结 ClassInfo::needs_dict，lower → codegen/as 按模块流水（一个模块
+//     lower 完立刻投 codegen/as，不等其它模块），见 build_parallel_emit2。
 //   * PYADAMAS_JOBS_CODEGEN=1：两阶段流水 —— lower 仍按 p.order 串行，已 lower
 //     完的模块把 codegen+as 丢给 worker，与后续模块的 lower 重叠（见
 //     build_parallel_codegen）。
-// 三种模式生成物都与 JOBS=1 逐字节相同（同一份 IR/asm/as 命令/接口字节）；
+// 所有模式生成物都与 JOBS=1 逐字节相同（同一份 IR/asm/as 命令/接口字节）；
 // 失败都先 join 全部 worker 再返回。JOBS=1 时三段紧邻执行，行为同拆分前。
 
 // 模块缓存 manifest 写入串行化：write_manifest 内部的淘汰记账（.cache_gc
@@ -638,7 +642,7 @@ bool build_unit(Program& p, ModuleUnit& u, bool emit_object, bool entry_ir) {
 }
 
 // PYADAMAS_JOBS：0/1/未设 → 串行（默认，与原行为逐字节一致）；上限 8。
-// PYADAMAS_JOBS_EMIT（默认 0）：仅当 JOBS>1 时生效，见 build_parallel。
+// PYADAMAS_JOBS_EMIT（默认 0）：仅当 JOBS>1 时生效，见下方三个并行实现。
 int env_parallel_jobs() {
     const char* v = std::getenv("PYADAMAS_JOBS");
     if (v == nullptr || *v == '\0') return 1;
@@ -648,11 +652,18 @@ int env_parallel_jobs() {
     return static_cast<int>(std::min<long>(n, 8));
 }
 
-// PYADAMAS_JOBS_EMIT（实验，默认 0）：只在 PYADAMAS_JOBS>1 时生效。=1 时把
-// 无 import 的自包含模块整段放 worker（front/lower/codegen/as），见 build_parallel。
-bool env_emit_parallel() {
+// PYADAMAS_JOBS_EMIT（实验，默认 0）：只在 PYADAMAS_JOBS>1 时生效。
+//   0 = 关（默认）：P1-4 安全子集，只并行 finish（as）；
+//   1 = 无 import 的自包含模块整段放 worker（front/lower/codegen/as），见
+//       build_parallel；
+//   2 = P2-C1 S1 两阶段：front 串行 + 冻结 needs_dict + lower/codegen/as
+//       并行，见 build_parallel_emit2。
+// 其它非零值按 1 处理（与旧的「非零即开」语义兼容）。
+int env_emit_mode() {
     const char* v = std::getenv("PYADAMAS_JOBS_EMIT");
-    return v != nullptr && *v != '\0' && *v != '0';
+    if (v == nullptr || *v == '\0' || *v == '0') return 0;
+    if (v[0] == '2' && v[1] == '\0') return 2;
+    return 1;
 }
 
 // PYADAMAS_JOBS_CODEGEN（实验，默认 0）：只在 PYADAMAS_JOBS>1 时生效。=1 时走
@@ -972,6 +983,318 @@ bool build_parallel_codegen(Program& p, int jobs) {
     return !any_failed;
 }
 
+// P2-C1（S1）：两阶段模式（PYADAMAS_JOBS_EMIT=2）的可检测回退。
+//
+// 触发条件（任一）：
+//   * phase 1 的 front 在 **imported flat ClassInfo** 上写了 needs_dict —— 串行
+//     语义下这次写只对「更晚的 front/lower」可见；两阶段先把所有 front 跑完，
+//     会让更早模块的 lower 也看到它（S0 审计只覆盖「lower⊆front 写」，不覆盖
+//     这种前向可见性），可能改变布局 → 整程序回退；
+//   * 冻结期 lower 写点遇到「旧值仍为 false」——S0 审计的反例（如
+//     tests/modules/xmod_getattr 的 lower:expr:attr-read-fallback），冻结后跳过
+//     会改变后续模块 lower 的布局 → 整程序回退；
+//   * phase 1/2 里出现任何真实错误（front/lower/codegen/as）——回退到串行路径
+//     让诊断与默认路径逐字相同。
+//
+// 回退 = 丢弃 phase 1/2 的全部派生状态（tc/info/ir/ast），重新解析后走
+// build_parallel(emit_parallel=false)：front/emit 严格按 p.order 串行、只并行
+// as/落盘，与 JOBS=1 的产物逐字节相同（P1-4 既有性质）。重解析是为了避免
+// 重跑时看到 phase 1 已污染的共享 ClassInfo（needs_dict 只增不减）。
+bool emit2_fallback_serial(Program& p, int jobs) {
+    if (p.verbose)
+        std::fprintf(stderr, "note: PYADAMAS_JOBS_EMIT=2 fallback to serial front/emit\n");
+    dict_layout::reset();
+    // 流水线可能已经用「冻结后缺失写」的状态写过部分模块的 obj/asm；磁盘上
+    // 上一版的 manifest 仍能通过缓存校验（source/toolchain/deps 都没变），
+    // 串行重降会误把这份可疑产物当缓存命中。删掉待重降模块的 manifest，
+    // 强制串行路径重新生成权威产物（只在回退路径发生，命中缓存的模块不动）。
+    std::error_code ec;
+    for (ModuleUnit* u : p.order)
+        if (!u->from_cache) std::filesystem::remove(u->manifest_path, ec);
+    for (ModuleUnit* u : p.order) {
+        u->tc.reset();
+        u->info.reset();
+        u->ir.reset();
+        u->asm_text.clear();
+        u->from_cache = false;
+        u->ast.reset();
+    }
+    for (auto& [key, unit] : p.units) {
+        (void)key;
+        if (!parse_unit(*unit)) return false;
+    }
+    p.needs_dynamic_big = std::ranges::any_of(p.order, [](const ModuleUnit* u) {
+        return u->mentions_big;
+    });
+    p.needs_unknown_index.store(false, std::memory_order_relaxed);
+    p.uses_c_sym_default.store(false, std::memory_order_relaxed);
+    if (p.needs_dynamic_big) p.needs_unknown_index.store(true, std::memory_order_relaxed);
+    return build_parallel(p, jobs, false);
+}
+
+// P2-C1（S1）/ P4-S1p：PYADAMAS_JOBS_EMIT=2 ——「front 串行 + lower/codegen/as 流水」。
+//
+//   阶段 1（主线程，按 p.order）：try_cache → front（类型检查 + 接口定稿）。
+//     与串行路径相同的可见顺序：依赖模块的接口先于导入方定稿。
+//   阶段 2（任务流水线，冻结 ClassInfo::needs_dict 后）：每个 pending 模块有
+//     两道工序 —— lower（只读冻结后的共享 ClassInfo；遇到「本该写」触发回退）
+//     与 codegen+as（只读本模块 IR，可任意并行）。**模块 lower 完成就立刻把它
+//     投给 codegen/as worker，不等其它模块 lower**；在飞模块数上限 2*jobs
+//     （限制 IR 内存峰值）。主线程也加入工人循环（总并行度 jobs+1，与
+//     JOBS_CODEGEN 的「主线程 + jobs worker」一致），不再在阶段 2 空转。
+//     唯一的门：入口模块的 codegen 读 p.needs_unknown_index（全部 lower 的 OR），
+//     入口在 p.order 末位，因此入口的 codegen 等全部 lower 完成才投递。
+//   阶段 3（主线程，按 p.order）：输出缓冲诊断 → 写接口字节 → 写 manifest。
+//
+// 正确性保护见 emit2_fallback_serial：冻结期出现「本该写」或 front 写了
+// imported 记录，整程序回退串行（可检测、不改变语义）。接受路径（无回退）
+// 的产物与 JOBS=1 逐字节相同：同一份 IR、同一份 asm、同一条 as 命令、同一份
+// 接口字节（front 里 early_iface 定稿）。
+bool build_parallel_emit2(Program& p, int jobs) {
+    using clock = std::chrono::steady_clock;
+    auto now = [] { return clock::now(); };
+    auto ms = [](auto a, auto b) {
+        return std::chrono::duration<double, std::milli>(b - a).count();
+    };
+    const auto t_begin = now();
+    const size_t n = p.order.size();
+    const bool timing = std::getenv("PYADAMAS_TIMING") != nullptr;
+    struct Task {
+        ModuleUnit* unit = nullptr;
+        UnitTiming tm;
+        std::chrono::steady_clock::time_point t_as{};  // as 结束（PYADAMAS_TIMING）
+        std::string iface_bytes;                       // front 定稿的接口字节
+        std::string diag;                              // 本模块诊断缓冲
+        bool pending = false;                          // 需要 lower/codegen/as
+        bool ok = true;
+    };
+    std::vector<Task> tasks(n);
+    std::vector<size_t> pending;  // 待做任务（p.order 下标，与 p.order 同序）
+    pending.reserve(n);
+
+    dict_layout::reset();
+    dict_layout::set_watching(true);
+    // 阶段 1（主线程）：try_cache → front，全部按 p.order。front 诊断先进
+    // 每模块缓冲：若后续需要回退，缓冲整段丢弃（回退路径会重跑并输出权威诊断）。
+    for (size_t i = 0; i < n; ++i) {
+        ModuleUnit* u = p.order[i];
+        if (try_cache(p, *u)) {
+            if (p.verbose) std::fprintf(stderr, "note: cached module %s\n", u->name.c_str());
+            continue;
+        }
+        if (p.verbose) std::fprintf(stderr, "note: building module %s\n", u->name.c_str());
+        Task& tk = tasks[i];
+        pyadamas::diag_capture_begin(&tk.diag);
+        const auto stage = build_unit_front(p, *u, true, false, true, &tk.iface_bytes, tk.tm);
+        pyadamas::diag_capture_end();
+        if (stage == UnitStage::kError) return emit2_fallback_serial(p, jobs);
+        if (stage != UnitStage::kEmit) continue;  // emit_object=true 时不会发生
+        tk.unit = u;
+        tk.pending = true;
+        pending.push_back(i);
+    }
+    dict_layout::set_watching(false);
+    // imported flat 记录上发生过 front 写：全 front 状态比串行前缀更激进，回退。
+    if (dict_layout::imported_write_seen()) return emit2_fallback_serial(p, jobs);
+    if (pending.empty()) {
+        dict_layout::reset();
+        return true;
+    }
+
+    const auto t_front_end = now();
+    // ── 阶段 2：lower → codegen/as 任务流水线 ─────────────────────────
+    // 冻结后 lower 的 needs_dict 写点转成「可检测回退」（见 mark_needs_dict）。
+    dict_layout::set_frozen(true);
+    const auto t_phase2 = now();
+    const size_t total = pending.size();
+    const size_t max_outstanding = static_cast<size_t>(std::max(jobs, 1)) * 2;
+    // 入口任务在 pending 里的下标（入口是 p.order 末位；找不到就无门）。
+    size_t entry_k = total;
+    for (size_t k = 0; k < total; ++k)
+        if (tasks[pending[k]].unit->is_entry) { entry_k = k; break; }
+
+    std::mutex mtx;
+    std::condition_variable cv;
+    std::deque<size_t> cg_queue;  // 已 lower 完、待 codegen+as 的任务
+    size_t lower_next = 0;        // 下一个要 lower 的 pending 下标
+    size_t lower_done = 0;        // 已完成 lower 的数量
+    size_t in_flight = 0;         // 已投 lower、尚未 codegen 完成的模块数
+    size_t cg_active = 0;         // 已出队、正在 codegen+as 的任务数
+    bool entry_hold = false;      // 入口 lower 已完成、等全部 lower 后再投 codegen
+    bool failed = false;          // 真实错误 / 冻结反例 / as 失败 → 整程序回退
+
+    auto worker = [&] {
+        for (;;) {
+            size_t k = 0;
+            bool lower_task = false;
+            {
+                std::unique_lock<std::mutex> lk(mtx);
+                cv.wait(lk, [&] {
+                    if (failed) return true;
+                    if (!cg_queue.empty()) return true;
+                    if (lower_next < total && in_flight < max_outstanding) return true;
+                    // 没有可取的 lower、也没有待取 codegen：全部收工才退出。
+                    return lower_next >= total && lower_done == total && cg_active == 0;
+                });
+                if (failed) return;
+                if (!cg_queue.empty()) {
+                    k = cg_queue.front();
+                    cg_queue.pop_front();
+                    ++cg_active;
+                } else if (lower_next < total && in_flight < max_outstanding) {
+                    k = lower_next++;
+                    ++in_flight;
+                    lower_task = true;
+                } else {
+                    cv.notify_all();  // 唤醒其它等待者一起收工
+                    return;
+                }
+            }
+            Task& tk = tasks[pending[k]];
+            if (lower_task) {
+                pyadamas::diag_capture_begin(&tk.diag);
+                bool good = true;
+                try {
+                    good = build_unit_lower(p, *tk.unit, false, tk.tm);
+                } catch (const std::exception& e) {
+                    // 串行路径里这类异常由 main 统一转成 E5001；worker 里
+                    // 必须自己接住，否则 std::terminate。
+                    report_internal_error(tk.unit->path, e.what());
+                    good = false;
+                } catch (...) {
+                    report_internal_error(tk.unit->path,
+                                          "unknown exception in lower worker");
+                    good = false;
+                }
+                pyadamas::diag_capture_end();
+                {
+                    std::lock_guard<std::mutex> lk(mtx);
+                    ++lower_done;
+                    tk.ok = good;
+                    if (!good || dict_layout::violation()) {
+                        failed = true;  // S0 反例 / 真实错误：交给串行路径
+                        cv.notify_all();
+                        return;
+                    }
+                    if (k == entry_k && lower_done < total) {
+                        entry_hold = true;  // 入口 codegen 必须等全部 lower
+                    } else {
+                        cg_queue.push_back(k);
+                    }
+                    if (entry_hold && lower_done == total) {
+                        entry_hold = false;
+                        cg_queue.push_back(entry_k);
+                    }
+                    cv.notify_all();
+                }
+                continue;
+            }
+            // codegen + as：只碰本模块 IR/文件，可与其它模块的 lower 任意重叠。
+            pyadamas::diag_capture_begin(&tk.diag);
+            bool good = true;
+            try {
+                good = build_unit_codegen(p, *tk.unit, tk.tm);
+                if (good) {
+                    tk.unit->ir.reset();  // IR 生命周期止于 codegen
+                    std::string err;
+                    if (!assemble_object(*tk.unit, err)) {
+                        report_file_error(tk.unit->path, err, "E4005");
+                        good = false;
+                    } else {
+                        tk.t_as = now();
+                    }
+                }
+            } catch (const std::exception& e) {
+                report_internal_error(tk.unit->path, e.what());
+                good = false;
+            } catch (...) {
+                report_internal_error(tk.unit->path,
+                                      "unknown exception in codegen worker");
+                good = false;
+            }
+            pyadamas::diag_capture_end();
+            {
+                std::lock_guard<std::mutex> lk(mtx);
+                --cg_active;
+                --in_flight;
+                tk.ok = good;
+                if (!good) failed = true;
+                cv.notify_all();
+            }
+            if (!good) return;
+        }
+    };
+
+    // 主线程也是工人：总并行度 jobs+1（与 JOBS_CODEGEN 的主线程+worker 对齐）。
+    const int nthreads = static_cast<int>(
+        std::min<size_t>(static_cast<size_t>(std::max(jobs, 1)), total));
+    std::vector<std::thread> workers;
+    workers.reserve(static_cast<size_t>(nthreads));
+    for (int t = 0; t < nthreads; ++t) workers.emplace_back(worker);
+    worker();
+    const auto t_self_end = now();
+    for (auto& th : workers) th.join();  // 失败也 join 全部 worker，干净退出
+    const auto t_joined = now();
+    dict_layout::set_frozen(false);
+    if (failed) return emit2_fallback_serial(p, jobs);
+
+    // 阶段 3（主线程）：按 p.order 写接口字节与 manifest（串行路径由
+    // build_unit_finish 完成；manifest 的淘汰记账仍是单线程）。
+    bool ok = true;
+    double sum_lower = 0, sum_codegen = 0, sum_as = 0;
+    for (size_t i : pending) {
+        Task& tk = tasks[i];
+        // front 阶段的缓冲诊断（成功路径通常为空；与串行一样按 p.order 输出）。
+        if (!tk.diag.empty()) pyadamas::diag_write(tk.diag);
+        sum_lower += ms(tk.tm.t1, tk.tm.t2);
+        sum_codegen += ms(tk.tm.t2, tk.tm.t3);
+        sum_as += ms(tk.tm.t3, tk.t_as);
+        if (timing) {
+            std::fprintf(stderr, "[timing] %s check=%.1f lower=%.1f asm=%.1f cc=%.1f ms\n",
+                         tk.unit->name.c_str(), ms(tk.tm.t0, tk.tm.t1),
+                         ms(tk.tm.t1, tk.tm.t2), ms(tk.tm.t2, tk.tm.t3),
+                         ms(tk.tm.t3, tk.t_as));
+        }
+        if (!tk.unit->is_entry) {
+            std::error_code ec;
+            std::filesystem::create_directories(tk.unit->cache_dir, ec);
+            if (!write_atomic(tk.unit->iface_path, tk.iface_bytes)) {
+                report(tk.unit->path, tk.unit->source, 1, 1,
+                       "cannot write module interface", "E4004");
+                ok = false;
+                break;
+            }
+        }
+        std::lock_guard<std::mutex> lock(g_manifest_mutex);
+        write_manifest(p, *tk.unit);
+    }
+    dict_layout::reset();
+    if (timing) {
+        // PYADAMAS_TIMING=1 的阶段分解（S1p 调查用）：
+        //   front   = 阶段 1（串行 try_cache+front）墙钟；
+        //   lower/codegen/as = 各任务的服务时间和（CPU 口径，不是墙钟）；
+        //   phase2  = 冻结到全部 worker 收工的墙钟；
+        //   slack   = phase2 - 服务时间和/(jobs+1)，即工人空转（流水线缺口）；
+        //   join    = 主线程收工后 join 其它 worker 的等待；
+        //   tail    = 阶段 3（诊断/接口/manifest 落盘）；
+        //   total   = 整个 build_parallel_emit2 的墙钟。
+        // 瓶颈判据：slack 小且 phase2≈busy/并行度 → worker 饱和（瓶颈在
+        // lower/codegen/as 的 CPU 量）；slack 大 → 调度/门（入口 gate）造成缺口。
+        const auto t_end = now();
+        const double phase2 = ms(t_phase2, t_joined);
+        const double busy = sum_lower + sum_codegen + sum_as;
+        const double par = static_cast<double>(std::max(jobs, 1)) + 1.0;
+        const double slack = phase2 - busy / par;
+        std::fprintf(stderr,
+                     "[timing] emit2 front=%.1f lower=%.1f codegen=%.1f as=%.1f "
+                     "phase2=%.1f slack=%.1f join=%.1f tail=%.1f total=%.1f ms\n",
+                     ms(t_begin, t_front_end), sum_lower, sum_codegen, sum_as, phase2,
+                     slack, ms(t_self_end, t_joined), ms(t_joined, t_end),
+                     ms(t_begin, t_end));
+    }
+    return ok;
+}
+
 }  // namespace
 
 // 给 progcache.cpp 的导出壳：cache_root() 在匿名命名空间里，外部链接不到。
@@ -1025,15 +1348,20 @@ bool prepare_program(Program& p, bool emit_objects, bool entry_ir) {
     // 都靠堆注册表确认「这个机器字确实是堆对象」。任一模块需要就整程序建表：
     // 索引一旦关闭，探针恒假，等值 BigInt 会被当成两个不同指针。
     if (p.needs_dynamic_big) p.needs_unknown_index.store(true);
-    // P1-4 / P2-B1：多模块构建并行（默认关）。只在产对象的 build/run 路径生效：
+    // P1-4 / P2-B1 / P2-C1：多模块构建并行（默认关）。只在产对象的 build/run
+    // 路径生效：
+    //   * PYADAMAS_JOBS_EMIT=2 → front 串行 + lower/codegen/as 按模块流水
+    //     （build_parallel_emit2；优先级最高，它是 JOBS_CODEGEN 的超集）；
     //   * PYADAMAS_JOBS_CODEGEN=1 → lower 串行 + codegen/as 并行的两阶段流水
     //     （build_parallel_codegen）；
-    //   * 否则 P1-4 安全子集：front/emit 串行，仅 as+落盘并行（JOBS_EMIT 额外
-    //     放行自包含模块整段并行），见 build_parallel。
+    //   * 否则 P1-4 安全子集：front/emit 串行，仅 as+落盘并行（JOBS_EMIT=1
+    //     额外放行自包含模块整段并行），见 build_parallel。
     const int jobs = env_parallel_jobs();
     if (jobs > 1 && emit_objects && !entry_ir && p.order.size() > 1) {
+        const int emit_mode = env_emit_mode();
+        if (emit_mode >= 2) return build_parallel_emit2(p, jobs);
         if (env_codegen_parallel()) return build_parallel_codegen(p, jobs);
-        return build_parallel(p, jobs, env_emit_parallel());
+        return build_parallel(p, jobs, emit_mode == 1);
     }
     for (auto* u : p.order) {
         if (emit_objects && try_cache(p, *u)) {

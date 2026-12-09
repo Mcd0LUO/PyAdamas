@@ -637,7 +637,7 @@ VReg Lowerer::expr(Expr& e) {
                 // 静态没有这个属性：查运行期动态属性表。
                 dict_audit::write("lower", mod_.source_path, ot->cls,
                                   "lower:expr:attr-read-fallback");
-                ot->cls->needs_dict = true;
+                mark_needs_dict(ot->cls);
                 VReg obj2 = expr(*a.value);
                 if (opt) obj2 = guard_not_none(obj2, pa_format("attribute '{}'", a.attr));
                 return call_runtime(RtFn::AttrGet, t_unknown(),
