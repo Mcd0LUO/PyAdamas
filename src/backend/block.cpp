@@ -771,6 +771,9 @@ void AsmGen::gen_block(const Block& b) {
             bool call_rax_temp = false;
             // PYADAMAS_FWD_TEMP（默认开）：取值类指令结果免落临时槽。
             bool idx_load_cmp = false;   // IndexLoad 结果留在 %rax 供紧邻 Cmp
+            // PYADAMAS_IDX_FAST（默认开）：unchecked 下标的元素只被紧邻 Cmp
+            // 读 → 整条装载不发，Cmp 直接读元素内存操作数。
+            bool idx_load_mem_cmp = false;
             // 拷贝合并：目标值和左操作数被分到同一个临时寄存器时，直接原地
             // 算就行，不必再借 %xmm1 中转（否则还要多一条 movsd）。
             bool dst_coalesced =
@@ -821,6 +824,15 @@ void AsmGen::gen_block(const Block& b) {
                 // Cmp 后直接 cmpq，省掉「结果 -> vreg 槽 -> 槽读回」两条。
                 dst_loc_ = "%rax";
                 idx_load_cmp = true;
+            } else if (temp_fwd_on() && idx_fast_on() && i + 1 < b.insts.size() &&
+                       can_fuse_index_load_cmp_mem(in, b.insts[i + 1])) {
+                // PYADAMAS_IDX_FAST：unchecked 下标（无调用、地址计算只写
+                // ABI scratch）的元素只被紧邻 Cmp 读 → 元素装载整条不发，
+                // 别名到元素自己的内存操作数，Cmp 直接比较该内存。
+                // 地址计算与 Cmp 之间相隔 0 条指令，scratch 不会被改写。
+                dst_loc_ = "%rax";
+                idx_load_mem_cmp = true;
+                idx_mem_cmp_pending_ = true;
             }
 
             // PYADAMAS_FWD_TEMP(2)：单次使用的 load.global 只被紧邻的下一条
@@ -879,6 +891,13 @@ void AsmGen::gen_block(const Block& b) {
             if (idx_load_cmp) {
                 // IndexLoad 结果留在 %rax：紧随的 Cmp 直接 cmpq %rax。
                 alias_[in.dst] = "%rax";
+            }
+            if (idx_load_mem_cmp) {
+                // 元素内存操作数由 gen_index_unchecked_load 填好（地址 scratch
+                // 在紧邻的 Cmp 之前不变）；退化路径（未填）则回 %rax。
+                alias_[in.dst] = idx_mem_alias_.empty() ? MOperand("%rax") : idx_mem_alias_;
+                idx_mem_alias_.clear();
+                idx_mem_cmp_pending_ = false;
             }
             if (int_bin_temp) {
                 // 整数 Bin 结果留在 %rax 供下一条 Bin 直接使用。

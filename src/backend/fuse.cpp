@@ -324,6 +324,33 @@ bool AsmGen::temp_fwd_on() {
     return on;
 }
 
+// 开关：默认开；PYADAMAS_IDX_FAST=0 显式关闭（产物逐字节回到旧行为）。
+bool AsmGen::idx_fast_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_IDX_FAST");
+        return !(v != nullptr && v[0] == '0' && v[1] == '\0');
+    }();
+    return on;
+}
+
+// 判据（PYADAMAS_IDX_FAST）：IndexLoadUnchecked 的元素结果只被紧邻的 Cmp
+// 读，元素确定是 Int/Bool → 整条元素装载不发，别名到元素自己的内存操作数
+// （地址由 gen_index_unchecked_load 算好，data/idx 落在 ABI scratch，Cmp 与
+// 地址计算之间相隔 0 条指令，scratch 不会被改写）。与 FWD_TEMP(1) 同一套
+// 「相邻两条」推理，只是把「留 %rax」推进到「连 load 都不发」。
+bool AsmGen::can_fuse_index_load_cmp_mem(const Inst& in, const Inst& nx) const {
+    if (opt_ < 2) return false;
+    if (in.op != IrOp::IndexLoadUnchecked) return false;
+    if (in.dst == kNoReg || in.dst >= static_cast<VReg>(use_count_.size())) return false;
+    if (use_count_[in.dst] != 1) return false;
+    if (cross_block_[in.dst]) return false;
+    if (tag_.tags_enabled && vreg_tagged(in.dst)) return false;
+    if (nx.op != IrOp::Cmp || nx.a != in.dst) return false;
+    TypePtr t = ty_of(in.dst);
+    if (!t) return false;
+    return t->kind == TyKind::Int || t->kind == TyKind::Bool;
+}
+
 // 开关：默认开；PYADAMAS_INT_TESTFUSE=0 显式关闭（产物逐字节回到旧行为）。
 // 函数内 static：每个进程读一次环境变量，热路径零开销。
 static bool int_testfuse_on() {
