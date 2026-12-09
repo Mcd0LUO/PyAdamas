@@ -27,7 +27,9 @@ std::string_view vreg_str(VReg r) {
     // vector resize 会重分配搬移所有 std::string，使先前返回的 string_view 悬空
     // （text_into 单条 format_to 里多个 vreg_str 实参先求值，大 r 触发 resize
     // 使小 r 的 view 失效 → heap-use-after-free，ASan 编译器构建实测）。
-    static std::deque<std::string> cache;
+    // P1-C2：整段模块并行的前置改造 —— 缓存必须线程私有。同一份文本
+    // 在每个线程内各自缓存，输出字节不变（缓存只影响分配，不影响内容）。
+    static thread_local std::deque<std::string> cache;
     if (r == kNoReg) return kNone;
     if (static_cast<size_t>(r) >= cache.size()) cache.resize(static_cast<size_t>(r) + 1);
     std::string& s = cache[r];

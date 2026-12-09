@@ -62,7 +62,9 @@
     // 之后直接复制结构化结果——RC 内联序列等固定指令模板每次发射都重新
     // parse_instr/parse_operand 是纯浪费。按内容做透明哈希键（字面量地址
     // 可能被链接器合并/变化，内容才是稳定标识）。编译器单线程，静态缓存
-    // 无锁；键只来自字面量与 ABI 静态串，规模有界。
+    // 键只来自字面量与 ABI 静态串，规模有界。
+    // P1-C2：缓存改为线程私有（thread_local）。整段模块并行时每个 worker
+    // 各自解析同一批字面量，产出的结构化条目逐字节相同；串行路径行为不变。
     void line(const char* s) {
         struct SvHash {
             using is_transparent = void;
@@ -75,7 +77,7 @@
             std::unordered_map<std::string, Entry, SvHash, std::equal_to<>> map;
             std::vector<MInstr> insts;  // 缓存指令池（Entry.inst 下标）
         };
-        static Cache cache;
+        static thread_local Cache cache;
         const std::string_view sv(s);
         auto it = cache.map.find(sv);
         if (it == cache.map.end()) {

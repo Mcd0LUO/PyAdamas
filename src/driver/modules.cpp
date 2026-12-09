@@ -248,7 +248,9 @@ const ModuleEntry* declared_module_entry(std::string_view name) {
         std::map<std::string, std::unique_ptr<ModuleEntry>> entries;
         std::set<std::string> missing;
     };
-    static Store store;
+    // P1-C2：声明式模块表是纯缓存（字符串→ModuleEntry），改线程私有，
+    // 为模块并行编译做准备；返回的指针只在线程内当次调用中使用。
+    static thread_local Store store;
     const std::string key(name);
     if (auto it = store.entries.find(key); it != store.entries.end()) return it->second.get();
     if (store.missing.count(key)) return nullptr;
