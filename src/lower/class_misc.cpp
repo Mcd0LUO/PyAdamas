@@ -169,4 +169,61 @@ int Lowerer::compile_ctor_wrapper(ClassDef& clsdef, const ClassInfoPtr& ci, int 
     return widx;
 }
 
+// 从 call.cpp 拆出（文件规模闸门；纯移动，行为不变）：枚举按值构造。
+VReg Lowerer::lower_enum_by_value(Call& c, const ClassInfo* cls) {
+    // Color(1)：按值线性反查成员（CPython EnumMeta.__call__）。
+    if (c.args.size() != 1 || !c.keywords.empty()) {
+        err(c.line, c.col, pa_format("enum '{}' takes exactly one value argument",
+                                       cls->name));
+        return const_none();
+    }
+    const FieldInfo* vfl = cls->field("value");
+    TypePtr inst_ty = mk_class(const_cast<ClassInfo*>(cls));
+    if (!vfl || !vfl->ty || vfl->ty->kind != TyKind::Int) {
+        err(c.line, c.col,
+            "enum construction of str-valued enums is not supported yet", "E3001");
+        return const_none();
+    }
+    VReg arg = expr(*c.args[0]);
+    arg = coerce(arg, tc_.type_of(c.args[0].get()), t_int());
+    int tmp = new_borrow_slot(inst_ty);
+    int end = new_block("enum.end");
+    int off = static_cast<int>(8 * (1 + cls->field_index("value")));
+    for (auto& em : cls->enum_members) {
+        const ClassAttrInfo* ca = cls->class_attr(em.name);
+        if (!ca) continue;
+        VReg mobj = class_attr_load(cls, ca);
+        VReg mv = field_load(mobj, off, t_int());
+        Inst cmp;
+        cmp.op = IrOp::Cmp;
+        cmp.cop = CmpKind::Eq;
+        cmp.a = arg;
+        cmp.b = mv;
+        VReg eq = def(t_bool(), std::move(cmp));
+        int hit = new_block("enum.hit");
+        int next = new_block("enum.next");
+        Inst br;
+        br.op = IrOp::Branch;
+        br.a = eq;
+        br.target = hit;
+        br.target2 = next;
+        emit(std::move(br));
+        switch_to(hit);
+        store_borrow_slot(tmp, mobj);
+        Inst j;
+        j.op = IrOp::Jump;
+        j.target = end;
+        emit(std::move(j));
+        switch_to(next);
+    }
+    call_void(RtFn::Raise,
+              {const_str("ValueError"), const_str("enum value is not a valid member")});
+    // Raise 是 noreturn：不能发 Jump 到 end（那条假边还会让 tmp 在未初始化
+    // 的路径上汇入 load_slot）。
+    end_unreachable();
+    switch_to(end);
+    return load_slot(tmp, inst_ty);
+}
+
+
 }  // namespace pyadamas
