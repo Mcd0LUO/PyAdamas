@@ -16,8 +16,9 @@
 
 namespace pyadamas {
 
-// 定义在 vect_avx2.cpp（R9 整数 Eq/Ne 4-lane 开关）。
+// 定义在 vect_avx2.cpp（R9 整数 Eq/Ne 4-lane 开关；R12 步长 4-lane 散射写开关）。
 bool vect_avx2_cmp_on();
+bool vect_avx2_scatter_on();
 
 namespace {
 
@@ -969,8 +970,11 @@ bool VectPlanner::try_loop(const Block& b) {
     if (L.has_cmp && !vect_avx2_cmp_on()) L.avx_int = false;
     // 跨组地址区间不相交守卫只有 SSE2 序列（4-lane 发射器不认）→ 留给 SSE2。
     if (!L.dj_guards.empty()) L.avx_int = false;
-    // 不变量步长（两 lane 是 q / q+p 的散射访问）只有 SSE2 序列。
-    if (L.has_stride) L.avx_int = false;
+    // 不变量步长（两 lane 是 q / q+p 的散射访问）：SSE2 2-lane 有专门的散射写
+    // 序列；R12 起 4-lane 也能做（4 个逐 lane 标量 store，写值限 imm32 常量，
+    // 见 backend/vect_avx2.cpp 的 vect_avx2_scatter_emit）。开关关闭 → 回到
+    // 基线：步长循环整段留给 SSE2（产物逐字节相同）。
+    if (L.has_stride && !vect_avx2_scatter_on()) L.avx_int = false;
 
     // ── 全部分析通过 → 发射向量前奏 ──────────────────────────────────────
     VGuardProv prov = make_prov();   // R8 守卫 prologue 值缓存（见 VGuardProv）
@@ -1095,7 +1099,14 @@ bool VectPlanner::try_loop(const Block& b) {
     L.avx.jreg = L.JREG; L.avx.j_stack = L.j_stack; L.avx.jloc = jloc; L.avx.n_op = L.n_op;
     L.avx.gscr = L.GSCR; L.avx.seq1 = L.SEQ1; L.avx.seq2 = L.SEQ2; L.avx.hscr = L.HSCR;
     L.avx.jvec = L.JVEC; L.avx.has_j = (L.JVEC != kMRegNone);
+    L.avx.has_stride = L.has_stride; L.avx.j1 = L.J1REG; L.avx.s2 = L.S2REG;
+    L.avx.stride_slot = L.stride_slot;
     L.avx.vec = &L.vec; L.avx.int_ok = L.avx_int;
+    // 不变量步长的入口守卫与推进量（J1 = q+p、S2 = 2p）必须在 4-lane 段之前：
+    // 4-lane 派发失败时跳 SSE2 循环入口，那里需要 J1/S2 已就绪。对 has_stride
+    // 且 avx_int=false 的老路径，这一段与基线逐字节相同（原位置到这中间没有任何
+    // 非零字节发射：tf 对步长形状必为 false，avx512/avx2 在 int_ok=false 时零字节）。
+    if (L.has_stride) stride_loop_prologue(L);
     // AVX-512 8-lane 先发；无 AVX512 或形状不支持时跳 AVX2 4-lane 入口。
     if (L.avx_int) {
         const std::string avx2_entry = gen_.fresh_label("vect4e");
@@ -1108,10 +1119,6 @@ bool VectPlanner::try_loop(const Block& b) {
     // 逐元素运算相互独立，语义与 2-lane/标量逐位一致。浮点归约仍留 SSE2 保序。
     if (L.reds.empty() && !L.has_cmp && L.dj_guards.empty() && !L.has_stride)
         L.avx512f = gen_.vect_avx512f_emit(L.avx, &L.vexitf);
-
-    // 不变步长（两 lane = q / q+p）的入口守卫与推进量：放在所有入口守卫/基址
-    // 装载**之后**发射，避免 S2REG/J1REG 被守卫代码当 scratch（rcx/rdx）覆写。
-    if (L.has_stride) stride_loop_prologue(L);
 
     // pshufd 三操作数形式（本 GAS 不接受两操作数写法，同 backend/simd.cpp）。
     // 向量循环体。

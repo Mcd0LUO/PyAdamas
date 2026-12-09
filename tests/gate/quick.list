@@ -129,3 +129,5 @@ union_dyn_*.py
 *chan*.py
 *drain*.py
 net_*.py
+# —— 向量化回归（R12：跨步 4-lane 散射写 / 谓词归约融合）——
+vect_*.py
