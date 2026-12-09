@@ -136,6 +136,89 @@ nested["b"] = {"k": 2}
 nested["a"]["k"] = nested["a"]["k"] + 40
 print(len(nested), nested["a"]["k"], nested["b"]["k"])
 
+
+# ── 13) dict[int, int]（rec_memo 形状）：R4b 形状收窄后应保持通用入口；
+#        命中 / 未命中 / 递归传参都要与 CPython 一致 ──────────────────
+def fib_memo(n: int, memo: dict[int, int]) -> int:
+    if n < 2:
+        return n
+    if n in memo:
+        return memo[n]
+    v = fib_memo(n - 1, memo) + fib_memo(n - 2, memo)
+    memo[n] = v
+    return v
+
+fib_total = 0
+for r in range(3):
+    fm = {}
+    fib_total = fib_total + fib_memo(20, fm)
+    print(len(fm), fm[2], fm[20])
+print(fib_total)
+
+im: dict[int, int] = {}
+for i in range(10):
+    im[i] = i * i
+print(len(im), im[0], im[9], 5 in im, 50 in im)
+im[5] = im[5] + 1
+print(im[5], im.get(50, -1))
+
+# ── 14) 未注解 `{}`（205 形态）：静态类型不是 str+标量时应保持通用入口，
+#        行为不变；迭代顺序 = 插入顺序 ─────────────────────────────
+for r in range(3):
+    memo = {}
+    for i in range(5):
+        memo[i] = i * i + r
+    acc14 = 0
+    for k in memo:
+        acc14 += memo[k]
+    print(acc14)
+
+# ── 15) str 键 + 堆值域：set 进不了快路径（val_own!=0），必须回落且语义不变 ──
+hv: dict[str, list[str]] = {}
+hv["a"] = ["x", "y"]
+hv["b"] = ["z"]
+hv["a"].append("w")
+print(len(hv), len(hv["a"]), hv["b"][0], "c" in hv)
+del hv["b"]
+print(len(hv), "b" in hv)
+hs: dict[str, str] = {"k": "v"}
+hs["k"] = hs["k"] + "!"
+print(len(hs), hs["k"], hs.get("nope", "d"))
+
+# ── 16) 标量值域的另外两种：float / bool ───────────────────────
+fd: dict[str, float] = {}
+fd["pi"] = 3.5
+fd["e"] = fd["pi"] + 1.0
+print(len(fd), fd["pi"], fd["e"], fd.get("x", 0.0))
+bd: dict[str, bool] = {}
+bd["t"] = True
+bd["f"] = False
+print(len(bd), bd["t"], bd["f"], "t" in bd, bd.get("z", True))
+
+# ── 17) dict 传参 / 返回 / 迭代顺序（跨函数形状不变）─────────────
+def bump(d: dict[str, int], k: str) -> int:
+    d[k] = d.get(k, 0) + 1
+    return d[k]
+
+def collect(keys: list[str]) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for k in keys:
+        bump(out, k)
+    return out
+
+def count_into(d, k: str):
+    d[k] = d.get(k, 0) + 1
+
+res = collect(["b", "a", "b", "c", "b"])
+order = ""
+for k in res:
+    order = order + k + ":" + str(res[k]) + ","
+print(len(res), res["b"], res["a"], res["c"], order)
+ud = {}
+count_into(ud, "x")
+count_into(ud, "x")
+count_into(ud, "y")
+print(len(ud), ud["x"], ud["y"])
 # --- expect ---
 # 2 11 2
 # True False True
@@ -169,3 +252,19 @@ print(len(nested), nested["a"]["k"], nested["b"]["k"])
 # 2 2 5
 # -1
 # 2 41 2
+# 19 1 6765
+# 19 1 6765
+# 19 1 6765
+# 20295
+# 10 0 81 True False
+# 26 -1
+# 30
+# 35
+# 40
+# 2 3 z False
+# 1 False
+# 1 v! d
+# 2 3.5 4.5 0.0
+# 2 True False True True
+# 3 3 1 1 b:3,a:1,c:1,
+# 2 2 1
