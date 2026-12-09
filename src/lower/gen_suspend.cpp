@@ -1,7 +1,7 @@
 // lower/gen_async.cpp —— async for 与可挂起函数编译
 #include "lower/impl.h"
 #include "common/pa_format.h"
-#include "typecheck/typecheck.h"
+#include "typecheck/tc_query.h"
 
 namespace pyadamas {
 

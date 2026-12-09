@@ -8,7 +8,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <set>
-#include "typecheck/typecheck.h"
+#include "typecheck/tc_query.h"
 
 namespace pyadamas {
 
@@ -804,7 +804,7 @@ bool Lowerer::is_lru_cache_decorator(const Expr* e) const {
 LowerResult lower_module(Module& ast, TypeChecker& tc, const std::string& file,
                          const LowerOptions& options) {
     LowerResult res;
-    Lowerer lw(res.mod, tc, file, options);
+    Lowerer lw(res.mod, TcQuery(tc), file, options);
     lw.run(ast);
     res.errors = std::move(lw.errors());
     if (res.errors.empty()) {

@@ -1,7 +1,7 @@
 // lower/builtin_seq.cpp —— 内置函数：序列与迭代
 #include "lower/impl.h"
 #include "common/pa_format.h"
-#include "typecheck/typecheck.h"
+#include "typecheck/tc_query.h"
 
 namespace pyadamas {
 

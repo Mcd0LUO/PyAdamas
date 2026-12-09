@@ -1,6 +1,6 @@
 // lower/impl_util.cpp —— Lowerer 的小工具成员（从 lower/impl.h 内联体移出）
 #include "lower/impl.h"
-#include "typecheck/typecheck.h"
+#include "typecheck/tc_query.h"
 
 namespace pyadamas {
 

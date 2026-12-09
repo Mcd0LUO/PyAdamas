@@ -8,7 +8,7 @@
 //   - 结果是 unknown：堆/标量都有可能，用 RcTempUnknown 接管初始引用。
 #include "lower/impl.h"
 #include "common/pa_format.h"
-#include "typecheck/typecheck.h"
+#include "typecheck/tc_query.h"
 
 namespace pyadamas {
 

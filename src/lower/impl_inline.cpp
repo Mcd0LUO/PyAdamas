@@ -2,7 +2,7 @@
 // 声明留在 impl.h；这里只是定义，纯搬移。
 #include "lower/impl.h"
 #include "common/pa_format.h"
-#include "typecheck/typecheck.h"
+#include "typecheck/tc_query.h"
 
 namespace pyadamas {
 

@@ -3,7 +3,7 @@
 #include "lower/impl.h"
 #include "common/pa_format.h"
 #include <cstdlib>
-#include "typecheck/typecheck.h"
+#include "typecheck/tc_query.h"
 
 namespace pyadamas {
 
@@ -45,7 +45,7 @@ const ClassInfo* Lowerer::rich_exc_handler(ExceptHandler* h) {
 bool Lowerer::exc_type_name(Expr& e, std::string& out) {
     if (e.kind == ExprKind::Name) {
         auto& n = static_cast<Name&>(e);
-        if (TypeChecker::is_exception_type(n.id) && is_builtin(n.id)) {
+        if (TcQuery::is_exception_type(n.id) && is_builtin(n.id)) {
             out = n.id;
             return true;
         }
@@ -122,7 +122,7 @@ VReg Lowerer::lower_exc_match(Expr& type) {
 bool Lowerer::exc_class_name(Expr& e, std::string& out) {
     if (e.kind != ExprKind::Name) return false;
     auto& n = static_cast<Name&>(e);
-    if (TypeChecker::is_exception_type(n.id) && is_builtin(n.id) && !is_local(n.id)) {
+    if (TcQuery::is_exception_type(n.id) && is_builtin(n.id) && !is_local(n.id)) {
         out = n.id;
         return true;
     }

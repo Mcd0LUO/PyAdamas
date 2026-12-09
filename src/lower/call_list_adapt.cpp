@@ -5,7 +5,7 @@
 #include "common/pa_format.h"
 #include <optional>
 #include <unordered_set>
-#include "typecheck/typecheck.h"
+#include "typecheck/tc_query.h"
 
 namespace pyadamas {
 

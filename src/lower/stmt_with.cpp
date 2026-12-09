@@ -1,7 +1,7 @@
 // lower/stmt_with.cpp —— with/异常清理与文件迭代
 #include "lower/impl.h"
 #include "common/pa_format.h"
-#include "typecheck/typecheck.h"
+#include "typecheck/tc_query.h"
 
 namespace pyadamas {
 

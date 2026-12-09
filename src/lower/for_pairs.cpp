@@ -1,7 +1,7 @@
 // lower/stmt_for.cpp —— for 的各个形态（range/enumerate/zip/序列）
 #include "lower/impl.h"
 #include "lower/idiom.h"
-#include "typecheck/typecheck.h"
+#include "typecheck/tc_query.h"
 
 
 namespace pyadamas {

@@ -4,7 +4,7 @@
 #include <limits>
 #include <cstdlib>
 #include <cstdio>
-#include "typecheck/typecheck.h"
+#include "typecheck/tc_query.h"
 
 namespace pyadamas {
 

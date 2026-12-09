@@ -5,7 +5,7 @@
 #include "common/pa_format.h"
 #include <optional>
 #include <unordered_set>
-#include "typecheck/typecheck.h"
+#include "typecheck/tc_query.h"
 
 namespace pyadamas {
 
@@ -721,7 +721,7 @@ VReg Lowerer::lower_call(Call& c) {
     }
     if (auto* ua0 = dynamic_cast<Attribute*>(c.func.get())) {
         if (auto* uvn0 = dynamic_cast<Name*>(ua0->value.get());
-            uvn0 && TypeChecker::is_type_name(uvn0->id)) {
+            uvn0 && TcQuery::is_type_name(uvn0->id)) {
             if (uvn0->id == "int" && ua0->attr == "from_bytes") {
                 if (c.args.empty() || c.args.size() > 2) {
                     err(c.line, c.col, "int.from_bytes() takes 1 or 2 arguments");
@@ -778,7 +778,7 @@ VReg Lowerer::lower_call(Call& c) {
     // 分别给出 3 / 'Abc' / ...）。这是整类的静默错值，一起堵掉。
     if (auto* ua = dynamic_cast<Attribute*>(c.func.get())) {
         if (auto* uvn = dynamic_cast<Name*>(ua->value.get());
-            uvn && TypeChecker::is_type_name(uvn->id)) {
+            uvn && TcQuery::is_type_name(uvn->id)) {
             err(c.line, c.col,
                 pa_format("unbound method '{}.{}()' is not supported by the code generator",
                             uvn->id, ua->attr));
@@ -806,7 +806,7 @@ VReg Lowerer::lower_call(Call& c) {
     if (c.func->kind == ExprKind::Name) {
         auto& n = static_cast<Name&>(*c.func);
         // 异常构造器：内置异常名和自定义异常类都产生异常值
-        bool exc_ctor = TypeChecker::is_exception_type(n.id) && is_builtin(n.id);
+        bool exc_ctor = TcQuery::is_exception_type(n.id) && is_builtin(n.id);
         // 跨模块导入的自定义异常类：pass-only 产生扁平异常值，富异常走
         // 导入类构造。类型名用定义模块里的原名（别名不参与匹配）。
         std::string exc_name = n.id;
@@ -897,7 +897,7 @@ VReg Lowerer::lower_call(Call& c) {
             if (kBuiltins.count(n.id)) return lower_builtin_call(n.id, c);
             // 名字能解析但语义没实现的内置：以前会退化成调用空指针直接
             // 段错误，这里明确报“未支持”，至少是可用诊断。
-            if (TypeChecker::is_builtin_name(n.id)) {
+            if (TcQuery::is_builtin_name(n.id)) {
                 err(n.line, n.col,
                     pa_format("builtin '{}' is not supported by the code generator yet",
                                 n.id));

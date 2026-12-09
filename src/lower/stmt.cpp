@@ -1,7 +1,7 @@
 // lower/stmt.cpp —— 语句降级：控制流与 for 的各种形态
 #include "lower/impl.h"
 #include "lower/idiom.h"
-#include "typecheck/typecheck.h"
+#include "typecheck/tc_query.h"
 
 namespace pyadamas {
 

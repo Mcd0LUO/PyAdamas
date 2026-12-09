@@ -5,7 +5,7 @@
 #include "cimport/native_sigs.h"  // 子模块属性链（os.path.*）的声明式签名
 #include "common/pa_format.h"
 #include "lower/method/method_internal.h"
-#include "typecheck/typecheck.h"
+#include "typecheck/tc_query.h"
 
 namespace pyadamas {
 
@@ -24,7 +24,7 @@ int mi_block_offset(const ClassInfo* cls, const ClassInfo* target) {
 // self= 关键字。*解包或没有实参时返回 nullptr（拿不到布局起点，保持旧行为）。
 // 这个类型决定 self 现在是哪一套字段布局。
 static TypePtr explicit_self_type(const Call& c, const FuncInfo& sig,
-                                  const TypeChecker& tc) {
+                                  const TcQuery& tc) {
     if (sig.pos.empty()) return nullptr;
     const Expr* se = nullptr;
     if (!c.args.empty() && c.args[0] && c.args[0]->kind != ExprKind::Starred)
@@ -428,7 +428,7 @@ VReg Lowerer::lower_method_call(Attribute& at, Call& c) {
             if (!m || m->kind == TyKind::None) continue;
             ++classes;
             const bool ok = m->kind == TyKind::Class ? (m->cls && m->cls->method(at.attr))
-                                                    : TypeChecker::type_has_method(m, at.attr);
+                                                    : TcQuery::type_has_method(m, at.attr);
             if (ok) { pick = m; ++hits; }
         }
         if (classes == 1 && hits == 1) recv_ty = pick;
