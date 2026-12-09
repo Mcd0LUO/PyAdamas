@@ -17,6 +17,19 @@ cmake --preset release-pch && cmake --build --preset release-pch   # 等价 pres
 注意：PCH 与 ccache 互斥（PCH 编译 100% uncacheable），脚本内 ccache 默认关；
 pch_project.h 里的项目头一改整份 PCH 失效。数据与复现命令见 docs/compile-speed.md §16。
 
+## tu_time_report.py —— TU 编译时间排行（.ninja_log，只读）
+
+回答「clean build 的 CPU 花在哪些 TU」「Top10 占多少」，为编译速度立项提供可复现基线。
+
+```bash
+python3 tools/tu_time_report.py                    # 默认 build/lead
+python3 tools/tu_time_report.py build/release --top 25
+```
+
+口径：ninja `.ninja_log` 每个构建边的 start/end（同一 output 取最近一次构建）× `compile_commands.json`
+的当前源文件集合；多租户下绝对值会漂移，比较不同提交请用同一构建目录的相邻 clean 构建。
+
+
 
 ## difftest.sh —— 差分测试（并行）
 

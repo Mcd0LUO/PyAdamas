@@ -701,7 +701,10 @@ grep -c cmake_pch /tmp/nopch-check/build.ninja        # 预期 0（默认产物�
 # 2) 单 TU 时间构成：从 build/lead/compile_commands.json 取该 TU 的命令，-o 换 /tmp
 g++ <原 flags> -ftime-report -c src/typecheck/call_method.cpp -o /tmp/cm.o
 
-# 3) 端到端 J=5/J=8 A/B（需要 clean build；建议 loadavg<5 时交替测）
+# 3) 各 TU 编译时间排行（只读 .ninja_log；Top10/20 占比）
+python3 tools/tu_time_report.py build/lead --top 20
+
+# 4) 端到端 J=5/J=8 A/B（需要 clean build；建议 loadavg<5 时交替测）
 time bash tools/build_pch.sh -j 5
 time cmake --build <无 PCH 的 build 目录> -j 5
 ```
