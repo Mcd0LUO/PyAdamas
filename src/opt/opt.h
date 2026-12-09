@@ -22,8 +22,9 @@ bool exc_direct_function(IRFunction& fn);
 bool devirt_module(IRModule& m);
 
 // 虚调用去虚拟化（opt/devirt.cpp 的 devirt_vcall_module）：入口模块且无 import
-// 时，同一 vtable 槽的全部非空实现指向同一函数 → VCall 改 CallDirect（省两次
-// 查表 + 间接跳转，让内联看见已知 callee）。只改 op/idx/args，不动 CFG/槽表。
+// 时，VCall 改 CallDirect（省两次查表 + 间接跳转，让内联看见已知 callee）。
+// 两条规则取并集：A 槽的全部非空实现指向同一函数（P5）；B 接收者静态类的
+// 子类闭包内槽实现唯一（P7，按 fn.vreg_ty 特化）。只改 op/idx/args，不动 CFG/槽表。
 // 门控 PYADAMAS_DEVIRT_VCALL（默认关）；由 optimize_ir 在最前面（内联之前）调用，
 // 因此只在 -O2/-O3 生效。
 bool devirt_vcall_on();

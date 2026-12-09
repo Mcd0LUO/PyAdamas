@@ -429,6 +429,8 @@ void Lowerer::assign_to(Expr& target, VReg v, TypePtr vty) {
                 VReg obj = expr(*at.value);
                 if (opt) obj = guard_not_none(obj, pa_format("attribute '{}'", at.attr));
                 VReg bv = coerce(v, src_ty, t_unknown());
+                // P6：动态字段写需要字段类型位（float/bool/int 的转换）。
+                mod_.dyn_attr_meta = true;
                 call_void(RtFn::DynSetAttr, {obj, const_str(at.attr), bv});
                 break;
             }

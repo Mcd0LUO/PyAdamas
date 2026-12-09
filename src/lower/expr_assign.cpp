@@ -750,7 +750,15 @@ VReg Lowerer::expr(Expr& e) {
             if (!ot || ot->kind == TyKind::Unknown || is_union_ty(ot)) {
                 VReg obj = expr(*a.value);
                 if (opt) obj = guard_not_none(obj, pa_format("attribute '{}'", a.attr));
-                return call_runtime(RtFn::DynGetAttr, t_unknown(), {obj, const_str(a.attr)});
+                // P6：动态字段表此时才需要类型位（codegen 按此门控元数据格式）。
+                mod_.dyn_attr_meta = true;
+                VReg v = call_runtime(RtFn::DynGetAttr, t_unknown(), {obj, const_str(a.attr)});
+                // pa_dyn_get_attr 返回**拥有引用**（dict/字段命中先 inc；P6 起方法
+                // 命中还会新造绑定方法值闭包）。CallRt 的 unknown 结果默认按借用
+                // 处理，这里登记到临时栈，语句边界统一释放（与 P5 的
+                // DynAttrGet/DynGetAttrNeed 同口径；此前漏登记，堆字段读会漏一份）。
+                push_temp_unknown(v);
+                return v;
             }
             {
                 TypePtr rt = tc_.type_of(a.value.get());
