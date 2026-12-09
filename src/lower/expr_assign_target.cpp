@@ -368,8 +368,8 @@ void Lowerer::assign_to(Expr& target, VReg v, TypePtr vty) {
             if (ot && ot->kind == TyKind::ClassObj && !ot->sub.empty()) ot = ot->sub[0];
             if (ot && ot->kind == TyKind::Class && ot->cls) {
                 // `C.x = v`：写类属性的共享存储
-                if (is_class_receiver(at)) {
-                    const ClassInfo* rcls = class_receiver_cls(at, ot);
+                if (class_lower_.is_class_receiver(at)) {
+                    const ClassInfo* rcls = class_lower_.class_receiver_cls(at, ot);
                     const ClassAttrInfo* ca = rcls ? rcls->class_attr(at.attr) : nullptr;
                     if (!ca) {
                         err(target.line, target.col,
@@ -377,7 +377,7 @@ void Lowerer::assign_to(Expr& target, VReg v, TypePtr vty) {
                                         rcls ? rcls->name : ot->cls->name, at.attr));
                         break;
                     }
-                    class_attr_store(rcls, ca, v, src_ty);
+                    class_lower_.class_attr_store(rcls, ca, v, src_ty);
                     break;
                 }
                 if (const PropertyInfo* p = ot->cls->property(at.attr)) {

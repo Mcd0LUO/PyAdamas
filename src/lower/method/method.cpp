@@ -249,7 +249,7 @@ VReg Lowerer::lower_method_call(Attribute& at, Call& c) {
                                     cls->name, at.attr));
                     return const_none();
                 }
-                VReg fv = class_attr_load(cls, ca);
+                VReg fv = class_lower_.class_attr_load(cls, ca);
                 std::vector<VReg> args;
                 TypePtr rt = t_unknown();
                 if (winfo) {
@@ -453,7 +453,7 @@ VReg Lowerer::lower_method_call(Attribute& at, Call& c) {
                     pa_format("decorated method '{}' is not available here", at.attr));
                 return const_none();
             }
-            VReg fv = class_attr_load_dyn(recv, recv_ty->cls, ca);
+            VReg fv = class_lower_.class_attr_load_dyn(recv, recv_ty->cls, ca);
             std::vector<VReg> args;
             args.push_back(recv);
             TypePtr rt = t_unknown();

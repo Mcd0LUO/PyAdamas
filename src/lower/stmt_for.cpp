@@ -391,7 +391,7 @@ void Lowerer::lower_for_seq(For& f) {
     if (seq_ty && seq_ty->kind == TyKind::ClassObj && !seq_ty->sub.empty() &&
         seq_ty->sub[0] && seq_ty->sub[0]->cls && seq_ty->sub[0]->cls->is_enum) {
         const ClassInfo* ec = seq_ty->sub[0]->cls;
-        VReg xs = enum_member_list(ec);
+        VReg xs = class_lower_.enum_member_list(ec);
         seq = xs;
         seq_ty = mk_list(mk_class(const_cast<ClassInfo*>(ec)));
     }

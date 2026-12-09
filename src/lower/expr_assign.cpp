@@ -564,11 +564,11 @@ VReg Lowerer::expr(Expr& e) {
             if (ot && ot->kind == TyKind::Class && ot->cls) {
                 // 类接收者：`C.x` / `cls.x` 读的是类属性那份共享存储，
                 // 接收者本身不是可求值的值，不能走下面的实例路径。
-                if (is_class_receiver(a)) {
-                    const ClassInfo* rcls = class_receiver_cls(a, ot);
+                if (class_lower_.is_class_receiver(a)) {
+                    const ClassInfo* rcls = class_lower_.class_receiver_cls(a, ot);
                     if (rcls) {
                         if (const ClassAttrInfo* ca = rcls->class_attr(a.attr))
-                            return class_attr_load(rcls, ca);
+                            return class_lower_.class_attr_load(rcls, ca);
                         if (rcls->method(a.attr)) return lower_method_value(a);
                         if (rcls->field(a.attr))
                             err(e.line, e.col,
@@ -623,7 +623,7 @@ VReg Lowerer::expr(Expr& e) {
                 if (const ClassAttrInfo* ca = ot->cls->class_attr(a.attr)) {
                     VReg obj = expr(*a.value);
                     if (opt) obj = guard_not_none(obj, pa_format("attribute '{}'", a.attr));
-                    return class_attr_load_dyn(obj, ot->cls, ca);
+                    return class_lower_.class_attr_load_dyn(obj, ot->cls, ca);
                 }
                 // 类对象接收者解析不到属性：与单文件（类接收者）分支同口径，
                 // 编译期报错。运行期 AttrGet 对类对象只会返回 0（没有属性字典），

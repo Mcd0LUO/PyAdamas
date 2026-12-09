@@ -561,7 +561,7 @@ VReg Lowerer::dunder_call(VReg recv, TypePtr recv_ty, const char* name,
             (wty && wty->kind == TyKind::Func) ? wty->fn : nullptr;
         if (!winfo || winfo->varargs || winfo->kwargs) return kNoReg;
         if (winfo->pos.size() != args.size() + 1) return kNoReg;
-        VReg fv = class_attr_load_dyn(recv, recv_ty->cls, ca);
+        VReg fv = class_lower_.class_attr_load_dyn(recv, recv_ty->cls, ca);
         Inst in;
         in.op = IrOp::Call;
         in.a = fv;
