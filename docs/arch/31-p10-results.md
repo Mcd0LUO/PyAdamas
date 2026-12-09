@@ -75,8 +75,9 @@
 
 1. **默认路径本轮没有改动**（所有新能力默认关；spectral_norm 的 callgrind Ir 实测 5,951,722 = P6 时的 5,951,717，逐条相同）→ 基准**不应**有系统性变化。
 2. 两轮之间同一用例的比值能差 1.5–2×（nbody 2.35 vs 3.76、fib 1.54 vs 4.21），本机多租户负载下墙钟不可跨轮比较；0.951 的表是安静窗口跑的，不能直接对。
-3. 结构结论不变：**matmul/mandelbrot/binary_trees/fasta 已赢**；**nbody/spectral 仍是最慢的两例（2–4× Go）**，与 24 号文档的归因一致（槽位/向量化/边界，而不是容器调用）。
-4. 要拿到「优化落地后的比分」，需要先把 R4b（wordfreq）默认化、并做 R3（类型化数组 SIMD，nbody/spectral）——本轮都是 opt-in，不进默认比分。
+3. 第三轮（loadavg 5.1–5.8，repeat 5，与上面两轮同口径）：`binary_trees` 0.73×、`fasta` 0.59×、`matmul` 0.95×、`fib` 16.3ms vs Go 16.7ms（≈1.0）、`collatz` 1.93×、`nqueens` 1.49×、`sieve` 1.51×、`nbody` 2.53×、`spectral_norm` 3.70×、`wordfreq` 45.5ms（该轮噪声偏大）。
+4. 结构结论不变：**matmul/mandelbrot/binary_trees/fasta 已赢**；**nbody/spectral 仍是最慢的两例（2–4× Go）**，与 24 号文档的归因一致（槽位/向量化/边界，而不是容器调用）。
+5. 要拿到「优化落地后的比分」，需要先把 R4b（wordfreq）默认化、并做 R3（类型化数组 SIMD，nbody/spectral）——本轮都是 opt-in，不进默认比分。
 
 ## 5. 下一步（建议优先级）
 
