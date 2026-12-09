@@ -15,6 +15,16 @@ namespace pyadamas {
 
 // stmt_try.cpp —— try/with/raise/assert/delete 语句检查（0.808 从 stmt_forms.cpp 拆出）
 
+// R15（PYADAMAS_EXPORT_INFER，默认开）：导出面类型推导总开关。
+// =0 回退到改动前行为（见 typecheck.h 的声明注释）。
+bool export_infer_enabled() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_EXPORT_INFER");
+        return !(v && std::string_view(v) == "0");
+    }();
+    return on;
+}
+
 void TypeChecker::stmt_try(Try& t) {
         // 异常可能在任何一条语句上抛出，所以 except 分支看到的变量
         // 类型是「try 入口」与「try 结束时」的公共上界。
@@ -22,8 +32,21 @@ void TypeChecker::stmt_try(Try& t) {
         // 会被当成 int 调 str 方法。
         auto snapshot = cur_->vars;
         stmts_block(t.body);
+        // R15：try 正常出口的状态。handler 检查要把作用域回滚成
+        // 「入口 ∪ try 结束」上界，**这个回滚不能泄漏到 try 之后** ——
+        // 否则 `try: v = open(p).read() / except OSError: return 1` 之后
+        // v 被并成 unknown（tools 语料里导出函数的参数/返回类型由此
+        // 一路退化成 unknown）。改为：每个 handler 从 try 正常出口出发
+        // 回滚；handler 出口单独记录，try 之后只并入**会落到之后**的
+        // （非终止）handler，终止型 handler（return/raise/break/continue）
+        // 不参与。try 体内赋的值因此能保留下来。
+        const bool infer = export_infer_enabled();
+        auto try_end = cur_->vars;
+        std::vector<decltype(cur_->vars)> handler_exits;
+        std::vector<bool> handler_falls;
         for (auto& h : t.handlers) {
             if (h.type) expr(*h.type);
+            if (infer) cur_->vars = try_end;
             for (auto& [name, sym] : cur_->vars) {
                 if (sym.annotated) continue;
                 auto it = snapshot.find(name);
@@ -92,8 +115,27 @@ void TypeChecker::stmt_try(Try& t) {
             } else {
                 stmts_block(h.body);
             }
+            if (infer) {
+                handler_falls.push_back(!block_exits(h.body));
+                handler_exits.push_back(cur_->vars);
+            }
         }
+        if (infer) cur_->vars = try_end;
         stmts_block(t.orelse);
+        if (infer) {
+            // orelse 只在 try 正常完成时执行；try 之后的状态 = orelse 出口
+            // ∪ 非终止 handler 的出口。
+            for (size_t i = 0; i < handler_exits.size(); ++i) {
+                if (!handler_falls[i]) continue;
+                for (auto& [name, sym] : handler_exits[i]) {
+                    if (sym.annotated) continue;
+                    auto it = cur_->vars.find(name);
+                    if (it == cur_->vars.end() || it->second.annotated) continue;
+                    if (type_eq(it->second.ty, sym.ty)) continue;
+                    it->second.ty = join(it->second.ty, sym.ty);
+                }
+            }
+        }
         stmts_block(t.finalbody);
         return;
     }

@@ -242,3 +242,65 @@ def find(d: dict[str, list[int]], k: str) -> int:
   与改动前完全相同（只有 field() 分支是新增路径），因此既有 asm 不变。
 - runtime 零改动 → 按 AGENTS §3 不需要全量 ASan；建议 lead 定点跑
   `tests/run/351_dataclass.py` 与新用例（普通 + `--asan`）。
+
+## 9. R15（selfhost4）：导出面类型推导与 tuple 洞别名
+
+> 基线 `3fbb6b9f`，worktree `p23-selfhost4`，私有构建 `/tmp/build-sh4/pyadamas`（未碰 `build/lead`）。
+> 开关 `PYADAMAS_EXPORT_INFER`（默认开，`=0` 回退；已进 registry + 缓存键）。
+
+### 9.1 落地两项（默认开）
+
+1. **try/except 汇合后的类型收敛**（`src/typecheck/stmt_try.cpp`）：旧行为把 handler 的
+   「入口 ∪ try 结束」回滚**写回同一个作用域**，try 内赋值的类型被并成 unknown 并泄漏到
+   try 之后 —— `try: text = open(p).read() / except OSError: return 1` 是 tools 语料里到处
+   都有的形状，导出函数的参数/返回类型由此一路退化成 unknown。现在每个 handler 从 try 正常
+   出口出发回滚；try 之后的状态 = orelse 出口 ∪ **非终止** handler 出口（终止型
+   return/raise/break/continue 不参与）。`=0` 回到旧行为。
+2. **带洞类型（裸 `list` 等注解）的字段读隔离**（`src/typecheck/expr_attr.cpp`）：字段的
+   Type 是类布局元数据，读 `obj.f` 旧行为直接返回同一 TypePtr；下游 `fill_hole` 是
+   `*hole = *with` **原地改写**，于是 `Report.events: list` 的洞被一次无关的调用点回填成
+   `tuple[ObjState, unknown]`。带洞时返回结构副本（洞也复制），字段元数据不再被推断改写。
+   这是 12 条 `'tuple[ObjState, unknown]' object has no attribute 'is_write'` 的**真正根因**，
+   不是 tuple 下标/属性传播缺口。实测（基线 + 本分支）：`def f(t: tuple[int, str])` 下
+   `a = t[0]`/`b = t[1]` 与 `a, b = t` 解包均得到 int/str（`check` ok、`types` 显示
+   `func(tuple[int, str]) -> int`），无需改动。
+
+### 9.2 实测（`tools/selfhost_audit.sh /tmp/build-sh4/pyadamas`）
+
+| 指标 | 基线 3fbb6b9f | R15 |
+|---|---|---|
+| tools check | 11/15 | **12/15**（`audit_dict_writes.py` 13 条错误清零） |
+| tools build | 2/15 | 2/15（不变：剩余是 `__future__`/list.extend 等） |
+| tests/run check | 706/707 | 706/707（341 门控用例，口径不变） |
+| stdlib check | 52/52 | 52/52 |
+| 契约错误（默认 check） | 29 | 27（余下全部来自 check 模式未解析 os/re/sys） |
+| 契约错误（build 依赖模块） | 3 | **1** |
+| 契约错误（check --imports） | 6 | **4** |
+
+### 9.3 跨模块 ABI 正确性（实跑，CPython 3.14 逐字节）
+
+`dep.py`（导出 `check_text(text)`/`extract_passes(text)`/`total(xs)`，`text` 来自 try 内
+`open().read()`，`total` 的类型来自模块内 float 列表调用）+ `main.py`（跨模块调
+`total([3.5, 4.25])` 等）：基线 build 报 5 条契约错误，R15 build 通过；运行输出
+`4.0 / ['a','b','c'] / ['x','y'] / 7.75` 与 CPython 逐字节一致（含 float 元素列表）。
+
+### 9.4 负结论（已回退，不再尝试的方向）
+
+**check 模式对项目代码解析原生模块**（本想一举清零 29 条）：
+- 全放行：tools check 11/15 → **5/15**（pathlib/subprocess/argparse/statistics 签名缺口），
+  `tests/run` 706 → 703/707；
+- 只放行 {os, re, sys}：tools check 仍 5/15（`module 'os' has no attribute 'path'` 等 73 条；
+  os/sys 的接口表并不完整），`tests/run` 703/707（567_os_path_chain、csv_quoting、
+  glob_match_escape）；根因是原生签名表缺口（`os.path.relpath`、`sys.exit(str)`、
+  `Path.read_text(encoding=)` 等），不是解析策略问题。
+- 因此 `src/driver/check.cpp` **回退为零改动**；想在 check 侧继续吃这 29 条，前置是补齐
+  os/sys/pathlib/subprocess 的原生签名表（单独一轮）。
+
+### 9.5 闸门（本分支实测）
+
+- `PYADAMAS_EXPORT_INFER=0` vs 基线：111 个 tests/run 语料 asm **逐字节相同**（0 差异，3 skip）。
+- 默认开 vs 基线：107 同 + **4 文件 asm 变**（350/482/119 等 try/except 密集用例）；这三个用例
+  在 `tests/run_tests.sh` 过滤跑均 `ran ok`（350/482/119 全过）。
+- `tools/difftest.sh` **全量 706 例：0 不一致**（O0 vs O2）。
+- `tools/check_config_registry.py`：146 条注册、0 告警。
+- 未跑全量套件/difftest/ASan（无 runtime 改动）；建议 lead 按常规闸门跑 full。

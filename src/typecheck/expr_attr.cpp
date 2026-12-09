@@ -12,6 +12,34 @@
 
 namespace pyadamas {
 
+namespace {
+
+// 带洞类型（裸 `list`/`dict`/... 注解，洞是 **可变占位**）的隔离副本。
+//
+// 字段/类属性的 Type 是类布局元数据；`self.f` / `obj.f` 读出来直接返回
+// 同一个 TypePtr 时，下游推断的 fill_holes_recursive/fill_hole 会**原地**
+// 改写洞对象（`*hole = *with`），等于让一次与类无关的调用点回填改写字段
+// 类型。实测 tools/audit_dict_writes.py：`Report.events: list` 的洞被
+// `_count_by([e for e in rep.events ...], ...)` 那次调用点回填成
+// tuple[ObjState, unknown]，随后 dataclass 合成的 __init__ 里
+// `self.events = events` 报 field 'events' has type
+// 'list[tuple[ObjState, unknown]]'，并按该类型连锁误报 12 条
+// `'tuple[ObjState, unknown]' object has no attribute 'is_write'`。
+// 带洞时返回结构副本（洞也复制），字段元数据不再被推断改写；无洞时仍共享。
+TypePtr clone_holey(const TypePtr& t, int depth = 0) {
+    if (!t || depth > 8) return t;
+    if (t->kind == TyKind::Unknown) {
+        if (t.get() == t_unknown().get()) return t;
+        return std::make_shared<Type>(*t);
+    }
+    if (!ty_contains_hole(t, 0)) return t;
+    auto copy = std::make_shared<Type>(*t);
+    for (auto& sub : copy->sub) sub = clone_holey(sub, depth + 1);
+    return copy;
+}
+
+}  // namespace
+
 TypePtr TypeChecker::expr_attribute(Attribute& a) {
     if (auto* vn = dynamic_cast<Name*>(a.value.get())) {
         if (const CImportDecl* cd = cmodule(vn->id)) {
@@ -378,7 +406,8 @@ TypePtr TypeChecker::expr_attribute(Attribute& a) {
         }
         if (auto* f = ot->cls->field(a.attr)) {
             mark_self_field(a);  // 3.9：读 self.<字段> 记在方法所属类上
-            return f->ty;
+            // 带洞字段返回隔离副本（见文件头 helper）；开关关时逐字旧样。
+            return export_infer_enabled() ? clone_holey(f->ty) : f->ty;
         }
         // 装饰方法在类属性里也有包装函数，必须先按方法查，
         // 否则会把含 self 的包装签名当成方法值的类型。
