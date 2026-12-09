@@ -1,4 +1,4 @@
-// ir/module.h —— 跨模块接口的编码/解码与符号命名
+// ir/module.h —— 跨模块接口的符号命名（编解码见 ir/module_io.h）
 //
 // 分模块编译时，导入方只依赖接口，不读对方的 AST。接口用二进制编码：
 // 头 + 模块名/源路径 + 全局名与类型，尾部 FNV-1a 校验。类型里暂时只
@@ -6,13 +6,11 @@
 //
 // 接口的**数据模型**（ModuleInfo / ImportedClass）已拆到
 // model/module_info.h（P1-1a）：typecheck 只需要模型，不该为了模型反向
-// 依赖 IR。本文件只留编码/解码与符号命名。
+// 依赖 IR。本文件只留符号命名；接口编解码需要 <expected>/<functional>，已拆到
+// ir/module_io.h（R10：这两个重模板头不能再扩散到 134 个传递包含本头的 TU）。
 #pragma once
 
 #include <cstdint>
-#include <expected>
-#include <functional>
-#include <memory>
 #include <string>
 
 #include "model/module_info.h"
@@ -40,13 +38,6 @@ extern const char* const kCompilerVersion;
 //     （P4 dynattr：动态属性协议跨模块一致）。旧 .pya 判失效并重编。
 inline constexpr uint16_t kModuleFormatVersion = 21;  // 20=A8-4：is_enum + enum_members
 inline constexpr uint16_t kModuleAbiVersion = 2;  // 0.693：类元数据 8→10 字（rc 头压缩）
-
-std::expected<std::string, std::string> encode_module_interface(const ModuleInfo& info);
-
-// loader：按模块名取接口（0.540 跨模块类引用 tag 29 用）。为空时只解析本模块类表。
-std::expected<ModuleInfoPtr, std::string> decode_module_interface(
-    const std::string& bytes, const std::string& source_path,
-    std::function<ModuleInfoPtr(const std::string&)> loader = nullptr);
 
 uint64_t fnv1a64(const void* data, size_t n);
 inline uint64_t fnv1a64(const std::string& s) { return fnv1a64(s.data(), s.size()); }

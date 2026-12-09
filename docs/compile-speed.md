@@ -556,3 +556,80 @@ PCH 把 `src/common/pch_std.h`（45 个高频标准库头）预编译；0.730 �
 2. `src/ir/module.h` 的 `<expected>`/`<functional>`（传递扇入 134；`<expected>` 闭包 17,247 行）——
    把 `encode/decode_module_interface` 两个声明拆到 `ir/module_io.h`。
 
+## 15. R10：PCH 二级方案（std + 高扇入项目头）与 `ir/module.h` 拆分
+
+### 15.1 PCH：结论前置
+
+- 旧的「只预编译 std 头」PCH 在 R9/R10 头文件卫生之后**单 TU 收益不稳定**（重模板头已清，剩下的 std 头本来就不贵）；本轮新增二级方案
+ `PYADAMAS_PCH=ON -DPYADAMAS_PCH_PROJECT=ON`：std 41 头 + 17 个高扇入项目头（`common/pch_project.h`）。
+  `PYADAMAS_PCH=ON -DPYADAMAS_PCH_PROJECT=ON`：std 41 头 + 16 个高扇入项目头（`common/pch_project.h`）。
+- 二级方案单 TU `-fsyntax-only` 实测 **−23% ~ −47%**（typecheck/lower/main 类 TU），215/218 TU 中位 **−23.4%**、语法 CPU 总量 **−24.9%**；
+  折算全量 clean build：省 **132 CPU·s / 1503s ≈ 8.7%**，但要先串行构建 PCH（`-g -O3` 下 **20–24s**）——
+  **净收益取决于 PCH 构建能否被运行时 C 部件的并行编译掩盖**：完全掩盖时 ≈ −6%，零掩盖时 ≈ +4%（净亏）。
+  粗算盈亏平衡并行度 J ≈ 132/23.5 ≈ **5.6**；`-j8` 在边界上，`-j16+` 明确净亏。**默认 OFF 不变，建议 lead 实测后再决定是否用于 CI。**
+- 与 ccache 仍互斥（PCH 编译 100% uncacheable，见 §11.4），日常编辑继续 OFF。
+
+### 15.2 哪些头进二级 PCH（`src/common/pch_project.h`）
+
+`common/pch_std.h`（41 个 std 头）+ 按 218 TU 传递扇入挑的项目头：
+`common/pa_format.h`(207)、`common/type.h`(191)、`common/ast.h`(185)、`common/token.h`(185)、
+`typecheck/{types,join,promote,query,tc_state}.h`(111–172)、`cimport/cimport.h`(170)、`model/module_info.h`(160)、
+`ir/{rtfn,ops,types,ir,module}.h`(134–155)。
+注意：`cimport/cdecl_internal.h` 自带 `struct Tok`（与 `common/token.h` 的 `enum class Tok` 同名不同类），
+`src/cimport/cdecl{,_parse,_eval}.cpp` 三个 TU 必须 `SKIP_PRECOMPILE_HEADERS`，已在 CMakeLists 里登记。
+
+### 15.3 测量（-fsyntax-only，代理指标）
+
+口径：取 `build/lead/compile_commands.json` 每个 TU 的原始 `-g -O3` flags，`-c/-o` 换成 `-fsyntax-only`；
+PCH 用同一批 flags `-x c++-header` 预建。机器 48 逻辑核，负载 8–20（多租户），交替轮转取中位。
+
+单 TU 串行（3 轮中位，s）：
+
+| TU | 无 PCH | +PCH(std) | +PCH(std+top6) | +PCH(std+项目头) |
+|---|---|---|---|---|
+| typecheck/call_method | 3.63 | 3.04 (−16.2%) | 2.77 (−23.7%) | **2.15 (−40.7%)** |
+| typecheck/builtin_sigs | 2.95 | 2.28 (−22.7%) | 1.53 (−48.1%) | **1.58 (−46.7%)** |
+| typecheck/typecheck | 2.78 | 2.78 (+0.2%) | 1.92 (−30.8%) | **1.99 (−28.3%)** |
+| lower/method/method | 3.61 | 2.99 (−17.0%) | 2.70 (−25.1%) | **2.02 (−44.0%)** |
+| main.cpp | 3.89 | 3.15 (−19.1%) | 2.82 (−27.5%) | **2.13 (−45.4%)** |
+| syntax/desugar | 1.27 | 1.22 (−4.2%) | 1.23 (−3.3%) | 1.30 (+2.4%) |
+
+218 TU 全量（14 并发，每 TU 4 变体随机序 ×2 轮）：无 PCH 语法 CPU 528.1s；
+`+std` 600.3s（+13.7%，std 头独自预编译在争抢内存的并行口径下反而亏）、`+std+top6` 423.8s（−19.8%）、
+`+项目头全集` 396.5s（−24.9%，184/215 TU 更快）。PCH 构建成本（`-g -O3`）：std 20.2s / top 22.4s / 全 23.9s，
+`.gch` 142/189/208MB；去掉 `-g` 时构建 15.4s、`.gch` 126MB，且能被 `-g` 的 TU 正常复用（GCC 不校验 `-g`）。
+
+全量 clean build 折算：`build/lead/.ninja_log` 218 个 TU 的 `-g -O3` 完整时长合计 **1520s**；
+按逐 TU 语法节省加权 ≈ 132s（8.7%），减 PCH 串行构建 23.5s ⇒ 净收益对并行度敏感（见 15.1）。
+**真实全量收益需 lead 用 `-DPYADAMAS_PCH=ON -DPYADAMAS_PCH_PROJECT=ON` 实测一次 clean build 定案。**
+
+### 15.4 `ir/module.h` 拆分（`ir/module_io.h`）
+
+- `encode_module_interface` / `decode_module_interface` 及其 `<expected>`/`<functional>` 依赖搬到新头 `src/ir/module_io.h`；
+  `ir/module.h` 只剩符号命名 + `<cstdint>/<string>/model/module_info.h`（扇入 134）。四个直接调用方（`driver/check.cpp`、
+  `driver/build_unit.cpp`、`driver/build_units.cpp`、`ir/module.cpp`）显式 include 新头；`tests/check_size.sh` 加守卫防回退。
+- 218 TU 预处理总行数 **20,977,704 → 20,757,480（−220,224，−1.05%）**；受影响 134 个 TU 每个 **−1,868 行**。
+  5 个 TU 因新增 include/注释略有增加（+11~+42 行，计入总量）。
+- 时间：218 TU `-fsyntax-only` A/B 总 589.2s → 591.6s（±0.4%，噪声内）；代表 TU −0.6% ~ −4.4%。
+  **判定：无速度学收益**（预处理只占语法时间 3–6%，1.05% 行数 ≈ 全量编译 <0.2%），属头文件账目清理 + 架构减熵（R9 §4 的估计行数成立、时间收益不成立）。
+  纯可见性拆分，218 TU `-fsyntax-only`（含 `-Werror`）全绿。
+
+### 15.5 复现命令
+
+```bash
+# 1) 预处理行数 A/B（base=50714cf4 工作树，exp=被测工作树）
+#    从 build/lead/compile_commands.json 取命令，-c/-o 换成 -E，把 -I/源文件指到被测树
+g++ <原 flags> -E <tu.cpp> | wc -l
+
+# 2) 单 TU 语法时间（PCH 前后）
+g++ <原 flags> -fsyntax-only <tu.cpp>
+g++ <原 flags> -include /path/pch_all.h -Winvalid-pch -fsyntax-only <tu.cpp>
+#    PCH 预建：g++ <原 flags> -c -x c++-header pch_all.h -o pch_all.h.gch
+
+# 3) CMake 端到端（只构建 PCH 与单 TU 对象，不构建编译器二进制）
+cmake -S . -B /tmp/pchbuild -G Ninja -DCMAKE_BUILD_TYPE=Release \
+      -DPYADAMAS_PCH=ON -DPYADAMAS_PCH_PROJECT=ON -DPYADAMAS_USE_CCACHE=OFF
+ninja -C /tmp/pchbuild CMakeFiles/pyadamas.dir/cmake_pch.hxx.gch
+ninja -C /tmp/pchbuild CMakeFiles/pyadamas.dir/src/main.cpp.o   # 应无 -Winvalid-pch 告警
+grep -c cmake_pch /tmp/nopch-build/build.ninja                    # 默认配置应为 0（产物逐字节不变）
+```

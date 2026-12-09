@@ -19,6 +19,7 @@
 #include "driver/modules.h"
 #include "driver/util.h"
 #include "ir/module.h"
+#include "ir/module_io.h"  // encode/decode_module_interface（R10 头拆分）
 #include "typecheck/contract.h"
 #include "typecheck/dict_demand.h"
 #include "typecheck/typecheck.h"
