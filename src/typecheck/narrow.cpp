@@ -193,16 +193,30 @@ bool TypeChecker::sub_refine_key(const Subscript& s, std::string& key) {
 }
 
 TypeChecker::Narrowing TypeChecker::narrow_on(Expr& cond, bool truthy) {
+        // 真值分支去 None。0.563：`ptr[T]` 就是 Optional[int]+celem，收窄不能
+        // 拆成纯 int（否则 p[i] 报 "int 不可下标"）；形状原样保留，运行期
+        // guard_not_none 照旧检查 —— strip_none 已经处理这条。
         auto non_none = [](const TypePtr& t) -> TypePtr {
             if (!t) return t;
-            if (t->kind == TyKind::Optional) {
-                // 0.563：`ptr[T]` 就是 Optional[int]+celem，收窄不能拆成纯 int（否则 p[i] 报
-                // "int 不可下标"）；形状原样保留，运行期 guard_not_none 照旧检查。
-                if (t->celem != CKind::None || !t->cdims.empty()) return t;
-                return t->sub.empty() ? t_unknown() : t->sub[0];
-            }
             if (t->kind == TyKind::None) return t_unknown();  // 分支实际不可达
-            return t;
+            TypePtr s = strip_none(t);
+            return s ? s : t_unknown();
+        };
+        // 「v 就是 None」分支的收窄（PYADAMAS_NARROW_FLOW）：只对 Optional /
+        // 含 None 成员的联合认。具体类型（甚至标注成非可空的）**不**收窄 ——
+        // CPython 代码里有防御性的 `if x is None:`，别把分支体变成一片错误。
+        auto none_only = [](const TypePtr& t) -> TypePtr {
+            if (!t) return nullptr;
+            if (t->kind == TyKind::Optional) {
+                if (t->celem != CKind::None || !t->cdims.empty()) return nullptr;
+                return t_none();
+            }
+            if (is_union_ty(t)) {
+                for (auto& m : t->sub)
+                    if (m && m->kind == TyKind::None) return t_none();
+                return nullptr;
+            }
+            return nullptr;
         };
         auto is_none_const = [](Expr* e) {
             auto* c = dynamic_cast<Constant*>(e);
@@ -243,19 +257,36 @@ TypeChecker::Narrowing TypeChecker::narrow_on(Expr& cond, bool truthy) {
                     }
                 }
                 if (name && (none_right || is_none_const(c.left.get()))) {
-                    // 只做 "is not None" 方向的收窄。
-                    // "is None" 分支里若把变量改成 None，`if x is None: x = {}`
-                    // 这种合法写法反而会报错，收窄必须尊重原声明。
+                    // is not None 方向（非 None 分支）从 0.498 就有；
+                    // is None 方向（PYADAMAS_NARROW_FLOW）把变量落到 None 类型：
+                    //     v = d.get(k)          # v: list[int] | None
+                    //     if v is None:
+                    //         v = [0]           # 分支内 v 是 None → 赋值换类型
+                    //     len(v)                # 合并后 v: list[int]
+                    // 原来「is None」分支完全不动类型，赋值又只是把 Optional
+                    // 保持住，分支合并 join(Optional, list) 还是 Optional
+                    // （tools/audit_dict_writes.py 的 13 条 "may be None" 就是这形状）。
                     bool is_not = c.ops[0] == CmpOp::IsNot;
-                    if (is_not != truthy) return {};
                     Symbol* sym = lookup(name->id);
                     if (!sym) return {};
+                    const bool is_cmp = c.ops[0] == CmpOp::Is || c.ops[0] == CmpOp::IsNot;
+                    if (is_not == truthy) {
+                        Narrowing n{};
+                        n.sym = sym;
+                        n.old = sym->ty;
+                        n.now = nullptr;
+                        sym->ty = non_none(sym->ty);
+                        n.now = sym->ty;
+                        return n;
+                    }
+                    if (!narrow_flow_on() || !is_cmp) return {};
+                    TypePtr only = none_only(sym->ty);
+                    if (!only || type_eq(only, sym->ty)) return {};
                     Narrowing n{};
                     n.sym = sym;
                     n.old = sym->ty;
-                    n.now = nullptr;
-                    sym->ty = non_none(sym->ty);
-                    n.now = sym->ty;
+                    sym->ty = only;
+                    n.now = only;
                     return n;
                 }
             }

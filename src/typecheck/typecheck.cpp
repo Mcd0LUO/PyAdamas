@@ -537,6 +537,16 @@ void TypeChecker::declare(const std::string& name, TypePtr ty, int line, int col
             // 真当成类型错误会大面积误杀；保持原类型，不收窄也不报错。
             // 空容器字面量重赋值（cur = {}）：洞按已有标注填。
             if (ty && ty_contains_hole(ty, 0)) fill_holes_recursive(ty, sym.ty, 0);
+            // PYADAMAS_NARROW_FLOW：`if v is None:` 分支把标注 Optional 的槽
+            // 窄化成 None，之后 `v = ...` 必须能把槽换成赋值的确定类型
+            // （与下面 Optional 的规则同理；None 与 T 都是 8 字节槽，表示不变）。
+            // 没有这条，`v: list[int] | None` + `if v is None: v = []` 会报
+            // "cannot assign 'list[int]' to 'list[int] | None' variable"。
+            if (!assigning_none && ty && sym.ty && sym.ty->kind == TyKind::None &&
+                sym.ty.get() == t_none().get()) {
+                sym.ty = ty;
+                return;
+            }
             // 0.498（窄化配套）：给 `T | None` 标注的变量赋一个确定值，槽里
             // 从此就是那个确定类型 —— 否则 `if x is None: x = 0` 之后分支合并
             // 把 Optional 又并回来，下一步 `x + 1` 误报 may be None。
