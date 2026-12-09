@@ -10,8 +10,9 @@
 
 namespace pyadamas {
 
-// 降级器只读类型检查结果；TypeChecker 的完整定义由各实现文件按需 include
-// （P1-1b：本头不再把 typecheck/typecheck.h 传递给全部 lower TU）。
+// 降级器只读类型检查结果；lower 实现文件通过 typecheck/tc_query.h 的窄查询
+// 接口取值（P1-C1：lower TU 不再直接 include typecheck/typecheck.h）。
+// lower_module 入口保留 TypeChecker&（驱动侧不动），内部构造 TcQuery。
 class TypeChecker;
 
 // 0.917（NaN-boxing 阶段 2b）：编译期开关（PYADAMAS_NANBOX）。

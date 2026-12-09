@@ -3,7 +3,7 @@
 #include "common/pa_format.h"
 #include <algorithm>
 #include <unordered_set>
-#include "typecheck/typecheck.h"
+#include "typecheck/tc_query.h"
 
 namespace pyadamas {
 
@@ -594,7 +594,7 @@ void Lowerer::lower_pattern(Pattern& p, VReg value, TypePtr ty, int fail, bool i
                 for (auto& kv : p.attrs) match_field(kv.first, kv.second);
                 return;
             }
-            if (TypeChecker::is_exception_type(p.cls)) {
+            if (TcQuery::is_exception_type(p.cls)) {
                 test(call_runtime(RtFn::IsException, t_bool(),
                                   {value, const_str(p.cls)}));
                 return;

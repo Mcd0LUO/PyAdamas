@@ -15,7 +15,7 @@
 // 匹配是纯 AST + 静态类型检查，不发射任何 IR；安全护栏（见下）全过
 // 才发射。失败返回 false，调用点退回原循环降级，不留痕迹。
 #include "lower/impl.h"
-#include "typecheck/typecheck.h"
+#include "typecheck/tc_query.h"
 
 namespace pyadamas {
 

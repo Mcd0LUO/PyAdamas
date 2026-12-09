@@ -18,6 +18,7 @@
 #include "lower/func_ctx.h"
 #include "lower/ops_map.h"
 #include "ir/module.h"
+#include "typecheck/tc_query.h"
 
 namespace pyadamas {
 
@@ -45,8 +46,8 @@ struct ZcRegion {
 
 class Lowerer {
 public:
-    Lowerer(IRModule& m, TypeChecker& tc, std::string file, LowerOptions options = {})
-        : mod_(m), tc_(tc), file_(std::move(file)), opts_(std::move(options)) {}
+    Lowerer(IRModule& m, TcQuery tc, std::string file, LowerOptions options = {})
+        : mod_(m), tc_(std::move(tc)), file_(std::move(file)), opts_(std::move(options)) {}
 
     void run(Module& ast);
 
@@ -63,7 +64,7 @@ public:
 
 private:
     IRModule& mod_;
-    TypeChecker& tc_;
+    TcQuery tc_;
     std::string file_;
     LowerOptions opts_;
     std::vector<LowerError> errors_;

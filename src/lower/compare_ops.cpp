@@ -4,7 +4,7 @@
 #include "common/pa_format.h"
 #include <optional>
 #include <algorithm>
-#include "typecheck/typecheck.h"
+#include "typecheck/tc_query.h"
 
 namespace pyadamas {
 
@@ -442,7 +442,7 @@ VReg Lowerer::lower_compare(Compare& c) {
                         if (auto iit = imported_classes_.find(id);
                             iit != imported_classes_.end())
                             return iit->second.cls ? iit->second.cls->name : id;
-                        if (TypeChecker::is_builtin_name(id)) return id;
+                        if (TcQuery::is_builtin_name(id)) return id;
                     }
                 }
                 return std::nullopt;

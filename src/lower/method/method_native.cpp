@@ -1,7 +1,7 @@
 // lower/method_native.cpp —— 原生/异步类型的方法调用降级
 #include "lower/impl.h"
 #include "common/pa_format.h"
-#include "typecheck/typecheck.h"
+#include "typecheck/tc_query.h"
 
 namespace pyadamas {
 

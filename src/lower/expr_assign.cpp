@@ -5,7 +5,8 @@
 #include <limits>
 #include <unordered_map>
 #include <cstdlib>
-#include "typecheck/typecheck.h"
+#include "cimport/cimport.h"
+#include "typecheck/tc_query.h"
 
 namespace pyadamas {
 
@@ -86,7 +87,7 @@ VReg Lowerer::expr(Expr& e) {
             // 以前这里落到 LoadGlobal 读一个不存在的空槽（值退化成 0，
             // contextlib.suppress 的同一性/比较全丢）。现在发 ExcClassObj：
             // 运行期按名字缓存单例（+1 引用），静态类型 ClassObj 带 CLASS tag。
-            if (TypeChecker::is_exception_type(n.id) && !is_local(n.id) &&
+            if (TcQuery::is_exception_type(n.id) && !is_local(n.id) &&
                 !st_->globals_decl.count(n.id) &&
                 !(st_->scope && st_->scope->vars.count(n.id)) &&
                 !(tc_.module_scope() && tc_.module_scope()->vars.count(n.id))) {
@@ -100,7 +101,7 @@ VReg Lowerer::expr(Expr& e) {
             // 类型名在值位置：机器表示是类型名字符串（与 type(x) 同口径），
             // 不能 LoadGlobal 读一个不存在的空槽（那会让 int/float 值全为 0，
             // `t is int` 恒真）。用户自定义的同名绑定优先。
-            if (TypeChecker::is_type_name(n.id) && !is_local(n.id) &&
+            if (TcQuery::is_type_name(n.id) && !is_local(n.id) &&
                 !st_->globals_decl.count(n.id) &&
                 !(st_->scope && st_->scope->vars.count(n.id)) &&
                 !(tc_.module_scope() && tc_.module_scope()->vars.count(n.id))) {

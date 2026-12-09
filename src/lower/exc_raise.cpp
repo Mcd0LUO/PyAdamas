@@ -3,7 +3,7 @@
 #include "lower/impl.h"
 #include "common/pa_format.h"
 #include <cstdlib>
-#include "typecheck/typecheck.h"
+#include "typecheck/tc_query.h"
 
 namespace pyadamas {
 

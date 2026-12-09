@@ -5,7 +5,8 @@
 #include <limits>
 #include <unordered_map>
 #include <cstdlib>
-#include "typecheck/typecheck.h"
+#include "cimport/cimport.h"
+#include "typecheck/tc_query.h"
 
 namespace pyadamas {
 

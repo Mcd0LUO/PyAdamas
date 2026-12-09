@@ -6,7 +6,7 @@
 #include <functional>
 #include <algorithm>
 #include <unordered_map>
-#include "typecheck/typecheck.h"
+#include "typecheck/tc_query.h"
 
 namespace pyadamas {
 
@@ -142,7 +142,7 @@ VReg Lowerer::lower_builtin_reflect(const std::string& name, Call& c) {
                直接按名字查异常父子链 —— 它的静态类型是 TypeObj（名字字符串），
                原先落到 class_of_target 失败报「must be a class」。 */
             if (auto* tn = dynamic_cast<Name*>(c.args[1].get());
-                tn && TypeChecker::is_exception_type(tn->id)) {
+                tn && TcQuery::is_exception_type(tn->id)) {
                 TypePtr st0 = tc_.type_of(c.args[0].get());
                 if (st0 && st0->kind != TyKind::Unknown && st0->kind != TyKind::Exception &&
                     st0->kind != TyKind::Class)
@@ -270,7 +270,7 @@ VReg Lowerer::lower_builtin_reflect(const std::string& name, Call& c) {
             auto& id = static_cast<Name*>(arg)->id;
             skip_eval = !is_bound_here(id) &&
                         (classes_.count(id) || imported_classes_.count(id) ||
-                         TypeChecker::is_builtin_name(id));
+                         TcQuery::is_builtin_name(id));
         }
         // 异常值：type(e) 的类名是运行期的（except Exception 捕获到的可能
         // 是任意子类）。求值一次 e，再从异常值对象里取真实类名。
@@ -362,7 +362,7 @@ VReg Lowerer::lower_builtin_reflect(const std::string& name, Call& c) {
         bool is_builtin_name = false;
         if (c.args[0]->kind == ExprKind::Name) {
             auto& id = static_cast<Name*>(c.args[0].get())->id;
-            is_builtin_name = TypeChecker::is_builtin_name(id) && !is_local(id);
+            is_builtin_name = TcQuery::is_builtin_name(id) && !is_local(id);
         }
         if (!is_class && !is_builtin_name) (void)expr(*c.args[0]);  // 求值副作用
         if (!t || t->kind == TyKind::Unknown) {
@@ -477,7 +477,7 @@ VReg Lowerer::lower_builtin_reflect(const std::string& name, Call& c) {
             // hasattr 对已知的内建/容器类型可以静态判定；Optional 的堆类型
             // 再补一个非空检查（None 就是 0）。
             if (name == "hasattr" && ot && ot->kind != TyKind::Unknown) {
-                bool has = TypeChecker::type_has_member(ot, *an);
+                bool has = TcQuery::type_has_member(ot, *an);
                 VReg v = expr(*c.args[0]);
                 if (!has) return const_bool(false);
                 if (raw != ot && ir_is_heap(ot)) {
@@ -492,7 +492,7 @@ VReg Lowerer::lower_builtin_reflect(const std::string& name, Call& c) {
             }
             // getattr 第三参：已知类型上没有这个成员，直接给缺省值。
             if (name == "getattr" && c.args.size() == 3 && ot &&
-                ot->kind != TyKind::Unknown && !TypeChecker::type_has_member(ot, *an))
+                ot->kind != TyKind::Unknown && !TcQuery::type_has_member(ot, *an))
                 return expr(*c.args[2]);
             err(c.args[0]->line, c.args[0]->col,
                 pa_format("{}() is only supported on class instances", name));
