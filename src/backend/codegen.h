@@ -20,6 +20,8 @@ std::string generate_asm(const IRModule& m, bool disable_unknown_index = false,
                          bool ra_opt = false,
                          bool inline_opt = false, bool type_tags = false,
                          bool vect = false, bool needs_dynamic_big = false,
-                         bool vect_fastfloat = false);
+                         bool vect_fastfloat = false,
+                         // R4：dict[str, 标量] 专用快入口（PYADAMAS_INLINE_STRDICT，默认关）。
+                         bool inline_strdict = false);
 
 }  // namespace pyadamas

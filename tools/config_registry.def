@@ -63,6 +63,7 @@ PYADAMAS_GRELDBG | stale | diagnostic | n-a | 0 | n-a | - | 旧全局重定位�
 PYADAMAS_GUARD | env | diagnostic | off | 0 | n-a | docs/memory-debug.md | 链接分配器 guard-page 调试版运行时
 PYADAMAS_INLINE_DBG | env | diagnostic | off | 0 | n-a | docs/inline-devirt-design.md | 打印内联/去虚拟化决策
 PYADAMAS_INLINE_OPT | env | experimental | off（-O3 开） | 1 | key | docs/experiment-switches.md | 内联/devirt 深化
+PYADAMAS_INLINE_STRDICT | env | experimental | off | 1 | key | docs/experiment-switches.md | R4：dict[str,标量] 专用快入口（chash + 开放寻址探测内联）
 PYADAMAS_IR_CHECK | env | diagnostic | off | 0 | n-a | docs/ir.md | lowering 后 IR 结构自检（失败 abort）
 PYADAMAS_JOBS | env | experimental | auto（min(8,核数)） | 0 | n-a | docs/arch/21-parallel-default.md | 模块构建并行度：worker 数（0/1=串行，上限 8）；不改生成物
 PYADAMAS_JOBS_CODEGEN | env | experimental | on（JOBS>1 时） | 0 | n-a | docs/arch/21-parallel-default.md | 需 PYADAMAS_JOBS>1：lower 串行 + 已 lower 模块的 codegen/as 流水并行；只改调度，不改生成物

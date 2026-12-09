@@ -680,6 +680,155 @@ int64_t pa_dict_contains(PyAdamasDict* d, int64_t key) {
     return dict_lookup(d, key, h) >= 0 ? 1 : 0;
 }
 
+/* ── R4：dict[str, 标量] 专用快入口（PYADAMAS_INLINE_STRDICT=1）─────────
+   开关默认关：关闭时生成代码根本不引用这些符号，链接产物与 asm 逐字节
+   不变。打开时 codegen 把 DictGet/DictSet/DictContains/DictTryGet/GetOr/
+   GetOpt 的调用目标换成下面几个入口，把「chash 命中 → 开放寻址探测 →
+   字符串内容比较」做进一条不经过 dict_hash_value / dict_key_eq / pa_str_eq
+   三层分派的直线路径。
+   正确性口径：只有 key_kind==1（str 键域）且没有类 key 的 __hash__ 槽
+   （hash_slot<0）才走快探测；set 还要求 key_own==1 / val_own==0（dict[str,
+   标量] 的形状）且增量标记关（写屏障恒为 no-op 的条件，与 list.append
+   内联快路径同一判据）。其余一律回落通用入口 —— 语义与 pa_dict_* 逐位
+   相同。探测/相等判定与 dict_lookup / dict_key_eq 一致：
+     - 索引槽编码（entry 下标 + hash 标签）、0 空槽、-1 墓碑全照旧；
+     - 字符串相等先比 len；len<=7 逐字节（SSO 区与字面量字符区都只保证
+       len 字节可读，不能整字读）；len==8 一次 8 字节比较（两种分配都保证
+       len+1 字节可读）；更长退回 pa_str_eq。
+   哈希用 s->chash（首次未算时调 dict_str_hash 写回，与通用路径同一份）。 */
+static inline __attribute__((always_inline))
+int strdict_key_eq(PyAdamasStr* a, PyAdamasStr* b) {
+    if (a == b) return 1;
+    int64_t n = a->len;
+    if (n != b->len) return 0;
+    const unsigned char* x = (const unsigned char*)a->data;
+    const unsigned char* y = (const unsigned char*)b->data;
+    if (n <= 7) {
+        for (int64_t i = 0; i < n; ++i)
+            if (x[i] != y[i]) return 0;
+        return 1;
+    }
+    if (n == 8) {
+        uint64_t u = 0, v = 0;
+        memcpy(&u, x, 8);
+        memcpy(&v, y, 8);
+        return u == v;
+    }
+    return pa_str_eq(a, b) != 0;
+}
+
+static inline __attribute__((always_inline))
+int64_t strdict_hash(PyAdamasStr* s) {
+    int64_t h = s->chash;
+    if (__builtin_expect(h == 0, 0)) h = dict_str_hash(s);
+    return h;
+}
+
+/* 与 dict_lookup 同构的探测；键相等用 strdict_key_eq（省掉 dict_key_eq
+   分派与 pa_str_eq 调用）。 */
+static inline __attribute__((always_inline))
+int64_t strdict_lookup(PyAdamasDict* d, PyAdamasStr* key, int64_t hash) {
+    int64_t mask = d->icap - 1;
+    int64_t i = (int64_t)((uint64_t)hash & (uint64_t)mask);
+    for (;;) {
+        int32_t slot = d->index[i];
+        if (!slot) return -1;
+        if (slot != DICT_IDX_TOMB && dict_idx_tag_eq(slot, hash)) {
+            int64_t e = dict_idx_entry(slot);
+            PyAdamasDictEntry* en = &d->entries[e];
+            if (en->hash == hash && strdict_key_eq((PyAdamasStr*)en->key, key)) return e;
+        }
+        i = (i + 1) & mask;
+    }
+}
+
+/* str 键域且无类 key 的 __hash__/__eq__ 槽：两个槽都要 -1，否则通用路径会
+   调用户 dunder 比较，内容比较的语义就不再等价。 */
+#define STRDICT_FAST_KEY_DOMAIN(d) \
+    (__builtin_expect((d)->key_kind == 1 && (d)->hash_slot < 0 && (d)->eq_slot < 0, 1))
+
+int64_t pa_dict_get_str(PyAdamasDict* d, int64_t key) {
+    if (STRDICT_FAST_KEY_DOMAIN(d)) {
+        PyAdamasStr* s = (PyAdamasStr*)(uintptr_t)key;
+        int64_t e = strdict_lookup(d, s, strdict_hash(s));
+        if (e >= 0) return d->entries[e].val;
+    }
+    return pa_dict_get(d, key);  /* 未命中：KeyError / defaultdict 工厂语义 */
+}
+
+int64_t pa_dict_contains_str(PyAdamasDict* d, int64_t key) {
+    if (STRDICT_FAST_KEY_DOMAIN(d)) {
+        PyAdamasStr* s = (PyAdamasStr*)(uintptr_t)key;
+        return strdict_lookup(d, s, strdict_hash(s)) >= 0 ? 1 : 0;
+    }
+    return pa_dict_contains(d, key);
+}
+
+int64_t pa_dict_try_get_str(PyAdamasDict* d, int64_t key, int64_t* out) {
+    if (STRDICT_FAST_KEY_DOMAIN(d)) {
+        PyAdamasStr* s = (PyAdamasStr*)(uintptr_t)key;
+        int64_t e = strdict_lookup(d, s, strdict_hash(s));
+        if (e < 0) return 0;
+        *out = d->entries[e].val;
+        return 1;
+    }
+    return pa_dict_try_get(d, key, out);
+}
+
+int64_t pa_dict_get_or_str(PyAdamasDict* d, int64_t key, int64_t def) {
+    if (STRDICT_FAST_KEY_DOMAIN(d)) {
+        PyAdamasStr* s = (PyAdamasStr*)(uintptr_t)key;
+        int64_t e = strdict_lookup(d, s, strdict_hash(s));
+        return e >= 0 ? d->entries[e].val : def;
+    }
+    return pa_dict_get_or(d, key, def);
+}
+
+int64_t pa_dict_get_opt_str(PyAdamasDict* d, int64_t key) {
+    if (STRDICT_FAST_KEY_DOMAIN(d)) {
+        PyAdamasStr* s = (PyAdamasStr*)(uintptr_t)key;
+        int64_t e = strdict_lookup(d, s, strdict_hash(s));
+        return e >= 0 ? d->entries[e].val : 0;
+    }
+    return pa_dict_get_opt(d, key);
+}
+
+void pa_dict_set_str(PyAdamasDict* d, int64_t key, int64_t val) {
+    if (__builtin_expect((d)->key_kind == 1 && (d)->hash_slot < 0 &&
+                         (d)->eq_slot < 0 && (d)->key_own == 1 && (d)->val_own == 0 &&
+                         pa_gc_incr_mark_fast == 0, 1)) {
+        PyAdamasStr* s = (PyAdamasStr*)(uintptr_t)key;
+        int64_t e = strdict_lookup(d, s, strdict_hash(s));
+        if (e >= 0) {
+            /* 与 pa_dict_set 命中路径逐位一致：释放调用方多给的一份 key
+               引用（字典保留原 key 对象），原地覆盖值；val_own==0 所以旧值
+               没有 RC 操作，version/order 不变。 */
+            pa_own_dec(d->key_own, key);
+            d->entries[e].val = val;
+            return;
+        }
+    }
+    pa_dict_set(d, key, val);
+}
+
+/* d[k] = d.get(k, def) + delta 的融合入口（opt/dict_bump.cpp 的形态）：
+   命中路径只做「探测 + 整数加 + 写值」，与 pa_dict_bump 相同 —— val_own==0
+   时旧值没有 RC 操作、没有状探针；未命中交回 pa_dict_bump（补 key 引用 +
+   插入，语义完全复用）。bump 的命中路径本来就不碰写屏障，所以这里不需要
+   增量标记守卫。 */
+void pa_dict_bump_str(PyAdamasDict* d, int64_t key, int64_t def, int64_t delta) {
+    if (__builtin_expect((d)->key_kind == 1 && (d)->hash_slot < 0 &&
+                         (d)->eq_slot < 0 && (d)->key_own == 1 && (d)->val_own == 0, 1)) {
+        PyAdamasStr* s = (PyAdamasStr*)(uintptr_t)key;
+        int64_t e = strdict_lookup(d, s, strdict_hash(s));
+        if (e >= 0) {
+            d->entries[e].val += delta;
+            return;
+        }
+    }
+    pa_dict_bump(d, key, def, delta);
+}
+
 /* order 是链表快照：删除会让它失效，下一次按序号访问时重建。遍历本身
    是 O(n)，这层重建不改变摊还代价，却让按序访问保持 O(1)。 */
 static void dict_ensure_order(PyAdamasDict* d) {
