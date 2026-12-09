@@ -1,5 +1,6 @@
 #include "driver/build.h"
 #include "driver/build_cache.h"
+#include "driver/build_mode.h"
 #include "driver/progcache.h"
 #include "driver/util.h"
 #include "common/target_abi.h"
@@ -249,11 +250,18 @@ std::string toolchain_id() {
         if (exe_id.empty())  // 拿不到 build-id：回退旧行为，正确性优先
             exe_id = pa_format("exe:{:016x}",
                                static_cast<unsigned long long>(file_digest("/proc/self/exe")));
-        return pa_format("{}|rt:{:016x}|dbg:{:016x}|fmt:{}|abi:{}|nb:{}|nbi:{}|cg:{}",
-                           exe_id,
-                           static_cast<unsigned long long>(file_digest(PYADAMAS_RT_OBJ)),
-                           dbg, pyadamas::kModuleFormatVersion,
-                           pyadamas::kModuleAbiVersion, nb, nbi, cg);
+        std::string tid =
+            pa_format("{}|rt:{:016x}|dbg:{:016x}|fmt:{}|abi:{}|nb:{}|nbi:{}|cg:{}",
+                      exe_id, static_cast<unsigned long long>(file_digest(PYADAMAS_RT_OBJ)),
+                      dbg, pyadamas::kModuleFormatVersion, pyadamas::kModuleAbiVersion, nb,
+                      nbi, cg);
+        // P2-S2：PYADAMAS_JOBS_EMIT 的模式位进缓存身份。默认模式（0/未设）不
+        // 追加，既有 toolchain_id 逐字节不变；mode 3 会改变顺序敏感程序的
+        // 产物（全局 needs_dict 合并），必须与串行缓存隔离。语义见程序级开关
+        // 解析（driver/program_opts.cpp）与 driver/build_merge.h。
+        if (emit_parallel_fingerprint() != 0)
+            tid += pa_format("|emit:{}", emit_parallel_fingerprint());
+        return tid;
     }();
     return id;
 }

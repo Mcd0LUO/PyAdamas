@@ -1,6 +1,7 @@
 // lower/builtin_reflect.cpp —— 内置函数：反射与属性
 #include "lower/impl.h"
 #include "typecheck/dict_audit.h"
+#include "typecheck/dict_demand.h"
 #include "common/tag_defs.h"
 #include "ir/module.h"  // fnv1a64：isinstance 的稳定类 id（0.531）
 #include "common/pa_format.h"
@@ -456,7 +457,7 @@ VReg Lowerer::lower_builtin_reflect(const std::string& name, Call& c) {
             if (r && r->kind == TyKind::Class && r->cls) {
                 dict_audit::write("lower", mod_.source_path, r->cls,
                                   "lower:reflect:nonliteral-name");
-                mark_needs_dict(r->cls);
+                dict_demand::mark(r->cls);
                 VReg obj = expr(*c.args[0]);
                 VReg nm = expr(*c.args[1]);
                 if (name == "hasattr")
@@ -511,7 +512,7 @@ VReg Lowerer::lower_builtin_reflect(const std::string& name, Call& c) {
             // 静态字段没有：查运行期动态属性表（类带槽时）。
             dict_audit::write("lower", mod_.source_path, ot->cls,
                               "lower:reflect:hasattr-missing");
-            mark_needs_dict(ot->cls);
+            dict_demand::mark(ot->cls);
             VReg obj2 = expr(*c.args[0]);
             if (optional) obj2 = guard_not_none(obj2, *an);
             return call_runtime(RtFn::AttrHas, t_bool(),
@@ -543,7 +544,7 @@ VReg Lowerer::lower_builtin_reflect(const std::string& name, Call& c) {
                     // 静态字段没有：查运行期动态属性表。
                     dict_audit::write("lower", mod_.source_path, ot->cls,
                                       "lower:reflect:getattr-missing");
-                    mark_needs_dict(ot->cls);
+                    dict_demand::mark(ot->cls);
                     VReg dflt = c.args.size() == 3 ? expr(*c.args[2]) : const_int(0);
                     return call_runtime(RtFn::AttrGet, t_unknown(),
                                        {obj, const_str(*an), dflt});
@@ -578,7 +579,7 @@ VReg Lowerer::lower_builtin_reflect(const std::string& name, Call& c) {
             // 静态没有这个字段：写进运行期动态属性表。
             dict_audit::write("lower", mod_.source_path, ot->cls,
                               "lower:reflect:setattr-missing");
-            mark_needs_dict(ot->cls);
+            dict_demand::mark(ot->cls);
             VReg val = coerce(expr(*c.args[2]), tc_.type_of(c.args[2].get()), t_unknown());
             call_void(RtFn::AttrSet, {obj, const_str(*an), val});
             return const_none();

@@ -5,8 +5,10 @@
 #include <memory>
 #include <optional>
 #include <functional>
+#include <set>
 #include <string>
 #include <atomic>
+#include <utility>
 #include <vector>
 
 #include "ir/ir.h"
@@ -50,6 +52,12 @@ struct ModuleUnit {
     // 命中缓存时也要参与整程序判断（--gc-sections 安全性，见 link_program）。
     bool uses_c_sym_default = false;
     int state = 0;  // 0 未访问 / 1 正在访问 / 2 完成
+    // P2-S2（PYADAMAS_JOBS_EMIT=3）：本模块收集的 needs_dict 需求
+    // (定义模块, 导出类名)。front 的需求在所有 front 完成后一次全局合并
+    // （回传定义模块布局，见 driver/build_merge.h）；lower 的只记录不合并
+    // （lower 已过布局点，本版仍保持串行可见性）。
+    std::set<std::pair<std::string, std::string>> front_dict_demands;
+    std::set<std::pair<std::string, std::string>> lower_dict_demands;
 };
 
 struct Program {

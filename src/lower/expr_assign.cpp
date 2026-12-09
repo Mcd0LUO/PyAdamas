@@ -2,6 +2,7 @@
 #include <cstdio>
 #include "lower/impl.h"
 #include "typecheck/dict_audit.h"
+#include "typecheck/dict_demand.h"
 #include "common/pa_format.h"
 #include <limits>
 #include <unordered_map>
@@ -637,7 +638,7 @@ VReg Lowerer::expr(Expr& e) {
                 // 静态没有这个属性：查运行期动态属性表。
                 dict_audit::write("lower", mod_.source_path, ot->cls,
                                   "lower:expr:attr-read-fallback");
-                mark_needs_dict(ot->cls);
+                dict_demand::mark(ot->cls);
                 VReg obj2 = expr(*a.value);
                 if (opt) obj2 = guard_not_none(obj2, pa_format("attribute '{}'", a.attr));
                 return call_runtime(RtFn::AttrGet, t_unknown(),

@@ -65,7 +65,7 @@ PYADAMAS_INLINE_OPT | env | experimental | off（-O3 开） | 1 | key | docs/exp
 PYADAMAS_IR_CHECK | env | diagnostic | off | 0 | n-a | docs/ir.md | lowering 后 IR 结构自检（失败 abort）
 PYADAMAS_JOBS | env | experimental | 1 | 0 | n-a | docs/arch/13-complexity.md | 模块构建并行度：as+落盘并行 worker 数（1=串行，上限 8）；不改生成物
 PYADAMAS_JOBS_CODEGEN | env | experimental | off | 0 | n-a | docs/arch/16-parallel-design.md | 需 PYADAMAS_JOBS>1：lower 串行 + 已 lower 模块的 codegen/as 流水并行；只改调度，不改生成物
-PYADAMAS_JOBS_EMIT | env | experimental | 0 | 1 | key | docs/arch/16-parallel-design.md | 需 PYADAMAS_JOBS>1：0 关/1 自包含模块整段并行/2 P2-C1 S1 front 串行+lower/codegen 并行（冻结 needs_dict，可检测回退串行）；=2 进缓存键
+PYADAMAS_JOBS_EMIT | env | experimental | 0 | 1 | key | docs/arch/16-parallel-design.md | 需 PYADAMAS_JOBS>1：0 关/1 自包含模块整段并行/2 S1 front 串行+lower/codegen 流水（冻结 needs_dict，可检测回退）/3 S2 全局 needs_dict 合并（改顺序敏感程序产物）；非 0 模式位进缓存键
 PYADAMAS_LANG_GAPS | env | experimental | auto（dataclass 按需开） | 1 | key | docs/experiment-switches.md | P4 语言缺口语义（异常类当值/FileLike/dataclass/traceback）；=1 强制开、=0 强制关
 PYADAMAS_LD_EXECUTABLE | macro | stable | 空串（回退 cc） | 0 | n-a | - | configure 探测到的 ld 路径（direct-ld 吞吐优化）
 PYADAMAS_LD_FLAGS | macro | stable | 空串 | 0 | n-a | - | direct-ld 前缀 flags（crt/库路径）

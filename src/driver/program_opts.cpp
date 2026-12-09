@@ -1,6 +1,8 @@
 // 0.555：程序级按需开关（type_tags / lang_gaps）的探测。从 build.cpp 拆出来，
 #include <functional>
+#include <cstdlib>
 #include "driver/build.h"
+#include "driver/build_mode.h"
 #include "driver/util.h"
 
 namespace pyadamas {
@@ -73,6 +75,28 @@ bool program_wants_lang_gaps(const Program& p) {
             if (stmt_has_dataclass_decorator(s)) return true;
     }
     return false;
+}
+
+// ── PYADAMAS_JOBS_EMIT 模式解析（P2-S2，从 build.cpp 拆出）──────────
+// 0/未设 = 关（默认）；1/2 = 现有并行路径（产物与串行相同）；3 = 全局确定性
+// needs_dict 合并（driver/build_units.cpp 的 merge_dict_demands）。非数字/其它
+// 非零值按 1 处理，兼容旧实现「任何非 "0" 即开」。
+int emit_parallel_mode() {
+    const char* v = std::getenv("PYADAMAS_JOBS_EMIT");
+    if (v == nullptr || *v == '\0' || (*v == '0' && v[1] == '\0')) return 0;
+    char* end = nullptr;
+    const long n = std::strtol(v, &end, 10);
+    if (end == v) return 1;  // 非数字：旧行为是「非 "0" 即开」
+    if (n == 2) return 2;  // P2-C1 S1：front 串行 + lower/codegen 流水
+    if (n == 3) return 3;
+    return n == 0 ? 0 : 1;
+}
+
+int emit_parallel_fingerprint() {
+    // 任何非零模式都进缓存身份：mode 3 会改变顺序敏感程序的产物；1/2 虽然
+    // 产物与串行相同，也保守隔离（实验模式，避免跨模式误命中）。
+    static const int mode = emit_parallel_mode();
+    return mode;
 }
 
 }  // namespace pyadamas
