@@ -77,6 +77,7 @@ PYADAMAS_GUARD | env | diagnostic | off | 0 | n-a | docs/memory-debug.md | 链�
 PYADAMAS_INLINE_DBG | env | diagnostic | off | 0 | n-a | docs/inline-devirt-design.md | 打印内联/去虚拟化决策
 PYADAMAS_IDX_FAST | env | stable | on | 1 | key | docs/experiment-switches.md | R9 下标 unchecked 快路径：无调用直线序列直接寻址、单次使用元素值别名到 Cmp 内存操作数、kind0 存储直接写；默认开，=0 逐字节回退
 PYADAMAS_ILV_GUARD_SLIM | env | experimental | on | 1 | key | - | 仿射版本化守卫强度削减（R11）：同槽基址/长度在守卫里只 load 一次（长度守卫与 kind 守卫复用），仿射偏移恒 0 时省掉 bound-1+0 的 add 与恒真的 off>=0 检查（nqueens 每次 place 守卫 −8 条）；默认开，=0 逐字节回退
+PYADAMAS_ILV_GUARD_V2 | env | experimental | on | 1 | key | - | 仿射版本化守卫再削（R12）：取消 R11 的基址/长度缓存（缓存值跨检查块要栈中转，nqueens 比不缓存多 3 条/次；其它 11 基准 ±30 条噪声），并把「off 是编译期常量 0」纳入便宜化：省 bound-1+0 的 add、恒真 off>=0、以及可被 max<len 覆盖的回绕检查（bound-1<0 时循环不执行）；默认开，=0 回到 R11 缓存版行为
 PYADAMAS_INLINE_LIST | env | experimental | off | 1 | key | docs/experiment-switches.md | call.rt pa_list_get/pa_list_set 的内联下标快路径（R2 容器内联实验，backend/inline_containers.cpp；门控关逐字节不变）
 PYADAMAS_INLINE_OPT | env | experimental | off（-O3 开） | 1 | key | docs/experiment-switches.md | 内联/devirt 深化
 PYADAMAS_INLINE_STRDICT | env | stable | on | 1 | key | docs/experiment-switches.md | R4b：dict[str,标量]/set[str] 专用快入口（chash + 开放寻址探测内联；调用点形状收窄，回落尾调用化）；默认开，=0 回退通用入口
@@ -123,6 +124,8 @@ PYADAMAS_RA_DEBUG | env | diagnostic | off | 0 | n-a | docs/regalloc.md | 寄存
 PYADAMAS_RA_GRAPH | env | experimental | 未设（设非 0 → rc=2） | 0 | n-a | docs/experiment-switches.md | 已删除：图着色分配器只留报错口，防止 A/B 脚本误以为在跑另一条路径
 PYADAMAS_RA_LIVENESS_STATS | stale | diagnostic | n-a | 0 | n-a | docs/regalloc-architecture.md | 旧活跃性统计开关：src 仅注释引用，无读取点（已废弃，待清理）
 PYADAMAS_RA_OPT | env | experimental | off | 1 | key | docs/ra-opt-design.md | callee-saved 提升增强（实测混合收益，不进 -O3）
+PYADAMAS_RA_COLDW | env | experimental | on | 1 | key | - | callee-saved 候选按版本化回退块降权（R12）：版本化克隆出的原循环体（Block::cold）里的使用点不计循环深度，热副本优先拿 callee-saved（nqueens place_1 的 row+c 热副本从栈搬进 %r15/%rbp）；默认开，=0 逐字节回退
+PYADAMAS_RA_SLOTALIAS | env | experimental | on | 1 | key | docs/ra-opt-design.md | 只读音寄存器别名（R12 默认开，原 RA_OPT 的 P2）：只读参数槽整函数驻留 callee-saved、且该寄存器无第二个槽认领时，load.slot 出来的 vreg 直接别名槽寄存器（不占新寄存器），nqueens place_1 省 4~6 条拷贝写；=0 回退到别名关闭（RA_OPT 的 P1 仍默认关）
 PYADAMAS_RA_POOLCAP | env | experimental | 未设（完整池） | 1 | key | docs/regalloc.md | 把槽寄存器池限制到 N 个，用于量化寄存器容量价值
 PYADAMAS_RA_SPLIT | env | experimental | 未设（设非 0 → rc=2） | 0 | n-a | docs/experiment-switches.md | 已删除：split 分配器只留报错口（会死循环/算错值）
 PYADAMAS_RT_ASAN_OBJ | macro | stable | ${CMAKE_BINARY_DIR}/rt_asan.o | 0 | n-a | docs/testing.md | configure 写入的 ASan 插桩运行期对象路径
