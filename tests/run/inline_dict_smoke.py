@@ -1,5 +1,5 @@
-# dict[str, 标量] 快路径语义钉子（R4，PYADAMAS_INLINE_STRDICT=1 时生效）。
-# 开关默认关：同一份代码走 pa_dict_* 原入口。开启后 DictGet/DictSet/
+# dict[str, 标量] 快路径语义钉子（R4b 起默认开；PYADAMAS_INLINE_STRDICT=0 回退）。
+# 默认走 pa_dict_*_str 专用入口（=0 时走 pa_dict_* 原入口）：DictGet/DictSet/
 # DictContains/DictTryGet/GetOr/GetOpt 换成 pa_dict_*_str 专用入口，
 # 本用例保证两边输出逐字节一致，覆盖：增删改查、等值不同对象、SSO/8 字节/
 # 长键、扩容与 reindex、墓碑复用、遍历顺序、keys/values/items/update、

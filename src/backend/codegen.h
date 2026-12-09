@@ -21,7 +21,7 @@ std::string generate_asm(const IRModule& m, bool disable_unknown_index = false,
                          bool inline_opt = false, bool type_tags = false,
                          bool vect = false, bool needs_dynamic_big = false,
                          bool vect_fastfloat = false,
-                         // R4：dict[str, 标量] 专用快入口（PYADAMAS_INLINE_STRDICT，默认关）。
+                         // R4b：dict[str, 标量]/set[str] 专用快入口（PYADAMAS_INLINE_STRDICT，默认开；=0 回退）。
                          bool inline_strdict = false,
                          // P-A：MIR 层（PYADAMAS_MIR，默认关）。
                          bool mir = false);

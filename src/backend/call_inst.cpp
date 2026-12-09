@@ -326,7 +326,7 @@ void AsmGen::gen_call_rt(const Inst& in) {
         }
         gen_rt_args(in, fn);
         spill_fp_slots();
-        // R4（PYADAMAS_INLINE_STRDICT=1，默认关）：dict[str, 标量] 的
+        // R4b（PYADAMAS_INLINE_STRDICT，默认开；=0 回退）：dict[str, 标量] 的
         // 取/写/存在性/bump 调用换成专用快入口（运行期内联 chash+开放寻址探测，
         // 未命中/非 str 键域回落原入口）。关闭时调用符号与实参编组逐字不变。
         // R4b：只有调用点的 dict 静态类型是 dict[str, 标量]（或 set[str]）

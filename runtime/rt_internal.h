@@ -1672,7 +1672,7 @@ void pa_dict_set_default_factory(PyAdamasDict* d, int64_t factory);
    不写 out。值所有权留在 dict（与 pa_dict_get 的借用语义一致）。 */
 int64_t pa_dict_try_get(PyAdamasDict* d, int64_t key, int64_t* out);
 int64_t pa_dict_contains(PyAdamasDict* d, int64_t key);
-/* R4（PYADAMAS_INLINE_STRDICT=1，默认关）：dict[str, 标量] 专用快入口。
+/* R4b（PYADAMAS_INLINE_STRDICT，默认开；=0 回退）：dict[str, 标量]/set[str] 专用快入口。
    codegen 在开关打开时把 DictGet/DictSet/DictContains/DictTryGet/GetOr/
    GetOpt 的调用目标换成这些符号；关时生成代码不引用它们。语义与
    pa_dict_* 逐位一致（非 str 键域/类键/增量标记期一律回落原入口）。 */
