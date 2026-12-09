@@ -84,6 +84,7 @@
   （批次 5 不存在）、[stdlib-round2.md](stdlib-round2.md)（标准库第二轮优化）
 - **weakref 施工图**：[weakref-design.md](weakref-design.md)（旁表 + 释放 hook，不改 RC 头布局；threading 前置条件评估）
 - **并行默认化评估（2026-12-09）**：[arch/21-parallel-default.md](arch/21-parallel-default.md)（4 类语料 × 4 模式交替实测、失败路径/内存峰值；建议 JOBS+CODEGEN 默认、EMIT2 保持 opt-in）
+- **P4 结果（2026-12-09）**：[arch/22-p4-results.md](arch/22-p4-results.md)（动态属性补全、S2 两轮 front + mode3 并行、并行默认化评估）
 - **P3 结果（2026-12-09）**：[arch/20-p3-results.md](arch/20-p3-results.md)（P0 动态属性派发、S1 重叠流水、S2 全局合并、build.cpp 拆分）
 - **P2-C/S1 结果（2026-12-09）**：[arch/19-p2c-s1-results.md](arch/19-p2c-s1-results.md)（S1 判负回退、动态属性静默错值发现、动态属性用例）
 - **P2-B 结果（2026-12-09）**：[arch/18-p2b-results.md](arch/18-p2b-results.md)（codegen 并行 −28~33%、S0 审计 PASS、ClassLowerer 抽取）
