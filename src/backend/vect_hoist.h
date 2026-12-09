@@ -22,6 +22,13 @@ bool vect_hoist_on();
 // 与「inv 是否存在」，无基准名/循环形状特判。
 bool vect_guard_opt_on();
 
+// PYADAMAS_VECT_GUARD_PROV（默认开；=0 时发射序列与改动前逐字节相同）。
+// 守卫 prologue 的值缓存：同一入口可读操作数（list 对象指针 / inv 来源）在
+// 「守卫 + setup」这条直线段里只装一次，后续使用点直接读该寄存器。
+// 判据只有「操作数是不是内存操作数」与缓存容量（2 个 scratch），无基准名/
+// 循环形状/字面量特判。
+bool vect_guard_prov_on();
+
 // movq 立即数的可编码范围（符号扩展 32 位）；超出范围原码走 movabs，折了不省。
 constexpr bool vect_imm_movq_fits(int64_t v) {
     return v >= std::numeric_limits<int32_t>::min() && v <= std::numeric_limits<int32_t>::max();

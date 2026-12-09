@@ -965,6 +965,7 @@ bool VectPlanner::try_loop(const Block& b) {
     if (L.has_stride) L.avx_int = false;
 
     // ── 全部分析通过 → 发射向量前奏 ──────────────────────────────────────
+    VGuardProv prov = make_prov();   // R8 守卫 prologue 值缓存（见 VGuardProv）
     L.tail = gen_.fresh_label("vecttail");
     L.vec = gen_.fresh_label("vectvec");
     // R5 尾处理（PYADAMAS_VECT_TAIL_FAST，默认开；=0 逐字节回退）：2-lane 覆盖不到
@@ -997,43 +998,29 @@ bool VectPlanner::try_loop(const Block& b) {
     gen_.emit2(MOp::kTestq, L.JREG, L.JREG);
     gen_.emit_jmp(MOp::kJs, L.tail);
 
-    // 每 list：kind==0（守护 IndexError/类型升级语义：向量路径不做逐元素检查，
-    // 所以元素类型/kind 必须在入口一次证完）。
-    for (const std::string& lk : L.lists) {
-        gen_.emit2(MOp::kMovq, L.list_base_mop(L.list_rep[lk]), kRax);
-        if (vect_float_list_on() && L.list_elem_float(L.list_rep[lk]) == 0) {
-            // 浮点 list：0.903 A1 起静态 list[float] 的 elem_kind 是 4（全 float），
-            // 旧口径是 0。两者都表示「元素是非堆 8 字节值」：装载 raw 位模式与
-            // 标量 float 快路径（backend/index.cpp：kind∈{0,4} 都走内联 movsd）
-            // 逐位一致；存储也不改种类 → 两者都放行。kind & ~4 == 0 一次判完
-            // （与 inline_containers 的 kind0|4 合并判据同口径）。
-            gen_.emit2(MOp::kMovq, AsmGen::op_mem(kRax, 24), kRax);
-            gen_.emit_imm(MOp::kAndq, -5, kRax);
-            gen_.emit_jmp(MOp::kJne, L.tail);
-        } else {
-            gen_.emit_imm(MOp::kCmpq, 0, AsmGen::op_mem(kRax, 24));
-            gen_.emit_jmp(MOp::kJne, L.tail);
-        }
-    }
+    // 每 list：kind==0（发射见 VectPlanner::emit_kind_guards；向量路径不做
+    // 逐元素检查，元素类型/kind 必须在入口一次证完）。
+    if (!emit_kind_guards(L, prov, vect_float_list_on())) return false;
     // 每基址键：0 <= coef*(n-1)+inv+off < len（逐步 jo 溢出检查 → 跳标量）。
     for (const AffBase& bb : L.bases)
-        if (!vect_affine_guard(L.list_base_mop(L.list_rep[bb.key]), bb, L.n_op, L.tail)) return false;
+        if (!vect_affine_guard(L.list_base_mop(L.list_rep[bb.key]), bb, L.n_op, L.tail, &prov))
+            return false;
     // 同对象读写的 inv 判等守卫（循环版本化：证不出相等就走标量）。
-    for (const AffEq& eq : L.inv_eq) vect_affine_inv_eq(eq, L.tail);
+    for (const AffEq& eq : L.inv_eq) vect_affine_inv_eq(eq, L.tail, &prov);
     // 跨组地址区间不相交守卫（阶段 B5 阶段 4）：证不出无跨 lane 依赖 → 标量。
     for (const VDisjointGuard& dg : L.dj_guards)
         if (!vect_affine_disjoint(dg.w, dg.wmin, dg.wmax, dg.r, dg.rmin, dg.rmax,
-                                  L.JREG, L.n_op, L.tail)) return false;
+                                  L.JREG, L.n_op, L.tail, &prov)) return false;
     // 32 位守卫快路径（0.418）：证明索引算术的 i64 值 < 2^31；失败回标量尾。
     L.emit_int_fast_guards();
     // 基址常驻寄存器：base = data + inv*8。
     for (const AffBase& bb : L.bases)
-        vect_affine_base(L.list_base_mop(L.list_rep[bb.key]), bb, bb.reg);
+        vect_affine_base(L.list_base_mop(L.list_rep[bb.key]), bb, bb.reg, &prov);
     // 别名守卫：不同 list 对象两两判等。
     for (size_t i = 0; i < L.lists.size(); ++i)
         for (size_t j = i + 1; j < L.lists.size(); ++j) {
-            gen_.emit2(MOp::kMovq, L.list_base_mop(L.list_rep[L.lists[i]]), kRax);
-            gen_.emit2(MOp::kCmpq, L.list_base_mop(L.list_rep[L.lists[j]]), kRax);
+            const MReg a = prov_load(prov, L.list_base_mop(L.list_rep[L.lists[i]]), kRax);
+            gen_.emit2(MOp::kCmpq, L.list_base_mop(L.list_rep[L.lists[j]]), mreg_operand(a));
             // 相等 → 不同 vreg 可能持同一对象，无法静态证明偏移安全 → 保守标量。
             gen_.emit_jmp(MOp::kJe, L.tail);
         }
