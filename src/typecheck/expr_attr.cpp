@@ -329,6 +329,21 @@ TypePtr TypeChecker::expr_attribute(Attribute& a) {
         // 骨架：类体还没检查到（类定义在引用点之后），成员表是空的。
         // 正在检查本类方法时不算骨架——那时字段和方法都已登记完。
         if (!ot->cls->complete && ot->cls != cur_class_) return t_unknown();
+        // P4（dynattr）：__getattribute__ 覆盖所有实例属性读（CPython 语义），
+        // 静态命中的字段/方法/property/类属性也不例外。类接收者（C.x / cls.x /
+        // mod.C.x）读的是类对象/元类属性，不走实例协议，所以排除。返回类型：
+        // 拿得到签名就按签名；拿不到（跨模块继承的实现）保守给 unknown，但
+        // float 返回要走 float 域（降级层按同样口径 VCall）。
+        if (!from_class_obj && !is_class_receiver(a) &&
+            ot->cls->getattribute_slot >= 0) {
+            // self.<字段> 仍要记进 3.9 的多继承布局护栏：__getattribute__ 只是
+            // 改变了读的派发目标，不改变「方法体碰过本类字段」这个事实。
+            if (ot->cls->field(a.attr)) mark_self_field(a);
+            if (const MethodInfo* ga = dynattr_dunder(ot->cls, "__getattribute__")) {
+                if (ga->call_sig && ga->call_sig->ret) return ga->call_sig->ret;
+            }
+            return ot->cls->getattribute_ret_float ? t_float() : t_unknown();
+        }
         if (const PropertyInfo* p = ot->cls->property(a.attr)) {
             if (!p->owner || p->getter < 0 ||
                 p->getter >= static_cast<int>(p->owner->methods.size()))
@@ -378,7 +393,16 @@ TypePtr TypeChecker::expr_attribute(Attribute& a) {
         // 0.664：类定义了 __getattr__ / __getattribute__ → 任意属性名都可能有值。
         // CPython 的代理类大量用这个（`xmlrpc.client.ServerProxy.currentTime`、
         // `pyexpat._ClosedParser.ErrorColumnNumber`），静态表里当然没有，
-        // 但报错就是误报。语义上这类读取只能给 unknown。
+        // 但报错就是误报。
+        // P4（dynattr）：签名合法的 __getattr__ 按声明返回类型给值（降级层真的
+        // 会按槽调用它）；跨模块继承拿不到 MethodInfo 时按接口里的槽 + float
+        // 位保守给 unknown/float；签名不合法时保持旧行为（unknown）。
+        if (const MethodInfo* gm = dynattr_dunder(ot->cls, "__getattr__")) {
+            if (gm->call_sig && gm->call_sig->ret) return gm->call_sig->ret;
+            return t_unknown();
+        }
+        if (ot->cls->getattr_slot >= 0)
+            return ot->cls->getattr_ret_float ? t_float() : t_unknown();
         if (ot->cls->method("__getattr__") || ot->cls->method("__getattribute__"))
             return t_unknown();
         // 类已因 setattr/hasattr/getattr 或非字面量名字开启了动态属性：

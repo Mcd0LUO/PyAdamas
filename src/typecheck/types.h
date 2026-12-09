@@ -393,6 +393,18 @@ struct ClassInfo {
     // 才定义的类」能解析。骨架的字段/方法是空的，方法体检查都发生在
     // classdef 填充之后。
     bool complete = false;
+    // P4（dynattr）：CPython 动态属性协议。__getattr__ 在静态成员缺失时
+    // 兜底，__getattribute__ 覆盖**所有**实例属性读。这里记录经 MRO 解析
+    // 后的方法槽（-1 = 没有可用实现）与「返回类型是 float」位：槽号是
+    // **定义模块**的方法槽坐标（实例 vtable 由定义模块发出，导入方按同
+    // 一个槽 VCall 就能分派）；四个值都进模块接口，跨模块一致。
+    // 签名判定口径统一在 dynattr_dunder() 里（self + name: str，普通方法、
+    // 非装饰、无 *args/**kwargs/关键字参数）。
+    int getattr_slot = -1;
+    int getattribute_slot = -1;
+    // 拿不到 MethodInfo 的跨模块继承场景：返回值按 float ABI 解释。
+    bool getattr_ret_float = false;
+    bool getattribute_ret_float = false;
 
     int n_fields() const { return base_fields + static_cast<int>(fields.size()); }
     int64_t obj_size() const { return 8 * static_cast<int64_t>(n_fields() + 1); }
@@ -548,6 +560,24 @@ struct ClassInfo {
         return false;
     }
 };
+// P4（dynattr）：动态属性协议的签名判定。__getattr__/__getattribute__ 的
+// 合法形态是 (self, name: str) -> 任意；name 不标注也放行（按 Any 处理）。
+// 装饰过的方法、*args/**kwargs、关键字参数、name 不是 str 的一律不认——
+// 调用点退回旧的动态属性路径，不在这里制造新的误判。返回 nullptr 表示
+// 「这个类没有可派发的实现」；非空时按 call_sig 解释实参与返回值。
+inline const MethodInfo* dynattr_dunder(const ClassInfo* cls, const std::string& name,
+                                        bool* ret_float = nullptr) {
+    if (!cls) return nullptr;
+    const MethodInfo* m = cls->method(name);
+    if (!m || m->kind != MethodKind::Normal || m->decorated) return nullptr;
+    if (!m->call_sig || m->call_sig->varargs || m->call_sig->kwargs) return nullptr;
+    if (!m->call_sig->kwonly.empty() || m->call_sig->pos.size() != 1) return nullptr;
+    const TypePtr& pt = m->call_sig->pos[0].ty;
+    if (pt && pt->kind != TyKind::Str && pt->kind != TyKind::Unknown) return nullptr;
+    if (ret_float)
+        *ret_float = m->call_sig->ret && m->call_sig->ret->kind == TyKind::Float;
+    return m;
+}
 // 抽象方法检查：按「自身 → 基类」顺序找每个抽象方法最先定义它的那一层，
 // 若那一层是 @abstractmethod 就是未实现。看不全的类（open：外部导入的基类
 // 成员表缺失）不判，避免误杀 unittest.TestCase 这类。

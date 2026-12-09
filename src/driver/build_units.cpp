@@ -128,6 +128,12 @@ UnitStage build_unit_front(Program& p, ModuleUnit& u, bool emit_object, bool ent
                 // 直写/getattr（运行期 dict_off 在定义模块的 vtable 上）。
                 for (const pyadamas::ClassInfo* k = cls; k; k = k->base)
                     if (k->needs_dict) { flat->needs_dict = true; break; }
+                // P4（dynattr）：CPython 动态属性协议的解析槽必须跟着接口走，
+                // 否则导入方只能看到「方法名」而拿不到子类继承来的实现槽。
+                flat->getattr_slot = cls->getattr_slot;
+                flat->getattribute_slot = cls->getattribute_slot;
+                flat->getattr_ret_float = cls->getattr_ret_float;
+                flat->getattribute_ret_float = cls->getattribute_ret_float;
                 // 异常类标记要跟着接口走，导入方才能放行 except/raise 名字。
                 flat->is_exception_class = cls->is_exception_class;
                 flat->is_rich_exception = cls->is_rich_exception;

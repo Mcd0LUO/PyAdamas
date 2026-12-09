@@ -1,17 +1,17 @@
-# P2-C2：跨模块 __getattribute__（与 __getattr__ 同一条 lower-only needs_dict 缺口）。
+# P4（dynattr）：跨模块 __getattribute__ 派发。CPython 里 __getattribute__
+# 会拦截**所有**属性读（含已经存在的字段），所以这里返回 42 时连 p.base
+# 读到的也是 42（不是 7）。
 #
-# 现状：typecheck 同样因 __getattribute__ 放行缺失属性读、front 不置 needs_dict；
-# lower 的 attr-read-fallback 才写 needs_dict 并降级成 pa_attr_get。运行期没有
-# __getattribute__ 派发，缺省读返回 0；本用例返回 0 使 CPython 期望与之相同。
-#
-# 注意：CPython 里 __getattribute__ 会拦截**所有**读（含已有字段），所以本用例
-# 只读缺失属性，不读 self.base（pya 对静态字段仍走直接偏移，两者会不同）。
+# 修复前（0.952）：与 __getattr__ 同一条 lower-only needs_dict 缺口（动态
+# dict 读缺省 0），且静态字段读直接按偏移取，__getattribute__ 完全没参与。
+# 现在：ClassInfo 记录 __getattribute__ 的解析槽（进模块接口，跨模块一致），
+# lower 在所有实例属性读之前按槽 VCall obj.__getattribute__(name)。
 class Proxy2:
     def __init__(self, base: int) -> None:
         self.base: int = base
 
     def __getattribute__(self, name: str) -> int:
-        return 0
+        return 42
 
 
 def make(v: int) -> Proxy2:

@@ -756,6 +756,16 @@ std::expected<std::string, std::string> encode_module_interface(const ModuleInfo
             e.u8(c.complete ? 1 : 0);
             e.u8(c.open ? 1 : 0);
             e.u8(c.needs_dict ? 1 : 0);
+            // P4（dynattr）：__getattr__/__getattribute__ 的解析槽（定义模块
+            // 坐标，0xFFFFFFFF = 没有）与「返回 float」位。导入方据此在
+            // 静态成员缺失 / __getattribute__ 覆盖所有读时按槽 VCall；槽号跨
+            // 模块不重排（实例 vtable 由定义模块发出），所以直接可用。
+            e.u32(c.getattr_slot < 0 ? 0xFFFFFFFFu
+                                     : static_cast<uint32_t>(c.getattr_slot));
+            e.u32(c.getattribute_slot < 0 ? 0xFFFFFFFFu
+                                          : static_cast<uint32_t>(c.getattribute_slot));
+            e.u8(c.getattr_ret_float ? 1 : 0);
+            e.u8(c.getattribute_ret_float ? 1 : 0);
             // 异常类标记：导入方的 except/raise 名字位置与 except as e 绑定
             // 形态（扁平异常值 / 富实例）都依赖这三项。
             e.u8(c.is_exception_class ? 1 : 0);
@@ -910,6 +920,13 @@ std::expected<ModuleInfoPtr, std::string> decode_module_interface(
             if (decoded_needs_dict)
                 dict_audit::write("front", info->source_path, cls.get(), "iface:decode");
             cls->needs_dict = decoded_needs_dict;
+            // P4（dynattr）：动态属性协议（定义模块的方法槽坐标）。
+            const uint32_t dg = d.u32();
+            const uint32_t dga = d.u32();
+            cls->getattr_slot = dg == 0xFFFFFFFFu ? -1 : static_cast<int>(dg);
+            cls->getattribute_slot = dga == 0xFFFFFFFFu ? -1 : static_cast<int>(dga);
+            cls->getattr_ret_float = d.u8() != 0;
+            cls->getattribute_ret_float = d.u8() != 0;
             cls->is_exception_class = d.u8() != 0;
             cls->is_rich_exception = d.u8() != 0;
             cls->exc_parent = d.str();
