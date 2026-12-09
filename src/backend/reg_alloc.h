@@ -9,9 +9,11 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 #include "backend/mach_instr.h"
+#include "backend/mir.h"
 
 namespace pyadamas {
 
@@ -45,6 +47,12 @@ public:
     bool fp_mask_valid = false;
     bool fp_live_off = false;  // PYADAMAS_NO_FPLIVE：退回全量 spill（A/B 用）
 
+    // ── P-A MIR 原型（PYADAMAS_MIR，默认关）────────────────────
+    // mir_enabled：驱动开关；mir_plan 非空 = 本函数走 MIR 发射，n_saved_regs_
+    // 由计划给出。放在 RegAlloc 里而不是 AsmGen 新字段：结构预算（AsmGen
+    // 字段数）只降不升；MIR 计划本身就是本函数的分配结果。
+    bool mir_enabled = false;
+    std::unique_ptr<mir::Plan> mir_plan;
     void reset() { *this = RegAlloc{}; }
 };
 

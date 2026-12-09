@@ -22,6 +22,8 @@ std::string generate_asm(const IRModule& m, bool disable_unknown_index = false,
                          bool vect = false, bool needs_dynamic_big = false,
                          bool vect_fastfloat = false,
                          // R4：dict[str, 标量] 专用快入口（PYADAMAS_INLINE_STRDICT，默认关）。
-                         bool inline_strdict = false);
+                         bool inline_strdict = false,
+                         // P-A：MIR 层（PYADAMAS_MIR，默认关）。
+                         bool mir = false);
 
 }  // namespace pyadamas

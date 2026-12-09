@@ -25,6 +25,7 @@
 
 #include <cstdint>
 #include <cstdlib>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -35,6 +36,7 @@
 #include "ir/module.h"
 #include "common/tag_defs.h"
 #include "backend/emit_sink.h"
+#include "backend/mir.h"
 #include "backend/slot_query.h"
 #include "backend/value_query.h"
 #include "backend/vect_planner.h"
@@ -212,6 +214,8 @@ public:
         void set_zero_cost_exc(bool v) { zero_cost_exc_ = v; }
         // 分配器实验开关（驱动传入，参与缓存失效）：RA_OPT（默认关）。
         void set_ra_opt(bool v) { ra_opt_ = v; }
+        // P-A MIR 原型（PYADAMAS_MIR，默认关）：支持子集函数走 MIR+线性扫描 RA。
+        void set_mir(bool v);
         // 浮点循环 SIMD 向量化开关（PYADAMAS_SIMD，默认关）：参与缓存失效。
 
         void set_vect(bool v) { vect_enabled_ = v; }  // PYADAMAS_VECT，默认关，参与缓存失效
@@ -254,6 +258,13 @@ private:
     // 否则 2000 行的函数会生成 100KB 的栈帧（递归几层就爆）。
     std::vector<int> vreg_slot_;
     int pos_ = 0;
+
+    // ── P-A MIR 原型状态 ─────────────────────────────────────
+    // mir_plan_ 非空表示本函数走 MIR 发射；n_saved_regs_ 由 RA 计划决定。
+    bool prepare_mir(const IRFunction& f);
+    void emit_mir_body();
+    void emit_mir_inst(const mir::Inst& in);
+    MOperand mir_mop(int32_t v) const;
     // 输出侧状态（缓冲 / 标签号 / 行缓冲）已拆到 Emitter（src/backend/emitter.h）。
     Emitter emit_;
     double alloc_ns_ = 0;

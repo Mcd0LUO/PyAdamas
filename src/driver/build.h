@@ -80,6 +80,9 @@ struct Program {
     // callee-saved 提升增强（PYADAMAS_RA_OPT，默认关）：改变代码生成结果，
     // 必须写进模块缓存清单参与失效。
     bool ra_opt = false;
+    // P-A MIR 原型（PYADAMAS_MIR，默认关）：支持子集函数走 MIR+线性扫描 RA；
+    // 会改变生成代码，必须参与模块缓存失效；默认 off 时 asm 逐字节不变。
+    bool mir = false;
     // 通用循环自动向量化（PYADAMAS_VECT，默认开）：改变代码生成结果，
     // 必须写进模块缓存清单参与失效。
     bool vect = false;

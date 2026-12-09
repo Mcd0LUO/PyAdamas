@@ -79,6 +79,9 @@ PYADAMAS_LOOP_OPT | env | stable | 3 | 1 | key | docs/experiment-switches.md | �
 PYADAMAS_MASKED_DBG | env | diagnostic | off | 0 | n-a | docs/vectorization-coverage.md | masked（掩码）向量化路径调试输出
 PYADAMAS_MI_DEBUG | env | diagnostic | off | 0 | n-a | docs/mi-layout.md | 多继承布局护栏的判定过程输出
 PYADAMAS_MI_UNSAFE | env | experimental | off | 0 | n-a | docs/mi-layout.md | 临时绕过多继承布局护栏（thunk 落地前阶段验收用）
+PYADAMAS_MIR | env | experimental | off | 1 | key | docs/arch/26-mir-design.md | P-A MIR 层 + live-interval 线性扫描 RA 原型；=1 时支持子集函数走 MIR 发射，其余回退旧 AsmGen；会改 asm，已进缓存键
+PYADAMAS_MIR_DEBUG | env | diagnostic | off | 0 | n-a | docs/arch/26-mir-design.md | 打印每个函数走 MIR/回退的原因与 RA 统计
+PYADAMAS_MIR_SELFTEST | env | diagnostic | off | 0 | n-a | docs/arch/26-mir-design.md | MIR verifier 自检：合法 MIR 必须通过、三类非法 MIR 必须被拒绝
 PYADAMAS_MODCACHE_DIR | macro | stable | ${CMAKE_BINARY_DIR}/modcache | 0 | n-a | docs/development.md | configure 写入的默认 modcache 目录
 PYADAMAS_MODULE_VERSION | env | experimental | 0 | 0 | n-a | docs/package-management-design.md | 覆盖模块版本坐标（CI/单测用）；进 mangling 与缓存键，不改指令
 PYADAMAS_NANBOX | env | experimental | off | 1 | key | docs/nan-boxing-design.md | NaN-boxing 表示实验总开关（main/codegen 认值、lower 只认是否存在，口径不一致）
