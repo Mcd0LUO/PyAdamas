@@ -14,6 +14,21 @@
 
 namespace pyadamas {
 
+namespace {
+// PYADAMAS_FN_ALIGN（默认开；=0 逐字节回退旧的「标签在 .p2align 之前」布局）：
+// .LfN 是 entry_ref（直接调用/入口引用）的目标。标签若排在 .p2align 5 之前，
+// 每次 call 都要先执行对齐填充的 nop 串才落到函数体。实测 fib(32)（约 7.05M
+// 次自调用）每次调用多 1 条 nop（11 字节 data16 nop），Ir +7.05M（+6.0%）。
+// 对齐后标签与函数体入口同址，填充不再被执行。
+bool fn_align_on() {
+    static const bool on = [] {
+        const char* e = std::getenv("PYADAMAS_FN_ALIGN");
+        return !(e != nullptr && std::strcmp(e, "0") == 0);
+    }();
+    return on;
+}
+}  // namespace
+
 // O2：只清零「可能读到未赋值值」的槽。对每个块做 must 数据流：
 // in = 所有前驱 out 的交集；out = in ∪ 块内 store。LoadSlot 遇到
 // 不在 assigned 集合里的槽就需要序言清零；StoreSlot 标记已赋值。
@@ -363,6 +378,10 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
         }
 
         emit_.out += pa_format("\n# ---- {} ({}) ----\n", f.name, type_name(f.ret));
+        // PYADAMAS_FN_ALIGN：**对齐必须在 .LfN 之前**（标签是 entry_ref 的
+        // 调用目标，见 fn_align_on 注释）；=0 回退到旧布局（标签在前）。
+        const bool align_first = fn_align_on();
+        if (align_first) emit_.out += "\t.p2align 5\n";
         label(func_label(fi));
         if (dbg_on_) {
             // 函数起点也登记一项：生成器/协程帧只保存 resume 代码地址，
@@ -373,7 +392,7 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
         }
         // 可读的函数别名，供 addr2line / nm / gdb 定位；.LfN 仍是内部跳转名。
         // （fname 在 prepare_eh_plan 之前就算好了，见上面的注释。）
-        emit_.out += "\t.p2align 5\n";
+        if (!align_first) emit_.out += "\t.p2align 5\n";
         if (inline_opt_) label(func_label(fi) + "e");  // P0 对齐入口别名（docs/inline-devirt-design.md §2）
         emit_type_func(fname);
         emit_.out += fname + ":\n";

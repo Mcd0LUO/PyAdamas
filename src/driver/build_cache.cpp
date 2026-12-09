@@ -214,6 +214,7 @@ std::string toolchain_id() {
                               "PYADAMAS_STR_IADD", "PYADAMAS_SIMD",
                               "PYADAMAS_APPEND_GUARD",
                               "PYADAMAS_FWD_TEMP", "PYADAMAS_FWD_GLOBAL",
+                              "PYADAMAS_FN_ALIGN", "PYADAMAS_VECT_IMMSTORE",
                               "PYADAMAS_INT_TESTFUSE",
                               "PYADAMAS_IDX_FAST",
                               "PYADAMAS_INT_INPLACE_DIV",

@@ -57,8 +57,9 @@ PYADAMAS_DUMP_LAYOUT | env | diagnostic | off | 0 | n-a | docs/mi-layout.md | �
 PYADAMAS_EXC_DIRECT | env | experimental | off | 1 | key | docs/experiment-switches.md | 同帧 raise 直接跳 landing pad（绕开 _Unwind）；设置为任何值即开启
 PYADAMAS_EXC_TRACE | runtime-env | diagnostic | off | 0 | n-a | docs/development.md | runtime/rt_diag.c 读取：追踪异常对象生命周期（诊断输出）
 PYADAMAS_FORCE_UNKNOWN_INDEX | env | diagnostic | off | 1 | key | docs/codegen.md | 强制保留堆索引做 A/B 对照；会改 asm，已进缓存键
+PYADAMAS_FN_ALIGN | env | experimental | on | 1 | key | docs/experiment-switches.md | 函数入口标签 .LfN（entry_ref 调用目标）改排在 .p2align 5 之后，直接调用不再执行对齐填充 nop；R10 实测 fib −6.04% Ir；默认开，=0 逐字节回退旧布局
 PYADAMAS_FWD_TEMP | env | experimental | on | 1 | key | docs/fwd-temp-design.md | 单次使用取值指令（IndexLoad→紧邻 Cmp、load.global→紧邻消费者）结果免落临时槽；默认开，=0 逐字节回退
-PYADAMAS_FWD_GLOBAL | env | experimental | off | 1 | key | docs/fwd-temp-design.md | FWD_TEMP 规则 2：单次使用的 load.global 直用（默认关；实测 sieve −5.8%，但 fib +6.06% 未定位，先 opt-in）
+PYADAMAS_FWD_GLOBAL | env | experimental | on | 1 | key | docs/fwd-temp-design.md | FWD_TEMP 规则 2：单次使用的 load.global 直用；R10 起默认开（=0 回退）。历史 fib +6.06% 负结论已定位为 .LfN/.p2align 布局假象（FN_ALIGN 修复后 ±0.00%）；复测 sieve −7.65% Ir
 PYADAMAS_FRAME_DBG | env | diagnostic | off | 0 | n-a | - | 打印每个函数的帧布局统计
 PYADAMAS_GC_BARRIER | env | experimental | off | 1 | key | docs/experiment-switches.md | 增量标记插入写屏障的 codegen 门控（=1 才发 pa_gc_write_barrier）
 PYADAMAS_GC_DISABLE | runtime-env | stable | off | 0 | n-a | docs/runtime.md | runtime/rt_core.c 读取：完全不跑 GC（纯 RC/泄漏）
@@ -140,6 +141,7 @@ PYADAMAS_VECT_DBG | env | diagnostic | off | 0 | n-a | docs/vectorization-genera
 PYADAMAS_VECT_FASTFLOAT | env | experimental | off | 1 | key | docs/experiment-switches.md | 浮点归约 packed 累加（不保序，与标量逐位结果可能不同）
 PYADAMAS_VECT_FLOAT_LIST | env | stable | on | 1 | key | docs/experiment-switches.md | 修浮点 list 的向量路径回归：入口 kind 守卫放行 elem_kind==4（0.903 A1 起 list[float] 是 kind4，老守卫只认 0 → 浮点向量路径整段死代码）；默认开，=0 回退旧守卫
 PYADAMAS_VECT_HOIST | env | experimental | on | 1 | key | docs/arch/36-r5-vect-hoist.md | 向量循环入口守卫 setup 的编译期提升：守卫上界 coef*(n-1)+off 在上界 n 是常量、无运行期 inv 时折成一条 mov（替代 mov imul jo add jo），编译期即溢出则发无条件 jmp 标量尾；默认开，=0 回退旧发射序列（产物逐字节不变）
+PYADAMAS_VECT_IMMSTORE | env | experimental | on | 1 | key | docs/experiment-switches.md | 向量循环「跨步/散射写编译期整型常量（imm32）」的每 lane 标量 store 改发 movq $imm, m64（每 2 lane 3→2 条）；R10 实测 sieve −4.28% Ir；默认开，=0 逐字节回退
 PYADAMAS_VECT_GUARD_OPT | env | experimental | on | 1 | key | docs/arch/39-r6-guard-opt.md | 向量循环入口守卫的通用减量：区间不相交守卫的端点直接算进结果寄存器（无 inv 时省掉 movq $0 + addq 两条），折叠成编译期常量的上界/端点直接 cmpq $imm 比较（省掉 movq $imm），coef==0 的不变量下标守卫复用非负检查里已算的 inv+off；默认开，=0 回退旧守卫发射序列（产物逐字节不变）
 PYADAMAS_VECT_GUARD_PROV | env | experimental | on | 1 | key | docs/arch/44-r8-guard-prov.md | 向量循环入口「守卫 + setup」直线段的块内可用值缓存：同一入口可读内存操作数（list 对象指针 / inv 来源）只装一次进段内 scratch（%r10/%r11），后续守卫/基址发射点直接复用该寄存器（nbody j 入口每 20 万次省 7 条）；默认开，=0 回退旧发射序列（产物逐字节不变）
 PYADAMAS_VECT_TEMP_DEAD | env | experimental | on | 1 | key | docs/arch/33-r3-vector-regression.md | 循环出口死值判定：临时槽/j-alias 槽被兄弟循环共用时，循环内的写若在出口之后读到前必先被重写，则允许向量化并跳过该死 store（nbody for i in range(5) 更新循环）；默认开，=0 回退旧 outside_read 判据
