@@ -16,6 +16,9 @@
 
 namespace pyadamas {
 
+// 定义在 vect_avx2.cpp（R9 整数 Eq/Ne 4-lane 开关）。
+bool vect_avx2_cmp_on();
+
 namespace {
 
 // double 的位模式（与 backend/vect_jvec.cpp 的同名 helper 同口径）。
@@ -122,21 +125,6 @@ bool vect_pro_clean_on() {
     static const bool on = [] {
         const char* e = std::getenv("PYADAMAS_VECT_PRO_CLEAN");
         return !(e != nullptr && std::strcmp(e, "0") == 0);
-    }();
-    return on;
-}
-
-// R9/PYADAMAS_AVX2_CMP（默认开；=0 逐字节回退）：整数 Eq/Ne 比较的 4-lane
-// 发射支持（vect_avx2.cpp 的 Cmp 步骤）。两条关闭路径都恢复基线判据：
-//   * PYADAMAS_AVX2_CMP=0 —— 本特性的专用回退；
-//   * PYADAMAS_AVX2=0     —— 整条 4-lane 路径关闭（含本特性），保持既有语义。
-bool vect_avx2_cmp_on() {
-    static const bool on = [] {
-        const char* c = std::getenv("PYADAMAS_AVX2_CMP");
-        const char* a = std::getenv("PYADAMAS_AVX2");
-        const bool cmp_on = !(c != nullptr && c[0] == '0' && c[1] == '\0');
-        const bool avx2_on = !(a != nullptr && a[0] == '0' && a[1] == '\0');
-        return cmp_on && avx2_on;
     }();
     return on;
 }

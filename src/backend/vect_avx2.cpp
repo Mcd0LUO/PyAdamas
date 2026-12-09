@@ -40,6 +40,17 @@
 
 namespace pyadamas {
 
+bool vect_avx2_cmp_on() {
+    static const bool on = [] {
+        const char* c = std::getenv("PYADAMAS_AVX2_CMP");
+        const char* a = std::getenv("PYADAMAS_AVX2");
+        const bool cmp_on = !(c != nullptr && c[0] == '0' && c[1] == '\0');
+        const bool avx2_on = !(a != nullptr && a[0] == '0' && a[1] == '\0');
+        return cmp_on && avx2_on;
+    }();
+    return on;
+}
+
 namespace {
 
 // 4-lane 体的一条步骤。分析期把寄存器/偏移全部定死，发射期只做文本展开，
