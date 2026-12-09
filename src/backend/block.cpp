@@ -190,6 +190,7 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
         // 生成器/（异常路径提前返回的）函数若不在这里清，会带着上一个函数的
         // 计划去 emit_mir_body —— 重复块标签 + 覆盖 n_saved_regs_（实测踩到）。
         ra_.mir_plan.reset();
+        skip_vect_one_block_ = false;
         n_slots_ = static_cast<int>(f.slot_ty.size());
         frame_rec_ = false;
         frame_.owned.clear();
@@ -628,7 +629,9 @@ void AsmGen::gen_block(const Block& b) {
         // 匹配到可数循环的 map/reduction → 发「守卫 + 向量循环 + 跳标量尾」，
         // 随后照常发射原标量指令作尾循环/fallback；masked divergence 形状由
         // try_vect_loop 内部转到 backend/masked.cpp。不匹配零字节。
-        try_vect_loop(b);
+        // P10 块级混合发射：旧块整块走旧发射器时不跑向量化（混合函数的可
+        // 向量化循环已被 prepare_mir 的整函数门槛挡住，见 mir_emit.cpp）。
+        if (!skip_vect_one_block_) try_vect_loop(b);
 
         // 预扫描：每个变量槽在本块内被 store 的位置，以及每个 vreg
         // 第一次被读的位置。LoadSlot 的别名只在「读之后、第一次赋值之前」

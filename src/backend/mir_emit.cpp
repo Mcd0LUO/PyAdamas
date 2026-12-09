@@ -32,6 +32,16 @@ bool mir_aggressive_env() {
     return e && e[0] != '\0' && std::string_view(e) != "0";
 }
 
+// P10 实验开关（默认关；只在 PYADAMAS_MIR=1 时有效）：块级混合发射。
+// =1 时「含不支持指令的基本块」整块交给旧发射器（gen_block），进入前把该块
+// live-in 的 RA 寄存器值物化回各自 vreg 栈槽，块末（终止指令之前）再把
+// live-out 值装回 RA 寄存器；纯原生块继续走 MIR。默认关 → PYADAMAS_MIR=1
+// 的产物与 P-A2 逐字节相同（回归口径）。会改变生成代码，因此参与缓存键。
+bool mir_block_env() {
+    const char* e = std::getenv("PYADAMAS_MIR_BLOCK");
+    return e && e[0] != '\0' && std::string_view(e) != "0";
+}
+
 // 安全模式门槛：返回非空 = 该函数默认不走 MIR（整函数回退旧发射器）。
 //
 // 首版（P6）实测 nbody +42%、spectral +75% 的指令数，根因不是「MIR 不进
@@ -107,6 +117,65 @@ const char* mir_profit_gate(const IRFunction& f, const mir::Plan& plan) {
     }
     return nullptr;
 }
+
+// ── P10：块级混合发射的门槛 ──────────────────────────────────
+//
+// 思路：P-A2 的「门槛 A」（循环内 fallback / fallback 密度 > 5% → 整函数回退）
+// 改成按块回退——含 Fallback 的块整块交给旧发射器，纯原生块继续走 MIR。
+// 但「向量化保护」保留：MIR 路径不经过 gen_block，接不到 try_vect_loop，
+// 默认路径能向量化的循环一旦被混合块拆掉就是净亏损。
+//
+// 本轮口径（保守）：**有回边的函数整段回退**。通用向量化（vect_planner）与
+// 掩码向量化（masked）都挂在循环上；要逐循环证明「这个循环不会被向量化」
+// 需要复刻两套 matcher 的判据，漏一个就是静默的性能回退。所以块级混合先
+// 只用于无回边函数（分支/递归/直线代码），nbody/spectral 这类循环基准因此
+// 与默认 asm 逐字节相同。下一步若要覆盖循环，走「按块标记 VECT + 把
+// try_vect_loop 接进混合旧块」，见 docs/arch/26-mir-design.md。
+const char* mir_gate_vect_whole(const IRFunction& f, bool has_back_edge) {
+    if (!has_back_edge) return nullptr;
+    for (const Block& b : f.blocks) {
+        for (const Inst& in : b.insts) {
+            switch (in.op) {
+                case IrOp::IndexLoad:
+                case IrOp::IndexLoadUnchecked:
+                case IrOp::IndexStore:
+                case IrOp::IndexStoreUnchecked:
+                    if (in.ty && in.ty->kind == TyKind::Float)
+                        return "vectorizable fp array loop";
+                    break;
+                default:
+                    break;
+            }
+        }
+    }
+    return nullptr;
+}
+
+const char* mir_hybrid_gate(const IRFunction& f, const mir::Plan& plan) {
+    const int nb = static_cast<int>(f.blocks.size());
+    bool has_back_edge = false;
+    for (int bi = 0; bi < nb && !has_back_edge; ++bi) {
+        const Block& b = f.blocks[static_cast<size_t>(bi)];
+        if (b.insts.empty()) continue;
+        const Inst& t = b.insts.back();
+        auto mark = [&](int32_t target) {
+            if (target >= 0 && target < nb && target <= bi) has_back_edge = true;
+        };
+        if (t.op == IrOp::Jump) {
+            mark(t.target);
+        } else if (t.op == IrOp::Branch) {
+            mark(t.target);
+            mark(t.target2);
+        }
+    }
+    if (const char* why = mir_gate_vect_whole(f, has_back_edge)) return why;
+    // 向量化保护（保守口径）：有回边的函数整段回退。
+    if (has_back_edge) return "hybrid: function has loop (SIMD protection)";
+    // 至少一旧一原，才谈得上「混合」。
+    if (plan.n_old_blocks == 0) return "hybrid: no fallback block";
+    if (plan.n_native_blocks == 0) return "hybrid: all blocks need old emitter";
+    return nullptr;
+}
 }  // namespace
 
 void AsmGen::set_mir(bool v) { ra_.mir_enabled = v; }
@@ -141,19 +210,34 @@ bool AsmGen::prepare_mir(const IRFunction& f) {
     // P-A2：默认安全模式只让「MIR 不会比旧路径慢」的函数走 MIR。
     if (!mir_aggressive_env()) {
         if (const char* why = mir_profit_gate(f, *plan)) {
-            if (mir_debug_env())
-                std::fprintf(stderr, "[mir] skip %s: profit gate: %s\n",
-                             f.name.c_str(), why);
-            return false;
+            // P10：块级混合发射。门槛 A 失败的函数不再整段回退，而是按块
+            // 混合（含 Fallback 的块走旧发射器、纯原生块走 MIR）；门槛 B 与
+            // 混合模式的向量化风险保护由 mir_hybrid_gate 把守。
+            if (!mir_block_env()) {
+                if (mir_debug_env())
+                    std::fprintf(stderr, "[mir] skip %s: profit gate: %s\n",
+                                 f.name.c_str(), why);
+                return false;
+            }
+            if (const char* hwhy = mir_hybrid_gate(f, *plan)) {
+                if (mir_debug_env())
+                    std::fprintf(stderr, "[mir] skip %s: %s\n", f.name.c_str(), hwhy);
+                return false;
+            }
+            plan->hybrid = true;  // 按块混合发射（见 emit_mir_body）
         }
     }
     n_saved_regs_ = plan->alloc.n_gpr;
     if (mir_debug_env())
         std::fprintf(stderr,
-                     "[mir] %s: %s values, %d fallback, gpr=%d xmm=%d spills=%d saved_pos=%lld\n",
+                     "[mir] %s: %s mode=%s blocks=%d(native=%d old=%d) insts=%d, "
+                     "%d fallback, gpr=%d xmm=%d spills=%d saved_pos=%lld\n",
                      f.name.c_str(), plan->fn.supported ? "ok" : "no",
-                     plan->fallback_count, plan->alloc.n_gpr, plan->alloc.n_xmm,
-                     plan->alloc.spills, static_cast<long long>(plan->saved_positions));
+                     plan->hybrid ? "hybrid" : "mirstrict",
+                     static_cast<int>(plan->fn.blocks.size()), plan->n_native_blocks,
+                     plan->n_old_blocks, plan->fn.n_pos, plan->fallback_count,
+                     plan->alloc.n_gpr, plan->alloc.n_xmm, plan->alloc.spills,
+                     static_cast<long long>(plan->saved_positions));
     ra_.mir_plan = std::move(plan);
     return true;
 }
@@ -539,8 +623,128 @@ void AsmGen::emit_mir_body() {
     for (size_t bi = 0; bi < fn.blocks.size(); ++bi) {
         cur_block_ = static_cast<int>(bi);
         label(block_label(static_cast<int>(bi)));
-        for (const mir::Inst& in : fn.blocks[bi].insts) emit_mir_inst(in);
+        // P10 块级混合：含 Fallback 的块整块交给旧发射器，其余块走 MIR。
+        if (ra_.mir_plan->hybrid && ra_.mir_plan->block_old[bi]) {
+            emit_mir_old_block(bi);
+        } else {
+            for (const mir::Inst& in : fn.blocks[bi].insts) emit_mir_inst(in);
+        }
     }
+}
+
+// ── P10：块级混合发射 ────────────────────────────────────────
+//
+// MIR 值的权威位置是 RA 分配的寄存器（区间内）；旧发射器只认 vreg 栈槽 与
+// global_imm_。所以跨进/跨出旧块时要做一次位置转换：
+//   进入旧块前：live-in 的寄存器值写成各自 vreg 栈槽（Mem 类值栈槽本来就是
+//               权威位置，不动；立即数折叠值没有定义指令，也补写一次）。
+//   离开旧块前（终止指令之前）：vreg 栈槽装回 RA 寄存器。
+// 旧块内部由 gen_block 按旧路径重建块内状态，不依赖任何 MIR 状态。
+void AsmGen::mir_transfer_live(const std::vector<uint64_t>& bm, bool to_slot) {
+    const mir::Plan& plan = *ra_.mir_plan;
+    const mir::Function& mfn = plan.fn;
+    const mir::Allocation& al = plan.alloc;
+    const size_t nv = mfn.klass.size();
+    for (size_t w = 0; w < bm.size(); ++w) {
+        uint64_t bits = bm[w];
+        while (bits != 0) {
+            const unsigned bit = static_cast<unsigned>(__builtin_ctzll(bits));
+            bits &= bits - 1;
+            const size_t v = w * 64 + bit;
+            if (v >= nv) break;
+            const bool imm = v < mfn.immable.size() && mfn.immable[v] != 0;
+            if (to_slot) {
+                if (imm) {
+                    emit_imm(MOp::kMovq, mfn.imm_val[v], vreg_mem_[v]);
+                    continue;
+                }
+                if (al.gpr[v] >= 0)
+                    emit2(MOp::kMovq,
+                          mreg_operand(mreg_from_name(
+                              kSlotRegs()[static_cast<size_t>(al.gpr[v])])),
+                          vreg_mem_[v]);
+                else if (al.xmm[v] >= 0)
+                    emit2(MOp::kMovsd,
+                          mreg_operand(mreg_from_name(
+                              kFpTempRegs[static_cast<size_t>(al.xmm[v])])),
+                          vreg_mem_[v]);
+            } else {
+                if (imm) continue;
+                if (al.gpr[v] >= 0)
+                    emit2(MOp::kMovq, vreg_mem_[v],
+                          mreg_operand(mreg_from_name(
+                              kSlotRegs()[static_cast<size_t>(al.gpr[v])])));
+                else if (al.xmm[v] >= 0)
+                    emit2(MOp::kMovsd, vreg_mem_[v],
+                          mreg_operand(mreg_from_name(
+                              kFpTempRegs[static_cast<size_t>(al.xmm[v])])));
+            }
+        }
+    }
+}
+
+// 含 Fallback 的块整块交给旧发射器。进入前物化 live-in、块末（终止指令前）
+// 装回 live-out；块主体是去掉终止指令的旧 Block 副本，终止指令单独 gen_inst。
+void AsmGen::emit_mir_old_block(size_t bi) {
+    const mir::Plan& plan = *ra_.mir_plan;
+    const IRFunction& f = *f_;
+    const Block& blk = f.blocks[bi];
+    const size_t n = blk.insts.size();
+    if (n == 0) return;
+    alias_.clear();
+    const_val_.clear();
+    dst_loc_.clear();
+    // 1) live-in 物化。
+    mir_transfer_live(plan.lv.live_in[bi], true);
+    // 2) 块主体按旧路径整块发射：gen_block 重建 alias_/const_val_/
+    //    block_stores_/block_use_ 等块内状态并做旧路径融合。向量化显式关闭：
+    //    混合函数的可向量化循环已在 prepare_mir 被整函数门槛挡住，混合块
+    //    再跑 try_vect_loop 只会把 MIR 状态和向量化状态搅在一起。
+    //    终止指令若与它前面一条构成旧路径的 Cmp;Branch 融合对，把 cmp 也排除
+    //    在块主体外，后面用 gen_cmp_branch 一起发——分支密集函数（if/elif 链、
+    //    递归基例判断）在旧路径里几乎都是这种形态，丢了融合会明显多指令。
+    size_t body_n = n;
+    bool fuse_cmp_branch = false;
+    if (n >= 2 && can_fuse_branch(blk.insts[n - 2], blk.insts[n - 1])) {
+        body_n = n - 2;
+        fuse_cmp_branch = true;
+    }
+    if (n > 1 && body_n > 0) {
+        Block body;
+        body.id = blk.id;
+        body.name = blk.name;
+        body.insts.assign(blk.insts.begin(),
+                          blk.insts.begin() + static_cast<std::ptrdiff_t>(body_n));
+        alias_.clear();
+        const_val_.clear();
+        dst_loc_.clear();
+        skip_vect_one_block_ = true;
+        gen_block(body);
+        skip_vect_one_block_ = false;
+        // alias_/const_val_ 必须留给终止指令：与旧路径一致，块内最后一条
+        // 指令可能把结果留在寄存器/立即数里（不写栈槽），紧随的 branch/return
+        // 要靠这些块内状态读到正确值。只有 dst_loc_ 属于「下一条指令的落点」，
+        // 必须清掉。
+        dst_loc_.clear();
+    }
+    // 3) live-out 装回 RA 寄存器：必须在终止指令之前，终止指令可能是
+    //    jump/branch，装回代码放在它后面就不可达了。
+    mir_transfer_live(plan.lv.live_out[bi], false);
+    // 4) 终止指令仍按旧路径发射（它可能是 fallback 形态的 branch）。
+    if (fuse_cmp_branch) {
+        cur_pos_ = static_cast<int>(n) - 2;
+        dst_loc_.clear();
+        set_loc(blk.insts[n - 2].line);
+        gen_cmp_branch(blk.insts[n - 2], blk.insts[n - 1]);
+    } else {
+        cur_pos_ = static_cast<int>(n) - 1;
+        dst_loc_.clear();
+        gen_inst(blk.insts.back());
+    }
+    // 块边界清空块内状态（与旧路径 gen_block 的块边界语义一致）。
+    alias_.clear();
+    const_val_.clear();
+    dst_loc_.clear();
 }
 
 }  // namespace pyadamas
