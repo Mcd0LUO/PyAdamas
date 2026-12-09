@@ -47,6 +47,8 @@
 #include <cstdlib>
 #include <unordered_map>
 #include <vector>
+#include <algorithm>
+#include <utility>
 
 namespace pyadamas {
 namespace {
@@ -421,6 +423,17 @@ bool devirt_vcall_on() {
     return on;
 }
 
+// 2 路守卫直调的门控：PYADAMAS_DEVIRT_GUARD=1 开启（默认关）。开启时 A/B
+// 规则一并执行 —— 单实现调用点仍然走 A/B 直调，本 pass 只补多实现（恰好
+// 两种实现）的调用点。静态缓存一次，后续每次调用只读一个 bool。
+bool devirt_guard_on() {
+    static const bool on = [] {
+        const char* s = std::getenv("PYADAMAS_DEVIRT_GUARD");
+        return s != nullptr && s[0] != '\0' && !(s[0] == '0' && s[1] == '\0');
+    }();
+    return on;
+}
+
 namespace {
 
 // 类型系统的类名 → IR 类号。入口模块 + 无 import 时本模块的类就是全集；
@@ -526,10 +539,112 @@ void vcall_to_direct(Inst& in, int fidx) {
     in.args = std::move(na);
 }
 
+// ── C 规则（P8）：2 路守卫直调的静态候选枚举 ────────────────────────────
+//
+// A/B 规则证明「运行期只会调到同一个入口」才改 CallDirect；两路实现时证不
+// 出来。这里退一步：闭包内该槽恰好**两种**实现 → 调用点保留 VCall，但把两个
+// 实现下标标到 Inst::guard_fn*，后端在调用点发射
+//
+//   vptr = self->vtable; fn = vptr[slot];
+//   if (fn == &impl0) impl0(self, args...);      // 直调（省一级间接）
+//   else if (fn == &impl1) impl1(self, args...);
+//   else vcall 原样;                              // 语义兜底
+//
+// 守卫比较的是**实际实现指针**（vtable 槽里存的值），与 INLINE_OPT P2 的
+// gen_guarded_vcall_direct 同一安全论证：指针相同 ⇒ 慢路径会调到同一个入口 ⇒
+// 快慢路径逐位等价。运行期出现闭包外的接收者（如 Any 注入的非子类实例）时
+// 守卫必然失配 → 回退原 vcall，语义不变。
+//
+// 收益前提：候选 ≤2（守卫成本是 2 条装载 + 每条 jcc；≥3 的实现是热多态点，
+// 守卫链收益不抵代码增长，与 P2 同口径放弃）且槽表静态可枚举（无外部槽）。
+
+// (类号, 槽号) → 闭包内该槽的不同实现（按函数下标去重，附带覆盖类数）。
+// 空 = 不可枚举 / 实现数 ≠ 2。结果缓存：同一调用形态（循环里的 s.m(...)）
+// 只枚举一次。
+void guard_candidates(const IRModule& m, int cid, int slot,
+                      std::unordered_map<uint64_t, std::vector<std::pair<int, int>>>& memo,
+                      std::vector<std::pair<int, int>>& out) {
+    const uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(cid)) << 32) |
+                         static_cast<uint32_t>(slot);
+    auto mit = memo.find(key);
+    if (mit != memo.end()) {
+        out = mit->second;
+        return;
+    }
+    out.clear();
+    for (int di = 0; di < static_cast<int>(m.classes.size()); ++di) {
+        const IRClass& d = m.classes[static_cast<size_t>(di)];
+        if (di != cid) {
+            bool sub = false;
+            for (int k : d.mro)
+                if (k == cid) {
+                    sub = true;
+                    break;
+                }
+            if (!sub) continue;
+        }
+        if (static_cast<size_t>(slot) >= d.vtable.size() ||
+            (static_cast<size_t>(slot) < d.vtable_ext.size() &&
+             !d.vtable_ext[static_cast<size_t>(slot)].empty())) {
+            out.clear();  // 槽表不可枚举
+            break;
+        }
+        const int f = d.vtable[static_cast<size_t>(slot)];
+        if (f < 0) {
+            out.clear();
+            break;
+        }
+        bool merged = false;
+        for (auto& e : out)
+            if (e.first == f) {
+                ++e.second;
+                merged = true;
+                break;
+            }
+        if (merged) continue;
+        if (out.size() == 2) {  // 第 3 种实现：热多态点，放弃
+            out.clear();
+            break;
+        }
+        out.push_back({f, 1});
+    }
+    if (out.size() != 2) out.clear();
+    memo.emplace(key, out);
+}
+
+// 调用点判据（在 A/B 都没命中之后）：候选恰好 2 个、都满足直调 ABI、
+// 都是小方法（守卫成本固定，大方法命中收益占比低且 codegen 增长大）。
+// 命中时把候选写进 Inst::guard_fn0/1（覆盖类数多的排前面，先验命中率更高）。
+bool guard_site_ok(const IRModule& m, Inst& in,
+                   const std::vector<std::pair<int, int>>& cands) {
+    if (cands.size() != 2) return false;
+    const auto small_enough = [&](int f) {
+        if (!vcall_direct_ok(m, in, f)) return false;
+        const IRFunction& c = *m.funcs[static_cast<size_t>(f)];
+        size_t n = 0;
+        for (const auto& b : c.blocks) n += b.insts.size();
+        // 比 INLINE_OPT P2 的 32 条/4 块稍宽：这里是 IR 级能力，不依赖
+        // PYADAMAS_INLINE_OPT；守卫固定成本 2 条装载 + 每条候选一条 jcc。
+        return n <= 48 && c.blocks.size() <= 6;
+    };
+    int f0 = cands[0].first;
+    int f1 = cands[1].first;
+    if (!small_enough(f0) || !small_enough(f1)) return false;
+    if (cands[1].second > cands[0].second) std::swap(f0, f1);
+    in.guard_fn0 = f0;
+    in.guard_fn1 = f1;
+    return true;
+}
+
 }  // namespace
 
-bool devirt_vcall_module(IRModule& m) {
-    if (!devirt_vcall_on()) return false;
+namespace {
+
+// devirt_vcall_module / devirt_guard_module 的共享实现。guard=false：只跑 A/B
+// 规则（PYADAMAS_DEVIRT_VCALL）；guard=true：A/B 之后对剩下的多实现调用点标注
+// 2 路守卫候选（PYADAMAS_DEVIRT_GUARD）。两个开关共用「入口 + 无 import ⇒
+// 类集合/vtable 封闭」这一前提，门控本身在导出函数里判（只读一次静态 bool）。
+bool devirt_vcall_impl(IRModule& m, bool guard) {
     // 判据 1：只有「入口 + 无 import」的单模块程序，类的 vtable 才是封闭集合。
     if (!m.is_entry || !m.imports.empty()) return false;
     if (m.funcs.empty() || m.classes.empty()) return false;
@@ -560,10 +675,12 @@ bool devirt_vcall_module(IRModule& m) {
     std::unordered_map<std::string, int> class_ids;
     bool class_ids_built = false;
     std::unordered_map<uint64_t, int> slot_target_memo;
+    std::unordered_map<uint64_t, std::vector<std::pair<int, int>>> guard_memo;
 
     int changed = 0;
     int n_slot = 0;
     int n_static = 0;
+    int n_guard = 0;
     for (auto& fp : m.funcs) {
         IRFunction& fn = *fp;
         for (auto& blk : fn.blocks) {
@@ -606,6 +723,38 @@ bool devirt_vcall_module(IRModule& m) {
                         }
                     }
                 }
+                // C：2 路守卫直调（P8，PYADAMAS_DEVIRT_GUARD）。只在 A/B 都没
+                // 命中时做：接收者静态类的子类闭包内该槽恰好两种实现 → 把候选
+                // 标到 Inst::guard_fn*，后端发射「比较实现指针 → 命中直调 /
+                // 未命中回退原 vcall」。单实现由 A/B 处理，≥3 实现是热多态点
+                // （守卫链收益不抵代码增长）→ 放过。
+                if (fidx < 0 && guard && slot <= 0x7fffffffLL) {
+                    const TypePtr rt = vreg_type(fn, in.a);
+                    if (rt && rt->kind == TyKind::Class && rt->cls && !rt->cls->imported()) {
+                        if (!class_ids_built) {
+                            class_ids = vcall_class_ids(m);
+                            class_ids_built = true;
+                        }
+                        auto cit = class_ids.find(rt->cls->name);
+                        if (cit != class_ids.end()) {
+                            std::vector<std::pair<int, int>> cands;
+                            guard_candidates(m, cit->second, static_cast<int>(slot),
+                                             guard_memo, cands);
+                            if (guard_site_ok(m, in, cands)) {
+                                if (dbg)
+                                    std::fprintf(stderr,
+                                                 "[devirt-guard] %s: vcall %%%d[%lld] "
+                                                 "guard f%d/f%d\n",
+                                                 fn.name.c_str(), in.a,
+                                                 static_cast<long long>(slot),
+                                                 in.guard_fn0, in.guard_fn1);
+                                ++changed;
+                                ++n_guard;
+                                continue;
+                            }
+                        }
+                    }
+                }
                 if (fidx < 0) continue;
                 if (dbg)
                     std::fprintf(stderr,
@@ -621,9 +770,21 @@ bool devirt_vcall_module(IRModule& m) {
         }
     }
     if (dbg && changed)
-        std::fprintf(stderr, "[devirt-vcall] total %d site(s): slot=%d static=%d\n",
-                     changed, n_slot, n_static);
+        std::fprintf(stderr, "[devirt-vcall] total %d site(s): slot=%d static=%d guard=%d\n",
+                     changed, n_slot, n_static, n_guard);
     return changed > 0;
+}
+
+}  // namespace
+
+bool devirt_vcall_module(IRModule& m) {
+    if (!devirt_vcall_on()) return false;
+    return devirt_vcall_impl(m, false);
+}
+
+bool devirt_guard_module(IRModule& m) {
+    if (!devirt_guard_on()) return false;
+    return devirt_vcall_impl(m, true);
 }
 
 }  // namespace pyadamas

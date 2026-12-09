@@ -227,6 +227,12 @@ void Inst::text_into(std::string& buf) const {
                 buf += vreg_str(args[i]);
             }
             buf += ')';
+            // P8：2 路守卫直调的静态候选（只在 PYADAMAS_DEVIRT_GUARD 开启时设置）。
+            if (guard_fn0 >= 0) {
+                out += pa_format(" guard=(f{}", guard_fn0);
+                if (guard_fn1 >= 0) out += pa_format(",f{}", guard_fn1);
+                out += ')';
+            }
             return;
         }
         case IrOp::VCallStatic: {

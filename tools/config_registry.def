@@ -47,6 +47,7 @@ PYADAMAS_CDECL_CPP | env | experimental | cc | 1 | key | docs/arch/12-architectu
 PYADAMAS_CHECK_TYPE_OWNERSHIP | macro | diagnostic | 未定义 | 0 | n-a | - | 手动 -D 打开：读 TypePtr/类 alive 标志校验（仅调试，发现 UAF）
 PYADAMAS_CROSS_CC | env | stable | x86_64-w64-mingw32-gcc | 0 | n-a | docs/targets.md | Win64 目标的交叉汇编/链接器路径
 PYADAMAS_DEVIRT_DBG | env | diagnostic | off | 0 | n-a | docs/inline-devirt-design.md | 打印去虚拟化/函数变量间接调用优化决策
+PYADAMAS_DEVIRT_GUARD | env | experimental | off | 1 | key | docs/inline-devirt-design.md | 多实现 VCall 的 2 路守卫直调：闭包内槽恰好两种实现 → 比较实现指针，命中直调/未命中回退 vcall；默认关，flag-off asm 逐字节不变
 PYADAMAS_DEVIRT_VCALL | env | experimental | off | 1 | key | - | 虚调用去虚拟化：入口模块且无 import 时槽实现唯一 → VCall 改直调（-O2，内联之前）；ir/opt/devirt.cpp
 PYADAMAS_DIAG_TYPEREF | env | diagnostic | off | 0 | n-a | - | 打印类型引用诊断（module 级）
 PYADAMAS_DIAG_UNKNOWN_INDEX | env | diagnostic | off | 0 | n-a | docs/frontend-fixes.md | 打印 unknown 索引需求判定（A/B 诊断）
