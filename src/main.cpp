@@ -550,12 +550,17 @@ static bool setup_program(Program& prog, const std::string& path,
         }
         // 唯一持有者 list 后缀原地收缩（B2）：PYADAMAS_LIST_SUFFIX=1 开（O3 默认开）。
         prog.list_suffix = gate("PYADAMAS_LIST_SUFFIX");
-        // R4：dict[str, 标量] 专用快入口（PYADAMAS_INLINE_STRDICT=1，默认关，
-        // 任何 -O 档都不默认开）。只换 DictGet/DictSet/DictContains/
-        // DictTryGet/GetOr/GetOpt/Bump 的调用目标，不换实参编组；参与缓存失效。
+        // R4b：dict[str, 标量]/set[str] 专用快入口**默认开**（任何 -O 档）。
+        // 只换 DictGet/DictSet/DictContains/DictTryGet/GetOr/GetOpt/Bump 的
+        // 调用目标，不换实参编组；调用点按静态形状收窄（非 str 键/未注解 {}/
+        // 堆值域保持通用入口），未命中在 prologue 之前尾调回通用入口。
+        // PYADAMAS_INLINE_STRDICT=0 回退（默认化依据：docs/arch/31-p10-results.md
+        // §2：wordfreq Ir −9.3%、dict_wordfreq −16.0%、rec_memo ±0；flag-on
+        // 全闸门 761/0、difftest 692/0。=0 的 asm 与默认化前逐字节一致）。
+        // 参与缓存失效。
         {
             const char* e = std::getenv("PYADAMAS_INLINE_STRDICT");
-            prog.inline_strdict = e && std::string_view(e) != "0" && e[0] != 0;
+            prog.inline_strdict = e ? (std::string_view(e) != "0" && e[0] != 0) : true;
         }
         // 运行期类型标签（0.528 起**默认开**）：PYADAMAS_TYPE_TAGS=0 可关。
         // 开启后 unknown 值的 tag 追加 NONE/BOOL/精确堆子类，解锁

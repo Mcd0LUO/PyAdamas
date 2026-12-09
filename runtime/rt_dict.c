@@ -680,9 +680,10 @@ int64_t pa_dict_contains(PyAdamasDict* d, int64_t key) {
     return dict_lookup(d, key, h) >= 0 ? 1 : 0;
 }
 
-/* ── R4：dict[str, 标量] 专用快入口（PYADAMAS_INLINE_STRDICT=1）─────────
-   开关默认关：关闭时生成代码根本不引用这些符号，链接产物与 asm 逐字节
-   不变。打开时 codegen 把 DictGet/DictSet/DictContains/DictTryGet/GetOr/
+/* ── R4b：dict[str, 标量]/set[str] 专用快入口（PYADAMAS_INLINE_STRDICT，
+   默认开，=0 回退）───────────────────────────────────────────────────
+   =0 时生成代码根本不引用这些符号，链接产物与 asm 与默认化前逐字节不变。
+   默认开时 codegen 把 DictGet/DictSet/DictContains/DictTryGet/GetOr/
    GetOpt 的调用目标换成下面几个入口，把「chash 命中 → 开放寻址探测 →
    字符串内容比较」做进一条不经过 dict_hash_value / dict_key_eq / pa_str_eq
    三层分派的直线路径。
