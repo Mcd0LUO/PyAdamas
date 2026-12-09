@@ -25,5 +25,9 @@
     bool simd_slot_unaddressed(int slot) const;
     bool simd_outside(VReg v, int cond_bi, int body_bi, int incr_bi) const;
     bool simd_slot_stable(VReg v, int cond_bi, int body_bi, int incr_bi) const;
+    // 槽 slot 在离开循环（出口块 exit_bi）之后、「读到之前」是否一定先被重写。
+    // true = 循环里对它的最后一次写是死值，可安全跳过该写的发射（用于
+    // lowering 的临时槽被兄弟循环共用时仍允许向量化，见 vect_planner_loop.cpp）。
+    bool simd_slot_dead_after_loop(int slot, int exit_bi) const;
     // 输入操作数不能落在向量体要 clobber 的 scratch（rax/rcx/rdx/rsi/rdi/xmm0-7）。
     static bool simd_scratch_safe(const MOperand& o);
