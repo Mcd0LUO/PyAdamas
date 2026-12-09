@@ -10,6 +10,33 @@ namespace pyadamas {
 
 // call_inst.cpp —— 调用/返回/分支/setjmp 指令发射（0.810 从 call.cpp 拆出）
 
+namespace {
+
+// R4b（PYADAMAS_INLINE_STRDICT=1 时的**形状收窄**）：_str 快入口只在运行时
+// 「key 域是 str 且值是标量」的形状下命中；非 str 键 / 未注解 `{}` / 堆值域
+// 进去只会付回落税（第一版 rec_memo dict[int,int] +8.4% Ir、未注解 {} +5.0%，
+// 根因见 docs/arch/28-inline-strdict-default.md §7.3/§7.4）。
+//
+// 判据取**调用点上 dict 静态类型**（IR 的 vreg_ty），不改 IR 结构、不改实参
+// 编组：只有 dict[str, 标量]（int/float/bool）与 set[str]（运行时就是
+// dict[str, 0]，key_own==1 / val_own==0，同一套快路径）才换 `_str` 符号，
+// 其余形状保持通用入口 → 税归零。拿不到类型（vreg_ty 缺失 / unknown）时
+// 保守不换。flag 关闭时本函数根本不会被求值，默认路径零影响。
+bool strdict_fast_shape(const TypePtr& t) {
+    if (!t) return false;
+    if (t->kind == TyKind::Set) {
+        return !t->sub.empty() && t->sub[0] && t->sub[0]->kind == TyKind::Str;
+    }
+    if (t->kind != TyKind::Dict || t->sub.size() < 2) return false;
+    const TypePtr& kt = t->sub[0];
+    const TypePtr& vt = t->sub[1];
+    if (!kt || kt->kind != TyKind::Str) return false;
+    if (!vt) return false;
+    return vt->kind == TyKind::Int || vt->kind == TyKind::Float || vt->kind == TyKind::Bool;
+}
+
+}  // namespace
+
 void AsmGen::gen_call(const Inst& in) {
         // 间接调用走「统一调用约定」：第 i 个实参放第 i 个整型实参寄存器，
         // 返回值从 %rax 取。闭包 +0 指向的入口要么是 shim（签名含浮点时由
@@ -286,7 +313,9 @@ void AsmGen::gen_call_rt(const Inst& in) {
             emit_arg(1, false, 1, src_mop(in.args[1]));
             line(pa_format("leaq {}, {}", smem(static_cast<int>(in.idx)), arg_reg_i(2)));
             spill_fp_slots();
-            line(inline_strdict_ ? "call pa_dict_try_get_str" : "call pa_dict_try_get");
+            const bool str_fast =
+                inline_strdict_ && strdict_fast_shape(ty_of(in.args[0]));
+            line(str_fast ? "call pa_dict_try_get_str" : "call pa_dict_try_get");
             reload_fp_slots();
             if (!dst_unused(in)) emit2("movq", "%rax", dst_op(in.dst));
             // P3-1b：一次探针导槽 tag（miss 槽留旧值，探针与旧 payload 一致）。
@@ -300,8 +329,11 @@ void AsmGen::gen_call_rt(const Inst& in) {
         // R4（PYADAMAS_INLINE_STRDICT=1，默认关）：dict[str, 标量] 的
         // 取/写/存在性/bump 调用换成专用快入口（运行期内联 chash+开放寻址探测，
         // 未命中/非 str 键域回落原入口）。关闭时调用符号与实参编组逐字不变。
+        // R4b：只有调用点的 dict 静态类型是 dict[str, 标量]（或 set[str]）
+        // 才换 —— 非 str 键 / 未注解 / 堆值域保持通用入口，回落税归零。
         const char* callee = rt_name(fn);
-        if (inline_strdict_) {
+        if (inline_strdict_ && !in.args.empty() &&
+            strdict_fast_shape(ty_of(in.args[0]))) {
             switch (fn) {
                 case RtFn::DictGet: callee = "pa_dict_get_str"; break;
                 case RtFn::DictSet: callee = "pa_dict_set_str"; break;
