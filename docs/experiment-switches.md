@@ -152,6 +152,14 @@ done
 
 | `PYADAMAS_VT_ISOLATE` | **关** | `src/typecheck/expr.cpp`（go）/`src/typecheck/builtin.cpp`（make_chan），env 直读 | **保持 opt-in（P2 隔离模式）** | 编译期边界检查：`go` 实参只允许标量/channel/vthread 句柄、`make_chan` 元素只允许 int/float/bool，堆值报「P2 隔离模式只允许标量…」；`check` 即报、不改生成代码、不设时产物逐字节不变。正例 `tests/run/vt_isolate_ok.py`（5/45）、负例 2 条；unknown 实参在运行期由 `pa_vt_spawn` 兜底（闭包 cell 里是堆值就抛 RuntimeError，channel/vthread 句柄除外）。`docs/mn-concurrency-design.md` §P2 第 10 步 |
 
+## 运行时大页提示（R14，`PYADAMAS_HUGEPAGE`，默认开）
+
+| 开关 | 默认 | 实现 | 结论 | 证据 |
+|---|---|---|---|---|
+| `PYADAMAS_HUGEPAGE` | **开**（Linux；非 Linux 为 no-op） | 运行时 `runtime/rt_list.c`（`list_data_huge_hint`，首次调用读一次 env） | **默认开（R14，待 lead 闸门）** | 大块（≥2 MiB）列表 data 缓冲在 malloc/realloc 后 `madvise(MADV_HUGEPAGE)`。动机是缺页 + dTLB：40 MB flags 是 1 万页 4 KiB，L2 TLB（~1.5K 项）全 miss，且逐个 4 KiB 缺页；2 MiB 页把两者一起消掉。**pyadamas 产物实测**（私有 build/dev 构建，`taskset -c 24`，开/关交错 min-of-N，loadavg 33–43）：N=5M 180.70 vs 204.45 ms（**−11.6%**）、N=50M 2784.58 vs 3056.49 ms（**−8.9%**）、N=500k 8.08 vs 8.13 ms（−0.6%，12 基准口径，噪声内）；缺页数 N=50M 98323→1743（−98%）、maxrss 392504→392056 KB（页表节省略大于 2 MiB 取整）、输出逐字节一致（开/关、CPython）。C 同算法微基准同向复现（5M −11.4%、50M −12.2%）。复测（loadavg 5.6，min-of-9/3）：5M −5.3%、50M −10.7%，方向一致。`=0` 关闭；任何平台/内核拒绝都静默跳过。**风险**：2 MiB 粒度（2–4 MiB 分配可多驻留 ≤2 MiB，实测净减）；改的是运行时对象 → 需 lead 跑 ASan 全量 + 首次构建 modcache 全 miss（~60 s）。ASan 单例（`build --asan` + `hugepage_list.py`）已自测绿（0 报错、输出一致），全量 771 待 lead。 |
+
+**负结论（同轮）**：跨步散射内层循环的软件预取（`prefetchw`，按 `q + D*p` 提前 D 个元素，C 微基准）不可靠——N=5M 一次交错实测 92.6→54.9 ms（−41%），复测 81.5→74.4 ms（D=16，−9%），但 N=50M 同样改法 1793→2023/2282 ms（**+13%~+27%**，D=4/8/16 全负）；THP 打开后 50M 仍负。前置条件：大步长跨页下预取目标离使用点太远（D·p·8 B 可达数百 KB），预取自身的 RFO 挤占 MSHR 且换不回 L1 命中。故本轮不实现编译器侧预取（要做需按 p 量级 + 工作集大小做运行期分支，风险高于收益）。
+
 ## -O3 预设（0.847）
 
 `-O3` = `-O2` + 下列「实测非负」的 opt-in 门控默认打开（`-O0/-O1/-O2` 行为不变）：
