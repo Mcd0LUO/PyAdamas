@@ -87,6 +87,7 @@
 - **甩开 Go：性能归因与路线（讨论稿，2026-12-09）**：[arch/24-beating-go.md](arch/24-beating-go.md)（指令数口径、容器/RA 热点、R1–R8 路线）
 - **更优雅的架构：LLVM 可吸收清单与扬弃（讨论稿，2026-12-09）**：[arch/25-architecture-evolution.md](arch/25-architecture-evolution.md)（MIR/RA、PassManager、Options、扬弃清单）
  - **MIR 层 + live-interval 寄存器分配原型（P-A，2026-12-09）**：[arch/26-mir-design.md](arch/26-mir-design.md)（MIR 数据模型、IR→MIR 转换子集、区间包络、线性扫描 RA、verifier、接线与回退点）
+- **P10 结果（2026-12-09）**：[arch/31-p10-results.md](arch/31-p10-results.md)（R2b 收口、R4b 落地、MIR 第三次判负并回退）
 - **P8 结果（2026-12-09）**：[arch/29-p8-results.md](arch/29-p8-results.md)（R2b BCE、R4 评估、MIR P-A2、devirt 守卫）
 - **P6 结果（2026-12-09）**：[arch/27-p6-results.md](arch/27-p6-results.md)（devirt 静态特化、P0 三项、R4/R2 原型、MIR 首版判负留档）
 - **R2b 默认化评估（2026-12-09）**：[arch/30-bce-default.md](arch/30-bce-default.md)（`PYADAMAS_BCE` 默认开的 12 基准 Ir/墙钟、全闸门 flag-on、向量化丢失与 nqueens 旧版本化回退两处负结论；建议维持 opt-in）
