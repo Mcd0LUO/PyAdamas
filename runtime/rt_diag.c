@@ -267,6 +267,10 @@ static int diag_rc_enabled(void) {
     return pa_diag_rc_on;
 }
 
+/* 入口序言一次性初始化 RC 追踪开关（供 str 快路径模式判定使用）：
+   返回 pa_diag_rc_on 的最终值（0 = 关，1 = 开）。 */
+int pa_diag_rc_init(void) { return diag_rc_enabled(); }
+
 static int diag_exc_enabled(void) {
     if (diag_exc_on < 0) {
         const char* v = getenv("PYADAMAS_EXC_TRACE");

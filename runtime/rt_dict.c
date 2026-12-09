@@ -75,13 +75,9 @@ static int dict_instance_eq(int64_t a, int64_t b) {
 
 static int64_t dict_str_hash(PyAdamasStr* s) {
     if (s->chash != 0) return s->chash;
-    uint64_t h = 1469598103934665603ull;
-    for (int64_t i = 0; i < s->len; ++i) {
-        h ^= (unsigned char)s->data[i];
-        h *= 1099511628211ull;
-    }
-    h = mix64(h);
-    int64_t hv = (int64_t)(h ? h : 1);
+    /* 与 pa_str_hash_bytes 同一实现：拼接结果可能已经预算好 chash
+       （PYADAMAS_STR_HASH_FUSE），这里只需处理懒算。 */
+    int64_t hv = pa_str_hash_bytes(s->data, s->len);
     s->chash = hv;
     return hv;
 }
