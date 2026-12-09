@@ -91,6 +91,20 @@ void AsmGen::gen_tuple_inline(const Inst& in) {
 }
 
 
+namespace {
+
+// R9：append 内联快路径的守卫最小化（默认开；=0 回退旧守卫序列）。
+// 默认开、开关参与缓存身份（build_cache.cpp cg 列表）。
+bool append_guard_min() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_APPEND_GUARD");
+        return !(v != nullptr && v[0] == '0' && v[1] == '\0');
+    }();
+    return on;
+}
+
+}  // namespace
+
 // list.append 内联快路径（0.282）：len<cap（不扩容）、heap_bits==NULL
 // （无位图维护）、elem_kind!=2（kind2 空表运行时会分配位图）时，append
 // 就是 data[len++]=v。RC retain 不在这条指令里 —— 生成代码在 append 前
@@ -120,31 +134,50 @@ void AsmGen::gen_append_inline(const Inst& in) {
     emit2(MOp::kMovq, op_mem(lr), kRax);
     emit2(MOp::kCmpq, op_mem(lr, 8), kRax);
     emit_jmp(MOp::kJge, slow);
-    emit_imm(MOp::kCmpq, 0, op_mem(lr, 32));
-    emit_jmp(MOp::kJne, slow);
-    /* 0.698：增量标记期必须走写屏障（pa_list_append 里的 pa_gc_insert_barrier）。
-       内联路径原先没有这道守卫 —— 默认关的实验开关下无影响，但一旦打开
-       PYADAMAS_GC_INCR_MARK，标记期 append 的堆元素不会被标灰，可能被误收。
-       代价是一条 cmp + 可预测分支（开关关闭时恒不跳）。 */
-    line("cmpl $0, pa_gc_incr_mark_fast(%rip)");
-    emit_jmp(MOp::kJne, slow);
-    if (heap == 0 || heap == 1 || heap == 4) {
-        // kind 必须与静态 heap 完全一致 —— 一条比较同时排除 kind2（位图）、
-        // kind3（未定型）与冲突种类（0.303 种类维护）。与 0.282 守卫同指令
-        // 数（只是立即数从 $2 变成 $heap），str_build 热路径零额外开销。
-        // heap==4（A1，全 float 列表的 append）走同一条形态。
+    // R9（PYADAMAS_APPEND_GUARD，默认开；=0 逐字节回退旧守卫序列）：
+    // 静态非堆值（heap 0/4）的 append 既不需要写屏障（标量/裸 double 进
+    // pa_gc_write_barrier 只是集合表查不到的 no-op），也不需要维护位图
+    // （heap_bits 只在 elem_kind==2 时分配，kind 0/4 恒为 NULL）—— 只要
+    // kind 与静态 heap 一致就能保持种类不变，这正是内联快路径的前提。
+    // 三个守卫因此缩成一条 kind 比较，append 紧凑循环每轮省 4 条指令。
+    // heap==1（堆值）仍需写屏障（标记期标灰新元素），但 kind==1 的列表
+    // 同样恒无位图（位图只属于 kind2），可省掉 bitmap 检查。
+    const bool min_guard = append_guard_min();
+    if (min_guard && (heap == 0 || heap == 4)) {
         emit_imm(MOp::kCmpq, heap, op_mem(lr, 24));
         emit_jmp(MOp::kJne, slow);
+    } else if (min_guard && heap == 1) {
+        line("cmpl $0, pa_gc_incr_mark_fast(%rip)");
+        emit_jmp(MOp::kJne, slow);
+        emit_imm(MOp::kCmpq, 1, op_mem(lr, 24));
+        emit_jmp(MOp::kJne, slow);
     } else {
-        // heap==2（unknown）：kind0/1 已由紧邻的 prep 与新值堆性调和
-        // （见函数头注释），kind2/3 落回运行时。
-        emit_imm(MOp::kCmpq, 2, op_mem(lr, 24));
-        emit_jmp(MOp::kJae, slow);
-        if (heap != 2) {
-            // 非常量 heap 参数（正常降级不会发生）：运行期比较。
-            emit2(MOp::kMovq, src_mop(in.args[2]), kR10);
-            emit2(MOp::kCmpq, op_mem(lr, 24), kR10);
+        emit_imm(MOp::kCmpq, 0, op_mem(lr, 32));
+        emit_jmp(MOp::kJne, slow);
+        /* 0.698：增量标记期必须走写屏障（pa_list_append 里的 pa_gc_insert_barrier）。
+           内联路径原先没有这道守卫 —— 默认关的实验开关下无影响，但一旦打开
+           PYADAMAS_GC_INCR_MARK，标记期 append 的堆元素不会被标灰，可能被误收。
+           代价是一条 cmp + 可预测分支（开关关闭时恒不跳）。 */
+        line("cmpl $0, pa_gc_incr_mark_fast(%rip)");
+        emit_jmp(MOp::kJne, slow);
+        if (heap == 0 || heap == 1 || heap == 4) {
+            // kind 必须与静态 heap 完全一致 —— 一条比较同时排除 kind2（位图）、
+            // kind3（未定型）与冲突种类（0.303 种类维护）。与 0.282 守卫同指令
+            // 数（只是立即数从 $2 变成 $heap），str_build 热路径零额外开销。
+            // heap==4（A1，全 float 列表的 append）走同一条形态。
+            emit_imm(MOp::kCmpq, heap, op_mem(lr, 24));
             emit_jmp(MOp::kJne, slow);
+        } else {
+            // heap==2（unknown）：kind0/1 已由紧邻的 prep 与新值堆性调和
+            // （见函数头注释），kind2/3 落回运行时。
+            emit_imm(MOp::kCmpq, 2, op_mem(lr, 24));
+            emit_jmp(MOp::kJae, slow);
+            if (heap != 2) {
+                // 非常量 heap 参数（正常降级不会发生）：运行期比较。
+                emit2(MOp::kMovq, src_mop(in.args[2]), kR10);
+                emit2(MOp::kCmpq, op_mem(lr, 24), kR10);
+                emit_jmp(MOp::kJne, slow);
+            }
         }
     }
     emit2(MOp::kMovq, op_mem(lr, 16), kR10);
