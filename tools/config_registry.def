@@ -71,6 +71,7 @@ PYADAMAS_GRELDBG | stale | diagnostic | n-a | 0 | n-a | - | 旧全局重定位�
 PYADAMAS_GUARD | env | diagnostic | off | 0 | n-a | docs/memory-debug.md | 链接分配器 guard-page 调试版运行时
 PYADAMAS_INLINE_DBG | env | diagnostic | off | 0 | n-a | docs/inline-devirt-design.md | 打印内联/去虚拟化决策
 PYADAMAS_IDX_FAST | env | stable | on | 1 | key | docs/experiment-switches.md | R9 下标 unchecked 快路径：无调用直线序列直接寻址、单次使用元素值别名到 Cmp 内存操作数、kind0 存储直接写；默认开，=0 逐字节回退
+PYADAMAS_ILV_GUARD_SLIM | env | experimental | on | 1 | key | - | 仿射版本化守卫强度削减（R11）：同槽基址/长度在守卫里只 load 一次（长度守卫与 kind 守卫复用），仿射偏移恒 0 时省掉 bound-1+0 的 add 与恒真的 off>=0 检查（nqueens 每次 place 守卫 −8 条）；默认开，=0 逐字节回退
 PYADAMAS_INLINE_LIST | env | experimental | off | 1 | key | docs/experiment-switches.md | call.rt pa_list_get/pa_list_set 的内联下标快路径（R2 容器内联实验，backend/inline_containers.cpp；门控关逐字节不变）
 PYADAMAS_INLINE_OPT | env | experimental | off（-O3 开） | 1 | key | docs/experiment-switches.md | 内联/devirt 深化
 PYADAMAS_INLINE_STRDICT | env | stable | on | 1 | key | docs/experiment-switches.md | R4b：dict[str,标量]/set[str] 专用快入口（chash + 开放寻址探测内联；调用点形状收窄，回落尾调用化）；默认开，=0 回退通用入口
@@ -123,6 +124,7 @@ PYADAMAS_RT_OBJ | macro | stable | ${CMAKE_BINARY_DIR}/rt.o | 0 | n-a | docs/run
 PYADAMAS_RT_WIN64_FULL_OBJ | macro | stable | ${CMAKE_BINARY_DIR}/rt_win64_full.a | 0 | n-a | docs/targets.md | configure 写入的 Win64 全运行期静态库路径
 PYADAMAS_RT_WIN64_MIN_OBJ | macro | stable | ${CMAKE_BINARY_DIR}/rt_win_min.o | 0 | n-a | docs/targets.md | configure 写入的 Win64 最小运行期对象路径
 PYADAMAS_SIMD | env | experimental | 未设（设非 0 → rc=2） | 0 | n-a | docs/experiment-switches.md | 已删除：特化 SIMD 模板只留报错口；缓存键里仍残留该名字（待清理）
+PYADAMAS_SLOT_COPY | env | experimental | on | 1 | key | - | 槽位拷贝传播（R11）：for 循环变量「计数→用户变量」同块相邻拷贝，在 d 的每个读点值都与源槽 s 恒等时改读 s 并删掉拷贝写（nqueens place_1 每轮 1 条 mov）；默认开，=0 逐字节回退
 PYADAMAS_SPLIT_MAXREG | env | experimental | 未设（设非空 → rc=2） | 0 | n-a | docs/experiment-switches.md | 已删除：随 RA_SPLIT 删除，设了即报错
 PYADAMAS_STDLIB | env | stable | 空串（回退 STDLIB_DIR） | 0 | n-a | docs/module-hole-abi.md | 覆盖 stdlib 目录（发布版二进制定位用）
 PYADAMAS_STDLIB_DIR | macro | stable | <repo>/stdlib | 0 | n-a | docs/development.md | configure 写入的编译期 stdlib 路径
