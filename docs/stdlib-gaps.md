@@ -75,7 +75,7 @@
 | **uuid** | **Python 源（部分）** | 阶段二补齐：uuid4 / UUID / NAMESPACE_*；无 uuid1/3/5/version | 阶段二通过 |
 | **glob** | **Python 源** | 阶段二补齐：glob/iglob/escape，`*`/`?`/`[]`/`**`（recursive） | 阶段二通过 |
 | **fractions** | **Python 源（部分）** | 阶段二补齐：Fraction 四则/比较/str；0.952 起支持一元负号/正号/abs()/float()；仍不支持 float/str 构造 | 通过 |
-| **dataclasses** | **已支持（0.952 实测）** | `@dataclass` 生成 `__init__`/`__repr__`/`__eq__`，字段默认值可用；`@dataclass(frozen=True)` 等选项仍明确报不支持 | 通过 |
+| **dataclasses** | **已支持（0.952 实测）** | `@dataclass` 生成 `__init__`/`__repr__`/`__eq__`，字段默认值可用；R14 起 `@dataclass(frozen=True)` 接受（不可变不静态强制）、常量表达式默认/裸容器字段可用，order/kw_only/slots 等选项仍明确报不支持 | 通过 |
 | **contextlib** | **已支持（0.952 实测）** | `@contextmanager` + `with cm() as v` 实测可用（`*args/**kwargs` 转发已通） | 通过 |
 | **io** | Python 源 | StringIO/BytesIO 实现 file 协议面；csv.writer/reader 经 lang-gaps 门控直接收 StringIO；BytesIO 全套读写对拍 0 diff | 通过（P4 块2 + 第 8 节） |
 | **queue** | Python 源 | 单线程版（heapq + time）；没线程，语义价值低 | 通过（0.446 实测可用） |
@@ -515,7 +515,7 @@ argument, got 2`）。因此 **joinpath 变长参数 + with_name 本轮未补**�
 由 `src/typecheck/dataclass.cpp` 在编译期合成（`expand_dataclass`），运行期装饰器恒等。
 - 「坏」的误判原因：默认门控关时 `@dataclass` 只是恒等装饰器，带参构造自然失败。
   测试文件头加 `# pyadamas: lang-gaps` 即通过。
-- 剩余缺口：继承 dataclass / `field()` / frozen / order / kw_only / slots / unsafe_hash
+- 剩余缺口：继承 dataclass / order / kw_only / slots / unsafe_hash
   在 `typecheck/dataclass.cpp` 里明确报错（lang-gaps v1 范围外）。
   要支持需要扩展编译期字段收集与代码合成（仍是 typecheck 层，非运行期类修改）。
 - 工作量（粗估）：**中**（每个特性 2~5 天）；基础用法已交付，无紧急缺口。

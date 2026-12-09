@@ -49,7 +49,9 @@ Python 工具怎么写」（C）与「真实 CPython 代码前端覆盖面」（
 | `@dataclass` 基本（字面量默认、`__init__`/`__repr__`/`__eq__`） | ✅ | `tests/run/351_dataclass.py` |
 | `field(default=...)` / `field(default_factory=list)` | ✅ **本轮落地（v2）** | `tests/run/dataclass_field_factory.py` |
 | `@dataclass` 的类类型字段 / `list[Node]` 元素 | ❌ 明确报错 | `tools/audit_dict_writes.py:105`（`field 'events' has an unsupported annotation`） |
-| `dataclass(frozen=True)` / 继承 / kw_only | ❌ 明确报错 | `tools/gen_config_registry.py:30` |
+| `dataclass(frozen=True)` | ✅ **R14 落地（v3：接受标记，不可变不静态强制）** | `tests/run/dataclass_v3_frozen_const.py` |
+| 常量表达式默认值（`1 << 62` 等）/ 裸容器字段 | ✅ **R14 落地（v3）** | 同上 |
+| dataclass 继承 / kw_only / order | ❌ 明确报错 | v1/v3 负面清单（tests/fail/353-358） |
 | `enum` 成员 `.value` / `.name` / `Enum(1)` / 迭代 | ❌ 成员是 int 类属性，`.value` 报 `'int' object has no attribute 'value'` | 探针 `p2_enum.py` |
 | `typing.Protocol` / 泛型实例化 | ❌ 只做桩（PEP 695 语法可解析、类型参数未建模） | [stdlib-gaps.md](stdlib-gaps.md) typing 行 |
 | `Optional` 窄化（`if v is None: return`） | ✅ | 探针 `p4_optional.py` |
@@ -58,12 +60,20 @@ Python 工具怎么写」（C）与「真实 CPython 代码前端覆盖面」（
 | `__slots__` | ✅（作为普通类属性接受） | 探针 `p6_class_slots.py` |
 | f-string / `.format()` / `%` 格式化 | ✅ | 探针 `p3_format.py` |
 | 生成器 / 协程 / 异常层级 / `with` / 装饰器 / 闭包 | ✅ | README + `tests/run`（README 支持清单） |
-| `from __future__ import annotations` | ❌ `cannot find module '__future__'` | 3/15 工具文件（audit_dict_writes / check_config_registry / gen_config_registry） |
+| `from __future__ import annotations` | ⚠️ `check` 放行（记「未编译构造」）；`build` 报 `cannot find module '__future__'` | 3/15 工具文件（audit_dict_writes / check_config_registry / gen_config_registry） |
 | `pathlib`（`build` 口径） | ✅ | `tests/run/85_pathlib_ops.py`、`560_pathlib_pysig.py` |
 | `pathlib`（`check` 口径） | ❌ `Path(...)` 被推成 `float`，全部属性/`/` 报错 | 3 个 `tests/run` 用例的 check 假阴性 |
 | 标准库接口面（`os.path.relpath`、`subprocess.run(stdout=)`、`json.dump(file)`、`Path.read_text(encoding=)`） | ❌ 缺 / 形参面窄 | `tools/check_docs_links.py:57`、`as_profile.py:34`、`codon_cmp.py:68`、`gen_config_registry.py:48` |
 | `list.extend(generator)` | ❌ `expects a list` | `tools/check_pass_order.py:100` |
 | 跨模块接口契约（被 import 的模块导出必须标注） | ⚠️ 设计如此，但诊断对自举不友好 | `tools/check_doc_numbers.py` 导入 `check_pass_order.py` 时报 29 条「导出类型未知」 |
+
+**R14（selfhost3，`build/r14` 实测）**：dataclass v3 落地（`frozen=True` 接受、
+常量表达式默认值、裸容器/Any 字段）后，tools 语料错误聚类 **46 → 43** 条
+（2 条 `frozen` 装饰器选项 + 1 条非字面量默认清零；裸容器字段放行后暴露
+1 条 `_count_by` 单态回填的洞别名错误）；`tests/run` 新增
+`dataclass_v3_frozen_const.py`（CPython 逐字节），`tests_run` check 703/704。
+tools `check` 仍 11/15：剩余簇是 29 条跨模块契约 + 12 条 tuple 属性传播，
+两者都需要改类型检查核心（不在 dataclass 展开层）。
 
 ## 2. 缺口 Top 清单（按「写编译器/工具被它卡住的概率」排序）
 
