@@ -71,6 +71,11 @@ run_one() {
     if sed -n '1,8p' "$f" | grep -q '^# pyadamas: exc-direct'; then
         extra="$extra PYADAMAS_EXC_DIRECT=1"
     fi
+    # 虚调用去虚拟化（默认关）：-O0 不跑 optimize_ir（老路径）、-O2 跑新 pass，
+    # 输出必须一致 —— 本 pass 的静默错误主要靠这一侧抓。
+    if sed -n '1,8p' "$f" | grep -q '^# pyadamas: vdevirt'; then
+        extra="$extra PYADAMAS_DEVIRT_VCALL=1"
+    fi
     env $extra timeout -s KILL "$tmo" "$PY" build -O0 -o "$d/o0" "$f" >/dev/null 2>"$d/b0"
     b0=$?
     env $extra timeout -s KILL "$tmo" "$PY" build -O2 -o "$d/o2" "$f" >/dev/null 2>"$d/b2"

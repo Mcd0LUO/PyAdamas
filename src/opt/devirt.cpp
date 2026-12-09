@@ -1,4 +1,12 @@
-// opt/devirt.cpp —— 经全局/槽函数变量的间接调用去虚拟化（devirt）
+// opt/devirt.cpp —— 去虚拟化（devirt）
+//
+// 本文件有两个 pass：
+//   * devirt_module（无条件，lower_module 调用）：经全局/槽函数变量的间接
+//     调用 → call.direct；
+//   * devirt_vcall_module（PYADAMAS_DEVIRT_VCALL 门控，optimize_ir 最前面调用）：
+//     虚调用 VCall 的槽实现全局唯一 → call.direct。见文件末尾的说明。
+//
+// ── devirt_module ──────────────────────────────────────────────
 //
 // 目标形态（内层循环里每次迭代都白跑一遍统一约定的经典写法）：
 //
@@ -354,6 +362,114 @@ bool devirt_module(IRModule& m) {
         std::fprintf(stderr, "[devirt] total %d site(s): global=%d slot=%d func.addr=%d\n",
                      n_global + n_slot + n_funcaddr, n_global, n_slot, n_funcaddr);
     return changed;
+}
+
+// ── 虚调用去虚拟化（VCall → CallDirect，PYADAMAS_DEVIRT_VCALL 门控）──────────
+//
+// lower 只对「接收者静态类型是终态类（本模块没有任何子类）」发 call.direct
+// （method/method.cpp 的 sealed_classes_ 判据），其余实例方法调用一律发
+// vcall：`dst = a->vtable[imm](a, args...)`，运行期两次查表 + 间接跳转。
+//
+// 但**单模块程序**里所有类的 vtable 都在本模块编：槽的实现集合是可以静态
+// 枚举的。若某个槽的所有非空条目都指向同一个函数下标，那么任何运行期接收者
+// 都只会调到它 —— 把 vcall 换成对同一入口的 call.direct 语义等价，同时省掉
+// 查表与间接跳转，并让内联/向量化看见一个已知 callee。
+//
+// 判据（保守，任一条证不出来就放过）：
+//   1. 只对**入口模块且没有 import** 的程序生效。导入方可以继承本模块的类并
+//      覆盖方法：`from mod import Base` + `class Sub(Base): def m(...)` 时
+//      覆盖实现编在**另一个模块**里，本模块的 vtable 看不到它 —— 只查
+//      imports.empty() 不够（非入口模块自己可能没有 import，但仍有导入方），
+//      所以必须同时要求 m.is_entry。入口 + 无 import ⇒ 整程序只有这一个模块，
+//      类的集合与 vtable 是封闭的（同 devirt.cpp 的 global 判据同一口径）。
+//   2. 任一类的 vtable_ext 非空（槽来自导入基类的外部符号）→ 放过：外部符号
+//      与本地函数下标无法比较，且这种模块必然有 import（1 已拦）。
+//   3. 槽至少有一个本地非空实现；出现两个不同函数下标 → 放过（多继承 thunk
+//      与真实实现在同一槽上并存时自然不唯一，自动跳过）。
+//   4. 目标函数不能带闭包环境（env_slot >= 0：直调没有 %r10 通道）。
+//   5. 形参个数必须 = 实参个数 + 1（接收者）；接收者 vreg 有效。
+//   6. 只改 op/idx/a/imm/args：不动 CFG、块、槽表、类型；实参序列变成
+//      [接收者] + 原实参（与 vcall 的调用规约逐位一致）。
+//
+// 多继承 thunk 不需要额外判：vtable 槽里装的本来就是 thunk 入口，vcall 与
+// call.direct(thunk) 调的是同一个入口、同一组实参（thunk 自己把 self 挪到
+// 字段块起点），语义完全相同。
+// 门控：PYADAMAS_DEVIRT_VCALL 设为任意非空值即开启（默认关）。静态缓存一次，
+// 后续每次调用只读一个 bool（同 exc_direct 的门控惯例）。
+bool devirt_vcall_on() {
+    static const bool on = [] {
+        const char* s = std::getenv("PYADAMAS_DEVIRT_VCALL");
+        return s != nullptr && s[0] != '\0';
+    }();
+    return on;
+}
+
+bool devirt_vcall_module(IRModule& m) {
+    if (!devirt_vcall_on()) return false;
+    // 判据 1：只有「入口 + 无 import」的单模块程序，类的 vtable 才是封闭集合。
+    if (!m.is_entry || !m.imports.empty()) return false;
+    if (m.funcs.empty() || m.classes.empty()) return false;
+    const bool dbg = std::getenv("PYADAMAS_DEVIRT_DBG") != nullptr;
+
+    // 判据 2 + 3：所有类「非空实现唯一」的槽。
+    std::unordered_map<int64_t, int> slot_fidx;      // 槽 → 唯一本地实现
+    std::unordered_map<int64_t, bool> slot_conflict;  // 槽 → 出现过多实现
+    for (const IRClass& c : m.classes) {
+        for (const std::string& ext : c.vtable_ext)
+            if (!ext.empty()) return false;
+        for (size_t s = 0; s < c.vtable.size(); ++s) {
+            const int f = c.vtable[s];
+            if (f < 0) continue;
+            const int64_t key = static_cast<int64_t>(s);
+            auto it = slot_fidx.find(key);
+            if (it == slot_fidx.end()) {
+                slot_fidx.emplace(key, f);
+            } else if (it->second != f) {
+                slot_conflict[key] = true;
+            }
+        }
+    }
+    if (slot_fidx.empty()) return false;
+
+    int changed = 0;
+    for (auto& fp : m.funcs) {
+        IRFunction& fn = *fp;
+        for (auto& blk : fn.blocks) {
+            for (Inst& in : blk.insts) {
+                if (in.op != IrOp::VCall) continue;
+                if (in.a == kNoReg) continue;
+                const int64_t slot = in.imm;
+                if (slot < 0) continue;
+                if (slot_conflict.count(slot)) continue;
+                auto it = slot_fidx.find(slot);
+                if (it == slot_fidx.end()) continue;
+                const int fidx = it->second;
+                if (fidx < 0 || static_cast<size_t>(fidx) >= m.funcs.size()) continue;
+                const IRFunction& callee = *m.funcs[static_cast<size_t>(fidx)];
+                // 判据 4/5：直调 ABI 通道与实参个数必须严丝合缝。
+                if (callee.env_slot >= 0) continue;
+                if (callee.params.size() != in.args.size() + 1) continue;
+                if (dbg)
+                    std::fprintf(stderr,
+                                 "[devirt-vcall] %s: vcall %%%d[%lld] -> f%d %s\n",
+                                 fn.name.c_str(), in.a, static_cast<long long>(slot), fidx,
+                                 callee.name.c_str());
+                std::vector<VReg> na;
+                na.reserve(in.args.size() + 1);
+                na.push_back(in.a);
+                for (VReg a : in.args) na.push_back(a);
+                in.op = IrOp::CallDirect;
+                in.idx = Operand::func(fidx);
+                in.a = kNoReg;
+                in.imm = 0;
+                in.args = std::move(na);
+                ++changed;
+            }
+        }
+    }
+    if (dbg && changed)
+        std::fprintf(stderr, "[devirt-vcall] total %d site(s)\n", changed);
+    return changed > 0;
 }
 
 }  // namespace pyadamas

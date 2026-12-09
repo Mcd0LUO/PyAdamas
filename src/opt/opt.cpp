@@ -52,9 +52,29 @@ using namespace optdetail;
 //       开头给内联/融合前清常量与死块；结尾折叠内联带进来的实参常量、清失效 load.global/func.addr。
 // 注 2：#19/#20 仅 LOOP_OPT&4、#21 仅 LOOP_OPT&1、#22 仅 LOOP_OPT&2 执行；静态源码顺序即本表顺序，
 //       运行时由门控决定（flag-off 不进入，opt_stats 也不会统计）。
+// 注 3：devirt_vcall（PYADAMAS_DEVIRT_VCALL 门控）同样走 opt_stats_observe、不进上面
+//       24 点顺序表：它是**模块级**分析（要一次看全模块的 vtable），固定排在所有
+//       per-function pass 之前，没有可变的相对顺序。
 
 void optimize_ir(IRModule& m, int opt_level, int loop_opt, bool inline_opt) {
     if (opt_level < 2) return;
+
+    // 虚调用去虚拟化（opt/devirt.cpp 的 devirt_vcall_module，PYADAMAS_DEVIRT_VCALL
+    // 门控，默认关）：必须排在所有 pass 之前 —— 后面的内联只认 call.direct，
+    // 晚改就吃不到内联机会。模块级分析，不注册进 24 点顺序契约（见注 3）。
+    // flag-off 不进入，opt_stats 也不统计它（与 #19-#22 同一口径）。
+    if (devirt_vcall_on()) {
+        const bool stats = opt_stats_on();
+        std::vector<uint64_t> before;
+        if (stats) {
+            before.reserve(m.funcs.size());
+            for (auto& fptr : m.funcs) before.push_back(opt_fp(*fptr));
+        }
+        devirt_vcall_module(m);
+        if (stats)
+            for (size_t i = 0; i < m.funcs.size(); ++i)
+                opt_stats_observe("devirt_vcall", opt_fp(*m.funcs[i]) != before[i]);
+    }
 
     // 常量折叠 + 常量分支化简 + DCE。内联会引入新的常量操作数，
     // 所以在内联前后各跑一遍。
