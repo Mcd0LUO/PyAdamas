@@ -1095,7 +1095,7 @@ bool VectPlanner::try_loop(const Block& b) {
     L.avx.body = &L.BI; L.avx.role = &L.role; L.avx.acc = &L.accesses; L.avx.acc_at = &L.acc_at;
     L.avx.bases = &L.bases; L.avx.reds = &L.reds; L.avx.xmm_of = &L.xmm_of_fn;
     L.avx.uniq_inv = &L.uniq_inv; L.avx.inv_reg = &L.inv_reg;
-    L.avx.kcoefs = &L.kcoefs; L.avx.kreg = &L.kreg;
+    L.avx.kcoefs = &L.kcoefs; L.avx.kreg = &L.kreg; L.avx.xmm_pool = &L.xmm_pool;
     L.avx.jreg = L.JREG; L.avx.j_stack = L.j_stack; L.avx.jloc = jloc; L.avx.n_op = L.n_op;
     L.avx.gscr = L.GSCR; L.avx.seq1 = L.SEQ1; L.avx.seq2 = L.SEQ2; L.avx.hscr = L.HSCR;
     L.avx.jvec = L.JVEC; L.avx.has_j = (L.JVEC != kMRegNone);

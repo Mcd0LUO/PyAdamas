@@ -554,6 +554,17 @@ private:
     bool maybe_none(const Expr* e, const TypePtr& t, int line, int col);
     void restore_narrowing(const Narrowing& n);
 
+    // PYADAMAS_NARROW_FALSY：假值守卫分支里「赋值即定型」的槽集合。
+    // stmt_if 在进入假值分支（`if not v:` / `if v:` 的 else）前登记、出块后
+    // 撤销；declare() 看到里面的槽时直接用赋值类型替换而不是 join。
+    std::unordered_set<const Symbol*> falsy_flow_;
+    // 收集「条件为 truthy 时 ⇒ 哪个名字是假值」（只认裸名与 walrus，极性
+    // 规则与 narrow_all 一致）。
+    void collect_falsy_names(Expr& cond, bool truthy, std::vector<Name*>& out);
+    // 进分支前登记可能为 None 的假值名字；返回本次新增的槽（出块时撤销）。
+    std::vector<const Symbol*> mark_falsy_flow(Expr& cond, bool truthy);
+    void unmark_falsy_flow(const std::vector<const Symbol*>& added);
+
     static Tok aug_to_bin(Tok t);
 
     void funcdef(FunctionDef& f);

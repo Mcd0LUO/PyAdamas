@@ -48,6 +48,13 @@ void TypeChecker::stmts_block(std::vector<StmtPtr>& body) { stmts_impl(body, tru
 void TypeChecker::stmts_impl(std::vector<StmtPtr>& body, bool inherit_del) {
     // 0.537：del 只在本 statements 序列内可见；嵌套块继承（见 DelGuard）。
     DelGuard del_guard(deleted_names_, inherit_del);
+    // PYADAMAS_NARROW_FALSY 的标记只对同一函数的直线代码有效：进入新作用域
+    // （函数体/模块体，inherit_del=false）时保存并清空，出块恢复。
+    std::unordered_set<const Symbol*> saved_falsy;
+    if (!inherit_del) {
+        saved_falsy = std::move(falsy_flow_);
+        falsy_flow_.clear();
+    }
     // 提前退出的 None 守卫：`if x is None: return` 之后 x 一定不是 None；收窄保持到块末。
     std::vector<Narrowing> active;
     // 0.679：本序列是 assert 窄化的作用域上界；嵌套体（循环/try/with）各自
@@ -73,6 +80,7 @@ void TypeChecker::stmts_impl(std::vector<StmtPtr>& body, bool inherit_del) {
     }
     narrow_sink_ = saved_sink;
     for (auto& n : active) restore_narrowing(n);
+    if (!inherit_del) falsy_flow_ = std::move(saved_falsy);
 }
 
 void TypeChecker::stmt(Stmt& s) {

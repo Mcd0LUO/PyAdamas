@@ -565,6 +565,14 @@ void TypeChecker::declare(const std::string& name, TypePtr ty, int line, int col
             return;
         }
         if (assigning_none) return;  // 保持已有类型，不清空也不收窄
+        // PYADAMAS_NARROW_FALSY：假值守卫分支（`if not v:` / `if v:` 的 else）
+        // 里 v 的类型保守地保持 T|None；分支内一旦赋值，槽里就是赋值的确切
+        // 类型，直接换型 —— 否则下面的 join 又把 None 并回来，分支出口仍是
+        // Optional（`if not v: v = [0]` 之后的 len(v) 继续误报 may be None）。
+        if (!falsy_flow_.empty() && falsy_flow_.count(&sym) && ty) {
+            sym.ty = ty;
+            return;
+        }
         // 模块级全局的「先定义后初始化」：_P = None if cond else 92 这类条件
         // 赋值会把类型并成 T | None，随后 a < _P 就被判成「可能为 None」而拒绝
         // （multiprocessing/util.py 的 _SUN_PATH_MAX）。模块级名字的值取决于模块

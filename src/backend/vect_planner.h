@@ -176,6 +176,10 @@ struct VAvx2Ctx {
     const std::unordered_map<VReg, MReg>* inv_reg = nullptr;
     const std::vector<int64_t>* kcoefs = nullptr;
     const std::unordered_map<int64_t, MReg>* kreg = nullptr;
+    // R13：发射时刻仍空闲的 xmm 池（planner 借用 xmm8-15 扩展后的整份 free
+    // list）。展开归约循环要额外的长时间累加器：候选必须是「池里还有 + 不在
+    // 本段步骤任何位置使用」的寄存器，二者缺一都不动（见 vect_avx2.cpp）。
+    const std::vector<MReg>* xmm_pool = nullptr;
     MReg jreg = kMRegNone;
     bool j_stack = false;
     MOperand jloc;

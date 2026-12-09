@@ -35,6 +35,22 @@ bool block_layout_on() {
     return on;
 }
 
+// PYADAMAS_LAYOUT_IRPREF（默认开；=0 回退旧匹配顺序，产物逐字节回到 R12）。
+// fall-through 匹配的「IR 顺序先验」：分支源块 u 的 IR 下一块（u+1）若也是
+// 它的后继，优先匹配为 fall-through。IR 块序由降级器按源码顺序生成，天然把
+// 「源码里先写/常走的那条路」放在下一块；旧实现只用块频率+固定的 0.6/0.4
+// 真/假分支概率猜方向，对 `if row == n: return`（真分支罕见）、
+// `if a and b and c:`（链式 and 失败为常走）这类形状会猜反 —— nqueens
+// 热循环因此把「失败继续」路径变成 taken 分支（每轮 2 条 taken，墙钟 +10%）。
+// 默认开；=0 回退。
+bool layout_irpref_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_LAYOUT_IRPREF");
+        return !(v != nullptr && v[0] == '0' && v[1] == '\0');
+    }();
+    return on;
+}
+
 // 编译期成本保护：超大函数不跑 O(n^2) 支配分析，保持 IR 顺序（布局收益集中在
 // 中小函数；后端 pass 不能把编译时间拖上去）。
 constexpr int kMaxLayoutBlocks = 400;
@@ -292,7 +308,15 @@ std::vector<int> compute_block_layout(const IRFunction& f) {
             if (br && ss.size() == 2) p = (k == 0) ? pt[static_cast<size_t>(u)] : pt2[static_cast<size_t>(u)];
             cand.push_back({ss[k], p});
         }
+        const bool irpref = layout_irpref_on();
         std::sort(cand.begin(), cand.end(), [&](const auto& a, const auto& b) {
+            // IR 顺序先验：源块 u 的 IR 下一块若本身是后继，优先作为
+            // fall-through（见 layout_irpref_on 注释）。
+            if (irpref) {
+                const bool air = a.first == u + 1;
+                const bool bir = b.first == u + 1;
+                if (air != bir) return air;
+            }
             const int64_t fa = freq[static_cast<size_t>(a.first)];
             const int64_t fb = freq[static_cast<size_t>(b.first)];
             if (fa != fb) return fa > fb;

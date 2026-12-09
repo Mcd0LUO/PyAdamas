@@ -42,8 +42,11 @@ PYADAMAS_AVX2 | env | stable | on | 1 | key | docs/vectorization-generalization.
 PYADAMAS_AVX2_CMP | env | experimental | on | 1 | key | - | AVX2 4-lane 的整数 Eq/Ne 比较序列（R9：vpcmpeqq 逐 64 位 lane，predicate 归约 4-lane 化）；默认开，=0 恢复基线（含 Cmp 的循环留给 SSE2 2-lane）
 PYADAMAS_AVX2_SCATTER | env | experimental | on | 1 | key | docs/experiment-switches.md | 不变量步长（q += p）的 4-lane 跨步散射写（R12）：体块恰一条跨步下标写且写值是 imm32 常量时，lane 0..3 的地址 q/q+p/q+2p/q+3p 各发一条 movq $imm, m64，每轮推进 4p（每 4 元素 7 条，替代 2-lane 的每 2 元素 6 条）；无 VEX 指令，不做 CPU 派发；默认开，=0 时 planner 把步长循环留给 SSE2、产物逐字节回退
 PYADAMAS_AVX2_CMPFUSE | env | experimental | on | 1 | key | docs/experiment-switches.md | 4-lane Eq 谓词归约融合（R12）：acc += (a[i]==c) 的 0/1 结果只被归约加法使用且比较与归约步骤相邻时，用 vpsubq 直接减全 1 掩码（每 4 元素省 vpsrlq+vpaddq 两条）；默认开，=0 恢复 vpcmpeqq+vpsrlq+vpaddq
+PYADAMAS_AVX2_RED_UNROLL | env | experimental | on | 1 | key | docs/experiment-switches.md | 4-lane 整数归约循环优化（R13）：①装载折叠——Eq 谓词归约的比较侧来自紧邻单使用点 coef==1 装载时折进 vpcmpeqq 的 rm 内存操作数（每 4 元素省 1 条）；②多累加器展开——空闲 xmm 池够 (U-1)×归约数时把体展开 U=4（否则 2）组、每组独立累加器，循环尾由 U 组分摊；默认开，=0 两项都不做、产物与 R12 逐字节相同
+PYADAMAS_AVX2_SCATTER_UNROLL | env | experimental | on | 1 | key | docs/experiment-switches.md | 4-lane 跨步散射循环的 4 组展开（R13）：每轮 16 元素 = 16 store + 3 lea(组间下标) + 1 lea(推进 16p) + cmp + jl（1.375 条/元素，原 4-lane 循环 1.75）；需要 5 个空闲 GPR scratch（3 负基址 + JT + lim），不够时原 4-lane 循环字节不变；默认开，=0 产物与 R12 逐字节相同
 PYADAMAS_AVX512 | env | stable | on | 1 | key | docs/avx512-plan.md | 8-lane AVX-512 向量化发射；=0 关闭
 PYADAMAS_BLOCK_LAYOUT | env | experimental | on | 1 | key | docs/experiment-switches.md | R11 基本块发射顺序重排：支配/自然循环深度 + 静态分支概率做最大权 fall-through 匹配（Kuhn 增广 + 破环），热点后继成为发射顺序下一块，消掉无条件 jmp 与双跳分支的第二条 jmp；预测 collatz −21.0% Ir、fannkuch −2.1%；默认开，=0 逐字节回退 IR 原序
+PYADAMAS_LAYOUT_IRPREF | env | experimental | on | 1 | key | - | R13 布局匹配的 IR 顺序先验：源块的 IR 下一块若为后继则优先做 fall-through，修正 0.6/0.4 真/假概率对 return/and 链形状的方向误判；nqueens 热循环失败路径恢复 fall-through；默认开，=0 逐字节回退
 PYADAMAS_BORROW_DBG | env | diagnostic | off | 0 | n-a | docs/borrow-loop-design.md | 打印借用槽细化的命中/放弃原因
 PYADAMAS_BORROW_OPT | env | experimental | off（-O3 开） | 1 | key | docs/experiment-switches.md | 只读借用槽细化：命中时消 RC，未命中 asm 不变
 PYADAMAS_BORROW_OPT_STATS | env | diagnostic | off | 0 | n-a | docs/borrow-loop-design.md | 借用细化统计（命中数/收益）
@@ -110,6 +113,8 @@ PYADAMAS_NANBOX_IMM | env | experimental | off | 1 | key | docs/nan-boxing-desig
 PYADAMAS_NANBOX_INT_TAG | env | experimental | off | 1 | key | docs/nan-boxing-design.md | nanbox int-tag 表示实验
 PYADAMAS_NANBOX_TAGS | env | experimental | off | 1 | key | docs/nan-boxing-design.md | nanbox 模式下保留 P3 tag ABI 的逃生口
 PYADAMAS_NARROW_FLOW | env | experimental | on | 1 | key | docs/type-narrowing.md | R12 赋值感知的 None 窄化（自举 P0）：`if v is None:` 真值分支把 Optional 槽窄化成 None，分支内 `v = ...` 换类型，分支合并后是确定类型；`a or b` 对非末位操作数去掉 None（None 是假值）。默认开，=0 逐字节回退旧窄化（13 条 tools/*.py 的 may-be-None 复现）
+PYADAMAS_NARROW_FALSY | env | experimental | on | 1 | key | docs/type-narrowing.md | R13 假值守卫的赋值即定型（自举 P0 续）：`if not v:` / `if v:` 的 else 分支里 Optional 槽的静态类型保守保持 T 或 None（空容器用法不受影响），但分支内赋值后槽换成赋值的确定类型，出口 merge 得到 T；配套修 Optional 真值（None/空串/空容器都按 Python 语义判假；旧路径把 Optional 当指针判空：空串误真 + 窄化后按容器解引用 NULL 段错误）。默认开，=0 回退旧行为
+PYADAMAS_UNKNOWN_DIV | env | experimental | on | 1 | key | docs/type-narrowing.md | R13 unknown 参与的 `/` 不再伪造 float：另一侧是数值时仍是 float，另一侧非数值（str/bytes/容器/Path/类实例）时保持 unknown 走动态车道（单文件 check 不解析 import，pathlib.Path 是 unknown，`root / "x"` 被判 float 后下游方法全报错，tools/*.py 的最大误报簇）。默认开，=0 回退
 PYADAMAS_NET_FASTIO | runtime-env | stable | on | 0 | n-a | docs/net-lib-design.md | runtime/rt_net.c 读取：net IO 快速路径（MSG_DONTWAIT 先试 + EAGAIN 才挂起 + 调度器 poll 集零预检 + recv 直接收进目标串）；默认开，=0 逐位回退旧路径
 PYADAMAS_NO_BOUNDS | env | diagnostic | off | 1 | key | docs/bounds-elimination-attempt.md | 全部索引访问去边界检查（只用于测优化上界，绝不能用于正常编译）
 PYADAMAS_NO_DIRECT_LD | env | diagnostic | off | 0 | n-a | - | 禁用 direct-ld，强制回退 cc 链接（A/B 诊断）
