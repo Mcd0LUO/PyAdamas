@@ -1,10 +1,12 @@
-# expect: dataclasses.field() / call defaults are not supported
+# expect: dataclasses.field() option 'kw_only' is not supported
 # pyadamas: lang-gaps
 from dataclasses import dataclass, field
 
+
 @dataclass
 class F:
-    x: list[int] = field(default_factory=list)
+    x: int = field(default=1, kw_only=True)
 
-f = F(1)
+
+f = F()
 print(f)

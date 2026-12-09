@@ -361,6 +361,11 @@
   - __init__(self, f: T, g: T = lit) -> None：逐字段 self.f = f；默认参
     克隆字段字面量（build_sig 的 default_lit 机制自动接管调用点填充与
     跨模块编码）。
+    v2（bootstrap 轮）：field(default_factory=F) 的字段合成为
+    `param: Optional[T] = None` + 体内 `if param is None: self.f = <F()>`
+    分支——默认参数目前只能收可序列化字面量（typecheck_sig.cpp 的
+    literal_of），所以每个实例在 __init__ 里拿到独立的空容器/工厂返回值；
+    跨模块同样走 Optional[T]=None 的 default_lit（tag 1）填充。
   - __repr__(self) -> str："Name(f=" + repr(self.f) + ... + ")" 左结合
     加法链；函数内类用 func.<locals>.Cls qualname（cur_fn_def_）。
   - __eq__(self, other) -> bool：isinstance(other, Cls) 守卫（other 不
@@ -371,13 +376,16 @@
   （NotImplementedError）；kModuleTable 登记。门控开时降级跳过装饰器
   调用（裸 @dataclass 名字无运行期绑定，求值落空全局；导入形是恒等，
   调不调语义相同）。门控关逐字旧样。
-- **v1 范围**：单类（无基类）+ 字面量默认（None/Bool/Int/Float/Str/Bytes）
+**v1 范围**：单类（无基类）+ 字面量默认（None/Bool/Int/Float/Str/Bytes）
   + int/float/bool/str/bytes/list/dict/tuple/set 字段（容器递归查元素）。
+  **v2（bootstrap 轮）追加**：`field(default=X)`（X 为字面量）与
+  `field(default_factory=F)`（F = list/dict/set/str/bytes 或零参函数）。
   以下门控开时**编译期明确报错**（tests/fail/352-358 钉住）：
   frozen/order/kw_only/slots/unsafe_hash/init=False 等装饰器选项、
-  位置装饰器参、多装饰器、继承、field()/调用默认、可变字面量默认
-  （[]/{}/set()）、非字面量默认、默认参序违规、未解析/不支持标注、
-  字段名撞合成局部（self/other/__pa_dc_o）。
+  位置装饰器参、多装饰器、继承、field() 的其它选项（init/repr/compare/
+  hash/kw_only/metadata）、field(default=[]) 这类可变字面量、非字面量默认、
+  默认参序违规、未解析/不支持标注、字段名撞合成局部
+  （self/other/__pa_dc_o）。
 - **unhashable**：合成 __eq__ 无 __hash__ → 既有规则
   （lower/builtin/builtin_reflect.cpp hash()）编译期报 unhashable（CPython 是
   运行期 TypeError，口径合理不逐字）。
@@ -399,6 +407,12 @@
    或不完整（单层 func.<locals>.Cls）。
 5. **门控关时 @dataclass**：导入可用、恒等装饰器，但带参构造不合成
    __init__（字段零初始化，基线口径）。
+6. **工厂字段的显式 None**：CPython 里 `Cls(tags=None)` 会把 None 存进字段；
+   v2 把 None 当「用默认工厂」，因此显式传 None 等价于省略（边界，符合
+   静态类型直觉；与 CPython 的差别记录在此）。
+7. **用户自己定义 __init__ 时**：field(default_factory=...) 只清掉类体初值、
+   不合成构造逻辑，用户 __init__ 需自行初始化该字段（与 v1 字面量默认的
+   构造点补初值不同）。
 
 ### 块3+4 闸门（实测，终版 HEAD 见 CHANGELOG 0.346）
 
@@ -427,5 +441,6 @@
 - **pprint**：P2 已解锁（0.340）。
 - **traceback 链格式化 / tb 属性面**：format_exception（cause/context
   链）、TracebackType.tb_frame/tb_lineno 等属性面不在本轮（块3 边界4）。
-- **dataclass 进阶**：继承/field()/frozen/order/kw_only/slots/
-  default_factory/ClassVar/InitVar 不在 v1（块4 负面清单）。
+**dataclass 进阶**：继承/frozen/order/kw_only/slots/ClassVar/InitVar/
+  类类型字段（含容器元素为类）/Optional 字段不在 v2（块4 负面清单）；
+  field(default/default_factory) 已由 bootstrap 轮落地。

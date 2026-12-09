@@ -458,6 +458,10 @@ struct ClassDef : Stmt {
     std::vector<Keyword> keywords;
     std::vector<StmtPtr> body;
     std::vector<ExprPtr> decorators;
+    // @dataclass 编译期展开只做一次：result-hint 重查会用新的 TypeChecker
+    // 对同一份 Module AST 再跑一遍 classdef（合成方法已在 body 里），这里
+    // 记下「已展开」，重查轮直接跳过展开，避免对已改写的类体重复校验。
+    bool dc_expanded = false;
     ClassDef() : Stmt(StmtKind::ClassDef) {}
     void dump(std::ostream& os, int ind) const override;
 };

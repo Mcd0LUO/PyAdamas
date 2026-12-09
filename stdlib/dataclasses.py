@@ -5,10 +5,11 @@ __init__/__repr__/__eq__ 注入类体（src/typecheck/dataclass.cpp），运行�
 这个装饰器只是恒等函数（门控开时降级器甚至跳过调用）。门控关时导入可用、
 装饰器恒等，但带参构造不合成 __init__（与基线 @dataclass 口径一致）。
 
-v1 范围（docs/lang-gaps-landing.md §8 块4）：单类 + 字面量默认值 +
-int/float/bool/str/bytes/list/dict/tuple/set 字段。继承 dataclass /
-field() / frozen / order / kw_only / slots / unsafe_hash → 门控开时编译期
-明确报错。field() 运行期兜底抛 NotImplementedError（正常路径编译期已拦）。
+v2 范围（docs/lang-gaps-landing.md §8 块4）：单类 + 字面量默认值 +
+`field(default=...)` / `field(default_factory=list|dict|set|str|bytes|零参函数)`
++ int/float/bool/str/bytes/list/dict/tuple/set 字段。继承 dataclass /
+frozen / order / kw_only / slots / unsafe_hash / ClassVar / InitVar → 门控
+开时编译期明确报错。field() 只在门控关或非法形态下走运行期兜底。
 """
 
 
@@ -24,5 +25,9 @@ def dataclass(cls: unknown = None, **kwargs: object) -> unknown:
 
 
 def field(*args, **kwargs) -> unknown:
-    """v1 不支持 field() 描述符（编译期已拦截；这里是运行期兜底）。"""
-    raise NotImplementedError("dataclasses.field() is not supported by pyadamas lang-gaps v1")
+    """field() 描述符：合法形态在编译期展开（default/default_factory）。
+
+    门控开时类体初值由 typecheck/dataclass.cpp 改写，运行期不会走到这里；
+    本函数只是门控关或非法形态的兜底（非法形态在展开期已明确报错）。
+    """
+    raise NotImplementedError("dataclasses.field() is only supported inside a dataclass lang-gaps v2 expansion")
