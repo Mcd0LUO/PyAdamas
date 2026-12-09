@@ -245,4 +245,134 @@ rc 比应有值少 1 后被释放；把 worker 侧 rq 条目引用关掉、只�
 str/list/dict 等不跨 M 的类型零额外指令，M=1/GIL 下分支恒不跳。TSan 没抓到是因为
 生成代码不插桩（0.897 记录），TSan 只覆盖运行期 C。验收：重建编译器后 pp8 M=8
 ×100 轮 0 失败、M=1/3/8 输出逐字节一致、difftest（backend 改动）。
++
+## 附录：stream 接收缓冲 + 可重复 netbench 门禁（R15 netio4 轮）
+
+### 1. 基准门禁 `tools/netbench/gate.py`
+
+R9–R11 的 net 数据来自 ad-hoc 的 `ab.py`（worktree 路径写死、不绑核、轮数固定），
+M>1 侧大量时间花在等别的负载而不是被测代码，复现性差。本轮把它收敛成一个门禁脚本：
+
+1. **同一份 .s，两个运行期对象**：`build_rt.sh` 用基线编译器的运行期对象
+   （`build/lead/rt_*.o`）和本 worktree 改动 TU 重组出 `rt_base.o` / `rt_new.o`；
+   基线 `build/lead/pyadamas asm bench_netio.py` 只生成一份汇编，两边链接它 ——
+   生成代码与基准逻辑逐字节相同，差异只可能来自运行期 C；
+2. **交替 A/B**：每轮 base/new 顺序翻转，抵消机器漂移；
+3. **绑核**：`--pin auto` 按 M 取 affinity 前 M 个核（M=1 单核、M=8 八核），
+   可用 `--pin 40-47` 指定；
+4. **多轮**：`--runs N`（默认 3，结论口径用 7），对 ns 取 min / 中位；
+5. **判据**：`pair_x` = 逐轮配对（base_i / new_i）的中位比。共享机器上别的负载会
+   随机抬高中位数，配对比较把「相邻两跑落在同一段负载里」，比 min 比/中位比稳；
+   `--max-regress 8` 时 `pair_x < 0.92` 即门禁失败；
+6. **稳定性模式**：`--stability N --stability-only` 对 pp-8p / stream-4KB / udp-8p /
+   fanin 四个场景在 M=1/3/8 各跑 N 次，超时/非零退出/输出缺字段全部计数；
+7. **`--json`** 落原始行，方便归档对比。
+
+```bash
+python3 tools/netbench/gate.py --runs 7 --ms 1,3,8      # 全场景 A/B 门禁
+python3 tools/netbench/gate.py --only stream --ms 1     # 只跑名字含 stream 的场景
+python3 tools/netbench/gate.py --stability 100 --stability-only --ms 1,3,8
+```
+
+输出（M=1 摘录，`pair_x` 为门禁判据，`*_min/med` 单位 ms）：
+
+| 场景 | M | base_min | new_min | base_med | new_med | pair_x | new 吞吐 |
+|---|---|---|---|---|---|---|---|
+| pp-1p-8B | 1 | 17.62 | 17.37 | 17.89 | 17.63 | 1.00× | 170.1 kops/s |
+| pp-8p-8B | 1 | 60.35 | 59.50 | 60.86 | 60.98 | 1.00× | 196.8 kops/s |
+| pp-32p-8B | 1 | 83.22 | 81.92 | 84.16 | 83.94 | 1.01× | 190.6 kops/s |
+| stream-8B | 1 | 72.27 | 56.38 | 72.78 | 56.91 | **1.29×** | 5.6 MB/s |
+| stream-64B | 1 | 71.81 | 56.68 | 73.59 | 56.96 | **1.29×** | 44.9 MB/s |
+| stream-4KB | 1 | 48.79 | 42.30 | 49.21 | 42.65 | **1.15×** | 1920.7 MB/s |
+| udp-1p-64B | 1 | 35.34 | 35.44 | 35.82 | 36.15 | 0.99× | 83.0 kops/s |
+| udp-8p-64B | 1 | 132.01 | 132.09 | 134.81 | 133.38 | 1.01× | 90.0 kops/s |
+| fanin-16w | 1 | 18.93 | 20.42 | 20.26 | 21.14 | 0.98× | 151.3 kops/s |
+
+（`--runs 7`，48 核容器、loadavg 10.6→8.0；本轮改动只碰 stream 收包路径，
+pp/udp/fanin 的 ±2% 是噪声；M=3/8 见下表。）
+
+### 2. stream 接收缓冲（`PYADAMAS_NET_RECVBUF`，默认开；`=0` 逐位回退旧路径）
+
+**账**：字节流没有消息边界，用户一次 `recv(n)` 在旧路径上就是一次 `recv(2)` 系统
+调用 —— M=1 stream 每条消息 2 次 syscall（1 次 send + 1 次 recv）里有 1 次是收包。
+`strace -c`（stream 2000 条、M=1）：stream-8B/64B 共 4094 次系统调用（recv 2007），
+stream-4KB 共 4246 次（recv 2045，含 45 次 EAGAIN 重试）。
+
+**设计**：net 层给 stream fd 加一层**每 fd 私有的读缓冲**（`NetRbuf`，懒分配、
+`close` 释放；起始 8KB，上一次 read 读满才倍增，上限 64KB —— 冷连接只占 8KB，
+只有真的按批收数据的流水型连接才涨到 64KB）：一次 read 把内核已排队的数据整批取进
+缓冲，后续 `recv(n)` 从缓冲切片返回，不再进内核。上限时 4KB 消息 16 条/次、
+64B 消息 1024 条/次、8B 消息 8192 条/次。
+
+- 只对 net 自己创建的 **stream** fd 生效（`socket/socketpair/accept` 记账；`socket_dgram`
+  记 dgram、外来 fd 不缓冲）—— UDP 数据报有边界，绝不能合并读；
+- 语义保持：`recv(n)` 仍返回 ≤n 字节（短读本来就合法）；缓冲空时一次 read 取
+  `min(cap, 内核排队)` 字节，超短读与旧路径一致；EOF（read 返回 0）后缓存 eof 标志、
+  后续 `recv` 立即返回空 bytes；用户显式非阻塞 fd 无数据仍抛 `BlockingIOError`；
+- `wait_readable(POLLIN)` 先查缓冲：缓冲有数据（或已 EOF）直接返回 True，不惊动内核；
+- `shutdown(SHUT_RD/SHUT_RDWR)` **不清缓冲**：Linux 只禁止后续接收、不丢弃已排队数据（缓冲里的字节是同一批已排队数据），`net_recv` 先读完缓冲才返回空，与无缓冲路径逐字节一致；
+- M>1：每 fd 一把私有锁（不同 fd 零竞争，同一 fd 多读者退化为串行，与内核接收队列
+  本身串行一致）；锁内只有读缓冲/拷贝，EAGAIN 一定先解锁再挂起（挂起期间不能持锁）；
+  缓冲是裸 malloc（非 RC 堆对象），挂起路径不持任何堆引用，GC 扫描语义不变；
+- 边界（bufio 同款，记录在案）：同一 fd 上混用 `net.recv` 与 `os.read`/`net.recvfrom`
+  时，缓冲里的剩余字节对后者不可见；`net.close` 与其他 vthread 并发读同一 fd 仍是
+  既有「关闭后 fd 号复用」边界的同一类风险；`PYADAMAS_NET_RECVBUF=0` 整体回退。
+
+**系统调用实测**（2000 条、M=1、`strace -c`，同一 .s 换 rt.o）：
+
+| 场景 | base 总 syscall | new 总 syscall | 其中 recv |
+|---|---|---|---|
+| stream-8B / 64B | 4094 | **2102（−48.7%）** | 2007 → **15** |
+| stream-4KB | 4246 | **2383（−43.9%）** | 2045 → **182** |
+| pp-1p-8B（ping-pong） | 8 次/RTT | 8 次/RTT | 不变（延迟链上无法批量） |
+
+**性能实测**（`gate.py --runs 7`；M=1 是本轮调优口径，M>1 只验证不回归）：
+
+| 场景 | M=1 pair_x | M=3 pair_x | M=8 pair_x |
+|---|---|---|---|
+| stream-8B | **1.29×** | 1.01× | 0.97×（噪声） |
+| stream-64B | **1.29×** | 1.06× | 1.00× |
+| stream-4KB | **1.15×** | 1.03× | 1.04× |
+
+4KB 目标 +10~20% 达成（+15%）；小消息收益更大（−99% 收包 syscall）。M>1 的 stream
+收益被跨 M 唤醒开销摊薄，在噪声内（未单独调优，见「未做」）。不经过读缓冲的场景
+（pp/udp/fanin）M=1 配对中位比 0.98–1.02×，M=3/8 在 0.97–1.10×（共享机器负载噪声，
+无真实变化）；门禁通过（阈值 8%）。
+
+**稳定性（100 轮 × 4 场景 × M=1/3/8 = 1200 次）**：1199/1200 通过；唯一失败是
+udp-8p-64B M=8 挂死（超时）。该挂死**在基线运行期上同样存在**：同口径交替压测
+800 次，base 4/800、new 5/800（均 rc=124 超时；new 的 RECVBUF=0 子集 0/200），
+是既有的 M>1 UDP 唤醒/VT 生命周期竞态（R11 netio3 记录的残余风险一类），
+**不是本轮读缓冲引入**（UDP 路径不走读缓冲；两率统计上不可区分）。M=8 稳定性
+验收需要在专用轮次继续定位这个 ~0.5% 的挂死。
+
+**功能验证（不重建编译器）**：`tools/netbench/check_rt.sh`（基线编译器 asm + 新旧 rt.o
+链接，M=1/3/8 输出逐字节比较）net_* 13 例全 OK；全量 21 例里 `220_vthread`/
+`net_udp_vthread` 的 M>1 输出交错有既有 flaky（**base-vs-base 同样出现**：20 次里 3 次
+两行顺序翻转），与本轮无关。另加自定义 TCP echo 一致性用例（变长消息 1–4096B × 300 条、
+变长 recv、shutdown EOF、wait_readable），M=1/3/8 与基线输出逐字节一致；
+`PYADAMAS_NET_RECVBUF=0` 时系统调用数与基线逐项相同（4246/4246）。
+新增回归用例 `tests/run/net_recvbuf.py`（短读 / EOF / wait_readable / SHUT_RD 保留
+排队数据 / 非阻塞 EAGAIN），M=1/3/8 下与基线运行期、以及 RECVBUF=0 回退路径输出
+逐字节一致。
+
+**改 runtime 的 ASan 用例（lead 侧跑）**：`net_basic`、`net_vthread`、`net_mn_pp`、
+`net_udp`、`net_udp_vthread`、`net_udp_edge`、`net_wait`、`net_poll_stress`、
+`net_sockopt`、`net_getpeername`、`net_getsockname`（新增 per-fd malloc 缓冲 + 私有锁，
+`close` 释放；建议这组用例开 LeakSanitizer 默认值跑，确认无泄漏/双重释放）。
+
+### 3. 未做 / 负结论
+
+- **UDP recvmmsg 批量**：udp 场景是 ping-pong（每收一包立即回一包）和 8 对独立端口，
+  队列里几乎从不排队 ≥2 个数据报，`recvmmsg` 只能返回 1 个，不能降 syscall；
+  真正受益的是突发收包型服务（一次性排队多包），当前基准覆盖不到，故不做（避免
+  「改了但量不出收益」）。
+- **SO_RCVBUF/SO_SNDBUF 调优**：只改变「多久阻塞一次」不降 syscall 数；M=1 stream
+  每轮切换约 52 条消息一次，切换开销占比 <1%，调大缓冲收益在噪声内且增加内存占用，
+  不做默认调优；需要大缓冲的用户用现成 `setsockopt_int`。
+- **send 侧跨调用合并（writev/sendmmsg）**：`send_all` 每次只有一个连续缓冲，跨调用
+  合并需要引入发送队列（改变延迟语义、数据可能滞留运行期），或新增 API；基准 .s 不变
+  的前提下无法 A/B，本轮不做。缓冲上线后 M=1 stream-4KB 每消息 2.1µs（42.6ms/2 万条），
+  已接近单线程裸 send+recv 两次系统调用的 2.0µs/条量级（实测），剩余成本主要是 send
+  syscall 本身与每消息的 bytes 对象分配；要再上台阶需要 send 侧 API 级批量（下轮议题）。
 

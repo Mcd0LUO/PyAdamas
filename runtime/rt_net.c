@@ -48,6 +48,7 @@ int64_t pa_net_getsockopt_int(int64_t fd, int64_t level, int64_t name) { (void)f
 #include <errno.h>
 #include <fcntl.h>
 #include <netdb.h>
+#include <pthread.h>
 #include <stdatomic.h>
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -187,6 +188,108 @@ static int net_fd_nonblocking_io(int fd) {
     return net_fd_nonblocking(fd);
 }
 
+/* ── fd 种类记账（接收缓冲只对 net 自建的 stream fd 生效）─────────────
+   net.recv 的读缓冲必须知道 fd 是不是字节流：UDP 数据报有边界，绝不能合并
+   读（一次 recvmmsg 会吞掉后续数据报）；外来 fd（os.open/os.dup 等）状态
+   不可知，同样不缓冲。socket/socketpair/accept 建 stream，socket_dgram 建
+   dgram，close 清空。查不到记录 = 不缓冲（语义与旧路径一致）。 */
+#define NET_KIND_UNKNOWN 0
+#define NET_KIND_STREAM 1
+#define NET_KIND_DGRAM 2
+static _Atomic unsigned char net_kind_flat[NET_NB_FDS];
+
+static void net_kind_set(int fd, int kind) {
+    if (fd >= 0 && fd < NET_NB_FDS)
+        atomic_store_explicit(&net_kind_flat[fd], (unsigned char)kind, memory_order_relaxed);
+}
+
+static int net_kind_get(int fd) {
+    if (fd >= 0 && fd < NET_NB_FDS)
+        return (int)atomic_load_explicit(&net_kind_flat[fd], memory_order_relaxed);
+    return NET_KIND_UNKNOWN;
+}
+
+/* ── stream 接收缓冲（PYADAMAS_NET_RECVBUF，默认开；=0 逐位回退旧路径）──
+   字节流没有消息边界：每次 recv(n) 直接一次 recv 系统调用，意味着「每 n 字节
+   一次 syscall」。M=1 stream 4KB 实测每条消息 2 次 syscall（1 次 send + 1 次
+   recv），其中 recv 这一次完全可以按 64KB 粒度摊薄：本层一次 read 最多取
+   NET_RBUF_CAP 字节进私有缓冲，后续 recv 从缓冲切片返回，syscall 从「每条
+   消息 1 次」降到「每 64KB 一次」（4KB 消息 16×、64B 消息 1024×）。
+
+   语义保持：recv(n) 仍返回 ≤n 字节（短读本来就合法）；EOF 后返回空 bytes；
+   用户显式非阻塞 fd 无数据时仍抛 BlockingIOError；缓冲里还有数据时
+   wait_readable(POLLIN) 直接返回 True（等价于内核排队数据）。UDP/外来 fd
+   不缓冲。已知边界（bufio 同款）：同一 fd 上混用 net.recv 与
+   os.read/net.recvfrom 时，缓冲里的剩余字节对后者不可见；close 时释放缓冲。
+   缓冲按 fd 私有锁保护：M>1 下不同 fd 零竞争，同一 fd 多读者退化为串行
+   （与内核接收队列本身串行一致）。 */
+#define NET_RBUF_CAP (64 * 1024)   /* 上限；按需从 NET_RBUF_MIN 倍增上来 */
+#define NET_RBUF_MIN (8 * 1024)
+
+typedef struct NetRbuf {
+    pthread_mutex_t mu;
+    char* data;
+    int cap;   /* 当前缓冲容量（NET_RBUF_MIN..NET_RBUF_CAP） */
+    int len;   /* 有效字节数 */
+    int off;   /* 已消费字节数 */
+    int eof;
+    int grow;  /* 上一次 read 填满缓冲 → 下次补数据前扩容 */
+} NetRbuf;
+
+static _Atomic(NetRbuf*) net_rbuf_tab[NET_NB_FDS];
+
+static int net_recvbuf_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char* v = getenv("PYADAMAS_NET_RECVBUF");
+        on = !(v && v[0] == '0' && v[1] == 0);
+    }
+    return on;
+}
+
+/* 取（必要时建）fd 的接收缓冲。懒分配：只有真的在 stream fd 上 recv 才建。 */
+static NetRbuf* net_rbuf_get(int fd) {
+    NetRbuf* rb = atomic_load_explicit(&net_rbuf_tab[fd], memory_order_acquire);
+    if (rb) return rb;
+    NetRbuf* nr = (NetRbuf*)calloc(1, sizeof(NetRbuf));
+    if (!nr) panic_c("out of memory");
+    nr->data = (char*)malloc(NET_RBUF_MIN);
+    if (!nr->data) { free(nr); panic_c("out of memory"); }
+    nr->cap = NET_RBUF_MIN;
+    pthread_mutex_init(&nr->mu, NULL);
+    NetRbuf* expect = NULL;
+    if (!atomic_compare_exchange_strong_explicit(&net_rbuf_tab[fd], &expect, nr,
+                                                memory_order_acq_rel, memory_order_acquire)) {
+        pthread_mutex_destroy(&nr->mu);
+        free(nr->data);
+        free(nr);
+        return expect;
+    }
+    return nr;
+}
+
+static void net_rbuf_del(int fd) {
+    if (fd < 0 || fd >= NET_NB_FDS) return;
+    NetRbuf* rb = atomic_exchange_explicit(&net_rbuf_tab[fd], NULL, memory_order_acq_rel);
+    if (!rb) return;
+    pthread_mutex_destroy(&rb->mu);
+    free(rb->data);
+    free(rb);
+}
+
+/* 缓冲里是否已有可读字节（或已 EOF —— read 会立即返回 0，poll 的 POLLHUP 语义）。 */
+static int net_rbuf_readable(int64_t fd) {
+    if (!net_recvbuf_on()) return 0;
+    int fdi = (int)fd;
+    if (fdi < 0 || fdi >= NET_NB_FDS || net_kind_get(fdi) != NET_KIND_STREAM) return 0;
+    NetRbuf* rb = atomic_load_explicit(&net_rbuf_tab[fdi], memory_order_acquire);
+    if (!rb) return 0;
+    pthread_mutex_lock(&rb->mu);
+    int avail = (rb->len > rb->off) || rb->eof;
+    pthread_mutex_unlock(&rb->mu);
+    return avail;
+}
+
 static int64_t net_now_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -251,6 +354,7 @@ int64_t pa_net_socket(void) {
     if (fd < 0) net_raise("socket", errno);
     if (!NET_SOCK_CLOEXEC || !net_fastio()) net_cloexec(fd);
     net_nb_set(fd, 0);
+    if (net_recvbuf_on()) net_kind_set(fd, NET_KIND_STREAM);
     return (int64_t)fd;
 }
 
@@ -270,6 +374,10 @@ PyAdamasList* pa_net_socketpair(void) {
     }
     net_nb_set(sv[0], 0);
     net_nb_set(sv[1], 0);
+    if (net_recvbuf_on()) {
+        net_kind_set(sv[0], NET_KIND_STREAM);
+        net_kind_set(sv[1], NET_KIND_STREAM);
+    }
     return pa_tuple_new_filled(2, 0, (int64_t)sv[0], (int64_t)sv[1], 0, 0);
 }
 
@@ -317,6 +425,7 @@ int64_t pa_net_accept(int64_t fd) {
         if (c >= 0) {
             if (!NET_SOCK_CLOEXEC) net_cloexec(c);
             net_nb_set(c, 0);
+            if (net_recvbuf_on()) net_kind_set(c, NET_KIND_STREAM);
             return (int64_t)c;
         }
         if (errno == EINTR) continue;
@@ -407,7 +516,9 @@ int64_t pa_net_send_all(int64_t fd, PyAdamasStr* data) {
     return sent;
 }
 
-PyAdamasStr* pa_net_recv(int64_t fd, int64_t n) {
+/* 直接 syscall 路径（0.952 快路径，也是 RECVBUF=0 的逐位回退路径）：
+   数据一次性收进目标串字符区，零拷贝；EAGAIN 时先释放目标串再挂起。 */
+static PyAdamasStr* net_recv_direct(int64_t fd, int64_t n) {
     if (!net_fastio()) {
         if (pa_vt_active() && !net_fd_nonblocking((int)fd)) net_wait_ready(fd, POLLIN);
         size_t want = n > 0 ? (size_t)n : 1;
@@ -450,6 +561,77 @@ PyAdamasStr* pa_net_recv(int64_t fd, int64_t n) {
     }
 }
 
+PyAdamasStr* pa_net_recv(int64_t fd, int64_t n) {
+    if (!net_fastio()) return net_recv_direct(fd, n);
+    if (!net_recvbuf_on() || n <= 0) return net_recv_direct(fd, n);
+    int fdi = (int)fd;
+    if (fdi < 0 || fdi >= NET_NB_FDS || net_kind_get(fdi) != NET_KIND_STREAM)
+        return net_recv_direct(fd, n);
+    NetRbuf* rb = net_rbuf_get(fdi);
+    for (;;) {
+        pthread_mutex_lock(&rb->mu);
+        int avail = rb->len - rb->off;
+        if (avail > 0) {
+            int64_t k = avail < n ? avail : n;
+            PyAdamasStr* s = str_alloc_raw(k);
+            memcpy((char*)s->data, rb->data + rb->off, (size_t)k);
+            s->len = k;
+            s->pub = k;
+            rb->off += (int)k;
+            if (rb->off >= rb->len) { rb->off = 0; rb->len = 0; }
+            pthread_mutex_unlock(&rb->mu);
+            return s;
+        }
+        if (rb->eof) {
+            PyAdamasStr* s = str_alloc_raw(0);
+            s->pub = 0;
+            pthread_mutex_unlock(&rb->mu);
+            return s;
+        }
+        if (n > NET_RBUF_CAP) {
+            /* 单次要得比缓冲还多：缓冲区已空，直接读进目标串（保持零拷贝）。 */
+            pthread_mutex_unlock(&rb->mu);
+            return net_recv_direct(fd, n);
+        }
+        /* 补数据：一次最多 cap 字节。冷连接从 8KB 起，上次读满（说明还有排队
+           数据、是流水型负载）才倍增到 64KB —— 只有真的按批收的连接才占大内存。
+           MSG_DONTWAIT 不阻塞，锁内 syscall 的临界区只有这次拷贝；EAGAIN 必须
+           解锁后再挂起（挂起期间不能持 fd 锁，同 M 的其它 vthread 可能用同一 fd）。 */
+        if (rb->grow && rb->cap < NET_RBUF_CAP) {
+            int nc = rb->cap * 2;
+            if (nc > NET_RBUF_CAP) nc = NET_RBUF_CAP;
+            char* nd = (char*)malloc((size_t)nc);
+            if (nd) {
+                free(rb->data);
+                rb->data = nd;
+                rb->cap = nc;
+            }
+            rb->grow = 0;
+        }
+        ssize_t got;
+        do {
+            got = recv(fdi, rb->data, (size_t)rb->cap, MSG_DONTWAIT);
+        } while (got < 0 && errno == EINTR);
+        if (got > 0) {
+            rb->len = (int)got;
+            rb->off = 0;
+            rb->grow = (got == rb->cap);
+            pthread_mutex_unlock(&rb->mu);
+            continue;
+        }
+        if (got == 0) {
+            rb->eof = 1;
+            pthread_mutex_unlock(&rb->mu);
+            continue;
+        }
+        int e = errno;
+        pthread_mutex_unlock(&rb->mu);
+        if (e != EAGAIN && e != EWOULDBLOCK) net_raise("recv", e);
+        if (net_fd_nonblocking_io(fdi)) net_raise("recv", e);
+        net_block_until(fd, POLLIN);
+    }
+}
+
 int64_t pa_net_socket_dgram(void) {
     int fd;
     if (net_fastio())
@@ -461,6 +643,7 @@ int64_t pa_net_socket_dgram(void) {
     if (fd < 0) net_raise("socket", errno);
     if (!NET_SOCK_CLOEXEC || !net_fastio()) net_cloexec(fd);
     net_nb_set(fd, 0);
+    if (net_recvbuf_on()) net_kind_set(fd, NET_KIND_DGRAM);
     return (int64_t)fd;
 }
 
@@ -616,6 +799,8 @@ PyAdamasList* pa_net_recvfrom(int64_t fd, int64_t n) {
 }
 
 void pa_net_close(int64_t fd) {
+    net_kind_set((int)fd, NET_KIND_UNKNOWN);
+    net_rbuf_del((int)fd);
     net_nb_del((int)fd);
     if (close((int)fd) != 0 && errno != EBADF) net_raise("close", errno);
 }
@@ -628,6 +813,10 @@ void pa_net_shutdown(int64_t fd, int64_t how) {
         case 2: h = SHUT_RDWR; break;
         default: pa_raise_c("ValueError", "shutdown: how must be 0/1/2");
     }
+    /* 注意：SHUT_RD 不清运行期读缓冲。Linux 的 shutdown(SHUT_RD) 只禁止后续
+       接收，**不丢弃已排队数据**（实测：shutdown 后 recv 仍先返回队列里的
+       字节，排空后才返回 0）；缓冲里的字节是同一批已排队数据，保留它们才能
+       保持与无缓冲路径逐字节一致。 */
     if (shutdown((int)fd, h) != 0) net_raise("shutdown", errno);
 }
 
@@ -652,6 +841,8 @@ int64_t pa_net_getsockname_port(int64_t fd) {
 }
 
 static int64_t net_wait_events(int64_t fd, int64_t timeout_ms, short events) {
+    /* 缓冲里已有数据（或已 EOF）：POLLIN 立即就绪，不必惊动内核。 */
+    if ((events & POLLIN) && net_rbuf_readable(fd)) return 1;
     if (!pa_vt_active()) return net_poll_wait(fd, timeout_ms, events);
     if (timeout_ms < 0) {
         // 无限等待：交给调度器 poll 集，fd 就绪即唤醒。
