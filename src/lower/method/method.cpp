@@ -440,6 +440,12 @@ VReg Lowerer::lower_method_call(Attribute& at, Call& c) {
         if (opt) recv = guard_not_none(recv, pa_format("method '{}'", at.attr));
         auto* m = recv_ty->cls->method(at.attr);
         if (!m) {
+            // P5（dynattr）：CPython 的 `obj.m(...)` 就是「取属性 → 调用属性值」。
+            // 类声明了 __getattr__ / __getattribute__ 时缺方法不是错误：实例 dict
+            // 或 dunder 的返回值可能是可调用对象，走动态派发。
+            if (recv_ty->cls->getattr_slot >= 0 ||
+                recv_ty->cls->getattribute_slot >= 0)
+                return lower_dynattr_method_call(at, c, recv, recv_ty->cls);
             err(c.line, c.col,
                 pa_format("'{}' object has no method '{}'", recv_ty->cls->name, at.attr));
             return const_none();
@@ -687,6 +693,75 @@ VReg Lowerer::lower_method_call(Attribute& at, Call& c) {
                     type_name(recv_ty), at.attr));
     for (auto& a : c.args) expr(*a);
     return const_none();
+}
+
+// P5（dynattr）：方法调用点派发。`obj.m(...)` 静态缺方法、但类声明了
+// __getattr__ / __getattribute__ 时，CPython 的语义是「取属性 obj.m → 调用取到的
+// 值」：先走实例 dict / dunder（与属性读同一条 lower_dynattr_get_attr 入口），
+// 再按统一调用约定间接调用。返回值类型：dunder 的返回注解是函数类型时按该签名
+// 绑定实参/取返回；否则按 Any（unknown 域）。
+VReg Lowerer::lower_dynattr_method_call(Attribute& at, Call& c, VReg recv,
+                                        const ClassInfo* cls) {
+    ++side_effect_seq_;
+    TypePtr cty = nullptr;
+    VReg callee = lower_dynattr_get_attr(recv, cls, at.attr, &cty);
+    if (callee == kNoReg) {
+        err(c.line, c.col, pa_format("'{}' object has no method '{}'", cls->name, at.attr));
+        for (auto& a : c.args) expr(*a);
+        for (auto& kw : c.keywords) expr(*kw.value);
+        return const_none();
+    }
+    std::vector<VReg> args;
+    bool boxed = false;
+    TypePtr rt = t_unknown();
+    if (cty && cty->kind == TyKind::Func && cty->fn) {
+        const FuncInfoPtr& fn = cty->fn;
+        if (fn->varargs || fn->kwargs || !fn->kwonly.empty()) {
+            err(c.line, c.col,
+                pa_format("dynamic method call '{}' through the attribute hook has a "
+                          "signature that cannot be called yet", at.attr));
+            return const_none();
+        }
+        args = bind_args(c, fn, nullptr);
+        rt = fn->ret ? fn->ret : t_unknown();
+    } else if (!cty || cty->kind == TyKind::Unknown) {
+        if (!c.keywords.empty()) {
+            err(c.line, c.col,
+                pa_format("dynamic method call '{}' through the attribute hook does not "
+                          "support keyword arguments yet", at.attr));
+            for (auto& kw : c.keywords) expr(*kw.value);
+            return const_none();
+        }
+        // 求值顺序：接收者的属性先取（上面已取），再从左到右求实参。
+        for (auto& a : c.args) {
+            TypePtr aty = tc_.type_of(a.get());
+            VReg av = expr(*a);
+            // 被调者签名未知：float 实参按 unknown 域装箱，由 shim 解盒。
+            if (ir_is_float(aty)) {
+                av = coerce(av, aty, t_unknown());
+                boxed = true;
+            }
+            args.push_back(av);
+        }
+    } else {
+        // 取到的值静态类型不是函数：CPython 运行期 TypeError；这里是编译期报错，
+        // 绝不把整数/字符串当闭包指针调用（静默崩溃）。
+        err(c.line, c.col,
+            pa_format("'{}' object has no method '{}': the dynamic attribute hook "
+                      "returns a non-callable '{}' value",
+                      cls->name, at.attr, type_name(cty)));
+        for (auto& a : c.args) expr(*a);
+        for (auto& kw : c.keywords) expr(*kw.value);
+        return const_none();
+    }
+    Inst in;
+    in.op = IrOp::Call;
+    in.a = callee;
+    in.args = std::move(args);
+    in.ty = rt;
+    in.dyn_boxed_args = boxed;
+    in.line = c.line;
+    return def_heap(rt, std::move(in));
 }
 
 VReg Lowerer::lower_dynamic_method_call(Attribute& at, Call& c) {

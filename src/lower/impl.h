@@ -497,6 +497,19 @@ void emit_rethrow_from_slots(int ts, int msgs);
     VReg lower_method_call(Attribute& at, Call& c);
     // 0.875：unknown/联合接收者的动态方法调用（运行期名字解析 + 单态 cache）。
     VReg lower_dynamic_method_call(Attribute& at, Call& c);
+    // ── P5（dynattr）收尾：动态属性协议（expr_assign.cpp / method.cpp）──
+    // 构造一次 obj.<dunder>(name) 的 VCall（__getattr__ / __getattribute__）。
+    VReg dynattr_attr_call(VReg obj, const ClassInfo* cls, const char* dunder, int slot,
+                           bool ret_float, const std::string& name,
+                           TypePtr* ret_out = nullptr);
+    // 静态成员查不到时取实例属性的统一入口：__getattribute__ 覆盖所有读；
+    // 否则实例 dict（类有 dict 槽时）优先，未命中再调 __getattr__。
+    // 没有可派发的 dunder 时返回 kNoReg（调用方走旧路径）。
+    VReg lower_dynattr_get_attr(VReg obj, const ClassInfo* cls, const std::string& name,
+                                TypePtr* ret_out = nullptr);
+    // 方法调用点派发：obj.m(...) 静态缺方法但类有 __getattr__/__getattribute__ 时，
+    // 「取属性 → 按统一约定间接调用」。
+    VReg lower_dynattr_method_call(Attribute& at, Call& c, VReg recv, const ClassInfo* cls);
     // 方法值：把 obj.m / C.m 合成成普通函数值的闭包。
     VReg lower_method_value(Attribute& at);
     // B1-min（0.535）：绑定方法的接收者类型判据。
