@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "backend/impl.h"   // 只为 AsmGen::op_imm / op_reg / mreg_operand 这些静态工厂
+#include "backend/vect_hoist.h"   // 守卫 setup 的编译期提升（PYADAMAS_VECT_HOIST）
 
 namespace pyadamas {
 namespace {
@@ -266,6 +267,19 @@ bool VectPlanner::vect_affine_disjoint(const AffBase& w, int64_t wmin, int64_t w
     };
     // hi(g, off) = inv + coef*(n-1) + off → kRcx
     auto hi_of = [&](const AffBase& b, int64_t off) -> bool {
+        // PYADAMAS_VECT_HOIST：inv 不存在时 hi = coef*(n-1)+off 整段是常量；
+        // n 是立即数就折成一条 mov（溢出则原码必跳标量尾 → 无条件 jmp）。
+        if (b.coef != 0 && b.inv == kNoReg) {
+            const VectNConstFold nf = vect_guard_n_const(n_op, b.coef, off);
+            if (nf.kind == VectNConstFold::Kind::kAlwaysBail) {
+                emit_.emit_jmp(MOp::kJmp, tail);
+                return true;
+            }
+            if (nf.kind == VectNConstFold::Kind::kConst) {
+                emit_.emit_imm(MOp::kMovq, nf.value, kRcx);
+                return true;
+            }
+        }
         if (b.inv != kNoReg) {
             if (!AsmGen::simd_scratch_safe(b.inv_src)) return false;
             emit_.emit2(MOp::kMovq, b.inv_src, kRcx);
@@ -365,18 +379,30 @@ bool VectPlanner::vect_affine_guard(const MOperand& list_obj, const AffBase& b,
     }
     // 上界守卫：value = coef*(n-1) + inv + off_max，要求 value < len。
     // 逐步 jo：任一溢出都说明下标算不准 → 直接标量（不猜）。
-    emit_.emit2(MOp::kMovq, n_op, kRcx);
-    if (coef != 1) {
-        emit_.emit_imm(MOp::kImulq, coef, kRcx);                 // rcx = coef*n
-        emit_.emit_jmp("jo", tail);                              // jo 不在 MOp 表：文本兜底
+    // PYADAMAS_VECT_HOIST：inv 不存在时整段是编译期常量；n 是立即数就折成一条
+    // mov（任一步编译期溢出 ⇒ 原码运行期必跳标量尾 → 无条件 jmp tail）。
+    const VectNConstFold nf = b.inv == kNoReg ? vect_guard_n_const(n_op, coef, off)
+                                              : VectNConstFold{};
+    if (nf.kind == VectNConstFold::Kind::kAlwaysBail) {
+        emit_.emit_jmp(MOp::kJmp, tail);
+        return true;
     }
-    if (b.inv != kNoReg) {
-        emit_.emit2(MOp::kAddq, iv, kRcx);                       // + inv
-        emit_.emit_jmp("jo", tail);
-    }
-    if (off != coef) {
-        emit_.emit_imm(MOp::kAddq, off - coef, kRcx);            // - coef + off
-        emit_.emit_jmp("jo", tail);
+    if (nf.kind == VectNConstFold::Kind::kConst) {
+        emit_.emit_imm(MOp::kMovq, nf.value, kRcx);              // rcx = coef*(n-1)+off
+    } else {
+        emit_.emit2(MOp::kMovq, n_op, kRcx);
+        if (coef != 1) {
+            emit_.emit_imm(MOp::kImulq, coef, kRcx);             // rcx = coef*n
+            emit_.emit_jmp("jo", tail);                          // jo 不在 MOp 表：文本兜底
+        }
+        if (b.inv != kNoReg) {
+            emit_.emit2(MOp::kAddq, iv, kRcx);                   // + inv
+            emit_.emit_jmp("jo", tail);
+        }
+        if (off != coef) {
+            emit_.emit_imm(MOp::kAddq, off - coef, kRcx);        // - coef + off
+            emit_.emit_jmp("jo", tail);
+        }
     }
     emit_.emit2(MOp::kMovq, list_obj, kRax);
     emit_.emit2(MOp::kMovq, AsmGen::op_mem(kRax, 0), kRdx);              // len
