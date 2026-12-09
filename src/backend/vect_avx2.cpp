@@ -83,6 +83,33 @@ bool vect_avx2_cmpfuse_on() {
     return on;
 }
 
+// R13：4-lane 整数归约循环的两项通用优化（PYADAMAS_AVX2_RED_UNROLL，默认开）：
+//   a) 装载折叠：Eq 谓词归约的比较操作数来自「紧邻的单使用点 coef==1 4-lane
+//      装载」时，把 vmovupd 折进 vpcmpeqq 的 rm 内存操作数（每 4 元素省 1 条）；
+//   b) 多累加器展开：空闲 xmm 池够时把 4-lane 体展开 U=4（否则 2）组，每组一个
+//      独立累加器，循环尾的「j+=4 / lea j+3 / cmp / jl」由 U 组分摊。
+// 判据只有 IR 结构 + 寄存器可用性（见 vect_avx2_emit 的计划段），无基准名/
+// 形状特判；=0 时两项都不做，产物与 R12 逐字节相同。
+bool vect_avx2_red_unroll_on() {
+    static const bool on = [] {
+        const char* e = std::getenv("PYADAMAS_AVX2_RED_UNROLL");
+        return !(e != nullptr && std::strcmp(e, "0") == 0);
+    }();
+    return on;
+}
+
+// R13：4-lane 跨步散射循环的 4 组展开（PYADAMAS_AVX2_SCATTER_UNROLL，默认开）。
+// 每轮 16 个元素（4 组 × 4 lane），组间只多一个「下一组 lane3 下标」临时寄存器
+// 与一个预计算上界；需要 5 个空闲 GPR scratch（3 负基址 + JT + lim），不够时
+// 原 4-lane 循环原样发射（字节不变）。=0 时产物与 R12 逐字节相同。
+bool vect_avx2_scatter_unroll_on() {
+    static const bool on = [] {
+        const char* e = std::getenv("PYADAMAS_AVX2_SCATTER_UNROLL");
+        return !(e != nullptr && std::strcmp(e, "0") == 0);
+    }();
+    return on;
+}
+
 namespace {
 
 // 4-lane 体的一条步骤。分析期把寄存器/偏移全部定死，发射期只做文本展开，
@@ -102,9 +129,18 @@ struct Avx2Step {
     MReg k = kMRegNone;       // coef>1 的运行期跨步计数器
     int64_t coef = 1;
     int64_t off = 0;
-    VReg vdst = kNoReg;       // Cmp 的结果 vreg（谓词归约融合用：数使用点）
+    // 结果 vreg：Cmp 用（谓词归约融合数使用点）、Load 用（装载折叠数使用点）。
+    VReg vdst = kNoReg;
     bool skip = false;        // 已融合进 Red 的 Cmp（不单独发射）
     bool fused_cmp = false;   // Red：表达式是紧邻的 Eq 比较结果 → vpcmpeqq+vpsubq
+    // R13：装载折叠（见 vect_avx2_emit 的计划段）。Eq 谓词归约的某个比较操作数
+    // 直接来自一条「紧邻、单使用点、coef==1」的 4-lane 装载时，装载折进
+    // vpcmpeqq 的 rm 内存操作数；这里记下该装载的基址/元素偏移与被替换的一侧
+    // （Eq 对称，另一侧留作寄存器源）。
+    bool has_mem = false;
+    bool mem_repl_a = false;
+    MReg mbase = kMRegNone;
+    int64_t moff = 0;
 };
 
 // 编译期开关：PYADAMAS_AVX2=0 时不发 4-lane（只发 SSE2），默认开。
@@ -174,6 +210,7 @@ bool AsmGen::vect_avx2_emit(const VAvx2Ctx& c, std::string* vexit) {
                 s.coef = a.coef;
                 s.off = a.off;
                 s.dst = (*c.xmm_of)(in.dst);
+                s.vdst = in.dst;
                 if (!gpr_scratch_ok(s.base) || !in_xmm_pool(s.dst)) return false;
                 if (a.coef != 1) {
                     // 跨步装载要两次标量装载打包，靠 1 个 scratch + 跨步计数器。
@@ -309,6 +346,51 @@ bool AsmGen::vect_avx2_emit(const VAvx2Ctx& c, std::string* vexit) {
             rr.b = cs.b;
         }
     }
+    // R13：Eq 谓词归约的装载折叠（PYADAMAS_AVX2_RED_UNROLL，默认开）。
+    //
+    // 已融合的 Red（vpcmpeqq + vpsubq）里，若比较的某一侧是**紧邻在 Cmp 之前**
+    // 的 Load 步骤（coef==1 的连续 4-lane 装载）且该装载结果在体块里只有这一个
+    // 使用点，就把装载折进 vpcmpeqq 的 rm 内存操作数（AVX2 的 VEX 内存源不要求
+    // 对齐）：每 4 元素省 1 条 vmovupd。只做「紧邻」是因为其它顺序下折叠会把
+    // 装载移到中间步骤之后（体块可能有写）→ 可能改变读值；Ne / 未融合序列保持
+    // 原样。判据只有 IR 使用关系 + 步骤相邻，无基准名/形状特判。
+    if (vect_avx2_red_unroll_on() && in_xmm_pool(c.seq1)) {
+        for (size_t i = 2; i < steps.size(); ++i) {
+            Avx2Step& rr = steps[i];
+            if (rr.kind != Avx2Step::Red || !rr.fused_cmp || rr.has_mem) continue;
+            const Avx2Step& cs = steps[i - 1];
+            Avx2Step& ld = steps[i - 2];
+            if (cs.kind != Avx2Step::Cmp || !cs.skip) continue;
+            if (ld.kind != Avx2Step::Load || ld.skip || ld.coef != 1) continue;
+            if (cs.a == cs.b) continue;              // 两侧同源：没有寄存器侧可留
+            if (ld.vdst == kNoReg || (ld.dst != cs.a && ld.dst != cs.b)) continue;
+            int uses = 0;
+            for (const Inst& in : *c.body) {
+                if (in.a == ld.vdst) ++uses;
+                if (in.b == ld.vdst) ++uses;
+                if (in.c == ld.vdst) ++uses;
+                for (VReg ar : in.args) if (ar == ld.vdst) ++uses;
+            }
+            if (uses != 1) continue;                 // 还有别的使用点：不折
+            // 关键：装载的寄存器在本段步骤里只能被这一个比较读（Cmp 与融合后的
+            // Red 是同一个比较）。多个 vreg 可能因装载 CSE 共用同一寄存器
+            //（如 `if xs[i]==1: k+=1` 与 `s+=xs[i]` 共用一次装载），此时该寄存
+            // 器的活跃区间延到后面步骤，折叠会丢读 → 必须整段扫描读点。
+            bool reg_busy = false;
+            for (size_t si = 0; si < steps.size() && !reg_busy; ++si) {
+                if (si == i - 2 || si == i - 1 || si == i) continue;
+                const Avx2Step& o = steps[si];
+                reg_busy = (o.a == ld.dst || o.b == ld.dst || o.src == ld.dst ||
+                            o.expr == ld.dst);
+            }
+            if (reg_busy) continue;
+            ld.skip = true;
+            rr.has_mem = true;
+            rr.mem_repl_a = (ld.dst == cs.a);
+            rr.mbase = ld.base;
+            rr.moff = ld.off;
+        }
+    }
     if (need_div && !in_xmm_pool(c.seq1)) return false;
     // 归纳变量 4-lane 物化：借用任一序列/gather/水平求和 scratch 拼高 128 位
     //（物化在循环体最前面原子完成，之后 scratch 才被各自的步骤复用）。
@@ -339,9 +421,73 @@ bool AsmGen::vect_avx2_emit(const VAvx2Ctx& c, std::string* vexit) {
         ksteps.emplace_back(it->second, co * 32);
     }
 
+    // R13：4-lane 整数归约的多累加器展开（PYADAMAS_AVX2_RED_UNROLL，默认开）。
+    //
+    // 每轮 4 元素里固定的 4 条循环尾（j+=4 / lea j+3 / cmp / jl）在 U 组展开后
+    // 由 U 组元素分摊；每组体只多一条「并回累加器」的代价（出口一次）。
+    // 判据（IR 结构 + 寄存器可用性，无基准名/形状特判）：
+    //   1) 至少一个 int 归约（纯 map 循环不在本轮范围，收益模型不同）；
+    //   2) 归纳变量不参与算术（need_j==false）：展开后每组要物化 [j+4g..]；
+    //   3) 所有 Load / MapStore 的 coef==1（跨步装载的 k 计数器按组不同，不做）；
+    //   4) 空闲 xmm 池够 (U-1)×归约数 个额外累加器：U=4 优先、否则 2、否则不展开。
+    //      「空闲」= planner 的 xmm free list 里、且不在本段任何步骤/scratch/
+    //      广播/累加器里出现（后者防临时寄存器的死值被复用）。
+    // 额外累加器初始全 0；出口先 vpaddq 并回 IACC 再走原折回序列。逐 lane 加法
+    // 模 2^64（Z/2^64 交换群）→ 与标量/原 4-lane 逐位一致，任意 int64 值域安全。
+    int unroll_groups = 1;
+    std::vector<std::vector<MReg>> group_acc;   // [组][归约下标]（组 0 = IACC）
+    std::vector<MReg> extra_accs;
+    if (vect_avx2_red_unroll_on() && !iaccs.empty() && !need_j && c.xmm_pool != nullptr) {
+        bool coef1_ok = true;
+        for (const Avx2Step& s : steps)
+            if (!s.skip && (s.kind == Avx2Step::Load || s.kind == Avx2Step::Store) &&
+                s.coef != 1)
+                coef1_ok = false;
+        if (coef1_ok) {
+            std::vector<int> used;
+            auto mark = [&](MReg r) {
+                if (in_xmm_pool(r)) used.push_back(static_cast<int>(r));
+            };
+            for (const Avx2Step& s : steps) {
+                mark(s.dst); mark(s.a); mark(s.b); mark(s.src); mark(s.expr);
+            }
+            for (MReg r : bcast) mark(r);
+            for (MReg r : iaccs) mark(r);
+            mark(c.hscr); mark(c.gscr); mark(c.seq1); mark(c.seq2); mark(c.jvec);
+            std::vector<MReg> free_regs;
+            for (MReg r : *c.xmm_pool) {
+                if (!in_xmm_pool(r)) continue;
+                if (std::find(used.begin(), used.end(), static_cast<int>(r)) != used.end())
+                    continue;
+                free_regs.push_back(r);
+            }
+            const size_t nred = iaccs.size();
+            if (free_regs.size() >= 3 * nred) unroll_groups = 4;
+            else if (free_regs.size() >= nred) unroll_groups = 2;
+            if (unroll_groups > 1) {
+                group_acc.assign(static_cast<size_t>(unroll_groups),
+                                 std::vector<MReg>(nred, kMRegNone));
+                for (size_t i = 0; i < nred; ++i) group_acc[0][i] = iaccs[i];
+                for (int g = 1; g < unroll_groups; ++g)
+                    for (size_t i = 0; i < nred; ++i) {
+                        const MReg r = free_regs[extra_accs.size()];
+                        extra_accs.push_back(r);
+                        group_acc[static_cast<size_t>(g)][i] = r;
+                    }
+            }
+        }
+    }
+
     // ── 2) 发射：运行时派发 + 4-lane 循环 ────────────────────────────────
     const std::string vexit_lbl = fresh_label("vectexit");
     const std::string v4 = fresh_label("vect4");
+    // R13：多累加器展开的两个新标签（unroll==1 时不创建，保证 =0 逐字节回退）。
+    std::string v4u;
+    std::string vfold;
+    if (unroll_groups > 1) {
+        v4u = fresh_label("vect4u");
+        vfold = fresh_label("vectfold");
+    }
     *vexit = vexit_lbl;
     if (std::getenv("PYADAMAS_VECT_DBG"))
         std::fprintf(stderr, "[vect] avx2 4-lane (steps=%zu reds=%zu inv=%zu)\n",
@@ -362,7 +508,10 @@ bool AsmGen::vect_avx2_emit(const VAvx2Ctx& c, std::string* vexit) {
         for (MReg r : iaccs)
             line("vinserti128 $1, " + xr(c.hscr) + ", " + yr(r) + ", " + yr(r));
     }
-    label(v4);
+    // R13：体块发射一次 —— lane_off 是 4-lane 组偏移（只作用于连续访存的下标），
+    // group 是累加器组（只作用于 Red 步骤落到的累加器；组 0 = IACC）。
+    // unroll_groups==1 时两者恒为 0，发射文本与 R12 逐字节相同。
+    auto emit_group = [&](int lane_off, int group) {
     bool j_built = false;
     for (const Avx2Step& s : steps) {
         if (s.skip) continue;                  // 已融合进相邻 Red 的 Cmp
@@ -387,7 +536,8 @@ bool AsmGen::vect_avx2_emit(const VAvx2Ctx& c, std::string* vexit) {
             case Avx2Step::Load:
                 if (s.coef == 1) {
                     // 4 个相邻 i64 = 32 字节，一条 32 字节装载。
-                    line("vmovupd " + mem_op(s.off * 8, s.base, c.jreg, 8) + ", " + yr(s.dst));
+                    line("vmovupd " + mem_op((s.off + lane_off) * 8, s.base, c.jreg, 8) +
+                         ", " + yr(s.dst));
                 } else {
                     // 跨步装载：逐 lane 64 位装载 + vpinsrq 打包（无 gather 指令；
                     // 下标已由守卫证完 coef*(n-1)+inv+off < len，4 个都越不了界）。
@@ -467,21 +617,71 @@ bool AsmGen::vect_avx2_emit(const VAvx2Ctx& c, std::string* vexit) {
                 line("vpsrlq $63, " + yr(s.dst) + ", " + yr(s.dst));
                 break;
             case Avx2Step::Store:
-                line("vmovupd " + yr(s.src) + ", " + mem_op(s.off * 8, s.base, c.jreg, 8));
+                line("vmovupd " + yr(s.src) + ", " +
+                     mem_op((s.off + lane_off) * 8, s.base, c.jreg, 8));
                 break;
             case Avx2Step::Red:
-                if (s.fused_cmp) {
-                    // Eq 谓词归约融合：掩码（全 1 = 相等）直接 vpsubq 从累加器
-                    // 减掉 → 每个相等元素 +1；模 2^64 与先转 0/1 再 paddq 同值。
-                    line("vpcmpeqq " + yr(s.b) + ", " + yr(s.a) + ", " + yr(c.seq1));
-                    line("vpsubq " + yr(c.seq1) + ", " + yr(s.src) + ", " + yr(s.src));
-                    break;
+                {
+                    // 组 0 用 planner 分配的 IACC；展开组用额外累加器（初始全 0）。
+                    MReg acc = s.src;
+                    if (group > 0) {
+                        for (size_t ai = 0; ai < iaccs.size(); ++ai)
+                            if (iaccs[ai] == s.src)
+                                acc = group_acc[static_cast<size_t>(group)][ai];
+                    }
+                    if (s.fused_cmp) {
+                        // Eq 谓词归约融合：掩码（全 1 = 相等）直接 vpsubq 从累加器
+                        // 减掉 → 每个相等元素 +1；模 2^64 与先转 0/1 再 paddq 同值。
+                        // R13 装载折叠：比较的内存侧直接作 vpcmpeqq 的 rm 操作数。
+                        if (s.has_mem) {
+                            const MReg other = s.mem_repl_a ? s.b : s.a;
+                            line("vpcmpeqq " +
+                                 mem_op((s.moff + lane_off) * 8, s.mbase, c.jreg, 8) +
+                                 ", " + yr(other) + ", " + yr(c.seq1));
+                        } else {
+                            line("vpcmpeqq " + yr(s.b) + ", " + yr(s.a) + ", " +
+                                 yr(c.seq1));
+                        }
+                        line("vpsubq " + yr(c.seq1) + ", " + yr(acc) + ", " +
+                             yr(acc));
+                        break;
+                    }
+                    // paddq 模 2^64 精确（加法结合律/交换律成立）→ 与标量逐位一致。
+                    line("vpaddq " + yr(s.expr) + ", " + yr(acc) + ", " + yr(acc));
                 }
-                // paddq 模 2^64 精确（加法结合律/交换律成立）→ 与标量逐位一致。
-                line("vpaddq " + yr(s.expr) + ", " + yr(s.src) + ", " + yr(s.src));
                 break;
         }
     }
+    };
+
+    // ── R13：多累加器展开的 U 组体（unroll_groups==1 时整段不发射）────────
+    if (unroll_groups > 1) {
+        // 入口守卫：j+4U-1 < n（不足一组展开 → 直接进 4-lane 循环；上面的派发
+        // 守卫已证 j+3<n，4-lane 循环入口安全）。
+        emit2(MOp::kLeaq, op_mem(c.jreg, 4 * unroll_groups - 1), kRax);
+        emit2(MOp::kCmpq, c.n_op, kRax);
+        emit_jmp(MOp::kJge, v4);
+        // 额外累加器初始**全** 0（低 128 也必须是 0；IACC 的低 128 是槽前值）。
+        for (MReg r : extra_accs) line("vpxor " + xr(r) + ", " + xr(r) + ", " + xr(r));
+        label(v4u);
+        for (int g = 0; g < unroll_groups; ++g) emit_group(4 * g, g);
+        emit_imm(MOp::kAddq, 4 * unroll_groups, c.jreg);   // j += 4U
+        if (c.j_stack) emit2(MOp::kMovq, c.jreg, c.jloc);
+        emit2(MOp::kLeaq, op_mem(c.jreg, 4 * unroll_groups - 1), kRax);
+        emit2(MOp::kCmpq, c.n_op, kRax);
+        emit_jmp(MOp::kJl, v4u);
+        // 并回：各组累加器 vpaddq 进 IACC（逐 lane 模 2^64 精确，与累加顺序无关），
+        // 然后看 4-lane 循环是否还够一轮；不够直接去出口折回。
+        for (size_t ai = 0; ai < iaccs.size(); ++ai)
+            for (int g = 1; g < unroll_groups; ++g)
+                line("vpaddq " + yr(group_acc[static_cast<size_t>(g)][ai]) + ", " +
+                     yr(iaccs[ai]) + ", " + yr(iaccs[ai]));
+        emit2(MOp::kLeaq, op_mem(c.jreg, 3), kRax);
+        emit2(MOp::kCmpq, c.n_op, kRax);
+        emit_jmp(MOp::kJge, vfold);
+    }
+    label(v4);
+    emit_group(0, 0);
     // 跨步计数器每轮 += coef*32（4 个 lane，每 lane 跨 coef 个元素）。
     for (const auto& [reg, amt] : ksteps) emit_imm(MOp::kAddq, amt, reg);
     emit_imm(MOp::kAddq, 4, c.jreg);                    // j += 4
@@ -489,6 +689,7 @@ bool AsmGen::vect_avx2_emit(const VAvx2Ctx& c, std::string* vexit) {
     emit2(MOp::kLeaq, op_mem(c.jreg, 3), kRax);         // j+3 < n ?
     emit2(MOp::kCmpq, c.n_op, kRax);
     emit_jmp(MOp::kJl, v4);
+    if (unroll_groups > 1) label(vfold);
     // 折回 2 lane：低 128 = [l0+l2, l1+l3]，高 128 由 vextracti128 取出后并入。
     // 出口的 SSE2 水平求和算 lo+hi = 前值 + l0+l1+l2+l3（模 2^64 精确）。
     for (MReg r : iaccs) {
@@ -563,10 +764,11 @@ bool AsmGen::vect_avx2_scatter_emit(const VAvx2Ctx& c, std::string* vexit) {
     const MReg base = (*c.bases)[static_cast<size_t>(sa->bidx)].reg;
     if (!gpr_scratch_ok(base)) return false;
     // 三个负基址寄存器：不能撞上 base / jreg / j1 / s2 / kreg / 彼此。
-    MReg extra[3] = {kMRegNone, kMRegNone, kMRegNone};
+    // R13 起的 4 组展开再借 2 个：JT（下一组 lane3 下标）与 lim（展开上界）。
+    MReg extra[5] = {kMRegNone, kMRegNone, kMRegNone, kMRegNone, kMRegNone};
     int ne = 0;
     auto try_take = [&](MReg r) {
-        if (ne >= 3 || r == kMRegNone || r == kRax) return;
+        if (ne >= 5 || r == kMRegNone || r == kRax) return;
         if (r == c.jreg || r == c.j1 || r == c.s2 || r == base) return;
         for (const auto& kv : *c.kreg)
             if (kv.second == r) return;
@@ -593,11 +795,22 @@ bool AsmGen::vect_avx2_scatter_emit(const VAvx2Ctx& c, std::string* vexit) {
     for (MReg r : {kR8, kR9, kR10, kR11})
         if (gpr_free(r)) try_take(r);
     if (ne < 3) return false;
+    // R13：4 组展开（PYADAMAS_AVX2_SCATTER_UNROLL，默认开）要 5 个 scratch：
+    // 3 个负基址 + JT（组间 lane3 下标临时）+ lim（预计算上界 n-12p）。
+    const bool unroll4 = vect_avx2_scatter_unroll_on() && ne >= 5;
+    const MReg jt = unroll4 ? extra[3] : kMRegNone;
+    const MReg lim = unroll4 ? extra[4] : kMRegNone;
 
     // ── 2) 发射 ──────────────────────────────────────────────────────────
     auto gr = [](MReg r) { return std::string(mreg_name(r)); };
     const std::string vexit_lbl = fresh_label("vectexit");
     const std::string v4 = fresh_label("vect4s");
+    std::string v16;
+    std::string vdone;
+    if (unroll4) {
+        v16 = fresh_label("vect16s");
+        vdone = fresh_label("vectdone");
+    }
     *vexit = vexit_lbl;
     if (std::getenv("PYADAMAS_VECT_DBG"))
         std::fprintf(stderr, "[vect] avx2 4-lane scatter (stride store imm=%lld)\n",
@@ -610,21 +823,67 @@ bool AsmGen::vect_avx2_scatter_emit(const VAvx2Ctx& c, std::string* vexit) {
     emit_jmp(MOp::kJs, *c.vec);
     emit2(MOp::kCmpq, c.n_op, kRax);
     emit_jmp(MOp::kJge, *c.vec);
-    // 三个负基址 + 全下标 J3 = q+3p：8p = 4*(2p)。
-    line("leaq 0(," + gr(c.s2) + ",4), " + gr(c.j1));      // j1 = 8p
-    line("negq " + gr(c.j1));                              // j1 = -8p
-    line("leaq (" + gr(base) + "," + gr(c.j1) + "), " + gr(extra[0]));
-    line("leaq (" + gr(extra[0]) + "," + gr(c.j1) + "), " + gr(extra[1]));
-    line("leaq (" + gr(extra[1]) + "," + gr(c.j1) + "), " + gr(extra[2]));
-    emit2(MOp::kMovq, kRax, c.j1);                         // J3 = q+3p
-    label(v4);
-    emit2(MOp::kMovq, op_imm(imm_val), op_mem(base, c.j1, 8, sa->off * 8));
-    emit2(MOp::kMovq, op_imm(imm_val), op_mem(extra[0], c.j1, 8, sa->off * 8));
-    emit2(MOp::kMovq, op_imm(imm_val), op_mem(extra[1], c.j1, 8, sa->off * 8));
-    emit2(MOp::kMovq, op_imm(imm_val), op_mem(extra[2], c.j1, 8, sa->off * 8));
-    line("leaq (" + gr(c.j1) + "," + gr(c.s2) + ",2), " + gr(c.j1));   // J3 += 4p
-    emit2(MOp::kCmpq, c.n_op, c.j1);
-    emit_jmp(MOp::kJl, v4);
+    // 一组 4 个 lane 的散射写（lane 下标 = J3，4 条列基址 = base-0..3p）。
+    auto emit4 = [&](MReg idx) {
+        emit2(MOp::kMovq, op_imm(imm_val), op_mem(base, idx, 8, sa->off * 8));
+        emit2(MOp::kMovq, op_imm(imm_val), op_mem(extra[0], idx, 8, sa->off * 8));
+        emit2(MOp::kMovq, op_imm(imm_val), op_mem(extra[1], idx, 8, sa->off * 8));
+        emit2(MOp::kMovq, op_imm(imm_val), op_mem(extra[2], idx, 8, sa->off * 8));
+    };
+    if (unroll4) {
+        // R13：4 组展开 —— 每轮 16 个元素。组 0 用 J3；组 1..3 用 JT = J3+4p /
+        // +8p / +12p（rax = 4p 推进量）；循环条件用预计算上界 lim = n-12p，
+        // 每 16 元素 = 16 store + 3 lea(JT) + 1 lea(推进) + cmp + jl = 22 条
+        // （4-lane 原版 28 条 / 16 元素），即 1.375 条/元素。
+        // 12p / lim 的算术与既有 8p / 3p / q+3p 同一内存上界假设（链表长度受
+        // 地址空间限制，不可能接近 2^63/12），不额外做溢出分支。
+        emit2(MOp::kMovq, kRax, c.j1);                     // J3 = q+3p
+        line("leaq 0(," + gr(c.s2) + ",4), " + gr(jt));    // JT = 8p（临时）
+        line("negq " + gr(jt));                            // JT = -8p
+        line("leaq (" + gr(base) + "," + gr(jt) + "), " + gr(extra[0]));
+        line("leaq (" + gr(extra[0]) + "," + gr(jt) + "), " + gr(extra[1]));
+        line("leaq (" + gr(extra[1]) + "," + gr(jt) + "), " + gr(extra[2]));
+        line("leaq 0(," + gr(c.s2) + ",2), " + gr(kRax)); // rax = 4p（推进量）
+        line("leaq (" + gr(kRax) + "," + gr(kRax) + ",2), " + gr(jt));  // JT = 12p
+        emit2(MOp::kMovq, c.n_op, lim);
+        emit2(MOp::kSubq, jt, lim);                        // lim = n - 12p
+        emit2(MOp::kCmpq, mreg_operand(lim), c.j1);
+        emit_jmp(MOp::kJge, v4);                           // 不足 16 → 4-lane 循环
+        label(v16);
+        emit4(c.j1);
+        line("leaq (" + gr(c.j1) + "," + gr(kRax) + "), " + gr(jt));       // +4p
+        emit4(jt);
+        line("leaq (" + gr(c.j1) + "," + gr(kRax) + ",2), " + gr(jt));    // +8p
+        emit4(jt);
+        line("leaq (" + gr(jt) + "," + gr(kRax) + "), " + gr(jt));       // +12p
+        emit4(jt);
+        line("leaq (" + gr(c.j1) + "," + gr(kRax) + ",4), " + gr(c.j1));  // J3 += 16p
+        emit2(MOp::kCmpq, mreg_operand(lim), c.j1);
+        emit_jmp(MOp::kJl, v16);
+        // 展开循环退出后，J3 已是 q_next+3p，与原 4-lane 循环的入口判据同义；
+        // 还够一轮就落进 4-lane 循环吃 4~15 个元素余数，否则直接去出口。
+        emit2(MOp::kCmpq, c.n_op, c.j1);
+        emit_jmp(MOp::kJge, vdone);
+        label(v4);
+        emit4(c.j1);
+        line("leaq (" + gr(c.j1) + "," + gr(c.s2) + ",2), " + gr(c.j1));   // J3 += 4p
+        emit2(MOp::kCmpq, c.n_op, c.j1);
+        emit_jmp(MOp::kJl, v4);
+        label(vdone);
+    } else {
+        // 三个负基址 + 全下标 J3 = q+3p：8p = 4*(2p)。
+        line("leaq 0(," + gr(c.s2) + ",4), " + gr(c.j1));      // j1 = 8p
+        line("negq " + gr(c.j1));                              // j1 = -8p
+        line("leaq (" + gr(base) + "," + gr(c.j1) + "), " + gr(extra[0]));
+        line("leaq (" + gr(extra[0]) + "," + gr(c.j1) + "), " + gr(extra[1]));
+        line("leaq (" + gr(extra[1]) + "," + gr(c.j1) + "), " + gr(extra[2]));
+        emit2(MOp::kMovq, kRax, c.j1);                         // J3 = q+3p
+        label(v4);
+        emit4(c.j1);
+        line("leaq (" + gr(c.j1) + "," + gr(c.s2) + ",2), " + gr(c.j1));   // J3 += 4p
+        emit2(MOp::kCmpq, c.n_op, c.j1);
+        emit_jmp(MOp::kJl, v4);
+    }
     // 出口：q = J3 - 3p（3p = 2p + p），写回 j 的 home（寄存器或栈槽），
     // 余下 0..3 个元素由标量尾按原语义逐个处理。
     emit2(MOp::kMovq, slot_mop(c.stride_slot), kRax);
