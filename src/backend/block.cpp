@@ -737,6 +737,8 @@ void AsmGen::gen_block(const Block& b) {
             bool int_bin_temp = false;
             bool bin_value_use = false;
             bool call_rax_temp = false;
+            // PYADAMAS_FWD_TEMP（默认开）：取值类指令结果免落临时槽。
+            bool idx_load_cmp = false;   // IndexLoad 结果留在 %rax 供紧邻 Cmp
             // 拷贝合并：目标值和左操作数被分到同一个临时寄存器时，直接原地
             // 算就行，不必再借 %xmm1 中转（否则还要多一条 movsd）。
             bool dst_coalesced =
@@ -780,6 +782,27 @@ void AsmGen::gen_block(const Block& b) {
                 // 下一条自己也要当临时结果时不能共用 %xmm1。
                 dst_loc_ = "%xmm1";
                 fp_temp = true;
+            } else if (temp_fwd_on() && i + 1 < b.insts.size() &&
+                       can_fuse_index_load_cmp(in, b.insts[i + 1])) {
+                // PYADAMAS_FWD_TEMP(1)：a[i] 的元素值只被紧邻的 Cmp 读
+                // （if a[i] == k 形态）。两条路径都把值落在 %rax，别名给
+                // Cmp 后直接 cmpq，省掉「结果 -> vreg 槽 -> 槽读回」两条。
+                dst_loc_ = "%rax";
+                idx_load_cmp = true;
+            }
+
+            // PYADAMAS_FWD_TEMP(2)：单次使用的 load.global 只被紧邻的下一条
+            // 指令读 -> 整条 load 不发，vreg 别名到全局自己的内存操作数
+            // （xs.append(1) 这类每轮一次的「load 全局 -> 装实参」往返）。
+            // 值只在相邻两条指令之间活着，消费者读到的是全局本身。
+            if (fused_slot < 0 && fused_global < 0 && dst_loc_.empty() && temp_fwd_on() &&
+                i + 1 < b.insts.size() && can_fuse_load_global_direct(in, b.insts[i + 1])) {
+                set_loc(in.line);
+                comment_inst(in);
+                comment("load.global -> direct operand (fwd)");
+                alias_[in.dst] = global_mop(in.idx);
+                ++i;
+                continue;
             }
 
             // 常量干脆不生成指令，让使用者把它当立即数。`s += 1` 因此
@@ -819,6 +842,10 @@ void AsmGen::gen_block(const Block& b) {
             if (bin_cmp_branch) {
                 // Bin 结果留在 %rax：让紧随的 Cmp（与 Branch 融合）直接
                 // 从 %rax 取操作数，跳过临时槽的 store/load。
+                alias_[in.dst] = "%rax";
+            }
+            if (idx_load_cmp) {
+                // IndexLoad 结果留在 %rax：紧随的 Cmp 直接 cmpq %rax。
                 alias_[in.dst] = "%rax";
             }
             if (int_bin_temp) {

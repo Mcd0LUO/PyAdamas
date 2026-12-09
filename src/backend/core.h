@@ -395,6 +395,18 @@ private:
     // 或不发射，不碰 %rax）。只支持调用结果在 Bin 的左操作数或（交换律时
     // 的）右操作数。b.insts[i] 是那条 CallDirect。
     bool can_fuse_call_result_bin(const Block& b, size_t i) const;
+    // ── PYADAMAS_FWD_TEMP（默认开）：单次使用的取值指令结果免落临时槽 ──
+    //
+    // (1) IndexLoad/IndexLoadUnchecked 的元素结果只被紧邻的 Cmp 读：
+    //     结果留在 %rax，Cmp 直接 cmpq（省掉「结果 store → cmp 从槽读」）。
+    // (2) LoadGlobal 的结果只被紧邻的下一条指令读：整条 load 不发，vreg
+    //     别名到全局自己的内存操作数（省掉 store + 回读两条）。
+    // 两条都要求单次使用 + 不跨块 + 相邻，值的存活窗口内没有别的指令。
+    bool can_fuse_index_load_cmp(const Inst& in, const Inst& nx) const;
+    bool can_fuse_load_global_direct(const Inst& in, const Inst& nx) const;
+    // 开关读取（默认开；PYADAMAS_FWD_TEMP=0 关闭，产物逐字节回到旧行为）。
+    static bool temp_fwd_on();
+
     // BinKind 是否满足交换律（b 已在 %rax 时可交换两个操作数就地算）。
     static bool bin_commutative(BinKind b);
 
