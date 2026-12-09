@@ -238,6 +238,7 @@ std::string toolchain_id() {
                               "PYADAMAS_ALIGN_CHECK", "PYADAMAS_FORCE_UNKNOWN_INDEX",
                               "PYADAMAS_CDECL_CPP",
                               "PYADAMAS_LANG_GAPS", "PYADAMAS_TYPE_TAGS",
+                              "PYADAMAS_EXPORT_INFER",
                               "PYADAMAS_STRICT_CONTRACT", "PYADAMAS_LIST_SUFFIX",
                               "PYADAMAS_ZERO_COST_EXC"}) {
             const char* v = std::getenv(k);
