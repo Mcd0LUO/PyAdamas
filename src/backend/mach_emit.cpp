@@ -479,7 +479,12 @@ MInstr parse_instr(std::string_view body, bool* ok) {
     }
     std::string_view rest = body.substr(sp + 1);
     if (rest.empty()) return ins;
-    std::vector<std::string_view> raw_ops;
+    // 操作数切分：栈上定长（x86 指令 ≤3 个操作数），不再为每行建
+    // vector<string_view>（原来每行 2 次 malloc/free）。超过 kMaxOps 的
+    // 行与认不出的文法同样退化为 Raw：调用方把原行原样拼回，字节不变。
+    constexpr size_t kMaxOps = 4;
+    std::string_view raw_ops[kMaxOps];
+    size_t n_ops = 0;
     size_t start = 0;
     int depth = 0;
     for (size_t i = 0; i < rest.size(); ++i) {
@@ -490,16 +495,18 @@ MInstr parse_instr(std::string_view body, bool* ok) {
             if (depth == 0) return ins;
             --depth;
         } else if (c == ',' && depth == 0) {
-            raw_ops.push_back(rest.substr(start, i - start));
+            if (n_ops == kMaxOps) return ins;
+            raw_ops[n_ops++] = rest.substr(start, i - start);
             start = i + 1;
         }
     }
     if (depth != 0) return ins;
-    raw_ops.push_back(rest.substr(start));
+    if (n_ops == kMaxOps) return ins;
+    raw_ops[n_ops++] = rest.substr(start);
     const bool as_label = mop_is_branch(op);
-    ins.ops.reserve(raw_ops.size());
-    for (std::string_view ro : raw_ops) {
-        if (!ins.ops.empty()) {
+    for (size_t k = 0; k < n_ops; ++k) {
+        std::string_view ro = raw_ops[k];
+        if (k != 0) {
             // 原发射格式固定 ", " 分隔：除第一个外每个操作数前恰有一个空格。
             if (ro.empty() || ro[0] != ' ') return ins;
             ro.remove_prefix(1);
