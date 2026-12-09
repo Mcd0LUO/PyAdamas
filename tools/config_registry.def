@@ -90,6 +90,7 @@ PYADAMAS_LD_TAIL | macro | stable | 空串 | 0 | n-a | - | direct-ld 尾部 flag
 PYADAMAS_LIST_SUFFIX | env | experimental | off（-O3 开） | 1 | key | docs/list-suffix-design.md | 唯一持有者 list 后缀原地收缩
 PYADAMAS_LI_STATS | env | diagnostic | off | 0 | n-a | docs/regalloc.md | 打印每个函数的活跃区间/寄存器压力统计
 PYADAMAS_LOOP_OPT | env | stable | 3 | 1 | key | docs/experiment-switches.md | 整数循环优化位掩码（bit0 跳转线程化、bit1 仿射 BCE；1→3、0→0）
+PYADAMAS_LOOP_ROTATE | env | experimental | on | 1 | key | docs/experiment-switches.md | 循环旋转泛化（R12）：头块 branch 后继不必是回边块（for/continue 多块循环体也能旋转），把 B→头块的无条件 jmp 换成 B→latch（头块条件克隆），条件求值次数不变；默认开，=0 只保留旧形状（单块循环体）产物逐字节回退
 PYADAMAS_BCE | env | experimental | off | 1 | key | docs/intloop-design.md | R2b 扩展：任意正系数仿射下标+非零 IV 初值+float kind4 守卫合并的边界消除（LOOP_OPT bit1 的扩展，默认关，opt/intloop_bce.cpp）
 PYADAMAS_MASKED_DBG | env | diagnostic | off | 0 | n-a | docs/vectorization-coverage.md | masked（掩码）向量化路径调试输出
 PYADAMAS_MI_DEBUG | env | diagnostic | off | 0 | n-a | docs/mi-layout.md | 多继承布局护栏的判定过程输出
