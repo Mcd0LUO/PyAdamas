@@ -53,12 +53,14 @@ bool path_under_sigs_dir(const std::string& p) {
 }
 
 [[noreturn]] void refuse_sigs_import(const std::string& name, const std::string& path) {
-    std::fprintf(stderr,
-                 "error: import '%s' resolves into the signature directory: %s\n"
-                 "       stdlib/sigs/ holds declaration stubs (their bodies are just pass),\n"
-                 "       not implementations. Import the real module; a signature file is\n"
-                 "       only read by the compiler for the module it declares.\n",
-                 name.c_str(), path.c_str());
+    report_error(pa_format("import '{}' resolves into the signature directory: {}\n"
+                           "       stdlib/sigs/ holds declaration stubs (their bodies are just "
+                           "pass),\n"
+                           "       not implementations. Import the real module; a signature "
+                           "file is\n"
+                           "       only read by the compiler for the module it declares.",
+                           name, path),
+                 "E4001");
     std::exit(1);
 }
 
@@ -330,15 +332,16 @@ bool validate_module_table() {
             if (!e.source.empty()) {
                 auto p = std::filesystem::path(pyadamas::stdlib_dir()) / std::string(e.source);
                 if (!std::filesystem::is_regular_file(p, ec)) {
-                    std::fprintf(stderr,
-                                 "error: module table: source for '%s' not found: %s\n",
-                                 std::string(e.name).c_str(), p.string().c_str());
+                    report_error(pa_format("module table: source for '{}' not found: {}",
+                                           std::string(e.name), p.string()),
+                                 "E5001");
                     good = false;
                 }
             } else if (e.kind != ModuleKind::Native) {
-                std::fprintf(stderr,
-                             "error: module table: '%s' is not native but registers no source\n",
-                             std::string(e.name).c_str());
+                report_error(pa_format("module table: '{}' is not native but registers no "
+                                       "source",
+                                       std::string(e.name)),
+                             "E5001");
                 good = false;
             }
             size_t start = 0;
@@ -348,9 +351,9 @@ bool validate_module_table() {
                     e.deps.substr(start, comma == std::string_view::npos ? std::string_view::npos
                                                                         : comma - start);
                 if (!dep.empty() && !find_module_entry(dep)) {
-                    std::fprintf(stderr,
-                                 "error: module table: '%s' depends on unregistered '%s'\n",
-                                 std::string(e.name).c_str(), std::string(dep).c_str());
+                    report_error(pa_format("module table: '{}' depends on unregistered '{}'",
+                                           std::string(e.name), std::string(dep)),
+                                 "E5001");
                     good = false;
                 }
                 if (comma == std::string_view::npos) break;

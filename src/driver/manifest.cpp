@@ -72,7 +72,7 @@ class TomlParser {
     std::map<std::string, SourceLoc> keys_;
 
     bool error(int line, int col, const std::string& msg) {
-        report(m_.path, m_.source, line, col, msg);
+        report(m_.path, m_.source, line, col, msg, "E4004");
         return false;
     }
 
@@ -443,8 +443,7 @@ bool valid_dotted_module(const std::string& s) {
 std::optional<Manifest> load_manifest(const std::string& file) {
     auto text = read_file(file);
     if (!text) {
-        std::fprintf(stderr, "error: cannot read manifest '%s' (%s)\n", file.c_str(),
-                     text.error().c_str());
+        report_error(pa_format("cannot read manifest '{}' ({})", file, text.error()), "E4004");
         return std::nullopt;
     }
     std::error_code ec;

@@ -121,7 +121,7 @@ class Resolver {
     };
 
     bool fail(const Manifest& m, const SourceLoc& loc, const std::string& msg) {
-        report(m.path, m.source, loc.line, loc.col, msg);
+        report(m.path, m.source, loc.line, loc.col, msg, "E4004");
         return false;
     }
 
@@ -410,14 +410,14 @@ class LockParser {
             std::string err;
             std::vector<std::string> toks;
             if (!tokenize(line, toks, err)) {
-                report(file_, text_, line_no, 1, "invalid lock syntax: " + err);
+                fail_line(line_no, "invalid lock syntax: " + err);
                 return std::nullopt;
             }
             if (toks.empty()) continue;
             if (toks[0] == "lock") {
                 if (!parse_lock_line(toks, line_no)) return std::nullopt;
             } else if (!any) {
-                report(file_, text_, line_no, 1, "the first line of a lock must be 'lock 1'");
+                fail_line(line_no, "the first line of a lock must be 'lock 1'");
                 return std::nullopt;
             } else if (toks[0] == "toolchain") {
                 if (!parse_toolchain(toks, line_no)) return std::nullopt;
@@ -430,39 +430,39 @@ class LockParser {
             } else if (toks[0] == "dep") {
                 if (!parse_dep(toks, line_no)) return std::nullopt;
             } else {
-                report(file_, text_, line_no, 1,
-                       pa_format("unknown lock line '{}' (this compiler understands lock "
-                                   "format 1)",
-                                   toks[0]));
+                fail_line(line_no,
+                          pa_format("unknown lock line '{}' (this compiler understands lock "
+                                      "format 1)",
+                                      toks[0]));
                 return std::nullopt;
             }
             any = true;
         }
         if (!saw_lock_) {
-            report(file_, text_, 1, 1, "missing 'lock 1' line");
+            fail_line(1, "missing 'lock 1' line");
             return std::nullopt;
         }
         if (!saw_root_) {
-            report(file_, text_, 1, 1, "missing 'root <name> <version>' line");
+            fail_line(1, "missing 'root <name> <version>' line");
             return std::nullopt;
         }
         for (const auto& ref : map_refs_) {
             if (lock_.packages.count(ref.package) == 0) {
-                report(file_, text_, ref.line, 1,
-                       pa_format("module '{}' references package '{}' which has no pkg line",
-                                   ref.logical, ref.package));
+                fail_line(ref.line,
+                          pa_format("module '{}' references package '{}' which has no pkg line",
+                                      ref.logical, ref.package));
                 return std::nullopt;
             }
         }
         for (const auto& ref : dep_refs_) {
             if (ref.from != lock_.root_name && lock_.packages.count(ref.from) == 0) {
-                report(file_, text_, ref.line, 1,
-                       pa_format("dep edge starts at unknown package '{}'", ref.from));
+                fail_line(ref.line,
+                          pa_format("dep edge starts at unknown package '{}'", ref.from));
                 return std::nullopt;
             }
             if (lock_.packages.count(ref.to) == 0) {
-                report(file_, text_, ref.line, 1,
-                       pa_format("dep edge points at unknown package '{}'", ref.to));
+                fail_line(ref.line,
+                          pa_format("dep edge points at unknown package '{}'", ref.to));
                 return std::nullopt;
             }
         }
@@ -478,20 +478,26 @@ class LockParser {
         std::string to;
     };
 
+    // P2-5：锁文件语法/校验错误统一 E4004（清单/锁族；列号恒为 1）。
+    bool fail_line(int line, std::string_view msg) {
+        report(file_, text_, line, 1, msg, "E4004");
+        return false;
+    }
+
     bool parse_lock_line(const std::vector<std::string>& t, int line) {
         if (saw_lock_) {
-            report(file_, text_, line, 1, "duplicate 'lock' line");
+            fail_line(line, "duplicate 'lock' line");
             return false;
         }
         if (t.size() != 2) {
-            report(file_, text_, line, 1, "expected 'lock 1'");
+            fail_line(line, "expected 'lock 1'");
             return false;
         }
         if (t[1] != "1") {
-            report(file_, text_, line, 1,
-                   pa_format("unsupported lock format '{}' (this compiler understands 1); run "
-                               "'pyadamas resolve' with a matching toolchain",
-                               t[1]));
+            fail_line(line,
+                      pa_format("unsupported lock format '{}' (this compiler understands 1); run "
+                                  "'pyadamas resolve' with a matching toolchain",
+                                  t[1]));
             return false;
         }
         saw_lock_ = true;
@@ -501,9 +507,9 @@ class LockParser {
     bool parse_toolchain(const std::vector<std::string>& t, int line) {
         if (t.size() != 9 || t[1] != "pyadamas" || t[3] != "target" || t[5] != "module-format" ||
             t[7] != "module-abi") {
-            report(file_, text_, line, 1,
-                   "expected 'toolchain pyadamas <version> target <abi> module-format <n> "
-                   "module-abi <n>'");
+            fail_line(line,
+                      "expected 'toolchain pyadamas <version> target <abi> module-format <n> "
+                      "module-abi <n>'");
             return false;
         }
         lock_.compiler_version = t[2];
@@ -511,7 +517,7 @@ class LockParser {
         lock_.module_format = parse_int(t[6]);
         lock_.module_abi = parse_int(t[8]);
         if (lock_.module_format < 0 || lock_.module_abi < 0) {
-            report(file_, text_, line, 1, "module-format/module-abi must be non-negative integers");
+            fail_line(line, "module-format/module-abi must be non-negative integers");
             return false;
         }
         return true;
@@ -519,16 +525,16 @@ class LockParser {
 
     bool parse_root(const std::vector<std::string>& t, int line) {
         if (saw_root_) {
-            report(file_, text_, line, 1, "duplicate 'root' line");
+            fail_line(line, "duplicate 'root' line");
             return false;
         }
         if (t.size() != 3) {
-            report(file_, text_, line, 1, "expected 'root <name> <version>'");
+            fail_line(line, "expected 'root <name> <version>'");
             return false;
         }
         if (!valid_package_name(t[1]) || !valid_version(t[2])) {
-            report(file_, text_, line, 1,
-                   pa_format("invalid root package '{}@{}'", t[1], t[2]));
+            fail_line(line,
+                      pa_format("invalid root package '{}@{}'", t[1], t[2]));
             return false;
         }
         lock_.root_name = t[1];
@@ -539,37 +545,37 @@ class LockParser {
 
     bool parse_pkg(const std::vector<std::string>& t, int line) {
         if (t.size() != 4) {
-            report(file_, text_, line, 1,
-                   "expected 'pkg <name>@<version> path=\"...\" tree=sha256:<hex>'");
+            fail_line(line,
+                      "expected 'pkg <name>@<version> path=\"...\" tree=sha256:<hex>'");
             return false;
         }
         std::string name, version;
         if (!split_name_version(t[1], name, version)) {
-            report(file_, text_, line, 1,
-                   pa_format("invalid package coordinate '{}' (expected <name>@<version>)", t[1]));
+            fail_line(line,
+                      pa_format("invalid package coordinate '{}' (expected <name>@<version>)", t[1]));
             return false;
         }
         std::string path;
         std::string tree_field;
         if (!field_value(t[2], "path", path) || !field_value(t[3], "tree", tree_field)) {
-            report(file_, text_, line, 1,
-                   "expected 'path=\"...\"' and 'tree=sha256:<hex>' after the coordinate");
+            fail_line(line,
+                      "expected 'path=\"...\"' and 'tree=sha256:<hex>' after the coordinate");
             return false;
         }
         if (!relative_path_ok(path, true)) {
-            report(file_, text_, line, 1,
-                   pa_format("package path '{}' must be a relative path (locks must be portable; "
-                               "run 'pyadamas resolve' to regenerate)",
-                               path));
+            fail_line(line,
+                      pa_format("package path '{}' must be a relative path (locks must be portable; "
+                                  "run 'pyadamas resolve' to regenerate)",
+                                  path));
             return false;
         }
         if (!tree_field.starts_with("sha256:") || !is_hex64(tree_field.substr(7))) {
-            report(file_, text_, line, 1,
-                   "tree must be 'sha256:' followed by 64 lowercase hex digits");
+            fail_line(line,
+                      "tree must be 'sha256:' followed by 64 lowercase hex digits");
             return false;
         }
         if (lock_.packages.count(name) != 0) {
-            report(file_, text_, line, 1, pa_format("duplicate package '{}'", name));
+            fail_line(line, pa_format("duplicate package '{}'", name));
             return false;
         }
         LockedPackage pkg;
@@ -583,31 +589,31 @@ class LockParser {
 
     bool parse_map(const std::vector<std::string>& t, int line) {
         if (t.size() != 5) {
-            report(file_, text_, line, 1,
-                   "expected 'map <logical> <package> <module> \"<path-inside-package>\"'");
+            fail_line(line,
+                      "expected 'map <logical> <package> <module> \"<path-inside-package>\"'");
             return false;
         }
         if (!valid_dotted_module(t[1]) || !valid_package_name(t[2]) ||
             !valid_dotted_module(t[3])) {
-            report(file_, text_, line, 1,
-                   "map needs a dotted logical module name, a package name, and a dotted module "
-                   "name");
+            fail_line(line,
+                      "map needs a dotted logical module name, a package name, and a dotted module "
+                      "name");
             return false;
         }
         if (!relative_path_ok(t[4], false)) {
-            report(file_, text_, line, 1,
-                   pa_format("module path '{}' must be relative to the package root", t[4]));
+            fail_line(line,
+                      pa_format("module path '{}' must be relative to the package root", t[4]));
             return false;
         }
         if (lock_.modules.count(t[1]) != 0) {
-            report(file_, text_, line, 1, pa_format("duplicate map for module '{}'", t[1]));
+            fail_line(line, pa_format("duplicate map for module '{}'", t[1]));
             return false;
         }
         if (find_module_entry(t[1]) != nullptr) {
-            report(file_, text_, line, 1,
-                   pa_format("module '{}' is reserved by the standard library/builtin module "
-                               "table",
-                               t[1]));
+            fail_line(line,
+                      pa_format("module '{}' is reserved by the standard library/builtin module "
+                                  "table",
+                                  t[1]));
             return false;
         }
         LockedModule m;
@@ -626,24 +632,24 @@ class LockParser {
 
     bool parse_dep(const std::vector<std::string>& t, int line) {
         if (t.size() != 4) {
-            report(file_, text_, line, 1,
-                   "expected 'dep <from> <to> path=\"...\"' (P0 has path dependencies only)");
+            fail_line(line,
+                      "expected 'dep <from> <to> path=\"...\"' (P0 has path dependencies only)");
             return false;
         }
         std::string path;
         if (!field_value(t[3], "path", path)) {
-            report(file_, text_, line, 1, "dep line needs 'path=\"...\"'");
+            fail_line(line, "dep line needs 'path=\"...\"'");
             return false;
         }
         if (!relative_path_ok(path, true)) {
-            report(file_, text_, line, 1,
-                   pa_format("dep path '{}' must be relative (it is the requirement as written "
-                               "in the declaring manifest)",
-                               path));
+            fail_line(line,
+                      pa_format("dep path '{}' must be relative (it is the requirement as written "
+                                  "in the declaring manifest)",
+                                  path));
             return false;
         }
         if (!valid_package_name(t[1]) || !valid_package_name(t[2])) {
-            report(file_, text_, line, 1, "dep line needs valid package names");
+            fail_line(line, "dep line needs valid package names");
             return false;
         }
         lock_.deps.push_back({t[1], t[2], path});
@@ -687,8 +693,7 @@ class LockParser {
 std::optional<Lock> read_lock(const std::string& file) {
     auto text = read_file(file);
     if (!text) {
-        std::fprintf(stderr, "error: cannot read lock '%s' (%s)\n", file.c_str(),
-                     text.error().c_str());
+        report_error(pa_format("cannot read lock '{}' ({})", file, text.error()), "E4004");
         return std::nullopt;
     }
     LockParser parser(file, std::move(*text));
@@ -701,7 +706,7 @@ bool write_lock_file(const std::string& file, const std::string& text) {
     {
         std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
         if (!out) {
-            std::fprintf(stderr, "error: cannot write '%s'\n", tmp.string().c_str());
+            report_error(pa_format("cannot write '{}'", tmp.string()), "E4004");
             return false;
         }
         out.write(text.data(), static_cast<std::streamsize>(text.size()));
@@ -709,7 +714,7 @@ bool write_lock_file(const std::string& file, const std::string& text) {
         if (!out) {
             std::error_code ec;
             fs::remove(tmp, ec);
-            std::fprintf(stderr, "error: cannot write '%s'\n", tmp.string().c_str());
+            report_error(pa_format("cannot write '{}'", tmp.string()), "E4004");
             return false;
         }
     }
@@ -717,8 +722,7 @@ bool write_lock_file(const std::string& file, const std::string& text) {
     fs::rename(tmp, target, ec);
     if (ec) {
         fs::remove(tmp, ec);
-        std::fprintf(stderr, "error: cannot replace '%s' (%s)\n", file.c_str(),
-                     ec.message().c_str());
+        report_error(pa_format("cannot replace '{}' ({})", file, ec.message()), "E4004");
         return false;
     }
     return true;
@@ -850,14 +854,15 @@ std::string lock_module_map_json(const Lock& lock, const std::string& lock_dir) 
 std::optional<ModuleMap> module_map_from_lock(const Lock& lock, const std::string& lock_dir) {
     const std::string json = lock_module_map_json(lock, lock_dir);
     if (json.empty()) {
-        std::fprintf(stderr,
-                     "error: lock references a package that is not pinned (internal inconsistency); "
-                     "run 'pyadamas resolve'\n");
+        report_error(
+            "lock references a package that is not pinned (internal inconsistency); run "
+            "'pyadamas resolve'",
+            "E5001");
         return std::nullopt;
     }
     auto tmp = make_temp(".map");
     if (!tmp) {
-        std::fprintf(stderr, "error: %s\n", tmp.error().c_str());
+        report_error(tmp.error(), "E4005");
         return std::nullopt;
     }
     struct Cleanup {
@@ -870,22 +875,22 @@ std::optional<ModuleMap> module_map_from_lock(const Lock& lock, const std::strin
     {
         std::ofstream out(*tmp, std::ios::binary | std::ios::trunc);
         if (!out) {
-            std::fprintf(stderr, "error: cannot write the lock-derived module map '%s'\n",
-                         tmp->c_str());
+            report_error(pa_format("cannot write the lock-derived module map '{}'", *tmp),
+                         "E4004");
             return std::nullopt;
         }
         out << json;
         out.close();
         if (!out) {
-            std::fprintf(stderr, "error: cannot write the lock-derived module map '%s'\n",
-                         tmp->c_str());
+            report_error(pa_format("cannot write the lock-derived module map '{}'", *tmp),
+                         "E4004");
             return std::nullopt;
         }
     }
     std::string err;
     auto map = load_module_map(*tmp, err);
     if (!map) {
-        std::fprintf(stderr, "error: the lock-derived module map is invalid: %s\n", err.c_str());
+        report_error(pa_format("the lock-derived module map is invalid: {}", err), "E4004");
         return std::nullopt;
     }
     return map;

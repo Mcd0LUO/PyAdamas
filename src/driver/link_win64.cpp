@@ -39,11 +39,11 @@ bool link_win64_program(Program& p, const std::string& output) {
     }
 #endif
     if (rt_obj.empty() || !std::filesystem::exists(rt_obj)) {
-        std::fprintf(stderr,
-                     "error: target '%s' 缺少 Win64 运行期对象；\n"
-                     "       先构建 rt_win_min.o（需要 x86_64-w64-mingw32-gcc），\n"
-                     "       或设 PYADAMAS_WIN64_RT 指向它。\n",
-                     target_abi().name);
+        report_error(pa_format("target '{}' 缺少 Win64 运行期对象；\n"
+                               "       先构建 rt_win_min.o（需要 x86_64-w64-mingw32-gcc），\n"
+                               "       或设 PYADAMAS_WIN64_RT 指向它。",
+                               target_abi().name),
+                     "E4005");
         return false;
     }
 
@@ -71,7 +71,7 @@ bool link_win64_program(Program& p, const std::string& output) {
     cmd += " -lws2_32 -ladvapi32";
     for (auto& l : p.link_args) cmd += " " + shell_quote(l);
     if (std::system(cmd.c_str()) != 0) {
-        std::fprintf(stderr, "error: win64 link failed\n       command: %s\n", cmd.c_str());
+        report_error(pa_format("win64 link failed\n       command: {}", cmd), "E4005");
         return false;
     }
     return true;

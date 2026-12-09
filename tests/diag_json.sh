@@ -10,6 +10,8 @@
 #   4) 词法/语法异常路径的 code 已填（E1001/E1002）；
 #   5) 主要错误族的 code 已填（P1-C3）：未定义名字 E2001、类型不匹配 E2002、
 #      降级不支持 E3001；默认模式输出不带 code（逐字节不变）。
+#   6) P2-5：无源位置诊断（CLI/参数 E4003、清单 E4004、IO E4005）在 JSON 模式
+#      带 code 且 file=""/line=col=0；默认模式文本逐字节不变、不带 code。
 # 用法：bash tests/diag_json.sh [pyadamas 路径]
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -216,5 +218,65 @@ for n, line in enumerate(lines, 1):
     assert list(obj.keys()) == keys, (n, list(obj.keys()))
     assert obj["file"].endswith("typ.py"), (n, obj["file"])
 PYBUILD
+
+# ── P2-5：无源位置诊断（CLI/参数、清单、IO）的 code ───────────────────
+# 约定：无源位置的诊断 file 为空串、line/col 为 0；默认模式输出逐字节不变。
+# CLI 参数错（E4003）。--json-diagnostics 故意放在出错选项**之后**：main 在
+# parse_options 之前预扫描该 flag，所以解析阶段的错误同样是 JSON。
+cat > expected_cli.txt <<'GOLDEN'
+error: invalid optimization level '9' (expected 0,1,2)
+GOLDEN
+"$PA" check --opt=9 typ.py >/dev/null 2>cli.err
+rc=$?
+if [ "$rc" -eq 2 ] && cmp -s cli.err expected_cli.txt; then
+    ok "default CLI 参数错 stderr 与基线逐字节相同（rc=2）"
+else
+    bad "default CLI 参数错输出异常 (rc=$rc)"
+    diff -u expected_cli.txt cli.err | head -10
+fi
+"$PA" check --opt=9 --json-diagnostics typ.py >/dev/null 2>cli.json
+rc=$?
+python3 - <<'PYCODE' && ok "CLI 参数错带 code E4003（预扫描生效/字段稳定）" || bad "CLI 参数错 code 不对"
+import json
+lines = open("cli.json", encoding="utf-8").read().splitlines()
+assert len(lines) == 1, lines
+obj = json.loads(lines[0])
+assert list(obj.keys()) == ["file", "line", "col", "severity", "code", "message"], list(obj.keys())
+assert (obj["file"], obj["line"], obj["col"]) == ("", 0, 0), obj
+assert obj["code"] == "E4003", (obj["code"], "E4003")
+assert obj["message"] == "invalid optimization level '9' (expected 0,1,2)", obj["message"]
+PYCODE
+if [ "$rc" -eq 2 ]; then ok "json CLI 参数错 rc=2"; else bad "json CLI 参数错 rc=$rc (want 2)"; fi
+
+# IO 错（E4005）：连输入文件都打不开，没有源位置。
+"$PA" check --json-diagnostics no_such_file_xyz.py >/dev/null 2>io.json
+python3 - <<'PYCODE' && ok "IO 错带 code E4005" || bad "IO 错 code 不对"
+import json
+obj = json.loads(open("io.json", encoding="utf-8").read().splitlines()[0])
+assert obj["code"] == "E4005", (obj["code"], "E4005")
+assert obj["file"] == "" and obj["line"] == 0, obj
+PYCODE
+
+# 清单解析错（E4004）：有真实源位置；默认输出不带 code，JSON 带 code。
+mkdir -p proj
+printf '[package\n' > proj/pyadamas.toml
+printf 'x = 1\n' > proj/m.py
+( cd proj && "$PA" resolve >/dev/null 2>../man.err )
+rc=$?
+if [ "$rc" -eq 1 ] && grep -q ':1:1: error: unterminated table header' man.err &&
+    ! grep -q 'E4004' man.err; then
+    ok "default 清单解析错文本不变且不带 code"
+else
+    bad "default 清单解析错输出异常 (rc=$rc)"
+    head -3 man.err
+fi
+( cd proj && "$PA" resolve --json-diagnostics >/dev/null 2>../man.json )
+python3 - <<'PYCODE' && ok "清单解析错带 code E4004" || bad "清单解析错 code 不对"
+import json
+obj = json.loads(open("man.json", encoding="utf-8").read().splitlines()[0])
+assert obj["code"] == "E4004", (obj["code"], "E4004")
+assert obj["file"].endswith("pyadamas.toml"), obj
+assert obj["message"] == "unterminated table header", obj["message"]
+PYCODE
 
 exit $fail

@@ -155,7 +155,7 @@ bool visit_unit(Program& p, ModuleUnit& u, std::vector<ModuleUnit*>& stack) {
         std::string chain;
         for (auto* x : stack) chain += x->name + " -> ";
         chain += u.name;
-        std::fprintf(stderr, "%s: error: circular import: %s\n", u.path.c_str(), chain.c_str());
+        report_file_error(u.path, pa_format("circular import: {}", chain), "E4001");
         return false;
     }
     u.state = 1;
@@ -167,7 +167,7 @@ bool visit_unit(Program& p, ModuleUnit& u, std::vector<ModuleUnit*>& stack) {
     // P1-C2：自包含模块（无 import）不读别人的接口，是 JOBS_EMIT 的并行单元。
     u.has_imports = !reqs.empty();
     if (!issues.empty()) {
-        for (auto& i : issues) report(u.path, u.source, i.line, i.col, i.msg);
+        for (auto& i : issues) report(u.path, u.source, i.line, i.col, i.msg, "E4001");
         return false;
     }
 
@@ -181,7 +181,7 @@ bool visit_unit(Program& p, ModuleUnit& u, std::vector<ModuleUnit*>& stack) {
                 std::string err;
                 auto decl = load_cpya(a.name, dir, p.include_dirs, err);
                 if (!decl) {
-                    report(u.path, u.source, s->line, s->col, err);
+                    report(u.path, u.source, s->line, s->col, err, "E4006");
                     return false;
                 }
                 for (auto& l : decl->links) {
@@ -310,7 +310,7 @@ bool visit_unit(Program& p, ModuleUnit& u, std::vector<ModuleUnit*>& stack) {
             if (dot != std::string::npos) unit->parent_name = req.name.substr(0, dot);
             auto src = read_file(canonical);
             if (!src) {
-                report(u.path, u.source, req.line, req.col, src.error());
+                report(u.path, u.source, req.line, req.col, src.error(), "E4005");
                 return false;
             }
             unit->source = std::move(*src);
@@ -573,7 +573,7 @@ bool build_unit_finish(Program& p, ModuleUnit& u, bool early_iface,
     const bool timing = std::getenv("PYADAMAS_TIMING") != nullptr;
     std::string err;
     if (!assemble_object(u, err)) {
-        pyadamas::diag_write(pa_format("{}: error: {}\n", u.path, err));
+        report_file_error(u.path, err, "E4005");
         return false;
     }
     const auto t4 = std::chrono::steady_clock::now();
@@ -596,7 +596,7 @@ bool build_unit_finish(Program& p, ModuleUnit& u, bool early_iface,
             auto enc = pyadamas::encode_module_interface(*u.info);
             if (!enc) {
                 report(u.path, u.source, 1, 1,
-                       pa_format("cannot export module interface: {}", enc.error()));
+                       pa_format("cannot export module interface: {}", enc.error()), "E4004");
                 return false;
             }
             u.info->interface_hash = pyadamas::hex64(pyadamas::fnv1a64(*enc));
@@ -606,7 +606,7 @@ bool build_unit_finish(Program& p, ModuleUnit& u, bool early_iface,
         std::error_code ec;
         std::filesystem::create_directories(u.cache_dir, ec);
         if (!write_atomic(u.iface_path, *bytes)) {
-            report(u.path, u.source, 1, 1, "cannot write module interface");
+            report(u.path, u.source, 1, 1, "cannot write module interface", "E4004");
             return false;
         }
     }
@@ -802,7 +802,7 @@ bool load_program(const std::string& entry_path, const std::vector<std::string>&
     unit->is_entry = true;
     auto src = read_file(unit->path);
     if (!src) {
-        std::fprintf(stderr, "error: %s\n", src.error().c_str());
+        report_error(src.error(), "E4005");
         return false;
     }
     unit->source = std::move(*src);
@@ -879,10 +879,10 @@ bool link_program(Program& p, const std::string& output) {
     bool dbg_rt = false;
     if (!g_use_asan_runtime && debug_alloc_runtime_enabled()) {
         if (file_digest(PYADAMAS_RT_DEBUG_OBJ) == 0) {
-            std::fprintf(stderr,
-                         "error: PYADAMAS_CANARY/PYADAMAS_GUARD 需要分配器调试版运行时\n"
-                         "       （%s 不存在；先重新构建，或取消该环境变量）\n",
-                         PYADAMAS_RT_DEBUG_OBJ);
+            report_error(pa_format("PYADAMAS_CANARY/PYADAMAS_GUARD 需要分配器调试版运行时\n"
+                                   "       （{} 不存在；先重新构建，或取消该环境变量）",
+                                   PYADAMAS_RT_DEBUG_OBJ),
+                         "E4005");
             return false;
         }
         dbg_rt = true;
@@ -938,7 +938,7 @@ bool link_program(Program& p, const std::string& output) {
     }
     std::string cmd = "cc -o " + shell_quote(output) + " -Wl,--eh-frame-hdr" + gc_cc + cc_extra_flags() + objs;
     if (std::system(cmd.c_str()) != 0) {
-        std::fprintf(stderr, "error: link failed\n       command: %s\n", cmd.c_str());
+        report_error(pa_format("link failed\n       command: {}", cmd), "E4005");
         return false;
     }
     store();

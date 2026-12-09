@@ -181,6 +181,43 @@ void report_no_snippet(const std::string& path, int line, int col, std::string_v
                  static_cast<int>(msg.size()), msg.data());
 }
 
+// P2-5：无源位置的诊断。默认文本与调用点原来的 fprintf 逐字节一致（这里也是
+// 并行构建捕获路径：worker 线程经 diag_write 追加到线程缓冲，顺序由主线程恢复）。
+void report_error(std::string_view msg, std::string_view code) {
+    if (g_json_diagnostics) {
+        emit_json_diag({}, 0, 0, code, msg);
+        return;
+    }
+    std::string out = "error: ";
+    out.append(msg);
+    out.push_back('\n');
+    diag_write(out);
+}
+
+void report_file_error(const std::string& path, std::string_view msg, std::string_view code) {
+    if (g_json_diagnostics) {
+        emit_json_diag(path, 0, 0, code, msg);
+        return;
+    }
+    std::string out = path;
+    out += ": error: ";
+    out.append(msg);
+    out.push_back('\n');
+    diag_write(out);
+}
+
+void report_internal_error(const std::string& path, std::string_view msg) {
+    if (g_json_diagnostics) {
+        emit_json_diag(path, 0, 0, "E5001", msg);
+        return;
+    }
+    std::string out = path;
+    out += ": internal error: ";
+    out.append(msg);
+    out.push_back('\n');
+    diag_write(out);
+}
+
 std::string shell_quote(const std::string& s) {
     std::string out = "'";
     for (char c : s) {
