@@ -1,0 +1,179 @@
+# dict 计数惯用法融合（R13）：`if k in d: d[k] = d[k] + delta else: d[k] = def`
+# 在 IR 上等价于一次 pa_dict_bump（一次哈希 + 一次探测），基线是
+# contains+getitem+setitem 的两次探测。本用例覆盖：
+#   * 模块级 / 函数局部 / 传入参数的 dict，模块级与局部循环；
+#   * str / int / bool 键，delta 任意常量，def 非零；
+#   * 未命中插入与命中累加对插入顺序的影响；
+#   * 形状不匹配必须落回原路径（then 不是加法、无 else、两臂不同 dict/key、
+#     值类型不是 int 等）。
+
+
+def count_words(words: list[str]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    i = 0
+    while i < len(words):
+        w = words[i]
+        if w in counts:
+            counts[w] = counts[w] + 1
+        else:
+            counts[w] = 1
+        i = i + 1
+    return counts
+
+
+def count_step(words: list[str], delta: int, base: int) -> dict[str, int]:
+    d: dict[str, int] = {}
+    for w in words:
+        if w in d:
+            d[w] = d[w] + delta
+        else:
+            d[w] = base
+    return d
+
+
+def count_mixed(n: int) -> None:
+    # int 键 + 局部变量循环
+    d: dict[int, int] = {}
+    i = 0
+    while i < n:
+        k = i % 7
+        if k in d:
+            d[k] = d[k] + 2
+        else:
+            d[k] = 100
+        i += 1
+    print("mixed", len(d), d[0], d[3], d[6])
+
+
+def count_param(d: dict[str, int], words: list[str]) -> None:
+    for w in words:
+        if w in d:
+            d[w] = d[w] + 1
+        else:
+            d[w] = 1
+
+
+def count_nested(rows: list[list[str]]) -> None:
+    total = 0
+    r: dict[str, int] = {}
+    for row in rows:
+        for w in row:
+            if w in r:
+                r[w] = r[w] + 1
+            else:
+                r[w] = 1
+    for w in sorted(r.keys()):
+        total = total + r[w]
+    print("nested", len(r), total, r["a"], r["c"])
+
+
+def count_negative_shapes(words: list[str]) -> None:
+    # 1) then 不是加法 -> 不融合
+    a: dict[str, int] = {}
+    for w in words:
+        if w in a:
+            a[w] = a[w] * 2
+        else:
+            a[w] = 1
+    # 2) 无 else -> 不融合（未命中不插入）
+    b: dict[str, int] = {}
+    for w in words:
+        if w in b:
+            b[w] = b[w] + 1
+    # 3) 两臂不同 dict -> 不融合
+    c: dict[str, int] = {"a": 1, "b": 2}
+    e: dict[str, int] = {}
+    for w in words:
+        if w in c:
+            e[w] = c[w] + 1
+        else:
+            e[w] = 1
+    # 4) 值类型不是 int（float）-> 不融合
+    f: dict[str, float] = {}
+    for w in words:
+        if w in f:
+            f[w] = f[w] + 0.5
+        else:
+            f[w] = 0.25
+    print("neg", len(a), a["a"], len(b), b.get("a", 0), len(e), e["a"], f["a"], f["b"])
+
+
+def count_big(n: int) -> None:
+    # 命中/未命中混合，插入顺序
+    d: dict[int, int] = {}
+    i = 0
+    while i < n:
+        k = (i * 37) % 11
+        if k in d:
+            d[k] = d[k] + 1
+        else:
+            d[k] = 5
+        i = i + 1
+    keys = list(d.keys())
+    print("big", len(d), keys[0], keys[10], d[0], d[10])
+
+
+def count_defaultdict(words: list[str]) -> None:
+    from collections import defaultdict
+    dd: dict[str, int] = defaultdict(int)
+    for w in words:
+        if w in dd:
+            dd[w] = dd[w] + 1
+        else:
+            dd[w] = 5
+    print("dd", len(dd), dd["a"], dd["b"])
+
+
+def count_fresh(n: int) -> None:
+    # 每轮新建键对象：命中走内容比较、未命中插入（引用计数按 bump 的借键口径）
+    d: dict[str, int] = {}
+    i = 0
+    while i < n:
+        k = "k" + str(i % 5)
+        if k in d:
+            d[k] = d[k] + 1
+        else:
+            d[k] = 1
+        i = i + 1
+    print("fresh", len(d), d["k0"], d["k4"])
+
+
+def count_bool_keys(n: int) -> None:
+    d: dict[bool, int] = {}
+    i = 0
+    while i < n:
+        k = i % 3 == 0
+        if k in d:
+            d[k] = d[k] + 1
+        else:
+            d[k] = 7
+        i += 1
+    print("bool", d[True], d[False])
+
+
+words = ["a", "b", "a", "c", "a", "b", "a"]
+print("words", count_words(words))
+print("step", count_step(words, 3, 10))
+count_mixed(40)
+d0: dict[str, int] = {"a": 10}
+count_param(d0, words)
+print("param", d0)
+count_nested([["a", "b"], ["a", "c", "a"], ["b", "c"]])
+count_negative_shapes(words)
+count_big(100)
+count_defaultdict(words)
+count_fresh(37)
+count_bool_keys(20)
+
+
+# --- expect ---
+# words {'a': 4, 'b': 2, 'c': 1}
+# step {'a': 19, 'b': 13, 'c': 10}
+# mixed 7 110 110 108
+# param {'a': 14, 'b': 2, 'c': 1}
+# nested 3 7 3 2
+# neg 3 8 0 0 3 2 1.75 0.75
+# big 11 0 7 14 13
+# dd 3 8 6
+# fresh 5 8 7
+# bool 13 19
