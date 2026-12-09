@@ -121,10 +121,10 @@ void Lowerer::collect_funcdefs(std::vector<StmtPtr>& body, FunctionDef* parent) 
     for (auto& s : body) {
         if (s->kind == StmtKind::FunctionDef) {
             auto& f = static_cast<FunctionDef&>(*s);
-            func_defs_[f.name] = &f;
-            func_parent_[&f] = parent;
-            if (parent) func_children_[parent].push_back(&f);
-            else func_roots_.push_back(&f);
+            mod_state_.func_defs_[f.name] = &f;
+            mod_state_.func_parent_[&f] = parent;
+            if (parent) mod_state_.func_children_[parent].push_back(&f);
+            else mod_state_.func_roots_.push_back(&f);
             collect_funcdefs(f.body, &f);
         } else if (s->kind == StmtKind::ClassDef) {
             // 方法不是词法嵌套函数（类作用域不参与捕获），但方法体里的
@@ -132,8 +132,8 @@ void Lowerer::collect_funcdefs(std::vector<StmtPtr>& body, FunctionDef* parent) 
             for (auto& m : static_cast<ClassDef&>(*s).body) {
                 if (m->kind != StmtKind::FunctionDef) continue;
                 auto& f = static_cast<FunctionDef&>(*m);
-                func_parent_[&f] = nullptr;
-                func_roots_.push_back(&f);
+                mod_state_.func_parent_[&f] = nullptr;
+                mod_state_.func_roots_.push_back(&f);
                 collect_funcdefs(f.body, &f);
             }
         } else if (s->kind == StmtKind::If) {
@@ -166,7 +166,7 @@ TypePtr Lowerer::capture_type(const FunctionDef* f, const std::string& name) {
 // 自底向上传播捕获集：子函数需要的名字，如果在本函数里有绑定，就变成
 // 本函数的 cell；否则继续往上要。这样多层嵌套闭包也能拿到正确的 cell。
 void Lowerer::compute_closure_meta(FunctionDef* f) {
-    if (closure_meta_.count(f)) return;
+    if (mod_state_.closure_meta_.count(f)) return;
 
     std::unordered_set<std::string> local_names;
     if (auto* sc = tc_.scope_of(f))
@@ -176,9 +176,9 @@ void Lowerer::compute_closure_meta(FunctionDef* f) {
     for (auto& n : tc_.free_refs(f))
         if (n != f->name) needed.insert(n);  // 自引用走 env/静态闭包，不建 cell 环
     std::set<std::string> cell_names;
-    for (auto* c : func_children_[f]) {
+    for (auto* c : mod_state_.func_children_[f]) {
         compute_closure_meta(c);
-        for (auto& n : closure_meta_[c].needed) {
+        for (auto& n : mod_state_.closure_meta_[c].needed) {
             if (local_names.count(n)) cell_names.insert(n);
             else needed.insert(n);
         }
@@ -200,7 +200,7 @@ void Lowerer::compute_closure_meta(FunctionDef* f) {
         meta.env.push_back({n, capture_type(f, n)});
     }
     meta.needed = std::move(needed);
-    closure_meta_[f] = std::move(meta);
+    mod_state_.closure_meta_[f] = std::move(meta);
 }
 
 // 类表必须在编译任何方法体之前建好：方法里可能构造另一个类，
@@ -211,10 +211,10 @@ void Lowerer::collect_classes(std::vector<StmtPtr>& body) {
         switch (s->kind) {
             case StmtKind::ClassDef: {
                 auto& c = static_cast<ClassDef&>(*s);
-                auto it = classes_.find(c.name);
-                if (it == classes_.end()) break;
+                auto it = class_state_.classes_.find(c.name);
+                if (it == class_state_.classes_.end()) break;
                 const ClassInfoPtr& ci = it->second;
-                if (class_ids_.count(ci.get())) break;
+                if (class_state_.class_ids_.count(ci.get())) break;
 
                 IRClass irc;
                 irc.name = c.name;
@@ -232,7 +232,7 @@ void Lowerer::collect_classes(std::vector<StmtPtr>& body) {
                 irc.vtable.assign(static_cast<size_t>(tc_.method_slot_count()), -1);
                 irc.vtable_ext.assign(irc.vtable.size(), "");
                 int self_id = static_cast<int>(mod_.classes.size());
-                class_ids_[ci.get()] = self_id;
+                class_state_.class_ids_[ci.get()] = self_id;
                 irc.qualname = mod_.runtime_name + "." + ci->name;
                 std::unordered_set<std::string> ext_seen;
                 auto add_ext = [&](const ClassAncestor& a) -> int {
@@ -247,8 +247,8 @@ void Lowerer::collect_classes(std::vector<StmtPtr>& body) {
                 };
                 for (const ClassInfo* k : ci->mro) {
                     if (!k) continue;
-                    auto kit = class_ids_.find(k);
-                    if (kit != class_ids_.end()) {
+                    auto kit = class_state_.class_ids_.find(k);
+                    if (kit != class_state_.class_ids_.end()) {
                         irc.mro.push_back(kit->second);
                         continue;
                     }
@@ -357,7 +357,7 @@ void Lowerer::run(Module& ast) {
         auto& as = static_cast<Assign&>(*st);
         if (as.targets.size() != 1 || as.targets[0]->kind != ExprKind::Name) continue;
         if (auto cv = as_const(as.value.get()))
-            module_consts_[static_cast<Name&>(*as.targets[0]).id] = *cv;
+            mod_state_.module_consts_[static_cast<Name&>(*as.targets[0]).id] = *cv;
     }
     mod_.module_symbol = opts_.module_symbol;
     mod_.runtime_name = opts_.runtime_name;
@@ -367,23 +367,23 @@ void Lowerer::run(Module& ast) {
 
     hoist_globals(ast.body);
     collect_funcdefs(ast.body);
-    for (auto* root : func_roots_) compute_closure_meta(root);
-    classes_ = tc_.classes();
+    for (auto* root : mod_state_.func_roots_) compute_closure_meta(root);
+    class_state_.classes_ = tc_.classes();
     collect_classes(ast.body);
     // 跨模块继承：非入口模块的类都可能被导入方继承，不能做「没有子类」
     // 的终结假设，否则基类模块会把方法调用直调化，丢掉子模块覆盖。
-    sealed_classes_.clear();
+    class_state_.sealed_classes_.clear();
     if (opts_.is_entry) {
         std::unordered_set<const ClassInfo*> has_sub;
-        for (auto& [name, ci] : classes_) {
-            if (!ci || ci->is_exception_class || !class_ids_.count(ci.get())) continue;
+        for (auto& [name, ci] : class_state_.classes_) {
+            if (!ci || ci->is_exception_class || !class_state_.class_ids_.count(ci.get())) continue;
             for (const ClassInfo* k : ci->mro)
                 if (k && k != ci.get()) has_sub.insert(k);
         }
-        for (auto& [name, ci] : classes_)
-            if (ci && !ci->is_exception_class && class_ids_.count(ci.get()) &&
+        for (auto& [name, ci] : class_state_.classes_)
+            if (ci && !ci->is_exception_class && class_state_.class_ids_.count(ci.get()) &&
                 !has_sub.count(ci.get()))
-                sealed_classes_.insert(ci.get());
+                class_state_.sealed_classes_.insert(ci.get());
     }
 
     IRFunction* entry = mod_.add_func(opts_.is_entry ? "__pa_main" : "__pa_init");
@@ -518,7 +518,7 @@ int Lowerer::compile_function_body(FunctionDef& f, FuncInfoPtr info, const std::
 
     IRFunction* irf = mod_.add_func(label);
     int fidx = static_cast<int>(mod_.funcs.size()) - 1;
-    if (owner) fn_owner_class_[irf] = owner;
+    if (owner) class_state_.fn_owner_class_[irf] = owner;
     // P4 块3：方法帧显示裸方法名（CPython 口径 Cls.meth → meth）。
     if (owner && opts_.lang_gaps) irf->debug_name = f.name;
 
@@ -529,7 +529,7 @@ int Lowerer::compile_function_body(FunctionDef& f, FuncInfoPtr info, const std::
 
     const Scope* scope = tc_.scope_of(&f);
     push_frame(irf, scope);
-    if (auto it = closure_meta_.find(&f); it != closure_meta_.end()) st_->closure = &it->second;
+    if (auto it = mod_state_.closure_meta_.find(&f); it != mod_state_.closure_meta_.end()) st_->closure = &it->second;
 
     int entry = new_block("entry");
     switch_to(entry);
@@ -611,7 +611,7 @@ int Lowerer::compile_function_body(FunctionDef& f, FuncInfoPtr info, const std::
 
     // 嵌套函数里的自引用：如果它需要闭包（有其它捕获），env_slot 里就是
     // 自己；没有捕获则是静态闭包。两种情况都不需要 self cell。
-    if (auto pit = func_parent_.find(&f); pit != func_parent_.end() && pit->second) {
+    if (auto pit = mod_state_.func_parent_.find(&f); pit != mod_state_.func_parent_.end() && pit->second) {
         st_->self_def = &f;
         st_->self_idx = fidx;
         st_->self_type = new_ty(TyKind::Func);
@@ -650,9 +650,9 @@ int Lowerer::compile_function_body(FunctionDef& f, FuncInfoPtr info, const std::
     relocate_early_fin_blocks(*irf, *st_);
 
     pop_frame();
-    auto cmit = closure_meta_.find(&f);
+    auto cmit = mod_state_.closure_meta_.find(&f);
     bool simple_closure =
-        cmit == closure_meta_.end() ||
+        cmit == mod_state_.closure_meta_.end() ||
         (cmit->second.env.empty() && cmit->second.cells.empty());
     irf->can_inline = simple_closure && !irf->has_handlers && f.decorators.empty() &&
                       !(info && (info->varargs || info->kwargs));
@@ -669,8 +669,8 @@ void Lowerer::lower_funcdef(FunctionDef& f) {
     std::string label = pa_format("{}_{}", f.name, mod_.funcs.size());
     int fidx = compile_function_body(f, info, label);
 
-    auto mit = closure_meta_.find(&f);
-    const ClosureMeta* meta = mit == closure_meta_.end() ? nullptr : &mit->second;
+    auto mit = mod_state_.closure_meta_.find(&f);
+    const ClosureMeta* meta = mit == mod_state_.closure_meta_.end() ? nullptr : &mit->second;
 
     // 无捕获：函数值指向静态闭包（rc = INT64_MIN，永生）。
     // 有捕获：运行时分配闭包对象，填 code 和各 cell 指针。
@@ -774,8 +774,8 @@ bool Lowerer::is_wraps_decorator(const Expr* e) const {
         return mod && mod->builtin && mod->name == "functools";
     }
     if (auto* fn = dynamic_cast<const Name*>(call->func.get())) {
-        auto it = native_aliases_.find(fn->id);
-        return it != native_aliases_.end() && it->second.module == "functools" &&
+        auto it = mod_state_.native_aliases_.find(fn->id);
+        return it != mod_state_.native_aliases_.end() && it->second.module == "functools" &&
                it->second.member == "wraps";
     }
     return false;
@@ -794,8 +794,8 @@ bool Lowerer::is_lru_cache_decorator(const Expr* e) const {
         return mod && mod->builtin && mod->name == "functools";
     }
     if (auto* fn = dynamic_cast<const Name*>(target)) {
-        auto it = native_aliases_.find(fn->id);
-        return it != native_aliases_.end() && it->second.module == "functools" &&
+        auto it = mod_state_.native_aliases_.find(fn->id);
+        return it != mod_state_.native_aliases_.end() && it->second.module == "functools" &&
                it->second.member == "lru_cache";
     }
     return false;

@@ -55,7 +55,7 @@ VReg Lowerer::lower_comp(Expr& e) {
     if (any_async) {
         if (!st_->is_coroutine) {
             err(e.line, e.col, "'async for' in a comprehension requires an async function");
-        } else if (comp_ctx_node_ != &e) {
+        } else if (gen_state_.comp_ctx_node_ != &e) {
             err(e.line, e.col,
                 "'async for' in a comprehension is only supported as a statement, "
                 "assignment or return value");

@@ -205,8 +205,8 @@ TypePtr Lowerer::name_ty(const std::string& name) {
     return t_unknown();}
 
 int Lowerer::global_idx_as(const std::string& name, TypePtr ty) {
-    auto it = global_ids_.find(name);
-    if (it != global_ids_.end()) {
+    auto it = mod_state_.global_ids_.find(name);
+    if (it != mod_state_.global_ids_.end()) {
         IRGlobal& g = mod_.globals[it->second];
         if (ty && g.ty && g.ty->kind == TyKind::Unknown) {
             g.ty = ty;
@@ -222,12 +222,12 @@ int Lowerer::global_idx_as(const std::string& name, TypePtr ty) {
     if (!opts_.module_symbol.empty())
         g.symbol = module_global_symbol(opts_.module_symbol, name);
     mod_.globals.push_back(std::move(g));
-    global_ids_[name] = id;
+    mod_state_.global_ids_[name] = id;
     return id;}
 
 int Lowerer::global_idx(const std::string& name) {
-    auto it = global_ids_.find(name);
-    if (it != global_ids_.end()) return it->second;
+    auto it = mod_state_.global_ids_.find(name);
+    if (it != mod_state_.global_ids_.end()) return it->second;
     TypePtr ty = t_unknown();
     if (auto* ms = tc_.module_scope()) {
         auto sit = ms->vars.find(name);

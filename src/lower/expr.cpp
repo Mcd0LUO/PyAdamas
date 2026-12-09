@@ -48,8 +48,8 @@ bool Lowerer::bad_elem(const TypePtr& from, const TypePtr& to) {
 }
 
 VReg Lowerer::local_class_object(const std::string& name) {
-    auto it = classes_.find(name);
-    if (it == classes_.end()) {
+    auto it = class_state_.classes_.find(name);
+    if (it == class_state_.classes_.end()) {
         err(0, 0, pa_format("class '{}' is not available here", name));
         return const_none();
     }

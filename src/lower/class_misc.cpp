@@ -160,7 +160,7 @@ int Lowerer::compile_ctor_wrapper(ClassDef& clsdef, const ClassInfoPtr& ci, int 
     g.ty = fty;
     int gi = static_cast<int>(mod_.globals.size());
     mod_.globals.push_back(std::move(g));
-    global_ids_["__pyadamas$new$" + ci->name] = gi;
+    mod_state_.global_ids_["__pyadamas$new$" + ci->name] = gi;
     Inst fa;
     fa.op = IrOp::FuncAddr;
     fa.imm = widx;

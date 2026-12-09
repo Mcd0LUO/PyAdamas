@@ -16,7 +16,7 @@ int Lowerer::compile_suspendable_function(FunctionDef& f, FuncInfoPtr info,
     int ridx = static_cast<int>(mod_.funcs.size()) - 1;
     IRFunction* cw = mod_.add_func(label);
     int cidx = static_cast<int>(mod_.funcs.size()) - 1;
-    if (owner) fn_owner_class_[irf] = owner;
+    if (owner) class_state_.fn_owner_class_[irf] = owner;
     // P4 块3：生成器/协程方法帧同样显示裸方法名（resume 与包装同口径）。
     if (owner && opts_.lang_gaps) {
         irf->debug_name = f.name;
@@ -34,7 +34,7 @@ int Lowerer::compile_suspendable_function(FunctionDef& f, FuncInfoPtr info,
 
     const Scope* scope = tc_.scope_of(&f);
     push_frame(irf, scope);
-    if (auto it = closure_meta_.find(&f); it != closure_meta_.end()) st_->closure = &it->second;
+    if (auto it = mod_state_.closure_meta_.find(&f); it != mod_state_.closure_meta_.end()) st_->closure = &it->second;
     st_->is_generator = true;
     st_->is_coroutine = is_coro;
     st_->is_async_generator = is_agen;
@@ -103,7 +103,7 @@ int Lowerer::compile_suspendable_function(FunctionDef& f, FuncInfoPtr info,
     }
     irf->env_slot = -1;  // %r10 只在创建包装里用
 
-    if (auto pit = func_parent_.find(&f); pit != func_parent_.end() && pit->second) {
+    if (auto pit = mod_state_.func_parent_.find(&f); pit != mod_state_.func_parent_.end() && pit->second) {
         st_->self_def = &f;
         st_->self_idx = cidx;
         st_->self_type = new_ty(TyKind::Func);
@@ -168,9 +168,9 @@ int Lowerer::compile_suspendable_function(FunctionDef& f, FuncInfoPtr info,
                     st_->loop_cleanup_depth.push_back(c.loop_depth);
                     pushed_loop = true;
                 }
-                ++close_replay_depth_;
+                ++gen_state_.close_replay_depth_;
                 stmts(*c.body);
-                --close_replay_depth_;
+                --gen_state_.close_replay_depth_;
                 if (pushed_loop) {
                     st_->loops.pop_back();
                     st_->loop_cleanup_depth.pop_back();

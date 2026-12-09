@@ -41,8 +41,8 @@ VReg Lowerer::expr(Expr& e) {
                     return retype(raw, mk_class_obj(
                                           mk_class(const_cast<ClassInfo*>(st_->class_self_ty))));
                 }
-                auto cid = class_ids_.find(st_->class_self_ty);
-                VReg raw = const_int(cid == class_ids_.end() ? 0 : cid->second);
+                auto cid = class_state_.class_ids_.find(st_->class_self_ty);
+                VReg raw = const_int(cid == class_state_.class_ids_.end() ? 0 : cid->second);
                 return retype(raw, mk_class(const_cast<ClassInfo*>(st_->class_self_ty)));
             }
             // 0.578：类体求值表（栈顶那层）——带标注的类体赋值是字段，
@@ -70,9 +70,9 @@ VReg Lowerer::expr(Expr& e) {
             }
             if (is_cell(n.id)) return load_typed(read_cell(n.id));
             if (is_env(n.id)) return load_typed(read_env(n.id));
-            if (auto it = imported_classes_.find(n.id); it != imported_classes_.end())
+            if (auto it = mod_state_.imported_classes_.find(n.id); it != mod_state_.imported_classes_.end())
                 return imported_class_object(it->second);
-            if (native_aliases_.count(n.id)) {
+            if (mod_state_.native_aliases_.count(n.id)) {
                 err(e.line, e.col,
                     pa_format("native function '{}' cannot be used as a value", n.id));
                 return const_none();
@@ -82,7 +82,7 @@ VReg Lowerer::expr(Expr& e) {
                 return const_none();
             }
             // 类名在值位置：取类定义点写好的运行期类对象单例。
-            if (!is_local(n.id) && classes_.count(n.id)) return local_class_object(n.id);
+            if (!is_local(n.id) && class_state_.classes_.count(n.id)) return local_class_object(n.id);
             // P4（lang_gaps）：内建异常类在值位置 → 运行期类对象单例。
             // 以前这里落到 LoadGlobal 读一个不存在的空槽（值退化成 0，
             // contextlib.suppress 的同一性/比较全丢）。现在发 ExcClassObj：

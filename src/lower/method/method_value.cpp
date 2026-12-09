@@ -85,8 +85,8 @@ VReg Lowerer::lower_method_value(Attribute& at) {
     int direct = -1;
     int cls_id = -1;
     if (class_recv) {
-        auto cid = class_ids_.find(cls);
-        if (cid == class_ids_.end() || m->slot < 0) {
+        auto cid = class_state_.class_ids_.find(cls);
+        if (cid == class_state_.class_ids_.end() || m->slot < 0) {
             err(at.line, at.col,
                 pa_format("method value '{}.{}' is not available here", cls->name, at.attr));
             return const_none();
@@ -164,8 +164,8 @@ VReg Lowerer::lower_method_value(Attribute& at) {
             if (class_recv) {
                 all.push_back(const_int(cls_id));
             } else {
-                auto cid = class_ids_.find(cls);
-                all.push_back(const_int(cid == class_ids_.end() ? 0 : cid->second));
+                auto cid = class_state_.class_ids_.find(cls);
+                all.push_back(const_int(cid == class_state_.class_ids_.end() ? 0 : cid->second));
             }
         }
         for (VReg a : args) all.push_back(a);

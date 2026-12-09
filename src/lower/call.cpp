@@ -292,8 +292,8 @@ std::vector<VReg> Lowerer::bind_args(Call& c, const FuncInfoPtr& info, FunctionD
             if (auto cv = as_const(de)) return cv;
             // 0.580：def f(a=_ONE) —— 模块级字面量常量编译期折叠
             if (de && de->kind == ExprKind::Name) {
-                auto it = module_consts_.find(static_cast<const Name&>(*de).id);
-                if (it != module_consts_.end()) return it->second;
+                auto it = mod_state_.module_consts_.find(static_cast<const Name&>(*de).id);
+                if (it != mod_state_.module_consts_.end()) return it->second;
             }
             return std::nullopt;
         }
@@ -367,8 +367,8 @@ std::vector<VReg> Lowerer::bind_args(Call& c, const FuncInfoPtr& info, FunctionD
             const Expr* de = info->kwonly[i].default_expr;
             cv = as_const(de);
             if (!cv && de && de->kind == ExprKind::Name) {
-                auto it = module_consts_.find(static_cast<const Name&>(*de).id);
-                if (it != module_consts_.end()) cv = it->second;
+                auto it = mod_state_.module_consts_.find(static_cast<const Name&>(*de).id);
+                if (it != mod_state_.module_consts_.end()) cv = it->second;
             }
         }
         if (!cv && defn && i < defn->args.kw_defaults.size() && defn->args.kw_defaults[i])
@@ -417,10 +417,10 @@ std::vector<VReg> Lowerer::bind_args(Call& c, const FuncInfoPtr& info, FunctionD
 // 两类构造点共用：只依赖 ClassInfo 的字段布局、class_attrs（导入类是 A8-3
 // 的外部全局）与 enum_members（导入类是接口里的编译期表）。
 VReg Lowerer::lower_construct(Call& c, const ClassInfoPtr& cls) {
-    auto cid_it = class_ids_.find(cls.get());
+    auto cid_it = class_state_.class_ids_.find(cls.get());
     if (cls->is_enum) return lower_enum_by_value(c, cls.get());
 
-    if (cid_it == class_ids_.end()) {
+    if (cid_it == class_state_.class_ids_.end()) {
         err(c.line, c.col,
             pa_format("class '{}' is not available here (nested classes are not supported yet)",
                         cls->name), "E3001");
@@ -510,8 +510,8 @@ VReg Lowerer::lower_construct(Call& c, const ClassInfoPtr& cls) {
                 // 刚构造出来的对象类型是确定的：本模块的类可以直接调用
                 // 它 vtable 槽里的实现（子类构造函数同理，槽已按 MRO 解析）。
                 bool direct = false;
-                if (auto cid = class_ids_.find(cls.get());
-                    cid != class_ids_.end() && im->slot >= 0) {
+                if (auto cid = class_state_.class_ids_.find(cls.get());
+                    cid != class_state_.class_ids_.end() && im->slot >= 0) {
                     const auto& vt = mod_.classes[static_cast<size_t>(cid->second)].vtable;
                     if (im->slot < static_cast<int>(vt.size())) {
                         int fidx = vt[static_cast<size_t>(im->slot)];
@@ -759,15 +759,15 @@ VReg Lowerer::lower_call(Call& c) {
         // 富异常（有字段/方法）不产生扁平值，走普通类构造（vtable 实例）。
         const ClassInfo* rich_exc = nullptr;
         if (!exc_ctor) {
-            auto eit = classes_.find(n.id);
-            if (eit != classes_.end() && eit->second->is_exception_class) {
+            auto eit = class_state_.classes_.find(n.id);
+            if (eit != class_state_.classes_.end() && eit->second->is_exception_class) {
                 if (eit->second->is_rich_exception) rich_exc = eit->second.get();
                 else {
                     exc_ctor = true;
                     exc_name = eit->second->name;
                 }
-            } else if (auto iit = imported_classes_.find(n.id);
-                       iit != imported_classes_.end() && iit->second.cls &&
+            } else if (auto iit = mod_state_.imported_classes_.find(n.id);
+                       iit != mod_state_.imported_classes_.end() && iit->second.cls &&
                        iit->second.cls->is_exception_class) {
                 if (iit->second.cls->is_rich_exception)
                     return construct_imported(iit->second, c, mk_class(iit->second.cls.get()));
@@ -775,7 +775,7 @@ VReg Lowerer::lower_call(Call& c) {
                 exc_name = iit->second.cls->external_name();
             }
         }
-        if (rich_exc) return lower_construct(c, classes_[n.id]);
+        if (rich_exc) return lower_construct(c, class_state_.classes_[n.id]);
         if (exc_ctor) {
             VReg type = const_str(exc_name);
             // 关键字实参：求值但丢弃（简化）。多位置参 → 建 args 列表。
@@ -821,8 +821,8 @@ VReg Lowerer::lower_call(Call& c) {
         }
         // sizeof / addr 是值类型 struct 的特殊形式；用户自己定义了同名
         // 函数或类时按普通调用处理。
-        if ((n.id == "sizeof" || n.id == "addr") && !func_defs_.count(n.id) &&
-            !classes_.count(n.id))
+        if ((n.id == "sizeof" || n.id == "addr") && !mod_state_.func_defs_.count(n.id) &&
+            !class_state_.classes_.count(n.id))
             return lower_struct_builtin(n.id, c);
         if (is_builtin(n.id)) {
             static const std::unordered_set<std::string> kBuiltins = {
@@ -869,19 +869,19 @@ VReg Lowerer::lower_call(Call& c) {
                 return def_heap(mk_class(const_cast<ClassInfo*>(st_->class_self_ty)),
                                 std::move(in));
             }
-            auto it = classes_.find(st_->class_self_ty->name);
-            if (it != classes_.end()) return lower_construct(c, it->second);
+            auto it = class_state_.classes_.find(st_->class_self_ty->name);
+            if (it != class_state_.classes_.end()) return lower_construct(c, it->second);
         }
         // 值类型构造：Point(1.0, 2.0)。按字段声明顺序逐位置求值。
         if (StructInfo* si = tc_.struct_info(n.id))
             return lower_struct_construct(c, si);
         // 类名直接调用 = 构造。类名不是可求值的表达式，必须在这里拦，
         // 否则会退化成 LoadGlobal 读到一个空槽。
-        if (auto it = classes_.find(n.id); it != classes_.end())
+        if (auto it = class_state_.classes_.find(n.id); it != class_state_.classes_.end())
             return lower_construct(c, it->second);
-        if (auto it = imported_classes_.find(n.id); it != imported_classes_.end())
+        if (auto it = mod_state_.imported_classes_.find(n.id); it != mod_state_.imported_classes_.end())
             return construct_imported(it->second, c, mk_class(it->second.cls.get()));
-        if (auto it = native_aliases_.find(n.id); it != native_aliases_.end()) {
+        if (auto it = mod_state_.native_aliases_.find(n.id); it != mod_state_.native_aliases_.end()) {
             if (it->second.module == "asyncio") return lower_asyncio(it->second.member, c);
             if (it->second.module == "itertools")
                 return lower_itertools(it->second.member, c);
@@ -914,8 +914,8 @@ VReg Lowerer::lower_call(Call& c) {
         bool class_ref = false;
         if (c.func->kind == ExprKind::Name) {
             auto& n = static_cast<Name&>(*c.func);
-            class_ref = (classes_.count(n.id) && !st_->slots.count(n.id)) ||
-                        imported_classes_.count(n.id) ||
+            class_ref = (class_state_.classes_.count(n.id) && !st_->slots.count(n.id)) ||
+                        mod_state_.imported_classes_.count(n.id) ||
                         (!st_->class_self_name.empty() && n.id == st_->class_self_name);
         }
         if (!class_ref && nt && nt->kind == TyKind::Class && nt->cls) {
@@ -1018,8 +1018,8 @@ VReg Lowerer::lower_call(Call& c) {
             return def_heap(exc_ty, std::move(in));
         }
         if (cls) {
-            if (auto it = classes_.find(cls->name);
-                it != classes_.end() && it->second.get() == cls)
+            if (auto it = class_state_.classes_.find(cls->name);
+                it != class_state_.classes_.end() && it->second.get() == cls)
                 return lower_construct(c, it->second);
             if (const ImportedClass* ic = find_imported_class(cls))
                 return construct_imported(*ic, c, mk_class(cls));
@@ -1055,8 +1055,8 @@ VReg Lowerer::lower_call(Call& c) {
 
     FunctionDef* fdef = nullptr;
     if (c.func->kind == ExprKind::Name) {
-        auto it = func_defs_.find(static_cast<Name&>(*c.func).id);
-        if (it != func_defs_.end()) fdef = it->second;
+        auto it = mod_state_.func_defs_.find(static_cast<Name&>(*c.func).id);
+        if (it != mod_state_.func_defs_.end()) fdef = it->second;
     }
 
     std::vector<VReg> args = bind_args(c, info, fdef);

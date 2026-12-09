@@ -436,11 +436,11 @@ VReg Lowerer::lower_compare(Compare& c) {
                 if (e && e->kind == ExprKind::Name) {
                     auto& id = static_cast<Name*>(e)->id;
                     if (!is_bound_here(id)) {
-                        if (auto cit = classes_.find(id);
-                            cit != classes_.end() && cit->second)
+                        if (auto cit = class_state_.classes_.find(id);
+                            cit != class_state_.classes_.end() && cit->second)
                             return cit->second->name;
-                        if (auto iit = imported_classes_.find(id);
-                            iit != imported_classes_.end())
+                        if (auto iit = mod_state_.imported_classes_.find(id);
+                            iit != mod_state_.imported_classes_.end())
                             return iit->second.cls ? iit->second.cls->name : id;
                         if (TcQuery::is_builtin_name(id)) return id;
                     }

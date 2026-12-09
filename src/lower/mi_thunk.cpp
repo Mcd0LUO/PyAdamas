@@ -85,8 +85,8 @@ void Lowerer::install_mi_thunks(const ClassInfoPtr& ci, int cid) {
     // layout 链上每个类已装的 thunk（槽 → fidx），给子类复用，避免重复生成。
     std::unordered_map<int, int> reuse;
     for (const ClassInfo* k = ci.get(); k; k = k->layout_base) {
-        auto kcid = class_ids_.find(k);
-        if (kcid == class_ids_.end()) continue;
+        auto kcid = class_state_.class_ids_.find(k);
+        if (kcid == class_state_.class_ids_.end()) continue;
         const auto& kvt = mod_.classes[static_cast<size_t>(kcid->second)].vtable;
         for (size_t s = 0; s < kvt.size() && s < vt.size(); ++s) {
             int f = kvt[s];
@@ -99,8 +99,8 @@ void Lowerer::install_mi_thunks(const ClassInfoPtr& ci, int cid) {
         const ClassInfo* base = entry.first;
         int start = entry.second;
         if (!base) continue;
-        auto bcid = class_ids_.find(base);
-        if (bcid == class_ids_.end()) {
+        auto bcid = class_state_.class_ids_.find(base);
+        if (bcid == class_state_.class_ids_.end()) {
             // 导入的非主基类：拿不到它的 vtable，装不了 thunk。以前是静默 continue，
             // 于是 `from mod import Base2; class Sub(Base1, Base2): ...` 里通过
             // Sub 调 Base2 的方法会走未调整 self 的外部符号（静默错）。

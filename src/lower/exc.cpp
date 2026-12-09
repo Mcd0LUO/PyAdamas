@@ -26,13 +26,13 @@ const ClassInfo* Lowerer::rich_exc_handler(ExceptHandler* h) {
     if (!h || h->name.empty() || !h->type) return nullptr;
     if (h->type->kind != ExprKind::Name) return nullptr;
     auto& n = static_cast<Name&>(*h->type);
-    if (auto it = classes_.find(n.id); it != classes_.end() && it->second) {
+    if (auto it = class_state_.classes_.find(n.id); it != class_state_.classes_.end() && it->second) {
         if (it->second->is_exception_class && it->second->is_rich_exception)
             return it->second.get();
         return nullptr;
     }
     // 跨模块导入的富异常类：except as e 绑定 mirror 实例。
-    if (auto iit = imported_classes_.find(n.id); iit != imported_classes_.end()) {
+    if (auto iit = mod_state_.imported_classes_.find(n.id); iit != mod_state_.imported_classes_.end()) {
         const ClassInfo* cls = iit->second.cls.get();
         if (cls && cls->is_exception_class && cls->is_rich_exception) return cls;
     }
@@ -49,12 +49,12 @@ bool Lowerer::exc_type_name(Expr& e, std::string& out) {
             out = n.id;
             return true;
         }
-        if (auto it = classes_.find(n.id); it != classes_.end() && it->second) {
+        if (auto it = class_state_.classes_.find(n.id); it != class_state_.classes_.end() && it->second) {
             if (!it->second->is_exception_class) return false;
             out = it->second->name;
             return true;
         }
-        if (auto iit = imported_classes_.find(n.id); iit != imported_classes_.end()) {
+        if (auto iit = mod_state_.imported_classes_.find(n.id); iit != mod_state_.imported_classes_.end()) {
             const ClassInfo* cls = iit->second.cls.get();
             if (!cls || !cls->is_exception_class) return false;
             out = cls->external_name();
@@ -562,9 +562,9 @@ void Lowerer::lower_try_zero_cost(Try& t) {
     // 方案 A 第一步：登记「当前正在降级的 try 区域」（只记账，无消费者）。
     // lp_block/end_block/land_direct_block 在 body 降级期间还拿不到 ——
     // 相关块必须建在 body 指令之后（.LEHE 要落在 body 之后），见下面回填。
-    zc_try_stack_.push_back(ZcRegion{});
-    zc_try_stack_.back().handlers = static_cast<int>(t.handlers.size());
-    zc_try_stack_.back().has_finally = has_fin;
+    exc_state_.zc_try_stack_.push_back(ZcRegion{});
+    exc_state_.zc_try_stack_.back().handlers = static_cast<int>(t.handlers.size());
+    exc_state_.zc_try_stack_.back().has_finally = has_fin;
     // has_with 恒 false：collect_zero_cost_tries 已把「体内 / handler 里带
     // with」的 try 排除在零开销路径之外（with 用 setjmp 保护 __exit__）。
     ++st_->zc_raise_depth;
@@ -661,11 +661,11 @@ void Lowerer::lower_try_zero_cost(Try& t) {
     // 回填 ZcRegion 并出栈：往下就是 handler 体（不在 try 保护区里，
     // raise 在 handler 里不能被当成「在 try 体内」）。
     {
-        ZcRegion& zr = zc_try_stack_.back();
+        ZcRegion& zr = exc_state_.zc_try_stack_.back();
         zr.lp_block = region.lp_block;
         zr.end_block = region.end_block;
         zr.land_direct_block = land_direct;
-        zc_try_stack_.pop_back();
+        exc_state_.zc_try_stack_.pop_back();
     }
     // 异常路径同样要退出表驱动展开区：正常路径的 EhEnd 会调 pa_eh_leave，
     // 但抛出时走不到那里。不补这一步，pa_eh_depth 会一直 > 0，之后**别的**
