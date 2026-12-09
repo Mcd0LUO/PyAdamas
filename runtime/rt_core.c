@@ -1111,8 +1111,10 @@ void pa_str_fast_mode_init(void) {
        定死，保证快路径的「统计关闭」判断不依赖「是否发生过一次通用分配」。 */
     if (mstat_on < 0) mstat_on = getenv("PYADAMAS_VT_STATS") ? 1 : 0;
     const int diag_on = pa_diag_rc_init();
+    /* rc_stats_on 也并进这一次性判定：它在 main 序言里（pa_rc_stats_init）
+       早于本函数就固定下来，热路径的释放快判因此少一次全局读。 */
     pa_str_sso_fast = (gc_untracked_leaves && rc_index_off && !pa_heap_per_m_fast &&
-                       mstat_on == 0 && diag_on == 0)
+                       mstat_on == 0 && diag_on == 0 && rc_stats_on == 0)
                           ? 1
                           : 0;
 #endif
@@ -2781,6 +2783,28 @@ void pa_rc_inc_slow(void* p) {
 /* 慢路径：计数归零时的真正释放，或收集期间的特殊处理。
    正常路径（rc 从 N 减到 N-1，N-1 > 0）由头文件里的 pa_rc_dec 内联完成。 */
 void pa_rc_dec_slow(void* p) {
+    /* 0.953（R10）：SSO 串「归零释放」的入口快判。生成代码对 str 临时值的
+       dec 在 rc<=1 时直接调本函数；通用释放本体要先过统计/GC 阶段/原子 RC/
+       per-M/弱引用钩子/诊断/__del__ 一整套门禁（实测每轮 65 Ir），而
+       exact-RC 叶子模式下这些门禁全部是常量假、串也没有 dtor/码点索引。
+       这里一次判完后直接按固定档位挂回 str_pool，与函数尾部已有的 SSO
+       快分支逐位同语义；任一条件不成立就落回原路径，行为完全不变。
+       （pa_str_sso_fast 已蕴含 mstat_on==0 / 诊断关闭 / 非 per-M / 非调试
+       分配器；这里额外要求 rc_stats_on==0、非收集期、非原子 RC、无弱引用
+       钩子 —— 它们都是入口序言之后仍可能变化的全局。） */
+    if (__builtin_expect(p != NULL, 1)) {
+        PyAdamasRc* fh = (PyAdamasRc*)p - 1;
+        /* kind 放最前：非串对象的 rc_dec_slow 只多付 3 条比较就回落。 */
+        if (__builtin_expect(fh->kind == PYADAMAS_RC_STR && pa_str_sso_fast &&
+                                 fh->marked == PYADAMAS_RC_UNTRACKED &&
+                                 fh->size == (uint32_t)STR_SSO_OBJ_SIZE &&
+                                 fh->rc == 1 && pa_gc_phase_fast == 0 &&
+                                 !pa_rc_atomic_enabled && pa_weak_hook == NULL,
+                             0)) {
+            str_sso_free_fast(fh);
+            return;
+        }
+    }
     if (rc_stats_on) stat_rc_dec++;
     if (!p) return;
     PyAdamasRc* h = (PyAdamasRc*)p - 1;
@@ -3080,7 +3104,7 @@ void* pa_closure_new(int64_t code, int64_t n_caps) {
 /* 短串 SSO：<=7 字节直接内联在 PyAdamasStr::hash 的 8 字节里，
    data 指向这段内联区；长串仍用结构体后面的独立字符区。
    值仍然是 8 字节指针（不是 tagged value），所以对象本身仍走 RC/GC。 */
-#define STR_INLINE_MAX 7
+#define STR_INLINE_MAX PYADAMAS_STR_INLINE_MAX
 
 /* ── UTF-8 工具 ────────────────────────────────────────────────
    码点数 = 非续字节（(b & 0xC0) != 0x80）的个数。对合法 UTF-8 精确，
