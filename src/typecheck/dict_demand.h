@@ -11,6 +11,10 @@
 //     导入类（flat 记录）的写额外记一条 (定义模块, 导出类名)，front 全部完成后
 //     由 driver/build_merge.cpp 一次全局合并，回传定义模块本地 ClassInfo；
 //     本地类的写仍然立即置位（同模块内可见性与串行一致）。
+//   * 第二轮 front（P4-S2b）：全局合并完成后，driver 通过 install_preset()
+//     安装最终需求集；build_unit_front 在 typecheck 成功后、构造接口前把
+//     「本模块定义」的那部分需求预置到本地 ClassInfo，使这一轮的诊断与类型
+//     看到最终 needs_dict（而不是等到 front 全部结束才合并）。默认路径不安装。
 #pragma once
 
 #include <set>
@@ -33,6 +37,14 @@ inline Set*& slot() {
 }
 
 inline void install(Set* s) { slot() = s; }
+
+// 第二轮 front 的预置需求集：driver 在全局合并后安装，build_unit_front 在
+// typecheck 成功后把 (本模块, 本地类) 的需求置位。nullptr = 未安装（默认）。
+inline const Set*& preset() {
+    static thread_local const Set* s = nullptr;
+    return s;
+}
+inline void install_preset(const Set* s) { preset() = s; }
 
 // 所有 needs_dict 写点的统一入口（替换 `cls->needs_dict = true`）。
 // 单调：只 false→true，无清除（设计 §3 前提 P1）。

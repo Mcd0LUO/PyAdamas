@@ -544,49 +544,283 @@ bool build_parallel(Program& p, int jobs, bool emit_parallel) {
     return !any_failed;
 }
 
-// ── P2-S2（PYADAMAS_JOBS_EMIT=3）：方案 A 第一版 ────────────────────
-// 串行默认路径里 ClassInfo::needs_dict 是跨模块共享可变状态：定义模块的布局
-// （lower 的 collect_classes）只能看到它自己 front/lower 之前的写，导入方 front
-// 的写永远回传不到定义模块 → 跨模块 setattr 运行期 panic（设计 §2c）。本模式
-// 把流水线改成：所有模块 front（收集 (定义模块, 类名) 需求）→ 一次全局单调
-// 合并（回传定义模块本地 ClassInfo + 所有导出的 flat 记录）→ 所有 lower/codegen
-// → finish。front/lower 仍按 p.order 串行，无并行调度，因此同一输入两次运行
-// 逐字节一致。与默认串行的差异只出现在「导入方 front 对 needs_dict 的写会改变
-// 定义模块布局」的顺序敏感程序上（设计允许：更好但不相同）。
-// 本版 lower 的写点仍保持串行可见性（lower 未并行化），其需求只记录不合并。
+// ── P4-S2b：mode3 两轮 front + lower-only 合并 + lower/codegen/as 并行 ──
+//
+// P3 的 mode3 只合并「front 能收集到」的需求：lower 阶段独有的写（如
+// xmod_getattr 的 lower:expr:attr-read-fallback）在定义模块布局定型后才出现，
+// 回传不到定义模块 → 审计里表现为「lower 写无前置 front 写」，语义上仍是串行
+// 可见性的特例。本版补上两件事：
+//
+//   第一轮（探测，串行 front+lower）：front/lower 的 needs_dict 写点按串行语义
+//     立即生效（等价默认路径），同时把 (定义模块, 类名) 需求记进每模块集合。
+//     诊断先缓冲：本轮只负责收集需求。若最终**没有任何需求**且无错误，直接
+//     沿用本轮产物（与串行默认逐字节等价），只把 codegen/as 并行化 —— 这是
+//     大多数语料的快路径，不付第二轮成本。
+//   全局合并：需求并集（front + lower）一次单调合并（定义模块本地 ClassInfo +
+//     所有 flat 记录）。
+//   第二轮（权威，front 串行）：重置 tc/info、重新解析 AST，用合并后的最终
+//     needs_dict 重跑 front（build_unit_front 在 typecheck 后预置本模块需求），
+//     使诊断/类型与最终布局一致；随后再合并一次（第二轮 front 新发现的需求）。
+//     接口在 finish 阶段按合并后的 info 重新编码。
+//   lower/codegen/as 按模块并行：合并后 needs_dict 只读（lower 阶段冻结，写点
+//     转 violation），模块之间不再有跨模块可写状态；codegen 只读本模块 IR +
+//     整程序选项。产物确定性：每模块 asm 只依赖本模块 IR 与全局最终 needs_dict，
+//     与调度无关 → 同一输入两次运行 asm 逐字节一致。
+//
+// lower 阶段的「新需求」检测（安全网）：第二轮 lower 冻结期出现「本来要写但
+// 旧值仍 false」→ 说明存在第一轮探测没覆盖到的 lower-only 写；整程序回退串行
+// 重降并报告，保住串行语义（不产生不完整布局），也满足「检测到 lower-only 写
+// 时回退并报告」的验收口径。
+//
+// 缓存：mode3 仍**不读模块缓存**。理由：mode3 的模块布局（needs_dict）依赖全
+// 程序所有模块 front/lower 的需求并集，而模块 manifest 只记录自身源码/依赖
+// 接口/toolchain，表达不了「后续模块的 setattr 需求改变本模块类布局」；命中
+// 旧缓存会静默复用错布局。模式位已进 toolchain_id（program_opts.cpp），mode3
+// 写出的条目不会与默认模式互相误命中；mode3 自身每次整程序重建。
+namespace {
+
+// 把 fn(0..count-1) 分给 min(jobs, count) 个线程；jobs<=1 时本线程顺序执行
+// （保持 JOBS_EMIT=3 与 JOBS 解耦：JOBS 未设时 mode3 仍是串行，只是两轮语义）。
+template <typename Fn>
+void run_parallel_tasks(size_t count, int jobs, Fn&& fn) {
+    if (count == 0) return;
+    const size_t nthreads = std::min<size_t>(static_cast<size_t>(std::max(jobs, 1)), count);
+    if (nthreads <= 1) {
+        for (size_t i = 0; i < count; ++i) fn(i);
+        return;
+    }
+    std::atomic<size_t> next{0};
+    std::vector<std::thread> workers;
+    workers.reserve(nthreads);
+    for (size_t t = 0; t < nthreads; ++t) {
+        workers.emplace_back([&] {
+            for (;;) {
+                const size_t i = next.fetch_add(1, std::memory_order_relaxed);
+                if (i >= count) return;
+                fn(i);
+            }
+        });
+    }
+    for (auto& th : workers) th.join();
+}
+
+}  // namespace
+
 bool build_parallel_merge(Program& p) {
+    using clock = std::chrono::steady_clock;
+    auto now = [] { return clock::now(); };
+    auto ms = [](auto a, auto b) {
+        return std::chrono::duration<double, std::milli>(b - a).count();
+    };
+    const bool timing = std::getenv("PYADAMAS_TIMING") != nullptr;
+    const int jobs = env_parallel_jobs();
     const size_t n = p.order.size();
-    std::vector<UnitTiming> tms(n);
-    // 1) front：串行 p.order；导入类的写额外记进本模块需求集。
+    const auto t_begin = now();
+
+    struct MergeTask {
+        ModuleUnit* unit = nullptr;
+        UnitTiming tm;
+        std::string front_diag;
+        std::string lower_diag;
+        std::string emit_diag;
+        bool front_ok = true;
+        bool lower_ok = true;
+        bool emit_ok = true;
+    };
+    std::vector<MergeTask> tasks(n);
+    for (size_t i = 0; i < n; ++i) tasks[i].unit = p.order[i];
+
+    // 清掉本轮派生状态并重新解析 AST：needs_dict 只增不减，第二轮必须从干净
+    // 的 ClassInfo 集合（= 加载态）开始，否则会看到第一轮探测的写。
+    auto reset_round = [&]() -> bool {
+        for (ModuleUnit* u : p.order) {
+            u->tc.reset();
+            u->info.reset();
+            u->ir.reset();
+            u->asm_text.clear();
+            u->from_cache = false;
+            u->ast.reset();
+            u->front_dict_demands.clear();
+            u->lower_dict_demands.clear();
+        }
+        for (auto& [key, unit] : p.units) {
+            (void)key;
+            if (!parse_unit(*unit)) return false;
+        }
+        for (MergeTask& t : tasks) {
+            t.front_diag.clear();
+            t.lower_diag.clear();
+            t.emit_diag.clear();
+            t.front_ok = t.lower_ok = t.emit_ok = true;
+        }
+        return true;
+    };
+
+    auto flush_diags = [&]() {
+        for (MergeTask& t : tasks) {
+            if (!t.front_diag.empty()) pyadamas::diag_write(t.front_diag);
+            if (!t.lower_diag.empty()) pyadamas::diag_write(t.lower_diag);
+            if (!t.emit_diag.empty()) pyadamas::diag_write(t.emit_diag);
+        }
+    };
+
+    // 回退：丢弃本模式的全部派生状态，删掉本次可能写出的 manifest（本次到
+    // fallback 之前不会写磁盘，但上一轮遗留的 manifest 可能在缓存校验里命中
+    // 旧布局），重新解析后走「front/emit 串行 + as 并行」的 build_parallel。
+    auto fallback_serial = [&](const char* why) -> bool {
+        std::fprintf(stderr,
+                     "note: PYADAMAS_JOBS_EMIT=3 fallback to serial front/emit (%s)\n", why);
+        dict_layout::reset();
+        dict_demand::install(nullptr);
+        dict_demand::install_preset(nullptr);
+        p.needs_unknown_index.store(false, std::memory_order_relaxed);
+        p.uses_c_sym_default.store(false, std::memory_order_relaxed);
+        std::error_code ec;
+        for (ModuleUnit* u : p.order) std::filesystem::remove(u->manifest_path, ec);
+        if (!reset_round()) return false;
+        return build_parallel(p, jobs, false);
+    };
+
+    // ── 第一轮（探测）：串行 front + lower，收集 front/lower 需求 ─────────
+    dict_layout::reset();
+    std::string discard_diag;
+    bool round1_errors = false;
+    pyadamas::diag_capture_begin(&discard_diag);
     for (size_t i = 0; i < n; ++i) {
         ModuleUnit& u = *p.order[i];
         dict_demand::install(&u.front_dict_demands);
-        const UnitStage stage = build_unit_front(p, u, true, false, false, nullptr, tms[i]);
+        const UnitStage stage = build_unit_front(p, u, true, false, false, nullptr, tasks[i].tm);
+        if (stage == UnitStage::kError) {
+            round1_errors = true;
+            dict_demand::install(nullptr);
+            continue;
+        }
+        if (stage == UnitStage::kEmit) {
+            dict_demand::install(&u.lower_dict_demands);
+            tasks[i].lower_ok = build_unit_lower(p, u, false, tasks[i].tm);
+            if (!tasks[i].lower_ok) round1_errors = true;
+            u.ir.reset();
+        }
         dict_demand::install(nullptr);
-        if (stage == UnitStage::kError) return false;
     }
-    // 2) 一次全局单调合并（方案 A 的最小不动点求值）。
-    if (!merge_dict_demands(p)) return false;
-    // 3) lower + codegen：串行 p.order，needs_dict 此后只读（lower 写仅记录）。
-    for (size_t i = 0; i < n; ++i) {
-        ModuleUnit& u = *p.order[i];
-        dict_demand::install(&u.lower_dict_demands);
-        const bool ok = build_unit_lower(p, u, false, tms[i]);
-        dict_demand::install(nullptr);
-        if (!ok) return false;
-        build_unit_codegen(p, u, tms[i]);
-        u.ir.reset();
+    pyadamas::diag_capture_end();
+
+    DictDemandSet merged;
+    collect_dict_demands(p, merged);
+    const bool need_round2 = !merged.empty();
+    if (!need_round2) {
+        // 无需求快路径：第一轮 front/lower 与串行默认完全同序同语义，直接沿用。
+        if (!discard_diag.empty()) pyadamas::diag_write(discard_diag);
+        if (round1_errors) return false;
     }
-    // lower 阶段对导入类 flat 记录的写只记录不合并（定义模块 layout 已定型）：
-    // 本版不改产物可见性，但把规模报出来，供两轮 front 的后续版本对照。
-    size_t lower_demands = 0;
-    for (ModuleUnit* u : p.order) lower_demands += u->lower_dict_demands.size();
-    if (p.verbose)
-        std::fprintf(stderr, "note: dict merge: %zu lower demands deferred\n", lower_demands);
-    // 4) finish：串行 as + 接口/manifest 落盘。接口在合并后的 info 上重新编码。
-    for (size_t i = 0; i < n; ++i)
-        if (!build_unit_finish(p, *p.order[i], false, nullptr, tms[i], false)) return false;
-    return true;
+    const auto t_round1 = now();
+
+    // ── 全局合并 + 第二轮 front（权威诊断/类型/接口）────────────────────
+    if (need_round2) {
+        if (!reset_round()) return false;
+        dict_demand::install_preset(&merged);
+        bool front_failed = false;
+        for (size_t i = 0; i < n; ++i) {
+            ModuleUnit& u = *p.order[i];
+            dict_demand::install(&u.front_dict_demands);
+            pyadamas::diag_capture_begin(&tasks[i].front_diag);
+            const UnitStage stage =
+                build_unit_front(p, u, true, false, false, nullptr, tasks[i].tm);
+            pyadamas::diag_capture_end();
+            dict_demand::install(nullptr);
+            tasks[i].front_ok = stage != UnitStage::kError;
+            if (!tasks[i].front_ok) front_failed = true;
+        }
+        dict_demand::install_preset(nullptr);
+        if (front_failed) {
+            flush_diags();
+            return false;
+        }
+        // 第二轮 front 自身新发现的需求并进集合；合并回定义模块本地布局 +
+        // 所有 flat 记录（接口在 finish 时按合并后的 info 重新编码）。
+        DictDemandSet round2;
+        collect_dict_demands(p, round2);
+        bool late_front = false;
+        for (const auto& k : round2)
+            if (merged.insert(k).second) late_front = true;
+        if (late_front && p.verbose)
+            std::fprintf(stderr, "note: dict merge: late front demands merged\n");
+        if (!merge_dict_demands(p, merged)) return false;
+    }
+    const auto t_front2 = now();
+
+    // ── lower：按模块并行；冻结 needs_dict（写点转 violation 检测）────────
+    if (need_round2) {
+        dict_layout::set_frozen(true);
+        run_parallel_tasks(n, jobs, [&](size_t i) {
+            MergeTask& t = tasks[i];
+            dict_demand::install(&t.unit->lower_dict_demands);
+            pyadamas::diag_capture_begin(&t.lower_diag);
+            try {
+                t.lower_ok = build_unit_lower(p, *t.unit, false, t.tm);
+            } catch (const std::exception& e) {
+                // 串行路径里这类异常由 main 统一转成 E5001；worker 里必须自己
+                // 接住，否则 std::terminate。
+                report_internal_error(t.unit->path, e.what());
+                t.lower_ok = false;
+            } catch (...) {
+                report_internal_error(t.unit->path, "unknown exception in lower worker");
+                t.lower_ok = false;
+            }
+            pyadamas::diag_capture_end();
+            dict_demand::install(nullptr);
+        });
+        dict_layout::set_frozen(false);
+        bool lower_failed = false;
+        for (const MergeTask& t : tasks)
+            if (!t.lower_ok) lower_failed = true;
+        if (lower_failed) {
+            flush_diags();
+            return false;
+        }
+        // 新需求检测：lower 记录到的需求不在合并集合里，或冻结期出现「旧值
+        // 仍 false 的写点」→ 存在探测没覆盖的 lower-only 写，回退串行重降。
+        bool novel = dict_layout::violation();
+        for (const MergeTask& t : tasks)
+            for (const auto& k : t.unit->lower_dict_demands)
+                if (!merged.count(k)) novel = true;
+        dict_layout::reset();
+        if (novel)
+            return fallback_serial("lower-only needs_dict demand outside front merge");
+    }
+    const auto t_lower = now();
+
+    // ── codegen + as + 接口/manifest：按模块并行 ─────────────────────────
+    run_parallel_tasks(n, jobs, [&](size_t i) {
+        MergeTask& t = tasks[i];
+        ModuleUnit& u = *t.unit;
+        pyadamas::diag_capture_begin(&t.emit_diag);
+        try {
+            build_unit_codegen(p, u, t.tm);
+            u.ir.reset();
+            t.emit_ok = build_unit_finish(p, u, false, nullptr, t.tm, true);
+        } catch (const std::exception& e) {
+            report_internal_error(u.path, e.what());
+            t.emit_ok = false;
+        } catch (...) {
+            report_internal_error(u.path, "unknown exception in codegen worker");
+            t.emit_ok = false;
+        }
+        pyadamas::diag_capture_end();
+    });
+    flush_diags();
+    bool any_failed = false;
+    for (const MergeTask& t : tasks)
+        if (!t.front_ok || !t.lower_ok || !t.emit_ok) any_failed = true;
+    if (timing) {
+        const auto t_end = now();
+        std::fprintf(stderr,
+                     "[timing] emit3 probe=%.1f front2=%.1f lower=%.1f codegen=%.1f "
+                     "total=%.1f ms\n",
+                     ms(t_begin, t_round1), ms(t_round1, t_front2), ms(t_front2, t_lower),
+                     ms(t_lower, t_end), ms(t_begin, t_end));
+    }
+    return !any_failed;
 }
 
 // P2-B1：模块级 codegen 并行 —— 「lower 主线程串行 + codegen/as worker」两阶段流水。

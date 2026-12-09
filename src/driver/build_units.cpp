@@ -20,6 +20,7 @@
 #include "driver/util.h"
 #include "ir/module.h"
 #include "typecheck/contract.h"
+#include "typecheck/dict_demand.h"
 #include "typecheck/typecheck.h"
 
 namespace pyadamas {
@@ -65,6 +66,19 @@ UnitStage build_unit_front(Program& p, ModuleUnit& u, bool emit_object, bool ent
     auto t1 = now();
     tm.t0 = t0;
     tm.t1 = t1;
+    // P4-S2b：第二轮 front 的预置需求集（全局合并后的最终 needs_dict）。在
+    // 诊断判定之前把「本模块定义、但由别模块 front/lower 提出」的需求置位，
+    // 这样本轮 typecheck 的读点（expr_attr / stmt / builtin 的 needs_dict 门）
+    // 与最终布局一致，不会因第一轮尚未合并而误报 E2001。
+    if (const DictDemandSet* preset = dict_demand::preset(); preset != nullptr) {
+        for (const auto& [dmod, dname] : *preset) {
+            if (dmod != u.name) continue;
+            auto cit = tc->classes().find(dname);
+            if (cit == tc->classes().end() || !cit->second || cit->second->imported())
+                continue;
+            cit->second->needs_dict = true;
+        }
+    }
     if (!tc->diags().empty()) {
         for (auto& d : tc->diags()) report(u.path, u.source, d.line, d.col, d.msg, d.code);
         // --json-diagnostics：stderr 只允许诊断 JSON 行，计数摘要不输出。
@@ -328,19 +342,29 @@ UnitStage build_unit_front(Program& p, ModuleUnit& u, bool emit_object, bool ent
 // 串行默认路径的可见性规则是「p.order 中更早模块的 front/lower 写，对更晚模块
 // 可见」；p.order 是依赖后序（定义模块在导入方之前），所以导入方 front 的写
 // 永远回传不到定义模块的 lower 布局（docs/arch/16-parallel-design.md §2c）。
-// 本函数把各模块 front 阶段收集到的需求（typecheck/dict_demand.h）做一次全局
+// 本函数把各模块 front/lower 阶段收集到的需求（typecheck/dict_demand.h）做一次全局
 // 单调合并：
 //   1) 定义模块的本地 ClassInfo 置位 —— 决定它 lower 时 collect_classes 的
 //      dict_off（这是串行路径拿不到的那部分）；
 //   2) 所有模块接口里 origin 匹配的 flat 记录置位 —— 定义模块自己 + 二段导入
 //      的再导出副本；定义模块 finish 阶段会用置位后的 info 重新编码接口字节。
 // 只做 false→true；遍历 std::set（按 (模块, 类名) 排序），与模块调度无关。
-bool merge_dict_demands(Program& p) {
-    std::set<std::pair<std::string, std::string>> demands;
+void collect_dict_demands(Program& p, DictDemandSet& out) {
     for (ModuleUnit* u : p.order) {
-        for (const auto& k : u->front_dict_demands) demands.insert(k);
+        for (const auto& k : u->front_dict_demands) out.insert(k);
         u->front_dict_demands.clear();
+        for (const auto& k : u->lower_dict_demands) out.insert(k);
+        u->lower_dict_demands.clear();
     }
+}
+
+bool merge_dict_demands(Program& p) {
+    DictDemandSet demands;
+    collect_dict_demands(p, demands);
+    return merge_dict_demands(p, demands);
+}
+
+bool merge_dict_demands(Program& p, const DictDemandSet& demands) {
     size_t local_hits = 0;
     size_t unmerged = 0;
     for (const auto& [dmod, dname] : demands) {
