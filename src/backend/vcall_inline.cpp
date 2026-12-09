@@ -341,4 +341,47 @@ bool AsmGen::gen_guarded_vcall_direct(const Inst& in, bool keep_int_result, int 
     return true;
 }
 
+// P8：IR 级 2 路守卫直调（PYADAMAS_DEVIRT_GUARD）。候选由 opt/devirt.cpp 的
+// devirt_guard_module 静态算好（Inst::guard_fn0/1：接收者静态类子类闭包内该槽
+// 恰好两种实现），后端只负责发射，**不再做任何类/槽分析**：
+//
+//   self = recv; fn = self->vtable[slot];
+//   fn == &impl0 ? impl0(self, args...) : fn == &impl1 ? impl1(...) : 原 vcall
+//
+// 守卫比较实际实现指针（与 gen_guarded_vcall_direct / 叶子内联同一安全论证）：
+// 指针相同 ⇒ 慢路径会调到同一入口 ⇒ 快慢路径逐条等价；闭包外接收者（Any 注入
+// 的非子类实例）必然失配 → 回退原 vcall。整个守卫序列发射在 VCall 指令位置，
+// EH 区域标签（EhBegin/EhEnd）覆盖全部快/慢路径调用。
+bool AsmGen::gen_guarded_vcall_ir(const Inst& in) {
+    if (in.guard_fn0 < 0 || in.imm < 0 || in.a == kNoReg) return false;
+    int fns[2] = {in.guard_fn0, in.guard_fn1};
+    int nf = in.guard_fn1 >= 0 ? 2 : 1;
+    for (int i = 0; i < nf; ++i)
+        if (fns[i] < 0 || static_cast<size_t>(fns[i]) >= m_->funcs.size()) return false;
+    if (nf == 2 && fns[0] == fns[1]) nf = 1;  // 同一实现被两个类共享（理论上游已去重）
+
+    comment(in.text() + " -> guarded direct call");
+    const std::string self = arg_reg_i(0);
+    move_to(self, src_op(in.a));
+    line(pa_format("movq ({}), %r11", self));
+    line(pa_format("movq {}(%r11), %r11", in.imm * 8));
+    const std::string done = fresh_label("vdcallend");
+    std::string hit[2];
+    for (int i = 0; i < nf; ++i) {
+        hit[i] = fresh_label("vdcallhit");
+        line(pa_format("leaq {}(%rip), %r10", entry_ref(fns[i])));
+        line("cmpq %r10, %r11");
+        emit_jmp("je", hit[i]);
+    }
+    gen_vcall(in, false);  // 慢路径：与未标注时逐字节相同
+    emit_jmp("jmp", done);
+    for (int i = 0; i < nf; ++i) {
+        label(hit[i]);
+        gen_vcall(in, false, fns[i]);  // 直调：装填/spill/结果落盘与间接版一致
+        emit_jmp("jmp", done);
+    }
+    label(done);
+    return true;
+}
+
 }  // namespace pyadamas

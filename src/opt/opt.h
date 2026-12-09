@@ -30,4 +30,12 @@ bool devirt_module(IRModule& m);
 bool devirt_vcall_on();
 bool devirt_vcall_module(IRModule& m);
 
+// 多实现 VCall 的 2 路守卫直调（opt/devirt.cpp 的 devirt_guard_module）：
+// 接收者静态类的子类闭包内该槽恰好两种实现（闭包/槽表静态可枚举）时，把两个
+// 候选记到 Inst::guard_fn*（A/B 规则先行，单实现仍直调）；后端发射
+// 「比较实现指针 → 命中直调 / 未命中回退原 vcall」。门控 PYADAMAS_DEVIRT_GUARD
+// （默认关）；开启时 A/B 规则一并生效，由 optimize_ir 在最前面（内联之前）调用。
+bool devirt_guard_on();
+bool devirt_guard_module(IRModule& m);
+
 }  // namespace pyadamas

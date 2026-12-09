@@ -98,6 +98,14 @@ struct Inst {
     bool dyn_boxed_args = false;
     bool ret_raw_f64 = false;  // 0.908：调用点期望 float，shim 直接把返回值给成 double 位模式
 
+    // P8：多实现 VCall 的 2 路守卫直调（PYADAMAS_DEVIRT_GUARD，opt/devirt.cpp
+    // 的 devirt_guard_module）。接收者静态类的子类闭包内该槽恰好两种实现时，
+    // 静态分析把两个实现函数下标记在这里；后端据此发射
+    // 「比较 vtable 槽里的实现指针 → 命中直调 / 未命中回退原 vcall」。
+    // 只对 IrOp::VCall 有意义；-1 = 未标注（默认，flag-off 时恒为 -1）。
+    int32_t guard_fn0 = -1;
+    int32_t guard_fn1 = -1;
+
     std::vector<VReg> args;  // MakeList/MakeTuple/Call 的操作数
     // CallExtern 每个实参的编组方式（CKind）。同一符号可能被不同类型实参
     // 调用（如 ptr 既接地址又接 list），所以按调用点记录；为空时回退到

@@ -508,6 +508,8 @@ private:
     void gen_vcall(const Inst& in, bool keep_int_result = false, int direct_fn = -1);
     bool gen_guarded_vcall(const Inst& in, bool keep_int_result = false);
     bool gen_guarded_vcall_direct(const Inst& in, bool keep_int_result, int base, size_t slot);
+    // P8：IR 级 2 路守卫直调（候选由 opt/devirt.cpp 标在 Inst::guard_fn0/1）。
+    bool gen_guarded_vcall_ir(const Inst& in);
     bool try_fuse_guarded_vcall_add(const Block& b, size_t pos);
     void gen_vcall_static(const Inst& in);
     void gen_super_vcall(const Inst& in);

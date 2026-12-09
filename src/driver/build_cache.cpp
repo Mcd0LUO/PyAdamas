@@ -194,6 +194,7 @@ std::string toolchain_id() {
                               "PYADAMAS_AVX2", "PYADAMAS_AVX512",
                               "PYADAMAS_NO_BOUNDS", "PYADAMAS_EXC_DIRECT",
                               "PYADAMAS_DEVIRT_VCALL",
+                              "PYADAMAS_DEVIRT_GUARD",
                               "PYADAMAS_GC_BARRIER", "PYADAMAS_NANBOX_IMM",
                               "PYADAMAS_NANBOX_TAGS", "PYADAMAS_NO_RA",
                               "PYADAMAS_NO_FPLIVE", "PYADAMAS_RA_POOLCAP",

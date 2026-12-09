@@ -70,6 +70,10 @@ uint64_t opt_fp(const IRFunction& fn) {
             h = mix(h, static_cast<uint64_t>(in.idx.value));
             h = mix(h, static_cast<uint64_t>(in.fwidth));
             h = mix(h, in.funsigned ? 1u : 0u);
+            // P8：VCall 的 2 路守卫候选（Inst::guard_fn*）是 IR 决策的一部分，
+            // 折进指纹后 PYADAMAS_OPT_STATS 才能看见 devirt_guard 的命中。
+            h = mix(h, static_cast<uint64_t>(static_cast<uint32_t>(in.guard_fn0)));
+            h = mix(h, static_cast<uint64_t>(static_cast<uint32_t>(in.guard_fn1)));
             h = mix(h, static_cast<uint64_t>(in.args.size()));
             for (VReg r : in.args) h = mix(h, static_cast<uint64_t>(static_cast<uint32_t>(r)));
             h = mix(h, static_cast<uint64_t>(in.cargs.size()));
