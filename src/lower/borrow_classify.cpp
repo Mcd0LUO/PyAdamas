@@ -54,6 +54,16 @@ RtClass classify_rt(RtFn f, int& recv) {
         case RtFn::ChanSendF: case RtFn::ChanRecvF:
         case RtFn::CpyCall:
             return RtClass::Susp;
+        // ── 同步/输出屏障（RtFn 不接收对象实参）──
+        // print 语句降级成的锁/解锁/flush：签名都是 none（降级发 0 实参），
+        // 运行时只碰静态 recursive mutex 与 stdout（pa_print_lock 在非
+        // no-GIL 模式下还是空函数），不分配堆对象、不跑用户代码。它们看不到
+        // 借用值，更留不住引用；持锁等待也不会释放任何根（借用对象的存活由
+        // 容器根持有，与锁无关）。因此按 Pure 处理，而不是落 default→Bad
+        // 把含 print 的整个函数挡在借用分析之外（0.899 起的 obj_dispatch
+        // __pa_main 就是这样被整函数跳过的）。
+        case RtFn::PrintLock: case RtFn::PrintUnlock: case RtFn::PrintFlush:
+            return RtClass::Sync;
         // ── 可能跑用户代码的分派入口（仅 FRESHLOCAL 根允许）──
         case RtFn::StrAny: case RtFn::PrintAny: case RtFn::PrintAnyRepr:
         case RtFn::TruthAny: case RtFn::ReprAny: case RtFn::ReprTuple:
@@ -86,7 +96,8 @@ RtClass classify_rt(RtFn f, int& recv) {
         case RtFn::BytesDecode: case RtFn::BytesToList: case RtFn::BytesFromList: case RtFn::BytesZeros:
         case RtFn::Ord: case RtFn::Chr: case RtFn::IntToBase: case RtFn::IntBitLength:
         case RtFn::AbsI64: case RtFn::RoundF64: case RtFn::RoundI64:
-        case RtFn::PrintI64: case RtFn::PrintF64: case RtFn::PrintBool: case RtFn::PrintStr:
+        case RtFn::PrintI64: case RtFn::PrintU64: case RtFn::PrintF64:
+        case RtFn::PrintBool: case RtFn::PrintStr:
         case RtFn::PrintBytes: case RtFn::PrintNone: case RtFn::PrintSep: case RtFn::PrintEnd:
         case RtFn::Panic: case RtFn::PanicDiv0: case RtFn::PanicOverflow:
         case RtFn::RcInc: case RtFn::RcDec: case RtFn::RcIncUnknown: case RtFn::RcDecUnknown:

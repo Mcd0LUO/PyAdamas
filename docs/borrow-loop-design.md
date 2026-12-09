@@ -354,3 +354,91 @@ flag-on/off asm **逐字节相同**，是短用例机器噪声（docs/testing.md
   「唯一写者 + 新分配值非空」——容器为 0 时 `len()` 先崩，走不到借用点；
   与 FreshLocal 根的既有口径一致。
 
+
+## 10. print 族屏障不再阻塞借用分析（0.952+，borrowprint）
+
+### 10.1 卡点：0.899 的 print 输出锁把整个 `__pa_main` 判成 Bad
+
+0.899 引入 print 语句级输出锁（去 GIL 下多段输出不交错）：`lower_print` 在每条
+print 前发 `pa_print_lock`、后发 `pa_print_unlock`（`RtFn::PrintLock/PrintUnlock`，
+rtfn.def 签名 none，降级发 0 实参）；`print(flush=True)` 另发 `PrintFlush`。
+`classify_rt` 是白名单，这三个编号没入册 → 落 default → **Bad** →
+`borrow_readonly_slots` 对整函数提前 return。于是**任何含 print 的函数**（包括
+入口 `__pa_main`）都做不了借用分析。实测（4d45dc2d 基线，`PYADAMAS_BORROW_DBG=1`）：
+
+    [borrow-dbg] bad rt in __pa_main: 730        # PrintLock
+    [borrow-dbg] bad rt in __pa_main: 731        # PrintUnlock
+    [borrow-dbg] enter __pa_main ... bad=1
+
+`PYADAMAS_BORROW_OPT=1` 对 obj_dispatch 因此零收益（R13 §6 的 73.7% 内层循环
+Ir 观察）。另修一个同类漏网：`PrintU64`（`pa_print_u64`，纯标量输出）也没入册。
+
+### 10.2 分类：按语义属性新增 `RtClass::Sync`（不按函数名/基准特判）
+
+`Sync` = 只做同步/输出屏障、**不接收任何对象实参**的 RtFn：①签名没有对象实参
+（print 锁/解锁/flush 都是 none）；②不分配堆对象；③不跑用户代码（不能改/释放
+根容器）；④不持有引用。满足这四条的入口对借用分析等价于 Pure：可以出现在借用
+窗口内而不清空借用集，也不该把整个函数判 Bad。入册：`PrintLock`、`PrintUnlock`、
+`PrintFlush`（`PrintU64` 并入 Pure 的 print 写组：`pa_print_u64` 与
+`pa_print_i64` 同为栈缓冲 + `fwrite` 纯写）。
+
+**安全论证（为什么 print 锁不会破坏借用窗口的所有权论证，§2/§4）**：
+
+- `pa_print_lock/unlock`（`runtime/rt_core.c:2747-2756`）只做
+  `pthread_once` + recursive mutex，且仅在 no-GIL 模式非空；**没有对象实参，
+  根本看不到借用值，也没有地方存它** —— 与「print 可能保留引用」无关，
+  运行期实现不保存任何 PyAdamas 指针。
+- `pa_print_flush` = `fflush(stdout)`，同上。
+- 三者都**不分配堆对象** ⇒ 不是分配触发的 GC 点；借用值的存活仍由容器根
+  （形参槽 / 入口私有全局根表）保证（§2 的计数守恒只要求「容器那份引用贯穿
+  借用期」，与锁无关）。在锁上阻塞等待也不会释放任何根。
+- 锁的作用域是一条 print 语句，借用窗口是整个函数：两者不同层，锁的获取/释放
+  不改变任何对象的所有权记录；被删掉的 inc/dec 是「槽自己的 +1」，不是锁的。
+- 值输出本身：`PrintStr/PrintI64/...` 早就在 Pure；可能跑用户 `__str__` 的
+  `PrintAny/PrintAnyRepr/ReprAny` 仍是 Dispatch（仅 FRESHLOCAL/PrivateGlobal
+  这类容器不可达的根放行，见 §9.4），本次不动。
+
+### 10.3 实测（私有构建 `build/br` @ 4d45dc2d+本补丁；perf 无权限，Ir 用
+`valgrind --tool=callgrind` 的 summary；同一二进制重复跑逐位相同）
+
+| 用例（-O2，flag-on vs flag-off） | flag-off Ir | flag-on Ir | 变化 |
+|---|---|---|---|
+| **obj_dispatch**（realistic） | 2,987,368,062 | 1,515,367,577 | **−49.27%** |
+| dict_wordfreq（realistic） | 1,184,819,225 | 1,098,166,708 | −7.31% |
+| sort_struct（realistic） | 1,674,515,315 | 1,625,613,186 | −2.92% |
+| 其余 15 例（12 classic + queue_sim/rec_memo/str_build） | — | asm 逐字节相同 | ±0（Ir 不变） |
+
+- obj_dispatch 静态变化：内层 `for s in shapes` 体（bb17）11 条 IR → 7 条
+  （删 inc / 旧值 load / dec；`load.global s` 被 store→load 转发成直接用元素值）；
+  出口 release 的 `load.global s; dec` 原地改写为 `const 0; store.global s, 0`
+  （全局根表不残留借来的指针）。整模块 `pa_rc_inc` 13→12、`pa_rc_dec` 23→21。
+- 墙钟（obj_dispatch）：空载窗口 taskset 绑核 5 次最小 **0.38–0.39 s → 0.19 s（−49%）**；满载窗口（loadavg 85）交替 7 轮最小 777→456 ms（−41%）、中位
+  853→519 ms（−39%）——方向一致，数值随负载漂移，Ir 为准。
+- 12 classic 基准 flag-on/off asm 逐字节相同 ⇒ 全表不退化；默认 -O2（门控关）
+  18 个基准源码的 asm 与基线 `build/lead` 逐字节相同；-O3（门控默认开）12
+  classic 的 flag-on/off asm 也逐字节相同，obj_dispatch 在 -O3 默认档同样命中。
+- 泛化（bench/daily 23 案，flag-on stats）：命中函数 4 → **5**——新增
+  `b3_template.main`（`parts.append(...)` 循环 + 循环结束后 print；原先因 print
+  锁整函数跳过）。其余 4 个既有命中（a5/b1/b2/b5）不变。
+
+### 10.4 闸门
+
+- difftest flag-on（O0 vs O2 输出一致）：`PYADAMAS_BORROW_OPT=1` **703/0**；
+- 全套件 **772 ran ok / 0 失败** 两遍：默认档（`PYADAMAS_BORROW_OPT=0`）与
+  `PYADAMAS_BORROW_OPT=1` 各一遍；新用例走 `# pyadamas: borrow` 指令开门控；
+- ASan（`--asan`，flag-on，`detect_leaks=1`）：`print_borrow` / 304 / 306 / 307 /
+  308 / 310 / 566 共 7 案 **LEAK/UAF 全 0**；
+- 新增回归 `tests/run/print_borrow.py`（expect 由 CPython 实跑生成、逐字节对拍）：
+  - `print_each`：借用窗口内把借用值直接交给 print（原 Bad 形态，必须命中）；
+  - `print_then_use`：借用值 print 之后继续使用；
+  - `sum_then_print`：循环结束后 print 循环变量（借用值跨 print 使用）；
+  - `debug_print`：`sep=/end=/flush=` 的 PrintStr/PrintFlush 路径；
+  - `pop_with_print`：容器在循环内 pop → 必须拒绝借用；
+  - 模块顶层 obj_dispatch 形态：入口私有全局容器 + 全局循环变量 + 两次 print。
+  `PYADAMAS_BORROW_OPT_STATS=1` 实测 4 个命中（print_each / print_then_use /
+  sum_then_print / `__pa_main`），每个 5 edits；-O0/-O2/-O3 + flag 开/关四种组合
+  输出均与 CPython 一致。
+- 新增 `run_tests.sh` 用例指令 `# pyadamas: borrow`（`PYADAMAS_BORROW_OPT=1`，
+  套件默认 -O2 否则跑不到本遍）。
+- 无新开关：门控仍是既有 `PYADAMAS_BORROW_OPT`（默认 0 / -O3 开，已在
+  manifest 缓存键 `borrowopt` 里）；`=0` 时本遍不跑，产物逐字节不变。

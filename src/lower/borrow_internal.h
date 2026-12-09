@@ -11,7 +11,15 @@
 namespace pyadamas {
 
 // 运行时调用分类：recv 出参 = 接收者实参下标（0 表示 args[0]）。
-enum class RtClass { Pure, Dispatch, ListMut, Susp, Bad };
+//
+// Sync：只做同步/输出屏障、**不接收任何对象实参**的 RtFn（print 语句的
+// 锁/解锁与 stdout flush）。按语义属性归类而不是按名字：这类入口不可能
+// 捕获借用值（没有实参可存）、不分配堆对象（不是分配触发的 GC 点）、不跑
+// 用户代码（不能改/释放根容器），所以对借用分析等价于 Pure —— 可以出现在
+// 借用窗口内，既不清空借用集，也不该把整个函数判成 Bad。
+// 0.899 新增 pa_print_lock/pa_print_unlock 后它们落 default→Bad，导致含
+// print 的 __pa_main 整函数被跳过（obj_dispatch 的借用收益归零）。
+enum class RtClass { Pure, Sync, Dispatch, ListMut, Susp, Bad };
 RtClass classify_rt(RtFn f, int& recv);
 
 bool is_fresh_alloc(const Inst* in);
