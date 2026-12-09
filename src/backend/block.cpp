@@ -601,11 +601,11 @@ void AsmGen::gen_block(const Block& b) {
         // 预扫描：每个变量槽在本块内被 store 的位置，以及每个 vreg
         // 第一次被读的位置。LoadSlot 的别名只在「读之后、第一次赋值之前」
         // 成立；第一次赋值之后别名会读到新值。
-        block_stores_reset();
+        block_stores_.clear();
         block_use_.reset_first_use();
         for (int i = 0; i < static_cast<int>(b.insts.size()); ++i) {
             const Inst& in = b.insts[i];
-            if (in.op == IrOp::StoreSlot) block_stores_add(in.idx, i);
+            if (in.op == IrOp::StoreSlot) block_stores_[in.idx].push_back(i);
             VReg ops[3] = {in.a, in.b, in.c};
             for (VReg r : ops) block_use_.mark_first_use(r, i);
             for (VReg r : in.args) block_use_.mark_first_use(r, i);
@@ -646,10 +646,11 @@ void AsmGen::gen_block(const Block& b) {
                 if (us < 0 || us <= k) continue;
                 // 使用点前有对该槽的赋值 → gen_load_slot 判定 clobbered，
                 // 不会别名（真的发了一次 mov），寄存器此后无人读。
-                const std::vector<int>* stv = block_stores_find(x.idx);
-                if (stv != nullptr) {
-                    auto it = std::upper_bound(stv->begin(), stv->end(), k);
-                    if (it != stv->end() && *it < us) continue;
+                auto stv = block_stores_.find(x.idx);
+                if (stv != block_stores_.end()) {
+                    auto it = std::upper_bound(stv->second.begin(),
+                                               stv->second.end(), k);
+                    if (it != stv->second.end() && *it < us) continue;
                 }
                 fp_alias_use[static_cast<size_t>(us) * kf +
                              static_cast<size_t>(fi)] = 1;

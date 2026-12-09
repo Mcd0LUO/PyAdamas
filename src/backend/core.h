@@ -23,33 +23,7 @@
     int n_saved_regs_ = 0;  // 实际 push 了几个 callee-saved
 
     // 当前块内的位置索引，gen_block 开头重建。
-    //
-    // 槽号是稠密小下标，所以直接按槽号开 vector（容量跨块/跨函数保留）：
-    // 原来是 unordered_map<int, vector<int>>，每块 clear + 每个 store 一次
-    // 结点和数组分配（403_decimal 单模块约 1.2 万次 malloc）。语义与 map
-    // 版一致：只有本块有 store 的槽存在条目，条目内位置升序。
-    std::vector<std::vector<int>> block_stores_;
-    // 本块被写过的槽（复位只碰这些，等价于每块重建一份空表）。
-    std::vector<int> block_stores_touched_;
-    void block_stores_reset() {
-        for (int s : block_stores_touched_)
-            block_stores_[static_cast<size_t>(s)].clear();
-        block_stores_touched_.clear();
-    }
-    void block_stores_add(int slot, int pos) {
-        if (slot < 0) return;  // 防御：StoreSlot 的槽号由 IR 保证非负
-        const size_t s = static_cast<size_t>(slot);
-        if (s >= block_stores_.size()) block_stores_.resize(s + 1);
-        auto& v = block_stores_[s];
-        if (v.empty()) block_stores_touched_.push_back(slot);
-        v.push_back(pos);
-    }
-    // 该槽本块的 store 位置（升序）；本块没 store 过返回 nullptr。
-    const std::vector<int>* block_stores_find(int slot) const {
-        if (slot < 0 || static_cast<size_t>(slot) >= block_stores_.size()) return nullptr;
-        const auto& v = block_stores_[static_cast<size_t>(slot)];
-        return v.empty() ? nullptr : &v;
-    }
+    std::unordered_map<int, std::vector<int>> block_stores_;
     // 块内首次读位置 + RcMark 打标（见 common/block_bitset.h 里的 BlockUseIndex）
     BlockUseIndex block_use_;
     int cur_pos_ = 0;  // 正在生成的指令在块内的下标
@@ -77,32 +51,21 @@
             emit_raw("\n");
             return;
         }
-        emit_line_cached(s);
+        // 旧实现是 "\t" + s + "\n"；这里复用缓冲区补上前导 tab，避免每行一次分配。
+        emit_.line_buf.clear();
+        emit_.line_buf += '\t';
+        emit_.line_buf.append(s);
+        emit_.out.push_line(emit_.line_buf);
     }
 
-    // 静态字面量行（line("movq %rax, %rbx") 这类）走同一份行缓存。
+    // 静态字面量行（line("movq %rax, %rbx") 这类）：进程内只解析一次，
+    // 之后直接复制结构化结果——RC 内联序列等固定指令模板每次发射都重新
+    // parse_instr/parse_operand 是纯浪费。按内容做透明哈希键（字面量地址
+    // 可能被链接器合并/变化，内容才是稳定标识）。编译器单线程，静态缓存
+    // 键只来自字面量与 ABI 静态串，规模有界。
+    // P1-C2：缓存改为线程私有（thread_local）。整段模块并行时每个 worker
+    // 各自解析同一批字面量，产出的结构化条目逐字节相同；串行路径行为不变。
     void line(const char* s) {
-        const std::string_view sv(s);
-        if (sv.find('\n') != std::string_view::npos) {
-            emit_.out.push(make_raw("\t" + std::string(sv) + "\n"));
-            return;
-        }
-        emit_line_cached(sv);
-    }
-
-    // 行解析缓存（字面量行与动态行共用）：按**内容**做透明哈希键，命中的行
-    // 直接复制已解析好的结构化条目，免每次重新 parse_instr/parse_operand
-    // （约 1.0–2.4 k Ir/行，且每次 2 次堆分配）。
-    //
-    // 动态行（"movq " + tls_sym(...)、pa_format 出来的行）大多是同一批模板
-    // 拼上少数几个符号/偏移：内容重复率很高，而过去只有字面量命中缓存。
-    // 键是去掉前导 tab 的整行内容，缓存条目就是 parse_line_into 的结果，
-    // 因此命中/未命中渲染出的字节完全一致。
-    //
-    // 动态行内容没有上界：条目数到 kMaxEntries 时整体清空重来，内存有界
-    // （字面量集合远小于上限，清空后立刻重新填入）。线程私有：整段模块
-    // 并行时每个 worker 各自解析，产出的结构化条目逐字节相同。
-    void emit_line_cached(std::string_view body) {
         struct SvHash {
             using is_transparent = void;
             size_t operator()(std::string_view v) const {
@@ -114,40 +77,33 @@
             std::unordered_map<std::string, Entry, SvHash, std::equal_to<>> map;
             std::vector<MInstr> insts;  // 缓存指令池（Entry.inst 下标）
         };
-        static constexpr size_t kMaxEntries = 32768;
         static thread_local Cache cache;
-        auto it = cache.map.find(body);
-        if (it != cache.map.end()) {
-            if (it->second.inst >= 0)
-                emit_.out.push_cached(it->second.item,
-                                      cache.insts[static_cast<size_t>(it->second.inst)]);
-            else
-                emit_.out.push(it->second.item);
-            return;
+        const std::string_view sv(s);
+        auto it = cache.map.find(sv);
+        if (it == cache.map.end()) {
+            Entry e;
+            if (sv.find('\n') != std::string_view::npos) {
+                e.item = make_raw("\t" + std::string(sv) + "\n");
+            } else {
+                emit_.line_buf.clear();
+                emit_.line_buf += '\t';
+                emit_.line_buf.append(sv);
+                MachFunc tmp;
+                parse_line_into(emit_.line_buf, tmp);
+                e.item = std::move(tmp.items[0]);
+                if (e.item.kind == MItem::Instr) {
+                    e.inst = static_cast<int32_t>(cache.insts.size());
+                    cache.insts.push_back(std::move(tmp.insts[0]));
+                    e.item.inst = -1;  // 下标按目标函数重定位，缓存里不存
+                }
+            }
+            it = cache.map.emplace(std::string(sv), std::move(e)).first;
         }
-        // 未命中：解析一次（复用 line_buf 拼前导 tab，避免每行一次分配）。
-        emit_.line_buf.clear();
-        emit_.line_buf += '\t';
-        emit_.line_buf.append(body);
-        MachFunc tmp;
-        parse_line_into(emit_.line_buf, tmp);
-        if (cache.map.size() >= kMaxEntries) {
-            cache.map.clear();
-            cache.insts.clear();
-        }
-        Entry e;
-        if (!tmp.items.empty()) e.item = std::move(tmp.items[0]);
-        if (e.item.kind == MItem::Instr && !tmp.insts.empty()) {
-            e.inst = static_cast<int32_t>(cache.insts.size());
-            cache.insts.push_back(std::move(tmp.insts[0]));
-            e.item.inst = -1;  // 下标按目标函数重定位，缓存里不存
-        }
-        it = cache.map.emplace(std::string(body), std::move(e)).first;
-        if (it->second.inst >= 0)
-            emit_.out.push_cached(it->second.item,
-                                  cache.insts[static_cast<size_t>(it->second.inst)]);
+        const Entry& e = it->second;
+        if (e.inst >= 0)
+            emit_.out.push_cached(e.item, cache.insts[static_cast<size_t>(e.inst)]);
         else
-            emit_.out.push(it->second.item);
+            emit_.out.push(e.item);
     }
 
     // ── 同模块协作面（P0-3）：发射原语 + 向量化成员 ────────────────

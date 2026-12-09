@@ -353,11 +353,11 @@ void AsmGen::gen_load_slot(const Inst& in) {
             (opt_ >= 1 || sop.kind == MOperandKind::Reg)) {
             // 读之后、第一次真正使用之前不能有对该变量的赋值。
             bool clobbered = false;
-            const std::vector<int>* stv = block_stores_find(in.idx);
+            auto stv = block_stores_.find(in.idx);
             const int us = block_use_.first_use(in.dst);
-            if (stv != nullptr && us >= 0) {
-                auto it = std::upper_bound(stv->begin(), stv->end(), cur_pos_);
-                if (it != stv->end() && *it < us) clobbered = true;
+            if (stv != block_stores_.end() && us >= 0) {
+                auto it = std::upper_bound(stv->second.begin(), stv->second.end(), cur_pos_);
+                if (it != stv->second.end() && *it < us) clobbered = true;
             }
             if (!clobbered) {
                 alias_[in.dst] = sop;
