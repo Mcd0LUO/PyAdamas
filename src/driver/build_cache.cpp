@@ -218,6 +218,8 @@ std::string toolchain_id() {
                               "PYADAMAS_FN_ALIGN", "PYADAMAS_VECT_IMMSTORE",
                               "PYADAMAS_INT_TESTFUSE",
                               "PYADAMAS_IDX_FAST",
+                              "PYADAMAS_ILV_GUARD_SLIM",
+                              "PYADAMAS_SLOT_COPY",
                               "PYADAMAS_ALIGN_COND",
                               "PYADAMAS_INT_INPLACE_DIV",
                               "PYADAMAS_ALIGN_CHECK", "PYADAMAS_FORCE_UNKNOWN_INDEX",
