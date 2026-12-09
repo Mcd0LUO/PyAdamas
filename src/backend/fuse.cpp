@@ -303,6 +303,123 @@ bool AsmGen::can_fuse_bin_cmp_branch(const Inst& in, const Inst& nx,
     return true;
 }
 
+// 开关：默认开；PYADAMAS_FWD_TEMP=0 显式关闭（产物逐字节回到旧行为）。
+// 函数内 static：每个进程读一次环境变量，热路径零开销。
+// load.global 直用（FWD_TEMP 规则 2）：默认关（opt-in，=1 开）。实测 fib 上
+// 有 +6.06% Ir 回归（+1 Ir/调用，机制未定位），先隔离为 opt-in。
+bool AsmGen::fwd_global_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_FWD_GLOBAL");
+        return v != nullptr && v[0] == '1' && v[1] == '\0';
+    }();
+    return on;
+}
+
+bool AsmGen::temp_fwd_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_FWD_TEMP");
+        return !(v != nullptr && v[0] == '0' && v[1] == '\0');
+    }();
+    return on;
+}
+
+// ── 单次使用的「取值类」生产者与紧邻消费者融合（PYADAMAS_FWD_TEMP，默认开）──
+//
+// 背景（docs/fwd-temp-design.md）：热点整数循环里最大的栈往返不是变量槽，
+// 而是**临时值**——「取值指令的结果先 store 到 vreg 栈槽，紧接着的下一条
+// 指令又 load 回来」。这些往返全部满足「相邻两条指令、单次使用、不跨块」，
+// 不需要寄存器池容量，也不需要活跃性分析：只要让生产者把结果留在它本来就
+// 所在的寄存器（或干脆不落盘），消费者直接读那个位置即可。
+//
+// 两条判据都只看 IR 结构（指令种类、相邻性、单次使用、不跨块、类型类别），
+// 不含任何程序名/循环形状/字面量特判。
+//
+// 为什么安全：值的存活区间是「生产者结束 → 消费者第一条指令读它」，中间
+// 没有第三条指令，所以不存在被 clobber / 全局被改写 / GC 打断的窗口。
+// 与既有 can_fuse_bin_cmp_branch（Bin→Cmp→Branch 留在 %rax）同一套推理，
+// 只是把生产者从 Bin 扩到取值类指令。
+
+// (1) IndexLoad/IndexLoadUnchecked 的结果只被紧邻的 Cmp 用（典型
+//     `if a[i] == 0`）：两个路径都把值落在 %rax/mem，别名到 %rax 后
+//     Cmp 直接 cmpq，省掉「结果 store 到 vreg 槽 + cmp 从槽读回」两条。
+//
+//     类型白名单只收确定是 Int/Bool 的元素：浮点元素的结果在 %xmm0（别名到
+//     %rax 会读错），str 下标走 inline 字符串快路径（结果不在 %rax），
+//     unknown/optional/定宽整数不碰。single_use + !cross_block 保证 %rax
+//     别名没有第二个读者。
+bool AsmGen::can_fuse_index_load_cmp(const Inst& in, const Inst& nx) const {
+    if (opt_ < 2) return false;
+    if (in.op != IrOp::IndexLoad && in.op != IrOp::IndexLoadUnchecked) return false;
+    if (in.dst == kNoReg || in.dst >= static_cast<VReg>(use_count_.size())) return false;
+    if (use_count_[in.dst] != 1) return false;
+    if (cross_block_[in.dst]) return false;
+    if (tag_.tags_enabled && vreg_tagged(in.dst)) return false;
+    // 消费者必须是紧邻的 Cmp，且把该值当左操作数（gen_cmp_branch 从 src_mop
+    // 读左操作数；右操作数在生成期仍可用内存/立即数形式）。
+    if (nx.op != IrOp::Cmp || nx.a != in.dst) return false;
+    TypePtr t = ty_of(in.dst);
+    if (!t) return false;
+    return t->kind == TyKind::Int || t->kind == TyKind::Bool;
+}
+
+// (2) LoadGlobal 的结果只被紧邻的下一条指令用（典型 `xs.append(1)` 的
+//     基址、`a = g; f(a)` 的实参）：整条 load 不发，把该 vreg 别名到全局
+//     自己的内存操作数，消费者直接 `movq g(%rip), %reg` 一条到位。
+//
+//     为什么可以不写 vreg 栈槽：值只在相邻两条指令之间活着，消费者读的是
+//     全局本身（与原先 load 的执行点相隔 0 条指令，全局不可能变），所以
+//     不需要寄存器，也没有「栈槽里是旧值」的窗口。全局本身是 GC 根，被读
+//     对象不会因为不写临时槽而漏标。
+//
+//     只接非浮点/非 unknown/非 tagged：浮点/unknown 的装载有额外 tag 搬运
+//     （P3），跳过指令会漏掉 tag 写入。
+bool AsmGen::can_fuse_load_global_direct(const Inst& in, const Inst& nx) const {
+    if (opt_ < 2) return false;
+    if (in.op != IrOp::LoadGlobal) return false;
+    if (in.dst == kNoReg || in.dst >= static_cast<VReg>(use_count_.size())) return false;
+    if (use_count_[in.dst] != 1) return false;
+    if (cross_block_[in.dst]) return false;
+    if (tag_.tags_enabled && vreg_tagged(in.dst)) return false;
+    TypePtr t = ty_of(in.dst);
+    if (!t || ir_is_float(t) || t->kind == TyKind::Unknown) return false;
+    // 消费者白名单：这些指令的生成期**先把操作数读进寄存器/内存目标**，
+    // 之后不会再回头读源（所以「晚读」与「原 load 点读」逐点等价）。
+    // 反向约束：如果将来某条指令在自身展开里「先调用、后读操作数」，而那个
+    // 调用可能改写该全局，就必须把它从白名单里删掉。
+    switch (nx.op) {
+        case IrOp::Call:
+        case IrOp::CallRt:
+        case IrOp::CallDirect:
+        case IrOp::CallExtern:
+        case IrOp::CallPtr:
+        case IrOp::VCall:
+        case IrOp::VCallStatic:
+        case IrOp::SuperVCall:
+        case IrOp::Return:
+        case IrOp::StoreSlot:
+        case IrOp::StoreGlobal:
+        case IrOp::StoreExtern:
+        case IrOp::Bin:
+        case IrOp::Un:
+        case IrOp::Convert:
+        case IrOp::Cmp:
+        case IrOp::Branch:
+        case IrOp::Len:
+        case IrOp::IndexLoad:
+        case IrOp::IndexLoadUnchecked:
+        case IrOp::IndexStore:
+        case IrOp::IndexStoreUnchecked:
+            break;
+        default:
+            return false;
+    }
+    // 消费者必须真的读这个 vreg。
+    if (nx.a == in.dst || nx.b == in.dst || nx.c == in.dst) return true;
+    for (VReg r : nx.args)
+        if (r == in.dst) return true;
+    return false;
+}
+
 // 整数 Bin 结果只被紧邻的下一条整数 Bin 使用时留在 %rax。
 // 判据纯 IR 结构：相邻两 Bin、结果单次使用、不跨块、非浮点/非 unknown。
 bool AsmGen::can_fuse_int_bin_temp(const Inst& in, const Inst& nx) const {
