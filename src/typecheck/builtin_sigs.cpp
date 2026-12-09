@@ -32,7 +32,10 @@ pyadamas::FuncInfoPtr builtin_fn(const std::string& name, const std::vector<pyad
 }  // namespace
 
 pyadamas::ModuleInfoPtr builtin_module(const std::string& name) {
-    static std::map<std::string, pyadamas::ModuleInfoPtr> cache;
+    // P1-C2：纯签名缓存改为线程私有，允许 front/emit 将来在 worker 上跑。
+    // 每个线程各建一份 ModuleInfo；typecheck/lower 只在单线程内使用这些
+    // 对象，不跨线程比对指针身份，因此输出不变。
+    static thread_local std::map<std::string, pyadamas::ModuleInfoPtr> cache;
     auto it = cache.find(name);
     if (it != cache.end()) return it->second;
     auto info = std::make_shared<pyadamas::ModuleInfo>();

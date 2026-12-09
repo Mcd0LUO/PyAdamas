@@ -244,6 +244,7 @@
 - **障碍**：① 模块间接口依赖（`u.deps` 需被依赖模块先 lower 出 `ModuleInfo`）→ 只能按 DAG 层并行；② 每模块独立 `as`（可并行）；③ 诊断顺序（按模块名排序缓冲）；④ 缓存原子写已具备（`write_atomic`/flock）；⑤ `p.needs_unknown_index` 等旗标跨模块聚合（两阶段：并行 lower 后串行 merge）。
 - **理论加速比（估算）**：128 独立小模块 621.7 ms，其中 ld ~50+startup ~2 串行 → 可并部分 ~570 ms；4 worker ≈160+50 ≈**210 ms（3×）**；8 worker ≈120+50 ≈170 ms（3.7×）。
 - **风险**：可复现构建/诊断顺序/CI 并发（checkall 已有 flock 纪律）。
+- **P1-C2 现状（实测判负 + 安全子集）**：`PYADAMAS_JOBS` 仍只并行 finish（as+落盘）。新增 `PYADAMAS_JOBS_EMIT=1`（默认关，需 `PYADAMAS_JOBS>1`）：只把**无 import 的自包含模块**整段并行（front/lower/codegen/as+落盘）；带 import 的模块保持串行。原因不是数据竞争而是**可见顺序语义**：typecheck/lower 会写导入类接口上的 `ClassInfo::needs_dict`，后续模块的 typecheck/lower 读它并影响生成代码——加 atomic 只能消除 UB，不能消除「谁先写」对产物的影响。要整段 emit 并行，必须先把该分析改成每模块独立（或 DAG 上的确定性不动点），不是本轮范围。
 
 ### C12 【P2·固定成本】进程启动 2.0–2.2 ms/次，语料占 12.7%
 

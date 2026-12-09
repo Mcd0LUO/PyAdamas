@@ -1,5 +1,6 @@
 // driver/build.cpp —— 多模块解析、增量缓存、汇编与链接
 #include "driver/build.h"
+#include "driver/build_units.h"  // front 阶段（P1-C2 从本文件拆出）
 #include "driver/link_win64.h"
 #include "driver/build_cache.h"
 #include "driver/build_manifest.h"
@@ -163,6 +164,8 @@ bool visit_unit(Program& p, ModuleUnit& u, std::vector<ModuleUnit*>& stack) {
     std::vector<ImportReq> reqs;
     std::vector<ImportIssue> issues;
     scan_imports_body(u.ast->body, reqs, issues, unit_package(u));
+    // P1-C2：自包含模块（无 import）不读别人的接口，是 JOBS_EMIT 的并行单元。
+    u.has_imports = !reqs.empty();
     if (!issues.empty()) {
         for (auto& i : issues) report(u.path, u.source, i.line, i.col, i.msg);
         return false;
@@ -446,337 +449,38 @@ bool try_cache(Program& p, ModuleUnit& u) {
         u.info = *info;
     }
     u.needs_unknown_index = m->unknown_index;
-    p.needs_unknown_index |= u.needs_unknown_index;
+    // 单调 OR（只 false→true，无回退），用 store 即可；原子只为并发写有定义。
+    if (u.needs_unknown_index) p.needs_unknown_index.store(true, std::memory_order_relaxed);
     u.uses_c_sym_default = m->c_sym_default;
-    p.uses_c_sym_default |= u.uses_c_sym_default;
+    if (u.uses_c_sym_default) p.uses_c_sym_default.store(true, std::memory_order_relaxed);
     u.from_cache = true;
     return true;
 }
 
-pyadamas::ModuleInfoPtr program_module(Program& p, const std::string& name) {
-    auto unit_info = [&p, &name]() -> pyadamas::ModuleInfoPtr {
-        auto it = p.units.find(name);
-        return it == p.units.end() ? nullptr : it->second->info;
-    };
-    // CPython 桥子代理（python.<module>）是开集，不进模块表，按需生成。
-    if (name.starts_with("python.")) return builtin_module(name);
-    const ModuleEntry* e = find_module_entry(name);
-    if (!e) return unit_info();  // 未登记：用户模块 / 包内子模块
-    switch (e->kind) {
-        case ModuleKind::Native:
-            return builtin_module(name);
-        case ModuleKind::Python:
-            return unit_info();
-        case ModuleKind::NativePython: {
-            auto base = builtin_module(name);
-            if (auto ext = unit_info()) return merge_extension_module(base, ext);
-            // 扩展源还没建出接口（理论上不会出现在正常构建序里）：退回原生，
-            // 让类型检查按原生接口跑，别静默丢接口。
-            return base;
-        }
-    }
-    return unit_info();
-}
 
-// ── 并行模块构建（P1-4，PYADAMAS_JOBS>1）────────────────────────────
-// build_unit 拆成三段：
-//   front ：类型检查 + 模块接口（含 interface_hash 定稿）；
-//   emit  ：lower + opt + codegen（生成 u.asm_text）；
-//   finish：as 汇编 + 接口/manifest 落盘。
-// 并行构建只把 finish 放到 worker 线程（as 是每模块 2–5ms 的进程启动税，
-// 在 flat128 上占 --rebuild 的大头），front/emit 严格串行、按 p.order 执行：
-//   * TypeChecker 通过 program_module 读依赖模块 info，「接口何时可见」是
-//     串行语义的一部分；
-//   * lower 会写导入类接口上的 needs_dict（builtin_reflect 等），这是跨模块
-//     共享可变状态，串行才能保持与默认路径一致的可见顺序。
-// 因此 JOBS>1 与 JOBS=1 的 asm/产物逐字节相同，唯一变化是 as+落盘并发。
-// 默认 JOBS=1 时 build_unit() 连续调用 front/emit/finish，行为与拆分前相同。
-struct UnitTiming {
-    std::chrono::steady_clock::time_point t0{};  // front 开始
-    std::chrono::steady_clock::time_point t1{};  // check 结束
-    std::chrono::steady_clock::time_point t2{};  // lower 结束
-    std::chrono::steady_clock::time_point t3{};  // generate_asm 结束
-};
-enum class UnitStage { kError, kDone, kEmit };
+// ── 并行模块构建（PYADAMAS_JOBS>1）──────────────────────────────────
+// build_unit 拆成三段：front（类型检查+模块接口）/ emit（lower+opt+codegen）/
+// finish（as + 接口/manifest 落盘）。
+// 默认只把 finish 放 worker（as 是每模块 2–5ms 的进程启动税）；front/emit 严格
+// 串行、按 p.order：接口何时可见、lower 写导入类 needs_dict 的可见顺序都是
+// 串行语义的一部分（PYADAMAS_JOBS_EMIT 只放行自包含模块整段并行，见
+// build_parallel）。JOBS>1 与 JOBS=1 的产物逐字节相同；JOBS=1 时三者紧邻
+// 执行，行为与拆分前相同。
 
 // 模块缓存 manifest 写入串行化：write_manifest 内部的淘汰记账（.cache_gc
 // 读-改-写 + atexit 注册）是进程级共享状态，不是设计成多线程的。
 std::mutex g_manifest_mutex;
 
-UnitStage build_unit_front(Program& p, ModuleUnit& u, bool emit_object, bool entry_ir,
-                           bool early_iface, std::string* early_iface_bytes, UnitTiming& tm) {
-    auto now = [] { return std::chrono::steady_clock::now(); };
-    auto t0 = now();
-    auto tc = std::make_shared<pyadamas::TypeChecker>(u.path);
-    tc->set_module_lookup([&p](const std::string& name) -> pyadamas::ModuleInfoPtr {
-        return program_module(p, name);
-    });
-    tc->set_cinclude_dirs(p.include_dirs);
-    // build/run 会把模块编成机器码：模块级未定义名字必须当错误报，
-    // 否则降级成初值 0 的全局，运行期静默算错。
-    tc->set_strict_module_names(true);
-    tc->set_lang_gaps(p.lang_gaps);
-    tc->check(*u.ast);
-    auto t1 = now();
-    tm.t0 = t0;
-    tm.t1 = t1;
-    if (!tc->diags().empty()) {
-        for (auto& d : tc->diags()) report(u.path, u.source, d.line, d.col, d.msg, d.code);
-        // --json-diagnostics：stderr 只允许诊断 JSON 行，计数摘要不输出。
-        if (!pyadamas::json_diagnostics())
-            std::fprintf(stderr, "%zu error%s in %s\n", tc->diags().size(),
-                         tc->diags().size() == 1 ? "" : "s", u.path.c_str());
-        return UnitStage::kError;
-    }
-    // 0.868（M1）：静态边界契约（opt-in：PYADAMAS_STRICT_CONTRACT=1）。
-    // 0.870：入口模块没有导出面，契约只检查库模块。
-    if (!u.is_entry && pyadamas::contract_mode() &&
-        !(pyadamas::path_under_stdlib(u.path) &&
-          !std::getenv("PYADAMAS_STRICT_CONTRACT_DEPS"))) {
-        auto contract_errors = pyadamas::check_module_contract(*tc, u.ast.get());
-        if (!contract_errors.empty()) {
-            for (const auto& m : contract_errors) report(u.path, u.source, 0, 0, m);
-            if (!pyadamas::json_diagnostics())
-                std::fprintf(stderr, "%zu error%s in %s\n", contract_errors.size(),
-                             contract_errors.size() == 1 ? "" : "s", u.path.c_str());
-            return UnitStage::kError;
-        }
-    }
-    u.tc = tc;
 
-    auto info = std::make_shared<pyadamas::ModuleInfo>();
-    info->name = u.name;
-    info->version = pyadamas::module_version();
-    info->source_path = u.path;
-    // 导出类的完整祖先链：本地类按 C3 MRO 拍平，导入类直接沿用接口里
-    // 已展开的链。mirror 元数据靠 module/name/qualname 生成。
-    auto ancestors_of = [&](const pyadamas::ClassInfo* cls) {
-        std::vector<pyadamas::ClassAncestor> out;
-        auto add = [&](const pyadamas::ClassAncestor& a) {
-            for (auto& e : out)
-                if (e.module == a.module && e.name == a.name) return;
-            out.push_back(a);
-        };
-        if (cls->imported()) return cls->ext_ancestors;
-        for (const pyadamas::ClassInfo* k : cls->mro) {
-            if (!k || k == cls) continue;
-            if (k->imported()) {
-                add({k->origin_module, k->external_name(), k->origin_qualname});
-                for (auto& a : k->ext_ancestors) add(a);
-            } else {
-                add({u.name, k->name, u.runtime_name + "." + k->name});
-            }
-        }
-        return out;
-    };
-    if (auto* sc = tc->module_scope()) {
-        for (auto& [name, sym] : sc->vars) {
-            if (!u.is_entry && sym.ty && sym.ty->kind == pyadamas::TyKind::Class && sym.ty->cls) {
-                // 扁平类接口：字段按根→派生顺序拍平，方法按最终槽位覆盖。
-                const pyadamas::ClassInfo* cls = sym.ty->cls;
-                std::vector<const pyadamas::ClassInfo*> chain;
-                for (auto* cp = cls; cp; cp = cp->base) chain.push_back(cp);
-                auto flat = std::make_shared<pyadamas::ClassInfo>();
-                flat->name = name;
-                flat->complete = true;
-                flat->has_init = cls->has_init;
-                flat->has_field_defaults = cls->has_field_defaults;
-                flat->open = cls->is_open();
-                // 动态属性槽标记跟着接口走：导入方才能放行 args.x 直读/
-                // 直写/getattr（运行期 dict_off 在定义模块的 vtable 上）。
-                for (const pyadamas::ClassInfo* k = cls; k; k = k->base)
-                    if (k->needs_dict) { flat->needs_dict = true; break; }
-                // 异常类标记要跟着接口走，导入方才能放行 except/raise 名字。
-                flat->is_exception_class = cls->is_exception_class;
-                flat->is_rich_exception = cls->is_rich_exception;
-                flat->exc_parent = cls->exc_parent;
-                // A8-4：enum 标记与成员表要跟接口走，导入方才能做
-                // mod.Color(1) 按值反查 / for m in mod.Color / list / len。
-                flat->is_enum = cls->is_enum;
-                flat->enum_members = cls->enum_members;
-                for (auto it = chain.rbegin(); it != chain.rend(); ++it)
-                    for (auto& f : (*it)->fields) flat->fields.push_back(f);
-                // __match_args__ 决定位置类模式的字段顺序，要跟着接口走。
-                if (const auto* ma = cls->match_args_of())
-                    flat->match_args = *ma;
-                else
-                    flat->match_args = cls->match_args;
-                // 完整槽表：按 C3 MRO 收集所有 (name, kind)，同名不同槽
-                // 作为 aliases 一起导出；不同名同槽是真正的冲突。
-                std::map<std::string, pyadamas::MethodInfo> by_key;
-                std::map<std::string, std::vector<int>> key_slots;
-                std::map<int, std::string> slot_owner;
-                bool conflict = false;
-                std::vector<const pyadamas::ClassInfo*> mro;
-                for (auto* k : cls->mro) mro.push_back(k);
-                if (mro.empty()) mro.push_back(cls);
-                // A8-3：类属性（类体里不带动画的赋值）。导入方要能读
-                // mod.C.X / c.X，而值真实存放在**定义模块**的隐藏全局里，
-                // 所以这里把解析好的符号名一起导出；跨模块只读（writable=0）。
-                // 同名方法优先（读路径先查方法表），不导出成类属性。
-                for (const pyadamas::ClassInfo* k : mro) {
-                    for (auto& ca : k->class_attrs) {
-                        if (flat->class_attr(ca.name)) continue;  // 最近声明者胜出
-                        bool is_method = false;
-                        for (const pyadamas::ClassInfo* mk : mro)
-                            if (mk && mk->own_method(ca.name)) { is_method = true; break; }
-                        if (is_method) continue;
-                        pyadamas::ClassAttrInfo a;
-                        a.name = ca.name;
-                        a.ty = ca.ty;
-                        a.owner = flat.get();
-                        a.writable = false;
-                        if (!ca.external_symbol.empty()) {
-                            // 二段导入（本模块把导入类的接口再导出）：符号已解析。
-                            a.external_symbol = ca.external_symbol;
-                        } else {
-                            std::string decl_mod = k->imported() ? k->origin_module : u.name;
-                            std::string decl_cls = k->imported() ? k->external_name() : k->name;
-                            a.external_symbol = pyadamas::module_global_symbol(
-                                decl_mod,
-                                pa_format("__pa_cattr_{}_{}", decl_cls, ca.name));
-                        }
-                        flat->class_attrs.push_back(std::move(a));
-                    }
-                }
-
-                for (const pyadamas::ClassInfo* k : mro) {
-                    if (!k) continue;
-                    for (auto& m : k->methods) {
-                        if (!m.call_sig) continue;
-                        std::string key = pyadamas::method_slot_key(m.name, m.kind);
-                        auto add_slot = [&](int slot) -> bool {
-                            auto sit = slot_owner.find(slot);
-                            if (sit != slot_owner.end() && sit->second != key) {
-                                report(u.path, u.source, 0, 0,
-                                       pa_format("method slot {} of '{}' is used by both "
-                                                   "'{}' and '{}' (cross-module slot conflict)",
-                                                   slot, name, sit->second, key));
-                                conflict = true;
-                                return false;
-                            }
-                            slot_owner[slot] = key;
-                            auto& v = key_slots[key];
-                            if (std::find(v.begin(), v.end(), slot) == v.end()) v.push_back(slot);
-                            return true;
-                        };
-                        if (!add_slot(m.slot)) break;
-                        for (int a : m.aliases)
-                            if (!add_slot(a)) break;
-                        if (conflict) break;
-                        if (!by_key.count(key)) by_key[key] = m;
-                    }
-                    if (conflict) break;
-                }
-                if (conflict) return UnitStage::kError;
-                for (auto& [key, m] : by_key) {
-                    pyadamas::MethodInfo nm;
-                    nm.name = m.name;
-                    nm.kind = m.kind;
-                    nm.slot = m.slot;
-                    for (int slot : key_slots[key])
-                        if (slot != m.slot) nm.aliases.push_back(slot);
-                    nm.call_sig = m.call_sig;
-                    nm.sig = m.call_sig;
-                    // 0.536：装饰过的方法必须把标记带过接口（temp-proj 的 J2：
-                    // 跨模块调用被装饰方法会按 vtable 走空槽 → 段错误）。
-                    nm.decorated = m.decorated;
-                    flat->methods.push_back(std::move(nm));
-                }
-                // 属性描述符按方法索引重建，导入方才能识别 @property。
-                for (size_t mi = 0; mi < flat->methods.size(); ++mi) {
-                    pyadamas::MethodInfo& m = flat->methods[mi];
-                    if (!m.is_accessor()) continue;
-                    auto& pi = flat->properties[m.name];
-                    pi.owner = flat.get();
-                    switch (m.kind) {
-                        case pyadamas::MethodKind::PropertyGetter:
-                            pi.getter = static_cast<int>(mi);
-                            break;
-                        case pyadamas::MethodKind::PropertySetter:
-                            pi.setter = static_cast<int>(mi);
-                            break;
-                        case pyadamas::MethodKind::PropertyDeleter:
-                            pi.deleter = static_cast<int>(mi);
-                            break;
-                        default: break;
-                    }
-                }
-                flat->origin_module = cls->imported() ? cls->origin_module : u.name;
-                flat->origin_qualname =
-                    cls->imported() ? cls->origin_qualname : u.runtime_name + "." + name;
-                flat->ext_ancestors = ancestors_of(cls);
-                pyadamas::ImportedClass ic;
-                ic.cls = flat;
-                ic.ctor_symbol = pyadamas::module_class_new_symbol(
-                    flat->origin_module, cls->imported() ? cls->external_name() : name);
-                ic.module = flat->origin_module;
-                ic.qualname = flat->origin_qualname;
-                if (auto* im = flat->method("__init__"); im && im->call_sig)
-                    ic.ctor_sig = im->call_sig;
-                if (!ic.ctor_sig) ic.ctor_sig = std::make_shared<pyadamas::FuncInfo>();
-                info->classes[name] = std::move(ic);
-                continue;
-            }
-            info->globals[name] = sym.ty;
-        }
-    }
-    // 0.543：导出用户 struct（.cpya 的 c_struct 不导出，布局由 C 头决定）。
-    // **拷贝**一份：导入方的 Type::st 指向 ModuleInfo 持有的对象，不借用定义模块 TypeChecker 的所有权。
-    for (auto& [sname, sp] : tc->local_structs())
-        if (sp && !sp->c_struct) info->structs[sname] = std::make_shared<pyadamas::StructInfo>(*sp);
-    info->globals["__name__"] = pyadamas::t_str();
-    info->globals["__file__"] = pyadamas::t_str();
-    // 新构建的模块也走一遍接口编解码：导出签名里的类类型必须指向扁平
-    // ClassInfo（带 origin_module），不能泄漏本模块内部的 ClassInfo 指针。
-    if (!u.is_entry) {
-        auto bytes = pyadamas::encode_module_interface(*info);
-        if (!bytes) {
-            report(u.path, u.source, 0, 0,
-                   pa_format("cannot encode module interface: {}", bytes.error()));
-            return UnitStage::kError;
-        }
-        auto iface_loader = [&p](const std::string& name) -> pyadamas::ModuleInfoPtr {
-            auto it = p.units.find(name);
-            if (it != p.units.end() && it->second && it->second->info) return it->second->info;
-            if (auto b = pyadamas::builtin_module(name)) return b;
-            return nullptr;
-        };
-        auto norm = pyadamas::decode_module_interface(*bytes, u.path, iface_loader);
-        if (!norm) {
-            report(u.path, u.source, 0, 0,
-                   pa_format("cannot decode module interface: {}", norm.error()));
-            return UnitStage::kError;
-        }
-        (*norm)->interface_hash = pyadamas::hex64(pyadamas::fnv1a64(*bytes));
-        info = *norm;
-    }
-    u.info = info;
-
-    // 并行前段：接口二进制与 interface_hash 在此定稿。依赖方的 try_cache /
-    // manifest 在前段就要读到它（串行路径里它们在后段的 asm 之后才设置，
-    // 但前段串行执行时不会被任何模块读到 —— 见 prepare_program 的说明）。
-    if (early_iface && !u.is_entry) {
-        auto bytes = pyadamas::encode_module_interface(*info);
-        if (!bytes) {
-            report(u.path, u.source, 0, 0,
-                   pa_format("cannot export module interface: {}", bytes.error()));
-            return UnitStage::kError;
-        }
-        info->interface_hash = pyadamas::hex64(pyadamas::fnv1a64(*bytes));
-        *early_iface_bytes = std::move(*bytes);
-    }
-    if (!emit_object && !entry_ir) return UnitStage::kDone;
-    if (entry_ir && !u.is_entry) return UnitStage::kDone;
-    return UnitStage::kEmit;
-}
-
-// 后端阶段 1（emit）：lower + opt + codegen，产出 u.asm_text。
-// 串行执行（并行模式下同样在前段串行跑）：lower 会写导入类接口上的
-// needs_dict（builtin_reflect / expr_assign 等），这是跨模块共享可变状态，
-// 串行才能与默认路径的可见顺序一致。
-bool build_unit_emit(Program& p, ModuleUnit& u, bool emit_object, bool entry_ir,
-                     UnitTiming& tm) {
+// ── emit 段（lower + codegen）────────────────────────────────────────
+// 拆成两半是为了 PYADAMAS_JOBS_EMIT：lower 有跨模块共享可变状态，codegen 没有。
+//   * lower：会写导入类接口上的 needs_dict（builtin_reflect / expr_assign），
+//     后续模块的 typecheck/lower 能看到这次写；可见顺序是串行语义的一部分，
+//     所以 lower 必须串行、按 p.order（与默认路径的可见顺序一致）。
+//   * codegen：只读本模块 IR + 只读整程序选项，不碰跨模块可变状态，可以在
+//     worker 上并行。入口读 needs_unknown_index，调用方保证它在所有 lower
+//     完成后才跑（入口在 p.order 末位）。
+bool build_unit_lower(Program& p, ModuleUnit& u, bool entry_ir, UnitTiming& tm) {
     auto now = [] { return std::chrono::steady_clock::now(); };
     const bool timing = std::getenv("PYADAMAS_TIMING") != nullptr;
     const auto t0 = tm.t0;
@@ -814,38 +518,46 @@ bool build_unit_emit(Program& p, ModuleUnit& u, bool emit_object, bool entry_ir,
     u.needs_unknown_index = pyadamas::ir_module_needs_unknown_index(lr.mod);
     // A/B 诊断：强制保留存活堆索引（对照「关闭」带来的收益）。
     if (std::getenv("PYADAMAS_FORCE_UNKNOWN_INDEX")) u.needs_unknown_index = true;
-    p.needs_unknown_index |= u.needs_unknown_index;
+    if (u.needs_unknown_index) p.needs_unknown_index.store(true, std::memory_order_relaxed);
     u.uses_c_sym_default = pyadamas::ir_module_uses_c_sym_default(lr.mod);
-    p.uses_c_sym_default |= u.uses_c_sym_default;
-    if (entry_ir) {
-        u.ir = std::move(lr.mod);
-        if (timing) {
-            auto ms = [](auto a, auto b) {
-                return std::chrono::duration<double, std::milli>(b - a).count();
-            };
-            std::fprintf(stderr, "[timing] %s check=%.1f lower=%.1f ms\n", u.name.c_str(),
-                         ms(t0, t1), ms(t1, t2));
-        }
-        return true;
+    if (u.uses_c_sym_default) p.uses_c_sym_default.store(true, std::memory_order_relaxed);
+    u.ir = std::move(lr.mod);
+    tm.t2 = t2;
+    if (entry_ir && timing) {
+        auto ms = [](auto a, auto b) {
+            return std::chrono::duration<double, std::milli>(b - a).count();
+        };
+        std::fprintf(stderr, "[timing] %s check=%.1f lower=%.1f ms\n", u.name.c_str(),
+                     ms(t0, t1), ms(t1, t2));
     }
-    if (!emit_object) return true;
+    return true;
+}
 
-    // 方案 C：编译器能证明本模块不做「反查这个字是不是堆对象」时，索引
-    // 维护是纯开销，关掉它（实测 bench_rc_gen 省 22ms）。
-    // 方案 C：独立于 needs_unknown_index 判断。
-    //
-    // needs_unknown_index 回答「索引要不要建」，而这里回答「建了有没有人查」。
-    // 一个模块可能既需要索引（有裸 unknown 槽）又从不查询（那些 unknown 只在
-    // 容器里流转）—— 此时维护索引纯属浪费。实测 bench_rc_gen 属于这种：
-    // needs=1，但关闭索引维护后输出完全正确、快 22ms。
-    bool skip_idx = u.is_entry && pyadamas::ir_module_can_skip_index_maint(lr.mod);
-    u.asm_text = pyadamas::generate_asm(lr.mod, u.is_entry && !p.needs_unknown_index,
-                                        p.zero_cost_exc, skip_idx,
-                                        p.ra_opt, p.inline_opt,
+// 方案 C：编译器能证明本模块不做「反查这个字是不是堆对象」时，索引维护是纯
+// 开销（实测 bench_rc_gen 省 22ms）。needs_unknown_index 回答「索引要不要建」，
+// 这里回答「建了有没有人查」：模块可能既需要索引（有裸 unknown 槽）又从不查询
+//（那些 unknown 只在容器里流转）—— 此时维护索引纯属浪费。
+bool build_unit_codegen(const Program& p, ModuleUnit& u, UnitTiming& tm) {
+    const bool skip_idx = u.is_entry && pyadamas::ir_module_can_skip_index_maint(*u.ir);
+    u.asm_text = pyadamas::generate_asm(*u.ir, u.is_entry && !p.needs_unknown_index,
+                                        p.zero_cost_exc, skip_idx, p.ra_opt, p.inline_opt,
                                         p.type_tags, p.vect, p.needs_dynamic_big,
                                         p.vect_fastfloat);
-    tm.t2 = t2;
-    tm.t3 = now();
+    tm.t3 = std::chrono::steady_clock::now();
+    return true;
+}
+
+// 默认（串行）路径：lower 与 codegen 紧邻执行，行为与拆分前等价。
+bool build_unit_emit(Program& p, ModuleUnit& u, bool emit_object, bool entry_ir,
+                     UnitTiming& tm) {
+    if (!build_unit_lower(p, u, entry_ir, tm)) return false;
+    if (entry_ir) return true;  // IR 留给调用方（pyadamas ir）
+    if (!emit_object) {
+        u.ir.reset();
+        return true;
+    }
+    build_unit_codegen(p, u, tm);
+    u.ir.reset();
     return true;
 }
 
@@ -917,6 +629,7 @@ bool build_unit(Program& p, ModuleUnit& u, bool emit_object, bool entry_ir) {
 }
 
 // PYADAMAS_JOBS：0/1/未设 → 串行（默认，与原行为逐字节一致）；上限 8。
+// PYADAMAS_JOBS_EMIT（默认 0）：仅当 JOBS>1 时生效，见 build_parallel。
 int env_parallel_jobs() {
     const char* v = std::getenv("PYADAMAS_JOBS");
     if (v == nullptr || *v == '\0') return 1;
@@ -926,26 +639,99 @@ int env_parallel_jobs() {
     return static_cast<int>(std::min<long>(n, 8));
 }
 
-// 并行构建（P1-4，安全子集）：front/emit 严格串行，只有 finish（as + 落盘）
-// 并行 —— as 是每模块一次 ~2–5ms 的外部进程，flat128 上占 --rebuild 大头，
-// 而它只读本模块的 asm_text/路径，不碰任何跨模块共享状态。
-//   * 生成物（mod.s/mod.o/接口）与串行路径逐字节相同（同一份汇编、同一条
-//     as 命令），JOBS 只改 as 的并发度；
-//   * 缓存写仍是原有原子写 + flock；manifest 的进程级淘汰记账加互斥；
-//   * worker 的诊断按 p.order 缓冲、join 后顺序输出；失败时干净 join。
-bool build_parallel(Program& p, int jobs) {
+// PYADAMAS_JOBS_EMIT（实验，默认 0）：只在 PYADAMAS_JOBS>1 时生效。=1 时
+// emit 段拆成 lower（串行）与 codegen（可并行）；见 build_unit_lower 注释。
+bool env_emit_parallel() {
+    const char* v = std::getenv("PYADAMAS_JOBS_EMIT");
+    return v != nullptr && *v != '\0' && *v != '0';
+}
+
+// 并行构建（P1-4 / P1-C2）：
+//   * PYADAMAS_JOBS_EMIT=1：自包含模块（无 import、无 deps）整段并行 —— 它们不读
+//     别人的接口、不写导入类接口，彼此没有可见性依赖；front/lower/codegen/as+
+//     落盘都可上 worker（flat128 的主要收益）。
+//   * 其余模块仍按 p.order 串行 front+lower+codegen（ClassInfo 可见性，见
+//     build_unit_lower），只把 finish（as + 落盘）放 worker（P1-4 安全子集）。
+// 生成物与串行路径逐字节相同（同一份汇编、同一条 as 命令）；worker 诊断按
+// p.order 缓冲、join 后顺序输出；失败干净 join。
+bool build_parallel(Program& p, int jobs, bool emit_parallel) {
+    const size_t n = p.order.size();
+    std::vector<size_t> ready;  // 阶段 0 候选（p.order 下标，顺序一致）
+    std::vector<char> done(n, 0);
+    if (emit_parallel)
+        for (size_t i = 0; i < n; ++i)
+            if (!p.order[i]->is_entry && !p.order[i]->has_imports && p.order[i]->deps.empty())
+                ready.push_back(i);
+
+    // 阶段 0a：串行 try_cache；miss 的进 0b 整段并行。
+    std::vector<size_t> miss;
+    for (size_t i : ready) {
+        ModuleUnit* u = p.order[i];
+        if (try_cache(p, *u)) {
+            if (p.verbose) std::fprintf(stderr, "note: cached module %s\n", u->name.c_str());
+            done[i] = 1;
+        } else {
+            if (p.verbose) std::fprintf(stderr, "note: building module %s\n", u->name.c_str());
+            miss.push_back(i);
+        }
+    }
+    // 阶段 0b：自包含模块整段并行（front+lower+codegen+finish）。这些模块互相
+    // 不共享可变状态，故整段可并行；接口在 front 里定稿，供后面串行的依赖方读。
+    if (!miss.empty()) {
+        std::vector<char> ok(n, 1);
+        std::vector<std::string> diag(n);
+        std::atomic<size_t> next{0};
+        std::atomic<bool> failed{false};
+        const int nthreads =
+            static_cast<int>(std::min<size_t>(static_cast<size_t>(jobs), miss.size()));
+        std::vector<std::thread> workers;
+        workers.reserve(static_cast<size_t>(nthreads));
+        for (int t = 0; t < nthreads; ++t) {
+            workers.emplace_back([&] {
+                for (;;) {
+                    const size_t k = next.fetch_add(1, std::memory_order_relaxed);
+                    if (k >= miss.size() || failed.load(std::memory_order_relaxed)) break;
+                    const size_t i = miss[k];
+                    ModuleUnit& u = *p.order[i];
+                    UnitTiming tm;
+                    std::string bytes;
+                    pyadamas::diag_capture_begin(&diag[i]);
+                    const UnitStage stage = build_unit_front(p, u, true, false, true, &bytes, tm);
+                    bool good = stage != UnitStage::kError;
+                    if (good && stage == UnitStage::kEmit) {
+                        good = build_unit_lower(p, u, false, tm) && build_unit_codegen(p, u, tm);
+                        u.ir.reset();
+                        good = good && build_unit_finish(p, u, true, &bytes, tm, true);
+                    }
+                    pyadamas::diag_capture_end();
+                    if (good) continue;
+                    ok[i] = 0;
+                    failed.store(true, std::memory_order_relaxed);
+                }
+            });
+        }
+        for (auto& th : workers) th.join();
+        bool any_failed = false;
+        for (size_t i : ready) {
+            if (!diag[i].empty()) pyadamas::diag_write(diag[i]);
+            if (ok[i] == 0) any_failed = true;
+            done[i] = 1;
+        }
+        if (any_failed) return false;
+    }
+
+    // 阶段 1：其余模块串行（try_cache + front + emit），顺序与默认路径完全相同。
     std::vector<ModuleUnit*> tasks;  // 需要 finish 的模块（与 p.order 同序）
     std::vector<UnitTiming> timings;
     std::vector<std::string> iface_bytes;
-    tasks.reserve(p.order.size());
-    timings.reserve(p.order.size());
-    iface_bytes.reserve(p.order.size());
-
-    // 阶段 1：串行（try_cache + front + emit），顺序与默认路径完全相同。
-    for (auto* u : p.order) {
+    tasks.reserve(n);
+    timings.reserve(n);
+    iface_bytes.reserve(n);
+    for (size_t i = 0; i < n; ++i) {
+        if (done[i]) continue;
+        ModuleUnit* u = p.order[i];
         if (try_cache(p, *u)) {
-            if (p.verbose)
-                std::fprintf(stderr, "note: cached module %s\n", u->name.c_str());
+            if (p.verbose) std::fprintf(stderr, "note: cached module %s\n", u->name.c_str());
             continue;
         }
         if (p.verbose) std::fprintf(stderr, "note: building module %s\n", u->name.c_str());
@@ -1046,12 +832,12 @@ bool prepare_program(Program& p, bool emit_objects, bool entry_ir) {
     // 动态 big 模式下的 unknown 探针（AnyBigBinary/AnyInvert 与 key_kind 9）
     // 都靠堆注册表确认「这个机器字确实是堆对象」。任一模块需要就整程序建表：
     // 索引一旦关闭，探针恒假，等值 BigInt 会被当成两个不同指针。
-    if (p.needs_dynamic_big) p.needs_unknown_index = true;
+    if (p.needs_dynamic_big) p.needs_unknown_index.store(true);
     // P1-4：多模块构建并行（默认关）。只在产对象的 build/run 路径生效；
     // 实现是安全子集（front/emit 串行，仅 as+落盘并行），见 build_parallel。
     const int jobs = env_parallel_jobs();
     if (jobs > 1 && emit_objects && !entry_ir && p.order.size() > 1)
-        return build_parallel(p, jobs);
+        return build_parallel(p, jobs, env_emit_parallel());
     for (auto* u : p.order) {
         if (emit_objects && try_cache(p, *u)) {
             if (emit_objects && p.verbose)

@@ -6,6 +6,7 @@
 #include <optional>
 #include <functional>
 #include <string>
+#include <atomic>
 #include <vector>
 
 #include "ir/ir.h"
@@ -28,6 +29,9 @@ struct ModuleUnit {
     std::shared_ptr<pyadamas::TypeChecker> tc;
     std::optional<pyadamas::IRModule> ir;
     std::vector<std::string> deps;
+    // 有 import 语句（含 from/import 原生模块；cimport 不算模块依赖）。
+    // P1-C2：无 import 的模块不读任何依赖接口，可整段并行构建。
+    bool has_imports = false;
     std::string cache_dir;
     std::string asm_path;
     std::string obj_path;
@@ -103,10 +107,13 @@ struct Program {
     // 显式关掉（PYADAMAS_LANG_GAPS=0）：自动探测就不生效。
     bool lang_gaps_off = false;
     // 任一模块需要 unknown 索引就保持开启；全都不需要时入口关掉维护。
-    bool needs_unknown_index = false;
+    // P1-C2：整段模块并行的前置改造 —— 两阶段聚合标志改为原子累加。
+    // 当前 front/emit 仍按 p.order 串行，原子只是把「裸 OR」换成有定义的
+    // 并发写，为后续把 lower 挪到 worker 做准备。
+    std::atomic<bool> needs_unknown_index{false};
     // 任一模块用到 from c import（dlsym RTLD_DEFAULT）就置位：链接期
     // --gc-sections 无法静态覆盖运行期符号查找，整程序保守关 gc。
-    bool uses_c_sym_default = false;
+    std::atomic<bool> uses_c_sym_default{false};
     // -c / --compile-only：只编译+汇编模块，不链接（跨目标可用性用）。
     bool compile_only = false;
 };

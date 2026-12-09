@@ -558,7 +558,9 @@ inline const ModuleSig* load(const std::string& module) {
         std::map<std::string, std::unique_ptr<ModuleSig>> hit;
         std::set<std::string> miss;
     };
-    static Cache cache;
+    // P1-C2：纯解析缓存（.pysig → ModuleSig），改线程私有。返回值指针只
+    // 在线程内使用；每个线程各自解析同一批声明文件，签名内容逐字段相同。
+    static thread_local Cache cache;
     if (auto it = cache.hit.find(module); it != cache.hit.end()) return it->second.get();
     if (cache.miss.count(module)) return nullptr;
     // 模块名即路径：非法名字（空段 / .. / 绝对路径 / 非法字符）直接报错。
@@ -655,7 +657,8 @@ inline FuncInfoPtr make_func_info(const SigFunc& f, const std::string& qname) {
 
 // 声明类的完整信息（构造器 + 方法表）。没有该类的声明返回 nullptr。
 inline const NativeClass* class_info(const std::string& module, const std::string& cls) {
-    static std::map<std::string, std::unique_ptr<NativeClass>> cache;
+    // P1-C2：纯缓存，线程私有（返回的 NativeClass* 只在当次调用/同线程内用）。
+    static thread_local std::map<std::string, std::unique_ptr<NativeClass>> cache;
     const std::string key = module + "." + cls;
     if (auto it = cache.find(key); it != cache.end()) return it->second.get();
     const ModuleSig* ms = load(module);
@@ -686,7 +689,9 @@ inline bool class_has_method(const std::string& module, const std::string& cls,
 // 声明 → ModuleInfo（签名表）。没有声明文件返回 nullptr，调用方退回硬编码。
 // 返回的对象被缓存，与 builtin_module 的旧缓存语义一致（同一 ModuleInfoPtr）。
 inline ModuleInfoPtr module_info(const std::string& module) {
-    static std::map<std::string, ModuleInfoPtr> cache;
+    // P1-C2：线程私有签名缓存。与 builtin_module 的线程私有缓存配套使用：
+    // 同一线程里生成的 ModuleInfo 只引用该线程解析出的 Type/FuncInfo。
+    static thread_local std::map<std::string, ModuleInfoPtr> cache;
     auto it = cache.find(module);
     if (it != cache.end()) return it->second;
     const ModuleSig* ms = load(module);
