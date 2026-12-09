@@ -93,9 +93,16 @@ std::mutex g_manifest_mutex;
 
 // PYADAMAS_JOBS：0/1/未设 → 串行（默认，与原行为逐字节一致）；上限 8。
 // PYADAMAS_JOBS_EMIT（默认 0）：仅当 JOBS>1 时生效，见下方三个并行实现。
+// 默认（未设）= min(8, 硬件线程数)：P4 报告（docs/arch/21-parallel-default.md）证实
+// 多模块构建收益 25–73%，单文件零损失，且各并行模式产物逐字节相同。显式 0/1 仍
+// 表示串行（关并行），N 表示 min(N, 8)。
 int env_parallel_jobs() {
     const char* v = std::getenv("PYADAMAS_JOBS");
-    if (v == nullptr || *v == '\0') return 1;
+    if (v == nullptr || *v == '\0') {
+        const unsigned hw = std::thread::hardware_concurrency();
+        const long n = hw == 0 ? 1 : static_cast<long>(hw);
+        return static_cast<int>(std::min<long>(n, 8));
+    }
     char* end = nullptr;
     const long n = std::strtol(v, &end, 10);
     if (end == v || n <= 1) return 1;
@@ -111,9 +118,12 @@ int env_emit_mode() {
 // PYADAMAS_JOBS_CODEGEN（实验，默认 0）：只在 PYADAMAS_JOBS>1 时生效。=1 时走
 // 「lower 主线程串行 + codegen/as worker 并行」的两阶段流水，见
 // build_parallel_codegen。只改调度，不改生成物。
+// 默认（未设）= 开（仅在 PYADAMAS_JOBS>1 时生效）；显式 0 = 关。P4 报告：并行时
+// 选 codegen 流水比重模块再快 32–33%，RSS 只 +8MB。
 bool env_codegen_parallel() {
     const char* v = std::getenv("PYADAMAS_JOBS_CODEGEN");
-    return v != nullptr && *v != '\0' && *v != '0';
+    if (v == nullptr || *v == '\0') return true;
+    return *v != '0';
 }
 
 // 并行构建（P1-4 / P1-C2）：
