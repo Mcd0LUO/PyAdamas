@@ -191,6 +191,7 @@ std::string toolchain_id() {
         // STATS、TIMING 等只影响 stderr 输出）不列入 —— 它们不改变产物。
         std::string cg;
         for (const char* k : {"PYADAMAS_VECT", "PYADAMAS_VECT_FASTFLOAT",
+                              "PYADAMAS_VECT_FLOAT_LIST",
                               "PYADAMAS_AVX2", "PYADAMAS_AVX512",
                               "PYADAMAS_NO_BOUNDS", "PYADAMAS_EXC_DIRECT",
                               "PYADAMAS_DEVIRT_VCALL",
