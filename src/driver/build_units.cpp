@@ -66,8 +66,8 @@ UnitStage build_unit_front(Program& p, ModuleUnit& u, bool emit_object, bool ent
         for (auto& d : tc->diags()) report(u.path, u.source, d.line, d.col, d.msg, d.code);
         // --json-diagnostics：stderr 只允许诊断 JSON 行，计数摘要不输出。
         if (!pyadamas::json_diagnostics())
-            pyadamas::diag_write(pa_format("{} error{} in {}\n", tc->diags().size(),
-                                           tc->diags().size() == 1 ? "" : "s", u.path));
+            std::fprintf(stderr, "%zu error%s in %s\n", tc->diags().size(),
+                         tc->diags().size() == 1 ? "" : "s", u.path.c_str());
         return UnitStage::kError;
     }
     // 0.868（M1）：静态边界契约（opt-in：PYADAMAS_STRICT_CONTRACT=1）。
@@ -79,8 +79,8 @@ UnitStage build_unit_front(Program& p, ModuleUnit& u, bool emit_object, bool ent
         if (!contract_errors.empty()) {
             for (const auto& m : contract_errors) report(u.path, u.source, 0, 0, m, "E4002");
             if (!pyadamas::json_diagnostics())
-                pyadamas::diag_write(pa_format("{} error{} in {}\n", contract_errors.size(),
-                                               contract_errors.size() == 1 ? "" : "s", u.path));
+                std::fprintf(stderr, "%zu error%s in %s\n", contract_errors.size(),
+                             contract_errors.size() == 1 ? "" : "s", u.path.c_str());
             return UnitStage::kError;
         }
     }

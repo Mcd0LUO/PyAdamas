@@ -497,7 +497,7 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
                 if (ot && ot->kind == TyKind::Class && ot->cls) {
                     dict_audit::write("front", file(), ot->cls,
                                       "tc:builtin:nonliteral-name");
-                    mark_needs_dict(ot->cls);
+                    ot->cls->needs_dict = true;
                 }
                 if (ot && ot->kind != TyKind::Unknown && ot->kind != TyKind::Class)
                     return n == "hasattr" ? t_bool() : n == "getattr" ? t_unknown() : t_none();
@@ -524,7 +524,7 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
             if (n == "hasattr") {
                 dict_audit::write("front", file(), ot->cls,
                                   "tc:builtin:hasattr-missing");
-                mark_needs_dict(ot->cls);
+                ot->cls->needs_dict = true;
 
                 return t_bool();
             }
@@ -551,7 +551,7 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
             if (n == "setattr") {
                 dict_audit::write("front", file(), ot->cls,
                                   "tc:builtin:setattr-missing");
-                mark_needs_dict(ot->cls);
+                ot->cls->needs_dict = true;
 
                 return t_none();
             }
@@ -564,7 +564,7 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
             if (n == "getattr" && a.size() == 3) {
                 dict_audit::write("front", file(), ot->cls,
                                   "tc:builtin:getattr-default");
-                mark_needs_dict(ot->cls);
+                ot->cls->needs_dict = true;
 
                 return a[2];
             }

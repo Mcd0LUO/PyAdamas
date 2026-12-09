@@ -408,7 +408,7 @@ void Lowerer::assign_to(Expr& target, VReg v, TypePtr vty) {
                     // 静态没有这个字段：写进运行期动态属性表。
                     dict_audit::write("lower", mod_.source_path, ot->cls,
                                       "lower:expr:attr-store-fallback");
-                    mark_needs_dict(ot->cls);
+                    ot->cls->needs_dict = true;
                     VReg obj2 = expr(*at.value);
                     if (opt) obj2 = guard_not_none(obj2, pa_format("attribute '{}'", at.attr));
                     v = coerce(v, src_ty, t_unknown());
