@@ -795,7 +795,7 @@ void AsmGen::gen_block(const Block& b) {
             // 指令读 -> 整条 load 不发，vreg 别名到全局自己的内存操作数
             // （xs.append(1) 这类每轮一次的「load 全局 -> 装实参」往返）。
             // 值只在相邻两条指令之间活着，消费者读到的是全局本身。
-            if (fused_slot < 0 && fused_global < 0 && dst_loc_.empty() && temp_fwd_on() &&
+            if (fused_slot < 0 && fused_global < 0 && dst_loc_.empty() && fwd_global_on() &&
                 i + 1 < b.insts.size() && can_fuse_load_global_direct(in, b.insts[i + 1])) {
                 set_loc(in.line);
                 comment_inst(in);

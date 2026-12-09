@@ -305,6 +305,16 @@ bool AsmGen::can_fuse_bin_cmp_branch(const Inst& in, const Inst& nx,
 
 // 开关：默认开；PYADAMAS_FWD_TEMP=0 显式关闭（产物逐字节回到旧行为）。
 // 函数内 static：每个进程读一次环境变量，热路径零开销。
+// load.global 直用（FWD_TEMP 规则 2）：默认关（opt-in，=1 开）。实测 fib 上
+// 有 +6.06% Ir 回归（+1 Ir/调用，机制未定位），先隔离为 opt-in。
+bool AsmGen::fwd_global_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_FWD_GLOBAL");
+        return v != nullptr && v[0] == '1' && v[1] == '\0';
+    }();
+    return on;
+}
+
 bool AsmGen::temp_fwd_on() {
     static const bool on = [] {
         const char* v = std::getenv("PYADAMAS_FWD_TEMP");

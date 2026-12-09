@@ -406,6 +406,7 @@ private:
     bool can_fuse_load_global_direct(const Inst& in, const Inst& nx) const;
     // 开关读取（默认开；PYADAMAS_FWD_TEMP=0 关闭，产物逐字节回到旧行为）。
     static bool temp_fwd_on();
+    static bool fwd_global_on();  // FWD_TEMP 规则 2（load.global 直用），默认关
 
     // BinKind 是否满足交换律（b 已在 %rax 时可交换两个操作数就地算）。
     static bool bin_commutative(BinKind b);
