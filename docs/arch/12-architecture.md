@@ -344,3 +344,4 @@
 
 > **预算备注（2026-12-09）**：AsmGen 字段预算 59→60 —— R4 stringdict 需要 `inline_strdict_` 一个开关字段（与既有 `inline_opt_` 同形）；这是「有理由放宽」而非隐性增长，其他字段未动。
 > **预算备注（2026-12-09 R7）**：AsmGen 方法预算 223→225 —— 新增两条前向融合判据 `can_fuse_index_load_cmp` / `can_fuse_load_global_direct`（各一方法）；字段预算不变（60）。
+> **预算备注（2026-12-09 R8，collatzint）**：AsmGen 方法预算 225→226 —— 新增零值测试融合判据 `mask_zero_test`（一条方法，见 `docs/arch/43-r8-testfuse.md`）；字段预算不变（60，融合状态全部是 `gen_block` 的局部变量，不进类成员）。
