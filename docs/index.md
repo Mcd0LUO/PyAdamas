@@ -90,6 +90,7 @@
  - **MIR 层 + live-interval 寄存器分配原型（P-A，2026-12-09）**：[arch/26-mir-design.md](arch/26-mir-design.md)（MIR 数据模型、IR→MIR 转换子集、区间包络、线性扫描 RA、verifier、接线与回退点）
 - **R5 结果（2026-12-09）**：[arch/37-r5-results.md](arch/37-r5-results.md)（向量尾 hi-only 再发、上界折叠；nbody Ir −24%）
 - **R7 结果（2026-12-09）**：[arch/42-r7-results.md](arch/42-r7-results.md)（nbody 余量、前向融合、str(int) 驻留；wordfreq −29%）
+- **R11 结果（2026-12-10）**：[arch/48-r11-results.md](arch/48-r11-results.md)（append 填充、块布局、slot copy、no-GIL RC、自举审计；sieve −57.9%、collatz −21.1%）
 - **R10 结果（2026-12-10）**：[arch/47-r10-results.md](arch/47-r10-results.md)（对齐/立即数/短串快路径、M>1 网络、PCH 评估；sieve −15.4%、wordfreq −11.8%）
 - **R9 结果（2026-12-10）**：[arch/46-r9-results.md](arch/46-r9-results.md)（sieve −22.3%、nqueens −5.8%、编译头文件清理）
 - **R8 结果（2026-12-10）**：[arch/45-r8-results.md](arch/45-r8-results.md)（整数测试融合/幂除、守卫值缓存、SSO 串快路径；collatz −25.8%、wordfreq −15.1%）
