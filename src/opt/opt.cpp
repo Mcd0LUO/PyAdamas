@@ -13,12 +13,12 @@ using namespace optdetail;
 // ─────────────────────────────────────────────────────────────────────────────
 // PASS ORDER CONTRACT —— O1/O2 的固定 pass 顺序（tools/check_pass_order.py 校验）
 //
-// 24 个 opt_stats_run 的静态顺序即本表顺序；19 个不同变换，6 处重复调度
+// 25 个 opt_stats_run 的静态顺序即本表顺序；19 个不同变换，7 处重复调度
 // （inline×2、forward_slot_loads×2、fuse_dict_tryget×2、if_convert_accumulators×2、
-// cse×2、fold×2——fold 走 opt_stats_observe 未注册，见「注 1」）。
+// cse×2、rotate_loops×2、fold×2——fold 走 opt_stats_observe 未注册，见「注 1」）。
 // 顺序硬编码在 optimize_ir() 里是刻意的：pass 之间有真实的次序依赖，不是可扩展框架。
 // 改动规则：改顺序 / 新增 pass 必须同时更新本表 + tools/check_pass_order.py 的 EXPECTED；
-// 新增 pass 还要同步 tools/check_doc_numbers.py 校验的 pass 计数（docs/arch/00-overview.md「24 个 pass」）。
+// 新增 pass 还要同步 tools/check_doc_numbers.py 校验的 pass 计数（docs/arch/00-overview.md「25 个 pass」）。
 //
 //  序号  pass 名                     依赖的前序 pass        为什么在这里 / 为什么重复
 // PASS-ORDER-BEGIN
@@ -37,15 +37,16 @@ using namespace optdetail;
 //  13  fuse_dict_tryget#2          promote_globals_in_loops 提升把 global 变 slot 后 same_slot 判据才可能满足（融合器只认 load.slot）；再跑纯结构融合
 //  14  if_convert_accumulators#2   fuse_dict_tryget#2    提升把模块级累加器变成槽后，之前因「累加器是全局」被拒的菱形此刻满足「槽累加器 ±1」判据；判据/变换与 #11 完全相同
 //  15  version_bounds_function     if_convert_accumulators#2 循环内不变量的检查型下标：入口检一次边界，通过则走无检查的循环副本
-//  16  rotate_loops_function       version_bounds_function 最后做循环旋转：体块回边改走条件 latch，消掉每轮的无条件跳转
-//  17  forward_slot_loads#2        rotate_loops_function 旋转后 CFG 变了，再收一次新的 load+branch 形态（#7 的补充轮）
+//  16  rotate_loops_function#1     version_bounds_function 旧形状循环旋转：头块分支直接指向回边块（单块循环体 while），体块回边改走条件 latch
+//  17  forward_slot_loads#2        rotate_loops_function#1 旋转后 CFG 变了，再收一次新的 load+branch 形态（#7 的补充轮）
 //  18  cse#1                       forward_slot_loads#2  跨块 CSE：条件块算过的纯表达式（如循环条件里的 zr*zr）在体块里复用
 //  19  dedup_block_loads           cse#1                 LOOP_OPT&4 门控：循环体块去重；loop_opt 链路顺序为 去重→CSE→线程化→仿射 BCE
 //  20  cse#2                       dedup_block_loads     LOOP_OPT&4 门控：去重合并块后暴露的公共表达式再收一遍（与 cse#1 同判据，输入形态不同）
 //  21  thread_jump_blocks          cse#2                 LOOP_OPT&1 门控：跳转线程化，消掉串联的空块跳转
 //  22  version_bounds_affine       thread_jump_blocks    LOOP_OPT&2 门控：仿射 BCE；要求循环体调用的函数保证 list len/elem_kind 不变（shape_inert 分析）
-//  23  rc_redundant_pairs          version_bounds_affine 所有 CFG 变换之后：内联/旋转产生新的相邻 temp/temp_take 对，再消除 RC 冗余
-//  24  rc_unknown_specialize       rc_redundant_pairs    静态类型已知的堆值不走 unknown 注册表查询（槽从 unknown 升级后残留的 dec_unknown）；最后一步
+//  23  rotate_loops_function#2     version_bounds_affine PYADAMAS_LOOP_ROTATE 门控的通用形状旋转：头块 branch 后继不必是回边块（for/continue 多块循环体）。必须晚于 BCE/ILV——旋转改变自然循环回边位置，先旋转会让 BCE 匹配不到（nqueens 实测 −31M Ir）
+//  24  rc_redundant_pairs          rotate_loops_function#2 所有 CFG 变换之后：内联/旋转产生新的相邻 temp/temp_take 对，再消除 RC 冗余
+//  25  rc_unknown_specialize       rc_redundant_pairs    静态类型已知的堆值不走 unknown 注册表查询（槽从 unknown 升级后残留的 dec_unknown）；最后一步
 // PASS-ORDER-END
 //
 // 注 1：fold_dce 不用 opt_stats_run 注册（走 opt_stats_observe），在首尾各跑一次：
@@ -53,7 +54,7 @@ using namespace optdetail;
 // 注 2：#19/#20 仅 LOOP_OPT&4、#21 仅 LOOP_OPT&1、#22 仅 LOOP_OPT&2 执行；静态源码顺序即本表顺序，
 //       运行时由门控决定（flag-off 不进入，opt_stats 也不会统计）。
 // 注 3：devirt_vcall（PYADAMAS_DEVIRT_VCALL 门控）同样走 opt_stats_observe、不进上面
-//       24 点顺序表：它是**模块级**分析（要一次看全模块的 vtable），固定排在所有
+//       25 点顺序表：它是**模块级**分析（要一次看全模块的 vtable），固定排在所有
 //       per-function pass 之前，没有可变的相对顺序。
 
 void optimize_ir(IRModule& m, int opt_level, int loop_opt, bool inline_opt) {
@@ -410,9 +411,10 @@ void optimize_ir(IRModule& m, int opt_level, int loop_opt, bool inline_opt) {
     for (auto& fptr : m.funcs)
         opt_stats_run("version_bounds_function", *fptr, [&] { version_bounds_function(*fptr); });
 
-    // 最后做循环旋转：体块回边改走条件 latch，消掉每轮的无条件跳转。
+    // 旧形状循环旋转：头块分支直接指向回边块（单块循环体 while），体块回边
+    // 改走条件 latch，消掉每轮的无条件跳转。位置与改动前一致（BCE 之前）。
     for (auto& fptr : m.funcs)
-        opt_stats_run("rotate_loops_function", *fptr, [&] { rotate_loops_function(*fptr); });
+        opt_stats_run("rotate_loops_function#1", *fptr, [&] { rotate_loops_function(*fptr); });
 
     // 旋转后 CFG 变了，再跑一次槽位转发，收掉新的 load+branch 形态。
     for (auto& fptr : m.funcs)
@@ -443,6 +445,15 @@ void optimize_ir(IRModule& m, int opt_level, int loop_opt, bool inline_opt) {
                 version_bounds_affine_function(*fptr, &shape_inert);
             });
     }
+
+    // 通用形状循环旋转（PYADAMAS_LOOP_ROTATE 默认开）：for 的 cond→body→incr
+    // 回边、带 continue 的多块循环体也能旋转 —— 头块条件克隆成 latch 插在回边
+    // 块之后，回边 jmp 变成 fall-through，每轮省一条无条件跳转。**必须晚于
+    // BCE/ILV**：旋转改变自然循环的回边位置，先旋转会让 BCE 的循环识别失败
+    // （实测 nqueens BCE 的 unchecked 版本化收益 −31M Ir 全部丢失，净 +12.9%）。
+    for (auto& fptr : m.funcs)
+        opt_stats_run("rotate_loops_function#2", *fptr,
+                      [&] { rotate_loops_relaxed_function(*fptr); });
 
     // RC 冗余消除：降低器为异常安全发射的 temp/temp_take 有些会互相抵消。
     // 放在所有 CFG 变换之后 —— 前面的内联/旋转会产生新的相邻形态。

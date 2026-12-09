@@ -1,5 +1,6 @@
 // opt/loop.cpp —— 循环不变量外提与检查型下标版本化
 #include "opt/detail.h"
+#include <cstdlib>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -955,12 +956,31 @@ bool version_bounds_function(IRFunction& fn) {
 // 「jmp 头块」被 latch 末尾的 cmp + 条件跳转替代，而体块→latch 是相邻块，
 // 代码生成会省掉这条 jmp。
 //
+// 旧形状（PYADAMAS_LOOP_ROTATE=0 时唯一启用的口径）：头块 branch 的两个
+// 目标里必须有一个就是回边块 B（单块循环体 while）。
+// 通用形状（PYADAMAS_LOOP_ROTATE 默认开）：只要求头块 branch 的两个目标
+// 都不是头块自己 —— 变换只是把 B→h 这条边换成 B→latch（克隆头块），其余
+// 入边保持指向原头块；每条边到达时条件仍求值一次，与旋转前逐点相同。
+// for 循环 cond→body→incr→cond、带 continue 的多块循环体因此也能旋转。
+//
 // 前提（任一不满足就跳过这个循环）：
 //  - 函数没有 handler / 不是生成器（块下标改动不碰 landing pad）；
 //  - 头块不是函数入口块（入口块的前缀是 rc_mark 之类的序言）；
 //  - 头块末尾是 cmp+branch，且 cmp 的操作数在头块内定义时只被头块使用；
 //  - 指向头块的回边恰好一条，且该块以 jump 头块结尾。
-bool rotate_one_loop(IRFunction& fn) {
+//
+// PYADAMAS_LOOP_ROTATE（默认开；=0 只保留旧形状，产物逐字节回到改动前）：
+// 读取点在本文件 rotate_relaxed_on()（函数内 static，进程读一次）；已进
+// src/driver/build_cache.cpp 缓存键与 tools/config_registry.def。
+static bool rotate_relaxed_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_LOOP_ROTATE");
+        return !(v != nullptr && v[0] == '0' && v[1] == '\0');
+    }();
+    return on;
+}
+
+bool rotate_one_loop(IRFunction& fn, bool relaxed) {
     const int nb = static_cast<int>(fn.blocks.size());
     for (int h = 1; h < nb; ++h) {
         auto& hi = fn.blocks[static_cast<size_t>(h)].insts;
@@ -1039,11 +1059,44 @@ bool rotate_one_loop(IRFunction& fn) {
             }
         }
         if (multi || B < 0) continue;
-        int E = -1;
-        if (br.target == B) E = br.target2;
-        else if (br.target2 == B) E = br.target;
-        else continue;
-        if (E == h || E == B) continue;
+        if (!relaxed) {
+            // 旧形状：头块的两个后继里必须有一个就是回边块 B（单块循环体
+            // while 的形态），另一个是出口。
+            int E = -1;
+            if (br.target == B) E = br.target2;
+            else if (br.target2 == B) E = br.target;
+            else continue;
+            if (E == h || E == B) continue;
+        } else {
+            // 通用形状：头块后继不必是回边块（for 的 cond→body 边、continue
+            // 路径都行），但后继不能是头块自己 —— 否则 latch 分支又跳回 h，
+            // 条件被求值两次。条件操作数的外部使用仍由下面的 external_use
+            // 判据把住：h 内定义的 vreg 只能在 h 内使用，否则旋转后别的块
+            // 会读到只在循环入口算过一次的陈旧值。
+            if (br.target == h || br.target2 == h) continue;
+            // 单入口自然循环：循环体内除唯一回边 B 外不能再有其它边进入头块
+            //（continue 直接跳头块、顺序贯穿进头块都算）。这类边旋转后仍指向
+            // 原头块，语义本身不变，但「单回边」前提被打破时块布局/频率假设
+            // 不再成立，保守跳过。
+            bool other_entry = false;
+            for (int b = 0; b < nb && !other_entry; ++b) {
+                if (b == h || !reach[static_cast<size_t>(b)]) continue;
+                const auto& bi = fn.blocks[static_cast<size_t>(b)].insts;
+                if (bi.empty()) {
+                    other_entry = (b + 1 == h);
+                    continue;
+                }
+                const Inst& last = bi.back();
+                if (last.op == IrOp::Branch) {
+                    other_entry = (last.target == h || last.target2 == h);
+                } else if (last.op != IrOp::Return && last.op != IrOp::GenYield &&
+                           last.op != IrOp::GenAwait && last.op != IrOp::GenRethrow &&
+                           last.op != IrOp::GenDone) {
+                    other_entry = (b + 1 == h);
+                }
+            }
+            if (other_entry) continue;
+        }
 
         // 头块里 cmp 之前定义的 vreg 不能在别的块被使用：克隆版只会
         // 在入口执行一次，外部读者会拿到过期值。
@@ -1181,14 +1234,27 @@ static bool cfg_has_cycle(const IRFunction& fn) {
     return seen < nb;
 }
 
-bool rotate_loops_function(IRFunction& fn) {
+static bool rotate_loops_impl(IRFunction& fn, bool relaxed) {
     if (fn.has_handlers || fn.is_generator) return false;
     if (!cfg_has_cycle(fn)) return false;
     bool any = false;
     for (int i = 0; i < 24; ++i)
-        if (rotate_one_loop(fn)) any = true;
+        if (rotate_one_loop(fn, relaxed)) any = true;
         else break;
     return any;
+}
+
+// #16（内外层 before BCE/ILV）：旧形状，行为与改动前逐字节相同。
+bool rotate_loops_function(IRFunction& fn) { return rotate_loops_impl(fn, false); }
+
+// #23（BCE/ILV 之后）：通用形状。放在 BCE 之后是硬要求 —— 旋转会把
+// 「回边→头块」改成「回边→latch」，BCE 的循环识别按自然循环回边定位头块，
+// 先旋转会让 BCE 匹配不到（实测 nqueens BCE 收益 −31M Ir 全部丢失）。
+// BCE/ILV 的克隆循环已生成，这里旋转它们也安全（守卫引用的 IV/bound 不变）。
+// PYADAMAS_LOOP_ROTATE（默认开；=0 时本函数直接返回、产物与改动前逐字节相同）。
+bool rotate_loops_relaxed_function(IRFunction& fn) {
+    if (!rotate_relaxed_on()) return false;
+    return rotate_loops_impl(fn, true);
 }
 
 }  // namespace optdetail
