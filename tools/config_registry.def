@@ -119,6 +119,7 @@ PYADAMAS_STRICT_CONTRACT_DEPS | env | stable | off | 0 | n-a | docs/static-bound
 PYADAMAS_STRICT_CONTRACT_ENTRY | env | stable | off | 0 | n-a | docs/static-boundary-contract.md | 对入口程序模块也跑契约检查
 PYADAMAS_STR_IADD | env | experimental | off（-O2 起开） | 1 | key | docs/str-iadd-design.md | s = s + t 唯一所有者原地追加（把 O(n^2) 拼接降为 O(1)）
 PYADAMAS_STR_IADD_DBG | env | diagnostic | off | 0 | n-a | docs/str-iadd-design.md | str iadd 命中/放弃调试输出
+PYADAMAS_STR_INT_CACHE | runtime-env | stable | on | 0 | n-a | docs/runtime.md | runtime/rt_core.c 读取：str(int) 的小整数（绝对值 <1000）十进制串驻留表（零分配、零 RC、chash 预算），默认开；=0 回退每次新分配
 PYADAMAS_SUPER_DEBUG | env | diagnostic | off | 0 | n-a | - | 多继承 thunk/父类调用调试输出
 PYADAMAS_TEST_ASAN | test-harness | diagnostic | off | 0 | n-a | docs/testing.md | 测试套件用：ASan 模式标记（tests/run_tests.sh 读，编译器不读）
 PYADAMAS_TIMING | env | diagnostic | off | 0 | n-a | docs/arch/13-complexity.md | 打印 check/lower/codegen/link 各阶段耗时

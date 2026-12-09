@@ -1512,6 +1512,12 @@ int64_t pa_dict_version(PyAdamasDict* d);
 PyAdamasStr* pa_str_encode(PyAdamasStr* s);
 PyAdamasStr* pa_bytes_decode(PyAdamasStr* s);
 PyAdamasStr* pa_str_from_i64(int64_t v);
+/* 小整数（|v| < pa_str_int_cache_limit）十进制串驻留表：pa_str_from_i64 /
+   pa_str_from_u64 命中时返回**永生共享串**（零分配、零 RC，chash 在建表时
+   预算好）。pa_str_int_cache_limit 由入口序言按 PYADAMAS_STR_INT_CACHE
+   初始化：默认 PA_INT_STR_CACHE_N（1000），=0 回退每次新分配的旧路径。 */
+extern int64_t pa_str_int_cache_limit;
+PyAdamasStr* pa_small_int_str(int64_t v);
 /* 十进制渲染到调用方缓冲（不分配），返回字节数：print() 用。 */
 int64_t pa_i64_to_buf(char* dst, int64_t v);
 int64_t pa_u64_to_buf(char* dst, uint64_t v);

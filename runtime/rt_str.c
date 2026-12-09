@@ -638,6 +638,12 @@ PyAdamasStr* pa_str_from_i64(int64_t v) {
     // 传 7 会拿到 BEL 控制字符。（这个 bug 差分测试没抓到 —— 那 187 个用例
     // 里没有 str(单个数字) 后再比较/打印的，正好是用例盲区。）
     if ((uint64_t)v < 10u) return pa_char_str((int64_t)('0' + v));
+    /* 小整数驻留表（默认开，PYADAMAS_STR_INT_CACHE=0 回退）：|v| < 1000 的
+       十进制串返回永生共享对象，省掉一次分配 + 一次 RC 释放 + 一次 temp
+       栈往返；字典键哈希也在建表时预计算。默认关闭时（limit==0）下面是
+       两次比较直接失败，走原路径。 */
+    if (v > -pa_str_int_cache_limit && v < pa_str_int_cache_limit)
+        return pa_small_int_str(v);
     // 手写十进制：snprintf 的格式解析在 str(i) 这种热路径上占大头。
     // **两位数查表 + 直接写进目标串**：一次出两位把除法次数减半；先算位数再
     // 分配，数字从目标串尾部倒着写，省掉「栈缓冲 → str_new_ascii memcpy」的
@@ -655,6 +661,7 @@ PyAdamasStr* pa_str_from_i64(int64_t v) {
 /* 无符号 64 位 → 十进制串（定宽 u64 的 str()/print() 用）。 */
 PyAdamasStr* pa_str_from_u64(uint64_t v) {
     if (v < 10u) return pa_char_str((int64_t)('0' + v));
+    if (v < (uint64_t)pa_str_int_cache_limit) return pa_small_int_str((int64_t)v);
     int len = u64_dec_digits(v);
     PyAdamasStr* s = str_alloc_raw(len);
     u64_write_dec((char*)s->data + len, v);
