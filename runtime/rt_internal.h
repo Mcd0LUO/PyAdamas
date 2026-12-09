@@ -1909,6 +1909,9 @@ PyAdamasList* pa_str_to_list(PyAdamasStr* s);
 PyAdamasStr* pa_str_capwords(PyAdamasStr* s);
 /* 静态驻留字符串：256 个单字节串以及 "True"/"False"/"None"，均为永生对象。 */
 PyAdamasStr* pa_char_str(int64_t c);
+/* 单字节 ASCII 驻留表（pa_char_str 的载荷数组；main 序言 pa_static_strs_init
+   之后才非空）。生成代码直接索引它；运行期同样允许读，省一次跨 TU 调用。 */
+extern PyAdamasStr* pa_char_tab[256];
 PyAdamasStr* pa_cp_str(uint32_t cp);
 PyAdamasStr* pa_str_true(void);
 PyAdamasStr* pa_str_false(void);

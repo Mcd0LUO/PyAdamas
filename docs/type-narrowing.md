@@ -124,7 +124,7 @@ CPython 3.14 逐字节，-O0..-O3 与 ASan 均一致）。仍不覆盖的形态�
 |---|---|---|---|
 | `tools/*.py` 15 个仓库工具 `check` 报错总数 | 77 | **64** | 全量错误聚类下降 13 |
 | 其中 `may be None` | 13 | **0** | 全部集中在 `tools/audit_dict_writes.py` 的 `st = objs.get(key)` 之后的 13 处使用 |
-| 上述工具 `build` 通过 | 2/15 | 2/15 | 其余被 dataclass v1（frozen/非字面量默认值）、`__future__`、pathlib 等**别的**缺口挡住 |
+| 上述工具 `build` 通过 | 2/15 | 2/15 | 其余被 dataclass v1（类类型字段/order 等）、pathlib 等**别的**缺口挡住（R14 已补 frozen/常量默认） |
 | CPython 3.14 stdlib `default` | 503/626 | **504/626** | 新增转绿：`pickletools.py`（`def dis(..., memo=None)` 里 `if memo is None: memo = {}`，与 2490 行 `len(memo)`） |
 | 同上 `old`（`--no-imports --lenient-names`） | 505/626 | **506/626** | 同上 |
 | 同上 `syntax` / `imports` | 626/626 / 169/626 | 626/626 / 169/626 | 无变化 |

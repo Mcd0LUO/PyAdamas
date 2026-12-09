@@ -535,8 +535,16 @@ static bool setup_program(Program& prog, const std::string& path,
         }
         // 内联/devirt 深化：PYADAMAS_INLINE_OPT=1 开启（O3 默认开），参与缓存失效。
         prog.inline_opt = gate("PYADAMAS_INLINE_OPT");
-        // 只读借用槽细化：PYADAMAS_BORROW_OPT=1 开启（O3 默认开），参与缓存失效。
-        prog.borrow_opt = gate("PYADAMAS_BORROW_OPT");
+        // 只读借用槽细化：**R14 起 -O2 默认开**（R14 修掉 print 锁/flush 被
+        // classify_rt 判 Bad 导致整函数跳过借用分析的问题后，12 基准 Ir ±0、
+        // obj_dispatch −49%、dict_wordfreq −7.3%；difftest/suite/ASan 全绿）。
+        // 显式 =0 仍可关（-O0/-O1 不启用，保持调试产物简单）。
+        prog.borrow_opt = [&] {
+            if (const char* e = std::getenv("PYADAMAS_BORROW_OPT")) {
+                return e[0] != '0' && e[0] != '\0';
+            }
+            return opt_level >= 2;
+        }();
         // `s = s + t` 唯一所有者原地追加：**0.952 起 -O2 默认开**（原来只在 O3）。
         //
         // 循环里 `s = s + t` 不开这个优化是 O(n²)：每轮重新分配并拷贝整个串。
@@ -548,8 +556,18 @@ static bool setup_program(Program& prog, const std::string& path,
             prog.str_iadd = e ? (std::string_view(e) != "0" && e[0] != 0)
                               : opt_level >= 2;
         }
-        // 唯一持有者 list 后缀原地收缩（B2）：PYADAMAS_LIST_SUFFIX=1 开（O3 默认开）。
-        prog.list_suffix = gate("PYADAMAS_LIST_SUFFIX");
+        // 唯一持有者 list 后缀原地收缩（B2）：**-O2 起默认开**（原来只在 O3/显式开）。
+        //
+        // 场景：`rest = []; for k in range(lo, hi): rest.append(src[k]); src = rest`。
+        // 改写成 `pa_list_self_suffix(src, lo, hi)` 原地收缩后缀。R14 起把
+        // 「每轮新建的空 list」prologue 也一并删掉（list_suffix.cpp），否则那笔
+        // ~280 Ir/次 的分配会抵消收益。安全性由 difftest（-O0 vs -O2）兜底。
+        // PYADAMAS_LIST_SUFFIX=0 回退（=0 的 asm 与默认化前逐字节一致）。
+        {
+            const char* e = std::getenv("PYADAMAS_LIST_SUFFIX");
+            prog.list_suffix = e ? (std::string_view(e) != "0" && e[0] != 0)
+                                 : opt_level >= 2;
+        }
         // R4b：dict[str, 标量]/set[str] 专用快入口**默认开**（任何 -O 档）。
         // 只换 DictGet/DictSet/DictContains/DictTryGet/GetOr/GetOpt/Bump 的
         // 调用目标，不换实参编组；调用点按静态形状收窄（非 str 键/未注解 {}/

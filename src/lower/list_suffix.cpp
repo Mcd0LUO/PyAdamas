@@ -1,7 +1,10 @@
 // lower/list_suffix.cpp —— B2（0.849）：`rest = []; copy_range(rest, src, lo, hi); src = rest`
 // 的唯一持有者原地后缀收缩。
 //
-// 门控 PYADAMAS_LIST_SUFFIX=1（**默认关**）；关掉时 IR/asm 逐字节不变。
+// 门控 PYADAMAS_LIST_SUFFIX（R14 起 **-O2 默认开**；=0 关，关掉时 IR/asm 逐字节不变）。
+// R14：prologue（`%m = list.new{}` + 成对 temp push/take + load/store/dec）连带删除 ——
+// 否则每轮一次空表分配/销毁（~280 Ir）会吃掉大半收益。queue_sim Ir −33.4%
+// （1.531B → 1.020B，callgrind，-O2）。删 prologue 的 fail-closed 条件见下方注释。
 //
 // 降级后的形状（queue_sim 实测，跨两个块）：
 //   %m   = list.new{}                 ; rest = []（每轮新分配）
@@ -228,8 +231,124 @@ void list_suffix_refine(IRFunction& fn, bool enabled) {
                 }
             }
             if (!d_ok) continue;
+            // d 的 prologue（`%m = list.new{}` + load/store/dec）在改写后成为纯开销：
+            // T 块被跳过、d 只在出口 dec。满足以下条件时连同 prologue 一起删掉
+            // （fail-closed，任一不满足就保留原 prologue，至少不劣化）：
+            //   1) 位置紧邻：MakeList, load d, store d, dec(old) 四条连续；
+            //   2) %m 只被这条 store 使用（删掉后无悬空 def）；
+            //   3) old 只被紧邻的 dec 使用；
+            //   4) d 全函数只有两类写：本 prologue、出口 store 常量 0；
+            //   5) 出口清理含 `load.slot d → rc_dec`（d 的最终值仍被释放）。
+            // 满足时 d 从入口保持 slot 初值 0，出口 dec(0) 无副作用。
+            // prologue 形态（可删；其余形态 fail-closed 不删）：
+            //   普通：MakeList, load d, store d, dec(old)                    （4 条）
+            //   早期降级：MakeList, rc_temp(%m), rc_temp_take(%m), load d,
+            //             store d, dec(old)                                 （6 条）
+            //   rc_temp/rc_temp_take 是表达式临时栈的成对 push/take（净作用为零）。
+            size_t mk = 0;
+            bool mk_found = false;
+            bool erase_prologue = false;
+            if (store_pos >= 2) {
+                const VReg mv = ins[store_pos].a;
+                for (size_t q = store_pos; q-- > 0;)
+                    if (ins[q].dst == mv) { mk = q; mk_found = true; break; }
+                if (mk_found && mk < store_pos - 1) {
+                    const VReg ov = ins[store_pos - 1].dst;
+                    int64_t temp_push = 0, temp_take = 0;
+                    bool span_ok = ins[mk].op == IrOp::MakeList && ins[mk].args.empty();
+                    for (size_t q = mk + 1; q <= store_pos + 1 && span_ok; ++q) {
+                        const Inst& t = ins[q];
+                        if (q == store_pos - 1) {
+                            span_ok = t.op == IrOp::LoadSlot && t.idx.value == d;
+                        } else if (q == store_pos) {
+                            span_ok = t.op == IrOp::StoreSlot && t.idx.value == d && t.a == mv;
+                        } else if (q == store_pos + 1) {
+                            span_ok = t.op == IrOp::CallRt && t.args.size() == 1 &&
+                                      t.args[0] == ov &&
+                                      (static_cast<RtFn>(t.imm) == RtFn::RcDec ||
+                                       static_cast<RtFn>(t.imm) == RtFn::RcDecUnknown);
+                        } else if (t.op == IrOp::CallRt && t.args.size() == 1 &&
+                                   t.args[0] == mv) {
+                            if (static_cast<RtFn>(t.imm) == RtFn::RcTemp) ++temp_push;
+                            else if (static_cast<RtFn>(t.imm) == RtFn::RcTempTake) ++temp_take;
+                            else span_ok = false;
+                        } else {
+                            span_ok = false;
+                        }
+                    }
+                    span_ok = span_ok && temp_push == temp_take && temp_push <= 2;
+                    if (span_ok) {
+                        auto count_uses = [&](VReg v) {
+                            int64_t n = 0;
+                            for (const auto& bb : fn.blocks)
+                                for (const auto& in : bb.insts) {
+                                    bool uses = (in.a == v || in.b == v || in.c == v);
+                                    for (VReg r : in.args) uses = uses || (r == v);
+                                    if (uses) ++n;
+                                }
+                            return n;
+                        };
+                        /// mv：每条 temp 调用一次 + store 一次；ov：只有末尾 dec 一次。
+                        span_ok = count_uses(mv) == temp_push + temp_take + 1 &&
+                                  count_uses(ov) == 1;
+                    }
+                    erase_prologue = span_ok;
+                }
+            }
+            if (erase_prologue) {
+                // 删 prologue 后 d 在整个循环里恒为 slot 初值 0，所以除以下读取外
+                // 不允许 d 的任何读取（否则会读到错误值）：
+                //   - prologue 自己的旧值读取（k == store_pos-1，随 prologue 一起删）；
+                //   - copy_range 的 dst 实参读取（随 copy_range 一起被截断）；
+                //   - T 块（改写后不可达）；
+                //   - 出口清理 `load.slot d → rc_dec`（释放 d 的最终值恒为 0）。
+                // 写必须只有本 prologue + 出口 store 常量 0。
+                int64_t d_stores = 0;
+                bool exit_dec = false;
+                for (size_t bb = 0; bb < fn.blocks.size(); ++bb) {
+                    const auto& bi = fn.blocks[bb].insts;
+                    for (size_t k = 0; k < bi.size(); ++k) {
+                        const Inst& q = bi[k];
+                        if (q.op == IrOp::StoreSlot && q.idx.value == d) {
+                            ++d_stores;
+                            if (bb == b && k == store_pos) continue;
+                            const Inst* z = def_of(fn, q.a);
+                            if (!(z && z->op == IrOp::ConstInt && z->imm == 0))
+                                erase_prologue = false;
+                        } else if (q.op == IrOp::LoadSlot && q.idx.value == d &&
+                                   q.dst != kNoReg) {
+                            if (bb == static_cast<size_t>(T)) continue;
+                            if (bb == b && k == store_pos - 1) continue;
+                            if (bb == b && k < i && q.dst == dst_load) continue;
+                            if (bb != b) {
+                                bool only_dec = true;
+                                for (const auto& u : bi) {
+                                    bool uses = (u.args.size() == 1 && u.args[0] == q.dst);
+                                    if (!uses) continue;
+                                    if (u.op != IrOp::CallRt ||
+                                        (static_cast<RtFn>(u.imm) != RtFn::RcDec &&
+                                         static_cast<RtFn>(u.imm) != RtFn::RcDecUnknown))
+                                        only_dec = false;
+                                }
+                                if (only_dec) exit_dec = true;
+                                else erase_prologue = false;
+                                continue;
+                            }
+                            erase_prologue = false;
+                        }
+                    }
+                }
+                if (d_stores != 2 || !exit_dec) erase_prologue = false;
+            }
+            size_t cut = i;
+            if (erase_prologue) {
+                const size_t erased = store_pos - mk + 2;
+                ins.erase(ins.begin() + static_cast<std::ptrdiff_t>(mk),
+                          ins.begin() + static_cast<std::ptrdiff_t>(store_pos + 2));
+                cut = i - erased;
+            }
             // 改写。
-            ins.resize(i);
+            ins.resize(cut);
             VReg rv = static_cast<VReg>(fn.vreg_ty.size());
             fn.vreg_ty.push_back(fn.slot_ty[static_cast<size_t>(s)]);
             fn.vreg_nonneg.push_back(0);

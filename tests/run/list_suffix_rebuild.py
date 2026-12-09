@@ -1,6 +1,6 @@
 # pyadamas: list-suffix
 # B2：`rest = []; for k in range(head, n): rest.append(pending[k]); pending = rest`
-# 的唯一持有者 list 后缀原地收缩（-O3 / PYADAMAS_LIST_SUFFIX=1）。
+# 的唯一持有者 list 后缀原地收缩（R14 起 -O2 默认开；PYADAMAS_LIST_SUFFIX=0 关）。
 # 覆盖：部分出队、全部出队、空区间、后续继续 append、嵌套/重复重建。
 
 def drain(n: int) -> int:

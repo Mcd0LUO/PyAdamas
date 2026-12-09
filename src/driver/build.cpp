@@ -450,6 +450,8 @@ bool link_program(Program& p, const std::string& output) {
     const std::string rt_obj = g_use_asan_runtime
                                   ? PYADAMAS_RT_ASAN_OBJ
                                   : (dbg_rt ? PYADAMAS_RT_DEBUG_OBJ : PYADAMAS_RT_OBJ);
+    // 运行时侧另有 PYADAMAS_HUGEPAGE（runtime/rt_list.c：大块列表 data 缓冲的
+    // 透明大页提示，运行期读 env），不影响编译产物、不进缓存键。
     obj_paths.push_back(rt_obj);
     std::string objs;
     for (const auto& o : obj_paths) objs += " " + shell_quote(o);

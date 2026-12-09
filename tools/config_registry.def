@@ -48,7 +48,7 @@ PYADAMAS_AVX512 | env | stable | on | 1 | key | docs/avx512-plan.md | 8-lane AVX
 PYADAMAS_BLOCK_LAYOUT | env | experimental | on | 1 | key | docs/experiment-switches.md | R11 基本块发射顺序重排：支配/自然循环深度 + 静态分支概率做最大权 fall-through 匹配（Kuhn 增广 + 破环），热点后继成为发射顺序下一块，消掉无条件 jmp 与双跳分支的第二条 jmp；预测 collatz −21.0% Ir、fannkuch −2.1%；默认开，=0 逐字节回退 IR 原序
 PYADAMAS_LAYOUT_IRPREF | env | experimental | on | 1 | key | - | R13 布局匹配的 IR 顺序先验：源块的 IR 下一块若为后继则优先做 fall-through，修正 0.6/0.4 真/假概率对 return/and 链形状的方向误判；nqueens 热循环失败路径恢复 fall-through；默认开，=0 逐字节回退
 PYADAMAS_BORROW_DBG | env | diagnostic | off | 0 | n-a | docs/borrow-loop-design.md | 打印借用槽细化的命中/放弃原因
-PYADAMAS_BORROW_OPT | env | experimental | off（-O3 开） | 1 | key | docs/experiment-switches.md | 只读借用槽细化：命中时消 RC，未命中 asm 不变
+PYADAMAS_BORROW_OPT | env | stable | on（-O2 起） | 1 | key | docs/experiment-switches.md | 只读借用槽细化：命中时消 RC，未命中 asm 不变
 PYADAMAS_BORROW_OPT_STATS | env | diagnostic | off | 0 | n-a | docs/borrow-loop-design.md | 借用细化统计（命中数/收益）
 PYADAMAS_CACHE_DIR | env | stable | PYADAMAS_MODCACHE_DIR | 0 | n-a | docs/experiment-switches.md | modcache 根目录覆盖（A/B 时两侧用独立缓存）
 PYADAMAS_CACHE_MAX_ENTRIES | env | diagnostic | 512 | 0 | n-a | docs/development.md | modcache 条目数上限（0=不限），超出按 mtime 淘汰
@@ -78,6 +78,7 @@ PYADAMAS_GC_SECTIONS | env | stable | on | 0 | n-a | docs/semantics-audit-playbo
 PYADAMAS_GRELDBG | stale | diagnostic | n-a | 0 | n-a | - | 旧全局重定位调试开关：src 仅注释引用，无读取点（已废弃，待清理）
 PYADAMAS_GUARD | env | diagnostic | off | 0 | n-a | docs/memory-debug.md | 链接分配器 guard-page 调试版运行时
 PYADAMAS_INLINE_DBG | env | diagnostic | off | 0 | n-a | docs/inline-devirt-design.md | 打印内联/去虚拟化决策
+PYADAMAS_HUGEPAGE | runtime-env | experimental | on | 0 | n-a | docs/experiment-switches.md | runtime/rt_list.c 读取：≥2 MiB 的列表 data 缓冲在 Linux 上 madvise(MADV_HUGEPAGE)，把跨步写/顺序扫的 dTLB 压力从 4 KiB 页换成 2 MiB 页；=0 关闭，非 Linux/内核不支持时本来就 no-op，语义零影响
 PYADAMAS_IDX_FAST | env | stable | on | 1 | key | docs/experiment-switches.md | R9 下标 unchecked 快路径：无调用直线序列直接寻址、单次使用元素值别名到 Cmp 内存操作数、kind0 存储直接写；默认开，=0 逐字节回退
 PYADAMAS_ILV_GUARD_SLIM | env | experimental | on | 1 | key | - | 仿射版本化守卫强度削减（R11）：同槽基址/长度在守卫里只 load 一次（长度守卫与 kind 守卫复用），仿射偏移恒 0 时省掉 bound-1+0 的 add 与恒真的 off>=0 检查（nqueens 每次 place 守卫 −8 条）；默认开，=0 逐字节回退
 PYADAMAS_ILV_GUARD_V2 | env | experimental | on | 1 | key | - | 仿射版本化守卫再削（R12）：取消 R11 的基址/长度缓存（缓存值跨检查块要栈中转，nqueens 比不缓存多 3 条/次；其它 11 基准 ±30 条噪声），并把「off 是编译期常量 0」纳入便宜化：省 bound-1+0 的 add、恒真 off>=0、以及可被 max<len 覆盖的回绕检查（bound-1<0 时循环不执行）；默认开，=0 回到 R11 缓存版行为

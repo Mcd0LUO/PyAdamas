@@ -180,6 +180,8 @@ struct BorrowPass {
                                     {in.args[static_cast<size_t>(recv)], app});
                             } else has_hard_bad = true;
                         }
+                        // Sync（print 锁/flush 等无对象实参的屏障）不改变
+                        // 借用集：无实参可捕获、不分配、不跑用户代码。
                         break;
                     }
                     default: break;
@@ -666,7 +668,11 @@ struct BorrowPass {
                     return false;
                 int recv = 0;
                 RtClass c = classify_rt(f, recv);
-                if (c == RtClass::Pure || c == RtClass::ListMut) return true;
+                // Sync 入口没有对象实参，正常不会出现在借用值的消费点；
+                // 与 Pure 同列纯属口径一致（消费白名单不允许「未知类别」）。
+                if (c == RtClass::Pure || c == RtClass::Sync ||
+                    c == RtClass::ListMut)
+                    return true;
                 // 私有全局根与 FRESHLOCAL 同理：容器不可达，用户代码改不了它。
                 if (c == RtClass::Dispatch)
                     return root.kind == Root::FreshLocal ||
@@ -922,7 +928,7 @@ void borrow_readonly_slots(IRFunction& fn, const IRModule& mod) {
 
 void Lowerer::finalize_borrow_slots() {
     str_iadd_refine(*st_->fn, opts_.str_iadd);   // B1：-O3 / PYADAMAS_STR_IADD=1
-    list_suffix_refine(*st_->fn, opts_.list_suffix);   // B2：-O3 / PYADAMAS_LIST_SUFFIX=1
+    list_suffix_refine(*st_->fn, opts_.list_suffix);   // B2：-O2 起默认开 / PYADAMAS_LIST_SUFFIX=0 关
     if (!opts_.borrow_opt) return;
     borrow_readonly_slots(*st_->fn, mod_);
 }

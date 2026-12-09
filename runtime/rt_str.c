@@ -699,7 +699,13 @@ PyAdamasStr* pa_str_from_i64(int64_t v) {
     // 注意 pa_char_str 收的是**字符编码**不是数值：str(7) 要的是 '7'（0x37），
     // 传 7 会拿到 BEL 控制字符。（这个 bug 差分测试没抓到 —— 那 187 个用例
     // 里没有 str(单个数字) 后再比较/打印的，正好是用例盲区。）
-    if ((uint64_t)v < 10u) return pa_char_str((int64_t)('0' + v));
+    if ((uint64_t)v < 10u) {
+        /* 生成代码在 main 序言调 pa_static_strs_init 之后 pa_char_tab 恒非空；
+           先读表、为空再回退 pa_char_str，保证任何早期调用路径仍正确。 */
+        PyAdamasStr* d = pa_char_tab[(int)('0' + v)];
+        if (d) return d;
+        return pa_char_str((int64_t)('0' + v));
+    }
     /* 小整数驻留表（默认开，PYADAMAS_STR_INT_CACHE=0 回退）：|v| < 1000 的
        十进制串返回永生共享对象，省掉一次分配 + 一次 RC 释放 + 一次 temp
        栈往返；字典键哈希也在建表时预计算。默认关闭时（limit==0）下面是
@@ -1387,7 +1393,21 @@ static int64_t sm_join_fill(PyAdamasStr* out, PyAdamasList* parts, PyAdamasStr* 
     char* p = (char*)out->data;
     const int64_t slen = sep->len;
     int64_t pos = 0;
-    for (int64_t i = 0; i < parts->len; ++i) {
+    const int64_t npart = parts->len;
+    /* 空分隔符（"".join 是最常见写法）整段拿掉「i > 0 && slen > 0」两个分支，
+       并把单字节元素（join 单字符列表的绝对多数）降成一次字节写。
+       str_build 每轮 2 次 join、各 60 个单字符元素，全部命中。 */
+    if (slen == 0) {
+        for (int64_t i = 0; i < npart; ++i) {
+            PyAdamasStr* part = (PyAdamasStr*)parts->data[i];
+            const int64_t len = part->len;
+            if (len == 1) p[pos] = part->data[0];
+            else sm_copy_bytes(p + pos, part->data, len);
+            pos += len;
+        }
+        return pos;
+    }
+    for (int64_t i = 0; i < npart; ++i) {
         if (i > 0 && slen > 0) {
             sm_copy_bytes(p + pos, sep->data, slen);
             pos += slen;

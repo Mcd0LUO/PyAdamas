@@ -50,7 +50,7 @@ struct LowerOptions {
     bool borrow_opt = false;
     // `s = s + t` 唯一所有者原地追加（-O3 默认开）。见 lower/str_iadd.cpp。
     bool str_iadd = false;
-    // 唯一持有者 list 的后缀原地收缩（-O3 默认开）。见 lower/list_suffix.cpp。
+    // 唯一持有者 list 的后缀原地收缩（-O2 起默认开）。见 lower/list_suffix.cpp。
     bool list_suffix = false;
     // 运行期类型标签（PYADAMAS_TYPE_TAGS，默认 0 关）：isinstance/repr 的
     // unknown 分支改发带 tag 的运行期入口（docs/numeric-types-design.md §2）。
