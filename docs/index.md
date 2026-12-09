@@ -83,6 +83,7 @@
   [stdlib-batch4.md](stdlib-batch4.md)、[stdlib-batch6.md](stdlib-batch6.md)、[stdlib-batch7.md](stdlib-batch7.md)
   （批次 5 不存在）、[stdlib-round2.md](stdlib-round2.md)（标准库第二轮优化）
 - **weakref 施工图**：[weakref-design.md](weakref-design.md)（旁表 + 释放 hook，不改 RC 头布局；threading 前置条件评估）
+- **P2-B 结果（2026-12-09）**：[arch/18-p2b-results.md](arch/18-p2b-results.md)（codegen 并行 −28~33%、S0 审计 PASS、ClassLowerer 抽取）
 - **P2-A 结果（2026-12-09）**：[arch/17-p2a-results.md](arch/17-p2a-results.md)（扇入 39、Lowerer 字段 21、codegen 判负回退、并行设计结论）
 - **P2-1 Lowerer 拆分计划（2026-12-09）**：[arch/15-lowerer-split-plan.md](arch/15-lowerer-split-plan.md)（6 个候选协作对象、不拆清单、Phase 1 状态分组）
 - **P0/P1 收尾（2026-12-09）**：[arch/14-p1-closeout.md](arch/14-p1-closeout.md)（最终数字、交付清单、明确结案项与经验）
