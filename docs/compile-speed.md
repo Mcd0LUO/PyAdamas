@@ -633,3 +633,76 @@ ninja -C /tmp/pchbuild CMakeFiles/pyadamas.dir/cmake_pch.hxx.gch
 ninja -C /tmp/pchbuild CMakeFiles/pyadamas.dir/src/main.cpp.o   # 应无 -Winvalid-pch 告警
 grep -c cmake_pch /tmp/nopch-build/build.ninja                    # 默认配置应为 0（产物逐字节不变）
 ```
+
+## 16. R15：PCH 可选 profile 落地（低并行机 J≤5）+ 单 TU 时间构成复核
+
+### 16.1 决策表（PCH 只在低并行净赚）
+
+clean build、ccache 关、build/lead 同口径（R11 实测，见 [48-r11-results.md](arch/48-r11-results.md) §7）：
+
+| 并行度 | 基线（无 PCH） | PCH（std 头 + 高扇入项目头） | 结论 |
+|---|---|---|---|
+| **J=8** | 147.7 s | 209.6 s（**+42%**） | 不用：PCH 串行构建 + 并行口径内存争抢 |
+| **J=5** | 257.5 s | 219.9 s（**−14.6%**） | 用：盈亏平衡并行度 ≈5.6（与 R10 语法 CPU −24.9% 折算一致） |
+
+本节把该结论落成可复现的 profile：`CMakePresets.json` 的 `release-pch`（configure + build preset，
+jobs=5）与 `tools/build_pch.sh`。**默认构建不变**：默认配置的 `build.ninja` 里 `cmake_pch` 引用数为
+**0**，`release-pch` 配置为 437 处（实测命令见 §16.4）。PCH 编译对 ccache 100% uncacheable，
+profile 内显式 `PYADAMAS_USE_CCACHE=OFF`；日常编辑继续默认 OFF + ccache（互斥结论不变，见 §11.4）。
+
+用法：
+
+```bash
+bash tools/build_pch.sh                # build/pch，-j min(nproc,5)
+bash tools/build_pch.sh -j 4           # 更低并行（J>6 会警告 PCH 通常净亏）
+bash tools/build_pch.sh /tmp/build-pch # 指定构建目录
+# 等价 preset：
+cmake --preset release-pch && cmake --build --preset release-pch
+```
+
+### 16.2 单 TU 时间构成：PCH 的天花板在哪
+
+`-ftime-report`，build/lead 的原始 flags（`-g -O3 -DNDEBUG -std=c++23 -Werror`，单 TU `-c -o /tmp`），
+本机 48 逻辑核、loadavg 9–20（多租户；低负载读数）：
+
+| TU | TOTAL | 语法（parsing+deferred） | opt+generate | 其中 callgraph functions expansion | symout(-g) |
+|---|---|---|---|---|---|
+| typecheck/call_method.cpp | 19.8 s | 4.0 s（20%） | 15.0 s（76%） | **11.7 s（60%）** | 1.5 s（7%） |
+| syntax/desugar.cpp | 7.0 s | 1.5 s（22%） | 5.5 s（78%） | —（同形态） | — |
+
+语法侧再拆：template instantiation 占语法时间 45–52%（call_method 1.93 s、builtin_sigs 1.69 s、
+desugar 0.73 s、lower/method 2.29 s、main 2.50 s；五个热 TU `-fsyntax-only` TOTAL 4.42/3.77/1.56/
+4.59/4.83 s）。
+
+**含义**：PCH 只能动「语法 + 头文件」的 20–30%，动不了 76% 的 `-O3` IPA/内联。所以全量 PCH 收益
+上限约 20–25%（R10 语法 CPU 口径 −24.9%），再扣 PCH 串行构建（20–24 s）与并行内存争抢 → 只在
+J≤5 净赚，J=8 净亏。这也解释了为什么 J=8 的 PCH 没有翻盘空间。
+
+### 16.3 单 TU 拆分是负结论（用 .ninja_log 定量）
+
+build/lead 最近一次构建（220 个有 `.ninja_log` 记录的 C++ TU）：C++ 编译总 CPU **957 s**；
+Top10 TU 合计 **17.6%**、Top20 **30.2%**。且 Top TU 的时间 60–76% 在 `-O3` IPA/内联，
+把同一个 TU 拆成两个 TU **不会**减少这部分成本（每个新 TU 反而重付 ~1.5–4 s 头文件/语法税）。
+
+结论：**「拆 syntax/desugar.cpp」类改动对 clean build 总 CPU 无正收益**（只对低并行关键路径有
+限改善），不作为编译速度手段立项。剩余大杠杆只有构建 -O 级别（§2.7：-O3→-O2 −10.1%、
+-O3→-O1 −32.5%，三层编译器吞吐测量均中性）与 PCH profile（§16.1），二者都属构建策略、需 lead 拍板。
+
+### 16.4 复现命令
+
+```bash
+# 1) PCH wiring（只配置、不构建；默认应为 0）
+cmake -S . -B /tmp/pch-check -G Ninja -DCMAKE_BUILD_TYPE=Release \
+      -DPYADAMAS_PCH=ON -DPYADAMAS_PCH_PROJECT=ON -DPYADAMAS_USE_CCACHE=OFF
+grep -c cmake_pch /tmp/pch-check/build.ninja          # 预期 >0（实测 437）
+cmake -S . -B /tmp/nopch-check -G Ninja -DCMAKE_BUILD_TYPE=Release -DPYADAMAS_USE_CCACHE=OFF
+grep -c cmake_pch /tmp/nopch-check/build.ninja        # 预期 0（默认产物不变）
+
+# 2) 单 TU 时间构成：从 build/lead/compile_commands.json 取该 TU 的命令，-o 换 /tmp
+g++ <原 flags> -ftime-report -c src/typecheck/call_method.cpp -o /tmp/cm.o
+
+# 3) 端到端 J=5/J=8 A/B（需要 clean build；建议 loadavg<5 时交替测）
+time bash tools/build_pch.sh -j 5
+time cmake --build <无 PCH 的 build 目录> -j 5
+```
+

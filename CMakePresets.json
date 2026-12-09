@@ -29,6 +29,17 @@
       }
     },
     {
+      "name": "release-pch",
+      "displayName": "pyadamas release + PCH (低并行机 J<=5 / CI 冷构建；默认构建不变)",
+      "inherits": "release",
+      "binaryDir": "${sourceDir}/build/release-pch",
+      "cacheVariables": {
+        "PYADAMAS_PCH": "ON",
+        "PYADAMAS_PCH_PROJECT": "ON",
+        "PYADAMAS_USE_CCACHE": "OFF"
+      }
+    },
+    {
       "name": "asan",
       "displayName": "pyadamas asan (Debug + ASan/UBSan)",
       "inherits": "dev",
@@ -51,6 +62,11 @@
       "name": "release",
       "configurePreset": "release",
       "jobs": 18
+    },
+    {
+      "name": "release-pch",
+      "configurePreset": "release-pch",
+      "jobs": 5
     },
     {
       "name": "asan",

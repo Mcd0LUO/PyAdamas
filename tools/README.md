@@ -2,6 +2,22 @@
 
 这些脚本不参与编译器构建，只服务「改代码 -> 验证 -> 量收益」这个循环。
 
+## build_pch.sh —— PCH 冷构建 profile（低并行机 / CI）
+
+PCH（std 头 + 高扇入项目头）在 **J≤5** 的 clean build 上净赚（R11 J=5 −14.6%），
+J=8 反而 +42%（PCH 串行构建 + 内存争抢）。默认构建不受影响（PCH=OFF）。
+
+```bash
+bash tools/build_pch.sh                # build/pch，-j min(nproc,5)
+bash tools/build_pch.sh -j 4           # 指定并行度（J>6 会警告净亏）
+bash tools/build_pch.sh /tmp/build-pch # 指定构建目录
+cmake --preset release-pch && cmake --build --preset release-pch   # 等价 preset
+```
+
+注意：PCH 与 ccache 互斥（PCH 编译 100% uncacheable），脚本内 ccache 默认关；
+pch_project.h 里的项目头一改整份 PCH 失效。数据与复现命令见 docs/compile-speed.md §16。
+
+
 ## difftest.sh —— 差分测试（并行）
 
 同一份源码在 `-O0` / `-O2` 下输出必须一致。优化遍引入静默错误
