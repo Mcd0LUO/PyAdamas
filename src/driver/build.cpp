@@ -13,6 +13,7 @@
 #include <unistd.h>
 #include <cctype>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -464,11 +465,16 @@ bool try_cache(Program& p, ModuleUnit& u) {
 // ── 并行模块构建（PYADAMAS_JOBS>1）──────────────────────────────────
 // build_unit 拆成三段：front（类型检查+模块接口）/ emit（lower+opt+codegen）/
 // finish（as + 接口/manifest 落盘）。
-// 默认只把 finish 放 worker（as 是每模块 2–5ms 的进程启动税）；front/emit 严格
-// 串行、按 p.order：接口何时可见、lower 写导入类 needs_dict 的可见顺序都是
-// 串行语义的一部分（PYADAMAS_JOBS_EMIT 只放行自包含模块整段并行，见
-// build_parallel）。JOBS>1 与 JOBS=1 的产物逐字节相同；JOBS=1 时三者紧邻
-// 执行，行为与拆分前相同。
+//   * PYADAMAS_JOBS（默认）：只把 finish 放 worker（as 是每模块 2–5ms 的进程
+//     启动税）；front/emit 严格串行、按 p.order：接口何时可见、lower 写导入类
+//     needs_dict 的可见顺序都是串行语义的一部分。
+//   * PYADAMAS_JOBS_EMIT=1：把「无 import 的自包含模块」整段放 worker —— 它们
+//     不读别人的接口、不写导入类接口，彼此没有可见性依赖（见 build_parallel）。
+//   * PYADAMAS_JOBS_CODEGEN=1：两阶段流水 —— lower 仍按 p.order 串行，已 lower
+//     完的模块把 codegen+as 丢给 worker，与后续模块的 lower 重叠（见
+//     build_parallel_codegen）。
+// 三种模式生成物都与 JOBS=1 逐字节相同（同一份 IR/asm/as 命令/接口字节）；
+// 失败都先 join 全部 worker 再返回。JOBS=1 时三段紧邻执行，行为同拆分前。
 
 // 模块缓存 manifest 写入串行化：write_manifest 内部的淘汰记账（.cache_gc
 // 读-改-写 + atexit 注册）是进程级共享状态，不是设计成多线程的。
@@ -642,10 +648,18 @@ int env_parallel_jobs() {
     return static_cast<int>(std::min<long>(n, 8));
 }
 
-// PYADAMAS_JOBS_EMIT（实验，默认 0）：只在 PYADAMAS_JOBS>1 时生效。=1 时
-// emit 段拆成 lower（串行）与 codegen（可并行）；见 build_unit_lower 注释。
+// PYADAMAS_JOBS_EMIT（实验，默认 0）：只在 PYADAMAS_JOBS>1 时生效。=1 时把
+// 无 import 的自包含模块整段放 worker（front/lower/codegen/as），见 build_parallel。
 bool env_emit_parallel() {
     const char* v = std::getenv("PYADAMAS_JOBS_EMIT");
+    return v != nullptr && *v != '\0' && *v != '0';
+}
+
+// PYADAMAS_JOBS_CODEGEN（实验，默认 0）：只在 PYADAMAS_JOBS>1 时生效。=1 时走
+// 「lower 主线程串行 + codegen/as worker 并行」的两阶段流水，见
+// build_parallel_codegen。只改调度，不改生成物。
+bool env_codegen_parallel() {
+    const char* v = std::getenv("PYADAMAS_JOBS_CODEGEN");
     return v != nullptr && *v != '\0' && *v != '0';
 }
 
@@ -783,6 +797,181 @@ bool build_parallel(Program& p, int jobs, bool emit_parallel) {
     return !any_failed;
 }
 
+// P2-B1：模块级 codegen 并行 —— 「lower 主线程串行 + codegen/as worker」两阶段流水。
+//
+//   主线程（阶段 1）：按 p.order 逐个 try_cache → front → lower。可见顺序与串行
+//                     路径完全一致：lower 仍可能写导入类接口上的 needs_dict，后续
+//                     模块的 front/lower 必须看到它（串行语义的一部分）。
+//   worker（阶段 2）：已 lower 完的模块 = codegen（只读本模块 IR + 只读 Program
+//                     选项 + thread_local 缓存）+ as + 接口落盘。worker 不写
+//                     Program、不写 manifest。入口模块的 codegen 读
+//                     p.needs_unknown_index；入口在 p.order 末位（依赖后序），
+//                     被投递时所有 lower 已完成。
+//   join 后（阶段 3）：主线程按 p.order 输出缓冲诊断、写 manifest（write_manifest
+//                     的淘汰记账是进程级共享状态，必须串行）。
+//
+// 生成物与 JOBS=1 / JOBS=8 逐字节相同：同一份 IR、同一份 asm、同一条 as 命令、
+// 同一份接口字节（front 里 early_iface 定稿）。在飞任务数有界（jobs*2），避免
+// 整个程序的 IR 同时驻留。
+bool build_parallel_codegen(Program& p, int jobs) {
+    const size_t n = p.order.size();
+    const bool timing = std::getenv("PYADAMAS_TIMING") != nullptr;
+    struct Task {
+        ModuleUnit* unit = nullptr;
+        UnitTiming tm;
+        std::chrono::steady_clock::time_point t_as{};  // as 结束（PYADAMAS_TIMING）
+        std::string iface_bytes;                       // front 定稿的接口字节
+        std::string diag;                              // worker 诊断缓冲
+        bool ok = true;
+    };
+    std::vector<Task> tasks(n);
+
+    // worker 池 + 有界任务队列。
+    std::mutex mtx;
+    std::condition_variable work_cv;  // 有新任务 / 主线程停止投递
+    std::condition_variable slot_cv;  // 在飞任务完成（腾出名额）
+    std::vector<size_t> queue;        // 待取走的任务（p.order 下标）
+    size_t qhead = 0;
+    size_t in_flight = 0;
+    bool dispatch_done = false;
+    std::atomic<bool> failed{false};
+    const size_t max_outstanding = static_cast<size_t>(jobs) * 2;
+
+    auto worker = [&] {
+        for (;;) {
+            size_t idx = 0;
+            {
+                std::unique_lock<std::mutex> lk(mtx);
+                work_cv.wait(lk, [&] { return qhead < queue.size() || dispatch_done; });
+                if (qhead >= queue.size()) return;  // 队列排空且不再投递
+                idx = queue[qhead++];
+                ++in_flight;
+            }
+            Task& t = tasks[idx];
+            ModuleUnit& u = *t.unit;
+            pyadamas::diag_capture_begin(&t.diag);
+            bool good = true;
+            try {
+                good = build_unit_codegen(p, u, t.tm);
+                if (good) {
+                    u.ir.reset();  // IR 生命周期止于 codegen
+                    std::string err;
+                    if (!assemble_object(u, err)) {
+                        report_file_error(u.path, err, "E4005");
+                        good = false;
+                    } else {
+                        t.t_as = std::chrono::steady_clock::now();
+                        if (!u.is_entry) {
+                            std::error_code ec;
+                            std::filesystem::create_directories(u.cache_dir, ec);
+                            if (!write_atomic(u.iface_path, t.iface_bytes)) {
+                                report(u.path, u.source, 1, 1,
+                                       "cannot write module interface", "E4004");
+                                good = false;
+                            }
+                        }
+                    }
+                }
+            } catch (const std::exception& e) {
+                // 串行路径里这类异常由 main 统一转成 E5001；worker 里必须自己接住，
+                // 否则 std::terminate。
+                report_internal_error(u.path, e.what());
+                good = false;
+            } catch (...) {
+                report_internal_error(u.path, "unknown exception in codegen worker");
+                good = false;
+            }
+            pyadamas::diag_capture_end();
+            {
+                std::lock_guard<std::mutex> lk(mtx);
+                t.ok = good;
+                --in_flight;
+            }
+            if (!good) failed.store(true, std::memory_order_relaxed);
+            slot_cv.notify_one();
+        }
+    };
+
+    const int nthreads = static_cast<int>(std::min<size_t>(static_cast<size_t>(jobs), n));
+    std::vector<std::thread> workers;
+    workers.reserve(static_cast<size_t>(nthreads));
+    for (int t = 0; t < nthreads; ++t) workers.emplace_back(worker);
+
+    // 阶段 1（主线程）：try_cache → front → lower → 投递 codegen 任务。
+    std::vector<size_t> dispatched;
+    dispatched.reserve(n);
+    bool stopped = false;
+    for (size_t i = 0; i < n; ++i) {
+        if (failed.load(std::memory_order_relaxed)) {
+            stopped = true;
+            break;
+        }
+        ModuleUnit* u = p.order[i];
+        if (try_cache(p, *u)) {
+            if (p.verbose) std::fprintf(stderr, "note: cached module %s\n", u->name.c_str());
+            continue;
+        }
+        if (p.verbose) std::fprintf(stderr, "note: building module %s\n", u->name.c_str());
+        Task& t = tasks[i];
+        t.unit = u;
+        const auto stage = build_unit_front(p, *u, true, false, true, &t.iface_bytes, t.tm);
+        if (stage == UnitStage::kError) {
+            stopped = true;
+            break;
+        }
+        if (stage != UnitStage::kEmit) continue;  // emit_object=true 时不会发生
+        if (!build_unit_lower(p, *u, false, t.tm)) {
+            stopped = true;
+            break;
+        }
+        bool room = false;
+        {
+            std::unique_lock<std::mutex> lk(mtx);
+            slot_cv.wait(lk, [&] {
+                return in_flight + (queue.size() - qhead) < max_outstanding ||
+                       failed.load(std::memory_order_relaxed);
+            });
+            room = !failed.load(std::memory_order_relaxed);
+            if (room) {
+                queue.push_back(i);
+                dispatched.push_back(i);
+            }
+        }
+        if (!room) {
+            stopped = true;
+            break;
+        }
+        work_cv.notify_one();
+    }
+    {
+        std::lock_guard<std::mutex> lk(mtx);
+        dispatch_done = true;
+    }
+    work_cv.notify_all();
+    for (auto& th : workers) th.join();  // 失败也 join 全部 worker，干净退出
+
+    // 阶段 3（主线程）：按 p.order 输出诊断、写 manifest。worker 已把 as/接口落盘。
+    bool any_failed = stopped || failed.load(std::memory_order_relaxed);
+    for (size_t i : dispatched) {
+        Task& t = tasks[i];
+        if (!t.diag.empty()) pyadamas::diag_write(t.diag);
+        if (timing) {
+            auto ms = [](auto a, auto b) {
+                return std::chrono::duration<double, std::milli>(b - a).count();
+            };
+            std::fprintf(stderr, "[timing] %s check=%.1f lower=%.1f asm=%.1f cc=%.1f ms\n",
+                         t.unit->name.c_str(), ms(t.tm.t0, t.tm.t1), ms(t.tm.t1, t.tm.t2),
+                         ms(t.tm.t2, t.tm.t3), ms(t.tm.t3, t.t_as));
+        }
+        if (!t.ok) {
+            any_failed = true;
+            continue;
+        }
+        write_manifest(p, *t.unit);
+    }
+    return !any_failed;
+}
+
 }  // namespace
 
 // 给 progcache.cpp 的导出壳：cache_root() 在匿名命名空间里，外部链接不到。
@@ -836,11 +1025,16 @@ bool prepare_program(Program& p, bool emit_objects, bool entry_ir) {
     // 都靠堆注册表确认「这个机器字确实是堆对象」。任一模块需要就整程序建表：
     // 索引一旦关闭，探针恒假，等值 BigInt 会被当成两个不同指针。
     if (p.needs_dynamic_big) p.needs_unknown_index.store(true);
-    // P1-4：多模块构建并行（默认关）。只在产对象的 build/run 路径生效；
-    // 实现是安全子集（front/emit 串行，仅 as+落盘并行），见 build_parallel。
+    // P1-4 / P2-B1：多模块构建并行（默认关）。只在产对象的 build/run 路径生效：
+    //   * PYADAMAS_JOBS_CODEGEN=1 → lower 串行 + codegen/as 并行的两阶段流水
+    //     （build_parallel_codegen）；
+    //   * 否则 P1-4 安全子集：front/emit 串行，仅 as+落盘并行（JOBS_EMIT 额外
+    //     放行自包含模块整段并行），见 build_parallel。
     const int jobs = env_parallel_jobs();
-    if (jobs > 1 && emit_objects && !entry_ir && p.order.size() > 1)
+    if (jobs > 1 && emit_objects && !entry_ir && p.order.size() > 1) {
+        if (env_codegen_parallel()) return build_parallel_codegen(p, jobs);
         return build_parallel(p, jobs, env_emit_parallel());
+    }
     for (auto* u : p.order) {
         if (emit_objects && try_cache(p, *u)) {
             if (emit_objects && p.verbose)
