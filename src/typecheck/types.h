@@ -550,8 +550,8 @@ struct ClassInfo {
     }
 };
 
-// P2-C1（S1）：ClassInfo::needs_dict 的跨阶段共享状态守卫（实现见
-// lower/lower.cpp；默认全关，只有 PYADAMAS_JOBS_EMIT=2 的两阶段并行构建打开）。
+// P2-C1（S1）/ P4-S1p：ClassInfo::needs_dict 的跨阶段共享状态守卫（实现见
+// lower/lower.cpp；默认全关，只有 PYADAMAS_JOBS_EMIT=2 的并行构建打开）。
 //   * watching：phase 1 记录「front 在 imported flat 记录上写 needs_dict」。
 //     这类写会让「全部 front 完成后」的全局状态比串行前缀更激进（串行里更早
 //     的 lower 看不到后面的 front 写），两阶段模式必须整程序回退串行。
@@ -559,11 +559,16 @@ struct ClassInfo {
 //     （旧值 false）」就置 violation —— S0 审计的反例（如
 //     tests/modules/xmod_getattr 的 lower:expr:attr-read-fallback），驱动
 //     join 后整程序回退串行重降。
+//   * front_overlap：P4-S1p —— front 与 lower/codegen 重叠时，主线程 front 的
+//     imported flat 写改为「延迟写」（只记 imported_write_seen，不落盘）；
+//     本模块本地类的写照常立即生效。thread_local：只有主线程的 front 置位。
 namespace dict_layout {
 bool frozen();
 void set_frozen(bool frozen);
 bool watching();
 void set_watching(bool watching);
+bool front_overlap();
+void set_front_overlap(bool overlap);
 bool imported_write_seen();
 void note_imported_write();
 bool violation();
@@ -574,6 +579,20 @@ void reset();
 // needs_dict 写点统一入口（front 4 处 + lower 6 处）。
 // 默认 / JOBS_EMIT=0/1 路径不冻结、不监视 → 行为与旧代码逐字节一致（同一 store）。
 inline void mark_needs_dict(ClassInfo* c) {
+    // P4-S1p：front 与 lower 重叠期（主线程 front 上下文）。
+    //   * 本模块本地 ClassInfo：立即写 —— 只影响本模块 lower/接口，而本模块
+    //     lower 在其 front 完成后才投递，不存在可见性前移；
+    //   * imported flat 记录：延迟写、不落盘 —— 串行语义里「更晚模块 front 的
+    //     写」对更早模块的 lower 不可见，重叠后若落盘就会前向可见。任何真实
+    //     置位都记 imported_write_seen，整程序回退串行（见 emit2_fallback_serial）。
+    if (dict_layout::front_overlap()) {
+        if (!c->imported()) {
+            c->needs_dict = true;
+            return;
+        }
+        if (!c->needs_dict) dict_layout::note_imported_write();
+        return;
+    }
     if (dict_layout::frozen()) {
         if (!c->needs_dict) dict_layout::note_violation();
         return;

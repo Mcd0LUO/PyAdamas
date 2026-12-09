@@ -1072,24 +1072,29 @@ bool emit2_fallback_serial(Program& p, int jobs) {
     return build_parallel(p, jobs, false);
 }
 
-// P2-C1（S1）/ P4-S1p：PYADAMAS_JOBS_EMIT=2 ——「front 串行 + lower/codegen/as 流水」。
+// P2-C1（S1）/ P4-S1p：PYADAMAS_JOBS_EMIT=2 ——「front 与 lower/codegen/as 重叠流水」。
 //
-//   阶段 1（主线程，按 p.order）：try_cache → front（类型检查 + 接口定稿）。
-//     与串行路径相同的可见顺序：依赖模块的接口先于导入方定稿。
-//   阶段 2（任务流水线，冻结 ClassInfo::needs_dict 后）：每个 pending 模块有
-//     两道工序 —— lower（只读冻结后的共享 ClassInfo；遇到「本该写」触发回退）
-//     与 codegen+as（只读本模块 IR，可任意并行）。**模块 lower 完成就立刻把它
-//     投给 codegen/as worker，不等其它模块 lower**；在飞模块数上限 2*jobs
-//     （限制 IR 内存峰值）。主线程也加入工人循环（总并行度 jobs+1，与
-//     JOBS_CODEGEN 的「主线程 + jobs worker」一致），不再在阶段 2 空转。
-//     唯一的门：入口模块的 codegen 读 p.needs_unknown_index（全部 lower 的 OR），
-//     入口在 p.order 末位，因此入口的 codegen 等全部 lower 完成才投递。
-//   阶段 3（主线程，按 p.order）：输出缓冲诊断 → 写接口字节 → 写 manifest。
+//   主线程按 p.order 串行 try_cache → front；**每个模块 front 完立刻把它的
+//   lower 投进任务队列**，不等其它 front。worker 做完 lower 立刻投该模块的
+//   codegen/as，不等其它模块 lower。在飞（已投 lower、未完成 codegen）模块数
+//   上限 2*jobs，限制 IR 峰值；「front 完但还没投 lower」的模块只占 tc/info/AST
+//   （load 时已全部解析），不占 IR，因此 front 可以跑在前面。front 全部完成后
+//   主线程加入工人循环（总并行度 jobs+1，与 JOBS_CODEGEN 的「主线程 + jobs
+//   worker」对齐）。
 //
-// 正确性保护见 emit2_fallback_serial：冻结期出现「本该写」或 front 写了
-// imported 记录，整程序回退串行（可检测、不改变语义）。接受路径（无回退）
-// 的产物与 JOBS=1 逐字节相同：同一份 IR、同一份 asm、同一条 as 命令、同一份
-// 接口字节（front 里 early_iface 定稿）。
+//   正确性（串行语义 = 更晚模块 front 的 needs_dict 写对更早模块的 lower 不可
+//   见）：重叠期把 front 对 imported flat 记录的写改成**延迟写** —— 只记
+//   imported_write_seen、不落盘；检测到任何真实置位就整程序回退串行
+//   （emit2_fallback_serial）。本模块本地类的写立即生效（只影响本模块
+//   lower/接口；本模块 lower 在其 front 完成后才投递）。lower 仍在冻结态，
+//   写点转 violation → 回退。接受路径（无回退）产物与 JOBS=1 逐字节相同。
+//
+//   唯一的门：入口 codegen 读 p.needs_unknown_index（全部 lower 的 OR），入口在
+//   p.order 末位，因此入口 codegen 等全部 lower 完成才投递。
+//
+//   阶段 3（主线程，按 p.order）：输出缓冲诊断 + 计时行。接口字节/manifest 在
+//   codegen worker 里落盘（manifest 走 g_manifest_mutex，与 build_parallel 的
+//   finish 并行写法一致）。
 bool build_parallel_emit2(Program& p, int jobs) {
     using clock = std::chrono::steady_clock;
     auto now = [] { return clock::now(); };
@@ -1102,96 +1107,68 @@ bool build_parallel_emit2(Program& p, int jobs) {
     struct Task {
         ModuleUnit* unit = nullptr;
         UnitTiming tm;
-        std::chrono::steady_clock::time_point t_as{};  // as 结束（PYADAMAS_TIMING）
-        std::string iface_bytes;                       // front 定稿的接口字节
-        std::string diag;                              // 本模块诊断缓冲
-        bool pending = false;                          // 需要 lower/codegen/as
+        clock::time_point t_as{};  // as 结束（PYADAMAS_TIMING）
+        std::string iface_bytes;   // front 定稿的接口字节
+        std::string diag;          // 本模块诊断缓冲（front + worker）
+        bool pending = false;      // 需要 lower/codegen/as
         bool ok = true;
     };
     std::vector<Task> tasks(n);
-    std::vector<size_t> pending;  // 待做任务（p.order 下标，与 p.order 同序）
-    pending.reserve(n);
+
+    // 入口在 p.order 的下标（缓存命中 → 不 pending，无门）。
+    size_t entry_i = n;
+    for (size_t i = 0; i < n; ++i)
+        if (p.order[i]->is_entry) { entry_i = i; break; }
 
     dict_layout::reset();
-    dict_layout::set_watching(true);
-    // 阶段 1（主线程）：try_cache → front，全部按 p.order。front 诊断先进
-    // 每模块缓冲：若后续需要回退，缓冲整段丢弃（回退路径会重跑并输出权威诊断）。
-    for (size_t i = 0; i < n; ++i) {
-        ModuleUnit* u = p.order[i];
-        if (try_cache(p, *u)) {
-            if (p.verbose) std::fprintf(stderr, "note: cached module %s\n", u->name.c_str());
-            continue;
-        }
-        if (p.verbose) std::fprintf(stderr, "note: building module %s\n", u->name.c_str());
-        Task& tk = tasks[i];
-        pyadamas::diag_capture_begin(&tk.diag);
-        const auto stage = build_unit_front(p, *u, true, false, true, &tk.iface_bytes, tk.tm);
-        pyadamas::diag_capture_end();
-        if (stage == UnitStage::kError) return emit2_fallback_serial(p, jobs);
-        if (stage != UnitStage::kEmit) continue;  // emit_object=true 时不会发生
-        tk.unit = u;
-        tk.pending = true;
-        pending.push_back(i);
-    }
-    dict_layout::set_watching(false);
-    // imported flat 记录上发生过 front 写：全 front 状态比串行前缀更激进，回退。
-    if (dict_layout::imported_write_seen()) return emit2_fallback_serial(p, jobs);
-    if (pending.empty()) {
-        dict_layout::reset();
-        return true;
-    }
-
-    const auto t_front_end = now();
-    // ── 阶段 2：lower → codegen/as 任务流水线 ─────────────────────────
-    // 冻结后 lower 的 needs_dict 写点转成「可检测回退」（见 mark_needs_dict）。
-    dict_layout::set_frozen(true);
-    const auto t_phase2 = now();
-    const size_t total = pending.size();
-    const size_t max_outstanding = static_cast<size_t>(std::max(jobs, 1)) * 2;
-    // 入口任务在 pending 里的下标（入口是 p.order 末位；找不到就无门）。
-    size_t entry_k = total;
-    for (size_t k = 0; k < total; ++k)
-        if (tasks[pending[k]].unit->is_entry) { entry_k = k; break; }
+    dict_layout::set_frozen(true);         // lower worker：写点转可检测回退
+    dict_layout::set_front_overlap(true);  // 主线程 front：imported 写延迟
 
     std::mutex mtx;
-    std::condition_variable cv;
-    std::deque<size_t> cg_queue;  // 已 lower 完、待 codegen+as 的任务
-    size_t lower_next = 0;        // 下一个要 lower 的 pending 下标
-    size_t lower_done = 0;        // 已完成 lower 的数量
-    size_t in_flight = 0;         // 已投 lower、尚未 codegen 完成的模块数
-    size_t cg_active = 0;         // 已出队、正在 codegen+as 的任务数
-    bool entry_hold = false;      // 入口 lower 已完成、等全部 lower 后再投 codegen
-    bool failed = false;          // 真实错误 / 冻结反例 / as 失败 → 整程序回退
+    std::condition_variable cv;       // 工人：有活 / 失败
+    std::condition_variable slot_cv;  // 主线程：在飞名额
+    std::deque<size_t> lower_queue;   // 待 lower 的 p.order 下标（p.order 序）
+    std::deque<size_t> cg_queue;      // 已 lower 完、待 codegen+as 的任务
+    size_t in_flight = 0;             // 已投 lower、尚未 codegen 完成
+    size_t lower_active = 0;          // 已出队、正在 lower
+    size_t cg_active = 0;             // 已出队、正在 codegen+as
+    size_t lower_done = 0;            // 已完成 lower
+    size_t lower_total = 0;           // 已投 lower 的任务数（dispatch_done 后为常量）
+    bool dispatch_done = false;       // front 阶段结束、不会再投 lower
+    bool entry_hold = false;          // 入口 lower 已完成，等全部 lower 后再投 codegen
+    std::atomic<bool> failed{false};  // 真实错误 / 冻结反例 / 延迟写冲突 → 回退
+    const size_t max_outstanding = static_cast<size_t>(std::max(jobs, 1)) * 2;
 
     auto worker = [&] {
         for (;;) {
-            size_t k = 0;
-            bool lower_task = false;
+            size_t i = 0;
+            bool is_lower = false;
             {
                 std::unique_lock<std::mutex> lk(mtx);
                 cv.wait(lk, [&] {
-                    if (failed) return true;
+                    if (failed.load(std::memory_order_relaxed)) return true;
                     if (!cg_queue.empty()) return true;
-                    if (lower_next < total && in_flight < max_outstanding) return true;
-                    // 没有可取的 lower、也没有待取 codegen：全部收工才退出。
-                    return lower_next >= total && lower_done == total && cg_active == 0;
+                    if (!lower_queue.empty()) return true;
+                    // 不再投活、队列排空、没有在跑的任务 → 收工。
+                    return dispatch_done && lower_active == 0 && cg_active == 0;
                 });
-                if (failed) return;
+                if (failed.load(std::memory_order_relaxed)) return;
                 if (!cg_queue.empty()) {
-                    k = cg_queue.front();
+                    i = cg_queue.front();
                     cg_queue.pop_front();
                     ++cg_active;
-                } else if (lower_next < total && in_flight < max_outstanding) {
-                    k = lower_next++;
-                    ++in_flight;
-                    lower_task = true;
+                } else if (!lower_queue.empty()) {
+                    i = lower_queue.front();
+                    lower_queue.pop_front();
+                    ++lower_active;
+                    is_lower = true;
                 } else {
                     cv.notify_all();  // 唤醒其它等待者一起收工
                     return;
                 }
             }
-            Task& tk = tasks[pending[k]];
-            if (lower_task) {
+            Task& tk = tasks[i];
+            if (is_lower) {
                 pyadamas::diag_capture_begin(&tk.diag);
                 bool good = true;
                 try {
@@ -1210,26 +1187,30 @@ bool build_parallel_emit2(Program& p, int jobs) {
                 {
                     std::lock_guard<std::mutex> lk(mtx);
                     ++lower_done;
+                    --lower_active;
                     tk.ok = good;
                     if (!good || dict_layout::violation()) {
-                        failed = true;  // S0 反例 / 真实错误：交给串行路径
+                        failed.store(true, std::memory_order_relaxed);
                         cv.notify_all();
+                        slot_cv.notify_all();
                         return;
                     }
-                    if (k == entry_k && lower_done < total) {
-                        entry_hold = true;  // 入口 codegen 必须等全部 lower
+                    // 入口 codegen 必须等全部 lower（needs_unknown_index 的 OR）。
+                    if (tk.unit->is_entry && !(dispatch_done && lower_done == lower_total)) {
+                        entry_hold = true;
                     } else {
-                        cg_queue.push_back(k);
+                        cg_queue.push_back(i);
                     }
-                    if (entry_hold && lower_done == total) {
+                    if (entry_hold && dispatch_done && lower_done == lower_total) {
                         entry_hold = false;
-                        cg_queue.push_back(entry_k);
+                        cg_queue.push_back(entry_i);
                     }
                     cv.notify_all();
                 }
                 continue;
             }
-            // codegen + as：只碰本模块 IR/文件，可与其它模块的 lower 任意重叠。
+            // codegen + as + 接口/manifest 落盘：只碰本模块 IR/文件与
+            // g_manifest_mutex，可与其它模块的 lower 任意重叠。
             pyadamas::diag_capture_begin(&tk.diag);
             bool good = true;
             try {
@@ -1242,6 +1223,19 @@ bool build_parallel_emit2(Program& p, int jobs) {
                         good = false;
                     } else {
                         tk.t_as = now();
+                        if (!tk.unit->is_entry) {
+                            std::error_code ec;
+                            std::filesystem::create_directories(tk.unit->cache_dir, ec);
+                            if (!write_atomic(tk.unit->iface_path, tk.iface_bytes)) {
+                                report(tk.unit->path, tk.unit->source, 1, 1,
+                                       "cannot write module interface", "E4004");
+                                good = false;
+                            }
+                        }
+                    }
+                    if (good) {
+                        std::lock_guard<std::mutex> lock(g_manifest_mutex);
+                        write_manifest(p, *tk.unit);
                     }
                 }
             } catch (const std::exception& e) {
@@ -1258,81 +1252,139 @@ bool build_parallel_emit2(Program& p, int jobs) {
                 --cg_active;
                 --in_flight;
                 tk.ok = good;
-                if (!good) failed = true;
+                if (!good) failed.store(true, std::memory_order_relaxed);
+                slot_cv.notify_all();
                 cv.notify_all();
             }
             if (!good) return;
         }
     };
 
-    // 主线程也是工人：总并行度 jobs+1（与 JOBS_CODEGEN 的主线程+worker 对齐）。
-    const int nthreads = static_cast<int>(
-        std::min<size_t>(static_cast<size_t>(std::max(jobs, 1)), total));
+    const auto t_pipe_start = now();
+    const int nthreads = std::max(jobs, 1);
     std::vector<std::thread> workers;
     workers.reserve(static_cast<size_t>(nthreads));
     for (int t = 0; t < nthreads; ++t) workers.emplace_back(worker);
-    worker();
+
+    // ── 阶段 1+2：front（主线程）与 lower/codegen（worker）重叠 ─────────
+    std::deque<size_t> fronted;  // 已 front 完、待投 lower（主线程私有）
+    const auto t_front_start = now();
+    for (size_t i = 0; i < n; ++i) {
+        if (failed.load(std::memory_order_relaxed) || dict_layout::imported_write_seen())
+            break;
+        ModuleUnit* u = p.order[i];
+        if (try_cache(p, *u)) {
+            if (p.verbose) std::fprintf(stderr, "note: cached module %s\n", u->name.c_str());
+            continue;
+        }
+        if (p.verbose) std::fprintf(stderr, "note: building module %s\n", u->name.c_str());
+        Task& tk = tasks[i];
+        tk.unit = u;
+        pyadamas::diag_capture_begin(&tk.diag);
+        const auto stage = build_unit_front(p, *u, true, false, true, &tk.iface_bytes, tk.tm);
+        pyadamas::diag_capture_end();
+        if (stage == UnitStage::kError) {
+            failed.store(true, std::memory_order_relaxed);
+            break;
+        }
+        if (stage != UnitStage::kEmit) continue;  // emit_object=true 时不会发生
+        tk.pending = true;
+        fronted.push_back(i);
+        // 非阻塞投递：有在飞名额就立刻投，让 lower 尽早跑起来（front 继续）。
+        while (!fronted.empty()) {
+            std::unique_lock<std::mutex> lk(mtx);
+            if (failed.load(std::memory_order_relaxed) || in_flight >= max_outstanding) break;
+            const size_t j = fronted.front();
+            fronted.pop_front();
+            lower_queue.push_back(j);
+            ++in_flight;
+            ++lower_total;
+            lk.unlock();
+            cv.notify_one();
+        }
+    }
+    dict_layout::set_front_overlap(false);
+    const auto t_fronts_end = now();
+    // imported flat 记录上发生过 front 真实写 → 全 front 状态比串行前缀更激进，回退。
+    if (dict_layout::imported_write_seen()) failed.store(true, std::memory_order_relaxed);
+    if (failed.load(std::memory_order_relaxed)) {
+        std::lock_guard<std::mutex> lk(mtx);
+        dispatch_done = true;
+        cv.notify_all();
+        slot_cv.notify_all();
+    } else {
+        // 阻塞投完剩余 front 任务（名额由 codegen 完成释放）。
+        while (!fronted.empty()) {
+            size_t j = 0;
+            {
+                std::unique_lock<std::mutex> lk(mtx);
+                slot_cv.wait(lk, [&] {
+                    return in_flight < max_outstanding || failed.load(std::memory_order_relaxed);
+                });
+                if (failed.load(std::memory_order_relaxed)) break;
+                j = fronted.front();
+                fronted.pop_front();
+                lower_queue.push_back(j);
+                ++in_flight;
+                ++lower_total;
+            }
+            cv.notify_one();
+        }
+        {
+            std::lock_guard<std::mutex> lk(mtx);
+            dispatch_done = true;
+            if (!failed.load(std::memory_order_relaxed) && entry_hold &&
+                lower_done == lower_total) {
+                entry_hold = false;  // 入口 lower 已提前完成，补投 codegen
+                cg_queue.push_back(entry_i);
+            }
+            cv.notify_all();
+            slot_cv.notify_all();
+        }
+        if (!failed.load(std::memory_order_relaxed)) worker();  // 主线程也进工人循环
+    }
     const auto t_self_end = now();
     for (auto& th : workers) th.join();  // 失败也 join 全部 worker，干净退出
     const auto t_joined = now();
     dict_layout::set_frozen(false);
-    if (failed) return emit2_fallback_serial(p, jobs);
+    dict_layout::reset();
 
-    // 阶段 3（主线程）：按 p.order 写接口字节与 manifest（串行路径由
-    // build_unit_finish 完成；manifest 的淘汰记账仍是单线程）。
-    bool ok = true;
+    // 阶段 3（主线程）：按 p.order 输出缓冲诊断与计时（落盘已在 worker 完成）。
     double sum_lower = 0, sum_codegen = 0, sum_as = 0;
-    for (size_t i : pending) {
-        Task& tk = tasks[i];
-        // front 阶段的缓冲诊断（成功路径通常为空；与串行一样按 p.order 输出）。
-        if (!tk.diag.empty()) pyadamas::diag_write(tk.diag);
-        sum_lower += ms(tk.tm.t1, tk.tm.t2);
-        sum_codegen += ms(tk.tm.t2, tk.tm.t3);
-        sum_as += ms(tk.tm.t3, tk.t_as);
-        if (timing) {
-            std::fprintf(stderr, "[timing] %s check=%.1f lower=%.1f asm=%.1f cc=%.1f ms\n",
-                         tk.unit->name.c_str(), ms(tk.tm.t0, tk.tm.t1),
-                         ms(tk.tm.t1, tk.tm.t2), ms(tk.tm.t2, tk.tm.t3),
-                         ms(tk.tm.t3, tk.t_as));
-        }
-        if (!tk.unit->is_entry) {
-            std::error_code ec;
-            std::filesystem::create_directories(tk.unit->cache_dir, ec);
-            if (!write_atomic(tk.unit->iface_path, tk.iface_bytes)) {
-                report(tk.unit->path, tk.unit->source, 1, 1,
-                       "cannot write module interface", "E4004");
-                ok = false;
-                break;
+    if (!failed.load(std::memory_order_relaxed)) {
+        for (size_t i = 0; i < n; ++i) {
+            Task& tk = tasks[i];
+            if (!tk.pending) continue;
+            if (!tk.diag.empty()) pyadamas::diag_write(tk.diag);
+            sum_lower += ms(tk.tm.t1, tk.tm.t2);
+            sum_codegen += ms(tk.tm.t2, tk.tm.t3);
+            sum_as += ms(tk.tm.t3, tk.t_as);
+            if (timing) {
+                std::fprintf(stderr, "[timing] %s check=%.1f lower=%.1f asm=%.1f cc=%.1f ms\n",
+                             tk.unit->name.c_str(), ms(tk.tm.t0, tk.tm.t1),
+                             ms(tk.tm.t1, tk.tm.t2), ms(tk.tm.t2, tk.tm.t3),
+                             ms(tk.tm.t3, tk.t_as));
             }
         }
-        std::lock_guard<std::mutex> lock(g_manifest_mutex);
-        write_manifest(p, *tk.unit);
     }
-    dict_layout::reset();
+    if (failed.load(std::memory_order_relaxed)) return emit2_fallback_serial(p, jobs);
     if (timing) {
-        // PYADAMAS_TIMING=1 的阶段分解（S1p 调查用）：
-        //   front   = 阶段 1（串行 try_cache+front）墙钟；
-        //   lower/codegen/as = 各任务的服务时间和（CPU 口径，不是墙钟）；
-        //   phase2  = 冻结到全部 worker 收工的墙钟；
-        //   slack   = phase2 - 服务时间和/(jobs+1)，即工人空转（流水线缺口）；
-        //   join    = 主线程收工后 join 其它 worker 的等待；
-        //   tail    = 阶段 3（诊断/接口/manifest 落盘）；
-        //   total   = 整个 build_parallel_emit2 的墙钟。
-        // 瓶颈判据：slack 小且 phase2≈busy/并行度 → worker 饱和（瓶颈在
-        // lower/codegen/as 的 CPU 量）；slack 大 → 调度/门（入口 gate）造成缺口。
+        // 阶段分解（S1p）：front = 串行 front 墙钟（含非阻塞投递）；lower/codegen/as
+        // = 各任务服务时间和；pipe = worker 启动到全部收工；slack = pipe -
+        // 服务时间和/(jobs+1)（工人空转）；join = 主线程收工后 join 等待；
+        // tail = 阶段 3（诊断）；total = 整个函数墙钟。
         const auto t_end = now();
-        const double phase2 = ms(t_phase2, t_joined);
+        const double pipe = ms(t_pipe_start, t_joined);
         const double busy = sum_lower + sum_codegen + sum_as;
         const double par = static_cast<double>(std::max(jobs, 1)) + 1.0;
-        const double slack = phase2 - busy / par;
         std::fprintf(stderr,
                      "[timing] emit2 front=%.1f lower=%.1f codegen=%.1f as=%.1f "
-                     "phase2=%.1f slack=%.1f join=%.1f tail=%.1f total=%.1f ms\n",
-                     ms(t_begin, t_front_end), sum_lower, sum_codegen, sum_as, phase2,
-                     slack, ms(t_self_end, t_joined), ms(t_joined, t_end),
-                     ms(t_begin, t_end));
+                     "pipe=%.1f slack=%.1f join=%.1f tail=%.1f total=%.1f ms\n",
+                     ms(t_front_start, t_fronts_end), sum_lower, sum_codegen, sum_as,
+                     pipe, pipe - busy / par, ms(t_self_end, t_joined),
+                     ms(t_joined, t_end), ms(t_begin, t_end));
     }
-    return ok;
+    return true;
 }
 
 }  // namespace

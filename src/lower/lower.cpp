@@ -18,23 +18,28 @@ bool nanbox_mode_enabled() { return std::getenv("PYADAMAS_NANBOX") != nullptr; }
 bool nanbox_int_tag_enabled() { return std::getenv("PYADAMAS_NANBOX_INT_TAG") != nullptr; }
 bool nanbox_imm_enabled() { return std::getenv("PYADAMAS_NANBOX_IMM") != nullptr; }
 
-// ── P2-C1（S1）：needs_dict 跨阶段状态守卫（声明见 typecheck/types.h）──
-// 默认全关；只有 driver 的两阶段并行构建（PYADAMAS_JOBS_EMIT=2）打开。
+// ── P2-C1（S1）/ P4-S1p：needs_dict 跨阶段状态守卫（声明见 typecheck/types.h）──
+// 默认全关；只有 driver 的并行构建（PYADAMAS_JOBS_EMIT=2）打开。
 //   * watching/frozen：主线程在 phase 1/2 边界置位、worker 只读 —— std::thread
 //     的创建/join 建立 happens-before，普通 atomic（relaxed）足够；
 //   * violation：冻结期多个 lower worker 可能同时命中反例，用原子单调置位；
 //   * imported_write：只在 watching 期由主线程写（phase 1 无 worker lower）。
+//   * front_overlap：thread_local，只有主线程 front 上下文置位；重叠期 front
+//     对 imported flat 记录的写延迟（不落盘），检测到真实置位即整程序回退。
 namespace dict_layout {
 namespace {
 std::atomic<bool> g_frozen{false};
 std::atomic<bool> g_watching{false};
 bool g_imported_write = false;
 std::atomic<bool> g_violation{false};
+thread_local bool t_front_overlap = false;
 }  // namespace
 bool frozen() { return g_frozen.load(std::memory_order_relaxed); }
 void set_frozen(bool frozen) { g_frozen.store(frozen, std::memory_order_relaxed); }
 bool watching() { return g_watching.load(std::memory_order_relaxed); }
 void set_watching(bool watching) { g_watching.store(watching, std::memory_order_relaxed); }
+bool front_overlap() { return t_front_overlap; }
+void set_front_overlap(bool overlap) { t_front_overlap = overlap; }
 bool imported_write_seen() { return g_imported_write; }
 void note_imported_write() { g_imported_write = true; }
 bool violation() { return g_violation.load(std::memory_order_relaxed); }
@@ -44,6 +49,7 @@ void reset() {
     g_watching.store(false, std::memory_order_relaxed);
     g_imported_write = false;
     g_violation.store(false, std::memory_order_relaxed);
+    t_front_overlap = false;
 }
 }  // namespace dict_layout
 
