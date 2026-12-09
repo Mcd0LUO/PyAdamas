@@ -135,6 +135,62 @@ CPython 3.14 逐字节，-O0..-O3 与 ASan 均一致）。仍不覆盖的形态�
 
 | 形态 | 现象 | 根因 / 修法方向 |
 |---|---|---|
-| `if not v: v = ...` | 赋值后仍是 `T \| None`，`len(v)` 报错（`tests/unsupported/narrow_falsy_reassign.py` 钉住） | Optional 的假值既可能是 None 也可能是空容器：收窄成内层类型会放行 None 的属性/方法调用（错值），收窄成 None 会误杀空容器用法 → 需要 falsy 集合层面的流合并 |
+| `if not v: v.append(...)`（分支内**不**赋值） | `len(v)` / 方法调用仍报 may be None（`tests/unsupported/narrow_falsy_use.py` 钉住） | Optional 的假值既可能是 None 也可能是空容器：收窄成内层类型会放行 None 的属性/方法调用（错值），收窄成 None 会误杀空容器用法。R13 只解决「分支内赋值」的形态（见下节），不赋值时无法安全收窄 |
 | `if self.v is None: self.v = ...` | 属性目标只做 `is not None` 方向的 `attr_refine_`；`is None` 分支的赋值不换字段类型 | 属性赋值走类字段路径，需要属性侧的收窄-赋值联动 |
 | 循环体里的收窄+赋值外泄 | `for/while` 体里 `if v is None: v = []` 之后，循环**零次执行**时 v 仍是 None，但出口静态类型已是 list（既有语义：只有 for 目标变量有 join 回填） | 正确修法是循环出口 merge（入口类型 ⊔ 体末类型）。**基线已存在**：标注 Optional 的同类程序 145d12cc 上同样编译通过并在零次迭代时段错误（rc=139，本轮实测），不是本改动引入 |
+
+## R13（0.952 之后）：假值守卫的赋值即定型 + Optional 真值（`PYADAMAS_NARROW_FALSY` / `PYADAMAS_UNKNOWN_DIV`，默认开）
+
+### 1. `if not v:` 的赋值即定型
+
+0.498/R12 只覆盖 `is None` 方向；`if not v:` 的进入分支里，`T | None` 的 v 既可能
+是 None 也可能是空容器，收窄成任何一个都不安全（收成 T 会放行 None 的方法调用，
+收成 None 会误杀空容器用法）。R13 的做法是**只让赋值换型**：分支内类型保守地保持
+`T | None`（`v.append(1)` 这类不赋值的用法照旧报 may be None），但分支内一旦赋值，
+槽换成赋值的确切类型；出口 merge 于是得到 T：
+
+```python
+v = d.get(k)          # list[int] | None
+if not v: v = [0]     # 分支内赋值 → 槽 = list[int]
+len(v)                # 通过（旧行为：may be None / no len）
+```
+
+同族覆盖：`if v: ... else: v = ...`（else 是假值分支）、elif 链、walrus、嵌套分支。
+不穿透循环（零次迭代时体外仍可能是 None，保守保持 Optional）与新作用域。
+
+### 2. Optional 真值（None 与空容器）
+
+窄化后槽的最终类型是 T，但条件处 v 仍可能是 None：旧 lowering 把 Optional 当指针
+判空，容器真值走 `cmpq $0,(ptr)` 直接解引用 → `if not v: v = [0]` 传 None 时 SIGSEGV
+（标注 Optional 的同类程序在基线同样崩溃，属于既有 codegen 缺陷）。同时空串/空容器
+（非零指针）会被当成真：`f([])` 返回 1（CPython 0）。R13 起 Optional 的真值走运行期
+`pa_truth_unknown`（按 RC kind 看 str/list/dict 长度、None=0 为假），与 CPython 一致；
+浮点/复数内层保持旧路径。
+
+### 3. `object has no method 'read_text'`（`PYADAMAS_UNKNOWN_DIV`）
+
+单文件 `check` 不解析 import：`pathlib.Path` 在 check 口径下是 unknown，而
+`binop_type` 对「unknown 参与的 `/`」一律返回 float，于是 `ROOT / "x"` 变成 float，
+下游 `.read_text()` / `.parent` 全报 "float object has no method ..." —— 这是
+`tools/*.py` 语料最大的单点误报簇（13 条 no-method + 5 条 `/` 操作数）。R13 起
+另一侧非数值（str/bytes/容器/Path/类实例）时 `/` 保持 unknown 走动态车道；
+另一侧是数值时仍是 float（Python int/int 也是 float）。`Path / str` 本身仍走既有的
+TyKind::Path 分支。
+
+### 实测（2026-12-10，本机；同机 A/B：`build/lead` 基线 7549c591 vs 本轮）
+
+| 口径 | 基线 | R13 | 说明 |
+|---|---|---|---|
+| `tools/*.py` 15 个工具 `check` 通过 | 9/15 | **11/15** | +`check_str_ops.py`、+`gen_rtfn.py` |
+| 其中 `object has no method` | 13 | **0** | 全部是 pathlib 在 check 口径下的 float 误判 |
+| 其中 `unsupported operand type(s) for /` | 5 | **0** | 同上 |
+| `tests/run/*.py` check 通过 | 697/701 | **700/701** | 同一 701 文件语料；3 个 pathlib check 假阴性转绿（`341_io_stringio.py` 仍要 lang-gaps 门控）。加新用例后该目录 702 文件、701 通过 |
+| `bench/realistic` + `bench/builtins` 60 个文件 asm（-O2） | — | **60/60 逐字节相同** | 两个开关默认开不碰这些程序 |
+| `PYADAMAS_NARROW_FALSY=0 PYADAMAS_UNKNOWN_DIV=0` 的 asm | — | **60/60 同基线** | 回退口径逐字节相同 |
+| 全量套件 / 全量 difftest | 766/0 / 697/0（R12 口径） | **exit 0 / 701/0** | `run_tests.sh`（run+unsupported+strict+fail+modules+cache）零失败（770 ran ok / 132 预期拒绝）；difftest 701 用例 0 不一致 |
+| `tests/run/*.py` 701 文件 asm（-O2） | — | **698/701 相同**；3 个不同 | 差异来自 Optional 真值新路径（`narrow_optional`/`narrow_none_reassign`/`432_re_fullmatch_alternation`）；`=0` 时 701/701 相同 |
+
+回归：`tests/run/narrow_falsy_reassign.py`（CPython 3.14.4 逐字节；-O0/-O2 同结果，
+含空容器/None/空串真值）；反例 `tests/unsupported/narrow_falsy_use.py`（假值分支内
+不赋值、直接当容器用 → 仍拒绝）；静态 `tests/narrow_optional_static.py`、
+`tests/unknown_div_static.py`。

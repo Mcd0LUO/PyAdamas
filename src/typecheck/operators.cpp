@@ -141,8 +141,19 @@ TypePtr TypeChecker::binop_type(Tok op, TypePtr l, TypePtr r, int line, int col,
             bool lf = l && l->kind == TyKind::Float;
             bool rf = r && r->kind == TyKind::Float;
             switch (op) {
-                // / 永远产出 float，哪怕另一侧是 int
-                case Tok::SLASH: return t_float();
+                // PYADAMAS_UNKNOWN_DIV：`/` 有一侧 unknown 时不能一律伪造
+                // float。另一侧是数值时 float 正确（Python int/int 也是
+                // float）；另一侧是 str/bytes/容器/Path/类实例时，`/` 要么
+                // 是 TypeError、要么是自定义 __truediv__（Path / str → Path），
+                // 保持 unknown 交给动态车道，不猜类型。
+                case Tok::SLASH: {
+                    if (!unknown_div_defer_on()) return t_float();
+                    const TypePtr& other = is_unknown(l) ? r : l;
+                    if (is_unknown(other) || is_num(other)) return t_float();
+                    if (other && other->kind == TyKind::Complex) return t_complex();
+                    if (other && other->kind == TyKind::Path) return new_ty(TyKind::Path);
+                    return t_unknown();
+                }
                 case Tok::PLUS:
                 case Tok::MINUS:
                 case Tok::STAR:

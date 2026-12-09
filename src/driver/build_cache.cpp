@@ -230,6 +230,8 @@ std::string toolchain_id() {
                               "PYADAMAS_ALIGN_COND",
                               "PYADAMAS_BLOCK_LAYOUT",
                               "PYADAMAS_NARROW_FLOW",
+                              "PYADAMAS_NARROW_FALSY",
+                              "PYADAMAS_UNKNOWN_DIV",
                               "PYADAMAS_INT_INPLACE_DIV",
                               "PYADAMAS_ALIGN_CHECK", "PYADAMAS_FORCE_UNKNOWN_INDEX",
                               "PYADAMAS_CDECL_CPP",
