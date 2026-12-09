@@ -12,6 +12,77 @@
 
 namespace pyadamas {
 
+// ── P5（dynattr）收尾：动态属性协议的降级入口 ─────────────────────
+//
+// P3 已实现 __getattr__ / __getattribute__ 的方法槽派发；这里补 CPython 的
+// 「实例 dict 优先 + 方法调用点派发」。实现放在本文件是因为原来 P3 的
+// dynattr_attr_call 是 expr() 里的 lambda（只此一处用它），现在 method.cpp
+// 的方法调用点也要复用。
+
+// 构造 obj.<dunder>(name) 的一次 VCall。返回类型：拿得到 MethodInfo 就按
+// 声明签名（float 走 xmm、堆值登记临时栈）；只有跨模块接口位时按 float 位 /
+// unknown 保守解释。
+VReg Lowerer::dynattr_attr_call(VReg obj, const ClassInfo* cls, const char* dunder,
+                                int slot, bool ret_float, const std::string& name,
+                                TypePtr* ret_out) {
+    TypePtr rt = nullptr;
+    if (const MethodInfo* m = cls->method(dunder))
+        if (m->call_sig && m->call_sig->ret) rt = m->call_sig->ret;
+    if (!rt) rt = ret_float ? t_float() : t_unknown();
+    if (ret_out) *ret_out = rt;
+    Inst vc;
+    vc.op = IrOp::VCall;
+    vc.a = obj;
+    vc.imm = slot;
+    vc.args.push_back(const_str(name));
+    return def_heap(rt, std::move(vc));
+}
+
+// 静态成员查不到时的实例属性读取。
+//   * __getattribute__ 存在 → 覆盖所有读（CPython 语义），直接 VCall；
+//   * 否则类声明了 __getattr__：类开动态 dict 槽时先查实例 dict，未命中再调
+//     __getattr__（运行期入口 pa_dyn_attr_get[_f]）；没有 dict 槽时保持 P3 的
+//     直调 VCall（产物逐字节不变）；
+//   * 没有可派发的 dunder → kNoReg，调用方回落旧的动态属性路径。
+VReg Lowerer::lower_dynattr_get_attr(VReg obj, const ClassInfo* cls, const std::string& name,
+                                     TypePtr* ret_out) {
+    if (cls->getattribute_slot >= 0)
+        return dynattr_attr_call(obj, cls, "__getattribute__", cls->getattribute_slot,
+                                 cls->getattribute_ret_float, name, ret_out);
+    if (cls->getattr_slot < 0) return kNoReg;
+    TypePtr rt = nullptr;
+    bool ret_float = cls->getattr_ret_float;
+    if (const MethodInfo* m = cls->method("__getattr__")) {
+        if (m->call_sig && m->call_sig->ret) {
+            rt = m->call_sig->ret;
+            ret_float = rt->kind == TyKind::Float;
+        }
+    }
+    // 没有动态 dict 槽：与 P3 一样直调 __getattr__（产物逐字节不变）。
+    if (!cls->needs_dict)
+        return dynattr_attr_call(obj, cls, "__getattr__", cls->getattr_slot, ret_float, name,
+                                 ret_out);
+    if (ret_out) *ret_out = ret_float ? t_float() : (rt ? rt : t_unknown());
+    if (!ret_float) {
+        if (!rt) rt = t_unknown();
+        Inst in;
+        in.op = IrOp::CallRt;
+        in.imm = static_cast<int64_t>(RtFn::DynAttrGet);
+        in.args = {obj, const_str(name), const_int(cls->getattr_slot)};
+        VReg v = def_heap(rt, std::move(in));
+        // 运行期入口返回**拥有引用**（dict 命中先 inc；未命中是 __getattr__ 的
+        // 返回值）。CallRt 的 unknown 结果默认按「借用」处理，这里显式登记到
+        // 临时栈，语句边界统一释放。
+        if (is_unknown(rt)) push_temp_unknown(v);
+        return v;
+    }
+    Inst in;
+    in.op = IrOp::CallRt;
+    in.imm = static_cast<int64_t>(RtFn::DynAttrGetF);
+    in.args = {obj, const_str(name), const_int(cls->getattr_slot)};
+    return def(t_float(), std::move(in));
+}
+
 VReg Lowerer::expr(Expr& e) {
     if (e.line > 0) cur_line_ = e.line;
     switch (e.kind) {
@@ -171,19 +242,8 @@ VReg Lowerer::expr(Expr& e) {
             // 返回类型：拿得到 MethodInfo 就按声明签名解释（float 走 xmm、堆值
             // 登记临时栈）；只有跨模块继承拿不到签名时按接口里的 float 位 /
             // unknown 域解释。
-            auto dynattr_attr_call = [&](VReg obj, const ClassInfo* cls, const char* dunder,
-                                         int slot, bool ret_float) -> VReg {
-                TypePtr rt = nullptr;
-                if (const MethodInfo* m = cls->method(dunder))
-                    if (m->call_sig && m->call_sig->ret) rt = m->call_sig->ret;
-                if (!rt) rt = ret_float ? t_float() : t_unknown();
-                Inst vc;
-                vc.op = IrOp::VCall;
-                vc.a = obj;
-                vc.imm = slot;
-                vc.args.push_back(const_str(a.attr));
-                return def_heap(rt, std::move(vc));
-            };
+            // P5：派发实现挪到 dynattr_attr_call()/lower_dynattr_get_attr()
+            // （method.cpp 的方法调用点也要复用，见本文件头）。
             if (auto* n = dynamic_cast<Name*>(a.value.get())) {
                 if (const CImportDecl* cd = tc_.cmodule(n->id)) {
                     for (auto& k : cd->consts) {
@@ -610,7 +670,7 @@ VReg Lowerer::expr(Expr& e) {
                     if (opt) obj = guard_not_none(obj, pa_format("attribute '{}'", a.attr));
                     return dynattr_attr_call(obj, ot->cls, "__getattribute__",
                                              ot->cls->getattribute_slot,
-                                             ot->cls->getattribute_ret_float);
+                                             ot->cls->getattribute_ret_float, a.attr);
                 }
                 // P2 附带：类对象上读 @property（mod.K.p）会把类对象当 self 传给
                 // getter，读实例字段时直接段错误（改动前实测 exit 139）。单文件
@@ -665,19 +725,16 @@ VReg Lowerer::expr(Expr& e) {
                                     a.attr));
                     return const_none();
                 }
-                // P4（dynattr）：静态查不到，但类（或 MRO）声明了 __getattr__ →
+                // P4/P5（dynattr）：静态查不到，但类（或 MRO）声明了 __getattr__ →
                 // 运行期按方法槽调用（CPython 语义）。不再降级成「动态 dict
                 // 读缺省 0」——那会把 __getattr__ 的返回值静默吞掉。
-                // 已知边界：类同时开了动态属性槽（needs_dict，setattr 过非字面量
-                // 名字）时，CPython 的实例字典优先于 __getattr__；静态分不清名字
-                // 在不在 dict，这里直接走 __getattr__（dict 命中的名字会拿到
-                // __getattr__ 的值）。当前套件/标准库没有这种混合形态的语料。
+                // P5 补 CPython 的实例 dict 优先：类开了动态 dict 槽（needs_dict）
+                // 时先查 dict，未命中再调 __getattr__；没开槽时走 P3 的直调 VCall
+                // （产物逐字节不变）。
                 if (ot->cls->getattr_slot >= 0) {
                     VReg obj = expr(*a.value);
                     if (opt) obj = guard_not_none(obj, pa_format("attribute '{}'", a.attr));
-                    return dynattr_attr_call(obj, ot->cls, "__getattr__",
-                                             ot->cls->getattr_slot,
-                                             ot->cls->getattr_ret_float);
+                    return lower_dynattr_get_attr(obj, ot->cls, a.attr);
                 }
                 // 静态没有这个属性：查运行期动态属性表。
                 dict_audit::write("lower", mod_.source_path, ot->cls,

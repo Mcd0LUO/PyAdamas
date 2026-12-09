@@ -768,5 +768,7 @@ enum class RtFn : uint16_t {
     ClassNameAny,          // (ptr|cid) -> str  类对象或类 id 的 __name__
     ClassRegName,          // (cid, name) -> void  登记 cid→类名
     IterZipLongestFill,    // (seqs, elem_kind, fill) -> list  带 fillvalue 的 zip_longest
+    DynAttrGet,            // (obj, name str*, slot) -> unknown  dict 优先 → __getattr__
+    DynAttrGetF,           // (obj, name str*, slot) -> f64 位模式 同上（float 返回域）
 };
 #include "ir/rtfn_names.h"

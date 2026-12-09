@@ -324,7 +324,10 @@ void AsmGen::gen_call_rt(const Inst& in) {
                            fn == RtFn::JsonOp ||
                            fn == RtFn::DictGet || fn == RtFn::DictGetOr ||
                            fn == RtFn::DictGetOpt || fn == RtFn::DictPop ||
-                           fn == RtFn::DictPopLast;
+                           fn == RtFn::DictPopLast ||
+                           // P5 dynattr：float 域 __getattr__ 入口把 double 位模式
+                           // 塞进 %rax 返回（静态类型仍是 float）。
+                           fn == RtFn::DynAttrGetF;
             if (raw_ret) {
                 // 位模式在 %rax 里。静态类型是 float 时把它搬到 %xmm0，
                 // 否则直接按整数落位。

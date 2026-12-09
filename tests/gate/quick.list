@@ -121,6 +121,7 @@ contract_*.py
 *any_*.py
 dyn_*.py
 *dyn_*.py
+dynattr_*.py
 union_dyn_*.py
 *contract*.py
 *str_iadd*.py

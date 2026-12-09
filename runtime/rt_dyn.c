@@ -136,10 +136,139 @@ void* pa_dyn_fn_cached(int64_t* cache, int64_t* vt, const char* name) {
     return (void*)(uintptr_t)vt[slot];
 }
 
-// ── 动态属性读（0.877，普通字段）──────────────────────────────
+// ── P5 dynattr 收尾：动态属性协议的运行期派发 ───────────────────
 //
-// 沿 MRO 链找字段表；命中按实例内偏移读 8 字节，并按 unknown 域保守 retain
-// （调用方按 temp/拥有处理）。属性/property/动态 dict 暂不支持 → AttributeError。
+// CPython 的 obj.attr（默认 __getattribute__）顺序是「实例字典 → 类属性」，
+// 两者都缺才走 __getattr__。静态布局已知的字段/方法/property 由降级层直接
+// 发指令，只有「静态成员查不到」的点落到这里。两条入口口径一致：
+//   * pa_dyn_attr_get/_f：接收者静态类已知（槽号编译期给出），实例 dict 优先，
+//     未命中再调 __getattr__（返回声明类型域：_f 返回 double 位模式）。
+//   * pa_dyn_get_attr：接收者静态类型 unknown，先按运行期 MRO 名字表找
+//     __getattr__ 槽；__getattr__ 也是「取属性」的最后一站。
+// 没有这些 dunder 的类（绝大多数）行为与改动前逐字节一致。
+
+// 接收者校验：必须是 RC 注册表里的实例，返回它的 vtable。
+static int64_t* dyn_instance_vt(void* obj, const char* what) {
+    if (!obj) dyn_fail("TypeError", "%s: invalid receiver", what);
+    PyAdamasRc* h = (PyAdamasRc*)obj - 1;
+    if (!rc_index_has(h) || h->kind != PYADAMAS_RC_INSTANCE)
+        dyn_fail("TypeError", "%s: receiver is not an instance", what);
+    int64_t* vt = *(int64_t**)obj;
+    if (!vt) dyn_fail("TypeError", "%s: receiver has no vtable", what);
+    return vt;
+}
+
+// 调一个实例方法槽（统一约定：self 在第 0 个整型实参寄存器）。
+typedef int64_t (*DynMethod1)(void*, PyAdamasStr*);
+typedef double (*DynMethod1F)(void*, PyAdamasStr*);
+
+// 实例 dict 命中返回 1 并写回借用值；否则返回 0。
+static int dyn_dict_hit(void* obj, PyAdamasStr* name, int64_t* out) {
+    if (!pa_attr_has(obj, name)) return 0;
+    *out = pa_attr_get(obj, name, 0);
+    return 1;
+}
+
+// 名字表条目 → __getattr__ 调用（P5 ③，unknown 接收者）。
+// 条目：e[1]=槽 e[2]=flags（bit0 float 形参 / bit1 float 返回 / bit2..5 不安全）
+// e[3]=min_args e[4]=max_args e[5]=float 入口包装器。
+// 只认 (self, name) 形态；float 返回走包装器（按 unknown 域装箱返回）。
+static int64_t dyn_call_getattr_entry(void* obj, PyAdamasStr* name_s, const int64_t* e) {
+    const int64_t slot = e[1];
+    const int64_t flags = e[2];
+    const int64_t min_args = e[3];
+    const int64_t max_args = e[4];
+    const int64_t wrapper = e[5];
+    if ((flags & 60) || min_args != 1 || max_args != 1)
+        dyn_fail("AttributeError",
+                 "dynamic attribute access: unsupported __getattr__ signature; "
+                 "declare it as (self, name: str)");
+    if (flags & 3) {
+        // __getattr__ 的 name 是 str（整型字），只有返回 float 时才需要包装器。
+        if (!(flags & 2) || !wrapper)
+            dyn_fail("AttributeError",
+                     "dynamic attribute access: unsupported __getattr__ signature; "
+                     "declare it as (self, name: str)");
+        int64_t (*w)(void*, int64_t) = (int64_t (*)(void*, int64_t))(uintptr_t)wrapper;
+        return w(obj, (int64_t)(uintptr_t)name_s);
+    }
+    int64_t* vt = *(int64_t**)obj;
+    int64_t (*fn)(void*, PyAdamasStr*) =
+        (int64_t (*)(void*, PyAdamasStr*))(uintptr_t)vt[slot];
+    if (!fn)
+        dyn_fail("AttributeError", "dynamic attribute access: missing __getattr__");
+    return fn(obj, name_s);
+}
+
+// 每个稳定类 id 的 dunder 槽缓存（未知接收者的读取热路径）：避免每次属性读都
+// 走「MRO × 名字表」的 find_entry。cid=0（未注册类）不缓存。
+#define PA_DYN_DUNDER_CACHE 128
+typedef struct {
+    int64_t cid;
+    int64_t getattr_e;       /* 名字表条目指针；0 = 无 */
+    int64_t getattribute_e;
+} PaDynDunder;
+static PaDynDunder g_dunder_cache[PA_DYN_DUNDER_CACHE];
+
+static void dyn_dunders_of(int64_t* vt, const int64_t** ge, const int64_t** go) {
+    const int64_t cid = (vt - 10)[7];
+    if (cid != 0) {
+        PaDynDunder* c = &g_dunder_cache[(uint64_t)cid & (PA_DYN_DUNDER_CACHE - 1)];
+        if (c->cid == cid) {
+            *ge = (const int64_t*)(uintptr_t)c->getattr_e;
+            *go = (const int64_t*)(uintptr_t)c->getattribute_e;
+            return;
+        }
+    }
+    *ge = find_entry(vt, "__getattr__");
+    *go = find_entry(vt, "__getattribute__");
+    if (cid != 0) {
+        PaDynDunder* c = &g_dunder_cache[(uint64_t)cid & (PA_DYN_DUNDER_CACHE - 1)];
+        c->cid = cid;
+        c->getattr_e = (int64_t)(uintptr_t)*ge;
+        c->getattribute_e = (int64_t)(uintptr_t)*go;
+    }
+}
+
+// 静态类已知的 __getattr__ 派发入口（P5 ①）：实例 dict 优先。
+// 返回值按 __getattr__ 的声明域：整数/指针原样（heap 值带 +1 引用），
+// float 版返回 double 的位模式（codegen 的 raw 返回通道）。
+int64_t pa_dyn_attr_get(void* obj, PyAdamasStr* name_s, int64_t slot) {
+    if (!obj || !name_s) dyn_fail("TypeError", "dynamic attribute access: invalid receiver");
+    int64_t* vt = dyn_instance_vt(obj, "dynamic attribute access");
+    if (slot < 0) dyn_fail("AttributeError", "dynamic attribute access: no __getattr__ slot");
+    int64_t v = 0;
+    if (dyn_dict_hit(obj, name_s, &v)) {
+        pa_rc_inc_unknown(v);   // 返回**拥有引用**（dict 里那份仍归实例）
+        return v;
+    }
+    DynMethod1 fn = (DynMethod1)(uintptr_t)vt[slot];
+    if (!fn) dyn_fail("AttributeError", "dynamic attribute access: missing __getattr__");
+    return fn(obj, name_s);
+}
+
+int64_t pa_dyn_attr_get_f(void* obj, PyAdamasStr* name_s, int64_t slot) {
+    if (!obj || !name_s) dyn_fail("TypeError", "dynamic attribute access: invalid receiver");
+    int64_t* vt = dyn_instance_vt(obj, "dynamic attribute access");
+    if (slot < 0) dyn_fail("AttributeError", "dynamic attribute access: no __getattr__ slot");
+    int64_t v = 0;
+    double d;
+    if (dyn_dict_hit(obj, name_s, &v)) {
+        d = pa_any_to_f64(v);   // dict 里存的是 unknown 域（float 是盒）
+    } else {
+        DynMethod1F fn = (DynMethod1F)(uintptr_t)vt[slot];
+        if (!fn) dyn_fail("AttributeError", "dynamic attribute access: missing __getattr__");
+        d = fn(obj, name_s);
+    }
+    int64_t bits;
+    memcpy(&bits, &d, sizeof bits);
+    return bits;
+}
+
+// ── 动态属性读（0.877，普通字段；P5 增加 dunder 钩子）────────────
+//
+// 接收者静态类型 unknown：依次查「实例 dict → MRO 字段表 → __getattr__ 钩子」，
+// 都找不到抛 AttributeError。属性/property 仍不支持。
 int64_t pa_dyn_get_attr(void* obj, PyAdamasStr* name_s) {
     char name_buf[256];
     const char* name = NULL;
@@ -155,6 +284,17 @@ int64_t pa_dyn_get_attr(void* obj, PyAdamasStr* name_s) {
         dyn_fail("TypeError", "dynamic attribute access: receiver is not an instance");
     int64_t* vt = *(int64_t**)obj;
     if (!vt) dyn_fail("TypeError", "dynamic attribute access: receiver has no vtable");
+    // P5：__getattribute__ 覆盖所有读（与静态类型已知的降级口径一致）。
+    const int64_t* ge = NULL;
+    const int64_t* go = NULL;
+    dyn_dunders_of(vt, &ge, &go);
+    if (go) return dyn_call_getattr_entry(obj, name_s, go);
+    // P5 ①：实例字典优先（CPython 语义；dict 与静态字段名不相交，顺序不改变旧行为）。
+    int64_t dv = 0;
+    if (dyn_dict_hit(obj, name_s, &dv)) {
+        pa_rc_inc_unknown(dv);
+        return dv;
+    }
     const int64_t* mro = (const int64_t*)(uintptr_t)(vt - 10)[0];
     if (mro) {
         int64_t n = mro[0];
@@ -177,6 +317,8 @@ int64_t pa_dyn_get_attr(void* obj, PyAdamasStr* name_s) {
             }
         }
     }
+    // P5 ③：字段表也没有 → __getattr__ 钩子（CPython 属性查找的最后一站）。
+    if (ge) return dyn_call_getattr_entry(obj, name_s, ge);
     dyn_fail("AttributeError",
              "dynamic attribute '%s' not found (only plain fields are supported dynamically; "
              "add a type annotation or isinstance narrowing)", name);

@@ -883,6 +883,8 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
             gen_rt_i2(in);
             break;
         case RtFn::DynSetAttr:  // (obj, name, value) -> void
+        case RtFn::DynAttrGet:   // P5：(obj, name, __getattr__ 槽) -> unknown
+        case RtFn::DynAttrGetF:  // P5：同上，返回 double 位模式（静态 float 域）
         case RtFn::NetGetSockoptInt:
             gen_rt_i3(in);
             break;

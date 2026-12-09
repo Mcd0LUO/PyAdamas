@@ -78,6 +78,32 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
                 return t_unknown();
             }
             if (!m) {
+                // P5（dynattr）：CPython 动态属性协议。类声明了 __getattr__（或
+                // __getattribute__）时，`obj.m(...)` 是「取属性 → 动态调用」：
+                // 实例 dict / __getattr__ 的返回值不可能是静态方法表里的函数，
+                // 静态只能按返回值类型放行（Func 注解时连实参一起校验）。
+                if (recv->cls->getattr_slot >= 0 ||
+                    recv->cls->getattribute_slot >= 0) {
+                    TypePtr vt;
+                    if (recv->cls->getattribute_slot >= 0) {
+                        if (const MethodInfo* ga = dynattr_dunder(recv->cls, "__getattribute__")) {
+                            if (ga->call_sig && ga->call_sig->ret) vt = ga->call_sig->ret;
+                        } else if (recv->cls->getattribute_ret_float) {
+                            // 跨模块继承拿不到 MethodInfo：接口里的 float 位兜底。
+                            vt = t_float();
+                        }
+                    } else if (const MethodInfo* gm =
+                                   dynattr_dunder(recv->cls, "__getattr__")) {
+                        if (gm->call_sig && gm->call_sig->ret) vt = gm->call_sig->ret;
+                    } else if (recv->cls->getattr_ret_float) {
+                        vt = t_float();
+                    }
+                    if (vt && vt->kind == TyKind::Func && vt->fn) {
+                        TypePtr r = check_args(vt->fn, c);
+                        return r ? r : t_unknown();
+                    }
+                    return t_unknown();
+                }
                 // 父类是外部类型：方法可能在那边，实参也无从检查。
                 // self 上调不到的方法同理——mixin 组合出来的成员静态看不见。
                 if (self_recv || recv->cls->is_open()) return t_unknown();
