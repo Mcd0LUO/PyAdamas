@@ -87,6 +87,7 @@
 - **甩开 Go：性能归因与路线（讨论稿，2026-12-09）**：[arch/24-beating-go.md](arch/24-beating-go.md)（指令数口径、容器/RA 热点、R1–R8 路线）
 - **更优雅的架构：LLVM 可吸收清单与扬弃（讨论稿，2026-12-09）**：[arch/25-architecture-evolution.md](arch/25-architecture-evolution.md)（MIR/RA、PassManager、Options、扬弃清单）
  - **MIR 层 + live-interval 寄存器分配原型（P-A，2026-12-09）**：[arch/26-mir-design.md](arch/26-mir-design.md)（MIR 数据模型、IR→MIR 转换子集、区间包络、线性扫描 RA、verifier、接线与回退点）
+- **R4 结果（2026-12-09）**：[arch/34-r4-results.md](arch/34-r4-results.md)（R4b 默认开、nbody 死值判定 −15.6%）
 - **R3 向量化回归修复（2026-12-09）**：[arch/33-r3-vector-regression.md](arch/33-r3-vector-regression.md)（浮点 list kind 守卫：spectral Ir −69.8%、nbody −46.6%）
 - **优化全开基准（2026-12-09）**：[arch/32-all-opt-bench.md](arch/32-all-opt-bench.md)（11 个 opt-in 开关全开：墙钟表 + 确定性指令数对照）
 - **P10 结果（2026-12-09）**：[arch/31-p10-results.md](arch/31-p10-results.md)（R2b 收口、R4b 落地、MIR 第三次判负并回退）
