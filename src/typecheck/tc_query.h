@@ -3,8 +3,9 @@
 // 背景：lower 的 54 个 TU 只需要 TypeChecker 的十几个只读查询/静态判定，不需要
 // TypeChecker 的完整定义。本头把它们收成一个窄接口 TcQuery：持有 TypeChecker&，
 // 同名同签名转发；实现集中在 tc_query.cpp。这样改 TypeChecker 类体不再放大到
-// 整个 lower（typecheck.h 传递扇入 94 → 44，P1-C1；剩余 4 个 lower TU 经
-// cimport/native_sigs.h 间接依赖 typecheck.h，见报告）。
+// 整个 lower（typecheck.h 传递扇入 94 → 44，P1-C1；P2-3 把 .pysig 注解解析
+// 抽成 typecheck/annotation.h 窄接口后全局 39/213，lower 已无经 cimport/
+// native_sigs.h 的 typecheck.h 传递依赖）。
 //
 // 新增查询时：先在 TypeChecker 加方法，再在这里加同签名声明 + tc_query.cpp 加
 // 一行转发；不要把 TypeChecker 的完整定义重新暴露给 lower。

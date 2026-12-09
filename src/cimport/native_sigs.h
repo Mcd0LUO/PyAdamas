@@ -14,8 +14,9 @@
 //   def now() -> float: pass
 //
 // 三个关键设计（见 docs/native-stdlib-cookbook.md）：
-//   1. **复用前端**：Lexer + Parser 是编译器自己的，注解走
-//      TypeChecker::parse_annotation_for_decl（转发到 parse_annotation）。
+//   1. **复用前端**：Lexer + Parser 是编译器自己的，注解走 typecheck 的窄接口
+//      DeclAnnotationParser（typecheck/annotation.h；内部转发到
+//      TypeChecker::parse_annotation）。
 //      这样「类型语法」全项目只有一份，新增类型不用同步第二张表。
 //   2. **native 是兜底语义**：声明里的函数没有实现，天然就是 native；
 //      运行期符号按 `pa_<module>_<name>` 约定推导（模块名的点变下划线），
@@ -51,7 +52,8 @@
 #include "ir/ops.h"     // RtFn + rt_name()
 #include "model/module_info.h"  // ModuleInfo（P1-1a）+ TypePtr/FuncInfo/LiteralValue（经 typecheck/types.h）
 #include "cimport/pydecl.h"     // 共用声明文件前端（Lexer/Parser/AST 白名单/装饰器/字面量）
-#include "typecheck/typecheck.h"  // TypeChecker::parse_annotation_for_decl
+#include "typecheck/types.h"       // TypePtr/TyKind/LiteralValue/FuncInfo（模型，必要）
+#include "typecheck/annotation.h"  // DeclAnnotationParser（窄接口；P2-3 起不再经 typecheck.h）
 
 // 独立自测（单独编译本头文件）时没有 CMake 的宏。
 #ifndef PYADAMAS_STDLIB_DIR
@@ -192,11 +194,12 @@ inline std::string sig_path(const std::string& module) {
 // 顶层只认四种语句：模块 docstring、def（body 只有 pass / docstring+pass）、
 // 带注解的常量（NAME: T = 字面量）。其它一律报错并给行号。
 
-// 注解 → 类型。复用 typecheck 的 parse_annotation（经 public 薄封装），
+// 注解 → 类型。走 typecheck 的窄接口（DeclAnnotationParser → parse_annotation），
 // 所以类型语法与函数标注/变量标注完全同一份实现。
-inline TypePtr resolve_type(TypeChecker& tc, Expr* e, int line, const std::string& what) {
+inline TypePtr resolve_type(DeclAnnotationParser& ap, Expr* e, int line,
+                            const std::string& what) {
     if (!e) pydecl::fail(line, what + " needs a type annotation");
-    TypePtr t = tc.parse_annotation_for_decl(e, line);
+    TypePtr t = ap.parse(e, line);
     if (!t) pydecl::fail(line, what + ": cannot parse the type annotation");
     if (t->kind == TyKind::Unknown) {
         // 只有显式写 unknown/Any/object 才允许留在 unknown 域。其它名字
@@ -240,7 +243,7 @@ inline LiteralValue to_literal_value(const pydecl::Literal& l) {
 // 声明文件 → ModuleSig。
 class DeclParser {
   public:
-    DeclParser(std::string path, TypeChecker& tc) : path_(std::move(path)), tc_(tc) {}
+    DeclParser(std::string path, DeclAnnotationParser& ap) : path_(std::move(path)), ap_(ap) {}
 
     ModuleSig parse(Module& mod, const std::string& module) {
         ModuleSig ms;
@@ -353,7 +356,7 @@ class DeclParser {
             SigParam p;
             p.name = a.name;
             const std::string what = "parameter '" + a.name + "' of '" + fd.name + "'";
-            p.ty = resolve_type(tc_, a.annotation.get(), fd.line, what);
+            p.ty = resolve_type(ap_, a.annotation.get(), fd.line, what);
             if (i >= first_def) {
                 const Expr* dv = fd.args.defaults[i - first_def].get();
                 auto lit = pydecl::literal_of(dv);
@@ -369,7 +372,7 @@ class DeclParser {
         if (fd.args.vararg) {
             f.varargs = true;
             f.vararg_name = fd.args.vararg->name;
-            f.vararg_ty = resolve_type(tc_, fd.args.vararg->annotation.get(), fd.line,
+            f.vararg_ty = resolve_type(ap_, fd.args.vararg->annotation.get(), fd.line,
                                        "*" + fd.args.vararg->name + " of '" + fd.name + "'");
         }
         for (size_t i = 0; i < fd.args.kwonly.size(); ++i) {
@@ -377,7 +380,7 @@ class DeclParser {
             SigParam p;
             p.kwonly = true;
             p.name = a.name;
-            p.ty = resolve_type(tc_, a.annotation.get(), fd.line,
+            p.ty = resolve_type(ap_, a.annotation.get(), fd.line,
                                 "parameter '" + a.name + "' of '" + fd.name + "'");
             if (i < fd.args.kw_defaults.size() && fd.args.kw_defaults[i]) {
                 const Expr* dv = fd.args.kw_defaults[i].get();
@@ -393,11 +396,11 @@ class DeclParser {
         if (fd.args.kwarg) {
             f.kwargs = true;
             f.kwarg_name = fd.args.kwarg->name;
-            f.kwarg_ty = resolve_type(tc_, fd.args.kwarg->annotation.get(), fd.line,
+            f.kwarg_ty = resolve_type(ap_, fd.args.kwarg->annotation.get(), fd.line,
                                       "**" + fd.args.kwarg->name + " of '" + fd.name + "'");
         }
         // 返回类型：必须写（native 签名不写返回值等于让调用点猜）。
-        f.ret = resolve_type(tc_, fd.returns.get(), fd.line, "return type of '" + fd.name + "'");
+        f.ret = resolve_type(ap_, fd.returns.get(), fd.line, "return type of '" + fd.name + "'");
     }
 
     SigFunc parse_func(FunctionDef& fd, const std::string& module) {
@@ -458,7 +461,7 @@ class DeclParser {
         c.name = n->id;
         if (!aa.annotation)
             pydecl::fail(aa.line, "constant '" + c.name + "' needs a type annotation");
-        c.ty = resolve_type(tc_, aa.annotation.get(), aa.line, "constant '" + c.name + "'");
+        c.ty = resolve_type(ap_, aa.annotation.get(), aa.line, "constant '" + c.name + "'");
         if (!aa.value) pydecl::fail(aa.line, "constant '" + c.name + "' needs a value");
         auto lit = pydecl::literal_of(aa.value.get());
         if (!lit)
@@ -487,7 +490,7 @@ class DeclParser {
     }
 
     std::string path_;
-    TypeChecker& tc_;
+    DeclAnnotationParser& ap_;
 };
 
 // ── 运行期符号 → RtFn 反查表 ─────────────────────────────────────────
@@ -588,8 +591,8 @@ inline const ModuleSig* load(const std::string& module) {
     ModuleSig ms;
     try {
         ast = pydecl::parse_file(path);
-        TypeChecker tc(path);  // 只用来解析注解，不跑 check
-        detail::DeclParser dp(path, tc);
+        DeclAnnotationParser ap(path);  // 只用来解析注解，不跑 check
+        detail::DeclParser dp(path, ap);
         ms = dp.parse(*ast, module);
     } catch (const pydecl::Error& e) {
         detail::fatal(path, e.line, e.msg);
