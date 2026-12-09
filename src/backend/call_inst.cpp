@@ -174,6 +174,12 @@ void AsmGen::gen_call_rt(const Inst& in) {
             move_fp(dst_op(in.dst), "%xmm0");
             return;
         }
+        // ── PYADAMAS_INLINE_LIST（R2，默认关）：call.rt 列表下标内联 ──
+        // 降级器大多已发 IndexLoad/IndexStore；这两条 call.rt 只剩特化路径
+        // （time.struct_time / os.stat_result 的字段读、datetime.replace 的
+        // 字段表写）。门控关时这里第一步返回 false，call 序列逐字节不变。
+        // 实现在 backend/inline_containers.cpp，返回 true 表示已整条发完。
+        if (gen_list_rt_inline(in, fn)) return;
         // ── RC 记账的内联快路径 ──────────────────────────────────
         //
         // pa_rc_inc / pa_rc_dec / pa_rc_mark / pa_rc_cleanup 原来每次都
@@ -280,7 +286,7 @@ void AsmGen::gen_call_rt(const Inst& in) {
             emit_arg(1, false, 1, src_mop(in.args[1]));
             line(pa_format("leaq {}, {}", smem(static_cast<int>(in.idx)), arg_reg_i(2)));
             spill_fp_slots();
-            line("call pa_dict_try_get");
+            line(inline_strdict_ ? "call pa_dict_try_get_str" : "call pa_dict_try_get");
             reload_fp_slots();
             if (!dst_unused(in)) emit2("movq", "%rax", dst_op(in.dst));
             // P3-1b：一次探针导槽 tag（miss 槽留旧值，探针与旧 payload 一致）。
@@ -291,7 +297,22 @@ void AsmGen::gen_call_rt(const Inst& in) {
         }
         gen_rt_args(in, fn);
         spill_fp_slots();
-        line(pa_format("call {}", rt_name(fn)));
+        // R4（PYADAMAS_INLINE_STRDICT=1，默认关）：dict[str, 标量] 的
+        // 取/写/存在性/bump 调用换成专用快入口（运行期内联 chash+开放寻址探测，
+        // 未命中/非 str 键域回落原入口）。关闭时调用符号与实参编组逐字不变。
+        const char* callee = rt_name(fn);
+        if (inline_strdict_) {
+            switch (fn) {
+                case RtFn::DictGet: callee = "pa_dict_get_str"; break;
+                case RtFn::DictSet: callee = "pa_dict_set_str"; break;
+                case RtFn::DictContains: callee = "pa_dict_contains_str"; break;
+                case RtFn::DictGetOr: callee = "pa_dict_get_or_str"; break;
+                case RtFn::DictGetOpt: callee = "pa_dict_get_opt_str"; break;
+                case RtFn::DictBump: callee = "pa_dict_bump_str"; break;
+                default: break;
+            }
+        }
+        line(pa_format("call {}", callee));
         reload_fp_slots();
         if (!dst_unused(in)) {
             // 有些运行时入口**总是返回机器字**（%rax），哪怕静态类型是 float

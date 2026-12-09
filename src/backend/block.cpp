@@ -186,6 +186,10 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
         f_ = &f;
         fi_ = fi;
         gen_ = f.is_generator;
+        // 每个函数入口清空 MIR 计划：prepare_mir 只在非生成器分支调用，
+        // 生成器/（异常路径提前返回的）函数若不在这里清，会带着上一个函数的
+        // 计划去 emit_mir_body —— 重复块标签 + 覆盖 n_saved_regs_（实测踩到）。
+        ra_.mir_plan.reset();
         n_slots_ = static_cast<int>(f.slot_ty.size());
         frame_rec_ = false;
         frame_.owned.clear();
@@ -248,7 +252,17 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
                     (void)addr_taken;
                 }
             }
-            assign_slot_regs();
+            // P-A MIR（PYADAMAS_MIR=1，默认关）：函数在支持子集内时改走
+            // MIR+线性扫描 RA。旧槽提升必须让路——MIR 自己用 callee-saved
+            // 前缀池放值，n_saved_regs_ 由 RA 计划给出（序言按同一前缀 push）。
+            if (prepare_mir(f)) {
+                ra_.slot_reg.assign(f.slot_ty.size(), std::string());
+                ra_.slot_fpidx.assign(f.slot_ty.size(), -1);
+                ra_.fp_promoted_slots.clear();
+                ra_.fp_promoted_vregs.clear();
+            } else {
+                assign_slot_regs();
+            }
 
             // 持有引用的槽要按栈槽地址登记，异常 longjmp 跳过本帧时逐个
             // dec。生成器/协程的槽在堆帧里，由帧销毁负责，不走这条路径。
@@ -304,9 +318,21 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
         // 记录头 6 个字：prev、n、临时区起点、临时区字数、临时区位图、本帧 CFA。
         const int rec_words =
             (rec_entries == 0 && frame_.scan_words == 0) ? 0 : 6 + rec_entries;
-        assign_global_vreg_regs();
-        assign_block_temp_regs();
+        if (ra_.mir_plan) {
+            // MIR 路径不使用 AsmGen 的 vreg 别名/常量/块内临时寄存器状态：
+            // 保留上一次分配的结果会让 fallback 发射读到过期寄存器。
+            ra_.slot_reg.assign(f.slot_ty.size(), std::string());
+            vreg_reg_.clear();
+            global_imm_.clear();
+            alias_.clear();
+            const_val_.clear();
+        } else {
+            assign_global_vreg_regs();
+            assign_block_temp_regs();
+        }
         build_fp_liveness();
+        // MIR：序言按 RA 用到的 callee-saved 前缀 push，n_saved_regs_ 由计划给出。
+        if (ra_.mir_plan) n_saved_regs_ = ra_.mir_plan->alloc.n_gpr;
         // 槽位操作数是缓存好的字符串，偏移依赖帧布局，所以先定型再建缓存。
         frame_.out_bytes = outgoing_bytes(f);
         if (std::getenv("PYADAMAS_FRAME_DBG"))
@@ -537,15 +563,21 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
             line("call pa_recursion_guard");
             line("1:");
         }
-        for (size_t bi = 0; bi < f.blocks.size(); ++bi) {
-            cur_block_ = static_cast<int>(bi);
-            // 32 字节（DSB uop 缓存的窗口粒度）：16 字节对齐只稳定取指，
-            // 上游代码尺寸变化仍会把热循环的 uop 挤出 DSB（obj_dispatch
-            // 实测 MITE uops +176M、cycles +9%）；32 字节对齐后大部分恢复。
-            // 64 字节无进一步收益（DSB 组冲突不由入口对齐 alone 解决）。
-            if (loop_header[bi]) line(".p2align 5");
-            label(block_label(static_cast<int>(bi)));
-            gen_block(f.blocks[bi]);
+        // P-A MIR：计划就绪时整函数体由 MIR 发射（块标签/终止指令自带），
+        // 否则逐字节走原 AsmGen 路径。
+        if (ra_.mir_plan) {
+            emit_mir_body();
+        } else {
+            for (size_t bi = 0; bi < f.blocks.size(); ++bi) {
+                cur_block_ = static_cast<int>(bi);
+                // 32 字节（DSB uop 缓存的窗口粒度）：16 字节对齐只稳定取指，
+                // 上游代码尺寸变化仍会把热循环的 uop 挤出 DSB（obj_dispatch
+                // 实测 MITE uops +176M、cycles +9%）；32 字节对齐后大部分恢复。
+                // 64 字节无进一步收益（DSB 组冲突不由入口对齐 alone 解决）。
+                if (loop_header[bi]) line(".p2align 5");
+                label(block_label(static_cast<int>(bi)));
+                gen_block(f.blocks[bi]);
+            }
         }
 
         bool empty_func = f.blocks.empty() || f.blocks.back().insts.empty();

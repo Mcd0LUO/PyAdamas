@@ -171,6 +171,8 @@ set(PYADAMAS_SOURCES
     src/opt/global_promote.cpp
     src/backend/live_interval.cpp
     src/backend/live_interval_build.cpp
+  src/backend/mir.cpp
+  src/backend/mir_emit.cpp
   src/opt/fold.cpp
   src/opt/ifconv.cpp
   src/opt/exc_direct.cpp

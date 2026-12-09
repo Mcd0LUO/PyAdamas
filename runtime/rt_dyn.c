@@ -17,6 +17,14 @@
 static const int64_t* g_dyn_tables[PA_DYN_MAX_TABLES];
 static int g_dyn_ntables;
 
+// P6 ②：动态调用兜底的签名表（codegen 按模块注册）。
+// 表格式： [n, (代码地址, 位置形参数) * n]。只在「名字表失配 → 转发到
+// 实例 dict/__getattr__ 取到的可调用值」的兜底路径上查；查不到（-1）表示
+// 签名未知，维持旧行为（不做 arity 检查）。
+#define PA_DYN_MAX_ARITY_TABLES 256
+static const int64_t* g_arity_tables[PA_DYN_MAX_ARITY_TABLES];
+static int g_arity_ntables;
+
 // 动态调用点缓存（0.877：2 路多态）：每个槽是 {稳定类 id, 方法实现, env(=0)}，
 // 返回 &code（+0 code、+8 env，符合间接调用的闭包约定）。两路都满时覆盖第 2 路。
 typedef struct {
@@ -39,6 +47,32 @@ _Noreturn static void dyn_fail(const char* type, const char* fmt, ...) {
     va_end(ap);
     pa_raise_c(type, buf);
     abort();  /* pa_raise_c 是 noreturn；这行只为编译器 */
+}
+
+// P6 ②：动态调用兜底的签名表（codegen 按模块注册）。
+// 表格式： [n, (代码地址, 位置形参数) * n]。只在「名字表失配 → 转发到
+// 实例 dict/__getattr__ 取到的可调用值」的兜底路径上查；查不到（-1）表示
+// 签名未知，维持旧行为（不做 arity 检查）。
+void pa_dyn_register_arity(const int64_t* tbl) {
+    if (!tbl) return;
+    if (g_arity_ntables >= PA_DYN_MAX_ARITY_TABLES) return;
+    g_arity_tables[g_arity_ntables++] = tbl;
+    if (dyn_dbg())
+        fprintf(stderr, "[dyn] register arity table #%d funcs=%lld\n", g_arity_ntables,
+                (long long)tbl[0]);
+}
+
+// 代码地址 → 位置形参数；-1 = 没登记（签名未知）。
+static int64_t dyn_arity_of_code(int64_t code) {
+    if (!code) return -1;
+    for (int i = 0; i < g_arity_ntables; ++i) {
+        const int64_t* t = g_arity_tables[i];
+        int64_t n = t[0];
+        for (int64_t k = 0; k < n; ++k) {
+            if (t[1 + 2 * k] == code) return t[2 + 2 * k];
+        }
+    }
+    return -1;
 }
 
 // 表格式（都由 codegen 静态发出）：
@@ -290,6 +324,182 @@ static int64_t* dyn_check_receiver(void* obj) {
     return vt;
 }
 
+// ── P6 ①：动态 getattr 命中方法 → 绑定方法值（闭包）──────────────
+//
+// 名字表条目（name, slot, flags, min_args, max_args, wrapper）只描述方法，
+// 没有运行期 descriptor 对象。CPython 的 getattr(obj, name) 对方法返回
+// 绑定方法值；这里在运行期把它构造成「闭包 + 绑好的 self」，形态与降级层
+// lower_method_value 生成的方法值闭包同族：
+//   +0  code   = pa_dyn_boundm_tramp（C 跳板，统一调用约定入口）
+//   +8  n_caps = 2
+//   +16 cell0  = 单元素 list，装绑定接收者（实例，堆引用）
+//   +24 cell1  = 单元素 list，装 [实现地址（含动态入口包装器）, 位置形参数,
+//                flags（bit0 float 形参 / bit1 float 返回 / bit6..7 方法种类 /
+//                bit8..12 float 形参位置掩码）]
+//
+// 站点统一约定把第 i 个调用实参放第 i 个整型寄存器；跳板按形参数把 self
+// 插回第 0 个实参位，再按真实 ABI 调实现。float 形参/返回由已有的
+// .Ldynw 动态入口包装器（名字表 e[5]）解盒/装箱，与动态方法调用同口径。
+//
+// 旧行为：方法名 find_entry 命中但属性链不认方法 → AttributeError（与
+// CPython 不符）。有 __getattr__ 的类不受影响（方法命中仍然优先）。
+//
+// flags 的 bit6..7：方法种类位（0 普通 / 1 static / 2 class / 3 property
+// getter，只在定义模块出现动态属性路径时发射）。只有普通实例方法才是
+// CPython 语义下的绑定方法；其它形态维持旧的 AttributeError（不静默造
+// 错值，见 docs/arch 的已知边界）。
+#define PA_DYN_KIND_NORMAL 0
+#define PA_DYN_FLAG_KIND_SHIFT 6
+
+typedef int64_t (*PaDynBoundFn1)(int64_t);
+typedef int64_t (*PaDynBoundFn2)(int64_t, int64_t);
+typedef int64_t (*PaDynBoundFn3)(int64_t, int64_t, int64_t);
+typedef int64_t (*PaDynBoundFn4)(int64_t, int64_t, int64_t, int64_t);
+typedef int64_t (*PaDynBoundFn5)(int64_t, int64_t, int64_t, int64_t, int64_t);
+typedef int64_t (*PaDynBoundFn6)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
+
+// 按（已知的）形参数把 self 插到第 0 位再转发。指针→函数指针的转换是
+// 实现定义行为，GCC/Clang 在 x86-64 上按代码地址处理（与运行期其它
+// 「code 就是整数地址」的口径一致）。
+static int64_t dyn_boundm_dispatch(int64_t impl, int64_t self, int64_t argc,
+                                   int64_t a0, int64_t a1, int64_t a2, int64_t a3,
+                                   int64_t a4) {
+    switch (argc) {
+        case 0: return ((PaDynBoundFn1)(uintptr_t)impl)(self);
+        case 1: return ((PaDynBoundFn2)(uintptr_t)impl)(self, a0);
+        case 2: return ((PaDynBoundFn3)(uintptr_t)impl)(self, a0, a1);
+        case 3: return ((PaDynBoundFn4)(uintptr_t)impl)(self, a0, a1, a2);
+        case 4: return ((PaDynBoundFn5)(uintptr_t)impl)(self, a0, a1, a2, a3);
+        default: return ((PaDynBoundFn6)(uintptr_t)impl)(self, a0, a1, a2, a3, a4);
+    }
+}
+
+// 绑定方法值闭包的入口。间接调用点传：第 i 个实参进第 i 个整型寄存器，
+// 闭包对象在 %r10（统一调用约定）。这里读回闭包对象，取出绑好的 self 与
+// 方法信息，把调用实参原样转发。
+int64_t pa_dyn_boundm_tramp(int64_t a0, int64_t a1, int64_t a2, int64_t a3,
+                            int64_t a4, int64_t a5) {
+    (void)a5;
+    uintptr_t env = 0;
+    // 入口处 %r10 就是闭包对象（调用点在 call 前设置）。prologue 不碰 %r10。
+    __asm__ __volatile__("movq %%r10, %0" : "=r"(env));
+    if (!env) dyn_fail("TypeError", "bound method value: missing closure environment");
+    int64_t* clos = (int64_t*)env;
+    PyAdamasList* self_cell = (PyAdamasList*)(uintptr_t)clos[2];
+    PyAdamasList* meta = (PyAdamasList*)(uintptr_t)clos[3];
+    const int64_t self = self_cell->data[0];
+    const int64_t impl = meta->data[0];
+    const int64_t argc = meta->data[1];
+    const int64_t mflags = meta->data[2];
+    // 与闭包 shim 同口径：入口读走并清零调用点的三个 TLS 表示标志，避免
+    // 泄漏给方法体内的嵌套间接调用（它们各自按自己的调用点重新设置）。
+    //   pa_dyn_ret_f64：调用点要 double 位模式结果（赋给 float 目标）；
+    //   pa_dyn_boxret ：调用点按 unknown 收结果（float 返回要装箱）；
+    //   pa_dyn_argbox ：调用点已把 float 实参装箱（否则是裸位/标量）。
+    const int64_t want_f64 = pa_dyn_ret_f64;
+    if (want_f64) pa_dyn_ret_f64 = 0;
+    const int64_t boxret = pa_dyn_boxret;
+    if (boxret) pa_dyn_boxret = 0;
+    const int64_t argbox = pa_dyn_argbox;
+    if (argbox) pa_dyn_argbox = 0;
+    int64_t args[5] = {a0, a1, a2, a3, a4};
+    int64_t boxes[5];
+    int nbox = 0;
+    if (!boxret && !want_f64) {
+        // 调用点是**静态已知签名**的间接调用（Callable 变量等）：float 形参
+        // 按真实 ABI 传的是裸 double 位模式，而 .Ldynw 包装器按「unknown 域
+        // 表示」解盒 —— 这里按形参掩码把位置上的裸 double 先装箱。
+        int64_t argmask = (mflags >> 8) & 0x1F;
+        for (int j = 0; j < 5; ++j) {
+            if (!((argmask >> j) & 1)) continue;
+            int64_t bits = args[j];
+            double d;
+            memcpy(&d, &bits, sizeof d);
+            int64_t box = pa_any_from_f64(d);
+            boxes[nbox++] = box;
+            args[j] = box;
+        }
+    }
+    int64_t r = dyn_boundm_dispatch(impl, self, argc, args[0], args[1], args[2], args[3],
+                                    args[4]);
+    // 转发用的临时盒只在上面这一次调用里有意义（包装器 pa_any_to_f64 已解盒）。
+    for (int j = 0; j < nbox; ++j) pa_rc_dec_unknown(boxes[j]);
+    if (want_f64 || (!boxret && (mflags & 2))) {
+        // 调用点要 float 的真实 ABI 表示（裸 double 在 %rax），或要 double 位
+        // 模式结果；包装器按 unknown 口径装箱了，这里换回位模式并释放盒子。
+        double d = pa_any_to_f64(r);
+        pa_rc_dec_unknown(r);
+        int64_t bits;
+        memcpy(&bits, &d, sizeof bits);
+        return bits;
+    }
+    return r;
+}
+
+// 名字表条目 → 绑定方法值闭包；不支持的形态返回 0（调用方按「没命中」处理，
+// 维持旧 AttributeError 口径，不静默造错值）。
+static int64_t dyn_make_bound_method(void* obj, const int64_t* e, int64_t* vt,
+                                     const char* name) {
+    const int64_t flags = e[2];
+    const int64_t min_args = e[3];
+    const int64_t max_args = e[4];
+    const int64_t wrapper = e[5];
+    const int64_t slot = e[1];
+    const int kind = (int)((flags >> PA_DYN_FLAG_KIND_SHIFT) & 3);
+    if (kind != PA_DYN_KIND_NORMAL) return 0;
+    // 统一调用约定只有 6 个整型实参寄存器（self + 5）；varargs/kwonly/
+    // kwargs/没有调用签名/带默认值（运行期无法知道调用点省略了几个）都
+    // 不能安全地表示成「按固定形参数转发」的绑定方法值。
+    if ((flags & 60) || ((flags & 3) && !wrapper) || min_args != max_args || max_args > 5)
+        return 0;
+    int64_t impl = wrapper ? wrapper : vt[slot];
+    if (!impl) return 0;
+    PyAdamasList* self_cell = pa_list_new(1, 1);   // 单元素、全堆
+    if (!self_cell) dyn_fail("TypeError", "bound method value: out of memory");
+    pa_rc_temp(self_cell);
+    PyAdamasList* meta = pa_list_new(3, 0);        // [实现地址, 形参数, flags]（非堆）
+    if (!meta) dyn_fail("TypeError", "bound method value: out of memory");
+    pa_rc_temp(meta);
+    pa_rc_inc(obj);
+    pa_list_append(self_cell, (int64_t)(uintptr_t)obj, 1);
+    pa_list_append(meta, impl, 0);
+    pa_list_append(meta, max_args, 0);
+    pa_list_append(meta, flags, 0);
+    void* clos = pa_closure_new((int64_t)(uintptr_t)pa_dyn_boundm_tramp, 2);
+    pa_rc_temp(clos);
+    ((int64_t*)clos)[2] = (int64_t)(uintptr_t)self_cell;
+    ((int64_t*)clos)[3] = (int64_t)(uintptr_t)meta;
+    // 两个 cell 的所有权转给闭包；闭包自己的所有权转回调用方。
+    pa_rc_temp_take(self_cell);
+    pa_rc_temp_take(meta);
+    pa_rc_temp_take(clos);
+    if (dyn_dbg())
+        fprintf(stderr, "[dyn] getattr method %s -> bound closure (argc=%lld)\n", name,
+                (long long)max_args);
+    return (int64_t)(uintptr_t)clos;
+}
+
+// P6 ②：可调用值的（位置）形参数。cv 必须是已验证的堆闭包。
+//   * 运行期构造的绑定方法值：形参数在 capture cell 里；
+//   * 其它闭包：代码地址查 codegen 注册的 arity 表。
+// 返回 -1 表示签名未知（不做检查，维持旧行为）。
+static int64_t dyn_callable_arity(int64_t cv) {
+    const int64_t* clos = (const int64_t*)(uintptr_t)cv;
+    const int64_t code = clos[0];
+    if (code == (int64_t)(uintptr_t)pa_dyn_boundm_tramp) {
+        const PyAdamasList* meta = (const PyAdamasList*)(uintptr_t)clos[3];
+        return (meta && meta->len >= 2) ? meta->data[1] : -1;
+    }
+    return dyn_arity_of_code(code);
+}
+
+// P6 ③：字段条目高 8 位是静态类型位（只在定义模块出现动态属性路径时打包；
+// 0 = other/unknown，1 = int，2 = float，3 = bool）。低 56 位是字节偏移。
+#define PA_DYN_FIELD_OFF_MASK 0x00FFFFFFFFFFFFFFLL
+static int dyn_field_type(int64_t word) {
+    return (int)(((uint64_t)word >> 56) & 0xFF);
+}
+
 // 完整属性解析链（P5 收尾的统一口径）：
 //   __getattribute__ 覆盖所有读 → 实例 dict → MRO 字段表 → __getattr__。
 // 命中返回 1，*out 写**拥有引用**的值（dict/字段命中先 inc；dunder 的返回值
@@ -325,15 +535,41 @@ static int dyn_attr_chain(void* obj, PyAdamasStr* name_s, const char* name,
             for (int64_t k = 0; k < cnt; ++k) {
                 const char* nm = (const char*)(uintptr_t)ft[1 + 2 * k];
                 if (!nm || strcmp(nm, name) != 0) continue;
-                int64_t off = ft[2 + 2 * k];
+                // P6 ③：高 8 位类型位（默认路径为 0，行为与旧实现一致）。
+                const int64_t word = ft[2 + 2 * k];
+                const int64_t off = word & PA_DYN_FIELD_OFF_MASK;
+                const int ftype = dyn_field_type(word);
                 int64_t v = *(int64_t*)((char*)obj + off);
-                pa_rc_inc_unknown(v);
+                if (ftype == 2) {
+                    // float 字段在实例里是裸 double 位模式；unknown 域约定是
+                    // CPYFLOAT 盒（否则 print/算术会把它当整数）。
+                    double d;
+                    memcpy(&d, &v, sizeof d);
+                    v = pa_any_from_f64(d);
+                } else if (ftype == 3) {
+                    // bool 字段就是 0/1 机器字，非堆，无需 retain。
+                } else {
+                    // int 字段可能是超 i64 的 BigInt（堆对象），仍要保守 retain；
+                    // 其它类型（str/list/…）本来就是堆，同一条路。
+                    pa_rc_inc_unknown(v);
+                }
                 if (dyn_dbg())
                     fprintf(stderr, "[dyn] getattr %s off=%lld -> %lld\n", name,
                             (long long)off, (long long)v);
                 *out = v;
                 return 1;
             }
+        }
+    }
+    // P6 ①：方法也是属性（CPython 的 type 层函数描述符 → 绑定方法值）。
+    // 只有普通实例方法能这么表示；static/class/property getter 维持旧口径
+    //（继续落到 __getattr__/AttributeError，不静默造错值）。
+    const int64_t* me = find_entry(vt, name);
+    if (me) {
+        int64_t bm = dyn_make_bound_method(obj, me, vt, name);
+        if (bm) {
+            *out = bm;
+            return 1;
         }
     }
     // P5 ③：字段表也没有 → __getattr__ 钩子（CPython 属性查找的最后一站）。
@@ -374,8 +610,8 @@ int64_t pa_dyn_get_attr(void* obj, PyAdamasStr* name_s) {
     int64_t v = 0;
     if (dyn_attr_chain(obj, name_s, name, &v)) return v;
     dyn_fail("AttributeError",
-             "dynamic attribute '%s' not found (only plain fields are supported dynamically; "
-             "add a type annotation or isinstance narrowing)", name);
+             "dynamic attribute '%s' not found (only plain fields/methods are supported "
+             "dynamically; add a type annotation or isinstance narrowing)", name);
 }
 
 // ── P5 收尾：内建 getattr()/hasattr() 的完整解析 ──────────────────
@@ -482,8 +718,42 @@ void pa_dyn_set_attr(void* obj, PyAdamasStr* name_s, int64_t value) {
             for (int64_t k = 0; k < cnt; ++k) {
                 const char* nm = (const char*)(uintptr_t)ft[1 + 2 * k];
                 if (!nm || strcmp(nm, name) != 0) continue;
-                int64_t off = ft[2 + 2 * k];
+                const int64_t word = ft[2 + 2 * k];
+                const int64_t off = word & PA_DYN_FIELD_OFF_MASK;
+                const int ftype = dyn_field_type(word);
                 int64_t* slot = (int64_t*)((char*)obj + off);
+                // P6 ③：标量字段按静态类型落成机器表示（float = double 位
+                // 模式、bool = 0/1、int = 整数）。写 unknown 域的非堆值时
+                // 就地转换，避免把 CPYFLOAT 盒指针存进 double 槽（旧实现
+                // 的静默错值）。转换函数可能抛异常（类型不兼容），语义与
+                // 静态 coerce 一致。
+                if (ftype == 2) {
+                    double d = pa_any_to_f64(value);
+                    int64_t bits;
+                    memcpy(&bits, &d, sizeof bits);
+                    if (*slot != bits) *slot = bits;
+                    if (dyn_dbg())
+                        fprintf(stderr, "[dyn] setattr %s off=%lld (float)\n", name,
+                                (long long)off);
+                    return;
+                }
+                if (ftype == 1) {
+                    // int 字段的静态布局是机器字：unknown 域的值按 coerce 口径
+                    // 转成 i64（float→截断/溢出报错、big→低 64 位、str→TypeError）。
+                    // 旧值可能是超 i64 的 BigInt（堆对象），要按 unknown 口径释放。
+                    int64_t iv = pa_any_to_i64(value);
+                    int64_t old = *slot;
+                    if (old != iv) {
+                        *slot = iv;
+                        pa_rc_dec_unknown(old);
+                    }
+                    return;
+                }
+                if (ftype == 3) {
+                    int64_t bv = pa_truth_unknown(value);
+                    if (*slot != bv) *slot = bv;
+                    return;
+                }
                 int64_t old = *slot;
                 if (old == value) return;
                 pa_rc_inc_unknown(value);
@@ -614,6 +884,19 @@ int64_t pa_dyn_resolve_site(int64_t site, void* obj, PyAdamasStr* name_s, int64_
         int r = dyn_callable_lookup(obj, name_s, &cv);
         if (r > 0) {
             if (adapter_code) {
+                // P6 ②：argc 与目标可调用值的签名不符时抛 CPython 形态的
+                // TypeError（CPython 对参数个数不符一律 TypeError）。旧实现
+                // 直接把实参按位置塞进目标闭包 —— 少了/多了实参都会让被调
+                // 读错寄存器，静默错值。签名没登记（跨模块 / 零捕获静态值）
+                // 时查不到（-1），维持旧行为。
+                const int64_t target_arity = dyn_callable_arity(cv);
+                if (target_arity >= 0 && target_arity != argc) {
+                    pa_rc_dec_unknown(cv);
+                    dyn_fail("TypeError",
+                             "dynamic method call: attribute '%s' resolved to a callable "
+                             "taking %lld positional argument(s), got %lld",
+                             name, (long long)target_arity, (long long)argc);
+                }
                 // 目标值先挂临时栈：pa_list_new/pa_closure_new 可能触发 GC，
                 // C 局部变量不在 GC 根集合里。
                 pa_rc_temp((void*)(uintptr_t)cv);

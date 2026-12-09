@@ -93,11 +93,21 @@ void AsmGen::gen_index_store(const Inst& in) {
         // 不读旧值不释放。
         std::string owned = fresh_label("idxsowned");
         std::string kfast = fresh_label("idxskfast");
-        emit_imm(MOp::kCmpq, 0, op_mem(r0, 24));
-        emit_jmp(MOp::kJe, kfast);
-        emit_imm(MOp::kCmpq, 4, op_mem(r0, 24));
-        emit_jmp(MOp::kJne, owned);
-        label(kfast);
+        if (inline_list_enabled()) {
+            // PYADAMAS_INLINE_LIST（R2，默认关）：kind∈{0,4} 合并成一次
+            // 「载入 + 清 bit2 + 判零」。A1（0.903）之后静态 list[float] 字面量
+            // 是 kind4，热路径比两次 cmp 少一条指令/一个分支；kind1/2/3 仍走
+            // 冷路径。门控关时逐字节保留原来的 cmp $0 / cmp $4 序列。
+            emit2(MOp::kMovq, op_mem(r0, 24), kr);
+            emit_imm(MOp::kAndq, -5, kr);
+            emit_jmp(MOp::kJne, owned);
+        } else {
+            emit_imm(MOp::kCmpq, 0, op_mem(r0, 24));
+            emit_jmp(MOp::kJe, kfast);
+            emit_imm(MOp::kCmpq, 4, op_mem(r0, 24));
+            emit_jmp(MOp::kJne, owned);
+            label(kfast);
+        }
         emit2(MOp::kMovq, op_mem(r0, 16), sp);
         emit2(MOp::kMovsd, src_mop(in.c), kXmm0);
         emit2(MOp::kMovsd, kXmm0, op_mem(sp, r1, 8));

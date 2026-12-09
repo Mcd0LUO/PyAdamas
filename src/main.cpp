@@ -474,6 +474,10 @@ static bool setup_program(Program& prog, const std::string& path,
         // 需要时显式 PYADAMAS_RA_OPT=1。参与缓存失效。
         prog.ra_opt = std::getenv("PYADAMAS_RA_OPT") != nullptr &&
                       std::string_view(std::getenv("PYADAMAS_RA_OPT")) != "0";
+        // P-A MIR 原型（PYADAMAS_MIR，默认关）：支持子集函数走 MIR+RA。
+        // 默认不设 = 旧的 AsmGen 路径，asm 逐字节不变；参与缓存失效。
+        const char* mir_env = std::getenv("PYADAMAS_MIR");
+        prog.mir = mir_env != nullptr && std::string_view(mir_env) != "0";
         // 特化 SIMD 模板（backend/simd*.cpp，PYADAMAS_SIMD）**0.480 已整段删除**：
         // 它们是照着 bench/compare 里几个程序的循环体写死的 IR 形状模板，默认关；
         // 通用向量化（0.384）落地后它们一次都没再匹配上（12 基准 asm 零标记、
@@ -546,6 +550,13 @@ static bool setup_program(Program& prog, const std::string& path,
         }
         // 唯一持有者 list 后缀原地收缩（B2）：PYADAMAS_LIST_SUFFIX=1 开（O3 默认开）。
         prog.list_suffix = gate("PYADAMAS_LIST_SUFFIX");
+        // R4：dict[str, 标量] 专用快入口（PYADAMAS_INLINE_STRDICT=1，默认关，
+        // 任何 -O 档都不默认开）。只换 DictGet/DictSet/DictContains/
+        // DictTryGet/GetOr/GetOpt/Bump 的调用目标，不换实参编组；参与缓存失效。
+        {
+            const char* e = std::getenv("PYADAMAS_INLINE_STRDICT");
+            prog.inline_strdict = e && std::string_view(e) != "0" && e[0] != 0;
+        }
         // 运行期类型标签（0.528 起**默认开**）：PYADAMAS_TYPE_TAGS=0 可关。
         // 开启后 unknown 值的 tag 追加 NONE/BOOL/精确堆子类，解锁
         // isinstance/repr/pprint（docs/numeric-types-design.md §2）。
@@ -594,7 +605,7 @@ static int cmd_ir_asm(pyadamas::Program& prog, const std::string& mode) {
                     *prog.entry->ir, !prog.needs_unknown_index, prog.zero_cost_exc,
                     false, prog.ra_opt,
                     prog.inline_opt, prog.type_tags, prog.vect, prog.needs_dynamic_big,
-                    prog.vect_fastfloat);
+                    prog.vect_fastfloat, prog.inline_strdict, prog.mir);
                 auto b = std::chrono::steady_clock::now();
                 if (std::getenv("PYADAMAS_TIMING"))
                     std::fprintf(stderr, "[timing] codegen=%.1f ms\n",

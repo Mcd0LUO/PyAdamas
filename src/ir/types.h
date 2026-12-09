@@ -318,6 +318,12 @@ struct IRNamedMethod {
     // bit0 有 float 形参；bit1 float 返回；bit2 varargs；bit3 kwonly；bit4 kwargs；
     // bit5 不可动态调用（参数过多/其它）。
     int flags = 0;
+    // P6 ①：方法种类（0 普通 / 1 static / 2 class / 3 property getter）。
+    // 与 flags 的 bit6..7 一起发射，**只在模块出现动态属性路径时**（见
+    // IRModule::dyn_attr_meta）——默认路径的元数据逐字节不变。运行期据此把
+    // 静态/类方法/property 排除在「动态 getattr 取方法值」之外（它们不是
+    // CPython 语义下的绑定实例方法）。
+    int kind = 0;
     int min_args = 0;
     int max_args = 0;
     // 每个位置形参的编组：0 = 整型/指针字，1 = float（wrapper 需解盒）。
@@ -328,6 +334,11 @@ struct IRNamedMethod {
 struct IRNamedField {
     std::string name;
     int offset = 0;
+    // P6 ③：静态字段类型位（0 = other/unknown，1 = int，2 = float，3 = bool）。
+    // 只在 IRModule::dyn_attr_meta 时由 codegen 打包进 offset 字的高 8 位
+    //（offset 实际远小于 2^56）；默认路径不打包，asm 逐字节不变。运行期
+    // 动态读 float 字段时装箱成 unknown 域的 CPYFLOAT，写时按类型解盒/取真值。
+    int type = 0;
 };
 
 struct IRClass {
@@ -447,6 +458,18 @@ struct IRModule {
     std::string runtime_name = "__main__";
     std::string source_path;
     bool is_entry = true;
+    // P6（dynattr 收尾）：本模块出现动态属性路径（unknown 接收者的属性读/写、
+    // 内建 getattr/hasattr/setattr 的非字面量名）。为真时 codegen 才在名字/
+    // 字段元数据里附加类型信息（方法 kind 位、字段类型位），默认路径的元数据
+    // 逐字节不变。跨模块的动态读用的是**定义模块**发射的元数据，所以只有
+    // 本模块自己出现动态路径时才会带类型信息（已知边界，见 P6 文档）。
+    bool dyn_attr_meta = false;
+    // P6 ②：本模块出现动态调用兜底适配器（unknown 接收者的方法名失配后
+    // 转发到实例 dict / __getattr__ 取到的可调用值）。为真时 codegen 额外
+    // 发射「代码地址 → 位置形参数」表并注册进运行期，供运行期在转发前做
+    // arity 检查（CPython 语义：参数个数不符抛 TypeError，旧实现静默错值）。
+    // 默认路径不发射，asm 逐字节不变。
+    bool dyn_call_arity = false;
     // 生成代码优化等级（0/1/2），由 LowerOptions 传入 codegen。
     int opt_level = 2;
     // import.module 指令引用的模块名（按出现顺序去重）。

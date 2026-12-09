@@ -312,6 +312,14 @@ void Lowerer::collect_classes(std::vector<StmtPtr>& body) {
                     IRNamedMethod nm;
                     nm.name = m.name;
                     nm.slot = m.slot;
+                    // P6 ①：方法种类（发射时按模块动态属性门控附加到 flags）。
+                    switch (m.kind) {
+                        case MethodKind::Normal: nm.kind = 0; break;
+                        case MethodKind::Static: nm.kind = 1; break;
+                        case MethodKind::ClassMethod: nm.kind = 2; break;
+                        case MethodKind::PropertyGetter: nm.kind = 3; break;
+                        default: nm.kind = 0; break;
+                    }
                     const FuncInfoPtr& sig = m.call_sig ? m.call_sig : m.sig;
                     if (!sig) {
                         nm.flags |= 4;  // 没有调用签名：按不安全处理
@@ -336,7 +344,16 @@ void Lowerer::collect_classes(std::vector<StmtPtr>& body) {
                 for (const FieldInfo& f : ci->fields) {
                     int idx = ci->field_index(f.name);
                     if (idx < 0) continue;
-                    irc.named_fields.push_back({f.name, static_cast<int>(8 * (1 + idx))});
+                    IRNamedField nf;
+                    nf.name = f.name;
+                    nf.offset = static_cast<int>(8 * (1 + idx));
+                    // P6 ③：静态字段类型位（codegen 按模块门控打包进 offset 字）。
+                    if (f.ty) {
+                        if (f.ty->kind == TyKind::Float) nf.type = 2;
+                        else if (f.ty->kind == TyKind::Bool) nf.type = 3;
+                        else if (f.ty->kind == TyKind::Int) nf.type = 1;
+                    }
+                    irc.named_fields.push_back(std::move(nf));
                 }
                 // 动态属性槽挂在字段之后；需要它的类（含继承链）加一个指针。
                 bool need_dict = false;

@@ -80,6 +80,9 @@ struct Program {
     // callee-saved 提升增强（PYADAMAS_RA_OPT，默认关）：改变代码生成结果，
     // 必须写进模块缓存清单参与失效。
     bool ra_opt = false;
+    // P-A MIR 原型（PYADAMAS_MIR，默认关）：支持子集函数走 MIR+线性扫描 RA；
+    // 会改变生成代码，必须参与模块缓存失效；默认 off 时 asm 逐字节不变。
+    bool mir = false;
     // 通用循环自动向量化（PYADAMAS_VECT，默认开）：改变代码生成结果，
     // 必须写进模块缓存清单参与失效。
     bool vect = false;
@@ -100,6 +103,9 @@ struct Program {
     bool str_iadd = false;
     // 唯一持有者 list 的后缀原地收缩（B2，-O3 默认开）：见 lower/list_suffix.cpp。
     bool list_suffix = false;
+    // dict[str, 标量] 专用快入口（PYADAMAS_INLINE_STRDICT，默认关，R4）：
+    // 改变生成代码（调用符号），必须写进模块缓存清单参与失效。
+    bool inline_strdict = false;
     // 运行期类型标签（PYADAMAS_TYPE_TAGS，默认关）：在 P3 shadow tag 之上
     // 追加 NONE/BOOL/精确堆子类 tag，解锁 isinstance/repr/pprint。改变 IR
     // 与代码生成结果（也改变 tag 判定），必须参与模块缓存失效。

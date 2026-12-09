@@ -281,7 +281,7 @@ bool build_unit_codegen(const Program& p, ModuleUnit& u, UnitTiming& tm) {
     u.asm_text = pyadamas::generate_asm(*u.ir, u.is_entry && !p.needs_unknown_index,
                                         p.zero_cost_exc, skip_idx, p.ra_opt, p.inline_opt,
                                         p.type_tags, p.vect, p.needs_dynamic_big,
-                                        p.vect_fastfloat);
+                                        p.vect_fastfloat, p.inline_strdict, p.mir);
     tm.t3 = std::chrono::steady_clock::now();
     return true;
 }

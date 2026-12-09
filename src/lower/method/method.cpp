@@ -808,6 +808,10 @@ VReg Lowerer::lower_dynamic_method_call(Attribute& at, Call& c) {
         fc.op = IrOp::FuncCode;
         fc.imm = dyn_bound_adapter(argc);
         adapter = def(t_int(), std::move(fc));
+        // P6 ②：兜底适配器会把调用实参转给「签名未知的可调用值」。运行期
+        // 需要一张「代码地址 → 位置形参数」表才能做 arity 检查（CPython 对
+        // 参数不符抛 TypeError）；有适配器才有这条路径，因此在此置位。
+        mod_.dyn_call_arity = true;
     }
     VReg clos = call_runtime(RtFn::DynResolveSite, t_unknown(),
                              {const_int(site), self, name, const_int(argc), adapter});
