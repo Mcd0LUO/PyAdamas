@@ -105,6 +105,16 @@ static bool block_terminates(const std::vector<StmtPtr>& body) {
 
 static bool has_break(const std::vector<StmtPtr>& body);
 
+// 「本层循环能否被 break 离开」：只认**直接绑定在本层循环**上的 break。
+//
+// Python 里 break 绑定**最内层**循环，所以扫到这里遇到嵌套的 while / for
+// 必须停住：它们体内的 break 属于它们自己，不离开外层。
+//
+// 0.952（P1-C4）修 fannkuch 假阳性：`while True:` 里嵌了
+// `while True: ... break`，旧实现把内层 break 也算成外层有 break，于是外层
+// `while True` 判成「可能落出」→ `def fannkuch(n: int) -> tuple:` 被误报
+// "may not return a value on all paths"（`checkall --full` bench-12x4 红）。
+// 反向仍必须成立：`while True:` 体内（含 if/try/with 里）有 break 时照样报。
 static bool stmt_has_break(const Stmt& s) {
     switch (s.kind) {
         case StmtKind::Break: return true;
@@ -114,11 +124,10 @@ static bool stmt_has_break(const Stmt& s) {
                 if (has_break(br.body)) return true;
             return has_break(i.orelse);
         }
-        case StmtKind::While: {
-            auto& w = static_cast<const While&>(s);
-            return has_break(w.body) || has_break(w.orelse);
-        }
-        case StmtKind::For: return has_break(static_cast<const For&>(s).body);
+        // 嵌套循环：break 属于内层，不会离开本层。
+        case StmtKind::While:
+        case StmtKind::For:
+            return false;
         case StmtKind::With: return has_break(static_cast<const With&>(s).body);
         case StmtKind::Try: {
             auto& t = static_cast<const Try&>(s);
