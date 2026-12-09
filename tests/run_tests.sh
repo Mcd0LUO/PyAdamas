@@ -134,6 +134,11 @@ test_extra_env() {
     if sed -n '1,8p' "$1" | grep -q '^# pyadamas: exc-direct'; then
         extra="$extra PYADAMAS_EXC_DIRECT=1"
     fi
+    # 虚调用去虚拟化（默认关）：语义钉子/跨模块护栏用例必须带门控编译，
+    # 否则测的是老路径，pass 里改坏 IR 一次都跑不到。
+    if sed -n '1,8p' "$1" | grep -q '^# pyadamas: vdevirt'; then
+        extra="$extra PYADAMAS_DEVIRT_VCALL=1"
+    fi
     # B2 list 后缀原地收缩（0.846，-O3 默认开）：形态用例必须带门控编译。
     if sed -n '1,8p' "$1" | grep -q '^# pyadamas: list-suffix'; then
         extra="$extra PYADAMAS_LIST_SUFFIX=1"
@@ -190,6 +195,10 @@ run_test() {
     # 整数循环优化（loop-opt，默认关）：仿射 BCE 的回归用例必须带门控编译。
     if sed -n '1,8p' "$f" | grep -q '^# pyadamas: loop-opt'; then
         extra="$extra PYADAMAS_LOOP_OPT=1"
+    fi
+    # 虚调用去虚拟化（默认关，vdevirt.py 等语义钉子必须开）。
+    if sed -n '1,8p' "$f" | grep -q '^# pyadamas: vdevirt'; then
+        extra="$extra PYADAMAS_DEVIRT_VCALL=1"
     fi
     # 0.846/0.860：门控用例（list 后缀收缩 / P2 隔离模式）。
     if sed -n '1,8p' "$f" | grep -q '^# pyadamas: list-suffix'; then
