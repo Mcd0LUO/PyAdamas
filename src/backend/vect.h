@@ -78,6 +78,12 @@
     // 返回 false 且**一个字节都不发**（SSE2 路径照旧）。成功时 *vexit 收回
     // 两条循环的公共出口标签（由调用方在 SSE2 循环之后 label 出来）。
     bool vect_avx2_emit(const VAvx2Ctx& ctx, std::string* vexit);
+    // 不变量步长（q += p）形状的 4-lane 散射写（R12，PYADAMAS_AVX2_SCATTER，
+    // 默认开）：体块只有一条跨步下标写、写出值是 imm32 常量时，把 lane 0..3
+    // 的地址 q、q+p、q+2p、q+3p 各发一条 movq $imm, m64（无 VEX 指令），
+    // 每轮推进 4p、以 q+3p < n 为条件。失败返回 false 且**一个字节都不发**
+    //（SSE2 2-lane 循环照旧）。实现在 backend/vect_avx2.cpp。
+    bool vect_avx2_scatter_emit(const VAvx2Ctx& ctx, std::string* vexit);
     // 8-lane AVX-512（0.741）：同一份计划，失败/无 AVX512 时跳 fallback 标签。
     bool vect_avx512_emit(const VAvx2Ctx& ctx, std::string* vexit, const std::string& fallback);
     // 8-lane AVX-512F 纯浮点 map（无归约）：失败/无 AVX512 时跳 *c.vec。

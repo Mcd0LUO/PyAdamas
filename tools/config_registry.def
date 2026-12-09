@@ -39,6 +39,8 @@ PYADAMAS_APPEND_IMM | env | experimental | on | 1 | key | docs/experiment-switch
 PYADAMAS_APPEND_FILL | env | experimental | on | 1 | key | docs/experiment-switches.md | append 填充惯用法（R11）：while i < N: xs.append(v); i = i + 1（v 为常量/循环不变量、xs 静态非堆标量或全 float）批量改为一次 pa_list_fill（容量一次到位 + AVX2 批量写 + len 一次更新）；默认开，=0 时降级器不识别、生成码与基线逐字节一致
 PYADAMAS_AVX2 | env | stable | on | 1 | key | docs/vectorization-generalization.md | 通用向量化的 4-lane AVX2 发射路径；=0 关闭（运行期仍按 CPU 派发）
 PYADAMAS_AVX2_CMP | env | experimental | on | 1 | key | - | AVX2 4-lane 的整数 Eq/Ne 比较序列（R9：vpcmpeqq 逐 64 位 lane，predicate 归约 4-lane 化）；默认开，=0 恢复基线（含 Cmp 的循环留给 SSE2 2-lane）
+PYADAMAS_AVX2_SCATTER | env | experimental | on | 1 | key | docs/experiment-switches.md | 不变量步长（q += p）的 4-lane 跨步散射写（R12）：体块恰一条跨步下标写且写值是 imm32 常量时，lane 0..3 的地址 q/q+p/q+2p/q+3p 各发一条 movq $imm, m64，每轮推进 4p（每 4 元素 7 条，替代 2-lane 的每 2 元素 6 条）；无 VEX 指令，不做 CPU 派发；默认开，=0 时 planner 把步长循环留给 SSE2、产物逐字节回退
+PYADAMAS_AVX2_CMPFUSE | env | experimental | on | 1 | key | docs/experiment-switches.md | 4-lane Eq 谓词归约融合（R12）：acc += (a[i]==c) 的 0/1 结果只被归约加法使用且比较与归约步骤相邻时，用 vpsubq 直接减全 1 掩码（每 4 元素省 vpsrlq+vpaddq 两条）；默认开，=0 恢复 vpcmpeqq+vpsrlq+vpaddq
 PYADAMAS_AVX512 | env | stable | on | 1 | key | docs/avx512-plan.md | 8-lane AVX-512 向量化发射；=0 关闭
 PYADAMAS_BLOCK_LAYOUT | env | experimental | on | 1 | key | docs/experiment-switches.md | R11 基本块发射顺序重排：支配/自然循环深度 + 静态分支概率做最大权 fall-through 匹配（Kuhn 增广 + 破环），热点后继成为发射顺序下一块，消掉无条件 jmp 与双跳分支的第二条 jmp；预测 collatz −21.0% Ir、fannkuch −2.1%；默认开，=0 逐字节回退 IR 原序
 PYADAMAS_BORROW_DBG | env | diagnostic | off | 0 | n-a | docs/borrow-loop-design.md | 打印借用槽细化的命中/放弃原因
