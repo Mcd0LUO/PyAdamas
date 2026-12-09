@@ -1,5 +1,6 @@
 // typecheck/builtin.cpp —— 内置函数调用的类型分派
 #include "typecheck/dict_audit.h"
+#include "typecheck/dict_demand.h"
 #include "typecheck/typecheck.h"
 #include <cstdio>
 #include "common/pa_format.h"
@@ -497,7 +498,7 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
                 if (ot && ot->kind == TyKind::Class && ot->cls) {
                     dict_audit::write("front", file(), ot->cls,
                                       "tc:builtin:nonliteral-name");
-                    ot->cls->needs_dict = true;
+                    dict_demand::mark(ot->cls);
                 }
                 if (ot && ot->kind != TyKind::Unknown && ot->kind != TyKind::Class)
                     return n == "hasattr" ? t_bool() : n == "getattr" ? t_unknown() : t_none();
@@ -524,7 +525,7 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
             if (n == "hasattr") {
                 dict_audit::write("front", file(), ot->cls,
                                   "tc:builtin:hasattr-missing");
-                ot->cls->needs_dict = true;
+                dict_demand::mark(ot->cls);
 
                 return t_bool();
             }
@@ -551,7 +552,7 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
             if (n == "setattr") {
                 dict_audit::write("front", file(), ot->cls,
                                   "tc:builtin:setattr-missing");
-                ot->cls->needs_dict = true;
+                dict_demand::mark(ot->cls);
 
                 return t_none();
             }
@@ -564,7 +565,7 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
             if (n == "getattr" && a.size() == 3) {
                 dict_audit::write("front", file(), ot->cls,
                                   "tc:builtin:getattr-default");
-                ot->cls->needs_dict = true;
+                dict_demand::mark(ot->cls);
 
                 return a[2];
             }

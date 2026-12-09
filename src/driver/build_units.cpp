@@ -8,11 +8,14 @@
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "common/pa_format.h"
+#include "driver/build_merge.h"
 #include "driver/modules.h"
 #include "driver/util.h"
 #include "ir/module.h"
@@ -312,6 +315,69 @@ UnitStage build_unit_front(Program& p, ModuleUnit& u, bool emit_object, bool ent
     if (!emit_object && !entry_ir) return UnitStage::kDone;
     if (entry_ir && !u.is_entry) return UnitStage::kDone;
     return UnitStage::kEmit;
+}
+
+// ── P2-S2：全局 needs_dict 需求合并（方案 A 第一版，从 build.cpp 拆出）──
+//
+// 串行默认路径的可见性规则是「p.order 中更早模块的 front/lower 写，对更晚模块
+// 可见」；p.order 是依赖后序（定义模块在导入方之前），所以导入方 front 的写
+// 永远回传不到定义模块的 lower 布局（docs/arch/16-parallel-design.md §2c）。
+// 本函数把各模块 front 阶段收集到的需求（typecheck/dict_demand.h）做一次全局
+// 单调合并：
+//   1) 定义模块的本地 ClassInfo 置位 —— 决定它 lower 时 collect_classes 的
+//      dict_off（这是串行路径拿不到的那部分）；
+//   2) 所有模块接口里 origin 匹配的 flat 记录置位 —— 定义模块自己 + 二段导入
+//      的再导出副本；定义模块 finish 阶段会用置位后的 info 重新编码接口字节。
+// 只做 false→true；遍历 std::set（按 (模块, 类名) 排序），与模块调度无关。
+bool merge_dict_demands(Program& p) {
+    std::set<std::pair<std::string, std::string>> demands;
+    for (ModuleUnit* u : p.order) {
+        for (const auto& k : u->front_dict_demands) demands.insert(k);
+        u->front_dict_demands.clear();
+    }
+    size_t local_hits = 0;
+    size_t unmerged = 0;
+    for (const auto& [dmod, dname] : demands) {
+        auto it = p.units.find(dmod);
+        if (it == p.units.end() || !it->second || !it->second->tc) {
+            // 定义模块不在本程序（原生/内建接口）：没有本地布局可回传。
+            ++unmerged;
+            continue;
+        }
+        const auto& classes = it->second->tc->classes();
+        auto cit = classes.find(dname);
+        if (cit == classes.end() || !cit->second || cit->second->imported()) {
+            // 导出名与定义名不同（别名导出）等情况：无法定位本地布局，保持
+            // 串行语义（不置位），只计数。
+            ++unmerged;
+            continue;
+        }
+        cit->second->needs_dict = true;
+        ++local_hits;
+    }
+    size_t flat_hits = 0;
+    for (ModuleUnit* u : p.order) {
+        if (u->is_entry || !u->info) continue;
+        for (auto& [bind, ic] : u->info->classes) {
+            (void)bind;
+            if (!ic.cls || !ic.cls->imported()) continue;
+            for (const auto& [dmod, dname] : demands) {
+                if (ic.cls->origin_module != dmod || ic.cls->external_name() != dname)
+                    continue;
+                if (!ic.cls->needs_dict) {
+                    ic.cls->needs_dict = true;
+                    ++flat_hits;
+                }
+                break;
+            }
+        }
+    }
+    if (p.verbose)
+        std::fprintf(stderr,
+                     "note: dict merge: %zu demands, %zu local layouts, %zu flat records, "
+                     "%zu unmerged\n",
+                     demands.size(), local_hits, flat_hits, unmerged);
+    return true;
 }
 
 }  // namespace pyadamas

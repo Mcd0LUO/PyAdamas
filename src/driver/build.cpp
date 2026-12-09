@@ -1,6 +1,8 @@
 // driver/build.cpp —— 多模块解析、增量缓存、汇编与链接
 #include "driver/build.h"
 #include "driver/build_units.h"  // front 阶段（P1-C2 从本文件拆出）
+#include "driver/build_merge.h"  // P2-S2：全局 needs_dict 需求合并
+#include "driver/build_mode.h"   // P2-S2：PYADAMAS_JOBS_EMIT 模式解析
 #include "driver/link_win64.h"
 #include "driver/build_cache.h"
 #include "driver/build_manifest.h"
@@ -47,6 +49,7 @@
 #include "syntax/parser.h"
 #include "typecheck/typecheck.h"
 #include "typecheck/contract.h"
+#include "typecheck/dict_demand.h"  // P2-S2：needs_dict 写点统一入口
 #include "common/pa_format.h"
 #include <ranges>
 
@@ -648,11 +651,12 @@ int env_parallel_jobs() {
     return static_cast<int>(std::min<long>(n, 8));
 }
 
-// PYADAMAS_JOBS_EMIT（实验，默认 0）：只在 PYADAMAS_JOBS>1 时生效。=1 时把
-// 无 import 的自包含模块整段放 worker（front/lower/codegen/as），见 build_parallel。
+// PYADAMAS_JOBS_EMIT（实验，默认 0）：0/1/2 与旧行为一致（1/2 时把无 import 的
+// 自包含模块整段放 worker，见 build_parallel）；3 = 全局确定性 needs_dict 合并
+// （独立流水线 build_parallel_merge，不经过这里）。语义见 driver/build_mode.h。
 bool env_emit_parallel() {
-    const char* v = std::getenv("PYADAMAS_JOBS_EMIT");
-    return v != nullptr && *v != '\0' && *v != '0';
+    const int mode = emit_parallel_mode();
+    return mode == 1 || mode == 2;
 }
 
 // PYADAMAS_JOBS_CODEGEN（实验，默认 0）：只在 PYADAMAS_JOBS>1 时生效。=1 时走
@@ -795,6 +799,51 @@ bool build_parallel(Program& p, int jobs, bool emit_parallel) {
         if (ok[i] == 0) any_failed = true;
     }
     return !any_failed;
+}
+
+// ── P2-S2（PYADAMAS_JOBS_EMIT=3）：方案 A 第一版 ────────────────────
+// 串行默认路径里 ClassInfo::needs_dict 是跨模块共享可变状态：定义模块的布局
+// （lower 的 collect_classes）只能看到它自己 front/lower 之前的写，导入方 front
+// 的写永远回传不到定义模块 → 跨模块 setattr 运行期 panic（设计 §2c）。本模式
+// 把流水线改成：所有模块 front（收集 (定义模块, 类名) 需求）→ 一次全局单调
+// 合并（回传定义模块本地 ClassInfo + 所有导出的 flat 记录）→ 所有 lower/codegen
+// → finish。front/lower 仍按 p.order 串行，无并行调度，因此同一输入两次运行
+// 逐字节一致。与默认串行的差异只出现在「导入方 front 对 needs_dict 的写会改变
+// 定义模块布局」的顺序敏感程序上（设计允许：更好但不相同）。
+// 本版 lower 的写点仍保持串行可见性（lower 未并行化），其需求只记录不合并。
+bool build_parallel_merge(Program& p) {
+    const size_t n = p.order.size();
+    std::vector<UnitTiming> tms(n);
+    // 1) front：串行 p.order；导入类的写额外记进本模块需求集。
+    for (size_t i = 0; i < n; ++i) {
+        ModuleUnit& u = *p.order[i];
+        dict_demand::install(&u.front_dict_demands);
+        const UnitStage stage = build_unit_front(p, u, true, false, false, nullptr, tms[i]);
+        dict_demand::install(nullptr);
+        if (stage == UnitStage::kError) return false;
+    }
+    // 2) 一次全局单调合并（方案 A 的最小不动点求值）。
+    if (!merge_dict_demands(p)) return false;
+    // 3) lower + codegen：串行 p.order，needs_dict 此后只读（lower 写仅记录）。
+    for (size_t i = 0; i < n; ++i) {
+        ModuleUnit& u = *p.order[i];
+        dict_demand::install(&u.lower_dict_demands);
+        const bool ok = build_unit_lower(p, u, false, tms[i]);
+        dict_demand::install(nullptr);
+        if (!ok) return false;
+        build_unit_codegen(p, u, tms[i]);
+        u.ir.reset();
+    }
+    // lower 阶段对导入类 flat 记录的写只记录不合并（定义模块 layout 已定型）：
+    // 本版不改产物可见性，但把规模报出来，供两轮 front 的后续版本对照。
+    size_t lower_demands = 0;
+    for (ModuleUnit* u : p.order) lower_demands += u->lower_dict_demands.size();
+    if (p.verbose)
+        std::fprintf(stderr, "note: dict merge: %zu lower demands deferred\n", lower_demands);
+    // 4) finish：串行 as + 接口/manifest 落盘。接口在合并后的 info 上重新编码。
+    for (size_t i = 0; i < n; ++i)
+        if (!build_unit_finish(p, *p.order[i], false, nullptr, tms[i], false)) return false;
+    return true;
 }
 
 // P2-B1：模块级 codegen 并行 —— 「lower 主线程串行 + codegen/as worker」两阶段流水。
@@ -1025,6 +1074,11 @@ bool prepare_program(Program& p, bool emit_objects, bool entry_ir) {
     // 都靠堆注册表确认「这个机器字确实是堆对象」。任一模块需要就整程序建表：
     // 索引一旦关闭，探针恒假，等值 BigInt 会被当成两个不同指针。
     if (p.needs_dynamic_big) p.needs_unknown_index.store(true);
+    // P2-S2（PYADAMAS_JOBS_EMIT=3）：全局确定性 needs_dict 合并（方案 A 第一版）。
+    // 与 JOBS 解耦：自带串行流水线（见 build_parallel_merge），保证产物与调度无关。
+    // 默认模式不进入；模式位进 toolchain_id（driver/build_cache.cpp）。
+    if (emit_parallel_mode() == 3 && emit_objects && !entry_ir && p.order.size() > 1)
+        return build_parallel_merge(p);
     // P1-4 / P2-B1：多模块构建并行（默认关）。只在产对象的 build/run 路径生效：
     //   * PYADAMAS_JOBS_CODEGEN=1 → lower 串行 + codegen/as 并行的两阶段流水
     //     （build_parallel_codegen）；
