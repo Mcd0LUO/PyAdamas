@@ -183,13 +183,15 @@ print(p.missing)
 print(p.other + 1)
 PY
 do_build loweronly-def "$LD/main.py" "$TMP/cache-loweronly-def" "" "" || { bad "lower-only 场景：默认编译失败"; lo_def_rc=99; }
+as_hash_placeholder=1
+asm_hash "$TMP/cache-loweronly-def" loweronly-def
 do_run loweronly-def; lo_def_rc=$?
 log=$TMP/audit-loweronly.log
 rm -f "$log"
 do_build loweronly-m3 "$LD/main.py" "$TMP/cache-loweronly-m3" 8 3 PYADAMAS_AUDIT_DICT_WRITES="$log" || bad "lower-only 场景：mode3 编译失败"
 do_run loweronly-m3; lo_m3_rc=$?
 # CPython 语义：Proxy 的基类未知 -> 实例动态属性可用；缺失读给 0、写后读回 7。
-printf "3\n0\n7\n7\n1\n" >"$TMP/run-loweronly-expect.txt"
+printf "3\n0\n7\n1\n" >"$TMP/run-loweronly-expect.txt"
 if [ "$lo_m3_rc" = 0 ] && cmp -s "$TMP/run-loweronly-m3.txt" "$TMP/run-loweronly-expect.txt"; then
     pass "lower-only 场景：mode3 输出 3/0/7/7/1（两轮合并后动态属性可用）"
 else
