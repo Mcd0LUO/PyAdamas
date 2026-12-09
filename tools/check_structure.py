@@ -35,21 +35,21 @@ SRC = os.path.join(ROOT, 'src')
 
 # ── 头文件传递扇入预算（只降不升）──
 FANIN_BUDGET = {
-    'typecheck/typecheck.h': 130,
+    'typecheck/typecheck.h': 45,   # P2: 39 实测 + 余量（原 130）
     'ir/types.h': 170,
     'ir/module.h': 165,
-    'lower/impl.h': 80,
+    'lower/impl.h': 70,            # P2-B: ClassLowerer 抽离后 70（原 80）
 }
 
 # ── 类方法预算（成员函数定义数，见文件头口径）──
 METHOD_BUDGET = {
-    'Lowerer': 300,   # P1 验收线（基线 292）
+    'Lowerer': 280,   # P2-B: ClassLowerer 抽离后 275（原 300）
     'AsmGen': 223,    # 基线 212 + 5% 余量（212 * 1.05 = 222.6，上取整）
 }
 
 # ── 类字段预算（只降不升；基线实测值）──
 FIELD_BUDGET = {
-    'Lowerer': 39,   # 基线实测 39（只降不升）
+    'Lowerer': 21,   # P2-B 实测 21（原 39；只降不升）
     'AsmGen': 59,    # 基线实测 59（只降不升）
 }
 
