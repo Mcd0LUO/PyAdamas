@@ -88,6 +88,27 @@ bool vect_tail_fast_on() {
     return on;
 }
 
+// PYADAMAS_VECT_BODY_CLEAN（默认开）：向量循环体的通用清理（R6）。
+//
+// 两项都是「判据只有 IR 使用关系/仿射下标，无基准名/形状特判」的纯值优化：
+//  1) 死值消除扩展到所有向量循环（原来只对含 coef==0 广播装载的循环生效）：
+//     下标中间量被保守标成「非下标用途」后会发射成向量整数运算（如 `i*7`
+//     被物化成 [i,i+1]*7 的 i64 乘法重建），但它的全部使用者都是折叠进寻址
+//     的仿射下标 → 结果是死值。删掉后 has_int_mul/has_convert/has_j_operand
+//     跟着缩，省 JVEC/SEQ1/SEQ2 与广播寄存器。
+//  2) 重复装载合并：同一次向量循环内同一仿射下标（同 list 键、coef、inv、off）
+//     的多次 IndexLoad 逐 lane 指向同一元素，合并到首个装载（后续改 Skip，
+//     dst 经 mov_src 接到首个 dst，xmm_of/resolve_src 自然复用同一寄存器）。
+// 默认开；=0 时两处都回到旧行为（死值消除仍只覆盖 has_bcast 循环、不做装载
+// 合并），产物与改动前逐字节相同。
+bool vect_body_clean_on() {
+    static const bool on = [] {
+        const char* e = std::getenv("PYADAMAS_VECT_BODY_CLEAN");
+        return !(e != nullptr && std::strcmp(e, "0") == 0);
+    }();
+    return on;
+}
+
 }  // namespace
 
 // R5 尾快路径的形状/寄存器可行性判定（分析全部完成后调用；判据只有 IR 结构与
@@ -542,20 +563,23 @@ bool VectPlanner::try_loop(const Block& b) {
     bool has_side = !L.reds.empty() || !L.acc_stores.empty();
     for (Role r : L.role) if (r == Role::MapStore) has_side = true;
     if (!has_side) return false;
-    // ── 死值消除（只对含广播装载的新路径生效）─────────────────────────────
-    // 含 coef==0（循环内不变下标）装载的循环里，常见「下标中间量被保守标记为
-    // 非下标用途 → 发射成向量整数运算」的死值（如 `j*7` 只被折叠的仿射下标
-    // 使用，却要 JVEC/SEQ1/SEQ2 三个 xmm）。它们会把 dry-run 的临时寄存器池
-    // 挤爆，让整个循环退回标量。这里按 IR 使用关系做一次纯值消除：
+    // ── 死值消除（PYADAMAS_VECT_BODY_CLEAN 默认开；=0 时只覆盖 has_bcast）──
+    // 循环里常见「下标中间量被保守标记为非下标用途 → 发射成向量整数运算」的
+    // 死值（如 `i*7` 只被折叠的仿射下标使用，却要物化 [i,i+1]*7 的 i64 乘法
+    // 加 JVEC/SEQ1/SEQ2 三个 xmm）。它们会把 dry-run 的临时寄存器池挤爆，
+    // 让整个循环退回标量。这里按 IR 使用关系做一次纯值消除（判据只有 IR
+    // 使用关系，与循环形状/基准无关）：
     //   * 只删无副作用且不会抛异常的 Bin/Mov/Convert；除法/取模/幂可能抛
     //     ZeroDivisionError、sqrt 有 ValueError 语义 → 一律保留；
     //   * 删完重算 has_int_mul/has_convert/has_intdiv/has_j_operand，让序列
     //     scratch/JVEC 的分配跟着缩；
-    //   * 不含 coef==0 访问的循环完全不走这段 → 现有产物 asm 逐字节不变。
+    //   * 只删「结果不被任何发射指令使用」的纯值，语义逐位不变。
     bool has_bcast = false;
     for (const Access& a : L.accesses) if (a.coef == 0) has_bcast = true;
+    const bool body_clean = vect_body_clean_on();
+    const bool dead_all = has_bcast || body_clean;   // =0：旧判据（逐字节回退）
     std::unordered_set<VReg> needed;
-    if (has_bcast) {
+    if (dead_all) {
         auto collect_needed = [&]() {
             needed.clear();
             for (size_t i = 0; i < L.BI.size(); ++i) {
@@ -629,10 +653,57 @@ bool VectPlanner::try_loop(const Block& b) {
     // 前奏已发却 return false → 悬空 tail 标签（链接失败）。统一扫 cls 补全，
     // uniq_inv 去重；发射期寄存器查询从此不可能失败（dry-run 完备）。
     for (auto& [v, c] : L.cls) {
-        // 死值不占广播寄存器（只有含广播装载的循环会做上面的死值消除）。
-        if (has_bcast && !needed.count(L.resolve_src(v))) continue;
+        // 死值不占广播寄存器（上面的死值消除已经算出存活集合）。
+        if (dead_all && !needed.count(L.resolve_src(v))) continue;
         if (c.kind == vect::VK::InvF) L.inv_floats.push_back(v);
         else if (c.kind == vect::VK::InvI) L.inv_ints.push_back(v);
+    }
+
+    // ── 重复装载合并（同一仿射下标的多次装载；BODY_CLEAN 默认开）──────────
+    // 同一次向量循环内，同一仿射下标（同 list 键、coef、inv、off）的多次
+    // IndexLoad 逐 lane 指向同一元素（如 `b[j*7+6]` 在循环体里被写 3 次）。
+    // 合并到首个装载：后续装载改 Skip，dst 经 mov_src 接到首个装载的 dst，
+    // 发射期 xmm_of/resolve_src 自然复用同一 xmm（不占额外寄存器）。
+    // 安全性只依赖「两次装载之间没有能命中该元素的写」：
+    //   * 写不同 list 键：入口别名守卫已证明两对象不等（相等则走标量尾）；
+    //   * 写同 list 且 (coef, inv) 相同：逐 lane 地址只差 off，off 不同即不同元素；
+    //   * 其余（同 list 不同组 / off 相同）：保守不合并。
+    // 判据只有 IR 结构 + 已证守卫，无基准名/循环形状特判。
+    if (body_clean) {
+        std::map<std::string, int> first;    // 键 → 首个装载的体块位置
+        auto key_of = [&](const Access& a) {
+            std::string k = L.list_key(a.list);
+            k += '\x1f'; k += std::to_string(a.coef);
+            k += '\x1f'; k += std::to_string(static_cast<long long>(a.inv));
+            k += '\x1f'; k += std::to_string(static_cast<long long>(a.off));
+            return k;
+        };
+        for (size_t i = 0; i < L.BI.size(); ++i) {
+            if (L.role[i] != Role::Load) continue;
+            const Inst& in = L.BI[i];
+            if (in.op != IrOp::IndexLoad && in.op != IrOp::IndexLoadUnchecked) continue;
+            const int pos = static_cast<int>(i);
+            const Access& a = L.accesses[static_cast<size_t>(L.acc_at[i])];
+            const std::string k = key_of(a);
+            auto it = first.find(k);
+            if (it == first.end()) { first.emplace(k, pos); continue; }
+            const int p1 = it->second;
+            bool ok = true;
+            for (int p = p1 + 1; p < pos && ok; ++p) {
+                if (L.role[static_cast<size_t>(p)] != Role::MapStore &&
+                    L.role[static_cast<size_t>(p)] != Role::AccStore) continue;
+                const Access& w = L.accesses[static_cast<size_t>(L.acc_at[static_cast<size_t>(p)])];
+                if (L.list_key(w.list) != L.list_key(a.list)) continue;
+                if (w.coef == a.coef && w.inv == a.inv && w.off != a.off) continue;
+                ok = false;
+            }
+            if (!ok) continue;
+            const VReg d = L.resolve_src(L.BI[static_cast<size_t>(p1)].dst);
+            auto ci = L.cls.find(in.dst);
+            if (ci == L.cls.end() || ci->second.kind == vect::VK::Fail) continue;
+            L.role[i] = Role::Skip;
+            L.cls[in.dst].mov_src = d;
+        }
     }
 
     if (!plan_aliases(L)) return false;
