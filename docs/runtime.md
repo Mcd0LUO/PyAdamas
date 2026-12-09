@@ -144,6 +144,20 @@ exact-RC，必须等索引开关定下来再初始化）。于是单字节 ASCII
 字符串不可变，共享对象与 CPython 的行为一致；`s[:]`、无变化的 `strip()`、
 `''.join([x])` 也按 CPython 的做法直接返回原串（inc 一次）。
 
+**小整数十进制串也做驻留**（`PYADAMAS_STR_INT_CACHE`，默认开、`=0` 回退）：
+`str(i)` 对 `|i| < 1000` 首次用到时创建一个 immutable/immortal 对象（同
+`char_tab`：`rc = IMMORTAL`、索引开启时登记进 RC 索引），之后调用零分配、
+零 RC 记账；`chash` 在建表时用 `dict_hash_value(1, s)` 预算好（与懒算路径
+同一份算法，值逐位一致），所以这类串当字典键时哈希也是零成本。表是惰性
+填充的 `int_str_cache[1999]` 指针数组（0..999 与 -1..-999 两段），没用到的
+值不占堆。回退开关 `PYADAMAS_STR_INT_CACHE=0` 时走原来的「每次新分配」路径。
+注意返回值恒为永生的共享对象：`str(42) is str(42)` 变成 True（CPython 只对
+单字符/短标识符保证同一对象，且 `is` 本来就是实现细节，等值/哈希语义不变）。
+
+`static_str_init` 在初始化这些驻留对象时就把 `chash` 算好（含 `char_tab` 的
+256 个单字节串与 `cp_str_cache` 的惰性项）；顺带修掉 `cp_str_cache` 里
+`malloc` 出来的静态串 `chash` 未初始化的问题（BSS 的 `char_tab` 恒 0 掩盖了它）。
+
 构造 API 收敛成：`str_new`（默认，扫描算码点数）、`str_new_bytes`（bytes，`pub=len`）、
 `str_new_ascii`（已知全 ASCII）、`str_alloc_raw` + `str_seal`/`str_seal_n`（先分配后
 填充，漏 seal 会留下 `pub == -1` 哨兵）。字面量的 `pub` 在**编译期**算好写进

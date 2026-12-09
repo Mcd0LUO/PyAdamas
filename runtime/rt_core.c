@@ -3307,6 +3307,21 @@ PyAdamasStr* pa_char_tab[256];
    成本。表是 BSS，只有实际用到的页才会被映射。 */
 static PyAdamasStr* cp_str_cache[0x10000];
 
+/* ── 小整数十进制串驻留表（str(int) 零分配快路径）─────────────────
+   str(i) 是运行时最常见的字符串创建点之一（计数/下标/格式化）。单个数位
+   已有 char_tab（0..9），但 10..999 这类小的多位数仍然每次 malloc + RC
+   记账 + 释放。这里对 |v| < PA_INT_STR_CACHE_N 的十进制串做与 char_tab
+   同款的永久驻留：首次用到时创建 immortal 对象（登记 RC 索引，与
+   pa_cp_str 的 BMP 表同构），之后零分配、零 RC。字符串不可变，共享安全；
+   chash 在 static_str_init 里预算好，因此这类串当字典键时哈希也是零成本。
+
+   pa_str_int_cache_limit 由 static_strs_init（入口序言调用）按环境变量
+   PYADAMAS_STR_INT_CACHE 初始化：不设 = 1000（默认开），=0 = 关闭（回退
+   到旧路径：每次 str(int) 新分配）。表本身惰性填充，未用到的值不占堆。 */
+#define PA_INT_STR_CACHE_N 1000
+static PyAdamasStr* int_str_cache[2 * PA_INT_STR_CACHE_N - 1];
+int64_t pa_str_int_cache_limit;
+
 static void static_str_init(PyAdamasStaticStr* e, const char* p, int64_t n, int64_t pub) {
     e->h.next = NULL;
     e->h.prev = NULL;
@@ -3320,6 +3335,11 @@ static void static_str_init(PyAdamasStaticStr* e, const char* p, int64_t n, int6
     memcpy(e->c, p, (size_t)n);
     e->c[n] = '\0';
     e->s.data = e->c;
+    /* 哈希预算：驻留串永生且常被用作字典键，懒算的 chash 每个对象只付
+       一次，但首次做键用时才付；建表时一次算掉（与 dict_str_hash 同一份
+       算法，值逐位一致）。顺带修掉 malloc 出来的静态串 chash 未初始化
+       （char_tab 在 BSS 里恒 0，cp_str_cache 的 malloc 块不是）。 */
+    e->s.chash = dict_hash_value(1, (int64_t)(uintptr_t)&e->s);
     if (!rc_index_off) {
         /* readonly 模式下容器索引不维护，但静态串必须可被 unknown 探针识别
            （否则 str/int 混判——如 str.translate 把替换值当整数编码）。 */
@@ -3341,6 +3361,13 @@ static void static_strs_init(void) {
     static_str_init(&kw_true_s, "True", 4, 4);
     static_str_init(&kw_false_s, "False", 5, 5);
     static_str_init(&kw_none_s, "None", 4, 4);
+    /* str(int) 小整数驻留表开关（默认开；=0 回退）。放在这里的原因：
+       入口序言保证在任何用户代码之前调用过本函数，热路径只读一个全局。 */
+    {
+        const char* ic = getenv("PYADAMAS_STR_INT_CACHE");
+        pa_str_int_cache_limit =
+            (ic && ic[0] == '0' && ic[1] == '\0') ? 0 : PA_INT_STR_CACHE_N;
+    }
     static_strs_ready = 1;
 }
 
@@ -3394,6 +3421,23 @@ PyAdamasStr* pa_str_false(void) {
 PyAdamasStr* pa_str_none(void) {
     static_strs_ensure();
     return &kw_none_s.s;
+}
+
+/* 小整数十进制串：命中驻留表则直接返回（零分配）；首次遇到才创建
+   immortal 对象并登记进 RC 索引。返回值对调用方恒为「一份引用」——
+   immortal 的 inc/dec 都是空操作，所有权语义与 str_alloc_raw 的结果
+   一致（临时栈也会跳过 immortal，见 pa_rc_temp）。 */
+PyAdamasStr* pa_small_int_str(int64_t v) {
+    int64_t slot = v >= 0 ? v : PA_INT_STR_CACHE_N + (-v - 1);
+    PyAdamasStr* hit = int_str_cache[slot];
+    if (__builtin_expect(hit != NULL, 1)) return hit;
+    char buf[24];
+    int64_t n = pa_i64_to_buf(buf, v);
+    PyAdamasStaticStr* e = (PyAdamasStaticStr*)malloc(sizeof *e);
+    if (!e) panic_c("out of memory");
+    static_str_init(e, buf, n, n);
+    int_str_cache[slot] = &e->s;
+    return &e->s;
 }
 
 /* ── 分代循环收集器 ─────────────────────────────────────────────
