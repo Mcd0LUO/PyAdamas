@@ -13,8 +13,11 @@
 #include "opt/detail.h"
 
 #include <algorithm>
+#include <cstdlib>
+#include <map>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 namespace pyadamas {
 namespace optdetail {
@@ -263,6 +266,162 @@ void drop_dead_slot_stores(IRFunction& fn) {
     }
 }
 
+// ── 槽位拷贝传播（PYADAMAS_SLOT_COPY，默认开，=0 逐字节回退）──────────
+//
+// Python 的 for 循环把迭代计数先拷进用户变量槽，形成同块相邻的一对纯拷贝：
+//
+//     %v = load.slot s     ; 循环计数
+//     store.slot d, %v     ; 用户变量 = 计数
+//     ... 读 d（可能跨块、跨调用）...
+//
+// 若 d 在每个读点的值与 s 恒等（自拷贝之后两者都没有被写），把读 d 改成
+// 读 s，后端就能直接用上 s 的常驻槽寄存器，并把这对拷贝整条消掉
+// （nqueens place_1 每轮省 1 条 mov，10.1M Ir）。
+//
+// 分析：块级「可用拷贝」的必须数据流（d → s 表示两者值相同）。入口状态
+// 为空、前向迭代到最小不动点 —— 小于「必须」不动点只是少优化，不会错。
+// 块内 StoreSlot 先杀掉 d 作为目标与作为来源的全部映射，再看它是否与
+// 前一条 load.slot 构成相邻拷贝来重新建立 d → s。
+//
+// 安全边界（宁严勿松）：
+//   * 整函数无 SlotAddr（间接写会让槽值分析失效）、无 handler、非生成器、
+//     所有块显式终止（隐式 fall-through 不在本分析的 CFG 里）；
+//   * d/s 都是非拥有、非 unknown 的 int/bool 标量槽：堆槽是 GC 根（删写
+//     会留过期指针），unknown 槽的释放要走注册表，定宽整数的 store 有
+//     截断语义，一律不碰；
+//   * 拷贝的两条指令必须相邻：值就是「当时」s 的值，中间不可能有 s 的写；
+//   * d/s 槽类型必须一致（换槽读不能让 vreg 的类型语义变化）。
+bool slot_copy_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_SLOT_COPY");
+        if (v == nullptr) return true;
+        return !(v[0] == '0' && v[1] == '\0');
+    }();
+    return on;
+}
+
+bool forward_slot_copies(IRFunction& fn) {
+    const size_t nb = fn.blocks.size();
+    if (nb == 0) return false;
+    if (fn.has_handlers || fn.is_generator || !fn.eh_regions.empty()) return false;
+    const size_t nslots = fn.slot_ty.size();
+    for (const auto& b : fn.blocks) {
+        if (b.insts.empty()) return false;
+        for (const auto& in : b.insts)
+            if (in.op == IrOp::SlotAddr) return false;
+        if (!is_terminator(b.insts.back())) return false;
+    }
+
+    auto scalar_slot = [&](int s) {
+        if (s < 0 || static_cast<size_t>(s) >= nslots) return false;
+        const size_t us = static_cast<size_t>(s);
+        if (us < fn.slot_owned.size() && fn.slot_owned[us]) return false;
+        if (us < fn.slot_unknown.size() && fn.slot_unknown[us]) return false;
+        TypePtr t = fn.slot_ty[us];
+        return t && (t->kind == TyKind::Int || t->kind == TyKind::Bool);
+    };
+
+    std::vector<std::vector<int>> preds(nb);
+    for (size_t bi = 0; bi < nb; ++bi) {
+        const Inst& last = fn.blocks[bi].insts.back();
+        auto link = [&](int t) {
+            if (t >= 0 && static_cast<size_t>(t) < nb)
+                preds[static_cast<size_t>(t)].push_back(static_cast<int>(bi));
+        };
+        if (last.op == IrOp::Jump) {
+            link(last.target);
+        } else if (last.op == IrOp::Branch) {
+            link(last.target);
+            link(last.target2);
+        }
+    }
+
+    using State = std::map<int, int>;  // d -> s：读 d 的值 == 读 s 的值
+    // 一条指令对状态的传递：写槽 d 杀掉 d 相关映射，相邻 load+store 建立拷贝。
+    auto step = [&](State& st, const std::vector<Inst>& insts, size_t i) {
+        const Inst& in = insts[i];
+        if (in.op != IrOp::StoreSlot || in.idx.value < 0) return;
+        const int d = in.idx.value;
+        st.erase(d);
+        for (auto it = st.begin(); it != st.end();) {
+            if (it->second == d) it = st.erase(it);
+            else ++it;
+        }
+        if (i == 0) return;
+        const Inst& prev = insts[i - 1];
+        if (prev.op != IrOp::LoadSlot || prev.idx.value < 0 || prev.dst == kNoReg ||
+            prev.dst != in.a)
+            return;
+        const int s = prev.idx.value;
+        if (s == d || !scalar_slot(s) || !scalar_slot(d)) return;
+        if (!type_eq(fn.slot_ty[static_cast<size_t>(s)],
+                     fn.slot_ty[static_cast<size_t>(d)]))
+            return;
+        st[d] = s;
+    };
+
+    std::vector<State> in(nb), out(nb);
+    bool converged = false;
+    for (int iter = 0; iter < static_cast<int>(nb) * 4 + 8; ++iter) {
+        bool changed = false;
+        for (size_t bi = 0; bi < nb; ++bi) {
+            State st;
+            if (bi != 0) {
+                bool first = true;
+                for (int p : preds[bi]) {
+                    const State& po = out[static_cast<size_t>(p)];
+                    if (first) {
+                        st = po;
+                        first = false;
+                        continue;
+                    }
+                    State meet;
+                    for (const auto& kv : st) {
+                        auto it = po.find(kv.first);
+                        if (it != po.end() && it->second == kv.second) meet.insert(kv);
+                    }
+                    st = std::move(meet);
+                }
+            }
+            State no = st;
+            const auto& insts = fn.blocks[bi].insts;
+            for (size_t i = 0; i < insts.size(); ++i) step(no, insts, i);
+            if (st != in[bi]) { in[bi] = std::move(st); changed = true; }
+            if (no != out[bi]) { out[bi] = std::move(no); changed = true; }
+        }
+        if (!changed) {
+            converged = true;
+            break;
+        }
+    }
+    // 没收敛就不用：入口状态可能多出「并非所有前驱都成立」的映射，换读
+    // 会读到与该点 d 不同的值。宁可少优化。
+    if (!converged) return false;
+
+    struct Rw {
+        size_t bi;
+        size_t ii;
+        int to;
+    };
+    std::vector<Rw> rws;
+    for (size_t bi = 0; bi < nb; ++bi) {
+        State st = in[bi];
+        auto& insts = fn.blocks[bi].insts;
+        for (size_t i = 0; i < insts.size(); ++i) {
+            if (insts[i].op == IrOp::LoadSlot && insts[i].idx.value >= 0) {
+                auto it = st.find(insts[i].idx.value);
+                if (it != st.end() && it->second != insts[i].idx.value)
+                    rws.push_back(Rw{bi, i, it->second});
+            }
+            step(st, insts, i);
+        }
+    }
+    if (rws.empty()) return false;
+    for (const Rw& rw : rws)
+        fn.blocks[rw.bi].insts[rw.ii].idx.value = static_cast<int32_t>(rw.to);
+    return true;
+}
+
 
 }  // namespace
 
@@ -373,9 +532,14 @@ void forward_slot_loads(IRFunction& fn) {
             if (in.op == IrOp::SlotAddr && in.idx >= 0) addr_taken.insert(in.idx);
 
     forward_within_blocks(fn, addr_taken);
+    // 槽位拷贝传播：消掉 for 循环变量的「计数 → 用户变量」拷贝。必须在
+    // drop_dead_slot_stores 之前重写读点（否则拷贝写删不掉），之后 dce 才能
+    // 把失去读者的 load 也清掉。
+    const bool copies = slot_copy_on() && forward_slot_copies(fn);
     thread_branches(fn);
     prune_unreachable(fn);
     drop_dead_slot_stores(fn);
+    if (copies) dce_function(fn);
 }
 
 }  // namespace optdetail

@@ -224,10 +224,25 @@ M=8，共 494/500 通过（6 次失败全部是下面「残余风险」里既有
 pp8/stream4k/udp8/fanin 四场景 398/400）；新回归用例 `tests/run/net_mn_pp.py`
 （8 对 ping-pong）M=1/3/8 逐字节一致。
 
-**残余风险（未修，非本轮引入）**：no-GIL M>1 下 `go`/`join` 高频 churn 仍偶发
+**残余风险（R11 netio3 已定位根因，修在编译器侧、待重建验收）**：no-GIL M>1 下 `go`/`join` 高频 churn 仍偶发
 `refcount decrement on a freed object`（VT 句柄重复 dec）——pp32 压测 ~1/50、
 把等待集修复单独拿出来（保留 master 全局条件变量）同样出现（7/500），
 `PYADAMAS_VT_NO_GIL=0`（GIL 模式）下 0/60。属调度的 VT 生命周期既有竞态
 （设计文档 0.902/0.903 记录的 churn 期残留），不是本轮两个改动引入；
 `PYADAMAS_NET_FASTIO=0` 同样可复现，与零拷贝收包无关。
+**R11 根因（netio3）**：不在 VT 所有权协议，而在**生成代码的 RC 内联快路径**。
+0.895/0.896 的「共享对象原子 RC」只覆盖运行时 C 内部（`pa_rc_*_fast`）与外部符号
+（`pa_rc_inc/dec*`）；但 0.895 起生成码的 inc/dec 走 codegen 内联快路径，它无条件做
+普通 `h->rc++/--`，从不看 `pa_rc_atomic_enabled`。主线程对 VT 句柄的 inc/dec
+（循环变量/容器/临时值；`hs` 是 `list[vthread]`）与 worker 上 rq 条目持引用
+（`rq_entry_inc`，原子）/调度器收尾 dec（原子）并发时丢更新 → VT 提前释放 →
+teardown 释放句柄容器时再 dec 一次（输出早已正确）。插桩实抓：失败 VT 在 join 循环里
+rc 比应有值少 1 后被释放；把 worker 侧 rq 条目引用关掉、只剩主线程改句柄 rc 后
+300/300 通过（对照：开着 3/300 失败）。
+修法（分支 `p19-netio3`，`src/backend/call_rc.cpp`）：静态类型是 `vthread`/`chan`
+（契约里唯一允许跨 M 共享的堆对象）的操作数，在内联 inc/dec 前加一条
+`pa_rc_atomic_enabled` 动态分派，命中走 `pa_rc_*_slow`（原子 CAS + 跨 M 路由）；
+str/list/dict 等不跨 M 的类型零额外指令，M=1/GIL 下分支恒不跳。TSan 没抓到是因为
+生成代码不插桩（0.897 记录），TSan 只覆盖运行期 C。验收：重建编译器后 pp8 M=8
+×100 轮 0 失败、M=1/3/8 输出逐字节一致、difftest（backend 改动）。
 

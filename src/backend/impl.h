@@ -252,6 +252,10 @@ private:
     bool index_readonly_ = false;
     bool inline_strdict_ = false;
     int cur_block_ = -1;
+    // PYADAMAS_BLOCK_LAYOUT（默认开）：基本块发射顺序里每个块的下一个块。
+    // 空/未启用时等于 b + 1（IR 原序），终止指令的 fall-through 判据因此与
+    // 旧实现逐字节一致；布局重排后由 emit_function 按 order 填好。
+    std::vector<int> layout_next_;
     int n_slots_ = 0;
     int n_vreg_slots_ = 0;
     // 虚拟寄存器 → 栈槽下标。一个 vreg 的槽在它死后可以给别人复用，

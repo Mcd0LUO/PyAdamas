@@ -202,6 +202,18 @@ bool bce_ext_on() {
     return on;
 }
 
+// 旧守卫路径的强度削减（R11，PYADAMAS_ILV_GUARD_SLIM，默认开，=0 逐字节
+// 回退）：① 同一槽的基址/长度在 gcompute 里只 load 一次（长度守卫与 kind
+// 守卫原本各 load 一次）；② 仿射偏移 off 恒为 0 时 max = bound-1 + 0 直接
+// 用 bound-1，'off >= 0' 这条恒真守卫整条省掉。只改守卫的算法，不改判据。
+bool ilv_guard_slim_on() {
+    static const bool on = [] {
+        const char* e = std::getenv("PYADAMAS_ILV_GUARD_SLIM");
+        return e == nullptr || e[0] == '\0' || std::string_view(e) != "0";
+    }();
+    return on;
+}
+
 // 扩展仿射式：idx = coeff*IV + cst + Σoffs。coeff>=0（负数保守拒绝）；
 // cst 为编译期常量；offs 每项的系数固定 +1，且必须是循环外定义、支配头的
 // 不变量（守卫里逐个证 >= 0）。
@@ -1047,28 +1059,42 @@ bool version_bounds_affine_loop(IRFunction& fn, int h, const std::vector<char>& 
             }
         }
     } else {
+    // 旧守卫路径（默认；ext 关时走这里）。基址/长度按槽缓存：同一槽的
+    // 多个仿射候选、以及 kind 守卫都会反复用同一个基址，重复 load.slot
+    // 是纯冗余（nqueens 每调用 3 条；kind 守卫与长度守卫各 load 一次）。
+    const bool slim = ilv_guard_slim_on();
+    std::unordered_map<int, VReg> base_cache, len_cache;
+    auto base_of = [&](int bs) -> VReg {
+        auto it = base_cache.find(bs);
+        if (slim && it != base_cache.end()) return it->second;
+        VReg base = alloc_v(fn.slot_ty[static_cast<size_t>(bs)], 0);
+        Inst in;
+        in.op = IrOp::LoadSlot;
+        in.idx = Operand::slot(bs);
+        in.dst = base;
+        in.ty = fn.slot_ty[static_cast<size_t>(bs)];
+        emitc(in);
+        if (slim) base_cache.emplace(bs, base);
+        return base;
+    };
+    auto len_of = [&](int bs) -> VReg {
+        auto it = len_cache.find(bs);
+        if (slim && it != len_cache.end()) return it->second;
+        VReg len = alloc_v(t_int(), 1);
+        Inst in;
+        in.op = IrOp::Len;
+        in.a = base_of(bs);
+        in.dst = len;
+        in.ty = t_int();
+        emitc(in);
+        if (slim) len_cache.emplace(bs, len);
+        return len;
+    };
     std::set<std::tuple<int, int, VReg, VReg>> guard_done;
     for (const auto& c : cands) {
         auto gk = std::make_tuple(c.base_slot, c.coeff, c.off, c.off2);
         if (!guard_done.insert(gk).second) continue;
-        VReg base = alloc_v(fn.slot_ty[static_cast<size_t>(c.base_slot)], 0);
-        {
-            Inst in;
-            in.op = IrOp::LoadSlot;
-            in.idx = Operand::slot(c.base_slot);
-            in.dst = base;
-            in.ty = fn.slot_ty[static_cast<size_t>(c.base_slot)];
-            emitc(in);
-        }
-        VReg len = alloc_v(t_int(), 1);
-        {
-            Inst in;
-            in.op = IrOp::Len;
-            in.a = base;
-            in.dst = len;
-            in.ty = t_int();
-            emitc(in);
-        }
+        VReg len = len_of(c.base_slot);
         VReg off = c.off;
         if (off == kNoReg) off = zero;
         if (c.off2 != kNoReg) {
@@ -1083,8 +1109,11 @@ bool version_bounds_affine_loop(IRFunction& fn, int h, const std::vector<char>& 
             emitc(in);
             off = sum;
         }
+        // off == 0 的便宜化：max = bound-1 + 0 就是 bound-1 本身，不用
+        // 再发一条 add；'off >= 0' 也恒真（0 >= 0），守卫检查整条省掉。
+        const bool off_is_zero = slim && off == zero;
         VReg max = off;
-        if (c.coeff == 1) {
+        if (c.coeff == 1 && !off_is_zero) {
             VReg bm1 = gbound_m1;
             max = alloc_v(t_int(), 0);
             Inst in;
@@ -1095,6 +1124,8 @@ bool version_bounds_affine_loop(IRFunction& fn, int h, const std::vector<char>& 
             in.dst = max;
             in.ty = t_int();
             emitc(in);
+        } else if (c.coeff == 1) {
+            max = gbound_m1;
         }
         if (c.coeff == -1) {
             // idx = off - IV, IV in [0, bound-1]: max=off (IV=0), min=off-(bound-1)。
@@ -1108,7 +1139,7 @@ bool version_bounds_affine_loop(IRFunction& fn, int h, const std::vector<char>& 
             checks.push_back(Check{minv, zero, CmpKind::Ge});  // min >= 0
             checks.push_back(Check{off, len, CmpKind::Lt});    // max < len
         } else {
-            checks.push_back(Check{off, zero, CmpKind::Ge});   // off >= 0
+            if (!off_is_zero) checks.push_back(Check{off, zero, CmpKind::Ge});  // off >= 0
             checks.push_back(Check{max, off, CmpKind::Ge});    // 回绕检测
             checks.push_back(Check{max, len, CmpKind::Lt});    // max < len
         }
@@ -1116,15 +1147,7 @@ bool version_bounds_affine_loop(IRFunction& fn, int h, const std::vector<char>& 
     // kind==0 守卫：存储基址的 elem_kind（偏移 24）。入口 kind0 + 循环内
     // 全是 hk0 标量存储 ⇒ kind 恒 0 ⇒ 克隆存储免 kind 检查（imm=1 快路径）。
     for (int ks : kind_slots) {
-        VReg base = alloc_v(fn.slot_ty[static_cast<size_t>(ks)], 0);
-        {
-            Inst in;
-            in.op = IrOp::LoadSlot;
-            in.idx = Operand::slot(ks);
-            in.dst = base;
-            in.ty = fn.slot_ty[static_cast<size_t>(ks)];
-            emitc(in);
-        }
+        VReg base = base_of(ks);
         VReg kind = alloc_v(t_int(), 0);
         Inst in;
         in.op = IrOp::FieldLoad;

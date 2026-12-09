@@ -27,6 +27,20 @@ std::string tls_sym(const char* name) {
 
 // 引用计数内联：pa_rc_inc/dec 的机器码生成
 
+/* 0.953（netio3）：NO_GIL 多 M 下的共享句柄（vthread / channel）。
+   pa_rc_atomic_enabled=1 时运行期 C 内部的内联 RC 与 pa_rc_inc/dec 外部符号
+   都会走原子路径，但**生成代码的内联快路径**一直无条件做普通 h->rc++/--：
+   主线程对 VT 句柄做 inc/dec（循环变量/容器/临时值）时会与 worker 上
+   rq 条目持引用（原子 inc）或调度器收尾 dec（原子）丢失更新 —— M=8 网络
+   ping-pong 退出期 ~1% 复现 `refcount decrement on a freed object`：VT 被
+   提前释放后主线程释放句柄容器时再 dec 一次（结果已正确打印，只在 teardown
+   崩）。跨 M 契约允许共享的堆对象只有 vthread / channel 句柄，这里只对这两个
+   静态类型插入一行动态分派；str/list/dict 等按契约不跨 M，保持原内联路径零
+   额外指令。 */
+static bool rc_shared_handle_ty(const TypePtr& t) {
+    return t && (t->kind == TyKind::VThread || t->kind == TyKind::Chan);
+}
+
 void AsmGen::gen_rc_dec(const Inst& in, const std::string& src,
                         const std::string& dst, int global) {
     const MReg p = mreg_from_name(arg_reg_i(0));
@@ -41,6 +55,10 @@ void AsmGen::gen_rc_dec(const Inst& in, const std::string& src,
     emit_jmp(MOp::kJe, slow);            // p == NULL
     line("cmpl $0, pa_gc_phase_fast(%rip)");
     emit_jmp(MOp::kJne, slow);           // 收集期只登记边，不能重入释放
+    if (rc_shared_handle_ty(ty_of(in.args[0]))) {
+        line("cmpl $0, pa_rc_atomic_enabled(%rip)");
+        emit_jmp(MOp::kJne, slow);       // 共享句柄：原子 CAS 归零 + 跨 M 路由
+    }
     emit2(MOp::kMovl, op_mem(p, -16), kEax);
     TypePtr t = ty_of(in.args[0]);
     const bool check_first = t && (t->kind == TyKind::Str || t->kind == TyKind::Bytes);
@@ -147,6 +165,10 @@ bool AsmGen::gen_rc_inline(const Inst& in, RtFn fn) {
         const std::string done = fresh_label("incdone");
         emit2(MOp::kTestq, p, p);
         emit_jmp(MOp::kJe, slow);            // p == NULL
+        if (rc_shared_handle_ty(ty_of(in.args[0]))) {
+            line("cmpl $0, pa_rc_atomic_enabled(%rip)");
+            emit_jmp(MOp::kJne, slow);       // 共享句柄：原子 add，避免丢更新
+        }
         emit2(MOp::kMovl, op_mem(p, -16), kEax); // h->rc：h = p - 32，rc 在 +16
         const bool check_first = immortal_first();
         /* 0.695：rc 是 u32，0x80000000 是永生哨兵（不再是 64 位负数），

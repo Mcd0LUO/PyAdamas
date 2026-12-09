@@ -782,7 +782,7 @@ bool ir_module_needs_unknown_index(const IRModule& m) {
                 // 「可能是整数」对待，所以操作数上的 unknown 不需要索引。
                 bool container_use = fn == RtFn::ListPrep || fn == RtFn::ListAppend ||
                                     fn == RtFn::ListExtend || fn == RtFn::ListSetLen ||
-                                    fn == RtFn::ListCopyRange ||
+                                    fn == RtFn::ListCopyRange || fn == RtFn::ListFill ||
                                     fn == RtFn::RcIncUnknown || fn == RtFn::RcDecUnknown;
                 if (!container_use) continue;
                 // 只有**接收容器**那几个实参才算「当容器指针用」（0.635）。
@@ -792,6 +792,7 @@ bool ir_module_needs_unknown_index(const IRModule& m) {
                 size_t arg_limit = in.args.size();
                 switch (fn) {
                     case RtFn::ListAppend:
+                    case RtFn::ListFill:
                     case RtFn::ListSetLen: arg_limit = 1; break;
                     case RtFn::ListCopyRange:
                     case RtFn::ListExtend: arg_limit = 2; break;
