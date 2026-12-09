@@ -32,6 +32,16 @@ uint64_t jvec_f64_bits(double x) {
     return u;
 }
 
+// 守卫上界/区间端点的求值结果（PYADAMAS_VECT_GUARD_OPT）：寄存器结果、编译期
+// 常量（折叠后的上界 / coef==0 且无 inv 的不变量下标）、或「必跳标量尾」。
+// 只有常量那一档能省掉「movq $imm + cmpq」里的 movq（改成 cmpq $imm 直接比）。
+struct VGuardVal {
+    enum class Kind : uint8_t { kReg, kConst, kBail };
+    Kind kind = Kind::kReg;
+    MReg reg = kMRegNone;
+    int64_t imm = 0;
+};
+
 }  // namespace
 
 bool VectPlanner::vect_div_pow2(VReg b, int* sh) const {
@@ -242,80 +252,120 @@ bool VectPlanner::vect_affine_disjoint(const AffBase& w, int64_t wmin, int64_t w
                                        const AffBase& r, int64_t rmin, int64_t rmax,
                                        MReg jreg, const MOperand& n_op,
                                        const std::string& tail) {
-    // lo(g, off) = inv + coef*j + off → kRax
-    auto lo_of = [&](const AffBase& b, int64_t off) -> bool {
-        if (b.inv != kNoReg) {
-            if (!AsmGen::simd_scratch_safe(b.inv_src)) return false;
-            emit_.emit2(MOp::kMovq, b.inv_src, kRax);
-        } else {
-            emit_.emit_imm(MOp::kMovq, 0, kRax);
+    // PYADAMAS_VECT_GUARD_OPT（默认开；=0 逐字节回退旧序列）：区间端点直接算进
+    // 结果寄存器（kRax / kRcx），无 inv 时不再发「movq $0 + addq」两步；折叠成
+    // 编译期常量的端点不回写寄存器，比较处直接 cmpq $imm。判据只有「inv 是否
+    // 存在」与「端点是否编译期常量」，无基准名/循环形状特判。溢出检查一条不少：
+    // 直接路径的每一步加法后仍发 jo → 跳标量尾（保守退出，语义不变）。
+    const bool opt = vect_guard_opt_on();
+    VGuardVal lo_w, hi_r, hi_w, lo_r;
+    // lo(g, off) = inv + coef*j + off  → kRax
+    auto lo_of = [&](const AffBase& b, int64_t off, VGuardVal* out) -> bool {
+        if (b.inv != kNoReg && !AsmGen::simd_scratch_safe(b.inv_src)) return false;
+        if (b.coef == 0) {
+            if (b.inv == kNoReg) {
+                if (opt) { out->kind = VGuardVal::Kind::kConst; out->imm = off; return true; }
+                emit_.emit_imm(MOp::kMovq, off, kRax);
+            } else {
+                emit_.emit2(MOp::kMovq, b.inv_src, kRax);
+                if (off != 0) { emit_.emit_imm(MOp::kAddq, off, kRax); emit_.emit_jmp("jo", tail); }
+            }
+            out->reg = kRax;
+            return true;
         }
+        if (opt && b.inv == kNoReg) {
+            // 无 inv：从 j 起算，结果直接落在 kRax（旧序列先 movq $0 再 add）。
+            emit_.emit2(MOp::kMovq, mreg_operand(jreg), kRax);
+            if (b.coef != 1) { emit_.emit_imm(MOp::kImulq, b.coef, kRax); emit_.emit_jmp("jo", tail); }
+            if (off != 0) { emit_.emit_imm(MOp::kAddq, off, kRax); emit_.emit_jmp("jo", tail); }
+            out->reg = kRax;
+            return true;
+        }
+        if (b.inv != kNoReg) emit_.emit2(MOp::kMovq, b.inv_src, kRax);
+        else emit_.emit_imm(MOp::kMovq, 0, kRax);
         if (b.coef != 0) {
             emit_.emit2(MOp::kMovq, mreg_operand(jreg), kRdx);
-            if (b.coef != 1) {
-                emit_.emit_imm(MOp::kImulq, b.coef, kRdx);
-                emit_.emit_jmp("jo", tail);
-            }
+            if (b.coef != 1) { emit_.emit_imm(MOp::kImulq, b.coef, kRdx); emit_.emit_jmp("jo", tail); }
             emit_.emit2(MOp::kAddq, kRdx, kRax);
             emit_.emit_jmp("jo", tail);
         }
-        if (off != 0) {
-            emit_.emit_imm(MOp::kAddq, off, kRax);
-            emit_.emit_jmp("jo", tail);
-        }
+        if (off != 0) { emit_.emit_imm(MOp::kAddq, off, kRax); emit_.emit_jmp("jo", tail); }
+        out->reg = kRax;
         return true;
     };
     // hi(g, off) = inv + coef*(n-1) + off → kRcx
-    auto hi_of = [&](const AffBase& b, int64_t off) -> bool {
-        // PYADAMAS_VECT_HOIST：inv 不存在时 hi = coef*(n-1)+off 整段是常量；
-        // n 是立即数就折成一条 mov（溢出则原码必跳标量尾 → 无条件 jmp）。
+    auto hi_of = [&](const AffBase& b, int64_t off, VGuardVal* out) -> bool {
+        if (b.inv != kNoReg && !AsmGen::simd_scratch_safe(b.inv_src)) return false;
         if (b.coef != 0 && b.inv == kNoReg) {
             const VectNConstFold nf = vect_guard_n_const(n_op, b.coef, off);
             if (nf.kind == VectNConstFold::Kind::kAlwaysBail) {
                 emit_.emit_jmp(MOp::kJmp, tail);
+                out->kind = VGuardVal::Kind::kBail;
                 return true;
             }
             if (nf.kind == VectNConstFold::Kind::kConst) {
+                if (opt) { out->kind = VGuardVal::Kind::kConst; out->imm = nf.value; return true; }
                 emit_.emit_imm(MOp::kMovq, nf.value, kRcx);
+                out->reg = kRcx;
+                return true;
+            }
+            if (opt) {
+                // 未折叠（n 非立即数）：从 n 起算，结果直接落 kRcx（旧序列先 movq $0）。
+                emit_.emit2(MOp::kMovq, n_op, kRcx);
+                if (b.coef != 1) { emit_.emit_imm(MOp::kImulq, b.coef, kRcx); emit_.emit_jmp("jo", tail); }
+                const int64_t d = off - b.coef;
+                if (d != 0) { emit_.emit_imm(MOp::kAddq, d, kRcx); emit_.emit_jmp("jo", tail); }
+                out->reg = kRcx;
                 return true;
             }
         }
-        if (b.inv != kNoReg) {
-            if (!AsmGen::simd_scratch_safe(b.inv_src)) return false;
-            emit_.emit2(MOp::kMovq, b.inv_src, kRcx);
-        } else {
-            emit_.emit_imm(MOp::kMovq, 0, kRcx);
-        }
+        if (b.inv != kNoReg) emit_.emit2(MOp::kMovq, b.inv_src, kRcx);
+        else emit_.emit_imm(MOp::kMovq, 0, kRcx);
         if (b.coef != 0) {
             emit_.emit2(MOp::kMovq, n_op, kRdx);
-            if (b.coef != 1) {
-                emit_.emit_imm(MOp::kImulq, b.coef, kRdx);
-                emit_.emit_jmp("jo", tail);
-            }
+            if (b.coef != 1) { emit_.emit_imm(MOp::kImulq, b.coef, kRdx); emit_.emit_jmp("jo", tail); }
             const int64_t d = off - b.coef;
-            if (d != 0) {
-                emit_.emit_imm(MOp::kAddq, d, kRdx);
-                emit_.emit_jmp("jo", tail);
-            }
+            if (d != 0) { emit_.emit_imm(MOp::kAddq, d, kRdx); emit_.emit_jmp("jo", tail); }
             emit_.emit2(MOp::kAddq, kRdx, kRcx);
             emit_.emit_jmp("jo", tail);
         } else if (off != 0) {
             emit_.emit_imm(MOp::kAddq, off, kRcx);
             emit_.emit_jmp("jo", tail);
         }
+        out->reg = kRcx;
         return true;
+    };
+    // a > b 时跳 ok。a 在 kRax、b 在 kRcx（常量端点按立即数比较）。
+    auto jump_gt = [&](const VGuardVal& a, const VGuardVal& b, const std::string& ok) {
+        if (a.kind == VGuardVal::Kind::kBail || b.kind == VGuardVal::Kind::kBail) return;
+        const bool ac = a.kind == VGuardVal::Kind::kConst;
+        const bool bc = b.kind == VGuardVal::Kind::kConst;
+        if (ac && bc) {
+            if (a.imm > b.imm) emit_.emit_jmp(MOp::kJmp, ok);
+            return;
+        }
+        if (bc) {   // cmpq $imm, %rax → flags = a - imm；jg = a > b
+            emit_.emit_imm(MOp::kCmpq, b.imm, a.reg);
+            emit_.emit_jmp(MOp::kJg, ok);
+            return;
+        }
+        if (ac) {   // cmpq $imm, %rcx → flags = b - imm；a > b ⇔ b < a
+            emit_.emit_imm(MOp::kCmpq, a.imm, b.reg);
+            emit_.emit_jmp(MOp::kJl, ok);
+            return;
+        }
+        emit_.emit2(MOp::kCmpq, b.reg, a.reg);   // flags = a - b
+        emit_.emit_jmp(MOp::kJg, ok);
     };
     const std::string ok = emit_.fresh_label("vectdj");
     // 条件 1：lo_W > hi_R（写组整体在读组上方）
-    if (!lo_of(w, wmin)) return false;
-    if (!hi_of(r, rmax)) return false;
-    emit_.emit2(MOp::kCmpq, kRcx, kRax);   // flags = lo_W - hi_R
-    emit_.emit_jmp("jg", ok);
-    // 条件 2：hi_W < lo_R（写组整体在读组下方）
-    if (!hi_of(w, wmax)) return false;
-    if (!lo_of(r, rmin)) return false;
-    emit_.emit2(MOp::kCmpq, kRcx, kRax);   // flags = lo_R - hi_W
-    emit_.emit_jmp("jg", ok);
+    if (!lo_of(w, wmin, &lo_w)) return false;
+    if (!hi_of(r, rmax, &hi_r)) return false;
+    jump_gt(lo_w, hi_r, ok);
+    // 条件 2：hi_W < lo_R（写组整体在读组下方）⇔ lo_R > hi_W
+    if (!hi_of(w, wmax, &hi_w)) return false;
+    if (!lo_of(r, rmin, &lo_r)) return false;
+    jump_gt(lo_r, hi_w, ok);
     emit_.emit_jmp(MOp::kJmp, tail);       // 两方向都有交集 → 保守标量
     emit_.label(ok);
     return true;
@@ -336,6 +386,10 @@ bool VectPlanner::vect_affine_guard(const MOperand& list_obj, const AffBase& b,
                                const MOperand& n_op, const std::string& tail) {
     const int64_t coef = b.coef;
     const int64_t off = b.off_max;
+    // PYADAMAS_VECT_GUARD_OPT（默认开；=0 逐字节回退）：上界是编译期常量时直接
+    // cmpq $imm 比 len（省掉 movq $imm + movq len 两条）；coef==0 的不变量下标
+    // 守卫把非负与上界检查合并成一次（inv 只载一次，比较直接用 len 内存操作数）。
+    const bool opt = vect_guard_opt_on();
     if (coef < 0 || coef > kAffMaxCoef || off < 0 || off > kAffMaxOff) return false;
     if (off - coef < INT32_MIN || off - coef > INT32_MAX) return false;
     if (coef == 0) {
@@ -347,6 +401,21 @@ bool VectPlanner::vect_affine_guard(const MOperand& list_obj, const AffBase& b,
         const MOperand& iv = b.inv_src;
         if (b.inv != kNoReg) {
             if (!AsmGen::simd_scratch_safe(iv)) return false;
+            if (opt) {
+                // 非负与上界一次算完：rax = inv + off（off_min>=0 由 plan_ok 保证），
+                // 比较用 cmpq %rax, 0(obj)（flags = len - idx），不再单独载 len。
+                emit_.emit2(MOp::kMovq, iv, kRax);
+                emit_.emit2(MOp::kTestq, kRax, kRax);
+                emit_.emit_jmp(MOp::kJs, tail);              // inv < 0 → 标量
+                if (off != 0) {
+                    emit_.emit_imm(MOp::kAddq, off, kRax);   // rax = inv + off_max
+                    emit_.emit_jmp("jo", tail);              // 溢出 → 标量
+                }
+                emit_.emit2(MOp::kMovq, list_obj, kRcx);
+                emit_.emit2(MOp::kCmpq, kRax, AsmGen::op_mem(kRcx, 0));
+                emit_.emit_jmp(MOp::kJle, tail);             // len <= idx → 标量
+                return true;
+            }
             emit_.emit2(MOp::kMovq, iv, kRax);
             emit_.emit2(MOp::kTestq, kRax, kRax);
             emit_.emit_jmp(MOp::kJs, tail);              // inv < 0 → 标量
@@ -356,6 +425,13 @@ bool VectPlanner::vect_affine_guard(const MOperand& list_obj, const AffBase& b,
                 emit_.emit_jmp("jo", tail);              // 溢出 → 标量
             }
         } else {
+            if (opt) {
+                // 常量下标：cmpq $off, 0(obj) 一条比较替代 movq $off + movq len + cmpq。
+                emit_.emit2(MOp::kMovq, list_obj, kRax);
+                emit_.emit_imm(MOp::kCmpq, off, AsmGen::op_mem(kRax, 0));
+                emit_.emit_jmp(MOp::kJle, tail);             // len <= idx → 标量
+                return true;
+            }
             emit_.emit_imm(MOp::kMovq, off, kRcx);       // 常量下标
         }
         emit_.emit2(MOp::kMovq, list_obj, kRax);
@@ -385,6 +461,14 @@ bool VectPlanner::vect_affine_guard(const MOperand& list_obj, const AffBase& b,
                                               : VectNConstFold{};
     if (nf.kind == VectNConstFold::Kind::kAlwaysBail) {
         emit_.emit_jmp(MOp::kJmp, tail);
+        return true;
+    }
+    if (nf.kind == VectNConstFold::Kind::kConst && opt) {
+        // 上界是编译期常量：直接 cmpq $imm, 0(obj)（flags = len - value），
+        // 省掉旧序列的「movq $imm + movq len」两条。
+        emit_.emit2(MOp::kMovq, list_obj, kRax);
+        emit_.emit_imm(MOp::kCmpq, nf.value, AsmGen::op_mem(kRax, 0));
+        emit_.emit_jmp(MOp::kJle, tail);                             // len <= value → 标量
         return true;
     }
     if (nf.kind == VectNConstFold::Kind::kConst) {
