@@ -4,6 +4,7 @@
 // TypeChecker 的成员：parse_annotation 是对外唯一入口（容器元素类型是硬约束），
 // parse_annotation_impl 处理表达式形态，parse_annotation_text 处理字符串注解
 // （typing.py 里到处是 Forward 字符串）。深度 8 的兜底在 impl 里。
+#include "typecheck/annotation.h"  // DeclAnnotationParser（P2-3：.pysig 窄接口）
 #include "typecheck/typecheck.h"
 
 #include "model/module_info.h"
@@ -326,5 +327,17 @@ TypePtr TypeChecker::parse_annotation_text(const std::string& text, int line, in
             return t_unknown();
         }
     }
+
+// ── 声明式签名文件（.pysig）的注解解析窄接口（P2-3）──────────────────
+// 实现放本 TU：TypeChecker 的完整定义只在 typecheck 内部可见。cimport/
+// native_sigs.h 及其下游（5 个 lower TU + driver/modules.cpp）只拿
+// typecheck/annotation.h，不再传递包含 typecheck/typecheck.h。
+DeclAnnotationParser::DeclAnnotationParser(std::string file)
+    : tc_(std::make_unique<TypeChecker>(std::move(file))) {}
+DeclAnnotationParser::~DeclAnnotationParser() = default;
+
+TypePtr DeclAnnotationParser::parse(Expr* e, int line) {
+    return tc_->parse_annotation_for_decl(e, line);
+}
 
 }  // namespace pyadamas
