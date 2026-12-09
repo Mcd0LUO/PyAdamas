@@ -64,7 +64,7 @@ VReg Lowerer::lower_method_value(Attribute& at) {
     }
     if (m->kind == MethodKind::ClassMethod && (!opts_.is_entry || !m->def)) {
         err(at.line, at.col,
-            "method value of a cross-module/dynamic classmethod is not supported yet");
+            "method value of a cross-module/dynamic classmethod is not supported yet", "E3001");
         return const_none();
     }
     bool decorated = m->kind == MethodKind::Normal && m->decorated;

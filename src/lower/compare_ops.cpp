@@ -232,7 +232,7 @@ VReg Lowerer::lower_cmp_single(VReg l, TypePtr lt, VReg r, TypePtr rt, CmpOp op,
                 const TypePtr& bad = container(cl) ? cl : cr;
                 err(line, col,
                     pa_format("ordering comparison on {} is not supported by the code generator yet",
-                                type_name(bad)));
+                                type_name(bad)), "E3001");
                 return const_bool(false);
             }
         }
@@ -289,7 +289,7 @@ VReg Lowerer::lower_cmp_single(VReg l, TypePtr lt, VReg r, TypePtr rt, CmpOp op,
             } else {
                 err(line, col,
                     pa_format("'in' on '{}' is not supported by the code generator yet",
-                                type_name(rt)));
+                                type_name(rt)), "E3001");
                 return const_bool(false);
             }
             if (op == CmpOp::NotIn) {
@@ -467,7 +467,7 @@ VReg Lowerer::lower_compare(Compare& c) {
 
     for (auto op : c.ops) {
         if (op == CmpOp::In || op == CmpOp::NotIn) {
-            err(c.line, c.col, "chained 'in' comparisons are not supported");
+            err(c.line, c.col, "chained 'in' comparisons are not supported", "E3001");
             return const_bool(false);
         }
     }

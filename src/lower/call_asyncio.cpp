@@ -199,7 +199,7 @@ VReg Lowerer::lower_asyncio(const std::string& member, Call& c) {
     }
 
     err(c.line, c.col,
-        pa_format("asyncio.{} is not supported by the code generator yet", member));
+        pa_format("asyncio.{} is not supported by the code generator yet", member), "E3001");
     return const_none();
 }
 

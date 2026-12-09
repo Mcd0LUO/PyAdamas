@@ -230,7 +230,7 @@ pyadamas::ModuleInfoPtr check_load_file(CheckCtx& ctx, const std::string& name,
             !(sys_module && !std::getenv("PYADAMAS_STRICT_CONTRACT_DEPS"))) {
             auto contract_errors = pyadamas::check_module_contract(*tc, mod.get());
             for (const auto& m : contract_errors)
-                report_no_snippet(path, 0, 0, m);
+                report_no_snippet(path, 0, 0, m, "E4002");
             g_check_hard_errors += static_cast<int>(contract_errors.size());
         }
         ctx.keep_alive.push_back(tc);

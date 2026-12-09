@@ -114,7 +114,7 @@ int Lowerer::compile_ctor_wrapper(ClassDef& clsdef, const ClassInfoPtr& ci, int 
             else {
                 err(clsdef.line, clsdef.col,
                     pa_format("non-literal default of imported field '{}' is not supported yet",
-                                f.name));
+                                f.name), "E3001");
                 continue;
             }
             v = coerce(v, vreg_ty(v), f.ty);

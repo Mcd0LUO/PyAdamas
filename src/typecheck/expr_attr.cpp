@@ -173,7 +173,7 @@ TypePtr TypeChecker::expr_attribute(Attribute& a) {
         if (a.attr == "expression" || a.attr == "conversion" || a.attr == "format_spec")
             return t_str();
         err(a.line, a.col,
-            pa_format("'Template' object has no attribute '{}'", a.attr));
+            pa_format("'Template' object has no attribute '{}'", a.attr), "E2001");
         return t_unknown();
     }
     if (ot->kind == TyKind::File) {
@@ -190,7 +190,7 @@ TypePtr TypeChecker::expr_attribute(Attribute& a) {
             a.attr == "isatty")
             return t_unknown();
         err(a.line, a.col,
-            pa_format("'file' object has no attribute '{}'", a.attr));
+            pa_format("'file' object has no attribute '{}'", a.attr), "E2001");
         return t_unknown();
     }
     if (ot->kind == TyKind::DateTime) {
@@ -198,12 +198,12 @@ TypePtr TypeChecker::expr_attribute(Attribute& a) {
             a.attr == "hour" || a.attr == "minute" || a.attr == "second")
             return t_int();
         err(a.line, a.col,
-            pa_format("'datetime' object has no attribute '{}'", a.attr));
+            pa_format("'datetime' object has no attribute '{}'", a.attr), "E2001");
         return t_unknown();
     }
     if (ot->kind == TyKind::Range) {
         if (a.attr == "start" || a.attr == "stop" || a.attr == "step") return t_int();
-        err(a.line, a.col, pa_format("'range' object has no attribute '{}'", a.attr));
+        err(a.line, a.col, pa_format("'range' object has no attribute '{}'", a.attr), "E2001");
         return t_unknown();
     }
     if (ot->kind == TyKind::TimeDelta) {
@@ -211,7 +211,7 @@ TypePtr TypeChecker::expr_attribute(Attribute& a) {
             a.attr == "microseconds")
             return t_int();
         err(a.line, a.col,
-            pa_format("'timedelta' object has no attribute '{}'", a.attr));
+            pa_format("'timedelta' object has no attribute '{}'", a.attr), "E2001");
         return t_unknown();
     }
     if (ot->kind == TyKind::Path) {
@@ -220,21 +220,21 @@ TypePtr TypeChecker::expr_attribute(Attribute& a) {
         if (a.attr == "parent") return new_ty(TyKind::Path);
         if (a.attr == "parts") return mk_tuple_rest(t_str());  // 0.956：CPython 返回 tuple
         err(a.line, a.col,
-            pa_format("'pathlib.Path' object has no attribute '{}'", a.attr));
+            pa_format("'pathlib.Path' object has no attribute '{}'", a.attr), "E2001");
         return t_unknown();
     }
     if (ot->kind == TyKind::Deque) {
         if (a.attr == "maxlen") return t_int();
         err(a.line, a.col,
             pa_format("'collections.deque' object has no attribute '{}'",
-                        a.attr));
+                        a.attr), "E2001");
         return t_unknown();
     }
     if (ot->kind == TyKind::CompletedProcess) {
         if (a.attr == "returncode") return t_int();
         if (a.attr == "stdout" || a.attr == "stderr") return t_str();
         err(a.line, a.col,
-            pa_format("'CompletedProcess' object has no attribute '{}'", a.attr));
+            pa_format("'CompletedProcess' object has no attribute '{}'", a.attr), "E2001");
         return t_unknown();
     }
     if (ot->kind == TyKind::FloatInfo) {
@@ -245,7 +245,7 @@ TypePtr TypeChecker::expr_attribute(Attribute& a) {
         for (const char* f : kFloatInfoInts)
             if (a.attr == f) return t_int();
         err(a.line, a.col,
-            pa_format("'sys.float_info' object has no attribute '{}'", a.attr));
+            pa_format("'sys.float_info' object has no attribute '{}'", a.attr), "E2001");
         return t_unknown();
     }
     if (ot->kind == TyKind::SysFlags) {
@@ -258,7 +258,7 @@ TypePtr TypeChecker::expr_attribute(Attribute& a) {
         for (const char* f : kFlagFields)
             if (a.attr == f) return t_int();
         err(a.line, a.col,
-            pa_format("'sys.flags' object has no attribute '{}'", a.attr));
+            pa_format("'sys.flags' object has no attribute '{}'", a.attr), "E2001");
         return t_unknown();
     }
     if (ot->kind == TyKind::UnameInfo) {
@@ -268,7 +268,7 @@ TypePtr TypeChecker::expr_attribute(Attribute& a) {
         for (const char* f : kUnameFields)
             if (a.attr == f) return t_str();
         err(a.line, a.col,
-            pa_format("'posix.uname_result' object has no attribute '{}'", a.attr));
+            pa_format("'posix.uname_result' object has no attribute '{}'", a.attr), "E2001");
         return t_unknown();
     }
     if (ot->kind == TyKind::StructTime) {
@@ -279,7 +279,7 @@ TypePtr TypeChecker::expr_attribute(Attribute& a) {
         for (const char* f : kTmFields)
             if (a.attr == f) return t_int();
         err(a.line, a.col,
-            pa_format("'time.struct_time' object has no attribute '{}'", a.attr));
+            pa_format("'time.struct_time' object has no attribute '{}'", a.attr), "E2001");
         return t_unknown();
     }
     if (ot->kind == TyKind::StatResult) {
@@ -290,7 +290,7 @@ TypePtr TypeChecker::expr_attribute(Attribute& a) {
         for (const char* f : kStatFields)
             if (a.attr == f) return t_int();
         err(a.line, a.col,
-            pa_format("'os.stat_result' object has no attribute '{}'", a.attr));
+            pa_format("'os.stat_result' object has no attribute '{}'", a.attr), "E2001");
         return t_unknown();
     }
     if (ot->kind == TyKind::Popen) {
@@ -298,20 +298,20 @@ TypePtr TypeChecker::expr_attribute(Attribute& a) {
         if (a.attr == "stdout" || a.attr == "stderr" || a.attr == "stdin")
             return t_file();
         err(a.line, a.col,
-            pa_format("'Popen' object has no attribute '{}'", a.attr));
+            pa_format("'Popen' object has no attribute '{}'", a.attr), "E2001");
         return t_unknown();
     }
     if (ot->kind == TyKind::Regex) {
         if (a.attr == "groups" || a.attr == "flags") return t_int();
         if (a.attr == "pattern") return t_str();
         err(a.line, a.col,
-            pa_format("re.Pattern has no attribute '{}'", a.attr));
+            pa_format("re.Pattern has no attribute '{}'", a.attr), "E2001");
         return t_unknown();
     }
     if (ot->kind == TyKind::Match) {
         if (a.attr == "lastindex") return t_int();
         if (a.attr == "lastgroup") return t_str();
-        err(a.line, a.col, pa_format("re.Match has no attribute '{}'", a.attr));
+        err(a.line, a.col, pa_format("re.Match has no attribute '{}'", a.attr), "E2001");
         return t_unknown();
     }
     // P4（lang_gaps）：异常类值的 __name__（运行期类对象单例）。
@@ -356,7 +356,8 @@ TypePtr TypeChecker::expr_attribute(Attribute& a) {
             if (ot->cls->is_open()) return t_unknown();
             err(a.line, a.col,
                 pa_format("class '{}' has no attribute '{}'", ot->cls->name,
-                            a.attr));
+                            a.attr),
+                "E2001");
             return t_unknown();
         }
         if (auto* f = ot->cls->field(a.attr)) {
@@ -384,7 +385,7 @@ TypePtr TypeChecker::expr_attribute(Attribute& a) {
         // 否则拼错的字段名会被当成动态属性静默放过。
         if (ot->cls->needs_dict) return t_unknown();
         err(a.line, a.col,
-            pa_format("'{}' object has no attribute '{}'", ot->cls->name, a.attr));
+            pa_format("'{}' object has no attribute '{}'", ot->cls->name, a.attr), "E2001");
         return t_unknown();
     }
     // 属性（不是方法）不能当可调用对象用：int.bit_length 是方法，
@@ -396,7 +397,7 @@ TypePtr TypeChecker::expr_attribute(Attribute& a) {
         return t_unknown();
     }
     err(a.line, a.col,
-        pa_format("'{}' object has no attribute '{}'", type_name(ot), a.attr));
+        pa_format("'{}' object has no attribute '{}'", type_name(ot), a.attr), "E2001");
     return t_unknown();
 }
 

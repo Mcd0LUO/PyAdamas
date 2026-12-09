@@ -573,7 +573,7 @@ VReg Lowerer::lower_joined(JoinedStr& j) {
                 }
             }
         } else {
-            err(part->line, part->col, "unsupported f-string part");
+            err(part->line, part->col, "unsupported f-string part", "E3001");
             continue;
         }
 

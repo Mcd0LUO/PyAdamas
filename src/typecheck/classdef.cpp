@@ -91,7 +91,7 @@ void TypeChecker::classdef(ClassDef& c) {
                     } else {
                         err(b->line, b->col,
                             pa_format("base class must be a class, got '{}'",
-                                        type_name(bt)));
+                                        type_name(bt)), "E2002");
                     }
                 }
             }

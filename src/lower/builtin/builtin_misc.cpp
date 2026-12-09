@@ -49,7 +49,7 @@ VReg Lowerer::lower_builtin_misc(const std::string& name, Call& c) {
             return const_none();
         }
         if (bound[7] != kNoReg) {
-            err(c.line, c.col, "open() opener= is not supported by the code generator");
+            err(c.line, c.col, "open() opener= is not supported by the code generator", "E3001");
             return const_none();
         }
         TypePtr ft = tc_.type_of(bexpr[0]);

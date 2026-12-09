@@ -421,11 +421,13 @@ void TypeChecker::stmt_ann_assign(AnnAssign& a) {
                     err(a.line, a.col,
                         pa_format("annotated as '{}' but assigned '{}' (fixed-width needs "
                                     "an explicit cast, e.g. cast_{}(x))",
-                                    type_name(ann), type_name(vt), type_name(ann)));
+                                    type_name(ann), type_name(vt), type_name(ann)),
+                        "E2002");
                 else
                     err(a.line, a.col,
                         pa_format("annotated as '{}' but assigned '{}'", type_name(ann),
-                                    type_name(vt)));
+                                    type_name(vt)),
+                        "E2002");
             }
         }
         if (auto* n = dynamic_cast<Name*>(a.target.get())) {

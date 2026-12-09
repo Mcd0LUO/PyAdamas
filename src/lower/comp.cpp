@@ -60,7 +60,7 @@ VReg Lowerer::lower_comp(Expr& e) {
                 "'async for' in a comprehension is only supported as a statement, "
                 "assignment or return value");
         } else if (e.kind == ExprKind::GeneratorExp) {
-            err(e.line, e.col, "async generator expressions are not supported yet");
+            err(e.line, e.col, "async generator expressions are not supported yet", "E3001");
         } else {
             async_mode = true;
         }

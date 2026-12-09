@@ -49,7 +49,7 @@ VReg Lowerer::lower_constant(Constant& c) {
         case Constant::CK::Str: return const_str(c.s);
         case Constant::CK::Bytes: return const_bytes(c.s);
         case Constant::CK::Ellipsis:
-            err(c.line, c.col, "Ellipsis is not supported by the code generator");
+            err(c.line, c.col, "Ellipsis is not supported by the code generator", "E3001");
             return const_none();
     }
     return const_none();
@@ -181,7 +181,8 @@ VReg Lowerer::lower_binop(BinOp& b) {
         }
         err(b.line, b.col,
             pa_format("operator '{}' on '{}' and '{}' is not supported", tok_name(b.op),
-                        type_name(lt), type_name(rt)));
+                        type_name(lt), type_name(rt)),
+            "E3001");
         return const_none();
     }
     // str * int / list * int / tuple * int：一次分配、批量拷贝。
@@ -259,7 +260,8 @@ VReg Lowerer::lower_binop(BinOp& b) {
         if (bad) {
             err(b.line, b.col,
                 pa_format("operator '{}' on '{}' is not supported by the code generator yet",
-                            tok_name(b.op), type_name(ty)));
+                            tok_name(b.op), type_name(ty)),
+                "E3001");
             return const_none();
         }
     }
@@ -306,7 +308,8 @@ VReg Lowerer::lower_binop(BinOp& b) {
             case Tok::SLASH: fn = RtFn::ComplexDiv; break;
             default:
                 err(b.line, b.col,
-                    pa_format("operator '{}' on complex is not supported", tok_name(b.op)));
+                    pa_format("operator '{}' on complex is not supported", tok_name(b.op)),
+                    "E3001");
                 return const_none();
         }
         Inst in;
@@ -422,7 +425,8 @@ VReg Lowerer::lower_big_binary(VReg l, TypePtr lt, VReg r, TypePtr rt, Tok op,
         case Tok::RSHIFT: fn = RtFn::BigRShift; break;
         default:
             err(line, col,
-                pa_format("operator '{}' on big is not supported", tok_name(op)));
+                pa_format("operator '{}' on big is not supported", tok_name(op)),
+                "E3001");
             return const_none();
     }
     Inst in;
@@ -510,7 +514,7 @@ VReg Lowerer::lower_unary(UnaryOp& u) {
         case Tok::TILDE: in.uop = UnKind::BitNot; break;
         case Tok::KW_NOT: in.uop = UnKind::Not; break;
         default:
-            err(u.line, u.col, "unsupported unary operator");
+            err(u.line, u.col, "unsupported unary operator", "E3001");
             in.uop = UnKind::Pos;
             break;
     }

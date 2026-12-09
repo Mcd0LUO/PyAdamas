@@ -268,7 +268,7 @@ void TypeChecker::assign(Expr& target, TypePtr value, int line, int col) {
                     if (!merge_elem(ot->sub[0], ot, value->sub[0], ot->locked))
                         err(line, col,
                             pa_format("cannot assign '{}' to slice of '{}'",
-                                        type_name(value), type_name(ot)));
+                                        type_name(value), type_name(ot)), "E2002");
                 }
                 if (ot->kind == TyKind::Class) {
                     if (ot->cls && !ot->cls->is_open() &&
@@ -290,7 +290,7 @@ void TypeChecker::assign(Expr& target, TypePtr value, int line, int col) {
                 if (!assignable(want, value))
                     err(line, col,
                         pa_format("pointer element has type '{}', cannot assign '{}'",
-                                    type_name(want), type_name(value)));
+                                    type_name(want), type_name(value)), "E2002");
                 return;
             }
             if (ot->kind == TyKind::List) {
@@ -333,7 +333,7 @@ void TypeChecker::assign(Expr& target, TypePtr value, int line, int col) {
                     if (mod->cpy_proxy) {
                         err(line, col,
                             pa_format("cannot assign to attribute of CPython module proxy '{}'",
-                                        vn->id));
+                                        vn->id), "E2004");
                         return;
                     }
                     auto it = mod->globals.find(at->attr);
@@ -345,7 +345,7 @@ void TypeChecker::assign(Expr& target, TypePtr value, int line, int col) {
                         err(line, col,
                             pa_format("module attribute '{}.{}' has type '{}', cannot assign '{}'",
                                         vn->id, at->attr, type_name(it->second),
-                                        type_name(value)));
+                                        type_name(value)), "E2002");
                     return;
                 }
             }
@@ -356,7 +356,7 @@ void TypeChecker::assign(Expr& target, TypePtr value, int line, int col) {
                         if (cv.kind == CKind::Str || cv.kind == CKind::OptStr) {
                             err(line, col,
                                 pa_format("cannot assign to C string variable '{}.{}'",
-                                            vn->id, at->attr));
+                                            vn->id, at->attr), "E2004");
                             return;
                         }
                         TypePtr want = ckind_type(cv.kind);
@@ -368,12 +368,12 @@ void TypeChecker::assign(Expr& target, TypePtr value, int line, int col) {
                             err(line, col,
                                 pa_format("C variable '{}.{}' has type '{}', cannot assign '{}'",
                                             vn->id, at->attr, type_name(want),
-                                            type_name(value)));
+                                            type_name(value)), "E2002");
                         return;
                     }
                     err(line, col,
                         pa_format("cannot assign to cimport attribute '{}.{}'", vn->id,
-                                    at->attr));
+                                    at->attr), "E2004");
                     return;
                 }
             }
@@ -396,13 +396,13 @@ void TypeChecker::assign(Expr& target, TypePtr value, int line, int col) {
                 if (f->is_array()) {
                     err(line, col,
                         pa_format("cannot assign to array field '{}' as a whole; assign its "
-                                    "elements instead", at->attr));
+                                    "elements instead", at->attr), "E2004");
                     return;
                 }
                 if (!assignable(f->ty, value))
                     err(line, col,
                         pa_format("field '{}' has type '{}', cannot assign '{}'", at->attr,
-                                    type_name(f->ty), type_name(value)));
+                                    type_name(f->ty), type_name(value)), "E2002");
                 return;
             }
             // A8-3：接收者是不是「类对象」（mod.C / type 值）。类属性跨模块
@@ -456,7 +456,7 @@ void TypeChecker::assign(Expr& target, TypePtr value, int line, int col) {
                                 pa_format("class attribute '{}.{}' has type '{}', cannot "
                                             "assign '{}'",
                                             ot->cls->name, at->attr, type_name(ca->ty),
-                                            type_name(value)));
+                                            type_name(value)), "E2002");
                         // 继承来的：本类从此有自己的一份，基类那份不动
                         if (ca->owner != ot->cls) ot->cls->cowed_attrs.insert(at->attr);
                         return;
@@ -472,7 +472,7 @@ void TypeChecker::assign(Expr& target, TypePtr value, int line, int col) {
                     if (!assignable(f->ty, value))
                         err(line, col,
                             pa_format("field '{}' has type '{}', cannot assign '{}'", at->attr,
-                                        type_name(f->ty), type_name(value)));
+                                        type_name(f->ty), type_name(value)), "E2002");
                     return;
                 }
                 if (ot->cls->method(at->attr)) {
@@ -491,7 +491,8 @@ void TypeChecker::assign(Expr& target, TypePtr value, int line, int col) {
                         unsupported.push_back("assignment to a method name");
                         return;
                     }
-                    err(line, col, pa_format("cannot assign to method '{}'", at->attr));
+                    err(line, col, pa_format("cannot assign to method '{}'", at->attr),
+                        "E2004");
                     return;
                 }
                 // 外部基类可能带来任意属性
@@ -507,7 +508,8 @@ void TypeChecker::assign(Expr& target, TypePtr value, int line, int col) {
                 // 动态属性已开启：obj.x = v 落运行期 dict（AttrSet）。
                 if (ot->cls->needs_dict) return;
                 err(line, col,
-                    pa_format("'{}' object has no attribute '{}'", ot->cls->name, at->attr));
+                    pa_format("'{}' object has no attribute '{}'", ot->cls->name, at->attr),
+                    "E2001");
                 return;
             }
             // 异常值的内置属性（__context__/__cause__/__traceback__/filename/
@@ -525,10 +527,11 @@ void TypeChecker::assign(Expr& target, TypePtr value, int line, int col) {
             }
             if (!is_unknown(ot))
                 err(line, col,
-                    pa_format("'{}' has no assignable attribute '{}'", type_name(ot), at->attr));
+                    pa_format("'{}' has no assignable attribute '{}'", type_name(ot), at->attr),
+                    "E2001");
             return;
         }
-        err(line, col, "cannot assign to this expression");
+        err(line, col, "cannot assign to this expression", "E2004");
     }
 
 bool TypeChecker::unpack_types(const std::vector<ExprPtr>& targets, TypePtr value, int line,

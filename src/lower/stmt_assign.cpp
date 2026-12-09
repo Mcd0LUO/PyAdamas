@@ -85,7 +85,7 @@ void Lowerer::lower_aug_assign(AugAssign& a) {
             if (!same) {
                 err(a.line, a.col,
                     pa_format("unsupported in-place operator on '{}'",
-                                type_name(ty)));
+                                type_name(ty)), "E3001");
                 return;
             }
             // set 复用 dict 的键集合：|= / += 是 pa_dict_update（同 set.update），
@@ -121,7 +121,7 @@ void Lowerer::lower_aug_assign(AugAssign& a) {
         } else {
             err(a.line, a.col,
                 pa_format("unsupported in-place operator on '{}'",
-                            type_name(ty)));
+                            type_name(ty)), "E3001");
             return;
         }
         // 原地操作没有新值；目标已就地更新，不需要再赋值。
@@ -161,7 +161,7 @@ void Lowerer::lower_aug_assign(AugAssign& a) {
             return;
         }
         err(a.line, a.col,
-            pa_format("unsupported in-place operator on '{}'", type_name(ty)));
+            pa_format("unsupported in-place operator on '{}'", type_name(ty)), "E3001");
         return;
     }
     // tuple 的原地运算没有运行时入口：落到下面的 IrOp::Bin 会走指针算术

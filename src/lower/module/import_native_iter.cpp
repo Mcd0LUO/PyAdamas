@@ -171,7 +171,7 @@ VReg Lowerer::lower_itertools(const std::string& member, Call& c) {
         push_temp(out);
         return out;
     }
-    err(c.line, c.col, pa_format("itertools.{} is not supported", member));
+    err(c.line, c.col, pa_format("itertools.{} is not supported", member), "E3001");
     return const_none();
 }
 

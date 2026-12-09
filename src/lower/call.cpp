@@ -18,7 +18,8 @@ std::vector<VReg> Lowerer::bind_args(Call& c, const FuncInfoPtr& info, FunctionD
         }
         for (auto& a : c.args) {
             if (a->kind == ExprKind::Starred) {
-                err(a->line, a->col, "'*args' is not supported by the code generator yet");
+                err(a->line, a->col, "'*args' is not supported by the code generator yet",
+                    "E3001");
                 continue;
             }
             VReg v = expr(*a);
@@ -231,7 +232,7 @@ std::vector<VReg> Lowerer::bind_args(Call& c, const FuncInfoPtr& info, FunctionD
                     err(k.value->line, k.value->col,
                         pa_format("'**kwargs' element type '{}' does not match '{}' "
                                     "(element conversion is not supported here)",
-                                    type_name(mt->sub[1]), type_name(kwty)));
+                                    type_name(mt->sub[1]), type_name(kwty)), "E3001");
                     continue;
                 }
                 m = conv;
@@ -343,7 +344,7 @@ std::vector<VReg> Lowerer::bind_args(Call& c, const FuncInfoPtr& info, FunctionD
             err(c.line, c.col,
                 pa_format("default value of '{}' is not a literal constant; "
                             "the code generator cannot fill it in yet",
-                            info->pos[i].name));
+                            info->pos[i].name), "E3001");
             bound[i] = const_none();
             continue;
         }
@@ -396,7 +397,7 @@ std::vector<VReg> Lowerer::bind_args(Call& c, const FuncInfoPtr& info, FunctionD
                 err(c.line, c.col,
                     pa_format("'{}' cannot be passed to parameter '{}' of type '{}': element "
                                 "type conversion is not supported by the code generator yet",
-                                type_name(from), pname, type_name(want)));
+                                type_name(from), pname, type_name(want)), "E3001");
             } else {
                 args[i] = conv;
             }
@@ -426,7 +427,7 @@ VReg Lowerer::lower_enum_by_value(Call& c, const ClassInfo* cls) {
     TypePtr inst_ty = mk_class(const_cast<ClassInfo*>(cls));
     if (!vfl || !vfl->ty || vfl->ty->kind != TyKind::Int) {
         err(c.line, c.col,
-            "enum construction of str-valued enums is not supported yet");
+            "enum construction of str-valued enums is not supported yet", "E3001");
         return const_none();
     }
     VReg arg = expr(*c.args[0]);
@@ -477,7 +478,7 @@ VReg Lowerer::lower_construct(Call& c, const ClassInfoPtr& cls) {
     if (cid_it == class_ids_.end()) {
         err(c.line, c.col,
             pa_format("class '{}' is not available here (nested classes are not supported yet)",
-                        cls->name));
+                        cls->name), "E3001");
         return const_none();
     }
 
@@ -526,7 +527,7 @@ VReg Lowerer::lower_construct(Call& c, const ClassInfoPtr& cls) {
         else {
             err(c.line, c.col,
                 pa_format("non-literal default of imported field '{}' is not supported yet",
-                            fi->name));
+                            fi->name), "E3001");
             continue;
         }
         v = coerce(v, vreg_ty(v), fi->ty);
@@ -781,7 +782,7 @@ VReg Lowerer::lower_call(Call& c) {
             uvn && TcQuery::is_type_name(uvn->id)) {
             err(c.line, c.col,
                 pa_format("unbound method '{}.{}()' is not supported by the code generator",
-                            uvn->id, ua->attr));
+                            uvn->id, ua->attr), "E3001");
             for (auto& a : c.args) expr(*a);
             for (auto& kw : c.keywords) expr(*kw.value);
             return const_none();
@@ -900,7 +901,8 @@ VReg Lowerer::lower_call(Call& c) {
             if (TcQuery::is_builtin_name(n.id)) {
                 err(n.line, n.col,
                     pa_format("builtin '{}' is not supported by the code generator yet",
-                                n.id));
+                                n.id),
+                    "E3001");
                 return const_none();
             }
         }
@@ -1095,7 +1097,7 @@ VReg Lowerer::lower_call(Call& c) {
     if (TypePtr ft0 = tc_.type_of(c.func.get()); ft0 && ft0->kind == TyKind::TypeObj) {
         err(c.line, c.col,
             "calling a type object value is not supported yet; call the type by name "
-            "(e.g. int(x))");
+            "(e.g. int(x))", "E3001");
         for (auto& a : c.args) expr(*a);
         for (auto& kw : c.keywords) expr(*kw.value);
         return const_none();

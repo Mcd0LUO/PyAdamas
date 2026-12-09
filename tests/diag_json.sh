@@ -7,7 +7,9 @@
 #      file,line,col,severity,code,message；
 #   3) 两种模式报告的是同一批诊断（file/line/col/message 一致），默认模式
 #      额外多出的只有源码片段行与计数摘要（JSON 模式不输出）；
-#   4) 词法/语法异常路径的 code 已填（E1001/E1002）。
+#   4) 词法/语法异常路径的 code 已填（E1001/E1002）；
+#   5) 主要错误族的 code 已填（P1-C3）：未定义名字 E2001、类型不匹配 E2002、
+#      降级不支持 E3001；默认模式输出不带 code（逐字节不变）。
 # 用法：bash tests/diag_json.sh [pyadamas 路径]
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -36,6 +38,9 @@ cd "$WORK" || exit 2
 printf 'x = 1 $\n' > lex.py
 printf 'x = (1\n' > syn.py
 printf 'x: int = "a"\n' > typ.py
+printf 'print(undefined_xyz)\n' > undef.py
+printf 'x = ...\n' > ell.py
+printf 'x = 1 + "a"\n' > op.py
 printf 'print(1)\n' > ok.py
 
 fail=0
@@ -128,6 +133,72 @@ import json
 for name, want in (("lex.json", "E1001"), ("syn.json", "E1002")):
     obj = json.loads(open(name, encoding="utf-8").read().splitlines()[0])
     assert obj["code"] == want, (name, obj["code"], want)
+PYCODE
+
+# ── P1-C3：主要错误族的 code ─────────────────────────────────────────
+# 默认模式仍然逐字节不变：code 只出现在 JSON 模式的 code 字段里。
+cat > expected_undef.txt <<'GOLDEN'
+undef.py:1:7: error: undefined name 'undefined_xyz'
+      1 | print(undefined_xyz)
+        |       ^
+1 error
+GOLDEN
+
+"$PA" check undef.py >/dev/null 2>undef.err
+rc=$?
+if [ "$rc" -eq 1 ] && cmp -s undef.err expected_undef.txt; then
+    ok "default undef stderr 与基线逐字节相同"
+else
+    bad "default undef stderr 变了 (rc=$rc)"
+    diff -u expected_undef.txt undef.err | head -20
+fi
+"$PA" check --json-diagnostics undef.py >/dev/null 2>undef.json
+python3 - <<'PYCODE' && ok "类型/名字错误带 code（E2001/E2002）" || bad "类型/名字错误 code 不对"
+import json
+for name, want in (("undef.json", "E2001"), ("typ.json", "E2002")):
+    obj = json.loads(open(name, encoding="utf-8").read().splitlines()[0])
+    assert obj["code"] == want, (name, obj["code"], want)
+PYCODE
+
+# 降级路径（code generator 暂不支持）只走 build：默认输出文本不变、不带 code，
+# JSON 模式给出 E3001。
+PYADAMAS_CACHE_DIR="$WORK/cache" "$PA" build -o "$WORK/ell.bin" "$WORK/ell.py" \
+    >/dev/null 2>ell.err
+rc=$?
+if [ "$rc" -eq 1 ] &&
+    grep -q "Ellipsis is not supported by the code generator" ell.err &&
+    ! grep -q "E3001" ell.err; then
+    ok "default build 降级错文本不变且不带 code"
+else
+    bad "default build 降级错输出异常 (rc=$rc)"
+    head -5 ell.err
+fi
+PYADAMAS_CACHE_DIR="$WORK/cache" "$PA" build --json-diagnostics \
+    -o "$WORK/ell.bin" "$WORK/ell.py" >/dev/null 2>ell.json
+rc=$?
+python3 - <<'PYCODE' && ok "降级错带 code E3001" || bad "降级错 code 不对"
+import json
+obj = json.loads(open("ell.json", encoding="utf-8").read().splitlines()[0])
+assert obj["code"] == "E3001", (obj["code"], "E3001")
+PYCODE
+if [ "$rc" -eq 1 ]; then ok "json build ell rc=1"; else bad "json build ell rc=$rc (want 1)"; fi
+
+# 操作数类型错（二元运算判据）也是类型族：E2002，且默认输出不带 code。
+"$PA" check op.py >/dev/null 2>op.err
+rc=$?
+if [ "$rc" -eq 1 ] &&
+    grep -q "unsupported operand type(s) for +:" op.err &&
+    ! grep -q "E2002" op.err; then
+    ok "default check 操作数类型错文本不变且不带 code"
+else
+    bad "default check 操作数类型错输出异常 (rc=$rc)"
+    head -5 op.err
+fi
+"$PA" check --json-diagnostics op.py >/dev/null 2>op.json
+python3 - <<'PYCODE' && ok "操作数类型错带 code E2002" || bad "操作数类型错 code 不对"
+import json
+obj = json.loads(open("op.json", encoding="utf-8").read().splitlines()[0])
+assert obj["code"] == "E2002", (obj["code"], "E2002")
 PYCODE
 
 # build 路径也走统一 report()：stderr 只有诊断 JSON 行

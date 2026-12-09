@@ -132,7 +132,7 @@ VReg Lowerer::lower_yield_from(YieldFrom& y) {
         return const_none();
     }
     if (st_->is_coroutine) {
-        err(y.line, y.col, "'yield from' inside an async function is not supported");
+        err(y.line, y.col, "'yield from' inside an async function is not supported", "E3001");
         expr(*y.value);
         return const_none();
     }

@@ -53,7 +53,7 @@ std::optional<TypePtr> TypeChecker::json_call(const std::string& member, Call& c
                 continue;
             }
             err(c.line, c.col,
-                pa_format("json.{}() does not take keyword arguments", member));
+                pa_format("json.{}() does not take keyword arguments", member), "E2003");
             for (auto& k2 : c.keywords) expr(*k2.value);
             break;
         }
@@ -62,7 +62,7 @@ std::optional<TypePtr> TypeChecker::json_call(const std::string& member, Call& c
         if (member == "dumps") {
             if (a.size() != 1) {
                 err(c.line, c.col,
-                    pa_format("json.dumps() expects 1 argument, got {}", a.size()));
+                    pa_format("json.dumps() expects 1 argument, got {}", a.size()), "E2003");
             }
             return t_str();
         }
@@ -79,7 +79,7 @@ std::optional<TypePtr> TypeChecker::json_call(const std::string& member, Call& c
             if (a.size() != 2) {
                 err(c.line, c.col,
                     pa_format("json.loads() expects 1 or 2 arguments (text[, sample]), got {}",
-                                a.size()));
+                                a.size()), "E2003");
                 return t_unknown();
             }
             if (a[0] && !is_unknown(a[0]) && a[0]->kind != TyKind::Str)
@@ -98,7 +98,7 @@ std::optional<TypePtr> TypeChecker::json_call(const std::string& member, Call& c
         if (a.size() != nargs) {
             err(c.line, c.col,
                 pa_format("json.{}() expects {} argument{}, got {}", member, nargs,
-                            nargs == 1 ? "" : "s", a.size()));
+                            nargs == 1 ? "" : "s", a.size()), "E2003");
             return t_unknown();
         }
         // 少量静态校验：参数类别明显不对时早点报，运行期还能再兜一层。
@@ -109,7 +109,7 @@ std::optional<TypePtr> TypeChecker::json_call(const std::string& member, Call& c
             !is_unknown(a[1]) && a[1]->kind != TyKind::Str && a[1]->kind != TyKind::Int)
             err(c.args[1]->line, c.args[1]->col,
                 pa_format("json.{}() key must be a str or int, got '{}'", member,
-                            type_name(a[1])));
+                            type_name(a[1])), "E2002");
         if (member == "path" && a[1] && !is_unknown(a[1]) &&
             !(a[1]->kind == TyKind::List && !a[1]->sub.empty() && a[1]->sub[0] &&
               a[1]->sub[0]->kind == TyKind::Str))
