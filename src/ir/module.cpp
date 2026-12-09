@@ -1,4 +1,5 @@
 #include "ir/module.h"
+#include "ir/module_io.h"  // 本文件定义这两个函数（R10 头拆分）
 #include "typecheck/dict_audit.h"
 #include <cctype>
 #include <cstdlib>

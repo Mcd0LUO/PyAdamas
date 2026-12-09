@@ -106,6 +106,7 @@ PYADAMAS_NO_PROGCACHE | env | diagnostic | off | 0 | n-a | docs/development.md |
 PYADAMAS_NO_RA | env | diagnostic | off | 1 | key | docs/regalloc.md | 关闭寄存器分配（全 spill 基线，A/B 用）
 PYADAMAS_OPT_STATS | env | diagnostic | off | 0 | n-a | docs/semantics-audit-playbook.md | 打印各优化遍改了多少 IR（哪些遍真正生效）
 PYADAMAS_PCH | macro | stable | off | 0 | n-a | docs/compile-speed.md | CMake option：预编译公共标准库头（冷构建/CI 用）
+PYADAMAS_PCH_PROJECT | macro | experimental | off | 0 | n-a | docs/compile-speed.md | CMake option（需 PYADAMAS_PCH=ON）：PCH 二级方案，std 头 + 高扇入项目头；默认关，项目头一改整份失效
 PYADAMAS_PROGCACHE_DEBUG | env | diagnostic | off | 0 | n-a | docs/development.md | progcache 命中/失效调试输出
 PYADAMAS_RA_DEBUG | env | diagnostic | off | 0 | n-a | docs/regalloc.md | 寄存器分配过程调试输出
 PYADAMAS_RA_GRAPH | env | experimental | 未设（设非 0 → rc=2） | 0 | n-a | docs/experiment-switches.md | 已删除：图着色分配器只留报错口，防止 A/B 脚本误以为在跑另一条路径
