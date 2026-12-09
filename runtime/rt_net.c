@@ -9,6 +9,9 @@
 //     非阻塞 fd 保持 EAGAIN/BlockingIOError 语义，不偷偷帮用户等。
 //   * wait_readable/wait_writable 在 vthread 里同样让出等待，是后续 M:N/async
 //     统一调度器的挂起点；main 线程（无 vthread）退化为 poll 阻塞。
+#if !defined(_WIN32) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE 1   /* accept4 / SOCK_CLOEXEC（仅 Linux 用到，其余目标忽略） */
+#endif
 #include "rt_internal.h"
 
 #if defined(_WIN32)
@@ -45,6 +48,7 @@ int64_t pa_net_getsockopt_int(int64_t fd, int64_t level, int64_t name) { (void)f
 #include <errno.h>
 #include <fcntl.h>
 #include <netdb.h>
+#include <stdatomic.h>
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <poll.h>
@@ -58,6 +62,32 @@ int64_t pa_net_getsockopt_int(int64_t fd, int64_t level, int64_t name) { (void)f
 #ifndef MSG_NOSIGNAL
 #define MSG_NOSIGNAL 0
 #endif
+
+#if defined(MSG_DONTWAIT)
+#define NET_HAVE_DONTWAIT 1
+#else
+#define MSG_DONTWAIT 0
+#define NET_HAVE_DONTWAIT 0
+#endif
+
+/* ── 快速 IO 路径（PYADAMAS_NET_FASTIO，默认开；=0 逐位回退旧路径）─────────
+   旧路径每次 send/recv/recvfrom/accept 都先 fcntl(F_GETFL) 判「用户是否把 fd
+   设成非阻塞」，再 poll(0) 探一次就绪，最后才做真正的 syscall —— 一个本来
+   数据已就绪的 IO 要 3 次系统调用（ping-pong 一轮 4 次 IO 就是 12 次 + 调度器
+   唤醒的 2 次 poll）。新路径把顺序反过来：**先带 MSG_DONTWAIT 直接做 IO**，
+   就绪路径 1 次系统调用；只有拿到 EAGAIN 才 fcntl 判用户语义、才进入等待，
+   而此时已经确知 fd 未就绪，调度器 poll 集不必再做 poll(0) 预检
+   （pa_vt_wait_fd_nowait）。recv/recvfrom 直接把数据收进目标字符串的字符区，
+   省掉临时 malloc + memcpy + free。（MSG_DONTWAIT 是每次调用独立的标志，不改
+   fd 的 O_NONBLOCK 状态，因此阻塞/非阻塞语义与旧路径逐条一致。） */
+static int net_fastio(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char* v = getenv("PYADAMAS_NET_FASTIO");
+        on = NET_HAVE_DONTWAIT && !(v && v[0] == '0' && v[1] == 0);
+    }
+    return on;
+}
 
 static void net_raise(const char* what, int err) {
     const char* type = "OSError";
@@ -81,8 +111,18 @@ static void net_raise_gai(const char* what, int rc) {
 }
 
 // 解析 IPv4 地址（v1 只做 IPv4；IPv6 随 M:N 轮次补）。passive=1 用于 bind。
+//
+// 快速路径：目标本来就是数字点分地址（UDP/TCP 回包、benchmark 的常态）时
+// inet_pton 直接填 sockaddr，不走 getaddrinfo（实测 286ns → 32ns/次，含
+// snprintf 端口串的开销一起省掉）。非数字主机名仍原样回落 getaddrinfo，
+// 解析语义（含 NSS/DNS 与 AI_PASSIVE）与旧路径完全一致。
 static int net_resolve4(const char* host, int64_t port, int passive,
                         struct sockaddr_in* out) {
+    memset(out, 0, sizeof *out);
+    out->sin_family = AF_INET;
+    out->sin_port = htons((uint16_t)(port & 0xffff));
+    if (port >= 0 && port <= 65535 && inet_pton(AF_INET, host, &out->sin_addr) == 1) return 0;
+    memset(out, 0, sizeof *out);
     char service[24];
     snprintf(service, sizeof service, "%lld", (long long)port);
     struct addrinfo hints;
@@ -108,6 +148,44 @@ static int net_fd_nonblocking(int fd) {
     int flags = fcntl(fd, F_GETFL, 0);
     return flags >= 0 && (flags & O_NONBLOCK) != 0;
 }
+/* ── 用户 O_NONBLOCK 记账（fastio 路径专用）─────────────────────────────
+   阻塞 fd 上拿到 EAGAIN 时要回答一个问题：这个 fd 是用户显式设成非阻塞的
+   （→ 抛 BlockingIOError）还是本运行期自己的阻塞 fd（→ 等就绪再重试）。
+   旧路径每次 IO 都 fcntl(F_GETFL) 问内核；net 模块创建/关闭所有自己的 fd、
+   set_nonblocking 是改这个状态的唯一入口，所以在创建/close/set_nonblocking
+   处记账，IO 热路径就零系统调用。查不到记录的（外来 fd，例如 os.open/
+   os.dup 拿到的）**不缓存**、仍走 fcntl，语义与旧路径一致。
+   已知边界：绕过 net.close（例如 os.close）关闭 fd 后再被 os.open/os.dup
+   复用同一 fd 号并按 net API 使用时，记账可能过期；PYADAMAS_NET_FASTIO=0
+   整体回到旧路径。原子 relaxed 读写：M>1 无 GIL 下与 TSan 兼容（单字节值，
+   最坏只是一次过期读 → 与上面的边界同一后果）。 */
+#define NET_NB_FDS 4096
+#define NET_NB_UNKNOWN 0
+#define NET_NB_BLOCKING 1
+#define NET_NB_NONBLOCK 2
+static _Atomic unsigned char net_nb_flat[NET_NB_FDS];
+
+static void net_nb_set(int fd, int nonblocking) {
+    if (fd >= 0 && fd < NET_NB_FDS)
+        atomic_store_explicit(&net_nb_flat[fd],
+                              nonblocking ? NET_NB_NONBLOCK : NET_NB_BLOCKING,
+                              memory_order_relaxed);
+}
+
+static void net_nb_del(int fd) {
+    if (fd >= 0 && fd < NET_NB_FDS)
+        atomic_store_explicit(&net_nb_flat[fd], NET_NB_UNKNOWN, memory_order_relaxed);
+}
+
+/* IO 热路径用：记录命中就直接返回，未记录（外来 fd）回退 fcntl。 */
+static int net_fd_nonblocking_io(int fd) {
+    if (fd >= 0 && fd < NET_NB_FDS) {
+        unsigned char k = atomic_load_explicit(&net_nb_flat[fd], memory_order_relaxed);
+        if (k == NET_NB_BLOCKING) return 0;
+        if (k == NET_NB_NONBLOCK) return 1;
+    }
+    return net_fd_nonblocking(fd);
+}
 
 static int64_t net_now_ms(void) {
     struct timespec ts;
@@ -129,6 +207,21 @@ static int64_t net_poll_wait(int64_t fd, int64_t timeout_ms, short events) {
     if (pfd.revents & (events | POLLHUP | POLLERR | POLLNVAL)) return 1;
     return 0;
 }
+/* 等 fd 就绪：vthread 里挂进调度器 poll 集（跳过 poll(0) 预检，调用方刚拿到
+   EAGAIN 已确知未就绪）；主线程/无调度器退化为 poll 阻塞。 */
+static void net_block_until(int64_t fd, short events) {
+    if (pa_vt_active()) (void)pa_vt_wait_fd_nowait(fd, (events & POLLIN) ? 1 : 2);
+    else (void)net_poll_wait(fd, -1, events);
+}
+
+/* 阻塞 fd 上拿到 EAGAIN：用户显式把 fd 设成非阻塞时按 CPython 语义抛
+   BlockingIOError；否则（本运行期自己的阻塞 fd）等到就绪再让调用方重试。
+   只有慢路径才 fcntl(F_GETFL)，就绪路径零额外系统调用。 */
+static void net_eagain_wait(int64_t fd, short events, const char* what) {
+    int e = errno;
+    if (net_fd_nonblocking_io((int)fd)) net_raise(what, e);
+    net_block_until(fd, events);
+}
 
 // vthread 协作等待：只在「有 vthread 且 fd 是阻塞模式」时用。
 // 0.736：无限等待交给调度器 poll 集（事件驱动，fd 就绪直接唤醒本 vthread，
@@ -139,18 +232,44 @@ static void net_wait_ready(int64_t fd, short events) {
     (void)pa_vt_wait_fd(fd, ev, -1);
 }
 
+/* 建 fd 的统一收尾：快速路径用 SOCK_CLOEXEC 原子设位（省 2 次 fcntl），
+   老内核/非 Linux 或 =0 回退时仍走 fcntl 兜底。 */
+#if defined(__linux__) && defined(SOCK_CLOEXEC)
+#define NET_SOCK_CLOEXEC SOCK_CLOEXEC
+#else
+#define NET_SOCK_CLOEXEC 0
+#endif
+
 int64_t pa_net_socket(void) {
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    int fd;
+    if (net_fastio())
+        fd = socket(AF_INET, SOCK_STREAM | NET_SOCK_CLOEXEC, 0);
+    else
+        fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0 && errno == EINVAL && NET_SOCK_CLOEXEC)
+        fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) net_raise("socket", errno);
-    net_cloexec(fd);
+    if (!NET_SOCK_CLOEXEC || !net_fastio()) net_cloexec(fd);
+    net_nb_set(fd, 0);
     return (int64_t)fd;
 }
 
 PyAdamasList* pa_net_socketpair(void) {
     int sv[2] = {-1, -1};
-    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) net_raise("socketpair", errno);
-    net_cloexec(sv[0]);
-    net_cloexec(sv[1]);
+    int type = SOCK_STREAM | (net_fastio() ? NET_SOCK_CLOEXEC : 0);
+    if (socketpair(AF_UNIX, type, 0, sv) != 0) {
+        if (type != SOCK_STREAM && errno == EINVAL) {
+            if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) net_raise("socketpair", errno);
+        } else {
+            net_raise("socketpair", errno);
+        }
+    }
+    if (!NET_SOCK_CLOEXEC || !net_fastio()) {
+        net_cloexec(sv[0]);
+        net_cloexec(sv[1]);
+    }
+    net_nb_set(sv[0], 0);
+    net_nb_set(sv[1], 0);
     return pa_tuple_new_filled(2, 0, (int64_t)sv[0], (int64_t)sv[1], 0, 0);
 }
 
@@ -169,14 +288,40 @@ void pa_net_listen(int64_t fd, int64_t backlog) {
 }
 
 int64_t pa_net_accept(int64_t fd) {
-    if (pa_vt_active() && !net_fd_nonblocking((int)fd)) net_wait_ready(fd, POLLIN);
-    int c;
-    do {
+    if (!net_fastio()) {
+        if (pa_vt_active() && !net_fd_nonblocking((int)fd)) net_wait_ready(fd, POLLIN);
+        int c;
+        do {
+            c = accept((int)fd, NULL, NULL);
+        } while (c < 0 && errno == EINTR);
+        if (c < 0) net_raise("accept", errno);
+        net_cloexec(c);
+        return (int64_t)c;
+    }
+    /* accept 没有「单次调用非阻塞」标志：阻塞监听 fd 上直接 accept 会挂住整个
+       M，所以仍要先探就绪。旧路径 fcntl + poll(0) + accept；新路径先 poll(0)，
+       只在未就绪时才 fcntl 判用户是否显式把 fd 设成非阻塞，就绪时直接
+       accept4(SOCK_CLOEXEC)（省掉 fcntl + cloexec 共 3 次系统调用）。 */
+    if (!net_poll_wait(fd, 0, POLLIN)) {
+        int e = errno;
+        if (net_fd_nonblocking_io((int)fd)) net_raise("accept", e);
+        net_block_until(fd, POLLIN);
+    }
+    for (;;) {
+        int c;
+#if NET_SOCK_CLOEXEC
+        c = accept4((int)fd, NULL, NULL, NET_SOCK_CLOEXEC);
+#else
         c = accept((int)fd, NULL, NULL);
-    } while (c < 0 && errno == EINTR);
-    if (c < 0) net_raise("accept", errno);
-    net_cloexec(c);
-    return (int64_t)c;
+#endif
+        if (c >= 0) {
+            if (!NET_SOCK_CLOEXEC) net_cloexec(c);
+            net_nb_set(c, 0);
+            return (int64_t)c;
+        }
+        if (errno == EINTR) continue;
+        net_raise("accept", errno);
+    }
 }
 
 void pa_net_connect(int64_t fd, PyAdamasStr* host, int64_t port) {
@@ -210,52 +355,112 @@ void pa_net_connect(int64_t fd, PyAdamasStr* host, int64_t port) {
 }
 
 int64_t pa_net_send(int64_t fd, PyAdamasStr* data) {
-    if (pa_vt_active() && !net_fd_nonblocking((int)fd)) net_wait_ready(fd, POLLOUT);
-    ssize_t n;
-    do {
-        n = send((int)fd, data->data, (size_t)data->len, MSG_NOSIGNAL);
-    } while (n < 0 && errno == EINTR);
-    if (n < 0) net_raise("send", errno);
-    return (int64_t)n;
+    if (!net_fastio()) {
+        if (pa_vt_active() && !net_fd_nonblocking((int)fd)) net_wait_ready(fd, POLLOUT);
+        ssize_t n;
+        do {
+            n = send((int)fd, data->data, (size_t)data->len, MSG_NOSIGNAL);
+        } while (n < 0 && errno == EINTR);
+        if (n < 0) net_raise("send", errno);
+        return (int64_t)n;
+    }
+    for (;;) {
+        ssize_t n;
+        do {
+            n = send((int)fd, data->data, (size_t)data->len, MSG_NOSIGNAL | MSG_DONTWAIT);
+        } while (n < 0 && errno == EINTR);
+        if (n >= 0) return (int64_t)n;
+        if (errno != EAGAIN && errno != EWOULDBLOCK) net_raise("send", errno);
+        net_eagain_wait(fd, POLLOUT, "send");
+    }
 }
 
 int64_t pa_net_send_all(int64_t fd, PyAdamasStr* data) {
     int64_t sent = 0;
+    if (!net_fastio()) {
+        while (sent < data->len) {
+            if (pa_vt_active() && !net_fd_nonblocking((int)fd)) net_wait_ready(fd, POLLOUT);
+            ssize_t n = send((int)fd, data->data + sent, (size_t)(data->len - sent), MSG_NOSIGNAL);
+            if (n < 0) {
+                if (errno == EINTR) continue;
+                net_raise("send_all", errno);
+            }
+            if (n == 0) break;
+            sent += (int64_t)n;
+        }
+        return sent;
+    }
     while (sent < data->len) {
-        if (pa_vt_active() && !net_fd_nonblocking((int)fd)) net_wait_ready(fd, POLLOUT);
-        ssize_t n = send((int)fd, data->data + sent, (size_t)(data->len - sent), MSG_NOSIGNAL);
-        if (n < 0) {
-            if (errno == EINTR) continue;
-            net_raise("send_all", errno);
+        ssize_t n;
+        do {
+            n = send((int)fd, data->data + sent, (size_t)(data->len - sent),
+                     MSG_NOSIGNAL | MSG_DONTWAIT);
+        } while (n < 0 && errno == EINTR);
+        if (n > 0) {
+            sent += (int64_t)n;
+            continue;
         }
         if (n == 0) break;
-        sent += (int64_t)n;
+        if (errno != EAGAIN && errno != EWOULDBLOCK) net_raise("send_all", errno);
+        net_eagain_wait(fd, POLLOUT, "send_all");
     }
     return sent;
 }
 
 PyAdamasStr* pa_net_recv(int64_t fd, int64_t n) {
-    if (pa_vt_active() && !net_fd_nonblocking((int)fd)) net_wait_ready(fd, POLLIN);
-    size_t want = n > 0 ? (size_t)n : 1;
-    char* buf = (char*)malloc(want);
-    if (!buf) panic_c("out of memory");
-    ssize_t got;
-    do {
-        got = recv((int)fd, buf, (size_t)(n > 0 ? n : 0), 0);
-    } while (got < 0 && errno == EINTR);
-    if (got < 0) {
+    if (!net_fastio()) {
+        if (pa_vt_active() && !net_fd_nonblocking((int)fd)) net_wait_ready(fd, POLLIN);
+        size_t want = n > 0 ? (size_t)n : 1;
+        char* buf = (char*)malloc(want);
+        if (!buf) panic_c("out of memory");
+        ssize_t got;
+        do {
+            got = recv((int)fd, buf, (size_t)(n > 0 ? n : 0), 0);
+        } while (got < 0 && errno == EINTR);
+        if (got < 0) {
+            free(buf);
+            net_raise("recv", errno);
+        }
+        PyAdamasStr* s = str_new_bytes(buf, (int64_t)got);
         free(buf);
-        net_raise("recv", errno);
+        return s;
     }
-    PyAdamasStr* s = str_new_bytes(buf, (int64_t)got);
-    free(buf);
-    return s;
+    /* 字符区就是目标串的 data：省掉临时 malloc + memcpy + free。
+       注意：vthread 挂起时本 C 帧**不被 GC 扫描**（见 net_wait_ready 注释），
+       所以 EAGAIN 时必须先把未 seal 的串放掉再等，绝不能让堆对象跨挂起点。 */
+    int64_t want = n > 0 ? n : 1;
+    for (;;) {
+        PyAdamasStr* s = str_alloc_raw(want);
+        char* buf = (char*)s->data;
+        ssize_t got;
+        do {
+            got = recv((int)fd, buf, (size_t)(n > 0 ? n : 0), MSG_DONTWAIT);
+        } while (got < 0 && errno == EINTR);
+        if (got >= 0) {
+            buf[got] = '\0';
+            s->len = (int64_t)got;
+            s->pub = (int64_t)got;   /* bytes 语义：码点数 == 字节数 */
+            return s;
+        }
+        int e = errno;
+        pa_rc_dec(s);
+        if (e != EAGAIN && e != EWOULDBLOCK) net_raise("recv", e);
+        if (net_fd_nonblocking_io((int)fd)) net_raise("recv", e);
+        net_block_until(fd, POLLIN);
+    }
 }
 
 int64_t pa_net_socket_dgram(void) {
-    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    int fd;
+    if (net_fastio())
+        fd = socket(AF_INET, SOCK_DGRAM | NET_SOCK_CLOEXEC, 0);
+    else
+        fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0 && errno == EINVAL && NET_SOCK_CLOEXEC)
+        fd = socket(AF_INET, SOCK_DGRAM, 0);
     if (fd < 0) net_raise("socket", errno);
-    net_cloexec(fd);
+    if (!NET_SOCK_CLOEXEC || !net_fastio()) net_cloexec(fd);
+    net_nb_set(fd, 0);
     return (int64_t)fd;
 }
 
@@ -337,25 +542,71 @@ PyAdamasStr* pa_net_resolve(PyAdamasStr* host) {
 
 /* 返回 (data: bytes, host: str, port: int) 三元组（与 CPython recvfrom 一致）。 */
 PyAdamasList* pa_net_recvfrom(int64_t fd, int64_t n) {
-    if (pa_vt_active() && !net_fd_nonblocking((int)fd)) net_wait_ready(fd, POLLIN);
-    size_t want = n > 0 ? (size_t)n : 1;
-    char* buf = (char*)malloc(want + 1);
-    if (!buf) panic_c("out of memory");
-    struct sockaddr_in from;
-    socklen_t fl = (socklen_t)sizeof from;
-    ssize_t got;
-    do {
-        got = recvfrom((int)fd, buf, want, 0, (struct sockaddr*)&from, &fl);
-    } while (got < 0 && errno == EINTR);
-    if (got < 0) {
+    if (!net_fastio()) {
+        if (pa_vt_active() && !net_fd_nonblocking((int)fd)) net_wait_ready(fd, POLLIN);
+        size_t want = n > 0 ? (size_t)n : 1;
+        char* buf = (char*)malloc(want + 1);
+        if (!buf) panic_c("out of memory");
+        struct sockaddr_in from;
+        socklen_t fl = (socklen_t)sizeof from;
+        ssize_t got;
+        do {
+            got = recvfrom((int)fd, buf, want, 0, (struct sockaddr*)&from, &fl);
+        } while (got < 0 && errno == EINTR);
+        if (got < 0) {
+            free(buf);
+            net_raise("recvfrom", errno);
+        }
+        char hostbuf[64];
+        if (!inet_ntop(AF_INET, &from.sin_addr, hostbuf, sizeof hostbuf)) hostbuf[0] = '\0';
+        int port = (int)ntohs(from.sin_port);
+        PyAdamasStr* s = str_new_bytes(buf, (int64_t)got);
         free(buf);
-        net_raise("recvfrom", errno);
+        PyAdamasStr* h = str_new(hostbuf, (int64_t)strlen(hostbuf));
+        PyAdamasList* out = pa_list_new(3, 2);
+        pa_list_append(out, (int64_t)(uintptr_t)s, 1);
+        pa_list_append(out, (int64_t)(uintptr_t)h, 1);
+        pa_list_append(out, (int64_t)port, 0);
+        return out;
     }
+    int64_t want = n > 0 ? n : 1;
+    PyAdamasStr* s = NULL;
+    char* buf = NULL;
+    struct sockaddr_in from;
+    socklen_t fl;
+    ssize_t got = -1;
+    for (;;) {
+        /* 同 pa_net_recv：挂起前不放堆对象到 C 帧里。 */
+        if (!s) {
+            s = str_alloc_raw(want);
+            buf = (char*)s->data;
+        }
+        fl = (socklen_t)sizeof from;
+        do {
+            got = recvfrom((int)fd, buf, (size_t)want, MSG_DONTWAIT,
+                           (struct sockaddr*)&from, &fl);
+        } while (got < 0 && errno == EINTR);
+        if (got >= 0) break;
+        int e = errno;
+        if (e != EAGAIN && e != EWOULDBLOCK) {
+            pa_rc_dec(s);
+            net_raise("recvfrom", e);
+        }
+        if (net_fd_nonblocking_io((int)fd)) {
+            pa_rc_dec(s);
+            net_raise("recvfrom", e);
+        }
+        pa_rc_dec(s);
+        s = NULL;
+        buf = NULL;
+        net_block_until(fd, POLLIN);
+    }
+    buf[got] = '\0';
+    s->len = (int64_t)got;
+    s->pub = (int64_t)got;
     char hostbuf[64];
     if (!inet_ntop(AF_INET, &from.sin_addr, hostbuf, sizeof hostbuf)) hostbuf[0] = '\0';
     int port = (int)ntohs(from.sin_port);
-    PyAdamasStr* s = str_new_bytes(buf, (int64_t)got);
-    free(buf);
     PyAdamasStr* h = str_new(hostbuf, (int64_t)strlen(hostbuf));
     PyAdamasList* out = pa_list_new(3, 2);
     pa_list_append(out, (int64_t)(uintptr_t)s, 1);
@@ -365,6 +616,7 @@ PyAdamasList* pa_net_recvfrom(int64_t fd, int64_t n) {
 }
 
 void pa_net_close(int64_t fd) {
+    net_nb_del((int)fd);
     if (close((int)fd) != 0 && errno != EBADF) net_raise("close", errno);
 }
 
@@ -385,6 +637,7 @@ void pa_net_set_nonblocking(int64_t fd, int64_t on) {
     if (on) flags |= O_NONBLOCK;
     else flags &= ~O_NONBLOCK;
     if (fcntl((int)fd, F_SETFL, flags) < 0) net_raise("set_nonblocking", errno);
+    net_nb_set((int)fd, on != 0);
 }
 
 int64_t pa_net_getsockname_port(int64_t fd) {
