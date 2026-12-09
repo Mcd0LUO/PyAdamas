@@ -1,12 +1,17 @@
 // driver/build_parallel.h —— 并行构建调度 + 单模块构建三段（P4 从 build.cpp 拆出）
 #pragma once
 
+#include <mutex>
 #include <string>
 
 #include "driver/build.h"
 #include "driver/build_units.h"
 
 namespace pyadamas {
+
+// manifest 淘汰记账的进程级锁（定义在 build_parallel.cpp；build_unit_finish 与并行
+// 调度共用）。
+extern std::mutex g_manifest_mutex;
 
 bool parse_unit(ModuleUnit& u);
 bool assemble_object(const ModuleUnit& u, std::string& err);

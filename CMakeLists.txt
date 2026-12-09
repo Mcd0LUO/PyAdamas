@@ -36,6 +36,7 @@ set(PYADAMAS_SOURCES
   src/driver/build.cpp
   src/driver/build_units.cpp
   src/driver/build_parallel.cpp
+  src/driver/build_unit.cpp
             src/driver/build_manifest.cpp
   src/driver/link_win64.cpp
   src/driver/build_cache.cpp
