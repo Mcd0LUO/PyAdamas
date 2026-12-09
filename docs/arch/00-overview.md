@@ -56,8 +56,8 @@
 `tools/check_layers.sh` 只查 7 条禁止边（syntax→{typecheck,lower}、typecheck→{lower,backend}、lower→{backend,driver}、opt→driver），
 **这 7 条边目前全为 0，所以它「通过」**；上表 7 对双向边没有一条在检查范围内。`docs/architecture.md:63` 的「严格单向，没有环」是被自己的图证伪的。
 
-最贵的一行是 `ir/module.h:15` 的 `#include "typecheck/typecheck.h"`：它让 `typecheck.h` 的传递扇入达到 **184/211 TU（87%）**。
-静态模拟把它换成 `typecheck/types.h` 后是 **184→118（−36%）**——2 行改动，换来「改 TypeChecker 类不再重编整个 backend/opt」。
+最贵的一行是 `ir/module.h:15` 的 `#include "typecheck/typecheck.h"`：它让 `typecheck.h` 的传递扇入达到 **184/211 TU（87%）**；P0 的 include 归位先降到 118，
+P1-B 把类型内核下沉到 `common/type.h` 后为 **94/211 TU（44%）**——「改 TypeChecker 类不再重编整个 backend/opt」。
 
 配置面同样是「手工清单 vs 实际读取点」的账：编译器侧 `PYADAMAS_*` 唯一名 **91**（runtime 129、tools 32，三者去重 **219**），
 `docs/experiment-switches.md` 只登记 **33** 个；`Program` 有 19 个 bool + 2 个 int 开关，每个都要求手工参与模块缓存失效。
@@ -90,7 +90,7 @@
 
 | 交叉点 | A 组（抽象） | B 组（架构） | C 组（复杂度） | 结论 |
 |---|---|---|---|---|
-| `typecheck.h` 184/211 | 类型概念四套表示、缺 traits 表 | 模型放错层，2 行 include 可 −36% | 改它 = 87% TU 重编 | **P0：include 归位；P1：类型内核下沉** |
+| `typecheck.h` 184→118→94/211 | 类型概念四套表示、缺 traits 表 | 模型放错层，2 行 include 先 −36% | P1-B 后改它 = 44% TU 重编 | **P0：include 归位；P1-B：类型内核下沉（已落地）** |
 | `opt/vect_planner*` | 跨模块 friend、位置错 | 目录环、31% 的 opt | 向量化是后端 pass | **P0：搬回 backend（半天）** |
 | 缓存身份 | —（A 不涉） | 「缓存设计对，身份定义软」 | toolchain hash 占 97.9% build Ir | **P0：toolchain_id 读 build-id** |
 
@@ -134,7 +134,7 @@
 
 这次评审最容易走偏的是把「优雅」等同于「目录少、类小、文件短」。我的判据是三条：
 
-1. **变更局部性**：改一个语义，要动几个文件、重编几个 TU、跑几道闸门。本项目的数字是 4（str 方法）/ 16（IR 指令）/ 32（TyKind）/ 87% TU（typecheck.h）——这是最大的不优雅。
+1. **变更局部性**：改一个语义，要动几个文件、重编几个 TU、跑几道闸门。本项目的数字是 4（str 方法）/ 16（IR 指令）/ 32（TyKind）/ 44% TU（typecheck.h，P1-B 后）——这是最大的不优雅。
 2. **概念单一落点**：同一个概念有没有唯一的定义处和不变量检查。`ClassInfo`、`rtfn.def` 做到了；`Type`/签名/StrOp 没有。
 3. **不变量可执行**：约定是写在注释里，还是能被闸门证明。这里的强项恰恰是很多编译器项目缺的：asm 逐字节、difftest、`verify_ir`、rtfn 三重校验、strict contract、判负归档。
 
@@ -204,6 +204,6 @@
 
 1. **P0-1 `toolchain_id` 读 build-id**（0.5–1 人日）——全缓存命中 37×，单文件 build 3.7×，零算法风险。
 2. **P0-4 opt 三处预过滤 + LICM 批量**（2–3 人日）——把大函数从 n^2.2 拉回线性，最坏 6–10×。
-3. **P0-2 + P0-3 模型归位**（1 人日）——2 行 include + 一次目录移动，消掉 87% TU 的放大面和 4 个目录环，为 P1 的 `model/` 层铺路。
+3. **P0-2 + P0-3 模型归位**（1 人日）——2 行 include + 一次目录移动，先把 87% TU 的放大面降到 44%（P1-B 类型内核下沉后），并消掉 4 个目录环。
 
 三件合计约 4–5 人日，全部可用「asm 逐字节 + 套件 + difftest」验收；做完之后再决定 P1 的 8–12 人日要不要在 0.96 前占位。
