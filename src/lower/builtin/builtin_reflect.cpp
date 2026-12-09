@@ -462,6 +462,9 @@ VReg Lowerer::lower_builtin_reflect(const std::string& name, Call& c) {
                 dict_audit::write("lower", mod_.source_path, r->cls,
                                   "lower:reflect:nonliteral-name");
                 dict_demand::mark(r->cls);
+                // P6：内建 getattr/hasattr/setattr 的非字面量名走完整动态链，
+                // 需要方法 kind 位（①绑定方法值）与字段类型位（③ float/bool）。
+                mod_.dyn_attr_meta = true;
                 VReg obj = expr(*c.args[0]);
                 VReg nm = expr(*c.args[1]);
                 if (name == "hasattr")

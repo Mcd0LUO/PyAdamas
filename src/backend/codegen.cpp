@@ -440,7 +440,21 @@ std::string AsmGen::gen(const IRModule& m) {
                         emit_.out += emit_.line_buf;
                         // 条目：slot, flags, min_args, max_args（0.875 动态调用校验用）。
                         quad_dec(emit_.out, emit_.line_buf, static_cast<int64_t>(c.named_slots[k].slot));
-                        quad_dec(emit_.out, emit_.line_buf, static_cast<int64_t>(c.named_slots[k].flags));
+                        // P6 ①：模块出现动态属性路径时，flags 的 bit6..7 附加方法
+                        // 种类（0 普通 / 1 static / 2 class / 3 property getter）。
+                        // 默认路径只发原 flags，asm 逐字节不变。
+                        int64_t nm_flags = static_cast<int64_t>(c.named_slots[k].flags);
+                        if (m.dyn_attr_meta) {
+                            nm_flags |= static_cast<int64_t>(c.named_slots[k].kind) << 6;
+                            // bit8..12：float 形参位置掩码（绑定方法值跳板按调用
+                            // 点的表示决定是否要把裸 double 位模式装箱）。
+                            int64_t argmask = 0;
+                            for (size_t j = 0; j < c.named_slots[k].arg_kinds.size() && j < 5;
+                                 ++j)
+                                if (c.named_slots[k].arg_kinds[j]) argmask |= int64_t{1} << j;
+                            nm_flags |= argmask << 8;
+                        }
+                        quad_dec(emit_.out, emit_.line_buf, nm_flags);
                         quad_dec(emit_.out, emit_.line_buf, static_cast<int64_t>(c.named_slots[k].min_args));
                         quad_dec(emit_.out, emit_.line_buf, static_cast<int64_t>(c.named_slots[k].max_args));
                         // 0.878：动态入口包装器（float 形参/返回时需要；其余直接用方法体）。
@@ -473,7 +487,13 @@ std::string AsmGen::gen(const IRModule& m) {
                         append_num(emit_.line_buf, static_cast<int64_t>(k));
                         emit_.line_buf += "\n";
                         emit_.out += emit_.line_buf;
-                        quad_dec(emit_.out, emit_.line_buf, static_cast<int64_t>(c.named_fields[k].offset));
+                        // P6 ③：模块出现动态属性路径时，高 8 位打包字段类型位
+                        //（0 other / 1 int / 2 float / 3 bool）；运行期按低 56 位取偏移。
+                        // 默认路径原样发 offset，asm 逐字节不变。
+                        int64_t fld = static_cast<int64_t>(c.named_fields[k].offset);
+                        if (m.dyn_attr_meta)
+                            fld |= static_cast<int64_t>(c.named_fields[k].type) << 56;
+                        quad_dec(emit_.out, emit_.line_buf, fld);
                     }
                 }
             }
@@ -520,6 +540,30 @@ std::string AsmGen::gen(const IRModule& m) {
                 else
                     quad_sym(emit_.out, emit_.line_buf, entry_ref(static_cast<int>(i)));
                 emit_.out += "\t.quad 0\n";
+            }
+        }
+
+        // P6 ②：动态调用兜底的「代码地址 → 位置形参数」表（只在本模块出现
+        // 兜底适配器时发射）。运行期据此在把调用转给「签名未知的可调用值」
+        // 之前检查 arity —— 参数个数不符抛 TypeError（CPython 语义；旧实现
+        // 会按错位的寄存器静默算错值）。生成器入口签名不同，不登记。
+        if (m.dyn_call_arity && !m.funcs.empty()) {
+            section_relro();
+            emit_.out += "\t.align 8\n";
+            raw_label(emit_.out, emit_.line_buf, ".Ldynarity");
+            size_t n_arity = 0;
+            for (const auto& f : m.funcs)
+                if (!f->is_generator) ++n_arity;
+            quad_dec(emit_.out, emit_.line_buf, static_cast<int64_t>(n_arity));
+            for (size_t i = 0; i < m.funcs.size(); ++i) {
+                const IRFunction& f = *m.funcs[i];
+                if (f.is_generator) continue;
+                const std::string code = closure_needs_shim(f)
+                                             ? shim_label(static_cast<int>(i))
+                                             : entry_ref(static_cast<int>(i));
+                quad_sym(emit_.out, emit_.line_buf, code);
+                quad_dec(emit_.out, emit_.line_buf,
+                         static_cast<int64_t>(f.params.size()));
             }
         }
 
@@ -892,6 +936,10 @@ std::string AsmGen::gen(const IRModule& m) {
             if (has_named_classes)
                 emit_.out += pa_format("\tleaq .Lvtnamesreg(%rip), {}\n\tcall pa_dyn_register_meta\n",
                                         arg_reg_i(0));
+            // P6 ②：动态调用兜底的 arity 表（只在本模块出现兜底适配器时发射）。
+            if (m.dyn_call_arity && !m.funcs.empty())
+                emit_.out += pa_format("\tleaq .Ldynarity(%rip), {}\n\tcall pa_dyn_register_arity\n",
+                                        arg_reg_i(0));
             if (dbg_on_ && !dbg_entries_.empty())
             emit_.out += pa_format("\tleaq .Ldbgtab(%rip), {}\n\tcall pa_debug_register\n",
                                     arg_reg_i(0));
@@ -933,6 +981,10 @@ std::string AsmGen::gen(const IRModule& m) {
             emit_.out += "\tcall pa_static_strs_init\n";
             if (has_named_classes)
                 emit_.out += pa_format("\tleaq .Lvtnamesreg(%rip), {}\n\tcall pa_dyn_register_meta\n",
+                                        arg_reg_i(0));
+            // P6 ②：动态调用兜底的 arity 表（只在本模块出现兜底适配器时发射）。
+            if (m.dyn_call_arity && !m.funcs.empty())
+                emit_.out += pa_format("\tleaq .Ldynarity(%rip), {}\n\tcall pa_dyn_register_arity\n",
                                         arg_reg_i(0));
             if (dbg_on_ && !dbg_entries_.empty())
             emit_.out += pa_format("\tleaq .Ldbgtab(%rip), {}\n\tcall pa_debug_register\n",
