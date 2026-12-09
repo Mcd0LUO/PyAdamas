@@ -71,6 +71,8 @@ public:
     bool lang_gaps() const { return lang_gaps_; }
     bool strict_module_names() const { return strict_module_names_; }
     bool lenient_imports() const { return lenient_imports_; }
+    // 诊断用：本 TypeChecker 对应的源路径（PYADAMAS_AUDIT_DICT_WRITES 日志的 unit 列）。
+    const std::string& file() const { return file_; }
     void set_module_lookup(ModuleLookup lookup) { module_lookup_ = std::move(lookup); }
 
     // cimport 的 .cpya 查找路径（驱动注入）。

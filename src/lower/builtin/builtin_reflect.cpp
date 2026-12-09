@@ -1,5 +1,6 @@
 // lower/builtin_reflect.cpp —— 内置函数：反射与属性
 #include "lower/impl.h"
+#include "typecheck/dict_audit.h"
 #include "common/tag_defs.h"
 #include "ir/module.h"  // fnv1a64：isinstance 的稳定类 id（0.531）
 #include "common/pa_format.h"
@@ -453,6 +454,8 @@ VReg Lowerer::lower_builtin_reflect(const std::string& name, Call& c) {
         if (!an) {
             TypePtr r = strip_optional(tc_.type_of(c.args[0].get()));
             if (r && r->kind == TyKind::Class && r->cls) {
+                dict_audit::write("lower", mod_.source_path, r->cls,
+                                  "lower:reflect:nonliteral-name");
                 r->cls->needs_dict = true;
                 VReg obj = expr(*c.args[0]);
                 VReg nm = expr(*c.args[1]);
@@ -506,6 +509,8 @@ VReg Lowerer::lower_builtin_reflect(const std::string& name, Call& c) {
             (void)expr(*c.args[0]);  // 保留求值副作用
             if (f || prop || meth) return const_bool(true);
             // 静态字段没有：查运行期动态属性表（类带槽时）。
+            dict_audit::write("lower", mod_.source_path, ot->cls,
+                              "lower:reflect:hasattr-missing");
             ot->cls->needs_dict = true;
             VReg obj2 = expr(*c.args[0]);
             if (optional) obj2 = guard_not_none(obj2, *an);
@@ -536,6 +541,8 @@ VReg Lowerer::lower_builtin_reflect(const std::string& name, Call& c) {
                         pa_format("getattr() of method '{}' must be called with ()", *an));
                 else {
                     // 静态字段没有：查运行期动态属性表。
+                    dict_audit::write("lower", mod_.source_path, ot->cls,
+                                      "lower:reflect:getattr-missing");
                     ot->cls->needs_dict = true;
                     VReg dflt = c.args.size() == 3 ? expr(*c.args[2]) : const_int(0);
                     return call_runtime(RtFn::AttrGet, t_unknown(),
@@ -569,6 +576,8 @@ VReg Lowerer::lower_builtin_reflect(const std::string& name, Call& c) {
                 return const_none();
             }
             // 静态没有这个字段：写进运行期动态属性表。
+            dict_audit::write("lower", mod_.source_path, ot->cls,
+                              "lower:reflect:setattr-missing");
             ot->cls->needs_dict = true;
             VReg val = coerce(expr(*c.args[2]), tc_.type_of(c.args[2].get()), t_unknown());
             call_void(RtFn::AttrSet, {obj, const_str(*an), val});
@@ -613,8 +622,10 @@ VReg Lowerer::lower_builtin_reflect(const std::string& name, Call& c) {
         // AttrDict 返回借用引用（可能 NULL＝从没 setattr 过），DictUpdate
         // 自己 retain 元素，这里不 push_temp、不 dec。
         bool dyn = false;
-        for (const ClassInfo* p = ot->cls; p; p = p->base)
+        for (const ClassInfo* p = ot->cls; p; p = p->base) {
+            dict_audit::read("lower", mod_.source_path, p, "lower:reflect:vars-dyn");
             if (p->needs_dict) { dyn = true; break; }
+        }
         if (dyn) {
             VReg ad = call_runtime(RtFn::AttrDict, mk_dict(t_str(), t_unknown()), {obj});
             Inst cmp;

@@ -1,4 +1,5 @@
 // typecheck/stmt.cpp —— 语句类型检查：控制流、try/with、赋值与解包
+#include "typecheck/dict_audit.h"
 #include "typecheck/typecheck.h"
 
 #include <filesystem>
@@ -506,6 +507,7 @@ void TypeChecker::assign(Expr& target, TypePtr value, int line, int col) {
                     return;
                 }
                 // 动态属性已开启：obj.x = v 落运行期 dict（AttrSet）。
+                dict_audit::read("front", file(), ot->cls, "tc:stmt:assign-attr-gate");
                 if (ot->cls->needs_dict) return;
                 err(line, col,
                     pa_format("'{}' object has no attribute '{}'", ot->cls->name, at->attr),

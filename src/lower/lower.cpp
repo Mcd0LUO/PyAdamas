@@ -1,5 +1,6 @@
 // lower/lower.cpp —— 降级驱动：预扫描、函数编译与模块入口
 #include "lower/impl.h"
+#include "typecheck/dict_audit.h"
 
 #include "ir/verify.h"
 #include "opt/opt.h"
@@ -303,7 +304,11 @@ void Lowerer::collect_classes(std::vector<StmtPtr>& body) {
                 }
                 // 动态属性槽挂在字段之后；需要它的类（含继承链）加一个指针。
                 bool need_dict = false;
-                for (const ClassInfo* k = ci.get(); k; k = k->base) need_dict |= k->needs_dict;
+                for (const ClassInfo* k = ci.get(); k; k = k->base) {
+                    dict_audit::read("lower", mod_.source_path, k,
+                                     "lower:class:dict-chain");
+                    need_dict |= k->needs_dict;
+                }
                 irc.dict_off = need_dict ? 8 * (irc.n_fields + 1) : 0;
                 mod_.classes.push_back(std::move(irc));
                 break;

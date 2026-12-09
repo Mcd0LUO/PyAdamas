@@ -1,6 +1,7 @@
 // lower/expr_assign.cpp —— 赋值目标与表达式主分派
 #include <cstdio>
 #include "lower/impl.h"
+#include "typecheck/dict_audit.h"
 #include "common/pa_format.h"
 #include <limits>
 #include <unordered_map>
@@ -405,6 +406,8 @@ void Lowerer::assign_to(Expr& target, VReg v, TypePtr vty) {
                 auto* f = ot->cls->field(at.attr);
                 if (!f) {
                     // 静态没有这个字段：写进运行期动态属性表。
+                    dict_audit::write("lower", mod_.source_path, ot->cls,
+                                      "lower:expr:attr-store-fallback");
                     ot->cls->needs_dict = true;
                     VReg obj2 = expr(*at.value);
                     if (opt) obj2 = guard_not_none(obj2, pa_format("attribute '{}'", at.attr));

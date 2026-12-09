@@ -131,6 +131,21 @@ tools/sync-server.sh --build      # 推送后顺带在服务器上增量构建 +
 python3 tools/split_class.py <src.h> <ClassName> <out.h> <out.cpp>
 ```
 
+## audit_dict_writes.py —— needs_dict 写/读审计（P2-2 S0）
+
+回答「lower 阶段的 `ClassInfo::needs_dict` 写是否都是 front 已置位的重复」
+（决定 import emit 能否只冻结 front、lower 只读）。编译器侧开关默认关、
+零产物变化，见 `src/typecheck/dict_audit.h`；日志格式与分析口径见脚本文件头。
+
+```bash
+PYADAMAS_AUDIT_DICT_WRITES=/tmp/dict.log bash tests/run_tests.sh build/lead build/lead/pyadamas
+python3 tools/audit_dict_writes.py /tmp/dict.log          # 0=PASS / 1=FAIL / 2=INCONCLUSIVE
+python3 tools/audit_dict_writes.py --selftest             # 不依赖编译器，自检解析/判据
+```
+
+注意：必须 `--rebuild`（modcache/progcache 命中会跳过 front/lower，日志为空）；
+审计开关不参与缓存键。
+
 ## 其它
 
 - `lsda_ref/` —— LSDA 字节格式的参考实现；

@@ -1,6 +1,7 @@
 // lower/expr_assign.cpp —— 赋值目标与表达式主分派
 #include <cstdio>
 #include "lower/impl.h"
+#include "typecheck/dict_audit.h"
 #include "common/pa_format.h"
 #include <limits>
 #include <unordered_map>
@@ -634,6 +635,8 @@ VReg Lowerer::expr(Expr& e) {
                     return const_none();
                 }
                 // 静态没有这个属性：查运行期动态属性表。
+                dict_audit::write("lower", mod_.source_path, ot->cls,
+                                  "lower:expr:attr-read-fallback");
                 ot->cls->needs_dict = true;
                 VReg obj2 = expr(*a.value);
                 if (opt) obj2 = guard_not_none(obj2, pa_format("attribute '{}'", a.attr));

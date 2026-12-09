@@ -32,6 +32,7 @@
 
 PYADAMAS_ALIGN_CHECK | env | diagnostic | off | 1 | key | docs/stack-alignment.md | 每个函数入口插入 rsp 对齐自检（不齐 ud2），用于定位栈对齐破坏；会改 asm，已进缓存键
 PYADAMAS_AS_EXECUTABLE | macro | stable | 空串（回退 cc -c） | 0 | n-a | - | configure 探测到的 as 路径；ELF 目标直调汇编省一次 gcc 驱动
+PYADAMAS_AUDIT_DICT_WRITES | env | diagnostic | off | 0 | n-a | docs/arch/16-parallel-design.md | needs_dict 写/读审计日志（P2-2 S0）：报告 lower 写是否已有 front 置位
 PYADAMAS_AVX2 | env | stable | on | 1 | key | docs/vectorization-generalization.md | 通用向量化的 4-lane AVX2 发射路径；=0 关闭（运行期仍按 CPU 派发）
 PYADAMAS_AVX512 | env | stable | on | 1 | key | docs/avx512-plan.md | 8-lane AVX-512 向量化发射；=0 关闭
 PYADAMAS_BORROW_DBG | env | diagnostic | off | 0 | n-a | docs/borrow-loop-design.md | 打印借用槽细化的命中/放弃原因
