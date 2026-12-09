@@ -206,6 +206,15 @@ std::string toolchain_id() {
             const char* v = std::getenv(k);
             if (v && v[0] != '\0') { cg += k; cg += '='; cg += v; cg += ';'; }
         }
+        // P2-C1（S1）：PYADAMAS_JOBS_EMIT=2 是「front 串行 + lower/codegen 并行」
+        // 的两阶段模式：它冻结 needs_dict 布局。接受路径与串行逐字节相同，但
+        // S0 前提被打破时模式 2 会回退串行、不写出两阶段产物；为避免两阶段
+        // 产物与默认/模式 1 的缓存条目互相误命中，只把 =2 折进指纹。=0/1
+        // （含未设）的缓存身份与改动前完全一致。
+        if (const char* emit_mode = std::getenv("PYADAMAS_JOBS_EMIT");
+            emit_mode != nullptr && emit_mode[0] == '2' && emit_mode[1] == '\0') {
+            cg += "PYADAMAS_JOBS_EMIT=2;";
+        }
         // 运行时换了分配器调试版（PYADAMAS_CANARY/GUARD）时，同一份源码
         // 会链接出不同行为的目标程序；模块对象本身与运行时变体无关，但
         // 把调试版摘要也并进工具链指纹更保守（换回默认时命中缓存也安全）。

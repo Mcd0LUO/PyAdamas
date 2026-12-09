@@ -384,6 +384,7 @@ struct ClassInfo {
     // 实例需要动态属性槽（反射访问了静态字段没有的名字，或 setattr 过一个
     // 非类字面量名字）。降级时给实例末尾留一个 dict 指针槽。
     bool needs_dict = false;
+    // P2-C1（S1）：写点统一走 mark_needs_dict()（见本头末尾），冻结期只读。
     // 有「看不见的父类」：基类是外部导入的类型（unittest.TestCase、
     // OrderedDict……）或者内建 object。这类类的成员表必然不全，查不到
     // 属性/方法时只能认输返回 unknown —— 否则标准库里每个测试类都会被
@@ -548,6 +549,42 @@ struct ClassInfo {
         return false;
     }
 };
+
+// P2-C1（S1）：ClassInfo::needs_dict 的跨阶段共享状态守卫（实现见
+// lower/lower.cpp；默认全关，只有 PYADAMAS_JOBS_EMIT=2 的两阶段并行构建打开）。
+//   * watching：phase 1 记录「front 在 imported flat 记录上写 needs_dict」。
+//     这类写会让「全部 front 完成后」的全局状态比串行前缀更激进（串行里更早
+//     的 lower 看不到后面的 front 写），两阶段模式必须整程序回退串行。
+//   * frozen：phase 2 冻结，lower 写点经 mark_needs_dict() 只读；遇到「本该写
+//     （旧值 false）」就置 violation —— S0 审计的反例（如
+//     tests/modules/xmod_getattr 的 lower:expr:attr-read-fallback），驱动
+//     join 后整程序回退串行重降。
+namespace dict_layout {
+bool frozen();
+void set_frozen(bool frozen);
+bool watching();
+void set_watching(bool watching);
+bool imported_write_seen();
+void note_imported_write();
+bool violation();
+void note_violation();
+void reset();
+}  // namespace dict_layout
+
+// needs_dict 写点统一入口（front 4 处 + lower 6 处）。
+// 默认 / JOBS_EMIT=0/1 路径不冻结、不监视 → 行为与旧代码逐字节一致（同一 store）。
+inline void mark_needs_dict(ClassInfo* c) {
+    if (dict_layout::frozen()) {
+        if (!c->needs_dict) dict_layout::note_violation();
+        return;
+    }
+    // 只有「真正把 imported flat 记录从 false 改成 true」才需要回退：值不变
+    // 的重复写在串行/两阶段下对后续可见性没有差别。
+    if (dict_layout::watching() && c->imported() && !c->needs_dict)
+        dict_layout::note_imported_write();
+    c->needs_dict = true;
+}
+
 // 抽象方法检查：按「自身 → 基类」顺序找每个抽象方法最先定义它的那一层，
 // 若那一层是 @abstractmethod 就是未实现。看不全的类（open：外部导入的基类
 // 成员表缺失）不判，避免误杀 unittest.TestCase 这类。
