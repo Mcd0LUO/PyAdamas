@@ -535,8 +535,16 @@ static bool setup_program(Program& prog, const std::string& path,
         }
         // 内联/devirt 深化：PYADAMAS_INLINE_OPT=1 开启（O3 默认开），参与缓存失效。
         prog.inline_opt = gate("PYADAMAS_INLINE_OPT");
-        // 只读借用槽细化：PYADAMAS_BORROW_OPT=1 开启（O3 默认开），参与缓存失效。
-        prog.borrow_opt = gate("PYADAMAS_BORROW_OPT");
+        // 只读借用槽细化：**R14 起 -O2 默认开**（R14 修掉 print 锁/flush 被
+        // classify_rt 判 Bad 导致整函数跳过借用分析的问题后，12 基准 Ir ±0、
+        // obj_dispatch −49%、dict_wordfreq −7.3%；difftest/suite/ASan 全绿）。
+        // 显式 =0 仍可关（-O0/-O1 不启用，保持调试产物简单）。
+        prog.borrow_opt = [&] {
+            if (const char* e = std::getenv("PYADAMAS_BORROW_OPT")) {
+                return e[0] != '0' && e[0] != '\0';
+            }
+            return opt_level >= 2;
+        }();
         // `s = s + t` 唯一所有者原地追加：**0.952 起 -O2 默认开**（原来只在 O3）。
         //
         // 循环里 `s = s + t` 不开这个优化是 O(n²)：每轮重新分配并拷贝整个串。
