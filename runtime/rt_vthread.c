@@ -31,6 +31,7 @@ void pa_vt_join(int64_t h) { (void)h; panic_c("vthreads are not supported on Win
 void pa_vt_sleep(int64_t ms) { (void)ms; panic_c("vthreads are not supported on Windows yet"); }
 int64_t pa_vt_active(void) { return 0; }
 int64_t pa_vt_wait_fd(int64_t fd, int64_t events, int64_t timeout_ms) { (void)fd; (void)events; (void)timeout_ms; return 0; }
+int64_t pa_vt_wait_fd_nowait(int64_t fd, int64_t events) { (void)fd; (void)events; return 0; }
 void pa_vt_shutdown(void) { pa_heap_drain_all(); }
 void pa_vt_gc_scan(void) {}
 
@@ -867,6 +868,40 @@ static int vt_poll_ready(int wait_ms) {
     return woke;
 }
 
+/* 把 revents 归一成调用方的 events 位（1=可读 2=可写）。 */
+static inline int64_t vt_poll_mask(short revents, short ev) {
+    int64_t m = 0;
+    if ((revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) && (ev & POLLIN)) m |= 1;
+    if ((revents & POLLOUT) && (ev & POLLOUT)) m |= 2;
+    return m;
+}
+
+/* 调度器内挂起等 fd（仅调度器线程访问 poll 集）。
+   precheck=1：先 poll(0) 探一次（pa_vt_wait_fd 的调用方可能已经就绪）；
+   precheck=0：调用方刚拿到 EAGAIN，直接挂进集合（省一次系统调用）。 */
+static int64_t vt_wait_fd_sched(int64_t fd, short ev, int64_t events, int precheck) {
+    struct pollfd one;
+    one.fd = (int)fd;
+    one.events = ev;
+    one.revents = 0;
+    if (precheck && poll(&one, 1, 0) > 0) {
+        int64_t m = vt_poll_mask(one.revents, ev);
+        if (m) return m;
+    }
+    PaVt* self = vt_current;
+    if (vt_poll_add((int)fd, ev, self) < 0) {
+        /* 集合满：退化成 1ms 轮询（正确性优先）。 */
+        while (poll(&one, 1, 0) <= 0) pa_vt_sleep(1);
+        return vt_poll_mask(one.revents, ev);
+    }
+    self->fd_ready = 0;
+    self->fd_wait_fd = fd;
+    self->fd_wait_events = events;
+    vt_block(VT_WAIT_FD);
+    self->fd_wait_fd = -1;
+    return self->fd_ready;
+}
+
 int64_t pa_vt_wait_fd(int64_t fd, int64_t events, int64_t timeout_ms) {
     short ev = 0;
     if (events & 1) ev |= POLLIN;
@@ -880,37 +915,30 @@ int64_t pa_vt_wait_fd(int64_t fd, int64_t events, int64_t timeout_ms) {
         one.revents = 0;
         int rc = poll(&one, 1, timeout_ms < 0 ? -1 : (int)timeout_ms);
         if (rc <= 0) return 0;
-        int64_t m = 0;
-        if ((one.revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) && (ev & POLLIN)) m |= 1;
-        if ((one.revents & POLLOUT) && (ev & POLLOUT)) m |= 2;
-        return m;
+        return vt_poll_mask(one.revents, ev);
     }
-    /* 先做一次非阻塞检查：已就绪就不进调度器。 */
-    struct pollfd one;
-    one.fd = (int)fd;
-    one.events = ev;
-    one.revents = 0;
-    if (poll(&one, 1, 0) > 0) {
-        int64_t m = 0;
-        if ((one.revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) && (ev & POLLIN)) m |= 1;
-        if ((one.revents & POLLOUT) && (ev & POLLOUT)) m |= 2;
-        if (m) return m;
+    return vt_wait_fd_sched(fd, ev, events, 1);
+}
+
+/* 0.952（netio）：调用方已确知 fd 未就绪（阻塞 fd 上刚拿到 EAGAIN），跳过 poll(0)
+   预检直接挂进调度器 poll 集 —— 省一次系统调用。只给 rt_net.c 快速 IO 路径用。 */
+int64_t pa_vt_wait_fd_nowait(int64_t fd, int64_t events) {
+    short ev = 0;
+    if (events & 1) ev |= POLLIN;
+    if (events & 2) ev |= POLLOUT;
+    if (ev == 0) return 0;
+    if (!vt_current) {
+        /* 防御：没有 vthread 时退化成阻塞 poll（rt_net 只在 vt_active 时来）。 */
+        struct pollfd one;
+        one.fd = (int)fd;
+        one.events = ev;
+        one.revents = 0;
+        int rc;
+        do { rc = poll(&one, 1, -1); } while (rc < 0 && errno == EINTR);
+        if (rc <= 0) return 0;
+        return vt_poll_mask(one.revents, ev);
     }
-    PaVt* self = vt_current;
-    if (vt_poll_add((int)fd, ev, self) < 0) {
-        /* 集合满：退化成 1ms 轮询（正确性优先）。 */
-        while (poll(&one, 1, 0) <= 0) pa_vt_sleep(1);
-        int64_t m = 0;
-        if ((one.revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) && (ev & POLLIN)) m |= 1;
-        if ((one.revents & POLLOUT) && (ev & POLLOUT)) m |= 2;
-        return m;
-    }
-    self->fd_ready = 0;
-    self->fd_wait_fd = fd;
-    self->fd_wait_events = events;
-    vt_block(VT_WAIT_FD);
-    self->fd_wait_fd = -1;
-    return self->fd_ready;
+    return vt_wait_fd_sched(fd, ev, events, 0);
 }
 
 static int vt_woken(PaVt* self, int reason) {

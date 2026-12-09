@@ -16,6 +16,9 @@
 
 namespace pyadamas {
 
+// 定义在 vect_avx2.cpp（R9 整数 Eq/Ne 4-lane 开关）。
+bool vect_avx2_cmp_on();
+
 namespace {
 
 // double 的位模式（与 backend/vect_jvec.cpp 的同名 helper 同口径）。
@@ -957,8 +960,13 @@ bool VectPlanner::try_loop(const Block& b) {
     for (const Access& a : L.accesses) if (a.coef == 0) L.avx_int = false;
     // 重复地址累加写只有 SSE2 序列（4-lane 发射器不认这个角色）→ 也留给 SSE2。
     for (Role r : L.role) if (r == Role::AccStore) L.avx_int = false;
-    // 4-lane 发射器没有 Cmp 序列 -> SSE2 2-lane。
-    if (L.has_cmp) L.avx_int = false;
+    // R9：整数 Eq/Ne 比较（`count += (a[i] == c)` 这类 predicate 归约）已有
+    // 4-lane 序列（vect_avx2.cpp 的 Cmp 步骤：vpcmpeqq 逐 64 位 lane + >>63）。
+    // 证不出来的形态（有序比较 / 指针判等 / 寄存器不够）由发射器在计划阶段
+    // 整段返回 false，回退 SSE2。
+    // 回退判据：PYADAMAS_AVX2_CMP=0（新开关，默认开）或 PYADAMAS_AVX2=0 时
+    // 恢复基线判据（含 Cmp 的循环整段留给 SSE2，tf 尾快路径与改动前一致）。
+    if (L.has_cmp && !vect_avx2_cmp_on()) L.avx_int = false;
     // 跨组地址区间不相交守卫只有 SSE2 序列（4-lane 发射器不认）→ 留给 SSE2。
     if (!L.dj_guards.empty()) L.avx_int = false;
     // 不变量步长（两 lane 是 q / q+p 的散射访问）只有 SSE2 序列。

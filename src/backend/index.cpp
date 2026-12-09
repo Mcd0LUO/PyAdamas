@@ -234,6 +234,43 @@ void AsmGen::gen_index_store_unchecked(const Inst& in) {
     // kind==0（A1 前 list[float] 就是 kind0，0.903 起静态字面量变 kind4 后
     // 这条克隆快路径的守卫会先失败、走原路径，不会被误用）。
     if (in.imm == 1 && (hk == 0 || hk == 4)) {
+        // PYADAMAS_IDX_FAST（默认开）：无调用直线序列，按操作数当前位置
+        // 直接寻址：base/index 在寄存器里就不搬；value 是立即数/寄存器时
+        // 直接写内存（省掉「装 rax → 写回」的中间一步）。
+        if (idx_fast_on()) {
+            const MOperand& bop = src_mop(in.a);
+            const MOperand& iop = src_mop(in.b);
+            MReg breg = bop.kind == MOperandKind::Reg ? bop.reg : kMRegNone;
+            if (breg == kMRegNone || breg == sp) {
+                emit2(MOp::kMovq, bop, r0);
+                breg = r0;
+            }
+            emit2(MOp::kMovq, op_mem(breg, 16), sp);
+            MReg ireg = iop.kind == MOperandKind::Reg ? iop.reg : kMRegNone;
+            if (ireg == kMRegNone || ireg == sp || ireg == breg) {
+                emit2(MOp::kMovq, iop, r1);
+                ireg = r1;
+            }
+            const MOperand dst_mem = op_mem(sp, ireg, 8);
+            const MOperand& vop = src_mop(in.c);
+            if (is_fp(in.c)) {
+                if (vop.kind == MOperandKind::Reg && vop.reg >= kXmm0 && vop.reg <= kXmm15)
+                    emit2(MOp::kMovsd, vop, dst_mem);
+                else {
+                    emit2(MOp::kMovsd, vop, kXmm0);
+                    emit2(MOp::kMovsd, kXmm0, dst_mem);
+                }
+            } else if (vop.kind == MOperandKind::Imm) {
+                // global_imm_/const_val_ 只收 32 位范围，movq 立即数合法。
+                emit_imm(MOp::kMovq, vop.imm, dst_mem);
+            } else if (vop.kind == MOperandKind::Reg) {
+                emit2(MOp::kMovq, vop, dst_mem);
+            } else {
+                emit2(MOp::kMovq, vop, kRax);
+                emit2(MOp::kMovq, kRax, dst_mem);
+            }
+            return;
+        }
         emit2(MOp::kMovq, src_mop(in.a), r0);
         emit2(MOp::kMovq, src_mop(in.b), r1);
         emit2(MOp::kMovq, op_mem(r0, 16), sp);

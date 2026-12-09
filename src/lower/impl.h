@@ -4,7 +4,6 @@
 // 生成器与协程。这里放共享的 FuncCtx/ClosureMeta 和 Lowerer 声明。
 #pragma once
 
-#include <algorithm>
 #include <functional>
 #include <memory>
 #include <optional>

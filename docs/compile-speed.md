@@ -525,3 +525,34 @@ PCH 把 `src/common/pch_std.h`（45 个高频标准库头）预编译；0.730 �
   的中心头守卫继续挡重模板头。
 - 类体片段头（`backend/core.h`/`emit.h`/`tag.h`/`regalloc.h`/`vect*.h`）**不能写 include/namespace**；
   它们需要的东西由包含它们的 .cpp 先引入。
+
+## 14. R9 第三轮头文件卫生：lower/impl.h 去掉未使用的 `<algorithm>`
+
+`src/lower/impl.h` 传递扇入 70，正文（645 行，主要是 `Lowerer` 声明 + 内联谓词）没有任何
+`std::sort/find/min/max/...` 使用，但 `#include <algorithm>` 让它成为 57 个 lower TU 的
+**唯一** `<algorithm>` 提供者。
+
+做法：删掉该 include；唯一靠传递依赖用到算法的是 `src/lower/impl_slots.cpp`
+（`std::ranges::sort`），改为在该 .cpp 直接 `#include <algorithm>`。行为零变化
+（头文件只影响编译期可见性）。`tests/check_size.sh` 的 `check_heavy` 把 algorithm 加进
+`lower/impl.h` 黑名单防回归。
+
+实测（build/lead 的 compile_commands 命令 + `-fsyntax-only`，本机负载 7–8）：
+
+| 指标 | 前 | 后 |
+|---|---|---|
+| 代表 TU 预处理行数（lower/call、lower/lower、lower/exc、lower/stmt_for） | 103,285–102,926 | 92,927–92,568（**−10,358 行 / −10.0%**） |
+| `-fsyntax-only` 交替 4 轮中位（同 4 个 TU） | 1.99 / 2.25 / 1.96 / 1.88 s | 1.93 / 2.20 / 1.89 / 1.87 s（**−0.6% ~ −3.7%**） |
+| 218 个 TU `-fsyntax-only`（含 `-Werror` 原 flags） | 全绿 | 全绿 |
+
+复现口径：从 `build/lead/compile_commands.json` 取该 TU 的编译命令，把 `-c/-o` 换成
+`-fsyntax-only`（`-E | wc -l` 得预处理行数），`-I` 指向被测工作树；交替测量抵消负载漂移。
+估计全量 clean build 收益 <1%（57 TU × 10k 行 ≈ 0.6M 行，只占全量 19M 预处理行的 3%），
+属“顺手清账 + 防回归”，不是大杠杆。
+
+剩余更大候选（本轮未做，需 lead 排期）：
+1. `src/cimport/native_sigs.h` 的 `<filesystem>`（8 个 TU；每个 TU 少 30,511 行，含
+   `<format>`/locale/<chrono>/<sstream> 子树）——需把 path 相关 inline 函数挪进新 .cpp。
+2. `src/ir/module.h` 的 `<expected>`/`<functional>`（传递扇入 134；`<expected>` 闭包 17,247 行）——
+   把 `encode/decode_module_interface` 两个声明拆到 `ir/module_io.h`。
+

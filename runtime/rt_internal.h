@@ -2361,6 +2361,9 @@ void pa_vt_sleep(int64_t ms);
 int64_t pa_vt_active(void);
 /* vthread 里的 fd 等待：events 位 1=可读 2=可写；无限等待走调度器 poll 集。 */
 int64_t pa_vt_wait_fd(int64_t fd, int64_t events, int64_t timeout_ms);
+/* 同 pa_vt_wait_fd，但调用方**已经知道 fd 未就绪**（阻塞 fd 上刚拿到 EAGAIN）：
+   跳过 poll(0) 预检直接挂进调度器 poll 集。仅 rt_net.c 快速 IO 路径用。 */
+int64_t pa_vt_wait_fd_nowait(int64_t fd, int64_t events);
 void pa_vt_shutdown(void);
 void pa_vt_gc_scan(void);
 void* pa_chan_new(int64_t kind, int64_t cap);

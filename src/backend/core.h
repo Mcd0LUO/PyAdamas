@@ -408,6 +408,20 @@ private:
     static bool temp_fwd_on();
     static bool fwd_global_on();  // FWD_TEMP 规则 2（load.global 直用），默认关
 
+    // ── PYADAMAS_IDX_FAST（默认开）：unchecked 下标的操作数直用 ──
+    //
+    // unchecked（BCE 证明过 0<=idx<len）下标读写是**无调用**的直线序列，
+    // 但旧实现一律把 base/index 搬进 ABI 实参寄存器（%rdi/%rsi）再算：
+    //   索引本来就在寄存器里时白多一条 mov；元素装载后又「load 到 %rax」
+    // 再让紧邻的 Cmp 从 %rax 读。
+    // 这里按操作数**当前位置**直接发指令：base/index 已经在寄存器里就用
+    // 它做寻址；value 是立即数/寄存器时直接写内存；元素只被紧邻 Cmp 读时
+    // 整条装载不发，别名到元素的内存操作数（cmp 直接读内存）。全部是
+    // 无调用路径（unchecked），不涉及 ABI 实参约定。
+    static bool idx_fast_on();
+    // 元素只被紧邻 Cmp 读（IndexLoadUnchecked、确定整型）→ 可直接比较内存。
+    bool can_fuse_index_load_cmp_mem(const Inst& in, const Inst& nx) const;
+
     // ── PYADAMAS_INT_TESTFUSE（默认开）：零值测试的掩码运算整条免发 ──
     //
     // 形状：`%a = bin.bitand %x, M` 或 `%a = bin.mod %x, 2^k`（%a 单次使用、

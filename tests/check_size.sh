@@ -170,7 +170,7 @@ check_heavy src/backend/impl.h 'algorithm|charconv|chrono|cstring|functional|ini
 check_heavy src/backend/live_interval.h 'algorithm'
 check_heavy src/typecheck/typecheck.h 'functional|ranges'
 check_heavy src/typecheck/types.h 'algorithm|ranges'
-check_heavy src/lower/impl.h 'cstdlib|limits|set'
+check_heavy src/lower/impl.h 'algorithm|cstdlib|limits|set'  # R9：正文无算法符号使用，57 个 lower TU 的 <algorithm> 唯一提供者（§14）
 check_heavy src/common/ast.h 'variant'
 check_heavy src/cimport/pydecl.h 'cmath|cstdio|cstdlib'
 
