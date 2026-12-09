@@ -11,6 +11,17 @@ using namespace optdetail;
 
 namespace {
 
+// R15（默认开；PYADAMAS_INLINE_NONNEG=0 逐字节回退）：内联体保留降级期打的
+// vreg 非负标记。丢了标记，内联副本里的常数取模会退回有符号魔数路径
+// （abs/符号还原/余数修正，每轮多 ~9 条）。
+bool inline_nonneg_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_INLINE_NONNEG");
+        return !(v != nullptr && v[0] == '0' && v[1] == '\0');
+    }();
+    return on;
+}
+
 struct DefRef {
     IrOp op = IrOp::ConstNone;
     int64_t imm = 0;
@@ -262,6 +273,14 @@ void inline_at(IRFunction& fn, size_t bi, size_t ii, const IRFunction& callee,
     for (size_t v = 0; v < callee.vreg_ty.size(); ++v) {
         vmap[v] = static_cast<VReg>(fn.vreg_ty.size());
         fn.vreg_ty.push_back(callee.vreg_ty[v]);
+        // R15：内联体把降级期打的**非负标记**一起搬过来（见 inline_nonneg_on
+        // 注释）。vreg_nonneg 允许比 vreg_ty 短（多个优化遍新增 vreg 不维护
+        // 它），这里先补齐长度再写；关闭开关时逐字节回到旧行为。
+        if (!inline_nonneg_on()) continue;
+        if (fn.vreg_nonneg.size() < fn.vreg_ty.size())
+            fn.vreg_nonneg.resize(fn.vreg_ty.size(), 0);
+        fn.vreg_nonneg[vmap[v]] =
+            v < callee.vreg_nonneg.size() ? callee.vreg_nonneg[v] : 0;
     }
     bool want_zero = ret_slot >= 0;
     for (int s = 0; s < ns && !want_zero; ++s)

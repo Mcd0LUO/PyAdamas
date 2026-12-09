@@ -102,7 +102,17 @@ bool AsmGen::can_fuse_branch(const Inst& in, const Inst& nx) const {
         // str/bytes 走内容比较（pa_str_eq 慢路径），融合成指针 cmpq 会静默判不等
         // （zipfile magic 校验，基线 0.327 已存在）；浮点交给 gen_cmp_branch_fp（ja/jae 归 NaN 假分支，== 补 jp）。
         TypePtr t = ty_of(in.a);
-        if (t && (t->kind == TyKind::Str || t->kind == TyKind::Bytes)) return false;
+        if (t && (t->kind == TyKind::Str || t->kind == TyKind::Bytes)) {
+            // R15（PYADAMAS_CMP_STRCONST）：一侧是编译期 str 字面量（<=8 字节）
+            // 且是 Eq/Ne 时，内容相等性可以展开成「长度立即数 + 逐字节立即数
+            // + 条件跳转」，由 gen_cmp_strconst_branch 发射。**顺序比较
+            // （< <= > >=）不放行**：内容顺序不是指针顺序，融合成 cmpq 会静默
+            // 错值（这里曾把 `s[i] >= "0"` 放进相等特化，decimal 解析直接坏）。
+            if (in.cop != CmpKind::Eq && in.cop != CmpKind::Ne) return false;
+            VReg x = kNoReg;
+            VReg c = kNoReg;
+            return cmp_strconst_operand(in, &x, &c) != nullptr;
+        }
         return true;
     }
 
@@ -112,6 +122,38 @@ void AsmGen::gen_cmp_branch(const Inst& in, const Inst& br) {
         if (ir_is_float(ty_of(in.a))) {
             gen_cmp_branch_fp(in, br);
             return;
+        }
+        {
+            TypePtr bt = ty_of(in.a);
+            if (bt && (bt->kind == TyKind::Str || bt->kind == TyKind::Bytes)) {
+                if (in.cop == CmpKind::Eq || in.cop == CmpKind::Ne) {
+                    // can_fuse_branch 只在「一侧是编译期 str 字面量且 Eq/Ne」
+                    // 时放行 str；这里不会落到普通路径（那是指针比较，内容
+                    // 比较会静默错值）。
+                    gen_cmp_strconst_branch(in, br);
+                    return;
+                }
+                // 顺序比较兜底：can_fuse_branch 不放行，正常到不了这里。
+                // 用 pa_str_cmp 三路比较 + setcc，绝不发指针比较。
+                comment(pa_format("{} -> {} (str order)", in.text(), br.text()));
+                emit2(MOp::kMovq, src_mop(in.a), arg_reg_i(0));
+                emit2(MOp::kMovq, src_mop(in.b), arg_reg_i(1));
+                spill_fp_slots();
+                line("call pa_str_cmp");
+                reload_fp_slots();
+                line("cmpq $0, %rax");
+                switch (in.cop) {
+                    case CmpKind::Lt: line("setl %al"); break;
+                    case CmpKind::Le: line("setle %al"); break;
+                    case CmpKind::Gt: line("setg %al"); break;
+                    default: line("setge %al"); break;
+                }
+                emit2(MOp::kMovzbq, kAl, kRax);
+                line("testq %rax, %rax");
+                emit_jmp(MOp::kJne, block_label(br.target));
+                emit_jmp(MOp::kJmp, block_label(br.target2));
+                return;
+            }
         }
         comment(pa_format("{} -> {}", in.text(), br.text()));
         const MOperand& sa = src_mop(in.a);
@@ -565,6 +607,14 @@ bool AsmGen::can_fuse_bin_value_use(const Inst& in, const Inst& nx) const {
     if (cross_block_[in.dst]) return false;
     if (tag_.tags_enabled && is_unk_ty(ty_of(in.dst))) return false;
     if (nx.op == IrOp::Return) return nx.a == in.dst;
+    // R15：整数 Bin 结果只被紧邻的 str(int) 转换消费时也把结果留在 %rax。
+    // 转换的快路径/慢路径都先把源装进实参寄存器，读 %rax 的那条 mov 就是
+    // 唯一读者（单次使用 + 不跨块），语义不变。
+    if (nx.op == IrOp::Convert && nx.a == in.dst) {
+        if (!str_int_inline_on()) return false;
+        TypePtr dt = nx.ty;
+        return dt && dt->kind == TyKind::Str;
+    }
     if (nx.op != IrOp::CallDirect) return false;
     bool arg = false;
     for (VReg v : nx.args)
@@ -589,6 +639,26 @@ bool AsmGen::bin_commutative(BinKind b) {
         default:
             return false;   // sub/shl/shr/div/mod/floordiv/pow 不换序
     }
+}
+
+// R15：str(int) 的转换结果只被紧邻的 CallRt 实参消费：留在 %rax，让调用点
+// 的实参装载直接吃 %rax（省掉「结果 → 临时槽 store → 实参 load」两条）。
+// 判据纯 IR 结构：相邻、单次使用、不跨块、目标类型 str、消费指令是 CallRt
+// 且把该 vreg 当实参。结果串是 rc=1 的新对象，仅作实参转交，两条指令之间
+// 没有调用/分配点，不存在根扫描窗口。
+bool AsmGen::can_fuse_str_convert_arg(const Inst& in, const Inst& nx) const {
+    if (opt_ < 2) return false;
+    if (!str_int_inline_on()) return false;
+    if (in.op != IrOp::Convert) return false;
+    if (in.dst == kNoReg) return false;
+    if (!in.ty || in.ty->kind != TyKind::Str) return false;
+    if (in.dst >= use_count_.size() || use_count_[in.dst] != 1) return false;
+    if (cross_block_[in.dst]) return false;
+    if (tag_.tags_enabled && vreg_tagged(in.dst)) return false;
+    if (nx.op != IrOp::CallRt) return false;
+    for (VReg v : nx.args)
+        if (v == in.dst) return true;
+    return false;
 }
 
 // 调用结果与 Bin 之间允许夹的整数常量条数上限。

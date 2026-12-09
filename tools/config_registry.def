@@ -56,6 +56,7 @@ PYADAMAS_CACHE_MAX_MB | env | diagnostic | 512 | 0 | n-a | docs/development.md |
 PYADAMAS_CANARY | env | diagnostic | off | 0 | n-a | docs/memory-debug.md | 链接分配器 canary 调试版运行时（需 rt_allocdbg.o 已构建）
 PYADAMAS_CC_FLAGS | env | diagnostic | 空串 | 0 | n-a | docs/development.md | 额外 cc 编译/链接 flags；--asan 内部 setenv 传入 sanitizer 选项
 PYADAMAS_CDECL_CPP | env | experimental | cc | 1 | key | docs/arch/12-architecture.md | cimport 预处理所用 C 编译器；换编译器会改变展开结果，已进缓存键
+PYADAMAS_CMP_STRCONST | env | experimental | on | 1 | key | - | R15 str 相等比较一侧是编译期字面量（<=8 字节）时特化成「长度 + 字节立即数」逐字节比较，省常量侧两次 len 检查与 data 装载；默认开，=0 逐字节回退旧快路径
 PYADAMAS_CHECK_TYPE_OWNERSHIP | macro | diagnostic | 未定义 | 0 | n-a | - | 手动 -D 打开：读 TypePtr/类 alive 标志校验（仅调试，发现 UAF）
 PYADAMAS_CROSS_CC | env | stable | x86_64-w64-mingw32-gcc | 0 | n-a | docs/targets.md | Win64 目标的交叉汇编/链接器路径
 PYADAMAS_DEVIRT_DBG | env | diagnostic | off | 0 | n-a | docs/inline-devirt-design.md | 打印去虚拟化/函数变量间接调用优化决策
@@ -80,11 +81,13 @@ PYADAMAS_GUARD | env | diagnostic | off | 0 | n-a | docs/memory-debug.md | 链�
 PYADAMAS_INLINE_DBG | env | diagnostic | off | 0 | n-a | docs/inline-devirt-design.md | 打印内联/去虚拟化决策
 PYADAMAS_HUGEPAGE | runtime-env | experimental | on | 0 | n-a | docs/experiment-switches.md | runtime/rt_list.c 读取：≥2 MiB 的列表 data 缓冲在 Linux 上 madvise(MADV_HUGEPAGE)，把跨步写/顺序扫的 dTLB 压力从 4 KiB 页换成 2 MiB 页；=0 关闭，非 Linux/内核不支持时本来就 no-op，语义零影响
 PYADAMAS_IDX_FAST | env | stable | on | 1 | key | docs/experiment-switches.md | R9 下标 unchecked 快路径：无调用直线序列直接寻址、单次使用元素值别名到 Cmp 内存操作数、kind0 存储直接写；默认开，=0 逐字节回退
+PYADAMAS_IDX_STR_MIN | env | experimental | on | 1 | key | - | R15 str 下标快路径的下标守卫合成一次无符号比较（同时挡负下标与越界），省 test/js 两条；默认开，=0 逐字节回退旧序列
 PYADAMAS_ILV_GUARD_SLIM | env | experimental | on | 1 | key | - | 仿射版本化守卫强度削减（R11）：同槽基址/长度在守卫里只 load 一次（长度守卫与 kind 守卫复用），仿射偏移恒 0 时省掉 bound-1+0 的 add 与恒真的 off>=0 检查（nqueens 每次 place 守卫 −8 条）；默认开，=0 逐字节回退
 PYADAMAS_ILV_GUARD_V2 | env | experimental | on | 1 | key | - | 仿射版本化守卫再削（R12）：取消 R11 的基址/长度缓存（缓存值跨检查块要栈中转，nqueens 比不缓存多 3 条/次；其它 11 基准 ±30 条噪声），并把「off 是编译期常量 0」纳入便宜化：省 bound-1+0 的 add、恒真 off>=0、以及可被 max<len 覆盖的回绕检查（bound-1<0 时循环不执行）；默认开，=0 回到 R11 缓存版行为
 PYADAMAS_INLINE_LIST | env | experimental | off | 1 | key | docs/experiment-switches.md | call.rt pa_list_get/pa_list_set 的内联下标快路径（R2 容器内联实验，backend/inline_containers.cpp；门控关逐字节不变）
 PYADAMAS_INLINE_OPT | env | experimental | off（-O3 开） | 1 | key | docs/experiment-switches.md | 内联/devirt 深化
 PYADAMAS_INLINE_STRDICT | env | stable | on | 1 | key | docs/experiment-switches.md | R4b：dict[str,标量]/set[str] 专用快入口（chash + 开放寻址探测内联；调用点形状收窄，回落尾调用化）；默认开，=0 回退通用入口
+PYADAMAS_INLINE_NONNEG | env | experimental | on | 1 | key | - | R15 内联体克隆时保留降级期 vreg 非负标记（常数取模走无符号魔数、少 abs/符号还原/余数修正 ~9 条/轮）；默认开，=0 逐字节回退（内联副本不带标记）
 PYADAMAS_INT_TESTFUSE | env | experimental | on | 1 | key | docs/arch/43-r8-testfuse.md | 零值测试的掩码运算整条免发：`x & M` / `x % 2^k` 的结果只被紧邻的 `cmp.eq/ne ..., 0`+branch 用于零值判定时，改发一条 `testq $M, x`（collatz `if n % 2 == 0` 每轮 3 条并成 1 条）；默认开，=0 产物逐字节回退
 PYADAMAS_INT_INPLACE_DIV | env | experimental | on | 1 | key | docs/arch/43-r8-testfuse.md | 2 的幂除数/取模在「目标位置 == 左操作数寄存器」时就地算（`n = n // 2` 从 mov+sar+mov 三条变 sar 一条）；默认开，=0 产物逐字节回退
 PYADAMAS_IR_CHECK | env | diagnostic | off | 0 | n-a | docs/ir.md | lowering 后 IR 结构自检（失败 abort）
@@ -149,6 +152,7 @@ PYADAMAS_STRICT_CONTRACT_DEPS | env | stable | off | 0 | n-a | docs/static-bound
 PYADAMAS_STRICT_CONTRACT_ENTRY | env | stable | off | 0 | n-a | docs/static-boundary-contract.md | 对入口程序模块也跑契约检查
 PYADAMAS_STR_IADD | env | experimental | off（-O2 起开） | 1 | key | docs/str-iadd-design.md | s = s + t 唯一所有者原地追加（把 O(n^2) 拼接降为 O(1)）
 PYADAMAS_STR_IADD_DBG | env | diagnostic | off | 0 | n-a | docs/str-iadd-design.md | str iadd 命中/放弃调试输出
+PYADAMAS_STR_INT_INLINE | env | experimental | on | 1 | key | - | R15 str(int) 个位数内联：0<=v<10 直接取 pa_char_tab 驻留单字节串（与运行时同对象），省 pa_str_from_i64 调用；默认开，=0 逐字节回退到调用
 PYADAMAS_STR_HASH_FUSE | runtime-env | experimental | off | 0 | n-a | docs/runtime.md | runtime/rt_core.c 读取：拼接结果（<=8 字节）在拷贝字节时顺带算好 chash（FNV+mix64 与 dict_str_hash 同一实现），默认关、=1 开启；仅影响运行期行为不进 codegen
 PYADAMAS_STR_INT_CACHE | runtime-env | stable | on | 0 | n-a | docs/runtime.md | runtime/rt_core.c 读取：str(int) 的小整数（绝对值 <1000）十进制串驻留表（零分配、零 RC、chash 预算），默认开；=0 回退每次新分配
 PYADAMAS_SUPER_DEBUG | env | diagnostic | off | 0 | n-a | - | 多继承 thunk/父类调用调试输出
