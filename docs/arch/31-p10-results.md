@@ -6,6 +6,8 @@
 ## 0. 闸门（master 合并后）
 
 - full：suite **761/0**、difftest **692/0**、cache_key 26/26、bench-12x4 48/48、check_size、win64、mn_skeleton。
+- ASan 全量套件（`PYADAMAS_TEST_ASAN=1`）：**761/0**，并因此发现并修复一个 ASan 构建下的真实错值 bug（见 §2 末）。
+- 警告：full 里 `mn_skeleton` 偶发假红（`net_vthread` 20s 超时，单跑/重跑通过），与本轮改动无关。
 - flag-on 独立验证：`PYADAMAS_BCE=1` suite/difftest 全绿；`PYADAMAS_INLINE_STRDICT=1` suite/difftest 全绿 + ASan 抽例；`PYADAMAS_MIR=1` suite 全绿、nbody/spectral asm 与默认逐字节相同。
 
 ## 1. R2b：评估结论 + 两个回归修复（lead 直接改）
@@ -38,8 +40,10 @@
 | dict_wordfreq | 1,441.68M | **1,210.82M** | **−16.0%** |
 | rec_memo(dict[int,int]) | 1,816.38M | 1,816.38M | **±0（税归零）** |
 
-墙钟：wordfreq flag-on −0.7%（min-of-9，噪声内）；语义：flag-on suite/difftest 全绿、ASan 抽例 0 错、新用例 off/on/CPython 逐字节一致。
+墙钟：wordfreq flag-on −0.7%（min-of-9，噪声内）；语义：flag-on suite/difftest 全绿、新用例 off/on/CPython 逐字节一致。
 **结论：R4b 已满足「命中即纯赢」**，建议下一轮做默认化（需同时改 main 三态 gating、toolchain_id、registry 默认、cache_key 翻转，并接受 modcache 一次性失效 ≈60s）。
+
+**ASan 套件抓到的 bug（P6 ① 遗留）**：`--asan` 运行时用 `-mstackrealign` 编译，GCC 栈重对齐 prologue 会占用 `%r10` 保存原栈指针，而绑定方法值跳板 `pa_dyn_boundm_tramp` 依赖「入口处 r10 = 闭包」→ ASan 构建下取到垃圾环境（`missing closure environment` 或跳非可执行地址）。修法：跳板改 `__attribute__((naked))`，在**任何 prologue 之前** `movq %r10, %r9; jmp pa_dyn_boundm_body`，C 体用第 6 实参收 env。修后 ASan 全量套件 761/0、`dynattr_method_value` 输出与 CPython 一致；非 ASan 路径不变。
 
 ## 3. MIR：第三次判负，块级混合会错值 → 已回退
 
@@ -48,7 +52,33 @@
 - **MIR 三轮结论**：P-A 首版 Ir +44%/+79%；P-A2 门槛把所有热函数挡回（零覆盖）；块级混合零收益且错值。真正的瓶颈是**后端收益丢失**（向量化、热槽提升），不是「缺一个 MIR 层」。
 - 建议：把 MIR 实现（约 2000 行 + 3 个开关 + 字段预算占用）**删除**，只保留 [26-mir-design.md](26-mir-design.md) 作为设计记录；需要复活可从 git 历史取。是否删除留待拍板。
 
-## 4. 下一步（建议优先级）
+## 4. 重跑四语言基准（本轮收尾）
+
+同一 12 用例 × 4 语言（`bench/compare/run_compare.py`），本机 loadavg 5–6，跑了两轮：
+
+| 用例 | PyAdamas/Go | PyAdamas/最快编译实现 | 备注 |
+|---|---|---|---|
+| matmul | 0.47–0.51 | 0.51–0.68 | 向量化赢 |
+| mandelbrot | 0.69–0.40 | 0.75–0.88 | 向量化赢 |
+| binary_trees | 0.56–0.99 | 0.62–0.99 | 平/赢 |
+| fasta | 0.40–0.87 | 0.63–1.10 | 噪声大 |
+| fannkuch | 0.74–1.18 | 1.18–1.66 | 噪声大 |
+| collatz | 1.03–1.62 | 1.59–1.63 | 输 |
+| sieve | 1.54–0.89 | 1.99–1.09 | 噪声大 |
+| wordfreq | 1.22–1.91 | 1.46–1.91 | 输 |
+| fib | 1.37–4.21 | 1.54–4.21 | 输 |
+| nqueens | 1.50–1.23 | 1.50–1.55 | 输 |
+| nbody | 2.13–3.76 | 2.35–3.76 | 输 |
+| spectral_norm | 4.21–3.13 | 4.21–3.13 | 输 |
+
+口径与结论：
+
+1. **默认路径本轮没有改动**（所有新能力默认关；spectral_norm 的 callgrind Ir 实测 5,951,722 = P6 时的 5,951,717，逐条相同）→ 基准**不应**有系统性变化。
+2. 两轮之间同一用例的比值能差 1.5–2×（nbody 2.35 vs 3.76、fib 1.54 vs 4.21），本机多租户负载下墙钟不可跨轮比较；0.951 的表是安静窗口跑的，不能直接对。
+3. 结构结论不变：**matmul/mandelbrot/binary_trees/fasta 已赢**；**nbody/spectral 仍是最慢的两例（2–4× Go）**，与 24 号文档的归因一致（槽位/向量化/边界，而不是容器调用）。
+4. 要拿到「优化落地后的比分」，需要先把 R4b（wordfreq）默认化、并做 R3（类型化数组 SIMD，nbody/spectral）——本轮都是 opt-in，不进默认比分。
+
+## 5. 下一步（建议优先级）
 
 1. **R4b 默认化**（已验证纯赢，收益确定）。
 2. **R2b 再评估**：nbody 的 Ir −9.1% 未落到墙钟，先查是「克隆后寄存器压力」还是「分支/前端」；不成立就保持 opt-in。

@@ -377,12 +377,20 @@ static int64_t dyn_boundm_dispatch(int64_t impl, int64_t self, int64_t argc,
 // 绑定方法值闭包的入口。间接调用点传：第 i 个实参进第 i 个整型寄存器，
 // 闭包对象在 %r10（统一调用约定）。这里读回闭包对象，取出绑好的 self 与
 // 方法信息，把调用实参原样转发。
-int64_t pa_dyn_boundm_tramp(int64_t a0, int64_t a1, int64_t a2, int64_t a3,
-                            int64_t a4, int64_t a5) {
-    (void)a5;
-    uintptr_t env = 0;
-    // 入口处 %r10 就是闭包对象（调用点在 call 前设置）。prologue 不碰 %r10。
-    __asm__ __volatile__("movq %%r10, %0" : "=r"(env));
+//
+// 注意：`--asan` 的运行时用 `-mstackrealign` 编译，GCC 的栈重对齐 prologue
+// 会把 %r10 当临时寄存器保存原栈指针 —— 于是「入口处 r10 = 闭包」的约定在
+// ASan 构建里失效（dynattr_method_value 在 ASan 套件里错值/崩溃即此）。
+// 用 naked 入口在任何 prologue 之前把 r10 搬到第 6 个整型实参寄存器 r9，
+// 再跳进正常编译的 C 实现体；C 侧不再读 r10。
+__attribute__((naked)) int64_t pa_dyn_boundm_tramp(int64_t, int64_t, int64_t, int64_t,
+                                                   int64_t, int64_t) {
+    __asm__ __volatile__("movq %r10, %r9");
+    __asm__ __volatile__("jmp pa_dyn_boundm_body");
+}
+
+__attribute__((used)) static int64_t pa_dyn_boundm_body(int64_t a0, int64_t a1, int64_t a2, int64_t a3,
+                                  int64_t a4, uintptr_t env) {
     if (!env) dyn_fail("TypeError", "bound method value: missing closure environment");
     int64_t* clos = (int64_t*)env;
     PyAdamasList* self_cell = (PyAdamasList*)(uintptr_t)clos[2];
