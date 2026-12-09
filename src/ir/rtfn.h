@@ -773,5 +773,6 @@ enum class RtFn : uint16_t {
     DynGetAttrOr,          // (obj, name str*, dflt) -> unknown  完整解析；缺属性 → dflt（拥有引用）
     DynGetAttrNeed,        // (obj, name str*) -> unknown  完整解析；缺属性 → AttributeError
     DynHasAttr,            // (obj, name str*) -> bool  完整解析（含 dict/字段/方法/dunder）
+    ListFill,              // (list*, i64 v, i64 n, i64 heap) -> void  append 填充惯用法批量版
 };
 #include "ir/rtfn_names.h"

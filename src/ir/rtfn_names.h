@@ -783,6 +783,7 @@ inline const char* rt_name(RtFn f) {
         case RtFn::DynGetAttrOr: return "pa_dyn_get_attr_or";
         case RtFn::DynGetAttrNeed: return "pa_dyn_get_attr_need";
         case RtFn::DynHasAttr: return "pa_dyn_has_attr";
+        case RtFn::ListFill: return "pa_list_fill";
     }
     return "?";
 }

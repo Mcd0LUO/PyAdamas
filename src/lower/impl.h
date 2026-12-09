@@ -249,6 +249,8 @@ void emit_rethrow_from_slots(int ts, int msgs);
     void lower_for_range(For& f, Call& c);
     // 切片拷贝惯用法：for k in range(lo,hi): dst.append(src[k]) → 批量拷贝。
     bool lower_copy_range_idiom(For& f, Call& c);
+    // append 填充惯用法：while i < N: dst.append(v); i = i + 1 → pa_list_fill。
+    bool lower_append_fill_idiom(While& f);
     void lower_for_range_obj(For& f, VReg r);
     void lower_for_range_core(For& f, VReg start, VReg stop, VReg step_v, bool dyn_step,
                                int64_t step, const Call* c);
