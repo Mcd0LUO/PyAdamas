@@ -299,6 +299,9 @@ public:
         bool slot_is_temp(int slot) const;
         VReg temp_store_val(int slot) const;
         bool vect_alias_plan();   // 别名 / 跨 lane 依赖分析（阶段 B5，实现在 backend/vect_planner.cpp）
+        // R7：跨组「地址区间不相交」守卫证明后的重复装载合并（实现在
+        // backend/vect_planner_alias.cpp；调用点 plan_aliases 之后）。
+        void load_cse_disjoint();
         // 32 位守卫快路径（0.418）：分析与守卫发射见 backend/vect_planner_intfast.cpp。
         bool int_fast_plan();
         bool int_fast_bound(VReg v, int64_t K, int64_t* ub,

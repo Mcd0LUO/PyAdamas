@@ -2,6 +2,7 @@
 #include "backend/vect_planner.h"
 #include "backend/impl.h"
 #include <algorithm>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -55,5 +56,70 @@ bool VectPlanner::plan_aliases(Loop& L) {
     if (!vect_affine_plan_ok(L.bases)) return false;
 
     return true;
+}
+
+// R7（PYADAMAS_VECT_PRO_CLEAN，默认开）：跨组「地址区间不相交」守卫证明后的
+// 重复装载合并。
+//
+// R6 的重复装载合并（vect_planner_loop.cpp）只认两种结构事实：写不同 list 键
+// （入口别名守卫已证两对象不等），或写同 list 且 (coef,inv) 相同而 off 不同。
+// 同 list、不同 (coef,inv) 组之间的写一律保守拒绝，于是 nbody 内层 j 体里
+// b[j*7+6] 的三次装载（被 b[i*7+*] 的写隔开）与 b[i*7+6] 的三次广播
+// （被 b[j*7+*] 的写隔开）都没能合并。
+//
+// 但入口的跨组「地址区间不相交」守卫（vect_alias_plan 产出的 dj_guards）在
+// 运行期已经证明：写组 W 的整段地址区间与读组 R 的整段地址区间不相交。因此
+// 落在 W 区间内的任何一次写都不可能命中落在 R 区间内的装载的任何 lane 元素。
+// 这条结论对「同一 list、不同组」的重复装载同样够用，判据只有「装载/写是否
+// 落在某个已发射 dj 守卫的 (r/w) 组区间内」这一结构事实，没有基准名/循环形状
+// 特判。守卫失败（区间有交集）时控制流在入口就跳到标量尾，根本进不了向量体，
+// 所以向量体内可以无条件使用这条证明。
+void VectPlanner::Loop::load_cse_disjoint() {
+    auto key_of = [&](const Access& a) {
+        std::string k = list_key(a.list);
+        k += '\x1f'; k += std::to_string(a.coef);
+        k += '\x1f'; k += std::to_string(static_cast<long long>(a.inv));
+        k += '\x1f'; k += std::to_string(static_cast<long long>(a.off));
+        return k;
+    };
+    // 写 w 与装载 a 是否被某条入口「区间不相交」守卫证明不同址。
+    auto write_disjoint = [&](const Access& w, const Access& a) {
+        const std::string wk = list_key(w.list);
+        if (wk != list_key(a.list)) return false;
+        for (const VDisjointGuard& dg : dj_guards) {
+            if (dg.w.key != wk || dg.r.key != wk) continue;
+            if (dg.w.coef != w.coef || dg.w.inv != w.inv) continue;
+            if (dg.r.coef != a.coef || dg.r.inv != a.inv) continue;
+            if (w.off < dg.wmin || w.off > dg.wmax) continue;
+            if (a.off < dg.rmin || a.off > dg.rmax) continue;
+            return true;
+        }
+        return false;
+    };
+    std::map<std::string, int> first;      // 键 → 首个装载的体块位置
+    for (size_t i = 0; i < BI.size(); ++i) {
+        if (role[i] != Role::Load) continue;
+        const Inst& in = BI[i];
+        if (in.op != IrOp::IndexLoad && in.op != IrOp::IndexLoadUnchecked) continue;
+        const int pos = static_cast<int>(i);
+        const Access& a = accesses[static_cast<size_t>(acc_at[i])];
+        const std::string k = key_of(a);
+        auto it = first.find(k);
+        if (it == first.end()) { first.emplace(k, pos); continue; }
+        const int p1 = it->second;
+        // 两次装载之间的每一次写都必须被守卫证明不可能命中该元素。
+        bool ok = true;
+        for (int p = p1 + 1; p < pos && ok; ++p) {
+            if (role[static_cast<size_t>(p)] != Role::MapStore &&
+                role[static_cast<size_t>(p)] != Role::AccStore) continue;
+            const Access& w = accesses[static_cast<size_t>(acc_at[static_cast<size_t>(p)])];
+            if (!write_disjoint(w, a)) ok = false;
+        }
+        if (!ok) continue;
+        auto ci = cls.find(in.dst);
+        if (ci == cls.end() || ci->second.kind == vect::VK::Fail) continue;
+        role[i] = Role::Skip;
+        cls[in.dst].mov_src = resolve_src(BI[static_cast<size_t>(p1)].dst);
+    }
 }
 }  // namespace pyadamas

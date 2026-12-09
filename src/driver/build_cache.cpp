@@ -197,6 +197,7 @@ std::string toolchain_id() {
                               "PYADAMAS_VECT_GUARD_OPT",
                               "PYADAMAS_VECT_TAIL_FAST",
                               "PYADAMAS_VECT_BODY_CLEAN",
+                              "PYADAMAS_VECT_PRO_CLEAN",
                               "PYADAMAS_AVX2", "PYADAMAS_AVX512",
                               "PYADAMAS_NO_BOUNDS", "PYADAMAS_EXC_DIRECT",
                               "PYADAMAS_DEVIRT_VCALL",
