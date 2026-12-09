@@ -88,6 +88,8 @@
 - **更优雅的架构：LLVM 可吸收清单与扬弃（讨论稿，2026-12-09）**：[arch/25-architecture-evolution.md](arch/25-architecture-evolution.md)（MIR/RA、PassManager、Options、扬弃清单）
  - **MIR 层 + live-interval 寄存器分配原型（P-A，2026-12-09）**：[arch/26-mir-design.md](arch/26-mir-design.md)（MIR 数据模型、IR→MIR 转换子集、区间包络、线性扫描 RA、verifier、接线与回退点）
 - **R5 结果（2026-12-09）**：[arch/37-r5-results.md](arch/37-r5-results.md)（向量尾 hi-only 再发、上界折叠；nbody Ir −24%）
+- **R6 结果（2026-12-09）**：[arch/40-r6-results.md](arch/40-r6-results.md)（向量体死值/装载合并 + 守卫减量；nbody Ir −6.54%）
+- **R6 守卫减量（2026-12-09）**：[arch/39-r6-guard-opt.md](arch/39-r6-guard-opt.md)（守卫端点直算 + 编译期常量比较；nbody Ir −3.20%，其余 11 用例逐字节不变）
 - **R5 尾处理设计（2026-12-09）**：[arch/35-r5-tail-fast.md](arch/35-r5-tail-fast.md)；**上界折叠**：[arch/36-r5-vect-hoist.md](arch/36-r5-vect-hoist.md)
 - **R4 结果（2026-12-09）**：[arch/34-r4-results.md](arch/34-r4-results.md)（R4b 默认开、nbody 死值判定 −15.6%）
 - **R3 向量化回归修复（2026-12-09）**：[arch/33-r3-vector-regression.md](arch/33-r3-vector-regression.md)（浮点 list kind 守卫：spectral Ir −69.8%、nbody −46.6%）

@@ -48,4 +48,12 @@ VectNConstFold vect_guard_n_const(const MOperand& n_op, int64_t coef, int64_t of
     return vect_n_const_fold(n_op.imm, coef, off);
 }
 
+bool vect_guard_opt_on() {
+    static const bool on = [] {
+        const char* e = std::getenv("PYADAMAS_VECT_GUARD_OPT");
+        return !(e != nullptr && std::strcmp(e, "0") == 0);
+    }();
+    return on;
+}
+
 }  // namespace pyadamas
