@@ -103,6 +103,9 @@ struct Program {
     bool str_iadd = false;
     // 唯一持有者 list 的后缀原地收缩（B2，-O2 起默认开）：见 lower/list_suffix.cpp。
     bool list_suffix = false;
+    // R26：join/append 所有权融合（-O2 起默认开）：join 改为「填充+元素释放」
+    // 一趟并把列表引用转交，见 lower/list_suffix.cpp 的 str_join_own_refine。
+    bool str_join_own = false;
     // dict[str, 标量]/set[str] 专用快入口（PYADAMAS_INLINE_STRDICT，默认开，R4b；=0 回退）：
     // 改变生成代码（调用符号），必须写进模块缓存清单参与失效。
     bool inline_strdict = false;

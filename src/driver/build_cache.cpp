@@ -219,7 +219,8 @@ std::string toolchain_id() {
                               "PYADAMAS_MIR", "PYADAMAS_MIR_AGGRESSIVE",
                              "PYADAMAS_LOOP_OPT", "PYADAMAS_BCE", "PYADAMAS_LOOP_ROTATE",
                              "PYADAMAS_WHILE_BCE", "PYADAMAS_DIVMULHI",
-                             "PYADAMAS_ITUPLE",
+                              "PYADAMAS_DIVMEM",
+                              "PYADAMAS_ITUPLE",
                               "PYADAMAS_UNROLL_CONST",
                               "PYADAMAS_INLINE_OPT",
                               "PYADAMAS_INLINE_STRDICT",
@@ -230,6 +231,9 @@ std::string toolchain_id() {
                               "PYADAMAS_APPEND_FILL",
                               "PYADAMAS_APPEND_FILL_HEAP",
                               "PYADAMAS_FWD_TEMP", "PYADAMAS_FWD_GLOBAL",
+                              "PYADAMAS_LEN_CMP",
+                              "PYADAMAS_STG_FWD",
+                              "PYADAMAS_VCALL_ADD_INPLACE",
                               "PYADAMAS_FN_ALIGN", "PYADAMAS_VECT_IMMSTORE",
                               "PYADAMAS_INT_TESTFUSE",
                               "PYADAMAS_IDX_FAST",
@@ -260,10 +264,13 @@ std::string toolchain_id() {
                               "PYADAMAS_UNKNOWN_DIV",
                               "PYADAMAS_INT_INPLACE_DIV",
                               "PYADAMAS_ALIGN_CHECK", "PYADAMAS_FORCE_UNKNOWN_INDEX",
+                              "PYADAMAS_LIST_PTR",
+                              "PYADAMAS_ALIGN_TAIL",
                               "PYADAMAS_CDECL_CPP",
                               "PYADAMAS_LANG_GAPS", "PYADAMAS_TYPE_TAGS",
                               "PYADAMAS_EXPORT_INFER",
                               "PYADAMAS_STRICT_CONTRACT", "PYADAMAS_LIST_SUFFIX",
+                              "PYADAMAS_STR_JOIN_OWN",
                               "PYADAMAS_ZERO_COST_EXC"}) {
             const char* v = std::getenv(k);
             if (v && v[0] != '\0') { cg += k; cg += '='; cg += v; cg += ';'; }

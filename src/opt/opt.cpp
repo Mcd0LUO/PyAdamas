@@ -13,7 +13,7 @@ using namespace optdetail;
 // ─────────────────────────────────────────────────────────────────────────────
 // PASS ORDER CONTRACT —— O1/O2 的固定 pass 顺序（tools/check_pass_order.py 校验）
 //
-// R24 起 28 个 opt_stats_run 的静态顺序即本表顺序；22 个不同变换，6 处重复调度
+// R24 起 29 个 opt_stats_run 的静态顺序即本表顺序；23 个不同变换，6 处重复调度
 // （inline×2、forward_slot_loads×2、fuse_dict_tryget×2、if_convert_accumulators×2、
 // cse×2、rotate_loops×2；fold×2 走 opt_stats_observe 未注册，见「注 1」）。
 // 顺序硬编码在 optimize_ir() 里是刻意的：pass 之间有真实的次序依赖，不是可扩展框架。
@@ -50,6 +50,7 @@ using namespace optdetail;
 //  26  rc_redundant_pairs          rotate_loops_function#2 所有 CFG 变换之后：内联/旋转产生新的相邻 temp/temp_take 对，再消除 RC 冗余
 //  27  rc_unknown_specialize       rc_redundant_pairs    静态类型已知的堆值不走 unknown 注册表查询（槽从 unknown 升级后残留的 dec_unknown）；
 //  28  rc_immortal_elide           rc_unknown_specialize RC 惰性值消除（PYADAMAS_RC_IMMORTAL 默认开）：数据流证明 vreg/槽恒为 immortal 对象或 NULL 时删掉其 inc/dec/temp（本来就是空操作）；放所有 CFG/类型变换之后，不改所有权语义
+//  29  list_data_ptr               rc_immortal_elide   热循环 list data 指针提升（PYADAMAS_LIST_PTR 默认开，=0 回退）：同一堆槽的多次 unchecked 下标访问共享 data 指针，提到前置块（并在每次调用后重载）；新建缓存槽由后端优先放 callee-saved。必须是最后一个变换：之后只有后端读 Inst::raw_data_base，且「调用后重载」的支配前提依赖此刻 CFG 已定型
 // PASS-ORDER-END
 //
 // 注 1：fold_dce 不用 opt_stats_run 注册（走 opt_stats_observe），在首尾各跑一次：
@@ -516,6 +517,21 @@ void optimize_ir(IRModule& m, int opt_level, int loop_opt, bool inline_opt) {
     for (auto& fptr : m.funcs)
         opt_stats_run("rc_immortal_elide", *fptr,
                       [&] { rc_immortal_elide(*fptr, m); });
+
+    // R26：热循环 list data 指针提升（PYADAMAS_LIST_PTR 默认开，=0 逐字节
+    // 回退）。排在这里的理由见契约表 #29：CFG 必须已定型（重载点插在调用
+    // 之后，依赖块结构不再变化），且它新建槽/vreg 后只有后端会读。
+    if (list_data_ptr_on()) {
+        // 形状惰性分析（被调方是否可能改 list 存储）：用于判断调用后的
+        // data 指针重载能不能省。在**所有函数都创建完之后**算一次 ——
+        // GUARD_SPEC 克隆体是上面 version_bounds_affine 追加的，早算会
+        // 让克隆体的自调用落在范围外、被保守判成会失效。
+        const std::vector<char> shape_inert_final = shape_inert_functions(m);
+        for (size_t i = 0; i < m.funcs.size(); ++i)
+            opt_stats_run("list_data_ptr", *m.funcs[i], [&] {
+                list_data_ptr_function(*m.funcs[i], shape_inert_final);
+            });
+    }
 
     // 内联带进来的实参常量继续折；顺带清掉失效的 load.global / func.addr。
     fold_stats();

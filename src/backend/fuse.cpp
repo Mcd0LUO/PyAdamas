@@ -6,6 +6,7 @@
 // 从 backend/block.cpp 拆出（该文件超 1200 行硬限），行为零变化。
 #include <charconv>
 #include <cstdlib>
+#include <algorithm>
 #include "backend/impl.h"
 #include "backend/div.h"
 #include "common/pa_format.h"
@@ -406,6 +407,9 @@ bool AsmGen::idx_memcmp_on() {
 bool AsmGen::can_fuse_index_load_cmp_mem(const Inst& in, const Inst& nx) const {
     if (opt_ < 2) return false;
     if (in.op != IrOp::IndexLoadUnchecked) return false;
+    // R26：裸 data 指针基址的装载有自己的发射路径（不回填 idx_mem_alias_），
+    // 不参与 mem-cmp 融合。
+    if (in.raw_data_base) return false;
     if (in.dst == kNoReg || in.dst >= static_cast<VReg>(use_count_.size())) return false;
     if (use_count_[in.dst] != 1) return false;
     if (cross_block_[in.dst]) return false;
@@ -786,4 +790,161 @@ bool AsmGen::can_fuse_call_result_bin(const Block& b, size_t i) const {
     return false;
 }
 
-}  // namespace pyadamas
+// ── R26：PYADAMAS_LEN_CMP（默认开；=0 逐字节回退）──
+//
+// len(x) 的结果只被紧邻 Cmp 读时（典型 `for s in shapes:` 每轮重算的循环
+// 上界），整条 Len 不发：vreg 别名到长度自己的内存操作数 (%base)，Cmp 直接
+// cmpq (%base), reg。原发射是三条（基址装机 → 读 +0 长度 → 落 vreg 栈槽），
+// 消费者再把值读回来；这里值的存活窗口仍只有相邻两条指令，所以「晚读」与
+// 「原读点」逐点等价 —— 与 PYADAMAS_FWD_TEMP 同一套推理，只是把「留 %rax」
+// 再推进一步：连装载也不发。
+//
+// 判据纯 IR 结构：Len、结果单次使用且不跨块、确定 int/bool、基址静态类型
+// 非 unknown（unknown 的 Len 发 pa_any_len 运行时调用，保留原路径）、基址
+// 当前是寄存器（(%base) 才能直接当 Cmp 的 r/m 操作数）、消费者是紧邻 Cmp 且
+// 读这个值。不含程序名/循环形状/字面量特判。
+bool AsmGen::len_cmp_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_LEN_CMP");
+        return !(v != nullptr && v[0] == '0' && v[1] == '\0');
+    }();
+    return on;
+}
+
+bool AsmGen::can_fuse_len_cmp_direct(const Inst& in, const Inst& nx) const {
+    if (opt_ < 2 || !len_cmp_on()) return false;
+    if (in.op != IrOp::Len || in.dst == kNoReg) return false;
+    if (in.dst >= static_cast<VReg>(use_count_.size())) return false;
+    if (use_count_[in.dst] != 1 || cross_block_[in.dst]) return false;
+    if (tag_.tags_enabled && vreg_tagged(in.dst)) return false;
+    TypePtr lt = ty_of(in.dst);
+    if (!lt) return false;
+    if (lt->kind != TyKind::Int && lt->kind != TyKind::Bool) return false;
+    TypePtr bt = ty_of(in.a);
+    if (!bt || bt->kind == TyKind::Unknown) return false;
+    const MOperand& base = src_mop(in.a);
+    if (base.kind != MOperandKind::Reg || base.reg == kMRegNone) return false;
+    if (nx.op != IrOp::Cmp) return false;
+    return nx.a == in.dst || nx.b == in.dst;
+}
+
+bool AsmGen::try_emit_len_cmp_fwd(const Inst& in, const Inst& nx) {
+    if (!can_fuse_len_cmp_direct(in, nx)) return false;
+    set_loc(in.line);
+    comment_inst(in);
+    comment("len -> direct operand (fwd)");
+    const MOperand& base = src_mop(in.a);
+    alias_[in.dst] = op_mem(base.reg);
+    return true;
+}
+
+// ── R26：PYADAMAS_STG_FWD（默认开；=0 逐字节回退）──
+//
+// 形态：`v = <取值>; store.global g, v; <至多两条零发射取值>; vcall v`
+// 典型是热循环里 `for s in shapes: total += s.area()`（s 是模块级全局，
+// 接收者就是刚存进全局的那个值）。原发射把 v 落 vreg 栈槽，随后
+// store.global 与 vcall 的接收者装载各自 reload 一次 —— 三次栈往返。
+// 这里让生产者把值留在 %rax、不落栈槽：store.global 直接从 %rax 写全局
+//（ops.cpp 的 StoreGlobal 改用 move_to，源已是 %rax 时不再自搬），vcall 的
+// 接收者装载也从 %rax 取。窗口内只有零发射的取值（单次使用 LoadSlot 别名/
+// 延迟常量）和那条 store，%rax 不会被写。
+//
+// 正确性：
+//  * 值的唯一两个读者就是相邻 store.global 和窗口末尾的 VCall 接收者位；
+//  * vreg 栈槽不再被写 —— 只在该槽**不被 GC 保守扫描**时放行（类型化堆
+//    指针/整数/浮点本就不扫，见 build_frame_scan_info）；
+//  * 窗口内没有分配点，且窗口结束前 store.global 已把值发布进全局根，
+//    不存在「只在寄存器里的堆引用」窗口；
+//  * VCall 的发射先装接收者（move_to(self, src)），之后才碰 scratch。
+bool AsmGen::stg_fwd_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_STG_FWD");
+        return !(v != nullptr && v[0] == '0' && v[1] == '\0');
+    }();
+    return on;
+}
+
+bool AsmGen::vreg_slot_may_be_scanned(VReg v) const {
+    if (frame_.scan_words <= 0) return false;
+    if (frame_.scan_mask.empty()) return true;
+    if (v >= vreg_slot_.size()) return true;
+    const int s = vreg_slot_[v];
+    if (s < 0 || s >= frame_.scan_words) return true;
+    return ((frame_.scan_mask[static_cast<size_t>(s) >> 6] >>
+             (static_cast<size_t>(s) & 63)) &
+            1) != 0;
+}
+
+// k 处的指令在发射期是否零条指令：单次使用 LoadSlot 走别名（gen_load_slot
+// 不发指令）、延迟常量只进 const_val_。判据与两个发射点逐条对齐。
+bool AsmGen::inst_emits_nothing_at(const Block& b, size_t k) const {
+    if (k >= b.insts.size()) return false;
+    const Inst& x = b.insts[k];
+    const int pos = static_cast<int>(k);
+    if (x.op == IrOp::LoadSlot) {
+        if (x.dst == kNoReg || x.dst >= use_count_.size()) return false;
+        if (use_count_[x.dst] != 1 || cross_block_[x.dst]) return false;
+        if (slot_tagged(x.idx)) return false;
+        const MOperand& sop = slot_mop(x.idx);
+        if (opt_ < 1 && sop.kind != MOperandKind::Reg) return false;
+        const int us = block_use_.first_use(x.dst);
+        if (us < 0) return false;
+        auto stv = block_stores_.find(x.idx);
+        if (stv != block_stores_.end()) {
+            auto up = std::upper_bound(stv->second.begin(), stv->second.end(), pos);
+            if (up != stv->second.end() && *up < us) return false;
+        }
+        return true;
+    }
+    return is_deferable_const(x) && single_use_in_block(x.dst);
+}
+
+bool AsmGen::can_fuse_def_store_global_use(const Block& b, size_t i,
+                                           size_t* second_use) const {
+    if (opt_ < 2 || !stg_fwd_on()) return false;
+    // 生成器的 vreg 槽在堆帧里、扫描/回收规则与常规帧不同，保守不碰。
+    if (gen_) return false;
+    const Inst& in = b.insts[i];
+    if (in.dst == kNoReg) return false;
+    // 生产者白名单：这几种取值指令都以「写入 dst_mop」收尾（dst_loc_ = %rax
+    // 时就是留在 %rax），不存在先写 dst 再改 %rax 的尾部序列。
+    switch (in.op) {
+        case IrOp::IndexLoad:
+        case IrOp::IndexLoadUnchecked:
+        case IrOp::LoadGlobal:
+        case IrOp::FieldLoad:
+            break;
+        default:
+            return false;
+    }
+    if (in.dst >= static_cast<VReg>(use_count_.size())) return false;
+    if (use_count_[in.dst] != 2 || cross_block_[in.dst]) return false;
+    if (tag_.tags_enabled && is_unk_ty(ty_of(in.dst))) return false;
+    // 单定义：同一 vreg 的再次定义会让别名指向旧值。
+    for (size_t k = 0; k < b.insts.size(); ++k)
+        if (k != i && b.insts[k].dst == in.dst) return false;
+    if (vreg_slot_may_be_scanned(in.dst)) return false;
+    if (i + 1 >= b.insts.size()) return false;
+    const Inst& st = b.insts[i + 1];
+    if (st.op != IrOp::StoreGlobal || st.a != in.dst) return false;
+    if (tag_.tags_enabled && st.idx >= 0 &&
+        st.idx < static_cast<int>(m_->globals.size()) &&
+        is_unk_ty(m_->globals[static_cast<size_t>(st.idx)].ty))
+        return false;
+    // 第二个读者：跨过至多两条零发射取值后必须是把该 vreg 当接收者的 VCall。
+    size_t j = i + 2;
+    for (int skipped = 0; j < b.insts.size() && skipped < 2; ++skipped) {
+        if (!inst_emits_nothing_at(b, j)) break;
+        ++j;
+    }
+    if (j >= b.insts.size()) return false;
+    const Inst& use = b.insts[j];
+    if (use.op != IrOp::VCall && use.op != IrOp::VCallStatic) return false;
+    if (use.a != in.dst) return false;
+    for (VReg r : use.args)
+        if (r == in.dst) return false;
+    *second_use = j;
+    return true;
+}
+
+ }  // namespace pyadamas

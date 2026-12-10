@@ -91,6 +91,7 @@ namespace pyadamas {
 // 0.845 B1：定义在 lower/str_iadd.cpp。
 void str_iadd_refine(IRFunction& fn, bool enabled);
 void list_suffix_refine(IRFunction& fn, bool enabled);
+void str_join_own_refine(IRFunction& fn, bool enabled);
 namespace {
 
 struct BorrowPass {
@@ -1097,6 +1098,7 @@ void borrow_readonly_slots(IRFunction& fn, const IRModule& mod) {
 }  // namespace
 
 void Lowerer::finalize_borrow_slots() {
+    str_join_own_refine(*st_->fn, opts_.str_join_own);  // R26：join/append 所有权融合
     str_iadd_refine(*st_->fn, opts_.str_iadd);   // B1：-O3 / PYADAMAS_STR_IADD=1
     list_suffix_refine(*st_->fn, opts_.list_suffix);   // B2：-O2 起默认开 / PYADAMAS_LIST_SUFFIX=0 关
     if (!opts_.borrow_opt) return;

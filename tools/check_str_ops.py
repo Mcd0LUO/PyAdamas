@@ -80,6 +80,7 @@ COMMENT_PREFIX = {
     "SplitWs": "split()",
     "SplitSep": "split(sep",
     "Join": "join(parts)",
+    "JoinOwn": "R26：join(parts)",  # R26：join(parts) 后 dec(parts) 的所有权融合
     "Replace": "replace(old",
     "Find": "find(sub",
     "RFind": "rfind",

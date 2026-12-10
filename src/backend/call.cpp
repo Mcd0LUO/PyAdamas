@@ -184,6 +184,12 @@ void AsmGen::gen_index_load(const Inst& in) {
     }
 
 void AsmGen::gen_index_unchecked_load(const Inst& in) {
+        // R26：裸 data 指针基址（opt/loop.cpp 的外提缓存）：没有「基址→data」
+        // 那一级，一条索引装载直接寻址。
+        if (in.raw_data_base) {
+            gen_index_unchecked_load_raw(in);
+            return;
+        }
         // 调用方（for / 推导式 / sum 等）已经证明 0 <= idx < len，
         // 这里只做一次 data 取址和元素装载。
         //
@@ -273,6 +279,42 @@ void AsmGen::gen_index_unchecked_load(const Inst& in) {
         gen_index_load_tag(in, true);
     }
 
+// R26：裸 data 指针基址的 unchecked 下标装载（opt/loop.cpp 的 list data 指针
+// 提升）。a 操作数已经是 list 的 data 指针（元素起始地址），b 是下标：
+//   data 在寄存器 → 直接 (base, idx, 8) 寻址，一条 mov；
+//   data 在栈槽（缓存槽没抢到 callee-saved）→ 先装进 scratch_ptr 再寻址。
+// 不参与 R22 的「相邻两条复用 data 指针」——这里本来就没有 data 装载。
+void AsmGen::gen_index_unchecked_load_raw(const Inst& in) {
+    idx_fast_flags_ &= ~kIdxUncheckedPrevOk;
+    idx_mem_alias_.clear();
+    const MReg r1 = mreg_from_name(arg_reg_i(1));
+    const MReg sp = mreg_from_name(target_abi().scratch_ptr);
+    const MOperand& bop = src_mop(in.a);
+    MReg breg = bop.kind == MOperandKind::Reg ? bop.reg : kMRegNone;
+    if (breg == kMRegNone) {
+        emit2(MOp::kMovq, bop, sp);
+        breg = sp;
+    }
+    const MOperand& iop = src_mop(in.b);
+    MReg ireg = iop.kind == MOperandKind::Reg ? iop.reg : kMRegNone;
+    if (ireg == kMRegNone || ireg == breg) {
+        emit2(MOp::kMovq, iop, r1);
+        ireg = r1;
+    }
+    const MOperand mem = op_mem(breg, ireg, 8);
+    if (ir_is_float(in.ty)) {
+        emit2(MOp::kMovsd, mem, kXmm0);
+        move_fp(dst_mop(in.dst), mreg_operand(kXmm0));
+        return;
+    }
+    const MOperand& dop = dst_mop(in.dst);
+    if (dop.kind == MOperandKind::Reg && dop.reg != breg && dop.reg != ireg) {
+        emit2(MOp::kMovq, mem, dop.reg);
+    } else {
+        emit2(MOp::kMovq, mem, kRax);
+        move_to(dop, mreg_operand(kRax));
+    }
+}
 
     // 属性访问因此是一条固定偏移的 movq，没有查表、没有哈希。
 void AsmGen::gen_obj_new(const Inst& in) {

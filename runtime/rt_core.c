@@ -1354,7 +1354,8 @@ static inline __attribute__((always_inline)) void tuple_itup_pool_put(PyAdamasRc
         return;
     }
     h->next = pa_tuple_itup_pool;
-    h->prev = NULL;
+    /* R26：不再写 prev —— 本池的消费点（生成代码 gen_tuple_inline / shutdown）
+       只读 h->next，prev 从未被读取；空闲块写它是每元组白付一条存储。 */
     pa_tuple_itup_pool = h;
     pa_tuple_itup_pool_count++;
 }
@@ -3204,60 +3205,71 @@ void pa_rc_dec_heap_slice_fast(int64_t* vals, int64_t n) {
         int64_t v = vals[i];
         if (!v) continue;
         PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)v - 1;
+        /* R26：先判 rc==1 再判 kind/marked —— rc==1 是 kind-1 批量释放的
+           主流形态（列表独占元素；queue_sim 的 1.742M 次元组释放全命中），
+           而 immortal / rc>1 / rc<=0 三种通用检查对 rc==1 恒为假。重排后热
+           元素少 3~4 条比较，少数 rc!=1 的元素落到下面按**原顺序**处理，
+           语义逐位不变（immortal=0x80000000、rc>1、rc<=0 都不等于 1）。 */
+        if (__builtin_expect(h->rc == 1, 1)) {
+            // rc == 1：untracked 小元组直接挂回内联池（条件与 dec_slow 一致）。
+            // 两个字段相邻（kind/marked 各 1 字节）：合成一次 16 位比较，要求
+            // kind==LIST 且 marked 恰为 UNTRACKED。marked 还带其它位的块会落到
+            // 逐元素慢路径（只是少一次池化，语义不变）。
+            uint16_t kind_marked;
+            memcpy(&kind_marked, (const char*)h + offsetof(PyAdamasRc, kind),
+                   sizeof kind_marked);
+            // R23：干净内联整型元组（LIST + UNTRACKED|ITUPLE）：一次 16 位比较命中后
+            // 直接挂回专用池 —— 跳过 size/elem_kind/heap_bits/data 四项检查
+            // （专用池只收这种形状，见 rt_internal.h 的 PYADAMAS_RC_ITUPLE 不变量）。
+            if (kind_marked == (uint16_t)(PYADAMAS_RC_LIST |
+                                          ((PYADAMAS_RC_UNTRACKED | PYADAMAS_RC_ITUPLE) << 8))) {
+                /* R24 已知缺口：ITUPLE 元组的索引登记不撤销（R23 前既有口径，
+                   见 pa_rc_dec_slow 同分支说明；queue_sim 的热路径）。
+                   R26 核对：queue_sim 这类「编译期无 unknown 域」的程序根本不
+                   登记（codegen 的 pa_tuple_inline_finish 调用被整段省掉），
+                   本分支不付索引成本。 */
+                h->rc = 0;
+                tuple_itup_pool_put(h);
+                continue;
+            }
+            if (kind_marked == (uint16_t)(PYADAMAS_RC_LIST | (PYADAMAS_RC_UNTRACKED << 8))) {
+                /* R24：untracked 块进过 rc_index，释放前要与 tracked 一样撤销登记。
+                   索引维护开启时交回 pa_rc_dec_slow（同款配对撤销 + 入池），
+                   避免在批量热循环里多一个可能带 call 的冷分支改变寄存器分配；
+                   index-off/readonly（绝大多数基准）照旧走下面的内联池化。 */
+                if (__builtin_expect(rc_index_off == 0 && rc_index_readonly == 0, 0)) {
+                    pa_rc_dec_slow((void*)(uintptr_t)v);
+                    continue;
+                }
+                if (h->size == (int64_t)sizeof(PyAdamasList) + PYADAMAS_LIST_INLINE_BYTES) {
+                    PyAdamasList* t = (PyAdamasList*)(h + 1);
+                    if (t->elem_kind == 0 && !t->heap_bits && t->data == list_inline_at(t)) {
+                        // 必须归零再入池：池块的不变量是 rc==0（dec_slow 的
+                        // 「dec on freed」panic 靠它挡二次释放；留着 rc==1 会让
+                        //  stray dec 静默二次 free → 池里出现重复块 → 两个活对象
+                        // 共享一块内存）。0.274 引入时漏了这一步。
+                        h->rc = 0;
+                        list_inline_pool_put(h);
+                        continue;
+                    }
+                } else if (h->size == (int64_t)sizeof(PyAdamasList) + PYADAMAS_LIST_INLINE4_BYTES) {
+                    PyAdamasList* t = (PyAdamasList*)(h + 1);
+                    if (t->elem_kind == 0 && !t->heap_bits && t->data == list_inline_at(t)) {
+                        h->rc = 0;
+                        list_inline4_pool_put(h);
+                        continue;
+                    }
+                }
+            }
+            pa_rc_dec_slow((void*)(uintptr_t)v);
+            continue;
+        }
         if (h->rc == PYADAMAS_RC_IMMORTAL) continue;
-        if (__builtin_expect(h->rc > 1, 1)) {
+        if (h->rc > 1) {
             h->rc--;
             continue;
         }
-        if (h->rc <= 0) panic_c("refcount decrement on a freed object");
-        // rc == 1：untracked 小元组直接挂回内联池（条件与 dec_slow 一致）。
-        // 两个字段相邻（kind/marked 各 1 字节）：合成一次 16 位比较，要求
-        // kind==LIST 且 marked 恰为 UNTRACKED。marked 还带其它位的块会落到
-        // 逐元素慢路径（只是少一次池化，语义不变）。
-        uint16_t kind_marked;
-        memcpy(&kind_marked, (const char*)h + offsetof(PyAdamasRc, kind),
-               sizeof kind_marked);
-        // R23：干净内联整型元组（LIST + UNTRACKED|ITUPLE）：一次 16 位比较命中后
-        // 直接挂回专用池 —— 跳过 size/elem_kind/heap_bits/data 四项检查
-        // （专用池只收这种形状，见 rt_internal.h 的 PYADAMAS_RC_ITUPLE 不变量）。
-        if (kind_marked == (uint16_t)(PYADAMAS_RC_LIST |
-                                      ((PYADAMAS_RC_UNTRACKED | PYADAMAS_RC_ITUPLE) << 8))) {
-            /* R24 已知缺口：ITUPLE 元组的索引登记不撤销（R23 前既有口径，
-               见 pa_rc_dec_slow 同分支说明；queue_sim 的热路径）。 */
-            h->rc = 0;
-            tuple_itup_pool_put(h);
-            continue;
-        }
-        if (kind_marked == (uint16_t)(PYADAMAS_RC_LIST | (PYADAMAS_RC_UNTRACKED << 8))) {
-            /* R24：untracked 块进过 rc_index，释放前要与 tracked 一样撤销登记。
-               索引维护开启时交回 pa_rc_dec_slow（同款配对撤销 + 入池），
-               避免在批量热循环里多一个可能带 call 的冷分支改变寄存器分配；
-               index-off/readonly（绝大多数基准）照旧走下面的内联池化。 */
-            if (__builtin_expect(rc_index_off == 0 && rc_index_readonly == 0, 0)) {
-                pa_rc_dec_slow((void*)(uintptr_t)v);
-                continue;
-            }
-            if (h->size == (int64_t)sizeof(PyAdamasList) + PYADAMAS_LIST_INLINE_BYTES) {
-                PyAdamasList* t = (PyAdamasList*)(h + 1);
-                if (t->elem_kind == 0 && !t->heap_bits && t->data == list_inline_at(t)) {
-                    // 必须归零再入池：池块的不变量是 rc==0（dec_slow 的
-                    // 「dec on freed」panic 靠它挡二次释放；留着 rc==1 会让
-                    //  stray dec 静默二次 free → 池里出现重复块 → 两个活对象
-                    // 共享一块内存）。0.274 引入时漏了这一步。
-                    h->rc = 0;
-                    list_inline_pool_put(h);
-                    continue;
-                }
-            } else if (h->size == (int64_t)sizeof(PyAdamasList) + PYADAMAS_LIST_INLINE4_BYTES) {
-                PyAdamasList* t = (PyAdamasList*)(h + 1);
-                if (t->elem_kind == 0 && !t->heap_bits && t->data == list_inline_at(t)) {
-                    h->rc = 0;
-                    list_inline4_pool_put(h);
-                    continue;
-                }
-            }
-        }
-        pa_rc_dec_slow((void*)(uintptr_t)v);
+        panic_c("refcount decrement on a freed object");
     }
 }
 

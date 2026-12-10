@@ -368,4 +368,171 @@ void list_suffix_refine(IRFunction& fn, bool enabled) {
     }
 }
 
+// ── R26：join/append 所有权融合 ──────────────────────────────────────
+//
+// 形态（build_line / transform 这类「列表做字符串 builder」的公共骨架）：
+//   槽 L 全函数只有两次写：L = list.new{} 与出口 store.slot L, 0；
+//   所有 load.slot L 的消费只有三类：pa_list_append 的接收者、
+//   一次 "".join(load.slot L)、紧随 join 的 rc_dec(load.slot L)。
+// 此时列表引用只属于本函数的 L 槽，join 之后马上要销毁；把 op 从
+// Join(10) 改成 JoinOwn(44)、删掉出口的 load+dec：运行期在 JoinOwn 里
+// 做「填充 + 元素释放」一趟，再按空表销毁 —— 省掉第二趟逐元素扫描和
+// 一次 pa_rc_dec 调用。语义与「join + dec」逐位一致；运行期仍以
+// rc==1 / 元素驻留兜底，不满足就退回通用路径 + 普通 dec。
+//
+// 门控 PYADAMAS_STR_JOIN_OWN（-O2 起默认开；=0 时直接返回，产物与
+// 融合前逐字节一致）。
+//
+// 安全条件（fail-closed）：
+//   * L 是 owned local list 槽；
+//   * L 全函数恰好两次 StoreSlot（初始化 + 出口清零），且初始化在
+//     join 的 load 之前、清零在释放之后；
+//   * join 实参来自同块 load.slot L，join 到释放之间没有 StoreSlot L；
+//   * 所有 load.slot L 的消费都在白名单里（append 接收者 / 本次 join /
+//     本次释放 dec），列表不可能逃逸 → 运行期 rc==1 成立；
+//   * join 的 op 常量 vreg 只被这一次调用使用（原地改成 44 不会影响别处）。
+void str_join_own_refine(IRFunction& fn, bool enabled) {
+    if (!enabled) return;
+    const int64_t kJoin = static_cast<int64_t>(StrOp::Join);
+    const int64_t kJoinOwn = static_cast<int64_t>(StrOp::JoinOwn);
+    bool again = true;
+    while (again) {
+        again = false;
+        for (size_t b = 0; b < fn.blocks.size() && !again; ++b) {
+            auto& ins = fn.blocks[b].insts;
+            for (size_t i = 0; i < ins.size() && !again; ++i) {
+                Inst& call = ins[i];
+                if (call.op != IrOp::CallRt) continue;
+                if (static_cast<RtFn>(call.imm) != RtFn::StrMethod) continue;
+                if (call.args.size() != 5) continue;
+                // bytes.join() 也借道 StrMethod：结果类型必须是 str。
+                if (!call.ty || call.ty->kind != TyKind::Str) continue;
+                const Inst* opdef = def_of(fn, call.args[1]);
+                if (!opdef || opdef->op != IrOp::ConstInt || opdef->imm != kJoin) continue;
+                // op 常量只被这次调用使用，才能原地改 imm。
+                size_t op_uses = 0;
+                for (const auto& bb : fn.blocks)
+                    for (const auto& in : bb.insts) {
+                        if (in.a == call.args[1]) ++op_uses;
+                        if (in.b == call.args[1]) ++op_uses;
+                        if (in.c == call.args[1]) ++op_uses;
+                        for (VReg r : in.args)
+                            if (r == call.args[1]) ++op_uses;
+                    }
+                if (op_uses != 1) continue;
+                const Inst* ld = def_of(fn, call.args[2]);
+                if (!ld || ld->op != IrOp::LoadSlot || ld->dst == kNoReg) continue;
+                const int L = ld->idx.value;
+                if (!is_list_slot(fn, L)) continue;
+                if (L < 0 || L >= static_cast<int>(fn.slot_owned.size()) ||
+                    !fn.slot_owned[static_cast<size_t>(L)])
+                    continue;
+                size_t ldpos = SIZE_MAX;
+                for (size_t j = 0; j < i; ++j)
+                    if (ins[j].dst == ld->dst) {
+                        ldpos = j;
+                        break;
+                    }
+                if (ldpos == SIZE_MAX) continue;
+                // 释放形状：load.slot L; rc_dec —— join 之后的第一处。
+                size_t rel = SIZE_MAX;
+                for (size_t j = i + 1; j + 1 < ins.size(); ++j) {
+                    if (ins[j].op != IrOp::LoadSlot || ins[j].idx.value != L ||
+                        ins[j].dst == kNoReg)
+                        continue;
+                    const Inst& d = ins[j + 1];
+                    if (d.op == IrOp::CallRt && static_cast<RtFn>(d.imm) == RtFn::RcDec &&
+                        d.args.size() == 1 && d.args[0] == ins[j].dst) {
+                        rel = j;
+                        break;
+                    }
+                }
+                if (rel == SIZE_MAX) continue;
+                // 窗口 [ldpos, rel+1] 内不得写 L：join 看到的必须就是被释放的值。
+                bool window_ok = true;
+                for (size_t j = ldpos; j <= rel + 1; ++j)
+                    if (ins[j].op == IrOp::StoreSlot && ins[j].idx.value == L) {
+                        window_ok = false;
+                        break;
+                    }
+                if (!window_ok) continue;
+                // L 全函数恰好两次写：初始化（在 join 的 load 之前）+ 出口清零
+                // （在释放之后）。初始化之前读的是槽旧值（入口恒 0），不属于本次
+                // builder，不参与白名单检查。
+                int nstore = 0;
+                size_t init_bb = fn.blocks.size(), init_i = 0;
+                size_t clear_bb = fn.blocks.size();
+                for (size_t bb2 = 0; bb2 < fn.blocks.size(); ++bb2) {
+                    auto& v = fn.blocks[bb2].insts;
+                    for (size_t j = 0; j < v.size(); ++j) {
+                        if (v[j].op != IrOp::StoreSlot || v[j].idx.value != L) continue;
+                        ++nstore;
+                        if (bb2 < b || (bb2 == b && j < ldpos)) {
+                            init_bb = bb2;
+                            init_i = j;
+                        }
+                        if (bb2 > b || (bb2 == b && j > rel + 1)) clear_bb = bb2;
+                    }
+                }
+                if (nstore != 2 || init_bb == fn.blocks.size() ||
+                    clear_bb == fn.blocks.size())
+                    continue;
+                // 初始化之后所有 load.slot L 的消费白名单：append 接收者 /
+                // 本次 join / 本次释放 dec。命中不了就放弃（列表可能逃逸）。
+                std::vector<VReg> lds;
+                for (size_t bb2 = 0; bb2 < fn.blocks.size(); ++bb2) {
+                    const auto& v = fn.blocks[bb2].insts;
+                    for (size_t j = 0; j < v.size(); ++j) {
+                        const Inst& q = v[j];
+                        if (q.op != IrOp::LoadSlot || q.idx.value != L || q.dst == kNoReg)
+                            continue;
+                        if (bb2 < init_bb || (bb2 == init_bb && j < init_i)) continue;
+                        lds.push_back(q.dst);
+                    }
+                }
+                auto is_ld = [&](VReg v) {
+                    for (VReg l : lds)
+                        if (l == v) return true;
+                    return false;
+                };
+                bool bad_use = false;
+                for (size_t bb2 = 0; bb2 < fn.blocks.size() && !bad_use; ++bb2) {
+                    auto& v = fn.blocks[bb2].insts;
+                    for (size_t j = 0; j < v.size() && !bad_use; ++j) {
+                        Inst& in = v[j];
+                        auto chk = [&](VReg vv) {
+                            if (!is_ld(vv)) return;
+                            if (in.op == IrOp::CallRt &&
+                                static_cast<RtFn>(in.imm) == RtFn::ListAppend &&
+                                in.args.size() == 3 && in.args[0] == vv)
+                                return;
+                            if (&in == &call && in.args.size() == 5 && in.args[2] == vv)
+                                return;
+                            if (in.op == IrOp::CallRt &&
+                                static_cast<RtFn>(in.imm) == RtFn::RcDec &&
+                                in.args.size() == 1 && in.args[0] == vv &&
+                                &in == &ins[rel + 1])
+                                return;
+                            bad_use = true;
+                        };
+                        chk(in.a);
+                        chk(in.b);
+                        chk(in.c);
+                        for (VReg r : in.args) chk(r);
+                    }
+                }
+                if (bad_use) continue;
+                // ── 改写：op 常量 10 → 44，删除出口的 load + dec ──
+                for (auto& bb2 : fn.blocks)
+                    for (auto& in : bb2.insts)
+                        if (in.dst == call.args[1] && in.op == IrOp::ConstInt)
+                            in.imm = kJoinOwn;
+                ins.erase(ins.begin() + static_cast<std::ptrdiff_t>(rel + 1));
+                ins.erase(ins.begin() + static_cast<std::ptrdiff_t>(rel));
+                again = true;
+            }
+        }
+    }
+}
+
 }  // namespace pyadamas

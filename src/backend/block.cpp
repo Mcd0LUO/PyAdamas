@@ -18,104 +18,6 @@ namespace pyadamas {
 namespace {
 }  // namespace
 
-// O2：只清零「可能读到未赋值值」的槽。对每个块做 must 数据流：
-// in = 所有前驱 out 的交集；out = in ∪ 块内 store。LoadSlot 遇到
-// 不在 assigned 集合里的槽就需要序言清零；StoreSlot 标记已赋值。
-// 入口块的 in 固定为形参集合（加上 env 槽），不被回边影响。
-std::vector<bool> AsmGen::slots_needing_zero() const {
-    std::vector<bool> need(static_cast<size_t>(n_slots_), false);
-    int nb = static_cast<int>(f_->blocks.size());
-    if (n_slots_ <= 0 || nb == 0) return need;
-
-    std::vector<std::vector<int>> succ(static_cast<size_t>(nb));
-    for (int b = 0; b < nb; ++b) {
-        const auto& insts = f_->blocks[b].insts;
-        if (insts.empty()) {
-            if (b + 1 < nb) succ[b].push_back(b + 1);
-            continue;
-        }
-        const Inst& last = insts.back();
-        if (last.op == IrOp::Jump) {
-            succ[b].push_back(last.target);
-        } else if (last.op == IrOp::Branch) {
-            succ[b].push_back(last.target);
-            succ[b].push_back(last.target2);
-        } else if (last.op != IrOp::Return && last.op != IrOp::GenYield &&
-                   last.op != IrOp::GenAwait && last.op != IrOp::GenRethrow &&
-                   last.op != IrOp::GenDone) {
-            if (b + 1 < nb) succ[b].push_back(b + 1);
-        }
-    }
-
-    // 槽级「入口是否已赋值」数据流用 64 位字位集（原来是每块一个
-    // std::vector<bool>，每轮还要整块拷贝一次：块数 × 槽数 × 轮数的位操作
-    // 加上分配，perf 里 slots_needing_zero 占 ~2%）。判定顺序与原实现
-    // 逐块一致，不动点结果逐位相同。
-    const size_t nsl = static_cast<size_t>(n_slots_);
-    BlockBits entry_assigned(nsl, false);
-    for (const auto& p : f_->params)
-        if (p.slot >= 0 && p.slot < n_slots_) entry_assigned.set(static_cast<size_t>(p.slot));
-    if (f_->env_slot >= 0 && f_->env_slot < n_slots_)
-        entry_assigned.set(static_cast<size_t>(f_->env_slot));
-
-    std::vector<BlockBits> blk_store(static_cast<size_t>(nb));
-    for (int b = 0; b < nb; ++b) {
-        blk_store[static_cast<size_t>(b)].reset(nsl);
-        for (const auto& inst : f_->blocks[b].insts)
-            if (inst.op == IrOp::StoreSlot && inst.idx >= 0 && inst.idx < n_slots_)
-                blk_store[static_cast<size_t>(b)].set(static_cast<size_t>(inst.idx));
-    }
-
-    std::vector<BlockBits> in(static_cast<size_t>(nb), BlockBits(nsl, true));
-    std::vector<BlockBits> out(static_cast<size_t>(nb), BlockBits(nsl, true));
-    in[0].assign(entry_assigned);
-    out[0].assign(entry_assigned);
-
-    bool changed = true;
-    while (changed) {
-        changed = false;
-        for (int b = 0; b < nb; ++b) {
-            BlockBits o(nsl, false);
-            o.assign(in[static_cast<size_t>(b)]);
-            o.or_with(blk_store[static_cast<size_t>(b)]);
-            out[static_cast<size_t>(b)].assign(o);
-            for (int s : succ[b]) {
-                if (s == 0 || s < 0 || s >= nb) continue;
-                BlockBits& ins = in[static_cast<size_t>(s)];
-                BlockBits want = ins;
-                // in[s] &= out[b]，逐位与；有位置被清掉才算变化。
-                uint64_t* w = want.words();
-                const uint64_t* ob = o.words();
-                for (size_t i = 0; i < want.word_count(); ++i) w[i] &= ob[i];
-                if (!(want == ins)) {
-                    ins.assign(want);
-                    changed = true;
-                }
-            }
-        }
-    }
-
-    for (int b = 0; b < nb; ++b) {
-        BlockBits assigned(nsl, false);
-        assigned.assign(in[static_cast<size_t>(b)]);
-        for (const auto& inst : f_->blocks[b].insts) {
-            if (inst.op == IrOp::SlotAddr && inst.idx >= 0 && inst.idx < n_slots_) {
-                // 地址被取过：可能被间接读，保守清零。
-                need[inst.idx] = true;
-            } else if (inst.op == IrOp::LoadSlot && inst.idx >= 0 && inst.idx < n_slots_ &&
-                       !assigned.test(static_cast<size_t>(inst.idx))) {
-                need[inst.idx] = true;
-            } else if (inst.op == IrOp::StoreSlot && inst.idx >= 0 && inst.idx < n_slots_) {
-                assigned.set(static_cast<size_t>(inst.idx));
-            }
-        }
-    }
-    // 堆槽一律从 0 起步：赋值前会先 load 旧值再 dec，内联入口也可能直接清零，
-    // 这两处都要求槽初值是可安全 dec 的空指针。
-    for (int i = 0; i < n_slots_; ++i)
-        if (ir_is_heap(f_->slot_ty[static_cast<size_t>(i)])) need[static_cast<size_t>(i)] = true;
-    return need;
-}
 
 static std::string debug_func_symbol(int fi, const std::string& name) {
     std::string s = "pyadamas_fn_" + std::to_string(fi);
@@ -604,6 +506,59 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
             for (size_t i = 0; i + 1 < nb; ++i)
                 layout_next_[static_cast<size_t>(emit_order[i])] = emit_order[i + 1];
         }
+        // R26：热循环尾块地址稳定化（PYADAMAS_ALIGN_TAIL）。
+        //
+        // 尾块 = 含自然回边、且回边目标是被判定的热循环头的块；循环体尺寸一
+        // 变它的地址就漂移，nqueens 反复因此「Ir 降但墙钟升」（R25 §3 的
+        // IDX_MEMCMP、R26 的 list data 指针提升都是同一现象）。给它做固定边界
+        // 对齐后，尾块与回边地址只取决于对齐、不再随循环体长度漂移。
+        //
+        // 对齐点前移到「紧邻的、以 jump 落到尾块的循环收尾块」：这样填充与跳板
+        // 落在**继续路径**上（每轮一次的条件不成立跳板），而不是落在每轮都走
+        // 的回边路径上 —— 后者会每次迭代多付一条 jmp（nqueens 实测 +10M Ir）。
+        // 只在**本函数被 list data 指针提升改过**时才做尾块对齐：地址稳定化
+        // 是为「循环体尺寸变了、尾块跟着漂」配套的；没被动过的函数不做任何
+        // 填充，默认产物逐字节不变（12 基准里除 nqueens 外全部相同）。
+        const int tail_level =
+            (layout_reordered && !f.slot_data_cache.empty()) ? align_tail_level() : 0;
+        std::vector<char> tail_align_block;
+        if (tail_level > 0 && layout_plan.backedge_src.size() == f.blocks.size()) {
+            tail_align_block.assign(f.blocks.size(), 0);
+            auto hot_hdr = [&](int tgt) {
+                return tgt >= 0 &&
+                       static_cast<size_t>(tgt) < layout_plan.hot_loop_header.size() &&
+                       layout_plan.hot_loop_header[static_cast<size_t>(tgt)] != 0;
+            };
+            for (size_t k = 0; k < emit_order.size(); ++k) {
+                const int bi = emit_order[k];
+                if (bi < 0 || static_cast<size_t>(bi) >= f.blocks.size() ||
+                    !layout_plan.backedge_src[static_cast<size_t>(bi)])
+                    continue;
+                const Block& tblk = f.blocks[static_cast<size_t>(bi)];
+                if (tblk.insts.empty()) continue;
+                const Inst& tt = tblk.insts.back();
+                bool to_hot = false;
+                if (tt.op == IrOp::Jump) {
+                    to_hot = hot_hdr(tt.target);
+                } else if (tt.op == IrOp::Branch) {
+                    to_hot = hot_hdr(tt.target) || hot_hdr(tt.target2);
+                }
+                if (!to_hot) continue;
+                int target = bi;
+                if (k > 0) {
+                    const int pb = emit_order[k - 1];
+                    if (pb >= 0 && static_cast<size_t>(pb) < f.blocks.size() &&
+                        !layout_plan.backedge_src[static_cast<size_t>(pb)]) {
+                        const Block& pblk = f.blocks[static_cast<size_t>(pb)];
+                        if (!pblk.insts.empty()) {
+                            const Inst& pt = pblk.insts.back();
+                            if (pt.op == IrOp::Jump && pt.target == bi) target = pb;
+                        }
+                    }
+                }
+                tail_align_block[static_cast<size_t>(target)] = 1;
+            }
+        }
         // 热自然循环头对齐提示（PYADAMAS_ALIGN_HOTLOOP，默认开）。
         const bool align_hotloop = align_hotloop_on() && layout_reordered &&
                                    layout_plan.hot_loop_header.size() == f.blocks.size();
@@ -692,6 +647,10 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
                 // 保住布局省下的那条回边 jmp。
                 bool hot_align = false;
                 bool hot_align_blocked = false;
+                // R26：热循环尾块对齐（计划在上面的发射序确定后一次算好）。
+                const bool tail_align =
+                    bi >= 0 && static_cast<size_t>(bi) < tail_align_block.size() &&
+                    tail_align_block[static_cast<size_t>(bi)] != 0;
                 // 触发条件再收紧一层：只在**本函数真的发生了守卫链融合**时对齐。
                 // 融合是「热循环前面代码尺寸突变」的根源；无条件给所有循环头
                 // 对齐实测是赌博（collatz 热循环从好地址挪到坏地址，墙钟 −25%），
@@ -716,7 +675,10 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
                         }
                     }
                 }
-                if (hot_align && !hot_align_blocked) {
+                if (tail_align) {
+                    if (prev_falls) emit_jmp(MOp::kJmp, block_label(bi));
+                    line(pa_format(".p2align {}", tail_level));
+                } else if (hot_align && !hot_align_blocked) {
                     if (prev_falls) emit_jmp(MOp::kJmp, block_label(bi));
                     line(".p2align 6");
                 } else if (loop_header[static_cast<size_t>(bi)] &&
@@ -910,6 +872,14 @@ void AsmGen::gen_block(const Block& b) {
                 continue;
             }
 
+            // R26 PYADAMAS_LEN_CMP（默认开）：len(x) 结果只被紧邻 Cmp 读 →
+            // 整条 Len 不发，vreg 别名到长度自己的内存操作数 (%base)，Cmp
+            // 直接 cmpq (%base), reg（省掉「装机 + 读长度 + 落 vreg 槽」三条）。
+            if (i + 1 < b.insts.size() && try_emit_len_cmp_fwd(in, b.insts[i + 1])) {
+                ++i;
+                continue;
+            }
+
             // PYADAMAS_INT_TESTFUSE（默认开）：`x & M` / `x % 2^k` 的零值判定，
             // 或 R21 的 `(x % d) == 0`（d>1 奇数、x 可证非负）整除判定：Bin、
             // Cmp、Branch 三条合成「testq / 乘模逆 + 条件跳转」。判据与两种形态
@@ -943,10 +913,21 @@ void AsmGen::gen_block(const Block& b) {
                         const MOperand& xm = src_mop(zt_src);
                         if (xm.text != mreg_operand(kRax).text)
                             emit2(MOp::kMovq, xm, kRax);
-                        emit_imm_hex(MOp::kMovabsq, zt_inv, kRcx);
-                        emit2(MOp::kImulq, kRcx, kRax);
-                        emit_imm_hex(MOp::kMovabsq, zt_bound, kRcx);
-                        emit2(MOp::kCmpq, kRcx, kRax);
+                        // R26（PYADAMAS_DIVMEM，默认开）：两个 64 位魔数改放
+                        // .rodata，以内存操作数直接参与 imulq/cmpq —— 循环里
+                        // 从 4 条（movabsq×2 + imul + cmp）缩到 2 条，且不再
+                        // 破坏 %rcx。COFF 回退旧形态。
+                        if (div_mem_on() && gnu_cfi()) {
+                            line("imulq " + emit_ro_const64(zt_inv, "zinv") +
+                                 "(%rip), %rax");
+                            line("cmpq " + emit_ro_const64(zt_bound, "zbnd") +
+                                 "(%rip), %rax");
+                        } else {
+                            emit_imm_hex(MOp::kMovabsq, zt_inv, kRcx);
+                            emit2(MOp::kImulq, kRcx, kRax);
+                            emit_imm_hex(MOp::kMovabsq, zt_bound, kRcx);
+                            emit2(MOp::kCmpq, kRcx, kRax);
+                        }
                         // 乘积（模 2^64）<= bound（无符号）即整除。
                         jcc = eq ? MOp::kJbe : MOp::kJa;
                         inv_jcc = eq ? MOp::kJa : MOp::kJbe;
@@ -980,6 +961,7 @@ void AsmGen::gen_block(const Block& b) {
             bool bin_value_use = false;
             bool call_rax_temp = false;
             bool str_conv_arg = false;
+            size_t stg_second_use = 0;
             MOperand bin_arg_tgt;  // PYADAMAS_CALL_LEA：可直入的整型实参寄存器
             // PYADAMAS_FWD_TEMP（默认开）：取值类指令结果免落临时槽。
             bool idx_load_cmp = false;   // IndexLoad 结果留在 %rax 供紧邻 Cmp
@@ -1019,6 +1001,9 @@ void AsmGen::gen_block(const Block& b) {
                 // 跳过「返回值落临时槽 → Bin 再 load 回来」（fib 每调用 2 条）。
                 dst_loc_ = "%rax";
                 call_rax_temp = true;
+            } else if (can_fuse_def_store_global_use(b, i, &stg_second_use)) {
+                // R26 STG_FWD（默认开，见 fuse.cpp）：值留在 %rax、不落 vreg 栈槽。
+                dst_loc_ = "%rax";
             } else if (i + 1 < b.insts.size() && can_fuse_global(in, b.insts[i + 1])) {
                 fused_global = b.insts[i + 1].idx;
                 dst_loc_ = "%rax";
@@ -1166,6 +1151,7 @@ void AsmGen::gen_block(const Block& b) {
                 // 同上：紧邻调用的实参装载直接从 %rax 取。
                 alias_[in.dst] = "%rax";
             }
+            if (stg_second_use != 0) alias_[in.dst] = "%rax";  // R26 STG_FWD
 
             if (fused_slot >= 0) {
                 // 融合掉的 store.slot 仍然改了变量，指向它的别名要失效

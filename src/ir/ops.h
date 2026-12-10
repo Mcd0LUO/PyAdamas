@@ -77,6 +77,7 @@ enum class StrOp : int64_t {
     RSplitWsMax,// 0.953：rsplit(None, maxsplit) —— 同上但从右往左
     StartsWithTuple, // R19：startswith(tuple) —— a0 是 tuple[str, ...]（CPython 元组形态）
     EndsWithTuple,   // R19：endswith(tuple)
+    JoinOwn,         // R26：同 Join，但调用方把 parts 的引用一并转交（融合列表析构）
 };
 
 enum class IrOp : uint8_t {
