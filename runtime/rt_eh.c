@@ -58,7 +58,7 @@ _Static_assert(_Alignof(PaEhExc) >= 16, "libgcc 要求展开对象 16 字节对�
    （frame_top / handler_top / pending_exc / current_exc / exc_save_top /
    pa_eh_depth …）全部是 TLS，docs/mn-concurrency-design.md:693-696 记录 TSan
    扫出「异常/处理器上下文全局不是 TLS」后统一改过，唯独漏了这个和下面的
-   in_frame_release。M>1 + NO_GIL 下展开包装指针会跨 M 共享 —— A 线程的
+   in_frame_release。M>1 并发模式下展开包装指针会跨 M 共享 —— A 线程的
    pa_eh_current 被 B 线程的 pa_eh_done() 清掉，A 的展开状态丢失。 */
 PA_MT_TLS void* pa_eh_current;
 
@@ -492,4 +492,3 @@ void pa_eh_land(void* unwound) {
     if (!e) panic_c("pa_eh_land: 外来异常落到 PyAdamas landing pad（Z2 不支持）");
     pa_eh_done();
 }
-

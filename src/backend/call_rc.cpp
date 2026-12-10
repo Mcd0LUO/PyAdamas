@@ -27,7 +27,7 @@ std::string tls_sym(const char* name) {
 
 // 引用计数内联：pa_rc_inc/dec 的机器码生成
 
-/* 0.953（netio3）：NO_GIL 多 M 下的共享句柄（vthread / channel）。
+/* 0.953（netio3）：M>1 并发模式下的共享句柄（vthread / channel）。
    pa_rc_atomic_enabled=1 时运行期 C 内部的内联 RC 与 pa_rc_inc/dec 外部符号
    都会走原子路径，但**生成代码的内联快路径**一直无条件做普通 h->rc++/--：
    主线程对 VT 句柄做 inc/dec（循环变量/容器/临时值）时会与 worker 上

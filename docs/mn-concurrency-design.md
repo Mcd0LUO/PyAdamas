@@ -1,7 +1,14 @@
-# 真 M:N 并发 —— 尝试路线（0.737 设计，实施中）
+# 真 M:N 并发 —— 尝试路线（0.737 设计；R18 已落地：无 GIL）
 
 > 状态：**设计 + 状态盘点完成，实施按阶段推进**。当前运行时是 M=1 协作调度
 > （[vthread-design.md](vthread-design.md)）+ 事件驱动 fd 等待（0.736）。本文回答「M>1 怎么落地」。
+
+> **R18 状态（2026-12-10）**：GIL 已**彻底删除**，代码里不再有 GIL 概念。支持矩阵只有两种：
+> **M=1**（单线程协作调度，零锁原路径不变）与 **M>1**（per-M 堆 + 无 GIL 并发；
+> `PYADAMAS_VT_M>1` 强制 per-M 堆，`PYADAMAS_HEAP_PER_M=0` 与之组合直接报错退出）。
+> `PYADAMAS_VT_NO_GIL` / `PYADAMAS_VT_SPIN_GIL` 已从运行时删除（registry 记 `stale` 留档）。
+> 本文 §1–§P2 各步中出现的 GIL 字样均是 R18 之前的历史设计/压测记录，不再代表当前实现；
+> 当前实现见文末「R18：GIL 彻底移除」。
 
 ## 1. 现状与约束（实测盘点）
 
@@ -967,3 +974,37 @@ RC 索引插入/删除），再加上调用点的 `pa_any_to_f64` 解盒。实�
 
 主基准 `cbmain.py`（列表元素赋值 ×2 段）保持 0.908 的约 24ms；`checkall --quick` 195-0、
 difftest 134-0、全量套件 636 ran ok（仅 7 个既有失败）。
+
+## R18：GIL 彻底移除（2026-12-10）
+
+**目标**：默认语义早已是「M>1 一律无 GIL」（0.903 起），`PYADAMAS_VT_NO_GIL=0` 只剩一个
+已知不安全的逃生口。R18 把这个逃生口与全部 GIL 互斥机制删掉，代码里不再有 GIL 概念。
+
+**删除清单**（`runtime/rt_vthread.c`）：
+
+- GIL 状态/锁：`vt_gil_atomic`、`gil_lock/gil_unlock/gil_ensure`、`gil_depth/gil_last_depth/
+  gil_last_vt`（递归/未持锁诊断），以及调度循环/block/finish/worker 初始化/退出路径上的全部
+  加锁/放锁点；
+- 开关读取：`PYADAMAS_VT_NO_GIL`（含 `vt_no_gil` 状态与默认/逃生口分支）、
+  `PYADAMAS_VT_SPIN_GIL`（R17 的「非并发模式自动关 spin」门槛）——registry 中记 `stale`；
+- `pa_vt_no_gil_mode()` 重命名为 `pa_mt_concurrent_mode()`，语义 =「M>1 且 per-M 堆」；
+  `rt_core.c`/`rt_math.c` 中调用点原样保留（它们保护的是真并发路径：print 输出锁、共享 RC
+  索引锁、跨 M 释放队列锁、RC 原子开关、print 行尾 flush），只换判定函数名。
+
+**支持矩阵（唯一两种）**：
+
+| M | 执行模型 | RC | 跨 M 共享 | 锁 |
+|---|---|---|---|---|
+| 1 | 单线程协作调度（原路径） | 非原子 | 不存在跨 M | 零锁（`pa_mt_concurrent_mode()==0`） |
+| >1 | per-M 堆 + 无 GIL 并发（`PYADAMAS_VT_M`） | 共享对象原子 RC | 只允许标量/标量 channel 传值（跨 M 共享可变堆对象 = 数据竞争） | 输出锁/共享索引锁/per-channel 锁/跨 M 释放队列锁 |
+
+**契约与拒绝**：`PYADAMAS_VT_M>1` 时 per-M 堆是强制的；显式 `PYADAMAS_HEAP_PER_M=0` 与之
+组合会在 `vt_ensure` 里直接 `panic`（与其退化成「无锁并发 + 共享堆」的静默 UB，不如启动即报错）。
+M=1 仍默认单实例堆（性能路径与 0.95x 一致）。
+
+**不变的部分**：调度器架构（per-M run queue、rq 条目持引用、drain/静默握手、协作式 GC
+抢占、print 锁、channel 锁、跨 M 释放路由）全部保留；ASYNC/网络/fd 等待路径不变。
+
+**验证**：回归口径与 R17 相同——全量 suite、difftest、`tools/netbench/stress.py`
+（M=1/2/3/8 × spin 默认/0 × pp/udp/stream/fanin）、`mn_*`/`net_*`/vthread 用例输出一致；
+改动只碰运行期 C，12 基准 asm 应逐字节不变（详见 R18 交付报告）。

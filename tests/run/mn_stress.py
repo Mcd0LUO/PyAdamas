@@ -1,6 +1,6 @@
 # M:N 压力用例（0.766；0.899 改为隔离语义：跨 M 只传标量与标量 channel）。
 # M=1 与 M>1 输出都必须是同一组确定结果（聚合值，不打印调度顺序）。
-# 注意：M>1 默认为无 GIL 模式，跨 M 共享可变堆对象是数据竞争；结果一律经 channel 回传。
+# 注意：M>1 一律是并发模式（无 GIL），跨 M 共享可变堆对象是数据竞争；结果一律经 channel 回传。
 def producer(ch, n: int) -> None:
     for i in range(n):
         ch.send(i)

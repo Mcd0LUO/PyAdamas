@@ -42,7 +42,7 @@ void pa_vt_gc_leave(void) {}
 void pa_vt_gc_scan_parked_regs(void) {}
 int pa_vt_gc_preempt_enabled(void) { return 0; }
 int pa_vt_only_root_alive(void) { return 1; }
-int pa_vt_no_gil_mode(void) { return 0; }
+int pa_mt_concurrent_mode(void) { return 0; }
 void* pa_chan_new(int64_t kind, int64_t cap) { (void)kind; (void)cap; panic_c("channels are not supported on Windows yet"); }
 void pa_chan_send(void* c, int64_t v) { (void)c; (void)v; panic_c("channels are not supported on Windows yet"); }
 int64_t pa_chan_recv(void* c) { (void)c; panic_c("channels are not supported on Windows yet"); }
@@ -138,12 +138,12 @@ typedef struct {
     PyAdamasList* buf;       /* owned；FIFO 缓冲（GC 按 LIST 精确扫描） */
     PaVt* sendq;             /* 阻塞的发送者（借用：调度器引用保活） */
     PaVt* recvq;
-    /* 0.889：去 GIL 时 send/recv 的等待队列/缓冲需要 per-channel 互斥。 */
+    /* M>1 并发模式下 send/recv 的等待队列/缓冲需要 per-channel 互斥。 */
     pthread_mutex_t lock;
 } PaChan;
 
-#define CHAN_LOCK(c) do { if (vt_no_gil) pthread_mutex_lock(&(c)->lock); } while (0)
-#define CHAN_UNLOCK(c) do { if (vt_no_gil) pthread_mutex_unlock(&(c)->lock); } while (0)
+#define CHAN_LOCK(c) do { if (vt_mt_concurrent) pthread_mutex_lock(&(c)->lock); } while (0)
+#define CHAN_UNLOCK(c) do { if (vt_mt_concurrent) pthread_mutex_unlock(&(c)->lock); } while (0)
 
 /* ── 全局态（全是单线程，零原子） ─────────────────────────────────── */
 
@@ -192,7 +192,6 @@ static PaVtM* vt_this(void) { return vt_tls_m ? vt_tls_m : &vt_m0; }
    负责；下一轮再把调度循环接上全局锁/共享 run queue。 */
 static int vt_nm = 1;                 /* M 数（1 = 现有单线程路径） */
 static int vt_m_started;              /* worker 是否已尝试启动 */
-static _Atomic int vt_gil_atomic;   /* 0=空闲 1=被持有；M>1 的 GIL token（0.773 换掉 pthread mutex） */
 static pthread_cond_t vt_ready = PTHREAD_COND_INITIALIZER;  /* worker 初始化完成 */
 static pthread_mutex_t vt_ready_lock = PTHREAD_MUTEX_INITIALIZER;
 static int vt_stop;
@@ -205,7 +204,7 @@ static void vt_sched_ensure(void);   /* worker 初始化期要用（定义在调
 static void vt_sched_loop(void);     /* worker 直接跑调度循环（0.763） */
 static int vt_spin_budget_us(void);  /* netio5：空闲 spin 预算（定义在 fd 等待段） */
 
-/* ── P1.b（0.763）：GIL + 全局 run queue 骨架 ───────────────── */
+/* ── P1.b（0.763）：M:N 调度骨架（R18 起多 M 真并发）───────────── */
 /* 0.858（P2）：per-M run queue——每个 vthread 只进 home M 的队列（0.856 钉 M 之后），
    各 M 只从自己的队列取，减少全局队列上的扫描/竞争；GC 根表注册每个队列。 */
 static PyAdamasList* vt_m_rq[8];
@@ -218,16 +217,14 @@ static _Atomic int vt_inflight;
 /* 0.900：退出前静默握手（drain 后 worker 停到调度循环顶部，主 M 再拆堆）。 */
 static _Atomic int vt_quiet_req;
 static _Atomic int vt_quiet_acked;
-/* 0.889（P2 第 23 步）：去 GIL 开关。per-M 堆 + 共享对象表 + 跨 M 路由就绪后，
-   设置 PYADAMAS_VT_NO_GIL=1 时多个 M 可同时跑用户代码（隔离语义：跨 M 只传标量/
-   channel 标量）。默认关 = 现状（GIL 串行）。 */
-static int vt_no_gil;
-/* 0.903：rq 条目持引用只在「M>1 且无 GIL」启用（幽灵条目需要真并发窗口；GIL 模式
-   下阻塞方在放 GIL 前已完成最后一次谓词判定，不存在该窗口。GIL 下 RC 非原子，
-   不走这条路径也就让 GIL 行为逐字不变）。 */
+/* R18：GIL 已彻底删除。M>1 的唯一形态是「M>1 且 per-M 堆」的并发模式；M=1 保持
+   原单线程零锁路径。所有跨 M 的加锁/原子/共享索引路径都以 vt_mt_concurrent 判定。 */
+static int vt_mt_concurrent;
+/* 0.903：rq 条目持引用只在 M>1 并发模式启用（幽灵条目需要真并发窗口；M=1 下阻塞方
+   在入队前已完成最后一次谓词判定，不存在该窗口，保持原路径零额外开销）。 */
 static int vt_rq_refs;
 
-int pa_vt_no_gil_mode(void) { return vt_no_gil; }
+int pa_mt_concurrent_mode(void) { return vt_mt_concurrent; }
 
 int pa_vt_only_root_alive(void);
 
@@ -236,7 +233,7 @@ int pa_vt_only_root_alive(void);
    涨内存。这里改成：主 M 要收集时置 stop_req，worker 在安全点（调度循环顶、
    vt_block、chan send/recv、sleep、join）登记 setjmp 寄存器快照并阻塞等待；
    主 M 等全部 worker 停住后扫描「帧链 + 各自的 jmp_buf 寄存器」，收完释放。
-   只在 NO_GIL + M>1 启用；worker 若在纯计算循环里不到安全点，等待超时后放弃
+   只在 M>1 并发模式启用；worker 若在纯计算循环里不到安全点，等待超时后放弃
    本次收集（退回旧行为，不会挂死）。 */
 static _Atomic int vt_gc_stop_req;
 static _Atomic int vt_gc_parked;
@@ -276,7 +273,7 @@ int pa_vt_gc_preempt_enabled(void) {
 }
 
 static int vt_gc_stop_workers(void) {
-    if (vt_worker_n <= 0 || !vt_no_gil) return 1;
+    if (vt_worker_n <= 0 || !vt_mt_concurrent) return 1;
     if (!pa_vt_gc_preempt_enabled()) return 0;
     __atomic_store_n(&vt_gc_stop_req, 1, __ATOMIC_RELEASE);
     for (int i = 0; i < 20000; ++i) {
@@ -311,7 +308,7 @@ void pa_vt_gc_scan_parked_regs(void) {
 }
 
 int pa_vt_gc_may_collect(void) {
-    if (!vt_no_gil) return 1;
+    if (!vt_mt_concurrent) return 1;
     if (!pa_vt_gc_preempt_enabled())
         return (int)(pa_cur_m == 0 && vt_busy == 0 && pa_vt_only_root_alive());
     if (pa_cur_m != 0 && !pa_gc_remote_collect_active()) { if (getenv("PYADAMAS_VT_GC_PREEMPT_DEBUG")) fprintf(stderr, "[gcpreempt] not-main m=%lld\n", (long long)pa_cur_m); return 0; }   /* 只有主 M 做收集 */
@@ -324,30 +321,6 @@ int pa_vt_gc_may_collect(void) {
 void pa_vt_gc_leave(void) {
     if (vt_gc_stop_depth > 0) { vt_gc_stop_depth = 0; vt_gc_release_workers(); }
 }
-static _Thread_local int gil_depth;   /* 每个 M 的 GIL 持有计数（诊断 0.772） */
-static _Thread_local int gil_last_depth; static _Thread_local long long gil_last_vt;
-static void gil_lock_at(int line) {
-    if (vt_no_gil) { gil_depth = 1; return; }
-    if (vt_nm <= 1) return;
-    if (gil_depth != 0) { fprintf(stderr, "[gil-recursive] line=%d depth=%d\n", line, gil_depth); abort(); }
-    while (atomic_exchange_explicit(&vt_gil_atomic, 1, memory_order_acquire)) sched_yield();
-    gil_depth = 1;
-}
-static void gil_unlock_at(int line) {
-    if (vt_no_gil) { gil_depth = 0; return; }
-    if (vt_nm <= 1) return;
-    if (gil_depth != 1) { fprintf(stderr, "[gil-unlock-unheld] line=%d depth=%d last_vt=%lld last_depth=%d cur_id=%lld\n", line, gil_depth, gil_last_vt, gil_last_depth, (long long)(vt_current ? vt_current->id : -1)); abort(); }
-    gil_depth = 0;
-    atomic_store_explicit(&vt_gil_atomic, 0, memory_order_release);
-}
-static void gil_ensure(void) {
-    if (vt_no_gil) { gil_depth = 1; return; }
-    if (vt_nm <= 1) return;
-    if (gil_depth == 1) return;
-    gil_depth = 1;   /* 调度器持锁转交；补回本线程的持有计数 */
-}
-#define gil_lock() gil_lock_at(__LINE__)
-#define gil_unlock() gil_unlock_at(__LINE__)
 static PaVt* vt_root_vt;        /* M0 的 root vthread：只能由 M0 执行 */
 static PaVt* vt_all;             /* 全部存活 VT（intrusive，GC 扫描入口） */
 int pa_vt_only_root_alive(void) {
@@ -376,7 +349,7 @@ static int vt_nopool;   /* PYADAMAS_VT_NOPOOL=1：停用栈池复用（诊断 M=
 typedef struct StackBlock { struct StackBlock* next; void* map; size_t size; } StackBlock;
 static StackBlock* vt_stack_pool;
 static int vt_stack_pool_count;
-/* 0.893：去 GIL 后 spawn（M0）与死亡调度器（worker M）会并发操作栈池。 */
+/* 0.893：M>1 并发模式下 spawn（M0）与死亡调度器（worker M）会并发操作栈池。 */
 static pthread_mutex_t vt_pool_lock = PTHREAD_MUTEX_INITIALIZER;
 
 /* ── 切换 asm ─────────────────────────────────────────────────────── */
@@ -649,14 +622,12 @@ static void* vt_worker_main(void* arg) {
     PaVtM* m = (PaVtM*)arg;
     vt_tls_m = m;
     pa_cur_m = m->id;  /* 0.865：堆归属统计用 */
-    gil_lock();
     vt_sched_ensure();          /* 每 M 一份调度器上下文（并入 vt_all） */
-    gil_unlock();
     pthread_mutex_lock(&vt_ready_lock);
     vt_ready_n++;
     pthread_cond_signal(&vt_ready);
     pthread_mutex_unlock(&vt_ready_lock);
-    vt_sched_loop();            /* 循环内自己取/放 GIL */
+    vt_sched_loop();            /* R18：无全局互斥锁，多 M 直接并发跑调度循环 */
     return NULL;
 }
 
@@ -689,21 +660,6 @@ static void vt_ensure(void) {
         pa_gc_add_roots(vt_roots, 3);
         vt_roots_registered = 1;
         { const char* np = getenv("PYADAMAS_VT_NOPOOL"); if (np && np[0] != 0 && np[0] != 0x30) vt_nopool = 1; }
-        // 0.899：M>1 一律无 GIL（编译器重写的意义就是无 GIL 高性能）。
-        // 语义契约：跨 M 不共享可变堆对象（跨 M 只传标量/标量 channel）；
-        // 违反契约的程序属于数据竞争（同 C/Go 的 race 语义）。
-        // PYADAMAS_VT_NO_GIL=0 是唯一逃生口（强制回 GIL，排查兼容性问题用）。
-        {
-            const char* ng = getenv("PYADAMAS_VT_NO_GIL");
-            int want_nogil = (ng && ng[0] == '0') ? 0 : 1;
-            // 0.903：rq 幽灵条目根因修复后，M>1 一律默认无 GIL（不再要求隔离模式）；
-            // =0 是唯一逃生口（排查用），=1 保持兼容写法。
-            if (want_nogil && pa_heap_per_m_mode()) {
-                vt_no_gil = 1;
-                if (getenv("PYADAMAS_VT_DEBUG_NG")) fprintf(stderr, "[nogil] enabled per_m=%d nm=%d\n", pa_heap_per_m_mode(), vt_nm);
-                pa_rc_atomic_enabled = 1;   /* 共享对象 RC 原子化 */
-            }
-        }
         const char* sk = getenv("PYADAMAS_VT_STACK_KB");
         if (sk) {
             long v = atol(sk);
@@ -750,9 +706,17 @@ static void vt_ensure(void) {
            在补齐 worker 栈的 ASan 注解前，ASan 构建强制 M=1（语义与默认一致）。 */
         if (vt_nm > 1) vt_nm = 1;
 #endif
-        /* 0.903：rq 条目引用只在「M>1 且无 GIL」启用（见 rq_entry_inc；放在
-           ASan 强制 M=1 之后，保证 ASan 口径下也不启用）。 */
-        vt_rq_refs = (vt_nm > 1 && vt_no_gil) ? 1 : 0;
+        /* R18：M>1 的唯一受支持形态是「M>1 + per-M 堆」并发模式
+           （语义契约：跨 M 不共享可变堆对象，只传标量/标量 channel；违反属于数据
+           竞争，同 C/Go 的 race 语义）。显式 PYADAMAS_HEAP_PER_M=0 与 M>1 组合会
+           退化成无锁并发 + 共享堆，直接拒绝而不是静默 UB。 */
+        if (vt_nm > 1 && !pa_heap_per_m_mode())
+            panic_c("PYADAMAS_VT_M>1 requires per-M heap (PYADAMAS_HEAP_PER_M=0 is incompatible)");
+        vt_mt_concurrent = (vt_nm > 1 && pa_heap_per_m_mode()) ? 1 : 0;
+        if (vt_mt_concurrent) pa_rc_atomic_enabled = 1;   /* 共享对象 RC 原子化 */
+        /* 0.903：rq 条目引用只在 M>1 并发模式启用（见 rq_entry_inc；放在 ASan
+           强制 M=1 之后，保证 ASan 口径下也不启用）。 */
+        vt_rq_refs = vt_mt_concurrent;
         if (vt_nm > 1) (void)vt_spin_budget_us();   /* M0 先读环境变量，worker 不再竞争惰性初始化 */
         { const char* tr = getenv("PYADAMAS_VT_TRACE"); if (tr && tr[0] != 0 && tr[0] != 0x30) vt_trace = 1; }
         if (vt_nm > 1) {
@@ -762,7 +726,6 @@ static void vt_ensure(void) {
             }
             pa_gc_add_roots(vt_mn_roots, (int64_t)n);
             vt_m_start_workers(n);
-            gil_lock();   /* M0（root）自此持有 GIL 跑用户代码，阻塞/退出时放锁 */
         }
     }
 }
@@ -781,11 +744,8 @@ static void vt_block(int reason);
    挂死。现在入队 inc、消费（resume 前/丢弃）dec：条目存活期间 VT 对象不会
    被释放，幽灵条目最坏只是一次无害的「空唤醒」（重查谓词后再次阻塞）。
    条目引用在 resume 开始前释放：此刻 VT 由自己的 scheduler_ref 保证存活。
-   只在「M>1 且无 GIL」时启用：幽灵条目要求唤醒方与阻塞方**真正并发**执行，
-   GIL 模式下一次只有一个 M 跑用户代码、阻塞方在放 GIL 前已完成最后一次谓词
-   判定，没有这个窗口；不启用也就让 GIL 路径的 RC 操作与行为保持逐字不变
-   （GIL 下 RC 非原子，走锁外的 poll 唤醒路径反而会引入新的数据竞争）。
-   M=1 同理保持原路径零额外开销。 */
+   只在 M>1 并发模式启用：幽灵条目要求唤醒方与阻塞方**真正并发**执行；M=1 下
+   阻塞方在入队前已完成最后一次谓词判定，不存在该窗口，保持原路径零额外开销。 */
 static inline void rq_entry_inc(PaVt* v) { if (vt_rq_refs) pa_rc_inc(v); }
 static inline void rq_entry_dec(PaVt* v) { if (vt_rq_refs) pa_rc_dec(v); }
 
@@ -1008,9 +968,8 @@ int64_t pa_vt_wait_fd_nowait(int64_t fd, int64_t events) {
    把 CPU 烧在必然的等待上；一旦命中立即清零退避——延迟敏感期持续自旋。
    只影响 M>1：M=1 没有跨核唤醒，走原路径（行为逐字节不变）。
    PYADAMAS_VT_SPIN=0 关闭；=N 改单次预算（µs，0..10000）。
-   netgil/R17：GIL 模式（M>1 且 NO_GIL=0）默认禁用 spin —— 压测显示 spin 会在
-   「另一 M 仍在跑用户代码」的窗口里锁外 rq_push，放大既有并发缺陷；见
-   vt_spin_idle() 内说明与 PYADAMAS_VT_SPIN_GIL（复现用强制开关）。 */
+   R18：M>1 一律是并发模式，spin 按上述预算默认启用（R17 的「非并发模式自动关
+   spin」门槛已随串行路径一并删除）。 */
 #define VT_SPIN_WINDOW_NS 400000LL
 #define VT_SPIN_BACKOFF_MAX_NS 1000000LL
 /* 睡眠唤醒开销低于该阈值时，空转（poll 系统调用 + 占 CPU）比睡下去更贵 —— 不 spin。
@@ -1045,22 +1004,6 @@ static int vt_spin_idle(void) {
     PaVtM* m = VTM;
     int us = vt_spin_budget_us();
     if (us <= 0) return 0;
-    /* netgil/R17：GIL 模式（M>1 + PYADAMAS_VT_NO_GIL=0）默认不 spin。
-       压测（M=2/3/8 × pp/udp/stream/fanin 各 60 轮）显示：GIL 模式下 spin 会让
-       本 M 阻塞方在「另一 M 仍在跑用户代码」的窗口里 poll(0) 命中并 rq_push，
-       把调度器锁外的堆/RC 操作与用户代码的并发窗口放大到 3–7% 的
-       refcount 损坏（runtime error: refcount decrement on a freed object）；
-       同口径 spin=0 是 0/180。GIL 模式本就是 NO_GIL 语义契约的逃生口
-       （排查兼容性用），正确性优先于唤醒延迟：默认关闭 spin 预算。
-       PYADAMAS_VT_SPIN_GIL=1 可强制打开（已知不安全，仅供复现/压测）。 */
-    if (!vt_no_gil) {
-        static int force_gil_spin = -1;
-        if (force_gil_spin < 0) {
-            const char* f = getenv("PYADAMAS_VT_SPIN_GIL");
-            force_gil_spin = (f && f[0] == '1') ? 1 : 0;
-        }
-        if (!force_gil_spin) return 0;
-    }
     int64_t now = vt_now_ns();
     if (m->spin_next_ns > now) return 0;          /* 退避中 */
     if (m->wake_ns < VT_SPIN_MIN_WAKE_NS) return 0;   /* 睡下去很便宜：不值得空转 */
@@ -1139,16 +1082,14 @@ static void vt_sched_loop(void) {
     __sanitizer_finish_switch_fiber(NULL, NULL, NULL);   /* 新生栈首次进入 */
 #endif
     for (;;) {
-        if (vt_nm > 1 && vt_no_gil) pa_vt_gc_safepoint();
+        if (vt_mt_concurrent) pa_vt_gc_safepoint();
         if (vt_nm > 1 && VTM != &vt_m0 && __atomic_load_n(&vt_quiet_req, __ATOMIC_ACQUIRE)) {
             __atomic_add_fetch(&vt_quiet_acked, 1, __ATOMIC_SEQ_CST);
-            if (getenv("PYADAMAS_VT_DEBUG_NG")) fprintf(stderr, "[nogil] ack M=%d\n", VTM->id);
+            if (getenv("PYADAMAS_VT_DEBUG_MT")) fprintf(stderr, "[mt] ack M=%d\n", VTM->id);
             while (__atomic_load_n(&vt_quiet_req, __ATOMIC_ACQUIRE)) sched_yield();
             __atomic_sub_fetch(&vt_quiet_acked, 1, __ATOMIC_SEQ_CST);
         }
-        gil_lock();
         if (vt_nm > 1 && vt_stop) {
-            gil_unlock();
             /* 调度器栈顶伪造了返回哨兵：直接 return 会 ret 进去并 panic；worker 退出改用 pthread_exit（M0 不会走到这里）。 */
             pthread_exit(NULL);
         }
@@ -1157,13 +1098,9 @@ static void vt_sched_loop(void) {
         int have_entry_ref = (vt_rq_refs && was_popped);   /* 0.903：条目持有的引用 */
         if (!next && vt_nm > 1) {
             /* M>1 空闲：定时器→短睡；M0 有 fd 等待→短 poll；否则 2ms 轮询。 */
-            gil_unlock();
             /* netio5：有 fd 等待者且刚活动过 → 先空转一小段等对端把数据推过来，
                命中则不必进内核睡眠（省一次唤醒延迟）。定时器待处理时不做，避免
                推迟 timer 到期。 */
-            /* netgil/R17：这里只 continue，不能 gil_lock()——循环顶部已统一 gil_lock()，
-               再锁一次在 GIL 模式（PYADAMAS_VT_NO_GIL=0 且 M>1）触发 [gil-recursive]
-               直接 abort。NO_GIL 下 gil_lock 是空操作，故该 bug 只在 GIL+spin 路径可见。 */
             if (!vt_timers && vt_spin_idle()) continue;
             if (vt_timers) {
                 int64_t now = vt_now_ms(), earliest = INT64_MAX;
@@ -1194,7 +1131,7 @@ static void vt_sched_loop(void) {
             } else {
                 /* 0.858：per-M 队列后，push 只会唤醒 home M；空闲 M 若只靠 2ms 轮询，
                    唤醒延迟最多 2ms（mn_skeleton 实测 2.0s → 7.7s）。改成在全局队列条件变量上
-                   带 2ms 超时等待：rq_push 的 broadcast 会立刻叫醒对应 M。等待期间不持 GIL。 */
+                   带 2ms 超时等待：rq_push 的 broadcast 会立刻叫醒对应 M。 */
                 struct timespec ts;
                 clock_gettime(CLOCK_REALTIME, &ts);
                 ts.tv_nsec += 2000000L;
@@ -1205,7 +1142,6 @@ static void vt_sched_loop(void) {
                     pthread_cond_timedwait(&VTM->q_cond, &VTM->q_lock, &ts);
                 pthread_mutex_unlock(&VTM->q_lock);
             }
-            gil_lock();
             int64_t now = vt_now_ms();
             PaVt** pp = &vt_timers;
             while (*pp) {
@@ -1219,7 +1155,6 @@ static void vt_sched_loop(void) {
                 was_popped = 0;
                 have_entry_ref = 0;   /* drain 直接 resume，不来自队列 */
             } else {
-                gil_unlock();
                 continue;
             }
         }
@@ -1272,7 +1207,6 @@ static void vt_sched_loop(void) {
                             (void*)next->ctx.rip, was_popped);
                 if (have_entry_ref) { pa_rc_dec(next); have_entry_ref = 0; }
                 if (vt_nm > 1 && was_popped) __atomic_sub_fetch(&vt_inflight, 1, __ATOMIC_SEQ_CST);
-                gil_unlock();
                 continue;
             }
         }
@@ -1285,7 +1219,6 @@ static void vt_sched_loop(void) {
         vt_load_globals(next);
         if (vt_nm > 1 && was_popped) __atomic_sub_fetch(&vt_inflight, 1, __ATOMIC_SEQ_CST);
         if (vt_nm > 1 && next != vt_root_vt) __atomic_add_fetch(&vt_busy, 1, __ATOMIC_SEQ_CST);
-        gil_last_depth = gil_depth; gil_last_vt = next->id;
         vt_do_swap(&vt_sched->ctx, &next->ctx, next);
         if (vt_nm > 1 && next != vt_root_vt) __atomic_sub_fetch(&vt_busy, 1, __ATOMIC_SEQ_CST);
         if (vt_nm > 1) VTM->last_run_ns = vt_now_ns();   /* 空闲 spin 的「刚活动过」判定 */
@@ -1332,7 +1265,7 @@ static void vt_sched_ensure(void) {
 }
 
 static void vt_block(int reason) {
-    if (vt_nm > 1 && vt_no_gil) pa_vt_gc_safepoint();
+    if (vt_mt_concurrent) pa_vt_gc_safepoint();
     PaVt* self = vt_current;
     self->state = VT_BLOCKED;
     if (reason == VT_WAIT_DRAIN) vt_drain_vt = self;
@@ -1347,9 +1280,7 @@ static void vt_block(int reason) {
         vt_current = vt_sched;
         vt_save_globals(self);
         vt_load_globals(vt_sched);
-        if (gil_depth == 1) gil_unlock();
         vt_do_swap(&self->ctx, &vt_sched->ctx, vt_sched);
-        gil_ensure();
         /* 调度器 resume 了 self：全局水位已由 sched 的 resume 路径恢复。 */
     }
 }
@@ -1371,7 +1302,6 @@ static void vt_finish(PaVt* self, PyAdamasException* esc) {
     vt_save_globals(self);
     vt_load_globals(vt_sched);
     vt_current = vt_sched;
-    if (gil_depth == 1) gil_unlock();
     vt_do_swap(&self->ctx, &vt_sched->ctx, vt_sched);
     panic_c("vt_finish: dead vthread resumed");
 }
@@ -1488,7 +1418,7 @@ static PaVt* vt_check(int64_t h, const char* what) {
 }
 
 void pa_vt_join(int64_t h) {
-    if (vt_nm > 1 && vt_no_gil) pa_vt_gc_safepoint();
+    if (vt_mt_concurrent) pa_vt_gc_safepoint();
     PaVt* vt = vt_check(h, "join() expects a vthread handle");
     vt->joined = 1;
     int blocked = 0;
@@ -1531,7 +1461,7 @@ void pa_vt_sleep(int64_t ms) {
         return;
     }
     if (ms == 0) return;
-    if (vt_nm > 1 && vt_no_gil) pa_vt_gc_safepoint();
+    if (vt_mt_concurrent) pa_vt_gc_safepoint();
     PaVt* self = vt_current;
     self->wake_ms = vt_now_ms() + ms;
     q_link(&vt_timers, self);
@@ -1542,7 +1472,7 @@ void pa_vt_sleep(int64_t ms) {
 
 void chan_destroy(void* p) {
     PaChan* c = (PaChan*)p;
-    if (vt_no_gil) pthread_mutex_lock(&c->lock);
+    if (vt_mt_concurrent) pthread_mutex_lock(&c->lock);
     /* 通道被丢弃时还阻塞在上面的 vthread 永远等不到对端（退出时按
        放弃处理）。先把寄存的发送值释放掉，避免重复释放。 */
     for (PaVt* v = c->sendq; v; v = v->wait_next) {
@@ -1551,8 +1481,8 @@ void chan_destroy(void* p) {
         v->chan_kind = 0;
     }
     if (c->buf) pa_rc_dec(c->buf);
-    if (vt_no_gil) { pthread_mutex_unlock(&c->lock); pthread_mutex_destroy(&c->lock); }
-    else pthread_mutex_destroy(&c->lock);
+    if (vt_mt_concurrent) pthread_mutex_unlock(&c->lock);
+    pthread_mutex_destroy(&c->lock);
 }
 
 static PaChan* chan_check(void* cp, const char* what) {
@@ -1585,7 +1515,7 @@ static int chan_heap_hint(PaChan* c) { return (int)c->elem_kind; }
 
 /* send 接管 heap 种类值的一份引用（调用方 retain 后转入）。 */
 void pa_chan_send(void* cp, int64_t v) {
-    if (vt_nm > 1 && vt_no_gil) pa_vt_gc_safepoint();
+    if (vt_mt_concurrent) pa_vt_gc_safepoint();
     pa_gc_insert_barrier(v);   /* 插入屏障：chan 缓冲/寄存值标灰（0.330） */
     PaChan* c = chan_check(cp, "send() expects a channel");
     CHAN_LOCK(c);
@@ -1619,7 +1549,7 @@ void pa_chan_send(void* cp, int64_t v) {
 
 /* recv 返回一份 owned 引用（heap 种类）/裸机器字（标量）。 */
 int64_t pa_chan_recv(void* cp) {
-    if (vt_nm > 1 && vt_no_gil) pa_vt_gc_safepoint();
+    if (vt_mt_concurrent) pa_vt_gc_safepoint();
     PaChan* c = chan_check(cp, "recv() expects a channel");
     CHAN_LOCK(c);
     if (c->buf->len > 0) {
@@ -1759,14 +1689,12 @@ static void vt_wake_all_ms(void) {
 /* 0.900：等所有 worker 停到调度循环顶部（最多 ~2s，超时就继续，避免永久挂）。
    返回后 worker 不再碰堆；调用方随后可以安全拆堆/索引。 */
 static void vt_quiet_begin(void) {
-    /* 只在 NO_GIL 需要静默 worker：GIL 模式下 root 持锁，worker 本来就在锁上停着，
-       强行 ack 等待反而要放 GIL、引入几百毫秒退出延迟。 */
-    if (vt_worker_n <= 0 || !vt_no_gil) return;
+    /* R18：M>1 时 worker 可能正在用户代码/调度循环里跑，退出前必须
+       逐个停到循环顶部再拆堆。 */
+    if (vt_worker_n <= 0) return;
     __atomic_store_n(&vt_quiet_acked, 0, __ATOMIC_SEQ_CST);
     __atomic_store_n(&vt_quiet_req, 1, __ATOMIC_SEQ_CST);
     vt_wake_all_ms();
-    /* root 此刻持 GIL；worker 若卡在 gil_lock 就永远到不了顶部 ack——先放锁再等。 */
-    gil_unlock();
     /* 等 worker 全部停到循环顶部（最多 2s；broadcast 唤醒 cond 等待者）。 */
     for (int i = 0; i < 2000; ++i) {
         if (__atomic_load_n(&vt_quiet_acked, __ATOMIC_ACQUIRE) >= vt_worker_n) return;
@@ -1776,9 +1704,8 @@ static void vt_quiet_begin(void) {
         struct timespec ts = {0, 1000000L};  /* 1ms */
         nanosleep(&ts, NULL);
     }
-    gil_lock();   /* 重新持有 GIL 再拆堆（worker 已停在 req 自旋，不再抢锁）。 */
-    if (getenv("PYADAMAS_VT_DEBUG_NG"))
-        fprintf(stderr, "[nogil] quiet timeout acked=%d/%d\n",
+    if (getenv("PYADAMAS_VT_DEBUG_MT"))
+        fprintf(stderr, "[mt] quiet timeout acked=%d/%d\n",
                 __atomic_load_n(&vt_quiet_acked, __ATOMIC_ACQUIRE), vt_worker_n);
 }
 
@@ -1848,7 +1775,6 @@ void pa_vt_shutdown(void) {
         __atomic_store_n(&vt_quiet_req, 0, __ATOMIC_SEQ_CST);
         vt_stop = 1;
         vt_wake_all_ms();
-        gil_unlock();   /* root 已跑完用户代码，放锁让 worker 退出 */
         for (int i = 0; i < vt_worker_n; ++i) pthread_join(vt_worker_tid[i], NULL);
         vt_worker_n = 0;
     }

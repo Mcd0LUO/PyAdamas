@@ -1,5 +1,5 @@
 # pyadamas: vt-isolate
-# P2（0.891）：去 GIL 验收负载——跨 M 只传标量与 int channel；
+# P2（0.891）：M>1 并发验收负载——跨 M 只传标量与 int channel；
 # 混合 channel / sleep / 多轮 join，输出与调度顺序、M 数无关。
 def worker(ch, w: int, n: int) -> None:
     s = 0

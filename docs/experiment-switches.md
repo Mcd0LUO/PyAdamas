@@ -45,8 +45,8 @@
 | `PYADAMAS_GC_THREAD` | **关** | 运行时 `runtime/rt_core.c`（`pa_gc_init`；`=1` 且同时 `GC_INCR_MARK=1` 才生效） | **保持 opt-in（当前不建议启用）** | 阶段2 后台标记线程（0.705–0.711）：14/14 → 20/20 稳定，但**比同步标记慢约 24%**（gcbench 墙钟 0.170s → 0.210s；churn 67→60、cycles 68→57 变快，after-drop 25→74ms 吃掉收益）。归因已收敛：保守扫描 + 跨核 cache miss，**不是**原子操作/false sharing（`docs/concurrent-cycle-gc-design.md` §9；「标记位外移」「头部快路径」均已判负）。重启顺序见 §9.5 |
 | `PYADAMAS_GC_STRATEGY` | **`rc+gen`**（行为同未设：分代 + RC，同步标记；`rc` 纯 RC 不做环收集、`off` 关 GC） | 运行时 `runtime/rt_core.c`（`pa_gc_init` 读一次；只设置既有开关，不改默认路径） | **保留（可调组合）** | 0.876：把既有 GC 开关收敛成一个可组合策略串：`rc`（纯 RC，等价 `GC_DISABLE`）、`rc+gen`（默认）、`rc+gen+incr`（+增量标记）、`rc+gen+incr+thread`（+后台标记线程）、`off`。未知值按 `rc+gen` 处理。与旧开关的优先级：显式 `GC_INCR_MARK`/`GC_THREAD`/`GC_DISABLE` 仍覆盖策略。**验证**：`tests/gc_strategy.sh`（ctest `pyadamas_gc_strategy`）逐策略跑环+分配负载，输出一致；`PYADAMAS_GC_STATS` 首行带 `strategy=` 便于归因 |
 | `PYADAMAS_GC_THRESHOLD_MB` | **未设**（young=2MiB、major=8MiB） | 运行时 `runtime/rt_core.c`（`pa_gc_init`） | **保留（诊断/调参）** | 0.876：按 MB 覆盖 young 阈值（major 恒为 4x）。用于按工作集大小调「分代回收频率」；`tests/gc_strategy.sh` 覆盖 `=1` 时结果仍正确 |
-| `PYADAMAS_HEAP_PER_M` | **M>1 时开**（单线程程序保持单实例） | 运行时 `runtime/rt_core.c`（`pa_heap()`，首次分配时读一次） | **保持 opt-in（实验）** | 0.881：每 M 一份 GC 记账（young/old/阈值/增量状态），按 TLS `pa_cur_m` 索引 `g_heaps[16]`；默认 0 = 单实例（行为同 0.880）。**验证**：隔离语料 `mn_isolate_stress` M=1/3/8 输出逐字节一致；`mn_stress` M=1/8 一致。**注意**：RC 堆链/字符串池/RC 索引页表仍是全局共享，本开关只验证「GC 记账状态可分离」；（0.882：RC 堆链/GC work buf 已一起下沉；页表/leaf 表按 M 分离实测**错值**——跨 M 引用经共享模块全局时查不到对象；0.884 已落地跨 M 释放路由；0.885 起 M>1 默认开、单线程关，=0/=1 可强制）。**0.888 起页表也按 M**（共享对象表让 channel/句柄跨 M 可见）；池仍共享、去 GIL 未做 |
-| `PYADAMAS_VT_NO_GIL` | **M>1 时开（无 GIL）**；M=1 无影响 | 运行时 `runtime/rt_vthread.c`（`vt_ensure`，一次性；需 per-M 堆，M>1 默认开） | **默认开（0.903 起）** | 0.889：隔离模式去 GIL MVP——需同时 `PYADAMAS_VT_ISOLATE=1` 且 per-M 堆（M>1）；GIL token 变 no-op，多 M 并行跑用户代码；GC 只在静止点（主 M 且无其它 M 在跑）收集；channel send/recv 加 per-channel 互斥。**实测**：`tools/mn_cpu_scaling.sh` 新增 nogil_ms 列，M=1/2/4/8 = 74/47/33/27（GIL 下 iso_ms=71/85/70/79），M=8 加速 2.7×。限制：GC 只在「除 root 外 vthread 全死」时收集（忙时推迟）、仅标量 channel、共享对象表只含 channel/vthread 句柄。0.891：索引上下文 TLS + 共享索引加锁 + worker 异常 longjmp 修复，富负载 M=1/4/8 一致；**0.897 TSan 归零；0.898 隔离模式默认无 GIL；0.899 全面尝试判负；0.901 join 等收尾完成、0.902 共享对象 owner-M 路由、0.903 rq 条目持引用——**0.903 起 M>1 一律默认无 GIL（不再要求隔离模式）**。cpu_ms M=8 ≈2.77×。**注意**：`=0` 强制回 GIL 只是排查兼容性的**逃生口**——GIL 模式不在支持矩阵内：GIL 下 RC 非原子，调度器阻塞/死亡收尾/join 唤醒/`rq_push` 都在放 GIL 之后执行，R17 实测 fanin M=3/8 有既有 `refcount decrement on a freed object`（16.4%/11.8% vs HEAD 14.5%/10.9%），**不保证 M>1 并发正确性**；要并发正确性用默认无 GIL。 |
+| `PYADAMAS_HEAP_PER_M` | **M>1 时开**（单线程程序保持单实例） | 运行时 `runtime/rt_core.c`（`pa_heap()`，首次分配时读一次） | **M>1 强制开**（M=1 默认单实例） | 0.881：每 M 一份 GC 记账（young/old/阈值/增量状态），按 TLS `pa_cur_m` 索引 `g_heaps[16]`；默认 0 = 单实例（行为同 0.880）。**验证**：隔离语料 `mn_isolate_stress` M=1/3/8 输出逐字节一致；`mn_stress` M=1/8 一致。**注意**：RC 堆链/字符串池/RC 索引页表仍是全局共享，本开关只验证「GC 记账状态可分离」；（0.882：RC 堆链/GC work buf 已一起下沉；页表/leaf 表按 M 分离实测**错值**——跨 M 引用经共享模块全局时查不到对象；0.884 已落地跨 M 释放路由；0.885 起 M>1 默认开、单线程关，=0/=1 可强制）。**0.888 起页表也按 M**（共享对象表让 channel/句柄跨 M 可见）；池仍共享。**R18：GIL 已彻底删除**，M>1 强制 per-M 堆（`PYADAMAS_HEAP_PER_M=0` 与 `PYADAMAS_VT_M>1` 组合直接报错退出），M=1 默认单实例不变 |
+| ~~`PYADAMAS_VT_NO_GIL`~~ | **已删除（R18）** | 运行时 `runtime/rt_vthread.c`：不再读取 | **删代码（已完成）** | M>1 一律无 GIL 并发（per-M 堆强制），M=1 保持单线程零锁；该环境变量与 `PYADAMAS_VT_SPIN_GIL` 已从运行时删除，registry 记 `stale` 留档。0.889–0.903 的历史证据见 `docs/mn-concurrency-design.md` 与 `docs/net-lib-design.md` R17 附录 |
 | ~~`PYADAMAS_SIMD`~~ | **已删除（0.480）** | `src/main.cpp`：残留报错（rc=2） | **删代码（已完成）** | 特化模板对当前 IR 全部失配（12 基准 asm 零 `SIMD` 标记、指令数与关掉向量化逐位相同）→ 1304 → 149 行，默认产物逐字节不变。`docs/simd-vectorization-design.md` 顶部 |
 
 同一注册表里还有（不在本次清单，登记备查）：`PYADAMAS_INLINE_OPT`（默认关，内联/devirt 深化）、`PYADAMAS_INLINE_LIST`（默认关，R2 实验：`call.rt pa_list_get/pa_list_set` 的内联下标快路径 + `list[float]` 写入 kind 守卫合并；门控关逐字节不变；2026-12 原型，证据见 P8 报告）、`PYADAMAS_LANG_GAPS`（默认关，0.555 起项目代码出现 `dataclass` 时按需自动开；`=1`/`=0` 强制——P4 语言缺口）、`PYADAMAS_EXC_DIRECT`（默认关，0.682/0.684 方案 A：同帧 `raise` 直接跳 landing pad，excbench 224–228ms → 36–38ms、值 raise 235 → 51ms；默认路径 asm 逐字节不变）、`PYADAMAS_AVX2`（默认开，通用向量化的 4-lane 路径）、`PYADAMAS_SPLIT_MAXREG`（已随 RA_SPLIT 删除、设了即报错）。
@@ -201,31 +201,3 @@ rec_memo −1.65%、b1_log_parse −1.35%、d6_rec_memo −1.08%、nqueens −0.
 `PYADAMAS_TEST_OPT=3` 可把整套 619 用例按 `-O3` 编译跑（0.847 全绿）；
 `checkall --full` 的 bench 闸门改为 12 基准 × 4 档（0.847 顺带修了它原来 `-"$o"` 实际全按
 `-O2` 编的 bug）。
-
-## R18：AVX2 4-lane 浮点（`PYADAMAS_AVX2F`，默认开）
-
-通用向量化（`PYADAMAS_VECT`）的浮点体块原来只有 SSE2 2-lane（浮点归约必须保序，
-4-lane 分批累加会换语义），R18 补上 **AVX2 4-lane 浮点**：
-
-- **浮点 map**（Load / 浮点 Bin / MapStore，逐元素独立）：4 lane 与标量逐位一致；
-- **保序浮点归约**（`s += e` / `s -= e`）：表达式按 4 lane 并行算，累加仍按
-  lane 0..3 顺序逐条 `vaddsd`/`vsubsd` 进标量累加器（`r.XT`），与标量/SSE2 2-lane
-  **逐位一致**；代码里没有 fastfloat 语义；
-- 浮点体块里的**整数中间值**（归纳变量物化、int 加/乘/除 2^m、int→float 折算）
-  走 4-lane i64 / `intfast` 快路径（单条 `vpmuludq` / `vpsrlq` / `pshufd+vcvtdq2pd`），
-  未命中 intfast 时回退与 SSE2 同一份通用 i64 重建/折算序列；
-- **运行时派发**：入口读 `pa_cpu_avx2`（0 = 无 AVX2/未初始化 → 跳 SSE2 2-lane）；
-  成功循环后 `vzeroupper`，余 0..3 个元素交标量尾按原语义处理（IndexError/ValueError
-  时机与标量相同）；
-- **判据全部是 IR 结构**（角色 / `coef==1` 连续访问 / 类型 / 寄存器可用性），
-  没有基准名或循环形状特判；跨步访问、重复地址累加写、整数归约、`math.sqrt`、
-  栈上浮点累加器等形态整段返回 false（零字节，SSE2 照旧）。
-
-**实测（本机 Xeon Gold 6252；私有构建 `build/avx2double`；callgrind Ir）**：
-`spectral_norm` **94,848,640 → 46,392,781（−51.1%）**；墙钟（绑核、交错 11 轮）
-min **15.01 → 13.29 ms（−11.5%）**、median 15.19 → 13.41 ms（−11.7%）。
-其余 11 个基准**二进制逐字节不变**（含 nbody；其浮点循环是 coef==7 跨步/重复地址
-累加形态，本发射器零字节拒绝）。`=0` 时浮点体块整段留给 SSE2：12 基准 asm 与基线
-逐字节相同、`spectral_norm` 二进制 cmp 相同；`PYADAMAS_AVX2=0` 同样回退。
-缓存键已登记（`src/driver/build_cache.cpp`），`tests/cache_key_test.sh --only PYADAMAS_AVX2F`
-通过；difftest 713/0、suite 783/0。
