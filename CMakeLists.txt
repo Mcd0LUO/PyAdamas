@@ -245,6 +245,8 @@ set(PYADAMAS_SOURCES
 src/opt/loop_rotate.cpp
 src/opt/intloop.cpp
     src/opt/intloop_bce.cpp
+    src/opt/intloop_bce_ilv.cpp
+    src/opt/intloop_bce_guard.cpp
             src/opt/shape_inert.cpp
   src/opt/devirt.cpp
   src/opt/stats.cpp
