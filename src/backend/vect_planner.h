@@ -39,6 +39,11 @@ struct AffBase {
     int64_t coef = 1;
     int64_t off_max = 0;
     int64_t off_min = 0;
+    // 同一基址键下 coef==0（循环内不变下标）访问的 off 上界；-1 = 没有这类
+    // 访问。coef>0 的上界守卫要乘 (n-1)，不能把 coef==0 的 off 也算进去（那会
+    // 产生恒失败的静态守卫：i 展开后 b[i*7+6] 的常量 13 与 b[j*7+*] 合并后
+    // 要求 len>41，而实际只需 >34）。
+    int64_t off_max_c0 = -1;
 };
 struct AffEq {
     VReg x = kNoReg;
@@ -438,6 +443,9 @@ public:
     bool vect_affine_guard(const MOperand& list_obj, const AffBase& b,
                            const MOperand& n_op, const std::string& tail,
                            VGuardProv* P = nullptr);
+    // coef==0（循环内不变下标）的一次性区间守卫 0 <= inv + off < len。
+    bool vect_affine_guard_c0(const MOperand& list_obj, VReg inv, MOperand inv_src,
+                              int64_t off, const std::string& tail, VGuardProv* P);
     void vect_affine_base(const MOperand& list_obj, const AffBase& b, MReg reg,
                           VGuardProv* P = nullptr);
     void vect_affine_inv_eq(const AffEq& eq, const std::string& tail,

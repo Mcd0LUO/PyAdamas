@@ -63,6 +63,12 @@ bool rc_redundant_pairs(IRFunction& fn);
 bool rc_unknown_specialize(IRFunction& fn);
 // 槽位转发与分支线程化：短路布尔值不再经临时槽往返，直接按比较结果分支。
 void forward_slot_loads(IRFunction& fn);
+// 常量 trip count 循环全展开（R18，PYADAMAS_UNROLL_CONST 默认开）：范围
+// LO/HI/STEP 全为编译期常量、trip 小（≤8）的计数循环展开成直线代码，每轮
+// 归纳变量以常量代入，循环体里由它派生的下标/边界运算随后续 fold 折掉。
+// 放在 forward_slot_loads#1 之后：循环变量读已归一到私有计数器槽，起始常量
+// 才可证；放在内层循环优化之前，展开出来的内层循环还能吃 BCE/旋转/向量化。
+bool unroll_const_loops(IRFunction& fn);
 // `d[k] = d.get(k, def) + delta` 融合成一次 pa_dict_bump（省一次哈希+探测）。
 bool fuse_dict_bump(IRFunction& fn);
 // 简单菱形 if-conversion：`if cond: acc ±= 1`（then 块只有累加、else 空）压成单块，
