@@ -282,7 +282,6 @@ size_t gc_tracked_count;
 size_t gc_conservative_count;
 
 #define PYADAMAS_RC_MARK 1
-#define PYADAMAS_RC_UNTRACKED 2
 #define PYADAMAS_RC_YOUNG 4
 /* 诊断模式专用：该对象首次是在保守根扫描阶段被发现的（没有精确根能到
    它）。只用于统计误报保留量，正常模式下永远不置位。 */
@@ -1339,8 +1338,8 @@ static inline __attribute__((always_inline)) void list_inline_pool_put(PyAdamasR
    PYADAMAS_RC_ITUPLE）。与 list_inline_pool 分开是**不变量**要求：本池只收
    marked 含 ITUPLE 的块，其载荷恒为干净形态（cap=8 / data 内联 / elem_kind=0 /
    无位图），于是 gen_tuple_inline 的 itup 分支弹块时只需重写 rc/len/元素。
-   上限 512 与其它内联池一致（144B/块 ⇒ 72KB 封顶）。 */
-#define TUPLE_ITUP_POOL_MAX 512
+  上限 512 与其它内联池一致（144B/块 ⇒ 72KB 封顶）。 */
+#define TUPLE_ITUP_POOL_MAX PA_TUPLE_ITUP_POOL_MAX
 PA_MT_TLS PyAdamasRc* pa_tuple_itup_pool;
 PA_MT_TLS int pa_tuple_itup_pool_count;
 
@@ -4464,6 +4463,12 @@ void pa_gc_init(void** roots, int64_t n_roots, void* stack_top) {
 void pa_rc_stats_init(void) {
     if (getenv("PYADAMAS_RT_SELFTEST")) pa_rt_selftest();
     if (getenv("PYADAMAS_WEAKREF_SELFTEST")) pa_weakref_selftest();
+    /* R27：self_suffix 的 queue 前进内联释放（默认开，=0 回退 R26 行为）。
+       在序言一次性解析环境变量，热路径只读一个全局字节。 */
+    {
+        const char* e = getenv("PYADAMAS_SUFFIX_ITUP_FAST");
+        if (e != NULL && e[0] == '0' && e[1] == '\0') pa_rc_suffix_itup_fast = 0;
+    }
     if (!getenv("PYADAMAS_RC_STATS")) return;
     rc_stats_on = 1;
     atexit(rc_stats_dump);

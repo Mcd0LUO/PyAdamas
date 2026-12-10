@@ -558,6 +558,9 @@ static inline void (*pa_rc_release_of(const PyAdamasRc* h))(void*) {
    **不变量维护**：任何可能改变上述载荷字段的变异入口（rt_list.c 的
    list_buf_grow / list_bits_reserve / 种类降级）都必须先清此位。 */
 #define PYADAMAS_RC_ITUPLE 64
+/* marked 的 UNTRACKED 位（exact-RC / 无出边对象；与 rt_core.c 的 GC 标志位
+   同处 marked 一字节）。放头里供 rt_list.c 的清理形状判定与 rt_core.c 共用。 */
+#define PYADAMAS_RC_UNTRACKED 2
 /* 清「干净内联整型元组」标记（变异入口用）。
    **无条件读改写**而不是「test + 条件写」：这些入口（list_buf_grow 等）在
    非元组路径上每轮都调用，条件分支会平白多一条 branch（str_build 实测
@@ -569,6 +572,12 @@ static inline void pa_list_clear_itup(PyAdamasList* l) {
 /* 内联整型元组专用 freelist（rt_core.c）：导出给生成代码的分配快路径。 */
 extern PA_MT_TLS PyAdamasRc* pa_tuple_itup_pool;
 extern PA_MT_TLS int pa_tuple_itup_pool_count;
+/* R27：pa_list_self_suffix 的 queue 前进内联释放总开关（默认 1；程序序言
+   pa_rc_stats_init 按 PYADAMAS_SUFFIX_ITUP_FAST 一次性置 0 回退 R26 行为）。 */
+extern int pa_rc_suffix_itup_fast;
+/* 专用池容量上限：rt_core.c 的 tuple_itup_pool_put 与 rt_list.c 的
+   pa_list_self_suffix 内联释放共用（单一事实源）。 */
+#define PA_TUPLE_ITUP_POOL_MAX 512
 /* 内联池头/计数：导出给生成代码的元组分配快路径（0.280）。 */
 extern PA_MT_TLS PyAdamasRc* pa_list_inline_pool;
 extern PA_MT_TLS int pa_list_inline_pool_count;

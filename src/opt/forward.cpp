@@ -523,6 +523,168 @@ void forward_global_loads(IRFunction& fn) {
 
 
 
+// ── R27：窄口径「写槽后立刻读回」的非布尔转发（PYADAMAS_SLOT_FWD_WIDE，
+// 默认开，=0 逐字节回退）─────────────────────────────────────────────
+//
+// 上面的 forward_within_blocks 只转发布尔临时槽：布尔短路结果在槽里往返
+// 占地面积小，转发不会改变寄存器压力；浮点/堆槽值较长，早期无限制转发在
+// 含调用的热循环里延长活跃区间，nbody 实测退 20%。
+//
+// queue_sim 的 `item = pending[head]; item[0] + item[1]` 是另一种形态：写槽
+// 与读回紧挨着，中间没有调用。这类往返只是白付一次 spill+reload。本 pass
+// 用**构造点附近**的窄判据把风险钉死：
+//   * 装载结果全函数只被读一次，读点紧跟装载（≤4 条指令）；
+//   * 写入点到该读点之间没有调用（不跨调用延长活跃区间/不跨 GC 安全点）；
+//   * 值定义全函数唯一，且区间内没有被重新定义（生成器多定义 vreg 不碰）；
+//   * 类型一致、非 unknown（unknown 的 tag 搬运不能靠 vreg 别名替代）。
+// 命中后删掉装载、把读点改到写入源；随后 drop_dead_slot_stores 自然收走
+// 失去读者的写槽（与原 pass 同一条链路）。
+namespace {
+bool slot_fwd_wide_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_SLOT_FWD_WIDE");
+        return !(v != nullptr && v[0] == '0' && v[1] == '\0');
+    }();
+    return on;
+}
+
+// 宽口径转发不得跨过的指令：调用族与会重新进入用户代码/GC 的分配族。
+// 只用于「活跃区间不跨调用」这一性能判据（不是正确性判据：转发语义等价）。
+bool slot_fwd_may_call(IrOp op) {
+    switch (op) {
+        case IrOp::Call:
+        case IrOp::CallDirect:
+        case IrOp::CallPtr:
+        case IrOp::CallExtern:
+        case IrOp::CallRt:
+        case IrOp::VCall:
+        case IrOp::VCallStatic:
+        case IrOp::SuperVCall:
+        case IrOp::MakeList:
+        case IrOp::MakeTuple:
+        case IrOp::StructNew:
+        case IrOp::StructCopy:
+        case IrOp::ObjNew:
+        case IrOp::IndexLoad:
+        case IrOp::IndexStore:
+        case IrOp::Convert:
+        case IrOp::GenNew:
+        case IrOp::GenYield:
+        case IrOp::GenAwait:
+        case IrOp::Setjmp:
+        case IrOp::ImportModule:
+            return true;
+        default:
+            return false;
+    }
+}
+
+struct WideFwd {
+    size_t pos;
+    VReg from;
+    VReg to;
+};
+}  // namespace
+
+void forward_wide_slot_loads(IRFunction& fn) {
+    if (!slot_fwd_wide_on() || fn.blocks.empty()) return;
+    const size_t nb = fn.blocks.size();
+    // 全函数单一定义/单次使用检查（跨块使用一律不转）。
+    std::unordered_map<VReg, int> def_count, use_count;
+    std::unordered_map<VReg, size_t> use_block;
+    for (size_t bi = 0; bi < nb; ++bi) {
+        for (const auto& in : fn.blocks[bi].insts) {
+            if (in.dst != kNoReg) ++def_count[in.dst];
+            auto note = [&](VReg r) {
+                if (r == kNoReg) return;
+                ++use_count[r];
+                use_block[r] = bi;
+            };
+            note(in.a);
+            note(in.b);
+            note(in.c);
+            for (VReg r : in.args) note(r);
+        }
+    }
+    for (size_t bi = 0; bi < nb; ++bi) {
+        auto& insts = fn.blocks[bi].insts;
+        std::unordered_map<int, std::pair<VReg, size_t>> slot_val;
+        std::unordered_map<VReg, VReg> resolve;
+        std::vector<WideFwd> fwds;
+        auto resolve_v = [&](VReg v) {
+            for (int guard = 0; guard < 64; ++guard) {
+                auto it = resolve.find(v);
+                if (it == resolve.end()) break;
+                v = it->second;
+            }
+            return v;
+        };
+        for (size_t i = 0; i < insts.size(); ++i) {
+            const Inst& in = insts[i];
+            if (in.op == IrOp::StoreSlot && in.idx >= 0) {
+                slot_val[in.idx] = {resolve_v(in.a), i};
+                continue;
+            }
+            if (in.op == IrOp::SlotAddr && in.idx >= 0) {
+                slot_val.erase(in.idx);
+                continue;
+            }
+            if (in.op != IrOp::LoadSlot || in.dst == kNoReg || in.idx < 0) continue;
+            auto it = slot_val.find(in.idx);
+            if (it == slot_val.end() || it->second.first == kNoReg) continue;
+            const size_t spos = it->second.second;
+            const VReg to = resolve_v(it->second.first);
+            if (to == kNoReg || to == in.dst) continue;
+            if (to >= fn.vreg_ty.size() || in.dst >= fn.vreg_ty.size()) continue;
+            const TypePtr dt = fn.vreg_ty[in.dst];
+            const TypePtr st = fn.vreg_ty[to];
+            if (!dt || !st || type_eq(dt, st) == false) continue;
+            if (dt->kind == TyKind::Bool || is_unknown(dt)) continue;
+            // 只碰容器/实例值（tuple/list/dict/set/类实例）：标量/定宽整数的
+            // 读回常被后端折成立即数或内存操作数，转发反而多一次搬运；str/bytes
+            // 的读回在真实程序里多为「取长度/取下标/拼接口」的独立形态，转发
+            // 会把内存别名折成寄存器活跃区间（dict_wordfreq 实测 +37% Ir）。
+            if (!ir_is_heap(dt)) continue;
+            if (dt->kind == TyKind::Str || dt->kind == TyKind::Bytes) continue;
+            auto uc = use_count.find(in.dst);
+            if (uc == use_count.end() || uc->second != 1) continue;
+            auto ub = use_block.find(in.dst);
+            if (ub == use_block.end() || ub->second != bi) continue;
+            if (def_count[to] != 1) continue;
+            // 唯一读点：在装载之后 ≤4 条指令内。
+            size_t upos = i;
+            bool found = false;
+            for (size_t j = i + 1; j < insts.size(); ++j) {
+                const Inst& nx = insts[j];
+                if (nx.a == in.dst || nx.b == in.dst || nx.c == in.dst ||
+                    std::find(nx.args.begin(), nx.args.end(), in.dst) != nx.args.end()) {
+                    upos = j;
+                    found = true;
+                    break;
+                }
+            }
+            if (!found || upos - i > 4 || upos - spos > 6) continue;
+            // 区间（写入点后、读点前）内不得有调用或对源值的重新定义。
+            bool bad = false;
+            for (size_t j = spos + 1; j < upos; ++j) {
+                if (slot_fwd_may_call(insts[j].op) || insts[j].dst == to) {
+                    bad = true;
+                    break;
+                }
+            }
+            if (bad) continue;
+            resolve[in.dst] = to;
+            fwds.push_back(WideFwd{i, in.dst, to});
+        }
+        if (fwds.empty()) continue;
+        for (const auto& f : fwds)
+            for (size_t j = f.pos + 1; j < insts.size(); ++j)
+                replace_uses(insts[j], f.from, f.to);
+        for (auto it = fwds.rbegin(); it != fwds.rend(); ++it)
+            insts.erase(insts.begin() + static_cast<std::ptrdiff_t>(it->pos));
+    }
+}
+
 void forward_slot_loads(IRFunction& fn) {
     if (fn.blocks.empty()) return;
 
@@ -532,6 +694,7 @@ void forward_slot_loads(IRFunction& fn) {
             if (in.op == IrOp::SlotAddr && in.idx >= 0) addr_taken.insert(in.idx);
 
     forward_within_blocks(fn, addr_taken);
+    forward_wide_slot_loads(fn);
     // 槽位拷贝传播：消掉 for 循环变量的「计数 → 用户变量」拷贝。必须在
     // drop_dead_slot_stores 之前重写读点（否则拷贝写删不掉），之后 dce 才能
     // 把失去读者的 load 也清掉。
