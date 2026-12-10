@@ -1605,6 +1605,23 @@ static int cp_is_letter(uint32_t cp) {
     if (cp >= 0x20000 && cp <= 0x2FA1F) return 1; /* CJK 扩展 B+ */
     return 0;
 }
+
+/* startswith(tuple) / endswith(tuple) 的公共逐候选匹配（R19）。
+   cands 是 tuple（与 list 同一布局的 PyAdamasList）；空元组 → False
+   （CPython 3.11+ 的语义，与更早的 True/TypeError 差异见 compatibility）。 */
+static int64_t sm_affix_any(PyAdamasStr* s, PyAdamasList* cands, int is_end) {
+    if (!cands) return 0;
+    const int64_t n = cands->len;
+    for (int64_t i = 0; i < n; ++i) {
+        PyAdamasStr* affix = (PyAdamasStr*)(uintptr_t)cands->data[i];
+        if (!affix || affix->len > s->len) continue;
+        const int64_t at = is_end ? s->len - affix->len : 0;
+        if (affix->len == 0) return 1;  /* 空串恒匹配（与单串形态一致） */
+        if (memcmp(s->data + at, affix->data, (size_t)affix->len) == 0) return 1;
+    }
+    return 0;
+}
+
 int64_t pa_str_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_t a2) {
     switch (op) {
         case 0:   /* upper */
@@ -2265,6 +2282,10 @@ int64_t pa_str_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_
             }
             return 1;
         }
+        case 42:   /* startswith(tuple) */
+        case 43: { /* endswith(tuple) */
+            return sm_affix_any(s, (PyAdamasList*)(uintptr_t)a0, op == 43);
+        }
         default:
             pa_raise_c("ValueError", "unknown string method");
     }
@@ -2526,6 +2547,10 @@ int64_t pa_bytes_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int6
             for (int64_t i = 0; i < s->len; ++i)
                 if ((unsigned char)s->data[i] >= 0x80) return 0;
             return 1;
+        }
+        case 42:   /* startswith(tuple)：字节语义 */
+        case 43: { /* endswith(tuple) */
+            return sm_affix_any(s, (PyAdamasList*)(uintptr_t)a0, op == 43);
         }
         default:
             pa_raise_c("ValueError", "unknown bytes method");

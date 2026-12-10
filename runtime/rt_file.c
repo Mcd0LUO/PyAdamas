@@ -368,18 +368,22 @@ static void file_dbuf_append(PyAdamasFile* f, const char* p, int64_t n, int tran
         return;
     }
     /* 通用换行：\r\n 与单独 \r 折成 \n，跨块用 pending_cr 挂起 */
+    /* R19 修：这里原来用快照指针 out 当基址、再用 f->dlen（每次写入都 ++）
+       当下标，第二次 append（同一 fill 里的 iconv E2BIG / EILSEQ replace 路径）
+       起写地址会翻倍到 dbuf + 2*dlen0 —— 缓冲区越界写。改成直接用 f->dbuf
+       的下标写。 */
     for (int64_t i = 0; i < n; ++i) {
         char c = p[i];
         if (f->pending_cr) {
             f->pending_cr = 0;
-            out[f->dlen++] = '\n';
+            f->dbuf[f->dlen++] = '\n';
             if (c == '\n') continue;
         }
         if (c == '\r') {
             f->pending_cr = 1;
             continue;
         }
-        out[f->dlen++] = c;
+        f->dbuf[f->dlen++] = c;
     }
 }
 
@@ -472,6 +476,13 @@ static int file_fill(PyAdamasFile* f) {
        可能继续有数据。 */
     if (f->streaming ? got == 0 : got < want) {
         f->eof = 1;
+        /* R19 修：文件以单个 \r 结尾时，通用换行的 pending_cr 还挂起；
+           以前这里只置 eof，下一次 file_fill 直接 return 0，待折的 \n 丢掉
+           （read_text("...\r") 比 CPython 少一个换行）。EOF 时补发。 */
+        if (f->pending_cr) {
+            f->pending_cr = 0;
+            file_dbuf_append(f, "\n", 1, 0);
+        }
         /* 文件尾留下不完整的多字节序列（如 UTF-8 的孤 0xE9）：iconv 报
            EINVAL 时暂存在 rawleft 等下一块，但 EOF 后不会再有下一块。
            以前直接丢弃 —— strict 下应抛 UnicodeDecodeError("unexpected end
@@ -1013,4 +1024,3 @@ PyAdamasFile* pa_sys_stream(int64_t which) {
     sys_stream_files[which] = f;
     return f;
 }
-

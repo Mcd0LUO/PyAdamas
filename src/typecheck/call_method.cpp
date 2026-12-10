@@ -64,6 +64,29 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
         };
         auto elem = [&]() { return recv->sub.empty() ? t_unknown() : recv->sub[0]; };
 
+        // R19：str/bytes 的 startswith/endswith 接受元组形态（CPython：
+        // s.startswith(("a", "b"))）。元组元素必须是串/字节串；unknown 元素在
+        // 降级层会把未知机器字按 PyAdamasStr* 解引用 —— 静态证明不了就显式
+        // 拒绝（消息要求先标注），不做运行期猜测。
+        auto check_affix_tuple = [&](const TypePtr& t, const char* kind_name) {
+            if (!t || t->kind != TyKind::Tuple) return;
+            for (auto& e : t->sub) {
+                if (!e || e->kind == TyKind::Unknown) {
+                    err(c.line, c.col,
+                        pa_format("{}.{}() tuple elements must be {} (element type is "
+                                    "'unknown'; annotate the tuple first)",
+                                    kind_name, name, kind_name));
+                    return;
+                }
+                if (e->kind != TyKind::Str && e->kind != TyKind::Bytes) {
+                    err(c.line, c.col,
+                        pa_format("{}.{}() tuple elements must be {}, got '{}'", kind_name,
+                                    name, kind_name, type_name(e)));
+                    return;
+                }
+            }
+        };
+
         if (recv->kind == TyKind::Class) {
             if (!recv->cls) return t_unknown();
             // 骨架（还没看到类体）才放宽；本类方法体里成员表是齐的
@@ -488,6 +511,7 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
             }
             if (name == "startswith" || name == "endswith") {
                 argc(1, 1);
+                if (a.size() == 1) check_affix_tuple(a[0], "bytes");
                 return t_bool();
             }
             if (name == "find" || name == "rfind") {
@@ -550,8 +574,11 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
             if (name == "find" || name == "rfind" || name == "count" || name == "index" ||
                 name == "rindex")
                 return t_int();
-            if (name == "startswith" || name == "endswith")
+            if (name == "startswith" || name == "endswith") {
+                argc(1, 1);
+                if (a.size() == 1) check_affix_tuple(a[0], "str");
                 return t_bool();
+            }
             if (name == "isdigit" || name == "isalpha" || name == "isspace" ||
                 name == "isupper" || name == "islower" || name == "isnumeric" ||
                 name == "isalnum" || name == "isdecimal" || name == "isidentifier" ||

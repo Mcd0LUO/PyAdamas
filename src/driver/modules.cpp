@@ -156,6 +156,11 @@ inline constexpr ModuleEntry kModuleTable[] = {
     // ── 原生 + stdlib 扩展源（补 API 只改 stdlib/<source>，不用碰 src/）──
     {"functools", ModuleKind::NativePython, "functools.py", ""},
     // ── stdlib Python 源模块 ──────────────────────────────────
+    // 未来特性声明（CPython 的编译期指令）。pyadamas 是静态编译语言：注解只在
+    // 编译期参与类型检查，运行期从不求值，因此 `from __future__ import annotations`
+    // 是 no-op；这里登记一个最小实现只为让 import 解析/降级/契约检查通过
+    // （R19 自举缺口：3 个 tools 文件第一行就死在 cannot find module'__future__'）。
+    {"__future__", ModuleKind::Python, "__future__.py", ""},
     {"abc", ModuleKind::Python, "abc.py", ""},
     {"argparse", ModuleKind::Python, "argparse.py", "sys,os.path"},
     {"base64", ModuleKind::Python, "base64.py", ""},

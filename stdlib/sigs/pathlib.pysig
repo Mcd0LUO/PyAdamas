@@ -21,8 +21,12 @@ class Path:
     def is_absolute(self) -> bool: pass
 
     # R16：read_text/write_text 收 encoding=/errors=（CPython 签名）。
-    # 运行期按 UTF-8 读写、不做解码错误处理；类型检查只接受
-    # encoding="utf-8"/None 与 errors=strict/replace/ignore，其它值显式报错。
+    # 类型检查只接受 encoding="utf-8"/None 与 errors=strict/replace/ignore，
+    # 其它值在编译期显式报错（error handler 名不是运行时才校验）。
+    # R19：read_text 走文本解码管道——UTF-8 严格校验（非法字节按 errors 策略：
+    # strict 抛 UnicodeDecodeError / replace 补 U+FFFD / ignore 丢弃）、
+    # 通用换行（CRLF、单独 CR 折成 \n），与 CPython open(..., newline=None) 同口径；
+    # write_text 仍按 UTF-8 写入（Linux 上 newline=None 不做翻译，CPython 同）。
     @native("pa_path_read_text")
     def read_text(self, encoding: str | None = None, errors: str | None = None) -> str: pass
     @native("pa_path_write_text")

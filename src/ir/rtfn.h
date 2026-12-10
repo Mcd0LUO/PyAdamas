@@ -541,7 +541,7 @@ enum class RtFn : uint16_t {
     PathExists,            // (path*) -> i64
     PathIsFile,            // (path*) -> i64
     PathIsDir,             // (path*) -> i64
-    PathReadText,          // (path*) -> str*
+    PathReadText,          // (path*, str* encoding|0, str* errors|0) -> str*
     PathWriteText,         // (path*, str*) -> i64
     PathIterdir,           // (path*) -> list[path]*
     PathGlob,              // (path*, str*) -> list[path]*
