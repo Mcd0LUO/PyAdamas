@@ -38,6 +38,23 @@ bool align_cond_on() {
     }();
     return on;
 }
+
+// PYADAMAS_ALIGN_HOTLOOP（默认开，=0 逐字节回退）：真自然循环头 64B 对齐 +
+// 顺序落入时的「jmp 跨过填充」跳板，用来兑现守卫链融合的 Ir 收益。
+// 动机是地址/DSB 布局效应：nqueens 的热循环被守卫链融合挪动 183B 后墙钟
+// +14.6%（Ir 反而 −8.74%），把它的入口对齐到 64B 后 N=12 墙钟 90.9→77.3ms。
+// 对齐点来自 layout 的支配分析（真回边目标），不是「IR 块号回退」的近似，
+// 所以 for.incr/continue 这类落点不会被对齐（填充不会进每轮执行路径）。
+// 只在**发生融合的函数**里生效：无条件对齐所有循环头实测对 collatz 是 −25%
+// 墙钟（热循环从好地址被挪到坏地址），地址效应不可盲赌；默认（融合关）产物
+// 因此逐字节不变，=0 时融合路径也逐字节回到 R18。
+bool align_hotloop_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_ALIGN_HOTLOOP");
+        return !(v != nullptr && v[0] == '0' && v[1] == '\0');
+    }();
+    return on;
+}
 }  // namespace
 
 // O2：只清零「可能读到未赋值值」的槽。对每个块做 must 数据流：
@@ -610,20 +627,25 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
         // 「IR 下一块」改成「发射顺序下一块」（layout_next_）。回退/无收益
         // （order 为空）时 layout_next_[b] = b + 1，与旧行为逐字节相同。
         std::vector<int> emit_order;
+        BlockLayoutPlan layout_plan;
         bool layout_reordered = false;
         {
             const size_t nb = f.blocks.size();
-            if (opt_ >= 2 && !ra_.mir_plan) emit_order = compute_block_layout(f);
-            if (emit_order.size() != nb) {
+            if (opt_ >= 2 && !ra_.mir_plan) layout_plan = compute_block_layout_plan(f);
+            if (layout_plan.order.size() != nb) {
                 emit_order.resize(nb);
                 for (size_t i = 0; i < nb; ++i) emit_order[i] = static_cast<int>(i);
             } else {
+                emit_order = std::move(layout_plan.order);
                 layout_reordered = true;
             }
             layout_next_.assign(nb, -1);
             for (size_t i = 0; i + 1 < nb; ++i)
                 layout_next_[static_cast<size_t>(emit_order[i])] = emit_order[i + 1];
         }
+        // 热自然循环头对齐提示（PYADAMAS_ALIGN_HOTLOOP，默认开）。
+        const bool align_hotloop = align_hotloop_on() && layout_reordered &&
+                                   layout_plan.hot_loop_header.size() == f.blocks.size();
         // PYADAMAS_GUARD_CHAIN（opt-in，默认关）：守卫链融合发射计划。不改 IR/CFG，
         // 只在发射期把「纯计算前导块 + ilv.chk 检查链」当一个虚拟块重新调度；
         // 计划无效（判据不成立/开关关）时发射路径与基线逐字节相同。
@@ -701,9 +723,45 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
                 if (guard_chain_ok && bi == guard_chain.next_real &&
                     guard_chain.tail == bi && !prev_falls)
                     prev_falls = true;  // 融合序列末尾会顺序落入本块
-                if (loop_header[static_cast<size_t>(bi)] &&
-                    (!layout_reordered || !prev_falls))
+                // PYADAMAS_ALIGN_HOTLOOP（默认开，=0 逐字节回退）：真自然循环头
+                // 的 64B 地址稳定化。顺序落入时在块首补一条显式 jmp 跳板跨过对齐
+                // 填充，填充因此不在执行路径上（否则每次进入循环都要白跑一遍），
+                // 代价是循环入口多 1 条 jmp。若这个 fall-through 本身是自然回边
+                // （latch 直接落进 header），对齐会把填充塞进每轮路径 → 放弃对齐，
+                // 保住布局省下的那条回边 jmp。
+                bool hot_align = false;
+                bool hot_align_blocked = false;
+                // 触发条件再收紧一层：只在**本函数真的发生了守卫链融合**时对齐。
+                // 融合是「热循环前面代码尺寸突变」的根源；无条件给所有循环头
+                // 对齐实测是赌博（collatz 热循环从好地址挪到坏地址，墙钟 −25%），
+                // 所以默认产物（GUARD_CHAIN 默认关）逐字节不变，只有 opt-in 的
+                // 融合路径才附带地址稳定化。
+                if (guard_chain_ok && align_hotloop && bi >= 0 &&
+                    static_cast<size_t>(bi) < layout_plan.hot_loop_header.size() &&
+                    layout_plan.hot_loop_header[static_cast<size_t>(bi)]) {
+                    // 融合守卫链吞掉的检查块不发射标签，不能对齐（否则 jmp 目标
+                    // 是不存在的标签）。
+                    const bool skipped =
+                        guard_chain_ok && static_cast<size_t>(bi) < guard_chain.skip.size() &&
+                        guard_chain.skip[static_cast<size_t>(bi)];
+                    if (!skipped) {
+                        hot_align = true;
+                        if (prev_falls && k > 0) {
+                            const int pb = emit_order[k - 1];
+                            if (pb >= 0 &&
+                                static_cast<size_t>(pb) < layout_plan.backedge_src.size() &&
+                                layout_plan.backedge_src[static_cast<size_t>(pb)])
+                                hot_align_blocked = true;
+                        }
+                    }
+                }
+                if (hot_align && !hot_align_blocked) {
+                    if (prev_falls) emit_jmp(MOp::kJmp, block_label(bi));
+                    line(".p2align 6");
+                } else if (loop_header[static_cast<size_t>(bi)] &&
+                           (!layout_reordered || !prev_falls)) {
                     line(".p2align 5");
+                }
                 if (guard_chain_ok && bi == guard_chain.guard) {
                     label(block_label(bi));
                     emit_guard_chain(f, guard_chain);

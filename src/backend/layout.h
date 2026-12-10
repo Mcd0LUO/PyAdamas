@@ -14,8 +14,25 @@
 
 namespace pyadamas {
 
-// 计算 f 的基本块发射顺序（f.blocks 下标的一个排列）。
-// 返回空 vector = 回退到 IR 原序；否则返回 size == f.blocks.size() 的排列。
-std::vector<int> compute_block_layout(const IRFunction& f);
+// compute_block_layout 的附加布局信息（不改变发射顺序本身，只给发射器提供
+// 「地址稳定化」所需的提示）。背景：基本块重排+守卫链融合会改变热循环的
+// 起始地址，本机 nqueens 实测同一段热循环代码挪十几字节墙钟就差 10%+（地址/
+// DSB 布局效应，见 docs/arch/56-r18-guard-chain.md）；把真自然循环头对齐到
+// 64B 边界可以让热循环地址与前面代码的尺寸波动解耦。
+struct BlockLayoutPlan {
+    // 块的发射顺序（f.blocks 下标的一个排列）；空 = 保持 IR 原序。
+    std::vector<int> order;
+    // 按静态频率挑出的「真自然循环头」（=自然回边的目标块，且目标支配源）。
+    // 与「IR 块号回退」的廉价近似不同：continue/for.incr 这类只被前向分支
+    // 命中的块不会被标成循环头（否则对齐填充会落在每轮都执行的路径上）。
+    std::vector<char> hot_loop_header;
+    // 该块的终止跳转里含自然回边（循环 latch）。发射器用来判断「上一块顺序
+    // 落入循环头」的那个 fall-through 是否就是回边本身 —— 是的话对齐填充会
+    // 变成每轮执行，必须放弃对齐（保住布局省下的那条 jmp）。
+    std::vector<char> backedge_src;
+};
+
+// 计算 f 的基本块发射顺序与对齐提示。order 为空 = 回退 IR 原序。
+BlockLayoutPlan compute_block_layout_plan(const IRFunction& f);
 
 }  // namespace pyadamas
