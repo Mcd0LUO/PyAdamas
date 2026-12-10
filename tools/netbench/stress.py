@@ -16,6 +16,8 @@ ping-pong RTT 的 p50/p99。
 
 用法：
   python3 tools/netbench/stress.py --worktree <工作树> --iters 100
+  python3 tools/netbench/stress.py --nogils default --spins default --only fanin
+                                       # 生产默认口径：不设 NO_GIL/SPIN（M>1 默认无 GIL）
   python3 tools/netbench/stress.py --base --base-iters 20        # 追加 HEAD 运行期对照
   python3 tools/netbench/stress.py --latency --lat-runs 7        # RTT p50/p99
   python3 tools/netbench/stress.py --functional --func-iters 10  # 用例输出一致性
@@ -134,6 +136,11 @@ def spin_env(spin):
     return {} if spin == "default" else {"PYADAMAS_VT_SPIN": str(spin)}
 
 
+def ng_str(nogil):
+    """NO_GIL 臂的显示名：None = 不设环境变量（生产默认）。"""
+    return "def" if nogil is None else str(nogil)
+
+
 def run_once(exe, env, m, args):
     e = dict(os.environ)
     e.update(env)
@@ -187,7 +194,8 @@ def matrix(args, variants, iters):
             for nogil in args.nogils:
                 for spin in args.spins:
                     env2 = dict(env)
-                    env2["PYADAMAS_VT_NO_GIL"] = str(nogil)
+                    if nogil is not None:
+                        env2["PYADAMAS_VT_NO_GIL"] = str(nogil)
                     env2.update(spin_env(spin))
                     plan = [("new", iters)]
                     if "base" in variants:
@@ -220,8 +228,8 @@ def matrix(args, variants, iters):
                                "ns": cell_stats(a["ns"])}
                         rows.append(row)
                         if fails:
-                            print("  FAIL %-6s M=%d ng=%d spin=%-7s %-4s %d/%d %s %s" %
-                                  (name, m, nogil, spin, var, fails, n,
+                            print("  FAIL %-6s M=%d ng=%-4s spin=%-7s %-4s %d/%d %s %s" %
+                                  (name, m, ng_str(nogil), spin, var, fails, n,
                                    {k: v for k, v in a["st"].items() if k != "ok"},
                                    list(a["errs"])[:2]))
     elapsed = time.time() - t0
@@ -233,8 +241,8 @@ def matrix(args, variants, iters):
     print("-" * len(hdr))
     for r in rows:
         s = r["ns"] or {}
-        print("%-7s %2d %4d %7s %5s %5d %7.1f%% %8s %8s %8s %8s" %
-              (r["scenario"], r["m"], r["nogil"], r["spin"], r["variant"], r["iters"],
+        print("%-7s %2d %4s %7s %5s %5d %7.1f%% %8s %8s %8s %8s" %
+              (r["scenario"], r["m"], ng_str(r["nogil"]), r["spin"], r["variant"], r["iters"],
                r["fail_pct"],
                "%.2f" % (s["min"] / 1e6) if s else "-",
                "%.2f" % (s["med"] / 1e6) if s else "-",
@@ -279,16 +287,17 @@ def latency(args):
                "p99_us": med("p99") / 1e3, "p999_us": med("p999") / 1e3,
                "max_us": med("max") / 1e3}
         rows.append(row)
-        print("%2d %4d %7s %6d %9.2f %9.2f %9.2f %9.2f %9.2f" %
-              (m, ng, spin, len(xs), row["p50_us"], row["p90_us"],
+        print("%2d %4s %7s %6d %9.2f %9.2f %9.2f %9.2f %9.2f" %
+              (m, ng_str(ng), spin, len(xs), row["p50_us"], row["p90_us"],
                row["p99_us"], row["p999_us"], row["max_us"]))
     print("elapsed %.1fs；loadavg %.2f -> %.2f" % (time.time() - t0, l0, loadavg()))
     return rows
 
 
 def run_lat_once(args, m, nogil, spin):
-    env = {"NIO_ROUNDS": str(args.lat_rounds), "NIO_SIZE": "8",
-           "PYADAMAS_VT_NO_GIL": str(nogil)}
+    env = {"NIO_ROUNDS": str(args.lat_rounds), "NIO_SIZE": "8"}
+    if nogil is not None:
+        env["PYADAMAS_VT_NO_GIL"] = str(nogil)
     env.update(spin_env(spin))
     e = dict(os.environ)
     e.update(env)
@@ -353,7 +362,7 @@ def functional(args):
                         if got[0] == ref[0] and sorted(got[1].splitlines()) == sorted(ref[1].splitlines()):
                             order_only += 1
                         else:
-                            bad.append("M=%d ng=%d run=%d" % (m, nogil, i))
+                            bad.append("M=%d ng=%s run=%d" % (m, ng_str(nogil), i))
         results.append({"case": case, "runs": total, "fail": len(bad),
                         "order_only": order_only, "bad": bad[:5]})
         if bad:
@@ -389,7 +398,9 @@ def main():
     ap.add_argument("--base", action="store_true", help="追加附 HEAD 运行期对照（rt_base.o）")
     ap.add_argument("--base-iters", type=int, default=20, help="对照运行期每格轮数")
     ap.add_argument("--ms", default="2,3,8")
-    ap.add_argument("--nogils", default="0,1")
+    ap.add_argument("--nogils", default="0,1",
+                    help="NO_GIL 臂，逗号分隔：0 / 1 / default（不设环境变量 = 生产默认，"
+                         "M>1 无 GIL；=0 是强制回 GIL 的逃生口）")
     ap.add_argument("--spins", default="0,25",
                     help="spin 臂，逗号分隔：default / 0 / µs 预算（default=不设环境变量）")
     ap.add_argument("--force-gil-spin", action="store_true",
@@ -410,7 +421,8 @@ def main():
         sys.exit("stress: --worktree 不是 pyadamas 仓库: " + a.worktree)
     validate_pin(a.pin)
     a.ms = [int(x) for x in a.ms.split(",")]
-    a.nogils = [int(x) for x in a.nogils.split(",")]
+    a.nogils = [None if x.strip() == "default" else int(x)
+                for x in a.nogils.split(",")]
     a.spins = [x.strip() for x in a.spins.split(",") if x.strip()]
     a.lat_ms = [int(x) for x in a.lat_ms.split(",")]
     global SCEN

@@ -475,6 +475,13 @@ net_poll_stress/net_recvbuf/net_sockopt/net_getpeername/net_getsockname` 全 OK�
 
 ## 附录：M>1 + GIL 模式压测与 spin 自动门槛（R17 netgil 轮）
 
+> **支持矩阵口径（R17 定稿，重要）**：支持矩阵只有两档——**M=1**，以及 **M>1 默认无 GIL**
+> （生产路径：不设 `PYADAMAS_VT_NO_GIL` 或 `=1`）。**GIL 模式（M>1 且
+> `PYADAMAS_VT_NO_GIL=0`）不在支持矩阵内**，它只是排查兼容性问题的逃生口：
+> GIL 下 RC 非原子，且调度器阻塞/死亡收尾/join 唤醒/`rq_push` 都在放 GIL 之后执行
+> （见 §2/§6），实测 fanin M=3/8 有既有 refcount 损坏，
+> **不保证并发正确性、不得用于生产**；要并发正确性用无 GIL。
+
 R16 的空闲 spin（`PYADAMAS_VT_SPIN`，默认 25µs）只压过 NO_GIL=1。本轮补齐
 M=2/3/8 × `PYADAMAS_VT_NO_GIL`=0/1 × spin=默认/0 × pp/udp/stream/fanin 全矩阵稳定性，
 并单独量 pp ping-pong RTT 的 p50/p99。工具：`tools/netbench/stress.py`（新增；复用
@@ -578,7 +585,8 @@ M=1/3/8）：内容全一致；4 处 MISMATCH 全是已知跨 M 打印/流序交
   （new/base 交错 A/B、各 110 轮）new 16.4% / 11.8%、base(HEAD) 14.5% / 10.9%
   （M=3 / M=8）`refcount decrement on a freed object`。原因同 §2（调度器锁外
   RC/入队的既有架构问题），本轮不修。
-  **结论：GIL 模式只作兼容性逃生口，不应宣称 M>1 并发安全**；要并发正确性用 NO_GIL。
+  **结论：GIL 模式只作兼容性逃生口、不在支持矩阵内**（口径见本附录开头），不应宣称
+  M>1 并发安全；要并发正确性用 NO_GIL。
 - spin 默认 25µs 的建议：**NO_GIL 保留默认开**（RTT p50 约降 25%、p99 约降 15%，
   R16 墙钟 pp/udp 2.0×，本轮未见尾延迟变差）；**GIL 模式默认关**（§1/§2）。
 - 未做：M=5/6/7 矩阵；GIL 模式「降 spin 预算」方案未采纳——数据表明问题不是预算大小，
