@@ -194,17 +194,32 @@ void AsmGen::gen_index_unchecked_load(const Inst& in) {
         // tagged/浮点走原路径（tag 推导依赖 r0/r1 里的 base/index）。
         const bool tagged = tag_.tags_enabled && vreg_tagged(in.dst);
         if (idx_fast_on() && !tagged && !ir_is_float(in.ty)) {
+            // R22：相邻两条 unchecked 下标访问同一基址（`a[0] + a[1]`）——
+            // 第二条直接复用第一条留在 scratch_ptr 的 data 指针，跳过
+            // 「装基址 + 装 data」两条。相邻性由 block 循环保证；这里再比
+            // **基址操作数文本**（同一局部槽 → 同一个内存操作数文本）并要求
+            // 上一条以寄存器收尾（prev_ok_）：两条之间因此没有任何 store，
+            // 基址与 data 指针都不会变。
             const MOperand& bop = src_mop(in.a);
             const MOperand& iop = src_mop(in.b);
             const MReg sp = mreg_from_name(target_abi().scratch_ptr);
             const MReg r0 = mreg_from_name(arg_reg_i(0));
             const MReg r1 = mreg_from_name(arg_reg_i(1));
-            MReg breg = bop.kind == MOperandKind::Reg ? bop.reg : kMRegNone;
-            if (breg == kMRegNone || breg == sp) {
-                emit2(MOp::kMovq, bop, r0);
-                breg = r0;
+            const bool reuse_prev = (idx_fast_flags_ & kIdxUncheckedReuse) != 0 &&
+                                    (idx_fast_flags_ & kIdxUncheckedPrevOk) != 0 &&
+                                    bop.kind == MOperandKind::Mem &&
+                                    idx_mem_alias_.text == bop.text;
+            idx_fast_flags_ &= ~kIdxUncheckedPrevOk;
+            idx_mem_alias_.clear();
+            MReg breg = kMRegNone;
+            if (!reuse_prev) {
+                breg = bop.kind == MOperandKind::Reg ? bop.reg : kMRegNone;
+                if (breg == kMRegNone || breg == sp) {
+                    emit2(MOp::kMovq, bop, r0);
+                    breg = r0;
+                }
+                emit2(MOp::kMovq, op_mem(breg, 16), sp);
             }
-            emit2(MOp::kMovq, op_mem(breg, 16), sp);
             // 常量下标：直接折成基址位移，省掉「立即数装进下标寄存器」一条。
             // 位移要落在 int32（imm32 符号扩展）内；留 2 位余量给 *8。
             const bool idx_imm_disp =
@@ -219,7 +234,7 @@ void AsmGen::gen_index_unchecked_load(const Inst& in) {
                 }
             }
             const MOperand mem = idx_imm_disp ? op_mem(sp, iop.imm * 8) : op_mem(sp, ireg, 8);
-            if (idx_mem_cmp_pending_) {
+            if (idx_fast_flags_ & kIdxMemCmpPending) {
                 // 元素只被紧邻的 Cmp 读：别名到元素内存操作数，装载不发。
                 // 地址计算与本条之间没有第三条指令，scratch 不会被改写。
                 idx_mem_alias_ = mem;
@@ -233,8 +248,16 @@ void AsmGen::gen_index_unchecked_load(const Inst& in) {
                 emit2(MOp::kMovq, mem, kRax);
                 move_to(dop, mreg_operand(kRax));
             }
+            // 本条结束后 scratch_ptr 仍是 data 指针、且两条之间没有 store：
+            // 只有目标落在寄存器（且不是 scratch_ptr 本身）时成立 —— 写内存
+            // 目标可能覆盖基址槽，写 scratch_ptr 则覆盖 data 指针。
+            if (dop.kind == MOperandKind::Reg && dop.reg != sp) {
+                idx_fast_flags_ |= kIdxUncheckedPrevOk;
+                if (!reuse_prev) idx_mem_alias_ = bop;
+            }
             return;
         }
+        idx_fast_flags_ &= ~kIdxUncheckedPrevOk;
         const MReg r0 = mreg_from_name(arg_reg_i(0)), r1 = mreg_from_name(arg_reg_i(1));
         const MReg sp = mreg_from_name(target_abi().scratch_ptr);
         emit2(MOp::kMovq, src_mop(in.a), r0);

@@ -481,6 +481,13 @@ void optimize_ir(IRModule& m, int opt_level, int loop_opt, bool inline_opt) {
                 }
             }
         }
+        // R22：while 形态「循环条件即下标上界」BCE（PYADAMAS_WHILE_BCE，默认开）。
+        // 不版本化、不加守卫：直接利用 while 头块已有的 `iv < bound` 比较，
+        // 只把体内 `base[iv]` 的边界检查降成 unchecked。放在 ILV 之后 ——
+        // ILV 的克隆会改写循环形状，这里只处理 ILV 没接住的 while 形态。
+        for (size_t i = 0; i < nf0; ++i)
+            opt_stats_run("loop_bound_bce", *m.funcs[i],
+                          [&] { loop_bound_bce_function(*m.funcs[i], &shape_inert); });
     }
 
     // 通用形状循环旋转（PYADAMAS_LOOP_ROTATE 默认开）：for 的 cond→body→incr

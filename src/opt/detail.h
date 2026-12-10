@@ -105,6 +105,10 @@ bool version_bounds_affine_function(IRFunction& fn,
                                     const std::vector<char>* shape_inert = nullptr,
                                     int self_fi = -1,
                                     std::vector<GuardCloneReq>* clones = nullptr);
+// R22 while 形态「循环条件即下标上界」BCE（PYADAMAS_WHILE_BCE，默认开）：
+// `while i < n` 且 n == len(base)（循环内不变）、i 从 0 每轮 +1 时，把体入口里
+// `base[i]` 的边界检查直接去掉（不版本化不加守卫）。见 opt/intloop_bce.cpp。
+bool loop_bound_bce_function(IRFunction& fn, const std::vector<char>* shape_inert);
 // 循环旋转：把条件计算复制到循环体之后，回边直接走 latch，消掉每次
 // 迭代的无条件跳转（代码生成会把「跳到下一块」的 jmp 省掉）。
 bool rotate_loops_function(IRFunction& fn);

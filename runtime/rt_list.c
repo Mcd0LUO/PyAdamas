@@ -725,7 +725,19 @@ PyAdamasList* pa_list_self_suffix(PyAdamasList* l, int64_t lo, int64_t hi) {
         list_release_range(l, kind, hi, n);
     }
     int64_t keep = hi - lo;
-    if (keep > 0 && lo > 0) memmove(l->data, l->data + lo, (size_t)keep * sizeof(int64_t));
+    if (keep > 0 && lo > 0) {
+        // R22：小拷贝（keep <= 4）内联前向搬移，省掉 memmove 的 PLT 调用。
+        // 队列前进形态（lo=1、keep=1）在 queue_sim 每程序 988k 次，而
+        // memmove 一次 ~10 条指令 + 调用开销。前向拷贝在 lo > 0（源在目标
+        // 之上）时与 memmove 逐字节等价，keep 小时没有重叠风险。
+        if (keep == 1) {
+            l->data[0] = l->data[lo];          // 队列前进最常见形态（lo=1）
+        } else if (keep <= 4) {
+            for (int64_t k = 0; k < keep; ++k) l->data[k] = l->data[lo + k];
+        } else {
+            memmove(l->data, l->data + lo, (size_t)keep * sizeof(int64_t));
+        }
+    }
     l->len = keep;
     if (l->heap_bits) {
         list_buf_put((int64_t*)l->heap_bits, l->bits_cap);

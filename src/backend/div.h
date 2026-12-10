@@ -79,6 +79,39 @@ inline int pow2_log2(uint64_t d) {
     return pyadamas::pow2_log2(static_cast<int64_t>(d));
 }
 
+// d > 1 且非 2 的幂。返回 m 与 s，使 x ∈ [0, 2^63) 时
+//     mulhi(x, m) >> s == x / d     （**单次 mulhi，不需要 addq x**）
+// —— 即 R22 的「mulhi-only 魔数」：magic 不再带 2^64 进位位，省掉 65 位魔数
+// 必付的 addq，且商只落在 %rdx（%rax 的低半积无用），余数路径也能少一条 mov。
+//
+// 存在性/正确性：对 x ∈ [0, 2^63)（PyAdamas int 的「可证非负」值域）取
+// p = 2^(64+L)、m = ceil(p/d)（要求 m < 2^64，即 2^L < d）、e = m*d - p ∈ [0,d)：
+//     mulhi(x, m) >> L  ==  floor(x*m / 2^(64+L))  ==  floor(x/d)
+// 的充要条件是最坏点（x = qmax*d + d-1，qmax = floor((2^63-d)/d)）满足
+//     qmax*e + (d-1)*m < p
+// 推导：x = q0*d + r ⇒ x*m/p = q0 + (q0*e + r*m)/p，后一项在域内恒 < 1 即可。
+// 找不到这样的 L 时返回 false，调用方回退 65 位魔数（保守；实测 d ∈ [2, 300000)
+// 与若干大质数全部有解）。
+inline bool udiv_magic_mulhi(uint64_t d, uint64_t* m_out, int* s_out) {
+    if (pow2_log2(d) >= 0) return false;
+    using u128 = unsigned __int128;
+    const u128 two64 = static_cast<u128>(1) << 64;
+    const uint64_t xmax = static_cast<uint64_t>(INT64_MAX);
+    for (int L = 0; L < 64; ++L) {
+        const u128 p = static_cast<u128>(1) << (64 + L);
+        const u128 m = (p + d - 1) / d;
+        if (m >= two64) break;  // m 放不进 64 位立即数，更长的 L 只会更大
+        const u128 e = m * d - p;
+        // 最坏点 x = qmax*d + (d-1)：qmax = floor((2^63-1-(d-1))/d)
+        const u128 qmax = (xmax - (d - 1)) / d;
+        if (qmax * e + static_cast<u128>(d - 1) * m >= p) continue;
+        *m_out = static_cast<uint64_t>(m);
+        *s_out = L;
+        return true;
+    }
+    return false;
+}
+
 // d > 1 且非 2 的幂。返回 m' 与 L 使 (mulhu(x,m') + x) >> L == x / d。
 inline bool udiv_magic(uint64_t d, uint64_t* mp_out, int* L_out) {
     if (pow2_log2(d) >= 0) return false;
