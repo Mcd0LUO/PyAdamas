@@ -56,6 +56,17 @@ VReg Lowerer::lower_builtin_misc(const std::string& name, Call& c) {
         // 0.951：path-like 协议 —— Path 也要接受（CPython 走 os.fspath）。
         // 类型检查层已放宽（builtin.cpp），这里是降级层的第二道门；
         // 图像里必须真的转成 str，否则 Path 指针会被当 PyAdamasStr* 用。
+        //
+        // R21：unknown 域（argparse 的 Namespace 属性是动态的，`open(args.out)`
+        // 的路径静态类型是 unknown）。运行期合法形态只有 str / Path（CPython 走
+        // os.fspath）：用 pa_any_path_str 按堆对象探针取路径串，其它类型由运行期
+        // 抛 TypeError（与 os.fspath 同语义）。不能再把裸指针当 PyAdamasStr* 用。
+        if (!ft || ft->kind == TyKind::Unknown) {
+            VReg s = call_runtime(RtFn::AnyPathStr, t_str(), {bound[0]});
+            push_temp(s);
+            bound[0] = s;
+            ft = t_str();
+        }
         if (!ft || (ft->kind != TyKind::Str && ft->kind != TyKind::Int &&
                     ft->kind != TyKind::Bool && ft->kind != TyKind::Path)) {
             err(c.line, c.col, "open() file must be a statically known path or file descriptor");
