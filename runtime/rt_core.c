@@ -782,7 +782,13 @@ static void gc_phase_dec(PyAdamasRc* h, void* p) {
         // 实测 ASan 漏 618 字节（探针 /tmp/rcprobe/str_cp_leak2.py）。
         // 曾试过改成 `if (kind==STR) str_pool_put(h); else FREE(h);`，泄漏只从 626
         // 变成 618 —— 说明根因不在这一处，已回退，避免用一个未证实的改动掩盖问题。
-        if (h->rc > 0 && --h->rc == 0) PA_DBG_FREE(h);
+        if (h->rc > 0 && --h->rc == 0) {
+            /* R24：untracked 块进过 rc_index，释放前与 tracked 一样撤销登记
+               （见 pa_rc_dec_slow 的同款说明）。这里在收集期，冷路径，
+               不做内联守卫。 */
+            rc_index_del(h);
+            PA_DBG_FREE(h);
+        }
         return;
     }
     // 索引叶子：不在本轮集合里，trial/restore 不会碰它（marked 没有
@@ -2018,6 +2024,21 @@ static void rc_page_del(PyAdamasRc* h) {
     }
 }
 
+static int rc_index_bitmap;   /* 定义在下方（默认 1，位图索引）；此处前向声明供内联撤销用 */
+
+/* R24：释放路径的索引撤销（内联版）。与 rc_index_del 逐位同语义，唯一区别
+   是位图索引（默认模式、对象 16 字节对齐）直接清页位图，省一次跨文件调用。
+   索引关闭/只读时无操作 —— index-off 的 exact-RC 程序（12 基准多数）
+   每个 untracked 账号只多一条可预测分支，不碰哈希表。 */
+static inline __attribute__((always_inline)) void untracked_index_del(PyAdamasRc* h) {
+    if (rc_index_off || rc_index_readonly) return;
+    if (rc_index_bitmap && ((uintptr_t)h & 15) == 0) {
+        rc_page_del(h);
+        return;
+    }
+    rc_index_del(h);
+}
+
 /* 注意：h 可能是任意整数减过头的地址，**不能解引用**。 */
 static inline int rc_page_has(const PyAdamasRc* h) {
     RcPageView v = rc_page_view();
@@ -2610,6 +2631,11 @@ void pa_rc_track(void* p) {
         return;
     }
     if (!(h->marked & PYADAMAS_RC_UNTRACKED)) return;
+    /* R24：untracked 分配时已经 rc_index_put（unknown 探针需要），rc_link 里会
+       再 put 一次。位图索引的 put 幂等，但 hash 索引（PYADAMAS_RC_INDEX=0/h）
+       不查重 —— 重复入表后 free 只 del 一次，会留下一个永远命中的陈旧登记。
+       与 LEAF 分支同口径：先摘旧登记，交给 rc_link 重新登记。 */
+    rc_index_del(h);
     h->marked = 0;
     rc_link(h);
 }
@@ -3084,6 +3110,11 @@ void pa_rc_dec_slow(void* p) {
         // 专用池。形状由不变量保证（专用池只收这种块、变异入口清标记），无需
         // 逐项检查；旧路径（marked 恰为 UNTRACKED 的其它元组）留在下面。
         if (h->kind == PYADAMAS_RC_LIST && (h->marked & PYADAMAS_RC_ITUPLE)) {
+            /* R24 已知缺口：ITUPLE 元组的 rc_index 登记（pa_tuple_inline_finish）
+               在 R23 前就没有配套撤销，这里保持原口径以免 queue_sim 的
+               1.7M 次元组释放每块多付一条索引检查。取消登记需要同时把
+               pa_tuple_inline_finish 的登记改成「仅 unknown 探针真的需要时」
+               （编译期口径），不在本轮范围。 */
             h->rc = 0;
             tuple_itup_pool_put(h);
             return;
@@ -3094,6 +3125,15 @@ void pa_rc_dec_slow(void* p) {
         // 条件不满足（增长过 / 混合种类）照走 dtor 原路径。
         if (h->kind == PYADAMAS_RC_LIST && (h->marked & PYADAMAS_RC_UNTRACKED)) {
             PyAdamasList* l = (PyAdamasList*)p;
+            /* R24：untracked 列表（kind0/4）在分配时进过 rc_index —— unknown
+               探针（pa_unknown_is_heap）在索引维护模式下只查索引，漏登记会把
+               堆对象判成非堆。释放时必须与 tracked 一样撤销登记：池块在复用
+               前，陈旧登记会让探针对已释放地址命中，借用引用/整数巧合一旦
+               指向它就会对 rc==0 的块再 dec。索引关闭/只读时根本没登记，
+               内联守卫掉整个调用（index-off 程序 1 条可预测分支）。
+               ITUPLE 元组的快路径不在此列：那是 R23 前的既有登记口径，
+               其陈旧登记录入已知缺口（见下方 ITUPLE 分支注释）。 */
+            untracked_index_del(h);
             if (h->size == (int64_t)sizeof(PyAdamasList) + PYADAMAS_LIST_INLINE_BYTES) {
                 if (l->elem_kind == 0 && !l->heap_bits && l->data == list_inline_at(l)) {
                     list_inline_pool_put(h);
@@ -3114,6 +3154,7 @@ void pa_rc_dec_slow(void* p) {
         // 释放里绝大多数是字符串，每次省一次 61 条指令的函数调用。
         if (pa_has_del_classes && h->kind == PYADAMAS_RC_INSTANCE) pa_instance_call_del(p);
         if (!(h->marked & PYADAMAS_RC_UNTRACKED)) rc_unlink(h);
+        else untracked_index_del(h);   /* R24：untracked 的配对撤销，见上方列表快路径 */
         if (pa_rc_dtor_of(h)) pa_rc_dtor_of(h)(p);
         if (h->kind == PYADAMAS_RC_STR) str_pool_put(h);
         else if (h->kind == PYADAMAS_RC_CPYFLOAT) float_box_pool_put(h);
@@ -3181,11 +3222,21 @@ void pa_rc_dec_heap_slice_fast(int64_t* vals, int64_t n) {
         // （专用池只收这种形状，见 rt_internal.h 的 PYADAMAS_RC_ITUPLE 不变量）。
         if (kind_marked == (uint16_t)(PYADAMAS_RC_LIST |
                                       ((PYADAMAS_RC_UNTRACKED | PYADAMAS_RC_ITUPLE) << 8))) {
+            /* R24 已知缺口：ITUPLE 元组的索引登记不撤销（R23 前既有口径，
+               见 pa_rc_dec_slow 同分支说明；queue_sim 的热路径）。 */
             h->rc = 0;
             tuple_itup_pool_put(h);
             continue;
         }
         if (kind_marked == (uint16_t)(PYADAMAS_RC_LIST | (PYADAMAS_RC_UNTRACKED << 8))) {
+            /* R24：untracked 块进过 rc_index，释放前要与 tracked 一样撤销登记。
+               索引维护开启时交回 pa_rc_dec_slow（同款配对撤销 + 入池），
+               避免在批量热循环里多一个可能带 call 的冷分支改变寄存器分配；
+               index-off/readonly（绝大多数基准）照旧走下面的内联池化。 */
+            if (__builtin_expect(rc_index_off == 0 && rc_index_readonly == 0, 0)) {
+                pa_rc_dec_slow((void*)(uintptr_t)v);
+                continue;
+            }
             if (h->size == (int64_t)sizeof(PyAdamasList) + PYADAMAS_LIST_INLINE_BYTES) {
                 PyAdamasList* t = (PyAdamasList*)(h + 1);
                 if (t->elem_kind == 0 && !t->heap_bits && t->data == list_inline_at(t)) {
