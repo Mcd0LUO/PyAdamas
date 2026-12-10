@@ -409,8 +409,22 @@ TypePtr TypeChecker::expr_attribute(Attribute& a) {
         }
         if (auto* f = ot->cls->field(a.attr)) {
             mark_self_field(a);  // 3.9：读 self.<字段> 记在方法所属类上
-            // 带洞字段返回隔离副本（见文件头 helper）；开关关时逐字旧样。
-            return export_infer_enabled() ? clone_holey(f->ty) : f->ty;
+            // 带洞字段的读隔离（R15）。字段 Type 是类布局元数据，而
+            // fill_hole 是 *hole = *with 原地改写；读出来共享同一 TypePtr 时，
+            // 一次无关调用点就能把字段的洞改写掉（实测 tools/audit_dict_writes.py
+            // 的 Report.events: list 被回填成 list[tuple[ObjState, unknown]]）。
+            //
+            // R16 修正：隔离粒度必须是「定义类的检查期结束之后」，而不是所有
+            // 读。类体还在检查时字段类型仍在推断中，同一类里**后检查的方法**
+            // 对字段容器的细化（self.f.append(v) 的 merge_elem / self.f[i]=v）
+            // 正是通过共享别名回落到**先检查方法**已记录的类型上的：
+            // stdlib/weakref.py 的 WeakSet._purge 在 add 之前定义，for r in
+            // self._refs 的元素类型靠后面 add 里的 append(ref(...)) 填上；
+            // 全量克隆会让 r 停在带洞 unknown，r() 退化成泛化间接调用
+            // （call *(%r11)，把实例头当闭包入口）→ 运行期跳非可执行地址。
+            // 因此：定义类自身检查期间共享（推断仍可收敛），之后冻结。
+            const bool defining_class = cur_class_ != nullptr && ot->cls == cur_class_;
+            return export_infer_enabled() && !defining_class ? clone_holey(f->ty) : f->ty;
         }
         // 装饰方法在类属性里也有包装函数，必须先按方法查，
         // 否则会把含 self 的包装签名当成方法值的类型。
