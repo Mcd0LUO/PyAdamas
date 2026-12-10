@@ -1592,6 +1592,18 @@ void pa_rc_dec_heap_batch(int64_t* vals, int64_t n);
    快路径只进一次。语义与逐段 pa_rc_dec_heap_batch 逐位一致。 */
 void pa_rc_dec_heap_batch_ranges(int64_t* base, int64_t a0, int64_t b0, int64_t a1,
                                  int64_t b1);
+/* R21：批量释放快路径的模式判定（统计/收集/诊断/原子 RC 四开关全 0）。做成
+   头文件内联，让 pa_list_self_suffix 在调快路径前直接判一次，不必为一次判定
+   再进一层 pa_rc_dec_heap_batch_ranges 的函数调用（queue_sim 该路径 988k 次）。
+   判定表达式与两处批量释放函数逐字一致。 */
+static inline int pa_rc_fast_mode_ok(void) {
+    return !(__builtin_expect(pa_rc_stats_on_fast != 0 || pa_gc_phase_fast != 0 ||
+                              pa_diag_rc_on != 0 || pa_rc_atomic_enabled != 0,
+                              0));
+}
+/* R21：单段 [0,n) 的 kind-1 批量释放快路径本体（模式须已由调用方判定）。
+   导出供 rt_list.c 的 pa_list_self_suffix 直接用，省掉一层两段区间包装。 */
+void pa_rc_dec_heap_slice_fast(int64_t* vals, int64_t n);
 /* 把 data 缓冲增长到 ncap 个元素并更新 l->data / l->cap。
    内联缓冲不能 realloc（块内指针），自动换成 malloc + memcpy。 */
 int64_t* list_buf_grow(PyAdamasList* l, int64_t ncap);
