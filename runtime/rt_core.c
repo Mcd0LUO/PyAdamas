@@ -1311,7 +1311,9 @@ static PA_DBG_UNUSED PyAdamasRc* list_inline_pool_get(void) {
     return h;
 }
 
-static void list_inline_pool_put(PyAdamasRc* h) {
+/* R20：批量释放热路径（pa_rc_dec_heap_batch / 小元组整块释放）每元素都调，
+   always_inline 掉 call/ret 与寄存器保存（实测 queue_sim 每程序 ~1.7M 次）。 */
+static inline __attribute__((always_inline)) void list_inline_pool_put(PyAdamasRc* h) {
 #ifdef PYADAMAS_ALLOC_DEBUG
     PA_DBG_FREE(h);
     return;
@@ -1342,7 +1344,7 @@ static PA_DBG_UNUSED PyAdamasRc* list_inline4_pool_get(void) {
     return h;
 }
 
-static void list_inline4_pool_put(PyAdamasRc* h) {
+static inline __attribute__((always_inline)) void list_inline4_pool_put(PyAdamasRc* h) {
 #ifdef PYADAMAS_ALLOC_DEBUG
     PA_DBG_FREE(h);
     return;
@@ -2977,18 +2979,11 @@ void pa_rc_dec_slow(void* p) {
     }
 }
 
-/* kind-1 容器元素的批量释放：元素全是堆指针（静态类型保证），把
-   pa_rc_dec_fast 的判断序列和 untracked 小元组的释放快路径内联进循环，
-   模式开关（统计 / 收集期 / 诊断）提到循环外 —— 任一开启就逐元素走
-   pa_rc_dec 原路径，语义与旧实现逐位一致。queue_sim 的 pending 列表
-   每步销毁都要 dec 一批 rc==1 的元组，原来每个元素两层调用
-  （pa_rc_dec_fast 内联 + pa_rc_dec_slow），现在常见情形零调用。 */
-void pa_rc_dec_heap_batch(int64_t* vals, int64_t n) {
-    if (__builtin_expect(pa_rc_stats_on_fast != 0 || pa_gc_phase_fast != 0 ||
-                         pa_diag_rc_on != 0 || pa_rc_atomic_enabled != 0, 0)) {
-        for (int64_t i = 0; i < n; ++i) pa_rc_dec((void*)(uintptr_t)vals[i]);
-        return;
-    }
+/* R20：kind-1 区间批量释放的快路径本体。调用方已确认四条模式开关全 0。
+   与 pa_rc_dec_heap_batch 原来内联在循环里的逻辑逐位一致；抽出来是为了让
+   pa_list_self_suffix 的「丢前缀 + 丢后缀」两段只做一次模式检查、一次调用
+   （见 pa_rc_dec_heap_batch_ranges）。 */
+static void rc_dec_heap_slice_fast(int64_t* vals, int64_t n) {
     for (int64_t i = 0; i < n; ++i) {
         int64_t v = vals[i];
         if (!v) continue;
@@ -3023,6 +3018,31 @@ void pa_rc_dec_heap_batch(int64_t* vals, int64_t n) {
         }
         pa_rc_dec_slow((void*)(uintptr_t)v);
     }
+}
+
+void pa_rc_dec_heap_batch(int64_t* vals, int64_t n) {
+    if (__builtin_expect(pa_rc_stats_on_fast != 0 || pa_gc_phase_fast != 0 ||
+                         pa_diag_rc_on != 0 || pa_rc_atomic_enabled != 0, 0)) {
+        for (int64_t i = 0; i < n; ++i) pa_rc_dec((void*)(uintptr_t)vals[i]);
+        return;
+    }
+    rc_dec_heap_slice_fast(vals, n);
+}
+
+/* R20：base 上两段区间各批量释放一次（pa_list_self_suffix 的丢前缀 + 丢后缀）：
+   模式检查只做一次、快路径只进一次（原先每段一次 pa_rc_dec_heap_batch 调用 +
+   一次模式检查）。语义与逐段调用逐位一致。 */
+void pa_rc_dec_heap_batch_ranges(int64_t* base, int64_t a0, int64_t b0, int64_t a1,
+                                 int64_t b1) {
+    if (b0 <= a0 && b1 <= a1) return;
+    if (__builtin_expect(pa_rc_stats_on_fast != 0 || pa_gc_phase_fast != 0 ||
+                         pa_diag_rc_on != 0 || pa_rc_atomic_enabled != 0, 0)) {
+        for (int64_t i = a0; i < b0; ++i) pa_rc_dec((void*)(uintptr_t)base[i]);
+        for (int64_t i = a1; i < b1; ++i) pa_rc_dec((void*)(uintptr_t)base[i]);
+        return;
+    }
+    if (b0 > a0) rc_dec_heap_slice_fast(base + a0, b0 - a0);
+    if (b1 > a1) rc_dec_heap_slice_fast(base + a1, b1 - a1);
 }
 
 /* 表达式临时值栈：每个新堆值在产生时带着 rc=1 入栈，语句/循环/函数
