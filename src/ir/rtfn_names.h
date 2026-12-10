@@ -66,6 +66,7 @@ inline const char* rt_name(RtFn f) {
         case RtFn::PanicOverflow: return "pa_panic_overflow";
         case RtFn::RcInc: return "pa_rc_inc";
         case RtFn::RcDec: return "pa_rc_dec";
+        case RtFn::RcDecExit: return "pa_rc_dec_exit";
         case RtFn::RcIncUnknown: return "pa_rc_inc_unknown";
         case RtFn::RcDecUnknown: return "pa_rc_dec_unknown";
         case RtFn::GcWriteBarrier: return "pa_gc_write_barrier";

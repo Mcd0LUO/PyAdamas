@@ -80,6 +80,11 @@ PYADAMAS_FN_ALIGN | env | experimental | on | 1 | key | docs/experiment-switches
 PYADAMAS_FWD_TEMP | env | experimental | on | 1 | key | docs/fwd-temp-design.md | 单次使用取值指令（IndexLoad→紧邻 Cmp、load.global→紧邻消费者）结果免落临时槽；默认开，=0 逐字节回退
 PYADAMAS_LEN_CMP | env | experimental | on | 1 | key | docs/experiment-switches.md | R26：len(x) 结果只被紧邻 Cmp 读时整条 Len 不发、vreg 别名到 (%base)，Cmp 直接 cmpq (%base), reg；默认开，=0 逐字节回退
 PYADAMAS_STG_FWD | env | experimental | on | 1 | key | docs/experiment-switches.md | R26：`v=<取值>; store.global g,v; <≤2 条零发射取值>; vcall v` 时值留在 %rax、不落 vreg 栈槽（槽不被 GC 保守扫描时放行）；默认开，=0 逐字节回退
+PYADAMAS_SLOT_FWD | env | experimental | on | 1 | key | docs/experiment-switches.md | R27：GC 扫描栈槽的「str 下标取值 → store.slot」直写栈槽（不经 vreg 临时槽）+ store.slot→紧邻 load.slot（唯一读者是紧邻 Cmp）别名到 %rax；默认开，=0 逐字节回退
+PYADAMAS_STR_IDX_ASCII | env | experimental | on | 1 | key | docs/experiment-switches.md | R27：str 下标快路径在 pub==len 之后删除冗余的字节 <0x80 检查（运行期不变量 pub==len ⟺ 全 ASCII）；默认开，=0 逐字节回退
+PYADAMAS_I2S_RANGE | env | experimental | on | 1 | key | docs/experiment-switches.md | R27：str(x % C)（C 为 1..10 编译期正常量）结果恒在 [0,10)，跳过 str(int) 内联的 0..9 范围检查与慢路径（每轮省 3~4 条）；默认开，=0 逐字节回退
+PYADAMAS_APPEND_KIND | env | experimental | on | 1 | key | docs/experiment-switches.md | R27：局部 list 槽由 list.new(_, 1) 创建、全函数只被 heap==1 的 append 写时 elem_kind 恒为 1，append 内联快路径删掉 kind 守卫（每轮 2 条）；默认开，=0 逐字节回退
+PYADAMAS_LIST_GROW64 | runtime-env | experimental | on | 0 | n-a | docs/runtime.md | R27（runtime/rt_list.c 读取）：内联 8 槽用满后直接跳 64 槽（R23 的 8->32->64 少一次增长+拷贝+池往返；str_build 每轮 2 个 60 元素列表）；=0 回退 8->32->64。仅运行期行为，不进 codegen
 PYADAMAS_VCALL_ADD_INPLACE | env | experimental | on | 1 | key | docs/experiment-switches.md | R26：守卫虚调用累加融合中目标槽已提升到寄存器且左操作数即该寄存器时 addq %rax, 槽寄存器 原地加；默认开，=0 逐字节回退
 PYADAMAS_FWD_GLOBAL | env | experimental | on | 1 | key | docs/fwd-temp-design.md | FWD_TEMP 规则 2：单次使用的 load.global 直用；R10 起默认开（=0 回退）。历史 fib +6.06% 负结论已定位为 .LfN/.p2align 布局假象（FN_ALIGN 修复后 ±0.00%）；复测 sieve −7.65% Ir
 PYADAMAS_FRAME_DBG | env | diagnostic | off | 0 | n-a | - | 打印每个函数的帧布局统计
@@ -104,6 +109,7 @@ PYADAMAS_BT_P0A | env | experimental | on | 1 | key | - | 0.951 块内临时寄�
 
 PYADAMAS_GUARD_CHAIN | env | stable | on | 1 | key | - | 守卫链融合发射（R18）：ILV 版本化守卫的「纯计算前导块 + ilv.chk 检查链」在发射期当虚拟块重新调度——单次使用值就地进 %rax 紧邻 Cmp、多次使用值按检查序 2 寄存器线性扫描、LoadSlot 别名到变量位置、瞬态 Len/field 别名到元素内存操作数、add/sub 立即数/寄存器形态发 lea；纯结构判据（块名 + 形状 + 前驱/用途校验），失败整链走原路径；默认关（opt-in），=1 时 nqueens Ir −8.74% 但墙钟 +14%（代码地址/DSB 效应，见 docs/arch/56-r18-guard-chain.md），关闭时产物逐字节不变
 PYADAMAS_GUARD_SPEC | env | stable | on | 1 | key | - | 入口 ILV 守卫的「调用间不变」检查在递归自调用点已证成立时，给函数生成一份省掉这些检查的克隆体（参数按原槽透传 + shape_inert + 检查操作数只依赖常量/透传槽）；R23 起默认开：nqueens Ir 194.31M→184.21M（−5.2%）、pin-min 墙钟 77.83→74.97ms（−3.7%；R19 热循环 64B 对齐后不再回退，R16 的 +7% 是未对齐时的结果）；12 基准只有 nqueens 产物变化，=0 逐字节回退
+PYADAMAS_GUARD_COLD | env | experimental | on | 1 | key | - | 递归栈守卫冷路径化（R27）：序言热路径改为「安全 fall-through + 越界跳函数末尾冷块 call pa_recursion_guard + jmp 回入口」，消除旧形态 `jae 1f`（每次调用都 taken、跳过内联 call）的分支；**只给自递归函数**（IR 有 call.direct 指向自己），其余函数序言逐字节不变。fib Ir 95.52M 不变、pin-min 18.1→16.4ms（pa/Go 1.08→0.93）；=0 逐字节回退
 PYADAMAS_GUARD_SPEC_ENTRY | env | experimental | off | 1 | key | - | GUARD_SPEC 的「第二入口」版（R17）：同样证「不变检查」在递归自调用点成立，但不复制热循环体 —— 在函数末尾追加保留检查所需的纯计算副本 + 保留检查链，后端发一份 prologue 副本作为第二入口跳进去（热体地址与基线相同）；=1 实测 nqueens Ir 与 R16 克隆体同量级（−8% 级）且墙钟不再回退，默认关（opt-in）；关时产物逐字节不变
 PYADAMAS_INLINE_LIST | env | experimental | off | 1 | key | docs/experiment-switches.md | call.rt pa_list_get/pa_list_set 的内联下标快路径（R2 容器内联实验，backend/inline_containers.cpp；门控关逐字节不变）
 PYADAMAS_INLINE_OPT | env | experimental | off（-O3 开） | 1 | key | docs/experiment-switches.md | 内联/devirt 深化
@@ -171,6 +177,7 @@ PYADAMAS_RT_WIN64_FULL_OBJ | macro | stable | ${CMAKE_BINARY_DIR}/rt_win64_full.
 PYADAMAS_RT_WIN64_MIN_OBJ | macro | stable | ${CMAKE_BINARY_DIR}/rt_win_min.o | 0 | n-a | docs/targets.md | configure 写入的 Win64 最小运行期对象路径
 PYADAMAS_SIMD | env | experimental | 未设（设非 0 → rc=2） | 0 | n-a | docs/experiment-switches.md | 已删除：特化 SIMD 模板只留报错口；缓存键里仍残留该名字（待清理）
 PYADAMAS_SLOT_COPY | env | experimental | on | 1 | key | - | 槽位拷贝传播（R11）：for 循环变量「计数→用户变量」同块相邻拷贝，在 d 的每个读点值都与源槽 s 恒等时改读 s 并删掉拷贝写（nqueens place_1 每轮 1 条 mov）；默认开，=0 逐字节回退
+PYADAMAS_SLOT_FWD_WIDE | env | experimental | on | 1 | key | - | R27：块内 store.slot → load.slot 转发的窄口径推广（原口径只转发布尔）：装载结果全函数只读一次、读点紧跟装载（≤4 条）、写入点到读点之间无调用、源值单定义且区间内未被重定义、类型一致非 unknown 时把读点改到写入源并删掉装载（queue_sim 的 `item = pending[head]; item[0]+item[1]` 每轮省一次 spill/reload 往返）；默认开，=0 逐字节回退
 PYADAMAS_SPLIT_MAXREG | env | experimental | 未设（设非空 → rc=2） | 0 | n-a | docs/experiment-switches.md | 已删除：随 RA_SPLIT 删除，设了即报错
 PYADAMAS_STDLIB | env | stable | 空串（回退 STDLIB_DIR） | 0 | n-a | docs/module-hole-abi.md | 覆盖 stdlib 目录（发布版二进制定位用）
 PYADAMAS_STDLIB_DIR | macro | stable | <repo>/stdlib | 0 | n-a | docs/development.md | configure 写入的编译期 stdlib 路径
@@ -184,6 +191,7 @@ PYADAMAS_STR_INT_INLINE | env | experimental | on | 1 | key | - | R15 str(int) �
 PYADAMAS_STR_HASH_FUSE | runtime-env | experimental | off | 0 | n-a | docs/runtime.md | runtime/rt_core.c 读取：拼接结果（<=8 字节）在拷贝字节时顺带算好 chash（FNV+mix64 与 dict_str_hash 同一实现），默认关、=1 开启；仅影响运行期行为不进 codegen
 PYADAMAS_STR_INT_CACHE | runtime-env | stable | on | 0 | n-a | docs/runtime.md | runtime/rt_core.c 读取：str(int) 的小整数（绝对值 <1000）十进制串驻留表（零分配、零 RC、chash 预算），默认开；=0 回退每次新分配
 PYADAMAS_SUPER_DEBUG | env | diagnostic | off | 0 | n-a | - | 多继承 thunk/父类调用调试输出
+PYADAMAS_SUFFIX_ITUP_FAST | runtime-env | experimental | on | 0 | n-a | - | R27：runtime/rt_list.c 的 pa_list_self_suffix 读取 —— queue 前进形态（hi==n、0<lo<=4）且前缀元素全是干净内联整型元组（rc==1、kind/marked==LIST/UNTRACKED/ITUPLE）时，把前缀的「rc=0 + 挂回 ITUPLE 专用池」内联进 self_suffix，省掉 pa_rc_dec_heap_slice_fast 每次的函数入口与跨调用现场保存（queue_sim 988k 次调用）；非该形状的单个元素交回 pa_rc_dec_slow（与 slice_fast 通用循环逐位一致）。默认开、=0 回退 R26 路径（纯运行期开关，不改 codegen）
 PYADAMAS_TEST_ASAN | test-harness | diagnostic | off | 0 | n-a | docs/testing.md | 测试套件用：ASan 模式标记（tests/run_tests.sh 读，编译器不读）
 PYADAMAS_TIMING | env | diagnostic | off | 0 | n-a | docs/arch/13-complexity.md | 打印 check/lower/codegen/link 各阶段耗时
 PYADAMAS_TOOLCHAIN_ID | env | diagnostic | 未设 | 0 | n-a | docs/arch/13-complexity.md | 覆盖缓存指纹里的 toolchain 段（调试/CI）
@@ -216,3 +224,5 @@ PYADAMAS_WIN64_CC | macro | stable | x86_64-w64-mingw32-gcc（探测） | 0 | n-
 PYADAMAS_WIN64_RT | env | experimental | 空串（回退 RT_WIN64_*） | 0 | n-a | docs/targets.md | 覆盖 Win64 运行期对象路径
 PYADAMAS_ZERO_COST_EXC | stale | diagnostic | n-a | 0 | n-a | - | 陈旧环境变量名：只在 build_cache.cpp 缓存键里残留；真实开关是 CLI --zero-cost-exc，经 manifest 校验
 PYADAMAS_DIVMEM | env | stable | on | 1 | key | docs/experiment-switches.md | R26：src/backend/div_const.cpp 读取。mul-inverse 整除判定的 2 个 64 位魔数与常数除法 mulhi 魔数改放 .rodata，以 RIP 相对内存操作数直接参与 imulq/cmpq/mulq（热循环 4→2 条，不再破坏 %rcx）；仅 ELF 目标发射，COFF 回退旧形态；=0 逐字节回退
+PYADAMAS_EXIT_DEC_ELIDE | env | experimental | off | 1 | key | docs/experiment-switches.md | R27：lower 的 release_globals 对已定型堆全局改发 `pa_rc_dec_exit`（类实例必在 GC 堆链，紧随的 pa_gc_shutdown 整堆释放；有 __del__ 时运行期退回 pa_rc_dec）；=0 逐字节回退
+PYADAMAS_FAST_EXIT | runtime-env | stable | on | 0 | n-a | docs/experiment-switches.md | R27：runtime/rt_core.c 读取。gc_shutdown 清扫段用 gc_free_body_fast_exit（不逐对象 rc_unlink/删索引，整表释放索引页；实例块仍回 slab 池；per-M 堆不启用）；=0 回退
