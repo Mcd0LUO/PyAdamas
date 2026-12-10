@@ -1,111 +1,158 @@
-# selfhost/ —— pa 自举编译器（R29：前端 + 原生后端串联，端到端对拍）
+# selfhost/ —— pa 自举编译器（R30：for/list/float/str native 后端 + 端到端 36/36）
 
-R29 在 R28 三件套（`lexer.py` / `parser.py` / `asm.py`）之上新增**统一入口**
-`selfhost/pa_compiler.py` 与**端到端对拍** `tools/selfhost_e2e.sh`：把 pa 源码
-编译成 x86-64 汇编、`cc` 链接运行，输出与 CPython 逐字节一致；并默认用 stage0
-交叉校验同一份源码（证明用例是合法 pa、两边语义一致）。
+R30 在 R29 的统一入口（`parser.py` + `asm.py` + `pa_compiler.py` 源码拼接后由 stage0
+编译成单二进制）上扩展 **native 后端子集**：新支持 `for range(...)`、`for x in list[int]`、
+`list[int]` 字面量/append/len/下标读写/`+=`、float 基本算术/比较/函数参数与返回、str
+字面量/`+`/`+=`/`len`/`str(int)`，以及多参数 `print` 与 bool 打印。字符串/列表/浮点
+的**数据布局与打印**直接复用 stage0 runtime（`rt.o`）导出符号，不在自举后端里复刻
+容器/浮点 repr。
 
 ## 1. 构建方式（源码拼接 / amalgamation）
 
-`pa_compiler.py` 不是独立编译单元（pa 无 include、且 R28 模块尾部都有 `sys.exit(main())`，
+`pa_compiler.py` 不是独立可编译单元（pa 无 include、且 R28 模块尾部都有 `sys.exit(main())`，
 无法 import）。构建脚本按固定顺序拼接成一个源文件，再由 stage0 编译成**单二进制**：
 
 ```
 selfhost/parser.py   去掉尾部 `def main()...`（保留 Lexer/Parser/Node/Group）   # 复用 R28 前端
-selfhost/asm.py      去掉尾部 `def main()...`（保留 IR 解析/发射全部函数）      # 复用 R28 后端（本轮未接通，见 §4）
-selfhost/pa_compiler.py  驱动：AST 子集判定 + lower + x86-64 发射               # R29 新增
+selfhost/asm.py      去掉尾部 `def main()...`（保留 IR 解析/发射全部函数）      # 复用 R28 后端（未接通，见 §5）
+selfhost/pa_compiler.py  驱动：AST 子集判定 + 类型推断 + lower + x86-64 发射    # R29/R30
 ```
 
 - 构建：`bash tools/selfhost_e2e.sh`（脚本内部完成拼接 + stage0 `build -O2`，然后跑用例）。
-- 手工构建：
+- 链接：native 后端调用 stage0 runtime 的导出符号，所以 e2e 链接命令是
+  `cc -O0 -o case.bin case.s <stage0_dir>/rt.o -lm -lpthread -ldl`；脚本默认从
+  stage0 编译器同目录取 `rt.o`，可用 `SELFHOST_E2E_RT_O=...` 覆盖。
+- 手工构建/运行：
 
 ```bash
 { awk '/^def main\(\) -> int:$/{exit} {print}' selfhost/parser.py;
   awk '/^def main\(\) -> int:$/{exit} {print}' selfhost/asm.py;
   cat selfhost/pa_compiler.py; } > /tmp/pa_compiler_src.py
 build/lead/pyadamas build -O2 -o /tmp/pa_compiler /tmp/pa_compiler_src.py
-/tmp/pa_compiler tests/selfhost/e2e_cases/rec_fact.py /tmp/x.s --stats
-cc -O0 -o /tmp/x /tmp/x.s && /tmp/x
+/tmp/pa_compiler tests/selfhost/e2e_cases/list_func.py /tmp/x.s --stats
+cc -O0 -o /tmp/x /tmp/x.s build/lead/rt.o -lm -lpthread -ldl && /tmp/x
 ```
 
-- 规模：拼接后 **4497 行**；stage0 `-O2` 构建**首次 0.77s、modcache 命中 0.03s**（实测）。
+- 规模：`pa_compiler.py` **1882 行**（R29 745 行），拼接后 **6583 行**；stage0 `-O2`
+  构建热缓存 **39ms**（首次 ~0.8s）。
 
-## 2. 子集与正确性策略
+## 2. 子集与正确性策略（R30）
 
-本轮 native 后端只接受 `-O0 简单程序`子集，**不支持的一律 exit 2**（绝不静默产出错值）：
+不支持的一律 `raise ValueError` → exit 2（**fail-closed，绝不静默产出错值**）。
 
-支持：int 标量（locals/参数/返回值）、`+ - * // %`（含 Python 负数 floor 语义）、一元 `- not`、
-比较（单段）、`and`/`or`/`not` 短路、`if/elif/else`、`while` + `break`/`continue`、
-函数调用/递归/互递归（System V 前 6 个整数参数）、`print(int)` / `print("str")` / `print()`。
-
-拒绝（exit 2，消息定位到 AST 节点）：float/非 int 注解、list/dict/tuple/class/装饰器/import、
-`for`、链式比较、默认参数/变参、>6 参数、`print(bool)`（CPython 打 `True/False`）、
-可能缺 return 的函数（保守判定：末语句必须 return，或 if 全分支 + else 都 return）。
-
-类型检查边界（本轮最小）：只校验 `int`/无返回注解；参数注解在 R28 parser 的 dump 里是 `<annot>`
-占位（不保存），因此参数类型未校验——**这是 desugar/typecheck 自举要补的第一块**。
-
-## 3. 实测（2026-12-11，本分支；stage0 = 主仓库 `build/lead/pyadamas`，同机）
-
-复现：`bash tools/selfhost_e2e.sh`（连续跑 2 次均 15/15；耗时波动 <5%）。
-
-| 用例（`tests/selfhost/e2e_cases/`，15 个） | 覆盖点 | 结果 |
+| 类别 | 支持 | 备注 |
 |---|---|---|
-| arith_basic / arith_neg / augassign | 四则、floor 整除/取模（负数）、`+= -= *= //= %=` | OK |
-| control_if / control_while / logic_ops | if/elif/else、while+break/continue、and/or/not 短路 | OK |
-| func_basic / rec_fact / rec_fib / rec_mutual | 参数/返回、嵌套调用、递归、互递归 | OK |
-| loop_nested / gcd / while_break | 嵌套循环、循环不变式、`while True`+break | OK |
-| print_forms / top_level | `print()`/str/int、顶层语句（含顶层 while/if） | OK |
+| int | 局部/参数/返回、`+ - * // %`、一元 `- not`、比较、`and/or/not` 短路、`if/elif/else`、`while`、`break/continue`、函数/递归/互递归 | floor 整除/取模保持 Python 负数语义；`// %` 除零与 `INT_MIN // -1` 接 runtime panic（退出码与 stage0 一致） |
+| float | 字面量、`+ - * /`、一元 `-`、比较（含 NaN 语义）、while/if 条件、函数参数/返回、`int(f)`/`float(i)`/`str(f)`、`print(f)` | `/` 含 int/int → float；float `// %` 不支持（exit 2）；`int(f)` 越界/NaN 接 runtime 域检查 |
+| str | 字面量（含转义、UTF-8）、`print(s)`、`+`、`+=`、`len(s)`、`str(int)`、函数参数/返回 | 字面量 dump 文本解码回原值；控制字符（除 `\t`/`\n`）拒绝 |
+| list[int] | 字面量、append、len、下标读（含负下标）、下标写、`+=`（字面量/列表变量/自拼接）、函数参数/返回 | 容器用 runtime `pa_list_*`；下标越界由 runtime raise（退出码 1） |
+| for | `for i in range(...)`（1~3 参数、正/负步长）、`for x in list[int]`（变量/字面量） | 循环变量与迭代计数解耦（循环体改 target 不影响迭代次数，同 CPython）；正常耗尽后保留最后一次赋值；`for-else`/`async for` 拒绝 |
+| print | `print()`、多参数（空格分隔）、int/float/str、bool 表达式打 `True/False` | 输出与 CPython 逐字节一致 |
+
+类型规则（最小但足够发射正确指令）：变量首次出现必须能确定类型（注解 `int/float/str/None/list[int]`
+或首次赋值推断）；参数/返回必须标注；窄化 int→float 自动 `cvtsi2sd`（与 pa 一致），
+float→int 必须显式 `int()`；内置转换只认 `len/str/int/float/print/range`。
+
+**float 字面量对齐（R30 的关键坑）**：R28 parser 的 dump 形状里 float 常量只保留
+`format(fval,'.6g')` —— 整数值 float 会退化成 int 文本（`2.0` → `Constant(2)`），
+>6 位有效数字会丢精度。`pa_compiler` 在 parse 后做一次「**源码 token 顺序 == AST 常量
+先序**」的对齐：逐 token 计算 dump 期望文本比对，成功后把 float 常量节点 head 改写成
+**源码原文**（交给 GNU as 的 `.double` 做正确舍入）。对不齐（文件含子集外结构导致常量
+被丢弃/重排）一律 exit 2，不猜。
+
+**runtime ABI**（生成代码直接 call，除 RC 外与 stage0 后端同一套布局）：
+
+```
+pa_str_from_cstr / pa_str_concat / pa_str_from_i64 / pa_str_from_f64 / pa_print_str / pa_print_f64
+pa_list_new / pa_list_append / pa_list_get / pa_list_set        len = *(int64*)obj（list/str 通用 +0）
+pa_panic_div0 / pa_panic_overflow / pa_int_from_f64_check       错误语义与 stage0 对齐
+```
+
+**RC 边界**：本后端不生成 inc/dec（对象只分配不释放）；e2e 用例是进程级短命程序，
+语义/输出不受影响，但**不适合长跑或大分配**（内存持续增长）。后续接入 RC 需要先建模
+栈槽所有权（见 §6）。
+
+## 3. 负例清单（`tests/selfhost/e2e_neg_cases/`，25 个，harness 逐例校验 exit 2 + 无 .s 产出）
+
+| 负例 | 拒绝点 |
+|---|---|
+| dict_literal / tuple_literal / list_float / list_str | 容器类型注解只支持 `list[int]` |
+| class_definition / import_math / dict_method | 类 / import / 子集外方法 |
+| lambda_value / fstring | lambda / f-string |
+| try_except / while_else / async_def | try / while-else / async def |
+| decorator / default_param / missing_return / none_return | 装饰器 / 默认参数 / 保守缺 return / `return None` 到 int |
+| chained_compare / boolop_value | 链式比较 / `1 and 2` 值语义未建模 |
+| str_index / str_compare / print_list / print_none | str 下标与比较 / print(list) / print(None) |
+| float_floordiv | float `//` `%` |
+| range_step_zero | 常量步长 0 |
+| list_add | list + list（非原地） |
+
+## 4. 实测（2026-12-11，R30 分支；stage0 = 主仓库 `build/lead/pyadamas`，同机）
+
+复现：`bash tools/selfhost_e2e.sh`（默认 stage0=`build/lead/pyadamas`，rt.o 同目录）；
+整套 harness（拼接+构建+36 正例+25 负例）**墙钟 ~11.7s**。
 
 | 口径 | 结果 |
 |---|---|
-| 端到端（编译→cc 链接→运行） | **15/15 通过**：stdout 与 CPython 逐字节相同、退出码相同 |
-| .s 确定性 | 15/15：同一源码发射两次逐字节相同 |
-| stage0 交叉校验 | 15/15：同一份 pa 源码经 stage0 `build -O0` 运行，输出同样等于 CPython |
-| 负例（不支持子集） | 5/5 exit 2 且给出定位消息（for/list/float/bool print/缺 return） |
-| 编译器各段耗时（15 例平均） | parse **652us**（前端：词法+语法） / lower **196us** / emit **126us** → 全编译 **~0.97ms/例** |
-| `cc -O0` 汇编链接 | **~52ms/例**（整链主要成本在 cc，不在自举编译器） |
-| 运行（编译产物） | ~12ms/例（含进程启动；用例本身毫秒级） |
+| 端到端（编译→cc 链接→运行） | **36/36 通过**：stdout 与 CPython 3 逐字节相同、退出码相同 |
+| .s 确定性 | 36/36：同一源码发射两次逐字节相同 |
+| stage0 交叉校验 | 36/36：同一份 pa 源码经 stage0 `build -O0` 运行，输出同样等于 CPython（证明用例是合法 pa） |
+| 负例（fail-closed） | **25/25**：exit 2、stderr 有 `pa_compiler:` 前缀、不产出 .s |
+| 编译器各段耗时（36 例平均） | parse **1285us** / lower **353us** / emit **146us** → 全编译 **~1.78ms/例** |
+| `cc -O0` 汇编链接（含 rt.o） | **~99ms/例**（整链主要成本在 cc） |
+| 运行（编译产物） | **~12.6ms/例**（含进程启动；用例本身毫秒级） |
 
-说明：`parse` 含读源码 + R28 `Lexer` + `Parser`；`lower+emit` 是本轮新增的原生后端。
-编译产物 `%rax/%rbp` 槽位模型：局部变量/参数/临时量全部在 rbp 负偏移帧内，`rsp` 恒定 16B 对齐
-（call 前无需再对齐；表达式临时量用预分配槽，不用 push/pop），因此递归/嵌套调用安全。
+`tests/selfhost/e2e_cases/` 36 个（R29 的 15 个 + R30 新增 21 个）：
 
-## 4. 负结论：`asm.py` 逐字节路径本轮**未接通**
+| 用例（新增） | 覆盖点 |
+|---|---|
+| for_range / for_range_step / list_index_loop | range 1~3 参数、负步长、break/continue、嵌套、循环变量后置值、`range(len(xs))` |
+| for_list / list_partition | 遍历 list[int]（变量/字面量）、按条件分组 |
+| list_literal / list_append | 字面量、append、len、下标读写、负下标 |
+| list_iadd / list_func / list_bubble_sort | `+=`（字面量/变量/自拼接）、list 参数/返回、冒泡排序 |
+| float_arith / float_loop / float_func / float_compare / float_conv | float 四则/混合 int/循环/函数/比较/转换 |
+| str_basic / str_build / str_function | str 字面量与转义/拼接/`+=`/len/`str(int)`/参数返回 |
+| print_multi / bool_print | 多参数 print、bool 表达式 True/False |
+| mixed_summary | int list + float 统计 + str 输出混合 |
 
-目标里「与 stage0 `asm -O0` 逐字节 diff」本轮**未达成**（负结论，附原因与前置工作）：
+编译产物仍是 `%rbp` 负偏移槽位模型（局部/参数/临时量；float 槽存 8 字节 double，
+经 `movsd` 访问）；`rsp` 恒定 16B 对齐，表达式临时量用预分配槽（不用 push/pop），
+递归/嵌套调用安全。函数调用走 System V：整数参数 `%rdi..%r9`、浮点参数 `%xmm0..%xmm7`，
+float 返回值在 `%xmm0`。
 
-1. R28 `asm.py` 的输入是 **stage0 `ir -O0` 文本 IR**，且子集极窄：单基本块、无命名槽
-   （无参数/无局部变量）、无 runtime 调用（无 print/call.user）、仅 int/str/func 三类值、
-   `+ - *` 与一元 `-`。native 后端要覆盖 if/while/函数/递归/print，必然超出该子集 →
-   直接接 `asm.py` 不可行；即使接通，也只能覆盖「无输出」的平凡函数，无法做行为对拍。
-2. 若要按「pa lower → 忠实 IR 文本 → asm.py 发射」走通，需要**逐字节复刻 stage0 `ir -O0`
-   文本**（本轮已反推出模板，下一轮可直接用）：
-   - 模块头：`; globals: N`、`global g<i> <name> : <ty>`、`string #0 = "__main__" (pub 8)`、
-     `string #1 = "<绝对源路径>" (pub <len+1>)`；
-   - `__pa_main` 固定模板：`__name__`/`__file__` 各 inc/dec 初始化 → 每个用户函数
-     `func.addr f<i>` + `store.global` + RC inc/dec → `const.int 0` → shutdown 序列；
-   - **vreg 编号坑**：每个 `func.addr` 之前会**跳号 1 个 vreg**（g0 段 %6,%7 → 下一个从 %9 起），
-     用户函数体 vreg 从 **%2** 起（%1 被隐藏占用）；
-   - 用户函数单块无槽：`func f1 <name>_<defline>() -> int {` / `  slots:` / `bb0 (entry):` 缩进 2 空格、
-     指令带 `  ; <ty>` 类型注释，最后 `}`。
-3. 前置依赖：`asm.py` 子集扩展（多基本块/命名槽/runtime 调用）由 R29 的 asm2 线（`p37-asm2`）推进；
-   本文件已把 `asm.py` 并入单二进制，接通只需补 `selfhost/lower.py`（AST→IR 文本）+ 打开 canonical 模式。
+真语料 fail-closed 扫描（ad-hoc 驱动，`tests/run` 736 个文件逐个 timeout 10s 编译）：
+**4 个 accepted**（`455_divconst_pow2` / `514_masked_outer` / `52_range_bounds` /
+`contract_typed_ok`，四者 stdout 均与 CPython 逐字节一致）、**732 个 exit 2**、
+**0 崩溃 / 0 超时**（不支持的构造全部 fail-closed）。
 
-## 5. 路线图 / TODO（按优先级）
+## 5. 负结论 / 未覆盖（R30）
 
-1. **忠实 IR 生成器 `selfhost/lower.py`（P0）**：AST→stage0 `-O0` IR 文本，canonical 模式接 `asm.py`，
-   把「asm 逐字节」从 0 推到 asm2 子集覆盖度；反推模板见 §4。
-2. **desugar + typecheck 子集（P0）**：lambda/genexp/for/with/try、自定义装饰器、dataclass、
-   big-int 字面量改写、参数注解校验（R28 ast 对拍剩 53 个差异的主因）。
-3. **native 后端扩展（P1，一步一个负例→实现）**：str 值语义 + RC、list/dict/tuple、float、`for`、
-   全局变量、多参数（>6，栈传参）、函数值/闭包、imports/包。
-4. **性能（P2）**：现 native 后端 0.97ms/例（前端 652us 占 2/3）；目标是先去掉每例进程启动开销
-   （批量模式），再对 parse 段做增量/缓存。
-5. **自举闭环（P3）**：用 pa_compiler 编译 pa_compiler 自身（fixpoint），前置：imports/包、f-string、
-   容器与类、stdlib 子集；构建规模数据见 `docs/arch/69-selfhost-scale.md`（100k 行 pa 编译 ~5s/J=8）。
+1. **canonical 路径（与 stage0 `asm -O0` 逐字节）仍未接通**：同 R29 结论，前置是
+   `selfhost/lower.py`（AST→忠实 IR 文本）+ asm2 的多基本块/命名槽/runtime 调用扩展；
+   本轮 native 后端继续绕开 IR 直接发射。理由与反推模板见 R29 文档
+   `docs/arch/72-r29-selfhost.md` §4。
+2. **容器/字符串值域仍窄**：只支持 `list[int]`；`print(list)`、str 下标/切片/比较、
+   `list[str]`/`list[float]`、dict/tuple/set、`enumerate/min/max/abs`、异常/try/with、
+   lambda/闭包、类/import 全部 exit 2。
+3. **RC 不管理**（见 §2 末）：正确性不受影响，长跑/大分配会涨内存。
+4. **错误语义只对齐退出码**：越界/除零经 runtime raise（exit 1，stderr 文案非 CPython
+   traceback）；e2e 只对拍 stdout+退出码。int(float) 的 NaN/越界已接 runtime 域检查。
+5. **float 字面量对齐依赖 dump 先序**：文件混入子集外结构时可能报 alignment 错误
+   （仍是 exit 2，fail-closed，只是错误信息不够精确）。
+6. **big/u64/complex 字面量**显式拒绝（R28 dump 对 big 有特殊文本，未建模）。
 
----
+## 6. 路线图 / TODO（按优先级）
+
+1. **值域扩展（P1）**：`print(list)` 的 CPython repr、str 下标/切片/比较、`list[str]`、
+   dict/tuple 基础、`enumerate` 等常用内建。
+2. **错误语义完整（P1）**：越界/除零/转换错误尽量走 runtime 同款异常路径（当前只有
+   退出码对齐）；异常/with 支持。
+3. **canonical lower.py（P0，同 R29）**：接通 asm 逐字节路径（依赖 asm2）。
+4. **性能（P2）**：现 1.78ms/例，parse 占 72%（1285us/1784us）；目标是批量模式 + parse
+   增量/缓存。
+5. **自举闭环（P3）**：用 pa_compiler 编译 pa_compiler 自身（fixpoint），前置：imports/包、
+   f-string、容器与类、stdlib 子集；构建规模数据见 `docs/arch/69-selfhost-scale.md`。
+
 
 以下为 R28 `parser.py` 原文档（保留）：
 

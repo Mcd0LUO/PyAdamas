@@ -1,0 +1,15 @@
+# print 多参数 / 空 print / int-float-str 混合
+print()
+print(1)
+print(1, 2)
+print(1, 2, 3)
+print("x")
+print("x", "y")
+a: float = 1.5
+print(a)
+print(a, 2)
+print(1, a)
+print("n=", 7)
+print("v=", 2.5)
+print("a", 1, 2.5)
+print(len("abcd"))

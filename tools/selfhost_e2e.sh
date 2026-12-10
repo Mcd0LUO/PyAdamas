@@ -9,7 +9,11 @@
 #      stdout + 退出码与 CPython 3 逐字节/逐值比对；同时校验两次发射 .s 逐字节相同（确定性）。
 #      默认再做 stage0 交叉校验：同一份 pa 源码用 stage0 编译运行，输出也必须等于 CPython
 #      （证明用例本身是合法 pa；SELFHOST_E2E_STAGE0=0 可关）。
-#   3) 汇总：用例通过表 + 各段耗时（parse/lower/emit）与 cc/run 耗时。
+#      R30 起链接 stage0 runtime（rt.o，位于 stage0 pyadamas 同目录）：
+#      native 后端直接调用 runtime 的 pa_str_*/pa_list_*/pa_print_* 导出符号。
+#   3) 负例（tests/selfhost/e2e_neg_cases/）：必须 exit 2、stderr 有 "pa_compiler:" 且不产出 .s
+#      （fail-closed：不支持的结构绝不静默生成 asm）。
+#   4) 汇总：用例通过表 + 各段耗时（parse/lower/emit）与 cc/run 耗时。
 #
 # 用法：bash tools/selfhost_e2e.sh [pyadamas] [case_glob]
 #   默认 pyadamas=build/lead/pyadamas，case=tests/selfhost/e2e_cases/*.py
@@ -32,6 +36,15 @@ for tool in cc python3 awk; do
     exit 2
   fi
 done
+
+# R30：native 后端调用 stage0 runtime 的导出符号（str/list/float print）。
+# rt.o 与 stage0 编译器同目录（build/lead/rt.o）；可用 SELFHOST_E2E_RT_O 覆盖。
+RT_O=${SELFHOST_E2E_RT_O:-$(dirname "$PYADAMAS")/rt.o}
+if [ ! -f "$RT_O" ]; then
+  echo "selfhost_e2e: runtime object not found: $RT_O" >&2
+  echo "  (expected next to the stage0 compiler; set SELFHOST_E2E_RT_O=... to override)" >&2
+  exit 2
+fi
 
 # ---- 1) amalgamation + 构建 pa_compiler ----
 echo "[build] pa compiler = selfhost/parser.py + selfhost/asm.py + selfhost/pa_compiler.py"
@@ -90,7 +103,7 @@ for f in $CASE_GLOB; do
 
   # 2c) 汇编 + 链接（cc -O0，与 stage0 -O0 同档）
   t0=$(date +%s%N)
-  if ! cc -O0 -o "$TMP/case.bin" "$TMP/case.s" 2> "$TMP/cc.err"; then
+  if ! cc -O0 -o "$TMP/case.bin" "$TMP/case.s" "$RT_O" -lm -lpthread -ldl 2> "$TMP/cc.err"; then
     echo "  FAIL $name (cc: $(head -1 "$TMP/cc.err"))"
     fail=$((fail + 1))
     failed_cases="$failed_cases $name"
@@ -145,8 +158,45 @@ for f in $CASE_GLOB; do
   tot_run=$((tot_run + run_ms))
 done
 
+# ---- 3) 负例：不受支持的构造必须 fail-closed（exit 2、有 stderr、不产出 .s） ----
+neg_pass=0
+neg_fail=0
+neg_failed=""
+NEG_DIR="$ROOT/tests/selfhost/e2e_neg_cases"
+if [ -d "$NEG_DIR" ]; then
+  for f in "$NEG_DIR"/*.py; do
+    name=$(basename "$f")
+    rm -f "$TMP/neg.s"
+    "$TMP/pa_compiler" "$f" "$TMP/neg.s" 2> "$TMP/neg.err"
+    neg_rc=$?
+    if [ "$neg_rc" != "2" ]; then
+      echo "  FAIL neg $name (exit $neg_rc, expected 2)" >&2
+      neg_fail=$((neg_fail + 1))
+      neg_failed="$neg_failed $name"
+      continue
+    fi
+    if [ -s "$TMP/neg.s" ]; then
+      echo "  FAIL neg $name (produced output asm but reported unsupported)" >&2
+      neg_fail=$((neg_fail + 1))
+      neg_failed="$neg_failed $name"
+      continue
+    fi
+    if ! grep -q '^pa_compiler: ' "$TMP/neg.err"; then
+      echo "  FAIL neg $name (stderr lacks 'pa_compiler: ' prefix)" >&2
+      neg_fail=$((neg_fail + 1))
+      neg_failed="$neg_failed $name"
+      continue
+    fi
+    neg_pass=$((neg_pass + 1))
+  done
+fi
+
 echo
-echo "selfhost e2e: pass=$pass fail=$fail skip=$skip"
+echo "selfhost e2e: pass=$pass fail=$fail skip=$skip | neg pass=$neg_pass fail=$neg_fail"
+if [ "$neg_fail" != "0" ]; then
+  echo "failed negatives:$neg_failed" >&2
+  exit 1
+fi
 if [ "$pass" != "0" ]; then
   echo "stage totals over $pass cases: parse=${tot_parse}us lower=${tot_lower}us emit=${tot_emit}us | cc=${tot_cc}ms run=${tot_run}ms"
 fi
