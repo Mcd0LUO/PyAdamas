@@ -376,3 +376,99 @@ udp-8p-64B M=8 挂死（超时）。该挂死**在基线运行期上同样存在
   已接近单线程裸 send+recv 两次系统调用的 2.0µs/条量级（实测），剩余成本主要是 send
   syscall 本身与每消息的 bytes 对象分配；要再上台阶需要 send 侧 API 级批量（下轮议题）。
 
+
+## 附录：M>1 空闲 spin、UDP 收包分配收窄、netbench 门禁接入（R16 netio5 轮）
+
+R15 的 stream 收包缓冲把 M=1 的 syscall 压到最低，但 M>1 的耗时仍由「睡下去再被叫醒」
+主导：本机实测单对 ping-pong 一次 fd 就绪唤醒（`poll` 进入→返回）20–27µs，而 M=1 的
+一次 vthread 切换只要 ~0.1µs；M=2 的 pp/UDP 单对因此比 M=1 慢 2–3×（R10 的 M=8 数据
+里 1 对场景也明显低于 8 对场景）。本轮做两件事：M>1 的空闲 spin（延迟）与 UDP 收包
+分配收窄（M=1 吞吐），并把 netbench 门禁接进 `checkall.sh`。
+
+### 1. M>1 空闲 spin（`PYADAMAS_VT_SPIN`，默认开；`=0` 关闭）
+
+**账**：vthread 阻塞在 fd 上后，本 M 进 `poll()` 睡眠；对端 `send` 到本 M 看到就绪之间
+隔着一次内核唤醒 + 调度（共享机器上还有降频/浅 C-state）。空转等一小段，把这段延迟
+从「调度唤醒」降到「下一次 `poll(0)`」，代价是占用 CPU。
+
+**设计**（`runtime/rt_vthread.c`，只在 `vt_nm > 1` 生效，M=1 路径零改动）：调度器在
+「本 M 队列空 + 刚跑过用户代码（400µs 内）」时，先在本 M 的 fd 等待集上做最多 25µs 的
+`poll(0)` 空转（每次 `poll(0)` 之间插 24 条 `pause`，命中前浪费的系统调用约 1/4）；命中则
+把 vthread 推入本 M 队列、不进内核睡眠。三类自适应门槛避免烧 CPU：
+
+1. **唤醒开销自校准**：统计近期「短等待成功返回」的 `poll` 持续时间 EMA；< 12µs 说明
+   睡下去很便宜（安静机器 socketpair 2–4µs），不 spin；
+2. **长短等待比**：近期成功等待里「<200µs 的短等待」不占多数（fan-in/突发型，数据要
+   0.1–1ms 后才来）时不 spin，避免必然落空的空转；
+3. **指数退避**：一次 25µs 预算全落空后，25µs→50µs→…→1ms 退避，命中即清零。
+
+**实测**（`tools/netbench/gate.py --runs 7 --ms 1,2,8`；48 核容器、loadavg 11.7；
+`pair_x` = 逐轮配对中位比；M=1 全部 0.99–1.01×，说明默认开对单线程零影响）：
+
+| 场景 | M | base_med (ms) | new_med (ms) | pair_x |
+|---|---|---|---|---|
+| pp-1p-8B | 2 | 45.08 | 29.42 | **1.56×** |
+| pp-1p-8B | 8 | 71.44 | 35.31 | **2.09×** |
+| udp-1p-64B | 2 | 71.72 | 40.92 | **1.74×** |
+| udp-1p-64B | 8 | 117.09 | 53.48 | **2.05×** |
+| pp-8p-8B | 8 | 25.17 | 24.12 | 1.06× |
+| pp-32p-8B | 8 | 34.08 | 33.31 | 1.03× |
+| stream-64B | 8 | 71.28 | 68.52 | 1.05× |
+| stream-4KB | 2 / 8 | 62.15 / 99.23 | 53.70 / 97.59 | 1.03× / 1.02× |
+| udp-8p-64B / fanin-16w | 2/8 | — | — | 0.99–1.00× |
+
+全场景最差配对中位比 0.97×（门禁阈值 8% → PASS）。共享机器上 M=8 的吞吐型场景
+（pp-8p/udp-8p/fanin）读数方差仍可达 ±5–10%，结论以 paired 中位比为准；本轮另跑了
+3 次全量门禁，两次 PASS，一次 stream-64B M=8 0.91× 卡在阈值边缘（同口径噪声，min 比 0.98×）。
+
+**稳定性**（`--stability 100 --stability-only --ms 1,3,8`，4 场景 × 3 M = 1200 次）：
+**1199/1200（99.9%）**；唯一失败是 udp-8p-64B M=8 超时（timeout 8s），属既有 M>1 UDP
+挂死 flake：同场景 150 次对照 base 1/150、`SPIN=0` 1/150、`SPIN=25` 2/150（R15 记录 base
+4/800、new 5/800），与 spin 无关。
+
+### 2. UDP 收包返回三元组改定长构造（无开关，语义不变）
+
+`recvfrom` 原来返回 `pa_list_new(3, 2)` + 3 次 `pa_list_append`（列表对象 + data 缓冲
+两次分配 + 3 次调用）；改用 `pa_tuple_new_filled(3, 2, data, host, port, 0)`（一次分配、
+元素直接写 inline data）。tuple 与 list 同为 `PyAdamasList` 布局（元素种类 unknown，仍进
+GC 堆链），下标/解包/可变性语义完全一致；`net_udp*` 用例在新旧运行期下输出逐字节相同。
+M=1 UDP 场景的 syscall 数不变（8 次/RTT），这一步只削分配开销，量级在噪声内（±2%）。
+
+### 3. 负结论：UDP `recvmmsg`/`sendmmsg` 批量（本轮不做）
+
+再次确认 R15 的判断，并给出更明确的理由：
+
+- **recv 侧**：`recvmmsg` 只有在一次调用时接收队列里已排 ≥2 个数据报才能省 syscall。
+  本门禁的 UDP 场景（1 对/8 对 ping-pong）每个 vthread 同一时刻只有 1 个 outstanding
+  请求，阻塞唤醒时队列深度恰为 1（发出→对方收→回包→本端收的严格交替），`recvmmsg`
+  返回 1 个 = 与 `recvfrom` 完全等价，不可能减少 syscall；
+- **send 侧**：`sendmmsg` 需要「同一 fd 有多次待发数据」或跨调用发送队列。ping-pong 每
+  次只发 1 个包；跨调用合并要引入发送队列，改变「sendto 返回前已交给内核」的语义，
+  基准 .s 不变的前提下也无法 A/B；
+- **结论**：批量 API 的真实收益在突发收包/批量发送型服务，需要新 API（`recvfrom_many`）
+  或用户态队列，属于 API 面扩展，不在本轮「不改生成码的 A/B」口径内。UDP 场景本轮的
+  收益全部来自 §1 的 M>1 唤醒路径（udp-1p M=2 1.74×、M=8 2.05×）。
+
+### 4. netbench 门禁接入 `tools/checkall.sh --net`
+
+`bash tools/checkall.sh --net`：在常规闸门后追加（默认不跑，不改变常规闸门时长）
+`tools/netbench/gate.py` 的 A/B（M=1,8 × `CHECKALL_NET_RUNS`=3 轮、回退阈值
+`CHECKALL_NET_MAX_REGRESS`=8%）与 M=1/3/8 短稳定性（`CHECKALL_NET_STABILITY`=20 轮）；
+缺 `build/lead/rt_*.o` 时记 SKIP 而不是 FAIL。`build_rt.sh` 现在认 `PYADAMAS_LEAD_BUILD`
+（门禁从任意 BIN 目录取基线运行期对象，不再写死主仓库路径）。
+
+### 5. 功能验证（不重建编译器）与 ASan 清单
+
+`tools/netbench/check_rt.sh`（基线编译器 asm + 新旧 rt.o 链接，M=1/3/8 输出逐字节比较）：
+`net_basic/net_vthread/net_mn_pp/net_udp/net_udp_vthread/net_udp_edge/net_wait/
+net_poll_stress/net_recvbuf/net_sockopt/net_getpeername/net_getsockname` 全 OK；
+`mn_container_workers/mn_stress/mn_isolate_*/228_vthread_drain/310_borrow_vthread` OK。
+两个已知既有 flaky（base 同口径同样出现，非本轮引入）：① `220_vthread` M=3/8 输出行交错
+顺序（base 20 次 3 次翻转，R15 已记录）；② `mn_cross_m_free` M=8 偶发段错误（20 次
+对照：base 2/20、new 1/20）。
+
+**改 runtime 的 ASan 用例（lead 侧跑）**：`net_basic`、`net_vthread`、`net_mn_pp`、
+`net_udp`、`net_udp_vthread`、`net_udp_edge`、`net_wait`、`net_poll_stress`、`net_recvbuf`、
+`net_udp`（recvfrom 三元组分配路径）以及 `mn_stress`、`mn_container_workers`、
+`220_vthread`、`230_*` vthread 组（spin 调度路径）。注意：ASan 构建强制 M=1（rt_vthread.c
+既有 `__SANITIZE_ADDRESS__` 分支），M>1 spin 路径不在 ASan 覆盖内，靠上面的稳定性压测。

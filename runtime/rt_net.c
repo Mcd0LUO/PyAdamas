@@ -746,10 +746,11 @@ PyAdamasList* pa_net_recvfrom(int64_t fd, int64_t n) {
         PyAdamasStr* s = str_new_bytes(buf, (int64_t)got);
         free(buf);
         PyAdamasStr* h = str_new(hostbuf, (int64_t)strlen(hostbuf));
-        PyAdamasList* out = pa_list_new(3, 2);
-        pa_list_append(out, (int64_t)(uintptr_t)s, 1);
-        pa_list_append(out, (int64_t)(uintptr_t)h, 1);
-        pa_list_append(out, (int64_t)port, 0);
+        /* 定长三元组：一次分配 + 直接填 inline data，省掉 list_new 的缓冲分配
+           与 3 次 append 调用（tuple 与 list 同为 PyAdamasList 布局，解包/下标
+           语义不变）。 */
+        PyAdamasList* out = pa_tuple_new_filled(3, 2, (int64_t)(uintptr_t)s,
+                                               (int64_t)(uintptr_t)h, (int64_t)port, 0);
         return out;
     }
     int64_t want = n > 0 ? n : 1;
@@ -791,10 +792,8 @@ PyAdamasList* pa_net_recvfrom(int64_t fd, int64_t n) {
     if (!inet_ntop(AF_INET, &from.sin_addr, hostbuf, sizeof hostbuf)) hostbuf[0] = '\0';
     int port = (int)ntohs(from.sin_port);
     PyAdamasStr* h = str_new(hostbuf, (int64_t)strlen(hostbuf));
-    PyAdamasList* out = pa_list_new(3, 2);
-    pa_list_append(out, (int64_t)(uintptr_t)s, 1);
-    pa_list_append(out, (int64_t)(uintptr_t)h, 1);
-    pa_list_append(out, (int64_t)port, 0);
+    PyAdamasList* out = pa_tuple_new_filled(3, 2, (int64_t)(uintptr_t)s,
+                                           (int64_t)(uintptr_t)h, (int64_t)port, 0);
     return out;
 }
 

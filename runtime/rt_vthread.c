@@ -169,6 +169,12 @@ typedef struct PaVtM {
     struct pollfd poll_fds[VT_POLL_MAX];
     PaVt* poll_vts[VT_POLL_MAX];
     int poll_n;
+    int64_t last_run_ns;   /* 本 M 上次跑完用户 vthread 的时间（spin 启发式） */
+    int64_t spin_next_ns;  /* 下次允许空闲 spin 的时间点（自适应退避） */
+    int64_t spin_backoff_ns; /* 连续 spin 未命中后的退避量（命中即清零） */
+    int64_t wake_ns;       /* 最近 poll 等待的唤醒耗时（只统计短等待样本） */
+    int wake_short;        /* 近期「等到了且来得快（<200µs）」的样本数（带衰减） */
+    int wake_long;         /* 近期「等到但等了很久」的样本数（带衰减） */
 } PaVtM;
 
 static PaVtM vt_m0 = { .q_lock = PTHREAD_MUTEX_INITIALIZER,
@@ -197,6 +203,7 @@ static int vt_worker_n;
 static PaVtM* vt_m_of(int id) { return id <= 0 ? &vt_m0 : &vt_worker_m[id - 1]; }
 static void vt_sched_ensure(void);   /* worker 初始化期要用（定义在调度器段） */
 static void vt_sched_loop(void);     /* worker 直接跑调度循环（0.763） */
+static int vt_spin_budget_us(void);  /* netio5：空闲 spin 预算（定义在 fd 等待段） */
 
 /* ── P1.b（0.763）：GIL + 全局 run queue 骨架 ───────────────── */
 /* 0.858（P2）：per-M run queue——每个 vthread 只进 home M 的队列（0.856 钉 M 之后），
@@ -475,6 +482,12 @@ static int64_t vt_now_ms(void) {
     return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
+static int64_t vt_now_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
+}
+
 static void vt_nanosleep_ms(int64_t ms) {
     struct timespec req;
     req.tv_sec = (time_t)(ms / 1000);
@@ -740,6 +753,7 @@ static void vt_ensure(void) {
         /* 0.903：rq 条目引用只在「M>1 且无 GIL」启用（见 rq_entry_inc；放在
            ASan 强制 M=1 之后，保证 ASan 口径下也不启用）。 */
         vt_rq_refs = (vt_nm > 1 && vt_no_gil) ? 1 : 0;
+        if (vt_nm > 1) (void)vt_spin_budget_us();   /* M0 先读环境变量，worker 不再竞争惰性初始化 */
         { const char* tr = getenv("PYADAMAS_VT_TRACE"); if (tr && tr[0] != 0 && tr[0] != 0x30) vt_trace = 1; }
         if (vt_nm > 1) {
             for (int mi = 0; mi < n; ++mi) {
@@ -869,7 +883,23 @@ static void vt_poll_remove_at(int i) {
 static int vt_poll_ready(int wait_ms) {
     PaVtM* m = VTM;
     if (m->poll_n == 0) return 0;
+    int64_t t0 = (vt_nm > 1 && wait_ms != 0) ? vt_now_ns() : 0;
     int rc = poll(m->poll_fds, (nfds_t)m->poll_n, wait_ms);
+    if (t0 && rc > 0) {
+        /* 只把「短等待」算进唤醒开销：长等待（等对端 1ms 才来数据）是负载本身，
+           不代表唤醒贵；用它决定要不要 spin 会误判。 */
+        int64_t d = vt_now_ns() - t0;
+        if (d < 200000) {
+            m->wake_ns = m->wake_ns == 0 ? d : (m->wake_ns * 7 + d) / 8;
+            m->wake_short++;
+        } else {
+            m->wake_long++;
+        }
+        if (m->wake_short + m->wake_long > 64) {
+            m->wake_short >>= 1;
+            m->wake_long >>= 1;
+        }
+    }
     if (rc <= 0) return 0;
     int woke = 0;
     for (int i = 0; i < m->poll_n;) {
@@ -967,6 +997,77 @@ int64_t pa_vt_wait_fd_nowait(int64_t fd, int64_t events) {
     return vt_wait_fd_sched(fd, ev, events, 0);
 }
 
+/* ── netio5：空闲 spin（降低 M>1 的跨核唤醒延迟）────────────────────
+   M>1 时 vthread 阻塞在 fd 上后，它所在的 M 会进 poll 睡觉；对端 M 执行 send
+   到本 M 看到就绪之间隔着一次内核唤醒 + 调度（共享机器上还有降频/浅 C-state）。
+   单对 ping-pong 实测 M=2 比 M=1 慢 2–3×，大头就是这次「睡下去再被叫醒」。
+   本函数在「本 M 队列空 + 有 fd 等待 + 刚跑过用户代码（400µs 内）」时，用本 M
+   的 fd 等待集 poll(0) 空转一小段（默认 25µs）：对端通常在这段时间内把数据推
+   到 fd 上，于是不必进内核睡眠，唤醒延迟从「调度唤醒」降到「下一次 poll(0)」。
+   稀疏/突发型负载（每次 spin 都等不到数据）会按 25µs→50µs→…→1ms 退避，避免
+   把 CPU 烧在必然的等待上；一旦命中立即清零退避——延迟敏感期持续自旋。
+   只影响 M>1：M=1 没有跨核唤醒，走原路径（行为逐字节不变）。
+   PYADAMAS_VT_SPIN=0 关闭；=N 改单次预算（µs，0..10000）。 */
+#define VT_SPIN_WINDOW_NS 400000LL
+#define VT_SPIN_BACKOFF_MAX_NS 1000000LL
+/* 睡眠唤醒开销低于该阈值时，空转（poll 系统调用 + 占 CPU）比睡下去更贵 —— 不 spin。
+   安静机器上 socketpair 唤醒 2–4µs、共享机器/UDP 唤醒 15–30µs；用实测值自适应。 */
+#define VT_SPIN_MIN_WAKE_NS 12000LL
+static int vt_spin_us = -1;
+
+static int vt_spin_budget_us(void) {
+    if (vt_spin_us >= 0) return vt_spin_us;
+    const char* v = getenv("PYADAMAS_VT_SPIN");
+    long x = 25;
+    if (v) {
+        if (v[0] == '0' && v[1] == 0) x = 0;
+        else {
+            char* end = NULL;
+            long y = strtol(v, &end, 10);
+            x = (end && *end == 0 && y >= 0 && y <= 10000) ? y : 25;
+        }
+    }
+    vt_spin_us = (int)x;
+    return vt_spin_us;
+}
+
+#if defined(__x86_64__) || defined(__i386__)
+#define VT_CPU_RELAX() __builtin_ia32_pause()
+#else
+#define VT_CPU_RELAX() ((void)0)
+#endif
+
+/* 返回 1 = 已把至少一个就绪 fd 的 vthread 推入本 M 的队列。 */
+static int vt_spin_idle(void) {
+    PaVtM* m = VTM;
+    int us = vt_spin_budget_us();
+    if (us <= 0) return 0;
+    int64_t now = vt_now_ns();
+    if (m->spin_next_ns > now) return 0;          /* 退避中 */
+    if (m->wake_ns < VT_SPIN_MIN_WAKE_NS) return 0;   /* 睡下去很便宜：不值得空转 */
+    if (m->poll_n == 0) return 0;   /* 只有在等 fd 时才空转；队列入队由 cond 唤醒 */
+    /* 多数 fd 等待都是长等待（数据要 0.1～1ms 后才来）：空转 25µs 必然落空，纯烧 CPU。
+       短等待占多数（ping-pong/流水收包）才说明「对端很快会来」。 */
+    if (m->wake_short <= m->wake_long) return 0;
+    if (m->last_run_ns == 0 || now - m->last_run_ns > VT_SPIN_WINDOW_NS) return 0;
+    int64_t deadline = now + (int64_t)us * 1000;
+    do {
+        if (vt_poll_ready(0) > 0) {
+            m->spin_backoff_ns = 0;           /* 命中：延迟敏感期，保持自旋 */
+            return 1;
+        }
+        /* poll(0) 是系统调用（~0.3µs）：查一次后用 pause 空转一小段再查，
+           把「命中前浪费的系统调用」压到 1/4 左右，检测延迟仍 <1µs。 */
+        for (int i = 0; i < 24; ++i) VT_CPU_RELAX();
+    } while (vt_now_ns() < deadline);
+    /* 一整个预算都没等到数据：指数退避，避免把 CPU 烧在必然的等待上。 */
+    int64_t bo = m->spin_backoff_ns ? m->spin_backoff_ns * 2 : 25000;
+    if (bo > VT_SPIN_BACKOFF_MAX_NS) bo = VT_SPIN_BACKOFF_MAX_NS;
+    m->spin_backoff_ns = bo;
+    m->spin_next_ns = vt_now_ns() + bo;
+    return 0;
+}
+
 static int vt_woken(PaVt* self, int reason) {
     switch (reason) {
         case VT_WAIT_JOIN: {
@@ -1038,6 +1139,10 @@ static void vt_sched_loop(void) {
         if (!next && vt_nm > 1) {
             /* M>1 空闲：定时器→短睡；M0 有 fd 等待→短 poll；否则 2ms 轮询。 */
             gil_unlock();
+            /* netio5：有 fd 等待者且刚活动过 → 先空转一小段等对端把数据推过来，
+               命中则不必进内核睡眠（省一次唤醒延迟）。定时器待处理时不做，避免
+               推迟 timer 到期。 */
+            if (!vt_timers && vt_spin_idle()) { gil_lock(); continue; }
             if (vt_timers) {
                 int64_t now = vt_now_ms(), earliest = INT64_MAX;
                 for (PaVt* t = vt_timers; t; t = t->wait_next)
@@ -1161,6 +1266,7 @@ static void vt_sched_loop(void) {
         gil_last_depth = gil_depth; gil_last_vt = next->id;
         vt_do_swap(&vt_sched->ctx, &next->ctx, next);
         if (vt_nm > 1 && next != vt_root_vt) __atomic_sub_fetch(&vt_busy, 1, __ATOMIC_SEQ_CST);
+        if (vt_nm > 1) VTM->last_run_ns = vt_now_ns();   /* 空闲 spin 的「刚活动过」判定 */
         /* next 阻塞/死亡切回这里：全局水位已由切换方恢复成 sched 的。 */
         if (next->state == VT_DEAD) {
             /* 还栈 + 释放调度器引用都在调度器栈上做：池满 munmap 与

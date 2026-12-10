@@ -6,7 +6,7 @@
 set -euo pipefail
 WT=${1:?worktree}
 OUT=${2:?outdir}
-RT=/src/luo-proj/pyadamas/build/lead
+RT=${PYADAMAS_LEAD_BUILD:-/src/luo-proj/pyadamas/build/lead}
 PARTS="core exc eh gen async task fd agen str list dict slice class math complex buffer format file random os subprocess time stdlib json re functools datetime deque hash debug personality diag cpy cffi vthread any lang big del templ net dyn"
 CFLAGS="-O2 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -I $WT/runtime"
 mkdir -p "$OUT"
