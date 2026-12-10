@@ -780,6 +780,20 @@ set_tests_properties(pyadamas_progcache PROPERTIES
   FIXTURES_REQUIRED pyadamas_rt_asan
 )
 
+# 模块缓存路径键（R32 正确性 P0）：mod.o 内嵌源文件绝对路径（__file__ 全局 +
+# `.Ldbfile`/`.file`/`.loc` 调试信息），同内容不同路径不能共用一份模块产物。
+# 旧键只有「名字+版本+内容哈希」→ 先 build a/p.py 再 build b/p.py 时第二个程序
+# 打印 a/p.py（PYADAMAS_NO_PROGCACHE=1 仍复现 = 模块缓存层缺口）。脚本自带
+# PYADAMAS_CACHE_DIR 隔离，不碰仓库/用户的缓存。
+add_test(
+  NAME pyadamas_modcache_path
+  COMMAND "${BASH_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/modcache_path.sh" "$<TARGET_FILE:pyadamas>"
+)
+set_tests_properties(pyadamas_modcache_path PROPERTIES
+  WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+  TIMEOUT 300
+)
+
 # check --imports 的口径（0.486）：模块属性检查必须保持 opt-in（默认打开会因 stdlib
 # 签名不全误杀真实代码：实测 20 个 CPython 标准库文件 12/20 → 5/20），同时
 # --imports 下「模块没有这个属性」与 os.path 子模块链两条行为都要钉住。

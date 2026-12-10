@@ -446,12 +446,15 @@ done
 
 # ── 缓存键正确性（全是「静默错误结果」类回归）──────────────────
 #
-# 守四件事：
+# 守五件事：
 #   * 切 --target 必须重编（否则拿另一个 ABI 的 mod.o 链接）；
 #   * 老格式清单必须判失效（不能把 v1 当 v2 读，字段缺失 → 误命中）；
 #   * toolchain 指纹失效必须生效（换编译器不能复用旧产物），且可覆盖/可命中；
-#   * 接口哈希与缓存键都不许依赖绝对路径（换目录 = 同内容 = 同产物），
-#     同源码拷到另一目录必须命中缓存、mod.pya 必须逐字节相同。
+#   * **源路径必须进模块缓存键**（R32 修）：mod.o 内嵌 `__file__` 全局与调试
+#     信息 `.Ldbfile`/`.file`/`.loc` 的源文件绝对路径，同内容拷到另一目录后
+#     必须重编（旧行为：命中首份产物 → 程序打印旧路径，静默错值）；
+#   * 接口 `mod.pya` 的编码**不含路径**（诊断信息用解码端路径兜底），所以同
+#     内容模块的接口必须逐字节相同、interface_hash 不随绝对路径变。
 if match "cache:key"; then
     ck="$BUILD/cachekey"
     rm -rf "$ck"
@@ -507,22 +510,30 @@ if match "cache:key"; then
             echo "FAILED (same toolchain id did not hit cache)"; ck_fail=1
         fi
     fi
-    # 5) 缓存键/接口哈希与绝对路径无关：同一份源码拷到另一目录，
-    #    必须命中缓存（键含内容不含路径），且 mod.pya 逐字节相同。
+    # 5) 源路径进模块缓存键（R32）：同一份源码拷到另一目录，mod.o 内嵌的
+    #    __file__/调试路径不同 ⇒ 必须重编，不能命中；接口不含路径 ⇒ mod.pya
+    #    必须逐字节相同（interface_hash 与绝对路径无关）。
     if [ "$ck_fail" = 0 ]; then
-        # 步骤 4 把清单刷成了 alt 指纹；先恢复一次正常指纹的清单再比路径无关性。
+        # 步骤 4 把清单刷成了 alt 指纹；先恢复一次正常指纹的清单再比。
         ck_run build -o "$ck/p1" "$ck/proj/main.py" > /dev/null 2>&1 || ck_fail=1
-        find "$cstore" -name mod.pya -exec md5sum {} + 2>/dev/null | awk '{print $1}' | sort > "$ck/pya1"
+        find "$cstore" -name mod.pya -exec md5sum {} + 2>/dev/null | awk '{print $1}' | sort -u > "$ck/pya1"
         cp -R "$ck/proj" "$ck/proj2"
         ck_run build -v -o "$ck/p3" "$ck/proj2/main.py" 2> "$ck/b7.err" || ck_fail=1
-        if [ "$ck_fail" = 0 ] && ! grep -q 'cached module' "$ck/b7.err"; then
-            echo "FAILED (copy to another dir missed cache -> key depends on path)"; ck_fail=1
+        if [ "$ck_fail" = 0 ] && ! grep -q 'building module' "$ck/b7.err"; then
+            echo "FAILED (copy to another dir hit cache -> module key lacks source path)"; ck_fail=1
         fi
         if [ "$ck_fail" = 0 ]; then
-            ck_run build --rebuild -o "$ck/p3" "$ck/proj2/main.py" > /dev/null 2>&1 || ck_fail=1
-            find "$cstore" -name mod.pya -exec md5sum {} + 2>/dev/null | awk '{print $1}' | sort > "$ck/pya2"
-            if ! diff -q "$ck/pya1" "$ck/pya2" > /dev/null 2>&1; then
+            find "$cstore" -name mod.pya -exec md5sum {} + 2>/dev/null | awk '{print $1}' | sort -u > "$ck/pya2"
+            if [ -n "$(comm -23 "$ck/pya1" "$ck/pya2")" ]; then
                 echo "FAILED (interface hash depends on absolute path)"; ck_fail=1
+            fi
+        fi
+        if [ "$ck_fail" = 0 ]; then
+            # 换目录重编后的程序输出必须与首份一致（不是靠命中旧产物）。
+            out1=$("$ck/p1" 2>&1)
+            out3=$("$ck/p3" 2>&1)
+            if [ "$out1" != "$out3" ]; then
+                echo "FAILED (copied project output differs after path-keyed rebuild)"; ck_fail=1
             fi
         fi
     fi

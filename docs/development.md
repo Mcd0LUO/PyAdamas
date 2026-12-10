@@ -92,6 +92,21 @@ flags + cimport 链接参数），命中就把缓存产物写到输出路径（�
 - 淘汰与清理：0.685 起 modcache/progcache 有界自动淘汰（默认 512 条 / 512 MiB，`PYADAMAS_CACHE_MAX_ENTRIES` / `PYADAMAS_CACHE_MAX_MB` 可调，0 = 该项不限，flock 跨进程保护）；手工兜底 `bash tools/clean_cache.sh`（默认 progcache 保留最近 200、模块条目保留最近 100；`--all` 全清、`--prog-only` 只清 progcache、`KEEP_PROG=` / `KEEP_ENTRY=` 可调，`PYA_BUILD_DIR` 指定构建目录、默认 build/lead）；
 - 回归：ctest 的 `pyadamas_progcache`（`tests/progcache.sh`，含键覆盖与「故意漏项」反向实验）。
 
+### 模块缓存（modcache）与源路径（R32 正确性 P0）
+
+模块缓存目录键 = 模块名 + 模块版本 + 源码内容哈希 + 工具链指纹 + **canonical 源文件路径哈希**。
+路径进键不是冗余：模块产物里内嵌了源文件绝对路径 —— `__file__` 全局（`lower/lower.cpp` 把
+`mod.source_path` 存成它的值）与调试信息 `.Ldbfile: .asciz "<path>"` / `.file 1 "<path>"` / `.loc`
+（`backend/codegen.cpp`），所以**同内容、不同路径会编出不同的 mod.o**。
+
+R32 之前键里没有路径：共享 `PYADAMAS_CACHE_DIR` 下先 `build a/p.py` 再 `build b/p.py`（内容相同），
+后者直接命中前者的模块产物（`cached module __entry__`），运行打印 `a/p.py`；`PYADAMAS_NO_PROGCACHE=1`
+仍复现，说明缺口在 modcache 这一层（progcache 的键由每个 `.o` 的内容摘要推导，路径进了 mod.o 后
+它会自动区分）。修复后：同一路径重复构建照常命中（模块缓存 + progcache），不同路径各有一份产物。
+回退：`PYADAMAS_INC_PATH=0`（键形状回到旧版，会带回上述 bug；仅用于 A/B 与旧缓存过渡）。回归：
+`tests/modcache_path.sh`（ctest `pyadamas_modcache_path`，正反顺序 + `NO_PROGCACHE=1` 隔离 +
+导入模块 + 命中保持 + 回退开关）。
+
 ## 测试
 
 ### 五类用例
@@ -111,7 +126,7 @@ flags + cimport 链接参数），命中就把缓存产物写到输出路径（�
 
 当前规模（2026-11-27，`ls` / `find` 实测）：正例 13 / 反例 103 / 运行 547 / 未建模 1 / 严格 20 / 模块 51 个目录。`run_tests.sh` 汇总的 **603 ran ok** = 547 运行用例 + 51 模块 + 5 个专项（`cache:key` / `deps:json` / `modulemap` / `cdecl:sample` / `cfi:unwind`），与目录计数不是同一口径，别混用。
 
-`ctest` 共 **12 项**（`ctest --test-dir build/lead -N` 实测）：`pyadamas_suite`（本套件）、`pyadamas_opt_levels`（13 个用例 × -O0/-O1/-O2，另加 1 项 -O2 `--fast-math`，共 40 项）、`pyadamas_cache_race`（两进程并发 `--rebuild` 编译 hashlib/hmac，守模块缓存原子写）、`pyadamas_pkg_sha256`（SHA-256 已知答案）、`pyadamas_dyn_meta`（动态元数据）、`pyadamas_nanbox`（NaN-boxing 边界）、`pyadamas_pkg`（包管理 P0）、`pyadamas_progcache`（整程序缓存键）、`pyadamas_check_imports`（`check --imports` 口径）、`pyadamas_gc_conservative`（GC 保守回退等价性）、`pyadamas_gc_strategy`（GC 策略组合）、`pyadamas_traceback_lines`（未捕获异常真实行号）。
+`ctest` 共 **13 项**（`ctest --test-dir build/lead -N` 实测）：`pyadamas_suite`（本套件）、`pyadamas_opt_levels`（13 个用例 × -O0/-O1/-O2，另加 1 项 -O2 `--fast-math`，共 40 项）、`pyadamas_cache_race`（两进程并发 `--rebuild` 编译 hashlib/hmac，守模块缓存原子写）、`pyadamas_pkg_sha256`（SHA-256 已知答案）、`pyadamas_dyn_meta`（动态元数据）、`pyadamas_nanbox`（NaN-boxing 边界）、`pyadamas_pkg`（包管理 P0）、`pyadamas_progcache`（整程序缓存键）、`pyadamas_modcache_path`（模块缓存源路径键，R32）、`pyadamas_check_imports`（`check --imports` 口径）、`pyadamas_gc_conservative`（GC 保守回退等价性）、`pyadamas_gc_strategy`（GC 策略组合）、`pyadamas_traceback_lines`（未捕获异常真实行号）。
 
 跑单个文件：
 
