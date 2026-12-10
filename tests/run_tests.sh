@@ -14,6 +14,8 @@
 #   注意：只给**生成代码**插桩，编译器本身不插桩；整套闸门的耗时主要是
 #   编译，所以墙钟与普通模式接近（465 个用例、8 作业实测约 2 分钟），
 #   只有运行时间长的少数用例会明显变慢。
+#   R22：rt_asan.o 已从默认构建移出；开 ASan 时本脚本会先按需补构建
+#   （cmake --build <编译器构建目录> --target pyadamas_rt_asan）。
 set -u
 
 BUILD=${1:?build dir}
@@ -24,6 +26,26 @@ cd "$ROOT" || exit 1
 JOBS=${PYADAMAS_TEST_JOBS:-$(nproc 2>/dev/null || echo 4)}
 FILTER=${PYADAMAS_TEST_FILTER:-}
 TEST_LIST=${PYADAMAS_TEST_LIST:-}   # 0.867：quick 闸门的 run 子集清单
+
+# R22：ASan / 分配器调试版运行期（rt_asan.o / rt_allocdbg.o）已从默认 all 构建
+# 移出（两变体约占 clean build 构建图 CPU 的 5.8%，见 docs/compile-speed.md §21），只在 --asan /
+# PYADAMAS_CANARY / PYADAMAS_GUARD 时需要。这里按需补构建：构建目录取**编译器
+# 二进制所在目录**——checkall 的 SUITE_BUILD_DIR 只是套件工作目录（默认
+# build/gfix），二进制却来自 build/lead，rt_asan.o 的路径是在 configure 期写进
+# build/lead/pyadamas 的，补错目录等于白建。
+ensure_rt_variant() {
+    local target=$1 obj=$2 why=$3 dir
+    dir=$(cd "$(dirname "$PYADAMAS")" 2>/dev/null && pwd) || dir=""
+    [ -n "$dir" ] && [ -f "$dir/CMakeCache.txt" ] || dir="$BUILD"
+    [ -f "$dir/$obj" ] && return 0
+    if ! command -v cmake >/dev/null 2>&1 || [ ! -f "$dir/CMakeCache.txt" ]; then
+        printf '  [rt] 缺少 %s，且 %s 不是 CMake 构建目录，无法自动构建\n' "$obj" "$dir" >&2
+        printf '       先执行: cmake --build <build-dir> --target %s\n' "$target" >&2
+        return 1
+    fi
+    printf '  [rt] 按需构建 %s（%s）: %s -j%s\n' "$target" "$why" "$dir" "$JOBS" >&2
+    cmake --build "$dir" --target "$target" -j"$JOBS" >&2
+}
 VERIFY_ENV=""
 ASAN=${PYADAMAS_TEST_ASAN:-0}
 # IR 校验模式：每个用例编译时打开 PYADAMAS_VERIFY_IR，任何不变量违规都会
@@ -39,6 +61,19 @@ if [ "$ASAN" = 1 ]; then
 else
     BUILD_FLAGS=""
     RUN_ENV=""
+fi
+# R22：需要调试版运行期的两个入口，按需补构建（失败直接退出：否则每个用例
+# 都会以链接错误失败，刷屏且难看出根因）。
+if [ "$ASAN" = 1 ]; then
+    ensure_rt_variant pyadamas_rt_asan rt_asan.o "--asan 模式" || exit 2
+else
+    _canary=${PYADAMAS_CANARY:-}
+    _guard=${PYADAMAS_GUARD:-}
+    if { [ -n "$_canary" ] && [ "$_canary" != 0 ]; } || \
+       { [ -n "$_guard" ] && [ "$_guard" != 0 ]; }; then
+        ensure_rt_variant pyadamas_rt_debug rt_allocdbg.o "PYADAMAS_CANARY/GUARD" || exit 2
+    fi
+    unset _canary _guard
 fi
 if [ "$VERIFY" = 1 ]; then
     VERIFY_ENV="PYADAMAS_VERIFY_IR=1"
