@@ -240,6 +240,7 @@ std::string toolchain_id() {
                               "PYADAMAS_GUARD_SPEC_ENTRY",
                               "PYADAMAS_SLOT_COPY",
                               "PYADAMAS_ALIGN_COND",
+                              "PYADAMAS_ALIGN_HOTLOOP",
                               "PYADAMAS_BLOCK_LAYOUT",
                               "PYADAMAS_LAYOUT_IRPREF",
                               "PYADAMAS_NARROW_FLOW",
