@@ -220,7 +220,9 @@ bash tools/selfhost_e2e.sh "$STAGE0"
 ## 8. TODO（下一轮入口）
 
 1. 给 pa parser 的表达式节点补行号（修 elif/跨行表达式行号），把 e2e 的 control_if 也做到 IR 逐字节；
-2. `lower.py` 扩 `+=`/`not`/`// %`（`// %` 的 IR 形态超出 `asm.py` 子集，需要 asm3 一起做浮点/除法序列）；
+2. ~~`lower.py` 扩 `+=`/`not`/`// %`~~ —— **R31 已完成**（详见 [75-r31-asm3.md](75-r31-asm3.md)：
+   `// %` 的 idivq/常数除数强度削减序列、位运算、`**`、`not`/`~`、AugAssign、bool 返回；
+   canonical asm 用例 29→50 全逐字节）；
 3. str/容器/类的 IR 形态（同时需要 asm.py 支持 `call.rt` 更多族与堆槽 RC 序列）；
 4. 默认环境（不 pin 10 个开关）的 asm 逐字节（R29 §8.5 的 asm3 工作项）；
 5. canonical 的 .s 与 runtime 目标文件链接 → 完整自举闭环（fixpoint：pa_compiler 编译自身）。
