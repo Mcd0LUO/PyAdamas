@@ -442,4 +442,82 @@ bool AsmGen::gen_list_rt_inline(const Inst& in, RtFn fn) {
     return true;
 }
 
+
+// ── PYADAMAS_ORD_INDEX（默认开；=0 逐字节回退旧序列）────────────────
+//
+// `ord(s[i])` 融合。两条 IR 指令（IndexLoad(str) + CallRt pa_ord）：
+//   * 现状：内联下标快路径查 pa_char_tab 得到「1 码点 str」指针，紧接着
+//     `call pa_ord` 又把那个 str 解码回码点 —— 两次调用 + 查表往返，
+//     每个字符约 50 条指令（fasta 的 4 万次 hash 循环里占 2/3）。
+//   * 融合：ASCII 快路径直接返回字节值（码点 == 字节），省掉 char_tab
+//     查表与 pa_ord/str_cp_at 两次调用；负下标/越界/非 ASCII 走慢路径，
+//     仍按原顺序调 pa_str_char_at + pa_ord，语义逐条不变（越界 IndexError
+//     的抛出点、非 ASCII 码点解码、str 驻留都交给运行时原函数）。
+//
+// 触发条件（全部是 IR 结构，无程序/名字特判）：IndexLoad 的静态基址类型
+// 是 str、结果 vreg 在函数内单次使用且不跨块、唯一使用者是紧邻的
+// CallRt pa_ord 且实参就是它。FP 提升槽存在时保守关（调用点的浮点
+// spill 掩码按指令位置算，跨两条合并会错位）。
+namespace {
+
+bool ord_index_fuse_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_ORD_INDEX");
+        return !(v != nullptr && v[0] == '0' && v[1] == '\0');
+    }();
+    return on;
+}
+
+}  // namespace
+
+bool AsmGen::try_fuse_ord_index(const Block& b, size_t pos) {
+    if (!ord_index_fuse_on() || opt_ < 2) return false;
+    if (pos + 1 >= b.insts.size()) return false;
+    const Inst& in = b.insts[pos];
+    if (in.op != IrOp::IndexLoad || in.dst == kNoReg) return false;
+    TypePtr ot = ty_of(in.a);
+    if (!ot || ot->kind != TyKind::Str) return false;
+    if (!ra_.fp_promoted_slots.empty()) return false;
+    if (static_cast<size_t>(in.dst) >= use_count_.size()) return false;
+    if (use_count_[static_cast<size_t>(in.dst)] != 1 ||
+        cross_block_[static_cast<size_t>(in.dst)])
+        return false;
+    const Inst& call = b.insts[pos + 1];
+    if (call.op != IrOp::CallRt || call.dst == kNoReg) return false;
+    if (static_cast<RtFn>(call.imm) != RtFn::Ord) return false;
+    if (call.args.size() != 1 || call.args[0] != in.dst) return false;
+    const MReg sr = mreg_from_name(arg_reg_i(0));
+    const MReg ir = mreg_from_name(arg_reg_i(1));
+    const std::string slow = fresh_label("idxordslow");
+    const std::string done = fresh_label("idxorddone");
+    set_loc(in.line);
+    comment_inst(in);
+    comment("ord(str[i]) -> fused char load");
+    emit2(MOp::kMovq, src_mop(in.a), sr);
+    emit2(MOp::kMovq, src_mop(in.b), ir);
+    // 一次无符号比较同时挡负下标与越界（与 gen_str_index_inline 同口径）。
+    emit2(MOp::kMovq, op_mem(sr), kRax);        // len
+    emit2(MOp::kCmpq, kRax, ir);
+    emit_jmp(MOp::kJae, slow);
+    emit2(MOp::kCmpq, op_mem(sr, 8), kRax);     // pub == len（全 ASCII）
+    emit_jmp(MOp::kJne, slow);
+    emit2(MOp::kMovq, op_mem(sr, 24), kR10);    // data
+    emit2(MOp::kMovzbq, op_mem(kR10, ir), kRax);
+    line("cmpq $0x80, %rax");
+    emit_jmp(MOp::kJae, slow);
+    emit_jmp(MOp::kJmp, done);
+    label(slow);
+    // 语义等价的原序列：s[i]（含负下标/越界/非 ASCII）→ ord(...)。
+    spill_fp_slots();
+    line("call pa_str_char_at");
+    reload_fp_slots();
+    emit2(MOp::kMovq, kRax, mreg_from_name(arg_reg_i(0)));
+    spill_fp_slots();
+    line("call pa_ord");
+    reload_fp_slots();
+    label(done);
+    move_to(dst_mop(call.dst), mreg_operand(kRax));
+    return true;
+}
+
 }  // namespace pyadamas

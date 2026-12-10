@@ -1137,7 +1137,8 @@ void AsmGen::gen_block(const Block& b) {
                     idx_fast_flags_ |= kIdxUncheckedReuse;
             }
             const bool fused_vcall_add = try_fuse_guarded_vcall_add(b, i);
-            if (!fused_vcall_add &&
+            const bool fused_ord_idx = !fused_vcall_add && try_fuse_ord_index(b, i);
+            if (!fused_vcall_add && !fused_ord_idx &&
                 !try_forward_global_across_rc(b, i, forwarded_load, forward_to_receiver))
                 gen_inst(in);
             idx_fast_flags_ &= ~kIdxUncheckedReuse;
@@ -1147,6 +1148,10 @@ void AsmGen::gen_block(const Block& b) {
             }
             ra_.fp_mask_valid = false;
             dst_loc_.clear();
+            if (fused_ord_idx) {
+                i += 2;
+                continue;
+            }
             if (fused_vcall_add) {
                 i += 3;
                 continue;

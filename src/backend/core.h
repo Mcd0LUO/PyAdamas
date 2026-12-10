@@ -584,6 +584,9 @@ private:
     // P8：IR 级 2 路守卫直调（候选由 opt/devirt.cpp 标在 Inst::guard_fn0/1）。
     bool gen_guarded_vcall_ir(const Inst& in);
     bool try_fuse_guarded_vcall_add(const Block& b, size_t pos);
+    // ord(str[i]) 融合（PYADAMAS_ORD_INDEX，默认开）：IndexLoad(str) 的单次
+    // 使用者就是紧邻 pa_ord 时合并成一次字符装载。实现见 inline_containers.cpp。
+    bool try_fuse_ord_index(const Block& b, size_t pos);
     void gen_vcall_static(const Inst& in);
     void gen_super_vcall(const Inst& in);
     void gen_call_direct(const Inst& in);
