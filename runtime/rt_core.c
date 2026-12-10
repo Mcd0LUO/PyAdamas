@@ -3478,50 +3478,10 @@ int str_seq_len(unsigned char b) {
     return 1;
 }
 
-/* 非 ASCII 串的懒码点边界表：ix[k] = 第 k 个码点的起始字节偏移，ix[pub] = len。
-   第一次随机下标 / 切片时建一次 O(len)，之后 O(1)。返回 NULL 表示不可缓存，
-   调用方退回逐字节扫描：
-     - SSO 短串：hash 字段就是字符区，没有地方放指针（本来也只需扫 <=7 字节）；
-     - 只读字面量（rc == IMMORTAL）：.data.rel.ro 不可写；
-     - 超过 STR_CP_INDEX_MAX 的超长串：索引（8 字节/码点）可能比串本身大很多。
-   索引指针挂在 PyAdamasStr::hash —— 运行期创建的串该字段恒为 0，且全仓库
-   没有读取方（字典哈希走的是 chash）。 */
-#define STR_CP_INDEX_MAX (64 * 1024)
-
-static const int64_t* str_cp_index(PyAdamasStr* s) {
-    if (s->data == (const char*)&s->hash) return NULL;
-    PyAdamasRc* h = (PyAdamasRc*)((char*)s - PYADAMAS_RC_HDR);
-    if (h->rc == PYADAMAS_RC_IMMORTAL || h->kind != PYADAMAS_RC_STR) return NULL;
-    if (s->hash) return (const int64_t*)(uintptr_t)s->hash;
-    if (s->len > STR_CP_INDEX_MAX) return NULL;
-    int64_t n = s->pub;
-    int64_t* ix = (int64_t*)malloc((size_t)(n + 1) * sizeof(int64_t));
-    if (!ix) return NULL;
-    /* 与 str_cp_to_byte 的扫描语义逐字节一致：非法 UTF-8 时 seq_len 可能
-       越过 len，剩余项统一填末尾偏移。 */
-    int64_t off = 0;
-    int64_t k = 0;
-    while (k < n && off < s->len) {
-        ix[k++] = off;
-        off += str_seq_len((unsigned char)s->data[off]);
-    }
-    for (; k <= n; ++k) ix[k] = off;
-    s->hash = (int64_t)(uintptr_t)ix;
-    return ix;
-}
-
-/* 码点下标 cp -> 字节偏移（cp == pub 时返回 len）。 */
-int64_t str_cp_to_byte(const PyAdamasStr* s, int64_t cp) {
-    if (s->pub == s->len) return cp;  /* 全 ASCII：码点下标就是字节偏移 */
-    const int64_t* ix = str_cp_index((PyAdamasStr*)(uintptr_t)s);
-    if (ix && cp >= 0 && cp <= s->pub) return ix[cp];
-    int64_t off = 0;
-    while (cp > 0 && off < s->len) {
-        off += str_seq_len((unsigned char)s->data[off]);
-        --cp;
-    }
-    return off;
-}
+/* 非 ASCII 串的懒码点边界索引：实现与设计说明在 runtime/rt_str.c
+   （str_cp_to_byte / str_cp_index_*）。放那边是为了不让 rt_core.c
+   继续变长 —— 实测这个 TU 的长度会改变 GCC 对 pa_heap/rc 热路径的
+   内联决策（见 pa_heap 注释）；释放路径用的 str_cp_index_free 留在本文件。 */
 
 /* 从字节偏移 off 起取一个码点（返回码点值，*plen 填字节数）。 */
 uint32_t str_cp_at(const PyAdamasStr* s, int64_t off, int* plen) {
@@ -3668,6 +3628,10 @@ void pa_str_iadd_slot(PyAdamasStr** slot, PyAdamasStr* b) {
             // 两边都 ASCII 时相加；否则整段重扫（非 ASCII 拼接本就少见）。
             if (a->pub >= 0 && b->pub == b->len) a->pub += blen;
             else a->pub = (int64_t)str_count_cp(a->data, a->len);
+            /* R29：原地追加改了内容/长度，懒码点索引失效。旧实现只把 hash
+               清零（那时表不覆盖大串，漏掉也基本见不到）；现在大串也会挂
+               表，不清会泄漏整张表。 */
+            str_cp_index_free(a);
             a->hash = 0;
             a->chash = 0;
             *slot = a;
