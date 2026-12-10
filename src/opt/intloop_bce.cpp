@@ -3,6 +3,7 @@
 // 从 opt/intloop.cpp 拆出（纯搬移，行为不变）。位掩码 bit1 门控，见 opt/opt.h。
 #include "opt/detail.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <functional>
 #include <map>
@@ -24,6 +25,21 @@ namespace optdetail {
 bool guard_spec_on() {
     static const bool on = [] {
         const char* e = std::getenv("PYADAMAS_GUARD_SPEC");
+        return e != nullptr && e[0] != '\0' && e[0] != '0';
+    }();
+    return on;
+}
+
+// PYADAMAS_GUARD_SPEC_ENTRY（R17，opt-in，=1 打开，默认关）：R16 GUARD_SPEC 的
+// 「第二入口」版本。**不复制热循环体**：在本函数末尾追加一份精简守卫副本
+// （保留检查所需的纯计算 + 保留检查链），后端在函数末尾发射一份 prologue
+// 副本作为第二入口跳进去，随后落入既有的版本化循环体。已证的不变检查不
+// 出现在副本里，副本里没人用的计算由收尾 DCE 清掉。
+// 动态指令数与 R16 克隆体相同（省掉不变检查 + 它们专属的计算），但热循环
+// 体的执行地址与基线逐字节相同（R16 的 +7% 墙钟回退是热体复制导致）。
+bool guard_spec_entry_on() {
+    static const bool on = [] {
+        const char* e = std::getenv("PYADAMAS_GUARD_SPEC_ENTRY");
         return e != nullptr && e[0] != '\0' && e[0] != '0';
     }();
     return on;
@@ -255,6 +271,33 @@ struct IlAffine2 {
 
 // 扩展路径只认的系数上界：再大就一律保守拒绝（守卫溢出论证依赖常量上界）。
 constexpr int64_t kIlMaxCoeff = int64_t{1} << 40;
+
+// PYADAMAS_GUARD_SPEC_ENTRY：第二入口守卫副本只允许「纯、不抛、不读内存数组」
+// 的取值指令 —— 副本会被无条件执行（哪怕原路径上它只在某个分支里），
+// 所以不能复制可能抛异常 / 可能越界 / 有副作用 / 依赖 RC 的指令。
+// 不满足就整条放弃第二入口（保守回退到原守卫）。
+bool alt_copyable(const Inst& in) {
+    switch (in.op) {
+        case IrOp::ConstInt:
+        case IrOp::ConstFloat:
+        case IrOp::ConstNone:
+        case IrOp::Mov:
+        case IrOp::LoadSlot:
+        case IrOp::Len:
+        case IrOp::FieldLoad:
+        case IrOp::Un:
+            return true;
+        case IrOp::Bin: {
+            TypePtr t = in.ty;
+            if (!t) return false;
+            if (ir_is_float(t)) return bin_is_safe_float(in.bop);
+            if (t->kind != TyKind::Int && !is_fixed_int(t)) return false;
+            return bin_is_safe_int(in.bop);
+        }
+        default:
+            return false;
+    }
+}
 
 bool version_bounds_affine_loop(IRFunction& fn, int h, const std::vector<char>& body,
                                 const std::vector<std::vector<char>>& dom,
@@ -1230,7 +1273,8 @@ bool version_bounds_affine_loop(IRFunction& fn, int h, const std::vector<char>& 
         std::vector<int> site_pos;
         int n_inv = 0;
     } gspec;
-    if (clone_reqs != nullptr && self_fn >= 0 && !ext && guard_spec_on() && shape_inert &&
+    if (clone_reqs != nullptr && self_fn >= 0 && !ext &&
+        (guard_spec_on() || guard_spec_entry_on()) && shape_inert &&
         static_cast<size_t>(self_fn) < shape_inert->size() &&
         (*shape_inert)[static_cast<size_t>(self_fn)] && !checks.empty()) {
         std::unordered_map<int, int> param_of_slot;
@@ -1505,6 +1549,191 @@ bool version_bounds_affine_loop(IRFunction& fn, int h, const std::vector<char>& 
         // 既有路径；只有本函数里「已证」的自调用点会改调它（驱动在 append 之后
         // 回填下标）。
         if (gspec.active && clone_reqs != nullptr) {
+            if (guard_spec_entry_on()) {
+                // ── 守卫第二入口（PYADAMAS_GUARD_SPEC_ENTRY）──────────────
+                // 与 R16 克隆体的区别：热循环体只保留一份。第二入口 = 后端
+                // 发射的 prologue 副本 + 「入口→守卫」前导区的逐块重放 +
+                // 精简守卫（保留检查所需计算 + 保留检查链），随后落入既有
+                // 版本化循环体。
+                // 前导区（循环预置、基准情形 return、IV 初值等）必须重放：
+                // 版本化循环体读的是它的槽/vreg 状态。重放块沿用**原 vreg**
+                // —— 后端对「同一 vreg 多次定义」给全函数独占槽（regalloc.cpp
+                // 的 def_count > 1 分支），两个入口写同一位置，共享的循环体
+                // 读到的值一致；前导区里已算过的值也不用再进精简守卫。
+                const int nb2 = static_cast<int>(fn.blocks.size());
+                std::vector<int> kept;
+                for (int i = 0; i < n_checks; ++i)
+                    if (!gspec.check_inv[static_cast<size_t>(i)]) kept.push_back(i);
+                bool ok = true;
+                // ① 前导区 = 从入口可达、且不经过守卫的全部块（守卫是进入
+                //    循环的唯一入口：循环外前驱已改指守卫）。
+                std::vector<int> region;
+                {
+                    std::vector<char> seen(static_cast<size_t>(nb2), 0);
+                    std::vector<int> work{0};
+                    seen[0] = 1;
+                    while (!work.empty() && ok) {
+                        const int b = work.back();
+                        work.pop_back();
+                        region.push_back(b);
+                        const Block& blk = fn.blocks[static_cast<size_t>(b)];
+                        if (!blk.terminated()) { ok = false; break; }
+                        const Inst& t = blk.insts.back();
+                        if (t.op != IrOp::Jump && t.op != IrOp::Branch) continue;
+                        const int tg[2] = {t.target, t.op == IrOp::Branch ? t.target2 : -1};
+                        for (int sb : tg) {
+                            if (sb < 0) continue;
+                            if (sb >= nb2) { ok = false; break; }
+                            if (sb == guard_idx) continue;
+                            if (seen[static_cast<size_t>(sb)]) continue;
+                            seen[static_cast<size_t>(sb)] = 1;
+                            work.push_back(sb);
+                        }
+                    }
+                    std::sort(region.begin(), region.end());
+                    size_t ninst = 0;
+                    for (int b : region)
+                        ninst += fn.blocks[static_cast<size_t>(b)].insts.size();
+                    // 前导区太大就不做（代码体积/收益比失控）。
+                    if (region.empty() || ninst > 400) ok = false;
+                }
+                std::unordered_map<int, int> rpos;  // 原块号 → region 内位置
+                for (size_t k = 0; k < region.size(); ++k)
+                    rpos[region[k]] = static_cast<int>(k);
+                const int rbase = nb2;
+                const int nregion = static_cast<int>(region.size());
+                // kept 为空时整段守卫（含计算块）都不需要，直接进版本化循环体。
+                const int guard_target = kept.empty() ? block_map[h] : rbase + nregion;
+                std::vector<Block> alt;
+                // ② 前导区逐块重放：指令逐字节复制（沿用原 vreg），只把
+                //    块目标重定向到副本；指向守卫的边改指精简守卫入口。
+                for (int k = 0; k < nregion && ok; ++k) {
+                    const Block& src =
+                        fn.blocks[static_cast<size_t>(region[static_cast<size_t>(k)])];
+                    Block nbk;
+                    nbk.name = "ilv.alt." + src.name;
+                    for (const Inst& in : src.insts) {
+                        Inst out = in;
+                        out.id = 0;
+                        if (out.op == IrOp::Jump || out.op == IrOp::Branch) {
+                            auto fix = [&](int& t) {
+                                if (t == guard_idx) { t = guard_target; return true; }
+                                auto it = rpos.find(t);
+                                if (it == rpos.end()) return false;
+                                t = rbase + it->second;
+                                return true;
+                            };
+                            if (!fix(out.target)) { ok = false; break; }
+                            if (out.op == IrOp::Branch && !fix(out.target2)) { ok = false; break; }
+                        }
+                        nbk.insts.push_back(std::move(out));
+                    }
+                    if (!ok) break;
+                    alt.push_back(std::move(nbk));
+                }
+                // ③ 精简守卫：保留检查操作数的定义闭包；前导区已重放的定义
+                //    直接可用，其余只允许来自守卫计算块（纯取值指令）。
+                std::vector<Inst> altg;
+                if (ok && !kept.empty()) {
+                    std::unordered_map<VReg, std::pair<int, int>> defpos;
+                    std::unordered_set<VReg> multi;
+                    for (int b = 0; b < nb2; ++b) {
+                        const auto& ins_b = fn.blocks[static_cast<size_t>(b)].insts;
+                        for (int k = 0; k < static_cast<int>(ins_b.size()); ++k) {
+                            const VReg d = ins_b[static_cast<size_t>(k)].dst;
+                            if (d == kNoReg) continue;
+                            if (!defpos.emplace(d, std::make_pair(b, k)).second)
+                                multi.insert(d);
+                        }
+                    }
+                    std::unordered_set<VReg> need;
+                    std::vector<VReg> work;
+                    auto push = [&](VReg v) {
+                        if (v == kNoReg || need.contains(v)) return;
+                        need.insert(v);
+                        work.push_back(v);
+                    };
+                    for (int i : kept) {
+                        push(checks[static_cast<size_t>(i)].a);
+                        push(checks[static_cast<size_t>(i)].b);
+                    }
+                    while (!work.empty() && ok) {
+                        const VReg v = work.back();
+                        work.pop_back();
+                        auto it = defpos.find(v);
+                        if (it == defpos.end() || multi.contains(v)) { ok = false; break; }
+                        const int db = it->second.first;
+                        if (rpos.contains(db)) continue;   // 前导区已重放
+                        if (db != guard_idx) { ok = false; break; }
+                        const Inst& d = fn.blocks[static_cast<size_t>(db)]
+                                            .insts[static_cast<size_t>(it->second.second)];
+                        if (!alt_copyable(d)) { ok = false; break; }
+                        push(d.a);
+                        push(d.b);
+                        push(d.c);
+                        for (VReg r : d.args) push(r);
+                    }
+                    if (ok) {
+                        for (const Inst& d : fn.blocks[static_cast<size_t>(guard_idx)].insts) {
+                            if (d.dst == kNoReg || !need.contains(d.dst)) continue;
+                            Inst out = d;
+                            out.id = 0;
+                            altg.push_back(std::move(out));
+                        }
+                    }
+                }
+                // ④ 组装：前导区副本 + [精简守卫块 + 保留检查链]。
+                if (ok) {
+                    const int gidx = rbase + nregion;
+                    if (!kept.empty()) {
+                        Block gb;
+                        gb.name = "ilv.altguard";
+                        gb.insts = std::move(altg);
+                        Inst j;
+                        j.op = IrOp::Jump;
+                        j.target = gidx + 1;
+                        gb.insts.push_back(std::move(j));
+                        alt.push_back(std::move(gb));
+                        for (size_t jj = 0; jj < kept.size(); ++jj) {
+                            const auto& ck = checks[static_cast<size_t>(kept[jj])];
+                            Block cb;
+                            cb.name = "ilv.altchk";
+                            const VReg cv = alloc_v(t_bool(), 0);
+                            Inst cm;
+                            cm.op = IrOp::Cmp;
+                            cm.cop = ck.cop;
+                            cm.a = ck.a;
+                            cm.b = ck.b;
+                            cm.dst = cv;
+                            cm.ty = t_bool();
+                            cb.insts.push_back(std::move(cm));
+                            Inst brn;
+                            brn.op = IrOp::Branch;
+                            brn.a = cv;
+                            brn.target = (jj + 1 < kept.size())
+                                            ? gidx + 1 + static_cast<int>(jj) + 1
+                                            : block_map[h];
+                            brn.target2 = h;
+                            cb.insts.push_back(std::move(brn));
+                            alt.push_back(std::move(cb));
+                        }
+                    }
+                    const size_t base = fn.blocks.size();
+                    for (auto& bb : alt) fn.blocks.push_back(std::move(bb));
+                    fn.rebuild_use_def();
+                    fn.alt_entry_block = fn.blocks[base].id;
+                    // 版本化循环体（热副本）里已证的自调用点改调第二入口。
+                    for (size_t i = 0; i < gspec.site_blocks.size(); ++i) {
+                        const int clb = block_map[static_cast<size_t>(gspec.site_blocks[i])];
+                        if (clb < 0 || clb >= static_cast<int>(fn.blocks.size())) continue;
+                        const int pos = gspec.site_pos[i];
+                        auto& insts = fn.blocks[static_cast<size_t>(clb)].insts;
+                        if (pos < 0 || pos >= static_cast<int>(insts.size())) continue;
+                        Inst& in = insts[static_cast<size_t>(pos)];
+                        if (in.op == IrOp::CallDirect && in.idx == self_fn) in.imm = 1;
+                    }
+                }
+            } else {
             const int nb2 = static_cast<int>(fn.blocks.size());
             std::vector<char> removed(static_cast<size_t>(nb2), 0);
             for (int i = 0; i < n_checks; ++i)
@@ -1565,6 +1794,7 @@ bool version_bounds_affine_loop(IRFunction& fn, int h, const std::vector<char>& 
             }
             req.fn = std::move(cl);
             clone_reqs->push_back(std::move(req));
+            }
         }
         return true;
 }

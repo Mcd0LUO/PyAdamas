@@ -388,10 +388,23 @@ void AsmGen::gen_call_direct(const Inst& in) {
             line("movq $0, " + tls_sym("pa_ptag_in"));
             line("movq $0, " + tls_sym("pa_ptag_len"));
         } else {
+            // PYADAMAS_GUARD_SPEC_ENTRY：IR 里标了 imm=1 的已证自调用点改调
+            // 本函数的第二入口（opt/intloop_bce.cpp 标记，emit_function 末尾
+            // 发射 .LgsN；判据与那边保持一致）。
+            bool alt_call = false;
+            if (in.imm == 1 && in.idx == fi_ && f_->alt_entry_block != 0 && !gen_) {
+                for (const auto& bb : f_->blocks)
+                    if (bb.id == f_->alt_entry_block) {
+                        alt_call = true;
+                        break;
+                    }
+            }
             if (ptag_words > 0) {
                 // tag 数组指针最后装填（此前所有指令都不碰 %r11），call tag 入口。
                 emit2(MOp::kLeaq, op_mem(kRsp, ptag_base), kR11);
                 emit_jmp(MOp::kCall, ptag_label(in.idx));
+            } else if (alt_call) {
+                emit_jmp(MOp::kCall, num_label(".Lgs", in.idx));
             } else {
                 emit_jmp(MOp::kCall, entry_ref(in.idx));
             }

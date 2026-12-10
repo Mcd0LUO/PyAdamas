@@ -443,13 +443,17 @@ void optimize_ir(IRModule& m, int opt_level, int loop_opt, bool inline_opt) {
         // 守卫特化克隆（PYADAMAS_GUARD_SPEC，opt-in；默认关时 clones 恒为空、
         // 产物逐字节回退）：函数里「已证」的递归自调用点改调克隆体。克隆体
         // 只能在遍历结束后 append —— 遍历中改 m.funcs 会让迭代器失效。
+        // PYADAMAS_GUARD_SPEC_ENTRY 模式不 append 函数（同函数第二入口），
+        // 但共用同一份分析，所以两个开关只要有一个开就传 clones（entry 模式
+        // 下 clones 恒为空）。
+        const bool gs_any = guard_spec_on() || guard_spec_entry_on();
         const size_t nf0 = m.funcs.size();
         std::vector<GuardCloneReq> clones;
         for (size_t i = 0; i < nf0; ++i)
             opt_stats_run("version_bounds_affine", *m.funcs[i], [&] {
                 version_bounds_affine_function(*m.funcs[i], &shape_inert,
                                                static_cast<int>(i),
-                                               guard_spec_on() ? &clones : nullptr);
+                                               gs_any ? &clones : nullptr);
             });
         // 回填克隆体下标：克隆体自身与源函数热副本里的调用点都改指向它。
         for (auto& req : clones) {
