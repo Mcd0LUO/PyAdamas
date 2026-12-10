@@ -11,6 +11,13 @@ namespace pyadamas {
 // inline_opt：内联/devirt 深化（PYADAMAS_INLINE_OPT，默认 false）。
 void optimize_ir(IRModule& m, int opt_level, int loop_opt = 0, bool inline_opt = false);
 
+// R26（opt/loop.cpp）：热循环里同一 list 的 data 指针（对象 +16）提升进
+// callee-saved 缓存槽。门控 PYADAMAS_LIST_PTR（默认开，=0 逐字节回退）。
+// 判据/变换见 loop.cpp 顶部注释；只在 optimize_ir 的最后一步（所有 CFG/
+// 类型变换之后）调用，因此后端之外没有别的遍看见 Inst::raw_data_base。
+bool list_data_ptr_on();
+bool list_data_ptr_function(IRFunction& fn, const std::vector<char>& shape_inert);
+
 // 方案 A 第二步（opt/exc_direct.cpp）：同一帧零开销 try 里的 raise 直接跳
 // land_direct，绕开 _Unwind。门控 PYADAMAS_EXC_DIRECT（默认关）。
 bool exc_direct_function(IRFunction& fn);

@@ -603,6 +603,11 @@ private:
 
     void gen_index_unchecked_load(const Inst& in);
 
+    // R26（opt/loop.cpp 的 list_data_ptr_function）：a 操作数是裸 data 指针
+    //（Inst::raw_data_base），跳过「从 list 对象 +16 取 data」那一级装载。
+    void gen_index_unchecked_load_raw(const Inst& in);
+    void gen_index_unchecked_store_raw(const Inst& in);
+
     void gen_index_store(const Inst& in);
     void gen_index_store_unchecked(const Inst& in);
 

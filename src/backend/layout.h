@@ -18,6 +18,8 @@ namespace pyadamas {
 // （定义在 layout.cpp；R19）。
 bool align_hotloop_on();
 bool fn_align_on();          // PYADAMAS_FN_ALIGN：.LfN 标签排在 .p2align 之前还是之后
+// R26：热循环尾块（自然回边源块）地址稳定化对齐的 log2（0=关，5=32B，6=64B）。
+int align_tail_level();
 bool align_cond_on();        // PYADAMAS_ALIGN_COND：循环头对齐只给条件分支结尾的候选块
 
 // compute_block_layout 的附加布局信息（不改变发射顺序本身，只给发射器提供

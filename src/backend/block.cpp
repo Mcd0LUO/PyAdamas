@@ -506,6 +506,59 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
             for (size_t i = 0; i + 1 < nb; ++i)
                 layout_next_[static_cast<size_t>(emit_order[i])] = emit_order[i + 1];
         }
+        // R26：热循环尾块地址稳定化（PYADAMAS_ALIGN_TAIL）。
+        //
+        // 尾块 = 含自然回边、且回边目标是被判定的热循环头的块；循环体尺寸一
+        // 变它的地址就漂移，nqueens 反复因此「Ir 降但墙钟升」（R25 §3 的
+        // IDX_MEMCMP、R26 的 list data 指针提升都是同一现象）。给它做固定边界
+        // 对齐后，尾块与回边地址只取决于对齐、不再随循环体长度漂移。
+        //
+        // 对齐点前移到「紧邻的、以 jump 落到尾块的循环收尾块」：这样填充与跳板
+        // 落在**继续路径**上（每轮一次的条件不成立跳板），而不是落在每轮都走
+        // 的回边路径上 —— 后者会每次迭代多付一条 jmp（nqueens 实测 +10M Ir）。
+        // 只在**本函数被 list data 指针提升改过**时才做尾块对齐：地址稳定化
+        // 是为「循环体尺寸变了、尾块跟着漂」配套的；没被动过的函数不做任何
+        // 填充，默认产物逐字节不变（12 基准里除 nqueens 外全部相同）。
+        const int tail_level =
+            (layout_reordered && !f.slot_data_cache.empty()) ? align_tail_level() : 0;
+        std::vector<char> tail_align_block;
+        if (tail_level > 0 && layout_plan.backedge_src.size() == f.blocks.size()) {
+            tail_align_block.assign(f.blocks.size(), 0);
+            auto hot_hdr = [&](int tgt) {
+                return tgt >= 0 &&
+                       static_cast<size_t>(tgt) < layout_plan.hot_loop_header.size() &&
+                       layout_plan.hot_loop_header[static_cast<size_t>(tgt)] != 0;
+            };
+            for (size_t k = 0; k < emit_order.size(); ++k) {
+                const int bi = emit_order[k];
+                if (bi < 0 || static_cast<size_t>(bi) >= f.blocks.size() ||
+                    !layout_plan.backedge_src[static_cast<size_t>(bi)])
+                    continue;
+                const Block& tblk = f.blocks[static_cast<size_t>(bi)];
+                if (tblk.insts.empty()) continue;
+                const Inst& tt = tblk.insts.back();
+                bool to_hot = false;
+                if (tt.op == IrOp::Jump) {
+                    to_hot = hot_hdr(tt.target);
+                } else if (tt.op == IrOp::Branch) {
+                    to_hot = hot_hdr(tt.target) || hot_hdr(tt.target2);
+                }
+                if (!to_hot) continue;
+                int target = bi;
+                if (k > 0) {
+                    const int pb = emit_order[k - 1];
+                    if (pb >= 0 && static_cast<size_t>(pb) < f.blocks.size() &&
+                        !layout_plan.backedge_src[static_cast<size_t>(pb)]) {
+                        const Block& pblk = f.blocks[static_cast<size_t>(pb)];
+                        if (!pblk.insts.empty()) {
+                            const Inst& pt = pblk.insts.back();
+                            if (pt.op == IrOp::Jump && pt.target == bi) target = pb;
+                        }
+                    }
+                }
+                tail_align_block[static_cast<size_t>(target)] = 1;
+            }
+        }
         // 热自然循环头对齐提示（PYADAMAS_ALIGN_HOTLOOP，默认开）。
         const bool align_hotloop = align_hotloop_on() && layout_reordered &&
                                    layout_plan.hot_loop_header.size() == f.blocks.size();
@@ -594,6 +647,10 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
                 // 保住布局省下的那条回边 jmp。
                 bool hot_align = false;
                 bool hot_align_blocked = false;
+                // R26：热循环尾块对齐（计划在上面的发射序确定后一次算好）。
+                const bool tail_align =
+                    bi >= 0 && static_cast<size_t>(bi) < tail_align_block.size() &&
+                    tail_align_block[static_cast<size_t>(bi)] != 0;
                 // 触发条件再收紧一层：只在**本函数真的发生了守卫链融合**时对齐。
                 // 融合是「热循环前面代码尺寸突变」的根源；无条件给所有循环头
                 // 对齐实测是赌博（collatz 热循环从好地址挪到坏地址，墙钟 −25%），
@@ -618,7 +675,10 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
                         }
                     }
                 }
-                if (hot_align && !hot_align_blocked) {
+                if (tail_align) {
+                    if (prev_falls) emit_jmp(MOp::kJmp, block_label(bi));
+                    line(pa_format(".p2align {}", tail_level));
+                } else if (hot_align && !hot_align_blocked) {
                     if (prev_falls) emit_jmp(MOp::kJmp, block_label(bi));
                     line(".p2align 6");
                 } else if (loop_header[static_cast<size_t>(bi)] &&

@@ -26,7 +26,55 @@ void AsmGen::assign_slot_regs_linear() {
             if (!ra_.slot_cand_is_fp[ci]) int_cands.push_back(ra_.slot_reg_cand[ci]);
         if (int_cands.empty()) return;
         std::vector<std::string> out(f_->slot_ty.size());
-        linear_scan_pool(int_cands, kSlotRegs(), kMaxSlotRegs(), out);
+        // R26（PYADAMAS_LIST_PTR）：list data 指针缓存槽**优先**占 callee-saved
+        // 前缀，其余整型槽从剩下的寄存器里线性扫描。
+        //
+        // 为什么必须优先：缓存槽每次下标访问都要读一次，落栈就多一条装载、
+        // 收益减半；而它的活跃区间从循环前置块才开始（比函数形参槽晚），
+        // 按区间起点做线性扫描时会排在后面被挤掉。数量由优化遍限制
+        // （每循环 ≤3、每函数 ≤4），且只有 pass 显式标记的槽走这条路 ——
+        // 没标记的函数候选集与分配结果逐位不变。
+        int n_pri = 0;
+        std::vector<int> rest;
+        rest.reserve(int_cands.size());
+        for (int s : int_cands) {
+            if (s >= 0 && s < static_cast<int>(f_->slot_data_cache.size()) &&
+                f_->slot_data_cache[static_cast<size_t>(s)] != 0 &&
+                n_pri < kMaxSlotRegs()) {
+                out[static_cast<size_t>(s)] = kSlotRegs()[n_pri++];
+            } else {
+                rest.push_back(s);
+            }
+        }
+        if (n_pri == 0) {
+            linear_scan_pool(int_cands, kSlotRegs(), kMaxSlotRegs(), out);
+        } else if (!rest.empty() && n_pri < kMaxSlotRegs()) {
+            // 剩余整型槽按「使用次数」优先，而不是线性扫描的区间竞争。
+            //
+            // 为什么：缓存槽占掉 callee-saved 前缀后，剩余寄存器常常刚好
+            // 装不下全部变量。线性扫描在装不下时溢出「区间终点最远」的那个
+            // —— 循环计数器（区间截止到回边）会输给只在循环出口读一次的
+            // 累加器，每轮多两次栈往返（nqueens 实测）。热路径上「用得多」
+            // 才是真正的代价，所以这里按 LoadSlot+StoreSlot 计数降序取前 N。
+            // 只在缓存槽存在（n_pri>0）时生效，其它函数仍走线性扫描、分配
+            // 路径逐位不变。
+            const int ns = static_cast<int>(f_->slot_ty.size());
+            std::vector<int> score(static_cast<size_t>(ns), 0);
+            for (const auto& b : f_->blocks)
+                for (const auto& in : b.insts)
+                    if ((in.op == IrOp::LoadSlot || in.op == IrOp::StoreSlot) &&
+                        in.idx >= 0 && in.idx < ns)
+                        ++score[static_cast<size_t>(in.idx)];
+            std::ranges::sort(rest, [&](int a, int b2) {
+                const int sa = score[static_cast<size_t>(a)];
+                const int sb = score[static_cast<size_t>(b2)];
+                return sa != sb ? sa > sb : a < b2;
+            });
+            const int nreg = kMaxSlotRegs() - n_pri;
+            for (int i = 0; i < nreg && i < static_cast<int>(rest.size()); ++i)
+                out[static_cast<size_t>(rest[static_cast<size_t>(i)])] =
+                    kSlotRegs()[n_pri + i];
+        }
         int n_used = 0;
         for (size_t i2 = 0; i2 < out.size(); ++i2) {
             if (out[i2].empty()) continue;

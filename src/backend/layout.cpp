@@ -296,6 +296,26 @@ bool align_hotloop_on() {
     return on;
 }
 
+// PYADAMAS_ALIGN_TAIL（R26，默认 5 = 32B；=0 关；=6 用 64B）：热循环尾块
+// 地址稳定化对齐。尾块 = 含自然回边、且回边目标是被判定的热循环头的块。
+// 只在被 list data 指针提升改过循环体的函数里生效（见 backend/block.cpp）。
+//
+// 动因：热循环体尺寸一变，尾块/回边地址就整体漂移，nqueens 实测「Ir 降
+// 但墙钟升」多次由它主导（R25 §3 的 IDX_MEMCMP：Ir −7.97% / 墙钟 +12.7%，
+// 只是尾块前移 3 字节；R26 的 list data 指针提升同样 −7.6% Ir 却 +6% 墙钟）。
+// 把尾块对齐到固定边界后，它的地址只取决于对齐、不再随循环体长度漂移。
+// 填充不在执行路径上：上一块若顺序落入尾块，先发一条 jmp 跳板再对齐。
+int align_tail_level() {
+    static const int level = [] {
+        const char* v = std::getenv("PYADAMAS_ALIGN_TAIL");
+        if (v == nullptr) return 5;
+        if (v[0] == '0' && v[1] == '\0') return 0;
+        if (v[0] == '6' && v[1] == '\0') return 6;
+        return 5;
+    }();
+    return level;
+}
+
 
 
 BlockLayoutPlan compute_block_layout_plan(const IRFunction& f) {

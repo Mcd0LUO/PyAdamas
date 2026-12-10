@@ -209,6 +209,13 @@ void AsmGen::gen_index_store(const Inst& in) {
 }
 
 void AsmGen::gen_index_store_unchecked(const Inst& in) {
+    // R26：裸 data 指针基址（opt/loop.cpp 的外提缓存）。pass 只给
+    //「kind0 已证（imm==1）+ 值确定标量」的存储打这个标记，与下面的纯 mov
+    // 快路径同构，不需要 list 对象的 kind 元数据。
+    if (in.raw_data_base) {
+        gen_index_unchecked_store_raw(in);
+        return;
+    }
     // 调用方已证明 0 <= idx < len，跳过边界比较与负下标归一化，
     // 种类/位图维护与 gen_index_store 完全一致（0.303）。
     const int hk = idx_store_heap_kind(ty_of(in.c));
@@ -367,6 +374,46 @@ void AsmGen::gen_index_store_unchecked(const Inst& in) {
         reload_fp_slots();
     }
     label(done);
+}
+
+// R26：裸 data 指针基址的 unchecked 存储（opt/loop.cpp 的 list data 指针提升）。
+// pass 只对 imm==1（kind0 已证）且值确定是标量的 IndexStoreUnchecked 打标记，
+// 与上面 imm==1 的纯 mov 快路径同构：不需要 list 对象的 kind 元数据，
+// 直接用 data 指针寻址。
+void AsmGen::gen_index_unchecked_store_raw(const Inst& in) {
+    idx_fast_flags_ &= ~kIdxUncheckedPrevOk;
+    idx_mem_alias_.clear();
+    const MReg r1 = mreg_from_name(arg_reg_i(1));
+    const MReg sp = mreg_from_name(target_abi().scratch_ptr);
+    const MOperand& bop = src_mop(in.a);
+    MReg breg = bop.kind == MOperandKind::Reg ? bop.reg : kMRegNone;
+    if (breg == kMRegNone) {
+        emit2(MOp::kMovq, bop, sp);
+        breg = sp;
+    }
+    const MOperand& iop = src_mop(in.b);
+    MReg ireg = iop.kind == MOperandKind::Reg ? iop.reg : kMRegNone;
+    if (ireg == kMRegNone || ireg == breg) {
+        emit2(MOp::kMovq, iop, r1);
+        ireg = r1;
+    }
+    const MOperand dst_mem = op_mem(breg, ireg, 8);
+    const MOperand& vop = src_mop(in.c);
+    if (is_fp(in.c)) {
+        if (vop.kind == MOperandKind::Reg && vop.reg >= kXmm0 && vop.reg <= kXmm15) {
+            emit2(MOp::kMovsd, vop, dst_mem);
+        } else {
+            emit2(MOp::kMovsd, vop, kXmm0);
+            emit2(MOp::kMovsd, kXmm0, dst_mem);
+        }
+    } else if (vop.kind == MOperandKind::Imm) {
+        emit_imm(MOp::kMovq, vop.imm, dst_mem);
+    } else if (vop.kind == MOperandKind::Reg) {
+        emit2(MOp::kMovq, vop, dst_mem);
+    } else {
+        emit2(MOp::kMovq, vop, kRax);
+        emit2(MOp::kMovq, kRax, dst_mem);
+    }
 }
 
 }  // namespace pyadamas
