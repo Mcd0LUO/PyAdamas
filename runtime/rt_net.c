@@ -1326,6 +1326,27 @@ PyAdamasStr* pa_net_recv(int64_t fd, int64_t n) {
             NET_RB_UNLOCK(rb);
             return net_recv_direct(fd, n);
         }
+        /* R34 WAITFIRST：上次这个 fd 是空着进来的 → 先挂起等就绪再补读，省掉
+           一次必然 EAGAIN 的 recv。在锁内判定：读缓冲已确认为空（有数据时上面
+           已经直接返回 —— 否则内核可能已空、先等会等一个永不到来的 POLLIN，
+           stream 基准确认会挂死）；每 NET_WF_PROBE_EVERY 次直读探针校准一次。
+           只在读缓冲从未被填满过（cap 仍是 8KB = 一次一条消息形态）时启用：
+           cap 涨上来的 fd 每次填缓冲本来就能摊薄 syscall，wait-first 没有收益
+           反而在 M>1 stream（单流、批量填缓冲）实测回退（见 R34 附录）。 */
+        if (__builtin_expect(fold_on, 0) && !wf_waited && net_waitfirst_on() &&
+            rb->cap <= NET_RBUF_MIN &&
+            atomic_load_explicit(&net_wf_hint[fdi], memory_order_relaxed)) {
+            unsigned pr = atomic_load_explicit(&net_wf_probe[fdi], memory_order_relaxed);
+            if (pr < NET_WF_PROBE_EVERY) {
+                atomic_store_explicit(&net_wf_probe[fdi], (unsigned char)(pr + 1),
+                                      memory_order_relaxed);
+                NET_RB_UNLOCK(rb);
+                net_block_until(fd, POLLIN);
+                wf_waited = 1;
+                continue;
+            }
+            atomic_store_explicit(&net_wf_probe[fdi], 0, memory_order_relaxed);
+        }
         /* 补数据：一次最多 cap 字节。冷连接从 8KB 起，上次读满（说明还有排队
            数据、是流水型负载）才倍增到 64KB —— 只有真的按批收的连接才占大内存。
            MSG_DONTWAIT 不阻塞，锁内 syscall 的临界区只有这次拷贝；EAGAIN 必须
