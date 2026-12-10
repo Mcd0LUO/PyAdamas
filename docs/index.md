@@ -93,6 +93,7 @@
 - **R7 结果（2026-12-09）**：[arch/42-r7-results.md](arch/42-r7-results.md)（nbody 余量、前向融合、str(int) 驻留；wordfreq −29%）
 - **R26 strbuild4 结果（2026-12-10）**：[arch/67-r26-strbuild4-results.md](arch/67-r26-strbuild4-results.md)（str_build join/append 所有权融合：Ir −4.8%、墙钟 −9.9%、pa/Go 1.88→~1.69）
 - **R31 自举 asm3（2026-12-11）**：[arch/75-r31-asm3.md](arch/75-r31-asm3.md)（`// %` 除法序列 + 常数除数魔数强度削减 + 位运算/`**`/`not`/AugAssign；canonical asm 50/50 逐字节、e2e canonical 接受 5/36→14/36；tests/run 真语料持平 1/736，负结论与下一层缺口）
+- **R32 自举 asm4（2026-12-11）**：[arch/77-r32-asm4.md](arch/77-r32-asm4.md)（帧记录 owned/scan/scan_mask + str/list 运行时调用 + RC 内联序列 + libstdc++ std::sort 复刻；canonical asm 50/50→64/64 逐字节、e2e canonical 接受 14/36→17/36；tests/run 1/736 持平，负结论与下一层缺口）
 - **R30 自举 canonical 全链（2026-12-11）**：[arch/73-r30-lower.md](arch/73-r30-lower.md)（`selfhost/lower.py`：AST→忠实 stage0 IR→asm，29/29 中间 IR 与 asm 双逐字节；e2e 15/15 零回归）
 - **R31 结果（2026-12-11）**：[arch/76-r31-results.md](arch/76-r31-results.md)（canonical 50/50、typecheck 100%、stage1 fixed-point、queue_sim 1.17、binary_trees 1.12）
 - **R30 自举 canonical（2026-12-11）**：[arch/74-r30-selfhost.md](arch/74-r30-selfhost.md)（canonical IR+asm 29/29 逐字节、ast 731/731、typecheck 98.6%、e2e 36/36、str_build 1.23、net M>1 spin）

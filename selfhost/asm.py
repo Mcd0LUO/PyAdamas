@@ -111,6 +111,17 @@ class Func:
         # 非负打标（stage0 lower 的 vreg_nonneg 在 -O0 的可见子集）：常数除数
         # 的 mulhi 快路径只在被除数可证非负时启用，asm 必须逐位复刻这个判据。
         self.nn: list[int] = []
+        # 帧记录（backend/block.cpp build_frame_scan_info + frame_.owned/scan）：
+        # IR dump 不带 owned/unknown/scan_mask，asm.py 从槽类型 + store 点推导。
+        # 记录头 6 字：prev/n/临时区起点/临时区字数/临时区位图/CFA。
+        self.locals: int = 0
+        self.rec_words: int = 0
+        self.owned: list[int] = []
+        self.owned_unknown: list[int] = []
+        self.scan: list[int] = []
+        self.scan_words: int = 0
+        self.scan_mask: list[int] = []
+        self.rec_entries: int = 0
 
 
 class Module:
@@ -204,6 +215,16 @@ def strip_comma(s: str) -> str:
     return s
 
 
+def strip_ws(s: str) -> str:
+    a: int = 0
+    b: int = len(s)
+    while a < b and (s[a] == " " or s[a] == "\t"):
+        a += 1
+    while b > a and (s[b - 1] == " " or s[b - 1] == "\t"):
+        b -= 1
+    return s[a:b]
+
+
 def parse_vreg(tok: str) -> int:
     if len(tok) < 2 or tok[0] != "%":
         fail("bad vreg token: " + tok)
@@ -281,13 +302,41 @@ def parse_string_line(s: str) -> list[str]:
         j -= 1
     if q1 < 0 or q2 < 0:
         fail("bad string line: " + s)
-    text: str = s[q1 + 1:q2]
+    text: str = decode_ir_escapes(s[q1 + 1:q2])
     pp: int = find_sub(s, "(pub ")
     if pp < 0:
         fail("bad pub: " + s)
     pe: int = find_sub(s, ")")
     pub: int = int(s[pp + 5:pe])
     return [text, str(pub)]
+
+
+def decode_ir_escapes(raw: str) -> str:
+    # IR dump 的 Constant::quote 只转义 \" \\ \n \t \r，其余字节（含 UTF-8）
+    # 原样写出。
+    out: str = ""
+    i: int = 0
+    while i < len(raw):
+        c: str = raw[i]
+        if c == chr(92) and i + 1 < len(raw):
+            nx: str = raw[i + 1]
+            if nx == chr(92):
+                out += chr(92)
+            elif nx == chr(34):
+                out += chr(34)
+            elif nx == "n":
+                out += chr(10)
+            elif nx == "t":
+                out += chr(9)
+            elif nx == "r":
+                out += chr(13)
+            else:
+                fail("unsupported escape in IR string literal")
+            i += 2
+        else:
+            out += c
+            i += 1
+    return out
 
 
 def parse_params(txt: str) -> list[Param]:
@@ -377,6 +426,23 @@ def parse_inst(raw: str, typ: str, line: int) -> Inst:
     s: str = raw
     while s != "" and (s[0] == " " or s[0] == "\t"):
         s = s[1:]
+    # index.set 的文本是 "index.set %a[%b] = %c"：没有 "%dst ="，不能走通用
+    # 赋值解析（"=" 在末尾）。
+    if s[0:10] == "index.set ":
+        r2: str = s[10:]
+        lb: int = find_sub(r2, "[")
+        rb: int = find_sub(r2, "]")
+        if lb < 0 or rb < 0:
+            fail("bad index.set: " + raw)
+        val: int = -1
+        eq2: int = find_sub(r2, " = ")
+        if eq2 >= 0:
+            val = parse_vreg(r2[eq2 + 3:])
+        uses2: list[int] = []
+        uses2.append(parse_vreg(r2[:lb]))
+        uses2.append(parse_vreg(r2[lb + 1:rb]))
+        uses2.append(val)
+        return Inst(s, "index.set", -1, uses2, -1, -1, 0, -1, -1, "", -1, typ, line)
     dst: int = -1
     rest: str = s
     eq: int = find_sub(s, " = ")
@@ -467,6 +533,31 @@ def parse_inst(raw: str, typ: str, line: int) -> Inst:
         if i3 >= 0:
             argtxt2 = argtxt2[:i3]
         uses = parse_call_args(argtxt2)
+    elif op[0:8] == "list.new":
+        # "%N = list.new{%a, %b, ...}"（空表 "list.new{}"）。
+        op = "list.new"
+        r3: str = rest
+        lb2: int = find_sub(r3, "{")
+        rb2: int = find_sub(r3, "}")
+        if lb2 < 0 or rb2 < 0:
+            fail("bad list.new: " + raw)
+        inner: str = r3[lb2 + 1:rb2]
+        inner = strip_ws(inner)
+        if inner != "":
+            parts: list[str] = inner.split(",")
+            for p in parts:
+                uses.append(parse_vreg(strip_ws(p)))
+    elif op == "index.get":
+        # "%N = index.get %base[%idx]"
+        t3: str = toks[1]
+        lb3: int = find_sub(t3, "[")
+        rb3: int = find_sub(t3, "]")
+        if lb3 < 0 or rb3 < 0:
+            fail("bad index.get: " + raw)
+        uses.append(parse_vreg(t3[:lb3]))
+        uses.append(parse_vreg(t3[lb3 + 1:rb3]))
+    elif op == "len":
+        uses.append(parse_vreg(toks[1]))
     elif bin_kind(op) >= 0:
         ival = bin_kind(op)
         uses.append(parse_vreg(strip_comma(toks[1])))
@@ -616,6 +707,126 @@ def parse_ir(path: str) -> Module:
 
 
 # ── 分析 ─────────────────────────────────────────────────────
+# libstdc++ std::sort 的精确复刻（ranges 的排序用；相等键的相对顺序由
+# introsort 的划分决定，逐字节契约要求一致，不能用稳定插入排序）。
+SORT_THRESHOLD: int = 16
+
+
+def srt_cmp(s: list[int], e: list[int], a: int, b: int) -> int:
+    if s[a] != s[b]:
+        if s[a] < s[b]:
+            return 1
+        return 0
+    if e[a] < e[b]:
+        return 1
+    return 0
+
+
+def srt_swap(idx: list[int], i: int, j: int) -> None:
+    t: int = idx[i]
+    idx[i] = idx[j]
+    idx[j] = t
+
+
+def srt_unguarded_linear_insert(idx: list[int], s: list[int], e: list[int], last: int) -> None:
+    value: int = idx[last]
+    nxt: int = last - 1
+    while srt_cmp(s, e, value, idx[nxt]) == 1:
+        idx[last] = idx[nxt]
+        last = nxt
+        nxt -= 1
+    idx[last] = value
+
+
+def srt_insertion_sort(idx: list[int], s: list[int], e: list[int], first: int, last: int) -> None:
+    if first == last:
+        return
+    i: int = first + 1
+    while i != last:
+        if srt_cmp(s, e, idx[i], idx[first]) == 1:
+            value: int = idx[i]
+            j: int = i
+            while j > first:
+                idx[j] = idx[j - 1]
+                j -= 1
+            idx[first] = value
+        else:
+            srt_unguarded_linear_insert(idx, s, e, i)
+        i += 1
+
+
+def srt_unguarded_insertion_sort(idx: list[int], s: list[int], e: list[int], first: int, last: int) -> None:
+    i: int = first
+    while i != last:
+        srt_unguarded_linear_insert(idx, s, e, i)
+        i += 1
+
+
+def srt_final_insertion_sort(idx: list[int], s: list[int], e: list[int], first: int, last: int) -> None:
+    if last - first > SORT_THRESHOLD:
+        srt_insertion_sort(idx, s, e, first, first + SORT_THRESHOLD)
+        srt_unguarded_insertion_sort(idx, s, e, first + SORT_THRESHOLD, last)
+    else:
+        srt_insertion_sort(idx, s, e, first, last)
+
+
+def srt_move_median_to_first(idx: list[int], s: list[int], e: list[int], result: int, a: int, b: int, c: int) -> None:
+    if srt_cmp(s, e, idx[a], idx[b]) == 1:
+        if srt_cmp(s, e, idx[b], idx[c]) == 1:
+            srt_swap(idx, result, b)
+        elif srt_cmp(s, e, idx[a], idx[c]) == 1:
+            srt_swap(idx, result, c)
+        else:
+            srt_swap(idx, result, a)
+    elif srt_cmp(s, e, idx[a], idx[c]) == 1:
+        srt_swap(idx, result, a)
+    elif srt_cmp(s, e, idx[b], idx[c]) == 1:
+        srt_swap(idx, result, c)
+    else:
+        srt_swap(idx, result, b)
+
+
+def srt_unguarded_partition(idx: list[int], s: list[int], e: list[int], first: int, last: int, pivot: int) -> int:
+    while 1 == 1:
+        while srt_cmp(s, e, idx[first], idx[pivot]) == 1:
+            first += 1
+        last -= 1
+        while srt_cmp(s, e, idx[pivot], idx[last]) == 1:
+            last -= 1
+        if not (first < last):
+            return first
+        srt_swap(idx, first, last)
+        first += 1
+    return first
+
+
+def srt_unguarded_partition_pivot(idx: list[int], s: list[int], e: list[int], first: int, last: int) -> int:
+    mid: int = first + (last - first) // 2
+    srt_move_median_to_first(idx, s, e, first, first + 1, mid, last - 1)
+    return srt_unguarded_partition(idx, s, e, first + 1, last, first)
+
+
+def srt_introsort_loop(idx: list[int], s: list[int], e: list[int], first: int, last: int, depth: int) -> None:
+    while last - first > SORT_THRESHOLD:
+        if depth == 0:
+            fail("std::sort depth exhausted (ranges too adversarial)")
+        depth -= 1
+        cut: int = srt_unguarded_partition_pivot(idx, s, e, first, last)
+        srt_introsort_loop(idx, s, e, cut, last, depth)
+        last = cut
+
+
+def std_sort_ranges(idx: list[int], s: list[int], e: list[int]) -> None:
+    n: int = len(idx)
+    if n < 2:
+        return
+    lg: int = 0
+    x: int = n
+    while x > 1:
+        lg += 1
+        x = x >> 1
+    srt_introsort_loop(idx, s, e, 0, n, 2 * lg)
+    srt_final_insertion_sort(idx, s, e, 0, n)
 def zero_list(n: int) -> list[int]:
     r: list[int] = []
     i: int = 0
@@ -853,6 +1064,13 @@ def analyze_func(f: Func) -> None:
             w += 1
         b += 1
     # 线性扫描分配 vreg 栈槽
+    # RcMark 水位 vreg（dst 是 call.rt pa_rc_mark）独占全函数区间：backend
+    # regalloc.cpp 的 collect_rc_marks + assign_vreg_slots 同口径。
+    rc_marks: list[int] = zero_list(nv)
+    for bb in f.blocks:
+        for ins0 in bb.insts:
+            if ins0.op == "call.rt" and ins0.rt == "pa_rc_mark" and ins0.dst >= 0 and ins0.dst < nv:
+                rc_marks[ins0.dst] = 1
     rs_v: list[int] = []
     rs_s: list[int] = []
     rs_e: list[int] = []
@@ -861,6 +1079,12 @@ def analyze_func(f: Func) -> None:
     while v < nv:
         if def_pos[v] < 0 and first_use[v] == BIG:
             dead.append(v)
+            v += 1
+            continue
+        if rc_marks[v] == 1:
+            rs_v.append(v)
+            rs_s.append(0)
+            rs_e.append(total_pos + 1)
             v += 1
             continue
         if def_count[v] > 1:
@@ -886,31 +1110,27 @@ def analyze_func(f: Func) -> None:
         rs_s.append(start)
         rs_e.append(end)
         v += 1
-    # 插入排序（start,end 升序）
-    i2: int = 1
+    # 按 (start, end) 排序 —— 必须复刻 libstdc++ std::sort（相等键顺序影响
+    # 槽位号，逐字节契约绑定）。
+    order: list[int] = []
+    i2: int = 0
     while i2 < len(rs_v):
-        j: int = i2
-        while j > 0:
-            a2: int = j - 1
-            swap: int = 0
-            if rs_s[j] < rs_s[a2]:
-                swap = 1
-            elif rs_s[j] == rs_s[a2] and rs_e[j] < rs_e[a2]:
-                swap = 1
-            if swap == 1:
-                ts: int = rs_s[j]
-                rs_s[j] = rs_s[a2]
-                rs_s[a2] = ts
-                te: int = rs_e[j]
-                rs_e[j] = rs_e[a2]
-                rs_e[a2] = te
-                tv: int = rs_v[j]
-                rs_v[j] = rs_v[a2]
-                rs_v[a2] = tv
-                j -= 1
-            else:
-                j = 0
+        order.append(i2)
         i2 += 1
+    std_sort_ranges(order, rs_s, rs_e)
+    rs_v2: list[int] = []
+    rs_s2: list[int] = []
+    rs_e2: list[int] = []
+    i2 = 0
+    while i2 < len(order):
+        k2: int = order[i2]
+        rs_v2.append(rs_v[k2])
+        rs_s2.append(rs_s[k2])
+        rs_e2.append(rs_e[k2])
+        i2 += 1
+    rs_v = rs_v2
+    rs_s = rs_s2
+    rs_e = rs_e2
     slots: list[int] = zero_list(nv)
     nslots: int = 0
     act_end: list[int] = []
@@ -1062,11 +1282,83 @@ def analyze_func(f: Func) -> None:
                 worst = need
     out_bytes: int = (worst + 15) & (0 - 16)
     f.out_bytes = out_bytes
-    total: int = f.n_named + f.n_vreg_slots
+    # ── 帧记录推导（backend/block.cpp build_frame_scan_info + owned/scan）──
+    # IR dump 只有槽/vreg 的静态类型，没有 slot_owned/slot_unknown/scan_mask。
+    # 推导口径（与 stage0 -O0 lowering 的可见子集一致）：
+    #   * 堆槽（str/list/...）：非形参且在函数内被 store → owned（异常展开按
+    #     地址 dec）；形参默认借用（除非被 store，此时 owned）。
+    #   * unknown 槽：被 store → owned+owned_unknown；否则进 scan 清单。
+    #   * vreg 临时区：类型可能是堆指针的 vreg（unknown/BoundMethod/StructPtr）
+    #     所在槽需要保守扫描；收窄不到一半才发位图。
+    param_slot: list[int] = zero_list(f.n_named)
+    for pp in f.params:
+        if pp.slot >= 0 and pp.slot < f.n_named:
+            param_slot[pp.slot] = 1
+    has_store: list[int] = zero_list(f.n_named)
+    for bb in f.blocks:
+        for ins in bb.insts:
+            if ins.op == "store.slot" and ins.sidx >= 0 and ins.sidx < f.n_named:
+                has_store[ins.sidx] = 1
+    owned: list[int] = []
+    owned_unknown: list[int] = []
+    scan: list[int] = []
+    s: int = 0
+    while s < f.n_named:
+        t: str = f.slot_ty[s]
+        cls: int = ty_class(t)
+        if cls < 0:
+            fail("unknown slot type in frame-record derivation: " + t)
+        if cls == 1:
+            if f.slot_reg[s] == "" and (param_slot[s] == 0 or has_store[s] == 1):
+                owned.append(s)
+                owned_unknown.append(0)
+        elif cls == 2:
+            if f.slot_reg[s] != "":
+                pass
+            elif has_store[s] == 1:
+                owned.append(s)
+                owned_unknown.append(1)
+            else:
+                scan.append(s)
+        s += 1
+    nwords: int = f.n_vreg_slots
+    scan_words: int = 0
+    scan_mask: list[int] = []
+    if nwords > 0:
+        mask: list[int] = zero_list((nwords + 63) // 64)
+        nbits: int = 0
+        v: int = 0
+        while v < f.nv:
+            if ty_maybe_pointer(f.vtypes[v]) == 1:
+                slot: int = f.vreg_slot[v]
+                if slot >= 0 and slot < nwords:
+                    idx: int = slot >> 6
+                    bit: int = 1 << (slot & 63)
+                    if (mask[idx] & bit) == 0:
+                        mask[idx] = mask[idx] | bit
+                        nbits += 1
+            v += 1
+        if nbits > 0:
+            scan_words = nwords
+            if nbits * 2 <= nwords:
+                scan_mask = mask
+    f.owned = owned
+    f.owned_unknown = owned_unknown
+    f.scan = scan
+    f.scan_words = scan_words
+    f.scan_mask = scan_mask
+    rec_entries: int = len(owned) + len(scan)
+    rec_words: int = 0
+    if rec_entries != 0 or scan_words != 0:
+        rec_words = 6 + rec_entries
+    f.rec_entries = rec_entries
+    f.rec_words = rec_words
+    total: int = f.n_named + f.n_vreg_slots + rec_words
     fixed: int = 8 * f.n_saved + out_bytes
     p: int = 8 * total
     while ((fixed + p) & 15) != 8:
         p += 8
+    f.locals = p
     f.pad = out_bytes + p
     f.bytes = 8 * f.n_saved + f.pad
 
@@ -1188,6 +1480,93 @@ def is_str_ty(f: Func, v: int) -> int:
     if t == "str" or t == "bytes":
         return 1
     return 0
+
+
+# ── 静态类型分类（帧记录/容器元素种类用；与 common/type.h 的 traits 对齐）──
+def ty_strip_optional(t: str) -> str:
+    bar: int = find_sub(t, " | None")
+    if bar >= 0:
+        return t[:bar]
+    return t
+
+
+def ty_is_heap(t: str) -> int:
+    t2: str = ty_strip_optional(t)
+    if t2 == "str" or t2 == "bytes" or t2 == "func" or t2 == "big" or t2 == "complex":
+        return 1
+    if t2[0:5] == "func(":
+        return 1
+    if t2 == "list" or t2[0:5] == "list[":
+        return 1
+    if t2 == "tuple" or t2[0:6] == "tuple[":
+        return 1
+    if t2 == "dict" or t2[0:5] == "dict[":
+        return 1
+    if t2 == "set" or t2[0:4] == "set[":
+        return 1
+    if t2 == "range" or t2[0:6] == "range[":
+        return 1
+    if t2 == "generator" or t2[0:10] == "generator[":
+        return 1
+    if t2 == "coroutine" or t2[0:10] == "coroutine[":
+        return 1
+    if t2 == "future" or t2 == "task" or t2[0:5] == "chan[":
+        return 1
+    return 0
+
+
+def ty_class(t: str) -> int:
+    # 0 = 非堆标量；1 = 堆；2 = unknown；-1 = 无法分类（fail-closed）。
+    if t == "" or t == "int" or t == "bool" or t == "float" or t == "None":
+        return 0
+    if t == "i8" or t == "i16" or t == "i32" or t == "u8" or t == "u16" or t == "u32" or t == "u64":
+        return 0
+    if t == "unknown":
+        return 2
+    if ty_is_heap(t) == 1:
+        return 1
+    return -1
+
+
+def ty_maybe_pointer(t: str) -> int:
+    # backend/block.cpp build_frame_scan_info 的 maybe_pointer：未知类型的机器
+    # 表示可能是借来的堆指针，只有保守扫描能兜住。
+    if t == "":
+        return 0
+    t2: str = ty_strip_optional(t)
+    if t2 == "unknown":
+        return 1
+    if t2[0:4] == "ptr[" or t2 == "ptr":
+        return 1
+    if t2[0:7] == "method ":
+        return 1
+    return 0
+
+
+def container_elem_kind(ty: str) -> int:
+    # lower 的 list_kind：0 非堆 / 1 堆 / 2 mixed/unknown / 4 全 float。
+    t: str = ty
+    if t[0:5] == "list[":
+        inner: str = t[5:len(t) - 1]
+        if inner == "float":
+            return 4
+        if inner == "unknown":
+            return 2
+        if ty_is_heap(inner) == 1:
+            return 1
+        if ty_class(inner) == 0:
+            return 0
+        return 2
+    if t == "list":
+        return 2
+    if t[0:5] == "dict[":
+        return 2
+    return 2
+
+
+def rec_off(f: Func, i: int) -> str:
+    words: int = f.rec_words
+    return str(f.pad - 8 * (words - i)) + "(%rsp)"
 
 
 def emit_inc(st: EmitState, f: Func, v: int) -> None:
@@ -1670,6 +2049,15 @@ def gen_bin(st: EmitState, f: Func, ins: Inst) -> None:
     sa: str = src_mop(f, st, ins.uses[0])
     sb: str = src_mop(f, st, ins.uses[1])
     d: str = dst_mop(f, st, ins.dst)
+    if ins.typ == "str" or ins.typ == "bytes":
+        # backend/ops.cpp gen_bin：字符串只有 +（拼接），走 pa_str_concat。
+        if bop != 0:
+            fail("unsupported string operator: " + ins.text)
+        emit2(st, "movq", sa, ARG_REGS[0])
+        emit2(st, "movq", sb, ARG_REGS[1])
+        emit1(st, "call", "pa_str_concat")
+        move_to(st, d, "%rax")
+        return
     if bop == BIN_FLOORDIV or bop == BIN_MOD:
         mode: int = DIV_MODE_FLOOR
         if bop == BIN_MOD:
@@ -1782,6 +2170,10 @@ def gen_jump(st: EmitState, f: Func, ins: Inst) -> None:
 
 def emit_epilogue(st: EmitState, f: Func) -> None:
     emit(st, "\t.cfi_remember_state")
+    if f.rec_words > 0:
+        # 弹帧记录（先弹记录再退栈；%rcx 此时自由）——backend emit_epilogue。
+        emit2(st, "movq", rec_off(f, 0), "%rcx")
+        emit1(st, "movq", "%rcx, %fs:pa_frame_top@tpoff")
     cfa: int = f.pad + 8 * f.n_saved + 8
     if f.pad > 0:
         emit2(st, "addq", "$" + str(f.pad), "%rsp")
@@ -1833,9 +2225,114 @@ def is_print_rt(name: str) -> int:
         return 1
     if name == "pa_print_unlock":
         return 1
-    if name == "pa_print_i64" or name == "pa_print_f64":
+    if name == "pa_print_i64" or name == "pa_print_f64" or name == "pa_print_str":
         return 1
     return 0
+
+
+# call.rt 里「普通运行时调用」白名单（实参按 ABI 寄存器装填、%rax 写回）。
+GENERIC_RTS: list[str] = ["pa_str_concat", "pa_list_append"]
+
+
+def rt_tls(sym: str) -> str:
+    return "%fs:" + sym + "@tpoff"
+
+
+def emit_rc_temp(st: EmitState, f: Func, v: int) -> None:
+    # backend/call_rc.cpp gen_rc_inline：RcTemp 内联快路径。
+    slow: int = st.lc[0]
+    st.lc[0] += 1
+    done: int = st.lc[0]
+    st.lc[0] += 1
+    emit2(st, "movq", src_mop(f, st, v), "%rdi")
+    emit1(st, "testq", "%rdi, %rdi")
+    emit1(st, "je", ".Ltmpdone_" + str(done))
+    emit2(st, "movl", "-16(%rdi)", "%eax")
+    emit2(st, "cmpl", "$0x80000000", "%eax")
+    emit1(st, "je", ".Ltmpdone_" + str(done))
+    emit2(st, "cmpl", "$0", "pa_rc_stats_on_fast(%rip)")
+    emit1(st, "jne", ".Ltmpslow_" + str(slow))
+    emit2(st, "cmpl", "$0", "pa_diag_rc_on(%rip)")
+    emit1(st, "jg", ".Ltmpslow_" + str(slow))
+    emit2(st, "movq", rt_tls("temp_len"), "%rax")
+    emit2(st, "cmpq", rt_tls("temp_cap"), "%rax")
+    emit1(st, "jge", ".Ltmpslow_" + str(slow))
+    emit2(st, "movq", rt_tls("temp_stack"), "%r11")
+    emit2(st, "movq", "%rdi", "(%r11,%rax,8)")
+    emit1(st, "incq", rt_tls("temp_len"))
+    emit1(st, "jmp", ".Ltmpdone_" + str(done))
+    emit(st, ".Ltmpslow_" + str(slow) + ":")
+    emit1(st, "call", "pa_rc_temp")
+    emit(st, ".Ltmpdone_" + str(done) + ":")
+
+
+def emit_rc_temp_take(st: EmitState, f: Func, v: int) -> None:
+    # backend/call_rc.cpp：RcTempTake 内联（栈顶命中/回扫/挤出）。
+    slow: int = st.lc[0]
+    st.lc[0] += 1
+    scan_l: int = st.lc[0]
+    st.lc[0] += 1
+    loop_l: int = st.lc[0]
+    st.lc[0] += 1
+    found: int = st.lc[0]
+    st.lc[0] += 1
+    done: int = st.lc[0]
+    st.lc[0] += 1
+    emit2(st, "movq", src_mop(f, st, v), "%rdi")
+    emit1(st, "testq", "%rdi, %rdi")
+    emit1(st, "je", ".Ltkdone_" + str(done))
+    emit2(st, "movl", "-16(%rdi)", "%eax")
+    emit2(st, "cmpl", "$0x80000000", "%eax")
+    emit1(st, "je", ".Ltkdone_" + str(done))
+    emit2(st, "cmpl", "$0", "pa_rc_stats_on_fast(%rip)")
+    emit1(st, "jne", ".Ltkslow_" + str(slow))
+    emit2(st, "movq", rt_tls("temp_len"), "%rax")
+    emit1(st, "testq", "%rax, %rax")
+    emit1(st, "jle", ".Ltkdone_" + str(done))
+    emit2(st, "movq", rt_tls("temp_stack"), "%r11")
+    emit2(st, "cmpq", "%rdi", "-8(%r11,%rax,8)")
+    emit1(st, "jne", ".Ltkscan_" + str(scan_l))
+    emit1(st, "decq", rt_tls("temp_len"))
+    emit1(st, "jmp", ".Ltkdone_" + str(done))
+    emit(st, ".Ltkscan_" + str(scan_l) + ":")
+    emit2(st, "subq", "$2", "%rax")
+    emit(st, ".Ltkloop_" + str(loop_l) + ":")
+    emit1(st, "testq", "%rax, %rax")
+    emit1(st, "jl", ".Ltkdone_" + str(done))
+    emit2(st, "cmpq", "%rdi", "(%r11,%rax,8)")
+    emit1(st, "je", ".Ltkfound_" + str(found))
+    emit1(st, "decq", "%rax")
+    emit1(st, "jmp", ".Ltkloop_" + str(loop_l))
+    emit(st, ".Ltkfound_" + str(found) + ":")
+    emit2(st, "movq", rt_tls("temp_len"), "%rdx")
+    emit1(st, "decq", "%rdx")
+    emit1(st, "movq", "%rdx, " + rt_tls("temp_len"))
+    emit2(st, "movq", "(%r11,%rdx,8)", "%rdx")
+    emit2(st, "movq", "%rdx", "(%r11,%rax,8)")
+    emit1(st, "jmp", ".Ltkdone_" + str(done))
+    emit(st, ".Ltkslow_" + str(slow) + ":")
+    emit1(st, "call", "pa_rc_temp_take")
+    emit(st, ".Ltkdone_" + str(done) + ":")
+
+
+def emit_rc_mark(st: EmitState, f: Func, ins: Inst) -> None:
+    # backend/call_rc.cpp：RcMark = return temp_len（一条 load）。
+    emit2(st, "movq", rt_tls("temp_len"), "%rax")
+    if ins.dst >= 0 and f.use_count[ins.dst] > 0:
+        d: str = dst_mop(f, st, ins.dst)
+        if d != "%rax":
+            emit2(st, "movq", "%rax", d)
+
+
+def emit_rc_cleanup(st: EmitState, f: Func, ins: Inst) -> None:
+    # backend/call_rc.cpp：只内联「水位没变直接返回」这一条出口。
+    skip: int = st.lc[0]
+    st.lc[0] += 1
+    emit2(st, "movq", src_mop(f, st, ins.uses[0]), "%rdi")
+    emit2(st, "cmpq", rt_tls("temp_len"), "%rdi")
+    emit1(st, "je", ".Lcln_" + str(skip))
+    emit1(st, "call", "pa_rc_cleanup")
+    emit(st, ".Lcln_" + str(skip) + ":")
 
 
 def gen_call_rt(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
@@ -1845,10 +2342,22 @@ def gen_call_rt(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     if ins.rt == "pa_rc_dec":
         emit_dec(st, f, ins.uses[0])
         return
+    if ins.rt == "pa_rc_temp":
+        emit_rc_temp(st, f, ins.uses[0])
+        return
+    if ins.rt == "pa_rc_temp_take":
+        emit_rc_temp_take(st, f, ins.uses[0])
+        return
+    if ins.rt == "pa_rc_mark":
+        emit_rc_mark(st, f, ins)
+        return
+    if ins.rt == "pa_rc_cleanup":
+        emit_rc_cleanup(st, f, ins)
+        return
     if ins.rt == "pa_vt_shutdown" or ins.rt == "pa_gc_shutdown" or ins.rt == "pa_rc_shutdown":
         emit1(st, "call", ins.rt)
         return
-    if is_print_rt(ins.rt) == 1:
+    if is_print_rt(ins.rt) == 1 or rt_is_generic(ins.rt) == 1:
         i: int = 0
         while i < len(ins.uses):
             emit2(st, "movq", src_mop(f, st, ins.uses[i]), ARG_REGS[i])
@@ -1863,11 +2372,84 @@ def gen_call_rt(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     fail("unsupported call.rt: " + ins.rt)
 
 
+def rt_is_generic(name: str) -> int:
+    for nm in GENERIC_RTS:
+        if nm == name:
+            return 1
+    return 0
+
+
+def gen_list_new(st: EmitState, f: Func, ins: Inst) -> None:
+    # backend/call.cpp gen_make_list（-O0 路径）：pa_list_new(n, kind) + 逐元素
+    # pa_list_append(list, elem, heap_kind)。
+    kind: int = container_elem_kind(ins.typ)
+    d: str = dst_mop(f, st, ins.dst)
+    emit2(st, "movq", "$" + str(len(ins.uses)), ARG_REGS[0])
+    emit2(st, "movq", "$" + str(kind), ARG_REGS[1])
+    emit1(st, "call", "pa_list_new")
+    emit2(st, "movq", "%rax", d)
+    i: int = 0
+    while i < len(ins.uses):
+        hk: int = kind
+        if kind != 0 and kind != 1:
+            hk = 2
+            et: int = ty_class(f.vtypes[ins.uses[i]]) if ins.uses[i] < len(f.vtypes) else -1
+            if et == 1:
+                hk = 1
+            elif et == 0:
+                hk = 0
+        emit2(st, "movq", d, ARG_REGS[0])
+        emit2(st, "movq", src_mop(f, st, ins.uses[i]), ARG_REGS[1])
+        emit2(st, "movq", "$" + str(hk), ARG_REGS[2])
+        emit1(st, "call", "pa_list_append")
+        i += 1
+
+
+def gen_index_get(st: EmitState, f: Func, ins: Inst) -> None:
+    # backend/call.cpp gen_index_load（opt<1）：pa_list_get(base, idx)。
+    base_ty: str = f.vtypes[ins.uses[0]]
+    if base_ty == "str" or base_ty == "bytes":
+        fail("str subscript out of subset: " + ins.text)
+    emit2(st, "movq", src_mop(f, st, ins.uses[0]), ARG_REGS[0])
+    emit2(st, "movq", src_mop(f, st, ins.uses[1]), ARG_REGS[1])
+    emit1(st, "call", "pa_list_get")
+    d: str = dst_mop(f, st, ins.dst)
+    if d != "%rax":
+        emit2(st, "movq", "%rax", d)
+
+
+def gen_index_set(st: EmitState, f: Func, ins: Inst) -> None:
+    # backend/index.cpp gen_index_store（opt<1）：4 实参 pa_list_set。
+    base_ty: str = f.vtypes[ins.uses[0]]
+    hk: int = container_elem_kind(base_ty)
+    emit2(st, "movq", src_mop(f, st, ins.uses[0]), ARG_REGS[0])
+    emit2(st, "movq", src_mop(f, st, ins.uses[1]), ARG_REGS[1])
+    emit2(st, "movq", src_mop(f, st, ins.uses[2]), ARG_REGS[2])
+    emit2(st, "movq", "$" + str(hk), ARG_REGS[3])
+    emit1(st, "call", "pa_list_set")
+
+
+def gen_len(st: EmitState, f: Func, ins: Inst) -> None:
+    # backend/ops.cpp IrOp::Len（静态已知容器）：movq a,%rax; movq (%rax),%rax
+    emit2(st, "movq", src_mop(f, st, ins.uses[0]), "%rax")
+    emit2(st, "movq", "(%rax)", "%rax")
+    d: str = dst_mop(f, st, ins.dst)
+    if d != "%rax":
+        emit2(st, "movq", "%rax", d)
+
+
 def gen_inst(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     if ins.op == "const.int" or ins.op == "const.none":
         gen_const(st, f, ins)
     elif ins.op == "const.str":
-        emit2(st, "leaq", ".Lstr" + str(ins.sidx) + "(%rip)", "%rax")
+        # backend/ops.cpp ConstStr：单字节 ASCII 的 str 字面量直接用运行时驻留
+        # 表（pa_char_tab，main 序言 pa_static_strs_init 建好）；bytes 不参与。
+        lit: str = m.strings[ins.sidx]
+        dst_ty: str = f.vtypes[ins.dst] if ins.dst >= 0 and ins.dst < f.nv else ""
+        if len(lit) == 1 and (ord(lit[0]) & 0x80) == 0 and dst_ty != "bytes":
+            emit2(st, "movq", "pa_char_tab+" + str((ord(lit[0]) & 0xFF) * 8) + "(%rip)", "%rax")
+        else:
+            emit2(st, "leaq", ".Lstr" + str(ins.sidx) + "(%rip)", "%rax")
         move_to(st, dst_mop(f, st, ins.dst), "%rax")
     elif ins.op == "load.global":
         emit2(st, "movq", global_sym(m, ins.gidx) + "(%rip)", "%rax")
@@ -1898,6 +2480,14 @@ def gen_inst(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         gen_call_direct(st, m, f, ins)
     elif ins.op == "call.rt":
         gen_call_rt(st, m, f, ins)
+    elif ins.op == "list.new":
+        gen_list_new(st, f, ins)
+    elif ins.op == "index.get":
+        gen_index_get(st, f, ins)
+    elif ins.op == "index.set":
+        gen_index_set(st, f, ins)
+    elif ins.op == "len":
+        gen_len(st, f, ins)
     else:
         fail("unsupported IR op: " + ins.text)
 
@@ -2049,6 +2639,40 @@ def emit_func(st: EmitState, m: Module, f: Func) -> None:
     while i < len(f.params):
         move_to(st, slot_mop(f, f.params[i].slot), ARG_REGS[i])
         i += 1
+    if f.rec_words > 0:
+        # 压帧记录（PyAdamasFrame）：prev/n/临时区起点/字数/位图/CFA/槽地址×n
+        emit2(st, "movq", "%fs:pa_frame_top@tpoff", "%rax")
+        emit2(st, "movq", "%rax", rec_off(f, 0))
+        emit2(st, "movq", "$" + str(f.rec_entries), rec_off(f, 1))
+        if f.scan_words > 0:
+            emit2(st, "leaq", str(f.out_bytes + 8 * f.n_named) + "(%rsp)", "%rax")
+            emit2(st, "movq", "%rax", rec_off(f, 2))
+        else:
+            emit2(st, "movq", "$0", rec_off(f, 2))
+        emit2(st, "movq", "$" + str(f.scan_words), rec_off(f, 3))
+        if len(f.scan_mask) > 0:
+            emit2(st, "leaq", ".Lscanmask" + str(f.idx) + "(%rip)", "%rax")
+            emit2(st, "movq", "%rax", rec_off(f, 4))
+        else:
+            emit2(st, "movq", "$0", rec_off(f, 4))
+        ri: int = 6
+        k2: int = 0
+        while k2 < len(f.owned):
+            emit2(st, "leaq", slot_mop(f, f.owned[k2]), "%rax")
+            if f.owned_unknown[k2] == 1:
+                emit1(st, "orq", "$1, %rax")
+            emit2(st, "movq", "%rax", rec_off(f, ri))
+            ri += 1
+            k2 += 1
+        for sc in f.scan:
+            emit2(st, "leaq", slot_mop(f, sc), "%rax")
+            emit1(st, "orq", "$2, %rax")
+            emit2(st, "movq", "%rax", rec_off(f, ri))
+            ri += 1
+        emit2(st, "leaq", str(f.bytes + 8) + "(%rsp)", "%rax")
+        emit2(st, "movq", "%rax", rec_off(f, 5))
+        emit2(st, "leaq", rec_off(f, 0), "%rax")
+        emit1(st, "movq", "%rax, %fs:pa_frame_top@tpoff")
     cold: str = ""
     ok: str = ""
     if f.self_rec == 1:
@@ -2078,6 +2702,14 @@ def emit_func(st: EmitState, m: Module, f: Func) -> None:
     emit(st, ".LdbgEnd" + str(f.idx) + ":")
     emit(st, "\t.cfi_endproc")
     emit(st, "\t.size " + sym + ", .-" + sym)
+    if len(f.scan_mask) > 0:
+        # 临时区保守扫描位图：静态只读数据，地址编译期可定。
+        emit(st, "\t.pushsection .rodata")
+        emit(st, "\t.align 8")
+        emit(st, ".Lscanmask" + str(f.idx) + ":")
+        for w in f.scan_mask:
+            emit(st, "\t.quad 0x" + hexpad16(w))
+        emit(st, "\t.popsection")
 
 
 def asm_escape(s: str) -> str:
@@ -2126,11 +2758,10 @@ def lshr(h: int, k: int) -> int:
 
 def str_hash(s: str) -> int:
     h: int = 1469598103934665603
+    data: list[int] = u_utf8(s)
     i: int = 0
-    while i < len(s):
-        c: int = 0
-        ch: str = s[i]
-        c = ord(ch) & 0xFF
+    while i < len(data):
+        c: int = data[i]
         h = h ^ c
         h = mul64(h, 1099511628211)
         i += 1
@@ -2142,6 +2773,64 @@ def str_hash(s: str) -> int:
     if h == 0:
         h = 1
     return h
+
+
+def u_utf8(s: str) -> list[int]:
+    out: list[int] = []
+    i: int = 0
+    while i < len(s):
+        cp: int = ord(s[i])
+        if cp < 0x80:
+            out.append(cp)
+        elif cp < 0x800:
+            out.append(0xC0 | (cp >> 6))
+            out.append(0x80 | (cp & 0x3F))
+        elif cp < 0x10000:
+            out.append(0xE0 | (cp >> 12))
+            out.append(0x80 | ((cp >> 6) & 0x3F))
+            out.append(0x80 | (cp & 0x3F))
+        else:
+            out.append(0xF0 | (cp >> 18))
+            out.append(0x80 | ((cp >> 12) & 0x3F))
+            out.append(0x80 | ((cp >> 6) & 0x3F))
+            out.append(0x80 | (cp & 0x3F))
+        i += 1
+    return out
+
+
+def asm_escape_bytes(s: str) -> str:
+    data: list[int] = u_utf8(s)
+    out: str = ""
+    i: int = 0
+    while i < len(data):
+        c: int = data[i]
+        if c == 34:
+            out += chr(92) + chr(34)
+        elif c == 92:
+            out += chr(92) + chr(92)
+        elif c == 10:
+            out += chr(92) + "n"
+        elif c == 9:
+            out += chr(92) + "t"
+        elif c == 13:
+            out += chr(92) + "r"
+        elif c < 32 or c >= 127:
+            out += chr(92) + octal3(c)
+        else:
+            out += chr(c)
+        i += 1
+    return out
+
+
+def octal3(c: int) -> str:
+    out: str = ""
+    x: int = c
+    i: int = 0
+    while i < 3:
+        out = chr(48 + (x & 7)) + out
+        x = x >> 3
+        i += 1
+    return out
 
 
 def hex64(v: int) -> str:
@@ -2158,6 +2847,18 @@ def hex64(v: int) -> str:
     while j < 15 and out[j] == "0":
         j += 1
     return "0x" + out[j:]
+
+
+def hexpad16(v: int) -> str:
+    digits: str = "0123456789abcdef"
+    x: int = v
+    out: str = ""
+    i: int = 0
+    while i < 16:
+        out = digits[x & 15] + out
+        x = lshr(x, 4)
+        i += 1
+    return out
 
 
 def q(s: str) -> str:
@@ -2180,16 +2881,17 @@ def emit_module(m: Module) -> list[str]:
         emit(st, "\t.long 0")
         emit(st, ".Lstr" + str(i) + ":")
         emit(st, q(str(m.pubs[i])))
-        emit(st, q(str(len(s))))
+        nb: int = len(u_utf8(s))
+        emit(st, q(str(nb)))
         hv: int = str_hash(s)
-        if len(s) > 7:
+        if nb > 7:
             emit(st, q("0x" + hex64(hv)[2:]))
         else:
             emit(st, "\t.quad 0")
         emit(st, q(".Lstr" + str(i) + "_c"))
         emit(st, q("0x" + hex64(hv)[2:]))
         emit(st, ".Lstr" + str(i) + "_c:")
-        emit(st, "\t.ascii \"" + asm_escape(s) + "\"")
+        emit(st, "\t.ascii \"" + asm_escape_bytes(s) + "\"")
         emit(st, "\t.byte 0")
         i += 1
     emit(st, "\t.section .data.rel.ro,\"aw\",@progbits")
