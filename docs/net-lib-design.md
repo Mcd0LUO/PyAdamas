@@ -821,11 +821,15 @@ M=1 CPU（runs=5）：pp-1p 1.000×、pp-8p 0.993×、stream-64B 1.029×、strea
   阻塞冲刷，已成功返回的数据不滞留。
 - M=1 路径与 R20 逐字节一致（上表 syscall 逐项相同）；`PYADAMAS_NET_SNDBUF=0` 整体
   回退旧路径。
-- **已知 M>1 既有挂死（本轮发现，非本改动引入）**：一个「多轮 socketpair 相位 +
-  主线程 recv 到 EOF」的小程序在**基线运行期** M=3/8 确定性挂死（strace 显示某个 M
-  在自己 poll 集上反复 `poll(fd=3, POLLOUT)` 2ms 而无人推进），候选运行期 20/20 通过；
-  未定位根因，属既有 M>1 fd 等待/唤醒残留问题，记录待后续轮次（若下轮复现，用
-  `check_rt.sh` 口径的 base/new 对照 + `PYADAMAS_VT_DEBUG_MT` 继续收敛）。
+- **R22 更正：R21 记的「已知 M>1 既有挂死」是用例自身死锁，非运行期缺陷**。那里说的
+  「多轮 socketpair 相位 + 主线程 recv 到 EOF」小程序 = `tests/run/net_mt_stream.py`
+  第 3 段的错误顺序（先 `join(sender)` 再 `recv`）：sender 要写 100KB，主线程却等
+  sender 结束、没人读对端 → 发送缓冲（wmem_default=208KB，按 skb 记账 1KB/条实际只
+  容 ~94 条）写满后 sender 阻塞在 `VT_WAIT_FD/POLLOUT`、主线程阻塞在 `VT_WAIT_JOIN`，
+  互等。R21 的 M>1 发送聚合把 100 条 1KB 合成少量大 send、skb 开销降低才「通过」；
+  `PYADAMAS_NET_SNDBUF=0` 或在 R20 运行期上必现（M=1 也能复现，与 M>1 无关）。用例已
+  把 join 移到 recv-EOF 之后并更正注释；事件环/strace/容量边界证据见
+  `docs/arch/61-r22-mt-hang-rootcause.md`。
 
 ### 4. 改 runtime 的 ASan 用例（lead 侧）
 
