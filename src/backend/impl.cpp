@@ -285,4 +285,103 @@ bool AsmGen::dst_unused(const Inst& in) const {
                                 use_count_[static_cast<size_t>(in.dst)] == 0);
 }
 
+// O2：只清零「可能读到未赋值值」的槽。对每个块做 must 数据流：
+// in = 所有前驱 out 的交集；out = in ∪ 块内 store。LoadSlot 遇到
+// 不在 assigned 集合里的槽就需要序言清零；StoreSlot 标记已赋值。
+// 入口块的 in 固定为形参集合（加上 env 槽），不被回边影响。
+std::vector<bool> AsmGen::slots_needing_zero() const {
+    std::vector<bool> need(static_cast<size_t>(n_slots_), false);
+    int nb = static_cast<int>(f_->blocks.size());
+    if (n_slots_ <= 0 || nb == 0) return need;
+
+    std::vector<std::vector<int>> succ(static_cast<size_t>(nb));
+    for (int b = 0; b < nb; ++b) {
+        const auto& insts = f_->blocks[b].insts;
+        if (insts.empty()) {
+            if (b + 1 < nb) succ[b].push_back(b + 1);
+            continue;
+        }
+        const Inst& last = insts.back();
+        if (last.op == IrOp::Jump) {
+            succ[b].push_back(last.target);
+        } else if (last.op == IrOp::Branch) {
+            succ[b].push_back(last.target);
+            succ[b].push_back(last.target2);
+        } else if (last.op != IrOp::Return && last.op != IrOp::GenYield &&
+                   last.op != IrOp::GenAwait && last.op != IrOp::GenRethrow &&
+                   last.op != IrOp::GenDone) {
+            if (b + 1 < nb) succ[b].push_back(b + 1);
+        }
+    }
+
+    // 槽级「入口是否已赋值」数据流用 64 位字位集（原来是每块一个
+    // std::vector<bool>，每轮还要整块拷贝一次：块数 × 槽数 × 轮数的位操作
+    // 加上分配，perf 里 slots_needing_zero 占 ~2%）。判定顺序与原实现
+    // 逐块一致，不动点结果逐位相同。
+    const size_t nsl = static_cast<size_t>(n_slots_);
+    BlockBits entry_assigned(nsl, false);
+    for (const auto& p : f_->params)
+        if (p.slot >= 0 && p.slot < n_slots_) entry_assigned.set(static_cast<size_t>(p.slot));
+    if (f_->env_slot >= 0 && f_->env_slot < n_slots_)
+        entry_assigned.set(static_cast<size_t>(f_->env_slot));
+
+    std::vector<BlockBits> blk_store(static_cast<size_t>(nb));
+    for (int b = 0; b < nb; ++b) {
+        blk_store[static_cast<size_t>(b)].reset(nsl);
+        for (const auto& inst : f_->blocks[b].insts)
+            if (inst.op == IrOp::StoreSlot && inst.idx >= 0 && inst.idx < n_slots_)
+                blk_store[static_cast<size_t>(b)].set(static_cast<size_t>(inst.idx));
+    }
+
+    std::vector<BlockBits> in(static_cast<size_t>(nb), BlockBits(nsl, true));
+    std::vector<BlockBits> out(static_cast<size_t>(nb), BlockBits(nsl, true));
+    in[0].assign(entry_assigned);
+    out[0].assign(entry_assigned);
+
+    bool changed = true;
+    while (changed) {
+        changed = false;
+        for (int b = 0; b < nb; ++b) {
+            BlockBits o(nsl, false);
+            o.assign(in[static_cast<size_t>(b)]);
+            o.or_with(blk_store[static_cast<size_t>(b)]);
+            out[static_cast<size_t>(b)].assign(o);
+            for (int s : succ[b]) {
+                if (s == 0 || s < 0 || s >= nb) continue;
+                BlockBits& ins = in[static_cast<size_t>(s)];
+                BlockBits want = ins;
+                // in[s] &= out[b]，逐位与；有位置被清掉才算变化。
+                uint64_t* w = want.words();
+                const uint64_t* ob = o.words();
+                for (size_t i = 0; i < want.word_count(); ++i) w[i] &= ob[i];
+                if (!(want == ins)) {
+                    ins.assign(want);
+                    changed = true;
+                }
+            }
+        }
+    }
+
+    for (int b = 0; b < nb; ++b) {
+        BlockBits assigned(nsl, false);
+        assigned.assign(in[static_cast<size_t>(b)]);
+        for (const auto& inst : f_->blocks[b].insts) {
+            if (inst.op == IrOp::SlotAddr && inst.idx >= 0 && inst.idx < n_slots_) {
+                // 地址被取过：可能被间接读，保守清零。
+                need[inst.idx] = true;
+            } else if (inst.op == IrOp::LoadSlot && inst.idx >= 0 && inst.idx < n_slots_ &&
+                       !assigned.test(static_cast<size_t>(inst.idx))) {
+                need[inst.idx] = true;
+            } else if (inst.op == IrOp::StoreSlot && inst.idx >= 0 && inst.idx < n_slots_) {
+                assigned.set(static_cast<size_t>(inst.idx));
+            }
+        }
+    }
+    // 堆槽一律从 0 起步：赋值前会先 load 旧值再 dec，内联入口也可能直接清零，
+    // 这两处都要求槽初值是可安全 dec 的空指针。
+    for (int i = 0; i < n_slots_; ++i)
+        if (ir_is_heap(f_->slot_ty[static_cast<size_t>(i)])) need[static_cast<size_t>(i)] = true;
+    return need;
+}
+
 }  // namespace pyadamas
