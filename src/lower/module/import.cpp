@@ -483,6 +483,10 @@ void Lowerer::lower_import_from(ImportFrom& im) {
             mod_state_.imported_classes_[bind] = ci->second;
             continue;
         }
+        // dataclasses.asdict 是编译期展开：记下绑定名，调用点按实参静态类型
+        // 生成字段字典（与 @dataclass 展开同一个性）。
+        if (mod->name == "dataclasses" && al.name == "asdict")
+            mod_state_.dc_asdict_names_.insert(bind);
         auto it = mod->globals.find(al.name);
         if (it == mod->globals.end()) {
             if (auto child = opts_.module_lookup(im.module + "." + al.name)) {

@@ -31,3 +31,14 @@ def field(*args, **kwargs) -> unknown:
     本函数只是门控关或非法形态的兜底（非法形态在展开期已明确报错）。
     """
     raise NotImplementedError("dataclasses.field() is only supported inside a dataclass lang-gaps v2 expansion")
+
+
+def asdict(obj: unknown) -> dict[str, unknown]:
+    """asdict(instance)：@dataclass 实例的字段字典（R20）。
+
+    与 @dataclass 一样是**编译期展开**：降级层按实参静态类型的字段表生成
+    dict 构造（复用 vars() 的同一条路径），运行期不走到这里。因此实参必须
+    有静态已知的 @dataclass 类型；字段值直接搬运（v1 不做 CPython 的深拷贝 /
+    嵌套 dataclass 递归），字段值类型为标量或容器时与 CPython 输出一致。
+    """
+    raise NotImplementedError("dataclasses.asdict() is a compile-time expansion; the argument must have a statically known @dataclass type")

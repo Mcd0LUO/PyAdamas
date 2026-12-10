@@ -783,6 +783,25 @@ VReg Lowerer::lower_call(Call& c) {
     // 内建函数
     if (c.func->kind == ExprKind::Name) {
         auto& n = static_cast<Name&>(*c.func);
+        // dataclasses.asdict(x)：编译期字段展开（stdlib/dataclasses.py 里的
+        // 声明只是接口占位）。三个排除条件保证用户自己定义/遮蔽的同名名字
+        // 不会被误认：局部绑定、模块级函数定义、同名类。
+        if (mod_state_.dc_asdict_names_.count(n.id) && !is_bound_here(n.id) &&
+            !mod_state_.func_defs_.count(n.id) &&
+            !class_state_.classes_.count(n.id)) {
+            TypePtr at = c.args.empty() ? nullptr : tc_.type_of(c.args[0].get());
+            if (c.args.size() != 1 || !c.keywords.empty() || !at ||
+                at->kind != TyKind::Class || !at->cls || !at->cls->is_dataclass) {
+                err(c.line, c.col,
+                    "dataclasses.asdict() needs one argument whose @dataclass "
+                    "type is statically known");
+                for (auto& a : c.args) expr(*a);
+                for (auto& kw : c.keywords) expr(*kw.value);
+                return const_none();
+            }
+            // 复用内置 vars() 的降级：静态字段表 → dict[str, unknown]。
+            return lower_builtin_call("vars", c);
+        }
         // 异常构造器：内置异常名和自定义异常类都产生异常值
         bool exc_ctor = TcQuery::is_exception_type(n.id) && is_builtin(n.id);
         // 跨模块导入的自定义异常类：pass-only 产生扁平异常值，富异常走
