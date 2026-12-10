@@ -423,19 +423,21 @@ bool VectPlanner::Loop::emit_body(bool hi_only) {
 // 逐位一致。角色白名单由 tf_scalar_ok 预证：Load(float)/Bin(float 算术或已证
 // 非负的 sqrt)/MapStore(float)/AccStore(float)/Skip；归约、int 值、Cmp、Convert
 // 等一律不启用本路径、回退 hi-only 尾。
-bool VectPlanner::Loop::emit_body_scalar() {
-    for (size_t i = 0; i < BI.size(); ++i) {
-        const Inst& in = BI[i];
-        auto addr_of = [&](const Access& a) -> MOperand {
-            const MReg bs = bases[static_cast<size_t>(a.bidx)].reg;
-            if (a.coef == 0) return AsmGen::op_mem(bs, a.off * 8);
-            if (a.coef == 1) return AsmGen::op_mem(bs, JREG, 8, a.off * 8);
-            auto it = kreg.find(a.coef);
-            return AsmGen::op_mem(bs, it->second, 1, a.off * 8);
-        };
+// 单条标量体指令发射（R20 奇尾 / R21 SLP 余数组共用）。
+bool VectPlanner::Loop::emit_scalar_instr(size_t i) {
+    const Inst& in = BI[i];
+    auto addr_of = [&](const Access& a) -> MOperand {
+        const MReg bs = bases[static_cast<size_t>(a.bidx)].reg;
+        if (a.coef == 0) return AsmGen::op_mem(bs, a.off * 8);
+        if (a.coef == 1) return AsmGen::op_mem(bs, JREG, 8, a.off * 8);
+        if (slp) return AsmGen::op_mem(bs, slp_disp + a.off * 8);
+        auto it = kreg.find(a.coef);
+        return AsmGen::op_mem(bs, it->second, 1, a.off * 8);
+    };
+    {
         switch (role[i]) {
             case Role::Skip:
-                continue;
+                return true;
             case Role::Load: {
                 MReg rd = tmp_reg[resolve_src(in.dst)];
                 if (rd == kMRegNone) return false;   // 不应发生（tf_scalar_ok 已证）
@@ -492,6 +494,69 @@ bool VectPlanner::Loop::emit_body_scalar() {
             }
             default:
                 return false;   // RedStore / Fail：不应出现（tf_scalar_ok 已拒）
+        }
+    }
+    return true;
+}
+
+// R20：单 lane 标量奇尾体的发射（PYADAMAS_VECT_TAIL_SCALAR）。
+bool VectPlanner::Loop::emit_body_scalar() {
+    for (size_t i = 0; i < BI.size(); ++i)
+        if (!emit_scalar_instr(i)) return false;
+    return true;
+}
+
+// R21：组件轴 SLP 的展开发射（PYADAMAS_VECT_SLP）。
+bool VectPlanner::Loop::emit_body_slp() {
+    for (int it = 0; it < slp_iters; ++it) {
+        slp_disp = slp_coef * (slp_lo + it) * 8;
+        for (size_t i = 0; i < BI.size(); ++i) {
+            if (role[i] == Role::Skip) continue;
+            if (slp_packed.find(static_cast<int>(i)) == slp_packed.end()) {
+                if (!emit_scalar_instr(i)) return false;
+                continue;
+            }
+            const Inst& in = BI[i];
+            switch (role[i]) {
+                case Role::Load: {
+                    MReg rd = tmp_reg[resolve_src(in.dst)];
+                    if (rd == kMRegNone) return false;
+                    const Access& a = accesses[static_cast<size_t>(acc_at[i])];
+                    gen_.emit2(MOp::kMovupd,
+                               AsmGen::op_mem(bases[static_cast<size_t>(a.bidx)].reg,
+                                              slp_disp + a.off * 8),
+                               rd);
+                    break;
+                }
+                case Role::Bin: {
+                    if (in.op != IrOp::Bin) return false;
+                    MReg rd = tmp_reg[resolve_src(in.dst)];
+                    MReg ra = xmm_of(in.a);
+                    MReg rb = xmm_of(in.b);
+                    if (rd == kMRegNone || ra == kMRegNone || rb == kMRegNone) return false;
+                    MOp op = MOp::kAddpd;
+                    switch (in.bop) {
+                        case BinKind::Add: op = MOp::kAddpd; break;
+                        case BinKind::Sub: op = MOp::kSubpd; break;
+                        case BinKind::Mul: op = MOp::kMulpd; break;
+                        case BinKind::Div: op = MOp::kDivpd; break;
+                        default: return false;
+                    }
+                    if (rd != ra) gen_.emit2(MOp::kMovapd, ra, rd);
+                    gen_.emit2(op, rb, rd);
+                    break;
+                }
+                case Role::MapStore: {
+                    MReg rc = xmm_of(in.c);
+                    if (rc == kMRegNone) return false;
+                    const Access& a = accesses[static_cast<size_t>(acc_at[i])];
+                    gen_.emit2(MOp::kMovupd, rc,
+                               AsmGen::op_mem(bases[static_cast<size_t>(a.bidx)].reg,
+                                              slp_disp + a.off * 8));
+                    break;
+                }
+                default: return false;
+            }
         }
     }
     return true;

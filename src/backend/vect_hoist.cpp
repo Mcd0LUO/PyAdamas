@@ -64,4 +64,13 @@ bool vect_guard_prov_on() {
     return on;
 }
 
+// R21：组件轴 SLP（默认开；=0 时 slp 恒 false、产物逐字节不变）。
+bool vect_slp_on() {
+    static const bool on = [] {
+        const char* e = std::getenv("PYADAMAS_VECT_SLP");
+        return !(e != nullptr && std::strcmp(e, "0") == 0);
+    }();
+    return on;
+}
+
 }  // namespace pyadamas

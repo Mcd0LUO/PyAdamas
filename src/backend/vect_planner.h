@@ -361,6 +361,26 @@ public:
         // 进入时 JREG == n-1、K == coef*8*(n-1)、入口守卫已全部通过；只处理
         // 元素 n-1，发完由调用方把 JREG 推进到 n。
         bool emit_body_scalar();
+        // ── R21：组件轴 SLP（PYADAMAS_VECT_SLP，默认开）──────────────────
+        // 循环体的 K 条语句结构完全相同、只有元素偏移差 1（`b[i*7+k] += dt*b[i*7+3+k]`，
+        // k=0,1,2）：lane 轴从「循环迭代」换成「组件偏移」，相邻两条语句合成一条
+        // 2-lane packed 操作（contiguous movupd 装载/写出）。只在 trip 与起始值都是
+        // 编译期常量时启用，并把循环整体展开；判据全是 IR 结构（见 slp_plan）。
+        // =0 时 slp 恒 false，发射序列与改动前逐字节相同。
+        bool slp = false;
+        int64_t slp_lo = 0;            // 展开起点（归纳槽在循环外的唯一写入常量）
+        int64_t slp_hi = 0;            // 循环上界（n_op 立即数）
+        int slp_iters = 0;             // 展开份数 = hi - lo
+        int64_t slp_coef = 0;          // 下标族步长 coef（>1）
+        int64_t slp_disp = 0;          // 当前展开迭代相对基址的字节位移
+        std::unordered_map<int, int> slp_packed;   // lane0 体块位置 → lane1 位置
+        bool slp_plan();               // 分析与判据（实现在 vect_planner_slp.cpp）
+        bool emit_body_slp();          // 展开发射（实现在 vect_planner_body.cpp）
+        bool emit_slp_entry();         // 展开入口守卫 j==LO（vect_planner_slp.cpp）
+        bool emit_slp_exit();          // 展开出口 JREG=HI（同上）
+        // 单条「标量体」指令发射（R20 奇尾与 R21 SLP 余数共用；地址按 slp 模式
+        // 用 slp_disp 展开位移，否则走 JREG/K 计数器）。
+        bool emit_scalar_instr(size_t i);
         bool avx_int = true;          // 体块纯整数 → 可走 4-lane
         VAvx2Ctx avx;                 // AVX2 发射上下文
         std::string vexit;            // 两条循环的公共出口标签
