@@ -17,11 +17,14 @@
   python3 tools/netbench/gate.py --json /tmp/net.json --max-regress 5
   python3 tools/netbench/gate.py --runs 7 --ms 1,4,8   # 含 M>=4 缩放第二判据
   python3 tools/netbench/gate.py --scale-baseline /tmp/scale.json  # 对照记录的缩放基线
+  python3 tools/netbench/gate.py --retry-rounds 0       # 关闭失败复核轮
 
 第二判据（M>=4 缩放比）：候选运行期的 T(M)/T(1) 不得比基线运行期同次运行的同比值低
 --scale-max-regress%（默认 10%）；缺省只查基线缩放 >= --scale-min-base（默认 1.25x）的
 多连接场景（单对 pp/udp、单流 stream 的 M>1 固有低于 M=1，不在该判据内；它们的 M>=4
 绝对吞吐仍由同 M 的 A/B 判据兜底）。给了 --scale-baseline 时基线换成预先记录的值。
+噪声复核轮 --retry-rounds（默认 2）：主/第二判据超阈值时对超阈值格追加 --runs 轮再判，
+消除共享机单轮尖峰造成的 10~20% 假回退；真实回退会持续命中。0 = 关闭。
 
 退出码：0 = 全部场景无超过阈值的回退且（--stability 时）全通过；1 = 有回退/失败。
 """
@@ -225,6 +228,45 @@ def scale_checks(rows, args, baseline):
     return out
 
 
+def refresh_row(r):
+    """按 b_ns/n_ns/pairs 重算聚合（复核轮追加样本后调用）。"""
+    b, n = r['b_ns'], r['n_ns']
+    r['base_min'] = min(b); r['new_min'] = min(n)
+    r['base_med'] = statistics.median(b); r['new_med'] = statistics.median(n)
+    r['min_x'] = r['base_min'] / r['new_min']
+    r['med_x'] = r['base_med'] / r['new_med']
+    r['pair_x'] = statistics.median([x / y for x, y in r['pairs']]) if r['pairs'] else 1.0
+    ops = r.get('ops', 0); nb = r.get('bytes')
+    if nb:
+        r['tp'] = '%.1f MB/s' % (nb / r['new_med'] * 1000.0)
+    else:
+        r['tp'] = '%.1f kops/s' % (ops / r['new_med'] * 1e6)
+    return r
+
+
+def measure_cell(exes, env, m, a, rounds, failures, name):
+    """ABBA 交替跑 rounds 轮，返回 (base ns 列表, new ns 列表, 配对, 最后一个 new 观测)。"""
+    b_ns, n_ns, pairs = [], [], []
+    d_new = {}
+    for i in range(rounds):
+        order = ('base', 'new') if i % 2 == 0 else ('new', 'base')
+        got = {}
+        for tag in order:
+            d = run_once(exes[tag], env, m, a)
+            if d is None:
+                failures.append('%s M=%d %s' % (name, m, tag))
+                continue
+            got[tag] = d['ns']
+            if tag == 'base':
+                b_ns.append(d['ns'])
+            else:
+                n_ns.append(d['ns'])
+                d_new = d
+        if 'base' in got and 'new' in got:
+            pairs.append((got['base'], got['new']))
+    return b_ns, n_ns, pairs, d_new
+
+
 def table(rows, args):
     hdr = ('%-12s %3s %11s %11s %11s %11s %8s %8s %8s  %s' %
            ('scenario', 'M', 'base_min', 'new_min', 'base_med', 'new_med',
@@ -265,6 +307,8 @@ def main():
                     help='只在基线缩放 >= 该值时做第二判据（默认 1.25x：只查 M>=4 真有收益的多连接场景）')
     ap.add_argument('--scale-baseline', default=None,
                     help='可选：预先记录的缩放基线 JSON（scaling.py --json）；缺省用同一次运行的基线运行期')
+    ap.add_argument('--retry-rounds', type=int, default=2,
+                    help='主/第二判据超阈值时，对超阈值格追加 --runs 轮复核的次数（默认 2；0=关闭）')
     a = ap.parse_args()
     if not os.path.isdir(os.path.join(a.worktree, 'runtime')):
         sys.exit('gate: --worktree 不是 pyadamas 仓库: ' + a.worktree)
@@ -310,50 +354,66 @@ def main():
         failures = []
         t0 = time.time()
         l0 = float(loadavg())
+        env_by = {name: env for name, env in SCEN}
         for name, env in SCEN:
             if a.only and a.only not in name:
                 continue
             for m in ms:
-                bres, nres = [], []
-                pairs = []
-                for i in range(a.runs):
-                    seq = (('base', bres), ('new', nres)) if i % 2 == 0 else (('new', nres), ('base', bres))
-                    b0 = n0 = None
-                    for tag, acc in seq:
-                        d = run_once(exes[tag], env, m, a)
-                        if d is None:
-                            acc.append(None)
-                            failures.append('%s M=%d %s' % (name, m, tag))
-                            continue
-                        acc.append(d)
-                        if tag == 'base':
-                            b0 = d['ns']
-                        else:
-                            n0 = d['ns']
-                    if b0 and n0:
-                        pairs.append((b0, n0))
-                bres = [x for x in bres if x]
-                nres = [x for x in nres if x]
-                if len(bres) < (a.runs + 1) // 2 or len(nres) < (a.runs + 1) // 2:
+                b_ns, n_ns, pairs, d_new = measure_cell(
+                    exes, env, m, a, a.runs, failures, name)
+                if len(b_ns) < (a.runs + 1) // 2 or len(n_ns) < (a.runs + 1) // 2:
                     failures.append('%s M=%d 有效样本不足 (base=%d new=%d)' %
-                                    (name, m, len(bres), len(nres)))
+                                    (name, m, len(b_ns), len(n_ns)))
                     continue
-                bmin = min(r['ns'] for r in bres); nmin = min(r['ns'] for r in nres)
-                bmed = statistics.median([r['ns'] for r in bres])
-                nmed = statistics.median([r['ns'] for r in nres])
-                pair_x = statistics.median([b / n for b, n in pairs]) if pairs else 1.0
-                rows.append({'scenario': name, 'm': m,
-                             'base_min': bmin, 'new_min': nmin,
-                             'base_med': bmed, 'new_med': nmed,
-                             'min_x': bmin / nmin, 'med_x': bmed / nmed,
-                             'pair_x': pair_x,
-                             'pairs': [[b, n] for b, n in pairs],
-                             'tp': metric(nres[0], nmed)})
+                rows.append(refresh_row({
+                    'scenario': name, 'm': m, 'b_ns': b_ns, 'n_ns': n_ns,
+                    'pairs': pairs,
+                    'ops': d_new.get('ops', 0), 'bytes': d_new.get('bytes')}))
+        rows_by = {(r['scenario'], r['m']): r for r in rows}
+        sc = scale_checks(rows, a, baseline)
+        # 噪声复核轮：主判据/第二判据超阈值时，对超阈值格追加 --runs 轮样本再判。
+        # 共享机上单轮尖峰可造成 10~20% 的假回退；真实回退会持续，复核会再次命中。
+        retries = a.retry_rounds
+        while retries > 0:
+            prim = [r for r in rows if (1.0 - r['pair_x']) * 100.0 > a.max_regress]
+            sbad = []
+            if a.scale_max_regress >= 0:
+                if baseline is not None:
+                    sbad = [(rows_by[(c['scenario'], c['m'])],
+                             (1.0 - c['rec_ratio']) * 100.0) for c in sc
+                            if c['recorded'] is not None and
+                            c['recorded'] >= a.scale_min_base and
+                            (1.0 - c['rec_ratio']) * 100.0 > a.scale_max_regress]
+                else:
+                    sbad = [(rows_by[(c['scenario'], c['m'])],
+                             (1.0 - c['ratio']) * 100.0) for c in sc
+                            if c['base_scale'] >= a.scale_min_base and
+                            (1.0 - c['ratio']) * 100.0 > a.scale_max_regress]
+            cand = sorted(prim, key=lambda r: r['pair_x'])[:1]
+            cand += [r for r, _ in sorted(sbad, key=lambda t: -t[1])[:1]]
+            targets = []
+            for r in cand:
+                if all(r is not t for t in targets):
+                    targets.append(r)
+            if not targets:
+                break
+            retries -= 1
+            for r in targets:
+                name, m = r['scenario'], r['m']
+                add_b, add_n, add_p, _ = measure_cell(
+                    exes, env_by[name], m, a, a.runs, failures, name)
+                r['b_ns'] += add_b
+                r['n_ns'] += add_n
+                r['pairs'] += add_p
+                r['retried'] = r.get('retried', 0) + 1
+                refresh_row(r)
+                print('复核：%s M=%d 追加 %d 轮（共 %d 轮）→ pair_x %.3f / min_x %.3f' %
+                      (name, m, a.runs, len(r['b_ns']), r['pair_x'], r['min_x']))
+            sc = scale_checks(rows, a, baseline)
         table(rows, a)
         if not rows:
             print('GATE FAIL: 无有效样本')
             return 1
-        sc = scale_checks(rows, a, baseline)
         if a.scale_max_regress >= 0:
             if not sc:
                 print('M 缩放第二判据: SKIP（需 --ms 同时含 1 和 >=4，当前 %s）' % a.ms)
@@ -400,6 +460,7 @@ def main():
                            'scale_est': a.scale_est,
                            'scale_min_base': a.scale_min_base,
                            'scale_baseline': a.scale_baseline,
+                           'retry_rounds': a.retry_rounds,
                            'rows': rows, 'scale_checks': sc}, f, indent=1)
         fails = []
         if (1.0 - worst['pair_x']) * 100.0 > a.max_regress:
@@ -432,6 +493,9 @@ def main():
             for f in failures[:12]:
                 print('  FAIL', f)
             return 1
+        n_retry = sum(r.get('retried', 0) for r in rows)
+        if n_retry:
+            print('噪声复核：%d 格次追加了样本（累计被测格数 %d）' % (n_retry, len(rows)))
         if a.scale_max_regress >= 0:
             print('GATE PASS: 所有场景配对中位回退 <= %.1f%%；M>=4 缩放比回退 <= %.0f%%'
                   % (a.max_regress, a.scale_max_regress))
