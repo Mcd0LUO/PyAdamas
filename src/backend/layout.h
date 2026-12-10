@@ -17,6 +17,8 @@ namespace pyadamas {
 // PYADAMAS_ALIGN_HOTLOOP（默认开，=0 回退）：融合函数内热循环头 64B 对齐开关
 // （定义在 layout.cpp；R19）。
 bool align_hotloop_on();
+bool fn_align_on();          // PYADAMAS_FN_ALIGN：.LfN 标签排在 .p2align 之前还是之后
+bool align_cond_on();        // PYADAMAS_ALIGN_COND：循环头对齐只给条件分支结尾的候选块
 
 // compute_block_layout 的附加布局信息（不改变发射顺序本身，只给发射器提供
 // 「地址稳定化」所需的提示）。背景：基本块重排+守卫链融合会改变热循环的
