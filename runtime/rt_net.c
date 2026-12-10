@@ -47,6 +47,7 @@ int64_t pa_net_getsockopt_int(int64_t fd, int64_t level, int64_t name) { (void)f
 void pa_net_sbuf_on_vt_block(void) {}
 void pa_net_sbuf_on_vt_exit(void) {}
 void pa_net_sbuf_on_vt_exit_noraise(void) {}
+void pa_net_sbuf_vt_dispose(void** slot) { (void)slot; }
 
 #else /* POSIX */
 
@@ -244,16 +245,23 @@ typedef struct NetRbuf {
 static _Atomic(NetRbuf*) net_rbuf_tab[NET_NB_FDS];
 
 /* M=1 单线程调度下没有并发读者：每 recv 两次 uncontended lock/unlock 是白付
-   （实测 ~30ns/次）。M>1 才真的需要 per-fd 私有锁，保持原路径。 */
-static int net_mt_mode(void) {
-    static int mt = -1;
-    /* M>1 由第一次 `go` 时的 vt_ensure 定下来；若此前主线程先做过一次 recv，
-       缓存到的 0 会在下次调用时被纠正（只可能 0→1，不会反向）。 */
-    if (mt <= 0) mt = pa_mt_concurrent_mode() ? 1 : 0;
-    return mt;
-}
+   （实测 ~30ns/次）。M>1 才真的需要 per-fd 私有锁，保持原路径。
+   模式由 rt_vthread.c 在第一次 `go` 时写进 pa_mt_concurrent_flag（只 0→1），
+   这里一次全局 int 读即可 —— 原先每次调 pa_mt_concurrent_mode() 是跨 TU 调用，
+   M=1 的 recv 路径（RB 锁 + 发送聚合判定）每次 IO 要摸两次。 */
+static int net_mt_mode(void) { return pa_mt_concurrent_flag; }
 #define NET_RB_LOCK(rb) do { if (net_mt_mode()) pthread_mutex_lock(&(rb)->mu); } while (0)
 #define NET_RB_UNLOCK(rb) do { if (net_mt_mode()) pthread_mutex_unlock(&(rb)->mu); } while (0)
+
+/* M>1 的接收批量上限单独放大：发送侧聚合（下方 NetSv 段）+ 更大的读块一起
+   把跨核唤醒次数从「每 64KB 一次」降到「每 256KB 一次」—— M>1 流式吞吐的
+   瓶颈是跨核唤醒/往返，不是拷贝。M=1 的 64KB 口径（R15 已结账）保持不变；
+   PYADAMAS_NET_SNDBUF=0 时回到 R15 口径。 */
+#define NET_RBUF_CAP_MT (256 * 1024)
+static int net_sndbuf_env_on(void);   /* 定义在发送侧跨调用合并段 */
+static int net_rbuf_cap(void) {
+    return (net_sndbuf_env_on() && net_mt_mode()) ? NET_RBUF_CAP_MT : NET_RBUF_CAP;
+}
 
 static int net_recvbuf_on(void) {
     static int on = -1;
@@ -399,9 +407,11 @@ static int net_sbuf_flush_depth;   /* 阻塞冲刷重入保护（挂起钩子内
    任何非 send_all 的 net 操作都清掉突发态。 */
 static unsigned char net_sbuf_hot[NET_NB_FDS];
 
+static void net_sv_touch(int64_t fd);   /* M>1 私有缓冲：结束突发态并尽力冲刷 */
 static void net_sbuf_touch(int64_t fd) {
     int fdi = (int)fd;
     if (fdi >= 0 && fdi < NET_NB_FDS) net_sbuf_hot[fdi] = 0;
+    net_sv_touch(fd);
 }
 
 static void net_sbuf_mark_hot(int64_t fd) {
@@ -422,7 +432,7 @@ static int net_sndbuf_env_on(void) {
    所以这里每次现查、不缓存 —— 不能因为「早期在主线程做过一次 send_all」就把
    并发布尔值固化。 */
 static int net_sndbuf_on(void) {
-    return net_sndbuf_env_on() && !pa_mt_concurrent_mode();
+    return net_sndbuf_env_on() && !pa_mt_concurrent_flag;
 }
 
 /* 这次 send_all 能否进缓冲（fd 是 net 自建 fd，种类/非阻塞状态都有记账）。 */
@@ -576,9 +586,234 @@ static void net_sbuf_del(int fd) {
     free(sb);
 }
 
+/* ── M>1：每 vthread 私有发送缓冲（同一个 PYADAMAS_NET_SNDBUF 开关）──────────
+   R20 的发送聚合只在 M=1 启用（全局表/链无锁；M>1 担心「用户态缓冲里的字节
+   不在内核」会饿死别的核上的对端）。这里给 M>1 一个安全版本：
+
+   归属：每个 vthread 钉在自己的 home M 上（不迁移）、同一时刻只在一处运行，
+   所以缓冲归**产生数据的 vthread** 私有 —— 无锁、无跨 M 共享、无全局链。
+   饿死前提因此不成立：字节只会在本 vthread 继续跑时堆积，堆满即冲刷；本
+   vthread 阻塞/退出前的钩子还会再冲一次。对端在别的核上等的是内核队列里的
+   数据，而本 vthread 一旦让出，数据必然已推进（或至少尝试推进）内核 —— 不
+   存在「消费者在别的核等一个还躺在别人用户态缓冲里、而生产者不打算再运行」
+   的窗口。
+
+   与 M=1 相同的语义面：只对 net 自建**阻塞 stream** fd 生效；突发检测保证
+   每条消息直发（ping-pong 零聚合开销）；冲刷点覆盖满/同 fd 直发/close/
+   shutdown/set_nonblocking/recv·recvfrom·wait 入口/挂起/退出。
+   已知边界：同一 fd 上多个 vthread 并发 send_all 时，跨 vthread 的发送顺序
+   退化为块级（块内有序；与内核并发 send 的竞态同量级），bufio 同类边界。 */
+#define NET_SVBUF_MIN (8 * 1024)
+#define NET_SVBUF_CAP (256 * 1024)
+
+typedef struct NetSv {
+    char* data;
+    int cap;
+    int off;   /* 已发出但还没搬走的前缀 */
+    int len;   /* [off, off+len) 是待发字节 */
+    int grow;  /* 上一次把缓冲发满 → 下次发空前扩容 */
+    int fd;    /* 当前聚合的 fd；-1 = 未绑定 */
+    int hot;   /* 上一次同 fd 操作是 send_all（突发态） */
+} NetSv;
+
+static int net_sv_on(void) {
+    /* 用 rt_net.c 自己缓存的 M 模式（net_mt_mode），避免每个 IO 一次跨 TU 调用；
+       模式只可能 0→1（第一次 go 时定下来），与 net_mt_mode 的缓存语义一致。 */
+    return net_sndbuf_env_on() && net_mt_mode();
+}
+
+static void net_sv_grow(NetSv* sv) {
+    if (sv->cap >= NET_SVBUF_CAP) return;
+    int nc = sv->cap * 2;
+    if (nc > NET_SVBUF_CAP) nc = NET_SVBUF_CAP;
+    char* nd = (char*)malloc((size_t)nc);
+    if (!nd) return;   /* 分配失败：保持当前容量继续用 */
+    free(sv->data);
+    sv->data = nd;
+    sv->cap = nc;
+}
+
+/* 取本 vthread 的缓冲（懒分配；不在 vthread 里/分配失败返回 NULL）。
+   只在调用方已确认是 net 自建阻塞 stream fd 时才调。 */
+static NetSv* net_sv_get(void) {
+    void** slot = pa_vt_net_sbuf_slot();
+    if (!slot) return NULL;
+    NetSv* sv = (NetSv*)*slot;
+    if (sv) return sv;
+    sv = (NetSv*)calloc(1, sizeof(NetSv));
+    if (!sv) return NULL;
+    sv->data = (char*)malloc(NET_SVBUF_MIN);
+    if (!sv->data) { free(sv); return NULL; }
+    sv->cap = NET_SVBUF_MIN;
+    sv->fd = -1;
+    *slot = sv;
+    return sv;
+}
+
+/* 本 vthread 缓冲的冲刷（M=1 的 net_sbuf_flush_ex 的私有版：没有 pending
+   链，在途状态就是 len > 0）。complete=0：非阻塞试一次；complete=1：循环到
+   发完，EAGAIN 走调度器等待（与 send_all 的阻塞语义一致）。noraise=1 时硬
+   错误丢弃该缓冲而不抛（尽力冲刷钩子用）。 */
+static void net_sv_flush(NetSv* sv, int complete, int noraise) {
+    int fd = sv->fd;
+    while (sv->len > 0) {
+        ssize_t n;
+        do {
+            n = send(fd, sv->data + sv->off, (size_t)sv->len, MSG_NOSIGNAL | MSG_DONTWAIT);
+        } while (n < 0 && errno == EINTR);
+        if (n > 0) {
+            sv->off += (int)n;
+            sv->len -= (int)n;
+            if (sv->len == 0) sv->off = 0;
+            continue;
+        }
+        if (n == 0) break;
+        if (errno != EAGAIN && errno != EWOULDBLOCK) {
+            sv->len = 0;
+            sv->off = 0;
+            if (!noraise) net_raise("send_all", errno);
+            return;
+        }
+        if (!complete || net_sbuf_flush_depth) return;
+        if (net_fd_nonblocking_io(fd)) {
+            /* 缓冲只对阻塞 fd 启用；若期间被改成非阻塞（不应发生），按 EAGAIN 处理 */
+            sv->len = 0;
+            sv->off = 0;
+            if (!noraise) net_raise("send_all", errno);
+            return;
+        }
+        net_sbuf_flush_depth++;
+        net_eagain_wait(fd, POLLOUT, "send_all");
+        net_sbuf_flush_depth--;
+    }
+    if (sv->len == 0) {
+        sv->off = 0;
+        if (sv->grow && sv->cap < NET_SVBUF_CAP) {
+            net_sv_grow(sv);
+            sv->grow = 0;
+        }
+    }
+}
+
+/* 进缓冲资格：net 自建阻塞 stream fd（懒查记账）。 */
+static int net_sv_ok(int64_t fd) {
+    int fdi = (int)fd;
+    if (fdi < 0 || fdi >= NET_NB_FDS) return 0;
+    if (net_kind_get(fdi) != NET_KIND_STREAM) return 0;
+    return !net_fd_nonblocking_io(fdi);
+}
+
+/* 聚合一次 send_all。返回 1 = 已由缓冲接管；返回 0 = 数据比缓冲上限还大
+   （或分配失败），调用方走直接发送路径（pending 已冲掉）。 */
+static int net_sv_append(NetSv* sv, PyAdamasStr* data) {
+    if ((int64_t)sv->off + sv->len + data->len > sv->cap) {
+        if ((int64_t)sv->len + data->len <= sv->cap) {
+            /* 尾部放不下但整体放得下：把已发前缀搬掉 */
+            memmove(sv->data, sv->data + sv->off, (size_t)sv->len);
+            sv->off = 0;
+        } else {
+            net_sv_flush(sv, 1, 0);
+            if (sv->len > 0 || data->len > sv->cap) return 0;
+        }
+    }
+    memcpy(sv->data + sv->off + sv->len, data->data, (size_t)data->len);
+    sv->len += (int)data->len;
+    if (sv->off + sv->len >= sv->cap) {   /* 尾部填满：立即发 */
+        net_sv_flush(sv, 1, 0);
+        sv->grow = 1;
+    }
+    return 1;
+}
+
+/* send_all 的 M>1 分支：返回 1 = 整个 data 已进缓冲（调用方直接返回 len）。
+   只在「上一次同 fd 操作也是 send_all」即突发态里聚合（第一条直发，低延迟
+   ping-pong 语义与 M=1 一致）。 */
+static int net_sv_send_all(int fdi, PyAdamasStr* data) {
+    if (!net_sv_ok(fdi)) return 0;
+    NetSv* sv = net_sv_get();
+    if (!sv) return 0;
+    if (sv->fd != fdi) {   /* 换 fd：先把旧 fd 的待发数据发完（顺序优先） */
+        if (sv->len > 0) net_sv_flush(sv, 1, 0);
+        sv->fd = fdi;
+        sv->hot = 0;
+    }
+    if (sv->hot || sv->len > 0) {
+        if (net_sv_append(sv, data)) {
+            sv->hot = 1;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* 直发成功后标记突发态（下一次同 fd send_all 可聚合）。 */
+static void net_sv_mark_hot(int fdi) {
+    NetSv* sv = net_sv_get();
+    if (!sv) return;
+    if (sv->fd != fdi) {
+        if (sv->len > 0) net_sv_flush(sv, 1, 0);
+        sv->fd = fdi;
+    }
+    sv->hot = 1;
+}
+
+/* 冲本 vthread 在指定 fd 上的待发数据（其他 fd 的留在原处）。 */
+static void net_sv_flush_fd(int fdi, int complete, int noraise) {
+    if (!net_sv_on() || fdi < 0 || fdi >= NET_NB_FDS) return;
+    void** slot = pa_vt_net_sbuf_slot();
+    if (!slot || !*slot) return;
+    NetSv* sv = (NetSv*)*slot;
+    if (sv->len > 0 && sv->fd == fdi) net_sv_flush(sv, complete, noraise);
+}
+
+/* 非 send_all 的 net 操作入口：结束突发态；本方缓冲里的数据可能是对端回包
+   的前提，所以先尽力（非阻塞一次）推给内核。 */
+static void net_sv_touch(int64_t fd) {
+    if (!net_sv_on()) return;
+    int fdi = (int)fd;
+    if (fdi < 0 || fdi >= NET_NB_FDS) return;
+    void** slot = pa_vt_net_sbuf_slot();
+    if (!slot || !*slot) return;
+    NetSv* sv = (NetSv*)*slot;
+    if (sv->fd != fdi) return;
+    if (sv->len > 0) net_sv_flush(sv, 0, 1);
+    sv->hot = 0;
+}
+
+/* vthread 正常退出：阻塞发完再释放（退出的 vthread 不会再替自己冲刷）。 */
+static void net_sv_release(int noraise) {
+    void** slot = pa_vt_net_sbuf_slot();
+    if (!slot || !*slot) return;
+    NetSv* sv = (NetSv*)*slot;
+    *slot = NULL;
+    if (sv->len > 0) net_sv_flush(sv, 1, noraise);
+    free(sv->data);
+    free(sv);
+}
+
+/* rt_vthread.c 的 vt_abandon / vt_destroy 用：槽可能属于已死的 vthread，
+   直接按槽指针释放。不阻塞（调用点可能在退出收尾/拆堆途中）。 */
+void pa_net_sbuf_vt_dispose(void** slot) {
+    if (!slot || !*slot) return;
+    NetSv* sv = (NetSv*)*slot;
+    *slot = NULL;
+    if (sv->len > 0) net_sv_flush(sv, 0, 1);
+    free(sv->data);
+    free(sv);
+}
+
+
 /* vthread 挂起前：尽力把待发数据推给内核（非阻塞一次尝试）。不能阻塞等
    POLLOUT —— 正要挂起的这个 vthread 自己可能就是唯一的消费者。 */
 void pa_net_sbuf_on_vt_block(void) {
+    /* M>1：只冲**本 vthread** 的私有缓冲（不碰别的 vthread/别的 M 的数据）。 */
+    if (net_sv_on()) {
+        void** slot = pa_vt_net_sbuf_slot();
+        if (slot && *slot && !net_sbuf_flush_depth) {
+            NetSv* sv = (NetSv*)*slot;
+            if (sv->len > 0) net_sv_flush(sv, 0, 1);
+        }
+    }
     if (net_sbuf_pending_n == 0 || net_sbuf_flush_depth) return;
     net_sbuf_flush_all(0, 1);
 }
@@ -586,12 +821,14 @@ void pa_net_sbuf_on_vt_block(void) {
 /* vthread 退出前：阻塞发完（退出的 vthread 不会再替自己冲刷，数据必须进内核，
    否则对端可能永远等不到）。 */
 void pa_net_sbuf_on_vt_exit(void) {
+    if (net_sv_on()) net_sv_release(0);
     if (net_sbuf_pending_n == 0 || net_sbuf_flush_depth) return;
     net_sbuf_flush_all(1, 0);
 }
 
 /* 异常退出路径（栈上已无异常处理者）：发完但错误只丢弃不抛。 */
 void pa_net_sbuf_on_vt_exit_noraise(void) {
+    if (net_sv_on()) net_sv_release(1);
     if (net_sbuf_pending_n == 0 || net_sbuf_flush_depth) return;
     net_sbuf_flush_all(1, 1);
 }
@@ -743,6 +980,7 @@ int64_t pa_net_send(int64_t fd, PyAdamasStr* data) {
         if (n < 0) net_raise("send", errno);
         return (int64_t)n;
     }
+    if (net_sv_on()) net_sv_flush_fd((int)fd, 1, 0);
     net_sbuf_flush_fd((int)fd, 1, 0);   /* 同 fd 先冲缓冲，保持发送顺序 */
     for (;;) {
         ssize_t n;
@@ -775,14 +1013,20 @@ int64_t pa_net_send_all(int64_t fd, PyAdamasStr* data) {
        ping-pong 每个 RTT 的第一条 send_all 永远不走缓冲）。超过缓冲上限的大块
        直接写（append 内部先把 pending 冲掉，顺序不变）。 */
     int fdi = (int)fd;
-    if (fdi >= 0 && fdi < NET_NB_FDS && data->len > 0) {
-        NetSbuf* sb = net_sbuf_tab[fdi];
-        if ((net_sbuf_hot[fdi] || (sb && sb->len > 0)) && net_sbuf_ok(fd) &&
-            net_sbuf_append(fdi, data)) {
-            net_sbuf_hot[fdi] = 1;
-            return data->len;
+    if (fdi >= 0 && fdi < NET_NB_FDS && data->len > 0 && net_sndbuf_env_on()) {
+        if (__builtin_expect(net_mt_mode(), 0)) {
+            /* M>1：每 vthread 私有缓冲（见上面 NetSv 段的语义说明）。 */
+            if (net_sv_send_all(fdi, data)) return data->len;
+        } else {
+            NetSbuf* sb = net_sbuf_tab[fdi];
+            if ((net_sbuf_hot[fdi] || (sb && sb->len > 0)) && net_sbuf_ok(fd) &&
+                net_sbuf_append(fdi, data)) {
+                net_sbuf_hot[fdi] = 1;
+                return data->len;
+            }
         }
     }
+    if (net_sv_on()) net_sv_flush_fd(fdi, 1, 0);   /* 同 fd 先冲，保持发送顺序 */
     net_sbuf_flush_fd(fdi, 1, 0);
     while (sent < data->len) {
         ssize_t n;
@@ -798,7 +1042,11 @@ int64_t pa_net_send_all(int64_t fd, PyAdamasStr* data) {
         if (errno != EAGAIN && errno != EWOULDBLOCK) net_raise("send_all", errno);
         net_eagain_wait(fd, POLLOUT, "send_all");
     }
-    if (sent > 0) net_sbuf_mark_hot(fd);   /* 进入突发态：紧接着的 send_all 可聚合 */
+    if (sent > 0) {
+        /* 进入突发态：紧接着的同 fd send_all 可聚合。 */
+        if (net_sv_on()) net_sv_mark_hot(fdi);
+        else net_sbuf_mark_hot(fd);
+    }
     return sent;
 }
 
@@ -857,6 +1105,7 @@ PyAdamasStr* pa_net_recv(int64_t fd, int64_t n) {
     if (fdi < 0 || fdi >= NET_NB_FDS || net_kind_get(fdi) != NET_KIND_STREAM)
         return net_recv_direct(fd, n);
     NetRbuf* rb = net_rbuf_get(fdi);
+    const int rcap = net_rbuf_cap();   /* M>1 用更大的批量读块（见 net_rbuf_cap） */
     for (;;) {
         NET_RB_LOCK(rb);
         int avail = rb->len - rb->off;
@@ -877,7 +1126,7 @@ PyAdamasStr* pa_net_recv(int64_t fd, int64_t n) {
             NET_RB_UNLOCK(rb);
             return s;
         }
-        if (n > NET_RBUF_CAP) {
+        if (n > rcap) {
             /* 单次要得比缓冲还多：缓冲区已空，直接读进目标串（保持零拷贝）。 */
             NET_RB_UNLOCK(rb);
             return net_recv_direct(fd, n);
@@ -886,9 +1135,9 @@ PyAdamasStr* pa_net_recv(int64_t fd, int64_t n) {
            数据、是流水型负载）才倍增到 64KB —— 只有真的按批收的连接才占大内存。
            MSG_DONTWAIT 不阻塞，锁内 syscall 的临界区只有这次拷贝；EAGAIN 必须
            解锁后再挂起（挂起期间不能持 fd 锁，同 M 的其它 vthread 可能用同一 fd）。 */
-        if (rb->grow && rb->cap < NET_RBUF_CAP) {
+        if (rb->grow && rb->cap < rcap) {
             int nc = rb->cap * 2;
-            if (nc > NET_RBUF_CAP) nc = NET_RBUF_CAP;
+            if (nc > rcap) nc = rcap;
             char* nd = (char*)malloc((size_t)nc);
             if (nd) {
                 free(rb->data);
@@ -1091,6 +1340,7 @@ PyAdamasList* pa_net_recvfrom(int64_t fd, int64_t n) {
 
 void pa_net_close(int64_t fd) {
     net_sbuf_touch(fd);
+    if (net_sv_on()) net_sv_flush_fd((int)fd, 1, 0);   /* close 前先把待发数据发完 */
     net_kind_set((int)fd, NET_KIND_UNKNOWN);
     net_rbuf_del((int)fd);
     net_nb_del((int)fd);
@@ -1112,6 +1362,7 @@ void pa_net_shutdown(int64_t fd, int64_t how) {
        字节，排空后才返回 0）；缓冲里的字节是同一批已排队数据，保留它们才能
        保持与无缓冲路径逐字节一致。 */
     net_sbuf_flush_fd((int)fd, 1, 0);   /* 先发完再 shutdown（FIN 在数据之后） */
+    if (net_sv_on()) net_sv_flush_fd((int)fd, 1, 0);
     if (shutdown((int)fd, h) != 0) net_raise("shutdown", errno);
 }
 
@@ -1119,6 +1370,7 @@ void pa_net_set_nonblocking(int64_t fd, int64_t on) {
     net_sbuf_touch(fd);
     /* 切模式前把缓冲发完：send_all 已返回成功的数据必须先交内核，否则切到
        非阻塞后就没有合法的冲刷点了。 */
+    if (net_sv_on()) net_sv_flush_fd((int)fd, 1, 0);
     net_sbuf_flush_fd((int)fd, 1, 0);
     int flags = fcntl((int)fd, F_GETFL, 0);
     if (flags < 0) net_raise("set_nonblocking", errno);

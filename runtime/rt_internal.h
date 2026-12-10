@@ -2388,6 +2388,10 @@ void pa_vt_join(int64_t h);
 void pa_vt_sleep(int64_t ms);
 /* 当前是否运行在 vthread 调度器里（rt_net.c 用来决定阻塞 syscall 前是否协作等待）。 */
 int64_t pa_vt_active(void);
+/* M>1 并发模式标志（0/1，第一次 go 时定下来，只可能 0->1）：rt_net.c 的热路径
+   直接读它，避免每个 net IO 一次跨 TU 的 pa_mt_concurrent_mode() 调用。
+   M=1 程序恒 0；M>1 在 vt_ensure 里与 vt_mt_concurrent 一同置位。 */
+extern int pa_mt_concurrent_flag;
 /* vthread 里的 fd 等待：events 位 1=可读 2=可写；无限等待走调度器 poll 集。 */
 int64_t pa_vt_wait_fd(int64_t fd, int64_t events, int64_t timeout_ms);
 /* 同 pa_vt_wait_fd，但调用方**已经知道 fd 未就绪**（阻塞 fd 上刚拿到 EAGAIN）：
@@ -2395,10 +2399,17 @@ int64_t pa_vt_wait_fd(int64_t fd, int64_t events, int64_t timeout_ms);
 int64_t pa_vt_wait_fd_nowait(int64_t fd, int64_t events);
 /* rt_net.c 的 send 侧跨调用合并（PYADAMAS_NET_SNDBUF）冲刷钩子：vthread 即将
    挂起 / 退出前把用户态待发数据推给内核。无待发数据时是一次全局 int 读，
-   M>1 下恒为空（该模式不启用发送缓冲）。 */
+   M>1 下走「每 vthread 私有缓冲」路径（见 rt_net.c NetSv 段）。 */
 void pa_net_sbuf_on_vt_block(void);
 void pa_net_sbuf_on_vt_exit(void);
 void pa_net_sbuf_on_vt_exit_noraise(void);
+/* rt_net.c 的 M>1 每 vthread 发送缓冲归属槽：vthread 钉在 home M 上且同一
+   时刻只在该 M 运行，所以槽内状态由本 vthread 独占，无需锁。返回
+   &vt_current->net_sbuf；没有 vthread 上下文返回 NULL。 */
+void** pa_vt_net_sbuf_slot(void);
+/* 被放弃（永久阻塞）/销毁的 vthread 遗留的发送缓冲：尽力冲刷后释放。
+   rt_vthread.c 在 vt_abandon / vt_destroy 调（槽仍归该 vthread）。 */
+void pa_net_sbuf_vt_dispose(void** slot);
 void pa_vt_shutdown(void);
 void pa_vt_gc_scan(void);
 void* pa_chan_new(int64_t kind, int64_t cap);
