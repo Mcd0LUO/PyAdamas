@@ -178,6 +178,7 @@ typedef struct PaVtM {
     int64_t last_run_ns;   /* 本 M 上次跑完用户 vthread 的时间（spin 启发式） */
     int64_t spin_next_ns;  /* 下次允许空闲 spin 的时间点（自适应退避） */
     int64_t spin_backoff_ns; /* 连续 spin 未命中后的退避量（命中即清零） */
+    int64_t spin_hit_ns;   /* netperf4：最近一次 spin 命中的时间（命中后的「保持自旋」窗口） */
     int64_t wake_ns;       /* 最近 poll 等待的唤醒耗时（只统计短等待样本） */
     int wake_short;        /* 近期「等到了且来得快（<200µs）」的样本数（带衰减） */
     int wake_long;         /* 近期「等到但等了很久」的样本数（带衰减） */
@@ -1002,6 +1003,16 @@ static int vt_spin_budget_us(void) {
     return vt_spin_us;
 }
 
+/* netperf4（R26）：spin 命中后的保持窗口（ns）。=0 回退旧判据。 */
+static int vt_spin_hit_keep_ns(void) {
+    static int v = -1;
+    if (v < 0) {
+        const char* e = getenv("PYADAMAS_VT_SPIN_HIT");
+        v = (e && e[0] == '0' && e[1] == 0) ? 0 : 200000;
+    }
+    return v;
+}
+
 #if defined(__x86_64__) || defined(__i386__)
 #define VT_CPU_RELAX() __builtin_ia32_pause()
 #else
@@ -1019,12 +1030,22 @@ static int vt_spin_idle(void) {
     if (m->poll_n == 0) return 0;   /* 只有在等 fd 时才空转；队列入队由 cond 唤醒 */
     /* 多数 fd 等待都是长等待（数据要 0.1～1ms 后才来）：空转 25µs 必然落空，纯烧 CPU。
        短等待占多数（ping-pong/流水收包）才说明「对端很快会来」。 */
-    if (m->wake_short <= m->wake_long) return 0;
+    /* netperf4（R26）：spin 命中后的短窗口内忽略「长等待占多数」门控。
+       稳态 ping-pong 里 wake_short/wake_long 的衰减计数偶尔会翻到「长等待占多数」
+       而把 spin 关掉，随后每次握手都要睡下去再被内核叫醒（M=8 pp-1p 实测
+       spin 关掉后慢 2.4×）；一旦某一轮 spin 命中了数据已经到了，接下来 200µs
+       内的等待大概率也是「对端马上就来」，保持自旋把这一串握手留在用户态。
+       PYADAMAS_VT_SPIN_HIT=0 回退（只按原 wake_short/wake_long 判据）。 */
+    if (m->wake_short <= m->wake_long &&
+        !(vt_spin_hit_keep_ns() && m->spin_hit_ns &&
+          now - m->spin_hit_ns < vt_spin_hit_keep_ns()))
+        return 0;
     if (m->last_run_ns == 0 || now - m->last_run_ns > VT_SPIN_WINDOW_NS) return 0;
     int64_t deadline = now + (int64_t)us * 1000;
     do {
         if (vt_poll_ready(0) > 0) {
             m->spin_backoff_ns = 0;           /* 命中：延迟敏感期，保持自旋 */
+            m->spin_hit_ns = vt_now_ns();     /* netperf4：记录命中，开启保持窗口 */
             return 1;
         }
         /* poll(0) 是系统调用（~0.3µs）：查一次后用 pause 空转一小段再查，
