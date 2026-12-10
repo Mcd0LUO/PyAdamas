@@ -1633,10 +1633,17 @@ void pa_rc_dec_heap_batch_ranges(int64_t* base, int64_t a0, int64_t b0, int64_t 
    头文件内联，让 pa_list_self_suffix 在调快路径前直接判一次，不必为一次判定
    再进一层 pa_rc_dec_heap_batch_ranges 的函数调用（queue_sim 该路径 988k 次）。
    判定表达式与两处批量释放函数逐字一致。 */
+/* R34：四个热路径慢模式开关（pa_rc_stats_on_fast / pa_gc_phase_fast /
+   pa_diag_rc_on / pa_rc_atomic_enabled）的合并快判位：非 0 = 至少一个慢模式
+   生效。由 rt_core.c 的 pa_rc_mode_refresh 维护（唯一实现）；写这四个全局的
+   任何地方都必须随后调用它。初值 1（保守），程序序言的初始化会刷新。 */
+extern int pa_rc_slow_mode;
+void pa_rc_mode_refresh(void);
 static inline int pa_rc_fast_mode_ok(void) {
-    return !(__builtin_expect(pa_rc_stats_on_fast != 0 || pa_gc_phase_fast != 0 ||
-                              pa_diag_rc_on != 0 || pa_rc_atomic_enabled != 0,
-                              0));
+    /* R34：四开关（stats/collect/diag/atomic）的合并快判位，由 rt_core.c 的
+       pa_rc_mode_refresh 维护。一次读 + 判零，替掉原来四次独立全局读 + 三次
+       or；写那四个开关的任何地方都必须调用 pa_rc_mode_refresh()。 */
+    return !(__builtin_expect(pa_rc_slow_mode != 0, 0));
 }
 /* R21：单段 [0,n) 的 kind-1 批量释放快路径本体（模式须已由调用方判定）。
    导出供 rt_list.c 的 pa_list_self_suffix 直接用，省掉一层两段区间包装。 */

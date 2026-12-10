@@ -3006,6 +3006,21 @@ void pa_rc_dec(void* p);
    正常路径由头文件里的 pa_rc_inc 内联完成。 */
 int pa_rc_atomic_enabled;   /* 0.895：M>1 并发模式下的共享对象原子 RC */
 
+/* R34：四个热路径慢模式开关的合并快判位（见 rt_internal.h 的
+   pa_rc_fast_mode_ok）。任何写那四个全局的地方都要调用一次本函数；
+   GC 相位切换/并发模式开启/诊断与统计初始化都是低频事件。 */
+int pa_rc_slow_mode = 1;   /* 初始化前保守走慢路径，序言会刷新 */
+
+void pa_rc_mode_refresh(void) {
+    /* R34：把 PYADAMAS_SUFFIX_ITUP_FAST=0 也并进来 —— self_suffix 的 hot 路径
+       只判这一个合并位，=0 时整条 hot 路径关掉（回退慢路径、输出不变）。 */
+    pa_rc_slow_mode = (pa_rc_stats_on_fast != 0 || pa_gc_phase_fast != 0 ||
+                       pa_diag_rc_on != 0 || pa_rc_atomic_enabled != 0 ||
+                       pa_rc_suffix_itup_fast == 0)
+                          ? 1
+                          : 0;
+}
+
 void pa_rc_inc_slow(void* p) {
     if (rc_stats_on) stat_rc_inc++;
     if (!p) return;
@@ -4457,9 +4472,12 @@ void pa_rc_stats_init(void) {
         const char* e = getenv("PYADAMAS_SUFFIX_ITUP_FAST");
         if (e != NULL && e[0] == '0' && e[1] == '\0') pa_rc_suffix_itup_fast = 0;
     }
+    /* R34：合并快判位要在宿主动态开关都定下来之后刷新一次（含 suffix 开关）。 */
+    pa_rc_mode_refresh();
     if (!getenv("PYADAMAS_RC_STATS")) return;
     rc_stats_on = 1;
     atexit(rc_stats_dump);
+    pa_rc_mode_refresh();
 }
 
 /* 整程序无 unknown 值、不涉及 asyncio/生成器时，入口调用这里关掉
@@ -4575,9 +4593,11 @@ static void gc_incr_finish(void) {
     // gc_pend（gc_phase_dec 的 INCR_MARK 分支），而这里正在遍历 gc_pend ——
     // 对象永远释放不掉。实测 174_gc_construct_roots 漏 21KB 就是这个原因。
     gc_phase = GC_PHASE_NONE;
+    pa_rc_mode_refresh();
     gc_mark_sweep = 0;
     gc_incr_state = 0;
     gc_incr_remaining = 0;
+    pa_rc_mode_refresh();
     __atomic_store_n(&gc_need_check, 0, __ATOMIC_RELAXED);   /* 本轮增量做完，清标志 */
     size_t n_set = gc_set_len;
     gc_set = NULL;
@@ -4789,7 +4809,9 @@ static void gc_incr_step_body(void) {
                清扫的进一步分片（与 mutator 交错）留待阶段2/3 线程安全边界。 */
             gc_wb_flush();  /* 0.702: 清扫前排空缓冲式写屏障，否则漏标 */
             gc_phase = GC_PHASE_SWEEP;
+            pa_rc_mode_refresh();
             gc_sweeping = 1;
+            pa_rc_mode_refresh();
             for (size_t i = 0; i < gc_set_len; ++i) {
                 PyAdamasRc* h = gc_set[i];
                 if (h && !(h->marked & PYADAMAS_RC_MARK) && pa_rc_release_of(h))
@@ -5054,6 +5076,7 @@ static void gc_collect_body(int major) {
             gc_incr_remaining = GC_INCR_STRIDE;
             __atomic_store_n(&gc_need_check, 1, __ATOMIC_RELAXED);
             gc_phase = GC_PHASE_INCR_MARK;
+            pa_rc_mode_refresh();
             if (gc_bg_on) gc_bg_spawn();  /* 0.703 */
             if (t0)
                 fprintf(stderr, "[gc] major incr-mark roots=%.2f ms set=%zu\n",
@@ -5093,7 +5116,9 @@ static void gc_collect_body(int major) {
             gc_incr_major = 1;
             gc_wb_flush();  /* 0.702: 清扫前排空缓冲式写屏障，否则漏标 */
             gc_phase = GC_PHASE_SWEEP;
+            pa_rc_mode_refresh();
             gc_sweeping = 1;
+            pa_rc_mode_refresh();
             for (size_t si = 0; si < gc_set_len; ++si) {
                 PyAdamasRc* sh = gc_set[si];
                 if (!sh) continue;
@@ -5117,6 +5142,7 @@ static void gc_collect_body(int major) {
         __atomic_store_n(&gc_need_check, 1, __ATOMIC_RELAXED);   /* 增量有待办 */
         gc_wb_flush();  /* 0.702: 清扫前排空缓冲式写屏障，否则漏标 */
         gc_phase = GC_PHASE_SWEEP;
+        pa_rc_mode_refresh();
         gc_sweeping = 1;
         // **标记期间必须让 gc_phase 非 0**，否则 pa_rc_dec 会立即释放对象 ——
         // 而标记队列里可能还有指向它的指针，gc_scan_object 就撞上已释放内存
@@ -5125,11 +5151,13 @@ static void gc_collect_body(int major) {
         // Go 没这个问题是因为它不做 RC；我们必须在标记期间把 RC 释放推迟，
         // 用 gc_phase_dec 登记到 gc_pend，等本轮收尾时统一处理。
         gc_phase = GC_PHASE_INCR_MARK;
+        pa_rc_mode_refresh();
         if (t0) t3 = gc_now_ms();
         if (t0) t4 = gc_now_ms();
     } else {
         // 2. 试探减计数：集合内对象之间的出边全部减掉。
         gc_phase = GC_PHASE_TRIAL;
+        pa_rc_mode_refresh();
         for (size_t i = 0; i < gc_set_len; ++i) {
             PyAdamasRc* h = gc_set[i];
             if (pa_rc_release_of(h)) pa_rc_release_of(h)((char*)h + PYADAMAS_RC_HDR);
@@ -5168,6 +5196,7 @@ static void gc_collect_body(int major) {
 
         // 4. 恢复存活对象的出边计数。
         gc_phase = GC_PHASE_RESTORE;
+        pa_rc_mode_refresh();
         for (size_t i = 0; i < gc_set_len; ++i) {
             PyAdamasRc* h = gc_set[i];
             if ((h->marked & PYADAMAS_RC_MARK) && pa_rc_release_of(h))
@@ -5188,6 +5217,7 @@ static void gc_collect_body(int major) {
     // 5. 清扫：先让垃圾对象把「指向集合外的边」交出来，再统一释放。
     gc_wb_flush();  /* 0.702: 清扫前排空缓冲式写屏障，否则漏标 */
     gc_phase = GC_PHASE_SWEEP;
+    pa_rc_mode_refresh();
     gc_sweeping = 1;
     for (size_t i = 0; i < gc_set_len; ++i) {
         PyAdamasRc* h = gc_set[i];
@@ -5211,6 +5241,7 @@ static void gc_collect_body(int major) {
     }
     gc_sweeping = 0;
     gc_phase = GC_PHASE_NONE;
+    pa_rc_mode_refresh();
     gc_mark_sweep = 0;
     if (t0) t5 = gc_now_ms();
 
@@ -5333,10 +5364,12 @@ void pa_gc_shutdown(void) {
     gc_mark_sweep = 1;
     gc_wb_flush();  /* 0.702: 清扫前排空缓冲式写屏障，否则漏标 */
     gc_phase = GC_PHASE_SWEEP;
+    pa_rc_mode_refresh();
     for (PyAdamasRc* h = heap_head; h; h = h->next) {
         if (pa_rc_release_of(h)) pa_rc_release_of(h)((char*)h + PYADAMAS_RC_HDR);
     }
     gc_phase = GC_PHASE_NONE;
+    pa_rc_mode_refresh();
     gc_mark_sweep = 0;
     // **先还清扫期攒下的「集合外」引用，再 free 整条堆链。**
     //

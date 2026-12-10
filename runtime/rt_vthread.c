@@ -724,6 +724,7 @@ static void vt_ensure(void) {
         vt_mt_concurrent = (vt_nm > 1 && pa_heap_per_m_mode()) ? 1 : 0;
         pa_mt_concurrent_flag = vt_mt_concurrent;
         if (vt_mt_concurrent) pa_rc_atomic_enabled = 1;   /* 共享对象 RC 原子化 */
+        if (vt_mt_concurrent) pa_rc_mode_refresh();       /* R34：同步四开关合并快判位 */
         /* 0.903：rq 条目引用只在 M>1 并发模式启用（见 rq_entry_inc；放在 ASan
            强制 M=1 之后，保证 ASan 口径下也不启用）。 */
         vt_rq_refs = vt_mt_concurrent;
