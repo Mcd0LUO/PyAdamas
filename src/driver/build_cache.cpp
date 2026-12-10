@@ -253,6 +253,7 @@ std::string toolchain_id() {
                               "PYADAMAS_INT_TESTFUSE",
                               "PYADAMAS_IDX_FAST",
                               "PYADAMAS_IDX_MEMCMP",
+                              "PYADAMAS_IDX_BIN_MEM",
                               "PYADAMAS_CALL_LEA",
                               "PYADAMAS_IDX_STR_MIN",
                               "PYADAMAS_ORD_INDEX",

@@ -11,6 +11,13 @@
 namespace pyadamas {
 
 namespace {
+
+// R31：内存操作数是否把 r 当作基址/变址寄存器（gen_bin_int 的 CALL_LEA 快路径
+// 在算之前就把结果写进目标寄存器 d；d 如果是某个操作数的地址寄存器会毁掉它）。
+bool mop_uses_reg(const MOperand& o, MReg r) {
+    if (o.kind != MOperandKind::Mem || r == kMRegNone) return false;
+    return o.reg == r || (o.index != kMRegNone && o.index == r);
+}
 // 测上界用：PYADAMAS_NO_BOUNDS=1 时所有索引访问都走无检查版本。
 // 只用于测量「边界检查全消掉能快多少」，不检查下标是否真的在范围内，
 // 因此绝不能用在正常编译里。
@@ -469,8 +476,13 @@ void AsmGen::gen_bin_int(const Inst& in) {
                         emit2(MOp::kLeaq, op_mem(sa.reg, disp), d);
                         return;
                     }
-                } else if (sa.text != d.text && sb.text != d.text) {
+                } else if (sa.text != d.text && sb.text != d.text &&
+                           !mop_uses_reg(sa, d.reg) && !mop_uses_reg(sb, d.reg)) {
                     // sb 也是目标寄存器时不能先写 d（会毁掉右操作数），退回通用路径。
+                    // R31：目标寄存器 d 若是某个内存操作数的基址/变址寄存器（例如
+                    // 第 3 个整型实参寄存器就是 scratch_ptr %rdx，而 R31 的下标
+                    // 双装载融合把元素别名成 (%rdx)/(%rdx,8)），先写 d 会毁掉
+                    // 地址 —— 这类也退回通用路径（%rax 中转，最后才写 d）。
                     emit2(MOp::kMovq, sa, d);
                     emit2(in.bop == BinKind::Add ? MOp::kAddq : MOp::kSubq, sb, d);
                     return;
