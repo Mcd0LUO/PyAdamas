@@ -51,9 +51,24 @@ bool layout_irpref_on() {
     return on;
 }
 
+// PYADAMAS_ALIGN_HOTLOOP（默认开；=0 逐字节回退）：把真自然循环头对齐到
+// 64B 边界，让热循环起始地址与前面代码的尺寸波动解耦（地址/DSB 布局效应，
+// 见 docs/arch/56-r18-guard-chain.md）。只产出对齐提示，不改变发射顺序。
+bool align_hotloop_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_ALIGN_HOTLOOP");
+        return !(v != nullptr && v[0] == '0' && v[1] == '\0');
+    }();
+    return on;
+}
+
 // 编译期成本保护：超大函数不跑 O(n^2) 支配分析，保持 IR 顺序（布局收益集中在
 // 中小函数；后端 pass 不能把编译时间拖上去）。
 constexpr int kMaxLayoutBlocks = 400;
+
+// 对齐提示的成本保护：每个函数最多对齐 6 个热循环头（每个 ≤63B 填充 + 1 条
+// 入口 jmp），避免小函数/多循环程序被填充撑大。
+constexpr size_t kMaxAlignedLoopHeaders = 6;
 
 struct Cfg {
     int n = 0;
@@ -280,17 +295,18 @@ void path_probs(const IRFunction& f, const Cfg& g, std::vector<double>& prob) {
 
 }  // namespace
 
-std::vector<int> compute_block_layout(const IRFunction& f) {
-    if (!block_layout_on()) return {};
+BlockLayoutPlan compute_block_layout_plan(const IRFunction& f) {
+    BlockLayoutPlan plan;
+    if (!block_layout_on()) return plan;
     const int n = static_cast<int>(f.blocks.size());
-    if (n < 3 || n > kMaxLayoutBlocks) return {};
+    if (n < 3 || n > kMaxLayoutBlocks) return plan;
     // 有异常处理区的函数不重排：LSDA 的 call-site 区间是「EhBegin 标签 →
     // EhEnd 标签」之间的**连续地址范围**（见 backend/codegen_eh.cpp），
     // 重排会让保护区内外块交错、甚至 end 落在 begin 之前（uleb128 负数差）。
-    if (f.has_handlers) return {};
+    if (f.has_handlers) return plan;
     // 末尾块若没有终止指令，函数靠 codegen 在**最后发射的块**后面补兜底
     // epilogue；重排会把它挪到中间，顺序落入下一块 -> 语义变了。不重排。
-    if (f.blocks.back().insts.empty() || !f.blocks.back().terminated()) return {};
+    if (f.blocks.back().insts.empty() || !f.blocks.back().terminated()) return plan;
 
     Cfg g;
     build_succ(f, g);
@@ -338,6 +354,53 @@ std::vector<int> compute_block_layout(const IRFunction& f) {
         freq[static_cast<size_t>(b)] = std::max<int64_t>(1, static_cast<int64_t>(base * p * 100.0));
     }
 
+    // ── 热自然循环头（PYADAMAS_ALIGN_HOTLOOP，默认开；纯对齐提示） ─────────
+    // 回边 u→v（v 支配 u）的 v 是真循环头。只把它标成对齐点、**不改变发射
+    // 顺序**：发射器把它的入口对齐到 64B，让热循环地址与「前面代码尺寸」
+    // 解耦（guard chain 融合会缩短守卫 183B 并把热循环挪进坏地址槽，墙钟
+    // +14% 而非 Ir 收益；见 docs/arch/56-r18-guard-chain.md §3）。
+    // 频率/深度与布局匹配共用同一套静态估计；冷循环不入选，避免代码膨胀。
+    if (align_hotloop_on()) {
+        plan.hot_loop_header.assign(static_cast<size_t>(n), 0);
+        plan.backedge_src.assign(static_cast<size_t>(n), 0);
+        // 排序键：循环嵌套深度优先（深度高的循环每外层迭代都要进入），其次
+        // 静态频率，再次块号（确定性）。不能用「频率阈值」筛热循环：nqueens 的
+        // 热循环前面是一串 ilv 检查块，path_probs 沿「每个检查都按真分支走」
+        // 连乘后概率被低估两个数量级（实测 freq≈60），真正的热循环会被漏掉。
+        struct HotHdr {
+            int depth;
+            int64_t freq;
+            int block;
+        };
+        std::vector<HotHdr> hot;
+        std::vector<char> seen(static_cast<size_t>(n), 0);
+        for (int u = 0; u < n; ++u) {
+            if (!g.live[static_cast<size_t>(u)]) continue;
+            const Block& blk = f.blocks[static_cast<size_t>(u)];
+            if (blk.insts.empty()) continue;
+            const Inst& t = blk.insts.back();
+            const int nt = (t.op == IrOp::Jump) ? 1 : (t.op == IrOp::Branch ? 2 : 0);
+            for (int k = 0; k < nt; ++k) {
+                const int v = (k == 0) ? t.target : t.target2;
+                if (v < 0 || v >= n || v == u || !g.live[static_cast<size_t>(v)]) continue;
+                if (!g.dom_test(v, u)) continue;  // 不是自然回边
+                plan.backedge_src[static_cast<size_t>(u)] = 1;
+                // 入口块（函数序言）不做循环头对齐：它由 FN_ALIGN 处理。
+                if (v == 0 || seen[static_cast<size_t>(v)]) continue;
+                seen[static_cast<size_t>(v)] = 1;
+                if (g.depth[static_cast<size_t>(v)] < 1) continue;  // 非自然循环
+                hot.push_back({g.depth[static_cast<size_t>(v)], freq[static_cast<size_t>(v)], v});
+            }
+        }
+        std::sort(hot.begin(), hot.end(), [](const HotHdr& a, const HotHdr& b) {
+            if (a.depth != b.depth) return a.depth > b.depth;
+            if (a.freq != b.freq) return a.freq > b.freq;
+            return a.block < b.block;
+        });
+        for (size_t i = 0; i < hot.size() && i < kMaxAlignedLoopHeaders; ++i)
+            plan.hot_loop_header[static_cast<size_t>(hot[i].block)] = 1;
+    }
+
     // 目标块的后继优先序：静态频率降序，其次分支概率降序，再次块号（确定性）。
     std::vector<std::vector<int>> pref(static_cast<size_t>(n));
     for (int u = 0; u < n; ++u) {
@@ -379,7 +442,7 @@ std::vector<int> compute_block_layout(const IRFunction& f) {
         const auto& ss = g.succ[static_cast<size_t>(u)];
         if (ss.empty()) continue;
         const int v = ss[0];
-        if (v == 0 || indeg[static_cast<size_t>(v)] != -1) return {};  // 约束冲突 → 回退
+        if (v == 0 || indeg[static_cast<size_t>(v)] != -1) return plan;  // 约束冲突 → 回退
         match[static_cast<size_t>(u)] = v;
         indeg[static_cast<size_t>(v)] = u;
     }
@@ -513,7 +576,7 @@ std::vector<int> compute_block_layout(const IRFunction& f) {
     }
     size_t covered = 0;
     for (const auto& c : chains) covered += c.size();
-    if (covered != static_cast<size_t>(n)) return {};
+    if (covered != static_cast<size_t>(n)) return plan;
 
     // 入口链最前；其余链按「链上最大频率降序、最小块号升序」。
     std::vector<int> order;
@@ -524,7 +587,7 @@ std::vector<int> compute_block_layout(const IRFunction& f) {
             used[i] = 1;
             break;
         }
-    if (order.empty()) return {};   // 入口块必须是某条链的头
+    if (order.empty()) return plan;   // 入口块必须是某条链的头
     std::vector<size_t> rest;
     for (size_t i = 0; i < chains.size(); ++i)
         if (!used[i]) rest.push_back(i);
@@ -556,20 +619,20 @@ std::vector<int> compute_block_layout(const IRFunction& f) {
     }
 
     // 最终自检：完整排列、入口最前、隐式 fall-through 相邻。任何不满足 → 回退。
-    if (static_cast<int>(order.size()) != n) return {};
+    if (static_cast<int>(order.size()) != n) return plan;
     std::vector<int> pos(static_cast<size_t>(n), -1);
     for (int i = 0; i < n; ++i) {
         const int b = order[static_cast<size_t>(i)];
-        if (b < 0 || b >= n || pos[static_cast<size_t>(b)] != -1) return {};
+        if (b < 0 || b >= n || pos[static_cast<size_t>(b)] != -1) return plan;
         pos[static_cast<size_t>(b)] = i;
     }
-    if (pos[0] != 0) return {};
+    if (pos[0] != 0) return plan;
     for (int u = 0; u < n; ++u) {
         const Block& blk = f.blocks[static_cast<size_t>(u)];
         const bool implicit = blk.insts.empty() ? (u + 1 < n)
                                                 : !is_terminator(blk.insts.back());
         if (!implicit || u + 1 >= n) continue;
-        if (pos[static_cast<size_t>(u)] + 1 != pos[static_cast<size_t>(u + 1)]) return {};
+        if (pos[static_cast<size_t>(u)] + 1 != pos[static_cast<size_t>(u + 1)]) return plan;
     }
     // order == 原序时没有收益，返回空让它走旧路径（保持逐字节兼容）。
     bool identity = true;
@@ -578,8 +641,9 @@ std::vector<int> compute_block_layout(const IRFunction& f) {
             identity = false;
             break;
         }
-    if (identity) return {};
-    return order;
+    if (identity) return plan;
+    plan.order = std::move(order);
+    return plan;
 }
 
 }  // namespace pyadamas

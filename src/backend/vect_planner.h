@@ -331,6 +331,12 @@ public:
         bool has_sqrt = false;
         MReg SQRZ = kMRegNone;
         MReg SQRTMP = kMRegNone;
+        // R19（PYADAMAS_VECT_SQRTNONNEG，默认开）：体块内可静态证明「不 < 0」的
+        // float 值（resolve_src 后的规范 vreg）。sqrt 的输入命中时负数守卫整段
+        // 省掉（证明见 compute_nonneg 注释；NaN 也落在「不 < 0」里，packed
+        // sqrtpd 与标量 sqrtsd 对它结果同为 NaN）。开关关闭 → 集合恒空、发射
+        // 序列与改动前逐字节相同。
+        std::unordered_set<VReg> nonneg;
 
         // ── 发射 ──
         std::string tail;             // 标量尾标签
@@ -360,6 +366,8 @@ public:
         // hi_only=false 是常规成对发射；hi_only=true 只保留高 lane 的写，供尾处理
         // 复用同一份发射代码（判据只有这一个布尔量，无基准名/形状特判）。
         bool emit_body(bool hi_only);
+        // R19：体块内非负值集合（只有 has_sqrt 时计算，见 vect_planner.cpp）。
+        void compute_nonneg();
         // R5：尾快路径的形状/寄存器可行性判定（分析全部完成后、发射前调用）。
         bool tf_ok() const;
         bool slot_is_jalias(int slot) const;

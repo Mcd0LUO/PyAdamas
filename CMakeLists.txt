@@ -24,6 +24,17 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Debug CACHE STRING "Build type" FORCE)
 endif()
 
+# R19：编译器自身的 Release 档默认 -O2（编译速度优先；吞吐实测中性）。
+# 依据 docs/compile-speed.md §18：-O2 生成码与 -O3 逐字节相同（12/12 基准）、
+# 编译器自身吞吐差异在噪声内（-2.6%~+0.9%），而冷构建 C++ 工作量 −8.8%、
+# 端到端墙钟 −6%。想要旧行为：-DPYADAMAS_RELEASE_O3=ON。
+# 仅当用户没显式改过 CMAKE_CXX_FLAGS_RELEASE（仍是 CMake 默认的 -O3）时才改写。
+option(PYADAMAS_RELEASE_O3 "用 -O3 构建编译器自身（默认 -O2，编译更快、吞吐中性）" OFF)
+if(NOT PYADAMAS_RELEASE_O3 AND CMAKE_CXX_FLAGS_RELEASE MATCHES "^-O3")
+  set(CMAKE_CXX_FLAGS_RELEASE "-O2 -DNDEBUG" CACHE STRING
+      "编译器自身 Release 优化档（R19：默认 -O2；-DPYADAMAS_RELEASE_O3=ON 回 -O3）" FORCE)
+endif()
+
 set(PYADAMAS_SOURCES
   src/main.cpp
   src/backend/tag.cpp

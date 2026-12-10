@@ -30,11 +30,13 @@ namespace pyadamas {
 
 namespace {
 bool guard_chain_on() {
-    // 默认关（opt-in）：开关打开时产物与基线不同；墙钟在本机受代码地址/
-    // DSB 布局效应支配（见 docs/arch/56-r18-guard-chain.md §3），因此不默认开。
+    // **R19 起默认开**：R18 时因代码地址/DSB 布局效应墙钟 +14% 而保持 opt-in；
+    // R19 的 ALIGN_HOTLOOP（融合函数内热循环 64B 对齐 + 跳板）把地址效应消掉后
+    // nqueens 79.6→77.5ms（−2.6%），Ir 同时 −8.7%。其余 11 个 12 基准不命中
+    // guard chain（产物逐字节不变）。=0 逐字节回退到 R18 行为。
     static const bool on = [] {
         const char* e = std::getenv("PYADAMAS_GUARD_CHAIN");
-        return e != nullptr && e[0] == '1' && e[1] == '\0';
+        return !(e != nullptr && e[0] == '0' && e[1] == '\0');
     }();
     return on;
 }

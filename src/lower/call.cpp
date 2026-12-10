@@ -331,6 +331,20 @@ std::vector<VReg> Lowerer::bind_args(Call& c, const FuncInfoPtr& info, FunctionD
         return emit_const(cv);
     };
 
+    // R19：默认表达式是**当前模块的模块级全局名**时（def f(a=EXPECTED)，
+    // EXPECTED 是 list/dict/tuple 这类非字面量值），调用点用 LoadGlobal 取值。
+    // 此前这种形状显式 E3001 拒绝（只能内联字面量）。语义注意：CPython 在
+    // def 时求值一次，这里在调用点读全局；只有「同名全局在 def 之后、调用之前
+    // 被重新绑定」才有差异，而这种形状此前根本编不过，不会改变既有的可编程序。
+    // 只认当前模块（mod_state_.global_ids_）：跨模块接口只序列化 default_lit，
+    // 不携带 default_expr，所以不会把别处的全局名误解析到本模块。
+    auto emit_default_global = [&](const Expr* de) -> VReg {
+        if (!de || de->kind != ExprKind::Name) return kNoReg;
+        const std::string& nm = static_cast<const Name&>(*de).id;
+        if (mod_state_.global_ids_.find(nm) == mod_state_.global_ids_.end()) return kNoReg;
+        return expr(const_cast<Expr&>(*de));
+    };
+
     for (size_t i = 0; i < npos; ++i) {
         if (bound[i] != kNoReg) continue;
         if (!info->pos[i].has_default) {
@@ -341,6 +355,16 @@ std::vector<VReg> Lowerer::bind_args(Call& c, const FuncInfoPtr& info, FunctionD
         }
         auto cv = default_of(i);
         if (!cv) {
+            VReg g = kNoReg;
+            if (info && i < info->pos.size()) g = emit_default_global(info->pos[i].default_expr);
+            if (g == kNoReg && defn) {
+                size_t nd = defn->args.defaults.size();
+                if (i + nd >= npos) g = emit_default_global(defn->args.defaults[i - (npos - nd)].get());
+            }
+            if (g != kNoReg) {
+                bound[i] = g;
+                continue;
+            }
             err(c.line, c.col,
                 pa_format("default value of '{}' is not a literal constant; "
                             "the code generator cannot fill it in yet",
@@ -374,6 +398,14 @@ std::vector<VReg> Lowerer::bind_args(Call& c, const FuncInfoPtr& info, FunctionD
         if (!cv && defn && i < defn->args.kw_defaults.size() && defn->args.kw_defaults[i])
             cv = as_const(defn->args.kw_defaults[i].get());
         if (!cv) {
+            VReg g = kNoReg;
+            if (info && i < info->kwonly.size()) g = emit_default_global(info->kwonly[i].default_expr);
+            if (g == kNoReg && defn && i < defn->args.kw_defaults.size())
+                g = emit_default_global(defn->args.kw_defaults[i].get());
+            if (g != kNoReg) {
+                bound[bi] = g;
+                continue;
+            }
             err(c.line, c.col,
                 pa_format("default value of '{}' is not a literal constant", info->kwonly[i].name));
             bound[bi] = const_none();

@@ -744,12 +744,33 @@ static PyAdamasStr* path_read_all(PyAdamasPath* p) {
     return out;
 }
 
-/* 读整个文件为文本（Path.read_text）：与 file 模块的文本读一致，UTF-8
-   原样返回、不转码。pub 必须是**码点数**——len()/下标/负下标/切片读的都是
-   偏移 0（IrOp::Len），早期版本直接塞字节数，非 ASCII 文本于是 len 偏大、
-   s[i] 落在多字节序列中间（R17 修复）。 */
-PyAdamasStr* pa_path_read_text(PyAdamasPath* p) {
-    return str_seal(path_read_all(p));
+/* 读整个文件为文本（Path.read_text）：走文本文件解码管道，与 CPython
+   open(path, "r", encoding=..., errors=..., newline=None) 同口径：
+     - UTF-8 校验：非法字节按 errors 策略处理（strict 抛 UnicodeDecodeError、
+       replace 出 U+FFFD、ignore 丢弃）；
+     - 通用换行：CRLF / 单独 CR 折成 \n（newline=None 语义）；
+     - encoding/errors 由调用点运行期传入（0 = 默认 utf-8 / strict），未知
+       编码名/错误策略名抛 LookupError（复用文件的 iconv 归一化路径）。
+   R19 之前是「原始字节 + str_seal」：非法 UTF-8 静默通过、CRLF 不折行、
+   errors= 只求值不生效。pub 必须是**码点数**（len()/下标/切片都读偏移 0），
+   pa_file_read 的文本路径本来就是码点语义。 */
+PyAdamasStr* pa_path_read_text(PyAdamasPath* p, PyAdamasStr* encoding,
+                               PyAdamasStr* errors) {
+    char* c = path_cstr(p);
+    PyAdamasStr* path = str_new(c, (int64_t)strlen(c));
+    free(c);
+    PA_PIN_SCOPE(path);
+    PyAdamasStr* mode = str_new("r", 1);
+    PA_PIN_SCOPE(mode);
+    /* newline=-1 → 通用换行（见 pa_file_open 里 newline 的归一化）。 */
+    PyAdamasFile* f = pa_file_open(path, -1, mode, -1, -1, 1);
+    PA_PIN_SCOPE(f);
+    pa_file_config(f, encoding, errors);
+    PyAdamasStr* out = pa_file_read(f, -1);
+    pa_file_close(f);
+    pa_rc_dec(path);
+    pa_rc_dec(mode);
+    return out;
 }
 
 int64_t pa_path_write_text(PyAdamasPath* p, PyAdamasStr* text) {

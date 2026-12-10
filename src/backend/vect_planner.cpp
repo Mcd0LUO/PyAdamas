@@ -896,4 +896,37 @@ int VectPlanner::Loop::list_elem_float(VReg lv) {
     return -1;
 }
 
+// R19（PYADAMAS_VECT_SQRTNONNEG，默认开；开关在发射点读）：体块内「可静态证明
+// 不 < 0」的 float 值集合（key = resolve_src 后的规范 vreg）。分析是单趟前向、
+// 只用两条 IEEE 语义恒等式，不含任何循环形状/基准判据：
+//   1) x*x（resolve_src 后两侧同一 vreg）：积的符号位恒 0 —— 同号相乘得 +0 或正数，
+//      ±inf 得 +inf，NaN 得 NaN（NaN 也不 < 0）；
+//   2) a+b 且 a、b 都不 < 0：和也不 < 0（NaN 参与 → NaN）。
+// 用途：2-lane sqrt 的 7 条负数/NaN 守卫只为保住「x<0 抛 ValueError」的标量语义；
+// 输入已证不 < 0 时标量路径不会抛，而 packed sqrtpd 与标量 sqrtsd 逐位一致
+// （NaN 两边都是 NaN）→ 守卫可以整段省掉。
+void VectPlanner::Loop::compute_nonneg() {
+    nonneg.clear();
+    if (!has_sqrt) return;                 // 循环里没有 sqrt，白算
+    auto is_float = [&](VReg v) {
+        TypePtr t = gen_.ty_of(v);
+        return t && t->kind == TyKind::Float;
+    };
+    for (const Inst& in : BI) {
+        if (in.op == IrOp::Mov) {
+            if (nonneg.count(resolve_src(in.a)) != 0) nonneg.insert(resolve_src(in.dst));
+            continue;
+        }
+        if (in.op != IrOp::Bin || !is_float(in.dst)) continue;
+        if (in.bop == BinKind::Mul) {
+            const VReg a = resolve_src(in.a), b = resolve_src(in.b);
+            if (a != kNoReg && a == b) nonneg.insert(resolve_src(in.dst));   // x*x
+        } else if (in.bop == BinKind::Add) {
+            if (nonneg.count(resolve_src(in.a)) != 0 &&
+                nonneg.count(resolve_src(in.b)) != 0)
+                nonneg.insert(resolve_src(in.dst));                       // 非负 + 非负
+        }
+    }
+}
+
 }  // namespace pyadamas

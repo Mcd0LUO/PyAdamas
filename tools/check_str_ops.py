@@ -85,6 +85,8 @@ COMMENT_PREFIX = {
     "RFind": "rfind",
     "StartsWith": "startswith",
     "EndsWith": "endswith",
+    "StartsWithTuple": "startswith(tuple",
+    "EndsWithTuple": "endswith(tuple",
     "Count": "count(sub)",
     "ZFill": "zfill(width)",
     "LJust": "ljust(width",

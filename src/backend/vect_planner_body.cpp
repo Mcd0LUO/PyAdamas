@@ -60,6 +60,20 @@ bool vect_sqrtpd_on() {
     }();
     return on;
 }
+
+// PYADAMAS_VECT_SQRTNONNEG（默认开；=0 时 compute_nonneg 的结果不被采用，发射
+// 序列与改动前逐字节相同）：sqrt 的输入若已在体块内被静态证明「不 < 0」
+// （x*x 或 非负+非负，见 VectPlanner::Loop::compute_nonneg），负数/NaN 守卫
+// 整段省掉 —— 标量路径对非负输入不会抛 ValueError，packed sqrtpd 与 sqrtsd
+// 对非负/NaN 输入逐位一致。判据只有「本指令是 2-lane 向量体里的 sqrt」+
+// 体块内非负证明，无基准名/循环形状特判。
+bool vect_sqrt_nonneg_on() {
+    static const bool on = [] {
+        const char* e = std::getenv("PYADAMAS_VECT_SQRTNONNEG");
+        return !(e != nullptr && std::strcmp(e, "0") == 0);
+    }();
+    return on;
+}
 }  // namespace
 
 bool VectPlanner::Loop::emit_body(bool hi_only) {
@@ -158,13 +172,19 @@ bool VectPlanner::Loop::emit_body(bool hi_only) {
                     MReg ra = xmm_of(in.args[0]);
                     if (ra == kMRegNone) return false;   // 不应发生（dry-run 完备）
                     if (rd != ra) gen_.emit2(MOp::kMovapd, ra, rd);
-                    gen_.emit2(MOp::kXorpd, SQRZ, SQRZ);       // 0.0（借用 scratch，现清）
-                    gen_.emit2(MOp::kComisd, SQRZ, rd);          // rd ? 0
-                    gen_.emit_jmp(MOp::kJb, hi_only ? tf_redo : tail);               // rd<0 或 NaN → 标量尾
-                    gen_.emit2(MOp::kMovapd, rd, SQRTMP);
-                    gen_.emit2(MOp::kMovhlps, SQRTMP, SQRTMP); // 高 lane 复制到低
-                    gen_.emit2(MOp::kComisd, SQRZ, SQRTMP);
-                    gen_.emit_jmp(MOp::kJb, hi_only ? tf_redo : tail);
+                    // R19（PYADAMAS_VECT_SQRTNONNEG，默认开）：输入已证不 < 0 → 标量
+                    // 路径也不会抛 ValueError，守卫两条 comisd 整段省掉（sqrtpd 对
+                    // 非负/NaN 输入与 sqrtsd 逐位一致）。
+                    if (!(vect_sqrt_nonneg_on() &&
+                          nonneg.count(resolve_src(in.args[0])) != 0)) {
+                        gen_.emit2(MOp::kXorpd, SQRZ, SQRZ);       // 0.0（借用 scratch，现清）
+                        gen_.emit2(MOp::kComisd, SQRZ, rd);          // rd ? 0
+                        gen_.emit_jmp(MOp::kJb, hi_only ? tf_redo : tail);               // rd<0 或 NaN → 标量尾
+                        gen_.emit2(MOp::kMovapd, rd, SQRTMP);
+                        gen_.emit2(MOp::kMovhlps, SQRTMP, SQRTMP); // 高 lane 复制到低
+                        gen_.emit2(MOp::kComisd, SQRZ, SQRTMP);
+                        gen_.emit_jmp(MOp::kJb, hi_only ? tf_redo : tail);
+                    }
                     if (vect_sqrtpd_on()) {
                         gen_.emit2(MOp::kSqrtpd, rd, rd);          // 两个 lane 一次 sqrt
                     } else {

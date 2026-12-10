@@ -30,7 +30,7 @@
     },
     {
       "name": "release-o2",
-      "displayName": "pyadamas release -O2 (编译时间优先；默认构建仍 -O3、产物行为不变)",
+      "displayName": "pyadamas release -O2 (编译时间优先；默认构建仍 -O3、产物行为不变；R19 同窗口重测与切换提案见 docs/compile-speed.md §18)",
       "inherits": "release",
       "binaryDir": "${sourceDir}/build/release-o2",
       "cacheVariables": {
