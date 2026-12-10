@@ -1872,12 +1872,24 @@ int64_t pa_str_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_
                        ? 1
                        : 0;
         }
-        case 16: { /* count(sub) */
+        case 16: { /* count(sub) —— R23 起也接受 start/end（CPython 口径） */
+            /* R23：与 find 同口径的码点下标夹取（start 不设上界：start > pub
+               时按空窗口处理，与 CPython 的 ADJUST_INDICES 一致）；空子串
+               计数为 end - start + 1。 */
             PyAdamasStr* sub = (PyAdamasStr*)a0;
-            if (sub->len == 0) return s->pub + 1;
-            int64_t n = 0, i = 0;
+            int64_t start = a1, end = a2;
+            if (start < 0) start += s->pub;
+            if (start < 0) start = 0;
+            if (end < 0) end += s->pub;
+            if (end > s->pub) end = s->pub;
+            if (end < 0) end = 0;
+            if (start > end) return 0;
+            if (sub->len == 0) return end - start + 1;
+            int64_t bstart = str_cp_to_byte(s, start);
+            int64_t bend = str_cp_to_byte(s, end);
+            int64_t n = 0, i = bstart;
             for (;;) {
-                int64_t j = pa_find_bytes(s->data, s->len, sub->data, sub->len, i);
+                int64_t j = pa_find_bytes(s->data, bend, sub->data, sub->len, i);
                 if (j < 0) break;
                 ++n;
                 i = j + sub->len;

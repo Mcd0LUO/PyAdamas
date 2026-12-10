@@ -249,6 +249,8 @@ std::string toolchain_id() {
                               "PYADAMAS_LAYOUT_IRPREF",
                               "PYADAMAS_NARROW_FLOW",
                               "PYADAMAS_NARROW_FALSY",
+                               "PYADAMAS_ELIF_NARROW",
+                               "PYADAMAS_FN_SIG_ALIAS",
                               "PYADAMAS_UNKNOWN_DIV",
                               "PYADAMAS_INT_INPLACE_DIV",
                               "PYADAMAS_ALIGN_CHECK", "PYADAMAS_FORCE_UNKNOWN_INDEX",

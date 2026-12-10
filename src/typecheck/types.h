@@ -124,6 +124,11 @@ struct FuncInfo {
     // 重查时看不到新类型。outer_off 是 call_sig->pos[0] 在 sig->pos 里的下标。
     FuncInfo* outer = nullptr;
     size_t outer_off = 0;
+    // R23：函数值合流时的签名别名。两个未定型签名结构相等时 join 只保留其中一个，
+    // 调用点的单态回填于是只写到那个函数；这里登记其余候选签名，call.cpp 在回填
+    // 时按同一份实参证据同步回填（只影响静态推断）。
+    // 用 weak_ptr：别名表不能和别的签名形成 shared_ptr 环（泄漏）。
+    std::vector<std::weak_ptr<FuncInfo>> sig_aliases;
 };
 
 // ── 类 ────────────────────────────────────────────────────────────

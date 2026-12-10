@@ -232,9 +232,13 @@ VReg Lowerer::lower_method_str(Attribute& at, Call& c, VReg recv) {
                        t_bool(), prefix, kNoReg, kNoReg);
     }
     if (at.attr == "count") {
-        if (!arg_count(1, 1)) return const_none();
+        // R23：CPython 的 str.count(sub[, start[, end]])，与 find 同一套
+        // 码点下标夹取语义（运行期 case 16 复用 sm 的夹取）。
+        if (!arg_count(1, 3)) return const_none();
         VReg sub = need_str(0);
-        return emit_op(StrOp::Count, t_int(), sub, kNoReg, kNoReg);
+        VReg start = need_int(1, 0);
+        VReg end = need_int(2, std::numeric_limits<int64_t>::max());
+        return emit_op(StrOp::Count, t_int(), sub, start, end);
     }
     if (at.attr == "expandtabs") {
         // 0.952：tabsize 默认 8；tabsize <= 0 时删除制表符（CPython 口径）。
