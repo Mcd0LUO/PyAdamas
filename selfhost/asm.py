@@ -2262,7 +2262,9 @@ def is_print_rt(name: str) -> int:
 
 # call.rt 里「普通运行时调用」白名单（实参按 ABI 寄存器装填、%rax 写回）。
 GENERIC_RTS: list[str] = ["pa_str_concat", "pa_list_append", "pa_str_method",
-                        "pa_int_bit_count", "pa_int_bit_length"]
+                        "pa_int_bit_count", "pa_int_bit_length", "pa_abs_i64",
+                        "pa_list_sum_i64", "pa_sorted_list", "pa_repr_str",
+                        "pa_list_reverse"]
 
 
 def rt_tls(sym: str) -> str:

@@ -624,6 +624,14 @@ def rc_temp_push(m: IrMod, f: IrFn, v: int) -> None:
     fresh_add(f, v)
 
 
+def rc_temp_push_borrowed(m: IrMod, f: IrFn, v: int) -> None:
+    # call.rt 返回的新堆值（str 方法/pa_sorted_list/pa_repr_str 等）进临时栈，
+    # 但 stage0 的 move_fresh 不把它们当 fresh —— 写槽时走 retain（rc_inc），
+    # 不是 take（rc_temp_take）。
+    f.rc_pushes += 1
+    e_call_rt_void(m, f, "pa_rc_temp", [v])
+
+
 def rc_temp_take(m: IrMod, f: IrFn, v: int) -> None:
     e_call_rt_void(m, f, "pa_rc_temp_take", [v])
 
@@ -948,6 +956,14 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 return IR_NONE
             if cnm == "len":
                 return IR_INT
+            if cnm == "abs":
+                return IR_INT
+            if cnm == "sum":
+                return IR_INT
+            if cnm == "sorted":
+                return "list[int]"
+            if cnm == "repr":
+                return IR_STR
             fi: int = fn_find(m, cnm)
             if fi > 0:
                 return m.fn_rets[fi - 1]
@@ -1337,7 +1353,7 @@ def emit_str_method(m: IrMod, f: IrFn, recv: int, op: int, ret: str,
         a2 = e_const_int(m, f, 0)
     v: int = e_call_rt(m, f, "pa_str_method", ret, [recv, opv, a0, a1, a2])
     if is_heap(ret):
-        rc_temp_push(m, f, v)
+        rc_temp_push_borrowed(m, f, v)
     return v
 
 
@@ -1505,6 +1521,71 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             unsup("len on " + lty)
         lv: int = gen_expr(m, f, env, args4[0])
         return e_len(m, f, lv)
+    if cnm == "abs":
+        args5: list[Node] = maybe_grp(n, "args:")
+        if len(args5) != 1:
+            unsup("abs argument count")
+        at5: str = expr_type(m, env, args5[0])
+        if at5 != IR_INT and at5 != IR_BOOL:
+            unsup("abs on " + at5)
+        av5: int = gen_expr(m, f, env, args5[0])
+        return e_call_rt(m, f, "pa_abs_i64", IR_INT, [av5])
+    if cnm == "sum":
+        args6: list[Node] = maybe_grp(n, "args:")
+        if len(args6) != 1:
+            unsup("sum argument count")
+        st6: str = expr_type(m, env, args6[0])
+        if st6 != "list[int]":
+            unsup("sum on " + st6)
+        sv6: int = gen_expr(m, f, env, args6[0])
+        zero6: int = e_const_int(m, f, 0)
+        return e_call_rt(m, f, "pa_list_sum_i64", IR_INT, [sv6, zero6])
+    if cnm == "repr":
+        args7: list[Node] = maybe_grp(n, "args:")
+        if len(args7) != 1:
+            unsup("repr argument count")
+        rt7: str = expr_type(m, env, args7[0])
+        if rt7 != IR_STR:
+            unsup("repr on " + rt7)
+        rv7: int = gen_expr(m, f, env, args7[0])
+        r7: int = e_call_rt(m, f, "pa_repr_str", IR_STR, [rv7])
+        rc_temp_push_borrowed(m, f, r7)
+        return r7
+    if cnm == "sorted":
+        args8: list[Node] = maybe_grp(n, "args:")
+        if len(args8) != 1:
+            unsup("sorted argument count")
+        st8: str = expr_type(m, env, args8[0])
+        if st8 != "list[int]":
+            unsup("sorted on " + st8)
+        rev8: int = 0
+        ig8: int = 0
+        while ig8 < len(n.groups):
+            gl: str = n.groups[ig8].label
+            if gl[0:8] == "keyword " and gl != "args:":
+                if gl != "keyword reverse:":
+                    unsup("sorted keyword")
+                kv: list[Node] = n.groups[ig8].kids
+                if len(kv) != 1:
+                    unsup("sorted keyword reverse shape")
+                ktxt: str = kv[0].head
+                if ktxt == "Constant(True)":
+                    rev8 = 1
+                elif ktxt == "Constant(False)":
+                    rev8 = 0
+                else:
+                    unsup("sorted reverse value")
+            ig8 += 1
+        sv8: int = gen_expr(m, f, env, args8[0])
+        # stage0 的 pa_sorted_list 第 2 实参恒为 0；reverse=True 是排序后
+        # 再发 pa_list_reverse（见 backend 的 sorted 调用序列）。
+        zero8: int = e_const_int(m, f, 0)
+        key8: int = e_const_str(m, f, intern_str(m, ""))
+        r8: int = e_call_rt(m, f, "pa_sorted_list", "list[int]", [sv8, zero8, key8])
+        rc_temp_push_borrowed(m, f, r8)
+        if rev8 == 1:
+            e_call_rt_void(m, f, "pa_list_reverse", [r8])
+        return r8
     fi: int = fn_find(m, cnm)
     if fi <= 0:
         unsup("call to unknown function " + cnm)
