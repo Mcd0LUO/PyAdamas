@@ -372,8 +372,6 @@ bool VectPlanner::Loop::emit_body(bool hi_only) {
     return true;
 }
 
-}  // namespace pyadamas
-
 // R5 尾快路径的形状/寄存器可行性判定（分析全部完成后调用；判据只有 IR 结构与
 // 寄存器分配结果，无基准名/循环形状特判）。AVX 相关收紧在 try_loop 发射点做
 //（那里才有 L.avx_int 的结论）。
@@ -401,3 +399,4 @@ bool VectPlanner::Loop::tf_ok() const {
     return true;
 }
 
+}  // namespace pyadamas
