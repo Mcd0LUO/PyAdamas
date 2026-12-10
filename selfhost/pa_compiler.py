@@ -1,14 +1,16 @@
-# selfhost/pa_compiler.py —— pa 编译器统一入口（R29 自举串联：lexer -> parser -> lower -> asm）
+# selfhost/pa_compiler.py —— pa 编译器统一入口（R30：lexer -> parser -> lower -> asm）
 #
 # 本文件不是独立可编译单元：tools/selfhost_e2e.sh 做源码拼接（amalgamation）后由 stage0 编译：
-#   parser.py(去掉尾部 main) + asm.py(去掉尾部 main) + 本文件 = 单二进制 pa_compiler。
-# 拼接复用 R28 已验证的前端（selfhost/parser.py，含其内置词法）与后端发射器（selfhost/asm.py），
-# 本文件负责：AST 子集判定、脱糖/类型检查边界（仅 int）、lower + x86-64 发射（native 路径）。
+#   parser.py(去掉尾部 main) + asm.py(去掉尾部 main) + lower.py + 本文件 = 单二进制 pa_compiler。
+# 拼接复用 R28/R29 已对拍的 pa 前端（selfhost/parser.py）与后端发射器（selfhost/asm.py），
+# lower.py 负责 AST -> stage0 `-O0` IR 文本（canonical 路径），本文件负责驱动/子集判定。
 #
 # 用法：pa_compiler <src.py> <out.s> [--stats] [--mode=native|canonical|auto]
-#   先只支持 -O0 简单程序子集：int 标量、四则/整除/取模、比较、and/or/not、if/elif/else、
-#   while/break/continue、函数（含递归）、print(int)/print(str)/print()。
-#   canonical 路径（复用 asm.py 逐字节对拍）见 README 的 TODO。
+#   * --mode=canonical（R30 新增）：AST -> selfhost/lower.py -> 忠实 stage0 IR 文本
+#     -> selfhost/asm.py 的 parse_ir/emit_module；对 int 子集产出与 stage0 `asm -O0`
+#     **逐字节一致**的 .s（IR 同时写 <out.s>.ir 便于诊断）。
+#   * --mode=native（R29）：本文件自己的 %rax/rbp 槽位后端（功能子集更宽：// % str print）。
+#   * --mode=auto（默认）：先 canonical，lower 不支持时回退 native。
 #
 # 错误策略：不支持的结构一律 raise ValueError -> exit 2，绝不静默产出错误 asm（正确性优先）。
 import sys
@@ -697,6 +699,47 @@ def parse_source_to_ast(path: str) -> Node:
     return Parser(toks).parse()
 
 
+def stats_out(pu: int, lu: int, eu: int, tu: int) -> None:
+    sys.stderr.write("stats parse_us=" + str(pu) + " lower_us=" + str(lu) +
+                     " emit_us=" + str(eu) + " total_us=" + str(tu) + chr(10))
+
+
+# canonical 路径：AST -> lower.py（忠实 stage0 IR 文本）-> asm.py（IR -> x86-64）。
+# 与 stage0 `asm -O0` 逐字节一致（int 子集）；IR 同时落盘到 <outpath>.ir 便于对拍诊断。
+def compile_canonical(srcpath: str, outpath: str, stats: bool) -> int:
+    t0: float = time.perf_counter()
+    src: str = read_source(srcpath)
+    mod: Node = parse_source(src)
+    t1: float = time.perf_counter()
+    irtxt: str = lower_module_ir(mod, srcpath)
+    irpath: str = outpath + ".ir"
+    fi = open(irpath, "w")
+    fi.write(irtxt)
+    fi.close()
+    t2: float = time.perf_counter()
+    m: Module = parse_ir(irpath)
+    s: Src = parse_ir_source(srcpath)
+    m.srcpath = srcpath
+    m.defnames = s.names
+    m.deflines = s.lines
+    if len(m.funcs) == 0:
+        raise ValueError("canonical: no functions in IR")
+    for f in m.funcs:
+        analyze_func(f)
+    txt: str = "\n".join(emit_module(m)) + "\n"
+    fo = open(outpath, "w")
+    fo.write(txt)
+    fo.close()
+    t3: float = time.perf_counter()
+    if stats:
+        pu: int = int((t1 - t0) * 1000000.0 + 0.5)
+        lu: int = int((t2 - t1) * 1000000.0 + 0.5)
+        eu: int = int((t3 - t2) * 1000000.0 + 0.5)
+        tu: int = int((t3 - t0) * 1000000.0 + 0.5)
+        stats_out(pu, lu, eu, tu)
+    return 0
+
+
 def compile_file(srcpath: str, outpath: str, stats: bool) -> int:
     t0: float = time.perf_counter()
     mod: Node = parse_source_to_ast(srcpath)
@@ -714,29 +757,47 @@ def compile_file(srcpath: str, outpath: str, stats: bool) -> int:
         lu: int = int((t2 - t1) * 1000000.0 + 0.5)
         eu: int = int((t3 - t2) * 1000000.0 + 0.5)
         tu: int = int((t3 - t0) * 1000000.0 + 0.5)
-        sys.stderr.write("stats parse_us=" + str(pu) + " lower_us=" + str(lu) +
-                         " emit_us=" + str(eu) + " total_us=" + str(tu) + chr(10))
+        stats_out(pu, lu, eu, tu)
     return 0
+
+
+def compile_dispatch(srcpath: str, outpath: str, stats: bool, mode: str) -> int:
+    if mode == "canonical":
+        return compile_canonical(srcpath, outpath, stats)
+    if mode == "auto":
+        try:
+            return compile_canonical(srcpath, outpath, stats)
+        except ValueError:
+            pass  # lower 不支持该结构：回退 R29 native 后端（它可能也拒绝 -> exit 2）
+    return compile_file(srcpath, outpath, stats)
 
 
 def main() -> int:
     args: list[str] = sys.argv
     if len(args) < 3:
-        sys.stderr.write("usage: pa_compiler <src.py> <out.s> [--stats]\n")
+        sys.stderr.write("usage: pa_compiler <src.py> <out.s> [--stats] " +
+                         "[--mode=native|canonical|auto]\n")
         return 2
     srcpath: str = args[1]
     outpath: str = args[2]
     stats: bool = False
+    mode: str = "native"
     i: int = 3
     while i < len(args):
         if args[i] == "--stats":
             stats = True
+        elif args[i] == "--mode=native":
+            mode = "native"
+        elif args[i] == "--mode=canonical":
+            mode = "canonical"
+        elif args[i] == "--mode=auto":
+            mode = "auto"
         else:
             sys.stderr.write("unknown option: " + args[i] + chr(10))
             return 2
         i += 1
     try:
-        return compile_file(srcpath, outpath, stats)
+        return compile_dispatch(srcpath, outpath, stats, mode)
     except ValueError as e:
         sys.stderr.write("pa_compiler: " + str(e) + chr(10))
         return 2
