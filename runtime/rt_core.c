@@ -1384,6 +1384,109 @@ static inline __attribute__((always_inline)) void list_inline4_pool_put(PyAdamas
     pa_list_inline4_pool_count++;
 }
 
+/* ── 小类实例 slab 分配器（R24）────────────────────────────────────
+ *
+ * 背景：binary_trees 这类程序每轮分配 4095 个 24 字节类实例（vtable + 2
+ * 字段），生命周期完全由 RC 决定。callgrind 逐指令定量：glibc malloc/free
+ * 一对占该基准总指令的 23%（_int_malloc/_int_free 族 ~1.39M / 6.07M），
+ * 而实例分配点形状固定 —— kind 恒 INSTANCE、dtor/release 不在 RC 头里
+ * （类元数据，见 pa_rc_dtor_instance）、payload 恒 8 字节倍数。正是
+ * freelist + slab 的最佳目标。
+ *
+ * 结构：按 payload 大小 8 字节分档（8..128，16 档）。每档一条 freelist；
+ * freelist 空时一次 malloc 取 INST_SLAB_BLOCKS 个块、全部挂进本档 freelist。
+ * 释放把块挂回本档。块在 slab 切出时写一次 h->size/h->kind（同档恒定），
+ * 复用块带着上一世的正确值 —— 与其它池同一条不变量。
+ *
+ * 三条硬约束：
+ *   1. **16 字节对齐**：rc_index 的页位图按 16 字节槽登记对象头，块 stride
+ *      向上取整到 16（slab 基址来自 malloc，16 对齐；payload/头都派生自它）。
+ *   2. **同档同 size/kind**：payload 大小必须 8 的倍数（类布局保证），
+ *      不满足的分配点（防御）直接回落 malloc 路径。
+ *   3. **调试/ASan 版关闭**：分配器调试版（canary/guard）的块布局与池不
+ *      兼容；ASan 版关闭是为了保住「每对象独立 malloc 块」的堆溢出检测
+ *      （池化后一个 slab 内相邻对象没有 redzone）。两处都用编译期开关，
+ *      默认 rt.o 里池代码照常展开。
+ *
+ * 内存：slab 从 malloc 取、永不归还（与其它池一致），总量由**峰值存活块数**
+ * 界定（每块只从 slab 切一次，释放回 freelist 复用），不是累计分配次数。
+ *
+ * 回退：PYADAMAS_INST_POOL=0（运行期环境变量，不改产物）。
+ */
+#if defined(PYADAMAS_ALLOC_DEBUG) || defined(__SANITIZE_ADDRESS__)
+#define PA_INST_POOL_OFF 1
+#else
+#define PA_INST_POOL_OFF 0
+#endif
+
+#if !PA_INST_POOL_OFF
+#define INST_POOL_MAX_SIZE 128
+#define INST_POOL_CLASSES (INST_POOL_MAX_SIZE / 8)
+#define INST_SLAB_BLOCKS 64
+
+static __thread PyAdamasRc* inst_pool[INST_POOL_CLASSES];
+/* 三态：-1 = 还没解析过环境变量（默认启用），0 = 关闭（回退 malloc），
+   1 = 启用。**首次 refill 才 getenv**：不分配实例的程序（12 个基准里 11 个）
+   一个指令都不付 —— 实测构造器里无条件 getenv 会给每个程序加 ~440 指令
+   固定开销（12 基准 Ir 全体 +440 的来源）。 */
+static int pa_inst_pool_on = -1;
+
+/* 档 c 的块 stride：RC 头 + payload，16 字节向上取整（约束 1）。 */
+static inline size_t inst_pool_stride(int c) {
+    return ((size_t)(c + 1) * 8 + (size_t)PYADAMAS_RC_HDR + 15) & ~(size_t)15;
+}
+
+/* freelist 空：一次 malloc 取一整条 slab，全部挂进本档再弹一块。 */
+static PyAdamasRc* inst_pool_refill(int c) {
+    int on = pa_inst_pool_on;
+    if (__builtin_expect(on < 0, 0)) {
+        const char* e = getenv("PYADAMAS_INST_POOL");
+        on = (e && e[0] == '0') ? 0 : 1;
+        pa_inst_pool_on = on;
+    }
+    /* 关闭时返回 NULL，rc_alloc_core 回落 malloc 路径。这里复查局部变量而
+       不是全局：M>1 时两个线程可能同时首次 refill，A 把全局改成 0 之后 B
+       必须也看到关闭（否则 B 会拿到 slab 内部的块、释放时被 free 掉）。 */
+    if (!on) return NULL;
+    size_t stride = inst_pool_stride(c);
+    char* slab = (char*)malloc(stride * INST_SLAB_BLOCKS);
+    if (!slab) panic_c("out of memory");
+    for (int i = 0; i < INST_SLAB_BLOCKS; ++i) {
+        PyAdamasRc* b = (PyAdamasRc*)(slab + (size_t)i * stride);
+        b->size = (uint32_t)((c + 1) * 8);
+        b->kind = (uint8_t)PYADAMAS_RC_INSTANCE;
+        b->next = inst_pool[c];
+        inst_pool[c] = b;
+    }
+    PyAdamasRc* h = inst_pool[c];
+    inst_pool[c] = h->next;
+    return h;
+}
+
+static inline PyAdamasRc* inst_pool_get(int64_t size) {
+    int c = (int)(size >> 3) - 1;
+    PyAdamasRc* h = inst_pool[c];
+    if (__builtin_expect(h == NULL, 0)) return inst_pool_refill(c);
+    inst_pool[c] = h->next;
+    return h;
+}
+
+/* 返回 0 表示这个块不归池（调用方照旧 free）。kind/size 由调用方判定过
+   一部分，这里只复核 size 形状（池只在 8..128/8 倍数的档上服务）。 */
+static inline int inst_pool_put(PyAdamasRc* h) {
+    int64_t size = (int64_t)h->size;
+    if (__builtin_expect(pa_inst_pool_on != 1 || size < 8 ||
+                             size > INST_POOL_MAX_SIZE || (size & 7) != 0,
+                         0))
+        return 0;
+    int c = (int)(size >> 3) - 1;
+    h->next = inst_pool[c];
+    h->prev = NULL;
+    inst_pool[c] = h;
+    return 1;
+}
+#endif /* !PA_INST_POOL_OFF */
+
 static void rc_index_put_ctx(PyAdamasRc* h);
 static void rc_index_del_ctx(PyAdamasRc* h);
 static int rc_index_has_ctx(PyAdamasRc* h);
@@ -2614,6 +2717,11 @@ static void* rc_alloc_core(int64_t size, void (*dtor)(void*), void (*release)(vo
         h = float_box_pool_get();
     else if (kind == PYADAMAS_RC_DICT && size == (int64_t)sizeof(PyAdamasDict))
         h = dict_pool_get();
+#if !PA_INST_POOL_OFF
+    else if (kind == PYADAMAS_RC_INSTANCE && pa_inst_pool_on != 0 && size >= 8 &&
+             size <= INST_POOL_MAX_SIZE && (size & 7) == 0)
+        h = inst_pool_get(size);
+#endif
 #endif
     const int pooled = h != NULL;
     if (!h) {
@@ -3019,6 +3127,11 @@ void pa_rc_dec_slow(void* p) {
             list_inline4_pool_put(h);
         else if (h->kind == PYADAMAS_RC_DICT && h->size == (int64_t)sizeof(PyAdamasDict))
             dict_pool_put(h);
+#if !PA_INST_POOL_OFF
+        else if (h->kind == PYADAMAS_RC_INSTANCE && inst_pool_put(h)) {
+            /* 实例块归 slab 池（R24，见 inst_pool_* 的约束说明）。 */
+        }
+#endif
         else PA_DBG_FREE(h);
     }
 }
@@ -4650,6 +4763,9 @@ static void gc_free_body(PyAdamasRc* h) {
         // 0.537：buffer 的连续内存块（GC 清扫路径不走 buffer_destroy）。
         pa_buffer_release_data((char*)h + PYADAMAS_RC_HDR);
     }
+#if !PA_INST_POOL_OFF
+    if (h->kind == PYADAMAS_RC_INSTANCE && inst_pool_put(h)) return;
+#endif
     PA_DBG_FREE(h);
 }
 
