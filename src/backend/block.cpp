@@ -951,10 +951,21 @@ void AsmGen::gen_block(const Block& b) {
                         const MOperand& xm = src_mop(zt_src);
                         if (xm.text != mreg_operand(kRax).text)
                             emit2(MOp::kMovq, xm, kRax);
-                        emit_imm_hex(MOp::kMovabsq, zt_inv, kRcx);
-                        emit2(MOp::kImulq, kRcx, kRax);
-                        emit_imm_hex(MOp::kMovabsq, zt_bound, kRcx);
-                        emit2(MOp::kCmpq, kRcx, kRax);
+                        // R26（PYADAMAS_DIVMEM，默认开）：两个 64 位魔数改放
+                        // .rodata，以内存操作数直接参与 imulq/cmpq —— 循环里
+                        // 从 4 条（movabsq×2 + imul + cmp）缩到 2 条，且不再
+                        // 破坏 %rcx。COFF 回退旧形态。
+                        if (div_mem_on() && gnu_cfi()) {
+                            line("imulq " + emit_ro_const64(zt_inv, "zinv") +
+                                 "(%rip), %rax");
+                            line("cmpq " + emit_ro_const64(zt_bound, "zbnd") +
+                                 "(%rip), %rax");
+                        } else {
+                            emit_imm_hex(MOp::kMovabsq, zt_inv, kRcx);
+                            emit2(MOp::kImulq, kRcx, kRax);
+                            emit_imm_hex(MOp::kMovabsq, zt_bound, kRcx);
+                            emit2(MOp::kCmpq, kRcx, kRax);
+                        }
                         // 乘积（模 2^64）<= bound（无符号）即整除。
                         jcc = eq ? MOp::kJbe : MOp::kJa;
                         inv_jcc = eq ? MOp::kJa : MOp::kJbe;

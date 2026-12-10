@@ -809,12 +809,54 @@ static void list_release_range(PyAdamasList* l, int kind, int64_t a, int64_t b) 
     }
 }
 
+/* R26：后缀收缩的收尾（搬移保留区间到头部 + 收缩 len + 归还位图）。
+   快/通用两条路径共用；keep<=4 内联前向搬移，省掉 memmove 的 PLT 调用
+   （队列前进形态 lo=1、keep=1 在 queue_sim 每程序 988k 次）。 */
+static inline __attribute__((always_inline)) void list_suffix_finish(PyAdamasList* l,
+                                                                    int64_t lo,
+                                                                    int64_t hi,
+                                                                    int64_t n) {
+    (void)n;
+    int64_t keep = hi - lo;
+    if (keep > 0 && lo > 0) {
+        // R22：小拷贝（keep <= 4）内联前向搬移。前向拷贝在 lo > 0（源在目标
+        // 之上）时与 memmove 逐字节等价，keep 小时没有重叠风险。
+        if (keep == 1) {
+            l->data[0] = l->data[lo];          // 队列前进最常见形态（lo=1）
+        } else if (keep <= 4) {
+            for (int64_t k = 0; k < keep; ++k) l->data[k] = l->data[lo + k];
+        } else {
+            memmove(l->data, l->data + lo, (size_t)keep * sizeof(int64_t));
+        }
+    }
+    l->len = keep;
+    if (l->heap_bits) {
+        list_buf_put((int64_t*)l->heap_bits, l->bits_cap);
+        l->heap_bits = NULL;
+        l->bits_cap = 0;
+    }
+}
+
 /* 0.849（B2）：把 l 的 [lo, hi) 后缀原地搬到头部并收缩；后缀元素零 RC 操作。
    安全条件由编译期（lower/list_suffix.cpp）保证；运行期夹紧，越界只会退化成
    合法区间，不会踩内存。 */
 PyAdamasList* pa_list_self_suffix(PyAdamasList* l, int64_t lo, int64_t hi) {
     if (!l) return l;
     int64_t n = l->len;
+    /* R26：**队列前进直通快路径**。kind-1 列表 + 区间合法 + 批量释放模式
+       （统计/收集/诊断/原子四开关全 0）是最常见形态（queue_sim 每程序
+       988k 次、lo=1、hi=n）。整组前置判定集中在一次比较链里：命中后不再
+       付通用路径的「elem_kind→kind 换算 + 区间判定 + 再判一次 kind」重复
+       判定；失败落回下面的通用路径，语义逐位一致。 */
+    if (__builtin_expect(l->elem_kind == 1 && (uint64_t)lo <= (uint64_t)hi &&
+                             (uint64_t)hi <= (uint64_t)n && pa_rc_fast_mode_ok(),
+                         1)) {
+        // 前缀 [0, lo) 与后缀 [hi, n) 各一次（队列形态通常只有前缀非空）。
+        if (lo > 0) pa_rc_dec_heap_slice_fast(l->data, lo);
+        if (hi < n) pa_rc_dec_heap_slice_fast(l->data + hi, n - hi);
+        list_suffix_finish(l, lo, hi, n);
+        return l;
+    }
     int kind = l->elem_kind == 3 ? 2 : list_own_kind(l->elem_kind);
     /* 与原语义对齐：`rest = []; copy_range(rest, l, lo, hi)` 在区间非法时
        copy_range 直接返回、rest 保持空 → 原代码随后把空表赋回 l。这里同样
@@ -833,45 +875,16 @@ PyAdamasList* pa_list_self_suffix(PyAdamasList* l, int64_t lo, int64_t hi) {
         return l;
     }
     if (kind == 1) {
-        // R21：模式判定内联在本函数里，快路径直接两段单区间释放。队列前进形态
-        // （B2 后缀收缩）每次丢前缀 1~2 个元组、后缀通常为空；原先经
-        // pa_rc_dec_heap_batch_ranges 一层包装要付序言/callee-save/两段范围判定
-        // 的固定成本（queue_sim 每程序 988k 次），而固定成本远大于每元素释放。
-        // 模式判定表达式与批量释放函数逐字一致，慢路径逐元素语义也逐位一致。
-        if (pa_rc_fast_mode_ok()) {
-            if (lo > 0) pa_rc_dec_heap_slice_fast(l->data, lo);
-            if (hi < n) pa_rc_dec_heap_slice_fast(l->data + hi, n - hi);
-        } else {
-            // 慢路径（统计/收集/诊断/原子模式）原样交回批量释放函数：它自己
-            // 走逐元素 pa_rc_dec。这里不内联那两条循环 —— 内联 pa_rc_dec 会让
-            // gcc 给本函数加 -fstack-protector 金丝雀（多 2 个 callee-save +
-            // 3 条 canary 指令），热路径每次多付 ~8 条。
-            pa_rc_dec_heap_batch_ranges(l->data, 0, lo, hi, n);
-        }
+        /* R26：走到这里只可能是「批量释放模式不生效」—— 区间合法且
+           elem_kind==1 的形态已被上面的直通快路径接走。原样交回批量释放
+           函数，它自己按模式判定走逐元素 pa_rc_dec（不内联那两条循环：
+           内联 pa_rc_dec 会让 gcc 给本函数加金丝雀，热路径每次多付 ~8 条）。 */
+        pa_rc_dec_heap_batch_ranges(l->data, 0, lo, hi, n);
     } else {
         list_release_range(l, kind, 0, lo);
         list_release_range(l, kind, hi, n);
     }
-    int64_t keep = hi - lo;
-    if (keep > 0 && lo > 0) {
-        // R22：小拷贝（keep <= 4）内联前向搬移，省掉 memmove 的 PLT 调用。
-        // 队列前进形态（lo=1、keep=1）在 queue_sim 每程序 988k 次，而
-        // memmove 一次 ~10 条指令 + 调用开销。前向拷贝在 lo > 0（源在目标
-        // 之上）时与 memmove 逐字节等价，keep 小时没有重叠风险。
-        if (keep == 1) {
-            l->data[0] = l->data[lo];          // 队列前进最常见形态（lo=1）
-        } else if (keep <= 4) {
-            for (int64_t k = 0; k < keep; ++k) l->data[k] = l->data[lo + k];
-        } else {
-            memmove(l->data, l->data + lo, (size_t)keep * sizeof(int64_t));
-        }
-    }
-    l->len = keep;
-    if (l->heap_bits) {
-        list_buf_put((int64_t*)l->heap_bits, l->bits_cap);
-        l->heap_bits = NULL;
-        l->bits_cap = 0;
-    }
+    list_suffix_finish(l, lo, hi, n);
     return l;
 }
 

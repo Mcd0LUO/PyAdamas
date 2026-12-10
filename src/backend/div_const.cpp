@@ -30,6 +30,18 @@ bool divmulhi_on() {
     return on;
 }
 
+// PYADAMAS_DIVMEM（R26，默认开；=0 逐字节回退）：magic 常量原先是每次
+// `movabsq $magic, %rcx; mulq %rcx` 两条；改成常量放 .rodata、直接
+// `mulq .Lxxx(%rip)` 一条 —— 少一条 10 字节装载、少一个被破坏的 %rcx。
+// 只在 ELF 目标上发 .pushsection/.popsection，COFF（Win64）回退旧形态。
+bool AsmGen::div_mem_on() {
+    static const bool on = [] {
+        const char* e = std::getenv("PYADAMAS_DIVMEM");
+        return !(e != nullptr && e[0] == '0' && e[1] == '\0');
+    }();
+    return on;
+}
+
 // idiv 在除数为 0、以及 INT64_MIN / -1 时都会触发 #DE，
     // 那个信号没法带任何上下文。提前挡掉，给一条能看懂的消息。
 
@@ -63,8 +75,12 @@ void AsmGen::gen_div_const_emit(int64_t d, int mode, bool a_nonneg) {
                 return;
             }
             emit2(MOp::kMovq, kR9, kR11);
-            emit_imm_hex(MOp::kMovabsq, mp, kRcx);
-            line("mulq %rcx");            // rdx = mulhu(x, m')
+            if (div_mem_on() && gnu_cfi()) {
+                line("mulq " + emit_ro_const64(mp, "divm") + "(%rip)");  // rdx = mulhu(x, m')
+            } else {
+                emit_imm_hex(MOp::kMovabsq, mp, kRcx);
+                line("mulq %rcx");            // rdx = mulhu(x, m')
+            }
             emit2(MOp::kAddq, kR11, kRdx);
             emit_imm(MOp::kShrq, L, kRdx);
             if (mode != kDivModeMod) {
@@ -124,8 +140,12 @@ void AsmGen::gen_div_const_emit(int64_t d, int mode, bool a_nonneg) {
             line("xorq %r8, %rax");
             line("subq %r8, %rax");       // rax = ax
             emit2(MOp::kMovq, kRax, kR11);
-            emit_imm_hex(MOp::kMovabsq, mp, kRcx);
-            line("mulq %rcx");            // rdx:rax = ax * m', rdx = mulhu
+            if (div_mem_on() && gnu_cfi()) {
+                line("mulq " + emit_ro_const64(mp, "divm") + "(%rip)");  // rdx = mulhu(ax, m')
+            } else {
+                emit_imm_hex(MOp::kMovabsq, mp, kRcx);
+                line("mulq %rcx");            // rdx:rax = ax * m', rdx = mulhu
+            }
             emit2(MOp::kAddq, kR11, kRdx);
             emit_imm(MOp::kShrq, L, kRdx);
             line("movq %rdx, %rax");
@@ -213,8 +233,12 @@ bool AsmGen::gen_div_const(const Inst& in, int mode) {
                 const bool src_is_rax =
                     src_mop(in.a).text == mreg_operand(kRax).text;
                 if (mod && src_is_rax) emit2(MOp::kMovq, kRax, kR9);
-                emit_imm_hex(MOp::kMovabsq, hm, kRcx);
-                line("mulq %rcx");            // rdx = mulhi(x, m)
+                if (div_mem_on() && gnu_cfi()) {
+                    line("mulq " + emit_ro_const64(hm, "divm") + "(%rip)");  // rdx = mulhi(x, m)
+                } else {
+                    emit_imm_hex(MOp::kMovabsq, hm, kRcx);
+                    line("mulq %rcx");            // rdx = mulhi(x, m)
+                }
                 if (hs > 0) emit_imm(MOp::kShrq, hs, kRdx);
                 if (!mod) {
                     line("movq %rdx, %rax");  // x>=0 且 d>0：trunc == floor
