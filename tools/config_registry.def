@@ -97,6 +97,7 @@ PYADAMAS_GC_SECTIONS | env | stable | on | 0 | n-a | docs/semantics-audit-playbo
 PYADAMAS_GRELDBG | stale | diagnostic | n-a | 0 | n-a | - | 旧全局重定位调试开关：src 仅注释引用，无读取点（已废弃，待清理）
 PYADAMAS_GUARD | env | diagnostic | off | 0 | n-a | docs/memory-debug.md | 链接分配器 guard-page 调试版运行时
 PYADAMAS_INC_TOOLCHAIN | env | experimental | on | 0 | n-a | docs/arch/69-r28-incbuild.md | R28 自举增量：模块缓存目录键带工具链指纹（编译器 build-id + codegen 开关），不同编译器/开关的 mod 产物共存，切回直接命中；=0 回退旧键（切编译器 = 整棵 modcache 全量重编）
+PYADAMAS_INC_PATH | env | experimental | on | 0 | n-a | docs/development.md | R32 正确性 P0：模块缓存目录键带 canonical 源文件路径哈希（mod.o 内嵌 __file__ 全局与 .Ldbfile/.file/.loc 调试路径 ⇒ 路径是产物的真实输入，同内容不同路径必须各有一份产物）；默认开，=0 回退旧键（旧键下同内容不同路径共用产物 → 第二个程序 __file__ 指向前一路径）
 PYADAMAS_INLINE_DBG | env | diagnostic | off | 0 | n-a | docs/inline-devirt-design.md | 打印内联/去虚拟化决策
 PYADAMAS_HUGEPAGE | runtime-env | experimental | on | 0 | n-a | docs/experiment-switches.md | runtime/rt_list.c 读取：≥2 MiB 的列表大块在 Linux 上用 aligned_alloc(2 MiB, 向上取整) 分配并 madvise(MADV_HUGEPAGE)（R24，R14 的 malloc 内区间 madvise 因块不对齐几乎不生效），把缺页与跨步写/顺序扫的 dTLB 压力从 4 KiB 页换成 2 MiB 页；对齐块不可 realloc，增长路径改新分配+拷贝；=0 或非 Linux 时分配行为与基线一致、语义零影响
 PYADAMAS_IDX_FAST | env | stable | on | 1 | key | docs/experiment-switches.md | R9 下标 unchecked 快路径：无调用直线序列直接寻址、单次使用元素值别名到 Cmp 内存操作数、kind0 存储直接写；默认开，=0 逐字节回退
