@@ -356,3 +356,5 @@
 > **预算备注（2026-12-10 R25，fib2）**：AsmGen 方法 236→237 —— `ord(s[i])` 融合判据 `try_fuse_ord_index`（一条方法，backend/inline_containers.cpp；IndexLoad(str) 的单次使用者是紧邻 pa_ord 时合并成一次字符装载）。融合本体在方法内，未新增字段（开关/状态都不进类成员）。有理由放宽并在此记录。
 
 > **预算备注（2026-12-10 R25）**：AsmGen 方法 237→238 —— R25 `ord(s[i])` 索引融合（`try_fuse_ord_index` 相关发射入口）。
+
+> **预算备注（2026-12-10 R26）**：AsmGen 方法 238→248 —— R26 三项后端 peephole（`LEN_CMP`/`STG_FWD`/`VCALL_ADD_INPLACE`，各含判据/发射助手）+ `DIVMEM` 常量池发射 + `join-own` 所有权融合的发射入口。下一轮应做一次「判据助手移出类体」的整理（预算只降不升）。
