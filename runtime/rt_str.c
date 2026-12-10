@@ -2528,6 +2528,10 @@ int64_t pa_str_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_
         }
         case 44: /* R26：join(parts) + 释放 parts 引用（所有权转交；见 sm_join_owned）。 */
             return sm_join_owned(s, (PyAdamasList*)(uintptr_t)a0);
+        /* R30：builder 收尾（同样转交 builder 引用；见 pa_sb_finish）。降级器
+           只在空分隔符 + 全 str 元素 + 列表不逃逸的形状下发出。 */
+        case 45: /* R30：builder 收尾 */
+            return pa_sb_finish((PyAdamasList*)(uintptr_t)a0);
         default:
             pa_raise_c("ValueError", "unknown string method");
     }

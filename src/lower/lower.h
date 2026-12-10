@@ -55,6 +55,9 @@ struct LowerOptions {
     // R26：join/append 所有权融合（-O2 起默认开，PYADAMAS_STR_JOIN_OWN=0 关）。
     // 见 lower/list_suffix.cpp 的 str_join_own_refine。
     bool str_join_own = false;
+    // R30：builder 形态融合（-O2 起默认开，PYADAMAS_STR_BUILDER=0 关）：
+    // 同上形状下把列表换成字节缓冲、join 换成 SbFinish。
+    bool str_builder = false;
     // 运行期类型标签（PYADAMAS_TYPE_TAGS，默认 0 关）：isinstance/repr 的
     // unknown 分支改发带 tag 的运行期入口（docs/numeric-types-design.md §2）。
     bool type_tags = false;

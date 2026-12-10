@@ -188,6 +188,7 @@ PYADAMAS_STRICT_CONTRACT_ENTRY | env | stable | off | 0 | n-a | docs/static-boun
 PYADAMAS_STR_IADD | env | experimental | off（-O2 起开） | 1 | key | docs/str-iadd-design.md | s = s + t 唯一所有者原地追加（把 O(n^2) 拼接降为 O(1)）
 PYADAMAS_STR_IADD_DBG | env | diagnostic | off | 0 | n-a | docs/str-iadd-design.md | str iadd 命中/放弃调试输出
 PYADAMAS_STR_JOIN_OWN | env | experimental | on（-O2 起开） | 1 | key | docs/experiment-switches.md | R26：join/append 所有权融合 —— parts 槽只被 append/本次 join/出口 dec 触碰时，join 改发 StrOp::JoinOwn(44) 并删掉出口 dec；运行期填充与元素释放合成一趟后按空表销毁。默认开，=0 产物逐字节回退
+PYADAMAS_STR_BUILDER | env | experimental | on（-O2 起开） | 1 | key | docs/experiment-switches.md | R30：builder 形态融合 —— 在 R26 形状上，元素全 str + 空分隔符 + 列表不逃逸时把列表换成字节缓冲（list.new kind 1→0）、append 改发 pa_sb_append（内联写字节）、join 改发 StrMethod op 45（SbFinish，一次分配成 str）；省掉 join 第二趟填充与列表元素释放趟。默认开，=0 回退 R26 JoinOwn（产物逐字节回退）
 PYADAMAS_STR_INT_INLINE | env | experimental | on | 1 | key | - | R15 str(int) 个位数内联：0<=v<10 直接取 pa_char_tab 驻留单字节串（与运行时同对象），省 pa_str_from_i64 调用；默认开，=0 逐字节回退到调用
 PYADAMAS_STR_HASH_FUSE | runtime-env | experimental | off | 0 | n-a | docs/runtime.md | runtime/rt_core.c 读取：拼接结果（<=8 字节）在拷贝字节时顺带算好 chash（FNV+mix64 与 dict_str_hash 同一实现），默认关、=1 开启；仅影响运行期行为不进 codegen
 PYADAMAS_STR_CP_INDEX | runtime-env | experimental | on | 0 | n-a | docs/runtime.md | R29：runtime/rt_core.c 读取 —— 非 ASCII str 的懒码点边界索引（渐进 int32 表 + 扫描 hint，单串上限 1M 条 = 4MiB；表满/超长串保留 hint 续扫，顺序遍历摊还 O(1)）。默认开，=0 回退旧策略（只给 <=64KB 串建整表、64K 码点上限）；纯运行期行为，不进 codegen（rt.o 摘要已在缓存键 toolchain 段）

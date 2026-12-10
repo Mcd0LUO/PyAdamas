@@ -587,6 +587,7 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
         case RtFn::IterProduct:  /* (list*, kind, repeat) */
         case RtFn::SetCmp:       /* (set, set, op) */
         case RtFn::ListAppend:   /* (list*, v, heap) */
+        case RtFn::SbAppend:     /* R30：(builder*, str* v, i64 unused) */
         case RtFn::DynCheck:     /* 0.904 B1：(v, kind, cid) -> void */
         case RtFn::BufferSetI64: /* 0.536：(buffer*, i64 i, v) */
         case RtFn::ListSort:     /* 0.312：(list*, kind, desc) */

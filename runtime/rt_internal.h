@@ -1671,6 +1671,15 @@ PyAdamasList* pa_range_to_list(PyAdamasRange* r);
 PyAdamasStr* pa_range_repr(PyAdamasRange* r);
 /* heap：新值静态种类 0 非堆标量 / 1 堆 / 2 unknown / 4 float。 */
 void pa_list_append(PyAdamasList* l, int64_t v, int64_t heap);
+/* R30：str builder（builder 形态融合的运行期侧；见 lower/list_suffix.cpp）。
+   builder 是 pa_list_new(0, 0) 分配的 kind 0 未跟踪列表，data 按字节缓冲用：
+     len = 已写字节数，cap = 槽容量（字节容量 = cap*8），bits_cap = 码点数。
+   契约由降级器 fail-closed 判据 + codegen 保证：只有 pa_sb_append 与
+   StrMethod op 45（收尾）会碰它，元素全是 str。 */
+void pa_sb_append(PyAdamasList* sb, PyAdamasStr* s, int64_t unused);
+/* 收尾：把 builder 的字节转成一个 str（一次分配 + 一次拷贝），并释放 builder
+   的引用（与 R26 join-own 语义一致：调用方把列表引用一并转交）。 */
+int64_t pa_sb_finish(PyAdamasList* sb);
 /* for k in range(lo, hi): dst.append(src[k]) 的批量版（降级器惯用法识别）。
    heap 是源元素静态种类 0/1/2/4；语义与逐元素 prep+append 一致。 */
 PyAdamasList* pa_list_self_suffix(PyAdamasList* l, int64_t lo, int64_t hi);

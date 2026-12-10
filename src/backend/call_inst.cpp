@@ -296,7 +296,10 @@ void AsmGen::gen_call_rt(const Inst& in) {
         // ── list.append 内联快路径（0.282）─────────────────────────
         // 无扩容 + 无位图 + 非 kind2 时就是 data[len++]=v 一条 store，
         // call/ret + 装填 + 运行时检查比活本身还贵（str_build 14.6%）。
-        if (fn == RtFn::ListAppend && opt_ >= 1 && in.args.size() == 3) {
+        // R30：SbAppend 与 ListAppend 共用同一个内联发射入口（gen_append_inline
+        // 内部按 RtFn 分支到 builder 字节追加）。
+        if ((fn == RtFn::ListAppend || fn == RtFn::SbAppend) && opt_ >= 1 &&
+            in.args.size() == 3) {
             // P3：unknown 值带 tag 时堆标志从 tag 导出（保住 kind2 位图）。
             if (tag_.tags_enabled && vreg_tagged(in.args[1])) {
                 gen_append_tagged(in);

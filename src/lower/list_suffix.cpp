@@ -383,6 +383,14 @@ void list_suffix_refine(IRFunction& fn, bool enabled) {
 // 门控 PYADAMAS_STR_JOIN_OWN（-O2 起默认开；=0 时直接返回，产物与
 // 融合前逐字节一致）。
 //
+// R30：在同样的形状上再叠一层 builder 形态融合（PYADAMAS_STR_BUILDER，
+// -O2 起默认开；=0 回到 R26 的 JoinOwn）。当列表元素静态类型全是 str、
+// 分隔符是编译期空串时：列表创建改 kind 0（未跟踪、data 当字节缓冲）、
+// 所有 append 改发 pa_sb_append、join 改发 StrMethod op 45（SbFinish）。
+// 运行期一遍把元素字节攒进缓冲、收尾一次分配成 str —— 省掉「先存指针、
+// join 再第二趟读指针拷字节」以及列表的元素释放趟。fail-closed：元素
+// 不是 str / 分隔符非空 / 创建点不唯一 / 有任何非白名单消费都退回 R26。
+//
 // 安全条件（fail-closed）：
 //   * L 是 owned local list 槽；
 //   * L 全函数恰好两次 StoreSlot（初始化 + 出口清零），且初始化在
@@ -391,10 +399,12 @@ void list_suffix_refine(IRFunction& fn, bool enabled) {
 //   * 所有 load.slot L 的消费都在白名单里（append 接收者 / 本次 join /
 //     本次释放 dec），列表不可能逃逸 → 运行期 rc==1 成立；
 //   * join 的 op 常量 vreg 只被这一次调用使用（原地改成 44 不会影响别处）。
-void str_join_own_refine(IRFunction& fn, bool enabled) {
+void str_join_own_refine(IRFunction& fn, bool enabled, bool builder,
+                         const std::vector<IRStringLit>* strings) {
     if (!enabled) return;
     const int64_t kJoin = static_cast<int64_t>(StrOp::Join);
     const int64_t kJoinOwn = static_cast<int64_t>(StrOp::JoinOwn);
+    const int64_t kSbFinish = static_cast<int64_t>(StrOp::SbFinish);
     bool again = true;
     while (again) {
         again = false;
@@ -522,11 +532,102 @@ void str_join_own_refine(IRFunction& fn, bool enabled) {
                     }
                 }
                 if (bad_use) continue;
-                // ── 改写：op 常量 10 → 44，删除出口的 load + dec ──
+                // ── R30：builder 形态融合（可选，fail-closed）──
+                // 可选条件（任一不满足就退回 R26 的 JoinOwn）：
+                //   * 槽的静态类型是 list[str]（元素只有 str ⇒ 列表不可能成环，
+                //     kind 0 未跟踪分配对 GC 安全）；
+                //   * join 分隔符是编译期空串（builder 不处理分隔符）；
+                //   * 创建点是空列表字面量 list.new{} 且结果只被初始化 store
+                //     消费（不逃逸）；
+                //   * 每个 append 的值静态类型是 str，且至少一个 append。
+                bool builder_ok = builder && strings != nullptr;
+                const Inst* mk = nullptr;
+                if (builder_ok) {
+                    const TypePtr& lt = fn.slot_ty[static_cast<size_t>(L)];
+                    if (!lt || lt->kind != TyKind::List || lt->sub.empty() ||
+                        !lt->sub[0] || lt->sub[0]->kind != TyKind::Str)
+                        builder_ok = false;
+                }
+                if (builder_ok) {
+                    const Inst* sep = def_of(fn, call.args[0]);
+                    if (!sep || sep->op != IrOp::ConstStr || sep->idx.value < 0 ||
+                        static_cast<size_t>(sep->idx.value) >= strings->size() ||
+                        (*strings)[static_cast<size_t>(sep->idx.value)].is_bytes ||
+                        !(*strings)[static_cast<size_t>(sep->idx.value)].text.empty())
+                        builder_ok = false;
+                }
+                if (builder_ok) {
+                    const Inst& st0 = fn.blocks[init_bb].insts[init_i];
+                    if (st0.op != IrOp::StoreSlot || st0.a == kNoReg) {
+                        builder_ok = false;
+                    } else {
+                        mk = def_of(fn, st0.a);
+                        if (!mk || mk->op != IrOp::MakeList || !mk->args.empty() ||
+                            mk->imm != 1)
+                            builder_ok = false;
+                    }
+                }
+                if (builder_ok) {
+                    size_t mk_uses = 0;
+                    bool mk_uses_ok = true;
+                    for (const auto& bb2 : fn.blocks)
+                        for (const auto& in2 : bb2.insts) {
+                            auto chk = [&](VReg v) {
+                                if (v != mk->dst) return;
+                                ++mk_uses;
+                                // 创建结果只允许被「初始化 store」与临时栈记账
+                                // （pa_rc_temp / rc_temp_take，净空操作）消费；
+                                // 任何别的消费都意味着列表逃逸，退回 R26。
+                                if (in2.op == IrOp::StoreSlot) return;
+                                if (in2.op == IrOp::CallRt) {
+                                    const RtFn f = static_cast<RtFn>(in2.imm);
+                                    if (f == RtFn::RcTemp || f == RtFn::RcTempTake)
+                                        return;
+                                }
+                                mk_uses_ok = false;
+                            };
+                            chk(in2.a);
+                            chk(in2.b);
+                            chk(in2.c);
+                            for (VReg r : in2.args) chk(r);
+                        }
+                    if (!mk_uses_ok || mk_uses < 1) builder_ok = false;
+                }
+                if (builder_ok) {
+                    size_t napp = 0;
+                    for (const auto& bb2 : fn.blocks) {
+                        for (const auto& in2 : bb2.insts) {
+                            if (in2.op != IrOp::CallRt ||
+                                static_cast<RtFn>(in2.imm) != RtFn::ListAppend ||
+                                in2.args.size() != 3 || !is_ld(in2.args[0]))
+                                continue;
+                            ++napp;
+                            TypePtr vt = in2.args[1] < fn.vreg_ty.size()
+                                             ? fn.vreg_ty[in2.args[1]]
+                                             : nullptr;
+                            if (!vt || vt->kind != TyKind::Str) builder_ok = false;
+                        }
+                    }
+                    if (napp == 0) builder_ok = false;
+                }
+                // ── 改写：op 常量 10 → 44（或 45），删除出口的 load + dec ──
                 for (auto& bb2 : fn.blocks)
                     for (auto& in : bb2.insts)
                         if (in.dst == call.args[1] && in.op == IrOp::ConstInt)
-                            in.imm = kJoinOwn;
+                            in.imm = builder_ok ? kSbFinish : kJoinOwn;
+                if (builder_ok) {
+                    // 列表创建改 kind 0（未跟踪、data 按字节缓冲用）；append 全改
+                    // 发 pa_sb_append（实参编组同为 i3，保留 3 个实参）。
+                    for (auto& bb2 : fn.blocks)
+                        for (auto& in : bb2.insts)
+                            if (&in == mk) in.imm = 0;
+                    for (auto& bb2 : fn.blocks)
+                        for (auto& in : bb2.insts)
+                            if (in.op == IrOp::CallRt &&
+                                static_cast<RtFn>(in.imm) == RtFn::ListAppend &&
+                                in.args.size() == 3 && is_ld(in.args[0]))
+                                in.imm = static_cast<int64_t>(RtFn::SbAppend);
+                }
                 ins.erase(ins.begin() + static_cast<std::ptrdiff_t>(rel + 1));
                 ins.erase(ins.begin() + static_cast<std::ptrdiff_t>(rel));
                 again = true;
