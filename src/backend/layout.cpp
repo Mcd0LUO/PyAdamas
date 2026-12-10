@@ -60,6 +60,7 @@ struct Cfg {
     int words = 0;
     std::vector<std::vector<int>> succ;
     std::vector<std::vector<int>> pred;
+    std::vector<char> live;  // 从入口可达（不可达块 = 守卫第二入口副本）
     std::vector<uint64_t> dom;  // n * words 位集：dom[v * words + w]
     std::vector<int> depth;     // 自然循环嵌套深度
 
@@ -94,6 +95,22 @@ void build_succ(const IRFunction& f, Cfg& g) {
     }
     for (int u = 0; u < g.n; ++u)
         for (int v : g.succ[static_cast<size_t>(u)]) g.pred[static_cast<size_t>(v)].push_back(u);
+    // 入口可达性：不可达块（守卫第二入口副本）不参与布局/支配/循环深度 ——
+    // 否则它们指向热块的边（回退边）会污染热布局（实测 nqueens 热循环被拆散）。
+    g.live.assign(static_cast<size_t>(g.n), 0);
+    if (g.n > 0) {
+        std::vector<int> work{0};
+        g.live[0] = 1;
+        while (!work.empty()) {
+            const int u = work.back();
+            work.pop_back();
+            for (int v : g.succ[static_cast<size_t>(u)])
+                if (!g.live[static_cast<size_t>(v)]) {
+                    g.live[static_cast<size_t>(v)] = 1;
+                    work.push_back(v);
+                }
+        }
+    }
 }
 
 // 迭代支配集合（Cooper-Harvey-Kennedy 风格的位集实现；n 小，直接不动点）。
@@ -277,6 +294,31 @@ std::vector<int> compute_block_layout(const IRFunction& f) {
 
     Cfg g;
     build_succ(f, g);
+    // 摘掉不可达块（守卫第二入口副本）的所有边：后面的支配/循环深度/匹配
+    // 只看可达块，结果与「没有这些块」逐位相同；它们最后整体追加到末尾。
+    {
+        std::vector<char> dead(static_cast<size_t>(n), 0);
+        for (int u = 0; u < n; ++u)
+            if (!g.live[static_cast<size_t>(u)]) dead[static_cast<size_t>(u)] = 1;
+        for (int u = 0; u < n; ++u) {
+            auto& es = g.succ[static_cast<size_t>(u)];
+            if (dead[static_cast<size_t>(u)]) {
+                es.clear();
+                continue;
+            }
+            es.erase(std::remove_if(es.begin(), es.end(), [&](int v) {
+                         return dead[static_cast<size_t>(v)] != 0;
+                     }),
+                     es.end());
+        }
+        for (int v = 0; v < n; ++v) {
+            auto& ps = g.pred[static_cast<size_t>(v)];
+            ps.erase(std::remove_if(ps.begin(), ps.end(), [&](int u) {
+                         return dead[static_cast<size_t>(u)] != 0;
+                     }),
+                     ps.end());
+        }
+    }
     compute_doms(g);
     compute_loop_depth(g);
     std::vector<double> prob;
@@ -501,6 +543,17 @@ std::vector<int> compute_block_layout(const IRFunction& f) {
         return ma < mb;
     });
     for (size_t i : rest) order.insert(order.end(), chains[i].begin(), chains[i].end());
+
+    // 不可达块统一追加到末尾（IR 顺序）：不占热布局的 fall-through 槽位。
+    {
+        std::vector<int> lo;
+        lo.reserve(order.size());
+        for (int b : order)
+            if (g.live[static_cast<size_t>(b)]) lo.push_back(b);
+        for (int b = 0; b < n; ++b)
+            if (!g.live[static_cast<size_t>(b)]) lo.push_back(b);
+        order = std::move(lo);
+    }
 
     // 最终自检：完整排列、入口最前、隐式 fall-through 相邻。任何不满足 → 回退。
     if (static_cast<int>(order.size()) != n) return {};
