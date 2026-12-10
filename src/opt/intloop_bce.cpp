@@ -15,6 +15,20 @@
 namespace pyadamas {
 namespace optdetail {
 
+// PYADAMAS_GUARD_SPEC（R16，**opt-in**，=1 打开，默认关）：入口 ILV 守卫的
+// 「调用间不变」部分在递归自调用点已经是已知事实（参数按原槽透传 +
+// 被调函数 shape_inert ⇒ len/kind/循环上界与调用方守卫里刚证过的完全相同），
+// 于是给该函数生成一份省掉这些检查的克隆体，已证调用点直调克隆体。
+// nqueens 的 place_1：守卫 51 条里 21 条（cols 上界 + 3 个 kind）可省，
+// 每次递归调用 −21 条（842k 次 ⇒ 全程序 Ir −7.9%）。
+bool guard_spec_on() {
+    static const bool on = [] {
+        const char* e = std::getenv("PYADAMAS_GUARD_SPEC");
+        return e != nullptr && e[0] != '\0' && e[0] != '0';
+    }();
+    return on;
+}
+
 // ── bit1：仿射 IV 边界检查消除 ───────────────────────────────────
 //
 // 形状：for v in range(bound) 的自然循环（单 IV、初值 0、步长 +1、
@@ -245,7 +259,8 @@ constexpr int64_t kIlMaxCoeff = int64_t{1} << 40;
 bool version_bounds_affine_loop(IRFunction& fn, int h, const std::vector<char>& body,
                                 const std::vector<std::vector<char>>& dom,
                                 const std::vector<char>& is_header,
-                                const std::vector<char>* shape_inert, bool allow_ext) {
+                                const std::vector<char>* shape_inert, bool allow_ext,
+                                int self_fn, std::vector<GuardCloneReq>* clone_reqs) {
     const int nb = static_cast<int>(fn.blocks.size());
     const auto in_loop = [&](int b) { return body[static_cast<size_t>(b)] != 0; };
     // PYADAMAS_BCE=1 才放宽 R2b 的三条限制；默认关闭时下面所有 ext 分支都不进。
@@ -908,7 +923,9 @@ bool version_bounds_affine_loop(IRFunction& fn, int h, const std::vector<char>& 
         in.ty = t_int();
         emitc(in);
     }
-    struct Check { VReg a; VReg b; CmpKind cop; };
+    // inv：这条检查是否「调用间不变」（PYADAMAS_GUARD_SPEC 用的标注，默认全 0
+    // = 保守；只在旧守卫路径、且能证明全部操作数只依赖透传形参槽时置 1）。
+    struct Check { VReg a; VReg b; CmpKind cop; bool inv = false; };
     std::vector<Check> checks;
     if (ext) {
         // ── R2b 守卫（PYADAMAS_BCE）──────────────────────────────
@@ -1198,6 +1215,160 @@ bool version_bounds_affine_loop(IRFunction& fn, int h, const std::vector<char>& 
     }
     }  // if (ext) ... else（旧守卫路径）
 
+    // ── 调用点特化分析（PYADAMAS_GUARD_SPEC，opt-in；默认关时 gspec.active 恒 0）──
+    // 在插入守卫块之前做：此时循环体还是原始块，自调用点的实参定义仍在同一
+    // 份 defs 表里。判据全部只依赖 IR 结构：
+    //   ① 函数形状不变（shape_inert）：守卫证过的 len/kind 到调用点前不变；
+    //   ② 循环体里有直接自调用点，且「不变检查」依赖的形参槽在该点按原槽
+    //      透传（实参 = 同一槽的 load.slot，且全函数没有对该槽的 store）；
+    //   ③ 不变检查非空 —— 不变 = 操作数只由常量 / 透传形参槽的 load.slot /
+    //      它们的 len·field·算术组成。
+    struct GuardSpecInfo {
+        bool active = false;
+        std::vector<char> check_inv;
+        std::vector<int> site_blocks;
+        std::vector<int> site_pos;
+        int n_inv = 0;
+    } gspec;
+    if (clone_reqs != nullptr && self_fn >= 0 && !ext && guard_spec_on() && shape_inert &&
+        static_cast<size_t>(self_fn) < shape_inert->size() &&
+        (*shape_inert)[static_cast<size_t>(self_fn)] && !checks.empty()) {
+        std::unordered_map<int, int> param_of_slot;
+        for (size_t p = 0; p < fn.params.size(); ++p)
+            if (fn.params[p].slot >= 0)
+                param_of_slot[fn.params[p].slot] = static_cast<int>(p);
+        std::unordered_set<int> stored_slots;
+        for (const auto& bb : fn.blocks)
+            for (const auto& in : bb.insts)
+                if (in.op == IrOp::StoreSlot && in.idx >= 0) stored_slots.insert(in.idx);
+        const size_t np = fn.params.size();
+        // ① 第一个自调用点决定「哪些形参按原槽透传」。
+        std::vector<char> passthru(np, 0);
+        int fb = -1, fp = -1;
+        for (int b = 0; b < nb && fb < 0; ++b) {
+            if (!in_loop(b)) continue;
+            const auto& insts = fn.blocks[static_cast<size_t>(b)].insts;
+            for (size_t k = 0; k < insts.size(); ++k) {
+                const Inst& in = insts[k];
+                if (in.op != IrOp::CallDirect || in.idx != self_fn) continue;
+                if (in.args.size() != np) continue;
+                fb = b;
+                fp = static_cast<int>(k);
+                break;
+            }
+        }
+        if (fb >= 0) {
+            const Inst& site = fn.blocks[static_cast<size_t>(fb)]
+                                   .insts[static_cast<size_t>(fp)];
+            for (size_t p = 0; p < np; ++p) {
+                const int s = fn.params[p].slot;
+                const VReg av = site.args[p];
+                if (s < 0 || av == kNoReg || av >= nv || ndefs[av] != 1) continue;
+                const IlDef& d = defs[av];
+                if (d.in && d.in->op == IrOp::LoadSlot && d.in->idx == s &&
+                    !stored_slots.contains(s))
+                    passthru[p] = 1;
+            }
+            // ② gcompute 里新建的 vreg 也要能找到定义。
+            std::unordered_map<VReg, int> gidx;
+            for (int i = 0; i < static_cast<int>(gcompute.size()); ++i) {
+                const Inst& gi = gcompute[static_cast<size_t>(i)];
+                if (gi.dst != kNoReg && gi.dst >= nv) gidx.emplace(gi.dst, i);
+            }
+            auto def_inst = [&](VReg v) -> const Inst* {
+                if (v == kNoReg) return nullptr;
+                if (v >= nv) {
+                    auto it = gidx.find(v);
+                    return it == gidx.end() ? nullptr : &gcompute[static_cast<size_t>(it->second)];
+                }
+                if (v >= ndefs.size() || ndefs[v] != 1 || !defs[v].in) return nullptr;
+                return defs[v].in;
+            };
+            std::vector<signed char> memo(fn.vreg_ty.size(), -1);
+            std::function<bool(VReg)> inv = [&](VReg v) -> bool {
+                if (v == kNoReg) return false;
+                if (v < memo.size() && memo[v] >= 0) return memo[v] == 1;
+                bool r = false;
+                if (const Inst* d = def_inst(v)) {
+                    switch (d->op) {
+                        case IrOp::ConstInt:
+                        case IrOp::ConstFloat:
+                            r = true;
+                            break;
+                        case IrOp::LoadSlot: {
+                            auto it = param_of_slot.find(d->idx);
+                            r = it != param_of_slot.end() &&
+                                passthru[static_cast<size_t>(it->second)] &&
+                                !stored_slots.contains(d->idx);
+                            break;
+                        }
+                        case IrOp::Len:
+                        case IrOp::FieldLoad:
+                            r = inv(d->a);
+                            break;
+                        case IrOp::Bin:
+                            r = inv(d->a) && inv(d->b);
+                            break;
+                        case IrOp::Un:
+                            r = inv(d->a);
+                            break;
+                        default:
+                            break;
+                    }
+                }
+                if (v < memo.size()) memo[v] = r ? 1 : 0;
+                return r;
+            };
+            gspec.check_inv.assign(checks.size(), 0);
+            for (size_t i = 0; i < checks.size(); ++i) {
+                gspec.check_inv[i] =
+                    (inv(checks[i].a) && inv(checks[i].b)) ? 1 : 0;
+                gspec.n_inv += gspec.check_inv[i];
+            }
+            if (gspec.n_inv > 0) {
+                // ③ 不变检查依赖的形参槽：所有候选调用点都要按原槽透传。
+                std::unordered_set<int> need_slots;
+                std::function<void(VReg)> walk = [&](VReg v) {
+                    const Inst* d = def_inst(v);
+                    if (!d) return;
+                    if (d->op == IrOp::LoadSlot) {
+                        need_slots.insert(d->idx);
+                        return;
+                    }
+                    walk(d->a);
+                    walk(d->b);
+                };
+                for (size_t i = 0; i < checks.size(); ++i)
+                    if (gspec.check_inv[i]) {
+                        walk(checks[i].a);
+                        walk(checks[i].b);
+                    }
+                for (int b = 0; b < nb; ++b) {
+                    if (!in_loop(b)) continue;
+                    const auto& insts = fn.blocks[static_cast<size_t>(b)].insts;
+                    for (size_t k = 0; k < insts.size(); ++k) {
+                        const Inst& in = insts[k];
+                        if (in.op != IrOp::CallDirect || in.idx != self_fn) continue;
+                        if (in.args.size() != np) continue;
+                        bool ok = true;
+                        for (size_t p = 0; p < np && ok; ++p) {
+                            const int s = fn.params[p].slot;
+                            if (s < 0 || !need_slots.contains(s)) continue;
+                            const VReg av = in.args[p];
+                            ok = av != kNoReg && av < nv && ndefs[av] == 1 &&
+                                 defs[av].in && defs[av].in->op == IrOp::LoadSlot &&
+                                 defs[av].in->idx == s && !stored_slots.contains(s);
+                        }
+                        if (!ok) continue;
+                        gspec.site_blocks.push_back(b);
+                        gspec.site_pos.push_back(static_cast<int>(k));
+                    }
+                }
+                gspec.active = !gspec.site_blocks.empty();
+            }
+        }
+    }
+
     const int n_checks = static_cast<int>(checks.size());
     const int shift = 1 + n_checks + n_clones;
     const int guard_idx = insert_pos;
@@ -1326,13 +1497,82 @@ bool version_bounds_affine_loop(IRFunction& fn, int h, const std::vector<char>& 
                      std::make_move_iterator(clones.end()));
     // R12：原循环体现在只从守卫失败边进入 = 回退冷路径（见 Block::cold）。
     for (int b : body_sorted) fn.blocks[static_cast<size_t>(b)].cold = true;
-    fn.rebuild_use_def();
-    return true;
+        fn.rebuild_use_def();
+        // ── 生成守卫特化克隆体（PYADAMAS_GUARD_SPEC）──────────────────────
+        // 克隆体 = 本函数逐指令复制，删掉「不变检查」块，检查链的成功边改指下
+        // 一条保留的检查（全删则直落版本化循环）。死掉的计算由收尾 DCE 清掉，
+        // 因此这里不需要依赖分析。克隆体是普通函数：序言/帧/EH/调用约定全走
+        // 既有路径；只有本函数里「已证」的自调用点会改调它（驱动在 append 之后
+        // 回填下标）。
+        if (gspec.active && clone_reqs != nullptr) {
+            const int nb2 = static_cast<int>(fn.blocks.size());
+            std::vector<char> removed(static_cast<size_t>(nb2), 0);
+            for (int i = 0; i < n_checks; ++i)
+                if (gspec.check_inv[static_cast<size_t>(i)])
+                    removed[static_cast<size_t>(check_base + i)] = 1;
+            std::vector<int> redirect(static_cast<size_t>(nb2), -1);
+            for (int i = 0; i < n_checks; ++i) {
+                if (!gspec.check_inv[static_cast<size_t>(i)]) continue;
+                int nxt = block_map[h];
+                for (int j = i + 1; j < n_checks; ++j)
+                    if (!gspec.check_inv[static_cast<size_t>(j)]) {
+                        nxt = check_base + j;
+                        break;
+                    }
+                redirect[static_cast<size_t>(check_base + i)] = nxt;
+            }
+            std::unique_ptr<IRFunction> cl(new IRFunction(fn));
+            std::vector<int> newidx(static_cast<size_t>(nb2), -1);
+            std::vector<Block> nbs;
+            nbs.reserve(static_cast<size_t>(nb2));
+            for (int b = 0; b < nb2; ++b) {
+                if (removed[static_cast<size_t>(b)]) continue;
+                newidx[static_cast<size_t>(b)] = static_cast<int>(nbs.size());
+                nbs.push_back(std::move(cl->blocks[static_cast<size_t>(b)]));
+            }
+            for (auto& blk : nbs) {
+                if (blk.insts.empty()) continue;
+                Inst& last = blk.insts.back();
+                auto fix = [&](int& t) {
+                    if (t < 0 || t >= nb2) return;
+                    if (removed[static_cast<size_t>(t)]) {
+                        const int r = redirect[static_cast<size_t>(t)];
+                        t = (r >= 0 && newidx[static_cast<size_t>(r)] >= 0)
+                                ? newidx[static_cast<size_t>(r)]
+                                : -1;
+                    } else {
+                        t = newidx[static_cast<size_t>(t)];
+                    }
+                };
+                if (last.op == IrOp::Jump) {
+                    fix(last.target);
+                } else if (last.op == IrOp::Branch) {
+                    fix(last.target);
+                    fix(last.target2);
+                }
+            }
+            cl->blocks = std::move(nbs);
+            cl->name = fn.name + "$ng";  // 显示名口径与原名一致（debug_display_name 在 '$' 处截断）
+            cl->can_inline = false;
+            cl->rebuild_use_def();
+            GuardCloneReq req;
+            req.src = &fn;
+            req.self_idx = self_fn;
+            for (size_t i = 0; i < gspec.site_blocks.size(); ++i) {
+                const int clb = block_map[static_cast<size_t>(gspec.site_blocks[i])];
+                req.sites.emplace_back(fn.blocks[static_cast<size_t>(clb)].id,
+                                       gspec.site_pos[i]);
+            }
+            req.fn = std::move(cl);
+            clone_reqs->push_back(std::move(req));
+        }
+        return true;
 }
 
 }  // namespace
 
-bool version_bounds_affine_function(IRFunction& fn, const std::vector<char>* shape_inert) {
+bool version_bounds_affine_function(IRFunction& fn, const std::vector<char>* shape_inert,
+                                    int self_fi, std::vector<GuardCloneReq>* clones) {
     if (fn.has_handlers || fn.is_generator || !fn.eh_regions.empty()) return false;
     bool any = false;
     std::unordered_set<int> done;
@@ -1374,10 +1614,12 @@ bool version_bounds_affine_function(IRFunction& fn, const std::vector<char>* sha
             // R2b 扩展失败时不放弃：回退旧 ±1 分析（旧路径的状态机与守卫发射
             // 不变），保证「扩展开启」不会因为更严格的扩展门槛而丢掉旧收益。
             bool ok = version_bounds_affine_loop(fn, h, bodies[static_cast<size_t>(h)], dom,
-                                                 is_header, shape_inert, true);
+                                                 is_header, shape_inert, true, self_fi,
+                                                 clones);
             if (!ok)
                 ok = version_bounds_affine_loop(fn, h, bodies[static_cast<size_t>(h)], dom,
-                                                is_header, shape_inert, false);
+                                                is_header, shape_inert, false, self_fi,
+                                                clones);
             if (ok) {
                 changed = true;
                 any = true;
