@@ -390,10 +390,13 @@ void AsmGen::gen_call_direct(const Inst& in) {
         for (size_t i = 0; i < in.args.size(); ++i) {
             const auto& l = locs[i];
             if (l.stack_off >= 0) continue;
-            if (l.fp)
+            if (l.fp) {
                 emit2(MOp::kMovsd, src_mop(in.args[i]), static_cast<MReg>(kXmm0 + l.reg));
-            else
+            } else if (src_mop(in.args[i]).text != arg_reg_i(l.reg)) {
+                // 值已经在目标实参寄存器里（PYADAMAS_CALL_LEA 直入 / 别名转发）
+                // 时不再发 mov %reg, %reg。
                 emit2(MOp::kMovq, src_mop(in.args[i]), arg_reg_i(l.reg));
+            }
         }
         // 不读闭包环境的 callee 不需要 %r10；有 env 槽的才清零占位。
         const IRFunction* callee =
