@@ -71,6 +71,10 @@ public:
     // 多模块编译时由驱动注入：按模块名取已经加载的接口。
     // check 模式：import 图解析失败/属性缺失按 unknown 处理，不判死。
     void set_lenient_imports(bool v) { lenient_imports_ = v; }
+    // R16：--imports（严格模块属性检查）时置 true —— 原生签名表的缺成员/
+    // 缺关键字**仍然报错**；默认 check 才按 unknown 放行（前端宽、后端严）。
+    void set_strict_native(bool v) { strict_native_ = v; }
+    bool lenient_native() const { return lenient_imports_ && !strict_native_; }
     // 模块级未定义名字：check 模式宽松（标准库基线需要），build/run 模式
     // 必须严格。否则变量名打错会被降级成一个初值为 0 的全局，运行期
     // 静默算出 0 而不是抛 NameError —— 这是最难发现的静默错误。
@@ -212,6 +216,7 @@ private:
     std::string file_;
     ModuleLookup module_lookup_;
     bool lenient_imports_ = false;
+    bool strict_native_ = false;
     bool strict_module_names_ = false;
     // 0.952：全模块声明过的类名（含前向引用），供注解里的 unknown 类型检查用。
     std::set<std::string> decl_class_names_;
@@ -781,7 +786,6 @@ void normalize_type_holes(TypePtr& t, int depth);
 bool type_contains_unknown_elem(const TypePtr& t);
 
 }  // namespace pyadamas
-
 
 
 

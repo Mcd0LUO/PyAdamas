@@ -1,7 +1,9 @@
 // typecheck/call_method.cpp —— 方法表与 method_call
 #include "typecheck/typecheck.h"
 #include <cstdio>
+#include <optional>
 
+#include "common/ast.h"
 #include "model/module_info.h"
 
 #include "cimport/native_sigs.h"
@@ -633,9 +635,54 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
                 }
                 return t_none();
             }
-            if (!c.keywords.empty())
-                err(c.line, c.col,
-                    pa_format("pathlib.Path.{}() does not take keyword arguments", name), "E2003");
+            // R16：read_text/write_text 收 encoding=/errors= 关键字。运行期按
+            // UTF-8 读写（不转码），所以只接受 encoding="utf-8"/None；其它编码
+            // 在这里显式拒绝，绝不静默按 UTF-8 读。
+            const bool text_io_kw = (name == "read_text" || name == "write_text");
+            if (!c.keywords.empty() && !text_io_kw) {
+                if (lenient_native()) {
+                    // 前端宽、后端严：check 模式放行签名表未覆盖的关键字。
+                    for (auto& kw : c.keywords) expr(*kw.value);
+                } else {
+                    err(c.line, c.col,
+                        pa_format("pathlib.Path.{}() does not take keyword arguments", name),
+                        "E2003");
+                }
+            }
+            if (text_io_kw) {
+                auto str_lit = [](const Expr* e) -> std::optional<std::string> {
+                    if (!e || e->kind != ExprKind::Constant) return std::nullopt;
+                    const auto& cc = static_cast<const Constant&>(*e);
+                    if (cc.ck != Constant::CK::Str) return std::nullopt;
+                    return cc.s;
+                };
+                for (auto& kw : c.keywords) {
+                    TypePtr kt = expr(*kw.value);
+                    const bool none_lit = kt && kt->kind == TyKind::None;
+                    if (kw.arg == "encoding") {
+                        auto lit = str_lit(kw.value.get());
+                        const bool ok = none_lit ||
+                            (lit && (*lit == "utf-8" || *lit == "utf8" || *lit == "UTF-8"));
+                        if (!ok)
+                            err(kw.value->line, kw.value->col,
+                                pa_format("pathlib.Path.{}() only supports encoding=\"utf-8\" "
+                                            "(pyadamas reads/writes UTF-8 without transcoding; "
+                                            "transcode explicitly first)", name));
+                    } else if (kw.arg == "errors") {
+                        auto lit = str_lit(kw.value.get());
+                        const bool ok = none_lit ||
+                            (lit && (*lit == "strict" || *lit == "replace" || *lit == "ignore"));
+                        if (!ok)
+                            err(kw.value->line, kw.value->col,
+                                pa_format("pathlib.Path.{}() errors= must be one of "
+                                            "'strict'/'replace'/'ignore'", name));
+                    } else {
+                        err(kw.value->line, kw.value->col,
+                            pa_format("pathlib.Path.{}() got an unexpected keyword argument '{}'",
+                                      name, kw.arg));
+                    }
+                }
+            }
             // unlink/rmdir 没有 pa_path_* 运行期入口（降级是 PathStr + OsRemove/
             // OsRmdir），声明文件表达不了，保留在这里。
             if (name == "unlink" || name == "rmdir") {
@@ -646,6 +693,13 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
             if (!info) return t_unknown();
             auto it = info->methods.find(name);
             if (it == info->methods.end()) {
+                // R16：签名表未覆盖的方法（如 rglob）在 check 模式按 unknown
+                // 放行（前端宽、后端严）；实参照常求值。
+                if (lenient_native()) {
+                    for (auto& arg : c.args) expr(*arg);
+                    for (auto& kw : c.keywords) expr(*kw.value);
+                    return t_unknown();
+                }
                 err(c.line, c.col, pa_format("pathlib.Path has no method '{}'", name));
                 return t_unknown();
             }

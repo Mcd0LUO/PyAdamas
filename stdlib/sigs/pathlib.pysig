@@ -20,10 +20,14 @@ class Path:
     @native("pa_path_is_absolute")
     def is_absolute(self) -> bool: pass
 
+    # R16：read_text/write_text 收 encoding=/errors=（CPython 签名）。
+    # 运行期按 UTF-8 读写、不做解码错误处理；类型检查只接受
+    # encoding="utf-8"/None 与 errors=strict/replace/ignore，其它值显式报错。
     @native("pa_path_read_text")
-    def read_text(self) -> str: pass
+    def read_text(self, encoding: str | None = None, errors: str | None = None) -> str: pass
     @native("pa_path_write_text")
-    def write_text(self, data: str) -> int: pass
+    def write_text(self, data: str, encoding: str | None = None,
+                   errors: str | None = None) -> int: pass
     @native("pa_path_read_bytes")
     def read_bytes(self) -> bytes: pass
     @native("pa_path_write_bytes")

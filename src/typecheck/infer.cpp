@@ -58,6 +58,7 @@ void TypeChecker::check(Module& m) {
         TypeChecker next(file_);
         next.module_lookup_ = module_lookup_;
         next.lenient_imports_ = lenient_imports_;
+        next.strict_native_ = strict_native_;
         next.strict_module_names_ = strict_module_names_;
         next.cinclude_dirs_ = cinclude_dirs_;
         // P4（lang_gaps）：门控必须随重查传递——否则重查轮里异常类名退回

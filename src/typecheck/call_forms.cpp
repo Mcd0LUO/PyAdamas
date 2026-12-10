@@ -152,6 +152,13 @@ TypePtr TypeChecker::call_attr(Attribute& a, Call& c) {
                             for (auto& kw : c.keywords) expr(*kw.value);
                             return rt;
                         }
+                        // R16：原生子模块签名表未覆盖的成员在 check 模式按
+                        // unknown 放行（前端宽、后端严）；实参照常求值。
+                        if (sub->builtin && lenient_native()) {
+                            for (auto& arg : c.args) expr(*arg);
+                            for (auto& kw : c.keywords) expr(*kw.value);
+                            return t_unknown();
+                        }
                         err_member(full, a.attr, c.line, c.col);
                         return t_unknown();
                     }
@@ -345,6 +352,12 @@ TypePtr TypeChecker::call_attr(Attribute& a, Call& c) {
                 }
                 auto it = mod->globals.find(a.attr);
                 if (it == mod->globals.end()) {
+                    // R16：原生模块未覆盖的成员在 check 模式按 unknown 放行。
+                    if (mod->builtin && lenient_native()) {
+                        for (auto& arg : c.args) expr(*arg);
+                        for (auto& kw : c.keywords) expr(*kw.value);
+                        return t_unknown();
+                    }
                     err_member(vn->id, a.attr, c.line, c.col);
                     return t_unknown();
                 }
