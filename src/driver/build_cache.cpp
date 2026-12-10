@@ -233,6 +233,7 @@ std::string toolchain_id() {
                               "PYADAMAS_FN_ALIGN", "PYADAMAS_VECT_IMMSTORE",
                               "PYADAMAS_INT_TESTFUSE",
                               "PYADAMAS_IDX_FAST",
+                              "PYADAMAS_CALL_LEA",
                               "PYADAMAS_IDX_STR_MIN",
                               "PYADAMAS_CMP_STRCONST",
                               "PYADAMAS_STR_INT_INLINE",
