@@ -472,3 +472,121 @@ net_poll_stress/net_recvbuf/net_sockopt/net_getpeername/net_getsockname` 全 OK�
 `net_udp`（recvfrom 三元组分配路径）以及 `mn_stress`、`mn_container_workers`、
 `220_vthread`、`230_*` vthread 组（spin 调度路径）。注意：ASan 构建强制 M=1（rt_vthread.c
 既有 `__SANITIZE_ADDRESS__` 分支），M>1 spin 路径不在 ASan 覆盖内，靠上面的稳定性压测。
+
+## 附录：M>1 + GIL 模式压测与 spin 自动门槛（R17 netgil 轮）
+
+R16 的空闲 spin（`PYADAMAS_VT_SPIN`，默认 25µs）只压过 NO_GIL=1。本轮补齐
+M=2/3/8 × `PYADAMAS_VT_NO_GIL`=0/1 × spin=默认/0 × pp/udp/stream/fanin 全矩阵稳定性，
+并单独量 pp ping-pong RTT 的 p50/p99。工具：`tools/netbench/stress.py`（新增；复用
+`build_rt.sh` 的「基线运行期对象 + 本 worktree 重编 TU」口径，同一份 bench .s 分别链接
+两个 rt.o；失败 = abort/SEGV/挂死/确定性输出不符）与 `tools/netbench/bench_netlat.py`
+（新增；1 对 socketpair，WARMUP 300 + 3000 样本/次，7 次进程取中位、各臂交错执行）。
+注意：本脚本只看失败率/分位，**吞吐配对 A/B 仍以 `gate.py` 为准**（共享机 loadavg
+10→65，本轮表里的 min/med 只作参考）。
+
+### 1. 已有 bug：GIL 模式下 spin 命中 → 双重 GIL 锁 → SIGABRT（确定性复现）
+
+调度循环顶部已统一 `gil_lock()`，但 spin 命中分支写成 `{ gil_lock(); continue; }`；
+`gil_lock_at()` 在 `gil_depth != 0` 时直接 `abort()`（`[gil-recursive]`）。因此
+**M>1 + NO_GIL=0 且 spin 命中 = 确定性 SIGABRT**。HEAD 运行期 20 轮复现（pp/udp/stream，
+M=2/3/8）：pp 全部 20/20；udp M=3/8 20/20、M=2 10/20（取决于该跑是否已满足 spin 触发
+条件）；stream M=3/8 20/20、M=2 未触发；fanin 12–15/20。NO_GIL 下 `gil_lock` 是空操作，
+所以 R16 的 NO_GIL 稳定性压测完全覆盖不到这条路径。
+修法：spin 命中只 `continue`（顶部统一加锁）；NO_GIL 与 M=1 行为不变。
+
+### 2. 修完后仍有并发缺陷：spin 放大 GIL 模式的锁外窗口
+
+GIL 模式下 vthread 阻塞/死亡时先放 GIL、切到调度器后才做死亡收尾/join 唤醒/`rq_push`/
+RC（都在 GIL 之外）；spin 让阻塞 M 在「另一 M 仍在跑用户代码」的窗口里 `poll(0)` 命中
+并 `rq_push`，把这个窗口放大。`--force-gil-spin` 强制 GIL+spin、M=2/3/8 × pp/udp 每格
+60 轮：**3.3–6.7%** 触发 `runtime error: refcount decrement on a freed object`（rc=1）；
+同口径 spin=0 的 udp 矩阵为 **0/180**（fanin 场景本身另有既有 flake，见 §6）。GIL 模式本就是 NO_GIL 语义契约的逃生口（排查兼容性用），
+正确性优先：**GIL 模式默认关闭 spin 预算**（`PYADAMAS_VT_SPIN` 的显式值也被忽略）；
+`PYADAMAS_VT_SPIN_GIL=1` 可强制打开，仅供复现/压测（已知不安全）。NO_GIL 路径与 M=1
+完全不受影响（默认仍 25µs）。
+
+### 3. 最终代码的稳定性矩阵（每格 110 轮，M=2/3/8 × 4 场景）
+
+表 A：NO_GIL（生产模式；spin default=25µs vs 显式 0）
+
+| 场景 | M | 默认 25µs 失败% / 中位ms | spin=0 失败% / 中位ms |
+|---|---|---|---|
+| pp-1p | 2 | 0.0% / 32.53 | 0.0% / 46.06 |
+| pp-1p | 3 | 0.0% / 33.81 | 0.0% / 63.93 |
+| pp-1p | 8 | 0.0% / 35.83 | 0.0% / 69.55 |
+| udp-1p | 2 | 0.0% / 103.60 | 0.0% / 107.00 |
+| udp-1p | 3 | 0.0% / 71.03 | 0.0% / 106.04 |
+| udp-1p | 8 | 0.0% / 100.62 | 0.0% / 188.44 |
+| stream | 2 | 0.0% / 340.80 | 0.0% / 240.07 |
+| stream | 3 | 0.0% / 201.04 | 0.0% / 206.15 |
+| stream | 8 | 0.0% / 91.43 | 0.0% / 69.74 |
+| fanin | 2 | 0.0% / 22.73 | 0.0% / 21.03 |
+| fanin | 3 | 0.0% / 28.33 | 0.0% / 52.71 |
+| fanin | 8 | 0.0% / 86.12 | 0.0% / 37.15 |
+
+24 格 × 110 = **2640 次零失败**。HEAD 运行期对照同口径 720 次也零失败（本轮改动对
+NO_GIL 路径是行为等价：spin 分支只去掉了空操作 gil_lock）。中位耗时受共享机负载
+（loadavg 8–65）影响方差大，方向看 `gate.py` 配对 A/B。
+
+表 B：GIL 模式默认（R17 起 spin 自动关）
+
+| 场景 | M | 失败% / 中位ms | 失败原因 |
+|---|---|---|---|
+| pp-1p | 2 | 0.0% / 47.88 | — |
+| pp-1p | 3 | 0.0% / 50.91 | — |
+| pp-1p | 8 | 0.0% / 76.07 | — |
+| udp-1p | 2 | 0.0% / 72.30 | — |
+| udp-1p | 3 | 0.0% / 102.62 | — |
+| udp-1p | 8 | 0.0% / 119.92 | — |
+| stream | 2 | 0.0% / 66.57 | — |
+| stream | 3 | 0.0% / 73.66 | — |
+| stream | 8 | 0.0% / 80.78 | — |
+| fanin | 2 | 0.0% / 28.66 | — |
+| fanin | 3 | **12.7%** / 32.22 | `refcount decrement on a freed object`（14/110） |
+| fanin | 8 | **15.5%** / 37.64 | 同上（17/110） |
+
+pp/udp/stream 全零失败；fanin M=3/8 的 refcount 损坏是**既有**并发缺陷（见 §6），
+与 spin 无关（本表已自动关 spin；HEAD 运行期 base 对照见 §6）。
+
+### 4. 唤醒延迟（pp RTT，µs；每格 9 次进程取中位，各臂交错）
+
+| M | NO_GIL spin=25µs p50/p99 | NO_GIL spin=0 p50/p99 | GIL 默认(自关) p50/p99 | GIL 强制 spin=25 p50/p99 |
+|---|---|---|---|---|
+| 1（参考） | 5.4 / 7.7 | 5.4 / 7.8 | 同 NO_GIL | 未跑（M=1 无 spin） |
+| 2 | 8.9 / 13.3 | 13.1 / 18.1 | 15.3 / 24.6 | 9.7 / 22.1 |
+| 3 | 10.3 / 18.8 | 14.8 / 23.0 | 16.7 / 27.2 | 9.6 / 17.4 |
+| 8 | 9.0 / 19.5 | 18.7 / 29.6 | 17.7 / 29.5 | 9.7 / 19.0 |
+
+（`--lat-runs 9`，loadavg 3.9–4.4；每格 = 单进程 3000 个 RTT 样本分位再取 9 次中位。）
+NO_GIL + spin=25µs：p50 比 spin=0 低 **25–52%**、p99 低 **18–34%**，尾延迟没有变差 →
+**建议 NO_GIL 保持默认 25µs**。GIL 模式强制 spin 也更快（p50 9.6–9.7µs），但会放大
+§2 的并发缺陷，故默认关是正确性换延迟；GIL 逃生口不是性能模式。
+
+### 5. 功能一致性（跨 M/NO_GIL 与 M=1 参考比对）
+
+`tools/netbench/stress.py --functional`（13 用例 × M=2/3/8 × NO_GIL=0/1 × 8 轮）：13/13
+用例内容全部一致（rc + 行多重集）；`net_udp_vthread` 有 5 次仅行序交错（与 R16 记录的
+`220_vthread` 同类，内容一致）。`tools/netbench/check_rt.sh`（base vs new 运行期，
+M=1/3/8）：内容全一致；4 处 MISMATCH 全是已知跨 M 打印/流序交错——`220_vthread` M=8
+另有 base-vs-base 内容抖动控制（M=3 三次、M=8 四次不同输出，属既有 flake）、
+`228_vthread_drain` M=3 是 stderr/stdout 合并顺序、`net_udp_vthread` M=8 是行序
+（排序后 0/10 差异）。
+
+### 6. 负结论与风险
+
+- **GIL 逃生口本身仍有既有并发 flake，非本轮引入**：GIL + spin=0 的 fanin 场景
+  （new/base 交错 A/B、各 110 轮）new 16.4% / 11.8%、base(HEAD) 14.5% / 10.9%
+  （M=3 / M=8）`refcount decrement on a freed object`。原因同 §2（调度器锁外
+  RC/入队的既有架构问题），本轮不修。
+  **结论：GIL 模式只作兼容性逃生口，不应宣称 M>1 并发安全**；要并发正确性用 NO_GIL。
+- spin 默认 25µs 的建议：**NO_GIL 保留默认开**（RTT p50 约降 25%、p99 约降 15%，
+  R16 墙钟 pp/udp 2.0×，本轮未见尾延迟变差）；**GIL 模式默认关**（§1/§2）。
+- 未做：M=5/6/7 矩阵；GIL 模式「降 spin 预算」方案未采纳——数据表明问题不是预算大小，
+  而是 spin 本身把锁外窗口从「偶发」放大到可观测，直接关更安全。
+
+### 7. ASan 清单（lead 侧）
+
+本轮只改 `runtime/rt_vthread.c` 的 spin 调度路径（两处逻辑）+ 新增环境变量，无内存
+布局/RC/GC 变化。ASan 构建强制 M=1（既有 `__SANITIZE_ADDRESS__` 分支），**GIL+spin
+路径不在 ASan 覆盖内**，靠本文 §3 的稳定性矩阵；ASan 侧按 R16 口径跑全量套件即可，
+重点 net/vthread 组（`tests/run/net_*.py`、`mn_*`、`220/228/310_vthread`）。
