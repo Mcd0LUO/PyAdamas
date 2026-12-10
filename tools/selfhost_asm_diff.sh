@@ -1,22 +1,26 @@
 #!/usr/bin/env bash
-# tools/selfhost_asm_diff.sh —— 后端自举对拍：pa 写的 asm 发射器 vs stage0 后端（R29）
+# tools/selfhost_asm_diff.sh —— 后端自举对拍（R29 IR->asm / R30 canonical 全链）
 #
-# 用法：bash tools/selfhost_asm_diff.sh [pyadamas] [case_dir]
+# 用法：bash tools/selfhost_asm_diff.sh [pyadamas] [case_dir] [--canonical]
 #   默认 pyadamas=build/lead/pyadamas，case_dir=tests/selfhost/asm_cases
 #
-# 对每个用例：
-#   1) stage0 `ir -O0` 生成 IR 文本（含 R29 的『 ; <ty> @<line>』行号注解）；
-#   2) selfhost/asm.py（pa 源码，stage0 编译）吃 IR 文本，发射 asm；
-#   3) 与 stage0 `asm -O0` 逐字节 diff；
+# 两种模式：
+#   * 默认（ir 模式，R28/R29）：stage0 `ir -O0` 文本 -> selfhost/asm.py（pa, stage0 编译）
+#     -> 与 stage0 `asm -O0` 逐字节 diff；
+#   * --canonical（R30 全链）：源码 -> pa_compiler --mode=canonical（AST ->
+#     selfhost/lower.py 忠实 stage0 IR 文本 -> selfhost/asm.py）-> .s，同时把中间 IR
+#     写 <out>.ir；对中间 IR 与 stage0 `ir -O0` 逐字节 diff，对 .s 与 stage0
+#     `asm -O0` 逐字节 diff。这条链证明「lower 复刻的 IR 与后端发射都逐字节」。
+#
+# 每个用例的公共校验（两种模式相同）：
 #   4) GNU as --64 独立汇编（语法/符号层面校验）；
-#   5) 同一 IR 发射两次 md5 相同（发射器确定性）；
+#   5) 同一输入发射两次逐字节相同（确定性）；
 #   6) `build -O0` 出的可执行文件 stdout = CPython3 的 stdout（运行等价）。
 #
-# 子集契约（见 docs/arch/69-selfhost-asm.md §5）：
+# 子集契约（见 docs/arch/69-selfhost-asm.md §5/§8、docs/arch/73-r30-lower.md）：
 #   * 只对 -O0；
-#   * 发射器建模的是 stage0 在下列『简化开关』下的 -O0 发射路径（脚本内固定 export）：
-#     PYADAMAS_NO_RA=1（命名槽按热度提升，不做线性扫描）
-#     PYADAMAS_FWD_TEMP=0 / PYADAMAS_SLOT_FWD=0 / PYADAMAS_FWD_GLOBAL=0
+#   * 发射器/lower 建模的是 stage0 在下列『简化开关』下的 -O0 路径（脚本内固定 export）：
+#     PYADAMAS_NO_RA=1 / PYADAMAS_FWD_TEMP=0 / PYADAMAS_SLOT_FWD=0 / PYADAMAS_FWD_GLOBAL=0
 #     PYADAMAS_CALL_LEA=0 / PYADAMAS_INT_TESTFUSE=0 / PYADAMAS_STG_FWD=0
 #     PYADAMAS_LEN_CMP=0 / PYADAMAS_IDX_FAST=0 / PYADAMAS_RA_SLOTALIAS=0
 #   * stage0 必须包含 R29 的 IR 行号 dump（src/ir/ir.cpp dump_ir）；旧 stage0 直接报错。
@@ -25,8 +29,17 @@
 set -u
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-PYADAMAS=${1:-$ROOT/build/lead/pyadamas}
-CASE_DIR=${2:-$ROOT/tests/selfhost/asm_cases}
+MODE=ir
+POS=()
+for a in "$@"; do
+  case "$a" in
+    --canonical) MODE=canonical ;;
+    --ir) MODE=ir ;;
+    *) POS+=("$a") ;;
+  esac
+done
+PYADAMAS=${POS[0]:-$ROOT/build/lead/pyadamas}
+CASE_DIR=${POS[1]:-$ROOT/tests/selfhost/asm_cases}
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/selfhost-asm-diff.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 
@@ -35,7 +48,7 @@ if [ ! -x "$PYADAMAS" ]; then
   exit 2
 fi
 
-# ── 子集契约：固定简化开关（ref 与 pa 发射器消费同一份 IR，开关只影响 ref 的 -O0 形态）──
+# ── 子集契约：固定简化开关（ref 与 pa 侧消费同一份 IR，开关只影响 ref 的 -O0 形态）──
 export PYADAMAS_NO_RA=1
 export PYADAMAS_FWD_TEMP=0
 export PYADAMAS_SLOT_FWD=0
@@ -61,16 +74,32 @@ if ! "$PYADAMAS" ir -O0 "$PROBE" 2>/dev/null | grep -q '  ; @'; then
   exit 2
 fi
 
-echo "[build] pa asm emitter: selfhost/asm.py"
-"$PYADAMAS" build -O1 -o "$TMP/pa_asm" "$ROOT/selfhost/asm.py" || {
-  echo "selfhost_asm_diff: pa emitter build failed" >&2
-  exit 1
-}
+if [ "$MODE" = "canonical" ]; then
+  echo "[build] pa compiler canonical = selfhost/parser.py + asm.py + lower.py + pa_compiler.py"
+  {
+    awk '/^def main\(\) -> int:$/{exit} {print}' "$ROOT/selfhost/parser.py"
+    awk '/^def main\(\) -> int:$/{exit} {print}' "$ROOT/selfhost/asm.py"
+    cat "$ROOT/selfhost/lower.py"
+    cat "$ROOT/selfhost/pa_compiler.py"
+  } > "$TMP/pa_compiler_src.py"
+  if ! "$PYADAMAS" build -O1 -o "$TMP/pa_compiler" "$TMP/pa_compiler_src.py" 2> "$TMP/build.err"; then
+    echo "selfhost_asm_diff: canonical pa_compiler build failed" >&2
+    head -10 "$TMP/build.err" >&2
+    exit 1
+  fi
+else
+  echo "[build] pa asm emitter: selfhost/asm.py"
+  "$PYADAMAS" build -O1 -o "$TMP/pa_asm" "$ROOT/selfhost/asm.py" || {
+    echo "selfhost_asm_diff: pa emitter build failed" >&2
+    exit 1
+  }
+fi
 
 pass=0
 fail=0
 rpass=0
 rskip=0
+irpass=0
 failed_cases=""
 total_lines=0
 
@@ -78,13 +107,28 @@ shopt -s nullglob
 for f in "$CASE_DIR"/*.py; do
   src=$(cd "$(dirname "$f")" && pwd)/$(basename "$f")
   name=$(basename "$f" .py)
+  rm -f "$TMP/case.ir" "$TMP/case.mine" "$TMP/case.mine2"
   if ! "$PYADAMAS" ir -O0 "$src" > "$TMP/case.ir" 2> "$TMP/ir.err"; then
     echo "  SKIP $name (stage0 ir failed)"
     continue
   fi
-  if ! "$TMP/pa_asm" "$TMP/case.ir" "$src" > "$TMP/case.mine" 2> "$TMP/emit.err"; then
-    echo "  FAIL $name (pa emitter: $(head -1 "$TMP/emit.err"))"
-    fail=$((fail + 1)); failed_cases="$failed_cases $name"; continue
+  if [ "$MODE" = "canonical" ]; then
+    # 全链：源码 -> (lower -> IR) -> asm.py；中间 IR 落在 <out>.ir
+    if ! "$TMP/pa_compiler" "$src" "$TMP/case.mine" --mode=canonical 2> "$TMP/emit.err"; then
+      echo "  FAIL $name (canonical compiler: $(head -1 "$TMP/emit.err"))"
+      fail=$((fail + 1)); failed_cases="$failed_cases $name"; continue
+    fi
+    if ! cmp -s "$TMP/case.mine.ir" "$TMP/case.ir"; then
+      echo "  FAIL $name (lowered IR differs from stage0 ir: $(diff "$TMP/case.ir" "$TMP/case.mine.ir" | grep -c '^[<>]') diff lines)"
+      diff "$TMP/case.ir" "$TMP/case.mine.ir" | head -8 | sed 's/^/      /'
+      fail=$((fail + 1)); failed_cases="$failed_cases $name"; continue
+    fi
+    irpass=$((irpass + 1))
+  else
+    if ! "$TMP/pa_asm" "$TMP/case.ir" "$src" > "$TMP/case.mine" 2> "$TMP/emit.err"; then
+      echo "  FAIL $name (pa emitter: $(head -1 "$TMP/emit.err"))"
+      fail=$((fail + 1)); failed_cases="$failed_cases $name"; continue
+    fi
   fi
   if ! "$PYADAMAS" asm -O0 "$src" > "$TMP/case.ref" 2> "$TMP/asm.err"; then
     echo "  SKIP $name (stage0 asm failed)"
@@ -95,7 +139,7 @@ for f in "$CASE_DIR"/*.py; do
     diff "$TMP/case.ref" "$TMP/case.mine" | head -8 | sed 's/^/      /'
     fail=$((fail + 1)); failed_cases="$failed_cases $name"; continue
   fi
-  # 独立语法校验：pa 发射的 asm 必须能被 GNU as 汇编
+  # 独立语法校验：发射的 asm 必须能被 GNU as 汇编
   if command -v as > /dev/null 2>&1; then
     if ! as --64 -o "$TMP/case.o" "$TMP/case.mine" 2> "$TMP/as.err"; then
       echo "  FAIL $name (gnu as rejects emitted asm: $(head -1 "$TMP/as.err"))"
@@ -103,7 +147,11 @@ for f in "$CASE_DIR"/*.py; do
     fi
   fi
   # 确定性：同一输入发射两次必须逐字节相同
-  "$TMP/pa_asm" "$TMP/case.ir" "$src" > "$TMP/case.mine2" 2>/dev/null
+  if [ "$MODE" = "canonical" ]; then
+    "$TMP/pa_compiler" "$src" "$TMP/case.mine2" --mode=canonical 2>/dev/null
+  else
+    "$TMP/pa_asm" "$TMP/case.ir" "$src" > "$TMP/case.mine2" 2>/dev/null
+  fi
   if ! cmp -s "$TMP/case.mine" "$TMP/case.mine2"; then
     echo "  FAIL $name (emitter not deterministic)"
     fail=$((fail + 1)); failed_cases="$failed_cases $name"; continue
@@ -129,12 +177,20 @@ for f in "$CASE_DIR"/*.py; do
   else
     run_ok="no-python3"; rskip=$((rskip + 1))
   fi
-  echo "  OK   $name ($nl asm lines, byte-identical, $run_ok)"
+  if [ "$MODE" = "canonical" ]; then
+    echo "  OK   $name ($nl asm lines, IR+asm byte-identical, $run_ok)"
+  else
+    echo "  OK   $name ($nl asm lines, byte-identical, $run_ok)"
+  fi
   pass=$((pass + 1))
 done
 
 echo
-echo "selfhost asm diff: pass=$pass fail=$fail runtime_ok=$rpass runtime_skip=$rskip total_asm_lines=$total_lines"
+if [ "$MODE" = "canonical" ]; then
+  echo "selfhost lower canonical: pass=$pass fail=$fail ir_ok=$irpass runtime_ok=$rpass runtime_skip=$rskip total_asm_lines=$total_lines"
+else
+  echo "selfhost asm diff: pass=$pass fail=$fail runtime_ok=$rpass runtime_skip=$rskip total_asm_lines=$total_lines"
+fi
 if [ "$fail" != "0" ]; then
   echo "failed cases:$failed_cases" >&2
   exit 1

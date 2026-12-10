@@ -3,8 +3,10 @@
 #
 # 流程：
 #   1) 源码拼接（amalgamation）：selfhost/parser.py（含内置词法，去掉尾部 main）
-#      + selfhost/asm.py（去掉尾部 main） + selfhost/pa_compiler.py → 单文件；
-#      stage0 编译成 pa_compiler 二进制（本轮唯一构建者仍是 stage0）。
+#      + selfhost/asm.py（去掉尾部 main） + selfhost/lower.py + selfhost/pa_compiler.py
+#      → 单文件；stage0 编译成 pa_compiler 二进制（唯一构建者仍是 stage0）。
+#      默认走 R29 native 后端（自包含 .s，可直接 cc 链接）；canonical 全链
+#      （AST -> lower.py -> stage0 IR -> asm.py）由 tools/selfhost_asm_diff.sh --canonical 覆盖。
 #   2) 每个用例：pa_compiler 生成 .s（--stats 打各段耗时）→ cc -O0 汇编链接 → 运行；
 #      stdout + 退出码与 CPython 3 逐字节/逐值比对；同时校验两次发射 .s 逐字节相同（确定性）。
 #      默认再做 stage0 交叉校验：同一份 pa 源码用 stage0 编译运行，输出也必须等于 CPython
@@ -47,10 +49,12 @@ if [ ! -f "$RT_O" ]; then
 fi
 
 # ---- 1) amalgamation + 构建 pa_compiler ----
-echo "[build] pa compiler = selfhost/parser.py + selfhost/asm.py + selfhost/pa_compiler.py"
+# R30 起 lower.py 也并入单二进制（canonical 全链：AST -> 忠实 stage0 IR -> asm.py）。
+echo "[build] pa compiler = selfhost/parser.py + selfhost/asm.py + selfhost/lower.py + selfhost/pa_compiler.py"
 {
   awk '/^def main\(\) -> int:$/{exit} {print}' "$ROOT/selfhost/parser.py"
   awk '/^def main\(\) -> int:$/{exit} {print}' "$ROOT/selfhost/asm.py"
+  cat "$ROOT/selfhost/lower.py"
   cat "$ROOT/selfhost/pa_compiler.py"
 } > "$TMP/pa_compiler_src.py"
 if ! "$PYADAMAS" build -O2 -o "$TMP/pa_compiler" "$TMP/pa_compiler_src.py" 2> "$TMP/build.err"; then

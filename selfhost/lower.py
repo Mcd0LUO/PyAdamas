@@ -1,0 +1,1670 @@
+# selfhost/lower.py —— AST → stage0 `-O0` IR 文本（自举 canonical 路径）
+#
+# 目标（R30）：把 selfhost/parser.py 产出的 AST 子集，lower 成与 stage0
+# `pyadamas ir -O0 <src>` **逐字节相同**的 IR 文本；再交给 selfhost/asm.py 的
+# parse_ir/emit_module 发射 x86-64 汇编，与 stage0 `asm -O0` 逐字节对拍。
+#
+# 子集（int 标量；不支持的一律 fail-closed —— 抛 ValueError，绝不静默错值）：
+#   * 模块级：int 全局、顶层语句、顶层 def（无装饰器）；
+#   * 函数：int/bool 形参与局部、return、if/elif/else、while、for-range(1~2 参)、
+#     静态可解析的顶层函数直接调用、print(int)、算术 + - *、比较、and/or 短路；
+#   * 不支持：float/str 值、容器、类、异常、生成器、// % **、链式比较、嵌套 def、
+#     闭包、默认参数、*args/**kwargs、import、装饰器（一律 exit 2）。
+#
+# 逐字节契约（由 stage0 lowering 决定，反推细节见 docs/arch/72-R30-lower.md）：
+#   * 每条语句开头分配 1 个 rc_mark vreg（int 代码里该指令随后被删 → vreg 空洞）；
+#   * while/for 另有 loop_mark 空洞；模块/函数入口有 fn_mark 空洞（%0）；
+#   * 局部槽号顺序 = typecheck `Scope::vars`（std::unordered_map<string,Symbol>）的
+#     迭代顺序 —— 本文件复刻 libstdc++ 的哈希/桶/单链表迭代语义；
+#   * IR 行号 = 当前语句行；def 语句 func.addr 的行号 = 函数体最后一条语句行。
+
+IR_INT: str = "int"
+IR_BOOL: str = "bool"
+IR_STR: str = "str"
+IR_NONE: str = "None"
+
+# murmur64A 常量（0xc6a4a7935bd1e995 的 i64 补码写法）
+MUR_M: int = -4132994306676758123
+MUR_SEED: int = 3339675911  # 0xc70f6907
+
+# libstdc++ _Prime_rehash_policy 的素数表（本子集最多用到 13；超出即 fail-closed）。
+PRIMES: list[int] = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59,
+                    61, 67, 71, 73, 79, 83, 89, 97, 103, 109, 113, 127, 137, 139,
+                    149, 157, 167, 179, 193, 199, 211, 227, 241, 257, 277, 293, 313]
+
+
+def unsup(msg: str) -> None:
+    raise ValueError("lower unsupported: " + msg)
+
+
+def head_args(h: str) -> str:
+    i: int = h.find('(')
+    if i < 0:
+        return ""
+    j: int = h.rfind(')')
+    if j <= i:
+        return ""
+    return h[i + 1:j]
+
+
+def grp(n: Node, label: str) -> list[Node]:
+    i: int = 0
+    while i < len(n.groups):
+        if n.groups[i].label == label:
+            return n.groups[i].kids
+        i += 1
+    unsup("missing group " + label + " in " + n.head)
+    return []
+
+
+def maybe_grp(n: Node, label: str) -> list[Node]:
+    i: int = 0
+    while i < len(n.groups):
+        if n.groups[i].label == label:
+            return n.groups[i].kids
+        i += 1
+    return []
+
+
+# ── 64 位无符号辅助（pa 的 int 是 i64；用 16 位分肢避免有符号溢出）──────────
+def u_mul64(a: int, b: int) -> int:
+    al: list[int] = [a & 0xFFFF, (a >> 16) & 0xFFFF, (a >> 32) & 0xFFFF, (a >> 48) & 0xFFFF]
+    bl: list[int] = [b & 0xFFFF, (b >> 16) & 0xFFFF, (b >> 32) & 0xFFFF, (b >> 48) & 0xFFFF]
+    r: list[int] = [0, 0, 0, 0]
+    i: int = 0
+    while i < 4:
+        j: int = 0
+        while j + i < 4:
+            r[i + j] += al[i] * bl[j]
+            j += 1
+        i += 1
+    carry: int = 0
+    i = 0
+    while i < 4:
+        v: int = r[i] + carry
+        r[i] = v & 0xFFFF
+        carry = v >> 16
+        i += 1
+    return r[0] | (r[1] << 16) | (r[2] << 32) | (r[3] << 48)
+
+
+def u_lshr(h: int, k: int) -> int:
+    return (h >> k) & ((1 << (64 - k)) - 1)
+
+
+def u_utf8(s: str) -> list[int]:
+    out: list[int] = []
+    i: int = 0
+    while i < len(s):
+        c: int = ord(s[i])
+        if c < 0x80:
+            out.append(c)
+        elif c < 0x800:
+            out.append(0xC0 | (c >> 6))
+            out.append(0x80 | (c & 0x3F))
+        elif c < 0x10000:
+            out.append(0xE0 | (c >> 12))
+            out.append(0x80 | ((c >> 6) & 0x3F))
+            out.append(0x80 | (c & 0x3F))
+        else:
+            out.append(0xF0 | (c >> 18))
+            out.append(0x80 | ((c >> 12) & 0x3F))
+            out.append(0x80 | ((c >> 6) & 0x3F))
+            out.append(0x80 | (c & 0x3F))
+        i += 1
+    return out
+
+
+def u_hash(s: str) -> int:
+    # std::hash<std::string> = libstdc++ _Hash_bytes(data, len, 0xc70f6907)
+    data: list[int] = u_utf8(s)
+    n: int = len(data)
+    h: int = MUR_SEED ^ u_mul64(n, MUR_M)
+    i: int = 0
+    while i + 8 <= n:
+        k: int = 0
+        j: int = 0
+        while j < 8:
+            k = k | (data[i + j] << (8 * j))
+            j += 1
+        k = u_mul64(k, MUR_M)
+        k = k ^ u_lshr(k, 47)
+        k = u_mul64(k, MUR_M)
+        h = h ^ k
+        h = u_mul64(h, MUR_M)
+        i += 8
+    tail: int = 0
+    j = 0
+    while i + j < n:
+        tail = tail | (data[i + j] << (8 * j))
+        j += 1
+    if j > 0:
+        h = h ^ tail
+        h = u_mul64(h, MUR_M)
+    h = h ^ u_lshr(h, 47)
+    h = u_mul64(h, MUR_M)
+    h = h ^ u_lshr(h, 47)
+    return h
+
+
+def u_pow2_mod(m: int) -> int:
+    # 2^64 mod m：pa 的 int 是 i64，u_hash 可能为负（bit pattern 即无符号值），
+    # 桶下标必须按无符号取模才能复刻 libstdc++ size_t 语义。
+    r: int = 1 % m
+    i: int = 0
+    while i < 64:
+        r = (r * 2) % m
+        i += 1
+    return r
+
+
+def u_mod(h: int, m: int) -> int:
+    # pa/Python 的 % 对负数给非负余数（floor 语义），但值是无符号 U = h + 2^64；
+    # U % m = (h % m + 2^64 % m) % m。
+    r: int = h % m
+    if h < 0:
+        r = (r + u_pow2_mod(m)) % m
+    return r
+
+
+def u_next_bkt(n: int) -> int:
+    i: int = 0
+    while i < len(PRIMES):
+        if PRIMES[i] >= n:
+            return PRIMES[i]
+        i += 1
+    unsup("unordered_map bucket count too large (>" + str(n) + ")")
+    return 0
+
+
+# ── libstdc++ unordered_map<string,Symbol> 迭代顺序模拟 ──────────────────────
+# 节点用平行数组表示：um_names[i] / um_next[i]；桶存「桶首节点的前驱」：
+# -2 = 空桶，-1 = _M_before_begin，>=0 = 节点下标（与 libstdc++ 的桶语义一致）。
+class UMap:
+    def __init__(self) -> None:
+        self.names: list[str] = []
+        self.nexts: list[int] = []
+        self.buckets: list[int] = [-2]
+        self.before: int = -1
+        self.count: int = 1
+        self.next_resize: int = 0
+        self.size: int = 0
+
+    def find(self, name: str) -> int:
+        p: int = self.before
+        while p >= 0:
+            if self.names[p] == name:
+                return p
+            p = self.nexts[p]
+        return -1
+
+    def rehash(self, nbk: int) -> None:
+        order: list[int] = []
+        p: int = self.before
+        while p >= 0:
+            order.append(p)
+            p = self.nexts[p]
+        nb: list[int] = []
+        i: int = 0
+        while i < nbk:
+            nb.append(-2)
+            i += 1
+        self.buckets = nb
+        self.before = -1
+        begin_bkt: int = 0
+        i = 0
+        while i < len(order):
+            q: int = order[i]
+            self.nexts[q] = -1
+            b: int = u_mod(u_hash(self.names[q]), nbk)
+            if self.buckets[b] == -2:
+                self.nexts[q] = self.before
+                self.before = q
+                self.buckets[b] = -1
+                if self.nexts[q] >= 0:
+                    self.buckets[begin_bkt] = q
+                begin_bkt = b
+            else:
+                pred: int = self.buckets[b]
+                if pred == -1:
+                    self.nexts[q] = self.before
+                    self.before = q
+                else:
+                    self.nexts[q] = self.nexts[pred]
+                    self.nexts[pred] = q
+            i += 1
+        self.count = nbk
+
+    def insert(self, name: str) -> None:
+        if self.find(name) >= 0:
+            return
+        if self.size + 1 > self.next_resize:
+            raw: int = self.size + 1
+            if self.next_resize == 0 and raw < 11:
+                raw = 11
+            if raw >= self.count:
+                grow: int = raw + 1
+                if self.count * 2 > grow:
+                    grow = self.count * 2
+                nb: int = u_next_bkt(grow)
+                self.rehash(nb)
+                self.next_resize = nb
+            else:
+                self.next_resize = self.count
+        node: int = len(self.names)
+        self.names.append(name)
+        self.nexts.append(-1)
+        b: int = u_mod(u_hash(name), self.count)
+        if self.buckets[b] == -2:
+            self.nexts[node] = self.before
+            self.before = node
+            self.buckets[b] = -1
+            if self.nexts[node] >= 0:
+                old: int = self.nexts[node]
+                self.buckets[u_mod(u_hash(self.names[old]), self.count)] = node
+        else:
+            pred: int = self.buckets[b]
+            if pred == -1:
+                self.nexts[node] = self.before
+                self.before = node
+            else:
+                self.nexts[node] = self.nexts[pred]
+                self.nexts[pred] = node
+        self.size += 1
+
+    def order(self) -> list[str]:
+        out: list[str] = []
+        p: int = self.before
+        while p >= 0:
+            out.append(self.names[p])
+            p = self.nexts[p]
+        return out
+
+
+def um_order(names: list[str]) -> list[str]:
+    m: UMap = UMap()
+    i: int = 0
+    while i < len(names):
+        m.insert(names[i])
+        i += 1
+    return m.order()
+
+# ── IR 数据结构（与 stage0 dump 一一对应）──────────────────────────────
+class Rec:
+    def __init__(self) -> None:
+        self.op: str = ""
+        self.text: str = ""
+        self.dst: int = -1
+        self.typ: str = ""
+        self.line: int = 0
+
+
+class BBlk:
+    def __init__(self, name: str) -> None:
+        self.name: str = name
+        self.insts: list[Rec] = []
+
+
+class IrFn:
+    def __init__(self, idx: int, label: str, ret: str) -> None:
+        self.idx: int = idx
+        self.label: str = label
+        self.ret: str = ret
+        self.params: list[int] = []      # 形参槽号（按位置顺序）
+        self.param_ty: list[str] = []
+        self.slot_ty: list[str] = []
+        self.slot_names: list[str] = []  # 槽号 -> 名字（查表用）
+        self.slot_ids: list[int] = []
+        self.blocks: list[BBlk] = []
+        self.cur: int = 0
+        self.nv: int = 0
+        self.vtypes: list[str] = []
+        self.loops_end: list[int] = []
+        self.loops_cont: list[int] = []
+
+
+class IrMod:
+    def __init__(self, srcpath: str) -> None:
+        self.globals_n: list[str] = []
+        self.globals_t: list[str] = []
+        self.strings: list[str] = []
+        self.funcs: list[IrFn] = []
+        self.srcpath: str = srcpath
+        self.cur_line: int = 0
+        self.fn_names: list[str] = []     # 顶层函数名（按 fidx-1 索引）
+        self.fn_params: list[list[str]] = []
+        self.fn_rets: list[str] = []
+
+
+def gfind(m: IrMod, name: str) -> int:
+    i: int = 0
+    while i < len(m.globals_n):
+        if m.globals_n[i] == name:
+            return i
+        i += 1
+    return -1
+
+
+def gadd(m: IrMod, name: str, ty: str) -> int:
+    gi: int = gfind(m, name)
+    if gi >= 0:
+        return gi
+    m.globals_n.append(name)
+    m.globals_t.append(ty)
+    return len(m.globals_n) - 1
+
+
+def intern_str(m: IrMod, s: str) -> int:
+    i: int = 0
+    while i < len(m.strings):
+        if m.strings[i] == s:
+            return i
+        i += 1
+    m.strings.append(s)
+    return len(m.strings) - 1
+
+
+def is_heap(ty: str) -> bool:
+    if ty == IR_STR:
+        return True
+    if ty[0:5] == "func(":
+        return True
+    return False
+
+
+def ty_func(params: list[str], ret: str) -> str:
+    s: str = "func("
+    i: int = 0
+    while i < len(params):
+        if i > 0:
+            s += ", "
+        s += params[i]
+        i += 1
+    s += ") -> "
+    s += ret
+    return s
+
+
+def vs(v: int) -> str:
+    return "%" + str(v)
+
+
+# ── IR 发射原语 ──────────────────────────────────────────────────────
+def fn_alloc(f: IrFn) -> int:
+    v: int = f.nv
+    f.nv += 1
+    f.vtypes.append("")
+    return v
+
+
+def fn_term(f: IrFn) -> bool:
+    b: BBlk = f.blocks[f.cur]
+    if len(b.insts) == 0:
+        return False
+    last: Rec = b.insts[len(b.insts) - 1]
+    if last.op == "jump" or last.op == "branch" or last.op == "return":
+        return True
+    return False
+
+
+def fn_def(m: IrMod, f: IrFn, ty: str, body: str) -> int:
+    v: int = f.nv
+    f.nv += 1
+    f.vtypes.append(ty)
+    r: Rec = Rec()
+    r.op = body[0:body.find(' ') if body.find(' ') >= 0 else len(body)]
+    r.text = vs(v) + " = " + body
+    r.dst = v
+    r.typ = ty
+    r.line = m.cur_line
+    if not fn_term(f):
+        f.blocks[f.cur].insts.append(r)
+    return v
+
+
+def fn_emit(m: IrMod, f: IrFn, op: str, body: str) -> None:
+    r: Rec = Rec()
+    r.op = op
+    r.text = body
+    r.dst = -1
+    r.typ = ""
+    r.line = m.cur_line
+    if not fn_term(f):
+        f.blocks[f.cur].insts.append(r)
+
+
+def fn_new_block(f: IrFn, name: str) -> int:
+    b: BBlk = BBlk(name)
+    f.blocks.append(b)
+    return len(f.blocks) - 1
+
+
+def fn_switch(f: IrFn, b: int) -> None:
+    f.cur = b
+
+
+def fn_slot_new(f: IrFn, ty: str) -> int:
+    f.slot_ty.append(ty)
+    f.slot_names.append("")
+    f.slot_ids.append(len(f.slot_ty) - 1)
+    return len(f.slot_ty) - 1
+
+
+def fn_slot_find(f: IrFn, name: str) -> int:
+    i: int = 0
+    while i < len(f.slot_names):
+        if f.slot_names[i] == name:
+            return f.slot_ids[i]
+        i += 1
+    return -1
+
+def e_const_int(m: IrMod, f: IrFn, v: int) -> int:
+    return fn_def(m, f, IR_INT, "const.int " + str(v))
+
+
+def e_const_bool(m: IrMod, f: IrFn, v: int) -> int:
+    return fn_def(m, f, IR_BOOL, "const.int " + str(v))
+
+
+def e_const_none(m: IrMod, f: IrFn) -> int:
+    return fn_def(m, f, IR_NONE, "const.none")
+
+
+def e_const_str(m: IrMod, f: IrFn, si: int) -> int:
+    return fn_def(m, f, IR_STR, "const.str #" + str(si))
+
+
+def e_func_addr(m: IrMod, f: IrFn, fidx: int, ty: str) -> int:
+    return fn_def(m, f, ty, "func.addr f" + str(fidx))
+
+
+def e_load_slot(m: IrMod, f: IrFn, s: int, ty: str) -> int:
+    return fn_def(m, f, ty, "load.slot s" + str(s))
+
+
+def e_store_slot(m: IrMod, f: IrFn, s: int, v: int) -> None:
+    fn_emit(m, f, "store.slot", "store.slot s" + str(s) + ", " + vs(v))
+
+
+def e_load_global(m: IrMod, f: IrFn, gi: int, ty: str) -> int:
+    return fn_def(m, f, ty, "load.global g" + str(gi))
+
+
+def e_bin(m: IrMod, f: IrFn, op: str, a: int, b: int) -> int:
+    return fn_def(m, f, IR_INT, "bin." + op + " " + vs(a) + ", " + vs(b))
+
+
+def e_un_neg(m: IrMod, f: IrFn, a: int) -> int:
+    return fn_def(m, f, IR_INT, "un.neg " + vs(a))
+
+
+def e_cmp(m: IrMod, f: IrFn, kind: str, a: int, b: int) -> int:
+    return fn_def(m, f, IR_BOOL, "cmp." + kind + " " + vs(a) + ", " + vs(b))
+
+
+def e_branch(m: IrMod, f: IrFn, v: int, b1: int, b2: int) -> None:
+    fn_emit(m, f, "branch", "branch " + vs(v) + ", bb" + str(b1) + ", bb" + str(b2))
+
+
+def e_jump(m: IrMod, f: IrFn, b: int) -> None:
+    fn_emit(m, f, "jump", "jump bb" + str(b))
+
+
+def e_return(m: IrMod, f: IrFn, v: int) -> None:
+    if v < 0:
+        fn_emit(m, f, "return", "return none")
+    else:
+        fn_emit(m, f, "return", "return " + vs(v))
+
+
+def rt_args(args: list[int]) -> str:
+    s: str = ""
+    i: int = 0
+    while i < len(args):
+        if i > 0:
+            s += ", "
+        s += vs(args[i])
+        i += 1
+    return s
+
+
+def e_call_rt_void(m: IrMod, f: IrFn, name: str, args: list[int]) -> None:
+    fn_emit(m, f, "call.rt", "_ = call.rt " + name + "(" + rt_args(args) + ")")
+
+
+def e_call_rt(m: IrMod, f: IrFn, name: str, ty: str, args: list[int]) -> int:
+    return fn_def(m, f, ty, "call.rt " + name + "(" + rt_args(args) + ")")
+
+
+def e_call_direct(m: IrMod, f: IrFn, fidx: int, ty: str, args: list[int]) -> int:
+    return fn_def(m, f, ty, "call.direct f" + str(fidx) + "(" + rt_args(args) + ")")
+
+
+def rc_inc(m: IrMod, f: IrFn, v: int) -> None:
+    e_call_rt_void(m, f, "pa_rc_inc", [v])
+
+
+def rc_dec(m: IrMod, f: IrFn, v: int) -> None:
+    e_call_rt_void(m, f, "pa_rc_dec", [v])
+
+
+def store_global(m: IrMod, f: IrFn, gi: int, v: int) -> None:
+    ty: str = m.globals_t[gi]
+    if is_heap(ty):
+        rc_inc(m, f, v)
+        old: int = e_load_global(m, f, gi, ty)
+        fn_emit(m, f, "store.global", "store.global g" + str(gi) + ", " + vs(v))
+        rc_dec(m, f, old)
+    else:
+        fn_emit(m, f, "store.global", "store.global g" + str(gi) + ", " + vs(v))
+
+
+def release_globals(m: IrMod, f: IrFn) -> None:
+    gi: int = 0
+    while gi < len(m.globals_n):
+        ty: str = m.globals_t[gi]
+        if is_heap(ty):
+            rc_dec(m, f, e_load_global(m, f, gi, ty))
+        gi += 1
+
+
+# ── 类型环境（函数局部/模块全局名 -> IR 类型字符串）────────────────────
+class Env:
+    def __init__(self) -> None:
+        self.names: list[str] = []
+        self.tys: list[str] = []
+
+    def find(self, name: str) -> int:
+        i: int = 0
+        while i < len(self.names):
+            if self.names[i] == name:
+                return i
+            i += 1
+        return -1
+
+    def get(self, name: str) -> str:
+        i: int = self.find(name)
+        if i < 0:
+            unsup("unknown name " + name)
+        return self.tys[i]
+
+    def set(self, name: str, ty: str) -> None:
+        i: int = self.find(name)
+        if i < 0:
+            self.names.append(name)
+            self.tys.append(ty)
+            return
+        self.tys[i] = ty
+
+
+def ann_ty(n: Node) -> str:
+    if n.kind == "LEAF" and n.head == "Name(int)":
+        return IR_INT
+    if n.kind == "LEAF" and n.head == "Name(bool)":
+        return IR_BOOL
+    unsup("annotation " + n.head)
+    return ""
+
+
+def ret_ty(n: Node) -> str:
+    rg: list[Node] = maybe_grp(n, "returns:")
+    if len(rg) == 0:
+        return IR_NONE
+    return ann_ty(rg[0])
+
+
+def arg_pos_params(n: Node) -> list[str]:
+    names: list[str] = []
+    i: int = 0
+    while i < len(n.args_info):
+        a: ArgRec = n.args_info[i]
+        if a.kind == "posonly" or a.kind == "arg":
+            names.append(a.name)
+        elif a.kind == "kwonly":
+            unsup("keyword-only parameter" + a.name)
+        else:
+            unsup("*args/**kwargs parameter" + a.name)
+        i += 1
+    return names
+
+
+def arg_pos_types(n: Node) -> list[str]:
+    tys: list[str] = []
+    i: int = 0
+    while i < len(n.args_info):
+        a: ArgRec = n.args_info[i]
+        if a.kind == "posonly" or a.kind == "arg":
+            tys.append(ann_ty(a.ann))
+        i += 1
+    return tys
+
+
+# ── 顶层函数表 ──────────────────────────────────────────────────────
+def fn_find(m: IrMod, name: str) -> int:
+    i: int = 0
+    while i < len(m.fn_names):
+        if m.fn_names[i] == name:
+            return i + 1
+        i += 1
+    return -1
+
+
+def precompute_funcs(m: IrMod, body: list[Node]) -> None:
+    i: int = 0
+    while i < len(body):
+        st: Node = body[i]
+        if st.kind == "FUNCDEF":
+            nm: str = head_args(st.head)
+            names: list[str] = arg_pos_params(st)
+            ptypes: list[str] = arg_pos_types(st)
+            if len(names) != len(ptypes):
+                unsup("parameter annotation count mismatch: " + nm)
+            _check_func_body(st)
+            m.fn_names.append(nm)
+            m.fn_params.append(ptypes)
+            m.fn_rets.append(ret_ty(st))
+        i += 1
+
+
+def _check_func_body(n: Node) -> None:
+    # 只接受「形参全 int/bool、返回 int/None、无装饰器、非 async、无默认值」的函数。
+    if len(n.defaults) > 0 or len(n.kw_defaults) > 0:
+        unsup("default parameter value")
+    if n.head.find(" async") >= 0:
+        unsup("async function")
+    if len(n.dec_exprs) > 0:
+        unsup("decorator")
+    i: int = 0
+    while i < len(n.args_info):
+        a: ArgRec = n.args_info[i]
+        if a.kind == "posonly" or a.kind == "arg":
+            t: str = ann_ty(a.ann)
+            if t != IR_INT and t != IR_BOOL:
+                unsup("non-int parameter type " + t)
+        i += 1
+    r: str = ret_ty(n)
+    if r != IR_INT and r != IR_NONE:
+        unsup("non-int return type " + r)
+
+# ── 表达式类型推断（最小：int/bool/None/函数）──────────────────────────
+def const_inner(h: str) -> str:
+    return h[9:len(h) - 1]
+
+
+def expr_type(m: IrMod, env: Env, n: Node) -> str:
+    k: str = n.kind
+    if k == "LEAF":
+        h: str = n.head
+        if h[0:5] == "Name(":
+            nm: str = head_args(h)
+            if nm == "True" or nm == "False":
+                return IR_BOOL
+            vi: int = env.find(nm)
+            if vi >= 0:
+                return env.tys[vi]
+            gi: int = gfind(m, nm)
+            if gi >= 0:
+                return m.globals_t[gi]
+            unsup("unknown name " + nm)
+        if h[0:9] == "Constant(":
+            inner: str = const_inner(h)
+            if inner == "True" or inner == "False":
+                return IR_BOOL
+            if inner == "None":
+                return IR_NONE
+            if len(inner) > 0 and (inner[0] == chr(34) or inner[0] == chr(39)):
+                unsup("str constant")
+            if inner[0:4] == "big " or inner.find("u64") >= 0:
+                unsup("big/int-typed constant")
+            if inner.find(".") >= 0 or inner.find("e") >= 0:
+                unsup("float constant")
+            return IR_INT
+        unsup("expr leaf " + h)
+    if k == "BIN":
+        h = n.head
+        if h[0:6] == "BinOp(":
+            op: str = head_args(h)
+            lt: str = expr_type(m, env, n.kids[0])
+            rt: str = expr_type(m, env, n.kids[1])
+            if lt != IR_INT or rt != IR_INT:
+                unsup("binary op " + op + " on non-int")
+            return IR_INT
+        if h[0:8] == "UnaryOp(":
+            op = head_args(h)
+            ot: str = expr_type(m, env, n.kids[0])
+            if op == "-":
+                if ot != IR_INT:
+                    unsup("unary - on non-int")
+                return IR_INT
+            if op == "not":
+                return IR_BOOL
+            unsup("unary op " + op)
+        if h[0:7] == "BoolOp(":
+            t0: str = expr_type(m, env, n.kids[0])
+            i: int = 1
+            while i < len(n.kids):
+                ti: str = expr_type(m, env, n.kids[i])
+                if ti != t0:
+                    unsup("boolop operand types differ")
+                i += 1
+            if t0 != IR_INT and t0 != IR_BOOL:
+                unsup("boolop on " + t0)
+            return t0
+        unsup("expr bin " + h)
+    if k == "CMP":
+        if len(n.labels) != 1 or len(n.kids) != 2:
+            unsup("chained comparison")
+        return IR_BOOL
+    if k == "CALL":
+        fk: list[Node] = grp(n, "func:")
+        if len(fk) != 1:
+            unsup("call func shape")
+        fn0: Node = fk[0]
+        if fn0.kind == "LEAF" and fn0.head[0:5] == "Name(":
+            cnm: str = head_args(fn0.head)
+            if cnm == "print":
+                return IR_NONE
+            fi: int = fn_find(m, cnm)
+            if fi > 0:
+                return m.fn_rets[fi - 1]
+            unsup("call to unknown function " + cnm)
+        unsup("indirect call")
+    unsup("expression kind " + k)
+    return ""
+
+
+# ── 表达式降级（返回 vreg）────────────────────────────────────────────
+def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    k: str = n.kind
+    if k == "LEAF":
+        h: str = n.head
+        if h[0:5] == "Name(":
+            nm: str = head_args(h)
+            if nm == "True":
+                return e_const_bool(m, f, 1)
+            if nm == "False":
+                return e_const_bool(m, f, 0)
+            s: int = fn_slot_find(f, nm)
+            if s >= 0:
+                return e_load_slot(m, f, s, f.slot_ty[s])
+            gi: int = gfind(m, nm)
+            if gi >= 0:
+                return e_load_global(m, f, gi, m.globals_t[gi])
+            unsup("unknown name " + nm)
+        if h[0:9] == "Constant(":
+            inner: str = const_inner(h)
+            if inner == "True":
+                return e_const_bool(m, f, 1)
+            if inner == "False":
+                return e_const_bool(m, f, 0)
+            if inner == "None":
+                return e_const_none(m, f)
+            if len(inner) > 0 and (inner[0] == chr(34) or inner[0] == chr(39)):
+                unsup("str constant")
+            if inner[0:4] == "big " or inner.find("u64") >= 0:
+                unsup("big/int-typed constant")
+            if inner.find(".") >= 0 or inner.find("e") >= 0:
+                unsup("float constant")
+            return e_const_int(m, f, int(inner))
+        unsup("expr leaf " + h)
+    if k == "BIN":
+        h = n.head
+        if h[0:6] == "BinOp(":
+            return gen_binop(m, f, env, n)
+        if h[0:8] == "UnaryOp(":
+            op: str = head_args(h)
+            if op == "-":
+                v: int = gen_expr(m, f, env, n.kids[0])
+                return e_un_neg(m, f, v)
+            unsup("unary op " + op)
+        if h[0:7] == "BoolOp(":
+            return gen_boolop(m, f, env, n)
+        unsup("expr bin " + h)
+    if k == "CMP":
+        return gen_compare(m, f, env, n)
+    if k == "CALL":
+        return gen_call(m, f, env, n)
+    unsup("expression kind " + k)
+    return 0
+
+
+def gen_binop(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    op: str = head_args(n.head)
+    kind: str = ""
+    if op == "+":
+        kind = "add"
+    elif op == "-":
+        kind = "sub"
+    elif op == "*":
+        kind = "mul"
+    else:
+        unsup("binary op " + op + " (IR 形态超出 asm.py 子集)")
+    lt: str = expr_type(m, env, n.kids[0])
+    rt: str = expr_type(m, env, n.kids[1])
+    if lt != IR_INT or rt != IR_INT:
+        unsup("binary op " + op + " on non-int")
+    a: int = gen_expr(m, f, env, n.kids[0])
+    b: int = gen_expr(m, f, env, n.kids[1])
+    return e_bin(m, f, kind, a, b)
+
+
+def gen_compare(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    if len(n.labels) != 1 or len(n.kids) != 2:
+        unsup("chained comparison")
+    op: str = n.labels[0]
+    kind: str = ""
+    if op == "<":
+        kind = "lt"
+    elif op == "<=":
+        kind = "le"
+    elif op == ">":
+        kind = "gt"
+    elif op == ">=":
+        kind = "ge"
+    elif op == "==":
+        kind = "eq"
+    elif op == "!=":
+        kind = "ne"
+    else:
+        unsup("comparison op " + op)
+    lt: str = expr_type(m, env, n.kids[0])
+    rt: str = expr_type(m, env, n.kids[1])
+    if lt != IR_INT or rt != IR_INT:
+        unsup("comparison on non-int")
+    a: int = gen_expr(m, f, env, n.kids[0])
+    b: int = gen_expr(m, f, env, n.kids[1])
+    return e_cmp(m, f, kind, a, b)
+
+
+def truth_val(m: IrMod, f: IrFn, env: Env, v: int, ty: str) -> int:
+    # int/bool 的真值就是值本身（stage0 truth_bool 对这两类不加 IR）。
+    if ty == IR_INT or ty == IR_BOOL:
+        return v
+    unsup("truth value of " + ty)
+    return v
+
+
+def gen_boolop(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    ty: str = expr_type(m, env, n)
+    if ty != IR_INT and ty != IR_BOOL:
+        unsup("boolop on " + ty)
+    op: str = head_args(n.head)
+    is_and: int = 0
+    if op == "and":
+        is_and = 1
+    elif op == "or":
+        is_and = 0
+    else:
+        unsup("boolop " + op)
+    tmp: int = fn_slot_new(f, ty)
+    tag: str = "and"
+    if is_and == 0:
+        tag = "or"
+    end: int = fn_new_block(f, tag + ".end")
+    acc_ty: str = expr_type(m, env, n.kids[0])
+    acc: int = gen_expr(m, f, env, n.kids[0])
+    e_store_slot(m, f, tmp, acc)
+    i: int = 1
+    while i < len(n.kids):
+        cur: int = e_load_slot(m, f, tmp, acc_ty)
+        rhs: int = fn_new_block(f, tag + ".rhs")
+        nxt: int = end
+        if i + 1 < len(n.kids):
+            nxt = fn_new_block(f, tag + ".next")
+        bv: int = truth_val(m, f, env, cur, acc_ty)
+        if is_and == 1:
+            e_branch(m, f, bv, rhs, nxt)
+        else:
+            e_branch(m, f, bv, nxt, rhs)
+        fn_switch(f, rhs)
+        v: int = gen_expr(m, f, env, n.kids[i])
+        e_store_slot(m, f, tmp, v)
+        acc_ty = expr_type(m, env, n.kids[i])
+        e_jump(m, f, nxt)
+        if nxt == end:
+            i += 1
+            break
+        fn_switch(f, nxt)
+        i += 1
+    fn_switch(f, end)
+    return e_load_slot(m, f, tmp, ty)
+
+
+def gen_print(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    if len(n.groups) > 1:
+        i2: int = 1
+        while i2 < len(n.groups):
+            if n.groups[i2].label[0:8] == "keyword " and n.groups[i2].label != "args:":
+                unsup("print keyword argument")
+            i2 += 1
+    e_call_rt_void(m, f, "pa_print_lock", [])
+    first: int = fn_slot_new(f, IR_INT)
+    e_store_slot(m, f, first, e_const_int(m, f, 1))
+    args: list[Node] = maybe_grp(n, "args:")
+    i: int = 0
+    while i < len(args):
+        need: int = fn_new_block(f, "print.sep")
+        done: int = fn_new_block(f, "print.item")
+        flag: int = e_load_slot(m, f, first, IR_INT)
+        e_branch(m, f, flag, done, need)
+        fn_switch(f, need)
+        e_call_rt_void(m, f, "pa_print_sep", [])
+        e_jump(m, f, done)
+        fn_switch(f, done)
+        v: int = gen_expr(m, f, env, args[i])
+        aty: str = expr_type(m, env, args[i])
+        if aty != IR_INT:
+            unsup("print(" + aty + ") (asm.py 子集只支持 print(int))" )
+        e_call_rt_void(m, f, "pa_print_i64", [v])
+        e_store_slot(m, f, first, e_const_int(m, f, 0))
+        i += 1
+    e_call_rt_void(m, f, "pa_print_end", [])
+    e_call_rt_void(m, f, "pa_print_unlock", [])
+    return e_const_none(m, f)
+
+
+def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    fk: list[Node] = grp(n, "func:")
+    if len(fk) != 1:
+        unsup("call func shape")
+    fn0: Node = fk[0]
+    if fn0.kind != "LEAF" or fn0.head[0:5] != "Name(":
+        unsup("indirect call")
+    cnm: str = head_args(fn0.head)
+    if cnm == "print":
+        return gen_print(m, f, env, n)
+    fi: int = fn_find(m, cnm)
+    if fi <= 0:
+        unsup("call to unknown function " + cnm)
+    args: list[Node] = maybe_grp(n, "args:")
+    want: list[str] = m.fn_params[fi - 1]
+    if len(args) != len(want):
+        unsup("call argument count mismatch: " + cnm)
+    callee: int = gen_expr(m, f, env, fn0)
+    argvs: list[int] = []
+    i: int = 0
+    while i < len(args):
+        aty: str = expr_type(m, env, args[i])
+        if aty != want[i]:
+            unsup("call argument type mismatch: " + cnm)
+        argvs.append(gen_expr(m, f, env, args[i]))
+        i += 1
+    return e_call_direct(m, f, fi, m.fn_rets[fi - 1], argvs)
+
+# ── 局部名收集（复刻 typecheck hoist_scope_bindings 的遍历顺序）────────────
+def hoist_add_target(tg: Node, out: list[str]) -> None:
+    if tg.kind != "LEAF" or tg.head[0:5] != "Name(":
+        unsup("destructuring / non-name assignment target")
+    nm: str = head_args(tg.head)
+    i: int = 0
+    while i < len(out):
+        if out[i] == nm:
+            return
+        i += 1
+    out.append(nm)
+
+
+def hoist_collect(stmts: list[Node], out: list[str]) -> None:
+    i: int = 0
+    while i < len(stmts):
+        st: Node = stmts[i]
+        k: str = st.kind
+        if k == "LABELED":
+            h: str = st.head
+            if h == "Assign":
+                j: int = 0
+                while j < len(st.groups):
+                    if st.groups[j].label == "target:":
+                        hoist_add_target(st.groups[j].kids[0], out)
+                    j += 1
+            elif h == "AnnAssign" or h[0:10] == "AugAssign(":
+                hoist_add_target(grp(st, "target:")[0], out)
+            else:
+                unsup("statement " + h)
+        elif k == "IF":
+            j = 0
+            while j < len(st.groups):
+                if st.groups[j].label == "body:":
+                    hoist_collect(st.groups[j].kids, out)
+                j += 1
+        elif k == "WHILE":
+            hoist_collect(grp(st, "body:"), out)
+            og: list[Node] = maybe_grp(st, "orelse:")
+            if len(og) > 0:
+                hoist_collect(og, out)
+        elif k == "FOR":
+            hoist_add_target(grp(st, "target:")[0], out)
+            hoist_collect(grp(st, "body:"), out)
+            og2: list[Node] = maybe_grp(st, "orelse:")
+            if len(og2) > 0:
+                hoist_collect(og2, out)
+        elif k == "FUNCDEF":
+            unsup("nested function definition")
+        i += 1
+
+
+# ── 局部类型推断（顺序与 typecheck 的语句遍历一致）─────────────────────
+def infer_targets(m: IrMod, env: Env, st: Node, ty: str) -> None:
+    j: int = 0
+    while j < len(st.groups):
+        if st.groups[j].label == "target:":
+            tg: Node = st.groups[j].kids[0]
+            if tg.kind != "LEAF" or tg.head[0:5] != "Name(":
+                unsup("non-name assignment target")
+            env.set(head_args(tg.head), ty)
+        j += 1
+
+
+def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
+    k: str = st.kind
+    if k == "LABELED":
+        h: str = st.head
+        if h == "AnnAssign":
+            ty: str = ann_ty(grp(st, "annotation:")[0])
+            tg: Node = grp(st, "target:")[0]
+            if tg.kind != "LEAF" or tg.head[0:5] != "Name(":
+                unsup("non-name annotated target")
+            env.set(head_args(tg.head), ty)
+            return
+        if h == "Assign":
+            vals: list[Node] = grp(st, "value:")
+            ty2: str = expr_type(m, env, vals[0])
+            infer_targets(m, env, st, ty2)
+            return
+        unsup("statement " + h)
+    elif k == "IF":
+        j: int = 0
+        while j < len(st.groups):
+            if st.groups[j].label == "body:":
+                infer_stmts(m, env, st.groups[j].kids)
+            j += 1
+    elif k == "WHILE":
+        infer_stmts(m, env, grp(st, "body:"))
+        og: list[Node] = maybe_grp(st, "orelse:")
+        if len(og) > 0:
+            infer_stmts(m, env, og)
+    elif k == "FOR":
+        tg2: Node = grp(st, "target:")[0]
+        if tg2.kind != "LEAF" or tg2.head[0:5] != "Name(":
+            unsup("non-name for target")
+        env.set(head_args(tg2.head), IR_INT)
+        infer_stmts(m, env, grp(st, "body:"))
+        og2: list[Node] = maybe_grp(st, "orelse:")
+        if len(og2) > 0:
+            infer_stmts(m, env, og2)
+    elif k == "FUNCDEF":
+        unsup("nested function definition")
+
+
+def infer_stmts(m: IrMod, env: Env, stmts: list[Node]) -> None:
+    i: int = 0
+    while i < len(stmts):
+        infer_stmt(m, env, stmts[i])
+        i += 1
+
+
+# ── 语句降级 ────────────────────────────────────────────────────────
+def gen_assign_to(m: IrMod, f: IrFn, tg: Node, v: int) -> None:
+    if tg.kind != "LEAF" or tg.head[0:5] != "Name(":
+        unsup("assignment target")
+    nm: str = head_args(tg.head)
+    s: int = fn_slot_find(f, nm)
+    if s >= 0:
+        e_store_slot(m, f, s, v)
+        return
+    gi: int = gfind(m, nm)
+    if gi < 0:
+        unsup("assignment to unknown global " + nm)
+    store_global(m, f, gi, v)
+
+
+def gen_stmts(m: IrMod, f: IrFn, env: Env, stmts: list[Node]) -> None:
+    i: int = 0
+    while i < len(stmts):
+        gen_stmt(m, f, env, stmts[i])
+        i += 1
+
+
+def gen_if(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
+    end: int = fn_new_block(f, "if.end")
+    i: int = 0
+    while i < len(n.groups):
+        g: Group = n.groups[i]
+        if g.label == "branch(test):":
+            if i + 1 >= len(n.groups):
+                unsup("malformed if")
+            c: int = gen_expr(m, f, env, g.kids[0])
+            cty: str = expr_type(m, env, g.kids[0])
+            c = truth_val(m, f, env, c, cty)
+            then_b: int = fn_new_block(f, "if.then")
+            has_more: int = 0
+            has_else: int = 0
+            if i + 2 < len(n.groups):
+                if n.groups[i + 2].label == "branch(test):":
+                    has_more = 1
+                elif n.groups[i + 2].label == "orelse:":
+                    has_else = 1
+            next_b: int = end
+            if has_more == 1:
+                next_b = fn_new_block(f, "if.next")
+            elif has_else == 1:
+                next_b = fn_new_block(f, "if.else")
+            e_branch(m, f, c, then_b, next_b)
+            fn_switch(f, then_b)
+            gen_stmts(m, f, env, n.groups[i + 1].kids)
+            if not fn_term(f):
+                e_jump(m, f, end)
+            fn_switch(f, next_b)
+            i += 2
+        elif g.label == "orelse:":
+            gen_stmts(m, f, env, g.kids)
+            if not fn_term(f):
+                e_jump(m, f, end)
+            i += 1
+        else:
+            unsup("if group " + g.label)
+    fn_switch(f, end)
+
+
+def gen_while(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
+    cond: int = fn_new_block(f, "while.cond")
+    body: int = fn_new_block(f, "while.body")
+    end: int = fn_new_block(f, "while.end")
+    og: list[Node] = maybe_grp(n, "orelse:")
+    orelse: int = end
+    if len(og) > 0:
+        orelse = fn_new_block(f, "while.else")
+    fn_alloc(f)  # loop_mark（int 代码随后被删 → vreg 空洞）
+    e_jump(m, f, cond)
+    fn_switch(f, cond)
+    m.cur_line = n.line
+    c: int = gen_expr(m, f, env, grp(n, "cond:")[0])
+    cty: str = expr_type(m, env, grp(n, "cond:")[0])
+    c = truth_val(m, f, env, c, cty)
+    e_branch(m, f, c, body, orelse)
+    fn_switch(f, body)
+    f.loops_end.append(end)
+    f.loops_cont.append(cond)
+    gen_stmts(m, f, env, grp(n, "body:"))
+    f.loops_end.pop()
+    f.loops_cont.pop()
+    if not fn_term(f):
+        e_jump(m, f, cond)
+    fn_switch(f, orelse)
+    if len(og) > 0:
+        gen_stmts(m, f, env, og)
+        if not fn_term(f):
+            e_jump(m, f, end)
+    fn_switch(f, end)
+
+
+def range_call_args(n: Node) -> list[Node]:
+    if n.kind != "CALL":
+        unsup("for 迭代源（只支持 range）")
+    fk: list[Node] = grp(n, "func:")
+    if len(fk) != 1:
+        unsup("range call shape")
+    if fk[0].kind != "LEAF" or fk[0].head != "Name(range)":
+        unsup("for 迭代源（只支持 range）")
+    args: list[Node] = maybe_grp(n, "args:")
+    if len(args) < 1 or len(args) > 2:
+        unsup("range() 参数个数（只支持 1~2）")
+    if len(n.groups) > 2:
+        unsup("range() keyword 参数")
+    return args
+
+
+def gen_for(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
+    tg: Node = grp(n, "target:")[0]
+    if tg.kind != "LEAF" or tg.head[0:5] != "Name(":
+        unsup("for target")
+    iter_n: Node = grp(n, "iter:")[0]
+    args: list[Node] = range_call_args(iter_n)
+    start: int = 0
+    if len(args) == 1:
+        start = e_const_int(m, f, 0)
+    else:
+        start = gen_expr(m, f, env, args[0])
+    stop: int = gen_expr(m, f, env, args[len(args) - 1])
+    ctr: int = fn_slot_new(f, IR_INT)
+    e_store_slot(m, f, ctr, start)
+    cond: int = fn_new_block(f, "for.cond")
+    body: int = fn_new_block(f, "for.body")
+    incr: int = fn_new_block(f, "for.incr")
+    end: int = fn_new_block(f, "for.end")
+    og: list[Node] = maybe_grp(n, "orelse:")
+    orelse: int = end
+    if len(og) > 0:
+        orelse = fn_new_block(f, "for.else")
+    fn_alloc(f)  # loop_mark（vreg 空洞）
+    e_jump(m, f, cond)
+    fn_switch(f, cond)
+    cv: int = e_load_slot(m, f, ctr, IR_INT)
+    cc: int = e_cmp(m, f, "lt", cv, stop)
+    e_branch(m, f, cc, body, orelse)
+    fn_switch(f, body)
+    iv: int = e_load_slot(m, f, ctr, IR_INT)
+    gen_assign_to(m, f, tg, iv)
+    f.loops_end.append(end)
+    f.loops_cont.append(incr)
+    gen_stmts(m, f, env, grp(n, "body:"))
+    f.loops_end.pop()
+    f.loops_cont.pop()
+    if not fn_term(f):
+        e_jump(m, f, incr)
+    fn_switch(f, incr)
+    iv2: int = e_load_slot(m, f, ctr, IR_INT)
+    one: int = e_const_int(m, f, 1)
+    iv3: int = e_bin(m, f, "add", iv2, one)
+    e_store_slot(m, f, ctr, iv3)
+    e_jump(m, f, cond)
+    fn_switch(f, orelse)
+    if len(og) > 0:
+        gen_stmts(m, f, env, og)
+        if not fn_term(f):
+            e_jump(m, f, end)
+    fn_switch(f, end)
+
+
+def gen_stmt(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
+    m.cur_line = n.line
+    fn_alloc(f)  # 语句级 rc_mark（int 代码里该指令被删 → vreg 空洞）
+    k: str = n.kind
+    if k == "LABELED":
+        h: str = n.head
+        if h == "AnnAssign":
+            ty: str = ann_ty(grp(n, "annotation:")[0])
+            vals: list[Node] = maybe_grp(n, "value:")
+            if len(vals) == 0:
+                return
+            v: int = gen_expr(m, f, env, vals[0])
+            gen_assign_to(m, f, grp(n, "target:")[0], v)
+            return
+        if h == "Assign":
+            vals2: list[Node] = grp(n, "value:")
+            v2: int = gen_expr(m, f, env, vals2[0])
+            j: int = 0
+            while j < len(n.groups):
+                if n.groups[j].label == "target:":
+                    gen_assign_to(m, f, n.groups[j].kids[0], v2)
+                j += 1
+            return
+        unsup("statement " + h)
+    if k == "IF":
+        gen_if(m, f, env, n)
+        return
+    if k == "WHILE":
+        gen_while(m, f, env, n)
+        return
+    if k == "FOR":
+        gen_for(m, f, env, n)
+        return
+    if k == "BIN":
+        if n.head == "ExprStmt":
+            gen_expr(m, f, env, n.kids[0])
+            return
+        if n.head == "Return":
+            if len(n.kids) > 0:
+                rv: int = gen_expr(m, f, env, n.kids[0])
+                e_return(m, f, rv)
+            else:
+                e_return(m, f, -1)
+            return
+        unsup("statement " + n.head)
+    if k == "LEAF":
+        if n.head == "Pass":
+            return
+        if n.head == "Break":
+            if len(f.loops_end) == 0:
+                unsup("break outside loop")
+            e_jump(m, f, f.loops_end[len(f.loops_end) - 1])
+            return
+        if n.head == "Continue":
+            if len(f.loops_cont) == 0:
+                unsup("continue outside loop")
+            e_jump(m, f, f.loops_cont[len(f.loops_cont) - 1])
+            return
+        unsup("statement leaf " + n.head)
+    if k == "FUNCDEF":
+        gen_funcdef(m, f, n)
+        return
+    unsup("statement kind " + k)
+
+
+def gen_funcdef(m: IrMod, f: IrFn, n: Node) -> None:
+    if f.idx != 0:
+        unsup("nested function definition")
+    nm: str = head_args(n.head)
+    fi: int = fn_find(m, nm)
+    if fi <= 0:
+        unsup("function not precomputed: " + nm)
+    if len(m.funcs) != fi:
+        unsup("function index order mismatch: " + nm)
+    compile_fn(m, n, fi)
+    fty: str = ty_func(m.fn_params[fi - 1], m.fn_rets[fi - 1])
+    fv: int = e_func_addr(m, f, fi, fty)
+    gi: int = gfind(m, nm)
+    if gi < 0:
+        unsup("function global not found: " + nm)
+    store_global(m, f, gi, fv)
+
+
+def compile_fn(m: IrMod, n: Node, fi: int) -> None:
+    nm: str = m.fn_names[fi - 1]
+    f: IrFn = IrFn(fi, nm + "_" + str(fi), m.fn_rets[fi - 1])
+    m.funcs.append(f)
+    fn_new_block(f, "entry")
+    fn_switch(f, 0)
+    pn: list[str] = arg_pos_params(n)
+    pt: list[str] = arg_pos_types(n)
+    env: Env = Env()
+    i: int = 0
+    while i < len(pn):
+        s: int = fn_slot_new(f, pt[i])
+        f.slot_names[s] = pn[i]
+        f.params.append(s)
+        f.param_ty.append(pt[i])
+        env.set(pn[i], pt[i])
+        i += 1
+    body: list[Node] = grp(n, "body:")
+    hn: list[str] = []
+    hoist_collect(body, hn)
+    infer_stmts(m, env, body)
+    allnames: list[str] = []
+    i = 0
+    while i < len(pn):
+        allnames.append(pn[i])
+        i += 1
+    i = 0
+    while i < len(hn):
+        j: int = 0
+        found: int = 0
+        while j < len(allnames):
+            if allnames[j] == hn[i]:
+                found = 1
+            j += 1
+        if found == 0:
+            allnames.append(hn[i])
+        i += 1
+    order: list[str] = um_order(allnames)
+    i = 0
+    while i < len(order):
+        nm2: str = order[i]
+        is_param: int = 0
+        j = 0
+        while j < len(pn):
+            if pn[j] == nm2:
+                is_param = 1
+            j += 1
+        if is_param == 0:
+            ty: str = env.get(nm2)
+            s2: int = fn_slot_new(f, ty)
+            f.slot_names[s2] = nm2
+        i += 1
+    fn_alloc(f)  # fn_mark（vreg 空洞 %0）
+    gen_stmts(m, f, env, body)
+    if not fn_term(f):
+        e_return(m, f, -1)
+
+# ── 模块级全局扫描（复刻 lower hoist_globals / scan_globals）──────────────
+def scan_add_name(tg: Node, out: list[str]) -> None:
+    if tg.kind != "LEAF" or tg.head[0:5] != "Name(":
+        return
+    nm: str = head_args(tg.head)
+    i: int = 0
+    while i < len(out):
+        if out[i] == nm:
+            return
+        i += 1
+    out.append(nm)
+
+
+def scan_globals(stmts: list[Node], out: list[str]) -> None:
+    i: int = 0
+    while i < len(stmts):
+        st: Node = stmts[i]
+        k: str = st.kind
+        if k == "LABELED":
+            h: str = st.head
+            if h == "Assign":
+                j: int = 0
+                while j < len(st.groups):
+                    if st.groups[j].label == "target:":
+                        scan_add_name(st.groups[j].kids[0], out)
+                    j += 1
+            elif h == "AnnAssign" or h[0:10] == "AugAssign(":
+                scan_add_name(grp(st, "target:")[0], out)
+        elif k == "IF":
+            j = 0
+            while j < len(st.groups):
+                if st.groups[j].label == "body:":
+                    scan_globals(st.groups[j].kids, out)
+                j += 1
+        elif k == "WHILE":
+            scan_globals(grp(st, "body:"), out)
+            og: list[Node] = maybe_grp(st, "orelse:")
+            if len(og) > 0:
+                scan_globals(og, out)
+        elif k == "FOR":
+            scan_add_name(grp(st, "target:")[0], out)
+            scan_globals(grp(st, "body:"), out)
+            og2: list[Node] = maybe_grp(st, "orelse:")
+            if len(og2) > 0:
+                scan_globals(og2, out)
+        elif k == "FUNCDEF":
+            nm: str = head_args(st.head)
+            j2: int = 0
+            while j2 < len(out):
+                if out[j2] == nm:
+                    break
+                j2 += 1
+            if j2 >= len(out):
+                out.append(nm)
+        elif k == "CLASSDEF":
+            unsup("class definition")
+        elif k == "LEAF" and st.head[0:8] == "Import(":
+            unsup("import")
+        elif k == "LEAF" and st.head[0:11] == "ImportFrom(":
+            unsup("import")
+        i += 1
+
+
+def find_module_ann(stmts: list[Node], name: str) -> Node:
+    i: int = 0
+    while i < len(stmts):
+        st: Node = stmts[i]
+        if st.kind == "LABELED" and st.head == "AnnAssign":
+            tg: Node = grp(st, "target:")[0]
+            if tg.kind == "LEAF" and tg.head == "Name(" + name + ")":
+                return grp(st, "annotation:")[0]
+        i += 1
+    return Node()
+
+
+def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
+    i: int = 0
+    while i < len(stmts):
+        st: Node = stmts[i]
+        k: str = st.kind
+        if k == "LABELED":
+            h: str = st.head
+            if h == "AnnAssign":
+                tg: Node = grp(st, "target:")[0]
+                if tg.kind == "LEAF" and tg.head[0:5] == "Name(":
+                    nm: str = head_args(tg.head)
+                    ty: str = ann_ty(grp(st, "annotation:")[0])
+                    gi: int = gfind(m, nm)
+                    if gi >= 0 and m.globals_t[gi] == "":
+                        m.globals_t[gi] = ty
+                        env.set(nm, ty)
+            elif h == "Assign":
+                vals: list[Node] = grp(st, "value:")
+                vty: str = expr_type(m, env, vals[0])
+                j: int = 0
+                while j < len(st.groups):
+                    if st.groups[j].label == "target:":
+                        tg2: Node = st.groups[j].kids[0]
+                        if tg2.kind == "LEAF" and tg2.head[0:5] == "Name(":
+                            nm2: str = head_args(tg2.head)
+                            gi2: int = gfind(m, nm2)
+                            if gi2 >= 0 and m.globals_t[gi2] == "":
+                                m.globals_t[gi2] = vty
+                                env.set(nm2, vty)
+                    j += 1
+        elif k == "IF":
+            j = 0
+            while j < len(st.groups):
+                if st.groups[j].label == "body:":
+                    infer_module_globals(m, st.groups[j].kids, env)
+                j += 1
+        elif k == "WHILE":
+            infer_module_globals(m, grp(st, "body:"), env)
+        elif k == "FOR":
+            infer_module_globals(m, grp(st, "body:"), env)
+        i += 1
+
+
+def setup_globals(m: IrMod, body: list[Node]) -> Env:
+    names: list[str] = []
+    scan_globals(body, names)
+    i: int = 0
+    while i < len(names):
+        nm: str = names[i]
+        fi: int = fn_find(m, nm)
+        if fi > 0:
+            m.globals_n.append(nm)
+            m.globals_t.append(ty_func(m.fn_params[fi - 1], m.fn_rets[fi - 1]))
+        else:
+            m.globals_n.append(nm)
+            m.globals_t.append("")
+        i += 1
+    env: Env = Env()
+    i = 0
+    while i < len(names):
+        gi: int = gfind(m, names[i])
+        if m.globals_t[gi] != "":
+            env.set(names[i], m.globals_t[gi])
+        i += 1
+    infer_module_globals(m, body, env)
+    i = 0
+    while i < len(names):
+        gi = gfind(m, names[i])
+        if m.globals_t[gi] == "":
+            unsup("cannot infer type of global " + names[i])
+        i += 1
+    return env
+
+
+# ── dump ───────────────────────────────────────────────────────────
+def quote_ir(s: str) -> str:
+    out: str = chr(34)
+    i: int = 0
+    while i < len(s):
+        c: str = s[i]
+        if c == chr(34):
+            out += "\\" + chr(34)
+        elif c == "\\":
+            out += "\\\\"
+        elif c == chr(10):
+            out += "\\n"
+        elif c == chr(9):
+            out += "\\t"
+        else:
+            out += c
+        i += 1
+    return out + chr(34)
+
+
+def dump_ir(m: IrMod) -> str:
+    lines: list[str] = []
+    lines.append("; globals: " + str(len(m.globals_n)))
+    i: int = 0
+    while i < len(m.globals_n):
+        lines.append("global g" + str(i) + " " + m.globals_n[i] + " : " + m.globals_t[i])
+        i += 1
+    i = 0
+    while i < len(m.strings):
+        lines.append("string #" + str(i) + " = " + quote_ir(m.strings[i]) + " (pub " +
+                     str(len(m.strings[i])) + ")")
+        i += 1
+    lines.append("")
+    fi: int = 0
+    while fi < len(m.funcs):
+        f: IrFn = m.funcs[fi]
+        ptxt: str = ""
+        i = 0
+        while i < len(f.params):
+            if i > 0:
+                ptxt += ", "
+            ptxt += "s" + str(f.params[i]) + ":" + f.param_ty[i]
+            i += 1
+        lines.append("func f" + str(fi) + " " + f.label + "(" + ptxt + ") -> " + f.ret + " {")
+        stxt: str = "  slots:"
+        i = 0
+        while i < len(f.slot_ty):
+            stxt += " s" + str(i) + "=" + f.slot_ty[i]
+            i += 1
+        lines.append(stxt)
+        bi: int = 0
+        while bi < len(f.blocks):
+            b: BBlk = f.blocks[bi]
+            lines.append("bb" + str(bi) + " (" + b.name + "):")
+            ii: int = 0
+            while ii < len(b.insts):
+                r: Rec = b.insts[ii]
+                line: str = "  " + r.text
+                note: str = ""
+                if r.dst >= 0 and r.typ != "":
+                    note = r.typ
+                if r.line > 0:
+                    if note != "":
+                        note += " @" + str(r.line)
+                    else:
+                        note = "@" + str(r.line)
+                if note != "":
+                    line += "  ; " + note
+                lines.append(line)
+                ii += 1
+            bi += 1
+        lines.append("}")
+        lines.append("")
+        fi += 1
+    return chr(10).join(lines) + chr(10)
+
+
+# ── 入口 ───────────────────────────────────────────────────────────
+def lower_module_ir(mod: Node, srcpath: str) -> str:
+    if mod.kind != "SEQ" or mod.head != "Module":
+        unsup("module AST shape")
+    m: IrMod = IrMod(srcpath)
+    body: list[Node] = mod.kids
+    precompute_funcs(m, body)
+    env: Env = setup_globals(m, body)
+    f0: IrFn = IrFn(0, "__pa_main", IR_INT)
+    m.funcs.append(f0)
+    fn_new_block(f0, "entry")
+    fn_switch(f0, 0)
+    fn_alloc(f0)  # fn_mark（vreg 空洞 %0）
+    gi_name: int = gadd(m, "__name__", IR_STR)
+    store_global(m, f0, gi_name, e_const_str(m, f0, intern_str(m, "__main__")))
+    gi_file: int = gadd(m, "__file__", IR_STR)
+    store_global(m, f0, gi_file, e_const_str(m, f0, intern_str(m, srcpath)))
+    gen_stmts(m, f0, env, body)
+    if not fn_term(f0):
+        retv: int = e_const_int(m, f0, 0)
+        e_call_rt_void(m, f0, "pa_vt_shutdown", [])
+        release_globals(m, f0)
+        e_call_rt_void(m, f0, "pa_gc_shutdown", [])
+        e_call_rt_void(m, f0, "pa_rc_shutdown", [])
+        e_return(m, f0, retv)
+    return dump_ir(m)
+
+
+def lower_source_text(src: str, srcpath: str) -> str:
+    mod: Node = parse_source(src)
+    return lower_module_ir(mod, srcpath)
+
+
+def lower_file_ir(path: str) -> str:
+    return lower_source_text(read_source(path), path)
+

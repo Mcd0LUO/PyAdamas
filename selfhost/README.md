@@ -1,3 +1,36 @@
+# selfhost/ —— pa 自举编译器（R30：canonical 全链 AST → 忠实 stage0 IR → asm 逐字节）
+
+R30 在 R29（`parser.py` + `desugar.py` + `typecheck.py` + `asm.py` + `pa_compiler.py` 端到端 15/15）
+之上补上最后一块：**`selfhost/lower.py`**（pa 写的 AST → stage0 `-O0` IR 文本生成器），
+并把 `pa_compiler.py` 接通 **canonical 全链**：
+
+```
+src.py ──parser.py(AST)──> lower.py(忠实 IR 文本) ──> asm.py(IR -> x86-64) ──> out.s
+stage0 `ir -O0`  ───────────────(逐字节 diff)──────────────┘
+stage0 `asm -O0` ─────────────────────────────────────(逐字节 diff)──> ref.s
+```
+
+**结果**：canonical 全链在 `tests/selfhost/asm_cases/` 的 **29/29** 个 int 用例上，
+中间 IR 与 stage0 `ir -O0` **和**最终 asm 与 stage0 `asm -O0` 都**逐字节一致**
+（合计 2351 行 IR / 15970 行 asm，0 diff）；R29 的 IR→asm 模式与 e2e（15/15）零回归。
+细节与契约反推见 `docs/arch/73-r30-lower.md`。
+
+## 1. 构建方式（源码拼接 / amalgamation）
+
+`pa_compiler.py` 不是独立编译单元（pa 无 include、各模块尾部都有 `sys.exit(main())`，无法 import）。
+构建脚本按固定顺序拼接成一个源文件，再由 stage0 编译成**单二进制**：
+
+```
+selfhost/parser.py     去掉尾部 `def main()...`（保留 Lexer/Parser/Node/Group）   # R28 前端
+selfhost/asm.py        去掉尾部 `def main()...`（保留 IR 解析/发射全部函数）      # R29 后端
+selfhost/lower.py      AST -> stage0 IR 文本（canonical 路径）                    # R30 新增
+selfhost/pa_compiler.py  驱动：模式选择 / 子集判定 / native 后端                  # R29/R30
+```
+
+- 一键：`bash tools/selfhost_e2e.sh`（拼接 + stage0 构建 + e2e 对拍）、
+  `bash tools/selfhost_asm_diff.sh <stage0> --canonical`（canonical 全链逐字节对拍）。
+- 手工构建：
+
 # selfhost/ —— pa 自举编译器（R30：for/list/float/str native 后端 + 端到端 36/36）
 
 R30 在 R29 的统一入口（`parser.py` + `asm.py` + `pa_compiler.py` 源码拼接后由 stage0
@@ -27,7 +60,76 @@ selfhost/pa_compiler.py  驱动：AST 子集判定 + 类型推断 + lower + x86-
 ```bash
 { awk '/^def main\(\) -> int:$/{exit} {print}' selfhost/parser.py;
   awk '/^def main\(\) -> int:$/{exit} {print}' selfhost/asm.py;
+  cat selfhost/lower.py;
   cat selfhost/pa_compiler.py; } > /tmp/pa_compiler_src.py
+build/lead/pyadamas build -O1 -o /tmp/pa_compiler /tmp/pa_compiler_src.py
+
+# canonical：AST -> IR -> asm（IR 同时写 /tmp/x.s.ir，便于 diff）
+/tmp/pa_compiler tests/selfhost/asm_cases/params_add.py /tmp/x.s --mode=canonical --stats
+
+# native（默认，R29 行为）：自包含 .s，可直接 cc 链接
+/tmp/pa_compiler tests/selfhost/e2e_cases/rec_fact.py /tmp/y.s
+cc -O0 -o /tmp/y /tmp/y.s && /tmp/y
+```
+
+- 规模：拼接后 **7177 行**（parser 2897 + asm 1838 + lower 1670 + pa_compiler 806，去尾部 main 后）；
+  stage0 `build -O1` 一次通过。
+
+## 2. 模式 / 子集与正确性策略
+
+```
+pa_compiler <src.py> <out.s> [--stats] [--mode=native|canonical|auto]
+```
+
+| 模式 | 行为 | 默认 |
+|---|---|---|
+| `native` | R29 自带后端（`%rax`/`%rbp` 槽位），自包含 .s 可直接 `cc`；支持 `// %`、str print | **是** |
+| `canonical` | AST → `lower.py` → 忠实 stage0 IR → `asm.py`；与 stage0 `asm -O0` **逐字节**（int 子集） | 否 |
+| `auto` | 先 canonical，lower 不支持时回退 native | 否 |
+
+canonical 的 .s 面向 **pyadamas runtime**（`build` 内部链接），不能直接 `cc`（缺 `pa_*` 符号）；
+默认保持 `native` 以不破坏 R29 文档里的 `cc` 手跑流程。
+
+canonical 子集（不支持的一律 exit 2，绝不静默错值）：int/bool 标量（形参/局部/返回值）、
+顶层 int 全局、`+ - *`、一元 `-`、单段比较、`and`/`or`、`if/elif/else`（elif 行号见 §4）、
+`while` + break/continue、`for range(1~2 参)`、顶层函数直接调用/递归/互递归、`print(int)`。
+拒绝：float/str 值、容器、类、异常、生成器、`// % **`、链式比较、嵌套 def、闭包、默认参数、
+`*args/**kwargs`、import、装饰器、`print(bool/str)`。
+
+native 子集与 R29 相同（更宽）：见下方 R29 原文 §2（本文件保留历史）。
+
+## 3. 实测（2026-12-11，R30 分支 `p38-lower3`；stage0 = 主仓库 `build/lead/pyadamas`，同机）
+
+复现：`bash tools/selfhost_asm_diff.sh "$STAGE0" --canonical`。
+
+| 口径 | 结果 |
+|---|---|
+| **中间 IR 逐字节**（lower vs stage0 `ir -O0`） | **29/29**（合计 2351 行 IR） |
+| **asm 逐字节**（canonical 全链 vs stage0 `asm -O0`） | **29/29**（合计 15970 行 asm，0 diff） |
+| GNU `as --64` 语法校验 / 确定性 / 运行等价 | 29/29 / 29/29 / 29/29 |
+| R29 IR→asm 模式（默认 `--ir`） | 29/29，`total_asm_lines=15970`（与 R29 相同） |
+| e2e（`tools/selfhost_e2e.sh`，默认 native） | **15/15**（与 R29 相同） |
+| canonical 单例编译（parse+lower+IR 落盘+发射，含进程启动） | 平均 **3998us/例** |
+| e2e 用例在 canonical 下 | 5/15 可 lower：4 个 IR+asm 逐字节，1 个仅 elif 行号差（见 §4） |
+
+## 4. canonical 实现要点（契约反推，全文见 `docs/arch/73-r30-lower.md`）
+
+1. **vreg 空洞**：stage0 每条语句入口发 `%m = call.rt pa_rc_mark()`，int 代码里随后 `erase_mark` 删除，
+   但 vreg 编号已消耗 → 每语句 1 个空洞；while/for 另有 loop_mark 空洞，模块/函数入口 fn_mark 空洞（%0）。
+   `asm.py` 把死 vreg 收进末尾哨兵槽，空洞数直接改帧布局 → 编号必须逐位复刻。
+2. **局部槽号顺序 = `std::unordered_map` 迭代顺序**：`typecheck Scope::vars` 是 libstdc++ unordered_map，
+   lower 按它给非形参局部编号。`lower.py` 复刻了 `_Hash_bytes`（murmur64A）、prime 桶增长与
+   「单链表 + 桶前驱」迭代语义（含 rehash）；按声明顺序编号会在 expr_if/locals_arith/spill_locals/while_* 错号。
+3. **`__pa_main` 固定序列**：`__name__`/`__file__` 初始化（const.str + rc_inc + load.global + store + rc_dec）→
+   每条顶层语句 → 每个 def 的 `func.addr`+store.global 绑定（行号 = 函数体最后一行）→ `const.int 0` →
+   `pa_vt_shutdown` → 每个堆全局 rc_dec → `pa_gc_shutdown` → `pa_rc_shutdown` → `return`。
+4. **语句/表达式形态**：if 块序、while 块序与 cond 行号复位、for-range 的 ctr 临时槽/incr 块、
+   print(int) 的 lock/first 槽/sep-item 块序列、and/or 的 borrow 槽与 `and.end`/`and.rhs` 块序、
+   直接调用先 `load.global` 取被调值（死 vreg）再 `call.direct`（对应 stage0 -O0 也生效的 devirt）。
+5. **已知边界**：elif 条件行号（pa parser 只记语句行，表达式节点 line=0；stage0 靠表达式行号复位），
+   跨行表达式行号同理只近似 → 逐字节 harness 会报 IR diff，不会静默；非 ASCII 源路径在 asm.py 的
+   `str_hash` 上有 R29 已存在的限制。
+
 build/lead/pyadamas build -O2 -o /tmp/pa_compiler /tmp/pa_compiler_src.py
 /tmp/pa_compiler tests/selfhost/e2e_cases/list_func.py /tmp/x.s --stats
 cc -O0 -o /tmp/x /tmp/x.s build/lead/rt.o -lm -lpthread -ldl && /tmp/x
@@ -126,6 +228,17 @@ float 返回值在 `%xmm0`。
 **0 崩溃 / 0 超时**（不支持的构造全部 fail-closed）。
 
 ## 5. 负结论 / 未覆盖（R30）
+
+1. **表达式行号**：给 pa parser 的表达式节点补行号，消掉 elif/跨行表达式的 IR 行号差（e2e control_if 即可逐字节）。
+2. **canonical 子集扩展（P1，与 asm3 联动）**：`+=`/`not` 先做（IR 形态简单），`// %` 需要 asm.py 支持除法序列；
+   随后 str/容器/类的 IR 形态（需要 asm.py 支持堆槽 RC 序列与更多 `call.rt` 族）。
+3. **默认环境逐字节**：去掉 10 个固定开关（`PYADAMAS_NO_RA=1` 等）的依赖，即 R29 §8.5 的 asm3 工作项。
+4. **canonical 的 .s 与 runtime 链接**：完整自举闭环（fixpoint：pa_compiler 编译自身）的前置。
+5. **desugar/typecheck 自举（P0，另一条线）**：lambda/genexp/for/with/try、dataclass、big-int 字面量改写、
+   参数注解校验；目标 ast 对拍 730/730、typecheck 口径继续提升。
+6. **native 后端扩展（P2）**：str 值语义 + RC、list/dict/tuple、float、`for`、多参数（>6，栈传参）、闭包、imports。
+7. **性能（P3）**：native 0.97ms/例（前端约 2/3）；canonical 4.0ms/例（含 IR 文本落盘）；
+   先去每例进程启动开销（批量模式），再对 parse 段做增量/缓存。
 
 1. **canonical 路径（与 stage0 `asm -O0` 逐字节）仍未接通**：同 R29 结论，前置是
    `selfhost/lower.py`（AST→忠实 IR 文本）+ asm2 的多基本块/命名槽/runtime 调用扩展；
