@@ -210,3 +210,17 @@ swap=8GB
 
 只有 `memory=6GB` 没有 swap 时，WSL 顶满后宿主机只剩 1.4GB，服务直接卡死，
 必须 `wsl --shutdown` 才能恢复。
+
+## incbuild.sh —— 自举增量构建验证 / 数据表（R28）
+
+守模块级增量语义（改一行只重编 1 模块；改接口只失效该模块 + 直接导入方；缓存
+命中 vs 全量重编产物逐字节一致；换编译器后产物按工具链分桶共存），并现场生成
+N 模块链语料输出墙钟/重编数数据表。
+
+```bash
+bash tools/incbuild.sh check                       # 21 条语义断言（默认 build/lead/pyadamas）
+bash tools/incbuild.sh bench --modules 40 --funcs 36 --iters 5   # 数据表
+bash tools/incbuild.sh check --pyadamas build/inc/pyadamas
+```
+
+背景/实测见 [docs/arch/69-r28-incbuild.md](../docs/arch/69-r28-incbuild.md)。

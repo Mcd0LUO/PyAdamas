@@ -161,6 +161,7 @@ flip_value() {
         PYADAMAS_BCE)                echo 1 ;;   # R2b 边界消除扩展，默认 off，存在性
         PYADAMAS_BORROW_OPT)         echo 1 ;;   # -O3 才默认开，-O2 下 off
         PYADAMAS_CDECL_CPP)          echo cc ;;  # 显式设为默认值：unset→set 必须改变缓存身份
+        PYADAMAS_CC_FLAGS)           echo -g ;;  # 值是一串合法 cc flags；"1" 不是 cc 参数会编译失败
         PYADAMAS_DEVIRT_VCALL)       echo 1 ;;   # 默认 off，存在性开关（改 asm）
         PYADAMAS_EXC_DIRECT)         echo 1 ;;
         PYADAMAS_FORCE_UNKNOWN_INDEX) echo 1 ;;
