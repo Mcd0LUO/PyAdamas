@@ -949,27 +949,49 @@ void AsmGen::gen_block(const Block& b) {
                 continue;
             }
 
-            // PYADAMAS_INT_TESTFUSE（默认开）：`x & M` / `x % 2^k` 的结果只被
-            // 紧邻的 `cmp.eq/ne ..., 0` + branch 用于零值判定 -> 这一组三条
-            // （Bin、Cmp、Branch）合成一条 `testq $M, x` + 条件跳转。整组在
-            // 同一次循环里消费，不跨迭代留状态。
+            // PYADAMAS_INT_TESTFUSE（默认开）：`x & M` / `x % 2^k` 的零值判定，
+            // 或 R21 的 `(x % d) == 0`（d>1 奇数、x 可证非负）整除判定：Bin、
+            // Cmp、Branch 三条合成「testq / 乘模逆 + 条件跳转」。判据与两种形态
+            // 的数学依据见 fuse.cpp 的 zero_test_plan。整组在同一次循环里消费，
+            // 不跨迭代留状态。
             {
-                VReg tf_src = kNoReg;
-                int64_t tf_mask = 0;
-                if (i + 2 < b.insts.size() &&
-                    can_fuse_branch(b.insts[i + 1], b.insts[i + 2]) &&
-                    mask_zero_test(in, b.insts[i + 1], &tf_src, &tf_mask)) {
+                VReg zt_src = kNoReg;
+                int64_t zt_mask = 0;
+                uint64_t zt_inv = 0, zt_bound = 0;
+                const int zt_kind =
+                    (i + 2 < b.insts.size() &&
+                     can_fuse_branch(b.insts[i + 1], b.insts[i + 2]))
+                        ? zero_test_plan(in, b.insts[i + 1], &zt_src, &zt_mask, &zt_inv,
+                                         &zt_bound)
+                        : 0;
+                if (zt_kind != 0) {
                     const Inst& cmp = b.insts[i + 1];
                     const Inst& br = b.insts[i + 2];
                     set_loc(in.line);
                     comment_inst(in);
-                    comment(pa_format("{} -> testq zero-test (fused)", cmp.text()));
-                    emit_imm(MOp::kTestq, tf_mask, src_mop(tf_src));
                     const bool eq = cmp.cop == CmpKind::Eq;
-                    const MOp jcc = eq ? MOp::kJe : MOp::kJne;
-                    const MOp inv = eq ? MOp::kJne : MOp::kJe;
+                    MOp jcc = MOp::kJe, inv_jcc = MOp::kJne;
+                    if (zt_kind == 1) {
+                        comment(pa_format("{} -> testq zero-test (fused)", cmp.text()));
+                        emit_imm(MOp::kTestq, zt_mask, src_mop(zt_src));
+                        jcc = eq ? MOp::kJe : MOp::kJne;
+                        inv_jcc = eq ? MOp::kJne : MOp::kJe;
+                    } else {
+                        comment(pa_format("{} -> mul-inverse divisibility test (fused)",
+                                          cmp.text()));
+                        const MOperand& xm = src_mop(zt_src);
+                        if (xm.text != mreg_operand(kRax).text)
+                            emit2(MOp::kMovq, xm, kRax);
+                        emit_imm_hex(MOp::kMovabsq, zt_inv, kRcx);
+                        emit2(MOp::kImulq, kRcx, kRax);
+                        emit_imm_hex(MOp::kMovabsq, zt_bound, kRcx);
+                        emit2(MOp::kCmpq, kRcx, kRax);
+                        // 乘积（模 2^64）<= bound（无符号）即整除。
+                        jcc = eq ? MOp::kJbe : MOp::kJa;
+                        inv_jcc = eq ? MOp::kJa : MOp::kJbe;
+                    }
                     if (opt_ >= 2 && layout_next_is(br.target)) {
-                        emit_jmp(inv, block_label(br.target2));
+                        emit_jmp(inv_jcc, block_label(br.target2));
                     } else if (opt_ >= 2 && layout_next_is(br.target2)) {
                         emit_jmp(jcc, block_label(br.target));
                     } else {

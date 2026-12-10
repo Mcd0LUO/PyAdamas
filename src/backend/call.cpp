@@ -205,23 +205,32 @@ void AsmGen::gen_index_unchecked_load(const Inst& in) {
                 breg = r0;
             }
             emit2(MOp::kMovq, op_mem(breg, 16), sp);
-            MReg ireg = iop.kind == MOperandKind::Reg ? iop.reg : kMRegNone;
-            if (ireg == kMRegNone || ireg == sp || ireg == breg) {
-                emit2(MOp::kMovq, iop, r1);
-                ireg = r1;
+            // 常量下标：直接折成基址位移，省掉「立即数装进下标寄存器」一条。
+            // 位移要落在 int32（imm32 符号扩展）内；留 2 位余量给 *8。
+            const bool idx_imm_disp =
+                iop.kind == MOperandKind::Imm && iop.imm >= -(int64_t{1} << 28) &&
+                iop.imm <= (int64_t{1} << 28);
+            MReg ireg = kMRegNone;
+            if (!idx_imm_disp) {
+                ireg = iop.kind == MOperandKind::Reg ? iop.reg : kMRegNone;
+                if (ireg == kMRegNone || ireg == sp || ireg == breg) {
+                    emit2(MOp::kMovq, iop, r1);
+                    ireg = r1;
+                }
             }
+            const MOperand mem = idx_imm_disp ? op_mem(sp, iop.imm * 8) : op_mem(sp, ireg, 8);
             if (idx_mem_cmp_pending_) {
                 // 元素只被紧邻的 Cmp 读：别名到元素内存操作数，装载不发。
                 // 地址计算与本条之间没有第三条指令，scratch 不会被改写。
-                idx_mem_alias_ = op_mem(sp, ireg, 8);
+                idx_mem_alias_ = mem;
                 return;
             }
             const MOperand& dop = dst_mop(in.dst);
             if (dop.kind == MOperandKind::Reg && dop.reg != sp && dop.reg != ireg &&
                 dop.reg != breg) {
-                emit2(MOp::kMovq, op_mem(sp, ireg, 8), dop.reg);
+                emit2(MOp::kMovq, mem, dop.reg);
             } else {
-                emit2(MOp::kMovq, op_mem(sp, ireg, 8), kRax);
+                emit2(MOp::kMovq, mem, kRax);
                 move_to(dop, mreg_operand(kRax));
             }
             return;

@@ -5,6 +5,7 @@
 #include <pthread.h>
 #endif
 #include <stdatomic.h>
+#include <stddef.h>
 
 /* (dtor, release) 常量表（下标 = kind）：13 个 universal kind + 26 个 OBJ 子 kind
    全部有表项，其余下标静态零初始化兜底。OBJ / INSTANCE 两项是 thunk：OBJ 的 0.695
@@ -2983,7 +2984,7 @@ void pa_rc_dec_slow(void* p) {
    与 pa_rc_dec_heap_batch 原来内联在循环里的逻辑逐位一致；抽出来是为了让
    pa_list_self_suffix 的「丢前缀 + 丢后缀」两段只做一次模式检查、一次调用
    （见 pa_rc_dec_heap_batch_ranges）。 */
-static void rc_dec_heap_slice_fast(int64_t* vals, int64_t n) {
+void pa_rc_dec_heap_slice_fast(int64_t* vals, int64_t n) {
     for (int64_t i = 0; i < n; ++i) {
         int64_t v = vals[i];
         if (!v) continue;
@@ -2995,7 +2996,13 @@ static void rc_dec_heap_slice_fast(int64_t* vals, int64_t n) {
         }
         if (h->rc <= 0) panic_c("refcount decrement on a freed object");
         // rc == 1：untracked 小元组直接挂回内联池（条件与 dec_slow 一致）。
-        if (h->kind == PYADAMAS_RC_LIST && (h->marked & PYADAMAS_RC_UNTRACKED)) {
+        // 两个字段相邻（kind/marked 各 1 字节）：合成一次 16 位比较，要求
+        // kind==LIST 且 marked 恰为 UNTRACKED。marked 还带其它位的块会落到
+        // 逐元素慢路径（只是少一次池化，语义不变）。
+        uint16_t kind_marked;
+        memcpy(&kind_marked, (const char*)h + offsetof(PyAdamasRc, kind),
+               sizeof kind_marked);
+        if (kind_marked == (uint16_t)(PYADAMAS_RC_LIST | (PYADAMAS_RC_UNTRACKED << 8))) {
             if (h->size == (int64_t)sizeof(PyAdamasList) + PYADAMAS_LIST_INLINE_BYTES) {
                 PyAdamasList* t = (PyAdamasList*)(h + 1);
                 if (t->elem_kind == 0 && !t->heap_bits && t->data == list_inline_at(t)) {
@@ -3026,7 +3033,7 @@ void pa_rc_dec_heap_batch(int64_t* vals, int64_t n) {
         for (int64_t i = 0; i < n; ++i) pa_rc_dec((void*)(uintptr_t)vals[i]);
         return;
     }
-    rc_dec_heap_slice_fast(vals, n);
+    pa_rc_dec_heap_slice_fast(vals, n);
 }
 
 /* R20：base 上两段区间各批量释放一次（pa_list_self_suffix 的丢前缀 + 丢后缀）：
@@ -3041,8 +3048,8 @@ void pa_rc_dec_heap_batch_ranges(int64_t* base, int64_t a0, int64_t b0, int64_t 
         for (int64_t i = a1; i < b1; ++i) pa_rc_dec((void*)(uintptr_t)base[i]);
         return;
     }
-    if (b0 > a0) rc_dec_heap_slice_fast(base + a0, b0 - a0);
-    if (b1 > a1) rc_dec_heap_slice_fast(base + a1, b1 - a1);
+    if (b0 > a0) pa_rc_dec_heap_slice_fast(base + a0, b0 - a0);
+    if (b1 > a1) pa_rc_dec_heap_slice_fast(base + a1, b1 - a1);
 }
 
 /* 表达式临时值栈：每个新堆值在产生时带着 rc=1 入栈，语句/循环/函数
