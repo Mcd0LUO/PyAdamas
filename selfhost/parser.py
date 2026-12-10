@@ -41,6 +41,11 @@ class Node:
     labels: list[str]
     kids: list[Node]
     groups: list[Group]
+    args_info: list[ArgRec]
+    defaults: list[Node]
+    kw_defaults: list[Node]
+    dec_exprs: list[Node]
+    imp_names: list[str]
     def __init__(self) -> None:
         self.kind = ''
         self.head = ''
@@ -48,6 +53,50 @@ class Node:
         self.labels = []
         self.kids = []
         self.groups = []
+        self.args_info = []
+        self.defaults = []
+        self.kw_defaults = []
+        self.dec_exprs = []
+        self.imp_names = []
+
+class ArgRec:
+    name: str
+    kind: str
+    ann: Node
+    def __init__(self) -> None:
+        self.name = ''
+        self.kind = ''
+        self.ann = Node()
+
+def make_arg(name: str, kind: str) -> ArgRec:
+    a: ArgRec = ArgRec()
+    a.name = name
+    a.kind = kind
+    return a
+
+def format_params(args_info: list[ArgRec]) -> str:
+    s: str = ''
+    for a in args_info:
+        if a.kind == 'posonly':
+            s += ' ' + a.name + '/'
+        elif a.kind == 'arg':
+            s += ' ' + a.name
+            if a.ann.kind != '':
+                s += ':<annot>'
+        elif a.kind == 'vararg':
+            s += ' *' + a.name
+        elif a.kind == 'kwonly':
+            s += ' ' + a.name
+        elif a.kind == 'kwarg':
+            s += ' **' + a.name
+    return s
+
+def format_lambda_params(args_info: list[ArgRec]) -> str:
+    s: str = ''
+    for a in args_info:
+        if a.kind == 'arg':
+            s += ' ' + a.name
+    return s
 
 def new_node(kind: str, head: str) -> Node:
     n: Node = Node()
@@ -1346,7 +1395,7 @@ class Parser:
         fname: str = self.expect('NAME').text
         self.skip_type_params()
         self.expect('(')
-        params: str = self.parse_arguments()
+        pinfo: tuple[list[ArgRec], list[Node], list[Node]] = self.parse_arguments()
         self.expect(')')
         returns: Node = Node()
         has_ret: bool = False
@@ -1359,7 +1408,10 @@ class Parser:
         if is_async:
             head = head + ' async'
         n: Node = new_node('FUNCDEF', head)
-        n.params = params
+        n.args_info = pinfo[0]
+        n.defaults = pinfo[1]
+        n.kw_defaults = pinfo[2]
+        n.params = format_params(n.args_info)
         for d in decorators:
             one_group(n, 'decorator:', d)
         if has_ret:
@@ -1367,68 +1419,59 @@ class Parser:
         add_group(n, 'body:', body)
         return n
 
-    def parse_arguments(self) -> str:
-        posonly_l: list[str] = []
-        args_l: list[str] = []
-        kwonly_l: list[str] = []
-        vararg: str = ''
-        kwarg: str = ''
+    def parse_arguments(self) -> tuple[list[ArgRec], list[Node], list[Node]]:
+        # 与 R28 版本参数串逐字节一致的参数结构；额外保留完整结构（脱糖要用：
+        # lambda 合成函数需要 posonly/vararg/kwonly，注解用于 lambda 形参推断）。
+        args_info: list[ArgRec] = []
+        defaults: list[Node] = []
+        kw_defaults: list[Node] = []
         kwonly: bool = False
         if self.at(')'):
-            return ''
+            return (args_info, defaults, kw_defaults)
         while True:
             if self.at('*'):
                 self.adv()
                 if self.at(',') or self.at(')'):
                     kwonly = True
                 else:
-                    vararg = self.expect('NAME').text
+                    av: ArgRec = make_arg(self.expect('NAME').text, 'vararg')
                     if self.eat(':'):
-                        self.parse_annotation_expr()
+                        av.ann = self.parse_annotation_expr()
+                    args_info.append(av)
                     kwonly = True
             elif self.at('**'):
                 self.adv()
-                kwarg = self.expect('NAME').text
+                ak: ArgRec = make_arg(self.expect('NAME').text, 'kwarg')
                 if self.eat(':'):
-                    self.parse_annotation_expr()
+                    ak.ann = self.parse_annotation_expr()
+                args_info.append(ak)
                 self.eat(',')
                 break
             elif self.at('/'):
                 self.adv()
-                for pa0 in args_l:
-                    nm0: str = pa0
-                    if nm0.endswith(':<annot>'):
-                        nm0 = nm0[:len(nm0) - 8]
-                    posonly_l.append(nm0)
-                args_l = []
+                for ap in args_info:
+                    if ap.kind == 'arg':
+                        ap.kind = 'posonly'
             else:
                 aname: str = self.expect('NAME').text
-                entry: str = aname
-                if self.eat(':'):
-                    self.parse_annotation_expr()
-                    entry = aname + ':<annot>'
-                if self.eat('='):
-                    self.parse_namedexpr()
+                akind: str = 'arg'
                 if kwonly:
-                    kwonly_l.append(aname)
-                else:
-                    args_l.append(entry)
+                    akind = 'kwonly'
+                aa: ArgRec = make_arg(aname, akind)
+                if self.eat(':'):
+                    aa.ann = self.parse_annotation_expr()
+                if self.eat('='):
+                    dv: Node = self.parse_namedexpr()
+                    if kwonly:
+                        kw_defaults.append(dv)
+                    else:
+                        defaults.append(dv)
+                args_info.append(aa)
             if not self.eat(','):
                 break
             if self.at(')'):
                 break
-        suffix: str = ''
-        for p in posonly_l:
-            suffix += ' ' + p + '/'
-        for a in args_l:
-            suffix += ' ' + a
-        if vararg != '':
-            suffix += ' *' + vararg
-        for k in kwonly_l:
-            suffix += ' ' + k
-        if kwarg != '':
-            suffix += ' **' + kwarg
-        return suffix
+        return (args_info, defaults, kw_defaults)
 
     def parse_classdef(self, decorators: list[Node]) -> Node:
         self.adv()
@@ -1456,6 +1499,7 @@ class Parser:
         body: list[Node] = self.parse_suite()
         n: Node = new_node('CLASSDEF', 'ClassDef(' + cname + ')')
         n.kids = bases
+        n.dec_exprs = decorators
         add_group(n, 'body:', body)
         return n
 
@@ -1590,11 +1634,16 @@ class Parser:
             head: str = 'Global'
             if k == 'nonlocal':
                 head = 'Nonlocal'
+            gnames: list[str] = []
             while True:
-                head += ' ' + self.expect('NAME').text
+                gnm: str = self.expect('NAME').text
+                head += ' ' + gnm
+                gnames.append(gnm)
                 if not self.eat(','):
                     break
-            return new_node('LEAF', head)
+            gn: Node = new_node('LEAF', head)
+            gn.imp_names = gnames
+            return gn
         if k == 'del':
             self.adv()
             n3: Node = new_node('BIN', 'Delete')
@@ -1658,15 +1707,21 @@ class Parser:
     def parse_import(self) -> Node:
         self.adv()
         head: str = 'Import'
+        bound: list[str] = []
         while True:
             nm: str = self.parse_dotted_name()
+            bname: str = nm
             if self.at('as'):
                 self.adv()
-                nm = nm + ' as ' + self.expect('NAME').text
+                bname = self.expect('NAME').text
+                nm = nm + ' as ' + bname
             head += ' ' + nm
+            bound.append(bname)
             if not self.eat(','):
                 break
-        return new_node('LEAF', head)
+        n: Node = new_node('LEAF', head)
+        n.imp_names = bound
+        return n
 
     def parse_cimport(self) -> Node:
         self.adv()
@@ -1691,6 +1746,7 @@ class Parser:
     def parse_import_from(self) -> Node:
         self.adv()
         module: str = ''
+        bound: list[str] = []
         while self.at('.') or self.at('...'):
             self.adv()
         if self.at('NAME'):
@@ -1701,22 +1757,26 @@ class Parser:
         elif self.at('('):
             self.adv()
             while not self.at(')'):
-                self.expect('NAME')
+                bname: str = self.expect('NAME').text
                 if self.at('as'):
                     self.adv()
-                    self.expect('NAME')
+                    bname = self.expect('NAME').text
+                bound.append(bname)
                 if not self.eat(','):
                     break
             self.expect(')')
         else:
             while True:
-                self.expect('NAME')
+                bname2: str = self.expect('NAME').text
                 if self.at('as'):
                     self.adv()
-                    self.expect('NAME')
+                    bname2 = self.expect('NAME').text
+                bound.append(bname2)
                 if not self.eat(','):
                     break
-        return new_node('LEAF', 'ImportFrom(' + module + ')')
+        n: Node = new_node('LEAF', 'ImportFrom(' + module + ')')
+        n.imp_names = bound
+        return n
 
     # ────────── 表达式 ──────────
     def parse_expr_list(self) -> Node:
@@ -1763,17 +1823,19 @@ class Parser:
         self.adv()
         n: Node = new_node('LAMBDA', 'Lambda')
         if not self.at(':'):
-            n.params = self.parse_lambda_params()
+            linfo: tuple[list[ArgRec], list[Node], list[Node]] = self.parse_lambda_params()
+            n.args_info = linfo[0]
+            n.defaults = linfo[1]
+            n.kw_defaults = linfo[2]
+            n.params = format_lambda_params(n.args_info)
         self.expect(':')
         n.kids.append(self.parse_namedexpr())
         return n
 
-    def parse_lambda_params(self) -> str:
-        posonly_l: list[str] = []
-        args_l: list[str] = []
-        kwonly_l: list[str] = []
-        vararg: str = ''
-        kwarg: str = ''
+    def parse_lambda_params(self) -> tuple[list[ArgRec], list[Node], list[Node]]:
+        args_info: list[ArgRec] = []
+        defaults: list[Node] = []
+        kw_defaults: list[Node] = []
         kwonly: bool = False
         while True:
             if self.at('*'):
@@ -1781,35 +1843,38 @@ class Parser:
                 if self.at(','):
                     kwonly = True
                 else:
-                    vararg = self.expect('NAME').text
+                    av: ArgRec = make_arg(self.expect('NAME').text, 'vararg')
+                    args_info.append(av)
                     kwonly = True
             elif self.at('**'):
                 self.adv()
-                kwarg = self.expect('NAME').text
+                ak: ArgRec = make_arg(self.expect('NAME').text, 'kwarg')
+                args_info.append(ak)
                 self.eat(',')
                 break
             elif self.at('/'):
                 self.adv()
-                posonly_l = args_l
-                args_l = []
+                for ap in args_info:
+                    if ap.kind == 'arg':
+                        ap.kind = 'posonly'
             else:
                 an: str = self.expect('NAME').text
+                akind: str = 'arg'
                 if kwonly:
-                    if self.eat('='):
-                        self.parse_namedexpr()
-                    kwonly_l.append(an)
-                else:
-                    if self.eat('='):
-                        self.parse_namedexpr()
-                    args_l.append(an)
+                    akind = 'kwonly'
+                aa: ArgRec = make_arg(an, akind)
+                if self.eat('='):
+                    dv: Node = self.parse_namedexpr()
+                    if kwonly:
+                        kw_defaults.append(dv)
+                    else:
+                        defaults.append(dv)
+                args_info.append(aa)
             if not self.eat(','):
                 break
             if self.at(':'):
                 break
-        suffix: str = ''
-        for a in args_l:
-            suffix += ' ' + a
-        return suffix
+        return (args_info, defaults, kw_defaults)
 
     def parse_or(self) -> Node:
         first: Node = self.parse_and()
@@ -2694,11 +2759,11 @@ def encode_out(text: str) -> str:
                 pieces.append(chr(b))
     return ''.join(pieces)
 
-def run_main() -> int:
-    args: list[str] = sys.argv
-    if len(args) < 2:
-        return 2
-    path: str = args[1]
+def parse_source(src: str) -> Node:
+    toks: list[Tok] = Lexer(src).run()
+    return Parser(toks).parse()
+
+def read_source(path: str) -> str:
     f = open(path, 'r')
     src: str = f.read()
     f.close()
@@ -2717,8 +2782,9 @@ def run_main() -> int:
                 pieces.append(c)
             i += 1
         src = ''.join(pieces)
-    toks: list[Tok] = Lexer(src).run()
-    mod: Node = Parser(toks).parse()
+    return src
+
+def emit_module(mod: Node) -> None:
     out: list[str] = []
     dump_node(mod, 0, out)
     buf: list[str] = []
@@ -2728,6 +2794,13 @@ def run_main() -> int:
     fo = open('/dev/stdout', 'w', encoding='latin-1')
     fo.write(encode_out(''.join(buf)))
     fo.close()
+
+def run_main() -> int:
+    args: list[str] = sys.argv
+    if len(args) < 2:
+        return 2
+    mod: Node = parse_source(read_source(args[1]))
+    emit_module(mod)
     return 0
 
 def main() -> int:
@@ -2740,4 +2813,5 @@ def main() -> int:
         sys.stderr.write(str(e2) + chr(10))
         return 2
 
-sys.exit(main())
+if __name__ == "__main__":
+    sys.exit(main())
