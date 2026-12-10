@@ -465,6 +465,14 @@ class StructInfo:
         self.fields = []
 
 
+class CFuncInfo:
+    name: str
+    sig: FuncSig
+    def __init__(self) -> None:
+        self.name = ''
+        self.sig = FuncSig()
+
+
 class NarrowSave:
     var: Var
     old: Ty
@@ -794,6 +802,13 @@ def str_list_has(items: list[str], s: str) -> int:
     return 0
 
 
+def first_kid_of(n: Node, label: str) -> Node:
+    for g in n.groups:
+        if g.label == label and len(g.kids) > 0:
+            return g.kids[0]
+    return Node()
+
+
 class Checker:
     path: str
     err_seen: int
@@ -820,7 +835,7 @@ class Checker:
     lenient_none: int
     narrow_stack: list[NarrowSave]
     cmod_mods: list[str]
-    cmod_funcs: list[list[str]]
+    cmod_funcs: list[list[CFuncInfo]]
     def __init__(self, path: str) -> None:
         self.path = path
         self.err_seen = 0
@@ -995,7 +1010,7 @@ class Checker:
                 ct: Ty = Ty('cmod')
                 ct.clsname = modname
                 self.bind_scope(alias, ct)
-                self.load_cmod(modname)
+                self.load_cmod(modname, st.line)
             return
         if h.startswith('ImportFrom('):
             mod: str = harg(h)
@@ -1040,8 +1055,147 @@ class Checker:
             return '.'
         return self.path[:i]
 
-    def load_cmod(self, modname: str) -> None:
-        # 读同目录 <modname>.cpya，抽出 def 名字（cimport 属性赋值要区分函数/外部变量）。
+    def find_cfunc(self, modname: str, name: str) -> CFuncInfo:
+        i: int = 0
+        while i < len(self.cmod_mods):
+            if self.cmod_mods[i] == modname:
+                for fi in self.cmod_funcs[i]:
+                    if fi.name == name:
+                        return fi
+                return CFuncInfo()
+            i += 1
+        return CFuncInfo()
+
+    def cmod_has_func(self, modname: str, name: str) -> int:
+        if self.find_cfunc(modname, name).name != '':
+            return 1
+        return 0
+
+    def c_type_name(self, nm: str, cnames: list[str], copaque: list[int]) -> Ty:
+        if nm == 'int' or nm == 'long' or nm == 'int64' or nm == 'ssize_t':
+            return Ty('int')
+        if nm == 'float' or nm == 'double' or nm == 'float64':
+            return Ty('float')
+        if nm == 'bool':
+            return Ty('bool')
+        if nm == 'str':
+            return Ty('str')
+        if nm == 'bytes':
+            return Ty('bytes')
+        if nm == 'char' or nm == 'int8' or nm == 'ichar':
+            return Ty('i8')
+        if nm == 'uchar' or nm == 'uint8' or nm == 'unsigned char':
+            return Ty('u8')
+        if nm == 'short' or nm == 'int16':
+            return Ty('i16')
+        if nm == 'ushort' or nm == 'uint16':
+            return Ty('u16')
+        if nm == 'int32':
+            return Ty('i32')
+        if nm == 'uint32' or nm == 'uint':
+            return Ty('u32')
+        if nm == 'uint64' or nm == 'ulong' or nm == 'size_t' or nm == 'usize':
+            return Ty('u64')
+        if nm == 'float32':
+            return Ty('f32')
+        if nm == 'ptr':
+            return Ty('cptr')
+        if nm == 'Callable':
+            return Ty('ccb')
+        if nm == 'None' or nm == 'void':
+            return Ty('none')
+        if nm == 'unknown' or nm == 'object':
+            return t_unknown()
+        i2: int = 0
+        while i2 < len(cnames):
+            if cnames[i2] == nm:
+                if copaque[i2] == 1:
+                    return Ty('copaque')
+                return Ty('cstruct')
+            i2 += 1
+        return t_unknown()
+
+    def c_ann_ty(self, n: Node, cnames: list[str], copaque: list[int]) -> Ty:
+        if n.kind == 'LEAF':
+            if n.head.startswith('Name('):
+                return self.c_type_name(harg(n.head), cnames, copaque)
+            if n.head == 'Constant(None)':
+                return Ty('none')
+            return t_unknown()
+        if n.kind == 'BIN' and n.head == 'Subscript' and len(n.kids) >= 2:
+            base: Node = n.kids[0]
+            idx: Node = n.kids[1]
+            bn: str = ''
+            if base.kind == 'LEAF' and base.head.startswith('Name('):
+                bn = harg(base.head)
+            if bn == 'ptr':
+                cp: Ty = Ty('cptr')
+                cp.elems.append(self.c_ann_ty(idx, cnames, copaque))
+                return cp
+            if bn == 'Optional':
+                return t_union([self.c_ann_ty(idx, cnames, copaque), Ty('none')])
+            if bn == 'Callable':
+                return Ty('ccb')
+            return Ty('carray')
+        return t_unknown()
+
+    def c_parse_sig(self, st: Node, cnames: list[str], copaque: list[int]) -> FuncSig:
+        sig: FuncSig = FuncSig()
+        sig.name = strip_async_name(harg(st.head))
+        sig.line = st.line
+        entries: list[str] = []
+        for p in st.params.split(' '):
+            if len(p) > 0:
+                entries.append(p)
+        anns: list[Node] = st.pannot
+        kinds: list[str] = st.labels
+        i: int = 0
+        while i < len(entries):
+            e: str = entries[i]
+            kind: str = ''
+            if i < len(kinds):
+                kind = kinds[i]
+            an: Node = Node()
+            if i < len(anns):
+                an = anns[i]
+            ty: Ty = self.c_ann_ty(an, cnames, copaque)
+            if e.endswith('/'):
+                sig.pos_names.append(e[:len(e) - 1])
+                sig.pos_tys.append(ty)
+                sig.pos_defs.append(0)
+                sig.posonly += 1
+            elif e.startswith('**'):
+                sig.has_kwarg = 1
+                sig.kwarg_ty = ty
+            elif e.startswith('*'):
+                sig.has_vararg = 1
+                sig.vararg_ty = ty
+            elif kind == 'kw' or kind == 'kwd':
+                sig.kw_names.append(e)
+                sig.kw_tys.append(ty)
+                if kind == 'kwd':
+                    sig.kw_defs.append(1)
+                else:
+                    sig.kw_defs.append(0)
+            else:
+                pe: str = e
+                marker: int = e.find(':<annot>')
+                if marker >= 0:
+                    pe = e[:marker]
+                sig.pos_names.append(pe)
+                sig.pos_tys.append(ty)
+                if kind == 'posd':
+                    sig.pos_defs.append(1)
+                else:
+                    sig.pos_defs.append(0)
+            i += 1
+        for g in st.groups:
+            if g.label == 'returns:' and len(g.kids) > 0:
+                sig.has_ret = 1
+                sig.ret = self.c_ann_ty(g.kids[0], cnames, copaque)
+        return sig
+
+    def load_cmod(self, modname: str, line: int) -> None:
         if modname == '':
             return
         i: int = 0
@@ -1049,38 +1203,143 @@ class Checker:
             if self.cmod_mods[i] == modname:
                 return
             i += 1
-        funcs: list[str] = []
+        funcs: list[CFuncInfo] = []
         p: str = self.src_dir() + '/' + modname + '.cpya'
+        src: str = ''
         try:
             f = open(p, 'r')
-            src: str = f.read()
+            src = f.read()
             f.close()
         except OSError as e:
             self.cmod_mods.append(modname)
             self.cmod_funcs.append(funcs)
             return
-        for line in src.split(chr(10)):
-            t: str = line
-            j: int = 0
-            while j < len(t) and (t[j] == ' ' or t[j] == chr(9)):
-                j += 1
-            t = t[j:]
-            if not t.startswith('def '):
+        mod: Node = Node()
+        try:
+            mod = Parser(Lexer(src).run()).parse()
+        except ValueError as e2:
+            self.cmod_mods.append(modname)
+            self.cmod_funcs.append(funcs)
+            return
+        cnames: list[str] = []
+        copaque: list[int] = []
+        for st in mod.kids:
+            if st.kind != 'CLASSDEF':
                 continue
-            op: int = t.find('(')
-            if op <= 4:
+            cn: str = harg(st.head)
+            body: list[Node] = []
+            for g in st.groups:
+                if g.label == 'body:':
+                    body = g.kids
+            opq: int = 1
+            for bst in body:
+                if bst.kind == 'LABELED' and bst.head == 'AnnAssign':
+                    opq = 0
+            cnames.append(cn)
+            copaque.append(opq)
+        for st2 in mod.kids:
+            if st2.kind != 'CLASSDEF':
                 continue
-            funcs.append(t[4:op])
+            body2: list[Node] = []
+            for g2 in st2.groups:
+                if g2.label == 'body:':
+                    body2 = g2.kids
+            for bst2 in body2:
+                if bst2.kind != 'LABELED' or bst2.head != 'AnnAssign':
+                    continue
+                ann: Node = first_kid_of(bst2, 'annotation:')
+                ft: Ty = self.c_ann_ty(ann, cnames, copaque)
+                if ft.k == 'str' or ft.k == 'bytes' or ft.k == 'copaque':
+                    self.fail(line, "unsupported struct field type")
+        for st3 in mod.kids:
+            if st3.kind != 'FUNCDEF':
+                continue
+            sig: FuncSig = self.c_parse_sig(st3, cnames, copaque)
+            fi: CFuncInfo = CFuncInfo()
+            fi.name = sig.name
+            fi.sig = sig
+            for pty in sig.pos_tys:
+                if pty.k == 'copaque':
+                    self.fail(line, "opaque and cannot be passed by value")
+            for pty2 in sig.kw_tys:
+                if pty2.k == 'copaque':
+                    self.fail(line, "opaque and cannot be passed by value")
+            if sig.ret.k == 'copaque':
+                self.fail(line, "opaque and cannot be passed by value")
+            funcs.append(fi)
         self.cmod_mods.append(modname)
         self.cmod_funcs.append(funcs)
 
-    def cmod_has_func(self, modname: str, name: str) -> int:
+    def c_scalar_kind(self, k: str) -> str:
+        if k == 'int' or k == 'bool':
+            return 'i64'
+        if k == 'float':
+            return 'f64'
+        if is_ext_kind(k) == 1:
+            return k
+        if k == 'str' or k == 'bytes':
+            return k
+        return ''
+
+    def c_kind_width(self, k: str) -> int:
+        if k == 'int' or k == 'u64' or k == 'i64' or k == 'float' or k == 'f64':
+            return 8
+        if k == 'i32' or k == 'u32' or k == 'f32':
+            return 4
+        if k == 'i16' or k == 'u16':
+            return 2
+        if k == 'i8' or k == 'u8' or k == 'bool':
+            return 1
+        return 8
+
+    def check_c_arg(self, pname: str, pt: Ty, at: Ty, line: int) -> None:
+        if pt.k == 'unknown' or at.k == 'unknown':
+            return
+        if pt.k == 'cptr':
+            if len(pt.elems) > 0:
+                el: Ty = pt.elems[0]
+                if at.k == 'list':
+                    if el.k == 'copaque' or el.k == 'cstruct':
+                        self.fail(line, "expects an opaque C pointer")
+                    if len(at.elems) > 0:
+                        ae: Ty = at.elems[0]
+                        if ae.k != 'unknown' and el.k != 'unknown':
+                            if self.c_scalar_kind(ae.k) != self.c_scalar_kind(el.k):
+                                self.fail(line, "argument " + q(pname) + " expects list[" + ty_name(el) + "] for 'ptr[" + ty_name(el) + "]'")
+                if at.k == 'buffer':
+                    if at.bwidth != 0 and at.bwidth != self.c_kind_width(el.k):
+                        self.fail(line, "cannot take this buffer")
+            return
+        if pt.k == 'ccb':
+            if at.k == 'none' or at.k == 'int' or at.k == 'float' or at.k == 'bool' or at.k == 'str' or at.k == 'bytes':
+                self.fail(line, "callback " + q(pname) + " expects a function")
+            if at.k == 'list' or at.k == 'dict' or at.k == 'set' or at.k == 'tuple':
+                self.fail(line, "callback " + q(pname) + " expects a function")
+            return
+        if pt.k == 'copaque' or pt.k == 'cstruct' or pt.k == 'carray':
+            return
+        if pt.k == 'union':
+            return
+        if at.k == 'union':
+            self.union_maybe_none(at, line)
+            return
+        if at.k == 'class' or at.k == 'classobj':
+            return
+        if assignable(pt, at) == 0:
+            self.fail(line, "argument " + q(pname) + " expects " + q(ty_name(pt)) + ", got " + q(ty_name(at)))
+
+    def check_cmod_call(self, modname: str, name: str, arg_tys: list[Ty], nkw: int, line: int) -> Ty:
+        fi: CFuncInfo = self.find_cfunc(modname, name)
+        if fi.name == '':
+            return t_unknown()
+        if nkw > 0:
+            return t_unknown()
+        sig: FuncSig = fi.sig
         i: int = 0
-        while i < len(self.cmod_mods):
-            if self.cmod_mods[i] == modname:
-                return str_list_has(self.cmod_funcs[i], name)
+        while i < len(arg_tys) and i < len(sig.pos_tys):
+            self.check_c_arg(sig.pos_names[i], sig.pos_tys[i], arg_tys[i], line)
             i += 1
-        return 0
+        return sig.ret
 
     def find_class(self, name: str) -> ClassInfo:
         for c in self.classes:
@@ -1216,6 +1475,8 @@ class Checker:
                 body = gb.kids
         for bst in body:
             bk: str = bst.kind
+            if bk == 'LEAF' and bst.head == 'Pass':
+                continue
             if bk == 'FUNCDEF':
                 mi: MethodInfo = MethodInfo()
                 mi.name = strip_async_name(harg(bst.head))
@@ -1948,6 +2209,10 @@ class Checker:
         if is_ext_kind(bty.k) == 1:
             return
         if is_duck(bty.k) == 1:
+            return
+        if bty.k == 'cptr':
+            return
+        if bty.k == 'buffer':
             return
         if bty.k == 'list':
             if len(t.kids) > 1:
@@ -2784,6 +3049,16 @@ class Checker:
             if len(n.kids) > 1:
                 self.expr_ty(n.kids[1])
             return t_unknown()
+        if bty.k == 'cptr':
+            if len(n.kids) > 1:
+                self.expr_ty(n.kids[1])
+            if len(bty.elems) > 0:
+                return bty.elems[0]
+            return t_unknown()
+        if bty.k == 'buffer':
+            if len(n.kids) > 1:
+                self.expr_ty(n.kids[1])
+            return t_unknown()
         if bty.k == 'unknown' or bty.k == 'union':
             if len(n.kids) > 1:
                 self.expr_ty(n.kids[1])
@@ -3054,7 +3329,7 @@ class Checker:
                     self.fail(line, "send() expects " + q(ty_name(want)) + ", got " + q(ty_name(arg_tys[0])))
             return t_unknown()
         if bty.k == 'cmod':
-            return t_unknown()
+            return self.check_cmod_call(bty.clsname, name, arg_tys, nkw, line)
         if bty.k == 'cfunc':
             if nkw > 0:
                 self.fail(line, "C function does not take keyword arguments")
@@ -3412,6 +3687,17 @@ class Checker:
             return Ty('f32')
         if fname == 'cast_f64':
             return Ty('f64')
+        if fname == 'buffer' or fname.startswith('buffer_'):
+            bt: Ty = Ty('buffer')
+            if fname == 'buffer_i8' or fname == 'buffer_u8':
+                bt.bwidth = 1
+            elif fname == 'buffer_i16' or fname == 'buffer_u16':
+                bt.bwidth = 2
+            elif fname == 'buffer_i32' or fname == 'buffer_u32' or fname == 'buffer_f32':
+                bt.bwidth = 4
+            elif fname == 'buffer_i64' or fname == 'buffer_u64' or fname == 'buffer_f64':
+                bt.bwidth = 8
+            return bt
         return t_unknown()
 
     def has_break(self, st: Node) -> int:
