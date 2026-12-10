@@ -2142,7 +2142,7 @@ int64_t pa_path_touch(PyAdamasPath* p);
 int64_t pa_path_exists(PyAdamasPath* p);
 int64_t pa_path_is_file(PyAdamasPath* p);
 int64_t pa_path_is_dir(PyAdamasPath* p);
-PyAdamasStr* pa_path_read_text(PyAdamasPath* p);
+PyAdamasStr* pa_path_read_text(PyAdamasPath* p, PyAdamasStr* encoding, PyAdamasStr* errors);
 int64_t pa_path_write_text(PyAdamasPath* p, PyAdamasStr* text);
 PyAdamasList* pa_path_iterdir(PyAdamasPath* p);
 PyAdamasList* pa_path_glob(PyAdamasPath* p, PyAdamasStr* pattern);

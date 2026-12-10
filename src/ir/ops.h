@@ -75,6 +75,8 @@ enum class StrOp : int64_t {
     RSplit,     // 0.953：从右往左按分隔符分割（maxsplit 语义同 CPython）
     SplitWsMax, // 0.953：split(None, maxsplit) —— 按空白分割且限次数
     RSplitWsMax,// 0.953：rsplit(None, maxsplit) —— 同上但从右往左
+    StartsWithTuple, // R19：startswith(tuple) —— a0 是 tuple[str, ...]（CPython 元组形态）
+    EndsWithTuple,   // R19：endswith(tuple)
 };
 
 enum class IrOp : uint8_t {

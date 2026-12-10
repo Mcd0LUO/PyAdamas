@@ -185,10 +185,23 @@ VReg Lowerer::lower_method_native(Attribute& at, Call& c, VReg recv, TypePtr rec
         }
         if (at.attr == "read_text") {
             if (!count(0)) return const_none();
-            // R16：encoding=/errors= 已在类型检查期校验（仅 UTF-8/常用错误策略），
-            // 运行期按 UTF-8 读，关键字只求值（可能有副作用）。
-            for (auto& kw : c.keywords) expr(*kw.value);
-            VReg s = call_runtime(RtFn::PathReadText, t_str(), {recv});
+            // R19：encoding=/errors= 真正传到运行期（文本解码管道：UTF-8 校验、
+            // errors 策略、通用换行）。类型检查仍只接受 encoding="utf-8"/None 与
+            // errors=strict/replace/ignore；运行期对未知编码名/策略名抛 LookupError
+            // （CPython 口径）。未传 == 0（默认 utf-8 / strict）。
+            VReg enc = const_int(0);
+            VReg errs = const_int(0);
+            for (auto& kw : c.keywords) {
+                TypePtr kt = tc_.type_of(kw.value.get());
+                if (kt && kt->kind == TyKind::None) {
+                    expr(*kw.value);
+                    continue;
+                }
+                VReg v = coerce(expr(*kw.value), kt, t_str());
+                if (kw.arg == "encoding") enc = v;
+                else if (kw.arg == "errors") errs = v;
+            }
+            VReg s = call_runtime(RtFn::PathReadText, t_str(), {recv, enc, errs});
             push_temp(s);
             return s;
         }

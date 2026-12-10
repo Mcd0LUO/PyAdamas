@@ -35,6 +35,17 @@ VReg Lowerer::lower_method_str(Attribute& at, Call& c, VReg recv) {
         push_temp(v);
         return v;
     }
+    if (at.attr == "decode") {
+        // str.decode()：CPython 里 str 没有 decode；本实现放行它是为「把文本
+        // 当字节承载」的兼容路径——subprocess.run(text=False) 的 stdout 在本实现
+        // 里是 str（没有单独的 bytes 通道），按 CPython 写的工具代码会 .decode()。
+        // 语义 = bytes.decode：全 ASCII 零复制，否则重算码点数；对真 str 幂等。
+        // 编码名/errors 实参照旧只求值（运行期按 UTF-8 处理）。
+        for (auto& a : c.args) expr(*a);
+        VReg v = call_runtime(RtFn::BytesDecode, t_str(), {recv});
+        push_temp(v);
+        return v;
+    }
     auto arg_count = [&](size_t lo, size_t hi) {
         if (c.args.size() >= lo && c.args.size() <= hi) return true;
         err(c.line, c.col,
@@ -187,6 +198,35 @@ VReg Lowerer::lower_method_str(Attribute& at, Call& c, VReg recv) {
     }
     if (at.attr == "startswith" || at.attr == "endswith") {
         if (!arg_count(1, 1)) return const_none();
+        // R19：CPython 允许前缀是元组：s.startswith(("http://", "https://"))。
+        // 元组元素必须是字符串（unknown 元素在运行期按 PyAdamasStr* 解引用会
+        // 崩，无法静态证明就显式拒绝）；空元组恒为 False（运行期）.
+        TypePtr at0 = tc_.type_of(c.args[0].get());
+        if (at0 && at0->kind == TyKind::Tuple) {
+            bool ok = true;
+            for (auto& e : at0->sub) {
+                if (!e || e->kind == TyKind::Unknown) {
+                    err(c.args[0]->line, c.args[0]->col,
+                        pa_format("str.{}() tuple elements must be str (element type is "
+                                    "'unknown'; annotate the tuple first)",
+                                    at.attr));
+                    ok = false;
+                    break;
+                }
+                if (e->kind != TyKind::Str && e->kind != TyKind::Bytes) {
+                    err(c.args[0]->line, c.args[0]->col,
+                        pa_format("str.{}() tuple elements must be str, got '{}'",
+                                    at.attr, type_name(e)));
+                    ok = false;
+                    break;
+                }
+            }
+            if (!ok) return const_none();
+            VReg tup = expr(*c.args[0]);
+            return emit_op(at.attr == "startswith" ? StrOp::StartsWithTuple
+                                                   : StrOp::EndsWithTuple,
+                           t_bool(), tup, kNoReg, kNoReg);
+        }
         VReg prefix = need_str(0);
         return emit_op(at.attr == "startswith" ? StrOp::StartsWith : StrOp::EndsWith,
                        t_bool(), prefix, kNoReg, kNoReg);
@@ -358,6 +398,33 @@ VReg Lowerer::lower_method_bytes(Attribute& at, Call& c, VReg recv) {
     }
     if (at.attr == "startswith" || at.attr == "endswith") {
         if (!arg_count(1, 1)) return const_none();
+        // R19：同 str 分支，bytes 也接受 bytes 元组。
+        TypePtr at0 = tc_.type_of(c.args[0].get());
+        if (at0 && at0->kind == TyKind::Tuple) {
+            bool ok = true;
+            for (auto& e : at0->sub) {
+                if (!e || e->kind == TyKind::Unknown) {
+                    err(c.args[0]->line, c.args[0]->col,
+                        pa_format("bytes.{}() tuple elements must be bytes (element type is "
+                                    "'unknown'; annotate the tuple first)",
+                                    at.attr));
+                    ok = false;
+                    break;
+                }
+                if (e->kind != TyKind::Str && e->kind != TyKind::Bytes) {
+                    err(c.args[0]->line, c.args[0]->col,
+                        pa_format("bytes.{}() tuple elements must be bytes, got '{}'",
+                                    at.attr, type_name(e)));
+                    ok = false;
+                    break;
+                }
+            }
+            if (!ok) return const_none();
+            VReg tup = expr(*c.args[0]);
+            return emit(at.attr == "startswith" ? StrOp::StartsWithTuple
+                                                : StrOp::EndsWithTuple,
+                        t_bool(), tup, kNoReg, kNoReg);
+        }
         VReg prefix = need_bytes(0);
         return emit(at.attr == "startswith" ? StrOp::StartsWith : StrOp::EndsWith,
                     t_bool(), prefix, kNoReg, kNoReg);

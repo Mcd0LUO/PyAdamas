@@ -312,7 +312,6 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
         case RtFn::PathExists:
         case RtFn::PathIsFile:
         case RtFn::PathIsDir:
-        case RtFn::PathReadText:
         case RtFn::PathReadBytes:
         case RtFn::PathIsAbsolute:
         case RtFn::PathResolve:
@@ -574,6 +573,7 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
         case RtFn::DequeInsert:
         case RtFn::RandSample:
         case RtFn::RandChoices:
+        case RtFn::PathReadText: /* R19：(path*, enc|0, errors|0) 文本解码读全 */
         case RtFn::TimeDeltaNew:
         case RtFn::DateTimeAddDelta:
         case RtFn::DateNew:
