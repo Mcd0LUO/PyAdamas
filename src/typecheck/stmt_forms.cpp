@@ -549,9 +549,44 @@ void TypeChecker::stmt_if(If& f) {
                 }
             }
         };
+        // R23（PYADAMAS_ELIF_NARROW）：elif 链的条件在「前面所有条件为假」
+        // 的环境里检查。旧行为只给 then 分支做真值窄化、只给**单分支** if 的
+        // else 做假值窄化；分支数 >1（elif 链）时第 n 条条件看不到前面各条为假
+        // 的窄化（`if x is None: ... elif x.foo()` 里 x 仍是 T|None）。
+        // apply_narrowing 直接重放一条窄化（不重跑条件表达式，避免重复诊断）；
+        // 返回值记录施加前的值，出块时按 restore_narrowing 的既有语义恢复。
+        auto apply_narrowing = [&](Narrowing n) -> Narrowing {
+            if (!n.skey.empty()) {
+                n.s_had_old = sub_refine_.count(n.skey) != 0;
+                n.sold = n.s_had_old ? sub_refine_[n.skey] : nullptr;
+                sub_refine_[n.skey] = n.now;
+                return n;
+            }
+            if (!n.akey.empty()) {
+                n.had_old = attr_refine_.count(n.akey) != 0;
+                n.old = n.had_old ? attr_refine_[n.akey] : nullptr;
+                attr_refine_[n.akey] = n.now;
+                return n;
+            }
+            if (n.sym && n.now) {
+                n.old = n.sym->ty;
+                n.sym->ty = n.now;
+            }
+            return n;
+        };
+        std::vector<Narrowing> prev_false;
         for (auto& b : f.branches) {
             restore_types();
+            std::vector<Narrowing> applied;
+            if (elif_narrow_on())
+                for (auto& n : prev_false) applied.push_back(apply_narrowing(n));
             expr(*b.cond);
+            // 本条条件「为假」的窄化：先算出来再恢复，供后面的 elif/else 重放。
+            std::vector<Narrowing> nf;
+            if (elif_narrow_on()) {
+                nf = narrow_all(*b.cond, false);
+                for (auto it = nf.rbegin(); it != nf.rend(); ++it) restore_narrowing(*it);
+            }
             auto ns = narrow_all(*b.cond, true);
             // PYADAMAS_NARROW_FALSY：`if not v:` 的真值分支正是 v 的假值分支。
             // 类型仍保守地保持 T|None（空容器用法不受影响），但分支内赋值
@@ -564,15 +599,26 @@ void TypeChecker::stmt_if(If& f) {
             // 合并结果退回归声明类型，下一步 `x + 1` 就误报 may be None。
             merge_in();
             for (auto it = ns.rbegin(); it != ns.rend(); ++it) restore_narrowing(*it);
+            if (elif_narrow_on()) {
+                for (auto it = applied.rbegin(); it != applied.rend(); ++it)
+                    restore_narrowing(*it);
+                prev_false.insert(prev_false.end(), nf.begin(), nf.end());
+            }
         }
         restore_types();
         // else 分支等价于「所有条件都为假」，也要收窄：
         // `if x is None: ... else: x.foo()` 里的 x 不是 None
         std::vector<Narrowing> ns;
+        std::vector<Narrowing> applied_else;
         // 显式 else 与**隐式空 else** 都要按「条件为假」窄化（0.498）：
         // `if x is None: x = 0` 之后没有 else，但走到下一句时条件必为假，
         // x 就是非 None；漏了这条，分支合并会把 Optional 又并回来。
-        if (f.branches.size() == 1) ns = narrow_all(*f.branches[0].cond, false);
+        // R23：elif 链的 else 是「所有分支条件都为假」，重放全部 prev_false。
+        if (elif_narrow_on()) {
+            for (auto& n : prev_false) applied_else.push_back(apply_narrowing(n));
+        } else if (f.branches.size() == 1) {
+            ns = narrow_all(*f.branches[0].cond, false);
+        }
         // else 分支成立 ⟺ 所有条件为假：`if v: ... else:` 的 else 正是 v 的
         // 假值分支，同样登记「赋值即定型」。
         std::vector<const Symbol*> flow;
@@ -584,6 +630,9 @@ void TypeChecker::stmt_if(If& f) {
         unmark_falsy_flow(flow);
         merge_in();
         for (auto it = ns.rbegin(); it != ns.rend(); ++it) restore_narrowing(*it);
+        if (elif_narrow_on())
+            for (auto it = applied_else.rbegin(); it != applied_else.rend(); ++it)
+                restore_narrowing(*it);
         // 写回：类型取各分支上界，分支里新出现的名字保留
         // 注意：这里**不能**顺手把模块级 Optional 的 None 去掉 —— 分支合并
         // 的结果同时决定降级层的表示（在模块级 print(d.get(k)) 会因为类型从

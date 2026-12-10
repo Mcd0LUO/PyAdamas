@@ -69,6 +69,8 @@ PYADAMAS_DIAG_TYPEREF | env | diagnostic | off | 0 | n-a | - | 打印类型引�
 PYADAMAS_DIAG_UNKNOWN_INDEX | env | diagnostic | off | 0 | n-a | docs/frontend-fixes.md | 打印 unknown 索引需求判定（A/B 诊断）
 PYADAMAS_DIVMULHI | env | experimental | on | 1 | key | docs/experiment-switches.md | R22：非 2 的幂常数除数 + 被除数可证非负时，用「单次 mulhi + 移位」魔数（udiv_magic_mulhi）算商/余数，省掉 65 位魔数必付的 addq 与被除数暂存（queue_sim 的 t%%7 每程序 1.74M 次 ⇒ 约 −7M Ir）；默认开，=0 逐字节回退
 PYADAMAS_DUMP_LAYOUT | env | diagnostic | off | 0 | n-a | docs/mi-layout.md | 打印类的多继承字段布局（base 偏移、字段索引）
+PYADAMAS_FN_SIG_ALIAS | env | experimental | on | 1 | key | - | R23：函数值合流签名候选别名回填（fs = [f, g]; fs[i](x) 时把等价签名的其余函数按同一份实参证据回填，tools/check_str_ops.py 依赖）；只改静态推断。默认开，=0 回退。
+PYADAMAS_ELIF_NARROW | env | experimental | on | 1 | key | - | R23：elif 条件在「前面所有分支条件为假」的环境里检查与窄化（if x is None: ... elif x.foo() 里的 x 不再是 T 与 None 的联合）。只改静态类型/守卫生成，不动槽表示；默认开，=0 逐字节回退。
 PYADAMAS_EXC_DIRECT | env | experimental | off | 1 | key | docs/experiment-switches.md | 同帧 raise 直接跳 landing pad（绕开 _Unwind）；设置为任何值即开启
 PYADAMAS_EXC_TRACE | runtime-env | diagnostic | off | 0 | n-a | docs/development.md | runtime/rt_diag.c 读取：追踪异常对象生命周期（诊断输出）
 PYADAMAS_EXPORT_INFER | env | experimental | on | 1 | key | docs/self-hosting.md | R15/R16 导出面类型推导：①try/except 汇合后终止型 handler 不再把 try 内赋值的类型污染成 unknown（非终止 handler 出口与正常路径 join）；②带洞字段（裸 list 等注解）的读隔离——字段 Type 是类布局元数据，定义类检查期结束后读返回结构副本，防止无关调用点经 fill_hole 原地改写字段类型（R16 把隔离粒度收窄到「定义类检查期之后」，修掉 weakref 段错误）。默认开，=0 逐字节回退（诊断与生成码回到改动前）

@@ -942,6 +942,20 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
             }
         }
 
+        // R23：setdefault 缺省值的「容器外壳」类型：保留容器种类与键类型，
+        // 元素类型降成 unknown（见 setdefault 分支的注释）。
+        auto default_shell = [&](auto&& self, const TypePtr& t) -> TypePtr {
+            if (!t) return t_unknown();
+            switch (t->kind) {
+                case TyKind::List: return mk_list(t_unknown());
+                case TyKind::Set: return mk_set(t_unknown());
+                case TyKind::Deque: return mk_deque(t_unknown());
+                case TyKind::Dict:
+                    return mk_dict(self(self, t->sub.empty() ? t_unknown() : t->sub[0]),
+                                   self(self, t->sub.size() > 1 ? t->sub[1] : t_unknown()));
+                default: return t;  // 标量/元组等：保持原类型（计数器惯用法需要）
+            }
+        };
         if (recv->kind == TyKind::Dict) {
             auto kt = recv->sub.size() > 0 ? recv->sub[0] : t_unknown();
             auto vt = recv->sub.size() > 1 ? recv->sub[1] : t_unknown();
@@ -963,7 +977,27 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
             if (name == "values") { argc(0, 0); return mk_list(vt); }
             if (name == "items") { argc(0, 0); return mk_list(mk_tuple({kt, vt})); }
             if (name == "pop") { argc(1, 2); return vt; }
-            if (name == "setdefault") { argc(1, 2); return vt; }
+            if (name == "setdefault") {
+                argc(1, 2);
+                // R23：空 dict 的键/值类型是「洞」。缺省值给出的是**容器外壳**的
+                // 证据（与 get(k, default) 同口径），但元素类型不保证：键已存在时
+                // 返回的是既有值，不是缺省值。而且过细的元素类型会触发「未标注
+                // 变量 int/float 换表示」守卫（rebench 的 ap 先当 ArgumentParser、
+                // 后面复用成 float）。所以只填外壳，容器元素一律降成 unknown ——
+                // unknown 是任何表示都容得下的安全表示（动态通道）。
+                if (a.size() == 2 && vt && !is_unknown(a[1])) {
+                    if (is_unknown(kt) && recv->sub.size() > 0 && !is_unknown(a[0]))
+                        recv->sub[0] = a[0];
+                    TypePtr def = default_shell(default_shell, a[1]);
+                    if (def) {
+                        if (vt->kind == TyKind::Unknown && !is_union_ty(vt))
+                            fill_hole(vt, def);
+                        else
+                            return join(vt, def);
+                    }
+                }
+                return vt;
+            }
             if (name == "update") { argc(0, 1); return t_none(); }
             if (name == "clear") { argc(0, 0); return t_none(); }
             if (name == "copy") { argc(0, 0); return recv; }

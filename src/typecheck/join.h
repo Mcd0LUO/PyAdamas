@@ -73,6 +73,8 @@ inline TypePtr strip_none(const TypePtr& t) {
 // 只要有一边是 Unknown 就取另一边，实在合不了就退化成 Unknown。
 
 inline TypePtr join(const TypePtr& a, const TypePtr& b);
+// 定义在文件末尾（join_into 里要用，先声明）。
+inline bool fn_sig_alias_on();
 
 inline void fill_hole(const TypePtr& hole, const TypePtr& with) {
     if (!hole || hole->kind != TyKind::Unknown) return;
@@ -271,7 +273,18 @@ inline TypePtr join_into(const TypePtr& a, const TypePtr& b) {
     if (a_hole && !b_hole) return b;
     if (b_hole && !a_hole) return a;
     if (is_unknown(a) || is_unknown(b)) return t_unknown();
-    if (type_eq(a, b)) return a;
+    if (type_eq(a, b)) {
+        // R23：两个结构等价但不同函数时，把 b 的签名登记为 a 的候选别名
+        // （见 FuncInfo::sig_aliases 与 call.cpp 的回填传播）。只登记。
+        if (fn_sig_alias_on() && a->kind == TyKind::Func && a->fn && b->fn &&
+            a->fn != b->fn && a->fn->sig_aliases.size() < 32) {
+            bool dup = false;
+            for (auto& al : a->fn->sig_aliases)
+                if (al.lock() == b->fn) { dup = true; break; }
+            if (!dup) a->fn->sig_aliases.push_back(b->fn);
+        }
+        return a;
+    }
     if (is_num(a) && is_num(b)) {
         // 定宽整数参与合并时走 §1.2 的整数提升（取较宽、同宽无符号胜出）。
         // 其余数值组合保持旧行为（int/float 混 → float），**不要**顺手
@@ -423,6 +436,36 @@ inline bool narrow_flow_on() {
 inline bool narrow_falsy_on() {
     static const bool on = [] {
         const char* v = std::getenv("PYADAMAS_NARROW_FALSY");
+        return !(v != nullptr && v[0] == '0' && v[1] == '\0');
+    }();
+    return on;
+}
+
+// PYADAMAS_ELIF_NARROW（默认开；=0 回退旧行为）：
+//   `if A: ... elif B:` 的 B 条件在「A 为假」的环境里检查与窄化。
+//   旧行为只给 then 分支做真值窄化、只给单分支 if 的 else 做假值窄化；
+//   elif 条件链（If::branches 有多个）在检查第 n 条条件时没有施加前面
+//   各条「为假」的窄化 —— `if x is None: ... elif x.foo()` 里 x 仍是
+//   T | None。check 侧对 Optional 上的方法调用放行（运行期守卫），但
+//   lowering 会报 called on a maybe-None value，且 expr_types_ 里记的
+//   是 Optional，导致本可编译的程序编不过。只改静态类型/守卫生成，
+//   不改槽表示；默认开，=0 逐字节回退。
+// PYADAMAS_FN_SIG_ALIAS（默认开；=0 回退旧行为）：
+//   函数值合流（`fs = [f, g]` 后 `fs[i](x)`）时，join 只保留一个函数签名，
+//   调用点的单态回填只写那一个函数；其余结构等价签名的函数体停在 unknown，
+//   需要类型才能降级的语句编不过（tools/check_str_ops.py 的三个 _mutate_*）。
+//   开启时 join 把等价签名登记为候选别名，调用点回填时按同一份实参证据同步
+//   回填（只影响静态推断，不新增生成码路径）。默认开，=0 逐字节回退。
+inline bool fn_sig_alias_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_FN_SIG_ALIAS");
+        return !(v != nullptr && v[0] == '0' && v[1] == '\0');
+    }();
+    return on;
+}
+inline bool elif_narrow_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_ELIF_NARROW");
         return !(v != nullptr && v[0] == '0' && v[1] == '\0');
     }();
     return on;
