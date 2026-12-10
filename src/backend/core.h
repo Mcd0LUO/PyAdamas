@@ -443,6 +443,38 @@ private:
     // 元素只被紧邻 Cmp 读（IndexLoadUnchecked、确定整型）→ 可直接比较内存。
     bool can_fuse_index_load_cmp_mem(const Inst& in, const Inst& nx) const;
 
+    // ── PYADAMAS_LEN_CMP（R26，默认开；=0 逐字节回退）：len(x) → 紧邻 Cmp ──
+    // 
+    // len(x) 在热循环条件里每轮重算一次（`for s in shapes:` 的循环头）：
+    // 原发射是「基址装机 → 读 +0 长度 → 落 vreg 栈槽」三条，随后 Cmp 再把
+    // 它读回来。与 FWD_TEMP 同一套「相邻两条」推理（单次使用、不跨块、
+    // 相邻），只是把「留 %rax」再推进一步：整条 Len 不发，vreg 别名到长度
+    // 自己的内存操作数 (%base)，Cmp 直接 cmpq (%base), reg —— 3 条变 0 条。
+    // 判据纯 IR 结构 + 操作数类别（基址当前是寄存器）；不含任何程序/形状特判。
+    bool can_fuse_len_cmp_direct(const Inst& in, const Inst& nx) const;
+    // 命中时直接发射：注释 + 把 vreg 别名到长度内存操作数（返回 true）。
+    bool try_emit_len_cmp_fwd(const Inst& in, const Inst& nx);
+    static bool len_cmp_on();
+
+    // ── PYADAMAS_STG_FWD（R26，默认开；=0 逐字节回退）：store.global 前后 ──
+    //
+    // 形态：`v = <取值指令>; store.global g, v; <至多两条不发射的取值>; vcall v`
+    // （典型：热循环里 `for s in shapes: total += s.area()`，s 是模块级全局，
+    //  s.area() 的接收者是刚存进全局的那个值）。原发射把 v 落 vreg 栈槽，
+    // 随后 store.global 与 vcall 各自 reload 一次 —— 三次栈往返。
+    // 这里让生产者把值留在 %rax、不落栈槽：store.global 直接从 %rax 写全局，
+    // vcall 的接收者装载也从 %rax 取（%rax 在两个消费者之前不被写：store.global
+    // 只读源，中间指令保证零发射，VCall 先装接收者再碰任何 scratch）。
+    // vreg 的栈槽因此不再被写：只在该槽**不被 GC 保守扫描**时放行（类型化堆
+    // 指针/整数/浮点本就不扫，见 build_frame_scan_info），且值在 vcall 之前
+    // 已被 store.global 发布进全局根，不存在「只在寄存器里的堆引用」窗口。
+    bool can_fuse_def_store_global_use(const Block& b, size_t i, size_t* second_use) const;
+    // k 处的指令在发射期是否**零条指令**（单次使用 LoadSlot 别名 / 延迟常量）。
+    bool inst_emits_nothing_at(const Block& b, size_t k) const;
+    // v 的 vreg 栈槽是否可能被 GC 保守扫描（frame_.scan_words/scan_mask）。
+    bool vreg_slot_may_be_scanned(VReg v) const;
+    static bool stg_fwd_on();
+
     // ── PYADAMAS_INT_TESTFUSE（默认开）：零值测试的掩码运算整条免发 ──
     //
     // 「零值测试」融合查询（R8 掩码形态 + R21 奇数除数整除形态合并）。
@@ -584,6 +616,9 @@ private:
     // P8：IR 级 2 路守卫直调（候选由 opt/devirt.cpp 标在 Inst::guard_fn0/1）。
     bool gen_guarded_vcall_ir(const Inst& in);
     bool try_fuse_guarded_vcall_add(const Block& b, size_t pos);
+    // R26 PYADAMAS_VCALL_ADD_INPLACE（默认开；=0 逐字节回退）：守卫虚调用
+    // 融合累加时，目标变量槽已提升到寄存器就 addq %rax, 槽寄存器 原地加。
+    static bool inplace_add_ok();
     // ord(str[i]) 融合（PYADAMAS_ORD_INDEX，默认开）：IndexLoad(str) 的单次
     // 使用者就是紧邻 pa_ord 时合并成一次字符装载。实现见 inline_containers.cpp。
     bool try_fuse_ord_index(const Block& b, size_t pos);

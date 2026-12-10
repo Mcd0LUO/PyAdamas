@@ -159,7 +159,10 @@ void AsmGen::gen_inst(const Inst& in) {
                 }
                 break;
             case IrOp::StoreGlobal:
-                emit2(MOp::kMovq, src_mop(in.a), kRax);
+                // R26 STG_FWD：源已经是 %rax（生产者结果留在 %rax、不落
+                // vreg 栈槽）时不必自搬一条；move_to 对 dst==src 直接跳过。
+                // 其余情形与旧发射逐字节相同（move_to 内部分支一致）。
+                move_to(mreg_operand(kRax), src_mop(in.a));
                 emit2(MOp::kMovq, kRax, global_mop(in.idx));
                 // P3：unknown 全局写入同时写 tag 字（仅 eligible 全局）。
                 if (tag_.tags_enabled && in.idx >= 0 &&

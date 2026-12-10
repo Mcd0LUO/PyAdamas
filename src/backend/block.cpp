@@ -910,6 +910,14 @@ void AsmGen::gen_block(const Block& b) {
                 continue;
             }
 
+            // R26 PYADAMAS_LEN_CMP（默认开）：len(x) 结果只被紧邻 Cmp 读 →
+            // 整条 Len 不发，vreg 别名到长度自己的内存操作数 (%base)，Cmp
+            // 直接 cmpq (%base), reg（省掉「装机 + 读长度 + 落 vreg 槽」三条）。
+            if (i + 1 < b.insts.size() && try_emit_len_cmp_fwd(in, b.insts[i + 1])) {
+                ++i;
+                continue;
+            }
+
             // PYADAMAS_INT_TESTFUSE（默认开）：`x & M` / `x % 2^k` 的零值判定，
             // 或 R21 的 `(x % d) == 0`（d>1 奇数、x 可证非负）整除判定：Bin、
             // Cmp、Branch 三条合成「testq / 乘模逆 + 条件跳转」。判据与两种形态
@@ -980,6 +988,7 @@ void AsmGen::gen_block(const Block& b) {
             bool bin_value_use = false;
             bool call_rax_temp = false;
             bool str_conv_arg = false;
+            size_t stg_second_use = 0;
             MOperand bin_arg_tgt;  // PYADAMAS_CALL_LEA：可直入的整型实参寄存器
             // PYADAMAS_FWD_TEMP（默认开）：取值类指令结果免落临时槽。
             bool idx_load_cmp = false;   // IndexLoad 结果留在 %rax 供紧邻 Cmp
@@ -1019,6 +1028,9 @@ void AsmGen::gen_block(const Block& b) {
                 // 跳过「返回值落临时槽 → Bin 再 load 回来」（fib 每调用 2 条）。
                 dst_loc_ = "%rax";
                 call_rax_temp = true;
+            } else if (can_fuse_def_store_global_use(b, i, &stg_second_use)) {
+                // R26 STG_FWD（默认开，见 fuse.cpp）：值留在 %rax、不落 vreg 栈槽。
+                dst_loc_ = "%rax";
             } else if (i + 1 < b.insts.size() && can_fuse_global(in, b.insts[i + 1])) {
                 fused_global = b.insts[i + 1].idx;
                 dst_loc_ = "%rax";
@@ -1166,6 +1178,7 @@ void AsmGen::gen_block(const Block& b) {
                 // 同上：紧邻调用的实参装载直接从 %rax 取。
                 alias_[in.dst] = "%rax";
             }
+            if (stg_second_use != 0) alias_[in.dst] = "%rax";  // R26 STG_FWD
 
             if (fused_slot >= 0) {
                 // 融合掉的 store.slot 仍然改了变量，指向它的别名要失效
