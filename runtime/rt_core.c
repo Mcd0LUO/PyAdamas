@@ -545,6 +545,12 @@ static void pa_heap_drain_one(int m) {
 }
 
 void pa_heap_drain_all(void) {
+    /* 单实例模式（默认）下其它 15 个 M 的队列不可能非空：只排空 heap 0。
+       原来无条件扫 16 份会在退出路径上触碰 15 个冷页（实测 +15 minflt）。 */
+    if (!pa_heap_per_m_fast) {
+        pa_heap_drain_one(0);
+        return;
+    }
     for (int m = 0; m < 16; ++m) pa_heap_drain_one(m);
 }
 
@@ -1801,14 +1807,17 @@ static int leaf_index_has(const PyAdamasRc* h) {
 /* 进程退出时还掉页节点（atexit：必须晚于 pa_rc_shutdown —— 它可能还会
    释放临时栈上的字符串，触发 leaf_index_del）。 */
 static void leaf_index_shutdown(void) {
+    /* 先把表指针取出来：leaf_page_tab 宏每次展开都要读 TLS idx_ctx_shared
+       并调 pa_heap()，2048 次循环里是笔固定开销（~5µs）。 */
+    PyAdamasLeafPage** tab = leaf_page_tab;
     for (size_t i = 0; i < LEAF_BUCKETS; ++i) {
-        PyAdamasLeafPage* pg = leaf_page_tab[i];
+        PyAdamasLeafPage* pg = tab[i];
         while (pg) {
             PyAdamasLeafPage* nx = pg->next;
             free(pg);
             pg = nx;
         }
-        leaf_page_tab[i] = NULL;
+        tab[i] = NULL;
     }
     while (leaf_page_cache) {
         PyAdamasLeafPage* p = leaf_page_cache;
@@ -4396,9 +4405,6 @@ void pa_gc_init(void** roots, int64_t n_roots, void* stack_top) {
     { const char* bs = getenv("PYADAMAS_GC_BGSTATS"); if (bs && bs[0] == '1') gc_bgstat_on = 1; }
     if (gc_bgstat_on) atexit(gc_bgstat_report);
     pa_gc_incr_mark_fast = gc_incr_mark_on;
-#if !defined(_WIN32)
-    for (int i = 0; i < 16; ++i) pthread_mutex_init(&g_heaps[i].pend_lock, NULL);
-#endif
     // 0.884：per-M 堆模式（跨 M 路由 + per-M 记账）。
     {
         const char* pm = getenv("PYADAMAS_HEAP_PER_M");
@@ -4409,6 +4415,18 @@ void pa_gc_init(void** roots, int64_t n_roots, void* stack_top) {
         else if (pm && pm[0] == '1') pa_heap_per_m_fast = 1;
         else pa_heap_per_m_fast = (vt_m > 1) ? 1 : 0;
     }
+#if !defined(_WIN32)
+    /* R32：互斥量按需初始化。pend_lock 只在 pa_mt_concurrent_mode() 为真
+       时才被锁；单实例模式（默认）下只有 heap 0 会被用到，其余 15 份互斥量
+       永不使用 —— 入口不再逐个 pthread_mutex_init（16 个冷页缺页，实测
+       gc_init 因此省 ~0.02–0.05ms）。heap 0 的互斥量无条件初始化：
+       PYADAMAS_HEAP_PER_M=0 + PYADAMAS_VT_M>1 的组合下并发模式仍可能打开，
+       而那时路由仍只落在 heap 0。 */
+    pthread_mutex_init(&g_heaps[0].pend_lock, NULL);
+    if (pa_heap_per_m_fast) {
+        for (int i = 1; i < 16; ++i) pthread_mutex_init(&g_heaps[i].pend_lock, NULL);
+    }
+#endif
     if (getenv("PYADAMAS_DEBUG_ROUTE"))
         fprintf(stderr, "[route] per_m=%d\n", pa_heap_per_m_fast);
     // 索引叶子模式：保守回退关掉（字符串回到旧的全跟踪口径）。
