@@ -2376,6 +2376,12 @@ int64_t pa_vt_wait_fd(int64_t fd, int64_t events, int64_t timeout_ms);
 /* 同 pa_vt_wait_fd，但调用方**已经知道 fd 未就绪**（阻塞 fd 上刚拿到 EAGAIN）：
    跳过 poll(0) 预检直接挂进调度器 poll 集。仅 rt_net.c 快速 IO 路径用。 */
 int64_t pa_vt_wait_fd_nowait(int64_t fd, int64_t events);
+/* rt_net.c 的 send 侧跨调用合并（PYADAMAS_NET_SNDBUF）冲刷钩子：vthread 即将
+   挂起 / 退出前把用户态待发数据推给内核。无待发数据时是一次全局 int 读，
+   M>1 下恒为空（该模式不启用发送缓冲）。 */
+void pa_net_sbuf_on_vt_block(void);
+void pa_net_sbuf_on_vt_exit(void);
+void pa_net_sbuf_on_vt_exit_noraise(void);
 void pa_vt_shutdown(void);
 void pa_vt_gc_scan(void);
 void* pa_chan_new(int64_t kind, int64_t cap);
