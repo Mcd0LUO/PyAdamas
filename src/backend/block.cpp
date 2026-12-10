@@ -91,6 +91,19 @@ void AsmGen::build_frame_scan_info(const IRFunction& f) {
 void AsmGen::emit_function(const IRFunction& f, int fi) {
         f_ = &f;
         fi_ = fi;
+        // R27：整函数 vreg 定义点索引（str(int) 的 x%C 范围推导用）。
+        // 非 SSA 的重复定义单独打标，查询方 conservatively 放弃。
+        vreg_def_.assign(f.vreg_ty.size(), nullptr);
+        vreg_def_dup_.assign(f.vreg_ty.size(), 0);
+        for (const auto& bb : f.blocks)
+            for (const auto& x : bb.insts) {
+                if (x.dst == kNoReg || static_cast<size_t>(x.dst) >= vreg_def_.size())
+                    continue;
+                auto& dslot = vreg_def_[static_cast<size_t>(x.dst)];
+                if (dslot != nullptr) vreg_def_dup_[static_cast<size_t>(x.dst)] = 1;
+                else dslot = &x;
+            }
+        compute_trusted_append_slots(f);
         cur_block_ = -1;
         layout_next_.clear();
         gen_ = f.is_generator;
@@ -123,7 +136,8 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
             for (size_t v = 0; v < f_->vreg_ty.size(); ++v)
                 if (is_unk_ty(f_->vreg_ty[v]))
                     tag_.vreg_tag[static_cast<VReg>(v)] = tag_.n_tag_words++;
-        }
+}
+
         if (gen_) {
             ra_.slot_reg.assign(f.slot_ty.size(), std::string());
             // 生成器帧不提升槽位，但必须清掉上一个函数留下的浮点提升状态，
@@ -766,6 +780,127 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
                         .count();
     }
 
+// R27 PYADAMAS_APPEND_KIND：找出「创建即 elem_kind==1、之后只会被 heap==1
+// 的 append 写」的局部 list 槽。这些槽的 elem_kind 恒为 1（运行时
+// pa_list_append 在 kind == heap 时不做种类维护），append 内联快路径的
+// kind 守卫可以整条删掉。判据纯 IR 结构、fail-closed：
+//   ① 槽恰好两次 StoreSlot：一次来自 list.new(_, kind=1)，一次是出口清零
+//     （ConstInt 0）；其它写 → 不可信；
+//   ② list.new 的结果 vreg 除了这次 store 之外没有别的消费（不逃逸）；
+//   ③ 槽的每次 load 只被 append(heap 实参 == 1) 的接收者 / join / rc_dec
+//     消费，其它消费（set/sort/传参/…)→ 不可信。
+// 关掉 APEND_KIND 时直接返回，产物逐字节回退。
+void AsmGen::compute_trusted_append_slots(const IRFunction& f) {
+    trusted_append_slot_.assign(f.slot_ty.size(), 0);
+    const int ns = static_cast<int>(f.slot_ty.size());
+    if (ns == 0 || !append_kind_on()) return;
+    const size_t uns = static_cast<size_t>(ns);
+    std::vector<int> n_create(uns, 0);
+    std::vector<char> bad_store(uns, 0);
+    std::vector<int> create_kind(uns, -2);
+    std::vector<char> bad(uns, 0);
+    // 0) list.new 结果被非 store.slot 消费（逃逸）→ 创建结果不可信。
+    std::vector<char> new_escaped(vreg_def_.size(), 0);
+    auto note_operand = [&](VReg r, const Inst& x) {
+        const Inst* d = vreg_def_inst(r);
+        if (d == nullptr ||
+            !((d->op == IrOp::CallRt && static_cast<RtFn>(d->imm) == RtFn::ListNew) ||
+              d->op == IrOp::MakeList))
+            return;
+        if (x.op != IrOp::StoreSlot || x.a != r)
+            new_escaped[static_cast<size_t>(r)] = 1;
+    };
+    for (const auto& bb : f.blocks)
+        for (const auto& x : bb.insts) {
+            if (x.a != kNoReg) note_operand(x.a, x);
+            if (x.b != kNoReg) note_operand(x.b, x);
+            if (x.c != kNoReg) note_operand(x.c, x);
+            for (VReg r : x.args) note_operand(r, x);
+        }
+    // 1) 槽的写：恰好一次创建（list.new(_, 1)）+ 其余只允许 ConstInt 0 清零。
+    for (const auto& bb : f.blocks)
+        for (const auto& x : bb.insts) {
+            if (x.op != IrOp::StoreSlot || x.idx < 0 || x.idx >= ns) continue;
+            const Inst* d = vreg_def_inst(x.a);
+            if (d != nullptr && d->op == IrOp::MakeList) {
+                // 空列表/列表字面量：创建种类就是 Inst::imm（与 gen_make_list
+                // 传给 pa_list_new 的 elem_kind 同源）。
+                ++n_create[static_cast<size_t>(x.idx)];
+                if (static_cast<size_t>(d->dst) < new_escaped.size() &&
+                    new_escaped[static_cast<size_t>(d->dst)])
+                    bad[static_cast<size_t>(x.idx)] = 1;
+                create_kind[static_cast<size_t>(x.idx)] = static_cast<int>(d->imm);
+            } else if (d != nullptr && d->op == IrOp::CallRt &&
+                       static_cast<RtFn>(d->imm) == RtFn::ListNew &&
+                       d->args.size() >= 2) {
+                ++n_create[static_cast<size_t>(x.idx)];
+                if (static_cast<size_t>(d->dst) < new_escaped.size() &&
+                    new_escaped[static_cast<size_t>(d->dst)])
+                    bad[static_cast<size_t>(x.idx)] = 1;
+                const Inst* k = vreg_def_inst(d->args[1]);
+                if (k != nullptr && k->op == IrOp::ConstInt)
+                    create_kind[static_cast<size_t>(x.idx)] = static_cast<int>(k->imm);
+                else
+                    bad[static_cast<size_t>(x.idx)] = 1;
+            } else if (d != nullptr && d->op == IrOp::ConstInt && d->imm == 0) {
+                // 出口清零：允许
+            } else {
+                bad_store[static_cast<size_t>(x.idx)] = 1;
+            }
+        }
+    // 2) 槽的 load 消费白名单。
+    for (const auto& bb : f.blocks)
+        for (const auto& x : bb.insts) {
+            auto check = [&](VReg r) {
+                if (r == kNoReg) return;
+                const Inst* ld = vreg_def_inst(r);
+                if (ld == nullptr || ld->op != IrOp::LoadSlot) return;
+                if (ld->idx < 0 || ld->idx >= ns) return;
+                const size_t s = static_cast<size_t>(ld->idx);
+                if (x.op == IrOp::CallRt) {
+                    const RtFn fn = static_cast<RtFn>(x.imm);
+                    if (fn == RtFn::ListAppend && !x.args.empty() && x.args[0] == r) {
+                        const Inst* h =
+                            x.args.size() > 2 ? vreg_def_inst(x.args[2]) : nullptr;
+                        if (h == nullptr || h->op != IrOp::ConstInt || h->imm != 1)
+                            bad[s] = 1;
+                        return;
+                    }
+                    if (fn == RtFn::StrMethod && x.args.size() > 2) {
+                        // pa_str_method(sep, op, parts, ...)：parts 在 args[2]。
+                        const Inst* opi = vreg_def_inst(x.args[1]);
+                        bool used = false;
+                        for (VReg a : x.args)
+                            if (a == r) { used = true; break; }
+                        if (used && opi != nullptr && opi->op == IrOp::ConstInt &&
+                            (opi->imm == static_cast<int64_t>(StrOp::Join) ||
+                             opi->imm == static_cast<int64_t>(StrOp::JoinOwn))) {
+                            return;
+                        }
+                        bad[s] = 1;
+                        return;
+                    }
+                    if (fn == RtFn::RcDec || fn == RtFn::RcDecUnknown) return;
+                }
+                bad[s] = 1;
+            };
+            if (x.a != kNoReg) check(x.a);
+            if (x.b != kNoReg) check(x.b);
+            if (x.c != kNoReg) check(x.c);
+            for (VReg r : x.args) check(r);
+        }
+    // 3) 判定。
+    for (int s = 0; s < ns; ++s) {
+        if (n_create[static_cast<size_t>(s)] != 1) continue;
+        if (create_kind[static_cast<size_t>(s)] != 1) continue;
+        if (bad_store[static_cast<size_t>(s)]) continue;
+        if (bad[static_cast<size_t>(s)]) continue;
+        TypePtr ty = f.slot_ty[static_cast<size_t>(s)];
+        if (!ty || ty->kind != TyKind::List) continue;
+        trusted_append_slot_[static_cast<size_t>(s)] = 1;
+    }
+}
+
 // ── 基本块 ──────────────────────────────────────────────────
     //
     // 别名只在块内有效，块边界一律清空——跨块的值永远走栈槽，所以
@@ -858,10 +993,24 @@ void AsmGen::gen_block(const Block& b) {
 
         size_t forwarded_load = b.insts.size();
         bool forward_to_receiver = false;
+        // R27 SLOT_FWD(2)：本块内要转发掉的那个 load.slot 的指令下标
+        // （由融合掉 store 的那次迭代设置，下一次迭代消费）。
+        size_t fwd_load_at = b.insts.size();
         size_t i = 0;
         while (i < b.insts.size()) {
             const Inst& in = b.insts[i];
             dst_loc_.clear();
+
+            // R27 SLOT_FWD(2)：上一条 store.slot 的值仍在 %rax（见下面
+            // fused_slot 的设置条件），紧跟的 load.slot 同槽 → 别名到 %rax，
+            // 省掉一次槽装载。值的唯一使用点是紧邻的 Cmp（已在校验时确认）。
+            if (i == fwd_load_at) {
+                set_loc(in.line);
+                comment_inst(in);
+                alias_[in.dst] = "%rax";
+                ++i;
+                continue;
+            }
 
             cur_pos_ = static_cast<int>(i);
             if (i == forwarded_load) {
@@ -1013,6 +1162,24 @@ void AsmGen::gen_block(const Block& b) {
                 // 结果直接落到变量内存，省掉「临时 vreg 槽 → 变量槽」。
                 dst_loc_ = ra_.slot_reg[fused_slot].empty() ? slot_mop(fused_slot)
                                                          : ra_.slot_reg[fused_slot];
+                // R27 SLOT_FWD(2)：store.slot s; load.slot s; <唯一读者>。
+                // 生产者（str 下标取值）最后一步把 %rax 直接写进槽内存，
+                // %rax 里仍是同一个值；紧跟的 load 若只被紧邻 Cmp 读，
+                // 就可以别名到 %rax，省掉那次 mov 槽→寄存器。
+                if (slot_fwd_on() && fused_slot >= 0 && i + 3 < b.insts.size() &&
+                    ra_.slot_reg[fused_slot].empty() &&
+                    (in.op == IrOp::IndexLoad) &&
+                    b.insts[i + 2].op == IrOp::LoadSlot &&
+                    b.insts[i + 2].idx == fused_slot &&
+                    b.insts[i + 2].dst != kNoReg &&
+                    static_cast<size_t>(b.insts[i + 2].dst) < use_count_.size() &&
+                    use_count_[b.insts[i + 2].dst] == 1 &&
+                    !cross_block_[b.insts[i + 2].dst] &&
+                    block_use_.first_use(b.insts[i + 2].dst) ==
+                        static_cast<int>(i + 3) &&
+                    b.insts[i + 3].op == IrOp::Cmp &&
+                    b.insts[i + 3].a == b.insts[i + 2].dst)
+                    fwd_load_at = i + 2;
             } else if (!dst_coalesced && i + 2 < b.insts.size() &&
                        can_fuse_fp_temp(in, b.insts[i + 1]) &&
                        !can_fuse_fp_temp(b.insts[i + 1], b.insts[i + 2])) {

@@ -95,11 +95,16 @@ void AsmGen::gen_cmp_strconst_branch(const Inst& in, const Inst& br) {
     }
     const std::string slow = fresh_label("scbslow");
     const size_t n = lit->text.size();
-    emit2(MOp::kMovq, src_mop(x), da);
-    emit_imm(MOp::kCmpq, static_cast<int64_t>(n), op_mem(da, 8));
+    // R27：x 已经在寄存器里（典型：str 下标取值留在 %rax）时直接拿它当
+    // 长度/data 的基址，省掉「搬进 %rdi」那条；慢路再按原约定搬回 da。
+    const MOperand& xm = src_mop(x);
+    MReg xb = da;
+    if (xm.kind == MOperandKind::Reg && xm.reg != kMRegNone) xb = xm.reg;
+    else emit2(MOp::kMovq, xm, da);
+    emit_imm(MOp::kCmpq, static_cast<int64_t>(n), op_mem(xb, 8));
     emit_jmp(MOp::kJne, slow);
     if (n > 0) {
-        emit2(MOp::kMovq, op_mem(da, 24), kR10);
+        emit2(MOp::kMovq, op_mem(xb, 24), kR10);
         // 首个不等字节直接去「不等于」的目标块。
         const std::string& ne_tgt = block_label(eq ? tgt_f : tgt_t);
         for (size_t k = 0; k < n; ++k) {
@@ -111,7 +116,8 @@ void AsmGen::gen_cmp_strconst_branch(const Inst& in, const Inst& br) {
     // 全部字节相等（或 n==0）：去「等于」的目标块。
     emit_jmp(MOp::kJmp, block_label(eq ? tgt_t : tgt_f));
     label(slow);
-    // 慢路：x 已在 da(=%rdi)，补常量侧后调用（pa_str_eq 对称）。非零 = 相等。
+    // 慢路：x 必须在 da(=%rdi)，补常量侧后调用（pa_str_eq 对称）。非零 = 相等。
+    if (xb != da) emit2(MOp::kMovq, mreg_operand(xb), da);
     emit2(MOp::kMovq, src_mop(c), arg_reg_i(1));
     spill_fp_slots();
     line("call pa_str_eq");
@@ -558,6 +564,17 @@ void AsmGen::gen_convert(const Inst& in) {
                 line("call pa_str_from_none");
                 reload_fp_slots();
             } else {
+                // R27 PYADAMAS_I2S_RANGE：源 vreg 是 x % C（C 为 1..10 的
+                // 编译期正常量）时，Python 的 % 结果恒在 [0, C) ⊂ [0, 10)，
+                // str(int) 内联的「0..9 范围检查 + 慢路径」永远走不到 ——
+                // 直接查驻留表，省掉 cmp/jae/mov/jmp（还有一次实参寄存器搬运）。
+                const bool small_mod = str_int_inline_on() && i2s_range_on() &&
+                                       mod_result_lt10(in.a);
+                if (small_mod) {
+                    move_to(mreg_operand(kRax), src_mop(in.a));
+                    line("leaq pa_char_tab+384(%rip), %r10");
+                    line("movq (%r10,%rax,8), %rax");
+                } else {
                 emit2(MOp::kMovq, src_mop(in.a), arg_reg_i(0));
                 if (str_int_inline_on()) {
                     // 快路径（无调用，故不落浮点槽）：无符号比较同时挡负数和
@@ -584,6 +601,7 @@ void AsmGen::gen_convert(const Inst& in) {
                              ? "call pa_str_from_u64"
                              : "call pa_str_from_i64");
                     reload_fp_slots();
+                }
                 }
             }
             // dst 已经别名为 %rax（R15 的 str(int) 结果直供调用实参融合）时

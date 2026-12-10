@@ -579,7 +579,15 @@ void pa_list_append(PyAdamasList* l, int64_t v, int64_t heap) {
            几十元素列表的常见形态少一次增长+拷贝+池往返（str_build 每轮
            2 个 60 元素列表）。PYADAMAS_LIST_GROW32=0 回退到 8->16->32->64。 */
         int64_t ncap;
-        if (l->cap == PYADAMAS_LIST_INLINE_CAP && pa_rt_list_grow32)
+        // R27 PYADAMAS_LIST_GROW64（默认开；=0 回退 R23 的 8->32->64）：
+        // 内联 8 槽用满后直接跳 64 槽 —— 「append 到几十元素再一次性
+        // 消费」的构建形态（str_build 每轮 2 个 60 元素列表）少一次
+        // 增长+拷贝+池往返。代价：只长到 9~32 元素的列表会多占一档
+        // 缓冲（512B 而不是 256B，池回收后复用），实测 12 基准 +
+        // realistic 无墙钟回退（见 R27 str_builder 报告）。
+        if (l->cap == PYADAMAS_LIST_INLINE_CAP && pa_rt_list_grow64)
+            ncap = 64;
+        else if (l->cap == PYADAMAS_LIST_INLINE_CAP && pa_rt_list_grow32)
             ncap = 32;
         else
             ncap = l->cap ? l->cap * 2 : 4;

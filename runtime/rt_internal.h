@@ -1746,6 +1746,7 @@ extern int pa_env_str_fused;
      PYADAMAS_DEC_IMM4=0     ：批量 dec 的「连续 4 个永生元素」快扫 */
 extern int pa_rt_join_flat;
 extern int pa_rt_list_grow32;
+extern int pa_rt_list_grow64;
 extern int pa_rt_dec_imm4;
 int64_t dict_hash_value(int64_t kind, int64_t v);
 int dict_key_eq(int64_t kind, int64_t a, int64_t b);

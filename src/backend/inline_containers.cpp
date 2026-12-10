@@ -183,6 +183,18 @@ bool idx_str_min_on() {
     return on;
 }
 
+// R27 PYADAMAS_STR_IDX_ASCII（默认开；=0 逐字节回退）：str 下标快路径在
+// 「pub == len」检查之后不再逐字符重复检查字节 < 0x80 —— 运行期不变量是
+// 「pub == len 当且仅当全 ASCII」（runtime/rt_internal.h 的 PyAdamasStr 注释），
+// 字节一定 < 0x80，pa_char_tab 索引安全。省掉 cmp+jae 两条/次。
+bool idx_ascii_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_STR_IDX_ASCII");
+        return !(v != nullptr && v[0] == '0' && v[1] == '\0');
+    }();
+    return on;
+}
+
 }  // namespace
 
 // list.append 内联快路径（0.282）：len<cap（不扩容）、heap_bits==NULL
@@ -227,14 +239,26 @@ void AsmGen::gen_append_inline(const Inst& in) {
     // heap==1（堆值）仍需写屏障（标记期标灰新元素），但 kind==1 的列表
     // 同样恒无位图（位图只属于 kind2），可省掉 bitmap 检查。
     const bool min_guard = append_guard_min();
+    // R27 APPEND_KIND：接收者是「创建即 kind==1 且只会被 heap==1 append
+    // 写」的局部 list 槽时，运行期 elem_kind 恒为 1，kind 守卫整条删掉。
+    bool trusted_kind = false;
+    if (append_kind_on() && heap == 1 && !in.args.empty()) {
+        const Inst* recv = vreg_def_inst(in.args[0]);
+        if (recv != nullptr && recv->op == IrOp::LoadSlot && recv->idx >= 0 &&
+            static_cast<size_t>(recv->idx) < trusted_append_slot_.size() &&
+            trusted_append_slot_[static_cast<size_t>(recv->idx)])
+            trusted_kind = true;
+    }
     if (min_guard && (heap == 0 || heap == 4)) {
         emit_imm(MOp::kCmpq, heap, op_mem(lr, 24));
         emit_jmp(MOp::kJne, slow);
     } else if (min_guard && heap == 1) {
         line("cmpl $0, pa_gc_incr_mark_fast(%rip)");
         emit_jmp(MOp::kJne, slow);
-        emit_imm(MOp::kCmpq, 1, op_mem(lr, 24));
-        emit_jmp(MOp::kJne, slow);
+        if (!trusted_kind) {
+            emit_imm(MOp::kCmpq, 1, op_mem(lr, 24));
+            emit_jmp(MOp::kJne, slow);
+        }
     } else {
         emit_imm(MOp::kCmpq, 0, op_mem(lr, 32));
         emit_jmp(MOp::kJne, slow);
@@ -306,8 +330,10 @@ void AsmGen::gen_str_index_inline(const Inst& in) {
         emit_jmp(MOp::kJne, slow);
         emit2(MOp::kMovq, op_mem(sr, 24), kR10);
         emit2(MOp::kMovzbq, op_mem(kR10, ir), kRax);
-        line("cmpq $0x80, %rax");
-        emit_jmp("jae", slow);
+        if (!idx_ascii_on()) {
+            line("cmpq $0x80, %rax");
+            emit_jmp("jae", slow);
+        }
         line("leaq pa_char_tab(%rip), %r10");
         line("movq (%r10,%rax,8), %rax");
         emit_jmp("jmp", done);
@@ -503,8 +529,10 @@ bool AsmGen::try_fuse_ord_index(const Block& b, size_t pos) {
     emit_jmp(MOp::kJne, slow);
     emit2(MOp::kMovq, op_mem(sr, 24), kR10);    // data
     emit2(MOp::kMovzbq, op_mem(kR10, ir), kRax);
-    line("cmpq $0x80, %rax");
-    emit_jmp(MOp::kJae, slow);
+    if (!idx_ascii_on()) {
+        line("cmpq $0x80, %rax");
+        emit_jmp(MOp::kJae, slow);
+    }
     emit_jmp(MOp::kJmp, done);
     label(slow);
     // 语义等价的原序列：s[i]（含负下标/越界/非 ASCII）→ ord(...)。

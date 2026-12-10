@@ -3846,6 +3846,10 @@ int64_t pa_str_int_cache_limit;
    由 static_strs_init 按环境变量初始化，热路径只读一个全局。 */
 int pa_rt_join_flat = 1;    /* PYADAMAS_JOIN_FLAT=0：join 全单字节单遍快路径 */
 int pa_rt_list_grow32 = 1;  /* PYADAMAS_LIST_GROW32=0：8 槽后直接跳 32 槽 */
+/* R27 PYADAMAS_LIST_GROW64（默认开）：内联 8 槽用满后直接跳 64 槽。
+   str_build 这类「append 构建 ~60 元素列表再一次性消费」的形态少一次
+   增长+拷贝+池往返；=0 回退到 R23 的 8->32->64。 */
+int pa_rt_list_grow64 = 1;
 int pa_rt_dec_imm4 = 1;     /* PYADAMAS_DEC_IMM4=0：批量 dec 的 4 元快扫 */
 
 static void static_str_init(PyAdamasStaticStr* e, const char* p, int64_t n, int64_t pub) {
@@ -3901,6 +3905,8 @@ static void static_strs_init(void) {
         if (e && e[0] == '0' && e[1] == '\0') pa_rt_join_flat = 0;
         e = getenv("PYADAMAS_LIST_GROW32");
         if (e && e[0] == '0' && e[1] == '\0') pa_rt_list_grow32 = 0;
+        e = getenv("PYADAMAS_LIST_GROW64");
+        if (e && e[0] == '0' && e[1] == '\0') pa_rt_list_grow64 = 0;
         e = getenv("PYADAMAS_DEC_IMM4");
         if (e && e[0] == '0' && e[1] == '\0') pa_rt_dec_imm4 = 0;
     }
