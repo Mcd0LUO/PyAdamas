@@ -43,11 +43,6 @@ std::string_view vreg_str(VReg r) {
     return s;
 }
 
-std::string ty_note(const TypePtr& t) {
-    if (!t) return "";
-    return pa_format("  ; {}", type_name(t));
-}
-
 }  // namespace
 
 // 重新扫描整个函数，重建稳定 ID 与 use-def 索引。
@@ -870,9 +865,20 @@ void dump_ir(const IRModule& m, std::ostream& os) {
         for (size_t bi = 0; bi < f.blocks.size(); ++bi) {
             const auto& b = f.blocks[bi];
             os << pa_format("bb{} ({}):\n", bi, b.name);
-            for (const auto& in : b.insts)
-                os << "  " << in.text()
-                   << (in.dst != kNoReg ? ty_note(in.ty) : std::string()) << "\n";
+            for (const auto& in : b.insts) {
+                // R29（后端自举）：自举 asm 发射器需要源行号来重建 .loc/
+                // 调试表。行号是 IR 的调试属性，不影响 codegen；追加在类型
+                // 注解之后（" ; <ty> @<line>"），无行号时输出与旧格式相同。
+                os << "  " << in.text();
+                std::string note;
+                if (in.dst != kNoReg && in.ty) note = type_name(in.ty);
+                if (in.line > 0) {
+                    if (!note.empty()) note += pa_format(" @{}", in.line);
+                    else note = pa_format("@{}", in.line);
+                }
+                if (!note.empty()) os << "  ; " << note;
+                os << "\n";
+            }
         }
         os << "}\n\n";
     }

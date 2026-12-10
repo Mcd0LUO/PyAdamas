@@ -1,32 +1,36 @@
 #!/usr/bin/env bash
-# tools/selfhost_ast_diff.sh —— 自举解析器对拍：selfhost/parser.py（pa）vs stage0 `pyadamas ast`
+# tools/selfhost_ast_diff.sh —— 自举前端对拍：selfhost/frontend.py（pa）vs stage0 `pyadamas ast`
 #
 # 口径：语料 = tests/run/*.py 中 stage0 `ast` 能成功的文件（即 stage0 check 可通过），
 #       逐个比较两边的 stdout 是否逐字节相同。
-# 说明：stage0 的 `ast` 在 dump 前会跑 desugar（lambda/genexp/map/filter/slice 改写）
-#       与 typecheck（dataclass 展开、big 字面量改写），pa 解析器只做「词法+语法」。
-#       为此失败分两类报告：
-#         transform-gap = gold 里出现脱糖/类型检查生成物（__pyadamas$ / __pa_dc 等），属解析器范围外；
-#         parser-mismatch = 其余（真正的解析器差异）。
 #
-# 用法: tools/selfhost_ast_diff.sh [--limit N] [--stage0 PATH] [--work DIR] [--refresh]
+# 入口（--entry）：
+#   frontend（默认）= selfhost/frontend.py：词法+语法（parser.py）+ 脱糖（desugar.py）+ dump。
+#     应与 stage0 `ast` 完全一致；若仍有差异，只有 typecheck 期改写（dataclass 展开）
+#     是已知边界，脚本单列为 typecheck-gap。
+#   parser = selfhost/parser.py：只做词法+语法、dump 裸 AST（R28 口径）。
+#     差异分 transform-gap（stage0 dump 前有脱糖/类型检查改写）与 parser-mismatch。
+#
+# 用法: tools/selfhost_ast_diff.sh [--entry parser|frontend] [--limit N] [--stage0 PATH] [--work DIR] [--refresh]
 #   --limit N    只跑前 N 个语料（快速冒烟）
 #   --stage0 P   指定 stage0 编译器（默认 build/lead/pyadamas）
 #   --work D     工作目录（默认 $TMPDIR/selfhost_ast_diff；golden 缓存放在这里）
 #   --refresh    强制重生成 golden（默认按源文件 mtime 增量）
 #
-# 退出码：0 = 无 parser-mismatch 且无解析错误；1 = 有真正的解析器差异；2 = 环境/构建问题。
+# 退出码：0 = 无 parser/desugar-scope 差异且无解析错误；1 = 有真正差异；2 = 环境/构建问题。
 set -uo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 STAGE0=${PYADAMAS_STAGE0:-$ROOT/build/lead/pyadamas}
 LIMIT=0
+ENTRY=frontend
 WORK=${TMPDIR:-/tmp}/selfhost_ast_diff
 REFRESH=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --limit) LIMIT=$2; shift 2 ;;
+    --entry) ENTRY=$2; shift 2 ;;
     --stage0) STAGE0=$2; shift 2 ;;
     --work) WORK=$2; shift 2 ;;
     --refresh) REFRESH=1; shift ;;
@@ -41,19 +45,32 @@ if [ ! -x "$STAGE0" ]; then
   exit 2
 fi
 
-PARSER=$ROOT/selfhost/parser.py
-if [ ! -f "$PARSER" ]; then
-  echo "parser source not found: $PARSER" >&2
-  exit 2
-fi
+case "$ENTRY" in
+  frontend)
+    SRC=$ROOT/selfhost/frontend.py
+    DEPS="$ROOT/selfhost/parser.py $ROOT/selfhost/desugar.py"
+    ;;
+  parser)
+    SRC=$ROOT/selfhost/parser.py
+    DEPS=""
+    ;;
+  *) echo "unknown entry: $ENTRY (frontend|parser)" >&2; exit 2 ;;
+esac
+
+for f in "$SRC" $DEPS; do
+  if [ ! -f "$f" ]; then
+    echo "selfhost source not found: $f" >&2
+    exit 2
+  fi
+done
 
 mkdir -p "$WORK/gold" || exit 2
-BIN=$WORK/parser.pa
+BIN=$WORK/selfhost_frontend.pa
 
-# ---- 1. 用 stage0 编译 pa 解析器（私有目录，不碰 build/lead 的产物） ----
+# ---- 1. 用 stage0 编译 pa 前端（私有目录，不碰 build/lead 的产物） ----
 t_start=$(date +%s%N)
-if ! "$STAGE0" build -o "$BIN" "$PARSER" >"$WORK/build.log" 2>&1; then
-  echo "FAIL: stage0 cannot build selfhost/parser.py" >&2
+if ! "$STAGE0" build -o "$BIN" "$SRC" >"$WORK/build.log" 2>&1; then
+  echo "FAIL: stage0 cannot build $SRC" >&2
   tail -20 "$WORK/build.log" >&2
   exit 2
 fi
@@ -62,7 +79,7 @@ build_ms=$(( (t_built - t_start) / 1000000 ))
 
 # ---- 2. 语料：tests/run/*.py 中 stage0 ast 成功的文件 ----
 corpus=0; ast_ok=0; ast_skip=0
-pass=0; bad_parse=0; mismatch=0; tgap=0
+pass=0; bad_parse=0; mismatch=0; dgap=0; tgap=0
 run_ns=0; ast_ns=0
 : > "$WORK/fails.txt"
 
@@ -104,20 +121,31 @@ for f in "$ROOT"/tests/run/*.py; do
     pass=$((pass+1))
     continue
   fi
-  # 分类：gold 含脱糖/类型检查生成物 → transform-gap
-  #   - __pyadamas$ / __pa_dc：desugar 合成函数、dataclass 展开
-  #   - Constant(big ：typecheck 把 int 字面量改写成 big 字面量/折叠负号
-  #   - 源码里出现 lambda / @decorator / slice(：desugar 与 typecheck 会改写 AST
-  #     （lambda→合成 def、装饰器→Assign、slice()→SliceExpr）
-  if grep -qE -e '__pyadamas[$]' -e '__pa_dc' -e 'Constant[(]big ' "$gold" \
-     || grep -qE '^[[:space:]]*@' "$f" || grep -qF 'lambda' "$f" \
-     || { grep -qF 'slice(' "$f" && grep -qF 'Slice' "$gold"; }; then
-    tgap=$((tgap+1))
-    echo "TRANSFORM_GAP $b" >> "$WORK/fails.txt"
+  if [ "$ENTRY" = frontend ]; then
+    # 已知边界：dataclass 展开是 typecheck 期改写（__pa_dc / @dataclass）。
+    if grep -q '__pa_dc' "$gold" || grep -qE '^[[:space:]]*@dataclass' "$f"; then
+      tgap=$((tgap+1))
+      echo "TYPECHECK_GAP $b" >> "$WORK/fails.txt"
+    elif grep -qE -e '__pyadamas[$]' -e '__pyadamas[$](lambda|gen|map|dec|it|rs|re|rt)_' "$gold"; then
+      dgap=$((dgap+1))
+      echo "DESUGAR_GAP $b" >> "$WORK/fails.txt"
+    else
+      mismatch=$((mismatch+1))
+      sig=$(diff "$out" "$gold" | head -1)
+      echo "MISMATCH $b :: $sig" >> "$WORK/fails.txt"
+    fi
   else
-    mismatch=$((mismatch+1))
-    sig=$(diff "$out" "$gold" | head -1)
-    echo "MISMATCH $b :: $sig" >> "$WORK/fails.txt"
+    # parser 入口（R28 口径）：stage0 dump 前有脱糖/类型检查改写 → transform-gap
+    if grep -qE -e '__pyadamas[$]' -e '__pa_dc' -e 'Constant[(]big ' "$gold" \
+       || grep -qE '^[[:space:]]*@' "$f" || grep -qF 'lambda' "$f" \
+       || { grep -qF 'slice(' "$f" && grep -qF 'Slice' "$gold"; }; then
+      tgap=$((tgap+1))
+      echo "TRANSFORM_GAP $b" >> "$WORK/fails.txt"
+    else
+      mismatch=$((mismatch+1))
+      sig=$(diff "$out" "$gold" | head -1)
+      echo "MISMATCH $b :: $sig" >> "$WORK/fails.txt"
+    fi
   fi
 done
 
@@ -134,17 +162,22 @@ run_ms=$(( run_ns / 1000000 ))
 ast_ms=$(( ast_ns / 1000000 ))
 total_ms=$(( (t_end - t_start) / 1000000 ))
 
-echo "== selfhost_ast_diff: pa parser vs stage0 ast =="
+echo "== selfhost_ast_diff: pa frontend vs stage0 ast =="
 echo "stage0      : $STAGE0"
-echo "parser      : $PARSER ($(wc -l < "$PARSER") lines)"
+echo "entry       : $ENTRY ($SRC, $(wc -l < "$SRC") lines)"
 echo "corpus      : $corpus files scanned, stage0 ast ok=$ast_ok skip=$ast_skip"
 echo "pass        : $pass / $checked  (rate ${rate}%)"
-echo "mismatch    : $mismatch  (parser-scope diffs)"
-echo "transform-gap: $tgap  (desugar/typecheck rewrites, out of parser scope)"
+echo "mismatch    : $mismatch  (parser/desugar-scope diffs)"
+if [ "$ENTRY" = frontend ]; then
+  echo "desugar-gap : $dgap  (脱糖改写差异，应为 0)"
+  echo "typecheck-gap: $tgap  (dataclass 展开等 typecheck 期改写，已知边界)"
+else
+  echo "transform-gap: $tgap  (desugar/typecheck rewrites, out of parser scope)"
+fi
 echo "parse-error : $bad_parse"
-echo "timing      : build ${build_ms}ms | pa parser run ${run_ms}ms total | stage0 ast ${ast_ms}ms total | wall ${total_ms}ms"
+echo "timing      : build ${build_ms}ms | pa run ${run_ms}ms total | stage0 ast ${ast_ms}ms (regenerated only) | wall ${total_ms}ms"
 if [ "$checked" -gt 0 ]; then
-  echo "timing/file : pa parser $(awk "BEGIN{printf \"%.2f\", $run_ms/$checked}")ms, stage0 ast $(awk "BEGIN{printf \"%.2f\", $ast_ms/$ast_ok}")ms"
+  echo "timing/file : pa $(awk "BEGIN{printf \"%.2f\", $run_ms/$checked}")ms, stage0 ast $(awk "BEGIN{printf \"%.2f\", $ast_ms/$ast_ok}")ms (regenerated only)"
 fi
 
 if [ -s "$WORK/fails.txt" ]; then
@@ -152,10 +185,10 @@ if [ -s "$WORK/fails.txt" ]; then
   echo "-- failure classes (top 15):"
   cut -d' ' -f1 "$WORK/fails.txt" | sort | uniq -c | sort -rn | head -15
   echo ""
-  echo "-- parser-scope failures (first 15):"
-  grep -E '^(MISMATCH|PARSE_ERR)' "$WORK/fails.txt" | head -15
+  echo "-- parser/desugar-scope failures (first 15):"
+  grep -E '^(MISMATCH|PARSE_ERR|DESUGAR_GAP)' "$WORK/fails.txt" | head -15
   echo "(full list: $WORK/fails.txt)"
 fi
 
-if [ "$mismatch" -gt 0 ] || [ "$bad_parse" -gt 0 ]; then exit 1; fi
+if [ "$mismatch" -gt 0 ] || [ "$bad_parse" -gt 0 ] || [ "$dgap" -gt 0 ]; then exit 1; fi
 exit 0

@@ -92,7 +92,9 @@
 - **R5 结果（2026-12-09）**：[arch/37-r5-results.md](arch/37-r5-results.md)（向量尾 hi-only 再发、上界折叠；nbody Ir −24%）
 - **R7 结果（2026-12-09）**：[arch/42-r7-results.md](arch/42-r7-results.md)（nbody 余量、前向融合、str(int) 驻留；wordfreq −29%）
 - **R26 strbuild4 结果（2026-12-10）**：[arch/67-r26-strbuild4-results.md](arch/67-r26-strbuild4-results.md)（str_build join/append 所有权融合：Ir −4.8%、墙钟 −9.9%、pa/Go 1.88→~1.69）
+- **R29 自举前端链（2026-12-11）**：[arch/72-r29-selfhost.md](arch/72-r29-selfhost.md)（脱糖 99.3%、typecheck 93.4%、asm 29/29、e2e 15/15、str 下标 O(n²)→O(n)）
 - **R28 自举启动（2026-12-11）**：[arch/70-r28-selfhost.md](arch/70-r28-selfhost.md)（pa 词法/语法/asm 原型逐字节对拍；构建规模基座：100k 行 J=8 冷 4.96s、热 0.35s；增量 0.1–1s）
+- **R29 自举前端脱糖（2026-12-11）**：[arch/71-r29-desugar.md](arch/71-r29-desugar.md)（pa 重写 desugar：ast 对拍 92.7%→99.3%（725/730），parser/脱糖差异 0；剩 5 个 dataclass 展开属 typecheck）
 - **R27 结果（2026-12-10）**：[arch/68-r27-results.md](arch/68-r27-results.md)（fib 0.93 反超 Go、queue_sim 1.37、str_build 1.48、net M≥4 缩放判据；EXIT_DEC_ELIDE 回滚）
 - **R26 结果（2026-12-10）**：[arch/67-r26-results.md](arch/67-r26-results.md)（obj_dispatch 0.81、queue_sim 1.51、str_build 1.59、nqueens 1.13）
 - **R25 结果（2026-12-10）**：[arch/66-r25-results.md](arch/66-r25-results.md)（fasta 1.01、dict_wordfreq 1.04、queue_sim 归因更正、nqueens R9 遗留 bug）

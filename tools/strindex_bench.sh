@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+# strindex_bench.sh -- 非 ASCII str 下标/切片性能回归（R29 懒码点边界索引）。
+#
+# 背景：非 ASCII 串的 s[i] 曾经每次从字节 0 重扫（O(i)），大文件顺序访问退化成
+# O(n^2)。本脚本生成一份「大部分 ASCII + 少量多字节字符」的语料（默认 581422
+# 字节，模仿 CPython pydoc_data/topics.py 的形状），用 pa 程序做顺序求和、
+# 伪随机下标求和、切片求和，报告墙钟与峰值 RSS。
+#
+# 用法：
+#   tools/strindex_bench.sh                 # 合成 581422 字节语料
+#   tools/strindex_bench.sh --size 131072   # 指定字节数（斜率对比用）
+#   tools/strindex_bench.sh --corpus FILE   # 用真实文件
+#   tools/strindex_bench.sh --flag-off      # PYADAMAS_STR_CP_INDEX=0（旧策略，预期慢）
+# 环境：
+#   PYADAMAS=<编译器>     默认 <repo>/build/lead/pyadamas
+#   PYADAMAS_BENCH_OUT=<目录>  产物目录（默认 mktemp -d）
+# 退出码：0 = 跑完（不看绝对阈值，看输出数字）；2 = 参数/构建错误。
+set -uo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+PYADAMAS=${PYADAMAS:-$ROOT/build/lead/pyadamas}
+SIZE=581422
+CORPUS=""
+FLAG_OFF=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --size) SIZE=${2:?}; shift 2 ;;
+    --corpus) CORPUS=${2:?}; shift 2 ;;
+    --flag-off) FLAG_OFF=1; shift ;;
+    -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
+    *) echo "unknown argument: $1" >&2; exit 2 ;;
+  esac
+done
+[ -x "$PYADAMAS" ] || { echo "error: 编译器不存在: $PYADAMAS" >&2; exit 2; }
+OUT=${PYADAMAS_BENCH_OUT:-$(mktemp -d)}
+mkdir -p "$OUT"
+
+if [ -z "$CORPUS" ]; then
+  CORPUS=$OUT/corpus.py
+  python3 - "$CORPUS" "$SIZE" <<'PY'
+import sys
+path, size = sys.argv[1], int(sys.argv[2])
+# 与 topics.py 同形：绝大多数是 ASCII，少量 1/2/3 字节 UTF-8 字符。
+filler = 'The quick brown fox jumps over the lazy dog. 0123456789\n'
+extras = ['\u00e9', '\u4e2d', '\u03b2', '\U0001f600']
+buf = []
+n = 0
+i = 0
+while n < size:
+    if i % 233 == 0:
+        ch = extras[(i // 233) % len(extras)]
+    else:
+        ch = filler[i % len(filler)]
+    buf.append(ch)
+    n += len(ch.encode())
+    i += 1
+open(path, 'w', encoding='utf-8', newline='').write(''.join(buf))
+PY
+fi
+
+cat > "$OUT/bench.py" <<'PY'
+import sys
+
+M = 1000000007
+
+
+def main() -> None:
+    f = open(sys.argv[1], "r", encoding="utf-8", newline="")
+    s: str = f.read()
+    f.close()
+    n: int = len(s)
+    print("meta", n, len(s.encode()))
+    h: int = 0
+    i: int = 0
+    while i < n:
+        h = (h * 131 + ord(s[i])) % M
+        i += 1
+    print("seq_checksum", h)
+    r: int = 0
+    k: int = 0
+    while k < n // 4:
+        idx: int = (k * 7919) % n
+        r = (r * 131 + ord(s[idx])) % M
+        k += 1
+    print("rand_checksum", r)
+    g: int = 0
+    j: int = 0
+    while j < n:
+        part: str = s[j:j + 3]
+        g = (g * 131 + len(part)) % M
+        m: int = 0
+        while m < len(part):
+            g = (g * 131 + ord(part[m])) % M
+            m += 1
+        j += 5
+    print("slice_checksum", g)
+
+
+main()
+PY
+
+"$PYADAMAS" build -O2 "$OUT/bench.py" -o "$OUT/bench" >/dev/null 2>&1 || {
+  echo "error: pa 程序构建失败" >&2; exit 2; }
+echo "corpus: $CORPUS ($(wc -c < "$CORPUS") bytes)"
+echo "compiler: $PYADAMAS"
+[ "$FLAG_OFF" = 1 ] && echo "flag: PYADAMAS_STR_CP_INDEX=0 (旧策略)" || echo "flag: PYADAMAS_STR_CP_INDEX 默认（开）"
+RUN=(env)
+[ "$FLAG_OFF" = 1 ] && RUN+=(PYADAMAS_STR_CP_INDEX=0)
+if command -v /usr/bin/time >/dev/null 2>&1; then
+  "${RUN[@]}" /usr/bin/time -f 'wall=%e s maxrss=%M KB' "$OUT/bench" "$CORPUS"
+else
+  t0=$(date +%s%N); "${RUN[@]}" "$OUT/bench" "$CORPUS"; t1=$(date +%s%N)
+  echo "wall=$(( (t1 - t0) / 1000000 )) ms"
+fi

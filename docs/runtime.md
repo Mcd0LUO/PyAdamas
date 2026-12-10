@@ -69,7 +69,7 @@ typedef struct PyAdamasRc {
 
 | 类型 | 大小 | 布局 |
 |---|---|---|
-| `PyAdamasStr` | 40 B | `pub`@0（码点数；bytes 是字节数）、`len`@8（UTF-8 字节数）、`hash`@16（SSO 内联区）、`data`@24、`chash`@32（字典哈希缓存） |
+| `PyAdamasStr` | 40 B | `pub`@0（码点数；bytes 是字节数）、`len`@8（UTF-8 字节数）、`hash`@16（SSO 内联区；长串运行时挂非 ASCII 懒码点索引指针，字面量存编译期字典哈希）、`data`@24、`chash`@32（字典哈希缓存） |
 | `PyAdamasList` | 48 B | `len`@0、`cap`@8、`data`@16、`elem_kind`@24、`heap_bits`@32（kind 2 的逐元素堆位图）、`bits_cap`@40 |
 | `PyAdamasDict` | 112 B | `len`@0；热区前 64 字节 = `entries`/`index`/`order` 三个指针 + 8 个 int32（`cap`/`icap`/`nent`/`itomb`/`free_head`/`ord_len`/`head`/`tail`）；温区 = `key_kind`/`key_own`/`val_own`/`saw_heap` + `hash_slot`/`eq_slot`/`version`/`default_factory` |
 | `PyAdamasDictEntry` | 32 B | `hash`/`key`/`val` 各 8B、`prev`/`next` 两个 int32（插入顺序链表） |
@@ -187,8 +187,26 @@ exact-RC，必须等索引开关定下来再初始化）。于是单字节 ASCII
 
 字符串迭代有**顺序游标**（`pa_str_char_at_cursor`）：降级器为 `for ch in s` /
 `enumerate` / `zip` / 推导式 / 生成器各分配一对 int64 槽，命中「紧接着上一个码点」
-时 O(1)，否则退回从头扫。没有游标时 `s[i]` 是 O(i)，长串顺序迭代会退化成 O(n²)。
-全 ASCII 串走快路径（码点下标即字节偏移），成本与改动前一致。
+时 O(1)。
+
+非 ASCII 串另有**懒码点边界索引**（`PYADAMAS_STR_CP_INDEX`，`runtime-env`，
+默认开、`=0` 回退旧策略）：`str_cp_to_byte` 首次随机下标/切片时在
+`PyAdamasStr::hash` 上挂一个**渐进增长**的 int32 偏移表（`StrCpIndex` 头 + 条目），
+只填到本次用到的码点、容量按 2 倍增长（首块 32 条，每条 4 字节，单串上限
+1M 条 = 4 MiB）；表满、或 `len > 2GiB-8`（int32 放不下偏移）的串保留
+「最近扫描点」hint 续扫。因此 `s[i]` 从旧实现的「每次从字节 0 重扫」的 O(i)
+变成建表后 O(1)（建表本身摊还 O(1)/码点），长串顺序下标/切片不再 O(n²)。
+R29 实测：581KB 的 CPython `pydoc_data/topics.py`（2488 个非 ASCII 字节，
+579778 码点）顺序 `s[i]` 求和从 **~244s（131KB 前缀实测 12.4s，按 O(n²)
+外推；全量实测 >148s 未跑完）** 降到 **0.02s**（RSS 5.4MB）；
+`tests/run/str_cp_index.py` 用 N/2N 斜率卡住回归。
+
+索引是纯缓存：字符串不可变；唯一的原地改写 `pa_str_iadd_slot` 在改内容前
+`free` 表；RC/GC 的每条块释放路径（`str_pool_put` / `gc_free_body` /
+`gc_free_body_fast_exit`）都调 `str_cp_index_free`。SSO 短串（`hash` 是字符区）
+与只读字面量（IMMORTAL：`hash` 存编译期字典哈希、且不可写）不挂表，走原有
+线性扫描。全 ASCII 串仍走「码点下标即字节偏移」的 O(1) 快路径，成本与改动前
+一致。`=0` 回退旧策略：只给 `len <= 64KB` 的串建整表、上限 64K 码点。
 
 ### 列表
 
