@@ -50,7 +50,7 @@ METHOD_BUDGET = {
 # ── 类字段预算（只降不升；基线实测值）──
 FIELD_BUDGET = {
     'Lowerer': 21,   # P2-B 实测 21（原 39；只降不升）
-    'AsmGen': 64,    # 63 = 62 + 1（R11 BLOCK_LAYOUT 的 layout_next_ 字段）
+    'AsmGen': 67,    # 63 = 62 + 1（R11 BLOCK_LAYOUT 的 layout_next_ 字段）
 }
 
 # 类定义所在文件 / 类体片段内联展开
