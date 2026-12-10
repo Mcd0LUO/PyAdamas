@@ -185,7 +185,6 @@ PYADAMAS_VECT_SQRTPD | env | experimental | on | 1 | key | docs/experiment-switc
 PYADAMAS_VERIFY_IR | env | diagnostic | 0 | 0 | n-a | docs/ir-verify.md | IR 校验模式：1=报告、2=违规中止编译
 PYADAMAS_VERSION | macro | stable | CHANGELOG 最新版本 | 0 | n-a | docs/compile-speed.md | 编译器版本串（只生成一个头、只被 ir/version.cpp 包含）
 PYADAMAS_VT_ISOLATE | env | experimental | off | 0 | n-a | docs/mn-concurrency-design.md | P2 隔离模式：go/make_chan 只允许标量等静态边界检查
-PYADAMAS_VT_NO_GIL | runtime-env | stable | on（M>1 无 GIL；M=1 无影响） | 0 | n-a | docs/net-lib-design.md | runtime/rt_vthread.c 读取（vt_ensure 一次性；需 per-M 堆，M>1 默认开）：0.903 起 M>1 一律默认无 GIL（不再要求 PYADAMAS_VT_ISOLATE）；=0 强制回 GIL token 串行，仅作排查兼容性的逃生口，不在支持矩阵内、不保证 M>1 并发正确性（R17 实测 fanin M=3/8 有既有 refcount flake）；支持矩阵只有 M=1 与 M>1 无 GIL
 PYADAMAS_VT_SPIN | runtime-env | experimental | on（25us） | 0 | n-a | docs/net-lib-design.md | runtime/rt_vthread.c 读取：M>1 调度器空闲时先在本 M 的 fd 等待集上 poll(0) 空转一小段（默认 25µs，命中即停、连续落空按 25µs→50µs→…→1ms 退避，并按实测唤醒开销/长短等待比自适应决定是否值得空转），把跨核唤醒延迟从「内核调度唤醒」降到「下一次 poll」；=0 关闭，=N 改预算
 PYADAMAS_VT_NO_GIL | stale | diagnostic | n-a | 0 | n-a | - | R18 已删除：GIL 彻底移除，运行时不再读取该变量（M>1 一律无 GIL 并发；M=1 单线程）；历史名仅留档
 PYADAMAS_VT_SPIN_GIL | stale | diagnostic | n-a | 0 | n-a | - | R18 已删除：GIL 彻底移除，空闲 spin 的「非并发模式自动关」门槛随 GIL 一并删除，运行时不再读取；历史名仅留档
