@@ -1007,7 +1007,10 @@ int64_t pa_vt_wait_fd_nowait(int64_t fd, int64_t events) {
    稀疏/突发型负载（每次 spin 都等不到数据）会按 25µs→50µs→…→1ms 退避，避免
    把 CPU 烧在必然的等待上；一旦命中立即清零退避——延迟敏感期持续自旋。
    只影响 M>1：M=1 没有跨核唤醒，走原路径（行为逐字节不变）。
-   PYADAMAS_VT_SPIN=0 关闭；=N 改单次预算（µs，0..10000）。 */
+   PYADAMAS_VT_SPIN=0 关闭；=N 改单次预算（µs，0..10000）。
+   netgil/R17：GIL 模式（M>1 且 NO_GIL=0）默认禁用 spin —— 压测显示 spin 会在
+   「另一 M 仍在跑用户代码」的窗口里锁外 rq_push，放大既有并发缺陷；见
+   vt_spin_idle() 内说明与 PYADAMAS_VT_SPIN_GIL（复现用强制开关）。 */
 #define VT_SPIN_WINDOW_NS 400000LL
 #define VT_SPIN_BACKOFF_MAX_NS 1000000LL
 /* 睡眠唤醒开销低于该阈值时，空转（poll 系统调用 + 占 CPU）比睡下去更贵 —— 不 spin。
@@ -1042,6 +1045,22 @@ static int vt_spin_idle(void) {
     PaVtM* m = VTM;
     int us = vt_spin_budget_us();
     if (us <= 0) return 0;
+    /* netgil/R17：GIL 模式（M>1 + PYADAMAS_VT_NO_GIL=0）默认不 spin。
+       压测（M=2/3/8 × pp/udp/stream/fanin 各 60 轮）显示：GIL 模式下 spin 会让
+       本 M 阻塞方在「另一 M 仍在跑用户代码」的窗口里 poll(0) 命中并 rq_push，
+       把调度器锁外的堆/RC 操作与用户代码的并发窗口放大到 3–7% 的
+       refcount 损坏（runtime error: refcount decrement on a freed object）；
+       同口径 spin=0 是 0/180。GIL 模式本就是 NO_GIL 语义契约的逃生口
+       （排查兼容性用），正确性优先于唤醒延迟：默认关闭 spin 预算。
+       PYADAMAS_VT_SPIN_GIL=1 可强制打开（已知不安全，仅供复现/压测）。 */
+    if (!vt_no_gil) {
+        static int force_gil_spin = -1;
+        if (force_gil_spin < 0) {
+            const char* f = getenv("PYADAMAS_VT_SPIN_GIL");
+            force_gil_spin = (f && f[0] == '1') ? 1 : 0;
+        }
+        if (!force_gil_spin) return 0;
+    }
     int64_t now = vt_now_ns();
     if (m->spin_next_ns > now) return 0;          /* 退避中 */
     if (m->wake_ns < VT_SPIN_MIN_WAKE_NS) return 0;   /* 睡下去很便宜：不值得空转 */
@@ -1142,7 +1161,10 @@ static void vt_sched_loop(void) {
             /* netio5：有 fd 等待者且刚活动过 → 先空转一小段等对端把数据推过来，
                命中则不必进内核睡眠（省一次唤醒延迟）。定时器待处理时不做，避免
                推迟 timer 到期。 */
-            if (!vt_timers && vt_spin_idle()) { gil_lock(); continue; }
+            /* netgil/R17：这里只 continue，不能 gil_lock()——循环顶部已统一 gil_lock()，
+               再锁一次在 GIL 模式（PYADAMAS_VT_NO_GIL=0 且 M>1）触发 [gil-recursive]
+               直接 abort。NO_GIL 下 gil_lock 是空操作，故该 bug 只在 GIL+spin 路径可见。 */
+            if (!vt_timers && vt_spin_idle()) continue;
             if (vt_timers) {
                 int64_t now = vt_now_ms(), earliest = INT64_MAX;
                 for (PaVt* t = vt_timers; t; t = t->wait_next)
