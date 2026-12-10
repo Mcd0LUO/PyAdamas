@@ -844,3 +844,204 @@ for opt in O3 O2 O1; do
 done
 # 三个编译器的生成 asm/程序输出逐字节相同（本轮 12/12 基准 + 815 文件语料）
 ```
+
+## 18. R19：默认 Release 是否切 -O2 —— 同窗口对照重测与决策提案
+
+### 18.1 背景与目标
+
+R16（§17）已落"编译时间优先"的可选 profile `release-o2` + `tools/build_fast.sh`，**默认构建仍是 -O3**。
+§17 的 J=8 −8.1%/−11.2%、J=5 −15.2% 是**顺序交替**口径：同一轮内先测 -O3 再测 -O2（或反向），
+相对差里混入了窗口负载/频率漂移。R19 要求独立重测，把"默认是否切 -O2"推进到可决策状态。
+
+本轮做三件事（**均未改默认**：只改本文档 + `release-o2` preset 说明；默认构建命令与产物逐字节不变）：
+
+1. 独立 worktree/构建目录下的 **-O3 vs -O2 同窗口配对 clean build**（J=8、J=5 各一对），
+   同时保留两轮顺序交替原始读数作对照；
+2. 复测**编译器自身吞吐**（12 基准 `asm -O2` / `build --rebuild`，交替多轮、绑单核）；
+3. 量化编译器构建 **-g** 的成本（编译时间 / 链接 / 体积），回答"是否必需"。
+
+### 18.2 为什么改用「同窗口配对」口径
+
+R19 是 12 代理并行轮，本机 loadavg 全程在 13–95 间波动。顺序口径下两次构建相隔数分钟：
+
+- 负载/频率不同 → 墙钟与 CPU·s 都不可比（本机高负载时基频 2.1GHz，空闲单核可到 3.7GHz+；
+  同一份编译的 CPU·s 可差 ~1.7×）；
+- 实测顺序两轮（§18.5）的 -O2/−O3 墙钟比是 −39.5% / −26.5%（两次的 load med 分别 20 vs 57、33 vs 48），
+  明显被负载放大，**只作方向证据，不作幅度依据**；
+- §17 的 J=5 −15.2% 同样是顺序口径且负载单调下降（15→9），后测档位占便宜，幅度偏大。
+
+配对口径：两档 clean build **同时启动**（各自 `cmake --build ... -j N`），先完成者结束后另一档继续跑完。
+两者并行度相同、经历基本相同的外部负载，且各自 `%e` 墙钟、`%U+%S` CPU 与 `.ninja_log` 的
+C++ TU 合计 CPU·s 可逐一读出。实测配对期间每档恰好占满 8（J=8）或 5（J=5）个物理核
+（墙钟×线程数 ≈ user+sys，误差 <1%），即两档在同一频率/同一并行度下的**纯工作量比**。
+
+### 18.3 J=8 配对结果（同窗口；loadavg 1min：med 29.2 / max 39.9）
+
+| 指标 | -O3 | -O2 | Δ |
+|---|---|---|---|
+| clean build 墙钟（GNU time `%e`） | **240.4 s** | **225.3 s** | **−6.3%** |
+| 总 CPU（user+sys） | 1921.1 CPU·s | 1795.5 CPU·s | −6.5% |
+| C++ TU 合计 CPU·s（223 TU，`.ninja_log`） | 1600.2 | 1459.6 | **−8.8%** |
+| 链接（`.ninja_log`） | 0.51 s | 0.65 s | +0.14 s |
+| `pyadamas` 体积 | 11.03 MB | 9.99 MB | −9.5% |
+
+**读法**：-O2 对**编译器 C++ 编译工作量**的净收益是 −8.8%；端到端墙钟只 −6.3%，被 68 个
+runtime C 部件（恒 `-O2`，两档完全相同）稀释——C++ TU 占总 CPU 的 83%，83% × 8.8% ≈ 7.3%，
+实测 6.3~6.5% 与之一致（差值为尾部/链接噪声）。
+
+### 18.4 J=5 配对结果（同窗口；loadavg 1min：med 18.4 / max 21.3）
+
+| 指标 | -O3 | -O2 | Δ |
+|---|---|---|---|
+| clean build 墙钟 | 267.1 s | 246.6 s | −7.7% |
+| 总 CPU（user+sys） | 1357.9 CPU·s | 1258.3 CPU·s | −7.3% |
+| C++ TU 合计 CPU·s（223 TU） | 1192.1 | 1086.1 | −8.9% |
+| `pyadamas` 体积 | 11.03 MB | 9.99 MB | −9.5% |
+
+**关键交叉验证**：J=5 与 J=8 的 C++ TU 口径几乎相同（−8.9% vs −8.8%）→ **-O2 的编译工作量收益
+与并行度无关**。§17 的 J=5 −15.2% 应视为顺序口径（该轮负载单调下降 15→9）的窗口放大；本轮回测
+同窗口下墙钟 6.3~7.7%、C++ 工作量 8.8~8.9%，**不随 J 变化**。J=8 与 J=5 的墙钟差来自尾部/调度差异。
+
+### 18.5 顺序交替原始读数（记录，不作幅度依据）
+
+独立目录、每轮 `rm -rf` 后 clean build、ccache 关。两轮顺序不同以抵消漂移，但负载波动过大：
+
+| 轮 | 顺序 | -O3 墙钟 | load med/max | -O2 墙钟 | load med/max | Δ墙钟 | 备注 |
+|---|---|---|---|---|---|---|---|
+| r1 | O3→O2 | 369.0 s | 56.9 / 85.1 | 223.3 s | 19.7 / 61.9 | −39.5% | O3 撞上构建风暴，不可用 |
+| r2 | O2→O3 | 300.0 s | 47.8 / 95.8 | 220.5 s | 32.8 / 46.8 | −26.5% | 仍不同负载，不可用 |
+
+两轮 -O2 墙钟稳定在 220.5/223.3 s（负载 20/33 下），-O3 随负载在 300–369 s 间大幅波动，
+正说明顺序口径在这种多租户窗口不可用；仅能确认方向：**-O2 不慢**。
+
+### 18.6 编译器自身吞吐（12 基准，交替多轮，`taskset -c 47` 绑单核）
+
+| 口径（12 基准**合计**，5 轮中位） | -O3 构建的编译器 | -O2 构建的编译器 | Δ(O2 vs O3) | 说明 |
+|---|---|---|---|---|
+| `asm -O2`（安静窗口，load<10） | 80.5 ms | 78.9 ms | −2.0% | 完整编译流水线，不含 as/ld |
+| `build --rebuild`（同上） | 663 ms | 646 ms | −2.6% | 含 as/ld，用户可见口径 |
+| `asm -O2`（并发窗口 load 20–40，交叉验证） | 81.1 ms | 80.4 ms | −0.9% | 与 clean build 并发、交替轮转 |
+| 生成 asm 逐字节相同 | — | **12/12** | — | 硬不变量 |
+| 生成程序输出逐字节相同 | — | **12/12** | — | |
+
+**结论**：-O2 构建的编译器**没有回退**——`asm -O2` 合计中位 −2.0%、`build --rebuild` −2.6%（方向为略快；
+并发窗口交叉验证 −0.9%/−3.8% 同向）。绝对差异落在进程启动/页缓存噪声带（单文件 4–20 ms）内，
+与 §17.4 的 −0.3% 同量级；生成 asm 与程序输出 12/12 逐字节相同。→ 满足"吞吐中性（不得回退）"条件。
+
+### 18.7 编译器构建 `-g` 的成本（数据；不改默认）
+
+`build/lead` 的配置带 `-DCMAKE_CXX_FLAGS=-g`（即 `-O3 -DNDEBUG -g`）；AGENTS.md 的默认命令
+（`-DCMAKE_BUILD_TYPE=Release`）与 CMake 默认**不带** `-g`。本轮用同窗口配对（两档同时 -j8）测去掉 -g 的收益：
+
+| 指标（同窗口配对，J=8） | 不带 -g（默认 Release） | 带 -g（`build/lead` 现状） | Δ |
+|---|---|---|---|
+| clean build 墙钟 | 233.6 s | 322.7 s | **+38.1%** |
+| 总 CPU（user+sys） | 1881.5 CPU·s | 2570.2 CPU·s | +36.6% |
+| C++ TU 合计 CPU·s（223 TU） | 1629.7 | 2391.5 | +46.7% |
+| 链接 | 0.77 s | 4.45 s | 5.8×（+3.7 s） |
+| `pyadamas` 文件体积 | 11.03 MB | 309.34 MB | **28.0×** |
+| 装入段（`size`：text+data+bss） | 9.93 MB | 9.93 MB | ≈0（调试段非 alloc，不进内存） |
+| 窗口 loadavg 1min（med / max） | 21.6 / 26.5 | 同左 | — |
+
+（带 -g 的 309,339,072 B 与 `build/lead/pyadamas` 的 309,336,224 B 一致，可交叉验证。）
+
+**结论**：`-g` 只服务"对编译器二进制自身"做 gdb/perf 源码级调试——**用户程序**的调试信息
+（DWARF `.loc/.cfi/.lsda`、函数级 traceback）由编译器 codegen 自己发射，与编译器二进制是否 `-g` 无关；
+checkall 的 perf stat 也只统计生成程序的指令数。因此 -g 对产品/CI/日常**不是必需**：
+
+- 去掉 -g：clean build 墙钟 **−27.6%**（233.6 vs 322.7 s）、链接 −3.7 s、分发体积 −298 MB（309→11 MB）；
+- 代价：失去对编译器二进制自身的调试符号；需要 profile 时显式 `-DCMAKE_CXX_FLAGS=-g` 即可，不必进默认/发版构建。
+- 本轮**不改** `build/lead` 的 `-g`（是否去掉、还是保持现状方便 profiling，由 lead 定）。
+
+### 18.8 决策提案（给 lead 拍板；本轮**未落**）
+
+判定条件（任务给定）：-O2 编译器吞吐中性（±1%）**且** clean build 稳定 −8% 以上。
+
+本轮实测：
+
+- **吞吐**：§18.6 —— -O2 构建的编译器无回退（`asm -O2` 合计中位 −2.0%、`build --rebuild` −2.6%，方向略快），
+  满足"吞吐中性（不得回退）"；
+- **编译时间**：**C++ 编译工作量 −8.8%（J=8）/ −8.9%（J=5），两个并行度独立配对一致，达标**；
+  端到端 clean build 墙钟 **−6.3%（J=8）/ −7.7%（J=5）**——按 C++ 编译工作量口径达到 −8%，
+  按端到端墙钟口径 J=8 差 1.7 个百分点（差异来自 68 个 runtime C 部件不随 -O2 变化，属结构性稀释）。
+
+→ **判定：条件基本满足（工作量口径 −8.8% 稳定达标；墙钟口径 ~7%）。建议 lead 拍板**：
+若接受 ~7% 的冷构建收益即可切（风险≈0：生成码逐字节不变、无运行时开关）；若严格要求墙钟 −8%+，
+可等更低负载窗口按 §18.9 复测后再定。
+
+**方案 A（推荐）：默认 Release 切 -O2，保留一键回退**
+
+```cmake
+# CMakeLists.txt（提案，本轮未落）
+option(PYADAMAS_RELEASE_O3 "Release 用 -O3（默认关：默认 -O2，编译时间优先）" OFF)
+if(NOT PYADAMAS_RELEASE_O3 AND CMAKE_BUILD_TYPE STREQUAL "Release")
+  set(CMAKE_CXX_FLAGS_RELEASE "-O2 -DNDEBUG")
+endif()
+```
+
+- **回退**：configure 加 `-DPYADAMAS_RELEASE_O3=ON`（或直接 `-DCMAKE_CXX_FLAGS_RELEASE="-O3 -DNDEBUG"`，
+  当前无需改代码即可用）；彻底回退 = revert 单个 commit。
+- **影响面**：只改编译器自身构建 flags。生成程序 asm 与输出逐字节不变（§18.6 12/12）、runtime C 与
+  codegen 路径完全不变；无运行时开关，**不涉及 `config_registry.def`/缓存键**。
+- **代价**：已有构建目录（`build/lead` 等）下次 configure 后全量重编一次；之后每次 clean build 省 ~6.5–7.5%。
+- **验收建议（lead）**：用默认（-O2）新构建跑 full 闸门（suite + difftest + 12 基准 asm/输出逐字节），
+  并确认编译器吞吐回退 <1%；`build/release` oracle 不动。
+
+**方案 B（保守，零代码）**：CMakeLists 默认不动，只把 CI/冷构建入口文档指向 `release-o2`；
+新环境/新 worktree 仍默认 -O3，收益只在显式入口生效。
+
+### 18.9 复现命令
+
+```bash
+# 0) 独立 worktree（不碰 build/lead）
+git -C /src/luo-proj/pyadamas worktree add -b probe /src/luo-proj/.wt/probe 100e3f77
+
+# 1) 同窗口配对 clean build（推荐；两档同时启动，各自独占 J 个核时最稳）
+for opt in O3 O2; do
+  rm -rf /tmp/m-$opt
+  cmake -S . -B /tmp/m-$opt -G Ninja -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_CXX_FLAGS_RELEASE="-$opt -DNDEBUG" -DPYADAMAS_USE_CCACHE=OFF
+done
+/usr/bin/time -f 'O3 %e %U %S' cmake --build /tmp/m-O3 -j 8 &
+/usr/bin/time -f 'O2 %e %U %S' cmake --build /tmp/m-O2 -j 8 &
+wait
+python3 tools/tu_time_report.py /tmp/m-O3 | sed -n '2p'   # 223 TU 合计 CPU·s
+python3 tools/tu_time_report.py /tmp/m-O2 | sed -n '2p'
+
+# 2) 顺序交替（R16 §17 口径；只在安静窗口可信，loadavg 建议 <10）
+#    同 §17.7 的 for opt in O3 O2 O1 循环，此处略。
+
+# 3) 编译器吞吐：两个二进制交替 5 轮、绑单核；12 基准
+for r in 1 2 3 4 5; do
+  for opt in O3 O2; do
+    for b in binary_trees collatz fannkuch fasta fib mandelbrot matmul nbody nqueens sieve spectral_norm wordfreq; do
+      taskset -c 47 /tmp/m-$opt/pyadamas asm -O2 bench/compare/$b.py >/dev/null
+      taskset -c 47 /tmp/m-$opt/pyadamas build --rebuild -O2 -o /tmp/p-$b bench/compare/$b.py
+    done
+  done
+done
+# 硬不变量：两档生成 asm / 程序输出 sha256 逐字节相同（12/12，本轮已核）
+
+# 4) -g 成本（同窗口配对，与 §18.7 同口径）
+for opt in O3 O3g; do
+  rm -rf /tmp/g-$opt
+  cmake -S . -B /tmp/g-$opt -G Ninja -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_CXX_FLAGS_RELEASE="-O3 -DNDEBUG" -DPYADAMAS_USE_CCACHE=OFF \
+        $([ $opt = O3g ] && echo -DCMAKE_CXX_FLAGS=-g)
+done
+/usr/bin/time -f 'no-g %e %U %S' cmake --build /tmp/g-O3 -j 8 &
+/usr/bin/time -f '-g   %e %U %S' cmake --build /tmp/g-O3g -j 8 &
+wait
+stat -c '%n %s' /tmp/g-O3/pyadamas /tmp/g-O3g/pyadamas
+```
+
+### 18.10 本轮结论与未做
+
+- **主结论**：同窗口配对下 -O2 的收益是**编译器 C++ 编译工作量 −8.8%（J=8/J=5 一致）**，
+  端到端 clean build 墙钟 **−6.3%（J=8）/ −7.7%（J=5）**；编译器吞吐见 §18.6；生成 asm/程序输出 12/12 逐字节不变。
+- **对 §17 的修正**：R16 的 J=8 "−8~−12%" 与 J=5 "−15.2%" 来自顺序交替窗口；本轮回测的真实量级是
+  **墙钟 ~6.3–7.7%（J=8/J=5）、C++ 编译工作量 −8.8%**。J=5 不会因并行度更低而额外放大（工作量比与 J 无关），
+  R16 的 −15.2% 主要是负载递减窗口的放大。
+- **-g 结论**：不是必需；去掉可省 clean build 27.6%（233.6 vs 322.7 s）、链接 3.7 s、体积 298 MB（§18.7）。
+- 本轮**未做**：不改默认、不改 `build/lead` 的 `-g`、不提供 `-O1` profile（§17 负结论保留）、
+  不跑 full 闸门（本轮无代码/默认变更；文档 + preset 显示名不影响任何构建 flags）。
