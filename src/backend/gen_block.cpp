@@ -31,6 +31,17 @@ static bool idx_bin_mem_on() {
     return on;
 }
 
+// R33 PYADAMAS_LOAD_BIN_MEM（默认开，=0 逐字节回退）：单次使用的 unchecked
+// 下标装载直接作为紧随整数 Bin 的内存操作数（判据是 gen_block 里的局部 lambda，
+// 不占 AsmGen 方法预算）。见 docs/arch/79-r33-affine-ptr.md。
+static bool load_bin_mem_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_LOAD_BIN_MEM");
+        return !(v != nullptr && v[0] == '0' && v[1] == '\0');
+    }();
+    return on;
+}
+
 void AsmGen::gen_block(const Block& b) {
         alias_.clear();
         const_val_.clear();
@@ -122,6 +133,75 @@ void AsmGen::gen_block(const Block& b) {
         // R27 SLOT_FWD(2)：本块内要转发掉的那个 load.slot 的指令下标
         // （由融合掉 store 的那次迭代设置，下一次迭代消费）。
         size_t fwd_load_at = b.insts.size();
+        // R33（PYADAMAS_LOAD_BIN_MEM，默认开；=0 逐字节回退）：单次使用的
+        // unchecked 下标装载只被紧随的整数 Bin 读 → 元素装载整条不发，别名
+        // 到元素内存操作数（`orq (base,idx,8), %rax`）。写成块内局部 lambda
+        // 不占 AsmGen 方法预算；判据见 docs/arch/79-r33-affine-ptr.md。
+        // 用纯 IR 结构判据：中间只允许「发射 0 条」的槽读/常量，以及同组的
+        // 其它 unchecked 装载（它们自己也会命中本判据、同样不发射）；raw
+        // 装载要求基址已在寄存器、索引是寄存器/立即数（否则会经 scratch，
+        // 两个装载的 scratch 会互相覆盖）；非 raw 的 data 指针走 scratch，
+        // 只允许与消费者紧邻。
+        auto fuse_load_bin_mem = [&](size_t li, size_t* j) -> bool {
+            if (opt_ < 2 || !idx_fast_on() || !load_bin_mem_on()) return false;
+            if (li + 1 >= b.insts.size()) return false;
+            const Inst& ld = b.insts[li];
+            if (ld.op != IrOp::IndexLoadUnchecked) return false;
+            if (ld.dst == kNoReg || ld.dst >= use_count_.size()) return false;
+            if (use_count_[ld.dst] != 1 || cross_block_[ld.dst]) return false;
+            if (tag_.tags_enabled && vreg_tagged(ld.dst)) return false;
+            TypePtr lt = ty_of(ld.dst);
+            if (!lt || (lt->kind != TyKind::Int && lt->kind != TyKind::Bool))
+                return false;
+            if (is_fixed_int(lt)) return false;
+            if (ld.raw_data_base) {
+                if (src_mop(ld.a).kind != MOperandKind::Reg) return false;
+                const MOperand& ix = src_mop(ld.b);
+                if (ix.kind != MOperandKind::Reg && ix.kind != MOperandKind::Imm)
+                    return false;
+            }
+            size_t jj = li + 1;
+            int scanned = 0;
+            while (jj < b.insts.size() && scanned < 4) {
+                const Inst& x = b.insts[jj];
+                if (x.op == IrOp::Bin && (x.a == ld.dst || x.b == ld.dst)) break;
+                if (inst_emits_nothing_at(b, jj)) {
+                    ++jj;
+                    ++scanned;
+                    continue;
+                }
+                if (x.op == IrOp::IndexLoadUnchecked && x.dst != kNoReg &&
+                    x.dst < use_count_.size() && use_count_[x.dst] == 1 &&
+                    !cross_block_[x.dst] && x.raw_data_base &&
+                    src_mop(x.a).kind == MOperandKind::Reg) {
+                    ++jj;
+                    ++scanned;
+                    continue;
+                }
+                return false;
+            }
+            if (jj >= b.insts.size()) return false;
+            const Inst& nx = b.insts[jj];
+            if (nx.op != IrOp::Bin || nx.dst == kNoReg || !nx.ty) return false;
+            if (ir_is_float(nx.ty) || is_fixed_int(nx.ty)) return false;
+            if (nx.ty->kind != TyKind::Int && nx.ty->kind != TyKind::Bool) return false;
+            if (tag_.tags_enabled && is_unk_ty(ty_of(nx.dst))) return false;
+            if (nx.a != ld.dst) {
+                if (nx.b != ld.dst) return false;
+                if (!bin_commutative(nx.bop) && nx.bop != BinKind::Sub) return false;
+            }
+            for (size_t k = li + 1; k < jj; ++k) {
+                const Inst& x = b.insts[k];
+                if (x.op != IrOp::IndexLoadUnchecked) continue;
+                if (x.dst == kNoReg || x.dst >= use_count_.size()) return false;
+                if (use_count_[x.dst] != 1 || cross_block_[x.dst]) return false;
+                if (block_use_.first_use(x.dst) != static_cast<int>(jj)) return false;
+            }
+            if (!ld.raw_data_base && jj != li + 1) return false;
+            *j = jj;
+            return true;
+        };
+
         size_t i = 0;
         while (i < b.insts.size()) {
             const Inst& in = b.insts[i];
@@ -223,6 +303,26 @@ void AsmGen::gen_block(const Block& b) {
                     alias_[l0.dst] = m0;
                     alias_[l1.dst] = m1;
                     i += 2;
+                    continue;
+                }
+            }
+
+            // R33（PYADAMAS_LOAD_BIN_MEM，默认开）：单次使用的 unchecked 下标装载
+            // 只被紧随（中间只隔着不发射指令/同组装载）的整数 Bin 读 → 元素
+            // 装载整条不发，别名到元素内存操作数（`orq (base,idx,8), %rax`）。
+            if (i + 1 < b.insts.size()) {
+                size_t lb_j = 0;
+                if (fuse_load_bin_mem(i, &lb_j)) {
+                    set_loc(in.line);
+                    comment_inst(in);
+                    comment("idx load -> bin mem operand (fused)");
+                    idx_fast_flags_ |= kIdxMemBinPending;
+                    gen_inst(in);
+                    idx_fast_flags_ &= ~kIdxMemBinPending;
+                    alias_[in.dst] =
+                        idx_mem_alias_.empty() ? MOperand("%rax") : idx_mem_alias_;
+                    idx_mem_alias_.clear();
+                    ++i;
                     continue;
                 }
             }

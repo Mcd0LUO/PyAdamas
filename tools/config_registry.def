@@ -31,7 +31,9 @@
 #   python3 tools/check_config_registry.py
 
 PYADAMAS_ALIGN_CHECK | env | diagnostic | off | 1 | key | docs/stack-alignment.md | 每个函数入口插入 rsp 对齐自检（不齐 ud2），用于定位栈对齐破坏；会改 asm，已进缓存键
-PYADAMAS_AND_FUSE | env | experimental | off | 1 | key | docs/arch/77-r32-nqueens-and-fuse.md | R32 短路 and 链急切求值融合（opt-in）：cmp.eq(x_i,0) 的链式分支改写成「急切算完 + OR 合并 + 单分支」。单独开会把 nqueens Ir +59%/墙钟 +28%（缺仿射下标强度削减），默认关；手写 asm 配套后 −52.8% 墙钟
+PYADAMAS_AND_FUSE | env | experimental | on | 1 | key | docs/arch/77-r32-nqueens-and-fuse.md | R32/R33 短路 and 链急切求值融合：cmp.eq(x_i,0) 的链式分支改写成「急切算完 + OR 合并 + 单分支」，消掉数据相关分支。R32 单独开负收益（nqueens 墙钟 +28%）；R33 配套仿射指针（AFFINE_PTR）+ 装载→Bin 内存操作数融合后转正，默认开，=0 逐字节回退
+PYADAMAS_LOAD_BIN_MEM | env | experimental | on | 1 | key | docs/arch/77-r32-nqueens-and-fuse.md | R33：单次使用的 unchecked 下标装载直接作为紧随整数 Bin 的内存操作数（元素装载整条不发，`orq (base,idx,8),%rax`）；中间只允许「发射 0 条」的槽读/常量与同组装载，raw 装载要求基址在寄存器。与 R31 IDX_BIN_MEM（成对装载）、LEN_CMP、STG_FWD 的判据互不重叠；默认开，=0 逐字节回退
+PYADAMAS_AFFINE_PTR | env | experimental | on | 1 | key | docs/arch/77-r32-nqueens-and-fuse.md | R33：list data 缓存槽的仿射下标强度削减 —— 循环内 data[iv ± C] 的缓存槽改存派生指针（coef=+1 存 data+C*8；coef=-1 前置求值并在 iv 写块里每轮推进 ±K*8），访问降成「派生指针+iv」或「派生指针[0]」；判据 fail-closed（唯一前置/回边、iv 唯一写且形如 iv±K、写块支配回边、该槽循环内无重载、全部 raw 访问同式）。18 例基准里只改 nqueens；默认开，=0 逐字节回退。依赖 LIST_PTR：后者 =0 时本遍同样不跑
 PYADAMAS_ALIGN_COND | env | stable | on | 1 | key | docs/experiment-switches.md | 循环头 32B 对齐只给以条件分支结尾的候选块；=0 回退到「回边目标一律对齐」（nqueens 热 continue 落点每轮 3 条 nop 被消掉，−7.6% Ir）
 PYADAMAS_ALIGN_HOTLOOP | env | experimental | on | 1 | key | - | 只在守卫链融合实际生效的函数里，把真自然循环头（支配分析回边目标）对齐到 64B 并在顺序落入时用显式 jmp 跨过填充，让热循环地址与前面代码尺寸解耦（nqueens 守卫链融合墙钟 90.9→77.3ms）；默认产物（融合关）逐字节不变，=0 时融合路径回到 R18
 PYADAMAS_CHECK_NATIVE_SIGS | env | stable | on | 0 | n-a | docs/self-hosting.md | R16：check 模式对项目代码导入的原生模块按声明式签名表解析接口（与 build 同口径），让跨模块契约拿到真实类型；签名表缺成员/关键字时按 unknown 放行（前端宽、后端严）。=0 回退到原生模块一律 unknown（R15 行为）
@@ -71,6 +73,8 @@ PYADAMAS_DIAG_TYPEREF | env | diagnostic | off | 0 | n-a | - | 打印类型引�
 PYADAMAS_DIAG_UNKNOWN_INDEX | env | diagnostic | off | 0 | n-a | docs/frontend-fixes.md | 打印 unknown 索引需求判定（A/B 诊断）
 PYADAMAS_DIVMULHI | env | experimental | on | 1 | key | docs/experiment-switches.md | R22：非 2 的幂常数除数 + 被除数可证非负时，用「单次 mulhi + 移位」魔数（udiv_magic_mulhi）算商/余数，省掉 65 位魔数必付的 addq 与被除数暂存（queue_sim 的 t%%7 每程序 1.74M 次 ⇒ 约 −7M Ir）；默认开，=0 逐字节回退
 PYADAMAS_DUMP_LAYOUT | env | diagnostic | off | 0 | n-a | docs/mi-layout.md | 打印类的多继承字段布局（base 偏移、字段索引）
+PYADAMAS_DUAL_IV_BCE | env | experimental | on | 1 | key | docs/experiment-switches.md | R33 双 IV 对消循环（while i < m: a[i]; a[m]；i 初值 0 每轮 +1、m 每轮 -1）的检查型下标版本化：入口守卫 m0 < len(base) + 存储基址 elem_kind==0，通过走 unchecked 克隆循环（含 list_data_ptr 的 data 指针缓存），失败走原检查循环；寄存器压力门控（循环内整型槽+新增缓存槽超过 callee-saved 池则放弃）；默认开，=0 时 pass 不进入、产物逐字节回退
+PYADAMAS_DUAL_IV_DBG | env | diagnostic | off | 0 | n-a | - | 打印双 IV 对消循环版本化（PYADAMAS_DUAL_IV_BCE）的命中决策（函数/头块/体块/候选访问数/守卫检查数）
 PYADAMAS_RC_IMMORTAL | env | experimental | on | 1 | key | - | R24：RC 惰性值消除 —— 数据流证明 vreg/槽的值恒为 immortal 对象或 NULL（str 下标单码点结果 / 单字节 ASCII str 字面量 / 0 常量 / 堆槽入口 0 + StoreSlot 传播）时删掉其 inc/dec/temp（本来就是空操作）；配套运行期把星平面单码点串也做成永久驻留，保证「str 下标结果恒 immortal」契约覆盖全部码点；默认开，=0 产物逐字节回退
 PYADAMAS_FN_SIG_ALIAS | env | experimental | on | 1 | key | - | R23：函数值合流签名候选别名回填（fs = [f, g]; fs[i](x) 时把等价签名的其余函数按同一份实参证据回填，tools/check_str_ops.py 依赖）；只改静态推断。默认开，=0 回退。
 PYADAMAS_ELIF_NARROW | env | experimental | on | 1 | key | - | R23：elif 条件在「前面所有分支条件为假」的环境里检查与窄化（if x is None: ... elif x.foo() 里的 x 不再是 T 与 None 的联合）。只改静态类型/守卫生成，不动槽表示；默认开，=0 逐字节回退。
@@ -234,5 +238,5 @@ PYADAMAS_WIN64_CC | macro | stable | x86_64-w64-mingw32-gcc（探测） | 0 | n-
 PYADAMAS_WIN64_RT | env | experimental | 空串（回退 RT_WIN64_*） | 0 | n-a | docs/targets.md | 覆盖 Win64 运行期对象路径
 PYADAMAS_ZERO_COST_EXC | stale | diagnostic | n-a | 0 | n-a | - | 陈旧环境变量名：只在 build_cache.cpp 缓存键里残留；真实开关是 CLI --zero-cost-exc，经 manifest 校验
 PYADAMAS_DIVMEM | env | stable | on | 1 | key | docs/experiment-switches.md | R26：src/backend/div_const.cpp 读取。mul-inverse 整除判定的 2 个 64 位魔数与常数除法 mulhi 魔数改放 .rodata，以 RIP 相对内存操作数直接参与 imulq/cmpq/mulq（热循环 4→2 条，不再破坏 %rcx）；仅 ELF 目标发射，COFF 回退旧形态；=0 逐字节回退
-PYADAMAS_EXIT_DEC_ELIDE | env | experimental | off | 1 | key | docs/experiment-switches.md | R27：lower 的 release_globals 对已定型堆全局改发 `pa_rc_dec_exit`（类实例必在 GC 堆链，紧随的 pa_gc_shutdown 整堆释放；有 __del__ 时运行期退回 pa_rc_dec）；=0 逐字节回退
+PYADAMAS_EXIT_DEC_ELIDE | env | experimental | on | 1 | key | docs/experiment-switches.md | R27 引入、R33 修复借用分析后默认开：lower 的 release_globals 对已定型堆全局改发 `pa_rc_dec_exit`（类实例必在 GC 堆链，紧随的 pa_gc_shutdown 整堆释放；有 __del__ 时运行期退回 pa_rc_dec）；=0 逐字节回退
 PYADAMAS_FAST_EXIT | runtime-env | stable | on | 0 | n-a | docs/experiment-switches.md | R27：runtime/rt_core.c 读取。gc_shutdown 清扫段用 gc_free_body_fast_exit（不逐对象 rc_unlink/删索引，整表释放索引页；实例块仍回 slab 池；per-M 堆不启用）；=0 回退

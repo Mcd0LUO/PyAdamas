@@ -635,12 +635,25 @@ struct BorrowPass {
         return false;
     }
 
+    // R33：全局出口释放有两种发射形态 —— 默认的 RcDec，以及
+    // PYADAMAS_EXIT_DEC_ELIDE 的 RcDecExit（实例交给 gc_shutdown 整链释放）。
+    // 借用分析必须两种都认：只认 RcDec 时，退出释放装载会被当成「普通读」
+    // 消费（walk_uses 拒绝），而不是「出口释放」，于是候选全局整体失效、
+    // 循环里的 borrow store 退回逐次 inc/dec —— obj_dispatch 实测 Ir +141%。
+    // 两种形态在这里语义相同：都是「读出全局值然后放弃这份引用，随后清零全局」，
+    // 借用改写对该装载/释放对的处理也一样（删 del、换成 store 0）。
+    static bool is_global_release_dec(const Inst& d) {
+        if (d.op != IrOp::CallRt) return false;
+        const RtFn f = static_cast<RtFn>(d.imm);
+        return f == RtFn::RcDec || f == RtFn::RcDecExit;
+    }
+
     bool is_global_exit_load(const std::vector<Inst>& ins, size_t i, int g, int b) const {
         if (i + 1 >= ins.size()) return false;
         if (ins[i].op != IrOp::LoadGlobal || ins[i].idx != g || ins[i].dst == kNoReg)
             return false;
         const Inst& d = ins[i + 1];
-        if (d.op != IrOp::CallRt || static_cast<RtFn>(d.imm) != RtFn::RcDec ||
+        if (!is_global_release_dec(d) ||
             d.args.size() != 1 || d.args[0] != ins[i].dst)
             return false;
         return in_shutdown_block(b);
@@ -805,7 +818,10 @@ struct BorrowPass {
             case IrOp::CallRt: {
                 RtFn f = static_cast<RtFn>(in.imm);
                 // 释放/临时栈记账消费借用值 → 绝不允许多 dec/误 take。
-                if (f == RtFn::RcDec || f == RtFn::RcDecUnknown || f == RtFn::RcTempTake ||
+                // RcDecExit 与 RcDec 同口径：它也是「放弃一份引用」的消费点，
+                // 借用值身上没有可放弃的引用（容器持有那份）。
+                if (f == RtFn::RcDec || f == RtFn::RcDecExit ||
+                    f == RtFn::RcDecUnknown || f == RtFn::RcTempTake ||
                     f == RtFn::RcTemp || f == RtFn::RcTempUnknown || f == RtFn::RcCleanup)
                     return false;
                 int recv = 0;

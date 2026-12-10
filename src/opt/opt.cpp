@@ -45,13 +45,13 @@ using namespace optdetail;
 //  21  cse#2                       dedup_block_loads     LOOP_OPT&4 门控：去重合并块后暴露的公共表达式再收一遍（与 cse#1 同判据，输入形态不同）
 //  22  thread_jump_blocks          cse#2                 LOOP_OPT&1 门控：跳转线程化，消掉串联的空块跳转
 //  23  version_bounds_affine       thread_jump_blocks    LOOP_OPT&2 门控：仿射 BCE；要求循环体调用的函数保证 list len/elem_kind 不变（shape_inert 分析）
-//  24  loop_bound_bce              version_bounds_affine R22 while 形态「循环条件即下标上界」BCE（PYADAMAS_WHILE_BCE，默认开）：不版本化不加守卫，直接复用 while 头块已有的 iv<bound 比较；放 ILV 之后（ILV 克隆会改写循环形状），旋转之前（旋转改回边位置会让循环识别失败）
+//  24  loop_bound_bce              version_bounds_affine R22 while 形态「循环条件即下标上界」BCE（PYADAMAS_WHILE_BCE，默认开）：不版本化不加守卫，直接复用 while 头块已有的 iv<bound 比较；同一调用点内还有 R33 双 IV 对消循环的**版本化** BCE（PYADAMAS_DUAL_IV_BCE，默认开：while i<m 且 i 每轮 +1、m 每轮 -1，入口守卫 m0<len 后走 unchecked 克隆）；放 ILV 之后（ILV 克隆会改写循环形状），旋转之前（旋转改回边位置会让循环识别失败）
 //  25  rotate_loops_function#2     loop_bound_bce        PYADAMAS_LOOP_ROTATE 门控的通用形状旋转：头块 branch 后继不必是回边块（for/continue 多块循环体）。必须晚于 BCE/ILV——旋转改变自然循环回边位置，先旋转会让 BCE 匹配不到（nqueens 实测 −31M Ir）
 //  26  rc_redundant_pairs          rotate_loops_function#2 所有 CFG 变换之后：内联/旋转产生新的相邻 temp/temp_take 对，再消除 RC 冗余
 //  27  rc_unknown_specialize       rc_redundant_pairs    静态类型已知的堆值不走 unknown 注册表查询（槽从 unknown 升级后残留的 dec_unknown）；
 //  28  rc_immortal_elide           rc_unknown_specialize RC 惰性值消除（PYADAMAS_RC_IMMORTAL 默认开）：数据流证明 vreg/槽恒为 immortal 对象或 NULL 时删掉其 inc/dec/temp（本来就是空操作）；放所有 CFG/类型变换之后，不改所有权语义
 //  29  list_data_ptr               rc_immortal_elide   热循环 list data 指针提升（PYADAMAS_LIST_PTR 默认开，=0 回退）：同一堆槽的多次 unchecked 下标访问共享 data 指针，提到前置块（并在每次调用后重载）；新建缓存槽由后端优先放 callee-saved。必须是最后一个「改 CFG/访问形态」的变换
-//  30  and_chain                   list_data_ptr       短路 and 链急切求值融合（PYADAMAS_AND_FUSE 默认**关**，=1 才开）：把 cmp.eq(x_i,0) 的链式分支改写成「急切算完所有条件 + OR 成一个值 + 单分支」，消掉数据相关分支；被搬动指令必须纯且不抛（unchecked 下标读/槽读/算术），链长 <=6，body 单前驱。必须晚于 list_data_ptr：先合并会把 data 指针提升打散（实测 nqueens +34%）。默认关的理由见 docs/arch/77：只合并分支不做仿射下标强度削减 = Ir +59% / 墙钟 +28%
+//  30  and_chain                   list_data_ptr       短路 and 链急切求值融合（PYADAMAS_AND_FUSE **默认开**，=0 回退）：把 cmp.eq(x_i,0) 的链式分支改写成「急切算完所有条件 + OR 成一个值 + 单分支」，消掉数据相关分支；被搬动指令必须纯且不抛（unchecked 下标读/槽读/算术），链长 <=6，body 单前驱。必须晚于 list_data_ptr（先合并会把 data 指针提升打散）。R33：修正合并后真边丢失 body 的 bug，并让 OR 与装载交错；配合 affine_ptr（#29 内的收尾）+ LOAD_BIN_MEM 后 nqueens 循环 21→10 条/轮、墙钟 −45.9%、pin 1.138→0.612（docs/arch/79）
 // PASS-ORDER-END
 //
 // 注 1：fold_dce 不用 opt_stats_run 注册（走 opt_stats_observe），在首尾各跑一次：
@@ -486,12 +486,18 @@ void optimize_ir(IRModule& m, int opt_level, int loop_opt, bool inline_opt) {
             }
         }
         // R22：while 形态「循环条件即下标上界」BCE（PYADAMAS_WHILE_BCE，默认开）。
+        // R33（PYADAMAS_DUAL_IV_BCE，默认开）：同一遍里再处理双 IV 对消循环
+        // （while i<m、i+=1、m-=1）——m 是递减边界而不是 len，头块条件不足
+        // 以证明上界，必须加一次入口守卫（m0<len + kind0）再走 unchecked 克隆。
         // 不版本化、不加守卫：直接利用 while 头块已有的 `iv < bound` 比较，
         // 只把体内 `base[iv]` 的边界检查降成 unchecked。放在 ILV 之后 ——
         // ILV 的克隆会改写循环形状，这里只处理 ILV 没接住的 while 形态。
         for (size_t i = 0; i < nf0; ++i)
             opt_stats_run("loop_bound_bce", *m.funcs[i],
-                          [&] { loop_bound_bce_function(*m.funcs[i], &shape_inert); });
+                          [&] {
+                              loop_bound_bce_function(*m.funcs[i], &shape_inert);
+                              dual_iv_bce_function(*m.funcs[i], &shape_inert);
+                          });
     }
 
     // 通用形状循环旋转（PYADAMAS_LOOP_ROTATE 默认开）：for 的 cond→body→incr
@@ -531,6 +537,9 @@ void optimize_ir(IRModule& m, int opt_level, int loop_opt, bool inline_opt) {
         for (size_t i = 0; i < m.funcs.size(); ++i)
             opt_stats_run("list_data_ptr", *m.funcs[i], [&] {
                 list_data_ptr_function(*m.funcs[i], shape_inert_final);
+                // R33：把缓存槽进一步升级成仿射派生指针（同一遍的收尾，
+                // 只改 raw 访问的下标形态，不再改 CFG）。
+                affine_ptr_function(*m.funcs[i]);
             });
     }
 

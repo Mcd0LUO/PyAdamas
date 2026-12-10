@@ -69,6 +69,10 @@ bool rc_immortal_elide(IRFunction& fn, const IRModule& m);
 // R32（PYADAMAS_AND_FUSE 默认开，=0 回退）：短路 and 链急切求值融合 ——
 // 把 cmp.eq(x_i,0) 的链式分支合并成「OR 三个值 + 单分支」。见 opt/and_chain.cpp。
 bool and_chain_function(IRFunction& fn);
+// R33（PYADAMAS_AFFINE_PTR 默认开，=0 回退）：list data 缓存槽的仿射下标强度
+// 削减 —— 循环内 `data[iv ± C]` 的缓存槽改存派生指针，访问降成「指针 + iv」
+// 或「指针[0]」。与 list_data_ptr 同一 opt_stats 注册点内调用。见 affine_ptr.cpp。
+bool affine_ptr_function(IRFunction& fn);
 // 槽位转发与分支线程化：短路布尔值不再经临时槽往返，直接按比较结果分支。
 void forward_slot_loads(IRFunction& fn);
 // 常量 trip count 循环全展开（R18，PYADAMAS_UNROLL_CONST 默认开）：范围
@@ -117,6 +121,10 @@ bool version_bounds_affine_function(IRFunction& fn,
 // `while i < n` 且 n == len(base)（循环内不变）、i 从 0 每轮 +1 时，把体入口里
 // `base[i]` 的边界检查直接去掉（不版本化不加守卫）。见 opt/intloop_bce.cpp。
 bool loop_bound_bce_function(IRFunction& fn, const std::vector<char>* shape_inert);
+// R33 双 IV 对消循环（`while i < m: a[i]; a[m] = ...`，i 每轮 +1、m 每轮 -1）
+// 的检查型下标版本化（PYADAMAS_DUAL_IV_BCE，默认开）：入口守卫 m0 < len(base)
+// + 存储基址 elem_kind==0，通过走 unchecked 克隆循环，失败走原检查循环。
+bool dual_iv_bce_function(IRFunction& fn, const std::vector<char>* shape_inert);
 // 循环旋转：把条件计算复制到循环体之后，回边直接走 latch，消掉每次
 // 迭代的无条件跳转（代码生成会把「跳到下一块」的 jmp 省掉）。
 bool rotate_loops_function(IRFunction& fn);

@@ -9,16 +9,21 @@
 namespace pyadamas {
 
 namespace {
-// PYADAMAS_EXIT_DEC_ELIDE（**默认关/opt-in**）：R27 默认开时 obj_dispatch
-// （模块级 for 循环变量是堆全局）热循环退化 —— 每轮多一对 rc_inc/rc_dec，
-// Ir 1.13G→2.73G、墙钟 0.15→0.32s；根因未查清（global forwarding 在该路径
-// 被关掉）。=1 可复现，修好后再翻默认。：程序退出时的全局根释放改发
-// pa_rc_dec_exit —— 实例对象由紧随其后的 pa_gc_shutdown「整堆皆垃圾」清扫
-// 统一释放，不再逐个 RC 级联；有 __del__ 的类由运行期退回逐对象路径。
+// PYADAMAS_EXIT_DEC_ELIDE（R27 引入，R33 修复后**默认开**，=0 回退）：
+// 程序退出时的全局根释放改发 pa_rc_dec_exit —— 实例对象由紧随其后的
+// pa_gc_shutdown「整堆皆垃圾」清扫统一释放，不再逐个 RC 级联；有 __del__ 的
+// 类由运行期退回逐对象路径。
+//
+// R27 曾经把默认翻回关：obj_dispatch（模块级 for 循环变量是堆全局）热循环
+// Ir 1.13G→2.73G。R33 定位到根因 —— lower/borrow.cpp 的借用分析
+// （is_global_exit_load）只认出口释放里的 RcDec，换成 RcDecExit 后出口装载
+// 不再被识别成「出口释放」而是普通读，整个借用候选被拒 → 循环里每轮退回
+// inc/dec + load.global。R33 让借用分析两种形态都认，obj_dispatch 恢复，
+// binary_trees Ir −17%。
 bool exit_dec_elide_on() {
     static const bool on = [] {
         const char* v = std::getenv("PYADAMAS_EXIT_DEC_ELIDE");
-        return (v != nullptr && v[0] == '1' && v[1] == '\0');
+        return !(v != nullptr && v[0] == '0' && v[1] == '\0');
     }();
     return on;
 }

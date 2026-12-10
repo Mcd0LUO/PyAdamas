@@ -66,6 +66,9 @@ export PYADAMAS_STG_FWD=0
 export PYADAMAS_LEN_CMP=0
 export PYADAMAS_IDX_FAST=0
 export PYADAMAS_RA_SLOTALIAS=0
+# R33：EXIT_DEC_ELIDE 默认翻回开后，-O0 IR 的全局释放从 pa_rc_dec 变 pa_rc_dec_exit，
+# 属于 lower 期形态；固定关掉以保持 selfhost 契约（lower.py 目前只发 rc_dec）。
+export PYADAMAS_EXIT_DEC_ELIDE=0
 
 # ── 契约自检：stage0 的 IR dump 必须带源行号 ──
 PROBE=$CASE_DIR/params_add.py
