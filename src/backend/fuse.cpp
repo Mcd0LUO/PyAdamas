@@ -381,6 +381,23 @@ bool AsmGen::idx_fast_on() {
     return on;
 }
 
+// R25 开关（opt-in，默认关；PYADAMAS_IDX_MEMCMP=1 打开）：unchecked 元素→
+// 紧邻 Cmp 走内存直比较，优先于 FWD_TEMP(1) 的「留 %rax」。默认关时回到
+// R9–R24 的分支次序（mem-cmp 分支不可达）→ 产物逐字节不变。
+//
+// 为什么默认关（R25 nqueens 实测负结论）：Ir 184.21M → 169.52M（−7.97%），
+// 但墙钟 min 75.82 → 85.42 ms（+12.7%）：cmpq $0,(mem) 让热循环尾块
+// （add/cmp/jl）整体前移 9B，回边 jl 正落在 32B 边界上；在成功路径补
+// 9B 把尾块恢复到与原产物完全相同的地址后仍 77.92 ms（+2.8%，见
+// docs/experiment-switches.md）。收益被码址效应 + 内存比较本身的代价吃掉。
+bool AsmGen::idx_memcmp_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_IDX_MEMCMP");
+        return v != nullptr && v[0] != '\0' && v[0] != '0';
+    }();
+    return on;
+}
+
 // 判据（PYADAMAS_IDX_FAST）：IndexLoadUnchecked 的元素结果只被紧邻的 Cmp
 // 读，元素确定是 Int/Bool → 整条元素装载不发，别名到元素自己的内存操作数
 // （地址由 gen_index_unchecked_load 算好，data/idx 落在 ABI scratch，Cmp 与

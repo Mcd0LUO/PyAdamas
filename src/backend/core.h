@@ -436,6 +436,10 @@ private:
     // 整条装载不发，别名到元素的内存操作数（cmp 直接读内存）。全部是
     // 无调用路径（unchecked），不涉及 ABI 实参约定。
     static bool idx_fast_on();
+    // R25（opt-in，默认关；PYADAMAS_IDX_MEMCMP=1 打开）：unchecked 元素→
+    // 紧邻 Cmp 的内存直比较优先于「留 %rax」。默认关 = R9–R24 的分支次序
+    // （产物逐字节不变）。默认关的原因见 fuse.cpp 里 idx_memcmp_on 的注释。
+    static bool idx_memcmp_on();
     // 元素只被紧邻 Cmp 读（IndexLoadUnchecked、确定整型）→ 可直接比较内存。
     bool can_fuse_index_load_cmp_mem(const Inst& in, const Inst& nx) const;
 
@@ -580,6 +584,9 @@ private:
     // P8：IR 级 2 路守卫直调（候选由 opt/devirt.cpp 标在 Inst::guard_fn0/1）。
     bool gen_guarded_vcall_ir(const Inst& in);
     bool try_fuse_guarded_vcall_add(const Block& b, size_t pos);
+    // ord(str[i]) 融合（PYADAMAS_ORD_INDEX，默认开）：IndexLoad(str) 的单次
+    // 使用者就是紧邻 pa_ord 时合并成一次字符装载。实现见 inline_containers.cpp。
+    bool try_fuse_ord_index(const Block& b, size_t pos);
     void gen_vcall_static(const Inst& in);
     void gen_super_vcall(const Inst& in);
     void gen_call_direct(const Inst& in);

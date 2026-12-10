@@ -649,4 +649,28 @@ BlockLayoutPlan compute_block_layout_plan(const IRFunction& f) {
     return plan;
 }
 
+// PYADAMAS_FN_ALIGN（默认开；=0 逐字节回退旧的「标签在 .p2align 之前」布局）：
+// .LfN 是 entry_ref（直接调用/入口引用）的目标。标签若排在 .p2align 5 之前，
+// 每次 call 都要先执行对齐填充的 nop 串才落到函数体。实测 fib(32)（约 7.05M
+// 次自调用）每次调用多 1 条 nop（11 字节 data16 nop），Ir +7.05M（+6.0%）。
+// 对齐后标签与函数体入口同址，填充不再被执行。
+bool fn_align_on() {
+    static const bool on = [] {
+        const char* e = std::getenv("PYADAMAS_FN_ALIGN");
+        return !(e != nullptr && std::strcmp(e, "0") == 0);
+    }();
+    return on;
+}
+
+// PYADAMAS_ALIGN_COND（默认开，=0 回退）：循环头对齐只给「以条件分支结尾」
+// 的候选块。见 emit_function 里 loop_header 过滤处。
+bool align_cond_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_ALIGN_COND");
+        return !(v && v[0] == '0' && v[1] == '\0');
+    }();
+    return on;
+}
+
+
 }  // namespace pyadamas

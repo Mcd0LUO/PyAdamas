@@ -515,6 +515,18 @@ option(PYADAMAS_PCH_PROJECT "PCH 额外包含高扇入项目头（需 PYADAMAS_P
 option(PYADAMAS_MODULE_SCAN "C++23 模块扫描（项目未用 C++ modules；默认关：省 89 遍 -E 扫描、去掉 -fmodules-ts 注入、兼容 ccache）" OFF)
 
 add_executable(pyadamas ${PYADAMAS_SOURCES})
+
+# R25：unity build（`-DCMAKE_UNITY_BUILD=ON`）实验支持。cimport 的 cdecl 解析器自带
+# `struct Tok`（cdecl_internal.h），与 common/token.h 的 `enum class Tok` 同名不同类；
+# 平时靠"每个 .cpp 各自是独立 TU"隔离，unity 合并后同一 TU 内同名 → 实测单批 284 处
+# error（unity_27_cxx.cxx）。这三个 TU 在 PCH 方案里已 SKIP_PRECOMPILE_HEADERS，unity
+# 模式同样排除（SKIP_UNITY_BUILD_INCLUSION）。默认构建（unity 关）零影响。
+# 详见 docs/compile-speed.md §22.6。
+if(CMAKE_UNITY_BUILD)
+  set_source_files_properties(
+    src/cimport/cdecl.cpp src/cimport/cdecl_parse.cpp src/cimport/cdecl_eval.cpp
+    PROPERTIES SKIP_UNITY_BUILD_INCLUSION TRUE)
+endif()
 if(PYADAMAS_PCH)
   # 只预编译标准库头（src/common/pch_std.h）。CMake 按 target 的编译 flags 为每个
   # 配置生成独立 PCH（dev/release 的 -O 各自匹配），不会重蹈跨 -O 复用
