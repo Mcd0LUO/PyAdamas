@@ -72,6 +72,54 @@ inline TypePtr strip_none(const TypePtr& t) {
 // 两个分支的类型不同时取公共上界；同一数值域内做提升，其余情况
 // 只要有一边是 Unknown 就取另一边，实在合不了就退化成 Unknown。
 
+// 静态类型是否可能取到 Python None（显式 None / Optional / 含 None 成员的
+// 联合）。仅用于「形参可能为 None」的观测事实：调用点单态回填不能把它丢掉。
+// 注意 ptr[T] 的可空性是 C 指针语义（celem/cdims 非空），不是 Python None，
+// 与 strip_none 的判据保持一致。
+inline bool ty_may_be_py_none(const TypePtr& t) {
+    if (!t) return false;
+    if (t->kind == TyKind::None) return true;
+    if (t->kind == TyKind::Optional)
+        return t->celem == CKind::None && t->cdims.empty();
+    if (is_union_ty(t)) {
+        for (auto& m : t->sub)
+            if (m && m->kind == TyKind::None) return true;
+    }
+    return false;
+}
+
+// 容器的元素槽是否是**真正的 unknown**（不是待填的洞、不是联合）：
+// `[None]` / `[None, None]` / 异构字面量按 list[unknown] 推断（见
+// typecheck/expr.cpp 的注释）。它表示「元素类型未知，可能含 None」——
+// 调用点把这种容器传给已经单态出具体元素类型的形参时，不能按具体元素
+// 收（否则元素上的 `is None` 会被折成常量 false，参见 call.cpp R24）。
+// 待填的洞（fresh_hole）不算：那是空字面量，会被调用点正常填满。
+inline bool container_has_unknown_elem(const TypePtr& t) {
+    if (!t) return false;
+    auto real_unknown = [](const TypePtr& e) {
+        return e && e->kind == TyKind::Unknown && !is_union_ty(e) &&
+               e.get() == t_unknown().get();
+    };
+    switch (t->kind) {
+        case TyKind::List:
+        case TyKind::Set:
+        case TyKind::Deque:
+        case TyKind::Range:
+        case TyKind::Chan:
+        case TyKind::AsyncQueue:
+            return !t->sub.empty() && real_unknown(t->sub[0]);
+        case TyKind::Dict:
+            return t->sub.size() >= 2 &&
+                   (real_unknown(t->sub[0]) || real_unknown(t->sub[1]));
+        case TyKind::Tuple:
+            for (auto& e : t->sub)
+                if (real_unknown(e)) return true;
+            return false;
+        default:
+            return false;
+    }
+}
+
 inline TypePtr join(const TypePtr& a, const TypePtr& b);
 // 定义在文件末尾（join_into 里要用，先声明）。
 inline bool fn_sig_alias_on();

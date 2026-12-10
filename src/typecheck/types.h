@@ -59,7 +59,16 @@ struct Param {
     // 要退回 unknown，不能当成类型错误。
     bool inferred = false;
     bool multi = false;
-    bool omitted_none = false;  // None default observed; cannot enter a float slot.
+    // None 证据（用到的 None 默认值，或显式 None 实参）：float 槽收不下 None
+    // （None == +0.0 位模式），后续 float 实参按混用报错（tests/fail/f62/f66）。
+    bool omitted_none = false;
+    // R24：调用点观测到「这个形参的运行期值可能是 None」（显式 None /
+    // Optional / 含 None 成员的联合实参，或用到的 None 默认值）。单态回填
+    // 不能消除这个事实：数值槽收不下 None（None 与 0/+0.0 同形），形参一旦
+    // 被钉成数值类型，`p is None` 会被降级器折成常量 false —— 静默错值。
+    // 置位后形参不再被单态成数值类型（见 common/type.h 的
+    // ty_num_none_ambiguous）；已单态的数值形参退回 unknown 动态通道。
+    bool none_ev = false;
     // 显式 object/Any 标注（不是「没标注」也不是回填来的 unknown）：
     // 形参故意留在 unknown 域，不做调用点单态化；float 实参在调用点装箱。
     bool ann_unknown = false;
