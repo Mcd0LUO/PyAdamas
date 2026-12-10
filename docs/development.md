@@ -540,7 +540,7 @@ bash tests/check_size.sh
 
 规则：
 
-- **源文件超过 1200 行 → 失败**。`ALLOW_FILES` 为空，且当前**全仓库无超限文件**（0.483 起全绿，2026-11-27 复跑 PASS）；清单只能删不能加，新增文件超限时必须拆分。
+- **源文件超过 1200 行 → 失败**。`ALLOW_FILES` 为空，且当前**全仓库无超限文件**（0.483 起全绿；R34 把 2715 行的 `src/opt/intloop_bce.cpp` 拆成 `intloop_bce.cpp` / `intloop_bce_ilv.cpp` / `intloop_bce_guard.cpp` + `intloop_bce_detail.h` 后复跑 PASS）；清单只能删不能加，新增文件超限时必须拆分。
 - **单个函数超过 300 行 → 只警告**。函数长度是拆分提示，不阻塞提交；
   改到某个函数时顺手拆一下即可。
 - 同一脚本还检查：`rtfn` 生成物一致性（`tools/gen_rtfn.py` 的四个 `--check*`）、分层依赖（`tools/check_layers.sh`）、docs 相对链接（`tools/check_docs_links.py`）；任一失败同样整体失败。

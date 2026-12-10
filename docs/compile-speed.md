@@ -1871,3 +1871,92 @@ cmake -S . -B /tmp/cs3/unity -G Ninja -DCMAKE_BUILD_TYPE=Release \
       -DPYADAMAS_USE_CCACHE=OFF -DCMAKE_UNITY_BUILD=ON
 cmake --build /tmp/cs3/unity -j8   # 仍会因 opt/dict_fuse.cpp 匿名命名空间重名失败
 ```
+
+## 23. R34：`opt/intloop_bce.cpp` 按职责拆 3 TU（组织 + 编译时间复测）
+
+### 23.1 拆分与行为不变性
+
+R33 遗留：`src/opt/intloop_bce.cpp` 2715 行，是 `tests/check_size.sh` 的 `ALLOW_FILES` 里唯一
+超限文件（1200 行硬限）。R34 纯搬移拆成 3 个 TU + 1 个内部头，`ALLOW_FILES` 清空（清单只删不加）：
+
+| 文件 | 行数 | 职责 |
+|---|---|---|
+| `src/opt/intloop_bce.cpp` | 1141 | 配置谓词 / CFG 与循环体白名单分析 / R22 while BCE / R33 双 IV BCE / 版本化入口驱动 |
+| `src/opt/intloop_bce_ilv.cpp` | 1175 | bit1 ILV：仿射 IV 版本化 `version_bounds_affine_loop`（含 R2b 扩展） |
+| `src/opt/intloop_bce_guard.cpp` | 468 | 守卫特化克隆（`PYADAMAS_GUARD_SPEC` / `_ENTRY`）的分析与发射 |
+| `src/opt/intloop_bce_detail.h` | 85 | 跨 TU 内部类型（`IlCfg`/`IlDef`/`Check`/`IlvGuardSpec`）与声明 |
+
+拆分点：`version_bounds_affine_loop` 的「守卫分析」（插入守卫块之前）与「克隆体发射」
+（守卫/克隆块插入之后）各自独立成函数搬到 `intloop_bce_guard.cpp`；其余（CFG/仿射匹配/
+守卫计算/块改写）原样留在 ILV TU。**没有改判据、顺序或开关默认值**。
+
+行为零变化（逐字节）证据：
+
+- 12 基准（`bench/compare`）+ 6 realistic（`bench/realistic`）：`pyadamas asm -O2` 输出 **18/18 逐字节相同**；
+- 抽样 6 个 `build --rebuild -O2` 可执行文件 sha256 相同（binary_trees / fannkuch / nqueens / matmul / wordfreq / fib）；
+- 3 组开关分支 ×12 基准 = **36/36 asm 逐字节相同**：`PYADAMAS_BCE=1`（R2b 扩展路径）、
+  `PYADAMAS_GUARD_SPEC_ENTRY=1`（第二入口路径）、`PYADAMAS_ILV_GUARD_V2=0`（旧 SLIM 缓存路径）；
+- `bash tests/check_size.sh` 通过（`ALLOW_FILES` 已清空）。
+
+### 23.2 编译时间复测（同机、`-j8`、Release -O2 无 -g、ccache 关，每轮 rm -rf + reconfigure）
+
+clean build（交替测；多租户负载见注记）：
+
+| 轮 | 改前 b80de472 | 改后（拆分） | 变化 | 1min 负载（前→后） |
+|---|---|---|---|---|
+| R1（先 base 后 split） | 137.21 s | **134.49 s** | **−2.0%** | 11.0→11.2 / 11.2→10.6 |
+| R2（先 split 后 base） | 146.05 s | 157.33 s | +7.7%（方向相反，噪声） | split 轮 5.0→15.4 爬升 / base 轮 15.4→12.8 回落 |
+
+`.ninja_log` 逐 TU 合计（R1 同窗口冷构建；229 → 231 个 C++ TU）：
+
+| 口径 | 改前 | 改后 | 变化 |
+|---|---|---|---|
+| C++ TU 合计 | 1017.3 s | 996.6 s | −2.0% |
+| 全部构建边合计 | 1101.4 s | 1079.8 s | −2.0% |
+| 本 pass（`intloop_bce*`） | 9.69 s（1 TU） | 12.94 s（3 TU：main 4.09 + ilv 5.08 + guard 3.77） | **+33.6%** |
+
+解释：多租户下 clean build 噪声很大——两轮方向相反（R1 −2.0%、R2 +7.7%），且未改动的
+229 个 TU 逐 TU 时长中位比值 R1=0.997、R2=1.006（≈1，无系统方向）；R2 的 `.ninja_log`
+合计 +8.7% 与 split 轮内负载从 5.0 爬到 15.4 一致。**可归因于本次拆分的成本 =
+本 pass +3.24 CPU·s ≈ 全量 C++ 编译的 +0.3%**，墙钟被 3 个新 TU 的并行摊掉。
+与 §16.3 的判负结论一致：拆 TU 不是 clean build 提速手段，本轮目标是文件规模回落 +
+变更局部性；clean build 判定为**中性**（不声称提速，也不把 +7.7% 当真实回退——
+其轮内负载不对等）。
+
+增量（真实内容改动 → ccache miss；同窗口交替）：
+
+| 改动 | 改前 | 改后 | 变化 |
+|---|---|---|---|
+| 本 pass 单点改动（wall） | 9.39 s（9.35 / 9.39 / 9.50） | main 4.59 s / ilv 5.36 s / guard 4.25 s | **−51% / −43% / −55%** |
+| 同上（仅编译 TU，.ninja_log） | 8.95 s | 4.05 / 4.82 / 3.72 s | −55% / −46% / −58% |
+| 纯注释/空白改动（ccache 预处理模式命中） | 0.77 / 0.74 s | 0.76 / 0.76 / 0.75 s | 中性（只剩链接） |
+
+ccache warm（`ninja -t clean` 后全命中重建，×2 轮）：改前 **1.51 / 1.51 s**，改后
+**1.51 / 1.48 s** —— 由链接（~1.4 s）与 ninja 开销决定，中性（拆出的新 TU 在 warm 轮同样命中）。
+
+### 23.3 结论
+
+- 组织：单文件 2715 → 最大 1175 行（全部 ≤1200 硬限），`ALLOW_FILES` 清空；
+- 变更局部性（真实收益）：改本 pass 的单点增量从 ~9.4 s 降到 **4.3–5.4 s（−43%～−55%）**；
+- clean build：**中性**（两轮 −2.0% / +7.7%，方向相反；未改 TU 逐 TU 中位比值 ≈1），可归因成本 +0.3% CPU；不声称拆分带来 clean build 提速；
+- ccache warm / 生成码 / 编译器吞吐：无变化（asm 18+36 组逐字节相同）。
+
+### 23.4 复现命令
+
+```bash
+# 独立 worktree（不碰 build/lead）
+git -C /src/luo-proj/pyadamas worktree add -b p42-archsplit /src/luo-proj/.wt/p42-archsplit b80de472
+git -C /src/luo-proj/pyadamas worktree add --detach /src/luo-proj/.wt/p42-archsplit-base b80de472
+
+# clean A/B（每轮 rm -rf + configure；ccache 关，-j8）
+cmake -S . -B build/m2 -G Ninja -DCMAKE_BUILD_TYPE=Release -DPYADAMAS_USE_CCACHE=OFF
+/usr/bin/time -f '%e s' cmake --build build/m2 -j8
+
+# asm 逐字节（默认 / PYADAMAS_BCE=1 / PYADAMAS_GUARD_SPEC_ENTRY=1 / PYADAMAS_ILV_GUARD_V2=0 四组）
+/tmp/base-pyadamas asm -O2 bench/compare/nqueens.py > a.s
+build/archsplit/pyadamas asm -O2 bench/compare/nqueens.py > b.s && cmp a.s b.s
+
+# 增量（真实内容改动；wall 与 .ninja_log 的 TU 时长都记）
+printf '\ninline int probe_x() { return 1; }\n' >> src/opt/intloop_bce_ilv.cpp
+time cmake --build build/archsplit -j8
+```
