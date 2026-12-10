@@ -209,6 +209,9 @@ check_baseline /tmp/pbase/build/pyadamas /tmp/pyadamas-base
 ## ASan 政策：默认完全不跑
 
 **`--full` 和 `--quick` 都不含 ASan**；要跑就显式 `--asan`（或直接给 `tests/run_tests.sh` 设 `PYADAMAS_TEST_ASAN=1`）。
+`rt_asan.o` 从 R22 起不再随默认构建产出（clean build −7% 墙钟，见 [compile-speed.md](compile-speed.md) §21）：
+`run_tests.sh` / `checkall.sh --asan` 会按需自动补构建（`cmake --build <编译器构建目录> --target pyadamas_rt_asan`），
+不需要手工建；只有不经脚本直接 `pyadamas build --asan` 时才要先建一次该 target。
 ASan 只给生成程序插桩，编译器本身不插桩；整套闸门的耗时主要来自编译，因此开 ASan 的墙钟与普通模式接近
 （用例集相同——本轮普通模式 603 ran ok / 547 个运行用例、8 作业；ASan 未在本轮复测），不要因为「会很慢」而跳过必要的 ASan 验证。
 

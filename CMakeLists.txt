@@ -419,6 +419,16 @@ endif()
 #
 # 这里把同样的源文件用 -fsanitize=address 重编一遍，合成 rt_asan.o。
 # 编译器在 --asan 模式下链接它而不是 rt.o。
+#
+# R22：ASan / 分配器调试版运行期只在 `--asan` / PYADAMAS_CANARY / PYADAMAS_GUARD
+# 时才会被链接，但此前挂 `ALL`，每次 clean build 都把同一批 42 个 .c 重编一遍
+# （R21 §20.2：两变体合计 130.8 CPU·s = 8.4%，≈16 s@J=8）。这里改为**按需**
+# target（pyadamas_rt_asan / pyadamas_rt_debug），默认 all 不再构建：
+#   * tests/run_tests.sh 在 PYADAMAS_TEST_ASAN=1 / PYADAMAS_CANARY|GUARD 时自动补构建；
+#   * tools/checkall.sh --asan 在构建闸门里显式补构建；
+#   * ctest 的 progcache 用例（会跑 `build --asan`）用 fixture 按需构建。
+# 想恢复 R21 前的「默认全建」行为：-DPYADAMAS_RT_VARIANTS_ALL=ON。
+option(PYADAMAS_RT_VARIANTS_ALL "把 ASan/分配器调试版运行期也纳入默认构建（R22 前行为；默认关，按需 target pyadamas_rt_asan/pyadamas_rt_debug）" OFF)
 set(PYADAMAS_RT_ASAN_OBJ "${CMAKE_BINARY_DIR}/rt_asan.o")
 set(PYADAMAS_RT_ASAN_OBJS "")
 foreach(part ${PYADAMAS_RT_PARTS})
@@ -448,7 +458,7 @@ add_custom_command(
   COMMENT "Combining pyadamas runtime rt_asan.o"
   VERBATIM
 )
-add_custom_target(pyadamas_rt_asan ALL DEPENDS "${PYADAMAS_RT_ASAN_OBJ}")
+add_custom_target(pyadamas_rt_asan DEPENDS "${PYADAMAS_RT_ASAN_OBJ}")
 
 # 分配器调试版运行时：canary / guard page（PYADAMAS_CANARY / PYADAMAS_GUARD）。
 #
@@ -484,7 +494,14 @@ add_custom_command(
   COMMENT "Combining pyadamas runtime rt_allocdbg.o"
   VERBATIM
 )
-add_custom_target(pyadamas_rt_debug ALL DEPENDS "${PYADAMAS_RT_DEBUG_OBJ}")
+add_custom_target(pyadamas_rt_debug DEPENDS "${PYADAMAS_RT_DEBUG_OBJ}")
+
+# R22：需要一次构建齐两变体时（CI 预热/本地调试）用聚合 target；
+# 只有显式 -DPYADAMAS_RT_VARIANTS_ALL=ON 才挂回默认 all（R21 前行为）。
+if(PYADAMAS_RT_VARIANTS_ALL)
+  add_custom_target(pyadamas_rt_variants ALL
+    DEPENDS "${PYADAMAS_RT_ASAN_OBJ}" "${PYADAMAS_RT_DEBUG_OBJ}")
+endif()
 
 
 
@@ -567,7 +584,9 @@ target_compile_definitions(pyadamas PRIVATE
   PYADAMAS_MODCACHE_DIR="${PYADAMAS_MODCACHE_DIR}"
   PYADAMAS_STDLIB_DIR="${CMAKE_SOURCE_DIR}/stdlib"
 )
-add_dependencies(pyadamas pyadamas_rt pyadamas_rt_debug)
+# R22：rt_asan.o / rt_allocdbg.o 已不随默认构建产出（按需 target 见上），
+# 编译器只把它们当链接期可选对象；唯一必须就绪的默认运行时是 pyadamas_rt。
+add_dependencies(pyadamas pyadamas_rt)
 
 # ── 直接调用 ld 链接（吞吐）────────────────────────────────────────
 #
@@ -729,6 +748,21 @@ add_test(
 set_tests_properties(pyadamas_progcache PROPERTIES
   WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
   TIMEOUT 300
+)
+
+# R22：rt_asan.o 已不随默认 all 构建产出，而 progcache 用例会执行 `build --asan`
+# （链接 rt_asan.o）。用 ctest fixture 在它之前按需构建：target 已最新时是
+# 一条 no-op（<0.1 s），干净构建目录下则自动补一次（R21 口径 ~66 CPU·s）。
+add_test(
+  NAME pyadamas_rt_asan_build
+  COMMAND "${CMAKE_COMMAND}" --build "${CMAKE_BINARY_DIR}" --target pyadamas_rt_asan
+)
+set_tests_properties(pyadamas_rt_asan_build PROPERTIES
+  FIXTURES_SETUP pyadamas_rt_asan
+  TIMEOUT 300
+)
+set_tests_properties(pyadamas_progcache PROPERTIES
+  FIXTURES_REQUIRED pyadamas_rt_asan
 )
 
 # check --imports 的口径（0.486）：模块属性检查必须保持 opt-in（默认打开会因 stdlib
