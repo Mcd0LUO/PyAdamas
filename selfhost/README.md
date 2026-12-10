@@ -19,6 +19,13 @@ R32 把子集扩到**帧记录**（堆槽 owned/scan_mask、尾声弹记录）�
 R31 把子集扩到 `// %`（含常数除数魔数强度削减）、`& | ^ << >>`、`**`、`not`/`~`、
 AugAssign、bool 返回、顶层 for；细节见 `docs/arch/75-r31-asm3.md`，R30 契约反推见
 `docs/arch/73-r30-lower.md`。
+R33 给 **native 后端**补运行期 I/O 与 str 数据面：`sys.argv`（list[str]）、`import sys`、
+`sys.exit/sys.stdout/sys.stderr`、`open`（文本 r/w/a + encoding/newline/errors）与
+`read/readline/write/close/flush`、`ord/chr`、str 下标/切片/比较/20 个 str 方法、`list[str]`、
+`bool` 注解与 bool 上下文 `and/or`；e2e 在 `tests/selfhost/io_cases/` + `tools/selfhost_io_e2e.sh`
+（**10/10** 与 CPython 逐字节；auto 回退 10/10、canonical fail-closed 10/10、负例 3/3）。既有 36/36 +
+25/25 与 canonical 73/73 逐字节无回归；`lexer.py` 首 blocker 前进到 `ClassDef(Lexer)`。
+细节与缺口量化见 `docs/arch/79-r33-ioglue.md`，静态普查 `tools/selfhost_gap_census.py`。
 
 ## 1. 构建方式（源码拼接 / amalgamation）
 

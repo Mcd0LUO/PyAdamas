@@ -1,2 +1,2 @@
 s: str = "ab"
-print(s[0])
+print(s.index("b"))
