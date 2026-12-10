@@ -198,6 +198,21 @@ inline std::string asm_escape(const std::string& s) {
 // 保证 win64_target 闸门的 mingw 汇编路径不变。定义在 backend/call_rc.cpp。
 std::string tls_sym(const char* name);
 
+// PYADAMAS_GUARD_CHAIN（opt-in，默认关）：守卫链（纯计算前导块 + ilv.chk 检查链）的
+// 融合发射计划。valid=false 时发射路径与基线逐字节相同。见 backend/guard_fuse.cpp。
+struct GuardChainPlan {
+    bool valid = false;
+    int guard = -1;
+    std::vector<int> checks;
+    int fail = -1;
+    int tail = -1;
+    int next_real = -1;
+    std::vector<VReg> defs;        // 前导块定义（按原序）
+    std::vector<int32_t> def_pos;  // defs[i] 在前导块 insts 里的下标
+    std::vector<int8_t> reg_of;    // 0=%r8 1=%r9 -1=瞬态 %rax
+    std::vector<char> skip;        // 按块号：本链的检查块（发射期跳过）
+};
+
 class AsmGen : public EmitSink, public ValueQuery, public SlotQuery {
     // 向量化器（backend/vect_planner*）现在是同模块的后端 pass：它需要的分析/
     // 发射辅助由 backend/core.h 里的公开段（emit.h / vect_gates.h / vect.h 三个
@@ -236,6 +251,10 @@ public:
         // 向量化器读取的当前函数状态（原 friend 直接读私有字段 f_ / cur_block_）。
         const IRFunction* cur_func() const { return f_; }
         int cur_block() const { return cur_block_; }
+        // 守卫链融合（backend/guard_fuse.cpp）。
+        bool plan_guard_chain(const IRFunction& f, const std::vector<int>& emit_order,
+                              GuardChainPlan* out);
+        void emit_guard_chain(const IRFunction& f, const GuardChainPlan& p);
 
 private:
     const std::string& global_label(int i) const {
