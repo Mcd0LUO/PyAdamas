@@ -484,6 +484,8 @@ def parse_inst(raw: str, typ: str, line: int) -> Inst:
     func: int = -1
     if op == "const.str":
         sidx = int(toks[1][1:])
+    elif op == "const.float":
+        ival = f64_bits(toks[1])
     elif op == "const.int":
         ival = int(toks[1])
     elif op == "const.none":
@@ -500,6 +502,8 @@ def parse_inst(raw: str, typ: str, line: int) -> Inst:
     elif op == "store.slot":
         sidx = int(strip_comma(toks[1])[1:])
         uses.append(parse_vreg(toks[2]))
+    elif op == "convert":
+        uses.append(parse_vreg(toks[1]))
     elif op == "bin.add" or op == "bin.sub" or op == "bin.mul":
         if op == "bin.sub":
             ival = 1
@@ -1494,6 +1498,84 @@ def global_sym(m: Module, idx: int) -> str:
     return ENTRY_SYM + "$g$" + m.globals[idx]
 
 
+def is_fp_ty(t: str) -> int:
+    if t == "float":
+        return 1
+    return 0
+
+
+def f64_bits(txt: str) -> int:
+    # IR 的 const.float 文本是 stage0 to_chars 的最短往返十进制；这里还原
+    # IEEE-754 位模式（-O0 用 movabsq 立即数装 xmm）。子正规/Inf/NaN 常量
+    # 本子集 fail-closed。
+    v: float = float(txt)
+    sign: int = 0
+    x: float = v
+    if x < 0.0:
+        sign = 1
+        x = 0.0 - x
+    if x == 0.0:
+        if v < 0.0 or 1.0 / v < 0.0:
+            sign = 1
+        hi0: int = sign << 31
+        return hi0 * 4294967296
+    e: int = 0
+    while x >= 2.0:
+        x = x / 2.0
+        e += 1
+    while x < 1.0:
+        x = x * 2.0
+        e -= 1
+    expf: int = e + 1023
+    if expf <= 0:
+        fail("float subnormal constant unsupported: " + txt)
+    if expf >= 2047:
+        fail("float inf/nan constant unsupported: " + txt)
+    mant: int = int((x - 1.0) * 4503599627370496.0)
+    hi: int = (sign << 31) | (expf << 20) | (mant >> 32)
+    lo: int = mant & 4294967295
+    return hi * 4294967296 + lo
+
+
+def move_fp(st: EmitState, dst: str, src: str) -> None:
+    # backend/impl.cpp move_fp：mem→mem 必须经 %xmm0；xmm↔xmm 用 movapd。
+    if dst == src:
+        return
+    dre: int = len(dst) > 4 and dst[0:4] == "%xmm"
+    sre: int = len(src) > 4 and src[0:4] == "%xmm"
+    if dre == 0 and sre == 0:
+        emit2(st, "movsd", src, "%xmm0")
+        emit2(st, "movsd", "%xmm0", dst)
+        return
+    if dre == 1 and sre == 1:
+        emit2(st, "movapd", src, dst)
+    else:
+        emit2(st, "movsd", src, dst)
+
+
+def classify_args(types: list[str]) -> list[list[int]]:
+    # SysV：整型/浮点各自计数（kMaxIntArgs=6 / kMaxFpArgs=8），其余走栈。
+    # 返回 [is_fp, reg, stack_off]（stack_off=-1 表示走寄存器）。
+    res: list[list[int]] = []
+    gi: int = 0
+    fi: int = 0
+    sp: int = 0
+    i: int = 0
+    while i < len(types):
+        fp: int = is_fp_ty(types[i])
+        if fp == 1 and fi < 8:
+            res.append([1, fi, -1])
+            fi += 1
+        elif fp == 0 and gi < 6:
+            res.append([0, gi, -1])
+            gi += 1
+        else:
+            res.append([fp, -1, sp * 8])
+            sp += 1
+        i += 1
+    return res
+
+
 def is_str_ty(f: Func, v: int) -> int:
     t: str = f.vtypes[v]
     if t == "str" or t == "bytes":
@@ -1654,6 +1736,144 @@ def emit_dec(st: EmitState, f: Func, v: int) -> None:
     emit(st, ".Ldecdone_" + str(done) + ":")
 
 # ── 指令发射 ─────────────────────────────────────────────────
+def gen_const_float(st: EmitState, f: Func, ins: Inst) -> None:
+    # backend/ops.cpp gen_const_float：movabsq 位模式 → %rax → %xmm0 → 槽。
+    emit1(st, "movabsq", "$" + hex64(ins.ival) + ", %rax")
+    emit2(st, "movq", "%rax", "%xmm0")
+    move_fp(st, dst_mop(f, st, ins.dst), "%xmm0")
+
+
+def gen_convert_f(st: EmitState, f: Func, ins: Inst) -> None:
+    # backend/ops_cmp.cpp gen_convert 的 float 目标；float→int 走范围检查序列，
+    # 本子集 fail-closed。
+    from_ty: str = f.vtypes[ins.uses[0]] if ins.uses[0] < len(f.vtypes) else ""
+    if ins.typ == "float":
+        if is_fp_ty(from_ty) == 1:
+            move_fp(st, dst_mop(f, st, ins.dst), src_mop(f, st, ins.uses[0]))
+            return
+        sa: str = src_mop(f, st, ins.uses[0])
+        if len(sa) > 0 and sa[0] == "$":
+            emit2(st, "movq", sa, "%rax")
+            sa = "%rax"
+        emit2(st, "cvtsi2sdq", sa, "%xmm0")
+        move_fp(st, dst_mop(f, st, ins.dst), "%xmm0")
+        return
+    fail("unsupported convert target: " + ins.text)
+
+
+def gen_un_fp(st: EmitState, f: Func, ins: Inst, sa: str, d: str) -> None:
+    # backend/ops_cmp.cpp gen_un 的 float 路径。
+    uop: int = ins.ival
+    if uop == UN_NEG:
+        move_fp(st, "%xmm0", sa)
+        emit1(st, "movabsq", "$0x8000000000000000, %rax")
+        emit2(st, "movq", "%rax", "%xmm1")
+        emit2(st, "xorpd", "%xmm1", "%xmm0")
+        move_fp(st, d, "%xmm0")
+        return
+    if uop == UN_NOT:
+        # emit_truth(float)：NaN 视为真 → setne + setp。
+        move_fp(st, "%xmm0", sa)
+        emit1(st, "xorpd", "%xmm1, %xmm1")
+        emit2(st, "ucomisd", "%xmm1", "%xmm0")
+        emit1(st, "setne", "%al")
+        emit1(st, "setp", "%cl")
+        emit2(st, "orb", "%cl", "%al")
+        emit2(st, "xorb", "$1", "%al")
+        emit2(st, "movzbq", "%al", "%rax")
+        emit2(st, "movq", "%rax", d)
+        return
+    fail("unsupported float unop: " + ins.text)
+
+
+def gen_cmp_fp(st: EmitState, f: Func, ins: Inst) -> None:
+    # backend/ops_cmp.cpp gen_cmp_fp：ucomisd + setcc(+setnp 排除 NaN)。
+    sa: str = src_mop(f, st, ins.uses[0])
+    sb: str = src_mop(f, st, ins.uses[1])
+    d: str = dst_mop(f, st, ins.dst)
+    move_fp(st, "%xmm0", sa)
+    emit2(st, "ucomisd", sb, "%xmm0")
+    kind: int = ins.ival
+    if kind == 0:
+        emit1(st, "setb", "%al")
+        emit1(st, "setnp", "%cl")
+        emit2(st, "andb", "%cl", "%al")
+    elif kind == 1:
+        emit1(st, "setbe", "%al")
+        emit1(st, "setnp", "%cl")
+        emit2(st, "andb", "%cl", "%al")
+    elif kind == 2:
+        emit1(st, "seta", "%al")
+    elif kind == 3:
+        emit1(st, "setae", "%al")
+    elif kind == 4:
+        emit1(st, "sete", "%al")
+        emit1(st, "setnp", "%cl")
+        emit2(st, "andb", "%cl", "%al")
+    else:
+        emit1(st, "setne", "%al")
+        emit1(st, "setp", "%cl")
+        emit2(st, "orb", "%cl", "%al")
+    emit2(st, "movzbq", "%al", "%rax")
+    emit2(st, "movq", "%rax", d)
+
+
+def gen_cmp_branch_fp(st: EmitState, f: Func, ins: Inst, br: Inst) -> None:
+    # backend/fuse.cpp gen_cmp_branch_fp（-O0：不做落点优化）。
+    comment(st, ins.text + " -> " + br.text)
+    sa: str = src_mop(f, st, ins.uses[0])
+    sb: str = src_mop(f, st, ins.uses[1])
+    kind: int = ins.ival
+    jcc: str = "je"
+    inv: str = "jne"
+    ordered: int = 1
+    swap: int = 0
+    if kind == 0:
+        swap = 1
+        jcc = "ja"
+        inv = "jbe"
+        ordered = 0
+    elif kind == 1:
+        swap = 1
+        jcc = "jae"
+        inv = "jb"
+        ordered = 0
+    elif kind == 2:
+        jcc = "ja"
+        inv = "jbe"
+        ordered = 0
+    elif kind == 3:
+        jcc = "jae"
+        inv = "jb"
+        ordered = 0
+    elif kind == 4:
+        jcc = "je"
+        inv = "jne"
+        ordered = 1
+    else:
+        jcc = "jne"
+        inv = "je"
+        ordered = 0
+    if swap == 1:
+        t: str = sa
+        sa = sb
+        sb = t
+    if len(sa) > 4 and sa[0:4] == "%xmm":
+        emit2(st, "ucomisd", sb, sa)
+    else:
+        move_fp(st, "%xmm0", sa)
+        emit2(st, "ucomisd", sb, "%xmm0")
+    if kind == 5:
+        emit1(st, "jp", block_label(f.idx, br.tgt))
+        emit1(st, "jne", block_label(f.idx, br.tgt))
+        emit1(st, "jmp", block_label(f.idx, br.tgt2))
+        return
+    if ordered == 1:
+        emit1(st, "jp", block_label(f.idx, br.tgt2))
+    emit1(st, jcc, block_label(f.idx, br.tgt))
+    emit1(st, "jmp", block_label(f.idx, br.tgt2))
+
+
 def gen_const(st: EmitState, f: Func, ins: Inst) -> None:
     d: str = dst_mop(f, st, ins.dst)
     if ins.op == "const.none":
@@ -2068,6 +2288,26 @@ def gen_bin(st: EmitState, f: Func, ins: Inst) -> None:
     sa: str = src_mop(f, st, ins.uses[0])
     sb: str = src_mop(f, st, ins.uses[1])
     d: str = dst_mop(f, st, ins.dst)
+    if ins.typ == "float":
+        # backend/ops.cpp gen_bin_fp（-O0 通用路径）：xmm0 装左操作数，
+        # 右操作数是内存操作数；结果 move_fp 落到目标槽。
+        mn: str = ""
+        if bop == BIN_ADD:
+            mn = "addsd"
+        elif bop == BIN_SUB:
+            mn = "subsd"
+        elif bop == BIN_MUL:
+            mn = "mulsd"
+        elif bop == BIN_DIV:
+            mn = "divsd"
+        else:
+            fail("unsupported float binop: " + ins.text)
+        if sa[0:1] == "$":
+            fail("float binop with immediate operand: " + ins.text)
+        move_fp(st, "%xmm0", sa)
+        emit2(st, mn, sb, "%xmm0")
+        move_fp(st, d, "%xmm0")
+        return
     if ins.typ == "str" or ins.typ == "bytes":
         # backend/ops.cpp gen_bin：字符串只有 +（拼接），走 pa_str_concat。
         if bop != 0:
@@ -2119,6 +2359,10 @@ def gen_un(st: EmitState, f: Func, ins: Inst) -> None:
     uop: int = ins.ival
     sa: str = src_mop(f, st, ins.uses[0])
     d: str = dst_mop(f, st, ins.dst)
+    oty: str = f.vtypes[ins.uses[0]] if ins.uses[0] < len(f.vtypes) else ""
+    if is_fp_ty(oty) == 1:
+        gen_un_fp(st, f, ins, sa, d)
+        return
     if uop == UN_NOT:
         # backend/ops_cmp.cpp gen_un：emit_truth 后 setne/xorb/movzbq。int/bool 的
         # 真值 = 值本身：cmpq $0, src; setne %al（立即数先落 %rax）。
@@ -2155,6 +2399,10 @@ def cmp_compare(st: EmitState, f: Func, ins: Inst) -> None:
 
 
 def gen_cmp(st: EmitState, f: Func, ins: Inst) -> None:
+    aty: str = f.vtypes[ins.uses[0]] if ins.uses[0] < len(f.vtypes) else ""
+    if is_fp_ty(aty) == 1:
+        gen_cmp_fp(st, f, ins)
+        return
     cmp_compare(st, f, ins)
     d: str = dst_mop(f, st, ins.dst)
     emit1(st, CMP_SETCC[ins.ival], "%al")
@@ -2163,6 +2411,10 @@ def gen_cmp(st: EmitState, f: Func, ins: Inst) -> None:
 
 
 def gen_cmp_branch(st: EmitState, f: Func, ins: Inst, br: Inst) -> None:
+    aty: str = f.vtypes[ins.uses[0]] if ins.uses[0] < len(f.vtypes) else ""
+    if is_fp_ty(aty) == 1:
+        gen_cmp_branch_fp(st, f, ins, br)
+        return
     comment(st, ins.text + " -> " + br.text)
     cmp_compare(st, f, ins)
     emit1(st, CMP_JCC[ins.ival], block_label(f.idx, br.tgt))
@@ -2211,8 +2463,11 @@ def emit_epilogue(st: EmitState, f: Func) -> None:
 
 def gen_return(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     if len(ins.uses) > 0 and ins.uses[0] >= 0:
+        rty: str = f.vtypes[ins.uses[0]] if ins.uses[0] < len(f.vtypes) else ""
         s: str = src_mop(f, st, ins.uses[0])
-        if s != "%rax":
+        if is_fp_ty(rty) == 1:
+            emit2(st, "movsd", s, "%xmm0")
+        elif s != "%rax":
             emit2(st, "movq", s, "%rax")
     else:
         emit1(st, "xorl", "%eax, %eax")
@@ -2220,22 +2475,34 @@ def gen_return(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
 
 
 def gen_call_direct(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
-    # 第 7 个及以后的实参走调用者出参区：stage0 backend/call.cpp -O0 形态是先
-    # 逐个 movq 实参→%r10、再写 k(%rsp)（k = 8*(i-6)），最后装 ABI 寄存器。
-    i: int = 6
+    # backend/call.cpp gen_call_direct：按 SysV 分类（整型/浮点各自计数）。
+    # 栈实参：先逐个 movq 实参→%r10、再写 stack_off(%rsp)；寄存器实参按
+    # 整型 %rdi.. / 浮点 %xmm0.. 装填。
+    types: list[str] = []
+    i0: int = 0
+    while i0 < len(ins.uses):
+        types.append(f.vtypes[ins.uses[i0]] if ins.uses[i0] < len(f.vtypes) else "")
+        i0 += 1
+    locs: list[list[int]] = classify_args(types)
+    i = 0
     while i < len(ins.uses):
-        s2: str = src_mop(f, st, ins.uses[i])
-        if s2 != "%r10":
-            emit2(st, "movq", s2, "%r10")
-        emit2(st, "movq", "%r10", str(8 * (i - 6)) + "(%rsp)")
+        off: int = locs[i][2]
+        if off >= 0:
+            s2: str = src_mop(f, st, ins.uses[i])
+            if s2 != "%r10":
+                emit2(st, "movq", s2, "%r10")
+            emit2(st, "movq", "%r10", str(off) + "(%rsp)")
         i += 1
     i = 0
     while i < len(ins.uses):
-        if i >= 6:
-            break
-        s: str = src_mop(f, st, ins.uses[i])
-        if s != ARG_REGS[i]:
-            emit2(st, "movq", s, ARG_REGS[i])
+        fp: int = locs[i][0]
+        reg: int = locs[i][1]
+        if reg >= 0:
+            s: str = src_mop(f, st, ins.uses[i])
+            if fp == 1:
+                move_fp(st, "%xmm" + str(reg), s)
+            elif s != ARG_REGS[reg]:
+                emit2(st, "movq", s, ARG_REGS[reg])
         i += 1
     emit1(st, "xorl", "%eax, %eax")
     emit1(st, "call", ".Lf" + str(ins.func))
@@ -2243,8 +2510,11 @@ def gen_call_direct(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         # backend/impl.cpp dst_unused：结果无人使用时 stage0 不发写回（顶层
         # `main()` 这类丢弃返回值的调用就是这种形态）。
         if f.use_count[ins.dst] > 0:
+            dty: str = f.vtypes[ins.dst] if ins.dst < len(f.vtypes) else ""
             d: str = dst_mop(f, st, ins.dst)
-            if d != "%rax":
+            if is_fp_ty(dty) == 1:
+                move_fp(st, d, "%xmm0")
+            elif d != "%rax":
                 emit2(st, "movq", "%rax", d)
 
 
@@ -2390,6 +2660,11 @@ def gen_call_rt(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     if ins.rt == "pa_vt_shutdown" or ins.rt == "pa_gc_shutdown" or ins.rt == "pa_rc_shutdown":
         emit1(st, "call", ins.rt)
         return
+    if ins.rt == "pa_print_f64":
+        # backend/call_rt.cpp PrintF64：单个浮点实参走 %xmm0。
+        emit2(st, "movsd", src_mop(f, st, ins.uses[0]), "%xmm0")
+        emit1(st, "call", ins.rt)
+        return
     if is_print_rt(ins.rt) == 1 or rt_is_generic(ins.rt) == 1:
         i: int = 0
         while i < len(ins.uses):
@@ -2474,6 +2749,10 @@ def gen_len(st: EmitState, f: Func, ins: Inst) -> None:
 def gen_inst(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     if ins.op == "const.int" or ins.op == "const.none":
         gen_const(st, f, ins)
+    elif ins.op == "const.float":
+        gen_const_float(st, f, ins)
+    elif ins.op == "convert":
+        gen_convert_f(st, f, ins)
     elif ins.op == "const.str":
         # backend/ops.cpp ConstStr：单字节 ASCII 的 str 字面量直接用运行时驻留
         # 表（pa_char_tab，main 序言 pa_static_strs_init 建好）；bytes 不参与。
@@ -2671,19 +2950,27 @@ def emit_func(st: EmitState, m: Module, f: Func) -> None:
         if is_param[s] == 0:
             emit2(st, "movq", "$0", slot_mop(f, s))
         s += 1
+    # 形参落位（backend/block.cpp emit_function）：SysV 整型/浮点各自计数；
+    # 栈实参在返回地址上面：rsp + 帧长 + 8 + stack_off（movq 原样搬）。
+    ptypes: list[str] = []
+    ip: int = 0
+    while ip < len(f.params):
+        ptypes.append(f.params[ip].ty)
+        ip += 1
+    plocs: list[list[int]] = classify_args(ptypes)
     i = 0
     while i < len(f.params):
-        if i >= 6:
-            break
-        move_to(st, slot_mop(f, f.params[i].slot), ARG_REGS[i])
-        i += 1
-    # 第 7 个及以后的形参从栈上传入：偏移 = 本帧字节数 + 返回地址，再按序。
-    # （-O0 帧布局：rsp_entry + 8 + 8*(i-6)，rsp 已下移 8*n_saved + pad。）
-    i = 6
-    while i < len(f.params):
-        off: int = f.pad + 8 * f.n_saved + 8 + 8 * (i - 6)
-        emit2(st, "movq", str(off) + "(%rsp)", "%rax")
-        emit2(st, "movq", "%rax", slot_mop(f, f.params[i].slot))
+        p: Param = f.params[i]
+        fp: int = plocs[i][0]
+        reg: int = plocs[i][1]
+        off2: int = plocs[i][2]
+        if off2 >= 0:
+            emit2(st, "movq", str(f.bytes + 8 + off2) + "(%rsp)", "%rax")
+            move_to(st, slot_mop(f, p.slot), "%rax")
+        elif fp == 1:
+            emit2(st, "movsd", "%xmm" + str(reg), slot_mop(f, p.slot))
+        else:
+            move_to(st, slot_mop(f, p.slot), ARG_REGS[reg])
         i += 1
     if f.rec_words > 0:
         # 压帧记录（PyAdamasFrame）：prev/n/临时区起点/字数/位图/CFA/槽地址×n
