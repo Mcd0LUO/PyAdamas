@@ -342,6 +342,7 @@ inline const char* rt_name(RtFn f) {
         case RtFn::SysArgv: return "pa_sys_argv";
         case RtFn::SysIntern: return "pa_sys_intern";
         case RtFn::SysExit: return "pa_sys_exit";
+        case RtFn::SysExitStr: return "pa_sys_exit_str";
         case RtFn::SysGetRecursionLimit: return "pa_sys_getrecursionlimit";
         case RtFn::SysSetRecursionLimit: return "pa_sys_setrecursionlimit";
         case RtFn::GenNext: return "pa_gen_next";
@@ -488,6 +489,7 @@ inline const char* rt_name(RtFn f) {
         case RtFn::OsPathSplitext: return "pa_os_path_splitext";
         case RtFn::OsPathNormpath: return "pa_os_path_normpath";
         case RtFn::OsPathAbspath: return "pa_os_path_abspath";
+        case RtFn::OsPathRelpath: return "pa_os_path_relpath";
         case RtFn::OsPathExpanduser: return "pa_os_path_expanduser";
         case RtFn::IterChain: return "pa_itertools_chain";
         case RtFn::ChainFromIterable: return "pa_iter_chain_from_iterable";
@@ -578,6 +580,7 @@ inline const char* rt_name(RtFn f) {
         case RtFn::PathWriteText: return "pa_path_write_text";
         case RtFn::PathIterdir: return "pa_path_iterdir";
         case RtFn::PathGlob: return "pa_path_glob";
+        case RtFn::PathRglob: return "pa_path_rglob";
         case RtFn::PathMkdir: return "pa_path_mkdir";
         case RtFn::PathWithSuffix: return "pa_path_with_suffix";
         case RtFn::PathWithName: return "pa_path_with_name";

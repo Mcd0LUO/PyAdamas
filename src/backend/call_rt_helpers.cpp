@@ -222,11 +222,9 @@ void AsmGen::gen_rt_reduce_f(const Inst& in) {
 void AsmGen::gen_rt_subprocess_run(const Inst& in) {
         emit_arg(0, false, 0, src_mop(in.args[0]));
         emit_arg(1, false, 1, src_mop(in.args[1]));
-        emit_arg(2, false, 2, src_mop(in.args[2]));
-        emit_arg(3, true, 0, src_mop(in.args[3]));
+        emit_arg(2, true, 0, src_mop(in.args[2]));
+        emit_arg(3, false, 2, src_mop(in.args[3]));
         emit_arg(4, false, 3, src_mop(in.args[4]));
-        emit_arg(5, false, 4, src_mop(in.args[5]));
-        emit_arg(6, false, 5, src_mop(in.args[6]));
     }
 
 }  // namespace pyadamas

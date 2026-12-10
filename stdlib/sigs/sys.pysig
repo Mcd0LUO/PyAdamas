@@ -26,7 +26,12 @@ maxunicode: int = 1114111
 hexversion: int = 51250416
 
 # sys.exit(code) → None；运行期符号 pa_sys_exit 由约定推导。
-def exit(code: int) -> None: pass
+# CPython 的实参面是 int（退出码）| 其它对象（str(msg) 打到 stderr 后 exit(1)）；
+# 省略等价于 None → exit(0)。pyadamas 的运行期按**静态类型**分派：str →
+# pa_sys_exit_str，int/省略 → pa_sys_exit；unknown 仍走旧口径（按 int 解释），
+# 不静默忽略。注意：注解写 int | str | None 会经过 mk_optional(联合)，那条路
+# 当前塌成 unknown，所以这里用「联合 + None 默认值」表达可选。
+def exit(code: int | str = None) -> None: pass
 
 # sys.intern(s)：返回驻留后的字符串（pa 没有驻留表，返回同一份）。
 def intern(s: str) -> str: pass

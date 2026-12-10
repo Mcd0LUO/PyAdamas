@@ -1007,6 +1007,24 @@ PyAdamasList* pa_path_glob(PyAdamasPath* p, PyAdamasStr* pattern) {
     return out;
 }
 
+/* Path.rglob(pattern)：CPython 里等价于 glob("**" + "/" + pattern) —— 直接复用
+   同一个 glob 引擎的 ** 分枝，不另写一套递归。 */
+PyAdamasList* pa_path_rglob(PyAdamasPath* p, PyAdamasStr* pattern) {
+    int64_t n = pattern ? pattern->len : 0;
+    char* pref = (char*)malloc((size_t)n + 4);
+    if (!pref) panic_c("out of memory");
+    memcpy(pref, "**/", 3);
+    if (n) memcpy(pref + 3, pattern->data, (size_t)n);
+    PyAdamasStr* pre = str_new(pref, n + 3);
+    free(pref);
+    /* pa_path_glob 内部会分配（注释见上）；pre 只在本帧 C 局部变量里。 */
+    pa_gc_pin(pre);
+    PyAdamasList* out = pa_path_glob(p, pre);
+    pa_gc_unpin(pre);
+    pa_rc_dec(pre);
+    return out;
+}
+
 int64_t pa_path_mkdir(PyAdamasPath* p, int64_t mode, int64_t parents, int64_t exist_ok) {
     char* c = path_cstr(p);
     struct stat st;
@@ -1045,4 +1063,3 @@ int64_t pa_path_mkdir(PyAdamasPath* p, int64_t mode, int64_t parents, int64_t ex
     free(c);
     return 0;
 }
-

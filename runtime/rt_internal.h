@@ -2033,6 +2033,7 @@ PyAdamasList* pa_sys_argv(void);
 PyAdamasStr* pa_sys_intern(PyAdamasStr* s);
 PyAdamasStr* pa_sys_executable(void);
 void pa_sys_exit(int64_t code);
+void pa_sys_exit_str(PyAdamasStr* msg);
 /* sys.getrecursionlimit()/setrecursionlimit()：pyadamas 没有运行期递归限制，
    这里只保存一个值供查询（默认 1000，与 CPython 一致），set 校验 n >= 1。 */
 int64_t pa_sys_getrecursionlimit(void);
@@ -2145,6 +2146,7 @@ PyAdamasStr* pa_path_read_text(PyAdamasPath* p);
 int64_t pa_path_write_text(PyAdamasPath* p, PyAdamasStr* text);
 PyAdamasList* pa_path_iterdir(PyAdamasPath* p);
 PyAdamasList* pa_path_glob(PyAdamasPath* p, PyAdamasStr* pattern);
+PyAdamasList* pa_path_rglob(PyAdamasPath* p, PyAdamasStr* pattern);
 int64_t pa_path_mkdir(PyAdamasPath* p, int64_t mode, int64_t parents, int64_t exist_ok);
 
 PyAdamasRandom* pa_random_new(int64_t seed);void pa_random_seed(PyAdamasRandom* r, int64_t seed);
@@ -2198,6 +2200,7 @@ PyAdamasStr* pa_os_path_dirname(PyAdamasStr* path);
 PyAdamasList* pa_os_path_splitext(PyAdamasStr* path);
 PyAdamasStr* pa_os_path_normpath(PyAdamasStr* path);
 PyAdamasStr* pa_os_path_abspath(PyAdamasStr* path);
+PyAdamasStr* pa_os_path_relpath(PyAdamasStr* path, PyAdamasStr* start);
 PyAdamasStr* pa_os_path_expanduser(PyAdamasStr* path);
 int64_t pa_os_getpid(void);
 int64_t pa_os_getuid(void);
@@ -2313,8 +2316,8 @@ int64_t pa_re_sub_fn(PyAdamasRegex* re, int64_t closure, PyAdamasStr* text, int6
 
 /* ── subprocess：CompletedProcess 与 run() ─────────────────────── */
 typedef struct PyAdamasProc PyAdamasProc;
-PyAdamasProc* pa_subprocess_run(PyAdamasList* argv, int64_t capture, int64_t text,
-                              double timeout, int64_t check, int64_t shell, PyAdamasStr* cwd);
+PyAdamasProc* pa_subprocess_run(PyAdamasList* argv, int64_t flags, double timeout,
+                              PyAdamasStr* cwd, int64_t modes);
 int64_t pa_subprocess_returncode(PyAdamasProc* p);
 PyAdamasStr* pa_subprocess_stdout(PyAdamasProc* p);
 PyAdamasStr* pa_subprocess_stderr(PyAdamasProc* p);

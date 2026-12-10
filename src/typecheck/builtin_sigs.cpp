@@ -692,6 +692,12 @@ pyadamas::ModuleInfoPtr builtin_module(const std::string& name) {
         add("check", pyadamas::t_bool(), true, lv_bool(false));
         add("shell", pyadamas::t_bool(), true, lv_bool(false));
         add("cwd", pyadamas::t_str(), true, lv_str(""));
+        // stdin/stdout/stderr：CPython 的 run(...) 透传给 Popen 的重定向面。
+        // 类型写 unknown（None / PIPE/DEVNULL/STDOUT 常量 / file 对象都可能），
+        // 降级层按静态类型装配（见 lower_subprocess_run/subprocess_stream）。
+        add("stdin", pyadamas::t_unknown(), true, lv_int(0));
+        add("stdout", pyadamas::t_unknown(), true, lv_int(0));
+        add("stderr", pyadamas::t_unknown(), true, lv_int(0));
         f->ret = pyadamas::t_completed();
         f->ret_known = true;
         func_with("run", f);

@@ -9,6 +9,14 @@
 #endif
 #include <unistd.h>
 
+/* stdin/stdout/stderr 模式打包：flags 位 0=capture_output、1=text、2=check、
+   3=shell；modes 是 3 个 21 位有符号字段（stdin/stdout/stderr）：0=继承，
+   -1=PIPE，-2=STDOUT（只对 stderr），-3=DEVNULL，>0=父进程 fd（file 对象）。
+   打包成一个 i64 是为了把整数实参控制在 ABI 寄存器个数内（SysV 6 个，
+   Win64 4 个位置槽）。字段负数用算术右移做符号扩展。 */
+static int64_t sp_mode(int64_t modes, int shift) {
+    return (int64_t)(((uint64_t)modes << (43 - shift))) >> 43;
+}
 #if defined(_WIN32)
 
 /* ── Windows（win64）实现 ────────────────────────────────────────
@@ -287,17 +295,65 @@ static int64_t win_exit_code(DWORD code) {
 
 /* ── subprocess.run ───────────────────────────────────────────── */
 
-PyAdamasProc* pa_subprocess_run(PyAdamasList* argv, int64_t capture, int64_t text,
-                               double timeout, int64_t check, int64_t shell,
-                               PyAdamasStr* cwd) {
+/* 从父进程的 CRT fd 复制一个可继承的 HANDLE（stdout=/stderr= 传 file 对象时用）。 */
+static HANDLE win_dup_fd(int64_t fd) {
+    intptr_t raw = _get_osfhandle((int)fd);
+    if (raw == -1) return NULL;
+    HANDLE d = NULL;
+    if (DuplicateHandle(GetCurrentProcess(), (HANDLE)raw, GetCurrentProcess(), &d, 0, TRUE,
+                        DUPLICATE_SAME_ACCESS))
+        return d;
+    return NULL;
+}
+
+PyAdamasProc* pa_subprocess_run(PyAdamasList* argv, int64_t flags, double timeout,
+                               PyAdamasStr* cwd, int64_t modes) {
+    const int64_t capture = flags & 1;
+    const int64_t text = flags & 2;
+    const int64_t check = flags & 4;
+    const int64_t shell = flags & 8;
     (void)text; /* 没有 bytes 类型：text=False 也按字符串返回 */
+    int64_t stdin_mode = sp_mode(modes, 0);
+    int64_t stdout_mode = sp_mode(modes, 21);
+    int64_t stderr_mode = sp_mode(modes, 42);
     int64_t n = argv ? argv->len : 0;
     if (n == 0) pa_raise_c("ValueError", "subprocess.run() needs a non-empty argument list");
     char* cmdline = win_command_line(argv, n, shell);
 
-    HANDLE op[2] = {NULL, NULL}, ep[2] = {NULL, NULL};
+    /* capture_output=True 等价于 stdout=PIPE, stderr=PIPE；显式 stdout=/stderr=
+       优先（与 POSIX 分支同口径）。 */
     if (capture) {
-        if (win_pipe(&op[0], &op[1]) != 0 || win_pipe(&ep[0], &ep[1]) != 0) {
+        if (stdout_mode == 0) stdout_mode = PYADAMAS_SP_PIPE;
+        if (stderr_mode == 0) stderr_mode = PYADAMAS_SP_PIPE;
+    }
+    if (stdout_mode == PYADAMAS_SP_STDOUT) {
+        free(cmdline);
+        pa_raise_c("ValueError", "subprocess.STDOUT can only be used for stderr");
+    }
+    const int capture_out = stdout_mode == PYADAMAS_SP_PIPE;
+    const int capture_err = stderr_mode == PYADAMAS_SP_PIPE;
+
+    HANDLE op[2] = {NULL, NULL}, ep[2] = {NULL, NULL}, ip[2] = {NULL, NULL};
+    if (capture_out) {
+        if (win_pipe(&op[0], &op[1]) != 0) {
+            free(cmdline);
+            pa_raise_c("OSError", "subprocess: pipe failed");
+        }
+        /* 父进程持有的读端不能被子进程继承，否则永远读不到 EOF。 */
+        SetHandleInformation(op[0], HANDLE_FLAG_INHERIT, 0);
+    }
+    if (capture_err) {
+        if (win_pipe(&ep[0], &ep[1]) != 0) {
+            free(cmdline);
+            win_close(&op[0]);
+            win_close(&op[1]);
+            pa_raise_c("OSError", "subprocess: pipe failed");
+        }
+        SetHandleInformation(ep[0], HANDLE_FLAG_INHERIT, 0);
+    }
+    if (stdin_mode == PYADAMAS_SP_PIPE) {
+        /* 没有 input= 支持：父进程 spawn 后立刻关两端，子进程读到 EOF。 */
+        if (win_pipe(&ip[0], &ip[1]) != 0) {
             free(cmdline);
             win_close(&op[0]);
             win_close(&op[1]);
@@ -305,19 +361,46 @@ PyAdamasProc* pa_subprocess_run(PyAdamasList* argv, int64_t capture, int64_t tex
             win_close(&ep[1]);
             pa_raise_c("OSError", "subprocess: pipe failed");
         }
-        /* 父进程持有的读端不能被子进程继承，否则永远读不到 EOF。 */
-        SetHandleInformation(op[0], HANDLE_FLAG_INHERIT, 0);
-        SetHandleInformation(ep[0], HANDLE_FLAG_INHERIT, 0);
+        SetHandleInformation(ip[1], HANDLE_FLAG_INHERIT, 0);
     }
 
     /* 三个标准流都显式传句柄：继承来的句柄未必可继承（例如被宿主重定向
        过的管道），复制一份可继承的副本，语义与 POSIX 的“继承 stdio”一致。 */
+    HANDLE nul = NULL;
     int in_owned = 0, out_owned = 0, err_owned = 0;
-    HANDLE h_in = win_inherit_dup(GetStdHandle(STD_INPUT_HANDLE), &in_owned);
-    HANDLE h_out = capture ? op[1]
-                           : win_inherit_dup(GetStdHandle(STD_OUTPUT_HANDLE), &out_owned);
-    HANDLE h_err = capture ? ep[1]
-                           : win_inherit_dup(GetStdHandle(STD_ERROR_HANDLE), &err_owned);
+    HANDLE h_in, h_out, h_err;
+    if (stdin_mode == PYADAMAS_SP_PIPE)
+        h_in = ip[0];
+    else if (stdin_mode == PYADAMAS_SP_DEVNULL) {
+        nul = win_nul_handle();
+        h_in = nul;
+    } else if (stdin_mode > 0) {
+        h_in = win_dup_fd(stdin_mode);
+        in_owned = 1;
+    } else
+        h_in = win_inherit_dup(GetStdHandle(STD_INPUT_HANDLE), &in_owned);
+    if (capture_out)
+        h_out = op[1];
+    else if (stdout_mode == PYADAMAS_SP_DEVNULL) {
+        if (!nul) nul = win_nul_handle();
+        h_out = nul;
+    } else if (stdout_mode > 0) {
+        h_out = win_dup_fd(stdout_mode);
+        out_owned = 1;
+    } else
+        h_out = win_inherit_dup(GetStdHandle(STD_OUTPUT_HANDLE), &out_owned);
+    if (stderr_mode == PYADAMAS_SP_STDOUT)
+        h_err = h_out; /* 并到 stdout */
+    else if (capture_err)
+        h_err = ep[1];
+    else if (stderr_mode == PYADAMAS_SP_DEVNULL) {
+        if (!nul) nul = win_nul_handle();
+        h_err = nul;
+    } else if (stderr_mode > 0) {
+        h_err = win_dup_fd(stderr_mode);
+        err_owned = 1;
+    } else
+        h_err = win_inherit_dup(GetStdHandle(STD_ERROR_HANDLE), &err_owned);
 
     PROCESS_INFORMATION pi;
     DWORD werr = 0;
@@ -325,10 +408,13 @@ PyAdamasProc* pa_subprocess_run(PyAdamasList* argv, int64_t capture, int64_t tex
         if (in_owned) CloseHandle(h_in);
         if (out_owned) CloseHandle(h_out);
         if (err_owned) CloseHandle(h_err);
+        if (ip[0]) win_close(&ip[0]);
+        if (ip[1]) win_close(&ip[1]);
         win_close(&op[0]);
         win_close(&op[1]);
         win_close(&ep[0]);
         win_close(&ep[1]);
+        if (nul) win_close(&nul);
         free(cmdline);
         char msg[160];
         snprintf(msg, sizeof msg, "subprocess: CreateProcess failed (error %lu)",
@@ -339,10 +425,11 @@ PyAdamasProc* pa_subprocess_run(PyAdamasList* argv, int64_t capture, int64_t tex
     if (in_owned) CloseHandle(h_in);
     if (out_owned) CloseHandle(h_out);
     if (err_owned) CloseHandle(h_err);
-    if (capture) {
-        win_close(&op[1]);
-        win_close(&ep[1]);
-    }
+    if (capture_out) win_close(&op[1]);
+    if (capture_err) win_close(&ep[1]);
+    win_close(&ip[0]);
+    win_close(&ip[1]);
+    if (nul) win_close(&nul);
     CloseHandle(pi.hThread);
     HANDLE hproc = pi.hProcess;
 
@@ -353,7 +440,7 @@ PyAdamasProc* pa_subprocess_run(PyAdamasList* argv, int64_t capture, int64_t tex
     DWORD code = 0;
     int exited = 0;
 
-    if (!capture) {
+    if (!capture_out && !capture_err) {
         for (;;) {
             if (deadline >= 0.0 && now_sec() >= deadline) {
                 TerminateProcess(hproc, 1);
@@ -373,8 +460,8 @@ PyAdamasProc* pa_subprocess_run(PyAdamasList* argv, int64_t capture, int64_t tex
         if (!GetExitCodeProcess(hproc, &code)) code = (DWORD)-1;
         CloseHandle(hproc);
     } else {
-        HANDLE out_h = op[0];
-        HANDLE err_h = ep[0];
+        HANDLE out_h = capture_out ? op[0] : NULL;
+        HANDLE err_h = capture_err ? ep[0] : NULL;
         op[0] = ep[0] = NULL;
         for (;;) {
             if (deadline >= 0.0 && now_sec() >= deadline) {
@@ -902,10 +989,29 @@ static void child_setup(int c_in, int c_out, int c_err, const int* close_list, i
     _exit(127);
 }
 
-PyAdamasProc* pa_subprocess_run(PyAdamasList* argv, int64_t capture, int64_t text,
-                              double timeout, int64_t check, int64_t shell,
-                              PyAdamasStr* cwd) {
+/* stdin/stdout/stderr 的取值：0 = 继承父进程，-1 = PIPE，-2 = STDOUT
+   （只对 stderr 有意义），-3 = DEVNULL，>0 = 父进程已有的 fd（file 对象
+   fileno()，子进程 dup2 到标准流）。与 CPython 的常量取值一致。 */
+#define PYADAMAS_SP_PIPE (-1)
+#define PYADAMAS_SP_STDOUT (-2)
+#define PYADAMAS_SP_DEVNULL (-3)
+
+/* 子进程要关掉的父进程 fd 只登记 > 2 的：0/1/2 是标准流本身（例如
+   stdout=sys.stdout 的 fileno 就是 1），dup2 已就位后不能再关。 */
+static void push_close_fd(int* cl, int* ncl, int fd) {
+    if (fd > 2 && *ncl < 10) cl[(*ncl)++] = fd;
+}
+
+PyAdamasProc* pa_subprocess_run(PyAdamasList* argv, int64_t flags, double timeout,
+                                PyAdamasStr* cwd, int64_t modes) {
+    const int64_t capture = flags & 1;
+    const int64_t text = flags & 2;
+    const int64_t check = flags & 4;
+    const int64_t shell = flags & 8;
     (void)text;  /* 没有 bytes 类型：text=False 也按字符串返回 */
+    int64_t stdin_mode = sp_mode(modes, 0);
+    int64_t stdout_mode = sp_mode(modes, 21);
+    int64_t stderr_mode = sp_mode(modes, 42);
     int64_t n = argv ? argv->len : 0;
     if (n == 0) pa_raise_c("ValueError", "subprocess.run() needs a non-empty argument list");
     char** cargv = (char**)malloc(sizeof(char*) * (size_t)(n + 1));
@@ -913,30 +1019,107 @@ PyAdamasProc* pa_subprocess_run(PyAdamasList* argv, int64_t capture, int64_t tex
     for (int64_t i = 0; i < n; ++i) cargv[i] = (char*)((PyAdamasStr*)argv->data[i])->data;
     cargv[n] = NULL;
 
-    int op[2] = {-1, -1}, ep[2] = {-1, -1};
-    if (capture && (pipe(op) != 0 || pipe(ep) != 0)) {
+    /* capture_output=True 等价于 stdout=PIPE, stderr=PIPE；显式的 stdout=/stderr=
+       优先（CPython 混用会报错，这里取宽松口径：显式值覆盖）。 */
+    if (capture) {
+        if (stdout_mode == 0) stdout_mode = PYADAMAS_SP_PIPE;
+        if (stderr_mode == 0) stderr_mode = PYADAMAS_SP_PIPE;
+    }
+    if (stdout_mode == PYADAMAS_SP_STDOUT) {
+        free(cargv);
+        pa_raise_c("ValueError", "subprocess.STDOUT can only be used for stderr");
+    }
+    const int capture_out = stdout_mode == PYADAMAS_SP_PIPE;
+    const int capture_err = stderr_mode == PYADAMAS_SP_PIPE;
+
+    int op[2] = {-1, -1}, ep[2] = {-1, -1}, ip[2] = {-1, -1};
+    int devnull = -1;
+    if (capture_out && pipe(op) != 0) {
         free(cargv);
         pa_raise_c("OSError", "subprocess: pipe failed");
     }
+    if (capture_err && pipe(ep) != 0) {
+        free(cargv);
+        if (op[0] >= 0) close(op[0]);
+        if (op[1] >= 0) close(op[1]);
+        pa_raise_c("OSError", "subprocess: pipe failed");
+    }
+    int child_in = -1, child_out = -1, child_err = -1;
+    if (stdin_mode == PYADAMAS_SP_PIPE) {
+        /* 没有 input= 支持：父进程立刻关掉两端，子进程读到 EOF（CPython
+           run(input=None) 的 communicate 行为）。 */
+        if (pipe(ip) != 0) {
+            free(cargv);
+            if (op[0] >= 0) close(op[0]);
+            if (op[1] >= 0) close(op[1]);
+            if (ep[0] >= 0) close(ep[0]);
+            if (ep[1] >= 0) close(ep[1]);
+            pa_raise_c("OSError", "subprocess: pipe failed");
+        }
+        child_in = ip[0];
+    } else if (stdin_mode == PYADAMAS_SP_DEVNULL) {
+        devnull = open("/dev/null", O_RDONLY);
+        if (devnull < 0) {
+            free(cargv);
+            pa_raise_c("OSError", "subprocess: cannot open /dev/null");
+        }
+        child_in = devnull;
+    } else if (stdin_mode > 0) {
+        child_in = (int)stdin_mode;
+    }
+    if (capture_out) {
+        child_out = op[1];
+    } else if (stdout_mode == PYADAMAS_SP_DEVNULL) {
+        if (devnull < 0) devnull = open("/dev/null", O_WRONLY);
+        if (devnull < 0) pa_raise_c("OSError", "subprocess: cannot open /dev/null");
+        child_out = devnull;
+    } else if (stdout_mode > 0) {
+        child_out = (int)stdout_mode;
+    }
+    if (stderr_mode == PYADAMAS_SP_STDOUT) {
+        /* 并到 stdout：stdout 是管道/文件就用它，否则 dup2(1, 2)。 */
+        child_err = child_out >= 0 ? child_out : 1;
+    } else if (capture_err) {
+        child_err = ep[1];
+    } else if (stderr_mode == PYADAMAS_SP_DEVNULL) {
+        if (devnull < 0) devnull = open("/dev/null", O_WRONLY);
+        if (devnull < 0) pa_raise_c("OSError", "subprocess: cannot open /dev/null");
+        child_err = devnull;
+    } else if (stderr_mode > 0) {
+        child_err = (int)stderr_mode;
+    }
+
     pid_t pid = fork();
     if (pid < 0) {
         free(cargv);
         pa_raise_c("OSError", "subprocess: fork failed");
     }
     if (pid == 0) {
-        int cl[4] = {capture ? op[0] : -1, capture ? op[1] : -1, capture ? ep[0] : -1,
-                     capture ? ep[1] : -1};
-        child_setup(-1, capture ? op[1] : -1, capture ? ep[1] : -1, cl, 4,
+        int cl[10];
+        int ncl = 0;
+        push_close_fd(cl, &ncl, ip[0]);
+        push_close_fd(cl, &ncl, ip[1]);
+        push_close_fd(cl, &ncl, op[0]);
+        push_close_fd(cl, &ncl, op[1]);
+        push_close_fd(cl, &ncl, ep[0]);
+        push_close_fd(cl, &ncl, ep[1]);
+        push_close_fd(cl, &ncl, devnull);
+        push_close_fd(cl, &ncl, (int)stdin_mode);
+        push_close_fd(cl, &ncl, (int)stdout_mode);
+        push_close_fd(cl, &ncl, (int)stderr_mode);
+        child_setup(child_in, child_out, child_err, cl, ncl,
                     cwd ? cwd->data : NULL, cargv, shell);
     }
     free(cargv);
+    /* 父进程：关掉子进程侧/临时 fd；捕获端留下来给下面的 poll 循环。 */
+    if (ip[0] >= 0) close(ip[0]);
+    if (ip[1] >= 0) close(ip[1]);
+    if (op[1] >= 0) close(op[1]);
+    if (ep[1] >= 0) close(ep[1]);
+    if (devnull >= 0) close(devnull);
     int ofd = -1, efd = -1;
-    if (capture) {
-        close(op[1]);
-        close(ep[1]);
-        ofd = op[0];
-        efd = ep[0];
-    }
+    if (capture_out) ofd = op[0];
+    if (capture_err) efd = ep[0];
 
     char* obuf = NULL;
     char* ebuf = NULL;
@@ -1070,12 +1253,6 @@ PyAdamasStr* pa_subprocess_stderr(PyAdamasProc* p) {
 /* ── Popen ───────────────────────────────────────────────────── */
 
 #define PYADAMAS_POPEN_MAGIC 0x504f50454e000001LL /* "POPEN" */
-
-/* stdin/stdout/stderr 的取值：0 = 继承父进程，-1 = PIPE，-2 = STDOUT
-   （只对 stderr 有意义），-3 = DEVNULL。和 CPython 的常量取值一致。 */
-#define PYADAMAS_SP_PIPE (-1)
-#define PYADAMAS_SP_STDOUT (-2)
-#define PYADAMAS_SP_DEVNULL (-3)
 
 struct PyAdamasPopen {
     int64_t magic;
