@@ -13,6 +13,55 @@
 
 namespace pyadamas {
 
+// R27 PYADAMAS_SLOT_FWD（默认开；=0 逐字节回退）：GC 扫描栈槽的
+// 「取值指令 → store.slot」直写 + store.slot → 紧邻 load.slot 的寄存器转发。
+bool AsmGen::slot_fwd_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_SLOT_FWD");
+        return !(v != nullptr && v[0] == '0' && v[1] == '\0');
+    }();
+    return on;
+}
+
+// R27 PYADAMAS_I2S_RANGE（默认开；=0 逐字节回退）：str(x % C) 的个位数
+// 范围检查可以整段删掉（C 是正的编译期常量且 <= 10 时 x%C 恒在 [0,10)）。
+bool AsmGen::i2s_range_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_I2S_RANGE");
+        return !(v != nullptr && v[0] == '0' && v[1] == '\0');
+    }();
+    return on;
+}
+
+// R27 PYADAMAS_APPEND_KIND（默认开；=0 逐字节回退）：局部 list 槽创建即
+// elem_kind==1、且全函数只被 heap==1 的 append 写时，append 内联的 kind
+// 守卫恒真，整条删掉（判据见 compute_trusted_append_slots）。
+bool AsmGen::append_kind_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_APPEND_KIND");
+        return !(v != nullptr && v[0] == '0' && v[1] == '\0');
+    }();
+    return on;
+}
+
+// 这个 vreg 是不是「x % C」的结果，且 C 是 1..10 的编译期正常量？
+// Python 的 % 结果与除数同号（backend/div.h 的 kDivModeMod），C > 0 时
+// 结果恒在 [0, C) ⊂ [0, 10)，所以 str(int) 的 0..9 范围检查永远通过。
+// 判据纯 IR 结构：定义点唯一、Bin::Mod、除数定义点是 1..10 的 ConstInt。
+bool AsmGen::mod_result_lt10(VReg v) const {
+    if (v == kNoReg || static_cast<size_t>(v) >= vreg_def_.size()) return false;
+    if (vreg_def_dup_[static_cast<size_t>(v)]) return false;
+    const Inst* d = vreg_def_[static_cast<size_t>(v)];
+    if (d == nullptr || d->op != IrOp::Bin || d->bop != BinKind::Mod) return false;
+    if (!d->ty || d->ty->kind != TyKind::Int) return false;
+    const VReg cv = d->b;
+    if (cv == kNoReg || static_cast<size_t>(cv) >= vreg_def_.size()) return false;
+    if (vreg_def_dup_[static_cast<size_t>(cv)]) return false;
+    const Inst* c = vreg_def_[static_cast<size_t>(cv)];
+    if (c == nullptr || c->op != IrOp::ConstInt) return false;
+    return c->imm >= 1 && c->imm <= 10;
+}
+
 bool AsmGen::can_fuse(const Inst& in, const Inst& nx) const {
         if (in.dst == kNoReg) return false;
         if (in.op == IrOp::StoreSlot || in.op == IrOp::StoreGlobal) return false;
@@ -30,9 +79,25 @@ bool AsmGen::can_fuse(const Inst& in, const Inst& nx) const {
         // ASan 实测（x_min.py）：s1（u，200 元素列表）的 store 被融合成
         // `movq 224(%rsp), %r12`，48(%rsp) 自序言清零后再没写过；major GC
         // 回收 u 后 `index.get` 取出 -26，传给 pa_rc_temp 崩溃。
+        bool gc_slot_fwd = false;
         if (nx.idx >= 0 && nx.idx < static_cast<int>(gc_scan_slot_.size()) &&
-            gc_scan_slot_[static_cast<size_t>(nx.idx)])
-            return false;
+            gc_scan_slot_[static_cast<size_t>(nx.idx)]) {
+            // R27 SLOT_FWD：GC 扫描槽不能提升到寄存器（帧记录按栈槽地址读
+            // 值），但「生产者直接写栈槽内存」不改变这个前提 —— dst_loc_ 就是
+            // 栈槽本身，GC/异常展开照常读到新值。只放行确定以
+            // move_to(dst_mop, %rax) 收尾的 str 下标取值（call.cpp
+            // gen_str_index_inline 的慢/快路径都这样落位），其它生产者保守拒绝。
+            if (!slot_fwd_on() || opt_ < 2) return false;
+            if (nx.idx < 0 || nx.idx >= static_cast<int>(ra_.slot_reg.size()) ||
+                !ra_.slot_reg[static_cast<size_t>(nx.idx)].empty())
+                return false;
+            if (in.op != IrOp::IndexLoad) return false;
+            TypePtr bt = ty_of(in.a);
+            if (!bt || bt->kind != TyKind::Str) return false;
+            if (!in.ty || ir_is_float(in.ty) || is_unk_ty(in.ty)) return false;
+            if (tag_.tags_enabled) return false;
+            gc_slot_fwd = true;
+        }
         if (nx.idx < 0 || nx.idx >= static_cast<int>(ra_.slot_reg.size())) return false;
         // 值与目标槽的寄存器类不同（典型：入口把 const.int 0 写进提升到
         // xmm 的 float 槽）时不能融合：融合会绕过 store_slot_checked 对
@@ -44,7 +109,7 @@ bool AsmGen::can_fuse(const Inst& in, const Inst& nx) const {
             ir_is_float(ty_of(in.dst)) != ir_is_float(f_->slot_ty[static_cast<size_t>(nx.idx)]))
             return false;
         // O0 只融合到提升过的寄存器；O1 起允许直接写变量栈槽。
-        if (opt_ < 1 && ra_.slot_reg[nx.idx].empty()) return false;
+        if (!gc_slot_fwd && opt_ < 1 && ra_.slot_reg[nx.idx].empty()) return false;
         if (in.dst >= use_count_.size()) return false;
         // 只有「定义后在本块里正好被用一次」才能就地写变量槽。
         // 用两次就不行了：第二次读到的会是新值。

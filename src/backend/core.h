@@ -28,6 +28,15 @@
     BlockUseIndex block_use_;
     int cur_pos_ = 0;  // 正在生成的指令在块内的下标
 
+    // R27：整函数的 vreg 定义点索引（每个函数在 emit_function 开头重建）。
+    // 目前只有 str(int) 个位数范围推导（PYADAMAS_I2S_RANGE）用它查
+    // 「这个 vreg 是不是 x % C 的结果」；非 SSA 的重复定义用 dup 标记排除。
+    std::vector<const Inst*> vreg_def_;
+    std::vector<uint8_t> vreg_def_dup_;
+    // R27：可以信任 elem_kind==1 的 list 槽（APEND_KIND 的判据结果，
+    // compute_trusted_append_slots 在 emit_function 开头重算）。
+    std::vector<uint8_t> trusted_append_slot_;
+
     // ── 输出辅助（结构化 Machine 层）──────────────────────────────
     //
     // emit_.out 曾经是 std::string，逐段拼接 AT&T 文本；现在是 MachFunc：每条
@@ -431,6 +440,39 @@ private:
     // 开关读取（默认开；PYADAMAS_FWD_TEMP=0 关闭，产物逐字节回到旧行为）。
     static bool temp_fwd_on();
     static bool fwd_global_on();  // FWD_TEMP 规则 2（load.global 直用），默认关
+
+    // ── R27 PYADAMAS_SLOT_FWD（默认开；=0 逐字节回退）──
+    //
+    // (1) GC 扫描栈槽的「取值指令 → store.slot」直写：槽没有被提升到寄存器时
+    //     dst_loc_ 就是栈槽本身，生产者最后一步 move_to(dst_mop, %rax) 直接
+    //     写进内存 —— GC/异常展开照常从栈槽读到值，省掉「落 vreg 临时槽 +
+    //     再读回来写槽」两条。生产者为 IndexLoad(str)（最后一步确定写 %rax）。
+    // (2) store.slot s → 紧邻 load.slot s：值仍在上一条写槽的 %rax 里，把
+    //     load 的 vreg 别名到 %rax，省掉一次槽装载。要求 load 单次使用且
+    //     唯一使用点是紧邻的 Cmp。
+    static bool slot_fwd_on();
+
+    // ── R27 PYADAMAS_I2S_RANGE（默认开；=0 逐字节回退）──
+    //
+    // str(x % C)（C 是正的编译期常量且 C <= 10）时 x%C 恒在 [0,10)，str(int)
+    // 内联快路径的「0..9 范围检查 + 慢路径跳转」永远走不到 —— 省 3~4 条。
+    static bool i2s_range_on();
+    bool mod_result_lt10(VReg v) const;
+
+    // ── R27 PYADAMAS_APPEND_KIND（默认开；=0 逐字节回退）──
+    //
+    // 局部 list 槽由 list.new(_, 1) 创建、全函数只有 append(heap=1) 写它时，
+    // elem_kind 恒为 1（运行时 pa_list_append 在 kind == heap 时不做种类
+    // 维护）—— append 内联快路径的 kind 守卫可以整条删掉（每轮 2 条）。
+    // 判据纯 IR 结构：创建 vreg 的定义唯一、槽恰好两次 store（创建 + 出口
+    // 清零）、槽的所有 load 只被 append(heap=1) / join / rc_dec 消费。
+    static bool append_kind_on();
+    void compute_trusted_append_slots(const IRFunction& f);
+    const Inst* vreg_def_inst(VReg v) const {
+        if (v == kNoReg || static_cast<size_t>(v) >= vreg_def_.size()) return nullptr;
+        if (vreg_def_dup_[static_cast<size_t>(v)]) return nullptr;
+        return vreg_def_[static_cast<size_t>(v)];
+    }
 
     // ── PYADAMAS_IDX_FAST（默认开）：unchecked 下标的操作数直用 ──
     //
