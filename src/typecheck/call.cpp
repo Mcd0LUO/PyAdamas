@@ -24,6 +24,33 @@ TypePtr literal_type(const LiteralValue& lit) {
     return t_unknown();
 }
 
+// 形参类型回填（未标注形参 p.ty = 实参类型）时，把实参类型里的「洞」
+// 克隆成新洞：洞是**可变**的（会被后续调用点 / 函数体 / 声明路径原地填），
+// 直接共享实参的洞会让形参的单态化反向改写调用方变量/表达式的元素类型。
+// 实测 tools/audit_dict_writes.py：
+//   `_count_by([e for e in events ...], lambda e: e.site)` 把 items 形参回填
+//   成 list[<events 的元素洞>]（洞与 events 共享）；下一个
+//   `_count_by([(st, ev) for ...], ...)` 的 list[tuple[unknown, unknown]] 调用点
+//   填 items 的洞时，把 events 的元素类型一起改成 tuple，随后
+//   `e.is_write` / `e.phase` 全部报「attribute access is only supported as a
+//   method call」。只克隆洞节点，具体子树仍共享（类型树按值不可变）。
+auto clone_holes(const TypePtr& t, int depth) -> TypePtr {
+    if (!t || depth > 6) return t;
+    if (t->kind == TyKind::Unknown) {
+        if (t.get() == t_unknown().get() || is_union_ty(t)) return t;
+        return fresh_hole();
+    }
+    bool has_hole = false;
+    for (const auto& s : t->sub)
+        if (s && ty_contains_hole(s, depth + 1)) { has_hole = true; break; }
+    if (!has_hole) return t;
+    auto n = std::make_shared<Type>(*t);
+    n->sub.clear();
+    n->sub.reserve(t->sub.size());
+    for (const auto& s : t->sub) n->sub.push_back(clone_holes(s, depth + 1));
+    return n;
+}
+
 }  // namespace
 
 TypePtr TypeChecker::call(Call& c) {
@@ -340,7 +367,8 @@ TypePtr TypeChecker::check_args(const FuncInfoPtr& fn, Call& c) {
                 // 就报「NoneType 不支持下标赋值」。留 unknown，等真正带
                 // 类型的调用点（或干脆一直 unknown）来决定。
                 if (ty && ty->kind != TyKind::Unknown && ty->kind != TyKind::None) {
-                    p.ty = ty;
+                    // 洞克隆：形参类型不能和实参共享可变的洞节点（见 clone_holes）。
+                    p.ty = clone_holes(ty, 0);
                     p.inferred = true;
                     fn->sig_dirty = true;
                     sync();
