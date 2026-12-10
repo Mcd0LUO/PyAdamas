@@ -39,7 +39,7 @@
     },
     {
       "name": "release-pch",
-      "displayName": "pyadamas release + PCH (低并行机 J<=5 / CI 冷构建；默认构建不变)",
+      "displayName": "pyadamas release + PCH (冷构建 J<=8：R21 同窗口 J=8 墙钟 −3.3%~−4.9%；默认构建不变)",
       "inherits": "release",
       "binaryDir": "${sourceDir}/build/release-pch",
       "cacheVariables": {
@@ -80,7 +80,7 @@
     {
       "name": "release-pch",
       "configurePreset": "release-pch",
-      "jobs": 5
+      "jobs": 8
     },
     {
       "name": "asan",
