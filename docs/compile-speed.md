@@ -1669,3 +1669,205 @@ PYADAMAS_TEST_FILTER='520_*' PYADAMAS_CANARY=1 PYADAMAS_TEST_JOBS=8 \
 # 4) ctest（含 progcache fixture；先删 rt_asan.o 可验证自动补建）
 rm -f /tmp/rt22/new/rt_asan.o && PYADAMAS_TEST_JOBS=16 ctest --test-dir /tmp/rt22/new --output-on-failure
 ```
+
+## 22. R25：PCH 默认开评估（target_precompile_headers 自动失效）与 unity build 数据
+
+### 22.1 背景与要回答的问题
+
+R21（§20.5）复评：`PYADAMAS_PCH=ON -DPYADAMAS_PCH_PROJECT=ON` 在 `-O2` 无 `-g` 口径下
+J=8 配对 clean build **墙钟 −3.3% / −4.9%**（两轮）、223 TU 合计 CPU·s −7.8% / −9.6%；
+但默认仍 OFF，理由两条：项目头一改整份 `.gch` 失效；PCH 编译对 ccache 100% uncacheable、
+与 ccache 互斥（§11.4/§16.1）。
+
+R22（§21）把 ASan/debug 两个 runtime 变体从默认构建改成按需 target，默认 clean build 少
+86 条独立 C 边（墙钟 −7%）。这改变了 PCH 的成本结构：PCH 是一条串行边，之前可以被那 86 条
+独立边掩盖，现在没有了。本轮要回答：
+
+1. CMake `target_precompile_headers` 是 target 属性、按依赖自动失效/重建 —— 是否不存在
+   "手工 .gch 陈旧"问题，从而可以默认开 + `-DPYADAMAS_NO_PCH=ON` 回退？
+2. 在 R24 构建图上重测 clean J=8 / J=5、增量（改 .cpp / 改头）、ccache 命中率影响。
+3. 顺带测 `CMAKE_UNITY_BUILD` 的编译时间/吞吐（只给数据，不改默认）。
+
+**测量环境**：worktree `/src/luo-proj/.wt/p33-compspeed3` @ `98a1d7b5`，私有构建目录
+`/tmp/cs3/*`（**不碰 `build/lead`**）；GCC 15.2.0 / CMake 4.2.3 / Ninja 1.13.2，48 逻辑核。
+口径：`-DCMAKE_BUILD_TYPE=Release`（= `-O2 -DNDEBUG`、无 `-g`）、`-DPYADAMAS_USE_CCACHE=OFF`、
+**同窗口配对**（两档 `cmake --build ... -jN` 同时启动，每轮 `rm -rf` 后重新 configure）。
+本轮多代理并行（R25），配对窗口 loadavg(1m) 在 9–64 间波动；绝对墙钟不可跨窗口比较，
+所有相对差均来自同窗口配对。
+
+### 22.2 自动失效/重建成立（问题 1 的工程前提）
+
+- `PYADAMAS_PCH=ON` 时 `build.ninja` 里有 445 处 `cmake_pch` 引用（std-only 451 处）；
+  `.gch` 边在 `.ninja_deps` 里登记了 **405 个依赖**
+  （`ninja -t deps CMakeFiles/pyadamas.dir/cmake_pch.hxx.gch`），并且是 `-MD` depfile。
+- 因此改动任何被 `pch_std.h`/`pch_project.h` 传递包含的头，ninja 都会先重建 `.gch`
+  再重编依赖它的 TU —— **不存在手工 `.gch` 陈旧风险**，问题 1 的工程前提成立。
+- `.gch` 体积：std+project **176.5 MB**、std-only 126.5 MB。
+
+### 22.3 clean build J=8 配对（R25 窗口；loadavg 9→19）
+
+表 22.1 r1：std + 高扇入项目头 PCH
+
+| 档 | 墙钟 %e (s) | CPU user+sys (s) | `.ninja_log` 总 CPU·s | C++ TU 合计 CPU·s | PCH 边 |
+|---|---|---|---|---|---|
+| A 默认（PCH OFF） | 161.32 | 1399.4 | 1252.8 | 1189.6 | — |
+| B std+project PCH | **160.52** | 1273.2 | 1128.4 | 1042.9 | 21.5 s |
+| **Δ** | **−0.5%** | −9.0% | −9.9% | **−12.3%** | |
+
+- 两档 `pyadamas` 体积同为 10,107,632 B；对 12 基准 `asm -O2` 的 sha256 **12/12 逐字节相同**
+  （PCH 只改构建方式，不改生成码）。
+- **为什么墙钟中性**：PCH 边串行（21.5 s），`.ninja_log` 显示它几乎没被别的边掩盖 ——
+  PCH 窗口（6.6–28.2 s）内只有 win64 归档（24.6 s）和 3 个 `SKIP_PRECOMPILE_HEADERS`
+  的 cdecl TU 能跑，其余 220 个 TU 全部等 PCH（首个普通 TU 28.2 s 才开始）。墙钟 ≈ PCH 边 +
+  剩余工作量/8 ⇒ (146.7 CPU·s 节省)/8 = 18.3 s 被 21.5 s 串行边抵消。
+- **与 R21 的差异**：R21 的 −3.3%/−4.9% 本轮没有复现。机制上：R22 去掉的 86 条 runtime 变体
+  C 边正是过去能在 PCH 窗口里填空的独立工作，现在构建图里只剩 win64 一条长边。
+  **R21 的收益依赖的"掩盖条件"已被 R22 移除。**
+
+表 22.2 r2：std-only PCH（loadavg 19→33）
+
+| 档 | 墙钟 %e (s) | CPU (s) | C++ TU CPU·s | PCH 边 |
+|---|---|---|---|---|
+| A 默认 | 315.74 | 2546.6 | 2386.2 | — |
+| B std-only PCH | 334.80 | 2613.3 | 2432.3 | 21.3 s |
+| **Δ** | **+6.0%** | +2.6% | +1.9% | |
+
+→ **std-only PCH 明确负收益**：R9/R10/R12 头文件卫生之后单预编译 std 头已无语法收益
+（与 §15.1 一致），只剩 PCH 构建成本。不能作为"无害默认"。
+
+### 22.4 clean build J=5 配对（loadavg 28→40）
+
+表 22.3：std + 高扇入项目头 PCH
+
+| 档 | 墙钟 %e (s) | CPU (s) | `.ninja_log` 总 CPU·s | C++ TU CPU·s | PCH 边 |
+|---|---|---|---|---|---|
+| A 默认 | 437.14 | 2339.1 | 2173.6 | 2094.9 | — |
+| B std+project PCH | **431.69** | 2240.0 | 2071.8 | 1960.8 | 31.0 s |
+| **Δ** | **−1.2%** | −4.2% | −4.7% | **−6.4%** | |
+
+- TU 节省 134.1 CPU·s ÷ 5 = 26.8 s，PCH 串行边在负载下 **31.0 s** → 仍不赚；
+  实测 −5.4 s 来自尾部调度（PCH 相同时长的另一份证据：solo 实测 9.1 s@load 18 / 23.0 s@load 33）。
+- 汇总：**J=8 −0.5%、J=5 −1.2%，均判"中性偏负"**；PCH 的墙钟收益对 PCH 边实际时长极其敏感，
+  多租户负载下无法稳定为正。
+
+### 22.5 增量（PCH OFF vs std+project PCH；r1 的两个已构建目录，ccache OFF，交替轮转）
+
+| 场景 | 无 PCH | PCH | Δ |
+|---|---|---|---|
+| `touch src/main.cpp`（1 TU + 链接；2 轮） | 10.44 / 9.41 s | 9.10 / 8.12 s | **≈ −13%** |
+| `touch src/backend/impl.h`（非 PCH 头） | 25.51 s | 27.13 s | +6.3%（loadavg 38，方向不明） |
+| `touch src/common/token.h`（在 PCH 项目头内；220 TU 重编） | 170.60 s / 3840 CPU·s | 187.86 s / 3756 CPU·s | **+10.1% 墙钟（CPU −2.2%）** |
+
+- 单 .cpp 编辑 PCH 更快（单 TU 语法收益）；**改一个 PCH 项目头 = PCH 重编 + 全量 TU 重编，
+  增量 +10%**（220 个 TU 每个都要吃新 PCH）。注意这不是"陈旧"问题（§22.2 会自动重建），
+  是"失效粒度"问题。
+- std-only PCH 不会因项目头失效，但其 clean/增量收益都已被表 22.2 否定。
+
+### 22.6 unity build（`CMAKE_UNITY_BUILD`；只给数据、不改默认）
+
+- 默认 batch size 8：223 个 TU → 28 个 `Unity/*.cxx`。直接配置构建**失败**：
+  - `src/cimport/cdecl_internal.h` 的 `struct Tok` 与 `common/token.h` 的 `enum class Tok`
+    同名（平时靠独立 TU 隔离），合并后单批 **284 处 error**（`unity_27_cxx.cxx`）。
+  - 本轮已在 `CMakeLists.txt` 用 `SKIP_UNITY_BUILD_INCLUSION` 排除
+    `cdecl.cpp/cdecl_parse.cpp/cdecl_eval.cpp`（与 PCH 的 `SKIP_PRECOMPILE_HEADERS` 同一组文件；
+    仅 `CMAKE_UNITY_BUILD=ON` 生效，默认构建 0 影响，见 §22.8）。
+  - 排除后继续构建，又出现**匿名命名空间辅助函数重名**：`src/opt/dict_fuse.cpp` 的
+    `optdetail::{anonymous}::is_rt/same_slot` 与同批其它 TU 重定义
+    （`redefinition of ...` + `-Werror=unused-function`，`unity_17_cxx.cxx`）。
+- 结论：**当前源码结构不兼容 unity build**（匿名命名空间/file-local 符号未做全局去重），
+  要取得时间数据需要一轮"符号去重/改名"工程，本轮未做；未取得可比的墙钟/吞吐数据
+  （首轮失败时 108 s 完成 61/85 条边，与完整基线 293.52 s 不可比，仅记录）。
+- 副产物数据：非 unity 的 J=8 clean build（u-off，loadavg ~40）墙钟 293.52 s /
+  C++ TU 2127.6 CPU·s —— 同一份源码在本轮高负载窗口比 r1 慢 ~1.8×，再次说明绝对墙钟
+  不可跨窗口比较。
+
+### 22.7 ccache 交互（本轮实测，关键风险）
+
+- ccache 4.12.3（`direct_mode` 默认开），项目默认自动探测并启用（`PYADAMAS_USE_CCACHE=ON`）。
+- **PCH 编译自身不可缓存**：每次 clean build 都重编（`ccache -s` 记 Uncacheable；
+  solo 9.1 s@load 18、23.0 s@load 33）。
+- **使用 PCH 的 TU 默认也不可缓存**：ccache debug log 给出
+  `Detected use of precompiled header ... You have to specify "time_macros" sloppiness when
+  using precompiled headers ... Disabling direct mode ... Result: could_not_use_precompiled_header`，
+  `ccache -s` 归入 "Could not use precompiled header"（0 命中）。
+- 设 `CCACHE_SLOPPINESS=time_macros`（或 `pch_defines,time_macros`）后 TU 恢复可缓存：
+  删对象重编命中（**0.05 s/次，与无 PCH 命中相同**；首次 PCH 命中 0.63 s 一次性开销）。
+  `src/`+`runtime/` 无 `__DATE__/__TIME__/__TIMESTAMP__`（grep 0 命中），所以当前无实际风险；
+  但它需要在用户 ccache 配置或 CMake launcher（`cmake -E env CCACHE_SLOPPINESS=... ccache`）里
+  **全局**设置，且一旦将来用到时间宏会静默命中旧产物。
+- **净效应**：PCH 默认开会把 "warm ccache clean 重建" 从全命中变成
+  (a) 不配 sloppiness：全部 TU 重编（灾难）；(b) 配 sloppiness：多一次不可缓存的 PCH 构建
+  （+9~23 s）。与 §2.6 的 "ccache warm clean 重建 13×" 收益直接冲突。
+
+### 22.8 决策：默认保持 OFF（负结论）
+
+问题 1 的工程前提成立（自动失效/重建，无陈旧 `.gch`），但**默认开 PCH 在当前构建图/多租户
+窗口下不干净**：
+
+1. clean J=8 墙钟 **−0.5%**（中性），J=5 **−1.2%**；TU CPU −12.3%/−6.4% 被 PCH 串行边
+   （21.5/31.0 s）吃掉。R21 的 −3.3/−4.9% 依赖的"其它独立边掩盖 PCH 窗口"条件已被 R22 移除，
+   故**不复现**。
+2. std-only PCH 明确 +6.0% 墙钟（负收益），不能作为"安全默认"。
+3. 改 PCH 项目头（`pch_project.h` 的 16 个高扇入项目头之一）增量 +10.1%。
+4. ccache 默认配置下 TU 不可缓存；要工作需全局 sloppiness（有隐患），且 PCH 构建永远不可缓存。
+
+→ **不默认开；不引入 `-DPYADAMAS_NO_PCH`**（没有默认开，回退开关无意义）。PCH 继续留在
+显式 profile：`release-pch` / `tools/build_pch.sh`（冷构建/CI、`-j≤8`）。
+
+若未来要翻正，需要以下至少两项（本轮未做）：
+
+- **让 PCH 边与 runtime C 重叠**：现在所有 TU 和 PCH 都是
+  `add_dependencies(pyadamas pyadamas_rt)` 的 order-only 依赖，PCH 必须等 `rt.o` 建完
+  （实测 PCH 边 6.6 s 才开始）；去掉该 target 级依赖后 PCH 可提前到 t≈0，理论上 J=8
+  墙钟 −4~5%。代价：`cmake --build --target pyadamas` 不再顺带构建 `rt.o`
+  （仓库脚本无此用法，但属语义变化，需单独评估）。
+- **ccache 共存**：launcher 统一注入 `CCACHE_SLOPPINESS=time_macros`（或文档强制）+
+  `tests/check_size.sh` 守卫禁 `__DATE__/__TIME__`。
+- 或"只在 ccache 关时默认开 PCH"（条件默认，配置面更复杂）。
+
+### 22.9 落地
+
+| 文件 | 改动 | 默认构建影响 |
+|---|---|---|
+| `CMakeLists.txt` | unity 实验：3 个 cdecl TU `SKIP_UNITY_BUILD_INCLUSION`（仅 `CMAKE_UNITY_BUILD=ON` 生效） | 无（默认 configure 的 268 条编译命令与基线归一化后逐条相同；`build all` 依赖相同；`cmake_pch` 引用仍为 0） |
+| `docs/compile-speed.md` | 新增 §22（本节） | 无 |
+
+回退：revert 单个 commit。PCH 默认值未改，`PYADAMAS_PCH/PYADAMAS_PCH_PROJECT` 语义不变。
+
+### 22.10 复现命令
+
+```bash
+# 0) 独立 worktree（不碰 build/lead）
+git -C /src/luo-proj/pyadamas worktree add -b p33-compspeed3 /src/luo-proj/.wt/p33-compspeed3 98a1d7b5
+
+# 1) 同窗口配对 clean build（J=8 / J=5；每轮 rm -rf + 重新 configure，ccache 关）
+rm -rf /tmp/cs3/off /tmp/cs3/pch
+cmake -S . -B /tmp/cs3/off -G Ninja -DCMAKE_BUILD_TYPE=Release -DPYADAMAS_USE_CCACHE=OFF
+cmake -S . -B /tmp/cs3/pch -G Ninja -DCMAKE_BUILD_TYPE=Release -DPYADAMAS_USE_CCACHE=OFF \
+      -DPYADAMAS_PCH=ON -DPYADAMAS_PCH_PROJECT=ON
+/usr/bin/time -f 'off %e %U %S' -o /tmp/cs3/off.t cmake --build /tmp/cs3/off -j8 &
+/usr/bin/time -f 'pch %e %U %S' -o /tmp/cs3/pch.t cmake --build /tmp/cs3/pch -j8 &
+wait
+# 归因：.ninja_log 里 cmake_pch 边的 start/end 与同期 win64/cdecl 边的重叠（见 §22.3 读法）
+
+# 2) 自动失效验证
+ninja -C /tmp/cs3/pch -t deps CMakeFiles/pyadamas.dir/cmake_pch.hxx.gch | head -3   # 405 deps
+
+# 3) 增量：touch 单个 .cpp / 非 PCH 头 / PCH 项目头，分别计时
+touch src/main.cpp       && time ninja -C /tmp/cs3/off && time ninja -C /tmp/cs3/pch
+touch src/backend/impl.h && time ninja -C /tmp/cs3/off && time ninja -C /tmp/cs3/pch
+touch src/common/token.h && time ninja -C /tmp/cs3/off && time ninja -C /tmp/cs3/pch
+
+# 4) ccache 归因（独立小缓存目录，别污染日常缓存）
+export CCACHE_DIR=/tmp/cs3/cc-cache
+CCACHE_DEBUG=1 CCACHE_DEBUGDIR=/tmp/cs3/ccdbg \
+  ninja -C /tmp/cs3/cc-pch CMakeFiles/pyadamas.dir/src/ir/version.cpp.o
+grep -E 'precompiled header|sloppiness|could_not_use' /tmp/cs3/ccdbg/**/*.log
+CCACHE_SLOPPINESS=time_macros \
+  ninja -C /tmp/cs3/cc-pch CMakeFiles/pyadamas.dir/src/ir/version.cpp.o   # 删 .o 后应命中
+
+# 5) unity：默认配置直接构建失败；本分支加了 3 个 cdecl TU 的 SKIP_UNITY_BUILD_INCLUSION
+cmake -S . -B /tmp/cs3/unity -G Ninja -DCMAKE_BUILD_TYPE=Release \
+      -DPYADAMAS_USE_CCACHE=OFF -DCMAKE_UNITY_BUILD=ON
+cmake --build /tmp/cs3/unity -j8   # 仍会因 opt/dict_fuse.cpp 匿名命名空间重名失败
+```
