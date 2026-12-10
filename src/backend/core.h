@@ -196,6 +196,13 @@ private:
     // relro 段：ELF 下是 .data.rel.ro，COFF 没有这个概念，退到 .rdata。
     void section_relro();
     void section_rodata();
+    // R26（PYADAMAS_DIVMEM，默认开）：把 64 位魔数常量放 .rodata，用
+    // `sym(%rip)` 直接作 mulq/imulq/cmpq 的内存操作数 —— 省掉每次的
+    // movabsq(10B) 装载。只对 ELF 目标发 .pushsection/.popsection；
+    // COFF（Win64）调用点回退旧形态，产物不变。
+    std::string emit_ro_const64(uint64_t v, const char* tag);
+    // 开关：默认开；PYADAMAS_DIVMEM=0 逐字节回退旧形态。
+    static bool div_mem_on();
     void emit_type_func(const std::string& n);
     void emit_size_func(const std::string& n);
     void emit_gnu_stack_note();

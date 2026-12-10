@@ -74,6 +74,16 @@ void AsmGen::section_rodata() {
     directive(target_abi().gnu_cfi ? ".section .rodata" : ".section .rdata,\"dr\"");
 }
 
+std::string AsmGen::emit_ro_const64(uint64_t v, const char* tag) {
+    std::string lab = fresh_label(tag);
+    line(".pushsection .rodata");
+    line(".align 8");
+    label(lab);
+    line(pa_format(".quad 0x{:016x}", v));
+    line(".popsection");
+    return lab;
+}
+
 void AsmGen::emit_type_func(const std::string& n) {
     if (target_abi().gnu_cfi) directive(".type " + n + ", @function");
 }
