@@ -288,25 +288,44 @@ def parse_ir_source(path: str) -> Src:
     return Src(names, nums)
 
 
+def find_sub_from(s: str, sub: str, start: int) -> int:
+    n: int = len(sub)
+    i: int = start
+    while i + n <= len(s):
+        if s[i:i + n] == sub:
+            return i
+        i += 1
+    return -1
+
+
 def parse_string_line(s: str) -> list[str]:
     h: int = find_sub(s, "#")
     if h < 0:
         fail("bad string line: " + s)
     q1: int = find_sub(s, "\"")
-    j: int = len(s) - 1
+    if q1 < 0:
+        fail("bad string line: " + s)
+    # 字面量内容的转义引号 \" 不算结束；从 q1 向后再扫，跳过转义对。
+    j: int = q1 + 1
     q2: int = -1
-    while j > q1:
+    while j < len(s):
+        if s[j] == chr(92):
+            j += 2
+            continue
         if s[j] == "\"":
             q2 = j
             break
-        j -= 1
-    if q1 < 0 or q2 < 0:
+        j += 1
+    if q2 < 0:
         fail("bad string line: " + s)
     text: str = decode_ir_escapes(s[q1 + 1:q2])
-    pp: int = find_sub(s, "(pub ")
+    # (pub N) 必须在字符串字面量之后找，否则内容里的 ')' 会截错（例如 "x (y)"）。
+    pp: int = find_sub_from(s, "(pub ", q2 + 1)
     if pp < 0:
         fail("bad pub: " + s)
-    pe: int = find_sub(s, ")")
+    pe: int = find_sub_from(s, ")", pp + 5)
+    if pe < 0:
+        fail("bad pub: " + s)
     pub: int = int(s[pp + 5:pe])
     return [text, str(pub)]
 
@@ -2201,10 +2220,19 @@ def gen_return(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
 
 
 def gen_call_direct(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
-    i: int = 0
+    # 第 7 个及以后的实参走调用者出参区：stage0 backend/call.cpp -O0 形态是先
+    # 逐个 movq 实参→%r10、再写 k(%rsp)（k = 8*(i-6)），最后装 ABI 寄存器。
+    i: int = 6
+    while i < len(ins.uses):
+        s2: str = src_mop(f, st, ins.uses[i])
+        if s2 != "%r10":
+            emit2(st, "movq", s2, "%r10")
+        emit2(st, "movq", "%r10", str(8 * (i - 6)) + "(%rsp)")
+        i += 1
+    i = 0
     while i < len(ins.uses):
         if i >= 6:
-            fail("call.direct with >6 args unsupported")
+            break
         s: str = src_mop(f, st, ins.uses[i])
         if s != ARG_REGS[i]:
             emit2(st, "movq", s, ARG_REGS[i])
@@ -2227,11 +2255,14 @@ def is_print_rt(name: str) -> int:
         return 1
     if name == "pa_print_i64" or name == "pa_print_f64" or name == "pa_print_str":
         return 1
+    if name == "pa_print_bool":
+        return 1
     return 0
 
 
 # call.rt 里「普通运行时调用」白名单（实参按 ABI 寄存器装填、%rax 写回）。
-GENERIC_RTS: list[str] = ["pa_str_concat", "pa_list_append"]
+GENERIC_RTS: list[str] = ["pa_str_concat", "pa_list_append", "pa_str_method",
+                        "pa_int_bit_count", "pa_int_bit_length"]
 
 
 def rt_tls(sym: str) -> str:
@@ -2446,8 +2477,11 @@ def gen_inst(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         # 表（pa_char_tab，main 序言 pa_static_strs_init 建好）；bytes 不参与。
         lit: str = m.strings[ins.sidx]
         dst_ty: str = f.vtypes[ins.dst] if ins.dst >= 0 and ins.dst < f.nv else ""
-        if len(lit) == 1 and (ord(lit[0]) & 0x80) == 0 and dst_ty != "bytes":
-            emit2(st, "movq", "pa_char_tab+" + str((ord(lit[0]) & 0xFF) * 8) + "(%rip)", "%rax")
+        # stage0 判据是「UTF-8 字节数 == 1 且 <0x80」（impl.cpp char_tab_literal：
+        # lit.text.size()==1），不是码点数 —— "あ" 的 pub 是 1 但字节数 3。
+        u8: list[int] = u_utf8(lit)
+        if len(u8) == 1 and (u8[0] & 0x80) == 0 and dst_ty != "bytes":
+            emit2(st, "movq", "pa_char_tab+" + str((u8[0] & 0xFF) * 8) + "(%rip)", "%rax")
         else:
             emit2(st, "leaq", ".Lstr" + str(ins.sidx) + "(%rip)", "%rax")
         move_to(st, dst_mop(f, st, ins.dst), "%rax")
@@ -2637,7 +2671,17 @@ def emit_func(st: EmitState, m: Module, f: Func) -> None:
         s += 1
     i = 0
     while i < len(f.params):
+        if i >= 6:
+            break
         move_to(st, slot_mop(f, f.params[i].slot), ARG_REGS[i])
+        i += 1
+    # 第 7 个及以后的形参从栈上传入：偏移 = 本帧字节数 + 返回地址，再按序。
+    # （-O0 帧布局：rsp_entry + 8 + 8*(i-6)，rsp 已下移 8*n_saved + pad。）
+    i = 6
+    while i < len(f.params):
+        off: int = f.pad + 8 * f.n_saved + 8 + 8 * (i - 6)
+        emit2(st, "movq", str(off) + "(%rsp)", "%rax")
+        emit2(st, "movq", "%rax", slot_mop(f, f.params[i].slot))
         i += 1
     if f.rec_words > 0:
         # 压帧记录（PyAdamasFrame）：prev/n/临时区起点/字数/位图/CFA/槽地址×n
