@@ -51,6 +51,7 @@ EXPECTED = [
     'cse#2',
     'thread_jump_blocks',
     'version_bounds_affine',
+    'loop_bound_bce',
     'rotate_loops_function#2',
     'rc_redundant_pairs',
     'rc_unknown_specialize',

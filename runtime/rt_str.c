@@ -761,8 +761,14 @@ PyAdamasStr* pa_str_any(int64_t v) {
                 pa_rc_inc((void*)(uintptr_t)v);
                 return (PyAdamasStr*)(uintptr_t)v;
             }
+            /* R22：unknown 域里的 Path（例如 argparse type=Path 的解析结果）
+               按 str(path) 口径转成路径串 —— 与静态 TyKind::Path 的降级
+               （expr_convert.cpp 的 Path→str）一致，不再落到下面按整数打印
+               指针。pa_path_str 返回拥有引用，符合本函数的返回值约定。 */
+            if (h->kind == PYADAMAS_RC_OBJ_PATH)
+                return pa_path_str((PyAdamasPath*)(uintptr_t)v);
             /* 0.324：unknown 域的 float 用 CPYFLOAT 盒携带标签。
-               str(float) 与 CPython 一致走双精度格式化。 */
+                str(float) 与 CPython 一致走双精度格式化。 */
             if (h->kind == PYADAMAS_RC_CPYFLOAT) {
                 double d;
                 memcpy(&d, (void*)(uintptr_t)v, sizeof d);

@@ -10,12 +10,25 @@
 //   * **其他常数**：魔数乘（`udiv_magic`），被除数可证非负时省掉 abs/符号还原。
 
 #include <charconv>
+#include <cstdlib>
 #include "backend/impl.h"
 
 #include "backend/div.h"
 #include <climits>
 
 namespace pyadamas {
+
+// PYADAMAS_DIVMULHI（R22，默认开，=0 逐字节回退）：非 2 的幂常数除数、
+// 被除数可证非负时，用「单次 mulhi + 移位」的魔数算商（udiv_magic_mulhi），
+// 取代 65 位魔数必付的 addq 与被除数暂存；余数按 src 重读被除数再减。
+// 少 3~4 条/次（queue_sim 的 t%7 每程序 1.74M 次 ⇒ 约 −7M Ir）。
+bool divmulhi_on() {
+    static const bool on = [] {
+        const char* e = std::getenv("PYADAMAS_DIVMULHI");
+        return !(e != nullptr && e[0] == '0' && e[1] == '\0');
+    }();
+    return on;
+}
 
 // idiv 在除数为 0、以及 INT64_MIN / -1 时都会触发 #DE，
     // 那个信号没法带任何上下文。提前挡掉，给一条能看懂的消息。
@@ -179,13 +192,48 @@ bool AsmGen::gen_div_const(const Inst& in, int mode) {
             return true;
         }
 
-        // %r9 暂存被除数：算完商之后还原余数还要用它。%r9 是块内临时寄存器，
-        // 不受槽分配影响（vreg 只用 callee pool：rbx/r12-r15/rbp）。
-        emit2(MOp::kMovq, src_mop(in.a), kR9);
         // 被除数可证非负（降级期打标）→ 无符号魔数路径。优化遍新建的
         // vreg 没有标（越界按 false），保守走有符号路径。
         bool a_nn = static_cast<size_t>(in.a) < f_->vreg_nonneg.size() &&
                     f_->vreg_nonneg[static_cast<size_t>(in.a)] != 0;
+        // R22 mulhi-only 魔数（PYADAMAS_DIVMULHI，默认开）：%rax 在入口已装好
+        // 被除数（gen_bin_int/gen_bin_int_fixed 的约定），mulq 只破坏 rax/rdx。
+        // 商 = mulhi(x, m) >> s 直接落在 %rdx，不再需要 65 位魔数的 addq；
+        // 余数按 src 重读被除数再减 q*d（省掉原来的 %r9 暂存 mov）。
+        // 单次 mulhi 只在 x ∈ [0, 2^63) 上精确 —— a_nn 保证；否则回退 65 位版。
+        if (a_nn && d > 0 && divmulhi_on()) {
+            uint64_t hm = 0;
+            int hs = 0;
+            if (udiv_magic_mulhi(static_cast<uint64_t>(d), &hm, &hs)) {
+                // 余数要再减一次被除数：mulq 会把 %rax 改成低半积，所以被除数
+                // 在 %rax 里时（优化遍把上一条结果别名到 %rax 是常态，例如
+                // `(i % 5) % 3` 的内层结果）必须先存进 %r9。被除数在其它寄存器
+                // / 内存时直接按 src 重读。
+                const bool mod = mode == kDivModeMod;
+                const bool src_is_rax =
+                    src_mop(in.a).text == mreg_operand(kRax).text;
+                if (mod && src_is_rax) emit2(MOp::kMovq, kRax, kR9);
+                emit_imm_hex(MOp::kMovabsq, hm, kRcx);
+                line("mulq %rcx");            // rdx = mulhi(x, m)
+                if (hs > 0) emit_imm(MOp::kShrq, hs, kRdx);
+                if (!mod) {
+                    line("movq %rdx, %rax");  // x>=0 且 d>0：trunc == floor
+                    return true;
+                }
+                emit_imm(MOp::kImulq, d, kRdx);           // rdx = q*d
+                if (src_is_rax) {
+                    emit2(MOp::kSubq, kRdx, kR9);         // r = x - q*d（x 在 r9）
+                    emit2(MOp::kMovq, kR9, kRax);
+                } else {
+                    emit2(MOp::kMovq, src_mop(in.a), kRax);
+                    emit2(MOp::kSubq, kRdx, kRax);
+                }
+                return true;
+            }
+        }
+        // %r9 暂存被除数：算完商之后还原余数还要用它。%r9 是块内临时寄存器，
+        // 不受槽分配影响（vreg 只用 callee pool：rbx/r12-r15/rbp）。
+        emit2(MOp::kMovq, src_mop(in.a), kR9);
         gen_div_const_emit(d, mode, a_nn);
         return true;
 }

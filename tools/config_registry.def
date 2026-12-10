@@ -67,6 +67,7 @@ PYADAMAS_DEVIRT_GUARD | env | experimental | off | 1 | key | docs/inline-devirt-
 PYADAMAS_DEVIRT_VCALL | env | experimental | off | 1 | key | - | 虚调用去虚拟化：入口模块且无 import 时槽实现唯一 → VCall 改直调（-O2，内联之前）；ir/opt/devirt.cpp
 PYADAMAS_DIAG_TYPEREF | env | diagnostic | off | 0 | n-a | - | 打印类型引用诊断（module 级）
 PYADAMAS_DIAG_UNKNOWN_INDEX | env | diagnostic | off | 0 | n-a | docs/frontend-fixes.md | 打印 unknown 索引需求判定（A/B 诊断）
+PYADAMAS_DIVMULHI | env | experimental | on | 1 | key | docs/experiment-switches.md | R22：非 2 的幂常数除数 + 被除数可证非负时，用「单次 mulhi + 移位」魔数（udiv_magic_mulhi）算商/余数，省掉 65 位魔数必付的 addq 与被除数暂存（queue_sim 的 t%%7 每程序 1.74M 次 ⇒ 约 −7M Ir）；默认开，=0 逐字节回退
 PYADAMAS_DUMP_LAYOUT | env | diagnostic | off | 0 | n-a | docs/mi-layout.md | 打印类的多继承字段布局（base 偏移、字段索引）
 PYADAMAS_EXC_DIRECT | env | experimental | off | 1 | key | docs/experiment-switches.md | 同帧 raise 直接跳 landing pad（绕开 _Unwind）；设置为任何值即开启
 PYADAMAS_EXC_TRACE | runtime-env | diagnostic | off | 0 | n-a | docs/development.md | runtime/rt_diag.c 读取：追踪异常对象生命周期（诊断输出）
@@ -195,6 +196,7 @@ PYADAMAS_VT_ISOLATE | env | experimental | off | 0 | n-a | docs/mn-concurrency-d
 PYADAMAS_VT_SPIN | runtime-env | experimental | on（25us） | 0 | n-a | docs/net-lib-design.md | runtime/rt_vthread.c 读取：M>1 调度器空闲时先在本 M 的 fd 等待集上 poll(0) 空转一小段（默认 25µs，命中即停、连续落空按 25µs→50µs→…→1ms 退避，并按实测唤醒开销/长短等待比自适应决定是否值得空转），把跨核唤醒延迟从「内核调度唤醒」降到「下一次 poll」；=0 关闭，=N 改预算
 PYADAMAS_VT_NO_GIL | stale | diagnostic | n-a | 0 | n-a | - | R18 已删除：GIL 彻底移除，运行时不再读取该变量（M>1 一律无 GIL 并发；M=1 单线程）；历史名仅留档
 PYADAMAS_VT_SPIN_GIL | stale | diagnostic | n-a | 0 | n-a | - | R18 已删除：GIL 彻底移除，空闲 spin 的「非并发模式自动关」门槛随 GIL 一并删除，运行时不再读取；历史名仅留档
+PYADAMAS_WHILE_BCE | env | experimental | on | 1 | key | docs/experiment-switches.md | R22：while 形态「循环条件即下标上界」BCE（opt/intloop_bce.cpp）：`while i < n` 且 n == len(base) 循环内不变、i 从 0 每轮 +1 时，体入口 `base[i]` 的边界检查直接降 unchecked（不版本化不加守卫）；默认开，=0 逐字节回退
 PYADAMAS_WIN64_CC | macro | stable | x86_64-w64-mingw32-gcc（探测） | 0 | n-a | docs/targets.md | configure 探测到的 Win64 交叉 gcc 路径
 PYADAMAS_WIN64_RT | env | experimental | 空串（回退 RT_WIN64_*） | 0 | n-a | docs/targets.md | 覆盖 Win64 运行期对象路径
 PYADAMAS_ZERO_COST_EXC | stale | diagnostic | n-a | 0 | n-a | - | 陈旧环境变量名：只在 build_cache.cpp 缓存键里残留；真实开关是 CLI --zero-cost-exc，经 manifest 校验

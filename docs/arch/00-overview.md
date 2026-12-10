@@ -163,7 +163,7 @@ P1-B 的类型内核下沉到 `common/type.h` 后为 94/211；P1-C 让 lower 走
 | 方向 | 理由 |
 |---|---|
 | SSA / 槽位 SSA | vreg 已天然 SSA；改造成本不抵收益，已判负 |
-| pass 框架 / analysis 求解器（LLVM 式） | 26 个 pass、无 analysis 框架；收益是「优雅」不是数字，先用注释+周期体检 |
+| pass 框架 / analysis 求解器（LLVM 式） | 27 个 pass、无 analysis 框架；收益是「优雅」不是数字，先用注释+周期体检 |
 | 跨编译器版本的缓存复用 | 安全优先；salt 只解决目录卫生 |
 | 大重构（Lowerer 全拆 + TypeChecker 拆 + 目录重排） | 2.5–3.5 人月；当前收益无法用数字证明 |
 | 按行数继续切文件 | 只改路径不改耦合；应加结构预算 |

@@ -64,6 +64,8 @@ usage() {
                 警告：仅当改动触及 runtime 内存路径（RC/GC/EH/容器/字符串/文件）或 lowering
                 所有权/cleanup 时使用，且建议用 PYADAMAS_TEST_FILTER 只跑相关用例。
                 非此类改动不要开；--full/--perf 的指令数告警不会自动触发 ASan。
+                R22：rt_asan.o 已不随默认构建产出，本开关会在构建闸门里按需补构建
+                （target pyadamas_rt_asan；run_tests.sh 自身也有兜底自动构建）。
   --net         追加 net IO 门禁（tools/netbench/gate.py：基线/候选运行期交替 A/B
                 + M=1/3/8 短稳定性）。默认不跑；时长约 20–40s，可用
                 CHECKALL_NET_RUNS / CHECKALL_NET_STABILITY / CHECKALL_NET_MAX_REGRESS 调。
@@ -326,7 +328,21 @@ gate_build() {
     echo "──── [1] 增量构建 build/lead ────"
     cmake --build "$ROOT/build/lead" -j"$BUILD_JOBS"
     rc=$?
-    record "build" "$(timer_end "$t0")" "$rc" "cmake -j$BUILD_JOBS" "cmake --build build/lead -j$BUILD_JOBS"
+    # R22：ASan 运行期不再随默认目标构建；--asan 时在构建闸门里显式补构建到
+    # **编译器所在构建目录**（rt_asan.o 的绝对路径是 configure 期写进二进制的，
+    # 补到别的目录不会生效）。套件脚本有同样的兜底，两处都是幂等 no-op。
+    if [ "$rc" -eq 0 ] && [ "$ASAN" -eq 1 ]; then
+        local bin_dir
+        bin_dir=$(cd "$(dirname "$BIN")" 2>/dev/null && pwd) || bin_dir=""
+        if [ -n "$bin_dir" ] && [ -f "$bin_dir/CMakeCache.txt" ]; then
+            echo "──── [1b] 按需构建 ASan 运行期（pyadamas_rt_asan）────"
+            cmake --build "$bin_dir" --target pyadamas_rt_asan -j"$BUILD_JOBS"
+            rc=$?
+        fi
+    fi
+    local detail="cmake -j$BUILD_JOBS"
+    [ "$ASAN" -eq 1 ] && [ "$rc" -eq 0 ] && detail="$detail +rt_asan"
+    record "build" "$(timer_end "$t0")" "$rc" "$detail" "cmake --build build/lead -j$BUILD_JOBS"
     return 0
 }
 
@@ -585,7 +601,9 @@ gate_mn() {
         local trc=$?
         if [ "$trc" -ne 0 ]; then echo "  $t: M=3 运行失败（rc=$trc，可能死锁）"; rc=1; continue; fi
         mn_out_eq() {
-            if [ "$1" = "228_vthread_drain" ]; then
+            # net_udp_vthread：两个 vthread 各自 print（server done / client total），
+            # M>1 无 GIL 下谁先完成是调度竞态（R15 起偶发）；比排序后内容。
+            if [ "$1" = "228_vthread_drain" ] || [ "$1" = "net_udp_vthread" ]; then
                 diff -q <(sort "$2") <(sort "$3") >/dev/null
             else
                 diff -q "$2" "$3" >/dev/null

@@ -392,6 +392,10 @@ void emit_rethrow_from_slots(int ts, int msgs);
     VReg lower_subprocess_run(Call& c);
     VReg stream_mode(Expr& e);
     VReg lower_pathlib(const std::string& member, Call& c);
+    // 同名重载：原生类名作值（from pathlib import Path 之后 type=Path / f = Path）
+    // —— 合成零捕获包装函数并返回它的静态闭包。不支持的返回 kNoReg。
+    // （放在 lower_pathlib 名下：同类语义、且不增加 Lowerer 方法数预算。）
+    VReg lower_pathlib(const NativeRef& ref, TypePtr ty);
     // random 里带 rng 首参的几个函数：模块级传 0（运行时走全局 rng）。
     VReg lower_random_extra(const std::string& member, Call& c);
     VReg lower_json(const std::string& member, Call& c);

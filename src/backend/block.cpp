@@ -39,22 +39,6 @@ bool align_cond_on() {
     return on;
 }
 
-// PYADAMAS_ALIGN_HOTLOOP（默认开，=0 逐字节回退）：真自然循环头 64B 对齐 +
-// 顺序落入时的「jmp 跨过填充」跳板，用来兑现守卫链融合的 Ir 收益。
-// 动机是地址/DSB 布局效应：nqueens 的热循环被守卫链融合挪动 183B 后墙钟
-// +14.6%（Ir 反而 −8.74%），把它的入口对齐到 64B 后 N=12 墙钟 90.9→77.3ms。
-// 对齐点来自 layout 的支配分析（真回边目标），不是「IR 块号回退」的近似，
-// 所以 for.incr/continue 这类落点不会被对齐（填充不会进每轮执行路径）。
-// 只在**发生融合的函数**里生效：无条件对齐所有循环头实测对 collatz 是 −25%
-// 墙钟（热循环从好地址被挪到坏地址），地址效应不可盲赌；默认（融合关）产物
-// 因此逐字节不变，=0 时融合路径也逐字节回到 R18。
-bool align_hotloop_on() {
-    static const bool on = [] {
-        const char* v = std::getenv("PYADAMAS_ALIGN_HOTLOOP");
-        return !(v != nullptr && v[0] == '0' && v[1] == '\0');
-    }();
-    return on;
-}
 }  // namespace
 
 // O2：只清零「可能读到未赋值值」的槽。对每个块做 must 数据流：
@@ -1087,7 +1071,7 @@ void AsmGen::gen_block(const Block& b) {
                 // 地址计算与 Cmp 之间相隔 0 条指令，scratch 不会被改写。
                 dst_loc_ = "%rax";
                 idx_load_mem_cmp = true;
-                idx_mem_cmp_pending_ = true;
+                idx_fast_flags_ |= kIdxMemCmpPending;
             }
 
             // PYADAMAS_FWD_TEMP(2)：单次使用的 load.global 只被紧邻的下一条
@@ -1123,10 +1107,32 @@ void AsmGen::gen_block(const Block& b) {
                     ra_.fp_spill_mask[j] = static_cast<char>(fp_after[row + j]);
                 ra_.fp_mask_valid = true;
             }
+            // R22：相邻两条 unchecked 下标访问同一基址（`a[0] + a[1]`）时，
+            // 第二条复用第一条留在 scratch_ptr 里的 data 指针（省 2 条/对）。
+            // 相邻性就在这里保证：只认 i-1 是 IndexLoadUnchecked 且基址
+            // vreg 相同；是否真能复用由 gen_index_unchecked_load 用
+            // idx_unchecked_prev_ok_ 再确认（目标写 scratch 时自动放弃）。
+            idx_fast_flags_ &= ~kIdxUncheckedReuse;
+            if (idx_fast_on() && in.op == IrOp::IndexLoadUnchecked && i > 0) {
+                // 向前跳过「别名转发、发射 0 条」的单次使用 load.slot（IR 里
+                // 中间的 `%49 = load.slot s8` 就是这种），看前一条发射的指令
+                // 是否也是 unchecked 下标。真正发射了指令的 load.slot 会把
+                // idx_unchecked_prev_ok_ 清掉，由 gen_index_unchecked_load 兜底。
+                size_t j = i - 1;
+                while (j > 0 && b.insts[j].op == IrOp::LoadSlot &&
+                       b.insts[j].dst != kNoReg &&
+                       b.insts[j].dst < static_cast<VReg>(use_count_.size()) &&
+                       use_count_[b.insts[j].dst] == 1 && !cross_block_[b.insts[j].dst]) {
+                    --j;
+                }
+                if (b.insts[j].op == IrOp::IndexLoadUnchecked)
+                    idx_fast_flags_ |= kIdxUncheckedReuse;
+            }
             const bool fused_vcall_add = try_fuse_guarded_vcall_add(b, i);
             if (!fused_vcall_add &&
                 !try_forward_global_across_rc(b, i, forwarded_load, forward_to_receiver))
                 gen_inst(in);
+            idx_fast_flags_ &= ~kIdxUncheckedReuse;
             if (forward_to_receiver && i == forwarded_load + 1) {
                 alias_.erase(b.insts[forwarded_load].dst);
                 forward_to_receiver = false;
@@ -1152,7 +1158,7 @@ void AsmGen::gen_block(const Block& b) {
                 // 在紧邻的 Cmp 之前不变）；退化路径（未填）则回 %rax。
                 alias_[in.dst] = idx_mem_alias_.empty() ? MOperand("%rax") : idx_mem_alias_;
                 idx_mem_alias_.clear();
-                idx_mem_cmp_pending_ = false;
+                idx_fast_flags_ &= ~kIdxMemCmpPending;
             }
             if (int_bin_temp) {
                 // 整数 Bin 结果留在 %rax 供下一条 Bin 直接使用。

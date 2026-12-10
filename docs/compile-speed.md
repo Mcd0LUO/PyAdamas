@@ -1489,3 +1489,183 @@ rm -rf /tmp/bs2/lto && cmake -S . -B /tmp/bs2/lto -G Ninja -DCMAKE_BUILD_TYPE=Re
   -DPYADAMAS_USE_CCACHE=OFF -DCMAKE_CXX_FLAGS_RELEASE='-O2 -DNDEBUG -flto=auto' -DCMAKE_EXE_LINKER_FLAGS=-flto=auto
 /usr/bin/time -f 'lto wall=%e user=%U sys=%S' cmake --build /tmp/bs2/lto -j8
 ```
+
+## 21. R22：runtime ASan/debug 变体按需构建（clean build 墙钟 −7%）
+
+### 21.1 背景与决策
+
+R21 §20.9 已量化候选：`runtime/` 的 ASan 版与分配器调试版运行时（同一批 42 个 `.c` 各重编一份、
+各再用 `ld -r` 合成一个对象）每次 clean build 都随 `ALL` 构建，但只在 `--asan` / `PYADAMAS_CANARY` /
+`PYADAMAS_GUARD` 时才会被链接。R22 把它们改为**按需 target**：
+
+- `pyadamas_rt_asan`（`rt_asan.o`）、`pyadamas_rt_debug`（`rt_allocdbg.o`）不再挂 `ALL`；`pyadamas` 对
+  `rt_debug` 的构建依赖一并移除（编译期只把两个路径宏编进二进制，链接期才按文件存在与开关选择，见
+  `src/driver/build.cpp`）。
+- 新增聚合 target `pyadamas_rt_variants`；`-DPYADAMAS_RT_VARIANTS_ALL=ON` 时重新挂回默认 `all`，
+  即 R21 前行为（默认 OFF；回退 = 该选项 OFF 或 revert 单个 commit）。
+- 调用入口自动补构建，闸门用法不变：
+  * `tests/run_tests.sh`：`PYADAMAS_TEST_ASAN=1` → 补 `pyadamas_rt_asan`；`PYADAMAS_CANARY` /
+    `PYADAMAS_GUARD` 非空且 ≠0 → 补 `pyadamas_rt_debug`。构建目录取**编译器二进制所在目录**
+    （`dirname $PYADAMAS`）：`checkall.sh` 的套件工作目录（`SUITE_BUILD_DIR`，默认 `build/gfix`）与
+    编译器构建目录（`build/lead`）可能不同，而两个对象的绝对路径是 configure 期写进
+    `build/lead/pyadamas` 的，补错目录不生效。
+  * `tools/checkall.sh --asan`：在构建闸门里对编译器所在目录显式补构建（失败归因到「构建」，
+    而不是在套件里刷满链接错误）；`run_tests.sh` 仍保留兜底。
+  * ctest：`pyadamas_progcache` 会执行 `build --asan`（需要 `rt_asan.o`），用 fixture
+    `pyadamas_rt_asan_build` 在它之前按需构建（target 已最新时 <0.1 s no-op）。
+  * `tests/memdebug/run_demo.sh` 同样按需补构建 `rt_allocdbg.o`。
+- **编译器二进制不变**：两个路径宏照旧编进 `pyadamas`，只是默认不再产出对应文件；默认构建的
+  227 条编译命令与基线归一化后 0 差异，同一源码/构建目录下两版 `CMakeLists.txt` 产出的 `pyadamas`
+  **sha256 相同**（§21.4）。
+
+**用户可见变化**：不经脚本、直接 `pyadamas build --asan`（或 `PYADAMAS_CANARY/GUARD`）前要先建一次对象：
+
+```bash
+cmake --build build/lead --target pyadamas_rt_asan     # --asan 单用例
+cmake --build build/lead --target pyadamas_rt_debug    # PYADAMAS_CANARY / PYADAMAS_GUARD
+```
+
+canary/guard 缺对象时 driver 仍给明确 `E4005` 报错；`--asan` 缺对象表现为链接期缺 `rt_asan.o`
+（单用例 ASan 的 AGENTS §3 命令因此需要多一行构建）。
+
+### 21.2 测量口径
+
+- 源码：独立 worktree `/src/luo-proj/.wt/p30-buildrt`（本轮分支 `p30-buildrt`）@ `5c8db9dd` + 本轮改动；
+  基线为同一提交的独立 worktree `p30-base`。构建目录 `/tmp/rt22/{base,new}`，**不碰 `build/lead`**。
+- 口径：`-DCMAKE_BUILD_TYPE=Release`（= `-O2 -DNDEBUG`、无 `-g`）、`-DPYADAMAS_USE_CCACHE=OFF`、J=8；
+  **同窗口配对**：两档 `cmake --build ... -j8` 同时启动，每轮 `rm -rf` 后重新 configure，共 2 轮。
+- 指标：`/usr/bin/time` 的 `%e`（墙钟）与 `%U+%S`（CPU）；构建构成取 `.ninja_log` 每条边的
+  start/end 求和（同一 output 的绝对/相对路径双记录按归一化路径去重，与 §20.2 同口径）。
+- 窗口负载：两轮 loadavg(1min) ≈ 10–15（48 逻辑核；R22 有 12 个代理并行），配对抵消负载漂移；
+  绝对墙钟不可跨窗口比较。
+
+### 21.3 结果
+
+表 21.1 同窗口配对 clean build（J=8）
+
+| 轮 | 档 | 墙钟 %e (s) | CPU user+sys (s) | `.ninja_log` 总边 CPU·s | 去重边数 |
+|---|---|---|---|---|---|
+| r1 | A 基线（变体随 all 构建，R21 行为） | 161.70 | 1290.19 | —¹ | —¹ |
+| r1 | B 本轮（按需变体） | 150.53 | 1257.71 | —¹ | —¹ |
+| r1 | **Δ** | **−11.17（−6.91%）** | −32.48（−2.52%） | | |
+| r2 | A 基线 | 188.23 | 1499.00 | 1416.8 | 370 |
+| r2 | B 本轮 | 175.07 | 1447.41 | 1351.5 | 284 |
+| r2 | **Δ** | **−13.16（−6.99%）** | −51.59（−3.44%） | −65.3（−4.6%） | −86 |
+
+¹ r1 的 `.ninja_log` 被 r2 的 `rm -rf` 覆盖，只留时间读数；构成分析用 r2。
+
+表 21.2 r2 构建构成（`.ninja_log` 去重边 CPU·s；基线口径下两个变体的 `ld -r` 合并边并进「rt normal」）
+
+| 类别 | 基线 | 本轮 | Δ |
+|---|---|---|---|
+| C++ TU（224 边） | 1287.7 | 1303.2 | +15.5（+1.2%，负载噪声） |
+| rt ASan（42 边） | 41.4 | **0（不再构建）** | −41.4 |
+| rt debug（42 边） | 41.0 | **0（不再构建）** | −41.0 |
+| rt normal + 变体合并边（基线 45 边 / 本轮 43 边） | 28.2 | 27.9 | −0.3 |
+| win64 全运行期（2 边） | 15.2 | 17.3 | +2.1（噪声） |
+| 测试/链接/其它（15 边） | 3.5 | 3.3 | −0.2 |
+| **合计** | **1416.8** | **1351.5** | **−65.3（−4.6%）** |
+
+**读法（与 R21 §20.2 的 8.4% 差异）**：安静窗口下两变体占 clean build 构建图 CPU 的 **5.8%**
+（82.4/1416.8），不是 R21 的 8.4%——R21 是 12 代理高负载（loadavg 峰 78.9）下的单次构建，`-g`/ASan
+的 C 边内存占用大、超订时被放大。本轮另一次独立基线构建（loadavg ~10、非配对，`.ninja_log`
+1046.0 CPU·s）给出 59.7/1046.0 = **5.7%**，与配对口径一致。因此「CPU −8%」是 R21 负载下的上界，
+本机真实口径是**构建图 CPU −5.8%**；**墙钟仍稳定 −6.9%~−7.0%（−11~13 s @J=8）**：去掉的
+82.4 CPU·s ÷ 8 并行 ≈ 10.3 s，与实测吻合（另有尾部调度收益）。`user+sys` 的 Δ 比构建图 Δ 小，
+是两档之间 C++/win64 类目自身 ±1~2% 的负载噪声（r2 C++ +15.5、win64 +2.1 CPU·s），不是删得不够。
+
+### 21.4 正确性 / 闸门证据
+
+- **默认构建产物不变（结构 + 字节）**：
+  * 227 条编译命令：本轮树与基线树分别默认 configure，归一化源码/构建目录后 **0 差异**；
+  * 默认 `all` 依赖：基线含 `pyadamas_rt_asan` / `pyadamas_rt_debug`，本轮不含，其余逐项相同；
+    `PYADAMAS_RT_VARIANTS_ALL=ON` 时只多出聚合目标 `pyadamas_rt_variants`；
+  * 同一源码目录/同一构建目录下，分别用基线与本轮 `CMakeLists.txt` 构建，`pyadamas` 的 sha256
+    **逐字节相同**（`a390e8bf…f427b9`，10,046,456 B）；
+  * 增量二次构建 `ninja: no work to do`；默认构建不再产出 `rt_asan.o` / `rt_allocdbg.o`，
+    `rt.o` / `rt_win_min.o` / `rt_win64_full.a` 照旧。
+- **全套件（本轮编译器）**：`tests/run_tests.sh` **exit 0、800 ran ok / 0 失败**（含 modulemap/cdecl/cfi
+  等专项行；ctest 内的 suite 项同样 Passed，119.98 s）。
+- **ASan 一键跑（自动补构建，42 个部件 + combine 从零构建）**：
+  `PYADAMAS_TEST_FILTER='51[67]*' PYADAMAS_TEST_ASAN=1 bash tests/run_tests.sh /tmp/rt22/new /tmp/rt22/new/pyadamas`
+  → stderr `[rt] 按需构建 pyadamas_rt_asan（--asan 模式）…`，日志含 42 条 `Building … rt_asan_*` + 1 条
+  combine，2 ran ok / 0 失败，生成 `rt_asan.o`（8,680,216 B）。
+- **canary 一键跑（自动补构建）**：`PYADAMAS_TEST_FILTER='520_*' PYADAMAS_CANARY=1 …` →
+  `[rt] 按需构建 pyadamas_rt_debug…`，42+1 条构建边，1 ran ok / 0 失败，生成 `rt_allocdbg.o`（6,894,040 B）。
+- **`checkall.sh --quick --asan` 全绿**：build PASS（构建闸门里 `[1b]` 自动补建 `rt_asan.o`）、suite PASS
+  （242 ran ok / 0 失败）、difftest PASS（173 用例 / 0 不一致）、check_size / binary_size / win64_target /
+  mn_skeleton PASS（avx512_vect 因窗口无 AVX-512 计数 SKIP，与改动无关）。
+- **ctest**：13 项里新 fixture `pyadamas_rt_asan_build` Passed（0.15 s，在删掉 `rt_asan.o` 后自动补建），
+  `pyadamas_progcache` Passed（1.12 s，测到了 fixture 补出的 `rt_asan.o`）。**另有两项
+  （`pyadamas_pkg`、`pyadamas_traceback_lines`）在本机失败，且与改动无关**：用基线 worktree 的脚本 +
+  基线编译出的 `pyadamas`、以及现有 `build/lead/pyadamas` 复跑，失败完全一致（`traceback_lines` 只输出
+  `uncaught …` 无回溯头；pkg 的 `resolve` 段段错误）——属本机/基线的预存在问题；checkall 各闸门不含
+  ctest，不影响本轮验收，已随分支报告 lead。
+- **未跑 difftest**：本轮只改构建图与测试脚本，未动 codegen/runtime/IR，生成的编译器二进制与基线
+  逐字节相同（见上）；difftest 无新增覆盖。
+- **未改 runtime 源码**：AGENTS §3「改 runtime 必须全量 ASan」不触发；本轮 ASan/canary 运行是验证
+  「脚本能一键补建并跑起来」。lead 要跑的 ASan 用例：
+  `PYADAMAS_TEST_ASAN=1 bash tests/run_tests.sh build/lead build/lead/pyadamas`（脚本自动补构建），
+  以及 `ctest --test-dir build/lead`（progcache fixture 自动补构建）。
+
+### 21.5 本轮落地
+
+| 文件 | 改动 | 默认构建影响 |
+|---|---|---|
+| `CMakeLists.txt` | 两变体 target 去 `ALL`；`pyadamas` 去掉 `rt_debug` 构建依赖；新增
+  `PYADAMAS_RT_VARIANTS_ALL`（默认 OFF）；ctest fixture 补建 `rt_asan` | 默认 `all` 少 86 条边；
+  编译器产物逐字节不变 |
+| `tests/run_tests.sh` | ASan / canary / guard 模式按需补构建（按编译器所在目录，失败 exit 2） | 无 |
+| `tools/checkall.sh` | `--asan` 在构建闸门补构建 `pyadamas_rt_asan`；usage 说明 | 无 |
+| `tests/memdebug/run_demo.sh` | 按需补构建 `pyadamas_rt_debug` | 无 |
+| `docs/compile-speed.md` | 新增 §21（本节） | 无 |
+
+回退：`-DPYADAMAS_RT_VARIANTS_ALL=ON` 恢复 R21 默认构建图；彻底回退 = revert 单个 commit。
+
+### 21.6 未做 / 风险 / 下一轮候选
+
+- **win64 全运行期归档未动**（r2：15.2 CPU·s，约 0.8–1.3%）：`pyadamas_rt_win64` 仍挂 `ALL`。若同样
+  按需，`build --target=win64` 在缺归档时会**静默回退 `rt_win_min.o`**（`src/driver/link_win64.cpp` 的
+  `exists` 分支）——复杂程序会链接出行为不受支持却「构建成功」的 exe。要做得先让 driver 在缺全运行期
+  时明确报错，再给 `check_win64_target.sh` / checkall 的 win64 闸门补构建，属独立一轮；按需化收益
+  约 2 s @J=8，低于 C++ TU 类改动。
+- **直接 `build --asan`（不走脚本）**：需先手工建 `pyadamas_rt_asan`（§21.1 命令）；建议 lead 在
+  AGENTS §3 的单用例 ASan 片段补一行构建命令（本轮未改 AGENTS，避免与其他轮次冲突）。
+- **未测 J=5 / J>8**：去掉的 86 条边是独立可并行边，低并行度下相对收益应更大（方向与 §20 PCH 一致，未测）。
+- **未跑 full 闸门 / 未碰 `build/lead`**：由 lead 复跑 full + ctest + ASan；本轮自查已覆盖 suite /
+  ASan / canary / checkall quick / 配对 clean build。
+- 绝对墙钟/CPU 受多租户负载影响，结论以同窗口配对为准（同 §19/§20 口径）。
+- **ctest 的两项预存在失败**见 §21.4；与本轮改动无关，但会挡住「ctest 全绿」的说法，需 lead 决定
+  是否本轮顺带修/另立一轮。
+
+### 21.7 复现命令
+
+```bash
+# 0) 两个独立 worktree（本轮分支 + 同一提交的基线）；不碰 build/lead
+git -C /src/luo-proj/pyadamas worktree add -b p30-buildrt /src/luo-proj/.wt/p30-buildrt 5c8db9dd
+git -C /src/luo-proj/pyadamas worktree add --detach /src/luo-proj/.wt/p30-base 5c8db9dd
+
+# 1) 同窗口配对 clean build（2 轮；ccache 关、J=8）
+for r in 1 2; do
+  rm -rf /tmp/rt22/base /tmp/rt22/new
+  cmake -S /src/luo-proj/.wt/p30-base    -B /tmp/rt22/base -G Ninja -DCMAKE_BUILD_TYPE=Release -DPYADAMAS_USE_CCACHE=OFF
+  cmake -S /src/luo-proj/.wt/p30-buildrt -B /tmp/rt22/new  -G Ninja -DCMAKE_BUILD_TYPE=Release -DPYADAMAS_USE_CCACHE=OFF
+  /usr/bin/time -f 'base wall=%e user=%U sys=%S' -o /tmp/rt22/base.time.$r cmake --build /tmp/rt22/base -j8 &
+  /usr/bin/time -f 'new  wall=%e user=%U sys=%S' -o /tmp/rt22/new.time.$r  cmake --build /tmp/rt22/new  -j8 &
+  wait; cat /tmp/rt22/base.time.$r /tmp/rt22/new.time.$r
+done
+# 构建构成：.ninja_log 每条边 end-start 求和，同一 output 的绝对/相对双记录归一化去重后按类目累计（同 §20.2 口径）
+
+# 2) 默认构建图（无变体边）与回退开关
+grep -m1 '^build all: phony' /tmp/rt22/new/build.ninja      # 不含 pyadamas_rt_asan/_debug
+cmake -S /src/luo-proj/.wt/p30-buildrt -B /tmp/rt22/new -DPYADAMAS_RT_VARIANTS_ALL=ON   # 恢复 R21 行为（all 多出 pyadamas_rt_variants）
+
+# 3) 一键 ASan / canary（自动补构建）
+PYADAMAS_TEST_FILTER='51[67]*' PYADAMAS_TEST_ASAN=1 PYADAMAS_TEST_JOBS=8 \
+  bash tests/run_tests.sh /tmp/rt22/new /tmp/rt22/new/pyadamas
+PYADAMAS_TEST_FILTER='520_*' PYADAMAS_CANARY=1 PYADAMAS_TEST_JOBS=8 \
+  bash tests/run_tests.sh /tmp/rt22/new /tmp/rt22/new/pyadamas
+
+# 4) ctest（含 progcache fixture；先删 rt_asan.o 可验证自动补建）
+rm -f /tmp/rt22/new/rt_asan.o && PYADAMAS_TEST_JOBS=16 ctest --test-dir /tmp/rt22/new --output-on-failure
+```

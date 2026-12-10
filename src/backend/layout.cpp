@@ -51,16 +51,6 @@ bool layout_irpref_on() {
     return on;
 }
 
-// PYADAMAS_ALIGN_HOTLOOP（默认开；=0 逐字节回退）：把真自然循环头对齐到
-// 64B 边界，让热循环起始地址与前面代码的尺寸波动解耦（地址/DSB 布局效应，
-// 见 docs/arch/56-r18-guard-chain.md）。只产出对齐提示，不改变发射顺序。
-bool align_hotloop_on() {
-    static const bool on = [] {
-        const char* v = std::getenv("PYADAMAS_ALIGN_HOTLOOP");
-        return !(v != nullptr && v[0] == '0' && v[1] == '\0');
-    }();
-    return on;
-}
 
 // 编译期成本保护：超大函数不跑 O(n^2) 支配分析，保持 IR 顺序（布局收益集中在
 // 中小函数；后端 pass 不能把编译时间拖上去）。
@@ -294,6 +284,19 @@ void path_probs(const IRFunction& f, const Cfg& g, std::vector<double>& prob) {
 }
 
 }  // namespace
+
+// PYADAMAS_ALIGN_HOTLOOP（默认开；=0 逐字节回退）：把真自然循环头对齐到
+// 64B 边界，让热循环起始地址与前面代码的尺寸波动解耦（地址/DSB 布局效应，
+// 见 docs/arch/56-r18-guard-chain.md）。只产出对齐提示，不改变发射顺序。
+bool align_hotloop_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_ALIGN_HOTLOOP");
+        return !(v != nullptr && v[0] == '0' && v[1] == '\0');
+    }();
+    return on;
+}
+
+
 
 BlockLayoutPlan compute_block_layout_plan(const IRFunction& f) {
     BlockLayoutPlan plan;

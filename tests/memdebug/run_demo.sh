@@ -19,6 +19,14 @@ if [ ! -x "$PY" ]; then
     exit 2
 fi
 
+# R22：分配器调试版运行期（rt_allocdbg.o）已从默认构建移出；本 demo 两个开关
+# 都要链接它，缺了就按需补构建（构建目录 = 编译器所在目录）。
+BUILD_DIR=$(cd "$(dirname "$PY")" 2>/dev/null && pwd) || BUILD_DIR=""
+if [ -n "$BUILD_DIR" ] && [ -f "$BUILD_DIR/CMakeCache.txt" ] && [ ! -f "$BUILD_DIR/rt_allocdbg.o" ]; then
+    echo "按需构建 pyadamas_rt_debug（$BUILD_DIR）" >&2
+    cmake --build "$BUILD_DIR" --target pyadamas_rt_debug -j"${PYADAMAS_BUILD_JOBS:-$(nproc 2>/dev/null || echo 4)}" >&2 || exit 2
+fi
+
 # cimport 的 link "tests/memdebug/oob.c" 是相对仓库根目录解析的（与
 # tests/run/*.cpya 同口径），所以固定从仓库根跑。
 cd "$ROOT" || exit 2

@@ -29,6 +29,11 @@ PYADAMAS_TEST_FILTER='[0-2]*' PYADAMAS_TEST_JOBS=16 PYADAMAS_GUARD=1 \
 `rt_allocdbg.o`（分配器调试版运行时）而不是 `rt.o`；程序运行期再读一次
 决定 canary/guard 模式。同一进程内只读一次。
 
+> R22 起 `rt_allocdbg.o` 不再随默认构建产出（见 [compile-speed.md](compile-speed.md) §21）：
+> `bash tests/run_tests.sh ...` 在 `PYADAMAS_CANARY` / `PYADAMAS_GUARD` 非空时自动补构建
+> `pyadamas_rt_debug`；只有不经脚本直接 `build` 前才需手工
+> `cmake --build <build-dir> --target pyadamas_rt_debug`（缺对象时 driver 会报 E4005）。
+
 演示（仓库自带，三种模式各跑一遍）：
 
 ```bash

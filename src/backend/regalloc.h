@@ -50,7 +50,13 @@
     // PYADAMAS_IDX_FAST：IndexLoadUnchecked 元素只被紧邻 Cmp 读时，按需把
     // 「元素自己的内存操作数」留给 block 循环作为 alias（装载整条不发）。
     MOperand idx_mem_alias_;
-    bool idx_mem_cmp_pending_ = false;
+    // R22（PYADAMAS_IDX_FAST 扩展）：相邻两条 unchecked 下标访问同一基址
+    // （`a[0] + a[1]` 形态）时，第二条复用第一条留在 scratch_ptr 里的 data
+    // 指针（省掉「装基址 + 装 data」两条）。状态位定义见 backend/impl.h 的
+    // kIdx* 常量；不处于 kIdxMemCmpPending 时 idx_mem_alias_ 复用为「上一条
+    // 基址操作数文本」—— 下一条只有基址文本相同且上一条以 scratch_ptr 收尾
+    // 才复用。字段预算只降不升，故合并成一个字节。
+    uint8_t idx_fast_flags_ = 0;
 
     std::vector<int> use_count_;
     std::vector<bool> cross_block_;
