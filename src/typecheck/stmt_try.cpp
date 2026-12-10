@@ -15,12 +15,17 @@ namespace pyadamas {
 
 // stmt_try.cpp —— try/with/raise/assert/delete 语句检查（0.808 从 stmt_forms.cpp 拆出）
 
-// R15（PYADAMAS_EXPORT_INFER，默认开）：导出面类型推导总开关。
-// =0 回退到改动前行为（见 typecheck.h 的声明注释）。
+// R15（PYADAMAS_EXPORT_INFER，**默认关/opt-in**）：导出面类型推导总开关。
+// =1 开启；=0/未设回退到改动前行为（见 typecheck.h 的声明注释）。
+//
+// 为什么默认关：默认开时 `weakref_weakset.py`/`weakref_weakvaluedict.py`
+// 生成码在运行期跳到非可执行地址（ASan: SEGV, PC at non-executable region），
+// 说明类型收敛改变了某个导出函数的签名/槽布局；在定位根因前保持 opt-in，
+// 审计（tools/selfhost_audit.sh）可显式 =1 使用。
 bool export_infer_enabled() {
     static const bool on = [] {
         const char* v = std::getenv("PYADAMAS_EXPORT_INFER");
-        return !(v && std::string_view(v) == "0");
+        return v != nullptr && std::string_view(v) == "1";
     }();
     return on;
 }
