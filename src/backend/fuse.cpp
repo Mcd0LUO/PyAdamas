@@ -5,6 +5,7 @@
 // 判据全部只看 IR 结构（相邻指令、单次使用、不跨块、类型类别），不含任何程序/名字/常量特判。
 // 从 backend/block.cpp 拆出（该文件超 1200 行硬限），行为零变化。
 #include <charconv>
+#include <cstdlib>
 #include "backend/impl.h"
 #include "backend/div.h"
 #include "common/pa_format.h"
@@ -634,7 +635,19 @@ bool AsmGen::can_fuse_int_bin_temp(const Inst& in, const Inst& nx) const {
 //  * 只放行非浮点、非堆类型（int/bool）：没有 RC/GC 所有权转移，也不涉及
 //    多字返回结构；单次使用 + 不跨块保证没有第二个读者。
 //  * 被调函数仍然按原 ABI 收实参；改动只发生在调用点把临时值留在哪个寄存器。
-bool AsmGen::can_fuse_bin_value_use(const Inst& in, const Inst& nx) const {
+namespace {
+// PYADAMAS_CALL_LEA（默认开，=0 逐字节回退）：整数 Bin 结果直入紧邻直接调用的
+// 整型实参寄存器，省掉经 %rax 的一次搬运（add/sub ±imm 由 gen_bin_int 发 lea）。
+bool call_lea_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_CALL_LEA");
+        return !(v != nullptr && v[0] == '0' && v[1] == '\0');
+    }();
+    return on;
+}
+}  // namespace
+
+bool AsmGen::can_fuse_bin_value_use(const Inst& in, const Inst& nx, MOperand* direct_arg) const {
     if (opt_ < 2) return false;
     if (in.op != IrOp::Bin || in.dst == kNoReg) return false;
     if (!in.ty) return false;
@@ -653,13 +666,25 @@ bool AsmGen::can_fuse_bin_value_use(const Inst& in, const Inst& nx) const {
         return dt && dt->kind == TyKind::Str;
     }
     if (nx.op != IrOp::CallDirect) return false;
-    bool arg = false;
-    for (VReg v : nx.args)
-        if (v == in.dst) { arg = true; break; }
-    if (!arg) return false;
+    int pos = -1;
+    for (size_t ai = 0; ai < nx.args.size(); ++ai)
+        if (nx.args[ai] == in.dst) { pos = static_cast<int>(ai); break; }
+    if (pos < 0) return false;
     // tag 数组编组（tag.cpp 的 move_to）在装实参之前会用 %rax 当内存中转，
     // 会把刚留在 %rax 的值冲掉；有平行 tag 数组的调用点不走这条融合。
     if (call_ptag_words(nx) > 0) return false;
+    // R23（PYADAMAS_CALL_LEA）：实参按 ABI 落在整型寄存器时把目标交给调用者，
+    // Bin 直接算进那个寄存器（gen_bin_int 对 add/sub ±imm 发一条 lea），调用点
+    // 再跳过「值已在位」的 mov。栈/浮点实参位置有自己的装填序列，不参与。
+    if (direct_arg != nullptr && call_lea_on()) {
+        std::vector<TypePtr> types;
+        types.reserve(nx.args.size());
+        for (VReg a : nx.args) types.push_back(ty_of(a));
+        auto locs = classify(types);
+        const ArgLoc& l = locs[static_cast<size_t>(pos)];
+        if (l.stack_off < 0 && !l.fp && l.reg >= 0 && l.reg < kMaxIntArgs())
+            *direct_arg = MOperand(arg_reg_i(l.reg));
+    }
     return true;
 }
 

@@ -25,7 +25,7 @@ namespace optdetail {
 bool guard_spec_on() {
     static const bool on = [] {
         const char* e = std::getenv("PYADAMAS_GUARD_SPEC");
-        return e != nullptr && e[0] != '\0' && e[0] != '0';
+        return !(e != nullptr && e[0] == '0' && e[1] == '\0');
     }();
     return on;
 }

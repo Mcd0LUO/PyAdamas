@@ -338,6 +338,7 @@ TypeChecker::Narrowing TypeChecker::narrow_on(Expr& cond, bool truthy) {
                         if (narrowed && !type_eq(narrowed, cur)) {
                             Narrowing n{};
                             n.skey = key;
+                            n.now = narrowed;   // elif 重放要用（restore 不看 now）
                             auto oi = sub_refine_.find(key);
                             n.s_had_old = oi != sub_refine_.end();
                             n.sold = n.s_had_old ? oi->second : nullptr;

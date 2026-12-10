@@ -448,7 +448,7 @@ void optimize_ir(IRModule& m, int opt_level, int loop_opt, bool inline_opt) {
         // 形状不变分析：循环体里调用的函数必须保证列表 len/elem_kind 不变，
         // 否则入口守卫的边界/种类证明在后续迭代失效。
         std::vector<char> shape_inert = shape_inert_functions(m);
-        // 守卫特化克隆（PYADAMAS_GUARD_SPEC，opt-in；默认关时 clones 恒为空、
+        // 守卫特化克隆（PYADAMAS_GUARD_SPEC，R23 起默认开；=0 时 clones 恒为空、
         // 产物逐字节回退）：函数里「已证」的递归自调用点改调克隆体。克隆体
         // 只能在遍历结束后 append —— 遍历中改 m.funcs 会让迭代器失效。
         // PYADAMAS_GUARD_SPEC_ENTRY 模式不 append 函数（同函数第二入口），

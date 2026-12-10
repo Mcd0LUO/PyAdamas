@@ -577,6 +577,29 @@ TypePtr TypeChecker::check_args(const FuncInfoPtr& fn, Call& c) {
         // 0.951（编译速度）：被调函数体还没检查过就地查一次 —— 前向调用链
         // 否则要靠整模块重跑把返回类型一格一格推出来（O(N²)）。
         // 见 TypeChecker::ensure_body_checked 的注释。
+        // R23：函数值合流签名别名回填（见 FuncInfo::sig_aliases）。fs = [f, g] 里
+        // join 只保留一个签名，调用点回填也只写那一个函数；其余候选的函数体停在
+        // unknown，需要类型才能降级的语句编不过。这里按同一份实参证据回填候选的
+        // 同位置形参（只传播调用点推断出的具体类型；候选已有具体类型时不覆盖）。
+        if (fn && !foreign && fn_sig_alias_on() && !fn->sig_aliases.empty()) {
+            for (auto& alias_w : fn->sig_aliases) {
+                FuncInfoPtr alias = alias_w.lock();
+                if (!alias || alias == fn || alias->outer || fn->outer) continue;
+                if (alias->pos.size() != fn->pos.size()) continue;
+                bool dirty = false;
+                for (size_t i = 0; i < fn->pos.size(); ++i) {
+                    const Param& src = fn->pos[i];
+                    Param& dst = alias->pos[i];
+                    if (!src.inferred) continue;
+                    if (!src.ty || is_unknown(src.ty)) continue;
+                    if (dst.ty && !is_unknown(dst.ty)) continue;
+                    dst.ty = clone_holes(src.ty, 0);
+                    dst.inferred = true;
+                    dirty = true;
+                }
+                if (dirty) alias->sig_dirty = true;
+            }
+        }
         ensure_body_checked(fn);
         return observe_call_result(c, fn, fn->ret ? fn->ret
                                       : fn->ret_known ? t_none() : t_unknown());

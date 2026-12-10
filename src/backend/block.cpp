@@ -1003,10 +1003,10 @@ void AsmGen::gen_block(const Block& b) {
             bool bin_value_use = false;
             bool call_rax_temp = false;
             bool str_conv_arg = false;
+            MOperand bin_arg_tgt;  // PYADAMAS_CALL_LEA：可直入的整型实参寄存器
             // PYADAMAS_FWD_TEMP（默认开）：取值类指令结果免落临时槽。
             bool idx_load_cmp = false;   // IndexLoad 结果留在 %rax 供紧邻 Cmp
-            // PYADAMAS_IDX_FAST（默认开）：unchecked 下标的元素只被紧邻 Cmp
-            // 读 → 整条装载不发，Cmp 直接读元素内存操作数。
+            // PYADAMAS_IDX_FAST：unchecked 下标元素只被紧邻 Cmp 读 → 整条装载免发。
             bool idx_load_mem_cmp = false;
             // 拷贝合并：目标值和左操作数被分到同一个临时寄存器时，直接原地
             // 算就行，不必再借 %xmm1 中转（否则还要多一条 movsd）。
@@ -1026,10 +1026,11 @@ void AsmGen::gen_block(const Block& b) {
                 dst_loc_ = "%rax";
                 int_bin_temp = true;
             } else if (i + 1 < b.insts.size() &&
-                       can_fuse_bin_value_use(in, b.insts[i + 1])) {
-                // 整数 Bin 结果只被紧邻的直接调用实参 / return 用：留在 %rax，
-                // 省掉「临时槽 store → 立刻 load 回来」的往返（fib 每调用 2 条）。
-                dst_loc_ = "%rax";
+                       can_fuse_bin_value_use(in, b.insts[i + 1], &bin_arg_tgt)) {
+                // 整数 Bin 结果只被紧邻的直接调用实参 / return 用：留在 %rax（R23：
+                // 可直入整型实参寄存器），省掉「临时槽 store → 立刻 load」的往返。
+                if (bin_arg_tgt.empty()) dst_loc_ = "%rax";
+                else dst_loc_ = bin_arg_tgt;
                 bin_value_use = true;
             } else if (i + 1 < b.insts.size() &&
                        can_fuse_str_convert_arg(in, b.insts[i + 1])) {
@@ -1165,8 +1166,8 @@ void AsmGen::gen_block(const Block& b) {
                 alias_[in.dst] = "%rax";
             }
             if (bin_value_use) {
-                // 同上：下一条（CallDirect 实参装载 / Return）从 %rax 取。
-                alias_[in.dst] = "%rax";
+                // 同上：下一条（CallDirect 实参装载 / Return）从该位置取。
+                alias_[in.dst] = bin_arg_tgt.empty() ? MOperand("%rax") : bin_arg_tgt;
             }
             if (call_rax_temp) {
                 // 返回值已经在 %rax：紧邻的 Bin 直接把它当操作数（见 gen_bin_int）。

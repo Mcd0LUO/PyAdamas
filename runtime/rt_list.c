@@ -68,6 +68,31 @@ static int list_buf_class_limit(int c) {
     return c < LIST_BUF_BIG_CLASS ? LIST_BUF_MAX_PER_CLASS : LIST_BUF_MAX_PER_CLASS_BIG;
 }
 
+/* R23（PYADAMAS_LIST_KIND0_UNTRACKED，**默认关/opt-in**）：元素种类 0/4 的列表只有一个
+ * 非堆标量出边集合（int/bool/None 或 double 位模式），不可能处在引用环里，
+ * GC 永远不需要看到它 —— 分配时直接置 UNTRACKED（不进 GC 堆链、新生代，
+ * 不做 tracked 计数原子操作），RC 归零照常由 list_destroy 释放。
+ * 与 tuple 的 kind0 快路径（pa_tuple_new_filled）同一套论证。
+ * 升级路径：pa_list_prep / pa_list_append / pa_list_store_kind 把 0/4 冲突
+ * 降级成 2 时会 pa_rc_track(l) 补进堆链，语义不变。
+ * kind3（未定型空表）不能走：它可能定型成堆 kind1。
+ * 默认关（R23 发现与 kind0→2 升级路径的 RC 交互 bug：itertools_zip_longest_fill 退出时
+ * 报 refcount decrement on a freed object）；PYADAMAS_LIST_KIND0_UNTRACKED=1 可复现，
+ * 修好升级路径后再翻默认。 */
+static inline __attribute__((always_inline)) int list_kind0_untracked_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        /* R23 回滚默认值：该优化与「kind0 列表随后升级为 kind2」的引用计数
+           路径存在未查清的交互 —— itertools_zip_longest_fill（[None]*n 后写
+           元组）在 -O0/-O2 都报 `refcount decrement on a freed object`（进程
+           退出清理时 list_destroy 对一个已释放元组再 dec）。用 =1 复现，
+           待修好升级路径后再翻默认。 */
+        const char* e = getenv("PYADAMAS_LIST_KIND0_UNTRACKED");
+        on = (e != NULL && e[0] == '1' && e[1] == '\0');
+    }
+    return on;
+}
+
 /* 第一个 >= c 的非空档；没有返回 -1。 */
 static int list_buf_find_up(int c) {
     for (int w = c >> 6; w < LIST_BUF_CLASSES / 64; ++w) {
@@ -135,6 +160,9 @@ static void list_buf_put(int64_t* p, int64_t cap) {
    抬高到 > ncap），不能按 ncap。 */
 int64_t* list_buf_grow(PyAdamasList* l, int64_t ncap) {
     int64_t* nd;
+    // R23：增长会把 data 换成外部块 —— 打破「干净内联整型元组」的形状不变量
+    // （见 rt_internal.h 的 PYADAMAS_RC_ITUPLE），先清标记再改 data。
+    pa_list_clear_itup(l);
     // 0.683：下面的 memcpy 按**旧** l->cap 拷，前提是 ncap > l->cap（所有调用点都保证）。
     // 这条前提原先没有任何兜底：将来出现「传更小的 ncap」就是一次堆溢出。夹紧它，
     // 顺带让三个分支都安全（夹紧后 ncap == l->cap 时 memcpy/realloc 都是等长，无副作用）。
@@ -222,6 +250,8 @@ void list_gc_release(void* p) {
 PyAdamasList* pa_list_new(int64_t cap, int64_t elem_kind) {
     if (cap < 0) panic_c("negative list capacity");
     if (elem_kind < 0 || elem_kind > 4) panic_c("invalid list element kind");
+    const bool untracked =
+        (elem_kind == 0 || elem_kind == 4) && list_kind0_untracked_on();
     // 按**请求容量**（而不是归一化后的 cap）选内联块大小：
     //   req 1..4 -> 4 槽块（144B）：编译期已知元素数的列表字面量，
     //               通常就停在这个规模（[i] 之后 append 一两个也装得下）；
@@ -231,23 +261,32 @@ PyAdamasList* pa_list_new(int64_t cap, int64_t elem_kind) {
     PyAdamasList* l;
     if (cap >= 1 && cap <= PYADAMAS_LIST_INLINE4_CAP) {
         // 合并分配：头 + 4 元素缓冲一次池操作（144B 块）
-        l = (PyAdamasList*)rc_alloc_ex((int64_t)sizeof(PyAdamasList), list_destroy,
-                                       list_gc_release, PYADAMAS_RC_LIST,
-                                       PYADAMAS_LIST_INLINE4_BYTES);
+        l = untracked ? (PyAdamasList*)rc_alloc_untracked_ex(
+                            (int64_t)sizeof(PyAdamasList), list_destroy, list_gc_release,
+                            PYADAMAS_RC_LIST, PYADAMAS_LIST_INLINE4_BYTES)
+                      : (PyAdamasList*)rc_alloc_ex((int64_t)sizeof(PyAdamasList), list_destroy,
+                                                   list_gc_release, PYADAMAS_RC_LIST,
+                                                   PYADAMAS_LIST_INLINE4_BYTES);
         l->cap = PYADAMAS_LIST_INLINE4_CAP;
         l->data = list_inline_at(l);
     } else if (cap <= PYADAMAS_LIST_INLINE_CAP) {
         // cap == 0（空列表，append 构建的热路径）或 5..8：8 槽块。
         // 合并分配：头 + 8 元素缓冲一次池操作（原来 list_pool_get +
         // list_buf_get 两次）。queue_sim 每步建/销各一个列表，这是热路径。
-        l = (PyAdamasList*)rc_alloc_ex((int64_t)sizeof(PyAdamasList), list_destroy,
-                                       list_gc_release, PYADAMAS_RC_LIST,
-                                       PYADAMAS_LIST_INLINE_BYTES);
+        l = untracked ? (PyAdamasList*)rc_alloc_untracked_ex(
+                            (int64_t)sizeof(PyAdamasList), list_destroy, list_gc_release,
+                            PYADAMAS_RC_LIST, PYADAMAS_LIST_INLINE_BYTES)
+                      : (PyAdamasList*)rc_alloc_ex((int64_t)sizeof(PyAdamasList), list_destroy,
+                                                   list_gc_release, PYADAMAS_RC_LIST,
+                                                   PYADAMAS_LIST_INLINE_BYTES);
         l->cap = PYADAMAS_LIST_INLINE_CAP;
         l->data = list_inline_at(l);
     } else {
-        l = (PyAdamasList*)rc_alloc((int64_t)sizeof(PyAdamasList), list_destroy,
-                                    list_gc_release, PYADAMAS_RC_LIST);
+        l = untracked ? (PyAdamasList*)rc_alloc_untracked(
+                            (int64_t)sizeof(PyAdamasList), list_destroy, list_gc_release,
+                            PYADAMAS_RC_LIST)
+                      : (PyAdamasList*)rc_alloc((int64_t)sizeof(PyAdamasList), list_destroy,
+                                                list_gc_release, PYADAMAS_RC_LIST);
         l->cap = cap;
         l->data = list_buf_get(&l->cap);
     }
@@ -275,9 +314,17 @@ PyAdamasList* pa_list_new(int64_t cap, int64_t elem_kind) {
 PyAdamasList* pa_list_new_filled(int64_t n, int64_t elem_kind, int64_t a, int64_t b,
                                   int64_t c, int64_t d) {
     if (n < 0 || n > 4) panic_c("bad filled list size");
-    PyAdamasList* l = (PyAdamasList*)rc_alloc_ex((int64_t)sizeof(PyAdamasList), list_destroy,
-                                               list_gc_release, PYADAMAS_RC_LIST,
-                                               PYADAMAS_LIST_INLINE_BYTES);
+    PyAdamasList* l;
+    if (elem_kind == 0 && list_kind0_untracked_on()) {
+        // 元组不可变、元素全非堆 => 无出边 => 不进 GC 链（同 pa_tuple_new_filled）。
+        l = (PyAdamasList*)rc_alloc_untracked_ex((int64_t)sizeof(PyAdamasList), list_destroy,
+                                                 list_gc_release, PYADAMAS_RC_LIST,
+                                                 PYADAMAS_LIST_INLINE_BYTES);
+    } else {
+        l = (PyAdamasList*)rc_alloc_ex((int64_t)sizeof(PyAdamasList), list_destroy,
+                                       list_gc_release, PYADAMAS_RC_LIST,
+                                       PYADAMAS_LIST_INLINE_BYTES);
+    }
     l->len = n;
     l->cap = PYADAMAS_LIST_INLINE_CAP;
     l->elem_kind = elem_kind;
@@ -323,6 +370,10 @@ PyAdamasList* pa_tuple_new_filled(int64_t n, int64_t elem_kind, int64_t a, int64
     if (n > 1) l->data[1] = b;
     if (n > 2) l->data[2] = c;
     if (n > 3) l->data[3] = d;
+    // R23：与 backend 的 gen_tuple_inline 同口径 —— elem_kind==0 的内联整型元组
+    // 置 ITUPLE bit（见 rt_internal.h）。释放时整块挂回专用池，分配快路径从
+    // 那里弹块只重写 rc/len/元素；这里已经把全部载荷字段写成干净形态。
+    if (elem_kind == 0) ((PyAdamasRc*)l)[-1].marked |= PYADAMAS_RC_ITUPLE;
     return l;
 }
 
@@ -347,12 +398,12 @@ void pa_list_prep(PyAdamasList* l, int64_t v, int64_t vk, int64_t owned) {
            无条件升级写法会让 gcc 给整个函数加 push/spill（str_build 教训）。
            kind4 例外：任何 unknown 标量都可能不是 double，直接降级。 */
         if (kind != 2 && (kind == 4 || (kind == 1) != (pa_unknown_is_heap(v) != 0))) {
-            if (kind == 0) pa_rc_track(l);
+            if (kind == 0 || kind == 4) pa_rc_track(l);
             kind = 2;
             l->elem_kind = 2;
         }
     } else if (kind != vk) {
-        if (kind == 0) pa_rc_track(l);
+        if ((kind == 0 || kind == 4) && list_kind0_untracked_on()) pa_rc_track(l);
         kind = 2;
         l->elem_kind = 2;
     }
@@ -373,6 +424,8 @@ static void list_bits_reserve(PyAdamasList* l, int64_t ncap) {
     int64_t nwords = (ncap + 63) >> 6;
     int64_t owords = l->bits_cap;
     if (nwords <= owords) return;
+    // R23：分配位图 = 非空 heap_bits，打破「干净内联整型元组」的形状不变量。
+    pa_list_clear_itup(l);
     int64_t bcap = nwords;
     uint64_t* nb = (uint64_t*)list_buf_get(&bcap);
     if (l->heap_bits) {
@@ -417,7 +470,7 @@ void pa_list_store_kind(PyAdamasList* l, int64_t i, int64_t v, int64_t heap) {
     /* 种类归并：unknown 与 kind4 恒冲突；其余看静态值种类是否一致。 */
     int conflict = heap == 2 ? (kind == 4 || (kind == 1) != vh) : (kind != (int)heap);
     if (conflict) {
-        if (kind == 0) pa_rc_track(l);
+        if ((kind == 0 || kind == 4) && list_kind0_untracked_on()) pa_rc_track(l);
         if (kind == 4) {
             /* 4→2：旧元素全是 double（非堆），补全零位图（与 append 同口径），
                销毁就不必对 double 位模式做注册表探针；第 i 位按新值堆性置位。 */
@@ -454,7 +507,14 @@ void pa_list_store_kind(PyAdamasList* l, int64_t i, int64_t v, int64_t heap) {
 void pa_list_append(PyAdamasList* l, int64_t v, int64_t heap) {
     pa_gc_insert_barrier(v);   /* 插入屏障：标记期新元素标灰（0.330） */
     if (l->len == l->cap) {
-        int64_t ncap = l->cap ? l->cap * 2 : 4;
+        /* R23：内联 8 槽块用满后直接跳到 32 槽（8->32->64）。append 构建
+           几十元素列表的常见形态少一次增长+拷贝+池往返（str_build 每轮
+           2 个 60 元素列表）。PYADAMAS_LIST_GROW32=0 回退到 8->16->32->64。 */
+        int64_t ncap;
+        if (l->cap == PYADAMAS_LIST_INLINE_CAP && pa_rt_list_grow32)
+            ncap = 32;
+        else
+            ncap = l->cap ? l->cap * 2 : 4;
         list_buf_grow(l, ncap);
         // 按增长后的真实 cap 扩位图：池可能把 cap 抬高到 > ncap。
         if (l->heap_bits) list_bits_reserve(l, l->cap);
@@ -469,7 +529,7 @@ void pa_list_append(PyAdamasList* l, int64_t v, int64_t heap) {
             if (heap == 2) vh = (kind == 4) ? 2 : (pa_unknown_is_heap(v) ? 1 : 0);
             else vh = (heap == 4) ? 4 : (int)heap;
             if (vh != kind) {
-                if (kind == 0) pa_rc_track(l);
+                if ((kind == 0 || kind == 4) && list_kind0_untracked_on()) pa_rc_track(l);
                 from_float = (kind == 4);
                 l->elem_kind = 2;
             }

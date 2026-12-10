@@ -543,6 +543,27 @@ static inline void (*pa_rc_release_of(const PyAdamasRc* h))(void*) {
 
 #define PYADAMAS_RC_IMMORTAL ((uint32_t)0x80000000u)
 #define PYADAMAS_RC_HDR ((int64_t)sizeof(PyAdamasRc))
+/* R23：marked 的空闲 bit（0x40）——「干净的内联整型元组」。
+   只由 kind-0 元组的快速构造路径置位（backend 的 gen_tuple_inline 与运行时
+   pa_tuple_new_filled 的 untracked 分支）。语义：除 rc/len/data 内容外的载荷
+   字段恒为 cap=8、data=list_inline_at(l)、elem_kind=0、heap_bits=NULL、
+   bits_cap=0（size=112 / kind=PYADAMAS_RC_LIST / marked=2|0x40 同样恒定）。
+   释放快路径据此一次 16 位 kind/marked 比较就把整块挂回 rt_core.c 的专用池；
+   分配快路径从专用池弹出时只需重写 rc/len/元素。
+   **不变量维护**：任何可能改变上述载荷字段的变异入口（rt_list.c 的
+   list_buf_grow / list_bits_reserve / 种类降级）都必须先清此位。 */
+#define PYADAMAS_RC_ITUPLE 64
+/* 清「干净内联整型元组」标记（变异入口用）。
+   **无条件读改写**而不是「test + 条件写」：这些入口（list_buf_grow 等）在
+   非元组路径上每轮都调用，条件分支会平白多一条 branch（str_build 实测
+   +0.53M 分支）；marked 与 cap/data 同一 cache line，多写一字节不增加流量。 */
+static inline void pa_list_clear_itup(PyAdamasList* l) {
+    PyAdamasRc* h = ((PyAdamasRc*)l) - 1;
+    h->marked &= (uint8_t)~PYADAMAS_RC_ITUPLE;
+}
+/* 内联整型元组专用 freelist（rt_core.c）：导出给生成代码的分配快路径。 */
+extern PA_MT_TLS PyAdamasRc* pa_tuple_itup_pool;
+extern PA_MT_TLS int pa_tuple_itup_pool_count;
 /* 内联池头/计数：导出给生成代码的元组分配快路径（0.280）。 */
 extern PA_MT_TLS PyAdamasRc* pa_list_inline_pool;
 extern PA_MT_TLS int pa_list_inline_pool_count;
@@ -1711,6 +1732,16 @@ static inline int64_t pa_str_hash_bytes(const char* d, int64_t n) {
 /* 拼接结果 chash 预算开关：入口序言按 PYADAMAS_STR_HASH_FUSE 初始化
    （默认 0；=1 开启，回退口径是「首次当字典键时才懒算」）。 */
 extern int pa_env_str_fused;
+
+/* R23 字符串/列表运行期快路径开关（默认开；环境变量 =0 回退）。
+   与 PYADAMAS_STR_INT_CACHE / PYADAMAS_HUGEPAGE 同款：运行期读 env，
+   不影响编译产物、不进编译器缓存键。
+     PYADAMAS_JOIN_FLAT=0    ：".join(list) 的「全单字节元素」单遍快路径
+     PYADAMAS_LIST_GROW32=0  ：列表超过内联 8 槽后直接跳 32 槽的增长策略
+     PYADAMAS_DEC_IMM4=0     ：批量 dec 的「连续 4 个永生元素」快扫 */
+extern int pa_rt_join_flat;
+extern int pa_rt_list_grow32;
+extern int pa_rt_dec_imm4;
 int64_t dict_hash_value(int64_t kind, int64_t v);
 int dict_key_eq(int64_t kind, int64_t a, int64_t b);
 void dict_destroy(void* p);

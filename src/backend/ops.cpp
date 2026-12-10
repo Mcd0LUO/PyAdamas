@@ -452,6 +452,28 @@ void AsmGen::gen_bin_int(const Inst& in) {
         const MOperand& sa = src_mop(in.a);
         const MOperand& sb = src_mop(in.b);
         const MOperand& d = dst_mop(in.dst);
+        // PYADAMAS_CALL_LEA：目标位置就是紧邻调用的整型实参寄存器（block 的
+        // 融合把 dst_loc_ 指到这里）→ add/sub 直接算进目标：sa 在寄存器且
+        // sb 是立即数时用一条 lea，其余 mov+op 两条；省掉经 %rax 的第三条。
+        if (d.kind == MOperandKind::Reg && !dst_loc_.empty()) {
+            bool is_arg_reg = false;
+            for (int ai = 0; ai < kMaxIntArgs(); ++ai)
+                if (d.reg == mreg_from_name(arg_reg_i(ai))) { is_arg_reg = true; break; }
+            if (is_arg_reg && (in.bop == BinKind::Add || in.bop == BinKind::Sub)) {
+                if (sa.kind == MOperandKind::Reg && sb.kind == MOperandKind::Imm) {
+                    int64_t disp = in.bop == BinKind::Add ? sb.imm : -sb.imm;
+                    if (sb.imm != INT64_MIN && disp >= INT32_MIN && disp <= INT32_MAX) {
+                        emit2(MOp::kLeaq, op_mem(sa.reg, disp), d);
+                        return;
+                    }
+                } else if (sa.text != d.text && sb.text != d.text) {
+                    // sb 也是目标寄存器时不能先写 d（会毁掉右操作数），退回通用路径。
+                    emit2(MOp::kMovq, sa, d);
+                    emit2(in.bop == BinKind::Add ? MOp::kAddq : MOp::kSubq, sb, d);
+                    return;
+                }
+            }
+        }
 
         // 目标位置恰好装着左操作数时，可以就地算：`x = x + y` 变成
         // 一条 `addq y, x`。这是变量提升之后最常见的形状，省掉

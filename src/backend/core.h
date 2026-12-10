@@ -397,7 +397,11 @@ private:
     bool can_fuse_int_bin_temp(const Inst& in, const Inst& nx) const;
     // 单次使用的整数 Bin 结果被紧邻的调用实参 / return 消费：留在 %rax，
     // 跳过「临时槽 store + load」的往返（fib 这类递归每个调用省 2 条）。
-    bool can_fuse_bin_value_use(const Inst& in, const Inst& nx) const;
+    // R23（PYADAMAS_CALL_LEA）：direct_arg 非空时，若该实参按 ABI 落在整型
+    // 实参寄存器，把它填进去 —— 结果直入实参寄存器（add/sub ±imm 用一条 lea），
+    // `f(x-1)` 从 mov+sub+mov 三条变一条；留空表示按原样留在 %rax。
+    bool can_fuse_bin_value_use(const Inst& in, const Inst& nx,
+                               MOperand* direct_arg = nullptr) const;
     // R15：str(int) 转换结果只被紧邻的 CallRt 实参消费时留在 %rax，省掉
     // 「结果 store 到临时槽 → 调用的实参装载 load 回来」两条。值的存活窗口
     // 只有相邻两条指令；结果串是 rc=1 的新对象，只作实参传递，无根扫描需求。

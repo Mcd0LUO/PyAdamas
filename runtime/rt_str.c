@@ -1739,6 +1739,31 @@ int64_t pa_str_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_
                 pa_rc_inc(only);
                 return (int64_t)only;
             }
+            /* R23：全单字节元素快路径（PYADAMAS_JOIN_FLAT=0 回退）。
+               len==1 的 str 只可能是单字节：结果字节数 = 元素数，码点数也
+               = 元素数（pub 不变量：空串才有 pub==0，len==1 的串 pub 必为 1）。
+               于是省掉「先求和再填充」的第一遍：按 npart 直接分配、一遍填充；
+               一旦遇到 len != 1 就释放半成品、落回通用两遍路径。 */
+            if (__builtin_expect(pa_rt_join_flat != 0 && s->len == 0, 1) &&
+                parts->len > 0) {
+                const int64_t npart = parts->len;
+                const int64_t* pd = parts->data;
+                /* 首元素不是单字节就直接走通用路径：常见形态元素长度一致，避免
+                   「join 多字符串」白付一次分配+回收。 */
+                if (((const PyAdamasStr*)pd[0])->len == 1) {
+                    PyAdamasStr* out = str_alloc_raw(npart);
+                    char* w = (char*)out->data;
+                    int64_t i = 0;
+                    for (; i < npart; ++i) {
+                        const PyAdamasStr* part = (const PyAdamasStr*)pd[i];
+                        if (__builtin_expect(part->len != 1, 0)) break;
+                        w[i] = part->data[0];
+                    }
+                    if (__builtin_expect(i == npart, 1))
+                        return (int64_t)str_seal_n(out, npart);
+                    pa_rc_dec(out);
+                }
+            }
             int64_t total = 0, total_cp = 0;
             for (int64_t i = 0; i < parts->len; ++i) {
                 PyAdamasStr* part = (PyAdamasStr*)parts->data[i];
@@ -1872,12 +1897,24 @@ int64_t pa_str_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_
                        ? 1
                        : 0;
         }
-        case 16: { /* count(sub) */
+        case 16: { /* count(sub) —— R23 起也接受 start/end（CPython 口径） */
+            /* R23：与 find 同口径的码点下标夹取（start 不设上界：start > pub
+               时按空窗口处理，与 CPython 的 ADJUST_INDICES 一致）；空子串
+               计数为 end - start + 1。 */
             PyAdamasStr* sub = (PyAdamasStr*)a0;
-            if (sub->len == 0) return s->pub + 1;
-            int64_t n = 0, i = 0;
+            int64_t start = a1, end = a2;
+            if (start < 0) start += s->pub;
+            if (start < 0) start = 0;
+            if (end < 0) end += s->pub;
+            if (end > s->pub) end = s->pub;
+            if (end < 0) end = 0;
+            if (start > end) return 0;
+            if (sub->len == 0) return end - start + 1;
+            int64_t bstart = str_cp_to_byte(s, start);
+            int64_t bend = str_cp_to_byte(s, end);
+            int64_t n = 0, i = bstart;
             for (;;) {
-                int64_t j = pa_find_bytes(s->data, s->len, sub->data, sub->len, i);
+                int64_t j = pa_find_bytes(s->data, bend, sub->data, sub->len, i);
                 if (j < 0) break;
                 ++n;
                 i = j + sub->len;
