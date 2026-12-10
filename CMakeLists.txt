@@ -245,6 +245,8 @@ set(PYADAMAS_SOURCES
 src/opt/loop_rotate.cpp
 src/opt/intloop.cpp
     src/opt/intloop_bce.cpp
+    src/opt/intloop_bce_ilv.cpp
+    src/opt/intloop_bce_guard.cpp
             src/opt/shape_inert.cpp
   src/opt/devirt.cpp
   src/opt/stats.cpp
@@ -339,6 +341,15 @@ set(PYADAMAS_RT_LAUNCHER "")
 if(CMAKE_C_COMPILER_LAUNCHER)
   set(PYADAMAS_RT_LAUNCHER ${CMAKE_C_COMPILER_LAUNCHER})
 endif()
+# R34：运行期一律用 local-exec TLS 模型。运行期 TLS 变量（内联池头/计数、
+# 每-M 堆状态等）都定义在最终链接的可执行文件里，偏移链接期即定；默认模型
+# 下 GCC 每个 TLS 访问要先 movabs 取偏移再 fs: 间址（2 条），local-exec 是
+# 一条 fs:offset。生成代码侧的 TLS 访问本来就是同一口径（tls_sym 直接发
+# fs: 偏移），因此不引入新约束：pyadamas 只产出可执行文件，不产出共享库。
+# 实测 queue_sim：self_suffix hot 路径 4 次 TLS 访问省 4 条/次（Ir −2.96M）。
+# win64 走另一套 mingw 交叉编译路径，不受影响；ASan/分配器调试变体保持默认
+# 模型（只服务测试，无性能意义，避免与插桩的 TLS 处理交互）。
+set(PYADAMAS_RT_TLS "-ftls-model=local-exec")
 set(PYADAMAS_RT_OBJS "")
 foreach(part ${PYADAMAS_RT_PARTS})
   set(rt_obj "${CMAKE_BINARY_DIR}/rt_${part}.o")
@@ -359,7 +370,7 @@ foreach(part ${PYADAMAS_RT_PARTS})
   add_custom_command(
     OUTPUT "${rt_obj}"
     COMMAND ${PYADAMAS_RT_LAUNCHER} ${CMAKE_C_COMPILER} -O2 -Wall -Wextra ${PYADAMAS_RT_WERROR} ${rt_fp}
-            -ffunction-sections -fdata-sections ${rt_fortify}
+            ${PYADAMAS_RT_TLS} -ffunction-sections -fdata-sections ${rt_fortify}
             -I "${CMAKE_SOURCE_DIR}/runtime"
             -c "${CMAKE_SOURCE_DIR}/runtime/rt_${part}.c" -o "${rt_obj}"
     DEPENDS "${CMAKE_SOURCE_DIR}/runtime/rt_${part}.c"
@@ -752,6 +763,16 @@ add_executable(nanbox_test
 target_include_directories(nanbox_test PRIVATE ${CMAKE_SOURCE_DIR}/runtime)
 target_link_libraries(nanbox_test PRIVATE m pthread)
 add_test(NAME pyadamas_nanbox COMMAND nanbox_test)
+
+# R34：pa_list_self_suffix 的路径覆盖（hot/handoff/pool 满/边界）。
+# lower 侧只对特定 IR 形态发该调用、handoff 冷路径在 pa 源码里难以构造，
+# 因此直接对运行时函数做单元测试（链接完整 rt.o）。
+add_executable(list_self_suffix_test
+    ${CMAKE_SOURCE_DIR}/tests/runtime/list_self_suffix_test.c
+    ${CMAKE_BINARY_DIR}/rt.o)
+target_include_directories(list_self_suffix_test PRIVATE ${CMAKE_SOURCE_DIR}/runtime)
+target_link_libraries(list_self_suffix_test PRIVATE m pthread)
+add_test(NAME pyadamas_list_self_suffix COMMAND list_self_suffix_test)
 
 
 # 包管理 P0（清单/锁/resolve/--locked/锁派生模块图）。失败时先看 tests/pkg/run.sh 的

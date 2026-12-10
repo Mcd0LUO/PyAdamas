@@ -255,6 +255,7 @@ static int diag_rc_enabled(void) {
     if (pa_diag_rc_on < 0) {
         const char* v = getenv("PYADAMAS_RC_TRACE");
         pa_diag_rc_on = (v && *v && *v != '0') ? 1 : 0;
+        pa_rc_mode_refresh();   /* R34：同步四开关合并快判位 */
         const char* m = getenv("PYADAMAS_RC_TRACE_MIN");
         diag_min_size = m ? atoll(m) : 0;
         diag_kind_filter = diag_kind_from_env(getenv("PYADAMAS_RC_TRACE_KIND"));

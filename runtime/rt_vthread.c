@@ -182,6 +182,9 @@ typedef struct PaVtM {
     int64_t wake_ns;       /* 最近 poll 等待的唤醒耗时（只统计短等待样本） */
     int wake_short;        /* 近期「等到了且来得快（<200µs）」的样本数（带衰减） */
     int wake_long;         /* 近期「等到但等了很久」的样本数（带衰减） */
+    /* R34 net3：M>1 的 recv 折叠（一次带 SO_RCVTIMEO 的阻塞 recv 代替
+       EAGAIN+挂起+重试）。block_recv_next_ns = 折叠超时后的退避时间点。 */
+    int64_t block_recv_next_ns;
 } PaVtM;
 
 static PaVtM vt_m0 = { .q_lock = PTHREAD_MUTEX_INITIALIZER,
@@ -724,6 +727,7 @@ static void vt_ensure(void) {
         vt_mt_concurrent = (vt_nm > 1 && pa_heap_per_m_mode()) ? 1 : 0;
         pa_mt_concurrent_flag = vt_mt_concurrent;
         if (vt_mt_concurrent) pa_rc_atomic_enabled = 1;   /* 共享对象 RC 原子化 */
+        if (vt_mt_concurrent) pa_rc_mode_refresh();       /* R34：同步四开关合并快判位 */
         /* 0.903：rq 条目引用只在 M>1 并发模式启用（见 rq_entry_inc；放在 ASan
            强制 M=1 之后，保证 ASan 口径下也不启用）。 */
         vt_rq_refs = vt_mt_concurrent;
@@ -965,6 +969,47 @@ int64_t pa_vt_wait_fd_nowait(int64_t fd, int64_t events) {
         return vt_poll_mask(one.revents, ev);
     }
     return vt_wait_fd_sched(fd, ev, events, 0);
+}
+
+/* ── R34 net3：M>1 的 recv 折叠（阻塞 recv + SO_RCVTIMEO）就绪判定 ─────────
+   rt_net.c 在「同一 fd 上次 recv 进来时缓冲为空、且读缓冲从未被填满过」时，把
+   「MSG_DONTWAIT recv(EAGAIN) → 挂进调度器 poll 集 → poll → 重试 recv」这条
+   3 次系统调用的路径折成一次带超时的阻塞 recv（内核直接唤醒）。C 的阻塞
+   pthread 版本就是 1 次 syscall，M>1 的 ping-pong/短请求路径因此能省 2 次。
+   代价：本 M 在内核里最多阻塞 timeout（rt_net.c 侧 SO_RCVTIMEO=250µs），期间
+   本 M 不跑别的 vthread。所以只在这些条件下允许（任一不满足回退调度器等待）：
+     * M>1 并发模式（M=1 阻塞会挡住全部 vthread，绝不折叠）；
+     * 本 M 没有定时器（sleep 到期处理会被推迟）、没有待跑 vthread、
+       **没有其它 fd 等待者**（poll_n==0：有的话它们会被这次内核阻塞饿住——
+       这是本判定的关键一条，也是 pp-8p/32p M=8 这类「每 M 多个 vthread」
+       场景不折叠的原因）；
+     * 没有 GC 抢占/静默请求（会把 ack 推迟最多一个 timeout）；
+     * 近期 fd 等待以「短等待」为主（长等待型负载折叠不会更快，只会占住 M）；
+     * 上次折叠超时后 5ms 内不再尝试（稀疏/突发负载自适应退避）。
+   被推迟的跨 M 入队/GC ack 上界 = SO_RCVTIMEO（250µs），比空闲 M 现有的
+   poll(2ms) 上界更小。 */
+int pa_vt_block_recv_ok(void) {
+    if (!vt_current || vt_nm <= 1 || !vt_mt_concurrent) return 0;
+    PaVtM* m = VTM;
+    if (vt_stop) return 0;
+    if (m->timers) return 0;
+    if (m->poll_n > 0) return 0;
+    if (__atomic_load_n(&vt_quiet_req, __ATOMIC_ACQUIRE)) return 0;
+    if (__atomic_load_n(&vt_gc_stop_req, __ATOMIC_ACQUIRE)) return 0;
+    if (m->block_recv_next_ns > vt_now_ns()) return 0;
+    if (m->wake_short < 8 || m->wake_short <= m->wake_long) return 0;
+    int id = m->id;
+    if (id >= 0 && id < vt_nm && vt_m_rq[id] &&
+        __atomic_load_n(&vt_m_rq[id]->len, __ATOMIC_RELAXED) > 0) return 0;
+    return 1;
+}
+
+/* 折叠的阻塞 recv 超时（timeout 内没有数据）：5ms 内不再折叠本 M，并把这次
+   计进「长等待」样本（wake_short/wake_long 衰减计数由 vt_poll_ready 维护）。 */
+void pa_vt_block_recv_timeout(void) {
+    PaVtM* m = VTM;
+    m->block_recv_next_ns = vt_now_ns() + 5000000;
+    m->wake_long++;
 }
 
 /* ── netio5：空闲 spin（降低 M>1 的跨核唤醒延迟）────────────────────

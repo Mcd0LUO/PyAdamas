@@ -195,6 +195,18 @@ bool idx_ascii_on() {
     return on;
 }
 
+// R34 PYADAMAS_SB_FAST（默认开；=0 逐字节回退）：builder append 内联快路径
+// 的守卫裁剪 —— 第一次容量检查（len > cap*8）被第二次（len + 1 > cap*8）
+// 完全蕴含，删掉；known 分支里那条随后被 leaq 覆盖的 `movq $1, %r10` 也删掉。
+// 两条序列只在「本来就会跳慢路径」的情形少走几步，语义逐位相同。
+bool sb_fast_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_SB_FAST");
+        return !(v != nullptr && v[0] == '0' && v[1] == '\0');
+    }();
+    return on;
+}
+
 }  // namespace
 
 // list.append 内联快路径（0.282）：len<cap（不扩容）、heap_bits==NULL
@@ -245,18 +257,32 @@ void AsmGen::gen_append_inline(const Inst& in) {
         emit2(MOp::kMovq, op_mem(bl), kRax);
         emit2(MOp::kMovq, op_mem(bl, 8), kR11);
         emit_imm(MOp::kShlq, 3, kR11);
-        emit2(MOp::kCmpq, kR11, kRax);
-        emit_jmp(MOp::kJg, sbslow);            // len > cap → 需要扩容
-        if (known) {
-            emit_imm(MOp::kMovq, 1, kR10);
+        if (sb_fast_on()) {
+            // R34：首检 len > cap*8 被次检 len+1 > cap*8 完全蕴含（单字节元素
+            // need = len+1），删掉；known 分支的 `movq $1, %r10` 被下面的 leaq
+            // 覆盖，是死指令，删掉。
+            if (!known) {
+                emit2(MOp::kMovq, op_mem(bv, 8), kR10);
+                emit_imm(MOp::kCmpq, 1, kR10);
+                emit_jmp(MOp::kJne, sbslow);       // 多字节元素 → 运行时
+            }
+            emit2(MOp::kLeaq, op_mem(kRax, 1), kR10);   // need = len + 1
+            emit2(MOp::kCmpq, kR11, kR10);
+            emit_jmp(MOp::kJg, sbslow);
         } else {
-            emit2(MOp::kMovq, op_mem(bv, 8), kR10);
-            emit_imm(MOp::kCmpq, 1, kR10);
-            emit_jmp(MOp::kJne, sbslow);       // 多字节元素 → 运行时
+            emit2(MOp::kCmpq, kR11, kRax);
+            emit_jmp(MOp::kJg, sbslow);            // len > cap → 需要扩容
+            if (known) {
+                emit_imm(MOp::kMovq, 1, kR10);
+            } else {
+                emit2(MOp::kMovq, op_mem(bv, 8), kR10);
+                emit_imm(MOp::kCmpq, 1, kR10);
+                emit_jmp(MOp::kJne, sbslow);       // 多字节元素 → 运行时
+            }
+            emit2(MOp::kLeaq, op_mem(kRax, 1), kR10);   // need = len + 1
+            emit2(MOp::kCmpq, kR11, kR10);
+            emit_jmp(MOp::kJg, sbslow);
         }
-        emit2(MOp::kLeaq, op_mem(kRax, 1), kR10);   // need = len + 1
-        emit2(MOp::kCmpq, kR11, kR10);
-        emit_jmp(MOp::kJg, sbslow);
         if (!known) {
             // 堆元素需要运行时 release 引用（append 语义是转交一个拥有引用）。
             line("cmpl $0x80000000, -16(%rsi)");

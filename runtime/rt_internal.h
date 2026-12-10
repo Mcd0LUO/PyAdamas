@@ -1352,6 +1352,17 @@ PyAdamasStr* str_alloc_raw(int64_t len);
    （pa_static_strs_init -> pa_str_fast_mode_init）一次性判定，
    0 = 一律走通用 rc_alloc_core/str_pool_put（语义与改动前逐位相同）。 */
 extern int pa_str_sso_fast;
+/* R34：exact-RC 叶子模式的小对象池化快路径总开关（pa_str_fast_mode_init 里
+   一次性判定；PYADAMAS_STR_ALLOC_FAST=0 回退）。0 时调用方一律走通用分配/
+   释放，行为与改动前逐位相同。 */
+extern int pa_alloc_fast;
+/* 小串池化分配快路径：total = sizeof(PyAdamasStr) + len + 1；超出池档返回
+   NULL（调用方回落 rc_alloc）。返回对象的 rc/marked 已初始化（BSS 常零，
+   exact-RC 叶子），len/pub/hash/data 由调用方填。 */
+PyAdamasStr* pa_str_alloc_pool_fast(int64_t total);
+/* 8 槽内联 kind-0/4 未跟踪列表的分配快路径：返回头 + 内联 data，cap/data 已
+   置好，其余载荷字段由 pa_list_new 填（与通用 rc_alloc_untracked_ex 同形）。 */
+PyAdamasList* pa_list_inline8_alloc_fast(void);
 PyAdamasStr* str_seal(PyAdamasStr* s);
 PyAdamasStr* str_seal_n(PyAdamasStr* s, int64_t pub);
 PyAdamasStr* str_new(const char* p, int64_t len);
@@ -1633,10 +1644,17 @@ void pa_rc_dec_heap_batch_ranges(int64_t* base, int64_t a0, int64_t b0, int64_t 
    头文件内联，让 pa_list_self_suffix 在调快路径前直接判一次，不必为一次判定
    再进一层 pa_rc_dec_heap_batch_ranges 的函数调用（queue_sim 该路径 988k 次）。
    判定表达式与两处批量释放函数逐字一致。 */
+/* R34：四个热路径慢模式开关（pa_rc_stats_on_fast / pa_gc_phase_fast /
+   pa_diag_rc_on / pa_rc_atomic_enabled）的合并快判位：非 0 = 至少一个慢模式
+   生效。由 rt_core.c 的 pa_rc_mode_refresh 维护（唯一实现）；写这四个全局的
+   任何地方都必须随后调用它。初值 1（保守），程序序言的初始化会刷新。 */
+extern int pa_rc_slow_mode;
+void pa_rc_mode_refresh(void);
 static inline int pa_rc_fast_mode_ok(void) {
-    return !(__builtin_expect(pa_rc_stats_on_fast != 0 || pa_gc_phase_fast != 0 ||
-                              pa_diag_rc_on != 0 || pa_rc_atomic_enabled != 0,
-                              0));
+    /* R34：四开关（stats/collect/diag/atomic）的合并快判位，由 rt_core.c 的
+       pa_rc_mode_refresh 维护。一次读 + 判零，替掉原来四次独立全局读 + 三次
+       or；写那四个开关的任何地方都必须调用 pa_rc_mode_refresh()。 */
+    return !(__builtin_expect(pa_rc_slow_mode != 0, 0));
 }
 /* R21：单段 [0,n) 的 kind-1 批量释放快路径本体（模式须已由调用方判定）。
    导出供 rt_list.c 的 pa_list_self_suffix 直接用，省掉一层两段区间包装。 */
@@ -2462,6 +2480,12 @@ int64_t pa_vt_wait_fd(int64_t fd, int64_t events, int64_t timeout_ms);
 /* 同 pa_vt_wait_fd，但调用方**已经知道 fd 未就绪**（阻塞 fd 上刚拿到 EAGAIN）：
    跳过 poll(0) 预检直接挂进调度器 poll 集。仅 rt_net.c 快速 IO 路径用。 */
 int64_t pa_vt_wait_fd_nowait(int64_t fd, int64_t events);
+/* R34 net3：M>1 的 recv 折叠（一次带 SO_RCVTIMEO 的阻塞 recv 代替
+   「EAGAIN → 挂起 → 重试」三次 syscall）。返回 1 = 当前 vthread 所在 M 适合
+   在内核里阻塞等这一次 recv；超时返回后调用 pa_vt_block_recv_timeout 记自适应
+   退避（5ms 内不再折叠）。仅 rt_net.c 的 M>1 recv 路径用；M=1 恒 0。 */
+int pa_vt_block_recv_ok(void);
+void pa_vt_block_recv_timeout(void);
 /* rt_net.c 的 send 侧跨调用合并（PYADAMAS_NET_SNDBUF）冲刷钩子：vthread 即将
    挂起 / 退出前把用户态待发数据推给内核。无待发数据时是一次全局 int 读，
    M>1 下走「每 vthread 私有缓冲」路径（见 rt_net.c NetSv 段）。 */

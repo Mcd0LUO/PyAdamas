@@ -1131,3 +1131,106 @@ stream-8B 单流 4 万次 recv ≈ 1.6–2.4ms，占 M=4 wall 的 10–15%；pp 
   `spin` 置 0，`net_rbuf_del` 仍销毁 mutex（回退路径用）。
 - 开关：`PYADAMAS_NET_RBSPIN`（runtime-env / experimental / 默认 on / codegen 0），
   `tools/config_registry.def` 已登记（checker OK）。
+
+## 附录：R34 net3 —— M>1 recv 的 syscall 折叠（wait-first + 折叠阻塞 recv）
+
+> 轮次：R34（net3）。基线 `b80de472`，只改 `runtime/rt_net.c` / `runtime/rt_vthread.c` /
+> `runtime/rt_internal.h` / `tools/config_registry.def`；构建 `build/lead`（Release）。
+> 口径：同一份 bench `.s` 分别链接 `rt_base.o`（基线运行期）/`rt_new.o`（本 worktree），
+> 交替逐轮配对（`tools/netbench/gate.py`）；48 核共享容器，本轮窗口 loadavg 3.7–6.1。
+
+### 1. 账：M>1 每次阻塞 recv 比 C 多 2 次 syscall
+
+R30 的 C 对照（pp-8p 12000 次 ping-pong）：C pthread 阻塞 send/recv M=8 28.5ms、
+pyadamas 41.1ms，剩余 ~40% 主要在 syscall 数。`strace -f -c`（pp-8p、M=8、12000 轮）：
+每次阻塞 recv 是「MSG_DONTWAIT recv → EAGAIN → 挂进本 M poll 集 → poll → 重试 recv」
+3 次 syscall，一个 RTT 8 次；C 是「send + 阻塞 recv」各 1 次，一个 RTT 4 次。
+
+### 2. 改动（两个开关都只在 M>1 生效、默认开、`=0` 逐位回退；M=1 路径逐字节不变）
+
+1. **`PYADAMAS_NET_WAITFIRST`**（默认开）：per-fd hint =「上次 recv 进来时读缓冲为空」。
+   hint 置位时，本次 recv 先挂进调度器 poll 集等就绪、再补读，省掉一次**必然 EAGAIN**
+   的 recv（3 → 2 次 syscall）；`recv` 与 `recvfrom` 都覆盖。每 8 次用一次直读探针重
+   新校准（直读就成功 = 数据常备，清 hint）。只在读缓冲 `cap == NET_RBUF_MIN`
+   （8KB，一次一条消息形态）时启用 —— cap 涨上来的 fd 每次补缓冲本来就能摊薄
+   syscall，wait-first 无收益且实测回退（见 §5）。
+2. **`PYADAMAS_NET_BLOCKRECV`**（默认开）：把「EAGAIN + 挂起 + 重试」折成**一次**带
+   `SO_RCVTIMEO(=250µs)` 的阻塞 recv（内核直接唤醒 vthread，3 → 1 次 syscall）。
+   折叠条件：net 自建阻塞 stream fd（建 fd 时设 RCVTIMEO）+ 读缓冲从未被填满（cap
+   仍 8KB）+ 缓冲空/未 EOF + hint 置位 + `pa_vt_block_recv_ok()`：M>1、本 M 无定时器、
+   **无其它 fd 等待者（`poll_n==0`）**、无待跑 vthread、无 GC 抢占/静默请求、近期 fd
+   等待以短等待为主；超时（250µs 无数据）后退避 5ms 落回普通等待路径。
+
+`pa_vt_block_recv_ok/timeout` 在 `rt_vthread.c`：折叠在内核里最多阻塞 250µs，被推迟的
+跨 M 入队/GC ack 上界 250µs（空闲 M 现有 poll(2ms) 上界更宽松），定时器被排除。
+
+### 3. 系统调用实测（`strace -f -c`，同一份 .s 换 rt.o，M=8）
+
+| 场景 | 版本 | recv(4) | 其中 EAGAIN | send(2) | poll | 总 syscall | 每 RTT/轮 |
+|---|---|---|---|---|---|---|---|
+| pp-1p-8B（3000 RTT） | base | 11999 | 5999 | 6000 | 11253 | 31608 | 10.5 |
+| | new | **6002** | **2** | 6000 | **27** | **13546（−57%）** | **4.5** |
+| pp-8p-8B（12000 轮） | base | 47998 | 23997 | 24000 | 24160 | 96816 | 8.1 |
+| | new | **26672** | **2672** | 24000 | 24362 | **75710（−21.8%）** | **6.3** |
+
+C pthread 对照口径 = 每 RTT 4 次（2 send + 2 阻塞 recv）：pp-1p new 已同量级；pp-8p 的
+剩余差距是「每 M 多个 vthread 时不能折叠」（§5 negative），只吃 wait-first。
+M=1 对照（pp-8p，`strace -c`）：base 75260 / new 75276 次，逐项相同（差异为进程启动噪声）。
+
+### 4. 性能实测（`gate.py` 逐轮配对 `pair_x`，>1 = 候选更快）
+
+| 场景 | M=1 | M=4 | M=8 |
+|---|---|---|---|
+| pp-1p-8B | 1.02 | **1.17** | 0.93（噪声，见下） |
+| pp-8p-8B | 0.99 | **1.05–1.06** | **1.00–1.05** |
+| pp-32p-8B | 1.00 | **1.09** | **1.03** |
+| stream-8B | 1.01 | 0.95 | 0.89（残余风险） |
+| stream-64B | 0.99 | 1.00 | 0.96 |
+| stream-4KB | 1.01 | 1.02 | 1.02 |
+| udp-1p-64B | 1.00 | 0.98 | 0.92 |
+| udp-8p-64B | 1.01 | **1.04** | **1.07** |
+| fanin-16w | 0.97 | 1.04 | 1.05 |
+
+- M=1 全格 0.97–1.02（0.99–1.02 口径内；M=1 恒不折叠、不读写新表）。
+- pp 多连接 M=4 稳定 +5~17%，M=8 +0~5%；pp-1p M=4 单次 +17%、M=8 同一格两次
+  1.05/0.93 —— pp-1p M>1 是跨核唤醒主导的 2 vthread 场景，噪声大，以「同向不劣化」看。
+- udp-8p M=4/8 +4~7%（只吃 wait-first；UDP 数据报没有批量读缓冲，不做折叠，见 §5）。
+- stream 行来自最终版（`--runs 9`，loadavg 3.7）：修复「cap 涨上来还先等」后 stream-8B
+  M=4 从 0.82–0.84 回到 0.95、M=8 0.89；stream-64B/4KB 0.96–1.02。
+- 门禁：`gate.py --ms 1,4,8 --runs 5 --max-regress 20`（loadavg 6.1→5.6）**PASS**；
+  M=1 与 M=4/8 各格除 stream-8B M=8（0.89，回退 11%）外均 <15%。
+
+### 5. 负结论 / 未做
+
+- **允许「本 M 有其它 fd 等待者（poll_n>0）时折叠」会把同 M 的 vthread 饿死**：折叠的
+  vthread 不进调度器，另一个等待者的 fd 数据没人 poll。pp-8p M=8 实测 0.63–0.70x
+  （每 M 2 个 vthread）。故 `poll_n==0` 是**正确性前提**，不在性能权衡内；代价是
+  pp-8p/32p M=8 只剩 wait-first（fold 只命中约 11% 的 recv）。
+- **wait-first 第一版在读缓冲还有成批数据时也先等** → stream 挂死（M=4/8 下
+  `BLOCKRECV=0` 6/6 复现）：缓冲里已有数据时内核队列可能是空的，等 POLLIN 永远
+  等不到。修法：先在同一把锁内确认缓冲空，再解锁等待。
+- **wait-first 对「缓冲会被填满」的 fd 回退**：stream M>1 实测 stream-8B M=4 0.82–0.84
+  （wait-first=0 时 0.97）。原因是每次 recv 多付一次缓冲空判定/等待路径（批量填
+  缓冲场景本来就不缺 syscall）。修法：只在 cap==8KB 时启用；修复后不再系统性回退。
+- **UDP recvfrom 不做折叠**：数据报没有批量读缓冲，「一次一条消息形态」没有等价
+  判定依据；只做 wait-first（udp-8p M=4/8 +4~7%，udp-1p M=8 0.92 为噪声）。
+- **未做**：多 vthread/M 的安全折叠（需要调度器代收：让出 fd 等待的 vthread 时把
+  「补读」交给调度器，或迁移/唤醒通道把「内核阻塞」变成可抢占，属于下一轮）；
+  `recvmmsg` 批量（R15/R16 已判负，基准队列深度恒为 1）。
+
+### 6. 功能 / 稳定性（不重建编译器）
+
+- `tools/netbench/check_rt.sh`（base/new 运行期，M=1/3/8 逐字节比对）：`net_basic`、
+  `net_vthread`、`net_mt_stream`、`net_mn_pp`、`net_udp`、`net_udp_vthread`、
+  `net_udp_edge`、`net_wait`、`net_poll_stress`、`net_recvbuf`、`net_sndbuf`、
+  `net_sockopt`、`net_getpeername`、`net_getsockname`、`net_resolve`、`net_gethostname`
+  全 OK（`net_udp_vthread` M=8 的 1/10 行序抖动是既有 flake：base-vs-base 同样出现，
+  新运行期 10/10 稳定）。
+- 挂死压测：pp-8p / pp-32p / stream-8B / stream-4KB / udp-8p / udp-1p × M=2/4/8，
+  每格 8 次 = **144/144 无挂死**（修复前 stream 有约 40% 挂死，见 §5）。
+- 回归用例：既有 `net_recvbuf`/`net_mt_stream`/`net_mn_pp` 覆盖本改动路径（M=1/3/8
+  与基线逐字节一致）；本轮不新增用例（语义面无新 API）。
+- ASan：本轮是 **M>1-only** 改动（ASan 构建强制 M=1，`__SANITIZE_ADDRESS__` 分支），
+  M=1 路径不经过新代码；无 RC/GC/堆布局变化，只新增两块静态 `_Atomic unsigned char`
+  数组与 `PaVtM` 一个 int64 字段。建议 lead 按既有 net 清单跑 ASan（覆盖 rt_net.c /
+  rt_vthread.c 的 M=1 路径），M>1 靠上面的功能/稳定性矩阵兜底。

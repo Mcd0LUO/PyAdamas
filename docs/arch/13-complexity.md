@@ -31,7 +31,7 @@
 - 怎么证明：交替 15 轮 min-of-15（隔离 cache，`--rebuild` 与命中两条路径）；“重链接但不改源码→必须 miss”测试；全语料 asm sha256 不变。
 
 **L2（P0）：修 opt 对“单函数多基本块”的超级线性——三处候选集预过滤 + LICM 批量外提。**
-- 做什么：① `rotate_one_loop`（`src/opt/loop.cpp:875`）先一次 SCC/回边扫描得候选头，无回边直接 O(nb) 返回（现在每块都做整图 DFS，外层还最多 24 轮）；② `if_convert_accumulators`（`src/opt/ifconv.cpp:110`）把每候选的 `pred_count()`（`:86`，扫全函数）换成入口预计算+增量维护；③ `version_bounds_affine_function`（`src/opt/intloop_bce.cpp:862`）的 `il_compute_dom`（`:83`，**nb×nb char 矩阵**）换成 loop.cpp 已有 bitset 版；④ `licm_function`（`src/opt/loop.cpp:768`）把“改一个循环就 break 重算”（`:802`）+64 轮上限改成“一轮对所有候选各 hoist 一次”。
+- 做什么：① `rotate_one_loop`（`src/opt/loop.cpp:875`）先一次 SCC/回边扫描得候选头，无回边直接 O(nb) 返回（现在每块都做整图 DFS，外层还最多 24 轮）；② `if_convert_accumulators`（`src/opt/ifconv.cpp:110`）把每候选的 `pred_count()`（`:86`，扫全函数）换成入口预计算+增量维护；③ `version_bounds_affine_function`（`src/opt/intloop_bce.cpp:1080`；R34 前在 `intloop_bce.cpp:862`）的 `il_compute_dom`（`src/opt/intloop_bce.cpp:99`，**nb×nb char 矩阵**）换成 loop.cpp 已有 bitset 版；④ `licm_function`（`src/opt/loop.cpp:768`）把“改一个循环就 break 重算”（`:802`）+64 轮上限改成“一轮对所有候选各 hoist 一次”。
 - 收益（实测外推，估算）：234_re_opt 的 `ir -O2` lower 段 **121.7 → ~20 ms（6×）**；合成 5121 块函数 opt **2226 → ~200 ms（约 10×）**；语料 opt 854 ms 中前 4 文件 245 ms，约省 20%。
 - 成本：4 处局部改动，不动语义；风险在“预过滤漏掉真循环头”→ 生成 asm 变化。
 - 怎么证明：callgrind Ir（big2560：rotate 31.3%+ifconv 24.9%+bce 20.1% 应降到 <5%）+ n=1280/2560/5120 曲线（当前指数 2.2–2.6 应回 1.0–1.2）+ 全语料 asm sha256。
@@ -177,7 +177,7 @@
 ### C3 【P0·算法】opt 对“单函数多分支”的 O(nb²→nb³)，本次最大算法问题
 
 - **症状**：opt 时间随单函数块数超线性：n if=1280/2560/5120 → opt=84.5/378.5/**2226** ms（2× 步进 4.48×、5.88×）。
-- **证据**：callgrind big2560：`rotate_one_loop` 31.3%（`src/opt/loop.cpp:875`：每 h 做整图 DFS + 全块扫描找外部前驱/唯一回边/外部使用；外层 `rotate_loops_function:1036` 最多 24 轮）；`if_convert_accumulators` 24.9%（`src/opt/ifconv.cpp:110`：每 branch 候选调 `pred_count`（`:86`）扫全函数；尾部合并 `while (merged)` 又 O(nb²)）；`version_bounds_affine_function` 20.1%（`src/opt/intloop_bce.cpp:862`，`il_compute_dom`（`:83`）是 **nb×nb char 矩阵**，O(nb²) 内存、8 轮）。
+- **证据**：callgrind big2560：`rotate_one_loop` 31.3%（`src/opt/loop.cpp:875`：每 h 做整图 DFS + 全块扫描找外部前驱/唯一回边/外部使用；外层 `rotate_loops_function:1036` 最多 24 轮）；`if_convert_accumulators` 24.9%（`src/opt/ifconv.cpp:110`：每 branch 候选调 `pred_count`（`:86`）扫全函数；尾部合并 `while (merged)` 又 O(nb²)）；`version_bounds_affine_function` 20.1%（`src/opt/intloop_bce.cpp:1080`（R34 前 `:862`），`il_compute_dom`（`src/opt/intloop_bce.cpp:99`）是 **nb×nb char 矩阵**，O(nb²) 内存、8 轮）。
 - **根因**：三个 pass 的“候选集”都是“所有块/所有分支”，每候选做一次全函数分析；没有一次 CFG 扫描把候选筛出来。这是**算法复杂度**问题而非容器问题（0.34x 的 bitset 只覆盖了 loop.cpp 的一份实现）。
 - **方案（最小）**：① rotate：先一次 SCC/回边目标扫描，候选为空时 O(nb) 返回（无回边→原逻辑必然 continue，语义等价）；② ifconv：入口预计算 pred_count 数组，转换时增量维护（C 删分支、C 新增 jump 到 M：M 计数不变、T 计数减一）；③ bce：`il_compute_dom` 复用 loop.cpp 的 bitset 版（或抽 `common/` 一份）。
 - **成本/风险**：~150–250 行；语义不变，但 rotate 预过滤要小心“块布局与回边方向不一致”的极端 IR（验收靠 asm 逐字节）。风险低-中。

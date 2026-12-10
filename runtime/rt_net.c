@@ -62,6 +62,7 @@ void pa_net_sbuf_vt_dispose(void** slot) { (void)slot; }
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
@@ -294,6 +295,85 @@ static inline void net_rb_spin_unlock(NetRbuf* rb) {
         else pthread_mutex_unlock(&(rb)->mu); \
     } \
 } while (0)
+
+/* ── R34 net3：M>1 recv 的 syscall 折叠 ──────────────────────────────────
+   账：M>1 的 ping-pong/短请求路径上，一次「数据还没到」的 recv 现在是
+   「MSG_DONTWAIT recv → EAGAIN（1）→ 挂进本 M poll 集 → poll（1）→ 重试
+   recv（1）」= 3 次系统调用；C 的阻塞 pthread 版本只有 1 次。pp-8p M=8 实测
+   一个 RTT 8 次 syscall（2 次成功 recv + 2 次 EAGAIN recv + 2 次 poll +
+   2 次 send），C 对照 4 次（2 send + 2 阻塞 recv）。两个开关都只在 M>1
+   （pa_mt_concurrent_flag）生效，M=1 路径逐位不变：
+
+   1. PYADAMAS_NET_BLOCKRECV（默认开）：把「EAGAIN + 挂起 + 重试」折成一次带
+      SO_RCVTIMEO(=250µs) 的阻塞 recv —— 内核直接把 vthread 唤醒在 recv 里，
+      省 2 次 syscall。折叠条件（全部满足才走）：fd 是 net 自建阻塞 stream fd
+      （建 fd 时设好 RCVTIMEO）、读缓冲从未被填满过（cap 仍是 8KB：说明这个
+      fd 的 recv 一直是「一次一条消息」形态，批量读不可能摊薄 syscall）、读
+      缓冲当前为空/未 EOF、上次 recv 是「空着进来」的（hint，见下），且调度器
+      侧判定本 M 没有必须及时处理的定时器/待跑 vthread/GC 请求
+      （pa_vt_block_recv_ok，同时要求近期 fd 等待以短等待为主）。250µs 内没
+      数据 = 超时，落回普通等待路径，5ms 内不再折叠（稀疏/突发负载自适应退避，
+      退避期内 WAITFIRST 照常生效）。
+   2. PYADAMAS_NET_WAITFIRST（默认开）：普通路径的自适应「先等再读」—— 同一
+      fd 上次是空着进来的，这次先挂进调度器 poll 集等就绪再补读，省掉一次
+      必然 EAGAIN 的 recv（3 → 2 次 syscall）。每 8 次用一次直读探针重新校准
+      （直读就成功 = 数据常备，清 hint），避免对热 fd 白付一次等待。
+
+   两者共享 per-fd 的 hint（=「上次 recv 进来时缓冲为空、需要等待」），
+   BLOCKRECV 不适用或 =0 回退时由 WAITFIRST 兜底；两个开关都 =0 时逐位回到
+   R33 路径。M=1 不读写这些表。已知边界：折叠/等待判定基于「单读者」形态
+   （同一 fd 多读者时 hint 只是保守失效，语义不变；与读缓冲同 fd 多读者的
+   既有串行化边界同类）。 */
+#define NET_BR_TIMEOUT_US 250
+#define NET_WF_PROBE_EVERY 8
+static _Atomic unsigned char net_bt_flat[NET_NB_FDS];    /* 已设 SO_RCVTIMEO */
+static _Atomic unsigned char net_wf_hint[NET_NB_FDS];    /* 上次 recv 进来时空 */
+static _Atomic unsigned char net_wf_probe[NET_NB_FDS];   /* wait-first 直读探针计数 */
+
+static int net_blockrecv_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char* v = getenv("PYADAMAS_NET_BLOCKRECV");
+        on = NET_HAVE_DONTWAIT && !(v && v[0] == '0' && v[1] == 0);
+    }
+    return on;
+}
+
+static int net_waitfirst_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char* v = getenv("PYADAMAS_NET_WAITFIRST");
+        on = NET_HAVE_DONTWAIT && !(v && v[0] == '0' && v[1] == 0);
+    }
+    return on;
+}
+
+static int net_bt_get(int fd) {
+    if (fd < 0 || fd >= NET_NB_FDS) return 0;
+    return atomic_load_explicit(&net_bt_flat[fd], memory_order_relaxed) != 0;
+}
+
+/* close 复用 fd 前清掉折叠/等待记账（与 net_nb_del / net_kind_set 同口径）。 */
+static void net_bt_del(int fd) {
+    if (fd < 0 || fd >= NET_NB_FDS) return;
+    atomic_store_explicit(&net_bt_flat[fd], 0, memory_order_relaxed);
+    atomic_store_explicit(&net_wf_hint[fd], 0, memory_order_relaxed);
+    atomic_store_explicit(&net_wf_probe[fd], 0, memory_order_relaxed);
+}
+
+/* net 自建的阻塞 stream fd：设 SO_RCVTIMEO，供上面的折叠阻塞 recv 用。
+   只是 socket 选项（不改 fd 的 O_NONBLOCK），而且本运行期只有折叠路径用
+   阻塞 recv —— 用户可见语义不变。FASTIO=0 / BLOCKRECV=0 时不设（老路径的
+   阻塞 recv 不能被超时打断）。 */
+static void net_set_rcvtimeo(int fd) {
+    if (!net_fastio() || !net_blockrecv_on()) return;
+    if (fd < 0 || fd >= NET_NB_FDS) return;
+    struct timeval tv;
+    tv.tv_sec = 0;
+    tv.tv_usec = NET_BR_TIMEOUT_US;
+    if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, (socklen_t)sizeof tv) == 0)
+        atomic_store_explicit(&net_bt_flat[fd], 1, memory_order_relaxed);
+}
 
 /* M>1 的接收批量上限单独放大：发送侧聚合（下方 NetSv 段）+ 更大的读块一起
    把跨核唤醒次数从「每 64KB 一次」降到「每 256KB 一次」—— M>1 流式吞吐的
@@ -904,6 +984,7 @@ int64_t pa_net_socket(void) {
     if (!NET_SOCK_CLOEXEC || !net_fastio()) net_cloexec(fd);
     net_nb_set(fd, 0);
     net_kind_set(fd, NET_KIND_STREAM);
+    net_set_rcvtimeo(fd);
     return (int64_t)fd;
 }
 
@@ -925,6 +1006,8 @@ PyAdamasList* pa_net_socketpair(void) {
     net_nb_set(sv[1], 0);
     net_kind_set(sv[0], NET_KIND_STREAM);
     net_kind_set(sv[1], NET_KIND_STREAM);
+    net_set_rcvtimeo(sv[0]);
+    net_set_rcvtimeo(sv[1]);
     return pa_tuple_new_filled(2, 0, (int64_t)sv[0], (int64_t)sv[1], 0, 0);
 }
 
@@ -973,6 +1056,7 @@ int64_t pa_net_accept(int64_t fd) {
             if (!NET_SOCK_CLOEXEC) net_cloexec(c);
             net_nb_set(c, 0);
             net_kind_set(c, NET_KIND_STREAM);
+            net_set_rcvtimeo(c);
             return (int64_t)c;
         }
         if (errno == EINTR) continue;
@@ -1137,6 +1221,15 @@ static PyAdamasStr* net_recv_direct(int64_t fd, int64_t n) {
     }
 }
 
+/* R34：折叠阻塞 recv 的廉价前置判定（「读缓冲空/未满」在调用方锁内复查）。 */
+static int net_br_eligible(int fdi, int64_t n, int rcap) {
+    if (!net_blockrecv_on() || !net_bt_get(fdi)) return 0;
+    if (n <= 0 || n > rcap) return 0;
+    if (!atomic_load_explicit(&net_wf_hint[fdi], memory_order_relaxed)) return 0;
+    if (net_fd_nonblocking_io(fdi)) return 0;
+    return pa_vt_block_recv_ok();
+}
+
 PyAdamasStr* pa_net_recv(int64_t fd, int64_t n) {
     net_sbuf_touch(fd);
     /* 入口尽力冲刷：本方待发数据可能是对端回包的前提（跨 fd 请求/应答协议）。 */
@@ -1148,7 +1241,67 @@ PyAdamasStr* pa_net_recv(int64_t fd, int64_t n) {
         return net_recv_direct(fd, n);
     NetRbuf* rb = net_rbuf_get(fdi);
     const int rcap = net_rbuf_cap();   /* M>1 用更大的批量读块（见 net_rbuf_cap） */
+    const int fold_on = net_mt_mode();   /* R34：折叠只对 M>1 生效，M=1 恒 0 */
+    /* R34 BLOCKRECV：一次带 SO_RCVTIMEO 的阻塞 recv 代替「EAGAIN + 挂起 + 重试」。
+       只在「这个 fd 的 recv 一直是空着进来（hint）+ 读缓冲从未被填满过
+       （cap==8KB，一次一条消息形态）+ 调度器判定本 M 现在适合在内核里等」时。
+       返回成功 = 已把数据收进目标串；超时 = 落到下面的普通等待路径。 */
+    if (__builtin_expect(fold_on, 0) && net_br_eligible(fdi, n, rcap)) {
+        int avail, eof, mincap;
+        NET_RB_LOCK(rb);
+        avail = rb->len > rb->off;
+        eof = rb->eof;
+        mincap = rb->cap <= NET_RBUF_MIN;
+        NET_RB_UNLOCK(rb);
+        if (!avail && !eof && mincap) {
+            for (;;) {
+                PyAdamasStr* s = str_alloc_raw(n);
+                ssize_t got;
+                do {
+                    got = recv(fdi, (char*)s->data, (size_t)n, 0);
+                } while (got < 0 && errno == EINTR);
+                if (got >= 0) {
+                    ((char*)s->data)[got] = '\0';
+                    s->len = (int64_t)got;
+                    s->pub = (int64_t)got;
+                    return s;
+                }
+                int e = errno;
+                pa_rc_dec(s);
+                if (e == EAGAIN || e == EWOULDBLOCK) {
+                    pa_vt_block_recv_timeout();   /* 超时：落回普通等待路径 */
+                    break;
+                }
+                if (net_fd_nonblocking_io(fdi)) net_raise("recv", e);
+                net_raise("recv", e);
+            }
+        }
+    }
+    int wf_waited = 0;   /* 本次调用已经先等过一次（wait-first） */
     for (;;) {
+        /* R34 WAITFIRST：上次这个 fd 是空着进来的 → 先挂起等就绪再补读，省掉
+           一次必然 EAGAIN 的 recv。每 NET_WF_PROBE_EVERY 次直读探针校准一次。
+           关键：**必须先确认读缓冲为空**——缓冲里可能已经有成批数据（M>1 的
+           批量读块达 256KB），此时内核队列是空的，先等就会等内容永不到来的
+           POLLIN（stream 基准确认会挂死）。有缓冲数据时直接服务、探针不消耗。 */
+        if (__builtin_expect(fold_on, 0) && !wf_waited && net_waitfirst_on() &&
+            atomic_load_explicit(&net_wf_hint[fdi], memory_order_relaxed)) {
+            unsigned pr = atomic_load_explicit(&net_wf_probe[fdi], memory_order_relaxed);
+            if (pr < NET_WF_PROBE_EVERY) {
+                int empty;
+                NET_RB_LOCK(rb);
+                empty = rb->len <= rb->off && !rb->eof;
+                NET_RB_UNLOCK(rb);
+                if (empty) {
+                    atomic_store_explicit(&net_wf_probe[fdi], (unsigned char)(pr + 1),
+                                          memory_order_relaxed);
+                    net_block_until(fd, POLLIN);
+                    wf_waited = 1;
+                }
+            } else {
+                atomic_store_explicit(&net_wf_probe[fdi], 0, memory_order_relaxed);
+            }
+        }
         NET_RB_LOCK(rb);
         int avail = rb->len - rb->off;
         if (avail > 0) {
@@ -1172,6 +1325,27 @@ PyAdamasStr* pa_net_recv(int64_t fd, int64_t n) {
             /* 单次要得比缓冲还多：缓冲区已空，直接读进目标串（保持零拷贝）。 */
             NET_RB_UNLOCK(rb);
             return net_recv_direct(fd, n);
+        }
+        /* R34 WAITFIRST：上次这个 fd 是空着进来的 → 先挂起等就绪再补读，省掉
+           一次必然 EAGAIN 的 recv。在锁内判定：读缓冲已确认为空（有数据时上面
+           已经直接返回 —— 否则内核可能已空、先等会等一个永不到来的 POLLIN，
+           stream 基准确认会挂死）；每 NET_WF_PROBE_EVERY 次直读探针校准一次。
+           只在读缓冲从未被填满过（cap 仍是 8KB = 一次一条消息形态）时启用：
+           cap 涨上来的 fd 每次填缓冲本来就能摊薄 syscall，wait-first 没有收益
+           反而在 M>1 stream（单流、批量填缓冲）实测回退（见 R34 附录）。 */
+        if (__builtin_expect(fold_on, 0) && !wf_waited && net_waitfirst_on() &&
+            rb->cap <= NET_RBUF_MIN &&
+            atomic_load_explicit(&net_wf_hint[fdi], memory_order_relaxed)) {
+            unsigned pr = atomic_load_explicit(&net_wf_probe[fdi], memory_order_relaxed);
+            if (pr < NET_WF_PROBE_EVERY) {
+                atomic_store_explicit(&net_wf_probe[fdi], (unsigned char)(pr + 1),
+                                      memory_order_relaxed);
+                NET_RB_UNLOCK(rb);
+                net_block_until(fd, POLLIN);
+                wf_waited = 1;
+                continue;
+            }
+            atomic_store_explicit(&net_wf_probe[fdi], 0, memory_order_relaxed);
         }
         /* 补数据：一次最多 cap 字节。冷连接从 8KB 起，上次读满（说明还有排队
            数据、是流水型负载）才倍增到 64KB —— 只有真的按批收的连接才占大内存。
@@ -1197,10 +1371,21 @@ PyAdamasStr* pa_net_recv(int64_t fd, int64_t n) {
             rb->off = 0;
             rb->grow = (got == rb->cap);
             NET_RB_UNLOCK(rb);
+            if (fold_on && !wf_waited) {
+                /* 直读就拿到数据：这个 fd 数据常备，清掉 wait-first hint。 */
+                atomic_store_explicit(&net_wf_hint[fdi], 0, memory_order_relaxed);
+                atomic_store_explicit(&net_wf_probe[fdi], 0, memory_order_relaxed);
+            }
             continue;
         }
         if (got == 0) {
             rb->eof = 1;
+            /* EOF：后续 recv 直接返回空 bytes，不要留下「进来时空」的 hint，
+               否则 wait-first 会永远等一个不会再有数据的 fd。 */
+            if (fold_on) {
+                atomic_store_explicit(&net_wf_hint[fdi], 0, memory_order_relaxed);
+                atomic_store_explicit(&net_wf_probe[fdi], 0, memory_order_relaxed);
+            }
             NET_RB_UNLOCK(rb);
             continue;
         }
@@ -1208,6 +1393,11 @@ PyAdamasStr* pa_net_recv(int64_t fd, int64_t n) {
         NET_RB_UNLOCK(rb);
         if (e != EAGAIN && e != EWOULDBLOCK) net_raise("recv", e);
         if (net_fd_nonblocking_io(fdi)) net_raise("recv", e);
+        if (fold_on) {
+            /* 这次是空着进来的（EAGAIN 已确知未就绪）：记 hint，下次先等再读。 */
+            atomic_store_explicit(&net_wf_hint[fdi], 1, memory_order_relaxed);
+        }
+        wf_waited = 1;   /* 下面已经要挂起等，循环头不要再等一次 */
         net_block_until(fd, POLLIN);
     }
 }
@@ -1342,7 +1532,25 @@ PyAdamasList* pa_net_recvfrom(int64_t fd, int64_t n) {
     struct sockaddr_in from;
     socklen_t fl;
     ssize_t got = -1;
+    /* R34 WAITFIRST（UDP/数据报同款）：上次这个 fd 是空着进来的，这次先挂进
+       调度器 poll 集等就绪，省掉一次必然 EAGAIN 的 recvfrom。只在 M>1 生效；
+       每 NET_WF_PROBE_EVERY 次直读探针校准。 */
+    int fdi = (int)fd;
+    const int fold_on = net_mt_mode() && fdi >= 0 && fdi < NET_NB_FDS;
+    int wf_waited = 0;
     for (;;) {
+        if (__builtin_expect(fold_on, 0) && !wf_waited && net_waitfirst_on() &&
+            atomic_load_explicit(&net_wf_hint[fdi], memory_order_relaxed)) {
+            unsigned pr = atomic_load_explicit(&net_wf_probe[fdi], memory_order_relaxed);
+            if (pr < NET_WF_PROBE_EVERY) {
+                atomic_store_explicit(&net_wf_probe[fdi], (unsigned char)(pr + 1),
+                                      memory_order_relaxed);
+                net_block_until(fd, POLLIN);
+                wf_waited = 1;
+            } else {
+                atomic_store_explicit(&net_wf_probe[fdi], 0, memory_order_relaxed);
+            }
+        }
         /* 同 pa_net_recv：挂起前不放堆对象到 C 帧里。 */
         if (!s) {
             s = str_alloc_raw(want);
@@ -1366,11 +1574,20 @@ PyAdamasList* pa_net_recvfrom(int64_t fd, int64_t n) {
         pa_rc_dec(s);
         s = NULL;
         buf = NULL;
+        if (fold_on) {
+            atomic_store_explicit(&net_wf_hint[fdi], 1, memory_order_relaxed);
+        }
+        wf_waited = 1;   /* 下面已经要挂起等，循环头不要再等一次 */
         net_block_until(fd, POLLIN);
     }
     buf[got] = '\0';
     s->len = (int64_t)got;
     s->pub = (int64_t)got;
+    if (fold_on && !wf_waited) {
+        /* 直读就拿到数据报：清掉 hint（这是「进来时就有数据」的常备路径）。 */
+        atomic_store_explicit(&net_wf_hint[fdi], 0, memory_order_relaxed);
+        atomic_store_explicit(&net_wf_probe[fdi], 0, memory_order_relaxed);
+    }
     char hostbuf[64];
     if (!inet_ntop(AF_INET, &from.sin_addr, hostbuf, sizeof hostbuf)) hostbuf[0] = '\0';
     int port = (int)ntohs(from.sin_port);
@@ -1384,6 +1601,7 @@ void pa_net_close(int64_t fd) {
     net_sbuf_touch(fd);
     if (net_sv_on()) net_sv_flush_fd((int)fd, 1, 0);   /* close 前先把待发数据发完 */
     net_kind_set((int)fd, NET_KIND_UNKNOWN);
+    net_bt_del((int)fd);
     net_rbuf_del((int)fd);
     net_nb_del((int)fd);
     net_sbuf_del((int)fd);

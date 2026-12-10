@@ -35,6 +35,85 @@ PRIMES: list[int] = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53,
                     61, 67, 71, 73, 79, 83, 89, 97, 103, 109, 113, 127, 137, 139,
                     149, 157, 167, 179, 193, 199, 211, 227, 241, 257, 277, 293, 313]
 
+# R34 classself：单层类（无继承/无默认字段值/无类属性/无装饰器）。
+# 类注册表/方法槽表是模块级状态：一次 lower 只处理一个模块，入口处清空。
+class Cls:
+    def __init__(self, cid: int, name: str) -> None:
+        self.cid: int = cid
+        self.name: str = name
+        self.qual: str = "__main__." + name
+        self.fields: list[str] = []
+        self.field_tys: list[str] = []
+        self.methods: list[str] = []
+        self.method_defs: list[Node] = []
+        self.method_pnames: list[list[str]] = []
+        self.method_ptys: list[list[str]] = []
+        self.method_rets: list[str] = []
+        self.method_slots: list[int] = []
+        self.method_fidx: list[int] = []
+        self.init_slot: int = -1
+        self.init_fidx: int = -1
+        self.ctor_fidx: int = -1
+        self.init_pnames: list[str] = []
+        self.init_ptys: list[str] = []
+        self.vtable: list[int] = []
+
+
+CLASSES: list[Cls] = []
+CLASS_TYS: list[str] = []
+SLOT_NAMES: list[str] = []
+SLOT_VALS: list[int] = []
+
+
+def cls_find(name: str) -> int:
+    i: int = 0
+    while i < len(CLASSES):
+        if CLASSES[i].name == name:
+            return i
+        i += 1
+    return -1
+
+
+def slot_for(name: str) -> int:
+    i: int = 0
+    while i < len(SLOT_NAMES):
+        if SLOT_NAMES[i] == name:
+            return SLOT_VALS[i]
+        i += 1
+    v: int = len(SLOT_NAMES)
+    SLOT_NAMES.append(name)
+    SLOT_VALS.append(v)
+    return v
+
+
+def cls_field_find(ci: Cls, name: str) -> int:
+    i: int = 0
+    while i < len(ci.fields):
+        if ci.fields[i] == name:
+            return i
+        i += 1
+    return -1
+
+
+def cls_method_find(ci: Cls, name: str) -> int:
+    i: int = 0
+    while i < len(ci.methods):
+        if ci.methods[i] == name:
+            return i
+        i += 1
+    return -1
+
+
+def cls_clear() -> None:
+    while len(CLASSES) > 0:
+        CLASSES.pop()
+    while len(CLASS_TYS) > 0:
+        CLASS_TYS.pop()
+    while len(SLOT_NAMES) > 0:
+        SLOT_NAMES.pop()
+    while len(SLOT_VALS) > 0:
+        SLOT_VALS.pop()
+
 
 def unsup(msg: str) -> None:
     raise ValueError("lower unsupported: " + msg)
@@ -345,6 +424,7 @@ class IrMod:
         self.fn_names: list[str] = []     # 顶层函数名（按 fidx-1 索引）
         self.fn_params: list[list[str]] = []
         self.fn_rets: list[str] = []
+        self.fn_expected: list[int] = []  # 顶层函数名 -> 预期函数下标（类插入方法后仍确定）
 
 
 def gfind(m: IrMod, name: str) -> int:
@@ -380,6 +460,8 @@ def is_heap(ty: str) -> bool:
         return True
     if ty[0:5] == "func(":
         return True
+    if ty[0:5] == "type[":
+        return True
     if ty == "bytes" or ty == "big" or ty == "complex":
         return True
     if ty[0:5] == "list[" or ty == "list":
@@ -390,6 +472,11 @@ def is_heap(ty: str) -> bool:
         return True
     if ty[0:4] == "set[" or ty == "set":
         return True
+    i: int = 0
+    while i < len(CLASS_TYS):
+        if ty == CLASS_TYS[i]:
+            return True
+        i += 1
     return False
 
 
@@ -569,6 +656,26 @@ def e_call_direct(m: IrMod, f: IrFn, fidx: int, ty: str, args: list[int]) -> int
     return fn_def(m, f, ty, "call.direct f" + str(fidx) + "(" + rt_args(args) + ")")
 
 
+def e_obj_new(m: IrMod, f: IrFn, ci: Cls) -> int:
+    # stage0 def_heap(ObjNew)：新类实例进临时栈并登记 fresh（take 快路径）。
+    v: int = fn_def(m, f, ci.name, "obj.new c" + str(ci.cid))
+    rc_temp_push(m, f, v)
+    return v
+
+
+def e_vcall(m: IrMod, f: IrFn, slot: int, ty: str, args: list[int]) -> int:
+    return fn_def(m, f, ty, "vcall " + vs(args[0]) + "[" + str(slot) + "](" +
+                  rt_args(args) + ")")
+
+
+def e_field_get(m: IrMod, f: IrFn, base: int, off: int, ty: str) -> int:
+    return fn_def(m, f, ty, "field.get " + vs(base) + "+" + str(off))
+
+
+def e_field_set(m: IrMod, f: IrFn, base: int, off: int, v: int) -> None:
+    fn_emit(m, f, "field.set", "field.set " + vs(base) + "+" + str(off) + " = " + vs(v))
+
+
 def rc_inc(m: IrMod, f: IrFn, v: int) -> None:
     e_call_rt_void(m, f, "pa_rc_inc", [v])
 
@@ -736,6 +843,13 @@ def ann_ty(n: Node) -> str:
         return IR_BOOL
     if n.kind == "LEAF" and n.head == "Name(str)":
         return IR_STR
+    if n.kind == "LEAF" and n.head[0:5] == "Name(":
+        nm: str = head_args(n.head)
+        i: int = 0
+        while i < len(CLASS_TYS):
+            if CLASS_TYS[i] == nm:
+                return nm
+            i += 1
     if n.kind == "BIN" and n.head == "Subscript":
         if n.kids[0].kind == "LEAF" and n.kids[0].head == "Name(list)":
             et: str = ann_ty(n.kids[1])
@@ -817,10 +931,16 @@ def fn_find(m: IrMod, name: str) -> int:
 
 
 def precompute_funcs(m: IrMod, body: list[Node]) -> None:
+    fn_count: int = 1  # f0 = __pa_main
     i: int = 0
     while i < len(body):
         st: Node = body[i]
-        if st.kind == "FUNCDEF":
+        if st.kind == "CLASSDEF":
+            ci: int = cls_find(head_args(st.head))
+            if ci < 0:
+                unsup("class not prescanned: " + head_args(st.head))
+            fn_count += len(CLASSES[ci].methods) + 1
+        elif st.kind == "FUNCDEF":
             nm: str = head_args(st.head)
             names: list[str] = arg_pos_params(st)
             ptypes: list[str] = arg_pos_types(st)
@@ -830,6 +950,8 @@ def precompute_funcs(m: IrMod, body: list[Node]) -> None:
             m.fn_names.append(nm)
             m.fn_params.append(ptypes)
             m.fn_rets.append(ret_ty(st))
+            m.fn_expected.append(fn_count)
+            fn_count += 1
         i += 1
 
 
@@ -846,12 +968,176 @@ def _check_func_body(n: Node) -> None:
         a: ArgRec = n.args_info[i]
         if a.kind == "posonly" or a.kind == "arg":
             t: str = ann_ty(a.ann)
-            if t != IR_INT and t != IR_BOOL and t != IR_STR and t != "list[int]":
+            pok: int = 0
+            if t == IR_INT or t == IR_BOOL or t == IR_STR or t == "list[int]":
+                pok = 1
+            if ty_is_cls(t) == 1:
+                pok = 1
+            if pok == 0:
                 unsup("non-int parameter type " + t)
         i += 1
     r: str = ret_ty(n)
-    if r != IR_INT and r != IR_BOOL and r != IR_NONE and r != IR_STR and r != "list[int]":
+    rok: int = 0
+    if r == IR_INT or r == IR_BOOL or r == IR_NONE or r == IR_STR or r == "list[int]":
+        rok = 1
+    if ty_is_cls(r) == 1:
+        rok = 1
+    if rok == 0:
         unsup("non-int return type " + r)
+
+
+def ty_is_cls(t: str) -> int:
+    i: int = 0
+    while i < len(CLASS_TYS):
+        if CLASS_TYS[i] == t:
+            return 1
+        i += 1
+    return 0
+
+
+def cls_node_used(n: Node, cname: str) -> int:
+    if n.kind == "CALL":
+        fk: list[Node] = maybe_grp(n, "func:")
+        if len(fk) == 1 and fk[0].kind == "LEAF" and fk[0].head == "Name(" + cname + ")":
+            return 1
+    i: int = 0
+    while i < len(n.groups):
+        if cls_node_used_list(n.groups[i].kids, cname) == 1:
+            return 1
+        i += 1
+    return cls_node_used_list(n.kids, cname)
+
+
+def cls_node_used_list(ns: list[Node], cname: str) -> int:
+    i: int = 0
+    while i < len(ns):
+        if cls_node_used(ns[i], cname) == 1:
+            return 1
+        i += 1
+    return 0
+
+
+def cls_ann_ty(n: Node, ctx: str) -> str:
+    h: str = n.head
+    bad: int = 0
+    if n.kind == "LEAF" and h[0:5] == "Name(":
+        nm: str = head_args(h)
+        if nm == "int" or nm == "bool":
+            bad = 0
+        elif ty_is_cls(nm) == 1:
+            bad = 0
+        else:
+            bad = 1
+    elif n.kind == "BIN" and h == "Subscript":
+        bad = 1
+    if bad == 1:
+        unsup("class member type " + h + " (" + ctx + ")")
+    return ann_ty(n)
+
+
+def prescan_classes(body: list[Node]) -> None:
+    # 第一遍：类名（字段/返回注解可能引用另一个类，先有全表）。
+    i: int = 0
+    while i < len(body):
+        st: Node = body[i]
+        if st.kind == "CLASSDEF":
+            nm: str = head_args(st.head)
+            j: int = 0
+            while j < len(CLASS_TYS):
+                if CLASS_TYS[j] == nm:
+                    unsup("duplicate class " + nm)
+                j += 1
+            CLASS_TYS.append(nm)
+        i += 1
+    # 第二遍：类体（字段/方法签名/方法槽）。
+    i = 0
+    while i < len(body):
+        st = body[i]
+        if st.kind != "CLASSDEF":
+            i += 1
+            continue
+        ci: Cls = Cls(len(CLASSES), head_args(st.head))
+        if len(st.kids) > 0:
+            unsup("class inheritance")
+        if len(st.dec_exprs) > 0:
+            unsup("class decorator")
+        bs: list[Node] = grp(st, "body:")
+        j = 0
+        while j < len(bs):
+            b: Node = bs[j]
+            if b.kind == "LABELED" and b.head == "AnnAssign":
+                if len(maybe_grp(b, "value:")) > 0:
+                    unsup("field default value")
+                tg: Node = grp(b, "target:")[0]
+                if tg.kind != "LEAF" or tg.head[0:5] != "Name(":
+                    unsup("field target")
+                fname: str = head_args(tg.head)
+                fty: str = cls_ann_ty(grp(b, "annotation:")[0],
+                                      "field " + ci.name + "." + fname)
+                if fty != IR_INT and fty != IR_BOOL:
+                    unsup("field type " + fty)
+                ci.fields.append(fname)
+                ci.field_tys.append(fty)
+            elif b.kind == "FUNCDEF":
+                mn: str = head_args(b.head)
+                if len(b.defaults) > 0 or len(b.kw_defaults) > 0:
+                    unsup("method default parameter value")
+                if b.head.find(" async") >= 0:
+                    unsup("async method")
+                if len(b.dec_exprs) > 0:
+                    unsup("method decorator")
+                pn: list[str] = arg_pos_params(b)
+                if len(pn) < 1:
+                    unsup("method without self")
+                pt: list[str] = []
+                k: int = 0
+                while k < len(b.args_info):
+                    a: ArgRec = b.args_info[k]
+                    if k == 0:
+                        pt.append(ci.name)
+                    else:
+                        pt.append(cls_ann_ty(a.ann, "param " + ci.name + "." +
+                                             mn + "." + pn[k]))
+                    k += 1
+                rt: str = ret_ty(b)
+                if rt != IR_NONE and rt != IR_INT and rt != IR_BOOL and ty_is_cls(rt) == 0:
+                    unsup("method return type " + rt + " (" + ci.name + "." + mn + ")")
+                ci.methods.append(mn)
+                ci.method_defs.append(b)
+                ci.method_pnames.append(pn)
+                ci.method_ptys.append(pt)
+                ci.method_rets.append(rt)
+                ci.method_slots.append(slot_for(mn))
+                ci.method_fidx.append(-1)
+                if mn == "__init__":
+                    ci.init_slot = ci.method_slots[len(ci.method_slots) - 1]
+                    ci.init_pnames = []
+                    ci.init_ptys = []
+                    k = 1
+                    while k < len(pn):
+                        ci.init_pnames.append(pn[k])
+                        ci.init_ptys.append(pt[k])
+                        if is_heap(pt[k]):
+                            unsup("__init__ heap parameter (ctor wrapper 未建模)")
+                        k += 1
+            elif b.kind == "LEAF" and b.head == "Pass":
+                pass
+            else:
+                unsup("class body statement")
+            j += 1
+        if cls_node_used_list(body, ci.name) == 0:
+            unsup("class " + ci.name + " is never constructed (need_class_obj 未建模)")
+        CLASSES.append(ci)
+        i += 1
+    # 第三遍：vtable 尺寸 = 模块内方法名（首现）总数；空槽 -1。
+    i = 0
+    while i < len(CLASSES):
+        nslots: int = len(SLOT_NAMES)
+        j = 0
+        while j < nslots:
+            CLASSES[i].vtable.append(-1)
+            j += 1
+        i += 1
 
 # ── 表达式类型推断（最小：int/bool/None/函数）──────────────────────────
 def const_inner(h: str) -> str:
@@ -908,7 +1194,15 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 return IR_INT
             unsup("subscript base type " + bt)
         if h[0:11] == "Attribute(.":
-            unsup("attribute expression")
+            attr: str = h[11:len(h) - 1]
+            bt2: str = expr_type(m, env, n.kids[0])
+            ci2: int = cls_find(bt2)
+            if ci2 < 0:
+                unsup("attribute on " + bt2)
+            fi2: int = cls_field_find(CLASSES[ci2], attr)
+            if fi2 < 0:
+                unsup("attribute ." + attr + " is not a field")
+            return CLASSES[ci2].field_tys[fi2]
         if h[0:8] == "UnaryOp(":
             op = head_args(h)
             ot: str = expr_type(m, env, n.kids[0])
@@ -949,9 +1243,18 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
         fn0: Node = fk[0]
         if fn0.kind == "BIN" and fn0.head[0:11] == "Attribute(.":
             attr0: str = method_attr_name(fn0)
+            bty0: str = expr_type(m, env, fn0.kids[0])
+            ci0: int = cls_find(bty0)
+            if ci0 >= 0:
+                mi0: int = cls_method_find(CLASSES[ci0], attr0)
+                if mi0 < 0:
+                    unsup("class method ." + attr0)
+                return CLASSES[ci0].method_rets[mi0]
             return method_ret_ty(m, env, attr0, expr_type(m, env, fn0.kids[0]))
         if fn0.kind == "LEAF" and fn0.head[0:5] == "Name(":
             cnm: str = head_args(fn0.head)
+            if cls_find(cnm) >= 0:
+                return cnm
             if cnm == "print":
                 return IR_NONE
             if cnm == "len":
@@ -1029,6 +1332,17 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             base: int = gen_expr(m, f, env, n.kids[0])
             idx: int = gen_expr(m, f, env, n.kids[1])
             return e_index_get(m, f, base, idx)
+        if h[0:11] == "Attribute(.":
+            attr: str = h[11:len(h) - 1]
+            bt3: str = expr_type(m, env, n.kids[0])
+            ci3: int = cls_find(bt3)
+            if ci3 < 0:
+                unsup("attribute on " + bt3)
+            fi3: int = cls_field_find(CLASSES[ci3], attr)
+            if fi3 < 0:
+                unsup("attribute ." + attr + " is not a field")
+            base3: int = gen_expr(m, f, env, n.kids[0])
+            return e_field_get(m, f, base3, 8 * (1 + fi3), CLASSES[ci3].field_tys[fi3])
         if h[0:8] == "UnaryOp(":
             op: str = head_args(h)
             if op == "-":
@@ -1485,6 +1799,72 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
     return 0
 
 
+def call_has_keywords(n: Node) -> int:
+    ig: int = 0
+    while ig < len(n.groups):
+        gl: str = n.groups[ig].label
+        if gl[0:8] == "keyword " and gl != "args:":
+            return 1
+        ig += 1
+    return 0
+
+
+def gen_construct(m: IrMod, f: IrFn, env: Env, ci: Cls, n: Node) -> int:
+    if call_has_keywords(n) == 1:
+        unsup("constructor keyword argument")
+    obj: int = e_obj_new(m, f, ci)  # stage0：先 obj.new，再求实参
+    if ci.init_slot >= 0:
+        mi: int = cls_method_find(ci, "__init__")
+        args: list[Node] = maybe_grp(n, "args:")
+        if len(args) != len(ci.init_ptys):
+            unsup("constructor argument count mismatch: " + ci.name)
+        argv: list[int] = [obj]
+        i: int = 0
+        while i < len(args):
+            aty: str = expr_type(m, env, args[i])
+            if aty != ci.init_ptys[i]:
+                if not (aty == IR_BOOL and ci.init_ptys[i] == IR_INT):
+                    unsup("constructor argument type mismatch: " + ci.name)
+            argv.append(gen_expr(m, f, env, args[i]))
+            i += 1
+        if ci.init_fidx >= 0:
+            e_call_direct(m, f, ci.init_fidx, ci.method_rets[mi], argv)
+        else:
+            e_vcall(m, f, ci.init_slot, ci.method_rets[mi], argv)
+    return obj
+
+
+def gen_cls_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
+                        ci: Cls, attr: str) -> int:
+    if call_has_keywords(n) == 1:
+        unsup("class method keyword argument")
+    mi: int = cls_method_find(ci, attr)
+    if mi < 0:
+        unsup("class " + ci.name + " has no method " + attr)
+    want: list[str] = ci.method_ptys[mi]
+    args: list[Node] = maybe_grp(n, "args:")
+    if len(args) != len(want) - 1:
+        unsup("method argument count mismatch: " + ci.name + "." + attr)
+    recv: int = gen_expr(m, f, env, fn0.kids[0])
+    argv: list[int] = [recv]
+    i: int = 0
+    while i < len(args):
+        aty: str = expr_type(m, env, args[i])
+        if aty != want[i + 1]:
+            if not (aty == IR_BOOL and want[i + 1] == IR_INT):
+                unsup("method argument type mismatch: " + attr)
+        argv.append(gen_expr(m, f, env, args[i]))
+        i += 1
+    rty: str = ci.method_rets[mi]
+    if ci.method_fidx[mi] >= 0:
+        res: int = e_call_direct(m, f, ci.method_fidx[mi], rty, argv)
+    else:
+        res = e_vcall(m, f, ci.method_slots[mi], rty, argv)
+    if is_heap(rty):
+        rc_temp_push(m, f, res)
+    return res
+
+
 def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     fk: list[Node] = grp(n, "func:")
     if len(fk) != 1:
@@ -1492,6 +1872,10 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     fn0: Node = fk[0]
     if fn0.kind == "BIN" and fn0.head[0:11] == "Attribute(.":
         attr: str = fn0.head[11:len(fn0.head) - 1]
+        bty4: str = expr_type(m, env, fn0.kids[0])
+        ci4: int = cls_find(bty4)
+        if ci4 >= 0:
+            return gen_cls_method_call(m, f, env, n, fn0, CLASSES[ci4], attr)
         if attr == "append":
             bty2: str = expr_type(m, env, fn0.kids[0])
             if bty2 != "list[int]":
@@ -1510,6 +1894,8 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     if fn0.kind != "LEAF" or fn0.head[0:5] != "Name(":
         unsup("indirect call")
     cnm: str = head_args(fn0.head)
+    if cls_find(cnm) >= 0:
+        return gen_construct(m, f, env, CLASSES[cls_find(cnm)], n)
     if cnm == "print":
         return gen_print(m, f, env, n)
     if cnm == "len":
@@ -1603,7 +1989,7 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         argvs.append(gen_expr(m, f, env, args[i]))
         i += 1
     rtyv: str = m.fn_rets[fi - 1]
-    res: int = e_call_direct(m, f, fi, rtyv, argvs)
+    res: int = e_call_direct(m, f, m.fn_expected[fi - 1], rtyv, argvs)
     if is_heap(rtyv):
         # 调用的堆返回值带一份临时栈引用（语句边界 cleanup 兜底）。
         rc_temp_push(m, f, res)
@@ -1611,6 +1997,8 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
 
 # ── 局部名收集（复刻 typecheck hoist_scope_bindings 的遍历顺序）────────────
 def hoist_add_target(tg: Node, out: list[str]) -> None:
+    if tg.kind == "BIN" and tg.head[0:11] == "Attribute(.":
+        return  # 属性赋值不是局部名绑定（R34 类字段）
     if tg.kind != "LEAF" or tg.head[0:5] != "Name(":
         unsup("destructuring / non-name assignment target")
     nm: str = head_args(tg.head)
@@ -1706,6 +2094,9 @@ def infer_targets(m: IrMod, env: Env, st: Node, ty: str) -> None:
     while j < len(st.groups):
         if st.groups[j].label == "target:":
             tg: Node = st.groups[j].kids[0]
+            if tg.kind == "BIN" and tg.head[0:11] == "Attribute(.":
+                j += 1
+                continue
             if tg.kind != "LEAF" or tg.head[0:5] != "Name(":
                 unsup("non-name assignment target")
             env.set(head_args(tg.head), ty)
@@ -1777,6 +2168,19 @@ def gen_assign_to(m: IrMod, f: IrFn, env: Env, tg: Node, v: int) -> None:
         base: int = gen_expr(m, f, env, tg.kids[0])
         idx: int = gen_expr(m, f, env, tg.kids[1])
         e_index_set(m, f, base, idx, v)
+        return
+    if tg.kind == "BIN" and tg.head[0:11] == "Attribute(.":
+        attr: str = tg.head[11:len(tg.head) - 1]
+        bt: str = expr_type(m, env, tg.kids[0])
+        ci: int = cls_find(bt)
+        if ci < 0:
+            unsup("attribute assignment base " + bt)
+        fi2: int = cls_field_find(CLASSES[ci], attr)
+        if fi2 < 0:
+            unsup("attribute ." + attr + " is not a field (class attribute assignment)")
+        # stage0 的字段写入求值序：值（调用方已算）→ 基址。
+        base2: int = gen_expr(m, f, env, tg.kids[0])
+        e_field_set(m, f, base2, 8 * (1 + fi2), v)
         return
     if tg.kind != "LEAF" or tg.head[0:5] != "Name(":
         unsup("assignment target")
@@ -2246,6 +2650,9 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     if k == "FUNCDEF":
         gen_funcdef(m, f, n)
         return
+    if k == "CLASSDEF":
+        gen_classdef(m, f, env, n)
+        return
     unsup("statement kind " + k)
 
 
@@ -2256,11 +2663,12 @@ def gen_funcdef(m: IrMod, f: IrFn, n: Node) -> None:
     fi: int = fn_find(m, nm)
     if fi <= 0:
         unsup("function not precomputed: " + nm)
-    if len(m.funcs) != fi:
+    fidx: int = m.fn_expected[fi - 1]
+    if len(m.funcs) != fidx:
         unsup("function index order mismatch: " + nm)
     compile_fn(m, n, fi)
     fty: str = ty_func(m.fn_params[fi - 1], m.fn_rets[fi - 1])
-    fv: int = e_func_addr(m, f, fi, fty)
+    fv: int = e_func_addr(m, f, fidx, fty)
     gi: int = gfind(m, nm)
     if gi < 0:
         unsup("function global not found: " + nm)
@@ -2269,7 +2677,8 @@ def gen_funcdef(m: IrMod, f: IrFn, n: Node) -> None:
 
 def compile_fn(m: IrMod, n: Node, fi: int) -> None:
     nm: str = m.fn_names[fi - 1]
-    f: IrFn = IrFn(fi, nm + "_" + str(fi), m.fn_rets[fi - 1])
+    fidx: int = m.fn_expected[fi - 1]
+    f: IrFn = IrFn(fidx, nm + "_" + str(fidx), m.fn_rets[fi - 1])
     m.funcs.append(f)
     fn_new_block(f, "entry")
     fn_switch(f, 0)
@@ -2361,6 +2770,185 @@ def compile_fn(m: IrMod, n: Node, fi: int) -> None:
         r0.line = n.line
         f.blocks[0].insts.insert(0, r0)
 
+def insert_fn_mark(f: IrFn, line: int) -> None:
+    r0: Rec = Rec()
+    r0.op = "call.rt"
+    r0.text = vs(f.fn_mark) + " = call.rt pa_rc_mark()"
+    r0.dst = f.fn_mark
+    r0.typ = IR_INT
+    r0.line = line
+    f.blocks[0].insts.insert(0, r0)
+
+
+def compile_method(m: IrMod, ci: Cls, j: int, fi: int) -> None:
+    # 方法体：self 是第一个形参（类型=类名，借用），其余与顶层函数同口径。
+    n: Node = ci.method_defs[j]
+    label: str = ci.name + "_" + ci.methods[j] + "_" + str(fi)
+    f: IrFn = IrFn(fi, label, ci.method_rets[j])
+    m.funcs.append(f)
+    fn_new_block(f, "entry")
+    fn_switch(f, 0)
+    entry_line: int = m.cur_line
+    pn: list[str] = ci.method_pnames[j]
+    pt: list[str] = ci.method_ptys[j]
+    env: Env = Env()
+    i: int = 0
+    while i < len(pn):
+        s: int = fn_slot_new(f, pt[i])
+        f.slot_names[s] = pn[i]
+        f.params.append(s)
+        f.param_ty.append(pt[i])
+        env.set(pn[i], pt[i])
+        i += 1
+    body: list[Node] = grp(n, "body:")
+    hn: list[str] = []
+    hoist_collect(body, hn)
+    gnames: list[str] = []
+    collect_global_names(body, gnames)
+    if len(gnames) > 0:
+        hn2: list[str] = []
+        ig: int = 0
+        while ig < len(hn):
+            isg: int = 0
+            jg: int = 0
+            while jg < len(gnames):
+                if gnames[jg] == hn[ig]:
+                    isg = 1
+                jg += 1
+            if isg == 0:
+                hn2.append(hn[ig])
+            ig += 1
+        hn = hn2
+    infer_stmts(m, env, body)
+    allnames: list[str] = []
+    i = 0
+    while i < len(pn):
+        allnames.append(pn[i])
+        i += 1
+    i = 0
+    while i < len(hn):
+        j2: int = 0
+        found: int = 0
+        while j2 < len(allnames):
+            if allnames[j2] == hn[i]:
+                found = 1
+            j2 += 1
+        if found == 0:
+            allnames.append(hn[i])
+        i += 1
+    order: list[str] = um_order(allnames)
+    i = 0
+    while i < len(order):
+        nm2: str = order[i]
+        is_param: int = 0
+        j3: int = 0
+        while j3 < len(pn):
+            if pn[j3] == nm2:
+                is_param = 1
+            j3 += 1
+        if is_param == 0:
+            ty2: str = env.get(nm2)
+            s2: int = fn_slot_new(f, ty2)
+            f.slot_names[s2] = nm2
+        i += 1
+    f.fn_mark = fn_alloc(f)
+    f.param_slots = f.params
+    i = 0
+    while i < len(f.param_ty):
+        if is_heap(f.param_ty[i]):
+            fn_alloc(f)
+        i += 1
+    gen_stmts(m, f, env, body)
+    if not fn_term(f):
+        if f.rc_pushes > 0 and f.fn_mark >= 0:
+            rc_cleanup(m, f, f.fn_mark)
+            f.fn_mark_used = 1
+        release_heap_slots(m, f)
+        e_return(m, f, -1)
+    if f.fn_mark_used == 1:
+        insert_fn_mark(f, entry_line)
+
+
+def compile_ctor(m: IrMod, fmain: IrFn, ci: Cls) -> None:
+    # __pa_new_<C>：obj.new → 字段默认值（子集无）→ vcall __init__ → 返回实例。
+    fidx: int = len(m.funcs)
+    fty: str = ty_func(ci.init_ptys, IR_NONE)
+    f: IrFn = IrFn(fidx, "__pa_new_" + ci.name + "_" + str(fidx), ci.name)
+    m.funcs.append(f)
+    fn_new_block(f, "entry")
+    fn_switch(f, 0)
+    entry_line: int = m.cur_line
+    i: int = 0
+    while i < len(ci.init_pnames):
+        s: int = fn_slot_new(f, ci.init_ptys[i])
+        f.slot_names[s] = ci.init_pnames[i]
+        f.params.append(s)
+        f.param_ty.append(ci.init_ptys[i])
+        i += 1
+    f.fn_mark = fn_alloc(f)
+    obj: int = e_obj_new(m, f, ci)
+    args: list[int] = [obj]
+    i = 0
+    while i < len(f.params):
+        args.append(e_load_slot(m, f, f.params[i], f.param_ty[i]))
+        i += 1
+    mi: int = cls_method_find(ci, "__init__")
+    if mi >= 0 and ci.init_slot >= 0:
+        e_vcall(m, f, ci.init_slot, ci.method_rets[mi], args)
+    rc_temp_take(m, f, obj)
+    if f.rc_pushes > 0 and f.fn_mark >= 0:
+        rc_cleanup(m, f, f.fn_mark)
+        f.fn_mark_used = 1
+    e_return(m, f, obj)
+    if f.fn_mark_used == 1:
+        insert_fn_mark(f, entry_line)
+    ci.ctor_fidx = fidx
+    # 隐藏全局：__new 包装函数值 + 类对象槽（顺序：先 __new 后 __class）。
+    ngi: int = gadd(m, "__pyadamas$new$" + ci.name, fty)
+    fv: int = e_func_addr(m, fmain, fidx, fty)
+    store_global(m, fmain, ngi, fv)
+    gadd(m, "__pyadamas$class$" + ci.name, "type[" + ci.name + "]")
+
+
+def gen_classdef(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
+    nm: str = head_args(n.head)
+    ci0: int = cls_find(nm)
+    if ci0 < 0:
+        unsup("class not prescanned: " + nm)
+    ci: Cls = CLASSES[ci0]
+    if ci.ctor_fidx >= 0:
+        unsup("duplicate class definition: " + nm)
+    # 1) 方法体（声明序编译；vtable 槽在编译时填充 → 决定后续 devirt 形态）。
+    j: int = 0
+    while j < len(ci.methods):
+        fi: int = len(m.funcs)
+        compile_method(m, ci, j, fi)
+        ci.method_fidx[j] = fi
+        ci.vtable[ci.method_slots[j]] = fi
+        if ci.methods[j] == "__init__":
+            ci.init_fidx = fi
+            ci.init_slot = ci.method_slots[j]
+        j += 1
+    # 2) ctor 包装（同时把 __new 函数值写进主函数当前帧）。
+    compile_ctor(m, f, ci)
+    # 3) 类对象注册（stage0 lower_classdef 尾段）。
+    fty: str = ty_func(ci.init_ptys, IR_NONE)
+    ngi: int = gfind(m, "__pyadamas$new$" + ci.name)
+    if ngi < 0:
+        unsup("ctor global missing: " + ci.name)
+    ctor: int = e_load_global(m, f, ngi, fty)
+    vtable: int = fn_def(m, f, IR_INT, "class.addr c" + str(ci.cid))
+    cidv: int = e_const_int(m, f, ci.cid)
+    namev: int = e_const_str(m, f, intern_str(m, ci.qual))
+    cty: str = "type[" + ci.name + "]"
+    obj: int = e_call_rt(m, f, "pa_class_new", cty, [cidv, ctor, vtable, namev])
+    rc_temp_push_borrowed(m, f, obj)
+    gci: int = gfind(m, "__pyadamas$class$" + ci.name)
+    if gci < 0:
+        unsup("class global missing: " + ci.name)
+    store_global(m, f, gci, obj)
+
+
 # ── 模块级全局扫描（复刻 lower hoist_globals / scan_globals）──────────────
 def scan_add_name(tg: Node, out: list[str]) -> None:
     if tg.kind != "LEAF" or tg.head[0:5] != "Name(":
@@ -2416,7 +3004,15 @@ def scan_globals(stmts: list[Node], out: list[str]) -> None:
             if j2 >= len(out):
                 out.append(nm)
         elif k == "CLASSDEF":
-            unsup("class definition")
+            nmc: str = head_args(st.head)
+            jc: int = 0
+            foundc: int = 0
+            while jc < len(out):
+                if out[jc] == nmc:
+                    foundc = 1
+                jc += 1
+            if foundc == 0:
+                out.append(nmc)
         elif k == "LEAF" and st.head[0:8] == "Import(":
             unsup("import")
         elif k == "LEAF" and st.head[0:11] == "ImportFrom(":
@@ -2494,7 +3090,10 @@ def setup_globals(m: IrMod, body: list[Node]) -> Env:
     while i < len(names):
         nm: str = names[i]
         fi: int = fn_find(m, nm)
-        if fi > 0:
+        if cls_find(nm) >= 0:
+            m.globals_n.append(nm)
+            m.globals_t.append(nm)
+        elif fi > 0:
             m.globals_n.append(nm)
             m.globals_t.append(ty_func(m.fn_params[fi - 1], m.fn_rets[fi - 1]))
         else:
@@ -2550,6 +3149,17 @@ def dump_ir(m: IrMod) -> str:
         lines.append("string #" + str(i) + " = " + quote_ir(m.strings[i]) + " (pub " +
                      str(len(m.strings[i])) + ")")
         i += 1
+    i = 0
+    while i < len(CLASSES):
+        cl: Cls = CLASSES[i]
+        vl: str = ""
+        j: int = 0
+        while j < len(cl.vtable):
+            vl += " f" + str(cl.vtable[j])
+            j += 1
+        lines.append("class c" + str(i) + " " + cl.name + " (" + str(len(cl.fields)) +
+                     " fields, vtable:" + vl + ")")
+        i += 1
     lines.append("")
     fi: int = 0
     while fi < len(m.funcs):
@@ -2601,6 +3211,8 @@ def lower_module_ir(mod: Node, srcpath: str) -> str:
         unsup("module AST shape")
     m: IrMod = IrMod(srcpath)
     body: list[Node] = mod.kids
+    cls_clear()
+    prescan_classes(body)
     precompute_funcs(m, body)
     env: Env = setup_globals(m, body)
     f0: IrFn = IrFn(0, "__pa_main", IR_INT)

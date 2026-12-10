@@ -320,6 +320,19 @@ PyAdamasList* pa_list_new(int64_t cap, int64_t elem_kind) {
     if (elem_kind < 0 || elem_kind > 4) panic_c("invalid list element kind");
     const bool untracked =
         (elem_kind == 0 || elem_kind == 4) && list_kind0_untracked_on();
+    /* R34：append 构建的空列表（req 0 → 8 槽内联块）在 exact-RC 叶子模式下
+       走池化合并分配快路径：省 rc_alloc_core 的 GC 阈值/索引/诊断门禁
+       （该模式下全是常量假）。形状与通用 untracked 分支相同，返回后照旧
+       填载荷字段；失败/关闭时回落通用路径。cap 1..4/5..8 的块大小不同
+       （4 槽 vs 8 槽），这里只做 req 0 这一档。 */
+    if (__builtin_expect(untracked && cap == 0 && pa_alloc_fast != 0, 0)) {
+        PyAdamasList* l = pa_list_inline8_alloc_fast();
+        l->len = 0;
+        l->elem_kind = elem_kind;
+        l->heap_bits = NULL;
+        l->bits_cap = 0;
+        return l;
+    }
     // 按**请求容量**（而不是归一化后的 cap）选内联块大小：
     //   req 1..4 -> 4 槽块（144B）：编译期已知元素数的列表字面量，
     //               通常就停在这个规模（[i] 之后 append 一两个也装得下）；
@@ -895,100 +908,64 @@ static inline __attribute__((always_inline)) void list_suffix_finish(PyAdamasLis
    热路径只读一个全局；=0 时回退 R26 路径（slice_fast）。 */
 int pa_rc_suffix_itup_fast = 1;
 
-/* R27：前缀 [0, lo) 的释放：干净 ITUPLE（rc==1、kind/marked==LIST|
-   UNTRACKED|ITUPLE）内联 rc=0 + 挂回专用池 —— head/count 批量化，一次调用
-   只付两次 TLS 访问。其它形状（None/immortal/rc>1/非 ITUPLE rc==1/池满）
-   交回 pa_rc_dec_slow，与 slice_fast 的通用循环逐位一致。 */
-static inline __attribute__((always_inline)) int itup_prefix_release(int64_t* d, int64_t lo) {
-    PyAdamasRc* head = pa_tuple_itup_pool;
-    const int cnt = pa_tuple_itup_pool_count;
-    /* R31：专用池容量整段一次判定 —— cnt + lo 放得下才走内联；否则整段返回 0
-       交回调用方的通用批量释放（它自己按池上限分流，最终池状态一致）。原来
-       每元素一次 cnt>=MAX 比较（1.69M 元素，queue_sim 画像）。 */
-    if (__builtin_expect(cnt + (int)lo > PA_TUPLE_ITUP_POOL_MAX, 0)) return 0;
-    int n_slow = 0;  /* 交回 pa_rc_dec_slow 的元素数（不占池） */
-    int n_null = 0;  /* NULL 元素数（跳过，不占池） */
-    for (int64_t k = 0; k < lo; ++k) {
+/* R34：前缀释放的**冷接力**。hot 路径（pa_list_self_suffix）把干净 ITUPLE
+   （rc==1、kind/marked==LIST|UNTRACKED|ITUPLE）内联 rc=0 + 挂回专用池；
+   一旦遇到其它形状（rc!=1 / 非 ITUPLE）就把「剩余元素释放 + 后缀前搬 +
+   len 收缩」整个交给这里，语义与逐元素 pa_rc_dec_slow 逐位一致（R27 的
+   goto 慢路径是同一套动作，这里只是搬出 hot 函数让它无调用）。
+   参数 6 个全走寄存器（rdi..r9），hot 路径末尾是兄弟调用，不必保存现场；
+   head/count 是 hot 路径已发布的池状态（含 [0,k) 已内联挂回的块）。 */
+static __attribute__((noinline)) PyAdamasList* self_suffix_itup_handoff(
+        PyAdamasList* l, int64_t lo, int64_t hi, PyAdamasRc* head, int count, int64_t k) {
+    int64_t* d = l->data;
+    for (; k < lo; ++k) {
         const int64_t v = d[k];
-        if (!v) {
-            ++n_null;
-            continue;
-        }
+        if (!v) continue;
         PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)v - 1;
         uint16_t kind_marked;
         memcpy(&kind_marked, (const char*)h + offsetof(PyAdamasRc, kind), sizeof kind_marked);
-        /* R31：两个形状判定改成 not-taken 分支（原来 setne+or 的无分支序列
-           每元素 6 条，分支版 4 条；快路径的两个分支在实测量级上全 not-taken）。 */
-        if (__builtin_expect(h->rc != 1, 0)) goto itup_slow;
-        if (__builtin_expect(kind_marked != (uint16_t)(PYADAMAS_RC_LIST |
-                                                       ((PYADAMAS_RC_UNTRACKED |
-                                                         PYADAMAS_RC_ITUPLE)
-                                                        << 8)),
-                             0))
-            goto itup_slow;
+        if (h->rc != 1 ||
+            kind_marked != (uint16_t)(PYADAMAS_RC_LIST |
+                                      ((PYADAMAS_RC_UNTRACKED | PYADAMAS_RC_ITUPLE) << 8))) {
+            /* dec_slow 可能级联释放 ITUPLE 而改动专用池：先发布当前池状态，
+               与 R27 的逐元素慢路径同一口径。 */
+            pa_tuple_itup_pool = head;
+            pa_tuple_itup_pool_count = count;
+            pa_rc_dec_slow((void*)(uintptr_t)v);
+            continue;
+        }
         h->rc = 0;
         h->next = head;
         head = h;
-        continue;
-    itup_slow:
-        /* 慢路径不会挂回 ITUPLE 池（形状不符或 rc!=1），但仍先把本函数攒下
-           的挂回写回 TLS —— 与 R27 行为逐位一致。 */
-        pa_tuple_itup_pool = head;
-        pa_tuple_itup_pool_count = cnt + (int)k - n_slow - n_null;
-        pa_rc_dec_slow((void*)(uintptr_t)v);
-        ++n_slow;
+        ++count;
     }
     pa_tuple_itup_pool = head;
-    /* R31：计数尾部一次补算（k - n_slow - n_null = 已内联挂回的元素数），
-       元素循环里不再自增 cnt。 */
-    pa_tuple_itup_pool_count = cnt + (int)lo - n_slow - n_null;
-    return 1;
+    pa_tuple_itup_pool_count = count;
+    int64_t keep = hi - lo;
+    if (keep > 0 && lo > 0) {
+        if (keep == 1) {
+            d[0] = d[lo];
+        } else if (keep <= 4) {
+            for (int64_t j = 0; j < keep; ++j) d[j] = d[lo + j];
+        } else {
+            memmove(d, d + lo, (size_t)keep * sizeof(int64_t));
+        }
+    }
+    l->len = keep;
+    return l;
 }
 #endif  /* !PYADAMAS_ALLOC_DEBUG */
 
-/* 0.849（B2）：把 l 的 [lo, hi) 后缀原地搬到头部并收缩；后缀元素零 RC 操作。
-   安全条件由编译期（lower/list_suffix.cpp）保证；运行期夹紧，越界只会退化成
-   合法区间，不会踩内存。 */
-PyAdamasList* pa_list_self_suffix(PyAdamasList* l, int64_t lo, int64_t hi) {
+/* R26 的冷路径（原函数体去掉 ITUPLE 内联分支）：批量释放模式下的两段批量
+   释放 + 通用路径。hot 函数把所有不命中（含 pool 满、区间/种类不符、=0）
+   都交到这里，语义与 R33 的 pa_list_self_suffix 逐位一致。 */
+static __attribute__((noinline)) PyAdamasList* self_suffix_general(PyAdamasList* l,
+                                                                  int64_t lo, int64_t hi) {
     if (!l) return l;
     int64_t n = l->len;
-    /* R26：**队列前进直通快路径**。kind-1 列表 + 区间合法 + 批量释放模式
-       （统计/收集/诊断/原子四开关全 0）是最常见形态（queue_sim 每程序
-       988k 次、lo=1、hi=n）。整组前置判定集中在一次比较链里：命中后不再
-       付通用路径的「elem_kind→kind 换算 + 区间判定 + 再判一次 kind」重复
-       判定；失败落回下面的通用路径，语义逐位一致。 */
     if (__builtin_expect(l->elem_kind == 1 && (uint64_t)lo <= (uint64_t)hi &&
                              (uint64_t)hi <= (uint64_t)n && pa_rc_fast_mode_ok(),
                          1)) {
-        /* R27：queue 前进形态（hi == n、0 < lo <= 4）：前缀小且元素全是干净
-           ITUPLE 时内联释放（见上方注释）；不命中就整段走 R26 路径。 */
-#ifndef PYADAMAS_ALLOC_DEBUG
-        if (__builtin_expect(hi == n && (uint64_t)(lo - 1) < 4 && pa_rc_suffix_itup_fast, 1)) {
-            int64_t* d = l->data;
-            int64_t keep = hi - lo;
-            if (__builtin_expect(itup_prefix_release(d, lo), 1)) {
-                /* 前缀已释放，再把保留区搬到头部。kind-1 列表不可能带位图
-                   （位图只在 kind==2 分配/维护，见 pa_list_append 的注释），
-                   所以这里比 list_suffix_finish 省掉 heap_bits 判定 + 归还。 */
-                if (keep == 1) {
-                    d[0] = d[lo];
-                } else if (keep > 1) {
-                    if (keep <= 4) {
-                        for (int64_t k = 0; k < keep; ++k) d[k] = d[lo + k];
-                    } else {
-                        memmove(d, d + lo, (size_t)keep * sizeof(int64_t));
-                    }
-                }
-                l->len = keep;
-                return l;
-            }
-            /* R31：专用池容量不够整段内联 —— 前缀交回通用批量释放（它自己
-               按池上限分流），后缀搬运/收缩与清单版逐位一致。 */
-            if (lo > 0) pa_rc_dec_heap_slice_fast(d, lo);
-            list_suffix_finish(l, lo, hi, n);
-            return l;
-        }
-#endif
         // 前缀 [0, lo) 与后缀 [hi, n) 各一次（队列形态通常只有前缀非空）。
         if (lo > 0) pa_rc_dec_heap_slice_fast(l->data, lo);
         if (hi < n) pa_rc_dec_heap_slice_fast(l->data + hi, n - hi);
@@ -1024,6 +1001,82 @@ PyAdamasList* pa_list_self_suffix(PyAdamasList* l, int64_t lo, int64_t hi) {
     }
     list_suffix_finish(l, lo, hi, n);
     return l;
+}
+
+/* 0.849（B2）：把 l 的 [lo, hi) 后缀原地搬到头部并收缩；后缀元素零 RC 操作。
+   安全条件由编译期（lower/list_suffix.cpp）保证；运行期夹紧，越界只会退化成
+   合法区间，不会踩内存。
+
+   R34：**队列前进 hot 路径**（queue_sim 每程序 988k 次、lo∈[1,4]、hi==len）：
+   kind-1 列表 + 区间合法（1<=lo<=hi==len）+ 四开关批量模式 + ITUPLE 快释放
+   全开时（=0 通过合并位关掉整条 hot 路径），前缀释放/后缀前搬/len 收缩全部
+   内联 —— hot 路径内没有任何调用，
+  不必为冷分支保存 r12/rbp/rbx，入口比较链也去掉了 R26 时代的重复区间判定
+   （hi==len 且 1<=lo<=4 已蕴含 lo<=hi<=len）。任一不命中都交回 self_suffix_general，
+   语义逐位一致：pool 满交给它的批量路径（=R31 回退口径），元素形状不符走
+   self_suffix_itup_handoff 接力（=R27 慢路径口径）。 */
+PyAdamasList* pa_list_self_suffix(PyAdamasList* l, int64_t lo, int64_t hi) {
+#ifndef PYADAMAS_ALLOC_DEBUG
+    if (__builtin_expect(l != NULL, 1) &&
+        __builtin_expect(l->elem_kind == 1 && hi == l->len && (uint64_t)lo <= (uint64_t)hi &&
+                             (uint64_t)(lo - 1) < 4 && pa_rc_slow_mode == 0,
+                         1)) {
+        int64_t* d = l->data;
+        const int64_t keep = hi - lo;   /* hi 到此已死（只用于判定） */
+        /* 池容量整段一次判定（R31/R34）：算一次 cnt+lo 养在寄存器里，尾部
+           直接当新计数用（不必再按 lo 回算）；放不下整段交回冷路径（它自己
+           按上限分流）。池常年在 MAX 附近震荡，所以判据必须是 cnt+lo 而不是
+           cnt <= MAX-4 —— 后者在 lo<4 时会更早回退（实测 queue_sim 反退）。 */
+        const int cnt_lo = pa_tuple_itup_pool_count + (int)lo;
+        if (__builtin_expect(cnt_lo <= PA_TUPLE_ITUP_POOL_MAX, 1)) {
+            PyAdamasRc* head = pa_tuple_itup_pool;
+            int64_t k = 0;
+            for (; k < lo; ++k) {
+                const int64_t v = d[k];
+                /* NULL 元素不占池：与「形状不符」同路交冷接力（从 k 继续，
+                   冷接力自己跳过 NULL）。queue 形态这本就是不可达分支。 */
+                if (!v) break;
+                PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)v - 1;
+                uint16_t kind_marked;
+                memcpy(&kind_marked, (const char*)h + offsetof(PyAdamasRc, kind),
+                       sizeof kind_marked);
+                if (__builtin_expect(h->rc != 1, 0)) break;
+                if (__builtin_expect(kind_marked != (uint16_t)(PYADAMAS_RC_LIST |
+                                                               ((PYADAMAS_RC_UNTRACKED |
+                                                                 PYADAMAS_RC_ITUPLE)
+                                                                << 8)),
+                                     0))
+                    break;
+                h->rc = 0;
+                h->next = head;
+                head = h;
+            }
+            if (__builtin_expect(k == lo, 1)) {
+                pa_tuple_itup_pool = head;
+                pa_tuple_itup_pool_count = cnt_lo;
+                if (keep == 1) {
+                    d[0] = d[lo];
+                } else if (keep > 1) {
+                    if (keep <= 4) {
+                        for (int64_t j = 0; j < keep; ++j) d[j] = d[lo + j];
+                    } else {
+                        /* 不用 memmove：hot 路径内一次调用就会逼出 rbx/rsp 的
+                           保存；这条分支（keep > 4）在队列形态下不可达。 */
+                        for (int64_t j = 0; j < keep; ++j) d[j] = d[lo + j];
+                    }
+                }
+                l->len = keep;
+                return l;
+            }
+            /* 形状不符：发布已释放前缀的池状态，交冷接力从 k 继续。 */
+            const int count = cnt_lo - (int)(lo - k);
+            pa_tuple_itup_pool = head;
+            pa_tuple_itup_pool_count = count;
+            return self_suffix_itup_handoff(l, lo, hi, head, count, k);
+        }
+    }
+#endif
+    return self_suffix_general(l, lo, hi);
 }
 
 void pa_list_copy_range(PyAdamasList* dst, PyAdamasList* src, int64_t lo, int64_t hi,
