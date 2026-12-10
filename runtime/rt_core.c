@@ -782,7 +782,13 @@ static void gc_phase_dec(PyAdamasRc* h, void* p) {
         // 实测 ASan 漏 618 字节（探针 /tmp/rcprobe/str_cp_leak2.py）。
         // 曾试过改成 `if (kind==STR) str_pool_put(h); else FREE(h);`，泄漏只从 626
         // 变成 618 —— 说明根因不在这一处，已回退，避免用一个未证实的改动掩盖问题。
-        if (h->rc > 0 && --h->rc == 0) PA_DBG_FREE(h);
+        if (h->rc > 0 && --h->rc == 0) {
+            /* R24：untracked 块进过 rc_index，释放前与 tracked 一样撤销登记
+               （见 pa_rc_dec_slow 的同款说明）。这里在收集期，冷路径，
+               不做内联守卫。 */
+            rc_index_del(h);
+            PA_DBG_FREE(h);
+        }
         return;
     }
     // 索引叶子：不在本轮集合里，trial/restore 不会碰它（marked 没有
@@ -1384,6 +1390,109 @@ static inline __attribute__((always_inline)) void list_inline4_pool_put(PyAdamas
     pa_list_inline4_pool_count++;
 }
 
+/* ── 小类实例 slab 分配器（R24）────────────────────────────────────
+ *
+ * 背景：binary_trees 这类程序每轮分配 4095 个 24 字节类实例（vtable + 2
+ * 字段），生命周期完全由 RC 决定。callgrind 逐指令定量：glibc malloc/free
+ * 一对占该基准总指令的 23%（_int_malloc/_int_free 族 ~1.39M / 6.07M），
+ * 而实例分配点形状固定 —— kind 恒 INSTANCE、dtor/release 不在 RC 头里
+ * （类元数据，见 pa_rc_dtor_instance）、payload 恒 8 字节倍数。正是
+ * freelist + slab 的最佳目标。
+ *
+ * 结构：按 payload 大小 8 字节分档（8..128，16 档）。每档一条 freelist；
+ * freelist 空时一次 malloc 取 INST_SLAB_BLOCKS 个块、全部挂进本档 freelist。
+ * 释放把块挂回本档。块在 slab 切出时写一次 h->size/h->kind（同档恒定），
+ * 复用块带着上一世的正确值 —— 与其它池同一条不变量。
+ *
+ * 三条硬约束：
+ *   1. **16 字节对齐**：rc_index 的页位图按 16 字节槽登记对象头，块 stride
+ *      向上取整到 16（slab 基址来自 malloc，16 对齐；payload/头都派生自它）。
+ *   2. **同档同 size/kind**：payload 大小必须 8 的倍数（类布局保证），
+ *      不满足的分配点（防御）直接回落 malloc 路径。
+ *   3. **调试/ASan 版关闭**：分配器调试版（canary/guard）的块布局与池不
+ *      兼容；ASan 版关闭是为了保住「每对象独立 malloc 块」的堆溢出检测
+ *      （池化后一个 slab 内相邻对象没有 redzone）。两处都用编译期开关，
+ *      默认 rt.o 里池代码照常展开。
+ *
+ * 内存：slab 从 malloc 取、永不归还（与其它池一致），总量由**峰值存活块数**
+ * 界定（每块只从 slab 切一次，释放回 freelist 复用），不是累计分配次数。
+ *
+ * 回退：PYADAMAS_INST_POOL=0（运行期环境变量，不改产物）。
+ */
+#if defined(PYADAMAS_ALLOC_DEBUG) || defined(__SANITIZE_ADDRESS__)
+#define PA_INST_POOL_OFF 1
+#else
+#define PA_INST_POOL_OFF 0
+#endif
+
+#if !PA_INST_POOL_OFF
+#define INST_POOL_MAX_SIZE 128
+#define INST_POOL_CLASSES (INST_POOL_MAX_SIZE / 8)
+#define INST_SLAB_BLOCKS 64
+
+static __thread PyAdamasRc* inst_pool[INST_POOL_CLASSES];
+/* 三态：-1 = 还没解析过环境变量（默认启用），0 = 关闭（回退 malloc），
+   1 = 启用。**首次 refill 才 getenv**：不分配实例的程序（12 个基准里 11 个）
+   一个指令都不付 —— 实测构造器里无条件 getenv 会给每个程序加 ~440 指令
+   固定开销（12 基准 Ir 全体 +440 的来源）。 */
+static int pa_inst_pool_on = -1;
+
+/* 档 c 的块 stride：RC 头 + payload，16 字节向上取整（约束 1）。 */
+static inline size_t inst_pool_stride(int c) {
+    return ((size_t)(c + 1) * 8 + (size_t)PYADAMAS_RC_HDR + 15) & ~(size_t)15;
+}
+
+/* freelist 空：一次 malloc 取一整条 slab，全部挂进本档再弹一块。 */
+static PyAdamasRc* inst_pool_refill(int c) {
+    int on = pa_inst_pool_on;
+    if (__builtin_expect(on < 0, 0)) {
+        const char* e = getenv("PYADAMAS_INST_POOL");
+        on = (e && e[0] == '0') ? 0 : 1;
+        pa_inst_pool_on = on;
+    }
+    /* 关闭时返回 NULL，rc_alloc_core 回落 malloc 路径。这里复查局部变量而
+       不是全局：M>1 时两个线程可能同时首次 refill，A 把全局改成 0 之后 B
+       必须也看到关闭（否则 B 会拿到 slab 内部的块、释放时被 free 掉）。 */
+    if (!on) return NULL;
+    size_t stride = inst_pool_stride(c);
+    char* slab = (char*)malloc(stride * INST_SLAB_BLOCKS);
+    if (!slab) panic_c("out of memory");
+    for (int i = 0; i < INST_SLAB_BLOCKS; ++i) {
+        PyAdamasRc* b = (PyAdamasRc*)(slab + (size_t)i * stride);
+        b->size = (uint32_t)((c + 1) * 8);
+        b->kind = (uint8_t)PYADAMAS_RC_INSTANCE;
+        b->next = inst_pool[c];
+        inst_pool[c] = b;
+    }
+    PyAdamasRc* h = inst_pool[c];
+    inst_pool[c] = h->next;
+    return h;
+}
+
+static inline PyAdamasRc* inst_pool_get(int64_t size) {
+    int c = (int)(size >> 3) - 1;
+    PyAdamasRc* h = inst_pool[c];
+    if (__builtin_expect(h == NULL, 0)) return inst_pool_refill(c);
+    inst_pool[c] = h->next;
+    return h;
+}
+
+/* 返回 0 表示这个块不归池（调用方照旧 free）。kind/size 由调用方判定过
+   一部分，这里只复核 size 形状（池只在 8..128/8 倍数的档上服务）。 */
+static inline int inst_pool_put(PyAdamasRc* h) {
+    int64_t size = (int64_t)h->size;
+    if (__builtin_expect(pa_inst_pool_on != 1 || size < 8 ||
+                             size > INST_POOL_MAX_SIZE || (size & 7) != 0,
+                         0))
+        return 0;
+    int c = (int)(size >> 3) - 1;
+    h->next = inst_pool[c];
+    h->prev = NULL;
+    inst_pool[c] = h;
+    return 1;
+}
+#endif /* !PA_INST_POOL_OFF */
+
 static void rc_index_put_ctx(PyAdamasRc* h);
 static void rc_index_del_ctx(PyAdamasRc* h);
 static int rc_index_has_ctx(PyAdamasRc* h);
@@ -1913,6 +2022,21 @@ static void rc_page_del(PyAdamasRc* h) {
         e->base = RC_PAGE_TOMB;
         (*v.live)--;
     }
+}
+
+static int rc_index_bitmap;   /* 定义在下方（默认 1，位图索引）；此处前向声明供内联撤销用 */
+
+/* R24：释放路径的索引撤销（内联版）。与 rc_index_del 逐位同语义，唯一区别
+   是位图索引（默认模式、对象 16 字节对齐）直接清页位图，省一次跨文件调用。
+   索引关闭/只读时无操作 —— index-off 的 exact-RC 程序（12 基准多数）
+   每个 untracked 账号只多一条可预测分支，不碰哈希表。 */
+static inline __attribute__((always_inline)) void untracked_index_del(PyAdamasRc* h) {
+    if (rc_index_off || rc_index_readonly) return;
+    if (rc_index_bitmap && ((uintptr_t)h & 15) == 0) {
+        rc_page_del(h);
+        return;
+    }
+    rc_index_del(h);
 }
 
 /* 注意：h 可能是任意整数减过头的地址，**不能解引用**。 */
@@ -2507,6 +2631,11 @@ void pa_rc_track(void* p) {
         return;
     }
     if (!(h->marked & PYADAMAS_RC_UNTRACKED)) return;
+    /* R24：untracked 分配时已经 rc_index_put（unknown 探针需要），rc_link 里会
+       再 put 一次。位图索引的 put 幂等，但 hash 索引（PYADAMAS_RC_INDEX=0/h）
+       不查重 —— 重复入表后 free 只 del 一次，会留下一个永远命中的陈旧登记。
+       与 LEAF 分支同口径：先摘旧登记，交给 rc_link 重新登记。 */
+    rc_index_del(h);
     h->marked = 0;
     rc_link(h);
 }
@@ -2614,6 +2743,11 @@ static void* rc_alloc_core(int64_t size, void (*dtor)(void*), void (*release)(vo
         h = float_box_pool_get();
     else if (kind == PYADAMAS_RC_DICT && size == (int64_t)sizeof(PyAdamasDict))
         h = dict_pool_get();
+#if !PA_INST_POOL_OFF
+    else if (kind == PYADAMAS_RC_INSTANCE && pa_inst_pool_on != 0 && size >= 8 &&
+             size <= INST_POOL_MAX_SIZE && (size & 7) == 0)
+        h = inst_pool_get(size);
+#endif
 #endif
     const int pooled = h != NULL;
     if (!h) {
@@ -2976,6 +3110,11 @@ void pa_rc_dec_slow(void* p) {
         // 专用池。形状由不变量保证（专用池只收这种块、变异入口清标记），无需
         // 逐项检查；旧路径（marked 恰为 UNTRACKED 的其它元组）留在下面。
         if (h->kind == PYADAMAS_RC_LIST && (h->marked & PYADAMAS_RC_ITUPLE)) {
+            /* R24 已知缺口：ITUPLE 元组的 rc_index 登记（pa_tuple_inline_finish）
+               在 R23 前就没有配套撤销，这里保持原口径以免 queue_sim 的
+               1.7M 次元组释放每块多付一条索引检查。取消登记需要同时把
+               pa_tuple_inline_finish 的登记改成「仅 unknown 探针真的需要时」
+               （编译期口径），不在本轮范围。 */
             h->rc = 0;
             tuple_itup_pool_put(h);
             return;
@@ -2986,6 +3125,15 @@ void pa_rc_dec_slow(void* p) {
         // 条件不满足（增长过 / 混合种类）照走 dtor 原路径。
         if (h->kind == PYADAMAS_RC_LIST && (h->marked & PYADAMAS_RC_UNTRACKED)) {
             PyAdamasList* l = (PyAdamasList*)p;
+            /* R24：untracked 列表（kind0/4）在分配时进过 rc_index —— unknown
+               探针（pa_unknown_is_heap）在索引维护模式下只查索引，漏登记会把
+               堆对象判成非堆。释放时必须与 tracked 一样撤销登记：池块在复用
+               前，陈旧登记会让探针对已释放地址命中，借用引用/整数巧合一旦
+               指向它就会对 rc==0 的块再 dec。索引关闭/只读时根本没登记，
+               内联守卫掉整个调用（index-off 程序 1 条可预测分支）。
+               ITUPLE 元组的快路径不在此列：那是 R23 前的既有登记口径，
+               其陈旧登记录入已知缺口（见下方 ITUPLE 分支注释）。 */
+            untracked_index_del(h);
             if (h->size == (int64_t)sizeof(PyAdamasList) + PYADAMAS_LIST_INLINE_BYTES) {
                 if (l->elem_kind == 0 && !l->heap_bits && l->data == list_inline_at(l)) {
                     list_inline_pool_put(h);
@@ -3006,6 +3154,7 @@ void pa_rc_dec_slow(void* p) {
         // 释放里绝大多数是字符串，每次省一次 61 条指令的函数调用。
         if (pa_has_del_classes && h->kind == PYADAMAS_RC_INSTANCE) pa_instance_call_del(p);
         if (!(h->marked & PYADAMAS_RC_UNTRACKED)) rc_unlink(h);
+        else untracked_index_del(h);   /* R24：untracked 的配对撤销，见上方列表快路径 */
         if (pa_rc_dtor_of(h)) pa_rc_dtor_of(h)(p);
         if (h->kind == PYADAMAS_RC_STR) str_pool_put(h);
         else if (h->kind == PYADAMAS_RC_CPYFLOAT) float_box_pool_put(h);
@@ -3019,6 +3168,11 @@ void pa_rc_dec_slow(void* p) {
             list_inline4_pool_put(h);
         else if (h->kind == PYADAMAS_RC_DICT && h->size == (int64_t)sizeof(PyAdamasDict))
             dict_pool_put(h);
+#if !PA_INST_POOL_OFF
+        else if (h->kind == PYADAMAS_RC_INSTANCE && inst_pool_put(h)) {
+            /* 实例块归 slab 池（R24，见 inst_pool_* 的约束说明）。 */
+        }
+#endif
         else PA_DBG_FREE(h);
     }
 }
@@ -3068,11 +3222,21 @@ void pa_rc_dec_heap_slice_fast(int64_t* vals, int64_t n) {
         // （专用池只收这种形状，见 rt_internal.h 的 PYADAMAS_RC_ITUPLE 不变量）。
         if (kind_marked == (uint16_t)(PYADAMAS_RC_LIST |
                                       ((PYADAMAS_RC_UNTRACKED | PYADAMAS_RC_ITUPLE) << 8))) {
+            /* R24 已知缺口：ITUPLE 元组的索引登记不撤销（R23 前既有口径，
+               见 pa_rc_dec_slow 同分支说明；queue_sim 的热路径）。 */
             h->rc = 0;
             tuple_itup_pool_put(h);
             continue;
         }
         if (kind_marked == (uint16_t)(PYADAMAS_RC_LIST | (PYADAMAS_RC_UNTRACKED << 8))) {
+            /* R24：untracked 块进过 rc_index，释放前要与 tracked 一样撤销登记。
+               索引维护开启时交回 pa_rc_dec_slow（同款配对撤销 + 入池），
+               避免在批量热循环里多一个可能带 call 的冷分支改变寄存器分配；
+               index-off/readonly（绝大多数基准）照旧走下面的内联池化。 */
+            if (__builtin_expect(rc_index_off == 0 && rc_index_readonly == 0, 0)) {
+                pa_rc_dec_slow((void*)(uintptr_t)v);
+                continue;
+            }
             if (h->size == (int64_t)sizeof(PyAdamasList) + PYADAMAS_LIST_INLINE_BYTES) {
                 PyAdamasList* t = (PyAdamasList*)(h + 1);
                 if (t->elem_kind == 0 && !t->heap_bits && t->data == list_inline_at(t)) {
@@ -3590,6 +3754,68 @@ PyAdamasStr* pa_char_tab[256];
    成本。表是 BSS，只有实际用到的页才会被映射。 */
 static PyAdamasStr* cp_str_cache[0x10000];
 
+/* ── 星平面（>= 0x10000）单码点串的惰性驻留 ──────────────────────
+   **编译器契约（PYADAMAS_RC_IMMORTAL）**：取单个码点的运行时路径（str 下标
+   / 逐字符迭代等）结果必须是 immortal 对象（rc_inc/rc_dec/rc_temp 全是空
+   操作）。ASCII/BMP 早已满足（char_tab / cp_str_cache），但星平面码点原先
+   每次 str_alloc_raw 新分配 —— 编译器若按「下标结果 RC 惰性」删 inc/dec 就会
+   漏计引用。这里把星平面码点也做成永久驻留，契约在整个码点空间成立。
+   字符串不可变，共享对象语义不可见；与 BMP 表同构，首次出现时创建
+   immortal 对象并登记 RC 索引（unknown 探针靠它认类型）。内存上限 = 进程
+   实际取到过的不同星平面码点数（全 Unicode 才 1M 个），不回收；常见程序只
+   碰到几个 emoji，代价可忽略。 */
+typedef struct {
+    uint32_t cp1;  /* 码点 + 1；0 = 空槽 */
+    PyAdamasStr* s;
+} PaAstralStrSlot;
+static PaAstralStrSlot* astral_str_tab;
+static uint32_t astral_str_cap;  /* 2 的幂 */
+static uint32_t astral_str_cnt;
+
+static uint32_t astral_str_hash(uint32_t cp) {
+    cp ^= cp >> 16;
+    cp *= 0x7feb352du;
+    cp ^= cp >> 15;
+    return cp;
+}
+
+static PyAdamasStr* astral_str_lookup(uint32_t cp) {
+    if (astral_str_cap == 0) return NULL;
+    const uint32_t mask = astral_str_cap - 1;
+    uint32_t i = astral_str_hash(cp) & mask;
+    for (;;) {
+        if (astral_str_tab[i].cp1 == 0) return NULL;
+        if (astral_str_tab[i].cp1 == cp + 1) return astral_str_tab[i].s;
+        i = (i + 1) & mask;
+    }
+}
+
+static void astral_str_rehash(uint32_t ncap) {
+    PaAstralStrSlot* nt = (PaAstralStrSlot*)calloc((size_t)ncap, sizeof *nt);
+    if (!nt) panic_c("out of memory");
+    const uint32_t mask = ncap - 1;
+    for (uint32_t k = 0; k < astral_str_cap; ++k) {
+        if (astral_str_tab[k].cp1 == 0) continue;
+        uint32_t i = astral_str_hash(astral_str_tab[k].cp1 - 1) & mask;
+        while (nt[i].cp1 != 0) i = (i + 1) & mask;
+        nt[i] = astral_str_tab[k];
+    }
+    free(astral_str_tab);
+    astral_str_tab = nt;
+    astral_str_cap = ncap;
+}
+
+static void astral_str_insert(uint32_t cp, PyAdamasStr* s) {
+    if (astral_str_cap == 0) astral_str_rehash(64);
+    else if ((astral_str_cnt + 1) * 4 >= astral_str_cap * 3) astral_str_rehash(astral_str_cap * 2);
+    const uint32_t mask = astral_str_cap - 1;
+    uint32_t i = astral_str_hash(cp) & mask;
+    while (astral_str_tab[i].cp1 != 0) i = (i + 1) & mask;
+    astral_str_tab[i].cp1 = cp + 1;
+    astral_str_tab[i].s = s;
+    ++astral_str_cnt;
+}
+
 /* ── 小整数十进制串驻留表（str(int) 零分配快路径）─────────────────
    str(i) 是运行时最常见的字符串创建点之一（计数/下标/格式化）。单个数位
    已有 char_tab（0..9），但 10..999 这类小的多位数仍然每次 malloc + RC
@@ -3697,22 +3923,21 @@ PyAdamasStr* pa_cp_str(uint32_t cp) {
     if (cp < 0x10000) {
         PyAdamasStr* hit = cp_str_cache[cp];
         if (hit) return hit;
+    } else {
+        PyAdamasStr* hit = astral_str_lookup(cp);
+        if (hit) return hit;
     }
     char buf[4];
     int n = str_cp_encode(cp, buf);
-    if (cp < 0x10000) {
-        /* 首次遇到：分配一个永生对象并登记进 RC 索引（unknown 探针要靠它
-           识别类型），之后整个进程生命周期内复用。 */
-        PyAdamasStaticStr* e = (PyAdamasStaticStr*)malloc(sizeof *e);
-        if (!e) panic_c("out of memory");
-        static_str_init(e, buf, n, 1);
-        cp_str_cache[cp] = &e->s;
-        return &e->s;
-    }
-    PyAdamasStr* s = str_alloc_raw(n);
-    memcpy((char*)s->data, buf, (size_t)n);
-    s->pub = 1;
-    return s;
+    /* 单码点串一律永生（编译器契约，见上）：首次遇到时分配一个永生对象并
+       登记进 RC 索引（unknown 探针要靠它识别类型），之后整个进程生命周期
+       内复用。BMP 走定长表，星平面走哈希表。 */
+    PyAdamasStaticStr* e = (PyAdamasStaticStr*)malloc(sizeof *e);
+    if (!e) panic_c("out of memory");
+    static_str_init(e, buf, n, 1);
+    if (cp < 0x10000) cp_str_cache[cp] = &e->s;
+    else astral_str_insert(cp, &e->s);
+    return &e->s;
 }
 
 PyAdamasStr* pa_str_true(void) {
@@ -4650,6 +4875,9 @@ static void gc_free_body(PyAdamasRc* h) {
         // 0.537：buffer 的连续内存块（GC 清扫路径不走 buffer_destroy）。
         pa_buffer_release_data((char*)h + PYADAMAS_RC_HDR);
     }
+#if !PA_INST_POOL_OFF
+    if (h->kind == PYADAMAS_RC_INSTANCE && inst_pool_put(h)) return;
+#endif
     PA_DBG_FREE(h);
 }
 

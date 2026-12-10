@@ -62,21 +62,8 @@ VReg Lowerer::lower_cmp_single(VReg l, TypePtr lt, VReg r, TypePtr rt, CmpOp op,
                 // 字符串/容器不折叠——它们的 None 走运行期 tag 判定，且 stdlib 里
                 // 有「缺失返回空串而非 None」的既有偏差（os.getenv 等），折叠会
                 // 把那些偏差变成可观察的行为变化。
-                switch (t->kind) {
-                    case TyKind::Bool:
-                    case TyKind::Int:
-                    case TyKind::I8:
-                    case TyKind::I16:
-                    case TyKind::I32:
-                    case TyKind::U8:
-                    case TyKind::U16:
-                    case TyKind::U32:
-                    case TyKind::U64:
-                    case TyKind::Float:
-                        return true;
-                    default:
-                        return false;
-                }
+                // 判据与 typecheck 的「保留 None 证据」共用一份（common/type.h）。
+                return ty_num_none_ambiguous(t);
             };
             // 只在**另一侧是 None** 时折叠；`a is b`（两个都非 None）不能折叠。
             const bool l_none = lt && lt->kind == TyKind::None;

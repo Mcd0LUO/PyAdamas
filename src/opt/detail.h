@@ -61,6 +61,11 @@ bool licm_function(IRFunction& fn, size_t n_globals);
 // RC 冗余消除：删掉互相抵消的 temp/temp_take 对。
 bool rc_redundant_pairs(IRFunction& fn);
 bool rc_unknown_specialize(IRFunction& fn);
+// RC 惰性值消除（R24，PYADAMAS_RC_IMMORTAL 默认开；=0 回退）：数据流证明
+// vreg / 槽的值恒为 immortal 对象或 NULL（str 下标单码点结果、单字节 ASCII
+// str 字面量、0 常量、堆槽入口 0 + StoreSlot 传播）→ 删掉其 inc/dec/temp。
+// 见 opt/rc.cpp。
+bool rc_immortal_elide(IRFunction& fn, const IRModule& m);
 // 槽位转发与分支线程化：短路布尔值不再经临时槽往返，直接按比较结果分支。
 void forward_slot_loads(IRFunction& fn);
 // 常量 trip count 循环全展开（R18，PYADAMAS_UNROLL_CONST 默认开）：范围

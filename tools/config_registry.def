@@ -69,6 +69,7 @@ PYADAMAS_DIAG_TYPEREF | env | diagnostic | off | 0 | n-a | - | 打印类型引�
 PYADAMAS_DIAG_UNKNOWN_INDEX | env | diagnostic | off | 0 | n-a | docs/frontend-fixes.md | 打印 unknown 索引需求判定（A/B 诊断）
 PYADAMAS_DIVMULHI | env | experimental | on | 1 | key | docs/experiment-switches.md | R22：非 2 的幂常数除数 + 被除数可证非负时，用「单次 mulhi + 移位」魔数（udiv_magic_mulhi）算商/余数，省掉 65 位魔数必付的 addq 与被除数暂存（queue_sim 的 t%%7 每程序 1.74M 次 ⇒ 约 −7M Ir）；默认开，=0 逐字节回退
 PYADAMAS_DUMP_LAYOUT | env | diagnostic | off | 0 | n-a | docs/mi-layout.md | 打印类的多继承字段布局（base 偏移、字段索引）
+PYADAMAS_RC_IMMORTAL | env | experimental | on | 1 | key | - | R24：RC 惰性值消除 —— 数据流证明 vreg/槽的值恒为 immortal 对象或 NULL（str 下标单码点结果 / 单字节 ASCII str 字面量 / 0 常量 / 堆槽入口 0 + StoreSlot 传播）时删掉其 inc/dec/temp（本来就是空操作）；配套运行期把星平面单码点串也做成永久驻留，保证「str 下标结果恒 immortal」契约覆盖全部码点；默认开，=0 产物逐字节回退
 PYADAMAS_FN_SIG_ALIAS | env | experimental | on | 1 | key | - | R23：函数值合流签名候选别名回填（fs = [f, g]; fs[i](x) 时把等价签名的其余函数按同一份实参证据回填，tools/check_str_ops.py 依赖）；只改静态推断。默认开，=0 回退。
 PYADAMAS_ELIF_NARROW | env | experimental | on | 1 | key | - | R23：elif 条件在「前面所有分支条件为假」的环境里检查与窄化（if x is None: ... elif x.foo() 里的 x 不再是 T 与 None 的联合）。只改静态类型/守卫生成，不动槽表示；默认开，=0 逐字节回退。
 PYADAMAS_EXC_DIRECT | env | experimental | off | 1 | key | docs/experiment-switches.md | 同帧 raise 直接跳 landing pad（绕开 _Unwind）；设置为任何值即开启
@@ -86,7 +87,7 @@ PYADAMAS_GC_SECTIONS | env | stable | on | 0 | n-a | docs/semantics-audit-playbo
 PYADAMAS_GRELDBG | stale | diagnostic | n-a | 0 | n-a | - | 旧全局重定位调试开关：src 仅注释引用，无读取点（已废弃，待清理）
 PYADAMAS_GUARD | env | diagnostic | off | 0 | n-a | docs/memory-debug.md | 链接分配器 guard-page 调试版运行时
 PYADAMAS_INLINE_DBG | env | diagnostic | off | 0 | n-a | docs/inline-devirt-design.md | 打印内联/去虚拟化决策
-PYADAMAS_HUGEPAGE | runtime-env | experimental | on | 0 | n-a | docs/experiment-switches.md | runtime/rt_list.c 读取：≥2 MiB 的列表 data 缓冲在 Linux 上 madvise(MADV_HUGEPAGE)，把跨步写/顺序扫的 dTLB 压力从 4 KiB 页换成 2 MiB 页；=0 关闭，非 Linux/内核不支持时本来就 no-op，语义零影响
+PYADAMAS_HUGEPAGE | runtime-env | experimental | on | 0 | n-a | docs/experiment-switches.md | runtime/rt_list.c 读取：≥2 MiB 的列表大块在 Linux 上用 aligned_alloc(2 MiB, 向上取整) 分配并 madvise(MADV_HUGEPAGE)（R24，R14 的 malloc 内区间 madvise 因块不对齐几乎不生效），把缺页与跨步写/顺序扫的 dTLB 压力从 4 KiB 页换成 2 MiB 页；对齐块不可 realloc，增长路径改新分配+拷贝；=0 或非 Linux 时分配行为与基线一致、语义零影响
 PYADAMAS_IDX_FAST | env | stable | on | 1 | key | docs/experiment-switches.md | R9 下标 unchecked 快路径：无调用直线序列直接寻址、单次使用元素值别名到 Cmp 内存操作数、kind0 存储直接写；默认开，=0 逐字节回退
 PYADAMAS_IDX_STR_MIN | env | experimental | on | 1 | key | - | R15 str 下标快路径的下标守卫合成一次无符号比较（同时挡负下标与越界），省 test/js 两条；默认开，=0 逐字节回退旧序列
 PYADAMAS_ITUPLE | env | experimental | on | 1 | key | docs/experiment-switches.md | R23：kind-0 内联整型元组在 marked 置 bit32（0x40）+ 专用 freelist —— 释放侧一次 16 位 kind/marked 比较跳过 size/elem_kind/heap_bits/data 四项检查，分配侧只重写 rc/len/元素（queue_sim Ir −13%）；默认开，=0 逐字节回退（marked=2、无专用池快路径）
@@ -113,7 +114,7 @@ PYADAMAS_LD_EXECUTABLE | macro | stable | 空串（回退 cc） | 0 | n-a | - | 
 PYADAMAS_LD_FLAGS | macro | stable | 空串 | 0 | n-a | - | direct-ld 前缀 flags（crt/库路径）
 PYADAMAS_LD_TAIL | macro | stable | 空串 | 0 | n-a | - | direct-ld 尾部 flags（-lgcc/-lc 等）
 PYADAMAS_LIST_SUFFIX | env | experimental | off（-O3 开） | 1 | key | docs/list-suffix-design.md | 唯一持有者 list 后缀原地收缩
-PYADAMAS_LIST_KIND0_UNTRACKED | runtime-env | experimental | off | 0 | n-a | docs/experiment-switches.md | R23：runtime/rt_list.c 读取。elem_kind 0/4（元素全是非堆标量/全 float）的 list 分配走 rc_alloc_untracked（不进 GC 堆链/新生代），省 rc_link/rc_unlink；0/4→2 冲突升级时三类写入点 pa_rc_track 补链。fannkuch Ir −16.8%（32.16M→26.74M），12 基准其余 Ir 逐项不变；=0 回退旧行为
+PYADAMAS_LIST_KIND0_UNTRACKED | runtime-env | experimental | on | 0 | n-a | docs/experiment-switches.md | R24 默认开（R23 opt-in 时因 itertools 系列 -O0 过度释放回滚）：runtime/rt_list.c 读取。elem_kind 0/4（元素全是非堆标量/全 float）的 list 分配走 rc_alloc_untracked（不进 GC 堆链/新生代），省 rc_link/rc_unlink；0/4→2 冲突升级时三类写入点 pa_rc_track 补链（R24 同时先摘旧索引再重登记）。=0 回退旧行为
 PYADAMAS_LIST_INLINE_BYTES | macro | stable | 64 | 0 | n-a | runtime/rt_internal.h | 内联列表块的内联缓冲字节数（8 槽 × 8B = 64）；运行时 alloc_size = sizeof(PyAdamasList)+该值，codegen 手写 RC 头 size 必须与之一致（R19 修 176→112）
 PYADAMAS_LI_STATS | env | diagnostic | off | 0 | n-a | docs/regalloc.md | 打印每个函数的活跃区间/寄存器压力统计
 PYADAMAS_LOOP_OPT | env | stable | 3 | 1 | key | docs/experiment-switches.md | 整数循环优化位掩码（bit0 跳转线程化、bit1 仿射 BCE；1→3、0→0）

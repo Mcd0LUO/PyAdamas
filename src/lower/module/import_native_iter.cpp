@@ -38,13 +38,25 @@ VReg Lowerer::lower_itertools(const std::string& member, Call& c) {
     }
     // 把若干个列表实参装进一个临时 kind 0 列表，交给运行时的变参辅助函数。
     // kind 0 表示不持有元素引用：临时列表销毁时不会去 dec 源列表。
+    //
+    // R24：append 的 heap 参数必须传 0（不能传 2）。打包表是**借用表**——
+    // 元素引用仍归原主（槽/临时栈），这里不 retain；而 0.303 的
+    // pa_list_append 会做种类维护：kind0 表 append 堆值（heap=1，或 heap=2
+    // 探针命中）会升级成 kind2，销毁遂按注册表 dec 借来的引用 → 过度释放。
+    // 传 0 使 kind == heap，跳过升级、保持 kind0 借用语义（运行时辅助函数
+    // 直接读 data，与 elem_kind 无关）。与 lower/cpy.cpp 的打包表同口径；
+    // cpy 的注释里「itertools pack_seqs 传 heap=2 无恙」的前提（这些模块
+    // 走 index_readonly、探针恒 0）在 unknown 索引开启的模块（如本条测试
+    // 的 -O0 输出）不成立，于是 R23 的 kind0 list untracked 默认开时在
+    // itertools_zip_longest_fill / 142_itertools / 511_stdlib2 /
+    // itertools_product_repeat 上暴露出过度释放。
     auto pack_seqs = [&](size_t from, size_t to) {
         VReg seqs = call_runtime(RtFn::ListNew, mk_list(t_unknown()),
                                  {const_int(0), const_int(0)});
         push_temp(seqs);
         for (size_t i = from; i < to; ++i) {
             VReg v = expr(*c.args[i]);
-            call_void(RtFn::ListAppend, {seqs, v, const_int(2)});
+            call_void(RtFn::ListAppend, {seqs, v, const_int(0)});
         }
         return seqs;
     };

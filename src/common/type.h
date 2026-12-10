@@ -287,6 +287,31 @@ inline std::optional<IntInfo> int_info_of(const TypePtr& t) {
 inline bool is_unknown(const TypePtr& t) { return !t || t->kind == TyKind::Unknown; }
 inline bool is_num(const TypePtr& t) { return t && traits_of(t->kind).numeric; }
 
+// 数值标量：None 与 0 的**同形冲突域**（0.952）。生成代码把 None 物化成 0，
+// 所以 int 0 / bool false / +0.0 与 None 在机器字上无法区分。
+// 这条判据有两个使用者，必须共用同一份定义、避免漂移：
+//   * lower：静态类型落在这些类型上时 `x is None` 才允许折成常量；
+//   * typecheck：调用点观测到「可能为 None」的未标注形参，不允许被单态
+//     回填成这些类型（None 收不进数值槽，且折叠会静默错值）。
+inline bool ty_num_none_ambiguous(const TypePtr& t) {
+    if (!t) return false;
+    switch (t->kind) {
+        case TyKind::Bool:
+        case TyKind::Int:
+        case TyKind::I8:
+        case TyKind::I16:
+        case TyKind::I32:
+        case TyKind::U8:
+        case TyKind::U16:
+        case TyKind::U32:
+        case TyKind::U64:
+        case TyKind::Float:
+            return true;
+        default:
+            return false;
+    }
+}
+
 // 引用计数管理的堆类型。unknown 故意不算：它的机器表示可能是整数，
 // 按指针 dec 会直接段错误。宁可泄漏，不可误杀。
 inline bool ir_is_heap(const TypePtr& t) {

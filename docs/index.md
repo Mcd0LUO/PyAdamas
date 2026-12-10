@@ -91,6 +91,7 @@
  - **MIR 层 + live-interval 寄存器分配原型（P-A，2026-12-09）**：[arch/26-mir-design.md](arch/26-mir-design.md)（MIR 数据模型、IR→MIR 转换子集、区间包络、线性扫描 RA、verifier、接线与回退点）
 - **R5 结果（2026-12-09）**：[arch/37-r5-results.md](arch/37-r5-results.md)（向量尾 hi-only 再发、上界折叠；nbody Ir −24%）
 - **R7 结果（2026-12-09）**：[arch/42-r7-results.md](arch/42-r7-results.md)（nbody 余量、前向融合、str(int) 驻留；wordfreq −29%）
+- **R24 结果（2026-12-10）**：[arch/64-r24-results.md](arch/64-r24-results.md)（None 静默错值修复、binary_trees 1.10、sieve 0.91、fannkuch 1.09、str_build 1.87）
 - **R23 结果（2026-12-10）**：[arch/63-r23-results.md](arch/63-r23-results.md)（自举 16/16、nqueens 1.16、fib Ir 反超、str_build 2.04；fannkuch 优化因 RC bug 默认关）
 - **R22 结果（2026-12-10）**：[arch/62-r22-results.md](arch/62-r22-results.md)（queue_sim 1.59×、自举 14/16、pin-min 口径、构建 −7%）
 - **R21 结果（2026-12-10）**：[arch/60-r21-results.md](arch/60-r21-results.md)（queue_sim 1.76×、nbody SLP −6.17%、M>1 发送聚合、自举 12/16）

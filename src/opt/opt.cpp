@@ -13,9 +13,9 @@ using namespace optdetail;
 // ─────────────────────────────────────────────────────────────────────────────
 // PASS ORDER CONTRACT —— O1/O2 的固定 pass 顺序（tools/check_pass_order.py 校验）
 //
-// 26 个 opt_stats_run 的静态顺序即本表顺序；20 个不同变换，7 处重复调度
+// R24 起 28 个 opt_stats_run 的静态顺序即本表顺序；22 个不同变换，6 处重复调度
 // （inline×2、forward_slot_loads×2、fuse_dict_tryget×2、if_convert_accumulators×2、
-// cse×2、rotate_loops×2、fold×2——fold 走 opt_stats_observe 未注册，见「注 1」）。
+// cse×2、rotate_loops×2；fold×2 走 opt_stats_observe 未注册，见「注 1」）。
 // 顺序硬编码在 optimize_ir() 里是刻意的：pass 之间有真实的次序依赖，不是可扩展框架。
 // 改动规则：改顺序 / 新增 pass 必须同时更新本表 + tools/check_pass_order.py 的 EXPECTED；
 // 新增 pass 还要同步 tools/check_doc_numbers.py 校验的 pass 计数（docs/arch/00-overview.md「26 个 pass」）。
@@ -48,7 +48,8 @@ using namespace optdetail;
 //  24  loop_bound_bce              version_bounds_affine R22 while 形态「循环条件即下标上界」BCE（PYADAMAS_WHILE_BCE，默认开）：不版本化不加守卫，直接复用 while 头块已有的 iv<bound 比较；放 ILV 之后（ILV 克隆会改写循环形状），旋转之前（旋转改回边位置会让循环识别失败）
 //  25  rotate_loops_function#2     loop_bound_bce        PYADAMAS_LOOP_ROTATE 门控的通用形状旋转：头块 branch 后继不必是回边块（for/continue 多块循环体）。必须晚于 BCE/ILV——旋转改变自然循环回边位置，先旋转会让 BCE 匹配不到（nqueens 实测 −31M Ir）
 //  26  rc_redundant_pairs          rotate_loops_function#2 所有 CFG 变换之后：内联/旋转产生新的相邻 temp/temp_take 对，再消除 RC 冗余
-//  27  rc_unknown_specialize       rc_redundant_pairs    静态类型已知的堆值不走 unknown 注册表查询（槽从 unknown 升级后残留的 dec_unknown）；最后一步
+//  27  rc_unknown_specialize       rc_redundant_pairs    静态类型已知的堆值不走 unknown 注册表查询（槽从 unknown 升级后残留的 dec_unknown）；
+//  28  rc_immortal_elide           rc_unknown_specialize RC 惰性值消除（PYADAMAS_RC_IMMORTAL 默认开）：数据流证明 vreg/槽恒为 immortal 对象或 NULL 时删掉其 inc/dec/temp（本来就是空操作）；放所有 CFG/类型变换之后，不改所有权语义
 // PASS-ORDER-END
 //
 // 注 1：fold_dce 不用 opt_stats_run 注册（走 opt_stats_observe），在首尾各跑一次：
@@ -509,6 +510,12 @@ void optimize_ir(IRModule& m, int opt_level, int loop_opt, bool inline_opt) {
     // 残留的 dec_unknown）。IR 结构判据：vreg 类型 ir_is_heap。
     for (auto& fptr : m.funcs)
         opt_stats_run("rc_unknown_specialize", *fptr, [&] { rc_unknown_specialize(*fptr); });
+
+    // RC 惰性值消除（R24，PYADAMAS_RC_IMMORTAL 默认开；=0 逐字节回退）：
+    // 值恒为 immortal 对象 / NULL 的 inc/dec/temp 是空操作，整条删掉。
+    for (auto& fptr : m.funcs)
+        opt_stats_run("rc_immortal_elide", *fptr,
+                      [&] { rc_immortal_elide(*fptr, m); });
 
     // 内联带进来的实参常量继续折；顺带清掉失效的 load.global / func.addr。
     fold_stats();
