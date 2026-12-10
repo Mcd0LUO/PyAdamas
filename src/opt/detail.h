@@ -4,7 +4,9 @@
 #include "opt/opt.h"
 
 #include <cstdint>
+#include <memory>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 #include <climits>
 
@@ -78,8 +80,22 @@ bool dedup_block_loads(IRFunction& fn);
 // 返回每个函数下标是否「容器形状不变」：不改写任何入参/全局列表的长度或
 // 元素种类（不 append/setlen/非标量 index.set，不调非形状不变函数）。
 std::vector<char> shape_inert_functions(const IRModule& m);
+// PYADAMAS_GUARD_SPEC（opt-in，默认关）：入口 ILV 守卫的「跨调用不变」
+// 检查在递归自调用点已证成立时，给被调函数生成一份省掉这些检查的克隆体。
+bool guard_spec_on();
+// 守卫特化克隆请求：src 里 sites 指向的调用点，以及克隆体里同一
+// (块 id, 指令下标) 的调用点，都要改写成调用克隆体（下标由驱动在 append
+// 之后回填）。src 与克隆体是逐指令复制，块 id 相同。
+struct GuardCloneReq {
+    IRFunction* src = nullptr;
+    std::unique_ptr<IRFunction> fn;
+    std::vector<std::pair<uint32_t, int>> sites;
+    int self_idx = -1;
+};
 bool version_bounds_affine_function(IRFunction& fn,
-                                    const std::vector<char>* shape_inert = nullptr);
+                                    const std::vector<char>* shape_inert = nullptr,
+                                    int self_fi = -1,
+                                    std::vector<GuardCloneReq>* clones = nullptr);
 // 循环旋转：把条件计算复制到循环体之后，回边直接走 latch，消掉每次
 // 迭代的无条件跳转（代码生成会把「跳到下一块」的 jmp 省掉）。
 bool rotate_loops_function(IRFunction& fn);

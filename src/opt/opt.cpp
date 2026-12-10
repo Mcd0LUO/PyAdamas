@@ -440,10 +440,36 @@ void optimize_ir(IRModule& m, int opt_level, int loop_opt, bool inline_opt) {
         // 形状不变分析：循环体里调用的函数必须保证列表 len/elem_kind 不变，
         // 否则入口守卫的边界/种类证明在后续迭代失效。
         std::vector<char> shape_inert = shape_inert_functions(m);
-        for (auto& fptr : m.funcs)
-            opt_stats_run("version_bounds_affine", *fptr, [&] {
-                version_bounds_affine_function(*fptr, &shape_inert);
+        // 守卫特化克隆（PYADAMAS_GUARD_SPEC，opt-in；默认关时 clones 恒为空、
+        // 产物逐字节回退）：函数里「已证」的递归自调用点改调克隆体。克隆体
+        // 只能在遍历结束后 append —— 遍历中改 m.funcs 会让迭代器失效。
+        const size_t nf0 = m.funcs.size();
+        std::vector<GuardCloneReq> clones;
+        for (size_t i = 0; i < nf0; ++i)
+            opt_stats_run("version_bounds_affine", *m.funcs[i], [&] {
+                version_bounds_affine_function(*m.funcs[i], &shape_inert,
+                                               static_cast<int>(i),
+                                               guard_spec_on() ? &clones : nullptr);
             });
+        // 回填克隆体下标：克隆体自身与源函数热副本里的调用点都改指向它。
+        for (auto& req : clones) {
+            const int new_idx = static_cast<int>(m.funcs.size());
+            IRFunction* cl = req.fn.get();
+            m.funcs.push_back(std::move(req.fn));
+            for (const auto& site : req.sites) {
+                for (IRFunction* f : {req.src, cl}) {
+                    const int bi = f->block_index(site.first);
+                    if (bi < 0 || bi >= static_cast<int>(f->blocks.size())) continue;
+                    auto& insts = f->blocks[static_cast<size_t>(bi)].insts;
+                    if (site.second < 0 ||
+                        site.second >= static_cast<int>(insts.size()))
+                        continue;
+                    Inst& in = insts[static_cast<size_t>(site.second)];
+                    if (in.op == IrOp::CallDirect && in.idx == req.self_idx)
+                        in.idx = new_idx;
+                }
+            }
+        }
     }
 
     // 通用形状循环旋转（PYADAMAS_LOOP_ROTATE 默认开）：for 的 cond→body→incr

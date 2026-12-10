@@ -733,6 +733,10 @@ pyadamas::ModuleInfoPtr builtin_module(const std::string& name) {
         for (auto& [gname, gty] : declared->globals) info->globals[gname] = gty;
         for (auto& [rname, rmsg] : declared->rejects) info->rejects[rname] = rmsg;
     }
+    // R16：标记原生签名来源（check 模式缺信息时放行的依据；build 不使用）。
+    for (auto& [gname, gty] : info->globals)
+        if (gty && gty->kind == pyadamas::TyKind::Func && gty->fn)
+            gty->fn->native_sig = true;
     cache[name] = info;
     return info;
 }

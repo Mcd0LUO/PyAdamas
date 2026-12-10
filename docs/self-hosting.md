@@ -260,6 +260,7 @@ def find(d: dict[str, list[int]], k: str) -> int:
    Type 是类布局元数据，读 `obj.f` 旧行为直接返回同一 TypePtr；下游 `fill_hole` 是
    `*hole = *with` **原地改写**，于是 `Report.events: list` 的洞被一次无关的调用点回填成
    `tuple[ObjState, unknown]`。带洞时返回结构副本（洞也复制），字段元数据不再被推断改写。
+   **R16 修正了隔离粒度**（见 §9.6）：类自身检查期内的读保持共享，检查期结束后的读才隔离。
    这是 12 条 `'tuple[ObjState, unknown]' object has no attribute 'is_write'` 的**真正根因**，
    不是 tuple 下标/属性传播缺口。实测（基线 + 本分支）：`def f(t: tuple[int, str])` 下
    `a = t[0]`/`b = t[1]` 与 `a, b = t` 解包均得到 int/str（`check` ok、`types` 显示
@@ -304,3 +305,85 @@ def find(d: dict[str, list[int]], k: str) -> int:
 - `tools/difftest.sh` **全量 706 例：0 不一致**（O0 vs O2）。
 - `tools/check_config_registry.py`：146 条注册、0 告警。
 - 未跑全量套件/difftest/ASan（无 runtime 改动）；建议 lead 按常规闸门跑 full。
+
+## 10. R16（selfhost5）：原生签名表补全 + check 模式原生解析
+
+> 基线 `59bb543c`，分支 `p24-selfhost5`，私有构建 `/tmp/build-sh5`（未碰 build/lead）。
+> 开关 `PYADAMAS_CHECK_NATIVE_SIGS`（默认开，`=0` 回退；`codegen=0` 已进 registry）。
+
+### 10.1 落地
+
+1. **check 模式解析原生模块**（`src/driver/check.cpp`）：项目代码导入原生模块时按
+   声明式签名表建接口（与 build 同口径）；标准库扫描（626 语料）仍保持 unknown。
+   `=0` 回到 R15 的「原生模块一律 unknown」。
+2. **前端宽、后端严的缺信息放行**（`typecheck/`）：仅默认 check（`lenient_native()`，
+   即 lenient_imports 且非 `--imports`）把原生签名表未覆盖的成员/关键字/形参类型
+   不匹配降级成 unknown；build 与 `check --imports` 的诊断**不变**。
+3. **pathlib.Path.read_text/write_text 的 encoding=/errors=**：类型检查 + 降级都真正
+   支持（`stdlib/sigs/pathlib.pysig`）。运行期按 UTF-8 读写、不转码，因此只接受
+   `encoding="utf-8"/None` 与 `errors=strict/replace/ignore`，其它值显式报错。
+
+### 10.2 实测（`tools/selfhost_audit.sh`，本分支私有构建）
+
+| 指标 | 基线 59bb543c | R16 |
+|---|---|---|
+| tools check（`EXPORT_INFER=0`） | 12/16 | **14/16** |
+| tools check（`EXPORT_INFER=1`） | 13/16 | **15/16** |
+| tools build | 2/16 | **3/16**（gen_config_registry 可编） |
+| 契约错误（=0 / =1） | 29 / 27 | **6 / 4** |
+| `check --imports` tools 错误总数 | 40 | **21** |
+| stdlib check | 52/52 | 52/52 |
+| tests/run check | 708/709 | 709/710（新增用例通过） |
+| 既有 pathlib/os 用例 asm（9 个） | — | 与基线**逐字节相同** |
+
+新增用例 `tests/run/pathlib_text_io_kw.py`（read_text/write_text 关键字 + os.getenv
+Optional 窄化），CPython 3.14 逐字节对拍。
+
+### 10.3 剩余缺口（本分支未清）
+
+- `break` + `for/else` 的流敏感情形：`check_structure.py` 的
+  `class_body`（循环内首次赋值 + for/else raise）返回类型仍未知，连带
+  `split_members` 收 3 条契约错误。这是类型检查的 CFG 缺口，不是签名表。
+- `check_pass_order.py` 的 `check_text` 返回类型未知（=0 时形参也未知）：
+  依赖 `list.extend(generator)`/重查收敛，属推断缺口。
+- **仍无运行期实现**：`os.path.relpath`、`Path.rglob`、`subprocess.run(stdout=/
+  stderr=)`、`sys.exit(str)`。check 侧靠 10.1-2 的放行通过；build 侧仍是显式错误
+  （不生成忽略参数的代码）。要真正可用需单独一轮补 runtime（`relpath`/递归 glob/
+  fd 重定向/SysExitStr）+ 签名表。
+- 顺带发现（baseline 也存在，未修）：`pa_path_read_text` 对非 ASCII 文本返回的
+  `len(str)` 是 UTF-8 字节数而不是码点数（`"第一行"\nsecond\n` 得 17 而非 11），
+  建议单独一轮修 + ASan 用例。
+
+### 9.6 R16（exportfix）：weakref 段错误根因与默认开复审
+
+> worktree `p24-exportfix`（基线 `59bb543c`），私有构建 `/tmp/b-ef/pyadamas`（未碰 `build/lead`）。
+
+**根因（两个 bug 叠加）**：①字段读隔离把**定义类自身检查期**的读也克隆了。
+`stdlib/weakref.py` 的 `WeakSet._purge` 定义在 `add` 之前：`for r in self._refs` 读到的
+`list[洞]` 被克隆，元素类型收不到后面 `add()` 里 `self._refs.append(ref(obj))` 的细化，
+`r` 停在带洞 unknown；②`r()` 因此不再走 `__call__` 槽的 vcall，而走泛化间接调用
+`Call` → `call *(%r11)`（把实例头当闭包入口）→ 跳到非可执行地址（ASan: SEGV, PC at
+non-executable region，寄存器全 0）。即类型推导丢精度 + unknown 被调者 ABI 只认闭包，
+两者叠加才崩。
+
+**修法**（`src/typecheck/expr_attr.cpp`）：隔离粒度改成「定义类检查期结束之后」——
+`cur_class_ == ot->cls` 时返回共享 TypePtr（同类方法间推断仍靠别名收敛），其余读返回
+结构副本（保留 R15 对 `Report.events` 类误报的修复）。单开关不变，`=0` 仍逐字节回退。
+
+**实测（本分支，`PYADAMAS_EXPORT_INFER` 默认开）**：
+
+| 项 | 结果 |
+|---|---|
+| `weakref_weakset` / `weakref_weakvaluedict`（普通 O1 + `--asan -O1`） | 输出逐字节正确，ASan 0 报错 |
+| 全量 suite（`tests/run_tests.sh /tmp/b-ef /tmp/b-ef/pyadamas`） | exit 0，无 FAIL/DIFF（777 ran ok） |
+| `tools/difftest.sh` 全量 | 708 例，0 不一致 |
+| `tools/selfhost_audit.sh`（=1） | stdlib 52/52、tests/run 708/709（341 预存在，=0 同）、tools check **13/16**（=0 为 12/16，audit_dict_writes 13 条错误清零）、tools build 2/16 |
+| 12 基准 + realistic 6 例 `asm -O2`（=1 vs =0） | **逐字节相同**（0/18 差异） |
+| `weakref_weakset.py` asm（=0 vs `build/lead` 基线） | **逐字节相同** |
+| stdlib asm（=1 vs =0） | 49 同 + 3 变（configparser/shutil/zipfile，try/except 密集；suite 覆盖） |
+| `check_config_registry.py` / `check_structure.py` | 151 条注册 0 告警 / 结构预算通过 |
+
+**结论**：可以默认开（本分支已改默认开；`=0` 逐字节回退）。残余风险：定义类检查期内的
+字段洞仍可能被本类方法的调用点回填（与 R15 前同类行为一致）；若字段洞始终无人细化，
+元素 unknown 上的调用仍会落到「unknown 被调者只认闭包」的通用限制上（与本开关无关）。
+runtime 零改动 → 按 AGENTS §3 无需全量 ASan；建议 lead 跑常规 full 闸门 + 定点 ASan 两例。

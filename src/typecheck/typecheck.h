@@ -30,13 +30,15 @@
 
 namespace pyadamas {
 
-// R15（PYADAMAS_EXPORT_INFER，默认开）：导出面类型推导。当前两项子行为：
+// R15/R16（PYADAMAS_EXPORT_INFER，默认开）：导出面类型推导。两项子行为：
 //   1) try/except 汇合：终止型 handler（return/raise/break/continue）不再把
 //      try 体内赋的值污染成 unknown；非终止 handler 的出口与正常路径 join。
 //      这是「参数/返回类型从函数体推导」跨过 try 包一层 `open(...).read()` 的
 //      常见形态后的关键一环（否则导出函数参数一律退化成 unknown）。
-//   2) check 模式：项目代码导入原生模块时按完整接口解析（与 build 同口径），
-//      模块级全局/参数才能从 stdlib 返回类型推导出来。标准库扫描保持原口径。
+//   2) 带洞字段读隔离：裸 `list` 等注解的字段 Type 是类布局元数据，读出来
+//      的洞会被下游 fill_hole 原地改写；定义类检查期结束后读返回结构副本，
+//      防止无关调用点改掉字段类型。检查期内保持共享别名（同类方法间靠它
+//      收敛），见 expr_attr.cpp 的 R16 注释。
 // =0 时两项都回退到改动前行为（诊断与生成码逐字节不变）。
 bool export_infer_enabled();
 
@@ -71,6 +73,10 @@ public:
     // 多模块编译时由驱动注入：按模块名取已经加载的接口。
     // check 模式：import 图解析失败/属性缺失按 unknown 处理，不判死。
     void set_lenient_imports(bool v) { lenient_imports_ = v; }
+    // R16：--imports（严格模块属性检查）时置 true —— 原生签名表的缺成员/
+    // 缺关键字**仍然报错**；默认 check 才按 unknown 放行（前端宽、后端严）。
+    void set_strict_native(bool v) { strict_native_ = v; }
+    bool lenient_native() const { return lenient_imports_ && !strict_native_; }
     // 模块级未定义名字：check 模式宽松（标准库基线需要），build/run 模式
     // 必须严格。否则变量名打错会被降级成一个初值为 0 的全局，运行期
     // 静默算出 0 而不是抛 NameError —— 这是最难发现的静默错误。
@@ -212,6 +218,7 @@ private:
     std::string file_;
     ModuleLookup module_lookup_;
     bool lenient_imports_ = false;
+    bool strict_native_ = false;
     bool strict_module_names_ = false;
     // 0.952：全模块声明过的类名（含前向引用），供注解里的 unknown 类型检查用。
     std::set<std::string> decl_class_names_;
@@ -781,7 +788,6 @@ void normalize_type_holes(TypePtr& t, int depth);
 bool type_contains_unknown_elem(const TypePtr& t);
 
 }  // namespace pyadamas
-
 
 
 

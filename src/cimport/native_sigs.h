@@ -634,6 +634,7 @@ struct NativeClass {
 inline FuncInfoPtr make_func_info(const SigFunc& f, const std::string& qname) {
     auto fi = std::make_shared<FuncInfo>();
     fi->name = qname;
+    fi->native_sig = true;  // R16：check 模式缺信息时按 unknown 放行的依据
     auto add = [&](const SigParam& p, bool kwonly) {
         Param pp;
         pp.name = p.name;

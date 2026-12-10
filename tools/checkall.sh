@@ -7,12 +7,15 @@
 #   bash tools/checkall.sh --perf          # 只采集/比对 -O2 指令数基线
 #   bash tools/checkall.sh --write-baseline  # !! 人工确认后才用：覆盖基线文件
 #   bash tools/checkall.sh --jobs 8        # 覆盖并行度（默认 nproc，上限 16）
+#   bash tools/checkall.sh --net           # 追加 net IO 门禁（netbench gate：A/B + 稳定性）
 #
 # 环境变量：
 #   PYADAMAS_BIN     编译器路径（默认 $ROOT/build/lead/pyadamas）
 #   SUITE_BUILD_DIR  套件/difftest 的构建目录（默认 $ROOT/build/gfix）
 #   CHECKALL_SKIP_BUILD=1  跳过第 1 步增量构建
 #   CHECKALL_WARN_PCT / CHECKALL_FAIL_PCT / CHECKALL_PERF_REPS 阈值与轮数
+#   CHECKALL_NET_RUNS / CHECKALL_NET_STABILITY / CHECKALL_NET_MAX_REGRESS
+#                    net 门禁的 A/B 轮数 / 稳定性轮数 / 允许回退百分比（--net 时生效）
 #
 # 并发安全：
 #   * difftest 始终 flock /tmp/pyadamas-difftest.lock（它用共享 /tmp 目录和
@@ -46,6 +49,7 @@ WRITE_BASELINE=0
 SKIP_BUILD=0
 STRICT_GIT=${CHECKALL_STRICT_GIT:-0}
 ASAN=0
+NET=0          # --net：追加 net IO 门禁（默认不加，避免拉长常规闸门时长）
 
 usage() {
     cat <<'EOF'
@@ -60,6 +64,9 @@ usage() {
                 警告：仅当改动触及 runtime 内存路径（RC/GC/EH/容器/字符串/文件）或 lowering
                 所有权/cleanup 时使用，且建议用 PYADAMAS_TEST_FILTER 只跑相关用例。
                 非此类改动不要开；--full/--perf 的指令数告警不会自动触发 ASan。
+  --net         追加 net IO 门禁（tools/netbench/gate.py：基线/候选运行期交替 A/B
+                + M=1/3/8 短稳定性）。默认不跑；时长约 20–40s，可用
+                CHECKALL_NET_RUNS / CHECKALL_NET_STABILITY / CHECKALL_NET_MAX_REGRESS 调。
 EOF
 }
 
@@ -72,6 +79,7 @@ while [ $# -gt 0 ]; do
         --jobs=*) JOBS_RAW=${1#*=} ;;
         --no-build) SKIP_BUILD=1 ;;
         --asan) ASAN=1 ;;
+        --net) NET=1 ;;
         --write-baseline) WRITE_BASELINE=1 ;;
         -h|--help) usage; exit 0 ;;
         *) echo "checkall: 未知参数 $1" >&2; usage >&2; exit 2 ;;
@@ -640,7 +648,50 @@ gate_mn() {
     return 0
 }
 
-# ── 闸门 7：工作区干净检查 ──────────────────────────────────────
+# ── 闸门 6d：net IO 门禁（--net 显式 opt-in，netio5）─────────────
+# 口径与 tools/netbench/gate.py 一致：同一份 bench .s 分别链接基线/候选运行期
+# 对象（不重建编译器），交替 A/B + 绑核 + 逐轮配对中位比；另跑 M=1/3/8 短稳定性。
+# 默认不进常规闸门：共享机器上 M=8 绝对耗时会漂，且它验的是运行期 C 的唤醒/
+# 停顿行为，不是 codegen 回归。改 runtime/rt_net.c、rt_vthread.c 或
+# tools/netbench/ 后用 `bash tools/checkall.sh --net` 跑。
+gate_net() {
+    local t0 rc=0 stab_rc=0 out bdir
+    t0=$(timer_start)
+    echo "──── [6d] net IO 门禁（netbench gate：A/B + 稳定性）────"
+    bdir=$(dirname "$BIN")
+    if [ ! -f "$bdir/rt_net.o" ] || [ ! -f "$bdir/rt_vthread.o" ]; then
+        echo "  SKIP: $bdir 缺 rt_net.o/rt_vthread.o（需要完整的编译器构建目录）"
+        record "netbench" "$(timer_end "$t0")" 2 "SKIP: 缺运行期对象"
+        return 0
+    fi
+    out=$(mktemp -d /tmp/checkall-net.XXXXXX)
+    local runs stab maxreg
+    runs=${CHECKALL_NET_RUNS:-3}
+    stab=${CHECKALL_NET_STABILITY:-10}
+    # 共享机器上 M=8 绝对耗时/配对比噪声可达 ±10~15%%（R16 实测同一 rt.o A/B 出现 0.86x）；
+    # 默认阈值 15%%，脚本/CI 在安静机器上可用 CHECKALL_NET_MAX_REGRESS=8 收紧。
+    maxreg=${CHECKALL_NET_MAX_REGRESS:-15}
+    echo "  A/B：M=1,8 × runs=$runs，回退阈值 ${maxreg}%；稳定性：M=1,3,8 × $stab 轮"
+    PYADAMAS_LEAD_BUILD="$bdir" PYTHONUNBUFFERED=1 \
+        python3 "$ROOT/tools/netbench/gate.py" --worktree "$ROOT" --out "$out/ab" \
+        --baseline-build "$bdir" --runs "$runs" --ms 1,8 --max-regress "$maxreg" \
+        --json "$out/net.json" 2>&1 | tail -6
+    rc=${PIPESTATUS[0]}
+    if [ "$rc" -ne 0 ]; then
+        echo "  A/B 门禁失败；完整输出：$out/ab（--json $out/net.json）"
+    fi
+    if [ "$stab" -gt 0 ]; then
+        PYADAMAS_LEAD_BUILD="$bdir" PYTHONUNBUFFERED=1 \
+            python3 "$ROOT/tools/netbench/gate.py" --worktree "$ROOT" --out "$out/stab" \
+            --baseline-build "$bdir" --stability "$stab" --stability-only --stability-max-fail-pct 1.5 --ms 1,3,8 2>&1 | tail -3
+        stab_rc=${PIPESTATUS[0]}
+        [ "$stab_rc" -ne 0 ] && echo "  稳定性失败（$stab 轮 × M=1/3/8）；输出：$out/stab"
+    fi
+    [ "$rc" -eq 0 ] && [ "$stab_rc" -ne 0 ] && rc=1
+    record "netbench" "$(timer_end "$t0")" "$rc" "A/B M=1,8 ×$runs + 稳定性 ×$stab" \
+        "bash tools/checkall.sh --net"
+    return 0
+}
 # ── 闸门 9：缓存键行为（P1-B）──────────────────────────────────
 # tools/config_registry.def 里 affects_codegen=1 的每个开关翻转一次，
 # 断言缓存必 miss（静态对账只能证明「名字出现在键代码里」，不能证明行为）。
@@ -655,6 +706,7 @@ gate_cache_key() {
     return 0
 }
 
+# ── 闸门 7：工作区干净检查 ──────────────────────────────────────
 gate_git() {
     local t0 rc=0 out n=0
     t0=$(timer_start)
@@ -719,6 +771,7 @@ case "$MODE" in
         gate_win64
         gate_avx512
         gate_mn
+        [ "$NET" -eq 1 ] && gate_net
         ;;
     full)
         gate_build
@@ -729,6 +782,7 @@ case "$MODE" in
         gate_win64
         gate_avx512
         gate_mn
+        [ "$NET" -eq 1 ] && gate_net
         gate_cache_key
         gate_bench_modes
         gate_vect
