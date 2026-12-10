@@ -154,6 +154,7 @@ PYADAMAS_UNKNOWN_DIV | env | experimental | on | 1 | key | docs/type-narrowing.m
 PYADAMAS_UNROLL_CONST | env | experimental | on | 1 | key | docs/arch/56-r18-unrollconst.md | R18 常量 trip count 循环全展开：range 的 LO/HI/STEP 全为编译期常量、trip<=8、循环体<=260 条、且体里还套着循环（外层循环；最内层留给向量化）时，把循环体复制成直线代码并把每轮归纳变量代入常量，循环体里由它派生的下标重算/守卫由后续 fold 折掉（nbody 的 for i in range(5) 是主要目标，Ir −21.7%）；放槽位转发之后、内层循环优化之前；默认开，=0 时 pass 不进入、产物逐字节回退
 PYADAMAS_NET_SNDBUF | runtime-env | experimental | on | 0 | n-a | docs/net-lib-design.md | runtime/rt_net.c 读取：vthread 内对 net 自建阻塞 stream fd 的连续 send_all 跨调用合并（8KB 起、发满倍增；M=1 每 fd 20 缓冲 64KB，M>1 每 vthread 私有缓冲 256KB 且接收批量上限同步放大到 256KB），满/让出/关闭/退出时才 send(2)；=0 整体回退旧路径
 PYADAMAS_NET_FASTIO | runtime-env | stable | on | 0 | n-a | docs/net-lib-design.md | runtime/rt_net.c 读取：net IO 快速路径（MSG_DONTWAIT 先试 + EAGAIN 才挂起 + 调度器 poll 集零预检 + recv 直接收进目标串）；默认开，=0 逐位回退旧路径
+PYADAMAS_NET_RBSPIN | runtime-env | experimental | on | 0 | n-a | docs/net-lib-design.md | R30：runtime/rt_net.c 读取，M>1 的 per-fd 读缓冲锁由 pthread_mutex 换成「原子交换 + pause 自旋 + sched_yield」自旋锁（临界区无 vthread 让出点，无竞争 ~8ns/对 vs mutex ~40-60ns/对；竞争少见的同 fd 多 M 读者场景先自旋 64 次再让出）；=0 回退 pthread_mutex（旧路径；M=1 本就不加锁）
 PYADAMAS_NO_BOUNDS | env | diagnostic | off | 1 | key | docs/bounds-elimination-attempt.md | 全部索引访问去边界检查（只用于测优化上界，绝不能用于正常编译）
 PYADAMAS_NO_DIRECT_LD | env | diagnostic | off | 0 | n-a | - | 禁用 direct-ld，强制回退 cc 链接（A/B 诊断）
 PYADAMAS_NO_FPLIVE | env | diagnostic | off | 1 | key | docs/regalloc.md | 关浮点活跃性提升，退回全量 spill（寄存器分配 A/B）
@@ -188,6 +189,7 @@ PYADAMAS_STRICT_CONTRACT_ENTRY | env | stable | off | 0 | n-a | docs/static-boun
 PYADAMAS_STR_IADD | env | experimental | off（-O2 起开） | 1 | key | docs/str-iadd-design.md | s = s + t 唯一所有者原地追加（把 O(n^2) 拼接降为 O(1)）
 PYADAMAS_STR_IADD_DBG | env | diagnostic | off | 0 | n-a | docs/str-iadd-design.md | str iadd 命中/放弃调试输出
 PYADAMAS_STR_JOIN_OWN | env | experimental | on（-O2 起开） | 1 | key | docs/experiment-switches.md | R26：join/append 所有权融合 —— parts 槽只被 append/本次 join/出口 dec 触碰时，join 改发 StrOp::JoinOwn(44) 并删掉出口 dec；运行期填充与元素释放合成一趟后按空表销毁。默认开，=0 产物逐字节回退
+PYADAMAS_STR_BUILDER | env | experimental | on（-O2 起开） | 1 | key | docs/experiment-switches.md | R30：builder 形态融合 —— 在 R26 形状上，元素全 str + 空分隔符 + 列表不逃逸时把列表换成字节缓冲（list.new kind 1→0）、append 改发 pa_sb_append（内联写字节）、join 改发 StrMethod op 45（SbFinish，一次分配成 str）；省掉 join 第二趟填充与列表元素释放趟。默认开，=0 回退 R26 JoinOwn（产物逐字节回退）
 PYADAMAS_STR_INT_INLINE | env | experimental | on | 1 | key | - | R15 str(int) 个位数内联：0<=v<10 直接取 pa_char_tab 驻留单字节串（与运行时同对象），省 pa_str_from_i64 调用；默认开，=0 逐字节回退到调用
 PYADAMAS_STR_HASH_FUSE | runtime-env | experimental | off | 0 | n-a | docs/runtime.md | runtime/rt_core.c 读取：拼接结果（<=8 字节）在拷贝字节时顺带算好 chash（FNV+mix64 与 dict_str_hash 同一实现），默认关、=1 开启；仅影响运行期行为不进 codegen
 PYADAMAS_STR_CP_INDEX | runtime-env | experimental | on | 0 | n-a | docs/runtime.md | R29：runtime/rt_core.c 读取 —— 非 ASCII str 的懒码点边界索引（渐进 int32 表 + 扫描 hint，单串上限 1M 条 = 4MiB；表满/超长串保留 hint 续扫，顺序遍历摊还 O(1)）。默认开，=0 回退旧策略（只给 <=64KB 串建整表、64K 码点上限）；纯运行期行为，不进 codegen（rt.o 摘要已在缓存键 toolchain 段）

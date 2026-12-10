@@ -1,16 +1,33 @@
-# selfhost/pa_compiler.py —— pa 编译器统一入口（R29 自举串联：lexer -> parser -> lower -> asm）
+# selfhost/pa_compiler.py —— pa 编译器统一入口（R30：lexer -> parser -> lower -> asm）
 #
 # 本文件不是独立可编译单元：tools/selfhost_e2e.sh 做源码拼接（amalgamation）后由 stage0 编译：
-#   parser.py(去掉尾部 main) + asm.py(去掉尾部 main) + 本文件 = 单二进制 pa_compiler。
-# 拼接复用 R28 已验证的前端（selfhost/parser.py，含其内置词法）与后端发射器（selfhost/asm.py），
-# 本文件负责：AST 子集判定、脱糖/类型检查边界（仅 int）、lower + x86-64 发射（native 路径）。
+#   parser.py(去掉尾部 main) + asm.py(去掉尾部 main) + lower.py + 本文件 = 单二进制 pa_compiler。
+# 拼接复用 R28/R29 已对拍的 pa 前端（selfhost/parser.py）与后端发射器（selfhost/asm.py），
+# lower.py 负责 AST -> stage0 `-O0` IR 文本（canonical 路径），本文件负责驱动/子集判定。
 #
 # 用法：pa_compiler <src.py> <out.s> [--stats] [--mode=native|canonical|auto]
-#   先只支持 -O0 简单程序子集：int 标量、四则/整除/取模、比较、and/or/not、if/elif/else、
-#   while/break/continue、函数（含递归）、print(int)/print(str)/print()。
-#   canonical 路径（复用 asm.py 逐字节对拍）见 README 的 TODO。
+#   * --mode=canonical（R30 新增）：AST -> selfhost/lower.py -> 忠实 stage0 IR 文本
+#     -> selfhost/asm.py 的 parse_ir/emit_module；对 int 子集产出与 stage0 `asm -O0`
+#     **逐字节一致**的 .s（IR 同时写 <out.s>.ir 便于诊断）。
+#   * --mode=native（R29）：本文件自己的 %rax/rbp 槽位后端（功能子集更宽：// % str print）。
+#   * --mode=auto（默认）：先 canonical，lower 不支持时回退 native。
+# R30 子集（native 后端，直接发射 x86-64；不依赖 stage0 的 IR）：
+#   int 标量：locals/参数/返回值、+ - * // %、比较、and/or/not、if/elif/else、
+#             while、函数（含递归/互递归，SysV 前 6 个整数参数）、print(int)/print("str")/print()
+#   float    ：字面量、+ - * /、一元 -、比较（NaN 语义按 CPython）、while/if 条件、
+#             print(float)（复用 runtime 的 CPython repr）、int(f)/float(i)、str(f)
+#   str      ：字面量、print(str)、+= / + 拼接、len(s)、str(int)
+#   list[int]：字面量、下标读/写（含负下标）、append、len、for x in xs、+= list
+#   for      ：for i in range(...)（1~3 参数、正/负步长）、for x in list[int]
+#   print    ：多参数（空格分隔），bool 表达式按 CPython 打 True/False
 #
 # 错误策略：不支持的结构一律 raise ValueError -> exit 2，绝不静默产出错误 asm（正确性优先）。
+#
+# 与 runtime 的 ABI：字符串/列表/浮点打印直接调用 stage0 runtime（build/.../rt.o）的导出符号
+# （pa_str_from_cstr / pa_str_concat / pa_str_from_i64 / pa_str_from_f64 / pa_list_new /
+#  pa_list_append / pa_list_get / pa_list_set / pa_print_str / pa_print_f64），
+# 与 stage0 后端同一套数据布局，避免在自举后端里复刻容器/浮点 repr。
+# 本后端不做 RC 管理（不 dec 即不释放；e2e 用例进程级短命，语义不受影响）。
 import sys
 import time
 
@@ -49,7 +66,6 @@ def maybe_grp(n: Node, label: str) -> list[Node]:
 
 
 def leaf_name(n: Node) -> str:
-    # LEAF head: Name(x) / Constant(3) / Pass / Break ...
     return head_args(n.head)
 
 
@@ -59,54 +75,314 @@ def name_of(n: Node) -> str:
     return leaf_name(n)
 
 
+def is_num(t: str) -> bool:
+    return t == "int" or t == "float"
+
+
+def ann_type(n: Node) -> str:
+    # 注解子集：int / float / str / None / list[int]
+    if n.kind == "LEAF" and n.head[0:5] == "Name(":
+        nm: str = leaf_name(n)
+        if nm == "int":
+            return "int"
+        if nm == "float":
+            return "float"
+        if nm == "str":
+            return "str"
+        if nm == "None":
+            return "none"
+        unsup("unsupported annotation: " + nm)
+    if n.kind == "LEAF" and n.head == "Constant(None)":
+        return "none"
+    if n.kind == "BIN" and n.head == "Subscript":
+        if len(n.kids) == 2 and n.kids[0].kind == "LEAF" and n.kids[0].head == "Name(list)":
+            el: str = ann_type(n.kids[1])
+            if el != "int":
+                unsup("only list[int] is supported, got list[" + el + "]")
+            return "list[int]"
+        unsup("unsupported annotation (only list[int] is supported)")
+    unsup("unsupported annotation " + n.head)
+    return "int"
+
+
+def is_bool_expr(n: Node) -> bool:
+    # 只用于 print：CPython 的 print(比较/not/and-or) 打 True/False。
+    if n.kind == "CMP":
+        return True
+    if n.kind == "BIN":
+        if n.head[0:8] == "UnaryOp(" and head_args(n.head) == "not":
+            return True
+        if n.head[0:7] == "BoolOp(":
+            i: int = 0
+            while i < len(n.kids):
+                if not is_bool_expr(n.kids[i]):
+                    return False
+                i += 1
+            return True
+    if n.kind == "LEAF" and (n.head == "Name(True)" or n.head == "Name(False)"):
+        return True
+    if n.kind == "LEAF" and (n.head == "Constant(True)" or n.head == "Constant(False)"):
+        return True
+    return False
+
+
+def is_float_text(txt: str) -> bool:
+    if txt.find(".") >= 0:
+        return True
+    if txt.find("e") >= 0 or txt.find("E") >= 0:
+        return True
+    return False
+
+
+def const_kind(txt: str) -> str:
+    # dump 里的常量文本（float 字面量已由 align_float_literals 改写成源码原文）
+    if len(txt) == 0:
+        unsup("empty constant")
+    c0: str = txt[0]
+    if c0 == chr(34) or c0 == chr(39):
+        return "str"
+    if txt == "True" or txt == "False":
+        return "int"
+    if txt == "None" or txt == "Ellipsis":
+        unsup("constant " + txt)
+    if txt[0:4] == "big ":
+        unsup("big int literal")
+    if len(txt) >= 3 and txt[len(txt) - 3:len(txt)] == "u64":
+        unsup("u64 literal")
+    if txt[len(txt) - 1:len(txt)] == "j":
+        unsup("complex literal")
+    if is_float_text(txt):
+        return "float"
+    return "int"
+
+
 def int_const(n: Node) -> int:
     txt: str = leaf_name(n)
+    if const_kind(txt) != "int":
+        unsup("expected int constant, got " + txt)
     if txt == "True":
         return 1
     if txt == "False":
         return 0
-    if len(txt) > 0 and (txt[0] == chr(34) or txt[0] == chr(39)):
-        unsup("string constant in int position")
-    if txt.find(".") >= 0 or txt.find("e") >= 0:
-        unsup("float/intbig constant: " + txt)
     return int(txt)
 
 
-def check_int_annot(n: Node) -> None:
-    if n.kind == "LEAF" and n.head == "Name(int)":
-        return
-    unsup("only int annotations supported, got " + n.head)
+def str_const_value(n: Node) -> str:
+    # dump 里 str 常量的文本是 quote_str 的转义形态；解回原始 UTF-8 值。
+    raw: str = leaf_name(n)
+    if len(raw) < 2:
+        unsup("bad string constant")
+    q: str = raw[0]
+    if q != chr(34) and q != chr(39):
+        unsup("bad string constant")
+    body: str = raw[1:len(raw) - 1]
+    out: str = ""
+    i: int = 0
+    while i < len(body):
+        c: str = body[i]
+        if c == chr(92):
+            if i + 1 >= len(body):
+                unsup("bad string escape")
+            d: str = body[i + 1]
+            if d == chr(92):
+                out += chr(92)
+            elif d == chr(34):
+                out += chr(34)
+            elif d == chr(39):
+                out += chr(39)
+            elif d == "n":
+                out += chr(10)
+            elif d == "t":
+                out += chr(9)
+            else:
+                unsup("unsupported string escape " + d)
+            i += 2
+            continue
+        out += c
+        i += 1
+    i = 0
+    while i < len(out):
+        o: int = ord(out[i])
+        if o < 32 and o != 9 and o != 10:
+            unsup("control character in string literal")
+        i += 1
+    return out
 
 
-def is_bool_expr(n: Node) -> bool:
-    if n.kind == "CMP":
+def float_asm_text(txt: str) -> str:
+    # 源码原文 -> GNU as 的 .double 字面量
+    s: str = ""
+    i: int = 0
+    while i < len(txt):
+        if txt[i] != "_":
+            s += txt[i]
+        i += 1
+    if len(s) == 0:
+        unsup("empty float literal")
+    if s[0] == ".":
+        s = "0" + s
+    if s[len(s) - 1] == ".":
+        s += "0"
+    return s
+
+
+def is_numeric_const_text(txt: str) -> bool:
+    if len(txt) == 0:
+        return False
+    if txt[0:4] == "big ":
         return True
-    if n.kind == "BIN":
-        a: str = head_args(n.head)
-        if n.head[0:7] == "BoolOp(" or a == "not":
-            return True
+    c0: str = txt[0]
+    if c0 >= "0" and c0 <= "9":
+        return True
+    if c0 == ".":
+        return True
     return False
 
 
-class Ctx:
+def collect_consts(n: Node, out: list[Node]) -> None:
+    if n.kind == "LEAF":
+        if n.head[0:9] == "Constant(":
+            txt: str = leaf_name(n)
+            if is_numeric_const_text(txt):
+                out.append(n)
+        return
+    i: int = 0
+    while i < len(n.kids):
+        collect_consts(n.kids[i], out)
+        i += 1
+    i = 0
+    while i < len(n.groups):
+        g: Group = n.groups[i]
+        j: int = 0
+        while j < len(g.kids):
+            collect_consts(g.kids[j], out)
+            j += 1
+        i += 1
+
+
+def align_float_literals(mod: Node, toks: list[Tok]) -> None:
+    # 关键：R28 parser 的 dump 形状里 float 常量只保留 format(fval,'.6g')
+    # （整数值 float 会退化成 int 文本，>6 位有效数字会丢精度）。这里按
+    # 「源码 token 顺序 == AST 常量先序」做一次对齐，把每个 float 常量节点的
+    # head 改写成**源码原文**（.double 交给 gas 做正确舍入），并对不齐的
+    # 文件 fail-closed（不支持的结构不猜）。
+    has_float: bool = False
+    i: int = 0
+    while i < len(toks):
+        if toks[i].kind == "FLOAT":
+            has_float = True
+        i += 1
+    if not has_float:
+        return
+    exp: list[str] = []
+    raws: list[str] = []
+    isf: list[bool] = []
+    for t in toks:
+        k: str = t.kind
+        if k == "INT":
+            exp.append(str(t.ival))
+            raws.append("")
+            isf.append(False)
+        elif k == "INTU64":
+            exp.append(t.text + "u64")
+            raws.append("")
+            isf.append(False)
+        elif k == "INTBIG":
+            exp.append("big " + t.text)
+            raws.append("")
+            isf.append(False)
+        elif k == "FLOAT":
+            exp.append(format(t.fval, '.6g'))
+            raws.append(t.text)
+            isf.append(True)
+        elif k == "COMPLEX":
+            exp.append(format(t.fval, '.6g') + "j")
+            raws.append("")
+            isf.append(False)
+    nodes: list[Node] = []
+    collect_consts(mod, nodes)
+    if len(nodes) != len(exp):
+        unsup("numeric literal alignment failed (AST " + str(len(nodes)) +
+              " consts vs " + str(len(exp)) + " numeric tokens); file uses constructs outside the subset")
+    j: int = 0
+    while j < len(nodes):
+        cur: str = leaf_name(nodes[j])
+        if cur != exp[j]:
+            unsup("numeric literal ordering mismatch at #" + str(j) + ": " + cur + " vs " + exp[j])
+        j += 1
+    j = 0
+    while j < len(nodes):
+        if isf[j]:
+            nodes[j].head = "Constant(" + raws[j] + ")"
+        j += 1
+
+
+class FnSig:
+    names: list[str]
+    ptypes: list[str]
+    ret: str
     def __init__(self) -> None:
-        self.locals: dict[str, int] = {}
-        self.nslots: int = 0
-        self.cur: int = 0
-        self.maxtemp: int = 0
-        self.body: list[str] = []
-        self.epl: str = ""
-        self.breaks: list[str] = []
-        self.conts: list[str] = []
+        self.names = []
+        self.ptypes = []
+        self.ret = "none"
+
+
+class CmpRes:
+    slot: int
+    lt: str
+    rt: str
+    def __init__(self) -> None:
+        self.slot = 0
+        self.lt = "int"
+        self.rt = "int"
+
+
+class Ctx:
+    locals: dict[str, int]
+    types: dict[str, str]
+    nslots: int
+    cur: int
+    maxtemp: int
+    body: list[str]
+    epl: str
+    rettype: str
+    breaks: list[str]
+    conts: list[str]
+    def __init__(self) -> None:
+        self.locals = {}
+        self.types = {}
+        self.nslots = 0
+        self.cur = 0
+        self.maxtemp = 0
+        self.body = []
+        self.epl = ""
+        self.rettype = "none"
+        self.breaks = []
+        self.conts = []
+
+
+AREGS: list[str] = ["%rdi", "%rsi", "%rdx", "%rcx", "%r8", "%r9"]
+FREGS: list[str] = ["%xmm0", "%xmm1", "%xmm2", "%xmm3", "%xmm4", "%xmm5", "%xmm6", "%xmm7"]
 
 
 class Native:
+    text: list[str]
+    fnorder: list[str]
+    fnsyms: dict[str, str]
+    sigs: dict[str, FnSig]
+    labeln: int
+    cstrs: list[str]
+    fconsts: list[str]
+    need_signflag: bool
     def __init__(self) -> None:
-        self.text: list[str] = []
-        self.fnorder: list[str] = []
-        self.fnsyms: dict[str, str] = {}
-        self.labeln: int = 0
-        self.strs: list[str] = []
+        self.text = []
+        self.fnorder = []
+        self.fnsyms = {}
+        self.sigs = {}
+        self.labeln = 0
+        self.cstrs = []
+        self.fconsts = []
+        self.need_signflag = False
 
     def new_label(self) -> str:
         self.labeln += 1
@@ -114,6 +390,14 @@ class Native:
 
     def slot_off(self, idx: int) -> str:
         return "-" + str(8 * (idx + 1)) + "(%rbp)"
+
+    def add_cstr(self, s: str) -> int:
+        self.cstrs.append(s)
+        return len(self.cstrs) - 1
+
+    def add_fconst(self, s: str) -> int:
+        self.fconsts.append(float_asm_text(s))
+        return len(self.fconsts) - 1
 
     def alloc_local(self, ctx: Ctx, name: str) -> int:
         if name in ctx.locals:
@@ -129,6 +413,11 @@ class Native:
         unsup("unknown local: " + name)
         return 0
 
+    def var_type(self, ctx: Ctx, name: str) -> str:
+        if not (name in ctx.types):
+            unsup("variable used before it is typed: " + name)
+        return ctx.types[name]
+
     def temp_open(self, ctx: Ctx) -> int:
         idx: int = ctx.nslots + ctx.cur
         ctx.cur += 1
@@ -141,6 +430,12 @@ class Native:
 
     def emit(self, ctx: Ctx, line: str) -> None:
         ctx.body.append(line)
+
+    def store_reg(self, ctx: Ctx, t: str, slot: int) -> None:
+        if t == "float":
+            self.emit(ctx, "\tmovsd %xmm0, " + self.slot_off(slot))
+        else:
+            self.emit(ctx, "\tmovq %rax, " + self.slot_off(slot))
 
     # ---- 局部变量预扫描：先定槽位，tempidx 才稳定 ----
     def collect_locals(self, ctx: Ctx, stmts: list[Node]) -> None:
@@ -155,65 +450,156 @@ class Native:
                         self.collect_locals(ctx, g.kids)
             elif st.kind == "WHILE":
                 self.collect_locals(ctx, grp(st, "body:"))
+            elif st.kind == "FOR":
+                tg2: list[Node] = grp(st, "target:")
+                if tg2[0].kind == "LEAF" and tg2[0].head[0:5] == "Name(":
+                    self.alloc_local(ctx, name_of(tg2[0]))
+                self.collect_locals(ctx, grp(st, "body:"))
 
-    # ---- 表达式：结果在 %rax ----
-    def gen_expr(self, ctx: Ctx, n: Node) -> None:
+    # ---- 表达式：结果在 %rax（int/str/list/bool）或 %xmm0（float）；返回静态类型 ----
+    def gen_expr(self, ctx: Ctx, n: Node) -> str:
         if n.kind == "LEAF":
             if n.head[0:5] == "Name(":
                 nm: str = leaf_name(n)
                 if nm == "True":
                     self.emit(ctx, "\tmovl $1, %eax")
-                elif nm == "False":
+                    return "int"
+                if nm == "False":
                     self.emit(ctx, "\txorl %eax, %eax")
+                    return "int"
+                if nm == "None":
+                    self.emit(ctx, "\txorl %eax, %eax")
+                    return "none"
+                t: str = self.var_type(ctx, nm)
+                idx: int = self.local_slot(ctx, nm)
+                if t == "float":
+                    self.emit(ctx, "\tmovsd " + self.slot_off(idx) + ", %xmm0")
                 else:
-                    idx: int = self.local_slot(ctx, nm)
                     self.emit(ctx, "\tmovq " + self.slot_off(idx) + ", %rax")
-            elif n.head[0:9] == "Constant(":
+                return t
+            if n.head[0:9] == "Constant(":
+                k: str = const_kind(leaf_name(n))
+                if k == "str":
+                    txt: str = str_const_value(n)
+                    ci: int = self.add_cstr(txt)
+                    self.emit(ctx, "\tleaq .LpaC" + str(ci) + "(%rip), %rdi")
+                    self.emit(ctx, "\tcall pa_str_from_cstr")
+                    return "str"
+                if k == "float":
+                    fi: int = self.add_fconst(leaf_name(n))
+                    self.emit(ctx, "\tmovsd .LpaF" + str(fi) + "(%rip), %xmm0")
+                    return "float"
                 v: int = int_const(n)
                 if v >= -2147483648 and v <= 2147483647:
                     self.emit(ctx, "\tmovq $" + str(v) + ", %rax")
                 else:
                     self.emit(ctx, "\tmovabsq $" + str(v) + ", %rax")
-            else:
-                unsup("expr leaf " + n.head)
-            return
+                return "int"
+            unsup("expr leaf " + n.head)
+            return "int"
         if n.kind == "BIN":
             op: str = head_args(n.head)
             if n.head[0:6] == "BinOp(":
-                self.gen_binop(ctx, op, n.kids[0], n.kids[1])
-                return
+                return self.gen_binop(ctx, op, n.kids[0], n.kids[1])
             if n.head[0:8] == "UnaryOp(":
-                if op == "-":
-                    self.gen_expr(ctx, n.kids[0])
-                    self.emit(ctx, "\tnegq %rax")
-                    return
-                if op == "not":
-                    self.gen_expr(ctx, n.kids[0])
-                    self.emit(ctx, "\ttestq %rax, %rax")
-                    self.emit(ctx, "\tsete %al")
-                    self.emit(ctx, "\tmovzbq %al, %rax")
-                    return
-                unsup("unary op " + op)
+                return self.gen_unary(ctx, op, n.kids[0])
+            if n.head == "Subscript":
+                return self.gen_subscript(ctx, n)
+            if n.head == "Attribute(.append)":
+                unsup("list.append used as a value (only statement form supported)")
             unsup("expr bin " + n.head)
-            return
+            return "int"
         if n.kind == "CMP":
-            self.gen_compare_val(ctx, n)
-            return
+            return self.gen_compare_val(ctx, n)
         if n.kind == "CALL":
-            self.gen_call(ctx, n)
-            return
+            return self.gen_call(ctx, n)
+        if n.kind == "SEQ" and n.head == "List":
+            return self.gen_list(ctx, n)
         unsup("expression kind " + n.kind + " (" + n.head + ")")
+        return "int"
 
-    def gen_binop(self, ctx: Ctx, op: str, left: Node, right: Node) -> None:
+    def gen_unary(self, ctx: Ctx, op: str, kid: Node) -> str:
+        if op == "+":
+            return self.gen_expr(ctx, kid)
+        if op == "-":
+            t: str = self.gen_expr(ctx, kid)
+            if t == "int":
+                self.emit(ctx, "\tnegq %rax")
+                return "int"
+            if t == "float":
+                self.need_signflag = True
+                self.emit(ctx, "\tmovq .LpaSign(%rip), %xmm1")
+                self.emit(ctx, "\txorpd %xmm1, %xmm0")
+                return "float"
+            unsup("unary - on " + t)
+        if op == "not":
+            t = self.gen_expr(ctx, kid)
+            if t == "float":
+                self.emit(ctx, "\txorpd %xmm1, %xmm1")
+                self.emit(ctx, "\tucomisd %xmm1, %xmm0")
+                self.emit(ctx, "\tsete %al")
+                self.emit(ctx, "\tsetnp %cl")
+                self.emit(ctx, "\tandb %cl, %al")
+                self.emit(ctx, "\tmovzbq %al, %rax")
+                return "bool"
+            if t == "int":
+                self.emit(ctx, "\ttestq %rax, %rax")
+                self.emit(ctx, "\tsete %al")
+                self.emit(ctx, "\tmovzbq %al, %rax")
+                return "bool"
+            if t == "str" or t == "list[int]":
+                self.emit(ctx, "\tmovq (%rax), %rax")
+                self.emit(ctx, "\ttestq %rax, %rax")
+                self.emit(ctx, "\tsete %al")
+                self.emit(ctx, "\tmovzbq %al, %rax")
+                return "bool"
+            unsup("unary not on " + t)
+        unsup("unary op " + op)
+        return "int"
+
+    def gen_binop(self, ctx: Ctx, op: str, left: Node, right: Node) -> str:
         t: int = self.temp_open(ctx)
-        self.gen_expr(ctx, left)
-        self.emit(ctx, "\tmovq %rax, " + self.slot_off(t))
-        self.gen_expr(ctx, right)
-        self.apply_binop(ctx, op, t)
+        lt: str = self.gen_expr(ctx, left)
+        self.store_reg(ctx, lt, t)
+        rt: str = self.gen_expr(ctx, right)
+        res: str = "int"
+        if op == "+" and lt == "str" and rt == "str":
+            self.emit(ctx, "\tmovq " + self.slot_off(t) + ", %rdi")
+            self.emit(ctx, "\tmovq %rax, %rsi")
+            self.emit(ctx, "\tcall pa_str_concat")
+            res = "str"
+        elif lt == "int" and rt == "int" and op != "/":
+            self.apply_binop(ctx, op, t)
+            res = "int"
+        elif is_num(lt) and is_num(rt):
+            # 浮点路径：先把右值（%rax）转进 %xmm0，再取左值 -> %xmm1（顺序不能反：
+            # 左值 int 需要借 %rax，会覆盖右值）
+            if rt == "int":
+                self.emit(ctx, "\tcvtsi2sdq %rax, %xmm0")
+            if lt == "float":
+                self.emit(ctx, "\tmovsd " + self.slot_off(t) + ", %xmm1")
+            else:
+                self.emit(ctx, "\tmovq " + self.slot_off(t) + ", %rax")
+                self.emit(ctx, "\tcvtsi2sdq %rax, %xmm1")
+            if op == "+":
+                self.emit(ctx, "\taddsd %xmm0, %xmm1")
+            elif op == "-":
+                self.emit(ctx, "\tsubsd %xmm0, %xmm1")
+            elif op == "*":
+                self.emit(ctx, "\tmulsd %xmm0, %xmm1")
+            elif op == "/":
+                self.emit(ctx, "\tdivsd %xmm0, %xmm1")
+            else:
+                unsup("float binary op " + op)
+            self.emit(ctx, "\tmovsd %xmm1, %xmm0")
+            res = "float"
+        else:
+            unsup("binary op " + op + " on " + lt + " / " + rt)
         self.temp_close(ctx)
+        return res
 
-    # 左值在槽 t，右值在 %rax；结果回 %rax
     def apply_binop(self, ctx: Ctx, op: str, t: int) -> None:
+        # 左值在槽 t，右值在 %rax；结果回 %rax（int 语义）
         if op == "+":
             self.emit(ctx, "\tmovq " + self.slot_off(t) + ", %rcx")
             self.emit(ctx, "\taddq %rcx, %rax")
@@ -230,6 +616,19 @@ class Native:
         if op == "//":
             self.emit(ctx, "\tmovq %rax, %r8")
             self.emit(ctx, "\tmovq " + self.slot_off(t) + ", %rax")
+            self.emit(ctx, "\ttestq %r8, %r8")
+            z1: str = self.new_label()
+            self.emit(ctx, "\tjne " + z1)
+            self.emit(ctx, "\tcall pa_panic_div0")
+            self.emit(ctx, z1 + ":")
+            self.emit(ctx, "\tcmpq $-1, %r8")
+            m1: str = self.new_label()
+            self.emit(ctx, "\tjne " + m1)
+            self.emit(ctx, "\tmovabsq $0x8000000000000000, %rcx")
+            self.emit(ctx, "\tcmpq %rcx, %rax")
+            self.emit(ctx, "\tjne " + m1)
+            self.emit(ctx, "\tcall pa_panic_overflow")
+            self.emit(ctx, m1 + ":")
             self.emit(ctx, "\tcqto")
             self.emit(ctx, "\tidivq %r8")
             self.emit(ctx, "\ttestq %rdx, %rdx")
@@ -243,6 +642,19 @@ class Native:
         if op == "%":
             self.emit(ctx, "\tmovq %rax, %r8")
             self.emit(ctx, "\tmovq " + self.slot_off(t) + ", %rax")
+            self.emit(ctx, "\ttestq %r8, %r8")
+            z2: str = self.new_label()
+            self.emit(ctx, "\tjne " + z2)
+            self.emit(ctx, "\tcall pa_panic_div0")
+            self.emit(ctx, z2 + ":")
+            self.emit(ctx, "\tcmpq $-1, %r8")
+            m2: str = self.new_label()
+            self.emit(ctx, "\tjne " + m2)
+            self.emit(ctx, "\tmovabsq $0x8000000000000000, %rcx")
+            self.emit(ctx, "\tcmpq %rcx, %rax")
+            self.emit(ctx, "\tjne " + m2)
+            self.emit(ctx, "\tcall pa_panic_overflow")
+            self.emit(ctx, m2 + ":")
             self.emit(ctx, "\tcqto")
             self.emit(ctx, "\tidivq %r8")
             self.emit(ctx, "\tmovq %rdx, %rax")
@@ -256,6 +668,17 @@ class Native:
             self.emit(ctx, d2 + ":")
             return
         unsup("binary op " + op)
+
+    # 左值（槽 t）→ %xmm1；右值类型 rt 已在 %rax/%xmm0
+    def float_operands(self, ctx: Ctx, t: int, lt: str, rt: str) -> None:
+        # 右值在 %rax/%xmm0；先转右值（int 需要 %rax），再取左值，避免覆盖。
+        if rt == "int":
+            self.emit(ctx, "\tcvtsi2sdq %rax, %xmm0")
+        if lt == "float":
+            self.emit(ctx, "\tmovsd " + self.slot_off(t) + ", %xmm1")
+        else:
+            self.emit(ctx, "\tmovq " + self.slot_off(t) + ", %rax")
+            self.emit(ctx, "\tcvtsi2sdq %rax, %xmm1")
 
     def cmp_jcc(self, op: str) -> str:
         if op == "==":
@@ -273,95 +696,386 @@ class Native:
         unsup("comparison op " + op)
         return "je"
 
-    def gen_compare_operands(self, ctx: Ctx, n: Node) -> int:
+    def invert_jcc(self, jcc: str) -> str:
+        if jcc == "je":
+            return "jne"
+        if jcc == "jne":
+            return "je"
+        if jcc == "jl":
+            return "jge"
+        if jcc == "jle":
+            return "jg"
+        if jcc == "jg":
+            return "jle"
+        if jcc == "jge":
+            return "jl"
+        unsup("cannot invert " + jcc)
+        return "je"
+
+    def cmp_prepare(self, ctx: Ctx, n: Node) -> CmpRes:
         if len(n.labels) != 1 or len(n.kids) != 2:
             unsup("chained comparison")
-        t: int = self.temp_open(ctx)
-        self.gen_expr(ctx, n.kids[0])
-        self.emit(ctx, "\tmovq %rax, " + self.slot_off(t))
-        self.gen_expr(ctx, n.kids[1])
-        self.emit(ctx, "\tmovq " + self.slot_off(t) + ", %rcx")
-        self.emit(ctx, "\tcmpq %rax, %rcx")
-        return t
+        r: CmpRes = CmpRes()
+        r.slot = self.temp_open(ctx)
+        r.lt = self.gen_expr(ctx, n.kids[0])
+        self.store_reg(ctx, r.lt, r.slot)
+        r.rt = self.gen_expr(ctx, n.kids[1])
+        if not is_num(r.lt) or not is_num(r.rt):
+            unsup("comparison on " + r.lt + " / " + r.rt)
+        return r
 
-    def gen_compare_val(self, ctx: Ctx, n: Node) -> None:
-        t: int = self.gen_compare_operands(ctx, n)
-        jcc: str = self.cmp_jcc(n.labels[0])
-        ltrue: str = self.new_label()
-        ldone: str = self.new_label()
-        self.emit(ctx, "\t" + jcc + " " + ltrue)
-        self.emit(ctx, "\txorl %eax, %eax")
-        self.emit(ctx, "\tjmp " + ldone)
-        self.emit(ctx, ltrue + ":")
-        self.emit(ctx, "\tmovl $1, %eax")
-        self.emit(ctx, ldone + ":")
+    # 生成比较结果值（%rax = 0/1）
+    def gen_compare_val(self, ctx: Ctx, n: Node) -> str:
+        r: CmpRes = self.cmp_prepare(ctx, n)
+        op: str = n.labels[0]
+        if r.lt == "int" and r.rt == "int":
+            self.emit(ctx, "\tmovq " + self.slot_off(r.slot) + ", %rcx")
+            self.emit(ctx, "\tcmpq %rax, %rcx")
+            jcc: str = self.cmp_jcc(op)
+            ltrue: str = self.new_label()
+            ldone: str = self.new_label()
+            self.emit(ctx, "\t" + jcc + " " + ltrue)
+            self.emit(ctx, "\txorl %eax, %eax")
+            self.emit(ctx, "\tjmp " + ldone)
+            self.emit(ctx, ltrue + ":")
+            self.emit(ctx, "\tmovl $1, %eax")
+            self.emit(ctx, ldone + ":")
+        else:
+            self.float_operands(ctx, r.slot, r.lt, r.rt)
+            if op == "==":
+                self.emit(ctx, "\tucomisd %xmm0, %xmm1")
+                self.emit(ctx, "\tsetnp %al")
+                self.emit(ctx, "\tsete %cl")
+                self.emit(ctx, "\tandb %cl, %al")
+            elif op == "!=":
+                self.emit(ctx, "\tucomisd %xmm0, %xmm1")
+                self.emit(ctx, "\tsetp %al")
+                self.emit(ctx, "\tsetne %cl")
+                self.emit(ctx, "\torb %cl, %al")
+            elif op == "<":
+                self.emit(ctx, "\tucomisd %xmm0, %xmm1")
+                self.emit(ctx, "\tsetb %al")
+                self.emit(ctx, "\tsetnp %cl")
+                self.emit(ctx, "\tandb %cl, %al")
+            elif op == "<=":
+                self.emit(ctx, "\tucomisd %xmm0, %xmm1")
+                self.emit(ctx, "\tsetbe %al")
+                self.emit(ctx, "\tsetnp %cl")
+                self.emit(ctx, "\tandb %cl, %al")
+            elif op == ">":
+                self.emit(ctx, "\tucomisd %xmm1, %xmm0")
+                self.emit(ctx, "\tsetb %al")
+                self.emit(ctx, "\tsetnp %cl")
+                self.emit(ctx, "\tandb %cl, %al")
+            elif op == ">=":
+                self.emit(ctx, "\tucomisd %xmm1, %xmm0")
+                self.emit(ctx, "\tsetbe %al")
+                self.emit(ctx, "\tsetnp %cl")
+                self.emit(ctx, "\tandb %cl, %al")
+            else:
+                unsup("comparison op " + op)
+            self.emit(ctx, "\tmovzbq %al, %rax")
+        self.temp_close(ctx)
+        return "bool"
+
+    def float_cmp_setup(self, ctx: Ctx, r: CmpRes) -> None:
+        self.float_operands(ctx, r.slot, r.lt, r.rt)
+
+    # 比较分支：tl/fl 两个目标都非空
+    def gen_compare_branch(self, ctx: Ctx, n: Node, tl: str, fl: str) -> None:
+        r: CmpRes = self.cmp_prepare(ctx, n)
+        op: str = n.labels[0]
+        if r.lt == "int" and r.rt == "int":
+            self.emit(ctx, "\tmovq " + self.slot_off(r.slot) + ", %rcx")
+            self.emit(ctx, "\tcmpq %rax, %rcx")
+            jcc: str = self.cmp_jcc(op)
+            if tl != "":
+                self.emit(ctx, "\t" + jcc + " " + tl)
+                if fl != "":
+                    self.emit(ctx, "\tjmp " + fl)
+            else:
+                inv: str = self.invert_jcc(jcc)
+                self.emit(ctx, "\t" + inv + " " + fl)
+        else:
+            self.float_cmp_setup(ctx, r)
+            if op == "==":
+                self.emit(ctx, "\tucomisd %xmm0, %xmm1")
+                self.emit(ctx, "\tjp " + fl)
+                self.emit(ctx, "\tje " + tl)
+                self.emit(ctx, "\tjmp " + fl)
+            elif op == "!=":
+                self.emit(ctx, "\tucomisd %xmm0, %xmm1")
+                self.emit(ctx, "\tjp " + tl)
+                self.emit(ctx, "\tjne " + tl)
+                self.emit(ctx, "\tjmp " + fl)
+            elif op == "<":
+                self.emit(ctx, "\tucomisd %xmm0, %xmm1")
+                self.emit(ctx, "\tjp " + fl)
+                self.emit(ctx, "\tjb " + tl)
+                self.emit(ctx, "\tjmp " + fl)
+            elif op == "<=":
+                self.emit(ctx, "\tucomisd %xmm0, %xmm1")
+                self.emit(ctx, "\tjp " + fl)
+                self.emit(ctx, "\tjbe " + tl)
+                self.emit(ctx, "\tjmp " + fl)
+            elif op == ">":
+                self.emit(ctx, "\tucomisd %xmm1, %xmm0")
+                self.emit(ctx, "\tjp " + fl)
+                self.emit(ctx, "\tjb " + tl)
+                self.emit(ctx, "\tjmp " + fl)
+            elif op == ">=":
+                self.emit(ctx, "\tucomisd %xmm1, %xmm0")
+                self.emit(ctx, "\tjp " + fl)
+                self.emit(ctx, "\tjbe " + tl)
+                self.emit(ctx, "\tjmp " + fl)
+            else:
+                unsup("comparison op " + op)
         self.temp_close(ctx)
 
-    def gen_call(self, ctx: Ctx, n: Node) -> None:
+    def gen_subscript(self, ctx: Ctx, n: Node) -> str:
+        if len(n.kids) != 2:
+            unsup("subscript form")
+        bt: str = self.gen_expr(ctx, n.kids[0])
+        if bt != "list[int]":
+            unsup("subscript on " + bt + " (only list[int])")
+        t: int = self.temp_open(ctx)
+        self.emit(ctx, "\tmovq %rax, " + self.slot_off(t))
+        it: str = self.gen_expr(ctx, n.kids[1])
+        if it != "int":
+            unsup("list index must be int, got " + it)
+        self.emit(ctx, "\tmovq " + self.slot_off(t) + ", %rdi")
+        self.emit(ctx, "\tmovq %rax, %rsi")
+        self.emit(ctx, "\tcall pa_list_get")
+        self.temp_close(ctx)
+        return "int"
+
+    def gen_list(self, ctx: Ctx, n: Node) -> str:
+        # list[int] 字面量：malloc 头在 runtime 里（pa_list_new），逐元素 append。
+        cnt: int = len(n.kids)
+        self.emit(ctx, "\tmovq $" + str(cnt) + ", %rdi")
+        self.emit(ctx, "\txorl %esi, %esi")
+        self.emit(ctx, "\tcall pa_list_new")
+        t: int = self.temp_open(ctx)
+        self.emit(ctx, "\tmovq %rax, " + self.slot_off(t))
+        i: int = 0
+        while i < cnt:
+            kt: str = self.gen_expr(ctx, n.kids[i])
+            if kt != "int":
+                unsup("list[int] literal element type " + kt)
+            self.emit(ctx, "\tmovq " + self.slot_off(t) + ", %rdi")
+            self.emit(ctx, "\tmovq %rax, %rsi")
+            self.emit(ctx, "\txorl %edx, %edx")
+            self.emit(ctx, "\tcall pa_list_append")
+            i += 1
+        self.emit(ctx, "\tmovq " + self.slot_off(t) + ", %rax")
+        self.temp_close(ctx)
+        return "list[int]"
+
+    def gen_call(self, ctx: Ctx, n: Node) -> str:
         fk: list[Node] = grp(n, "func:")
         args: list[Node] = maybe_grp(n, "args:")
-        if fk[0].kind != "LEAF" or fk[0].head[0:5] != "Name(":
+        i: int = 0
+        while i < len(n.groups):
+            lab: str = n.groups[i].label
+            if lab[0:8] == "keyword " or lab[0:10] == "keyword **":
+                unsup("keyword arguments")
+            i += 1
+        fnode: Node = fk[0]
+        if fnode.kind == "BIN" and fnode.head[0:11] == "Attribute(.":
+            aname: str = fnode.head[11:len(fnode.head) - 1]
+            if aname != "append":
+                unsup("method ." + aname)
+            if len(args) != 1:
+                unsup("list.append takes exactly 1 argument")
+            bt: str = self.gen_expr(ctx, fnode.kids[0])
+            if bt != "list[int]":
+                unsup("append on " + bt)
+            t: int = self.temp_open(ctx)
+            self.emit(ctx, "\tmovq %rax, " + self.slot_off(t))
+            vt: str = self.gen_expr(ctx, args[0])
+            if vt != "int":
+                unsup("append value must be int, got " + vt)
+            self.emit(ctx, "\tmovq " + self.slot_off(t) + ", %rdi")
+            self.emit(ctx, "\tmovq %rax, %rsi")
+            self.emit(ctx, "\txorl %edx, %edx")
+            self.emit(ctx, "\tcall pa_list_append")
+            self.temp_close(ctx)
+            return "none"
+        if fnode.kind != "LEAF" or fnode.head[0:5] != "Name(":
             unsup("indirect call")
-        fname: str = leaf_name(fk[0])
+        fname: str = leaf_name(fnode)
         if fname == "print":
             self.gen_print(ctx, args)
-            return
-        if not (fname in self.fnsyms):
+            return "none"
+        if fname == "len":
+            if len(args) != 1:
+                unsup("len takes exactly 1 argument")
+            t2: str = self.gen_expr(ctx, args[0])
+            if t2 != "list[int]" and t2 != "str":
+                unsup("len of " + t2)
+            self.emit(ctx, "\tmovq (%rax), %rax")
+            return "int"
+        if fname == "str":
+            if len(args) != 1:
+                unsup("str takes exactly 1 argument")
+            t3: str = self.gen_expr(ctx, args[0])
+            if t3 == "str":
+                return "str"
+            if t3 == "int":
+                self.emit(ctx, "\tmovq %rax, %rdi")
+                self.emit(ctx, "\tcall pa_str_from_i64")
+                return "str"
+            if t3 == "float":
+                self.emit(ctx, "\tcall pa_str_from_f64")
+                return "str"
+            unsup("str(" + t3 + ")")
+        if fname == "int":
+            if len(args) != 1:
+                unsup("int takes exactly 1 argument")
+            t4: str = self.gen_expr(ctx, args[0])
+            if t4 == "int":
+                return "int"
+            if t4 == "float":
+                # int(float)：cvttsd2si 对 NaN/越界给 INT64_MIN 哨兵；排除恰好 -2^63 后
+                # 调 runtime 的域检查（异常类型/退出码与 stage0、CPython 一致）。
+                self.emit(ctx, "\tcvttsd2siq %xmm0, %rax")
+                self.emit(ctx, "\tmovabsq $0x8000000000000000, %rcx")
+                self.emit(ctx, "\tcmpq %rcx, %rax")
+                fok: str = self.new_label()
+                self.emit(ctx, "\tjne " + fok)
+                self.emit(ctx, "\tmovabsq $0xc3e0000000000000, %rcx")
+                self.emit(ctx, "\tmovq %rcx, %xmm1")
+                self.emit(ctx, "\tucomisd %xmm1, %xmm0")
+                self.emit(ctx, "\tje " + fok)
+                self.emit(ctx, "\tcall pa_int_from_f64_check")
+                self.emit(ctx, fok + ":")
+                return "int"
+            unsup("int(" + t4 + ")")
+        if fname == "float":
+            if len(args) != 1:
+                unsup("float takes exactly 1 argument")
+            t5: str = self.gen_expr(ctx, args[0])
+            if t5 == "float":
+                return "float"
+            if t5 == "int":
+                self.emit(ctx, "\tcvtsi2sdq %rax, %xmm0")
+                return "float"
+            unsup("float(" + t5 + ")")
+        if fname == "range":
+            unsup("range() outside a for-loop")
+        if not (fname in self.sigs):
             unsup("call to unknown/builtin function: " + fname)
-        if len(args) > 6:
-            unsup("more than 6 args")
+        return self.gen_user_call(ctx, fname, args)
+
+    def gen_user_call(self, ctx: Ctx, fname: str, args: list[Node]) -> str:
+        sig: FnSig = self.sigs[fname]
+        if len(args) != len(sig.ptypes):
+            unsup("wrong argument count for " + fname)
         base: int = ctx.nslots + ctx.cur
         i: int = 0
         while i < len(args):
+            want: str = sig.ptypes[i]
+            got: str = self.gen_expr(ctx, args[i])
             t: int = self.temp_open(ctx)
-            self.gen_expr(ctx, args[i])
-            self.emit(ctx, "\tmovq %rax, " + self.slot_off(t))
+            if want == "float":
+                if got == "int":
+                    self.emit(ctx, "\tcvtsi2sdq %rax, %xmm0")
+                elif got != "float":
+                    unsup("argument " + str(i) + " of " + fname + ": " + got + " -> float")
+                self.emit(ctx, "\tmovsd %xmm0, " + self.slot_off(t))
+            else:
+                if got != want:
+                    unsup("argument " + str(i) + " of " + fname + ": " + got + " -> " + want)
+                self.emit(ctx, "\tmovq %rax, " + self.slot_off(t))
             i += 1
-        regs: list[str] = ["%rdi", "%rsi", "%rdx", "%rcx", "%r8", "%r9"]
+        ireg: int = 0
+        freg: int = 0
         j: int = 0
         while j < len(args):
-            self.emit(ctx, "\tmovq " + self.slot_off(base + j) + ", " + regs[j])
+            want2: str = sig.ptypes[j]
+            if want2 == "float":
+                if freg >= 8:
+                    unsup("more than 8 float args")
+                self.emit(ctx, "\tmovsd " + self.slot_off(base + j) + ", " + FREGS[freg])
+                freg += 1
+            else:
+                if ireg >= 6:
+                    unsup("more than 6 integer args")
+                self.emit(ctx, "\tmovq " + self.slot_off(base + j) + ", " + AREGS[ireg])
+                ireg += 1
             j += 1
         self.emit(ctx, "\tcall " + self.fnsyms[fname])
         k: int = 0
         while k < len(args):
             self.temp_close(ctx)
             k += 1
+        return sig.ret
 
     def gen_print(self, ctx: Ctx, args: list[Node]) -> None:
         if len(args) == 0:
             self.emit(ctx, "\tmovl $10, %edi")
             self.emit(ctx, "\tcall putchar@PLT")
             return
-        if len(args) > 1:
-            unsup("print with >1 args")
-        a: Node = args[0]
-        if is_bool_expr(a):
-            unsup("print(bool) unsupported (CPython 打印 True/False)")
-        if a.kind == "LEAF" and a.head[0:9] == "Constant(" and (a.head[9:10] == chr(34) or a.head[9:10] == chr(39)):
-            raw: str = leaf_name(a)
-            txt: str = raw[1:len(raw) - 1]
-            ctx_str: int = 0
-            self.strs.append(txt)
-            si: int = len(self.strs) - 1
-            self.emit(ctx, "\tleaq .Lpas" + str(si) + "(%rip), %rsi")
-            self.emit(ctx, "\tleaq .Lpafmt_s(%rip), %rdi")
-            self.emit(ctx, "\txorl %eax, %eax")
-            self.emit(ctx, "\tcall printf@PLT")
-            return
-        self.gen_expr(ctx, a)
-        self.emit(ctx, "\tmovq %rax, %rsi")
-        self.emit(ctx, "\tleaq .Lpafmt_i(%rip), %rdi")
+        i: int = 0
+        while i < len(args):
+            if i > 0:
+                self.emit(ctx, "\tmovl $32, %edi")
+                self.emit(ctx, "\tcall putchar@PLT")
+            a: Node = args[i]
+            if is_bool_expr(a):
+                self.gen_print_bool(ctx, a)
+            else:
+                t: str = self.gen_expr(ctx, a)
+                if t == "int":
+                    self.emit(ctx, "\tmovq %rax, %rsi")
+                    self.emit(ctx, "\tleaq .Lpafmt_i(%rip), %rdi")
+                    self.emit(ctx, "\txorl %eax, %eax")
+                    self.emit(ctx, "\tcall printf@PLT")
+                elif t == "float":
+                    self.emit(ctx, "\tcall pa_print_f64")
+                elif t == "str":
+                    if a.kind == "LEAF" and a.head[0:9] == "Constant(":
+                        # 字面量走 printf("%s") 快路径（与变量输出逐字节相同）
+                        txt: str = str_const_value(a)
+                        ci: int = self.add_cstr(txt)
+                        self.emit(ctx, "\tleaq .LpaC" + str(ci) + "(%rip), %rsi")
+                        self.emit(ctx, "\tleaq .Lpafmt_s(%rip), %rdi")
+                        self.emit(ctx, "\txorl %eax, %eax")
+                        self.emit(ctx, "\tcall printf@PLT")
+                    else:
+                        self.emit(ctx, "\tmovq %rax, %rdi")
+                        self.emit(ctx, "\tcall pa_print_str")
+                else:
+                    unsup("print(" + t + ")")
+            i += 1
+        self.emit(ctx, "\tmovl $10, %edi")
+        self.emit(ctx, "\tcall putchar@PLT")
+
+    def gen_print_bool(self, ctx: Ctx, a: Node) -> None:
+        lt: str = self.new_label()
+        lf: str = self.new_label()
+        ld: str = self.new_label()
+        self.gen_cond(ctx, a, lt, lf)
+        self.emit(ctx, lt + ":")
+        self.emit(ctx, "\tleaq .LpaTrue(%rip), %rsi")
+        self.emit(ctx, "\tleaq .Lpafmt_s(%rip), %rdi")
         self.emit(ctx, "\txorl %eax, %eax")
         self.emit(ctx, "\tcall printf@PLT")
+        self.emit(ctx, "\tjmp " + ld)
+        self.emit(ctx, lf + ":")
+        self.emit(ctx, "\tleaq .LpaFalse(%rip), %rsi")
+        self.emit(ctx, "\tleaq .Lpafmt_s(%rip), %rdi")
+        self.emit(ctx, "\txorl %eax, %eax")
+        self.emit(ctx, "\tcall printf@PLT")
+        self.emit(ctx, ld + ":")
 
-    # ---- 条件跳转：truthy -> tl，falsy -> fl（空串=落空） ----
+
+    # ---- 条件跳转：truthy -> tl，falsy -> fl ----
     def gen_cond(self, ctx: Ctx, n: Node, tl: str, fl: str) -> None:
         if n.kind == "BIN":
             hd: str = n.head
             op: str = head_args(hd)
             if hd[0:7] == "BoolOp(":
-                # Python 会把 a and b and c 展平成 BoolOp 的 n 个 kids
                 i: int = 0
                 while i < len(n.kids) - 1:
                     mid: str = self.new_label()
@@ -379,19 +1093,28 @@ class Native:
                 self.gen_cond(ctx, n.kids[0], fl, tl)
                 return
         if n.kind == "CMP":
-            t: int = self.gen_compare_operands(ctx, n)
-            jcc: str = self.cmp_jcc(n.labels[0])
+            self.gen_compare_branch(ctx, n, tl, fl)
+            return
+        t: str = self.gen_expr(ctx, n)
+        if t == "float":
+            self.emit(ctx, "\txorpd %xmm1, %xmm1")
+            self.emit(ctx, "\tucomisd %xmm1, %xmm0")
             if tl != "":
-                self.emit(ctx, "\t" + jcc + " " + tl)
+                self.emit(ctx, "\tjp " + tl)
+                self.emit(ctx, "\tjne " + tl)
                 if fl != "":
                     self.emit(ctx, "\tjmp " + fl)
             else:
-                inv: str = self.invert_jcc(jcc)
-                self.emit(ctx, "\t" + inv + " " + fl)
-            self.temp_close(ctx)
+                lskip: str = self.new_label()
+                self.emit(ctx, "\tjp " + lskip)
+                self.emit(ctx, "\tjne " + lskip)
+                self.emit(ctx, "\tjmp " + fl)
+                self.emit(ctx, lskip + ":")
             return
-        # 一般表达式：求值后测真值
-        self.gen_expr(ctx, n)
+        if t == "str" or t == "list[int]":
+            self.emit(ctx, "\tmovq (%rax), %rax")
+        elif t != "int" and t != "bool":
+            unsup("condition of type " + t)
         self.emit(ctx, "\ttestq %rax, %rax")
         if tl != "":
             self.emit(ctx, "\tjne " + tl)
@@ -400,60 +1123,242 @@ class Native:
         else:
             self.emit(ctx, "\tje " + fl)
 
-    def invert_jcc(self, jcc: str) -> str:
-        if jcc == "je":
-            return "jne"
-        if jcc == "jne":
-            return "je"
-        if jcc == "jl":
-            return "jge"
-        if jcc == "jle":
-            return "jg"
-        if jcc == "jg":
-            return "jle"
-        if jcc == "jge":
-            return "jl"
-        unsup("cannot invert " + jcc)
-        return "je"
-
     # ---- 语句 ----
     def gen_stmts(self, ctx: Ctx, stmts: list[Node]) -> None:
         for st in stmts:
             self.gen_stmt(ctx, st)
 
     def store_target(self, ctx: Ctx, tg: list[Node], node: Node) -> None:
+        if len(tg) != 1:
+            unsup("multiple assignment targets")
+        if tg[0].kind == "BIN" and tg[0].head == "Subscript":
+            self.store_subscript(ctx, tg[0], node)
+            return
         if tg[0].kind != "LEAF" or tg[0].head[0:5] != "Name(":
             unsup("assignment target")
         nm: str = name_of(tg[0])
         idx: int = self.local_slot(ctx, nm)
-        self.gen_expr(ctx, node)
+        t: str = self.gen_expr(ctx, node)
+        if nm in ctx.types:
+            self.coerce_store(ctx, ctx.types[nm], t, idx)
+            return
+        if t == "int" or t == "float" or t == "str" or t == "list[int]":
+            ctx.types[nm] = t
+            if t == "float":
+                self.emit(ctx, "\tmovsd %xmm0, " + self.slot_off(idx))
+            else:
+                self.emit(ctx, "\tmovq %rax, " + self.slot_off(idx))
+            return
+        unsup("cannot infer type of " + nm + " from " + t)
+
+    def coerce_store(self, ctx: Ctx, want: str, got: str, idx: int) -> None:
+        if want == "float":
+            if got == "int":
+                self.emit(ctx, "\tcvtsi2sdq %rax, %xmm0")
+            elif got != "float":
+                unsup("assign " + got + " to float variable")
+            self.emit(ctx, "\tmovsd %xmm0, " + self.slot_off(idx))
+            return
+        if got != want:
+            unsup("assign " + got + " to " + want + " variable")
         self.emit(ctx, "\tmovq %rax, " + self.slot_off(idx))
+
+    def store_subscript(self, ctx: Ctx, sub: Node, node: Node) -> None:
+        if len(sub.kids) != 2:
+            unsup("subscript assignment form")
+        bt: str = self.gen_expr(ctx, sub.kids[0])
+        if bt != "list[int]":
+            unsup("subscript assignment on " + bt)
+        tb: int = self.temp_open(ctx)
+        self.emit(ctx, "\tmovq %rax, " + self.slot_off(tb))
+        it: str = self.gen_expr(ctx, sub.kids[1])
+        if it != "int":
+            unsup("list index must be int")
+        ti: int = self.temp_open(ctx)
+        self.emit(ctx, "\tmovq %rax, " + self.slot_off(ti))
+        vt: str = self.gen_expr(ctx, node)
+        if vt != "int":
+            unsup("list element must be int, got " + vt)
+        self.emit(ctx, "\tmovq " + self.slot_off(tb) + ", %rdi")
+        self.emit(ctx, "\tmovq " + self.slot_off(ti) + ", %rsi")
+        self.emit(ctx, "\tmovq %rax, %rdx")
+        self.emit(ctx, "\txorl %ecx, %ecx")
+        self.emit(ctx, "\tcall pa_list_set")
+        self.temp_close(ctx)
+        self.temp_close(ctx)
+
+    def gen_augassign(self, ctx: Ctx, n: Node) -> None:
+        op_full: str = head_args(n.head)
+        aop: str = op_full[0:len(op_full) - 1]
+        tg: list[Node] = grp(n, "target:")
+        val: Node = grp(n, "value:")[0]
+        if len(tg) == 1 and tg[0].kind == "BIN" and tg[0].head == "Subscript":
+            self.gen_aug_subscript(ctx, aop, tg[0], val)
+            return
+        if len(tg) != 1 or tg[0].kind != "LEAF" or tg[0].head[0:5] != "Name(":
+            unsup("augassign target")
+        nm: str = name_of(tg[0])
+        idx: int = self.local_slot(ctx, nm)
+        want: str = self.var_type(ctx, nm)
+        if want == "int":
+            if aop == "/":
+                unsup("int /= (would produce float)")
+            t: int = self.temp_open(ctx)
+            self.emit(ctx, "\tmovq " + self.slot_off(idx) + ", %rax")
+            self.emit(ctx, "\tmovq %rax, " + self.slot_off(t))
+            gt: str = self.gen_expr(ctx, val)
+            if gt != "int":
+                unsup("augassign int with " + gt)
+            self.apply_binop(ctx, aop, t)
+            self.temp_close(ctx)
+            self.emit(ctx, "\tmovq %rax, " + self.slot_off(idx))
+            return
+        if want == "float":
+            if aop != "+" and aop != "-" and aop != "*" and aop != "/":
+                unsup("float augassign " + aop)
+            gt2: str = self.gen_expr(ctx, val)
+            if gt2 == "int":
+                self.emit(ctx, "\tcvtsi2sdq %rax, %xmm0")
+            elif gt2 != "float":
+                unsup("float augassign with " + gt2)
+            t2: int = self.temp_open(ctx)
+            self.emit(ctx, "\tmovsd %xmm0, " + self.slot_off(t2))
+            self.emit(ctx, "\tmovsd " + self.slot_off(idx) + ", %xmm1")
+            if aop == "+":
+                self.emit(ctx, "\taddsd " + self.slot_off(t2) + ", %xmm1")
+            elif aop == "-":
+                self.emit(ctx, "\tsubsd " + self.slot_off(t2) + ", %xmm1")
+            elif aop == "*":
+                self.emit(ctx, "\tmulsd " + self.slot_off(t2) + ", %xmm1")
+            else:
+                self.emit(ctx, "\tdivsd " + self.slot_off(t2) + ", %xmm1")
+            self.emit(ctx, "\tmovsd %xmm1, " + self.slot_off(idx))
+            self.temp_close(ctx)
+            return
+        if want == "str":
+            if aop != "+":
+                unsup("str augassign " + aop)
+            self.emit(ctx, "\tmovq " + self.slot_off(idx) + ", %rax")
+            t3: int = self.temp_open(ctx)
+            self.emit(ctx, "\tmovq %rax, " + self.slot_off(t3))
+            gt3: str = self.gen_expr(ctx, val)
+            if gt3 != "str":
+                unsup("str += " + gt3)
+            self.emit(ctx, "\tmovq " + self.slot_off(t3) + ", %rdi")
+            self.emit(ctx, "\tmovq %rax, %rsi")
+            self.emit(ctx, "\tcall pa_str_concat")
+            self.temp_close(ctx)
+            self.emit(ctx, "\tmovq %rax, " + self.slot_off(idx))
+            return
+        if want == "list[int]":
+            if aop != "+":
+                unsup("list augassign " + aop)
+            self.gen_list_iadd(ctx, idx, val)
+            return
+        unsup("augassign on " + want)
+
+    def gen_aug_subscript(self, ctx: Ctx, aop: str, sub: Node, val: Node) -> None:
+        if aop != "+" and aop != "-" and aop != "*" and aop != "//" and aop != "%":
+            unsup("list element augassign " + aop)
+        bt: str = self.gen_expr(ctx, sub.kids[0])
+        if bt != "list[int]":
+            unsup("subscript augassign on " + bt)
+        tb: int = self.temp_open(ctx)
+        self.emit(ctx, "\tmovq %rax, " + self.slot_off(tb))
+        it: str = self.gen_expr(ctx, sub.kids[1])
+        if it != "int":
+            unsup("list index must be int")
+        ti: int = self.temp_open(ctx)
+        self.emit(ctx, "\tmovq %rax, " + self.slot_off(ti))
+        self.emit(ctx, "\tmovq " + self.slot_off(tb) + ", %rdi")
+        self.emit(ctx, "\tmovq " + self.slot_off(ti) + ", %rsi")
+        self.emit(ctx, "\tcall pa_list_get")
+        tv: int = self.temp_open(ctx)
+        self.emit(ctx, "\tmovq %rax, " + self.slot_off(tv))
+        gt: str = self.gen_expr(ctx, val)
+        if gt != "int":
+            unsup("list element augassign with " + gt)
+        self.apply_binop(ctx, aop, tv)
+        self.emit(ctx, "\tmovq " + self.slot_off(tb) + ", %rdi")
+        self.emit(ctx, "\tmovq " + self.slot_off(ti) + ", %rsi")
+        self.emit(ctx, "\tmovq %rax, %rdx")
+        self.emit(ctx, "\txorl %ecx, %ecx")
+        self.emit(ctx, "\tcall pa_list_set")
+        self.temp_close(ctx)
+        self.temp_close(ctx)
+        self.temp_close(ctx)
+
+    def gen_list_iadd(self, ctx: Ctx, idx: int, val: Node) -> None:
+        # xs += rhs：若 rhs 是列表字面量逐个 append；否则做 snapshot-len 下标循环
+        if val.kind == "SEQ" and val.head == "List":
+            i: int = 0
+            while i < len(val.kids):
+                gt: str = self.gen_expr(ctx, val.kids[i])
+                if gt != "int":
+                    unsup("list += element type " + gt)
+                self.emit(ctx, "\tmovq " + self.slot_off(idx) + ", %rdi")
+                self.emit(ctx, "\tmovq %rax, %rsi")
+                self.emit(ctx, "\txorl %edx, %edx")
+                self.emit(ctx, "\tcall pa_list_append")
+                i += 1
+            return
+        rt: str = self.gen_expr(ctx, val)
+        if rt != "list[int]":
+            unsup("list += " + rt)
+        tr: int = self.temp_open(ctx)
+        self.emit(ctx, "\tmovq %rax, " + self.slot_off(tr))
+        tn: int = self.temp_open(ctx)
+        self.emit(ctx, "\tmovq (%rax), %rcx")
+        self.emit(ctx, "\tmovq %rcx, " + self.slot_off(tn))
+        ti: int = self.temp_open(ctx)
+        self.emit(ctx, "\tmovq $0, %rcx")
+        self.emit(ctx, "\tmovq %rcx, " + self.slot_off(ti))
+        ltop: str = self.new_label()
+        lend: str = self.new_label()
+        self.emit(ctx, ltop + ":")
+        self.emit(ctx, "\tmovq " + self.slot_off(ti) + ", %rcx")
+        self.emit(ctx, "\tcmpq " + self.slot_off(tn) + ", %rcx")
+        self.emit(ctx, "\tjge " + lend)
+        self.emit(ctx, "\tmovq " + self.slot_off(tr) + ", %rdi")
+        self.emit(ctx, "\tmovq %rcx, %rsi")
+        self.emit(ctx, "\tcall pa_list_get")
+        self.emit(ctx, "\tmovq " + self.slot_off(idx) + ", %rdi")
+        self.emit(ctx, "\tmovq %rax, %rsi")
+        self.emit(ctx, "\txorl %edx, %edx")
+        self.emit(ctx, "\tcall pa_list_append")
+        self.emit(ctx, "\tmovq " + self.slot_off(ti) + ", %rcx")
+        self.emit(ctx, "\taddq $1, %rcx")
+        self.emit(ctx, "\tmovq %rcx, " + self.slot_off(ti))
+        self.emit(ctx, "\tjmp " + ltop)
+        self.emit(ctx, lend + ":")
+        self.temp_close(ctx)
+        self.temp_close(ctx)
+        self.temp_close(ctx)
 
     def gen_stmt(self, ctx: Ctx, n: Node) -> None:
         if n.kind == "LABELED":
             hd: str = n.head
             if hd == "AnnAssign":
                 ann: list[Node] = grp(n, "annotation:")
-                check_int_annot(ann[0])
-                self.store_target(ctx, grp(n, "target:"), grp(n, "value:")[0])
+                want: str = ann_type(ann[0])
+                tg: list[Node] = grp(n, "target:")
+                if len(tg) != 1 or tg[0].kind != "LEAF" or tg[0].head[0:5] != "Name(":
+                    unsup("annotated assignment target")
+                nm: str = name_of(tg[0])
+                idx: int = self.local_slot(ctx, nm)
+                got: str = self.gen_expr(ctx, grp(n, "value:")[0])
+                if nm in ctx.types:
+                    if ctx.types[nm] != want:
+                        unsup("conflicting annotation for " + nm)
+                else:
+                    ctx.types[nm] = want
+                self.coerce_store(ctx, want, got, idx)
                 return
             if hd == "Assign":
                 self.store_target(ctx, grp(n, "target:"), grp(n, "value:")[0])
                 return
             if hd[0:10] == "AugAssign(":
-                op: str = n.head[10:len(n.head) - 1]
-                aop: str = op[0:len(op) - 1]
-                tg: list[Node] = grp(n, "target:")
-                if tg[0].kind != "LEAF" or tg[0].head[0:5] != "Name(":
-                    unsup("augassign target")
-                idx: int = self.local_slot(ctx, name_of(tg[0]))
-                t: int = self.temp_open(ctx)
-                self.emit(ctx, "\tmovq " + self.slot_off(idx) + ", %rax")
-                self.emit(ctx, "\tmovq %rax, " + self.slot_off(t))
-                self.gen_expr(ctx, grp(n, "value:")[0])
-                self.apply_binop(ctx, aop, t)
-                self.temp_close(ctx)
-                self.emit(ctx, "\tmovq %rax, " + self.slot_off(idx))
+                self.gen_augassign(ctx, n)
                 return
             unsup("labeled stmt " + hd)
             return
@@ -463,17 +1368,16 @@ class Native:
         if n.kind == "WHILE":
             self.gen_while(ctx, n)
             return
+        if n.kind == "FOR":
+            self.gen_for(ctx, n)
+            return
         if n.kind == "BIN":
             hd2: str = n.head
             if hd2 == "ExprStmt":
                 self.gen_expr(ctx, n.kids[0])
                 return
             if hd2 == "Return":
-                if len(n.kids) > 0:
-                    self.gen_expr(ctx, n.kids[0])
-                else:
-                    self.emit(ctx, "\txorl %eax, %eax")
-                self.emit(ctx, "\tjmp " + ctx.epl)
+                self.gen_return(ctx, n)
                 return
             unsup("statement " + hd2)
             return
@@ -493,6 +1397,29 @@ class Native:
             unsup("statement leaf " + n.head)
             return
         unsup("statement kind " + n.kind + " (" + n.head + ")")
+
+    def gen_return(self, ctx: Ctx, n: Node) -> None:
+        rt: str = ctx.rettype
+        if len(n.kids) == 0:
+            if rt == "float":
+                self.emit(ctx, "\txorpd %xmm0, %xmm0")
+            else:
+                self.emit(ctx, "\txorl %eax, %eax")
+            self.emit(ctx, "\tjmp " + ctx.epl)
+            return
+        got: str = self.gen_expr(ctx, n.kids[0])
+        if rt == "float":
+            if got == "int":
+                self.emit(ctx, "\tcvtsi2sdq %rax, %xmm0")
+            elif got != "float":
+                unsup("return " + got + " from float function")
+        elif rt == "int":
+            if got != "int":
+                unsup("return " + got + " from int function (explicit cast required)")
+        elif rt == "str" or rt == "list[int]":
+            if got != rt:
+                unsup("return " + got + " from " + rt + " function")
+        self.emit(ctx, "\tjmp " + ctx.epl)
 
     def gen_if(self, ctx: Ctx, n: Node) -> None:
         ldone: str = self.new_label()
@@ -519,6 +1446,8 @@ class Native:
         self.emit(ctx, ldone + ":")
 
     def gen_while(self, ctx: Ctx, n: Node) -> None:
+        if len(maybe_grp(n, "orelse:")) > 0:
+            unsup("while-else")
         ltop: str = self.new_label()
         lend: str = self.new_label()
         lbody: str = self.new_label()
@@ -534,15 +1463,156 @@ class Native:
         self.emit(ctx, "\tjmp " + ltop)
         self.emit(ctx, lend + ":")
 
-    def frame_size(self, ctx: Ctx) -> int:
-        n: int = ctx.nslots + ctx.maxtemp
-        b: int = 8 * n
-        if b % 16 != 0:
-            b += 8
-        if b == 0:
-            b = 16
-        return b
+    def gen_for(self, ctx: Ctx, n: Node) -> None:
+        if n.head.find("async") >= 0:
+            unsup("async for")
+        if len(maybe_grp(n, "orelse:")) > 0:
+            unsup("for-else")
+        tg: list[Node] = grp(n, "target:")
+        if len(tg) != 1 or tg[0].kind != "LEAF" or tg[0].head[0:5] != "Name(":
+            unsup("for target")
+        tname: str = name_of(tg[0])
+        ts: int = self.local_slot(ctx, tname)
+        it: list[Node] = grp(n, "iter:")
+        if len(it) != 1:
+            unsup("tuple iteration")
+        inode: Node = it[0]
+        if inode.kind == "CALL":
+            fk: list[Node] = grp(inode, "func:")
+            if fk[0].kind == "LEAF" and fk[0].head == "Name(range)":
+                self.gen_for_range(ctx, inode, tname, ts, grp(n, "body:"))
+                return
+        rt: str = self.gen_expr(ctx, inode)
+        if rt != "list[int]":
+            unsup("for over " + rt + " (only range(...) / list[int])")
+        if tname in ctx.types:
+            if ctx.types[tname] != "int":
+                unsup("for target " + tname + " already has type " + ctx.types[tname])
+        else:
+            ctx.types[tname] = "int"
+        tl: int = self.temp_open(ctx)
+        self.emit(ctx, "\tmovq %rax, " + self.slot_off(tl))
+        ti: int = self.temp_open(ctx)
+        self.emit(ctx, "\tmovq $0, %rax")
+        self.emit(ctx, "\tmovq %rax, " + self.slot_off(ti))
+        ltop: str = self.new_label()
+        lbody: str = self.new_label()
+        linc: str = self.new_label()
+        lend: str = self.new_label()
+        self.emit(ctx, ltop + ":")
+        self.emit(ctx, "\tmovq " + self.slot_off(tl) + ", %rax")
+        self.emit(ctx, "\tmovq (%rax), %rax")
+        self.emit(ctx, "\tmovq " + self.slot_off(ti) + ", %rcx")
+        self.emit(ctx, "\tcmpq %rax, %rcx")
+        self.emit(ctx, "\tjge " + lend)
+        self.emit(ctx, lbody + ":")
+        self.emit(ctx, "\tmovq " + self.slot_off(tl) + ", %rdi")
+        self.emit(ctx, "\tmovq " + self.slot_off(ti) + ", %rsi")
+        self.emit(ctx, "\tcall pa_list_get")
+        self.emit(ctx, "\tmovq %rax, " + self.slot_off(ts))
+        ctx.breaks.append(lend)
+        ctx.conts.append(linc)
+        self.gen_stmts(ctx, grp(n, "body:"))
+        ctx.breaks.pop()
+        ctx.conts.pop()
+        self.emit(ctx, linc + ":")
+        self.emit(ctx, "\tmovq " + self.slot_off(ti) + ", %rax")
+        self.emit(ctx, "\taddq $1, %rax")
+        self.emit(ctx, "\tmovq %rax, " + self.slot_off(ti))
+        self.emit(ctx, "\tjmp " + ltop)
+        self.emit(ctx, lend + ":")
+        self.temp_close(ctx)
+        self.temp_close(ctx)
 
+    def gen_for_range(self, ctx: Ctx, call: Node, tname: str, ts: int, body: list[Node]) -> None:
+        args: list[Node] = maybe_grp(call, "args:")
+        if len(args) < 1 or len(args) > 3:
+            unsup("range() takes 1..3 arguments")
+        if tname in ctx.types:
+            if ctx.types[tname] != "int":
+                unsup("for target " + tname + " already has type " + ctx.types[tname])
+        else:
+            ctx.types[tname] = "int"
+        t_start: int = self.temp_open(ctx)
+        t_stop: int = self.temp_open(ctx)
+        t_step: int = self.temp_open(ctx)
+        t_cnt: int = self.temp_open(ctx)
+        if len(args) == 1:
+            self.emit(ctx, "\txorl %eax, %eax")
+            self.emit(ctx, "\tmovq %rax, " + self.slot_off(t_start))
+            gt: str = self.gen_expr(ctx, args[0])
+            if gt != "int":
+                unsup("range argument type " + gt)
+            self.emit(ctx, "\tmovq %rax, " + self.slot_off(t_stop))
+            self.emit(ctx, "\tmovq $1, %rcx")
+            self.emit(ctx, "\tmovq %rcx, " + self.slot_off(t_step))
+        elif len(args) == 2:
+            g0: str = self.gen_expr(ctx, args[0])
+            if g0 != "int":
+                unsup("range argument type " + g0)
+            self.emit(ctx, "\tmovq %rax, " + self.slot_off(t_start))
+            g1: str = self.gen_expr(ctx, args[1])
+            if g1 != "int":
+                unsup("range argument type " + g1)
+            self.emit(ctx, "\tmovq %rax, " + self.slot_off(t_stop))
+            self.emit(ctx, "\tmovq $1, %rcx")
+            self.emit(ctx, "\tmovq %rcx, " + self.slot_off(t_step))
+        else:
+            g2: str = self.gen_expr(ctx, args[0])
+            if g2 != "int":
+                unsup("range argument type " + g2)
+            self.emit(ctx, "\tmovq %rax, " + self.slot_off(t_start))
+            g3: str = self.gen_expr(ctx, args[1])
+            if g3 != "int":
+                unsup("range argument type " + g3)
+            self.emit(ctx, "\tmovq %rax, " + self.slot_off(t_stop))
+            g4: str = self.gen_expr(ctx, args[2])
+            if g4 != "int":
+                unsup("range argument type " + g4)
+            if args[2].kind == "LEAF" and args[2].head[0:9] == "Constant(" and int_const(args[2]) == 0:
+                unsup("range step 0")
+            self.emit(ctx, "\tmovq %rax, " + self.slot_off(t_step))
+        # 迭代计数放在隐藏槽 t_cnt：CPython 的 range 迭代器与循环变量解耦，
+        # 循环体里改 target 不影响迭代次数；target 槽每轮从计数槽拷贝。
+        self.emit(ctx, "\tmovq " + self.slot_off(t_start) + ", %rax")
+        self.emit(ctx, "\tmovq %rax, " + self.slot_off(t_cnt))
+        self.emit(ctx, "\tmovq %rax, " + self.slot_off(ts))
+        ltop: str = self.new_label()
+        lneg: str = self.new_label()
+        lbody: str = self.new_label()
+        linc: str = self.new_label()
+        lend: str = self.new_label()
+        self.emit(ctx, ltop + ":")
+        self.emit(ctx, "\tmovq " + self.slot_off(t_step) + ", %rcx")
+        self.emit(ctx, "\ttestq %rcx, %rcx")
+        self.emit(ctx, "\tjs " + lneg)
+        self.emit(ctx, "\tmovq " + self.slot_off(t_cnt) + ", %rax")
+        self.emit(ctx, "\tcmpq " + self.slot_off(t_stop) + ", %rax")
+        self.emit(ctx, "\tjge " + lend)
+        self.emit(ctx, "\tjmp " + lbody)
+        self.emit(ctx, lneg + ":")
+        self.emit(ctx, "\tmovq " + self.slot_off(t_cnt) + ", %rax")
+        self.emit(ctx, "\tcmpq " + self.slot_off(t_stop) + ", %rax")
+        self.emit(ctx, "\tjle " + lend)
+        self.emit(ctx, lbody + ":")
+        self.emit(ctx, "\tmovq " + self.slot_off(t_cnt) + ", %rax")
+        self.emit(ctx, "\tmovq %rax, " + self.slot_off(ts))
+        ctx.breaks.append(lend)
+        ctx.conts.append(linc)
+        self.gen_stmts(ctx, body)
+        ctx.breaks.pop()
+        ctx.conts.pop()
+        self.emit(ctx, linc + ":")
+        self.emit(ctx, "\tmovq " + self.slot_off(t_step) + ", %rcx")
+        self.emit(ctx, "\tmovq " + self.slot_off(t_cnt) + ", %rax")
+        self.emit(ctx, "\taddq %rcx, %rax")
+        self.emit(ctx, "\tmovq %rax, " + self.slot_off(t_cnt))
+        self.emit(ctx, "\tjmp " + ltop)
+        self.emit(ctx, lend + ":")
+        self.temp_close(ctx)
+        self.temp_close(ctx)
+        self.temp_close(ctx)
+        self.temp_close(ctx)
     def parse_params(self, p: str) -> list[str]:
         names: list[str] = []
         toks: list[str] = p.split(" ")
@@ -559,17 +1629,40 @@ class Native:
                 names.append(t)
         return names
 
-    def check_returns(self, n: Node) -> None:
+    def parse_sig(self, n: Node) -> FnSig:
+        if n.head.find(" async") >= 0:
+            unsup("async functions")
+        if len(n.defaults) > 0 or len(n.kw_defaults) > 0:
+            unsup("default parameter values")
+        if len(n.decorators) > 0:
+            unsup("decorators")
+        i: int = 0
+        while i < len(n.groups):
+            if n.groups[i].label == "decorator:":
+                unsup("decorators")
+            i += 1
+        sig: FnSig = FnSig()
+        if len(n.args_info) > 0:
+            for a in n.args_info:
+                if a.kind != "arg":
+                    unsup("only simple positional parameters are supported")
+                if a.ann.kind == "":
+                    unsup("parameter without type annotation: " + a.name)
+                sig.names.append(a.name)
+                sig.ptypes.append(ann_type(a.ann))
+        else:
+            ps: list[str] = self.parse_params(n.params)
+            for pn in ps:
+                sig.names.append(pn)
+                sig.ptypes.append("int")
         rg: list[Node] = maybe_grp(n, "returns:")
-        if len(rg) == 0:
-            return
-        ann: Node = rg[0]
-        if ann.kind == "LEAF" and ann.head == "Name(int)":
-            return
-        unsup("only int return type supported, got " + ann.head)
+        if len(rg) > 0:
+            sig.ret = ann_type(rg[0])
+        else:
+            sig.ret = "none"
+        return sig
 
     def terminates(self, stmts: list[Node]) -> bool:
-        # 保守判定：最后一条语句必然 return（if 各分支 + else 都必然 return）
         if len(stmts) == 0:
             return False
         last: Node = stmts[len(stmts) - 1]
@@ -600,26 +1693,44 @@ class Native:
         return False
 
     def gen_function(self, name: str, n: Node) -> None:
+        sig: FnSig = self.sigs[name]
         sym: str = self.fnsyms[name]
-        params: list[str] = self.parse_params(n.params)
-        if len(params) > 6:
+        if len(sig.names) > 6:
             unsup("more than 6 parameters")
-        self.check_returns(n)
-        if len(maybe_grp(n, "returns:")) > 0 and not self.terminates(grp(n, "body:")):
+        if sig.ret != "none" and not self.terminates(grp(n, "body:")):
             unsup("function may fall through without return: " + name)
         ctx: Ctx = Ctx()
-        for pn in params:
+        ctx.rettype = sig.ret
+        for pn in sig.names:
             self.alloc_local(ctx, pn)
+        i: int = 0
+        while i < len(sig.names):
+            ctx.types[sig.names[i]] = sig.ptypes[i]
+            i += 1
         body: list[Node] = grp(n, "body:")
         self.collect_locals(ctx, body)
         ctx.epl = self.new_label()
-        regs: list[str] = ["%rdi", "%rsi", "%rdx", "%rcx", "%r8", "%r9"]
-        i: int = 0
-        while i < len(params):
-            self.emit(ctx, "\tmovq " + regs[i] + ", " + self.slot_off(ctx.locals[params[i]]))
+        ireg: int = 0
+        freg: int = 0
+        i = 0
+        while i < len(sig.names):
+            idx: int = ctx.locals[sig.names[i]]
+            if sig.ptypes[i] == "float":
+                if freg >= 8:
+                    unsup("more than 8 float parameters")
+                self.emit(ctx, "\tmovsd " + FREGS[freg] + ", " + self.slot_off(idx))
+                freg += 1
+            else:
+                if ireg >= 6:
+                    unsup("more than 6 integer parameters")
+                self.emit(ctx, "\tmovq " + AREGS[ireg] + ", " + self.slot_off(idx))
+                ireg += 1
             i += 1
         self.gen_stmts(ctx, body)
-        self.emit(ctx, "\txorl %eax, %eax")
+        if sig.ret == "float":
+            self.emit(ctx, "\txorpd %xmm0, %xmm0")
+        else:
+            self.emit(ctx, "\txorl %eax, %eax")
         self.emit(ctx, ctx.epl + ":")
         self.emit(ctx, "\tleave")
         self.emit(ctx, "\tret")
@@ -633,8 +1744,18 @@ class Native:
         for ln in ctx.body:
             self.text.append(ln)
 
+    def frame_size(self, ctx: Ctx) -> int:
+        n: int = ctx.nslots + ctx.maxtemp
+        b: int = 8 * n
+        if b % 16 != 0:
+            b += 8
+        if b == 0:
+            b = 16
+        return b
+
     def gen_main(self, stmts: list[Node]) -> None:
         ctx: Ctx = Ctx()
+        ctx.rettype = "none"
         self.collect_locals(ctx, stmts)
         ctx.epl = self.new_label()
         self.gen_stmts(ctx, stmts)
@@ -660,9 +1781,10 @@ class Native:
         for st in mod.kids:
             if st.kind == "FUNCDEF":
                 nm: str = head_args(st.head)
-                if nm in self.fnsyms:
+                if nm in self.sigs:
                     unsup("duplicate function " + nm)
                 self.fnsyms[nm] = "pa_fn_" + nm
+                self.sigs[nm] = self.parse_sig(st)
                 self.fnorder.append(nm)
                 fdefs.append(st)
             else:
@@ -676,30 +1798,87 @@ class Native:
         self.text.append("")
         self.text.append("\t.section .rodata")
         self.text.append(".Lpafmt_i:")
-        self.text.append("\t.string \"%ld\\n\"")
+        self.text.append("\t.string \"%ld\"")
         self.text.append(".Lpafmt_s:")
-        self.text.append("\t.string \"%s\\n\"")
+        self.text.append("\t.string \"%s\"")
+        self.text.append(".LpaTrue:")
+        self.text.append("\t.string \"True\"")
+        self.text.append(".LpaFalse:")
+        self.text.append("\t.string \"False\"")
+        if self.need_signflag:
+            self.text.append("\t.p2align 3")
+            self.text.append(".LpaSign:")
+            self.text.append("\t.quad 0x8000000000000000")
         i = 0
-        while i < len(self.strs):
-            self.text.append(".Lpas" + str(i) + ":")
-            self.text.append("\t.string \"" + asm_escape(self.strs[i]) + "\"")
+        while i < len(self.fconsts):
+            self.text.append("\t.p2align 3")
+            self.text.append(".LpaF" + str(i) + ":")
+            self.text.append("\t.double " + self.fconsts[i])
+            i += 1
+        i = 0
+        while i < len(self.cstrs):
+            self.text.append(".LpaC" + str(i) + ":")
+            self.text.append("\t.string \"" + asm_escape(self.cstrs[i]) + "\"")
             i += 1
         self.text.append("\t.section .note.GNU-stack,\"\",@progbits")
 
 
-def parse_source_to_ast(path: str) -> Node:
-    f = open(path, "r")
+def stats_out(pu: int, lu: int, eu: int, tu: int) -> None:
+    sys.stderr.write("stats parse_us=" + str(pu) + " lower_us=" + str(lu) +
+                     " emit_us=" + str(eu) + " total_us=" + str(tu) + chr(10))
+
+
+# canonical 路径：AST -> lower.py（忠实 stage0 IR 文本）-> asm.py（IR -> x86-64）。
+# 与 stage0 `asm -O0` 逐字节一致（int 子集）；IR 同时落盘到 <outpath>.ir 便于对拍诊断。
+def compile_canonical(srcpath: str, outpath: str, stats: bool) -> int:
+    t0: float = time.perf_counter()
+    src: str = read_source(srcpath)
+    mod: Node = parse_source(src)
+    t1: float = time.perf_counter()
+    irtxt: str = lower_module_ir(mod, srcpath)
+    irpath: str = outpath + ".ir"
+    fi = open(irpath, "w")
+    fi.write(irtxt)
+    fi.close()
+    t2: float = time.perf_counter()
+    m: Module = parse_ir(irpath)
+    s: Src = parse_ir_source(srcpath)
+    m.srcpath = srcpath
+    m.defnames = s.names
+    m.deflines = s.lines
+    if len(m.funcs) == 0:
+        raise ValueError("canonical: no functions in IR")
+    for f in m.funcs:
+        analyze_func(f)
+    txt: str = "\n".join(emit_module(m)) + "\n"
+    fo = open(outpath, "w")
+    fo.write(txt)
+    fo.close()
+    t3: float = time.perf_counter()
+    if stats:
+        pu: int = int((t1 - t0) * 1000000.0 + 0.5)
+        lu: int = int((t2 - t1) * 1000000.0 + 0.5)
+        eu: int = int((t3 - t2) * 1000000.0 + 0.5)
+        tu: int = int((t3 - t0) * 1000000.0 + 0.5)
+        stats_out(pu, lu, eu, tu)
+    return 0
+
+
+def parse_source_to_ast(srcpath: str) -> tuple[Node, list[Tok]]:
+    f = open(srcpath, "r")
     src: str = f.read()
     f.close()
     if len(src) > 0 and ord(src[0]) == 65279:
         src = src[1:]
     toks: list[Tok] = Lexer(src).run()
-    return Parser(toks).parse()
+    return (Parser(toks).parse(), toks)
 
 
 def compile_file(srcpath: str, outpath: str, stats: bool) -> int:
     t0: float = time.perf_counter()
-    mod: Node = parse_source_to_ast(srcpath)
+    pm: tuple[Node, list[Tok]] = parse_source_to_ast(srcpath)
+    mod: Node = pm[0]
+    align_float_literals(mod, pm[1])
     t1: float = time.perf_counter()
     em: Native = Native()
     em.build(mod)
@@ -714,32 +1893,51 @@ def compile_file(srcpath: str, outpath: str, stats: bool) -> int:
         lu: int = int((t2 - t1) * 1000000.0 + 0.5)
         eu: int = int((t3 - t2) * 1000000.0 + 0.5)
         tu: int = int((t3 - t0) * 1000000.0 + 0.5)
-        sys.stderr.write("stats parse_us=" + str(pu) + " lower_us=" + str(lu) +
-                         " emit_us=" + str(eu) + " total_us=" + str(tu) + chr(10))
+        stats_out(pu, lu, eu, tu)
     return 0
+
+
+def compile_dispatch(srcpath: str, outpath: str, stats: bool, mode: str) -> int:
+    if mode == "canonical":
+        return compile_canonical(srcpath, outpath, stats)
+    if mode == "auto":
+        try:
+            return compile_canonical(srcpath, outpath, stats)
+        except ValueError:
+            pass  # lower 不支持该结构：回退 R29 native 后端（它可能也拒绝 -> exit 2）
+    return compile_file(srcpath, outpath, stats)
 
 
 def main() -> int:
     args: list[str] = sys.argv
     if len(args) < 3:
-        sys.stderr.write("usage: pa_compiler <src.py> <out.s> [--stats]\n")
+        sys.stderr.write("usage: pa_compiler <src.py> <out.s> [--stats] " +
+                         "[--mode=native|canonical|auto]\n")
         return 2
     srcpath: str = args[1]
     outpath: str = args[2]
     stats: bool = False
+    mode: str = "native"
     i: int = 3
     while i < len(args):
         if args[i] == "--stats":
             stats = True
+        elif args[i] == "--mode=native":
+            mode = "native"
+        elif args[i] == "--mode=canonical":
+            mode = "canonical"
+        elif args[i] == "--mode=auto":
+            mode = "auto"
         else:
             sys.stderr.write("unknown option: " + args[i] + chr(10))
             return 2
         i += 1
     try:
-        return compile_file(srcpath, outpath, stats)
+        return compile_dispatch(srcpath, outpath, stats, mode)
     except ValueError as e:
         sys.stderr.write("pa_compiler: " + str(e) + chr(10))
         return 2
 
 
 sys.exit(main())
+

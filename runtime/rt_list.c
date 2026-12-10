@@ -364,6 +364,38 @@ PyAdamasList* pa_list_new(int64_t cap, int64_t elem_kind) {
     l->bits_cap = 0;
     return l;
 }
+ 
+/* ── R30：str builder（builder 形态融合的运行期侧）────────────────────
+   接口契约见 rt_internal.h 的声明；降级器只在「parts=[]; for: parts.append(x);
+   "".join(parts)」且列表不逃逸、元素类型全是 str、分隔符是空串时把
+   列表创建换成 kind 0、append 换成 pa_sb_append、join 换成 StrMethod op 45。
+   builder 直接按字节攒结果：省掉「先存指针、join 再第二趟读指针拷字节」。
+   字段借用：len/cap 按**字节**解释（cap 是槽数，字节容量 = cap*8），
+   bits_cap 当 pub 累加器。kind 0 的 heap_bits 恒为 NULL，list_destroy
+   不会碰 bits_cap；元素引用在 append 时立刻释放（不留在缓冲里）。 */
+void pa_sb_append(PyAdamasList* sb, PyAdamasStr* s, int64_t unused) {
+    (void)unused;
+    const int64_t need = sb->len + s->len;
+    if (__builtin_expect(need > sb->cap * (int64_t)sizeof(int64_t), 0)) {
+        int64_t ncap = sb->cap * 2;
+        while (ncap * (int64_t)sizeof(int64_t) < need) ncap *= 2;
+        list_buf_grow(sb, ncap);
+    }
+    memcpy((char*)sb->data + sb->len, s->data, (size_t)s->len);
+    sb->len = need;
+    sb->bits_cap += s->pub;
+    if (__builtin_expect((((const PyAdamasRc*)s) - 1)->rc != PYADAMAS_RC_IMMORTAL, 0))
+        pa_rc_dec(s);
+}
+
+int64_t pa_sb_finish(PyAdamasList* sb) {
+    const int64_t n = sb->len;
+    const int64_t pub = sb->bits_cap;
+    PyAdamasStr* out = str_alloc_raw(n);
+    if (n > 0) memcpy((char*)out->data, sb->data, (size_t)n);
+    pa_rc_dec(sb);
+    return (int64_t)str_seal_n(out, pub);
+}
 /* 一次调用构造「定长、无位图」列表/元组。
  *
  * `tuple.new{a, b}` 现在编译成 pa_list_new + N 次 pa_list_append，也就是

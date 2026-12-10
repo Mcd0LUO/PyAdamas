@@ -40,6 +40,7 @@ struct Manifest {
     int str_iadd = -1;
     int list_suffix = -1;
     int str_join_own = -1;
+    int str_builder = -1;
     // 运行期类型标签开关（PYADAMAS_TYPE_TAGS）。-1 = 旧清单没有这一行：
     // 缓存必然失效一次（tag 编号/判定不同，混用会读错类型）。
     int type_tags = -1;

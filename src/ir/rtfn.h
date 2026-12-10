@@ -783,5 +783,6 @@ enum class RtFn : uint16_t {
     AnyContains,           // (hay, needle) -> bool  unknown 值上的 in（按运行期种类分派）
     DynCallKw,             // (obj, name str*, npos, nkw, vals list*, kwnames str*) -> unknown
                            // 动态方法调用 + 关键字实参：按原生方法的形参名表重排后直调
+    SbAppend,              // (builder*, str* v, i64 unused) -> void  R30：str builder 追加
 };
 #include "ir/rtfn_names.h"

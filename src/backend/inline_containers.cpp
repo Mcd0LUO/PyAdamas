@@ -213,6 +213,77 @@ bool idx_ascii_on() {
 // 这条快路径，恒落回会 +5.8%）。运行时 pa_list_append 的种类维护仍兜底
 // 非 prep 调用方。
 void AsmGen::gen_append_inline(const Inst& in) {
+    // R30：str builder 形态融合的 append（RtFn::SbAppend）。builder 是降级器
+    // 换成的「字节缓冲」列表（见 lower/list_suffix.cpp 与 runtime/rt_list.c 的
+    // pa_sb_append）：元素是 str，但 append 只把字节写进缓冲（不再存指针、
+    // join 也不再第二趟填充）。快路径（容量够 + 单字节 + 驻留元素）直接写
+    // 一个字节并 len/pub 各 +1；其余落回 pa_sb_append（扩容 / 多字节 / 释放
+    // 堆元素）。与 ListAppend 共用本方法入口只是为了不新增 AsmGen 方法
+    // （结构预算只降不升）。
+    if (static_cast<RtFn>(in.imm) == RtFn::SbAppend) {
+        const MReg bl = mreg_from_name(arg_reg_i(0));
+        const MReg bv = mreg_from_name(arg_reg_i(1));
+        std::string sbslow = fresh_label("sbslow");
+        std::string sbdone = fresh_label("sbdone");
+        // 「已知单字节驻留」的 vreg：str(x%C)（C<=10）的 char_tab 结果或单字节
+        // 字面量 —— 连长度/rc 检查都省掉（build_line 的形态，每字符 4 条）。
+        const Inst* vd = vreg_def_inst(in.args[1]);
+        bool known = false;
+        if (vd != nullptr) {
+            if (vd->op == IrOp::ConstStr) {
+                known = char_tab_literal(vd->idx) >= 0;
+            } else if (vd->op == IrOp::Convert && vd->ty &&
+                       vd->ty->kind == TyKind::Str) {
+                known = str_int_inline_on() && i2s_range_on() &&
+                        mod_result_lt10(vd->a);
+            }
+        }
+        emit2(MOp::kMovq, src_mop(in.args[0]), bl);
+        emit2(MOp::kMovq, src_mop(in.args[1]), bv);
+        // rax = 已写字节数，r11 = 字节容量（cap 是槽数，字节 = cap*8），
+        // r10 = 元素字节数 / 临时。
+        emit2(MOp::kMovq, op_mem(bl), kRax);
+        emit2(MOp::kMovq, op_mem(bl, 8), kR11);
+        emit_imm(MOp::kShlq, 3, kR11);
+        emit2(MOp::kCmpq, kR11, kRax);
+        emit_jmp(MOp::kJg, sbslow);            // len > cap → 需要扩容
+        if (known) {
+            emit_imm(MOp::kMovq, 1, kR10);
+        } else {
+            emit2(MOp::kMovq, op_mem(bv, 8), kR10);
+            emit_imm(MOp::kCmpq, 1, kR10);
+            emit_jmp(MOp::kJne, sbslow);       // 多字节元素 → 运行时
+        }
+        emit2(MOp::kLeaq, op_mem(kRax, 1), kR10);   // need = len + 1
+        emit2(MOp::kCmpq, kR11, kR10);
+        emit_jmp(MOp::kJg, sbslow);
+        if (!known) {
+            // 堆元素需要运行时 release 引用（append 语义是转交一个拥有引用）。
+            line("cmpl $0x80000000, -16(%rsi)");
+            emit_jmp(MOp::kJne, sbslow);
+        }
+        emit2(MOp::kMovq, op_mem(bv, 24), kR10);    // 元素数据指针
+        emit2(MOp::kMovzbq, op_mem(kR10), kR10);
+        emit2(MOp::kMovq, op_mem(bl, 16), kR11);    // 缓冲数据指针
+        emit2(MOp::kMovb, mreg_operand(kR10b), op_mem(kR11, kRax, 1));
+        emit1(MOp::kIncq, op_mem(bl));              // len += 1
+        emit1(MOp::kIncq, op_mem(bl, 40));          // pub += 1（bits_cap 借用）
+        emit_jmp(MOp::kJmp, sbdone);
+        label(sbslow);
+        // bl/bv 在快路径开头装载后没有被写过（中间只用 rax/r10/r11），这里
+        // 直接用它们装实参。**不能**重新 src_mop(in.args[1])：该 vreg 可能
+        // 别名到 %rax（str(int) 的 char_tab 结果就是 %rax），快路径已把 %rax
+        // 当成字节数用掉。bl/bv 恒是 arg_reg_i(0)/arg_reg_i(1)，不需再搬。
+        if (in.args.size() > 2)
+            emit2(MOp::kMovq, src_mop(in.args[2]), arg_reg_i(2));
+        else
+            emit_imm(MOp::kMovq, 0, arg_reg_i(2));
+        spill_fp_slots();
+        line("call pa_sb_append");
+        reload_fp_slots();
+        label(sbdone);
+        return;
+    }
     const MReg lr = mreg_from_name(arg_reg_i(0));
     const MReg vr = mreg_from_name(arg_reg_i(1));
     // heap 参数形态：src_mop 对常量 vreg 返回 Imm 单元。
@@ -303,7 +374,6 @@ void AsmGen::gen_append_inline(const Inst& in) {
     reload_fp_slots();
     label(done);
 }
-
 
 // str 下标 ASCII 快路径（0.287，gen_index_load 的 Str 分支）：
 // 0<=i<pub 且 pub==len（全 ASCII）且字节<0x80 → 查 pa_char_tab 驻留表；

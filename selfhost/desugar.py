@@ -15,7 +15,7 @@
 # 不做的（typecheck 期改写，见 docs/arch/71-r29-desugar.md）：
 #   dataclass 展开、big 上下文里 int 字面量升格、装饰器应用后的函数类型等。
 
-from parser import Node, Group, ArgRec, new_node, add_group, one_group, format_params
+from parser import Node, Group, ArgRec, new_node, add_group, one_group, format_params, quote_str, quote_bytes
 
 I128_MAX: big = 170141183460469231731687303715884105727
 I128_MIN: big = 0 - 170141183460469231731687303715884105728
@@ -1498,7 +1498,296 @@ class Desugarer:
         ri.ok = True
         return ri
 
+# ─────────────────────────────────────────────────────────────────────────
+# dataclass 编译期展开（R30）：与 stage0 typecheck/dataclass.cpp 对齐，
+# 在 dump 前把 @dataclass 的单类合成 __init__/__repr__/__eq__ 注入类体，
+# 并把 field(default=...)/field(default_factory=...) 的类体初值按 stage0
+# 口径改写（default 克隆字面量、factory 删掉初值改到 __init__ 分支）。
+# ─────────────────────────────────────────────────────────────────────────
+
+class DcFieldRec:
+    name: str
+    stmt: Node
+    ann: Node
+    val: Node
+    has_val: int
+    kind: str
+    factory: str
+    def __init__(self) -> None:
+        self.name = ''
+        self.stmt = Node()
+        self.ann = Node()
+        self.val = Node()
+        self.has_val = 0
+        self.kind = ''
+        self.factory = ''
+
+def dc_clone(n: Node) -> Node:
+    m: Node = Node()
+    m.kind = n.kind
+    m.head = n.head
+    m.params = n.params
+    m.labels = []
+    for lab in n.labels:
+        m.labels.append(lab)
+    m.kids = []
+    for kid in n.kids:
+        m.kids.append(dc_clone(kid))
+    m.groups = []
+    for g in n.groups:
+        ng: Group = Group()
+        ng.label = g.label
+        ng.kids = []
+        for kk in g.kids:
+            ng.kids.append(dc_clone(kk))
+        m.groups.append(ng)
+    m.args_info = n.args_info
+    m.defaults = []
+    for d in n.defaults:
+        m.defaults.append(dc_clone(d))
+    m.kw_defaults = []
+    for d2 in n.kw_defaults:
+        m.kw_defaults.append(dc_clone(d2))
+    m.line = n.line
+    return m
+
+def dc_attr(base: Node, name: str) -> Node:
+    return mk_bin('Attribute(.' + name + ')', [base])
+
+def dc_compare(left: Node, op: str, right: Node) -> Node:
+    n: Node = mk_group_node('CMP', 'Compare')
+    n.kids = [left, right]
+    n.labels = [op]
+    return n
+
+def dc_boolop(kids: list[Node]) -> Node:
+    return mk_bin('BoolOp(and)', kids)
+
+def dc_str_const(s: str) -> Node:
+    return leaf('Constant(' + quote_str(s) + ')')
+
+def dc_ifstmt(cond: Node, body: list[Node], orelse: list[Node]) -> Node:
+    n: Node = mk_group_node('IF', 'If')
+    n.groups.append(mk_group('branch(test):', [cond]))
+    n.groups.append(mk_group('body:', body))
+    if len(orelse) > 0:
+        n.groups.append(mk_group('orelse:', orelse))
+    return n
+
+def dc_return(value: Node) -> Node:
+    n: Node = mk_group_node('BIN', 'Return')
+    n.kids = [value]
+    return n
+
+def dc_funcdef(name: str, params: str, ret: Node, body: list[Node], defaults: list[Node], anns: list[Node]) -> Node:
+    n: Node = mk_group_node('FUNCDEF', 'FunctionDef(' + name + ')')
+    n.params = params
+    n.pannot = anns
+    n.defaults = defaults
+    n.groups.append(mk_group('returns:', [ret]))
+    n.groups.append(mk_group('body:', body))
+    return n
+
+def dc_annassign(target: Node, ann: Node, val: Node, has_val: int) -> Node:
+    n: Node = mk_labeled('AnnAssign')
+    n.groups.append(mk_group('target:', [target]))
+    n.groups.append(mk_group('annotation:', [ann]))
+    if has_val == 1:
+        n.groups.append(mk_group('value:', [val]))
+    return n
+
+def dc_callee_name(v: Node) -> str:
+    if v.kind != 'CALL':
+        return ''
+    for g in v.groups:
+        if g.label == 'func:' and len(g.kids) > 0:
+            f: Node = g.kids[0]
+            if f.kind == 'LEAF':
+                return name_of(f)
+            if f.kind == 'BIN' and attr_of(f) == 'field':
+                return 'field'
+    return ''
+
+def dc_kw_value(v: Node, key: str) -> Node:
+    for g in v.groups:
+        if not g.label.startswith('keyword '):
+            continue
+        kn: str = g.label[8:len(g.label) - 1]
+        if kn == key and len(g.kids) > 0:
+            return g.kids[0]
+    return Node()
+
+def dc_is_dataclass_decorator(dec: Node) -> int:
+    head: Node = dec
+    if dec.kind == 'CALL':
+        for g in dec.groups:
+            if g.label == 'func:' and len(g.kids) > 0:
+                head = g.kids[0]
+    if head.kind == 'LEAF':
+        if name_of(head) == 'dataclass':
+            return 1
+        return 0
+    if head.kind == 'BIN':
+        if attr_of(head) == 'dataclass':
+            return 1
+    return 0
+
+def dc_factory_value(factory: str) -> Node:
+    if factory == 'list':
+        return mk_seq('List', [])
+    if factory == 'dict':
+        return mk_labeled('Dict')
+    if factory == 'set':
+        return mk_call(mk_name('set'), [])
+    if factory == 'str':
+        return dc_str_const('')
+    if factory == 'bytes':
+        return leaf('Constant(b' + quote_bytes('') + ')')
+    return mk_call(mk_name(factory), [])
+
+def dc_clear_value(stmt: Node) -> None:
+    out: list[Group] = []
+    for g in stmt.groups:
+        if g.label == 'value:':
+            continue
+        out.append(g)
+    stmt.groups = out
+
+def dc_set_value(stmt: Node, val: Node) -> None:
+    i: int = group_index(stmt, 'value:')
+    if i < 0:
+        stmt.groups.append(mk_group('value:', [val]))
+        return
+    stmt.groups[i].kids = [val]
+
+def expand_dc_class(st: Node, cur_fn: str) -> None:
+    is_dc: int = 0
+    for dec in st.decorators:
+        if dc_is_dataclass_decorator(dec) == 1:
+            is_dc = 1
+    if is_dc == 0:
+        return
+    cname: str = class_name(st)
+    body: list[Node] = body_kids(st)
+    fields: list[DcFieldRec] = []
+    has_init: int = 0
+    has_repr: int = 0
+    has_eq: int = 0
+    for bst in body:
+        if bst.kind == 'FUNCDEF':
+            fnm: str = func_name(bst)
+            if fnm == '__init__':
+                has_init = 1
+            elif fnm == '__repr__':
+                has_repr = 1
+            elif fnm == '__eq__':
+                has_eq = 1
+            continue
+        if bst.kind != 'LABELED' or bst.head != 'AnnAssign':
+            continue
+        tgt: Node = first_kid(bst, 'target:')
+        if tgt.kind != 'LEAF' or not tgt.head.startswith('Name('):
+            continue
+        rec: DcFieldRec = DcFieldRec()
+        rec.name = name_of(tgt)
+        rec.stmt = bst
+        rec.ann = first_kid(bst, 'annotation:')
+        rec.val = first_kid(bst, 'value:')
+        if has_group(bst, 'value:'):
+            rec.has_val = 1
+        fields.append(rec)
+    # field() 描述符：default 克隆字面量到类体初值；factory 清初值改 __init__。
+    for rec in fields:
+        if rec.has_val == 0:
+            continue
+        v: Node = rec.val
+        if dc_callee_name(v) != 'field':
+            continue
+        dv: Node = dc_kw_value(v, 'default')
+        fv: Node = dc_kw_value(v, 'default_factory')
+        if not is_empty(fv):
+            rec.kind = 'factory'
+            rec.factory = name_of(fv)
+            rec.has_val = 0
+            dc_clear_value(rec.stmt)
+        elif not is_empty(dv):
+            rec.kind = 'lit'
+            cp: Node = dc_clone(dv)
+            rec.val = cp
+            dc_set_value(rec.stmt, dc_clone(dv))
+    # __init__
+    if has_init == 0:
+        params: str = ' self'
+        dflts: list[Node] = []
+        anns: list[Node] = []
+        for rec in fields:
+            params += ' ' + rec.name + ':<annot>'
+            anns.append(dc_clone(rec.ann))
+            if rec.kind == 'factory':
+                dflts.append(leaf('Constant(None)'))
+            elif rec.has_val == 1:
+                dflts.append(dc_clone(rec.val))
+        stmts: list[Node] = []
+        for rec2 in fields:
+            if rec2.kind == 'factory':
+                cond: Node = dc_compare(mk_name(rec2.name), 'is', leaf('Constant(None)'))
+                as1: Node = mk_assign(dc_attr(mk_name('self'), rec2.name), dc_factory_value(rec2.factory))
+                as2: Node = mk_assign(dc_attr(mk_name('self'), rec2.name), mk_name(rec2.name))
+                stmts.append(dc_ifstmt(cond, [as1], [as2]))
+            else:
+                stmts.append(mk_assign(dc_attr(mk_name('self'), rec2.name), mk_name(rec2.name)))
+        if len(stmts) == 0:
+            stmts.append(leaf('Pass'))
+        body.append(dc_funcdef('__init__', params, mk_name('None'), stmts, dflts, anns))
+    # __repr__
+    if has_repr == 0:
+        qual: str = cname
+        if cur_fn != '':
+            qual = cur_fn + '.<locals>.' + cname
+        acc: Node = dc_str_const(qual + '(')
+        first: int = 1
+        for rec3 in fields:
+            if first == 0:
+                acc = mk_bin('BinOp(+)', [acc, dc_str_const(', ')])
+            first = 0
+            acc = mk_bin('BinOp(+)', [acc, dc_str_const(rec3.name + '=')])
+            rc: Node = mk_call(mk_name('repr'), [dc_attr(mk_name('self'), rec3.name)])
+            acc = mk_bin('BinOp(+)', [acc, rc])
+        acc = mk_bin('BinOp(+)', [acc, dc_str_const(')')])
+        body.append(dc_funcdef('__repr__', ' self', mk_name('str'), [dc_return(acc)], [], []))
+    # __eq__
+    if has_eq == 0:
+        guard: Node = mk_call(mk_name('isinstance'), [mk_name('other'), mk_name(cname)])
+        bind: Node = dc_annassign(mk_name('__pa_dc_o'), mk_name(cname), mk_name('other'), 1)
+        cond_ret: Node = Node()
+        if len(fields) == 0:
+            cond_ret = dc_return(leaf('Constant(True)'))
+        else:
+            cmps: list[Node] = []
+            for rec4 in fields:
+                cmps.append(dc_compare(dc_attr(mk_name('self'), rec4.name), '==', dc_attr(mk_name('__pa_dc_o'), rec4.name)))
+            cond_ret = dc_return(dc_boolop(cmps))
+        iff: Node = dc_ifstmt(guard, [bind, cond_ret], [dc_return(leaf('Constant(False)'))])
+        body.append(dc_funcdef('__eq__', ' self other', mk_name('bool'), [iff], [], []))
+
+def expand_dc_list(stmts: list[Node], cur_fn: str) -> None:
+    for st in stmts:
+        expand_dc_stmt(st, cur_fn)
+
+def expand_dc_stmt(st: Node, cur_fn: str) -> None:
+    if st.kind == 'CLASSDEF':
+        expand_dc_class(st, cur_fn)
+        return
+    if st.kind == 'FUNCDEF':
+        nm: str = func_name(st)
+        for g in st.groups:
+            if g.label == 'body:':
+                expand_dc_list(g.kids, nm)
+        return
+    for g2 in st.groups:
+        expand_dc_list(g2.kids, cur_fn)
+
 def desugar_module(m: Node) -> None:
     d: Desugarer = Desugarer()
     d.run(m)
-
+    expand_dc_list(m.kids, '')
