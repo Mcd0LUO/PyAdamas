@@ -2462,6 +2462,12 @@ int64_t pa_vt_wait_fd(int64_t fd, int64_t events, int64_t timeout_ms);
 /* 同 pa_vt_wait_fd，但调用方**已经知道 fd 未就绪**（阻塞 fd 上刚拿到 EAGAIN）：
    跳过 poll(0) 预检直接挂进调度器 poll 集。仅 rt_net.c 快速 IO 路径用。 */
 int64_t pa_vt_wait_fd_nowait(int64_t fd, int64_t events);
+/* R34 net3：M>1 的 recv 折叠（一次带 SO_RCVTIMEO 的阻塞 recv 代替
+   「EAGAIN → 挂起 → 重试」三次 syscall）。返回 1 = 当前 vthread 所在 M 适合
+   在内核里阻塞等这一次 recv；超时返回后调用 pa_vt_block_recv_timeout 记自适应
+   退避（5ms 内不再折叠）。仅 rt_net.c 的 M>1 recv 路径用；M=1 恒 0。 */
+int pa_vt_block_recv_ok(void);
+void pa_vt_block_recv_timeout(void);
 /* rt_net.c 的 send 侧跨调用合并（PYADAMAS_NET_SNDBUF）冲刷钩子：vthread 即将
    挂起 / 退出前把用户态待发数据推给内核。无待发数据时是一次全局 int 读，
    M>1 下走「每 vthread 私有缓冲」路径（见 rt_net.c NetSv 段）。 */
