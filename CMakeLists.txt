@@ -35,6 +35,54 @@ if(NOT PYADAMAS_RELEASE_O3 AND CMAKE_CXX_FLAGS_RELEASE MATCHES "^-O3")
       "编译器自身 Release 优化档（R19：默认 -O2；-DPYADAMAS_RELEASE_O3=ON 回 -O3）" FORCE)
 endif()
 
+# R20：编译器自身二进制的调试信息（-g）改为显式 opt-in，默认 Release 不带 -g。
+# 依据 docs/compile-speed.md §19（R20 四轮同窗口配对，-O2 下）：-g 让 clean build 墙钟
+# 中位 +38.1%（+31.7%~+53.8%）、链接 +3.6~5.5 s、`pyadamas` 体积 10.0 MB → 283.5 MB（28.35×；
+# 隔离单 TU 口径 +45.4% CPU）；而 -g 只服务对
+# 「pyadamas 自身」做 gdb/perf 源码级调试——用户程序的 DWARF（.loc/.cfi/.lsda、
+# 函数级 traceback）由 codegen 发射，与编译器二进制是否 -g 无关（§18.7）。
+# 需要调试编译器自身时：-DPYADAMAS_BUILD_DEBUGINFO=ON（等价旧做法
+# -DCMAKE_CXX_FLAGS=-g，但后者会绕过本开关的默认口径，见下面的提示）。
+option(PYADAMAS_BUILD_DEBUGINFO "为编译器自身二进制发射调试信息（-g；默认关：编译更快、体积小 28×）" OFF)
+if(PYADAMAS_BUILD_DEBUGINFO)
+  # 生效 flags 里已含 -g（如用户自己加过）就不重复追加；只动配置相关 flags，不动全局 CMAKE_CXX_FLAGS。
+  if(NOT "${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_RELEASE}" MATCHES "(^| )-g([0-9]|gdb[0-9]*)?( |$)")
+    set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} -g" CACHE STRING
+        "编译器自身 Release flags（R19：-O2 -DNDEBUG；R20：-g 由 PYADAMAS_BUILD_DEBUGINFO 控制）" FORCE)
+  endif()
+else()
+  # 默认不带 -g：清掉预设/旧缓存带进来的调试标志（保证 ON→OFF 切换后不粘在缓存里）。
+  # 只在确实含 -g 时才重建 cache 变量——默认配置因此完全不触碰任何变量。
+  if(CMAKE_CXX_FLAGS_RELEASE MATCHES "(^| )-g([0-9]|gdb[0-9]*)?( |$)")
+    string(REPLACE " " ";" _pa_rel_tokens "${CMAKE_CXX_FLAGS_RELEASE}")
+    set(_pa_rel_kept "")
+    foreach(_pa_tok IN LISTS _pa_rel_tokens)
+      if(NOT _pa_tok STREQUAL "" AND NOT _pa_tok MATCHES "^-g([0-9]|gdb[0-9]*)?$")
+        list(APPEND _pa_rel_kept "${_pa_tok}")
+      endif()
+    endforeach()
+    list(JOIN _pa_rel_kept " " _pa_rel_flags)
+    if(NOT "${_pa_rel_flags}" STREQUAL "${CMAKE_CXX_FLAGS_RELEASE}")
+      set(CMAKE_CXX_FLAGS_RELEASE "${_pa_rel_flags}" CACHE STRING
+          "编译器自身 Release flags（R20：默认 -O2 -DNDEBUG，无 -g）" FORCE)
+      message(WARNING
+        "pyadamas: 已按默认口径从 CMAKE_CXX_FLAGS_RELEASE 移除 -g（现为 '${CMAKE_CXX_FLAGS_RELEASE}'）。"
+        "需要编译器自身的调试信息请改用 -DPYADAMAS_BUILD_DEBUGINFO=ON。")
+    endif()
+  endif()
+endif()
+# 一致性提示：默认口径下 Release 不带 -g。若全局 flags（如旧 build/lead cache 里的
+# -DCMAKE_CXX_FLAGS=-g）仍带调试信息，提示改用上面的开关（不静默改用户显式 flags）。
+if(CMAKE_BUILD_TYPE STREQUAL "Release" AND NOT PYADAMAS_BUILD_DEBUGINFO)
+  set(_pa_effective_flags "${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_RELEASE}")
+  if(_pa_effective_flags MATCHES "(^| )-g([0-9]|gdb[0-9]*)?( |$)")
+    message(WARNING
+      "pyadamas: Release 编译 flags 仍含 -g（CMAKE_CXX_FLAGS='${CMAKE_CXX_FLAGS}'）。"
+      "默认构建不发射编译器自身的调试信息；要调试 pyadamas 自身请用 -DPYADAMAS_BUILD_DEBUGINFO=ON，"
+      "否则请把旧 cache 里的 -DCMAKE_CXX_FLAGS=-g 清掉。")
+  endif()
+endif()
+
 set(PYADAMAS_SOURCES
   src/main.cpp
   src/backend/tag.cpp

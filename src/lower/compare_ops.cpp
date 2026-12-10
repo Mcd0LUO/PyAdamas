@@ -286,6 +286,11 @@ VReg Lowerer::lower_cmp_single(VReg l, TypePtr lt, VReg r, TypePtr rt, CmpOp op,
                     return const_bool(false);
                 }
                 flag = call_runtime(RtFn::StrContains, t_bool(), {r, l});
+            } else if (!rt || rt->kind == TyKind::Unknown) {
+                /* R20：容器静态类型推不出来（json.parse 的结果、外部输入等）→
+                   运行期按实际种类分派（pa_any_contains），语义与静态路径一致：
+                   str/dict/set/list/tuple/range 都支持，非容器抛 TypeError。 */
+                flag = call_runtime(RtFn::AnyContains, t_bool(), {r, l});
             } else {
                 err(line, col,
                     pa_format("'in' on '{}' is not supported by the code generator yet",

@@ -598,3 +598,124 @@ M=1/3/8）：内容全一致；4 处 MISMATCH 全是已知跨 M 打印/流序交
 布局/RC/GC 变化。ASan 构建强制 M=1（既有 `__SANITIZE_ADDRESS__` 分支），**GIL+spin
 路径不在 ASan 覆盖内**，靠本文 §3 的稳定性矩阵；ASan 侧按 R16 口径跑全量套件即可，
 重点 net/vthread 组（`tests/run/net_*.py`、`mn_*`、`220/228/310_vthread`）。
+
+## 附录：stream 发送侧跨调用合并（R20 netio7 轮）
+
+R15 把**收包**侧 syscall 摊到每 64KB 一次后，M=1 stream 的大头变成**发包**侧：
+每条消息一次 `send(2)`。`strace -c`（同一份 .s，M=1）：stream-8B/64B 一轮 40000 条
+是 40889 次 syscall，其中 sendto 40143；stream-4KB 一轮 20000 条 23357 次，sendto
+20454。接收端已经只有 287 / 1820 次。本轮把同一 fd 上**突发里的连续 `send_all`**
+聚合进一块 per-fd 私有缓冲，把发包 syscall 也压到每 ~64KB 一次。
+
+### 1. 设计（`PYADAMAS_NET_SNDBUF`，默认开；`=0` 逐位回退旧路径）
+
+- **只在 M=1 + vthread 内 + net 自建阻塞 stream fd 启用**：M>1 时用户态缓冲里的
+  字节不在内核，对端可能在别的核上阻塞等待而被饿住；非 vthread（main 线程）没有
+  挂起/退出钩子可依托；用户显式非阻塞 fd 必须逐条保持 BlockingIOError 语义；
+  外来 fd / UDP（数据报有边界）绝不聚合。
+- **突发检测**：第一条 `send_all` 永远直发（低延迟语义不变 —— ping-pong 每个 RTT
+  的第一条发送不经过缓冲），只有「前一次同 fd 操作也是 send_all」时才进缓冲；
+  任何非 send_all 的 net 操作（recv/send/wait/close/shutdown/set_nonblocking…）
+  结束突发态。这样 ping-pong / 请求-应答型负载零聚合开销。
+- **聚合与容量**：起始 8KB，上一次把缓冲发满才倍增到 64KB 上限；装满或装不下下
+  一条时立即 `send`（阻塞语义 = 原有 send_all：EAGAIN 走调度器等待）。部分发送
+  用 `off` 偏移推进，不按块 memmove（EAGAIN 重试多时避免 O(n²) 拷贝，只在追加
+  且尾部放不下时搬一次前缀）。
+- **冲刷时机**（保证「数据最迟在阻塞/关闭/退出前进内核」）：
+  1. 聚合满；
+  2. 同 fd 的直接发送路径 / `close` / `shutdown` / `set_nonblocking`（先发完再切）；
+  3. `recv`/`recvfrom`/`wait_readable`/`wait_writable` 入口：尽力冲刷（非阻塞一次
+     尝试）—— 本方缓冲里的数据可能是对端回包的前提（跨 fd 请求/应答协议）；
+  4. vthread 即将挂起（`pa_net_sbuf_on_vt_block`，尽力）与 vthread 退出
+     （`pa_net_sbuf_on_vt_exit`，阻塞发完；退出的 vthread 不会再替自己冲刷）；
+     异常退出路径用 noraise 版本（栈上已无异常处理者）。
+- 错误语义：`send_all` 当时成功、冲刷时才出现的错误（EPIPE/ECONNRESET）在下一次
+  net 调用/挂起/关闭/退出时按同样的 OSError 子类抛出；`close` 前先发完数据。
+- 实现前提：只在 M=1 单线程调度启用 → 表/链都是普通读写、无锁无原子；缓冲是裸
+  malloc（非 RC 堆对象），挂起路径不持堆引用，GC 扫描语义不变；`net.close` 释放。
+- 顺带：M=1 下 stream 读缓冲的 per-fd 私有锁省掉（`net_mt_mode()`；M=1 是单线程
+  调度，没有并发读者），M>1 仍走原锁路径。
+
+### 2. 效果
+
+（口径：48 核共享容器、loadavg 30–55、绑核；**CPU 时间** = 子进程 user+sys
+（`getrusage(RUSAGE_CHILDREN)`），逐轮 base/new 交替取中位 —— 共享机墙钟噪声很大，
+CPU 时间对负载不敏感；墙钟 `pair_x` 来自 `gate.py --runs 7`。）
+
+| 场景 | base CPU ms | new CPU ms | CPU 中位比 | 墙钟 pair_x |
+|---|---|---|---|---|
+| stream-8B | 74.40 | 17.00 | **4.38×**（min 4.10×） | 10.70× |
+| stream-64B | 74.51 | 16.50 | **4.52×**（min 5.08×） | 12.05× |
+| stream-4KB | 51.27 | 26.74 | **1.92×**（min 2.07×） | 2.12× |
+| pp-1p-8B | 30.67 | 30.68 | 1.00× | 1.00× |
+| pp-8p-8B | 101.21 | 100.07 | 1.01× | 1.00× |
+| pp-32p-8B | 148.67 | 149.50 | 0.99× | 1.01× |
+| udp-1p-64B | 48.15 | 48.46 | 0.99× | 1.00× |
+| udp-8p-64B | 147.36 | 145.61 | 1.01× | 0.99× |
+| fanin-16w | 49.95 | 49.07 | 1.02× | 0.98× |
+
+（M=1。墙钟比远大于 CPU 比：基线在 send 阻塞/调度上大量让出，共享机负载会进一步
+放大它的墙钟；CPU 比是更保守可信的口径。pp/udp/fanin 是突发检测 + 各处 pending
+检查的固定开销，配对中位在 ±2% 内。另一轮独立 CPU A/B 得到 4.67×/6.79×/1.87×
+（8B/64B/4KB），共享机噪声约 ±15%。）
+
+**系统调用**（同一份 .s，M=1，`strace -c`）：
+
+| 场景 | 版本 | sendto | recvfrom | 总 syscall |
+|---|---|---|---|---|
+| stream-8B（40000 条） | base | 40143 | 287 | 40889 |
+| | new | **3084** | **9** | **3270（−92%）** |
+| stream-4KB（20000 条） | base | 20454 | 1820 | 23357 |
+| | new | **1885** | **1565** | **4249（−82%）** |
+
+new 的 sendto 里相当一部分是「入口/挂起钩子的尽力冲刷」在 EAGAIN 上的重试
+（8B 场景 3074 次错误），有效的大块 flush 只有 ~40 次；总 syscall 仍降一个量级。
+
+M>1：发送聚合由 `pa_mt_concurrent_mode()` 前置关闭，代码路径与基线逐条相同，
+只多出 vt_block/退出钩子的一次全局 int 读与各入口的 pending 检查（<10ns/IO）。
+`gate.py --runs 5 --ms 8` 全场景配对中位 0.96–1.35×，最差 stream-8B M=8 0.93×
+（该格 min 1.04×/中位 0.99×，是共享机噪声），门禁 PASS。
+
+### 3. 验证（不重建编译器）
+
+- 新增回归用例 `tests/run/net_sndbuf.py`：vthread 退出/挂起前冲刷、send_all 与
+  send 混用的顺序、ping-pong、close/shutdown 前冲刷、>缓冲上限的大块、显式非阻塞
+  fd 的 BlockingIOError、wait 入口冲刷、跨 fd 请求/应答。M=1/3/8 与基线运行期
+  输出逐字节一致；`PYADAMAS_NET_SNDBUF=0` 与基线逐字节一致。
+- `check_rt.sh` 同口径逐个跑 `net_*.py` + `*vthread*.py` + `mn_*.py`（M=1/3/8，
+  base vs new 运行期）：本轮改动的 net 用例全 OK；仅 `220_vthread` M=3/8 与
+  `228_vthread_drain` M=3 出现既有行序/stderr 顺序抖动（与 R15/R17 记录同类，
+  base-vs-base 也出现；行多重集一致）；`mn_cross_m_free` M=8 一次基线运行期自身
+  SIGSEGV（同一命令 new 正常，属既有 M>1 flake）。
+- 默认关的 M>1 行为不变（见上）；新增开关已登记 `tools/config_registry.def`
+  （runtime-env / experimental / 默认 on / codegen 0）。
+
+### 4. 语义边界 / 回退
+
+- 同一 fd 混用 `net.send_all` 与 `os.write`/`os.read` 时，本层缓冲里的字节对后者
+  不可见（bufio 同款；R15 读缓冲已记录同类边界）。
+- `send_all` 返回成功 → 数据「最终」进内核：最迟在该 vthread 下一次挂起/退出或
+  fd 关闭前；等待型负载无滞留（突发检测保证第一条直发）。
+- `PYADAMAS_NET_SNDBUF=0` 逐位回退旧路径（syscall 数与基线逐项相同）。
+
+### 5. 负结论 / 未做
+
+- **读缓冲的 memcpy 未消除**：`recv(n)` 返回的 bytes 对象有独立 RC 生命周期，
+  零拷贝只能靠「视图对象」或让字符串接管缓冲所有权，会引入悬垂/泄漏风险，本轮
+  不做；4KB 场景剩余成本主要是这次 80MB 级 memcpy + 每消息 bytes 对象分配。
+- **入口尽力冲刷的 EAGAIN 去抖**：stream 管道下入口冲刷有 ~3k 次 EAGAIN 空尝试
+  （每个 recv 入口一次）。可用「本次 pending 已尝试过就跳过」的 tried 标记消除，
+  但需额外验证跨 fd 语义，留待下轮（当前总 syscall 已降 82–92%）。
+- M>1 不启用发送聚合（语义前提见上）；M>1 的 stream 收益仍受跨核唤醒主导，
+  不在本轮目标内。
+
+### 6. 改 runtime 的 ASan 用例（lead 侧）
+
+本轮改 `runtime/rt_net.c`（新增 per-fd 发送缓冲 malloc/close 释放 + vthread 钩子 +
+M=1 读缓冲锁消除）与 `runtime/rt_vthread.c`（三处钩子调用），无 RC/GC 布局变化。
+ASan 全量套件外重点：`net_basic`、`net_vthread`、`net_mn_pp`、`net_udp`、
+`net_udp_vthread`、`net_udp_edge`、`net_wait`、`net_poll_stress`、`net_sockopt`、
+`net_getpeername`、`net_getsockname`、`net_recvbuf`、`net_sndbuf`（新）、
+`mn_stress`、`mn_container_workers`、`220/228/310_vthread`；per-fd 发送缓冲在
+`net.close` 释放，建议开 LeakSanitizer 默认值确认未 close 的 fd 之外无泄漏。
+

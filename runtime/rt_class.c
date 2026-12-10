@@ -642,6 +642,76 @@ int64_t pa_any_len(int64_t v) {
     return ((PyAdamasList*)(uintptr_t)v)->len;
 }
 
+/* R20：unknown 值上的 `in`（容器静态类型推不出来时，例如 json.parse 的结果、
+   subprocess 输出）。与 pa_any_len/pa_any_index 同一探针口径：先判堆，再按
+   头上 kind 分派。语义按 CPython：str 只收 str needle、dict/set 按键、
+   list/tuple 按值、range 收整数；其它种类抛 TypeError（不静默返回 False）。 */
+int64_t pa_any_contains(int64_t hay, int64_t needle) {
+    if (pa_unknown_is_heap(hay)) {
+        PyAdamasRc* h =
+            (PyAdamasRc*)(uintptr_t)((uint64_t)hay - (uint64_t)PYADAMAS_RC_HDR);
+        switch (h->kind) {
+            case PYADAMAS_RC_LIST:
+                /* kind=3（未知）：list_value_eq 按运行期值判型比较。 */
+                return pa_list_contains((PyAdamasList*)(uintptr_t)hay, needle, 3);
+            case PYADAMAS_RC_DICT: {
+                PyAdamasDict* d = (PyAdamasDict*)(uintptr_t)hay;
+                if (d->key_kind == 1) {
+                    /* 静态 str 键域：非 str needle 按机器字哈希会解引用错误
+                       地址；CPython 口径下不同域也不可能命中。 */
+                    if (pa_unknown_is_heap(needle) &&
+                        ((PyAdamasRc*)(uintptr_t)((uint64_t)needle -
+                                                  (uint64_t)PYADAMAS_RC_HDR))->kind ==
+                            PYADAMAS_RC_STR)
+                        return pa_dict_contains_str(d, needle);
+                    return 0;
+                }
+                if (d->key_kind == 2 && pa_unknown_is_heap(needle)) {
+                    /* float 键域是裸 double 位模式；unknown 的 float 是盒。 */
+                    PyAdamasRc* nh = (PyAdamasRc*)(uintptr_t)((uint64_t)needle -
+                                                              (uint64_t)PYADAMAS_RC_HDR);
+                    if (nh->kind == PYADAMAS_RC_CPYFLOAT) {
+                        int64_t bits;
+                        memcpy(&bits, (void*)(uintptr_t)needle, sizeof bits);
+                        return pa_dict_contains(d, bits);
+                    }
+                    return 0;
+                }
+                /* 其余键域（int/unknown/raw-or-big）运行期分派本身安全。 */
+                return pa_dict_contains(d, needle);
+            }
+            case PYADAMAS_RC_STR:
+                if (!pa_unknown_is_heap(needle) ||
+                    ((PyAdamasRc*)(uintptr_t)((uint64_t)needle -
+                                              (uint64_t)PYADAMAS_RC_HDR))->kind !=
+                        PYADAMAS_RC_STR)
+                    pa_raise_c("TypeError",
+                               "'in <str>' requires a string as left operand");
+                return pa_str_contains((PyAdamasStr*)(uintptr_t)hay,
+                                       (PyAdamasStr*)(uintptr_t)needle);
+            case PYADAMAS_RC_RANGE:
+                if (pa_unknown_is_heap(needle))
+                    pa_raise_c("TypeError",
+                               "'in <range>' requires an integer as left operand");
+                return pa_range_contains((PyAdamasRange*)(uintptr_t)hay, needle);
+            case PYADAMAS_RC_JSONNULL:
+                pa_raise_c("TypeError", "argument of type 'NoneType' is not iterable");
+                return 0;
+            case PYADAMAS_RC_JSONBOOL:
+                pa_raise_c("TypeError", "argument of type 'bool' is not iterable");
+                return 0;
+            default:
+                pa_raise_c("TypeError", "argument is not a container");
+                return 0;
+        }
+    }
+    /* 非堆：None/整数一定不可迭代；标量元组不进 RC 索引（与 pa_any_len
+       同一文档化边界），沿用机器语义按 list 布局读。 */
+    if (hay == 0) pa_raise_c("TypeError", "argument of type 'NoneType' is not iterable");
+    if (hay < 65536) pa_raise_c("TypeError", "argument of type 'int' is not iterable");
+    return pa_list_contains((PyAdamasList*)(uintptr_t)hay, needle, 3);
+}
+
 /* unknown 值上的下标写/删（0.516）：与 pa_any_index 同一分派结构 —— 先探针
    判堆，再按头上 kind 分派 list/dict，其它堆对象抛 TypeError。tuple 与 list
    在运行期同形（都是 RC_LIST），所以 tuple 的 TypeError 由**调用点按静态类型**

@@ -69,6 +69,10 @@ struct ModuleState {
     std::unordered_map<std::string, ImportedClass> imported_classes_;
     // from math/sys import f：原生函数只能直接调用。
     std::unordered_map<std::string, NativeRef> native_aliases_;
+    // from dataclasses import asdict：调用点按实参静态类型做编译期字段展开
+    // （lower/call.cpp 的 asdict 拦截点）。记绑定名而不是「按名字判」，
+    // 用户自己定义/遮蔽的同名名字不会被误认。
+    std::unordered_set<std::string> dc_asdict_names_;
 
     std::unordered_map<std::string, int> global_ids_;
     std::unordered_map<std::string, FunctionDef*> func_defs_;

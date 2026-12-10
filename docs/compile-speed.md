@@ -950,7 +950,8 @@ runtime C 部件（恒 `-O2`，两档完全相同）稀释——C++ TU 占总 CP
 checkall 的 perf stat 也只统计生成程序的指令数。因此 -g 对产品/CI/日常**不是必需**：
 
 - 去掉 -g：clean build 墙钟 **−27.6%**（233.6 vs 322.7 s）、链接 −3.7 s、分发体积 −298 MB（309→11 MB）；
-- 代价：失去对编译器二进制自身的调试符号；需要 profile 时显式 `-DCMAKE_CXX_FLAGS=-g` 即可，不必进默认/发版构建。
+- 代价：失去对编译器二进制自身的调试符号；需要 profile 时显式 `-DCMAKE_CXX_FLAGS=-g` 即可（R20 起改为
+  `-DPYADAMAS_BUILD_DEBUGINFO=ON`，见 §19），不必进默认/发版构建。
 - 本轮**不改** `build/lead` 的 `-g`（是否去掉、还是保持现状方便 profiling，由 lead 定）。
 
 ### 18.8 决策提案（给 lead 拍板；本轮**未落**）
@@ -1043,5 +1044,189 @@ stat -c '%n %s' /tmp/g-O3/pyadamas /tmp/g-O3g/pyadamas
   **墙钟 ~6.3–7.7%（J=8/J=5）、C++ 编译工作量 −8.8%**。J=5 不会因并行度更低而额外放大（工作量比与 J 无关），
   R16 的 −15.2% 主要是负载递减窗口的放大。
 - **-g 结论**：不是必需；去掉可省 clean build 27.6%（233.6 vs 322.7 s）、链接 3.7 s、体积 298 MB（§18.7）。
+  **R20 跟进**：已落地「默认无 -g + `-DPYADAMAS_BUILD_DEBUGINFO=ON` opt-in」，同窗口复核数据见 §19。
 - 本轮**未做**：不改默认、不改 `build/lead` 的 `-g`、不提供 `-O1` profile（§17 负结论保留）、
   不跑 full 闸门（本轮无代码/默认变更；文档 + preset 显示名不影响任何构建 flags）。
++
+## 19. R20：编译器自身调试信息（-g）默认关 + `-DPYADAMAS_BUILD_DEBUGINFO=ON`
+
+### 19.1 背景与决策
+
+R19 §18.7 量化了编译器构建 `-g` 的成本（+38.1% 墙钟、28× 体积、链接 +3.7 s），并留了「是否去掉待定」。
+R20 核对实际配置后确认：**默认 Release 本来就不带 -g**——默认 configure 的 `CMAKE_CXX_FLAGS` 为空、
+`CMAKE_CXX_FLAGS_RELEASE` 由 R19 设为 `-O2 -DNDEBUG`；带 -g 的只是 `build/lead`（历史 cache 里残留
+`-DCMAKE_CXX_FLAGS=-g`），不是仓库默认口径。
+
+因此本轮**不修改默认 flags**，而是把「要不要编译器自身的调试信息」变成显式开关，避免散落的
+`-DCMAKE_CXX_FLAGS=-g` 再次混进默认/发版构建：
+
+- 新增 `PYADAMAS_BUILD_DEBUGINFO`（默认 OFF）：`ON` 时向 Release flags 追加 `-g`；
+- `OFF` 时确保 Release flags 不含 `-g`（清掉预设/旧缓存残留，保证 ON→OFF 可逆）；
+- 默认 configure 的 226 个 C++ TU 编译命令与基线 `8bf87e57` 逐条相同（§19.7）——**默认构建零行为变化**；
+- 只影响编译器自身的构建；生成的用户程序 asm/输出逐字节不变（§19.7 实测 12/12）。
+
+为什么可以默认关：`-g` 只服务「用 gdb/perf 调试 `pyadamas` 这个二进制」；**用户程序的 DWARF**
+（`.loc/.cfi/.lsda`、函数级 traceback 行号）由编译器 codegen 自己发射，与编译器二进制是否带 -g 无关
+（R19 §18.7 已确认；本轮再用「两档生成 asm/输出 12/12 逐字节相同」复核）。
+
+### 19.2 实现（`CMakeLists.txt`）
+
+```cmake
+# 默认 Release 不带 -g；需要调试 pyadamas 自身时 -DPYADAMAS_BUILD_DEBUGINFO=ON。
+option(PYADAMAS_BUILD_DEBUGINFO "为编译器自身二进制发射调试信息（-g；默认关）" OFF)
+if(PYADAMAS_BUILD_DEBUGINFO)
+  # 已含 -g（如全局 CMAKE_CXX_FLAGS 带）就不重复追加；只动配置相关 flags。
+  if(NOT "${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_RELEASE}" MATCHES "(^| )-g([0-9]|gdb[0-9]*)?( |$)")
+    set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} -g" CACHE STRING ... FORCE)
+  endif()
+else()
+  # 清掉预设/旧缓存带进来的 -g（保证 ON→OFF 切换后不粘在缓存里）。
+  ...
+endif()
+# 一致性提示：全局 flags 或 Release flags 仍含 -g 时打 WARNING（不静默改用户显式 flags）。
+```
+
+- 默认（OFF）：`CMAKE_CXX_FLAGS=''`、`CMAKE_CXX_FLAGS_RELEASE='-O2 -DNDEBUG'`；
+- 开启：`-DPYADAMAS_BUILD_DEBUGINFO=ON` → `-O2 -DNDEBUG -g`（Debug/RelWithDebInfo 本就带 -g，不受影响）；
+- 回退：选项 OFF（默认）；彻底回退 = revert 单个 commit；
+- 该开关不是运行期开关，**不进** `config_registry.def`/缓存键；只影响编译器二进制，不影响任何生成程序。
+
+`build/lead` 的 -g 残留（本轮按规则**未碰** `build/lead`）：它的 `CMakeCache.txt` 里有
+`CMAKE_CXX_FLAGS=-g`，属历史配置而非仓库默认。要拿到无 -g 的构建速度，重新 configure 时清掉即可：
+
+```bash
+cmake -S . -B build/lead -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS=
+cmake --build build/lead -j8   # flags 变了，首次全量重编（R20 测得 ~4–5 分钟量级）
+```
+
+（不清理直接 reconfigure 会命中上面的 WARNING，但不会自动改用户的全局 flag。）
+
+### 19.3 测量口径
+
+- 源码：独立 worktree `/src/luo-proj/.wt/p28-compg` @ `8bf87e57` + 本轮 CMake 改动；构建目录在
+  `/tmp/cg-r20/`（**不碰 `build/lead`**）。
+- 两档：**A = 默认**（`-DCMAKE_BUILD_TYPE=Release`，即 `-O2 -DNDEBUG`）；
+  **B = A + `-DPYADAMAS_BUILD_DEBUGINFO=ON`**（`-O2 -DNDEBUG -g`）。两档除 -g 外完全相同
+  （同一 worktree、同窗口配对、ccache/PCH 关）。
+- **同窗口配对**：A/B 同时启动 `cmake --build ... -jN`（各占 N 线程）；J=8、J=5 各 2 轮。
+  `/usr/bin/time` 取 `%e`（墙钟）、`%U+%S`（CPU）；C++ TU 合计 CPU·s 取 `.ninja_log` 每个
+  `CMakeFiles/pyadamas.dir/src/*.o` 边的 start/end（与 `tools/tu_time_report.py` 同口径，223 TU）；
+  链接取 `.ninja_log` 里 `pyadamas` 边的耗时；体积 `stat`；调试段 `size -A` 的 `.debug_*` 合计。
+- **负载注记**：R20 是 12 代理并行轮。四轮配对窗口 loadavg(1min) 中位分别为 36.9 / 55.5 / 29.2 / 19.5
+  （峰 78.9），明显高于 R19 §18.7 的 21.6。配对抵消了同窗口负载，但绝对墙钟/CPU 不能与 §18.7 直接比；
+  §19.6 用「单 TU 绑核」口径补一个与负载基本无关的交叉验证。
+
+### 19.4 J=8 结果（2 轮配对）
+
+| 轮 | loadavg med/max | 档 | 墙钟 %e | CPU user+sys | C++ TU 合计 | 链接 | 体积 |
+|---|---|---|---|---|---|---|---|
+| r1 | 36.9 / 60.7 | A 默认（-O2） | 253.6 s | 1967.0 CPU·s | 1609.9 CPU·s | 2.23 s¹ | 10.00 MB |
+| r1 | | B + -g | 390.0 s | 3037.8 CPU·s | 2842.2 CPU·s | —¹ | 283.53 MB |
+| r1 | | **Δ** | **+53.8%** | **+54.4%** | **+76.5%** | — | **28.35×** |
+| r2 | 55.5 / 78.9 | A 默认（-O2） | 430.8 s | 3114.0 CPU·s | 2882.4 CPU·s | 1.83 s | 10.00 MB |
+| r2 | | B + -g | 567.4 s | 4242.5 CPU·s | 4035.5 CPU·s | 7.38 s | 283.53 MB |
+| r2 | | **Δ** | **+31.7%** | **+36.2%** | **+40.0%** | **+5.55 s** | **28.35×** |
+
+¹ r1 的 B 档链接耗时未单独留存（构建目录已清理）；r2/J=5 三轮都有完整读数。
+
+**读法**：两轮 Δ 墙钟 +53.8% / +31.7% 的差异主要来自窗口负载——r1 在 load 5 下开跑、g 档后半段撞上
+load 60+；r2 全程 load 55–79，两档被同等稀释 → Δ 反而更小。取四轮配对中位（§19.6）更稳。
+
+### 19.5 J=5 结果（2 轮配对）
+
+| 轮 | loadavg med/max | 档 | 墙钟 %e | CPU user+sys | C++ TU 合计 | 链接 | 体积 |
+|---|---|---|---|---|---|---|---|
+| r1 | 29.2 / 42.3 | A 默认（-O2） | 342.7 s | 1744.4 CPU·s | 1526.2 CPU·s | 0.730 s | 10.00 MB |
+| r1 | | B + -g | 488.1 s | 2463.4 CPU·s | 2284.8 CPU·s | 4.377 s | 283.53 MB |
+| r1 | | **Δ** | **+42.4%** | **+41.2%** | **+49.7%** | **+3.65 s** | **28.35×** |
+| r2 | 19.5 / 32.0 | A 默认（-O2） | 271.6 s | 1382.9 CPU·s | 1207.5 CPU·s | 0.545 s | 10.00 MB |
+| r2 | | B + -g | 363.1 s | 1849.4 CPU·s | 1664.2 CPU·s | 5.915 s | 283.53 MB |
+| r2 | | **Δ** | **+33.7%** | **+33.7%** | **+37.8%** | **+5.37 s** | **28.35×** |
+
+J=5 r2 是最安静的窗口（load med 19.5，接近 R19 §18.7 的 21.6）：Δ 墙钟 +33.7%、CPU +33.7%、
+C++ TU +37.8%、链接 +5.37 s。窗口波动大，**幅度以四轮中位 + 单 TU 隔离口径为准**（§19.6）。
+
+### 19.6 与 R19 §18.7 对照 + 结论
+
+四轮配对的中位（与 R19 §18.7 的 -O3 口径对照）：
+
+| 指标 | R19 §18.7（-O3 档，load med 21.6） | R20（-O2 档，4 轮配对中位；范围） | 一致？ |
+|---|---|---|---|
+| clean build 墙钟 | +38.1% | **+38.1%**（+31.7% ~ +53.8%） | ✓ |
+| 总 CPU | +36.6% | **+38.7%**（+33.7% ~ +54.4%） | ✓（同量级） |
+| C++ TU 合计 CPU·s | +46.7% | **+44.9%**（+37.8% ~ +76.5%） | ✓ |
+| 链接 | +3.7 s | **+3.6 ~ +5.5 s** | ✓（最低负载轮 +3.65 s） |
+| `pyadamas` 体积 | 28.0× | **28.35×**（10,000,752 → 283,531,232 B） | ✓ |
+| 装入段（text+data+bss） | ≈0 | **逐字节相同**（8,751,881 / 63,512 / 21,560） | ✓ |
+
+**单 TU 隔离口径（与负载基本无关的交叉验证）**：从 223 个 C++ TU 均匀抽 16 个，取
+`compile_commands.json` 里的原始命令、`-o /dev/null`，`taskset -c 24` 绑核，分别不带/带 `-g`
+各编译一次，比 `%U+%S`：
+
+| 16 TU 合计 | 无 -g | 加 -g | 比值 |
+|---|---|---|---|
+| CPU（user+sys） | 65.22 s | 94.81 s | **1.454（+45.4%）** |
+
+单 TU 比值范围 1.04（`syntax/expr_container.cpp`，小 TU）~1.92（`backend/big.cpp`，大 debug 体）。
+**+45.4% 与 R19 §18.7 的 C++ TU 口径 +46.7% 几乎相同** → R19 的 -g 数据在本轮独立复现；四轮配对里
+的离群值（如 +76.5%）可归因于负载窗口，而不是 -g 本身。
+
+**结论**：
+
+1. `-g` 的代价在本轮被独立复现：墙钟 **+33.7%~+53.8%（中位 +38.1%）**、链接 **+3.6~5.5 s**、
+   体积 **28.35×**、调试段 273,529,849 B（占 -g 二进制的 96.5%）；装入段与无 -g 完全相同。
+2. 默认构建（无 -g）的产物逻辑不变：生成 asm/程序输出 12/12 逐字节相同，编译器功能/吞吐不受影响（§19.7）。
+3. 需要 gdb/perf 调试编译器自身时用 `-DPYADAMAS_BUILD_DEBUGINFO=ON`，不要再用散落的
+   `-DCMAKE_CXX_FLAGS=-g`（后者不会被默认口径清理，且会在 configure 时触发 WARNING）。
+
+### 19.7 正确性 / 可用性证据（默认即无 -g 的编译器）
+
+- **默认 flags 与基线逐条相同**：以 `8bf87e57` 的完整树与含本轮改动的 worktree 分别做默认 Release
+  configure（ccache 关），226 个 C++ TU 的编译命令在归一化源码/构建目录路径后 **0 差异**。
+- **无 -g 编译器功能正常（全套件）**：`tests/run_tests.sh` 全量（790 用例 + 133 条 strict 预期拒绝）
+  用无 -g 编译器跑：**790 ran ok / 0 failed**（与 R19 闸门口 790/0 一致）；`pyadamas --version` → 0.952。
+- **生成码与 -g 无关**：两档编译器对 12 个基准分别 `asm -O2` 与 `build -O2` 生成程序并运行，
+  **asm 12/12 逐字节相同、程序输出 12/12 逐字节相同**。
+- **未跑 difftest**：本轮只改编译器自身的构建 flags，未动 codegen/runtime/IR；生成 asm/输出已 12/12
+  逐字节相同，difftest（-O0 vs -O2 语义差分）不覆盖构建 flags，无新增风险。lead 的 full 闸门会再覆盖。
+- **未跑 ASan**：无 runtime 内存布局/分配器/RC/GC 改动（AGENTS §3 不要求；本轮交付无需 ASan 用例）。
+
+### 19.8 复现命令
+
+```bash
+# 0) 独立 worktree（本轮分支；merge 后可换基线）
+git -C /src/luo-proj/pyadamas worktree add -b p28-compg /src/luo-proj/.wt/p28-compg 8bf87e57
+cd /src/luo-proj/.wt/p28-compg
+
+# 1) 同窗口配对 clean build（J=8 / J=5 各 2 轮；ccache/PCH 关）
+for J in 8 5; do
+  for r in 1 2; do
+    rm -rf /tmp/cg-nog /tmp/cg-g
+    cmake -S . -B /tmp/cg-nog -G Ninja -DCMAKE_BUILD_TYPE=Release -DPYADAMAS_USE_CCACHE=OFF
+    cmake -S . -B /tmp/cg-g   -G Ninja -DCMAKE_BUILD_TYPE=Release -DPYADAMAS_USE_CCACHE=OFF \
+          -DPYADAMAS_BUILD_DEBUGINFO=ON
+    /usr/bin/time -f "nog J=$J r=$r %e %U %S" -o /tmp/t-nog cmake --build /tmp/cg-nog -j$J &
+    /usr/bin/time -f "g   J=$J r=$r %e %U %S" -o /tmp/t-g   cmake --build /tmp/cg-g   -j$J &
+    wait; cat /tmp/t-nog /tmp/t-g
+  done
+done
+python3 tools/tu_time_report.py /tmp/cg-nog | sed -n '2p'   # 223 TU 合计 CPU·s
+python3 tools/tu_time_report.py /tmp/cg-g   | sed -n '2p'
+stat -c '%n %s' /tmp/cg-nog/pyadamas /tmp/cg-g/pyadamas
+size -A /tmp/cg-g/pyadamas | awk '$1 ~ /^\.debug/ {s+=$2} END {print "debug bytes:", s}'
+
+# 2) 单 TU 隔离口径（-g 的纯 CPU 代价）
+#    取 compile_commands.json 里任一 CMakeFiles/pyadamas.dir/src/*.cpp 命令，
+#    把 -o <obj> 换成 -o /dev/null，taskset -c <空闲核> 各跑一次：
+#      ... <原命令> -o /dev/null            → %U+%S
+#      ... <原命令> -o /dev/null -g         → %U+%S
+```
+
+### 19.9 未做 / 风险
+
+- **未碰 `build/lead`**：其 `-g` 残留需 lead 按 §19.2 清理（clean configure 或删目录重配）；本轮未跑
+  lead 的 full 闸门（由 lead 跑）。
+- 未提供 `PYADAMAS_BUILD_DEBUGINFO` 的 CMake preset（命令行即可；需要时可后续加 `release-debuginfo`）。
+- 四轮配对窗口负载偏高（med 19.5–55.5、峰 78.9），绝对墙钟不代表安静机器；**幅度结论以中位 + 单 TU
+  隔离口径为准**，R19 §18.7 的 233.6/322.7 s 仍作为低负载参考值。
+- 未改 `AGENTS.md` 的默认构建命令（`-DCMAKE_BUILD_TYPE=Release` 现在即无 -g，无需改）。

@@ -1587,6 +1587,11 @@ void list_gc_release(void* p);
 /* kind-1 容器元素批量 dec：内联快路径 + untracked 元组释放；
    统计/收集/诊断模式自动回退逐元素原路径。 */
 void pa_rc_dec_heap_batch(int64_t* vals, int64_t n);
+/* R20：一次调用释放 base 上的两段区间元素（[a0,b0) 与 [a1,b1)），供
+   pa_list_self_suffix 的「丢前缀 + 丢后缀」用：模式检查只做一次、批量
+   快路径只进一次。语义与逐段 pa_rc_dec_heap_batch 逐位一致。 */
+void pa_rc_dec_heap_batch_ranges(int64_t* base, int64_t a0, int64_t b0, int64_t a1,
+                                 int64_t b1);
 /* 把 data 缓冲增长到 ncap 个元素并更新 l->data / l->cap。
    内联缓冲不能 realloc（块内指针），自动换成 malloc + memcpy。 */
 int64_t* list_buf_grow(PyAdamasList* l, int64_t ncap);
@@ -2259,6 +2264,8 @@ PyAdamasList* pa_collections_most_common(PyAdamasDict* d, int64_t n);
 /* flags: bit0 sort_keys / bit1 ensure_ascii / bit2 allow_nan；
  * indent: INT64_MIN = None（紧凑）；seps: NULL 或 tuple[str,str]（借用）。 */
 PyAdamasStr* pa_json_dumps_any(int64_t v, int64_t indent);
+PyAdamasStr* pa_json_dumps_any_flags(int64_t v, int64_t indent, int64_t flags);
+int64_t pa_json_dump_any(int64_t v, PyAdamasFile* f, int64_t indent, int64_t flags);
 PyAdamasStr* pa_json_dumps(int64_t value, PyAdamasStr* desc, int64_t indent,
                            int64_t flags, PyAdamasList* seps);
 int64_t pa_json_loads(PyAdamasStr* text, PyAdamasStr* desc);
@@ -2374,6 +2381,12 @@ int64_t pa_vt_wait_fd(int64_t fd, int64_t events, int64_t timeout_ms);
 /* 同 pa_vt_wait_fd，但调用方**已经知道 fd 未就绪**（阻塞 fd 上刚拿到 EAGAIN）：
    跳过 poll(0) 预检直接挂进调度器 poll 集。仅 rt_net.c 快速 IO 路径用。 */
 int64_t pa_vt_wait_fd_nowait(int64_t fd, int64_t events);
+/* rt_net.c 的 send 侧跨调用合并（PYADAMAS_NET_SNDBUF）冲刷钩子：vthread 即将
+   挂起 / 退出前把用户态待发数据推给内核。无待发数据时是一次全局 int 读，
+   M>1 下恒为空（该模式不启用发送缓冲）。 */
+void pa_net_sbuf_on_vt_block(void);
+void pa_net_sbuf_on_vt_exit(void);
+void pa_net_sbuf_on_vt_exit_noraise(void);
 void pa_vt_shutdown(void);
 void pa_vt_gc_scan(void);
 void* pa_chan_new(int64_t kind, int64_t cap);

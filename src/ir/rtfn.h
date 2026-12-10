@@ -777,5 +777,8 @@ enum class RtFn : uint16_t {
     DynGetAttrNeed,        // (obj, name str*) -> unknown  完整解析；缺属性 → AttributeError
     DynHasAttr,            // (obj, name str*) -> bool  完整解析（含 dict/字段/方法/dunder）
     ListFill,              // (list*, i64 v, i64 n, i64 heap) -> void  append 填充惯用法批量版
+    JsonDumpsAnyF,         // (value, indent, flags) -> str*  动态 JSON 序列化（带 flags）
+    JsonDumpAny,           // (value, file*, indent, flags) -> i64  动态 json.dump
+    AnyContains,           // (hay, needle) -> bool  unknown 值上的 in（按运行期种类分派）
 };
 #include "ir/rtfn_names.h"

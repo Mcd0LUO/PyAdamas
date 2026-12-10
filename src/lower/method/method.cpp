@@ -152,6 +152,24 @@ VReg Lowerer::lower_method_call(Attribute& at, Call& c) {
         }
     }
     // m.f()：外部全局里存的是函数闭包，加载后按普通 call 调用。
+    // dataclasses.asdict(...)：编译期字段展开（与 from-import 同一入口）。
+    if (auto* n = dynamic_cast<Name*>(at.value.get())) {
+        if (auto mod = resolve_module_alias(n->id);
+            mod && mod->name == "dataclasses" && at.attr == "asdict") {
+            TypePtr a0 = c.args.empty() ? nullptr : tc_.type_of(c.args[0].get());
+            if (c.args.size() != 1 || !c.keywords.empty() || !a0 ||
+                a0->kind != TyKind::Class || !a0->cls || !a0->cls->is_dataclass) {
+                err(c.line, c.col,
+                    "dataclasses.asdict() needs one argument whose @dataclass "
+                    "type is statically known");
+                for (auto& a : c.args) expr(*a);
+                for (auto& kw : c.keywords) expr(*kw.value);
+                return const_none();
+            }
+            // 复用内置 vars() 的降级：静态字段表 → dict[str, unknown]。
+            return lower_builtin_call("vars", c);
+        }
+    }
     if (auto gi = module_member(at)) {
         TypePtr ft = mod_.globals[*gi].ty;
         FuncInfoPtr info = (ft && ft->kind == TyKind::Func) ? ft->fn : nullptr;

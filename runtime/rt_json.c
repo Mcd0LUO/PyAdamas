@@ -578,19 +578,45 @@ PyAdamasStr* pa_json_dumps(int64_t v, PyAdamasStr* desc, int64_t indent,
    `json.dumps({"a": 1, "b": "x"})` / `json.dumps([1, "a", None])`。
    静态路径（带类型描述符）在编译期就知道布局；这条路径按运行期实际种类递归。
    复用现有的 jb_any_value（json.stringify 已在用，0.936）。 */
-PyAdamasStr* pa_json_dumps_any(int64_t v, int64_t indent) {
+/* R20：*_flags 版本按 pa_json_dumps 的 flags 位解释（bit1 ensure_ascii）。
+   sort_keys/allow_nan 在动态路径暂不建模：动态值没有静态描述符，allow_nan
+   的预检只服务静态 float 域；非有限值按 CPython 默认 allow_nan=True 输出。 */
+static PyAdamasStr* json_dumps_any_impl(int64_t v, int64_t indent, int64_t flags) {
     if (indent != J_INDENT_NONE && indent > 65536)
         pa_raise_c("ValueError", "json: indent too large");
     JBuf b = {0};
     b.indent = indent;
+    b.ensure_ascii = (flags & 2) != 0;
+    b.allow_nan = 1;
     b.item_sep = indent == J_INDENT_NONE ? ", " : ",";
     b.item_sep_len = indent == J_INDENT_NONE ? 2 : 1;
     b.key_sep = ": ";
     b.key_sep_len = 2;
     jb_any_value(&b, v, 0);
-    PyAdamasStr* out = str_new(b.buf ? b.buf : "", (int64_t)b.len);
+    /* ensure_ascii=True 时 jb_str 把 >=0x7f 全转义，输出保证全 ASCII，
+       省掉 str_seal 的整串码点扫描（与 pa_json_dumps 同一口径）。 */
+    PyAdamasStr* out = b.ensure_ascii
+                           ? str_new_ascii(b.buf ? b.buf : "", (int64_t)b.len)
+                           : str_new(b.buf ? b.buf : "", (int64_t)b.len);
     free(b.buf);
     return out;
+}
+
+PyAdamasStr* pa_json_dumps_any(int64_t v, int64_t indent) {
+    return json_dumps_any_impl(v, indent, 0);
+}
+
+PyAdamasStr* pa_json_dumps_any_flags(int64_t v, int64_t indent, int64_t flags) {
+    return json_dumps_any_impl(v, indent, flags);
+}
+
+/* json.dump 的动态值路径：序列化后写文件（R20，动态值没有静态描述符时用）。
+   返回值是写入字节数，与 pa_json_dump 的 i64 口径一致（调用点丢弃）。 */
+int64_t pa_json_dump_any(int64_t v, PyAdamasFile* f, int64_t indent, int64_t flags) {
+    PyAdamasStr* s = json_dumps_any_impl(v, indent, flags);
+    int64_t n = pa_file_write(f, s);
+    pa_rc_dec(s);
+    return n;
 }
 
 /* ── 解析 ───────────────────────────────────────────────────── */
@@ -1757,4 +1783,3 @@ int64_t pa_json_op(int64_t op, int64_t a, int64_t b, int64_t c) {
             pa_raise_c("ValueError", "json: bad helper opcode");
     }
 }
-

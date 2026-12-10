@@ -701,8 +701,14 @@ PyAdamasList* pa_list_self_suffix(PyAdamasList* l, int64_t lo, int64_t hi) {
         }
         return l;
     }
-    list_release_range(l, kind, 0, lo);
-    list_release_range(l, kind, hi, n);
+    if (kind == 1) {
+        // R20：全堆元素的两段释放合并成一次调用（模式检查/快路径入口只付一次），
+        // 队列前进形态（B2 后缀收缩）每次丢前缀 ~2 个元组、后缀通常为空。
+        pa_rc_dec_heap_batch_ranges(l->data, 0, lo, hi, n);
+    } else {
+        list_release_range(l, kind, 0, lo);
+        list_release_range(l, kind, hi, n);
+    }
     int64_t keep = hi - lo;
     if (keep > 0 && lo > 0) memmove(l->data, l->data + lo, (size_t)keep * sizeof(int64_t));
     l->len = keep;

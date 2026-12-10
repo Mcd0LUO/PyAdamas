@@ -20,6 +20,7 @@ namespace pyadamas {
 bool vect_avx2_cmp_on();
 bool vect_avx2_scatter_on();
 bool vect_avx2f_on();   // R18：AVX2 4-lane 浮点开关
+bool vect_temp_dead_on();   // R8 循环内写/循环外读死值（定义在 vect_planner_body.cpp）
 
 namespace {
 
@@ -53,21 +54,6 @@ bool vect_float_list_on() {
     return on;
 }
 
-// PYADAMAS_VECT_TEMP_DEAD（默认开）：循环出口死值判定。
-//
-// lowering 的临时槽是**函数级**复用的：兄弟循环（如 nbody advance 的中层 i
-// 循环与末尾 for i in range(5) 更新循环）会共用同一个槽号。旧判据见到
-// 「循环内写、循环外读」就整段拒绝向量化，但其中绝大多数是死值：读它的兄弟
-// 循环在读到之前会先重写该槽。打开后该条件改由 simd_slot_dead_after_loop
-// 判定（从循环出口出发、读到之前是否必先写），死值才跳过该 store。
-// 默认开（通用改进）；=0 回退到旧判据（产物与改动前逐字节相同）。
-bool vect_temp_dead_on() {
-    static const bool on = [] {
-        const char* e = std::getenv("PYADAMAS_VECT_TEMP_DEAD");
-        return !(e != nullptr && std::strcmp(e, "0") == 0);
-    }();
-    return on;
-}
 
 // PYADAMAS_VECT_TAIL_FAST（默认开）：2-lane 向量循环的尾处理泛化。
 //
@@ -966,6 +952,11 @@ bool VectPlanner::try_loop(const Block& b) {
         L.tf_redo = gen_.fresh_label("vecttfrd");
         L.tf_red = gen_.fresh_label("vecttfrd0");
     }
+    // R20（PYADAMAS_VECT_TAIL_SCALAR，默认开）：奇余元素改用单 lane 标量体
+    // 发射（入口守卫已证完 kind/len/界内），替代 hi-only 2-lane 体。判据只有
+    // 体块角色/类型（tf_scalar_ok）；不满足 → tf_scalar=false，发射序列与改动
+    // 前逐字节相同（=0 亦同）。
+    L.tf_scalar = L.tf && L.tf_scalar_ok();
     if (std::getenv("PYADAMAS_VECT_DBG"))
         std::fprintf(stderr, "[vect] vectorize loop body bb%d (sJ=%d reds=%zu lists=%zu inv=%zu)\n",
                      L.body_bi, L.sJ, L.reds.size(), L.lists.size(), L.uniq_inv.size());
@@ -1169,19 +1160,28 @@ bool VectPlanner::try_loop(const Block& b) {
     // 守卫对 j=n-1 取上界、对 inv+off_min 取下界，coef>=0 → 单调），lane n-2 在界内。
     if (L.tf) {
         gen_.label(L.tf_odd);
-        gen_.emit2(MOp::kLeaq, AsmGen::op_mem(L.JREG, -1), L.JREG);   // JREG = n-2
-        if (L.j_stack) gen_.emit2(MOp::kMovq, L.JREG, jloc);
-        for (int64_t c : L.kcoefs) gen_.emit_imm(MOp::kSubq, c * 8, L.kreg[c]);
-        if (!L.emit_body(true)) return false;                        // hi-only 体
-        gen_.emit_imm(MOp::kAddq, 2, L.JREG);                        // JREG = n
-        if (L.j_stack) gen_.emit2(MOp::kMovq, L.JREG, jloc);
-        gen_.emit_jmp(MOp::kJmp, L.tf_red);
-        // hi 体内部的 sqrt 负数守卫回退：lane1 的值域与它上次被处理时相同，实际不会
-        // 触发；真触发时把 JREG 恢复成 n-1 再交原标量尾（语义原样）。
-        gen_.label(L.tf_redo);
-        gen_.emit_imm(MOp::kAddq, 1, L.JREG);
-        if (L.j_stack) gen_.emit2(MOp::kMovq, L.JREG, jloc);
-        gen_.emit_jmp(MOp::kJmp, L.tail);
+        if (L.tf_scalar) {
+            // R20 标量奇尾：进入时 JREG == n-1、K == coef*8*(n-1)（两条来路
+            // 都已就位），标量体只处理元素 n-1。
+            if (!L.emit_body_scalar()) return false;
+            gen_.emit_imm(MOp::kAddq, 1, L.JREG);                    // JREG = n
+            if (L.j_stack) gen_.emit2(MOp::kMovq, L.JREG, jloc);
+            gen_.emit_jmp(MOp::kJmp, L.tf_red);
+        } else {
+            gen_.emit2(MOp::kLeaq, AsmGen::op_mem(L.JREG, -1), L.JREG);   // JREG = n-2
+            if (L.j_stack) gen_.emit2(MOp::kMovq, L.JREG, jloc);
+            for (int64_t c : L.kcoefs) gen_.emit_imm(MOp::kSubq, c * 8, L.kreg[c]);
+            if (!L.emit_body(true)) return false;                        // hi-only 体
+            gen_.emit_imm(MOp::kAddq, 2, L.JREG);                        // JREG = n
+            if (L.j_stack) gen_.emit2(MOp::kMovq, L.JREG, jloc);
+            gen_.emit_jmp(MOp::kJmp, L.tf_red);
+            // hi 体内部的 sqrt 负数守卫回退：lane1 的值域与它上次被处理时相同，实际不会
+            // 触发；真触发时把 JREG 恢复成 n-1 再交原标量尾（语义原样）。
+            gen_.label(L.tf_redo);
+            gen_.emit_imm(MOp::kAddq, 1, L.JREG);
+            if (L.j_stack) gen_.emit2(MOp::kMovq, L.JREG, jloc);
+            gen_.emit_jmp(MOp::kJmp, L.tail);
+        }
     }
     gen_.label(L.tail);                                          // 其后 gen_block 照常发标量体
     return true;

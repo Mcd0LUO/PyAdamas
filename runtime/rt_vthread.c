@@ -1266,6 +1266,8 @@ static void vt_sched_ensure(void) {
 
 static void vt_block(int reason) {
     if (vt_mt_concurrent) pa_vt_gc_safepoint();
+    /* 挂起前尽力冲刷 net 发送缓冲（非阻塞一次尝试；M=1 才有非空缓冲）。 */
+    pa_net_sbuf_on_vt_block();
     PaVt* self = vt_current;
     self->state = VT_BLOCKED;
     if (reason == VT_WAIT_DRAIN) vt_drain_vt = self;
@@ -1332,6 +1334,9 @@ void pa_vt_invoke_inner(PaVt* vt) {
         pa_exc_unwind(exc_depth0);
     } else {
         pa_call1((void*)(uintptr_t)vt->fn, 0);
+        /* body 正常返回：退出前把该 vthread 遗留的 net 发送缓冲阻塞发完
+           （退出的 vthread 不会再有机会冲刷；错误按 send_all 语义上报给 join）。 */
+        pa_net_sbuf_on_vt_exit();
         handler_top = h.prev;
         pa_exc_unwind(exc_depth0);
         pa_rc_cleanup(h.mark);
@@ -1351,6 +1356,8 @@ void pa_vt_exc_landing(void* unwound) {
     pa_exc_unwind(0);
     if (current_exc_inst) { pa_rc_dec(current_exc_inst); current_exc_inst = NULL; }
     if (pending_exc_args) { pa_rc_dec(pending_exc_args); pending_exc_args = NULL; }
+    /* 异常退出：发完遗留的 net 发送缓冲，但错误只丢弃（栈上已无异常处理者）。 */
+    pa_net_sbuf_on_vt_exit_noraise();
     PyAdamasException* esc = pending_exc;
     pending_exc = NULL;
     vt_finish(vt, esc);

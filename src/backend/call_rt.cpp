@@ -495,6 +495,7 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
         case RtFn::ExcSubclass:        // P4：(cls_a, cls_b)
         case RtFn::ExcClassValueNew:   // P4：(cls, msg|0)
         case RtFn::JsonDumpsAny:      // (value, indent)
+        case RtFn::AnyContains:       // (hay, needle) unknown 上的 in（R20）
         case RtFn::ExcClassValueNewArgs: // P4：(cls, args)
         case RtFn::TimeStrftime:
         case RtFn::MethodCall0:        // P4：(obj, method)
@@ -682,6 +683,12 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
             break;
         case RtFn::JsonLoad:
             gen_rt_i1(in);
+            break;
+        case RtFn::JsonDumpsAnyF:   // (value, indent, flags)
+            gen_rt_i3(in);
+            break;
+        case RtFn::JsonDumpAny:     // (value, file*, indent, flags)
+            gen_rt_i4(in);
             break;
         case RtFn::JsonLoads:
         case RtFn::RegexSubStr:

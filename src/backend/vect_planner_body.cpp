@@ -74,6 +74,20 @@ bool vect_sqrt_nonneg_on() {
     }();
     return on;
 }
+
+// PYADAMAS_VECT_TAIL_SCALAR（R20，默认开；=0 时 tf_scalar 恒 false，发射序列与
+// 改动前逐字节相同）：2-lane 覆盖不到的奇余数（恰 1 个元素）不再用 hi-only
+// 2-lane 体（lane0 = 已处理过的元素，白算一遍、还要抽高 lane 存回），而是用
+// 「单 lane 标量体」按原始 IR 顺序逐条发射：入口守卫已经证完 kind/len/界内，
+// 标量体只需 movsd 装载、标量算术、movsd 写回。判据只有体块角色与类型
+// （tf_scalar_ok），与基准名/循环形状无关。
+bool vect_tail_scalar_on() {
+    static const bool on = [] {
+        const char* e = std::getenv("PYADAMAS_VECT_TAIL_SCALAR");
+        return !(e != nullptr && std::strcmp(e, "0") == 0);
+    }();
+    return on;
+}
 }  // namespace
 
 bool VectPlanner::Loop::emit_body(bool hi_only) {
@@ -401,6 +415,165 @@ bool VectPlanner::Loop::emit_body(bool hi_only) {
     return true;
 }
 
+// R20：单 lane 标量奇尾体的发射（PYADAMAS_VECT_TAIL_SCALAR）。
+//
+// 进入时（与 hi-only 尾同一入口 tf_odd）：JREG == n-1、K == coef*8*(n-1)、入口
+// 守卫（kind/len/仿射界内/别名）已全部通过。本函数只处理**元素 n-1**：按原始
+// IR 顺序发标量指令（movsd 装载 / 标量算术 / movsd 写回），语义与标量原循环
+// 逐位一致。角色白名单由 tf_scalar_ok 预证：Load(float)/Bin(float 算术或已证
+// 非负的 sqrt)/MapStore(float)/AccStore(float)/Skip；归约、int 值、Cmp、Convert
+// 等一律不启用本路径、回退 hi-only 尾。
+bool VectPlanner::Loop::emit_body_scalar() {
+    for (size_t i = 0; i < BI.size(); ++i) {
+        const Inst& in = BI[i];
+        auto addr_of = [&](const Access& a) -> MOperand {
+            const MReg bs = bases[static_cast<size_t>(a.bidx)].reg;
+            if (a.coef == 0) return AsmGen::op_mem(bs, a.off * 8);
+            if (a.coef == 1) return AsmGen::op_mem(bs, JREG, 8, a.off * 8);
+            auto it = kreg.find(a.coef);
+            return AsmGen::op_mem(bs, it->second, 1, a.off * 8);
+        };
+        switch (role[i]) {
+            case Role::Skip:
+                continue;
+            case Role::Load: {
+                MReg rd = tmp_reg[resolve_src(in.dst)];
+                if (rd == kMRegNone) return false;   // 不应发生（tf_scalar_ok 已证）
+                const Access& a = accesses[static_cast<size_t>(acc_at[i])];
+                gen_.emit2(MOp::kMovsd, addr_of(a), rd);
+                break;
+            }
+            case Role::Bin: {
+                MReg rd = tmp_reg[resolve_src(in.dst)];
+                if (rd == kMRegNone) return false;
+                if (in.op == IrOp::CallRt) {
+                    // 只有 sqrt：输入已证不 < 0，标量路径不会抛 ValueError。
+                    MReg ra = xmm_of(in.args[0]);
+                    if (ra == kMRegNone) return false;
+                    if (rd != ra) gen_.emit2(MOp::kMovapd, ra, rd);
+                    gen_.emit2(MOp::kSqrtsd, rd, rd);
+                    break;
+                }
+                MReg ra = xmm_of(in.a);
+                MReg rb = xmm_of(in.b);
+                if (ra == kMRegNone || rb == kMRegNone) return false;
+                MOp op = MOp::kAddsd;
+                switch (in.bop) {
+                    case BinKind::Add: op = MOp::kAddsd; break;
+                    case BinKind::Sub: op = MOp::kSubsd; break;
+                    case BinKind::Mul: op = MOp::kMulsd; break;
+                    case BinKind::Div: op = MOp::kDivsd; break;
+                    default: return false;   // 不应发生
+                }
+                if (rd != ra) gen_.emit2(MOp::kMovapd, ra, rd);
+                gen_.emit2(op, rb, rd);
+                break;
+            }
+            case Role::MapStore: {
+                MReg rc = xmm_of(in.c);
+                if (rc == kMRegNone) return false;
+                const Access& a = accesses[static_cast<size_t>(acc_at[i])];
+                gen_.emit2(MOp::kMovsd, rc, addr_of(a));
+                break;
+            }
+            case Role::AccStore: {
+                auto asi = acc_store_at.find(static_cast<int>(i));
+                if (asi == acc_store_at.end()) return false;
+                const VAccStore& as = acc_stores[static_cast<size_t>(asi->second)];
+                MReg tt = xmm_of(as.load);
+                MReg et = xmm_of(as.expr);
+                if (tt == kMRegNone || et == kMRegNone) return false;
+                const Access& a = accesses[static_cast<size_t>(acc_at[i])];
+                // 配对的 Load 已把 t 装进 tt（低 lane）；标量体只加/减元素 n-1
+                // 这一次的增量，顺序与标量原循环一致（含减法形态）。
+                gen_.emit2(as.is_sub ? MOp::kSubsd : MOp::kAddsd, et, tt);
+                gen_.emit2(MOp::kMovsd, tt, addr_of(a));
+                break;
+            }
+            default:
+                return false;   // RedStore / Fail：不应出现（tf_scalar_ok 已拒）
+        }
+    }
+    return true;
+}
+
+// R20：标量奇尾的可行性判定（纯 IR/角色/类型判据，无基准名/形状特判）。
+bool VectPlanner::Loop::tf_scalar_ok() {
+    if (!vect_tail_scalar_on() || !tf) return false;
+    for (size_t i = 0; i < BI.size(); ++i) {
+        const Inst& in = BI[i];
+        switch (role[i]) {
+            case Role::Skip:
+                continue;
+            case Role::Load: {
+                TypePtr t = gen_.ty_of(in.dst);
+                if (!t || t->kind != TyKind::Float) return false;
+                if (static_cast<size_t>(acc_at[i]) >= accesses.size()) return false;
+                const Access& a = accesses[static_cast<size_t>(acc_at[i])];
+                if (a.bidx < 0 || static_cast<size_t>(a.bidx) >= bases.size()) return false;
+                if (a.coef != 0 && a.coef != 1 && kreg.find(a.coef) == kreg.end())
+                    return false;
+                if (tmp_reg[resolve_src(in.dst)] == kMRegNone) return false;
+                break;
+            }
+            case Role::Bin: {
+                if (in.op == IrOp::Cmp || in.op == IrOp::Convert) return false;
+                if (in.op == IrOp::CallRt) {
+                    if (in.args.empty() ||
+                        static_cast<RtFn>(in.imm) != RtFn::MathSqrt) return false;
+                    // 非负证明在才启用（否则标量体也要发负数守卫，留给 hi-only 尾）。
+                    if (nonneg.count(resolve_src(in.args[0])) == 0) return false;
+                    if (xmm_of(in.args[0]) == kMRegNone) return false;
+                    if (tmp_reg[resolve_src(in.dst)] == kMRegNone) return false;
+                    break;
+                }
+                TypePtr td = gen_.ty_of(in.dst);
+                TypePtr ta = gen_.ty_of(in.a);
+                TypePtr tb = gen_.ty_of(in.b);
+                if (!td || td->kind != TyKind::Float) return false;
+                if (!ta || ta->kind != TyKind::Float) return false;
+                if (!tb || tb->kind != TyKind::Float) return false;
+                if (in.op != IrOp::Bin) return false;
+                if (in.bop != BinKind::Add && in.bop != BinKind::Sub &&
+                    in.bop != BinKind::Mul && in.bop != BinKind::Div)
+                    return false;
+                if (tmp_reg[resolve_src(in.dst)] == kMRegNone) return false;
+                if (xmm_of(in.a) == kMRegNone || xmm_of(in.b) == kMRegNone) return false;
+                break;
+            }
+            case Role::MapStore: {
+                TypePtr tc = gen_.ty_of(in.c);
+                if (!tc || tc->kind != TyKind::Float) return false;
+                if (static_cast<size_t>(acc_at[i]) >= accesses.size()) return false;
+                const Access& a = accesses[static_cast<size_t>(acc_at[i])];
+                if (a.bidx < 0 || static_cast<size_t>(a.bidx) >= bases.size()) return false;
+                if (a.coef != 0 && a.coef != 1 && kreg.find(a.coef) == kreg.end())
+                    return false;
+                if (xmm_of(in.c) == kMRegNone) return false;
+                break;
+            }
+            case Role::AccStore: {
+                auto asi = acc_store_at.find(static_cast<int>(i));
+                if (asi == acc_store_at.end()) return false;
+                const VAccStore& as = acc_stores[static_cast<size_t>(asi->second)];
+                TypePtr te = gen_.ty_of(as.expr);
+                if (!te || te->kind != TyKind::Float) return false;
+                if (xmm_of(as.load) == kMRegNone || xmm_of(as.expr) == kMRegNone)
+                    return false;
+                if (static_cast<size_t>(acc_at[i]) >= accesses.size()) return false;
+                const Access& a = accesses[static_cast<size_t>(acc_at[i])];
+                if (a.bidx < 0 || static_cast<size_t>(a.bidx) >= bases.size()) return false;
+                if (a.coef != 0 && a.coef != 1 && kreg.find(a.coef) == kreg.end())
+                    return false;
+                break;
+            }
+            default:
+                return false;   // RedStore / Fail
+        }
+    }
+    return true;
+}
+
 // R5 尾快路径的形状/寄存器可行性判定（分析全部完成后调用；判据只有 IR 结构与
 // 寄存器分配结果，无基准名/循环形状特判）。AVX 相关收紧在 try_loop 发射点做
 //（那里才有 L.avx_int 的结论）。
@@ -426,6 +599,22 @@ bool VectPlanner::Loop::tf_ok() const {
         if (lu != last_use.end() && lu->second > r.store_pos && FSCR == kMRegNone) return false;
     }
     return true;
+}
+
+// PYADAMAS_VECT_TEMP_DEAD（默认开）：循环出口死值判定。
+//
+// lowering 的临时槽是**函数级**复用的：兄弟循环（如 nbody advance 的中层 i
+// 循环与末尾 for i in range(5) 更新循环）会共用同一个槽号。旧判据见到
+// 「循环内写、循环外读」就整段拒绝向量化，但其中绝大多数是死值：读它的兄弟
+// 循环在读到之前会先重写该槽。打开后该条件改由 simd_slot_dead_after_loop
+// 判定（从循环出口出发、读到之前是否必先写），死值才跳过该 store。
+// 默认开（通用改进）；=0 回退到旧判据（产物与改动前逐字节相同）。
+bool vect_temp_dead_on() {
+    static const bool on = [] {
+        const char* e = std::getenv("PYADAMAS_VECT_TEMP_DEAD");
+        return !(e != nullptr && std::strcmp(e, "0") == 0);
+    }();
+    return on;
 }
 
 }  // namespace pyadamas

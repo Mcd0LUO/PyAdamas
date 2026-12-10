@@ -116,6 +116,11 @@ struct BorrowPass {
     struct MutOp {
         VReg recv;
         bool append_only;
+        // R20：ListSelfSuffix（B2 原地后缀收缩）。它会释放根前缀/后缀的元素，
+        // 借用槽不持引用 → 收缩之后必须先重新赋值才能再读（shrink liveness）。
+        bool shrink = false;
+        int blk = -1;
+        size_t pos = 0;
     };
     std::vector<MutOp> mut_recv;
     std::unordered_map<long long, Root> root_cache;
@@ -129,8 +134,10 @@ struct BorrowPass {
         if (is_entry) private_g = entry_private_globals_of(mod);
         for (auto& p : fn.params)
             if (p.slot >= 0) param_slots.insert(p.slot);
-        for (auto& bb : fn.blocks) {
-            for (auto& in : bb.insts) {
+        for (size_t bi = 0; bi < fn.blocks.size(); ++bi) {
+            auto& bb = fn.blocks[bi];
+            for (size_t ii = 0; ii < bb.insts.size(); ++ii) {
+                const Inst& in = bb.insts[ii];
                 if (in.dst != kNoReg) {
                     if (def.count(in.dst)) multidef.insert(in.dst);
                     def[in.dst] = &in;
@@ -176,8 +183,13 @@ struct BorrowPass {
                             if (recv < static_cast<int>(in.args.size())) {
                                 RtFn f = static_cast<RtFn>(in.imm);
                                 bool app = f == RtFn::ListAppend || f == RtFn::ListExtend;
-                                mut_recv.push_back(
-                                    {in.args[static_cast<size_t>(recv)], app});
+                                MutOp mo{in.args[static_cast<size_t>(recv)], app};
+                                if (f == RtFn::ListSelfSuffix) {
+                                    mo.shrink = true;
+                                    mo.blk = static_cast<int>(bi);
+                                    mo.pos = ii;
+                                }
+                                mut_recv.push_back(mo);
                             } else has_hard_bad = true;
                         }
                         // Sync（print 锁/flush 等无对象实参的屏障）不改变
@@ -350,18 +362,29 @@ struct BorrowPass {
             }
         }
         // 支配集（迭代到位）：dom[0] = {0}，其余先全 1 再求交。
+        // R20：只让入口可达块参与。B2 列表收缩改写留下的死块（原 copyrange.end）
+        // 只有异常/无前驱，若把它们算进交集会把可达块的正确支配集污染成错误
+        // 不动点（死块 dom 缩到 {自己} → 可达块交集变空 → 一路丢 {入口}）。
+        // 可达性口径与 opt 的 prune_unreachable 一致。
+        if (!reach_ready_) build_reach();
         size_t words = (nb + 63) / 64;
-        dom_.assign(nb, std::vector<uint64_t>(words, ~0ull));
-        if (nb) dom_[0].assign(words, 0), dom_[0][0] = 1ull;
+        dom_.assign(nb, std::vector<uint64_t>(words, 0));
+        for (size_t b = 0; b < nb; ++b)
+            if (reach_[b]) dom_[b].assign(words, ~0ull);
+        if (nb && reach_[0]) dom_[0].assign(words, 0), dom_[0][0] = 1ull;
         auto bit = [](size_t b) { return std::make_pair(b / 64, 1ull << (b % 64)); };
         std::vector<std::vector<int>> preds(nb);
-        for (size_t b = 0; b < nb; ++b)
+        for (size_t b = 0; b < nb; ++b) {
+            if (!reach_[b]) continue;
             for (int t : succs_[b])
-                if (t >= 0 && static_cast<size_t>(t) < nb) preds[static_cast<size_t>(t)].push_back(static_cast<int>(b));
+                if (t >= 0 && static_cast<size_t>(t) < nb && reach_[static_cast<size_t>(t)])
+                    preds[static_cast<size_t>(t)].push_back(static_cast<int>(b));
+        }
         bool changed = true;
         while (changed) {
             changed = false;
             for (size_t b = 1; b < nb; ++b) {
+                if (!reach_[b]) continue;
                 std::vector<uint64_t> acc(words, ~0ull);
                 bool any = false;
                 for (int p : preds[b]) {
@@ -379,6 +402,55 @@ struct BorrowPass {
     bool block_in_cycle(int b) const {
         if (!graph_ready_) build_graph();
         return b >= 0 && static_cast<size_t>(b) < in_cycle_.size() && in_cycle_[static_cast<size_t>(b)];
+    }
+
+    // R20：从入口可达的块。B2 的列表后缀收缩改写会把原 copyrange.end 块变成
+    // 死块（保留原指令，DCE 之后才清）；死块里的 store/load 永远不会执行，
+    // 不参与借用判据（否则根稳定性会被一条永不执行的 store 破坏）。可达性
+    // 口径与 opt 的 prune_unreachable 一致：EH landing pad / EH end 块按标记
+    // 保留；只认块末 Jump/Branch 的后继（不遗漏比多算更危险，这里沿用既有
+    // 口径——prune 也是按同一后继集删块的）。
+    mutable std::vector<char> reach_;
+    mutable bool reach_ready_ = false;
+
+    void build_reach() const {
+        reach_ready_ = true;
+        const size_t nb = fn.blocks.size();
+        reach_.assign(nb, 0);
+        if (nb == 0) return;
+        std::vector<int> work;
+        reach_[0] = 1;
+        work.push_back(0);
+        for (int b = 0; b < static_cast<int>(nb); ++b)
+            for (const auto& in : fn.blocks[static_cast<size_t>(b)].insts)
+                if (in.op == IrOp::EhLandingPad || in.op == IrOp::EhEnd) {
+                    if (!reach_[static_cast<size_t>(b)]) {
+                        reach_[static_cast<size_t>(b)] = 1;
+                        work.push_back(b);
+                    }
+                    break;
+                }
+        while (!work.empty()) {
+            int bi = work.back();
+            work.pop_back();
+            auto visit = [&](int t) {
+                if (t >= 0 && static_cast<size_t>(t) < nb && !reach_[static_cast<size_t>(t)]) {
+                    reach_[static_cast<size_t>(t)] = 1;
+                    work.push_back(t);
+                }
+            };
+            // 与 build_graph 的 succs_ 同口径（扫块内所有 Jump/Branch）：宁可多算
+            // 可达也不能少算——少算会把真可达的块当死块跳过存储/读，破坏借用判据。
+            for (const auto& in : fn.blocks[static_cast<size_t>(bi)].insts) {
+                if (in.op == IrOp::Jump && in.target >= 0) visit(in.target);
+                else if (in.op == IrOp::Branch) { visit(in.target); visit(in.target2); }
+            }
+        }
+    }
+
+    bool reachable(size_t b) const {
+        if (!reach_ready_) build_reach();
+        return b < reach_.size() && reach_[b];
     }
 
     // d 是否支配 b
@@ -429,6 +501,7 @@ struct BorrowPass {
         // 实写 = 非出口清零的 store（del/覆盖写都算实写 → 根不稳定）。
         std::vector<std::pair<int, size_t>> real;
         for (size_t b = 0; b < fn.blocks.size(); ++b) {
+            if (!reachable(b)) continue;  // 死块里的 store 永不执行
             auto& ins = fn.blocks[b].insts;
             for (size_t i = 0; i < ins.size(); ++i) {
                 if (ins[i].op != IrOp::StoreSlot || ins[i].idx != p) continue;
@@ -460,6 +533,7 @@ struct BorrowPass {
         // LoadSlot(p) 只作 IndexLoad 容器或 Len 实参（都是纯读，不逃逸；
         // store 旧值装载与出口释放除外）。`xs[i % len(xs)]` 是日常语料常见形态。
         for (size_t b = 0; b < fn.blocks.size(); ++b) {
+            if (!reachable(b)) continue;  // 死块里的读永不执行
             auto& ins = fn.blocks[b].insts;
             for (size_t i = 0; i < ins.size(); ++i) {
                 if (ins[i].op != IrOp::LoadSlot || ins[i].idx != p || ins[i].dst == kNoReg) continue;
@@ -473,8 +547,18 @@ struct BorrowPass {
                 if (!single_store_reaches(b0, i0, static_cast<int>(b), i)) return r;
                 if (!walk_uses(ins[i].dst, [&](const Inst& in, VReg x) {
                         if (in.op == IrOp::Len && in.a == x) return true;
-                        return (in.op == IrOp::IndexLoad || in.op == IrOp::IndexLoadUnchecked) &&
-                               in.a == x;
+                        if ((in.op == IrOp::IndexLoad || in.op == IrOp::IndexLoadUnchecked) &&
+                            in.a == x)
+                            return true;
+                        // R20：根自身的只增/原地收缩。append/extend 只加元素；
+                        // 收缩释放的元素由候选槽的 shrink liveness 检查兜住。
+                        // 二者都不改变根对象的身份/存活。
+                        if (in.op == IrOp::CallRt && !in.args.empty() && in.args[0] == x) {
+                            RtFn f = static_cast<RtFn>(in.imm);
+                            return f == RtFn::ListAppend || f == RtFn::ListExtend ||
+                                   f == RtFn::ListSelfSuffix;
+                        }
+                        return false;
                     }))
                     return r;
             }
@@ -482,6 +566,59 @@ struct BorrowPass {
         r.kind = Root::FreshLocal; r.alloc = al;
         root_cache[key] = r;
         return r;
+    }
+
+    // 根的原地后缀收缩（ListSelfSuffix）会释放被丢弃区间的元素引用。借用槽
+    // s 不持引用：若收缩之后在重新赋值之前读到 s，读到的是已释放元素 → UAF。
+    // 从收缩调用点做 CFG 可达性检查（fail-closed）：任一路径先碰到 LoadSlot s
+    // 就拒绝；先碰到 StoreSlot s（新值覆盖，旧值不再使用）则该路径安全。
+    // 出口释放 load/dec 与 borrow store 的旧值装载会被借用改写删掉 → 豁免。
+    bool shrink_liveness_ok(int s, const MutOp& m) const {
+        // 异常边不在 build_graph 的 CFG 里，带 handler 的函数保守拒绝。
+        if (fn.has_handlers) return false;
+        if (!graph_ready_) build_graph();
+        const size_t nb = fn.blocks.size();
+        if (m.blk < 0 || static_cast<size_t>(m.blk) >= nb) return false;
+        // -1 不安全 / 0 未覆盖（继续后继）/ 1 旧值已被覆盖（该路径结束）。
+        auto scan = [&](int b, size_t start) -> int {
+            const auto& ins = fn.blocks[static_cast<size_t>(b)].insts;
+            for (size_t i = start; i < ins.size(); ++i) {
+                const Inst& q = ins[i];
+                if (q.op == IrOp::StoreSlot && q.idx == s) return 1;
+                if (q.op != IrOp::LoadSlot || q.idx != s) continue;
+                if (is_exit_load(ins, i, s)) continue;
+                // borrow store 的旧值装载：紧邻的 store 覆盖它，唯一消费是与
+                // 之成对的 RcDec；两者都在借用改写里删除。
+                if (i + 2 < ins.size() && ins[i + 1].op == IrOp::StoreSlot &&
+                    ins[i + 1].idx == s && ins[i + 2].op == IrOp::CallRt &&
+                    static_cast<RtFn>(ins[i + 2].imm) == RtFn::RcDec &&
+                    ins[i + 2].args.size() == 1 && ins[i + 2].args[0] == q.dst) {
+                    auto nu = nuses.find(q.dst);
+                    if (nu != nuses.end() && nu->second == 1) continue;
+                }
+                return -1;
+            }
+            return 0;
+        };
+        std::vector<char> seen(nb, 0);
+        std::vector<std::pair<int, size_t>> work;
+        int r0 = scan(m.blk, m.pos + 1);
+        if (r0 < 0) return false;
+        if (r0 == 0)
+            for (int nxt : succs_[static_cast<size_t>(m.blk)])
+                if (nxt >= 0 && static_cast<size_t>(nxt) < nb) work.push_back({nxt, 0});
+        while (!work.empty()) {
+            auto [bb2, st2] = work.back();
+            work.pop_back();
+            if (seen[static_cast<size_t>(bb2)]) continue;
+            seen[static_cast<size_t>(bb2)] = 1;
+            int rr = scan(bb2, st2);
+            if (rr < 0) return false;
+            if (rr == 0)
+                for (int nxt : succs_[static_cast<size_t>(bb2)])
+                    if (nxt >= 0 && static_cast<size_t>(nxt) < nb) work.push_back({nxt, 0});
+        }
+        return true;
     }
 
     // 出口释放块：release_globals 与 GcShutdown/RcShutdown 同块发射
@@ -519,8 +656,9 @@ struct BorrowPass {
         // ── 旧口径：本函数内从不写（模块顶层赋值在入口函数里，因此入口的
         //    稳定全局根本命中不了 —— 0.474 之前就是这样）──
         int nstores = 0;
-        for (auto& bb : fn.blocks) {
-            for (auto& in : bb.insts) {
+        for (size_t bi = 0; bi < fn.blocks.size(); ++bi) {
+            if (!reachable(bi)) continue;  // 死块里的写永不执行
+            for (auto& in : fn.blocks[bi].insts) {
                 if (in.op == IrOp::GlobalAddr && in.idx == g) return r;
                 if (in.op == IrOp::StoreGlobal && in.idx == g) ++nstores;
             }
@@ -544,6 +682,7 @@ struct BorrowPass {
         int store_b = -1;
         size_t store_i = 0;
         for (size_t b = 0; b < fn.blocks.size(); ++b) {
+            if (!reachable(b)) continue;
             auto& ins = fn.blocks[b].insts;
             for (size_t i = 0; i < ins.size(); ++i) {
                 if (ins[i].op == IrOp::StoreGlobal && ins[i].idx == g) {
@@ -569,6 +708,7 @@ struct BorrowPass {
         // append 接收者 / store 旧值装载 / 出口释放。传参、存别处、返回、
         // 任何其它调用 → 拒绝。
         for (size_t b = 0; b < fn.blocks.size(); ++b) {
+            if (!reachable(b)) continue;  // 死块里的读永不执行
             auto& ins = fn.blocks[b].insts;
             for (size_t i = 0; i < ins.size(); ++i) {
                 if (ins[i].op != IrOp::LoadGlobal || ins[i].idx != g ||
@@ -736,6 +876,7 @@ struct BorrowPass {
         std::unordered_set<long long> store_pos;  // 已验证的 borrow store 位置
         bool any_store = false;
         for (size_t b = 0; b < fn.blocks.size(); ++b) {
+            if (!reachable(b)) continue;  // 死块里的写永不执行
             auto& ins = fn.blocks[b].insts;
             for (size_t i = 0; i < ins.size(); ++i) {
                 if (!is_store(ins[i])) continue;
@@ -785,14 +926,43 @@ struct BorrowPass {
         // 被调用户代码拿不到容器，无法在借用区间内让元素的计数归零，
         // __del__ 的触发时机与基线逐点相同（借用只删掉本槽那份 +1）。
         if (!class_free && !contained) { dbg("class-values", idx); return false; }
-        for (const MutOp& m : mut_recv)
+        // 根的原地后缀收缩（ListSelfSuffix）：接收者是根本身时不能按普通突变
+        // 拒绝（B2 的队列前进就是要收缩它），改由借用槽的 liveness 检查兜住：
+        // 收缩释放的元素在槽重新赋值前不得再读。全局候选/全局根不放行（全局
+        // 存活面跨调用，无法在此证明）。
+        std::vector<const MutOp*> root_shrinks;
+        for (const MutOp& m : mut_recv) {
+            if (m.shrink) {
+                if (!reachable(static_cast<size_t>(m.blk))) continue;
+                const Inst* src = trace(m.recv);
+                const bool recv_root =
+                    src && ((root.kind == Root::FreshLocal && src->op == IrOp::LoadSlot &&
+                             src->idx == root.idx) ||
+                            (root.kind == Root::PrivateGlobal && src->op == IrOp::LoadGlobal &&
+                             src->idx == root.idx));
+                if (recv_root) {
+                    if (is_g || root.kind != Root::FreshLocal) {
+                        dbg("shrink-root-global", idx);
+                        return false;
+                    }
+                    root_shrinks.push_back(&m);
+                    continue;
+                }
+            }
             if (!receiver_ok(m.recv, root, m.append_only)) {
                 dbg("mut-receiver", idx);
+                return false;
+            }
+        }
+        for (const MutOp* m : root_shrinks)
+            if (!shrink_liveness_ok(idx, *m)) {
+                dbg("shrink-liveness", idx);
                 return false;
             }
 
         // 装载点分类：store 旧值（豁免）/ 出口释放（删或替换）/ 普通读（use 分析）。
         for (size_t b = 0; b < fn.blocks.size(); ++b) {
+            if (!reachable(b)) continue;  // 死块里的读永不执行
             auto& ins = fn.blocks[b].insts;
             for (size_t i = 0; i < ins.size(); ++i) {
                 if (!is_load(ins[i]) || ins[i].dst == kNoReg) continue;

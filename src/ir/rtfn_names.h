@@ -787,6 +787,9 @@ inline const char* rt_name(RtFn f) {
         case RtFn::DynGetAttrNeed: return "pa_dyn_get_attr_need";
         case RtFn::DynHasAttr: return "pa_dyn_has_attr";
         case RtFn::ListFill: return "pa_list_fill";
+        case RtFn::JsonDumpsAnyF: return "pa_json_dumps_any_flags";
+        case RtFn::JsonDumpAny: return "pa_json_dump_any";
+        case RtFn::AnyContains: return "pa_any_contains";
     }
     return "?";
 }
