@@ -3703,6 +3703,68 @@ PyAdamasStr* pa_char_tab[256];
    成本。表是 BSS，只有实际用到的页才会被映射。 */
 static PyAdamasStr* cp_str_cache[0x10000];
 
+/* ── 星平面（>= 0x10000）单码点串的惰性驻留 ──────────────────────
+   **编译器契约（PYADAMAS_RC_IMMORTAL）**：取单个码点的运行时路径（str 下标
+   / 逐字符迭代等）结果必须是 immortal 对象（rc_inc/rc_dec/rc_temp 全是空
+   操作）。ASCII/BMP 早已满足（char_tab / cp_str_cache），但星平面码点原先
+   每次 str_alloc_raw 新分配 —— 编译器若按「下标结果 RC 惰性」删 inc/dec 就会
+   漏计引用。这里把星平面码点也做成永久驻留，契约在整个码点空间成立。
+   字符串不可变，共享对象语义不可见；与 BMP 表同构，首次出现时创建
+   immortal 对象并登记 RC 索引（unknown 探针靠它认类型）。内存上限 = 进程
+   实际取到过的不同星平面码点数（全 Unicode 才 1M 个），不回收；常见程序只
+   碰到几个 emoji，代价可忽略。 */
+typedef struct {
+    uint32_t cp1;  /* 码点 + 1；0 = 空槽 */
+    PyAdamasStr* s;
+} PaAstralStrSlot;
+static PaAstralStrSlot* astral_str_tab;
+static uint32_t astral_str_cap;  /* 2 的幂 */
+static uint32_t astral_str_cnt;
+
+static uint32_t astral_str_hash(uint32_t cp) {
+    cp ^= cp >> 16;
+    cp *= 0x7feb352du;
+    cp ^= cp >> 15;
+    return cp;
+}
+
+static PyAdamasStr* astral_str_lookup(uint32_t cp) {
+    if (astral_str_cap == 0) return NULL;
+    const uint32_t mask = astral_str_cap - 1;
+    uint32_t i = astral_str_hash(cp) & mask;
+    for (;;) {
+        if (astral_str_tab[i].cp1 == 0) return NULL;
+        if (astral_str_tab[i].cp1 == cp + 1) return astral_str_tab[i].s;
+        i = (i + 1) & mask;
+    }
+}
+
+static void astral_str_rehash(uint32_t ncap) {
+    PaAstralStrSlot* nt = (PaAstralStrSlot*)calloc((size_t)ncap, sizeof *nt);
+    if (!nt) panic_c("out of memory");
+    const uint32_t mask = ncap - 1;
+    for (uint32_t k = 0; k < astral_str_cap; ++k) {
+        if (astral_str_tab[k].cp1 == 0) continue;
+        uint32_t i = astral_str_hash(astral_str_tab[k].cp1 - 1) & mask;
+        while (nt[i].cp1 != 0) i = (i + 1) & mask;
+        nt[i] = astral_str_tab[k];
+    }
+    free(astral_str_tab);
+    astral_str_tab = nt;
+    astral_str_cap = ncap;
+}
+
+static void astral_str_insert(uint32_t cp, PyAdamasStr* s) {
+    if (astral_str_cap == 0) astral_str_rehash(64);
+    else if ((astral_str_cnt + 1) * 4 >= astral_str_cap * 3) astral_str_rehash(astral_str_cap * 2);
+    const uint32_t mask = astral_str_cap - 1;
+    uint32_t i = astral_str_hash(cp) & mask;
+    while (astral_str_tab[i].cp1 != 0) i = (i + 1) & mask;
+    astral_str_tab[i].cp1 = cp + 1;
+    astral_str_tab[i].s = s;
+    ++astral_str_cnt;
+}
+
 /* ── 小整数十进制串驻留表（str(int) 零分配快路径）─────────────────
    str(i) 是运行时最常见的字符串创建点之一（计数/下标/格式化）。单个数位
    已有 char_tab（0..9），但 10..999 这类小的多位数仍然每次 malloc + RC
@@ -3810,22 +3872,21 @@ PyAdamasStr* pa_cp_str(uint32_t cp) {
     if (cp < 0x10000) {
         PyAdamasStr* hit = cp_str_cache[cp];
         if (hit) return hit;
+    } else {
+        PyAdamasStr* hit = astral_str_lookup(cp);
+        if (hit) return hit;
     }
     char buf[4];
     int n = str_cp_encode(cp, buf);
-    if (cp < 0x10000) {
-        /* 首次遇到：分配一个永生对象并登记进 RC 索引（unknown 探针要靠它
-           识别类型），之后整个进程生命周期内复用。 */
-        PyAdamasStaticStr* e = (PyAdamasStaticStr*)malloc(sizeof *e);
-        if (!e) panic_c("out of memory");
-        static_str_init(e, buf, n, 1);
-        cp_str_cache[cp] = &e->s;
-        return &e->s;
-    }
-    PyAdamasStr* s = str_alloc_raw(n);
-    memcpy((char*)s->data, buf, (size_t)n);
-    s->pub = 1;
-    return s;
+    /* 单码点串一律永生（编译器契约，见上）：首次遇到时分配一个永生对象并
+       登记进 RC 索引（unknown 探针要靠它识别类型），之后整个进程生命周期
+       内复用。BMP 走定长表，星平面走哈希表。 */
+    PyAdamasStaticStr* e = (PyAdamasStaticStr*)malloc(sizeof *e);
+    if (!e) panic_c("out of memory");
+    static_str_init(e, buf, n, 1);
+    if (cp < 0x10000) cp_str_cache[cp] = &e->s;
+    else astral_str_insert(cp, &e->s);
+    return &e->s;
 }
 
 PyAdamasStr* pa_str_true(void) {

@@ -55,6 +55,7 @@ EXPECTED = [
     'rotate_loops_function#2',
     'rc_redundant_pairs',
     'rc_unknown_specialize',
+    'rc_immortal_elide',
 ]
 
 REG_RE = re.compile(r'opt_stats_run\s*\(\s*"([^"]+)"')

@@ -17,6 +17,8 @@
 // 才能安全判定，不在这一步做。
 #include "opt/detail.h"
 
+#include <cstdlib>
+
 namespace pyadamas {
 namespace optdetail {
 
@@ -132,6 +134,236 @@ bool rc_unknown_specialize(IRFunction& fn) {
             if (!ir_is_heap(fn.vreg_ty[static_cast<size_t>(v)])) continue;
             in.imm = static_cast<int64_t>(RtFn::RcDec);
             changed = true;
+        }
+    }
+    return changed;
+}
+
+namespace {
+
+bool rc_immortal_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_RC_IMMORTAL");
+        return !(v != nullptr && v[0] == '0' && v[1] == '\0');
+    }();
+    return on;
+}
+
+/* 字符串池下标 idx 是否是「单字节 ASCII 的 str 字面量」—— codegen 对这类
+   字面量直接取 pa_char_tab 的驻留对象（backend/ops.cpp 的 ConstStr 分支），
+   因此值恒为 immortal。判据与 backend 的 char_tab_literal 逐条一致。 */
+bool char_tab_const(const IRModule& m, int32_t idx) {
+    if (idx < 0 || static_cast<size_t>(idx) >= m.strings.size()) return false;
+    const IRStringLit& lit = m.strings[static_cast<size_t>(idx)];
+    if (lit.is_bytes || lit.text.size() != 1) return false;
+    return static_cast<unsigned char>(lit.text[0]) < 0x80;
+}
+
+}  // namespace
+
+/* RC 惰性值消除：删掉作用于「可证 immortal / NULL」值的 inc/dec/temp。
+   见文件顶部的设计注释。只做删除，不改任何所有权标记。 */
+bool rc_immortal_elide(IRFunction& fn, const IRModule& m) {
+    if (!rc_immortal_on()) return false;
+    if (fn.has_handlers || fn.is_generator || fn.alt_entry_block != 0) return false;
+    const int nb = static_cast<int>(fn.blocks.size());
+    const size_t ns = fn.slot_ty.size();
+    const size_t nv = fn.vreg_ty.size();
+    if (nb == 0 || nv == 0) return false;
+    bool any_rc = false;
+    for (const auto& b : fn.blocks)
+        for (const auto& in : b.insts) {
+            if (in.op == IrOp::Setjmp || in.op == IrOp::EhLandingPad)
+                return false;
+            if (in.op != IrOp::CallRt) continue;
+            switch (static_cast<RtFn>(in.imm)) {
+                case RtFn::RcInc:
+                case RtFn::RcDec:
+                case RtFn::RcIncUnknown:
+                case RtFn::RcDecUnknown:
+                case RtFn::RcTemp:
+                case RtFn::RcTempUnknown:
+                case RtFn::RcTempTake:
+                    any_rc = true;
+                    break;
+                default:
+                    break;
+            }
+        }
+    // 没有 RC 调用的函数（绝大多数）直接返回：编译期开销压到一次扫描。
+    if (!any_rc) return false;
+
+    // 候选槽：堆类型、非形参、非闭包环境槽、不取址。
+    std::vector<uint8_t> cand(ns, 0);
+    for (size_t s = 0; s < ns; ++s) cand[s] = ir_is_heap(fn.slot_ty[s]) ? 1 : 0;
+    for (const auto& p : fn.params)
+        if (p.slot >= 0 && static_cast<size_t>(p.slot) < ns)
+            cand[static_cast<size_t>(p.slot)] = 0;
+    if (fn.env_slot >= 0 && static_cast<size_t>(fn.env_slot) < ns)
+        cand[static_cast<size_t>(fn.env_slot)] = 0;
+    for (const auto& b : fn.blocks)
+        for (const auto& in : b.insts)
+            if (in.op == IrOp::SlotAddr && in.idx >= 0 && static_cast<size_t>(in.idx) < ns)
+                cand[static_cast<size_t>(in.idx)] = 0;
+
+    // 静态惰性 vreg（与程序点无关）：单字节 ASCII str 字面量、整数 0、
+    // str 下标的单码点结果。Mov 常量传播到不动点。
+    std::vector<uint8_t> stat(nv, 0);
+    auto dst_ok = [&](const Inst& in) {
+        return in.dst != kNoReg && static_cast<size_t>(in.dst) < nv;
+    };
+    for (const auto& b : fn.blocks) {
+        for (const auto& in : b.insts) {
+            if (!dst_ok(in)) continue;
+            switch (in.op) {
+                case IrOp::ConstStr:
+                    stat[in.dst] = char_tab_const(m, in.idx) ? 1 : 0;
+                    break;
+                case IrOp::ConstInt:
+                    stat[in.dst] = in.imm == 0 ? 1 : 0;
+                    break;
+                case IrOp::IndexLoad: {
+                    TypePtr rt = fn.vreg_ty[in.dst];
+                    TypePtr ot = (in.a != kNoReg && static_cast<size_t>(in.a) < nv)
+                                     ? fn.vreg_ty[in.a]
+                                     : nullptr;
+                    stat[in.dst] = (rt && rt->kind == TyKind::Str && ot &&
+                                    ot->kind == TyKind::Str)
+                                       ? 1
+                                       : 0;
+                    break;
+                }
+                default:
+                    break;
+            }
+        }
+    }
+    for (bool ch = true; ch;) {
+        ch = false;
+        for (const auto& b : fn.blocks) {
+            for (const auto& in : b.insts) {
+                if (in.op != IrOp::Mov || !dst_ok(in) || stat[in.dst]) continue;
+                if (in.a != kNoReg && static_cast<size_t>(in.a) < nv && stat[in.a]) {
+                    stat[in.dst] = 1;
+                    ch = true;
+                }
+            }
+        }
+    }
+
+    // CFG 后继（与 backend/block.cpp 的 slots_needing_zero 同一口径）。
+    std::vector<std::vector<int>> succ(static_cast<size_t>(nb));
+    for (int b = 0; b < nb; ++b) {
+        const auto& insts = fn.blocks[static_cast<size_t>(b)].insts;
+        if (insts.empty()) {
+            if (b + 1 < nb) succ[static_cast<size_t>(b)].push_back(b + 1);
+            continue;
+        }
+        const Inst& last = insts.back();
+        if (last.op == IrOp::Jump) {
+            succ[static_cast<size_t>(b)].push_back(last.target);
+        } else if (last.op == IrOp::Branch) {
+            succ[static_cast<size_t>(b)].push_back(last.target);
+            succ[static_cast<size_t>(b)].push_back(last.target2);
+        } else if (last.op != IrOp::Return && last.op != IrOp::GenYield &&
+                   last.op != IrOp::GenAwait && last.op != IrOp::GenRethrow &&
+                   last.op != IrOp::GenDone) {
+            if (b + 1 < nb) succ[static_cast<size_t>(b)].push_back(b + 1);
+        }
+    }
+
+    // 槽 must 数据流：in = 所有前驱 out 的交集；入口块固定为「堆槽初始 0」。
+    std::vector<std::vector<uint8_t>> bin(static_cast<size_t>(nb), cand);
+    std::vector<std::vector<uint8_t>> bout(static_cast<size_t>(nb), cand);
+    // 不动点：in 只减不增，最多经历「块数」轮收敛；轮数超限说明有环状
+    // 争议，直接放弃本函数（保守正确，不能带着乐观状态去改代码）。
+    for (int round = 0;; ++round) {
+        if (round > static_cast<int>(fn.blocks.size()) * 2 + 8) return false;
+        bool changed = false;
+        for (int b = 0; b < nb; ++b) {
+            std::vector<uint8_t> cur = bin[static_cast<size_t>(b)];
+            for (const auto& in : fn.blocks[static_cast<size_t>(b)].insts) {
+                if (in.op == IrOp::StoreSlot) {
+                    if (in.idx < 0 || static_cast<size_t>(in.idx) >= ns) continue;
+                    const bool inert = in.a != kNoReg && static_cast<size_t>(in.a) < nv &&
+                                       stat[in.a];
+                    cur[static_cast<size_t>(in.idx)] = inert ? 1 : 0;
+                    continue;
+                }
+                // 运行时直写帧槽的调用（DictTryGet：值经槽指针写出，不是
+                // StoreSlot —— backend/call_inst.cpp 用 in.idx 当槽地址）。
+                // 值来源不可证，一律清掉该槽的惰性。任何带槽号 idx 的 CallRt
+                // 都按写槽处理（与 backend/ra_opt.cpp 的 slot_write 同口径）。
+                if (in.op == IrOp::CallRt && in.idx >= 0 &&
+                    static_cast<size_t>(in.idx) < ns)
+                    cur[static_cast<size_t>(in.idx)] = 0;
+            }
+            if (cur != bout[static_cast<size_t>(b)]) {
+                bout[static_cast<size_t>(b)] = cur;
+                changed = true;
+            }
+            for (int s : succ[static_cast<size_t>(b)]) {
+                if (s <= 0 || s >= nb) continue;  // 回边不影响入口块
+                auto& dst = bin[static_cast<size_t>(s)];
+                const auto& src = bout[static_cast<size_t>(b)];
+                for (size_t k = 0; k < ns; ++k) {
+                    if (dst[k] && !src[k]) {
+                        dst[k] = 0;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if (!changed) break;
+    }
+
+    // 改写：按收敛后的入口状态重走一遍，删掉惰性值上的 RC 调用。
+    bool changed = false;
+    std::vector<uint8_t> vinert(nv, 0);
+    for (int b = 0; b < nb; ++b) {
+        std::vector<uint8_t> cur = bin[static_cast<size_t>(b)];
+        auto& ins = fn.blocks[static_cast<size_t>(b)].insts;
+        for (size_t i = 0; i < ins.size(); ++i) {
+            Inst& in = ins[i];
+            if (in.dst != kNoReg && static_cast<size_t>(in.dst) < nv) {
+                if (in.op == IrOp::LoadSlot) {
+                    const int s = in.idx;
+                    vinert[in.dst] =
+                        (s >= 0 && static_cast<size_t>(s) < ns) ? cur[static_cast<size_t>(s)] : 0;
+                } else {
+                    vinert[in.dst] = stat[in.dst];
+                }
+            }
+            if (in.op == IrOp::StoreSlot && in.idx >= 0 &&
+                static_cast<size_t>(in.idx) < ns) {
+                cur[static_cast<size_t>(in.idx)] =
+                    (in.a != kNoReg && static_cast<size_t>(in.a) < nv && vinert[in.a]) ? 1 : 0;
+                continue;
+            }
+            if (in.op == IrOp::CallRt && in.idx >= 0 &&
+                static_cast<size_t>(in.idx) < ns) {
+                cur[static_cast<size_t>(in.idx)] = 0;  // 运行时直写槽：值不可证
+            }
+            if (in.op != IrOp::CallRt || in.args.size() != 1) continue;
+            const RtFn f = static_cast<RtFn>(in.imm);
+            switch (f) {
+                case RtFn::RcInc:
+                case RtFn::RcDec:
+                case RtFn::RcIncUnknown:
+                case RtFn::RcDecUnknown:
+                case RtFn::RcTemp:
+                case RtFn::RcTempUnknown:
+                case RtFn::RcTempTake: {
+                    const VReg v = in.args[0];
+                    if (v == kNoReg || static_cast<size_t>(v) >= nv || !vinert[v]) break;
+                    ins.erase(ins.begin() + static_cast<std::ptrdiff_t>(i));
+                    --i;
+                    changed = true;
+                    break;
+                }
+                default:
+                    break;
+            }
         }
     }
     return changed;
