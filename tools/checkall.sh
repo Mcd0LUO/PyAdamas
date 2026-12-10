@@ -16,6 +16,9 @@
 #   CHECKALL_WARN_PCT / CHECKALL_FAIL_PCT / CHECKALL_PERF_REPS 阈值与轮数
 #   CHECKALL_NET_RUNS / CHECKALL_NET_STABILITY / CHECKALL_NET_MAX_REGRESS
 #                    net 门禁的 A/B 轮数 / 稳定性轮数 / 允许回退百分比（--net 时生效）
+#   CHECKALL_NET_MS / CHECKALL_NET_SCALE_REGRESS / CHECKALL_NET_SCALE_MIN
+#                    net A/B 的 M 列表（默认 1,4,8）/ M>=4 缩放比回退阈值（默认 10）
+#                    / 只检查基线缩放不低于该值的场景（默认 1.25x，多连接场景）
 #
 # 并发安全：
 #   * difftest 始终 flock /tmp/pyadamas-difftest.lock（它用共享 /tmp 目录和
@@ -67,8 +70,9 @@ usage() {
                 R22：rt_asan.o 已不随默认构建产出，本开关会在构建闸门里按需补构建
                 （target pyadamas_rt_asan；run_tests.sh 自身也有兜底自动构建）。
   --net         追加 net IO 门禁（tools/netbench/gate.py：基线/候选运行期交替 A/B
-                + M=1/3/8 短稳定性）。默认不跑；时长约 20–40s，可用
-                CHECKALL_NET_RUNS / CHECKALL_NET_STABILITY / CHECKALL_NET_MAX_REGRESS 调。
+                + M=1/3/8 短稳定性 + M>=4 缩放比第二判据）。默认不跑；时长约 30–60s，
+                可用 CHECKALL_NET_RUNS / CHECKALL_NET_STABILITY / CHECKALL_NET_MAX_REGRESS /
+                CHECKALL_NET_MS / CHECKALL_NET_SCALE_REGRESS / CHECKALL_NET_SCALE_MIN 调。
 EOF
 }
 
@@ -683,16 +687,23 @@ gate_net() {
         return 0
     fi
     out=$(mktemp -d /tmp/checkall-net.XXXXXX)
-    local runs stab maxreg
-    runs=${CHECKALL_NET_RUNS:-3}
+    local runs stab maxreg netms scalereg scalemin
+    # 3→7（R27）：M>=4 缩放第二判据用逐轮配对中位比，runs=3 在共享机上噪声偏大。
+    runs=${CHECKALL_NET_RUNS:-7}
     stab=${CHECKALL_NET_STABILITY:-10}
     # 共享机器上 M=8 绝对耗时/配对比噪声可达 ±10~15%%（R16 实测同一 rt.o A/B 出现 0.86x）；
     # 默认阈值 15%%，脚本/CI 在安静机器上可用 CHECKALL_NET_MAX_REGRESS=8 收紧。
     maxreg=${CHECKALL_NET_MAX_REGRESS:-15}
-    echo "  A/B：M=1,8 × runs=$runs，回退阈值 ${maxreg}%；稳定性：M=1,3,8 × $stab 轮"
+    # 第二判据（R27）：M>=4 缩放比 T(M)/T(1) 不得低于基线运行期同次运行同比的 10%%。
+    # 只查基线缩放 >= scalemin 的多连接场景（单对/单流的 M>1 固有慢于 M=1，不在内）。
+    netms=${CHECKALL_NET_MS:-1,4,8}
+    scalereg=${CHECKALL_NET_SCALE_REGRESS:-10}
+    scalemin=${CHECKALL_NET_SCALE_MIN:-1.25}
+    echo "  A/B：M=$netms × runs=$runs，配对回退阈值 ${maxreg}%；M>=4 缩放回退阈值 ${scalereg}%（基线缩放 >=${scalemin}x）；稳定性：M=1,3,8 × $stab 轮"
     PYADAMAS_LEAD_BUILD="$bdir" PYTHONUNBUFFERED=1 \
         python3 "$ROOT/tools/netbench/gate.py" --worktree "$ROOT" --out "$out/ab" \
-        --baseline-build "$bdir" --runs "$runs" --ms 1,8 --max-regress "$maxreg" \
+        --baseline-build "$bdir" --runs "$runs" --ms "$netms" --max-regress "$maxreg" \
+        --scale-max-regress "$scalereg" --scale-min-base "$scalemin" \
         --json "$out/net.json" 2>&1 | tail -6
     rc=${PIPESTATUS[0]}
     if [ "$rc" -ne 0 ]; then
@@ -706,7 +717,7 @@ gate_net() {
         [ "$stab_rc" -ne 0 ] && echo "  稳定性失败（$stab 轮 × M=1/3/8）；输出：$out/stab"
     fi
     [ "$rc" -eq 0 ] && [ "$stab_rc" -ne 0 ] && rc=1
-    record "netbench" "$(timer_end "$t0")" "$rc" "A/B M=1,8 ×$runs + 稳定性 ×$stab" \
+    record "netbench" "$(timer_end "$t0")" "$rc" "A/B M=$netms ×$runs + 缩放 ${scalereg}% + 稳定性 ×$stab" \
         "bash tools/checkall.sh --net"
     return 0
 }

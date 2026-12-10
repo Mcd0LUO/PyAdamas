@@ -901,11 +901,18 @@ spin 一旦命中（poll(0) 拿到就绪 fd），记录 `spin_hit_ns`，此后 *
 
 ### 3. 门禁口径建议
 
-- `tools/checkall.sh --net` 的回退阈值默认 15%（共享机），gate.py 自带默认 8%；本轮两轮
+- `tools/checkall.sh --net` 的回退阈值默认 15%（共享机），gate.py 自带默认 8%；R26 两轮
   实测同一份未改动二进制（base==new）在 loadavg 9→24 时 pair_x 可漂到 0.88–1.24，**15% 在
   安静机过松、8% 在共享机上会误报**。建议：安静窗口用 `CHECKALL_NET_MAX_REGRESS=8`，
   并把 M 缩放（`tools/netbench/scaling.py`）作为「M 缩放不回退」的第二判据（M=4/8 多连接
   场景缩放比不得低于基线 10%），避免只做同 M A/B 漏掉 M 扩展性退化。
+- **R27 已落地**：`tools/netbench/gate.py` 增加「M>=4 缩放比」第二判据（定义/默认值/注入
+  有效性实验/噪声数据见文末附录「R27 netgate」）；`tools/checkall.sh --net` 默认改跑
+  `--ms 1,4,8`、A/B 轮数 3→7，并把 `CHECKALL_NET_SCALE_REGRESS=10` /
+  `CHECKALL_NET_SCALE_MIN=1.25` 传给 gate；失败复核轮默认开（`--retry-rounds 2`）。R27
+  复核了 8% 阈值边界：无复核时 8% 在 loadavg 5–9 已处边缘（单轮误报 8.8%）；**复核轮开 +
+  runs=7 时 loadavg 8–10 实测 3/3 PASS**，loadavg 12+ 尖峰仍可能击穿，故共享机保留 15%
+  默认，CI/安静窗口可用 `CHECKALL_NET_MAX_REGRESS=8`。
 
 ### 4. 改运行期的 ASan 用例（lead 侧）
 
@@ -914,3 +921,112 @@ spin 一旦命中（poll(0) 拿到就绪 fd），记录 `spin_hit_ns`，此后 *
 `net_wait`、`net_poll_stress`、`220/228/310_vthread`、`mn_stress`、`mn_container_workers`。
 注意 ASan 构建强制 M=1（`__SANITIZE_ADDRESS__` 分支），spin 路径不在 ASan 覆盖内，靠上表
 稳定性矩阵兜底。
+
+## 附录：R27 netgate —— M>=4 缩放比第二判据 + 安静窗口复核
+
+> 轮次：R27（netgate）。基线 b5a80bd2，构建 `build/lead`（Release，-O2 无 -g）。
+> 只改 `tools/netbench/gate.py` 与 `tools/checkall.sh`（运行期/编译器零改动；未改 worktree
+> 运行期时 `build_rt.sh` 产出的 `rt_base.o` 与 `rt_new.o` sha256 相同
+> = 75dc99d5…，即 A/B 两边是同一份运行期对象，下面 §3 就是纯噪声对照）。
+
+### 1. 判据定义（gate.py，默认开）
+
+- 缩放比 `S(M) = T(M)/T(1)`（M=4/8；吞吐 T ∝ 1/ns）。
+- 候选相对基线运行期的缩放变化 = `S_new(M)/S_base(M) = f(M)/f(1)`，其中
+  `f(M) = T_new(M)/T_base(M)` 就是同 M 的 A/B 比（`pair_x` / `min_x` / `med_x`）。交替 A/B
+  让环境漂移在 f(M) 与 f(1) 里同向出现、相除抵消，因此**不需要维护机器相关的绝对缩放
+  基线**（这也是 R26 建议里「基线取自同一次运行的 M=1」的实现方式）。
+- 门禁条件：对每个 `base_scale >= --scale-min-base`（默认 1.25x）的 (场景, M>=4)：
+  `S_new/S_base >= 1 - --scale-max-regress/100`（默认 10%）。1.25x 过滤掉单对 pp-1p/
+  udp-1p、单流 stream 与 fanin（它们 M>1 固有低于/接近 M=1，R27 噪声对照的 base_scale
+  最大只到 1.13x）；这些场景的 M>=4 绝对吞吐仍由同 M 的 A/B 主判据兜底。多连接
+  pp-8p/pp-32p/udp-8p 实测 M>=4 缩放 1.8–5.2x，全部入选。
+- 估计量默认 `pair`（逐轮配对中位比，与主判据同口径）：噪声对照中 pair 的最差缩放回退
+  3.5%（min 估计量 5.4%——min 会被某一轮的「幸运快样本」带偏，见 §3）。
+- 预先记录基线（可选）：`--scale-baseline <scaling.py --json>` 把参考换成记录值
+  （`S_new >= (1-tol)*recorded`），适合固定机器/安静窗口/发布门禁；默认不用（绝对缩放
+  对负载很敏感，见 §4）。
+- 噪声复核轮（`--retry-rounds`，默认 2）：主判据或第二判据超阈值时，对超阈值格追加
+  `--runs` 轮样本后重判（最多 2 次）；共享机单轮尖峰造成的 10~20% 假回退会被复核消除，
+  真实回退会持续命中、不会被放过；`--retry-rounds 0` 关闭。
+- 关闭：`--scale-max-regress -1`；`--ms` 不含 M=1 或无 M>=4 时自动 SKIP 并打印原因。
+- checkall 接线：`tools/checkall.sh --net` 现在传 `--ms 1,4,8`（`CHECKALL_NET_MS`）与
+  `--scale-max-regress 10`（`CHECKALL_NET_SCALE_REGRESS`）/ `--scale-min-base 1.25`
+  （`CHECKALL_NET_SCALE_MIN`）；A/B 轮数默认 3→7（第二判据用逐轮配对中位比，runs>=5 才
+  稳，gate 对 runs<5 会打印提示）。gate 的 JSON 增加 `scale_checks` 与逐轮 `pairs`，便于
+  事后复核与重算估计量。
+
+### 2. 有效性：注入退化（临时改 `runtime/rt_net.c`，已 revert、不在提交）
+
+注入法：`pa_net_send_all` / `pa_net_recv` 入口在 `pa_mt_concurrent_flag`（仅 M>1）下加每
+IO 350 次空 asm 的固定开销（M=1 路径零影响），再跑
+`gate.py --only pp-8p --ms 1,8 --runs 7 --max-regress 15 --scale-max-regress 10`：
+
+| 判据 | 结果 |
+|---|---|
+| 主判据（15%） | pp-8p M=8 `pair_x` **0.87x**（回退 13.0%）→ PASS |
+| 第二判据（10%） | 缩放比 2.50x vs 基线 3.02x，回退 **14.0%** → **FAIL** |
+
+即 checkall 默认 15% 下主判据放过的 M>=4 缩放退化能被第二判据抓住；加强注入（500 次空
+asm）时两层判据同向失败（`pair_x` 0.80x / 缩放回退 11.5%）。复核轮不会掩盖系统性退化：
+同一注入在 `--retry-rounds 2` 下追加 14/21 轮后 `pair_x` 0.872、缩放 2.63x vs 3.07x
+（-12.8%），仍 FAIL。
+
+### 3. 噪声窗口复核（base==new，纯噪声，runs 7/9）
+
+口径：`gate.py --ms 1,4,8 --runs 7/9 --max-regress 8`（`rt_base.o == rt_new.o`）。本轮宿主
+有其他租户/并行代理负载，**未取得 loadavg<3 的严格安静窗**（观测到的最低 1 分钟负载
+≈4.0），数据覆盖 loadavg 4–22；共 9 轮：P1–P4 关闭复核轮，Q1/Q2/RP1–3 为复核轮默认开：
+
+| 轮 | runs | 复核轮 | loadavg（起→止） | 主判据最差 pair_x | 主判据 8% | 第二判据最差 pair 缩放比 |
+|---|---|---|---|---|---|---|
+| P1 | 7 | 关 | 7.1→6.0 | stream-64B M=8 0.929 | PASS | 1.001 |
+| P2 | 7 | 关 | 5.9→5.3 | stream-4KB M=4 0.912 | FAIL 8.8% | 0.986 |
+| P3 | 9 | 关 | 11.0→13.1 | stream-4KB M=8 0.942 | PASS | 0.987 |
+| P4 | 7 | 关 | 13.2→15.1 | pp-1p M=4 0.796 | FAIL 20.4% | 0.965 |
+| Q1 | 9 | 开 | 12.4→22.2 | pp-32p M=4 0.914 | FAIL 8.6%（4 格复核后） | 0.900 |
+| Q2 | 7 | 开 | 20.9→7.8 | stream-8B M=4 0.950 | PASS（含 1 次 120s 超时重跑） | 0.985 |
+| RP1 | 7 | **开** | 7.7→9.0 | stream-4KB M=8 0.921 | PASS（复核 1 格） | 0.961 |
+| RP2 | 7 | **开** | 10.5→10.4 | pp-1p M=4 0.951 | PASS（复核 2 格） | 0.993 |
+| RP3 | 7 | **开** | 8.7→8.5 | pp-1p M=8 0.948 | PASS（复核 1 格） | 0.951 |
+
+- 第二判据：无复核 4 轮 24 个多连接 (场景,M>=4) 样本 pair 缩放比 **0.965–1.079**（最差
+  回退 3.5%）；复核轮 5 轮 30 个样本 **0.900–1.088**（最差 10.0%，仅 Q1 在 loadavg 12→22
+  尖峰时贴线通过；RP1–3 中等负载 0.951–1.076）。10% 阈值未出现误报；同批 min 估计量
+  0.945–1.238（最差 5.5%），故默认 pair。
+- 主判据 8%（无复核）：loadavg 5–9 的 P1/P2 最差 0.912–0.929 → **8% 已处边缘**（P2 单轮
+  8.8% 误报）；loadavg 13–15 的 P4 20.4% 误报。108 样本 pair_x 分布：min 0.796 / p5
+  0.954 / p10 0.976 / 中位 1.005。
+- **复核轮（`--retry-rounds` 默认 2）把 8% 阈值拉回共享机可用**：loadavg 7.7–10.5 的
+  RP1–3 三轮 3/3 PASS（每轮 1–2 格触发复核，各追加 7 轮），复核后最差 0.921–0.951，
+  elapsed 24.5s→25–29s；Q2（load 20.9→7.8）无需复核 PASS。只有 Q1（loadavg 12.4→22.2
+  的尖峰段，4 格复核）仍 8.6% FAIL——极端负载下 8% 会击穿。复核不掩盖真实回退（§2 注入
+  350 次空 asm：复核 2 次、累计 21 轮后仍 pair_x 0.872 / 第二判据 -12.8% FAIL）。
+- 结论：**8% + runs 7 + 默认复核轮在共享机 loadavg≈8–10 实测 3/3 PASS**（loadavg ~12+ 的
+  尖峰仍可能击穿）；15% 仍是共享机保守默认（checkall 不改），CI/安静窗口可用
+  `CHECKALL_NET_MAX_REGRESS=8`。runs=3（旧 checkall 默认）在 loadavg ~20 时 3/3 误报
+  （最大 27.5%），故 checkall 的 A/B 轮数默认改为 7（单次 `--net` 约 +10s）。
+- 附带观测：loadavg≈21 时 Q2 出现一次 120s 运行超时（gate 内部 attempts 重跑后通过），
+  属共享机既有 net 退出期 flake，未计入回退。
+
+### 4. 对 R26「M 缩放基线」绝对量的复核
+
+同机、loadavg 5–21 下 gate 测得的基线运行期绝对缩放（min 口径）：
+
+| 场景 | M=4 | M=8 |
+|---|---|---|
+| pp-8p-8B | 1.41–2.06x | 1.82–3.02x |
+| pp-32p-8B | 1.79–2.25x | 2.09–3.67x |
+| udp-8p-64B | 2.05–2.92x | 2.85–5.16x |
+
+绝对缩放随负载漂移极大（udp-8p M=8 在 2.85–5.16 间），与 R26 记录的 1.89/2.93/3.13 不同源
+（R26 是 loadavg 9–10 的 scaling.py 口径），**不能把 R26 绝对数字写成门禁阈值**；这正是
+第二判据默认用「同次运行基线运行期」而不是记录基线的直接原因。R26 的方向结论仍成立：
+多连接 M=4 是拐点（2–2.9x）、M=8 到 3–5x；**未发现 M=4/8 真实退化**（base==new 的 A/B 全
+在噪声内，无运行期改动可修）。
+
+### 5. ASan
+
+只改 `tools/`（gate.py / checkall.sh），运行期与生成代码零改动，**不需要 ASan**；§2 的
+临时注入未提交。若后续有人改 `runtime/rt_net.c` / `rt_vthread.c`，ASan 用例沿用上一节
+（R26 netperf4）清单。
