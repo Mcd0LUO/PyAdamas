@@ -24,7 +24,7 @@
 
 - 缓冲归属从「全局 per-fd」改为**产生数据的 vthread 私有**（`PaVt.net_sbuf`；vthread 钉 home M、同一时刻单处运行 → 无锁、无跨 M 共享）→ 构造上排除「对端在别的核等用户态缓冲字节」的饿死窗口；8KB 起倍增、上限 256KB（M=1 保持 64KB）；冲刷点与 R20 一致 + `vt_abandon/vt_destroy` 兜底。
 - 实测（gate.py，loadavg 6.3）：stream-8B M=2/8 **10.12×/4.98×**、64B **9.35×/7.58×**、4KB **2.48×/1.91×**；CPU 时间 64B M=2 **9.24×**、4KB M=2 2.25×；M=1 0.99–1.02×；pp/udp/fanin M>1 0.94–1.07×（噪声）。syscall（stream-4KB M=2）**39959→1266（−96.8%）**；`SNDBUF=0` M=2 ≈ 基线。
-- 稳定性：4 场景×M=1/3/8×100 轮 **1198/1200**（2 次既有 udp-8p M>1 flake）；最终代码三场景 900/900。**发现既有 M>1 挂死**（多轮 socketpair 相位 + 主线程 recv 到 EOF，基线同样挂，非本轮引入）。
+- 稳定性：4 场景×M=1/3/8×100 轮 **1198/1200**（2 次既有 udp-8p M>1 flake）；最终代码三场景 900/900。~~**发现既有 M>1 挂死**~~（多轮 socketpair 相位 + 主线程 recv 到 EOF）——**R22 更正：该挂死是用例 `net_mt_stream` 第 3 段先 join 后 recv 的自身死锁，非运行期缺陷**（sender 写 100KB 超过 socketpair skb 容量，主线程在 join 上无人读 → 互等；M=1 同样复现）。证据与修复见 `docs/arch/61-r22-mt-hang-rootcause.md`。
 
 ## 4. 自举：tools build 10/16 → 12/16
 
