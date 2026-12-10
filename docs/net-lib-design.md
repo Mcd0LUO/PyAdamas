@@ -1030,3 +1030,104 @@ asm）时两层判据同向失败（`pair_x` 0.80x / 缩放回退 11.5%）。复
 只改 `tools/`（gate.py / checkall.sh），运行期与生成代码零改动，**不需要 ASan**；§2 的
 临时注入未提交。若后续有人改 `runtime/rt_net.c` / `rt_vthread.c`，ASan 用例沿用上一节
 （R26 netperf4）清单。
+
+## 附录：R30 net2 —— M>1 读缓冲快路径锁（stream/pp M=4/8）+ 扩展性复核
+
+> 轮次：R30（net2）。基线 `7e949351`，构建 `build/lead`（Release，-O2 无 -g）；只改
+> `runtime/rt_net.c`（M>1 路径）、`tools/config_registry.def` 与本文件；M=1 的生成代码与
+> 运行期路径零改动（锁只在 `pa_mt_concurrent_flag` 置位后生效）。
+> 口径：同一份 bench `.s` 分别链接 `rt_base.o`（基线运行期对象）/`rt_new.o`（本 worktree
+> 运行期），交替逐轮配对（`tools/netbench/gate.py`）；墙钟 + `getrusage` 子进程
+> user+sys；48 核共享容器，本轮窗口 loadavg 4.0–5.5（相对安静）。
+
+### 1. 背景：M>1 每次 recv 都付一对 per-fd 锁
+
+R15 的读缓冲把 syscall 摊薄到每 64–256KB 一次，但 **M>1 下每次 `net.recv` 仍要
+`pthread_mutex_lock/unlock` 一次**（per-fd `NetRbuf.mu`，无竞争实测 ~40–60ns/对）。
+stream-8B 单流 4 万次 recv ≈ 1.6–2.4ms，占 M=4 wall 的 10–15%；pp 每消息 1 次 recv
+同样中招。这是「每 IO 固定开销」而不是带宽/唤醒问题。
+
+### 2. 改动：`PYADAMAS_NET_RBSPIN`（默认开；=0 回退 pthread_mutex）
+
+- M>1 的 per-fd 读缓冲锁换成「一次原子 `exchange` 拿锁；失败先 `pause` 自旋 64 次再
+  `sched_yield`」的自旋锁（x86 `__builtin_ia32_pause`，其它架构空转）。临界区 = 至多
+  一次 `MSG_DONTWAIT` recv + 一次小 memcpy，**内部没有 vthread 让出点**；同一 M 上的
+  vthread 是协作调度，不会在持锁期间被另一个 vthread 抢占，因此自旋锁对本 M 不会
+  无限等待，跨 M 竞争时也只会短暂自旋后让出。语义与 mutex 等价（互斥 +
+  acquire/release 序），`net_rbuf_readable` 用同一把锁。
+- 只在 `net_mt_mode()`（M>1）生效：M=1 单线程调度仍然零锁（R15 起的路径逐位不变）。
+- `=0` 回退 pthread_mutex（旧路径逐条一致）；已登记 `tools/config_registry.def`
+  （runtime-env / experimental / 默认 on / codegen 0）。
+
+### 3. 实测（`gate.py --runs 9 --ms 1,4,8`，loadavg 4.03→4.78）：**PASS**
+
+`pair_x` = 逐轮配对中位比（>1 = 候选更快）。完整 JSON 见本轮报告；关键格：
+
+| 场景 | M=1 | M=4 | M=8 |
+|---|---|---|---|
+| pp-8p-8B | 1.003 | 0.999 | **1.048**（min 1.018） |
+| pp-32p-8B | 1.002 | **1.022**（min 1.018） | 0.986（min 1.005） |
+| stream-8B | 1.000 | **1.279**（min 1.080） | **1.102**（min 1.078） |
+| stream-64B | 0.995 | 0.981（min 1.021） | 1.003（min 1.083） |
+| stream-4KB | 1.006 | 0.972（min 0.933） | 0.992（min 1.320） |
+| udp-8p-64B | 1.007 | 0.988 | 0.994 |
+| fanin-16w | 1.008 | 0.975 | 0.985 |
+
+- **M=1 全格 0.995–1.008**（0.99–1.02 口径内，M=1 不加锁、逐位不变）。
+- stream 单流 M=4/8 是本轮最大收益格（每次 recv 省一对 mutex；M=4 采样里 base 侧常
+  被挤到 13–15ms 而 new 11–12ms）；pp M=8 同向 +3~5%。
+- UDP 走 `recvfrom` 直收路径、不经 per-fd 读缓冲，故 0.97–1.03 只是噪声，符合预期；
+  fanin 每 round 仅 1 次 recv，同样不受益。
+- M≥4 缩放第二判据：`new_scale/base_scale` 全部 ≥ 0.93（阈值 −10%），**不触发**。
+- 独立复核（同一对 binary，11 轮逐轮配对）：stream-8B M=4 1.227×（min 1.050）、
+  M=8 1.088×；stream-64B M=4 1.094×、M=8 1.065×；stream-4KB M=4 0.973×（CPU −16%，
+  wall 配对样本被负载尖峰拉偏）、M=8 1.048×；pp-8p M=4 1.000×、M=8 1.031×；
+  M=1 1.001–1.009×。共享机抖动大，**以 gate 的逐轮配对中位为准**。
+
+### 4. 功能 / 稳定性（不重建编译器）
+
+- `tools/netbench/check_rt.sh`（base/new 运行期，M=1/3/8 逐字节输出比对）：
+  `net_basic`、`net_vthread`、`net_mt_stream`、`net_mn_pp`、`net_udp`、`net_udp_vthread`、
+  `net_udp_edge`、`net_wait`、`net_poll_stress`、`net_recvbuf`、`net_sndbuf`、
+  `net_sockopt`、`net_getpeername`、`net_getsockname`、`net_resolve`、`net_gethostname`
+  全 OK；`mn_stress`/`mn_threads`/`mn_isolate_*` 等 vthread 组 OK。两处**既有** flake
+  与本次改动无关：`228_vthread_drain` M=3/8 行序（base-vs-base 重跑同样 DIFF）、
+  `mn_cross_m_free` M=8（基线运行期 12 次里 1 次 SIGSEGV，候选 0/12；R20 已记录）。
+- `gate.py --stability 10 --ms 1,3,8`（4 场景 × 3 M × 10 轮）：**120/120 通过（100%）**，
+  门禁 PASS（最差复核后 pp-32p M=8 0.93×，追加样本后仍在阈值内）。
+- ASan：本改动在 **M>1 并发路径**，而 ASan 构建强制 M=1（`__SANITIZE_ADDRESS__` 分支），
+  该锁在 ASan 下不会执行；M=1 路径完全不经过锁，行为逐位不变。建议 lead 侧仍按
+  R26 清单跑全量 ASan 功能用例（覆盖 rt_net.c 的编译/链接与 M=1 路径），M>1 靠上面的
+  稳定性+功能矩阵兜底。
+
+### 5. 负结论（试过但**不提交**的改动）
+
+- **强制常驻自旋**（跳过 spin 门控/退避，有 fd 等待者就不睡）：pp-8p M=4 0.95×、
+  M=8 1.11×（min 1.00，中位噪声内），CPU 贴满所有 M 核；无稳定收益，不做。
+- **M>1 发送缓冲上限 256KB→64KB**：stream-8B M=4 +5%（11 轮配对），但 stream-4KB M=4
+  CPU **+28%**（发送 syscall 341→1250 次）、stream-64B M=8 0.92×；容量需要随
+  `SO_SNDBUF`/消息尺寸自适应，本轮不做。
+- **去掉读缓冲锁**（不安全上界，仅测量）：stream-8B M=4 +8%、M=8 +14%、pp-8p M=8 +10%；
+  自旋锁只拿到其中一部分（原子 CAS 仍比「完全无锁」贵）。剩余空间在「单 M 独占 fd
+  时零锁」的归属判定：需要「第二个 M 出现后永久切回锁」的无竞态协议（否则首个 M 的
+  无锁读者会与第二个 M 并发），本轮不做。
+- **M>1 关掉 RC 原子化**（仅测量，不安全）：stream-8B M=4 wall 16.19→15.09ms（−7%），
+  但跨 M 共享对象的 RC 竞态没有安全边界，不做。
+- **空闲 M 直接阻塞 recv**（合并 EAGAIN+wait+retry 三次 syscall，把每消息 syscall 从
+  ~2 次降到 ~1.5 次）：会阻塞整个 M，其它 M `rq_push` 到本 M 的 vthread 要等 fd 就绪
+  才被调度（需要专用唤醒通道/超时边界，否则有死锁与长延迟风险），不做。
+- **与 C pthread 的对照**（同机同窗口，pp-8p 12000 次 ping-pong，绑 M 核）：C 阻塞
+  send/recv M=4 40.3ms / M=8 28.5ms；pyadamas 同窗口 44.0/41.1ms。M=8 仍有 ~40% 空间，
+  差距主要在每消息 syscall 数（pyadamas 平均 ~2.6 vs C 2.0）与跨核唤醒，方向留待后续。
+- **绝对 M 缩放复核**（`scaling.py --runs 7 --ms 1,4,8`，同窗口）：pp-8p M=4 2.07×/
+  M=8 2.22×；pp-32p 1.78×/3.26×；udp-8p 2.00×/3.73×；stream-8B 0.93×/0.94×、
+  stream-4KB 0.62×/0.62×。**单流 stream 的 M>1 低于 M=1 的结构性结论不变**（跨核唤醒
+  主导），本轮锁优化抬的是 M>1 的绝对吞吐（M=4/8 同 M A/B），不改变该方向。
+
+### 6. 代码组织
+
+- `runtime/rt_net.c`：`NetRbuf` 新增 `_Atomic int spin`；`net_rbspin_on` /
+  `net_rb_spin_lock/unlock` / `NET_RB_LOCK/UNLOCK`；`net_rbuf_get` 的 `calloc` 天然把
+  `spin` 置 0，`net_rbuf_del` 仍销毁 mutex（回退路径用）。
+- 开关：`PYADAMAS_NET_RBSPIN`（runtime-env / experimental / 默认 on / codegen 0），
+  `tools/config_registry.def` 已登记（checker OK）。
