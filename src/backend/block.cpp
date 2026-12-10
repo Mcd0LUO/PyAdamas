@@ -587,9 +587,33 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
         }
         // 0.952：**递归栈守卫**。深递归原来直接 SIGSEGV；序言里比较 %rsp 与
         // 运行期的 pa_stack_floor（RLIMIT_STACK - 256KB），越界抛 RecursionError。
-        // 数字标号 1f 是 gas 的局部标号，可在同一函数里重复使用。
+        // R27 PYADAMAS_GUARD_COLD（默认开；=0 逐字节回退）：热路径守卫 = 安全
+        // fall-through + 越界跳到函数末尾冷块。旧形态 `jae 1f` 是每次调用都
+        // taken 的条件跳转（跳过内联 call）；冷块形态发不 taken 的 jb 并把
+        // call 移出热路径，语义不变（越界仍调 pa_recursion_guard）。
+        // 只给**自递归函数**（IR 有 call.direct 指向自己）：递归调用的守卫
+        // 分支最热，收益集中在这里；其余函数序言逐字节不变（无地址风险）。
+        struct GuardCold { std::string cold, ok; };
+        std::vector<GuardCold> guard_cold;
+        auto self_rec = [&]() -> bool {
+            if (!guard_cold_on()) return false;
+            for (const Block& gb : f.blocks)
+                for (const Inst& gin : gb.insts)
+                    if (gin.op == IrOp::CallDirect && gin.idx == fi) return true;
+            return false;
+        };
+        const bool cold_guard = self_rec();
         auto emit_stack_guard = [&]() {
             if (f.blocks.empty()) return;
+            if (cold_guard) {
+                GuardCold g{fresh_label("gdc"), fresh_label("gdo")};
+                line("cmpq pa_stack_floor(%rip), %rsp");
+                line("jb " + g.cold);
+                label(g.ok);
+                guard_cold.push_back(std::move(g));
+                return;
+            }
+            // 数字标号 1f 是 gas 的局部标号，可在同一函数里重复使用。
             line("cmpq pa_stack_floor(%rip), %rsp");
             line("jae 1f");
             line("call pa_recursion_guard");
@@ -735,6 +759,13 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
                 emit_stack_guard();
                 emit_jmp(MOp::kJmp, block_label(alt_bi));
             }
+        }
+        // 栈守卫冷块：函数体（含第二入口）发完再发，不占热路径取指窗口；
+        // 此处 CFI 状态 = 序言完成后的函数体状态，与冷块实际 rsp 一致。
+        for (const GuardCold& g : guard_cold) {
+            label(g.cold);
+            line("call pa_recursion_guard");
+            emit_jmp(MOp::kJmp, g.ok);
         }
         if (dbg_on_) {
             std::string end = num_label(".LdbgEnd", fi);

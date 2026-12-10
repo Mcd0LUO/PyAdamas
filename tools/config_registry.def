@@ -104,6 +104,7 @@ PYADAMAS_BT_P0A | env | experimental | on | 1 | key | - | 0.951 块内临时寄�
 
 PYADAMAS_GUARD_CHAIN | env | stable | on | 1 | key | - | 守卫链融合发射（R18）：ILV 版本化守卫的「纯计算前导块 + ilv.chk 检查链」在发射期当虚拟块重新调度——单次使用值就地进 %rax 紧邻 Cmp、多次使用值按检查序 2 寄存器线性扫描、LoadSlot 别名到变量位置、瞬态 Len/field 别名到元素内存操作数、add/sub 立即数/寄存器形态发 lea；纯结构判据（块名 + 形状 + 前驱/用途校验），失败整链走原路径；默认关（opt-in），=1 时 nqueens Ir −8.74% 但墙钟 +14%（代码地址/DSB 效应，见 docs/arch/56-r18-guard-chain.md），关闭时产物逐字节不变
 PYADAMAS_GUARD_SPEC | env | stable | on | 1 | key | - | 入口 ILV 守卫的「调用间不变」检查在递归自调用点已证成立时，给函数生成一份省掉这些检查的克隆体（参数按原槽透传 + shape_inert + 检查操作数只依赖常量/透传槽）；R23 起默认开：nqueens Ir 194.31M→184.21M（−5.2%）、pin-min 墙钟 77.83→74.97ms（−3.7%；R19 热循环 64B 对齐后不再回退，R16 的 +7% 是未对齐时的结果）；12 基准只有 nqueens 产物变化，=0 逐字节回退
+PYADAMAS_GUARD_COLD | env | experimental | on | 1 | key | - | 递归栈守卫冷路径化（R27）：序言热路径改为「安全 fall-through + 越界跳函数末尾冷块 call pa_recursion_guard + jmp 回入口」，消除旧形态 `jae 1f`（每次调用都 taken、跳过内联 call）的分支；**只给自递归函数**（IR 有 call.direct 指向自己），其余函数序言逐字节不变。fib Ir 95.52M 不变、pin-min 18.1→16.4ms（pa/Go 1.08→0.93）；=0 逐字节回退
 PYADAMAS_GUARD_SPEC_ENTRY | env | experimental | off | 1 | key | - | GUARD_SPEC 的「第二入口」版（R17）：同样证「不变检查」在递归自调用点成立，但不复制热循环体 —— 在函数末尾追加保留检查所需的纯计算副本 + 保留检查链，后端发一份 prologue 副本作为第二入口跳进去（热体地址与基线相同）；=1 实测 nqueens Ir 与 R16 克隆体同量级（−8% 级）且墙钟不再回退，默认关（opt-in）；关时产物逐字节不变
 PYADAMAS_INLINE_LIST | env | experimental | off | 1 | key | docs/experiment-switches.md | call.rt pa_list_get/pa_list_set 的内联下标快路径（R2 容器内联实验，backend/inline_containers.cpp；门控关逐字节不变）
 PYADAMAS_INLINE_OPT | env | experimental | off（-O3 开） | 1 | key | docs/experiment-switches.md | 内联/devirt 深化
