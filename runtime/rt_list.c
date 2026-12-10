@@ -42,14 +42,22 @@ static __thread uint64_t list_buf_avail[LIST_BUF_CLASSES / 64];
    （madvise 要求页对齐，这里把区间向内对齐，头块字节不动）时静默跳过，
    语义零影响。判据只有「字节数 ≥ 2 MiB」，无基准/形状特判。 */
 #define PA_HUGE_MIN_BYTES ((int64_t)2 * 1024 * 1024)
-static void list_data_huge_hint(int64_t* p, int64_t bytes) {
+static int list_huge_hint_on(void) {
 #if defined(__linux__) && defined(MADV_HUGEPAGE)
     static int on = -1;
     if (on < 0) {
         const char* e = getenv("PYADAMAS_HUGEPAGE");
         on = !(e != NULL && e[0] == '0' && e[1] == '\0');
     }
-    if (!on || p == NULL || bytes < PA_HUGE_MIN_BYTES) return;
+    return on;
+#else
+    return 0;
+#endif
+}
+
+static void list_data_huge_hint(int64_t* p, int64_t bytes) {
+#if defined(__linux__) && defined(MADV_HUGEPAGE)
+    if (!list_huge_hint_on() || p == NULL || bytes < PA_HUGE_MIN_BYTES) return;
     uintptr_t a = ((uintptr_t)p + 4095u) & ~(uintptr_t)4095u;
     uintptr_t e = ((uintptr_t)p + (uintptr_t)bytes) & ~(uintptr_t)4095u;
     if (e > a) (void)madvise((void*)a, (size_t)(e - a), MADV_HUGEPAGE);
@@ -57,6 +65,54 @@ static void list_data_huge_hint(int64_t* p, int64_t bytes) {
     (void)p;
     (void)bytes;
 #endif
+}
+
+/* R24：≥2 MiB 的列表大块走「2 MiB 对齐 + MADV_HUGEPAGE」。
+   R14 只在 malloc 返回块的内区间做 madvise，但 malloc 的块几乎不可能 2 MiB
+   对齐，THP 无法整 PMD 生效（实测 sieve N=500k 的 4 MiB 缓冲 minflt 仍 1044）。
+   改为 aligned_alloc(2 MiB, 向上取整到 2 MiB)：PMD 边界与对齐点重合，整块
+   被 2 MiB 页覆盖；只写一次、无需 mmap 所有权标记（free 兼容，GC 清扫/池/
+   defer_free 都沿用 free）。实测同一 4 MiB 缓冲 minflt 1044→70。
+   判据与 list_data_huge_hint 同源（PYADAMAS_HUGEPAGE=0 或非 Linux 时与基线
+   分配行为一致）。返回块的真实容量（元素数）回写 *cap_io。 */
+static int64_t* list_buf_alloc_big(int64_t* cap_io) {
+    int64_t bytes = *cap_io * (int64_t)sizeof(int64_t);
+#if defined(__linux__) && defined(MADV_HUGEPAGE)
+    if (list_huge_hint_on() && bytes >= PA_HUGE_MIN_BYTES) {
+        int64_t abytes = (bytes + PA_HUGE_MIN_BYTES - 1) & ~(PA_HUGE_MIN_BYTES - 1);
+        int64_t* p = (int64_t*)aligned_alloc((size_t)PA_HUGE_MIN_BYTES, (size_t)abytes);
+        if (p != NULL) {
+            (void)madvise((void*)p, (size_t)abytes, MADV_HUGEPAGE);
+            *cap_io = abytes / (int64_t)sizeof(int64_t);
+            return p;
+        }
+    }
+#endif
+    int64_t* p = (int64_t*)malloc((size_t)bytes);
+    if (!p) panic_c("out of memory");
+    /* 对齐分配失败（极端 OOM/分配器限制）时退回 R14 的内区间提示。 */
+    list_data_huge_hint(p, bytes);
+    return p;
+}
+
+/* 本次 ncap 个元素（bytes 字节）是否走 2 MiB 对齐路径：与 list_buf_alloc_big
+   的判据同源。=0/非 Linux 恒 0（分配行为与基线一致）。 */
+static int list_buf_wants_huge(int64_t ncap) {
+    int64_t bytes = ncap * (int64_t)sizeof(int64_t);
+#if defined(__linux__) && defined(MADV_HUGEPAGE)
+    return bytes >= PA_HUGE_MIN_BYTES && list_huge_hint_on();
+#else
+    (void)bytes;
+    return 0;
+#endif
+}
+
+/* 旧缓冲是否来自对齐路径（cap 被 list_buf_alloc_big 抬高到 2 MiB 的整倍数）。
+   判据：huge 开 + 字节数 >= 2 MiB + 恰为 2 MiB 整倍数。huge 关时恒 0，走
+   基线的 realloc 快路径。 */
+static int list_buf_is_huge_aligned(int64_t cap) {
+    int64_t bytes = cap * (int64_t)sizeof(int64_t);
+    return list_buf_wants_huge(cap) && (bytes % PA_HUGE_MIN_BYTES) == 0;
 }
 
 static int list_buf_class(int64_t bytes) {
@@ -129,10 +185,9 @@ static int64_t* list_buf_get(int64_t* cap_io) {
         return p;
     }
     *cap_io = cap;
-    int64_t* p = (int64_t*)malloc((size_t)bytes);
-    if (!p) panic_c("out of memory");
-    list_data_huge_hint(p, bytes);
-    return p;
+    /* R24：池外大块统一走 list_buf_alloc_big（≥2 MiB 时 2 MiB 对齐 + THP）。
+       heap_bits 与排序临时区也走这里：位图按 2 MiB 页扫描同样吃 TLB。 */
+    return list_buf_alloc_big(cap_io);
 }
 
 static void list_buf_put(int64_t* p, int64_t cap) {
@@ -173,6 +228,19 @@ int64_t* list_buf_grow(PyAdamasList* l, int64_t ncap) {
         memcpy(nd, l->data, sizeof(int64_t) * (size_t)l->cap);
         if (l->data != list_inline_at(l)) {
             /* 0.705：标记期不能把旧块还池/释放 —— 后台标记线程可能正读它。 */
+            if (pa_gc_mark_active()) pa_gc_defer_free(l->data);
+            else list_buf_put(l->data, l->cap);
+        }
+        l->cap = gcap;
+    } else if (list_buf_wants_huge(ncap) || list_buf_is_huge_aligned(l->cap)) {
+        /* R24：≥2 MiB 的大块走 2 MiB 对齐 + THP。aligned_alloc 返回的块
+           realloc 非法（glibc 内部是 mmap 中部指针）→ 一律新分配 + 拷贝 +
+           归还旧块。旧块可能是池块/普通大块（如 500k 元素列表从 8 槽直接
+           长到 4 MiB），list_buf_put 按档自己判断还池还是 free。 */
+        int64_t gcap = ncap;
+        nd = list_buf_alloc_big(&gcap);
+        memcpy(nd, l->data, sizeof(int64_t) * (size_t)l->cap);
+        if (l->data != list_inline_at(l)) {
             if (pa_gc_mark_active()) pa_gc_defer_free(l->data);
             else list_buf_put(l->data, l->cap);
         }
