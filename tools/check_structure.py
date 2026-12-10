@@ -44,7 +44,7 @@ FANIN_BUDGET = {
 # ── 类方法预算（成员函数定义数，见文件头口径）──
 METHOD_BUDGET = {
     'Lowerer': 280,   # P2-B: ClassLowerer 抽离后 275（原 300）
-    'AsmGen': 250   # 250：R26（+=2 来自 nqdata 的 raw_data_base 发射入口）；248：R26 三个后端 peephole（LEN_CMP/STG_FWD/VCALL_ADD_INPLACE）+ DIVMEM 常量池 + join-own 发射,   # 237：R25 ord(str[i]) 融合判据 try_fuse_ord_index；236：R18 守卫链融合两条方法（guard_fuse 计划/发射）   # 234：R18 AVX2 4-lane 浮点发射器 vect_avx2f_emit（见 docs/arch/12-architecture.md 预算备注）；233：R15 str 内联（str(int)/str 比较/下标/非负取模）四条判据   # 229 = 228（R9 两条下标快路径判据）+ 1（R11 布局 fall-through 判据 layout_next_is）
+    'AsmGen': 255   # 255：R27 四项 peephole + 冷守卫发射（+=5）；248：R26（+=2 来自 nqdata 的 raw_data_base 发射入口）；248：R26 三个后端 peephole（LEN_CMP/STG_FWD/VCALL_ADD_INPLACE）+ DIVMEM 常量池 + join-own 发射,   # 237：R25 ord(str[i]) 融合判据 try_fuse_ord_index；236：R18 守卫链融合两条方法（guard_fuse 计划/发射）   # 234：R18 AVX2 4-lane 浮点发射器 vect_avx2f_emit（见 docs/arch/12-architecture.md 预算备注）；233：R15 str 内联（str(int)/str 比较/下标/非负取模）四条判据   # 229 = 228（R9 两条下标快路径判据）+ 1（R11 布局 fall-through 判据 layout_next_is）
 }
 
 # ── 类字段预算（只降不升；基线实测值）──
