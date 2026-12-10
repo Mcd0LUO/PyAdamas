@@ -91,6 +91,7 @@
  - **MIR 层 + live-interval 寄存器分配原型（P-A，2026-12-09）**：[arch/26-mir-design.md](arch/26-mir-design.md)（MIR 数据模型、IR→MIR 转换子集、区间包络、线性扫描 RA、verifier、接线与回退点）
 - **R5 结果（2026-12-09）**：[arch/37-r5-results.md](arch/37-r5-results.md)（向量尾 hi-only 再发、上界折叠；nbody Ir −24%）
 - **R7 结果（2026-12-09）**：[arch/42-r7-results.md](arch/42-r7-results.md)（nbody 余量、前向融合、str(int) 驻留；wordfreq −29%）
+- **R15 结果（2026-12-10）**：[arch/53-r15-results.md](arch/53-r15-results.md)（str 内联、net 收包缓冲、块内临时池修复；str_build −15.4%、net stream +14~29%）
 - **R14 结果（2026-12-10）**：[arch/51-r14-results.md](arch/51-r14-results.md)（借用分析默认开、join/list-suffix、大页、dataclass v3；obj_dispatch −49%、queue_sim −33%）
 - **R13 结果（2026-12-10）**：[arch/50-r13-results.md](arch/50-r13-results.md)（布局 IR 先验、dict 计数融合、4-lane 展开、假值窄化；sieve −27.4%、wordfreq −23.3%、nqueens 墙钟 −15.8%）
 - **R12 结果（2026-12-10）**：[arch/49-r12-results.md](arch/49-r12-results.md)（循环旋转、RA 冷块降权、跨步散射、append 堆泛化、None 窄化；nqueens −12.0%、sieve −30.4%）

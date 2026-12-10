@@ -225,8 +225,13 @@ std::string toolchain_id() {
                               "PYADAMAS_FN_ALIGN", "PYADAMAS_VECT_IMMSTORE",
                               "PYADAMAS_INT_TESTFUSE",
                               "PYADAMAS_IDX_FAST",
+                              "PYADAMAS_IDX_STR_MIN",
+                              "PYADAMAS_CMP_STRCONST",
+                              "PYADAMAS_STR_INT_INLINE",
+                              "PYADAMAS_INLINE_NONNEG",
                               "PYADAMAS_ILV_GUARD_SLIM",
                               "PYADAMAS_ILV_GUARD_V2",
+                              "PYADAMAS_BT_P0A",
                               "PYADAMAS_SLOT_COPY",
                               "PYADAMAS_ALIGN_COND",
                               "PYADAMAS_BLOCK_LAYOUT",
@@ -238,6 +243,7 @@ std::string toolchain_id() {
                               "PYADAMAS_ALIGN_CHECK", "PYADAMAS_FORCE_UNKNOWN_INDEX",
                               "PYADAMAS_CDECL_CPP",
                               "PYADAMAS_LANG_GAPS", "PYADAMAS_TYPE_TAGS",
+                              "PYADAMAS_EXPORT_INFER",
                               "PYADAMAS_STRICT_CONTRACT", "PYADAMAS_LIST_SUFFIX",
                               "PYADAMAS_ZERO_COST_EXC"}) {
             const char* v = std::getenv(k);

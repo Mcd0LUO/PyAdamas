@@ -86,3 +86,35 @@ commit、只搬方法体 + 状态，出现「必须同时改 backend」即停（
    到本轮实测值（跨 scope，留给 lead 改）。
 2. 本文入 `docs/index.md`（lead 可代做，避免与并行子代理的 docs/index.md 改动冲突）。
 3. Phase 2 按 §3 顺序逐对象立项；每个对象先在本文补一节「边界/状态/风险/验收」再动手。
+
+## 7. R15 进度复核（2026-12-10）：Phase 2 #1 已落地，下一步 ExcCtx
+
+**复核结论**：Phase 2 #1（ClassObj）已在 P2-B3（`200ec25c`）落地，本轮不再重复抽取。证据：
+
+- `src/lower/class_lower.{h,cpp}`（68 + 932 行）承载 15 个类/枚举域方法；Lowerer 方法 **291→275**、
+  `impl.h` **642→629**、`lower/impl.h` 传递扇入 **71→70**（[18-p2b-results.md](18-p2b-results.md) §1）。
+- `tools/check_structure.py` 预算已同步：`METHOD_BUDGET['Lowerer']=280`、`FIELD_BUDGET['Lowerer']=21`、
+  `FANIN_BUDGET['lower/impl.h']=70`；当前实测 275 / 21 / 70，均在预算内。
+- 因此 R9 §4 记分板上的 `lower/impl.h 70/70` 已是「ClassLowerer 抽离后」的口径，余量在方法数（275/280），
+  不在字段数（21 顶格，新增字段必须先拆）。
+
+**下一步（按 §3 仍为 #2 ExcCtx）**：第一个可独立验收的切片不碰发射器、不碰零开销异常 ABI——
+只搬「纯分类查询」三个方法：`rich_exc_handler` / `exc_type_name` / `exc_class_name`（`exc.cpp:25-144`，
+约 150 行，全部是编译期判定、零 emit；调用点 `exc_raise.cpp:137/143/153`、`method_native.cpp:556/619`）。
+
+分步：
+
+1. 新增 `src/lower/exc_ctx.{h,cpp}`：`class ExcClassifier`，只持 `Lowerer&`、无自有状态（照 ClassLowerer
+   先例，`friend class ExcClassifier`）。
+2. 为不占 `FIELD_BUDGET['Lowerer']` 余量（21/21 已顶格），**按调用点临时构造** `ExcClassifier(*this)`，
+   不新增 Lowerer 字段；方法体原样搬走，调用点语义不变。
+3. 同步把 `METHOD_BUDGET['Lowerer']` 从 280 调低到实测值（只降不升），并在 §3 #2 补一节
+   「边界/状态/风险/验收」。
+4. 验收照 §5：build 绿、`tests/run` 全量 -O2 汇编 md5 逐字节相同、suite/difftest/check_size/docs 绿。
+5. 之后才是 `lower_try*` / `lower_finally` / `collect_zero_cost_tries` —— 它们与 `backend/eh_emit.cpp`
+   的 landing-pad/LSDA 契约同源，按 §4.2 必须 lower+backend 同轮立项，不在这个切片内。
+
+**编译速度相关性（负结论预告）**：Phase 2 抽对象改的是「一个方法体落在哪个 TU」，不改变总预处理量；
+R15 实测热 TU 时间 60–76% 在 `-O3` IPA（见 [compile-speed.md](../compile-speed.md) §16.2），
+所以这类重构对 clean build 基本中性，收益仍是 §1 所说的合并冲突半径与新增语义的可读性，不要用它换编译速度。
+

@@ -10,6 +10,123 @@
 
 namespace pyadamas {
 
+namespace {
+
+// R15：`str == 编译期字面量` 的长度/立即数字节特化（默认开；=0 回退到既有的
+// 「双 len 检查 + 双 data 装载」快路径）。字面量那侧的长度与 UTF-8 字节在编译
+// 期已知，长度检查和逐字节比较都能直接吃立即数，省掉常量侧的两条 len 检查、
+// 一次 data 指针装载与常量寄存器的搬运；非等值形态照旧落回 pa_str_eq。
+bool cmp_strconst_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_CMP_STRCONST");
+        return !(v != nullptr && v[0] == '0' && v[1] == '\0');
+    }();
+    return on;
+}
+
+}  // namespace
+
+// R15：str(int) 的个位数内联快路径（默认开；=0 逐字节回退到 pa_str_from_i64
+// 调用）。0 <= v < 10 时结果就是 pa_char_tab['0'+v]（运行时 pa_str_from_i64 的
+// 个位数分支返回同一个驻留对象：零分配、永生、rc_inc/dec 空操作），所以内联
+// 只省掉调用与参数搬运，语义逐位不变。负数和 >=10 一律落回运行时。
+// 同一个开关也门控「整数 Bin 结果直接喂 str(int)」的 %rax 融合（fuse.cpp），
+// 关掉时产物逐字节回到基线。
+bool AsmGen::str_int_inline_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_STR_INT_INLINE");
+        return !(v != nullptr && v[0] == '0' && v[1] == '\0');
+    }();
+    return on;
+}
+
+// R15：识别「比较一侧是编译期 str 字面量（<=8 字节）」的形态。成功时返回
+// 字面量，*xv 是另一侧 vreg，*cv 是字面量侧 vreg；否则 nullptr。
+// 只认 str：bytes 字面量没有 char_tab 驻留、静态字节布局与 str 不同，先不混。
+// 语义依据：UTF-8 编码是单射，字节串相等 ⟺ 字符串相等；+8 是字节长度 len。
+const IRStringLit* AsmGen::cmp_strconst_operand(const Inst& in, VReg* xv,
+                                                VReg* cv) const {
+    if (!cmp_strconst_on()) return nullptr;
+    auto cstr_of = [&](VReg v) -> int32_t {
+        return static_cast<size_t>(v) < vreg_const_str_.size()
+                   ? vreg_const_str_[static_cast<size_t>(v)]
+                   : -1;
+    };
+    const int32_t cib = cstr_of(in.b);
+    const int32_t cia = cstr_of(in.a);
+    const int32_t ci = cib >= 0 ? cib : cia;
+    if (ci < 0 || !m_ || ci >= static_cast<int32_t>(m_->strings.size())) return nullptr;
+    const IRStringLit* lit = &m_->strings[static_cast<size_t>(ci)];
+    if (lit->is_bytes || lit->text.size() > 8) return nullptr;
+    if (cib >= 0) {
+        *xv = in.a;
+        *cv = in.b;
+    } else {
+        *xv = in.b;
+        *cv = in.a;
+    }
+    return lit;
+}
+
+// R15：`if 字符串 ==/!= 编译期字面量` 的 Cmp+Branch 融合（can_fuse_branch 放行后
+// 由 gen_cmp_branch 调进来）。与非分支版同一套判据：长度立即数 + 逐字节立即数，
+// 首个不等字节直接跳目标块；长度不符走 pa_str_eq 慢路。不做 layout_next 省跳：
+// 快速路与慢路各有多个到达点，省不掉。
+void AsmGen::gen_cmp_strconst_branch(const Inst& in, const Inst& br) {
+    VReg x = kNoReg;
+    VReg c = kNoReg;
+    const IRStringLit* lit = cmp_strconst_operand(in, &x, &c);
+    const MReg da = mreg_from_name(arg_reg_i(0));
+    const bool eq = in.cop == CmpKind::Eq;
+    const int tgt_t = br.target;
+    const int tgt_f = br.target2;
+    if (!lit) {
+        // 判据与 can_fuse_branch 同源，正常不会到这里。兜底走完整 pa_str_eq，
+        // 绝不能用指针比较（内容相等而对象不同会静默错值）。
+        emit2(MOp::kMovq, src_mop(in.a), da);
+        emit2(MOp::kMovq, src_mop(in.b), arg_reg_i(1));
+        spill_fp_slots();
+        line("call pa_str_eq");
+        reload_fp_slots();
+        line("testq %rax, %rax");
+        emit_jmp(eq ? MOp::kJne : MOp::kJe, block_label(tgt_t));
+        emit_jmp(MOp::kJmp, block_label(tgt_f));
+        return;
+    }
+    const std::string slow = fresh_label("scbslow");
+    const size_t n = lit->text.size();
+    emit2(MOp::kMovq, src_mop(x), da);
+    emit_imm(MOp::kCmpq, static_cast<int64_t>(n), op_mem(da, 8));
+    emit_jmp(MOp::kJne, slow);
+    if (n > 0) {
+        emit2(MOp::kMovq, op_mem(da, 24), kR10);
+        // 首个不等字节直接去「不等于」的目标块。
+        const std::string& ne_tgt = block_label(eq ? tgt_f : tgt_t);
+        for (size_t k = 0; k < n; ++k) {
+            unsigned b = static_cast<unsigned char>(lit->text[k]);
+            line("cmpb $" + std::to_string(b) + ", " + std::to_string(k) + "(%r10)");
+            emit_jmp(MOp::kJne, ne_tgt);
+        }
+    }
+    // 全部字节相等（或 n==0）：去「等于」的目标块。
+    emit_jmp(MOp::kJmp, block_label(eq ? tgt_t : tgt_f));
+    label(slow);
+    // 慢路：x 已在 da(=%rdi)，补常量侧后调用（pa_str_eq 对称）。非零 = 相等。
+    emit2(MOp::kMovq, src_mop(c), arg_reg_i(1));
+    spill_fp_slots();
+    line("call pa_str_eq");
+    reload_fp_slots();
+    line("testq %rax, %rax");
+    if (opt_ >= 2 && layout_next_is(tgt_t)) {
+        emit_jmp(eq ? MOp::kJe : MOp::kJne, block_label(tgt_f));
+    } else if (opt_ >= 2 && layout_next_is(tgt_f)) {
+        emit_jmp(eq ? MOp::kJne : MOp::kJe, block_label(tgt_t));
+    } else {
+        emit_jmp(eq ? MOp::kJne : MOp::kJe, block_label(tgt_t));
+        emit_jmp(MOp::kJmp, block_label(tgt_f));
+    }
+}
+
 bool AsmGen::fp_temp_op_ok(const Inst& in) const {
         switch (in.op) {
             case IrOp::Bin: {
@@ -157,6 +274,51 @@ void AsmGen::gen_cmp(const Inst& in) {
                 const MReg db = mreg_from_name(arg_reg_i(1));
                 const std::string same = fresh_label("streq");
                 const std::string done = fresh_label("streqd");
+                // R15（PYADAMAS_CMP_STRCONST，默认开）：一侧是编译期 str 字面量
+                // 时，常量侧长度/字节已知 —— 直接和立即数比（长度 + 逐字节立即数
+                // + setcc 直接出 0/1）。不被字面量特化时退回下面的通用快路径。
+                VReg sc_x = kNoReg;
+                VReg sc_c = kNoReg;
+                if (const IRStringLit* lit = cmp_strconst_operand(in, &sc_x, &sc_c)) {
+                    const std::string sc_done = fresh_label("scdone");
+                    const std::string sc_slow = fresh_label("scslow");
+                    const std::string sc_ne = fresh_label("scne");
+                    const size_t n = lit->text.size();
+                    emit2(MOp::kMovq, src_mop(sc_x), da);
+                    emit_imm(MOp::kCmpq, static_cast<int64_t>(n), op_mem(da, 8));
+                    emit_jmp(MOp::kJne, sc_slow);
+                    if (n > 0) {
+                        emit2(MOp::kMovq, op_mem(da, 24), kR10);
+                        for (size_t k = 0; k + 1 < n; ++k) {
+                            unsigned b = static_cast<unsigned char>(lit->text[k]);
+                            line("cmpb $" + std::to_string(b) + ", " +
+                                 std::to_string(k) + "(%r10)");
+                            emit_jmp(MOp::kJne, sc_ne);
+                        }
+                        unsigned bl = static_cast<unsigned char>(lit->text[n - 1]);
+                        line("cmpb $" + std::to_string(bl) + ", " +
+                             std::to_string(n - 1) + "(%r10)");
+                        line(in.cop == CmpKind::Eq ? "sete %al" : "setne %al");
+                        emit2(MOp::kMovzbq, kAl, kRax);
+                        emit_jmp(MOp::kJmp, sc_done);
+                        label(sc_ne);
+                        line(in.cop == CmpKind::Eq ? "movq $0, %rax" : "movq $1, %rax");
+                        emit_jmp(MOp::kJmp, sc_done);
+                    } else {
+                        line(in.cop == CmpKind::Eq ? "movq $1, %rax" : "movq $0, %rax");
+                        emit_jmp(MOp::kJmp, sc_done);
+                    }
+                    label(sc_slow);
+                    // 慢路：x 已在 da(=%rdi)，只需补常量侧；pa_str_eq 对称。
+                    emit2(MOp::kMovq, src_mop(sc_c), arg_reg_i(1));
+                    spill_fp_slots();
+                    line("call pa_str_eq");
+                    reload_fp_slots();
+                    if (in.cop == CmpKind::Ne) emit_imm(MOp::kXorq, 1, kRax);
+                    label(sc_done);
+                    emit2(MOp::kMovq, kRax, dst_mop(in.dst));
+                    return;
+                }
                 emit2(MOp::kMovq, src_mop(in.a), da);
                 emit2(MOp::kMovq, src_mop(in.b), db);
                 emit2(MOp::kCmpq, db, da);
@@ -397,14 +559,37 @@ void AsmGen::gen_convert(const Inst& in) {
                 reload_fp_slots();
             } else {
                 emit2(MOp::kMovq, src_mop(in.a), arg_reg_i(0));
-                spill_fp_slots();
-                // u64 的十进制要按无符号打印（≥ 2^63 的值用有符号版本会带负号）。
-                line(is_unsigned_int(from) && int_info_of(from)->width == 64
-                         ? "call pa_str_from_u64"
-                         : "call pa_str_from_i64");
-                reload_fp_slots();
+                if (str_int_inline_on()) {
+                    // 快路径（无调用，故不落浮点槽）：无符号比较同时挡负数和
+                    // >=10；命中直接取驻留单字节串。
+                    std::string slow = fresh_label("i2sslow");
+                    std::string done = fresh_label("i2sdone");
+                    emit_imm(MOp::kCmpq, 10, arg_reg_i(0));
+                    emit_jmp(MOp::kJae, slow);
+                    line("leaq pa_char_tab+384(%rip), %r10");
+                    line(std::string("movq (%r10,") + arg_reg_i(0) + ",8), %rax");
+                    emit_jmp(MOp::kJmp, done);
+                    label(slow);
+                    spill_fp_slots();
+                    // u64 的十进制要按无符号打印（≥ 2^63 的值用有符号版本会带负号）。
+                    line(is_unsigned_int(from) && int_info_of(from)->width == 64
+                             ? "call pa_str_from_u64"
+                             : "call pa_str_from_i64");
+                    reload_fp_slots();
+                    label(done);
+                } else {
+                    spill_fp_slots();
+                    // u64 的十进制要按无符号打印（≥ 2^63 的值用有符号版本会带负号）。
+                    line(is_unsigned_int(from) && int_info_of(from)->width == 64
+                             ? "call pa_str_from_u64"
+                             : "call pa_str_from_i64");
+                    reload_fp_slots();
+                }
             }
-            emit2(MOp::kMovq, kRax, dst_mop(in.dst));
+            // dst 已经别名为 %rax（R15 的 str(int) 结果直供调用实参融合）时
+            // 这条搬运是自赋值，跳过。
+            if (dst_mop(in.dst).text != "%rax")
+                emit2(MOp::kMovq, kRax, dst_mop(in.dst));
             return;
         }
     }

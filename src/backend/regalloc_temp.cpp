@@ -21,7 +21,23 @@ namespace pyadamas {
 // 线性扫描分配，定义/使用不重叠的临时值复用同一个寄存器；块结束时
 // 全部归还（值本身也不会跨块使用，候选要求 !cross_block_）。
 
+// PYADAMAS_BT_P0A（R15，默认开，=0 逐字节回退）：0.951 给 Len 加
+// 「unknown 操作数是真调用」门禁时，检查体落到了第一组 case 标签中间
+// （ConstInt…StoreGlobal 与 Len 共用标签组），组尾没有 return true ——
+// 于是**整组**都落入 Len 的 unknown 检查：in.a 为 kNoReg 的 ConstInt /
+// LoadSlot / LoadGlobal / ConstStr / FuncAddr 等一律判「不安全」，块内
+// 临时寄存器池 {r8,r9} 几乎全函数失效。修复把取值类直接 return true，
+// Len 保留 unknown 门禁；=0 精确复现修复前行为（供 A/B 与回退）。
+static bool bt_p0a_on() {
+    static const bool on = [] {
+        const char* e = std::getenv("PYADAMAS_BT_P0A");
+        return !(e != nullptr && e[0] == '0' && e[1] == '\0');
+    }();
+    return on;
+}
+
 bool AsmGen::temp_reg_op_ok(const Inst& in) const {
+        const bool p0a_fix = bt_p0a_on();
         switch (in.op) {
             case IrOp::ConstInt:
             case IrOp::ConstFloat:
@@ -38,6 +54,12 @@ bool AsmGen::temp_reg_op_ok(const Inst& in) const {
             case IrOp::LoadGlobal:
             case IrOp::LoadExtern:
             case IrOp::StoreGlobal:
+                if (!p0a_fix) {
+                    // 修复前：整组落入下面 Len 的 unknown 检查（坏行为）。
+                    TypePtr at0 = ty_of(in.a);
+                    if (at0 && at0->kind == TyKind::Unknown) return false;
+                }
+                return true;
             case IrOp::Len:
                 // 0.951（内存审计 P0-A）：**unknown 操作数的 Len 现在发真调用**
                 // （`call pa_any_len`），但这里仍把它当「无调用指令」放行 →

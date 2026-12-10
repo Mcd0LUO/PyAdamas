@@ -116,6 +116,18 @@ bool append_imm_on() {
     return on;
 }
 
+// R15：str 下标快路径的下标守卫用一次无符号比较同时挡负下标与越界（默认开；
+// =0 逐字节回退到 test/js + 有符号比较的旧序列）。负索引是 pa_str_char_at 的
+// 慢路径语义（从尾部数），快路径只需拒绝它：负数按无符号是极大值，一次
+// jae 就够，省掉每条 2 条指令。
+bool idx_str_min_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_IDX_STR_MIN");
+        return !(v != nullptr && v[0] == '0' && v[1] == '\0');
+    }();
+    return on;
+}
+
 }  // namespace
 
 // list.append 内联快路径（0.282）：len<cap（不扩容）、heap_bits==NULL
@@ -224,10 +236,16 @@ void AsmGen::gen_str_index_inline(const Inst& in) {
         std::string done = fresh_label("idxstrdone");
         emit2(MOp::kMovq, src_mop(in.a), sr);
         emit2(MOp::kMovq, src_mop(in.b), ir);
-        emit2(MOp::kTestq, ir, ir);
-        emit_jmp(MOp::kJs, slow);
-        emit2(MOp::kMovq, op_mem(sr), kRax);
-        emit2(MOp::kCmpq, kRax, ir);
+        if (idx_str_min_on()) {
+            // 一次无符号比较同时挡负下标与越界（负数按无符号是极大值）。
+            emit2(MOp::kMovq, op_mem(sr), kRax);
+            emit2(MOp::kCmpq, kRax, ir);
+        } else {
+            emit2(MOp::kTestq, ir, ir);
+            emit_jmp(MOp::kJs, slow);
+            emit2(MOp::kMovq, op_mem(sr), kRax);
+            emit2(MOp::kCmpq, kRax, ir);
+        }
         emit_jmp(MOp::kJae, slow);
         emit2(MOp::kCmpq, op_mem(sr, 8), kRax);
         emit_jmp(MOp::kJne, slow);

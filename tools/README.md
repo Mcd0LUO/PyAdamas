@@ -2,6 +2,35 @@
 
 这些脚本不参与编译器构建，只服务「改代码 -> 验证 -> 量收益」这个循环。
 
+## build_pch.sh —— PCH 冷构建 profile（低并行机 / CI）
+
+PCH（std 头 + 高扇入项目头）在 **J≤5** 的 clean build 上净赚（R11 J=5 −14.6%），
+J=8 反而 +42%（PCH 串行构建 + 内存争抢）。默认构建不受影响（PCH=OFF）。
+
+```bash
+bash tools/build_pch.sh                # build/pch，-j min(nproc,5)
+bash tools/build_pch.sh -j 4           # 指定并行度（J>6 会警告净亏）
+bash tools/build_pch.sh /tmp/build-pch # 指定构建目录
+cmake --preset release-pch && cmake --build --preset release-pch   # 等价 preset
+```
+
+注意：PCH 与 ccache 互斥（PCH 编译 100% uncacheable），脚本内 ccache 默认关；
+pch_project.h 里的项目头一改整份 PCH 失效。数据与复现命令见 docs/compile-speed.md §16。
+
+## tu_time_report.py —— TU 编译时间排行（.ninja_log，只读）
+
+回答「clean build 的 CPU 花在哪些 TU」「Top10 占多少」，为编译速度立项提供可复现基线。
+
+```bash
+python3 tools/tu_time_report.py                    # 默认 build/lead
+python3 tools/tu_time_report.py build/release --top 25
+```
+
+口径：ninja `.ninja_log` 每个构建边的 start/end（同一 output 取最近一次构建）× `compile_commands.json`
+的当前源文件集合；多租户下绝对值会漂移，比较不同提交请用同一构建目录的相邻 clean 构建。
+
+
+
 ## difftest.sh —— 差分测试（并行）
 
 同一份源码在 `-O0` / `-O2` 下输出必须一致。优化遍引入静默错误
@@ -145,6 +174,23 @@ python3 tools/audit_dict_writes.py --selftest             # 不依赖编译器�
 
 注意：必须 `--rebuild`（modcache/progcache 命中会跳过 front/lower，日志为空）；
 审计开关不参与缓存键。
+
+## netbench/ —— 网络 IO 基准与门禁
+
+`tools/netbench/bench_netio.py` 是四个场景的确定性基准（pp / stream / udp / fanin，全部
+只打印 ops/bytes/ns 整数）；`gate.py` 是它的**可重复 A/B 门禁**：同一份 .s 分别与
+基线/候选运行期对象链接（不重建编译器），交替 A/B、绑核、多轮，用逐轮配对中位比
+（`pair_x`）判定，阈值超限退出码非 0。`--stability N` 做 M=1/3/8 的重复稳定性压测。
+`build_rt.sh`（重组 rt.o）/ `check_rt.sh`（新旧 rt.o 逐字节比对用例输出）是底层工具。
+
+```bash
+python3 tools/netbench/gate.py --runs 7 --ms 1,3,8          # 全场景门禁
+python3 tools/netbench/gate.py --stability 100 --stability-only --ms 1,3,8
+bash tools/netbench/check_rt.sh /tmp/netout                # 功能：M=1/3/8 输出逐字节比对
+```
+
+口径与实测见 `docs/net-lib-design.md` 的 R15 附录。改 `runtime/rt_net.c`、
+`runtime/rt_vthread.c` 的提交应附一次 `gate.py` 表。
 
 ## 其它
 

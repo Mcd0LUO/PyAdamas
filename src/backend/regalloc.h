@@ -54,6 +54,10 @@
 
     std::vector<int> use_count_;
     std::vector<bool> cross_block_;
+    // R15：vreg 的定义指令如果是 ConstStr，记下字符串池下标（否则 -1）。
+    // 代码生成期用它把 `x == "字面量"` 特化成「长度 + 字节立即数」比较
+    // （常量那侧的长度/字节在编译期就已知）。只在 emit_function 开头重建。
+    std::vector<int32_t> vreg_const_str_;
 
     // 调用的 dst 没人读：不必把返回值搬回栈槽（表达式语句里的调用）。
     bool dst_unused(const Inst& in) const;
