@@ -206,6 +206,9 @@ void AsmGen::gen_index_unchecked_load(const Inst& in) {
             // **基址操作数文本**（同一局部槽 → 同一个内存操作数文本）并要求
             // 上一条以寄存器收尾（prev_ok_）：两条之间因此没有任何 store，
             // 基址与 data 指针都不会变。
+            // R27：基址也可以已经是寄存器（如 `item = pending[head]` 之后
+            // `item[0] + item[1]`：转发掉 item 的槽往返后基址 vreg 留在寄存器），
+            // 文本相同 == 同一个寄存器，相邻两条之间没有发射任何指令，复用同样成立。
             const MOperand& bop = src_mop(in.a);
             const MOperand& iop = src_mop(in.b);
             const MReg sp = mreg_from_name(target_abi().scratch_ptr);
@@ -213,7 +216,8 @@ void AsmGen::gen_index_unchecked_load(const Inst& in) {
             const MReg r1 = mreg_from_name(arg_reg_i(1));
             const bool reuse_prev = (idx_fast_flags_ & kIdxUncheckedReuse) != 0 &&
                                     (idx_fast_flags_ & kIdxUncheckedPrevOk) != 0 &&
-                                    bop.kind == MOperandKind::Mem &&
+                                    (bop.kind == MOperandKind::Mem ||
+                                     bop.kind == MOperandKind::Reg) &&
                                     idx_mem_alias_.text == bop.text;
             idx_fast_flags_ &= ~kIdxUncheckedPrevOk;
             idx_mem_alias_.clear();

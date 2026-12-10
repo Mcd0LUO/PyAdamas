@@ -253,6 +253,7 @@ std::string toolchain_id() {
                               "PYADAMAS_GUARD_SPEC_ENTRY",
                               "PYADAMAS_GUARD_COLD",
                               "PYADAMAS_SLOT_COPY",
+                              "PYADAMAS_SLOT_FWD_WIDE",
                               "PYADAMAS_ALIGN_COND",
                               "PYADAMAS_ALIGN_HOTLOOP",
                               "PYADAMAS_BLOCK_LAYOUT",
