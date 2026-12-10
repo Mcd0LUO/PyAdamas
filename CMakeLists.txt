@@ -238,6 +238,7 @@ set(PYADAMAS_SOURCES
   src/opt/exc_direct.cpp
   src/opt/inline.cpp
   src/opt/loop.cpp
+  src/opt/loop_ptr.cpp
 src/opt/loop_rotate.cpp
 src/opt/intloop.cpp
     src/opt/intloop_bce.cpp
