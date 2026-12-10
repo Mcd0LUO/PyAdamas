@@ -721,7 +721,10 @@ std::optional<TypePtr> TypeChecker::functools_call(const std::string& member, Ca
                 for (size_t i = 0; i < fi->pos.size() && i < 2; ++i) {
                     Param& p = fi->pos[i];
                     if (p.multi) continue;
-                    if (is_unknown(p.ty)) {
+                    // R24：收过 None 证据的形参不能再单态成具体类型（None 与
+                    // 0 同形，`p is None` 会被折成常量 false；见 call.cpp）。
+                    if (is_unknown(p.ty) &&
+                        !(p.none_ev && ty_num_none_ambiguous(elem))) {
                         p.ty = elem;
                         p.inferred = true;
                         dirty = true;

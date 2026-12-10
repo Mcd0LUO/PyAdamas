@@ -237,6 +237,7 @@ TypePtr TypeChecker::check_args(const FuncInfoPtr& fn, Call& c) {
                 to.inferred = from.inferred;
                 to.multi = from.multi;
                 to.omitted_none = from.omitted_none;
+                to.none_ev = from.none_ev;
             };
             if (source) copy_inference(p, *source);
             if (!p.ty) p.ty = t_unknown();  // copy_inference 之后重新兜底
@@ -251,6 +252,46 @@ TypePtr TypeChecker::check_args(const FuncInfoPtr& fn, Call& c) {
                                 "non-float values; annotate the parameter type",
                                 p.name, fn->name));
             };
+            // R24（正确性 P0）：保留「形参可能为 None」的观测事实。
+            //
+            // 未标注形参按调用点单态回填（p.ty = 实参类型）是性能关键路径，
+            // 但 None 不能被单态消除：数值槽放不下 None（汇编层 None 就是 0，
+            // 与 int 0 / +0.0 同形）。形参一旦被钉成数值类型，降级器会把
+            // `p is None` 折成常量 false（0.952 的静态折叠），而传 None 的调用点
+            // 只是把 0 塞进数值槽 —— 两个错误叠加成静默错值（R23 selfhost12：
+            // 三路 if/elif/else 恒走 else，基线也错）。
+            //
+            // 证据来源：a) 实参静态类型可能是 None（显式 None / Optional /
+            // 含 None 成员的联合，例如 d.get(k)）；b) 调用点省略实参、用到了
+            // None 默认值（下方 omitted_none 路径）。与「先单态成具体类型、后传
+            // None」既有的退化路径（p.inferred → 退回 unknown）保持同一口径：
+            // 一旦观测到 None，形参就不能再被单态成**数值**类型（None 与 0 同形
+            // 的冲突域，见 ty_num_none_ambiguous），退回 unknown 动态通道；堆类型
+            // （str/类/容器）的 None 是 NULL，运行期 `is None` 判定本来就正确，
+            // 不做额外退化（避免无谓的产物变化）。
+            // 只对「未标注 / 已由调用点推断」的形参生效；显式非 Optional 标注
+            // （int 等）仍走原有 E2002。
+            const bool none_evidence = ty && ty_may_be_py_none(ty);
+            if (!foreign && !p.ann_unknown && none_evidence &&
+                (p.inferred ||
+                 (p.ty && p.ty->kind == TyKind::Unknown && !is_union_ty(p.ty)))) {
+                p.none_ev = true;
+                if (source) source->none_ev = true;
+                // float 槽也收不下 None（None == +0.0 的位模式），沿用既有
+                // 「不能进 float 槽」判据：后续 float 实参报混用错误，与
+                // tests/fail/f62/f66（None 默认值 + float）口径一致。
+                p.omitted_none = true;
+                if (p.inferred && p.ty && p.ty->kind != TyKind::Float &&
+                    ty_num_none_ambiguous(p.ty)) {
+                    // 已单态的数值形参：退回 unknown 动态通道，并让函数体按新
+                    // 签名重查（`p is None` 重新变成运行期判定）。
+                    p.ty = t_unknown();
+                    p.inferred = false;
+                    p.multi = true;
+                    fn->sig_dirty = true;
+                }
+                sync();
+            }
             // 显式 object/Any 标注：故意保持 unknown 域，不回填、不报
             // float 混用——调用点对 float 实参装箱（AnyFromF64），callee
             // 按 unknown 动态分派。这是 argparse.add_argument(default=...)
@@ -355,12 +396,27 @@ TypePtr TypeChecker::check_args(const FuncInfoPtr& fn, Call& c) {
             if (!foreign && ty && p.ty && ty_contains_hole(ty, 0) &&
                 !ty_contains_hole(p.ty, 0))
                 fill_holes_recursive(ty, p.ty, 0);
+            // R24（容器元素版 P0）：已单态出具体元素类型的容器形参，遇到
+            // 「元素类型真正未知」的实参（[None] / 异构字面量 → list[unknown]）
+            // 不能按具体元素收：未知元素可能含 None，元素上的 `p is None` 会被
+            // 降级器折成常量 false（与标量形参同一个坑）。保容器外壳、把元素
+            // 退成 unknown，让函数体按新签名重查。空字面量的洞不算（会先被上面
+            // 的填洞路径处理）。
+            if (!foreign && p.inferred && p.ty && ty &&
+                !ty_contains_hole(p.ty, 0) && !ty_contains_hole(ty, 0) &&
+                same_degradable_shell(p.ty, ty) && container_has_unknown_elem(ty) &&
+                !container_has_unknown_elem(p.ty)) {
+                p.ty = degrade_to_element_unknown(p.ty);
+                fn->sig_dirty = true;
+                sync();
+            }
             // 联合形参（kind 仍是 Unknown，带成员表）不能走下面这条「未知形参
             // → 回填并放行」的捷径，否则 float 能进 int | str（0.488 Bug A）。
             // 0.869（M1b）：严格契约模式下不再按调用点回填 ABI —— 缺信息就是缺信息，
             // 由契约检查报错，而不是猜一个类型再让跨模块 ABI 对不上。
             if (!foreign && !contract_forced() &&
-                (!p.ty || (p.ty->kind == TyKind::Unknown && !is_union_ty(p.ty)))) {
+                (!p.ty || (p.ty->kind == TyKind::Unknown && !is_union_ty(p.ty))) &&
+                !(p.none_ev && ty_num_none_ambiguous(ty))) {
                 // 实参是 None 时不回填：None 是「没传 / 清空」的哨兵，不是
                 // 「这个形参就是 NoneType」。回填了会把 copy._reconstruct(x,
                 // None, *rv) 这种调用点的 memo 钉成 None，随后 memo[k]=v
@@ -590,6 +646,28 @@ TypePtr TypeChecker::check_args(const FuncInfoPtr& fn, Call& c) {
                 for (size_t i = 0; i < fn->pos.size(); ++i) {
                     const Param& src = fn->pos[i];
                     Param& dst = alias->pos[i];
+                    // R24：None 证据也要镜像。别名候选可能已被它自己的直接
+                    // 调用点单态成数值类型；间接调用实参里的 None 会落进那个
+                    // 数值槽（None == 0），而函数体里的 `is None` 已被折成常量。
+                    if (src.none_ev) {
+                        if (!dst.none_ev) {
+                            dst.none_ev = true;
+                            dst.omitted_none = dst.omitted_none || src.omitted_none;
+                            if (dst.inferred && dst.ty && dst.ty->kind != TyKind::Float &&
+                                ty_num_none_ambiguous(dst.ty)) {
+                                dst.ty = t_unknown();
+                                dst.inferred = false;
+                                dst.multi = true;
+                            }
+                            dirty = true;
+                        }
+                        // 数值/float 已单态的候选不再镜像具体类型（上面已退化，或
+                        // float 走混用报错）；堆类型（str/类/容器）的 None 是 NULL，
+                        // 运行期判定正确，照常镜像以保留调用点推断。
+                        if (src.inferred && src.ty &&
+                            (src.ty->kind == TyKind::Float || ty_num_none_ambiguous(src.ty)))
+                            continue;
+                    }
                     if (!src.inferred) continue;
                     if (!src.ty || is_unknown(src.ty)) continue;
                     if (dst.ty && !is_unknown(dst.ty)) continue;
