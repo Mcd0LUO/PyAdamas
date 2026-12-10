@@ -4893,6 +4893,44 @@ static void gc_free_body(PyAdamasRc* h) {
     PA_DBG_FREE(h);
 }
 
+/* 退出快速释放（PYADAMAS_FAST_EXIT，默认开，=0 回退）：与 gc_free_body 同一套
+   kind 分支，但**跳过 rc_unlink** —— 退出时堆链与 RC 索引页表马上整表丢弃，
+   逐对象摘链/删索引是纯记账。只用于 pa_gc_shutdown 的「整堆皆垃圾」阶段。 */
+static void gc_free_body_fast_exit(PyAdamasRc* h) {
+    if (pa_rc_kind_is_obj_payload(h->kind))
+        free_attached_exception((char*)h + PYADAMAS_RC_HDR, h->size);
+    if (h->kind == PYADAMAS_RC_LIST) {
+        PyAdamasList* l = (PyAdamasList*)((char*)h + PYADAMAS_RC_HDR);
+        if (l->data != list_inline_at(l)) free(l->data);
+        free(l->heap_bits);
+    } else if (h->kind == PYADAMAS_RC_DICT) {
+        PyAdamasDict* d = (PyAdamasDict*)((char*)h + PYADAMAS_RC_HDR);
+        free(d->entries);
+        free(d->order);
+        free(d->index);
+    } else if (h->kind == PYADAMAS_RC_STR) {
+        str_cp_index_free((PyAdamasStr*)((char*)h + PYADAMAS_RC_HDR));
+    } else if (h->kind == PYADAMAS_RC_BUFFER) {
+        pa_buffer_release_data((char*)h + PYADAMAS_RC_HDR);
+    }
+    /* 实例块是 slab（inst_pool_refill 一次 malloc 64 个 stride，块是子切片，
+       不能单独 free）——与 gc_free_body 同口径挂回池。 */
+#if !PA_INST_POOL_OFF
+    if (h->kind == PYADAMAS_RC_INSTANCE && inst_pool_put(h)) return;
+#endif
+    PA_DBG_FREE(h);
+}
+
+/* PYADAMAS_FAST_EXIT（默认开，=0 回退）：退出清扫跳过逐对象摘链/删索引。 */
+static int pa_rt_fast_exit_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char* e = getenv("PYADAMAS_FAST_EXIT");
+        on = !(e != NULL && e[0] == '0' && e[1] == '\0');
+    }
+    return on;
+}
+
 /* ── 增量标记（照抄 Go 的并发标记结构，本地化为 RC+GC 混合）─────
  *
  * Go 的做法（src/runtime/mgcmark.go 的 gcDrain）：
@@ -5320,7 +5358,27 @@ void pa_gc_shutdown(void) {
         gc_pend_len = 0;
         for (size_t i = 0; i < pn; ++i) pa_rc_dec(gc_pend[i]);
     }
-    while (heap_head) gc_free_body(heap_head);
+    /* PYADAMAS_FAST_EXIT（默认开，=0 回退）：退出时整堆都是垃圾，用不摘链/
+       不删索引的快速释放替代 gc_free_body，最后整表释放索引页。必须放在
+       release 阶段与 gc_pend dec 之后（那两步仍会查索引）。per-M 堆不共用
+       这条路径（索引页按 M 分离，收尾在下面统一切）。 */
+    if (!pa_heap_per_m_fast && pa_rt_fast_exit_on()) {
+        while (heap_head) {
+            PyAdamasRc* h = heap_head;
+            heap_head = h->next;
+            gc_free_body_fast_exit(h);
+        }
+        /* 索引里现在全是已释放块的陈旧登记：整表释放（退出路径不再查索引；
+           留着反而会让 rc_shutdown 的残留临时值探针命中悬空地址）。索引本来就
+           没建（exact-RC 关索引）时跳过：leaf_index_shutdown 要扫满桶表，
+           在热退出路径上是固定 ~56K Ir。 */
+        if (rc_index_off == 0) {
+            leaf_index_shutdown();
+            rc_page_shutdown();
+        }
+    } else {
+        while (heap_head) gc_free_body(heap_head);
+    }
     gc_sweeping = 0;
     alloc_since_gc = 0;
     alloc_since_major = 0;
@@ -5462,6 +5520,30 @@ void pa_rc_dec(void* p) {
         return;
     }
     h->rc--;
+}
+
+/* 程序退出时释放全局根（lower 的 release_globals 发这个调用；开关
+   PYADAMAS_EXIT_DEC_ELIDE，默认开，=0 时 lower 直接发 pa_rc_dec，本函数不发射）。
+
+   动机：类实例一定在 GC 堆链上（pa_obj_new → rc_alloc 的 tracked 分支），而
+   pa_gc_shutdown 就在这几条 dec 之后，按「整堆皆垃圾」口径把链上所有对象
+   统一 release + free。在没有 __del__ 的类（pa_has_del_classes == 0）时，
+   逐个实例做 RC 级联只是把同一批对象先走一遍 dtor/unlink/池回收，再让
+   gc_shutdown 走第二遍 —— 纯重复工作（binary_trees 深树实测占 Ir 约 35%）。
+   其余值（str/list/dict/…）仍走 pa_rc_dec：untracked 叶子不在链上，必须靠
+   RC 归零回池；tracked 容器重复 dec 也无害（gc_shutdown 不依赖 rc）。
+
+   安全性：跳过实例 dec 时，其字段的出边由 gc_shutdown 的 release 阶段交出
+   （与 dtor 同一份生成代码，只是不调 __del__），叶子照常在 rc 归零时释放；
+   有 __del__ 的类保留原逐对象路径（__del__ 的退出时序不变）。 */
+void pa_rc_dec_exit(void* p) {
+    if (p != NULL && __builtin_expect(pa_has_del_classes == 0, 1)) {
+        PyAdamasRc* h = (PyAdamasRc*)p - 1;
+        if (h->kind == PYADAMAS_RC_INSTANCE &&
+            !(h->marked & (PYADAMAS_RC_UNTRACKED | PYADAMAS_RC_LEAF)))
+            return;   /* 交给 pa_gc_shutdown 整链释放 */
+    }
+    pa_rc_dec(p);
 }
 
 /* ── weakref 最小切片（0.953 第 2 步）：旁表 + 释放钩子 ────────────────

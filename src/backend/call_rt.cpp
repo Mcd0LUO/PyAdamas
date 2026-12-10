@@ -103,6 +103,7 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
         case RtFn::Panic:
         case RtFn::RcInc:
         case RtFn::RcDec:
+        case RtFn::RcDecExit:
         case RtFn::RcTemp:
         case RtFn::RcTempUnknown:
         case RtFn::RcTempTake:

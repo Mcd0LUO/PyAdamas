@@ -8,6 +8,19 @@
 
 namespace pyadamas {
 
+namespace {
+// PYADAMAS_EXIT_DEC_ELIDE（默认开，=0 回退）：程序退出时的全局根释放改发
+// pa_rc_dec_exit —— 实例对象由紧随其后的 pa_gc_shutdown「整堆皆垃圾」清扫
+// 统一释放，不再逐个 RC 级联；有 __del__ 的类由运行期退回逐对象路径。
+bool exit_dec_elide_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_EXIT_DEC_ELIDE");
+        return !(v != nullptr && v[0] == '0' && v[1] == '\0');
+    }();
+    return on;
+}
+}  // namespace
+
 void Lowerer::store_slot(int slot, VReg v) {
     TypePtr dst = st_->fn->slot_ty[slot];
     TypePtr src = vreg_ty(v);
@@ -245,6 +258,8 @@ void Lowerer::release_globals() {
         // unknown 的堆全局还是走更快的 rc_dec。
         if (unknown || g.maybe_unknown)
             rc_dec_unknown(load_global(static_cast<int>(gi), g.ty));
+        else if (exit_dec_elide_on())
+            call_void(RtFn::RcDecExit, {load_global(static_cast<int>(gi), g.ty)});
         else
             rc_dec(load_global(static_cast<int>(gi), g.ty));
     }}

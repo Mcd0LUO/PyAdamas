@@ -103,7 +103,8 @@ RtClass classify_rt(RtFn f, int& recv) {
         case RtFn::PrintBool: case RtFn::PrintStr:
         case RtFn::PrintBytes: case RtFn::PrintNone: case RtFn::PrintSep: case RtFn::PrintEnd:
         case RtFn::Panic: case RtFn::PanicDiv0: case RtFn::PanicOverflow:
-        case RtFn::RcInc: case RtFn::RcDec: case RtFn::RcIncUnknown: case RtFn::RcDecUnknown:
+        case RtFn::RcInc: case RtFn::RcDec: case RtFn::RcDecExit:
+        case RtFn::RcIncUnknown: case RtFn::RcDecUnknown:
         case RtFn::GcWriteBarrier: case RtFn::RcTemp: case RtFn::RcTempUnknown:
         case RtFn::RcTempTake: case RtFn::RcMark: case RtFn::RcCleanup:
         case RtFn::RcShutdown: case RtFn::GcShutdown:
