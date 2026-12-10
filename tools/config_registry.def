@@ -177,6 +177,7 @@ PYADAMAS_VECT_TEMP_DEAD | env | experimental | on | 1 | key | docs/arch/33-r3-ve
 PYADAMAS_VECT_TAIL_FAST | env | experimental | on | 1 | key | docs/arch/35-r5-tail-fast.md | 2-lane 向量循环的尾处理泛化：余 1 个元素时按 hi-only 模式再发一次向量体（只保 lane1 的写），复用入口已证的 len/kind/负索引/别名守卫，不再走逐元素全检查的标量体；默认开，=0 与改动前逐字节相同
 PYADAMAS_VECT_BODY_CLEAN | env | experimental | on | 1 | key | docs/arch/38-r6-vect-body-clean.md | 向量循环体通用清理（R6）：①死值消除扩展到所有向量循环（原只覆盖含 coef==0 广播装载的循环），删掉「只被折叠仿射下标使用」的向量整数运算（如 i*7 的 i64 乘法重建）；②同一仿射下标（同 list/coef/inv/off）的重复 IndexLoad 合并到首个装载，逐 lane 同元素，安全性由「两次装载之间的写必须不同 list 或同 (coef,inv) 且 off 不同」保证；默认开，=0 与改动前逐字节相同
 PYADAMAS_VECT_PRO_CLEAN | env | experimental | on | 1 | key | docs/arch/41-r7-nbody-rest.md | 向量循环通用清理（R7）：①不变量广播清单按死值消除后的存活集合过滤（classify 早于 DCE 收集的 InvI/InvF 里只被死值指令使用的广播不再发 setup）；②跨组地址区间不相交守卫（dj_guards）证明后的同仿射下标重复 IndexLoad 合并（跨 (coef,inv) 组的写被证明不可能命中该元素时也允许合并）；默认开，=0 与 R6 逐字节相同
+PYADAMAS_VECT_SQRTPD | env | experimental | on | 1 | key | docs/experiment-switches.md | 2-lane 浮点 sqrt 用一条 packed sqrtpd 替代「2x sqrtsd + movlhps」（3→1 条）；sqrtpd 与 sqrtsd 同为 IEEE 正确舍入平方根，负数/NaN 已由前置 comisd 守卫拦下跳标量尾，故结果与 ValueError 时机逐位一致；判据只有「2-lane 向量体的 sqrt」，无基准/形状特判；R17 实测 nbody −0.97% Ir；默认开，=0 逐字节回退
 PYADAMAS_VERIFY_IR | env | diagnostic | 0 | 0 | n-a | docs/ir-verify.md | IR 校验模式：1=报告、2=违规中止编译
 PYADAMAS_VERSION | macro | stable | CHANGELOG 最新版本 | 0 | n-a | docs/compile-speed.md | 编译器版本串（只生成一个头、只被 ir/version.cpp 包含）
 PYADAMAS_VT_ISOLATE | env | experimental | off | 0 | n-a | docs/mn-concurrency-design.md | P2 隔离模式：go/make_chan 只允许标量等静态边界检查
