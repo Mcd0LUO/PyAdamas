@@ -73,6 +73,8 @@ PYADAMAS_DIAG_TYPEREF | env | diagnostic | off | 0 | n-a | - | 打印类型引�
 PYADAMAS_DIAG_UNKNOWN_INDEX | env | diagnostic | off | 0 | n-a | docs/frontend-fixes.md | 打印 unknown 索引需求判定（A/B 诊断）
 PYADAMAS_DIVMULHI | env | experimental | on | 1 | key | docs/experiment-switches.md | R22：非 2 的幂常数除数 + 被除数可证非负时，用「单次 mulhi + 移位」魔数（udiv_magic_mulhi）算商/余数，省掉 65 位魔数必付的 addq 与被除数暂存（queue_sim 的 t%%7 每程序 1.74M 次 ⇒ 约 −7M Ir）；默认开，=0 逐字节回退
 PYADAMAS_DUMP_LAYOUT | env | diagnostic | off | 0 | n-a | docs/mi-layout.md | 打印类的多继承字段布局（base 偏移、字段索引）
+PYADAMAS_DUAL_IV_BCE | env | experimental | on | 1 | key | docs/experiment-switches.md | R33 双 IV 对消循环（while i < m: a[i]; a[m]；i 初值 0 每轮 +1、m 每轮 -1）的检查型下标版本化：入口守卫 m0 < len(base) + 存储基址 elem_kind==0，通过走 unchecked 克隆循环（含 list_data_ptr 的 data 指针缓存），失败走原检查循环；寄存器压力门控（循环内整型槽+新增缓存槽超过 callee-saved 池则放弃）；默认开，=0 时 pass 不进入、产物逐字节回退
+PYADAMAS_DUAL_IV_DBG | env | diagnostic | off | 0 | n-a | - | 打印双 IV 对消循环版本化（PYADAMAS_DUAL_IV_BCE）的命中决策（函数/头块/体块/候选访问数/守卫检查数）
 PYADAMAS_RC_IMMORTAL | env | experimental | on | 1 | key | - | R24：RC 惰性值消除 —— 数据流证明 vreg/槽的值恒为 immortal 对象或 NULL（str 下标单码点结果 / 单字节 ASCII str 字面量 / 0 常量 / 堆槽入口 0 + StoreSlot 传播）时删掉其 inc/dec/temp（本来就是空操作）；配套运行期把星平面单码点串也做成永久驻留，保证「str 下标结果恒 immortal」契约覆盖全部码点；默认开，=0 产物逐字节回退
 PYADAMAS_FN_SIG_ALIAS | env | experimental | on | 1 | key | - | R23：函数值合流签名候选别名回填（fs = [f, g]; fs[i](x) 时把等价签名的其余函数按同一份实参证据回填，tools/check_str_ops.py 依赖）；只改静态推断。默认开，=0 回退。
 PYADAMAS_ELIF_NARROW | env | experimental | on | 1 | key | - | R23：elif 条件在「前面所有分支条件为假」的环境里检查与窄化（if x is None: ... elif x.foo() 里的 x 不再是 T 与 None 的联合）。只改静态类型/守卫生成，不动槽表示；默认开，=0 逐字节回退。

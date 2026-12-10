@@ -45,7 +45,7 @@ using namespace optdetail;
 //  21  cse#2                       dedup_block_loads     LOOP_OPT&4 门控：去重合并块后暴露的公共表达式再收一遍（与 cse#1 同判据，输入形态不同）
 //  22  thread_jump_blocks          cse#2                 LOOP_OPT&1 门控：跳转线程化，消掉串联的空块跳转
 //  23  version_bounds_affine       thread_jump_blocks    LOOP_OPT&2 门控：仿射 BCE；要求循环体调用的函数保证 list len/elem_kind 不变（shape_inert 分析）
-//  24  loop_bound_bce              version_bounds_affine R22 while 形态「循环条件即下标上界」BCE（PYADAMAS_WHILE_BCE，默认开）：不版本化不加守卫，直接复用 while 头块已有的 iv<bound 比较；放 ILV 之后（ILV 克隆会改写循环形状），旋转之前（旋转改回边位置会让循环识别失败）
+//  24  loop_bound_bce              version_bounds_affine R22 while 形态「循环条件即下标上界」BCE（PYADAMAS_WHILE_BCE，默认开）：不版本化不加守卫，直接复用 while 头块已有的 iv<bound 比较；同一调用点内还有 R33 双 IV 对消循环的**版本化** BCE（PYADAMAS_DUAL_IV_BCE，默认开：while i<m 且 i 每轮 +1、m 每轮 -1，入口守卫 m0<len 后走 unchecked 克隆）；放 ILV 之后（ILV 克隆会改写循环形状），旋转之前（旋转改回边位置会让循环识别失败）
 //  25  rotate_loops_function#2     loop_bound_bce        PYADAMAS_LOOP_ROTATE 门控的通用形状旋转：头块 branch 后继不必是回边块（for/continue 多块循环体）。必须晚于 BCE/ILV——旋转改变自然循环回边位置，先旋转会让 BCE 匹配不到（nqueens 实测 −31M Ir）
 //  26  rc_redundant_pairs          rotate_loops_function#2 所有 CFG 变换之后：内联/旋转产生新的相邻 temp/temp_take 对，再消除 RC 冗余
 //  27  rc_unknown_specialize       rc_redundant_pairs    静态类型已知的堆值不走 unknown 注册表查询（槽从 unknown 升级后残留的 dec_unknown）；
@@ -486,12 +486,18 @@ void optimize_ir(IRModule& m, int opt_level, int loop_opt, bool inline_opt) {
             }
         }
         // R22：while 形态「循环条件即下标上界」BCE（PYADAMAS_WHILE_BCE，默认开）。
+        // R33（PYADAMAS_DUAL_IV_BCE，默认开）：同一遍里再处理双 IV 对消循环
+        // （while i<m、i+=1、m-=1）——m 是递减边界而不是 len，头块条件不足
+        // 以证明上界，必须加一次入口守卫（m0<len + kind0）再走 unchecked 克隆。
         // 不版本化、不加守卫：直接利用 while 头块已有的 `iv < bound` 比较，
         // 只把体内 `base[iv]` 的边界检查降成 unchecked。放在 ILV 之后 ——
         // ILV 的克隆会改写循环形状，这里只处理 ILV 没接住的 while 形态。
         for (size_t i = 0; i < nf0; ++i)
             opt_stats_run("loop_bound_bce", *m.funcs[i],
-                          [&] { loop_bound_bce_function(*m.funcs[i], &shape_inert); });
+                          [&] {
+                              loop_bound_bce_function(*m.funcs[i], &shape_inert);
+                              dual_iv_bce_function(*m.funcs[i], &shape_inert);
+                          });
     }
 
     // 通用形状循环旋转（PYADAMAS_LOOP_ROTATE 默认开）：for 的 cond→body→incr
