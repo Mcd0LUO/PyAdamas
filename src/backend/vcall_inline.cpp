@@ -145,11 +145,22 @@ bool AsmGen::try_fuse_guarded_vcall_add(const Block& b, size_t pos) {
     if (!gen_guarded_vcall(call, true)) return false;
     set_loc(add.line);
     comment(add.text() + " -> " + store.text());
-    emit2("addq", lhs, "%rax");
     if (to_global) {
+        emit2("addq", lhs, "%rax");
         emit2("movq", "%rax", global_label(store.idx) + "(%rip)");
     } else {
-        emit2("movq", "%rax", slot_op(store.idx));
+        // R26 VCALL_ADD_INPLACE：目标槽提升到寄存器时，add 可交换 → 直接
+        // 原地加进槽寄存器（%rax 是被调返回值），省掉一条 mov %rax → 槽。
+        // **只有左操作数就是槽的当前位置（同一个寄存器）时才等价**：
+        // 原序列是 `槽 = 左操作数 + 返回值`，换成就地加要求 `槽 == 左操作数`。
+        const MOperand& tgt = slot_mop(store.idx);
+        if (inplace_add_ok() && tgt.kind == MOperandKind::Reg &&
+            tgt.text != "%rax" && tgt.text == lhs) {
+            emit2("addq", "%rax", tgt.text);
+        } else {
+            emit2("addq", lhs, "%rax");
+            emit2("movq", "%rax", tgt.text);
+        }
         invalidate_slot(store.idx);
     }
     return true;
@@ -382,6 +393,17 @@ bool AsmGen::gen_guarded_vcall_ir(const Inst& in) {
     }
     label(done);
     return true;
+}
+
+// R26 PYADAMAS_VCALL_ADD_INPLACE（默认开；=0 逐字节回退）：
+// `total += s.area()` 里 add 结果写回目标变量槽，若该槽已提升到寄存器，
+// add 可交换 → 直接 addq %rax, 槽寄存器，省掉一条 mov。
+bool AsmGen::inplace_add_ok() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_VCALL_ADD_INPLACE");
+        return !(v != nullptr && v[0] == '0' && v[1] == '\0');
+    }();
+    return on;
 }
 
 }  // namespace pyadamas

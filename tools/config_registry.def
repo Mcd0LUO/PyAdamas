@@ -78,6 +78,9 @@ PYADAMAS_EXPORT_INFER | env | experimental | on | 1 | key | docs/self-hosting.md
 PYADAMAS_FORCE_UNKNOWN_INDEX | env | diagnostic | off | 1 | key | docs/codegen.md | 强制保留堆索引做 A/B 对照；会改 asm，已进缓存键
 PYADAMAS_FN_ALIGN | env | experimental | on | 1 | key | docs/experiment-switches.md | 函数入口标签 .LfN（entry_ref 调用目标）改排在 .p2align 5 之后，直接调用不再执行对齐填充 nop；R10 实测 fib −6.04% Ir；默认开，=0 逐字节回退旧布局
 PYADAMAS_FWD_TEMP | env | experimental | on | 1 | key | docs/fwd-temp-design.md | 单次使用取值指令（IndexLoad→紧邻 Cmp、load.global→紧邻消费者）结果免落临时槽；默认开，=0 逐字节回退
+PYADAMAS_LEN_CMP | env | experimental | on | 1 | key | docs/experiment-switches.md | R26：len(x) 结果只被紧邻 Cmp 读时整条 Len 不发、vreg 别名到 (%base)，Cmp 直接 cmpq (%base), reg；默认开，=0 逐字节回退
+PYADAMAS_STG_FWD | env | experimental | on | 1 | key | docs/experiment-switches.md | R26：`v=<取值>; store.global g,v; <≤2 条零发射取值>; vcall v` 时值留在 %rax、不落 vreg 栈槽（槽不被 GC 保守扫描时放行）；默认开，=0 逐字节回退
+PYADAMAS_VCALL_ADD_INPLACE | env | experimental | on | 1 | key | docs/experiment-switches.md | R26：守卫虚调用累加融合中目标槽已提升到寄存器且左操作数即该寄存器时 addq %rax, 槽寄存器 原地加；默认开，=0 逐字节回退
 PYADAMAS_FWD_GLOBAL | env | experimental | on | 1 | key | docs/fwd-temp-design.md | FWD_TEMP 规则 2：单次使用的 load.global 直用；R10 起默认开（=0 回退）。历史 fib +6.06% 负结论已定位为 .LfN/.p2align 布局假象（FN_ALIGN 修复后 ±0.00%）；复测 sieve −7.65% Ir
 PYADAMAS_FRAME_DBG | env | diagnostic | off | 0 | n-a | - | 打印每个函数的帧布局统计
 PYADAMAS_GC_BARRIER | env | experimental | off | 1 | key | docs/experiment-switches.md | 增量标记插入写屏障的 codegen 门控（=1 才发 pa_gc_write_barrier）
