@@ -39,22 +39,6 @@ bool align_cond_on() {
     return on;
 }
 
-// PYADAMAS_ALIGN_HOTLOOP（默认开，=0 逐字节回退）：真自然循环头 64B 对齐 +
-// 顺序落入时的「jmp 跨过填充」跳板，用来兑现守卫链融合的 Ir 收益。
-// 动机是地址/DSB 布局效应：nqueens 的热循环被守卫链融合挪动 183B 后墙钟
-// +14.6%（Ir 反而 −8.74%），把它的入口对齐到 64B 后 N=12 墙钟 90.9→77.3ms。
-// 对齐点来自 layout 的支配分析（真回边目标），不是「IR 块号回退」的近似，
-// 所以 for.incr/continue 这类落点不会被对齐（填充不会进每轮执行路径）。
-// 只在**发生融合的函数**里生效：无条件对齐所有循环头实测对 collatz 是 −25%
-// 墙钟（热循环从好地址被挪到坏地址），地址效应不可盲赌；默认（融合关）产物
-// 因此逐字节不变，=0 时融合路径也逐字节回到 R18。
-bool align_hotloop_on() {
-    static const bool on = [] {
-        const char* v = std::getenv("PYADAMAS_ALIGN_HOTLOOP");
-        return !(v != nullptr && v[0] == '0' && v[1] == '\0');
-    }();
-    return on;
-}
 }  // namespace
 
 // O2：只清零「可能读到未赋值值」的槽。对每个块做 must 数据流：
