@@ -792,6 +792,7 @@ inline const char* rt_name(RtFn f) {
         case RtFn::JsonDumpAny: return "pa_json_dump_any";
         case RtFn::AnyContains: return "pa_any_contains";
         case RtFn::DynCallKw: return "pa_dyn_call_kw";
+        case RtFn::SbAppend: return "pa_sb_append";
     }
     return "?";
 }

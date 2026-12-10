@@ -78,6 +78,7 @@ enum class StrOp : int64_t {
     StartsWithTuple, // R19：startswith(tuple) —— a0 是 tuple[str, ...]（CPython 元组形态）
     EndsWithTuple,   // R19：endswith(tuple)
     JoinOwn,         // R26：同 Join，但调用方把 parts 的引用一并转交（融合列表析构）
+    SbFinish,        // R30：同 JoinOwn，但 parts 是 str builder（直接写字节缓冲）
 };
 
 enum class IrOp : uint8_t {

@@ -174,6 +174,7 @@ bool try_cache(Program& p, ModuleUnit& u) {
     if (m->str_iadd != (p.str_iadd ? 1 : 0)) return false;
     if (m->list_suffix != (p.list_suffix ? 1 : 0)) return false;
     if (m->str_join_own != (p.str_join_own ? 1 : 0)) return false;
+    if (m->str_builder != (p.str_builder ? 1 : 0)) return false;
     if (m->type_tags != (p.type_tags ? 1 : 0)) return false;
     if (m->dynamic_big != (p.needs_dynamic_big ? 1 : 0)) return false;
     if (m->lang_gaps != (p.lang_gaps ? 1 : 0)) return false;
@@ -239,6 +240,7 @@ bool build_unit_lower(Program& p, ModuleUnit& u, bool entry_ir, UnitTiming& tm) 
     opt.str_iadd = p.str_iadd;
     opt.list_suffix = p.list_suffix;
     opt.str_join_own = p.str_join_own;
+    opt.str_builder = p.str_builder;
     opt.type_tags = p.type_tags;
     opt.needs_dynamic_big = p.needs_dynamic_big;
     opt.lang_gaps = p.lang_gaps;

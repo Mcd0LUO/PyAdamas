@@ -81,6 +81,7 @@ COMMENT_PREFIX = {
     "SplitSep": "split(sep",
     "Join": "join(parts)",
     "JoinOwn": "R26：join(parts)",  # R26：join(parts) 后 dec(parts) 的所有权融合
+    "SbFinish": "R30：builder 收尾",  # R30：parts 是 str builder（直接写字节缓冲）
     "Replace": "replace(old",
     "Find": "find(sub",
     "RFind": "rfind",
