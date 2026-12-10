@@ -66,6 +66,9 @@ bool rc_unknown_specialize(IRFunction& fn);
 // str 字面量、0 常量、堆槽入口 0 + StoreSlot 传播）→ 删掉其 inc/dec/temp。
 // 见 opt/rc.cpp。
 bool rc_immortal_elide(IRFunction& fn, const IRModule& m);
+// R32（PYADAMAS_AND_FUSE 默认开，=0 回退）：短路 and 链急切求值融合 ——
+// 把 cmp.eq(x_i,0) 的链式分支合并成「OR 三个值 + 单分支」。见 opt/and_chain.cpp。
+bool and_chain_function(IRFunction& fn);
 // 槽位转发与分支线程化：短路布尔值不再经临时槽往返，直接按比较结果分支。
 void forward_slot_loads(IRFunction& fn);
 // 常量 trip count 循环全展开（R18，PYADAMAS_UNROLL_CONST 默认开）：范围
