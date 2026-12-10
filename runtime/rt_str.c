@@ -1426,6 +1426,8 @@ static int64_t sm_join_fill(PyAdamasStr* out, PyAdamasList* parts, PyAdamasStr* 
     return pos;
 }
 
+static int64_t sm_join_owned(PyAdamasStr* s, PyAdamasList* parts);
+
 static void sm_push_str(PyAdamasList* l, PyAdamasStr* s) {
     // str_new 的初始引用直接转交给列表，列表析构时统一 dec。
     // 容量够时直接写槽，避开跨 TU 的 pa_list_append 调用。
@@ -2329,6 +2331,8 @@ int64_t pa_str_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_
         case 43: { /* endswith(tuple) */
             return sm_affix_any(s, (PyAdamasList*)(uintptr_t)a0, op == 43);
         }
+        case 44: /* R26：join(parts) + 释放 parts 引用（所有权转交；见 sm_join_owned）。 */
+            return sm_join_owned(s, (PyAdamasList*)(uintptr_t)a0);
         default:
             pa_raise_c("ValueError", "unknown string method");
     }
@@ -2607,4 +2611,51 @@ int64_t pa_bytes_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int6
 PyAdamasStr* pa_sys_intern(PyAdamasStr* s) {
     pa_rc_inc(s);
     return s;
+}
+
+/* R26：join(parts) 且调用方转交 parts 的引用 —— 语义 = pa_str_method(s, 10, parts)
+   之后 pa_rc_dec(parts)。降级器只在「parts 槽除 append / 本次 join / 出口 dec
+   外无其它读写」的形状下把 op 从 Join(10) 改成 44。
+
+   融合快路径：空分隔符 + 全单字节元素 + 列表唯一持有（rc==1）+ 元素全是驻留
+   串时，把「填充」和「元素释放」合成一趟，填完把列表按空表销毁 —— 省掉
+   list_destroy 的第二趟逐元素扫描（slice_fast）与一次 pa_rc_dec 调用。
+   任一条件不满足就退回通用 join + 普通 dec，语义不变。
+   atomic RC 模式（多线程）下 rc 可能被并发修改，跳过融合。 */
+static int64_t sm_join_owned(PyAdamasStr* s, PyAdamasList* parts) {
+    if (parts->len == 1 && s->len == 0) {
+        PyAdamasStr* only = (PyAdamasStr*)parts->data[0];
+        pa_rc_inc(only);
+        pa_rc_dec(parts);
+        return (int64_t)only;
+    }
+    if (__builtin_expect(pa_rt_join_flat != 0 && s->len == 0, 1) && parts->len > 0 &&
+        parts->elem_kind == 1 && __builtin_expect(pa_rc_atomic_enabled == 0, 1)) {
+        const int64_t npart = parts->len;
+        const int64_t* pd = parts->data;
+        if (((const PyAdamasRc*)(uintptr_t)parts - 1)->rc == 1 &&
+            ((const PyAdamasStr*)pd[0])->len == 1) {
+            PyAdamasStr* out = str_alloc_raw(npart);
+            char* w = (char*)out->data;
+            int64_t i = 0;
+            for (; i < npart; ++i) {
+                const PyAdamasStr* part = (const PyAdamasStr*)pd[i];
+                if (__builtin_expect(part->len != 1, 0)) break;
+                if (__builtin_expect(((const PyAdamasRc*)part - 1)->rc != PYADAMAS_RC_IMMORTAL, 0))
+                    break;
+                w[i] = part->data[0];
+            }
+            if (__builtin_expect(i == npart, 1)) {
+                /* 元素全是驻留串：本列表唯一持有（rc==1）且元素不需要 dec，
+                   置空表后按空表销毁，元素指针不会再被碰到。 */
+                parts->len = 0;
+                pa_rc_dec(parts);
+                return (int64_t)str_seal_n(out, npart);
+            }
+            pa_rc_dec(out);
+        }
+    }
+    PyAdamasStr* out = (PyAdamasStr*)(uintptr_t)pa_str_method(s, 10, (int64_t)(uintptr_t)parts, 0, 0);
+    pa_rc_dec(parts);
+    return (int64_t)out;
 }
