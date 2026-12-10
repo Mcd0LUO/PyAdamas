@@ -491,7 +491,14 @@ void pa_list_store_kind(PyAdamasList* l, int64_t i, int64_t v, int64_t heap) {
 void pa_list_append(PyAdamasList* l, int64_t v, int64_t heap) {
     pa_gc_insert_barrier(v);   /* 插入屏障：标记期新元素标灰（0.330） */
     if (l->len == l->cap) {
-        int64_t ncap = l->cap ? l->cap * 2 : 4;
+        /* R23：内联 8 槽块用满后直接跳到 32 槽（8->32->64）。append 构建
+           几十元素列表的常见形态少一次增长+拷贝+池往返（str_build 每轮
+           2 个 60 元素列表）。PYADAMAS_LIST_GROW32=0 回退到 8->16->32->64。 */
+        int64_t ncap;
+        if (l->cap == PYADAMAS_LIST_INLINE_CAP && pa_rt_list_grow32)
+            ncap = 32;
+        else
+            ncap = l->cap ? l->cap * 2 : 4;
         list_buf_grow(l, ncap);
         // 按增长后的真实 cap 扩位图：池可能把 cap 抬高到 > ncap。
         if (l->heap_bits) list_bits_reserve(l, l->cap);

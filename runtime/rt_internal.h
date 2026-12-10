@@ -1711,6 +1711,16 @@ static inline int64_t pa_str_hash_bytes(const char* d, int64_t n) {
 /* 拼接结果 chash 预算开关：入口序言按 PYADAMAS_STR_HASH_FUSE 初始化
    （默认 0；=1 开启，回退口径是「首次当字典键时才懒算」）。 */
 extern int pa_env_str_fused;
+
+/* R23 字符串/列表运行期快路径开关（默认开；环境变量 =0 回退）。
+   与 PYADAMAS_STR_INT_CACHE / PYADAMAS_HUGEPAGE 同款：运行期读 env，
+   不影响编译产物、不进编译器缓存键。
+     PYADAMAS_JOIN_FLAT=0    ：".join(list) 的「全单字节元素」单遍快路径
+     PYADAMAS_LIST_GROW32=0  ：列表超过内联 8 槽后直接跳 32 槽的增长策略
+     PYADAMAS_DEC_IMM4=0     ：批量 dec 的「连续 4 个永生元素」快扫 */
+extern int pa_rt_join_flat;
+extern int pa_rt_list_grow32;
+extern int pa_rt_dec_imm4;
 int64_t dict_hash_value(int64_t kind, int64_t v);
 int dict_key_eq(int64_t kind, int64_t a, int64_t b);
 void dict_destroy(void* p);
