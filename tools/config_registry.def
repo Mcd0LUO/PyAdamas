@@ -108,6 +108,7 @@ PYADAMAS_LD_EXECUTABLE | macro | stable | 空串（回退 cc） | 0 | n-a | - | 
 PYADAMAS_LD_FLAGS | macro | stable | 空串 | 0 | n-a | - | direct-ld 前缀 flags（crt/库路径）
 PYADAMAS_LD_TAIL | macro | stable | 空串 | 0 | n-a | - | direct-ld 尾部 flags（-lgcc/-lc 等）
 PYADAMAS_LIST_SUFFIX | env | experimental | off（-O3 开） | 1 | key | docs/list-suffix-design.md | 唯一持有者 list 后缀原地收缩
+PYADAMAS_LIST_INLINE_BYTES | macro | stable | 64 | 0 | n-a | runtime/rt_internal.h | 内联列表块的内联缓冲字节数（8 槽 × 8B = 64）；运行时 alloc_size = sizeof(PyAdamasList)+该值，codegen 手写 RC 头 size 必须与之一致（R19 修 176→112）
 PYADAMAS_LI_STATS | env | diagnostic | off | 0 | n-a | docs/regalloc.md | 打印每个函数的活跃区间/寄存器压力统计
 PYADAMAS_LOOP_OPT | env | stable | 3 | 1 | key | docs/experiment-switches.md | 整数循环优化位掩码（bit0 跳转线程化、bit1 仿射 BCE；1→3、0→0）
 PYADAMAS_LOOP_ROTATE | env | experimental | on | 1 | key | docs/experiment-switches.md | 循环旋转泛化（R12）：头块 branch 后继不必是回边块（for/continue 多块循环体也能旋转），把 B→头块的无条件 jmp 换成 B→latch（头块条件克隆），条件求值次数不变；默认开，=0 只保留旧形状（单块循环体）产物逐字节回退
