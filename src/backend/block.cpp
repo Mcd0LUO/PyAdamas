@@ -1057,6 +1057,22 @@ void AsmGen::gen_block(const Block& b) {
                 // 下一条自己也要当临时结果时不能共用 %xmm1。
                 dst_loc_ = "%xmm1";
                 fp_temp = true;
+            } else if (temp_fwd_on() && idx_fast_on() && idx_memcmp_on() &&
+                       i + 1 < b.insts.size() &&
+                       can_fuse_index_load_cmp_mem(in, b.insts[i + 1])) {
+                // PYADAMAS_IDX_FAST：unchecked 下标（无调用、地址计算只写
+                // ABI scratch）的元素只被紧邻 Cmp 读 → 元素装载整条不发，
+                // 别名到元素自己的内存操作数，Cmp 直接比较该内存。
+                // 地址计算与 Cmp 之间相隔 0 条指令，scratch 不会被改写。
+                //
+                // R25：本支必须排在下面 FWD_TEMP(1) 之前 —— 它的判据是
+                // FWD_TEMP(1) 的真子集（多要求 op==IndexLoadUnchecked），
+                // 而 FWD_TEMP(1) 也接受 IndexLoadUnchecked。R9 起次序颠倒，
+                // 导致 unchecked 元素永远走「留 %rax」而 mem-cmp 从不生效。
+                // PYADAMAS_IDX_MEMCMP=0 回到旧次序（A/B 与逐字节回退用）。
+                dst_loc_ = "%rax";
+                idx_load_mem_cmp = true;
+                idx_fast_flags_ |= kIdxMemCmpPending;
             } else if (temp_fwd_on() && i + 1 < b.insts.size() &&
                        can_fuse_index_load_cmp(in, b.insts[i + 1])) {
                 // PYADAMAS_FWD_TEMP(1)：a[i] 的元素值只被紧邻的 Cmp 读
@@ -1064,15 +1080,6 @@ void AsmGen::gen_block(const Block& b) {
                 // Cmp 后直接 cmpq，省掉「结果 -> vreg 槽 -> 槽读回」两条。
                 dst_loc_ = "%rax";
                 idx_load_cmp = true;
-            } else if (temp_fwd_on() && idx_fast_on() && i + 1 < b.insts.size() &&
-                       can_fuse_index_load_cmp_mem(in, b.insts[i + 1])) {
-                // PYADAMAS_IDX_FAST：unchecked 下标（无调用、地址计算只写
-                // ABI scratch）的元素只被紧邻 Cmp 读 → 元素装载整条不发，
-                // 别名到元素自己的内存操作数，Cmp 直接比较该内存。
-                // 地址计算与 Cmp 之间相隔 0 条指令，scratch 不会被改写。
-                dst_loc_ = "%rax";
-                idx_load_mem_cmp = true;
-                idx_fast_flags_ |= kIdxMemCmpPending;
             }
 
             // PYADAMAS_FWD_TEMP(2)：单次使用的 load.global 只被紧邻的下一条

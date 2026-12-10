@@ -436,6 +436,10 @@ private:
     // 整条装载不发，别名到元素的内存操作数（cmp 直接读内存）。全部是
     // 无调用路径（unchecked），不涉及 ABI 实参约定。
     static bool idx_fast_on();
+    // R25（opt-in，默认关；PYADAMAS_IDX_MEMCMP=1 打开）：unchecked 元素→
+    // 紧邻 Cmp 的内存直比较优先于「留 %rax」。默认关 = R9–R24 的分支次序
+    // （产物逐字节不变）。默认关的原因见 fuse.cpp 里 idx_memcmp_on 的注释。
+    static bool idx_memcmp_on();
     // 元素只被紧邻 Cmp 读（IndexLoadUnchecked、确定整型）→ 可直接比较内存。
     bool can_fuse_index_load_cmp_mem(const Inst& in, const Inst& nx) const;
 
