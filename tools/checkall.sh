@@ -668,7 +668,9 @@ gate_net() {
     local runs stab maxreg
     runs=${CHECKALL_NET_RUNS:-3}
     stab=${CHECKALL_NET_STABILITY:-20}
-    maxreg=${CHECKALL_NET_MAX_REGRESS:-8}
+    # 共享机器上 M=8 绝对耗时/配对比噪声可达 ±10~15%%（R16 实测同一 rt.o A/B 出现 0.86x）；
+    # 默认阈值 15%%，脚本/CI 在安静机器上可用 CHECKALL_NET_MAX_REGRESS=8 收紧。
+    maxreg=${CHECKALL_NET_MAX_REGRESS:-15}
     echo "  A/B：M=1,8 × runs=$runs，回退阈值 ${maxreg}%；稳定性：M=1,3,8 × $stab 轮"
     PYADAMAS_LEAD_BUILD="$bdir" PYTHONUNBUFFERED=1 \
         python3 "$ROOT/tools/netbench/gate.py" --worktree "$ROOT" --out "$out/ab" \
