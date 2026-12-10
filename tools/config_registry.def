@@ -31,6 +31,7 @@
 #   python3 tools/check_config_registry.py
 
 PYADAMAS_ALIGN_CHECK | env | diagnostic | off | 1 | key | docs/stack-alignment.md | 每个函数入口插入 rsp 对齐自检（不齐 ud2），用于定位栈对齐破坏；会改 asm，已进缓存键
+PYADAMAS_AND_FUSE | env | experimental | off | 1 | key | docs/arch/77-r32-nqueens-and-fuse.md | R32 短路 and 链急切求值融合（opt-in）：cmp.eq(x_i,0) 的链式分支改写成「急切算完 + OR 合并 + 单分支」。单独开会把 nqueens Ir +59%/墙钟 +28%（缺仿射下标强度削减），默认关；手写 asm 配套后 −52.8% 墙钟
 PYADAMAS_ALIGN_COND | env | stable | on | 1 | key | docs/experiment-switches.md | 循环头 32B 对齐只给以条件分支结尾的候选块；=0 回退到「回边目标一律对齐」（nqueens 热 continue 落点每轮 3 条 nop 被消掉，−7.6% Ir）
 PYADAMAS_ALIGN_HOTLOOP | env | experimental | on | 1 | key | - | 只在守卫链融合实际生效的函数里，把真自然循环头（支配分析回边目标）对齐到 64B 并在顺序落入时用显式 jmp 跨过填充，让热循环地址与前面代码尺寸解耦（nqueens 守卫链融合墙钟 90.9→77.3ms）；默认产物（融合关）逐字节不变，=0 时融合路径回到 R18
 PYADAMAS_CHECK_NATIVE_SIGS | env | stable | on | 0 | n-a | docs/self-hosting.md | R16：check 模式对项目代码导入的原生模块按声明式签名表解析接口（与 build 同口径），让跨模块契约拿到真实类型；签名表缺成员/关键字时按 unknown 放行（前端宽、后端严）。=0 回退到原生模块一律 unknown（R15 行为）
