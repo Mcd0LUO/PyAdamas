@@ -348,5 +348,6 @@
 
 > **预算备注（2026-12-10 R9）**：AsmGen 方法 226→228、字段 60→62 —— R9 的下标 unchecked 快路径新增两条判据与两个开关字段（`PYADAMAS_IDX_FAST`），有理由放宽并在此记录。
 > **预算备注（2026-12-10 R11，collatz2）**：AsmGen 方法 228→229、字段 62→63 —— 基本块发射顺序重排（`PYADAMAS_BLOCK_LAYOUT`，backend/layout.cpp）需要一个「发射顺序下一块」查询（`layout_next_is`，替换 4 处 `cur_block_ + 1` 判据）与一个 `layout_next_` 状态字段；算法本体在自由函数 `compute_block_layout`（新 TU，不占 AsmGen 方法预算）。字段/方法各 +1，有理由放宽并在此记录。
+> **预算备注（2026-12-10 R18，avx2double）**：AsmGen 方法 233→234 —— 通用向量化的 AVX2 4-lane 浮点发射器 `vect_avx2f_emit`（`PYADAMAS_AVX2F`，默认开）单独成一条方法，与既有 `vect_avx2_emit`/`vect_avx512_emit`/`vect_avx512f_emit` 的「一个宽度/类型组合一条发射方法」组织方式一致；分析/分配结果仍走 VAvx2Ctx（只读上下文，不占字段预算）。字段预算不变（64）。
 
 > **预算备注（2026-12-10 R15）**：AsmGen 方法 229→233、字段 63→64 —— R15 的 str 内联四条判据（str(int) 直取表/字符串常量比较/str 下标一次范围检查/内联副本非负标记）与一个开关字段，有理由放宽并在此记录。

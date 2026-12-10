@@ -19,6 +19,7 @@ namespace pyadamas {
 // 定义在 vect_avx2.cpp（R9 整数 Eq/Ne 4-lane 开关；R12 步长 4-lane 散射写开关）。
 bool vect_avx2_cmp_on();
 bool vect_avx2_scatter_on();
+bool vect_avx2f_on();   // R18：AVX2 4-lane 浮点开关
 
 namespace {
 
@@ -1102,23 +1103,41 @@ bool VectPlanner::try_loop(const Block& b) {
     L.avx.has_stride = L.has_stride; L.avx.j1 = L.J1REG; L.avx.s2 = L.S2REG;
     L.avx.stride_slot = L.stride_slot;
     L.avx.vec = &L.vec; L.avx.int_ok = L.avx_int;
+    // R18：AVX2 4-lane 浮点（PYADAMAS_AVX2F，默认开）的上下文。
+    L.avx.intfast_mul = &L.intfast_mul;
+    L.avx.intfast_div = &L.intfast_div;
+    L.avx.intfast_conv = &L.intfast_conv;
+    L.avx.resolve = &L.resolve_fn;
+    L.avx.two32 = L.TWO32;
+    L.avx.fastfloat = gen_.vect_fastfloat();
     // 不变量步长的入口守卫与推进量（J1 = q+p、S2 = 2p）必须在 4-lane 段之前：
     // 4-lane 派发失败时跳 SSE2 循环入口，那里需要 J1/S2 已就绪。对 has_stride
     // 且 avx_int=false 的老路径，这一段与基线逐字节相同（原位置到这中间没有任何
     // 非零字节发射：tf 对步长形状必为 false，avx512/avx2 在 int_ok=false 时零字节）。
     if (L.has_stride) stride_loop_prologue(L);
-    // AVX-512 8-lane 先发；无 AVX512 或形状不支持时跳 AVX2 4-lane 入口。
     if (L.avx_int) {
+        // AVX-512 8-lane 先发；无 AVX512 或形状不支持时跳 AVX2 4-lane 入口。
         const std::string avx2_entry = gen_.fresh_label("vect4e");
         L.avx512 = gen_.vect_avx512_emit(L.avx, &L.vexit512, avx2_entry);
         if (L.avx512) gen_.label(avx2_entry);
+        L.avx2 = gen_.vect_avx2_emit(L.avx, &L.vexit);
+    } else if (!vect_avx2f_on()) {
+        // PYADAMAS_AVX2F=0：浮点体块与基线完全一致（不消耗 fresh_label，
+        // AVX-512F 的派发失败目标仍是 SSE2 2-lane，产物逐字节回退）。
+        if (L.reds.empty() && !L.has_cmp && L.dj_guards.empty() && !L.has_stride)
+            L.avx512f = gen_.vect_avx512f_emit(L.avx, &L.vexitf);
+    } else {
+        // R18：浮点体块的 4-lane（PYADAMAS_AVX2F，默认开）。纯浮点 map 先试
+        // AVX-512F 8-lane（更快），派发失败跳 4-lane 入口；4-lane 自己失败时
+        // 零字节返回、由它的入口代码直接跳回 SSE2 2-lane（fallback 标签只
+        // 在 AVX-512F 成功时存在，失败时空发射器不会引用它）。
+        const std::string f4_entry = gen_.fresh_label("vect4f");
+        if (L.reds.empty() && !L.has_cmp && L.dj_guards.empty() && !L.has_stride) {
+            L.avx512f = gen_.vect_avx512f_emit(L.avx, &L.vexitf, f4_entry);
+            if (L.avx512f) gen_.label(f4_entry);
+        }
+        L.avx2f = gen_.vect_avx2f_emit(L.avx, &L.vexit);
     }
-    L.avx2 = gen_.vect_avx2_emit(L.avx, &L.vexit);
-
-    // AVX-512F 纯浮点 map（0.748）：无归约/无 Cmp/无跨步/无重复地址写时尝试 8-lane；
-    // 逐元素运算相互独立，语义与 2-lane/标量逐位一致。浮点归约仍留 SSE2 保序。
-    if (L.reds.empty() && !L.has_cmp && L.dj_guards.empty() && !L.has_stride)
-        L.avx512f = gen_.vect_avx512f_emit(L.avx, &L.vexitf);
 
     // pshufd 三操作数形式（本 GAS 不接受两操作数写法，同 backend/simd.cpp）。
     // 向量循环体。
@@ -1150,7 +1169,7 @@ bool VectPlanner::try_loop(const Block& b) {
         gen_.emit2(MOp::kCmpq, L.n_op, kRax);
         gen_.emit_jmp(MOp::kJe, L.tf_odd);
     }
-    if (L.avx2) gen_.label(L.vexit);            // AVX2 段与 SSE2 段在此汇合
+    if (L.avx2 || L.avx2f) gen_.label(L.vexit); // AVX2 段与 SSE2 段在此汇合
     if (L.avx512) gen_.label(L.vexit512);       // AVX-512 段出口（同址）
     if (L.avx512f) gen_.label(L.vexitf);        // AVX-512F 浮点 map 段出口（同址）
     // R5：归约出口。hi-only 尾体（与 AVX 出口）都跳到这里，再做水平求和。

@@ -201,6 +201,7 @@ std::string toolchain_id() {
                               "PYADAMAS_VECT_BODY_CLEAN",
                               "PYADAMAS_VECT_PRO_CLEAN",
                               "PYADAMAS_AVX2", "PYADAMAS_AVX2_CMP", "PYADAMAS_AVX2_SCATTER",
+                              "PYADAMAS_AVX2F",
                               "PYADAMAS_AVX2_CMPFUSE", "PYADAMAS_AVX2_RED_UNROLL",
                               "PYADAMAS_AVX2_SCATTER_UNROLL", "PYADAMAS_AVX512",
                               "PYADAMAS_NO_BOUNDS", "PYADAMAS_EXC_DIRECT",

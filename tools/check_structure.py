@@ -44,7 +44,7 @@ FANIN_BUDGET = {
 # ── 类方法预算（成员函数定义数，见文件头口径）──
 METHOD_BUDGET = {
     'Lowerer': 280,   # P2-B: ClassLowerer 抽离后 275（原 300）
-    'AsmGen': 233,   # 233：R15 str 内联（str(int)/str 比较/下标/非负取模）四条判据   # 229 = 228（R9 两条下标快路径判据）+ 1（R11 布局 fall-through 判据 layout_next_is）
+    'AsmGen': 234,   # 234：R18 AVX2 4-lane 浮点发射器 vect_avx2f_emit（见 docs/arch/12-architecture.md 预算备注）；233：R15 str 内联（str(int)/str 比较/下标/非负取模）四条判据   # 229 = 228（R9 两条下标快路径判据）+ 1（R11 布局 fall-through 判据 layout_next_is）
 }
 
 # ── 类字段预算（只降不升；基线实测值）──

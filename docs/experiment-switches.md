@@ -201,3 +201,31 @@ rec_memo −1.65%、b1_log_parse −1.35%、d6_rec_memo −1.08%、nqueens −0.
 `PYADAMAS_TEST_OPT=3` 可把整套 619 用例按 `-O3` 编译跑（0.847 全绿）；
 `checkall --full` 的 bench 闸门改为 12 基准 × 4 档（0.847 顺带修了它原来 `-"$o"` 实际全按
 `-O2` 编的 bug）。
+
+## R18：AVX2 4-lane 浮点（`PYADAMAS_AVX2F`，默认开）
+
+通用向量化（`PYADAMAS_VECT`）的浮点体块原来只有 SSE2 2-lane（浮点归约必须保序，
+4-lane 分批累加会换语义），R18 补上 **AVX2 4-lane 浮点**：
+
+- **浮点 map**（Load / 浮点 Bin / MapStore，逐元素独立）：4 lane 与标量逐位一致；
+- **保序浮点归约**（`s += e` / `s -= e`）：表达式按 4 lane 并行算，累加仍按
+  lane 0..3 顺序逐条 `vaddsd`/`vsubsd` 进标量累加器（`r.XT`），与标量/SSE2 2-lane
+  **逐位一致**；代码里没有 fastfloat 语义；
+- 浮点体块里的**整数中间值**（归纳变量物化、int 加/乘/除 2^m、int→float 折算）
+  走 4-lane i64 / `intfast` 快路径（单条 `vpmuludq` / `vpsrlq` / `pshufd+vcvtdq2pd`），
+  未命中 intfast 时回退与 SSE2 同一份通用 i64 重建/折算序列；
+- **运行时派发**：入口读 `pa_cpu_avx2`（0 = 无 AVX2/未初始化 → 跳 SSE2 2-lane）；
+  成功循环后 `vzeroupper`，余 0..3 个元素交标量尾按原语义处理（IndexError/ValueError
+  时机与标量相同）；
+- **判据全部是 IR 结构**（角色 / `coef==1` 连续访问 / 类型 / 寄存器可用性），
+  没有基准名或循环形状特判；跨步访问、重复地址累加写、整数归约、`math.sqrt`、
+  栈上浮点累加器等形态整段返回 false（零字节，SSE2 照旧）。
+
+**实测（本机 Xeon Gold 6252；私有构建 `build/avx2double`；callgrind Ir）**：
+`spectral_norm` **94,848,640 → 46,392,781（−51.1%）**；墙钟（绑核、交错 11 轮）
+min **15.01 → 13.29 ms（−11.5%）**、median 15.19 → 13.41 ms（−11.7%）。
+其余 11 个基准**二进制逐字节不变**（含 nbody；其浮点循环是 coef==7 跨步/重复地址
+累加形态，本发射器零字节拒绝）。`=0` 时浮点体块整段留给 SSE2：12 基准 asm 与基线
+逐字节相同、`spectral_norm` 二进制 cmp 相同；`PYADAMAS_AVX2=0` 同样回退。
+缓存键已登记（`src/driver/build_cache.cpp`），`tests/cache_key_test.sh --only PYADAMAS_AVX2F`
+通过；difftest 713/0、suite 783/0。
