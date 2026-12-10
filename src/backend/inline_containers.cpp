@@ -34,11 +34,17 @@ void AsmGen::gen_tuple_inline(const Inst& in) {
         line("movq $0, (%rax)");
         line("movq $0, 8(%rax)");
         line("movl $1, 16(%rax)");          // rc = 1
-        line("movl $176, 20(%rax)");        // size（8 槽内联块）
+       // size 是「payload 字节数」（不含 RC 头），必须与运行时 rc_alloc_core
+       // 的 alloc_size = sizeof(PyAdamasList) + PYADAMAS_LIST_INLINE_BYTES 一致：
+       // 48 + 64 = 112。原先写的是 0.695 之前的块总长 176（64 字节旧头 + 112），
+       // 于是 pa_rc_dec_slow 的内联元组快释放判据永远不命中 —— 内联路分配的
+       // 元组每次释放都走 list_destroy+free，池也永远热不起来（下一个分配池空
+       // 又落慢路径 malloc）。修成 112 后这些元组能挂回 list_inline_pool 复用。
+       line("movl $112, 20(%rax)");        // size = 48 (list) + 64 (8 槽内联缓冲)
         line("movb $1, 24(%rax)");          // kind = LIST
-        line("movb $2, 25(%rax)");          // marked = UNTRACKED
-        // payload(+64..)：len/cap=8/data=h+112/elem_kind=0/
-        // heap_bits=0/bits_cap=0
+       line("movb $2, 25(%rax)");          // marked = UNTRACKED
+        // payload(+32..)：len/cap=8/data=h+80/elem_kind=0/
+       // heap_bits=0/bits_cap=0
         emit_imm(MOp::kMovq, static_cast<int64_t>(n), op_mem(kRax, 32));
         line("movq $8, 40(%rax)");
         line("leaq 80(%rax), %r10");
