@@ -254,6 +254,7 @@ src/opt/intloop.cpp
             src/backend/regalloc_cls.cpp
   src/backend/ra_opt.cpp
   src/backend/block.cpp
+  src/backend/gen_block.cpp
             src/backend/block_shim.cpp
   src/backend/layout.cpp
   src/backend/fuse.cpp
