@@ -89,13 +89,48 @@ PERF_FREQ=1999 bash bench/profile.sh 47_open   # 提高采样频率
 - 用例里的 `N` 是**按 CPython 的实测时间校准**出来的，所以同一个用例在不同
   机器上 `N` 不一样，比的是倍数不是绝对时间。
 
+## 墙钟口径：以后只认 pin-min（R22 起）
+
+共享机上旧口径不可信：`run_compare.py` 默认每种语言「连跑 N 次取最小」，但四种
+语言是分批测的，一次 ±1.5ms 的系统抖动作用在 10ms 级用例上就是 15%。R17 的
+nbody「1.22×」、R19–R21 表里 nqueens/spectral 的 30% 漂移都是这么来的。
+
+新口径 `--pin`（opt-in，不传时默认行为逐字节不变）固定四件事：
+
+1. 所有语言的 runner（含 CPython/Go/C++）都 `taskset -c <cpu>` 绑到同一个
+   **空闲逻辑核**；选核时采样 `/proc/stat` 的忙闲差，并避开超线程兄弟在忙的核；
+2. 每轮每种语言各跑一次，顺序按轮打乱 + 奇数轮反转（ABBA），系统漂移平均到
+   各语言，而不是系统性压在某一种上；
+3. 默认 15 轮，取 min（干净样本），同时报 median/p10；median/min >1.10 的行
+   标「不可信」；
+4. 每例测量前在测量核上先烧 200ms 拉高 cpufreq（空闲核常驻 1.0GHz，短用例
+   前几轮会天然慢 2×），并记录起止 loadavg、核号、频率、governor。
+
+```bash
+# 经典 12 基准：pin-min 口径（推荐；--pin 下 --repeat 不生效）
+PYADAMAS_BIN=$PWD/build/lead/pyadamas python3 bench/compare/run_compare.py \
+    --pin --pin-rounds 15 --json /tmp/pin.json --md /tmp/pin.md
+
+# realistic 6 例：pa/Go，pin-min 是默认口径（--no-pin 回退旧口径）
+PYADAMAS_BIN=$PWD/build/lead/pyadamas python3 bench/realistic/run_realistic.py \
+    --rounds 15 --json /tmp/real.json --md /tmp/real.md
+```
+
+**结论口径**：以后性能结论只认 pin-min 的 min（且该行 median/min ≤1.10）；
+旧 `--repeat`/`--merge` 表只能横向看数量级，不能判 ±10% 以内的胜负。JSON 里
+保留了每种语言的 `samples`，可分位数重算/复核。
+
 ## 四语言经典基准（`bench/compare/`）
 
 同一份算法用 **Python / Go / C++** 各写一遍（Python 那份同时喂 CPython 和
 PyAdamas），比墙钟时间并核对输出。
 
 ```bash
-# 全量，每种实现每轮 9 次，3 轮后按轮取最小值合并（多租户机器的唯一稳口径）
+# 推荐：pin-min 口径（绑核 + 15 轮交替，见上一节），一次出表
+PYADAMAS_BIN=$PWD/build/lead/pyadamas python3 bench/compare/run_compare.py \
+    --pin --pin-rounds 15 --json /tmp/pin.json --md /tmp/pin.md
+
+# 历史对照：旧口径（不绑核、分批测）。判 ±10% 以内的胜负请勿使用。
 PYADAMAS_BIN=$PWD/build/lead/pyadamas python3 bench/compare/run_compare.py \
     --repeat 9 --json /tmp/r1.json
 PYADAMAS_BIN=$PWD/build/lead/pyadamas python3 bench/compare/run_compare.py \
@@ -107,10 +142,10 @@ PYADAMAS_BIN=$PWD/build/lead/pyadamas python3 bench/compare/run_compare.py \
 （驱动读 `N = <int>` / `const N = <int>` / `static const int N = <int>;`），
 输出必须逐字节一致 —— 不一致的行会在表里标 **否**。
 
-两条口径：
+口径：
 
 - PyAdamas 每次 `--rebuild` 强制真编译。modcache 的键不含编译器版本，命中旧
   产物会量出和上次一模一样的二进制；
-- 单轮绝对值能差 2 倍，所以结果一律「多轮取最小再合并」；表里同时给
-  「相比 CPython」与「相比 Go/C++ 中的较快者」两列，后者才是真实水平。
-
+- 新结论一律用 `--pin`（上一节）；旧 `--repeat`/`--merge` 多轮取最小是历史
+  口径，只用于和旧 RESULTS-*.md 对照，不能判 ±10% 以内的胜负；
+- 表里同时给「相比 CPython」与「相比 Go/C++ 中的较快者」两列，后者才是真实水平。

@@ -19,22 +19,39 @@
 
 ## 跑法
 
+**推荐用 runner（pin-min 口径，两种语言绑同一个空闲核、15 轮交替）：**
+
+```bash
+# pa/Go 对比；默认 pin，--no-pin 回退旧口径
+PYADAMAS_BIN=$PWD/build/lead/pyadamas python3 bench/realistic/run_realistic.py \
+    --rounds 15 --json /tmp/real.json --md /tmp/real.md
+
+# 只跑指定用例 / 指定核
+PYADAMAS_BIN=$PWD/build/lead/pyadamas python3 bench/realistic/run_realistic.py \
+    queue_sim str_build --rounds 21 --cpu 30
+```
+
+**手工单跑（排查用，别用来下 ±10% 结论）：**
+
 ```bash
 # PyAdamas
 for f in bench/realistic/*.py; do
-  ./build/release/pyadamas build -O2 "$f" -o /tmp/$(basename "$f" .py)
-  taskset -c 0 /tmp/$(basename "$f" .py)
+  ./build/release/pyadamas build "$f" -o /tmp/$(basename "$f" .py)
+  taskset -c 30 /tmp/$(basename "$f" .py)
 done
 
 # Go
 for f in bench/realistic/*.go; do
   go build -o /tmp/$(basename "$f" .go)_go "$f"
-  taskset -c 0 /tmp/$(basename "$f" .go)_go
+  taskset -c 30 /tmp/$(basename "$f" .go)_go
 done
 
 # CPython
 for f in bench/realistic/*.py; do python3 "$f"; done
 ```
+
+墙钟口径与判读规则见 [../README.md](../README.md) 的「墙钟口径：以后只认 pin-min」一节：
+min 为主、median/min >1.10 的行视为不可信。
 
 ## 规模口径
 
