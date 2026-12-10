@@ -294,7 +294,7 @@ std::string toolchain_id() {
             exe_id = pa_format("exe:{:016x}",
                                static_cast<unsigned long long>(file_digest("/proc/self/exe")));
         // 注意：runtime/ 里读的运行时开关（PYADAMAS_GC_DISABLE、PYADAMAS_STR_INT_CACHE、
-        // PYADAMAS_STR_HASH_FUSE、PYADAMAS_NET_FASTIO 之类）**不需要**单独进缓存键 —— rt.o 的摘要（下面的
+        // PYADAMAS_STR_HASH_FUSE、PYADAMAS_NET_FASTIO、PYADAMAS_VT_SPIN 之类）**不需要**单独进缓存键 —— rt.o 的摘要（下面的
         // rt: 字段）已经把运行时内容的身份带进来了，运行时行为变化必然改变 exe_id。
         std::string tid =
             pa_format("{}|rt:{:016x}|dbg:{:016x}|fmt:{}|abi:{}|nb:{}|nbi:{}|cg:{}",
