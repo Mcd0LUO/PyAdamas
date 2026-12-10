@@ -88,6 +88,7 @@ PYADAMAS_ILV_GUARD_SLIM | env | experimental | on | 1 | key | - | 仿射版本�
 PYADAMAS_ILV_GUARD_V2 | env | experimental | on | 1 | key | - | 仿射版本化守卫再削（R12）：取消 R11 的基址/长度缓存（缓存值跨检查块要栈中转，nqueens 比不缓存多 3 条/次；其它 11 基准 ±30 条噪声），并把「off 是编译期常量 0」纳入便宜化：省 bound-1+0 的 add、恒真 off>=0、以及可被 max<len 覆盖的回绕检查（bound-1<0 时循环不执行）；默认开，=0 回到 R11 缓存版行为
 PYADAMAS_BT_P0A | env | experimental | on | 1 | key | - | 0.951 块内临时寄存器门禁结构回归修复（R15）：temp_reg_op_ok 的第一组 case（ConstInt/LoadSlot/LoadGlobal/ConstStr/FuncAddr 等）因缺 return true 落入 Len 的 unknown 操作数检查，导致 {r8,r9} 块内临时池几乎全函数失效；修复后 12 基准 Ir ±0.00%（binary_trees −0.13%，热点块多数含调用），默认开，=0 逐字节回退
 PYADAMAS_GUARD_SPEC | env | experimental | off | 1 | key | - | 入口 ILV 守卫的「调用间不变」检查在递归自调用点已证成立时，给函数生成一份省掉这些检查的克隆体（参数按原槽透传 + shape_inert + 检查操作数只依赖常量/透传槽）；=1 实测 nqueens Ir −8.31%（195.17M vs 212.85M）但墙钟 +7%（热循环体复制后 DSB/布局敏感，见 R16 文档），故默认关（opt-in）；关时产物逐字节不变
+PYADAMAS_GUARD_SPEC_ENTRY | env | experimental | off | 1 | key | - | GUARD_SPEC 的「第二入口」版（R17）：同样证「不变检查」在递归自调用点成立，但不复制热循环体 —— 在函数末尾追加保留检查所需的纯计算副本 + 保留检查链，后端发一份 prologue 副本作为第二入口跳进去（热体地址与基线相同）；=1 实测 nqueens Ir 与 R16 克隆体同量级（−8% 级）且墙钟不再回退，默认关（opt-in）；关时产物逐字节不变
 PYADAMAS_INLINE_LIST | env | experimental | off | 1 | key | docs/experiment-switches.md | call.rt pa_list_get/pa_list_set 的内联下标快路径（R2 容器内联实验，backend/inline_containers.cpp；门控关逐字节不变）
 PYADAMAS_INLINE_OPT | env | experimental | off（-O3 开） | 1 | key | docs/experiment-switches.md | 内联/devirt 深化
 PYADAMAS_INLINE_STRDICT | env | stable | on | 1 | key | docs/experiment-switches.md | R4b：dict[str,标量]/set[str] 专用快入口（chash + 开放寻址探测内联；调用点形状收窄，回落尾调用化）；默认开，=0 回退通用入口
@@ -177,10 +178,12 @@ PYADAMAS_VECT_TEMP_DEAD | env | experimental | on | 1 | key | docs/arch/33-r3-ve
 PYADAMAS_VECT_TAIL_FAST | env | experimental | on | 1 | key | docs/arch/35-r5-tail-fast.md | 2-lane 向量循环的尾处理泛化：余 1 个元素时按 hi-only 模式再发一次向量体（只保 lane1 的写），复用入口已证的 len/kind/负索引/别名守卫，不再走逐元素全检查的标量体；默认开，=0 与改动前逐字节相同
 PYADAMAS_VECT_BODY_CLEAN | env | experimental | on | 1 | key | docs/arch/38-r6-vect-body-clean.md | 向量循环体通用清理（R6）：①死值消除扩展到所有向量循环（原只覆盖含 coef==0 广播装载的循环），删掉「只被折叠仿射下标使用」的向量整数运算（如 i*7 的 i64 乘法重建）；②同一仿射下标（同 list/coef/inv/off）的重复 IndexLoad 合并到首个装载，逐 lane 同元素，安全性由「两次装载之间的写必须不同 list 或同 (coef,inv) 且 off 不同」保证；默认开，=0 与改动前逐字节相同
 PYADAMAS_VECT_PRO_CLEAN | env | experimental | on | 1 | key | docs/arch/41-r7-nbody-rest.md | 向量循环通用清理（R7）：①不变量广播清单按死值消除后的存活集合过滤（classify 早于 DCE 收集的 InvI/InvF 里只被死值指令使用的广播不再发 setup）；②跨组地址区间不相交守卫（dj_guards）证明后的同仿射下标重复 IndexLoad 合并（跨 (coef,inv) 组的写被证明不可能命中该元素时也允许合并）；默认开，=0 与 R6 逐字节相同
+PYADAMAS_VECT_SQRTPD | env | experimental | on | 1 | key | docs/experiment-switches.md | 2-lane 浮点 sqrt 用一条 packed sqrtpd 替代「2x sqrtsd + movlhps」（3→1 条）；sqrtpd 与 sqrtsd 同为 IEEE 正确舍入平方根，负数/NaN 已由前置 comisd 守卫拦下跳标量尾，故结果与 ValueError 时机逐位一致；判据只有「2-lane 向量体的 sqrt」，无基准/形状特判；R17 实测 nbody −0.97% Ir；默认开，=0 逐字节回退
 PYADAMAS_VERIFY_IR | env | diagnostic | 0 | 0 | n-a | docs/ir-verify.md | IR 校验模式：1=报告、2=违规中止编译
 PYADAMAS_VERSION | macro | stable | CHANGELOG 最新版本 | 0 | n-a | docs/compile-speed.md | 编译器版本串（只生成一个头、只被 ir/version.cpp 包含）
 PYADAMAS_VT_ISOLATE | env | experimental | off | 0 | n-a | docs/mn-concurrency-design.md | P2 隔离模式：go/make_chan 只允许标量等静态边界检查
 PYADAMAS_VT_SPIN | runtime-env | experimental | on（25us） | 0 | n-a | docs/net-lib-design.md | runtime/rt_vthread.c 读取：M>1 调度器空闲时先在本 M 的 fd 等待集上 poll(0) 空转一小段（默认 25µs，命中即停、连续落空按 25µs→50µs→…→1ms 退避，并按实测唤醒开销/长短等待比自适应决定是否值得空转），把跨核唤醒延迟从「内核调度唤醒」降到「下一次 poll」；=0 关闭，=N 改预算
+PYADAMAS_VT_SPIN_GIL | runtime-env | diagnostic | off | 0 | n-a | docs/net-lib-design.md | runtime/rt_vthread.c 读取：GIL 模式（M>1 且 PYADAMAS_VT_NO_GIL=0）默认禁用空闲 spin（R17 压测：spin 把锁外 rq_push 与另一 M 用户代码的并发窗口放大到 3–7% refcount 损坏）；=1 强制打开，仅供复现/压测，已知不安全
 PYADAMAS_WIN64_CC | macro | stable | x86_64-w64-mingw32-gcc（探测） | 0 | n-a | docs/targets.md | configure 探测到的 Win64 交叉 gcc 路径
 PYADAMAS_WIN64_RT | env | experimental | 空串（回退 RT_WIN64_*） | 0 | n-a | docs/targets.md | 覆盖 Win64 运行期对象路径
 PYADAMAS_ZERO_COST_EXC | stale | diagnostic | n-a | 0 | n-a | - | 陈旧环境变量名：只在 build_cache.cpp 缓存键里残留；真实开关是 CLI --zero-cost-exc，经 manifest 校验

@@ -437,6 +437,10 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
         // 帧里没有帧指针：CFA 全程由 rsp 定义。prologue 每动一次 sp 就把
         // 偏移记下来，gdb / _Unwind_Backtrace 才能从任意 PC 还原上一层帧。
         // 被保存的寄存器相对 CFA 的偏移不随 push 变化（CFA 也跟着涨）。
+        // PYADAMAS_GUARD_SPEC_ENTRY：序言体抽成 lambda，正常入口与函数末尾的
+        // 第二入口各调用一次（帧布局 / callee-saved / CFI / 形参落位 / 帧记录
+        // 完全相同）。EH 指令、tag 双入口、导入 init 不在其中（全函数一份）。
+        auto emit_body_prologue = [&]() {
         frame_.cfa_off = 8;
         if (gen_) {
             emit1(MOp::kPushq, kR15);
@@ -558,6 +562,8 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
                 line("movq %rax, " + tls_sym("pa_frame_top"));
             }
         }
+        };
+        emit_body_prologue();
 
         // 被导入模块的 init：先把自己的全局根表交给 GC，再跑顶层代码。
         if (!m_->is_entry && fi == m_->entry) {
@@ -639,12 +645,14 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
         // 0.952：**递归栈守卫**。深递归原来直接 SIGSEGV；序言里比较 %rsp 与
         // 运行期的 pa_stack_floor（RLIMIT_STACK - 256KB），越界抛 RecursionError。
         // 数字标号 1f 是 gas 的局部标号，可在同一函数里重复使用。
-        if (!f.blocks.empty()) {
+        auto emit_stack_guard = [&]() {
+            if (f.blocks.empty()) return;
             line("cmpq pa_stack_floor(%rip), %rsp");
             line("jae 1f");
             line("call pa_recursion_guard");
             line("1:");
-        }
+        };
+        emit_stack_guard();
         // P-A MIR：计划就绪时整函数体由 MIR 发射（块标签/终止指令自带），
         // 否则逐字节走原 AsmGen 路径。
         if (ra_.mir_plan) {
@@ -698,6 +706,36 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
             // 正常路径不会走到这里，除非 lower 漏了终止指令
             line("xorl %eax, %eax");
             emit_epilogue();
+        }
+        // ── PYADAMAS_GUARD_SPEC_ENTRY：守卫第二入口 ─────────────────────
+        // IR 侧（opt/intloop_bce.cpp）在函数末尾追加了「精简守卫」块，并把
+        // 热副本里已证的自调用点标成 imm=1。这里发射第二入口：对齐标签 +
+        // 一份与正常入口逐字节相同的序言（帧布局 / callee-saved / CFI / 形参
+        // 落位 / 帧记录同构）+ 递归栈守卫 + 跳到精简守卫块。热循环体全函数
+        // 只有一份、地址与基线相同，因此没有 R16 克隆体的 DSB/布局回退。
+        // 限制：tag ABI / MIR / 生成器不走（gen_call_direct 用同一组判据，
+        // 那种情况调用点仍走正常入口，语义不变）。导入 init 不在序言副本里 —
+        // 第二入口只可能被本函数体内的自调用命中，那时正常入口已跑过 init。
+        if (f.alt_entry_block != 0 && !ra_.mir_plan && !gen_ && !tag_.tags_enabled) {
+            int alt_bi = -1;
+            for (size_t bi = 0; bi < f.blocks.size(); ++bi)
+                if (f.blocks[bi].id == f.alt_entry_block) {
+                    alt_bi = static_cast<int>(bi);
+                    break;
+                }
+            if (alt_bi >= 0) {
+                emit_.out += "\t.p2align 5\n";
+                label(num_label(".Lgs", fi));
+                // CFI：把展开规则从「函数体」状态拉回「函数入口」状态（正常
+                // 入口在 .cfi_startproc 处就是这个状态；尾声的
+                // .cfi_restore_state 之后又回到函数体状态）。
+                for (int i = 0; i < n_saved_regs_; ++i) cfi_restore(kSlotRegs()[i]);
+                frame_.cfa_off = 8;
+                cfi_cfa_offset();
+                emit_body_prologue();
+                emit_stack_guard();
+                emit_jmp(MOp::kJmp, block_label(alt_bi));
+            }
         }
         if (dbg_on_) {
             std::string end = num_label(".LdbgEnd", fi);

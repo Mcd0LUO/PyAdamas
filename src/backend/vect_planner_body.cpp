@@ -37,6 +37,20 @@ bool vect_immstore_on() {
     }();
     return on;
 }
+
+// PYADAMAS_VECT_SQRTPD（默认开；=0 与改动前逐字节相同）：2-lane 浮点 sqrt 用
+// 一条 packed `sqrtpd` 替代「两条 sqrtsd + movlhps 把高 lane 拼回」三条。
+// 语义逐位一致：sqrtpd 与 sqrtsd 都是 IEEE 正确舍入的平方根，且负数/NaN 在
+// 本序列里已由前面的 comisd 守卫拦下（失败跳标量尾），所以两条路的结果和
+// ValueError 时机相同。判据只有「本指令是 2-lane 向量体里的 sqrt」，与循环
+// 形状/基准无关。=0 时发射序列与改动前逐字节相同。
+bool vect_sqrtpd_on() {
+    static const bool on = [] {
+        const char* e = std::getenv("PYADAMAS_VECT_SQRTPD");
+        return !(e != nullptr && std::strcmp(e, "0") == 0);
+    }();
+    return on;
+}
 }  // namespace
 
 bool VectPlanner::Loop::emit_body(bool hi_only) {
@@ -142,9 +156,13 @@ bool VectPlanner::Loop::emit_body(bool hi_only) {
                     gen_.emit2(MOp::kMovhlps, SQRTMP, SQRTMP); // 高 lane 复制到低
                     gen_.emit2(MOp::kComisd, SQRZ, SQRTMP);
                     gen_.emit_jmp(MOp::kJb, hi_only ? tf_redo : tail);
-                    gen_.emit2(MOp::kSqrtsd, rd, rd);              // 低 lane sqrt
-                    gen_.emit2(MOp::kSqrtsd, SQRTMP, SQRTMP);  // 高 lane sqrt
-                    gen_.emit2(MOp::kMovlhps, SQRTMP, rd);       // rd.hi = sqrt(hi)
+                    if (vect_sqrtpd_on()) {
+                        gen_.emit2(MOp::kSqrtpd, rd, rd);          // 两个 lane 一次 sqrt
+                    } else {
+                        gen_.emit2(MOp::kSqrtsd, rd, rd);          // 低 lane sqrt
+                        gen_.emit2(MOp::kSqrtsd, SQRTMP, SQRTMP);  // 高 lane sqrt
+                        gen_.emit2(MOp::kMovlhps, SQRTMP, rd);     // rd.hi = sqrt(hi)
+                    }
                     break;
                 }
                 // int // 与 %（除数为 2 的幂常量）：只读被除数，除数只用

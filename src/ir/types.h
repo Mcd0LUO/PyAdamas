@@ -228,6 +228,11 @@ struct IRFunction {
     std::vector<bool> slot_unknown;
     // 每个虚拟寄存器的类型，后端决定用 rax 还是 xmm 时查它
     std::vector<TypePtr> vreg_ty;
+    // PYADAMAS_GUARD_SPEC_ENTRY（opt-in，默认关）：守卫第二入口的跳转目标
+    // 块 id（0 = 无）。后端在函数末尾发射「prologue 副本」后跳到这里；
+    // 目标块是精简守卫副本（保留检查的纯计算 + 保留检查链），随后落入
+    // 版本化循环体。用块 id（不是下标）——之后的循环旋转会插入块。
+    uint32_t alt_entry_block = 0;
     // 每个 vreg 是否可证非负（降级期按值来源打标：非负常量 / len /
     // 非负槽的 load / 非负操作数的 and/shr/mod 等）。常数除数的除法/
     // 取模据此走无符号魔数路径。优化遍新建的 vreg 不打标（越界读按

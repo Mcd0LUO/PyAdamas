@@ -54,6 +54,12 @@ struct Symbol {
     int read_as_value_line = -1;
     // 0.721: definite-assignment marker (LAST so aggregate init unchanged).
     bool maybe_undefined = false;
+    // R17（分支合并定型）：hoist_scope_bindings 在函数入口预扫描时登记的
+    // 「占位名」——还没被任何赋值真正定型。占位类型的 unknown 是「未知」，
+    // 不是「值可能是 unknown」，分支合并时不能参与 join（否则
+    // `if c: v = <str>` 的 else 隐含路径会把 v 毒化成 unknown，
+    // 导出函数的返回类型随之推不出来）。declare() 赋值即清除。
+    bool hoisted = false;
 };
 
 // from 内置模块 import 的函数：保留原始签名，调用点据此走模块专用规则。

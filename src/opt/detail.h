@@ -83,6 +83,9 @@ std::vector<char> shape_inert_functions(const IRModule& m);
 // PYADAMAS_GUARD_SPEC（opt-in，默认关）：入口 ILV 守卫的「跨调用不变」
 // 检查在递归自调用点已证成立时，给被调函数生成一份省掉这些检查的克隆体。
 bool guard_spec_on();
+// PYADAMAS_GUARD_SPEC_ENTRY（opt-in，默认关）：R16 GUARD_SPEC 的「第二入口」
+// 版本 —— 不复制热循环体，只在函数末尾追加精简守卫副本 + 同函数第二入口。
+bool guard_spec_entry_on();
 // 守卫特化克隆请求：src 里 sites 指向的调用点，以及克隆体里同一
 // (块 id, 指令下标) 的调用点，都要改写成调用克隆体（下标由驱动在 append
 // 之后回填）。src 与克隆体是逐指令复制，块 id 相同。
