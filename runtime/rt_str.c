@@ -879,7 +879,8 @@ PyAdamasStr* pa_bytes_fromhex(PyAdamasStr* s) {
         if (hi < 0) hi = d; else { buf[o++] = (char)((hi << 4) | d); hi = -1; }
     }
     if (hi >= 0) { free(buf); pa_raise_c("ValueError", "non-hexadecimal number found in bytes.fromhex()"); return str_new("", 0); }
-    PyAdamasStr* out = str_new(buf, o);
+    /* bytes 不变式：pub == len == 字节数（非 ASCII 字节对不能按码点算）。 */
+    PyAdamasStr* out = str_new_bytes(buf, o);
     free(buf);
     return out;
 }
@@ -893,7 +894,7 @@ PyAdamasStr* pa_int_to_bytes(int64_t v, int64_t n, int64_t little) {
         int64_t pos = little ? i : (n - 1 - i);
         buf[pos] = (char)((u >> (8 * (uint64_t)i)) & 0xFF);
     }
-    return str_new(buf, n);
+    return str_new_bytes(buf, n);  /* bytes：pub == 字节数 */
 }
 
 PyAdamasStr* pa_str_from_f64(double v) {
