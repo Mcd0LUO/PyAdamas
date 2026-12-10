@@ -2993,7 +2993,25 @@ void pa_rc_dec_slow(void* p) {
    pa_list_self_suffix 的「丢前缀 + 丢后缀」两段只做一次模式检查、一次调用
    （见 pa_rc_dec_heap_batch_ranges）。 */
 void pa_rc_dec_heap_slice_fast(int64_t* vals, int64_t n) {
-    for (int64_t i = 0; i < n; ++i) {
+    int64_t i = 0;
+    /* R23：连续 4 个元素都「空 / 永生」时整组跳过（单字符 join 的列表元素
+       全是驻留单字节串：每元素 ~10.2 Ir -> ~7 Ir）。遇到第一个需要真处理
+       的元素就交回通用循环（该组会被重查一遍，语义不变）。
+       PYADAMAS_DEC_IMM4=0 回退。 */
+    if (__builtin_expect(pa_rt_dec_imm4 != 0, 1)) {
+        for (; i + 4 <= n; i += 4) {
+            const int64_t* q = vals + i;
+            int64_t v = q[0];
+            if (v && ((const PyAdamasRc*)(uintptr_t)v - 1)->rc != PYADAMAS_RC_IMMORTAL) break;
+            v = q[1];
+            if (v && ((const PyAdamasRc*)(uintptr_t)v - 1)->rc != PYADAMAS_RC_IMMORTAL) break;
+            v = q[2];
+            if (v && ((const PyAdamasRc*)(uintptr_t)v - 1)->rc != PYADAMAS_RC_IMMORTAL) break;
+            v = q[3];
+            if (v && ((const PyAdamasRc*)(uintptr_t)v - 1)->rc != PYADAMAS_RC_IMMORTAL) break;
+        }
+    }
+    for (; i < n; ++i) {
         int64_t v = vals[i];
         if (!v) continue;
         PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)v - 1;
@@ -3542,6 +3560,11 @@ static PyAdamasStr* cp_str_cache[0x10000];
 #define PA_INT_STR_CACHE_N 1000
 static PyAdamasStr* int_str_cache[2 * PA_INT_STR_CACHE_N - 1];
 int64_t pa_str_int_cache_limit;
+/* R23 字符串/列表运行期快路径开关（默认开；PYADAMAS_*=0 回退）。
+   由 static_strs_init 按环境变量初始化，热路径只读一个全局。 */
+int pa_rt_join_flat = 1;    /* PYADAMAS_JOIN_FLAT=0：join 全单字节单遍快路径 */
+int pa_rt_list_grow32 = 1;  /* PYADAMAS_LIST_GROW32=0：8 槽后直接跳 32 槽 */
+int pa_rt_dec_imm4 = 1;     /* PYADAMAS_DEC_IMM4=0：批量 dec 的 4 元快扫 */
 
 static void static_str_init(PyAdamasStaticStr* e, const char* p, int64_t n, int64_t pub) {
     e->h.next = NULL;
@@ -3590,6 +3613,15 @@ static void static_strs_init(void) {
             (ic && ic[0] == '0' && ic[1] == '\0') ? 0 : PA_INT_STR_CACHE_N;
     }
     /* 拼接结果 chash 预算开关（默认关；=1 开启，见 docs/runtime.md）。 */
+    /* R23：字符串/列表快路径回退开关（只认字符串 "0"，其它值保持默认开）。 */
+    {
+        const char* e = getenv("PYADAMAS_JOIN_FLAT");
+        if (e && e[0] == '0' && e[1] == '\0') pa_rt_join_flat = 0;
+        e = getenv("PYADAMAS_LIST_GROW32");
+        if (e && e[0] == '0' && e[1] == '\0') pa_rt_list_grow32 = 0;
+        e = getenv("PYADAMAS_DEC_IMM4");
+        if (e && e[0] == '0' && e[1] == '\0') pa_rt_dec_imm4 = 0;
+    }
     {
         const char* hf = getenv("PYADAMAS_STR_HASH_FUSE");
         pa_env_str_fused = (hf && hf[0] == '1' && hf[1] == '\0');
