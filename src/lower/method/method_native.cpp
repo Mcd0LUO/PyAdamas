@@ -8,7 +8,8 @@ namespace pyadamas {
 VReg Lowerer::lower_method_native(Attribute& at, Call& c, VReg recv, TypePtr recv_ty, bool opt) {
     if (opt) recv = guard_not_none(recv, pa_format("method '{}'", at.attr));
     // Path.mkdir / Popen.wait / Popen.communicate 收关键字参数，下面单独处理。
-    bool kw_ok = (recv_ty->kind == TyKind::Path && at.attr == "mkdir") ||
+    bool kw_ok = (recv_ty->kind == TyKind::Path &&
+                  (at.attr == "mkdir" || at.attr == "read_text" || at.attr == "write_text")) ||
                  (recv_ty->kind == TyKind::DateTime && at.attr == "replace") ||
                  (recv_ty->kind == TyKind::Popen &&
                   (at.attr == "wait" || at.attr == "communicate"));
@@ -184,6 +185,9 @@ VReg Lowerer::lower_method_native(Attribute& at, Call& c, VReg recv, TypePtr rec
         }
         if (at.attr == "read_text") {
             if (!count(0)) return const_none();
+            // R16：encoding=/errors= 已在类型检查期校验（仅 UTF-8/常用错误策略），
+            // 运行期按 UTF-8 读，关键字只求值（可能有副作用）。
+            for (auto& kw : c.keywords) expr(*kw.value);
             VReg s = call_runtime(RtFn::PathReadText, t_str(), {recv});
             push_temp(s);
             return s;
@@ -192,6 +196,8 @@ VReg Lowerer::lower_method_native(Attribute& at, Call& c, VReg recv, TypePtr rec
             if (!count(1)) return const_none();
             VReg s = expr(*c.args[0]);
             s = coerce(s, tc_.type_of(c.args[0].get()), t_str());
+            // R16：同 read_text；data 先求值（位置实参顺序），再求值关键字。
+            for (auto& kw : c.keywords) expr(*kw.value);
             return call_runtime(RtFn::PathWriteText, t_int(), {recv, s});
         }
         if (at.attr == "read_bytes") {

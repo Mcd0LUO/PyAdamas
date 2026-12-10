@@ -98,6 +98,10 @@ struct FuncInfo {
     // 契约检查放行；隐式 unknown 不设这个标记。
     bool ret_ann_unknown = false;
     bool unchecked = false;   // 内置函数：参数规则在 builtin_call 里按名字分派
+    // R16：函数签名来自原生模块签名表（.pysig / builtin_sigs）。check 模式
+    // （lenient_imports_）下签名表缺关键字/形参类型不匹配时按 unknown 放行
+    // —— 前端宽、后端严；build 仍是严格诊断。
+    bool native_sig = false;
     bool is_extern = false;   // cimport 外部函数：参数/返回值按 C ABI 编组
     // 免写直调（from c import X / dylib 句柄属性调用）：没有 .cpya 声明，
     // 参数编组由调用点实参类型推断，返回类型由推断/标注决定。

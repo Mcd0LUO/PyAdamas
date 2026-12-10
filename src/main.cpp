@@ -105,7 +105,7 @@ struct Frontend {
 // 解析 + 类型检查。有错误时打印并返回 nullopt。
 std::optional<Frontend> run_frontend(const std::string& path, const std::string& source,
                                      bool syntax_only, pyadamas::ModuleLookup module_lookup = nullptr,
-                                     bool strict_names = false) {
+                                     bool strict_names = false, bool strict_native = false) {
     pyadamas::Lexer lexer(source);
     auto tokens = lexer.run();
 
@@ -119,6 +119,7 @@ std::optional<Frontend> run_frontend(const std::string& path, const std::string&
     if (syntax_only) return fe;
 
     if (module_lookup) fe.tc.set_lenient_imports(true);
+    fe.tc.set_strict_native(strict_native);
     if (module_lookup) fe.tc.set_module_lookup(std::move(module_lookup));
     // 0.484（pya-lsp 缺口 4）：check 也要报模块级未定义名字。build/run 一直
     // 是严格的（初值 0 的全局会静默算错），check 之前宽松是因为 0.171 的标准库
@@ -745,7 +746,7 @@ static int cmd_frontend(const std::string& path, const std::string& src,
                 // 0.665：依赖有语法/词法错时，check 不能报 ok —— 诊断已在加载时打印。
                 if (pyadamas::check_hard_errors() > 0) return 1;
             }
-            auto fe = run_frontend(path, src, false, lookup, !lenient_names);
+            auto fe = run_frontend(path, src, false, lookup, !lenient_names, resolve_imports);
             if (!fe) return 1;
             if (mode == "types") {
                 for (auto& [name, ty] : fe->tc.top_symbols())

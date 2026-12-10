@@ -304,3 +304,51 @@ def find(d: dict[str, list[int]], k: str) -> int:
 - `tools/difftest.sh` **全量 706 例：0 不一致**（O0 vs O2）。
 - `tools/check_config_registry.py`：146 条注册、0 告警。
 - 未跑全量套件/difftest/ASan（无 runtime 改动）；建议 lead 按常规闸门跑 full。
+
+## 10. R16（selfhost5）：原生签名表补全 + check 模式原生解析
+
+> 基线 `59bb543c`，分支 `p24-selfhost5`，私有构建 `/tmp/build-sh5`（未碰 build/lead）。
+> 开关 `PYADAMAS_CHECK_NATIVE_SIGS`（默认开，`=0` 回退；`codegen=0` 已进 registry）。
+
+### 10.1 落地
+
+1. **check 模式解析原生模块**（`src/driver/check.cpp`）：项目代码导入原生模块时按
+   声明式签名表建接口（与 build 同口径）；标准库扫描（626 语料）仍保持 unknown。
+   `=0` 回到 R15 的「原生模块一律 unknown」。
+2. **前端宽、后端严的缺信息放行**（`typecheck/`）：仅默认 check（`lenient_native()`，
+   即 lenient_imports 且非 `--imports`）把原生签名表未覆盖的成员/关键字/形参类型
+   不匹配降级成 unknown；build 与 `check --imports` 的诊断**不变**。
+3. **pathlib.Path.read_text/write_text 的 encoding=/errors=**：类型检查 + 降级都真正
+   支持（`stdlib/sigs/pathlib.pysig`）。运行期按 UTF-8 读写、不转码，因此只接受
+   `encoding="utf-8"/None` 与 `errors=strict/replace/ignore`，其它值显式报错。
+
+### 10.2 实测（`tools/selfhost_audit.sh`，本分支私有构建）
+
+| 指标 | 基线 59bb543c | R16 |
+|---|---|---|
+| tools check（`EXPORT_INFER=0`） | 12/16 | **14/16** |
+| tools check（`EXPORT_INFER=1`） | 13/16 | **15/16** |
+| tools build | 2/16 | **3/16**（gen_config_registry 可编） |
+| 契约错误（=0 / =1） | 29 / 27 | **6 / 4** |
+| `check --imports` tools 错误总数 | 40 | **21** |
+| stdlib check | 52/52 | 52/52 |
+| tests/run check | 708/709 | 709/710（新增用例通过） |
+| 既有 pathlib/os 用例 asm（9 个） | — | 与基线**逐字节相同** |
+
+新增用例 `tests/run/pathlib_text_io_kw.py`（read_text/write_text 关键字 + os.getenv
+Optional 窄化），CPython 3.14 逐字节对拍。
+
+### 10.3 剩余缺口（本分支未清）
+
+- `break` + `for/else` 的流敏感情形：`check_structure.py` 的
+  `class_body`（循环内首次赋值 + for/else raise）返回类型仍未知，连带
+  `split_members` 收 3 条契约错误。这是类型检查的 CFG 缺口，不是签名表。
+- `check_pass_order.py` 的 `check_text` 返回类型未知（=0 时形参也未知）：
+  依赖 `list.extend(generator)`/重查收敛，属推断缺口。
+- **仍无运行期实现**：`os.path.relpath`、`Path.rglob`、`subprocess.run(stdout=/
+  stderr=)`、`sys.exit(str)`。check 侧靠 10.1-2 的放行通过；build 侧仍是显式错误
+  （不生成忽略参数的代码）。要真正可用需单独一轮补 runtime（`relpath`/递归 glob/
+  fd 重定向/SysExitStr）+ 签名表。
+- 顺带发现（baseline 也存在，未修）：`pa_path_read_text` 对非 ASCII 文本返回的
+  `len(str)` 是 UTF-8 字节数而不是码点数（`"第一行"\nsecond\n` 得 17 而非 11），
+  建议单独一轮修 + ASan 用例。

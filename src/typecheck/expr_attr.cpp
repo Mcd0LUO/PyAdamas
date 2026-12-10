@@ -97,6 +97,9 @@ TypePtr TypeChecker::expr_attribute(Attribute& a) {
                 return mk_class_obj(mk_class(ci->second.cls.get()));
             auto it = mod->globals.find(a.attr);
             if (it == mod->globals.end()) {
+                // R16：原生模块签名表未覆盖的成员在 check 模式按 unknown 放行
+                // （前端宽、后端严；build 仍是严格诊断）。
+                if (mod->builtin && lenient_native()) return t_unknown();
                 err_member(vn->id, a.attr, a.line, a.col);
                 return t_unknown();
             }

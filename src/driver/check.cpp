@@ -218,6 +218,7 @@ pyadamas::ModuleInfoPtr check_load_file(CheckCtx& ctx, const std::string& name,
             return check_load(ctx, path, dep);
         });
         tc->set_lenient_imports(true);
+        tc->set_strict_native(ctx.strict_all);  // R16：--imports 仍严格报缺成员
         // 0.555：与 build 同口径 —— 源码出现 dataclass 时按需打开（=0 强制关）。
         const char* lg_env = std::getenv("PYADAMAS_LANG_GAPS");
         const bool lg_forced_off = lg_env && std::string_view(lg_env) == "0";
@@ -300,9 +301,19 @@ pyadamas::ModuleInfoPtr check_load(CheckCtx& ctx, const std::string& importer,
     }
     const ModuleEntry* entry = find_module_entry(name);
     if (is_native_module(entry)) {
-        // 默认（非 --imports）：原生模块不参与解析，保持 unknown —— 0.486 的教训是
-        // 我们的原生签名表不全，严格解析会在真实代码上误杀。
-        if (!ctx.strict_all) return nullptr;
+        // 默认（非 --imports）：原生模块保持 unknown —— 0.486 的教训是签名表不全
+        // 时严格解析会在真实代码上误杀。
+        // R16（PYADAMAS_CHECK_NATIVE_SIGS，默认开）：**项目代码**导入原生模块时
+        // 按声明式签名表解析接口（与 build 同口径），让 check 的跨模块契约拿到
+        // 真实类型；签名表缺成员/关键字时由类型检查按 unknown 放行（前端宽、
+        // 后端严），缺失不会被当成硬错误。=0 回退到 R15 行为（一律 unknown）。
+        if (!ctx.strict_all) {
+            static const bool native_sigs = [] {
+                const char* v = std::getenv("PYADAMAS_CHECK_NATIVE_SIGS");
+                return !(v && std::string_view(v) == "0");
+            }();
+            if (!native_sigs || !importer_is_project) return nullptr;
+        }
         auto m = pyadamas::builtin_module(name);
         ctx.loaded[name] = m;
         return m;

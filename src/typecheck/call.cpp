@@ -387,6 +387,9 @@ TypePtr TypeChecker::check_args(const FuncInfoPtr& fn, Call& c) {
             }
             // 基类 __init__ 显式接收子类 self（Base.__init__(self,...)）合法。
             if (p.name == "self" && ty && ty->kind == TyKind::Class) return;
+            // R16：原生签名表形参与实参不匹配时，check 模式按 unknown 放行
+            // （前端宽、后端严）；build 仍报 E2002，不会生成错误 ABI 的代码。
+            if (fn->native_sig && lenient_native()) return;
             err(line, col,
                 pa_format("argument '{}' of '{}' expects '{}', got '{}'", p.name, fn->name,
                             type_name(p.ty), type_name(ty)),
@@ -466,9 +469,13 @@ TypePtr TypeChecker::check_args(const FuncInfoPtr& fn, Call& c) {
                 bind_param(*kit, idx, ty, c.line, c.col);
                 continue;
             }
-            if (!fn->kwargs)
+            if (!fn->kwargs) {
+                // R16：原生签名表未覆盖的关键字在 check 模式放行（前端宽、后端
+                // 严；build 仍在这里报错，不会生成忽略关键字的错误代码）。
+                if (fn->native_sig && lenient_native()) continue;
                 err(c.line, c.col,
                     pa_format("'{}' got an unexpected keyword argument '{}'", fn->name, name));
+            }
         }
 
         // 缺参检查：位置参数可以被关键字补上，关键字参数只能靠关键字
