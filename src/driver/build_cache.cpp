@@ -251,6 +251,7 @@ std::string toolchain_id() {
                               "PYADAMAS_GUARD_CHAIN",
                               "PYADAMAS_GUARD_SPEC",
                               "PYADAMAS_GUARD_SPEC_ENTRY",
+                              "PYADAMAS_GUARD_COLD",
                               "PYADAMAS_SLOT_COPY",
                               "PYADAMAS_ALIGN_COND",
                               "PYADAMAS_ALIGN_HOTLOOP",

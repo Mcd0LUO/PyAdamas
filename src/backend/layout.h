@@ -17,6 +17,9 @@ namespace pyadamas {
 // PYADAMAS_ALIGN_HOTLOOP（默认开，=0 回退）：融合函数内热循环头 64B 对齐开关
 // （定义在 layout.cpp；R19）。
 bool align_hotloop_on();
+// PYADAMAS_GUARD_COLD（默认开，=0 回退）：递归栈守卫改「安全 fall-through +
+// 越界跳函数末尾冷块」的发射形态（定义在 layout.cpp；R27）。
+bool guard_cold_on();
 bool fn_align_on();          // PYADAMAS_FN_ALIGN：.LfN 标签排在 .p2align 之前还是之后
 // R26：热循环尾块（自然回边源块）地址稳定化对齐的 log2（0=关，5=32B，6=64B）。
 int align_tail_level();

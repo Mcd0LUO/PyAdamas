@@ -296,6 +296,18 @@ bool align_hotloop_on() {
     return on;
 }
 
+// PYADAMAS_GUARD_COLD（默认开；=0 逐字节回退旧形态）：栈守卫冷路径化。
+// 旧发射 `cmpq floor,%rsp; jae 1f; call guard; 1:` 里的 jae 是**每次调用都
+// taken** 的条件跳转（跳过内联 call）；改成热路径 fall-through、越界跳函数
+// 末尾冷块后，热路径只剩一条不 taken 的 jb（fib 实测每调用省 ~1.9 cycles）。
+bool guard_cold_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_GUARD_COLD");
+        return !(v != nullptr && v[0] == '0' && v[1] == '\0');
+    }();
+    return on;
+}
+
 // PYADAMAS_ALIGN_TAIL（R26，默认 5 = 32B；=0 关；=6 用 64B）：热循环尾块
 // 地址稳定化对齐。尾块 = 含自然回边、且回边目标是被判定的热循环头的块。
 // 只在被 list data 指针提升改过循环体的函数里生效（见 backend/block.cpp）。
