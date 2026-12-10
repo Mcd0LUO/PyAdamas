@@ -91,6 +91,7 @@
  - **MIR 层 + live-interval 寄存器分配原型（P-A，2026-12-09）**：[arch/26-mir-design.md](arch/26-mir-design.md)（MIR 数据模型、IR→MIR 转换子集、区间包络、线性扫描 RA、verifier、接线与回退点）
 - **R5 结果（2026-12-09）**：[arch/37-r5-results.md](arch/37-r5-results.md)（向量尾 hi-only 再发、上界折叠；nbody Ir −24%）
 - **R7 结果（2026-12-09）**：[arch/42-r7-results.md](arch/42-r7-results.md)（nbody 余量、前向融合、str(int) 驻留；wordfreq −29%）
+- **R19 结果（2026-12-10）**：[arch/58-r19-results.md](arch/58-r19-results.md)（nqueens 守卫链默认开、nbody sqrt 守卫削减、内联元组池修复、默认 -O2；queue_sim −22.7%、sort_struct −34%）
 - **R18 结果（2026-12-10）**：[arch/57-r18-results.md](arch/57-r18-results.md)（GIL 彻底移除、AVX2 4-lane double、常量循环展开；spectral −51.1%、nbody −21.7%）
 - **R17 结果（2026-12-10）**：[arch/55-r17-results.md](arch/55-r17-results.md)（UTF-8 码点修复、GIL+spin 修正、nbody sqrtpd、自举 16/16；nbody 实测已快于 Go）
 - **R18 常量循环展开（unrollconst，2026-12-10）**：[arch/56-r18-unrollconst.md](arch/56-r18-unrollconst.md)（常量 trip 外层循环全展开 + 仿射基址 coef==0 守卫拆分；nbody Ir −21.7%）
