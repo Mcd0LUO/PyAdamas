@@ -190,7 +190,18 @@ std::string toolchain_id() {
         // 这里把「会改变 codegen 结果」的开关统一折进指纹。诊断类开关（*_DBG、
         // STATS、TIMING 等只影响 stderr 输出）不列入 —— 它们不改变产物。
         std::string cg;
+        // R28（增量构建）：cc 的额外编译/汇编 flags（PYADAMAS_CC_FLAGS，--asan
+        // 内部也用它）会进入 assemble_object 的命令行 —— -g/-Wa,* 等会让同一个
+        // 模块产出不同的 mod.o。原来它只出现在**链接** progcache 键里，模块缓存
+        // 键完全没覆盖：实测 `PYADAMAS_CC_FLAGS=-g build` 命中普通 build 写下的
+        // mod.o（"cached module"，.o 里没有 -g 信息），是「缓存键不覆盖全部产物
+        // 输入」的真实缺口。折进工具链指纹后，同一份源码在不同 cc flags 下各有
+        // 一份产物，互不误命中。
+        //
+        // PYADAMAS_CROSS_CC：Win64 目标的交叉汇编器路径，换工具链可以改变
+        // mod.o 字节，同样折进指纹（默认未设 -> 指纹逐字节不变）。
         for (const char* k : {"PYADAMAS_VECT", "PYADAMAS_VECT_FASTFLOAT",
+                              "PYADAMAS_CC_FLAGS", "PYADAMAS_CROSS_CC",
                               "PYADAMAS_VECT_FLOAT_LIST",
                               "PYADAMAS_VECT_TEMP_DEAD",
                               "PYADAMAS_VECT_HOIST",
@@ -348,6 +359,31 @@ std::string cache_root() {
         return d;
     return PYADAMAS_MODCACHE_DIR;
 }
+// R28（自举增量构建）：模块缓存**目录键**是否带工具链指纹。默认开，=0 回退
+// 旧键（旧键 = 模块名 + 模块版本 + 源码内容哈希，见 set_cache_paths）。
+//
+// 动机（实测）：缓存目录键不含编译器身份时，切换编译器（stage0 <-> stage1、
+// 重编一次 C++ 编译器、或者 A/B 不同 codegen 开关）会让**整棵 modcache** 的
+// 清单全部失效：每个模块都要重编，而且旧编译器的产物会被就地覆盖；切回来
+// 还要再全量重编一次。自举 fixed-point 验证就是「stage0->stage1->stage2」反复
+// 换编译器的场景，这笔全量重编（N 模块）占了开发循环的大头。
+//
+// 把 toolchain_id()（exe build-id + rt.o 摘要 + 全部 codegen env 开关 +
+// 模块格式/ABI 版本）折进目录键后，不同编译器/开关的产物**共存**：切回去
+// 直接命中，语义等价于 ccache 按编译器版本分桶。manifest 里的 toolchain
+// 校验继续保留（双保险：目录命中后仍逐字段校验）。
+//
+// 代价：缓存条目按「编译器身份」分桶，旧桶等 GC 回收（有界淘汰按 mtime）。
+// 回退：PYADAMAS_INC_TOOLCHAIN=0（回到旧键形状，产物字节完全不变）。
+bool toolchain_scoped_module_cache() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_INC_TOOLCHAIN");
+        if (v != nullptr && v[0] == '0' && v[1] == '\0') return false;
+        return true;
+    }();
+    return on;
+}
+
 void set_cache_paths(ModuleUnit& u) {
     // 键 = 逻辑名 + **源码内容**哈希。
     //
@@ -363,6 +399,11 @@ void set_cache_paths(ModuleUnit& u) {
     std::string key = sanitize_symbol(u.name) + "-v" +
                       sanitize_symbol(pyadamas::module_version()) + "-" +
                       pyadamas::hex64(pyadamas::fnv1a64(u.source));
+    // R28：工具链分桶（默认开，=0 回退旧键）。哈希 toolchain_id() 而不是直接
+    // 拼原串：id 里有 exe build-id/全部开关，长度不定且随机器变化；目录名只留
+    // 16 hex。toolchain_id() 是进程内 static，只算一次。
+    if (toolchain_scoped_module_cache())
+        key += "-t" + pyadamas::hex64(pyadamas::fnv1a64(toolchain_id()));
     u.cache_dir = cache_root() + "/" + key;
     u.asm_path = u.cache_dir + "/mod.s";
     u.obj_path = u.cache_dir + "/mod.o";

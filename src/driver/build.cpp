@@ -338,6 +338,8 @@ std::string prog_cache_root() { return cache_root(); }
 bool load_program(const std::string& entry_path, const std::vector<std::string>& include_dirs,
                   Program& p) {
     if (!validate_module_table()) return false;
+    const bool timing = std::getenv("PYADAMAS_TIMING") != nullptr;
+    const auto t_load_begin = std::chrono::steady_clock::now();
     p.include_dirs = include_dirs;
     // 随编译器分发的标准库源码目录：导入方同目录与用户 -I 优先，最后落这里。
     p.include_dirs.emplace_back(pyadamas::stdlib_dir());
@@ -363,10 +365,21 @@ bool load_program(const std::string& entry_path, const std::vector<std::string>&
     p.needs_dynamic_big = std::ranges::any_of(p.order, [](const ModuleUnit* u) {
         return u->mentions_big;
     });
+    if (timing) {
+        size_t parsed = 0;
+        for (auto* u : p.order) parsed += u->ast ? 1 : 0;
+        const auto ms = std::chrono::duration<double, std::milli>(
+                            std::chrono::steady_clock::now() - t_load_begin)
+                            .count();
+        std::fprintf(stderr, "[timing] load=%.1f ms modules=%zu parsed=%zu\n", ms,
+                     p.order.size(), parsed);
+    }
     return true;
 }
 
 bool prepare_program(Program& p, bool emit_objects, bool entry_ir) {
+    const bool timing = std::getenv("PYADAMAS_TIMING") != nullptr;
+    const auto t_prep_begin = std::chrono::steady_clock::now();
     // 0.921（NaN-boxing 实验）：nanbox 模式强制关掉 P3 tag ABI，先验证
     // unknown 域表示本身（tag 通道的裸字流动与 nanbox 编码尚未打通）。
     const char* nb_env = std::getenv("PYADAMAS_NANBOX");
@@ -410,6 +423,12 @@ bool prepare_program(Program& p, bool emit_objects, bool entry_ir) {
         if (emit_objects && p.verbose)
             std::fprintf(stderr, "note: building module %s\n", u->name.c_str());
         if (!build_unit(p, *u, emit_objects, entry_ir)) return false;
+    }
+    if (timing) {
+        const auto ms = std::chrono::duration<double, std::milli>(
+                            std::chrono::steady_clock::now() - t_prep_begin)
+                            .count();
+        std::fprintf(stderr, "[timing] prepare=%.1f ms\n", ms);
     }
     return true;
 }
