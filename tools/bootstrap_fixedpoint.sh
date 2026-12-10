@@ -383,6 +383,9 @@ else
   export PYADAMAS_NO_RA=1 PYADAMAS_FWD_TEMP=0 PYADAMAS_SLOT_FWD=0 PYADAMAS_FWD_GLOBAL=0
   export PYADAMAS_CALL_LEA=0 PYADAMAS_INT_TESTFUSE=0 PYADAMAS_STG_FWD=0 PYADAMAS_LEN_CMP=0
   export PYADAMAS_IDX_FAST=0 PYADAMAS_RA_SLOTALIAS=0
+  # R33：EXIT_DEC_ELIDE 默认翻回开后 -O0 IR 全局释放变 pa_rc_dec_exit（lower.py 只发 rc_dec），
+  # 与 selfhost_asm_diff.sh 同口径固定关掉。
+  export PYADAMAS_EXIT_DEC_ELIDE=0
   c_ir_ok=0; c_asm_ok=0; c_fail=0; c_lines=0
   for f in "$CANON_DIR"/*.py; do
     name=$(basename "$f" .py)
