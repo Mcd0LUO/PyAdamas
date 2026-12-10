@@ -41,6 +41,10 @@ class Node:
     labels: list[str]
     kids: list[Node]
     groups: list[Group]
+    line: int
+    pannot: list[Node]
+    elsebody: list[Node]
+    decorators: list[Node]
     def __init__(self) -> None:
         self.kind = ''
         self.head = ''
@@ -48,6 +52,13 @@ class Node:
         self.labels = []
         self.kids = []
         self.groups = []
+        # 类型检查自举（R29 typecheck）：语句起始物理行；函数形参注释 Node
+        # （按源码顺序，未标注处为占位 Node()）。dump_node 不读这两个字段，
+        # 故 ast 输出仍与 stage0 逐字节一致。
+        self.line = 0
+        self.pannot = []
+        self.elsebody = []
+        self.decorators = []
 
 def new_node(kind: str, head: str) -> Node:
     n: Node = Node()
@@ -1062,9 +1073,13 @@ class Lexer:
 class Parser:
     toks: list[Tok]
     pos: int
+    pending_annots: list[Node]
+    pending_kinds: list[str]
     def __init__(self, toks: list[Tok]) -> None:
         self.toks = toks
         self.pos = 0
+        self.pending_annots = []
+        self.pending_kinds = []
 
     def cur(self) -> Tok:
         return self.toks[self.pos]
@@ -1123,6 +1138,13 @@ class Parser:
         return mod
 
     def parse_statement(self) -> Node:
+        line0: int = self.cur().line
+        n: Node = self.parse_statement_body()
+        if n.line == 0:
+            n.line = line0
+        return n
+
+    def parse_statement_body(self) -> Node:
         k: str = self.cur().kind
         if k == 'INDENT' or k == 'DEDENT':
             raise ValueError('unexpected indent')
@@ -1167,9 +1189,16 @@ class Parser:
             self.adv()
             is_async = True
         if self.at('def'):
-            return self.parse_funcdef(decorators, is_async)
+            # 带装饰器的语句，stage0 诊断行用的是 def/class 所在行（不是 @ 行）。
+            dl0: int = self.cur().line
+            dn: Node = self.parse_funcdef(decorators, is_async)
+            dn.line = dl0
+            return dn
         if self.at('class'):
-            return self.parse_classdef(decorators)
+            dl1: int = self.cur().line
+            dcn: Node = self.parse_classdef(decorators)
+            dcn.line = dl1
+            return dcn
         raise ValueError('expected def/class after decorator')
 
     def parse_suite(self) -> list[Node]:
@@ -1189,7 +1218,10 @@ class Parser:
                 raise ValueError('unexpected end of file')
         else:
             while True:
-                body.append(self.parse_simple_statement())
+                line0: int = self.cur().line
+                ns: Node = self.parse_simple_statement()
+                ns.line = line0
+                body.append(ns)
                 if self.eat(';'):
                     if self.at('NEWLINE') or self.at('END'):
                         break
@@ -1271,7 +1303,7 @@ class Parser:
         if self.at('else'):
             self.adv()
             self.expect(':')
-            self.parse_suite()
+            n.elsebody = self.parse_suite()
         if self.at('finally'):
             self.adv()
             self.expect(':')
@@ -1287,11 +1319,13 @@ class Parser:
         paren_items: bool = self.at('(') and self.paren_with_items()
         if paren_items:
             self.adv()
+        as_targets: list[str] = []
         while True:
             n.kids.append(self.parse_namedexpr())
             if self.at('as'):
                 self.adv()
-                self.parse_target()
+                wt: Node = self.parse_target()
+                self.collect_target_heads(wt, as_targets)
             if not self.eat(','):
                 break
             if paren_items and self.at(')'):
@@ -1300,7 +1334,16 @@ class Parser:
             self.expect(')')
         self.expect(':')
         add_group(n, '', self.parse_suite())
+        n.labels = as_targets
         return n
+
+    def collect_target_heads(self, n: Node, out: list[str]) -> None:
+        if n.kind == 'LEAF' and n.head.startswith('Name('):
+            out.append(n.head[5:len(n.head) - 1])
+            return
+        if n.kind == 'SEQ' and (n.head == 'Tuple' or n.head == 'List'):
+            for kid in n.kids:
+                self.collect_target_heads(kid, out)
 
     def paren_with_items(self) -> bool:
         depth: int = 0
@@ -1347,6 +1390,10 @@ class Parser:
         self.skip_type_params()
         self.expect('(')
         params: str = self.parse_arguments()
+        anns: list[Node] = self.pending_annots
+        self.pending_annots = []
+        kinds: list[str] = self.pending_kinds
+        self.pending_kinds = []
         self.expect(')')
         returns: Node = Node()
         has_ret: bool = False
@@ -1360,6 +1407,9 @@ class Parser:
             head = head + ' async'
         n: Node = new_node('FUNCDEF', head)
         n.params = params
+        n.pannot = anns
+        for kd in kinds:
+            n.labels.append(kd)
         for d in decorators:
             one_group(n, 'decorator:', d)
         if has_ret:
@@ -1374,6 +1424,8 @@ class Parser:
         vararg: str = ''
         kwarg: str = ''
         kwonly: bool = False
+        self.pending_annots = []
+        self.pending_kinds = []
         if self.at(')'):
             return ''
         while True:
@@ -1383,14 +1435,20 @@ class Parser:
                     kwonly = True
                 else:
                     vararg = self.expect('NAME').text
+                    va: Node = Node()
                     if self.eat(':'):
-                        self.parse_annotation_expr()
+                        va = self.parse_annotation_expr()
+                    self.pending_annots.append(va)
+                    self.pending_kinds.append('var')
                     kwonly = True
             elif self.at('**'):
                 self.adv()
                 kwarg = self.expect('NAME').text
+                ka: Node = Node()
                 if self.eat(':'):
-                    self.parse_annotation_expr()
+                    ka = self.parse_annotation_expr()
+                self.pending_annots.append(ka)
+                self.pending_kinds.append('arg')
                 self.eat(',')
                 break
             elif self.at('/'):
@@ -1404,11 +1462,25 @@ class Parser:
             else:
                 aname: str = self.expect('NAME').text
                 entry: str = aname
+                an: Node = Node()
                 if self.eat(':'):
-                    self.parse_annotation_expr()
+                    an = self.parse_annotation_expr()
                     entry = aname + ':<annot>'
+                self.pending_annots.append(an)
+                has_def: int = 0
                 if self.eat('='):
                     self.parse_namedexpr()
+                    has_def = 1
+                if kwonly:
+                    if has_def == 1:
+                        self.pending_kinds.append('kwd')
+                    else:
+                        self.pending_kinds.append('kw')
+                else:
+                    if has_def == 1:
+                        self.pending_kinds.append('posd')
+                    else:
+                        self.pending_kinds.append('pos')
                 if kwonly:
                     kwonly_l.append(aname)
                 else:
@@ -1456,6 +1528,7 @@ class Parser:
         body: list[Node] = self.parse_suite()
         n: Node = new_node('CLASSDEF', 'ClassDef(' + cname + ')')
         n.kids = bases
+        n.decorators = decorators
         add_group(n, 'body:', body)
         return n
 
@@ -1696,27 +1769,35 @@ class Parser:
         if self.at('NAME'):
             module = self.parse_dotted_name()
         self.expect('import')
+        names: list[str] = []
         if self.at('*'):
             self.adv()
+            names.append('*')
         elif self.at('('):
             self.adv()
             while not self.at(')'):
-                self.expect('NAME')
+                nm_imp: str = self.expect('NAME').text
                 if self.at('as'):
                     self.adv()
-                    self.expect('NAME')
+                    nm_imp = self.expect('NAME').text
+                names.append(nm_imp)
                 if not self.eat(','):
                     break
             self.expect(')')
         else:
             while True:
-                self.expect('NAME')
+                nm_imp2: str = self.expect('NAME').text
                 if self.at('as'):
                     self.adv()
-                    self.expect('NAME')
+                    nm_imp2 = self.expect('NAME').text
+                names.append(nm_imp2)
                 if not self.eat(','):
                     break
-        return new_node('LEAF', 'ImportFrom(' + module + ')')
+        n_imp: Node = new_node('LEAF', 'ImportFrom(' + module + ')')
+        # 被导入名记录在 labels（dump_node 的 LEAF 分支只读 head，不影响 ast 输出），
+        # 供自举 typecheck 绑定名字用。
+        n_imp.labels = names
+        return n_imp
 
     # ────────── 表达式 ──────────
     def parse_expr_list(self) -> Node:
@@ -2115,7 +2196,11 @@ class Parser:
             return new_node('LEAF', 'Constant(b' + quote_bytes(merged) + ')')
         if k == 'FLOAT':
             t4: Tok = self.adv()
-            return new_node('LEAF', 'Constant(' + format(t4.fval, '.6g') + ')')
+            fnode: Node = new_node('LEAF', 'Constant(' + format(t4.fval, '.6g') + ')')
+            # labels 标记 float 字面量：dump 的 LEAF 分支不读 labels，ast 输出不变；
+            # 但 %.6g 会把 0.0 打成 '0'，自举 typecheck 需要这个标记区分 int/float。
+            fnode.labels.append('float')
+            return fnode
         if k == 'COMPLEX':
             t5: Tok = self.adv()
             return new_node('LEAF', 'Constant(' + format(t5.fval, '.6g') + 'j)')
@@ -2740,4 +2825,5 @@ def main() -> int:
         sys.stderr.write(str(e2) + chr(10))
         return 2
 
-sys.exit(main())
+if __name__ == '__main__':
+    sys.exit(main())
