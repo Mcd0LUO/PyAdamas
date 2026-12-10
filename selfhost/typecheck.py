@@ -16,7 +16,7 @@
 # 用法: typecheck.py <file.py>
 
 import sys
-from parser import Lexer, Parser, Node, Group, Tok
+from parser import Lexer, Parser, Node, Group, Tok, ArgRec
 
 
 class Ty:
@@ -118,6 +118,10 @@ def ty_name(t: Ty) -> str:
         for e2 in t.elems:
             parts2.append(ty_name(e2))
         return ' | '.join(parts2)
+    if t.k == 'class' or t.k == 'classobj' or t.k == 'struct':
+        if t.clsname != '':
+            return t.clsname
+        return t.k
     return t.k
 
 
@@ -303,6 +307,74 @@ def is_num_kind(k: str) -> int:
     return 0
 
 
+def ty_has_hole(t: Ty) -> int:
+    # 标注里的「裸容器洞」近似：容器元素为 unknown（stage0 的 fresh_hole 在自举
+    # 侧不可区分，这里按 unknown 元素过近似；仅用于 return 的 float 存储检查）。
+    if t.k == 'list' or t.k == 'set':
+        if len(t.elems) == 0:
+            return 0
+        if t.elems[0].k == 'unknown':
+            return 1
+        return ty_has_hole(t.elems[0])
+    if t.k == 'dict':
+        if len(t.elems) < 2:
+            return 0
+        if t.elems[0].k == 'unknown' or t.elems[1].k == 'unknown':
+            return 1
+        if ty_has_hole(t.elems[0]) == 1 or ty_has_hole(t.elems[1]) == 1:
+            return 1
+        return 0
+    if t.k == 'tuple':
+        if len(t.elems) == 0:
+            return 0
+        for e in t.elems:
+            if e.k == 'unknown' or ty_has_hole(e) == 1:
+                return 1
+        return 0
+    if t.k == 'union':
+        for e2 in t.elems:
+            if ty_has_hole(e2) == 1:
+                return 1
+        return 0
+    return 0
+
+def ret_slot_mismatch(want: Ty, got: Ty, depth: int) -> int:
+    # stage0 return_slot_mismatch 的对应：嵌套槽位（depth>0）里 float 与非 float
+    # 不能互转（int 字面量进 float 存储槽会把整型位模式当 double 读）。
+    if depth > 6 or want.k == 'unknown' or got.k == 'unknown':
+        return 0
+    if depth > 0:
+        wf: int = 0
+        gf: int = 0
+        if want.k == 'float':
+            wf = 1
+        if got.k == 'float':
+            gf = 1
+        if wf != gf:
+            return 1
+    if want.k != got.k:
+        return 0
+    if want.k == 'list' or want.k == 'set':
+        if len(want.elems) == 0 or len(got.elems) == 0:
+            return 0
+        return ret_slot_mismatch(want.elems[0], got.elems[0], depth + 1)
+    if want.k == 'dict':
+        if len(want.elems) < 2 or len(got.elems) < 2:
+            return 0
+        if ret_slot_mismatch(want.elems[0], got.elems[0], depth + 1) == 1:
+            return 1
+        return ret_slot_mismatch(want.elems[1], got.elems[1], depth + 1)
+    if want.k == 'tuple':
+        if len(want.elems) != len(got.elems):
+            return 0
+        i: int = 0
+        while i < len(want.elems):
+            if ret_slot_mismatch(want.elems[i], got.elems[i], depth + 1) == 1:
+                return 1
+            i += 1
+        return 0
+    return 0
+
 def is_int_kind(k: str) -> int:
     if k == 'int' or k == 'bool':
         return 1
@@ -421,10 +493,12 @@ class MethodInfo:
     name: str
     sig: FuncSig
     kind: str
+    owner: str
     def __init__(self) -> None:
         self.name = ''
         self.sig = FuncSig()
         self.kind = 'inst'
+        self.owner = ''
 
 
 class ClassInfo:
@@ -486,10 +560,12 @@ class FuncSig:
     pos_names: list[str]
     pos_tys: list[Ty]
     pos_defs: list[int]
+    pos_deff: list[int]
     posonly: int
     kw_names: list[str]
     kw_tys: list[Ty]
     kw_defs: list[int]
+    kw_deff: list[int]
     has_vararg: int
     vararg_ty: Ty
     has_kwarg: int
@@ -502,10 +578,14 @@ class FuncSig:
         self.pos_names = []
         self.pos_tys = []
         self.pos_defs = []
+        # R31：默认值字面量是否为 float（stage0 的 default_lit float 证据；
+        # 用于未标注形参推断与 override float 槽检查）。
+        self.pos_deff = []
         self.posonly = 0
         self.kw_names = []
         self.kw_tys = []
         self.kw_defs = []
+        self.kw_deff = []
         self.has_vararg = 0
         self.vararg_ty = t_unknown()
         self.has_kwarg = 0
@@ -529,6 +609,9 @@ def ann_ty(n: Node) -> Ty:
                 return Ty('float')
             if nm == 'bytes':
                 return Ty('bytes')
+            if nm == 'file':
+                # 内建文件类型（stage0 的 file）：open() 返回、file 形参标注。
+                return Ty('file')
             if nm == 'list':
                 return t_ann(t_list(t_unknown()))
             if nm == 'dict':
@@ -605,6 +688,385 @@ def ann_ty(n: Node) -> Ty:
         return t_tuple(its)
     return t_unknown()
 
+
+# ────────── R31: match 模式解析（parser 记录的 case 模式 token 文本 → 轻量模式树） ──────────
+# parser.parse_match 把每个 case 的模式 token 文本用空格连接存进 Node.patterns；
+# 这里重新 lex 后做模式语义检查（__match_args__/OR 绑定名/映射重复键）。dump 不读这些字段。
+
+class Pat:
+    kind: str
+    name: str
+    kids: list[Pat]
+    keys: list[str]
+    npos: int
+    def __init__(self) -> None:
+        self.kind = ''
+        self.name = ''
+        self.kids = []
+        self.keys = []
+        self.npos = 0
+
+def pat_lit_kind(k: str) -> int:
+    if k == 'INT' or k == 'INTU64' or k == 'INTBIG' or k == 'FLOAT' or k == 'COMPLEX':
+        return 1
+    if k == 'STRING' or k == 'FSTRING' or k == 'TSTRING' or k == 'BYTES':
+        return 1
+    if k == 'True' or k == 'False' or k == 'None':
+        return 1
+    return 0
+
+def pat_tokens(src: str) -> list[Tok]:
+    toks: list[Tok] = Lexer(src + chr(10)).run()
+    out: list[Tok] = []
+    for t in toks:
+        k: str = t.kind
+        if k == 'NEWLINE' or k == 'INDENT' or k == 'DEDENT' or k == 'END' or k == ';':
+            continue
+        out.append(t)
+    return out
+
+def pat_uniq(items: list[str]) -> list[str]:
+    out: list[str] = []
+    i: int = 0
+    while i < len(items):
+        if str_list_has(out, items[i]) == 0:
+            out.append(items[i])
+        i += 1
+    return out
+
+def pat_set_eq(a: list[str], b: list[str]) -> int:
+    if len(a) != len(b):
+        return 0
+    i: int = 0
+    while i < len(a):
+        if str_list_has(b, a[i]) == 0:
+            return 0
+        i += 1
+    return 1
+
+class PatParser:
+    toks: list[Tok]
+    pos: int
+    def __init__(self, toks: list[Tok]) -> None:
+        self.toks = toks
+        self.pos = 0
+    def cur(self) -> Tok:
+        if self.pos < len(self.toks):
+            return self.toks[self.pos]
+        t: Tok = Tok()
+        t.kind = 'END'
+        return t
+    def pk(self, off: int) -> Tok:
+        idx: int = self.pos + off
+        if idx < len(self.toks):
+            return self.toks[idx]
+        t2: Tok = Tok()
+        t2.kind = 'END'
+        return t2
+    def at(self, kind: str) -> int:
+        if self.cur().kind == kind:
+            return 1
+        return 0
+    def adv(self) -> Tok:
+        t: Tok = self.cur()
+        self.pos += 1
+        return t
+    def eat(self, kind: str) -> int:
+        if self.at(kind) == 1:
+            self.adv()
+            return 1
+        return 0
+    def parse_pat(self) -> Pat:
+        p: Pat = self.parse_or()
+        if self.at('as') == 1:
+            self.adv()
+            nm: str = self.adv().text
+            a: Pat = Pat()
+            a.kind = 'as'
+            a.name = nm
+            a.kids.append(p)
+            return a
+        return p
+    def parse_or(self) -> Pat:
+        p: Pat = self.parse_closed()
+        if self.at('|') == 0:
+            return p
+        alts: list[Pat] = [p]
+        while self.eat('|') == 1:
+            alts.append(self.parse_closed())
+        o: Pat = Pat()
+        o.kind = 'or'
+        o.kids = alts
+        return o
+    def skip_lit_tail(self) -> None:
+        while self.at('+') == 1 or self.at('-') == 1:
+            nk: str = self.pk(1).kind
+            if nk == 'INT' or nk == 'INTU64' or nk == 'INTBIG' or nk == 'FLOAT' or nk == 'COMPLEX':
+                self.adv()
+                self.adv()
+            else:
+                break
+    def parse_closed(self) -> Pat:
+        t: Tok = self.cur()
+        k: str = t.kind
+        if k == '[':
+            return self.parse_seq(']')
+        if k == '(':
+            return self.parse_seq(')')
+        if k == '{':
+            return self.parse_map()
+        if k == '*':
+            self.adv()
+            p: Pat = Pat()
+            p.kind = 'star'
+            p.name = self.adv().text
+            return p
+        if k == '**':
+            self.adv()
+            p2: Pat = Pat()
+            p2.kind = 'dstar'
+            p2.name = self.adv().text
+            return p2
+        if k == '-':
+            self.adv()
+            inner: Pat = self.parse_closed()
+            pl: Pat = Pat()
+            pl.kind = 'lit'
+            return pl
+        if pat_lit_kind(k) == 1:
+            self.adv()
+            self.skip_lit_tail()
+            p3: Pat = Pat()
+            p3.kind = 'lit'
+            return p3
+        if k == 'NAME':
+            nm: str = self.adv().text
+            if self.at('.') == 1:
+                while self.eat('.') == 1:
+                    nm = nm + '.' + self.adv().text
+                if self.at('(') == 1:
+                    return self.parse_class(nm)
+                pv: Pat = Pat()
+                pv.kind = 'value'
+                pv.name = nm
+                return pv
+            if self.at('(') == 1:
+                return self.parse_class(nm)
+            pc: Pat = Pat()
+            if nm == '_':
+                pc.kind = 'wild'
+            else:
+                pc.kind = 'capture'
+                pc.name = nm
+            return pc
+        self.adv()
+        pu: Pat = Pat()
+        pu.kind = 'unknown'
+        return pu
+    def parse_seq(self, close: str) -> Pat:
+        self.adv()
+        p: Pat = Pat()
+        p.kind = 'seq'
+        trailing: int = 0
+        count: int = 0
+        while self.at(close) == 0:
+            if self.at('END') == 1:
+                raise ValueError('unterminated sequence pattern')
+            p.kids.append(self.parse_pat())
+            count += 1
+            if self.eat(',') == 1:
+                trailing = 1
+                continue
+            trailing = 0
+            break
+        if self.at(close) == 0:
+            raise ValueError('unterminated sequence pattern')
+        self.adv()
+        if close == ')' and count == 1 and trailing == 0:
+            return p.kids[0]
+        return p
+    def parse_map(self) -> Pat:
+        self.adv()
+        p: Pat = Pat()
+        p.kind = 'map'
+        while self.at('}') == 0:
+            if self.at('END') == 1:
+                raise ValueError('unterminated mapping pattern')
+            if self.at('**') == 1:
+                self.adv()
+                p.name = self.adv().text
+            else:
+                key: str = ''
+                depth: int = 0
+                while True:
+                    kk: str = self.cur().kind
+                    if depth == 0 and kk == ':':
+                        break
+                    if kk == 'END':
+                        raise ValueError('bad mapping key')
+                    if kk == '(' or kk == '[' or kk == '{':
+                        depth += 1
+                    elif kk == ')' or kk == ']' or kk == '}':
+                        depth -= 1
+                    key += self.adv().text
+                self.adv()
+                p.keys.append(key)
+                p.kids.append(self.parse_pat())
+            if self.eat(',') == 0:
+                break
+        if self.at('}') == 0:
+            raise ValueError('unterminated mapping pattern')
+        self.adv()
+        return p
+    def parse_class(self, name: str) -> Pat:
+        self.adv()
+        p: Pat = Pat()
+        p.kind = 'class'
+        p.name = name
+        while self.at(')') == 0:
+            if self.at('END') == 1:
+                raise ValueError('unterminated class pattern')
+            if self.cur().kind == 'NAME' and self.pk(1).kind == '=':
+                self.adv()
+                self.adv()
+                p.kids.append(self.parse_pat())
+            else:
+                p.kids.append(self.parse_pat())
+                p.npos += 1
+            if self.eat(',') == 0:
+                break
+        if self.at(')') == 0:
+            raise ValueError('unterminated class pattern')
+        self.adv()
+        return p
+
+def pat_names(p: Pat, out: list[str]) -> None:
+    k: str = p.kind
+    if k == 'capture':
+        if len(p.name) > 0 and p.name != '_':
+            out.append(p.name)
+        return
+    if k == 'as':
+        if len(p.name) > 0 and p.name != '_':
+            out.append(p.name)
+        for kid in p.kids:
+            pat_names(kid, out)
+        return
+    if k == 'seq' or k == 'or':
+        for kid2 in p.kids:
+            pat_names(kid2, out)
+        return
+    if k == 'map':
+        for kid3 in p.kids:
+            pat_names(kid3, out)
+        if len(p.name) > 0 and p.name != '_':
+            out.append(p.name)
+        return
+    if k == 'class':
+        for kid4 in p.kids:
+            pat_names(kid4, out)
+        return
+    if k == 'star' or k == 'dstar':
+        if len(p.name) > 0 and p.name != '_':
+            out.append(p.name)
+        return
+
+def str_list_idx(items: list[str], s: str) -> int:
+    i: int = 0
+    while i < len(items):
+        if items[i] == s:
+            return i
+        i += 1
+    return -1
+
+# ────────── R31: 未标注形参/返回的单态推断（stage0 infer 的最小子集） ──────────
+# 规则与 stage0 对齐：未标注形参按调用点实参字面量回填（单态）；同一形参同时出现
+# float 与非 float 证据时报错（float 槽与整型槽 ABI 不同，不能混用）。省略实参时
+# 默认字面量也是证据；None 默认值记 omitted_none，之后出现 float 实参报同一错误。
+# 未标注返回类型只在「所有调用点实参都是字面量 + 函数体返回表达式可静态定型 +
+# 最后一条语句必然终止」时回填，保证不引入新的误报。
+
+class InferredParam:
+    name: str
+    annotated: int
+    has_default: int
+    default_ty: Ty
+    state: str
+    other_ty: Ty
+    other_multi: int
+    def __init__(self) -> None:
+        self.name = ''
+        self.annotated = 0
+        self.has_default = 0
+        self.default_ty = t_unknown()
+        self.state = ''
+        self.other_ty = t_unknown()
+        self.other_multi = 0
+
+class UntypedFn:
+    name: str
+    node: Node
+    params: list[InferredParam]
+    ncalls: int
+    all_calls_typed: int
+    filled: int
+    ret_ty: Ty
+    def __init__(self) -> None:
+        self.name = ''
+        self.node = Node()
+        self.params = []
+        self.ncalls = 0
+        self.all_calls_typed = 1
+        self.filled = 0
+        self.ret_ty = t_unknown()
+
+def infer_find(fns: list[UntypedFn], name: str) -> UntypedFn:
+    for f in fns:
+        if f.name == name:
+            return f
+    return UntypedFn()
+
+def infer_param_idx(fn: UntypedFn, name: str) -> int:
+    i: int = 0
+    while i < len(fn.params):
+        if fn.params[i].name == name:
+            return i
+        i += 1
+    return -1
+
+def infer_lit_ty(n: Node) -> Ty:
+    k: str = n.kind
+    if k == 'LEAF':
+        h: str = n.head
+        if h.startswith('Constant('):
+            if len(n.labels) > 0 and n.labels[0] == 'float':
+                return Ty('float')
+            inner: str = harg(h)
+            if inner == 'True' or inner == 'False':
+                return Ty('bool')
+            if inner == 'None':
+                return Ty('none')
+            if inner.startswith('b' + chr(34)) or inner.startswith('b' + chr(39)):
+                return Ty('bytes')
+            if inner.startswith(chr(34)) or inner.startswith(chr(39)):
+                return Ty('str')
+            if inner.startswith('big ') or inner.endswith('u64'):
+                return Ty('int')
+            if inner.endswith('j'):
+                return t_unknown()
+            if inner.find('.') >= 0 or inner.find('e') >= 0 or inner.find('E') >= 0:
+                return Ty('float')
+            return Ty('int')
+        return t_unknown()
+    if k == 'BIN':
+        if n.head == 'UnaryOp(-)' or n.head == 'UnaryOp(+)':
+            if len(n.kids) > 0:
+                it: Ty = infer_lit_ty(n.kids[0])
+                if it.k == 'int' or it.k == 'float' or it.k == 'bool':
+                    return it
+            return t_unknown()
+        return t_unknown()
+    return t_unknown()
 
 def builtin_names() -> list[str]:
     names: list[str] = []
@@ -945,6 +1407,7 @@ class Checker:
             if vs.name != '':
                 vs.ty = t_classobj(sn)
         self.build_types(mod.kids)
+        self.infer_untyped(mod.kids)
         self.check_block(mod.kids)
         self.scopes.pop()
 
@@ -1026,7 +1489,12 @@ class Checker:
                         # from c import X：C 库免写直调（无声明可查，只做保守检查）。
                         self.bind_scope(bindnm, Ty('cfunc'))
                     else:
-                        self.bind_scope(bindnm, t_unknown())
+                        # io.StringIO/BytesIO 是 stage0 内建类（构造函数产出实例，
+                        # 不能进 file 形参）；这里按类对象建模，其余导入名保守放行。
+                        if mod == 'io' and (bindnm == 'StringIO' or bindnm == 'BytesIO'):
+                            self.bind_scope(bindnm, t_classobj(bindnm))
+                        else:
+                            self.bind_scope(bindnm, t_unknown())
             return
         rest: str = h[h.find(' ') + 1:]
         parts: list[str] = rest.split(',')
@@ -1155,6 +1623,8 @@ class Checker:
                 entries.append(p)
         anns: list[Node] = st.pannot
         kinds: list[str] = st.labels
+        di: int = 0
+        ki: int = 0
         i: int = 0
         while i < len(entries):
             e: str = entries[i]
@@ -1498,6 +1968,7 @@ class Checker:
                 mi: MethodInfo = MethodInfo()
                 mi.name = strip_async_name(harg(bst.head))
                 mi.sig = self.parse_sig(bst)
+                mi.owner = ci.name
                 if len(bst.groups) > 0 and bst.groups[0].label == 'decorator:':
                     for dnode in bst.groups[0].kids:
                         dn2: str = ''
@@ -1825,10 +2296,16 @@ class Checker:
                 pn: str = e[:len(e) - 1]
                 sig.pos_names.append(pn)
                 sig.pos_tys.append(ty)
+                flag: int = 0
                 if kind == 'posd':
                     sig.pos_defs.append(1)
+                    if di < len(st.defaults):
+                        if infer_lit_ty(st.defaults[di]).k == 'float':
+                            flag = 1
+                    di += 1
                 else:
                     sig.pos_defs.append(0)
+                sig.pos_deff.append(flag)
                 sig.posonly += 1
             elif e.startswith('**'):
                 sig.has_kwarg = 1
@@ -1839,10 +2316,16 @@ class Checker:
             elif kind == 'kw' or kind == 'kwd':
                 sig.kw_names.append(e)
                 sig.kw_tys.append(ty)
+                flag2: int = 0
                 if kind == 'kwd':
                     sig.kw_defs.append(1)
+                    if ki < len(st.kw_defaults):
+                        if infer_lit_ty(st.kw_defaults[ki]).k == 'float':
+                            flag2 = 1
+                    ki += 1
                 else:
                     sig.kw_defs.append(0)
+                sig.kw_deff.append(flag2)
             else:
                 marker: int = e.find(':<annot>')
                 pe: str = e
@@ -1850,10 +2333,16 @@ class Checker:
                     pe = e[:marker]
                 sig.pos_names.append(pe)
                 sig.pos_tys.append(ty)
+                flag3: int = 0
                 if kind == 'posd':
                     sig.pos_defs.append(1)
+                    if di < len(st.defaults):
+                        if infer_lit_ty(st.defaults[di]).k == 'float':
+                            flag3 = 1
+                    di += 1
                 else:
                     sig.pos_defs.append(0)
+                sig.pos_deff.append(flag3)
             i += 1
         for g in st.groups:
             if g.label == 'returns:':
@@ -1869,6 +2358,530 @@ class Checker:
 
 
     # ────────── 语句 ──────────
+    # ────────── R31: match 模式检查 ──────────
+    def check_match(self, st: Node) -> None:
+        i: int = 0
+        while i < len(st.patterns):
+            line: int = st.line
+            if i < len(st.pat_lines):
+                line = st.pat_lines[i]
+            pp: Pat = Pat()
+            parsed: int = 0
+            try:
+                ptoks: list[Tok] = pat_tokens(st.patterns[i])
+                pp = PatParser(ptoks).parse_pat()
+                parsed = 1
+            except ValueError:
+                if self.err_seen == 1:
+                    raise
+            if parsed == 1:
+                self.check_pat(pp, line)
+            i += 1
+
+    def check_pat(self, p: Pat, line: int) -> None:
+        k: str = p.kind
+        if k == 'or':
+            base: list[str] = []
+            pat_names(p.kids[0], base)
+            base = pat_uniq(base)
+            bad: int = 0
+            m: int = 1
+            while m < len(p.kids):
+                cur: list[str] = []
+                pat_names(p.kids[m], cur)
+                cur = pat_uniq(cur)
+                if pat_set_eq(base, cur) == 0:
+                    bad = 1
+                m += 1
+            if bad == 1:
+                self.fail(line, 'alternative patterns bind different names')
+                return
+            for kid in p.kids:
+                self.check_pat(kid, line)
+            return
+        if k == 'map':
+            j: int = 0
+            while j < len(p.keys):
+                c: int = 0
+                t: int = 0
+                while t < len(p.keys):
+                    if p.keys[t] == p.keys[j]:
+                        c += 1
+                    t += 1
+                if c > 1:
+                    self.fail(line, 'mapping pattern checks duplicate key')
+                    return
+                j += 1
+            for kid2 in p.kids:
+                self.check_pat(kid2, line)
+            return
+        if k == 'class':
+            if p.npos > 0:
+                self.check_class_pat(p, line)
+            for kid3 in p.kids:
+                self.check_pat(kid3, line)
+            return
+        for kid4 in p.kids:
+            self.check_pat(kid4, line)
+
+    def check_class_pat(self, p: Pat, line: int) -> None:
+        nm: str = p.name
+        if nm.find('.') >= 0:
+            return
+        ci: ClassInfo = self.find_class(nm)
+        if ci.name == '':
+            return
+        if ci.uncertain == 1 or ci.unknown_base == 1:
+            return
+        if ci.is_dc == 1:
+            return
+        if self.class_has_attr(ci, '__match_args__') == 1:
+            return
+        self.fail(line, q(nm) + ' has no __match_args__ for positional patterns')
+
+    # ────────── R31: 未标注函数单态推断 ──────────
+
+    # ────────── R31: 方法默认值 float 槽与 override 的兼容性 ──────────
+    def check_method_default_use(self, m: MethodInfo, msig: FuncSig, arg_tys: list[Ty], nkw: int, line: int) -> None:
+        if nkw > 0:
+            return
+        ssig: FuncSig = msig
+        if m.kind == 'inst' or m.kind == 'class':
+            ssig = self.strip_self_sig(msig)
+        elif m.kind != 'static':
+            return
+        hit: int = 0
+        i: int = len(arg_tys)
+        while i < len(ssig.pos_names):
+            if i < len(ssig.pos_defs) and i < len(ssig.pos_deff):
+                if ssig.pos_defs[i] == 1 and ssig.pos_deff[i] == 1:
+                    hit = 1
+            i += 1
+        k: int = 0
+        while k < len(ssig.kw_names):
+            if k < len(ssig.kw_defs) and k < len(ssig.kw_deff):
+                if ssig.kw_defs[k] == 1 and ssig.kw_deff[k] == 1:
+                    hit = 1
+            k += 1
+        if hit == 0:
+            return
+        self.check_method_float_defaults(m, line)
+
+    def check_method_float_defaults(self, m: MethodInfo, line: int) -> None:
+        owner: str = m.owner
+        if owner == '':
+            return
+        if self.find_class(owner).name == '':
+            return
+        for c in self.classes:
+            if c.name == owner:
+                continue
+            rel: int = 0
+            if self.class_is_sub(c.name, owner) == 1:
+                rel = 1
+            elif self.class_is_sub(owner, c.name) == 1:
+                rel = 1
+            if rel == 0:
+                continue
+            m3: MethodInfo = self.class_method(c, m.name)
+            if m3.name == '':
+                continue
+            if m3.owner == owner:
+                continue
+            if m3.kind != 'inst' and m3.kind != 'class':
+                continue
+            if self.sig_slots_diff(m.sig, m3.sig) == 1:
+                self.fail(m.sig.line, "default of " + q(owner + '.' + m.name) + " infers float slots incompatible with override " + q(c.name + '.' + m.name) + "; use compatible parameter annotations")
+
+    def class_is_sub(self, child: str, base: str) -> int:
+        ci: ClassInfo = self.find_class(child)
+        if ci.name == '':
+            return 0
+        for b in ci.bases:
+            if b == base:
+                return 1
+            if self.class_is_sub(b, base) == 1:
+                return 1
+        return 0
+
+    def sig_slots_diff(self, a: FuncSig, b: FuncSig) -> int:
+        if len(a.pos_tys) != len(b.pos_tys):
+            return 1
+        if len(a.kw_tys) != len(b.kw_tys):
+            return 1
+        i: int = 0
+        while i < len(a.pos_tys):
+            af: int = 0
+            if a.pos_tys[i].k == 'float':
+                af = 1
+            if i < len(a.pos_defs) and i < len(a.pos_deff):
+                if a.pos_defs[i] == 1 and a.pos_deff[i] == 1:
+                    af = 1
+            bf: int = 0
+            if b.pos_tys[i].k == 'float':
+                bf = 1
+            if af != bf:
+                return 1
+            i += 1
+        k: int = 0
+        while k < len(a.kw_tys):
+            af2: int = 0
+            if a.kw_tys[k].k == 'float':
+                af2 = 1
+            if k < len(a.kw_defs) and k < len(a.kw_deff):
+                if a.kw_defs[k] == 1 and a.kw_deff[k] == 1:
+                    af2 = 1
+            bf2: int = 0
+            if b.kw_tys[k].k == 'float':
+                bf2 = 1
+            if af2 != bf2:
+                return 1
+            k += 1
+        return 0
+
+    def infer_untyped(self, stmts: list[Node]) -> None:
+        fns: list[UntypedFn] = []
+        for st in stmts:
+            if st.kind == 'FUNCDEF':
+                uf: UntypedFn = self.infer_collect_fn(st)
+                if uf.name != '':
+                    fns.append(uf)
+        if len(fns) == 0:
+            return
+        for st2 in stmts:
+            self.infer_walk_node(st2, 0, fns)
+        self.infer_ret_types(fns)
+
+    def infer_collect_fn(self, st: Node) -> UntypedFn:
+        uf: UntypedFn = UntypedFn()
+        if st.head.endswith(' async'):
+            return uf
+        decorated: int = 0
+        if len(st.groups) > 0 and st.groups[0].label == 'decorator:':
+            decorated = 1
+        if decorated == 1:
+            return uf
+        uf.name = strip_async_name(harg(st.head))
+        uf.node = st
+        ai: list[ArgRec] = st.args_info
+        labels: list[str] = st.labels
+        di: int = 0
+        ki: int = 0
+        i: int = 0
+        nfree: int = 0
+        while i < len(ai):
+            a: ArgRec = ai[i]
+            kind: str = ''
+            if i < len(labels):
+                kind = labels[i]
+            ispos: int = 0
+            if a.kind == 'posonly' or a.kind == 'arg':
+                ispos = 1
+            elif a.kind != 'kwonly':
+                i += 1
+                continue
+            p: InferredParam = InferredParam()
+            p.name = a.name
+            if a.ann.kind != '':
+                p.annotated = 1
+            else:
+                nfree += 1
+            if kind == 'posd':
+                p.has_default = 1
+                if di < len(st.defaults):
+                    p.default_ty = infer_lit_ty(st.defaults[di])
+                di += 1
+            elif kind == 'kwd':
+                p.has_default = 1
+                if ki < len(st.kw_defaults):
+                    p.default_ty = infer_lit_ty(st.kw_defaults[ki])
+                ki += 1
+            uf.params.append(p)
+            i += 1
+        if nfree == 0:
+            return UntypedFn()
+        return uf
+
+    def infer_walk_node(self, n: Node, line: int, fns: list[UntypedFn]) -> None:
+        if n.line > 0:
+            line = n.line
+        if n.kind == 'CALL':
+            self.infer_process_call(n, line, fns)
+        for kid in n.kids:
+            self.infer_walk_node(kid, line, fns)
+        for g in n.groups:
+            for kid2 in g.kids:
+                self.infer_walk_node(kid2, line, fns)
+
+    def infer_process_call(self, n: Node, line: int, fns: list[UntypedFn]) -> None:
+        fnode: Node = Node()
+        arg_nodes: list[Node] = []
+        kw_names: list[str] = []
+        kw_nodes: list[Node] = []
+        star: int = 0
+        for g in n.groups:
+            if g.label == 'func:' and len(g.kids) > 0:
+                fnode = g.kids[0]
+            elif g.label == 'args:':
+                for kid in g.kids:
+                    arg_nodes.append(kid)
+            elif g.label == 'keyword **:':
+                star = 1
+            elif g.label.startswith('keyword '):
+                kw_names.append(g.label[8:len(g.label) - 1])
+                if len(g.kids) > 0:
+                    kw_nodes.append(g.kids[0])
+                else:
+                    star = 1
+        if fnode.kind != 'LEAF' or not fnode.head.startswith('Name('):
+            return
+        fn: UntypedFn = infer_find(fns, harg(fnode.head))
+        if fn.name == '':
+            return
+        fname: str = fn.name
+        fn.ncalls += 1
+        if star == 1:
+            # *args / **kwargs 调用点证据不完整：禁止用别的调用点回填返回类型。
+            fn.all_calls_typed = 0
+            return
+        i: int = 0
+        while i < len(arg_nodes):
+            an: Node = arg_nodes[i]
+            if an.kind == 'BIN' and an.head == 'Starred':
+                fn.all_calls_typed = 0
+                return
+            aty: Ty = infer_lit_ty(an)
+            if aty.k == 'unknown':
+                fn.all_calls_typed = 0
+            if i < len(fn.params):
+                self.infer_apply(fn.params[i], aty, 0, fname, line)
+            i += 1
+        j: int = 0
+        while j < len(kw_names):
+            kty: Ty = infer_lit_ty(kw_nodes[j])
+            if kty.k == 'unknown':
+                fn.all_calls_typed = 0
+            pi: int = infer_param_idx(fn, kw_names[j])
+            if pi >= 0:
+                self.infer_apply(fn.params[pi], kty, 0, fname, line)
+            j += 1
+        k: int = len(arg_nodes)
+        while k < len(fn.params):
+            p: InferredParam = fn.params[k]
+            if p.has_default == 1 and str_list_has(kw_names, p.name) == 0:
+                self.infer_apply(p, p.default_ty, 1, fname, line)
+            k += 1
+
+    def infer_apply(self, p: InferredParam, ev: Ty, is_def: int, fname: str, line: int) -> None:
+        if p.annotated == 1:
+            return
+        kind: str = ''
+        if ev.k == 'float':
+            kind = 'float'
+        elif ev.k == 'int' or ev.k == 'bool' or ev.k == 'str' or ev.k == 'bytes':
+            kind = 'other'
+        elif ev.k == 'none':
+            if is_def == 1:
+                kind = 'none_def'
+            else:
+                kind = 'none_arg'
+        else:
+            return
+        msg: str = 'argument ' + q(p.name) + ' of ' + q(fname) + ' is used with both float and non-float values; annotate the parameter type'
+        if kind == 'float':
+            if p.state == 'other' or p.state == 'none':
+                self.fail(line, msg)
+            p.state = 'float'
+            return
+        if kind == 'other':
+            if p.state == 'float':
+                self.fail(line, msg)
+            if p.state == '' or p.state == 'other':
+                if p.state == 'other' and p.other_multi == 0:
+                    if p.other_ty.k != ev.k:
+                        p.other_multi = 1
+                else:
+                    p.other_ty = ev
+                p.state = 'other'
+            return
+        if kind == 'none_def':
+            if p.state == 'float':
+                self.fail(line, msg)
+            if p.state == '':
+                p.state = 'none'
+            return
+        # 显式 None 实参：stage0 同样记 omitted_none；已单态成 float 的形参与
+        # None 的表示不同（None == +0.0 位模式），按混用报错。
+        if p.state == 'float':
+            self.fail(line, msg)
+        if p.state == '':
+            p.state = 'none'
+
+    def infer_param_ty(self, p: InferredParam) -> Ty:
+        if p.state == 'float':
+            return Ty('float')
+        if p.state == 'other' and p.other_multi == 0:
+            return p.other_ty
+        return t_unknown()
+
+    def infer_ret_types(self, fns: list[UntypedFn]) -> None:
+        rounds: int = 0
+        while rounds < 3:
+            changed: int = 0
+            for fn in fns:
+                if fn.filled == 1 or fn.ncalls == 0 or fn.all_calls_typed == 0:
+                    continue
+                sig: FuncSig = self.find_func(fn.name)
+                if sig.name == '' or sig.has_ret == 1:
+                    continue
+                body: list[Node] = []
+                for g in fn.node.groups:
+                    if g.label == 'body:':
+                        body = g.kids
+                if len(body) == 0:
+                    continue
+                if self.has_yield_in(body) == 1:
+                    continue
+                if self.terminates(body[len(body) - 1]) == 0:
+                    continue
+                names: list[str] = []
+                tys: list[Ty] = []
+                for p in fn.params:
+                    names.append(p.name)
+                    tys.append(self.infer_param_ty(p))
+                rt: Ty = self.infer_body_ret(body, names, tys, fns)
+                if rt.k != 'unknown' and rt.k != 'none':
+                    fn.ret_ty = rt
+                    fn.filled = 1
+                    sig.has_ret = 1
+                    sig.ret = rt
+                    changed = 1
+            if changed == 0:
+                break
+            rounds += 1
+
+    def infer_body_ret(self, body: list[Node], names: list[str], tys: list[Ty], fns: list[UntypedFn]) -> Ty:
+        rets: list[Node] = []
+        for st in body:
+            self.infer_collect_rets(st, rets)
+        if len(rets) == 0:
+            return t_unknown()
+        out: Ty = t_unknown()
+        first: int = 1
+        for r in rets:
+            rt: Ty = Ty('none')
+            if len(r.kids) > 0:
+                k0: Node = r.kids[0]
+                if k0.kind == 'SEQ' and k0.head == 'Tuple':
+                    items: list[Ty] = []
+                    for ik in k0.kids:
+                        it2: Ty = self.infer_expr(ik, names, tys, fns)
+                        if it2.k == 'unknown':
+                            items = []
+                            break
+                        items.append(it2)
+                    if len(items) == 0:
+                        return t_unknown()
+                    rt = t_tuple(items)
+                else:
+                    rt = self.infer_expr(k0, names, tys, fns)
+            if rt.k == 'unknown':
+                return t_unknown()
+            if first == 1:
+                out = rt
+                first = 0
+            else:
+                out = join_ty(out, rt)
+                if out.k == 'unknown':
+                    return t_unknown()
+        return out
+
+    def infer_collect_rets(self, n: Node, out: list[Node]) -> None:
+        k: str = n.kind
+        if k == 'FUNCDEF' or k == 'LAMBDA' or k == 'CLASSDEF':
+            return
+        if k == 'BIN' and n.head == 'Return':
+            out.append(n)
+            return
+        for kid in n.kids:
+            self.infer_collect_rets(kid, out)
+        for g in n.groups:
+            for kid2 in g.kids:
+                self.infer_collect_rets(kid2, out)
+
+    def infer_expr(self, n: Node, names: list[str], tys: list[Ty], fns: list[UntypedFn]) -> Ty:
+        k: str = n.kind
+        if k == 'LEAF':
+            h: str = n.head
+            if h.startswith('Name('):
+                idx: int = str_list_idx(names, harg(h))
+                if idx >= 0:
+                    return tys[idx]
+                return t_unknown()
+            if h.startswith('Constant('):
+                return infer_lit_ty(n)
+            return t_unknown()
+        if k == 'SEQ':
+            if n.head == 'Tuple':
+                items: list[Ty] = []
+                for kid in n.kids:
+                    it: Ty = self.infer_expr(kid, names, tys, fns)
+                    if it.k == 'unknown':
+                        return t_unknown()
+                    items.append(it)
+                return t_tuple(items)
+            if n.head == 'List' or n.head == 'Set':
+                if len(n.kids) == 0:
+                    return t_unknown()
+                et: Ty = self.infer_expr(n.kids[0], names, tys, fns)
+                if et.k == 'unknown':
+                    return t_unknown()
+                i: int = 1
+                while i < len(n.kids):
+                    it2: Ty = self.infer_expr(n.kids[i], names, tys, fns)
+                    if it2.k == 'unknown':
+                        return t_unknown()
+                    et = join_ty(et, it2)
+                    if et.k == 'unknown':
+                        return t_unknown()
+                    i += 1
+                if n.head == 'List':
+                    return t_list(et)
+                return t_set(et)
+            return t_unknown()
+        if k == 'BIN':
+            if n.head.startswith('BinOp('):
+                op: str = harg(n.head)
+                if len(n.kids) != 2:
+                    return t_unknown()
+                lt: Ty = self.infer_expr(n.kids[0], names, tys, fns)
+                rt2: Ty = self.infer_expr(n.kids[1], names, tys, fns)
+                if lt.k == 'unknown' or rt2.k == 'unknown':
+                    return t_unknown()
+                if is_num_kind(lt.k) == 1 and is_num_kind(rt2.k) == 1:
+                    return join_ty(lt, rt2)
+                if op == '+' and lt.k == 'str' and rt2.k == 'str':
+                    return Ty('str')
+                return t_unknown()
+            if n.head == 'UnaryOp(-)' or n.head == 'UnaryOp(+)' or n.head == 'UnaryOp(~)':
+                if len(n.kids) == 0:
+                    return t_unknown()
+                ut: Ty = self.infer_expr(n.kids[0], names, tys, fns)
+                if is_num_kind(ut.k) == 1:
+                    return ut
+                return t_unknown()
+            return t_unknown()
+        if k == 'CALL':
+            for g in n.groups:
+                if g.label == 'func:' and len(g.kids) > 0:
+                    fe: Node = g.kids[0]
+                    if fe.kind == 'LEAF' and fe.head.startswith('Name('):
+                        cf: UntypedFn = infer_find(fns, harg(fe.head))
+                        if cf.name != '' and cf.filled == 1:
+                            return cf.ret_ty
+            return t_unknown()
+        return t_unknown()
+
     def check_stmts(self, stmts: list[Node]) -> None:
         for st in stmts:
             self.check_stmt(st)
@@ -1888,6 +2901,7 @@ class Checker:
                 self.fail(st.line, "'struct' is only allowed at module top level")
             return
         if k == 'MATCH':
+            self.check_match(st)
             return
         if k == 'IF':
             conds: list[Node] = []
@@ -2329,6 +3343,11 @@ class Checker:
         if sig.has_ret == 1 and sig.ret.k != 'unknown' and sig.ret.k != 'none':
             if assignable(sig.ret, vty) == 0:
                 self.fail(st.line, "function '" + sig.name + "' is declared to return '" + ty_name(sig.ret) + "', got '" + ty_name(vty) + "' (fixed-width needs an explicit cast)")
+            # R31：对齐 stage0 的 float 存储检查——返回标注里有裸容器洞时，
+            # return 值的嵌套槽位（depth>0）里 float 与非 float 不能互转。
+            if ty_has_hole(sig.ret) == 1 and vty.k != 'unknown' and vty.k != 'none':
+                if ret_slot_mismatch(sig.ret, vty, 0) == 1:
+                    self.fail(st.line, "return of " + q(sig.name) + " has incompatible float storage: declared " + q(ty_name(sig.ret)) + ", got " + q(ty_name(vty)))
 
 
     # ────────── 表达式 ──────────
@@ -2632,10 +3651,12 @@ class Checker:
             out.pos_names.append(sig.pos_names[i])
             out.pos_tys.append(sig.pos_tys[i])
             out.pos_defs.append(sig.pos_defs[i])
+            out.pos_deff.append(sig.pos_deff[i])
             i += 1
         out.kw_names = sig.kw_names
         out.kw_tys = sig.kw_tys
         out.kw_defs = sig.kw_defs
+        out.kw_deff = sig.kw_deff
         out.has_vararg = sig.has_vararg
         out.vararg_ty = sig.vararg_ty
         out.has_kwarg = sig.has_kwarg
@@ -2647,6 +3668,7 @@ class Checker:
             out.pos_names = out.pos_names[1:]
             out.pos_tys = out.pos_tys[1:]
             out.pos_defs = out.pos_defs[1:]
+            out.pos_deff = out.pos_deff[1:]
             if out.posonly > 0:
                 out.posonly -= 1
         return out
@@ -3399,6 +4421,7 @@ class Checker:
             if m2.kind == 'dyn':
                 return t_unknown()
             msig: FuncSig = m2.sig
+            self.check_method_default_use(m2, msig, arg_tys, nkw, line)
             if nkw == 0:
                 if m2.kind == 'inst' or m2.kind == 'class':
                     self.check_call_sig(self.strip_self_sig(msig), m2.name, arg_tys, [], [], [], line)
@@ -4052,24 +5075,25 @@ class Checker:
             for g in bst.groups:
                 if g.label == 'body:':
                     for stb in g.kids:
-                        self.scan_return_node(stb, want)
+                        self.scan_return_node(stb, want, bst.line)
             self.lenient_undef -= 1
             self.scopes.pop()
 
-    def scan_return_node(self, n: Node, want: str) -> None:
+    def scan_return_node(self, n: Node, want: str, dline: int) -> None:
         if n.kind == 'FUNCDEF' or n.kind == 'CLASSDEF' or n.kind == 'LAMBDA':
             return
         if n.kind == 'BIN' and n.head == 'Return':
             if len(n.kids) > 0:
                 vty: Ty = self.expr_ty(n.kids[0])
                 if vty.k != 'unknown' and vty.k != 'none' and assignable(Ty(want), vty) == 0:
-                    self.fail(n.line, "dunder return value must be '" + want + "'")
+                    # stage0 报在 def 行（f.line），不是 return 行。
+                    self.fail(dline, "dunder return value must be '" + want + "'")
             return
         for g in n.groups:
             for kid in g.kids:
-                self.scan_return_node(kid, want)
+                self.scan_return_node(kid, want, dline)
         for kid2 in n.kids:
-            self.scan_return_node(kid2, want)
+            self.scan_return_node(kid2, want, dline)
 
     def has_yield_in(self, stmts: list[Node]) -> int:
         for st in stmts:
@@ -4115,11 +5139,18 @@ def run_main() -> int:
         sys.stderr.write(path + ": cannot read file" + chr(10))
         return 2
     src = normalize_src(src)
+    toks: list[Tok] = []
+    parser: Parser = Parser(toks)
+    mod: Node = Node()
     try:
-        toks: list[Tok] = Lexer(src).run()
-        mod: Node = Parser(toks).parse()
+        toks = Lexer(src).run()
+        parser = Parser(toks)
+        mod = parser.parse()
     except ValueError as e2:
-        sys.stderr.write(path + ":1:1: error: " + str(e2) + chr(10))
+        eline: int = 1
+        if parser.err_line > 0:
+            eline = parser.err_line
+        sys.stderr.write(path + ":" + str(eline) + ":1: error: " + str(e2) + chr(10))
         sys.stderr.write("1 error" + chr(10))
         return 1
     ck: Checker = Checker(path)
