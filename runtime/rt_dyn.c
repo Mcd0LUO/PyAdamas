@@ -610,11 +610,71 @@ static _Noreturn void dyn_attr_missing(void* obj, const char* name) {
     dyn_fail("AttributeError", buf);
 }
 
+// ── 原生堆对象的动态属性分派（R22 自举）────────────────────────
+//
+// 动态接收者不一定是用户类实例：`args.output.parent` 里的 `args.output`
+// 静态类型是 unknown，运行期是 argparse 用 type=Path 转换出来的 Path。旧
+// 实现见到非 PYADAMAS_RC_INSTANCE 一律 TypeError。这里给原生种类加一张
+// 很小的「名字 → 取值」表：Path 的属性面与静态降级（expr_assign.cpp 的
+// TyKind::Path 分支）完全一致；其它原生种类仍按旧口径报错（不猜）。
+// 返回：1 = 命中（*out 是**拥有引用**的值）；0 = 不是原生表覆盖的种类；
+//       -1 = 种类命中但没有该属性（调用方报 AttributeError）。
+static int dyn_native_attr(void* obj, int kind, const char* name, int64_t* out) {
+    if (kind != PYADAMAS_RC_OBJ_PATH) return 0;
+    PyAdamasPath* p = (PyAdamasPath*)obj;
+    if (strcmp(name, "parent") == 0) {
+        *out = (int64_t)(uintptr_t)pa_path_parent(p);
+        return 1;
+    }
+    if (strcmp(name, "name") == 0) {
+        *out = (int64_t)(uintptr_t)pa_path_name(p);
+        return 1;
+    }
+    if (strcmp(name, "stem") == 0) {
+        *out = (int64_t)(uintptr_t)pa_path_stem(p);
+        return 1;
+    }
+    if (strcmp(name, "suffix") == 0) {
+        *out = (int64_t)(uintptr_t)pa_path_suffix(p);
+        return 1;
+    }
+    if (strcmp(name, "parts") == 0) {
+        *out = (int64_t)(uintptr_t)pa_path_parts(p);
+        return 1;
+    }
+    return -1;
+}
+
+// 原生堆值判定（unknown 域里的堆指针）：返回 RC kind，非堆返回 -1。
+static int dyn_heap_kind(void* obj) {
+    if (!obj) return -1;
+    if ((uint64_t)obj < 65536) return -1;   // 小整数不可能是堆指针
+    PyAdamasRc* h = (PyAdamasRc*)obj - 1;
+    if (!rc_index_has(h)) return -1;
+    return (int)h->kind;
+}
+
 int64_t pa_dyn_get_attr(void* obj, PyAdamasStr* name_s) {
     char name_buf[256];
     const char* name = dyn_name_cstr(name_s, name_buf);
     if (!obj || !name) dyn_fail("TypeError", "dynamic attribute access: invalid receiver");
-    dyn_check_receiver(obj);
+    // 接收者校验与原生分派共用**一次** rc 索引探测（实例路径是动态属性的
+    // 热路径：obj_dispatch 的每次属性读都会经过这里，不能多一次探测）。
+    PyAdamasRc* h = (PyAdamasRc*)obj - 1;
+    if (!rc_index_has(h))
+        dyn_fail("TypeError", "dynamic attribute access: receiver is not an instance");
+    if (h->kind != PYADAMAS_RC_INSTANCE) {
+        // R22：原生堆对象（Path …）先查原生属性表；其它种类维持旧口径。
+        int64_t nv = 0;
+        const int nr = dyn_native_attr(obj, (int)h->kind, name, &nv);
+        if (nr > 0) return nv;
+        if (nr < 0)
+            dyn_fail("AttributeError", "'pathlib.Path' object has no attribute '%s'", name);
+        dyn_fail("AttributeError",
+                 "dynamic attribute '%s' is not supported on this native object yet", name);
+    }
+    if (!*(int64_t**)obj)
+        dyn_fail("TypeError", "dynamic attribute access: receiver has no vtable");
     int64_t v = 0;
     if (dyn_attr_chain(obj, name_s, name, &v)) return v;
     dyn_fail("AttributeError",
@@ -849,6 +909,9 @@ static int64_t dyn_make_adapter(int64_t adapter_code, int64_t target) {
 }
 
 // ── 动态方法调用点（0.875）────────────────────────────────────
+// R22：原生接收者（Path）的动态位置方法分派（实现在文件尾部）；
+// 由 pa_dyn_resolve_site 的「非实例」分支调用。
+static int64_t dyn_path_positional(void* obj, const char* name, int64_t argc);
 //
 // 返回「闭包」code 指针（env=0，见 gen_call 的间接调用约定）。只有真实 ABI
 // 与统一调用约定兼容的方法才放行：没有 float 形参/返回、没有 varargs/kwonly/
@@ -869,8 +932,14 @@ int64_t pa_dyn_resolve_site(int64_t site, void* obj, PyAdamasStr* name_s, int64_
         dyn_fail("TypeError", "dynamic method call: too many call sites");
     if (!obj || !name) dyn_fail("TypeError", "dynamic method call: invalid receiver");
     PyAdamasRc* h = (PyAdamasRc*)obj - 1;
-    if (!rc_index_has(h) || h->kind != PYADAMAS_RC_INSTANCE)
+    if (!rc_index_has(h))
         dyn_fail("TypeError", "dynamic method call: receiver is not an instance");
+    if (h->kind != PYADAMAS_RC_INSTANCE) {
+        // R22：原生接收者（Path）走位置方法表；其它原生种类维持旧口径。
+        if (h->kind == PYADAMAS_RC_OBJ_PATH)
+            return dyn_path_positional(obj, name, argc);
+        dyn_fail("TypeError", "dynamic method call: receiver is not an instance");
+    }
     int64_t* vt = *(int64_t**)obj;
     if (!vt) dyn_fail("TypeError", "dynamic method call: receiver has no vtable");
     const int64_t cid = (vt - 10)[7];
@@ -967,6 +1036,201 @@ int64_t pa_dyn_resolve_site(int64_t site, void* obj, PyAdamasStr* name_s, int64_
 }
 
 // 返回槽号；不是实例/找不到返回 -1。
+
+// ── R22：动态方法调用 + 关键字实参（原生接收者）──────────────────
+//
+// `args.output.parent.mkdir(parents=True, exist_ok=True)`：接收者静态类型是
+// unknown，运行期是 Path。降级层在编译期不知道命中哪个方法，实参无法按
+// 形参顺序重排，所以运行期按原生方法的**形参名表**把关键字实参绑定到位置
+// 形参，再直调 pa_path_* 入口。用户类方法的运行期名字表只有 name/slot/
+// flags/min/max，没有形参名，仍按清晰 TypeError 拒绝（这类程序在本轮之前
+// 是编译期错误，没有行为回退）。
+//
+// 实参约定：vals[i] 是 unknown 域机器字；前 npos 个是位置实参，随后 nkw
+// 个是关键字值。kwnames 是 0x1f 分隔的关键字名（关键字名是标识符，不会
+// 含分隔符）。
+#define DYN_KW_MAX 4
+
+// unknown 域机器字 → 堆指针；不是已登记堆对象时返回 0。
+static int64_t dyn_heap_ptr(int64_t v) {
+    if (!pa_unknown_is_heap(v)) return 0;
+    if (pa_nanbox_is_ptr(v)) v = pa_nanbox_untag_ptr(v);
+    return v;
+}
+
+// unknown 域 → str 形参（allow_none 时裸 0 视为 None，与 unknown 域口径一致）。
+static PyAdamasStr* dyn_kw_str(int64_t v, const char* method, const char* param,
+                               int allow_none) {
+    if (!v) {
+        if (allow_none) return NULL;
+        dyn_fail("TypeError", "dynamic method call '%s': missing required argument '%s'",
+                 method, param);
+    }
+    const int64_t pv = dyn_heap_ptr(v);
+    if (pv) {
+        PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)((uint64_t)pv - (uint64_t)PYADAMAS_RC_HDR);
+        if (h->kind == PYADAMAS_RC_STR) return (PyAdamasStr*)(uintptr_t)pv;
+    }
+    dyn_fail("TypeError", "dynamic method call '%s': argument '%s' must be str", method,
+             param);
+    return NULL;
+}
+
+static int dyn_str_is(const PyAdamasStr* s, const char* lit) {
+    const size_t n = strlen(lit);
+    return s && s->len == (int64_t)n && s->data && memcmp(s->data, lit, n) == 0;
+}
+
+// read_text/write_text 的 encoding=/errors=（与静态降级同口径：只接受
+// utf-8 与 strict/replace/ignore，不做转码）。
+static void dyn_check_text_kw(const char* method, PyAdamasStr* enc, PyAdamasStr* errs) {
+    if (enc && !(dyn_str_is(enc, "utf-8") || dyn_str_is(enc, "utf8") ||
+                 dyn_str_is(enc, "UTF-8"))) {
+        dyn_fail("TypeError",
+                 "dynamic method call '%s': only encoding=\"utf-8\" is supported "
+                 "(pyadamas reads/writes UTF-8 without transcoding)",
+                 method);
+    }
+    if (errs && !(dyn_str_is(errs, "strict") || dyn_str_is(errs, "replace") ||
+                  dyn_str_is(errs, "ignore"))) {
+        dyn_fail("TypeError",
+                 "dynamic method call '%s': errors= must be one of "
+                 "'strict'/'replace'/'ignore'",
+                 method);
+    }
+}
+
+// 把位置/关键字实参绑定到 params 顺序上，返回「已填槽」位掩码。
+static int64_t dyn_kw_bind(const char* method, const char* const* params, int nparams,
+                           int64_t npos, const PyAdamasList* vals, int64_t nkw,
+                           const char* kwnames, int64_t* out) {
+    if (npos > nparams) {
+        dyn_fail("TypeError",
+                 "dynamic method call '%s' takes at most %d positional argument(s), "
+                 "got %lld",
+                 method, nparams, (long long)npos);
+    }
+    int64_t filled = 0;
+    for (int64_t i = 0; i < npos; ++i) {
+        out[i] = vals->data[i];
+        filled |= (int64_t)1 << i;
+    }
+    const char* p = kwnames;
+    int64_t remain = p ? (int64_t)strlen(p) : 0;
+    for (int64_t k = 0; k < nkw; ++k) {
+        if (!p || remain <= 0)
+            dyn_fail("TypeError", "dynamic method call '%s': missing keyword name", method);
+        const char* seg = p;
+        while (remain > 0 && *p != 0x1f) {
+            ++p;
+            --remain;
+        }
+        const size_t seglen = (size_t)(p - seg);
+        int idx = -1;
+        for (int j = 0; j < nparams; ++j) {
+            if (strlen(params[j]) == seglen && memcmp(params[j], seg, seglen) == 0) {
+                idx = j;
+                break;
+            }
+        }
+        if (idx < 0) {
+            char nm[64];
+            const size_t nl = seglen < sizeof nm - 1 ? seglen : sizeof nm - 1;
+            memcpy(nm, seg, nl);
+            nm[nl] = 0;
+            dyn_fail("TypeError",
+                     "dynamic method call '%s' got an unexpected keyword argument '%s'",
+                     method, nm);
+        }
+        if ((filled >> idx) & 1)
+            dyn_fail("TypeError",
+                     "dynamic method call '%s' got multiple values for argument '%s'",
+                     method, params[idx]);
+        out[idx] = vals->data[npos + k];
+        filled |= (int64_t)1 << idx;
+        if (remain > 0) {
+            ++p;
+            --remain;
+        }
+    }
+    return filled;
+}
+
+// Path 的关键字方法（与 stdlib/sigs/pathlib.pysig + method_native.cpp 的静态
+// 降级面一致；这里只登记带关键字的入口）。
+static int64_t dyn_path_call_kw(PyAdamasPath* p, const char* method, int64_t npos,
+                                PyAdamasList* vals, int64_t nkw, const char* kwnames) {
+    static const char* const kMkdirParams[] = {"mode", "parents", "exist_ok"};
+    static const char* const kWriteParams[] = {"data", "encoding", "errors"};
+    static const char* const kReadParams[] = {"encoding", "errors"};
+    if (strcmp(method, "mkdir") == 0) {
+        int64_t a[DYN_KW_MAX] = {0, 0, 0, 0};
+        const int64_t filled =
+            dyn_kw_bind(method, kMkdirParams, 3, npos, vals, nkw, kwnames, a);
+        const int64_t mode = (filled & 1) ? pa_any_to_i64(a[0]) : 0777;
+        const int64_t parents = (filled & 2) ? pa_truth_unknown(a[1]) : 0;
+        const int64_t exist_ok = (filled & 4) ? pa_truth_unknown(a[2]) : 0;
+        return pa_path_mkdir(p, mode, parents, exist_ok);
+    }
+    if (strcmp(method, "write_text") == 0) {
+        int64_t a[DYN_KW_MAX] = {0, 0, 0, 0};
+        const int64_t filled =
+            dyn_kw_bind(method, kWriteParams, 3, npos, vals, nkw, kwnames, a);
+        PyAdamasStr* data = dyn_kw_str((filled & 1) ? a[0] : 0, method, "data", 0);
+        dyn_check_text_kw(method, (filled & 2) ? dyn_kw_str(a[1], method, "encoding", 1) : NULL,
+                          (filled & 4) ? dyn_kw_str(a[2], method, "errors", 1) : NULL);
+        return pa_path_write_text(p, data);
+    }
+    if (strcmp(method, "read_text") == 0) {
+        int64_t a[DYN_KW_MAX] = {0, 0, 0, 0};
+        const int64_t filled =
+            dyn_kw_bind(method, kReadParams, 2, npos, vals, nkw, kwnames, a);
+        PyAdamasStr* enc = (filled & 1) ? dyn_kw_str(a[0], method, "encoding", 1) : NULL;
+        PyAdamasStr* errs = (filled & 2) ? dyn_kw_str(a[1], method, "errors", 1) : NULL;
+        dyn_check_text_kw(method, enc, errs);
+        return (int64_t)(uintptr_t)pa_path_read_text(p, enc, errs);
+    }
+    dyn_fail("TypeError",
+             "dynamic method call: 'pathlib.Path.%s' with keyword arguments is not "
+             "supported yet; add a type annotation or isinstance narrowing",
+             method);
+    return 0;
+}
+
+int64_t pa_dyn_call_kw(void* obj, PyAdamasStr* name_s, int64_t npos, int64_t nkw,
+                       PyAdamasList* vals, PyAdamasStr* kwnames) {
+    char name_buf[256];
+    const char* name = dyn_name_cstr(name_s, name_buf);
+    if (!obj || !name) dyn_fail("TypeError", "dynamic method call: invalid receiver");
+    if (!vals || npos < 0 || nkw < 0 || vals->len != npos + nkw)
+        dyn_fail("TypeError", "dynamic method call: invalid argument list");
+    char kw_buf[512];
+    const char* kw = NULL;
+    if (kwnames) {
+        if (kwnames->len < 0 || kwnames->len >= (int64_t)(sizeof kw_buf) || !kwnames->data)
+            dyn_fail("TypeError", "dynamic method call: invalid keyword name list");
+        memcpy(kw_buf, kwnames->data, (size_t)kwnames->len);
+        kw_buf[kwnames->len] = 0;
+        kw = kw_buf;
+    }
+    if (nkw > 0 && !kw)
+        dyn_fail("TypeError", "dynamic method call: missing keyword names");
+    const int kind = dyn_heap_kind(obj);
+    if (kind == PYADAMAS_RC_INSTANCE) {
+        dyn_fail("TypeError",
+                 "dynamic method call '%.128s' with keyword arguments on a user-defined "
+                 "class is not supported yet; add a type annotation or isinstance narrowing",
+                 name);
+    }
+    if (kind == PYADAMAS_RC_OBJ_PATH)
+        return dyn_path_call_kw((PyAdamasPath*)obj, name, npos, vals, nkw, kw);
+    dyn_fail("TypeError",
+             "dynamic method call '%s' with keyword arguments: receiver is not a class "
+             "instance or a supported native object",
+             name);
+    return 0;
+}
+
 int64_t pa_dyn_lookup_slot(void* obj, const char* name) {
     if (!obj || !name) return -1;
     PyAdamasRc* h = (PyAdamasRc*)obj - 1;
@@ -988,4 +1252,128 @@ void* pa_dyn_lookup(void* obj, const char* name) {
     int64_t slot = slot_in_vtable(vt, name);
     if (slot < 0) return NULL;
     return (void*)(uintptr_t)vt[slot];
+}
+
+// ── R22：原生接收者的动态位置方法（DynResolveSite 的 Path 分支）──
+//
+// 动态方法调用点（无关键字）原先只支持用户类实例，Path 等原生对象报
+// "receiver is not an instance"。这里把 Path 的位置方法映射到真实 C 入口，
+// 用「绑定方法值」同款跳板闭包转发（pa_dyn_boundm_tramp + captures
+// [绑定的 self, 方法信息]）：调用点按统一约定传 (self, a0..)，跳板按
+// 形参数调 impl(self, a0..)。方法面与静态降级
+//（lower/method/method_native.cpp 的 TyKind::Path 分支）一致；不在表里的
+// 方法仍报清晰 TypeError（宁报错不静默）。
+//
+// impl 一律按「self + 最多 5 个 unknown 机器字」调用；0 实参方法直接复用
+// 原生入口（SysV 下多余实参被忽略，与运行期其它「code 就是地址」的强转
+// 同口径），需要转换的 1 实参方法用下面的薄包装。
+
+// 1 个 str 实参 → 原生入口（glob/rglob/with_suffix/with_name/write_text）。
+static int64_t dyn_path_m_glob(int64_t self, int64_t a0) {
+    return (int64_t)(uintptr_t)pa_path_glob(
+        (PyAdamasPath*)(uintptr_t)self, dyn_kw_str(a0, "glob", "pattern", 0));
+}
+static int64_t dyn_path_m_rglob(int64_t self, int64_t a0) {
+    return (int64_t)(uintptr_t)pa_path_rglob(
+        (PyAdamasPath*)(uintptr_t)self, dyn_kw_str(a0, "rglob", "pattern", 0));
+}
+static int64_t dyn_path_m_with_suffix(int64_t self, int64_t a0) {
+    return (int64_t)(uintptr_t)pa_path_with_suffix(
+        (PyAdamasPath*)(uintptr_t)self, dyn_kw_str(a0, "with_suffix", "suffix", 0));
+}
+static int64_t dyn_path_m_with_name(int64_t self, int64_t a0) {
+    return (int64_t)(uintptr_t)pa_path_with_name(
+        (PyAdamasPath*)(uintptr_t)self, dyn_kw_str(a0, "with_name", "name", 0));
+}
+static int64_t dyn_path_m_write_text(int64_t self, int64_t a0) {
+    return pa_path_write_text((PyAdamasPath*)(uintptr_t)self,
+                              dyn_kw_str(a0, "write_text", "data", 0));
+}
+// 1 个 path-like 实参（relative_to）：CPython 收 str 或 Path。
+static int64_t dyn_path_m_relative_to(int64_t self, int64_t a0) {
+    PyAdamasStr* s = pa_any_path_str(a0);   // 拥有引用（str 原样 / Path 取内部串）
+    pa_rc_temp(s);
+    PyAdamasPath* r = pa_path_relative_to((PyAdamasPath*)(uintptr_t)self, s);
+    pa_rc_temp_take(s);
+    pa_rc_dec(s);
+    return (int64_t)(uintptr_t)r;
+}
+// read_text() 无实参（encoding/errors 只走关键字版本 pa_dyn_call_kw）。
+static int64_t dyn_path_m_read_text0(int64_t self, int64_t a0) {
+    (void)a0;
+    return (int64_t)(uintptr_t)pa_path_read_text((PyAdamasPath*)(uintptr_t)self, NULL, NULL);
+}
+
+typedef int64_t (*PaDynPathFn)(int64_t, int64_t);
+typedef struct {
+    const char* name;
+    int argc;
+    PaDynPathFn fn;
+} PaDynPathMethod;
+
+static const PaDynPathMethod g_path_methods[] = {
+    // 0 实参：直接复用原生入口（多余形参在 SysV 下被忽略）。
+    {"exists", 0, (PaDynPathFn)(uintptr_t)pa_path_exists},
+    {"is_file", 0, (PaDynPathFn)(uintptr_t)pa_path_is_file},
+    {"is_dir", 0, (PaDynPathFn)(uintptr_t)pa_path_is_dir},
+    {"is_absolute", 0, (PaDynPathFn)(uintptr_t)pa_path_is_absolute},
+    {"read_bytes", 0, (PaDynPathFn)(uintptr_t)pa_path_read_bytes},
+    {"iterdir", 0, (PaDynPathFn)(uintptr_t)pa_path_iterdir},
+    {"resolve", 0, (PaDynPathFn)(uintptr_t)pa_path_resolve},
+    {"absolute", 0, (PaDynPathFn)(uintptr_t)pa_path_absolute},
+    {"touch", 0, (PaDynPathFn)(uintptr_t)pa_path_touch},
+    {"read_text", 0, dyn_path_m_read_text0},
+    // 1 实参（str / path-like 转换）。
+    {"glob", 1, dyn_path_m_glob},
+    {"rglob", 1, dyn_path_m_rglob},
+    {"with_suffix", 1, dyn_path_m_with_suffix},
+    {"with_name", 1, dyn_path_m_with_name},
+    {"write_text", 1, dyn_path_m_write_text},
+    {"relative_to", 1, dyn_path_m_relative_to},
+};
+
+// 构造「原生绑定方法」闭包（布局与 dyn_make_bound_method 一致）：
+//   +0 code = pa_dyn_boundm_tramp；+16 cell0 = [self]；+24 cell1 = [impl, argc, flags]
+static int64_t dyn_make_native_bound(int64_t impl, void* obj, int64_t argc) {
+    PyAdamasList* self_cell = pa_list_new(1, 1);   // 单元素、全堆
+    if (!self_cell) dyn_fail("TypeError", "native bound method: out of memory");
+    pa_rc_temp(self_cell);
+    PyAdamasList* meta = pa_list_new(3, 0);        // [实现地址, 形参数, flags]（非堆）
+    if (!meta) dyn_fail("TypeError", "native bound method: out of memory");
+    pa_rc_temp(meta);
+    pa_rc_inc(obj);
+    pa_list_append(self_cell, (int64_t)(uintptr_t)obj, 1);
+    pa_list_append(meta, impl, 0);
+    pa_list_append(meta, argc, 0);
+    pa_list_append(meta, 0, 0);
+    void* clos = pa_closure_new((int64_t)(uintptr_t)pa_dyn_boundm_tramp, 2);
+    pa_rc_temp(clos);
+    ((int64_t*)clos)[2] = (int64_t)(uintptr_t)self_cell;
+    ((int64_t*)clos)[3] = (int64_t)(uintptr_t)meta;
+    // 两个 cell 的所有权转给闭包；闭包本身**留在临时栈上**（语句边界统一
+    // 释放）——pa_dyn_resolve_site 把裸指针交给调用点做一次间接调用，调用点
+    // 不接管所有权（与 P5 收尾兜底闭包同口径，否则每次动态原生方法调用
+    // 漏一个闭包 + 绑定 self 的引用）。
+    pa_rc_temp_take(self_cell);
+    pa_rc_temp_take(meta);
+    return (int64_t)(uintptr_t)clos;
+}
+
+static int64_t dyn_path_positional(void* obj, const char* name, int64_t argc) {
+    for (size_t i = 0; i < sizeof g_path_methods / sizeof g_path_methods[0]; ++i) {
+        const PaDynPathMethod* m = &g_path_methods[i];
+        if (strcmp(m->name, name) != 0) continue;
+        if (m->argc != argc) {
+            dyn_fail("TypeError",
+                     "dynamic method call: 'pathlib.Path.%s' expects %d positional "
+                     "argument(s), got %lld",
+                     name, m->argc, (long long)argc);
+        }
+        return dyn_make_native_bound((int64_t)(uintptr_t)m->fn, obj, argc);
+    }
+    dyn_fail("TypeError",
+             "dynamic method call: 'pathlib.Path.%s' is not supported dynamically yet; "
+             "add a type annotation or isinstance narrowing",
+             name);
+    return 0;
 }

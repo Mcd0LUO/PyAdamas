@@ -780,5 +780,7 @@ enum class RtFn : uint16_t {
     JsonDumpsAnyF,         // (value, indent, flags) -> str*  动态 JSON 序列化（带 flags）
     JsonDumpAny,           // (value, file*, indent, flags) -> i64  动态 json.dump
     AnyContains,           // (hay, needle) -> bool  unknown 值上的 in（按运行期种类分派）
+    DynCallKw,             // (obj, name str*, npos, nkw, vals list*, kwnames str*) -> unknown
+                           // 动态方法调用 + 关键字实参：按原生方法的形参名表重排后直调
 };
 #include "ir/rtfn_names.h"

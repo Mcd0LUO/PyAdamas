@@ -146,6 +146,10 @@ VReg Lowerer::expr(Expr& e) {
             if (auto it = mod_state_.imported_classes_.find(n.id); it != mod_state_.imported_classes_.end())
                 return imported_class_object(it->second);
             if (mod_state_.native_aliases_.count(n.id)) {
+                // R22：原生类构造器作值（type=Path / f = Path）→ 合成包装闭包。
+                auto nit = mod_state_.native_aliases_.find(n.id);
+                VReg nv = lower_pathlib(nit->second, tc_.type_of(&e));
+                if (nv != kNoReg) return nv;
                 err(e.line, e.col,
                     pa_format("native function '{}' cannot be used as a value", n.id));
                 return const_none();

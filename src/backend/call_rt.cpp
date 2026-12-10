@@ -904,6 +904,9 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
         case RtFn::NetGetSockoptInt:
             gen_rt_i3(in);
             break;
+        case RtFn::DynCallKw:  // (obj, name, npos, nkw, vals, kwnames) -> unknown
+            gen_rt_i6(in);
+            break;
         case RtFn::BigFmt:
             gen_rt_i2(in);
             break;

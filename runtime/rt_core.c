@@ -2770,6 +2770,14 @@ void pa_print_any(int64_t v) {
             pa_print_str((PyAdamasStr*)(uintptr_t)v);
             return;
         }
+        /* R22：unknown 域里的 Path 按 str(path) 打印（CPython print(Path) 口径），
+           不再落到下面按机器字印指针。 */
+        if (h->kind == PYADAMAS_RC_OBJ_PATH) {
+            PyAdamasStr* ps = pa_path_str((PyAdamasPath*)(uintptr_t)v);
+            pa_print_str(ps);
+            pa_rc_dec(ps);
+            return;
+        }
         if (h->kind == PYADAMAS_RC_BIGINT) {
             PyAdamasStr* s = pa_big_str((PyAdamasBig*)(uintptr_t)v);
             pa_print_str(s);

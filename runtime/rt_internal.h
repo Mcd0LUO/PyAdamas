@@ -1804,6 +1804,12 @@ void* pa_dyn_fn_cached(int64_t* cache, int64_t* vt, const char* name);
  * 名字表失配且属性回调取到绑定可调用值时用它包一层。 */
 int64_t pa_dyn_resolve_site(int64_t site, void* obj, PyAdamasStr* name, int64_t argc,
                             int64_t adapter);
+/* R22：unknown 接收者上的动态方法调用 + 关键字实参。npos 个位置实参在前、
+   nkw 个关键字值在后，都放在 vals 里；kwnames 是以 0x1f 分隔的关键字名。
+   目前只有「原生接收者」（pathlib.Path 的 mkdir/write_text/read_text）能绑定
+   关键字；用户类方法在运行期名字表里没有形参名，按清晰 TypeError 拒绝。 */
+int64_t pa_dyn_call_kw(void* obj, PyAdamasStr* name_s, int64_t npos, int64_t nkw,
+                       PyAdamasList* vals, PyAdamasStr* kwnames);
 /* 0.877：动态属性读（普通字段，沿 MRO 链）；找不到抛 AttributeError。 */
 int64_t pa_dyn_get_attr(void* obj, PyAdamasStr* name);
 /* P5 dynattr：接收者静态类已知的「实例 dict 优先 → __getattr__」派发。
@@ -2154,6 +2160,8 @@ int64_t pa_path_write_bytes(PyAdamasPath* p, PyAdamasStr* data);
 int64_t pa_path_is_absolute(PyAdamasPath* p);
 PyAdamasPath* pa_path_relative_to(PyAdamasPath* p, PyAdamasStr* base);
 PyAdamasPath* pa_path_resolve(PyAdamasPath* p);
+/* R22：Path 比较（CPython PurePath 口径：_parts 元组的字典序）。返回 -1/0/1。 */
+int pa_path_cmp(PyAdamasPath* a, PyAdamasPath* b);
 PyAdamasPath* pa_path_absolute(PyAdamasPath* p);
 int64_t pa_path_touch(PyAdamasPath* p);
 int64_t pa_path_exists(PyAdamasPath* p);
