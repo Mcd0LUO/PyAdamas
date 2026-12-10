@@ -279,6 +279,7 @@ std::string toolchain_id() {
                               "PYADAMAS_FN_SIG_ALIAS",
                               "PYADAMAS_RC_IMMORTAL",
                               "PYADAMAS_EXIT_DEC_ELIDE",
+                              "PYADAMAS_FIELD_TY",
                               "PYADAMAS_UNKNOWN_DIV",
                               "PYADAMAS_INT_INPLACE_DIV",
                               "PYADAMAS_ALIGN_CHECK", "PYADAMAS_FORCE_UNKNOWN_INDEX",

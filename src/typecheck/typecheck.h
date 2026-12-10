@@ -42,6 +42,13 @@ namespace pyadamas {
 // =0 时两项都回退到改动前行为（诊断与生成码逐字节不变）。
 bool export_infer_enabled();
 
+// R31（PYADAMAS_FIELD_TY，默认开；=0 逐字节回退改动前）：隐式字段单态定型。
+// `self.x = v` 补出来的字段在类型上停在 unknown 时，attr 读 / RC / GC 帧记录
+// 全部走动态路径。这里在**所有写点都可信且类型完全相同**时把字段定型；
+// 任一写点不可信（unknown / None / 外部写 / 子类写继承字段…）就保持 unknown。
+// 判据与 fail-closed 边界见 src/typecheck/fieldtype.cpp 文件头。
+bool field_ty_enabled();
+
 // ════════════════════════════════════════════════════════════════════
 //  诊断
 // ════════════════════════════════════════════════════════════════════
@@ -356,6 +363,33 @@ private:
     // 所有建过的类，含被同名重定义顶掉的旧类。Type 里存的是裸指针，
     // 这里必须保证它们在 typecheck 期间一直有效。
     std::vector<ClassInfoPtr> all_classes_;
+    // R31（PYADAMAS_FIELD_TY）：隐式字段单态定型的跨轮状态。
+    // 写点证据：声明类（按 AST ClassDef 锚定）→ 字段名 → 写点（Attribute AST）
+    // → {bad, 值类型}。重查同一 AST 会覆盖上一次的证据。
+    struct FieldSiteEvidence {
+        bool bad = false;
+        TypePtr ty;
+    };
+    std::unordered_map<const ClassDef*,
+                       std::unordered_map<std::string,
+                                          std::unordered_map<const Expr*, FieldSiteEvidence>>>
+        field_evidence_;
+    // 上一轮汇总出的 hints：ClassDef → 字段名 → 类型。类型指向产出它的那一代
+    // ClassInfo（旧代由 retired_classes_ 保活），本轮用 hint_old_defs_ 重映射。
+    std::unordered_map<const ClassDef*, std::unordered_map<std::string, TypePtr>> field_hints_;
+    // field_hints_ 里 ClassInfo* → ClassDef*（跨轮重映射用）。
+    std::unordered_map<const ClassInfo*, const ClassDef*> hint_old_defs_;
+    // 本轮 ClassDef → ClassInfo*。collect_toplevel 建骨架时登记（早于类体检查），
+    // 嵌套类在 classdef 里补登记；不在表里 = 该类还没创建（hint 丢弃）。
+    std::unordered_map<const ClassDef*, ClassInfo*> class_by_def_;
+    // 「宽限轮」记录：首轮有 bad 写点时允许先给出 hint（给「读自己字段」的
+    // 写点一次被定型的机会），下一轮 bad 仍在就永久放弃该字段。
+    std::unordered_map<const ClassDef*, std::unordered_map<std::string, bool>>
+        field_hint_retried_;
+    int field_hint_rounds_ = 0;
+    bool field_hint_disabled_ = false;
+    ClassInfo* class_for_def(const ClassDef* def) const;
+    TypePtr remap_hint_type(const TypePtr& t, int depth) const;
     // 重查轮留下的上一代 ClassInfo（3.13）。check() 的每一轮都会重建整个类
     // 世界，而旧一代的 ClassInfo 可能仍被某些 Type 的裸 cls 指针引用（跨轮
     // 缓存、接口快照）；move 赋值会把它们释放掉 → 悬空指针。旧一代统一留到
@@ -616,6 +650,19 @@ private:
     // 把 `self.x` 补成隐式字段；已存在就按 join 放宽，返回是否新建
     bool add_implicit_field(const Attribute& a, TypePtr ty);
 
+    // ── R31 隐式字段定型（实现见 typecheck/fieldtype.cpp）──────────
+    // 记录一次对隐式字段的写。internal_self=true 仅表示「在声明该字段的类
+    // 自己的方法里写 self.x」；外部写/子类写继承字段一律记 bad（该字段放弃定型）。
+    void record_field_write(ClassInfo* recv, const std::string& name, const Expr* site,
+                            TypePtr vt, bool internal_self);
+    // 类能否参与定型：本模块定义、无基类/额外基类/子类、非 open、非
+    // dataclass/enum/异常类、无动态属性槽、无类装饰器、无 __setattr__。
+    bool field_infer_class_ok(const ClassInfo* cls) const;
+    // 在类体检查前按 hints 预建带类型的隐式字段（先读后写的方法也能看到类型）。
+    void apply_field_hints(ClassInfo& cls);
+    // 一轮结束：由写点证据汇总候选 hints；与上一轮不同则返回 true（再跑一轮）。
+    bool collect_field_hints();
+
     // 类的字段访问：返回字段类型，不是字段返回 nullptr
     TypePtr class_field_type(const TypePtr& recv, const std::string& name);
 
@@ -788,8 +835,6 @@ void normalize_type_holes(TypePtr& t, int depth);
 bool type_contains_unknown_elem(const TypePtr& t);
 
 }  // namespace pyadamas
-
-
 
 
 

@@ -111,6 +111,9 @@ void TypeChecker::classdef(ClassDef& c) {
             cls = std::make_shared<ClassInfo>();
         }
         cls->name = c.name;
+        // R31：登记本类与 AST 类定义的对应关系（隐式字段定型跨轮重映射用）。
+        cls->def = &c;
+        class_by_def_[&c] = cls.get();
         // @dataclass / @dataclasses.dataclass / @dataclass(...)：装饰器会在
         // 运行期按字段标注合成 __init__，静态看不见。记下来供实例化检查用。
         for (auto& d : c.decorators) {
@@ -695,6 +698,11 @@ void TypeChecker::classdef(ClassDef& c) {
         }
         class_body_attrs_ = std::move(saved_body_attrs);
         class_body_methods_ = std::move(saved_body_methods);
+
+        // R31（PYADAMAS_FIELD_TY）：按上一轮汇总的 hints 预建带类型的隐式字段。
+        // 放在方法体检查之前：方法在首次写之前就读 self.x 时也能看到定型后的
+        // 类型（否则读点停在 unknown，本轮的 hints 与证据永远对不上）。
+        apply_field_hints(*cls);
 
         // 方法体最后检查：签名、字段、self 类型都已就位。
         ClassInfo* saved_cls = cur_class_;
