@@ -1,7 +1,9 @@
 # 69 — 后端自举起点：pa 写的 asm 发射器与确定性契约（R28）
 
-> 状态：2026-12-11，R28（asmproto），基线 `a3d4ea2e`，worktree `p36-asmproto`。
-> 本文所有数字都在本分支实跑得到；复现命令见 §6。
+> 状态：2026-12-11，R29（asm2，本文 §5/§8 为新增），基线 `8cdd999d`，worktree `p37-asm2`。
+> R28 的结论保留在 §1–§7；R29 把后端自举从「单块纯算术」推进到
+> 「命名槽 + 多基本块 + 直接调用 + print(int)」，并新增 IR 行号 dump 契约。
+> 本文所有数字都在本分支实跑得到；复现命令见 §6 与 §8.6。
 
 ## 1. 目标与结论
 
@@ -71,19 +73,32 @@ diff out.s ref.s == 0  ⇔  对拍通过
 
 ## 5. 支持子集与未覆盖（下一步入口）
 
-**已支持**（逐字节验证）：空模块；`def f() -> int: return <常量/整数表达式>` 的
+**R28 已支持**（逐字节验证）：空模块；`def f() -> int: return <常量/整数表达式>` 的
 单基本块、无参数、无局部变量函数；多函数模块；整数 `+ - *`、单目负号；模块入口的
 字符串/全局/`func.addr` 初始化、`pa_rc_inc/dec` 内联、`pa_vt/gc/rc_shutdown`、返回。
 
-**未覆盖（按对拍价值排序）**：
-1. 命名槽（参数/局部变量）→ 触发 `assign_slot_regs` 提升（callee-saved 寄存器）与
-   帧记录（owned/scan），是下一个缺口；
-2. 多基本块（`if/while`）→ 需要 CFG 活跃性（I 已按 CFG 语义实现块级 live_in/out，
-   但当前拒绝 >1 块）；
-3. `print`/容器等运行时调用（当前只白名单 3 个 shutdown + rc inc/dec；其余报错）；
-4. unknown 类型/tag 区、类/异常/生成器、`-O1/-O2`；
-5. 调试行表：IR 文本 dump **不含**源行映射，本文从源文件「顶格 `def` 行」推导，
-   因此用例限定「每个函数单行、无其它顶层语句」。真实前端要传 `line_table`。
+**R29 新增支持**（同样逐字节验证，见 §8）：
+1. **命名槽**：int/bool 参数与局部变量，按 stage0 `-O0` +`PYADAMAS_NO_RA=1` 的
+   「读写次数降序、槽号升序取前 N」规则提升到 callee-saved（`%rbx/%r12/%r13/
+   `%r14/%r15/%rbp`），含帧布局（`out_bytes + 8*(n_named+n_vreg_slots)`）、序言
+   清零/形参落位/递归栈守卫、尾声 CFI 与多条 return 路径；
+2. **多基本块**：`jump`/`branch`（含 `cmp`+`branch` 融合、直接对 bool 值分支）、
+   块标签 `.LfN_bM`、回边目标 `.p2align 5` 循环头对齐（含 `PYADAMAS_ALIGN_COND`
+   过滤）、逐指令源行 `.loc`/`.LdbgN` 调试表；
+3. **调用**：`call.direct`（int 实参按 SysV 装寄存器、`xorl %eax,%eax`、返回值落
+   目标槽/融合槽）、`print(int)` 运行时序列（`pa_print_lock/sep/end/unlock/
+   `pa_print_i64`）；
+4. **IR 行号契约**：stage0 `ir -O0` dump 现在每条指令带 ` ; <ty> @<line>`
+   （`src/ir/ir.cpp` `dump_ir`；无行号时输出与旧格式相同），发射器据此重建调试表；
+5. 生产者→`store.slot` 融合（仅当目标槽已提升到寄存器）、可延迟常量、
+   `load.slot` 单次使用别名（仅提升槽）等 `-O0` 发射规则。
+
+**仍未覆盖（按对拍价值排序）**：
+1. **默认环境的 `assign_slot_regs` 线性扫描**（本文固定在 `PYADAMAS_NO_RA=1` 口径，
+   §8.2）；这是「默认环境逐字节」的最后一个命名槽缺口；
+2. 帧记录（owned/scan 槽、堆引用槽）、str/容器/类/异常/生成器、unknown/tag 区；
+3. 浮点、`/ // % **`（不同指令序列）、高层运行时调用（除 print/RC/shutdown 外）；
+4. `-O1/-O2`（块布局重排、branch 反转等，属另一套发射契约）。
 
 **pa 侧踩坑记录**（给后续自举源码风格参考）：
 - dataclass 字段不支持 `list[其它dataclass]`（v1 只允许标量容器）→ 改用普通类 +
@@ -138,3 +153,105 @@ diff /tmp/x.mine /tmp/x.ref && echo BYTE-IDENTICAL
    （或冻结 dump 格式）。
 3. 支持子集窄：命名槽/多块/print 未做，因此「自举后端」尚不成立，只是可对拍的起点。
 4. 未改 C++ 主树、未改 runtime；无新开关（纯新增文件），不影响既有 asm。
+
+## 8. R29：命名槽 + 多基本块 + 调用（asm2）
+
+### 8.1 目标与结果
+
+把 `selfhost/asm.py`（1046 → 1824 行 pa）从「单块、无命名槽、纯整数」扩到
+「命名槽 + 多基本块 + 直接调用 + print(int)」，用例从 9 个扩到 **29 个**
+（9 个 R28 旧例 + 20 个新例，全部在 `tests/selfhost/asm_cases/`）。
+
+| 口径 | 结果 |
+|---|---|
+| asm 逐字节对拍 | **29/29 通过**，合计 **15970 行 asm**，0 diff |
+| GNU `as --64` 语法校验 | 29/29 通过 |
+| 重复发射确定性（cmp） | 29/29 相同 |
+| 运行等价（`build -O0` 二进制 stdout vs CPython 3.14） | **29/29 一致** |
+| 新例覆盖 | 参数/局部变量、if/else、while、嵌套 while、for-range、递归
+  （fact/fib）、多 return、4 参数调用、调用链、模块全局、bool 短路、
+  寄存器槽溢出（10 局部变量）、未调用 print 的多值输出 |
+
+### 8.2 子集契约：固定「简化开关」
+
+发射器建模的是 stage0 在下列环境变量下的 `-O0` 发射路径；`tools/selfhost_asm_diff.sh`
+在**同一次进程环境**里导出这些变量并据此生成参考 asm（ref）与运行二进制：
+
+```
+PYADAMAS_NO_RA=1          # 命名槽按读写次数提升（替代默认线性扫描）
+PYADAMAS_FWD_TEMP=0       # 关「取值结果留 %rax / 免落临时槽」融合
+PYADAMAS_SLOT_FWD=0       # 关 store.slot -> load.slot 的 %rax 转发
+PYADAMAS_FWD_GLOBAL=0     # 关单次 load.global 直用
+PYADAMAS_CALL_LEA=0       # 关实参直入寄存器（lea）
+PYADAMAS_INT_TESTFUSE=0   # 关 x&M 零值判定融合
+PYADAMAS_STG_FWD=0        # 关 store.global 转发
+PYADAMAS_LEN_CMP=0        # 关 len 直比较
+PYADAMAS_IDX_FAST=0       # 关 unchecked 下标装载融合（本子集用不到）
+PYADAMAS_RA_SLOTALIAS=0   # 关只读槽 load 别名
+```
+
+**为什么固定**：默认 `-O0` 仍启用 `assign_slot_regs_linear`（块级活跃性 + 线性扫描）
+和多项 peephole 融合；逐条复刻它们的代价远高于本轮目标。固定的这组开关**只影响
+命名槽寄存器分配与发射期融合**，不改变 IR/语义；ref 与 pa 消费同一份 IR。
+这是**显式的、可回退的子集边界**，不是按用例特判：脚本里没有任何用例名/形状分支。
+
+### 8.3 stage0 变更（契约变更，需重建 stage0）
+
+`src/ir/ir.cpp` 的 `dump_ir` 现在在每条指令后追加 ` ; <ty> @<line>`（无行号时
+与旧格式逐字节相同；这是**调试 dump** 的加法，不影响 codegen）。理由：调试表
+需要每条指令的源行，旧 dump 没有；R28 只能从「顶格 def 行」推导，无法覆盖多行
+函数体。**旧 stage0 的 IR dump 不兼容本发射器**：`tools/selfhost_asm_diff.sh` 会
+先探测 ` ; @` 注解，缺失时以 exit 2 报错并提示重建 stage0。
+
+本轮为验证在**私有构建目录** `build/asm2` 构建了 stage0（未触碰 `build/lead`，
+未改 runtime/后端/前端代码）。合入后 lead 需重建 `build/lead` 再跑本 harness。
+
+### 8.4 实现要点（与 stage0 `-O0` 发射顺序对齐）
+
+* **vreg 栈槽**：移植 `assign_vreg_slots`（块级 live_in/out 不动点 → 块内后向精确
+  活跃区间 → 按 (start,end) 线性扫描 + `(end,slot)` 最小堆 + LIFO 空闲表；死 vreg
+  统一末尾哨兵槽；multi-def 独占全函数）。偏移 = `out_bytes + 8*(n_named+slot)`。
+* **命名槽**：score=load/store 次数；int/bool 且 score>0 的槽按 (score 降序, 槽号升序)
+  取前 min(6,·) 个 → `%rbx,%r12,%r13,%r14,%r15,%rbp`，序言逐个 push + CFI。
+* **帧**：`out_bytes = round16(max(16, max_call 8*(nargs+2)))`；
+  `pad = out_bytes + align8((8*n_saved+out_bytes+p)≡8 mod 16)`；序言后 
+  `cfa = 8 + 8*n_saved + pad`，尾声逐步回退。
+* **发射期状态**：`alias_`（单次使用 load.slot → 槽寄存器）、`const_val_`
+  （可延迟 int32 常量 → 立即数操作数）、`dst_loc_`（生产者→store.slot 融合时
+  直接写目标槽）、块内 `first_use`/`store` 位置表（load.slot 别名 clobber 判定）。
+* **分支**：`cmp`+`branch` 融合成 1 条 `cmpq` + 条件跳 + 无条件跳；直接对 bool 值
+  分支 = `cmpq $0` + `jne`/`jmp`；`jump` 恒发（`-O0` 不做布局反转）。
+* **调试表**：函数起点/终点 + 每条行变化 `set_loc`；`main`（f0）用 IR 行号，不再
+  依赖源文件 def 行推导。
+
+### 8.5 负结论 / 风险
+
+1. **默认环境（不 pin 开关）不逐字节**：默认 `PYADAMAS_NO_RA` 下命名槽由线性扫描
+   分配，寄存器编号与「热度」口径不同（`ism` 与 `pad` 不变，只是槽→寄存器映射
+   不同）。这是下一轮（asm3）的工作项，不是失败用例被跳过——harness 固定口径后
+   全部通过。
+2. IR 文本 dump 正式成为自举后端的**输入契约**（行号格式）；再改 dump 必须同步
+   更新 `selfhost/asm.py` 的解析与本文。
+3. 29 个用例仍只覆盖 int/bool/print(int)；str 槽、容器、类、异常、浮点、`/ // %`
+   未覆盖，发射器遇到即 exit 2（不静默）。
+4. 固定的 10 个环境变量是**临时边界**；后续应收敛为「默认 -O0 全部逐字节」。
+5. **真语料 `tests/run` 自动扫描（735 个 .py，同一 stage0/开关）**：逐字节一致
+   **2** 个（`contract_typed_ok.py`、`sizeof_cstruct.py`）、发射器因不支持 op 报错
+   **730** 个（容器/字符串/类/异常/浮点等，按设计 exit 2）、**1** 个 diff
+   （`427_join_bool_int.py`：三元/短路产生的 `call.direct` 单次使用结果被 stage0
+   留在 `%rax` 转发，本发射器多落一次 vreg 槽；属未建模融合，非静默错值）。
+   因此本轮用 20 个**新增** int-only 用例（§8.1）承担覆盖，而不是从 `tests/run` 抓取：
+   该目录的「简单程序」大多仍含容器/字符串，落在子集外。语料外**不保证逐字节**，
+   但遇到不认识的 IR op 一定报错而不是产出错 asm。
+
+### 8.6 复现
+
+```bash
+# stage0 需含 R29 的 IR 行号 dump（本分支 src/ir/ir.cpp）
+cd /src/luo-proj/.wt/p37-asm2
+cmake -S . -B build/asm2 -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build/asm2 -j8 --target pyadamas
+# 一键：29 用例 逐字节 + as 校验 + 确定性 + 运行等价
+bash tools/selfhost_asm_diff.sh build/asm2/pyadamas
+# 期望末行：selfhost asm diff: pass=29 fail=0 runtime_ok=29 runtime_skip=0 total_asm_lines=15970
+```
