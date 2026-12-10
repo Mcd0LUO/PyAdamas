@@ -174,6 +174,7 @@ PYADAMAS_STRICT_CONTRACT_DEPS | env | stable | off | 0 | n-a | docs/static-bound
 PYADAMAS_STRICT_CONTRACT_ENTRY | env | stable | off | 0 | n-a | docs/static-boundary-contract.md | 对入口程序模块也跑契约检查
 PYADAMAS_STR_IADD | env | experimental | off（-O2 起开） | 1 | key | docs/str-iadd-design.md | s = s + t 唯一所有者原地追加（把 O(n^2) 拼接降为 O(1)）
 PYADAMAS_STR_IADD_DBG | env | diagnostic | off | 0 | n-a | docs/str-iadd-design.md | str iadd 命中/放弃调试输出
+PYADAMAS_STR_JOIN_OWN | env | experimental | on（-O2 起开） | 1 | key | docs/experiment-switches.md | R26：join/append 所有权融合 —— parts 槽只被 append/本次 join/出口 dec 触碰时，join 改发 StrOp::JoinOwn(44) 并删掉出口 dec；运行期填充与元素释放合成一趟后按空表销毁。默认开，=0 产物逐字节回退
 PYADAMAS_STR_INT_INLINE | env | experimental | on | 1 | key | - | R15 str(int) 个位数内联：0<=v<10 直接取 pa_char_tab 驻留单字节串（与运行时同对象），省 pa_str_from_i64 调用；默认开，=0 逐字节回退到调用
 PYADAMAS_STR_HASH_FUSE | runtime-env | experimental | off | 0 | n-a | docs/runtime.md | runtime/rt_core.c 读取：拼接结果（<=8 字节）在拷贝字节时顺带算好 chash（FNV+mix64 与 dict_str_hash 同一实现），默认关、=1 开启；仅影响运行期行为不进 codegen
 PYADAMAS_STR_INT_CACHE | runtime-env | stable | on | 0 | n-a | docs/runtime.md | runtime/rt_core.c 读取：str(int) 的小整数（绝对值 <1000）十进制串驻留表（零分配、零 RC、chash 预算），默认开；=0 回退每次新分配

@@ -264,6 +264,7 @@ std::string toolchain_id() {
                               "PYADAMAS_LANG_GAPS", "PYADAMAS_TYPE_TAGS",
                               "PYADAMAS_EXPORT_INFER",
                               "PYADAMAS_STRICT_CONTRACT", "PYADAMAS_LIST_SUFFIX",
+                              "PYADAMAS_STR_JOIN_OWN",
                               "PYADAMAS_ZERO_COST_EXC"}) {
             const char* v = std::getenv(k);
             if (v && v[0] != '\0') { cg += k; cg += '='; cg += v; cg += ';'; }

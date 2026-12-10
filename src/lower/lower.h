@@ -52,6 +52,9 @@ struct LowerOptions {
     bool str_iadd = false;
     // 唯一持有者 list 的后缀原地收缩（-O2 起默认开）。见 lower/list_suffix.cpp。
     bool list_suffix = false;
+    // R26：join/append 所有权融合（-O2 起默认开，PYADAMAS_STR_JOIN_OWN=0 关）。
+    // 见 lower/list_suffix.cpp 的 str_join_own_refine。
+    bool str_join_own = false;
     // 运行期类型标签（PYADAMAS_TYPE_TAGS，默认 0 关）：isinstance/repr 的
     // unknown 分支改发带 tag 的运行期入口（docs/numeric-types-design.md §2）。
     bool type_tags = false;
