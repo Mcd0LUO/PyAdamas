@@ -40,12 +40,13 @@ std::optional<TypePtr> TypeChecker::json_call(const std::string& member, Call& c
             {"bool", {1, 0}},
         };
         auto dyn_it = kDyn.find(member);
-        if (member != "dumps" && member != "loads" && dyn_it == kDyn.end())
+        if (member != "dumps" && member != "loads" && member != "dump" &&
+            dyn_it == kDyn.end())
             return std::nullopt;
         // dumps 收 indent= / sort_keys= / ensure_ascii= / separators= /
-        // allow_nan= 关键字，其它不收。
+        // allow_nan= 关键字，其它不收。dump 收 indent= / ensure_ascii=。
         for (auto& kw : c.keywords) {
-            if (member == "dumps" &&
+            if ((member == "dumps" || member == "dump") &&
                 (kw.arg == "indent" || kw.arg == "sort_keys" ||
                  kw.arg == "ensure_ascii" || kw.arg == "separators" ||
                  kw.arg == "allow_nan")) {
@@ -65,6 +66,15 @@ std::optional<TypePtr> TypeChecker::json_call(const std::string& member, Call& c
                     pa_format("json.dumps() expects 1 argument, got {}", a.size()), "E2003");
             }
             return t_str();
+        }
+        // R20：dump(obj, fp, ...) —— 返回 None；值与文件对象都按动态车道放行，
+        // 序列化在降级层按「静态描述符可构造否」选静态/动态路径。
+        if (member == "dump") {
+            if (a.size() != 2) {
+                err(c.line, c.col,
+                    pa_format("json.dump() expects 2 arguments, got {}", a.size()), "E2003");
+            }
+            return t_none();
         }
         if (member == "loads") {
             // loads(text[, sample])：

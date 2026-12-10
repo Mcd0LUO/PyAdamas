@@ -209,7 +209,8 @@ VReg Lowerer::lower_json(const std::string& member, Call& c) {
            走运行期动态序列化（jb_any_value，按实际种类递归）。 */
         if (!json_descible(vt)) {
             VReg dv = expr(*c.args[0]);
-            VReg ds = call_runtime(RtFn::JsonDumpsAny, t_str(), {dv, indent});
+            /* R20：动态路径同样吃 ensure_ascii（flags 由上面的关键字算好）。 */
+            VReg ds = call_runtime(RtFn::JsonDumpsAnyF, t_str(), {dv, indent, flags});
             push_temp(ds);
             return ds;
         }
@@ -230,7 +231,10 @@ VReg Lowerer::lower_json(const std::string& member, Call& c) {
         }
         VReg indent = const_int(INT64_MIN);
         // 默认 flags：ensure_ascii(bit1) | allow_nan(bit2)。
-        VReg flags = const_int(6);
+        // 只有写了 ensure_ascii= 才分配它的临时槽：没写时下面的 flags 保持
+        // 常量 6，产物与改动前逐字节相同（不白占一个 IR 值）。
+        VReg ensure_ascii = kNoReg;
+        bool has_ensure_ascii = false;
         for (auto& kw : c.keywords) {
             if (kw.arg == "indent") {
                 TypePtr kt = tc_.type_of(kw.value.get());
@@ -239,12 +243,38 @@ VReg Lowerer::lower_json(const std::string& member, Call& c) {
                 } else {
                     indent = coerce(expr(*kw.value), kt, t_int());
                 }
+            } else if (kw.arg == "ensure_ascii") {
+                has_ensure_ascii = true;
+                ensure_ascii =
+                    coerce(expr(*kw.value), tc_.type_of(kw.value.get()), t_bool());
             } else {
                 err(kw.value->line, kw.value->col,
                     pa_format("json.dump() got an unexpected keyword argument '{}'", kw.arg));
             }
         }
+        // 没写 ensure_ascii= 时保持常量 6（与改动前逐字节相同的产物）；
+        // 写了才生成运行时打包：flags = allow_nan(bit2)=1 | ensure_ascii << 1
+        VReg flags = const_int(6);
+        if (has_ensure_ascii) {
+            auto bin = [&](BinKind k, VReg a, VReg b) {
+                Inst in;
+                in.op = IrOp::Bin;
+                in.bop = k;
+                in.a = a;
+                in.b = b;
+                return def(t_int(), std::move(in));
+            };
+            flags = bin(BinKind::BitOr, const_int(4),
+                        bin(BinKind::Shl, ensure_ascii, const_int(1)));
+        }
         TypePtr vt = tc_.type_of(c.args[0].get());
+        /* R20：动态值（unknown/异构容器）没有静态描述符，走运行期动态序列化。 */
+        if (!json_descible(vt)) {
+            VReg v = expr(*c.args[0]);
+            VReg fp = expr(*c.args[1]);
+            call_void(RtFn::JsonDumpAny, {v, fp, indent, flags});
+            return const_none();
+        }
         std::string desc;
         if (!json_desc(vt, desc, c.args[0]->line, c.args[0]->col)) return const_none();
         VReg v = expr(*c.args[0]);
