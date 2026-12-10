@@ -1104,6 +1104,12 @@ static void str_pool_put(PyAdamasRc* h) {
    0（默认，含「序言没跑过」）= 一律走通用路径，语义与改动前逐位相同。 */
 int pa_str_sso_fast;
 
+/* R34：exact-RC 叶子模式的「通用小对象池化快路径」总开关（默认 = pa_str_sso_fast，
+   * 额外受 PYADAMAS_STR_ALLOC_FAST=0 回退控制）。它把 SSO 串那套「门禁全常量假」
+   * 的推理推广到：任意长度的小串（池档 <= STR_POOL_MAX_SIZE）与 8 槽内联小列表。
+   * 0 = 这些对象一律走通用 rc_alloc_core/pa_rc_dec_slow（行为与改动前逐位相同）。 */
+int pa_alloc_fast;
+
 static inline int str_sso_fast_ok(void) {
 #ifdef PYADAMAS_ALLOC_DEBUG
     /* 分配器调试版（canary/guard）的块布局与池不兼容：一律走通用路径。 */
@@ -1129,6 +1135,11 @@ void pa_str_fast_mode_init(void) {
                        mstat_on == 0 && diag_on == 0 && rc_stats_on == 0)
                           ? 1
                           : 0;
+    pa_alloc_fast = pa_str_sso_fast;
+    if (pa_alloc_fast) {
+        const char* e = getenv("PYADAMAS_STR_ALLOC_FAST");
+        if (e != NULL && e[0] == '0' && e[1] == '\0') pa_alloc_fast = 0;
+    }
 #endif
 }
 
@@ -1159,6 +1170,30 @@ static inline void str_sso_free_fast(PyAdamasRc* h) {
     h->prev = NULL;
     str_pool[STR_SSO_CLASS] = h;
     str_pool_count[STR_SSO_CLASS]++;
+}
+
+/* R34：SSO 之外的「小串池化分配」快路径。total = sizeof(PyAdamasStr) + len + 1，
+   按 8 字节取整落 str_pool 档（与 rc_alloc_core 的 STR 分支完全一致），超出
+   STR_POOL_MAX_SIZE 或快路径关闭时返回 NULL，调用方回落通用 rc_alloc。
+   exact-RC 叶子模式下 rc_alloc_core 对这一档的全部门禁（GC 阈值记账 / 索引 /
+   per-M 路由 / 诊断）都是常量假，头初始化与 str_sso_alloc_fast 同形。 */
+PyAdamasStr* pa_str_alloc_pool_fast(int64_t total) {
+    if (!pa_alloc_fast || total <= 0) return NULL;
+    int64_t alloc_size = (total + 7) & ~(int64_t)7;
+    if (alloc_size > STR_POOL_MAX_SIZE) return NULL;
+    PyAdamasRc* h = str_pool_get(alloc_size);
+    if (__builtin_expect(!h, 0)) {
+        h = (PyAdamasRc*)PA_DBG_MALLOC(alloc_size);
+        if (!h) panic_c("out of memory");
+        h->size = (uint32_t)alloc_size;
+        h->kind = (uint8_t)PYADAMAS_RC_STR;
+    }
+    h->rc = 1;
+    h->pad = (uint16_t)pa_cur_m;
+    h->prev = NULL;
+    h->next = NULL;
+    h->marked = PYADAMAS_RC_UNTRACKED;
+    return (PyAdamasStr*)((char*)h + PYADAMAS_RC_HDR);
 }
 
 /* 列表结构体 freelist：PyAdamasList 固定 32 字节，单独一档。data 缓冲
@@ -1338,6 +1373,34 @@ static inline __attribute__((always_inline)) void list_inline_pool_put(PyAdamasR
     h->prev = NULL;
     pa_list_inline_pool = h;
     pa_list_inline_pool_count++;
+}
+
+/* R34：8 槽内联块（kind 0/4 untracked 空列表）的分配快路径。
+   与 rc_alloc_untracked_ex(sizeof(PyAdamasList), ..., LIST, INLINE_BYTES) 逐位
+   同形：exact-RC 叶子模式下那条通用路径的 GC 阈值检查 / 索引登记 / 诊断/统计
+   记账全是常量假。pa_alloc_fast==0 时调用方不走这里（回退通用分配）。
+   只返回头 + 内联缓冲；载荷字段由调用方（rt_list.c 的 pa_list_new）填。 */
+PyAdamasList* pa_list_inline8_alloc_fast(void) {
+    PyAdamasRc* h = pa_list_inline_pool;
+    if (h) {
+        pa_list_inline_pool = h->next;
+        pa_list_inline_pool_count--;
+    } else {
+        h = (PyAdamasRc*)PA_DBG_MALLOC((int64_t)sizeof(PyAdamasList) +
+                                       PYADAMAS_LIST_INLINE_BYTES);
+        if (!h) panic_c("out of memory");
+        h->size = (uint32_t)((int64_t)sizeof(PyAdamasList) + PYADAMAS_LIST_INLINE_BYTES);
+        h->kind = (uint8_t)PYADAMAS_RC_LIST;
+    }
+    h->rc = 1;
+    h->pad = (uint16_t)pa_cur_m;
+    h->prev = NULL;
+    h->next = NULL;
+    h->marked = PYADAMAS_RC_UNTRACKED;
+    PyAdamasList* l = (PyAdamasList*)((char*)h + PYADAMAS_RC_HDR);
+    l->cap = PYADAMAS_LIST_INLINE_CAP;
+    l->data = list_inline_at(l);
+    return l;
 }
 
 /* R23：「干净内联整型元组」专用 freelist（不变量见 rt_internal.h 的
@@ -3036,12 +3099,41 @@ void pa_rc_dec_slow(void* p) {
         /* kind 放最前：非串对象的 rc_dec_slow 只多付 3 条比较就回落。 */
         if (__builtin_expect(fh->kind == PYADAMAS_RC_STR && pa_str_sso_fast &&
                                  fh->marked == PYADAMAS_RC_UNTRACKED &&
-                                 fh->size == (uint32_t)STR_SSO_OBJ_SIZE &&
                                  fh->rc == 1 && pa_gc_phase_fast == 0 &&
                                  !pa_rc_atomic_enabled && pa_weak_hook == NULL,
                              0)) {
-            str_sso_free_fast(fh);
-            return;
+            if (__builtin_expect(fh->size == (uint32_t)STR_SSO_OBJ_SIZE, 1)) {
+                str_sso_free_fast(fh);
+                return;
+            }
+            /* R34：SSO 之外的池档小串（8 < len，总大小 <= STR_POOL_MAX_SIZE）同
+               理直落 str_pool：exact-RC 叶子下通用尾部的统计/诊断/__del__/
+               unlink/dtor 门禁全是常量假，串恒无 dtor；超档由 str_pool_put
+               内部判定直接 free。 */
+            if (__builtin_expect(pa_alloc_fast != 0, 1)) {
+                str_pool_put(fh);
+                return;
+            }
+        }
+        /* R34：8 槽内联 kind-0 列表（builder 是主要形态）的释放快路径：
+           通用尾部只会做 untracked_index_del（索引关闭时 no-op）+ list_destroy
+           （kind 0 无元素/无位图/内联缓冲 → 空操作）+ 挂回 list_inline_pool。
+           形状被改坏（增长过 / 有元素种类 / 有位图）时落回通用路径。 */
+        if (__builtin_expect(pa_alloc_fast && fh->kind == PYADAMAS_RC_LIST &&
+                                 fh->marked == PYADAMAS_RC_UNTRACKED &&
+                                 fh->rc == 1 &&
+                                 fh->size == (uint32_t)((int64_t)sizeof(PyAdamasList) +
+                                                        PYADAMAS_LIST_INLINE_BYTES) &&
+                                 pa_gc_phase_fast == 0 && !pa_rc_atomic_enabled &&
+                                 pa_weak_hook == NULL,
+                             0)) {
+            PyAdamasList* l = (PyAdamasList*)p;
+            if (__builtin_expect(l->elem_kind == 0 && l->heap_bits == NULL &&
+                                     l->data == list_inline_at(l), 1)) {
+                fh->rc = 0;
+                list_inline_pool_put(fh);
+                return;
+            }
         }
     }
     if (rc_stats_on) stat_rc_dec++;
@@ -3576,8 +3668,12 @@ PyAdamasStr* str_alloc_raw(int64_t len) {
         ((char*)s->data)[len] = '\0';
         return s;
     }
-    PyAdamasStr* s =
-        (PyAdamasStr*)rc_alloc((int64_t)sizeof(PyAdamasStr) + len + 1, NULL, NULL, PYADAMAS_RC_STR);
+    /* R34：8 < len 的池档小串走池化快路径；超出池档（或快路径关闭）返回
+       NULL，回落通用 rc_alloc（行为逐位相同）。 */
+    PyAdamasStr* s = pa_str_alloc_pool_fast((int64_t)sizeof(PyAdamasStr) + len + 1);
+    if (__builtin_expect(!s, 0))
+        s = (PyAdamasStr*)rc_alloc((int64_t)sizeof(PyAdamasStr) + len + 1, NULL, NULL,
+                                   PYADAMAS_RC_STR);
     s->len = len;
     s->pub = -1;
     s->hash = 0;

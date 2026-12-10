@@ -187,6 +187,7 @@ PYADAMAS_RT_DEBUG_OBJ | macro | stable | ${CMAKE_BINARY_DIR}/rt_allocdbg.o | 0 |
 PYADAMAS_RT_OBJ | macro | stable | ${CMAKE_BINARY_DIR}/rt.o | 0 | n-a | docs/runtime.md | configure 写入的默认运行期对象路径（也是缓存指纹的一部分）
 PYADAMAS_RT_WIN64_FULL_OBJ | macro | stable | ${CMAKE_BINARY_DIR}/rt_win64_full.a | 0 | n-a | docs/targets.md | configure 写入的 Win64 全运行期静态库路径
 PYADAMAS_RT_WIN64_MIN_OBJ | macro | stable | ${CMAKE_BINARY_DIR}/rt_win_min.o | 0 | n-a | docs/targets.md | configure 写入的 Win64 最小运行期对象路径
+PYADAMAS_SB_FAST | env | experimental | on | 1 | key | docs/experiment-switches.md | R34：src/backend/inline_containers.cpp 读取 —— builder append 内联快路径删掉被第二次容量检查完全蕴含的首次检查（len > cap*8）与 known 分支被 leaq 覆盖的死 movq；默认开，=0 发射原序列（产物逐字节回退）
 PYADAMAS_SIMD | env | experimental | 未设（设非 0 → rc=2） | 0 | n-a | docs/experiment-switches.md | 已删除：特化 SIMD 模板只留报错口；缓存键里仍残留该名字（待清理）
 PYADAMAS_SLOT_COPY | env | experimental | on | 1 | key | - | 槽位拷贝传播（R11）：for 循环变量「计数→用户变量」同块相邻拷贝，在 d 的每个读点值都与源槽 s 恒等时改读 s 并删掉拷贝写（nqueens place_1 每轮 1 条 mov）；默认开，=0 逐字节回退
 PYADAMAS_SLOT_FWD_WIDE | env | experimental | on | 1 | key | - | R27：块内 store.slot → load.slot 转发的窄口径推广（原口径只转发布尔）：装载结果全函数只读一次、读点紧跟装载（≤4 条）、写入点到读点之间无调用、源值单定义且区间内未被重定义、类型一致非 unknown 时把读点改到写入源并删掉装载（queue_sim 的 `item = pending[head]; item[0]+item[1]` 每轮省一次 spill/reload 往返）；默认开，=0 逐字节回退
@@ -200,6 +201,7 @@ PYADAMAS_STR_IADD | env | experimental | off（-O2 起开） | 1 | key | docs/st
 PYADAMAS_STR_IADD_DBG | env | diagnostic | off | 0 | n-a | docs/str-iadd-design.md | str iadd 命中/放弃调试输出
 PYADAMAS_STR_JOIN_OWN | env | experimental | on（-O2 起开） | 1 | key | docs/experiment-switches.md | R26：join/append 所有权融合 —— parts 槽只被 append/本次 join/出口 dec 触碰时，join 改发 StrOp::JoinOwn(44) 并删掉出口 dec；运行期填充与元素释放合成一趟后按空表销毁。默认开，=0 产物逐字节回退
 PYADAMAS_STR_BUILDER | env | experimental | on（-O2 起开） | 1 | key | docs/experiment-switches.md | R30：builder 形态融合 —— 在 R26 形状上，元素全 str + 空分隔符 + 列表不逃逸时把列表换成字节缓冲（list.new kind 1→0）、append 改发 pa_sb_append（内联写字节）、join 改发 StrMethod op 45（SbFinish，一次分配成 str）；省掉 join 第二趟填充与列表元素释放趟。默认开，=0 回退 R26 JoinOwn（产物逐字节回退）
+PYADAMAS_STR_ALLOC_FAST | runtime-env | experimental | on | 0 | n-a | docs/runtime.md | R34：runtime/rt_core.c 读取 —— exact-RC 叶子模式下把 SSO 串的池化快路径推广到任意池档小串（总大小 <= STR_POOL_MAX_SIZE）与 8 槽内联 kind-0 空列表：分配直取池档/释放直挂回池，跳过通用 rc_alloc_core/pa_rc_dec_slow 的 GC 阈值/索引/统计/诊断门禁（该模式下全是常量假）；默认开，=0 这些对象一律走通用路径（行为逐位相同）；纯运行期行为，不进 codegen（rt.o 摘要已在缓存键 toolchain 段）
 PYADAMAS_STR_INT_INLINE | env | experimental | on | 1 | key | - | R15 str(int) 个位数内联：0<=v<10 直接取 pa_char_tab 驻留单字节串（与运行时同对象），省 pa_str_from_i64 调用；默认开，=0 逐字节回退到调用
 PYADAMAS_STR_HASH_FUSE | runtime-env | experimental | off | 0 | n-a | docs/runtime.md | runtime/rt_core.c 读取：拼接结果（<=8 字节）在拷贝字节时顺带算好 chash（FNV+mix64 与 dict_str_hash 同一实现），默认关、=1 开启；仅影响运行期行为不进 codegen
 PYADAMAS_STR_CP_INDEX | runtime-env | experimental | on | 0 | n-a | docs/runtime.md | R29：runtime/rt_core.c 读取 —— 非 ASCII str 的懒码点边界索引（渐进 int32 表 + 扫描 hint，单串上限 1M 条 = 4MiB；表满/超长串保留 hint 续扫，顺序遍历摊还 O(1)）。默认开，=0 回退旧策略（只给 <=64KB 串建整表、64K 码点上限）；纯运行期行为，不进 codegen（rt.o 摘要已在缓存键 toolchain 段）

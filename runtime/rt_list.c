@@ -320,6 +320,19 @@ PyAdamasList* pa_list_new(int64_t cap, int64_t elem_kind) {
     if (elem_kind < 0 || elem_kind > 4) panic_c("invalid list element kind");
     const bool untracked =
         (elem_kind == 0 || elem_kind == 4) && list_kind0_untracked_on();
+    /* R34：append 构建的空列表（req 0 → 8 槽内联块）在 exact-RC 叶子模式下
+       走池化合并分配快路径：省 rc_alloc_core 的 GC 阈值/索引/诊断门禁
+       （该模式下全是常量假）。形状与通用 untracked 分支相同，返回后照旧
+       填载荷字段；失败/关闭时回落通用路径。cap 1..4/5..8 的块大小不同
+       （4 槽 vs 8 槽），这里只做 req 0 这一档。 */
+    if (__builtin_expect(untracked && cap == 0 && pa_alloc_fast != 0, 0)) {
+        PyAdamasList* l = pa_list_inline8_alloc_fast();
+        l->len = 0;
+        l->elem_kind = elem_kind;
+        l->heap_bits = NULL;
+        l->bits_cap = 0;
+        return l;
+    }
     // 按**请求容量**（而不是归一化后的 cap）选内联块大小：
     //   req 1..4 -> 4 槽块（144B）：编译期已知元素数的列表字面量，
     //               通常就停在这个规模（[i] 之后 append 一两个也装得下）；
