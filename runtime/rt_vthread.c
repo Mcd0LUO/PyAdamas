@@ -29,9 +29,11 @@
 void* pa_vt_spawn(int64_t fn) { (void)fn; panic_c("vthreads are not supported on Windows yet"); }
 void pa_vt_join(int64_t h) { (void)h; panic_c("vthreads are not supported on Windows yet"); }
 void pa_vt_sleep(int64_t ms) { (void)ms; panic_c("vthreads are not supported on Windows yet"); }
+int pa_mt_concurrent_flag;
 int64_t pa_vt_active(void) { return 0; }
 int64_t pa_vt_wait_fd(int64_t fd, int64_t events, int64_t timeout_ms) { (void)fd; (void)events; (void)timeout_ms; return 0; }
 int64_t pa_vt_wait_fd_nowait(int64_t fd, int64_t events) { (void)fd; (void)events; return 0; }
+void** pa_vt_net_sbuf_slot(void) { return 0; }
 void pa_vt_shutdown(void) { pa_heap_drain_all(); }
 void pa_vt_gc_scan(void) {}
 
@@ -127,6 +129,10 @@ typedef struct PaVt {
     int64_t fd_ready;      /* VT_WAIT_FD 就绪位：1 可读 2 可写 */
     int64_t fd_wait_fd;    /* 正在等的 fd（-1 表示未在等） */
     int64_t fd_wait_events;
+    /* net 发送侧跨调用合并（rt_net.c，PYADAMAS_NET_SNDBUF）：本 vthread 的
+       私有待发缓冲指针（裸 malloc，不是 RC 堆对象）。vthread 钉在 home M 上、
+       同一时刻只在一处运行 → 无锁独占；退出/放弃时由 rt_net.c 释放。 */
+    void* net_sbuf;
     struct PaVt* joinq;
     struct PaVt* all_next;   /* 全局 VT 链（GC 扫描挂起栈用） */
 } PaVt;
@@ -220,6 +226,8 @@ static _Atomic int vt_quiet_acked;
 /* R18：GIL 已彻底删除。M>1 的唯一形态是「M>1 且 per-M 堆」的并发模式；M=1 保持
    原单线程零锁路径。所有跨 M 的加锁/原子/共享索引路径都以 vt_mt_concurrent 判定。 */
 static int vt_mt_concurrent;
+/* rt_net.c 热路径直接读的副本（见 rt_internal.h）：与 vt_mt_concurrent 同点置位。 */
+int pa_mt_concurrent_flag;
 /* 0.903：rq 条目持引用只在 M>1 并发模式启用（幽灵条目需要真并发窗口；M=1 下阻塞方
    在入队前已完成最后一次谓词判定，不存在该窗口，保持原路径零额外开销）。 */
 static int vt_rq_refs;
@@ -713,6 +721,7 @@ static void vt_ensure(void) {
         if (vt_nm > 1 && !pa_heap_per_m_mode())
             panic_c("PYADAMAS_VT_M>1 requires per-M heap (PYADAMAS_HEAP_PER_M=0 is incompatible)");
         vt_mt_concurrent = (vt_nm > 1 && pa_heap_per_m_mode()) ? 1 : 0;
+        pa_mt_concurrent_flag = vt_mt_concurrent;
         if (vt_mt_concurrent) pa_rc_atomic_enabled = 1;   /* 共享对象 RC 原子化 */
         /* 0.903：rq 条目引用只在 M>1 并发模式启用（见 rq_entry_inc；放在 ASan
            强制 M=1 之后，保证 ASan 口径下也不启用）。 */
@@ -1460,6 +1469,11 @@ void pa_vt_join(int64_t h) {
 
 int64_t pa_vt_active(void) { return vt_current ? 1 : 0; }
 
+/* rt_net.c 用：本 vthread 的 net 发送缓冲归属槽（没有 vthread 上下文返回 NULL）。 */
+void** pa_vt_net_sbuf_slot(void) {
+    return vt_current ? &vt_current->net_sbuf : NULL;
+}
+
 void pa_vt_sleep(int64_t ms) {
     if (ms < 0) pa_raise_c("ValueError", "sleep length must be non-negative");
     if (!vt_current) {
@@ -1672,6 +1686,9 @@ static void vt_abandon(PaVt* vt) {
     pending_exc_args = save_args;
     pending_exc = save_pend;
     vt->frame_top = NULL;
+    /* 被放弃的 vthread 可能还有未冲刷的 net 发送缓冲（它在 fd 等待上永久
+       阻塞）：尽力推给内核后释放，避免泄漏/被对端永久等待。 */
+    pa_net_sbuf_vt_dispose(&vt->net_sbuf);
     vt->state = VT_DEAD;
     vt_stack_retire(vt);
     vt->scheduler_ref = 0;
@@ -1789,6 +1806,8 @@ void pa_vt_shutdown(void) {
 
 void vt_destroy(void* p) {
     PaVt* vt = (PaVt*)p;
+    /* 防御：正常退出路径已在 pa_net_sbuf_on_vt_exit 释放并置 NULL。 */
+    pa_net_sbuf_vt_dispose(&vt->net_sbuf);
     if (vt->exc) {
         if (!vt->joined) {
             pa_print_lock();

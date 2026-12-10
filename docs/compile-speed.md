@@ -636,7 +636,7 @@ grep -c cmake_pch /tmp/nopch-build/build.ninja                    # 默认配置
 
 ## 16. R15：PCH 可选 profile 落地（低并行机 J≤5）+ 单 TU 时间构成复核
 
-### 16.1 决策表（PCH 只在低并行净赚）
+### 16.1 决策表（PCH 冷构建加速；J=8 的旧负结论已被 §20.5 推翻）
 
 clean build、ccache 关、build/lead 同口径（R11 实测，见 [48-r11-results.md](arch/48-r11-results.md) §7）：
 
@@ -645,15 +645,19 @@ clean build、ccache 关、build/lead 同口径（R11 实测，见 [48-r11-resul
 | **J=8** | 147.7 s | 209.6 s（**+42%**） | 不用：PCH 串行构建 + 并行口径内存争抢 |
 | **J=5** | 257.5 s | 219.9 s（**−14.6%**） | 用：盈亏平衡并行度 ≈5.6（与 R10 语法 CPU −24.9% 折算一致） |
 
+> **R21 复评（详见 §20.5）**：上表是 `-g -O3` 口径（R11）。R20 之后默认构建改成 `-O2` 无 `-g`，
+> 同窗口配对实测 J=8 已是**净赚 −3.3% / −4.9%**（两轮墙钟；223 TU 合计 CPU·s −7.8% / −9.6%），
+> 「J=8 +42%、盈亏平衡 ≈5.6」的结论**作废**；`release-pch` 的 jobs 已改为 8。
+
 本节把该结论落成可复现的 profile：`CMakePresets.json` 的 `release-pch`（configure + build preset，
-jobs=5）与 `tools/build_pch.sh`。**默认构建不变**：默认配置的 `build.ninja` 里 `cmake_pch` 引用数为
+jobs=8）与 `tools/build_pch.sh`。**默认构建不变**：默认配置的 `build.ninja` 里 `cmake_pch` 引用数为
 **0**，`release-pch` 配置为 437 处（实测命令见 §16.4）。PCH 编译对 ccache 100% uncacheable，
 profile 内显式 `PYADAMAS_USE_CCACHE=OFF`；日常编辑继续默认 OFF + ccache（互斥结论不变，见 §11.4）。
 
 用法：
 
 ```bash
-bash tools/build_pch.sh                # build/pch，-j min(nproc,5)
+bash tools/build_pch.sh                # build/pch，-j min(nproc,8)
 bash tools/build_pch.sh -j 4           # 更低并行（J>6 会警告 PCH 通常净亏）
 bash tools/build_pch.sh /tmp/build-pch # 指定构建目录
 # 等价 preset：
@@ -1230,3 +1234,258 @@ size -A /tmp/cg-g/pyadamas | awk '$1 ~ /^\.debug/ {s+=$2} END {print "debug byte
 - 四轮配对窗口负载偏高（med 19.5–55.5、峰 78.9），绝对墙钟不代表安静机器；**幅度结论以中位 + 单 TU
   隔离口径为准**，R19 §18.7 的 233.6/322.7 s 仍作为低负载参考值。
 - 未改 `AGENTS.md` 的默认构建命令（`-DCMAKE_BUILD_TYPE=Release` 现在即无 -g，无需改）。
+
+## 20. R21：-O2 无 -g 口径下的构建构成复核与 PCH 复评（J=8 翻正）
+
+### 20.1 背景与口径
+
+R20 把编译器自身构建定为「默认 Release = `-O2 -DNDEBUG`、无 `-g`」（§18/§19），`build/lead` 也按此口径重建。
+本节复核三件事：223 个 C++ TU 的时间现在花在哪；`#include` 展开量 top 头文件；§16「PCH 在 J=8 净亏」
+的结论在 `-O2` 无 `-g` 下是否还成立。
+
+测量环境（**多租户**，R21 有 12 个代理并行；绝对墙钟不可跨窗口比较）：
+
+- 源码：独立 worktree `/src/luo-proj/.wt/p29-buildspeed2` @ `ea489d02`（R20 后基线），**不碰 `build/lead`**；
+- 构建：私有目录 `/tmp/bs2/*`，GCC 15.2.0 / CMake 4.2.3 / Ninja，`-DCMAKE_BUILD_TYPE=Release`
+  （= `-O2 -DNDEBUG`，无 -g）、ccache 关、PCH 除对照外关；J=8；
+- 数据源：`.ninja_log`（每条构建边墙钟 → TU 排行/类别合计）、`g++ -ftime-report -fmem-report`
+  （单 TU、`taskset` 绑核、wall≈CPU）、`g++ -E` 行标记归属（全部 223 TU 的 include 展开行数）；
+- 相对差全部用**同窗口配对**：A/B 两档同时 `cmake --build ... -j8` 启动（口径理由见 §18.2），
+  每轮都 `rm -rf` 后重新 configure。
+
+### 20.2 构建构成：C++ TU 87%，runtime 三变体 11%
+
+`/tmp/bs2/base` 单次 clean build：墙钟 **202.1 s**、user+sys **1613.3 CPU·s**（loadavg 窗口 ~14–28）。
+`.ninja_log` 去重后（custom command 的绝对/相对路径会各记一条）共 369 条边：
+
+| 类别 | 边数 | CPU·s（ninja 墙钟求和） | 占比 |
+|---|---|---|---|
+| C++ TU（`src/**.cpp`） | 223 | 1352.8 | **87.3%** |
+| rt ASan（`rt_asan_*.o`） | 43 | 65.6 | 4.2% |
+| rt debug（`rt_debug_*.o`） | 43 | 65.2 | 4.2% |
+| rt normal（`rt_*.o` + 合并） | 44 | 50.4 | 3.3% |
+| win64 全运行期归档 | 1 | 11.8 | 0.8% |
+| 测试二进制 + 链接 + 其它 | 15 | 3.7 | 0.2% |
+| **合计** | **369** | **1549.5** | |
+
+单 TU 时间分布（223 TU）：中位 **4.63 s**、均值 6.07 s、p90 12.98 s、最大 30.22 s；
+Top10 只占 **15.9%**、Top20 27.1%、Top50 49.0%。Top10：
+
+| # | TU | 秒 | 占 223 TU |
+|---|---|---|---|
+| 1 | typecheck/builtin_sigs | 30.22 | 2.2% |
+| 2 | driver/modules | 24.10 | 1.8% |
+| 3 | main | 23.66 | 1.7% |
+| 4 | typecheck/typecheck | 21.98 | 1.6% |
+| 5 | typecheck/stmt | 21.02 | 1.6% |
+| 6 | typecheck/call_method | 20.50 | 1.5% |
+| 7 | driver/build_units | 20.22 | 1.5% |
+| 8 | driver/check | 18.53 | 1.4% |
+| 9 | typecheck/expr | 17.62 | 1.3% |
+| 10 | driver/lock | 17.04 | 1.3% |
+
+**读法**：C++ TU 是绝对主体，但**单 TU 成本分布很平**（Top10 才 16%）——拆 TU 不减每个 TU 的固定成本
+（头文件/模板解析 + 优化），§16.3 的负结论在本口径下仍成立。C++ 之外唯一的大块是 runtime 的三个变体
+（同一批 42 个 `.c` 编三份，共 11.7%），其中 **ASan/debug 两变体占 8.4%**、且只在 `--asan` /
+`PYADAMAS_CANARY` / `PYADAMAS_GUARD` 时才会被链接（本轮未动，见 §20.9 的量化候选）。
+
+### 20.3 单 TU 时间构成：语法/模板升到 41%，opt+gen 降到 54%
+
+`-ftime-report`，13 个最热 TU（§20.2 排名前 13），原始 flags、`-c -o /tmp`、`taskset` 绑单核（load 20–32，
+单值只作同表内比例；单位 s）：
+
+| TU | TOTAL | 语法(parsing+deferred) | 其中模板实例化 | opt+generate | 其中 callgraph functions expansion | callgraph ipa |
+|---|---|---|---|---|---|---|
+| driver/build | 7.61 | 4.38 | 2.20 | 2.68 | 1.99 | 0.51 |
+| driver/build_parallel | 7.10 | 4.40 | 2.23 | 2.13 | 1.45 | 0.51 |
+| driver/build_units | 8.75 | 4.20 | 2.23 | 3.97 | 2.78 | 0.95 |
+| driver/check | 9.75 | 4.12 | 2.20 | 5.09 | 3.69 | 1.15 |
+| driver/lock | 7.71 | 3.36 | 1.59 | 3.98 | 3.01 | 0.80 |
+| driver/modules | 10.96 | 4.08 | 1.99 | 6.45 | 4.83 | 1.36 |
+| main | 10.87 | 5.01 | 2.61 | 5.25 | 3.66 | 1.32 |
+| typecheck/builtin_sigs | 12.63 | 3.64 | 1.65 | 8.65 | 6.93 | 1.46 |
+| typecheck/call_method | 13.91 | 3.97 | 2.04 | 9.89 | 8.02 | 1.57 |
+| typecheck/expr | 6.60 | 2.34 | 1.31 | 4.24 | 3.33 | 0.76 |
+| typecheck/stmt | 9.06 | 3.65 | 1.82 | 4.95 | 3.68 | 1.05 |
+| typecheck/stmt_try | 6.40 | 3.45 | 1.71 | 2.54 | 1.95 | 0.46 |
+| typecheck/typecheck | 9.24 | 3.21 | 1.58 | 5.61 | 3.92 | 1.41 |
+| **合计** | **120.59** | **49.81（41.3%）** | 25.16（20.9%） | **65.43（54.3%）** | 49.24（40.8%） | 13.31（11.0%） |
+
+（`integration` 合计 2.71 s / 2.2%。）
+
+与 §16.2（`-g -O3`）对照：当时「语法 20–30% / opt+gen 76%」，现在语法升到 **41.3%**、opt+gen 降到 **54.3%**
+（`-g` 的 symout 与 `-O3` 多出来的 IPA 都退场了）。含义：**PCH 能动的比例变大了**（§20.5），
+而「拆 TU / 减 include」仍然动不了 opt+gen 的 54%。
+
+内存（`-fmem-report` 末行 GGC）：单 TU **400–650 MB**（13 个 TU），比 `-g` 口径低得多
+（R20 §19.6：加 `-g` 单 TU CPU +45.4%，内存同向）。PCH 的 `.gch` 在 `-O2` 无 `-g` 下为 **176 MB**，
+J=8 并发使用无内存压力。
+
+### 20.4 `#include` 展开量：std 头 93%，项目头 7%
+
+全 223 个 C++ TU 逐 TU `g++ -E`，用 `# <line> "<file>"` 行标记把每一行输出归到当前头文件并跨 TU 求和：
+
+- 总展开行数 **20,672,410 行**（**92,700 行/TU**）；系统/std 头 **93.0%**、项目头 **7.0%**。
+- top 12 头文件（总行数 / 占全部展开 / 包含它的 TU 数）：
+
+| 头文件 | 总行数 | 占比 | TU 数 |
+|---|---|---|---|
+| `bits/type_traits` | 697,302 | 3.37% | 222 |
+| `bits/basic_string.h` | 662,216 | 3.20% | 221 |
+| `bits/hashtable.h` | 582,013 | 2.82% | 207 |
+| `bits/stl_iterator.h` | 548,025 | 2.65% | 222 |
+| `bits/stl_tree.h` | 529,060 | 2.56% | 181 |
+| `bits/stl_algo.h` | 465,827 | 2.25% | 114 |
+| `tuple` | 450,385 | 2.18% | 222 |
+| `bits/shared_ptr_base.h` | 435,085 | 2.10% | 213 |
+| `bits/ranges_algo.h` | 418,582 | 2.02% | 104 |
+| `bits/atomic_base.h` | 417,777 | 2.02% | 211 |
+| `bits/stl_algobase.h` | 379,404 | 1.84% | 222 |
+| `bits/stl_bvector.h` | 349,812 | 1.69% | 220 |
+
+- 项目头 top 10（合计只占 7%）：
+  `common/type.h` 144,330 行（196 TU）、`typecheck/types.h` 137,266（174）、`ir/rtfn_names.h` 127,200（160）、
+  `ir/rtfn.h` 125,280（160）、`common/ast.h` 119,857（187）、`typecheck/join.h` 91,872（174）、
+  `ir/types.h` 85,023（157）、`syntax/lexer.h` 49,057（56）、`lower/impl.h` 43,750（70）、`ir/ops.h` 38,499（160）。
+- 单 TU 平均展开量最大的 std 头：`bits/stl_algo.h` 4,086 行/TU（114 TU）、`bits/ranges_algo.h` 4,025（104）、
+  `type_traits` 3,141（222）、`bits/basic_string.h` 2,996（221）、`bits/stl_tree.h` 2,923（181）。
+- 展开量最大的 TU：`driver/build_parallel.cpp` 152,305 行、`driver/build.cpp` 151,760、`driver/build_unit.cpp` 151,695、
+  `main.cpp` 146,648、`driver/build_cache.cpp` 134,918。
+
+**读法**：项目头卫生的**账面空间只有 7%**（即使全砍掉也只影响 7% 的展开行数），而预处理阶段本身只占
+单 TU 时间 **1.3%**（ftime 的 `preprocessing` 行：0.17 / 12.63 s）——真正贵的是「解析 + 模板实例化」这 41%
+（§20.3），它与 `#include` 行数不是线性关系，只有 PCH 能整段消掉。故本轮**不做**「头依赖削减」类改动
+（收益上限 <1%，与 §15.4 的实测一致），把预算给 PCH 复评。
+
+### 20.5 PCH 复评：`-O2` 无 `-g` 下 J=8 净赚 −3.3% ~ −4.9%
+
+口径：同窗口配对 clean build、J=8，两档同时 `cmake --build ... -j8`；A = 默认（PCH OFF），
+B = `-DPYADAMAS_PCH=ON -DPYADAMAS_PCH_PROJECT=ON`；ccache 关；每轮 `rm -rf` 后重新 configure。
+两轮窗口 loadavg(1min) 分别约 22–24 / 18–21。
+
+| 轮 | 档 | 墙钟 %e | CPU user+sys | C++ TU 合计 CPU·s | PCH 构建边 | `pyadamas` 体积 |
+|---|---|---|---|---|---|---|
+| r1 | A 默认 | 223.37 s | 1784.7 | 1588.9 | — | 10,023,488 B |
+| r1 | B +PCH | **216.00 s** | 1737.2 | 1464.9 | +17.8 s | 10,019,472 B¹ |
+| r1 | **Δ** | **−3.3%** | −2.7% | **−7.8%** | | |
+| r2 | A 默认 | 165.42 s | 1321.1 | 1133.0 | — | — |
+| r2 | B +PCH | **157.39 s** | 1256.1 | 1024.2 | +14.6 s | — |
+| r2 | **Δ** | **−4.9%** | −4.9% | **−9.6%** | | |
+
+¹ 两档 `pyadamas` 体积差 4 KB 来自 configure 写进 `-DPYADAMAS_RT_OBJ=...` 的构建目录路径字符串，不是内容差异；
+生成码等价性见 §20.6（12/12 逐字节相同）。
+
+旁证（单 TU 隔离口径，8 个热 TU，完整 `-O2` 编译，min-of-2，绑核；窗口负载高，单值只作方向）：合计 **−14.4%**；
+逐 TU：`typecheck/builtin_sigs` **−49.7%**、`driver/modules` −13.9%、`main` −10.6%、`typecheck/stmt` −9.2%、
+`typecheck/expr` −7.7%、`ir/module` −3.0%、`typecheck/call_method` +0.1%（负载离群）、
+`cimport/cimport` +15.3%（其重头 `cimport.h`/`cdecl_internal.h` 未进 PCH，反而多付 176 MB `.gch` 装载）。
+
+**为什么 J=8 从 R11 的 +42% 翻正**：R11（§16.1）是 `-g -O3` 口径——PCH 构建 20–24 s 串行、`-g` 让单 TU
+内存多 45%，J=8 时 8 个 TU 同时吃 208 MB `.gch` + 大 debug 体，内存争抢放大。现在：
+(1) 无 `-g`，单 TU GGC 400–650 MB；(2) `-O2` 下 PCH 构建只剩 ~7 CPU·s / 15–18 s 墙钟，且与并行的
+runtime C 编译（42 部件 × 3 变体）重叠；(3) 语法占比从 20–30% 升到 41%（§20.3），PCH 省下的绝对时间变大。
+**R11「盈亏平衡并行度 ≈5.6」作废**：J=8 实测是净赚。R15 的「单 TU 语法 −23%~−47%」仍成立，只是当年被
+PCH 串行成本 + 内存争抢吃掉。
+
+落地（**profile 级，默认构建不变**）：`release-pch` 的并行度 5 → **8**；`tools/build_pch.sh` 默认
+`-j min(nproc,8)`，只在 J>8 时提示「未实测」。PCH 仍**不默认开**：项目头一改 `.gch` 整份失效（15–18 s）
+且 223 个 TU 全部重编，日常增量与 ccache 互斥（§11.4/§16.1）——只在冷构建/CI 用。
+
+### 20.6 正确性 / 等价性证据
+
+- **PCH 只影响编译器自身的构建**，不影响生成码：A/B 两档编译器对 12 基准 `asm -O2` 输出的 sha256
+  **12/12 逐字节相同**；`build --rebuild -O2` 生成程序运行输出 **12/12 逐字节相同**。
+- **快速闸门**（`tests/gate/quick.list`，PCH 构建的编译器）：**240 ran ok / 0 failed**（复现见 §20.10）。
+- **默认构建零变化（结构保证）**：本轮只改 `docs/compile-speed.md`、`tools/build_pch.sh`、`CMakePresets.json`，
+  **未改 `CMakeLists.txt`**；用修改后的树与基线分别默认 configure，227 条编译命令归一化构建/源码路径后**0 差异**。
+- 未跑 difftest / ASan：无 codegen/runtime/IR 改动（AGENTS §4/§3）；full 闸门由 lead 跑。
+
+### 20.7 thin-LTO 评估：工具链不支持 + 全量 LTO 不划算（负结论，未改默认）
+
+- **GCC 15.2 不支持 ThinLTO**：`g++ -flto=thin` → `cc1plus: error: unrecognized argument to '-flto=' option: 'thin'`。
+  ThinLTO 是 LLVM/Clang 能力；本项目默认工具链是 GCC，换 clang 属另一件事（本轮不评估）。
+- 可用的最近方案是 GCC 的 **`-flto=auto`**（并行 fat LTO）。实测（`-O2 -DNDEBUG -flto=auto`，ccache/PCH 关）：
+
+| 指标 | 默认（无 LTO） | `-flto=auto` | Δ |
+|---|---|---|---|
+| clean build 墙钟（J=8，独立窗口） | 165.4 s（r2） | 141.3 s | 墙钟不可直接比（见下） |
+| 总 CPU user+sys（独立窗口） | 1321.1 CPU·s | 2191.9 CPU·s | **+66%** |
+| C++ TU 合计 CPU·s（223 TU） | 1133.0 | 617.9（独立）/ 931.4（与默认并发） | **−45%~−47%**（codegen 推迟到链接） |
+| 链接边 | 0.5 s | **40.8 s（独立）/ 64.2 s（并发）** | **+40~64 s** |
+| `pyadamas` 体积 | 10,023,488 B | 8,385,304 B | **−16.3%** |
+| 编译器吞吐 `asm -O2` 12 基准（5 轮中位） | 93.4 ms | 90.2 ms | −3.4%（噪声带内，方向略快） |
+| 编译器吞吐 `build --rebuild` 12 基准 | 815.6 ms | 810.5 ms | −0.6%（中性） |
+
+  **关键坑**：`-flto=auto` 在链接期自行起 `lto1-ltrans` 线程，**不遵守 `-j8`**——实测整次构建的平均并发
+  **13–15 线程**（CPU/墙钟）。同窗口配对时会把并行的默认构建饿慢：r3 默认 264.1 s vs LTO 214.8 s，
+  但默认档被 LTO 抢核——CPU 1948.2 vs 2818.6，**LTO +44.7%**。LTO 的「墙钟更快」是超用核数换的，
+  不是同并行度下的收益。
+
+**建议：不采用**。CPU 总量 +44~66%（多租户/CI 成本、链接期内存也更高）、链接 0.5 s → 40 s+（改一行也要重链）、
+agent/增量流程变慢；收益只有编译器二进制体积 −16.3% 与噪声带内的自身吞吐（−3.4%/+0.6%），远不值构建代价。
+若未来要 LTO，应等 GCC 支持 ThinLTO 或切 clang 后再评，且只对发版构建做，不进日常/CI。
+
+### 20.8 本轮落地
+
+| 文件 | 改动 | 默认构建影响 |
+|---|---|---|
+| `docs/compile-speed.md` | 新增 §20（本节）+ §16.1 指向本节复评的注记 | 无 |
+| `tools/build_pch.sh` | 默认 J=5→8；J>8 才提示「未实测」；注释数据同步 R21 | 无（脚本不参与默认配置） |
+| `CMakePresets.json` | `release-pch` build preset `jobs` 5→8；displayName 更新 | 无（preset 仅显式 `--preset` 时生效） |
+
+回退：revert 单个 commit。
+
+### 20.9 未做 / 风险 / 下一轮候选
+
+- **未改默认构建**：PCH 仍 OFF；若要把它设成 CI 冷构建默认入口，改调用点即可（零代码风险）。
+- **runtime 按需变体（量化后的候选）**：ASan + debug 两个变体每次 clean build 都编（65.6 + 65.2 CPU·s = **8.4%**，
+  墙钟约 16 s@J=8），但只在 `--asan` / `PYADAMAS_CANARY` / `PYADAMAS_GUARD` 时用到。方案：`rt_asan`/`rt_allocdbg`
+  从 `ALL` 降为按需 target，`tests/run_tests.sh` 在 `PYADAMAS_TEST_ASAN=1` 时自动 `cmake --build --target ...`。
+  收益明确、逻辑简单，但改的是默认构建图 + 测试脚手架，需 lead 拍板后单独一轮做（还要 full 闸门复验）。
+  win64 全运行期归档 11.8 CPU·s（0.8%）同理。
+- **PCH 进一步压缩空间**：`.gch` 176 MB 偏大（41 个 std 头 + 17 个项目头），若只挑 top 项目头做 PCH，
+  单 TU 收益会降但 `.gch` 装载/构建更便宜；本轮只复评全集方案（R15 已比过子集），未重测。
+- **未测 J=5 / J>8 新口径**：按工作量比 PCH 在 J=5 应更大（R11 −14.6%），未重测。
+- **未跑 full 闸门**、未碰 `build/lead`（由 lead 按 §20.10 复现并跑闸门）。
+- **窗口负载高**：绝对墙钟/CPU 与 §18.7 的安静窗口（233.6 s）不可直接比；本轮结论全部基于同窗口配对与
+  单 TU 绑核口径。
+
+### 20.10 复现命令
+
+```bash
+# 0) 独立 worktree（本轮分支；不碰 build/lead）
+git -C /src/luo-proj/pyadamas worktree add -b p29-buildspeed2 /src/luo-proj/.wt/p29-buildspeed2 ea489d02
+cd /src/luo-proj/.wt/p29-buildspeed2
+
+# 1) 默认 clean build（基线构成/TU 排行）
+rm -rf /tmp/bs2/base && cmake -S . -B /tmp/bs2/base -G Ninja -DCMAKE_BUILD_TYPE=Release -DPYADAMAS_USE_CCACHE=OFF
+/usr/bin/time -f 'base wall=%e user=%U sys=%S' cmake --build /tmp/bs2/base -j8
+python3 tools/tu_time_report.py /tmp/bs2/base --top 20
+
+# 2) 单 TU 时间构成（取 compile_commands 的原始命令，-o 换 /tmp，加 -ftime-report -fmem-report）
+taskset -c 24 g++ <原 flags> -c src/typecheck/call_method.cpp -o /tmp/cm.o -ftime-report -fmem-report
+
+# 3) #include 展开量（逐 TU -E，按 `# <line> "<file>"` 行标记归属到当前头文件后跨 TU 求和）
+
+# 4) PCH 同窗口配对（J=8，A/B 同时启动；ccache 关）
+for r in 1 2; do
+  rm -rf /tmp/bs2/ab-nopch /tmp/bs2/ab-pch
+  cmake -S . -B /tmp/bs2/ab-nopch -G Ninja -DCMAKE_BUILD_TYPE=Release -DPYADAMAS_USE_CCACHE=OFF
+  cmake -S . -B /tmp/bs2/ab-pch   -G Ninja -DCMAKE_BUILD_TYPE=Release -DPYADAMAS_USE_CCACHE=OFF \
+        -DPYADAMAS_PCH=ON -DPYADAMAS_PCH_PROJECT=ON
+  /usr/bin/time -f 'nopch %e %U %S' -o /tmp/bs2/ab-nopch.time cmake --build /tmp/bs2/ab-nopch -j8 &
+  /usr/bin/time -f 'pch   %e %U %S' -o /tmp/bs2/ab-pch.time   cmake --build /tmp/bs2/ab-pch   -j8 &
+  wait; cat /tmp/bs2/ab-nopch.time /tmp/bs2/ab-pch.time
+done
+# C++ TU 合计 CPU·s：.ninja_log 里 `CMakeFiles/pyadamas.dir/src/*.o` 边求和（与 tools/tu_time_report.py 同源）
+
+# 5) PCH 编译器等价性：两档二进制对 12 基准 asm/程序输出做 sha256 对比（应 12/12 逐字节相同）
+# 6) 快速闸门（PCH 编译器）
+PYADAMAS_TEST_JOBS=6 PYADAMAS_TEST_LIST=tests/gate/quick.list \
+  bash tests/run_tests.sh /tmp/bs2/ab-pch /tmp/bs2/ab-pch/pyadamas
+
+# 7) LTO 探针（负结论；注意链接期会超用核数）
+rm -rf /tmp/bs2/lto && cmake -S . -B /tmp/bs2/lto -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DPYADAMAS_USE_CCACHE=OFF -DCMAKE_CXX_FLAGS_RELEASE='-O2 -DNDEBUG -flto=auto' -DCMAKE_EXE_LINKER_FLAGS=-flto=auto
+/usr/bin/time -f 'lto wall=%e user=%U sys=%S' cmake --build /tmp/bs2/lto -j8
+```

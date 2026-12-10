@@ -408,42 +408,58 @@ static bool int_testfuse_on() {
     return on;
 }
 
-// 判据（纯 IR 结构，不含程序名/循环形状/字面量特判）：
-//   * in 是整数 Bin：BitAnd（一侧是编译期常量 M）或 Mod（除数是 2^k，k>=1，
-//     d <= 2^31 —— 与 gen_div_const 的「正 2 的幂」快路径同一族：Python 语义
-//     下 x % 2^k 的零值性 == (x & (2^k-1)) 的零值性，对负数/INT64_MIN 都成立）；
-//   * in.dst 只在本块被用一次、不跨块：唯一读者就是紧邻的 nx；
-//   * nx 是 Cmp，cop 为 Eq/Ne，一侧是 in.dst、另一侧是常量 0（左右都认，
-//     Eq/Ne 对称）；
-//   * 掩码落在 [0, 0x7fffffff]：testq 的 imm32 按符号扩展，只有非负掩码才与
-//     64 位常量逐位一致（也正是幂模的掩码范围）；
-//   * 被测操作数此刻已经能当 testq 的 r/m64 直接操作数（寄存器/内存），
-//     相邻 ⇒ 发射点与判定点之间没有第三条指令，操作数位置不会变。
-bool AsmGen::mask_zero_test(const Inst& in, const Inst& nx, VReg* src,
-                            int64_t* mask) const {
-        if (opt_ < 2) return false;
-        if (!int_testfuse_on()) return false;
-        if (in.op != IrOp::Bin || in.dst == kNoReg) return false;
-        if (in.bop != BinKind::BitAnd && in.bop != BinKind::Mod) return false;
-        if (in.dst >= static_cast<VReg>(use_count_.size())) return false;
-        if (use_count_[in.dst] != 1 || cross_block_[in.dst]) return false;
+// 判据（纯 IR 结构，不含程序名/循环形状/字面量特判）。两种发射形态：
+//
+//   形态 1「掩码」：in 是整数 Bin：BitAnd（一侧是编译期常量 M）或 Mod（除数是
+//   2^k，k>=1，d <= 2^31 —— 与 gen_div_const 的「正 2 的幂」快路径同一族：
+//   Python 语义下 x % 2^k 的零值性 == (x & (2^k-1)) 的零值性，对负数/INT64_MIN
+//   都成立）。整条 Bin 不发，改发一条 `testq $M, x`（testq 用 AND 语义置 ZF，
+//   ZF == ((x & M) == 0)，与原序列 `and/mod; cmpq $0` 送给分支的 ZF 相同）。
+//   掩码落在 [0, 0x7fffffff]：testq 的 imm32 按符号扩展，只有非负掩码才与
+//   64 位常量逐位一致（也正是幂模的掩码范围）。
+//
+//   形态 2「奇数除数整除」(R21)：in 是 Mod，除数为 >1 的奇数 d，被除数 x 可证
+//   非负（降级期 nonneg 提示，与 gen_div_const 的无符号魔数快路径同一前提）。
+//   整条取模不发，改发「乘模逆 + 无符号比较」判整除。数学依据（d 为奇数 ⇒ 在
+//   Z/2^64 中可逆）：记 inv = d^-1 mod 2^64、bound = floor((2^64-1)/d)。对任意
+//   0 <= x < 2^64，d 整除 x <=> (x * inv mod 2^64) <= bound。正向：x = k*d ⇒
+//   x*inv ≡ k，且 k*d = x <= 2^64-1 ⇒ k <= bound。反向：令 k = x*inv mod 2^64，
+//   则 x ≡ k*d (mod 2^64) ⇒ x - k*d 是 2^64 的倍数；而 0 <= x <= 2^64-1、
+//   0 <= k*d <= 2^64-1 ⇒ 差为 0 ⇒ x = k*d。非负提示保证 x 按无符号解读与原值
+//   一致（负数在 Python 语义下 % 也可判零，但无符号域不再等价，这里不放行）。
+//   偶数非幂除数要拆 2 的因子，收益与风险都不划算，留给普通取模。
+//
+//   共同判据：in.dst 只在本块被用一次、不跨块（唯一读者就是紧邻的 nx）；nx 是
+//   Cmp，cop 为 Eq/Ne，一侧是 in.dst、另一侧是常量 0（左右都认，Eq/Ne 对称）；
+//   被测操作数此刻已经能当 r/m64 直接操作数（寄存器/内存），相邻 ⇒ 发射点与
+//   判定点之间没有第三条指令，操作数位置不会变。
+//
+// 返回：0=不命中；1=形态 1（*mask 有效）；2=形态 2（*inv/*bound 有效）。
+int AsmGen::zero_test_plan(const Inst& in, const Inst& nx, VReg* src, int64_t* mask,
+                           uint64_t* inv, uint64_t* bound) const {
+        if (opt_ < 2) return 0;
+        if (!int_testfuse_on()) return 0;
+        if (in.op != IrOp::Bin || in.dst == kNoReg) return 0;
+        if (in.bop != BinKind::BitAnd && in.bop != BinKind::Mod) return 0;
+        if (in.dst >= static_cast<VReg>(use_count_.size())) return 0;
+        if (use_count_[in.dst] != 1 || cross_block_[in.dst]) return 0;
         TypePtr t = ty_of(in.dst);
-        if (!t || ir_is_float(t) || t->kind == TyKind::Unknown) return false;
+        if (!t || ir_is_float(t) || t->kind == TyKind::Unknown) return 0;
         // 只接默认的 int（i64）：定宽整数走 gen_bin_int_fixed 的另一套归一化/
         // 宽度回绕路径，零值等价性未逐宽度实测，先不收（对 12 基准零影响）。
-        if (t->kind != TyKind::Int) return false;
-        if (tag_.tags_enabled && vreg_tagged(in.dst)) return false;
-        if (nx.op != IrOp::Cmp) return false;
-        if (nx.cop != CmpKind::Eq && nx.cop != CmpKind::Ne) return false;
-        if (nx.dst == kNoReg || !single_use_in_block(nx.dst)) return false;
+        if (t->kind != TyKind::Int) return 0;
+        if (tag_.tags_enabled && vreg_tagged(in.dst)) return 0;
+        if (nx.op != IrOp::Cmp) return 0;
+        if (nx.cop != CmpKind::Eq && nx.cop != CmpKind::Ne) return 0;
+        if (nx.dst == kNoReg || !single_use_in_block(nx.dst)) return 0;
         VReg zero = kNoReg;
         if (nx.a == in.dst) zero = nx.b;
         else if (nx.b == in.dst) zero = nx.a;
-        else return false;
+        else return 0;
         const MOperand& z = src_mop(zero);
-        if (z.kind != MOperandKind::Imm || z.imm != 0) return false;
-        int64_t m = -1;
+        if (z.kind != MOperandKind::Imm || z.imm != 0) return 0;
         VReg x = kNoReg;
+        int64_t m = -1;
         if (in.bop == BinKind::BitAnd) {
             const MOperand& oa = src_mop(in.a);
             const MOperand& ob = src_mop(in.b);
@@ -454,23 +470,44 @@ bool AsmGen::mask_zero_test(const Inst& in, const Inst& nx, VReg* src,
                 m = ob.imm;
                 x = in.a;
             } else {
-                return false;
+                return 0;
             }
         } else {
             int64_t d = 0;
-            if (!operand_const_imm(src_op(in.b), &d)) return false;
-            if (d <= 1 || d > (int64_t{1} << 31) || (d & (d - 1)) != 0) return false;
-            m = d - 1;
-            x = in.a;
+            if (!operand_const_imm(src_op(in.b), &d)) return 0;
+            if (d > 1 && d <= (int64_t{1} << 31) && (d & (d - 1)) == 0) {
+                m = d - 1;
+                x = in.a;
+            } else if (d > 1 && d <= INT32_MAX && (d & 1) != 0) {
+                x = in.a;
+                if (x == kNoReg) return 0;
+                if (static_cast<size_t>(x) >= f_->vreg_nonneg.size() ||
+                    f_->vreg_nonneg[static_cast<size_t>(x)] == 0)
+                    return 0;
+                const MOperand& xm = src_mop(x);
+                if (xm.kind != MOperandKind::Reg && !is_mem_mop(xm)) return 0;
+                const uint64_t ud = static_cast<uint64_t>(d);
+                // 牛顿迭代求模逆：inv 初值在 mod 2 下正确，每轮精度翻倍，
+                // 6 轮覆盖 2^64。
+                uint64_t mi = 1;
+                for (int k = 0; k < 6; ++k) mi *= 2 - ud * mi;
+                *src = x;
+                *inv = mi;
+                *bound = ~uint64_t{0} / ud;
+                return 2;
+            } else {
+                return 0;
+            }
         }
-        if (m < 0 || m > 0x7fffffff) return false;
-        if (x == kNoReg) return false;
+        if (m < 0 || m > 0x7fffffff) return 0;
+        if (x == kNoReg) return 0;
         const MOperand& xm = src_mop(x);
-        if (xm.kind != MOperandKind::Reg && !is_mem_mop(xm)) return false;
+        if (xm.kind != MOperandKind::Reg && !is_mem_mop(xm)) return 0;
         *src = x;
         *mask = m;
-        return true;
+        return 1;
 }
+
 
 // ── 单次使用的「取值类」生产者与紧邻消费者融合（PYADAMAS_FWD_TEMP，默认开）──
 //

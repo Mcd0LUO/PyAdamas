@@ -691,7 +691,10 @@ PyAdamasList* pa_list_self_suffix(PyAdamasList* l, int64_t lo, int64_t hi) {
     /* 与原语义对齐：`rest = []; copy_range(rest, l, lo, hi)` 在区间非法时
        copy_range 直接返回、rest 保持空 → 原代码随后把空表赋回 l。这里同样
        把 l 清空，而不是夹紧——两条路径在所有输入上等价。 */
-    if (!(lo >= 0 && lo <= hi && hi <= n)) {
+    // 区间合法性：原式 !(lo>=0 && lo<=hi && hi<=n)。n = len >= 0 恒成立，
+    // 于是可等价改写成两次无符号比较（lo<0 会在第一/第二比较里天然出局，
+    // hi<0 时一定 > n）：少一次 shr/setl 与两次 or。语义逐输入等价。
+    if (__builtin_expect((uint64_t)lo > (uint64_t)hi || (uint64_t)hi > (uint64_t)n, 0)) {
         list_release_range(l, kind, 0, n);
         l->len = 0;
         if (l->heap_bits) {
@@ -702,9 +705,21 @@ PyAdamasList* pa_list_self_suffix(PyAdamasList* l, int64_t lo, int64_t hi) {
         return l;
     }
     if (kind == 1) {
-        // R20：全堆元素的两段释放合并成一次调用（模式检查/快路径入口只付一次），
-        // 队列前进形态（B2 后缀收缩）每次丢前缀 ~2 个元组、后缀通常为空。
-        pa_rc_dec_heap_batch_ranges(l->data, 0, lo, hi, n);
+        // R21：模式判定内联在本函数里，快路径直接两段单区间释放。队列前进形态
+        // （B2 后缀收缩）每次丢前缀 1~2 个元组、后缀通常为空；原先经
+        // pa_rc_dec_heap_batch_ranges 一层包装要付序言/callee-save/两段范围判定
+        // 的固定成本（queue_sim 每程序 988k 次），而固定成本远大于每元素释放。
+        // 模式判定表达式与批量释放函数逐字一致，慢路径逐元素语义也逐位一致。
+        if (pa_rc_fast_mode_ok()) {
+            if (lo > 0) pa_rc_dec_heap_slice_fast(l->data, lo);
+            if (hi < n) pa_rc_dec_heap_slice_fast(l->data + hi, n - hi);
+        } else {
+            // 慢路径（统计/收集/诊断/原子模式）原样交回批量释放函数：它自己
+            // 走逐元素 pa_rc_dec。这里不内联那两条循环 —— 内联 pa_rc_dec 会让
+            // gcc 给本函数加 -fstack-protector 金丝雀（多 2 个 callee-save +
+            // 3 条 canary 指令），热路径每次多付 ~8 条。
+            pa_rc_dec_heap_batch_ranges(l->data, 0, lo, hi, n);
+        }
     } else {
         list_release_range(l, kind, 0, lo);
         list_release_range(l, kind, hi, n);

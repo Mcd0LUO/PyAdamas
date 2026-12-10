@@ -556,6 +556,31 @@ VReg Lowerer::lower_joined(JoinedStr& j) {
                     case TyKind::Float: piece = fmt_call(RtFn::FmtF64); break;
                     case TyKind::Str: piece = fmt_call(RtFn::FmtStr); break;
                     case TyKind::Complex: piece = fmt_call(RtFn::FmtComplex); break;
+                    case TyKind::Path:
+                        // f"{path}" 与 str(path) 同口径（CPython 默认 __format__
+                        // 就是 str()）：先取底层路径串，再按字符串的格式说明处理。
+                        raw = convert_to(raw, ct, t_str());
+                        piece = fmt_call(RtFn::FmtStr);
+                        break;
+                    // 容器的 f-string 语义是 str(x) = repr(x)（CPython 的
+                    // object.__format__ 默认走 str()）。list/dict 的 repr 是探针
+                    // 口径（运行期按堆对象分派、元素递归 repr）；set/bytes 的
+                    // 运行期表示与 dict/str 撞车，静态已知类型时走专用入口。
+                    // 非空格式说明在 CPython 是 TypeError，这里退化成对 repr 结果
+                    // 做字符串格式化（与下面 unknown 分支同口径，文档化边界）。
+                    case TyKind::List:
+                    case TyKind::Dict:
+                    case TyKind::Set:
+                    case TyKind::Bytes: {
+                        RtFn fn = ct->kind == TyKind::Set     ? RtFn::ReprSet
+                                   : ct->kind == TyKind::Bytes ? RtFn::ReprBytes
+                                                                : RtFn::ReprAny;
+                        VReg s = call_runtime(fn, t_str(), {raw});
+                        push_temp(s);
+                        raw = s;
+                        piece = fmt_call(RtFn::FmtStr);
+                        break;
+                    }
                     case TyKind::Exception: {
                         VReg ev = call_runtime(RtFn::ExcValueStr, t_str(), {raw});
                         push_temp(ev);

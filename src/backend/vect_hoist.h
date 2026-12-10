@@ -29,6 +29,13 @@ bool vect_guard_opt_on();
 // 循环形状/字面量特判。
 bool vect_guard_prov_on();
 
+// PYADAMAS_VECT_SLP（R21，默认开；=0 时 slp 恒 false、产物逐字节不变）：
+// 组件轴 SLP —— 循环体由 K 条结构完全相同、只有元素偏移差 1 的语句组成时，
+// 把 lane 轴从「循环迭代」换成「组件偏移」，相邻两条语句合成一条 2-lane
+// packed 操作（相邻地址 movupd 装载/写出 + packed 算术）；只在 trip 与起始值
+// 都是编译期常量时启用并把循环整体展开（见 vect_planner.h 的字段注释）。
+bool vect_slp_on();
+
 // movq 立即数的可编码范围（符号扩展 32 位）；超出范围原码走 movabs，折了不省。
 constexpr bool vect_imm_movq_fits(int64_t v) {
     return v >= std::numeric_limits<int32_t>::min() && v <= std::numeric_limits<int32_t>::max();

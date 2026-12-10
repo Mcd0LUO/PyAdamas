@@ -704,6 +704,7 @@ bool VectPlanner::try_loop(const Block& b) {
     // 供 2-lane sqrt 省掉负数/NaN 守卫（发射点在 vect_planner_body.cpp）。
     // 放在全部分类/装载合并之后：resolve_src 的 mov_src 链此时才是最终形态。
     L.compute_nonneg();
+    L.slp = L.slp_plan();   // R21：组件轴 SLP（=0 不命中 → 原 2-lane 路径，逐字节回退）
 
     // ── 寄存器分配可行性（发射前 dry-run）────────────────────────────────
     // GPR：j（提升 GPR 或 rsi 工作）；data 指针每 list 一个；rax 循环临时。
@@ -946,7 +947,7 @@ bool VectPlanner::try_loop(const Block& b) {
     // AVX-512F 纯浮点 map 段只在 pa_cpu_avx512 非 0 时进入，否则先跳 2-lane 循环
     // （见 backend/vect_avx512.cpp 的入口分派），所以它与尾快路径可共存：AVX-512
     // 段自己的退出按 8 的倍数取整后跳标量尾，不会与这里的 hi 尾交错。
-    L.tf = L.tf_ok() && !L.avx_int;
+    L.tf = !L.slp && L.tf_ok() && !L.avx_int;   // SLP 展开自带出口，不走尾快路径
     if (L.tf) {
         L.tf_odd = gen_.fresh_label("vecttfodd");
         L.tf_redo = gen_.fresh_label("vecttfrd");
@@ -963,14 +964,16 @@ bool VectPlanner::try_loop(const Block& b) {
     gen_.comment("VECT generic loop (PYADAMAS_VECT): SSE2 2-lane map/reduction");
     if (L.j_stack) gen_.emit2(MOp::kMovq, jloc, L.JREG);
 
-    // 守卫：j+1<n、j>=0。
-    gen_.emit2(MOp::kLeaq, AsmGen::op_mem(L.JREG, 1), kRax);
-    gen_.emit2(MOp::kCmpq, L.n_op, kRax);
-    // 尾快路径：j+1 == n（恰余 1 个元素）也要跑完守卫+setup，再由入口分派进 hi-only
-    // 尾；j+1 > n（trip<=0，cond 已排除）才直接标量。非尾快路径与改动前逐字节相同。
-    gen_.emit_jmp(L.tf ? MOp::kJg : MOp::kJge, L.tail);
-    gen_.emit2(MOp::kTestq, L.JREG, L.JREG);
-    gen_.emit_jmp(MOp::kJs, L.tail);
+    if (L.slp) { if (!L.emit_slp_entry()) return false; } else {
+        // 守卫：j+1<n、j>=0。
+        gen_.emit2(MOp::kLeaq, AsmGen::op_mem(L.JREG, 1), kRax);
+        gen_.emit2(MOp::kCmpq, L.n_op, kRax);
+        // 尾快路径：j+1 == n（恰余 1 个元素）也要跑完守卫+setup，再由入口分派进 hi-only
+        // 尾；j+1 > n（trip<=0，cond 已排除）才直接标量。非尾快路径与改动前逐字节相同。
+        gen_.emit_jmp(L.tf ? MOp::kJg : MOp::kJge, L.tail);
+        gen_.emit2(MOp::kTestq, L.JREG, L.JREG);
+        gen_.emit_jmp(MOp::kJs, L.tail);
+    }
 
     // 每 list：kind==0（发射见 VectPlanner::emit_kind_guards；向量路径不做
     // 逐元素检查，元素类型/kind 必须在入口一次证完）。
@@ -1039,7 +1042,7 @@ bool VectPlanner::try_loop(const Block& b) {
         }
     }
     // 跨步计数器初始化：K = coef*8*j（j 已从栈提到 JREG）。
-    for (int64_t c : L.kcoefs) vect_affine_kinit(L.kreg[c], L.JREG, c);
+    if (!L.slp) for (int64_t c : L.kcoefs) vect_affine_kinit(L.kreg[c], L.JREG, c);
 
     // ── R5 尾快路径：入口分派 ──────────────────────────────────────────
     if (L.tf) {
@@ -1075,6 +1078,7 @@ bool VectPlanner::try_loop(const Block& b) {
     // 4-lane 派发失败时跳 SSE2 循环入口，那里需要 J1/S2 已就绪。对 has_stride
     // 且 avx_int=false 的老路径，这一段与基线逐字节相同（原位置到这中间没有任何
     // 非零字节发射：tf 对步长形状必为 false，avx512/avx2 在 int_ok=false 时零字节）。
+    if (!L.slp) {   // R21：SLP 展开路径自己发 body，不走 AVX 段
     if (L.has_stride) stride_loop_prologue(L);
     if (L.avx_int) {
         // AVX-512 8-lane 先发；无 AVX512 或形状不支持时跳 AVX2 4-lane 入口。
@@ -1099,10 +1103,12 @@ bool VectPlanner::try_loop(const Block& b) {
         }
         L.avx2f = gen_.vect_avx2f_emit(L.avx, &L.vexit);
     }
+    }
 
     // pshufd 三操作数形式（本 GAS 不接受两操作数写法，同 backend/simd.cpp）。
     // 向量循环体。
     gen_.label(L.vec);
+    if (L.slp) { if (!L.emit_body_slp() || !L.emit_slp_exit()) return false; } else {
     // ── 向量循环体（SSE2 2-lane 常规成对发射；实现在 backend/vect_planner_body.cpp）──
     if (!L.emit_body(false)) return false;
     // 跨步计数器推进：一条向量迭代消费 2 个 lane，各跨 coef 个元素。
@@ -1129,6 +1135,7 @@ bool VectPlanner::try_loop(const Block& b) {
         gen_.emit2(MOp::kLeaq, AsmGen::op_mem(L.JREG, 1), kRax);
         gen_.emit2(MOp::kCmpq, L.n_op, kRax);
         gen_.emit_jmp(MOp::kJe, L.tf_odd);
+    }
     }
     if (L.avx2 || L.avx2f) gen_.label(L.vexit); // AVX2 段与 SSE2 段在此汇合
     if (L.avx512) gen_.label(L.vexit512);       // AVX-512 段出口（同址）
@@ -1186,4 +1193,5 @@ bool VectPlanner::try_loop(const Block& b) {
     gen_.label(L.tail);                                          // 其后 gen_block 照常发标量体
     return true;
 }
+
 }  // namespace pyadamas

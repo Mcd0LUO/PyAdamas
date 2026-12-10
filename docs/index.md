@@ -91,6 +91,7 @@
  - **MIR 层 + live-interval 寄存器分配原型（P-A，2026-12-09）**：[arch/26-mir-design.md](arch/26-mir-design.md)（MIR 数据模型、IR→MIR 转换子集、区间包络、线性扫描 RA、verifier、接线与回退点）
 - **R5 结果（2026-12-09）**：[arch/37-r5-results.md](arch/37-r5-results.md)（向量尾 hi-only 再发、上界折叠；nbody Ir −24%）
 - **R7 结果（2026-12-09）**：[arch/42-r7-results.md](arch/42-r7-results.md)（nbody 余量、前向融合、str(int) 驻留；wordfreq −29%）
+- **R21 结果（2026-12-10）**：[arch/60-r21-results.md](arch/60-r21-results.md)（queue_sim 1.76×、nbody SLP −6.17%、M>1 发送聚合、自举 12/16）
 - **R20 结果（2026-12-10）**：[arch/59-r20-results.md](arch/59-r20-results.md)（stream 发送聚合、queue_sim −27.9%、nbody 奇尾标量、自举 10/16；-g 默认关）
 - **R19 结果（2026-12-10）**：[arch/58-r19-results.md](arch/58-r19-results.md)（nqueens 守卫链默认开、nbody sqrt 守卫削减、内联元组池修复、默认 -O2；queue_sim −22.7%、sort_struct −34%）
 - **R18 结果（2026-12-10）**：[arch/57-r18-results.md](arch/57-r18-results.md)（GIL 彻底移除、AVX2 4-lane double、常量循环展开；spectral −51.1%、nbody −21.7%）
