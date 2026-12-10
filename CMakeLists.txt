@@ -196,6 +196,7 @@ src/opt/intloop.cpp
             src/backend/block_shim.cpp
   src/backend/layout.cpp
   src/backend/fuse.cpp
+  src/backend/guard_fuse.cpp
   src/backend/comment.cpp
   src/backend/ops.cpp
             src/backend/ops_cmp.cpp

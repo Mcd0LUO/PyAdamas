@@ -234,6 +234,7 @@ std::string toolchain_id() {
                               "PYADAMAS_ILV_GUARD_SLIM",
                               "PYADAMAS_ILV_GUARD_V2",
                               "PYADAMAS_BT_P0A",
+                              "PYADAMAS_GUARD_CHAIN",
                               "PYADAMAS_GUARD_SPEC",
                               "PYADAMAS_GUARD_SPEC_ENTRY",
                               "PYADAMAS_SLOT_COPY",
