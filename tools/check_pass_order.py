@@ -56,6 +56,7 @@ EXPECTED = [
     'rc_redundant_pairs',
     'rc_unknown_specialize',
     'rc_immortal_elide',
+    'list_data_ptr',
 ]
 
 REG_RE = re.compile(r'opt_stats_run\s*\(\s*"([^"]+)"')

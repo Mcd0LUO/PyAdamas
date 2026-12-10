@@ -118,6 +118,13 @@ struct Inst {
     // 4 字节字段是否无符号：false 时 movslq 符号扩展，true 时 movl 零扩展。
     bool funsigned = false;
 
+    // R26（opt/loop.cpp 的 list_data_ptr_function）：本指令的 a 操作数是
+    // **裸 data 指针**（list 对象 +16 处的元素起始地址），不是 list 对象。
+    // 只对 IndexLoadUnchecked / IndexStoreUnchecked 有意义；后端据此跳过
+    // 「从 list 对象 +16 取 data 指针」那一级装载。默认 false，只有该 pass
+    //（PYADAMAS_LIST_PTR 开启时）会设置，之后没有别的遍读它。
+    bool raw_data_base = false;
+
     std::string text() const;
     // 直接写进调用方缓冲区（注释热路径复用同一块缓冲，避免临时串）。
     void text_into(std::string& buf) const;
@@ -314,6 +321,13 @@ struct IRFunction {
         slot_ty.push_back(std::move(ty));
         return static_cast<int>(slot_ty.size()) - 1;
     }
+
+    // R26：list data 指针缓存槽（长度与 slot_ty 对齐；空 = 本函数没有）。
+    // 1 = 该槽由 list_data_ptr_function 创建、内容是某 list 的 data 指针。
+    // 后端寄存器分配据此**优先**把它放进 callee-saved：缓存值要跨调用重载后
+    // 继续复用，落栈会让每次访问多一条装载、收益减半。这是纯分配提示，
+    // 不改变任何指令语义。
+    std::vector<char> slot_data_cache;
 };
 
 // 跨模块祖先：子类元数据里为它生成一个本地 mirror，指向定义模块导出的

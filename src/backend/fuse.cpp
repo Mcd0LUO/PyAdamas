@@ -406,6 +406,9 @@ bool AsmGen::idx_memcmp_on() {
 bool AsmGen::can_fuse_index_load_cmp_mem(const Inst& in, const Inst& nx) const {
     if (opt_ < 2) return false;
     if (in.op != IrOp::IndexLoadUnchecked) return false;
+    // R26：裸 data 指针基址的装载有自己的发射路径（不回填 idx_mem_alias_），
+    // 不参与 mem-cmp 融合。
+    if (in.raw_data_base) return false;
     if (in.dst == kNoReg || in.dst >= static_cast<VReg>(use_count_.size())) return false;
     if (use_count_[in.dst] != 1) return false;
     if (cross_block_[in.dst]) return false;
