@@ -6,10 +6,13 @@
 #
 # 子集（int 标量；不支持的一律 fail-closed —— 抛 ValueError，绝不静默错值）：
 #   * 模块级：int 全局、顶层语句、顶层 def（无装饰器）；
-#   * 函数：int/bool 形参与局部、return、if/elif/else、while、for-range(1~2 参)、
-#     静态可解析的顶层函数直接调用、print(int)、算术 + - *、比较、and/or 短路；
-#   * 不支持：float/str 值、容器、类、异常、生成器、// % **、链式比较、嵌套 def、
-#     闭包、默认参数、*args/**kwargs、import、装饰器（一律 exit 2）。
+#   * 函数：int/bool 形参与局部、return（int/bool/None）、if/elif/else、while、
+#     for-range(1~2 参，顶层循环变量按全局)、静态可解析的顶层函数直接调用、print(int)、
+#     算术 + - * // % **、位运算 & | ^ << >>、比较、and/or 短路、not/~；
+#     AugAssign（+= -= *= //= %= **= &= |= ^= <<= >>=）与 // % 的 IR 形态见 R31；
+#   * 不支持：float/str 值、容器、类、异常、生成器、/（浮点真除）、链式比较、嵌套 def、
+#     闭包、默认参数、*args/**kwargs、import、装饰器、3 参 range、for-in-list、
+#     for/while-else（一律 exit 2）。
 #
 # 逐字节契约（由 stage0 lowering 决定，反推细节见 docs/arch/72-R30-lower.md）：
 #   * 每条语句开头分配 1 个 rc_mark vreg（int 代码里该指令随后被删 → vreg 空洞）；
@@ -498,6 +501,14 @@ def e_un_neg(m: IrMod, f: IrFn, a: int) -> int:
     return fn_def(m, f, IR_INT, "un.neg " + vs(a))
 
 
+def e_un_bitnot(m: IrMod, f: IrFn, a: int) -> int:
+    return fn_def(m, f, IR_INT, "un.bitnot " + vs(a))
+
+
+def e_un_not(m: IrMod, f: IrFn, a: int) -> int:
+    return fn_def(m, f, IR_BOOL, "un.not " + vs(a))
+
+
 def e_cmp(m: IrMod, f: IrFn, kind: str, a: int, b: int) -> int:
     return fn_def(m, f, IR_BOOL, "cmp." + kind + " " + vs(a) + ", " + vs(b))
 
@@ -683,7 +694,7 @@ def _check_func_body(n: Node) -> None:
                 unsup("non-int parameter type " + t)
         i += 1
     r: str = ret_ty(n)
-    if r != IR_INT and r != IR_NONE:
+    if r != IR_INT and r != IR_BOOL and r != IR_NONE:
         unsup("non-int return type " + r)
 
 # ── 表达式类型推断（最小：int/bool/None/函数）──────────────────────────
@@ -738,6 +749,10 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 return IR_INT
             if op == "not":
                 return IR_BOOL
+            if op == "~":
+                if ot != IR_INT:
+                    unsup("unary ~ on non-int")
+                return IR_INT
             unsup("unary op " + op)
         if h[0:7] == "BoolOp(":
             t0: str = expr_type(m, env, n.kids[0])
@@ -816,6 +831,17 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             if op == "-":
                 v: int = gen_expr(m, f, env, n.kids[0])
                 return e_un_neg(m, f, v)
+            if op == "~":
+                v2: int = gen_expr(m, f, env, n.kids[0])
+                if expr_type(m, env, n.kids[0]) != IR_INT:
+                    unsup("unary ~ on non-int")
+                return e_un_bitnot(m, f, v2)
+            if op == "not":
+                v3: int = gen_expr(m, f, env, n.kids[0])
+                ot3: str = expr_type(m, env, n.kids[0])
+                if ot3 != IR_INT and ot3 != IR_BOOL:
+                    unsup("unary not on " + ot3)
+                return e_un_not(m, f, v3)
             unsup("unary op " + op)
         if h[0:7] == "BoolOp(":
             return gen_boolop(m, f, env, n)
@@ -837,6 +863,22 @@ def gen_binop(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         kind = "sub"
     elif op == "*":
         kind = "mul"
+    elif op == "//":
+        kind = "floordiv"
+    elif op == "%":
+        kind = "mod"
+    elif op == "**":
+        kind = "pow"
+    elif op == "&":
+        kind = "and"
+    elif op == "|":
+        kind = "or"
+    elif op == "^":
+        kind = "xor"
+    elif op == "<<":
+        kind = "shl"
+    elif op == ">>":
+        kind = "shr"
     else:
         unsup("binary op " + op + " (IR 形态超出 asm.py 子集)")
     lt: str = expr_type(m, env, n.kids[0])
@@ -1071,6 +1113,14 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
             ty2: str = expr_type(m, env, vals[0])
             infer_targets(m, env, st, ty2)
             return
+        if h[0:10] == "AugAssign(":
+            # augassign 不引入新名字：目标必须已在 env（局部）或全局表里。
+            tg3: Node = grp(st, "target:")[0]
+            if tg3.kind != "LEAF" or tg3.head[0:5] != "Name(":
+                unsup("non-name augassign target")
+            if env.find(head_args(tg3.head)) < 0 and gfind(m, head_args(tg3.head)) < 0:
+                unsup("augassign to unknown name " + head_args(tg3.head))
+            return
         unsup("statement " + h)
     elif k == "IF":
         j: int = 0
@@ -1116,6 +1166,53 @@ def gen_assign_to(m: IrMod, f: IrFn, tg: Node, v: int) -> None:
     if gi < 0:
         unsup("assignment to unknown global " + nm)
     store_global(m, f, gi, v)
+
+
+def aug_bin_kind(op: str) -> str:
+    if op == "+=":
+        return "add"
+    if op == "-=":
+        return "sub"
+    if op == "*=":
+        return "mul"
+    if op == "//=":
+        return "floordiv"
+    if op == "%=":
+        return "mod"
+    if op == "**=":
+        return "pow"
+    if op == "&=":
+        return "and"
+    if op == "|=":
+        return "or"
+    if op == "^=":
+        return "xor"
+    if op == "<<=":
+        return "shl"
+    if op == ">>=":
+        return "shr"
+    unsup("augassign op " + op)
+    return ""
+
+
+def gen_augassign(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
+    # stage0 的 AugAssign 形态：先 load 目标，再求值 RHS，bin 运算，写回目标。
+    h: str = n.head
+    op: str = h[10:len(h) - 1]
+    tg: Node = grp(n, "target:")[0]
+    if tg.kind != "LEAF" or tg.head[0:5] != "Name(":
+        unsup("non-name augassign target")
+    tty: str = expr_type(m, env, tg)
+    if tty != IR_INT:
+        unsup("augassign on " + tty)
+    val: Node = grp(n, "value:")[0]
+    vty: str = expr_type(m, env, val)
+    if vty != IR_INT:
+        unsup("augassign rhs type " + vty)
+    cur: int = gen_expr(m, f, env, tg)
+    rv: int = gen_expr(m, f, env, val)
+    r: int = e_bin(m, f, aug_bin_kind(op), cur, rv)
+    gen_assign_to(m, f, tg, r)
 
 
 def gen_stmts(m: IrMod, f: IrFn, env: Env, stmts: list[Node]) -> None:
@@ -1288,6 +1385,9 @@ def gen_stmt(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                 if n.groups[j].label == "target:":
                     gen_assign_to(m, f, n.groups[j].kids[0], v2)
                 j += 1
+            return
+        if h[0:10] == "AugAssign(":
+            gen_augassign(m, f, env, n)
             return
         unsup("statement " + h)
     if k == "IF":
@@ -1520,6 +1620,14 @@ def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
         elif k == "WHILE":
             infer_module_globals(m, grp(st, "body:"), env)
         elif k == "FOR":
+            tgf: Node = grp(st, "target:")[0]
+            if tgf.kind != "LEAF" or tgf.head[0:5] != "Name(":
+                unsup("non-name for target")
+            nmf: str = head_args(tgf.head)
+            gif: int = gfind(m, nmf)
+            if gif >= 0 and m.globals_t[gif] == "":
+                m.globals_t[gif] = IR_INT
+                env.set(nmf, IR_INT)
             infer_module_globals(m, grp(st, "body:"), env)
         i += 1
 
@@ -1667,4 +1775,3 @@ def lower_source_text(src: str, srcpath: str) -> str:
 
 def lower_file_ir(path: str) -> str:
     return lower_source_text(read_source(path), path)
-
