@@ -15,6 +15,13 @@
   python3 tools/netbench/gate.py --only stream        # 只跑名字含 stream 的场景
   python3 tools/netbench/gate.py --stability 100 --ms 3,8
   python3 tools/netbench/gate.py --json /tmp/net.json --max-regress 5
+  python3 tools/netbench/gate.py --runs 7 --ms 1,4,8   # 含 M>=4 缩放第二判据
+  python3 tools/netbench/gate.py --scale-baseline /tmp/scale.json  # 对照记录的缩放基线
+
+第二判据（M>=4 缩放比）：候选运行期的 T(M)/T(1) 不得比基线运行期同次运行的同比值低
+--scale-max-regress%（默认 10%）；缺省只查基线缩放 >= --scale-min-base（默认 1.25x）的
+多连接场景（单对 pp/udp、单流 stream 的 M>1 固有低于 M=1，不在该判据内；它们的 M>=4
+绝对吞吐仍由同 M 的 A/B 判据兜底）。给了 --scale-baseline 时基线换成预先记录的值。
 
 退出码：0 = 全部场景无超过阈值的回退且（--stability 时）全通过；1 = 有回退/失败。
 """
@@ -151,6 +158,73 @@ def metric(d, ns):
     return '%.1f kops/s' % (d['ops'] / ns * 1e6)
 
 
+def load_scale_baseline(path):
+    """读预先记录的 M 缩放基线（scaling.py --json 或本脚本 --json 的 rows）。
+
+    返回 {(scenario, M>=4): 缩放比 T(M)/T(1)}。scaling.py 的 rows 直接带
+    scaling_vs_m1；本脚本的 rows 用 min 口径的 ns 反推（new_min 优先，候选运行期）。
+    """
+    with open(path) as f:
+        d = json.load(f)
+    by = {}
+    for r in d.get('rows') or []:
+        sc, m = r.get('scenario'), r.get('m')
+        if sc is not None and m is not None:
+            by.setdefault(sc, {})[int(m)] = r
+    out = {}
+    for name, ms in by.items():
+        if 1 not in ms:
+            continue
+        r1 = ms[1]
+        for m, r in ms.items():
+            if m < 4:
+                continue
+            if isinstance(r.get('scaling_vs_m1'), (int, float)):
+                out[(name, m)] = float(r['scaling_vs_m1'])
+            elif isinstance(r1.get('new_min'), (int, float)) and \
+                    isinstance(r.get('new_min'), (int, float)):
+                out[(name, m)] = r1['new_min'] / r['new_min']
+            elif isinstance(r1.get('base_min'), (int, float)) and \
+                    isinstance(r.get('base_min'), (int, float)):
+                out[(name, m)] = r1['base_min'] / r['base_min']
+    return out
+
+
+def scale_checks(rows, args, baseline):
+    """M>=4 缩放比第二判据：T(M)/T(1)（M=BASE 运行期 vs 候选运行期）。
+
+    rows 是 A/B 聚合；min_x/med_x/pair_x 都是 base/new 的 ns 比，等于同 M 的吞吐比
+    f(M) = T_new(M)/T_base(M)。同次运行作基线时缩放的相对变化
+        new_scale / base_scale = f(M) / f(1)
+    —— 基线运行期与环境漂移在分子分母同时出现，天然抵消（复用 A/B 的稳健性）。
+    """
+    est = {'min': 'min_x', 'med': 'med_x', 'pair': 'pair_x'}[args.scale_est]
+    by = {}
+    for r in rows:
+        by.setdefault(r['scenario'], {})[r['m']] = r
+    out = []
+    for name, _ in SCEN:
+        ms = by.get(name)
+        if not ms or 1 not in ms:
+            continue
+        for m in sorted(k for k in ms if k >= 4):
+            r1, rm = ms[1], ms[m]
+            base_scale = r1['base_min'] / rm['base_min']
+            new_scale = r1['new_min'] / rm['new_min']
+            f1, fm = r1[est], rm[est]
+            ratio = fm / f1 if f1 else float('nan')
+            min_ratio = (rm['min_x'] / r1['min_x']) if r1['min_x'] else float('nan')
+            pair_ratio = rm['pair_x'] / r1['pair_x'] if r1['pair_x'] else float('nan')
+            rec = baseline.get((name, m)) if baseline else None
+            out.append({'scenario': name, 'm': m,
+                        'base_scale': base_scale, 'new_scale': new_scale,
+                        'ratio': ratio, 'min_ratio': min_ratio,
+                        'pair_ratio': pair_ratio,
+                        'recorded': rec,
+                        'rec_ratio': (new_scale / rec) if rec else None})
+    return out
+
+
 def table(rows, args):
     hdr = ('%-12s %3s %11s %11s %11s %11s %8s %8s %8s  %s' %
            ('scenario', 'M', 'base_min', 'new_min', 'base_med', 'new_med',
@@ -183,10 +257,26 @@ def main():
     ap.add_argument('--stability-only', action='store_true',
                     help='只跑稳定性，不跑 A/B 性能表')
     ap.add_argument('--json', default=None)
+    ap.add_argument('--scale-max-regress', type=float, default=10.0,
+                    help='M>=4 缩放比 T(M)/T(1) 回退阈值（默认 10%%；<0 关闭第二判据）')
+    ap.add_argument('--scale-est', choices=('pair', 'min', 'med'), default='pair',
+                    help='缩放比估计量：pair（默认，逐轮配对中位比，和主判据同口径、抗漂移）/ min / med')
+    ap.add_argument('--scale-min-base', type=float, default=1.25,
+                    help='只在基线缩放 >= 该值时做第二判据（默认 1.25x：只查 M>=4 真有收益的多连接场景）')
+    ap.add_argument('--scale-baseline', default=None,
+                    help='可选：预先记录的缩放基线 JSON（scaling.py --json）；缺省用同一次运行的基线运行期')
     a = ap.parse_args()
     if not os.path.isdir(os.path.join(a.worktree, 'runtime')):
         sys.exit('gate: --worktree 不是 pyadamas 仓库: ' + a.worktree)
     ms = [int(x) for x in a.ms.split(',')]
+    baseline = None
+    if a.scale_baseline:
+        try:
+            baseline = load_scale_baseline(a.scale_baseline)
+        except (OSError, ValueError) as e:
+            sys.exit('gate: 读缩放基线失败: %s' % e)
+        if not baseline:
+            sys.exit('gate: 缩放基线里没有可用的 M>=4 场景: ' + a.scale_baseline)
     exes = build(a, a.out)
 
     if a.stability:
@@ -213,6 +303,9 @@ def main():
         if pct > a.stability_max_fail_pct:
             return 1
     if not a.stability_only:
+        if a.scale_max_regress >= 0 and a.runs < 5:
+            print('gate: 注意 --scale-max-regress 默认口径在 runs>=5 下校准；当前 runs=%d 时'
+                  '第二判据噪声偏大，建议 --runs 7' % a.runs)
         rows = []
         failures = []
         t0 = time.time()
@@ -254,11 +347,44 @@ def main():
                              'base_med': bmed, 'new_med': nmed,
                              'min_x': bmin / nmin, 'med_x': bmed / nmed,
                              'pair_x': pair_x,
+                             'pairs': [[b, n] for b, n in pairs],
                              'tp': metric(nres[0], nmed)})
         table(rows, a)
         if not rows:
             print('GATE FAIL: 无有效样本')
             return 1
+        sc = scale_checks(rows, a, baseline)
+        if a.scale_max_regress >= 0:
+            if not sc:
+                print('M 缩放第二判据: SKIP（需 --ms 同时含 1 和 >=4，当前 %s）' % a.ms)
+            elif baseline is not None:
+                print()
+                print('M 缩放第二判据（M>=4 的 T(M)/T(1)；参考 = 记录基线 %s；阈值 -%.0f%%）：' %
+                      (a.scale_baseline, a.scale_max_regress))
+                print('  %-12s %3s %9s %9s %9s' %
+                      ('scenario', 'M', 'new_scale', 'recorded', 'new/rec'))
+                for c in sc:
+                    if c['recorded'] is None:
+                        continue
+                    bad = (c['recorded'] >= a.scale_min_base and
+                           (1.0 - c['rec_ratio']) * 100.0 > a.scale_max_regress)
+                    print('  %-12s %3d %8.2fx %8.2fx %8.3fx  %s' %
+                          (c['scenario'], c['m'], c['new_scale'], c['recorded'],
+                           c['rec_ratio'], 'FAIL' if bad else 'ok'))
+            else:
+                print()
+                print('M 缩放第二判据（M>=4 的 T(M)/T(1)；参考 = 同一次运行的基线运行期；'
+                      '阈值 -%.0f%%；只查基线缩放 >= %.2fx 的场景）：' %
+                      (a.scale_max_regress, a.scale_min_base))
+                print('  %-12s %3s %9s %9s %9s %9s' %
+                      ('scenario', 'M', 'base_scale', 'new_scale', a.scale_est, 'min'))
+                for c in sc:
+                    ok_base = c['base_scale'] >= a.scale_min_base
+                    bad = ok_base and (1.0 - c['ratio']) * 100.0 > a.scale_max_regress
+                    print('  %-12s %3d %8.2fx %8.2fx %8.3fx %8.3fx  %s' %
+                          (c['scenario'], c['m'], c['base_scale'], c['new_scale'],
+                           c['ratio'], c['min_ratio'],
+                           'FAIL' if bad else ('skip' if not ok_base else 'ok')))
         # 门禁判据用「逐轮配对中位比」（pair_x）：交替 A/B 下相邻两跑共享同一段
         # 机器负载，配对比值能抵消漂移；min/中位比只作参考（共享机器上会被
         # 别人的负载随机抬升）。
@@ -269,18 +395,49 @@ def main():
         if a.json:
             with open(a.json, 'w') as f:
                 json.dump({'worktree': a.worktree, 'runs': a.runs,
-                           'max_regress': a.max_regress, 'rows': rows}, f, indent=1)
+                           'max_regress': a.max_regress,
+                           'scale_max_regress': a.scale_max_regress,
+                           'scale_est': a.scale_est,
+                           'scale_min_base': a.scale_min_base,
+                           'scale_baseline': a.scale_baseline,
+                           'rows': rows, 'scale_checks': sc}, f, indent=1)
+        fails = []
         if (1.0 - worst['pair_x']) * 100.0 > a.max_regress:
-            print('GATE FAIL: %s M=%d 配对中位回退 %.1f%% > %.1f%%' %
-                  (worst['scenario'], worst['m'], (1.0 - worst['pair_x']) * 100.0,
-                   a.max_regress))
-            return 1
+            fails.append('GATE FAIL: %s M=%d 配对中位回退 %.1f%% > %.1f%%' %
+                         (worst['scenario'], worst['m'], (1.0 - worst['pair_x']) * 100.0,
+                          a.max_regress))
+        if a.scale_max_regress >= 0:
+            if baseline is not None:
+                sbad = [c for c in sc if c['recorded'] is not None and
+                        c['recorded'] >= a.scale_min_base and
+                        (1.0 - c['rec_ratio']) * 100.0 > a.scale_max_regress]
+                if sbad:
+                    w = min(sbad, key=lambda c: c['rec_ratio'])
+                    fails.append('GATE FAIL: %s M=%d 缩放比 %.2fx 低于记录基线 %.2fx 的 %.1f%%（阈值 %.0f%%）' %
+                                 (w['scenario'], w['m'], w['new_scale'], w['recorded'],
+                                  (1.0 - w['rec_ratio']) * 100.0, a.scale_max_regress))
+            else:
+                sbad = [c for c in sc if c['base_scale'] >= a.scale_min_base and
+                        (1.0 - c['ratio']) * 100.0 > a.scale_max_regress]
+                if sbad:
+                    w = min(sbad, key=lambda c: c['ratio'])
+                    fails.append('GATE FAIL: %s M=%d 缩放比 %.2fx 低于基线运行期 %.2fx 的 %.1f%%（阈值 %.0f%%）' %
+                                 (w['scenario'], w['m'], w['new_scale'], w['base_scale'],
+                                  (1.0 - w['ratio']) * 100.0, a.scale_max_regress))
         if failures:
-            print('GATE FAIL: %d 次运行失败/样本不足' % len(failures))
+            fails.append('GATE FAIL: %d 次运行失败/样本不足' % len(failures))
+        if fails:
+            for msg in fails:
+                print(msg)
             for f in failures[:12]:
                 print('  FAIL', f)
             return 1
-        print('GATE PASS: 所有场景配对中位回退 <= %.1f%%' % a.max_regress)
+        if a.scale_max_regress >= 0:
+            print('GATE PASS: 所有场景配对中位回退 <= %.1f%%；M>=4 缩放比回退 <= %.0f%%'
+                  % (a.max_regress, a.scale_max_regress))
+        else:
+            print('GATE PASS: 所有场景配对中位回退 <= %.1f%%（M>=4 缩放第二判据已关闭）'
+                  % a.max_regress)
     return 0
 
 
