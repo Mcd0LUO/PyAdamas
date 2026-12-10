@@ -331,6 +331,7 @@ class IrFn:
         self.fresh: list[int] = []
         self.fn_mark: int = -1
         self.fn_mark_used: int = 0
+        self.param_slots: list[int] = []
 
 
 class IrMod:
@@ -663,6 +664,34 @@ def e_store_global_raw(m: IrMod, f: IrFn, gi: int, v: int) -> None:
     fn_emit(m, f, "store.global", "store.global g" + str(gi) + ", " + vs(v))
 
 
+def release_heap_slots(m: IrMod, f: IrFn) -> None:
+    # stage0 release_slots：出口按槽号升序释放 owned 堆槽（load/dec/清零）。
+    # 借用的堆形参只留 vreg 空洞（stage0 的 load/dec/store 在 borrow 收尾时被
+    # 删掉，但 const.int 0 指令留下）；owned 局部槽发完整的 load/dec/清零。
+    zero: int = -1
+    s: int = 0
+    while s < len(f.slot_ty):
+        ty: str = f.slot_ty[s]
+        if is_heap(ty):
+            borrowed: int = 0
+            k: int = 0
+            while k < len(f.param_slots):
+                if f.param_slots[k] == s:
+                    borrowed = 1
+                k += 1
+            if borrowed == 1:
+                fn_alloc(f)
+                if zero < 0:
+                    zero = e_const_int(m, f, 0)
+            else:
+                v: int = e_load_slot(m, f, s, ty)
+                rc_dec(m, f, v)
+                if zero < 0:
+                    zero = e_const_int(m, f, 0)
+                e_store_slot(m, f, s, zero)
+        s += 1
+
+
 # ── 类型环境（函数局部/模块全局名 -> IR 类型字符串）────────────────────
 class Env:
     def __init__(self) -> None:
@@ -705,6 +734,8 @@ def ann_ty(n: Node) -> str:
             if et == IR_INT:
                 return "list[int]"
             unsup("list element type " + et)
+    if n.kind == "LEAF" and n.head == "Constant(None)":
+        return IR_NONE
     unsup("annotation " + n.head)
     return ""
 
@@ -807,11 +838,11 @@ def _check_func_body(n: Node) -> None:
         a: ArgRec = n.args_info[i]
         if a.kind == "posonly" or a.kind == "arg":
             t: str = ann_ty(a.ann)
-            if t != IR_INT and t != IR_BOOL:
+            if t != IR_INT and t != IR_BOOL and t != IR_STR and t != "list[int]":
                 unsup("non-int parameter type " + t)
         i += 1
     r: str = ret_ty(n)
-    if r != IR_INT and r != IR_BOOL and r != IR_NONE:
+    if r != IR_INT and r != IR_BOOL and r != IR_NONE and r != IR_STR and r != "list[int]":
         unsup("non-int return type " + r)
 
 # ── 表达式类型推断（最小：int/bool/None/函数）──────────────────────────
@@ -1223,7 +1254,12 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             unsup("call argument type mismatch: " + cnm)
         argvs.append(gen_expr(m, f, env, args[i]))
         i += 1
-    return e_call_direct(m, f, fi, m.fn_rets[fi - 1], argvs)
+    rtyv: str = m.fn_rets[fi - 1]
+    res: int = e_call_direct(m, f, fi, rtyv, argvs)
+    if is_heap(rtyv):
+        # 调用的堆返回值带一份临时栈引用（语句边界 cleanup 兜底）。
+        rc_temp_push(m, f, res)
+    return res
 
 # ── 局部名收集（复刻 typecheck hoist_scope_bindings 的遍历顺序）────────────
 def hoist_add_target(tg: Node, out: list[str]) -> None:
@@ -1360,8 +1396,23 @@ def gen_assign_to(m: IrMod, f: IrFn, env: Env, tg: Node, v: int) -> None:
     nm: str = head_args(tg.head)
     s: int = fn_slot_find(f, nm)
     if s >= 0:
-        if is_heap(f.slot_ty[s]):
-            unsup("heap local variable in function (帧记录子集未含)")
+        ty2: str = f.slot_ty[s]
+        if is_heap(ty2):
+            kp: int = 0
+            while kp < len(f.param_slots):
+                if f.param_slots[kp] == s:
+                    unsup("heap parameter reassignment (borrow 分析未建模)")
+                kp += 1
+            # 堆局部槽持有引用：fresh 值 take 转移，否则 retain；覆盖前 dec 旧值。
+            if fresh_take(f, v) == 1:
+                rc_temp_take(m, f, v)
+                f.rc_pushes -= 1
+            else:
+                rc_inc(m, f, v)
+            old2: int = e_load_slot(m, f, s, ty2)
+            e_store_slot(m, f, s, v)
+            rc_dec(m, f, old2)
+            return
         e_store_slot(m, f, s, v)
         return
     gi: int = gfind(m, nm)
@@ -1415,8 +1466,16 @@ def gen_augassign(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         if vty != IR_STR:
             unsup("augassign str rhs " + vty)
         nm: str = head_args(tg.head)
-        if fn_slot_find(f, nm) >= 0:
-            unsup("heap local variable in function")
+        sl: int = fn_slot_find(f, nm)
+        if sl >= 0:
+            a1: int = gen_expr(m, f, env, tg)
+            b1: int = gen_expr(m, f, env, val)
+            v1: int = e_call_rt(m, f, "pa_str_concat", IR_STR, [a1, b1])
+            rc_inc(m, f, v1)
+            old1: int = e_load_slot(m, f, sl, IR_STR)
+            e_store_slot(m, f, sl, v1)
+            rc_dec(m, f, old1)
+            return
         gi: int = gfind(m, nm)
         if gi < 0:
             unsup("augassign to unknown global " + nm)
@@ -1518,6 +1577,20 @@ def gen_while(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     fn_switch(f, end)
 
 
+def const_int_node(n: Node) -> int:
+    if n.kind == "LEAF" and n.head[0:9] == "Constant(":
+        inner: str = const_inner(n.head)
+        if len(inner) > 0 and (inner[0] == chr(34) or inner[0] == chr(39)):
+            unsup("expected int constant")
+        if inner.find(".") >= 0 or inner.find("big") >= 0 or inner.find("u64") >= 0 or inner.find("e") >= 0:
+            unsup("expected int constant")
+        return int(inner)
+    if n.kind == "BIN" and n.head == "UnaryOp(-)":
+        return -const_int_node(n.kids[0])
+    unsup("expected int constant")
+    return 0
+
+
 def range_call_args(n: Node) -> list[Node]:
     if n.kind != "CALL":
         unsup("for 迭代源（只支持 range）")
@@ -1527,8 +1600,8 @@ def range_call_args(n: Node) -> list[Node]:
     if fk[0].kind != "LEAF" or fk[0].head != "Name(range)":
         unsup("for 迭代源（只支持 range）")
     args: list[Node] = maybe_grp(n, "args:")
-    if len(args) < 1 or len(args) > 2:
-        unsup("range() 参数个数（只支持 1~2）")
+    if len(args) < 1 or len(args) > 3:
+        unsup("range() 参数个数（只支持 1~3）")
     if len(n.groups) > 2:
         unsup("range() keyword 参数")
     return args
@@ -1539,13 +1612,37 @@ def gen_for(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     if tg.kind != "LEAF" or tg.head[0:5] != "Name(":
         unsup("for target")
     iter_n: Node = grp(n, "iter:")[0]
+    is_range: int = 0
+    if iter_n.kind == "CALL":
+        rfk: list[Node] = grp(iter_n, "func:")
+        if len(rfk) == 1 and rfk[0].kind == "LEAF" and rfk[0].head == "Name(range)":
+            is_range = 1
+    if is_range == 0:
+        ity: str = expr_type(m, env, iter_n)
+        if ity == "list[int]":
+            gen_for_list(m, f, env, n, tg, iter_n)
+            return
+        unsup("for iterable type " + ity)
     args: list[Node] = range_call_args(iter_n)
+    step: int = 1
+    neg: int = 0
+    if len(args) == 3:
+        # 3 参 range：步长必须是整型常量（IR 的 cmp 方向/增量都按常量步长生成）。
+        sn: Node = args[2]
+        step = const_int_node(sn)
+        if step == 0:
+            unsup("range step zero")
+        if step < 0:
+            neg = 1
     start: int = 0
     if len(args) == 1:
         start = e_const_int(m, f, 0)
     else:
         start = gen_expr(m, f, env, args[0])
-    stop: int = gen_expr(m, f, env, args[len(args) - 1])
+    stop_arg: Node = args[0]
+    if len(args) > 1:
+        stop_arg = args[1]
+    stop: int = gen_expr(m, f, env, stop_arg)
     ctr: int = fn_slot_new(f, IR_INT)
     e_store_slot(m, f, ctr, start)
     cond: int = fn_new_block(f, "for.cond")
@@ -1560,7 +1657,10 @@ def gen_for(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     e_jump(m, f, cond)
     fn_switch(f, cond)
     cv: int = e_load_slot(m, f, ctr, IR_INT)
-    cc: int = e_cmp(m, f, "lt", cv, stop)
+    cmp_kind: str = "lt"
+    if neg == 1:
+        cmp_kind = "gt"
+    cc: int = e_cmp(m, f, cmp_kind, cv, stop)
     e_branch(m, f, cc, body, orelse)
     fn_switch(f, body)
     iv: int = e_load_slot(m, f, ctr, IR_INT)
@@ -1574,8 +1674,8 @@ def gen_for(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         e_jump(m, f, incr)
     fn_switch(f, incr)
     iv2: int = e_load_slot(m, f, ctr, IR_INT)
-    one: int = e_const_int(m, f, 1)
-    iv3: int = e_bin(m, f, "add", iv2, one)
+    step_v: int = e_const_int(m, f, step)
+    iv3: int = e_bin(m, f, "add", iv2, step_v)
     e_store_slot(m, f, ctr, iv3)
     e_jump(m, f, cond)
     fn_switch(f, orelse)
@@ -1583,6 +1683,74 @@ def gen_for(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         gen_stmts(m, f, env, og)
         if not fn_term(f):
             e_jump(m, f, end)
+    fn_switch(f, end)
+
+
+def gen_for_list(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, iter_n: Node) -> None:
+    # stage0 的 for-in-list 形态：迭代物 retain + 交给临时栈一份，再用隐藏的
+    # 下标槽跑 index 循环；cond 块里的 len 是行号 0 的合成指令（逐字节复刻）。
+    m.cur_line = n.line
+    it: int = gen_expr(m, f, env, iter_n)
+    if fresh_take(f, it) == 0:
+        # 借用序列补一份引用交给临时栈（循环期间持有，语句边界 cleanup 释放）；
+        # 新分配的值已经在临时栈上，无需再补。
+        rc_inc(m, f, it)
+        e_call_rt_void(m, f, "pa_rc_temp", [it])
+        f.rc_pushes += 1
+    e_len(m, f, it)  # 死 vreg（stage0 也发，无人使用）
+    ctr: int = fn_slot_new(f, IR_INT)
+    e_store_slot(m, f, ctr, e_const_int(m, f, 0))
+    cond: int = fn_new_block(f, "for.cond")
+    body: int = fn_new_block(f, "for.body")
+    incr: int = fn_new_block(f, "for.incr")
+    end: int = fn_new_block(f, "for.end")
+    if len(maybe_grp(n, "orelse:")) > 0:
+        unsup("for-else on list iteration")
+    fn_alloc(f)  # loop_mark（循环体内没有新增临时值时被删 → vreg 空洞）
+    e_jump(m, f, cond)
+    fn_switch(f, cond)
+    m.cur_line = n.line
+    cv: int = e_load_slot(m, f, ctr, IR_INT)
+    # cond 的 len 是 patch_cond_reload_len 在**循环体生成之后**才分配的 vreg
+    # （行号 0，插在 cmp 之前、替换 cmp 的右操作数）——编号必须照这个顺序。
+    cc_rec: Rec = Rec()
+    cc_rec.op = "cmp.lt"
+    cc_rec.typ = IR_BOOL
+    cc_rec.line = n.line
+    cc: int = fn_alloc(f)
+    cc_rec.dst = cc
+    cc_rec.text = vs(cc) + " = cmp.lt " + vs(cv) + ", PENDING"
+    f.blocks[cond].insts.append(cc_rec)
+    e_branch(m, f, cc, body, end)
+    fn_switch(f, body)
+    iv: int = e_load_slot(m, f, ctr, IR_INT)
+    ev: int = e_index_get(m, f, it, iv)
+    gen_assign_to(m, f, env, tg, ev)
+    f.loops_end.append(end)
+    f.loops_cont.append(incr)
+    gen_stmts(m, f, env, grp(n, "body:"))
+    f.loops_end.pop()
+    f.loops_cont.pop()
+    if not fn_term(f):
+        e_jump(m, f, incr)
+    # 循环体可能有副作用（改列表长度）→ 条件里的 len 每轮重读：
+    # patch_cond_reload_len 在 body 之后分配 len_now vreg（行号 0），
+    # 插到 cond 的 cmp 之前并替换 cmp 的右操作数。
+    ln_now: int = fn_alloc(f)
+    r_ln: Rec = Rec()
+    r_ln.op = "len"
+    r_ln.text = vs(ln_now) + " = len " + vs(it)
+    r_ln.dst = ln_now
+    r_ln.typ = IR_INT
+    r_ln.line = 0
+    f.blocks[cond].insts.insert(len(f.blocks[cond].insts) - 2, r_ln)
+    cc_rec.text = vs(cc) + " = cmp.lt " + vs(cv) + ", " + vs(ln_now)
+    fn_switch(f, incr)
+    iv2: int = e_load_slot(m, f, ctr, IR_INT)
+    one: int = e_const_int(m, f, 1)
+    iv3: int = e_bin(m, f, "add", iv2, one)
+    e_store_slot(m, f, ctr, iv3)
+    e_jump(m, f, cond)
     fn_switch(f, end)
 
 
@@ -1598,8 +1766,6 @@ def gen_stmt(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     gen_stmt_inner(m, f, env, n)
     if f.rc_pushes == pushes_before:
         return
-    if fn_term(f):
-        return
     r: Rec = Rec()
     r.op = "call.rt"
     r.text = vs(mark_v) + " = call.rt pa_rc_mark()"
@@ -1607,6 +1773,10 @@ def gen_stmt(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     r.typ = IR_INT
     r.line = n.line
     f.blocks[blk0].insts.insert(pos0, r)
+    if fn_term(f):
+        # 终止语句（return/break）：cleanup 由 return 路径的 fn_mark 兜底，
+        # 语句 mark 指令仍保留（stage0 stmt() 同口径）。
+        return
     rc_cleanup(m, f, mark_v)
 
 
@@ -1650,11 +1820,21 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             return
         if n.head == "Return":
             rv2: int = -1
+            rty2: str = IR_NONE
             if len(n.kids) > 0:
                 rv2 = gen_expr(m, f, env, n.kids[0])
+                rty2 = expr_type(m, env, n.kids[0])
+                if is_heap(rty2):
+                    # own_return_value：fresh 值 take 转移（净 push 不减，与
+                    # stage0 的直接 rc_temp_take 同口径），其余 retain 一份。
+                    if fresh_take(f, rv2) == 1:
+                        rc_temp_take(m, f, rv2)
+                    else:
+                        rc_inc(m, f, rv2)
             if f.rc_pushes > 0 and f.fn_mark >= 0:
                 rc_cleanup(m, f, f.fn_mark)
                 f.fn_mark_used = 1
+            release_heap_slots(m, f)
             e_return(m, f, rv2)
             return
         unsup("statement " + n.head)
@@ -1749,11 +1929,20 @@ def compile_fn(m: IrMod, n: Node, fi: int) -> None:
             f.slot_names[s2] = nm2
         i += 1
     f.fn_mark = fn_alloc(f)  # fn_mark（不产生临时值时只剩 vreg 空洞 %0）
+    # 借用的堆形参：stage0 inc_params 在入口保留一份引用（一个 load vreg），
+    # borrow 收尾删除指令后只剩 vreg 空洞 —— 编号必须复刻。
+    f.param_slots = f.params
+    i5: int = 0
+    while i5 < len(f.param_ty):
+        if is_heap(f.param_ty[i5]):
+            fn_alloc(f)
+        i5 += 1
     gen_stmts(m, f, env, body)
     if not fn_term(f):
         if f.rc_pushes > 0 and f.fn_mark >= 0:
             rc_cleanup(m, f, f.fn_mark)
             f.fn_mark_used = 1
+        release_heap_slots(m, f)
         e_return(m, f, -1)
     if f.fn_mark_used == 1:
         # 函数入口的水位 mark：rc_pushes>0 时保留（stage0 lower.cpp 同判据）。

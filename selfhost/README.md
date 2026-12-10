@@ -1,4 +1,4 @@
-# selfhost/ —— pa 自举编译器（R32：canonical 全链 64/64 逐字节；帧记录 + str/list/print 进子集）
+# selfhost/ —— pa 自举编译器（R32：canonical 全链 73/73 逐字节；帧记录 + str/list/print + 容器循环进子集）
 
 R30 在 R29（`parser.py` + `desugar.py` + `typecheck.py` + `asm.py` + `pa_compiler.py` 端到端 15/15）
 之上补上最后一块：**`selfhost/lower.py`**（pa 写的 AST → stage0 `-O0` IR 文本生成器），
@@ -10,9 +10,9 @@ stage0 `ir -O0`  ───────────────(逐字节 diff)�
 stage0 `asm -O0` ─────────────────────────────────────(逐字节 diff)──> ref.s
 ```
 
-**结果**：canonical 全链在 `tests/selfhost/asm_cases/` 的 **64/64** 个用例上，
+**结果**：canonical 全链在 `tests/selfhost/asm_cases/` 的 **73/73** 个用例上，
 中间 IR 与 stage0 `ir -O0` **和**最终 asm 与 stage0 `asm -O0` 都**逐字节一致**
-（合计 46236 行 asm，0 diff）；R29 的 IR→asm 模式同样 64/64，e2e（默认 native）36/36 零回归。
+（合计 53800 行 asm，0 diff）；R29 的 IR→asm 模式同样 73/73，e2e（默认 native）36/36 零回归。
 R32 把子集扩到**帧记录**（堆槽 owned/scan_mask、尾声弹记录）与 **str/list 运行时调用**
 （print(str)/str 拼接/列表字面量/下标读改写/append/len/RC 内联序列）、顶层堆全局的
 引用计数口径；细节见 `docs/arch/77-r32-asm4.md`（R31 见 `75-r31-asm3.md`）。
