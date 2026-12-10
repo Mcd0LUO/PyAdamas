@@ -404,6 +404,11 @@ typedef struct {
     /* 类 key 的 __hash__ / __eq__ vtable 槽号；-1 表示按机器字哈希/比较。 */
     int64_t hash_slot;
     int64_t eq_slot;
+    /* R25：形状快照（DICT_F_*，见 rt_dict.c 的 dict_refresh_flags）。
+       str 快入口每次调用都要判 5 个形状字段；这里在建表/升 own 时算好，「本表
+       能走 str 快路径」压成一条 test。温区，与上面几个字段同一条缓存行。 */
+    int32_t flags;
+    int32_t _dict_pad;
     /* 迭代版本号：任何「插入新键」或「删除键」都 +1。
        迭代守卫用它捕捉「删一个再加一个」——大小不变但键集合变了，
        CPython 3.14 抛的是 "dictionary keys changed during iteration"。 */
