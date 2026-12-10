@@ -784,11 +784,45 @@ VReg Lowerer::lower_dynattr_method_call(Attribute& at, Call& c, VReg recv,
 
 VReg Lowerer::lower_dynamic_method_call(Attribute& at, Call& c) {
     if (!c.keywords.empty()) {
-        err(c.line, c.col,
-            pa_format("dynamic method call '{}' does not support keyword arguments yet; "
-                        "add a type annotation or isinstance narrowing",
-                        at.attr));
-        return const_none();
+        // R22：unknown 接收者上的动态方法调用**带关键字实参**。
+        //
+        // 编译期不知道会命中哪个方法（接收者类型 unknown），关键字无法在
+        // 降级层按形参名重排。这里把「位置实参在前、关键字值在后」装进一个
+        // list[unknown]，关键字名拼成 0x1f 分隔的常量串，交给运行期
+        // pa_dyn_call_kw：它按原生方法的形参名表绑定后直调（见
+        // runtime/rt_dyn.c）。用户类方法在运行期名字表里没有形参名，运行期
+        // 按清晰 TypeError 拒绝 —— 这类程序在本轮之前是编译期错误，没有行为
+        // 回退。
+        //
+        // Python 求值顺序：接收者先求值，然后位置实参、关键字实参从左到右。
+        VReg self = expr(*at.value);
+        std::vector<VReg> vals;
+        std::vector<TypePtr> tys;
+        vals.reserve(c.args.size() + c.keywords.size());
+        tys.reserve(c.args.size() + c.keywords.size());
+        for (auto& a : c.args) {
+            vals.push_back(expr(*a));
+            tys.push_back(tc_.type_of(a.get()));
+        }
+        std::string kwnames;
+        for (auto& kw : c.keywords) {
+            vals.push_back(expr(*kw.value));
+            tys.push_back(tc_.type_of(kw.value.get()));
+            if (!kwnames.empty()) kwnames.push_back('\x1f');
+            kwnames += kw.arg;
+        }
+        const int64_t npos = static_cast<int64_t>(c.args.size());
+        const int64_t nkw = static_cast<int64_t>(c.keywords.size());
+        // 实参统一本地化到 unknown 域（float 在这里装箱），运行期按值种类分派。
+        VReg lst =
+            build_seq_vregs(std::move(vals), std::move(tys), mk_list(t_unknown()), false);
+        VReg r = call_runtime(RtFn::DynCallKw, t_unknown(),
+                              {self, const_str(at.attr), const_int(npos), const_int(nkw),
+                               lst, const_str(kwnames)});
+        // 运行期入口按「拥有引用」返回（str 结果如 read_text 是新串；int 结果
+        // 在 RcTempUnknown 下是空操作），与 DynGetAttr 同口径登记临时栈。
+        push_temp_unknown(r);
+        return r;
     }
     // 实参先求值（Python 求值顺序：接收者在前，然后从左到右）。
     VReg self = expr(*at.value);
@@ -844,6 +878,7 @@ VReg Lowerer::lower_dynamic_method_call(Attribute& at, Call& c) {
     in.line = c.line;
     return def_heap(t_unknown(), std::move(in));
 }
+
 
 // P5 收尾：动态方法调用点的兜底适配器。
 //

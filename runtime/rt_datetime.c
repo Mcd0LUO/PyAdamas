@@ -697,6 +697,54 @@ static char* path_cstr(PyAdamasPath* p) {
     return b;
 }
 
+/* R22：Path 排序比较（CPython PurePath 口径）。
+
+   CPython 的 PurePath.__lt__ 比较的是 _parts 元组（不是整条路径串）：
+   例如 PurePosixPath('a/b') < PurePosixPath('a.b') 为 True（分量 'a'
+   是 'a.b' 的前缀），而整串比较得 False（斜杠 47 > 点 46）。所以这里
+   逐分量比较：绝对路径的首分量是斜杠（PurePosixPath('/a')._parts =
+   ('/', 'a')），其余按 '/' 切分；归一化后的路径没有空分量/尾斜杠。
+   返回 -1 / 0 / 1。 */
+static int path_seg_next(const PyAdamasStr* s, int64_t* pos, const char** out,
+                         int64_t* olen) {
+    const int64_t n = s ? s->len : 0;
+    const char* d = s ? s->data : NULL;
+    int64_t p = *pos;
+    if (p < n && d[p] == '/') {
+        *out = "/";
+        *olen = 1;
+        *pos = p + 1;
+        return 1;
+    }
+    if (p >= n) return 0;
+    const int64_t st = p;
+    while (p < n && d[p] != '/') ++p;
+    *out = d + st;
+    *olen = p - st;
+    *pos = p;
+    return 1;
+}
+
+int pa_path_cmp(PyAdamasPath* a, PyAdamasPath* b) {
+    const PyAdamasStr* x = a ? a->path : NULL;
+    const PyAdamasStr* y = b ? b->path : NULL;
+    int64_t xi = 0, yi = 0;
+    for (;;) {
+        const char* xs = NULL;
+        const char* ys = NULL;
+        int64_t xn = 0, yn = 0;
+        const int hx = path_seg_next(x, &xi, &xs, &xn);
+        const int hy = path_seg_next(y, &yi, &ys, &yn);
+        if (!hx && !hy) return 0;
+        if (!hx) return -1;
+        if (!hy) return 1;
+        const int64_t m = xn < yn ? xn : yn;
+        const int c = m ? memcmp(xs, ys, (size_t)m) : 0;
+        if (c != 0) return c < 0 ? -1 : 1;
+        if (xn != yn) return xn < yn ? -1 : 1;
+    }
+}
+
 int64_t pa_path_exists(PyAdamasPath* p) {
     char* c = path_cstr(p);
     struct stat st;

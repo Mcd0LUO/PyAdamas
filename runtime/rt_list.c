@@ -1499,7 +1499,7 @@ static int sort_flat_keys_try(PyAdamasList* l, const SortFlatPlan* p) {
      * kind 6（严格，静态元素类型是 Optional[...]/None，存在真实的 None 可能）：
        0 记 OTHER —— [1, None, 2] 仍按 CPython 抛 TypeError，不静默错值。
    这是「0/None 同表示」这条既有取舍的直接后果，两全不可能。 */
-enum { PA_UK_NUM = 1, PA_UK_STR = 2, PA_UK_OTHER = 4 };
+enum { PA_UK_NUM = 1, PA_UK_STR = 2, PA_UK_OTHER = 4, PA_UK_PATH = 8 };
 
 static int pa_unknown_sort_family(int64_t v, int zero_is_num) {
     if (v == 0)  /* None 或整数 0：两者同表示，只能按 zero_is_num 取口径 */
@@ -1512,6 +1512,8 @@ static int pa_unknown_sort_family(int64_t v, int zero_is_num) {
         /* 动态 JSON：bool 盒是数值族，null 盒和 None 一样不可比。 */
         case PYADAMAS_RC_JSONBOOL: return PA_UK_NUM;
         case PYADAMAS_RC_JSONNULL: return PA_UK_OTHER;
+        /* R22：Path 有定义良好的全序（CPython PurePath：_parts 元组字典序）。 */
+        case PYADAMAS_RC_OBJ_PATH: return PA_UK_PATH;
         default: return PA_UK_OTHER;
     }
 }
@@ -1560,6 +1562,11 @@ PYADAMAS_TIMSORT(uknum, LESS_UK_NUM)
 static int64_t (*g_obj_lt)(int64_t, int64_t);
 #define LESS_OBJ(a, b) (g_obj_lt((a), (b)) != 0)
 PYADAMAS_TIMSORT(objlt, LESS_OBJ)
+
+/* R22：Path 族排序（unknown 域）：比较走 pa_path_cmp（PurePath 口径）。 */
+static int64_t uk_path_lt(int64_t a, int64_t b) {
+    return pa_path_cmp((PyAdamasPath*)(uintptr_t)a, (PyAdamasPath*)(uintptr_t)b) < 0;
+}
 
 /* kind 3（元素/键的静态类型推不出来）的族分类与可比较性校验。
    返回 PA_UK_NUM/PA_UK_STR/PA_UK_OTHER；族混杂，或 OTHER 族里不全是
@@ -1625,6 +1632,12 @@ void pa_list_sort(PyAdamasList* l, int64_t kind, PyAdamasStr* desc) {
         if (!fam) return;
         if (fam == PA_UK_OTHER) {
             g_obj_lt = lt;
+            sort_objlt(l->data, l->len);
+            g_obj_lt = NULL;
+            return;
+        }
+        if (fam == PA_UK_PATH) {
+            g_obj_lt = uk_path_lt;
             sort_objlt(l->data, l->len);
             g_obj_lt = NULL;
             return;

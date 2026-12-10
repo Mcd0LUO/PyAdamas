@@ -63,6 +63,8 @@ void pa_gc_write_barrier(int64_t v) {
 int pa_any_stats_on;
 int pa_nanbox_int_tag;
 int64_t pa_stat_unknown_is_heap;
+int pa_gc_phase_fast = 0;
+void pa_rc_dec_slow(void* p) { (void)p; }
 int pa_unknown_is_heap_slow(int64_t v) {
     (void)v;
     return 0;
@@ -95,6 +97,67 @@ void pa_list_append(PyAdamasList* l, int64_t v, int64_t heap) {
 void* pa_closure_new(int64_t code, int64_t n_caps) {
     (void)code;
     (void)n_caps;
+    return NULL;
+}
+
+// R22：rt_dyn.c 的原生接收者分派（Path 动态属性/关键字方法）引用 path 入口；
+// 测试不走原生接收者路径，给 stub（与上面 rc/attr 同一惯例）。
+PyAdamasPath* pa_path_parent(PyAdamasPath* p) { (void)p; return NULL; }
+PyAdamasStr* pa_path_name(PyAdamasPath* p) { (void)p; return NULL; }
+PyAdamasStr* pa_path_stem(PyAdamasPath* p) { (void)p; return NULL; }
+PyAdamasStr* pa_path_suffix(PyAdamasPath* p) { (void)p; return NULL; }
+PyAdamasList* pa_path_parts(PyAdamasPath* p) { (void)p; return NULL; }
+PyAdamasStr* pa_path_read_text(PyAdamasPath* p, PyAdamasStr* enc, PyAdamasStr* errs) {
+    (void)p;
+    (void)enc;
+    (void)errs;
+    return NULL;
+}
+int64_t pa_path_mkdir(PyAdamasPath* p, int64_t mode, int64_t parents, int64_t exist_ok) {
+    (void)p;
+    (void)mode;
+    (void)parents;
+    (void)exist_ok;
+    return 0;
+}
+int64_t pa_path_write_text(PyAdamasPath* p, PyAdamasStr* text) {
+    (void)p;
+    (void)text;
+    return 0;
+}
+PyAdamasStr* pa_any_path_str(int64_t v) { (void)v; return NULL; }
+int64_t pa_path_exists(PyAdamasPath* p) { (void)p; return 0; }
+int64_t pa_path_is_file(PyAdamasPath* p) { (void)p; return 0; }
+int64_t pa_path_is_dir(PyAdamasPath* p) { (void)p; return 0; }
+int64_t pa_path_is_absolute(PyAdamasPath* p) { (void)p; return 0; }
+PyAdamasStr* pa_path_read_bytes(PyAdamasPath* p) { (void)p; return NULL; }
+PyAdamasList* pa_path_iterdir(PyAdamasPath* p) { (void)p; return NULL; }
+PyAdamasPath* pa_path_resolve(PyAdamasPath* p) { (void)p; return NULL; }
+PyAdamasPath* pa_path_absolute(PyAdamasPath* p) { (void)p; return NULL; }
+int64_t pa_path_touch(PyAdamasPath* p) { (void)p; return 0; }
+PyAdamasList* pa_path_glob(PyAdamasPath* p, PyAdamasStr* pat) {
+    (void)p;
+    (void)pat;
+    return NULL;
+}
+PyAdamasList* pa_path_rglob(PyAdamasPath* p, PyAdamasStr* pat) {
+    (void)p;
+    (void)pat;
+    return NULL;
+}
+PyAdamasPath* pa_path_with_suffix(PyAdamasPath* p, PyAdamasStr* suf) {
+    (void)p;
+    (void)suf;
+    return NULL;
+}
+PyAdamasPath* pa_path_with_name(PyAdamasPath* p, PyAdamasStr* nm) {
+    (void)p;
+    (void)nm;
+    return NULL;
+}
+PyAdamasPath* pa_path_relative_to(PyAdamasPath* p, PyAdamasStr* base) {
+    (void)p;
+    (void)base;
     return NULL;
 }
 

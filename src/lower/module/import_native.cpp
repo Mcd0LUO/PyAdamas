@@ -139,7 +139,7 @@ VReg Lowerer::lower_random_extra(const std::string& member, Call& c) {
     }
     err(c.line, c.col, pa_format("random.{} is not supported", member), "E3001");
     return const_none();
-}
+}  // namespace pyadamas
 
 /* stdin/stdout/stderr 的取值：None → 0（继承），PIPE/STDOUT/DEVNULL 是模块
    常量，已经降级成 -1/-2/-3 的整数常量，这里直接取整数值。 */
@@ -492,4 +492,58 @@ VReg Lowerer::call_native(const std::string& module, const std::string& member, 
     return v;
 }
 
-}  // namespace pyadamas
+
+// ── 原生类构造器作值（R22 自举）────────────────────────────────────
+//
+// `from pathlib import Path` 之后，`Path` 出现在**值位置**（`type=Path`、
+// `f = Path`）时，旧实现直接报「native function cannot be used as a value」。
+// 原生类没有运行期类对象，这里按 (模块, 成员) 合成一个零捕获包装函数：
+// 统一调用约定收到的 unknown 实参 → os.fspath 语义取路径串 → pa_path_new，
+// 返回的 Path 指针按 unknown 交回调用点（FuncAddr 静态闭包，无需堆闭包）。
+//
+// 只登记 pathlib.Path：其它原生类的构造器形参编组各不相同（int/float/str…），
+// 需要逐个给包装体的实参转换，等有真实用例再加。
+VReg Lowerer::lower_pathlib(const NativeRef& ref, TypePtr ty) {
+    if (ref.module != "pathlib" || ref.member != "Path") return kNoReg;
+    const std::string label = "__pa_natval_pathlib_Path";
+    int widx = -1;
+    for (size_t i = 0; i < mod_.funcs.size(); ++i)
+        if (mod_.funcs[i]->name == label) {
+            widx = static_cast<int>(i);
+            break;
+        }
+    if (widx < 0) {
+        IRFunction* wf = mod_.add_func(label);
+        widx = static_cast<int>(mod_.funcs.size()) - 1;
+        wf->ret = t_unknown();
+        push_frame(wf, nullptr);
+        int entry = new_block("entry");
+        switch_to(entry);
+        st_->fn_mark = rc_mark_at(st_->fn_mark_block, st_->fn_mark_pos);
+        int ps = wf->new_slot(t_unknown());
+        wf->params.push_back(IRParam{"arg", t_unknown(), ps});
+        inc_params();
+        VReg a = load_slot(ps, t_unknown());
+        // 入口按 os.fspath 口径收：str 原样 / Path 取内部串 / 其它 TypeError。
+        VReg s = call_runtime(RtFn::AnyPathStr, t_str(), {a});
+        TypePtr pty = new_ty(TyKind::Path);
+        Inst in;
+        in.op = IrOp::CallRt;
+        in.imm = static_cast<int64_t>(RtFn::PathNew);
+        in.args = {s};
+        in.ty = pty;
+        VReg p = def_heap(pty, std::move(in));
+        // 包装函数的声明返回类型是 unknown（调用点不知道构造器的真实返回）；
+        // 先把 Path 标成 unknown 再按 unknown 出口口径补引用。
+        VReg r = retype(p, t_unknown());
+        emit_return(r, t_unknown());
+        pop_frame();
+    }
+    Inst fa;
+    fa.op = IrOp::FuncAddr;
+    fa.imm = widx;
+    TypePtr vt = (ty && ty->kind == TyKind::Func) ? ty : t_unknown();
+    return def(vt, std::move(fa));
+}
+
+}
