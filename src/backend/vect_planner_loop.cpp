@@ -714,6 +714,10 @@ bool VectPlanner::try_loop(const Block& b) {
 
     // ── 跨组不交叠守卫证明后的重复装载合并（PYADAMAS_VECT_PRO_CLEAN）─────
     if (pro_clean) L.load_cse_disjoint();
+    // ── 体块内非负值证明（R19，PYADAMAS_VECT_SQRTNONNEG 默认开）─────────
+    // 供 2-lane sqrt 省掉负数/NaN 守卫（发射点在 vect_planner_body.cpp）。
+    // 放在全部分类/装载合并之后：resolve_src 的 mov_src 链此时才是最终形态。
+    L.compute_nonneg();
 
     // ── 寄存器分配可行性（发射前 dry-run）────────────────────────────────
     // GPR：j（提升 GPR 或 rsi 工作）；data 指针每 list 一个；rax 循环临时。
