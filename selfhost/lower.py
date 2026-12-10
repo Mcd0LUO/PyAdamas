@@ -624,6 +624,14 @@ def rc_temp_push(m: IrMod, f: IrFn, v: int) -> None:
     fresh_add(f, v)
 
 
+def rc_temp_push_borrowed(m: IrMod, f: IrFn, v: int) -> None:
+    # call.rt 返回的新堆值（str 方法/pa_sorted_list/pa_repr_str 等）进临时栈，
+    # 但 stage0 的 move_fresh 不把它们当 fresh —— 写槽时走 retain（rc_inc），
+    # 不是 take（rc_temp_take）。
+    f.rc_pushes += 1
+    e_call_rt_void(m, f, "pa_rc_temp", [v])
+
+
 def rc_temp_take(m: IrMod, f: IrFn, v: int) -> None:
     e_call_rt_void(m, f, "pa_rc_temp_take", [v])
 
@@ -887,8 +895,9 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             rt: str = expr_type(m, env, n.kids[1])
             if op == "+" and lt == IR_STR and rt == IR_STR:
                 return IR_STR
-            if lt != IR_INT or rt != IR_INT:
+            if (lt != IR_INT and lt != IR_BOOL) or (rt != IR_INT and rt != IR_BOOL):
                 unsup("binary op " + op + " on non-int")
+            # bool 是 int 的子类型：stage0 的 bin.add 直接吃 bool vreg，结果 int。
             return IR_INT
         if h == "Subscript":
             bt: str = expr_type(m, env, n.kids[0])
@@ -904,27 +913,30 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             op = head_args(h)
             ot: str = expr_type(m, env, n.kids[0])
             if op == "-":
-                if ot != IR_INT:
+                if ot != IR_INT and ot != IR_BOOL:
                     unsup("unary - on non-int")
                 return IR_INT
             if op == "not":
                 return IR_BOOL
             if op == "~":
-                if ot != IR_INT:
+                if ot != IR_INT and ot != IR_BOOL:
                     unsup("unary ~ on non-int")
                 return IR_INT
             unsup("unary op " + op)
         if h[0:7] == "BoolOp(":
             t0: str = expr_type(m, env, n.kids[0])
+            if t0 != IR_INT and t0 != IR_BOOL:
+                unsup("boolop on " + t0)
+            joined: str = t0
             i: int = 1
             while i < len(n.kids):
                 ti: str = expr_type(m, env, n.kids[i])
-                if ti != t0:
+                if ti != IR_INT and ti != IR_BOOL:
                     unsup("boolop operand types differ")
+                if ti == IR_INT or joined == IR_INT:
+                    joined = IR_INT
                 i += 1
-            if t0 != IR_INT and t0 != IR_BOOL:
-                unsup("boolop on " + t0)
-            return t0
+            return joined
         unsup("expr bin " + h)
     if k == "CMP":
         if len(n.labels) != 1 or len(n.kids) != 2:
@@ -935,12 +947,23 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
         if len(fk) != 1:
             unsup("call func shape")
         fn0: Node = fk[0]
+        if fn0.kind == "BIN" and fn0.head[0:11] == "Attribute(.":
+            attr0: str = method_attr_name(fn0)
+            return method_ret_ty(m, env, attr0, expr_type(m, env, fn0.kids[0]))
         if fn0.kind == "LEAF" and fn0.head[0:5] == "Name(":
             cnm: str = head_args(fn0.head)
             if cnm == "print":
                 return IR_NONE
             if cnm == "len":
                 return IR_INT
+            if cnm == "abs":
+                return IR_INT
+            if cnm == "sum":
+                return IR_INT
+            if cnm == "sorted":
+                return "list[int]"
+            if cnm == "repr":
+                return IR_STR
             fi: int = fn_find(m, cnm)
             if fi > 0:
                 return m.fn_rets[fi - 1]
@@ -953,6 +976,9 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 unsup("list literal element type")
             i3 += 1
         return "list[int]"
+    if k == "LABELED" and n.head == "IfExp":
+        return ifexp_join(expr_type(m, env, grp(n, "body:")[0]),
+                          expr_type(m, env, grp(n, "orelse:")[0]))
     unsup("expression kind " + k)
     return ""
 
@@ -1010,7 +1036,8 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 return e_un_neg(m, f, v)
             if op == "~":
                 v2: int = gen_expr(m, f, env, n.kids[0])
-                if expr_type(m, env, n.kids[0]) != IR_INT:
+                ot2: str = expr_type(m, env, n.kids[0])
+                if ot2 != IR_INT and ot2 != IR_BOOL:
                     unsup("unary ~ on non-int")
                 return e_un_bitnot(m, f, v2)
             if op == "not":
@@ -1038,6 +1065,8 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         v: int = e_list_new(m, f, vals, "list[int]")
         rc_temp_push(m, f, v)
         return v
+    if k == "LABELED" and n.head == "IfExp":
+        return gen_ifexp(m, f, env, n)
     unsup("expression kind " + k)
     return 0
 
@@ -1077,7 +1106,7 @@ def gen_binop(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         v1: int = e_bin_ty(m, f, "add", IR_STR, a1, b1)
         rc_temp_push(m, f, v1)
         return v1
-    if lt != IR_INT or rt != IR_INT:
+    if (lt != IR_INT and lt != IR_BOOL) or (rt != IR_INT and rt != IR_BOOL):
         unsup("binary op " + op + " on non-int")
     a: int = gen_expr(m, f, env, n.kids[0])
     b: int = gen_expr(m, f, env, n.kids[1])
@@ -1105,7 +1134,7 @@ def gen_compare(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         unsup("comparison op " + op)
     lt: str = expr_type(m, env, n.kids[0])
     rt: str = expr_type(m, env, n.kids[1])
-    if lt != IR_INT or rt != IR_INT:
+    if (lt != IR_INT and lt != IR_BOOL) or (rt != IR_INT and rt != IR_BOOL):
         unsup("comparison on non-int")
     a: int = gen_expr(m, f, env, n.kids[0])
     b: int = gen_expr(m, f, env, n.kids[1])
@@ -1166,6 +1195,55 @@ def gen_boolop(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     return e_load_slot(m, f, tmp, ty)
 
 
+def ifexp_join(tb: str, to: str) -> str:
+    if tb == to:
+        return tb
+    if (tb == IR_INT or tb == IR_BOOL) and (to == IR_INT or to == IR_BOOL):
+        return IR_INT
+    unsup("ifexp branch types " + tb + " / " + to)
+    return IR_INT
+
+
+def ifexp_coerce(m: IrMod, f: IrFn, env: Env, n: Node, v: int, want: str) -> int:
+    t: str = expr_type(m, env, n)
+    if t == want:
+        return v
+    # bool 是 int 的子类型：stage0 的 coerce(bool→int) 在 -O0 IR 里是空操作。
+    if t == IR_BOOL and want == IR_INT:
+        return v
+    unsup("ifexp branch coerce " + t + " -> " + want)
+    return v
+
+
+def gen_ifexp(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    # stage0 lower/expr_container.cpp lower_ifexp：先分配借槽（new_borrow_slot），
+    # 再求 test、发 branch；两分支 coerce 到 join 类型后 store.slot，end 块
+    # load.slot。块名与 stage0 完全一致（IR 逐字节契约的一部分）。
+    test: Node = grp(n, "test:")[0]
+    body: Node = grp(n, "body:")[0]
+    orelse: Node = grp(n, "orelse:")[0]
+    ty: str = ifexp_join(expr_type(m, env, body), expr_type(m, env, orelse))
+    tmp: int = fn_slot_new(f, ty)
+    c: int = gen_expr(m, f, env, test)
+    c = truth_val(m, f, env, c, expr_type(m, env, test))
+    then_b: int = fn_new_block(f, "ifexp.then")
+    else_b: int = fn_new_block(f, "ifexp.else")
+    end_b: int = fn_new_block(f, "ifexp.end")
+    e_branch(m, f, c, then_b, else_b)
+    fn_switch(f, then_b)
+    bv: int = gen_expr(m, f, env, body)
+    bv = ifexp_coerce(m, f, env, body, bv, ty)
+    e_store_slot(m, f, tmp, bv)
+    e_jump(m, f, end_b)
+    fn_switch(f, else_b)
+    ov: int = gen_expr(m, f, env, orelse)
+    ov = ifexp_coerce(m, f, env, orelse, ov, ty)
+    e_store_slot(m, f, tmp, ov)
+    e_jump(m, f, end_b)
+    fn_switch(f, end_b)
+    return e_load_slot(m, f, tmp, ty)
+
+
 def gen_print(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     if len(n.groups) > 1:
         i2: int = 1
@@ -1193,6 +1271,8 @@ def gen_print(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             e_call_rt_void(m, f, "pa_print_str", [v])
         elif aty == IR_INT:
             e_call_rt_void(m, f, "pa_print_i64", [v])
+        elif aty == IR_BOOL:
+            e_call_rt_void(m, f, "pa_print_bool", [v])
         else:
             unsup("print(" + aty + ")")
         e_store_slot(m, f, first, e_const_int(m, f, 0))
@@ -1200,6 +1280,209 @@ def gen_print(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     e_call_rt_void(m, f, "pa_print_end", [])
     e_call_rt_void(m, f, "pa_print_unlock", [])
     return e_const_none(m, f)
+
+
+# ── str/int 方法调用（复刻 stage0 lower/method/method_str.cpp 的 -O0 IR）───
+# pa_str_method(recv, op, a0, a1, a2)：操作码见 src/ir/ops.h 的 StrOp（序号必须
+# 与 runtime/rt_obj.c 一致）。这里只覆盖「静态返回标量/str、无关键字实参」的方法。
+def method_attr_name(fn0: Node) -> str:
+    h: str = fn0.head
+    return h[11:len(h) - 1]
+
+
+def method_ret_ty(m: IrMod, env: Env, attr: str, rty: str) -> str:
+    if rty == IR_STR:
+        if attr == "isascii" or attr == "isdigit" or attr == "isalpha" or attr == "isspace":
+            return IR_BOOL
+        if attr == "isupper" or attr == "islower" or attr == "isalnum":
+            return IR_BOOL
+        if attr == "startswith" or attr == "endswith":
+            return IR_BOOL
+        if attr == "find" or attr == "rfind" or attr == "count":
+            return IR_INT
+        if attr == "upper" or attr == "lower" or attr == "casefold" or attr == "capitalize":
+            return IR_STR
+        if attr == "title" or attr == "swapcase":
+            return IR_STR
+        if attr == "strip" or attr == "lstrip" or attr == "rstrip":
+            return IR_STR
+        if attr == "expandtabs" or attr == "zfill":
+            return IR_STR
+        if attr == "replace" or attr == "removeprefix" or attr == "removesuffix":
+            return IR_STR
+        if attr == "ljust" or attr == "rjust" or attr == "center":
+            return IR_STR
+    if rty == IR_INT or rty == IR_BOOL:
+        if attr == "bit_count" or attr == "bit_length":
+            return IR_INT
+    unsup("method call ." + attr)
+    return IR_INT
+
+
+def m_arg_str(m: IrMod, f: IrFn, env: Env, args: list[Node], i: int, attr: str) -> int:
+    if i >= len(args):
+        unsup("method ." + attr + " missing str argument")
+    if expr_type(m, env, args[i]) != IR_STR:
+        unsup("method ." + attr + " str argument type")
+    return gen_expr(m, f, env, args[i])
+
+
+def m_arg_int(m: IrMod, f: IrFn, env: Env, args: list[Node], i: int,
+              dflt: int, attr: str) -> int:
+    if i >= len(args):
+        return e_const_int(m, f, dflt)
+    t: str = expr_type(m, env, args[i])
+    if t != IR_INT and t != IR_BOOL:
+        unsup("method ." + attr + " int argument type")
+    return gen_expr(m, f, env, args[i])
+
+
+def m_arity(attr: str, args: list[Node], lo: int, hi: int) -> None:
+    if len(args) < lo or len(args) > hi:
+        unsup("method ." + attr + " arity")
+
+
+def emit_str_method(m: IrMod, f: IrFn, recv: int, op: int, ret: str,
+                    a0: int, a1: int, a2: int) -> int:
+    opv: int = e_const_int(m, f, op)
+    if a0 < 0:
+        a0 = e_const_int(m, f, 0)
+    if a1 < 0:
+        a1 = e_const_int(m, f, 0)
+    if a2 < 0:
+        a2 = e_const_int(m, f, 0)
+    v: int = e_call_rt(m, f, "pa_str_method", ret, [recv, opv, a0, a1, a2])
+    if is_heap(ret):
+        rc_temp_push_borrowed(m, f, v)
+    return v
+
+
+def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) -> int:
+    ig: int = 0
+    while ig < len(n.groups):
+        lab: str = n.groups[ig].label
+        if lab[0:8] == "keyword " and lab != "args:":
+            unsup("method keyword argument")
+        ig += 1
+    args: list[Node] = maybe_grp(n, "args:")
+    rty: str = expr_type(m, env, fn0.kids[0])
+    if rty == IR_STR:
+        ret: str = method_ret_ty(m, env, attr, rty)
+        # 无参方法：stage0 在 emit_op 内先造 op 常量、再补 3 个 0 实参。
+        op: int = -1
+        if attr == "isascii":
+            op = 34
+        elif attr == "isdigit":
+            op = 23
+        elif attr == "isalpha":
+            op = 24
+        elif attr == "isspace":
+            op = 25
+        elif attr == "isupper":
+            op = 26
+        elif attr == "islower":
+            op = 27
+        elif attr == "isalnum":
+            op = 28
+        elif attr == "upper":
+            op = 0
+        elif attr == "lower" or attr == "casefold":
+            op = 1
+        elif attr == "capitalize":
+            op = 21
+        elif attr == "title":
+            op = 22
+        elif attr == "swapcase":
+            op = 36
+        if op >= 0:
+            m_arity(attr, args, 0, 0)
+            recv0: int = gen_expr(m, f, env, fn0.kids[0])
+            return emit_str_method(m, f, recv0, op, ret, -1, -1, -1)
+        if attr == "strip" or attr == "lstrip" or attr == "rstrip":
+            m_arity(attr, args, 0, 1)
+            base: int = 2
+            if attr == "lstrip":
+                base = 3
+            elif attr == "rstrip":
+                base = 4
+            recv1: int = gen_expr(m, f, env, fn0.kids[0])
+            if len(args) == 0:
+                return emit_str_method(m, f, recv1, base, ret, -1, -1, -1)
+            chars: int = m_arg_str(m, f, env, args, 0, attr)
+            return emit_str_method(m, f, recv1, base + 3, ret, chars, -1, -1)
+        if attr == "expandtabs":
+            m_arity(attr, args, 0, 1)
+            recv2: int = gen_expr(m, f, env, fn0.kids[0])
+            tabsz: int = m_arg_int(m, f, env, args, 0, 8, attr)
+            return emit_str_method(m, f, recv2, 37, ret, tabsz, -1, -1)
+        if attr == "zfill":
+            m_arity(attr, args, 1, 1)
+            recv3: int = gen_expr(m, f, env, fn0.kids[0])
+            width: int = m_arg_int(m, f, env, args, 0, 0, attr)
+            return emit_str_method(m, f, recv3, 17, ret, width, -1, -1)
+        if attr == "removeprefix" or attr == "removesuffix":
+            m_arity(attr, args, 1, 1)
+            op2: int = 29
+            if attr == "removesuffix":
+                op2 = 30
+            recv4: int = gen_expr(m, f, env, fn0.kids[0])
+            aff: int = m_arg_str(m, f, env, args, 0, attr)
+            return emit_str_method(m, f, recv4, op2, ret, aff, -1, -1)
+        if attr == "find" or attr == "rfind":
+            m_arity(attr, args, 1, 3)
+            op3: int = 12
+            if attr == "rfind":
+                op3 = 13
+            recv5: int = gen_expr(m, f, env, fn0.kids[0])
+            sub: int = m_arg_str(m, f, env, args, 0, attr)
+            start: int = m_arg_int(m, f, env, args, 1, 0, attr)
+            endv: int = m_arg_int(m, f, env, args, 2, 9223372036854775807, attr)
+            return emit_str_method(m, f, recv5, op3, ret, sub, start, endv)
+        if attr == "count":
+            m_arity(attr, args, 1, 3)
+            recv6: int = gen_expr(m, f, env, fn0.kids[0])
+            sub2: int = m_arg_str(m, f, env, args, 0, attr)
+            start2: int = m_arg_int(m, f, env, args, 1, 0, attr)
+            endv2: int = m_arg_int(m, f, env, args, 2, 9223372036854775807, attr)
+            return emit_str_method(m, f, recv6, 16, ret, sub2, start2, endv2)
+        if attr == "startswith" or attr == "endswith":
+            m_arity(attr, args, 1, 1)
+            op4: int = 14
+            if attr == "endswith":
+                op4 = 15
+            recv7: int = gen_expr(m, f, env, fn0.kids[0])
+            pfx: int = m_arg_str(m, f, env, args, 0, attr)
+            return emit_str_method(m, f, recv7, op4, ret, pfx, -1, -1)
+        if attr == "ljust" or attr == "rjust" or attr == "center":
+            m_arity(attr, args, 1, 2)
+            op5: int = 18
+            if attr == "rjust":
+                op5 = 19
+            elif attr == "center":
+                op5 = 20
+            recv8: int = gen_expr(m, f, env, fn0.kids[0])
+            w2: int = m_arg_int(m, f, env, args, 0, 0, attr)
+            fill: int = -1
+            if len(args) == 2:
+                fill = m_arg_str(m, f, env, args, 1, attr)
+            return emit_str_method(m, f, recv8, op5, ret, w2, fill, -1)
+        if attr == "replace":
+            m_arity(attr, args, 2, 3)
+            recv9: int = gen_expr(m, f, env, fn0.kids[0])
+            old: int = m_arg_str(m, f, env, args, 0, attr)
+            new: int = m_arg_str(m, f, env, args, 1, attr)
+            cnt: int = m_arg_int(m, f, env, args, 2, -1, attr)
+            return emit_str_method(m, f, recv9, 11, ret, old, new, cnt)
+    if rty == IR_INT or rty == IR_BOOL:
+        if attr == "bit_count" or attr == "bit_length":
+            m_arity(attr, args, 0, 0)
+            recv10: int = gen_expr(m, f, env, fn0.kids[0])
+            nm: str = "pa_int_bit_count"
+            if attr == "bit_length":
+                nm = "pa_int_bit_length"
+            return e_call_rt(m, f, nm, IR_INT, [recv10])
+    unsup("method call ." + attr)
+    return 0
 
 
 def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
@@ -1223,7 +1506,7 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             zero2: int = e_const_int(m, f, 0)
             e_call_rt_void(m, f, "pa_list_append", [base2, av2, zero2])
             return e_const_none(m, f)
-        unsup("method call ." + attr)
+        return gen_method_call(m, f, env, n, fn0, attr)
     if fn0.kind != "LEAF" or fn0.head[0:5] != "Name(":
         unsup("indirect call")
     cnm: str = head_args(fn0.head)
@@ -1238,6 +1521,71 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             unsup("len on " + lty)
         lv: int = gen_expr(m, f, env, args4[0])
         return e_len(m, f, lv)
+    if cnm == "abs":
+        args5: list[Node] = maybe_grp(n, "args:")
+        if len(args5) != 1:
+            unsup("abs argument count")
+        at5: str = expr_type(m, env, args5[0])
+        if at5 != IR_INT and at5 != IR_BOOL:
+            unsup("abs on " + at5)
+        av5: int = gen_expr(m, f, env, args5[0])
+        return e_call_rt(m, f, "pa_abs_i64", IR_INT, [av5])
+    if cnm == "sum":
+        args6: list[Node] = maybe_grp(n, "args:")
+        if len(args6) != 1:
+            unsup("sum argument count")
+        st6: str = expr_type(m, env, args6[0])
+        if st6 != "list[int]":
+            unsup("sum on " + st6)
+        sv6: int = gen_expr(m, f, env, args6[0])
+        zero6: int = e_const_int(m, f, 0)
+        return e_call_rt(m, f, "pa_list_sum_i64", IR_INT, [sv6, zero6])
+    if cnm == "repr":
+        args7: list[Node] = maybe_grp(n, "args:")
+        if len(args7) != 1:
+            unsup("repr argument count")
+        rt7: str = expr_type(m, env, args7[0])
+        if rt7 != IR_STR:
+            unsup("repr on " + rt7)
+        rv7: int = gen_expr(m, f, env, args7[0])
+        r7: int = e_call_rt(m, f, "pa_repr_str", IR_STR, [rv7])
+        rc_temp_push_borrowed(m, f, r7)
+        return r7
+    if cnm == "sorted":
+        args8: list[Node] = maybe_grp(n, "args:")
+        if len(args8) != 1:
+            unsup("sorted argument count")
+        st8: str = expr_type(m, env, args8[0])
+        if st8 != "list[int]":
+            unsup("sorted on " + st8)
+        rev8: int = 0
+        ig8: int = 0
+        while ig8 < len(n.groups):
+            gl: str = n.groups[ig8].label
+            if gl[0:8] == "keyword " and gl != "args:":
+                if gl != "keyword reverse:":
+                    unsup("sorted keyword")
+                kv: list[Node] = n.groups[ig8].kids
+                if len(kv) != 1:
+                    unsup("sorted keyword reverse shape")
+                ktxt: str = kv[0].head
+                if ktxt == "Constant(True)":
+                    rev8 = 1
+                elif ktxt == "Constant(False)":
+                    rev8 = 0
+                else:
+                    unsup("sorted reverse value")
+            ig8 += 1
+        sv8: int = gen_expr(m, f, env, args8[0])
+        # stage0 的 pa_sorted_list 第 2 实参恒为 0；reverse=True 是排序后
+        # 再发 pa_list_reverse（见 backend 的 sorted 调用序列）。
+        zero8: int = e_const_int(m, f, 0)
+        key8: int = e_const_str(m, f, intern_str(m, ""))
+        r8: int = e_call_rt(m, f, "pa_sorted_list", "list[int]", [sv8, zero8, key8])
+        rc_temp_push_borrowed(m, f, r8)
+        if rev8 == 1:
+            e_call_rt_void(m, f, "pa_list_reverse", [r8])
+        return r8
     fi: int = fn_find(m, cnm)
     if fi <= 0:
         unsup("call to unknown function " + cnm)
@@ -1310,6 +1658,45 @@ def hoist_collect(stmts: list[Node], out: list[str]) -> None:
                 hoist_collect(og2, out)
         elif k == "FUNCDEF":
             unsup("nested function definition")
+        i += 1
+
+
+def collect_global_names(stmts: list[Node], out: list[str]) -> None:
+    # 函数体内的 global 声明：这些名字不得在局部提升（stage0 typecheck 的
+    # hoist_globals 同口径）。本子集只用于把 global 名字从局部槽集合里排除。
+    i: int = 0
+    while i < len(stmts):
+        st: Node = stmts[i]
+        k: str = st.kind
+        if k == "LEAF" and st.head[0:7] == "Global ":
+            j: int = 0
+            while j < len(st.imp_names):
+                nmg: str = st.imp_names[j]
+                v: int = 0
+                foundg: int = 0
+                while v < len(out):
+                    if out[v] == nmg:
+                        foundg = 1
+                    v += 1
+                if foundg == 0:
+                    out.append(nmg)
+                j += 1
+        elif k == "IF":
+            j = 0
+            while j < len(st.groups):
+                if st.groups[j].label == "body:":
+                    collect_global_names(st.groups[j].kids, out)
+                j += 1
+        elif k == "WHILE":
+            collect_global_names(grp(st, "body:"), out)
+            og: list[Node] = maybe_grp(st, "orelse:")
+            if len(og) > 0:
+                collect_global_names(og, out)
+        elif k == "FOR":
+            collect_global_names(grp(st, "body:"), out)
+            og2: list[Node] = maybe_grp(st, "orelse:")
+            if len(og2) > 0:
+                collect_global_names(og2, out)
         i += 1
 
 
@@ -1489,7 +1876,7 @@ def gen_augassign(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         return
     if tty != IR_INT:
         unsup("augassign on " + tty)
-    if vty != IR_INT:
+    if vty != IR_INT and vty != IR_BOOL:
         unsup("augassign rhs type " + vty)
     cur: int = gen_expr(m, f, env, tg)
     rv: int = gen_expr(m, f, env, val)
@@ -1839,6 +2226,10 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             return
         unsup("statement " + n.head)
     if k == "LEAF":
+        if n.head[0:7] == "Global ":
+            # global 声明只在类型检查阶段生效：stage0 的 -O0 IR 不发射指令，但语句级
+            # mark vreg 空洞仍消耗一个 vreg（与 lower/stmt.cpp 的每语句 mark 同口径）。
+            return
         if n.head == "Pass":
             return
         if n.head == "Break":
@@ -1896,6 +2287,22 @@ def compile_fn(m: IrMod, n: Node, fi: int) -> None:
     body: list[Node] = grp(n, "body:")
     hn: list[str] = []
     hoist_collect(body, hn)
+    gnames: list[str] = []
+    collect_global_names(body, gnames)
+    if len(gnames) > 0:
+        hn2: list[str] = []
+        ig: int = 0
+        while ig < len(hn):
+            isg: int = 0
+            jg: int = 0
+            while jg < len(gnames):
+                if gnames[jg] == hn[ig]:
+                    isg = 1
+                jg += 1
+            if isg == 0:
+                hn2.append(hn[ig])
+            ig += 1
+        hn = hn2
     infer_stmts(m, env, body)
     allnames: list[str] = []
     i = 0
