@@ -135,6 +135,9 @@ static void list_buf_put(int64_t* p, int64_t cap) {
    抬高到 > ncap），不能按 ncap。 */
 int64_t* list_buf_grow(PyAdamasList* l, int64_t ncap) {
     int64_t* nd;
+    // R23：增长会把 data 换成外部块 —— 打破「干净内联整型元组」的形状不变量
+    // （见 rt_internal.h 的 PYADAMAS_RC_ITUPLE），先清标记再改 data。
+    pa_list_clear_itup(l);
     // 0.683：下面的 memcpy 按**旧** l->cap 拷，前提是 ncap > l->cap（所有调用点都保证）。
     // 这条前提原先没有任何兜底：将来出现「传更小的 ncap」就是一次堆溢出。夹紧它，
     // 顺带让三个分支都安全（夹紧后 ncap == l->cap 时 memcpy/realloc 都是等长，无副作用）。
@@ -323,6 +326,10 @@ PyAdamasList* pa_tuple_new_filled(int64_t n, int64_t elem_kind, int64_t a, int64
     if (n > 1) l->data[1] = b;
     if (n > 2) l->data[2] = c;
     if (n > 3) l->data[3] = d;
+    // R23：与 backend 的 gen_tuple_inline 同口径 —— elem_kind==0 的内联整型元组
+    // 置 ITUPLE bit（见 rt_internal.h）。释放时整块挂回专用池，分配快路径从
+    // 那里弹块只重写 rc/len/元素；这里已经把全部载荷字段写成干净形态。
+    if (elem_kind == 0) ((PyAdamasRc*)l)[-1].marked |= PYADAMAS_RC_ITUPLE;
     return l;
 }
 
@@ -373,6 +380,8 @@ static void list_bits_reserve(PyAdamasList* l, int64_t ncap) {
     int64_t nwords = (ncap + 63) >> 6;
     int64_t owords = l->bits_cap;
     if (nwords <= owords) return;
+    // R23：分配位图 = 非空 heap_bits，打破「干净内联整型元组」的形状不变量。
+    pa_list_clear_itup(l);
     int64_t bcap = nwords;
     uint64_t* nb = (uint64_t*)list_buf_get(&bcap);
     if (l->heap_bits) {

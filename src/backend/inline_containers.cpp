@@ -8,12 +8,34 @@
 namespace pyadamas {
 
 
+// PYADAMAS_ITUPLE（R23，默认开，=0 逐字节回退）：kind-0 内联元组的 marked 置
+// bit32（0x40），并新增「干净内联整型元组」专用池分配快路径。释放侧命中一次
+// 16 位 kind/marked 比较就整块挂回专用池（runtime/rt_core.c）；分配侧从该池
+// 弹出时只重写 rc/len/元素 —— 其余载荷字段由「专用池只收干净块」不变量保证
+// （runtime/rt_internal.h 的 RC_ITUPLE marked 位）。运行时 pa_tuple_new_filled
+// 的 untracked 分支用同一标记。
+bool itup_on() {
+    static const bool on = [] {
+        const char* e = std::getenv("PYADAMAS_ITUPLE");
+        return !(e != nullptr && e[0] == '0' && e[1] == '\0');
+    }();
+    return on;
+}
+
 // kind-0 元组分配内联快路径（0.280）：池命中 + gc_need_check==0 + diag 关
 // 时直接在生成代码弹池初始化，省 call/ret + 装填 + 运行时检查；否则落回
 // pa_tuple_new_filled。池块 dtor/release/kind/size 恒定（0.276 不变量）。
 void AsmGen::gen_tuple_inline(const Inst& in) {
         const size_t n = in.args.size();
+        const bool itup = itup_on();
         std::string slow = fresh_label("tupslow");
+        // 只有默认开的 ITUPLE 路径才占用新标签：=0 时必须与旧产物逐字节相同
+        // （fresh_label 的编号顺序也会进 asm 文本）。
+        std::string full, finish;
+        if (itup) {
+            full = fresh_label("tupfull");
+            finish = fresh_label("tupfinish");
+        }
         std::string done = fresh_label("tupdone");
         for (size_t ai = 0; ai < n; ++ai)
             emit2(MOp::kMovq, src_mop(in.args[ai]), arg_reg_i(2 + ai));
@@ -23,6 +45,31 @@ void AsmGen::gen_tuple_inline(const Inst& in) {
         emit_jmp("jne", slow);
         line("cmpl $0, pa_diag_rc_on(%rip)");
         emit_jmp("jne", slow);
+        if (itup) {
+            // R23 快路径：专用池命中 → 只写 rc/len/元素。块的 size/kind/
+            // marked(2|0x40)/cap/data/elem_kind/heap_bits/bits_cap 由专用池
+            // 不变量保证（释放快路径只把干净块挂进来），这里不再重写。
+            line("movq " + tls_sym("pa_tuple_itup_pool") + ", %rax");
+            line("testq %rax, %rax");
+            emit_jmp("jz", full);
+            line("movq (%rax), %r10");
+            line("movq %r10, " + tls_sym("pa_tuple_itup_pool"));
+            line("decl " + tls_sym("pa_tuple_itup_pool_count"));
+            line("movl $1, 16(%rax)");          // rc = 1
+            emit_imm(MOp::kMovq, static_cast<int64_t>(n), op_mem(kRax, 32));
+            for (size_t ai = 0; ai < n; ++ai) {
+                const MReg areg = mreg_from_name(arg_reg_i(2 + ai));
+                if (areg != kMRegNone) {
+                    emit2(MOp::kMovq, areg, op_mem(kRax, 80 + 8 * ai));
+                } else {
+                    std::string aop = arg_reg_i(2 + ai);
+                    emit2("movq", aop, "%r10");
+                    emit2(MOp::kMovq, kR10, op_mem(kRax, 80 + 8 * ai));
+                }
+            }
+            emit_jmp("jmp", finish);
+            label(full);
+        }
         line("movq " + tls_sym("pa_list_inline_pool") + ", %rax");
         line("testq %rax, %rax");
         emit_jmp("jz", slow);
@@ -42,7 +89,8 @@ void AsmGen::gen_tuple_inline(const Inst& in) {
        // 又落慢路径 malloc）。修成 112 后这些元组能挂回 list_inline_pool 复用。
        line("movl $112, 20(%rax)");        // size = 48 (list) + 64 (8 槽内联缓冲)
         line("movb $1, 24(%rax)");          // kind = LIST
-       line("movb $2, 25(%rax)");          // marked = UNTRACKED
+       line(itup ? "movb $66, 25(%rax)"    // marked = UNTRACKED|ITUPLE
+                 : "movb $2, 25(%rax)");   // marked = UNTRACKED
         // payload(+32..)：len/cap=8/data=h+80/elem_kind=0/
        // heap_bits=0/bits_cap=0
         emit_imm(MOp::kMovq, static_cast<int64_t>(n), op_mem(kRax, 32));
@@ -71,6 +119,7 @@ void AsmGen::gen_tuple_inline(const Inst& in) {
         // 于是这类元组进入 unknown 域会被判非堆（判等静默错值 / 运行时按对象
         // 分派的功能失效）。不维护索引的模块（编译期已知）按 0.952 的分析
         // 保证没有 unknown 值，保持原样以零开销。
+        if (itup) label(finish);
         if (!disable_unknown_index_ && !index_readonly_) {
             // Win64 调用必须预留 32 字节影子空间（target_abi().shadow_space），
             // 否则被调方写参数区会砸到本帧栈槽 —— 实现在下一段代码才炸

@@ -219,6 +219,7 @@ std::string toolchain_id() {
                               "PYADAMAS_MIR", "PYADAMAS_MIR_AGGRESSIVE",
                              "PYADAMAS_LOOP_OPT", "PYADAMAS_BCE", "PYADAMAS_LOOP_ROTATE",
                              "PYADAMAS_WHILE_BCE", "PYADAMAS_DIVMULHI",
+                             "PYADAMAS_ITUPLE",
                               "PYADAMAS_UNROLL_CONST",
                               "PYADAMAS_INLINE_OPT",
                               "PYADAMAS_INLINE_STRDICT",

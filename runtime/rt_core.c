@@ -1329,6 +1329,30 @@ static inline __attribute__((always_inline)) void list_inline_pool_put(PyAdamasR
     pa_list_inline_pool_count++;
 }
 
+/* R23：「干净内联整型元组」专用 freelist（不变量见 rt_internal.h 的
+   PYADAMAS_RC_ITUPLE）。与 list_inline_pool 分开是**不变量**要求：本池只收
+   marked 含 ITUPLE 的块，其载荷恒为干净形态（cap=8 / data 内联 / elem_kind=0 /
+   无位图），于是 gen_tuple_inline 的 itup 分支弹块时只需重写 rc/len/元素。
+   上限 512 与其它内联池一致（144B/块 ⇒ 72KB 封顶）。 */
+#define TUPLE_ITUP_POOL_MAX 512
+PA_MT_TLS PyAdamasRc* pa_tuple_itup_pool;
+PA_MT_TLS int pa_tuple_itup_pool_count;
+
+static inline __attribute__((always_inline)) void tuple_itup_pool_put(PyAdamasRc* h) {
+#ifdef PYADAMAS_ALLOC_DEBUG
+    PA_DBG_FREE(h);
+    return;
+#endif
+    if (pa_tuple_itup_pool_count >= TUPLE_ITUP_POOL_MAX) {
+        free(h);
+        return;
+    }
+    h->next = pa_tuple_itup_pool;
+    h->prev = NULL;
+    pa_tuple_itup_pool = h;
+    pa_tuple_itup_pool_count++;
+}
+
 /* 4 槽内联块（RC 头 32 + 48 + 32 = 112B；h->size = payload 80）的池：只服务
    「请求容量 1..4 的列表字面量」。
    与 8 槽池分开是**不变量**要求：rc_alloc_core 的池命中路径不重写
@@ -2305,8 +2329,11 @@ int unknown_is_heap(PyAdamasRc* h) {
     // 恰好就是 2，而链上对象的 marked 低位不含 UNTRACKED。
     //
     // 混合容器（elem_kind=2）里出现的堆元素绝大多数就是这种叶子，
-    // 先按 marked 精确命中，避免 O(n) 遍历。
-    if (h->marked == PYADAMAS_RC_UNTRACKED) return 1;
+    // 先按 marked 命中，避免 O(n) 遍历。
+    // R23：kind-0 内联整型元组在 UNTRACKED 之上多置 ITUPLE bit（0x40），
+    // 这里必须按掩码比较（只掩掉 ITUPLE），否则它在 unknown 域会被判成
+    // 非堆 → 判等静默错值 / 容器不释放。
+    if ((h->marked & (uint8_t)~PYADAMAS_RC_ITUPLE) == PYADAMAS_RC_UNTRACKED) return 1;
     // 其余（真正的容器）在链上，遍历确认。
     for (PyAdamasRc* p = heap_head; p; p = p->next)
         if (p == h) return 1;
@@ -2945,6 +2972,14 @@ void pa_rc_dec_slow(void* p) {
     }
         if (rc_stats_on) stat_rc_free++;
         if (__builtin_expect(pa_diag_rc_on != 0, 0)) pa_diag_rc_free(p, (int32_t)h->kind);
+        // R23：**干净内联整型元组**（marked 含 ITUPLE）—— LIST 命中后整块挂回
+        // 专用池。形状由不变量保证（专用池只收这种块、变异入口清标记），无需
+        // 逐项检查；旧路径（marked 恰为 UNTRACKED 的其它元组）留在下面。
+        if (h->kind == PYADAMAS_RC_LIST && (h->marked & PYADAMAS_RC_ITUPLE)) {
+            h->rc = 0;
+            tuple_itup_pool_put(h);
+            return;
+        }
         // **untracked 小元组释放快路径**：kind 0 + 无位图 + 内联缓冲时
         // list_destroy 是空操作（无元素可 dec、无位图可 free、无外部
         // 缓冲可还），整块直接挂回内联池，省一次函数调用 + 三个分支。
@@ -3010,6 +3045,15 @@ void pa_rc_dec_heap_slice_fast(int64_t* vals, int64_t n) {
         uint16_t kind_marked;
         memcpy(&kind_marked, (const char*)h + offsetof(PyAdamasRc, kind),
                sizeof kind_marked);
+        // R23：干净内联整型元组（LIST + UNTRACKED|ITUPLE）：一次 16 位比较命中后
+        // 直接挂回专用池 —— 跳过 size/elem_kind/heap_bits/data 四项检查
+        // （专用池只收这种形状，见 rt_internal.h 的 PYADAMAS_RC_ITUPLE 不变量）。
+        if (kind_marked == (uint16_t)(PYADAMAS_RC_LIST |
+                                      ((PYADAMAS_RC_UNTRACKED | PYADAMAS_RC_ITUPLE) << 8))) {
+            h->rc = 0;
+            tuple_itup_pool_put(h);
+            continue;
+        }
         if (kind_marked == (uint16_t)(PYADAMAS_RC_LIST | (PYADAMAS_RC_UNTRACKED << 8))) {
             if (h->size == (int64_t)sizeof(PyAdamasList) + PYADAMAS_LIST_INLINE_BYTES) {
                 PyAdamasList* t = (PyAdamasList*)(h + 1);
@@ -5065,6 +5109,13 @@ void pa_gc_shutdown(void) {
         free(h);
     }
     pa_list_inline4_pool_count = 0;
+    // R23：内联整型元组专用池（同 list_inline_pool：纯缓存，退出时还掉）。
+    while (pa_tuple_itup_pool) {
+        PyAdamasRc* h = pa_tuple_itup_pool;
+        pa_tuple_itup_pool = h->next;
+        free(h);
+    }
+    pa_tuple_itup_pool_count = 0;
     // float 盒 freelist：缓存引用已在入口归还，清扫过程也可能把盒挂进来。
     while (float_box_pool) {
         PyAdamasRc* h = float_box_pool;
