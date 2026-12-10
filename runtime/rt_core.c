@@ -263,7 +263,7 @@ static void pa_dbg_free(PyAdamasRc* h) {
    - size/kind：GC 保守扫描负载时要知道范围。 */
 
 /* 0.882：heap_head 收进 PaHeap（字段 + 宏别名，行为不变）。 */
-/* 0.897：alloc_since_gc 收进 PaHeap（per-M，去 GIL 下多 M 并发分配不再共享计数）。 */
+/* 0.897：alloc_since_gc 收进 PaHeap（per-M，M>1 并发分配不再共享计数）。 */
 int gc_ready;
 /* 0.906：worker M 的堆越过 GC 阈值时不能自己收集（GC 只允许主 M 做），
    置位请求由主 M 在自己的分配慢路径里代收（临时切 pa_cur_m 到目标 M）。 */
@@ -359,7 +359,7 @@ struct RcPageEnt;
 
 /* 0.880（P2 第 14 步）：每 M 堆状态容器。当前仍是**单实例**（全部 M 共用），
    先做纯代码移动（行为/asm/热路径逐字不变），下一步再把实例数组按 pa_cur_m 索引、
-   把 RC 堆链/索引/池一起下沉，最后去 GIL。 */
+   把 RC 堆链/索引/池一起下沉（R18 落地：M>1 时按 pa_cur_m 索引）。 */
 typedef struct PaHeap {
     PyAdamasRc** young_buf;
     size_t young_len;
@@ -384,7 +384,7 @@ typedef struct PaHeap {
        挂到 owner M 的队列里，由 owner 在下一次分配时走正常释放路径（链完整性）。 */
     PyAdamasRc* pend_free[8192];
     int pend_len;
-    /* 0.893：去 GIL 后多个 M 会并发向 owner 的延迟释放队列投递。 */
+    /* 0.893：M>1 并发模式下多个 M 会并发向 owner 的延迟释放队列投递。 */
 #if !defined(_WIN32)
     pthread_mutex_t pend_lock;
 #else
@@ -456,7 +456,7 @@ static inline PaHeap* pa_heap_at(int m) {
 
 /* 0.902：pad 里编码「归属 M」。共享对象用 0xF000|owner_m 表示（低 4 位 = 分配它的 M）。
    旧实现把共享对象 pad 直接写成 0xFFFF，丢掉了 owner M —— 但 GC 堆链/young_buf/索引
-   都是**按分配 M 分离**的：去 GIL 下共享对象的最后一个引用可能落在任意 M，旧代码对
+   都是**按分配 M 分离**的：M>1 并发下共享对象的最后一个引用可能落在任意 M，旧代码对
    共享对象跳过跨 M 路由、就地 unlink，于是摘错堆链/清错索引（释放当一个 M 的堆链头
    时会把该 M 的 heap_head 留成悬垂指针），退出期表现为 free(): invalid size/pointer。
    现在所有对象都保留 owner M：最后一个引用落在非 owner M 时统一路由回 owner 的延迟
@@ -474,7 +474,7 @@ static void pa_heap_drain_pending(void);
 /* 把「最后一个引用已被外部 M 释放」的对象挂到 owner 的延迟释放队列。 */
 int pa_heap_per_m_mode(void) {
     if (pa_heap_per_m_fast) return 1;
-    /* 0.900：vt_ensure 可能早于 gc_init；未初始化时按 env 现算，避免 no-GIL 不生效。 */
+    /* 0.900：vt_ensure 可能早于 gc_init；未初始化时按 env 现算，避免并发模式判定不生效。 */
     const char* pm = getenv("PYADAMAS_HEAP_PER_M");
     if (pm && pm[0] == '0') return 0;
     if (pm && pm[0] == '1') return 1;
@@ -486,7 +486,7 @@ int pa_heap_per_m_mode(void) {
 
 static void pa_heap_route_free(PyAdamasRc* h) {
     PaHeap* hp = pa_heap_at(pa_rc_owner_m(h));
-    int locked = pa_vt_no_gil_mode();
+    int locked = pa_mt_concurrent_mode();
 #if !defined(_WIN32)
     if (locked) pthread_mutex_lock(&hp->pend_lock);
 #else
@@ -505,7 +505,7 @@ static void pa_heap_route_free(PyAdamasRc* h) {
 static void pa_heap_drain_pending(void) {
     PaHeap* hp = pa_heap();
     if (hp->pend_len == 0) return;
-    int locked = pa_vt_no_gil_mode();
+    int locked = pa_mt_concurrent_mode();
 #if !defined(_WIN32)
     if (locked) pthread_mutex_lock(&hp->pend_lock);
 #else
@@ -525,7 +525,7 @@ static void pa_heap_drain_pending(void) {
 static void pa_heap_drain_one(int m) {
     PaHeap* hp = pa_heap_at(m);
     if (hp->pend_len == 0) return;
-    int locked = pa_vt_no_gil_mode();
+    int locked = pa_mt_concurrent_mode();
 #if !defined(_WIN32)
     if (locked) pthread_mutex_lock(&hp->pend_lock);
 #else
@@ -575,10 +575,10 @@ static size_t g_shared_rc_page_cap;
 static size_t g_shared_rc_page_fill;
 static size_t g_shared_rc_page_live;
 /* 索引内部操作时临时选择的表：0=本 M，1=共享。 */
-/* 0.891：去 GIL 后多个 M 并发访问索引，表选择上下文必须是线程局部的。 */
+/* 0.891：M>1 并发模式下多个 M 并发访问索引，表选择上下文必须是线程局部的。 */
 static _Thread_local int idx_ctx_shared;
 
-/* 0.891：共享索引在去 GIL 时会被多个 M 并发 put/has（channel/句柄），用一把
+/* 0.891：共享索引在 M>1 并发模式下会被多个 M 并发 put/has（channel/句柄），用一把
    全局互斥保护（只覆盖共享表操作；per-M 表只有 owner 自己访问，无需锁）。 */
 #if !defined(_WIN32)
 #include <pthread.h>
@@ -586,12 +586,12 @@ static pthread_mutex_t g_shared_idx_lock = PTHREAD_MUTEX_INITIALIZER;
 #endif
 static inline void shared_idx_lock(void) {
 #if !defined(_WIN32)
-    if (pa_vt_no_gil_mode()) pthread_mutex_lock(&g_shared_idx_lock);
+    if (pa_mt_concurrent_mode()) pthread_mutex_lock(&g_shared_idx_lock);
 #endif
 }
 static inline void shared_idx_unlock(void) {
 #if !defined(_WIN32)
-    if (pa_vt_no_gil_mode()) pthread_mutex_unlock(&g_shared_idx_lock);
+    if (pa_mt_concurrent_mode()) pthread_mutex_unlock(&g_shared_idx_lock);
 #endif
 }
 
@@ -2730,9 +2730,9 @@ static void* rc_alloc_core(int64_t size, void (*dtor)(void*), void (*release)(vo
 // 分派，否则按整数。探针与 dec_unknown 同一份判定（含 exact-RC 回退）。
 // str 原样输出；CPython 桥的 float 盒 / list / dict 走 pa_print_cpy_value
 // （rt_cpy.c）；int/bool 在 unknown 里分不开，保持按整数输出。
-/* 0.899：print 语句级输出锁。去 GIL 后多个 M 同时 print 时，一条 print 由多段
+/* 0.899：print 语句级输出锁。M>1 并发模式下多个 M 同时 print 时，一条 print 由多段
    fwrite 组成（值、sep、end），没有锁会交错；recursive 是因为异常打印可能发生在
-   已持锁的 print 里（同一线程）。非 NO_GIL 模式完全无锁开销。 */
+   已持锁的 print 里（同一线程）。M=1 模式完全无锁开销。 */
 #if !defined(_WIN32)
 static pthread_mutex_t pa_out_mutex;
 static pthread_once_t pa_out_once = PTHREAD_ONCE_INIT;
@@ -2746,12 +2746,12 @@ static void pa_out_init(void) {
 #endif
 void pa_print_lock(void) {
 #if !defined(_WIN32)
-    if (pa_vt_no_gil_mode()) { pthread_once(&pa_out_once, pa_out_init); pthread_mutex_lock(&pa_out_mutex); }
+    if (pa_mt_concurrent_mode()) { pthread_once(&pa_out_once, pa_out_init); pthread_mutex_lock(&pa_out_mutex); }
 #endif
 }
 void pa_print_unlock(void) {
 #if !defined(_WIN32)
-    if (pa_vt_no_gil_mode()) pthread_mutex_unlock(&pa_out_mutex);
+    if (pa_mt_concurrent_mode()) pthread_mutex_unlock(&pa_out_mutex);
 #endif
 }
 
@@ -2822,7 +2822,7 @@ void pa_rc_dec(void* p);
 
 /* 慢路径：只在统计模式或异常计数时进入。
    正常路径由头文件里的 pa_rc_inc 内联完成。 */
-int pa_rc_atomic_enabled;   /* 0.895：NO_GIL 下的共享对象原子 RC */
+int pa_rc_atomic_enabled;   /* 0.895：M>1 并发模式下的共享对象原子 RC */
 
 void pa_rc_inc_slow(void* p) {
     if (rc_stats_on) stat_rc_inc++;
@@ -3027,7 +3027,7 @@ void pa_rc_dec_heap_batch(int64_t* vals, int64_t n) {
 /* 表达式临时值栈：每个新堆值在产生时带着 rc=1 入栈，语句/循环/函数
    边界按 mark 统一释放。这样不需要做活跃性分析，也不会漏掉某条路径。
    入栈不增加计数——栈接管的是「产生者」本来就持有的那一个引用。 */
-/* 0.852（P2）：temp 栈是「执行中 vthread」的状态；P1 由 GIL 保证同一时刻只有一个 M 跑用户代码，
+/* 0.852（P2）：temp 栈是「执行中 vthread」的状态；P1 由全局串行语义保证同一时刻只有一个 M 跑用户代码，
    做成 __thread 后每 M 各一份，切换 vthread 时仍由 vt_save_globals/vt_load_globals 搬进搬出。
     M=1 语义不变。 */
 PA_MT_TLS void** temp_stack;
@@ -4396,7 +4396,7 @@ static void gc_bg_spawn(void) {
 }
 
 static void gc_incr_step_body(void);
-/* 0.906：去 GIL 下 GC 需要 worker 停在安全点；门控成功则包住整段推进。 */
+/* 0.906：M>1 并发下 GC 需要 worker 停在安全点；门控成功则包住整段推进。 */
 static void gc_incr_step(void) {
     if (!pa_vt_gc_may_collect()) return;
     gc_incr_step_body();

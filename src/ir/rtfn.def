@@ -734,7 +734,7 @@ RTFN(AnyToBig, "pa_any_to_big", i1)
 RTFN(AnyBigBinary, "pa_any_big_binary", i5)
 RTFN(AnyInvert, "pa_any_invert", i2)
 RTFN(PrintFlush, "pa_print_flush", none)
-// 0.899：print 语句级输出锁（去 GIL 下 stdio/多段输出不交错）
+// 0.899：print 语句级输出锁（M>1 并发下 stdio/多段输出不交错）
 RTFN(PrintLock, "pa_print_lock", none)
 RTFN(PrintUnlock, "pa_print_unlock", none)
 

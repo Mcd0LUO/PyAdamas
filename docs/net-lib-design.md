@@ -2,6 +2,10 @@
 
 > 状态：**v1 已落地**（0.735，runtime/rt_net.c + stdlib/sigs/net.pysig + tests/run/net_basic.py、
 > net_vthread.py）。目标链上的「写 C 库（网络库），能兼容我们的 go 原语」第一刀。
+>
+> **R18 状态（2026-12-10）**：GIL 已彻底删除，M>1 一律是「per-M 堆 + 无 GIL 并发」；
+> `PYADAMAS_VT_NO_GIL` / `PYADAMAS_VT_SPIN_GIL` 已移除。本文 R16/R17 附录中提到的
+> 「GIL 模式」「NO_GIL 臂」均为历史压测记录（当时用于定位逃生口缺陷），当前不存在该路径。
 
 ## 1. 目标与边界
 
@@ -224,7 +228,7 @@ M=8，共 494/500 通过（6 次失败全部是下面「残余风险」里既有
 pp8/stream4k/udp8/fanin 四场景 398/400）；新回归用例 `tests/run/net_mn_pp.py`
 （8 对 ping-pong）M=1/3/8 逐字节一致。
 
-**残余风险（R11 netio3 已定位根因，修在编译器侧、待重建验收）**：no-GIL M>1 下 `go`/`join` 高频 churn 仍偶发
+**残余风险（R11 netio3 已定位根因，修在编译器侧、待重建验收）**：M>1 并发下 `go`/`join` 高频 churn 仍偶发
 `refcount decrement on a freed object`（VT 句柄重复 dec）——pp32 压测 ~1/50、
 把等待集修复单独拿出来（保留 master 全局条件变量）同样出现（7/500），
 `PYADAMAS_VT_NO_GIL=0`（GIL 模式）下 0/60。属调度的 VT 生命周期既有竞态
@@ -474,6 +478,10 @@ net_poll_stress/net_recvbuf/net_sockopt/net_getpeername/net_getsockname` 全 OK�
 既有 `__SANITIZE_ADDRESS__` 分支），M>1 spin 路径不在 ASan 覆盖内，靠上面的稳定性压测。
 
 ## 附录：M>1 + GIL 模式压测与 spin 自动门槛（R17 netgil 轮）
+
+> **R18 说明**：本附录记录 R17 时点对「GIL 逃生口」的压测与结论。R18 已把该逃生口连同
+> GIL 状态/锁/开关一起删除，§1–§7 的 GIL 矩阵与 `PYADAMAS_VT_SPIN_GIL` 仅作历史留档；
+> 现行默认就是 §3 表 A 的「NO_GIL（生产模式）」行为。
 
 R16 的空闲 spin（`PYADAMAS_VT_SPIN`，默认 25µs）只压过 NO_GIL=1。本轮补齐
 M=2/3/8 × `PYADAMAS_VT_NO_GIL`=0/1 × spin=默认/0 × pp/udp/stream/fanin 全矩阵稳定性，

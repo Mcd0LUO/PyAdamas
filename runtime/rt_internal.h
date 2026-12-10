@@ -1126,8 +1126,8 @@ static inline void pa_gc_insert_barrier(int64_t v) {
     if (__builtin_expect(pa_gc_incr_mark_fast != 0, 0)) pa_gc_write_barrier(v);
 }
 
-/* 0.895：去 GIL 模式下共享对象（VT 句柄/channel/模块全局）的引用计数需要原子化。
-   默认 0 = 原快路径（普通 ++/--）；vt_ensure 在 NO_GIL 生效时置 1。 */
+/* 0.895：M>1 并发模式下共享对象（VT 句柄/channel/模块全局）的引用计数需要原子化。
+   默认 0 = 原快路径（普通 ++/--）；vt_ensure 在 M>1 并发模式下置 1。 */
 extern int pa_rc_atomic_enabled;
 
 #ifndef PA_RC_NO_INLINE
@@ -1945,10 +1945,10 @@ void pa_gc_collect(void);
 void pa_gc_shutdown(void);
 /* 0.884：排空所有 M 的跨 M 延迟释放队列（owner 上下文里执行释放）。 */
 void pa_heap_drain_all(void);
-/* 0.889：per-M 模式查询；去 GIL 时 GC 门控。 */
+/* 0.889：per-M 模式查询；M>1 并发模式（M>1 且 per-M 堆）时 GC 门控。 */
 int pa_heap_per_m_mode(void);
 int pa_vt_gc_may_collect(void);
-int pa_vt_no_gil_mode(void);
+int pa_mt_concurrent_mode(void);
 /* 0.906：协作式 GC 抢占（worker 安全点 + 寄存器快照扫描）。 */
 void pa_vt_gc_safepoint(void);
 void pa_vt_gc_leave(void);
@@ -2055,7 +2055,7 @@ int64_t pa_bytes_at(PyAdamasStr* s, int64_t i);
 void pa_print_none(void);
 void pa_print_sep(void);
 void pa_print_end(void);
-/* 0.899：去 GIL 下 print 语句级输出锁（跨段输出/异常打印不交错）。 */
+/* 0.899：M>1 并发模式下 print 语句级输出锁（跨段输出/异常打印不交错）。 */
 void pa_print_lock(void);
 void pa_print_unlock(void);
 void pa_panic(PyAdamasStr* msg);

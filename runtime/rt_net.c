@@ -158,7 +158,7 @@ static int net_fd_nonblocking(int fd) {
    os.dup 拿到的）**不缓存**、仍走 fcntl，语义与旧路径一致。
    已知边界：绕过 net.close（例如 os.close）关闭 fd 后再被 os.open/os.dup
    复用同一 fd 号并按 net API 使用时，记账可能过期；PYADAMAS_NET_FASTIO=0
-   整体回到旧路径。原子 relaxed 读写：M>1 无 GIL 下与 TSan 兼容（单字节值，
+   整体回到旧路径。原子 relaxed 读写：M>1 并发模式下与 TSan 兼容（单字节值，
    最坏只是一次过期读 → 与上面的边界同一后果）。 */
 #define NET_NB_FDS 4096
 #define NET_NB_UNKNOWN 0
