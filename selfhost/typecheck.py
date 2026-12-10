@@ -1038,13 +1038,19 @@ class Checker:
                 continue
             ap: int = item.find(' as ')
             if ap >= 0:
-                self.bind_scope(item[ap + 4:], t_unknown())
+                mt1: Ty = Ty('module')
+                mt1.clsname = item[:ap]
+                self.bind_scope(item[ap + 4:], mt1)
             else:
                 dp: int = item.find('.')
                 if dp >= 0:
-                    self.bind_scope(item[:dp], t_unknown())
+                    mt2: Ty = Ty('module')
+                    mt2.clsname = item
+                    self.bind_scope(item[:dp], mt2)
                 else:
-                    self.bind_scope(item, t_unknown())
+                    mt3: Ty = Ty('module')
+                    mt3.clsname = item
+                    self.bind_scope(item, mt3)
 
     # ────────── 类 / 结构体模型（R30） ──────────
     def src_dir(self) -> str:
@@ -1327,6 +1333,17 @@ class Checker:
             return
         if assignable(pt, at) == 0:
             self.fail(line, "argument " + q(pname) + " expects " + q(ty_name(pt)) + ", got " + q(ty_name(at)))
+
+    def check_module_call(self, modname: str, name: str, arg_tys: list[Ty], line: int) -> Ty:
+        if modname == 'collections' and name == 'deque':
+            if len(arg_tys) > 0 and arg_tys[0].k == 'list' and len(arg_tys[0].elems) > 0:
+                if arg_tys[0].elems[0].k == 'float':
+                    self.fail(line, "collections.deque does not support float elements")
+            return Ty('deque')
+        if modname == 'time':
+            if name == 'localtime' or name == 'gmtime' or name == 'strptime':
+                return Ty('structtime')
+        return t_unknown()
 
     def check_cmod_call(self, modname: str, name: str, arg_tys: list[Ty], nkw: int, line: int) -> Ty:
         fi: CFuncInfo = self.find_cfunc(modname, name)
@@ -2159,6 +2176,8 @@ class Checker:
                 if bty.k == 'cmod':
                     if self.cmod_has_func(bty.clsname, an) == 1:
                         self.fail(self.cur_line, "cannot assign to cimport attribute '" + an + "'")
+                if bty.k == 'structtime':
+                    self.fail(self.cur_line, "'time.struct_time' object is immutable")
                 if bty.k == 'class':
                     ci: ClassInfo = self.find_class(bty.clsname)
                     if ci.name != '':
@@ -2213,6 +2232,9 @@ class Checker:
         if bty.k == 'cptr':
             return
         if bty.k == 'buffer':
+            return
+        if bty.k == 'structtime':
+            self.fail(self.cur_line, "'time.struct_time' object is immutable")
             return
         if bty.k == 'list':
             if len(t.kids) > 1:
@@ -2543,6 +2565,8 @@ class Checker:
 
     def attr_ty(self, bty: Ty, name: str, line: int) -> Ty:
         if bty.k == 'unknown' or bty.k == 'cfunc' or bty.k == 'exc':
+            return t_unknown()
+        if bty.k == 'module' or bty.k == 'structtime' or bty.k == 'deque':
             return t_unknown()
         if bty.k == 'union':
             self.union_maybe_none(bty, line)
@@ -3059,6 +3083,14 @@ class Checker:
             if len(n.kids) > 1:
                 self.expr_ty(n.kids[1])
             return t_unknown()
+        if bty.k == 'structtime':
+            if len(n.kids) > 1:
+                self.expr_ty(n.kids[1])
+            return t_unknown()
+        if bty.k == 'deque':
+            if len(n.kids) > 1:
+                self.expr_ty(n.kids[1])
+            return t_unknown()
         if bty.k == 'unknown' or bty.k == 'union':
             if len(n.kids) > 1:
                 self.expr_ty(n.kids[1])
@@ -3138,6 +3170,8 @@ class Checker:
                 return t.elems[0]
             return t_unknown()
         if is_duck(t.k) == 1:
+            return t_unknown()
+        if t.k == 'deque' or t.k == 'structtime':
             return t_unknown()
         if t.k == 'unknown' or t.k == 'union' or t.k == 'class':
             return t_unknown()
@@ -3321,6 +3355,10 @@ class Checker:
 
     def method_ty(self, bty: Ty, name: str, arg_tys: list[Ty], nkw: int, line: int) -> Ty:
         if bty.k == 'unknown' or bty.k == 'union' or is_ext_kind(bty.k) == 1:
+            return t_unknown()
+        if bty.k == 'module':
+            return self.check_module_call(bty.clsname, name, arg_tys, line)
+        if bty.k == 'structtime' or bty.k == 'deque':
             return t_unknown()
         if bty.k == 'gen':
             if name == 'send' and len(arg_tys) > 0 and len(bty.elems) > 1:
