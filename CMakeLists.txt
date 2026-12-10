@@ -163,6 +163,7 @@ set(PYADAMAS_SOURCES
   src/lower/gen_spill.cpp
   src/opt/opt.cpp
   src/opt/forward.cpp
+  src/opt/unroll.cpp
   src/opt/cse.cpp
   src/ir/verify.cpp
   src/opt/rc.cpp

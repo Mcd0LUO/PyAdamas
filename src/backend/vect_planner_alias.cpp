@@ -37,16 +37,25 @@ bool VectPlanner::plan_aliases(Loop& L) {
             AffBase nb;
             nb.key = k; nb.inv = a.inv;
             if (a.inv != kNoReg) nb.inv_src = L.list_base_mop(a.inv);
-            nb.coef = a.coef; nb.off_max = a.off; nb.off_min = a.off;
+            nb.coef = a.coef;
+            // coef==0 的 off 单独记：上界守卫对它不乘 coef（见 AffBase::off_max_c0）。
+            nb.off_max = a.coef == 0 ? 0 : a.off;
+            nb.off_min = a.off;
+            nb.off_max_c0 = a.coef == 0 ? a.off : -1;
             L.bases.push_back(nb);
             bi = static_cast<int>(L.bases.size()) - 1;
         } else {
-            L.bases[static_cast<size_t>(bi)].coef = std::max(L.bases[static_cast<size_t>(bi)].coef, a.coef);
-            L.bases[static_cast<size_t>(bi)].off_max = std::max(L.bases[static_cast<size_t>(bi)].off_max, a.off);
-            L.bases[static_cast<size_t>(bi)].off_min = std::min(L.bases[static_cast<size_t>(bi)].off_min, a.off);
+            AffBase& bb = L.bases[static_cast<size_t>(bi)];
+            bb.coef = std::max(bb.coef, a.coef);
+            if (a.coef == 0) bb.off_max_c0 = std::max(bb.off_max_c0, a.off);
+            else bb.off_max = std::max(bb.off_max, a.off);
+            bb.off_min = std::min(bb.off_min, a.off);
         }
         a.bidx = bi;
     }
+    // 只有 coef==0 访问的基址：上界就是那些 off 的最大值（coef==0 守卫路径用它）。
+    for (AffBase& b : L.bases)
+        if (b.coef == 0 && b.off_max_c0 >= 0) b.off_max = b.off_max_c0;
     for (const Access& a : L.accesses)
         // coef==0 是循环内不变下标（广播装载），没有跨步，不占 K 计数器。
         if (a.coef != 1 && a.coef != 0 &&
