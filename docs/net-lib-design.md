@@ -845,3 +845,72 @@ vthread 组 `220/228/310_vthread`、`mn_stress`、`mn_container_workers`。
 注意 ASan 构建强制 M=1（`__SANITIZE_ADDRESS__` 分支），**M>1 每 vthread 缓冲路径不在
 ASan 覆盖内**，靠上表 100 轮稳定性压测；建议 LeakSanitizer 默认值跑（缓冲在 vthread
 退出时释放、`vt_abandon`/`vt_destroy` 兜底，不应有泄漏）。
+
+## 附录：R26 netperf4 —— M>1 扩展性基线与 spin「命中保持」
+
+> 轮次：R26（netperf4）。基线 02e6ed45；构建 `build/lead`（Release，-O2 无 -g）。
+> 工具：新增 `tools/netbench/scaling.py`（M=1/2/4/8 墙钟 + 子进程 CPU 时间基线）。
+
+### 1. M 缩放上限（绝对量，48 核共享容器，loadavg ≈9–10，pin 前 M 个核）
+
+口径：`gate.py --ms 1,2,4,8 --runs 3`（base/new 同一基线运行期，取 min ns），单位 ms。
+「缩放」= M=1 墙钟 / M 墙钟（>1 表示 M 核更快，<1 表示 M>1 反而更慢）。
+
+| 场景 | M=1 | M=2 | M=4 | M=8 | M=2 缩放 | M=4 缩放 | M=8 缩放 |
+|---|---|---|---|---|---|---|---|
+| pp-1p-8B | 17.09 | 30.62 | 32.06 | 30.80 | 0.56× | 0.53× | 0.55× |
+| pp-8p-8B | 58.97 | 49.68 | 29.50 | 31.23 | 1.19× | 2.00× | 1.89× |
+| pp-32p-8B | 82.54 | 66.94 | 36.78 | 28.18 | 1.23× | 2.24× | 2.93× |
+| stream-8B | 5.43 | 15.40 | 13.27 | 11.54 | 0.35× | 0.41× | 0.47× |
+| stream-64B | 5.00 | 7.17 | 15.08 | 15.87 | 0.70× | 0.33× | 0.32× |
+| stream-4KB | 20.44 | 19.86 | 27.56 | 27.66 | 1.03× | 0.74× | 0.74× |
+| udp-1p-64B | 39.02 | 43.45 | 44.10 | 51.07 | 0.90× | 0.88× | 0.76× |
+| udp-8p-64B | 146.11 | 100.63 | 52.71 | 46.61 | 1.45× | 2.77× | 3.13× |
+| fanin-16w | 20.02 | 20.73 | 19.17 | 22.53 | 0.97× | 1.04× | 0.89× |
+
+结论：
+- 多连接/多对（pp-8p/32p、udp-8p）随 M 近线性提升到 M=4（2.0–2.8×），M=8 到 2.9–3.1×；
+- 单对 ping-pong（pp-1p/udp-1p）与单流 stream 在 M>1 **不如 M=1**：每 RTT/每次交接
+  多一次跨核内核唤醒 + 2 次以上 syscall 重试（strace：pp-8p M=8 的 24k 次 poll 对应
+  每次交接一次阻塞 poll），这是 M>1 单对形态的固有开销，不是可消除的锁竞争；
+- fanin 的 span（16 次 send + 16 次 join）对 M 不敏感（0.89–1.04×），瓶颈在 16 个 vthread
+  的退出/join 唤醒链，不在 fd 唤醒批处理；
+- 因此 R21 的 stream M=1 最优、M>1 收益有限的结论成立，且 M=4 是当前多连接场景的拐点。
+
+### 2. 改动：spin「命中保持」窗口（`PYADAMAS_VT_SPIN_HIT`，默认开，`=0` 回退）
+
+原 `vt_spin_idle` 的门控是「近期短等待占多数（wake_short > wake_long）才自旋」。稳态
+ping-pong 里这对衰减计数偶尔翻到「长等待占多数」就把 spin 关掉，随后的一串握手每次都要
+睡下去再被内核叫醒（实测 `PYADAMAS_VT_SPIN=0` 时 pp-1p M=8 慢 2.4×）。本轮的改动：
+spin 一旦命中（poll(0) 拿到就绪 fd），记录 `spin_hit_ns`，此后 **200µs 内忽略**
+「长等待占多数」门控，把连续握手留在用户态；退避/预算/窗口等其它判据不变。
+`PYADAMAS_VT_SPIN_HIT=0` 逐位回退旧判据。只改 M>1 空闲自旋，不改语义/内存布局。
+
+实测（gate.py 逐轮配对 A/B，M=1,2,4,8；两轮）：
+- 轮一（loadavg 8→10）：pp-1p M=2 **1.15×**、M=4 **1.36×**、M=8 1.03×；pp-8p M=4 1.05×；
+  stream-8B M=8 1.07×；stream-64B M=4/8 1.15/1.07×；stream-4KB M=4 1.06×；udp-1p M=8 1.05×；
+  最差 udp-8p M=8 0.88×（min 1.04×，噪声）；
+- 轮二（loadavg 18→24，噪声大）：stream-8B M=2 1.24×、M=4 1.14×；stream-4KB M=8 1.12×；
+  stream-64B M=8 1.13×；pp-1p M=4 0.92×、fanin M=2 0.89×（二者 min_x 1.04/1.04 → 噪声）。
+- 共识：M>1 行大多 ≥1.0，pp-1p/stream 小消息有可见改善，但共享机抖动下**未稳定复现**
+  「M=4/8 +10~20%」目标；建议 lead 在安静窗口用 `gate.py --runs 7 --ms 1,2,4,8` 复核。
+
+功能/稳定性：`net_vthread` / `net_mt_stream` / `net_udp_vthread` 在同一 .s 下分别链接
+基线/候选运行期，M=1/2/8 输出逐字节一致（9/9）；gate `--stability 10 --ms 1,3,8`
+（4 场景 ×3 M×10 轮）**120/120**。
+
+### 3. 门禁口径建议
+
+- `tools/checkall.sh --net` 的回退阈值默认 15%（共享机），gate.py 自带默认 8%；本轮两轮
+  实测同一份未改动二进制（base==new）在 loadavg 9→24 时 pair_x 可漂到 0.88–1.24，**15% 在
+  安静机过松、8% 在共享机上会误报**。建议：安静窗口用 `CHECKALL_NET_MAX_REGRESS=8`，
+  并把 M 缩放（`tools/netbench/scaling.py`）作为「M 缩放不回退」的第二判据（M=4/8 多连接
+  场景缩放比不得低于基线 10%），避免只做同 M A/B 漏掉 M 扩展性退化。
+
+### 4. 改运行期的 ASan 用例（lead 侧）
+
+本轮只改 `runtime/rt_vthread.c`（`PaVtM` 新增 `spin_hit_ns` + spin 门控，无 RC/GC/分配
+布局变化）。ASan 重点：`net_vthread`、`net_mt_stream`、`net_udp_vthread`、`net_mn_pp`、
+`net_wait`、`net_poll_stress`、`220/228/310_vthread`、`mn_stress`、`mn_container_workers`。
+注意 ASan 构建强制 M=1（`__SANITIZE_ADDRESS__` 分支），spin 路径不在 ASan 覆盖内，靠上表
+稳定性矩阵兜底。
