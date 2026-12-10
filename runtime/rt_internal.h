@@ -1138,6 +1138,8 @@ void* rc_alloc_untracked_ex(int64_t size, void (*dtor)(void*), void (*release)(v
  * 保证编译器能把整个判断序列放在调用点，不产生额外分支预测失败。 */
 void pa_rc_inc_slow(void* p);
 void pa_rc_dec_slow(void* p);
+/* 程序退出时的全局根释放：实例（无 __del__ 时）交给 pa_gc_shutdown 整链释放。 */
+void pa_rc_dec_exit(void* p);
 extern int pa_rc_stats_on_fast;   /* rc_stats_on 的别名，供内联使用 */
 extern int pa_gc_phase_fast;      /* gc_phase 的别名 */
 extern int pa_gc_incr_mark_fast;  /* 增量标记总开关别名（写屏障门控，0.330） */

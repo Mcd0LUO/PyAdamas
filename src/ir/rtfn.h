@@ -71,6 +71,7 @@ enum class RtFn : uint16_t {
     PanicOverflow, // () -> noreturn  INT64_MIN / -1
     RcInc,       // (ptr) -> void
     RcDec,       // (ptr) -> void
+    RcDecExit,   // (ptr) -> void  程序退出时释放全局根（实例跳过：gc_shutdown 整链释放）
     RcIncUnknown,// (i64) -> i64  按堆注册表保守 retain（unknown 值）
     RcDecUnknown,// (i64) -> void 按堆注册表保守 release（unknown 值）
     GcWriteBarrier, // (i64) -> void 增量标记插入屏障：标灰新值（0.330，门控发射）
