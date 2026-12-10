@@ -29,6 +29,15 @@
       }
     },
     {
+      "name": "release-o2",
+      "displayName": "pyadamas release -O2 (编译时间优先；默认构建仍 -O3、产物行为不变)",
+      "inherits": "release",
+      "binaryDir": "${sourceDir}/build/release-o2",
+      "cacheVariables": {
+        "CMAKE_CXX_FLAGS_RELEASE": "-O2 -DNDEBUG"
+      }
+    },
+    {
       "name": "release-pch",
       "displayName": "pyadamas release + PCH (低并行机 J<=5 / CI 冷构建；默认构建不变)",
       "inherits": "release",
@@ -62,6 +71,11 @@
       "name": "release",
       "configurePreset": "release",
       "jobs": 18
+    },
+    {
+      "name": "release-o2",
+      "configurePreset": "release-o2",
+      "jobs": 8
     },
     {
       "name": "release-pch",

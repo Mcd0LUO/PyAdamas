@@ -709,3 +709,138 @@ time bash tools/build_pch.sh -j 5
 time cmake --build <无 PCH 的 build 目录> -j 5
 ```
 
+
+## 17. R16：构建 -O 等级决策表（`release-o2` 编译时间优先 profile）
+
+### 17.1 背景与「默认构建不变」
+
+默认构建（AGENTS.md §2 的 `cmake -S . -B build/lead -G Ninja -DCMAKE_BUILD_TYPE=Release`，
+即 `build/lead` 口径）用 **CMake 默认 `-O3 -DNDEBUG`**。`CMakePresets.json` 里既有的 `release`
+preset 虽然也是 `-O2`，但 binaryDir 指向 `build/release`——AGENTS.md §7 规定那是 **0.271 对照
+oracle、永不重建**，不能当日常构建入口。因此「编译时间优先」需要**独立目录**的显式 profile：
+本轮加 `release-o2`（configure + build preset，binaryDir `build/release-o2`）与
+`tools/build_fast.sh`（脚本入口，与 preset 等价、同一构建目录）。
+
+**默认构建不变**：只加显式 flags 的可选 profile，未改 `CMakeLists.txt`、未改任何编译命令、
+未新增运行时开关（因此不涉及 `config_registry.def`/缓存键）。默认配置仍是 `-O3 -DNDEBUG`、
+`cmake_pch` 引用数 0（复现见 §17.7）；`build/lead` 与 `build/release` 两个既有构建不被本 profile 触碰。
+
+### 17.2 测量口径
+
+- 机器：Intel Xeon Gold 6252 @ 2.1GHz，affinity 24-47,72-95（48 逻辑核 = 24 物理核 + HT）；
+  GCC 15.2.0、CMake 4.2.3、Ninja 1.13.2。**多租户**：R16 有 12 个并行代理同时构建/测试，
+  loadavg 在 5–49 间波动（每轮记录见下）；绝对墙钟不可跨窗口比较，**相对差只用同一窗口**。
+- clean build：每轮 `rm -rf` 构建目录 → configure（时间单列，不计入）→ `cmake --build -j N`；
+  `-DPYADAMAS_USE_CCACHE=OFF`、PCH 关、C++23 模块扫描关（均默认）。构建目录全部在私有
+  worktree 的 `build/meas-*`（不碰 `build/lead` / `build/release`）。
+- 副口径：`.ninja_log` 求 **220 个 C++ TU 合计 CPU·s**（`tools/tu_time_report.py` 同源），
+  与墙钟一起记录；高竞争窗口下 SMT/内存带宽争抢也会抬高该值，故同样只做同窗口相对比较。
+- 编译器吞吐（**不是**生成码运行速度）：三个构建产出的 pyadamas 二进制在**同一窗口交替轮转**、
+  `taskset -c 47` 绑单核；口径照 [compile-speed-throughput.md](compile-speed-throughput.md)：逐文件
+  `asm -O2`（完整编译流水线，不含 as/ld）+ 全语料 815 文件；另测 12 基准 `build --rebuild`
+  （含 as/ld，用户可见口径）与生成程序运行。**硬不变量：生成 asm 逐字节不变**（12/12 基准通过）。
+
+### 17.3 clean build 时间（J=8 / J=5）
+
+**J=8**（每轮 `-j8`；同一轮内按 O3/O2/O1 或反向顺序连续测，loadavg 取轮内窗口）：
+
+| 测量轮 | -O3 | -O2 | -O1 | -O2 vs -O3 | -O1 vs -O3 |
+|---|---|---|---|---|---|
+| **r3（load 5–12）** | 147.3 s | 135.3 s | 111.9 s | **−8.1%** | **−24.0%** |
+| r1（load 10–12） | 152.5 s | 135.4 s | —（污染：load 12→49） | −11.2% | — |
+| r2（load 16–21） | 182.0 s | 150.6 s | 115.9 s | −17.2% | −36.3% |
+
+C++ TU 合计 CPU·s（.ninja_log，220 TU）：
+
+| 测量轮 | -O3 | -O2 | -O1 |
+|---|---|---|---|
+| r3（load 5–12） | 1011.2 | 917.9（−9.2%） | 723.2（−28.5%） |
+| r1（load 10–12） | 1044.4 | 917.9（−12.1%） | —（污染） |
+| r2（load 16–21） | 1286.9 | 1022.0（−20.6%） | 739.8（−42.5%） |
+
+**取数**：两个较安静窗口给出 **-O2 省 8–12%**（r3：−8.1%/−9.2%；r1：−11.2%/−12.1%，墙钟/C++ CPU
+双口径），与 R11 §2.7 的 −10.1% 吻合；r2 高竞争窗口的 −17% 是竞争放大上界。**-O1** 在 r3 为 −24.0%
+墙钟 / −28.5% CPU，r2 竞争窗口 −36.3%/−42.5%（O3 受内存争抢被放大），量级 **−25~−32%**，与 R11
+−32.5% 同向。r1 的 -O1 因 load 冲到 49 作废，不采用。
+
+**J=5**（每轮 `-j5`，同一窗口连续测；load 单调下降 15→9，后测档位略占便宜）：
+
+| 档位 | 墙钟 | vs -O3 | C++ TU CPU·s | vs -O3 | load 窗口 |
+|---|---|---|---|---|---|
+| -O3 | 239.2 s | — | 1053.9 | — | 15.2→10.9 |
+| -O2 | 202.7 s | **−15.2%** | 876.7 | **−16.8%** | 10.9→8.6 |
+| -O1 | 167.1 s | **−30.1%** | 694.3 | −34.1% | 8.6→9.5 |
+
+J=5 的相对收益比 J=8 大（并行度低、单 TU 的 IPA/内联占比高）；受负载递减影响，取保守区间：
+**-O2 ≈ −11~−15%、-O1 ≈ −30%**。
+
+### 17.4 编译器吞吐（12 基准 + 全语料，安静窗口 load 5–9，交替轮转）
+
+| 口径 | -O3 | -O2 | -O1 | 说明 |
+|---|---|---|---|---|
+| 前端批 `check` 12 基准（1 进程，中位） | 15.0 ms | 14.9（−0.3%） | 15.1（+1.2%） | 词法/语法/类型检查 |
+| `asm -O2` 12 基准（中位） | 233.4 ms | 232.7（−0.3%） | 233.9（+0.2%） | 完整流水线，不含 as/ld |
+| **`asm -O2` 全语料 815 文件（中位）** | **7745.5 ms** | **7723.6（−0.3%）** | **7908.1（+2.1%）** | 最敏感口径 |
+| `build --rebuild` 12 基准（中位） | 767.9 ms | 773.4（+0.7%） | 773.9（+0.8%） | 用户可见，含 as/ld |
+| 生成程序运行 12 基准（中位） | 353.0 ms | 355.2（+0.6%） | 354.9（+0.5%） | 应恒等 → 噪声本底 ~±0.6% |
+| 生成 asm 逐字节相同 | — | 12/12 | 12/12 | 硬不变量 |
+| 生成程序输出相同 | — | 12/12 | 12/12 | |
+
+**结论**：`-O2` 版编译器吞吐 **−0.3%**（全口径 <1%，远低于 2% 判据）→ 落 preset；`-O1` 在 815 文件
+全语料上 **+2.1%**（12 基准小样本被进程启动/as/ld 稀释，看不出来）→ **超过 2% 判据，不作为编译
+时间优先档落地**。这解释了为什么只加 `release-o2` 而不加 `release-o1`。
+
+### 17.5 决策表
+
+| 场景 | 构建档 | clean build 代价（本机实测） | 编译器吞吐 | 推荐 |
+|---|---|---|---|---|
+| 发版 / 基准 / 唯一交付产物 | **默认 `-O3`**（build/lead） | 1.00× | 基准 | ✅ 默认，不动 |
+| CI 冷构建 / 编译时间优先 / 低配机 | `release-o2`（-O2） | J=8 **−8~−12%**、J=5 −15% | −0.3%（中性） | ✅ `bash tools/build_fast.sh` |
+| 极端冷构建 | `-O1` | J=8 −24~−36%、J=5 −30% | **+2.1%**（超 2% 判据） | ❌ 不提供（数据在册；如需要须 lead 拍板） |
+| 低并行机（J≤5）冷构建 | `release-pch`（PCH，-O2 底） | 见 §16（J=5 −14.6%） | 同 -O2 | ✅ 仅 J≤5；与本节正交，可叠加 |
+| 日常编辑 | 默认 `-O3` + ccache/增量 | 增量与 -O 基本无关 | 基准 | ✅ 默认 |
+
+### 17.6 用法
+
+```bash
+# 编译时间优先（独立目录 build/release-o2；不动 build/lead 与 oracle build/release）
+bash tools/build_fast.sh                # -j min(nproc,8)，ccache 自动探测保留
+bash tools/build_fast.sh -j 5           # 低并行机
+bash tools/build_fast.sh /tmp/build-o2  # 指定目录
+# 等价 preset：
+cmake --preset release-o2 && cmake --build --preset release-o2
+```
+
+`build_fast.sh` 只设 `CMAKE_CXX_FLAGS_RELEASE=-O2 -DNDEBUG`；runtime C 部件恒 `-O2`、codegen
+直接发射机器码，生成程序与默认 -O3 构建**输出逐字节相同**（§17.4）。ccache 与 -O2 兼容（不像 PCH
+那样 uncacheable），脚本不强制关；§17.3 的计时是 ccache 关的冷构建口径。
+
+### 17.7 复现
+
+```bash
+# 1) 默认构建不变（-O3、无 PCH 引用）
+cmake -S . -B /tmp/default-check -G Ninja -DCMAKE_BUILD_TYPE=Release
+grep CMAKE_CXX_FLAGS_RELEASE /tmp/default-check/CMakeCache.txt   # -O3 -DNDEBUG
+grep -c cmake_pch /tmp/default-check/build.ninja                 # 0
+
+# 2) release-o2 profile（-O2、无 PCH 引用）
+cmake --preset release-o2
+grep CMAKE_CXX_FLAGS_RELEASE build/release-o2/CMakeCache.txt     # -O2 -DNDEBUG
+grep -c cmake_pch build/release-o2/build.ninja                   # 0
+
+# 3) clean build 计时（每档新目录；configure 与 build 分开计时；建议 loadavg<10 时测）
+for opt in O3 O2 O1; do
+  rm -rf /tmp/m-$opt
+  cmake -S . -B /tmp/m-$opt -G Ninja -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_CXX_FLAGS_RELEASE="-$opt -DNDEBUG" -DPYADAMAS_USE_CCACHE=OFF
+  /usr/bin/time -f "$opt wall=%e user=%U sys=%S" cmake --build /tmp/m-$opt -j 8
+done
+
+# 4) 编译器吞吐：三个二进制交替轮转，逐文件 asm -O2 + asm sha256 对照
+for opt in O3 O2 O1; do
+  for f in tests/run/*.py bench/*/*.py; do
+    taskset -c 47 /tmp/m-$opt/pyadamas asm -O2 "$f" >/dev/null 2>&1
+  done
+done
+# 三个编译器的生成 asm/程序输出逐字节相同（本轮 12/12 基准 + 815 文件语料）
+```
