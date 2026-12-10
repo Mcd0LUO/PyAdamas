@@ -601,7 +601,9 @@ gate_mn() {
         local trc=$?
         if [ "$trc" -ne 0 ]; then echo "  $t: M=3 运行失败（rc=$trc，可能死锁）"; rc=1; continue; fi
         mn_out_eq() {
-            if [ "$1" = "228_vthread_drain" ]; then
+            # net_udp_vthread：两个 vthread 各自 print（server done / client total），
+            # M>1 无 GIL 下谁先完成是调度竞态（R15 起偶发）；比排序后内容。
+            if [ "$1" = "228_vthread_drain" ] || [ "$1" = "net_udp_vthread" ]; then
                 diff -q <(sort "$2") <(sort "$3") >/dev/null
             else
                 diff -q "$2" "$3" >/dev/null
