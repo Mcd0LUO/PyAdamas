@@ -20,6 +20,7 @@ namespace pyadamas {
 bool vect_avx2_cmp_on();
 bool vect_avx2_scatter_on();
 bool vect_avx2f_on();   // R18：AVX2 4-lane 浮点开关
+bool vect_temp_dead_on();   // R8 循环内写/循环外读死值（定义在 vect_planner_body.cpp）
 
 namespace {
 
@@ -53,21 +54,6 @@ bool vect_float_list_on() {
     return on;
 }
 
-// PYADAMAS_VECT_TEMP_DEAD（默认开）：循环出口死值判定。
-//
-// lowering 的临时槽是**函数级**复用的：兄弟循环（如 nbody advance 的中层 i
-// 循环与末尾 for i in range(5) 更新循环）会共用同一个槽号。旧判据见到
-// 「循环内写、循环外读」就整段拒绝向量化，但其中绝大多数是死值：读它的兄弟
-// 循环在读到之前会先重写该槽。打开后该条件改由 simd_slot_dead_after_loop
-// 判定（从循环出口出发、读到之前是否必先写），死值才跳过该 store。
-// 默认开（通用改进）；=0 回退到旧判据（产物与改动前逐字节相同）。
-bool vect_temp_dead_on() {
-    static const bool on = [] {
-        const char* e = std::getenv("PYADAMAS_VECT_TEMP_DEAD");
-        return !(e != nullptr && std::strcmp(e, "0") == 0);
-    }();
-    return on;
-}
 
 // PYADAMAS_VECT_TAIL_FAST（默认开）：2-lane 向量循环的尾处理泛化。
 //
