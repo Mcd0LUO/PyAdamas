@@ -540,6 +540,201 @@ PyAdamasStr* pa_bytes_concat(PyAdamasStr* a, PyAdamasStr* b) {
     return str_seal_n(s, a->len + b->len);
 }
 
+/* ── 非 ASCII 串的码点边界索引 ─────────────────────────────────────
+   「码点下标 -> 起始字节偏移」缓存，懒建、渐进、挂在 PyAdamasStr::hash 上
+   （运行期创建的串该字段恒为 0；字典哈希走 chash，字面量 IMMORTAL 跳过）。
+
+   背景（R29）：只有「全 ASCII」串能走 O(1) 下标；非 ASCII 串此前只有
+   <= 64KB 的串能建整表，更大的串每次下标都从字节 0 重扫 -> O(n^2)
+   （581KB 的 pydoc_data/topics.py 顺序扫一遍实测 244s 量级）。
+
+   现在的做法：
+     - 渐进建表：只填到**本次用到的码点**，容量按 2 倍增长（首块 32 条）；
+       顺序遍历的总代价 O(n)，单次访问摊还 O(1)，而「只访问 s[0]」不会
+       像整表方案那样先付 O(n)。
+     - 条目是 int32 偏移（4 字节/码点，旧实现 8 字节）：581KB 文件约
+       2.3MB 表。偏移超过 int32 的串（len > 2GB-8）不建条目，只用 hint。
+     - 表满（STR_CP_INDEX_MAX_ENTRIES）/超长串时保留 hint：记录最近一次
+       扫到的 (码点, 字节偏移)，之后的访问从最近的已知点续扫。顺序遍历
+       仍是摊还 O(1)（每步只解一个码点），随机访问按距离线性 —— 不会比
+       基线的「一律从 0 扫」差。
+     - 与 str_cp_to_byte 原本的扫描语义逐字节一致（含非法 UTF-8 时
+       seq_len 越过 len 的宽松兜底）：非法序列的剩余项统一停在末尾偏移。
+
+   正确性/生命周期：表纯粹是缓存，内容不可变（字符串不可变；唯一的原地
+   改写 pa_str_iadd_slot 会先还掉表再改内容）。RC/GC 的每个块释放路径
+   （str_pool_put / gc_free_body / gc_free_body_fast_exit）都调
+   str_cp_index_free。GC 不移动对象，指针可安全挂在 payload 里。
+
+   开关：PYADAMAS_STR_CP_INDEX（默认开；=0 回退旧策略：只给 <=64KB 串建
+   索引、条目上限 64K 码点）。失败一律降级为线性扫描（fail-closed）。 */
+#define STR_CP_INDEX_INIT_CAP 32
+/* 每条目 int32：1M 条 = 4MiB/串。超出后靠 hint 继续摊还 O(1) 顺序扫描。 */
+#define STR_CP_INDEX_MAX_ENTRIES (1 << 20)
+/* =0 回退模式的旧上限（与旧实现 STR_CP_INDEX_MAX 同口径：64KB 字节）。 */
+#define STR_CP_INDEX_LEGACY_MAX (64 * 1024)
+/* 反向 hint 只在「往回 <= 4096 个码点」时尝试（倒序/小步长反向遍历命中；
+   大步跳回不值得逐码点倒扫，直接走正向锚点）。 */
+#define STR_CP_INDEX_BACK_MAX 4096
+/* int32 偏移的安全上界（扫描可能越过 len 最多 3 字节）。 */
+#define STR_CP_INDEX_MAX_LEN ((int64_t)2147483647 - 8)
+
+typedef struct {
+    int64_t cap;      /* entries 已分配槽数 */
+    int64_t count;    /* entries[0..count) 有效：码点 [0,count) 的起始字节偏移 */
+    int64_t hint_cp;  /* 上次线性扫描到达的码点（<0 = 无） */
+    int64_t hint_off; /* 该码点的起始字节偏移 */
+    int32_t entries[];
+} StrCpIndex;
+
+/* -1 = 还没读过环境变量；0 = 关（旧 64K 策略）；1 = 开。 */
+static int str_cp_index_mode = -1;
+
+static int str_cp_index_on(void) {
+    int v = str_cp_index_mode;
+    if (__builtin_expect(v < 0, 0)) {
+        const char* e = getenv("PYADAMAS_STR_CP_INDEX");
+        v = (e && e[0] == '0' && e[1] == '\0') ? 0 : 1;
+        str_cp_index_mode = v;
+    }
+    return v;
+}
+
+/* 能不能在 payload 里挂缓存：SSO 短串的 hash 字段就是字符区；只读字面量
+   （IMMORTAL，.data.rel.ro）不可写。 */
+static int str_cp_index_eligible(const PyAdamasStr* s) {
+    if (s->data == (const char*)&s->hash) return 0;
+    PyAdamasRc* h = (PyAdamasRc*)((char*)s - PYADAMAS_RC_HDR);
+    if (h->rc == PYADAMAS_RC_IMMORTAL || h->kind != PYADAMAS_RC_STR) return 0;
+    return 1;
+}
+
+/* 取/建索引块并保证码点 cp 的条目已填（cp 由调用方夹到 [0,pub]）。
+   返回 NULL = 不可缓存（调用方退回逐字节扫描）；返回非 NULL 时
+   entries[0..count) 一定有效，cp 是否落在其中由调用方看 count。 */
+static StrCpIndex* str_cp_index_ensure(PyAdamasStr* s, int64_t cp) {
+    const int on = str_cp_index_on();
+    if (!on && s->len > STR_CP_INDEX_LEGACY_MAX) return NULL;
+    /* M>1 并发模式（RC 原子化）：堆对象可能被多个 M 共享访问，而本索引的
+       渐进增长（realloc）+ hint 写是对共享 payload 的并发写 —— 这里直接
+       不建，回退基线的逐字节线性扫描（正确性优先；M=1 默认路径不受影响）。
+       基线的懒表只在 <=64KB 串上单次分配，本次改动才把可写范围扩大到
+       任意长串，所以并发下新增的这层保护是必要的 fail-closed。 */
+    if (__builtin_expect(pa_rc_atomic_enabled != 0, 0)) return NULL;
+    /* **必须先判「能不能挂缓存」再读 hash。** 只读字面量（IMMORTAL）在
+       len > 7 时 hash 存的是编译期字典哈希（codegen 的 .Lstr 发射），不是
+       索引指针；先读 hash 会把哈希当指针解引用。 */
+    if (!str_cp_index_eligible(s)) return NULL;
+    StrCpIndex* ix = (StrCpIndex*)(uintptr_t)s->hash;
+    if (!ix) {
+        ix = (StrCpIndex*)malloc(sizeof(StrCpIndex) +
+                                 (size_t)STR_CP_INDEX_INIT_CAP * sizeof(int32_t));
+        if (!ix) return NULL;
+        ix->cap = STR_CP_INDEX_INIT_CAP;
+        ix->count = 0;
+        ix->hint_cp = -1;
+        ix->hint_off = 0;
+        s->hash = (int64_t)(uintptr_t)ix;
+    }
+    if (cp < ix->count) return ix;
+    /* 超长串不建条目（int32 偏移放不下），只留 hint。 */
+    if (s->len > STR_CP_INDEX_MAX_LEN) return ix;
+    const int64_t max_entries = on ? (int64_t)STR_CP_INDEX_MAX_ENTRIES
+                                   : (int64_t)STR_CP_INDEX_LEGACY_MAX;
+    const int64_t want = cp + 1;
+    if (want > ix->cap && ix->cap < max_entries) {
+        int64_t ncap = ix->cap;
+        while (ncap < want && ncap < max_entries) ncap <<= 1;
+        if (ncap > max_entries) ncap = max_entries;
+        StrCpIndex* nix = (StrCpIndex*)realloc(
+            ix, sizeof(StrCpIndex) + (size_t)ncap * sizeof(int32_t));
+        if (!nix) return ix; /* 失败：保留已建部分，hint 续扫 */
+        ix = nix;
+        ix->cap = ncap;
+        s->hash = (int64_t)(uintptr_t)ix;
+    }
+    if (want > ix->cap) return ix; /* 到上限：不再扩表，hint 续扫 */
+    int64_t k = ix->count;
+    /* entries[k-1] 是「码点 k-1 的起始偏移」，续建要先推进一个码点到 k。 */
+    int64_t off = 0;
+    if (k > 0) {
+        off = (int64_t)ix->entries[k - 1];
+        if (off < s->len) off += str_seq_len((unsigned char)s->data[off]);
+    }
+    while (k <= cp) {
+        ix->entries[k++] = (int32_t)off;
+        if (off < s->len) off += str_seq_len((unsigned char)s->data[off]);
+    }
+    ix->count = k;
+    return ix;
+}
+
+/* 码点下标 cp -> 字节偏移（cp == pub 时返回 len）。 */
+int64_t str_cp_to_byte(const PyAdamasStr* s, int64_t cp) {
+    if (s->pub == s->len) return cp;  /* 全 ASCII：码点下标就是字节偏移 */
+    if (cp >= 0 && cp <= s->pub) {
+        StrCpIndex* ix = str_cp_index_ensure((PyAdamasStr*)(uintptr_t)s, cp);
+        if (ix) {
+            if (cp < ix->count) return (int64_t)ix->entries[cp];
+            /* 未建到 / 超上限：从已知点续扫。先试 hint 的**反向**扫描
+               （倒序遍历 s[n-1], s[n-2], ... 在这里才不退化），再做局部
+               一致性校验；校验不过（非法 UTF-8 时 str_prev_cp 的启发式与
+               seq_len 的正向链不一致）就退回纯正向扫描，保证语义不变。 */
+            if (ix->hint_cp - cp <= STR_CP_INDEX_BACK_MAX && ix->hint_cp > cp &&
+                ix->hint_off >= 0 && ix->hint_off <= s->len) {
+                const int64_t back = ix->hint_cp - cp;
+                int64_t off = ix->hint_off;
+                int64_t k = 0;
+                while (k < back && off > 0) {
+                    off = str_prev_cp(s, off);
+                    ++k;
+                }
+                if (k == back) {
+                    int64_t t = off;
+                    int64_t m = 0;
+                    while (m < back && t < s->len) {
+                        t += str_seq_len((unsigned char)s->data[t]);
+                        ++m;
+                    }
+                    if (t == ix->hint_off) {
+                        ix->hint_cp = cp;
+                        ix->hint_off = off;
+                        return off;
+                    }
+                }
+            }
+            /* 正向：从最靠上且 <= cp 的已知点续扫。 */
+            int64_t start_cp = 0;
+            int64_t start_off = 0;
+            if (ix->count > 0) {
+                start_cp = ix->count - 1;
+                start_off = (int64_t)ix->entries[start_cp];
+            }
+            if (ix->hint_cp > start_cp && ix->hint_cp <= cp) {
+                start_cp = ix->hint_cp;
+                start_off = ix->hint_off;
+            }
+            int64_t off = start_off;
+            int64_t steps = cp - start_cp;
+            while (steps > 0 && off < s->len) {
+                off += str_seq_len((unsigned char)s->data[off]);
+                --steps;
+            }
+            ix->hint_cp = cp;
+            ix->hint_off = off;
+            return off;
+        }
+    }
+    /* 基线路径：从 0 线性扫描（不可缓存的串 / 越界 cp）。 */
+    int64_t off = 0;
+    while (cp > 0 && off < s->len) {
+        off += str_seq_len((unsigned char)s->data[off]);
+        --cp;
+    }
+    return off;
+}
+
+
 /* str 下标：按码点。负索引加 pub；ASCII 直接查驻留表，非 ASCII 现编。 */
 PyAdamasStr* pa_str_char_at(PyAdamasStr* s, int64_t i) {
     if (i < 0) i += s->pub;
