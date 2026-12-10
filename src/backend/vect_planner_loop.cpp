@@ -85,13 +85,6 @@ bool vect_temp_dead_on() {
 // 两条来路都进同一条 hi 尾：入口 trip==1（j+1==n）与成对循环退出时 j==n-1。
 // 关闭：PYADAMAS_VECT_TAIL_FAST=0 产出的 asm 与改动前逐字节相同（所有新发射点
 // 都在 if (L.tf) 里，判据失败零字节）。
-bool vect_tail_fast_on() {
-    static const bool on = [] {
-        const char* e = std::getenv("PYADAMAS_VECT_TAIL_FAST");
-        return !(e != nullptr && std::strcmp(e, "0") == 0);
-    }();
-    return on;
-}
 
 // PYADAMAS_VECT_BODY_CLEAN（默认开）：向量循环体的通用清理（R6）。
 //

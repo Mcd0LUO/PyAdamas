@@ -13,13 +13,13 @@ namespace pyadamas {
 bool avx2_compile_on();
 bool vect_avx2f_on();
 
-std::string xr(MReg r) { return std::string(mreg_name(r)); }          // %xmmN
-std::string yr(MReg r) {                                             // %ymmN
+inline std::string xr(MReg r) { return std::string(mreg_name(r)); }          // %xmmN
+inline std::string yr(MReg r) {                                             // %ymmN
     return "%ymm" + std::to_string(static_cast<int>(r) - static_cast<int>(kXmm0));
 }
 
 // disp(%base,%index,scale) —— 与 op_mem(base,index,scale,disp) 同字节。
-std::string mem_op(int64_t disp, MReg base, MReg idx, int scale) {
+inline std::string mem_op(int64_t disp, MReg base, MReg idx, int scale) {
     std::string s = std::to_string(disp);
     s += '(';
     s += mreg_name(base);
@@ -31,8 +31,8 @@ std::string mem_op(int64_t disp, MReg base, MReg idx, int scale) {
     return s;
 }
 
-bool in_xmm_pool(MReg r) { return r >= kXmm0 && r <= kXmm15; }
-bool gpr_scratch_ok(MReg r) { return r != kMRegNone && r != kRax && r >= kRax && r <= kR15; }
+inline bool in_xmm_pool(MReg r) { return r >= kXmm0 && r <= kXmm15; }
+inline bool gpr_scratch_ok(MReg r) { return r != kMRegNone && r != kRax && r >= kRax && r <= kR15; }
 
 }  // namespace pyadamas
 

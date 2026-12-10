@@ -131,6 +131,13 @@ bool vect_avx2f_on() {
     return on;
 }
 
+// 编译期开关：PYADAMAS_AVX2=0 时不发 4-lane（只发 SSE2），默认开。
+// 运行时有没有 AVX2 由 pa_cpu_avx2 在派发点判断，这里只管「发不发」。
+bool avx2_compile_on() {
+    const char* v = std::getenv("PYADAMAS_AVX2");
+    return !(v != nullptr && v[0] == '0' && v[1] == '\0');
+}
+
 namespace {
 
 // 4-lane 体的一条步骤。分析期把寄存器/偏移全部定死，发射期只做文本展开，
@@ -164,12 +171,6 @@ struct Avx2Step {
     int64_t moff = 0;
 };
 
-// 编译期开关：PYADAMAS_AVX2=0 时不发 4-lane（只发 SSE2），默认开。
-// 运行时有没有 AVX2 由 pa_cpu_avx2 在派发点判断，这里只管「发不发」。
-bool avx2_compile_on() {
-    const char* v = std::getenv("PYADAMAS_AVX2");
-    return !(v != nullptr && v[0] == '0' && v[1] == '\0');
-}
 
 
 }  // namespace
@@ -909,3 +910,5 @@ bool AsmGen::vect_avx2_scatter_emit(const VAvx2Ctx& c, std::string* vexit) {
 // 判据全部是 IR 结构（VRole/VAccess/类型/使用关系），没有基准名或循环形状
 // 特判。寄存器沿用 2-lane 的分配结果（ymmN 与 xmmN 是同一物理寄存器），
 // 发射前 dry-run 完：任何一条证不出来就返回 false、零字节。
+
+}  // namespace pyadamas

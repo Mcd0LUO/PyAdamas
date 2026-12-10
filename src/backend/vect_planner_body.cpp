@@ -26,6 +26,15 @@
 namespace pyadamas {
 
 namespace {
+
+bool vect_tail_fast_on() {
+    static const bool on = [] {
+        const char* e = std::getenv("PYADAMAS_VECT_TAIL_FAST");
+        return !(e != nullptr && std::strcmp(e, "0") == 0);
+    }();
+    return on;
+}
+
 // PYADAMAS_VECT_IMMSTORE（默认开；=0 逐字节回退）：向量循环里「跨步/散射写
 // 常量整数」的 lane 写出用 `movq $imm, m64` 一条指令，替代「广播值 movsd +
 // movhlps 抽高 lane + movsd」三条。判据只有「写出值是编译期整型常量且能放进
