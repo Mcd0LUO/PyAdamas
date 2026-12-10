@@ -1,7 +1,7 @@
 # selfhost/frontend.py —— pa 前端入口：词法/语法（parser.py）+ 脱糖（desugar.py）+ dump
 # 输出与 stage0 `pyadamas ast`（parser.parse → desugar_lambdas → dump）逐字节对齐。
 import sys
-from parser import Node, parse_source, read_source, emit_module
+from parser import Node, parse_source, read_source, dump_module
 import desugar
 
 def run_main() -> int:
@@ -11,7 +11,7 @@ def run_main() -> int:
     src: str = read_source(args[1])
     mod: Node = parse_source(src)
     desugar.desugar_module(mod)
-    emit_module(mod)
+    dump_module(mod)
     return 0
 
 def main() -> int:

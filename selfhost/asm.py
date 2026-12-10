@@ -219,7 +219,7 @@ def read_text(path: str) -> str:
     return t
 
 
-def parse_source(path: str) -> Src:
+def parse_ir_source(path: str) -> Src:
     text: str = read_text(path)
     lines: list[str] = text.split("\n")
     names: list[str] = []
@@ -1822,7 +1822,7 @@ def main() -> int:
     irpath: str = args[1]
     srcpath: str = args[2]
     m: Module = parse_ir(irpath)
-    src: Src = parse_source(srcpath)
+    src: Src = parse_ir_source(srcpath)
     m.srcpath = srcpath
     m.defnames = src.names
     m.deflines = src.lines

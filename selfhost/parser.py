@@ -2784,7 +2784,7 @@ def read_source(path: str) -> str:
         src = ''.join(pieces)
     return src
 
-def emit_module(mod: Node) -> None:
+def dump_module(mod: Node) -> None:
     out: list[str] = []
     dump_node(mod, 0, out)
     buf: list[str] = []
@@ -2800,7 +2800,7 @@ def run_main() -> int:
     if len(args) < 2:
         return 2
     mod: Node = parse_source(read_source(args[1]))
-    emit_module(mod)
+    dump_module(mod)
     return 0
 
 def main() -> int:
