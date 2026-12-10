@@ -337,6 +337,13 @@ double pa_math_dist(PyAdamasList* a, PyAdamasList* b) {
 
 PyAdamasList* sys_argv_list;
 
+/* R32：sys.argv 惰性构建。入口序言只记录 argc/argv 指针（零分配、零页
+   触碰）；首次访问 sys.argv 时才建列表。12 个基准里没有一个读 sys.argv，
+   省掉入口的一次 list+str 分配与一次根登记。 */
+static int64_t sys_argc;
+static char** sys_argv_raw;
+static int sys_argv_pending;
+
 /* sys_argv_list 的根只登记一次；登记的是「槽的地址」。 */
 static int sys_argv_root_registered;
 
@@ -346,6 +353,7 @@ static int sys_argv_root_registered;
    （实测每个用例 112 字节左右，来自 argv[0]）。
    退出前显式 dec 一次，把引用交还给 RC。 */
 void pa_sys_argv_shutdown(void) {
+    sys_argv_pending = 0;
     if (!sys_argv_list) return;
     PyAdamasRc* h = (PyAdamasRc*)sys_argv_list - 1;
     void* p = sys_argv_list;
@@ -354,6 +362,15 @@ void pa_sys_argv_shutdown(void) {
 }
 
 void pa_sys_set_args(int64_t argc, char** argv) {
+    /* R32：只记录指针，不建表（见上面的惰性说明）。 */
+    sys_argc = argc;
+    sys_argv_raw = argv;
+    sys_argv_pending = 1;
+}
+
+static void sys_argv_build(void) {
+    sys_argv_pending = 0;
+    if (sys_argv_list) return;   /* 序言前已有人问过 sys.argv：保持同一份 */
     /* 先登记根再分配：pa_list_new / str_new 都走 rc_alloc，可能触发主收集。
        原顺序是「先分配列表、再登记根」，那一步的分配本身不会回收刚返回的
        列表，但随后的 str_new 循环里任何一次主收集都会看不见只挂在
@@ -364,6 +381,8 @@ void pa_sys_set_args(int64_t argc, char** argv) {
         pa_gc_add_roots(root_slot, 1);
         sys_argv_root_registered = 1;
     }
+    const int64_t argc = sys_argc;
+    char** argv = sys_argv_raw;
     PyAdamasList* out = pa_list_new(argc > 0 ? argc : 0, 1);
     sys_argv_list = out;
     for (int64_t i = 0; i < argc; ++i) {
@@ -374,6 +393,7 @@ void pa_sys_set_args(int64_t argc, char** argv) {
 }
 
 PyAdamasList* pa_sys_argv(void) {
+    if (sys_argv_pending) sys_argv_build();
     if (!sys_argv_list) sys_argv_list = pa_list_new(0, 1);
     return sys_argv_list;
 }

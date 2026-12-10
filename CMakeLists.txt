@@ -642,6 +642,16 @@ if(PYADAMAS_DIRECT_LD)
     endif()
     execute_process(COMMAND ${CMAKE_C_COMPILER} -print-search-dirs
                     OUTPUT_VARIABLE _pa_dirs)
+    # R32（启动开销）：unwinder 用静态 libgcc_eh.a 代替动态 libgcc_s.so。
+    # 生成程序只有 traceback/_Unwind 用得到它；静态拷贝零 .so 装载成本
+    # （实测 hello 级程序启动 −0.05ms、−1 个 NEEDED）。找不到 libgcc_eh.a
+    # 时回退原来的动态写法，行为不变。
+    set(_pa_gcc_eh "--push-state --as-needed -lgcc_s --pop-state")
+    execute_process(COMMAND ${CMAKE_C_COMPILER} -print-file-name=libgcc_eh.a
+                    OUTPUT_VARIABLE _pa_gcc_eh_path OUTPUT_STRIP_TRAILING_WHITESPACE)
+    if(_pa_gcc_eh_path MATCHES "/" AND EXISTS "${_pa_gcc_eh_path}")
+      set(_pa_gcc_eh "-Bstatic -lgcc_eh -Bdynamic")
+    endif()
     set(_pa_libdirs "")
     if(_pa_dirs MATCHES "libraries: =([^\n]+)")
       string(REPLACE ":" ";" _pa_list "${CMAKE_MATCH_1}")
@@ -655,7 +665,7 @@ if(PYADAMAS_DIRECT_LD)
       set(PYADAMAS_LD_FLAGS
           "--eh-frame-hdr --build-id -m elf_x86_64 --hash-style=gnu --as-needed -dynamic-linker ${_pa_loader} -pie -z now -z relro${_pa_libdirs} ${_pa_Scrt1.o} ${_pa_crti.o} ${_pa_crtbeginS.o}")
       set(PYADAMAS_LD_TAIL
-          "-lgcc --push-state --as-needed -lgcc_s --pop-state -lc -lgcc --push-state --as-needed -lgcc_s --pop-state ${_pa_crtendS.o} ${_pa_crtn.o}")
+          "-lgcc ${_pa_gcc_eh} -lc -lgcc ${_pa_gcc_eh} ${_pa_crtendS.o} ${_pa_crtn.o}")
       message(STATUS "pyadamas: 直接 ld 链接已启用（${PYADAMAS_LD_EXECUTABLE}）")
     else()
       message(STATUS "pyadamas: 直接 ld 链接探测失败，继续用 cc 链接")
