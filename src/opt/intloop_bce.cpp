@@ -4,6 +4,7 @@
 #include "opt/detail.h"
 
 #include <algorithm>
+#include "common/target_abi.h"
 #include <cstdlib>
 #include <functional>
 #include <map>
@@ -2023,6 +2024,629 @@ bool loop_bound_bce_function(IRFunction& fn, const std::vector<char>* shape_iner
             changed = true;
         }
         if (changed) any = true;
+    }
+    return any;
+}
+
+// ── R33：双 IV 对消循环的检查型下标版本化（PYADAMAS_DUAL_IV_BCE）──
+//
+// 形态（fannkuch 的翻转内循环，bench/compare/fannkuch.py 的 swap 循环）：
+//
+//     while i < m:                     # 头块 h: %iv=load.slot S; %bd=load.slot M;
+//         t = a[i]                     #           %c=cmp.lt %iv,%bd; branch %c,B,X
+//         a[i] = a[m]                  # 体块 B（单块、jmp h）: 体内 i+=1、m-=1
+//         a[m] = t
+//         i += 1
+//         m -= 1
+//
+// 不变量：i 从 0 每轮 +1，m 从循环入口的 m0 每轮 -1，进入体块时 i<m。
+//   ⇒ 任何一次迭代：i ∈ [0, m-1] ⊆ [0, m0-1]，m ∈ [1, m0]。
+//   入口守卫 “m0 < len(a)”（+ 存储基址的 elem_kind==0）通过时，体块里所有
+//   a[i] / a[m] 的下标在整个循环中都落在 [0, len)，于是克隆出的快循环
+//   用 unchecked 下标；守卫失败走原检查循环（负下标/越界/异常时机不变）。
+//   零次迭代（m0<=0）时守卫可能通过、快循环也一次都不执行，语义不变。
+//
+// 与 ILV（version_bounds_affine_loop）的区别：不要求 range 的规范 IV、不
+// 外提任何 load，只克隆「头块 + 单块循环体」并翻候选访问的 op；守卫是
+// 一次长度比较而不是区间算式的检查链。与 R22 while-BCE 的区别：那条
+// 直接用「头块条件 == 下标上界」、不版本化；这里 m 是随迭代递减的边界，
+// 头块条件不足以证明上界 < len，必须加一次入口守卫。
+//
+// flag：PYADAMAS_DUAL_IV_BCE（默认开，=0 不进入 ⇒ 产物逐字节回退）。
+// 寄存器压力门控：循环体里会被后端提升到 callee-saved 的整型槽数 + 本 pass
+// 会新增的 data 缓存槽数（list_data_ptr 至多每循环 3 个）预留 1 个寄存器后
+// 超过 callee-saved 池就放弃版本化（R32 教训：多占一个 callee-saved 反而
+// Ir +1.2%，clone 拉长活跃区间时必须先卡住）。
+bool dual_iv_bce_on() {
+    static const bool on = [] {
+        const char* e = std::getenv("PYADAMAS_DUAL_IV_BCE");
+        return !(e != nullptr && e[0] == '0' && e[1] == '\0');
+    }();
+    return on;
+}
+
+namespace {
+
+// 单定义 vreg 的定义指令；不是恰好一次定义则 nullptr。
+const Inst* dv_single_def(const std::vector<IlDef>& defs, const std::vector<int>& ndefs,
+                          size_t nv, VReg v) {
+    if (v == kNoReg || v >= nv || ndefs[v] != 1) return nullptr;
+    return defs[v].in;
+}
+
+// 单次尝试：在函数里找一个可版本化的双 IV 对消循环并改写。
+// 返回 true 表示改写了（调用方可以再试其它循环）；false 表示没有候选。
+bool dual_iv_bce_once(IRFunction& fn, const std::vector<char>* shape_inert) {
+    const int nb = static_cast<int>(fn.blocks.size());
+    if (nb < 3) return false;
+    const size_t nv = fn.vreg_ty.size();
+    const size_t ns = fn.slot_ty.size();
+    if (ns == 0) return false;
+    IlCfg g = il_build_cfg(fn);
+    auto dom = il_compute_dom(g);
+
+    std::vector<IlDef> defs(nv);
+    std::vector<int> ndefs(nv, 0);
+    std::vector<char> slot_addr(ns, 0);
+    for (int b = 0; b < nb; ++b) {
+        const auto& insts = fn.blocks[static_cast<size_t>(b)].insts;
+        for (size_t k = 0; k < insts.size(); ++k) {
+            const Inst& in = insts[k];
+            if (in.dst != kNoReg && in.dst < nv) {
+                ++ndefs[in.dst];
+                defs[in.dst] = IlDef{b, k, &in};
+            }
+            if (in.op == IrOp::SlotAddr && in.idx >= 0 && in.idx < static_cast<int>(ns))
+                slot_addr[static_cast<size_t>(in.idx)] = 1;
+        }
+    }
+
+    auto is_load_slot = [&](VReg v, int slot) -> bool {
+        const Inst* d = dv_single_def(defs, ndefs, nv, v);
+        return d && d->op == IrOp::LoadSlot && d->idx == slot;
+    };
+    auto is_const = [&](VReg v, int64_t val) -> bool {
+        const Inst* d = dv_single_def(defs, ndefs, nv, v);
+        return d && d->op == IrOp::ConstInt && d->imm == val;
+    };
+    auto slot_is_int = [&](int s) -> bool {
+        return s >= 0 && s < static_cast<int>(ns) && fn.slot_ty[static_cast<size_t>(s)] &&
+               fn.slot_ty[static_cast<size_t>(s)]->kind == TyKind::Int;
+    };
+    // 写入值的静态种类：0 非堆标量 / 1 堆 / 2 unknown / 4 float（与
+    // backend/index.cpp 的 idx_store_heap_kind 同口径）。
+    auto store_hk = [&](VReg v) -> int {
+        TypePtr ct = v < nv ? fn.vreg_ty[v] : nullptr;
+        if (ct && ct->kind == TyKind::Float) return 4;
+        if (ir_is_heap(ct)) return 1;
+        if (!ct || ct->kind == TyKind::Unknown) return 2;
+        return 0;
+    };
+
+    for (int h = 0; h < nb; ++h) {
+        Block& hb = fn.blocks[static_cast<size_t>(h)];
+        if (hb.cold) continue;  // 已版本化过的原循环（回退冷路径）不再处理
+        const auto& hi = hb.insts;
+        if (hi.size() < 3) continue;
+        const Inst& br = hi.back();
+        if (br.op != IrOp::Branch || br.a == kNoReg) continue;
+        const Inst& cmp = hi[hi.size() - 2];
+        if (cmp.op != IrOp::Cmp || cmp.cop != CmpKind::Lt || cmp.dst != br.a) continue;
+        // 头块里两个 load.slot 分别给出 cmp 的左右操作数（i 与 m）。
+        int load_a = -1, load_b = -1;
+        for (size_t k = 0; k + 2 < hi.size(); ++k) {
+            if (hi[k].op != IrOp::LoadSlot || hi[k].dst == kNoReg) continue;
+            if (hi[k].dst == cmp.a && load_a < 0) load_a = static_cast<int>(k);
+            if (hi[k].dst == cmp.b && load_b < 0) load_b = static_cast<int>(k);
+        }
+        if (load_a < 0 || load_b < 0 || load_a == load_b) continue;
+        const int s_iv = hi[static_cast<size_t>(load_a)].idx;
+        const int s_bd = hi[static_cast<size_t>(load_b)].idx;
+        if (s_iv == s_bd || !slot_is_int(s_iv) || !slot_is_int(s_bd)) continue;
+        const int entry = br.target;
+        if (entry < 0 || entry >= nb || entry == h || !g.reach[static_cast<size_t>(entry)])
+            continue;
+        // 自然循环：唯一回边 n->h（n 支配 h），body = 从 n 反向可达 ∪ {h}。
+        int back = -1;
+        for (int n : g.pred[static_cast<size_t>(h)]) {
+            if (n < 0 || n >= nb) continue;
+            if (!dom[static_cast<size_t>(n)][static_cast<size_t>(h)]) continue;
+            if (back >= 0) { back = -2; break; }  // 多个回边：保守放弃
+            back = n;
+        }
+        if (back < 0) continue;
+        std::vector<char> in_loop(static_cast<size_t>(nb), 0);
+        in_loop[static_cast<size_t>(h)] = 1;
+        {
+            std::vector<int> work{back};
+            while (!work.empty()) {
+                int x = work.back();
+                work.pop_back();
+                if (x < 0 || x >= nb || in_loop[static_cast<size_t>(x)]) continue;
+                in_loop[static_cast<size_t>(x)] = 1;
+                for (int p : g.pred[static_cast<size_t>(x)]) work.push_back(p);
+            }
+        }
+        // 只处理最内层、块数恰为 2 的循环（头 + 单块体），体块单前驱 = 头块。
+        int n_loop = 0;
+        for (int b = 0; b < nb; ++b) n_loop += in_loop[static_cast<size_t>(b)] ? 1 : 0;
+        if (n_loop != 2 || !in_loop[static_cast<size_t>(entry)]) continue;
+        if (g.pred[static_cast<size_t>(entry)].size() != 1 ||
+            g.pred[static_cast<size_t>(entry)][0] != h) continue;
+        if (g.pred[static_cast<size_t>(h)].size() != 2) continue;
+        int pre = -1;
+        for (int p : g.pred[static_cast<size_t>(h)]) {
+            if (p < 0 || p >= nb) continue;
+            if (!in_loop[static_cast<size_t>(p)]) pre = p;
+        }
+        if (pre < 0 || pre == h) continue;
+        // 体块：以 jump h 结尾、体内无其它终止指令。
+        {
+            const auto& ei = fn.blocks[static_cast<size_t>(entry)].insts;
+            if (ei.empty()) continue;
+            const Inst& et = ei.back();
+            if (et.op != IrOp::Jump || et.target != h) continue;
+            bool inner_term = false;
+            for (size_t k = 0; k + 1 < ei.size(); ++k)
+                if (is_terminator(ei[k])) { inner_term = true; break; }
+            if (inner_term) continue;
+        }
+        // 循环内槽写统计（只统计循环内，越界不处理）。
+        std::vector<int> stores_loop(ns, 0);
+        for (int b = 0; b < nb; ++b) {
+            if (!in_loop[static_cast<size_t>(b)]) continue;
+            for (const auto& in : fn.blocks[static_cast<size_t>(b)].insts)
+                if (in.op == IrOp::StoreSlot && in.idx >= 0 && in.idx < static_cast<int>(ns))
+                    ++stores_loop[static_cast<size_t>(in.idx)];
+        }
+        // IV 约束：s_iv 体内恰一处 S+1；s_bd 体内恰一处 M-1；都非取址。
+        if (slot_addr[static_cast<size_t>(s_iv)] || slot_addr[static_cast<size_t>(s_bd)])
+            continue;
+        if (stores_loop[static_cast<size_t>(s_iv)] != 1 ||
+            stores_loop[static_cast<size_t>(s_bd)] != 1) continue;
+        // 体块里定位两处 store 的位置与值。
+        int st_iv_pos = -1, st_bd_pos = -1;
+        VReg st_iv_val = kNoReg, st_bd_val = kNoReg;
+        {
+            const auto& ei = fn.blocks[static_cast<size_t>(entry)].insts;
+            for (size_t k = 0; k < ei.size(); ++k) {
+                if (ei[k].op != IrOp::StoreSlot) continue;
+                if (ei[k].idx == s_iv) { st_iv_pos = static_cast<int>(k); st_iv_val = ei[k].a; }
+                if (ei[k].idx == s_bd) { st_bd_pos = static_cast<int>(k); st_bd_val = ei[k].a; }
+            }
+        }
+        if (st_iv_pos < 0 || st_bd_pos < 0) continue;
+        {
+            const Inst* d = dv_single_def(defs, ndefs, nv, st_iv_val);
+            if (!d || d->op != IrOp::Bin || d->bop != BinKind::Add) continue;
+            if (!((is_load_slot(d->a, s_iv) && is_const(d->b, 1)) ||
+                  (is_const(d->a, 1) && is_load_slot(d->b, s_iv)))) continue;
+            if (defs[st_iv_val].block != entry || static_cast<int>(defs[st_iv_val].pos) > st_iv_pos)
+                continue;
+        }
+        {
+            const Inst* d = dv_single_def(defs, ndefs, nv, st_bd_val);
+            if (!d || d->op != IrOp::Bin || d->bop != BinKind::Sub) continue;
+            if (!(is_load_slot(d->a, s_bd) && is_const(d->b, 1))) continue;
+            if (defs[st_bd_val].block != entry || static_cast<int>(defs[st_bd_val].pos) > st_bd_pos)
+                continue;
+        }
+        // 单入口前驱 pre：i 的最后一次 store 必须是常量 0；m 的最后一次 store
+        // 给出入口值 m0（不变量、支配头块）。
+        VReg pre_iv_val = kNoReg, pre_bd_val = kNoReg;
+        {
+            const auto& pi = fn.blocks[static_cast<size_t>(pre)].insts;
+            for (const auto& in : pi) {
+                if (in.op != IrOp::StoreSlot) continue;
+                if (in.idx == s_iv) pre_iv_val = in.a;
+                if (in.idx == s_bd) pre_bd_val = in.a;
+            }
+        }
+        if (!is_const(pre_iv_val, 0)) continue;
+        if (pre_bd_val == kNoReg || pre_bd_val >= nv || ndefs[pre_bd_val] != 1) continue;
+        {
+            const int db = defs[pre_bd_val].block;
+            if (db < 0 || db >= nb || in_loop[static_cast<size_t>(db)]) continue;
+            if (!dom[static_cast<size_t>(h)][static_cast<size_t>(db)]) continue;
+        }
+        // 循环体指令白名单：形状不变（被调函数必须 shape_inert），长度证明才
+        // 在后续迭代继续成立。
+        {
+            bool safe = true;
+            for (int b = 0; b < nb && safe; ++b) {
+                if (!in_loop[static_cast<size_t>(b)]) continue;
+                for (const auto& in : fn.blocks[static_cast<size_t>(b)].insts)
+                    if (!il_loop_op_safe(in, shape_inert)) { safe = false; break; }
+            }
+            if (!safe) continue;
+        }
+        // 候选访问：体块里、两处 IV store 之前的检查型下标；base 是循环内
+        // 不变的 list/tuple 槽 load，idx 是 s_iv/s_bd 的 load.slot。
+        struct DvRw {
+            size_t pos = 0;
+            int base_slot = -1;
+            bool is_store = false;
+        };
+        std::vector<DvRw> rws;
+        std::vector<int> base_slots;
+        std::vector<int> kind_slots;
+        bool cand_ok = true;
+        {
+            const auto& ei = fn.blocks[static_cast<size_t>(entry)].insts;
+            const int limit = std::min(st_iv_pos, st_bd_pos);
+            for (size_t k = 0; k < static_cast<size_t>(limit) && cand_ok; ++k) {
+                const Inst& in = ei[k];
+                if (in.op != IrOp::IndexLoad && in.op != IrOp::IndexStore) continue;
+                const Inst* bd = dv_single_def(defs, ndefs, nv, in.a);
+                if (!bd || bd->op != IrOp::LoadSlot || bd->idx < 0 ||
+                    bd->idx >= static_cast<int>(ns)) { cand_ok = false; break; }
+                if (defs[in.a].block != entry || defs[in.a].pos >= k) { cand_ok = false; break; }
+                const int bs = bd->idx;
+                const size_t bsz = static_cast<size_t>(bs);
+                if (!fn.slot_ty[bsz] || (fn.slot_ty[bsz]->kind != TyKind::List &&
+                                         fn.slot_ty[bsz]->kind != TyKind::Tuple)) {
+                    cand_ok = false;
+                    break;
+                }
+                if (slot_addr[bsz] || stores_loop[bsz] != 0) { cand_ok = false; break; }
+                const Inst* id = dv_single_def(defs, ndefs, nv, in.b);
+                if (!id || id->op != IrOp::LoadSlot ||
+                    (id->idx != s_iv && id->idx != s_bd)) { cand_ok = false; break; }
+                if (defs[in.b].block != entry || defs[in.b].pos >= k) { cand_ok = false; break; }
+                if (in.op == IrOp::IndexLoad) {
+                    // unchecked 读不做 kind/tag 处理：元素类型必须已知非堆。
+                    if (!in.ty || in.ty->kind == TyKind::Unknown || ir_is_heap(in.ty)) {
+                        cand_ok = false;
+                        break;
+                    }
+                } else {
+                    if (store_hk(in.c) != 0 && store_hk(in.c) != 4) { cand_ok = false; break; }
+                    kind_slots.push_back(bs);
+                }
+                if (std::find(base_slots.begin(), base_slots.end(), bs) == base_slots.end())
+                    base_slots.push_back(bs);
+                rws.push_back(DvRw{k, bs, in.op == IrOp::IndexStore});
+            }
+        }
+        if (!cand_ok) continue;
+        if (rws.size() < 2) continue;
+        if (base_slots.size() > 3) continue;
+        std::sort(kind_slots.begin(), kind_slots.end());
+        kind_slots.erase(std::unique(kind_slots.begin(), kind_slots.end()), kind_slots.end());
+        // 寄存器压力门控（见文件头注释）：循环内整型槽 + 新增 data 缓存槽
+        // 数 + 1 个余量不能超过 callee-saved 池。
+        {
+            std::vector<char> seen_int(ns, 0);
+            int n_int_slots = 0;
+            for (int b = 0; b < nb; ++b) {
+                if (!in_loop[static_cast<size_t>(b)]) continue;
+                for (const auto& in : fn.blocks[static_cast<size_t>(b)].insts) {
+                    if ((in.op != IrOp::LoadSlot && in.op != IrOp::StoreSlot) ||
+                        in.idx < 0 || in.idx >= static_cast<int>(ns)) continue;
+                    const size_t s = static_cast<size_t>(in.idx);
+                    if (seen_int[s] || !fn.slot_ty[s] ||
+                        fn.slot_ty[s]->kind != TyKind::Int) continue;
+                    seen_int[s] = 1;
+                    ++n_int_slots;
+                }
+            }
+            const int pool = target_abi().n_callee_pool;
+            if (pool <= 0) continue;
+            const int need = n_int_slots + static_cast<int>(base_slots.size()) + 1;
+            if (need > pool) continue;
+        }
+        // vreg 逃逸检查：克隆把头/体块里的定义换成新 vreg，快路径上原 vreg
+        // 不再被写。任何被循环外读取（或本身有循环外定义）的 vreg 都放弃，
+        // 否则循环出口会读到未定义/旧值。
+        {
+            std::vector<char> loop_def(nv, 0);
+            for (int b : {h, entry})
+                for (const auto& in : fn.blocks[static_cast<size_t>(b)].insts)
+                    if (in.dst != kNoReg && in.dst < nv) loop_def[in.dst] = 1;
+            bool esc = false;
+            for (int b = 0; b < nb && !esc; ++b) {
+                const bool inside = (b == h || b == entry);
+                for (const auto& in : fn.blocks[static_cast<size_t>(b)].insts) {
+                    auto touch = [&](VReg r) {
+                        if (r == kNoReg || r >= nv || !loop_def[r]) return;
+                        if (!inside || ndefs[r] != 1) esc = true;
+                    };
+                    touch(in.a);
+                    touch(in.b);
+                    touch(in.c);
+                    for (VReg r : in.args) touch(r);
+                }
+            }
+            if (esc) continue;
+        }
+
+        // ── 守卫（短路检查链块，取值与比较同块）+ 快克隆 ───────────────
+        // 每个检查独占一块，块内顺序「取值指令 + Cmp + Branch」：Cmp 只被紧邻
+        // branch 读 → 后端融合成 cmp+jcc；Len 的结果只被紧邻 Cmp 读 → 也融合
+        // 成一条内存比较（省掉 len 落 vreg）。检查链之后接空的 dv.pre 块：
+        // list_data_ptr 把 data 指针缓存序列插在该块，不拆散 cmp/branch。
+        const int guard_idx = nb;
+        const int chk_base = nb + 1;
+        int n_checks = 0;
+        for (int bs : base_slots)
+            n_checks += (std::find(kind_slots.begin(), kind_slots.end(), bs) !=
+                         kind_slots.end())
+                            ? 2
+                            : 1;
+        const int pre_idx = chk_base + n_checks;
+        const int cl_h = pre_idx + 1;
+        const int cl_e = cl_h + 1;
+        auto alloc_v = [&](TypePtr t) {
+            VReg v = static_cast<VReg>(fn.vreg_ty.size());
+            fn.vreg_ty.push_back(t ? t : t_unknown());
+            fn.vreg_nonneg.push_back(0);
+            return v;
+        };
+        std::vector<Block> gblocks;
+        {
+            Block gb;
+            gb.name = "dv.guard";
+            Inst j;
+            j.op = IrOp::Jump;
+            j.target = chk_base;
+            gb.insts.push_back(std::move(j));
+            gblocks.push_back(std::move(gb));
+        }
+        auto emit_check = [&](CmpKind cop, std::vector<Inst> preinst, VReg av, VReg bv) {
+            Block cb;
+            cb.name = "dv.chk";
+            for (auto& pi : preinst) cb.insts.push_back(std::move(pi));
+            VReg cv = alloc_v(t_bool());
+            Inst cm;
+            cm.op = IrOp::Cmp;
+            cm.cop = cop;
+            cm.a = av;
+            cm.b = bv;
+            cm.dst = cv;
+            cm.ty = t_bool();
+            cb.insts.push_back(std::move(cm));
+            Inst brn;
+            brn.op = IrOp::Branch;
+            brn.a = cv;
+            brn.target = -1;  // 下面统一填「下一个检查 / dv.pre」
+            brn.target2 = h;
+            cb.insts.push_back(std::move(brn));
+            gblocks.push_back(std::move(cb));
+        };
+        for (int bs : base_slots) {
+            TypePtr bty = fn.slot_ty[static_cast<size_t>(bs)];
+            {
+                VReg bv = alloc_v(bty);
+                VReg len = alloc_v(t_int());
+                std::vector<Inst> preinst;
+                Inst ld;
+                ld.op = IrOp::LoadSlot;
+                ld.idx = Operand::slot(bs);
+                ld.dst = bv;
+                ld.ty = bty;
+                preinst.push_back(std::move(ld));
+                Inst ln;
+                ln.op = IrOp::Len;
+                ln.a = bv;
+                ln.dst = len;
+                ln.ty = t_int();
+                preinst.push_back(std::move(ln));
+                emit_check(CmpKind::Lt, std::move(preinst), pre_bd_val, len);  // m0 < len
+            }
+            if (std::find(kind_slots.begin(), kind_slots.end(), bs) != kind_slots.end()) {
+                VReg bv = alloc_v(bty);
+                VReg kv = alloc_v(t_int());
+                VReg zero = alloc_v(t_int());
+                std::vector<Inst> preinst;
+                Inst ld;
+                ld.op = IrOp::LoadSlot;
+                ld.idx = Operand::slot(bs);
+                ld.dst = bv;
+                ld.ty = bty;
+                preinst.push_back(std::move(ld));
+                Inst fl;
+                fl.op = IrOp::FieldLoad;
+                fl.a = bv;
+                fl.imm = 24;
+                fl.fwidth = 8;
+                fl.dst = kv;
+                fl.ty = t_int();
+                preinst.push_back(std::move(fl));
+                Inst zc;
+                zc.op = IrOp::ConstInt;
+                zc.imm = 0;
+                zc.dst = zero;
+                zc.ty = t_int();
+                preinst.push_back(std::move(zc));
+                emit_check(CmpKind::Eq, std::move(preinst), kv, zero);  // kind == 0
+            }
+        }
+        for (int k = 0; k < n_checks; ++k) {
+            Block& cb = gblocks[static_cast<size_t>(k) + 1];
+            Inst& brn = cb.insts.back();
+            brn.target = (k + 1 < n_checks) ? chk_base + k + 2 : pre_idx;
+        }
+        // 克隆头块 + 体块（vreg 全换新，跳转目标映射到克隆体）。
+        std::vector<VReg> vmap(nv, kNoReg);
+        for (int b : {h, entry})
+            for (const auto& in : fn.blocks[static_cast<size_t>(b)].insts)
+                if (in.dst != kNoReg && in.dst < nv) vmap[in.dst] = alloc_v(in.ty);
+        auto remap_v = [&](VReg r) -> VReg {
+            if (r == kNoReg || r >= nv) return r;
+            return vmap[r] != kNoReg ? vmap[r] : r;
+        };
+        std::vector<Block> clones(2);
+        {
+            const auto& src = fn.blocks[static_cast<size_t>(h)].insts;
+            clones[0].name = "dv." + fn.blocks[static_cast<size_t>(h)].name;
+            for (const auto& in : src) {
+                Inst out = in;
+                out.id = 0;
+                out.a = remap_v(out.a);
+                out.b = remap_v(out.b);
+                out.c = remap_v(out.c);
+                for (VReg& r : out.args) r = remap_v(r);
+                if (out.dst != kNoReg && out.dst < nv) out.dst = vmap[out.dst];
+                if (out.op == IrOp::Jump) {
+                    if (out.target == entry) out.target = cl_e;
+                    else if (out.target == h) out.target = cl_h;
+                } else if (out.op == IrOp::Branch) {
+                    if (out.target == entry) out.target = cl_e;
+                    else if (out.target == h) out.target = cl_h;
+                    if (out.target2 == entry) out.target2 = cl_e;
+                    else if (out.target2 == h) out.target2 = cl_h;
+                }
+                clones[0].insts.push_back(std::move(out));
+            }
+            const auto& srce = fn.blocks[static_cast<size_t>(entry)].insts;
+            clones[1].name = "dv." + fn.blocks[static_cast<size_t>(entry)].name;
+            for (size_t k = 0; k < srce.size(); ++k) {
+                Inst out = srce[k];
+                out.id = 0;
+                out.a = remap_v(out.a);
+                out.b = remap_v(out.b);
+                out.c = remap_v(out.c);
+                for (VReg& r : out.args) r = remap_v(r);
+                if (out.dst != kNoReg && out.dst < nv) out.dst = vmap[out.dst];
+                for (const auto& rw : rws) {
+                    if (rw.pos != k) continue;
+                    if (out.op == IrOp::IndexLoad) {
+                        out.op = IrOp::IndexLoadUnchecked;
+                    } else if (out.op == IrOp::IndexStore) {
+                        out.op = IrOp::IndexStoreUnchecked;
+                        out.imm = 1;  // kind0 由入口 kind 守卫证明
+                    }
+                }
+                if (out.op == IrOp::Jump && out.target == h) out.target = cl_h;
+                clones[1].insts.push_back(std::move(out));
+            }
+        }
+        // ── 克隆体内的标量临时槽转发（局部且 fail-closed）─────────────
+        // 降级器把 t = a[i] 的 t 落进槽（store.slot 后紧接单次 load.slot）。
+        // 克隆体是单块直线代码：把「块内恰一处 store + 其后只读的 load」转发
+        // 成值直用，并删掉这对槽写/读；原循环冷路径不动，语义不变（快路径
+        // 上该槽的值本来就只被这一处 load 读）。安全条件：标量槽（无 RC/GC
+        // 语义）、未取址、循环块（克隆 + 原 h/entry）之外没有任何该槽的
+        // load/store（否则出口可能读到快路径没写的旧值）、克隆体里 store
+        // 恰一处且在全部 load 之前、头块不碰该槽。
+        {
+            std::vector<Inst>& bi = clones[1].insts;
+            for (int s = 0; s < static_cast<int>(ns); ++s) {
+                if (s == s_iv || s == s_bd) continue;
+                TypePtr st = fn.slot_ty[static_cast<size_t>(s)];
+                if (!st || (st->kind != TyKind::Int && st->kind != TyKind::Bool &&
+                            st->kind != TyKind::Float)) continue;
+                if (slot_addr[static_cast<size_t>(s)]) continue;
+                bool skip = false;
+                for (const auto& in : fn.blocks[static_cast<size_t>(h)].insts)
+                    if ((in.op == IrOp::LoadSlot || in.op == IrOp::StoreSlot) &&
+                        in.idx == s) { skip = true; break; }
+                if (skip) continue;
+                for (int b = 0; b < nb && !skip; ++b) {
+                    if (b == h || b == entry) continue;
+                    for (const auto& in : fn.blocks[static_cast<size_t>(b)].insts)
+                        if ((in.op == IrOp::LoadSlot || in.op == IrOp::StoreSlot) &&
+                            in.idx == s) { skip = true; break; }
+                }
+                if (skip) continue;
+                int sp = -1;
+                VReg sv = kNoReg;
+                int n_st = 0;
+                bool load_before = false;
+                for (size_t k = 0; k < bi.size(); ++k) {
+                    if (bi[k].op == IrOp::StoreSlot && bi[k].idx == s) {
+                        ++n_st;
+                        sp = static_cast<int>(k);
+                        sv = bi[k].a;
+                    } else if (bi[k].op == IrOp::LoadSlot && bi[k].idx == s && sp < 0) {
+                        load_before = true;
+                    }
+                }
+                if (n_st != 1 || load_before || sv == kNoReg) continue;
+                std::unordered_map<VReg, VReg> fwd;
+                std::vector<Inst> out;
+                out.reserve(bi.size());
+                for (const auto& src : bi) {
+                    Inst in = src;
+                    auto rp = [&](VReg r) -> VReg {
+                        auto it = fwd.find(r);
+                        return it == fwd.end() ? r : it->second;
+                    };
+                    in.a = rp(in.a);
+                    in.b = rp(in.b);
+                    in.c = rp(in.c);
+                    for (VReg& r : in.args) r = rp(r);
+                    if (in.op == IrOp::StoreSlot && in.idx == s) continue;
+                    if (in.op == IrOp::LoadSlot && in.idx == s) {
+                        if (in.dst != kNoReg) fwd[in.dst] = sv;
+                        continue;
+                    }
+                    out.push_back(std::move(in));
+                }
+                bi = std::move(out);
+            }
+        }
+        // 循环外前驱改指守卫。
+        bool redirected = false;
+        {
+            auto& pi = fn.blocks[static_cast<size_t>(pre)].insts;
+            if (!pi.empty()) {
+                Inst& last = pi.back();
+                if (last.op == IrOp::Jump && last.target == h) {
+                    last.target = guard_idx;
+                    redirected = true;
+                } else if (last.op == IrOp::Branch) {
+                    if (last.target == h) { last.target = guard_idx; redirected = true; }
+                    if (last.target2 == h) { last.target2 = guard_idx; redirected = true; }
+                }
+            }
+            if (!redirected && !fn.blocks[static_cast<size_t>(pre)].terminated()) {
+                Inst j;
+                j.op = IrOp::Jump;
+                j.target = guard_idx;
+                pi.push_back(std::move(j));
+                redirected = true;
+            }
+        }
+        if (!redirected) continue;
+        {
+            for (auto& gb : gblocks) fn.blocks.push_back(std::move(gb));
+            {
+                Block pb;
+                pb.name = "dv.pre";
+                Inst j;
+                j.op = IrOp::Jump;
+                j.target = cl_h;
+                pb.insts.push_back(std::move(j));
+                fn.blocks.push_back(std::move(pb));
+            }
+            fn.blocks.push_back(std::move(clones[0]));
+            fn.blocks.push_back(std::move(clones[1]));
+        }
+        fn.blocks[static_cast<size_t>(h)].cold = true;
+        fn.blocks[static_cast<size_t>(entry)].cold = true;
+        if (std::getenv("PYADAMAS_DUAL_IV_DBG") != nullptr) {
+            std::fprintf(stderr,
+                         "[dv] %s: h=bb%d entry=bb%d rw=%d bases=%d checks=%d\n",
+                         fn.name.c_str(), h, entry, static_cast<int>(rws.size()),
+                         static_cast<int>(base_slots.size()),
+                         n_checks);
+        }
+        fn.rebuild_use_def();
+        return true;
+    }
+    return false;
+}
+
+}  // namespace
+
+bool dual_iv_bce_function(IRFunction& fn, const std::vector<char>* shape_inert) {
+    if (!dual_iv_bce_on()) return false;
+    if (fn.has_handlers || fn.is_generator || !fn.eh_regions.empty()) return false;
+    bool any = false;
+    for (int round = 0; round < 8; ++round) {
+        if (!dual_iv_bce_once(fn, shape_inert)) break;
+        any = true;
     }
     return any;
 }

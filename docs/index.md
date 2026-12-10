@@ -96,6 +96,7 @@
 - **R32 自举 asm4（2026-12-11）**：[arch/77-r32-asm4.md](arch/77-r32-asm4.md)（帧记录 owned/scan/scan_mask + str/list 运行时调用 + RC 内联序列 + libstdc++ std::sort 复刻；canonical asm 50/50→73/73 逐字节、e2e canonical 接受 14/36→23/36；tests/run 1/736→5/736，负结论与下一层缺口）
 - **R30 自举 canonical 全链（2026-12-11）**：[arch/73-r30-lower.md](arch/73-r30-lower.md)（`selfhost/lower.py`：AST→忠实 stage0 IR→asm，29/29 中间 IR 与 asm 双逐字节；e2e 15/15 零回归）
 - **R32 结果（2026-12-11）**：[arch/78-r32-results.md](arch/78-r32-results.md)（canonical 73/73、启动 −19.4%、fasta/sieve/fib 反超 Go、cache 路径键修复）
+- **R33 双 IV 对消循环 BCE（2026-12-11）**：[arch/79-r33-dual-iv-bce.md](arch/79-r33-dual-iv-bce.md)（fannkuch swap 循环检查型下标版本化：Ir −19.9%、墙钟 −11.5%、pa/Go 1.05→~1.00）
 - **R31 结果（2026-12-11）**：[arch/76-r31-results.md](arch/76-r31-results.md)（canonical 50/50、typecheck 100%、stage1 fixed-point、queue_sim 1.17、binary_trees 1.12）
 - **R30 自举 canonical（2026-12-11）**：[arch/74-r30-selfhost.md](arch/74-r30-selfhost.md)（canonical IR+asm 29/29 逐字节、ast 731/731、typecheck 98.6%、e2e 36/36、str_build 1.23、net M>1 spin）
 - **R29 自举前端链（2026-12-11）**：[arch/72-r29-selfhost.md](arch/72-r29-selfhost.md)（脱糖 99.3%、typecheck 93.4%、asm 29/29、e2e 15/15、str 下标 O(n²)→O(n)）

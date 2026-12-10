@@ -117,6 +117,10 @@ bool version_bounds_affine_function(IRFunction& fn,
 // `while i < n` 且 n == len(base)（循环内不变）、i 从 0 每轮 +1 时，把体入口里
 // `base[i]` 的边界检查直接去掉（不版本化不加守卫）。见 opt/intloop_bce.cpp。
 bool loop_bound_bce_function(IRFunction& fn, const std::vector<char>* shape_inert);
+// R33 双 IV 对消循环（`while i < m: a[i]; a[m] = ...`，i 每轮 +1、m 每轮 -1）
+// 的检查型下标版本化（PYADAMAS_DUAL_IV_BCE，默认开）：入口守卫 m0 < len(base)
+// + 存储基址 elem_kind==0，通过走 unchecked 克隆循环，失败走原检查循环。
+bool dual_iv_bce_function(IRFunction& fn, const std::vector<char>* shape_inert);
 // 循环旋转：把条件计算复制到循环体之后，回边直接走 latch，消掉每次
 // 迭代的无条件跳转（代码生成会把「跳到下一块」的 jmp 省掉）。
 bool rotate_loops_function(IRFunction& fn);
