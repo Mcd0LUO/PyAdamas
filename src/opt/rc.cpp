@@ -161,6 +161,9 @@ bool char_tab_const(const IRModule& m, int32_t idx) {
 
 }  // namespace
 
+// 前向声明：rc_immortal_elide 的尾部会调它（定义在本文件后半）。
+bool rc_mark_elide(IRFunction& fn);
+
 /* RC 惰性值消除：删掉作用于「可证 immortal / NULL」值的 inc/dec/temp。
    见文件顶部的设计注释。只做删除，不改任何所有权标记。 */
 bool rc_immortal_elide(IRFunction& fn, const IRModule& m) {
@@ -366,8 +369,97 @@ bool rc_immortal_elide(IRFunction& fn, const IRModule& m) {
             }
         }
     }
-    return changed;
+    // R25：RC temp 删干净之后，语句区间里可能一个压栈者都不剩 —— 这时
+    // mark/cleanup 对是空操作（见 rc_mark_elide 注释）。
+    return rc_mark_elide(fn) || changed;
 }
 
+
+namespace {
+
+bool rc_mark_elide_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_RC_MARK_ELIDE");
+        return !(v != nullptr && v[0] == '0' && v[1] == '\0');
+    }();
+    return on;
+}
+
+}  // namespace
+
+/* mark/cleanup 空区间消除（R25，PYADAMAS_RC_MARK_ELIDE 默认开；=0 逐字节回退）。
+ *
+ * 降低器每条语句发射 `m = pa_rc_mark()` … `pa_rc_cleanup(m)`，后者把临时栈
+ * 水位弹回 m —— 唯一用途是释放语句内新产生、尚未转移所有权的临时值，并让
+ * 异常展开能释放它们。如果区间内**一次都没有往临时栈压过值**（没有任何
+ * RcTemp / RcTempUnknown / RcTempTake），cleanup 在运行期就是
+ * `mark == temp_len` 的立即返回：两条指令都是空操作。
+ *
+ * 为什么现在能消：R24 的 rc_immortal_elide 把「恒 immortal」值上的 rc_temp
+ * 删掉之后，`s[i]` 这类表达式所在的语句区间里已经没有任何压栈者，只剩
+ * mark/cleanup 这对壳（fasta 的 hash 循环每轮约 8 条指令）。
+ *
+ * 安全性：栈水位、引用计数、GC 根、异常清理语义全部不变 —— 区间内没有临时
+ * 值需要展开/释放，异常在区间内抛出的处理与原来一致（mark 从未被 handler
+ * 读取，handler 用自己的 mark 恢复）。只认同块、mark 结果单次使用、唯一
+ * 使用者是同块 cleanup、且区间内不出现任何 temp 栈操作的形态。调用方
+ * （rc_immortal_elide）已经排除带 handler / 生成器 / 守卫第二入口的函数。
+ * 诊断口径：pa_rc_mark/cleanup 只在 rc_stats_on 时计数，删掉后统计少计，
+ * 不影响语义。 */
+bool rc_mark_elide(IRFunction& fn) {
+    if (!rc_mark_elide_on()) return false;
+    const size_t nv = fn.vreg_ty.size();
+    if (nv == 0) return false;
+    // **全函数**使用计数：mark 的结果可能被另一块的 cleanup 用（try 入口
+    // mark、handler/后续块 cleanup 是普通形态）。只数本块会误删仍被别处
+    // 引用的 mark 定义 —— 实测 326_contextlib 的 "invalid temporary stack
+    // mark"。要求全函数只用一次（就是本次配对的 cleanup）。
+    std::vector<uint16_t> uses(nv, 0);
+    for (const auto& bb : fn.blocks)
+        for (const auto& in : bb.insts) {
+            for (VReg r : {in.a, in.b, in.c})
+                if (r != kNoReg && static_cast<size_t>(r) < nv) ++uses[r];
+            for (VReg r : in.args)
+                if (r != kNoReg && static_cast<size_t>(r) < nv) ++uses[r];
+        }
+    bool changed = false;
+    for (auto& b : fn.blocks) {
+        auto& ins = b.insts;
+        if (ins.size() < 3) continue;
+        for (size_t i = 0; i + 2 < ins.size(); ++i) {
+            const Inst& a = ins[i];
+            if (a.op != IrOp::CallRt || static_cast<RtFn>(a.imm) != RtFn::RcMark) continue;
+            if (a.dst == kNoReg || static_cast<size_t>(a.dst) >= nv) continue;
+            if (uses[a.dst] != 1) continue;
+            size_t j = i + 1;
+            bool ok = true;
+            for (; j < ins.size(); ++j) {
+                const Inst& c = ins[j];
+                if (c.op != IrOp::CallRt) continue;
+                const RtFn f = static_cast<RtFn>(c.imm);
+                if (f == RtFn::RcCleanup) {
+                    // 只认「这一对」：arg 必须正是本 mark 的结果；嵌套
+                    // cleanup 说明区间里有别的 mark 对，保守放弃。
+                    if (c.args.size() == 1 && c.args[0] == a.dst) {
+                        ins.erase(ins.begin() + static_cast<std::ptrdiff_t>(j));
+                        ins.erase(ins.begin() + static_cast<std::ptrdiff_t>(i));
+                        changed = true;
+                        if (i > 0) --i;
+                    } else {
+                        ok = false;
+                    }
+                    break;
+                }
+                if (f == RtFn::RcTemp || f == RtFn::RcTempUnknown ||
+                    f == RtFn::RcTempTake) {
+                    ok = false;  // 区间内有压栈/弹栈：cleanup 不是空操作
+                    break;
+                }
+            }
+            if (!ok || j >= ins.size()) continue;
+        }
+    }
+    return changed;
+}
 }  // namespace optdetail
 }  // namespace pyadamas

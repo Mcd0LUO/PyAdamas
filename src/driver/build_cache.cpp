@@ -235,6 +235,8 @@ std::string toolchain_id() {
                               "PYADAMAS_IDX_FAST",
                               "PYADAMAS_CALL_LEA",
                               "PYADAMAS_IDX_STR_MIN",
+                              "PYADAMAS_ORD_INDEX",
+                              "PYADAMAS_RC_MARK_ELIDE",
                               "PYADAMAS_CMP_STRCONST",
                               "PYADAMAS_STR_INT_INLINE",
                               "PYADAMAS_INLINE_NONNEG",
