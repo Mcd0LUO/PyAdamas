@@ -31,6 +31,7 @@
 #   python3 tools/check_config_registry.py
 
 PYADAMAS_ALIGN_CHECK | env | diagnostic | off | 1 | key | docs/stack-alignment.md | 每个函数入口插入 rsp 对齐自检（不齐 ud2），用于定位栈对齐破坏；会改 asm，已进缓存键
+PYADAMAS_AND_FUSE | env | experimental | off | 1 | key | docs/arch/77-r32-nqueens-and-fuse.md | R32 短路 and 链急切求值融合（opt-in）：cmp.eq(x_i,0) 的链式分支改写成「急切算完 + OR 合并 + 单分支」。单独开会把 nqueens Ir +59%/墙钟 +28%（缺仿射下标强度削减），默认关；手写 asm 配套后 −52.8% 墙钟
 PYADAMAS_ALIGN_COND | env | stable | on | 1 | key | docs/experiment-switches.md | 循环头 32B 对齐只给以条件分支结尾的候选块；=0 回退到「回边目标一律对齐」（nqueens 热 continue 落点每轮 3 条 nop 被消掉，−7.6% Ir）
 PYADAMAS_ALIGN_HOTLOOP | env | experimental | on | 1 | key | - | 只在守卫链融合实际生效的函数里，把真自然循环头（支配分析回边目标）对齐到 64B 并在顺序落入时用显式 jmp 跨过填充，让热循环地址与前面代码尺寸解耦（nqueens 守卫链融合墙钟 90.9→77.3ms）；默认产物（融合关）逐字节不变，=0 时融合路径回到 R18
 PYADAMAS_CHECK_NATIVE_SIGS | env | stable | on | 0 | n-a | docs/self-hosting.md | R16：check 模式对项目代码导入的原生模块按声明式签名表解析接口（与 build 同口径），让跨模块契约拿到真实类型；签名表缺成员/关键字时按 unknown 放行（前端宽、后端严）。=0 回退到原生模块一律 unknown（R15 行为）
@@ -60,6 +61,7 @@ PYADAMAS_CANARY | env | diagnostic | off | 0 | n-a | docs/memory-debug.md | 链�
 PYADAMAS_CC_FLAGS | env | experimental | 空串 | 1 | key | docs/development.md | 额外 cc 编译/链接 flags；--asan 内部 setenv 传入 sanitizer 选项。R28 起进工具链指纹（-g/-Wa,* 改 mod.o 字节，原来模块缓存键未覆盖 = 缺口）
 PYADAMAS_CDECL_CPP | env | experimental | cc | 1 | key | docs/arch/12-architecture.md | cimport 预处理所用 C 编译器；换编译器会改变展开结果，已进缓存键
 PYADAMAS_CMP_STRCONST | env | experimental | on | 1 | key | - | R15 str 相等比较一侧是编译期字面量（<=8 字节）时特化成「长度 + 字节立即数」逐字节比较，省常量侧两次 len 检查与 data 装载；默认开，=0 逐字节回退旧快路径
+PYADAMAS_COPY_RANGE_WHILE | env | experimental | on | 1 | key | docs/experiment-switches.md | R32 while 形态切片拷贝惯用法：while i < N: dst.append(src[i]); i += 1（N 纯表达式、两侧元素类型相同、i 普通局部）识别后一次 pa_list_copy_range（快路径扩容+memcpy+批量 retain，慢路径逐元素异常行为不变）；fannkuch temp 拷贝循环每轮 171→~50 Ir；默认开，=0 时降级器不识别、生成码与基线逐字节一致
 PYADAMAS_CHECK_TYPE_OWNERSHIP | macro | diagnostic | 未定义 | 0 | n-a | - | 手动 -D 打开：读 TypePtr/类 alive 标志校验（仅调试，发现 UAF）
 PYADAMAS_CROSS_CC | env | stable | x86_64-w64-mingw32-gcc | 1 | key | docs/targets.md | Win64 目标的交叉汇编/链接器路径。R28 起进工具链指纹（换交叉工具链可能改 mod.o 字节）；未设时指纹不变
 PYADAMAS_DEVIRT_DBG | env | diagnostic | off | 0 | n-a | docs/inline-devirt-design.md | 打印去虚拟化/函数变量间接调用优化决策
@@ -97,6 +99,7 @@ PYADAMAS_GC_SECTIONS | env | stable | on | 0 | n-a | docs/semantics-audit-playbo
 PYADAMAS_GRELDBG | stale | diagnostic | n-a | 0 | n-a | - | 旧全局重定位调试开关：src 仅注释引用，无读取点（已废弃，待清理）
 PYADAMAS_GUARD | env | diagnostic | off | 0 | n-a | docs/memory-debug.md | 链接分配器 guard-page 调试版运行时
 PYADAMAS_INC_TOOLCHAIN | env | experimental | on | 0 | n-a | docs/arch/69-r28-incbuild.md | R28 自举增量：模块缓存目录键带工具链指纹（编译器 build-id + codegen 开关），不同编译器/开关的 mod 产物共存，切回直接命中；=0 回退旧键（切编译器 = 整棵 modcache 全量重编）
+PYADAMAS_INC_PATH | env | experimental | on | 0 | n-a | docs/development.md | R32 正确性 P0：模块缓存目录键带 canonical 源文件路径哈希（mod.o 内嵌 __file__ 全局与 .Ldbfile/.file/.loc 调试路径 ⇒ 路径是产物的真实输入，同内容不同路径必须各有一份产物）；默认开，=0 回退旧键（旧键下同内容不同路径共用产物 → 第二个程序 __file__ 指向前一路径）
 PYADAMAS_INLINE_DBG | env | diagnostic | off | 0 | n-a | docs/inline-devirt-design.md | 打印内联/去虚拟化决策
 PYADAMAS_HUGEPAGE | runtime-env | experimental | on | 0 | n-a | docs/experiment-switches.md | runtime/rt_list.c 读取：≥2 MiB 的列表大块在 Linux 上用 aligned_alloc(2 MiB, 向上取整) 分配并 madvise(MADV_HUGEPAGE)（R24，R14 的 malloc 内区间 madvise 因块不对齐几乎不生效），把缺页与跨步写/顺序扫的 dTLB 压力从 4 KiB 页换成 2 MiB 页；对齐块不可 realloc，增长路径改新分配+拷贝；=0 或非 Linux 时分配行为与基线一致、语义零影响
 PYADAMAS_IDX_FAST | env | stable | on | 1 | key | docs/experiment-switches.md | R9 下标 unchecked 快路径：无调用直线序列直接寻址、单次使用元素值别名到 Cmp 内存操作数、kind0 存储直接写；默认开，=0 逐字节回退

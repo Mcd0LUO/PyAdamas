@@ -663,10 +663,150 @@ bool Lowerer::lower_append_fill_idiom(While& f) {
     return true;
 }
 
+namespace {
+
+// while 形态切片拷贝惯用法开关（默认开；PYADAMAS_COPY_RANGE_WHILE=0 时降级器
+// 不识别，生成码与基线逐字节一致）。
+bool copy_range_while_enabled() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_COPY_RANGE_WHILE");
+        return !(v != nullptr && v[0] == '0' && v[1] == '\0');
+    }();
+    return on;
+}
+
+}  // namespace
+
+// ── while 形态切片拷贝惯用法（R32）─────────────────────────────────
+//
+// 形态（与 lower_copy_range_idiom 的 for 形态同义，只是把 range 迭代写成 while）：
+//
+//     while i < N:                 # i 是静态 int 局部变量，N 是不含 i 的纯表达式
+//         dst.append(src[i])       # dst/src 静态 list[T]，两侧元素类型相同
+//         i = i + 1                # 或 i += 1 / i = 1 + i（循环体恰好两条语句）
+//
+// 语义上是 dst.extend(src[i0:N])：迭代次数恰好 max(0, N - i0)，正常结束时
+// i == N。逐元素 append 循环 → 一次 pa_list_copy_range（快路径一次扩容 +
+// memcpy + 批量 retain；慢路径逐元素 pa_list_get + prep + append，异常行为
+// 与原循环逐位一致）。fannkuch 每轮排列的 temp 拷贝是这种形态：省掉每轮的
+// 长度检查/容量检查/元素逐个 append 的分支。
+//
+// 安全护栏（全部先于任何 IR 发射，失败不留痕迹）：
+//   1. 循环体只有「一条 append + 一条 i 自增」，且 append 在前（值引用 i，
+//      先自增再 append 的语义不同，必须拒绝），条件恰好 i < N；N 是纯表达式
+//      且不引用 i（每轮求值结果相同；i 每轮 +1 ⇒ 迭代次数恰为 max(0, N-i0)）；
+//   2. i 是普通局部槽（不是 global / cell / env / 推导式槽）。批量版只在正常
+//      结束时把 i 置为 N；中途异常时 i 的中间进度与原循环不同，这种分叉不
+//      可观测需要这些前提（与 for 形态同一口径）；
+//   3. 下标必须恰好是 src[i]；dst/src 静态元素类型相同（同一种机器表示、append
+//      无需元素级转换 —— int→float 这类跨类型转换必须拒绝，否则批量版会按源
+//      种类直接 memcpy/写元素）；
+//   4. 元素类型不是 unknown / Optional / None（unknown 写入要过 prep 定型、
+//      None 会让容器降级种类，批量快路径不复制这些运行时行为；这些形态退回
+//      原循环，宁可少优化）；
+//   5. 当前不在 try/with/finally 里（cleanups 空）。
+bool lower_copy_range_while_idiom(Lowerer& L, While& f) {
+    if (!copy_range_while_enabled()) return false;
+    if (!f.orelse.empty() || !f.cond) return false;
+    if (f.cond->kind != ExprKind::Compare) return false;
+    if (!L.st_->cleanups.empty()) return false;
+    if (f.body.size() != 2) return false;
+
+    // ── 结构匹配：条件 i < N ───────────────────────────────────
+    auto& cmp = static_cast<Compare&>(*f.cond);
+    if (cmp.ops.size() != 1 || cmp.ops[0] != CmpOp::Lt) return false;
+    if (cmp.comparators.size() != 1 || !cmp.left) return false;
+    if (cmp.left->kind != ExprKind::Name) return false;
+    const std::string loop_var = static_cast<Name&>(*cmp.left).id;
+    Expr& bound = *cmp.comparators[0];
+
+    // ── 结构匹配：体 = dst.append(src[i]) 然后 i 自增（顺序固定）────────────
+    // 顺序必须固定：值里引用了循环变量 i，先自增再 append 的语义是
+    // 「追加 src[i+1]」，与批量版「复制 [i0,N)」不同，必须拒绝。
+    if (!f.body[0] || f.body[0]->kind != StmtKind::Expr) return false;
+    const auto& app_es = static_cast<const ExprStmt&>(*f.body[0]);
+    if (!app_es.value || app_es.value->kind != ExprKind::Call) return false;
+    const ExprStmt* app_stmt = &app_es;
+    const Call* app = static_cast<const Call*>(app_es.value.get());
+    if (!f.body[1]) return false;
+    if (fill_inc_name(*f.body[1]) != loop_var) return false;
+    if (!app->func || app->func->kind != ExprKind::Attribute) return false;
+    auto& at = static_cast<Attribute&>(*app->func);
+    if (at.attr != "append" || !at.value || at.value->kind != ExprKind::Name) return false;
+    if (!app->keywords.empty() || app->args.size() != 1 || !app->args[0]) return false;
+    auto& recv = static_cast<Name&>(*at.value);
+    if (recv.id == loop_var) return false;
+    Expr& value = *app->args[0];
+    if (value.kind != ExprKind::Subscript) return false;
+    auto& sub = static_cast<Subscript&>(value);
+    if (!sub.value || sub.value->kind != ExprKind::Name) return false;
+    if (!sub.slice || sub.slice->kind != ExprKind::Name) return false;
+    auto& src = static_cast<Name&>(*sub.value);
+    if (static_cast<Name&>(*sub.slice).id != loop_var) return false;
+    if (src.id == loop_var) return false;
+
+    // ── 类型护栏 ─────────────────────────────────────────────
+    TypePtr ity = L.tc_.type_of(cmp.left.get());
+    TypePtr bty = L.tc_.type_of(&bound);
+    if (!ity || ity->kind != TyKind::Int) return false;
+    if (!bty || bty->kind != TyKind::Int) return false;
+    TypePtr lt = L.tc_.type_of(at.value.get());   // dst
+    TypePtr st = L.tc_.type_of(sub.value.get());  // src
+    if (!lt || lt->kind != TyKind::List || lt->sub.empty() || !lt->sub[0]) return false;
+    if (!st || st->kind != TyKind::List || st->sub.empty() || !st->sub[0]) return false;
+    TypePtr et = st->sub[0];
+    TypePtr dt = lt->sub[0];
+    if (et->kind == TyKind::Unknown || dt->kind == TyKind::Unknown) return false;
+    if (et->kind == TyKind::Optional || dt->kind == TyKind::Optional) return false;
+    if (et->kind == TyKind::None || dt->kind == TyKind::None) return false;
+    if (et->kind != dt->kind) return false;
+    if (!fill_pure_expr(bound) || fill_refs_name(bound, loop_var)) return false;
+    if (L.st_->globals_decl.count(loop_var) || !L.is_local(loop_var)) return false;
+    if (L.is_cell(loop_var) || L.is_env(loop_var) || L.comp_slot(loop_var) >= 0) return false;
+
+    // ── 发射 ─────────────────────────────────────────────────
+    // 求值顺序与原循环一致：先条件（i、N），零迭代时不得求值体的名字。
+    L.cur_line_ = f.line;
+    VReg i0 = L.expr(*cmp.left);
+    VReg nv = L.expr(bound);
+    Inst c;
+    c.op = IrOp::Cmp;
+    c.cop = CmpKind::Lt;
+    c.a = i0;
+    c.b = nv;
+    VReg cc = L.def(t_bool(), std::move(c));
+    const int fast = L.new_block("copyrange.fast");
+    const int end = L.new_block("copyrange.end");
+    Inst br;
+    br.op = IrOp::Branch;
+    br.a = cc;
+    br.target = fast;
+    br.target2 = end;
+    L.emit(std::move(br));
+
+    L.switch_to(fast);
+    L.cur_line_ = app_stmt->line;
+    VReg dv = L.expr(*at.value);
+    VReg sv = L.expr(*sub.value);
+    const int heap = L.write_kind(et);  // 与 append 的 heap 实参同口径（4 = float）
+    L.call_void(RtFn::ListCopyRange, {dv, sv, i0, nv, L.const_int(heap)});
+    // 正常结束：i == N（N <= i0 的零迭代路径保持原值）。
+    L.assign_to(*cmp.left, nv, ity);
+    Inst jf;
+    jf.op = IrOp::Jump;
+    jf.target = end;
+    L.emit(std::move(jf));
+    L.switch_to(end);
+    return true;
+}
+
 void Lowerer::lower_while(While& f) {
     // append 填充惯用法（R11）：while i < N: xs.append(v); i = i + 1
     // → 一次 pa_list_fill。匹配失败不留任何 IR，退回通用循环降级。
     if (lower_append_fill_idiom(f)) return;
+    // while 形态切片拷贝惯用法（R32）：while i < N: dst.append(src[i]); i += 1
+    // → 一次 pa_list_copy_range。匹配失败不留任何 IR，退回通用循环降级。
+    if (lower_copy_range_while_idiom(*this, f)) return;
     int cond = new_block("while.cond");
     int body = new_block("while.body");
     int end = new_block("while.end");

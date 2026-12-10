@@ -259,6 +259,7 @@ std::string toolchain_id() {
                               "PYADAMAS_ORD_INDEX",
                               "PYADAMAS_RC_MARK_ELIDE",
                               "PYADAMAS_CMP_STRCONST",
+                              "PYADAMAS_COPY_RANGE_WHILE",
                               "PYADAMAS_STR_INT_INLINE",
                               "PYADAMAS_INLINE_NONNEG",
                               "PYADAMAS_ILV_GUARD_SLIM",
@@ -271,6 +272,7 @@ std::string toolchain_id() {
                               "PYADAMAS_SLOT_COPY",
                               "PYADAMAS_SLOT_FWD_WIDE",
                               "PYADAMAS_ALIGN_COND",
+                              "PYADAMAS_AND_FUSE",
                               "PYADAMAS_ALIGN_HOTLOOP",
                               "PYADAMAS_BLOCK_LAYOUT",
                               "PYADAMAS_LAYOUT_IRPREF",
@@ -387,16 +389,43 @@ bool toolchain_scoped_module_cache() {
     return on;
 }
 
+// R32（正确性 P0 修复）：模块缓存目录键是否带**源文件路径**。默认开，=0 回退
+// 旧键（旧键 = 模块名 + 模块版本 + 源码内容哈希 [+ 工具链]）。
+//
+// 动机（实测静默错值）：mod.o 里内嵌源文件绝对路径 ——
+//   * `__file__` 全局：lower/lower.cpp:482 把 mod.source_path（= u.path）存成
+//     它的值；
+//   * 调试信息：backend/codegen.cpp:581/604 发 `.Ldbfile: .asciz "<path>"` 与
+//     `.file 1 "<path>"`，ops.cpp 再发 `.loc`。
+// 也就是说**路径是产物的真实输入**：同内容、不同路径会编出不同的 mod.o。
+// 旧键只有「名字 + 版本 + 源码内容哈希」，于是同内容不同路径共用一份缓存：
+// 先 build a/p.py 再 build b/p.py，后者直接命中前者产物（"cached module
+// __entry__"），运行打印 a/p.py。PYADAMAS_NO_PROGCACHE=1 仍复现 ⇒ 缺口在
+// **模块缓存**这一层；progcache 的键由真实链接输入（每个 .o 内容摘要）推导，
+// 路径一进 mod.o 它就自动区分，不需要单独加路径。
+// 修法：把 canonical u.path 的哈希拼进目录键 —— 同一路径重复构建照常命中，
+// 不同路径各有一份产物。manifest 的 source_hash/deps 校验保持不动。
+// 回退：PYADAMAS_INC_PATH=0（键形状回到旧版，会带回上面这个 bug；仅用于
+// A/B 与「旧缓存仍可复用」的过渡）。
+bool path_scoped_module_cache() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_INC_PATH");
+        if (v != nullptr && v[0] == '0' && v[1] == '\0') return false;
+        return true;
+    }();
+    return on;
+}
+
 void set_cache_paths(ModuleUnit& u) {
-    // 键 = 逻辑名 + **源码内容**哈希。
+    // 键 = 逻辑名 + 模块版本 + **源码内容**哈希 [+ 工具链][+ 源路径]。
     //
-    // 旧键是「名字 + 绝对路径哈希」（u.path）：项目一搬家/换机器就全 miss，
-    // 缓存无法共享；而路径本身不携带任何编译输入信息，换个目录不改变产物。
-    // 内容哈希让同一份源码在不同目录命中同一份产物；内容一变键就变，旧目录
-    // 留给后续 GC/手动清理（正确性由 manifest 的 source_hash/deps 校验兜底）。
+    // 用内容哈希而不是直接拼路径：内容一变键就变，旧目录留给后续 GC/手动清理
+    // （正确性由 manifest 的 source_hash/deps 校验兜底）。
     //
-    // 注意：缓存目录里不含路径，所以两个同内容同名的模块共用一个目录；
-    // 原子写 + manifest 逐字段校验保证不会读到别人的产物。
+    // **路径也是输入**（R32 修）：产物里的 `__file__` 与调试信息抄了源文件
+    // 绝对路径，所以同内容不同路径必须各有一份产物 —— 路径段由
+    // path_scoped_module_cache 追加在键尾。原子写 + manifest 逐字段校验继续
+    // 保证并发下不会读到别人的产物。
     // 键里带版本段：版本进 mangling，同源码不同版本编出的符号不同，
     // 不能共用产物（P0 版本恒为 "0"，但键的形状现在定死）。
     std::string key = sanitize_symbol(u.name) + "-v" +
@@ -407,6 +436,11 @@ void set_cache_paths(ModuleUnit& u) {
     // 16 hex。toolchain_id() 是进程内 static，只算一次。
     if (toolchain_scoped_module_cache())
         key += "-t" + pyadamas::hex64(pyadamas::fnv1a64(toolchain_id()));
+    // R32：源路径进键（默认开，=0 回退旧键）。u.path 在 load_program 里已是
+    // canonical_path 结果，与产物里内嵌的路径逐字节一致；因此同一文件经不同
+    // 相对路径/软链访问时仍命中同一份（路径已规范化），不同文件则分开。
+    if (path_scoped_module_cache())
+        key += "-p" + pyadamas::hex64(pyadamas::fnv1a64(u.path));
     u.cache_dir = cache_root() + "/" + key;
     u.asm_path = u.cache_dir + "/mod.s";
     u.obj_path = u.cache_dir + "/mod.o";

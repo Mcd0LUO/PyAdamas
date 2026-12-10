@@ -476,8 +476,12 @@ bool link_program(Program& p, const std::string& output) {
     for (const auto& o : obj_paths) objs += " " + shell_quote(o);
     // -ldl：rt_cffi 的 dlopen/dlsym（glibc 2.34+ 已并入 libc，-ldl 是空壳，
     // 旧 glibc 仍需要）。Win64 目前只做交叉汇编验证，不走这条链接路径。
-    objs += " -lm -ldl";
+    // R32 启动开销：-lm 从对象列表里挪走（见下面 direct-ld 的两遍链接）。
+    // cc 回退路径仍然显式带 -lm：那里不追求短命进程的启动时间，行为与以前
+    // 逐字节一致。
+    objs += " -ldl";
     for (auto& l : p.link_args) objs += " " + shell_quote(l);
+    const std::string libm_arg = " -lm";
     const bool elf_target = std::string_view(target_abi().name) == "x86_64-sysv";
     // --gc-sections（slim 轮）：剥掉用户程序未引用的运行时函数/数据段。
     // PYADAMAS_GC_SECTIONS=1 开启（默认关，灰度）；direct-ld 与 cc 回退两条
@@ -511,13 +515,24 @@ bool link_program(Program& p, const std::string& output) {
     if (elf_target && direct_ld_available() && direct_ld_args_ok(p.link_args)) {
         std::string ld_cmd = direct_ld_prefix() + gc_ld + " -o " + shell_quote(output) + objs + " " +
                              direct_ld_tail();
-        if (std::system(ld_cmd.c_str()) == 0) {
+        // R32（启动开销）：**先不带 -lm 试链**。glibc 2.34+ 把常用数学符号
+        // （ldexp/frexp/fmod/…）并进了 libc，但 `-lm` 排在 `-lc` 之前会先把它们
+        // 解析给 libm，于是每个生成程序都多一个 libm.so NEEDED —— 短命进程
+        // 实测多 ~0.05ms 启动（.so 装载 + 重定位 + 页缺）。不带 -lm 能链上的
+        // 程序（默认路径上的绝大多数）就少这一个依赖；链不上（老 glibc，或
+        // 程序真的用了 math 模块 → 符号只在 libm）再补 -lm 重试一次。
+        if (std::system((ld_cmd + " 2>/dev/null").c_str()) == 0) {
+            store();
+            return true;
+        }
+        if (std::system((ld_cmd + libm_arg).c_str()) == 0) {
             store();
             return true;
         }
         // ld 直接链接失败（环境差异）：不报错，回退 cc 再试一次。
     }
-    std::string cmd = "cc -o " + shell_quote(output) + " -Wl,--eh-frame-hdr" + gc_cc + cc_extra_flags() + objs;
+    std::string cmd = "cc -o " + shell_quote(output) + " -Wl,--eh-frame-hdr" + gc_cc + cc_extra_flags() + objs +
+                      libm_arg;
     if (std::system(cmd.c_str()) != 0) {
         report_error(pa_format("link failed\n       command: {}", cmd), "E4005");
         return false;

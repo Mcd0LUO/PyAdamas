@@ -227,6 +227,7 @@ set(PYADAMAS_SOURCES
   src/opt/cse.cpp
   src/ir/verify.cpp
   src/opt/rc.cpp
+  src/opt/and_chain.cpp
     src/opt/dict_bump.cpp
     src/opt/dict_fuse.cpp
     src/opt/global_promote.cpp
@@ -642,6 +643,16 @@ if(PYADAMAS_DIRECT_LD)
     endif()
     execute_process(COMMAND ${CMAKE_C_COMPILER} -print-search-dirs
                     OUTPUT_VARIABLE _pa_dirs)
+    # R32（启动开销）：unwinder 用静态 libgcc_eh.a 代替动态 libgcc_s.so。
+    # 生成程序只有 traceback/_Unwind 用得到它；静态拷贝零 .so 装载成本
+    # （实测 hello 级程序启动 −0.05ms、−1 个 NEEDED）。找不到 libgcc_eh.a
+    # 时回退原来的动态写法，行为不变。
+    set(_pa_gcc_eh "--push-state --as-needed -lgcc_s --pop-state")
+    execute_process(COMMAND ${CMAKE_C_COMPILER} -print-file-name=libgcc_eh.a
+                    OUTPUT_VARIABLE _pa_gcc_eh_path OUTPUT_STRIP_TRAILING_WHITESPACE)
+    if(_pa_gcc_eh_path MATCHES "/" AND EXISTS "${_pa_gcc_eh_path}")
+      set(_pa_gcc_eh "-Bstatic -lgcc_eh -Bdynamic")
+    endif()
     set(_pa_libdirs "")
     if(_pa_dirs MATCHES "libraries: =([^\n]+)")
       string(REPLACE ":" ";" _pa_list "${CMAKE_MATCH_1}")
@@ -655,7 +666,7 @@ if(PYADAMAS_DIRECT_LD)
       set(PYADAMAS_LD_FLAGS
           "--eh-frame-hdr --build-id -m elf_x86_64 --hash-style=gnu --as-needed -dynamic-linker ${_pa_loader} -pie -z now -z relro${_pa_libdirs} ${_pa_Scrt1.o} ${_pa_crti.o} ${_pa_crtbeginS.o}")
       set(PYADAMAS_LD_TAIL
-          "-lgcc --push-state --as-needed -lgcc_s --pop-state -lc -lgcc --push-state --as-needed -lgcc_s --pop-state ${_pa_crtendS.o} ${_pa_crtn.o}")
+          "-lgcc ${_pa_gcc_eh} -lc -lgcc ${_pa_gcc_eh} ${_pa_crtendS.o} ${_pa_crtn.o}")
       message(STATUS "pyadamas: 直接 ld 链接已启用（${PYADAMAS_LD_EXECUTABLE}）")
     else()
       message(STATUS "pyadamas: 直接 ld 链接探测失败，继续用 cc 链接")
@@ -778,6 +789,20 @@ set_tests_properties(pyadamas_rt_asan_build PROPERTIES
 )
 set_tests_properties(pyadamas_progcache PROPERTIES
   FIXTURES_REQUIRED pyadamas_rt_asan
+)
+
+# 模块缓存路径键（R32 正确性 P0）：mod.o 内嵌源文件绝对路径（__file__ 全局 +
+# `.Ldbfile`/`.file`/`.loc` 调试信息），同内容不同路径不能共用一份模块产物。
+# 旧键只有「名字+版本+内容哈希」→ 先 build a/p.py 再 build b/p.py 时第二个程序
+# 打印 a/p.py（PYADAMAS_NO_PROGCACHE=1 仍复现 = 模块缓存层缺口）。脚本自带
+# PYADAMAS_CACHE_DIR 隔离，不碰仓库/用户的缓存。
+add_test(
+  NAME pyadamas_modcache_path
+  COMMAND "${BASH_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/modcache_path.sh" "$<TARGET_FILE:pyadamas>"
+)
+set_tests_properties(pyadamas_modcache_path PROPERTIES
+  WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+  TIMEOUT 300
 )
 
 # check --imports 的口径（0.486）：模块属性检查必须保持 opt-in（默认打开会因 stdlib

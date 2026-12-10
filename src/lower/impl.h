@@ -251,6 +251,10 @@ void emit_rethrow_from_slots(int ts, int msgs);
     bool lower_copy_range_idiom(For& f, Call& c);
     // append 填充惯用法：while i < N: dst.append(v); i = i + 1 → pa_list_fill。
     bool lower_append_fill_idiom(While& f);
+    // 切片拷贝惯用法（while 形态）：while i < N: dst.append(src[i]); i += 1
+    // → 一次 pa_list_copy_range（与 for k in range(lo,hi) 形态同一运行时入口）。
+    // 实现是 stmt.cpp 的文件内自由函数（Lowerer 方法数预算只降不升）。
+    friend bool lower_copy_range_while_idiom(Lowerer& L, While& f);
     void lower_for_range_obj(For& f, VReg r);
     void lower_for_range_core(For& f, VReg start, VReg stop, VReg step_v, bool dyn_step,
                                int64_t step, const Call* c);
