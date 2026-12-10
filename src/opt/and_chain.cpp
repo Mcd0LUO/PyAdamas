@@ -1,4 +1,4 @@
-// opt/and_chain.cpp —— 短路 and 链的急切求值融合（R32，opt-in：PYADAMAS_AND_FUSE=1 开）
+// opt/and_chain.cpp —— 短路 and 链的急切求值融合（R32 引入，R33 起默认开：PYADAMAS_AND_FUSE=0 回退）
 //
 // 问题（R25/R31 nqueens 画像）：Python 的 if a == 0 and b == 0 and c == 0:
 // 被降级成「比较 → 分支 → 比较 → 分支 → 比较 → 分支」的链。每个比较分支都是
@@ -22,13 +22,20 @@
 //      F 或链外块使用 —— 头块不保证支配 F）；
 //   5. 带异常 handler / 生成器的函数整段不做（CFG 与 landing pad 复杂）。
 //
-// 结论（R32 实测，见 docs/arch/77-r32-nqueens-and-fuse.md）：**默认关**。
-// 只做「合并分支」不做配套的仿射下标强度削减时，nqueens 误预测从 5.84M
-// 降到 1.84M，但循环体每轮 10.8 → 21 条指令（急切下标计算 + OR 中间值
-// 落栈），Ir 171M → 约 272M，墙钟 73.1 → 93-98ms（+28~34%）。墙钟收益的
-// 充分条件是同时把 data[row+c] / data[row-c+n] 的地址计算降成
-// 「基址+固定步长指针」（手写 asm 版：73.29 → 34.56ms，−52.8%）。
-// 开关保留为实验基础设施，等强度削减落地后再默认开。
+// 结论（R33 实测，见 docs/arch/79-r33-affine-ptr.md）：**默认开**。
+// R32 把本 pass 默认关掉的依据有两处问题，R33 都已定位并修掉：
+//   1. R32 的 apply_chain 漏了 `term.target = body`：合并后的唯一分支真边
+//      仍指向链上第一个测试块（变换后它只剩 jump else），链的真分支体因此
+//      不可达、被 prune 删掉。nqueens 的 ILV 守卫链被这样打死后，实际跑的是
+//      fallback（带边界检查）循环 —— R32 测到的 +28~34% 是 fallback 的代价，
+//      不是合并形态的代价；那个 21 条/轮的循环只存在于未被调用的克隆里。
+//   2. 缺配套的两块通用优化（R33 落地）：opt/affine_ptr.cpp 的仿射下标强度
+//      削减（data[iv±C] → 派生指针）与后端 LOAD_BIN_MEM（装载→Bin 内存操作数）。
+// 三块合起来 nqueens：循环 10 条/轮、墙钟 73.2→39.6ms（−45.9%）、pin
+// 1.138→0.612、Bcm 5.84M→1.84M（−68.5%）；代价是 91.7% 的失败迭代上多读两个
+// 数组（Ir +12.2%），端到端墙钟仍是大幅正收益。
+// 另外：链块指令搬进头块时按「搬一块测试块 → 立刻发它的 OR」交错（保证每个
+// load 紧邻消费它的 Bin，后端才能做内存操作数融合），并跳过随后失效的旧 cmp。
 //
 // 不变式：被搬动指令与头块原有指令之间没有 store/调用，因此把 load 提前到
 // 分支之前不改变内存访问的相对顺序；条件链内无副作用，提前求值不可观测。
@@ -46,7 +53,7 @@ namespace {
 bool and_fuse_on() {
     static const bool on = [] {
         const char* v = std::getenv("PYADAMAS_AND_FUSE");
-        return v && v[0] == '1' && v[1] == '\0';
+        return !(v != nullptr && v[0] == '0' && v[1] == '\0');
     }();
     return on;
 }
@@ -215,12 +222,21 @@ bool moved_uses_ok(const IRFunction& fn, const Chain& c) {
     return true;
 }
 
-void apply_chain(IRFunction& fn, const Chain& c) {
-    std::vector<Inst> moved;
-    for (int ti : c.tests) {
-        Block& tb = fn.blocks[static_cast<size_t>(ti)];
-        for (size_t i = 0; i + 1 < tb.insts.size(); ++i)
-            moved.push_back(std::move(tb.insts[i]));
+// 被搬到头块的指令（跳过随后失效的旧比较）。
+void apply_chain(IRFunction& fn, const Chain& c,
+                 const std::unordered_map<VReg, int>& uses) {
+    std::vector<std::vector<Inst>> moved(c.tests.size());
+    for (size_t k = 0; k < c.tests.size(); ++k) {
+        Block& tb = fn.blocks[static_cast<size_t>(c.tests[k])];
+        const VReg tc = tb.insts.back().a;  // 该测试块的旧分支条件
+        for (size_t i = 0; i + 1 < tb.insts.size(); ++i) {
+            // 旧比较只为旧分支服务（单次使用）→ 不搬，否则会挡在新
+            // 「load → OR」相邻对之间，让后端的装载→内存操作数融合失配。
+            if (tb.insts[i].dst == tc && tb.insts[i].op == IrOp::Cmp &&
+                uses.count(tc) && uses.at(tc) == 1)
+                continue;
+            moved[k].push_back(std::move(tb.insts[i]));
+        }
         const int32_t line = tb.insts.empty() ? 0 : tb.insts.back().line;
         tb.insts.clear();
         Inst j;
@@ -232,17 +248,20 @@ void apply_chain(IRFunction& fn, const Chain& c) {
     Block& hb = fn.blocks[static_cast<size_t>(c.head)];
     Inst term = std::move(hb.insts.back());
     hb.insts.pop_back();
-    for (Inst& m : moved) hb.insts.push_back(std::move(m));
     TypePtr it = fn.vreg_ty[static_cast<size_t>(c.vals[0])];
     VReg acc = c.vals[0];
-    for (size_t i = 1; i < c.vals.size(); ++i) {
+    // 按链的顺序「搬一块测试块的指令 + 立刻发出它的 OR」：这样每个条件
+    // 值的生产者（load）紧邻消费者（OR），后端才能把元素装载折成内存操作数
+    //（R33：nqueens 热路径 3 条 load 全部并进 orq 的内存操作数）。
+    for (size_t k = 0; k < c.tests.size(); ++k) {
+        for (Inst& m : moved[k]) hb.insts.push_back(std::move(m));
         const VReg nv = alloc_and_vreg(fn, it);
         Inst ori;
         ori.op = IrOp::Bin;
         ori.bop = BinKind::BitOr;
         ori.dst = nv;
         ori.a = acc;
-        ori.b = c.vals[i];
+        ori.b = c.vals[k + 1];
         ori.ty = it;
         hb.insts.push_back(std::move(ori));
         acc = nv;
@@ -269,6 +288,11 @@ void apply_chain(IRFunction& fn, const Chain& c) {
     ci.ty = c.cond_ty;
     hb.insts.push_back(std::move(ci));
     term.a = cv;
+    // R33 修正：原真边指向链上第一个测试块（变换后它只剩 jump else）。合并后
+    // 的唯一分支必须直接指向 body —— R32 漏了这一步，body 整块因此不可达、
+    // 被 prune 删掉（and 链的真分支体被静默丢弃，opt-in 路径的语义是错的）。
+    term.target = c.body;
+    term.target2 = c.else_blk;
     hb.insts.push_back(std::move(term));
 }
 
@@ -336,12 +360,24 @@ bool and_chain_function(IRFunction& fn) {
             if (last.op == IrOp::Jump) add(last.target);
             else if (last.op == IrOp::Branch) { add(last.target); add(last.target2); }
         }
+        // vreg 使用次数：apply_chain 用它判断旧比较是否随旧分支一起失效。
+        std::unordered_map<VReg, int> uses;
+        for (const Block& b : fn.blocks)
+            for (const Inst& in : b.insts) {
+                auto add = [&](VReg r) {
+                    if (r != kNoReg) ++uses[r];
+                };
+                add(in.a);
+                add(in.b);
+                add(in.c);
+                for (VReg r : in.args) add(r);
+            }
         bool did = false;
         for (int bi = 0; bi < nb && !did; ++bi) {
             Chain c;
             if (!try_match(fn, bi, defs, npred, &c)) continue;
             if (!moved_uses_ok(fn, c)) continue;
-            apply_chain(fn, c);
+            apply_chain(fn, c, uses);
             did = true;
         }
         if (!did) break;

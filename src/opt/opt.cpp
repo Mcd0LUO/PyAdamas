@@ -51,7 +51,7 @@ using namespace optdetail;
 //  27  rc_unknown_specialize       rc_redundant_pairs    静态类型已知的堆值不走 unknown 注册表查询（槽从 unknown 升级后残留的 dec_unknown）；
 //  28  rc_immortal_elide           rc_unknown_specialize RC 惰性值消除（PYADAMAS_RC_IMMORTAL 默认开）：数据流证明 vreg/槽恒为 immortal 对象或 NULL 时删掉其 inc/dec/temp（本来就是空操作）；放所有 CFG/类型变换之后，不改所有权语义
 //  29  list_data_ptr               rc_immortal_elide   热循环 list data 指针提升（PYADAMAS_LIST_PTR 默认开，=0 回退）：同一堆槽的多次 unchecked 下标访问共享 data 指针，提到前置块（并在每次调用后重载）；新建缓存槽由后端优先放 callee-saved。必须是最后一个「改 CFG/访问形态」的变换
-//  30  and_chain                   list_data_ptr       短路 and 链急切求值融合（PYADAMAS_AND_FUSE 默认**关**，=1 才开）：把 cmp.eq(x_i,0) 的链式分支改写成「急切算完所有条件 + OR 成一个值 + 单分支」，消掉数据相关分支；被搬动指令必须纯且不抛（unchecked 下标读/槽读/算术），链长 <=6，body 单前驱。必须晚于 list_data_ptr：先合并会把 data 指针提升打散（实测 nqueens +34%）。默认关的理由见 docs/arch/77：只合并分支不做仿射下标强度削减 = Ir +59% / 墙钟 +28%
+//  30  and_chain                   list_data_ptr       短路 and 链急切求值融合（PYADAMAS_AND_FUSE **默认开**，=0 回退）：把 cmp.eq(x_i,0) 的链式分支改写成「急切算完所有条件 + OR 成一个值 + 单分支」，消掉数据相关分支；被搬动指令必须纯且不抛（unchecked 下标读/槽读/算术），链长 <=6，body 单前驱。必须晚于 list_data_ptr（先合并会把 data 指针提升打散）。R33：修正合并后真边丢失 body 的 bug，并让 OR 与装载交错；配合 affine_ptr（#29 内的收尾）+ LOAD_BIN_MEM 后 nqueens 循环 21→10 条/轮、墙钟 −45.9%、pin 1.138→0.612（docs/arch/79）
 // PASS-ORDER-END
 //
 // 注 1：fold_dce 不用 opt_stats_run 注册（走 opt_stats_observe），在首尾各跑一次：
@@ -531,6 +531,9 @@ void optimize_ir(IRModule& m, int opt_level, int loop_opt, bool inline_opt) {
         for (size_t i = 0; i < m.funcs.size(); ++i)
             opt_stats_run("list_data_ptr", *m.funcs[i], [&] {
                 list_data_ptr_function(*m.funcs[i], shape_inert_final);
+                // R33：把缓存槽进一步升级成仿射派生指针（同一遍的收尾，
+                // 只改 raw 访问的下标形态，不再改 CFG）。
+                affine_ptr_function(*m.funcs[i]);
             });
     }
 

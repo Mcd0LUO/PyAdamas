@@ -244,8 +244,8 @@ void AsmGen::gen_index_unchecked_load(const Inst& in) {
                 }
             }
             const MOperand mem = idx_imm_disp ? op_mem(sp, iop.imm * 8) : op_mem(sp, ireg, 8);
-            if (idx_fast_flags_ & kIdxMemCmpPending) {
-                // 元素只被紧邻的 Cmp 读：别名到元素内存操作数，装载不发。
+            if (idx_fast_flags_ & (kIdxMemCmpPending | kIdxMemBinPending)) {
+                // 元素只被紧邻的 Cmp / Bin 读：别名到元素内存操作数，装载不发。
                 // 地址计算与本条之间没有第三条指令，scratch 不会被改写。
                 idx_mem_alias_ = mem;
                 return;
@@ -288,6 +288,16 @@ void AsmGen::gen_index_unchecked_load(const Inst& in) {
 //   data 在寄存器 → 直接 (base, idx, 8) 寻址，一条 mov；
 //   data 在栈槽（缓存槽没抢到 callee-saved）→ 先装进 scratch_ptr 再寻址。
 // 不参与 R22 的「相邻两条复用 data 指针」——这里本来就没有 data 装载。
+// R33（PYADAMAS_AFFINE_PTR，默认开；=0 逐字节回退）：裸 data 指针访问的常量
+// 下标折成基址位移 —— 仿射指针变换后 d2 的访问就是 P[0]。
+static bool affine_raw_disp_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_AFFINE_PTR");
+        return !(v != nullptr && v[0] == '0' && v[1] == '\0');
+    }();
+    return on;
+}
+
 void AsmGen::gen_index_unchecked_load_raw(const Inst& in) {
     idx_fast_flags_ &= ~kIdxUncheckedPrevOk;
     idx_mem_alias_.clear();
@@ -300,12 +310,28 @@ void AsmGen::gen_index_unchecked_load_raw(const Inst& in) {
         breg = sp;
     }
     const MOperand& iop = src_mop(in.b);
-    MReg ireg = iop.kind == MOperandKind::Reg ? iop.reg : kMRegNone;
-    if (ireg == kMRegNone || ireg == breg) {
-        emit2(MOp::kMovq, iop, r1);
-        ireg = r1;
+    // R33（PYADAMAS_AFFINE_PTR 的配套）：常量下标直接折成基址位移，省掉
+    //「立即数装进下标寄存器」一条。仿射指针变换后 d2 的访问就是 P[0]。
+    const bool idx_imm_disp =
+        affine_raw_disp_on() && iop.kind == MOperandKind::Imm &&
+        iop.imm >= -(int64_t{1} << 28) && iop.imm <= (int64_t{1} << 28);
+    MOperand mem;
+    MReg ireg = kMRegNone;
+    if (idx_imm_disp) {
+        mem = op_mem(breg, iop.imm * 8);
+    } else {
+        ireg = iop.kind == MOperandKind::Reg ? iop.reg : kMRegNone;
+        if (ireg == kMRegNone || ireg == breg) {
+            emit2(MOp::kMovq, iop, r1);
+            ireg = r1;
+        }
+        mem = op_mem(breg, ireg, 8);
     }
-    const MOperand mem = op_mem(breg, ireg, 8);
+    if (idx_fast_flags_ & kIdxMemBinPending) {
+        // R33：元素只被紧随的整数 Bin 读 → 装载不发，别名到元素内存操作数。
+        idx_mem_alias_ = mem;
+        return;
+    }
     if (ir_is_float(in.ty)) {
         emit2(MOp::kMovsd, mem, kXmm0);
         move_fp(dst_mop(in.dst), mreg_operand(kXmm0));

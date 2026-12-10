@@ -227,6 +227,7 @@ set(PYADAMAS_SOURCES
   src/opt/cse.cpp
   src/ir/verify.cpp
   src/opt/rc.cpp
+  src/opt/affine_ptr.cpp
   src/opt/and_chain.cpp
     src/opt/dict_bump.cpp
     src/opt/dict_fuse.cpp

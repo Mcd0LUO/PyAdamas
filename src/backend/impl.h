@@ -220,6 +220,7 @@ struct GuardChainPlan {
 constexpr uint8_t kIdxMemCmpPending = 1;    // 元素别名待紧邻 Cmp 消费
 constexpr uint8_t kIdxUncheckedReuse = 2;   // block 循环置位：下一条可复用 data 指针
 constexpr uint8_t kIdxUncheckedPrevOk = 4;  // 上一条 unchecked 下标以 scratch_ptr 收尾
+constexpr uint8_t kIdxMemBinPending = 8;    // 元素别名待紧邻 Bin 消费（R33）
 
 class AsmGen : public EmitSink, public ValueQuery, public SlotQuery {
     // 向量化器（backend/vect_planner*）现在是同模块的后端 pass：它需要的分析/
