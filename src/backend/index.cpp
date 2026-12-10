@@ -376,6 +376,15 @@ void AsmGen::gen_index_store_unchecked(const Inst& in) {
     label(done);
 }
 
+// R33（PYADAMAS_AFFINE_PTR）：裸 data 指针访问的常量下标折成基址位移。
+static bool affine_raw_disp_on_idx() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_AFFINE_PTR");
+        return !(v != nullptr && v[0] == '0' && v[1] == '\0');
+    }();
+    return on;
+}
+
 // R26：裸 data 指针基址的 unchecked 存储（opt/loop.cpp 的 list data 指针提升）。
 // pass 只对 imm==1（kind0 已证）且值确定是标量的 IndexStoreUnchecked 打标记，
 // 与上面 imm==1 的纯 mov 快路径同构：不需要 list 对象的 kind 元数据，
@@ -392,12 +401,22 @@ void AsmGen::gen_index_unchecked_store_raw(const Inst& in) {
         breg = sp;
     }
     const MOperand& iop = src_mop(in.b);
-    MReg ireg = iop.kind == MOperandKind::Reg ? iop.reg : kMRegNone;
-    if (ireg == kMRegNone || ireg == breg) {
-        emit2(MOp::kMovq, iop, r1);
-        ireg = r1;
+    // R33：常量下标折成基址位移（与装载路径同一套判据）。
+    const bool idx_imm_disp =
+        affine_raw_disp_on_idx() && iop.kind == MOperandKind::Imm &&
+        iop.imm >= -(int64_t{1} << 28) && iop.imm <= (int64_t{1} << 28);
+    MReg ireg = kMRegNone;
+    MOperand dst_mem;
+    if (idx_imm_disp) {
+        dst_mem = op_mem(breg, iop.imm * 8);
+    } else {
+        ireg = iop.kind == MOperandKind::Reg ? iop.reg : kMRegNone;
+        if (ireg == kMRegNone || ireg == breg) {
+            emit2(MOp::kMovq, iop, r1);
+            ireg = r1;
+        }
+        dst_mem = op_mem(breg, ireg, 8);
     }
-    const MOperand dst_mem = op_mem(breg, ireg, 8);
     const MOperand& vop = src_mop(in.c);
     if (is_fp(in.c)) {
         if (vop.kind == MOperandKind::Reg && vop.reg >= kXmm0 && vop.reg <= kXmm15) {

@@ -95,6 +95,7 @@
 - **R31 自举 asm3（2026-12-11）**：[arch/75-r31-asm3.md](arch/75-r31-asm3.md)（`// %` 除法序列 + 常数除数魔数强度削减 + 位运算/`**`/`not`/AugAssign；canonical asm 50/50 逐字节、e2e canonical 接受 5/36→14/36；tests/run 真语料持平 1/736，负结论与下一层缺口）
 - **R32 自举 asm4（2026-12-11）**：[arch/77-r32-asm4.md](arch/77-r32-asm4.md)（帧记录 owned/scan/scan_mask + str/list 运行时调用 + RC 内联序列 + libstdc++ std::sort 复刻；canonical asm 50/50→73/73 逐字节、e2e canonical 接受 14/36→23/36；tests/run 1/736→5/736，负结论与下一层缺口）
 - **R30 自举 canonical 全链（2026-12-11）**：[arch/73-r30-lower.md](arch/73-r30-lower.md)（`selfhost/lower.py`：AST→忠实 stage0 IR→asm，29/29 中间 IR 与 asm 双逐字节；e2e 15/15 零回归）
+- **R33 仿射指针（2026-12-11）**：[arch/79-r33-affine-ptr.md](arch/79-r33-affine-ptr.md)（仿射下标强度削减 + 装载→Bin 内存操作数融合 + and_chain 真分支修复；nqueens pin 1.138→0.612、墙钟 −45.9%、Bcm −68.5%；17/19 例 asm 不变、三开关 =0 逐字节回退）
 - **R32 结果（2026-12-11）**：[arch/78-r32-results.md](arch/78-r32-results.md)（canonical 73/73、启动 −19.4%、fasta/sieve/fib 反超 Go、cache 路径键修复）
 - **R33 自举运行期 I/O（2026-12-11）**：[arch/79-r33-ioglue.md](arch/79-r33-ioglue.md)（native open/read/write/ord/chr/sys.argv/str 数据面；io e2e 10/10、auto 10/10、canonical fail-closed 10/10、负例 3/3；lexer.py 首 blocker→ClassDef，缺口量化）
 - **R33 退出全局根释放改道 RcDecExit（2026-12-11）**：[arch/79-r33-exit-dec-elide.md](arch/79-r33-exit-dec-elide.md)（修 R27 回滚：借用分析认 RcDecExit；binary_trees Ir −17.4%、墙钟 −8.3%，obj_dispatch 恢复基线）

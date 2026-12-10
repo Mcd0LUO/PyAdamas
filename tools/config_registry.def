@@ -31,7 +31,9 @@
 #   python3 tools/check_config_registry.py
 
 PYADAMAS_ALIGN_CHECK | env | diagnostic | off | 1 | key | docs/stack-alignment.md | 每个函数入口插入 rsp 对齐自检（不齐 ud2），用于定位栈对齐破坏；会改 asm，已进缓存键
-PYADAMAS_AND_FUSE | env | experimental | off | 1 | key | docs/arch/77-r32-nqueens-and-fuse.md | R32 短路 and 链急切求值融合（opt-in）：cmp.eq(x_i,0) 的链式分支改写成「急切算完 + OR 合并 + 单分支」。单独开会把 nqueens Ir +59%/墙钟 +28%（缺仿射下标强度削减），默认关；手写 asm 配套后 −52.8% 墙钟
+PYADAMAS_AND_FUSE | env | experimental | on | 1 | key | docs/arch/77-r32-nqueens-and-fuse.md | R32/R33 短路 and 链急切求值融合：cmp.eq(x_i,0) 的链式分支改写成「急切算完 + OR 合并 + 单分支」，消掉数据相关分支。R32 单独开负收益（nqueens 墙钟 +28%）；R33 配套仿射指针（AFFINE_PTR）+ 装载→Bin 内存操作数融合后转正，默认开，=0 逐字节回退
+PYADAMAS_LOAD_BIN_MEM | env | experimental | on | 1 | key | docs/arch/77-r32-nqueens-and-fuse.md | R33：单次使用的 unchecked 下标装载直接作为紧随整数 Bin 的内存操作数（元素装载整条不发，`orq (base,idx,8),%rax`）；中间只允许「发射 0 条」的槽读/常量与同组装载，raw 装载要求基址在寄存器。与 R31 IDX_BIN_MEM（成对装载）、LEN_CMP、STG_FWD 的判据互不重叠；默认开，=0 逐字节回退
+PYADAMAS_AFFINE_PTR | env | experimental | on | 1 | key | docs/arch/77-r32-nqueens-and-fuse.md | R33：list data 缓存槽的仿射下标强度削减 —— 循环内 data[iv ± C] 的缓存槽改存派生指针（coef=+1 存 data+C*8；coef=-1 前置求值并在 iv 写块里每轮推进 ±K*8），访问降成「派生指针+iv」或「派生指针[0]」；判据 fail-closed（唯一前置/回边、iv 唯一写且形如 iv±K、写块支配回边、该槽循环内无重载、全部 raw 访问同式）。18 例基准里只改 nqueens；默认开，=0 逐字节回退。依赖 LIST_PTR：后者 =0 时本遍同样不跑
 PYADAMAS_ALIGN_COND | env | stable | on | 1 | key | docs/experiment-switches.md | 循环头 32B 对齐只给以条件分支结尾的候选块；=0 回退到「回边目标一律对齐」（nqueens 热 continue 落点每轮 3 条 nop 被消掉，−7.6% Ir）
 PYADAMAS_ALIGN_HOTLOOP | env | experimental | on | 1 | key | - | 只在守卫链融合实际生效的函数里，把真自然循环头（支配分析回边目标）对齐到 64B 并在顺序落入时用显式 jmp 跨过填充，让热循环地址与前面代码尺寸解耦（nqueens 守卫链融合墙钟 90.9→77.3ms）；默认产物（融合关）逐字节不变，=0 时融合路径回到 R18
 PYADAMAS_CHECK_NATIVE_SIGS | env | stable | on | 0 | n-a | docs/self-hosting.md | R16：check 模式对项目代码导入的原生模块按声明式签名表解析接口（与 build 同口径），让跨模块契约拿到真实类型；签名表缺成员/关键字时按 unknown 放行（前端宽、后端严）。=0 回退到原生模块一律 unknown（R15 行为）
