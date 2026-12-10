@@ -161,6 +161,15 @@ done
 |---|---|---|---|---|
 | `PYADAMAS_HUGEPAGE` | **开**（Linux；非 Linux 为 no-op） | 运行时 `runtime/rt_list.c`（`list_data_huge_hint`，首次调用读一次 env） | **默认开（R14，待 lead 闸门）** | 大块（≥2 MiB）列表 data 缓冲在 malloc/realloc 后 `madvise(MADV_HUGEPAGE)`。动机是缺页 + dTLB：40 MB flags 是 1 万页 4 KiB，L2 TLB（~1.5K 项）全 miss，且逐个 4 KiB 缺页；2 MiB 页把两者一起消掉。**pyadamas 产物实测**（私有 build/dev 构建，`taskset -c 24`，开/关交错 min-of-N，loadavg 33–43）：N=5M 180.70 vs 204.45 ms（**−11.6%**）、N=50M 2784.58 vs 3056.49 ms（**−8.9%**）、N=500k 8.08 vs 8.13 ms（−0.6%，12 基准口径，噪声内）；缺页数 N=50M 98323→1743（−98%）、maxrss 392504→392056 KB（页表节省略大于 2 MiB 取整）、输出逐字节一致（开/关、CPython）。C 同算法微基准同向复现（5M −11.4%、50M −12.2%）。复测（loadavg 5.6，min-of-9/3）：5M −5.3%、50M −10.7%，方向一致。`=0` 关闭；任何平台/内核拒绝都静默跳过。**风险**：2 MiB 粒度（2–4 MiB 分配可多驻留 ≤2 MiB，实测净减）；改的是运行时对象 → 需 lead 跑 ASan 全量 + 首次构建 modcache 全 miss（~60 s）。ASan 单例（`build --asan` + `hugepage_list.py`）已自测绿（0 报错、输出一致），全量 771 待 lead。 |
 
+### R24：2 MiB 对齐分配（同一开关 `PYADAMAS_HUGEPAGE`，默认开）
+
+R14 的实现只在 `malloc` 返回块的内区间做 `madvise`。但 glibc 给 4 MiB 块的地址几乎不可能 2 MiB 对齐，THP 无法整 PMD 生效——这就是 R14 在 N=500k（4 MiB flags）只测到 −0.6% 的原因。R24 改为：≥2 MiB 的列表大块用 `aligned_alloc(2 MiB, 向上取整到 2 MiB)` + `madvise(MADV_HUGEPAGE)`（`runtime/rt_list.c` 的 `list_buf_alloc_big`），PMD 边界与对齐点重合、整块由 2 MiB 页覆盖；对齐块的 realloc 非法，`list_buf_grow` 的大块路径改为「新分配 + 拷贝 + 归还旧块」（`list_buf_wants_huge` / `list_buf_is_huge_aligned` 判据，huge 关时走原 realloc 快路径）。
+
+- C 微基准（4 MiB、500k 元素填 1）：minflt **1044 → 70**（cpu-min 5.65 → 2.36 ms）；`aligned_alloc` 但不 madvise 仍 1045（madvise-mode THP 必须有提示）。
+- pyadamas 产物（sieve N=500k，私有 build，taskset 绑核，wait4 CPU 时间 + minflt）：旧 rt.o cpu-min 6.61 ms / minflt 1216 → 新 rt.o **4.68 ms / 240（−29%）**；`PYADAMAS_HUGEPAGE=0` 时 6.52 ms / 1215（= 基线，回退口径一致）。负载窗口 loadavg≈28 的交错 A/B：wall-min 13.29 → 10.54 ms（**−21%**）、cpu 12.38 → 9.83 ms；hp=0 14.06 ms。
+- 语义：对齐块仍由 `free()` 归还（不引入 mmap 所有权标记），GC 清扫 / 缓冲池 / `pa_gc_defer_free` 路径全部沿用 `free`；分配失败回退 `malloc`。非 Linux / `=0` / 分配失败时分配行为与基线一致。`sieve` 输出 41538 与开/关、CPython 逐字节一致。
+- 风险/待验证：≥2 MiB 的请求按 2 MiB 向上取整（4.1 MiB→6 MiB 多驻留 ≤2 MiB）；ASan 下 `aligned_alloc`+`madvise` 需 lead 跑 ASan 全量（建议用例：`tests/run` 中含大列表的用例 + sieve/append_fill 系列）。
+
 **负结论（同轮）**：跨步散射内层循环的软件预取（`prefetchw`，按 `q + D*p` 提前 D 个元素，C 微基准）不可靠——N=5M 一次交错实测 92.6→54.9 ms（−41%），复测 81.5→74.4 ms（D=16，−9%），但 N=50M 同样改法 1793→2023/2282 ms（**+13%~+27%**，D=4/8/16 全负）；THP 打开后 50M 仍负。前置条件：大步长跨页下预取目标离使用点太远（D·p·8 B 可达数百 KB），预取自身的 RFO 挤占 MSHR 且换不回 L1 命中。故本轮不实现编译器侧预取（要做需按 p 量级 + 工作集大小做运行期分支，风险高于收益）。
 
 ## -O3 预设（0.847）
