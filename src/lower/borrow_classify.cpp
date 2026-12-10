@@ -20,6 +20,9 @@ RtClass classify_rt(RtFn f, int& recv) {
         case RtFn::ListSort: case RtFn::ListExtend: case RtFn::ListInplaceRepeat:
         case RtFn::ListSliceAssign: case RtFn::ListSliceDel: case RtFn::ListDelIndex:
         case RtFn::ListCopyRange: case RtFn::ListFill:
+        // R20：B2 的原地后缀收缩也改根容器（释放被丢弃区间的元素引用）。
+        // 借用安全由 borrow.cpp 的 shrink liveness 检查兜住，不能当 Pure。
+        case RtFn::ListSelfSuffix:
             return RtClass::ListMut;
         case RtFn::RandShuffle: case RtFn::RandGShuffle:
             recv = 1; return RtClass::ListMut;
