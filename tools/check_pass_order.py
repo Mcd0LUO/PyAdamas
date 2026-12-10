@@ -25,7 +25,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OPT_CPP = os.path.join(ROOT, 'src', 'opt', 'opt.cpp')
 
-# O1/O2 pass 固定顺序（25 个 opt_stats_run；19 个不同变换）。
+# O1/O2 pass 固定顺序（26 个 opt_stats_run；20 个不同变换）。
 # 改这里 = 改契约：必须同步改 src/opt/opt.cpp 顶部契约表，并在提交信息里说明理由。
 EXPECTED = [
     'inline#1',
@@ -35,6 +35,7 @@ EXPECTED = [
     'exc_direct',
     'licm',
     'forward_slot_loads#1',
+    'unroll_const_loops',
     'forward_global_loads',
     'fuse_dict_bump',
     'fuse_dict_tryget',

@@ -16,6 +16,9 @@ def basename(path: str) -> str: pass
 def dirname(path: str) -> str: pass
 def normpath(path: str) -> str: pass
 def abspath(path: str) -> str: pass
+# 相对路径（CPython 签名里 start 默认 os.curdir），运行期按 abspath 归一化后
+# 按组件求公共前缀，纯字符串算法。
+def relpath(path: str, start: str = ".") -> str: pass
 def expanduser(path: str) -> str: pass
 def realpath(path: str) -> str: pass
 def splitext(path: str) -> tuple[str, str]: pass

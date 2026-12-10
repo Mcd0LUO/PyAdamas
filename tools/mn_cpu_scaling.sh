@@ -1,12 +1,12 @@
 #!/bin/bash
 # P2 基线度量（0.850）：M=1/2/4/8 下两类 vthread 工作负载的墙钟。
 #
-# 目的：给「真 M:N（CPU 并行）」定基线——当前 P1.b 有 GIL，CPU-bound 工作负载
-# 应当近似**不随 M 扩展**（这是 P2 要解决的问题）；sleep-bound 负载由 vthread
-# 定时器协作，M=1 也能重叠（P1 已经拿到的部分）。
+# 目的：给「真 M:N（CPU 并行）」定基线——R18 起 GIL 已彻底删除，M>1 一律并发，
+# CPU-bound 工作负载应当随 M 扩展（跨 M 只传标量的负载）；sleep-bound 负载由
+# vthread 定时器协作，M=1 也能重叠。
 #
 # 0.863 加第三列 iso_ms：**隔离模式**（PYADAMAS_VT_ISOLATE=1）的标量负载——跨 M 只传
-# 标量，是将来「per-M 隔离堆 + 去 GIL」真正能并行的形态，当前仍受 GIL 限制。
+# 标量，是 per-M 隔离堆下真正能并行的形态。
 #
 # 用法：bash tools/mn_cpu_scaling.sh [build-dir]   （默认 build/lead）
 set -u
@@ -102,9 +102,6 @@ bench() {
         t0=$(date +%s%N)
         if [ "${3:-}" = "iso" ]; then
             PYADAMAS_VT_ISOLATE=1 PYADAMAS_VT_M=$m "$bin" >/dev/null 2>&1
-        elif [ "${3:-}" = "nogil" ]; then
-            # 0.889：隔离 + per-M 堆 + 去 GIL 的 CPU 并行（实验开关）。
-            PYADAMAS_VT_ISOLATE=1 PYADAMAS_VT_NO_GIL=1 PYADAMAS_VT_M=$m "$bin" >/dev/null 2>&1
         else
             PYADAMAS_VT_M=$m "$bin" >/dev/null 2>&1
         fi
@@ -115,7 +112,7 @@ bench() {
     echo "$best"
 }
 
-printf '%-6s %12s %12s %12s %12s\n' M cpu_ms sleep_ms iso_ms nogil_ms
+printf '%-6s %12s %12s %12s\n' M cpu_ms sleep_ms iso_ms
 for m in 1 2 4 8; do
-    printf '%-6s %12s %12s %12s %12s\n' "$m" "$(bench "$TMP/cpu" $m)" "$(bench "$TMP/sleep" $m)" "$(bench "$TMP/iso" $m iso)" "$(bench "$TMP/iso" $m nogil)"
+    printf '%-6s %12s %12s %12s\n' "$m" "$(bench "$TMP/cpu" $m)" "$(bench "$TMP/sleep" $m)" "$(bench "$TMP/iso" $m iso)"
 done

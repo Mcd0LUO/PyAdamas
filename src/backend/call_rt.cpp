@@ -244,6 +244,7 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
         case RtFn::ReprBytes:     // P4 块4：(bytes*) -> str*
         case RtFn::SysSetRecursionLimit:
         case RtFn::SysExit:
+        case RtFn::SysExitStr:
         case RtFn::PrintStr:
         case RtFn::PrintBytes:
         case RtFn::RandNew:
@@ -452,6 +453,8 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
         case RtFn::OsAccess:
         case RtFn::OsMakedirs:
         case RtFn::OsPathSamefile:
+        case RtFn::OsPathRelpath:
+        case RtFn::PathRglob:
         case RtFn::RandGetrandbits:
         case RtFn::OsRename:
         case RtFn::TimeStrptime:

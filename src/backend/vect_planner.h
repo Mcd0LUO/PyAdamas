@@ -39,6 +39,11 @@ struct AffBase {
     int64_t coef = 1;
     int64_t off_max = 0;
     int64_t off_min = 0;
+    // 同一基址键下 coef==0（循环内不变下标）访问的 off 上界；-1 = 没有这类
+    // 访问。coef>0 的上界守卫要乘 (n-1)，不能把 coef==0 的 off 也算进去（那会
+    // 产生恒失败的静态守卫：i 展开后 b[i*7+6] 的常量 13 与 b[j*7+*] 合并后
+    // 要求 len>41，而实际只需 >34）。
+    int64_t off_max_c0 = -1;
 };
 struct AffEq {
     VReg x = kNoReg;
@@ -205,6 +210,17 @@ struct VAvx2Ctx {
     int stride_slot = -1;         // 步长 p 的槽（退出时把 JREG 还原成 q）
     const std::string* vec = nullptr;   // SSE2 2-lane 循环标签（回退目标）
     bool int_ok = false;      // 体块全是 int 值（无任何 VecF/InvF/float acc）
+    // ── R18：AVX2 4-lane 浮点（backend/vect_avx2.cpp 的 vect_avx2f_emit）──
+    // 浮点体块里的整数中间值走 4-lane i64；intfast 集合（32 位守卫快路径）
+    // 命中时用单条 vpmuludq / vpsrlq / pshufd+vcvtdq2pd（与 SSE2 2-lane
+    // 同一份判据，只是宽度从 2 变 4），未命中回退通用 i64 重建序列。
+    // 集合按 resolve_src 后的规范 vreg 记录，故经 resolve 回调查。
+    const std::unordered_set<VReg>* intfast_mul = nullptr;
+    const std::unordered_set<VReg>* intfast_div = nullptr;
+    const std::unordered_set<VReg>* intfast_conv = nullptr;
+    const std::function<VReg(VReg)>* resolve = nullptr;
+    MReg two32 = kMRegNone;   // 通用 Convert 折算常量 2^32（setup 已铺 2 lane）
+    bool fastfloat = false;   // 浮点 packed 累加（不保序）→ 4-lane 不接管
 };
 
 class VectPlanner {
@@ -222,6 +238,7 @@ public:
             // std::function 回调查寄存器；xmm_of 现在是方法，这里存绑定 this
             // 的适配器（跨文件接口 VAvx2Ctx 保持不变）。
             xmm_of_fn = [this](VReg v) { return xmm_of(v); };
+            resolve_fn = [this](VReg v) { return resolve_src(v); };
         }
         // 方法体里沿用的类型别名（与 backend/vect.cpp 的局部别名同义）。
         using Red = VRed;
@@ -268,6 +285,9 @@ public:
         MReg JVEC = kMRegNone;                  // 归纳变量物化寄存器
         std::unordered_map<VReg, MReg> tmp_reg; // 临时值 → xmm
         std::function<MReg(VReg)> xmm_of_fn;    // xmm_of 的跨文件适配器（见构造）
+        // resolve_src 的跨文件适配器（R18：AVX2 4-lane 浮点按规范 vreg 查
+        // intfast 集合）。
+        std::function<VReg(VReg)> resolve_fn;
 
         // ── 分析结果（角色 / 逻辑数组 / 守卫 / 基址）──
         std::unordered_map<VReg, char> nonindex_use;   // 非下标使用点（P5b）
@@ -330,6 +350,7 @@ public:
         std::string vexit512;         // AVX-512 段的出口标签（与 vexit 同址）
         std::string vexitf;          // AVX-512F 浮点 map 段出口标签（与 vexit 同址）
         bool avx2 = false;            // 是否发了 AVX2 4-lane 段
+        bool avx2f = false;           // R18：是否发了 AVX2 4-lane 浮点段
         bool avx512 = false;          // 是否发了 AVX-512 8-lane 段
         bool avx512f = false;         // 是否发了 AVX-512F 8-lane 浮点 map 段
 
@@ -438,6 +459,9 @@ public:
     bool vect_affine_guard(const MOperand& list_obj, const AffBase& b,
                            const MOperand& n_op, const std::string& tail,
                            VGuardProv* P = nullptr);
+    // coef==0（循环内不变下标）的一次性区间守卫 0 <= inv + off < len。
+    bool vect_affine_guard_c0(const MOperand& list_obj, VReg inv, MOperand inv_src,
+                              int64_t off, const std::string& tail, VGuardProv* P);
     void vect_affine_base(const MOperand& list_obj, const AffBase& b, MReg reg,
                           VGuardProv* P = nullptr);
     void vect_affine_inv_eq(const AffEq& eq, const std::string& tail,

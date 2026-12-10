@@ -624,6 +624,11 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
             for (size_t i = 0; i + 1 < nb; ++i)
                 layout_next_[static_cast<size_t>(emit_order[i])] = emit_order[i + 1];
         }
+        // PYADAMAS_GUARD_CHAIN（opt-in，默认关）：守卫链融合发射计划。不改 IR/CFG，
+        // 只在发射期把「纯计算前导块 + ilv.chk 检查链」当一个虚拟块重新调度；
+        // 计划无效（判据不成立/开关关）时发射路径与基线逐字节相同。
+        GuardChainPlan guard_chain;
+        const bool guard_chain_ok = plan_guard_chain(f, emit_order, &guard_chain);
         if (!layout_reordered && align_cond_on()) {
             for (size_t bi = 1; bi < f.blocks.size(); ++bi) {
                 if (!loop_header[bi]) continue;
@@ -691,9 +696,22 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
                 // 上游代码尺寸变化仍会把热循环的 uop 挤出 DSB（obj_dispatch
                 // 实测 MITE uops +176M、cycles +9%）；32 字节对齐后大部分恢复。
                 // 64 字节无进一步收益（DSB 组冲突不由入口对齐 alone 解决）。
+                // 融合链整体在 guard 块位置发射；链里的检查块没有链外前驱，
+                // 不发射（否则会出现不可达的重复指令）。
+                if (guard_chain_ok && bi == guard_chain.next_real &&
+                    guard_chain.tail == bi && !prev_falls)
+                    prev_falls = true;  // 融合序列末尾会顺序落入本块
                 if (loop_header[static_cast<size_t>(bi)] &&
                     (!layout_reordered || !prev_falls))
                     line(".p2align 5");
+                if (guard_chain_ok && bi == guard_chain.guard) {
+                    label(block_label(bi));
+                    emit_guard_chain(f, guard_chain);
+                    continue;
+                }
+                if (guard_chain_ok && static_cast<size_t>(bi) < guard_chain.skip.size() &&
+                    guard_chain.skip[static_cast<size_t>(bi)])
+                    continue;
                 label(block_label(bi));
                 gen_block(f.blocks[static_cast<size_t>(bi)]);
             }

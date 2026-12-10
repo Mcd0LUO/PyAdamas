@@ -163,6 +163,7 @@ set(PYADAMAS_SOURCES
   src/lower/gen_spill.cpp
   src/opt/opt.cpp
   src/opt/forward.cpp
+  src/opt/unroll.cpp
   src/opt/cse.cpp
   src/ir/verify.cpp
   src/opt/rc.cpp
@@ -196,6 +197,7 @@ src/opt/intloop.cpp
             src/backend/block_shim.cpp
   src/backend/layout.cpp
   src/backend/fuse.cpp
+  src/backend/guard_fuse.cpp
   src/backend/comment.cpp
   src/backend/ops.cpp
             src/backend/ops_cmp.cpp
@@ -212,6 +214,7 @@ src/opt/intloop.cpp
   src/backend/vect.cpp
   src/backend/vect_affine.cpp
   src/backend/vect_avx2.cpp
+  src/backend/vect_avx2f.cpp
   src/backend/vect_avx512.cpp
   src/backend/vect_gates.cpp
   src/backend/vect_hoist.cpp

@@ -84,10 +84,19 @@
     // 每轮推进 4p、以 q+3p < n 为条件。失败返回 false 且**一个字节都不发**
     //（SSE2 2-lane 循环照旧）。实现在 backend/vect_avx2.cpp。
     bool vect_avx2_scatter_emit(const VAvx2Ctx& ctx, std::string* vexit);
+    // R18：AVX2 4-lane 浮点（PYADAMAS_AVX2F，默认开）。浮点 map（逐元素独立）
+    // 与**保序**浮点归约（lane 0..3 顺序 addsd，与标量/SSE2 2-lane 逐位一致）
+    // 发 ymm；浮点体块里的整数中间值走 4-lane i64 / intfast 快路径。入口读
+    // pa_cpu_avx2 派发，失败跳 SSE2 2-lane；成功循环后 vzeroupper 跳出口
+    //（余 0..3 个元素交标量尾按原语义处理）。失败返回 false 且一个字节不发。
+    bool vect_avx2f_emit(const VAvx2Ctx& ctx, std::string* vexit);
     // 8-lane AVX-512（0.741）：同一份计划，失败/无 AVX512 时跳 fallback 标签。
     bool vect_avx512_emit(const VAvx2Ctx& ctx, std::string* vexit, const std::string& fallback);
-    // 8-lane AVX-512F 纯浮点 map（无归约）：失败/无 AVX512 时跳 *c.vec。
-    bool vect_avx512f_emit(const VAvx2Ctx& ctx, std::string* vexit);
+    // 8-lane AVX-512F 纯浮点 map（无归约）：失败/无 AVX512 时跳 fallback
+    //（R18 起可指向 AVX2 4-lane 浮点入口；调用方保证该标签存在或为空串时
+    // 由发射器自己跳 *c.vec）。
+    bool vect_avx512f_emit(const VAvx2Ctx& ctx, std::string* vexit,
+                           const std::string& fallback = std::string());
 
     // 仿射下标解析（递归；depth 仅防病态深链）。成功 = 可折进寻址的仿射式。
     AffIdx vect_affine_index(VReg v, const std::vector<int>& jalias,

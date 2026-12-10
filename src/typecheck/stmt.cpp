@@ -19,6 +19,21 @@ static const char* kStructTimeImmutable =
 
 static void pattern_capture_names(const Pattern& p, std::vector<std::string>& out);
 
+
+// sys.exit(...) / exit(...) / quit(...) 是 noreturn：CPython 抛 SystemExit。
+// 只用于控制流收窄（`if not m: sys.exit(1)` 之后 m 一定非 None），不改变生成代码。
+static bool is_noreturn_exit_stmt(const Stmt& s) {
+    if (s.kind != StmtKind::Expr) return false;
+    auto& es = static_cast<const ExprStmt&>(s);
+    if (!es.value || es.value->kind != ExprKind::Call) return false;
+    auto& c = static_cast<const Call&>(*es.value);
+    if (auto* a = dynamic_cast<const Attribute*>(c.func.get()))
+        return a->attr == "exit" && a->value && a->value->kind == ExprKind::Name &&
+               static_cast<const Name&>(*a->value).id == "sys";
+    if (auto* n = dynamic_cast<const Name*>(c.func.get()))
+        return n->id == "exit" || n->id == "quit";
+    return false;
+}
 bool TypeChecker::block_exits(const std::vector<StmtPtr>& body) {
     if (body.empty()) return false;
     auto& last = *body.back();
@@ -28,6 +43,9 @@ bool TypeChecker::block_exits(const std::vector<StmtPtr>& body) {
         case StmtKind::Break:
         case StmtKind::Continue:
             return true;
+        case StmtKind::Expr:
+            // 提前退出的 None 守卫：`if not m: sys.exit(1)` 之后按「m 非 None」收窄。
+            return is_noreturn_exit_stmt(last);
         case StmtKind::If: {
             auto& f = static_cast<If&>(last);
             // 没有 else 的 if 不算离开（可能整条都不执行）

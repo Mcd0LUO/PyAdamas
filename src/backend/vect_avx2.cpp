@@ -33,6 +33,7 @@
 // 执行，不存在「谁把谁的 xmm 写坏」的问题。
 #include <charconv>
 #include "backend/impl.h"
+#include "backend/vect_avx2_util.h"
 
 #include <climits>
 #include <cstdio>
@@ -110,6 +111,33 @@ bool vect_avx2_scatter_unroll_on() {
     return on;
 }
 
+// R18：AVX2 4-lane 浮点路径（PYADAMAS_AVX2F，默认开）。
+//
+// 范围：浮点 map（Load / 浮点 Bin / MapStore，逐元素独立）与**保序**浮点
+// 归约（s += e：按 lane 0..3 的顺序逐条 addsd/subsd 累加，与标量/SSE2 2-lane
+// 逐位一致）。浮点体块里的整数中间值（归纳变量物化、int 加/乘/除 2^m、
+// int→float 折算）走 4-lane i64；intfast 集合命中时用单条 vpmuludq / vpsrlq /
+// pshufd+vcvtdq2pd，未命中走与 SSE2 同一份通用 i64 重建/折算序列。
+//
+// 运行时派发读 pa_cpu_avx2（运行时构造函数写好；0 = 无 AVX2/未初始化），失败
+// 跳 SSE2 2-lane；成功循环后 vzeroupper 跳出口（余 0..3 个元素交标量尾）。
+// 形态证不出来（跨步访问/重复地址累加写/整数归约/sqrt/栈上累加器/寄存器不够）
+// 时返回 false 且**一个字节都不发**，SSE2 路径照旧。=0 时产物与基线逐字节相同。
+bool vect_avx2f_on() {
+    static const bool on = [] {
+        const char* e = std::getenv("PYADAMAS_AVX2F");
+        return !(e != nullptr && std::strcmp(e, "0") == 0);
+    }();
+    return on;
+}
+
+// 编译期开关：PYADAMAS_AVX2=0 时不发 4-lane（只发 SSE2），默认开。
+// 运行时有没有 AVX2 由 pa_cpu_avx2 在派发点判断，这里只管「发不发」。
+bool avx2_compile_on() {
+    const char* v = std::getenv("PYADAMAS_AVX2");
+    return !(v != nullptr && v[0] == '0' && v[1] == '\0');
+}
+
 namespace {
 
 // 4-lane 体的一条步骤。分析期把寄存器/偏移全部定死，发射期只做文本展开，
@@ -143,33 +171,7 @@ struct Avx2Step {
     int64_t moff = 0;
 };
 
-// 编译期开关：PYADAMAS_AVX2=0 时不发 4-lane（只发 SSE2），默认开。
-// 运行时有没有 AVX2 由 pa_cpu_avx2 在派发点判断，这里只管「发不发」。
-bool avx2_compile_on() {
-    const char* v = std::getenv("PYADAMAS_AVX2");
-    return !(v != nullptr && v[0] == '0' && v[1] == '\0');
-}
 
-std::string xr(MReg r) { return std::string(mreg_name(r)); }          // %xmmN
-std::string yr(MReg r) {                                             // %ymmN
-    return "%ymm" + std::to_string(static_cast<int>(r) - static_cast<int>(kXmm0));
-}
-
-// disp(%base,%index,scale) —— 与 op_mem(base,index,scale,disp) 同字节。
-std::string mem_op(int64_t disp, MReg base, MReg idx, int scale) {
-    std::string s = std::to_string(disp);
-    s += '(';
-    s += mreg_name(base);
-    s += ',';
-    s += mreg_name(idx);
-    s += ',';
-    s += std::to_string(scale);
-    s += ')';
-    return s;
-}
-
-bool in_xmm_pool(MReg r) { return r >= kXmm0 && r <= kXmm15; }
-bool gpr_scratch_ok(MReg r) { return r != kMRegNone && r != kRax && r >= kRax && r <= kR15; }
 
 }  // namespace
 
@@ -894,5 +896,19 @@ bool AsmGen::vect_avx2_scatter_emit(const VAvx2Ctx& c, std::string* vexit) {
     emit_jmp(MOp::kJmp, vexit_lbl);
     return true;
 }
+
+// ── R18：AVX2 4-lane 浮点 map / 保序浮点归约（PYADAMAS_AVX2F，默认开）────────
+//
+// 与 vect_avx2_emit 同一套「计划 → 运行时派发 → 4-lane 循环」框架，区别：
+//   * 只接**浮点**体块（int_ok==false）：整数体块由 vect_avx2_emit 的整数
+//     路径处理（优先），这里不抢；
+//   * 浮点归约保持**保序**语义：表达式按 4 lane 并行算，累加仍按 lane 0..3
+//     顺序逐条 addsd/subsd 进标量累加器（r.XT），与标量/SSE2 2-lane 逐位一致；
+//   * 浮点累加器本身就是标量 xmm（与 SSE2 出口共用），出口不需要水平求和，
+//     只需 vzeroupper 后跳出口，余 0..3 个元素交标量尾按原语义处理。
+//
+// 判据全部是 IR 结构（VRole/VAccess/类型/使用关系），没有基准名或循环形状
+// 特判。寄存器沿用 2-lane 的分配结果（ymmN 与 xmmN 是同一物理寄存器），
+// 发射前 dry-run 完：任何一条证不出来就返回 false、零字节。
 
 }  // namespace pyadamas

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """tools/netbench/stress.py —— M>1 网络 IO 稳定性 / 唤醒延迟 / 功能一致性矩阵（R17）。
 
-背景：R16 的 M>1 空闲 spin（PYADAMAS_VT_SPIN，默认 25µs）只测了 NO_GIL=1。GIL 模式
-（M>1 + PYADAMAS_VT_NO_GIL=0，逃生口）此前从未压测；本脚本把「M × NO_GIL × SPIN ×
-场景」全矩阵跑一遍，区分：硬失败（abort/SEGV/挂死/输出不符）与墙钟抖动，并单独量
+背景：R17 起 M>1 空闲 spin（PYADAMAS_VT_SPIN，默认 25µs）与真并发共用同一套调度；
+R18 彻底删除 GIL 后，M>1 的唯一形态就是无 GIL 并发。本脚本把「M × SPIN × 场景」
+矩阵跑一遍，区分：硬失败（abort/SEGV/挂死/输出不符）与墙钟抖动，并单独量
 ping-pong RTT 的 p50/p99。
 
 口径（与 tools/netbench/gate.py 一致，不重建编译器）：
@@ -36,8 +36,7 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 import gate  # 复用 build_rt.sh 口径、输出解析、绑核规则、LDFLAGS
 
-# spin 臂：default=不设 PYADAMAS_VT_SPIN（用运行期默认；NO_GIL 25µs / GIL 模式自动关）；
-# "0"/"25"=显式设置预算（GIL 模式下显式值被 R17 自动门槛忽略，除非 --force-gil-spin）。
+# spin 臂：default=不设 PYADAMAS_VT_SPIN（用运行期默认 25µs）；"0"/"25"=显式设置预算。
 
 # 稳定性矩阵场景：选 4 条覆盖唤醒路径的场景（与 gate.py 的 STAB 同参数）。
 SCEN = [
@@ -138,8 +137,6 @@ def run_once(exe, env, m, args):
     e = dict(os.environ)
     e.update(env)
     e["PYADAMAS_VT_M"] = str(m)
-    if getattr(args, "force_gil_spin", False):
-        e["PYADAMAS_VT_SPIN_GIL"] = "1"
     cmd = gate.pin_args(args, m) + [exe]
     t0 = time.time()
     try:
@@ -184,57 +181,55 @@ def matrix(args, variants, iters):
     l0 = loadavg()
     for name, env in SCEN:
         for m in args.ms:
-            for nogil in args.nogils:
-                for spin in args.spins:
-                    env2 = dict(env)
-                    env2["PYADAMAS_VT_NO_GIL"] = str(nogil)
-                    env2.update(spin_env(spin))
-                    plan = [("new", iters)]
-                    if "base" in variants:
-                        plan.append(("base", args.base_iters))
-                    # 轮流交错 new/base（每轮各跑一次）：共享机负载漂移下，
-                    # 失败率/耗时对比仍是同窗口样本，避免「先跑的一方吃高负载」。
-                    seq = []
-                    for i in range(max(n for _, n in plan)):
-                        for var, n in plan:
-                            if i < n:
-                                seq.append(var)
-                    acc = {var: {"st": {}, "ns": [], "errs": {}} for var, _ in plan}
-                    for var in seq:
-                        r = run_once(args.exes[var], env2, m, args)
-                        a = acc[var]
-                        a["st"][r["status"]] = a["st"].get(r["status"], 0) + 1
-                        if r.get("err"):
-                            a["errs"][r["err"]] = a["errs"].get(r["err"], 0) + 1
-                        if r["status"] == "ok":
-                            a["ns"].append(r["ns"])
+            for spin in args.spins:
+                env2 = dict(env)
+                env2.update(spin_env(spin))
+                plan = [("new", iters)]
+                if "base" in variants:
+                    plan.append(("base", args.base_iters))
+                # 轮流交错 new/base（每轮各跑一次）：共享机负载漂移下，
+                # 失败率/耗时对比仍是同窗口样本，避免「先跑的一方吃高负载」。
+                seq = []
+                for i in range(max(n for _, n in plan)):
                     for var, n in plan:
-                        a = acc[var]
-                        ok = a["st"].get("ok", 0)
-                        fails = n - ok
-                        row = {"scenario": name, "m": m, "nogil": nogil,
-                               "spin": spin, "variant": var, "iters": n,
-                               "ok": ok, "fail": fails,
-                               "fail_pct": 100.0 * fails / max(1, n),
-                               "statuses": a["st"], "errors": a["errs"],
-                               "ns": cell_stats(a["ns"])}
-                        rows.append(row)
-                        if fails:
-                            print("  FAIL %-6s M=%d ng=%d spin=%-7s %-4s %d/%d %s %s" %
-                                  (name, m, nogil, spin, var, fails, n,
-                                   {k: v for k, v in a["st"].items() if k != "ok"},
-                                   list(a["errs"])[:2]))
+                        if i < n:
+                            seq.append(var)
+                acc = {var: {"st": {}, "ns": [], "errs": {}} for var, _ in plan}
+                for var in seq:
+                    r = run_once(args.exes[var], env2, m, args)
+                    a = acc[var]
+                    a["st"][r["status"]] = a["st"].get(r["status"], 0) + 1
+                    if r.get("err"):
+                        a["errs"][r["err"]] = a["errs"].get(r["err"], 0) + 1
+                    if r["status"] == "ok":
+                        a["ns"].append(r["ns"])
+                for var, n in plan:
+                    a = acc[var]
+                    ok = a["st"].get("ok", 0)
+                    fails = n - ok
+                    row = {"scenario": name, "m": m,
+                           "spin": spin, "variant": var, "iters": n,
+                           "ok": ok, "fail": fails,
+                           "fail_pct": 100.0 * fails / max(1, n),
+                           "statuses": a["st"], "errors": a["errs"],
+                           "ns": cell_stats(a["ns"])}
+                    rows.append(row)
+                    if fails:
+                        print("  FAIL %-6s M=%d spin=%-7s %-4s %d/%d %s %s" %
+                              (name, m, spin, var, fails, n,
+                               {k: v for k, v in a["st"].items() if k != "ok"},
+                               list(a["errs"])[:2]))
     elapsed = time.time() - t0
     print("")
     print("== 稳定性矩阵（每格 iters 次；失败=abort/SEGV/挂死/输出不符）==")
-    hdr = ("%-7s %2s %4s %7s %5s %5s %8s %8s %8s %8s %8s" %
-           ("scen", "M", "ng", "spin", "var", "iters", "fail%", "min_ms", "med_ms", "p99_ms", "max_ms"))
+    hdr = ("%-7s %2s %7s %5s %5s %8s %8s %8s %8s %8s" %
+           ("scen", "M", "spin", "var", "iters", "fail%", "min_ms", "med_ms", "p99_ms", "max_ms"))
     print(hdr)
     print("-" * len(hdr))
     for r in rows:
         s = r["ns"] or {}
-        print("%-7s %2d %4d %7s %5s %5d %7.1f%% %8s %8s %8s %8s" %
-              (r["scenario"], r["m"], r["nogil"], r["spin"], r["variant"], r["iters"],
+        print("%-7s %2d %7s %5s %5d %7.1f%% %8s %8s %8s %8s" %
+              (r["scenario"], r["m"], r["spin"], r["variant"], r["iters"],
                r["fail_pct"],
                "%.2f" % (s["min"] / 1e6) if s else "-",
                "%.2f" % (s["med"] / 1e6) if s else "-",
@@ -250,51 +245,47 @@ def latency(args):
     l0 = loadavg()
     print("")
     print("== ping-pong RTT 分布（每行 = 1 次进程的样本分位，取 lat_runs 次的中位）==")
-    hdr = ("%2s %4s %7s %6s %9s %9s %9s %9s %9s" %
-           ("M", "ng", "spin", "runs", "p50_us", "p90_us", "p99_us", "p999_us", "max_us"))
+    hdr = ("%2s %7s %6s %9s %9s %9s %9s %9s" %
+           ("M", "spin", "runs", "p50_us", "p90_us", "p99_us", "p999_us", "max_us"))
     print(hdr)
     print("-" * len(hdr))
-    arms = [(m, ng, spin) for m in args.lat_ms
-            for ng in args.nogils for spin in args.spins]
+    arms = [(m, spin) for m in args.lat_ms for spin in args.spins]
     per = {a: [] for a in arms}
     fails = {a: 0 for a in arms}
     # 交错跑各臂（每轮把全部臂各跑一次）：共享机负载漂移下仍可横向比较分位。
     for i in range(args.lat_runs):
         for a in arms:
-            d = run_lat_once(args, a[0], a[1], a[2])
+            d = run_lat_once(args, a[0], a[1])
             if d:
                 per[a].append(d)
             else:
                 fails[a] += 1
-    for m, ng, spin in arms:
-        xs = per[(m, ng, spin)]
+    for m, spin in arms:
+        xs = per[(m, spin)]
 
         def med(k):
             ys = sorted(x[k] for x in xs if x.get(k))
             return int(statistics.median(ys)) if ys else 0
 
-        row = {"m": m, "nogil": ng, "spin": spin, "runs": len(xs),
-               "fails": fails[(m, ng, spin)],
+        row = {"m": m, "spin": spin, "runs": len(xs),
+               "fails": fails[(m, spin)],
                "p50_us": med("p50") / 1e3, "p90_us": med("p90") / 1e3,
                "p99_us": med("p99") / 1e3, "p999_us": med("p999") / 1e3,
                "max_us": med("max") / 1e3}
         rows.append(row)
-        print("%2d %4d %7s %6d %9.2f %9.2f %9.2f %9.2f %9.2f" %
-              (m, ng, spin, len(xs), row["p50_us"], row["p90_us"],
+        print("%2d %7s %6d %9.2f %9.2f %9.2f %9.2f %9.2f" %
+              (m, spin, len(xs), row["p50_us"], row["p90_us"],
                row["p99_us"], row["p999_us"], row["max_us"]))
     print("elapsed %.1fs；loadavg %.2f -> %.2f" % (time.time() - t0, l0, loadavg()))
     return rows
 
 
-def run_lat_once(args, m, nogil, spin):
-    env = {"NIO_ROUNDS": str(args.lat_rounds), "NIO_SIZE": "8",
-           "PYADAMAS_VT_NO_GIL": str(nogil)}
+def run_lat_once(args, m, spin):
+    env = {"NIO_ROUNDS": str(args.lat_rounds), "NIO_SIZE": "8"}
     env.update(spin_env(spin))
     e = dict(os.environ)
     e.update(env)
     e["PYADAMAS_VT_M"] = str(m)
-    if getattr(args, "force_gil_spin", False):
-        e["PYADAMAS_VT_SPIN_GIL"] = "1"
     cmd = gate.pin_args(args, m) + [args.exes["lat_new"]]
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, env=e, timeout=args.timeout)
@@ -343,17 +334,16 @@ def functional(args):
         order_only = 0
         total = 0
         for m in args.ms:
-            for nogil in args.nogils:
-                for i in range(args.func_iters):
-                    total += 1
-                    got = run_case(exe, m, args, case, nogil=nogil)
-                    if got != ref:
-                        # 已知 M>1 无 GIL 的跨 M 打印交错（R16 记录 220_vthread 同类）：
-                        # 行序不同但行多重集相同 → 算「行序抖动」，不算内容不一致。
-                        if got[0] == ref[0] and sorted(got[1].splitlines()) == sorted(ref[1].splitlines()):
-                            order_only += 1
-                        else:
-                            bad.append("M=%d ng=%d run=%d" % (m, nogil, i))
+            for i in range(args.func_iters):
+                total += 1
+                got = run_case(exe, m, args, case)
+                if got != ref:
+                    # 已知 M>1 并发的跨 M 打印交错（R16 记录 220_vthread 同类）：
+                    # 行序不同但行多重集相同 → 算「行序抖动」，不算内容不一致。
+                    if got[0] == ref[0] and sorted(got[1].splitlines()) == sorted(ref[1].splitlines()):
+                        order_only += 1
+                    else:
+                        bad.append("M=%d run=%d" % (m, i))
         results.append({"case": case, "runs": total, "fail": len(bad),
                         "order_only": order_only, "bad": bad[:5]})
         if bad:
@@ -367,11 +357,9 @@ def functional(args):
     return results
 
 
-def run_case(exe, m, args, case, nogil=None, repeat=1):
+def run_case(exe, m, args, case, repeat=1):
     env = dict(os.environ)
     env["PYADAMAS_VT_M"] = str(m)
-    if nogil is not None:
-        env["PYADAMAS_VT_NO_GIL"] = str(nogil)
     cmd = gate.pin_args(args, m) + [exe]
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=args.timeout)
@@ -389,11 +377,8 @@ def main():
     ap.add_argument("--base", action="store_true", help="追加附 HEAD 运行期对照（rt_base.o）")
     ap.add_argument("--base-iters", type=int, default=20, help="对照运行期每格轮数")
     ap.add_argument("--ms", default="2,3,8")
-    ap.add_argument("--nogils", default="0,1")
     ap.add_argument("--spins", default="0,25",
                     help="spin 臂，逗号分隔：default / 0 / µs 预算（default=不设环境变量）")
-    ap.add_argument("--force-gil-spin", action="store_true",
-                    help="设置 PYADAMAS_VT_SPIN_GIL=1（复现 GIL+spin 已知不安全路径）")
     ap.add_argument("--pin", default="auto")
     ap.add_argument("--timeout", type=float, default=30.0)
     ap.add_argument("--latency", action="store_true", help="只跑 RTT 分位测量")
@@ -410,7 +395,6 @@ def main():
         sys.exit("stress: --worktree 不是 pyadamas 仓库: " + a.worktree)
     validate_pin(a.pin)
     a.ms = [int(x) for x in a.ms.split(",")]
-    a.nogils = [int(x) for x in a.nogils.split(",")]
     a.spins = [x.strip() for x in a.spins.split(",") if x.strip()]
     a.lat_ms = [int(x) for x in a.lat_ms.split(",")]
     global SCEN

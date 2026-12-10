@@ -286,6 +286,104 @@ PyAdamasStr* pa_os_path_abspath(PyAdamasStr* s) {
     return out;
 }
 
+/* os.path.relpath(path, start=".")：CPython 的 posixpath 语义（两边先 abspath
+   归一化，再按组件找公共前缀）。纯字符串算法，不碰文件系统；path 为空时与
+   CPython 一样抛 ValueError。start 缺省由降级层填 "."。 */
+PyAdamasStr* pa_os_path_relpath(PyAdamasStr* path, PyAdamasStr* start) {
+    if (!path || path->len == 0) pa_raise_c("ValueError", "no path specified");
+    int start_owned = 0;
+    if (!start) {
+        start = str_new(".", 1);
+        start_owned = 1;
+    }
+    pa_gc_pin(start);
+    PyAdamasStr* pabs = (path->len > 0 && path->data[0] == '/')
+                            ? pa_os_path_normpath(path)
+                            : pa_os_path_abspath(path);
+    pa_gc_pin(pabs);
+    PyAdamasStr* sabs = (start->len > 0 && start->data[0] == '/')
+                            ? pa_os_path_normpath(start)
+                            : pa_os_path_abspath(start);
+    pa_gc_pin(sabs);
+
+    /* 数组件。两边都是绝对路径（abspath 的结果），开头的 '/' 之后才是组件。 */
+    int64_t sn = 0, pn = 0, k = 0;
+    while (k < sabs->len) {
+        while (k < sabs->len && sabs->data[k] == '/') ++k;
+        if (k >= sabs->len) break;
+        ++sn;
+        while (k < sabs->len && sabs->data[k] != '/') ++k;
+    }
+    k = 0;
+    while (k < pabs->len) {
+        while (k < pabs->len && pabs->data[k] == '/') ++k;
+        if (k >= pabs->len) break;
+        ++pn;
+        while (k < pabs->len && pabs->data[k] != '/') ++k;
+    }
+    int64_t* sst = (int64_t*)malloc(sizeof(int64_t) * (size_t)(sn > 0 ? sn : 1));
+    int64_t* sln = (int64_t*)malloc(sizeof(int64_t) * (size_t)(sn > 0 ? sn : 1));
+    int64_t* pst = (int64_t*)malloc(sizeof(int64_t) * (size_t)(pn > 0 ? pn : 1));
+    int64_t* pln = (int64_t*)malloc(sizeof(int64_t) * (size_t)(pn > 0 ? pn : 1));
+    if (!sst || !sln || !pst || !pln) panic_c("out of memory");
+    k = 0;
+    for (int64_t c = 0; c < sn; ++c) {
+        while (k < sabs->len && sabs->data[k] == '/') ++k;
+        int64_t st = k;
+        while (k < sabs->len && sabs->data[k] != '/') ++k;
+        sst[c] = st;
+        sln[c] = k - st;
+    }
+    k = 0;
+    for (int64_t c = 0; c < pn; ++c) {
+        while (k < pabs->len && pabs->data[k] == '/') ++k;
+        int64_t st = k;
+        while (k < pabs->len && pabs->data[k] != '/') ++k;
+        pst[c] = st;
+        pln[c] = k - st;
+    }
+    int64_t common = 0;
+    while (common < sn && common < pn) {
+        if (sln[common] != pln[common] ||
+            memcmp(sabs->data + sst[common], pabs->data + pst[common],
+                   (size_t)sln[common]) != 0)
+            break;
+        ++common;
+    }
+
+    /* 结果 = "../" × (sn-common) + path 的剩余组件；空结果按 CPython 返回 "."。 */
+    int64_t need = 2;
+    for (int64_t c = common; c < sn; ++c) need += 3;
+    for (int64_t c = common; c < pn; ++c) need += pln[c] + 1;
+    char* buf = (char*)malloc((size_t)need + 1);
+    if (!buf) panic_c("out of memory");
+    int64_t pos = 0;
+    for (int64_t c = common; c < sn; ++c) {
+        if (pos) buf[pos++] = '/';
+        buf[pos++] = '.';
+        buf[pos++] = '.';
+    }
+    for (int64_t c = common; c < pn; ++c) {
+        if (pos) buf[pos++] = '/';
+        memcpy(buf + pos, pabs->data + pst[c], (size_t)pln[c]);
+        pos += pln[c];
+    }
+    if (pos == 0) buf[pos++] = '.';
+    PyAdamasStr* out = str_new(buf, pos);
+    free(buf);
+    free(sst);
+    free(sln);
+    free(pst);
+    free(pln);
+    pa_gc_unpin(sabs);
+    pa_gc_unpin(pabs);
+    pa_gc_unpin(start);
+    pa_rc_dec(sabs);
+    pa_rc_dec(pabs);
+    if (start_owned) pa_rc_dec(start);
+    return out;
+}
+
 PyAdamasStr* pa_os_path_expanduser(PyAdamasStr* s) {
     if (s->len == 0 || s->data[0] != '~') return str_new(s->data, s->len);
     int64_t i = 1;

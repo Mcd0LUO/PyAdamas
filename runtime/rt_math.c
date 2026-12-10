@@ -390,6 +390,16 @@ PyAdamasStr* pa_sys_executable(void) {
 }
 
 void pa_sys_exit(int64_t code) { exit((int)code); }
+
+/* sys.exit(str) —— CPython 语义：把 str 打到 stderr（带换行）后 exit(1)。
+   注意 pyadamas 没有 SystemExit 异常对象：这里直接 exit，try/finally 不执行
+   （与既有 pa_sys_exit 相同口径，文档记录为已知限制）。 */
+void pa_sys_exit_str(PyAdamasStr* msg) {
+    if (msg && msg->len > 0) fwrite(msg->data, 1, (size_t)msg->len, stderr);
+    fputc('\n', stderr);
+    fflush(stderr);
+    exit(1);
+}
 /* sys.float_info（0.520 B 部分）：属性走原生 getter（float 与 int 分开），值就是
    <float.h> 的 DBL_*，与 CPython 同机同 libc，所以逐位相同。which：0=epsilon 1=max
    2=min（f64）；0=dig 1=mant_dig 2=max_exp 3=max_10_exp 4=min_exp 5=min_10_exp
@@ -508,8 +518,8 @@ void pa_print_sep(void) { fputc(' ', stdout); }
 void pa_print_flush(void) { fflush(stdout); }
 void pa_print_end(void) {
     fputc('\n', stdout);
-    /* 0.900：无 GIL 下退出/异常打印可能紧接着发生，行结束即落 fd，避免半行。 */
-    if (pa_vt_no_gil_mode()) fflush(stdout);
+    /* 0.900：M>1 并发模式下退出/异常打印可能紧接着发生，行结束即落 fd，避免半行。 */
+    if (pa_mt_concurrent_mode()) fflush(stdout);
 }
 
 void pa_panic(PyAdamasStr* msg) {
@@ -549,4 +559,3 @@ int64_t pa_pow_i64(int64_t base, int64_t exp) {
 
 /* abs(int)：回绕语义和整数加减一致。 */
 int64_t pa_abs_i64(int64_t v) { return v < 0 ? -v : v; }
-

@@ -91,7 +91,9 @@
  - **MIR 层 + live-interval 寄存器分配原型（P-A，2026-12-09）**：[arch/26-mir-design.md](arch/26-mir-design.md)（MIR 数据模型、IR→MIR 转换子集、区间包络、线性扫描 RA、verifier、接线与回退点）
 - **R5 结果（2026-12-09）**：[arch/37-r5-results.md](arch/37-r5-results.md)（向量尾 hi-only 再发、上界折叠；nbody Ir −24%）
 - **R7 结果（2026-12-09）**：[arch/42-r7-results.md](arch/42-r7-results.md)（nbody 余量、前向融合、str(int) 驻留；wordfreq −29%）
+- **R18 结果（2026-12-10）**：[arch/57-r18-results.md](arch/57-r18-results.md)（GIL 彻底移除、AVX2 4-lane double、常量循环展开；spectral −51.1%、nbody −21.7%）
 - **R17 结果（2026-12-10）**：[arch/55-r17-results.md](arch/55-r17-results.md)（UTF-8 码点修复、GIL+spin 修正、nbody sqrtpd、自举 16/16；nbody 实测已快于 Go）
+- **R18 常量循环展开（unrollconst，2026-12-10）**：[arch/56-r18-unrollconst.md](arch/56-r18-unrollconst.md)（常量 trip 外层循环全展开 + 仿射基址 coef==0 守卫拆分；nbody Ir −21.7%）
 - **R16 结果（2026-12-10）**：[arch/54-r16-results.md](arch/54-r16-results.md)（EXPORT_INFER 根因修复、M>1 spin、签名表、release-o2；net M=8 2.05~2.09×）
 - **R15 结果（2026-12-10）**：[arch/53-r15-results.md](arch/53-r15-results.md)（str 内联、net 收包缓冲、块内临时池修复；str_build −15.4%、net stream +14~29%）
 - **R14 结果（2026-12-10）**：[arch/51-r14-results.md](arch/51-r14-results.md)（借用分析默认开、join/list-suffix、大页、dataclass v3；obj_dispatch −49%、queue_sim −33%）

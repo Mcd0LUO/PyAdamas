@@ -283,6 +283,18 @@ VReg Lowerer::lower_method_native(Attribute& at, Call& c, VReg recv, TypePtr rec
             push_temp(v);
             return v;
         }
+        if (at.attr == "rglob") {
+            // rglob(pattern) == glob("**/" + pattern)：运行期入口自己拼前缀，
+            // 复用同一个 glob 引擎的 ** 分枝。
+            if (!count(1)) return const_none();
+            VReg pat = expr(*c.args[0]);
+            pat = coerce(pat, tc_.type_of(c.args[0].get()), t_str());
+            TypePtr rt = tc_.type_of(&c);
+            if (!rt || rt->kind != TyKind::List) rt = mk_list(new_ty(TyKind::Path));
+            VReg v = call_runtime(RtFn::PathRglob, rt, {recv, pat});
+            push_temp(v);
+            return v;
+        }
         if (at.attr == "with_suffix") {
             if (!count(1)) return const_none();
             VReg suf = expr(*c.args[0]);

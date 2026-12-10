@@ -201,7 +201,9 @@ inline TypePtr resolve_type(DeclAnnotationParser& ap, Expr* e, int line,
     if (!e) pydecl::fail(line, what + " needs a type annotation");
     TypePtr t = ap.parse(e, line);
     if (!t) pydecl::fail(line, what + ": cannot parse the type annotation");
-    if (t->kind == TyKind::Unknown) {
+    // 联合类型也是 kind==Unknown（成员表在 sub 里），它是**合法**注解，不能按
+    // 「解析失败」处理：int | str 这类声明要能写进 .pysig。
+    if (t->kind == TyKind::Unknown && !is_union_ty(t)) {
         // 只有显式写 unknown/Any/object 才允许留在 unknown 域。其它名字
         // （拼错、Protocol、未登记的类）一律报错：native 签名静默退化成
         // unknown 会让调用点不再 coerce，运行期按错的 ABI 传参。

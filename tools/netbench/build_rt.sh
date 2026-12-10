@@ -13,16 +13,17 @@ mkdir -p "$OUT"
 objs=""
 for p in $PARTS; do objs="$objs $RT/rt_$p.o"; done
 ld -r -o "$OUT/rt_base.o" $objs
-# new: 只重编译改动的 TU（本 worktree 的 rt_net.c / rt_vthread.c）
-newnet=""
-for p in net vthread; do
+# new: 只重编译改动的 TU（R18 删 GIL 动了 core/math/net/vthread；其余仍用基线对象）
+CHANGED="core math net vthread"
+for p in $CHANGED; do
   cc $CFLAGS -c "$WT/runtime/rt_$p.c" -o "$OUT/rt_${p}_new.o"
 done
 objs2=""
 for p in $PARTS; do
-  if [ "$p" = net ]; then objs2="$objs2 $OUT/rt_net_new.o"
-  elif [ "$p" = vthread ]; then objs2="$objs2 $OUT/rt_vthread_new.o"
-  else objs2="$objs2 $RT/rt_$p.o"; fi
+  case " $CHANGED " in
+    *" $p "*) objs2="$objs2 $OUT/rt_${p}_new.o" ;;
+    *) objs2="$objs2 $RT/rt_$p.o" ;;
+  esac
 done
 ld -r -o "$OUT/rt_new.o" $objs2
 echo "rt_base.o / rt_new.o 就绪: $OUT"

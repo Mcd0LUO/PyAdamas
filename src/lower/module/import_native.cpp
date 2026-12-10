@@ -207,12 +207,32 @@ VReg Lowerer::lower_popen(Call& c) {
     return v;
 }
 
-/* subprocess.run("cmd", shell=True)：第一个位置参数是字符串时，包成单元素
-   列表再走和列表一样的签名。列表参数走通用路径（bind_args）。 */
+/* subprocess.run(...)：参数全部手工装配（5 个运行期实参，flags/modes 打包）。
+   - 第一个位置实参：str 包成单元素列表（shell=True 的常见形态），list/tuple
+     /unknown 原样传（tuple 与 list 同布局）。CPython 的 subprocess.run(*popenargs)
+     只把第 1 个位置实参当 argv，其余位置实参本实现仍要求用关键字传。
+   - stdout=/stderr=/stdin= 收 None（继承）、PIPE(-1)/STDOUT(-2)/DEVNULL(-3)，
+     以及 file 对象（取 fileno() 交给子进程 dup2）。CPython 里 CompletedProcess
+     只在 PIPE 时有 stdout/stderr 文本；这里未捕获时运行期返回空串。 */
 VReg Lowerer::lower_subprocess_run(Call& c) {
-    VReg s = expr(*c.args[0]);
-    VReg argv = call_runtime(RtFn::StrWrapList, mk_list(t_str()), {s});
-    push_temp(argv);
+    if (c.args.empty()) {
+        err(c.line, c.col, "subprocess.run() needs an argument list");
+        return const_none();
+    }
+    TypePtr at = tc_.type_of(c.args[0].get());
+    VReg argv;
+    if (at && at->kind == TyKind::Str) {
+        VReg s = expr(*c.args[0]);
+        argv = call_runtime(RtFn::StrWrapList, mk_list(t_str()), {s});
+        push_temp(argv);
+    } else {
+        if (at && at->kind != TyKind::List && at->kind != TyKind::Tuple &&
+            at->kind != TyKind::Unknown)
+            err(c.args[0]->line, c.args[0]->col,
+                pa_format("subprocess.run() expects a str or a list of str, got '{}'",
+                            type_name(at)));
+        argv = expr(*c.args[0]);
+    }
 
     VReg capture = const_bool(false);
     VReg text = const_bool(false);
@@ -220,9 +240,35 @@ VReg Lowerer::lower_subprocess_run(Call& c) {
     VReg check = const_bool(false);
     VReg shell = const_bool(false);
     VReg cwd = const_str("");
+    VReg stdin_mode = const_int(0);
+    VReg stdout_mode = const_int(0);
+    VReg stderr_mode = const_int(0);
+    /* stdin/stdout/stderr 的取值：None → 0（继承），PIPE/STDOUT/DEVNULL 是模块
+       常量（-1/-2/-3，编译期整数常量直接取整数值），file 对象 → 运行期取 fileno。
+       静态类型 unknown 时无法安全解码（可能是 file 指针也可能是整数），显式报错，
+       不生成按 int 硬解的代码。 */
+    auto subprocess_stream = [&](Expr& e) -> VReg {
+        TypePtr t = tc_.type_of(&e);
+        if (t && t->kind == TyKind::None) {
+            expr(e);
+            return const_int(0);
+        }
+        if (t && t->kind == TyKind::File) {
+            VReg f = expr(e);
+            return call_runtime(RtFn::FileFileno, t_int(), {f});
+        }
+        if (t && t->kind == TyKind::Unknown) {
+            err(e.line, e.col,
+                "subprocess.run() 的 stdin/stdout/stderr 需要是 None/PIPE/STDOUT/"
+                "DEVNULL 或 file 对象；静态类型 unknown（先收窄/标注）");
+            return const_int(0);
+        }
+        VReg v = expr(e);
+        return coerce(v, t, t_int());
+    };
     if (c.args.size() > 1)
         err(c.args[1]->line, c.args[1]->col,
-            "subprocess.run() 的其余参数要用关键字传（capture_output= / shell= 等）");
+            "subprocess.run() 的其余参数要用关键字传（capture_output= / stdout= 等）");
     for (auto& kw : c.keywords) {
         if (kw.arg == "capture_output") {
             capture = coerce(expr(*kw.value), tc_.type_of(kw.value.get()), t_bool());
@@ -238,6 +284,12 @@ VReg Lowerer::lower_subprocess_run(Call& c) {
             TypePtr vt = tc_.type_of(kw.value.get());
             VReg v = expr(*kw.value);
             cwd = (vt && vt->kind == TyKind::None) ? const_str("") : coerce(v, vt, t_str());
+        } else if (kw.arg == "stdin") {
+            stdin_mode = subprocess_stream(*kw.value);
+        } else if (kw.arg == "stdout") {
+            stdout_mode = subprocess_stream(*kw.value);
+        } else if (kw.arg == "stderr") {
+            stderr_mode = subprocess_stream(*kw.value);
         } else {
             err(kw.value->line, kw.value->col,
                 pa_format("subprocess.run() got an unexpected keyword argument '{}'",
@@ -245,24 +297,91 @@ VReg Lowerer::lower_subprocess_run(Call& c) {
         }
     }
 
+    /* 运行期实参压到 5 个（argv/flags/timeout/cwd/modes）：整数实参多于 6 个
+       时 SysV 要落栈，而 RtFn 调用点的落栈路径没有生产用例；把 bool 打包成
+       flags、三个流模式打包成 modes，两个目标 ABI 都只走寄存器。
+       flags 位：0=capture_output 1=text 2=check 3=shell。 */
+    auto to_int = [&](VReg v) { return coerce(v, t_bool(), t_int()); };
+    auto bit_or = [&](VReg a, VReg b) -> VReg {
+        Inst o;
+        o.op = IrOp::Bin;
+        o.bop = BinKind::BitOr;
+        o.a = a;
+        o.b = b;
+        return def(t_int(), std::move(o));
+    };
+    auto shl = [&](VReg v, int64_t k) -> VReg {
+        if (k == 0) return v;
+        Inst s;
+        s.op = IrOp::Bin;
+        s.bop = BinKind::Shl;
+        s.a = v;
+        s.b = const_int(k);
+        return def(t_int(), std::move(s));
+    };
+    VReg flags = to_int(capture);
+    flags = bit_or(flags, shl(to_int(text), 1));
+    flags = bit_or(flags, shl(to_int(check), 2));
+    flags = bit_or(flags, shl(to_int(shell), 3));
+    /* 每个模式字段必须先掩码到 21 位再左移：负值（-1..-3）的高位是 1，
+       不掩码会把相邻字段污染成全 1。 */
+    auto field = [&](VReg v, int64_t shift) -> VReg {
+        Inst m;
+        m.op = IrOp::Bin;
+        m.bop = BinKind::BitAnd;
+        m.a = v;
+        m.b = const_int(0x1FFFFF);
+        VReg masked = def(t_int(), std::move(m));
+        return shl(masked, shift);
+    };
+    VReg modes = field(stdin_mode, 0);
+    modes = bit_or(modes, field(stdout_mode, 21));
+    modes = bit_or(modes, field(stderr_mode, 42));
+
     TypePtr rt = tc_.type_of(&c);
     if (!rt || rt->kind != TyKind::CompletedProcess) rt = t_completed();
-    VReg v = call_runtime(RtFn::SubprocessRun, rt,
-                          {argv, capture, text, timeout, check, shell, cwd});
+    VReg v = call_runtime(RtFn::SubprocessRun, rt, {argv, flags, timeout, cwd, modes});
     push_temp(v);
     return v;
 }
 
+
 VReg Lowerer::call_native(const std::string& module, const std::string& member, Call& c,
                           const FuncInfoPtr& info) {
     if (module == "subprocess" && member == "Popen") return lower_popen(c);
-    if (module == "subprocess" && member == "run" && !c.args.empty()) {
-        TypePtr at = tc_.type_of(c.args[0].get());
-        if (at && at->kind == TyKind::Str) return lower_subprocess_run(c);
-    }
+    if (module == "subprocess" && member == "run" && !c.args.empty())
+        return lower_subprocess_run(c);
     auto fn = native_fn(module, member);
     if (!fn) {
         err(c.line, c.col, pa_format("{}.{} is not a supported native function", module, member));
+        return const_none();
+    }
+    // sys.exit(int | str)：CPython 的实参面是 int（退出码）或其它对象
+    // （str(obj) 打到 stderr 后 exit(1)），省略等价于 exit(0)。运行期按
+    // **静态类型**分派（pysig 的联合形参没有机器表示，不能交给 bind_args）。
+    // 限制：没有 SystemExit 异常对象，try/except SystemExit 捕获不到。
+    if (*fn == RtFn::SysExit) {
+        if (!c.keywords.empty()) err(c.line, c.col, "sys.exit() takes no keyword arguments");
+        else if (c.args.size() > 1)
+            err(c.line, c.col,
+                pa_format("sys.exit() takes at most 1 argument, got {}", c.args.size()));
+        else if (c.args.empty()) {
+            call_void(RtFn::SysExit, {const_int(0)});
+        } else {
+            Expr& a = *c.args[0];
+            TypePtr t = tc_.type_of(&a);
+            if (t && t->kind == TyKind::Str) {
+                VReg s = coerce(expr(a), t, t_str());
+                call_void(RtFn::SysExitStr, {s});
+            } else if (t && t->kind == TyKind::None) {
+                expr(a);  /* None 字面量无副作用，但仍按实参顺序求值 */
+                call_void(RtFn::SysExit, {const_int(0)});
+            } else {
+                VReg v = expr(a);
+                v = coerce(v, t, t_int());
+                call_void(RtFn::SysExit, {v});
+            }
+        }
         return const_none();
     }
     // random 里带 rng 首参的几个函数：参数在 lower_random_extra 里手工装配。

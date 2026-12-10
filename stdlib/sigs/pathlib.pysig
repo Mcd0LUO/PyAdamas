@@ -37,6 +37,10 @@ class Path:
     def iterdir(self) -> object: pass
     @native("pa_path_glob")
     def glob(self, pattern: str) -> object: pass
+    # rglob(pattern) == glob("**/" + pattern)（CPython 语义）；运行期复用同一
+    # 个 glob 引擎的 ** 分枝。
+    @native("pa_path_rglob")
+    def rglob(self, pattern: str) -> object: pass
 
     @native("pa_path_join")
     # 0.952：CPython 的 joinpath(*others) 是变长；原来只收 1 个实参。

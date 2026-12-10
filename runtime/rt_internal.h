@@ -1126,8 +1126,8 @@ static inline void pa_gc_insert_barrier(int64_t v) {
     if (__builtin_expect(pa_gc_incr_mark_fast != 0, 0)) pa_gc_write_barrier(v);
 }
 
-/* 0.895：去 GIL 模式下共享对象（VT 句柄/channel/模块全局）的引用计数需要原子化。
-   默认 0 = 原快路径（普通 ++/--）；vt_ensure 在 NO_GIL 生效时置 1。 */
+/* 0.895：M>1 并发模式下共享对象（VT 句柄/channel/模块全局）的引用计数需要原子化。
+   默认 0 = 原快路径（普通 ++/--）；vt_ensure 在 M>1 并发模式下置 1。 */
 extern int pa_rc_atomic_enabled;
 
 #ifndef PA_RC_NO_INLINE
@@ -1945,10 +1945,10 @@ void pa_gc_collect(void);
 void pa_gc_shutdown(void);
 /* 0.884：排空所有 M 的跨 M 延迟释放队列（owner 上下文里执行释放）。 */
 void pa_heap_drain_all(void);
-/* 0.889：per-M 模式查询；去 GIL 时 GC 门控。 */
+/* 0.889：per-M 模式查询；M>1 并发模式（M>1 且 per-M 堆）时 GC 门控。 */
 int pa_heap_per_m_mode(void);
 int pa_vt_gc_may_collect(void);
-int pa_vt_no_gil_mode(void);
+int pa_mt_concurrent_mode(void);
 /* 0.906：协作式 GC 抢占（worker 安全点 + 寄存器快照扫描）。 */
 void pa_vt_gc_safepoint(void);
 void pa_vt_gc_leave(void);
@@ -2033,6 +2033,7 @@ PyAdamasList* pa_sys_argv(void);
 PyAdamasStr* pa_sys_intern(PyAdamasStr* s);
 PyAdamasStr* pa_sys_executable(void);
 void pa_sys_exit(int64_t code);
+void pa_sys_exit_str(PyAdamasStr* msg);
 /* sys.getrecursionlimit()/setrecursionlimit()：pyadamas 没有运行期递归限制，
    这里只保存一个值供查询（默认 1000，与 CPython 一致），set 校验 n >= 1。 */
 int64_t pa_sys_getrecursionlimit(void);
@@ -2055,7 +2056,7 @@ int64_t pa_bytes_at(PyAdamasStr* s, int64_t i);
 void pa_print_none(void);
 void pa_print_sep(void);
 void pa_print_end(void);
-/* 0.899：去 GIL 下 print 语句级输出锁（跨段输出/异常打印不交错）。 */
+/* 0.899：M>1 并发模式下 print 语句级输出锁（跨段输出/异常打印不交错）。 */
 void pa_print_lock(void);
 void pa_print_unlock(void);
 void pa_panic(PyAdamasStr* msg);
@@ -2145,6 +2146,7 @@ PyAdamasStr* pa_path_read_text(PyAdamasPath* p);
 int64_t pa_path_write_text(PyAdamasPath* p, PyAdamasStr* text);
 PyAdamasList* pa_path_iterdir(PyAdamasPath* p);
 PyAdamasList* pa_path_glob(PyAdamasPath* p, PyAdamasStr* pattern);
+PyAdamasList* pa_path_rglob(PyAdamasPath* p, PyAdamasStr* pattern);
 int64_t pa_path_mkdir(PyAdamasPath* p, int64_t mode, int64_t parents, int64_t exist_ok);
 
 PyAdamasRandom* pa_random_new(int64_t seed);void pa_random_seed(PyAdamasRandom* r, int64_t seed);
@@ -2198,6 +2200,7 @@ PyAdamasStr* pa_os_path_dirname(PyAdamasStr* path);
 PyAdamasList* pa_os_path_splitext(PyAdamasStr* path);
 PyAdamasStr* pa_os_path_normpath(PyAdamasStr* path);
 PyAdamasStr* pa_os_path_abspath(PyAdamasStr* path);
+PyAdamasStr* pa_os_path_relpath(PyAdamasStr* path, PyAdamasStr* start);
 PyAdamasStr* pa_os_path_expanduser(PyAdamasStr* path);
 int64_t pa_os_getpid(void);
 int64_t pa_os_getuid(void);
@@ -2313,8 +2316,8 @@ int64_t pa_re_sub_fn(PyAdamasRegex* re, int64_t closure, PyAdamasStr* text, int6
 
 /* ── subprocess：CompletedProcess 与 run() ─────────────────────── */
 typedef struct PyAdamasProc PyAdamasProc;
-PyAdamasProc* pa_subprocess_run(PyAdamasList* argv, int64_t capture, int64_t text,
-                              double timeout, int64_t check, int64_t shell, PyAdamasStr* cwd);
+PyAdamasProc* pa_subprocess_run(PyAdamasList* argv, int64_t flags, double timeout,
+                              PyAdamasStr* cwd, int64_t modes);
 int64_t pa_subprocess_returncode(PyAdamasProc* p);
 PyAdamasStr* pa_subprocess_stdout(PyAdamasProc* p);
 PyAdamasStr* pa_subprocess_stderr(PyAdamasProc* p);

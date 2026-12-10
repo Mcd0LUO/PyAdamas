@@ -274,7 +274,8 @@ bool AsmGen::vect_avx512_emit(const VAvx2Ctx& c, std::string* vexit,
 // 只做**纯 map**循环（Load / float Bin / Store，无归约、无 Cmp、无跨步）：
 // 逐元素运算相互独立，8 lane 与标量/2-lane 逐位一致（IEEE 语义不变）。
 // 浮点归约仍只在 SSE2 2-lane（保序），不进这里。
-bool AsmGen::vect_avx512f_emit(const VAvx2Ctx& c, std::string* vexit) {
+bool AsmGen::vect_avx512f_emit(const VAvx2Ctx& c, std::string* vexit,
+                               const std::string& fallback) {
     if (vexit == nullptr || !avx512_compile_on()) return false;
     if (c.body == nullptr || c.role == nullptr || c.acc == nullptr ||
         c.acc_at == nullptr || c.bases == nullptr || c.reds == nullptr ||
@@ -287,6 +288,9 @@ bool AsmGen::vect_avx512f_emit(const VAvx2Ctx& c, std::string* vexit) {
     if (!c.reds->empty()) return false;           // 浮点归约必须保序
     for (int64_t co : *c.kcoefs)
         if (co != 1) return false;
+    // R18：派发失败的目标可以是 AVX2 4-lane 浮点入口（链式回退）；空串表示
+    // 直接回 SSE2 2-lane 循环。
+    const std::string& fb = fallback.empty() ? *c.vec : fallback;
 
     struct FStep {
         enum Kind : uint8_t { Load, Add, Sub, Mul, Div, Store } kind = Load;
@@ -371,10 +375,10 @@ bool AsmGen::vect_avx512f_emit(const VAvx2Ctx& c, std::string* vexit) {
                      steps.size(), bcast.size());
     comment("VECT AVX512F 8-lane: float map, 运行时派发 pa_cpu_avx512");
     line("cmpl $0, pa_cpu_avx512(%rip)");
-    emit_jmp(MOp::kJe, *c.vec);
+    emit_jmp(MOp::kJe, fb);
     emit2(MOp::kLeaq, op_mem(c.jreg, 7), kRax);
     emit2(MOp::kCmpq, c.n_op, kRax);
-    emit_jmp(MOp::kJge, *c.vec);
+    emit_jmp(MOp::kJge, fb);
     for (MReg r : bcast) line("vbroadcastsd " + xr512(r) + ", " + zr512(r));
     label(v8);
     for (const FStep& s : steps) {
