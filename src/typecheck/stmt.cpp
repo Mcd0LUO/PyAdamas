@@ -492,6 +492,11 @@ void TypeChecker::assign(Expr& target, TypePtr value, int line, int col) {
                 // `self.x = ...` 且 x 没声明过：就地补成字段，类型不再苛求
                 if (add_implicit_field(*at, value)) return;
                 if (auto* f = ot->cls->field(at->attr)) { mark_self_field(*at);  // 3.9
+                    // R31：走不到 add_implicit_field 的隐式字段写 = 外部写
+                    // （obj.x =）或子类写继承字段 —— 写集不完整，记 bad 放弃定型。
+                    if (f->implicit)
+                        record_field_write(ot->cls, at->attr, at, value,
+                                           /*internal_self=*/false);
                     // self.d = {}：空字面量的洞按字段标注填（否则运行时
                     // 按 unknown 种类建表，str 键变指针哈希）。
                     if (value && ty_contains_hole(value, 0))

@@ -46,7 +46,10 @@ void TypeChecker::check(Module& m) {
     check_once(m);
     if (type_stats_on_) std::fprintf(stderr, "[type-stats] round-boundary" "\n");
     size_t rounds_left = func_defs_.size() + 16;
-    while (collect_result_hints()) {
+    // R31：字段定型 hints 与调用点结果 hints 共用同一条 replay 循环（都是
+    // 「本轮推断结果 → 下一轮从干净作用域重放」）。两边都收集，任一变化就
+    // 再跑一轮；字段 hints 的收敛/上限由 collect_field_hints 自己兜底。
+    while (collect_result_hints() | collect_field_hints()) {
         if (rounds_left-- == 0) {
             err(1, 1, "call result type inference did not converge; add return annotations");
             break;
@@ -67,6 +70,13 @@ void TypeChecker::check(Module& m) {
         // 不是类」，350 实测）。门控关时 false→false，逐字不变。
         next.set_lang_gaps(lang_gaps_);
         next.result_hints_ = std::move(result_hints_);
+        // R31：字段 hints 跨轮携带（含旧代 ClassInfo → AST ClassDef 映射与
+        // 迭代轮数/禁用状态）。check_once 在类体检查前把类型重映射进新一代。
+        next.field_hints_ = std::move(field_hints_);
+        next.hint_old_defs_ = std::move(hint_old_defs_);
+        next.field_hint_retried_ = std::move(field_hint_retried_);
+        next.field_hint_rounds_ = field_hint_rounds_;
+        next.field_hint_disabled_ = field_hint_disabled_;
         next.check_once(m);
         // 旧一代 ClassInfo 延迟释放（3.13）：这一轮重建了类世界，上一代的
         // ClassInfo 可能仍被 Type 的裸 cls 指针引用（跨轮缓存/接口快照）。

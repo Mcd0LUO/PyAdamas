@@ -677,6 +677,10 @@ void TypeChecker::collect_toplevel(std::vector<StmtPtr>& body) {
                 if (!classes_.count(c->name)) {
                     auto cls = std::make_shared<ClassInfo>();
                     cls->name = c->name;
+                    // R31：骨架阶段就登记 AST 类定义，字段定型 hints 的重映射
+                    // 在类体检查前就能按 ClassDef 身份找到目标 ClassInfo。
+                    cls->def = c;
+                    class_by_def_[c] = cls.get();
                     classes_[c->name] = cls;
                     module_->vars[c->name] = Symbol{mk_class(cls.get()), c->line, true, false};
                 }
