@@ -1352,6 +1352,17 @@ PyAdamasStr* str_alloc_raw(int64_t len);
    （pa_static_strs_init -> pa_str_fast_mode_init）一次性判定，
    0 = 一律走通用 rc_alloc_core/str_pool_put（语义与改动前逐位相同）。 */
 extern int pa_str_sso_fast;
+/* R34：exact-RC 叶子模式的小对象池化快路径总开关（pa_str_fast_mode_init 里
+   一次性判定；PYADAMAS_STR_ALLOC_FAST=0 回退）。0 时调用方一律走通用分配/
+   释放，行为与改动前逐位相同。 */
+extern int pa_alloc_fast;
+/* 小串池化分配快路径：total = sizeof(PyAdamasStr) + len + 1；超出池档返回
+   NULL（调用方回落 rc_alloc）。返回对象的 rc/marked 已初始化（BSS 常零，
+   exact-RC 叶子），len/pub/hash/data 由调用方填。 */
+PyAdamasStr* pa_str_alloc_pool_fast(int64_t total);
+/* 8 槽内联 kind-0/4 未跟踪列表的分配快路径：返回头 + 内联 data，cap/data 已
+   置好，其余载荷字段由 pa_list_new 填（与通用 rc_alloc_untracked_ex 同形）。 */
+PyAdamasList* pa_list_inline8_alloc_fast(void);
 PyAdamasStr* str_seal(PyAdamasStr* s);
 PyAdamasStr* str_seal_n(PyAdamasStr* s, int64_t pub);
 PyAdamasStr* str_new(const char* p, int64_t len);
