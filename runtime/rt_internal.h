@@ -1587,6 +1587,11 @@ void list_gc_release(void* p);
 /* kind-1 容器元素批量 dec：内联快路径 + untracked 元组释放；
    统计/收集/诊断模式自动回退逐元素原路径。 */
 void pa_rc_dec_heap_batch(int64_t* vals, int64_t n);
+/* R20：一次调用释放 base 上的两段区间元素（[a0,b0) 与 [a1,b1)），供
+   pa_list_self_suffix 的「丢前缀 + 丢后缀」用：模式检查只做一次、批量
+   快路径只进一次。语义与逐段 pa_rc_dec_heap_batch 逐位一致。 */
+void pa_rc_dec_heap_batch_ranges(int64_t* base, int64_t a0, int64_t b0, int64_t a1,
+                                 int64_t b1);
 /* 把 data 缓冲增长到 ncap 个元素并更新 l->data / l->cap。
    内联缓冲不能 realloc（块内指针），自动换成 malloc + memcpy。 */
 int64_t* list_buf_grow(PyAdamasList* l, int64_t ncap);

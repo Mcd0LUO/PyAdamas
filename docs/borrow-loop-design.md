@@ -442,3 +442,45 @@ Ir 观察）。另修一个同类漏网：`PrintU64`（`pa_print_u64`，纯标�
   套件默认 -O2 否则跑不到本遍）。
 - 无新开关：门控仍是既有 `PYADAMAS_BORROW_OPT`（默认 0 / -O3 开，已在
   manifest 缓存键 `borrowopt` 里）；`=0` 时本遍不跑，产物逐字节不变。
+
+## 11. R20：B2 原地后缀收缩 × 借用（queue_sim，`borrowshrink`）
+
+**问题**：B2（`list_suffix.cpp`）把 `rest = []; for k in range(lo, hi): rest.append(src[k]);
+src = rest` 改写成 `pa_list_self_suffix(src, lo, hi)`，但 `classify_rt` 没有收录该 RtFn
+→ 落 default `Bad` → 整个函数跳过借用分析（`[borrow-dbg] bad rt: 641`）。即使收录，
+根校验也只允许 `Len`/`IndexLoad` 消费根容器值，而队列形态必然有 `append`（只增）与
+`self_suffix`（原地收缩）两种根自身修改。
+
+**改动**（仍是既有 `PYADAMAS_BORROW_OPT` 门控，`=0` 时本遍不跑、产物不变）：
+
+1. `classify_rt`：`ListSelfSuffix` 归 `ListMut`（不是 Pure：它释放元素引用）。
+2. 根校验放行「接收者就是根本身」的 `ListAppend/ListExtend`（只加元素，既有元素引用不变）
+   与 `ListSelfSuffix`；前者立即安全，后者交给 3 的 liveness 检查。
+3. **shrink liveness**（fail-closed）：收缩调用点做 CFG 可达性检查——任一路径先碰到
+   `LoadSlot s` 就拒绝该借用槽；先碰到 `StoreSlot s`（新值覆盖）则路径结束。出口释放
+   `load;dec` 与 borrow store 的旧值装载（会被改写删除）豁免。带异常 handler 的函数、
+   全局候选/全局根一律拒绝。
+4. **死块处理**：B2 改写后的原 `copyrange.end` 块不可达但指令仍在（DCE 之前），它的一条
+   `store.slot src` 会把根稳定性判据破坏成 2 条实写；同时该死块无前驱，会把支配集迭代
+   污染成错误不动点（可达块的 dom 一路丢掉入口）。新增 `build_reach()`（口径同 opt 的
+   `prune_unreachable`：EH landing pad / EH end 按标记保留）并让支配集只在可达块上迭代；
+   所有 store/load 扫描跳过死块。
+
+**语义论证**：借用槽删掉的是「槽自己的 +1」，元素存活由根容器的引用保证。append/extend
+只增加元素，不释放既有元素；self_suffix 释放被丢弃区间的元素——对本函数内其它突变，
+根仍持有被借元素的引用（任何别的容器最多再 dec 一次，计数 ≥1），唯一能把被借元素计数
+归零的就是根自身的收缩，故只需对「根自身 shrink」做 liveness；liveness 成立时槽在收缩后
+不再读旧值，收缩后的旧指针不参与任何消费。
+
+**实测**（`build/p28` @ 8bf87e57+本补丁，callgrind，-O2）：queue_sim Ir
+**791,044,730 → 598,748,753（−24.31%）**；墙钟配对交替 12 轮：最小 86.75 → 65.39 ms
+（−24.6%，loadavg 9.6–26.5），同窗口 Go 30.05 ms → pa/Go **2.89 → 2.18**（R19 文档口径 2.79）。
+12 classic 基准 Ir 与 R19 逐一相同（binary_trees 6,069,512 / collatz 37,968,058 / fannkuch
+32,152,061 / fasta 5,282,219 / fib 109,616,062 / mandelbrot 44,203,106 / matmul 10,200,661 /
+nbody 45,912,963 / nqueens 194,308,467 / sieve 2,349,874 / spectral_norm 46,392,721 /
+wordfreq 80,400,380）；realistic 其余 5 例 Ir 与基线差 ≤160（路径字符串长度），不退化。
+
+**闸门**：suite **790/0**、difftest **722/0**（含 2 个新用例）、ASan 单跑 queue_sim +
+`borrow_shrink_uaf` 干净；新增 `tests/run/borrow_shrink_queue.py`（命中形态：B2 + 1 槽借用，
+5 edits）与 `tests/run/borrow_shrink_uaf.py`（收缩后读旧值 → 必须 `shrink-liveness` 拒绝）。
+
