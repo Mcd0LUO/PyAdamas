@@ -417,11 +417,51 @@ VReg Lowerer::lower_method_seq(Attribute& at, Call& c, VReg recv, TypePtr recv_t
         }
         VReg other = expr(*c.args[0]);
         TypePtr ot = tc_.type_of(c.args[0].get());
-        if (!ot || (ot->kind != TyKind::List && ot->kind != TyKind::Tuple)) {
-            err(c.args[0]->line, c.args[0]->col, "list.extend() expects a list");
+        if (ot && (ot->kind == TyKind::List || ot->kind == TyKind::Tuple)) {
+            call_void(RtFn::ListExtend, {recv, other});
             return const_none();
         }
-        call_void(RtFn::ListExtend, {recv, other});
+        // R17（selfhost6）：CPython 的 list.extend() 接受**任意 iterable**，
+        // 最常见的是生成器表达式（tools/check_pass_order.py 的
+        // errors.extend('契约表：' + e for e in ...)）。类型检查早就按
+        // iter_elem 放行了，降级层原来只认 list/tuple，于是 build 报
+        // 「list.extend() expects a list」。这里复用 list()/sum() 的既有
+        // 物化路径：str/bytes/dict(键)/set/range/file/generator 先物化成
+        // list（value_as_list），再走同一个 ListExtend；unknown 走运行期
+        // 动态物化，元素类型不参与静态转换。
+        if (ot) {
+            switch (ot->kind) {
+                case TyKind::Str:
+                case TyKind::Bytes:
+                case TyKind::Dict:
+                case TyKind::Set:
+                case TyKind::Range:
+                case TyKind::File:
+                case TyKind::Generator:
+                case TyKind::Unknown: {
+                    TypePtr et2 = t_unknown();
+                    VReg materialized = value_as_list(other, ot, et2);
+                    if (materialized != kNoReg) {
+                        call_void(RtFn::ListExtend, {recv, materialized});
+                        return const_none();
+                    }
+                    break;
+                }
+                case TyKind::Class: {
+                    TypePtr uet = t_unknown();
+                    VReg materialized = user_iter_to_list_v(other, ot, uet);
+                    if (materialized != kNoReg) {
+                        call_void(RtFn::ListExtend, {recv, materialized});
+                        return const_none();
+                    }
+                    break;
+                }
+                default: break;
+            }
+        }
+        err(c.args[0]->line, c.args[0]->col,
+            pa_format("list.extend() expects an iterable, got '{}'",
+                        ot ? type_name(ot) : "unknown"));
         return const_none();
     }
     if (at.attr == "insert" && is_list) {

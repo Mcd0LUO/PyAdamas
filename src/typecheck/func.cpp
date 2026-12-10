@@ -261,6 +261,27 @@ void TypeChecker::funcdef_impl(FunctionDef& f, const ClassInfoPtr& owner) {
                 if (!is_static && !info->pos.empty() && is_unknown(info->pos[0].ty))
                     info->pos[0].ty = mk_class(owner.get());
             }
+        } else if (auto fit = func_infos_.find(&f); fit != func_infos_.end() && fit->second) {
+            // R17（重查收敛）：同一个 AST 节点在本轮里再查一次（调用点形参
+            // 回填 / 生成器表达式的同步重查 / worklist 重查）时复用已有签名，
+            // 而不是按 AST 重新 build_sig —— 重查的意义就是把**调用点推断出
+            // 来的形参类型**用到函数体里，重建签名会把它们丢掉，重查变成空转。
+            // 典型缺口：无标注形参的函数里出现生成器表达式，重查后合成生成
+            // 器函数的形参又退回 unknown，元素类型永远推不出来
+            // （tools/check_pass_order.py 的 check_text 返回类型）。
+            info = fit->second;
+            // 重查轮的作用域是新建的：def 名要在这里重新绑定成**当前签名**，
+            // 否则调用点看到的是 hoist 预扫描留下的 unknown，直接按动态调用
+            // 处理（生成器表达式的调用就是这样退化成 unknown 的）。
+            if (!owner) {
+                if (f.decorators.empty()) {
+                    auto t = new_ty(TyKind::Func);
+                    t->fn = info;
+                    declare(f.name, t, f.line, f.col, false);
+                } else {
+                    declare(f.name, t_unknown(), f.line, f.col, true);
+                }
+            }
         } else if (auto* sym = lookup(f.name); sym && sym->ty && sym->ty->kind == TyKind::Func &&
                                        sym->ty->fn && sym->ty->fn->name == f.name) {
             info = sym->ty->fn;

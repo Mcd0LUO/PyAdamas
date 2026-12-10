@@ -487,7 +487,11 @@ void TypeChecker::declare(const std::string& name, TypePtr ty, int line, int col
             }
         }
         auto it = sc->vars.find(name);
-        if (it != sc->vars.end()) it->second.maybe_undefined = false;  // 0.721：赋值即已定值
+        if (it != sc->vars.end()) {
+            it->second.maybe_undefined = false;  // 0.721：赋值即已定值
+            // R17：赋值即「占位已定型」，分支合并时可以参与 join 了。
+            it->second.hoisted = false;
+        }
         if (it == sc->vars.end()) {
             // 模块级 None 占位：函数体读它时，实际值取决于调用时机
             // （mimetypes 的 init() 就是通过 global 重新赋值），只能当 unknown

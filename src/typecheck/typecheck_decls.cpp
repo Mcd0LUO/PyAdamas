@@ -26,8 +26,11 @@ void TypeChecker::bind_target(Expr& target, Scope* sc) {
                 // 调用。函数局部名保持 t_unknown()：局部类型推断依赖「重复赋值
                 // 就换类型」的旧语义（stdlib/hmac.py 的 h = md5(...) / h = sha1(...)
                 // 多分支各赋值一次，洞会让旧路径退化成 unknown 报 method 不支持）。
-                sc->vars.try_emplace(n.id, Symbol{sc->is_module ? fresh_hole() : t_unknown(),
-                                                  n.line, false, false});
+                // 函数局部名的占位带 hoisted 标记（见 Symbol）：分支合并时
+                // 未定型的占位不参与 join，R17。
+                Symbol sym{sc->is_module ? fresh_hole() : t_unknown(), n.line, false, false};
+                sym.hoisted = !sc->is_module;
+                sc->vars.try_emplace(n.id, std::move(sym));
                 return;
             }
             case ExprKind::Tuple: {
@@ -170,13 +173,19 @@ void TypeChecker::bind_target(Expr& target, Scope* sc) {
                     break;
                 }
                 case StmtKind::FunctionDef:
-                    sc->vars.try_emplace(static_cast<FunctionDef&>(*s).name,
-                                         Symbol{t_unknown(), s->line, false, false});
+                {
+                    Symbol sym{t_unknown(), s->line, false, false};
+                    sym.hoisted = !sc->is_module;
+                    sc->vars.try_emplace(static_cast<FunctionDef&>(*s).name, std::move(sym));
                     break;
+                }
                 case StmtKind::ClassDef:
-                    sc->vars.try_emplace(static_cast<ClassDef&>(*s).name,
-                                         Symbol{t_unknown(), s->line, false, false});
+                {
+                    Symbol sym{t_unknown(), s->line, false, false};
+                    sym.hoisted = !sc->is_module;
+                    sc->vars.try_emplace(static_cast<ClassDef&>(*s).name, std::move(sym));
                     break;
+                }
                 case StmtKind::Import:
                     // import m 绑定的是模块别名，不进普通变量表；
                     // 否则 lookup_module_alias 会被一个 unknown 变量抢先命中。
