@@ -506,13 +506,26 @@ void TypeChecker::stmt_if(If& f) {
         // `if p is None: p = [] else: p = p.split(':')` 就会误判。
         // 只快照「类型」不搬整个 map：外层的收窄持有 Symbol* 指针，
         // 换掉 map 会让这些指针悬空。
-        std::unordered_map<std::string, TypePtr> snapshot;
+        // R17（分支合并定型）：快照除类型外还记「hoisted 占位」标志。
+        // 占位名（hoist_scope_bindings 预扫描登记、还没有任何赋值定型）在
+        // 分支合并里**不参与 join**：它的 unknown 是「未赋值」，不是「值
+        // 可能是 unknown」。否则 if 分支里首次赋值的变量会被隐含 else 路径
+        // 并回 unknown —— class_body（自举工具语料）的返回类型、
+        // split_members 的形参类型都因此推不出来。
+        struct IfSnap {
+            TypePtr ty;
+            bool hoisted;
+        };
+        std::unordered_map<std::string, IfSnap> snapshot;
         snapshot.reserve(cur_->vars.size());
-        for (auto& [n, sym] : cur_->vars) snapshot.emplace(n, sym.ty);
+        for (auto& [n, sym] : cur_->vars) snapshot.emplace(n, IfSnap{sym.ty, sym.hoisted});
         auto restore_types = [&]() {
             for (auto& [n, sym] : cur_->vars) {
                 auto it = snapshot.find(n);
-                if (it != snapshot.end()) sym.ty = it->second;
+                if (it != snapshot.end()) {
+                    sym.ty = it->second.ty;
+                    sym.hoisted = it->second.hoisted;
+                }
             }
         };
         // 联合类型以「if 之前的类型」为合并起点（0.529）：分支只做收窄时，
@@ -520,10 +533,11 @@ void TypeChecker::stmt_if(If& f) {
         // **只播种联合**——Optional 等不能播种：0.498 的「先合并再恢复窄化」依赖
         // merge 看到的是分支末端的类型，播种 Optional 会把 None 又并回来。
         std::unordered_map<std::string, TypePtr> merged;
-        for (auto& [n, ty] : snapshot)
-            if (is_union_ty(ty)) merged.emplace(n, ty);
+        for (auto& [n, snap] : snapshot)
+            if (is_union_ty(snap.ty)) merged.emplace(n, snap.ty);
         auto merge_in = [&]() {
             for (auto& [n, sym] : cur_->vars) {
+                if (sym.hoisted) continue;  // 未定型的占位：不参与合并（见上）
                 auto it = merged.find(n);
                 if (it == merged.end()) merged.emplace(n, sym.ty);
                 else if (!type_eq(it->second, sym.ty)) {
@@ -577,10 +591,14 @@ void TypeChecker::stmt_if(If& f) {
         // declare() 里对「已有确定类型又来了一个 Optional」这一种情形做。
         for (auto& [name, ty] : merged) {
             auto it = cur_->vars.find(name);
-            if (it == cur_->vars.end())
-                cur_->vars.emplace(name, Symbol{ty, f.line, false, false});
-            else
+            if (it == cur_->vars.end()) {
+                Symbol sym{ty, f.line, false, false};
+                sym.hoisted = false;
+                cur_->vars.emplace(name, std::move(sym));
+            } else {
                 it->second.ty = ty;
+                it->second.hoisted = false;
+            }
         }
         return;
     }

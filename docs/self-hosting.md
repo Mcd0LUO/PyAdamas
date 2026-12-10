@@ -387,3 +387,54 @@ non-executable region，寄存器全 0）。即类型推导丢精度 + unknown �
 字段洞仍可能被本类方法的调用点回填（与 R15 前同类行为一致）；若字段洞始终无人细化，
 元素 unknown 上的调用仍会落到「unknown 被调者只认闭包」的通用限制上（与本开关无关）。
 runtime 零改动 → 按 AGENTS §3 无需全量 ASan；建议 lead 跑常规 full 闸门 + 定点 ASan 两例。
+
+## 11. R17（selfhost6）：分支合并定型、重查收敛与 `list.extend(iterable)` 降级
+
+> 基线 `8d32edfc`，worktree `p25-selfhost6`，私有构建 `/tmp/build-sh6`（未碰 `build/lead`）。
+> **无新开关**：三项都是默认行为修复（推断精度/重查收敛/降级补齐），不能用 `=0` 回退；
+> 证据走全量 suite + difftest。
+
+### 11.1 落地三项
+
+1. **分支合并定型**（`src/typecheck/{tc_state.h,typecheck_decls.cpp,typecheck.cpp,stmt_forms.cpp}`）：
+   `hoist_scope_bindings` 预扫描登记的函数局部名此前一律是 `t_unknown()` 占位；
+   `stmt_if` 的分支合并会把「未赋值占位」的 unknown 也 join 进来，于是 `if c: v = <str>`
+   的隐含 else 路径把 v 毒化成 unknown，导出函数的返回类型随之推不出来。修法：`Symbol`
+   加 `hoisted` 标记（预扫描置位、`declare()` 赋值即清除），`stmt_if` 快照/恢复携带该标记，
+   合并时跳过仍未定型的占位。模块级名字早有 `fresh_hole` 同类修法（0.55x），这是函数局部的对应物。
+2. **重查收敛**（`src/typecheck/func.cpp`）：同一 AST 节点的嵌套函数（含生成器表达式脱糖的
+   `__pyadamas$gen_N`）在形参回填/worklist 重查轮被再次检查时，原来按 AST `build_sig` 重建签名，
+   把调用点推断出来的形参类型丢掉，重查变成空转；且新作用域里 def 名也没重新绑定。修法：
+   `funcdef_impl` 优先复用 `func_infos_[&f]` 并重新 `declare` def 名。`check_text`（tools 语料）
+   的 `errors.extend(genexpr)` 因此从 `tuple[list[str], list[unknown]]` 收敛到 `tuple[list[str], list[str]]`。
+3. **`list.extend(iterable)` 降级**（`src/lower/method/method_containers.cpp`）：类型检查早就按
+   `iter_elem` 放行任意 iterable，降级层只认 list/tuple，build 报「list.extend() expects a list」。
+   现在 str/bytes/dict(键)/set/range/file/generator/unknown 复用 `value_as_list` 物化、用户类可迭代
+   复用 `user_iter_to_list_v`，再走同一个 `RtFn::ListExtend`（零 runtime 改动）。
+
+### 11.2 实测（本分支私有构建；`tools/selfhost_audit.sh`）
+
+| 指标 | 基线 8d32edfc | R17 |
+|---|---|---|
+| tools check（`EXPORT_INFER=1`，默认） | 15/16 | **16/16** |
+| tools check（`EXPORT_INFER=0`） | 14/16 | 14/16（`audit_dict_writes` 预存在） |
+| 契约错误（=1 / =0） | 4 / 6 | **0 / 2** |
+| tools build | 3/16 | **4/16**（`check_structure.py` 可编） |
+| `check --imports` tools 错误总数 | 21 | **17** |
+| stdlib check / tests/run check | 52/52 / 710/711 | 52/52 / 710/711（341 门控） |
+| 全量 suite（`tests/run_tests.sh`） | — | 779 ran ok，exit 0，无 FAIL/DIFF |
+| `tools/difftest.sh` | — | 710 例，0 不一致 |
+| 12 基准 `asm -O2`（vs 基线） | — | 10 同 + 2 变（matmul/fannkuch，运行时输出逐字节相同） |
+
+新增回归锚点：`tests/run/list_extend_iterable.py`（generator/tuple/str/bytes/range/dict/set 的
+extend，CPython 逐字节）；`tests/modules/infer_contract/`（非入口模块的导出面契约：
+`first_token` 依赖 ①、`tag_all` 依赖 ②，基线 build 报 2 条契约错误）。
+
+### 11.3 未验证 / 风险 / 负结论
+
+- runtime **零改动** → 按 AGENTS §3 无需全量 ASan；建议 lead 定点跑新用例（普通 + `--asan`）。
+- 12 基准之外的语料 asm 变化范围未全量量化（推断更精确会改变局部变量降级路径）；suite/difftest 已覆盖语义。
+- `break`/`continue`/`for-else` 的**出口状态 join** 本身未改：R16 记录的 `class_body` 未知根因实测是
+  「分支合并占位毒化」而非 break 流敏感；`for` 的 break/else 出口仍沿用旧口径（循环体末端类型并入循环后）。
+- R16 §10.3 的运行期缺口（`os.path.relpath`、`Path.rglob`、`subprocess.run(stdout=/stderr=)`、`sys.exit(str)`）未做。
+- CPython 3.14 626 文件前端四口径未重跑（本分支未动前端）。
