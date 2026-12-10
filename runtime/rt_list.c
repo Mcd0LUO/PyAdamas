@@ -899,37 +899,50 @@ int pa_rc_suffix_itup_fast = 1;
    UNTRACKED|ITUPLE）内联 rc=0 + 挂回专用池 —— head/count 批量化，一次调用
    只付两次 TLS 访问。其它形状（None/immortal/rc>1/非 ITUPLE rc==1/池满）
    交回 pa_rc_dec_slow，与 slice_fast 的通用循环逐位一致。 */
-static inline __attribute__((always_inline)) void itup_prefix_release(int64_t* d, int64_t lo) {
+static inline __attribute__((always_inline)) int itup_prefix_release(int64_t* d, int64_t lo) {
     PyAdamasRc* head = pa_tuple_itup_pool;
-    int cnt = pa_tuple_itup_pool_count;
+    const int cnt = pa_tuple_itup_pool_count;
+    /* R31：专用池容量整段一次判定 —— cnt + lo 放得下才走内联；否则整段返回 0
+       交回调用方的通用批量释放（它自己按池上限分流，最终池状态一致）。原来
+       每元素一次 cnt>=MAX 比较（1.69M 元素，queue_sim 画像）。 */
+    if (__builtin_expect(cnt + (int)lo > PA_TUPLE_ITUP_POOL_MAX, 0)) return 0;
+    int n_slow = 0;  /* 交回 pa_rc_dec_slow 的元素数（不占池） */
+    int n_null = 0;  /* NULL 元素数（跳过，不占池） */
     for (int64_t k = 0; k < lo; ++k) {
         const int64_t v = d[k];
-        if (!v) continue;
+        if (!v) {
+            ++n_null;
+            continue;
+        }
         PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)v - 1;
         uint16_t kind_marked;
         memcpy(&kind_marked, (const char*)h + offsetof(PyAdamasRc, kind), sizeof kind_marked);
-        /* 慢条件按 unlikely 写：条件为真才走慢路径（原来写成「if (快条件)
-           ... else」时 gcc 对 rc==1/池容量两个比较生成了 sete+test 的无分支
-           序列，每元素多 2 条）。 */
-        if (__builtin_expect(h->rc != 1 || cnt >= PA_TUPLE_ITUP_POOL_MAX ||
-                                 kind_marked != (uint16_t)(PYADAMAS_RC_LIST |
-                                                           ((PYADAMAS_RC_UNTRACKED |
-                                                             PYADAMAS_RC_ITUPLE)
-                                                            << 8)),
-                             0)) {
-            /* 慢路径可能再碰专用池：先把本函数攒下的挂回写回 TLS。 */
-            pa_tuple_itup_pool = head;
-            pa_tuple_itup_pool_count = cnt;
-            pa_rc_dec_slow((void*)(uintptr_t)v);
-            continue;
-        }
+        /* R31：两个形状判定改成 not-taken 分支（原来 setne+or 的无分支序列
+           每元素 6 条，分支版 4 条；快路径的两个分支在实测量级上全 not-taken）。 */
+        if (__builtin_expect(h->rc != 1, 0)) goto itup_slow;
+        if (__builtin_expect(kind_marked != (uint16_t)(PYADAMAS_RC_LIST |
+                                                       ((PYADAMAS_RC_UNTRACKED |
+                                                         PYADAMAS_RC_ITUPLE)
+                                                        << 8)),
+                             0))
+            goto itup_slow;
         h->rc = 0;
         h->next = head;
         head = h;
-        ++cnt;
+        continue;
+    itup_slow:
+        /* 慢路径不会挂回 ITUPLE 池（形状不符或 rc!=1），但仍先把本函数攒下
+           的挂回写回 TLS —— 与 R27 行为逐位一致。 */
+        pa_tuple_itup_pool = head;
+        pa_tuple_itup_pool_count = cnt + (int)k - n_slow - n_null;
+        pa_rc_dec_slow((void*)(uintptr_t)v);
+        ++n_slow;
     }
     pa_tuple_itup_pool = head;
-    pa_tuple_itup_pool_count = cnt;
+    /* R31：计数尾部一次补算（k - n_slow - n_null = 已内联挂回的元素数），
+       元素循环里不再自增 cnt。 */
+    pa_tuple_itup_pool_count = cnt + (int)lo - n_slow - n_null;
+    return 1;
 }
 #endif  /* !PYADAMAS_ALLOC_DEBUG */
 
@@ -953,20 +966,26 @@ PyAdamasList* pa_list_self_suffix(PyAdamasList* l, int64_t lo, int64_t hi) {
         if (__builtin_expect(hi == n && (uint64_t)(lo - 1) < 4 && pa_rc_suffix_itup_fast, 1)) {
             int64_t* d = l->data;
             int64_t keep = hi - lo;
-            itup_prefix_release(d, lo);
-            /* 前缀已释放，再把保留区搬到头部。kind-1 列表不可能带位图
-               （位图只在 kind==2 分配/维护，见 pa_list_append 的注释），
-               所以这里比 list_suffix_finish 省掉 heap_bits 判定 + 归还。 */
-            if (keep == 1) {
-                d[0] = d[lo];
-            } else if (keep > 1) {
-                if (keep <= 4) {
-                    for (int64_t k = 0; k < keep; ++k) d[k] = d[lo + k];
-                } else {
-                    memmove(d, d + lo, (size_t)keep * sizeof(int64_t));
+            if (__builtin_expect(itup_prefix_release(d, lo), 1)) {
+                /* 前缀已释放，再把保留区搬到头部。kind-1 列表不可能带位图
+                   （位图只在 kind==2 分配/维护，见 pa_list_append 的注释），
+                   所以这里比 list_suffix_finish 省掉 heap_bits 判定 + 归还。 */
+                if (keep == 1) {
+                    d[0] = d[lo];
+                } else if (keep > 1) {
+                    if (keep <= 4) {
+                        for (int64_t k = 0; k < keep; ++k) d[k] = d[lo + k];
+                    } else {
+                        memmove(d, d + lo, (size_t)keep * sizeof(int64_t));
+                    }
                 }
+                l->len = keep;
+                return l;
             }
-            l->len = keep;
+            /* R31：专用池容量不够整段内联 —— 前缀交回通用批量释放（它自己
+               按池上限分流），后缀搬运/收缩与清单版逐位一致。 */
+            if (lo > 0) pa_rc_dec_heap_slice_fast(d, lo);
+            list_suffix_finish(l, lo, hi, n);
             return l;
         }
 #endif
