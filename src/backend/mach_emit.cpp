@@ -117,6 +117,7 @@ constexpr NamedOp kOpNames[] = {
     {"movhlps", MOp::kMovhlps},
     {"unpcklpd", MOp::kUnpcklpd},
     {"sqrtsd", MOp::kSqrtsd},
+    {"sqrtpd", MOp::kSqrtpd},
     {"seta", MOp::kSeta},
     {"setae", MOp::kSetae},
     {"setb", MOp::kSetb},
