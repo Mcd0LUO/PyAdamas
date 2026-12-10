@@ -67,7 +67,7 @@ PYADAMAS_DIAG_UNKNOWN_INDEX | env | diagnostic | off | 0 | n-a | docs/frontend-f
 PYADAMAS_DUMP_LAYOUT | env | diagnostic | off | 0 | n-a | docs/mi-layout.md | 打印类的多继承字段布局（base 偏移、字段索引）
 PYADAMAS_EXC_DIRECT | env | experimental | off | 1 | key | docs/experiment-switches.md | 同帧 raise 直接跳 landing pad（绕开 _Unwind）；设置为任何值即开启
 PYADAMAS_EXC_TRACE | runtime-env | diagnostic | off | 0 | n-a | docs/development.md | runtime/rt_diag.c 读取：追踪异常对象生命周期（诊断输出）
-PYADAMAS_EXPORT_INFER | env | experimental | off | 1 | key | docs/self-hosting.md | R15 导出面类型推导：①try/except 汇合后终止型 handler 不再把 try 内赋值的类型污染成 unknown（非终止 handler 出口与正常路径 join）；②check 模式对项目代码解析原生模块接口（与 build 同口径）。默认开，=0 逐字节回退（诊断与生成码回到改动前）
+PYADAMAS_EXPORT_INFER | env | experimental | on | 1 | key | docs/self-hosting.md | R15/R16 导出面类型推导：①try/except 汇合后终止型 handler 不再把 try 内赋值的类型污染成 unknown（非终止 handler 出口与正常路径 join）；②带洞字段（裸 list 等注解）的读隔离——字段 Type 是类布局元数据，定义类检查期结束后读返回结构副本，防止无关调用点经 fill_hole 原地改写字段类型（R16 把隔离粒度收窄到「定义类检查期之后」，修掉 weakref 段错误）。默认开，=0 逐字节回退（诊断与生成码回到改动前）
 PYADAMAS_FORCE_UNKNOWN_INDEX | env | diagnostic | off | 1 | key | docs/codegen.md | 强制保留堆索引做 A/B 对照；会改 asm，已进缓存键
 PYADAMAS_FN_ALIGN | env | experimental | on | 1 | key | docs/experiment-switches.md | 函数入口标签 .LfN（entry_ref 调用目标）改排在 .p2align 5 之后，直接调用不再执行对齐填充 nop；R10 实测 fib −6.04% Ir；默认开，=0 逐字节回退旧布局
 PYADAMAS_FWD_TEMP | env | experimental | on | 1 | key | docs/fwd-temp-design.md | 单次使用取值指令（IndexLoad→紧邻 Cmp、load.global→紧邻消费者）结果免落临时槽；默认开，=0 逐字节回退

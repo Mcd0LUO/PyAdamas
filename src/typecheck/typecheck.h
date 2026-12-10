@@ -30,13 +30,15 @@
 
 namespace pyadamas {
 
-// R15（PYADAMAS_EXPORT_INFER，默认开）：导出面类型推导。当前两项子行为：
+// R15/R16（PYADAMAS_EXPORT_INFER，默认开）：导出面类型推导。两项子行为：
 //   1) try/except 汇合：终止型 handler（return/raise/break/continue）不再把
 //      try 体内赋的值污染成 unknown；非终止 handler 的出口与正常路径 join。
 //      这是「参数/返回类型从函数体推导」跨过 try 包一层 `open(...).read()` 的
 //      常见形态后的关键一环（否则导出函数参数一律退化成 unknown）。
-//   2) check 模式：项目代码导入原生模块时按完整接口解析（与 build 同口径），
-//      模块级全局/参数才能从 stdlib 返回类型推导出来。标准库扫描保持原口径。
+//   2) 带洞字段读隔离：裸 `list` 等注解的字段 Type 是类布局元数据，读出来
+//      的洞会被下游 fill_hole 原地改写；定义类检查期结束后读返回结构副本，
+//      防止无关调用点改掉字段类型。检查期内保持共享别名（同类方法间靠它
+//      收敛），见 expr_attr.cpp 的 R16 注释。
 // =0 时两项都回退到改动前行为（诊断与生成码逐字节不变）。
 bool export_infer_enabled();
 

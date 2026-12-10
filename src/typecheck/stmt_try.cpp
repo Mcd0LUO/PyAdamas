@@ -15,17 +15,22 @@ namespace pyadamas {
 
 // stmt_try.cpp —— try/with/raise/assert/delete 语句检查（0.808 从 stmt_forms.cpp 拆出）
 
-// R15（PYADAMAS_EXPORT_INFER，**默认关/opt-in**）：导出面类型推导总开关。
-// =1 开启；=0/未设回退到改动前行为（见 typecheck.h 的声明注释）。
+// R15/R16（PYADAMAS_EXPORT_INFER，**默认开**）：导出面类型推导总开关。
+// 默认开；=0 回退到改动前行为（诊断与生成码回到改动前，见 typecheck.h）。
 //
-// 为什么默认关：默认开时 `weakref_weakset.py`/`weakref_weakvaluedict.py`
-// 生成码在运行期跳到非可执行地址（ASan: SEGV, PC at non-executable region），
-// 说明类型收敛改变了某个导出函数的签名/槽布局；在定位根因前保持 opt-in，
-// 审计（tools/selfhost_audit.sh）可显式 =1 使用。
+// R15 曾因 `weakref_weakset.py`/`weakref_weakvaluedict.py` 默认开时段错误
+// 改成 opt-in。R16 定位到根因：带洞字段读隔离（expr_attr.cpp clone_holey）
+// 对**定义类自身检查期**的读也做了全量克隆，导致 WeakSet._purge 里
+// `for r in self._refs` 的元素类型收不到后面 add() 的 append(ref(...)) 的
+// 细化，r 停在带洞 unknown，`r()` 退化成泛化间接调用（call *(%r11)）→
+// 运行期跳非可执行地址。修法：隔离只用于「定义类检查期结束之后」的读，
+// 检查期内保持共享别名让同类方法间推断收敛（详见 expr_attr.cpp）。
+// 修复后 =1：weakref 两例（普通 + ASan）、全量 suite、difftest O0/O2 均绿，
+// 12 基准/realistic asm 与 =0 逐字节相同。
 bool export_infer_enabled() {
     static const bool on = [] {
         const char* v = std::getenv("PYADAMAS_EXPORT_INFER");
-        return v != nullptr && std::string_view(v) == "1";
+        return v == nullptr || (v[0] != '\0' && std::string_view(v) != "0");
     }();
     return on;
 }

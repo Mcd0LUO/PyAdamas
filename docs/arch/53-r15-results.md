@@ -31,10 +31,11 @@
 - 跨块 alias 进 r8–r11 的上界仅 −8~10 条（−2% Ir），需 ~150 行区域活性后端改动，ROI 负。
 - **结论**：nqueens 真正杠杆是每调用固定开销（守卫 48.8M + prologue/epilogue 19M ≈ Ir 的 32%）；守卫的 len/kind 在递归调用间恒定（shape-inert 已证），应做调用点特化/跨过程「已证明」标志，而非继续抠块形状。
 
-## 4. 导出面类型推导（`PYADAMAS_EXPORT_INFER`，**改 opt-in**）
+## 4. 导出面类型推导（`PYADAMAS_EXPORT_INFER`，**R16 修复后恢复默认开**）
 
 - 实现：try/except 汇合收敛（终止型 handler 不参与 join，避免 try 内赋值被污染成 unknown）+ 带洞类型（裸 `list` 注解）字段读返回副本（防止 `fill_hole` 原地改写污染类布局元数据，这是 12 条 tuple 误报的真正根因）。
-- **发现严重回归**：默认开时 `weakref_weakset.py`/`weakref_weakvaluedict.py` 生成码运行期跳到非可执行地址（ASan SEGV），说明类型收敛改变了某导出函数签名/槽布局。定位前**改为 opt-in（默认关）**，审计脚本可显式 `=1` 使用。
+- **R15 发现严重回归**：默认开时 `weakref_weakset.py`/`weakref_weakvaluedict.py` 生成码运行期跳到非可执行地址（ASan SEGV），当时先**改为 opt-in（默认关）**。
+- **R16 根因与修复**：字段读隔离把定义类自身检查期的读也克隆了，`WeakSet._purge`（定义在 `add` 之前）的 `for r in self._refs` 元素类型收不到后面 `add()` 的 `append(ref(obj))` 细化，`r` 停在 unknown，`r()` 退化为 `call *(%r11)`（实例头当闭包入口）→ 跳非可执行地址。修法：隔离只用于「定义类检查期结束之后」的读（`expr_attr.cpp`），检查期内保持共享别名。默认开已恢复；证据见 `docs/self-hosting.md` §9.6。
 - `=1` 时指标：tools check 11/15→12/15（audit_dict_writes 13 条清零）、契约错误 29→27、build 依赖错误 3→1；跨模块 ABI 实测正确（含 float 元素列表）。
 - 负结论：check 模式解析原生模块不能吃掉剩余 27 条——根因是签名表缺口（`os.path.relpath`、`sys.exit(str)`、`Path.read_text(encoding=)`），需单独一轮补签名表。tuple 下标/解包本已正确。
 
@@ -74,7 +75,7 @@
 
 ## 8. 下一步
 
-1. 定位 EXPORT_INFER 的 weakref 段错误根因（类型收敛改变导出函数签名/槽布局），修好后重新评估默认开。
+1. ~~定位 EXPORT_INFER 的 weakref 段错误根因~~（R16 `p24-exportfix` 已修：字段读隔离粒度收窄到定义类检查期之后；默认开恢复，见 `docs/self-hosting.md` §9.6）。
 2. nqueens：调用点特化 / 跨过程「shape-inert 已证明」标志（守卫 + prologue 约 32% Ir）。
 3. net：UDP 批量（recvmmsg/sendmmsg）、M>1 唤醒延迟；把 netbench gate 纳入常规回归。
 4. 编译速度：构建 -O 策略拍板（-O2 省 10.1% 编译时间，吞吐中性）。
