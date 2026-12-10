@@ -16,6 +16,8 @@ from dataclasses import dataclass
 import sys
 
 ENTRY_SYM: str = "pyadamas$_1_1entry_1_1$v$0"
+# R34 classself：本模块的类名（class 行解析后填入；项类型=类实例，堆类型）。
+CLASS_TYPE_NAMES: list[str] = []
 # x86-64 SysV 的 callee-saved 提升池（common/target_abi.h 的 kCalleePool）。
 SLOT_REGS: list[str] = ["%rbx", "%r12", "%r13", "%r14", "%r15", "%rbp"]
 MAX_SLOT_REGS: int = 6
@@ -134,12 +136,31 @@ class Module:
         self.srcpath: str = ""
         self.defnames: list[str] = []
         self.deflines: list[int] = []
+        # R34 classself：类表（IR dump 的 class 行）+ 由源代码补齐的字段/方法名
+        # 以及派生元数据（named slots/fields/own_slots/稳定类 id）。
+        self.cls_names: list[str] = []
+        self.cls_nfields: list[int] = []
+        self.cls_vtables: list[list[int]] = []
+        self.cls_quals: list[str] = []
+        self.cls_ids: list[int] = []
+        self.cls_own: list[list[int]] = []
+        self.cls_named: list[int] = []
+        self.ns_names: list[list[str]] = []
+        self.ns_slots: list[list[int]] = []
+        self.ns_min: list[list[int]] = []
+        self.ns_max: list[list[int]] = []
+        self.nf_names: list[list[str]] = []
+        self.nf_offs: list[list[int]] = []
+        self.has_named_classes: int = 0
 
 
 @dataclass
 class Src:
     names: list[str]
     lines: list[int]
+    cls_names: list[str]
+    cls_fields: list[list[str]]
+    cls_methods: list[list[str]]
 
 
 class EmitState:
@@ -285,9 +306,74 @@ def parse_ir_source(path: str) -> Src:
             names.append(ln[4:p])
             nums.append(i + 1)
         i += 1
-    return Src(names, nums)
+    # 类体：字段名（声明序）与方法名（声明序）。IR dump 只有类名/字段数/
 
+    # vtable，named 表需要源代码里的名字，所以这里补一份。
 
+    cnames: list[str] = []
+    cfields: list[list[str]] = []
+    cmethods: list[list[str]] = []
+    i = 0
+    while i < len(lines):
+        ln = lines[i]
+        if len(ln) > 6 and ln[0:6] == "class " and (len(ln) == 6 or ln[6:7] != " "):
+            hdr: str = ln[6:]
+            p2: int = find_sub(hdr, "(")
+            if p2 < 0:
+                p2 = len(hdr)
+            cname: str = strip_ws(hdr[:p2])
+            cn: int = find_sub(cname, ":")
+            if cn >= 0:
+                cname = strip_ws(cname[:cn])
+            flds: list[str] = []
+            mths: list[str] = []
+            body_ind: int = -1
+            j: int = i + 1
+            while j < len(lines):
+                l2: str = lines[j]
+                ind: int = 0
+                while ind < len(l2) and (l2[ind] == " " or l2[ind] == "\t"):
+                    ind += 1
+                if ind >= len(l2):
+                    j += 1
+                    continue
+                if l2[ind] == "#":
+                    j += 1
+                    continue
+                if ind == 0:
+                    break
+                if body_ind < 0:
+                    body_ind = ind
+                if ind < body_ind:
+                    break
+                if ind > body_ind:
+                    j += 1
+                    continue
+                rest2: str = l2[ind:]
+                if rest2[0:4] == "def ":
+                    p3: int = find_sub(rest2, "(")
+                    if p3 < 0:
+                        fail("bad method line: " + l2)
+                    if find_sub(rest2, "=") >= 0 or find_sub(rest2, "*") >= 0:
+                        fail("class method signature not modeled (defaults/*args): " + l2)
+                    mths.append(strip_ws(rest2[4:p3]))
+                elif rest2[0:4] == "pass":
+                    pass
+                else:
+                    if find_sub(rest2, "=") >= 0:
+                        fail("class field default not supported: " + l2)
+                    cp: int = find_sub(rest2, ":")
+                    if cp <= 0:
+                        fail("unsupported class body line: " + l2)
+                    flds.append(strip_ws(rest2[:cp]))
+                j += 1
+            cnames.append(cname)
+            cfields.append(flds)
+            cmethods.append(mths)
+            i = j
+            continue
+        i += 1
+    return Src(names, nums, cnames, cfields, cmethods)
 def find_sub_from(s: str, sub: str, start: int) -> int:
     n: int = len(sub)
     i: int = start
@@ -462,6 +548,21 @@ def parse_inst(raw: str, typ: str, line: int) -> Inst:
         uses2.append(parse_vreg(r2[lb + 1:rb]))
         uses2.append(val)
         return Inst(s, "index.set", -1, uses2, -1, -1, 0, -1, -1, "", -1, typ, line)
+    if s[0:10] == "field.set ":
+        # 'field.set %base+off = %v'：'=' 在中间，不能走通用 dst 解析。
+        f2: str = s[10:]
+        eqf: int = find_sub(f2, " = ")
+        if eqf < 0:
+            fail("bad field.set: " + raw)
+        lhs: str = f2[:eqf]
+        plf: int = find_sub(lhs, "+")
+        if plf < 0:
+            fail("bad field.set: " + raw)
+        usesf: list[int] = []
+        usesf.append(parse_vreg(lhs[:plf]))
+        usesf.append(parse_vreg(f2[eqf + 3:]))
+        return Inst(s, "field.set", -1, usesf, -1, -1, int(lhs[plf + 1:]), -1, -1,
+                    "", -1, typ, line)
     dst: int = -1
     rest: str = s
     eq: int = find_sub(s, " = ")
@@ -588,6 +689,42 @@ def parse_inst(raw: str, typ: str, line: int) -> Inst:
     elif un_kind(op) >= 0:
         ival = un_kind(op)
         uses.append(parse_vreg(toks[1]))
+    elif op == "class.addr" or op == "obj.new":
+        ival = int(toks[1][1:])
+    elif op == "field.get":
+        # '%N = field.get %base+off'
+        t4: str = toks[1]
+        pl: int = find_sub(t4, "+")
+        if pl < 0:
+            fail("bad field.get: " + raw)
+        uses.append(parse_vreg(t4[:pl]))
+        ival = int(t4[pl + 1:])
+    elif op == "field.set":
+        # 'field.set %base+off = %v'
+        t5: str = toks[1]
+        pl2: int = find_sub(t5, "+")
+        if pl2 < 0:
+            fail("bad field.set: " + raw)
+        uses.append(parse_vreg(t5[:pl2]))
+        ival = int(t5[pl2 + 1:])
+        uses.append(parse_vreg(toks[3]))
+    elif op == "vcall":
+        # '%d = vcall %self[slot](%self, %a...)'
+        t6: str = rest[len(op):]
+        t6 = strip_ws(t6)
+        lb6: int = find_sub(t6, "[")
+        rb6: int = find_sub(t6, "]")
+        if lb6 < 0 or rb6 < 0:
+            fail("bad vcall: " + raw)
+        ival = int(t6[lb6 + 1:rb6])
+        q6: int = find_sub(t6, "(")
+        if q6 < 0:
+            fail("bad vcall: " + raw)
+        argtxt6: str = t6[q6 + 1:]
+        i6: int = find_sub(argtxt6, ")")
+        if i6 >= 0:
+            argtxt6 = argtxt6[:i6]
+        uses = parse_call_args(argtxt6)
     else:
         fail("unsupported IR op: " + rest)
     return Inst(s, op, dst, uses, gidx, sidx, ival, tgt, tgt2, rt, func, typ, line)
@@ -630,10 +767,46 @@ def parse_ir(path: str) -> Module:
     strings: list[str] = []
     pubs: list[int] = []
     funcs: list[Func] = []
+    cls_names: list[str] = []
+    cls_nfields: list[int] = []
+    cls_vtables: list[list[int]] = []
     i: int = 0
     while i < len(lines):
         ln: str = lines[i]
         if ln == "" or ln[0] == ";":
+            i += 1
+            continue
+        if len(ln) > 6 and ln[0:6] == "class ":
+            # 'class c0 A (1 fields, vtable: f1 f2)'（空 vtable 时 'vtable:)'）
+            rest: str = ln[6:]
+            sp: int = find_sub(rest, " ")
+            if sp < 0:
+                fail("bad class line: " + ln)
+            r2: str = rest[sp + 1:]
+            p: int = find_sub(r2, " (")
+            if p < 0:
+                fail("bad class line: " + ln)
+            cname: str = r2[:p]
+            tail: str = r2[p + 2:]
+            fsp: int = find_sub(tail, " fields, vtable:")
+            if fsp < 0:
+                fail("bad class line: " + ln)
+            nfields: int = int(tail[:fsp])
+            vtt: str = tail[fsp + 16:]
+            if len(vtt) > 0 and vtt[len(vtt) - 1] == ")":
+                vtt = vtt[:len(vtt) - 1]
+            vtabs: list[int] = []
+            toks: list[str] = split_ws(vtt)
+            k: int = 0
+            while k < len(toks):
+                if toks[k] == "":
+                    k += 1
+                    continue
+                vtabs.append(int(toks[k][1:]))
+                k += 1
+            cls_names.append(cname)
+            cls_nfields.append(nfields)
+            cls_vtables.append(vtabs)
             i += 1
             continue
         if len(ln) > 7 and ln[0:7] == "global ":
@@ -726,7 +899,11 @@ def parse_ir(path: str) -> Module:
             funcs.append(Func(fidx, irname, ret, params, slot_ty, blocks))
             continue
         i += 1
-    return Module(globals_, strings, pubs, funcs)
+    m: Module = Module(globals_, strings, pubs, funcs)
+    m.cls_names = cls_names
+    m.cls_nfields = cls_nfields
+    m.cls_vtables = cls_vtables
+    return m
 
 
 # ── 分析 ─────────────────────────────────────────────────────
@@ -1495,7 +1672,11 @@ def block_label(fi: int, bi: int) -> str:
 
 
 def global_sym(m: Module, idx: int) -> str:
-    return ENTRY_SYM + "$g$" + m.globals[idx]
+    nm: str = m.globals[idx]
+    # 类 ctor 包装的隐藏全局按 module_class_new_symbol 命名为 $n$<class>。
+    if len(nm) > 15 and nm[0:15] == "__pyadamas$new$":
+        return ENTRY_SYM + "$n$" + nm[15:]
+    return ENTRY_SYM + "$g$" + nm
 
 
 def is_fp_ty(t: str) -> int:
@@ -1595,6 +1776,8 @@ def ty_is_heap(t: str) -> int:
     t2: str = ty_strip_optional(t)
     if t2 == "str" or t2 == "bytes" or t2 == "func" or t2 == "big" or t2 == "complex":
         return 1
+    if t2[0:5] == "type[":
+        return 1
     if t2[0:5] == "func(":
         return 1
     if t2 == "list" or t2[0:5] == "list[":
@@ -1613,6 +1796,11 @@ def ty_is_heap(t: str) -> int:
         return 1
     if t2 == "future" or t2 == "task" or t2[0:5] == "chan[":
         return 1
+    i: int = 0
+    while i < len(CLASS_TYPE_NAMES):
+        if t2 == CLASS_TYPE_NAMES[i]:
+            return 1
+        i += 1
     return 0
 
 
@@ -2534,7 +2722,7 @@ def is_print_rt(name: str) -> int:
 GENERIC_RTS: list[str] = ["pa_str_concat", "pa_list_append", "pa_str_method",
                         "pa_int_bit_count", "pa_int_bit_length", "pa_abs_i64",
                         "pa_list_sum_i64", "pa_sorted_list", "pa_repr_str",
-                        "pa_list_reverse"]
+                        "pa_list_reverse", "pa_class_new"]
 
 
 def rt_tls(sym: str) -> str:
@@ -2746,6 +2934,82 @@ def gen_len(st: EmitState, f: Func, ins: Inst) -> None:
         emit2(st, "movq", "%rax", d)
 
 
+# ── R34 classself：类指令发射（backend/ops.cpp + call.cpp + vcall_inline.cpp）──
+def gen_obj_new(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
+    nf: int = m.cls_nfields[ins.ival]
+    emit2(st, "movq", "$" + str(8 * (nf + 1)), ARG_REGS[0])
+    emit1(st, "xorl", "%esi, %esi")
+    emit1(st, "xorl", "%edx, %edx")
+    emit1(st, "call", "pa_obj_new")
+    emit2(st, "leaq", ".Lvt" + str(ins.ival) + "(%rip)", "%rcx")
+    emit2(st, "movq", "%rcx", "(%rax)")
+    move_to(st, dst_mop(f, st, ins.dst), "%rax")
+
+
+def gen_field_get(st: EmitState, f: Func, ins: Inst) -> None:
+    emit2(st, "movq", src_mop(f, st, ins.uses[0]), "%rax")
+    emit2(st, "movq", str(ins.ival) + "(%rax)", "%rax")
+    move_to(st, dst_mop(f, st, ins.dst), "%rax")
+
+
+def gen_field_set(st: EmitState, f: Func, ins: Inst) -> None:
+    emit2(st, "movq", src_mop(f, st, ins.uses[0]), "%rax")
+    emit2(st, "movq", src_mop(f, st, ins.uses[1]), "%rcx")
+    emit2(st, "movq", "%rcx", str(ins.ival) + "(%rax)")
+
+
+def gen_class_addr(st: EmitState, f: Func, ins: Inst) -> None:
+    emit2(st, "leaq", ".Lvt" + str(ins.ival) + "(%rip)", "%rax")
+    move_to(st, dst_mop(f, st, ins.dst), "%rax")
+
+
+def gen_vcall(st: EmitState, f: Func, ins: Inst) -> None:
+    # backend/vcall_inline.cpp gen_vcall：self 只装一次 arg0，vtable 经 %r11。
+    types: list[str] = []
+    types.append("unknown")
+    k: int = 1
+    while k < len(ins.uses):
+        u: int = ins.uses[k]
+        if u >= 0 and u < len(f.vtypes):
+            types.append(f.vtypes[u])
+        else:
+            types.append("")
+        k += 1
+    locs: list[list[int]] = classify_args(types)
+    k = 1
+    while k < len(ins.uses):
+        off: int = locs[k][2]
+        if off >= 0:
+            s2: str = src_mop(f, st, ins.uses[k])
+            if s2 != "%r10":
+                emit2(st, "movq", s2, "%r10")
+            emit2(st, "movq", "%r10", str(off) + "(%rsp)")
+        k += 1
+    move_to(st, ARG_REGS[0], src_mop(f, st, ins.uses[0]))
+    emit2(st, "movq", "(%rdi)", "%r11")
+    k = 1
+    while k < len(ins.uses):
+        fp: int = locs[k][0]
+        reg: int = locs[k][1]
+        if reg >= 0:
+            s3: str = src_mop(f, st, ins.uses[k])
+            if fp == 1:
+                move_fp(st, "%xmm" + str(reg), s3)
+            else:
+                emit2(st, "movq", s3, ARG_REGS[reg])
+        k += 1
+    emit1(st, "xorl", "%r10d, %r10d")
+    emit1(st, "xorl", "%eax, %eax")
+    emit1(st, "call", "*" + str(ins.ival * 8) + "(%r11)")
+    if ins.dst >= 0 and f.use_count[ins.dst] > 0:
+        dty: str = f.vtypes[ins.dst] if ins.dst < len(f.vtypes) else ""
+        d: str = dst_mop(f, st, ins.dst)
+        if is_fp_ty(dty) == 1:
+            move_fp(st, d, "%xmm0")
+        elif d != "%rax":
+            emit2(st, "movq", "%rax", d)
+
+
 def gen_inst(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     if ins.op == "const.int" or ins.op == "const.none":
         gen_const(st, f, ins)
@@ -2793,6 +3057,16 @@ def gen_inst(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         gen_return(st, m, f, ins)
     elif ins.op == "call.direct":
         gen_call_direct(st, m, f, ins)
+    elif ins.op == "obj.new":
+        gen_obj_new(st, m, f, ins)
+    elif ins.op == "field.get":
+        gen_field_get(st, f, ins)
+    elif ins.op == "field.set":
+        gen_field_set(st, f, ins)
+    elif ins.op == "class.addr":
+        gen_class_addr(st, f, ins)
+    elif ins.op == "vcall":
+        gen_vcall(st, f, ins)
     elif ins.op == "call.rt":
         gen_call_rt(st, m, f, ins)
     elif ins.op == "list.new":
@@ -2913,9 +3187,24 @@ def def_line(m: Module, fidx: int) -> int:
 def fn_name(m: Module, f: Func) -> str:
     if f.idx == 0:
         return "__pa_main"
-    if f.idx - 1 < len(m.defnames):
-        return m.defnames[f.idx - 1]
-    return f.irname
+    # backend/codegen.cpp debug_display_name：IR 函数名在 '$' 处截断，再去掉
+    # 末尾的 "_<数字>" 实例后缀（方法名因此是 <Class>_<method> 形式）。
+    nm: str = f.irname
+    d: int = find_sub(nm, "$")
+    if d >= 0:
+        nm = nm[:d]
+    pos: int = nm.rfind("_")
+    if pos > 0 and pos + 1 < len(nm):
+        digs: int = 1
+        i: int = pos + 1
+        while i < len(nm):
+            c: str = nm[i]
+            if c < "0" or c > "9":
+                digs = 0
+            i += 1
+        if digs == 1:
+            return nm[:pos]
+    return nm
 
 
 def emit_func(st: EmitState, m: Module, f: Func) -> None:
@@ -3198,6 +3487,268 @@ def q(s: str) -> str:
     return "\t.quad " + s
 
 
+# ── R34 classself：类元数据（vtable / named slots / named fields / 稳定类 id）──
+def u_mul64_asm(a: int, b: int) -> int:
+    # pa 的 int 是 i64：64 位无符号乘用 16 位分肢做，避免有符号溢出。
+    al: list[int] = [a & 0xFFFF, (a >> 16) & 0xFFFF, (a >> 32) & 0xFFFF, (a >> 48) & 0xFFFF]
+    bl: list[int] = [b & 0xFFFF, (b >> 16) & 0xFFFF, (b >> 32) & 0xFFFF, (b >> 48) & 0xFFFF]
+    r: list[int] = [0, 0, 0, 0]
+    i: int = 0
+    while i < 4:
+        j: int = 0
+        while j + i < 4:
+            r[i + j] += al[i] * bl[j]
+            j += 1
+        i += 1
+    carry: int = 0
+    i = 0
+    while i < 4:
+        v: int = r[i] + carry
+        r[i] = v & 0xFFFF
+        carry = v >> 16
+        i += 1
+    return r[0] | (r[1] << 16) | (r[2] << 32) | (r[3] << 48)
+
+
+def fnv1a64_str(s: str) -> int:
+    # src/ir/module_symbols.cpp 的 fnv1a64：offset basis 1469598103934665603。
+    data: list[int] = u_utf8(s)
+    h: int = 1469598103934665603
+    i: int = 0
+    while i < len(data):
+        h = u_mul64_asm(h ^ data[i], 1099511628211)
+        i += 1
+    return h
+
+
+def ir_method_name(irname: str, cname: str) -> str:
+    pre: str = cname + "_"
+    if len(irname) <= len(pre) or irname[0:len(pre)] != pre:
+        fail("method func not owned by class " + cname + ": " + irname)
+    rest: str = irname[len(pre):]
+    r: int = rest.rfind("_")
+    if r <= 0 or r + 1 >= len(rest):
+        fail("bad method func name: " + irname)
+    i: int = r + 1
+    while i < len(rest):
+        c: str = rest[i]
+        if c < "0" or c > "9":
+            fail("bad method func suffix: " + irname)
+        i += 1
+    return rest[:r]
+
+
+def build_class_meta(m: Module, src: Src) -> None:
+    if len(m.cls_names) != len(src.cls_names):
+        fail("class count mismatch: IR=" + str(len(m.cls_names)) + " src=" +
+             str(len(src.cls_names)))
+    i: int = 0
+    while i < len(m.cls_names):
+        cname: str = m.cls_names[i]
+        if src.cls_names[i] != cname:
+            fail("class order mismatch: " + cname + " vs " + src.cls_names[i])
+        fields: list[str] = src.cls_fields[i]
+        methods: list[str] = src.cls_methods[i]
+        if len(fields) != m.cls_nfields[i]:
+            fail("class field count mismatch: " + cname)
+        vt: list[int] = m.cls_vtables[i]
+        meth_of_slot: list[str] = []
+        k: int = 0
+        while k < len(vt):
+            meth_of_slot.append("")
+            k += 1
+        nfilled: int = 0
+        k = 0
+        while k < len(vt):
+            if vt[k] >= 0:
+                if vt[k] >= len(m.funcs):
+                    fail("vtable entry out of range: " + cname)
+                meth_of_slot[k] = ir_method_name(m.funcs[vt[k]].irname, cname)
+                nfilled += 1
+            k += 1
+        if nfilled != len(methods):
+            fail("class " + cname + " vtable/method count mismatch (继承未建模)")
+        own: list[int] = []
+        ns_names: list[str] = []
+        ns_slots: list[int] = []
+        ns_min: list[int] = []
+        ns_max: list[int] = []
+        mi: int = 0
+        while mi < len(methods):
+            mn: str = methods[mi]
+            slot: int = -1
+            k = 0
+            while k < len(vt):
+                if meth_of_slot[k] == mn:
+                    slot = k
+                k += 1
+            if slot < 0:
+                fail("method not in vtable: " + cname + "." + mn)
+            f: Func = m.funcs[vt[slot]]
+            fi2: int = 0
+            while fi2 < len(f.params):
+                pt: str = f.params[fi2].ty
+                if find_sub(pt, "float") >= 0 or find_sub(pt, "f32") >= 0 or find_sub(pt, "f64") >= 0:
+                    fail("float method param metadata not modeled: " + cname + "." + mn)
+                fi2 += 1
+            if find_sub(f.ret, "float") >= 0:
+                fail("float method return metadata not modeled: " + cname + "." + mn)
+            if len(f.params) < 1:
+                fail("method without self param: " + cname + "." + mn)
+            own.append(slot)
+            ns_names.append(mn)
+            ns_slots.append(slot)
+            ns_min.append(len(f.params) - 1)
+            ns_max.append(len(f.params) - 1)
+            mi += 1
+        # own_slots 的顺序来自 class_lower.cpp 的 std::map<string, SlotPlan>
+        # （按方法名字典序），不是声明序；named_slots 才是声明序。
+        srt: list[int] = []
+        mi = 0
+        while mi < len(methods):
+            srt.append(mi)
+            mi += 1
+        a: int = 1
+        while a < len(srt):
+            b: int = a
+            while b > 0 and methods[srt[b]] < methods[srt[b - 1]]:
+                t: int = srt[b]
+                srt[b] = srt[b - 1]
+                srt[b - 1] = t
+                b -= 1
+            a += 1
+        own_sorted: list[int] = []
+        mi = 0
+        while mi < len(srt):
+            own_sorted.append(own[srt[mi]])
+            mi += 1
+        m.cls_own.append(own_sorted)
+        m.ns_names.append(ns_names)
+        m.ns_slots.append(ns_slots)
+        m.ns_min.append(ns_min)
+        m.ns_max.append(ns_max)
+        nf_names: list[str] = []
+        nf_offs: list[int] = []
+        fi3: int = 0
+        while fi3 < len(fields):
+            nf_names.append(fields[fi3])
+            nf_offs.append(8 * (1 + fi3))
+            fi3 += 1
+        m.nf_names.append(nf_names)
+        m.nf_offs.append(nf_offs)
+        qual: str = "__main__." + cname
+        m.cls_quals.append(qual)
+        m.cls_ids.append(fnv1a64_str(qual))
+        if len(ns_names) > 0 or len(nf_names) > 0:
+            m.cls_named.append(1)
+            m.has_named_classes = 1
+        else:
+            m.cls_named.append(0)
+        i += 1
+
+
+def emit_class_meta(m: Module, st: EmitState) -> None:
+    i: int = 0
+    while i < len(m.cls_names):
+        emit(st, "\t.align 8")
+        emit(st, ".Lvtmeta" + str(i) + ":")
+        emit(st, q(".Lvtmro" + str(i)))
+        emit(st, q(str(i)))
+        emit(st, q(".Lvt" + str(i)))
+        emit(st, q(".Lvtown" + str(i)))
+        emit(st, q(".Lcname" + str(i)))
+        emit(st, "\t.quad 0")
+        emit(st, q(".Lvtdun" + str(i)))
+        emit(st, q(str(m.cls_ids[i])))
+        emit(st, "\t.quad 0")
+        emit(st, "\t.quad 0")
+        emit(st, ".Lvt" + str(i) + ":")
+        vt: list[int] = m.cls_vtables[i]
+        if len(vt) == 0:
+            emit(st, "\t.quad 0")
+        k: int = 0
+        while k < len(vt):
+            if vt[k] >= 0:
+                emit(st, q(".Lf" + str(vt[k])))
+            else:
+                emit(st, "\t.quad 0")
+            k += 1
+        emit(st, ".Lvtmro" + str(i) + ":")
+        emit(st, "\t.quad 1")
+        emit(st, q(".Lvtmeta" + str(i)))
+        emit(st, ".Lvtown" + str(i) + ":")
+        own: list[int] = m.cls_own[i]
+        emit(st, q(str(len(own))))
+        k = 0
+        while k < len(own):
+            emit(st, q(str(own[k])))
+            k += 1
+        emit(st, ".Lvtdun" + str(i) + ":")
+        k = 0
+        while k < 6:
+            emit(st, "\t.quad -1")
+            k += 1
+        emit(st, ".Lcname" + str(i) + ":")
+        emit(st, "\t.asciz \"" + asm_escape(m.cls_quals[i]) + "\"")
+        ns: list[str] = m.ns_names[i]
+        if len(ns) > 0:
+            k = 0
+            while k < len(ns):
+                emit(st, "\t.Lvtnm" + str(i) + "_" + str(k) + ": .asciz \"" +
+                     asm_escape(ns[k]) + "\"")
+                k += 1
+            emit(st, "\t.align 8")
+            emit(st, ".Lvtnames" + str(i) + ":")
+            emit(st, q(str(len(ns))))
+            k = 0
+            while k < len(ns):
+                emit(st, q(".Lvtnm" + str(i) + "_" + str(k)))
+                emit(st, q(str(m.ns_slots[i][k])))
+                emit(st, "\t.quad 0")
+                emit(st, q(str(m.ns_min[i][k])))
+                emit(st, q(str(m.ns_max[i][k])))
+                emit(st, "\t.quad 0")
+                k += 1
+        nf: list[str] = m.nf_names[i]
+        if len(nf) > 0:
+            k = 0
+            while k < len(nf):
+                emit(st, "\t.Lvtfnm" + str(i) + "_" + str(k) + ": .asciz \"" +
+                     asm_escape(nf[k]) + "\"")
+                k += 1
+            emit(st, "\t.align 8")
+            emit(st, ".Lvtfields" + str(i) + ":")
+            emit(st, q(str(len(nf))))
+            k = 0
+            while k < len(nf):
+                emit(st, q(".Lvtfnm" + str(i) + "_" + str(k)))
+                emit(st, q(str(m.nf_offs[i][k])))
+                k += 1
+        i += 1
+    if m.has_named_classes == 1:
+        emit(st, "\t.align 8")
+        emit(st, ".Lvtnamesreg:")
+        nn: int = 0
+        i = 0
+        while i < len(m.cls_named):
+            nn += m.cls_named[i]
+            i += 1
+        emit(st, q(str(nn)))
+        i = 0
+        while i < len(m.cls_named):
+            if m.cls_named[i] == 1:
+                emit(st, q(str(m.cls_ids[i])))
+                if len(m.ns_names[i]) == 0:
+                    emit(st, "\t.quad 0")
+                else:
+                    emit(st, q(".Lvtnames" + str(i)))
+                if len(m.nf_names[i]) == 0:
+                    emit(st, "\t.quad 0")
+                else:
+                    emit(st, q(".Lvtfields" + str(i)))
+            i += 1
+
+
 def emit_module(m: Module) -> list[str]:
     st: EmitState = EmitState(0)
     path: str = m.srcpath
@@ -3252,6 +3803,11 @@ def emit_module(m: Module) -> list[str]:
     while i < len(m.globals):
         emit(st, q(global_sym(m, i)))
         i += 1
+    # R34：类元数据（vtable/MRO/own_slots/dunder 槽/named 表）在 roots 之后、
+    # 闭包池之前（backend/codegen.cpp 同一位置）。
+    if len(m.cls_names) > 0:
+        emit(st, "\t.section .data.rel.ro,\"aw\",@progbits")
+        emit_class_meta(m, st)
     emit(st, "\t.section .data.rel.ro,\"aw\",@progbits")
     i = 0
     while i < len(m.funcs):
@@ -3341,11 +3897,15 @@ def emit_module(m: Module) -> list[str]:
     emit(st, "\tmovq %rbp, %rdx")
     emit(st, "\tcall pa_gc_init")
     emit(st, "\tcall pa_rc_stats_init")
-    emit(st, "\tcall pa_disable_unknown_index")
+    if len(m.cls_names) == 0:
+        emit(st, "\tcall pa_disable_unknown_index")
     emit(st, "\tleaq .Lstrtab(%rip), %rdi")
     emit(st, "\tmovq $" + str(len(m.strings)) + ", %rsi")
     emit(st, "\tcall pa_register_literals")
     emit(st, "\tcall pa_static_strs_init")
+    if m.has_named_classes == 1:
+        emit(st, "\tleaq .Lvtnamesreg(%rip), %rdi")
+        emit(st, "\tcall pa_dyn_register_meta")
     emit(st, "\tleaq .Ldbgtab(%rip), %rdi")
     emit(st, "\tcall pa_debug_register")
     emit(st, "\tmovslq (%rsp), %rdi")
@@ -3374,6 +3934,13 @@ def main() -> int:
     m.srcpath = srcpath
     m.defnames = src.names
     m.deflines = src.lines
+    build_class_meta(m, src)
+    while len(CLASS_TYPE_NAMES) > 0:
+        CLASS_TYPE_NAMES.pop()
+    i: int = 0
+    while i < len(m.cls_names):
+        CLASS_TYPE_NAMES.append(m.cls_names[i])
+        i += 1
     if len(m.funcs) == 0:
         fail("no functions in IR")
     for f in m.funcs:

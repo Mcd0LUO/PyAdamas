@@ -2468,6 +2468,13 @@ def compile_canonical(srcpath: str, outpath: str, stats: bool) -> int:
     m.srcpath = srcpath
     m.defnames = s.names
     m.deflines = s.lines
+    build_class_meta(m, s)
+    while len(CLASS_TYPE_NAMES) > 0:
+        CLASS_TYPE_NAMES.pop()
+    ci: int = 0
+    while ci < len(m.cls_names):
+        CLASS_TYPE_NAMES.append(m.cls_names[ci])
+        ci += 1
     if len(m.funcs) == 0:
         raise ValueError("canonical: no functions in IR")
     for f in m.funcs:
