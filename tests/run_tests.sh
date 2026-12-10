@@ -37,14 +37,19 @@ ensure_rt_variant() {
     local target=$1 obj=$2 why=$3 dir
     dir=$(cd "$(dirname "$PYADAMAS")" 2>/dev/null && pwd) || dir=""
     [ -n "$dir" ] && [ -f "$dir/CMakeCache.txt" ] || dir="$BUILD"
-    [ -f "$dir/$obj" ] && return 0
+    # 注意：不能只看对象是否存在就返回——运行期源码变化后对象会过期（R22 实测
+    # selfhost11 加了 pa_dyn_call_kw，旧 rt_asan.o 仍在 → 链接未定义符号）。
+    # 总是走一次增量 cmake --build（已最新时是 no-op，毫秒级）。
     if ! command -v cmake >/dev/null 2>&1 || [ ! -f "$dir/CMakeCache.txt" ]; then
         printf '  [rt] 缺少 %s，且 %s 不是 CMake 构建目录，无法自动构建\n' "$obj" "$dir" >&2
         printf '       先执行: cmake --build <build-dir> --target %s\n' "$target" >&2
         return 1
     fi
     printf '  [rt] 按需构建 %s（%s）: %s -j%s\n' "$target" "$why" "$dir" "$JOBS" >&2
-    cmake --build "$dir" --target "$target" -j"$JOBS" >&2
+    cmake --build "$dir" --target "$target" -j"$JOBS" >&2 || return 1
+    [ -f "$dir/$obj" ] && return 0
+    printf '  [rt] 构建后仍缺 %s（目录 %s）\n' "$obj" "$dir" >&2
+    return 1
 }
 VERIFY_ENV=""
 ASAN=${PYADAMAS_TEST_ASAN:-0}
