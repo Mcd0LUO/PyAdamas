@@ -1087,7 +1087,7 @@ void AsmGen::gen_block(const Block& b) {
                 // 地址计算与 Cmp 之间相隔 0 条指令，scratch 不会被改写。
                 dst_loc_ = "%rax";
                 idx_load_mem_cmp = true;
-                idx_mem_cmp_pending_ = true;
+                idx_fast_flags_ |= kIdxMemCmpPending;
             }
 
             // PYADAMAS_FWD_TEMP(2)：单次使用的 load.global 只被紧邻的下一条
@@ -1123,10 +1123,32 @@ void AsmGen::gen_block(const Block& b) {
                     ra_.fp_spill_mask[j] = static_cast<char>(fp_after[row + j]);
                 ra_.fp_mask_valid = true;
             }
+            // R22：相邻两条 unchecked 下标访问同一基址（`a[0] + a[1]`）时，
+            // 第二条复用第一条留在 scratch_ptr 里的 data 指针（省 2 条/对）。
+            // 相邻性就在这里保证：只认 i-1 是 IndexLoadUnchecked 且基址
+            // vreg 相同；是否真能复用由 gen_index_unchecked_load 用
+            // idx_unchecked_prev_ok_ 再确认（目标写 scratch 时自动放弃）。
+            idx_fast_flags_ &= ~kIdxUncheckedReuse;
+            if (idx_fast_on() && in.op == IrOp::IndexLoadUnchecked && i > 0) {
+                // 向前跳过「别名转发、发射 0 条」的单次使用 load.slot（IR 里
+                // 中间的 `%49 = load.slot s8` 就是这种），看前一条发射的指令
+                // 是否也是 unchecked 下标。真正发射了指令的 load.slot 会把
+                // idx_unchecked_prev_ok_ 清掉，由 gen_index_unchecked_load 兜底。
+                size_t j = i - 1;
+                while (j > 0 && b.insts[j].op == IrOp::LoadSlot &&
+                       b.insts[j].dst != kNoReg &&
+                       b.insts[j].dst < static_cast<VReg>(use_count_.size()) &&
+                       use_count_[b.insts[j].dst] == 1 && !cross_block_[b.insts[j].dst]) {
+                    --j;
+                }
+                if (b.insts[j].op == IrOp::IndexLoadUnchecked)
+                    idx_fast_flags_ |= kIdxUncheckedReuse;
+            }
             const bool fused_vcall_add = try_fuse_guarded_vcall_add(b, i);
             if (!fused_vcall_add &&
                 !try_forward_global_across_rc(b, i, forwarded_load, forward_to_receiver))
                 gen_inst(in);
+            idx_fast_flags_ &= ~kIdxUncheckedReuse;
             if (forward_to_receiver && i == forwarded_load + 1) {
                 alias_.erase(b.insts[forwarded_load].dst);
                 forward_to_receiver = false;
@@ -1152,7 +1174,7 @@ void AsmGen::gen_block(const Block& b) {
                 // 在紧邻的 Cmp 之前不变）；退化路径（未填）则回 %rax。
                 alias_[in.dst] = idx_mem_alias_.empty() ? MOperand("%rax") : idx_mem_alias_;
                 idx_mem_alias_.clear();
-                idx_mem_cmp_pending_ = false;
+                idx_fast_flags_ &= ~kIdxMemCmpPending;
             }
             if (int_bin_temp) {
                 // 整数 Bin 结果留在 %rax 供下一条 Bin 直接使用。

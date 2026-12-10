@@ -353,6 +353,9 @@ void AsmGen::gen_load_slot(const Inst& in) {
         // P3：unknown 槽不走别名优化（别名只搬 payload 会丢 tag），
         // 老老实实搬 payload + tag 两个字。冷路径，正确性优先。
         if (slot_tagged(in.idx)) {
+            // R22：本条真的发指令时作废「上一条 unchecked 下标 data 指针」复用
+            // 状态（两种优化相邻但语义无关，保守失效最省事）。
+            idx_fast_flags_ &= ~kIdxUncheckedPrevOk;
             move_to(dst_mop(in.dst), slot_mop(in.idx));
             if (vreg_tagged(in.dst))
                 move_to(tag_mop(in.dst), slot_tag_mop(in.idx));
@@ -381,6 +384,7 @@ void AsmGen::gen_load_slot(const Inst& in) {
                 return;
             }
         }
+        idx_fast_flags_ &= ~kIdxUncheckedPrevOk;
         move_to(dst_mop(in.dst), sop);
     }
 

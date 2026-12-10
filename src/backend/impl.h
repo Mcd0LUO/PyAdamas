@@ -213,6 +213,14 @@ struct GuardChainPlan {
     std::vector<char> skip;        // 按块号：本链的检查块（发射期跳过）
 };
 
+// R22（PYADAMAS_IDX_FAST 扩展）：相邻 unchecked 下标的 data 指针复用状态。
+// AsmGen 的类字段预算只降不升（tools/check_structure.py），所以两个「相邻
+// 指令」布尔与原有的「元素别名待消费」布尔合并成一个位掩码字节，基址文本
+// 则复用 idx_mem_alias_（不处于 kIdxMemCmpPending 时它没有别的读者）。
+constexpr uint8_t kIdxMemCmpPending = 1;    // 元素别名待紧邻 Cmp 消费
+constexpr uint8_t kIdxUncheckedReuse = 2;   // block 循环置位：下一条可复用 data 指针
+constexpr uint8_t kIdxUncheckedPrevOk = 4;  // 上一条 unchecked 下标以 scratch_ptr 收尾
+
 class AsmGen : public EmitSink, public ValueQuery, public SlotQuery {
     // 向量化器（backend/vect_planner*）现在是同模块的后端 pass：它需要的分析/
     // 发射辅助由 backend/core.h 里的公开段（emit.h / vect_gates.h / vect.h 三个
