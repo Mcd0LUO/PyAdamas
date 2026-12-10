@@ -68,7 +68,7 @@ static int list_buf_class_limit(int c) {
     return c < LIST_BUF_BIG_CLASS ? LIST_BUF_MAX_PER_CLASS : LIST_BUF_MAX_PER_CLASS_BIG;
 }
 
-/* R23（PYADAMAS_LIST_KIND0_UNTRACKED，默认开）：元素种类 0/4 的列表只有一个
+/* R23（PYADAMAS_LIST_KIND0_UNTRACKED，**默认关/opt-in**）：元素种类 0/4 的列表只有一个
  * 非堆标量出边集合（int/bool/None 或 double 位模式），不可能处在引用环里，
  * GC 永远不需要看到它 —— 分配时直接置 UNTRACKED（不进 GC 堆链、新生代，
  * 不做 tracked 计数原子操作），RC 归零照常由 list_destroy 释放。
@@ -76,12 +76,19 @@ static int list_buf_class_limit(int c) {
  * 升级路径：pa_list_prep / pa_list_append / pa_list_store_kind 把 0/4 冲突
  * 降级成 2 时会 pa_rc_track(l) 补进堆链，语义不变。
  * kind3（未定型空表）不能走：它可能定型成堆 kind1。
- * 默认开，PYADAMAS_LIST_KIND0_UNTRACKED=0 逐字节回退旧行为。 */
+ * 默认关（R23 发现与 kind0→2 升级路径的 RC 交互 bug：itertools_zip_longest_fill 退出时
+ * 报 refcount decrement on a freed object）；PYADAMAS_LIST_KIND0_UNTRACKED=1 可复现，
+ * 修好升级路径后再翻默认。 */
 static inline __attribute__((always_inline)) int list_kind0_untracked_on(void) {
     static int on = -1;
     if (on < 0) {
+        /* R23 回滚默认值：该优化与「kind0 列表随后升级为 kind2」的引用计数
+           路径存在未查清的交互 —— itertools_zip_longest_fill（[None]*n 后写
+           元组）在 -O0/-O2 都报 `refcount decrement on a freed object`（进程
+           退出清理时 list_destroy 对一个已释放元组再 dec）。用 =1 复现，
+           待修好升级路径后再翻默认。 */
         const char* e = getenv("PYADAMAS_LIST_KIND0_UNTRACKED");
-        on = !(e != NULL && e[0] == '0' && e[1] == '\0');
+        on = (e != NULL && e[0] == '1' && e[1] == '\0');
     }
     return on;
 }
