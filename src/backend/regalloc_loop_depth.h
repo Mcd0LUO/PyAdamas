@@ -112,10 +112,14 @@ inline std::vector<int> block_loop_depth(const IRFunction& f) {
     // 头互相可达，其实不在同一个自然循环里。
     for (int v = 0; v < nb; ++v) {
         if (!header[static_cast<size_t>(v)]) continue;
-        for (int b = 0; b < nb; ++b)
+        for (int b = 0; b < nb; ++b) {
+            // 不可达块不参与深度（它们的支配集是初值全 1，会把可达块误判成
+            // 循环体：守卫第二入口追加的副本块就属此类）。
+            if (!live[static_cast<size_t>(b)]) continue;
             if (b == v || (dom[static_cast<size_t>(b)][static_cast<size_t>(v)] &&
                            reach[static_cast<size_t>(b)][static_cast<size_t>(v)]))
                 ++depth[static_cast<size_t>(b)];
+        }
     }
     return depth;
 }
