@@ -133,33 +133,6 @@ bool vect_pro_clean_on() {
 
 }  // namespace
 
-// R5 尾快路径的形状/寄存器可行性判定（分析全部完成后调用；判据只有 IR 结构与
-// 寄存器分配结果，无基准名/循环形状特判）。AVX 相关收紧在 try_loop 发射点做
-//（那里才有 L.avx_int 的结论）。
-bool VectPlanner::Loop::tf_ok() const {
-    if (!vect_tail_fast_on()) return false;
-    // 1) 不变量步长（lane 是 q / q+p）的退出条件是 J1 < n，尾部语义不同。
-    if (has_stride) return false;
-    // 2) packed 浮点累加（PYADAMAS_VECT_FASTFLOAT）没有「只加高 lane」的形态。
-    if (gen_.vect_fastfloat())
-        for (const Red& r : reds) if (r.is_float) return false;
-    // 3) hi-only 体的写只要涉及 map 写就要抽高 lane 的 scratch（SCATMP；正常
-    // 路径在散射写/累加写时才分配它）。没有写的循环（纯归约）不需要。
-    bool any_write = false;
-    for (const Access& a : accesses) if (a.write) any_write = true;
-    if (any_write && SCATMP == kMRegNone) return false;
-    // 4) int 归约的 hi-only 累加用 HSCR 当 scratch（出口水平求和之前是死值）。
-    for (const Red& r : reds)
-        if (!r.is_float && HSCR == kMRegNone) return false;
-    // 5) float 归约的 hi-only 提取在 expr 被共享时要 FSCR 副本。
-    for (const Red& r : reds) {
-        if (!r.is_float) continue;
-        auto lu = last_use.find(resolve_src(r.expr));
-        if (lu != last_use.end() && lu->second > r.store_pos && FSCR == kMRegNone) return false;
-    }
-    return true;
-}
-
 bool VectPlanner::try_loop(const Block& b) {
     if (!gen_.vect_func_ok()) return false;
     // 阶段 A4 第 1/2 步：本次调用的全部局部状态收进 VectPlanner::Loop。
