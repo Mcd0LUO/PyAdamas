@@ -50,6 +50,8 @@ class Node:
     pannot: list[Node]
     elsebody: list[Node]
     decorators: list[Node]
+    patterns: list[str]
+    pat_lines: list[int]
     def __init__(self) -> None:
         self.kind = ''
         self.head = ''
@@ -68,6 +70,10 @@ class Node:
         self.pannot = []
         self.elsebody = []
         self.decorators = []
+        # R31 typecheck：match case 的原始模式 token 文本（空格连接，typecheck 侧
+        # 重新 lex 后做模式语义检查）。dump_node 不读，ast 输出仍逐字节一致。
+        self.patterns = []
+        self.pat_lines = []
 
 class ArgRec:
     name: str
@@ -1123,11 +1129,15 @@ class Parser:
     pos: int
     pending_annots: list[Node]
     pending_kinds: list[str]
+    err_line: int
     def __init__(self, toks: list[Tok]) -> None:
         self.toks = toks
         self.pos = 0
         self.pending_annots = []
         self.pending_kinds = []
+        # R31：解析失败时记下当前 token 行（typecheck 的 parse-error 行号用；
+        # dump/ast 输出不读）。
+        self.err_line = 0
 
     def cur(self) -> Tok:
         return self.toks[self.pos]
@@ -1181,7 +1191,12 @@ class Parser:
         mod: Node = new_node('SEQ', 'Module')
         self.skip_newlines()
         while not self.at('END'):
-            mod.kids.append(self.parse_statement())
+            try:
+                mod.kids.append(self.parse_statement())
+            except ValueError:
+                if self.err_line == 0:
+                    self.err_line = self.cur().line
+                raise
             self.skip_newlines()
         return mod
 
@@ -1634,8 +1649,10 @@ class Parser:
         self.adv()
         self.skip_newlines()
         while self.at('NAME') and self.cur().text == 'case':
+            case_line: int = self.cur().line
             self.adv()
             depth2: int = 0
+            pat_toks: list[str] = []
             while True:
                 kk: str = self.cur().kind
                 if depth2 == 0 and (kk == ':' or kk == 'if'):
@@ -1646,7 +1663,10 @@ class Parser:
                     depth2 -= 1
                 elif kk == 'NEWLINE' or kk == 'END':
                     raise ValueError('unterminated case pattern')
+                pat_toks.append(self.cur().text)
                 self.adv()
+            n.patterns.append(' '.join(pat_toks))
+            n.pat_lines.append(case_line)
             guard: str = 'no'
             if self.at('if'):
                 self.adv()
@@ -1958,7 +1978,10 @@ class Parser:
             return first
         n: Node = new_node('BIN', 'BoolOp(or)')
         n.kids.append(first)
+        cnt: int = 0
         while self.eat('or'):
+            cnt += 1
+            self.chain_guard(cnt)
             n.kids.append(self.parse_and())
         return n
 
@@ -1968,7 +1991,10 @@ class Parser:
             return first
         n: Node = new_node('BIN', 'BoolOp(and)')
         n.kids.append(first)
+        cnt_a: int = 0
         while self.eat('and'):
+            cnt_a += 1
+            self.chain_guard(cnt_a)
             n.kids.append(self.parse_not())
         return n
 
@@ -1984,6 +2010,7 @@ class Parser:
         left: Node = self.parse_bitor()
         ops: list[str] = []
         comps: list[Node] = []
+        cnt_c: int = 0
         while True:
             k: str = self.cur().kind
             op: str = ''
@@ -2010,6 +2037,8 @@ class Parser:
             else:
                 break
             ops.append(op)
+            cnt_c += 1
+            self.chain_guard(cnt_c)
             comps.append(self.parse_bitor())
         if len(ops) == 0:
             return left
@@ -2022,42 +2051,60 @@ class Parser:
 
     def parse_bitor(self) -> Node:
         lhs: Node = self.parse_bitxor()
+        cnt_b: int = 0
         while self.at('|'):
+            cnt_b += 1
+            self.chain_guard(cnt_b)
             op: str = self.adv().kind
             lhs = self.mk_binop(op, lhs, self.parse_bitxor())
         return lhs
 
     def parse_bitxor(self) -> Node:
         lhs: Node = self.parse_bitand()
+        cnt_x: int = 0
         while self.at('^'):
+            cnt_x += 1
+            self.chain_guard(cnt_x)
             op: str = self.adv().kind
             lhs = self.mk_binop(op, lhs, self.parse_bitand())
         return lhs
 
     def parse_bitand(self) -> Node:
         lhs: Node = self.parse_shift()
+        cnt_an: int = 0
         while self.at('&'):
+            cnt_an += 1
+            self.chain_guard(cnt_an)
             op: str = self.adv().kind
             lhs = self.mk_binop(op, lhs, self.parse_shift())
         return lhs
 
     def parse_shift(self) -> Node:
         lhs: Node = self.parse_arith()
+        cnt_s: int = 0
         while self.at('<<') or self.at('>>'):
+            cnt_s += 1
+            self.chain_guard(cnt_s)
             op: str = self.adv().kind
             lhs = self.mk_binop(op, lhs, self.parse_arith())
         return lhs
 
     def parse_arith(self) -> Node:
         lhs: Node = self.parse_term()
+        cnt_ar: int = 0
         while self.at('+') or self.at('-') or self.at('@'):
+            cnt_ar += 1
+            self.chain_guard(cnt_ar)
             op: str = self.adv().kind
             lhs = self.mk_binop(op, lhs, self.parse_term())
         return lhs
 
     def parse_term(self) -> Node:
         lhs: Node = self.parse_factor()
+        cnt_t: int = 0
         while self.at('*') or self.at('/') or self.at('//') or self.at('%'):
+            cnt_t += 1
+            self.chain_guard(cnt_t)
             op: str = self.adv().kind
             lhs = self.mk_binop(op, lhs, self.parse_factor())
         return lhs
@@ -2067,6 +2114,13 @@ class Parser:
         n.kids.append(l)
         n.kids.append(r)
         return n
+
+    def chain_guard(self, cnt: int) -> None:
+        # stage0 typecheck 对左深链（1+1+...）有 800 层上限（见 typecheck/expr.cpp）；
+        # 自举 parser 在左结合链构造时按同一上限报同一句诊断，避免递归下降 typecheck
+        # 在超深链上爆栈后只剩 traceback（对拍口径：首个 error 行号必须可对齐）。
+        if cnt > 800:
+            raise ValueError('expression nested too deeply')
 
     def mk_unary(self, op: str, operand: Node) -> Node:
         if (op == '-' or op == '+') and operand.kind == 'LEAF':

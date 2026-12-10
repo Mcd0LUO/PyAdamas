@@ -158,6 +158,11 @@ struct FieldInfo {
     // 从 `self.x = ...` 推断出来的字段（没写标注）。类型只是推测，
     // 赋别的类型时放宽成 join，不报错。
     bool implicit = false;
+    // R31（PYADAMAS_FIELD_TY）：本轮由 hints 预建的隐式字段。跨轮重放专用，
+    // 不进接口，导入方恒 false。add_implicit_field 遇到 unknown 值时不把它
+    // 拓宽回 unknown —— hint 的存废由下一轮证据汇总决定，而不是被第一遍
+    // 检查时的 unknown 形参（还没被调用点回填）杀掉。
+    bool hinted = false;
     // 显式 `Any`/`object` 标注（M2）：契约检查放行；隐式 unknown 不设。
     bool ann_unknown = false;
 };
@@ -330,6 +335,11 @@ struct EnumMember {
 };
 struct ClassInfo {
     std::string name;
+    // R31（PYADAMAS_FIELD_TY）：本类对应的 AST 类定义。本模块定义的类在
+    // collect_toplevel 建骨架时就登记；从接口导入的类没有 AST，留 nullptr。
+    // 隐式字段定型用它做「跨轮 ClassInfo 身份」的锚点（check() 每轮重建
+    // TypeChecker/ClassInfo，只有 AST 指针跨轮稳定）。
+    const ClassDef* def = nullptr;
     // 所有权契约（调试期可检测）：ClassInfo 由 TypeChecker::all_classes_ 拥有，
     // Type 里的 cls 是裸指针。TypeChecker 析构时把 alive 清零；任何在这之后
     // 通过 Type::cls 访问都是 use-after-free，pa_type_cls() 会断言出来。

@@ -8,7 +8,9 @@
 #     （PYADAMAS_NO_RA=1 口径），含帧布局/序言/尾声/CFI；
 #   * 多基本块：if/while 的 jump/branch/label 编号、循环头 .p2align 5 对齐、逐行调试表；
 #   * 直接调用 call.direct（int 实参/返回值）、runtime 调用（print(int) 系与 RC/shutdown）；
-#   * 整数 +/-/*、单目负号、比较+分支融合、load/store slot、load/store global。
+#   * 整数 + - * & | ^ << >> **、// %（变量除数 idivq + Python 符号修正；常数除数
+#     复刻 div_const 强度削减：2 的幂 sarq/andq、mulhi 魔数、65 位魔数）、单目
+#     - ~ not、比较+分支融合、load/store slot、load/store global。
 # 不支持的一律显式报错（exit 2），不允许静默产出错 asm。
 from dataclasses import dataclass
 import sys
@@ -20,6 +22,31 @@ MAX_SLOT_REGS: int = 6
 # SysV 整型实参寄存器（common/target_abi.h 的 kSysVArgInt）。
 ARG_REGS: list[str] = ["%rdi", "%rsi", "%rdx", "%rcx", "%r8", "%r9"]
 BIG: int = 1 << 60
+
+# bin 算子编号（与 src/ir/ops.h 的 BinKind 顺序一致；parse_inst 把算子名映射成这个）。
+BIN_ADD: int = 0
+BIN_SUB: int = 1
+BIN_MUL: int = 2
+BIN_DIV: int = 3
+BIN_FLOORDIV: int = 4
+BIN_MOD: int = 5
+BIN_POW: int = 6
+BIN_BITAND: int = 7
+BIN_BITOR: int = 8
+BIN_BITXOR: int = 9
+BIN_SHL: int = 10
+BIN_SHR: int = 11
+
+# un 算子编号（UnKind：Neg/Pos/BitNot/Not）。
+UN_NEG: int = 0
+UN_POS: int = 1
+UN_BITNOT: int = 2
+UN_NOT: int = 3
+
+# gen_div_const 的模式码（backend/div.h）。
+DIV_MODE_TRUNC: int = 0
+DIV_MODE_FLOOR: int = 1
+DIV_MODE_MOD: int = 2
 
 
 @dataclass
@@ -81,6 +108,9 @@ class Func:
         self.out_bytes: int = 0
         self.pad: int = 0
         self.bytes: int = 0
+        # 非负打标（stage0 lower 的 vreg_nonneg 在 -O0 的可见子集）：常数除数
+        # 的 mulhi 快路径只在被除数可证非负时启用，asm 必须逐位复刻这个判据。
+        self.nn: list[int] = []
 
 
 class Module:
@@ -303,6 +333,46 @@ def cmp_kind(op: str) -> int:
     return -1
 
 
+def bin_kind(op: str) -> int:
+    if op == "bin.add":
+        return BIN_ADD
+    if op == "bin.sub":
+        return BIN_SUB
+    if op == "bin.mul":
+        return BIN_MUL
+    if op == "bin.div":
+        return BIN_DIV
+    if op == "bin.floordiv":
+        return BIN_FLOORDIV
+    if op == "bin.mod":
+        return BIN_MOD
+    if op == "bin.pow":
+        return BIN_POW
+    if op == "bin.and":
+        return BIN_BITAND
+    if op == "bin.or":
+        return BIN_BITOR
+    if op == "bin.xor":
+        return BIN_BITXOR
+    if op == "bin.shl":
+        return BIN_SHL
+    if op == "bin.shr":
+        return BIN_SHR
+    return -1
+
+
+def un_kind(op: str) -> int:
+    if op == "un.neg":
+        return UN_NEG
+    if op == "un.pos":
+        return UN_POS
+    if op == "un.bitnot":
+        return UN_BITNOT
+    if op == "un.not":
+        return UN_NOT
+    return -1
+
+
 def parse_inst(raw: str, typ: str, line: int) -> Inst:
     s: str = raw
     while s != "" and (s[0] == " " or s[0] == "\t"):
@@ -397,6 +467,13 @@ def parse_inst(raw: str, typ: str, line: int) -> Inst:
         if i3 >= 0:
             argtxt2 = argtxt2[:i3]
         uses = parse_call_args(argtxt2)
+    elif bin_kind(op) >= 0:
+        ival = bin_kind(op)
+        uses.append(parse_vreg(strip_comma(toks[1])))
+        uses.append(parse_vreg(toks[2]))
+    elif un_kind(op) >= 0:
+        ival = un_kind(op)
+        uses.append(parse_vreg(toks[1]))
     else:
         fail("unsupported IR op: " + rest)
     return Inst(s, op, dst, uses, gidx, sidx, ival, tgt, tgt2, rt, func, typ, line)
@@ -603,6 +680,27 @@ def analyze_func(f: Func) -> None:
             if ins.dst >= 0:
                 vt[ins.dst] = ins.typ
     f.vtypes = vt
+    # 非负打标（复刻 stage0 lower 在 -O0 的 nonneg_of 子集，见 src/lower/idiom.cpp）：
+    # 常数除数走 mulhi 快路径的判据就是它。add/mul/sub 不在内（i64 加法会回绕）；
+    # load.slot 在 -O0 恒 0（nonneg_slots 只在 opt>=1 的 for-range 上打标）。
+    nn: list[int] = zero_list(nv)
+    for bb in f.blocks:
+        for ins in bb.insts:
+            if ins.dst < 0 or ins.dst >= nv:
+                continue
+            if ins.op == "const.int":
+                if ins.ival >= 0:
+                    nn[ins.dst] = 1
+            elif ins.op == "bin.mod":
+                if len(ins.uses) > 1 and nn[ins.uses[1]] == 1:
+                    nn[ins.dst] = 1
+            elif ins.op == "bin.and":
+                if len(ins.uses) > 1 and (nn[ins.uses[0]] == 1 or nn[ins.uses[1]] == 1):
+                    nn[ins.dst] = 1
+            elif ins.op == "bin.shr":
+                if len(ins.uses) > 0 and nn[ins.uses[0]] == 1:
+                    nn[ins.dst] = 1
+    f.nn = nn
     nb: int = len(f.blocks)
     block_start: list[int] = zero_list(nb)
     blk_use: list[list[int]] = []
@@ -1167,8 +1265,9 @@ def gen_const(st: EmitState, f: Func, ins: Inst) -> None:
     if v >= -2147483648 and v <= 2147483647:
         emit2(st, "movq", "$" + str(v), d)
     else:
-        emit1(st, "movabsq", hex64(v) + ", %rax")
-        move_to(st, "%rax", d)
+        # backend/ops.cpp gen_const_int：大整数常量走 movabsq（emit_imm_hex 带 $）。
+        emit1(st, "movabsq", "$" + hex64(v) + ", %rax")
+        move_to(st, d, "%rax")
 
 
 def gen_load_slot(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
@@ -1194,19 +1293,412 @@ def gen_store_slot(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     move_to(st, slot_mop(f, ins.sidx), src_mop(f, st, ins.uses[0]))
 
 
+# ── 常数除数强度削减（复刻 backend/div_const.cpp；-O0 也生效）────────────
+#
+# idivq 在 Cascade Lake 上约 24 周期，stage0 对「除数是源级整型常量」的 // 与 %
+# 走魔数乘法：正 2 的幂是一条 sarq/andq，其它常数是 mulhu 魔数或 65 位魔数。
+# 魔数在编译期算，asm.py 必须逐位复刻（`udiv_magic`/`udiv_magic_mulhi` 是
+# C++ 里 unsigned __int128 的等价实现，这里用 16 位分肢 + 128 位长除法）。
+def hex64_16(v: int) -> str:
+    s: str = hex64(v)[2:]
+    while len(s) < 16:
+        s = "0" + s
+    return "0x" + s
+
+
+def imm_parse(s: str) -> list[int]:
+    # 返回 [ok, value]：asm.py 只把 int32 常量做成立即数（与 stage0 cv 口径一致）。
+    if len(s) < 2 or s[0] != "$":
+        return [0, 0]
+    neg: int = 0
+    i: int = 1
+    if s[i] == "-":
+        neg = 1
+        i += 1
+    v: int = 0
+    while i < len(s):
+        c: str = s[i]
+        if c < "0" or c > "9":
+            return [0, 0]
+        v = v * 10 + (ord(c) - 48)
+        i += 1
+    if neg == 1:
+        v = 0 - v
+    return [1, v]
+
+
+def pow2_log2_i(k: int) -> int:
+    if k < 2:
+        return -1
+    p: int = 1
+    n: int = 0
+    while p < k and n < 62:
+        p = p * 2
+        n += 1
+    if p == k:
+        return n
+    return -1
+
+
+def emit_imm_i(st: EmitState, mn: str, v: int, reg: str) -> None:
+    emit2(st, mn, "$" + str(v), reg)
+
+
+def u64_lt(a: int, b: int) -> int:
+    # 无符号比较（i64 的补码位模式）。
+    if a < 0:
+        if b < 0:
+            if a < b:
+                return 1
+            return 0
+        return 0
+    if b < 0:
+        return 1
+    if a < b:
+        return 1
+    return 0
+
+
+def u64_ge(a: int, b: int) -> int:
+    return 1 - u64_lt(a, b)
+
+
+def mulh64(a: int, b: int) -> int:
+    # 64x64 -> 高 64 位（无符号）。16 位分肢，逐肢进位。
+    al: list[int] = [a & 0xFFFF, (a >> 16) & 0xFFFF, (a >> 32) & 0xFFFF, (a >> 48) & 0xFFFF]
+    bl: list[int] = [b & 0xFFFF, (b >> 16) & 0xFFFF, (b >> 32) & 0xFFFF, (b >> 48) & 0xFFFF]
+    r: list[int] = [0, 0, 0, 0, 0, 0, 0, 0]
+    i: int = 0
+    while i < 4:
+        j: int = 0
+        while j < 4:
+            r[i + j] += al[i] * bl[j]
+            j += 1
+        i += 1
+    carry: int = 0
+    i = 0
+    while i < 8:
+        v: int = r[i] + carry
+        r[i] = v & 0xFFFF
+        carry = v >> 16
+        i += 1
+    return r[4] | (r[5] << 16) | (r[6] << 32) | (r[7] << 48)
+
+
+def udiv128_small(hi: int, lo: int, d: int) -> list[int]:
+    # 128 位无符号 / 小除数（d < 2^31）：逐位长除法。返回 [q_hi, q_lo, rem]。
+    q_hi: int = 0
+    q_lo: int = 0
+    rem: int = 0
+    bit: int = 127
+    while bit >= 0:
+        rem = rem * 2
+        if bit >= 64:
+            rem += (hi >> (bit - 64)) & 1
+        else:
+            rem += (lo >> bit) & 1
+        if rem >= d:
+            rem -= d
+            if bit >= 64:
+                q_hi = q_hi | (1 << (bit - 64))
+            else:
+                q_lo = q_lo | (1 << bit)
+        bit -= 1
+    return [q_hi, q_lo, rem]
+
+
+def udiv_magic(d: int) -> list[int]:
+    # 65 位魔数（div.h udiv_magic）：返回 [ok, m', L]，使 (mulhu(x,m')+x)>>L == x/d。
+    L: int = 0
+    while L < 62 and (1 << L) < d:
+        L += 1
+    qr: list[int] = udiv128_small(1 << L, 0, d)
+    m_hi: int = qr[0]
+    m_lo: int = qr[1] + 1
+    if m_lo == 0:
+        m_hi += 1
+    # 要求 m > 2^64 且 m - 2^64 < 2^64（即 m 落在 (2^64, 2^65)）。
+    if m_hi != 1 or m_lo == 0:
+        return [0, 0, 0]
+    return [1, m_lo, L]
+
+
+def udiv_magic_mulhi(d: int) -> list[int]:
+    # 单次 mulhi 魔数（div.h udiv_magic_mulhi）：返回 [ok, m, s]，
+    # 使 mulhi(x,m)>>s == x/d 对 x ∈ [0, 2^63) 成立。
+    L: int = 0
+    while L < 64:
+        p_hi: int = 1 << L
+        qr: list[int] = udiv128_small(p_hi, 0, d)
+        m_hi: int = qr[0]
+        m_lo: int = qr[1]
+        if qr[2] != 0:
+            m_lo += 1
+            if m_lo == 0:
+                m_hi += 1
+        if m_hi != 0:
+            L += 64
+            break
+        # e = m*d - p（m < 2^64；乘积 128 位；e < d 落在低 64 位）
+        prod_hi: int = mulh64(m_lo, d)
+        e: int = mul64(m_lo, d)
+        if prod_hi != p_hi:
+            L += 1
+            continue
+        # qmax = floor((2^63-1-(d-1))/d)；qmax*e < 2^63（e<d），可安全用有符号乘法。
+        qmax: int = (9223372036854775807 - (d - 1)) // d
+        t1: int = qmax * e
+        h2: int = mulh64(d - 1, m_lo)
+        l2: int = mul64(d - 1, m_lo)
+        s_lo: int = l2 + t1
+        s_hi: int = h2
+        if l2 < 0 and t1 < 0:
+            s_hi += 1
+        elif (l2 < 0) != (t1 < 0):
+            if s_lo >= 0:
+                s_hi += 1
+        if u64_ge(s_hi, p_hi) == 1:
+            L += 1
+            continue
+        return [1, m_lo, L]
+    return [0, 0, 0]
+
+
+def emit_ro_const64(st: EmitState, v: int) -> str:
+    # backend/impl.cpp emit_ro_const64：标签号与 fresh_label 共用一个计数器。
+    lab: str = ".Ldivm_" + str(st.lc[0])
+    st.lc[0] += 1
+    emit(st, "\t.pushsection .rodata")
+    emit(st, "\t.align 8")
+    emit(st, lab + ":")
+    emit(st, "\t.quad " + hex64_16(v))
+    emit(st, "\t.popsection")
+    return lab
+
+
+def gen_div_const_emit(st: EmitState, d: int, mode: int, a_nn: int) -> None:
+    ad: int = d
+    if ad < 0:
+        ad = 0 - ad
+    pl: int = pow2_log2_i(ad)
+    mp: int = 0
+    L: int = 0
+    ok: int = 0
+    if pl >= 0:
+        L = pl
+        ok = 1
+    else:
+        mg: list[int] = udiv_magic(ad)
+        ok = mg[0]
+        mp = mg[1]
+        L = mg[2]
+    if ok == 0:
+        fail("div_const: no magic for constant divisor " + str(d))
+    if a_nn == 1 and d > 0:
+        if pl >= 0:
+            emit2(st, "movq", "%r9", "%rax")
+            if mode == DIV_MODE_MOD:
+                if pl > 0:
+                    emit_imm_i(st, "andq", ad - 1, "%rax")
+            elif pl > 0:
+                emit_imm_i(st, "shrq", pl, "%rax")
+            return
+        emit2(st, "movq", "%r9", "%r11")
+        lab: str = emit_ro_const64(st, mp)
+        emit1(st, "mulq", lab + "(%rip)")
+        emit2(st, "addq", "%r11", "%rdx")
+        emit_imm_i(st, "shrq", L, "%rdx")
+        if mode != DIV_MODE_MOD:
+            emit2(st, "movq", "%rdx", "%rax")
+            return
+        emit2(st, "movq", "%rdx", "%rcx")
+        emit_imm_i(st, "imulq", d, "%rcx")
+        emit2(st, "movq", "%r9", "%rax")
+        emit2(st, "subq", "%rcx", "%rax")
+        return
+    if pl >= 0:
+        emit2(st, "movq", "%r9", "%rax")
+        if pl > 0:
+            emit2(st, "movq", "%rax", "%rcx")
+            emit_imm_i(st, "sarq", 63, "%rcx")
+            emit_imm_i(st, "andq", ad - 1, "%rcx")
+            emit2(st, "addq", "%rcx", "%rax")
+            emit_imm_i(st, "sarq", pl, "%rax")
+    else:
+        emit2(st, "movq", "%r9", "%r8")
+        emit_imm_i(st, "sarq", 63, "%r8")
+        emit2(st, "movq", "%r9", "%rax")
+        emit2(st, "xorq", "%r8", "%rax")
+        emit2(st, "subq", "%r8", "%rax")
+        emit2(st, "movq", "%rax", "%r11")
+        lab2: str = emit_ro_const64(st, mp)
+        emit1(st, "mulq", lab2 + "(%rip)")
+        emit2(st, "addq", "%r11", "%rdx")
+        emit_imm_i(st, "shrq", L, "%rdx")
+        emit2(st, "movq", "%rdx", "%rax")
+        emit2(st, "xorq", "%r8", "%rax")
+        emit2(st, "subq", "%r8", "%rax")
+    if d < 0:
+        emit1(st, "negq", "%rax")
+    if mode == DIV_MODE_TRUNC:
+        return
+    emit2(st, "movq", "%rax", "%rcx")
+    emit_imm_i(st, "imulq", d, "%rcx")
+    emit2(st, "movq", "%r9", "%rdx")
+    emit2(st, "subq", "%rcx", "%rdx")
+    done: str = fresh_label(st, "dcdiv")
+    emit2(st, "testq", "%rdx", "%rdx")
+    if d > 0:
+        emit1(st, "jns", done)
+    else:
+        emit1(st, "jle", done)
+    if mode == DIV_MODE_FLOOR:
+        emit1(st, "decq", "%rax")
+        emit(st, done + ":")
+        return
+    emit_imm_i(st, "addq", d, "%rdx")
+    emit(st, done + ":")
+    emit2(st, "movq", "%rdx", "%rax")
+
+
+def gen_div_const(st: EmitState, f: Func, ins: Inst, mode: int, sa: str, sb: str) -> int:
+    # 返回 1 = 已发射（结果在 %rax）；0 = 走通用 idivq 路径。
+    sv: list[int] = imm_parse(sb)
+    if sv[0] == 0:
+        return 0
+    d: int = sv[1]
+    if d == 0 or d == -1:
+        return 0
+    if mode == DIV_MODE_MOD and d == 1:
+        emit2(st, "xorq", "%rax", "%rax")
+        return 1
+    if d == 1:
+        return 1
+    if d > 0 and (d & (d - 1)) == 0:
+        pl: int = pow2_log2_i(d)
+        if mode == DIV_MODE_MOD:
+            emit_imm_i(st, "andq", d - 1, "%rax")
+        else:
+            emit_imm_i(st, "sarq", pl, "%rax")
+        return 1
+    a_nn: int = 0
+    if ins.uses[0] < len(f.nn):
+        a_nn = f.nn[ins.uses[0]]
+    if a_nn == 1 and d > 0:
+        mg: list[int] = udiv_magic_mulhi(d)
+        if mg[0] == 1:
+            hm: int = mg[1]
+            hs: int = mg[2]
+            lab: str = emit_ro_const64(st, hm)
+            emit1(st, "mulq", lab + "(%rip)")
+            if hs > 0:
+                emit_imm_i(st, "shrq", hs, "%rdx")
+            if mode != DIV_MODE_MOD:
+                emit2(st, "movq", "%rdx", "%rax")
+                return 1
+            emit_imm_i(st, "imulq", d, "%rdx")
+            emit2(st, "movq", sa, "%rax")
+            emit2(st, "subq", "%rdx", "%rax")
+            return 1
+    emit2(st, "movq", sa, "%r9")
+    gen_div_const_emit(st, d, mode, a_nn)
+    return 1
+
+
+def gen_div(st: EmitState, f: Func, ins: Inst, mode: int) -> None:
+    # backend/ops.cpp gen_bin_int -> gen_floordiv/gen_mod 的完整序列。
+    sa: str = src_mop(f, st, ins.uses[0])
+    sb: str = src_mop(f, st, ins.uses[1])
+    d: str = dst_mop(f, st, ins.dst)
+    if sa != "%rax":
+        emit2(st, "movq", sa, "%rax")
+    if gen_div_const(st, f, ins, mode, sa, sb) == 1:
+        move_to(st, d, "%rax")
+        return
+    tag: str = "fdiv"
+    if mode == DIV_MODE_MOD:
+        tag = "mod"
+    done: str = fresh_label(st, tag)
+    emit2(st, "movq", sb, "%rcx")
+    # gen_div_guard：除零 + INT64_MIN/-1 溢出都提前挡成可读 panic。
+    ok: str = fresh_label(st, "divok")
+    ok2: str = fresh_label(st, "divok2")
+    emit2(st, "testq", "%rcx", "%rcx")
+    emit1(st, "jne", ok)
+    emit1(st, "call", "pa_panic_div0")
+    emit(st, ok + ":")
+    emit2(st, "cmpq", "$-1", "%rcx")
+    emit1(st, "jne", ok2)
+    emit1(st, "movabsq", "$0x8000000000000000, %r8")
+    emit2(st, "cmpq", "%r8", "%rax")
+    emit1(st, "jne", ok2)
+    emit1(st, "call", "pa_panic_overflow")
+    emit(st, ok2 + ":")
+    emit(st, "\tcqto")
+    emit1(st, "idivq", "%rcx")
+    emit2(st, "testq", "%rdx", "%rdx")
+    emit1(st, "je", done)
+    emit2(st, "movq", "%rdx", "%r8")
+    emit2(st, "xorq", "%rcx", "%r8")
+    emit1(st, "jns", done)
+    if mode == DIV_MODE_FLOOR:
+        emit1(st, "decq", "%rax")
+    else:
+        emit2(st, "addq", "%rcx", "%rdx")
+    emit(st, done + ":")
+    if mode == DIV_MODE_MOD:
+        emit2(st, "movq", "%rdx", "%rax")
+    move_to(st, d, "%rax")
+
+
 def bin_mnem(bop: int) -> str:
     if bop == 1:
         return "subq"
     if bop == 2:
         return "imulq"
+    if bop == BIN_BITAND:
+        return "andq"
+    if bop == BIN_BITOR:
+        return "orq"
+    if bop == BIN_BITXOR:
+        return "xorq"
     return "addq"
 
 
 def gen_bin(st: EmitState, f: Func, ins: Inst) -> None:
+    bop: int = ins.ival
     sa: str = src_mop(f, st, ins.uses[0])
     sb: str = src_mop(f, st, ins.uses[1])
     d: str = dst_mop(f, st, ins.dst)
-    mn: str = bin_mnem(ins.ival)
+    if bop == BIN_FLOORDIV or bop == BIN_MOD:
+        mode: int = DIV_MODE_FLOOR
+        if bop == BIN_MOD:
+            mode = DIV_MODE_MOD
+        gen_div(st, f, ins, mode)
+        return
+    if bop == BIN_SHL or bop == BIN_SHR:
+        mn2: str = "shlq"
+        if bop == BIN_SHR:
+            mn2 = "sarq"
+        if len(d) > 0 and d[0] == "%" and sa == d:
+            emit2(st, "movq", sb, "%rcx")
+            emit2(st, mn2, "%cl", d)
+            return
+        if sa != "%rax":
+            emit2(st, "movq", sa, "%rax")
+        emit2(st, "movq", sb, "%rcx")
+        emit2(st, mn2, "%cl", "%rax")
+        move_to(st, d, "%rax")
+        return
+    if bop == BIN_POW:
+        if sa != "%rax":
+            emit2(st, "movq", sa, "%rax")
+        emit2(st, "movq", sa, ARG_REGS[0])
+        emit2(st, "movq", sb, ARG_REGS[1])
+        emit1(st, "call", "pa_pow_i64")
+        move_to(st, d, "%rax")
+        return
+    mn: str = bin_mnem(bop)
     if len(d) > 0 and d[0] == "%" and sa == d:
         emit2(st, mn, sb, d)
         return
@@ -1217,11 +1709,28 @@ def gen_bin(st: EmitState, f: Func, ins: Inst) -> None:
 
 
 def gen_un(st: EmitState, f: Func, ins: Inst) -> None:
+    uop: int = ins.ival
     sa: str = src_mop(f, st, ins.uses[0])
     d: str = dst_mop(f, st, ins.dst)
+    if uop == UN_NOT:
+        # backend/ops_cmp.cpp gen_un：emit_truth 后 setne/xorb/movzbq。int/bool 的
+        # 真值 = 值本身：cmpq $0, src; setne %al（立即数先落 %rax）。
+        src: str = sa
+        if len(sa) > 0 and sa[0] == "$":
+            emit2(st, "movq", sa, "%rax")
+            src = "%rax"
+        emit2(st, "cmpq", "$0", src)
+        emit1(st, "setne", "%al")
+        emit2(st, "xorb", "$1", "%al")
+        emit2(st, "movzbq", "%al", "%rax")
+        emit2(st, "movq", "%rax", d)
+        return
     if sa != "%rax":
         emit2(st, "movq", sa, "%rax")
-    emit1(st, "negq", "%rax")
+    if uop == UN_NEG:
+        emit1(st, "negq", "%rax")
+    elif uop == UN_BITNOT:
+        emit1(st, "notq", "%rax")
     move_to(st, d, "%rax")
 
 
@@ -1311,9 +1820,12 @@ def gen_call_direct(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     emit1(st, "xorl", "%eax, %eax")
     emit1(st, "call", ".Lf" + str(ins.func))
     if ins.dst >= 0:
-        d: str = dst_mop(f, st, ins.dst)
-        if d != "%rax":
-            emit2(st, "movq", "%rax", d)
+        # backend/impl.cpp dst_unused：结果无人使用时 stage0 不发写回（顶层
+        # `main()` 这类丢弃返回值的调用就是这种形态）。
+        if f.use_count[ins.dst] > 0:
+            d: str = dst_mop(f, st, ins.dst)
+            if d != "%rax":
+                emit2(st, "movq", "%rax", d)
 
 
 def is_print_rt(name: str) -> int:
@@ -1343,9 +1855,10 @@ def gen_call_rt(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
             i += 1
         emit1(st, "call", ins.rt)
         if ins.dst >= 0:
-            d: str = dst_mop(f, st, ins.dst)
-            if d != "%rax":
-                emit2(st, "movq", "%rax", d)
+            if f.use_count[ins.dst] > 0:
+                d: str = dst_mop(f, st, ins.dst)
+                if d != "%rax":
+                    emit2(st, "movq", "%rax", d)
         return
     fail("unsupported call.rt: " + ins.rt)
 
@@ -1369,9 +1882,9 @@ def gen_inst(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         gen_load_slot(st, m, f, ins)
     elif ins.op == "store.slot":
         gen_store_slot(st, m, f, ins)
-    elif ins.op == "bin.add" or ins.op == "bin.sub" or ins.op == "bin.mul":
+    elif bin_kind(ins.op) >= 0:
         gen_bin(st, f, ins)
-    elif ins.op == "un.neg":
+    elif un_kind(ins.op) >= 0:
         gen_un(st, f, ins)
     elif cmp_kind(ins.op) >= 0:
         gen_cmp(st, f, ins)

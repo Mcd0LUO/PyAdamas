@@ -4,13 +4,16 @@
 # 用法：bash tools/selfhost_asm_diff.sh [pyadamas] [case_dir] [--canonical]
 #   默认 pyadamas=build/lead/pyadamas，case_dir=tests/selfhost/asm_cases
 #
-# 两种模式：
+# 三种模式：
 #   * 默认（ir 模式，R28/R29）：stage0 `ir -O0` 文本 -> selfhost/asm.py（pa, stage0 编译）
 #     -> 与 stage0 `asm -O0` 逐字节 diff；
 #   * --canonical（R30 全链）：源码 -> pa_compiler --mode=canonical（AST ->
 #     selfhost/lower.py 忠实 stage0 IR 文本 -> selfhost/asm.py）-> .s，同时把中间 IR
 #     写 <out>.ir；对中间 IR 与 stage0 `ir -O0` 逐字节 diff，对 .s 与 stage0
 #     `asm -O0` 逐字节 diff。这条链证明「lower 复刻的 IR 与后端发射都逐字节」。
+#   * --corpus（R31 真语料扫描）：对 --corpus 后的目录（默认 tests/run）逐个源文件跑
+#     canonical 全链，统计 fail-closed 接受数 / IR 逐字节数 / asm 逐字节数。这是
+#     「子集扩到真语料」的口径；不做运行等价（逐字节相同即等价）。
 #
 # 每个用例的公共校验（两种模式相同）：
 #   4) GNU as --64 独立汇编（语法/符号层面校验）；
@@ -35,11 +38,15 @@ for a in "$@"; do
   case "$a" in
     --canonical) MODE=canonical ;;
     --ir) MODE=ir ;;
+    --corpus) MODE=corpus ;;
     *) POS+=("$a") ;;
   esac
 done
 PYADAMAS=${POS[0]:-$ROOT/build/lead/pyadamas}
 CASE_DIR=${POS[1]:-$ROOT/tests/selfhost/asm_cases}
+if [ "$MODE" = "corpus" ] && [ ${#POS[@]} -lt 2 ]; then
+  CASE_DIR=$ROOT/tests/run
+fi
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/selfhost-asm-diff.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 
@@ -74,7 +81,7 @@ if ! "$PYADAMAS" ir -O0 "$PROBE" 2>/dev/null | grep -q '  ; @'; then
   exit 2
 fi
 
-if [ "$MODE" = "canonical" ]; then
+if [ "$MODE" = "canonical" ] || [ "$MODE" = "corpus" ]; then
   echo "[build] pa compiler canonical = selfhost/parser.py + asm.py + lower.py + pa_compiler.py"
   {
     awk '/^def main\(\) -> int:$/{exit} {print}' "$ROOT/selfhost/parser.py"
@@ -93,6 +100,32 @@ else
     echo "selfhost_asm_diff: pa emitter build failed" >&2
     exit 1
   }
+fi
+
+if [ "$MODE" = "corpus" ]; then
+  # ── 真语料扫描：canonical 接受数 / IR 逐字节 / asm 逐字节 ──
+  nfiles=0; nskip=0; naccept=0; nir=0; nasm=0; nreject=0
+  shopt -s nullglob
+  for f in "$CASE_DIR"/*.py; do
+    nfiles=$((nfiles + 1))
+    src=$(cd "$(dirname "$f")" && pwd)/$(basename "$f")
+    if ! "$PYADAMAS" ir -O0 "$src" > "$TMP/c.ir" 2> "$TMP/c.irerr"; then
+      nskip=$((nskip + 1)); continue
+    fi
+    if ! "$TMP/pa_compiler" "$src" "$TMP/c.s" --mode=canonical 2> "$TMP/c.err"; then
+      nreject=$((nreject + 1)); continue
+    fi
+    naccept=$((naccept + 1))
+    if cmp -s "$TMP/c.s.ir" "$TMP/c.ir"; then
+      nir=$((nir + 1))
+      if "$PYADAMAS" asm -O0 "$src" > "$TMP/c.ref" 2>/dev/null && cmp -s "$TMP/c.s" "$TMP/c.ref"; then
+        nasm=$((nasm + 1))
+      fi
+    fi
+  done
+  echo
+  echo "selfhost corpus scan: files=$nfiles stage0_skip=$nskip accepted=$naccept ir_identical=$nir asm_identical=$nasm rejected=$nreject"
+  exit 0
 fi
 
 pass=0

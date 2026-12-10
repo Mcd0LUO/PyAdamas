@@ -16,6 +16,21 @@
 
 namespace pyadamas {
 
+// R31 PYADAMAS_IDX_BIN_MEM（默认开，=0 逐字节回退）：相邻两条 unchecked
+// 下标访问（同一基址、常量下标，如元组字段对 `item[0] + item[1]`）的结果都只被
+// 紧随的整数 Bin 读 → 两条元素装载都不发。第一条只发「基址 → data 指针」的
+// 取址，两条都别名到各自元素的内存操作数，Bin 直接
+// `movq m0,%rax; opq m1,%rax`（两条装载 + 结果落 vreg 槽 + 搬回 + 加 →
+// 两条），同时去掉「store → load 转发」依赖链。判据只看 IR 结构，无程序/
+// 名字/常量特判；见 docs/experiment-switches.md。
+static bool idx_bin_mem_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_IDX_BIN_MEM");
+        return !(v != nullptr && v[0] == '0' && v[1] == '\0');
+    }();
+    return on;
+}
+
 void AsmGen::gen_block(const Block& b) {
         alias_.clear();
         const_val_.clear();
@@ -130,6 +145,86 @@ void AsmGen::gen_block(const Block& b) {
                 if (forward_to_receiver) alias_[in.dst] = arg_reg_i(0);
                 ++i;
                 continue;
+            }
+
+            // R31 PYADAMAS_IDX_BIN_MEM（默认开）：见文件头开关注释。相邻两条
+            // unchecked 下标（同一基址、常量下标）都只被紧随的整数 Bin 读时，
+            // 两条元素装载都不发，别名到各自元素的内存操作数。
+            if (idx_bin_mem_on() && idx_fast_on() && opt_ >= 2 &&
+                i + 2 < b.insts.size()) {
+                const Inst& l0 = b.insts[i];
+                const Inst& l1 = b.insts[i + 1];
+                const Inst& bn = b.insts[i + 2];
+                auto pair_load_ok = [&](const Inst& x) {
+                    if (x.op != IrOp::IndexLoadUnchecked || x.raw_data_base) return false;
+                    if (x.dst == kNoReg ||
+                        x.dst >= static_cast<VReg>(use_count_.size()) ||
+                        x.dst >= static_cast<VReg>(cross_block_.size()))
+                        return false;
+                    if (use_count_[x.dst] != 1 || cross_block_[x.dst]) return false;
+                    if (block_use_.first_use(x.dst) != static_cast<int>(i + 2)) return false;
+                    if (tag_.tags_enabled && vreg_tagged(x.dst)) return false;
+                    TypePtr t = ty_of(x.dst);
+                    if (!t || (t->kind != TyKind::Int && t->kind != TyKind::Bool))
+                        return false;
+                    const MOperand& iop = src_mop(x.b);
+                    return iop.kind == MOperandKind::Imm &&
+                           iop.imm >= -(int64_t{1} << 28) &&
+                           iop.imm <= (int64_t{1} << 28);
+                };
+                bool bin_ok = bn.op == IrOp::Bin && bn.dst != kNoReg && bn.ty &&
+                              !ir_is_float(bn.ty) && !is_fixed_int(bn.ty);
+                if (bin_ok) {
+                    switch (bn.bop) {
+                        case BinKind::Add:
+                        case BinKind::Mul:
+                        case BinKind::BitAnd:
+                        case BinKind::BitOr:
+                        case BinKind::BitXor:
+                            break;
+                        case BinKind::Sub:
+                            if (!(bn.a == l0.dst && bn.b == l1.dst)) bin_ok = false;
+                            break;
+                        default:
+                            bin_ok = false;
+                            break;
+                    }
+                }
+                if (bin_ok) {
+                    const bool direct = bn.a == l0.dst && bn.b == l1.dst;
+                    const bool swapped = bn.a == l1.dst && bn.b == l0.dst;
+                    bin_ok = direct || (swapped && bin_commutative(bn.bop));
+                }
+                const MOperand& b0 = src_mop(l0.a);
+                const MOperand& b1 = src_mop(l1.a);
+                const bool base_ok =
+                    (b0.kind == MOperandKind::Reg || b0.kind == MOperandKind::Mem) &&
+                    (b1.kind == MOperandKind::Reg || b1.kind == MOperandKind::Mem) &&
+                    b0.text == b1.text;
+                if (bin_ok && base_ok && pair_load_ok(l0) && pair_load_ok(l1)) {
+                    set_loc(l0.line);
+                    comment_inst(l0);
+                    comment("idx bin pair -> mem operands (fused)");
+                    // 第一条：只发「基址 → data 指针」取址，元素装载不发
+                    //（gen_index_unchecked_load 的 kIdxMemCmpPending 早退路径）。
+                    idx_fast_flags_ |= kIdxMemCmpPending;
+                    gen_inst(l0);
+                    const MOperand m0 = idx_mem_alias_;
+                    // 第二条：复用第一条留在 scratch_ptr 的 data 指针（相邻、
+                    // 同基址、常量下标 ⇒ 取址阶段不再发任何指令），元素装载不发。
+                    idx_mem_alias_ = b0;
+                    idx_fast_flags_ |=
+                        kIdxMemCmpPending | kIdxUncheckedPrevOk | kIdxUncheckedReuse;
+                    gen_inst(l1);
+                    const MOperand m1 = idx_mem_alias_;
+                    idx_fast_flags_ &=
+                        ~(kIdxMemCmpPending | kIdxUncheckedPrevOk | kIdxUncheckedReuse);
+                    idx_mem_alias_.clear();
+                    alias_[l0.dst] = m0;
+                    alias_[l1.dst] = m1;
+                    i += 2;
+                    continue;
+                }
             }
 
             // R26 PYADAMAS_LEN_CMP（默认开）：len(x) 结果只被紧邻 Cmp 读 →

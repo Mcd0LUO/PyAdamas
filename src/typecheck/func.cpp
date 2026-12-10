@@ -637,6 +637,22 @@ bool TypeChecker::add_implicit_field(const Attribute& a, TypePtr ty) {
     for (auto& f : cur_class_->fields) {
         if (f.name != a.attr) continue;
         if (!f.implicit) return false;
+        if (f.hinted) {
+            // R31：hints 预建的字段本轮不被 unknown 值拓宽（第一遍检查时
+            // 无标注形参还是 unknown，会把预建的具体类型杀掉）。具体类型
+            // 照常 join：若与证据不一致，下一轮汇总会撤销这条 hint。
+            // 空容器字面量（`self.data = []`）的类型是 list[洞]：先按字段
+            // 类型填洞（与显式字段在 stmt.cpp 的处理同口径），否则 join 会
+            // 把列表退化成 list[unknown]，证据永远收敛不了。
+            if (ty && !is_unknown(ty) && ty_contains_hole(ty, 0))
+                fill_holes_recursive(ty, f.ty, 0);
+            // R31：记录写点证据（同一 AST 节点重查时覆盖上一次的值类型）。
+            record_field_write(cur_class_, a.attr, &a, ty, /*internal_self=*/true);
+            if (!is_unknown(ty)) f.ty = join(f.ty, ty);
+            return true;
+        }
+        // R31：记录写点证据（同一 AST 节点重查时覆盖上一次的值类型）。
+        record_field_write(cur_class_, a.attr, &a, ty, /*internal_self=*/true);
         // 任一边 unknown 就保持 unknown：不知道就是不知道，别拿后来那个
         // 具体类型当准（`self.x = make()` 之后 `self.x = None` 会把类型
         // 覆盖成 None，后面每次 self.x.anything 全被判死）
@@ -653,6 +669,7 @@ bool TypeChecker::add_implicit_field(const Attribute& a, TypePtr ty) {
     fi.ty = (ty && ty->kind != TyKind::None) ? ty : t_unknown();
     fi.implicit = true;
     cur_class_->fields.push_back(std::move(fi));
+    record_field_write(cur_class_, a.attr, &a, ty, /*internal_self=*/true);
     return true;
 }
 

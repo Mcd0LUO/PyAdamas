@@ -77,6 +77,8 @@ PYADAMAS_EXC_TRACE | runtime-env | diagnostic | off | 0 | n-a | docs/development
 PYADAMAS_EXPORT_INFER | env | experimental | on | 1 | key | docs/self-hosting.md | R15/R16 导出面类型推导：①try/except 汇合后终止型 handler 不再把 try 内赋值的类型污染成 unknown（非终止 handler 出口与正常路径 join）；②带洞字段（裸 list 等注解）的读隔离——字段 Type 是类布局元数据，定义类检查期结束后读返回结构副本，防止无关调用点经 fill_hole 原地改写字段类型（R16 把隔离粒度收窄到「定义类检查期之后」，修掉 weakref 段错误）。默认开，=0 逐字节回退（诊断与生成码回到改动前）
 PYADAMAS_FORCE_UNKNOWN_INDEX | env | diagnostic | off | 1 | key | docs/codegen.md | 强制保留堆索引做 A/B 对照；会改 asm，已进缓存键
 PYADAMAS_FN_ALIGN | env | experimental | on | 1 | key | docs/experiment-switches.md | 函数入口标签 .LfN（entry_ref 调用目标）改排在 .p2align 5 之后，直接调用不再执行对齐填充 nop；R10 实测 fib −6.04% Ir；默认开，=0 逐字节回退旧布局
+PYADAMAS_FIELD_TY | env | experimental | on | 1 | key | docs/experiment-switches.md | R31：隐式字段单态定型 —— `self.x = v` 补出来的字段在**所有写点都是本类方法内 self 写、值类型已知且完全相同**时定型（否则 fail-closed 保持 unknown）；定型后 attr 读/RC/GC 帧记录走具体类型路径（binary_trees callgrind Ir −13.7%）。跨轮 replay 收敛，8 轮不收敛丢弃 hints。默认开，=0 逐字节回退改动前
+PYADAMAS_FIELD_TY_DEBUG | env | diagnostic | off | 0 | n-a | - | R31：打印隐式字段定型的写点证据 / 候选 / 宽限轮 / 类拒绝原因（stderr），不改产物
 PYADAMAS_FWD_TEMP | env | experimental | on | 1 | key | docs/fwd-temp-design.md | 单次使用取值指令（IndexLoad→紧邻 Cmp、load.global→紧邻消费者）结果免落临时槽；默认开，=0 逐字节回退
 PYADAMAS_LEN_CMP | env | experimental | on | 1 | key | docs/experiment-switches.md | R26：len(x) 结果只被紧邻 Cmp 读时整条 Len 不发、vreg 别名到 (%base)，Cmp 直接 cmpq (%base), reg；默认开，=0 逐字节回退
 PYADAMAS_STG_FWD | env | experimental | on | 1 | key | docs/experiment-switches.md | R26：`v=<取值>; store.global g,v; <≤2 条零发射取值>; vcall v` 时值留在 %rax、不落 vreg 栈槽（槽不被 GC 保守扫描时放行）；默认开，=0 逐字节回退
@@ -98,6 +100,7 @@ PYADAMAS_INC_TOOLCHAIN | env | experimental | on | 0 | n-a | docs/arch/69-r28-in
 PYADAMAS_INLINE_DBG | env | diagnostic | off | 0 | n-a | docs/inline-devirt-design.md | 打印内联/去虚拟化决策
 PYADAMAS_HUGEPAGE | runtime-env | experimental | on | 0 | n-a | docs/experiment-switches.md | runtime/rt_list.c 读取：≥2 MiB 的列表大块在 Linux 上用 aligned_alloc(2 MiB, 向上取整) 分配并 madvise(MADV_HUGEPAGE)（R24，R14 的 malloc 内区间 madvise 因块不对齐几乎不生效），把缺页与跨步写/顺序扫的 dTLB 压力从 4 KiB 页换成 2 MiB 页；对齐块不可 realloc，增长路径改新分配+拷贝；=0 或非 Linux 时分配行为与基线一致、语义零影响
 PYADAMAS_IDX_FAST | env | stable | on | 1 | key | docs/experiment-switches.md | R9 下标 unchecked 快路径：无调用直线序列直接寻址、单次使用元素值别名到 Cmp 内存操作数、kind0 存储直接写；默认开，=0 逐字节回退
+PYADAMAS_IDX_BIN_MEM | env | experimental | on | 1 | key | - | R31：相邻两条 unchecked 下标访问（同一基址、常量下标，如元组字段对 item[0]+item[1]）的结果都只被紧随的整数 Bin 读时，两条元素装载都不发；第一条只发基址→data 指针取址，两条别名到各自元素的内存操作数，Bin 直接 mov m0,%rax + op m1,%rax（queue_sim 该行 6 条→2 条，去 store→load 转发依赖链）。默认开，=0 逐字节回退
 PYADAMAS_IDX_MEMCMP | env | experimental | off | 1 | key | docs/experiment-switches.md | R25 下标 mem-cmp 次序修复（opt-in）：unchecked 元素→紧邻 Cmp 走内存直比较，优先于 FWD_TEMP(1) 的留 %rax（R9 起该分支被抢先而不可达）；=1 时 nqueens Ir 184.21M→169.52M（−7.97%）但墙钟 min 75.82→85.42ms（+12.7%，热循环尾块前移 9B 使回边 jl 落到 32B 边界；成功路径补 9B 恢复尾块地址后仍 77.92ms/+2.8%）→ 保持 opt-in；默认关时产物逐字节不变
 PYADAMAS_IDX_STR_MIN | env | experimental | on | 1 | key | - | R15 str 下标快路径的下标守卫合成一次无符号比较（同时挡负下标与越界），省 test/js 两条；默认开，=0 逐字节回退旧序列
 PYADAMAS_ORD_INDEX | env | experimental | on | 1 | key | - | R25 ord(str[i]) 融合：IndexLoad(str) 结果单次使用且紧跟 pa_ord 时，ASCII 快路径直接返回字节码点（省 char_tab 查表 + pa_str_char_at/pa_ord 两次调用）；慢路径按原序列调 pa_str_char_at + pa_ord；默认开，=0 逐字节回退
