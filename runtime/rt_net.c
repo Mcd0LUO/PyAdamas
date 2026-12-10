@@ -234,6 +234,7 @@ static int net_kind_get(int fd) {
 
 typedef struct NetRbuf {
     pthread_mutex_t mu;
+    _Atomic int spin;   /* R30：M>1 无竞争快路径锁（PYADAMAS_NET_RBSPIN=0 用回 mu） */
     char* data;
     int cap;   /* 当前缓冲容量（NET_RBUF_MIN..NET_RBUF_CAP） */
     int len;   /* 有效字节数 */
@@ -250,8 +251,49 @@ static _Atomic(NetRbuf*) net_rbuf_tab[NET_NB_FDS];
    这里一次全局 int 读即可 —— 原先每次调 pa_mt_concurrent_mode() 是跨 TU 调用，
    M=1 的 recv 路径（RB 锁 + 发送聚合判定）每次 IO 要摸两次。 */
 static int net_mt_mode(void) { return pa_mt_concurrent_flag; }
-#define NET_RB_LOCK(rb) do { if (net_mt_mode()) pthread_mutex_lock(&(rb)->mu); } while (0)
-#define NET_RB_UNLOCK(rb) do { if (net_mt_mode()) pthread_mutex_unlock(&(rb)->mu); } while (0)
+/* R30 net2：M>1 的 per-fd 读缓冲锁由 pthread_mutex 换成「原子交换 + pause 自旋 +
+   让出」的自旋锁。临界区很短（≤ 一次 MSG_DONTWAIT recv + 一次小 memcpy，内部无
+   vthread 让出点），无竞争时一次交换即得（实测 ~8ns，pthread_mutex 约 40–60ns/对），
+   竞争（同一 fd 被多个 M 上的 vthread 并发读，少见）时先 pause 自旋 64 次再
+   sched_yield，避免长时间烧 CPU。语义与 mutex 等价（互斥 + acquire/release 序）：
+   同一 M 上的 vthread 是协作调度，临界区内没有让出点，因此自旋锁不会被同 M 的
+   另一个 vthread 阻塞。M=1 不加锁（原路径不变）；=0 回退 pthread_mutex。 */
+static int net_rbspin_on(void) {
+    static int v = -1;
+    if (v < 0) {
+        const char* e = getenv("PYADAMAS_NET_RBSPIN");
+        v = !(e && e[0] == '0' && e[1] == 0);
+    }
+    return v;
+}
+#if defined(__x86_64__) || defined(__i386__)
+#define NET_RB_CPU_RELAX() __builtin_ia32_pause()
+#else
+#define NET_RB_CPU_RELAX() ((void)0)
+#endif
+static inline void net_rb_spin_lock(NetRbuf* rb) {
+    if (__atomic_exchange_n(&rb->spin, 1, __ATOMIC_ACQUIRE) == 0) return;
+    int n = 0;
+    while (__atomic_exchange_n(&rb->spin, 1, __ATOMIC_ACQUIRE)) {
+        if (++n < 64) NET_RB_CPU_RELAX();
+        else sched_yield();
+    }
+}
+static inline void net_rb_spin_unlock(NetRbuf* rb) {
+    __atomic_store_n(&rb->spin, 0, __ATOMIC_RELEASE);
+}
+#define NET_RB_LOCK(rb) do { \
+    if (net_mt_mode()) { \
+        if (net_rbspin_on()) net_rb_spin_lock(rb); \
+        else pthread_mutex_lock(&(rb)->mu); \
+    } \
+} while (0)
+#define NET_RB_UNLOCK(rb) do { \
+    if (net_mt_mode()) { \
+        if (net_rbspin_on()) net_rb_spin_unlock(rb); \
+        else pthread_mutex_unlock(&(rb)->mu); \
+    } \
+} while (0)
 
 /* M>1 的接收批量上限单独放大：发送侧聚合（下方 NetSv 段）+ 更大的读块一起
    把跨核唤醒次数从「每 64KB 一次」降到「每 256KB 一次」—— M>1 流式吞吐的

@@ -154,6 +154,7 @@ PYADAMAS_UNKNOWN_DIV | env | experimental | on | 1 | key | docs/type-narrowing.m
 PYADAMAS_UNROLL_CONST | env | experimental | on | 1 | key | docs/arch/56-r18-unrollconst.md | R18 常量 trip count 循环全展开：range 的 LO/HI/STEP 全为编译期常量、trip<=8、循环体<=260 条、且体里还套着循环（外层循环；最内层留给向量化）时，把循环体复制成直线代码并把每轮归纳变量代入常量，循环体里由它派生的下标重算/守卫由后续 fold 折掉（nbody 的 for i in range(5) 是主要目标，Ir −21.7%）；放槽位转发之后、内层循环优化之前；默认开，=0 时 pass 不进入、产物逐字节回退
 PYADAMAS_NET_SNDBUF | runtime-env | experimental | on | 0 | n-a | docs/net-lib-design.md | runtime/rt_net.c 读取：vthread 内对 net 自建阻塞 stream fd 的连续 send_all 跨调用合并（8KB 起、发满倍增；M=1 每 fd 20 缓冲 64KB，M>1 每 vthread 私有缓冲 256KB 且接收批量上限同步放大到 256KB），满/让出/关闭/退出时才 send(2)；=0 整体回退旧路径
 PYADAMAS_NET_FASTIO | runtime-env | stable | on | 0 | n-a | docs/net-lib-design.md | runtime/rt_net.c 读取：net IO 快速路径（MSG_DONTWAIT 先试 + EAGAIN 才挂起 + 调度器 poll 集零预检 + recv 直接收进目标串）；默认开，=0 逐位回退旧路径
+PYADAMAS_NET_RBSPIN | runtime-env | experimental | on | 0 | n-a | docs/net-lib-design.md | R30：runtime/rt_net.c 读取，M>1 的 per-fd 读缓冲锁由 pthread_mutex 换成「原子交换 + pause 自旋 + sched_yield」自旋锁（临界区无 vthread 让出点，无竞争 ~8ns/对 vs mutex ~40-60ns/对；竞争少见的同 fd 多 M 读者场景先自旋 64 次再让出）；=0 回退 pthread_mutex（旧路径；M=1 本就不加锁）
 PYADAMAS_NO_BOUNDS | env | diagnostic | off | 1 | key | docs/bounds-elimination-attempt.md | 全部索引访问去边界检查（只用于测优化上界，绝不能用于正常编译）
 PYADAMAS_NO_DIRECT_LD | env | diagnostic | off | 0 | n-a | - | 禁用 direct-ld，强制回退 cc 链接（A/B 诊断）
 PYADAMAS_NO_FPLIVE | env | diagnostic | off | 1 | key | docs/regalloc.md | 关浮点活跃性提升，退回全量 spill（寄存器分配 A/B）
