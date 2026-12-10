@@ -560,7 +560,9 @@ PyAdamasStr* pa_os_read(int64_t fd, int64_t n) {
         free(buf);
         os_raise("read", errno);
     }
-    PyAdamasStr* s = str_new(buf, (int64_t)got);
+    /* os.read 的静态类型是 bytes：pub 必须是字节数（str_new 会按 UTF-8
+       数码点，非 ASCII 二进制内容下 len() 偏小）。 */
+    PyAdamasStr* s = str_new_bytes(buf, (int64_t)got);
     free(buf);
     return s;
 }

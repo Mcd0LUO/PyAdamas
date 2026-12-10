@@ -721,8 +721,10 @@ int64_t pa_path_is_dir(PyAdamasPath* p) {
     return ok ? 1 : 0;
 }
 
-/* 读整个文件：沿用 file 模块的解码路径（UTF-8 原样返回）。 */
-PyAdamasStr* pa_path_read_text(PyAdamasPath* p) {
+/* 读整个文件的字节表示：pub == len == 字节数（bytes 不变式），供 read_bytes
+   与文本版本的底层共用。内容可能不是合法 UTF-8，所以这里**不能**按码点数
+   填 pub。 */
+static PyAdamasStr* path_read_all(PyAdamasPath* p) {
     char* c = path_cstr(p);
     FILE* f = fopen(c, "rb");
     if (!f) {
@@ -736,12 +738,18 @@ PyAdamasStr* pa_path_read_text(PyAdamasPath* p) {
     PyAdamasStr* out = str_alloc_raw(sz);
     size_t got = sz ? fread((char*)out->data, 1, (size_t)sz, f) : 0;
     out->len = (int64_t)got;
-    /* Path.read_bytes 的静态类型是 bytes：pub = 字节数（内容可能不是
-       合法 UTF-8，绝不能按 str 数码点）。 */
     out->pub = (int64_t)got;
     fclose(f);
     free(c);
     return out;
+}
+
+/* 读整个文件为文本（Path.read_text）：与 file 模块的文本读一致，UTF-8
+   原样返回、不转码。pub 必须是**码点数**——len()/下标/负下标/切片读的都是
+   偏移 0（IrOp::Len），早期版本直接塞字节数，非 ASCII 文本于是 len 偏大、
+   s[i] 落在多字节序列中间（R17 修复）。 */
+PyAdamasStr* pa_path_read_text(PyAdamasPath* p) {
+    return str_seal(path_read_all(p));
 }
 
 int64_t pa_path_write_text(PyAdamasPath* p, PyAdamasStr* text) {
@@ -757,10 +765,9 @@ int64_t pa_path_write_text(PyAdamasPath* p, PyAdamasStr* text) {
     return 0;
 }
 
-/* read_bytes / write_bytes 与文本版本共用同一套字节读写；类型上由
-   调用点区分 bytes。 */
+/* read_bytes：与文本版本共用同一套字节读；pub == len == 字节数。 */
 PyAdamasStr* pa_path_read_bytes(PyAdamasPath* p) {
-    return pa_path_read_text(p);
+    return path_read_all(p);
 }
 
 int64_t pa_path_write_bytes(PyAdamasPath* p, PyAdamasStr* data) {
