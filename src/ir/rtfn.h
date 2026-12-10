@@ -302,6 +302,7 @@ enum class RtFn : uint16_t {
     SysArgv,      // () -> list*
     SysIntern,    // (str*) -> str*  sys.intern：驻留表命中返回同一份（+1）
     SysExit,      // (i64 code) -> noreturn
+    SysExitStr,   // (str* msg) -> noreturn  sys.exit("msg")：msg 打到 stderr 后 exit(1)
     SysGetRecursionLimit,  // () -> i64   sys.getrecursionlimit()
     SysSetRecursionLimit,  // (i64 n) -> i64   sys.setrecursionlimit(n)，返回旧值
     GenNext,      // (gen*) -> i64  取下一个值；结束抛 StopIteration
@@ -449,6 +450,7 @@ enum class RtFn : uint16_t {
     OsPathSplitext,        // (str*) -> tuple[str, str]
     OsPathNormpath,        // (str*) -> str*
     OsPathAbspath,         // (str*) -> str*
+    OsPathRelpath,         // (str* path, str* start) -> str*
     OsPathExpanduser,      // (str*) -> str*
     IterChain,             // (list* a, list* b, i64 elem_kind) -> list*
     ChainFromIterable,     // (list* outer) -> list*；摊平可迭代的迭代对象
@@ -543,6 +545,7 @@ enum class RtFn : uint16_t {
     PathWriteText,         // (path*, str*) -> i64
     PathIterdir,           // (path*) -> list[path]*
     PathGlob,              // (path*, str*) -> list[path]*
+    PathRglob,             // (path*, str*) -> list[path]*  rglob = glob("**/" + pattern)
     PathMkdir,             // (path*, mode, parents, exist_ok) -> i64
     PathWithSuffix,        // (path*, str*) -> path*
     PathWithName,          // 0.952：(path*, str*) -> path*

@@ -719,7 +719,8 @@ TypePtr TypeChecker::method_call(TypePtr recv, const std::string& name, Call& c,
                                 fn->pos[i].name, name, type_name(want), type_name(got)), "E2002");
             }
             // 返回类型按接收者特化（pysig 用 object 占位）。
-            if (name == "iterdir" || name == "glob") return mk_list(new_ty(TyKind::Path));
+            if (name == "iterdir" || name == "glob" || name == "rglob")
+                return mk_list(new_ty(TyKind::Path));
             if (name == "with_suffix" || name == "with_name" || name == "joinpath" ||
                 name == "relative_to" ||
                 name == "resolve" || name == "absolute")
