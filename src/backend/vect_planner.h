@@ -350,6 +350,17 @@ public:
         //   tf_red  = 归约出口（hi 体与 AVX 出口共用）。
         bool tf = false;              // 本次循环是否启用尾快路径
         std::string tf_odd, tf_redo, tf_red;
+        // R20（PYADAMAS_VECT_TAIL_SCALAR，默认开）：奇余元素改用「单 lane 标量
+        // 体」发射——入口守卫已经证完 len/tag/界内，标量体按原始 IR 顺序逐条发
+        // movsd/算术（不再像 hi-only 2-lane 尾那样把已处理过的 lane0 白算一遍）。
+        // 判据只有体块角色/类型（见 tf_scalar_ok），与基准名/形状无关；=0 时
+        // tf_scalar 恒 false，发射序列与改动前逐字节相同。
+        bool tf_scalar = false;
+        bool tf_scalar_ok();
+        // R20：单 lane 标量奇尾体的发射（实现在 backend/vect_planner_body.cpp）。
+        // 进入时 JREG == n-1、K == coef*8*(n-1)、入口守卫已全部通过；只处理
+        // 元素 n-1，发完由调用方把 JREG 推进到 n。
+        bool emit_body_scalar();
         bool avx_int = true;          // 体块纯整数 → 可走 4-lane
         VAvx2Ctx avx;                 // AVX2 发射上下文
         std::string vexit;            // 两条循环的公共出口标签
