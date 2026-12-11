@@ -1,0 +1,331 @@
+# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
+# 本文件：lower_print.py —— R49：print/repr/容器打印降级（gen_print/print_elem/print_seq/dict）。
+# 顺序契约：lower_expr.py → lower_op.py → lower_print.py → lower_op_method.py → lower_call.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
+# ── R43-SPLIT-HEADER 结束 ──
+def gen_print(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    # R49：sep=/end=/flush= 关键字（stage0 lower/print_call.cpp -O0 口径）；
+    # file= 未建模（fail-closed）。
+    kw_sep: list[Node] = []
+    kw_end: list[Node] = []
+    kw_flush: list[Node] = []
+    i2: int = 0
+    while i2 < len(n.groups):
+        lab2: str = n.groups[i2].label
+        if lab2[0:8] == "keyword " and lab2 != "args:":
+            kn2: str = lab2[8:len(lab2) - 1]
+            if kn2 == "sep":
+                kw_sep.append(n.groups[i2].kids[0])
+            elif kn2 == "end":
+                kw_end.append(n.groups[i2].kids[0])
+            elif kn2 == "flush":
+                kw_flush.append(n.groups[i2].kids[0])
+            else:
+                unsup("print keyword argument " + kn2)
+        i2 += 1
+    e_call_rt_void(m, f, "pa_print_lock", [])
+    # sep 在参数前求值一次落槽（str 临时槽，函数出口 release_heap_slots 释放）。
+    sep_slot: int = -1
+    if len(kw_sep) > 0:
+        sv: int = gen_expr(m, f, env, kw_sep[0])
+        sep_slot = fn_slot_new(f, IR_STR)
+        store_tmp_slot(m, f, sep_slot, sv, IR_STR)
+    first: int = fn_slot_new(f, IR_INT)
+    e_store_slot(m, f, first, e_const_int(m, f, 1))
+    args: list[Node] = maybe_grp(n, "args:")
+    i: int = 0
+    while i < len(args):
+        need: int = fn_new_block(f, "print.sep")
+        done: int = fn_new_block(f, "print.item")
+        flag: int = e_load_slot(m, f, first, IR_INT)
+        e_branch(m, f, flag, done, need)
+        fn_switch(f, need)
+        if sep_slot >= 0:
+            e_call_rt_void(m, f, "pa_print_str", [e_load_slot(m, f, sep_slot, IR_STR)])
+        else:
+            e_call_rt_void(m, f, "pa_print_sep", [])
+        e_jump(m, f, done)
+        fn_switch(f, done)
+        v: int = gen_expr(m, f, env, args[i])
+        aty: str = expr_type(m, env, args[i])
+        if aty == IR_STR:
+            e_call_rt_void(m, f, "pa_print_str", [v])
+        elif aty == IR_INT:
+            e_call_rt_void(m, f, "pa_print_i64", [v])
+        elif aty == IR_BOOL:
+            e_call_rt_void(m, f, "pa_print_bool", [v])
+        elif aty == IR_FLOAT:
+            e_call_rt_void(m, f, "pa_print_f64", [v])
+        elif aty == "u64":
+            e_call_rt_void(m, f, "pa_print_u64", [v])
+        elif aty == "big":
+            # stage0 print_value：big → pa_big_str + push_temp + print_str。
+            bs: int = e_call_rt(m, f, "pa_big_str", IR_STR, [v])
+            rc_temp_push(m, f, bs)
+            e_call_rt_void(m, f, "pa_print_str", [bs])
+        elif ty_is_tuple_ty(aty) == 1 or ty_is_list_ty(aty) == 1:
+            gen_print_seq(m, f, v, aty, ty_is_tuple_ty(aty))
+        elif ty_is_dict_ty(aty) == 1:
+            gen_print_dict(m, f, v, aty)
+        elif aty == "bytes":
+            # stage0 print_value：bytes → pa_print_bytes(v)。
+            e_call_rt_void(m, f, "pa_print_bytes", [v])
+        elif aty == "unknown":
+            # R48：unknown 域动态打印（stage0 print_value 的 pa_print_any）。
+            e_call_rt_void(m, f, "pa_print_any", [v])
+        elif aty == IR_NONE:
+            # stage0 print_value：None → pa_print_none()（无实参）。
+            e_call_rt_void(m, f, "pa_print_none", [])
+        elif is_exc_name(aty) == 1:
+            # stage0 print_value：异常值 → pa_exc_value_str + push_temp + print_str。
+            es: int = e_call_rt(m, f, "pa_exc_value_str", IR_STR, [v])
+            rc_temp_push(m, f, es)
+            e_call_rt_void(m, f, "pa_print_str", [es])
+        else:
+            unsup("print(" + aty + ")")
+        e_store_slot(m, f, first, e_const_int(m, f, 0))
+        i += 1
+    # end 在参数全部输出后才求值（然后才是 flush 求值/调用）。
+    if len(kw_end) > 0:
+        ev: int = gen_expr(m, f, env, kw_end[0])
+        e_call_rt_void(m, f, "pa_print_str", [ev])
+    else:
+        e_call_rt_void(m, f, "pa_print_end", [])
+    if len(kw_flush) > 0:
+        gen_expr(m, f, env, kw_flush[0])
+        skipf: int = 0
+        if kw_flush[0].kind == "LEAF" and kw_flush[0].head == "Constant(False)":
+            skipf = 1
+        if skipf == 0:
+            e_call_rt_void(m, f, "pa_print_flush", [])
+    e_call_rt_void(m, f, "pa_print_unlock", [])
+    return e_const_none(m, f)
+
+
+
+
+def print_elem_op(ety: str) -> str:
+    # stage0 lower/print_seq.cpp print_elem：容器元素按 repr 语义打印。
+    if ety == IR_STR:
+        return "repr"
+    if ety == IR_INT:
+        return "i64"
+    if ety == IR_BOOL:
+        return "bool"
+    if ety == IR_FLOAT:
+        return "f64"
+    if ety == "u64":
+        return "u64"
+    if ety == "big":
+        return "big"
+    # R48 P0：unknown 元素域（空 list 的洞未细化，如 list[unknown]）按 repr 打印
+    # （stage0 lower/print_seq.cpp print_elem 的 unknown 分支：pa_print_any_repr）。
+    if ety == "unknown":
+        return "any_repr"
+    return ""
+
+
+def gen_print_elem(m: IrMod, f: IrFn, ev: int, ety: str) -> None:
+    mode: str = print_elem_op(ety)
+    if mode == "":
+        # R49：容器元素的递归 print_value（stage0 print_elem 的 else 分支：
+        # list/tuple 元素走 print_seq 递归、None/bytes 有独立 rt 调用）。
+        if ty_is_list_ty(ety) == 1:
+            gen_print_seq(m, f, ev, ety, 0)
+            return
+        if ty_is_tuple_ty(ety) == 1:
+            gen_print_seq(m, f, ev, ety, 1)
+            return
+        if ty_is_dict_ty(ety) == 1:
+            gen_print_dict(m, f, ev, ety)
+            return
+        if ety == IR_NONE:
+            e_call_rt_void(m, f, "pa_print_none", [])
+            return
+        if ety == "bytes":
+            e_call_rt_void(m, f, "pa_print_bytes", [ev])
+            return
+    if mode == "repr":
+        # CPython 打印容器用元素 repr：字符串带引号。
+        rs: int = e_call_rt(m, f, "pa_repr_str", IR_STR, [ev])
+        rc_temp_push(m, f, rs)
+        e_call_rt_void(m, f, "pa_print_str", [rs])
+        return
+    if mode == "i64":
+        e_call_rt_void(m, f, "pa_print_i64", [ev])
+        return
+    if mode == "bool":
+        e_call_rt_void(m, f, "pa_print_bool", [ev])
+        return
+    if mode == "f64":
+        e_call_rt_void(m, f, "pa_print_f64", [ev])
+        return
+    if mode == "u64":
+        e_call_rt_void(m, f, "pa_print_u64", [ev])
+        return
+    if mode == "big":
+        bs: int = e_call_rt(m, f, "pa_big_str", IR_STR, [ev])
+        rc_temp_push(m, f, bs)
+        e_call_rt_void(m, f, "pa_print_str", [bs])
+        return
+    if mode == "any_repr":
+        e_call_rt_void(m, f, "pa_print_any_repr", [ev])
+        return
+    unsup("print sequence element " + ety)
+
+
+def print_elem_ok(ety: str) -> int:
+    # 容器元素是否可打印：标量（print_elem_op）+ 嵌套容器 / None / bytes。
+    if print_elem_op(ety) != "":
+        return 1
+    if ty_is_list_ty(ety) == 1 or ty_is_tuple_ty(ety) == 1:
+        return 1
+    if ty_is_dict_ty(ety) == 1:
+        return 1
+    if ety == IR_NONE or ety == "bytes":
+        return 1
+    return 0
+
+
+def gen_print_dict(m: IrMod, f: IrFn, v: int, aty: str) -> None:
+    # 复刻 stage0 lower/print_seq.cpp print_dict(-O0 IR)：{key: value, ...}。
+    # 键/值都按 repr 语义；未知元素域走 pa_repr_dict_any（运行期探针分派）。
+    ps: list[str] = ty_split_top(aty[5:len(aty) - 1])
+    if len(ps) != 2:
+        unsup("print(" + aty + ")")
+    kt: str = ps[0]
+    vt: str = ps[1]
+    if kt == "unknown" or vt == "unknown":
+        sun: int = e_call_rt(m, f, "pa_repr_dict_any", IR_STR, [v])
+        rc_temp_push_borrowed(m, f, sun)
+        e_call_rt_void(m, f, "pa_print_str", [sun])
+        return
+    e_call_rt_void(m, f, "pa_print_str", [e_const_str(m, f, intern_str(m, "{"))])
+    keys: int = e_call_rt(m, f, "pa_dict_keys", "list[" + kt + "]", [v])
+    rc_temp_push_borrowed(m, f, keys)
+    vals: int = e_call_rt(m, f, "pa_dict_values", "list[" + vt + "]", [v])
+    rc_temp_push_borrowed(m, f, vals)
+    idx: int = fn_slot_new(f, IR_INT)
+    e_store_slot(m, f, idx, e_const_int(m, f, 0))
+    nv: int = e_len(m, f, keys)
+    cond: int = fn_new_block(f, "print.each.cond")
+    bodyb: int = fn_new_block(f, "print.each.body")
+    comma: int = fn_new_block(f, "print.each.comma")
+    elem: int = fn_new_block(f, "print.each.elem")
+    end: int = fn_new_block(f, "print.each.end")
+    e_jump(m, f, cond)
+    fn_switch(f, cond)
+    more_v: int = e_cmp(m, f, "lt", e_load_slot(m, f, idx, IR_INT), nv)
+    e_branch(m, f, more_v, bodyb, end)
+    fn_switch(f, bodyb)
+    nz_v: int = e_cmp(m, f, "gt", e_load_slot(m, f, idx, IR_INT), e_const_int(m, f, 0))
+    e_branch(m, f, nz_v, comma, elem)
+    fn_switch(f, comma)
+    e_call_rt_void(m, f, "pa_print_str", [e_const_str(m, f, intern_str(m, ", "))])
+    e_jump(m, f, elem)
+    fn_switch(f, elem)
+    ev: int = e_index_get(m, f, keys, e_load_slot(m, f, idx, IR_INT), kt)
+    iv: int = e_load_slot(m, f, idx, IR_INT)
+    gen_print_elem(m, f, ev, kt)
+    e_call_rt_void(m, f, "pa_print_str", [e_const_str(m, f, intern_str(m, ": "))])
+    vv: int = e_index_get(m, f, vals, iv, vt)
+    gen_print_elem(m, f, vv, vt)
+    inc: int = e_bin(m, f, "add", e_load_slot(m, f, idx, IR_INT), e_const_int(m, f, 1))
+    e_store_slot(m, f, idx, inc)
+    e_jump(m, f, cond)
+    fn_switch(f, end)
+    e_call_rt_void(m, f, "pa_print_str", [e_const_str(m, f, intern_str(m, "}"))])
+
+def gen_print_seq(m: IrMod, f: IrFn, v: int, aty: str, is_tuple: int) -> None:
+    # 复刻 stage0 lower/print_seq.cpp 的 print_seq(-O0 IR)：
+    #   开括号 -> idx 槽 -> len -> cond/body/comma/elem/end 五块循环
+    #   （body 内 idx>0 时打 ", "，elem 打元素 repr）-> 闭括号。
+    # 只建模**元素同构**的 list/tuple（异构定长 tuple 的按常量下标展开路径
+    # 未建模，fail-closed）。
+    ets: list[str] = []
+    if is_tuple == 1:
+        ets = tuple_elem_tys(aty)
+    else:
+        ets = [list_inner_ty(aty)]
+    if len(ets) == 0:
+        unsup("print(" + aty + ")")
+    ety: str = ets[0]
+    hetero: int = 0
+    j0: int = 1
+    while j0 < len(ets):
+        if ets[j0] != ety:
+            hetero = 1
+        j0 += 1
+    if is_tuple == 1 and hetero == 1:
+        # stage0 print_seq：异构定长 tuple 按常量下标展开，每个元素用自己
+        # 的静态类型打印（loop 体只能承载单一静态类型）。
+        e_call_rt_void(m, f, "pa_print_str",
+                       [e_const_str(m, f, intern_str(m, "("))])
+        j1: int = 0
+        while j1 < len(ets):
+            if j1 > 0:
+                e_call_rt_void(m, f, "pa_print_str",
+                               [e_const_str(m, f, intern_str(m, ", "))])
+            ety1: str = ets[j1]
+            if print_elem_ok(ety1) == 0:
+                unsup("print sequence element " + ety1)
+            ev1: int = e_index_get(m, f, v, e_const_int(m, f, j1), ety1)
+            gen_print_elem(m, f, ev1, ety1)
+            j1 += 1
+        if len(ets) == 1:
+            e_call_rt_void(m, f, "pa_print_str",
+                           [e_const_str(m, f, intern_str(m, ","))])
+        e_call_rt_void(m, f, "pa_print_str",
+                       [e_const_str(m, f, intern_str(m, ")"))])
+        return
+    if print_elem_ok(ety) == 0:
+        unsup("print sequence element " + ety)
+    if is_tuple == 1:
+        e_call_rt_void(m, f, "pa_print_str",
+                       [e_const_str(m, f, intern_str(m, "("))])
+    else:
+        e_call_rt_void(m, f, "pa_print_str",
+                       [e_const_str(m, f, intern_str(m, "["))])
+    idx: int = fn_slot_new(f, IR_INT)
+    e_store_slot(m, f, idx, e_const_int(m, f, 0))
+    nv: int = e_len(m, f, v)
+    cond: int = fn_new_block(f, "print.each.cond")
+    bodyb: int = fn_new_block(f, "print.each.body")
+    comma: int = fn_new_block(f, "print.each.comma")
+    elem: int = fn_new_block(f, "print.each.elem")
+    end: int = fn_new_block(f, "print.each.end")
+    e_jump(m, f, cond)
+    fn_switch(f, cond)
+    more_v: int = e_cmp(m, f, "lt", e_load_slot(m, f, idx, IR_INT), nv)
+    e_branch(m, f, more_v, bodyb, end)
+    fn_switch(f, bodyb)
+    nz_v: int = e_cmp(m, f, "gt", e_load_slot(m, f, idx, IR_INT),
+                      e_const_int(m, f, 0))
+    e_branch(m, f, nz_v, comma, elem)
+    fn_switch(f, comma)
+    e_call_rt_void(m, f, "pa_print_str",
+                   [e_const_str(m, f, intern_str(m, ", "))])
+    e_jump(m, f, elem)
+    fn_switch(f, elem)
+    ev: int = e_index_get(m, f, v, e_load_slot(m, f, idx, IR_INT), ety)
+    # stage0 print_each 把 load_slot(idx) 作为回调第二实参求值（值未使用但
+    # 指令必须发）——IR 逐字节要求这条 load。
+    e_load_slot(m, f, idx, IR_INT)
+    gen_print_elem(m, f, ev, ety)
+    inc: int = e_bin(m, f, "add", e_load_slot(m, f, idx, IR_INT),
+                     e_const_int(m, f, 1))
+    e_store_slot(m, f, idx, inc)
+    e_jump(m, f, cond)
+    fn_switch(f, end)
+    if is_tuple == 1 and len(ets) == 1:
+        e_call_rt_void(m, f, "pa_print_str",
+                       [e_const_str(m, f, intern_str(m, ","))])
+    if is_tuple == 1:
+        e_call_rt_void(m, f, "pa_print_str",
+                       [e_const_str(m, f, intern_str(m, ")"))])
+    else:
+        e_call_rt_void(m, f, "pa_print_str",
+                       [e_const_str(m, f, intern_str(m, "]"))])
+# ── str/int 方法调用（复刻 stage0 lower/method/method_str.cpp 的 -O0 IR）───
+# pa_str_method(recv, op, a0, a1, a2)：操作码见 src/ir/ops.h 的 StrOp（序号必须
+# 与 runtime/rt_obj.c 一致）。这里只覆盖「静态返回标量/str、无关键字实参」的方法。
