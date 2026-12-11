@@ -364,6 +364,18 @@ void AsmGen::assign_global_vreg_regs() {
 
         block_temp_pool_.assign(target_abi().block_temps,
                                  target_abi().block_temps + target_abi().n_block_temps);
+        // R36 ARG_HOIST：形参入口 ABI 寄存器直通的槽必须在整个「无调用块」
+        // 里保持形参原值（后端靠它直读实参寄存器）。块内临时池若把同一个
+        // 寄存器借给临时值，后面的 load.slot 直通就读到临时值（R36 事故
+        // 194_vcall_abi：混合 ABI 形参 d/e 在 %r8/%r9，被块内临时池覆盖）。
+        // 没有 pin 的函数池内容不变 —— 回退口径仍逐字节一致。
+        if (!slot_entry_reg_.empty()) {
+            std::erase_if(block_temp_pool_, [&](const std::string& r) {
+                for (const char* e : slot_entry_reg_)
+                    if (e != nullptr && r == e) return true;
+                return false;
+            });
+        }
         global_imm_.clear();
         if (nv == 0) return;
         if (opt_ < 2 || gen_ || f_->has_handlers) return;
@@ -501,14 +513,18 @@ void AsmGen::assign_global_vreg_regs() {
             if (!call_free) break;
         }
         if (call_free) {
+            // 从**过滤后的**池里取（ARG_HOIST：被形参直通占用的实参寄存器
+            // 不能借给跨块值；无 pin 时池 == target_abi().block_temps，逐个
+            // 取值不变）。
             int used = 0;
-            for (; ci < cands.size() && used < 2 && used < target_abi().n_block_temps;
+            for (; ci < cands.size() && used < 2 &&
+                   used < static_cast<int>(block_temp_pool_.size());
                  ++ci, ++used)
-                vreg_reg_[static_cast<size_t>(cands[ci].v)] = target_abi().block_temps[used];
+                vreg_reg_[static_cast<size_t>(cands[ci].v)] =
+                    block_temp_pool_[static_cast<size_t>(used)];
             if (used > 0)
-                block_temp_pool_.assign(target_abi().block_temps + used,
-                                        target_abi().block_temps + target_abi().n_block_temps);
-
+                block_temp_pool_.erase(block_temp_pool_.begin(),
+                                       block_temp_pool_.begin() + used);
         }
         // 跨块浮点 vreg 提升：只在「无调用」函数里做。
         //
