@@ -24,6 +24,7 @@
 IR_INT: str = "int"
 IR_BOOL: str = "bool"
 IR_STR: str = "str"
+IR_FLOAT: str = "float"
 IR_NONE: str = "None"
 
 # murmur64A 常量（0xc6a4a7935bd1e995 的 i64 补码写法）
@@ -496,6 +497,126 @@ def ty_func(params: list[str], ret: str) -> str:
     return s
 
 
+def float_ir_text(v: float) -> str:
+    # const.float 文本 = stage0 IR dump 的 std::format("{}", double)：最短往返
+    # 十进制，定长/科学按「谁短用谁、平手取定长」，指数至少两位带符号。
+    # 这里用 pa 的 str(float)（= CPython repr，位数与 std::format 一致）拆分
+    # 出 digits/decpt 后按 to_chars 的选型规则重排。
+    if v != v:
+        unsup("NaN float constant")
+    if v > 1.7976931348623157e308 or v < -1.7976931348623157e308:
+        unsup("infinite float constant")
+    neg: int = 0
+    x: float = v
+    if v < 0.0:
+        neg = 1
+        x = 0.0 - v
+    if x == 0.0:
+        return "0"
+    s: str = str(x)
+    epos: int = s.find("e")
+    ex: int = 0
+    mant: str = s
+    if epos >= 0:
+        mant = s[0:epos]
+        ex = int(s[epos + 1:len(s)])
+    dot: int = mant.find(".")
+    ip: str = mant
+    fp: str = ""
+    if dot >= 0:
+        ip = mant[0:dot]
+        fp = mant[dot + 1:len(mant)]
+    digits: str = ip + fp
+    decpt: int = len(ip) + ex
+    zi: int = 0
+    while zi + 1 < len(digits) and digits[zi] == "0":
+        zi += 1
+    digits = digits[zi:len(digits)]
+    decpt = decpt - zi
+    while len(digits) > 1 and digits[len(digits) - 1] == "0":
+        digits = digits[0:len(digits) - 1]
+    n: int = len(digits)
+    fixed: str = ""
+    kz: int = 0
+    if decpt <= 0:
+        fixed = "0."
+        while kz < 0 - decpt:
+            fixed += "0"
+            kz += 1
+        fixed += digits
+    elif decpt >= n:
+        fixed = digits
+        while kz < decpt - n:
+            fixed += "0"
+            kz += 1
+    else:
+        fixed = digits[0:decpt] + "." + digits[decpt:n]
+    sci: str = digits[0:1]
+    if n > 1:
+        sci += "." + digits[1:n]
+    sci += "e"
+    es: int = decpt - 1
+    if es < 0:
+        sci += "-"
+        es = 0 - es
+    else:
+        sci += "+"
+    if es < 10:
+        sci += "0"
+    sci += str(es)
+    out: str = fixed
+    if len(sci) < len(fixed):
+        out = sci
+    if neg == 1:
+        return "-" + out
+    return out
+
+
+def is_num_ty(t: str) -> int:
+    if t == IR_INT or t == IR_BOOL or t == IR_FLOAT:
+        return 1
+    return 0
+
+
+def is_fp_ty_l(t: str) -> int:
+    if t == IR_FLOAT:
+        return 1
+    return 0
+
+
+def arith_ty(lt: str, rt: str, op: str) -> str:
+    # stage0 的 usual arithmetic conversions：+ - * // % ** 在任一侧是 float 时
+    # 结果是 float；真除 / 恒为 float。bool 与 float 混用 typecheck 已拒绝。
+    if op == "/":
+        return IR_FLOAT
+    if is_fp_ty_l(lt) == 1 or is_fp_ty_l(rt) == 1:
+        if lt == IR_BOOL or rt == IR_BOOL:
+            unsup("bool/float arithmetic")
+        return IR_FLOAT
+    return IR_INT
+
+
+def coerce(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
+    # stage0 Lowerer::coerce 在 int/float 标量域的 -O0 可见子集：只有
+    # int→float 发 convert；bool→int 是空操作（bool 是 int 子类型）。
+    if from_ty == to_ty:
+        return v
+    if from_ty == IR_BOOL and to_ty == IR_INT:
+        return v
+    if from_ty == IR_INT and to_ty == IR_FLOAT:
+        return fn_def(m, f, IR_FLOAT, "convert " + vs(v))
+    unsup("coerce " + from_ty + " -> " + to_ty)
+    return v
+
+
+def explicit_convert(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
+    # int(x)/float(x) 的显式转换：IR 类型不同就发 convert（bool→int 也发），
+    # 相同的（int(int)、float(float)）不发指令（stage0 同）。
+    if from_ty == to_ty:
+        return v
+    return fn_def(m, f, to_ty, "convert " + vs(v))
+
+
 def vs(v: int) -> str:
     return "%" + str(v)
 
@@ -585,6 +706,10 @@ def e_const_str(m: IrMod, f: IrFn, si: int) -> int:
     return fn_def(m, f, IR_STR, "const.str #" + str(si))
 
 
+def e_const_float(m: IrMod, f: IrFn, v: float) -> int:
+    return fn_def(m, f, IR_FLOAT, "const.float " + float_ir_text(v))
+
+
 def e_func_addr(m: IrMod, f: IrFn, fidx: int, ty: str) -> int:
     return fn_def(m, f, ty, "func.addr f" + str(fidx))
 
@@ -605,8 +730,8 @@ def e_bin(m: IrMod, f: IrFn, op: str, a: int, b: int) -> int:
     return fn_def(m, f, IR_INT, "bin." + op + " " + vs(a) + ", " + vs(b))
 
 
-def e_un_neg(m: IrMod, f: IrFn, a: int) -> int:
-    return fn_def(m, f, IR_INT, "un.neg " + vs(a))
+def e_un_neg(m: IrMod, f: IrFn, a: int, ty: str) -> int:
+    return fn_def(m, f, ty, "un.neg " + vs(a))
 
 
 def e_un_bitnot(m: IrMod, f: IrFn, a: int) -> int:
@@ -867,6 +992,8 @@ def ann_ty(n: Node) -> str:
         return IR_BOOL
     if n.kind == "LEAF" and n.head == "Name(str)":
         return IR_STR
+    if n.kind == "LEAF" and n.head == "Name(float)":
+        return IR_FLOAT
     if n.kind == "LEAF" and n.head[0:5] == "Name(":
         nm: str = head_args(n.head)
         i: int = 0
@@ -877,7 +1004,7 @@ def ann_ty(n: Node) -> str:
     if n.kind == "BIN" and n.head == "Subscript":
         if n.kids[0].kind == "LEAF" and n.kids[0].head == "Name(list)":
             et: str = ann_ty(n.kids[1])
-            if et == IR_INT or et == IR_BOOL or et == IR_STR:
+            if et == IR_INT or et == IR_BOOL or et == IR_STR or et == IR_FLOAT:
                 return "list[" + et + "]"
             unsup("list element type " + et)
         if n.kids[0].kind == "LEAF" and n.kids[0].head == "Name(dict)":
@@ -903,14 +1030,16 @@ def container_elem_ty(ty: str) -> str:
         return IR_BOOL
     if ty == "list[str]":
         return IR_STR
+    if ty == "list[float]":
+        return IR_FLOAT
     return ""
 
 
 def sup_ty(t: str) -> int:
     # R35：类成员（字段/方法签名）允许的类型集合（与顶层函数口径一致）。
-    if t == IR_INT or t == IR_BOOL or t == IR_STR or t == IR_NONE:
+    if t == IR_INT or t == IR_BOOL or t == IR_STR or t == IR_NONE or t == IR_FLOAT:
         return 1
-    if t == "list[int]" or t == "list[bool]" or t == "list[str]":
+    if t == "list[int]" or t == "list[bool]" or t == "list[str]" or t == "list[float]":
         return 1
     if t == "dict[str, int]" or t == "dict[str, bool]" or t == "dict[str, str]":
         return 1
@@ -1176,6 +1305,40 @@ def const_inner(h: str) -> str:
     return h[9:len(h) - 1]
 
 
+def node_has_label(n: Node, lab: str) -> int:
+    # parser.py 用 labels 给 float 字面量打标记（dump 不读 labels，ast 不变）。
+    i: int = 0
+    while i < len(n.labels):
+        if n.labels[i] == lab:
+            return 1
+        i += 1
+    return 0
+
+
+def list_elem_ty(m: IrMod, env: Env, n: Node) -> str:
+    # list 字面量的元素类型：int/bool 归一为 int，出现 float 则整体 float
+    # （stage0 的 usual arithmetic conversions）；str 与数值混用 typecheck 已拒。
+    et: str = IR_INT
+    if len(n.kids) > 0:
+        et = expr_type(m, env, n.kids[0])
+        if et != IR_INT and et != IR_STR and et != IR_BOOL and et != IR_FLOAT:
+            unsup("list literal element type " + et)
+    i: int = 0
+    while i < len(n.kids):
+        ti: str = expr_type(m, env, n.kids[i])
+        if ti != et:
+            if et == IR_FLOAT or ti == IR_FLOAT:
+                if et == IR_BOOL or ti == IR_BOOL:
+                    unsup("list literal bool/float mix")
+                et = IR_FLOAT
+            elif (et == IR_INT and ti == IR_BOOL) or (et == IR_BOOL and ti == IR_INT):
+                et = IR_INT
+            else:
+                unsup("list literal element type mismatch")
+        i += 1
+    return et
+
+
 def expr_type(m: IrMod, env: Env, n: Node) -> str:
     k: str = n.kind
     if k == "LEAF":
@@ -1197,6 +1360,8 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 return IR_BOOL
             if inner == "None":
                 return IR_NONE
+            if node_has_label(n, "float") == 1:
+                return IR_FLOAT
             if len(inner) > 0 and (inner[0] == chr(34) or inner[0] == chr(39)):
                 return IR_STR
             if inner[0:4] == "big " or inner.find("u64") >= 0:
@@ -1213,10 +1378,14 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             rt: str = expr_type(m, env, n.kids[1])
             if op == "+" and lt == IR_STR and rt == IR_STR:
                 return IR_STR
-            if (lt != IR_INT and lt != IR_BOOL) or (rt != IR_INT and rt != IR_BOOL):
+            if is_num_ty(lt) == 0 or is_num_ty(rt) == 0:
                 unsup("binary op " + op + " on non-int")
-            # bool 是 int 的子类型：stage0 的 bin.add 直接吃 bool vreg，结果 int。
-            return IR_INT
+            if op == "&" or op == "|" or op == "^" or op == "<<" or op == ">>":
+                if is_fp_ty_l(lt) == 1 or is_fp_ty_l(rt) == 1:
+                    unsup("bitwise op on float")
+                return IR_INT
+            # bool 是 int 的子类型：stage0 的 bin.add 直接吃 bool vreg。
+            return arith_ty(lt, rt, op)
         if h == "Subscript":
             bt: str = expr_type(m, env, n.kids[0])
             it: str = expr_type(m, env, n.kids[1])
@@ -1240,6 +1409,8 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             op = head_args(h)
             ot: str = expr_type(m, env, n.kids[0])
             if op == "-":
+                if ot == IR_FLOAT:
+                    return IR_FLOAT
                 if ot != IR_INT and ot != IR_BOOL:
                     unsup("unary - on non-int")
                 return IR_INT
@@ -1292,8 +1463,28 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 return IR_NONE
             if cnm == "len":
                 return IR_INT
-            if cnm == "abs":
+            if cnm == "int":
                 return IR_INT
+            if cnm == "float":
+                return IR_FLOAT
+            if cnm == "abs":
+                ab0: list[Node] = maybe_grp(n, "args:")
+                if len(ab0) != 1:
+                    unsup("abs argument count")
+                if expr_type(m, env, ab0[0]) == IR_FLOAT:
+                    return IR_FLOAT
+                return IR_INT
+            if cnm == "round":
+                rb0: list[Node] = maybe_grp(n, "args:")
+                if len(rb0) == 0 or len(rb0) > 2:
+                    unsup("round argument count")
+                if expr_type(m, env, rb0[0]) != IR_FLOAT:
+                    unsup("round on non-float")
+                if len(rb0) == 1:
+                    return IR_INT
+                return IR_FLOAT
+            if cnm == "str":
+                return IR_STR
             if cnm == "sum":
                 return IR_INT
             if cnm == "sorted":
@@ -1306,17 +1497,7 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             unsup("call to unknown function " + cnm)
         unsup("indirect call")
     if k == "SEQ" and n.head == "List":
-        et3: str = IR_INT
-        if len(n.kids) > 0:
-            et3 = expr_type(m, env, n.kids[0])
-            if et3 != IR_INT and et3 != IR_STR and et3 != IR_BOOL:
-                unsup("list literal element type " + et3)
-        i3: int = 0
-        while i3 < len(n.kids):
-            if expr_type(m, env, n.kids[i3]) != et3:
-                unsup("list literal element type mismatch")
-            i3 += 1
-        return "list[" + et3 + "]"
+        return "list[" + list_elem_ty(m, env, n) + "]"
     if k == "SEQ" and n.head == "JoinedStr":
         return IR_STR
     if k == "LABELED" and n.head == "IfExp":
@@ -1356,6 +1537,8 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 return e_const_bool(m, f, 0)
             if inner == "None":
                 return e_const_none(m, f)
+            if node_has_label(n, "float") == 1:
+                return e_const_float(m, f, float(n.ftext))
             if len(inner) > 0 and (inner[0] == chr(34) or inner[0] == chr(39)):
                 txt: str = decode_str_inner(inner[1:len(inner) - 1])
                 return e_const_str(m, f, intern_str(m, txt))
@@ -1392,7 +1575,10 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             op: str = head_args(h)
             if op == "-":
                 v: int = gen_expr(m, f, env, n.kids[0])
-                return e_un_neg(m, f, v)
+                ot0: str = expr_type(m, env, n.kids[0])
+                if ot0 == IR_FLOAT:
+                    return e_un_neg(m, f, v, IR_FLOAT)
+                return e_un_neg(m, f, v, IR_INT)
             if op == "~":
                 v2: int = gen_expr(m, f, env, n.kids[0])
                 ot2: str = expr_type(m, env, n.kids[0])
@@ -1414,17 +1600,13 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     if k == "CALL":
         return gen_call(m, f, env, n)
     if k == "SEQ" and n.head == "List":
-        et: str = IR_INT
-        if len(n.kids) > 0:
-            et = expr_type(m, env, n.kids[0])
-            if et != IR_INT and et != IR_STR and et != IR_BOOL:
-                unsup("list literal element type " + et)
+        et: str = list_elem_ty(m, env, n)
         vals: list[int] = []
         i4: int = 0
         while i4 < len(n.kids):
-            if expr_type(m, env, n.kids[i4]) != et:
-                unsup("list literal element type mismatch")
+            ety4: str = expr_type(m, env, n.kids[i4])
             ev: int = gen_expr(m, f, env, n.kids[i4])
+            ev = coerce(m, f, ev, ety4, et)
             if is_heap(et):
                 retain_elem(m, f, ev)
             vals.append(ev)
@@ -1449,6 +1631,8 @@ def gen_binop(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         kind = "sub"
     elif op == "*":
         kind = "mul"
+    elif op == "/":
+        kind = "div"
     elif op == "//":
         kind = "floordiv"
     elif op == "%":
@@ -1475,11 +1659,15 @@ def gen_binop(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         v1: int = e_bin_ty(m, f, "add", IR_STR, a1, b1)
         rc_temp_push(m, f, v1)
         return v1
-    if (lt != IR_INT and lt != IR_BOOL) or (rt != IR_INT and rt != IR_BOOL):
+    if is_num_ty(lt) == 0 or is_num_ty(rt) == 0:
         unsup("binary op " + op + " on non-int")
+    rty: str = arith_ty(lt, rt, op)
+    # stage0：两侧先求值，再按 AST 类型逐个 coerce 到结果类型（-O0 口径）。
     a: int = gen_expr(m, f, env, n.kids[0])
     b: int = gen_expr(m, f, env, n.kids[1])
-    return e_bin(m, f, kind, a, b)
+    a = coerce(m, f, a, lt, rty)
+    b = coerce(m, f, b, rt, rty)
+    return e_bin_ty(m, f, kind, rty, a, b)
 
 
 def gen_compare(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
@@ -1503,16 +1691,24 @@ def gen_compare(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         unsup("comparison op " + op)
     lt: str = expr_type(m, env, n.kids[0])
     rt: str = expr_type(m, env, n.kids[1])
-    if (lt != IR_INT and lt != IR_BOOL) or (rt != IR_INT and rt != IR_BOOL):
+    if is_num_ty(lt) == 0 or is_num_ty(rt) == 0:
         unsup("comparison on non-int")
+    cty: str = IR_INT
+    if is_fp_ty_l(lt) == 1 or is_fp_ty_l(rt) == 1:
+        cty = IR_FLOAT
     a: int = gen_expr(m, f, env, n.kids[0])
     b: int = gen_expr(m, f, env, n.kids[1])
+    a = coerce(m, f, a, lt, cty)
+    b = coerce(m, f, b, rt, cty)
     return e_cmp(m, f, kind, a, b)
 
 
 def truth_val(m: IrMod, f: IrFn, env: Env, v: int, ty: str) -> int:
     # int/bool 的真值就是值本身（stage0 truth_bool 对这两类不加 IR）。
     if ty == IR_INT or ty == IR_BOOL:
+        return v
+    # float 真值：stage0 直接把 float vreg 交给 branch（0.0 假 / NaN 真由后端判）。
+    if ty == IR_FLOAT:
         return v
     unsup("truth value of " + ty)
     return v
@@ -1569,6 +1765,10 @@ def ifexp_join(tb: str, to: str) -> str:
         return tb
     if (tb == IR_INT or tb == IR_BOOL) and (to == IR_INT or to == IR_BOOL):
         return IR_INT
+    if tb == IR_FLOAT or to == IR_FLOAT:
+        if tb == IR_BOOL or to == IR_BOOL:
+            unsup("ifexp bool/float mix")
+        return IR_FLOAT
     unsup("ifexp branch types " + tb + " / " + to)
     return IR_INT
 
@@ -1580,6 +1780,8 @@ def ifexp_coerce(m: IrMod, f: IrFn, env: Env, n: Node, v: int, want: str) -> int
     # bool 是 int 的子类型：stage0 的 coerce(bool→int) 在 -O0 IR 里是空操作。
     if t == IR_BOOL and want == IR_INT:
         return v
+    if t == IR_INT and want == IR_FLOAT:
+        return fn_def(m, f, IR_FLOAT, "convert " + vs(v))
     unsup("ifexp branch coerce " + t + " -> " + want)
     return v
 
@@ -1620,6 +1822,8 @@ def fmt_fn_for(ty: str) -> str:
         return "pa_fmt_bool"
     if ty == IR_STR:
         return "pa_fmt_str"
+    if ty == IR_FLOAT:
+        return "pa_fmt_f64"
     unsup("f-string format of " + ty)
     return ""
 
@@ -1704,6 +1908,8 @@ def gen_print(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             e_call_rt_void(m, f, "pa_print_i64", [v])
         elif aty == IR_BOOL:
             e_call_rt_void(m, f, "pa_print_bool", [v])
+        elif aty == IR_FLOAT:
+            e_call_rt_void(m, f, "pa_print_f64", [v])
         else:
             unsup("print(" + aty + ")")
         e_store_slot(m, f, first, e_const_int(m, f, 0))
@@ -2011,6 +2217,9 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             if is_heap(et2):
                 retain_elem(m, f, av2)
                 flag2 = 1
+            elif et2 == IR_FLOAT:
+                # 堆标记 4 = 全 float 容器的 double 元素（与 list.new 同口径）。
+                flag2 = 4
             zero2: int = e_const_int(m, f, flag2)
             e_call_rt_void(m, f, "pa_list_append", [base2, av2, zero2])
             return e_const_none(m, f)
@@ -2031,15 +2240,74 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             unsup("len on " + lty)
         lv: int = gen_expr(m, f, env, args4[0])
         return e_len(m, f, lv)
+    if cnm == "int":
+        args9: list[Node] = maybe_grp(n, "args:")
+        if len(args9) != 1:
+            unsup("int argument count")
+        at9: str = expr_type(m, env, args9[0])
+        if at9 != IR_INT and at9 != IR_BOOL and at9 != IR_FLOAT:
+            # str→int 在 stage0 是 pa_str_to_i64 运行时调用，本子集未建模。
+            unsup("int() on " + at9)
+        av9: int = gen_expr(m, f, env, args9[0])
+        if at9 == IR_INT:
+            return av9
+        return explicit_convert(m, f, av9, at9, IR_INT)
+    if cnm == "float":
+        args10: list[Node] = maybe_grp(n, "args:")
+        if len(args10) != 1:
+            unsup("float argument count")
+        at10: str = expr_type(m, env, args10[0])
+        if at10 != IR_INT and at10 != IR_BOOL and at10 != IR_FLOAT:
+            # str→float 在 stage0 是 pa_str_to_f64 运行时调用，本子集未建模。
+            unsup("float() on " + at10)
+        av10: int = gen_expr(m, f, env, args10[0])
+        if at10 == IR_FLOAT:
+            return av10
+        return explicit_convert(m, f, av10, at10, IR_FLOAT)
+    if cnm == "str":
+        args11: list[Node] = maybe_grp(n, "args:")
+        if len(args11) != 1:
+            unsup("str argument count")
+        at11: str = expr_type(m, env, args11[0])
+        if at11 != IR_STR and at11 != IR_FLOAT:
+            unsup("str() on " + at11)
+        av11: int = gen_expr(m, f, env, args11[0])
+        if at11 == IR_STR:
+            return av11
+        r11: int = explicit_convert(m, f, av11, at11, IR_STR)
+        rc_temp_push(m, f, r11)
+        return r11
     if cnm == "abs":
         args5: list[Node] = maybe_grp(n, "args:")
         if len(args5) != 1:
             unsup("abs argument count")
         at5: str = expr_type(m, env, args5[0])
+        av5: int = gen_expr(m, f, env, args5[0])
+        if at5 == IR_FLOAT:
+            return e_call_rt(m, f, "pa_math_fabs", IR_FLOAT, [av5])
         if at5 != IR_INT and at5 != IR_BOOL:
             unsup("abs on " + at5)
-        av5: int = gen_expr(m, f, env, args5[0])
         return e_call_rt(m, f, "pa_abs_i64", IR_INT, [av5])
+    if cnm == "round":
+        argsr: list[Node] = maybe_grp(n, "args:")
+        if len(argsr) == 0 or len(argsr) > 2:
+            unsup("round argument count")
+        atr: str = expr_type(m, env, argsr[0])
+        if atr != IR_FLOAT:
+            unsup("round on " + atr)
+        avr: int = gen_expr(m, f, env, argsr[0])
+        nr: int = 0
+        if len(argsr) == 2:
+            nty: str = expr_type(m, env, argsr[1])
+            nr = gen_expr(m, f, env, argsr[1])
+            nr = coerce(m, f, nr, nty, IR_INT)
+        else:
+            nr = e_const_int(m, f, 0)
+        rvr: int = e_call_rt(m, f, "pa_round_f64", IR_FLOAT, [avr, nr])
+        if len(argsr) == 1:
+            # round(float) 的结果是 int（stage0：round_f64 → convert int）。
+            return explicit_convert(m, f, rvr, IR_FLOAT, IR_INT)
+        return rvr
     if cnm == "sum":
         args6: list[Node] = maybe_grp(n, "args:")
         if len(args6) != 1:
@@ -2107,10 +2375,13 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     argvs: list[int] = []
     i: int = 0
     while i < len(args):
-        aty: str = expr_type(m, env, args[i])
-        if aty != want[i]:
-            unsup("call argument type mismatch: " + cnm)
         argvs.append(gen_expr(m, f, env, args[i]))
+        i += 1
+    # stage0：实参全部求值后再按位置 coerce 到形参类型（-O0 指令序）。
+    i = 0
+    while i < len(args):
+        aty: str = expr_type(m, env, args[i])
+        argvs[i] = coerce(m, f, argvs[i], aty, want[i])
         i += 1
     rtyv: str = m.fn_rets[fi - 1]
     res: int = e_call_direct(m, f, m.fn_expected[fi - 1], rtyv, argvs)
@@ -2228,8 +2499,24 @@ def infer_targets(m: IrMod, env: Env, st: Node, ty: str) -> None:
                 continue
             if tg.kind != "LEAF" or tg.head[0:5] != "Name(":
                 unsup("non-name assignment target")
-            env.set(head_args(tg.head), ty)
+            nm0: str = head_args(tg.head)
+            if env.find(nm0) < 0:
+                env.set(nm0, ty)
+            else:
+                env.set(nm0, infer_join(env.get(nm0), ty))
         j += 1
+
+
+def infer_join(a: str, b: str) -> str:
+    # typecheck 的变量类型在一次绑定后固定（int→float 重绑定被 typecheck 拒绝）；
+    # bool→int 合法，槽类型归一为 int。
+    if a == b:
+        return a
+    if (a == IR_INT and b == IR_BOOL) or (a == IR_BOOL and b == IR_INT):
+        return IR_INT
+    # 其余保持已绑定类型：float 变量赋 int 字面量需要 coerce（annotated 场景）；
+    # int 变量赋 float 值在 stage0 typecheck 已拒绝，这里后续 coerce fail-closed。
+    return a
 
 
 def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
@@ -2272,7 +2559,20 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
         tg2: Node = grp(st, "target:")[0]
         if tg2.kind != "LEAF" or tg2.head[0:5] != "Name(":
             unsup("non-name for target")
-        env.set(head_args(tg2.head), IR_INT)
+        it2: Node = grp(st, "iter:")[0]
+        fty2: str = IR_INT
+        is_rng2: int = 0
+        if it2.kind == "CALL":
+            rfk2: list[Node] = grp(it2, "func:")
+            if len(rfk2) == 1 and rfk2[0].kind == "LEAF" and rfk2[0].head == "Name(range)":
+                is_rng2 = 1
+        if is_rng2 == 0:
+            ity2: str = expr_type(m, env, it2)
+            if ity2 == "list[float]":
+                fty2 = IR_FLOAT
+            elif ity2 != "list[int]" and ity2 != "list[bool]" and ity2 != "list[str]":
+                unsup("for iterable type " + ity2)
+        env.set(head_args(tg2.head), fty2)
         infer_stmts(m, env, grp(st, "body:"))
         og2: list[Node] = maybe_grp(st, "orelse:")
         if len(og2) > 0:
@@ -2289,7 +2589,7 @@ def infer_stmts(m: IrMod, env: Env, stmts: list[Node]) -> None:
 
 
 # ── 语句降级 ────────────────────────────────────────────────────────
-def gen_assign_to(m: IrMod, f: IrFn, env: Env, tg: Node, v: int) -> None:
+def gen_assign_to(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> None:
     if tg.kind == "BIN" and tg.head == "Subscript":
         bt0: str = expr_type(m, env, tg.kids[0])
         et0: str = container_elem_ty(bt0)
@@ -2298,6 +2598,7 @@ def gen_assign_to(m: IrMod, f: IrFn, env: Env, tg: Node, v: int) -> None:
         # stage0 的下标写入求值序：值（调用方已算）→ 基址 → 下标。
         base: int = gen_expr(m, f, env, tg.kids[0])
         idx: int = gen_expr(m, f, env, tg.kids[1])
+        v = coerce(m, f, v, vty, et0)
         if is_heap(et0):
             retain_elem(m, f, v)
         e_index_set(m, f, base, idx, v)
@@ -2314,6 +2615,7 @@ def gen_assign_to(m: IrMod, f: IrFn, env: Env, tg: Node, v: int) -> None:
         # stage0 的字段写入求值序：值（调用方已算）→ 基址。
         fty: str = CLASSES[ci].field_tys[fi2]
         base2: int = gen_expr(m, f, env, tg.kids[0])
+        v = coerce(m, f, v, vty, fty)
         store_field(m, f, fty, base2, 8 * (1 + fi2), v)
         return
     if tg.kind != "LEAF" or tg.head[0:5] != "Name(":
@@ -2322,6 +2624,7 @@ def gen_assign_to(m: IrMod, f: IrFn, env: Env, tg: Node, v: int) -> None:
     s: int = fn_slot_find(f, nm)
     if s >= 0:
         ty2: str = f.slot_ty[s]
+        v = coerce(m, f, v, vty, ty2)
         if is_heap(ty2):
             kp: int = 0
             while kp < len(f.param_slots):
@@ -2343,6 +2646,7 @@ def gen_assign_to(m: IrMod, f: IrFn, env: Env, tg: Node, v: int) -> None:
     gi: int = gfind(m, nm)
     if gi < 0:
         unsup("assignment to unknown global " + nm)
+    v = coerce(m, f, v, vty, m.globals_t[gi])
     store_global(m, f, gi, v)
 
 
@@ -2353,6 +2657,8 @@ def aug_bin_kind(op: str) -> str:
         return "sub"
     if op == "*=":
         return "mul"
+    if op == "/=":
+        return "div"
     if op == "//=":
         return "floordiv"
     if op == "%=":
@@ -2412,6 +2718,22 @@ def gen_augassign(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         e_store_global_raw(m, f, gi, v0)
         rc_dec(m, f, old)
         return
+    if tty == IR_FLOAT:
+        # stage0 lower_aug_assign：先按目标类型 coerce RHS，再走 binop 的
+        # 「按 AST 类型 coerce 两侧」——int 常量因此出现两次 convert（逐字节契约）。
+        if vty != IR_INT and vty != IR_FLOAT:
+            unsup("augassign rhs type " + vty)
+        bop0: str = aug_bin_kind(op)
+        if bop0 != "add" and bop0 != "sub" and bop0 != "mul" and bop0 != "div" and bop0 != "floordiv" and bop0 != "mod" and bop0 != "pow":
+            unsup("float augassign op " + op)
+        cur0: int = gen_expr(m, f, env, tg)
+        rv0: int = gen_expr(m, f, env, val)
+        rv0 = coerce(m, f, rv0, vty, tty)
+        cur0 = coerce(m, f, cur0, tty, IR_FLOAT)
+        rv0 = coerce(m, f, rv0, vty, IR_FLOAT)
+        r1: int = e_bin_ty(m, f, bop0, IR_FLOAT, cur0, rv0)
+        gen_assign_to(m, f, env, tg, r1, IR_FLOAT)
+        return
     if tty != IR_INT:
         unsup("augassign on " + tty)
     if vty != IR_INT and vty != IR_BOOL:
@@ -2419,7 +2741,7 @@ def gen_augassign(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     cur: int = gen_expr(m, f, env, tg)
     rv: int = gen_expr(m, f, env, val)
     r: int = e_bin(m, f, aug_bin_kind(op), cur, rv)
-    gen_assign_to(m, f, env, tg, r)
+    gen_assign_to(m, f, env, tg, r, IR_INT)
 
 
 def gen_stmts(m: IrMod, f: IrFn, env: Env, stmts: list[Node]) -> None:
@@ -2544,7 +2866,7 @@ def gen_for(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             is_range = 1
     if is_range == 0:
         ity: str = expr_type(m, env, iter_n)
-        if ity == "list[int]":
+        if ity == "list[int]" or ity == "list[float]":
             gen_for_list(m, f, env, n, tg, iter_n)
             return
         unsup("for iterable type " + ity)
@@ -2589,7 +2911,7 @@ def gen_for(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     e_branch(m, f, cc, body, orelse)
     fn_switch(f, body)
     iv: int = e_load_slot(m, f, ctr, IR_INT)
-    gen_assign_to(m, f, env, tg, iv)
+    gen_assign_to(m, f, env, tg, iv, IR_INT)
     f.loops_end.append(end)
     f.loops_cont.append(incr)
     gen_stmts(m, f, env, grp(n, "body:"))
@@ -2649,8 +2971,9 @@ def gen_for_list(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, iter_n: Node) -
     e_branch(m, f, cc, body, end)
     fn_switch(f, body)
     iv: int = e_load_slot(m, f, ctr, IR_INT)
-    ev: int = e_index_get(m, f, it, iv, IR_INT)
-    gen_assign_to(m, f, env, tg, ev)
+    ety: str = container_elem_ty(expr_type(m, env, iter_n))
+    ev: int = e_index_get(m, f, it, iv, ety)
+    gen_assign_to(m, f, env, tg, ev, ety)
     f.loops_end.append(end)
     f.loops_cont.append(incr)
     gen_stmts(m, f, env, grp(n, "body:"))
@@ -2716,15 +3039,17 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             if len(vals) == 0:
                 return
             v: int = gen_expr(m, f, env, vals[0])
-            gen_assign_to(m, f, env, grp(n, "target:")[0], v)
+            vty0: str = expr_type(m, env, vals[0])
+            gen_assign_to(m, f, env, grp(n, "target:")[0], v, vty0)
             return
         if h == "Assign":
             vals2: list[Node] = grp(n, "value:")
             v2: int = gen_expr(m, f, env, vals2[0])
+            vty2: str = expr_type(m, env, vals2[0])
             j: int = 0
             while j < len(n.groups):
                 if n.groups[j].label == "target:":
-                    gen_assign_to(m, f, env, n.groups[j].kids[0], v2)
+                    gen_assign_to(m, f, env, n.groups[j].kids[0], v2, vty2)
                 j += 1
             return
         if h[0:10] == "AugAssign(":
@@ -2750,6 +3075,8 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             if len(n.kids) > 0:
                 rv2 = gen_expr(m, f, env, n.kids[0])
                 rty2 = expr_type(m, env, n.kids[0])
+                if f.ret != IR_NONE:
+                    rv2 = coerce(m, f, rv2, rty2, f.ret)
                 if is_heap(rty2):
                     # own_return_value：fresh 值 take 转移（净 push 不减，与
                     # stage0 的直接 rc_temp_take 同口径），其余 retain 一份。
@@ -3204,6 +3531,10 @@ def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
                             if gi2 >= 0 and m.globals_t[gi2] == "":
                                 m.globals_t[gi2] = vty
                                 env.set(nm2, vty)
+                            elif gi2 >= 0:
+                                jt2: str = infer_join(m.globals_t[gi2], vty)
+                                m.globals_t[gi2] = jt2
+                                env.set(nm2, jt2)
                     j += 1
         elif k == "IF":
             j = 0
@@ -3219,9 +3550,22 @@ def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
                 unsup("non-name for target")
             nmf: str = head_args(tgf.head)
             gif: int = gfind(m, nmf)
+            ftyf: str = IR_INT
+            itf: Node = grp(st, "iter:")[0]
+            is_rngf: int = 0
+            if itf.kind == "CALL":
+                rfkg: list[Node] = grp(itf, "func:")
+                if len(rfkg) == 1 and rfkg[0].kind == "LEAF" and rfkg[0].head == "Name(range)":
+                    is_rngf = 1
+            if is_rngf == 0:
+                ityf: str = expr_type(m, env, itf)
+                if ityf == "list[float]":
+                    ftyf = IR_FLOAT
+                elif ityf != "list[int]" and ityf != "list[bool]" and ityf != "list[str]":
+                    unsup("for iterable type " + ityf)
             if gif >= 0 and m.globals_t[gif] == "":
-                m.globals_t[gif] = IR_INT
-                env.set(nmf, IR_INT)
+                m.globals_t[gif] = ftyf
+                env.set(nmf, ftyf)
             infer_module_globals(m, grp(st, "body:"), env)
         i += 1
 
