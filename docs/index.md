@@ -97,6 +97,7 @@
 - **R30 自举 canonical 全链（2026-12-11）**：[arch/73-r30-lower.md](arch/73-r30-lower.md)（`selfhost/lower.py`：AST→忠实 stage0 IR→asm，29/29 中间 IR 与 asm 双逐字节；e2e 15/15 零回归）
 - **R33 仿射指针（2026-12-11）**：[arch/79-r33-affine-ptr.md](arch/79-r33-affine-ptr.md)（仿射下标强度削减 + 装载→Bin 内存操作数融合 + and_chain 真分支修复；nqueens pin 1.138→0.612、墙钟 −45.9%、Bcm −68.5%；17/19 例 asm 不变、三开关 =0 逐字节回退）
 - **R37 结果（2026-12-11）**：[arch/88-r37-results.md](arch/88-r37-results.md)（canonical 211/211、ARG_HOIST 修复默认开 fib 0.83、ccache 跨 worktree 95.7%、stage1 L0 推进到 open）
+- **R38 G8 自举文件 I/O（2026-12-11）**：[arch/89-r38-g8file.md](arch/89-r38-g8file.md)（canonical open/read/readline/write/flush/close + file 槽 RC 口径 + sys.stdin/sys.exit(str) + 堆形参重绑定 + list 切片；canonical 235/235 逐字节、io e2e canonical 接受 10/10；stage1 L0 首墙 open→Raise/G15；with-open 负结论）
 - **R36 结果（2026-12-11）**：[arch/86-r36-results.md](arch/86-r36-results.md)（canonical 153/153、stage1 探针 20 项缺口、queue_sim 1.09、fib 0.82、12 基准全部 ≤0.98）
 - **R35 结果（2026-12-11）**：[arch/84-r35-results.md](arch/84-r35-results.md)（12 基准全部 <1.01；dict 0.66/sort 0.67/str_build 1.00；fib 0.85；canonical 109/109）
 - **R34 结果（2026-12-11）**：[arch/82-r34-results.md](arch/82-r34-results.md)（12 基准全部 ≤Go：nqueens 0.61/fasta 0.95/fannkuch 0.95/binary_trees 1.03；str_build 1.03；canonical 95/95）
