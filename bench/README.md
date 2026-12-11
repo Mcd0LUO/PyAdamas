@@ -1,16 +1,26 @@
 # bench
 
-逐个内置函数的性能对比：同一份源码分别喂给 **PyAdamas**（编译成原生二进制）
-和 **CPython 3.13**，比墙钟时间。
+性能基准目录。**R39 起 benchmark 输出不再有 CPython**：CPython 只在正确性 oracle
+（`tests/`、`checkall` 的 12 基准输出比对）里保留，不参与任何计时 / 对比 / 表格。
+三套基准：
 
-## 跑法
+| 目录 | 内容 | 语言 |
+|---|---|---|
+| `builtins/` | 53 个内置函数微基准 + 1 个启动基线（`run_bench.py`） | 只测 PyAdamas 绝对耗时 |
+| `compare/` | 12 个经典算法基准（`run_compare.py`） | PyAdamas / Go / C++ |
+| `realistic/` | 6 个真实程序形态长跑基准（`run_realistic.py`） | PyAdamas / Go |
 
-在容器里跑（仓库挂在 `/w`）：
+`bench/compare/RESULTS-*.md` 是含 CPython 口径的历史快照，**保留原样不改数字**；
+需要对照时按「历史：含 CPython 口径」读，新结论不要引用其中的 CPython 列。
+
+## 内置函数 bench（`bench/run_bench.py`）
+
+逐个内置函数的 PyAdamas 性能：同一份源码编译成原生二进制跑，编译时间不计入。
 
 ```bash
 cd /w && python3 bench/run_bench.py                      # 全量（默认 16 路并行 + 每例绑核）
 cd /w && python3 bench/run_bench.py 13_sum 32_sorted     # 只跑指定用例
-cd /w && python3 bench/run_bench.py --repeat 5 --target 0.4
+cd /w && python3 bench/run_bench.py --repeat 5           # 每例取 5 次最小值
 cd /w && python3 bench/run_bench.py --jobs 24            # 调整并行度（--jobs 1 串行）
 cd /w && python3 bench/run_bench.py --no-linear          # 跳过 2N 线性检查，更快
 
@@ -22,7 +32,7 @@ cd /w && python3 bench/run_bench.py --from-json bench/report.json --md bench/RES
 ```
 
 表格直接打在 stdout 上。`report.json` 与 `RESULTS.md` 是同一次实测的原始数据和快照，
-机器相关；对比 base/after 时必须用同样的 `--jobs` / `--repeat` / `--target`。
+机器相关；对比 base/after 时必须用同样的 `--jobs` / `--repeat`。
 
 ## 对比两份结果
 
@@ -52,15 +62,16 @@ PERF_FREQ=1999 bash bench/profile.sh 47_open   # 提高采样频率
 
 复制 `bench/builtins/` 下现成的 `.py`，改三处：文件名（`<序号>_<内置名>.py`）、
 第一行的说明（`# <名字> —— <说明>`，驱动会把它写进结果表）、以及 `N = `
-那一行后面的初值（驱动会按 CPython 的实测时间把它改写掉）。正文要**两端
-都跑得通**（CPython 也要能跑），否则驱动会直接跳过这个用例。
+那一行后面的初值。正文只要 **PyAdamas 能跑通**（不再要求 CPython 也能跑）。
+加完跑一次 `python3 bench/run_bench.py --calibrate <用例前缀>`，把打印的
+`N_TABLE` 条目粘回 `bench/run_bench.py` 的固定表。
 
 ## 用例怎么设计的
 
 `bench/builtins/<序号>_<内置名>.py` 每个文件测一个内置函数，第一行是
-`N = <整数>`（驱动脚本会按实测时间改写它）。
+`N = <整数>`（驱动用 `N_TABLE` 的固定值覆盖它）。
 
-三条规则，都是为了让「倍数」有意义：
+三条规则，都是为了让 ns/op 有意义：
 
 1. **参数必须随循环变化。** 写 `len(S)`（`S` 是常量）的话，PyAdamas 的 LICM
    会把整个调用提到循环外，测出来的是「优化器有多强」，不是「`len` 有多贵」。
@@ -70,34 +81,33 @@ PERF_FREQ=1999 bash bench/profile.sh 47_open   # 提高采样频率
 3. **结果要打印出来。** 末尾 `print(total)`，避免整段被当成死代码删掉。
 
 驱动脚本还会用 `2N` 再跑一次 PyAdamas：耗时没有跟着翻倍，就说明循环体被优化
-掉了（提出 / 常量折叠 / DCE），这时候倍数只能当「优化器收益」看，不能当
+掉了（提出 / 常量折叠 / DCE），这时候数字只能当「优化器收益」看，不能当
 「内置函数成本」看。表格里的「线性」列就是这个检查的结果。
 
-输出也顺带比一遍（行数 + 最后一行），确认两边跑的是同一件事。`hash` 和
-`id` 的数值语义本来就和 CPython 不同，只比速度。
+R39 起不再比对 CPython 输出：`44_hash` / `46_id` 这类与 CPython 语义不同的用例
+只记录 PyAdamas 自身耗时。
 
 ## 已知口径
 
 - 计时取多次运行的**最小值**：噪声只会让时间变长，不会变短。
 - 每个用例绑定到独立 CPU 运行：毫秒级的原生二进制跨核迁移会带来 1.5–2.4× 的
   虚假开销，不绑核的数字不可比。base/after 必须用同样的并行度和绑定方式。
-- 校准超出目标 2 倍时会先缩小 `N` 重测，避免个别 I/O 型用例单轮跑 1s+ 拖慢整轮。
-- 「净加速」扣掉了进程启动开销（`00_baseline` 用例实测：CPython 约 8ms，
-  PyAdamas 约 0.8ms）。原始倍数也在 `report.json` 里（`speedup_raw`）。
+- `N` 是 `bench/run_bench.py` 里的固定表 `N_TABLE`（按 PyAdamas 实测校准到约
+  0.25 秒）。同一个用例在不同机器上绝对耗时不同，跨版本/跨机器比较用 **ns/op**
+  或 `bench/cmp_bench.py` 的归一化比值，不要比裸 ms。
+- 「净」耗时扣掉了进程启动开销（`00_baseline` 用例实测：PyAdamas 约 0.8 ms）。
 - PyAdamas 侧只算**运行**时间，不含编译时间；编译是静态编译，不参与每次运行。
 - CPU 频率、邻居负载仍会影响结果，量级看就好；对比时建议同样参数跑两轮取中位数。
-- 用例里的 `N` 是**按 CPython 的实测时间校准**出来的，所以同一个用例在不同
-  机器上 `N` 不一样，比的是倍数不是绝对时间。
 
 ## 墙钟口径：以后只认 pin-min（R22 起）
 
-共享机上旧口径不可信：`run_compare.py` 默认每种语言「连跑 N 次取最小」，但四种
+共享机上旧口径不可信：`run_compare.py` 默认每种语言「连跑 N 次取最小」，但几种
 语言是分批测的，一次 ±1.5ms 的系统抖动作用在 10ms 级用例上就是 15%。R17 的
 nbody「1.22×」、R19–R21 表里 nqueens/spectral 的 30% 漂移都是这么来的。
 
 新口径 `--pin`（opt-in，不传时默认行为逐字节不变）固定四件事：
 
-1. 所有语言的 runner（含 CPython/Go/C++）都 `taskset -c <cpu>` 绑到同一个
+1. 所有语言的 runner（PyAdamas/Go/C++）都 `taskset -c <cpu>` 绑到同一个
    **空闲逻辑核**；选核时采样 `/proc/stat` 的忙闲差，并避开超线程兄弟在忙的核；
 2. 每轮每种语言各跑一次，顺序按轮打乱 + 奇数轮反转（ABBA），系统漂移平均到
    各语言，而不是系统性压在某一种上；
@@ -120,10 +130,10 @@ PYADAMAS_BIN=$PWD/build/lead/pyadamas python3 bench/realistic/run_realistic.py \
 旧 `--repeat`/`--merge` 表只能横向看数量级，不能判 ±10% 以内的胜负。JSON 里
 保留了每种语言的 `samples`，可分位数重算/复核。
 
-## 四语言经典基准（`bench/compare/`）
+## 三语言经典基准（`bench/compare/`）
 
-同一份算法用 **Python / Go / C++** 各写一遍（Python 那份同时喂 CPython 和
-PyAdamas），比墙钟时间并核对输出。
+同一份算法用 **PyAdamas / Go / C++** 各写一遍（`.py` 由 PyAdamas 编译，同名
+`.go` / `.cpp` 是手写实现），比墙钟时间并核对三份输出逐字节一致。
 
 ```bash
 # 推荐：pin-min 口径（绑核 + 15 轮交替，见上一节），一次出表
@@ -148,4 +158,5 @@ PYADAMAS_BIN=$PWD/build/lead/pyadamas python3 bench/compare/run_compare.py \
   产物会量出和上次一模一样的二进制；
 - 新结论一律用 `--pin`（上一节）；旧 `--repeat`/`--merge` 多轮取最小是历史
   口径，只用于和旧 RESULTS-*.md 对照，不能判 ±10% 以内的胜负；
-- 表里同时给「相比 CPython」与「相比 Go/C++ 中的较快者」两列，后者才是真实水平。
+- 表里给 **pa/Go** 与 **pa/C++** 两组比值（pa 时间 ÷ 对方时间，<1 表示 pa 更快）；
+  非 pin 表的结论行还会按「Go/C++ 中的较快者」统计明显快/慢的个数。

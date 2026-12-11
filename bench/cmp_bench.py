@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""按每次操作归一化对比两份 run_bench.py 的 JSON 结果。
+"""按每次操作归一化对比两份 run_bench.py 的 JSON 结果（PyAdamas 自身 A/B）。
 
 ratio = base 的 ns/op ÷ after 的 ns/op，>1 表示 after 更快。
-之所以要归一化：run_bench 会按 CPython 实测时间重新校准 N，两份结果的 N 可能不同，
-直接比 net ms 会把「多跑了一倍循环」误判成变慢。
+之所以要归一化：run_bench 的 N 来自固定表（--calibrate 生成），两份结果若用了
+不同的表/版本，N 可能不同，直接比净 ms 会把「多跑了一倍循环」误判成变慢。
 
 用法：
     python3 bench/cmp_bench.py --base bench/report.json --after /tmp/bench_after.json
@@ -24,6 +24,8 @@ def load(path):
 
 
 def ns_per_op(row):
+    if row.get("ns_per_op"):
+        return row["ns_per_op"]
     n = row.get("n") or 0
     t = row.get("net_pyadamas")
     if not n or not t:
@@ -65,8 +67,6 @@ def main():
             "pa": pa,
             "nb": rb.get("n"),
             "na": ra.get("n"),
-            "sb": rb.get("speedup"),
-            "sa": ra.get("speedup"),
         })
     if not rows:
         print("没有可对比的用例")
@@ -78,8 +78,8 @@ def main():
         half = args.head // 2
         shown = rows[:half] + rows[-(args.head - half):]
 
-    header = ("%-18s %8s %8s  %11s %11s  %6s" %
-              ("用例", "base", "after", "base ns/op", "after ns/op", "自身"))
+    header = ("%-18s %11s %11s  %6s" %
+              ("用例", "base ns/op", "after ns/op", "自身"))
     print(header)
     print("-" * 78)
     for r in shown:
@@ -91,9 +91,8 @@ def main():
         nnote = ""
         if r["nb"] != r["na"]:
             nnote = "  N %s→%s" % (r["nb"], r["na"])
-        print("%-18s %7s× %7s×  %11.2f %11.2f  %5.2f×%s%s" % (
-            r["name"], fmt(r["sb"], 1), fmt(r["sa"], 1),
-            r["pb"], r["pa"], r["ratio"], mark, nnote))
+        print("%-18s %11.2f %11.2f  %5.2f×%s%s" % (
+            r["name"], r["pb"], r["pa"], r["ratio"], mark, nnote))
 
     faster = sum(1 for r in rows if r["ratio"] >= 1 + args.threshold)
     slower = sum(1 for r in rows if r["ratio"] <= 1 - args.threshold)
@@ -108,15 +107,14 @@ def main():
 
     if args.md:
         lines = [
-            "# 基准对比：%s → %s" % (args.base, args.after),
+            "# 内置函数基准对比（PyAdamas 自身）：%s → %s" % (args.base, args.after),
             "",
-            "| 用例 | base 净加速 | after 净加速 | base ns/op | after ns/op | 自身变化 | N |",
-            "|---|---:|---:|---:|---:|---:|---|",
+            "| 用例 | base ns/op | after ns/op | 自身变化 | N |",
+            "|---|---:|---:|---:|---|",
         ]
         for r in rows:
-            lines.append("| `%s` | %s× | %s× | %.2f | %.2f | %.2f× | %s → %s |" % (
-                r["name"], fmt(r["sb"], 1), fmt(r["sa"], 1),
-                r["pb"], r["pa"], r["ratio"], r["nb"], r["na"]))
+            lines.append("| `%s` | %.2f | %.2f | %.2f× | %s → %s |" % (
+                r["name"], r["pb"], r["pa"], r["ratio"], r["nb"], r["na"]))
         lines += ["", "用例 %d，自身变化几何平均 **%.3f×**；快 %d / 慢 %d / 持平 %d。"
                   % (len(rows), geo, faster, slower, flat)]
         open(args.md, "w", encoding="utf-8").write("\n".join(lines) + "\n")

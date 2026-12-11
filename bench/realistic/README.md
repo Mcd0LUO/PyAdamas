@@ -46,8 +46,8 @@ for f in bench/realistic/*.go; do
   taskset -c 30 /tmp/$(basename "$f" .go)_go
 done
 
-# CPython
-for f in bench/realistic/*.py; do python3 "$f"; done
+# 单跑 PyAdamas 产物（同一份 .py 源码即 pa 源码，不再有解释器对照）
+for f in bench/realistic/*.py; do /tmp/$(basename "$f" .py); done
 ```
 
 墙钟口径与判读规则见 [../README.md](../README.md) 的「墙钟口径：以后只认 pin-min」一节：

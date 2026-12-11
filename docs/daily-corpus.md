@@ -1,5 +1,10 @@
 # 日常级脚本语料对拍与性能报告（daily-corpus）
 
+> **历史（0.311 轮，2026-11 前后）**：本文的 CPython 计时/对比是当时口径。
+> R39 起 benchmark 输出/对比/表格已移除 CPython（只剩正确性 oracle 用
+> `python3`）；新结论不要引用本文的 CPython 列，本语料仍可作正确性 + PyAdamas
+> 自身性能探针使用。
+>
 > 任务：为 pyadamas 写一批**真实日常级**脚本语料，系统对拍 CPython（找 bug + 量性能）。
 > 本报告随语料落在 `dailycorpus` 分支。基线：**pyadamas 0.311，HEAD `e855662`**；
 > 独立 worktree `/tmp/wt-daily` 自建编译器快照（`cmake -G Ninja -DCMAKE_BUILD_TYPE=Release

@@ -741,12 +741,12 @@ S1 之后、S2 之前：`len("中文")==2` 但 `"中文"[0]` 仍是第一个字�
 
 ### 6.4 怎么量（建议测法）
 
-1. **内置函数微基准**（`bench/run_bench.py`，对比 CPython，口径见 `bench/README.md`）：
-   - 已有 03_len、06_str、18_ord、19_chr、26_format、44_hash 直接看回归（这些是当前
-     PyAdamas 领先 CPython 的项目，掉一个量级就是问题）；
+1. **内置函数微基准**（`bench/run_bench.py`，只测 PyAdamas 绝对值，口径见 `bench/README.md`）：
+   - 已有 03_len、06_str、18_ord、19_chr、26_format、44_hash 直接看回归（这些是内置
+     函数路径里最热的项目，ns/op 掉一个量级就是问题）；
    - 新增 CJK 用例（§5.2 的 51–53），以及 54_split_cjk、55_find_cjk、56_format_width_cjk、
      57_dict_cjk；
-   - 用 --json 存改动前后两份，按用例比 speedup 而不是绝对时间。
+   - 用 --json 存改动前后两份，用 `bench/cmp_bench.py` 按用例比 ns/op 而不是绝对时间。
 2. **迭代斜率**（防 O(n²)）：单独写一个「同一段代码，N 和 2N 各跑一次」的用例；现有 bench
    驱动的「线性」列就是干这个的（`bench/README.md` 的已知口径）——如果 2N 耗时翻倍
    以上，说明循环体被优化掉或退化了，都要查。

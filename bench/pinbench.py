@@ -3,7 +3,7 @@
 
 为什么需要它
 ------------
-bench/compare 旧口径是「同一种语言连跑 N 次取最小」，但四种语言是分批测的：
+bench/compare 旧口径是「同一种语言连跑 N 次取最小」，但几种语言是分批测的：
 某一种语言落在系统干扰窗口里，就会被单边放大。共享机器上一次 ±1.5ms 的抖动
 作用在 10ms 级用例上就是 15%，R17 的 nbody「1.22×」正是这么来的（真实
 0.93–0.96×）；nqueens/spectral 的轮间漂移能到 30%+。
@@ -18,7 +18,7 @@ pin-min 口径固定四件事
    越大，这一行越不可信；
 4. 记录起止 loadavg、轮数、warmup，一起写进结果，换机器/换时间可复核。
 
-跨语言比较必须同口径：CPython / PyAdamas / Go / C++ 的 runner 一律经
+跨语言比较必须同口径：PyAdamas / Go / C++ 的 runner 一律经
 taskset 绑同一个核执行。
 """
 
@@ -37,8 +37,8 @@ try:
 except ImportError:  # pragma: no cover
     statistics = None
 
-# 单次运行超时（秒）：realistic 用例 PyAdamas ~0.3s，CPython 可能 ~1s；
-# 600s 足够覆盖最慢的 CPython 用例，同时避免挂死时无限等。
+# 单次运行超时（秒）：realistic 用例 PyAdamas ~0.3s、Go 最多 ~0.3s；
+# 600s 足够覆盖最慢的用例，同时避免挂死时无限等。
 RUN_TIMEOUT = float(os.environ.get("PINBENCH_TIMEOUT", "600"))
 
 # 单线程子进程 wall/CPU 时间比超过它就判「这一趟被调度挂起」并重测。
@@ -294,7 +294,7 @@ def measure_case(name, langs, cpu, rounds=15, warmup=1, seed=0x5EED,
                  max_sched_inflation=SCHED_INFLATION, retries=2):
     """对一个用例的多种语言实现做 pin-min 交替测量。
 
-    langs: {lang: argv}，argv 已包含解释器（如 CPython）。返回：
+    langs: {lang: argv}，argv 是完整命令行（可执行文件，或解释器 + 脚本）。返回：
       {"samples": {lang: [秒...]}, "stats": {lang: stats()},
        "cpu_samples": {lang: [...]}, "cpu_stats": {...},
        "outputs": {lang: stdout}, "output_same": bool, "sched_retries": {...}}
@@ -428,14 +428,6 @@ def find_go():
 def write_json(path, payload):
     Path(path).write_text(json.dumps(payload, ensure_ascii=False, indent=2),
                           encoding="utf-8")
-
-
-def python_version(python_bin):
-    try:
-        return subprocess.run([python_bin, "-V"], capture_output=True,
-                              text=True).stdout.strip()
-    except OSError:
-        return "unknown"
 
 
 if __name__ == "__main__":
