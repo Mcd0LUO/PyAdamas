@@ -1,13 +1,14 @@
 # selfhost/pa_compiler.py —— pa 编译器统一入口（R30：lexer -> parser -> lower -> asm）
 #
 # 本文件不是独立可编译单元：tools/selfhost_e2e.sh 做源码拼接（amalgamation）后由 stage0 编译：
-#   parser.py(去掉尾部 main) + asm.py(去掉尾部 main) + lower.py + 本文件 = 单二进制 pa_compiler。
-# 拼接复用 R28/R29 已对拍的 pa 前端（selfhost/parser.py）与后端发射器（selfhost/asm.py），
-# lower.py 负责 AST -> stage0 `-O0` IR 文本（canonical 路径），本文件负责驱动/子集判定。
+#   parser.py(去掉尾部 main) + asm_parse/asm_analysis/asm_emit.py + asm.py(去掉尾部 main)
+#   + lower_base/lower_expr/lower_stmt.py + 本文件 = 单二进制 pa_compiler（R39 拆分，顺序契约见各段文件头）。
+# 拼接复用 R28/R29 已对拍的 pa 前端（selfhost/parser.py）与后端发射器（asm 四段），
+# lower 三段负责 AST -> stage0 `-O0` IR 文本（canonical 路径），本文件负责驱动/子集判定。
 #
 # 用法：pa_compiler <src.py> <out.s> [--stats] [--mode=native|canonical|auto]
-#   * --mode=canonical（R30 新增）：AST -> selfhost/lower.py -> 忠实 stage0 IR 文本
-#     -> selfhost/asm.py 的 parse_ir/emit_module；对 int 子集产出与 stage0 `asm -O0`
+#   * --mode=canonical（R30 新增）：AST -> lower（三段）-> 忠实 stage0 IR 文本
+#     -> asm 发射器（四段）的 parse_ir/emit_module；对 int 子集产出与 stage0 `asm -O0`
 #     **逐字节一致**的 .s（IR 同时写 <out.s>.ir 便于诊断）。
 #   * --mode=native（R29）：本文件自己的 %rax/rbp 槽位后端（功能子集更宽：// % str print）。
 #   * --mode=auto（默认）：先 canonical，lower 不支持时回退 native。
@@ -2450,7 +2451,7 @@ def stats_out(pu: int, lu: int, eu: int, tu: int) -> None:
                      " emit_us=" + str(eu) + " total_us=" + str(tu) + chr(10))
 
 
-# canonical 路径：AST -> lower.py（忠实 stage0 IR 文本）-> asm.py（IR -> x86-64）。
+# canonical 路径：AST -> lower 三段（忠实 stage0 IR 文本）-> asm 四段（IR -> x86-64）。
 # 与 stage0 `asm -O0` 逐字节一致（int 子集）；IR 同时落盘到 <outpath>.ir 便于对拍诊断。
 def compile_canonical(srcpath: str, outpath: str, stats: bool) -> int:
     t0: float = time.perf_counter()

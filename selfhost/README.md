@@ -36,6 +36,30 @@ closefd/encoding/errors/newline，含 `pa_file_config`）、`read/readline`（�
 `stage1-frontend` 的 L0 首错从 `call to unknown function open`（G8）前进到 `statement Raise`
 （G15）。细节见 `docs/arch/89-r38-g8file.md`（含 `with open` 的负结论：需要 EH 脚手架，L0 不用）。
 
+## 0. R39 文件拆分（当前结构，2026-12-11）
+
+R39 把过大的自举后端/降级器按**原文件行序**拆成多段（纯文本切片 + 每段文件头
+`R39-SPLIT-HEADER` 契约注释，无逻辑改动）：`asm.py` 5755 行 → 4 段、`lower.py`
+6801 行 → 3 段（drain0/drain1 合入后的 master 内容），每段 ≤ 2440 行。**拼接顺序是
+硬契约**：全部 harness 用显式文件列表 cat（禁止 glob 排序）；等价性由
+`python3 tools/selfhost_split_check.py` 校验（剥头块后拼回 == 基线 `6747e514`
+原文件逐字节；顶层名字序列一致）。
+
+| # | 文件 | 行数 | 职责 |
+|---|---|---|---|
+| 1 | `asm_parse.py` | 1413 | IR 文本 dump 解析 + 源文件扫描 |
+| 2 | `asm_analysis.py` | 1239 | libstdc++ std::sort 复刻 / 热点/帧分析 / 类型分类 |
+| 3 | `asm_emit.py` | 1750 | 指令发射核心（常数/浮点/转换/除魔数/算术/比较/调用/容器/下标） |
+| 4 | `asm.py` | 1377 | 类指令/类元数据 + `emit_module` + 入口 `main`（拼接时裁掉 `def main()` 尾） |
+| 5 | `lower_base.py` | 2440 | IR 数据结构 / vreg-slot / unordered_map 迭代序复刻 / import+隐式字段洞回填预扫描（drain1） |
+| 6 | `lower_expr.py` | 2321 | 类预扫描 + 类型辅助 + 表达式降级（`expr_type` / `gen_expr` / 调用/方法） |
+| 7 | `lower_stmt.py` | 2058 | 语句/控制流/for/异常/函数与类定义/模块汇总 `dump_ir` |
+
+顺序契约（canonical 全链）：`parser.py` → `asm_parse.py → asm_analysis.py →
+asm_emit.py → asm.py` → `lower_base.py → lower_expr.py → lower_stmt.py` →
+`pa_compiler.py`。`typecheck.py`（5184 行）本轮未拆，留 R40；细节与验收见
+[`docs/arch/91-r39-split.md`](../docs/arch/91-r39-split.md)。
+
 ## 1. 构建方式（源码拼接 / amalgamation）
 
 `pa_compiler.py` 不是独立编译单元（pa 无 include、各模块尾部都有 `sys.exit(main())`，无法 import）。
@@ -43,8 +67,9 @@ closefd/encoding/errors/newline，含 `pa_file_config`）、`read/readline`（�
 
 ```
 selfhost/parser.py     去掉尾部 `def main()...`（保留 Lexer/Parser/Node/Group）   # R28 前端
-selfhost/asm.py        去掉尾部 `def main()...`（保留 IR 解析/发射全部函数）      # R29 后端
-selfhost/lower.py      AST -> stage0 IR 文本（canonical 路径）                    # R30 新增
+selfhost/asm_parse.py + asm_analysis.py + asm_emit.py   IR 解析/分析/指令发射    # R39 拆分
+selfhost/asm.py        去掉尾部 `def main()...`（类元数据/模块发射/入口）        # R39 拆分
+selfhost/lower_base.py + lower_expr.py + lower_stmt.py  AST -> stage0 IR 文本     # R39 拆分
 selfhost/pa_compiler.py  驱动：模式选择 / 子集判定 / native 后端                  # R29/R30
 ```
 
@@ -80,8 +105,9 @@ selfhost/pa_compiler.py  驱动：AST 子集判定 + 类型推断 + lower + x86-
 
 ```bash
 { awk '/^def main\(\) -> int:$/{exit} {print}' selfhost/parser.py;
+  cat selfhost/asm_parse.py selfhost/asm_analysis.py selfhost/asm_emit.py;
   awk '/^def main\(\) -> int:$/{exit} {print}' selfhost/asm.py;
-  cat selfhost/lower.py;
+  cat selfhost/lower_base.py selfhost/lower_expr.py selfhost/lower_stmt.py;
   cat selfhost/pa_compiler.py; } > /tmp/pa_compiler_src.py
 build/lead/pyadamas build -O1 -o /tmp/pa_compiler /tmp/pa_compiler_src.py
 

@@ -32,18 +32,23 @@ ENV.update({
 def build_compiler(stage0, tmp):
     src = os.path.join(tmp, 'pa_compiler_src.py')
     parts = []
-    for name in ('parser.py', 'asm.py'):
+    # R39 拆分后的显式拼接顺序（禁止 glob）：
+    # parser.py -> asm_parse -> asm_analysis -> asm_emit -> asm.py -> lower_base
+    # -> lower_expr -> lower_stmt -> pa_compiler.py；parser/asm 去掉尾部 def main()。
+    order = ('parser.py', 'asm_parse.py', 'asm_analysis.py', 'asm_emit.py', 'asm.py',
+             'lower_base.py', 'lower_expr.py', 'lower_stmt.py', 'pa_compiler.py')
+    for name in order:
         with open(os.path.join(ROOT, 'selfhost', name), 'r') as f:
-            lines = f.read().split('\n')
-        out = []
-        for line in lines:
-            if line == 'def main() -> int:':
-                break
-            out.append(line)
-        parts.append('\n'.join(out))
-    for name in ('lower.py', 'pa_compiler.py'):
-        with open(os.path.join(ROOT, 'selfhost', name), 'r') as f:
-            parts.append(f.read())
+            text = f.read()
+        if name in ('parser.py', 'asm.py'):
+            out = []
+            for line in text.split('\n'):
+                if line == 'def main() -> int:':
+                    break
+                out.append(line)
+            parts.append('\n'.join(out))
+        else:
+            parts.append(text)
     with open(src, 'w') as f:
         f.write('\n'.join(parts))
     exe = os.path.join(tmp, 'pa_compiler')

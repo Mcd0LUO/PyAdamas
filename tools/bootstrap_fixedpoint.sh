@@ -147,7 +147,8 @@ meta work_dir "$WORK"
 meta json_path "$JSON_PATH"
 meta stage0_cache_dir "$STAGE0_CACHE"
 
-# 拼接：parser.py / asm.py 去掉尾部入口（`def main() -> int:` 起）后与 lower.py、pa_compiler.py 合并。
+# 拼接（R39 拆分后显式文件列表）：parser.py / asm.py 去掉尾部入口（`def main() -> int:` 起）后与
+# asm_parse/asm_analysis/asm_emit.py、lower_base/lower_expr/lower_stmt.py、pa_compiler.py 合并。
 cut_tail_main() {
   local ln
   ln=$(grep -n '^def main() -> int:$' "$1" | head -1 | cut -d: -f1)
@@ -167,13 +168,14 @@ say ""
 # ========================================================================
 # [1/4] s1_build：amalgamation + stage0 build + 重建确定性
 # ========================================================================
-say "[1/4] s1_build: amalgamate selfhost/parser.py + asm.py + lower.py + pa_compiler.py"
+say "[1/4] s1_build: amalgamate parser + asm{_parse,_analysis,_emit,} + lower{_base,_expr,_stmt} + pa_compiler"
 STAGE_T0=$(now_ns)
 AMALG=$WORK/pa_compiler_src.py
 {
   cut_tail_main "$ROOT/selfhost/parser.py"
+  cat "$ROOT/selfhost/asm_parse.py" "$ROOT/selfhost/asm_analysis.py" "$ROOT/selfhost/asm_emit.py"
   cut_tail_main "$ROOT/selfhost/asm.py"
-  cat "$ROOT/selfhost/lower.py"
+  cat "$ROOT/selfhost/lower_base.py" "$ROOT/selfhost/lower_expr.py" "$ROOT/selfhost/lower_stmt.py"
   cat "$ROOT/selfhost/pa_compiler.py"
 } > "$AMALG" || failrun "amalgamation failed"
 STAGE_T1=$(now_ns)
@@ -351,7 +353,7 @@ meta stage_s1_functional_ms "$(( ($(now_ns) - STAGE_T0) / 1000000 ))"
 say ""
 # ========================================================================
 # [3/4] s1_canonical：pa_stage0 --mode=canonical 与 stage0 ir/asm -O0 逐字节对比
-#   canonical 全链 = AST -> selfhost/lower.py（忠实 stage0 IR 文本）-> selfhost/asm.py
+#   canonical 全链 = AST -> lower（忠实 stage0 IR 文本）-> asm 发射器（R39 拆分文件，见 [1] 拼接列表）
 #   fixed-point 的产物确定性前置：同一 int 子集上，自举编译器产出的 IR/asm 与 stage0 完全一致。
 #   注：canonical 建模的是 stage0 的「简化 -O0 路径」，故 ref 侧固定下列开关（与 tools/selfhost_asm_diff.sh 同口径）。
 # ========================================================================
@@ -506,8 +508,10 @@ say "      self:native    rc=$SELF_NATIVE_RC asm=${SELF_NATIVE_BYTES}B <- $SELF_
 say "      self:canonical rc=$SELF_CANON_RC asm=${SELF_CANON_BYTES}B <- $SELF_CANON_ERR"
 say "      self:auto      rc=$SELF_AUTO_RC asm=${SELF_AUTO_BYTES}B <- $SELF_AUTO_ERR"
 
-# 逐模块探针：selfhost/ 每个模块单独试编译（native 档），记录首个拒绝原因。
-SELF_MODULES="lexer parser desugar frontend lower asm typecheck pa_compiler"
+# 逐模块探针：selfhost/ 每个独立模块单独试编译（native 档），记录首个拒绝原因。
+# R39 拆分后 asm_*.py / lower_*.py 是拼接段而非独立模块（单独编译必然缺符号），
+# 其整体由 [1] 的 amalgamation 构建覆盖，故不逐段探测。
+SELF_MODULES="lexer parser desugar frontend typecheck pa_compiler"
 mod_total=0; mod_rej=0
 for m in $SELF_MODULES; do
   f=$ROOT/selfhost/$m.py

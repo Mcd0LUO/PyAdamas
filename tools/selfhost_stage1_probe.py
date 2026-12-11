@@ -302,10 +302,15 @@ def frontend_diff(exe, stage0, limit):
 
 # ────────────────────────── [2] pa_compiler ──────────────────────────
 def build_pa_compiler(work, stage0):
+    # R39 拆分后顺序契约（显式列表，禁止 glob）：parser.py -> asm_parse -> asm_analysis
+    # -> asm_emit -> asm.py -> lower_base -> lower_expr -> lower_stmt -> pa_compiler.py
     parts = []
-    for name, marker in (("parser.py", "def main() -> int:"), ("asm.py", "def main() -> int:")):
-        parts.append(cut_at(read(os.path.join(SELFHOST, name)), marker))
-    parts.append(read(os.path.join(SELFHOST, "lower.py")))
+    parts.append(cut_at(read(os.path.join(SELFHOST, "parser.py")), "def main() -> int:"))
+    for name in ("asm_parse.py", "asm_analysis.py", "asm_emit.py"):
+        parts.append(read(os.path.join(SELFHOST, name)))
+    parts.append(cut_at(read(os.path.join(SELFHOST, "asm.py")), "def main() -> int:"))
+    for name in ("lower_base.py", "lower_expr.py", "lower_stmt.py"):
+        parts.append(read(os.path.join(SELFHOST, name)))
     parts.append(read(os.path.join(SELFHOST, "pa_compiler.py")))
     src = os.path.join(work, "pa_compiler_src.py")
     write(src, "\n".join(parts))
