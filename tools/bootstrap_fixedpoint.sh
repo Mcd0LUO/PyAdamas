@@ -388,6 +388,7 @@ else
   # R33：EXIT_DEC_ELIDE 默认翻回开后 -O0 IR 全局释放变 pa_rc_dec_exit（lower.py 只发 rc_dec），
   # 与 selfhost_asm_diff.sh 同口径固定关掉。
   export PYADAMAS_EXIT_DEC_ELIDE=0
+  export PYADAMAS_STR_INT_INLINE=1 PYADAMAS_I2S_RANGE=0
   c_ir_ok=0; c_asm_ok=0; c_fail=0; c_lines=0
   for f in "$CANON_DIR"/*.py; do
     name=$(basename "$f" .py)
