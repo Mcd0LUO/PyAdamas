@@ -80,6 +80,26 @@ def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
                     infer_module_globals(m, st.groups[jt].kids, env)
                 jt += 1
             infer_module_globals(m, st.elsebody, env)
+        elif k == "WITH":
+            # R50：模块级 with 的 as 绑定名占模块级全局槽（scan_globals 已登记
+            # 名字），类型 = __enter__ 返回类型（文件对象是 file）；随后推断
+            # with.body 的赋值（stage0 hoist_globals 同序：as 名 → body）。
+            if len(st.labels) != 0 and len(st.labels) != len(st.kids):
+                unsup("with: mixed/tuple as targets")
+            jw: int = 0
+            while jw < len(st.kids):
+                tw: str = with_item_target(st, jw)
+                if tw != "":
+                    etw: str = with_enter_ret_ty(m, env, st.kids[jw])
+                    giw: int = gfind(m, tw)
+                    if giw >= 0 and m.globals_t[giw] == "":
+                        m.globals_t[giw] = etw
+                        env.set(tw, etw)
+                jw += 1
+            jw = 0
+            while jw < len(st.groups):
+                infer_module_globals(m, st.groups[jw].kids, env)
+                jw += 1
         elif k == "FOR":
             tgf: Node = grp(st, "target:")[0]
             if tgf.kind != "LEAF" or tgf.head[0:5] != "Name(":

@@ -858,6 +858,17 @@ def hoist_collect(stmts: list[Node], out: list[str]) -> None:
                     hoist_collect(st.groups[j].kids, out)
                 j += 1
             hoist_collect(st.elsebody, out)
+        elif k == "WITH":
+            # R50：stage0 typecheck hoist_for_locals 的 With：先 as 目标名，
+            # 再 with.body。
+            j = 0
+            while j < len(st.labels):
+                hoist_add_target(with_name_node(st.labels[j]), out)
+                j += 1
+            j = 0
+            while j < len(st.groups):
+                hoist_collect(st.groups[j].kids, out)
+                j += 1
         i += 1
 
 
@@ -912,6 +923,16 @@ def written_names(stmts: list[Node], out: list[str]) -> None:
             og2: list[Node] = maybe_grp(st, "orelse:")
             if len(og2) > 0:
                 written_names(og2, out)
+        elif k == "WITH":
+            # R50：with ... as x 写 x（同 hoist 顺序：as 名 → body）。
+            j = 0
+            while j < len(st.labels):
+                written_names_add(with_name_node(st.labels[j]), out)
+                j += 1
+            j = 0
+            while j < len(st.groups):
+                written_names(st.groups[j].kids, out)
+                j += 1
         i += 1
 
 

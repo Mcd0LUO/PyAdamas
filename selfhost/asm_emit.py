@@ -264,6 +264,9 @@ GENERIC_RTS.append("pa_handler_leave")
 GENERIC_RTS.append("pa_handler_discard")
 GENERIC_RTS.append("pa_exc_clear")
 GENERIC_RTS.append("pa_exc_reraise")
+# R50 With：landing pad 里 __exit__ 的异常上下文实参（() -> str*，普通 ABI）。
+GENERIC_RTS.append("pa_exc_type_name")
+GENERIC_RTS.append("pa_exc_message")
 
 
 def module_has_unknown_vreg(m: Module) -> int:
@@ -726,6 +729,10 @@ def gen_list_new(st: EmitState, f: Func, ins: Inst) -> None:
     # backend/call.cpp gen_make_list（-O0 路径）：pa_list_new(n, kind) + 逐元素
     # pa_list_append(list, elem, heap_kind)。
     kind: int = container_elem_kind(ins.typ)
+    # R50：IR 文本不携带 MakeList 的 imm；有元素时 stage0 用 list_kind_filled
+    # 把未定型 3 降为 2（lower_list_like），空字面量才停在 3。从 args 数还原。
+    if kind == 3 and len(ins.uses) > 0:
+        kind = 2
     d: str = dst_mop(f, st, ins.dst)
     emit2(st, "movq", "$" + str(len(ins.uses)), ARG_REGS[0])
     emit2(st, "movq", "$" + str(kind), ARG_REGS[1])

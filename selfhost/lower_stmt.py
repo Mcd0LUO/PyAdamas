@@ -146,6 +146,21 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
                 infer_stmts(m, env, st.groups[gi].kids)
             gi += 1
         infer_stmts(m, env, st.elsebody)
+    elif k == "WITH":
+        # R50：with ... as x 的 x 类型 = __enter__ 返回类型（文件对象是 file）；
+        # 先推断 as 目标（stage0 typecheck 的 hoist 顺序：as 名在 body 之前），
+        # 再走 with.body。
+        if len(st.labels) != 0 and len(st.labels) != len(st.kids):
+            unsup("with: mixed/tuple as targets")
+        gi = 0
+        while gi < len(st.kids):
+            tgl: str = with_item_target(st, gi)
+            if tgl != "":
+                et_w: str = with_enter_ret_ty(m, env, st.kids[gi])
+                if env.find(tgl) < 0:
+                    env.set(tgl, et_w)
+            gi += 1
+        infer_stmts(m, env, grp(st, ""))
     elif k == "BIN":
         pass
 
@@ -960,12 +975,21 @@ def clean_push(f: IrFn, kind: str, slot: int, body: list[Node]) -> None:
     f.ck_kind.append(kind)
     f.ck_slot.append(slot)
     f.ck_body.append(body)
+    # R50 With：四个附属数组与 ck_kind 等长（非 with 项填占位值）。
+    f.ck_mgr.append(-1)
+    f.ck_exit.append(-1)
+    f.ck_ret.append("")
+    f.ck_nargs.append(0)
 
 
 def clean_pop(f: IrFn) -> None:
     f.ck_kind.pop()
     f.ck_slot.pop()
     f.ck_body.pop()
+    f.ck_mgr.pop()
+    f.ck_exit.pop()
+    f.ck_ret.pop()
+    f.ck_nargs.pop()
 
 
 def find_cleanup(f: IrFn, kind: str) -> int:
@@ -1022,6 +1046,17 @@ def emit_cleanup_exits(m: IrMod, f: IrFn, env: Env, down_to: int) -> None:
             # 块的 HandlerLeave 负责）。
             e_call_rt_void(m, f, "pa_handler_discard",
                            [e_load_slot(m, f, f.ck_slot[i], IR_INT)])
+        elif k == "with":
+            # stage0 emit_cleanup_exits 的 With 分支：先弹 handler 再调 __exit__
+            #（__exit__ 自己抛的异常应交给外层，不能被本 with 再抓一次）。
+            # FileClose 分支：弹 handler + pa_file_close。
+            hs: int = f.ck_slot[i]
+            e_call_rt_void(m, f, "pa_handler_discard", [e_load_slot(m, f, hs, IR_INT)])
+            if f.ck_exit[i] < 0:
+                with_emit_file_close(m, f, f.ck_mgr[i])
+            else:
+                with_emit_exit_call(m, f, f.ck_mgr[i], f.ck_exit[i], f.ck_ret[i],
+                                    f.ck_nargs[i], 0)
         i -= 1
 
 
