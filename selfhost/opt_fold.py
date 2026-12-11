@@ -16,10 +16,11 @@
 # 门控：pa_compiler --opt=fold（OPT_CFG[0]，默认关）；flag 关时本文件零函数被调用。
 # R46 起本文件同时是 opt 组的门控入口：--opt=licm / --opt=all 的 dispatch 也在这里
 # （通过裸名调用 selfhost/opt_licm.py 的 opt_licm_text/opt_licm_report）。
-# R47 起 --opt=bce 同样从这里 dispatch（opt_bce.py 的 R22 while-BCE）；--opt=all =
-# fold → licm → bce（与 C++ 固定 pass 的相对顺序一致）。
+# R47 起 --opt=bce 同样从这里 dispatch（opt_bce.py 的 R22 while-BCE）；R49 起
+# --opt=ilv dispatch 到 opt_ilv.py（契约 = LICM→ILV；C++ 受控链 oracle `li` 即此链）；
+# --opt=all = fold → licm → ilv → bce（与 C++ 固定 pass 的相对顺序一致）。
 # 拼接顺序（tools/selfhost_manifest.py）：lower -> ir -> opt -> pc；opt 组内
-# opt_fold.py -> opt_licm.py -> opt_bce.py（fold → licm → bce）。
+# opt_fold.py -> opt_licm.py -> opt_bce.py -> opt_ilv.py（fold → licm → ilv → bce）。
 
 # 计数器：[folded, branch_folded, deleted, changed_funcs]（pa 无 global 语句，靠 list
 # 原地改；与 R44 同约定）。opt_pass_fold 每调用一次累加一次（pa_compiler 每次编译只调一次）。
@@ -235,6 +236,8 @@ def opt_apply(text: str, name: str) -> str:
         return opt_fold_text(text)
     if name == "licm":
         return opt_licm_text(text)
+    if name == "ilv":
+        return opt_ilv_text(text)
     if name == "bce":
         return opt_bce_text(text)
     if name == "all":
@@ -242,11 +245,13 @@ def opt_apply(text: str, name: str) -> str:
     raise ValueError("unknown pa opt pass: " + name)
 
 
-# 组合管线：一次 parse，fold -> licm -> bce（三 pass 都只经框架 API 改写）。
+# 组合管线：一次 parse，fold -> licm -> ilv -> bce（与 C++ 固定 pass 相对顺序一致；
+# 四个 pass 都只经框架 API 改写）。
 def opt_pipeline_text(text: str) -> str:
     m: IRModule = ir_parse_text(text)
     opt_pass_fold(m)
     opt_pass_licm(m)
+    opt_pass_ilv(m)
     opt_pass_bce(m)
     return ir_emit_text(m)
 
@@ -254,9 +259,11 @@ def opt_pipeline_text(text: str) -> str:
 def opt_report() -> str:
     if OPT_CFG[0] == "licm":
         return opt_licm_report()
+    if OPT_CFG[0] == "ilv":
+        return opt_ilv_report()
     if OPT_CFG[0] == "bce":
         return opt_bce_report()
     if OPT_CFG[0] == "all":
         return (ir_stats_text("fold", OPT_STATS) + chr(10) + opt_licm_report() +
-                chr(10) + opt_bce_report())
+                chr(10) + opt_ilv_report() + chr(10) + opt_bce_report())
     return ir_stats_text(OPT_CFG[0], OPT_STATS)

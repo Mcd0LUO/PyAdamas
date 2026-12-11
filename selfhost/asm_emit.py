@@ -881,6 +881,31 @@ def gen_index_set(st: EmitState, f: Func, ins: Inst) -> None:
     emit1(st, "call", "pa_list_set")
 
 
+# R49 ILV：守卫已证的 unchecked 存储（C++ backend/index.cpp gen_index_store_unchecked
+# 的 imm==1 kind0 快路径；ILV 克隆专用）。调用方（opt_ilv 入口守卫）已证
+# 0 <= idx < len 且 elem_kind==0、写入值是非堆标量 ⇒ 无需边界/种类检查，也无旧值 RC。
+# pa_list 布局：+0 len / +16 data；按值的静态类型选 movq/movsd 裸写。
+def gen_index_set_unchecked(st: EmitState, f: Func, ins: Inst) -> None:
+    emit2(st, "movq", src_mop(f, st, ins.uses[0]), ARG_REGS[0])
+    emit2(st, "movq", src_mop(f, st, ins.uses[1]), ARG_REGS[1])
+    emit1(st, "movq", "16(%rdi), %rdx")
+    vop: str = src_mop(f, st, ins.uses[2])
+    if is_fp_ty(f.vtypes[ins.uses[2]]) == 1:
+        move_fp(st, "%xmm0", vop)
+        emit1(st, "movsd", "%xmm0, (%rdx,%rsi,8)")
+        return
+    # 大整数立即数（> 32 位）需要 movabsq；其余操作数经 %rax 统一落位。
+    if vop != "" and vop[0] == "$":
+        vi: int = int(vop[1:])
+        if vi < -2147483648 or vi > 2147483647:
+            emit1(st, "movabsq", "$" + hex64(vi) + ", %rax")
+        else:
+            emit2(st, "movq", vop, "%rax")
+    else:
+        move_to(st, "%rax", vop)
+    emit1(st, "movq", "%rax, (%rdx,%rsi,8)")
+
+
 def gen_len(st: EmitState, f: Func, ins: Inst) -> None:
     # backend/ops.cpp IrOp::Len（静态已知容器）：movq a,%rax; movq (%rax),%rax
     emit2(st, "movq", src_mop(f, st, ins.uses[0]), "%rax")

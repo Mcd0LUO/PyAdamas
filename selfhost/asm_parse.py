@@ -364,13 +364,18 @@ def parse_inst(raw: str, typ: str, line: int) -> Inst:
     while s != "" and (s[0] == " " or s[0] == "\t"):
         s = s[1:]
     # index.set 的文本是 "index.set %a[%b] = %c"：没有 "%dst ="，不能走通用
-    # 赋值解析（"=" 在末尾）。
-    if s[0:10] == "index.set ":
+    # 赋值解析（"=" 在末尾）。R49 ILV 的克隆存储是 index.set.unchecked（同一文本
+    # 形状，op 名长 10 个字符），一并在这里解析。
+    if s[0:10] == "index.set " or s[0:20] == "index.set.unchecked ":
+        opn: str = "index.set"
         r2: str = s[10:]
+        if s[0:20] == "index.set.unchecked ":
+            opn = "index.set.unchecked"
+            r2 = s[20:]
         lb: int = find_sub(r2, "[")
         rb: int = find_sub(r2, "]")
         if lb < 0 or rb < 0:
-            fail("bad index.set: " + raw)
+            fail("bad " + opn + ": " + raw)
         val: int = -1
         eq2: int = find_sub(r2, " = ")
         if eq2 >= 0:
@@ -379,7 +384,7 @@ def parse_inst(raw: str, typ: str, line: int) -> Inst:
         uses2.append(parse_vreg(r2[:lb]))
         uses2.append(parse_vreg(r2[lb + 1:rb]))
         uses2.append(val)
-        return Inst(s, "index.set", -1, uses2, -1, -1, 0, -1, -1, "", -1, typ, line)
+        return Inst(s, opn, -1, uses2, -1, -1, 0, -1, -1, "", -1, typ, line)
     if s[0:10] == "field.set ":
         # 'field.set %base+off = %v'：'=' 在中间，不能走通用 dst 解析。
         f2: str = s[10:]
