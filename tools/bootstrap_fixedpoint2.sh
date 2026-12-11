@@ -320,7 +320,7 @@ l5_source_fingerprint() {
   local f
   {
     sha_of "$ROOT/tools/selfhost_splice.py"
-    for f in lexer parser desugar typecheck asm_parse asm_analysis asm_emit asm lower_base lower_expr lower_stmt ir_model opt_fold pa_compiler; do
+    for f in lexer parser desugar typecheck asm_parse asm_analysis asm_emit asm lower_base lower_expr lower_stmt ir_model opt_fold opt_licm pa_compiler; do
       sha_of "$ROOT/selfhost/$f.py"
     done
   } | sha256sum | cut -d' ' -f1

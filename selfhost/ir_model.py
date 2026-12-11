@@ -76,7 +76,9 @@ IR_BIN_INT_OPS: list[str] = ["bin.add", "bin.sub", "bin.mul", "bin.and",
 IR_UN_INT_OPS: list[str] = ["un.neg", "un.bitnot"]
 
 # pass 注册表（顺序 = 执行顺序；新 pass 在此追加 + ir_run_pass 加 dispatch 分支）。
-IR_PASS_ORDER: list[str] = ["fold"]
+# R46：新增 stdout 侧 LICM（selfhost/opt_licm.py）。顺序 fold→licm 与 C++ 固定 pass
+# 顺序一致（C++ 是 fold → inline → licm，pa 侧暂无 inline 移植；LICM 看到的是 fold 后 IR）。
+IR_PASS_ORDER: list[str] = ["fold", "licm"]
 
 
 class IRGlobal:
@@ -927,9 +929,17 @@ def ir_inst_bb_targets(ins: IRInst) -> list[int]:
 def ir_block_succs(f: IRFunc, bi: int) -> list[int]:
     b: IRBlock = f.blocks[bi]
     if len(b.insts) > 0:
-        tg: list[int] = ir_inst_bb_targets(b.insts[len(b.insts) - 1])
+        last: IRInst = b.insts[len(b.insts) - 1]
+        tg: list[int] = ir_inst_bb_targets(last)
         if len(tg) > 0:
             return tg
+        # R46 修正：终止指令（return）没有后继，不能按布局 fallthrough 补边。
+        # 原实现只对 jump/branch 取目标，return 收尾的块（语料 1,046 个 return、
+        # 其中非函数尾块 29 个）会被错误地补上「下一块」边，LICM 的自然循环/
+        # 前台块判定会因此看到不存在的入口边。C++ loopcfg::build_cfg 对
+        # is_terminator 的块不补 fallthrough（jump/branch/return 全算终止）。
+        if ir_op_in(IR_TERMINATORS, last.op) == 1:
+            return []
     if bi + 1 < len(f.blocks):
         fall: list[int] = [bi + 1]
         return fall
@@ -1095,6 +1105,8 @@ def ir_pass_registered(name: str) -> int:
 def ir_run_pass(m: IRModule, name: str) -> list[int]:
     if name == "fold":
         return opt_pass_fold(m)
+    if name == "licm":
+        return opt_pass_licm(m)
     raise ValueError("ir_model: unknown IR pass: " + name)
 
 

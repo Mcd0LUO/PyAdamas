@@ -63,8 +63,9 @@ GROUPS = [
 # 当前仅 R44 optspike 对 pa_compiler.py 追加了 --opt=fold 门控（+12 行）。
 POST_SPLIT_EDITS = {
     "pa_compiler": ("R44 optspike: --opt=fold 门控 + opt_apply/opt_report 调用"
-                     "（docs/arch/97-r44-optspike.md）",
-                     "c85b3d44d769c1a3"),
+                     "（docs/arch/97-r44-optspike.md）；R46 licm: --opt=licm|all 门控"
+                     "（docs/arch/99-r46-licm.md）",
+                     "02a9294a53685a12"),
     # R45 gateway：lower 组新增 lower_native.py 段（native 模块成员表 + import/
     # from-import 降级），并接入 lower_mod/lower_expr/lower_call。
     "lower": ("R45 gateway: lower_native.py（B03/B04 网关）+ lower_mod/expr/call 接入",
