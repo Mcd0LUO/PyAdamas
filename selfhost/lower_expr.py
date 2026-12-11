@@ -429,6 +429,13 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                     return "big"
                 return arith_ty(lt, rt, op)
             if is_num_ty(lt) == 0 or is_num_ty(rt) == 0:
+                if lt == "unknown" or rt == "unknown":
+                    # R50：unknown 域的动态算术（stage0 expr_ops：结果类型 unknown
+                    # 且任一侧 unknown → pa_any_arith），只建模 + - * / // %。
+                    if (op == "+" or op == "-" or op == "*" or op == "/" or
+                            op == "//" or op == "%"):
+                        return "unknown"
+                    unsup("binary op " + op + " on unknown")
                 unsup("binary op " + op + " on non-int")
             if op == "&" or op == "|" or op == "^" or op == "<<" or op == ">>":
                 if is_fp_ty_l(lt) == 1 or is_fp_ty_l(rt) == 1:
@@ -738,6 +745,34 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 if ty_is_list_ty(lt0) == 1:
                     return lt0
                 unsup("list(" + lt0 + ")")
+            # R50：iter(x)/next(x) 的静态结果类型（类实例走 __iter__/__next__）。
+            if cnm == "iter":
+                ai: list[Node] = maybe_grp(n, "args:")
+                if len(ai) != 1:
+                    unsup("iter argument count")
+                it0: str = expr_type(m, env, ai[0])
+                if ty_is_cls(it0) == 1 or pymodcls_is_ty(it0) == 1:
+                    if iter_m_total(it0, "__iter__", 0) == 0:
+                        unsup("iter() of " + it0)
+                    return iter_m_ret(it0, "__iter__")
+                if (it0 == IR_STR or ty_is_list_ty(it0) == 1 or
+                        ty_is_tuple_ty(it0) == 1 or ty_is_dict_ty(it0) == 1 or
+                        it0 == "bytes" or it0 == "unknown"):
+                    return it0
+                unsup("iter() of " + it0)
+            if cnm == "next":
+                ai2: list[Node] = maybe_grp(n, "args:")
+                if len(ai2) != 1:
+                    unsup("next argument count")
+                it1: str = expr_type(m, env, ai2[0])
+                if ty_is_cls(it1) == 1 or pymodcls_is_ty(it1) == 1:
+                    if iter_m_total(it1, "__next__", 0) == 0:
+                        unsup("next() on " + it1)
+                    # next() 的**表达式**静态类型是 unknown（stage0 typecheck 口径；
+                    # 实测 print(next(c)) 走 pa_print_any，而 vcall 本身按 __next__
+                    # 返回类型 int 发射）。
+                    return "unknown"
+                unsup("next() on " + it1)
             fi: int = fn_find(m, cnm)
             # R49：模块类实例调用 r()（__call__）的静态结果类型 = 推断出的
             # __call__ 返回类型（与 lower_call 的实例调用降级同口径）。

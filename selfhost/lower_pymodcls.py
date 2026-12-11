@@ -47,6 +47,7 @@ PM_M_PTYS: list[list[str]] = []
 PM_M_PNAMES: list[list[str]] = []
 PM_M_DEFS: list[list[str]] = []
 PM_M_RET: list[str] = []      # "" = 未注解/未建模
+PM_M_RET_ANN: list[str] = []  # 原始返回注解（"" = 未注解；hoist 推断口径用）
 # 每模块方法槽空间（stage0 的 method_slots_ 是**每编译单元**一张表）
 PM_SLOT_MOD: list[str] = []
 PM_SLOT_KEY: list[str] = []
@@ -80,6 +81,7 @@ def pymodcls_reset() -> None:
         PM_M_PNAMES.pop()
         PM_M_DEFS.pop()
         PM_M_RET.pop()
+        PM_M_RET_ANN.pop()
     while len(PM_SLOT_MOD) > 0:
         PM_SLOT_MOD.pop()
         PM_SLOT_KEY.pop()
@@ -263,6 +265,7 @@ def pymodcls_scan_method(ci: int, fn: Node) -> None:
     params2: list[str] = []
     defs2: list[str] = []
     pnames2: list[str] = []
+    ret_ann: str = ""
     if kind != 9:
         params2 = params
         defs2 = defs
@@ -273,6 +276,7 @@ def pymodcls_scan_method(ci: int, fn: Node) -> None:
         if mn == "__init__":
             # stage0 __init__ 的返回类型恒 None（ctor_sig 用它）。
             ret = IR_NONE
+        ret_ann = ret
         if ret == "" and mn != "__init__":
             # R49：未注解返回类型按 stage0 口径从函数体 return 处推断。
             ret = pymodcls_infer_ret(ci, fn, pnames2, params2)
@@ -293,6 +297,7 @@ def pymodcls_scan_method(ci: int, fn: Node) -> None:
     PM_M_PNAMES.append(pnames2)
     PM_M_DEFS.append(defs2)
     PM_M_RET.append(ret)
+    PM_M_RET_ANN.append(ret_ann)
 
 
 def pymodcls_imp_ty(ci: int, name: str) -> str:

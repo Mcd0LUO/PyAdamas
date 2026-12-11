@@ -50,12 +50,8 @@ GROUPS = [
       "asm_emit_alu.py", "asm_emit.py", "asm_func.py", "asm.py"]),
     ("lower", "72e5bb81", "lower.py",
      ["lower_base.py", "lower_expr.py", "lower_stmt.py"],
-     ["lower_base.py", "lower_ir.py", "lower_import.py", "lower_native.py",
-      "lower_pymod.py", "lower_pymodcls.py",
-      "lower_expr.py", "lower_op.py", "lower_print.py", "lower_op_method.py",
-      "lower_call.py", "lower_fill.py", "lower_stmt.py", "lower_stmt2.py",
-      "lower_with.py",
-      "lower_mod.py", "lower_mod2.py"]),
+     [
+      "lower_base.py", "lower_ir.py", "lower_decl.py", "lower_import.py", "lower_native.py", "lower_pymod.py", "lower_pymodcls.py", "lower_expr.py", "lower_op.py", "lower_print.py", "lower_op_method.py", "lower_call.py", "lower_fill.py", "lower_stmt.py", "lower_raise.py", "lower_stmt2.py", "lower_with.py", "lower_mod.py", "lower_mod2.py"]),
     ("pa_compiler", "72e5bb81", "pa_compiler.py", None,
      ["pc_base.py", "pc_native.py", "pa_compiler.py"]),
 ]
@@ -91,7 +87,7 @@ POST_SPLIT_EDITS = {
                "R50 with1: 非空 list 字面量 typed literal（目标存储类型 want，元素按 want coerce；"
                "裸 list 注解 want=list[unknown] 的 IR 口径）；新增 lower_with.py（R50 With 语句降级："
                "__enter__/__exit__ 正常 + setjmp 异常路径、文件对象 pa_file_close、早退 handler_discard）",
-               "e6cfe7dd17757642"),
+               "f3aae597fcc34bfd"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -105,8 +101,9 @@ POST_SPLIT_EDITS = {
             "R49 P0: mov 指令（同一性比较 as_bits 的机器字拷贝）parse/emit + pa_list_fill 通用 ABI 调用；"
             "R49 modclass3: pa_print_flush/pa_str_any/pa_repr_any/dict 打印 rt 注册 + module_has_unknown_vreg 补 stage0 registry_rtfn 子集；"
             "R50 with1: list.new 有元素时未定型 kind 3→2（list_kind_filled 口径）+ pa_exc_type_name/"
-            "pa_exc_message rt 注册（with landing pad 的 __exit__ 实参）",
-            "c86242b0051474b9"),
+            "pa_exc_message rt 注册（with landing pad 的 __exit__ 实参）；"
+            "R50 setjmp1: setjmp 指令解析/发射（_setjmp+movslq）、handler/raise_args/any_arith/any_cmp rt 名、handler-hazard 槽提升排除",
+            "31a82afa1b7555fc"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

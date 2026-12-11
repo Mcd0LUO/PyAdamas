@@ -136,6 +136,19 @@ def gen_binop(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         return v1
     if lt == "big" or rt == "big":
         return gen_big_binop(m, f, env, n, op, lt, rt)
+    if lt == "unknown" or rt == "unknown":
+        # stage0 expr_ops lower_binop 的 unknown 域分支：任一侧 unknown 且结果
+        # 类型 unknown → pa_any_arith(aop, l, r, any_desc(l), any_desc(r))，
+        # 结果 unknown 走 push_temp_unknown（静态类型可能是整数也可能是堆盒）。
+        aop: int = any_arith_code(op)
+        ua: int = gen_expr(m, f, env, n.kids[0])
+        ub: int = gen_expr(m, f, env, n.kids[1])
+        opv: int = e_const_int(m, f, aop)
+        dl: int = e_const_int(m, f, any_desc_of(lt))
+        dr: int = e_const_int(m, f, any_desc_of(rt))
+        uv: int = e_call_rt(m, f, "pa_any_arith", "unknown", [opv, ua, ub, dl, dr])
+        rc_temp_push_unknown(m, f, uv)
+        return uv
     if is_num_ty(lt) == 0 or is_num_ty(rt) == 0:
         unsup("binary op " + op + " on non-int")
     rty: str = arith_ty(lt, rt, op)
@@ -204,6 +217,60 @@ def gen_big_compare(m: IrMod, f: IrFn, env: Env, n: Node, kind: str,
     return e_cmp(m, f, kind, cv2, e_const_int(m, f, 0))
 
 
+
+
+def any_arith_code(op: str) -> int:
+    # stage0 expr_ops.cpp any_arith_op（与 runtime/rt_any.c 的 PA_ANY_ARITH 对应）。
+    if op == "+":
+        return 0
+    if op == "-":
+        return 1
+    if op == "*":
+        return 2
+    if op == "/":
+        return 3
+    if op == "//":
+        return 4
+    if op == "%":
+        return 5
+    unsup("unknown-domain arithmetic op " + op)
+    return -1
+
+
+def any_cmp_code(kind: str) -> int:
+    # stage0 compare_ops.cpp any_cmp_op（Eq/Ne/Lt/Le/Gt/Ge → 0..5）。
+    if kind == "eq":
+        return 0
+    if kind == "ne":
+        return 1
+    if kind == "lt":
+        return 2
+    if kind == "le":
+        return 3
+    if kind == "gt":
+        return 4
+    if kind == "ge":
+        return 5
+    unsup("unknown-domain comparison op " + kind)
+    return -1
+
+
+def any_desc_of(t: str) -> int:
+    # stage0 lower/any_desc.h：静态域描述符（'x' 未知 / 'f' float / 's' str /
+    # 'b' big / 'i' int,bool,None / 'o' 其它堆）。
+    if t == "" or t == "unknown":
+        return 120
+    if t == IR_FLOAT:
+        return 102
+    if t == IR_STR:
+        return 115
+    if t == "big":
+        return 98
+    if t == IR_INT or t == IR_BOOL or t == IR_NONE:
+        return 105
+    if is_heap(t) == 1:
+        return 111
+    return 105
 def gen_compare(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     if len(n.labels) != 1 or len(n.kids) != 2:
         unsup("chained comparison")
@@ -239,6 +306,16 @@ def gen_compare(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         return e_cmp(m, f, kind, a0, b0)
     if lt == "big" or rt == "big":
         return gen_big_compare(m, f, env, n, kind, lt, rt)
+    if lt == "unknown" or rt == "unknown":
+        # stage0 compare_ops：任一侧 unknown → pa_any_cmp(cop, l, r, desc(l), desc(r))
+        # （按运行期标签分派 int/boxed float/str 混比）。
+        cop: int = any_cmp_code(kind)
+        ca: int = gen_expr(m, f, env, n.kids[0])
+        cb: int = gen_expr(m, f, env, n.kids[1])
+        cv: int = e_const_int(m, f, cop)
+        cdl: int = e_const_int(m, f, any_desc_of(lt))
+        cdr: int = e_const_int(m, f, any_desc_of(rt))
+        return e_call_rt(m, f, "pa_any_cmp", IR_BOOL, [cv, ca, cb, cdl, cdr])
     if is_num_ty(lt) == 0 or is_num_ty(rt) == 0:
         unsup("comparison on non-int")
     cty: str = IR_INT
@@ -296,6 +373,16 @@ def gen_contains(m: IrMod, f: IrFn, env: Env, n: Node, op: str) -> int:
             unsup("in list[" + ety + "]")
     elif rt == IR_STR:
         flag = e_call_rt(m, f, "pa_str_contains", IR_BOOL, [r, v])
+    elif ty_is_cls(rt) == 1 or pymodcls_is_ty(rt) == 1:
+        # R50：`x in <类实例>` → dunder __contains__ 的 vcall（stage0
+        # compare_ops.cpp 的 TyKind::Class 分支：实参 coerce 到形参类型、
+        # 返回类型必须是 bool）。
+        if iter_m_total(rt, "__contains__", 1) == 0:
+            unsup("in " + rt + " (no usable __contains__)")
+        wty: str = iter_m_param_ty(rt, "__contains__", 0)
+        if wty != "" and wty != "unknown":
+            v = coerce(m, f, v, lt, wty)
+        flag = e_vcall(m, f, iter_m_slot(rt, "__contains__"), IR_BOOL, [r, v])
     else:
         unsup("in " + rt)
     if op == "not in":
@@ -522,5 +609,3 @@ def gen_joined_parts(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             rc_temp_push_borrowed(m, f, acc)
         i += 1
     return acc
-
-

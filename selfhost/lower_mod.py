@@ -872,7 +872,12 @@ def compile_method(m: IrMod, ci: Cls, j: int, fi: int) -> None:
     # 方法体：self 是第一个形参（类型=类名，借用），其余与顶层函数同口径。
     n: Node = ci.method_defs[j]
     label: str = ci.name + "_" + ci.methods[j] + "_" + str(fi)
-    f: IrFn = IrFn(fi, label, ci.method_rets[j])
+    mret: str = ci.method_rets[j]
+    if ci.methods[j] == "__iter__":
+        # R50：未注解 __iter__ 的返回类型推断（stage0 typecheck join(rets)）——
+        # 协议方法体 `return self` ⇒ 返回类自身；IR 的函数返回类型要一致。
+        mret = cls_method_ret_inferred(ci, j)
+    f: IrFn = IrFn(fi, label, mret)
     m.funcs.append(f)
     fn_new_block(f, "entry")
     fn_switch(f, 0)

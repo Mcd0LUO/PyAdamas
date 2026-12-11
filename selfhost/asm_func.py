@@ -116,9 +116,17 @@ def gen_call_indirect(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         else:
             emit2(st, "movq", src_mop(f, st, u), ARG_REGS[i])
         i += 1
+    # R50 setjmp1：unknown 结果按 unknown 域收 —— 先告诉 shim 把 float 返回值装箱
+    # （stage0 backend/call_inst.cpp 的 pa_dyn_boxret；只对间接调用点发射）。
+    unk_ret: int = 0
+    if ins.dst >= 0 and ins.dst < len(f.vtypes) and f.vtypes[ins.dst] == "unknown":
+        unk_ret = 1
+        emit2(st, "movq", "$1", "%fs:pa_dyn_boxret@tpoff")
     emit2(st, "movq", "%r11", "%r10")
     emit1(st, "xorl", "%eax, %eax")
     emit1(st, "call", "*(%r11)")
+    if unk_ret == 1:
+        emit2(st, "movq", "$0", "%fs:pa_dyn_boxret@tpoff")
     if ins.dst >= 0 and f.use_count[ins.dst] > 0:
         dty: str = ""
         if ins.dst < len(f.vtypes):
