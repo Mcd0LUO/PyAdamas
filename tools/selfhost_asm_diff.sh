@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # tools/selfhost_asm_diff.sh —— 后端自举对拍（R29 IR->asm / R30 canonical 全链）
 #
-# 用法：bash tools/selfhost_asm_diff.sh [pyadamas] [case_dir] [--canonical]
+# 用法：bash tools/selfhost_asm_diff.sh [pyadamas] [case_dir] [--canonical] [--run-sample N]
 #   默认 pyadamas=build/lead/pyadamas，case_dir=tests/selfhost/asm_cases
+#   --run-sample N  每 N 个用例做 1 次「与 CPython 运行等价」检查（默认 1=全查）。
+#                   R39：--merge 的 T4 canonical 用 5——canonical 的真正判据是 IR/asm
+#                   逐字节，run-ok 只是语料自检；抽样不改变失败判据（任一 run 不一致仍红）。
 #
 # 三种模式：
 #   * 默认（ir 模式，R28/R29）：stage0 `ir -O0` 文本 -> selfhost/asm.py（pa, stage0 编译）
@@ -34,14 +37,20 @@ set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 MODE=ir
 POS=()
-for a in "$@"; do
-  case "$a" in
-    --canonical) MODE=canonical ;;
-    --ir) MODE=ir ;;
-    --corpus) MODE=corpus ;;
-    *) POS+=("$a") ;;
+RUN_SAMPLE=1
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --canonical) MODE=canonical; shift ;;
+    --ir) MODE=ir; shift ;;
+    --corpus) MODE=corpus; shift ;;
+    --run-sample) RUN_SAMPLE=${2:-}; shift 2 ;;
+    --run-sample=*) RUN_SAMPLE=${1#*=}; shift ;;
+    *) POS+=("$1"); shift ;;
   esac
 done
+case "$RUN_SAMPLE" in
+  ''|*[!0-9]*|0) echo "selfhost_asm_diff: --run-sample 需要正整数（收到 '$RUN_SAMPLE'）" >&2; exit 2 ;;
+esac
 PYADAMAS=${POS[0]:-$ROOT/build/lead/pyadamas}
 CASE_DIR=${POS[1]:-$ROOT/tests/selfhost/asm_cases}
 if [ "$MODE" = "corpus" ] && [ ${#POS[@]} -lt 2 ]; then
@@ -138,9 +147,12 @@ rskip=0
 irpass=0
 failed_cases=""
 total_lines=0
+cases_seen=0
+rsample=0
 
 shopt -s nullglob
 for f in "$CASE_DIR"/*.py; do
+  cases_seen=$((cases_seen + 1))
   src=$(cd "$(dirname "$f")" && pwd)/$(basename "$f")
   name=$(basename "$f" .py)
   rm -f "$TMP/case.ir" "$TMP/case.mine" "$TMP/case.mine2"
@@ -196,7 +208,11 @@ for f in "$CASE_DIR"/*.py; do
   total_lines=$((total_lines + nl))
   # 运行等价：stage0 build -O0 的 stdout 必须与 CPython 逐字节一致
   run_ok="-"
-  if command -v python3 > /dev/null 2>&1; then
+  if [ "$RUN_SAMPLE" -gt 1 ] && [ $(( (cases_seen - 1) % RUN_SAMPLE )) -ne 0 ]; then
+    # R39 抽样：只跳过「stage0 产物 vs CPython」的语料自检；IR/asm 逐字节、
+    # GNU as、发射确定性仍然全量检查，失败判据不变。
+    run_ok="run-sampled"; rsample=$((rsample + 1))
+  elif command -v python3 > /dev/null 2>&1; then
     if "$PYADAMAS" build -O0 -o "$TMP/case.bin" "$src" > "$TMP/case.build" 2>&1; then
       ( cd "$(dirname "$src")" && "$TMP/case.bin" > "$TMP/case.out" 2>&1 )
       ( cd "$(dirname "$src")" && python3 "$src" > "$TMP/case.pyout" 2>&1 )
@@ -223,9 +239,9 @@ done
 
 echo
 if [ "$MODE" = "canonical" ]; then
-  echo "selfhost lower canonical: pass=$pass fail=$fail ir_ok=$irpass runtime_ok=$rpass runtime_skip=$rskip total_asm_lines=$total_lines"
+  echo "selfhost lower canonical: pass=$pass fail=$fail ir_ok=$irpass runtime_ok=$rpass runtime_skip=$rskip runtime_sampled=$rsample total_asm_lines=$total_lines"
 else
-  echo "selfhost asm diff: pass=$pass fail=$fail runtime_ok=$rpass runtime_skip=$rskip total_asm_lines=$total_lines"
+  echo "selfhost asm diff: pass=$pass fail=$fail runtime_ok=$rpass runtime_skip=$rskip runtime_sampled=$rsample total_asm_lines=$total_lines"
 fi
 if [ "$fail" != "0" ]; then
   echo "failed cases:$failed_cases" >&2

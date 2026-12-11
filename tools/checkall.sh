@@ -8,11 +8,18 @@
 #   bash tools/checkall.sh --write-baseline  # !! 人工确认后才用：覆盖基线文件
 #   bash tools/checkall.sh --jobs 8        # 覆盖并行度（默认 nproc，上限 16）
 #   bash tools/checkall.sh --net           # 追加 net IO 门禁（netbench gate：A/B + 稳定性）
+#   bash tools/checkall.sh --merge         # R39：改动面驱动的分层闸门（日常合并；T0..T4 按 diff 选）
+#   bash tools/checkall.sh --merge --plan  # 只打印 tier 计划与命中原因，不跑任何闸门
+#   bash tools/checkall.sh --merge --full  # T5：显式完整验证 = full + net + 全套自举 + pin/realistic
+#   bash tools/checkall.sh --merge --base REV  # 指定 diff 基线（默认 origin/master）
 #
 # 环境变量：
 #   PYADAMAS_BIN     编译器路径（默认 $ROOT/build/lead/pyadamas）
 #   SUITE_BUILD_DIR  套件/difftest 的构建目录（默认 $ROOT/build/gfix）
 #   CHECKALL_SKIP_BUILD=1  跳过第 1 步增量构建
+#   PYADAMAS_DIFF_BASE  --merge 的 diff 基线（等价 --base；优先级低于 --base）
+#   CHECKALL_SELFHOST_RUN_SAMPLE  T4 canonical 的 run-ok 抽样（默认 5，每 5 例跑 1 例）
+#   CHECKALL_PIN_ROUNDS           T5 pin/realistic 的轮数（默认 15）
 #   CHECKALL_WARN_PCT / CHECKALL_FAIL_PCT / CHECKALL_PERF_REPS 阈值与轮数
 #   CHECKALL_NET_RUNS / CHECKALL_NET_STABILITY / CHECKALL_NET_MAX_REGRESS
 #                    net 门禁的 A/B 轮数 / 稳定性轮数 / 允许回退百分比（--net 时生效）
@@ -53,13 +60,38 @@ SKIP_BUILD=0
 STRICT_GIT=${CHECKALL_STRICT_GIT:-0}
 ASAN=0
 NET=0          # --net：追加 net IO 门禁（默认不加，避免拉长常规闸门时长）
+MERGE=0        # --merge：改动面驱动的分层闸门（R39）
+FULL_SEEN=0    # 显式 --full；与 --merge 同用 = T5
+FORCE_FULL=0   # --merge --full：T5（完整验证）
+QUICK_SEEN=0
+PERF_SEEN=0
+BASE_ARG=      # --merge 的 diff 基线
+PLAN_ONLY=0    # --merge --plan：只打印计划
+# --merge：T0 之外的 tier 标志与触发文件（由 merge_classify 填）
+TIER1=0; TIER2=0; TIER3=0
+TIER4_AST=0; TIER4_CHECK=0; TIER4_CANON=0; TIER4_E2E=0; TIER4_IO=0
+SUITE_FULL_FORCE=0
+MERGE_BASE=""; MERGE_BASE_DESC=""; MERGE_BASE_REV=""
+MERGE_BASE_FALLBACK=0; MERGE_FALLBACK_WHY=""
+MERGE_FILES=(); UNKNOWN_FILES=()
+declare -A TIER_WHY=()
+# --quick/--full 的子集清单（merge 模式下由计划改写；gates 只认这两个变量）
+SUITE_LIST_FILE=""
+DIFF_LIST_FILE=""
 
 usage() {
     cat <<'EOF'
-用法: bash tools/checkall.sh [--full|--quick|--perf] [--jobs N] [--no-build] [--write-baseline] [--asan]
+用法: bash tools/checkall.sh [--full|--quick|--perf|--merge] [--jobs N] [--no-build] [--write-baseline] [--asan]
   --full        （默认）1构建 2套件 3difftest 4check_size 5基准12x3 6SIMD 7git状态 8perf
   --quick       1-5（日常快速回归）
   --perf        6：指令数采集 + 基线比对（20 轮取最小，instructions:u）
+  --merge       R39：改动面驱动的分层闸门（T0 总是；T1 codegen / T2 runtime ASan /
+                T3 net / T4 selfhost 由 git diff 的文件路径决定；未知路径保守升 T1）。
+                先打印「命中了哪些 tier、为什么、触发了哪些文件」，再执行；失败打印失败项清单。
+  --merge --plan   只打印上述计划，不跑闸门（用于评审/排障）。
+  --merge --full   T5：显式完整验证 = 现有 --full 全套 + net + 全套自举 + pin/realistic。
+                  单独 --full 的语义保持不变；T5 只在 --merge 下触发。
+  --base REV        --merge 的 diff 基线（默认 origin/master；环境变量 PYADAMAS_DIFF_BASE 次之）。
   --jobs N      并行度（默认 16，上限 16）
   --no-build    跳过构建（已手工构建过时）
   --write-baseline !! 人工确认后才用：把当前指令数覆盖写入 tools/perf_baseline.txt
@@ -78,9 +110,13 @@ EOF
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --full) MODE=full ;;
-        --quick) MODE=quick ;;
-        --perf) MODE=perf ;;
+        --full) MODE=full; FULL_SEEN=1 ;;
+        --quick) MODE=quick; QUICK_SEEN=1 ;;
+        --perf) MODE=perf; PERF_SEEN=1 ;;
+        --merge) MERGE=1 ;;
+        --base) shift; BASE_ARG=${1:?--base 需要一个 git 版本} ;;
+        --base=*) BASE_ARG=${1#*=} ;;
+        --plan) PLAN_ONLY=1 ;;
         --jobs) shift; JOBS_RAW=${1:?--jobs 需要一个数字} ;;
         --jobs=*) JOBS_RAW=${1#*=} ;;
         --no-build) SKIP_BUILD=1 ;;
@@ -105,12 +141,39 @@ if [ "$JOBS" -gt 16 ]; then
 fi
 [ "${CHECKALL_SKIP_BUILD:-0}" = 1 ] && SKIP_BUILD=1
 
+# ── 模式收口（--merge 与旧模式互斥；T5 = --merge --full）─────────
+if [ "$MERGE" -eq 1 ]; then
+    if [ "$PERF_SEEN" -eq 1 ] || [ "$QUICK_SEEN" -eq 1 ]; then
+        echo "checkall: --merge 不能与 --quick/--perf 组合（--merge 的 T0 已包含 quick 语义）" >&2
+        exit 2
+    fi
+    if [ "$WRITE_BASELINE" -eq 1 ]; then
+        echo "checkall: --write-baseline 不能与 --merge 组合" >&2
+        exit 2
+    fi
+    MODE=merge
+    [ "$FULL_SEEN" -eq 1 ] && FORCE_FULL=1
+else
+    if [ "$PLAN_ONLY" -eq 1 ]; then
+        echo "checkall: --plan 只能与 --merge 一起用" >&2; exit 2
+    fi
+    if [ -n "$BASE_ARG" ]; then
+        echo "checkall: --base 只能与 --merge 一起用" >&2; exit 2
+    fi
+fi
+# 旧模式沿用 0.867 的 quick 子集；merge 模式在 merge_run 里按 tier 改写。
+if [ "$MODE" = "quick" ]; then
+    SUITE_LIST_FILE=$ROOT/tests/gate/quick.list
+    DIFF_LIST_FILE=$ROOT/tests/gate/quick.list
+fi
+
 # ── 结果收集 ───────────────────────────────────────────────────
-NAMES=(); STATUSES=(); SECS=(); DETAILS=()
+NAMES=(); STATUSES=(); SECS=(); DETAILS=(); FAILED_ITEMS=()
 overall=0
 record() {
     local name=$1 secs=$2 rc=$3 detail=${4:-} cmd=${5:-}
     NAMES+=("$name"); SECS+=("$secs"); STATUSES+=("$rc"); DETAILS+=("$detail")
+    if [ "$rc" -ne 0 ] && [ "$rc" -ne 2 ]; then FAILED_ITEMS+=("$name"); fi
     case "$rc" in
         0) printf '[PASS] %-18s %7ss  %s\n' "$name" "$secs" "$detail" ;;
         2) # SKIP：本机条件不足（如 perf 不可用），**不算失败**，也不污染整体退出码。
@@ -150,6 +213,9 @@ summary() {
     printf '%-22s %8s %10s\n' 'TOTAL' '' "$(fmt_time "$total")"
     if [ "$overall" -ne 0 ]; then
         echo "结果：有闸门失败（非零退出）。"
+        if [ "${#FAILED_ITEMS[@]}" -gt 0 ]; then
+            echo "失败项：${FAILED_ITEMS[*]}"
+        fi
     else
         echo "结果：全部通过。"
     fi
@@ -360,9 +426,11 @@ gate_suite() {
     [ "$ASAN" -eq 1 ] && echo "  警告：显式 ASan 模式，仅用于 runtime 内存路径改动；建议配合 PYADAMAS_TEST_FILTER。"
     mkdir -p "$BUILD_DIR"
     local list_env=""
-    if [ "$MODE" = "quick" ] && [ -f "$ROOT/tests/gate/quick.list" ]; then
-        list_env="PYADAMAS_TEST_LIST=$ROOT/tests/gate/quick.list"
-        echo "  quick 子集：tests/gate/quick.list（未列出的 run 用例只在 --full 跑）"
+    if [ -n "$SUITE_LIST_FILE" ] && [ -f "$SUITE_LIST_FILE" ]; then
+        list_env="PYADAMAS_TEST_LIST=$SUITE_LIST_FILE"
+        echo "  套件子集：$(basename "$SUITE_LIST_FILE")（未列出的 run 用例本轮不跑）"
+    else
+        echo "  套件：全量"
     fi
     env $asan_env $list_env PYADAMAS_TEST_JOBS="$JOBS" bash "$ROOT/tests/run_tests.sh" "$BUILD_DIR" "$BIN" 2>&1 | tee "$logfile"
     rc=${PIPESTATUS[0]}
@@ -388,8 +456,11 @@ gate_difftest() {
     echo "──── [3] difftest（独占 flock，JOBS=$JOBS）────"
     if command -v flock >/dev/null 2>&1; then
         local dlist_env=""
-        if [ "$MODE" = "quick" ] && [ -f "$ROOT/tests/gate/quick.list" ]; then
-            dlist_env="PYADAMAS_TEST_LIST=$ROOT/tests/gate/quick.list"
+        if [ -n "$DIFF_LIST_FILE" ] && [ -f "$DIFF_LIST_FILE" ]; then
+            dlist_env="PYADAMAS_TEST_LIST=$DIFF_LIST_FILE"
+            echo "  difftest 子集：$(basename "$DIFF_LIST_FILE")"
+        else
+            echo "  difftest：全量"
         fi
         env PYADAMAS_TEST_JOBS="$JOBS" $dlist_env flock /tmp/pyadamas-difftest.lock \
             bash "$ROOT/tools/difftest.sh" "$BIN" 2>&1 | tee "$logfile"
@@ -721,6 +792,130 @@ gate_net() {
         "bash tools/checkall.sh --net"
     return 0
 }
+
+# ── T4：自举对拍（--merge 按 selfhost 改动文件映射，只跑必要的那一项）──────
+# 五个脚本的耗时量级（R38 树实测，J=16，见 tools/README.md「checkall --merge」）：
+#   ast ≈ 30s（golden 冷启动约 73s）、check 待测、canonical ≈ 1.5–2min、
+#   e2e ≈ 19s、io e2e ≈ 12s。所以 T4 绝不跑全套，只跑映射中的那一项。
+# --merge 下 canonical 的 run-ok 用 1/5 抽样（see selfhost_asm_diff.sh --run-sample）：
+# canonical 的真正判据是 IR/asm 逐字节，run-ok 只是语料自检；抽样后仍保留失败即红。
+SELFHOST_RUN_SAMPLE=${CHECKALL_SELFHOST_RUN_SAMPLE:-5}
+SH_WORK=$ROOT/build/checkall/selfhost
+
+# 自举闸门通用记录器：成功打印 summary 行；失败打印末 25 行并保留日志路径。
+selfhost_record() {
+    local name=$1 t0=$2 rc=$3 log=$4 pattern=$5 rerun=$6 detail
+    detail=$(grep -E "$pattern" "$log" 2>/dev/null | tail -1 || true)
+    if [ "$rc" -eq 0 ]; then
+        [ -n "$detail" ] && echo "  $detail"
+        record "$name" "$(timer_end "$t0")" 0 "${detail:-通过}" "$rerun"
+        rm -f "$log"
+    else
+        echo "  ── $name 失败输出（末 25 行）──"
+        tail -25 "$log" | sed 's/^/    /'
+        echo "    完整日志：$log"
+        record "$name" "$(timer_end "$t0")" "$rc" "${detail:-失败}" "$rerun"
+    fi
+}
+
+gate_selfhost_ast() {
+    local t0 rc log
+    log=$(mktemp /tmp/checkall-shast.XXXXXX)
+    t0=$(timer_start)
+    echo "──── [T4-AST] 自举前端对拍（lexer/parser/desugar/frontend vs stage0 ast）────"
+    mkdir -p "$SH_WORK"
+    PYADAMAS_STAGE0="$BIN" bash "$ROOT/tools/selfhost_ast_diff.sh" \
+        --stage0 "$BIN" --work "$SH_WORK/ast" > "$log" 2>&1
+    rc=$?
+    selfhost_record "selfhost-ast" "$t0" "$rc" "$log" '^pass *:' \
+        "bash tools/selfhost_ast_diff.sh --stage0 $BIN"
+    return 0
+}
+
+gate_selfhost_check() {
+    local t0 rc log
+    log=$(mktemp /tmp/checkall-shcheck.XXXXXX)
+    t0=$(timer_start)
+    echo "──── [T4-CHECK] 自举类型检查对拍（selfhost/typecheck.py vs stage0 check）────"
+    mkdir -p "$SH_WORK"
+    bash "$ROOT/tools/selfhost_check_diff.sh" --stage0 "$BIN" --work "$SH_WORK/check" \
+        > "$log" 2>&1
+    rc=$?
+    selfhost_record "selfhost-check" "$t0" "$rc" "$log" '^agreement' \
+        "bash tools/selfhost_check_diff.sh --stage0 $BIN"
+    return 0
+}
+
+gate_selfhost_canonical() {
+    local t0 rc log
+    log=$(mktemp /tmp/checkall-shcanon.XXXXXX)
+    t0=$(timer_start)
+    echo "──── [T4-CANON] 自举 canonical IR/asm 对拍（run-ok 每 $SELFHOST_RUN_SAMPLE 例 1 例）────"
+    mkdir -p "$SH_WORK"
+    bash "$ROOT/tools/selfhost_asm_diff.sh" "$BIN" --canonical \
+        --run-sample "$SELFHOST_RUN_SAMPLE" > "$log" 2>&1
+    rc=$?
+    selfhost_record "selfhost-canonical" "$t0" "$rc" "$log" 'selfhost lower canonical:' \
+        "bash tools/selfhost_asm_diff.sh $BIN --canonical --run-sample $SELFHOST_RUN_SAMPLE"
+    return 0
+}
+
+gate_selfhost_e2e() {
+    local t0 rc log
+    log=$(mktemp /tmp/checkall-she2e.XXXXXX)
+    t0=$(timer_start)
+    echo "──── [T4-E2E] 自举端到端对拍（selfhost_e2e.sh）────"
+    mkdir -p "$SH_WORK"
+    bash "$ROOT/tools/selfhost_e2e.sh" "$BIN" > "$log" 2>&1
+    rc=$?
+    selfhost_record "selfhost-e2e" "$t0" "$rc" "$log" 'selfhost e2e:' \
+        "bash tools/selfhost_e2e.sh $BIN"
+    return 0
+}
+
+gate_selfhost_io() {
+    local t0 rc log
+    log=$(mktemp /tmp/checkall-shio.XXXXXX)
+    t0=$(timer_start)
+    echo "──── [T4-IO] 自举运行期 I/O e2e（selfhost_io_e2e.sh）────"
+    mkdir -p "$SH_WORK"
+    bash "$ROOT/tools/selfhost_io_e2e.sh" "$BIN" > "$log" 2>&1
+    rc=$?
+    selfhost_record "selfhost-io" "$t0" "$rc" "$log" 'selfhost_io_e2e:' \
+        "bash tools/selfhost_io_e2e.sh $BIN"
+    return 0
+}
+
+# ── T5：pin/realistic（pa vs Go，pin-min 口径；只有 --merge --full 才跑）──
+gate_pin_realistic() {
+    local t0 rc log rounds detail
+    rounds=${CHECKALL_PIN_ROUNDS:-15}
+    t0=$(timer_start)
+    echo "──── [T5-PIN] realistic pin-min（pa vs Go，$rounds 轮，绑空闲核 ABBA）────"
+    if ! command -v go >/dev/null 2>&1; then
+        echo "  SKIP：找不到 go 工具链；pin/realistic 需要 Go 对照"
+        record "pin-realistic" "$(timer_end "$t0")" 2 "SKIP: 缺 go" ""
+        return 0
+    fi
+    log=$(mktemp /tmp/checkall-pin.XXXXXX)
+    PYADAMAS_BIN="$BIN" python3 "$ROOT/bench/realistic/run_realistic.py" \
+        --rounds "$rounds" > "$log" 2>&1
+    rc=$?
+    detail=$(grep -E '^(总计|合计|realistic)' "$log" | tail -1 || true)
+    if [ "$rc" -eq 0 ]; then
+        tail -12 "$log"
+        record "pin-realistic" "$(timer_end "$t0")" 0 "${detail:-pin-min 完成}" \
+            "PYADAMAS_BIN=$BIN python3 bench/realistic/run_realistic.py --rounds $rounds"
+        rm -f "$log"
+    else
+        tail -20 "$log" | sed 's/^/    /'
+        echo "    完整日志：$log"
+        record "pin-realistic" "$(timer_end "$t0")" "$rc" "${detail:-失败}" \
+            "PYADAMAS_BIN=$BIN python3 bench/realistic/run_realistic.py --rounds $rounds"
+    fi
+    return 0
+}
+
 # ── 闸门 9：缓存键行为（P1-B）──────────────────────────────────
 # tools/config_registry.def 里 affects_codegen=1 的每个开关翻转一次，
 # 断言缓存必 miss（静态对账只能证明「名字出现在键代码里」，不能证明行为）。
@@ -785,7 +980,296 @@ gate_win64() {
     fi
 }
 
+# ══════════════════════════════════════════════════════════════════
+# R39：--merge 改动面驱动的分层闸门（tiered gate）
+#
+# 设计原则（与 AGENTS.md §2 一致）：
+#   * 可解释：先打印「命中/跳过了哪些 tier、为什么、由哪些文件触发」，再执行；
+#   * 可重复：tier 只由 git diff --name-only 的**路径**决定，不看文件内容、不依赖时间/机器状态；
+#   * 不静默跳过：未知路径默认升级到 T1（保守）；取不到 diff 时回退 T0（= --quick 集合）
+#     并在开始处打印原因。
+# ══════════════════════════════════════════════════════════════════
+tier_why() {
+    local tag=$1 f=$2 cur n
+    cur=${TIER_WHY[$tag]:-}
+    case " $cur " in *" $f "*) return 0 ;; esac
+    n=$(printf '%s' "$cur" | wc -w)
+    if [ "$n" -eq 0 ]; then
+        TIER_WHY[$tag]=$f
+    elif [ "$n" -ge 6 ]; then
+        TIER_WHY[$tag]="$cur …"
+    else
+        TIER_WHY[$tag]="$cur $f"
+    fi
+}
+
+# 解析 diff 基线：--base > PYADAMAS_DIFF_BASE > origin/master > master；
+# 任一环节不可用就标记 fallback（由 merge_run 退回 T0 并打印原因）。
+merge_resolve_base() {
+    if [ -n "$BASE_ARG" ]; then
+        MERGE_BASE=$BASE_ARG; MERGE_BASE_DESC="--base 指定"
+    elif [ -n "${PYADAMAS_DIFF_BASE:-}" ]; then
+        MERGE_BASE=$PYADAMAS_DIFF_BASE; MERGE_BASE_DESC="环境变量 PYADAMAS_DIFF_BASE"
+    elif git -C "$ROOT" rev-parse --verify -q origin/master >/dev/null 2>&1; then
+        MERGE_BASE=origin/master; MERGE_BASE_DESC="默认 origin/master"
+    elif git -C "$ROOT" rev-parse --verify -q master >/dev/null 2>&1; then
+        MERGE_BASE=master; MERGE_BASE_DESC="默认 master（无 origin/master）"
+    else
+        MERGE_BASE_FALLBACK=1
+        MERGE_FALLBACK_WHY="找不到 diff 基线（无 --base / PYADAMAS_DIFF_BASE / origin/master / master）"
+        return 0
+    fi
+    if ! git -C "$ROOT" rev-parse --verify -q "${MERGE_BASE}^{commit}" >/dev/null 2>&1; then
+        MERGE_BASE_FALLBACK=1
+        MERGE_FALLBACK_WHY="基线无法解析为 git 提交：$MERGE_BASE"
+        return 0
+    fi
+    local listed untracked f
+    if ! listed=$(git -C "$ROOT" diff --name-only --diff-filter=ACMRD "$MERGE_BASE" -- 2>/dev/null); then
+        MERGE_BASE_FALLBACK=1
+        MERGE_FALLBACK_WHY="git diff 失败（基线 $MERGE_BASE，可能不是本仓库的提交）"
+        return 0
+    fi
+    # 未跟踪文件也算改动面（否则「新写一个 src/*.cpp 还没 add」会被静默漏掉）。
+    untracked=$(git -C "$ROOT" ls-files --others --exclude-standard 2>/dev/null || true)
+    while IFS= read -r f; do [ -n "$f" ] && MERGE_FILES+=("$f"); done <<< "$listed"
+    while IFS= read -r f; do [ -n "$f" ] && MERGE_FILES+=("$f"); done <<< "$untracked"
+    MERGE_BASE_REV=$(git -C "$ROOT" rev-parse --short "$MERGE_BASE" 2>/dev/null || echo "$MERGE_BASE")
+}
+
+# 路径 → tier 映射（自上而下匹配；最后一条 * 是未知路径 → 保守升 T1）。
+# 规则表同步维护在 AGENTS.md §2 / tools/README.md，改动两边必须一致。
+merge_classify() {
+    local f
+    for f in "${MERGE_FILES[@]}"; do
+        case "$f" in
+            *.md|docs/*|LICENSE|LICENSE.*|.gitignore|.gitattributes)
+                ;;  # 纯文档：T0（build 增量 + quick 套件）已覆盖
+            selfhost/lexer.py|selfhost/parser.py|selfhost/desugar.py|selfhost/frontend.py)
+                TIER4_AST=1; tier_why T4-AST "$f" ;;
+            selfhost/typecheck.py)
+                TIER4_CHECK=1; tier_why T4-CHECK "$f" ;;
+            selfhost/lower.py|selfhost/asm.py)
+                TIER4_CANON=1; tier_why T4-CANON "$f" ;;
+            selfhost/pa_compiler.py)
+                TIER4_CANON=1; TIER4_E2E=1; TIER4_IO=1
+                tier_why T4-CANON "$f"; tier_why T4-E2E "$f"; tier_why T4-IO "$f" ;;
+            selfhost/*)
+                TIER4_AST=1; TIER4_CHECK=1; TIER4_CANON=1; TIER4_E2E=1; TIER4_IO=1
+                tier_why T4-ALL "$f" ;;
+            tests/selfhost/asm_cases/*|tests/selfhost/asm_neg_cases/*)
+                TIER4_CANON=1; tier_why T4-CANON "$f" ;;
+            tests/selfhost/e2e_cases/*|tests/selfhost/e2e_neg_cases/*)
+                TIER4_E2E=1; tier_why T4-E2E "$f" ;;
+            tests/selfhost/io_cases/*|tests/selfhost/io_neg_cases/*)
+                TIER4_IO=1; tier_why T4-IO "$f" ;;
+            tests/selfhost/*)
+                TIER4_AST=1; TIER4_CHECK=1; TIER4_CANON=1; TIER4_E2E=1; TIER4_IO=1
+                tier_why T4-ALL "$f" ;;
+            tools/selfhost_ast_diff.sh)
+                TIER4_AST=1; tier_why T4-AST "$f" ;;
+            tools/selfhost_check_diff.sh)
+                TIER4_CHECK=1; tier_why T4-CHECK "$f" ;;
+            tools/selfhost_asm_diff.sh)
+                TIER4_CANON=1; tier_why T4-CANON "$f" ;;
+            tools/selfhost_e2e.sh)
+                TIER4_E2E=1; tier_why T4-E2E "$f" ;;
+            tools/selfhost_io_e2e.sh)
+                TIER4_IO=1; tier_why T4-IO "$f" ;;
+            tools/selfhost_splice.py|tools/selfhost_stage1_frontend.sh)
+                TIER4_AST=1; TIER4_CHECK=1; tier_why T4-AST "$f"; tier_why T4-CHECK "$f" ;;
+            tools/selfhost_audit.sh|tools/selfhost_tokens_diff.sh)
+                TIER4_AST=1; tier_why T4-AST "$f" ;;
+            runtime/*net*|runtime/rt_vthread*)
+                TIER2=1; TIER3=1; tier_why T2 "$f"; tier_why T3 "$f" ;;
+            runtime/*)
+                TIER2=1; tier_why T2 "$f" ;;
+            src/*net*)
+                TIER1=1; TIER3=1; tier_why T1 "$f"; tier_why T3 "$f" ;;
+            src/*)
+                TIER1=1; tier_why T1 "$f" ;;
+            CMakeLists.txt|CMakePresets.json|cmake/*|include/*)
+                TIER1=1; tier_why T1 "$f" ;;
+            tools/netbench/*)
+                TIER3=1; tier_why T3 "$f" ;;
+            tests/gate/quick.list)
+                ;;  # quick 清单自身已被 T0 消费
+            tests/*|stdlib/*)
+                SUITE_FULL_FORCE=1; tier_why T0-FULL-SUITE "$f" ;;
+            bench/*)
+                TIER1=1; tier_why T1 "$f" ;;
+            tools/*)
+                TIER1=1; tier_why T1 "$f" ;;
+            *)
+                UNKNOWN_FILES+=("$f"); TIER1=1; tier_why T1 "(未知)$f" ;;
+        esac
+    done
+}
+
+merge_print_plan() {
+    echo
+    echo "================ --merge 分层闸门计划（R39）================"
+    if [ "$MERGE_BASE_FALLBACK" -eq 1 ]; then
+        echo "基线：不可用 —— $MERGE_FALLBACK_WHY"
+        echo "回退：只跑 T0（= --quick 集合：build + quick 套件 + quick difftest + size/win64/avx512/mn）。"
+        [ "$FORCE_FULL" -eq 1 ] && echo "T5：已显式指定 --full，回退不生效（仍按 T5 全套执行）。"
+        return 0
+    fi
+    echo "基线：$MERGE_BASE（$MERGE_BASE_DESC，$MERGE_BASE_REV）"
+    echo "改动面：${#MERGE_FILES[@]} 个文件（git diff --diff-filter=ACMRD + 未跟踪）"
+    local f i=0
+    if [ "${#MERGE_FILES[@]}" -eq 0 ]; then
+        echo "  （diff 为空：基线与工作区一致）"
+    else
+        for f in "${MERGE_FILES[@]}"; do
+            i=$((i + 1))
+            [ "$i" -le 10 ] && echo "  $f"
+        done
+        [ "${#MERGE_FILES[@]}" -gt 10 ] && echo "  …（其余 $(( ${#MERGE_FILES[@]} - 10 )) 个略）"
+    fi
+    echo
+    echo "T0（总是）     build + quick 套件 + quick difftest + check_size/binary_size/win64/avx512/mn"
+    if [ "$TIER1" -eq 1 ]; then
+        echo "T1 codegen     [命中] difftest 全量 + bench-12x4（win64 已在 T0）"
+        echo "               触发：${TIER_WHY[T1]:-（未知路径保守升级）}"
+    else
+        echo "T1 codegen     [跳过] 无 src/、构建系统或未知代码路径改动"
+    fi
+    if [ "$TIER2" -eq 1 ]; then
+        echo "T2 runtime     [命中] 全量套件开 ASan（替换 T0 的 quick 套件；构建补 rt_asan）"
+        echo "               触发：${TIER_WHY[T2]:-}"
+    else
+        echo "T2 runtime     [跳过] 无 runtime/ 改动"
+    fi
+    if [ "$TIER3" -eq 1 ]; then
+        echo "T3 net         [命中] netbench 门禁（A/B + M=1/4/8 缩放 + 稳定性）"
+        echo "               触发：${TIER_WHY[T3]:-}"
+    else
+        echo "T3 net         [跳过] 无 rt_net/rt_vthread/src/*net* 或 tools/netbench/ 改动"
+    fi
+    if [ "$TIER4_AST" -eq 1 ] || [ "$TIER4_CHECK" -eq 1 ] || [ "$TIER4_CANON" -eq 1 ] || [ "$TIER4_E2E" -eq 1 ] || [ "$TIER4_IO" -eq 1 ]; then
+        echo "T4 selfhost    [命中] 按文件映射（只跑必要的，不做全套 5 个）："
+        [ "$TIER4_AST" -eq 1 ]   && echo "                 - AST 对拍（selfhost_ast_diff.sh）        触发：${TIER_WHY[T4-AST]:-${TIER_WHY[T4-ALL]:-}}"
+        [ "$TIER4_CHECK" -eq 1 ] && echo "                 - 类型检查对拍（selfhost_check_diff.sh）   触发：${TIER_WHY[T4-CHECK]:-${TIER_WHY[T4-ALL]:-}}"
+        [ "$TIER4_CANON" -eq 1 ] && echo "                 - canonical IR/asm（selfhost_asm_diff.sh，run-ok 每 $SELFHOST_RUN_SAMPLE 例 1 例）触发：${TIER_WHY[T4-CANON]:-${TIER_WHY[T4-ALL]:-}}"
+        [ "$TIER4_E2E" -eq 1 ]   && echo "                 - 端到端（selfhost_e2e.sh）                触发：${TIER_WHY[T4-E2E]:-${TIER_WHY[T4-ALL]:-}}"
+        [ "$TIER4_IO" -eq 1 ]    && echo "                 - I/O e2e（selfhost_io_e2e.sh）            触发：${TIER_WHY[T4-IO]:-${TIER_WHY[T4-ALL]:-}}"
+    else
+        echo "T4 selfhost    [跳过] 无 selfhost/ 或 tests/selfhost/ 改动"
+    fi
+    if [ "$SUITE_FULL_FORCE" -eq 1 ]; then
+        echo "套件加成        [命中] tests/ 或 stdlib/ 改动 → 套件跑全量（不升 T1）"
+        echo "               触发：${TIER_WHY[T0-FULL-SUITE]:-}"
+    fi
+    if [ "${#UNKNOWN_FILES[@]}" -gt 0 ]; then
+        echo "未知路径        ${#UNKNOWN_FILES[@]} 个 → 保守升级 T1："
+        printf '  %s\n' "${UNKNOWN_FILES[@]:0:8}"
+    fi
+    if [ "$FORCE_FULL" -eq 1 ]; then
+        echo "T5（--merge --full）[命中] 覆盖全部 tier + net + 全套自举 + pin/realistic；上面的 tier 计划仅作说明。"
+    else
+        echo "T5             [未指定] 发版/轮末用 bash tools/checkall.sh --merge --full"
+    fi
+}
+
+merge_run() {
+    merge_resolve_base
+    merge_classify
+    merge_print_plan
+    if [ "$PLAN_ONLY" -eq 1 ]; then
+        echo
+        echo "（--plan：未运行任何闸门）"
+        exit 0
+    fi
+    if [ "$MERGE_BASE_FALLBACK" -eq 1 ]; then
+        echo
+        echo "!! WARN：$MERGE_FALLBACK_WHY"
+        echo "!! WARN：回退 T0（= --quick 集合），不做改动面驱动的附加验证。"
+        SUITE_LIST_FILE=""; DIFF_LIST_FILE=""
+        if [ -f "$ROOT/tests/gate/quick.list" ]; then
+            SUITE_LIST_FILE=$ROOT/tests/gate/quick.list
+            DIFF_LIST_FILE=$ROOT/tests/gate/quick.list
+        fi
+    else
+        # T1 命中 → difftest 全量（不跑 quick 子集）；T2 命中 → ASan 全量套件。
+        SUITE_LIST_FILE=""; DIFF_LIST_FILE=""
+        if [ "$TIER1" -eq 0 ] && [ -f "$ROOT/tests/gate/quick.list" ]; then
+            DIFF_LIST_FILE=$ROOT/tests/gate/quick.list
+        fi
+        if [ "$TIER2" -eq 0 ] && [ "$SUITE_FULL_FORCE" -eq 0 ] && [ -f "$ROOT/tests/gate/quick.list" ]; then
+            SUITE_LIST_FILE=$ROOT/tests/gate/quick.list
+        fi
+        [ "$TIER2" -eq 1 ] && ASAN=1
+    fi
+    echo
+    echo "================ 执行（T0 基线 + 命中 tier 的并集）================"
+    # T0：与 --quick 相同的闸门（build/suite/difftest/size/binary_size/win64/avx512/mn）
+    gate_build
+    gate_suite
+    gate_difftest
+    gate_size
+    gate_binary_size
+    gate_win64
+    gate_avx512
+    gate_mn
+    # T1：codegen（diff 全量 + 12 基准 × 4 档；win64 已在 T0）
+    [ "$TIER1" -eq 1 ] && gate_bench_modes
+    # T2：runtime ASan 已在 gate_build/gate_suite 里生效（全量套件 + rt_asan）
+    # T3：net
+    [ "$TIER3" -eq 1 ] && gate_net
+    # T4：selfhost 按需
+    [ "$TIER4_AST" -eq 1 ] && gate_selfhost_ast
+    [ "$TIER4_CHECK" -eq 1 ] && gate_selfhost_check
+    [ "$TIER4_CANON" -eq 1 ] && gate_selfhost_canonical
+    [ "$TIER4_E2E" -eq 1 ] && gate_selfhost_e2e
+    [ "$TIER4_IO" -eq 1 ] && gate_selfhost_io
+    return 0
+}
+
+# T5：显式完整验证 = 现有 --full 全套 + net + 全套自举 + pin/realistic
+merge_run_t5() {
+    merge_resolve_base
+    merge_classify
+    echo
+    echo "================ T5：显式完整验证（--merge --full）================"
+    if [ "$MERGE_BASE_FALLBACK" -eq 1 ]; then
+        echo "（改动面不可用：$MERGE_FALLBACK_WHY；T5 与改动面无关，继续全套）"
+    else
+        echo "（改动面 ${#MERGE_FILES[@]} 个文件，基线 $MERGE_BASE_REV；T5 覆盖全部 tier，计划仅供记录）"
+    fi
+    SUITE_LIST_FILE=""; DIFF_LIST_FILE=""
+    gate_build
+    gate_suite
+    gate_difftest
+    gate_size
+    gate_binary_size
+    gate_win64
+    gate_avx512
+    gate_mn
+    gate_net
+    gate_selfhost_ast
+    gate_selfhost_check
+    gate_selfhost_canonical
+    gate_selfhost_e2e
+    gate_selfhost_io
+    gate_cache_key
+    gate_bench_modes
+    gate_vect
+    gate_git
+    compare_perf
+    gate_pin_realistic
+    return 0
+}
+
+
 case "$MODE" in
+    merge)
+        if [ "$FORCE_FULL" -eq 1 ]; then
+            merge_run_t5
+        else
+            merge_run
+        fi
+        ;;
     perf)
         compare_perf
         summary
