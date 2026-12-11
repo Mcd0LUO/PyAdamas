@@ -151,7 +151,25 @@ stdout 与 CPython **逐字节相同**（`diff` 空）。
 
 ### 4.6 full 闸门（`tools/checkall.sh --merge --full --base 0ffbc147`，T5）
 
-<!--GATE_RESULT-->
+口径：`PYADAMAS_BIN=<私有 build>/pyadamas CHECKALL_SKIP_BUILD=1 SUITE_BUILD_DIR=<私有套件目录>`
+`PYADAMAS_TEST_JOBS=16 bash tools/checkall.sh --merge --full --base 0ffbc147`（`--no-build`：编译器先在私有
+build 目录增量构建，**不碰** lead 的 `build/lead`；本机 perf 不可用 → avx512/vect/perf-baseline 记 SKIP）：
+
+| 闸门 | 状态 | 备注 |
+|---|---|---|
+| suite（全量） | PASS | **808 ran ok / 0 失败** |
+| difftest（全量） | PASS | **738 个用例 / 0 个不一致** |
+| check_size | PASS | 含分层依赖 + docs 链接 + 文件规模 |
+| binary_size / win64_target / mn_skeleton | PASS | win64：asm 8 + `build -c` 3（COFF）+ 链接 PE32+ + wine 实跑 12 例输出逐字节一致 |
+| netbench | PASS | A/B M=1,4,8 ×7 + 缩放 10% + 稳定性 ×10（120/120） |
+| 自举 5 项 | PASS | ast 734/734、check 872/872、canonical 334/334（IR 334/334）、e2e 36/36+负例 25/25、io e2e 10/10 |
+| cache_key / bench-12x4 | PASS | bench-12x4 **48/48 逐字节一致** |
+| git-status | PASS | 0 项变更 |
+| avx512_vect / vect-variants / perf-baseline | SKIP | 本机 perf 不可用（与改动无关） |
+| pin-realistic | PASS | pa vs Go pin-min |
+
+**结果：全部通过**（TOTAL 10:07.86；改动面 1 个文件 = `src/cimport/native_sigs_parse.cpp`——本次闸门跑在
+commit 之前的 src 改动上，文档改动随提交落盘，docs 链接由 `tests/check_size.sh` 单独复跑验证）。
 
 ### 4.7 审计：`src/` 里还有没有同类 cwd 回退
 
