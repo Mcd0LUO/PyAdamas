@@ -152,6 +152,11 @@ std::expected<std::string, std::string> read_file(const std::string& path) {
     return ss.str();
 }
 
+bool is_regular_file(const std::string& path) {
+    std::error_code ec;
+    return std::filesystem::is_regular_file(path, ec);
+}
+
 void report(const std::string& path, const std::string& source, int line, int col,
             std::string_view msg, std::string_view code) {
     if (g_json_diagnostics) {

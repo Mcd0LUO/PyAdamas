@@ -12,32 +12,23 @@
 #include "driver/util.h"
 #include "common/target_abi.h"
 
-#include <algorithm>
 #include <atomic>
 #include <unistd.h>
-#include <cctype>
-#include <chrono>
-#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <deque>
-#include <expected>
 #include <string_view>
 #include <filesystem>
 #include <fstream>
-#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
-#include <sstream>
 #include <string>
 #include <string_view>
 #include <sys/stat.h>
-#include <thread>
 #include <vector>
 
 #include "common/ast.h"
@@ -53,9 +44,9 @@
 #include "syntax/parser.h"
 #include "typecheck/typecheck.h"
 #include "typecheck/contract.h"
+#include "typecheck/builtin_sigs.h"  // builtin_module（R52：build.h 不再传递包含它）
 #include "typecheck/dict_demand.h"  // P2-S2：needs_dict 写点统一入口
 #include "common/pa_format.h"
-#include <ranges>
 
 #include "driver/build_parallel.h"
 
@@ -213,10 +204,9 @@ bool try_cache(Program& p, ModuleUnit& u) {
 //     worker 上并行。入口读 needs_unknown_index，调用方保证它在所有 lower
 //     完成后才跑（入口在 p.order 末位）。
 bool build_unit_lower(Program& p, ModuleUnit& u, bool entry_ir, UnitTiming& tm) {
-    auto now = [] { return std::chrono::steady_clock::now(); };
     const bool timing = std::getenv("PYADAMAS_TIMING") != nullptr;
-    const auto t0 = tm.t0;
-    const auto t1 = tm.t1;
+    const UnitTimeNs t0 = tm.t0;
+    const UnitTimeNs t1 = tm.t1;
 
     pyadamas::LowerOptions opt;
     opt.module_symbol = u.name;
@@ -240,7 +230,7 @@ bool build_unit_lower(Program& p, ModuleUnit& u, bool entry_ir, UnitTiming& tm) 
         return program_module(p, name);
     };
     auto lr = pyadamas::lower_module(*u.ast, *u.tc, u.path, opt);
-    const auto t2 = now();
+    const UnitTimeNs t2 = unit_now_ns();
     if (!lr.errors.empty()) {
         for (auto& e : lr.errors) report(u.path, u.source, e.line, e.col, e.msg, e.code);
         if (!pyadamas::json_diagnostics())
@@ -258,11 +248,8 @@ bool build_unit_lower(Program& p, ModuleUnit& u, bool entry_ir, UnitTiming& tm) 
     u.ir = std::move(lr.mod);
     tm.t2 = t2;
     if (entry_ir && timing) {
-        auto ms = [](auto a, auto b) {
-            return std::chrono::duration<double, std::milli>(b - a).count();
-        };
         std::fprintf(stderr, "[timing] %s check=%.1f lower=%.1f ms\n", u.name.c_str(),
-                     ms(t0, t1), ms(t1, t2));
+                     unit_ns_to_ms(t0, t1), unit_ns_to_ms(t1, t2));
     }
     return true;
 }
@@ -277,7 +264,7 @@ bool build_unit_codegen(const Program& p, ModuleUnit& u, UnitTiming& tm) {
                                         p.zero_cost_exc, skip_idx, p.ra_opt, p.inline_opt,
                                         p.type_tags, p.vect, p.needs_dynamic_big,
                                         p.vect_fastfloat, p.inline_strdict, p.mir);
-    tm.t3 = std::chrono::steady_clock::now();
+    tm.t3 = unit_now_ns();
     return true;
 }
 
@@ -307,14 +294,12 @@ bool build_unit_finish(Program& p, ModuleUnit& u, bool early_iface,
         report_file_error(u.path, err, "E4005");
         return false;
     }
-    const auto t4 = std::chrono::steady_clock::now();
+    const UnitTimeNs t4 = unit_now_ns();
     if (timing) {
-        auto ms = [](auto a, auto b) {
-            return std::chrono::duration<double, std::milli>(b - a).count();
-        };
         std::fprintf(stderr, "[timing] %s check=%.1f lower=%.1f asm=%.1f cc=%.1f ms\n",
-                     u.name.c_str(), ms(tm.t0, tm.t1), ms(tm.t1, tm.t2), ms(tm.t2, tm.t3),
-                     ms(tm.t3, t4));
+                     u.name.c_str(), unit_ns_to_ms(tm.t0, tm.t1),
+                     unit_ns_to_ms(tm.t1, tm.t2), unit_ns_to_ms(tm.t2, tm.t3),
+                     unit_ns_to_ms(tm.t3, t4));
     }
     if (!u.is_entry) {
         std::string encoded;

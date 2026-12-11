@@ -2,13 +2,12 @@
 //
 // 从 driver/build.cpp 拆出（纯代码移动，函数体不变）：只建接口不生成代码，
 // 与 build 共用 driver/modules.cpp 的模块表/解析。
-#include "driver/build.h"
+#include "driver/build_check.h"
 #include "driver/modules.h"
 #include "driver/util.h"
 
 #include <algorithm>
 #include <cstdlib>
-#include <filesystem>
 #include <map>
 #include <memory>
 #include <set>
@@ -23,6 +22,7 @@
 #include "syntax/parser.h"
 #include "typecheck/typecheck.h"
 #include "typecheck/contract.h"
+#include "typecheck/builtin_sigs.h"  // builtin_module（R52：build.h 不再传递包含它）
 #include "common/pa_format.h"
 #include <cstdio>
 
@@ -341,8 +341,7 @@ pyadamas::ModuleInfoPtr check_load(CheckCtx& ctx, const std::string& importer,
         if (!ctx.strict_all) return nullptr;
         // 原生 + stdlib 扩展源：接口 = 原生接口 + 扩展新增名字。
         std::string path = module_source_path(*entry);
-        std::error_code ec;
-        if (!std::filesystem::is_regular_file(path, ec) || ctx.loading.count(name)) {
+        if (!is_regular_file(path) || ctx.loading.count(name)) {
             ctx.missing.push_back(name);
             ctx.loaded[name] = nullptr;
             return nullptr;

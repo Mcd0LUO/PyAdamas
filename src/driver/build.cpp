@@ -13,31 +13,21 @@
 #include "common/build_config.h"  // R38b：构建期路径（生成 TU 单点定义）
 
 #include <algorithm>
-#include <atomic>
 #include <unistd.h>
-#include <cctype>
 #include <chrono>
-#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <deque>
-#include <expected>
 #include <string_view>
 #include <filesystem>
-#include <fstream>
-#include <functional>
 #include <map>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <set>
-#include <sstream>
 #include <string>
 #include <string_view>
 #include <sys/stat.h>
-#include <thread>
 #include <vector>
 
 #include "common/ast.h"
@@ -54,7 +44,6 @@
 #include "typecheck/contract.h"
 #include "typecheck/dict_demand.h"  // P2-S2：needs_dict 写点统一入口
 #include "common/pa_format.h"
-#include <ranges>
 
 
 namespace pyadamas {
@@ -354,7 +343,7 @@ bool load_program(const std::string& entry_path, const std::vector<std::string>&
     std::vector<ModuleUnit*> stack;
     if (!visit_unit(p, *p.entry, stack)) return false;
     // 所有依赖都已解析（包括可能命中缓存的模块），先定全图模式再开始 lowering。
-    p.needs_dynamic_big = std::ranges::any_of(p.order, [](const ModuleUnit* u) {
+    p.needs_dynamic_big = std::any_of(p.order.begin(), p.order.end(), [](const ModuleUnit* u) {
         return u->mentions_big;
     });
     if (timing) {

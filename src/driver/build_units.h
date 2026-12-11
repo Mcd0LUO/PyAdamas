@@ -4,19 +4,21 @@
 // front = 类型检查 + 模块接口定稿（interface_hash），是并行构建的第一段。
 #pragma once
 
-#include <chrono>
 #include <string>
 
 #include "driver/build.h"
+#include "driver/timing.h"
 
 namespace pyadamas {
 
 // 并行构建的三段共用计时；JOBS=1 时也填（PYADAMAS_TIMING 用）。
+// 用 int64 纳秒时间戳而不是 std::chrono 类型：本头被 4 个 driver TU 包含，
+// <chrono> 会带进 <format>/<sstream> 链（见 driver/timing.h）。
 struct UnitTiming {
-    std::chrono::steady_clock::time_point t0{};  // front 开始
-    std::chrono::steady_clock::time_point t1{};  // check 结束
-    std::chrono::steady_clock::time_point t2{};  // lower 结束
-    std::chrono::steady_clock::time_point t3{};  // generate_asm 结束
+    UnitTimeNs t0 = 0;  // front 开始
+    UnitTimeNs t1 = 0;  // check 结束
+    UnitTimeNs t2 = 0;  // lower 结束
+    UnitTimeNs t3 = 0;  // generate_asm 结束
 };
 enum class UnitStage { kError, kDone, kEmit };
 

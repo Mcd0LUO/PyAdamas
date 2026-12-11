@@ -107,6 +107,7 @@
 - **R50 结果（2026-12-12）**：[arch/105-r50-results.md](arch/105-r50-results.md)（With 语句/legacy setjmp/for 类迭代落地：canonical 410/410、accepted 129；tier C inline oracle 404/404、命中 236/404）
 - **R51 编译速度核查（2026-12-12）**：[arch/107-r51-compile-speed.md](arch/107-r51-compile-speed.md)（C++ clean J16 **81.9/80.7 s**（vs R36 100.8 s：wall −19.3%、CPU −19.0%）、warm clean 1.06 s；Top5 TU 仅占 4.9% → 拆 TU 不降 clean 三轮复现；编译器编用户程序同语料 A/B **+8.8%**（轻微回退）；自举 fixedpoint 冷跑 131.3 s 与 R50 持平）
 - **R49 结果（2026-12-12）**：[arch/104-r49-results.md](arch/104-r49-results.md)（accepted 89→116、IR/asm 115/115；tier C ILV oracle 404/404 逐字节、nqueens −26.5%；模块类收尾 +26）
+- **R52 driver 头链瘦身（2026-12-12）**：[arch/110-r52-headers.md](arch/110-r52-headers.md)（-H/-ftime-report 归因：check.cpp 9.2 s 的时间在 build.h→<memory>/<filesystem> 链而非 423 行源码；最小瘦身=拆 build_check.h/timing.h、modules.h 前置声明、去 5 TU 未用重头；driver 簇隔离单编 −4.6%（check −9.2%、build_units −9.6%）、touch 增量 check −11%、asm **856/856 逐字节不变**；clean CPU 仅 −0.3% → “clean −2~3%”不可达，替代=拆 check.cpp/PCH）
 - **R48 结果（2026-12-11）**：[arch/103-r48-results.md](arch/103-r48-results.md)（P0 批 2：accepted 子集 IR/asm 全逐字节；B04 模块类第一版 accepted 89；ILV 预研 nqueens −24~31%；修 fixedpoint 指纹误 cache hit）
 - **R47 结果（2026-12-11）**：[arch/101-r47-results.md](arch/101-r47-results.md)（P0 dict 逐字节修复；B04 扩量 accepted 48→72、canonical 387/387；第二个 tier C BCE oracle 368/368 但性能向判负）
 - **R46 结果（2026-12-11）**：[arch/100-r46-results.md](arch/100-r46-results.md)（注解解析面扩展 B02 118→75；纯 Python stdlib 模块编译管线 accepted 43→48；首个 tier C LICM 与 C++ 单 pass 363/363 逐字节；canonical 368/368）

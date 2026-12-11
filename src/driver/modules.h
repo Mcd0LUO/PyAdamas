@@ -7,16 +7,22 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
-#include "common/ast.h"
-#include "driver/build.h"
 #include "ir/module.h"
 
 namespace pyadamas {
+
+// 只有按引用/指针出现的类型在这里前置声明，避免 modules.h 把 driver/build.h
+// （Program/ModuleUnit 完整定义 + ir/ir.h/<functional> 链）扩散给 lock/manifest
+// 这类只查模块表、不做构建的 TU（R52 头链瘦身：3 个 TU 单编 −12~15%）。
+struct ModuleUnit;
+struct Stmt;
+using StmtPtr = std::unique_ptr<Stmt>;  // 与 common/ast.h 同名别名同型（可重声明）
 
 struct ResolvedModule {
     std::string path;
