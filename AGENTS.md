@@ -16,7 +16,8 @@
 1. **非必要不跑全量 ASan。** 默认构建就是 Release，跑功能用普通构建；见 §3 的「必须跑 ASan」清单。
 2. **difftest 只在改了「会进生成代码」的部分时跑**；纯文档、纯运行期 C、纯类型检查放宽通常不需要，见 §4。
 3. **优先用 `tools/` 里已有的脚本**，不要手搓 `find | xargs` 循环；见 §5 的清单。
-4. **每次合并只跑一次闸门**（§2），不要每改一行跑一遍。
+4. **每次合并只跑一次闸门**：日常 `bash tools/checkall.sh --merge`、发版/轮末 `--merge --full`（§2）；
+   不要手动把 full+net+自举+pin 拼起来全跑，也不要每改一行跑一遍。
 5. 测行为用**单个用例**：`PYADAMAS_TEST_FILTER='<名字>' bash tests/run_tests.sh build/lead build/lead/pyadamas`。
 
 ## 2. 构建与闸门
@@ -35,16 +36,46 @@
 # 构建（增量，改 C++ 后约 30 秒）
 cmake -S . -B build/lead -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build/lead -j8
 
-# 闸门：一次跑完 build / suite / difftest / check_size
-bash tools/checkall.sh --quick                 # 日常合并用这个（tests/gate/quick.list 子集，约 60s）
-# 失败时 checkall 会直接打印「失败用例」清单（不用翻几百行 ran ok）
-bash tools/checkall.sh --full                  # 发版/大改：全量用例 + 12 基准 perf + 向量化自检 + git 状态
+# 闸门（R39 起日常/发版分开）
+bash tools/checkall.sh --merge                 # ★ 日常合并：改动面 → tier 并集（T0 总是）
+bash tools/checkall.sh --merge --plan          # 只看会跑哪些 tier/为什么/触发文件，不跑闸门
+bash tools/checkall.sh --merge --full          # 发版/轮末：T5 = full + net + 全套自举 + pin/realistic
+bash tools/checkall.sh --quick                 # 旧语义保留：固定 quick 集合（排查/对照用）
+bash tools/checkall.sh --full                  # 旧语义保留：固定 full 全套（不含 net/自举/pin）
 ctest --test-dir build/lead                    # 9 项（含 import 检查、traceback、opt 档位、progcache、pkg、gc_conservative）
 ```
 
-- **改运行期 C**：`build` → 单用例 → 全套件 → 闸门；不要跳过套件。
-- **只改文档**：不用跑任何测试，`git status` 干净即可。
-- **只改运行期且没碰 codegen**：difftest 可以省，但要在提交信息里写明「未跑 difftest 的理由」。
+- **tier 映射**（`--merge` 自动选择；规则在 `tools/checkall.sh` 的 `merge_classify`；改动面 =
+  `git diff --name-only --diff-filter=ACMRD <base>` + 未跟踪文件）：
+
+  | tier | 触发路径（改动面） | 追加验证 |
+  |---|---|---|
+  | T0（总是） | 任意改动 | build + quick 套件 + quick difftest + check_size/binary_size/win64/avx512/mn（即 `--quick` 集合） |
+  | T1 codegen | `src/**`（`src/*net*` 再加 T3）、`CMakeLists.txt`/`cmake/**`/`include/**`、**未命中规则的未知路径** | difftest **全量** + bench-12x4（win64 已在 T0） |
+  | T2 runtime | `runtime/**`（`*net*`/`rt_vthread*` 再加 T3） | **全量套件开 ASan**（构建补 `pyadamas_rt_asan`），替代 T0 的 quick 套件 |
+  | T3 net | `runtime/*net*`、`runtime/rt_vthread*`、`src/*net*`、`tools/netbench/**` | netbench 门禁（A/B×7 + M=1/4/8 缩放 + 稳定性×10） |
+  | T4 selfhost | `selfhost/**`、`tests/selfhost/**`、selfhost harness 脚本 | 按文件映射**单 harness**：parser/lexer/desugar/frontend→AST 对拍；typecheck→check 对拍；lower/asm→canonical（run-ok 每 5 例抽 1 例）；pa_compiler→canonical+e2e+io；未知 selfhost 文件→四组全跑 |
+  | T5 | 仅 `--merge --full` | 现有 full 全套 + net + 全套自举 5 项 + pin/realistic（pa/Go pin-min 15 轮） |
+
+- **base 与回退**：默认 `origin/master`；可用 `--base REV` / `PYADAMAS_DIFF_BASE` 覆盖（R38/R39 未合并期间必须显式给 base）。
+  取不到 git/diff 时回退 T0（= `--quick`）并在开头打印原因；未知路径保守升 T1，**不允许静默跳过**。
+- **解释与失败**：`--plan` 打印命中/跳过的 tier 与触发文件；失败时汇总表后打印「失败项：…」清单。
+- **实测对照**（2026-12-11，R38 树，私有 build，`--jobs 16` + `BUILD_JOBS=8`，loadavg 随行记录；本机 perf 不可用→avx512/vect/perf 记 SKIP）：
+
+  | 模拟改动面 | `--merge` 墙钟 | 命中 tier（附加项耗时） | `--full` 墙钟 |
+  |---|---|---|---|
+  | 只改 docs | **73.5s**（load 6.5） | T0 | 149.9s（load 6.5） |
+  | 只改 selfhost/parser.py | **148.4s 冷 / 97.8s 暖**（load 5.3 / 19.6） | T0+T4-AST（74.8s 冷 / 27.9s 暖） | 200.7s（load 37，外部负载） |
+  | 只改 src/backend | **90.9s**（load 4.8） | T0+T1（difftest 738 例 22.9s + bench-12x4 10.5s） | 154.0s（load 11.1） |
+  | 只改 runtime/rt_core.c | **150.2s**（load 7.6→37.6） | T0+T2（ASan 全量 808 例 69.8s） | 299.0s（load 41，外部负载） |
+  | 只改 selfhost/lower.py | 206.5s（load 41；T4-CANON 51.4s，291/291，run-ok 59/291） | T0+T4-CANON | —（full 不跑自举） |
+
+  口径：`--full` 与改动面无关，表中多个 full 值是不同窗口的重复实测；共享机负载 37–41 时 full 可从 150s 抖到 299s，
+  收益判断只看同窗口对照（loadavg 记录在案）。
+- **改运行期 C**：`build` → 单用例 → 全套件 → 闸门；不要跳过套件（`--merge` 会自动走 T2 全量 ASan）。
+- **只改文档**：`--merge` 仍跑 T0（约 75s：quick 套件 ~42s + quick difftest ~16s）——R39 的保守默认；
+  纯文档提交若不想跑，至少 `--merge --plan` 确认只命中 T0 并在提交信息写明。
+- **只改运行期且没碰 codegen**：`--merge` 自动省掉 difftest（T2 不叠加 T1）；手动组合时要在提交信息里写明「未跑 difftest 的理由」。
 
 ## 3. ASan：什么时候必须跑
 
@@ -57,6 +88,9 @@ ctest --test-dir build/lead                    # 9 项（含 import 检查、tra
 | 修 UAF/越界类 bug | 先用 ASan 复现（`build --asan`），修完再跑全量 |
 | 只改类型检查/降级/后端（不碰 runtime） | **不跑全量 ASan**，最多对目标用例 `build --asan` 跑一次 |
 | 只改文档/基准脚本/测试脚本 | 不跑 |
+
+R39 起：`--merge` 检测到 `runtime/` 改动会自动执行上表第一/二行的**全量 ASan**（T2），不必手动设
+`PYADAMAS_TEST_ASAN`；手动调试单用例时仍按本表。
 
 单用例 ASan：
 ```bash
@@ -73,11 +107,13 @@ ASAN_OPTIONS=detect_leaks=0 /tmp/t
 - **只跑子集**：`PYADAMAS_TEST_FILTER='3[0-4]*' bash tools/difftest.sh`；
 - 注意 `-O0`/`-O2` 的**墙钟时间天然不同**，别用 difftest 判性能。
 
+R39 起：`--merge` 对 codegen 改动（T1）自动跑**全量** difftest；runtime-only 改动不会叠加 T1（因此不跑 difftest）。
+
 ## 5. 优先用 `tools/` 里的脚本
 
 | 脚本 | 用途 | 典型命令 |
 |---|---|---|
-| `tools/checkall.sh` | 闸门（`--quick` / `--full`） | `bash tools/checkall.sh --quick` |
+| `tools/checkall.sh` | 闸门（`--merge` 分层 / `--quick` / `--full`） | `bash tools/checkall.sh --merge`（日常）、`--merge --plan`、`--merge --full`（发版） |
 | `tools/difftest.sh` | `-O0` vs `-O2` 差分 | `PYADAMAS_TEST_JOBS=8 bash tools/difftest.sh build/lead/pyadamas` |
 | `tools/frontend_baseline.sh` | **前端基线四口径**（syntax/default/old/imports） | `bash tools/frontend_baseline.sh` |
 | `tools/abbench.sh` | A/B 性能（独立 worktree + 交替测量 + 中位数） | `bash tools/abbench.sh HEAD realistic 11` |

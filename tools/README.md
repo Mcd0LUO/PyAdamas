@@ -2,6 +2,57 @@
 
 这些脚本不参与编译器构建，只服务「改代码 -> 验证 -> 量收益」这个循环。
 
+## checkall.sh —— 一键闸门（R39：--merge 分层；--quick / --full 保留）
+
+R39 起**日常合并**用 `bash tools/checkall.sh --merge`：它用 `git diff --name-only` 看「相对基线改了什么」，
+只在 T0（quick 集合）之上叠加与改动面相关的 tier；`--quick` / `--full` 的语义保持不变（固定集合，排查/对照用），
+`--merge --full` 是 T5 完整验证（现有 full 全套 + net + 全套自举 + pin/realistic）。
+
+```bash
+bash tools/checkall.sh --merge             # 日常合并（docs-only 实测 ≈74s；backend ≈91s）
+bash tools/checkall.sh --merge --plan      # 只打印「命中/跳过哪些 tier、为什么、触发文件」，不跑闸门
+bash tools/checkall.sh --merge --full      # T5：full 全套 + net + 全套自举 5 项 + pin/realistic
+bash tools/checkall.sh --merge --base REV  # 指定 diff 基线（默认 origin/master；或 PYADAMAS_DIFF_BASE）
+bash tools/checkall.sh --merge --jobs 16   # 并行度（默认 16，上限 16；BUILD_JOBS 控构建并行，默认 8）
+```
+
+tier 映射（路径 → 追加验证；自上而下匹配；**未命中任何规则的路径保守升 T1**，不允许静默跳过）：
+
+| tier | 触发路径 | 追加验证 |
+|---|---|---|
+| T0（总是） | 任意改动 | build + quick 套件 + quick difftest + check_size/binary_size/win64/avx512/mn（即 `--quick` 集合） |
+| T1 codegen | `src/**`（`src/*net*` 再加 T3）、`CMakeLists.txt`/`cmake/**`/`include/**`、未知路径 | difftest **全量** + bench-12x4（win64 已在 T0） |
+| T2 runtime | `runtime/**`（`*net*`/`rt_vthread*` 再加 T3） | **全量套件开 ASan**（构建补 `pyadamas_rt_asan`），替代 T0 的 quick 套件 |
+| T3 net | `runtime/*net*`、`runtime/rt_vthread*`、`src/*net*`、`tools/netbench/**` | netbench 门禁（A/B×7 + M=1/4/8 缩放 + 稳定性×10） |
+| T4 selfhost | `selfhost/**`、`tests/selfhost/**`、selfhost harness 脚本 | 按文件映射**单 harness**：parser/lexer/desugar/frontend→AST 对拍；typecheck→check 对拍；lower/asm→canonical；pa_compiler→canonical+e2e+io；未知 selfhost 文件→四组全跑 |
+| T5 | 仅 `--merge --full` | 现有 full 全套 + net + 全套自举 5 项 + pin/realistic（pa/Go pin-min 15 轮） |
+
+行为约定：
+
+- base 优先级：`--base` > `PYADAMAS_DIFF_BASE` > `origin/master` > `master`；取不到 git/diff 时回退 T0
+  （= `--quick`）并在开头打印原因。
+- 改动面 = `git diff --name-only --diff-filter=ACMRD <base>` + `git ls-files --others`（未跟踪文件也算）。
+- T1 命中时 difftest 跑**全量**（替换 T0 的 quick 子集）；T2 命中时套件跑**全量 + ASan**（替换 quick 套件）。
+- T4 canonical 的 run-ok 抽样为每 5 例 1 例（`CHECKALL_SELFHOST_RUN_SAMPLE`，默认 5），IR/asm 逐字节判定仍全量；
+  对应开关是 `tools/selfhost_asm_diff.sh --run-sample N`（默认 1 = 全查）。
+- T5 的 pin/realistic 轮数用 `CHECKALL_PIN_ROUNDS`（默认 15）；失败时汇总表后打印「失败项：…」清单。
+- 单独 `--full` 保持旧语义（不含 net/自举/pin）；T5 只在 `--merge --full` 触发。
+
+实测（2026-12-11，R38 树，私有 build；`--jobs 16` + `BUILD_JOBS=8`；loadavg 随行记录；
+本机 perf 不可用 → avx512/vect/perf 记 SKIP）：
+
+| 模拟改动面 | `--merge` 墙钟 | 命中 tier（附加项耗时） | `--full` 墙钟 |
+|---|---|---|---|
+| 只改 docs | **73.5s**（load 6.5） | T0 | 149.9s（load 6.5） |
+| 只改 selfhost/parser.py | **148.4s 冷 / 97.8s 暖**（load 5.3 / 19.6） | T0+T4-AST（74.8s 冷 / 27.9s 暖） | 200.7s（load 37，外部负载） |
+| 只改 src/backend | **90.9s**（load 4.8） | T0+T1（difftest 738 例 22.9s + bench-12x4 10.5s） | 154.0s（load 11.1） |
+| 只改 runtime/rt_core.c | **150.2s**（load 7.6→37.6） | T0+T2（ASan 全量 808 例 69.8s） | 299.0s（load 41，外部负载） |
+| 只改 selfhost/lower.py | 206.5s（load 41；T4-CANON 51.4s，291/291，run-ok 59/291） | T0+T4-CANON | —（full 不跑自举） |
+
+口径：`--full` 与改动面无关，表中多个 full 值是不同窗口的重复实测；共享机负载 37–41 时 full 可从 150s 抖到 299s，
+收益判断只看同窗口对照。自举单脚本耗时（解释 T4）：AST 27.9s 暖/74.8s 冷、canonical 51.4s（291 例、run-ok 抽样 59）、
+e2e 18.6s、io e2e 11.5s、check 对拍冷启动 ≈79s；golden/中间产物缓存在 `build/checkall/selfhost/`。
+
 ## build_pch.sh —— PCH 冷构建 profile（低并行机 / CI）
 
 PCH（std 头 + 高扇入项目头）在 **J≤5** 的 clean build 上净赚（R11 J=5 −14.6%），
