@@ -423,10 +423,14 @@ if(PYADAMAS_WIN64_CC)
   file(GLOB _pa_rt_win_shim_srcs CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/runtime/win_shim/*.c" "${CMAKE_SOURCE_DIR}/runtime/win_shim/*/*.h")
   # 并行构建（tools/build_win64_rt.sh）：单文件 mingw 编译 + 时间戳跳过 + xargs -P；
   # 串行 execute_process 曾让 clean build 多花 ~50s。
+  # R38b：交叉编译经 ccache（与 Linux 构建同一套 tools/ccache_wrapper.sh），新 build
+  # 目录/新 worktree 可命中共享缓存（本机 ~13 s → ~1 s）；PYADAMAS_USE_CCACHE=OFF 或
+  # ccache 缺失时 LAUNCHER 为空 = 直编，与 R37 前一致。
   add_custom_command(
     OUTPUT "${PYADAMAS_RT_WIN64_FULL_OBJ}"
     COMMAND "${CMAKE_COMMAND}" -E env
             CC=${PYADAMAS_WIN64_CC}
+            LAUNCHER=${PYADAMAS_CCACHE_LAUNCHER}
             SRC_DIR=${CMAKE_SOURCE_DIR}/runtime
             OBJ_DIR=${CMAKE_BINARY_DIR}/win64_rt
             OUT=${PYADAMAS_RT_WIN64_FULL_OBJ}
