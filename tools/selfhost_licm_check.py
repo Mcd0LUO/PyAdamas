@@ -39,6 +39,7 @@ sys.path.insert(0, os.path.join(ROOT, 'tools'))
 import selfhost_manifest  # noqa: E402  （拼接顺序唯一来源）
 
 NL = chr(10)
+L = chr(10)  # ORACLE_EDITS 的拼行常量（与 NL 同值；单独命名便于阅读）
 
 # 与 canonical 对拍同一组简化开关（tools/selfhost_asm_diff.sh / selfhost_irframe_check.py
 # / selfhost_optspike.py 同集）。
@@ -648,7 +649,7 @@ def main():
                     r['err'] = 'rc %d vs %d' % (brc, lrc)
                     return r
                 prc, pout, _ = run([sys.executable, src], cwd=a.corpus, timeout=180)
-                r['py_same'] = (prc, pout) == lrc
+                r['py_same'] = (prc, pout) == (lrc, lout)
             return r
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=a.jobs) as pool:
