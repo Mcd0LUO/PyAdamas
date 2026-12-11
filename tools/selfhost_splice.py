@@ -116,6 +116,8 @@ MODULES = collections.OrderedDict([
                     desc="语法模块（内置 Tok/Lexer + parser + ast dump）")),
     ("desugar", dict(file="desugar.py", tag="dsg",
                      desc="脱糖遍（from parser import 8 个名字）")),
+    ("typecheck", dict(file="typecheck.py", tag="chk",
+                       desc="类型检查（from parser import 6 个名字；输入裸 AST）")),
 ])
 
 DRIVERS = collections.OrderedDict([
@@ -179,6 +181,54 @@ DRIVERS = collections.OrderedDict([
             "    return 0",
             "sys.exit(main())",
         ])),
+    ("check", dict(
+        # L4：读源 -> 解析 -> typecheck（裸 AST，口径同 typecheck.py 头注释），
+        # 输出与 selfhost_check_diff.sh 同口径的规范化结果（rc 类别 + 首条 error 行号）。
+        # 保留 tokens 模式让 lexer.py 拼合件保持"被构造"（pa_compiler 拒绝死类）。
+        modes=[("tokens", ["tokens"]), ("check", ["check"])],
+        lines=[
+            "",
+            "def main() -> int:",
+            "    args: list[str] = sys.argv",
+            "    if len(args) < 3:",
+            "        return 2",
+            "    if args[1] == " + Q + "tokens" + Q + ":",
+            "        lx: @lexer.Lexer@ = @lexer.Lexer@(@lexer.read_source@(args[2]))",
+            "        lx.run()",
+            "        sys.stdout.write(" + Q + Q + ".join(lx.out))",
+            "        return 0",
+            "    path: str = args[2]",
+            "    f = open(path, 'r')",
+            "    src: str = f.read()",
+            "    f.close()",
+            "    src = @typecheck.normalize_src@(src)",
+            "    toks: list[@parser.Tok@] = []",
+            "    parser: @parser.Parser@ = @parser.Parser@(toks)",
+            "    mod: @parser.Node@ = @parser.Node@()",
+            "    try:",
+            "        toks = @parser.Lexer@(src).run()",
+            "        parser = @parser.Parser@(toks)",
+            "        mod = parser.parse()",
+            "    except ValueError as e2:",
+            "        eline: int = 1",
+            "        if parser.err_line > 0:",
+            "            eline = parser.err_line",
+            "        sys.stdout.write(" + Q + "check: error line=" + Q + " + str(eline) + chr(10))",
+            "        return 1",
+            "    ck: @typecheck.Checker@ = @typecheck.Checker@(path)",
+            "    try:",
+            "        ck.check_module(mod)",
+            "    except ValueError as e3:",
+            "        if ck.err_seen == 0:",
+            "            sys.stdout.write(" + Q + "check: error line=1" + Q + " + chr(10))",
+            "            return 1",
+            "    if ck.err_seen == 1:",
+            "        sys.stdout.write(" + Q + "check: error line=" + Q + " + str(ck.err_line) + chr(10))",
+            "        return 1",
+            "    sys.stdout.write(" + Q + "check: ok" + Q + " + chr(10))",
+            "    return 0",
+            "sys.exit(main())",
+        ])),
 ])
 
 MODE_META = collections.OrderedDict([
@@ -188,6 +238,8 @@ MODE_META = collections.OrderedDict([
                      note="裸 ast（无 desugar）：desugar-scope 差异为预期")),
     ("ast", dict(ref="ast", semantic=True,
                  note="stage0 ast 逐字节")),
+    ("check", dict(ref="check", semantic=True,
+                   note="stage0 check 规范化（rc 类别 + 首条 error 行号）逐字节")),
 ])
 
 LAYERS = collections.OrderedDict([
@@ -199,6 +251,12 @@ LAYERS = collections.OrderedDict([
                          desc="parser+desugar + ast driver")),
     ("L3_full", dict(modules=["lexer", "parser", "desugar"], driver="dual",
                      desc="全前端（lexer 改名）+ 双模 driver")),
+    # 注：不含 desugar —— stage0 check 只做 desugar_lambdas（不做 dataclass 展开），
+    # 且 typecheck.py 声明输入是裸 AST；拼进完整 desugar 会让 2 个 dataclass 语料
+    # 从 ok 变 error（实测 dataclass_field_factory / dataclass_v3_frozen_const）。
+    ("L4_typecheck", dict(modules=["lexer", "parser", "typecheck"],
+                          driver="check",
+                          desc="前端（lexer+parser）+typecheck + check driver（读源→规范化 check 结果）")),
 ])
 
 
@@ -1122,6 +1180,59 @@ def corpus_files(limit):
     return files
 
 
+def first_error_line(stderr):
+    """check_diff 口径：stderr 首条含 ": error:" 行的行号（按冒号分列取第 2 段）。"""
+    for ln in dec(stderr).split(NL):
+        if "error:" not in ln:
+            continue
+        parts = ln.split(":")
+        if len(parts) >= 2:
+            s = parts[1].strip()
+            if s.isdigit():
+                return int(s)
+    return 0
+
+
+def stage0_check_ref(stage0, path):
+    """stage0 check -> (rc, 规范化 dump)；与 L4 check driver 同一字节口径。"""
+    rc, out, err = run_bytes([stage0, "check", path], timeout=180)
+    if rc == 0:
+        text = "check: ok" + NL
+    else:
+        line = first_error_line(err)
+        if line <= 0:
+            line = 1
+        text = "check: error line=" + str(line) + NL
+    return rc, text.encode("utf-8", "surrogateescape")
+
+
+def layer_ref_modes():
+    refs = []
+    for layer_key in LAYERS:
+        for (mode, _p) in layer_modes(layer_key):
+            ref = MODE_META[mode]["ref"]
+            if ref not in refs:
+                refs.append(ref)
+    return refs
+
+
+def check_stage0_refs(stage0, path, ref_modes):
+    refs = {}
+    for ref in ref_modes:
+        if ref == "check":
+            refs[ref] = stage0_check_ref(stage0, path)
+        else:
+            rc, out, _ = run_bytes([stage0, ref, path], timeout=180)
+            refs[ref] = (rc, out)
+    return refs
+
+
+def check_match(meta, rc, out, ref_rc, ref_out):
+    if meta["ref"] == "check":
+        return (out == ref_out) and ((rc == 0) == (ref_rc == 0))
+    return ref_rc == 0 and rc == 0 and out == ref_out
+
+
 def build_layers(stage0, work, manifest):
     bdir = os.path.join(work, "bin")
     os.makedirs(bdir, exist_ok=True)
@@ -1151,23 +1262,22 @@ def corpus_runners(layer_bins):
 def baseline_corpus(stage0, layer_bins, limit, jobs):
     files = corpus_files(limit)
     runners = corpus_runners(layer_bins)
+    ref_modes = layer_ref_modes()
 
     def one(path):
         rel = os.path.relpath(path, ROOT)
-        rct, outt, errt = run_bytes([stage0, "tokens", path], timeout=180)
-        rca, outa, erra = run_bytes([stage0, "ast", path], timeout=180)
+        refs = check_stage0_refs(stage0, path, ref_modes)
         statuses = []
         for r in runners:
             argv = [r["exe"]] + r["prefix"] + [path]
             rc, out, err = run_bytes(argv, timeout=180)
             meta = MODE_META[r["mode"]]
-            if meta["ref"] == "tokens":
-                ref_rc, ref_out = rct, outt
-            else:
-                ref_rc, ref_out = rca, outa
+            ref_rc, ref_out = refs[meta["ref"]]
+            ref_ok = True if meta["ref"] == "check" else (ref_rc == 0)
             statuses.append(dict(file=rel, layer=r["layer"], mode=r["mode"], rc=rc,
-                                 ref_ok=(ref_rc == 0),
-                                 match=(ref_rc == 0 and rc == 0 and out == ref_out),
+                                 ref_ok=ref_ok,
+                                 match=(ref_ok and check_match(meta, rc, out,
+                                                               ref_rc, ref_out)),
                                  error=first_err(err)))
         return statuses
 
@@ -1189,11 +1299,17 @@ def baseline_corpus(stage0, layer_bins, limit, jobs):
                     c["same"] += 1
                 else:
                     c["bad"] += 1
-                    if row["rc"] != 0:
+                    meta = MODE_META[row["mode"]]
+                    if meta["ref"] == "check":
+                        if row["rc"] not in (0, 1):
+                            c["run_err"] += 1
+                        else:
+                            c["diff"] += 1
+                    elif row["rc"] != 0:
                         c["run_err"] += 1
                     else:
                         c["diff"] += 1
-                    if len(fails) < 12 and (MODE_META[row["mode"]]["semantic"] or row["rc"] != 0):
+                    if len(fails) < 16 and (MODE_META[row["mode"]]["semantic"] or row["rc"] != 0):
                         fails.append(dict(file=row["file"], layer=row["layer"],
                                           mode=row["mode"], rc=row["rc"],
                                           error=row["error"]))
@@ -1341,18 +1457,21 @@ def hook_layer(layer_key, compiler, stage0, pc, manifest, work, baseline, limit,
     for (mode, _prefix) in modes:
         counts[mode] = dict(ref=0, ok=0, bad=0, run_err=0,
                             base_ok=0, base_bad=0, base_ref=0)
+    ref_modes = layer_ref_modes()
 
     def one(path):
         rel = os.path.relpath(path, ROOT)
+        refs = check_stage0_refs(stage0, path, ref_modes)
         rows = []
         for (mode, prefix) in modes:
             meta = MODE_META[mode]
             argv = [binpath] + list(prefix) + [path]
             crc, cout, cerr = run_bytes(argv, timeout=180)
-            rrc, rout, rerr = run_bytes([stage0, meta["ref"], path], timeout=180)
+            rrc, rout = refs[meta["ref"]]
+            ref_ok = True if meta["ref"] == "check" else (rrc == 0)
             row = dict(file=rel, mode=mode, stage_rc=crc,
-                       stage_err=first_err(cerr), ref_ok=(rrc == 0),
-                       stage_match=(rrc == 0 and crc == 0 and cout == rout),
+                       stage_err=first_err(cerr), ref_ok=ref_ok,
+                       stage_match=(ref_ok and check_match(meta, crc, cout, rrc, rout)),
                        base_match=False)
             if meta["semantic"]:
                 brow = baseline["layers"][layer_key][mode]
@@ -1408,6 +1527,85 @@ def hook_layer(layer_key, compiler, stage0, pc, manifest, work, baseline, limit,
     res["ok"] = layer_ok
     res["stage"] = "done"
     return res
+
+
+# ---- L4 check 扩展语料差分（口径 = tools/selfhost_check_diff.sh）----
+
+CHECK_DIFF_DIRS = [("tests/run", True), ("tests/fail", False), ("tests/strict", False)]
+
+
+def check_diff_extended(stage0, l4_exe, limit, jobs, prefix=None):
+    """tests/run + tests/fail + tests/strict：比 rc 类别 + 首条 error 行号。
+
+    typecheck 只实现子集、对未建模语义保守放行，所以反例语料的 false-negative
+    是预期现象，单独计数（与 selfhost_check_diff.sh 的 fp/fn 同义）；正例要求全对。
+    """
+    files = []
+    for d, is_pos in CHECK_DIFF_DIRS:
+        for f in sorted(glob.glob(os.path.join(ROOT, d, "*.py"))):
+            files.append((f, os.path.relpath(f, ROOT), is_pos))
+    if limit and limit > 0:
+        files = files[:limit]
+
+    def one(item):
+        path, rel, is_pos = item
+        grc, gout = stage0_check_ref(stage0, path)
+        argv = [l4_exe] + list(prefix or []) + [path]
+        rc, out, err = run_bytes(argv, timeout=180)
+        return dict(file=rel, is_pos=is_pos, gold_rc=grc, our_rc=rc,
+                    match=check_match(MODE_META["check"], rc, out, grc, gout),
+                    gold=gout.decode("utf-8", "replace").strip(),
+                    ours=out.decode("utf-8", "replace").strip(),
+                    error=first_err(err))
+
+    counts = collections.OrderedDict(
+        checked=0, agree=0, pos_ok=0, pos_tot=0, neg_ok=0, neg_tot=0,
+        line_ok=0, line_tot=0, fp=0, fn=0)
+    fails = dict(fp=[], fn=[], line=[])
+    with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as ex:
+        for row in ex.map(one, files):
+            counts["checked"] += 1
+            if row["match"]:
+                counts["agree"] += 1
+            if row["is_pos"]:
+                counts["pos_tot"] += 1
+                if row["gold_rc"] == 0 and row["our_rc"] == 0:
+                    counts["pos_ok"] += 1
+            if row["gold_rc"] != 0:
+                counts["neg_tot"] += 1
+                if row["our_rc"] != 0:
+                    counts["neg_ok"] += 1
+            if row["gold_rc"] != 0 and row["our_rc"] != 0:
+                counts["line_tot"] += 1
+                gl = row["gold"].split("line=")[-1] if "line=" in row["gold"] else ""
+                ol = row["ours"].split("line=")[-1] if "line=" in row["ours"] else ""
+                if gl == ol:
+                    counts["line_ok"] += 1
+                elif len(fails["line"]) < 12:
+                    fails["line"].append(dict(file=row["file"], gold=row["gold"],
+                                              ours=row["ours"]))
+            if row["gold_rc"] == 0 and row["our_rc"] != 0:
+                counts["fp"] += 1
+                if len(fails["fp"]) < 20:
+                    fails["fp"].append(dict(file=row["file"], ours=row["ours"]))
+            elif row["gold_rc"] != 0 and row["our_rc"] == 0:
+                counts["fn"] += 1
+                if len(fails["fn"]) < 20:
+                    fails["fn"].append(dict(file=row["file"], gold=row["gold"]))
+    total = counts["checked"]
+    counts["rate"] = (counts["agree"] * 100.0 / total) if total else 0.0
+    return dict(files=len(files), counts=counts, fails=fails,
+                dirs=[dict(dir=d, pos=p) for d, p in CHECK_DIFF_DIRS])
+
+
+def load_l4_gaps_module():
+    try:
+        if TOOLS not in sys.path:
+            sys.path.insert(0, TOOLS)
+        import selfhost_l4_gaps
+        return selfhost_l4_gaps
+    except Exception:
+        return None
 
 
 # ---- G 清单对接（复用 tools/selfhost_stage1_probe.py 的 FEATURES/CASES/Census）----
@@ -1507,7 +1705,7 @@ def md_table(headers, rows):
 
 def build_markdown(summary):
     lines = []
-    lines.append("# R37 stage1 前端拼接验收（tools/selfhost_stage1_frontend.sh）")
+    lines.append("# stage1 前端拼接验收（tools/selfhost_stage1_frontend.sh）")
     lines.append("")
     lines.append("> 生成时间：" + summary["generated_at"] + "；stage0：" +
                  summary["stage0"]["version"] + "（" + summary["stage0"]["path"] + "）")
@@ -1528,16 +1726,22 @@ def build_markdown(summary):
     lines.append("| 拼合校验（AST+token 双校验 / L3 顶层重名） | " +
                  ("全部通过" if summary["splice"]["validations_ok"] else "失败") + "；L3 dup=" +
                  repr(summary["splice"]["l3_dup_tops"]) + " |")
+    acc_parts = []
+    for layer_key in LAYERS:
+        row = summary["pa_compiler"]["attempts"].get(layer_key, {})
+        if row and not row.get("accepted"):
+            acc_parts.append(layer_key.split("_")[0] + "=" +
+                             (row.get("first_error") or "-"))
     lines.append("| pa_compiler canonical 分层接受 | " +
-                 str(summary["pa_compiler"]["accepted"]) + "/4（首错：L0=" +
-                 (summary["pa_compiler"]["attempts"]["L0_lexer"]["first_error"] or "-") +
-                 "；L1/L2/L3=" +
-                 (summary["pa_compiler"]["attempts"]["L1_parser"]["first_error"] or "-") + "） |")
+                 str(summary["pa_compiler"]["accepted"]) + "/" + str(len(LAYERS)) +
+                 "（" + ("；".join(acc_parts) if acc_parts else "全部接受") + "） |")
     lines.append("| main 重名口径 | " + summary["mains"] +
                  ("（裁入口尾；第 4 个重名 main 由此消除）" if summary["mains"] == "drop"
                   else "（入口 main 改名 main_tok/main_psr，验证改名器）") + " |")
-    lines.append("| stage1-frontend 达成 | " +
-                 ("是" if summary["stage1"]["achieved"] else "否（L3 未接受或产物对拍未 100%）") + " |")
+    target = summary["stage1"]["tail"].get("target", "L4_typecheck")
+    lines.append("| stage1-frontend 达成（" + target + "） | " +
+                 ("是" if summary["stage1"]["achieved"]
+                  else "否（" + target + " 未被接受或产物对拍未 100%）") + " |")
     lines.append("")
     lines.append("## 1. 分层拼合与确定性改名")
     lines.append("")
@@ -1611,6 +1815,27 @@ def build_markdown(summary):
             lines.append("- " + f["file"] + " " + f["layer"] + ":" + f["mode"] + " rc=" +
                          str(f["rc"]) + " " + f["error"])
     lines.append("")
+    cd = summary.get("check_diff") or {}
+    cdc = cd.get("counts") or {}
+    if cdc:
+        lines.append("## 2b. L4 check 扩展语料差分（口径 = tools/selfhost_check_diff.sh）")
+        lines.append("")
+        lines.append("语料：tests/run（正例）+ tests/fail + tests/strict（反例）；"
+                     "比 rc 类别 + 首条 error 行号（不逐字节比诊断文本）。")
+        lines.append("")
+        lines.append("| checked | agree | pos | neg | line | fp | fn |")
+        lines.append("|---|---|---|---|---|---|---|")
+        lines.append("| " + str(cdc.get("checked", 0)) + " | " +
+                     str(cdc.get("agree", 0)) + " (" +
+                     ("%.1f%%" % cdc.get("rate", 0.0)) + ") | " +
+                     str(cdc.get("pos_ok", 0)) + "/" + str(cdc.get("pos_tot", 0)) + " | " +
+                     str(cdc.get("neg_ok", 0)) + "/" + str(cdc.get("neg_tot", 0)) + " | " +
+                     str(cdc.get("line_ok", 0)) + "/" + str(cdc.get("line_tot", 0)) + " | " +
+                     str(cdc.get("fp", 0)) + " | " + str(cdc.get("fn", 0)) + " |")
+        lines.append("")
+        lines.append("> typecheck 只实现子集、未建模语义保守放行，反例 false-negative 属预期；"
+                     "正例 false-positive 必须为 0。")
+        lines.append("")
     lines.append("## 3. pa_compiler canonical 分层尝试")
     lines.append("")
     lines.append("| 层 | rc | 接受 | 首错 | 疑似 G |")
@@ -1640,9 +1865,10 @@ def build_markdown(summary):
                              str(vs["ok"]) + "/" + str(vs["bad"]) + " | " +
                              ("达成" if mm["milestone"] else "未达成") + " |")
     else:
-        lines.append("未触发：L0..L3 canonical 全部被拒绝（见 §3 首错与 §5 G 清单）。")
+        lines.append("未触发：全部分层 canonical 均被拒绝（见 §3 首错与 §5 G 清单）。")
         lines.append("")
-        lines.append("> 说明：pa_compiler 被接受后的 emit 分支当前未在真实层上触发（0/4）；")
+        lines.append("> 说明：pa_compiler 被接受后的 emit 分支当前未在真实层上触发（0/" +
+                     str(len(LAYERS)) + "）；")
         lines.append("> 其下游 cc 链接 + 全语料对拍与 §4.1 自检共用同一代码路径（自检用 stage0 asm 代替 emit 源）。")
     lines.append("")
     sc = summary["stage1"]["hook_self_check"]
@@ -1679,7 +1905,8 @@ def build_markdown(summary):
                 row.append(str(summary["g"]["counts"][layer_key][gid]["count"]))
             row.append(probe_feats[gid]["title"][:48])
             rows.append(row)
-        lines.extend(md_table(["G", "L0", "L1", "L2", "L3", "缺口"], rows))
+        short = [layer_key.split("_")[0] for layer_key in LAYERS]
+        lines.extend(md_table(["G"] + short + ["缺口"], rows))
         lines.append("")
         lines.append("### 5.2 最小 repro case 状态（canonical）")
         lines.append("")
@@ -1690,7 +1917,7 @@ def build_markdown(summary):
         lines.extend(md_table(["G", "状态", "case", "缺口"], rows))
         lines.append("")
         lines.append("### 5.3 层首错 -> G 清单（当前接受数 " +
-                     str(summary["pa_compiler"]["accepted"]) + "/4）")
+                     str(summary["pa_compiler"]["accepted"]) + "/" + str(len(LAYERS)) + "）")
         lines.append("")
         rows = []
         for layer_key, block in summary["g"]["blockers"].items():
@@ -1698,18 +1925,62 @@ def build_markdown(summary):
                          ",".join(block["gids"]) or "-"])
         lines.extend(md_table(["层", "canonical 首错", "疑似缺口"], rows))
     lines.append("")
+    l4g = summary.get("l4_gaps") or {}
+    if l4g.get("available"):
+        lines.append("## 5b. L4 typecheck 层缺口清单（typecheck.py 独有构造；最小 repro 实跑）")
+        lines.append("")
+        gsum = l4g["summary"]
+        lines.append("L4 canonical 首错：" + (gsum.get("l4_first_error") or "-"))
+        lines.append("")
+        lines.append("最小 repro：%d 例；canonical 接受 %d，缺口 %d 项（%s）。" % (
+            gsum["cases"], gsum["canon_ok"], gsum["gap_count"],
+            "、".join(gsum["gap_items"]) if gsum["gap_items"] else "无"))
+        lines.append("")
+        lines.append("### 5b.1 typecheck.py 构造/注解/内建清单（频次）")
+        lines.append("")
+        rows = []
+        for row in l4g["inventory"]:
+            rows.append([row["key"], row["tc"], row["first_line"] or "-",
+                         row["front"], "是" if row["new"] else ""])
+        lines.extend(md_table(["构造/注解/内建", "typecheck.py 次数", "首行",
+                               "L1-L3 次数", "typecheck 独有"], rows))
+        lines.append("")
+        lines.append("### 5b.2 最小 repro 状态（每项含当前首错与期望 IR 形态）")
+        lines.append("")
+        for row in l4g["cases"]:
+            lines.append("#### " + row["name"] + "（" + row["cat"] + "；typecheck.py " +
+                         str(row["tc_count"]) + " 次" +
+                         ("，首行 " + str(row["tc_first"]) if row["tc_first"] else "") + "）")
+            lines.append("")
+            lines.append("- 说明：" + row["desc"])
+            lines.append("- stage0：build=" + ("ok" if row["s0"] == 0 else "fail") +
+                         "；pa_compiler canonical " +
+                         ("接受" if row["canon"] == 0 else
+                          "拒绝（首错 " + row["canon_err"] + "）") +
+                         "；native " +
+                         ("接受" if row["native"] == 0 else
+                          "拒绝（首错 " + row["native_err"] + "）"))
+            lines.append("- 期望 IR（stage0 ir -O0 实录片段）：" +
+                         (row["ir_excerpt"] or "-"))
+            lines.append("- 复现文件：" + row["path"])
+            lines.append("")
+    lines.append("")
     lines.append("## 6. 复现")
     lines.append("")
     lines.append("    bash tools/selfhost_stage1_frontend.sh --work /tmp/s1 --keep")
     lines.append("    bash tools/selfhost_stage1_frontend.sh --corpus-limit 30        # 快速")
     lines.append("    bash tools/selfhost_stage1_frontend.sh --hook-self-check        # 验证判定钩子")
+    lines.append("    bash tools/selfhost_stage1_frontend.sh --corpus-limit 0        # 全语料（含 L4 check 差分）")
+    lines.append("    python3 tools/selfhost_l4_gaps.py                              # 单跑 L4 缺口清单")
     lines.append("    PYADAMAS_STAGE0=/path/to/pyadamas bash tools/selfhost_stage1_frontend.sh")
     lines.append("")
     lines.append("用时 %d ms（本机 Linux x86-64；时间随机器浮动）。" % summary["timings"]["total_ms"])
     lines.append("")
-    lines.append("stage0 基线口径：L0 tokens / L2 ast / L3 tokens+ast 必须 100%；L1 是裸 ast 层，")
-    lines.append("desugar-scope 差异（probe 实测 53 例）为预期。stage1 判定：层被 canonical 接受后")
-    lines.append("自动 emit -> cc 链接 -> 全语料对拍；语义模式要求 vs_stage0 与 vs_baseline 均 100%。")
+    lines.append("stage0 基线口径：L0 tokens / L2 ast / L3 tokens+ast / L4 tokens+check 必须 100%；")
+    lines.append("L1 是裸 ast 层，desugar-scope 差异（probe 实测 53 例）为预期。L4 check 模式与")
+    lines.append("stage0 check 比规范化 dump（rc 类别 + 首条 error 行号），口径同")
+    lines.append("tools/selfhost_check_diff.sh。stage1 判定：层被 canonical 接受后自动")
+    lines.append("emit -> cc 链接 -> 全语料对拍；语义模式要求 vs_stage0 与 vs_baseline 均 100%。")
     return NL.join(lines) + NL
 
 
@@ -1787,7 +2058,8 @@ def cmd_stage1(args):
                              bins[k]["error"][:400] + NL)
         return 2
     say("")
-    say("## 3. stage0 基线 tokens/ast 对拍（tests/run，limit=" + str(args.corpus_limit) + "）")
+    say("## 3. stage0 基线 tokens/ast/check 对拍（tests/run，limit=" +
+        str(args.corpus_limit) + "）")
     base = baseline_corpus(stage0, bins, args.corpus_limit, jobs)
     for layer_key in LAYERS:
         for (mode, _prefix) in layer_modes(layer_key):
@@ -1798,6 +2070,23 @@ def cmd_stage1(args):
         say("  FAIL " + f["file"] + " " + f["layer"] + ":" + f["mode"] +
             " rc=" + str(f["rc"]) + " " + f["error"])
     say("  baseline_ok = " + str(base["baseline_ok"]))
+    say("")
+    say("## 3b. L4 check 扩展语料差分（tests/run + tests/fail + tests/strict，check_diff 口径）")
+    check_diff = dict(files=0, counts=collections.OrderedDict(), fails=dict(), dirs=[])
+    if "L4_typecheck" in bins:
+        check_diff = check_diff_extended(stage0, bins["L4_typecheck"]["exe"],
+                                         args.corpus_limit, jobs, prefix=["check"])
+        cd = check_diff["counts"]
+        say("  checked=%-4d agree=%-4d (%5.1f%%) pos=%d/%d neg=%d/%d line=%d/%d fp=%d fn=%d" % (
+            cd["checked"], cd["agree"], cd["rate"], cd["pos_ok"], cd["pos_tot"],
+            cd["neg_ok"], cd["neg_tot"], cd["line_ok"], cd["line_tot"],
+            cd["fp"], cd["fn"]))
+        for k in ("fp", "fn"):
+            for f in check_diff["fails"][k][:5]:
+                say("  " + k.upper() + " " + f["file"] + " gold=" + f.get("gold", "") +
+                    " ours=" + f.get("ours", ""))
+    else:
+        say("  （L4 基线未构建，跳过）")
     say("")
     say("## 4. pa_compiler canonical 分层尝试")
     if args.pa_compiler:
@@ -1813,7 +2102,7 @@ def cmd_stage1(args):
     pc = pc_info["exe"]
     attempts = probe_layers_canonical(pc, manifest, work)
     accepted = [k for k in attempts if attempts[k]["accepted"]]
-    say("  accepted = " + str(len(accepted)) + "/4 " + repr(accepted))
+    say("  accepted = " + str(len(accepted)) + "/" + str(len(LAYERS)) + " " + repr(accepted))
     say("")
     say("## 5. stage1 验收钩子")
     hooks = collections.OrderedDict()
@@ -1825,7 +2114,7 @@ def cmd_stage1(args):
         say("    stage=" + h["stage"] + " ok=" + str(h["ok"]) +
             (" error=" + h.get("error", "") if h.get("error") else ""))
     if not accepted:
-        say("  未触发（L0..L3 canonical 全部被拒绝；首错见上）")
+        say("  未触发（全部分层 canonical 均被拒绝；首错见上）")
     hook_self = collections.OrderedDict()
     if args.hook_self_check:
         say("")
@@ -1843,7 +2132,8 @@ def cmd_stage1(args):
                         mode, mm["vs_baseline"]["ok"], mm["vs_baseline"]["bad"],
                         mm["vs_stage0"]["ok"], mm["vs_stage0"]["bad"],
                         str(mm["milestone"])))
-    stage1_achieved = bool(hooks.get("L3_full", {}).get("ok", False))
+    target_layer = "L4_typecheck" if "L4_typecheck" in LAYERS else "L3_full"
+    stage1_achieved = bool(hooks.get(target_layer, {}).get("ok", False))
     say("")
     say("## 6. G 清单对接")
     probe = load_probe_module()
@@ -1862,8 +2152,22 @@ def cmd_stage1(args):
                 "；层首错疑似缺口: " + repr({k: v["gids"] for k, v in g["blockers"].items()}))
     else:
         say("  tools/selfhost_stage1_probe.py 不可用，跳过 G 清单")
+    say("")
+    say("## 6b. L4 typecheck 层缺口清单")
+    l4gaps = dict(available=False)
+    gaps_mod = load_l4_gaps_module()
+    if gaps_mod is not None:
+        l4_first = attempts.get("L4_typecheck", {}).get("first_error", "")
+        l4gaps = gaps_mod.analyze(stage0, pc, work, l4_first)
+        gs = l4gaps["summary"]
+        say("  case 总数 %d；canonical 接受 %d，缺口 %d 项" % (
+            gs["cases"], gs["canon_ok"], gs["gap_count"]))
+        say("  缺口: " + ", ".join(gs["gap_items"]))
+        say("  L4 首错: " + (l4_first or "-"))
+    else:
+        say("  tools/selfhost_l4_gaps.py 不可用，跳过")
     summary = dict(
-        schema="r37-splice-stage1/1",
+        schema="r39-splice-stage1/1",
         generated_at=iso_now(),
         argv=sys.argv,
         work=work,
@@ -1881,8 +2185,10 @@ def cmd_stage1(args):
                          build=dict(rc=pc_info["rc"], ms=pc_info["ms"],
                                     lines=pc_info["lines"], error=pc_info["error"]),
                          attempts=attempts, accepted=len(accepted)),
+        check_diff=check_diff,
+        l4_gaps=l4gaps,
         stage1=dict(achieved=stage1_achieved, hooks=hooks, hook_self_check=hook_self,
-                    tail=dict(accepted=accepted)),
+                    tail=dict(accepted=accepted, target=target_layer)),
         g=g,
         timings=dict(total_ms=int((time.time() - t_start) * 1000)),
     )
@@ -1895,8 +2201,12 @@ def cmd_stage1(args):
     say("")
     say("## 7. 结果")
     say("  stage0 基线: " + ("100% 通过" if base["baseline_ok"] else "有 diff（见上）"))
-    say("  pa_compiler canonical 接受: " + str(len(accepted)) + "/4")
-    say("  stage1-frontend: " + ("达成" if stage1_achieved else "未达成"))
+    say("  pa_compiler canonical 接受: " + str(len(accepted)) + "/" + str(len(LAYERS)))
+    say("  stage1-frontend(" + target_layer + "): " +
+        ("达成" if stage1_achieved else "未达成"))
+    if l4gaps.get("available"):
+        say("  L4 typecheck 缺口: " + str(l4gaps["summary"]["gap_count"]) + " 项 " +
+            ", ".join(l4gaps["summary"]["gap_items"]))
     say("  报告: " + report_path)
     say("  总结: " + summary_path)
     say("  用时: %d ms" % summary["timings"]["total_ms"])
