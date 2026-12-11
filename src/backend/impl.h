@@ -246,7 +246,7 @@ public:
         // PYADAMAS_VECT_FASTFLOAT=1：浮点归约用 packed 累加（快、不保序）。
         void set_vect_fastfloat(bool v) { vect_fastfloat_ = v; }
         bool vect_fastfloat() const { return vect_fastfloat_; }
-        void set_inline_opt(bool v) { inline_opt_ = v; }  // PYADAMAS_INLINE_OPT，默认关
+        void set_inline_opt(bool v) { inline_opt_ = v; }  // PYADAMAS_INLINE_OPT，R52 起 -O2 默认开
         // dict[str, 标量]/set[str] 专用快入口（PYADAMAS_INLINE_STRDICT，默认开，R4b；=0 回退）：
         // 把 DictGet/DictSet/DictContains/DictTryGet/GetOr/GetOpt/Bump 的调用目标
         // 换成 runtime/rt_dict.c 的 pa_dict_*_str（chash 缓存 + 开放寻址探测

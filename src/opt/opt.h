@@ -8,7 +8,7 @@ namespace pyadamas {
 // opt_level >= 2 时运行常量折叠/分支化简/DCE。
 // loop_opt：整数循环优化位掩码（PYADAMAS_LOOP_OPT，默认 0 全关）。
 // bit0=跳转线程化 bit1=仿射IV边界检查消除 bit2=同块load去重。
-// inline_opt：内联/devirt 深化（PYADAMAS_INLINE_OPT，默认 false）。
+// inline_opt：内联/devirt 深化（PYADAMAS_INLINE_OPT，R52 起 -O2 默认 true，显式 =0 可关）。
 void optimize_ir(IRModule& m, int opt_level, int loop_opt = 0, bool inline_opt = false);
 
 // R26（opt/loop.cpp）：热循环里同一 list 的 data 指针（对象 +16）提升进

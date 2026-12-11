@@ -44,7 +44,7 @@ struct LowerOptions {
     int opt_level = 2;
     // 整数循环优化位掩码（PYADAMAS_LOOP_OPT，默认 0 全关）。见 opt/opt.h。
     int loop_opt = 0;
-    // 内联/devirt 深化开关（PYADAMAS_INLINE_OPT，默认 0 关）。见 opt/opt.h。
+    // 内联/devirt 深化开关（PYADAMAS_INLINE_OPT，R52 起 -O2 默认开、显式 =0 关）。见 opt/opt.h。
     bool inline_opt = false;
     // 只读借用槽细化（PYADAMAS_BORROW_OPT，默认 0 关）。见 lower/borrow.cpp。
     bool borrow_opt = false;

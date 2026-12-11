@@ -96,7 +96,7 @@
     // 总开关（--zero-cost-exc）：关闭时 prepare_eh_plan 直接返回，老路径 asm 不变。
     bool zero_cost_exc_ = true;
     bool ra_opt_ = false;    // RA_OPT：P1 跨调用提升 + P2 只读别名（backend/ra_opt.cpp），默认关
-    bool inline_opt_ = false;  // INLINE_OPT：内联/devirt 深化 + 入口对齐修复，默认关
+    bool inline_opt_ = false;  // INLINE_OPT：内联/devirt 深化 + 入口对齐修复（R52 起 -O2 默认开）
     void prepare_eh_plan(const IRFunction& f, const std::string& fname);  // 预扫描 EH 标记
     void emit_eh_directives_for_current();  // 发 .cfi_personality / .cfi_lsda
     // 发所有 LSDA + DW.ref（在 gen() 尾部、text 都发完之后）。
