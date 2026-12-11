@@ -598,6 +598,10 @@ def print_elem_op(ety: str) -> str:
         return "u64"
     if ety == "big":
         return "big"
+    # R48 P0：unknown 元素域（空 list 的洞未细化，如 list[unknown]）按 repr 打印
+    # （stage0 lower/print_seq.cpp print_elem 的 unknown 分支：pa_print_any_repr）。
+    if ety == "unknown":
+        return "any_repr"
     return ""
 
 
@@ -625,6 +629,9 @@ def gen_print_elem(m: IrMod, f: IrFn, ev: int, ety: str) -> None:
         bs: int = e_call_rt(m, f, "pa_big_str", IR_STR, [ev])
         rc_temp_push(m, f, bs)
         e_call_rt_void(m, f, "pa_print_str", [bs])
+        return
+    if mode == "any_repr":
+        e_call_rt_void(m, f, "pa_print_any_repr", [ev])
         return
     unsup("print sequence element " + ety)
 
@@ -1011,3 +1018,174 @@ def call_has_keywords(n: Node) -> int:
     return 0
 
 
+def refine_gelem(m: IrMod, env: Env, gi: int, et: str) -> None:
+    # 把一个 `list[unknown]` 全局的元素类型按使用证据细化（stage0 typecheck 的
+    # 洞回填在 -O0 canonical 子集里的可见形态）。证据未知/空串时不动。
+    if et == "" or et == "unknown":
+        return
+    cur: str = m.globals_t[gi]
+    if cur[0:5] != "list[":
+        return
+    inner: str = cur[5:len(cur) - 1]
+    if inner == "unknown":
+        m.globals_t[gi] = "list[" + et + "]"
+        env.set(m.globals_n[gi], m.globals_t[gi])
+        return
+    jt: str = infer_join(inner, et)
+    if jt != inner:
+        m.globals_t[gi] = "list[" + jt + "]"
+        env.set(m.globals_n[gi], m.globals_t[gi])
+
+
+def refine_expr(m: IrMod, env: Env, n: Node) -> None:
+    # 表达式侧的空 list 全局细化证据：
+    #   * g.append(x) / g.insert(i, x) / g.extend(list[T])
+    #   * 把 g 作为实参传给形参类型已知为 list[T] 的用户函数。
+    k: str = n.kind
+    if k == "CALL":
+        fk: list[Node] = grp(n, "func:")
+        args: list[Node] = maybe_grp(n, "args:")
+        if len(fk) == 1:
+            fn0: Node = fk[0]
+            if fn0.kind == "BIN" and fn0.head[0:11] == "Attribute(.":
+                recv: Node = fn0.kids[0]
+                if recv.kind == "LEAF" and recv.head[0:5] == "Name(":
+                    gn: str = head_args(recv.head)
+                    gi: int = gfind(m, gn)
+                    if gi >= 0 and m.globals_t[gi] == "list[unknown]":
+                        attr: str = method_attr_name(fn0)
+                        et: str = ""
+                        if attr == "append" and len(args) >= 1:
+                            et = expr_type(m, env, args[0])
+                        elif attr == "insert" and len(args) >= 2:
+                            et = expr_type(m, env, args[1])
+                        elif attr == "extend" and len(args) >= 1:
+                            at: str = expr_type(m, env, args[0])
+                            if at[0:5] == "list[":
+                                et = at[5:len(at) - 1]
+                        refine_gelem(m, env, gi, et)
+            elif fn0.kind == "LEAF" and fn0.head[0:5] == "Name(":
+                cnf: str = head_args(fn0.head)
+                fi: int = fn_find(m, cnf)
+                if fi > 0:
+                    pt: list[str] = m.fn_params[fi - 1]
+                    ai: int = 0
+                    while ai < len(pt) and ai < len(args):
+                        ag: Node = args[ai]
+                        if ag.kind == "LEAF" and ag.head[0:5] == "Name(" and pt[ai][0:5] == "list[":
+                            gia: int = gfind(m, head_args(ag.head))
+                            if gia >= 0:
+                                refine_gelem(m, env, gia, pt[ai][5:len(pt[ai]) - 1])
+                        ai += 1
+    i: int = 0
+    while i < len(n.kids):
+        refine_expr(m, env, n.kids[i])
+        i += 1
+    j: int = 0
+    while j < len(n.groups):
+        gk: list[Node] = n.groups[j].kids
+        ii: int = 0
+        while ii < len(gk):
+            refine_expr(m, env, gk[ii])
+            ii += 1
+        j += 1
+
+
+def refine_stmts(m: IrMod, env: Env, stmts: list[Node]) -> None:
+    i: int = 0
+    while i < len(stmts):
+        st: Node = stmts[i]
+        k: str = st.kind
+        if k == "LABELED":
+            h: str = st.head
+            if h == "Assign" or h[0:10] == "AugAssign(":
+                vals: list[Node] = maybe_grp(st, "value:")
+                vt: str = ""
+                if len(vals) == 1:
+                    vt = expr_type(m, env, vals[0])
+                    # `b = []` 自身不是细化证据（expr_type 的默认 int 只表示
+                    # 「洞未被填」）；重绑定成具体列表字面量才是证据。
+                    if is_empty_list_lit(vals[0]) == 1:
+                        vt = ""
+                j: int = 0
+                while j < len(st.groups):
+                    lab: str = st.groups[j].label
+                    if lab == "target:" and len(vt) > 0:
+                        tg: Node = st.groups[j].kids[0]
+                        if tg.kind == "LEAF" and tg.head[0:5] == "Name(":
+                            gi2: int = gfind(m, head_args(tg.head))
+                            if gi2 >= 0 and vt[0:5] == "list[":
+                                refine_gelem(m, env, gi2, vt[5:len(vt) - 1])
+                        elif tg.kind == "BIN" and tg.head == "Subscript" and len(tg.kids) == 2:
+                            base: Node = tg.kids[0]
+                            if base.kind == "LEAF" and base.head[0:5] == "Name(":
+                                refine_gelem(m, env, gfind(m, head_args(base.head)), vt)
+                    refine_expr(m, env, st.groups[j].kids[0])
+                    j += 1
+            else:
+                j = 0
+                while j < len(st.groups):
+                    refine_expr(m, env, st.groups[j].kids[0])
+                    j += 1
+        elif k == "IF":
+            j = 0
+            while j < len(st.groups):
+                lab2: str = st.groups[j].label
+                if lab2 == "body:" or lab2 == "orelse:":
+                    refine_stmts(m, env, st.groups[j].kids)
+                else:
+                    refine_expr(m, env, st.groups[j].kids[0])
+                j += 1
+        elif k == "WHILE":
+            refine_expr(m, env, grp(st, "cond:")[0])
+            refine_stmts(m, env, grp(st, "body:"))
+            og3: list[Node] = maybe_grp(st, "orelse:")
+            if len(og3) > 0:
+                refine_stmts(m, env, og3)
+        elif k == "FOR":
+            refine_expr(m, env, grp(st, "target:")[0])
+            refine_expr(m, env, grp(st, "iter:")[0])
+            refine_stmts(m, env, grp(st, "body:"))
+            og4: list[Node] = maybe_grp(st, "orelse:")
+            if len(og4) > 0:
+                refine_stmts(m, env, og4)
+        elif k == "TRY":
+            refine_stmts(m, env, grp(st, "body:"))
+            j = 0
+            while j < len(st.groups):
+                lab3: str = st.groups[j].label
+                if lab3[0:7] == "except " or lab3 == "finally:":
+                    refine_stmts(m, env, st.groups[j].kids)
+                j += 1
+            refine_stmts(m, env, st.elsebody)
+        elif k == "WITH":
+            j = 0
+            while j < len(st.kids):
+                refine_expr(m, env, st.kids[j])
+                j += 1
+            j = 0
+            while j < len(st.groups):
+                refine_stmts(m, env, st.groups[j].kids)
+                j += 1
+        elif k == "FUNCDEF" or k == "CLASSDEF":
+            pass
+        else:
+            j = 0
+            while j < len(st.groups):
+                refine_expr(m, env, st.groups[j].kids[0])
+                j += 1
+            # ExprStmt / Return / Raise 这类语句的表达式在 kids 里（parser
+            # 的 BIN 语句节点），也要走一遍细化证据扫描。
+            j = 0
+            while j < len(st.kids):
+                refine_expr(m, env, st.kids[j])
+                j += 1
+        i += 1
+
+
+def refine_empty_globals(m: IrMod, env: Env, stmts: list[Node]) -> None:
+    # 按模块级语句顺序收集 list[unknown] 全局的细化证据（stage0 typecheck 的
+    # 洞回填口径：append/insert/extend 的元素类型、已知 list[T] 形参的实参、
+    # 下标写/重绑定的值类型）。无证据时保持 list[unknown]（542_bisect_accept
+    # 里 `b = []` 只被未知签名函数消费，stage0 就停在 list[unknown]）。
+    refine_stmts(m, env, stmts)

@@ -791,6 +791,12 @@ def coerce(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
     # 典型来源：同一局部变量在两个分支里迭代 list[A] / list[B]。
     if ty_is_cls(from_ty) == 1 and ty_is_cls(to_ty) == 1:
         return v
+    # R48 P0：带 unknown 元素域的容器是 typecheck 的「洞」，赋给具体元素类型的
+    # 容器是**无指令**的（同一 8 字节堆指针；stage0 assignable 允许 unknown → 任意）。
+    # 典型：`b = []` 停在 list[unknown] 后传给形参 list[int] 的纯 Python 库函数。
+    if from_ty[0:5] == "list[" and to_ty[0:5] == "list[":
+        if from_ty[5:len(from_ty) - 1] == "unknown":
+            return v
     # R39 G10（P3 big）：stage0 convert_to 的 big 目标/来源分支。
     if to_ty == "big":
         if from_ty == "u64":
@@ -919,5 +925,4 @@ def e_const_int(m: IrMod, f: IrFn, v: int) -> int:
 def e_const_int_ty(m: IrMod, f: IrFn, v: int, ty: str) -> int:
     # stage0：常量在标注/期望类型下直接以该类型发射（u64 字面量 2^64-1 → -1）。
     return fn_def(m, f, ty, "const.int " + str(v))
-
 

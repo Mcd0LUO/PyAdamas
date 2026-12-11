@@ -73,16 +73,33 @@ POST_SPLIT_EDITS = {
     # from-import 降级），并接入 lower_mod/lower_expr/lower_call。
     # R46 pymod：lower 组新增 lower_pymod.py 段（纯 Python stdlib 源模块编译管线：
     # import.module + extern 全局 + 函数值间接调用）+ lower_mod/expr/call/ir 接入。
+    # R48 P0（p0ir）：模块级 except-as unknown 全局 + 模块 main 出口
+    # release_heap_slots；for-range 循环水位；空 list 洞细化（refine walker
+    # 从 lower_mod 移到 lower_op 以保持 <=1200 行）；list[unknown] coerce。
     "lower": ("R45 gateway + R46 pymod: lower_native.py + lower_pymod.py（纯 Python"
-               "模块编译管线）接入 lower_mod/expr/call/ir",
-               "0ea0550f3a643190"),
+               "模块编译管线）接入 lower_mod/expr/call/ir；R48 P0: except-as "
+               "unknown 全局/for-range 水位/空 list 洞细化/list[unknown] coerce",
+               "281a033019b1381f"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
     # 发射、extern 全局符号（mangle 模块前缀）、函数值间接调用（含栈实参）与
     # unknown-index 判定（全局类型含 unknown）。
-    "asm": ("R45 gateway + R46 pymod: import.module/extern 全局/间接调用发射",
-            "e0b81a8091c80511"),
+    # R48 P0（p0ir）：dunder 槽表 __del__ 槽号 + pa_has_del_classes 强符号；
+    # 常数除数 wide-pow2（2^31）物化 vreg 时的 andq/sarq 快路径；
+    # list[unknown] 的 elem_kind=3。
+    "asm": ("R45 gateway + R46 pymod: import.module/extern 全局/间接调用发射；"
+            "R48 P0: dunder 槽表/pa_has_del_classes + wide-pow2 常数除数 + "
+            "list[unknown] elem_kind",
+            "a6d233902d204cd6"),
+    # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
+    # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
+    # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环
+    # 水位 mark/cleanup；表达式节点行号（parser 组）在 lower_expr 消费。
+    "parser": ("R48 P0: PEP 758 except A, B: → TupleExpr；表达式节点 token 行号"
+                "元数据（parse_subscript_slice/looks_like_genexp 移入 parser_atom "
+                "保持 <=1200 行）",
+                "a31e339f5933da74"),
 }
 
 

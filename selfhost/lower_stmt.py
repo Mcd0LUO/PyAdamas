@@ -597,7 +597,12 @@ def gen_for(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     orelse: int = end
     if len(og) > 0:
         orelse = fn_new_block(f, "for.else")
-    fn_alloc(f)  # loop_mark（vreg 空洞）
+    # 循环水位 mark（stage0 lower_for）：body 入口 + incr/orelse/end 各一次
+    # cleanup；循环净 push 为 0 时整条脚手架删除（只留 vreg 空洞）。R48 P0：
+    # 循环体里产生临时堆值（try/except、str 转换等）时 stage0 保留水位，
+    # 此前 pa 恒删 → IR 不逐字节。
+    pushes_before_loop: int = f.rc_pushes
+    loop_mark: list[int] = rc_mark_emit(m, f)
     e_jump(m, f, cond)
     fn_switch(f, cond)
     cv: int = e_load_slot(m, f, ctr, IR_INT)
@@ -607,6 +612,7 @@ def gen_for(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     cc: int = e_cmp(m, f, cmp_kind, cv, stop)
     e_branch(m, f, cc, body, orelse)
     fn_switch(f, body)
+    rc_cleanup(m, f, loop_mark[0])
     iv: int = e_load_slot(m, f, ctr, IR_INT)
     gen_assign_to(m, f, env, tg, iv, IR_INT)
     f.loops_end.append(end)
@@ -617,17 +623,22 @@ def gen_for(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     if not fn_term(f):
         e_jump(m, f, incr)
     fn_switch(f, incr)
+    rc_cleanup(m, f, loop_mark[0])
     iv2: int = e_load_slot(m, f, ctr, IR_INT)
     step_v: int = e_const_int(m, f, step)
     iv3: int = e_bin(m, f, "add", iv2, step_v)
     e_store_slot(m, f, ctr, iv3)
     e_jump(m, f, cond)
     fn_switch(f, orelse)
+    rc_cleanup(m, f, loop_mark[0])
     if len(og) > 0:
         gen_stmts(m, f, env, og)
         if not fn_term(f):
             e_jump(m, f, end)
     fn_switch(f, end)
+    rc_cleanup(m, f, loop_mark[0])
+    if f.rc_pushes == pushes_before_loop:
+        rc_mark_erase(f, loop_mark)
 
 
 def gen_for_seq(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, iter_n: Node,
@@ -1052,5 +1063,4 @@ def store_exc_slot(m: IrMod, f: IrFn, s: int, v: int) -> None:
     old: int = e_load_slot(m, f, s, IR_EXC)
     e_store_slot(m, f, s, v)
     rc_dec(m, f, old)
-
 

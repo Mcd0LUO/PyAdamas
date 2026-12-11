@@ -298,7 +298,14 @@ def release_globals(m: IrMod, f: IrFn) -> None:
         ty: str = m.globals_t[gi]
         # R46：跨模块 extern 全局（debug 名含点号）的存储属于对方模块，
         # 出口不释放（stage0 release_globals 的 `if (g.external) continue`）。
-        if is_heap(ty) and m.globals_n[gi].find(".") < 0:
+        if m.globals_n[gi].find(".") >= 0:
+            gi += 1
+            continue
+        # stage0：unknown 全局可能装着非堆值，按注册表释放（R48 P0：模块级
+        # except-as 绑定名就是 unknown 全局）。
+        if ty == "unknown":
+            e_call_rt_void(m, f, "pa_rc_dec_unknown", [e_load_global(m, f, gi, ty)])
+        elif is_heap(ty):
             rc_dec(m, f, e_load_global(m, f, gi, ty))
         gi += 1
 

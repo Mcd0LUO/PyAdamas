@@ -237,10 +237,20 @@ class Parser:
             etype: Node = Node()
             if not self.at(':'):
                 etype = self.parse_namedexpr()
-                while self.at(','):
-                    self.adv()
-                    self.parse_namedexpr()
-                if self.at('as'):
+                # PEP 758（3.14）：`except A, B:` 不带 as 时可省括号，按
+                # TupleExpr 交给 lower（stage0 syntax/stmt.cpp 同口径）：
+                # `except A, B as e:` 仍是 Python 2 写法，必须报错。
+                if self.at(',') and not self.at('as'):
+                    et: Node = new_node('SEQ', 'Tuple')
+                    et.kids.append(etype)
+                    while self.at(','):
+                        self.adv()
+                        et.kids.append(self.parse_namedexpr())
+                    if self.at('as'):
+                        raise ValueError("'except A, B as e' is not valid Python; "
+                                         "write 'except (A, B) as e'")
+                    etype = et
+                elif self.at('as'):
                     self.adv()
                     ename = self.expect('NAME').text
             self.expect(':')
@@ -759,10 +769,12 @@ class Parser:
 
     # ────────── 表达式 ──────────
     def parse_expr_list(self) -> Node:
+        ln0: int = self.cur().line
         first: Node = self.parse_namedexpr()
         if not self.at(','):
             return first
         t: Node = new_node('SEQ', 'Tuple')
+        t.line = ln0
         t.kids.append(first)
         while self.eat(','):
             if self.at_expr_end():
@@ -773,6 +785,7 @@ class Parser:
     def parse_namedexpr(self) -> Node:
         if self.cur().kind == 'NAME' and self.pk(1).kind == ':=':
             n: Node = new_node('BIN', 'NamedExpr')
+            n.line = self.cur().line
             n.kids.append(new_node('LEAF', 'Name(' + self.adv().text + ')'))
             self.adv()
             n.kids.append(self.parse_namedexpr())
@@ -788,8 +801,10 @@ class Parser:
         body: Node = self.parse_or()
         if not self.at('if'):
             return body
+        ln_if: int = self.cur().line
         self.adv()
         n: Node = new_node('LABELED', 'IfExp')
+        n.line = ln_if
         test: Node = self.parse_or()
         self.expect('else')
         orelse: Node = self.parse_ifexp()
@@ -799,8 +814,10 @@ class Parser:
         return n
 
     def parse_lambda(self) -> Node:
+        ln_lam: int = self.cur().line
         self.adv()
         n: Node = new_node('LAMBDA', 'Lambda')
+        n.line = ln_lam
         if not self.at(':'):
             linfo: tuple[list[ArgRec], list[Node], list[Node]] = self.parse_lambda_params()
             n.args_info = linfo[0]
@@ -859,7 +876,9 @@ class Parser:
         first: Node = self.parse_and()
         if not self.at('or'):
             return first
+        ln_or: int = self.cur().line
         n: Node = new_node('BIN', 'BoolOp(or)')
+        n.line = ln_or
         n.kids.append(first)
         cnt: int = 0
         while self.eat('or'):
@@ -872,7 +891,9 @@ class Parser:
         first: Node = self.parse_not()
         if not self.at('and'):
             return first
+        ln_and: int = self.cur().line
         n: Node = new_node('BIN', 'BoolOp(and)')
+        n.line = ln_and
         n.kids.append(first)
         cnt_a: int = 0
         while self.eat('and'):
@@ -883,8 +904,10 @@ class Parser:
 
     def parse_not(self) -> Node:
         if self.at('not'):
+            ln_not: int = self.cur().line
             self.adv()
             n: Node = new_node('BIN', 'UnaryOp(not)')
+            n.line = ln_not
             n.kids.append(self.parse_not())
             return n
         return self.parse_comparison()
@@ -926,6 +949,7 @@ class Parser:
         if len(ops) == 0:
             return left
         n: Node = new_node('CMP', 'Compare')
+        n.line = left.line
         n.kids.append(left)
         for c in comps:
             n.kids.append(c)
@@ -938,8 +962,9 @@ class Parser:
         while self.at('|'):
             cnt_b += 1
             self.chain_guard(cnt_b)
+            ln_b: int = self.cur().line
             op: str = self.adv().kind
-            lhs = self.mk_binop(op, lhs, self.parse_bitxor())
+            lhs = self.mk_binop(op, lhs, self.parse_bitxor(), ln_b)
         return lhs
 
     def parse_bitxor(self) -> Node:
@@ -948,8 +973,9 @@ class Parser:
         while self.at('^'):
             cnt_x += 1
             self.chain_guard(cnt_x)
+            ln_x: int = self.cur().line
             op: str = self.adv().kind
-            lhs = self.mk_binop(op, lhs, self.parse_bitand())
+            lhs = self.mk_binop(op, lhs, self.parse_bitand(), ln_x)
         return lhs
 
     def parse_bitand(self) -> Node:
@@ -958,8 +984,9 @@ class Parser:
         while self.at('&'):
             cnt_an += 1
             self.chain_guard(cnt_an)
+            ln_an: int = self.cur().line
             op: str = self.adv().kind
-            lhs = self.mk_binop(op, lhs, self.parse_shift())
+            lhs = self.mk_binop(op, lhs, self.parse_shift(), ln_an)
         return lhs
 
     def parse_shift(self) -> Node:
@@ -968,8 +995,9 @@ class Parser:
         while self.at('<<') or self.at('>>'):
             cnt_s += 1
             self.chain_guard(cnt_s)
+            ln_s: int = self.cur().line
             op: str = self.adv().kind
-            lhs = self.mk_binop(op, lhs, self.parse_arith())
+            lhs = self.mk_binop(op, lhs, self.parse_arith(), ln_s)
         return lhs
 
     def parse_arith(self) -> Node:
@@ -978,8 +1006,9 @@ class Parser:
         while self.at('+') or self.at('-') or self.at('@'):
             cnt_ar += 1
             self.chain_guard(cnt_ar)
+            ln_ar: int = self.cur().line
             op: str = self.adv().kind
-            lhs = self.mk_binop(op, lhs, self.parse_term())
+            lhs = self.mk_binop(op, lhs, self.parse_term(), ln_ar)
         return lhs
 
     def parse_term(self) -> Node:
@@ -988,12 +1017,15 @@ class Parser:
         while self.at('*') or self.at('/') or self.at('//') or self.at('%'):
             cnt_t += 1
             self.chain_guard(cnt_t)
+            ln_t: int = self.cur().line
             op: str = self.adv().kind
-            lhs = self.mk_binop(op, lhs, self.parse_factor())
+            lhs = self.mk_binop(op, lhs, self.parse_factor(), ln_t)
         return lhs
 
-    def mk_binop(self, op: str, l: Node, r: Node) -> Node:
+    def mk_binop(self, op: str, l: Node, r: Node, ln: int) -> Node:
         n: Node = new_node('BIN', 'BinOp(' + op + ')')
+        # stage0 syntax/expr.cpp：BinOp 的行号 = 运算符 token 的行。
+        n.line = ln
         n.kids.append(l)
         n.kids.append(r)
         return n
@@ -1005,7 +1037,7 @@ class Parser:
         if cnt > 800:
             raise ValueError('expression nested too deeply')
 
-    def mk_unary(self, op: str, operand: Node) -> Node:
+    def mk_unary(self, op: str, operand: Node, ln: int) -> Node:
         if (op == '-' or op == '+') and operand.kind == 'LEAF':
             h: str = operand.head
             if h.startswith('Constant(big '):
@@ -1015,28 +1047,36 @@ class Parser:
                         body = body[1:]
                     else:
                         body = '-' + body
-                return new_node('LEAF', 'Constant(big ' + body + ')')
+                bign: Node = new_node('LEAF', 'Constant(big ' + body + ')')
+                bign.line = ln
+                return bign
         n: Node = new_node('BIN', 'UnaryOp(' + op + ')')
+        # stage0 syntax/expr.cpp：一元节点的行号 = 运算符 token 的行。
+        n.line = ln
         n.kids.append(operand)
         return n
 
     def parse_factor(self) -> Node:
         if self.at('+') or self.at('-') or self.at('~'):
+            ln_f: int = self.cur().line
             op: str = self.adv().kind
-            return self.mk_unary(op, self.parse_factor())
+            return self.mk_unary(op, self.parse_factor(), ln_f)
         return self.parse_power()
 
     def parse_power(self) -> Node:
         base: Node = self.parse_await()
         if self.at('**'):
+            ln_p: int = self.cur().line
             self.adv()
-            return self.mk_binop('**', base, self.parse_factor())
+            return self.mk_binop('**', base, self.parse_factor(), ln_p)
         return base
 
     def parse_await(self) -> Node:
         if self.at('await'):
+            ln_aw: int = self.cur().line
             self.adv()
             n: Node = new_node('BIN', 'Await')
+            n.line = ln_aw
             n.kids.append(self.parse_primary())
             return n
         return self.parse_primary()
@@ -1045,8 +1085,10 @@ class Parser:
         e: Node = self.parse_atom()
         while True:
             if self.at('('):
+                ln_call: int = self.cur().line
                 self.adv()
                 call: Node = new_node('CALL', 'Call')
+                call.line = ln_call
                 call.kids.append(e)
                 add_group(call, 'func:', call.kids)
                 call.kids = []
@@ -1060,8 +1102,10 @@ class Parser:
                     else:
                         while True:
                             if self.at('*'):
+                                ln_st: int = self.cur().line
                                 self.adv()
                                 st: Node = new_node('BIN', 'Starred')
+                                st.line = ln_st
                                 st.kids.append(self.parse_namedexpr())
                                 call.kids.append(st)
                             elif self.at('**'):
@@ -1094,81 +1138,22 @@ class Parser:
                 call.kids = []
                 e = self.maybe_func_arrow(call)
             elif self.at('['):
+                ln_sub: int = self.cur().line
                 self.adv()
                 sub: Node = new_node('BIN', 'Subscript')
+                sub.line = ln_sub
                 sub.kids.append(e)
                 sub.kids.append(self.parse_subscript_slice())
                 self.expect(']')
                 e = sub
             elif self.at('.'):
+                ln_attr: int = self.cur().line
                 self.adv()
                 attr: str = self.expect('NAME').text
                 at_node: Node = new_node('BIN', 'Attribute(.' + attr + ')')
+                at_node.line = ln_attr
                 at_node.kids.append(e)
                 e = at_node
             else:
                 break
         return e
-
-    def parse_subscript_slice(self) -> Node:
-        first: Node = Node()
-        has_first: bool = False
-        if not self.at(':'):
-            first = self.parse_namedexpr()
-            has_first = True
-        if self.at(':'):
-            self.adv()
-            s: Node = new_node('LABELED', 'Slice')
-            if has_first:
-                one_group(s, 'lower:', first)
-            if not (self.at(']') or self.at(':') or self.at(',')):
-                one_group(s, 'upper:', self.parse_namedexpr())
-            if self.eat(':'):
-                if not (self.at(']') or self.at(',')):
-                    one_group(s, 'step:', self.parse_namedexpr())
-            first = s
-            has_first = True
-        if not self.at(','):
-            return first
-        t: Node = new_node('SEQ', 'Tuple')
-        t.kids.append(first)
-        while self.eat(','):
-            if self.at(']'):
-                break
-            item: Node = Node()
-            has_item: bool = False
-            if not self.at(':'):
-                item = self.parse_namedexpr()
-                has_item = True
-            if self.at(':'):
-                self.adv()
-                s2: Node = new_node('LABELED', 'Slice')
-                if has_item:
-                    one_group(s2, 'lower:', item)
-                if not (self.at(']') or self.at(':') or self.at(',')):
-                    one_group(s2, 'upper:', self.parse_namedexpr())
-                if self.eat(':'):
-                    if not (self.at(']') or self.at(',')):
-                        one_group(s2, 'step:', self.parse_namedexpr())
-                item = s2
-            t.kids.append(item)
-        return t
-
-    def looks_like_genexp(self) -> bool:
-        depth: int = 0
-        i: int = self.pos
-        while i < len(self.toks):
-            k: str = self.toks[i].kind
-            if k == '(' or k == '[' or k == '{':
-                depth += 1
-            elif k == ')' or k == ']' or k == '}':
-                if depth == 0:
-                    return False
-                depth -= 1
-            elif k == 'for' and depth == 0:
-                return True
-            elif k == 'END':
-                return False
-            i += 1
-        return False
-

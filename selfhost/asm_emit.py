@@ -158,6 +158,8 @@ def is_print_rt(name: str) -> int:
         return 1
     if name == "pa_print_any":
         return 1
+    if name == "pa_print_any_repr":
+        return 1
     return 0
 
 
@@ -449,6 +451,13 @@ def gen_call_rt(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         return
     if ins.rt == "pa_rc_mark":
         emit_rc_mark(st, f, ins)
+        return
+    # R48 P0：unknown 域的 RC 三入口（stage0 backend/call_rt.cpp 的普通编组：
+    # 单实参进 %rdi，void 返回；-O0 tags 关闭时就是一条直调）。
+    if (ins.rt == "pa_rc_inc_unknown" or ins.rt == "pa_rc_dec_unknown" or
+            ins.rt == "pa_rc_temp_unknown"):
+        emit2(st, "movq", src_mop(f, st, ins.uses[0]), ARG_REGS[0])
+        emit1(st, "call", ins.rt)
         return
     if ins.rt == "pa_rc_cleanup":
         emit_rc_cleanup(st, f, ins)
@@ -876,4 +885,3 @@ def gen_len(st: EmitState, f: Func, ins: Inst) -> None:
     d: str = dst_mop(f, st, ins.dst)
     if d != "%rax":
         emit2(st, "movq", "%rax", d)
-

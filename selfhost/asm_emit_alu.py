@@ -537,10 +537,24 @@ def gen_div_const(st: EmitState, f: Func, ins: Inst, mode: int, sa: str, sb: str
     # 返回 1 = 已发射（结果在 %rax）；0 = 走通用 idivq 路径。
     sv: list[int] = imm_parse(sb)
     if sv[0] == 0:
+        # R48 P0：R35 DIVPOW2WIDE —— 除数不一定以立即数操作数出现：超出 imm32
+        # 的常量（典型 2^31）会被物化成寄存器/槽的 ConstInt vreg。定义唯一且是
+        # ConstInt 时按同一常量处理，才能把 `% 2147483648` 从 idivq 降成一条 AND
+        # （stage0 backend/div_const.cpp gen_div_const 同判据）。
+        if len(ins.uses) < 2:
+            return 0
+        bv: int = ins.uses[1]
+        if bv < 0 or bv >= len(f.cdef_val) or f.cdef_val[bv] == -1:
+            return 0
+        d: int = f.cdef_val[bv]
+    else:
+        d: int = sv[1]
+    if d == 0 or d == -1 or d == -9223372036854775807 - 1:
         return 0
-    d: int = sv[1]
-    if d == 0 or d == -1:
-        return 0
+    if d < -2147483648 or d > 2147483647:
+        # 只有正 2 的幂放宽到 2^31（掩码 d-1 仍可用 imm32 编码）。
+        if not (d > 0 and d <= 2147483648 and (d & (d - 1)) == 0):
+            return 0
     if mode == DIV_MODE_MOD and d == 1:
         emit2(st, "xorq", "%rax", "%rax")
         return 1
@@ -1122,5 +1136,4 @@ def gen_cmp_branch(st: EmitState, f: Func, ins: Inst, br: Inst) -> None:
     else:
         emit1(st, CMP_JCC[ins.ival], block_label(f.idx, br.tgt))
     emit1(st, "jmp", block_label(f.idx, br.tgt2))
-
 
