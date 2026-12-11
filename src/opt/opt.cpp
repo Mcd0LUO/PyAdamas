@@ -25,6 +25,20 @@ bool no_inline_chain_on() {
     return on;
 }
 
+// R52 实验：self_unroll 层数（PYADAMAS_SELF_UNROLL_LAYERS，默认 1 = 原单层展开，
+// 产物与改动前逐字节相同；=2 只对已单层展开过的函数再展开一层，12 基准里仅 fib
+// 命中）。仅用于 fib 专项 A/B，正式默认值仍为 1。
+int self_unroll_layers() {
+    static const int layers = [] {
+        const char* e = std::getenv("PYADAMAS_SELF_UNROLL_LAYERS");
+        if (e == nullptr || e[0] == '\0') return 1;
+        const int v = e[0] - '0';
+        if (v < 1) return 1;
+        return v > 2 ? 2 : v;
+    }();
+    return layers;
+}
+
 }  // namespace
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -374,10 +388,17 @@ void optimize_ir(IRModule& m, int opt_level, int loop_opt, bool inline_opt) {
     // INLINE_OPT P3：纯标量自递归单层展开（fib 形态）。放在两轮常规内联
     // 之后、LICM 之前：展开只此一遍，克隆体里的自调用保留为 call，不会再
     // 次命中（常规内联对递归 callee 本就跳过）。
+    // R52 实验（PYADAMAS_SELF_UNROLL_LAYERS=2）：对第一次命中的函数再做一层
+    // 展开（更少调用、更多代码）；默认 1 = 原单层行为逐字节不变。
     if (inline_opt) {
+        const int layers = self_unroll_layers();
         for (size_t i = 0; i < m.funcs.size(); ++i)
             opt_stats_run("self_unroll", *m.funcs[i], [&] {
-                self_unroll_function(m, *m.funcs[i], static_cast<int>(i));
+                if (!self_unroll_function(m, *m.funcs[i], static_cast<int>(i), 1))
+                    return;
+                for (int layer = 2; layer <= layers; ++layer)
+                    if (!self_unroll_function(m, *m.funcs[i], static_cast<int>(i), layer))
+                        break;
             });
     }
 
