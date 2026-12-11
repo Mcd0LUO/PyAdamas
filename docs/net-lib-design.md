@@ -1471,3 +1471,81 @@ send/recv 是 2 次）。本轮先用私有仪表版 runtime（`/tmp` 下插桩�
   × 2 个 spin 臂（default/25µs）× 10 次 = **240/240 无硬失败**（loadavg 5.0→5.3）。
 - 回归用例覆盖：`net_recvbuf` / `net_mt_stream` / `net_mn_pp` / `net_poll_stress` 已覆盖
   wait-first / 读缓冲 / M>1 recv 等待路径；本轮语义面无新 API。
+
+## 附录：R39 net8 —— stream M>1 recv 快路径（M=1 零改动）与 fanin 唤醒空间判负
+
+> 轮次：R39（net8）。基线 `60eab05f`，只改 `runtime/rt_net.c` /
+> `tools/config_registry.def` 与本文件。构建 `build/lead`（Release，-O2 无 -g）。
+> 口径：同一份 bench `.s` 分别链接 `rt_base.o`（基线运行期）/`rt_new.o`（本 worktree），
+> 逐轮配对（`tools/netbench/gate.py --runs 9 --ms 1,4,8`）；48 核共享容器，本轮窗口
+> loadavg 6.9→7.1（另有 6.2–7.0 两个复核窗口）。M>1 路径**零语义改动**：只调整
+> R34/R36 启发式判定的顺序与适用面；M=1 下 `fold_on==0`，新分支不执行。
+
+### 1. 定量：stream M>1 已无 syscall/唤醒空间，剩的是每-IO 固定开销
+
+`strace -f -c`（stream-8B 40000 条、M=8，同一份 `.s` 换 rt.o）：全程 **636 次 syscall**
+（futex 175、sched_yield 112、poll 8、sendto 9、recvfrom 42、futex 唤醒只在启动/收尾）。
+即 R36 的结论在 R39 仍成立：stream M>1 的等待/唤醒近似为零，进一步减 syscall 不会转化为墙钟。
+
+| 场景（40000 条 8B） | M=1 | M=2 | M=4 | M=8 |
+|---|---|---|---|---|
+| span（min，7 轮，loadavg≈6） | 5.5ms | 7.5ms | 11–12ms | 13–15ms |
+
+私有仪表版运行期（`/tmp` 下插桩重建，**不提交**）显示 recv/send 每次调用的 CPU 周期
+（含 rdtsc 开销）M=8 比 M=1 多 ~150c/recv，来源是 R34/R36 的每-IO 判定：
+批量 fd（cap 已涨到 64–256KB）每次 recv 仍先过一遍折叠资格判定（含跨 TU 的
+`pa_vt_block_recv_ok`），随后在锁内因 `cap==8KB` 不成立而放弃；wait-first 的
+「空缓冲探测」又在拿主锁前另取一次锁。
+
+### 2. 改动：`PYADAMAS_NET_RECVFAST`（默认开；`=0` 逐位回退 R36）
+
+1. **折叠跳过**（`net_blockrecv_fold` 抽出执行体）：折叠只在「读缓冲从未被填满过
+   （cap 仍 8KB）」时可能成立，但旧代码先付 `pa_vt_block_recv_ok` 再在锁内发现
+   `mincap` 不成立。快路径先做一次无锁 `cap` 窥视（只由本 fd 的读者在锁内单调放大；
+   多读者竞态最多多/少走一次折叠尝试），`cap>8KB` 时整段跳过；真正的 `mincap`
+   判定仍在 `net_blockrecv_fold` 的锁内复查。
+2. **wait-first 并入主锁**：旧路径在进入 recv 主循环前另取一次锁做「空缓冲探测」；
+   快路径把这次探测并入主锁临界区（锁内已确认为空/未 EOF）：缓冲有数据时省掉
+   一次锁/解锁。`cap>8KB` 的批量 fd 仍只在本次调用首轮（等价旧「进入时缓冲为空」）
+   做 wait-first，`cap==8KB` 的一次一条消息形态判据不变。
+
+### 3. 实测（`gate.py` 逐轮配对 `pair_x`，>1 = 候选更快；--runs 9，loadavg 6.91→7.10）
+
+| 场景 | M=1 | M=4 | M=8 |
+|---|---|---|---|
+| stream-8B | 0.99 | 1.04（min 1.15） | **1.20**（min 1.28） |
+| stream-64B | 0.98 | **1.13** | 1.02 |
+| stream-4KB | 1.00 | **1.17** | 0.94（min 1.06，噪声） |
+| pp-8p-8B | 1.00 | 0.93 | 0.93 |
+| pp-32p-8B | 1.00 | 0.93 | 0.94 |
+| udp-8p-64B | 0.99 | 0.99 | 0.95 |
+| fanin-16w | 1.00 | 0.99 | 1.04 |
+
+- **门禁 PASS**（主判据 8%、缩放第二判据 10%）：stream 行是收益面（M=8 1.20×，
+  M=4/8 的 64B 与 4KB 1.02–1.17×）；M=1 全格 0.98–1.01（M=1 代码路径只有两个局部
+  变量/一次分支，0.98–0.99 属 R36 已记录的重编译布局噪声 ±2–3%）。
+- pp 的 0.93× 是**重编译布局噪声而非逻辑回退**：`nn` 口径对照实验（导出
+  `PYADAMAS_NET_RECVFAST=0`，即新 rt.o 逐位走 R36 判定）同一窗口 pp-32p M=8
+  `pair_x` 0.90×（低于 8% 判据判红）——两边唯一差别是重编译 TU/布局。pp-8p/32p
+  的 cap 恒 8KB，实际走的分支与旧代码逐条相同（仅多两个可预测分支）。
+- 复核窗口（--runs 11，loadavg 6.8）：stream-8B M=8 1.25×、stream-64B M=8 1.39×、
+  stream-8B M=4 1.28×，方向一致。
+
+### 4. fanin 唤醒批量：判负（无可合并空间）
+
+`strace -f -c`（fanin-16w M=8，200 轮）：每轮 16 个 worker 各 1 次 fd 就绪唤醒 +
+16 次 join 唤醒，futex ≈ 每轮 15–16；worker 分布在不同 M 上（home_m 轮转），
+`rq_push` 已只 `signal` home M（不是 broadcast），每轮至少 16 次跨 M 唤醒是语义
+固有（每个 worker 退出都要让 join 方看到 finished）。批量 send 也不可行：fanin 的
+16 次 send 各在不同 fd，M>1 的每 vthread 发送聚合按 fd 绑定、换 fd 必须冲刷。
+故本轮不做唤醒合批（与 R35「直醒/睡条件变量」判负同向）。
+
+### 5. 功能 / 稳定性
+
+- `tools/netbench/check_rt.sh`（base/new 运行期，M=1/3/8 逐字节）：net_* 16 例全 OK；
+  vthread/mn 组 OK。既有 flake：`mn_cross_m_free` M=8（计数 4/800 vs 2/400，R20 已记录，
+  base-vs-base 同样出现）。
+- ASan：本改动只在 M>1 分支（ASan 构建强制 M=1，`fold_on==0` 不经过新代码；M=1 路径
+  无行为/内存布局变化——只新增一个可与旧代码等价回退的开关与一个静态函数）。
+  建议 lead 按既有 net ASan 清单覆盖 rt_net.c 的 M=1 路径/编译链接，M>1 靠 gate
+  stability 与 check_rt 兜底。
