@@ -317,11 +317,23 @@ fi
 # tools/selfhost_splice.py gen 生成（含拆分边界去重/重名校验）。[1/8] 的默认 R39 文件
 # 列表是固定点达成前的子集（不含 typecheck/lexer/desugar），不能用于闸门判据。
 l5_source_fingerprint() {
-  local f
+  # R48：旧口径只哈希 R39 前的文件名，拆段后（lower_mod/lower_op/parser_parse…）
+  # 的改动不会改变指纹 → --fixedpoint 会错误 cache hit。现改为从 manifest 的
+  # COMPILER_GROUPS 全量枚举 L5 输入段（唯一拼接来源），并纳入 manifest/splice 自身。
+  local f files
+  files=$(python3 -c "
+import sys
+sys.path.insert(0, '$ROOT/tools')
+import selfhost_manifest as m
+for g in m.COMPILER_GROUPS:
+    for f in m.group_files(g):
+        print(f)
+")
   {
     sha_of "$ROOT/tools/selfhost_splice.py"
-    for f in lexer parser desugar typecheck asm_parse asm_analysis asm_emit asm lower_base lower_expr lower_stmt ir_model opt_fold opt_licm opt_bce pa_compiler; do
-      sha_of "$ROOT/selfhost/$f.py"
+    sha_of "$ROOT/tools/selfhost_manifest.py"
+    for f in $files; do
+      sha_of "$ROOT/selfhost/$f"
     done
   } | sha256sum | cut -d' ' -f1
 }
@@ -329,7 +341,7 @@ l5_source_fingerprint() {
 # 注意 harness_sha 包含本脚本自身（改判据/阈值/等价实现即失效重跑）。
 fixedpoint_fingerprint() {
   {
-    echo "schema=r43-fixedpoint-1"
+    echo "schema=r48-fixedpoint-2"
     echo "harness_sha=$(sha_of "$ROOT/tools/bootstrap_fixedpoint2.sh")"
     echo "stage0_sha=$(sha_of "$STAGE0")"
     echo "rt_o_sha=$(sha_of "$RT_O")"
