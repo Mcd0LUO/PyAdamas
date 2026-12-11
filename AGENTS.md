@@ -21,6 +21,16 @@
 
 ## 2. 构建与闸门
 
+> **R39 起日常合并优先用 `--merge`（改动面驱动分层闸门）；`--full` 只留给轮末/发版。**
+> ```bash
+> bash tools/checkall.sh --merge          # 日常：T0 总是 + 按 diff 命中 T1/T2/T3/T4
+> bash tools/checkall.sh --merge --plan   # 只看分层计划（不跑）
+> bash tools/checkall.sh --merge --full   # T5：full + net + 全套自举 + pin/realistic
+> ```
+> 分层：T0 quick（~60s，改文档/tools/bench 即只跑这层）；T1 codegen（src/、CMake；+difftest/bench-12x4）；
+> T2 runtime（runtime/；+ASan 全量）；T3 net（rt_net/vthread；+net 门禁）；T4 selfhost（按文件映射单 harness）；
+> T5 显式 --full。未知路径保守升级 T1，不会静默跳过。
+
 ```bash
 # 构建（增量，改 C++ 后约 30 秒）
 cmake -S . -B build/lead -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build/lead -j8

@@ -1097,9 +1097,12 @@ merge_classify() {
             tests/*|stdlib/*)
                 SUITE_FULL_FORCE=1; tier_why T0-FULL-SUITE "$f" ;;
             bench/*)
-                TIER1=1; tier_why T1 "$f" ;;
+                # 基准脚本/README 改动：不影响编译器正确性；bench-12x4 由 T1 代码改动触发的
+                # 那一轮覆盖（bench 脚本自身要重新量数据时手工跑 run_compare/run_realistic）。
+                tier_why T0 "$f" ;;
             tools/*)
-                TIER1=1; tier_why T1 "$f" ;;
+                # 工具脚本（非 selfhost harness）：不触发 difftest；如改了基准脚本见 bench/*。
+                tier_why T0 "$f" ;;
             *)
                 UNKNOWN_FILES+=("$f"); TIER1=1; tier_why T1 "(未知)$f" ;;
         esac
