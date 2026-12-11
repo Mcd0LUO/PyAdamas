@@ -3038,3 +3038,133 @@ PYADAMAS_BIN=$PWD/build/c1/pyadamas SUITE_BUILD_DIR=/tmp/tuhot-gate \
 ```
 
 
+
+## 30. R39：`native_sigs.cpp` 单 TU 733 行按功能拆分 + clean J16 复评
+
+### 30.1 口径与基线
+
+- 源码：独立 worktree `/src/luo-proj/.wt/p49-nsplit`（分支 `p49-nsplit`）@ `60eab05f`；
+  对照树 `/src/luo-proj/.wt/p49-nsplit-base`（detached，@ 同 commit）；
+- 构建：两棵树各自的私有目录 `build/ns`，`-DCMAKE_BUILD_TYPE=Release`（`-O2 -DNDEBUG`）、
+  `-DPYADAMAS_USE_CCACHE=OFF`；**不碰 `build/lead`**；GCC 15.2.0 / CMake 4.2.3 /
+  Ninja 1.13.2，48 逻辑核；
+- 多租户：clean 配对为两棵树**同窗口并发**（各 `-j16`）；热 TU 为两棵树**同窗口交替**；
+  窗口 load 在 7–40 波动，逐表注记。
+
+### 30.2 拆分结构（行为逐字节不变）
+
+R38b 把 `native_sigs.h` 的 inline 链下沉成唯一的 733 行 TU `cimport/native_sigs.cpp`
+（§28.3a）。R39 按**依赖边界**把它拆成两个 TU + 一个内部模型头：
+
+| 文件 | 行数 | 职责 | 依赖 |
+|---|---|---|---|
+| `src/cimport/native_sigs_impl.h` | 102 | 内部中间表示 `SigParam/SigFunc/SigClass/ModuleSig` + `load()` 声明 | 只 `native_sigs.h` + 模型头 |
+| `src/cimport/native_sigs_parse.cpp` | 512 | 读文件/路径防护、pydecl 解析、`DeclParser`、运行期符号反查、`thread_local` 解析缓存、`load()` | pydecl/syntax/annotation/filesystem（重） |
+| `src/cimport/native_sigs.cpp` | 188 | `declared_class_type`（声明类→TyKind）、`make_func_info`、对外接口（`class_info`/`module_info`/…） | 模型头（轻） |
+
+- 拆的是**函数与依赖**，不是语义：解析结果、缓存键、错误文案与退出路径、`thread_local`
+  语义逐字不变；`load()` 变成跨 TU 外部符号（不再内联进各个对外函数）；
+  `declared_class_type`/`make_func_info` 收进匿名 namespace（原本也只有本 TU 用）；
+- C++ TU 数 237 → 238（`CMakeLists.txt` +1 个 .cpp）；`docs/arch/00-overview.md` 的规模
+  数字同步（238 cpp / 102252 行 / 105 短 cpp，`tools/check_doc_numbers.py` 通过）；
+- 没有新开关、没有改默认值、没有 benchmark 特判。
+
+### 30.3 单点增量（静载隔离 + 热 TU 同窗口配对）
+
+静载单 TU 编译（直接复用 compile_commands 命令，无 ccache，串行 3 轮取中位）：
+
+| TU | 改前 | 改后 | Δ |
+|---|---|---|---|
+| `cimport/native_sigs.cpp`（单 TU 版） | **8.44 s**（8.39/8.53/8.44） | 拆为下两行 | — |
+| `cimport/native_sigs_parse.cpp` | — | **6.92 s**（6.89/6.94/6.92） | −18% vs 8.44 |
+| `cimport/native_sigs.cpp`（编译器视图） | — | **3.50 s**（3.50/3.52/3.50） | −59% vs 8.44 |
+| `opt/cse.cpp`（中位 TU 对照） | 2.99 s（2.97/3.01） | 2.99 s | 0 |
+
+热 TU（`touch <file>` + `cmake --build build/ns -j16`，两棵树同窗口交替 2 轮；
+WALL 含链接，TU 取自 `.ninja_log`）：
+
+| 编辑对象 | 改前 WALL / TU | 改后 WALL / TU | ΔWALL |
+|---|---|---|---|
+| 编译器视图 / 类型映射（`native_sigs.cpp`） | 8.80/8.83 s，TU 8.28/8.32 | **4.08/3.98 s，TU 3.56/3.47** | **−54%** |
+| 解析 / 诊断（`native_sigs_parse.cpp`） | 同上 | 7.59/7.51 s，TU 7.08/6.98 | −14% |
+| 中位 TU 对照（`opt/cse.cpp`） | 3.57/3.49 s，TU 3.05/2.98 | 3.52/3.51 s，TU 3.00/3.00 | 0（窗口稳定） |
+
+读法：**编辑延迟取决于改的是哪一半**——改原生类映射/对外接口 −54%（8.8→4.0 s），
+改声明文件解析 −14%（8.8→7.5 s）。拆 TU 不会把 parse TU 的 6.9 s 变成 0，它把
+「单点 8.8 s」变成两个更小的点（6.9 / 3.5 s）；代价是总首编 CPU 略升
+（8.44 → 10.42 s，+23%，= 多 1 个 TU 的公共头解析成本）。
+
+**顺带实测的排名**：静载下真正的 Top TU 是 `main.cpp`（9.18 s，9.41/8.95），
+`cimport/native_sigs.cpp` 8.44 s 排第 2，`backend/codegen.cpp` 6.39–6.48 s 排第 3。
+R38b §28 的「Top TU」是当时那批 TU 内的排名；下一步若继续追热 TU，应先看
+`main.cpp` / driver 头链，而不是 native_sigs。
+
+### 30.4 clean build J16：同窗口配对（2 轮 + 1 轮校准）与判定
+
+每轮两棵树同时 `rm -rf build/ns` + configure + `cmake --build -j16`（ccache 关）；
+`/usr/bin/time` 的 user+sys 为 CPU·s。校准轮是**同源码两棵树**，用于证明配对噪声：
+
+| 轮 | load 起始 → 结束 | 改前 WALL | 改后 WALL | 改前 CPU·s | 改后 CPU·s | ΔWALL | ΔCPU |
+|---|---|---|---|---|---|---|---|
+| 校准（同源码） | 7.3 → 40 | 199.80 | 199.87 | 3235.2 | 3227.2 | +0.04% | −0.25% |
+| R1 | 7.3 → 34 | 203.04 | 200.64 | 3134.7 | 3139.6 | −1.18% | +0.16% |
+| R2 | 34 → 40 | 191.20 | 189.45 | 3075.1 | 3095.4 | −0.92% | +0.66% |
+
+- 方向：wall 两轮都低 ~1%，CPU 两轮都高 0.2–0.7%（多的正是 parse TU 首编的公共头成本）；
+- 幅度：wall −1% 与同源码校准的 0.04% 相比方向一致，但 1.7–2.4 s 的绝对量仍小于
+  R34/R38b 观察到的跨窗口 ±2.5% 波动；**不声称 clean 提速**，判定 **clean J16 中性**
+  （不是回归，也不是提速）；
+- 干净构建里 native_sigs 的边时长（`.ninja_log`，同窗口并发口径）：改前 11.1–11.3 s；
+  改后 parse 9.3–11.0 s + api 6.0–8.1 s；287 个共同 TU 的逐 TU 中位比值
+  **0.998 / 1.009**（窗口噪声内，无系统性变化）；
+- 为什么 clean 不变：clean wall ≈ **全部 TU 的 CPU 总量 / 16**（本轮静载量级
+  ≈3100 CPU·s / 16 ≈ 195 s），单个 TU 再慢也不是关键路径；clean 下最大的边是
+  `main.cpp` 的 32–52 s，native_sigs 的 11 s 只是并行池里的一格。
+
+### 30.5 取舍矩阵与结论（**保留拆分**；clean 目标降级为「本阶段不追」）
+
+| 口径 | R38b 单 TU（733 行） | R39 拆 2 TU（本分支） | 取舍 |
+|---|---|---|---|
+| clean J16 wall | 基线 | −0.9%～−1.2%（≈噪声，§30.4） | 不是保留理由，也不是反对理由 |
+| clean J16 CPU | 基线 | +0.2%～+0.7%（多 1 TU 公共头） | 代价 <1%，可接受 |
+| 编辑原生类映射/接口（热 TU） | 8.8 s | **4.0 s** | **主收益：保留** |
+| 编辑解析/诊断（热 TU） | 8.8 s | 7.5 s | 次收益 |
+| Top 热 TU | 8.4 s（第 2；main.cpp 9.2 s 第 1） | 6.9 s | 单点下降但未消失 |
+| 行为 | — | 18/18 asm + 8/8 可执行 sha256 逐字节相同（§30.6） | 无回退 |
+
+结论：
+
+1. **保留**按依赖边界的 2 TU 拆分：clean 中性（CPU +<1%）、常见编辑（`declared_class_type`/
+   对外接口）热 TU **−54%**、解析编辑 −14%，且两个新 TU 都 <10 s；
+2. **clean J16 目标降级为「本阶段不追」**：R34（§23）、R38b（§29.4）、R39（本§）三轮一致——
+   拆 TU 不降 clean 总 CPU，clean 的杠杆是**减少总编译 CPU**（头文件卫生/去重/减少模板实例化），
+   不是把某个 TU 切小；若目标只有 clean，保留 R38b §28 的瘦身、回滚所有 TU 拆分更划算
+   （预计 −1%～−2% CPU），但代价是热 TU 回到 8.4 s；
+3. 下一步继续追热 TU：先看 `main.cpp`（9.2 s）与 driver 头链。
+
+### 30.6 验证与复现
+
+- 逐字节（改前二进制 = 基线树 clean 构建，改后 = 拆分树 clean 构建）：
+  12 基准（`bench/compare`）+ 6 realistic（`bench/realistic`）的 `asm -O2` **18/18 相同**；
+  `asm -O0` 抽样 3/3 相同；`build --rebuild -O2` 可执行 sha256 抽样 **8/8 相同**
+  （binary_trees `f0dfec58…`、fannkuch `2c5c2844…`、nqueens `4372e2c2…`、matmul `b2a44445…`、
+  wordfreq `c035535b…`、fib `53f8c26e…`、collatz `55f61d56…`、sieve `41754e29…`）；
+  两次 clean 重建的编译器二进制各自 sha256 相同（base `1ee08aac…`、split `24c13e50…`）；
+- full 闸门（`PYADAMAS_BIN=<split 编译器> SUITE_BUILD_DIR=/tmp/nsplit/gate
+  bash tools/checkall.sh --no-build --full`）：全部通过：suite **808 ran ok / 0 失败**、difftest **738 用例 / 0 不一致**、check_size、binary_size、win64_target、mn_skeleton、cache_key、bench-12x4 **48/48 逐字节一致**；avx512_vect/vect-variants/perf-baseline 因本机 perf 不可用 SKIP（不是回退）。总耗时 2:34。
+- 复现命令：
+
+```bash
+git -C /src/luo-proj/pyadamas worktree add -b p49-nsplit /src/luo-proj/.wt/p49-nsplit 60eab05f
+git -C /src/luo-proj/pyadamas worktree add --detach /src/luo-proj/.wt/p49-nsplit-base 60eab05f
+cd /src/luo-proj/.wt/p49-nsplit-base && cmake -S . -B build/ns -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release -DPYADAMAS_USE_CCACHE=OFF && cmake --build build/ns -j16
+cd /src/luo-proj/.wt/p49-nsplit && cmake -S . -B build/ns -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release -DPYADAMAS_USE_CCACHE=OFF && cmake --build build/ns -j16
+
+# 静载单 TU：取 compile_commands 里该 TU 的命令（去掉 -o/-c/源文件）后
+# 加 "-o /tmp/x.o -c <file>" 用 /usr/bin/time 计时，串行 3 轮取中位。
+# 热 TU：touch <file> && time cmake --build build/ns -j16（TU 时长看 .ninja_log）。
+# clean J16 配对：两棵树各自 rm -rf build/ns → configure → 同窗口并发
+#   /usr/bin/time -f '%e %U %S' cmake --build build/ns -j16
+```
