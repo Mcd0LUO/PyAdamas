@@ -152,6 +152,18 @@ def e_store_slot(m: IrMod, f: IrFn, s: int, v: int) -> None:
     fn_emit(m, f, "store.slot", "store.slot s" + str(s) + ", " + vs(v))
 
 
+def store_tmp_slot(m: IrMod, f: IrFn, s: int, v: int, ty: str) -> None:
+    # stage0 new_temp_slot + store_slot：堆槽按 retain → 读旧 → 写 → dec 旧
+    # （print 的 sep 槽等；非堆槽只写）。
+    if is_heap(ty):
+        retain_elem(m, f, v)
+        old: int = e_load_slot(m, f, s, ty)
+        e_store_slot(m, f, s, v)
+        rc_dec(m, f, old)
+        return
+    e_store_slot(m, f, s, v)
+
+
 def e_slot_addr(m: IrMod, f: IrFn, slot: int) -> int:
     # stage0 slot_addr_of：%d = slot.addr sN（str 迭代游标槽的地址，unknown 类型）。
     v: int = fn_alloc(f)
@@ -719,6 +731,13 @@ def ann_name_ty(nm: str) -> str:
     t: str = ann_tbl_find(ANN_BARE_TYS, nm)
     if t != "":
         return t
+    # R49：from-import 的纯 Python 模块类（from io import StringIO 后的注解）。
+    # 函数/常量绑定名不是合法类型，保持 ""（调用方 fail-closed）。
+    rfr: int = pymod_from_row(nm)
+    if rfr >= 0:
+        if PY_FROM_KIND[rfr] == 3:
+            return nm
+        return ""
     return ann_tbl_find(ANN_IMP_TYS, nm)
 
 
@@ -745,6 +764,13 @@ def ann_attr_ty(n: Node) -> str:
     if n.kind != "BIN" or n.head[0:11] != "Attribute(." or len(n.kids) != 1:
         unsup("annotation " + n.head)
     mod: str = mod_node_module(n.kids[0])
+    # R49：纯 Python 模块类注解（io.StringIO / configparser.SectionProxy）优先于
+    # R48 前的保守占位表（ANN_ATTR_TYS 里 io.StringIO 仍是 unknown）。
+    modp: str = pymod_node_module(n.kids[0])
+    if modp != "":
+        nmp: str = n.head[11:len(n.head) - 1]
+        if pymodcls_of_attr(modp, nmp) >= 0:
+            return nmp
     if mod != "":
         nm: str = n.head[11:len(n.head) - 1]
         t: str = ann_tbl_find(ANN_ATTR_TYS, mod + "." + nm)
@@ -924,6 +950,10 @@ def sup_ty(t: str) -> int:
                 return 1
         return 0
     if ty_is_cls(t) == 1:
+        return 1
+    # R49：纯 Python 模块类（io.StringIO / configparser.SectionProxy / 模块异常类）
+    # 是合法注解类型文本（stage0 类型名 = 类名）。
+    if pymodcls_is_ty(t) == 1:
         return 1
     return 0
 

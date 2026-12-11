@@ -75,6 +75,12 @@ def pymod_reset() -> None:
         PY_RES_N.pop()
     # R48 模块类管线（lower_pymodcls.py）的类表/方法表/槽表一并清空。
     pymodcls_reset()
+    while len(PY_FROM_N) > 0:
+        PY_FROM_N.pop()
+        PY_FROM_MOD.pop()
+        PY_FROM_MEM.pop()
+        PY_FROM_KIND.pop()
+        PY_FROM_TY.pop()
 
 
 def pymod_alias_add(bind: str, mod: str) -> None:
@@ -594,6 +600,16 @@ def pymod_scan_imports(stmts: list[Node], srcpath: str) -> None:
                     if pymod_ensure(srcpath, PY_ITEM_N[j]) == 1:
                         pymod_alias_add(PY_ITEM_B[j], PY_ITEM_N[j])
                 j += 1
+        elif k == "LEAF" and st.head[0:11] == "ImportFrom(":
+            # R49：from-import 纯 Python 模块成员登记（全局槽类型 = 成员类型；
+            # 函数/常量绑定初始化与类别名见 pymod_fromimport）。
+            modf: str = st.head[11:len(st.head) - 1]
+            if pymod_is_module(modf) == 1:
+                if pymod_ensure(srcpath, modf) == 1:
+                    jf: int = 0
+                    while jf < len(st.labels):
+                        pymod_from_register(modf, st.labels[jf])
+                        jf += 1
         elif k == "IF" or k == "WHILE" or k == "FOR":
             j2: int = 0
             while j2 < len(st.groups):
@@ -648,6 +664,75 @@ def pymod_ret_ty_text(mod: str, member: str) -> str:
     if fi >= 0:
         return PY_FN_RET[fi]
     return ""
+# ── from-import 纯 Python 模块成员（R49）──────────────────────────────
+# stage0 口径（from csv import reader, writer）：
+#   * 绑定名占模块级全局槽（hoist_globals）：函数 = func(...) 文本、常量 =
+#     常量类型、类 = 类名；
+#   * 函数/常量绑定在 import 语句处初始化：extern 全局 load → 绑定槽 store
+#     （函数：新值 rc_inc + 旧值 rc_dec；常量：纯 load+store，无 RC）；
+#   * 类绑定是编译期别名（import 语句处无 IR；构造调用点发射 extern ctor
+#     符号 + 间接 call，与 mod.Cls(...) 同形）。
+def pymod_from_row(nm: str) -> int:
+    i: int = 0
+    while i < len(PY_FROM_N):
+        if PY_FROM_N[i] == nm:
+            return i
+        i += 1
+    return -1
+
+
+def pymod_from_ty(nm: str) -> str:
+    r: int = pymod_from_row(nm)
+    if r < 0:
+        return ""
+    return PY_FROM_TY[r]
+
+
+def pymod_from_ret(nm: str) -> str:
+    # 绑定名作为被调用者的结果类型：函数 = 返回类型；常量 = 常量类型；
+    # 类 = 类名（构造结果）。
+    r: int = pymod_from_row(nm)
+    if r < 0:
+        return ""
+    if PY_FROM_KIND[r] == 1:
+        fi: int = pymod_fn_row(PY_FROM_MOD[r], PY_FROM_MEM[r])
+        if fi < 0:
+            return ""
+        return PY_FN_RET[fi]
+    return PY_FROM_TY[r]
+
+
+def pymod_from_add(nm: str, mod: str, member: str, kind: int, ty: str) -> None:
+    i: int = 0
+    while i < len(PY_FROM_N):
+        if PY_FROM_N[i] == nm:
+            PY_FROM_MOD[i] = mod
+            PY_FROM_MEM[i] = member
+            PY_FROM_KIND[i] = kind
+            PY_FROM_TY[i] = ty
+            return
+        i += 1
+    PY_FROM_N.append(nm)
+    PY_FROM_MOD.append(mod)
+    PY_FROM_MEM.append(member)
+    PY_FROM_KIND.append(kind)
+    PY_FROM_TY.append(ty)
+
+
+def pymod_from_register(mod: str, nm: str) -> None:
+    # 成员类型：函数（已建模签名/返回）> 常量 > 类（含异常类）。未建模成员
+    # 不登记，由 gen_stmt 在语句顺序处 fail-closed（保持首错口径）。
+    fi: int = pymod_fn_row(mod, nm)
+    if fi >= 0:
+        pymod_from_add(nm, mod, nm, 1,
+                       pymod_ftype(PY_FN_PARAMS[fi], PY_FN_DEFS[fi], PY_FN_RET[fi]))
+        return
+    ci: int = pymod_const_idx(mod, nm)
+    if ci >= 0:
+        pymod_from_add(nm, mod, nm, 2, PY_CNST_TY[ci])
+        return
+    if pymodcls_of_attr(mod, nm) >= 0:
+        pymod_from_add(nm, mod, nm, 3, nm)
 
 
 def pymod_gen_const(m: IrMod, f: IrFn, mod: str, member: str) -> int:
@@ -708,7 +793,8 @@ def pymod_call_value(m: IrMod, f: IrFn, callee: int, argv: list[int], ty: str) -
     return fn_def(m, f, ty, body)
 
 
-def pymod_call(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str) -> int:
+def pymod_call(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str,
+               gi_bind: int) -> int:
     fi: int = pymod_fn_row(mod, member)
     if fi < 0:
         unsup("import " + mod + " member " + member + " (模块成员表未建模)")
@@ -716,7 +802,11 @@ def pymod_call(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str) -> i
     defs: list[str] = PY_FN_DEFS[fi]
     ret: str = PY_FN_RET[fi]
     fty: str = pymod_ftype(params, defs, ret)
-    gi: int = pymod_extern_global(m, mod, member, fty)
+    gi: int = gi_bind
+    if gi < 0:
+        # gi_bind < 0：普通 import 成员调用（extern 全局）；>= 0 是 from-import
+        # 函数绑定（调用点 load 绑定槽，值在 import 语句处初始化为 extern 函数）。
+        gi = pymod_extern_global(m, mod, member, fty)
     callee: int = e_load_global(m, f, gi, fty)
     args: list[Node] = maybe_grp(n, "args:")
     # 关键字实参（stage0 bind_args 同口径：IR 实参按**形参序**，但实参求值顺序
@@ -749,8 +839,11 @@ def pymod_call(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str) -> i
         if pos >= npos:
             unsup("import " + mod + " member " + member + " (位置实参过多)")
         pty0: str = params[pos]
+        exp_p0: str = m.expect
+        m.expect = pty0
         aty0: str = expr_type(m, env, args[pos])
         av0: int = gen_expr(m, f, env, args[pos])
+        m.expect = exp_p0
         if aty0 != pty0 and pty0 != "unknown":
             av0 = coerce(m, f, av0, aty0, pty0)
         vals[pos] = av0
@@ -771,8 +864,11 @@ def pymod_call(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str) -> i
         if hasv[pi] == 1:
             unsup("import " + mod + " member " + member + " (重复实参 " + kw_name[j] + ")")
         pty1: str = params[pi]
+        exp_p1: str = m.expect
+        m.expect = pty1
         aty1: str = expr_type(m, env, kw_node[j])
         av1: int = gen_expr(m, f, env, kw_node[j])
+        m.expect = exp_p1
         if aty1 != pty1 and pty1 != "unknown":
             av1 = coerce(m, f, av1, aty1, pty1)
         vals[pi] = av1
@@ -799,6 +895,16 @@ def pymod_call(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str) -> i
     if ret != IR_NONE and is_heap(ret) == 1:
         rc_temp_push(m, f, v)
     return v
+
+
+def pymod_call_bound(m: IrMod, f: IrFn, env: Env, n: Node, fr: int) -> int:
+    # from-import 函数绑定调用：callee = 模块级绑定槽（import 语句处已初始化为
+    # 模块函数的 extern 全局值），其余实参绑定/默认值补全与 pymod_call 同口径。
+    nm: str = PY_FROM_N[fr]
+    gi: int = gfind(m, nm)
+    if gi < 0:
+        unsup("from-import " + nm + " (绑定全局缺失)")
+    return pymod_call(m, f, env, n, PY_FROM_MOD[fr], PY_FROM_MEM[fr], gi)
 
 
 # ── 状态表（仅本段使用；每次 lower_module_ir 开头 pymod_reset）──────────
@@ -932,3 +1038,54 @@ PY_FN_RET: list[str] = []
 PY_CNST_KEY: list[str] = []
 PY_CNST_TY: list[str] = []
 PY_CLS_KEY: list[str] = []
+PY_FROM_N: list[str] = []
+PY_FROM_MOD: list[str] = []
+PY_FROM_MEM: list[str] = []
+PY_FROM_KIND: list[int] = []
+PY_FROM_TY: list[str] = []
+
+
+def pymod_fromimport(m: IrMod, f: IrFn, n: Node) -> int:
+    # from <纯 Python 模块> import a, b：import.module + 绑定初始化 IR。
+    # 返回 0 = 不是纯 Python 模块（交回 R45 native 路径）。
+    mod0: str = n.head[11:len(n.head) - 1]
+    if pymod_is_module(mod0) == 0:
+        return 0
+    if pymod_ensure(m.srcpath, mod0) == 0:
+        unsup("from-import " + mod0 + " (模块源未找到/接口提取失败)")
+    labs: list[str] = n.labels
+    j: int = 0
+    while j < len(labs):
+        if labs[j] == "*":
+            unsup("from-import " + mod0 + " *")
+        j += 1
+    pymod_emit_import(m, f, mod0)
+    j = 0
+    while j < len(labs):
+        nm: str = labs[j]
+        r: int = pymod_from_row(nm)
+        if r < 0:
+            unsup("from-import " + mod0 + " member " + nm + " (模块成员表未建模)")
+        if f.label != "__pa_main":
+            # 函数内 from-import：stage0 是编译期别名，import 语句处无 IR。
+            j += 1
+            continue
+        gi: int = gfind(m, nm)
+        if gi < 0:
+            unsup("from-import " + mod0 + " member " + nm + " (绑定全局缺失)")
+        kind: int = PY_FROM_KIND[r]
+        mem: str = PY_FROM_MEM[r]
+        ty: str = PY_FROM_TY[r]
+        if kind == 1:
+            ge: int = pymod_extern_global(m, mod0, mem, ty)
+            v: int = e_load_global(m, f, ge, ty)
+            rc_inc(m, f, v)
+            old: int = e_load_global(m, f, gi, ty)
+            e_store_global_raw(m, f, gi, v)
+            rc_dec(m, f, old)
+        elif kind == 2:
+            ge2: int = pymod_extern_global(m, mod0, mem, ty)
+            v2: int = e_load_global(m, f, ge2, ty)
+            e_store_global_raw(m, f, gi, v2)
+        j += 1
+    return 1

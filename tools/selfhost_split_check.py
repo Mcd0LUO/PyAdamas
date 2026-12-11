@@ -51,9 +51,10 @@ GROUPS = [
     ("lower", "72e5bb81", "lower.py",
      ["lower_base.py", "lower_expr.py", "lower_stmt.py"],
      ["lower_base.py", "lower_ir.py", "lower_import.py", "lower_native.py",
-     "lower_pymod.py", "lower_pymodcls.py",
-      "lower_expr.py", "lower_op.py", "lower_call.py", "lower_fill.py", "lower_stmt.py",
-      "lower_mod.py"]),
+      "lower_pymod.py", "lower_pymodcls.py",
+      "lower_expr.py", "lower_op.py", "lower_print.py", "lower_op_method.py",
+      "lower_call.py", "lower_fill.py", "lower_stmt.py",
+      "lower_mod.py", "lower_mod2.py"]),
     ("pa_compiler", "72e5bb81", "pa_compiler.py", None,
      ["pc_base.py", "pc_native.py", "pa_compiler.py"]),
 ]
@@ -67,8 +68,9 @@ POST_SPLIT_EDITS = {
                      "（docs/arch/97-r44-optspike.md）；R46 licm: --opt=licm|all 门控"
                      "（docs/arch/99-r46-licm.md）；R46 pymod: canonical 契约开关/模块接入"
                      "（docs/arch/97-r43-r44-results.md）；R47 bce: --opt=bce 门控"
-                     "（docs/arch/101-r47-bce.md）；R49 ilv: --opt=ilv 门控",
-                     "914cecf7ab24f208"),
+                     "（docs/arch/101-r47-bce.md）；R49 ilv: --opt=ilv 门控；"
+                     "R49 modclass3: canonical 注册模块类名进 CLASS_TYPE_NAMES（asm 帧记录/槽按堆对象分类）",
+                     "00e3dbbf51f43758"),
     # R45 gateway：lower 组新增 lower_native.py 段（native 模块成员表 + import/
     # from-import 降级），并接入 lower_mod/lower_expr/lower_call。
     # R46 pymod：lower 组新增 lower_pymod.py 段（纯 Python stdlib 源模块编译管线：
@@ -80,8 +82,11 @@ POST_SPLIT_EDITS = {
                "模块编译管线）接入 lower_mod/expr/call/ir；R48 modclass: lower_pymodcls.py"
               "（模块类布局/方法表/构造与方法降级）接入 lower_base/ir/expr/call/stmt/op；"
               "R48 P0: except-as unknown 全局/for-range 水位/空 list 洞细化/list[unknown] coerce；"
-               "R49 P0: 裸容器注解 list[unknown] 接口口径 + 具体容器 -> list[unknown] 无指令 coerce + is/is not（mov/折叠）+ 新增 lower_fill.py（while append 填充惯用法）",
-               "a5a6e85cedb50e25"),
+               "R49 P0: 裸容器注解 list[unknown] 接口口径 + 具体容器 -> list[unknown] 无指令 coerce + is/is not（mov/折叠）+ 新增 lower_fill.py（while append 填充惯用法）；"
+               "R49 modclass3: from-import 纯 Python 模块成员/嵌套容器与 dict 打印/模块类注解/"
+               "模块级 for 推断/容器洞 coerce/print sep-end-flush/issubclass 折叠；"
+               "拆分新增 lower_print.py/lower_op_method.py/lower_mod2.py（<=1200 行硬限）",
+               "ad4b1af51bad9e05"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -92,8 +97,9 @@ POST_SPLIT_EDITS = {
             "vcall 出参区估算（stage0 outgoing_bytes）；"
             "R48 P0: dunder 槽表/pa_has_del_classes + wide-pow2 常数除数 + list[unknown] elem_kind；"
             "R49 ilv: index.set.unchecked 解析/分发/裸 store 快路径（gen_index_set_unchecked）；"
-            "R49 P0: mov 指令（同一性比较 as_bits 的机器字拷贝）parse/emit + pa_list_fill 通用 ABI 调用",
-            "2fbfacbf6e18c816"),
+            "R49 P0: mov 指令（同一性比较 as_bits 的机器字拷贝）parse/emit + pa_list_fill 通用 ABI 调用；"
+            "R49 modclass3: pa_print_flush/pa_str_any/pa_repr_any/dict 打印 rt 注册 + module_has_unknown_vreg 补 stage0 registry_rtfn 子集",
+            "e775b9070fa74d77"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

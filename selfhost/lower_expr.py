@@ -662,6 +662,16 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                     unsup("import " + MOD_RES_M[0] + " member " +
                           MOD_RES_N[0] + " 不可调用")
                 return nrt
+            # R49：from <纯 Python 模块> import 成员之后的名字调用。
+            frt_i: int = pymod_from_row(cnm)
+            if frt_i >= 0:
+                frt: str = pymod_from_ret(cnm)
+                if frt == "":
+                    unsup("from-import " + cnm + " 不可调用")
+                return frt
+            # R49：issubclass 常量折叠 → bool。
+            if cnm == "issubclass":
+                return IR_BOOL
             if cnm == "print":
                 return IR_NONE
             if cnm == "len" or cnm == "len_bytes":

@@ -1064,6 +1064,12 @@ def compile_canonical(srcpath: str, outpath: str, stats: bool) -> int:
     while ci < len(m.cls_names):
         CLASS_TYPE_NAMES.append(m.cls_names[ci])
         ci += 1
+    # R49：纯 Python 模块类（extern 类）在 IR 里只有类型名（无 class 行）：
+    # 注册进 CLASS_TYPE_NAMES 让 asm 的槽类型分类按堆对象处理（stage0 口径）。
+    cim: int = 0
+    while cim < len(PM_C_NAME):
+        CLASS_TYPE_NAMES.append(PM_C_NAME[cim])
+        cim += 1
     if len(m.funcs) == 0:
         raise ValueError("canonical: no functions in IR")
     for f in m.funcs:

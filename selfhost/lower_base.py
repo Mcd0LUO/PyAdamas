@@ -803,8 +803,14 @@ def coerce(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
             return v
     # R49 P0（取反方向）：具体元素类型的容器传给「裸 list 注解」的形参
     # （模块接口里是 list[unknown]，stage0 typecheck 的洞）同样是无指令的。
-    if from_ty[0:5] == "list[" and to_ty[0:5] == "list[":
-        if to_ty[5:len(to_ty) - 1] == "unknown":
+    # 典型：stdlib/csv 的 writerow(row: list[object])（object 在 IR 里是 unknown
+    # 元素洞）；stage0 对 list[str] 实参不发 convert（容器指针同一 ABI）。
+    if to_ty[5:len(to_ty) - 1] == "unknown":
+        return v
+    fi_r: str = from_ty[5:len(from_ty) - 1]
+    ti_r: str = to_ty[5:len(to_ty) - 1]
+    if fi_r[0:5] == "list[" and ti_r[0:5] == "list[":
+        if fi_r[5:len(fi_r) - 1] == "unknown" or ti_r[5:len(ti_r) - 1] == "unknown":
             return v
     # R39 G10（P3 big）：stage0 convert_to 的 big 目标/来源分支。
     if to_ty == "big":
