@@ -1154,6 +1154,49 @@ void pa_list_copy_range(PyAdamasList* dst, PyAdamasList* src, int64_t lo, int64_
     }
 }
 
+/* R54：「fresh 空表 prologue + 整段拷贝」的融合路径（判定口径见
+   rt_internal.h 的声明处）。两个入口共享同一组条件，reuse 是 reuse_ok 的
+   无条件版本；reuse 内部再查一遍是防御性的（正常不可达，但真触发时按
+   「新表 + 拷贝 + 交还旧表引用」的等价路径收尾，不静默错值）。 */
+static inline int list_slice_reuse_ok_raw(PyAdamasList* old, PyAdamasList* src,
+                                          int64_t lo, int64_t hi, int64_t heap) {
+    if (!old || !src || old == src) return 0;
+    /* 唯一持有者：调用点马上用同一指针覆盖目标槽，旧内容没有别的观察者。 */
+    if (((PyAdamasRc*)old - 1)->rc != 1) return 0;
+    /* 只复用「元素全是非堆标量」的表 —— 没有引用要释放，直接覆写 len/data
+       不改变 RC/GC 记账。float 表（kind 4）也满足「无引用」，但本融合只在
+       静态 list[int] 形状上命中（降级器侧 heap == 0），这里按 fail-closed
+       只放行 kind 0。 */
+    if (old->elem_kind != 0 || old->heap_bits != NULL) return 0;
+    if (heap != 0 || src->elem_kind != 0) return 0;
+    if (lo < 0 || lo > hi || hi > src->len) return 0;
+    if (hi - lo > old->cap) return 0;
+    return 1;
+}
+
+int64_t pa_list_slice_reuse_ok(PyAdamasList* old, PyAdamasList* src, int64_t lo,
+                               int64_t hi, int64_t heap) {
+    return (int64_t)list_slice_reuse_ok_raw(old, src, lo, hi, heap);
+}
+
+PyAdamasList* pa_list_slice_reuse(PyAdamasList* old, PyAdamasList* src, int64_t lo,
+                                  int64_t hi, int64_t heap) {
+    /* 契约：调用点已用同一条 reuse_ok 判定过（rc==1 / kind0 / 区间与容量合法 /
+       非别名）。正常路径只保留写入方向必需的一条防御（n <= cap），剩下就是
+       一次 memcpy + len 写 —— 这是每轮热路径，省掉重复的六项判定。 */
+    int64_t n = hi - lo;
+    if (__builtin_expect(old != NULL && n >= 0 && n <= old->cap, 1)) {
+        if (n > 0) memcpy(old->data, src->data + lo, (size_t)n * sizeof(int64_t));
+        old->len = n;
+        return old;
+    }
+    /* 防御路径（契约被破坏，正常不可达）：与降级器 alloc 块逐位等价。 */
+    PyAdamasList* nl = pa_list_new(0, 0);
+    if (old) pa_rc_dec(old);
+    pa_list_copy_range(nl, src, lo, hi, heap);
+    return nl;
+}
+
 int64_t pa_list_get(PyAdamasList* l, int64_t i) {
     if (i < 0) i += l->len;
     if (i < 0 || i >= l->len) pa_raise_c("IndexError", "list index out of range");

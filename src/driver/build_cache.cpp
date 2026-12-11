@@ -265,6 +265,7 @@ std::string toolchain_id() {
                               "PYADAMAS_RC_MARK_ELIDE",
                               "PYADAMAS_CMP_STRCONST",
                               "PYADAMAS_COPY_RANGE_WHILE",
+                              "PYADAMAS_FRESH_SLICE",
                               "PYADAMAS_STR_INT_INLINE",
                               "PYADAMAS_INLINE_NONNEG",
                               "PYADAMAS_ILV_GUARD_SLIM",

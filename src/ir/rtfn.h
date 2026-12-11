@@ -609,6 +609,10 @@ enum class RtFn : uint16_t {
     DequeCopy,             // (dq*) -> deque*
     ListCopyRange,
     ListSelfSuffix,   // (list*, i64 lo, i64 hi) -> void   B2 原地后缀收缩         // (list* dst, list* src, i64 lo, i64 hi, i64 heap) -> void
+    ListSliceReuseOk, // (list* old, list* src, i64 lo, i64 hi, i64 heap) -> i64
+                      //   R54：旧表能否原地复用（rc==1 + kind0 + 区间/容量合法）
+    ListSliceReuse,   // (list* old, list* src, i64 lo, i64 hi, i64 heap) -> list*
+                      //   R54：复用旧表 data 缓冲一次 memcpy（不可复用时等价重建）
     // 虚拟线程先验（runtime/rt_vthread.c，docs/vthread-design.md）
     VtSpawn,               // (i64 closure) -> vt*；接管闭包引用
     VtJoin,                // (vt*) -> void；阻塞让出，异常重抛
