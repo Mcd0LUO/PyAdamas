@@ -29,6 +29,22 @@ python3 tools/tu_time_report.py build/release --top 25
 口径：ninja `.ninja_log` 每个构建边的 start/end（同一 output 取最近一次构建）× `compile_commands.json`
 的当前源文件集合；多租户下绝对值会漂移，比较不同提交请用同一构建目录的相邻 clean 构建。
 
+## ccache_setup.sh —— ccache 配置 / 体检 / CI 环境（R36）
+
+本仓默认构建自动探测 ccache（`PYADAMAS_USE_CCACHE=ON`）。这个脚本只服务「让缓存
+真正命中」：warm clean 重建 137.7 s → 1.5~1.8 s（≈75–90×），冷构建无实质惩罚；
+真实源码改动的增量无收益（必然 miss）。数据与口径见 docs/compile-speed.md §24。
+
+```bash
+bash tools/ccache_setup.sh              # 体检：配置/命中率/缓存大小 + 建议
+bash tools/ccache_setup.sh --apply      # 写入推荐配置（max_size/compression/hard_link）
+bash tools/ccache_setup.sh --stats      # 只打印 ccache -s
+bash tools/ccache_setup.sh --env        # 多 worktree 用（CCACHE_BASEDIR+NOHASHDIR）
+bash tools/ccache_setup.sh --env github # CI 用 actions/cache 片段
+```
+
+跨 worktree / CI 的关键是 `CCACHE_BASEDIR=<checkout 根>` + `CCACHE_NOHASHDIR=1`：
+单 TU 实测不同 worktree 路径可命中 preprocessed 缓存（不加则 miss）。
 
 
 ## difftest.sh —— 差分测试（并行）
