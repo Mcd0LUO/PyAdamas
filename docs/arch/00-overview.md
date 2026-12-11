@@ -196,8 +196,8 @@ P1-B 的类型内核下沉到 `common/type.h` 后为 94/211；P1-C 让 lower 走
 | 「`PYADAMAS_*` 668 个」 | 唯一名：src 91 / runtime 129 / tools 32，去重 **219**；668 是「文件:变量」出现行数（lead 口径错误） | 11 §1 #21；12 §1.4 |
 | `docs/architecture.md:63` 「严格单向，没有环」 | 7 对双向边；`typecheck→driver` 14、`opt↔backend` 10/2、`ir→typecheck` 2 | 12 §1.2 |
 | `docs/ir.md:40-45` 用 `uses_of/def_of` 论证「不需要 SSA」 | 这三张索引 0.3xx 已删除（`src/ir/types.h:254`、`ir/ir.cpp:64`），文档仍在引用 | lead 复核；11 附录 |
-| `docs/modularization.md:7` 基线 124 cpp / 73.9k 行 | 现状 238 cpp / 102252 行（+92% cpp、+38% 行数） | 12 §1.1 |
-| `docs/modularization.md:7` 基线 124 cpp / 73.9k 行 | 现状 238 cpp / 102613 行（+91% cpp、+38% 行数） | 12 §1.1 |
+| `docs/modularization.md:7` 基线 124 cpp / 73.9k 行 | 现状 239 cpp / 102252 行（+92% cpp、+38% 行数） | 12 §1.1 |
+| `docs/modularization.md:7` 基线 124 cpp / 73.9k 行 | 现状 239 cpp / 102613 行（+91% cpp、+38% 行数） | 12 §1.1 |
 
 ---
 
