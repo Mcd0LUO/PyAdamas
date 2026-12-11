@@ -4,6 +4,18 @@
     # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
     # ── R43-SPLIT-HEADER 结束 ──
     def parse_atom(self) -> Node:
+        # R48 P0：表达式行号元数据。stage0 的 Expr 节点带 token 行号（syntax/
+        # expr_atom.cpp：int ln = cur().line 后建节点），lower 的 expr(e) 用它
+        # 改写 cur_line。原子节点的行号 = 该原子首个 token 的行（多行 list/多行
+        # 括号表达式里元素各按自己所在行标注）。子节点已有行号时不覆盖（括号
+        # 表达式保留内部节点的行）。
+        ln: int = self.cur().line
+        n: Node = self.parse_atom_impl()
+        if n.line == 0:
+            n.line = ln
+        return n
+
+    def parse_atom_impl(self) -> Node:
         k: str = self.cur().kind
         if k == 'INT':
             t: Tok = self.adv()
@@ -255,10 +267,12 @@
         return self.parse_primary()
 
     def parse_target_list(self) -> Node:
+        ln_tl: int = self.cur().line
         first: Node = self.parse_target()
         if not self.at(','):
             return first
         t: Node = new_node('SEQ', 'Tuple')
+        t.line = ln_tl
         t.kids.append(first)
         while self.eat(','):
             if self.at('in') or self.at(':') or self.at(']') or self.at(')'):
@@ -473,6 +487,74 @@
         if not self.at('END'):
             raise ValueError('trailing tokens in f-string expression')
         return e
+
+    def parse_subscript_slice(self) -> Node:
+        first: Node = Node()
+        has_first: bool = False
+        if not self.at(':'):
+            first = self.parse_namedexpr()
+            has_first = True
+        if self.at(':'):
+            ln_sl: int = self.cur().line
+            self.adv()
+            s: Node = new_node('LABELED', 'Slice')
+            s.line = ln_sl
+            if has_first:
+                one_group(s, 'lower:', first)
+            if not (self.at(']') or self.at(':') or self.at(',')):
+                one_group(s, 'upper:', self.parse_namedexpr())
+            if self.eat(':'):
+                if not (self.at(']') or self.at(',')):
+                    one_group(s, 'step:', self.parse_namedexpr())
+            first = s
+            has_first = True
+        if not self.at(','):
+            return first
+        t: Node = new_node('SEQ', 'Tuple')
+        t.line = first.line
+        t.kids.append(first)
+        while self.eat(','):
+            if self.at(']'):
+                break
+            item: Node = Node()
+            has_item: bool = False
+            if not self.at(':'):
+                item = self.parse_namedexpr()
+                has_item = True
+            if self.at(':'):
+                ln_sl2: int = self.cur().line
+                self.adv()
+                s2: Node = new_node('LABELED', 'Slice')
+                s2.line = ln_sl2
+                if has_item:
+                    one_group(s2, 'lower:', item)
+                if not (self.at(']') or self.at(':') or self.at(',')):
+                    one_group(s2, 'upper:', self.parse_namedexpr())
+                if self.eat(':'):
+                    if not (self.at(']') or self.at(',')):
+                        one_group(s2, 'step:', self.parse_namedexpr())
+                item = s2
+            t.kids.append(item)
+        return t
+
+    def looks_like_genexp(self) -> bool:
+        depth: int = 0
+        i: int = self.pos
+        while i < len(self.toks):
+            k: str = self.toks[i].kind
+            if k == '(' or k == '[' or k == '{':
+                depth += 1
+            elif k == ')' or k == ']' or k == '}':
+                if depth == 0:
+                    return False
+                depth -= 1
+            elif k == 'for' and depth == 0:
+                return True
+            elif k == 'END':
+                return False
+            i += 1
+        return False
+
 
 
 # ────────── AST dump（格式与 src/common/ast_dump.cpp 逐字节对齐） ──────────

@@ -100,6 +100,13 @@ def analyze_func(m: Module, f: Func) -> None:
     f.def_count = def_count
     f.def_pos = def_pos
     f.def_block = def_block
+    # R48 P0：整函数唯一的 const.int 定义值（stage0 vreg_def_inst：dup 则不可用）。
+    cdef: list[int] = neg_list(nv)
+    for bb in f.blocks:
+        for ins in bb.insts:
+            if ins.op == "const.int" and ins.dst >= 0 and ins.dst < nv and def_count[ins.dst] == 1:
+                cdef[ins.dst] = ins.ival
+    f.cdef_val = cdef
     f.first_use = first_use
     f.last_use = last_use
     cross_block: list[int] = zero_list(nv)
@@ -1002,14 +1009,16 @@ def container_elem_kind(ty: str) -> int:
         if inner == "float":
             return 4
         if inner == "unknown":
-            return 2
+            # stage0 list_kind：元素类型 unknown（空 list 的洞，未细化时）→ 3。
+            return 3
         if ty_is_heap(inner) == 1:
             return 1
         if ty_class(inner) == 0:
             return 0
         return 2
     if t == "list":
-        return 2
+        # 裸 list（无元素类型）→ stage0 list_kind 的 unknown 口径 3。
+        return 3
     if t[0:5] == "dict[":
         return 2
     return 2

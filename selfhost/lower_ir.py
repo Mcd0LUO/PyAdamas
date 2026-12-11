@@ -310,6 +310,8 @@ def release_globals(m: IrMod, f: IrFn) -> None:
         if extern_global_name(m.globals_n[gi]) == 1:
             gi += 1
             continue
+        # stage0：unknown 全局可能装着非堆值，按注册表释放（R48 P0：模块级
+        # except-as 绑定名就是 unknown 全局）。
         if ty == "unknown":
             rc_dec_unknown(m, f, e_load_global(m, f, gi, ty))
             gi += 1

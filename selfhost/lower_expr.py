@@ -822,9 +822,12 @@ def gen_big_value(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
 
 
 def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # stage0 lower_expr 入口：表达式节点行号 > 0 时改写 cur_line（单行语句里
-    # 等于语句行；f-string 内嵌表达式由 gen_joined 临时设成 1）。
-    if m.expr_line > 0:
+    # stage0 Lowerer::expr 入口：`if (e.line > 0) cur_line_ = e.line;`。
+    # 单行语句里各节点行 == 语句行（无变化）；多行表达式（跨行 list 字面量等）
+    # 每个元素按自己 token 所在行标注。行号为 0 的合成节点回退语句行口径。
+    if n.line > 0:
+        m.cur_line = n.line
+    elif m.expr_line > 0:
         m.cur_line = m.expr_line
     k: str = n.kind
     if k == "LEAF":
@@ -1096,4 +1099,3 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         return gen_dict_literal(m, f, env, n)
     unsup("expression kind " + k)
     return 0
-

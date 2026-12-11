@@ -108,6 +108,9 @@ class Func:
         self.def_count: list[int] = []
         self.def_pos: list[int] = []
         self.def_block: list[int] = []
+        # R48 P0：唯一 const.int 定义的值（stage0 vreg_def_inst 的 -O0 子集）。
+        # gen_div_const 的 wide-pow2 判据用：常数被物化成寄存器/槽时也能识别除数。
+        self.cdef_val: list[int] = []
         self.first_use: list[int] = []
         self.last_use: list[int] = []
         self.vreg_slot: list[int] = []
@@ -172,6 +175,11 @@ class Module:
         # 字段数，堆字段要从源代码注解补（与 dtor/gcrel 发射同口径）。
         self.cls_field_heap: list[list[int]] = []
         self.cls_has_dtor: list[int] = []
+        # R48 P0：dunder 槽表 [__eq__, __lt__, __hash__, __del__, __str__, __repr__]
+        # 的 vtable 槽号（stage0 class_lower 的 eq_slot/...；-1 = 无）。
+        self.cls_dun: list[list[int]] = []
+        # 任一类的 del_slot>=0 → 发 pa_has_del_classes 强符号（rt_del.c 弱定义覆盖）。
+        self.has_del_class: int = 0
         self.has_named_classes: int = 0
 
 
@@ -794,4 +802,3 @@ def imp_src_sort(ns: list[str]) -> list[str]:
         out[j] = ns[i]
         i += 1
     return out
-

@@ -88,6 +88,20 @@ def build_class_meta(m: Module, src: Src) -> None:
             own_sorted.append(own[srt[mi]])
             mi += 1
         m.cls_own.append(own_sorted)
+        # dunder 槽表：按方法名找 vtable 槽号（stage0 codegen 的 c.*_slot）。
+        dun: list[int] = [-1, -1, -1, -1, -1, -1]
+        dn_names: list[str] = ["__eq__", "__lt__", "__hash__", "__del__", "__str__", "__repr__"]
+        di: int = 0
+        while di < 6:
+            k = 0
+            while k < len(meth_of_slot):
+                if meth_of_slot[k] == dn_names[di]:
+                    dun[di] = k
+                k += 1
+            di += 1
+        m.cls_dun.append(dun)
+        if dun[3] >= 0:
+            m.has_del_class = 1
         m.ns_names.append(ns_names)
         m.ns_slots.append(ns_slots)
         m.ns_min.append(ns_min)
@@ -170,9 +184,10 @@ def emit_class_meta(m: Module, st: EmitState) -> None:
             emit(st, q(str(own[k])))
             k += 1
         emit(st, ".Lvtdun" + str(i) + ":")
+        duns: list[int] = m.cls_dun[i]
         k = 0
         while k < 6:
-            emit(st, "\t.quad -1")
+            emit(st, q(str(duns[k])))
             k += 1
         emit(st, ".Lcname" + str(i) + ":")
         emit(st, "\t.asciz \"" + asm_escape(m.cls_quals[i]) + "\"")
@@ -637,6 +652,14 @@ def emit_module(m: Module) -> list[str]:
         emit(st, q(".Lshim" + str(i)))
         emit(st, "\t.quad 0")
         i += 1
+    # R48 P0：程序里有类实现 __del__ → 给运行期一个强符号覆盖 rt_del.c 的弱定义
+    # （stage0 backend/codegen.cpp 同一位置：闭包描述符之后、.rodata 之前）。
+    if m.has_del_class == 1:
+        emit(st, "\t.data")
+        emit(st, "\t.align 8")
+        emit(st, "\t.globl pa_has_del_classes")
+        emit(st, "pa_has_del_classes:")
+        emit(st, "\t.quad 1")
     emit(st, "\t.section .rodata")
     emit(st, "\t.Ldbfile: .asciz \"" + asm_escape(path) + "\"")
     i = 0

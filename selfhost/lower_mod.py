@@ -273,6 +273,14 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             vals: list[Node] = maybe_grp(n, "value:")
             if len(vals) == 0:
                 return
+            # R48 P0：裸 `x: list = []` 的注解没有元素类型，但 stage0 typecheck
+            # 会按使用点把洞细化（x.append(1) → list[int]），lowering 按**细化后**
+            # 的目标类型建表。目标当前类型已是具体 list[T] 时优先用它。
+            if is_empty_list_lit(vals[0]) == 1 and ty[0:5] == "list[" and ty[5:len(ty) - 1] == "unknown":
+                tgw: Node = grp(n, "target:")[0]
+                want1: str = target_want_ty(m, env, f, tgw)
+                if want1[0:5] == "list[" and want1[5:len(want1) - 1] != "unknown":
+                    ty = want1
             v: int = -1
             vty0: str = ""
             exp0: str = m.expect
@@ -781,7 +789,7 @@ def scan_add_str(out: list[str], nm: str) -> None:
     out.append(nm)
 
 
-def scan_globals(stmts: list[Node], out: list[str]) -> None:
+def scan_globals(stmts: list[Node], out: list[str], hout: list[str]) -> None:
     i: int = 0
     while i < len(stmts):
         st: Node = stmts[i]
@@ -800,19 +808,50 @@ def scan_globals(stmts: list[Node], out: list[str]) -> None:
             j = 0
             while j < len(st.groups):
                 if st.groups[j].label == "body:":
-                    scan_globals(st.groups[j].kids, out)
+                    scan_globals(st.groups[j].kids, out, hout)
+                elif st.groups[j].label == "orelse:":
+                    scan_globals(st.groups[j].kids, out, hout)
                 j += 1
         elif k == "WHILE":
-            scan_globals(grp(st, "body:"), out)
+            scan_globals(grp(st, "body:"), out, hout)
             og: list[Node] = maybe_grp(st, "orelse:")
             if len(og) > 0:
-                scan_globals(og, out)
+                scan_globals(og, out, hout)
         elif k == "FOR":
             scan_add_name(grp(st, "target:")[0], out)
-            scan_globals(grp(st, "body:"), out)
+            scan_globals(grp(st, "body:"), out, hout)
             og2: list[Node] = maybe_grp(st, "orelse:")
             if len(og2) > 0:
-                scan_globals(og2, out)
+                scan_globals(og2, out, hout)
+        elif k == "TRY":
+            # stage0 lower hoist_globals：模块级 try 的 except-as 绑定名也占
+            # 一个模块级全局槽（IR 类型 unknown），且其顺序在 try.body 的
+            # 名字之后、orelse/finalbody 之前。handler 体同样扫。
+            scan_globals(grp(st, "body:"), out, hout)
+            j = 0
+            while j < len(st.groups):
+                lab: str = st.groups[j].label
+                if lab[0:7] == "except ":
+                    hn: str = strip_sp_l(lab[7:len(lab) - 1])
+                    if hn != "":
+                        scan_add_str(out, hn)
+                        scan_add_str(hout, hn)
+                    scan_globals(st.groups[j].kids, out, hout)
+                j += 1
+            scan_globals(st.elsebody, out, hout)
+            fin: list[Node] = maybe_grp(st, "finally:")
+            if len(fin) > 0:
+                scan_globals(fin, out, hout)
+        elif k == "WITH":
+            # stage0：with ... as x 的目标名占模块级全局槽，然后扫 with.body。
+            j = 0
+            while j < len(st.labels):
+                scan_add_str(out, st.labels[j])
+                j += 1
+            j = 0
+            while j < len(st.groups):
+                scan_globals(st.groups[j].kids, out, hout)
+                j += 1
         elif k == "FUNCDEF":
             nm: str = head_args(st.head)
             j2: int = 0
@@ -886,6 +925,11 @@ def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
             elif h == "Assign":
                 vals: list[Node] = grp(st, "value:")
                 vty: str = expr_type(m, env, vals[0])
+                # R48 P0：模块级 `b = []` 的 stage0 类型是 list[unknown]（空
+                # 字面量 = 待填的洞），后续使用点可能把它细化成具体元素类型（见
+                # refine_empty_globals）。这里先按未细化口径记 unknown。
+                if is_empty_list_lit(vals[0]) == 1:
+                    vty = "list[unknown]"
                 j: int = 0
                 while j < len(st.groups):
                     if st.groups[j].label == "target:":
@@ -934,10 +978,10 @@ def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
             infer_module_globals(m, grp(st, "body:"), env)
         i += 1
 
-
 def setup_globals(m: IrMod, body: list[Node]) -> Env:
     names: list[str] = []
-    scan_globals(body, names)
+    hnames: list[str] = []
+    scan_globals(body, names, hnames)
     i: int = 0
     while i < len(names):
         nm: str = names[i]
@@ -968,6 +1012,16 @@ def setup_globals(m: IrMod, body: list[Node]) -> Env:
             env.set(names[i], m.globals_t[gi])
         i += 1
     infer_module_globals(m, body, env)
+    # R48 P0：空 list 全局的洞按使用点证据细化（无证据时保持 list[unknown]）。
+    refine_empty_globals(m, env, body)
+    # R48 P0：模块级 try 的 except-as 绑定名：typecheck 的模块作用域里没有它
+    # （handler 绑定在子作用域），stage0 global_idx 取到默认 unknown。
+    i = 0
+    while i < len(hnames):
+        gi = gfind(m, hnames[i])
+        if gi >= 0 and m.globals_t[gi] == "":
+            m.globals_t[gi] = "unknown"
+        i += 1
     i = 0
     while i < len(names):
         gi = gfind(m, names[i])
@@ -1094,6 +1148,9 @@ def lower_module_ir(mod: Node, srcpath: str) -> str:
         if f0.rc_pushes > 0 and f0.fn_mark >= 0:
             rc_cleanup(m, f0, f0.fn_mark)
             f0.fn_mark_used = 1
+        # stage0 emit_return（is_entry 分支）：先 release_slots（模块级 except-as
+        # 的 shadow 槽是堆类型，出口要 load/dec/清零），再 vt_shutdown/全局释放。
+        release_heap_slots(m, f0)
         e_call_rt_void(m, f0, "pa_vt_shutdown", [])
         release_globals(m, f0)
         e_call_rt_void(m, f0, "pa_gc_shutdown", [])
