@@ -1129,7 +1129,7 @@ def main() -> int:
     args: list[str] = sys.argv
     if len(args) < 3:
         sys.stderr.write("usage: pa_compiler <src.py> <out.s> [--stats] " +
-                         "[--mode=native|canonical|auto] [--opt=fold|none]\n")
+                         "[--mode=native|canonical|auto] [--opt=fold|licm|all|none]\n")
         return 2
     srcpath: str = args[1]
     outpath: str = args[2]
@@ -1147,6 +1147,10 @@ def main() -> int:
             mode = "auto"
         elif args[i] == "--opt=fold":
             OPT_CFG[0] = "fold"
+        elif args[i] == "--opt=licm":
+            OPT_CFG[0] = "licm"
+        elif args[i] == "--opt=all":
+            OPT_CFG[0] = "all"
         elif args[i] == "--opt=none":
             OPT_CFG[0] = ""
         else:

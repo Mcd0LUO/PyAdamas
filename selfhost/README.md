@@ -54,14 +54,14 @@ R43 把 `selfhost/` 全部 `.py` 纳入与 `src/` 相同的**单文件 <=1200 �
 | asm（IR->asm） | 1-8 | `asm_parse_meta.py` 795 -> `asm_parse.py` 787 -> `asm_sort.py` 232 -> `asm_analysis.py` 1011 -> `asm_emit_alu.py` 1126 -> `asm_emit.py` 733 -> `asm_func.py` 709 -> `asm.py` 751 |
 | lower（AST->IR） | 1-9 | `lower_base.py` 898 -> `lower_ir.py` 868 -> `lower_import.py` 970 -> `lower_native.py` 710（R45 网关：native 模块成员表 + import/from-import 降级） -> `lower_expr.py` 1017 -> `lower_op.py` 863 -> `lower_call.py` 947 -> `lower_stmt.py` 1056 -> `lower_mod.py` 1116 |
 | 结构化 IR 框架（R45） | 1 | `ir_model.py` 1115（IR 文本 <-> Module/Func/Block/Inst 对象模型 + pass 注册/遍历/CFG/use-def/字符串池） |
-| 优化 pass（R44/R45，opt-in） | 1 | `opt_fold.py` 227（fold+DCE，已迁移到 irframe 的 IRInst 级；`pa_compiler --opt=fold`，默认关） |
+| 优化 pass（R44/R45/R46，opt-in） | 1-2 | `opt_fold.py` 227（fold+DCE，已迁移到 irframe 的 IRInst 级）+ `opt_licm.py` 735（R46 tier C：循环不变量外提，C++ `licm_function` 移植）；`pa_compiler --opt=fold|licm|all`，默认关 |
 | 驱动 | 1-3 | `pc_base.py` 377 -> `pc_native.py` 1077 -> `pa_compiler.py` 1153 |
 
 顺序契约（canonical 全链；`tools/selfhost_manifest.py` 是唯一事实来源）：
 
 ```
 parser 3 段（裁尾 main）
- -> asm 8 段（asm.py 裁尾 main） -> lower 8 段 -> ir 1 段 -> opt 1 段 -> pc 3 段（pa_compiler.py 含 main）
+ -> asm 8 段（asm.py 裁尾 main） -> lower 9 段 -> ir 1 段 -> opt 2 段（opt_fold -> opt_licm） -> pc 3 段（pa_compiler.py 含 main）
 ```
 
 - **L4 / L5 前端层**：`lexer.py` -> parser 3 段 -> `typecheck` 5 段（另有 `desugar` 2 段进 L2/L3/L5）。
@@ -75,6 +75,11 @@ parser 3 段（裁尾 main）
    pass 框架；opt_fold 已迁移到它上面，默认路径零调用）。字节保真一键验证：
    `python3 tools/selfhost_irframe_check.py --opt-ab`；细节见
    [`docs/arch/98-r45-irframe.md`](../docs/arch/98-r45-irframe.md)。
+ - R46 在 `opt` 组追加 `opt_licm.py`（LICM，`--opt=licm|all`；fold -> licm 与 C++ 固定 pass 顺序
+   一致）：支配集/自然循环/preheader 插入 + 安全判据逐条对应 C++ `src/opt/loop.cpp`；
+   与 C++ LICM 单 pass 差分 oracle **363/363 逐字节**、默认路径零回归 363/363。一键验证：
+   `python3 tools/selfhost_licm_check.py --build-oracle`；细节见
+   [`docs/arch/99-r46-licm.md`](../docs/arch/99-r46-licm.md)。
 - 细节、同步入口清单与验收见 [`docs/arch/97-r43-splitall.md`](../docs/arch/97-r43-splitall.md)；
   R39 的历史拆分说明见 [`docs/arch/91-r39-split.md`](../docs/arch/91-r39-split.md)。
 

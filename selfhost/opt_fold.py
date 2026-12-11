@@ -14,7 +14,10 @@
 # 异常，需要 opt_may_raise 判据）、DCE 纯白名单收窄（IR_PURE_OPS）。
 #
 # 门控：pa_compiler --opt=fold（OPT_CFG[0]，默认关）；flag 关时本文件零函数被调用。
-# 拼接顺序（tools/selfhost_manifest.py）：lower -> ir -> opt -> pc。
+# R46 起本文件同时是 opt 组的门控入口：--opt=licm / --opt=all 的 dispatch 也在这里
+# （通过裸名调用 selfhost/opt_licm.py 的 opt_licm_text/opt_licm_report）。
+# 拼接顺序（tools/selfhost_manifest.py）：lower -> ir -> opt -> pc；opt 组内
+# opt_fold.py 在前、opt_licm.py 在后（fold → licm）。
 
 # 计数器：[folded, branch_folded, deleted, changed_funcs]（pa 无 global 语句，靠 list
 # 原地改；与 R44 同约定）。opt_pass_fold 每调用一次累加一次（pa_compiler 每次编译只调一次）。
@@ -223,11 +226,29 @@ def opt_fold_text(text: str) -> str:
 
 
 # 门控入口：pa_compiler 只在 OPT_CFG[0] != "" 时调用（默认路径零调用）。
+# R46：新增 "licm"（单一 LICM）与 "all"（fold → licm，与 C++ 固定 pass 顺序的
+# fold → licm 相对次序一致；C++ 中间还有 inline 等尚未移植的 pass）。
 def opt_apply(text: str, name: str) -> str:
     if name == "fold":
         return opt_fold_text(text)
+    if name == "licm":
+        return opt_licm_text(text)
+    if name == "all":
+        return opt_pipeline_text(text)
     raise ValueError("unknown pa opt pass: " + name)
 
 
+# 组合管线：一次 parse，fold 后紧接 licm（两 pass 都只经框架 API 改写）。
+def opt_pipeline_text(text: str) -> str:
+    m: IRModule = ir_parse_text(text)
+    opt_pass_fold(m)
+    opt_pass_licm(m)
+    return ir_emit_text(m)
+
+
 def opt_report() -> str:
+    if OPT_CFG[0] == "licm":
+        return opt_licm_report()
+    if OPT_CFG[0] == "all":
+        return ir_stats_text("fold", OPT_STATS) + chr(10) + opt_licm_report()
     return ir_stats_text(OPT_CFG[0], OPT_STATS)
