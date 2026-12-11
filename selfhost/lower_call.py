@@ -449,10 +449,10 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     # R49：from <纯 Python 模块> import <fn|cls> 之后的名字调用。
     fr: int = pymod_from_row(cnm)
     if fr >= 0:
-        fk: int = PY_FROM_KIND[fr]
-        if fk == 1:
+        fkf: int = PY_FROM_KIND[fr]
+        if fkf == 1:
             return pymod_call_bound(m, f, env, n, fr)
-        if fk == 3:
+        if fkf == 3:
             return pymodcls_construct(m, f, env, n, PY_FROM_MOD[fr], PY_FROM_MEM[fr])
         unsup("from-import " + cnm + " 不可调用 (常量)")
     if cls_find(cnm) >= 0:
