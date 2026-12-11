@@ -24,6 +24,12 @@ bool fn_align_on();          // PYADAMAS_FN_ALIGN：.LfN 标签排在 .p2align �
 // R26：热循环尾块（自然回边源块）地址稳定化对齐的 log2（0=关，5=32B，6=64B）。
 int align_tail_level();
 bool align_cond_on();        // PYADAMAS_ALIGN_COND：循环头对齐只给条件分支结尾的候选块
+// R36：最热顶层自然循环的**循环头** 16B 对齐（PYADAMAS_ALIGN_LOOPBODY，默认开，=0 回退）。
+// 动机：queue_sim 的 for 体入口块地址落在 0x…7b（非 64B 边界）时墙钟比边界
+// 对齐版本慢 4.5%（k5/p4b2 探针，31 轮 pin-min 配对中位 0.955，quartile
+// 0.950–0.965；=0 时产物逐字节回退）。只对每个函数**最热的一层顶层循环**
+// 的体入口做，避免填充叠层改变其它块地址（两份都对齐实测 +15%）。
+bool align_loopbody_on();
 
 // compute_block_layout 的附加布局信息（不改变发射顺序本身，只给发射器提供
 // 「地址稳定化」所需的提示）。背景：基本块重排+守卫链融合会改变热循环的
@@ -41,6 +47,9 @@ struct BlockLayoutPlan {
     // 落入循环头」的那个 fall-through 是否就是回边本身 —— 是的话对齐填充会
     // 变成每轮执行，必须放弃对齐（保住布局省下的那条 jmp）。
     std::vector<char> backedge_src;
+    // R36：每函数至多一个「最热顶层循环的循环头」——发射器在它前面发
+    // .p2align 4（16B）。空 = 不启用。
+    std::vector<char> hot_loop_body;
 };
 
 // 计算 f 的基本块发射顺序与对齐提示。order 为空 = 回退 IR 原序。
