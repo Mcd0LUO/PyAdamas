@@ -1508,6 +1508,21 @@ def analyze_func(f: Func) -> None:
         for ins in bb.insts:
             if ins.op == "store.slot" and ins.sidx >= 0 and ins.sidx < f.n_named:
                 has_store[ins.sidx] = 1
+    # borrow 槽（stage0 lower new_borrow_slot：BoolOp 的判真/结果槽）也是「堆类型 +
+    # 有 store」，但**不是 owned**：IR 里唯一可观测差别是 owned 堆槽在每个出口都有
+    # 释放序列 `%v = load.slot sN` 紧跟 `_ = call.rt pa_rc_dec(%v)`，borrow 槽没有。
+    released: list[int] = zero_list(f.n_named)
+    for bb in f.blocks:
+        insl: list[Inst] = bb.insts
+        jr: int = 0
+        while jr + 1 < len(insl):
+            a0: Inst = insl[jr]
+            a1: Inst = insl[jr + 1]
+            if a0.op == "load.slot" and a1.op == "call.rt" and a1.rt == "pa_rc_dec":
+                if a0.sidx >= 0 and a0.sidx < f.n_named and len(a1.uses) > 0:
+                    if a1.uses[0] == a0.dst:
+                        released[a0.sidx] = 1
+            jr += 1
     owned: list[int] = []
     owned_unknown: list[int] = []
     scan: list[int] = []
@@ -1518,7 +1533,8 @@ def analyze_func(f: Func) -> None:
         if cls < 0:
             fail("unknown slot type in frame-record derivation: " + t)
         if cls == 1:
-            if f.slot_reg[s] == "" and (param_slot[s] == 0 or has_store[s] == 1):
+            if (f.slot_reg[s] == "" and (param_slot[s] == 0 or has_store[s] == 1)
+                    and released[s] == 1):
                 owned.append(s)
                 owned_unknown.append(0)
         elif cls == 2:
@@ -1847,6 +1863,23 @@ def ty_maybe_pointer(t: str) -> int:
     if t2[0:4] == "ptr[" or t2 == "ptr":
         return 1
     if t2[0:7] == "method ":
+        return 1
+    return 0
+
+
+def is_heap_truth_ty(t: str) -> int:
+    # backend/call.cpp gen_branch 的堆真值分支（TyKind::Str/List/Tuple/Dict/Set
+    # 按 +0 的 len 判真）。bytes/float 不在内：仍走指针/浮点路径。
+    t2: str = ty_strip_optional(t)
+    if t2 == "str":
+        return 1
+    if t2 == "list" or t2[0:5] == "list[":
+        return 1
+    if t2 == "tuple" or t2[0:6] == "tuple[":
+        return 1
+    if t2 == "dict" or t2[0:5] == "dict[":
+        return 1
+    if t2 == "set" or t2[0:4] == "set[":
         return 1
     return 0
 
@@ -2712,6 +2745,14 @@ def gen_branch(st: EmitState, f: Func, ins: Inst) -> None:
         emit1(st, "jp", block_label(f.idx, ins.tgt))
         emit1(st, "jmp", block_label(f.idx, ins.tgt2))
         return
+    if is_heap_truth_ty(aty) == 1:
+        # backend/call.cpp gen_branch：str/list/tuple/dict/set 的真值按 +0 的
+        # len 判（空串/空容器为假）：movq src,%rax; cmpq $0,(%rax)。
+        emit2(st, "movq", sa, "%rax")
+        emit2(st, "cmpq", "$0", "(%rax)")
+        emit1(st, "jne", block_label(f.idx, ins.tgt))
+        emit1(st, "jmp", block_label(f.idx, ins.tgt2))
+        return
     if len(sa) > 0 and sa[0] == "$":
         v: int = int(sa[1:])
         if v != 0:
@@ -2825,7 +2866,11 @@ GENERIC_RTS: list[str] = ["pa_str_concat", "pa_list_append", "pa_str_method",
                         "pa_list_sum_i64", "pa_sorted_list", "pa_repr_str",
                         "pa_list_reverse", "pa_class_new",
                         # R35 f-string：pa_fmt_*(value, spec)。
-                        "pa_fmt_i64", "pa_fmt_bool", "pa_fmt_str"]
+                        "pa_fmt_i64", "pa_fmt_bool", "pa_fmt_str",
+                        # R37 L1 批次 2：ord/chr、str 切片、sys 数据面（-O0 都是
+                        # 普通 ABI 调用：实参 %rdi..，返回值 %rax）。
+                        "pa_ord", "pa_chr", "pa_str_slice", "pa_sys_argv",
+                        "pa_sys_stream", "pa_file_write", "pa_sys_exit"]
 
 
 def rt_tls(sym: str) -> str:
@@ -3038,9 +3083,19 @@ def gen_list_new(st: EmitState, f: Func, ins: Inst) -> None:
 
 def gen_index_get(st: EmitState, f: Func, ins: Inst) -> None:
     # backend/call.cpp gen_index_load（opt<1）：pa_list_get(base, idx)。
+    # str 下标走 pa_str_char_at(base, idx)（返回单字符 str；负索引/越界语义
+    # 由 runtime 处理）。
     base_ty: str = f.vtypes[ins.uses[0]]
-    if base_ty == "str" or base_ty == "bytes":
-        fail("str subscript out of subset: " + ins.text)
+    if base_ty == "bytes":
+        fail("bytes subscript out of subset: " + ins.text)
+    if base_ty == "str":
+        emit2(st, "movq", src_mop(f, st, ins.uses[0]), ARG_REGS[0])
+        emit2(st, "movq", src_mop(f, st, ins.uses[1]), ARG_REGS[1])
+        emit1(st, "call", "pa_str_char_at")
+        d0: str = dst_mop(f, st, ins.dst)
+        if d0 != "%rax":
+            emit2(st, "movq", "%rax", d0)
+        return
     emit2(st, "movq", src_mop(f, st, ins.uses[0]), ARG_REGS[0])
     emit2(st, "movq", src_mop(f, st, ins.uses[1]), ARG_REGS[1])
     emit1(st, "call", "pa_list_get")
