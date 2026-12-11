@@ -261,6 +261,7 @@ src/opt/intloop.cpp
     src/opt/intloop_bce.cpp
     src/opt/intloop_bce_ilv.cpp
     src/opt/intloop_bce_guard.cpp
+    src/opt/intloop_bce_shift.cpp
             src/opt/shape_inert.cpp
   src/opt/devirt.cpp
   src/opt/stats.cpp
