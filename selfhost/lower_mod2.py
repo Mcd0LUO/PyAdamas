@@ -321,6 +321,13 @@ def lower_module_ir(mod: Node, srcpath: str) -> str:
     while i < len(m.bigs):
         BIG_POOL.append(m.bigs[i])
         i += 1
+    # R50：每函数 has_handlers（IR dump 不含）供 asm 的 regalloc hazard 判据取用。
+    while len(HANDLER_POOL) > 0:
+        HANDLER_POOL.pop()
+    i = 0
+    while i < len(m.funcs):
+        HANDLER_POOL.append(m.funcs[i].has_handlers)
+        i += 1
     return dump_ir(m)
 
 

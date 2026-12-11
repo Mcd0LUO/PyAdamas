@@ -152,6 +152,23 @@ def e_store_slot(m: IrMod, f: IrFn, s: int, v: int) -> None:
     fn_emit(m, f, "store.slot", "store.slot s" + str(s) + ", " + vs(v))
 
 
+def e_push_handler(m: IrMod, f: IrFn) -> int:
+    # stage0 Lowerer::push_handler：HandlerPush → new_temp_slot(t_int) → store_slot。
+    # has_handlers 置位（C++：st_->fn->has_handlers = true）——asm 的 regalloc
+    # hazard 判据靠它。
+    f.has_handlers = 1
+    h: int = e_call_rt(m, f, "pa_handler_push", IR_INT, [])
+    slot: int = fn_slot_new(f, IR_INT)
+    e_store_slot(m, f, slot, h)
+    return slot
+
+
+def e_setjmp_handler(m: IrMod, f: IrFn, slot: int) -> int:
+    # stage0 Lowerer::setjmp_handler：%sj = setjmp %h（h = load.slot handler 槽）。
+    hv: int = e_load_slot(m, f, slot, IR_INT)
+    return fn_def(m, f, IR_INT, "setjmp " + vs(hv))
+
+
 def store_tmp_slot(m: IrMod, f: IrFn, s: int, v: int, ty: str) -> None:
     # stage0 new_temp_slot + store_slot：堆槽按 retain → 读旧 → 写 → dec 旧
     # （print 的 sep 槽等；非堆槽只写）。

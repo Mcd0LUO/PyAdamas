@@ -39,6 +39,17 @@ def gen_jump(st: EmitState, f: Func, ins: Inst) -> None:
     emit1(st, "jmp", block_label(f.idx, ins.tgt))
 
 
+def gen_setjmp(st: EmitState, f: Func, ins: Inst) -> None:
+    # stage0 backend/call_inst.cpp gen_setjmp（-O0，TYPE_TAGS=0）：
+    #   movq <h>, %rdi ; call _setjmp ; movslq %eax, %rax ; movq %rax, <dst>
+    # handler 记录首字段就是 jmp_buf，记录指针直接当参数；longjmp 回来 %rax 非 0。
+    # 用 _setjmp 而不是 setjmp（glibc 的 setjmp 每次存信号掩码）。
+    emit2(st, "movq", src_mop(f, st, ins.uses[0]), ARG_REGS[0])
+    emit1(st, "call", "_setjmp")
+    emit1(st, "movslq", "%eax, %rax")
+    emit2(st, "movq", "%rax", dst_mop(f, st, ins.dst))
+
+
 def is_noreturn_rtname(nm: str) -> int:
     # stage0 ir/types.h is_terminator 的 noreturn 运行时调用清单。
     if nm == "pa_raise" or nm == "pa_raise_value" or nm == "pa_raise_value_from":
@@ -243,6 +254,16 @@ GENERIC_RTS.append("pa_repr_any")
 GENERIC_RTS.append("pa_dict_keys")
 GENERIC_RTS.append("pa_dict_values")
 GENERIC_RTS.append("pa_repr_dict_any")
+# R50：多位置实参 raise（stage0 RtFn::RaiseArgs，(str* type, list* args) -> void，
+# noreturn；普通 ABI 两实参 %rdi/%rsi）。
+GENERIC_RTS.append("pa_raise_args")
+# R50：老 setjmp 异常路径（for 类迭代协议 / legacy try）：HandlerPush/Leave/Discard、
+# ExcClear/ExcReraise 都是普通 ABI 运行时调用（-O0 无内联）。
+GENERIC_RTS.append("pa_handler_push")
+GENERIC_RTS.append("pa_handler_leave")
+GENERIC_RTS.append("pa_handler_discard")
+GENERIC_RTS.append("pa_exc_clear")
+GENERIC_RTS.append("pa_exc_reraise")
 
 
 def module_has_unknown_vreg(m: Module) -> int:

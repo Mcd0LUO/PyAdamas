@@ -1035,6 +1035,9 @@ def compile_canonical(srcpath: str, outpath: str, stats: bool) -> int:
     # R46：IR dump 不含 imports 表，由 lower 的 pymod 管线在进程内交出
     #（import.module 的 imm 是池下标；asm 侧据此发 init/ready 符号地址）。
     m.imports = pymod_import_pool()
+    # R50：IR dump 不含每函数 has_handlers（老 setjmp 函数），由 lower 在进程内
+    # 交出——asm 的槽提升 hazard 判据靠它（与 stage0 regalloc 同口径）。
+    m.handler_flags = lower_handler_flags()
     s: Src = parse_ir_source(srcpath)
     # R42：类布局以 lower 的 CLASSES 为准（与 IR 的 field 偏移同一口径）。
     # parse_ir_source 的类字段/类型是对源码文本的重扫近似：R41 引入隐式字段

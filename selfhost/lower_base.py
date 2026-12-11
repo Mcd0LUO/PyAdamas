@@ -480,6 +480,11 @@ class IrFn:
         self.ck_body: list[list[Node]] = []
         # 当前是否在零开销 try 保护区内：决定 raise 走 pa_eh_raise*（_Unwind 版）。
         self.zc_depth: int = 0
+        # R50 legacy setjmp：函数里出现过 HandlerPush（老 try 路径/with）。
+        # stage0 backend 在 -O0 只把它用于 regalloc 的 handler-hazard 判据
+        # （保护区内写过的槽不提升到 callee-saved 寄存器）；IR dump 不含该
+        # 标志，canonical 路径由 lower 在进程内交给 asm。
+        self.has_handlers: int = 0
 
 
 class IrMod:
@@ -573,6 +578,19 @@ def lower_big_pool() -> list[str]:
     i: int = 0
     while i < len(BIG_POOL):
         out.append(BIG_POOL[i])
+        i += 1
+    return out
+
+
+# R50：每函数的 has_handlers 标志（IR dump 不含；canonical 路径进程内交给 asm）。
+HANDLER_POOL: list[int] = []
+
+
+def lower_handler_flags() -> list[int]:
+    out: list[int] = []
+    i: int = 0
+    while i < len(HANDLER_POOL):
+        out.append(HANDLER_POOL[i])
         i += 1
     return out
 

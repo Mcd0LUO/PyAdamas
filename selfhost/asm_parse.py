@@ -440,6 +440,9 @@ def parse_inst(raw: str, typ: str, line: int) -> Inst:
         tgt = int(toks[1][1:])
     elif op == "load.slot":
         sidx = int(toks[1][1:])
+    elif op == "setjmp":
+        # R50：'%d = setjmp %a'（老 setjmp 异常路径；stage0 IrOp::Setjmp）。
+        uses.append(parse_vreg(toks[1]))
     elif op == "store.slot":
         sidx = int(strip_comma(toks[1])[1:])
         uses.append(parse_vreg(toks[2]))
