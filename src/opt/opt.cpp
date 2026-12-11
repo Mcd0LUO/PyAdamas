@@ -4,11 +4,28 @@
 // LICM 与下标版本化见 opt/loop.cpp；这里只按顺序调度。
 #include "opt/detail.h"
 #include "opt/stats.h"
+#include <cstdlib>
 #include <unordered_map>
 
 namespace pyadamas {
 
 using namespace optdetail;
+
+namespace {
+
+// R51 生产性能 A/B 逃生门（默认关）：PYADAMAS_NO_INLINE=1 时 -O2/-O3 跳过
+// inline#1 → rewrite_direct_calls → inline#2 三段（其余 pass 顺序/行为不变）。
+// 仅用于隔离量化「内联链在生产 -O2 的真实收益」；未设或非 "1" 时走原路径，
+// 生成物与改动前逐字节相同。已进缓存键（src/driver/build_cache.cpp）。
+bool no_inline_chain_on() {
+    static const bool on = [] {
+        const char* e = std::getenv("PYADAMAS_NO_INLINE");
+        return e != nullptr && e[0] == '1' && e[1] == '\0';
+    }();
+    return on;
+}
+
+}  // namespace
 
 // ─────────────────────────────────────────────────────────────────────────────
 // PASS ORDER CONTRACT —— O1/O2 的固定 pass 顺序（tools/check_pass_order.py 校验）
@@ -333,22 +350,26 @@ void optimize_ir(IRModule& m, int opt_level, int loop_opt, bool inline_opt) {
     fold_stats();
 
     // 再内联静态小函数，然后把剩余静态调用改成直接调用。
-    auto gfunc = collect_static_func_globals(m);
-    auto recursive = recursive_functions(m, gfunc);
-    for (size_t i = 0; i < m.funcs.size(); ++i)
-        opt_stats_run("inline#1", *m.funcs[i], [&] {
-            inline_calls_in_function(m, *m.funcs[i], static_cast<int>(i), gfunc, recursive,
-                                     inline_opt);
-        });
-    for (auto& fptr : m.funcs)
-        opt_stats_run("rewrite_direct_calls", *fptr, [&] { rewrite_direct_calls(m, *fptr, gfunc); });
-    // 直接化新产生的 call.direct 再给一轮内联机会：静态可解析的闭包调用
-    // 现在也是直接下标了。调用图没变（只是边的种类变了），复用 recursive。
-    for (size_t i = 0; i < m.funcs.size(); ++i)
-        opt_stats_run("inline#2", *m.funcs[i], [&] {
-            inline_calls_in_function(m, *m.funcs[i], static_cast<int>(i), gfunc, recursive,
-                                     inline_opt);
-        });
+    // R51：PYADAMAS_NO_INLINE=1 时整段跳过（只摘掉三段内联/直接化，其余 pass
+    // 顺序不变；仅供生产性能 A/B，默认关）。
+    if (!no_inline_chain_on()) {
+        auto gfunc = collect_static_func_globals(m);
+        auto recursive = recursive_functions(m, gfunc);
+        for (size_t i = 0; i < m.funcs.size(); ++i)
+            opt_stats_run("inline#1", *m.funcs[i], [&] {
+                inline_calls_in_function(m, *m.funcs[i], static_cast<int>(i), gfunc, recursive,
+                                         inline_opt);
+            });
+        for (auto& fptr : m.funcs)
+            opt_stats_run("rewrite_direct_calls", *fptr, [&] { rewrite_direct_calls(m, *fptr, gfunc); });
+        // 直接化新产生的 call.direct 再给一轮内联机会：静态可解析的闭包调用
+        // 现在也是直接下标了。调用图没变（只是边的种类变了），复用 recursive。
+        for (size_t i = 0; i < m.funcs.size(); ++i)
+            opt_stats_run("inline#2", *m.funcs[i], [&] {
+                inline_calls_in_function(m, *m.funcs[i], static_cast<int>(i), gfunc, recursive,
+                                         inline_opt);
+            });
+    }
 
     // INLINE_OPT P3：纯标量自递归单层展开（fib 形态）。放在两轮常规内联
     // 之后、LICM 之前：展开只此一遍，克隆体里的自调用保留为 call，不会再

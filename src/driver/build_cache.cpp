@@ -240,6 +240,7 @@ std::string toolchain_id() {
                               "PYADAMAS_ITUPLE",
                               "PYADAMAS_UNROLL_CONST",
                               "PYADAMAS_INLINE_OPT",
+                              "PYADAMAS_NO_INLINE",
                               "PYADAMAS_INLINE_STRDICT",
                               "PYADAMAS_INLINE_LIST",
                               "PYADAMAS_STR_IADD", "PYADAMAS_SIMD",

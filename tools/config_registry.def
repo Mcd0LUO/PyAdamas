@@ -175,6 +175,7 @@ PYADAMAS_NET_WAITFIRST | runtime-env | experimental | on | 0 | n-a | docs/net-li
 PYADAMAS_NET_SPINREAD | runtime-env | experimental | on | 0 | n-a | docs/net-lib-design.md | R36 net6：runtime/rt_net.c + runtime/rt_vthread.c 读取，M>1 空闲 spin 的「预读」—— 本 M 的 fd 等待集全是 wait-first 等待者时，spin 直接对这些 fd 做 MSG_DONTWAIT recv 把数据读进等待者的读缓冲（一次成功 recv 兼作就绪探测），省掉「poll(0) 探就绪 → resume → vthread 自己 recv」里的 poll 系统调用（pp-8p 每消息 syscall 3.05→~2.05，与 C 的阻塞 send/recv 同量级）；等待集里只要有不能预读的（POLLOUT / 非 net fd / 不在 wait-first）就整轮回落 poll(0)。=0 逐位回退 R35 的 poll(0) spin（M=1 恒不生效）
 PYADAMAS_NET_RECVFAST | runtime-env | experimental | on | 0 | n-a | docs/net-lib-design.md | R39 net8：runtime/rt_net.c 读取，M>1 recv 快路径 ——（a）折叠阻塞 recv 的调度器判定（pa_vt_block_recv_ok）从锁外改到「锁内确认缓冲空/未 EOF/cap==8KB」之后，stream 这类读缓冲常备数据的批量 fd 不再每 recv 白付跨 TU 判定；（b）wait-first 的「空缓冲探测」并入主锁临界区，缓冲有数据时省一次锁/解锁。=0 逐位回退 R36 的判定顺序（M=1 恒不经过）
 PYADAMAS_NO_BOUNDS | env | diagnostic | off | 1 | key | docs/bounds-elimination-attempt.md | 全部索引访问去边界检查（只用于测优化上界，绝不能用于正常编译）
+PYADAMAS_NO_INLINE | env | diagnostic | off | 1 | key | docs/experiment-switches.md | R51 生产性能 A/B 逃生门：=1 时 -O2/-O3 跳过 inline#1/rewrite_direct_calls/inline#2 三段（其余 pass 不变），用于隔离测量内联链的真实收益；未设/非 "1" 时默认行为与产物逐字节不变
 PYADAMAS_NO_DIRECT_LD | env | diagnostic | off | 0 | n-a | - | 禁用 direct-ld，强制回退 cc 链接（A/B 诊断）
 PYADAMAS_NO_FPLIVE | env | diagnostic | off | 1 | key | docs/regalloc.md | 关浮点活跃性提升，退回全量 spill（寄存器分配 A/B）
 PYADAMAS_NO_PROGCACHE | env | diagnostic | off | 0 | n-a | docs/development.md | 禁用程序级（progcache）缓存
