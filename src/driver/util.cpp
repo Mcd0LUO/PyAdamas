@@ -12,6 +12,7 @@
 #include <unistd.h>
 #include <vector>
 #include "common/pa_format.h"
+#include "common/build_config.h"  // R38b：编译期 stdlib 路径（生成 TU 单点定义）
 #include <algorithm>
 #include <expected>
 
@@ -241,7 +242,8 @@ std::expected<std::string, std::string> make_temp(const char* suffix) {
 
 // 运行期定位 stdlib 目录（发布版二进制要能在别的机器上跑）：
 //   1. 环境变量 PYADAMAS_STDLIB（显式覆盖）
-//   2. 编译期路径 PYADAMAS_STDLIB_DIR（开发机构建时就是仓库里的 stdlib/）
+//   2. 编译期路径（原 PYADAMAS_STDLIB_DIR -D 宏；R38b 起由生成 TU 提供，
+//      开发机构建时就是仓库里的 stdlib/）
 //   3. 可执行文件旁边：<exe>/stdlib、<exe>/../stdlib、<exe>/../share/pyadamas/stdlib
 // 都找不到时返回编译期值（后续读模块会明确报错，不会静默用空表）。
 const std::string& stdlib_dir() {
@@ -250,7 +252,7 @@ const std::string& stdlib_dir() {
         if (const char* env = std::getenv("PYADAMAS_STDLIB"); env && *env) {
             if (std::filesystem::is_directory(env, ec)) return std::string(env);
         }
-        const std::string compiled = PYADAMAS_STDLIB_DIR;
+        const std::string& compiled = build_config::stdlib_dir();
         if (std::filesystem::is_directory(compiled, ec)) return compiled;
 #if defined(__linux__)
         char buf[4096];

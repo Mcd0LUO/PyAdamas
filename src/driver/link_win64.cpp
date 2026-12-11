@@ -15,6 +15,7 @@
 #include "common/target_abi.h"
 #include "driver/build.h"
 #include "driver/util.h"
+#include "common/build_config.h"  // R38b：win64 运行期路径（生成 TU 单点定义）
 
 namespace pyadamas {
 
@@ -27,17 +28,14 @@ bool link_win64_program(Program& p, const std::string& output) {
     std::string rt_obj;
     if (env_rt != nullptr && *env_rt != '\0') {
         rt_obj = env_rt;
+    } else if (build_config::has_win64_rt()) {
+        // 0.742：优先全运行期静态库；不存在时退回最小运行期对象。
+        if (std::filesystem::exists(build_config::rt_win64_full_obj_path())) {
+            rt_obj = build_config::rt_win64_full_obj_path();
+        } else {
+            rt_obj = build_config::rt_win64_min_obj_path();
+        }
     }
-#if defined(PYADAMAS_RT_WIN64_FULL_OBJ)
-    else if (std::filesystem::exists(PYADAMAS_RT_WIN64_FULL_OBJ)) {
-        rt_obj = PYADAMAS_RT_WIN64_FULL_OBJ;   // 0.742：优先全运行期静态库
-    }
-#endif
-#if defined(PYADAMAS_RT_WIN64_MIN_OBJ)
-    else {
-        rt_obj = PYADAMAS_RT_WIN64_MIN_OBJ;
-    }
-#endif
     if (rt_obj.empty() || !std::filesystem::exists(rt_obj)) {
         report_error(pa_format("target '{}' 缺少 Win64 运行期对象；\n"
                                "       先构建 rt_win_min.o（需要 x86_64-w64-mingw32-gcc），\n"
@@ -49,12 +47,13 @@ bool link_win64_program(Program& p, const std::string& output) {
 
     const char* env_cc = std::getenv("PYADAMAS_CROSS_CC");
     std::string cc;
-#if defined(PYADAMAS_WIN64_CC)
-    cc = (env_cc != nullptr && *env_cc != '\0') ? std::string(env_cc) : std::string(PYADAMAS_WIN64_CC);
-#else
-    cc = (env_cc != nullptr && *env_cc != '\0') ? std::string(env_cc)
-                                                 : std::string("x86_64-w64-mingw32-gcc");
-#endif
+    if (env_cc != nullptr && *env_cc != '\0') {
+        cc = env_cc;
+    } else if (!build_config::win64_cross_cc().empty()) {
+        cc = build_config::win64_cross_cc();
+    } else {
+        cc = "x86_64-w64-mingw32-gcc";
+    }
 
     std::string cmd = pa_format("{} -o {}", cc, shell_quote(output));
     for (const auto& o : objs) cmd += " " + shell_quote(o);

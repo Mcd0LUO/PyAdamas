@@ -67,7 +67,7 @@ error: target 'x86_64-win64' 目前只支持 -c/--compile-only（产出 COFF 对
   `<stdbool.h>`、`PA_C_SETJMP/PA_C_LONGJMP` 统一宏（MinGW `_setjmp` 是两参数、msvcrt `longjmp` 走 SEH）、
   `rt_del.c` 的 setjmp 调用、COFF weak 符号（`pa_has_del_classes` 在 Win64 用普通定义）、
   GC 后台标记线程（Win64 关闭，走纯增量）、`rt_win32_init.c`（stdout/stderr 二进制模式，消 CRLF）。
-- CMake 检测到 mingw 时构建 `rt_win64_full.a`（`tools/build_win64_rt.sh`，除 `rt_os.c` 外的 runtime 全量，并行 + 时间戳增量）；
+- CMake 检测到 mingw 时构建 `rt_win64_full.a`（`tools/build_win64_rt.sh`，除 `rt_os.c` 外的 runtime 全量，并行 + 时间戳增量；R38b 起交叉编译经 ccache，新 build 目录/新 worktree 命中共享缓存，该边 11.8–16.1 s → 0.24–0.48 s，见 `compile-speed.md` §26）；
   `build --target=win64` 用 `-u pa_win32_init` 拉入初始化对象，`-lws2_32` 链 Winsock。
 - **wasm 之外的真实 API 生成代码在 Win64 上首次大规模跑通**：`rt_vthread`/`rt_net` 仍是显式 panic 桩，
   `rt_os.c`（目录/文件系统）尚未移植，`rt_time` 的 `strptime` 未实现 —— 相关用例暂不纳入。

@@ -177,6 +177,19 @@ class EmitState:
         self.out: list[str] = []
         self.lc: list[int] = [0]
         self.dbgseq: list[int] = [0]
+        # G15 零开销异常：当前函数的保护区标签（stage0 prepare_eh_plan 在
+        # 函数开头按块/指令顺序预分配 .LehB_/.LehE_/.LehLP_），以及模块级
+        # 每个函数一份 LSDA 计划（.cfi_lsda 的位置与表体都要按同一序号）。
+        self.ehb: list[str] = []
+        self.ehe: list[str] = []
+        self.ehlp: list[str] = []
+        self.ehb_seq: list[int] = [0]
+        self.ehe_seq: list[int] = [0]
+        self.ehlp_seq: list[int] = [0]
+        self.eh_plan_func: list[str] = []
+        self.eh_plan_beg: list[list[str]] = []
+        self.eh_plan_end: list[list[str]] = []
+        self.eh_plan_lp: list[list[str]] = []
         self.rec_fn: list[int] = []
         self.rec_label: list[str] = []
         self.rec_line: list[int] = []
@@ -300,6 +313,391 @@ def read_text(path: str) -> str:
     return t
 
 
+# ── R38 G21：隐式字段（源码扫描）────────────────────────────────────────
+# IR dump 的 class 行只有字段数，字段名/堆位图要从源码补。stage0 允许
+# __init__/方法体里的 self.x = v 自动长字段（typecheck add_implicit_field +
+# R31 定型）：可定型字段按名字字典序预建，其余按首写序追加。这里用文本扫描
+# 复刻同一顺序；类型只需分类到 heap/标量（field_heap_of 口径）。
+
+
+def imp_src_ident_ok(t: str) -> int:
+    if len(t) == 0:
+        return 0
+    i: int = 0
+    while i < len(t):
+        c: str = t[i]
+        if not ((c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or
+                (c >= "0" and c <= "9") or c == "_"):
+            return 0
+        i += 1
+    return 1
+
+
+def imp_src_ann_ok(t: str, cls_all: list[str]) -> int:
+    if t == "int" or t == "bool" or t == "str" or t == "float":
+        return 1
+    if t[0:5] == "list[" or t[0:5] == "dict[" or t[0:6] == "tuple[":
+        return 1
+    i: int = 0
+    while i < len(cls_all):
+        if cls_all[i] == t:
+            return 1
+        i += 1
+    return 0
+
+
+def imp_src_lookup(t: str, flds: list[str], ftys: list[str],
+                   imp_names: list[str], imp_tys: list[str],
+                   mpn: list[str], mpa: list[str]) -> str:
+    i: int = 0
+    while i < len(mpn):
+        if mpn[i] == t:
+            return "@" + mpa[i]
+        i += 1
+    i = 0
+    while i < len(imp_names):
+        if imp_names[i] == t:
+            return imp_tys[i]
+        i += 1
+    i = 0
+    while i < len(flds):
+        if flds[i] == t:
+            return ftys[i]
+        i += 1
+    return ""
+
+
+def imp_src_find_op(t: str) -> int:
+    depth: int = 0
+    i: int = 0
+    while i < len(t):
+        c: str = t[i]
+        if c == chr(34) or c == chr(39):
+            q: str = c
+            i += 1
+            while i < len(t) and t[i] != q:
+                i += 1
+            i += 1
+            continue
+        if c == "(" or c == "[" or c == "{":
+            depth += 1
+        elif c == ")" or c == "]" or c == "}":
+            depth -= 1
+        elif depth == 0 and i > 0:
+            if c == "+" or c == "*" or c == "/" or c == "%" or c == "&":
+                return i
+            if c == "|" or c == "^":
+                return i
+            if c == "-" and i + 1 < len(t) and t[i + 1] == " ":
+                return i
+        i += 1
+    return -1
+
+
+def imp_src_type(rhs: str, cls_all: list[str], flds: list[str],
+                 ftys: list[str], imp_names: list[str], imp_tys: list[str],
+                 mpn: list[str], mpa: list[str], ctx: str) -> str:
+    t: str = strip_ws(rhs)
+    if len(t) == 0:
+        fail("implicit field " + ctx + " empty initializer")
+    if t == "True" or t == "False":
+        return "bool"
+    if t == "None":
+        fail("implicit field " + ctx + " = None")
+    c0: str = t[0]
+    if c0 == chr(34) or c0 == chr(39):
+        return "str"
+    if len(t) > 1 and c0 == "f":
+        c1: str = t[1]
+        if c1 == chr(34) or c1 == chr(39):
+            return "str"
+    if c0 == "[":
+        return "list[int]"
+    if c0 == "{":
+        return "dict[str, int]"
+    if len(t) > 5 and t[0:5] == "self.":
+        at: str = t[5:]
+        if imp_src_ident_ok(at) == 1:
+            ty0: str = imp_src_lookup(at, flds, ftys, imp_names, imp_tys, mpn,
+                                     mpa)
+            if len(ty0) > 0 and ty0[0] == "@":
+                return imp_src_ann_type(ty0[1:], cls_all, ctx)
+            if ty0 != "":
+                return ty0
+    ok: int = 1
+    j: int = 0
+    while j < len(t):
+        c: str = t[j]
+        if c < "0" or c > "9":
+            if not (j == 0 and c == "-"):
+                ok = 0
+        j += 1
+    if ok == 1:
+        return "int"
+    if imp_src_ident_ok(t) == 1:
+        ty1: str = imp_src_lookup(t, flds, ftys, imp_names, imp_tys, mpn, mpa)
+        if len(ty1) > 0 and ty1[0] == "@":
+            return imp_src_ann_type(ty1[1:], cls_all, ctx)
+        if ty1 != "":
+            return ty1
+        fail("implicit field " + ctx + " initializer unknown name: " + t)
+    p: int = find_sub(t, "(")
+    if p > 0 and len(t) > 0 and t[len(t) - 1] == ")":
+        nm: str = strip_ws(t[:p])
+        i: int = 0
+        while i < len(cls_all):
+            if cls_all[i] == nm:
+                return nm
+            i += 1
+        fail("implicit field " + ctx + " initializer call not a class: " + t)
+    opi: int = imp_src_find_op(t)
+    if opi > 0:
+        lt: str = imp_src_type(t[:opi], cls_all, flds, ftys, imp_names,
+                               imp_tys, mpn, mpa, ctx)
+        rt: str = imp_src_type(t[opi + 1:], cls_all, flds, ftys, imp_names,
+                               imp_tys, mpn, mpa, ctx)
+        op: str = t[opi:opi + 1]
+        if op == "+" and lt == "str" and rt == "str":
+            return "str"
+        if (lt == "int" or lt == "bool") and (rt == "int" or rt == "bool"):
+            return "int"
+        fail("implicit field " + ctx + " binop types not modeled: " + t)
+    fail("implicit field " + ctx + " initializer type not modeled: " + t)
+    return ""
+
+
+def imp_src_params(sigline: str, mpn: list[str], mpa: list[str]) -> None:
+    p: int = find_sub(sigline, "(")
+    if p < 0:
+        return
+    depth: int = 0
+    e: int = len(sigline)
+    q: int = p
+    while q < len(sigline):
+        c: str = sigline[q]
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                e = q
+                break
+        q += 1
+    inner: str = sigline[p + 1:e]
+    parts: list[str] = []
+    cur: str = ""
+    depth2: int = 0
+    k: int = 0
+    while k < len(inner):
+        c2: str = inner[k]
+        if c2 == "(" or c2 == "[" or c2 == "{":
+            depth2 += 1
+        elif c2 == ")" or c2 == "]" or c2 == "}":
+            depth2 -= 1
+        if c2 == "," and depth2 == 0:
+            parts.append(strip_ws(cur))
+            cur = ""
+        else:
+            cur += c2
+        k += 1
+    if strip_ws(cur) != "":
+        parts.append(strip_ws(cur))
+    i: int = 0
+    while i < len(parts):
+        pt: str = parts[i]
+        cp: int = find_sub(pt, ":")
+        if cp > 0:
+            mpn.append(strip_ws(pt[:cp]))
+            mpa.append(strip_ws(pt[cp + 1:]))
+        i += 1
+
+
+
+
+def imp_src_ann_type(ann: str, cls_all: list[str], ctx: str) -> str:
+    t: str = strip_ws(ann)
+    if t == "int" or t == "bool" or t == "str" or t == "float":
+        return t
+    if t[0:5] == "list[" or t[0:5] == "dict[" or t[0:6] == "tuple[":
+        return t
+    i: int = 0
+    while i < len(cls_all):
+        if cls_all[i] == t:
+            return t
+        i += 1
+    fail("implicit field " + ctx + " annotation not modeled: " + t)
+    return ""
+
+
+def imp_src_add(imp_names: list[str], imp_tys: list[str], imp_hint: list[int],
+                imp_seq: list[int], nm: str, ty: str) -> None:
+    i: int = 0
+    while i < len(imp_names):
+        if imp_names[i] == nm:
+            if imp_tys[i] != ty:
+                imp_hint[i] = 0
+            return
+        i += 1
+    imp_names.append(nm)
+    imp_tys.append(ty)
+    imp_hint.append(1)
+    imp_seq.append(len(imp_names) - 1)
+
+
+def imp_src_scan_line(rest2: str, flds: list[str], ftys: list[str],
+                      mths: list[str], cls_all: list[str],
+                      imp_names: list[str], imp_tys: list[str],
+                      imp_hint: list[int], imp_seq: list[int],
+                      mpn: list[str], mpa: list[str]) -> None:
+    if rest2[0:5] != "self.":
+        return
+    e: int = find_sub(rest2, "=")
+    if e <= 0:
+        return
+    if e + 1 < len(rest2) and rest2[e + 1] == "=":
+        return
+    raw: str = strip_ws(rest2[0:e])
+    cp: int = find_sub(raw, ":")
+    lhs: str = raw
+    annt: str = ""
+    if cp >= 0:
+        lhs = strip_ws(raw[:cp])
+        annt = strip_ws(raw[cp + 1:])
+    if len(lhs) < 6:
+        return
+    last: str = lhs[len(lhs) - 1]
+    if last == "+" or last == "-" or last == "*" or last == "/" or last == "%":
+        return
+    if last == "&" or last == "|" or last == "^" or last == "<":
+        return
+    if lhs[0:5] != "self.":
+        return
+    nm: str = strip_ws(lhs[5:])
+    if len(nm) == 0:
+        return
+    i: int = 0
+    while i < len(nm):
+        c: str = nm[i]
+        if not ((c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or
+                (c >= "0" and c <= "9") or c == "_"):
+            return
+        i += 1
+    i = 0
+    while i < len(flds):
+        if flds[i] == nm:
+            return
+        i += 1
+    i = 0
+    while i < len(mths):
+        if mths[i] == nm:
+            return
+        i += 1
+    rhs: str = strip_ws(rest2[e + 1:])
+    ctx: str = "implicit field ." + nm
+    ty: str = ""
+    if len(annt) > 0:
+        ty = imp_src_ann_type(annt, cls_all, ctx)
+    else:
+        ty = imp_src_type(rhs, cls_all, flds, ftys, imp_names, imp_tys,
+                          mpn, mpa, ctx)
+    imp_src_add(imp_names, imp_tys, imp_hint, imp_seq, nm, ty)
+
+
+def imp_src_external(lines: list[str], nm: str) -> int:
+    pat: str = "." + nm
+    i: int = 0
+    while i < len(lines):
+        ln: str = lines[i]
+        p: int = find_sub(ln, pat)
+        while p >= 0:
+            q: int = p + len(pat)
+            while q < len(ln) and (ln[q] == " " or ln[q] == "\t"):
+                q += 1
+            if q < len(ln) and ln[q] == "=":
+                eq2: int = 0
+                if q + 1 < len(ln) and ln[q + 1] == "=":
+                    eq2 = 1
+                if eq2 == 0:
+                    is_self: int = 0
+                    if p >= 4 and ln[p - 4:p] == "self":
+                        is_self = 1
+                    if is_self == 0:
+                        return 1
+            p = find_sub_from(ln, pat, p + 1)
+        i += 1
+    return 0
+
+
+def imp_src_sort(ns: list[str]) -> list[str]:
+    out: list[str] = []
+    i: int = 0
+    while i < len(ns):
+        j: int = 0
+        while j < len(out) and out[j] < ns[i]:
+            j += 1
+        out.append("")
+        k: int = len(out) - 1
+        while k > j:
+            out[k] = out[k - 1]
+            k -= 1
+        out[j] = ns[i]
+        i += 1
+    return out
+
+
+def imp_src_finish(lines: list[str], flds: list[str], ftys: list[str],
+                   mths: list[str], imp_names: list[str], imp_tys: list[str],
+                   imp_hint: list[int], imp_seq: list[int]) -> None:
+    if len(imp_names) == 0:
+        return
+    # 显式字段/后置方法优先（stage0 方法表在方法体检查前登记完）。
+    keep: list[int] = []
+    i: int = 0
+    while i < len(imp_names):
+        ok: int = 1
+        j: int = 0
+        while j < len(flds):
+            if flds[j] == imp_names[i]:
+                ok = 0
+            j += 1
+        j = 0
+        while j < len(mths):
+            if mths[j] == imp_names[i]:
+                ok = 0
+            j += 1
+        if imp_src_external(lines, imp_names[i]) == 1:
+            imp_hint[i] = 0
+        if imp_tys[i] == "float":
+            imp_hint[i] = 0
+        if ok == 1:
+            keep.append(i)
+        i += 1
+    hn: list[str] = []
+    i = 0
+    while i < len(keep):
+        k: int = keep[i]
+        if imp_hint[k] == 1:
+            hn.append(imp_names[k])
+        i += 1
+    hn = imp_src_sort(hn)
+    i = 0
+    while i < len(hn):
+        k2: int = 0
+        while k2 < len(imp_names):
+            if imp_names[k2] == hn[i]:
+                flds.append(imp_names[k2])
+                ftys.append(imp_tys[k2])
+            k2 += 1
+        i += 1
+    i = 0
+    while i < len(keep):
+        k3: int = keep[i]
+        if imp_hint[k3] == 0:
+            flds.append(imp_names[k3])
+            ftys.append(imp_tys[k3])
+        i += 1
+
+
 def parse_ir_source(path: str) -> Src:
     text: str = read_text(path)
     lines: list[str] = text.split("\n")
@@ -323,6 +721,22 @@ def parse_ir_source(path: str) -> Src:
     cfields: list[list[str]] = []
     cmethods: list[list[str]] = []
     cfieldtys: list[list[str]] = []
+    cls_all: list[str] = []
+    i = 0
+    while i < len(lines):
+        ln = lines[i]
+        if len(ln) > 6 and ln[0:6] == "class " and (len(ln) == 6 or ln[6:7] != " "):
+            hdr0: str = ln[6:]
+            p0: int = find_sub(hdr0, "(")
+            if p0 < 0:
+                p0 = len(hdr0)
+            nm0: str = strip_ws(hdr0[:p0])
+            cn0: int = find_sub(nm0, ":")
+            if cn0 >= 0:
+                nm0 = strip_ws(nm0[:cn0])
+            cls_all.append(nm0)
+        i += 1
+    i = 0
     i = 0
     while i < len(lines):
         ln = lines[i]
@@ -338,6 +752,12 @@ def parse_ir_source(path: str) -> Src:
             flds: list[str] = []
             ftys: list[str] = []
             mths: list[str] = []
+            imp_names: list[str] = []
+            imp_tys: list[str] = []
+            imp_hint: list[int] = []
+            imp_seq: list[int] = []
+            mpn: list[str] = []
+            mpa: list[str] = []
             body_ind: int = -1
             j: int = i + 1
             while j < len(lines):
@@ -358,6 +778,9 @@ def parse_ir_source(path: str) -> Src:
                 if ind < body_ind:
                     break
                 if ind > body_ind:
+                    imp_src_scan_line(l2[ind:], flds, ftys, mths, cls_all,
+                                      imp_names, imp_tys, imp_hint, imp_seq,
+                                      mpn, mpa)
                     j += 1
                     continue
                 rest2: str = l2[ind:]
@@ -368,6 +791,9 @@ def parse_ir_source(path: str) -> Src:
                     if find_sub(rest2, "=") >= 0 or find_sub(rest2, "*") >= 0:
                         fail("class method signature not modeled (defaults/*args): " + l2)
                     mths.append(strip_ws(rest2[4:p3]))
+                    mpn = []
+                    mpa = []
+                    imp_src_params(rest2, mpn, mpa)
                 elif rest2[0:4] == "pass":
                     pass
                 else:
@@ -379,6 +805,8 @@ def parse_ir_source(path: str) -> Src:
                     flds.append(strip_ws(rest2[:cp]))
                     ftys.append(strip_ws(rest2[cp + 1:]))
                 j += 1
+            imp_src_finish(lines, flds, ftys, mths, imp_names, imp_tys,
+                           imp_hint, imp_seq)
             cnames.append(cname)
             cfields.append(flds)
             cmethods.append(mths)
@@ -624,6 +1052,9 @@ def parse_inst(raw: str, typ: str, line: int) -> Inst:
     elif op == "store.slot":
         sidx = int(strip_comma(toks[1])[1:])
         uses.append(parse_vreg(toks[2]))
+    elif op == "slot.addr":
+        # '%N = slot.addr sK'（str 迭代游标槽取地址，R38 heapval）
+        sidx = int(toks[1][1:])
     elif op == "convert":
         uses.append(parse_vreg(toks[1]))
     elif op == "bin.add" or op == "bin.sub" or op == "bin.mul":
@@ -749,6 +1180,9 @@ def parse_inst(raw: str, typ: str, line: int) -> Inst:
         if i6 >= 0:
             argtxt6 = argtxt6[:i6]
         uses = parse_call_args(argtxt6)
+    elif op == "eh.begin" or op == "eh.end" or op == "eh.landing.pad":
+        # G15 零开销异常三个标记指令：无操作数；标签/调用在 gen_inst 发。
+        pass
     else:
         fail("unsupported IR op: " + rest)
     return Inst(s, op, dst, uses, gidx, sidx, ival, tgt, tgt2, rt, func, typ, line)
@@ -1495,12 +1929,20 @@ def analyze_func(m: Module, f: Func) -> None:
     while i < f.n_named:
         slot_reg.append("")
         i += 1
+    # 取过地址的槽不参与命名槽提升（stage0 assign_slot_regs：SlotAddr 的槽
+    # score 不计 —— 寄存器副本不会跟着地址写更新）。str 迭代游标槽即此类。
+    addr_taken: list[int] = zero_list(f.n_named)
+    for bb in f.blocks:
+        for ins in bb.insts:
+            if ins.op == "slot.addr" and ins.sidx >= 0 and ins.sidx < f.n_named:
+                addr_taken[ins.sidx] = 1
     score: list[int] = zero_list(f.n_named)
     for bb in f.blocks:
         for ins in bb.insts:
             if ins.op == "load.slot" or ins.op == "store.slot":
                 if ins.sidx >= 0 and ins.sidx < f.n_named:
-                    score[ins.sidx] += 1
+                    if addr_taken[ins.sidx] == 0:
+                        score[ins.sidx] += 1
     hot_s: list[int] = []
     hot_n: list[int] = []
     i = 0
@@ -1863,6 +2305,25 @@ def is_str_ty(f: Func, v: int) -> int:
     return 0
 
 
+# G15：异常值在 IR 里是堆类型（类型名 = 异常类名；except 绑定槽是 Exception）。
+EXC_TYPE_NAMES: list[str] = ["Exception", "ValueError", "TypeError", "KeyError",
+                             "IndexError", "RuntimeError", "ZeroDivisionError",
+                             "StopIteration", "AttributeError", "NameError",
+                             "AssertionError", "OverflowError", "LookupError",
+                             "ArithmeticError", "NotImplementedError", "OSError",
+                             "FileNotFoundError", "UnicodeError", "SystemExit",
+                             "KeyboardInterrupt"]
+
+
+def is_exc_ty(t: str) -> int:
+    i: int = 0
+    while i < len(EXC_TYPE_NAMES):
+        if EXC_TYPE_NAMES[i] == t:
+            return 1
+        i += 1
+    return 0
+
+
 # ── 静态类型分类（帧记录/容器元素种类用；与 common/type.h 的 traits 对齐）──
 def ty_strip_optional(t: str) -> str:
     bar: int = find_sub(t, " | None")
@@ -1929,6 +2390,10 @@ def tuple_owner_kind(ty: str) -> int:
 def ty_is_heap(t: str) -> int:
     t2: str = ty_strip_optional(t)
     if t2 == "str" or t2 == "bytes" or t2 == "func" or t2 == "big" or t2 == "complex":
+        return 1
+    # R38 G8：file 是 RC 堆对象（runtime PYADAMAS_RC_OBJ_FILE）；槽释放/帧记录
+    # 的 owned 推导与 str 同口径。R38 G15：异常对象（exc）同为 RC 堆对象。
+    if t2 == "file" or is_exc_ty(t2) == 1:
         return 1
     if t2[0:5] == "type[":
         return 1
@@ -2307,6 +2772,13 @@ def gen_load_slot(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
 
 def gen_store_slot(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     move_to(st, slot_mop(f, ins.sidx), src_mop(f, st, ins.uses[0]))
+
+
+def gen_slot_addr(st: EmitState, f: Func, ins: Inst) -> None:
+    # backend/ops.cpp IrOp::SlotAddr（-O0）：leaq 栈槽地址 -> dst。
+    # 取过地址的槽不参与寄存器提升（见 analyze_func 的 addr_taken 口径）。
+    emit2(st, "leaq", slot_mop(f, ins.sidx), "%rax")
+    move_to(st, dst_mop(f, st, ins.dst), "%rax")
 
 
 # ── 常数除数强度削减（复刻 backend/div_const.cpp；-O0 也生效）────────────
@@ -3125,6 +3597,31 @@ def gen_jump(st: EmitState, f: Func, ins: Inst) -> None:
     emit1(st, "jmp", block_label(f.idx, ins.tgt))
 
 
+def is_noreturn_rtname(nm: str) -> int:
+    # stage0 ir/types.h is_terminator 的 noreturn 运行时调用清单。
+    if nm == "pa_raise" or nm == "pa_raise_value" or nm == "pa_raise_value_from":
+        return 1
+    if nm == "pa_raise_instance":
+        return 1
+    if nm == "pa_reraise" or nm == "pa_exc_reraise":
+        return 1
+    if nm == "pa_eh_raise" or nm == "pa_eh_raise_value_from":
+        return 1
+    if nm == "pa_eh_reraise" or nm == "pa_eh_rethrow":
+        return 1
+    return 0
+
+
+def block_terminated(b: Block) -> int:
+    if len(b.insts) == 0:
+        return 0
+    last: Inst = b.insts[len(b.insts) - 1]
+    if last.op == "jump" or last.op == "branch" or last.op == "return":
+        return 1
+    if last.op == "call.rt" and is_noreturn_rtname(last.rt) == 1:
+        return 1
+    return 0
+
 def emit_epilogue(st: EmitState, f: Func) -> None:
     emit(st, "\t.cfi_remember_state")
     if f.rec_words > 0:
@@ -3226,7 +3723,19 @@ GENERIC_RTS: list[str] = ["pa_str_concat", "pa_list_append", "pa_str_method",
                         # R37 L1 批次 2：ord/chr、str 切片、sys 数据面（-O0 都是
                         # 普通 ABI 调用：实参 %rdi..，返回值 %rax）。
                         "pa_ord", "pa_chr", "pa_str_slice", "pa_sys_argv",
+                        # R38 G1 值面：list 切片（普通 ABI 调用，返回 list*）。
+                        "pa_list_slice",
+                        # R38 heapval：str 迭代游标取码点（普通 ABI 调用）。
+                        "pa_str_char_at_cursor",
+                        # R38 heapval：dict 迭代（版本/按插入序取 key）与 RuntimeError 抛。
+                        "pa_dict_version", "pa_dict_key_at", "pa_raise",
+                        # R38 heapval：bytes 迭代先物化成 list[int]。
+                        "pa_bytes_to_list",
                         "pa_sys_stream", "pa_file_write", "pa_sys_exit",
+                        # R38 G8：open/配置/读/行读/关/刷 + sys.exit(str)。
+                        "pa_file_open", "pa_file_config", "pa_file_read",
+                        "pa_file_readline", "pa_file_close", "pa_file_flush",
+                        "pa_sys_exit_str",
                         # R37 G7/G9：bytes 构造/解码、str 编码、u64 打印。
                         "pa_bytes_from_list", "pa_bytes_decode", "pa_str_encode",
                         "pa_print_u64",
@@ -3238,7 +3747,24 @@ GENERIC_RTS: list[str] = ["pa_str_concat", "pa_list_append", "pa_str_method",
                         "pa_list_contains_f64", "pa_list_contains_str",
                         "pa_str_contains",
                         # R37 G15（部分）：raise 的异常值构造/抛出是普通 rt 调用。
-                        "pa_exc_value_new", "pa_raise_value_from"]
+                        "pa_exc_value_new", "pa_raise_value_from",
+                        # R38 G15：零开销异常（表驱动）的运行时调用全是普通 ABI；
+                        # landing pad 的 pa_eh_land 特例在 gen_call_rt 里单独处理。
+                        "pa_eh_raise_value_from", "pa_eh_raise", "pa_reraise",
+                        "pa_eh_reraise", "pa_eh_rethrow", "pa_eh_leave",
+                        "pa_exc_done", "pa_exc_matches", "pa_exc_accept_value"]
+
+
+def module_has_unknown_vreg(m: Module) -> int:
+    # stage0 ir_module_needs_unknown_index：静态类型 unknown 的 vreg 只要不是
+    # 只喂给 rc_*_unknown / 容器接收者，就必须保留存活堆索引（关索引后运行期
+    # 探针退化成堆链回扫）。本子集的 unknown vreg 来自 slot.addr（str 迭代
+    # 游标指针），出现即保留索引；canonical 语料无「无类 + unknown」用例。
+    for f in m.funcs:
+        for t in f.vtypes:
+            if t == "unknown":
+                return 1
+    return 0
 
 
 def rt_tls(sym: str) -> str:
@@ -3393,6 +3919,12 @@ def gen_call_rt(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         emit1(st, "call", ins.rt)
         if ins.dst >= 0 and f.use_count[ins.dst] > 0:
             move_fp(st, dst_mop(f, st, ins.dst), "%xmm0")
+        return
+    if ins.rt == "pa_eh_land":
+        # stage0 backend/call_rt.cpp：landing pad 入口的展开包装指针由 personality
+        # 放进 %rax（GR0），不占普通实参位，直接搬到第一个整型实参寄存器。
+        emit2(st, "movq", "%rax", "%rdi")
+        emit1(st, "call", ins.rt)
         return
     if is_print_rt(ins.rt) == 1 or rt_is_generic(ins.rt) == 1:
         callee: str = ins.rt
@@ -3778,6 +4310,8 @@ def gen_inst(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         gen_load_slot(st, m, f, ins)
     elif ins.op == "store.slot":
         gen_store_slot(st, m, f, ins)
+    elif ins.op == "slot.addr":
+        gen_slot_addr(st, f, ins)
     elif bin_kind(ins.op) >= 0:
         gen_bin(st, f, ins)
     elif un_kind(ins.op) >= 0:
@@ -3816,6 +4350,24 @@ def gen_inst(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         gen_index_set(st, f, ins)
     elif ins.op == "len":
         gen_len(st, f, ins)
+    elif ins.op == "eh.begin":
+        # stage0 gen_eh_begin：落保护区起点标签（紧随其后的第一条指令地址）
+        # 后进表驱动展开区。
+        if st.ehb_seq[0] < len(st.ehb):
+            emit(st, st.ehb[st.ehb_seq[0]] + ":")
+            st.ehb_seq[0] += 1
+        emit1(st, "call", "pa_eh_enter")
+    elif ins.op == "eh.end":
+        # stage0 gen_eh_end：先退标记再落终点标签（标签之后不在保护区里）。
+        emit1(st, "call", "pa_eh_leave")
+        if st.ehe_seq[0] < len(st.ehe):
+            emit(st, st.ehe[st.ehe_seq[0]] + ":")
+            st.ehe_seq[0] += 1
+    elif ins.op == "eh.landing.pad":
+        # stage0 gen_eh_landing_pad：%rax 是展开包装指针，紧随的 EhLand 用它。
+        if st.ehlp_seq[0] < len(st.ehlp):
+            emit(st, st.ehlp[st.ehlp_seq[0]] + ":")
+            st.ehlp_seq[0] += 1
     else:
         fail("unsupported IR op: " + ins.text)
 
@@ -3947,7 +4499,33 @@ def fn_name(m: Module, f: Func) -> str:
     return nm
 
 
+
 def emit_func(st: EmitState, m: Module, f: Func) -> None:
+    # 零开销异常（Z2-b2）：预扫本函数的 EH 标记、按块/指令发射顺序分配标签
+    #（stage0 codegen_eh.cpp prepare_eh_plan），一个函数合成一份 LSDA 计划。
+    st.ehb = []
+    st.ehe = []
+    st.ehlp = []
+    st.ehb_seq[0] = 0
+    st.ehe_seq[0] = 0
+    st.ehlp_seq[0] = 0
+    for b in f.blocks:
+        for ins in b.insts:
+            if ins.op == "eh.begin":
+                st.ehb.append(fresh_label(st, "ehB"))
+            elif ins.op == "eh.end":
+                st.ehe.append(fresh_label(st, "ehE"))
+            elif ins.op == "eh.landing.pad":
+                st.ehlp.append(fresh_label(st, "ehLP"))
+    eh_idx: int = -1
+    if len(st.ehb) > 0:
+        if len(st.ehe) != len(st.ehb) or len(st.ehlp) != len(st.ehb):
+            fail("zero-cost EH: begin/end/landing-pad marker count mismatch")
+        eh_idx = len(st.eh_plan_func)
+        st.eh_plan_func.append(f_sym(f))
+        st.eh_plan_beg.append(st.ehb)
+        st.eh_plan_end.append(st.ehe)
+        st.eh_plan_lp.append(st.ehlp)
     emit(st, "")
     emit(st, "# ---- " + f.irname + " (" + f.ret + ") ----")
     emit(st, "\t.p2align 5")
@@ -3958,6 +4536,11 @@ def emit_func(st: EmitState, m: Module, f: Func) -> None:
     emit(st, sym + ":")
     emit(st, "\t.cfi_startproc")
     st.cur_loc = 0
+    if eh_idx >= 0:
+        # personality / LSDA 必须落在 .cfi_startproc 与 .cfi_endproc 之间；
+        # 空计划（老 setjmp 路径函数）一个字节不发。
+        emit(st, "\t.cfi_personality 0x9b, DW.ref.pa_personality")
+        emit(st, "\t.cfi_lsda 0x1b, .LLSDA" + str(eh_idx))
     cfa: int = 8
     i: int = 0
     while i < f.n_saved:
@@ -4057,6 +4640,12 @@ def emit_func(st: EmitState, m: Module, f: Func) -> None:
         emit(st, block_label(f.idx, bi) + ":")
         emit_block(st, m, f, b, bi)
         bi += 1
+    # backend/block.cpp 同口径：最后发射的块为空或无终结指令（lower 漏终止
+    # 指令；dict 迭代的 end_unreachable 死块就是这种）→ 兜底尾声。
+    last_b: Block = f.blocks[len(f.blocks) - 1]
+    if len(last_b.insts) == 0 or block_terminated(last_b) == 0:
+        emit(st, "\txorl %eax, %eax")
+        emit_epilogue(st, f)
     if f.self_rec == 1:
         emit(st, cold + ":")
         emit1(st, "call", "pa_recursion_guard")
@@ -4743,6 +5332,56 @@ def emit_closure_shim(st: EmitState, f: Func, fi: int) -> None:
     emit(st, "\t.cfi_endproc")
 
 
+def emit_eh_tables(st: EmitState) -> None:
+    # stage0 backend/eh_emit.cpp emit_eh_lsda / emit_eh_dwref：所有函数的
+    # .gcc_except_table + 每个 TU 一份 DW.ref 间接指针槽（text 发完之后）。
+    # 本子集只走「catch-all 形态」：ttype=0x9b + TType null 项 + filter=1。
+    n: int = 0
+    while n < len(st.eh_plan_func):
+        fsym: str = st.eh_plan_func[n]
+        nstr: str = str(n)
+        emit(st, "")
+        emit(st, "# ---- LSDA " + nstr + "：catch-all 形态（ttype=0x9b + TType null 项 + filter=1） ----")
+        emit(st, "\t.section .gcc_except_table,\"a\",@progbits")
+        emit(st, "\t.align 4")
+        emit(st, ".LLSDA" + nstr + ":")
+        emit(st, "\t.byte 0xff")
+        emit(st, "\t.byte 0x9b")
+        emit(st, "\t.uleb128 .LLSDATT" + nstr + "-.LLSDATTD" + nstr)
+        emit(st, ".LLSDATTD" + nstr + ":")
+        emit(st, "\t.byte 0x1")
+        emit(st, "\t.uleb128 .LLSDACSE" + nstr + "-.LLSDACSB" + nstr)
+        emit(st, ".LLSDACSB" + nstr + ":")
+        k: int = 0
+        beg: list[str] = st.eh_plan_beg[n]
+        end: list[str] = st.eh_plan_end[n]
+        lp: list[str] = st.eh_plan_lp[n]
+        while k < len(beg):
+            emit(st, "\t.uleb128 " + beg[k] + "-" + fsym)
+            emit(st, "\t.uleb128 " + end[k] + "-" + beg[k])
+            emit(st, "\t.uleb128 " + lp[k] + "-" + fsym)
+            # ABI：action 字段是 action 表内 1 起的字节偏移，不是记录序号；
+            # 每条记录 (filter=1,next=0) 固定 2 字节 ⇒ 第 k 条偏移 = 2k+1。
+            emit(st, "\t.uleb128 " + str(2 * k + 1))
+            k += 1
+        emit(st, ".LLSDACSE" + nstr + ":")
+        k = 0
+        while k < len(beg):
+            emit(st, "\t.byte 0x01")
+            emit(st, "\t.byte 0x00")
+            k += 1
+        emit(st, "\t.align 4")
+        emit(st, "\t.long 0")
+        emit(st, ".LLSDATT" + nstr + ":")
+        n += 1
+    if len(st.eh_plan_func) > 0:
+        emit(st, "")
+        emit(st, "# ---- personality 间接指针槽（0x9b 要求；每个 TU 只发一次）----")
+        emit(st, "\t.section .data.rel.local,\"aw\",@progbits")
+        emit(st, "\t.align 8")
+        emit(st, "DW.ref.pa_personality:")
+        emit(st, "\t.quad pa_personality")
+
 def emit_module(m: Module) -> list[str]:
     st: EmitState = EmitState(0)
     path: str = m.srcpath
@@ -4876,7 +5515,7 @@ def emit_module(m: Module) -> list[str]:
     emit(st, "\tmovq %rbp, %rdx")
     emit(st, "\tcall pa_gc_init")
     emit(st, "\tcall pa_rc_stats_init")
-    if len(m.cls_names) == 0:
+    if len(m.cls_names) == 0 and module_has_unknown_vreg(m) == 0:
         emit(st, "\tcall pa_disable_unknown_index")
     emit(st, "\tleaq .Lstrtab(%rip), %rdi")
     emit(st, "\tmovq $" + str(len(m.strings)) + ", %rsi")
@@ -4897,6 +5536,7 @@ def emit_module(m: Module) -> list[str]:
     emit(st, "\tret")
     emit(st, "\t.cfi_endproc")
     emit(st, "\t.size main, .-main")
+    emit_eh_tables(st)
     emit(st, "\t.section .note.GNU-stack,\"\",@progbits")
     return st.out
 

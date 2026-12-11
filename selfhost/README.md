@@ -27,6 +27,15 @@ R33 给 **native 后端**补运行期 I/O 与 str 数据面：`sys.argv`（list[
 25/25 与 canonical 73/73 逐字节无回归；`lexer.py` 首 blocker 前进到 `ClassDef(Lexer)`。
 细节与缺口量化见 `docs/arch/79-r33-ioglue.md`，静态普查 `tools/selfhost_gap_census.py`。
 
+R38 把 **canonical 文件 I/O（G8）与 sys 剩余**补齐：`open`（位置/关键字实参，mode/buffering/
+closefd/encoding/errors/newline，含 `pa_file_config`）、`read/readline`（含 size）、`write/flush/
+`close`、file 槽的 owned/借用口径，以及 `sys.stdin`、`sys.exit(str)`；另修 **堆形参重绑定**
+（`s = s[0:n]`：入口 retain + 出口 release，并修掉 str 形参 `+=` 的漏 retain 静默错值）与
+**list 切片**（`pa_list_slice`，R38 附带把 L0 首墙再推过两格）。canonical **235/235**（211 旧 +
+24 新）IR+asm 逐字节、runtime 等价；io e2e 10/10 且 **10/10 canonical 接受**（R37 是 1 接受）。
+`stage1-frontend` 的 L0 首错从 `call to unknown function open`（G8）前进到 `statement Raise`
+（G15）。细节见 `docs/arch/89-r38-g8file.md`（含 `with open` 的负结论：需要 EH 脚手架，L0 不用）。
+
 ## 1. 构建方式（源码拼接 / amalgamation）
 
 `pa_compiler.py` 不是独立编译单元（pa 无 include、各模块尾部都有 `sys.exit(main())`，无法 import）。

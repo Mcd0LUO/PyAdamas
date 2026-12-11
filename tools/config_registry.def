@@ -154,7 +154,7 @@ PYADAMAS_MIR | env | experimental | off | 1 | key | docs/arch/26-mir-design.md |
 PYADAMAS_MIR_AGGRESSIVE | env | experimental | off | 1 | key | docs/arch/26-mir-design.md | MIR 安全模式的逃生门：=1 关闭 per-function 回退门槛（保留首版全量 MIR，仅供 A/B）
 PYADAMAS_MIR_DEBUG | env | diagnostic | off | 0 | n-a | docs/arch/26-mir-design.md | 打印每个函数走 MIR/回退的原因与 RA 统计
 PYADAMAS_MIR_SELFTEST | env | diagnostic | off | 0 | n-a | docs/arch/26-mir-design.md | MIR verifier 自检：合法 MIR 必须通过、三类非法 MIR 必须被拒绝
-PYADAMAS_MODCACHE_DIR | macro | stable | ${CMAKE_BINARY_DIR}/modcache | 0 | n-a | docs/development.md | configure 写入的默认 modcache 目录
+PYADAMAS_MODCACHE_DIR | stale | stable | ${CMAKE_BINARY_DIR}/modcache | 0 | n-a | docs/development.md | R38b 起不再是 -D 宏：由 configure_file 生成的单点 TU（common/build_config.h）提供；configure 写入的默认 modcache 目录，历史名仅留档
 PYADAMAS_MODULE_VERSION | env | experimental | 0 | 0 | n-a | docs/package-management-design.md | 覆盖模块版本坐标（CI/单测用）；进 mangling 与缓存键，不改指令
 PYADAMAS_NANBOX | env | experimental | off | 1 | key | docs/nan-boxing-design.md | NaN-boxing 表示实验总开关（main/codegen 认值、lower 只认是否存在，口径不一致）
 PYADAMAS_NANBOX_IMM | env | experimental | off | 1 | key | docs/nan-boxing-design.md | nanbox 立即数编码实验
@@ -187,11 +187,11 @@ PYADAMAS_RA_COLDW | env | experimental | on | 1 | key | - | callee-saved 候选�
 PYADAMAS_RA_SLOTALIAS | env | experimental | on | 1 | key | docs/ra-opt-design.md | 只读音寄存器别名（R12 默认开，原 RA_OPT 的 P2）：只读参数槽整函数驻留 callee-saved、且该寄存器无第二个槽认领时，load.slot 出来的 vreg 直接别名槽寄存器（不占新寄存器），nqueens place_1 省 4~6 条拷贝写；=0 回退到别名关闭（RA_OPT 的 P1 仍默认关）
 PYADAMAS_RA_POOLCAP | env | experimental | 未设（完整池） | 1 | key | docs/regalloc.md | 把槽寄存器池限制到 N 个，用于量化寄存器容量价值
 PYADAMAS_RA_SPLIT | env | experimental | 未设（设非 0 → rc=2） | 0 | n-a | docs/experiment-switches.md | 已删除：split 分配器只留报错口（会死循环/算错值）
-PYADAMAS_RT_ASAN_OBJ | macro | stable | ${CMAKE_BINARY_DIR}/rt_asan.o | 0 | n-a | docs/testing.md | configure 写入的 ASan 插桩运行期对象路径
-PYADAMAS_RT_DEBUG_OBJ | macro | stable | ${CMAKE_BINARY_DIR}/rt_allocdbg.o | 0 | n-a | docs/memory-debug.md | configure 写入的分配器调试版运行期对象路径
-PYADAMAS_RT_OBJ | macro | stable | ${CMAKE_BINARY_DIR}/rt.o | 0 | n-a | docs/runtime.md | configure 写入的默认运行期对象路径（也是缓存指纹的一部分）
-PYADAMAS_RT_WIN64_FULL_OBJ | macro | stable | ${CMAKE_BINARY_DIR}/rt_win64_full.a | 0 | n-a | docs/targets.md | configure 写入的 Win64 全运行期静态库路径
-PYADAMAS_RT_WIN64_MIN_OBJ | macro | stable | ${CMAKE_BINARY_DIR}/rt_win_min.o | 0 | n-a | docs/targets.md | configure 写入的 Win64 最小运行期对象路径
+PYADAMAS_RT_ASAN_OBJ | stale | stable | ${CMAKE_BINARY_DIR}/rt_asan.o | 0 | n-a | docs/testing.md | R38b 起不再是 -D 宏：由 configure_file 生成的单点 TU（common/build_config.h）提供；configure 写入的 ASan 插桩运行期对象路径，历史名仅留档
+PYADAMAS_RT_DEBUG_OBJ | stale | stable | ${CMAKE_BINARY_DIR}/rt_allocdbg.o | 0 | n-a | docs/memory-debug.md | R38b 起不再是 -D 宏：由 configure_file 生成的单点 TU（common/build_config.h）提供；configure 写入的分配器调试版运行期对象路径，历史名仅留档
+PYADAMAS_RT_OBJ | stale | stable | ${CMAKE_BINARY_DIR}/rt.o | 0 | n-a | docs/runtime.md | R38b 起不再是 -D 宏：由 configure_file 生成的单点 TU（common/build_config.h）提供；configure 写入的默认运行期对象路径（也是缓存指纹的一部分），历史名仅留档
+PYADAMAS_RT_WIN64_FULL_OBJ | stale | stable | ${CMAKE_BINARY_DIR}/rt_win64_full.a | 0 | n-a | docs/targets.md | R38b 起不再是 -D 宏：由 configure_file 生成的单点 TU（common/build_config.h）提供；configure 写入的 Win64 全运行期静态库路径，历史名仅留档
+PYADAMAS_RT_WIN64_MIN_OBJ | stale | stable | ${CMAKE_BINARY_DIR}/rt_win_min.o | 0 | n-a | docs/targets.md | R38b 起不再是 -D 宏：由 configure_file 生成的单点 TU（common/build_config.h）提供；configure 写入的 Win64 最小运行期对象路径，历史名仅留档
 PYADAMAS_SB_FAST | env | experimental | on | 1 | key | docs/experiment-switches.md | R34：src/backend/inline_containers.cpp 读取 —— builder append 内联快路径删掉被第二次容量检查完全蕴含的首次检查（len > cap*8）与 known 分支被 leaq 覆盖的死 movq；默认开，=0 发射原序列（产物逐字节回退）
 PYADAMAS_SB_PUBDELTA | env | experimental | on | 1 | key | docs/experiment-switches.md | R35：src/backend/inline_containers.cpp + src/lower/list_suffix.cpp 读取 —— builder 的 pub（码点数）改成「码点-字节差」增量：快路径不再每字符 incq pub（全 ASCII 负载少一条），慢路径 pa_sb_append2 记差、收尾 pa_sb_finish2 用 字节+差 还原码点数（lower 发 SbFinishP=46）；默认开，=0 回退 R30 的逐字符累加 + pa_sb_append/pa_sb_finish（产物逐字节回退）
 PYADAMAS_DIVPOW2WIDE | env | experimental | on | 1 | key | docs/experiment-switches.md | R35：src/backend/div_const.cpp + src/backend/ops.cpp 读取 —— 正 2 的幂除数放宽到 2^31 也走移位/掩码快路径（掩码 d-1 仍是 imm32），并把「物化成 ConstInt vreg 的常数除数」也识别进来（LICM 会把超 imm32 的 2^31 提到循环前缀寄存器），`% 2147483648` 从 idivq 链降成一条 andq；默认开，=0 回退「超 INT32_MAX 一律 idivq」（产物逐字节回退）
@@ -201,7 +201,7 @@ PYADAMAS_SLOT_FWD_WIDE | env | experimental | on | 1 | key | - | R27：块内 st
 PYADAMAS_SLOT_XBLOCK | env | experimental | off | 1 | key | - | R35（opt-in）：跨块槽值转发 —— 标量槽全函数恰好一处 store.slot、该 store 块支配所有 load 块与读点、写入源 vreg 单定义且类型与装载一致时，删掉装载并把读点改到写入源 vreg；=1 开启（queue_sim Ir −1.71%，但墙钟 +3.2% 判负，故默认关），未设/=0 逐字节回退
 PYADAMAS_SPLIT_MAXREG | env | experimental | 未设（设非空 → rc=2） | 0 | n-a | docs/experiment-switches.md | 已删除：随 RA_SPLIT 删除，设了即报错
 PYADAMAS_STDLIB | env | stable | 空串（回退 STDLIB_DIR） | 0 | n-a | docs/module-hole-abi.md | 覆盖 stdlib 目录（发布版二进制定位用）
-PYADAMAS_STDLIB_DIR | macro | stable | <repo>/stdlib | 0 | n-a | docs/development.md | configure 写入的编译期 stdlib 路径
+PYADAMAS_STDLIB_DIR | stale | stable | <repo>/stdlib | 0 | n-a | docs/development.md | R38b 起不再是 -D 宏：由 configure_file 生成的单点 TU（common/build_config.h）提供；configure 写入的编译期 stdlib 路径，历史名仅留档
 PYADAMAS_STRICT_CONTRACT | env | stable | on | 0 | n-a | docs/static-boundary-contract.md | M1 静态边界契约；=0 关闭（只在类型检查期拒绝，不改 codegen）
 PYADAMAS_STRICT_CONTRACT_DEPS | env | stable | off | 0 | n-a | docs/static-boundary-contract.md | 对依赖模块也强制契约检查（否则只查导出面）
 PYADAMAS_STRICT_CONTRACT_ENTRY | env | stable | off | 0 | n-a | docs/static-boundary-contract.md | 对入口程序模块也跑契约检查
@@ -245,7 +245,7 @@ PYADAMAS_VT_SPIN_ADAPT | runtime-env | experimental | on | 0 | n-a | docs/net-li
 PYADAMAS_VT_NO_GIL | stale | diagnostic | n-a | 0 | n-a | - | R18 已删除：GIL 彻底移除，运行时不再读取该变量（M>1 一律无 GIL 并发；M=1 单线程）；历史名仅留档
 PYADAMAS_VT_SPIN_GIL | stale | diagnostic | n-a | 0 | n-a | - | R18 已删除：GIL 彻底移除，空闲 spin 的「非并发模式自动关」门槛随 GIL 一并删除，运行时不再读取；历史名仅留档
 PYADAMAS_WHILE_BCE | env | experimental | on | 1 | key | docs/experiment-switches.md | R22：while 形态「循环条件即下标上界」BCE（opt/intloop_bce.cpp）：`while i < n` 且 n == len(base) 循环内不变、i 从 0 每轮 +1 时，体入口 `base[i]` 的边界检查直接降 unchecked（不版本化不加守卫）；默认开，=0 逐字节回退
-PYADAMAS_WIN64_CC | macro | stable | x86_64-w64-mingw32-gcc（探测） | 0 | n-a | docs/targets.md | configure 探测到的 Win64 交叉 gcc 路径
+PYADAMAS_WIN64_CC | stale | stable | x86_64-w64-mingw32-gcc（探测） | 0 | n-a | docs/targets.md | R38b 起不再是 -D 宏：由 configure_file 生成的单点 TU（common/build_config.h）提供；configure 探测到的 Win64 交叉 gcc 路径，历史名仅留档
 PYADAMAS_WIN64_RT | env | experimental | 空串（回退 RT_WIN64_*） | 0 | n-a | docs/targets.md | 覆盖 Win64 运行期对象路径
 PYADAMAS_ZERO_COST_EXC | stale | diagnostic | n-a | 0 | n-a | - | 陈旧环境变量名：只在 build_cache.cpp 缓存键里残留；真实开关是 CLI --zero-cost-exc，经 manifest 校验
 PYADAMAS_DIVMEM | env | stable | on | 1 | key | docs/experiment-switches.md | R26：src/backend/div_const.cpp 读取。mul-inverse 整除判定的 2 个 64 位魔数与常数除法 mulhi 魔数改放 .rodata，以 RIP 相对内存操作数直接参与 imulq/cmpq/mulq（热循环 4→2 条，不再破坏 %rcx）；仅 ELF 目标发射，COFF 回退旧形态；=0 逐字节回退

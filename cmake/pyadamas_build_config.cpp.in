@@ -1,0 +1,35 @@
+// 由 CMake configure_file 从 cmake/pyadamas_build_config.cpp.in 生成（R38b）。
+//
+// 这里是整个源码树里**唯一**出现构建期绝对路径的 TU：其余 TU 经
+// common/build_config.h 的访问器读取（原因见该文件头）。路径不同 → 本 TU 的
+// 源码内容不同 → 跨 build 目录/worktree 必须重编；其余 TU 的编译命令与预处理
+// 输出与路径无关，ccache direct 模式可跨 worktree 命中。
+#include "common/build_config.h"
+
+namespace pyadamas {
+namespace build_config {
+namespace {
+
+const std::string kRtObj = "@PYADAMAS_RT_OBJ@";
+const std::string kRtAsanObj = "@PYADAMAS_RT_ASAN_OBJ@";
+const std::string kRtDebugObj = "@PYADAMAS_RT_DEBUG_OBJ@";
+const std::string kModcacheDir = "@PYADAMAS_MODCACHE_DIR@";
+const std::string kStdlibDir = "@PYADAMAS_STDLIB_DIR@";
+const std::string kRtWin64MinObj = "@PYADAMAS_RT_WIN_MIN_OBJ@";
+const std::string kRtWin64FullObj = "@PYADAMAS_RT_WIN64_FULL_OBJ@";
+const std::string kWin64CrossCc = "@PYADAMAS_WIN64_CC@";
+
+}  // namespace
+
+const std::string& rt_obj_path() { return kRtObj; }
+const std::string& rt_asan_obj_path() { return kRtAsanObj; }
+const std::string& rt_debug_obj_path() { return kRtDebugObj; }
+const std::string& modcache_dir() { return kModcacheDir; }
+const std::string& stdlib_dir() { return kStdlibDir; }
+bool has_win64_rt() { return @PYADAMAS_HAS_WIN64_RT@; }
+const std::string& rt_win64_min_obj_path() { return kRtWin64MinObj; }
+const std::string& rt_win64_full_obj_path() { return kRtWin64FullObj; }
+const std::string& win64_cross_cc() { return kWin64CrossCc; }
+
+}  // namespace build_config
+}  // namespace pyadamas
