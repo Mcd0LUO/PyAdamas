@@ -28,6 +28,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'tools'))
@@ -35,6 +36,9 @@ import selfhost_manifest  # noqa: E402  （拼接顺序唯一来源）
 import selfhost_ilv_presstudy as pre  # noqa: E402  （SIMPLIFY_ENV / oracle 构建同源）
 
 NL = chr(10)
+# opt_inline 的 pass 状态是模块级 list（pa 编译产物单线程；plain Python 参考实现同理，
+# 并行调用需串行化，否则 INL_OWNED/INL_NV 互相踩）。
+REF_LOCK = threading.Lock()
 
 # 临时 C++ 补丁（仅存在于临时 worktree；锚点替换 + 唯一性断言，源码漂移时显式 FAIL）。
 # 与 tools/selfhost_ilv_presstudy.py 的受控链 oracle 同思路：
@@ -251,7 +255,8 @@ def one_case(args):
         got = f.read()
     r['inline_ir'] = got
     r['changed'] = 1 if got != r['base_ir'] else 0
-    ref = ns['opt_inline_text'](r['base_ir'].decode('utf-8', 'surrogateescape'))
+    with REF_LOCK:
+        ref = ns['opt_inline_text'](r['base_ir'].decode('utf-8', 'surrogateescape'))
     if ref.encode('utf-8', 'surrogateescape') != got:
         r['status'] = 'ref-ir-diff'
     if oracle:
@@ -268,7 +273,8 @@ def hit_scan(ns, stage0, files, label):
             return 'oracle-fail'
         b = q.stdout.decode('utf-8', 'replace')
         try:
-            o = ns['opt_inline_text'](b)
+            with REF_LOCK:
+                o = ns['opt_inline_text'](b)
         except Exception:
             return 'pa-fail'
         return 'HIT' if o != b else '-'

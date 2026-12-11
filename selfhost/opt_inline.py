@@ -630,13 +630,6 @@ def inl_copy_ints(tab: list[int]) -> list[int]:
 
 # ── InlCtx：单个调用点内联的上下文 + 分配结果（C++ inline_at 的局部变量面）──
 class InlCtx:
-    f: IRFunc
-    fi: int
-    callee: IRFunc
-    cidx: int
-    call: IRInst
-    bi: int
-    ii: int
     ns: int
     nb: int
     nvcallee: int
@@ -654,7 +647,6 @@ class InlCtx:
     slot_map: list[int]
     new_owned: list[int]
     ret_slot: int
-    base: int
     vmap: list[int]
     rsub: list[int]
     zero: int
@@ -662,13 +654,6 @@ class InlCtx:
 
     def __init__(self, f: IRFunc, fi: int, bi: int, ii: int, callee: IRFunc, cidx: int,
                  call: IRInst, facts: tuple[list[int], list[int], list[int], int]) -> None:
-        self.f = f
-        self.fi = fi
-        self.bi = bi
-        self.ii = ii
-        self.callee = callee
-        self.cidx = cidx
-        self.call = call
         self.ns = len(callee.slot_tys)
         self.nb = len(callee.blocks)
         self.nvcallee = INL_NV[cidx]
@@ -712,7 +697,6 @@ class InlCtx:
             INL_OWNED[fi].append(0)
             INL_UNK[fi].append(0)
         base: int = INL_NV[fi]
-        self.base = base
         vmap: list[int] = []
         v: int = 0
         while v < self.nvcallee:
