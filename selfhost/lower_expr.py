@@ -476,6 +476,14 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 if iv < 0 or iv >= len(ets0):
                     unsup("tuple index out of range")
                 return ets0[iv]
+            # R52 cover1：类实例下标的结果类型 = __getitem__ 返回注解。
+            if ty_is_cls(bt) == 1 or pymodcls_is_ty(bt) == 1:
+                if iter_m_total(bt, "__getitem__", 1) == 0:
+                    unsup("subscript base type " + bt)
+                rt0: str = iter_m_ret(bt, "__getitem__")
+                if rt0 == "":
+                    unsup("subscript base type " + bt)
+                return rt0
             # R37 G11：dict 下标读的值类型来自 dict[K, V] 注解。
             if dict_key_ty(bt) != "":
                 return dict_val_ty(bt)
@@ -744,6 +752,10 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                     return "list[str]"
                 if ty_is_list_ty(lt0) == 1:
                     return lt0
+                # R52 cover1：list(类实例) 且 __iter__ 返回生成器 → list[元素]。
+                uct0: str = user_iter_list_ty(lt0)
+                if uct0 != "":
+                    return uct0
                 unsup("list(" + lt0 + ")")
             # R50：iter(x)/next(x) 的静态结果类型（类实例走 __iter__/__next__）。
             if cnm == "iter":
@@ -949,6 +961,10 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 # stage0 对 StrSlice 只 push_temp（不登记 fresh）：写槽走 retain。
                 rc_temp_push_borrowed(m, f, v0)
                 return v0
+            if ty_is_cls(bt) == 1 or pymodcls_is_ty(bt) == 1:
+                # R52 cover1：类实例下标 → __getitem__ vcall（stage0
+                # expr_container.cpp 的 TyKind::Class 分支；实参 coerce 到形参）。
+                return gen_class_getitem(m, f, env, n, bt)
             if dict_key_ty(bt) != "":
                 # R37 G11：dict 下标读 → pa_dict_get(base, key)，返回值是容器
                 # 内借用（stage0 call_runtime DictGet 不 push_temp）；写槽/返回

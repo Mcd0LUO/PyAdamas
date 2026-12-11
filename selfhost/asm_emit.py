@@ -270,6 +270,10 @@ GENERIC_RTS.append("pa_exc_message")
 # R50：unknown 域动态算术/比较（i5：op/desc 常量 + 两个操作数；结果 %rax）。
 GENERIC_RTS.append("pa_any_arith")
 GENERIC_RTS.append("pa_any_cmp")
+# R52 cover1：生成器流式迭代与 unknown 可迭代物化（stage0 RtFn::GenNextOpt /
+# AnyIterList，普通 ABI：两实参/一实参进 %rdi/%rsi，返回值 %rax）。
+GENERIC_RTS.append("pa_gen_next_opt")
+GENERIC_RTS.append("pa_any_iter_list")
 
 
 def module_has_unknown_vreg(m: Module) -> int:

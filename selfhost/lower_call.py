@@ -445,7 +445,16 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         bty_call: str = expr_type(m, env, fn0)
         pci_call: int = pymodcls_by_ty(bty_call)
         if pci_call >= 0:
-            return pymodcls_instance_call(m, f, env, n, fn0, pci_call)
+            # R52 cover1：from <模块> import <类> 的绑定名调用是**构造**（类别名），
+            # 不是实例调用；此前把 `from io import BytesIO` 后的 BytesIO() 当成
+            # 实例 __call__ 拒绝。局部槽同名（遮蔽）仍按实例调用。
+            is_cls_bind: int = 0
+            if fn_slot_find(f, cnm) < 0:
+                frx: int = pymod_from_row(cnm)
+                if frx >= 0 and PY_FROM_KIND[frx] == 3:
+                    is_cls_bind = 1
+            if is_cls_bind == 0:
+                return pymodcls_instance_call(m, f, env, n, fn0, pci_call)
     # R45 网关：from <native> import <fn> 之后的名字调用。
     if mod_resolve_call_name(cnm) == 1:
         return mod_call(m, f, env, n, MOD_RES_M[0], MOD_RES_N[0])
@@ -493,7 +502,8 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 unsup("__len__ return type " + rty4)
             rv4: int = gen_expr(m, f, env, args4[0])
             return e_vcall(m, f, iter_m_slot(lty, "__len__"), rty4, [rv4])
-        if (lty != IR_STR and container_elem_ty(lty) == "" and lty[0:5] != "dict[" and
+        # R52 cover1：list[unknown]（AnyIterList / 生成器物化）也有 len。
+        if (lty != IR_STR and ty_is_list_ty(lty) == 0 and lty[0:5] != "dict[" and
                 lty != "bytes" and ty_is_tuple_ty(lty) == 0):
             unsup("len on " + lty)
         lv: int = gen_expr(m, f, env, args4[0])
@@ -632,6 +642,11 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             rvl2: int = e_call_rt(m, f, "pa_list_copy", atl, [avl2])
             rc_temp_push_borrowed(m, f, rvl2)
             return rvl2
+        # R52 cover1：list(类实例)（__iter__ 返回生成器）→ stage0
+        # user_iter_to_list_v 的物化路径（pa_gen_next_opt 逐元素收进新列表）。
+        ult: str = user_iter_list_ty(atl)
+        if ult != "":
+            return user_iter_to_list(m, f, env, argsl[0], atl)
         unsup("list(" + atl + ")")
     if cnm == "str":
         args11: list[Node] = maybe_grp(n, "args:")

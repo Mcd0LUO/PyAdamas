@@ -153,6 +153,9 @@ def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
                         eif += 1
                 elif ty_is_dict_ty(ityf) == 1:
                     ftyf = dict_key_ty(ityf)
+                elif ityf == "unknown":
+                    # R52 cover1：unknown 可迭代源 → 循环变量 unknown（模块级同口径）。
+                    ftyf = "unknown"
                 else:
                     unsup("for iterable type " + ityf)
             if gif >= 0 and m.globals_t[gif] == "":

@@ -51,7 +51,7 @@ GROUPS = [
     ("lower", "72e5bb81", "lower.py",
      ["lower_base.py", "lower_expr.py", "lower_stmt.py"],
      [
-      "lower_base.py", "lower_ir.py", "lower_decl.py", "lower_import.py", "lower_native.py", "lower_pymod.py", "lower_pymodcls.py", "lower_expr.py", "lower_op.py", "lower_print.py", "lower_op_method.py", "lower_call.py", "lower_fill.py", "lower_stmt.py", "lower_raise.py", "lower_stmt2.py", "lower_with.py", "lower_mod.py", "lower_mod2.py"]),
+      "lower_base.py", "lower_ir.py", "lower_decl.py", "lower_import.py", "lower_native.py", "lower_pymod.py", "lower_pymodcls.py", "lower_expr.py", "lower_op.py", "lower_print.py", "lower_op_method.py", "lower_call.py", "lower_fill.py", "lower_stmt.py", "lower_raise.py", "lower_stmt2.py", "lower_for_cls.py", "lower_with.py", "lower_mod.py", "lower_mod2.py"]),
     ("pa_compiler", "72e5bb81", "pa_compiler.py", None,
      ["pc_base.py", "pc_native.py", "pa_compiler.py"]),
 ]
@@ -88,8 +88,11 @@ POST_SPLIT_EDITS = {
                "裸 list 注解 want=list[unknown] 的 IR 口径）；新增 lower_with.py（R50 With 语句降级："
                "__enter__/__exit__ 正常 + setjmp 异常路径、文件对象 pa_file_close、早退 handler_discard）；"
                "R51 tag1: gen_try_zc 置 has_handlers（零开销 try 也走老路径的槽提升 hazard 门禁，"
-               "stage0 lower.cpp 同口径）",
-               "4014d800c31358f1"),
+               "stage0 lower.cpp 同口径）；"
+               "R52 cover1: 新增 lower_for_cls.py 段（for 迭代续接：类 __iter__ 返回 generator/list/str/bytes/tuple/unknown；"
+               "unknown 可迭代 AnyIterList；list(类生成器) 物化；类 __getitem__/__setitem__ 下标；"
+               "unknown 槽 slot_owned 出口释放；模块接口前向引用字符串注解/跨模块类名/常量名默认值）",
+               "ebf92561f692ea00"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -109,8 +112,10 @@ POST_SPLIT_EDITS = {
             "unknown 全局 $t 平行字与 Raw 列 0 tag store、LoadGlobal/StoreSlot/Mov/const tag 搬运、"
             "pa_any_arith_t/pa_any_cmp_t 等 tag 变体、unknown RC 三入口 tag 判别内联、"
             "零开销 try 置 has_handlers、unknown 槽不提升/常量不折叠/不融合），"
-            "tag 助手函数归入 asm_sort.py 段（保持每段 <=1200 行）",
-            "98fbfa8869454800"),
+            "tag 助手函数归入 asm_sort.py 段（保持每段 <=1200 行）；"
+            "R52 cover1: pa_gen_next_opt/pa_any_iter_list 普通 ABI 调用注册；"
+            "NO_RA=1 频次路径下 unknown 槽参与提升（stage0 同口径）",
+            "7b67d8ad330c345e"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

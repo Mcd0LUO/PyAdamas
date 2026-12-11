@@ -147,6 +147,10 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
                     ei2 += 1
             elif ty_is_dict_ty(ity2) == 1:
                 fty2 = dict_key_ty(ity2)
+            elif ity2 == "unknown":
+                # R52 cover1：unknown 可迭代源（for m in <any>）→ 循环变量 unknown
+                # （stage0 typecheck 对 pa_any_iter_list 的元素域就是 unknown）。
+                fty2 = "unknown"
             else:
                 unsup("for iterable type " + ity2)
         env.set(head_args(tg2.head), fty2)
@@ -226,6 +230,26 @@ def assign_target_ty(m: IrMod, env: Env, tg: Node) -> str:
 def gen_assign_to(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> None:
     if tg.kind == "BIN" and tg.head == "Subscript":
         bt0: str = expr_type(m, env, tg.kids[0])
+        if ty_is_cls(bt0) == 1 or pymodcls_is_ty(bt0) == 1:
+            # R52 cover1：类实例下标写 → __setitem__ vcall（stage0
+            # expr_assign_target.cpp 的 TyKind::Class 分支）。求值序：值（调用方
+            # 已算）→ 基址 → 键；实参按形参类型 coerce。
+            if iter_m_total(bt0, "__setitem__", 2) == 0:
+                unsup("subscript base type (assignment) " + bt0)
+            basec: int = gen_expr(m, f, env, tg.kids[0])
+            ktc: str = expr_type(m, env, tg.kids[1])
+            idxc: int = gen_expr(m, f, env, tg.kids[1])
+            kpc: str = iter_m_param_ty(bt0, "__setitem__", 0)
+            if kpc != "":
+                idxc = coerce(m, f, idxc, ktc, kpc)
+            vpc: str = iter_m_param_ty(bt0, "__setitem__", 1)
+            if vpc != "":
+                v = coerce(m, f, v, vty, vpc)
+            rtc: str = iter_m_ret(bt0, "__setitem__")
+            rvc: int = e_vcall(m, f, iter_m_slot(bt0, "__setitem__"), rtc,
+                              [basec, idxc, v])
+            push_call_ret(m, f, rvc, rtc)
+            return
         if dict_key_ty(bt0) != "":
             # R37 G11：dict 下标写 → 先求基址、再求键；堆键/堆值 retain 后
             # pa_dict_set（stage0 expr_assign_target.cpp 同序）。
@@ -280,6 +304,27 @@ def gen_assign_to(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> No
     if s >= 0:
         ty2: str = f.slot_ty[s]
         v = coerce(m, f, v, vty, ty2)
+        if ty2 == "unknown":
+            # R52 cover1：stage0 store_slot 的 unknown 槽分支（impl_slots.cpp）：
+            # 槽持有一份引用（fresh 堆值 take；unknown 源 rc_inc_unknown；堆源
+            # rc_inc；标量源不 retain），覆盖旧值前按注册表释放。
+            movedu: int = 0
+            if fresh_take(f, v) == 1:
+                rc_temp_take(m, f, v)
+                f.rc_pushes -= 1
+                movedu = 1
+            if movedu == 0:
+                if vty == "unknown" or vty == "":
+                    rc_inc_unknown(m, f, v)
+                elif is_heap(vty) == 1:
+                    rc_inc(m, f, v)
+            oldu2: int = e_load_slot(m, f, s, ty2)
+            e_store_slot(m, f, s, v)
+            rc_dec_unknown(m, f, oldu2)
+            # stage0 slot_owned：只有「搬走/堆源/unknown 源」算槽持有引用。
+            if movedu == 1 or vty == "unknown" or vty == "" or is_heap(vty) == 1:
+                f.slot_owned[s] = 1
+            return
         if is_heap(ty2):
             # 堆局部槽持有引用：fresh 值 take 转移，否则 retain；覆盖前 dec 旧值。
             if fresh_take(f, v) == 1:
@@ -664,6 +709,11 @@ def gen_for(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             # 每轮在 handler 保护区里调 __next__（老 setjmp 路径）。
             gen_for_iter_proto(m, f, env, n, tg, iter_n, ity)
             return
+        if ity == "unknown":
+            # R52 cover1：unknown 可迭代源 → AnyIterList 物化 + list[unknown]
+            # index 循环（stage0 lower_for_seq 的 Unknown 分支）。
+            gen_for_any_iter(m, f, env, n, tg)
+            return
         unsup("for iterable type " + ity)
     args: list[Node] = range_call_args(iter_n)
     step: int = 1
@@ -1021,6 +1071,9 @@ def gen_for_iter_proto(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
     it: int = e_vcall(m, f, iter_m_slot(ity, "__iter__"), it_ty, [seq])
     if is_heap(it_ty) == 1:
         rc_temp_push(m, f, it)
+    elif it_ty == "unknown":
+        # stage0 dunder_call 的 def_heap：unknown 返回走保守 RcTempUnknown。
+        rc_temp_push_unknown(m, f, it)
     if ty_is_cls(it_ty) == 1 or pymodcls_is_ty(it_ty) == 1:
         if iter_m_total(it_ty, "__next__", 0) == 1:
             et: str = iter_m_ret(it_ty, "__next__")
@@ -1029,31 +1082,16 @@ def gen_for_iter_proto(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
                 et = tt
             gen_for_iter_class(m, f, env, n, tg, it, it_ty, et)
             return
-    # 其余 __iter__ 返回类型（list/str/dict/generator/unknown）的续接路径本轮
-    # 未建模：fail-closed，绝不发错 IR。
-
-    unsup("cannot iterate over " + ity + ": __iter__ result not modeled")
+    # R52 cover1：__iter__ 返回 generator/list/str/bytes/tuple/unknown 的续接
+    # 路径（stage0 lower_for_seq 在 dunder 之后按返回类型继续；dict/set 仍未建模）。
+    gen_for_iter_cont(m, f, env, n, tg, it, it_ty)
 def gen_for_seq(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, iter_n: Node,
                 kind: int) -> None:
-    # R38 heapval：stage0 lower_for_seq 的逐字节复刻。
-    #   kind=0 list[...]：index 循环 + 条件里每轮重读 len（patch_cond_reload_len）；
-    #   kind=1 str      ：顺序游标 pa_str_char_at_cursor（每轮新码点串进临时栈）。
-    # 循环水位 loop_mark：body/incr/orelse/end 各一次 cleanup；循环体净 push 为 0
-    # 时整条脚手架删除（vreg 空洞保留）——与 stage0 erase_cleanup 同口径。
+    # R38 heapval：stage0 lower_for_seq 的逐字节复刻（序列求值 + 循环期持有一份
+    # 引用）。循环体公共后缀见 lower_for_cls.gen_for_seq_iter（R52 cover1 抽出，
+    # 供「类 __iter__ 返回内建容器」的续接路径共用；两条路径的后缀 IR 完全同形）。
     ity: str = expr_type(m, env, iter_n)
-    ety: str = container_elem_ty(ity)
-    if kind == 1:
-        ety = IR_STR
-    if kind == 3:
-        ets3: list[str] = tuple_elem_tys(ity)
-        if len(ets3) == 0:
-            unsup("for iterable type " + ity)
-        ety = ets3[0]
-        ei3: int = 1
-        while ei3 < len(ets3):
-            if ets3[ei3] != ety:
-                unsup("for iterable type " + ity)
-            ei3 += 1
+    ety: str = for_seq_elem_ty(ity, kind)
     m.cur_line = n.line
     it: int = gen_expr(m, f, env, iter_n)
     if fresh_take(f, it) == 0:
@@ -1062,105 +1100,4 @@ def gen_for_seq(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, iter_n: Node,
         rc_inc(m, f, it)
         e_call_rt_void(m, f, "pa_rc_temp", [it])
         f.rc_pushes += 1
-    if kind == 2:
-        # stage0：bytes 物化成 list[int] 后按普通 list 迭代（元素类型 int）。
-        xs: int = e_call_rt(m, f, "pa_bytes_to_list", "list[int]", [it])
-        rc_temp_push_borrowed(m, f, xs)
-        it = xs
-        ety = IR_INT
-        kind = 0
-    nv: int = e_len(m, f, it)  # 死 vreg（list）；str 的 cond 拿它当上界
-    ctr: int = fn_slot_new(f, IR_INT)
-    e_store_slot(m, f, ctr, e_const_int(m, f, 0))
-    cp: int = -1
-    if kind == 1:
-        # stage0 new_str_cursor：两个 int 临时槽（码点游标/字节偏移），先发两条
-        # dead slot.addr 再存 -1/0；取过地址的槽不参与寄存器提升（SlotAddr）。
-        cp = fn_slot_new(f, IR_INT)
-        coff: int = fn_slot_new(f, IR_INT)
-        e_slot_addr(m, f, cp)
-        e_slot_addr(m, f, coff)
-        e_store_slot(m, f, cp, e_const_int(m, f, -1))
-        e_store_slot(m, f, coff, e_const_int(m, f, 0))
-    cond: int = fn_new_block(f, "for.cond")
-    body: int = fn_new_block(f, "for.body")
-    incr: int = fn_new_block(f, "for.incr")
-    end: int = fn_new_block(f, "for.end")
-    og: list[Node] = maybe_grp(n, "orelse:")
-    orelse: int = end
-    if len(og) > 0:
-        orelse = fn_new_block(f, "for.else")
-    pushes_before_loop: int = f.rc_pushes
-    loop_mark: list[int] = rc_mark_emit(m, f)
-    e_jump(m, f, cond)
-    fn_switch(f, cond)
-    m.cur_line = n.line
-    cv: int = e_load_slot(m, f, ctr, IR_INT)
-    cc_rec: Rec = Rec()
-    cc_rec.op = "cmp.lt"
-    cc_rec.typ = IR_BOOL
-    cc_rec.line = n.line
-    cc: int = fn_alloc(f)
-    cc_rec.dst = cc
-    if kind == 0:
-        # cond 的 len 是 patch_cond_reload_len 在**循环体生成之后**才分配的
-        # vreg（行号 0，插在 cmp 之前、替换 cmp 右操作数）——编号必须照这个顺序。
-        cc_rec.text = vs(cc) + " = cmp.lt " + vs(cv) + ", PENDING"
-    else:
-        # str/tuple/dict/set 不补 len：cond 直接用入口缓存的 len vreg。
-        cc_rec.text = vs(cc) + " = cmp.lt " + vs(cv) + ", " + vs(nv)
-    f.blocks[cond].insts.append(cc_rec)
-    e_branch(m, f, cc, body, orelse)
-    fn_switch(f, body)
-    rc_cleanup(m, f, loop_mark[0])
-    iv: int = e_load_slot(m, f, ctr, IR_INT)
-    ev: int = -1
-    if kind == 0 or kind == 3:
-        ev = e_index_get(m, f, it, iv, ety)
-    else:
-        curp: int = e_slot_addr(m, f, cp)
-        ev = e_call_rt(m, f, "pa_str_char_at_cursor", IR_STR, [it, iv, curp])
-        # stage0 str_char_at：def + push_temp（**不进 fresh_vregs**）→ 写槽走 retain。
-        rc_temp_push_borrowed(m, f, ev)
-    gen_assign_to(m, f, env, tg, ev, ety)
-    # 循环体里循环变量的静态类型 = 本轮迭代的元素类型（stage0 typecheck 的
-    # 流敏感窄化；同一变量在多个分支迭代不同容器时，属性偏移必须按当前容器）。
-    if tg.kind == "LEAF" and tg.head[0:5] == "Name(":
-        env.set(head_args(tg.head), ety)
-    f.loops_end.append(end)
-    f.loops_cont.append(incr)
-    gen_stmts(m, f, env, grp(n, "body:"))
-    f.loops_end.pop()
-    f.loops_cont.pop()
-    if not fn_term(f):
-        e_jump(m, f, incr)
-    if kind == 0:
-        # 循环体可能有副作用（改列表长度）→ 条件里的 len 每轮重读：
-        # patch_cond_reload_len 在 body 之后分配 len_now vreg（行号 0），
-        # 插到 cond 的 cmp 之前并替换 cmp 的右操作数。
-        ln_now: int = fn_alloc(f)
-        r_ln: Rec = Rec()
-        r_ln.op = "len"
-        r_ln.text = vs(ln_now) + " = len " + vs(it)
-        r_ln.dst = ln_now
-        r_ln.typ = IR_INT
-        r_ln.line = 0
-        f.blocks[cond].insts.insert(len(f.blocks[cond].insts) - 2, r_ln)
-        cc_rec.text = vs(cc) + " = cmp.lt " + vs(cv) + ", " + vs(ln_now)
-    fn_switch(f, incr)
-    rc_cleanup(m, f, loop_mark[0])
-    iv2: int = e_load_slot(m, f, ctr, IR_INT)
-    one: int = e_const_int(m, f, 1)
-    iv3: int = e_bin(m, f, "add", iv2, one)
-    e_store_slot(m, f, ctr, iv3)
-    e_jump(m, f, cond)
-    fn_switch(f, orelse)
-    rc_cleanup(m, f, loop_mark[0])
-    if len(og) > 0:
-        gen_stmts(m, f, env, og)
-        if not fn_term(f):
-            e_jump(m, f, end)
-    fn_switch(f, end)
-    rc_cleanup(m, f, loop_mark[0])
-    if f.rc_pushes == pushes_before_loop:
-        rc_mark_erase(f, loop_mark)
+    gen_for_seq_iter(m, f, env, n, tg, it, ity, kind, ety)
