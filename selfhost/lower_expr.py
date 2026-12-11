@@ -669,6 +669,9 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 if frt == "":
                     unsup("from-import " + cnm + " 不可调用")
                 return frt
+            # R49：issubclass 常量折叠 → bool。
+            if cnm == "issubclass":
+                return IR_BOOL
             if cnm == "print":
                 return IR_NONE
             if cnm == "len" or cnm == "len_bytes":

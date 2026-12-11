@@ -146,6 +146,8 @@ def gen_call_direct(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
 def is_print_rt(name: str) -> int:
     if name == "pa_print_lock" or name == "pa_print_sep" or name == "pa_print_end":
         return 1
+    if name == "pa_print_flush":
+        return 1
     if name == "pa_print_unlock":
         return 1
     if name == "pa_print_i64" or name == "pa_print_f64" or name == "pa_print_str":
@@ -230,7 +232,11 @@ GENERIC_RTS: list[str] = ["pa_str_concat", "pa_list_append", "pa_str_method",
                         "pa_time_perf_counter",
                         # R48 模块类 unknown 域返回的 RC 保守路径（普通 ABI 调用；
                         # stage0 backend/call_rc.cpp GenRtI1）。
-                        "pa_rc_temp_unknown", "pa_rc_inc_unknown", "pa_rc_dec_unknown"]
+                       "pa_rc_temp_unknown", "pa_rc_inc_unknown", "pa_rc_dec_unknown"]
+
+# R49：unknown 域的 str()/repr()（普通 ABI：一个指针实参，返回新堆串）。
+GENERIC_RTS.append("pa_str_any")
+GENERIC_RTS.append("pa_repr_any")
 
 
 def module_has_unknown_vreg(m: Module) -> int:

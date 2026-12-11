@@ -523,13 +523,32 @@ def gen_joined_parts(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
 
 
 def gen_print(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    if len(n.groups) > 1:
-        i2: int = 1
-        while i2 < len(n.groups):
-            if n.groups[i2].label[0:8] == "keyword " and n.groups[i2].label != "args:":
-                unsup("print keyword argument")
-            i2 += 1
+    # R49：sep=/end=/flush= 关键字（stage0 lower/print_call.cpp -O0 口径）；
+    # file= 未建模（fail-closed）。
+    kw_sep: list[Node] = []
+    kw_end: list[Node] = []
+    kw_flush: list[Node] = []
+    i2: int = 0
+    while i2 < len(n.groups):
+        lab2: str = n.groups[i2].label
+        if lab2[0:8] == "keyword " and lab2 != "args:":
+            kn2: str = lab2[8:len(lab2) - 1]
+            if kn2 == "sep":
+                kw_sep.append(n.groups[i2].kids[0])
+            elif kn2 == "end":
+                kw_end.append(n.groups[i2].kids[0])
+            elif kn2 == "flush":
+                kw_flush.append(n.groups[i2].kids[0])
+            else:
+                unsup("print keyword argument " + kn2)
+        i2 += 1
     e_call_rt_void(m, f, "pa_print_lock", [])
+    # sep 在参数前求值一次落槽（str 临时槽，函数出口 release_heap_slots 释放）。
+    sep_slot: int = -1
+    if len(kw_sep) > 0:
+        sv: int = gen_expr(m, f, env, kw_sep[0])
+        sep_slot = fn_slot_new(f, IR_STR)
+        store_tmp_slot(m, f, sep_slot, sv, IR_STR)
     first: int = fn_slot_new(f, IR_INT)
     e_store_slot(m, f, first, e_const_int(m, f, 1))
     args: list[Node] = maybe_grp(n, "args:")
@@ -540,7 +559,10 @@ def gen_print(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         flag: int = e_load_slot(m, f, first, IR_INT)
         e_branch(m, f, flag, done, need)
         fn_switch(f, need)
-        e_call_rt_void(m, f, "pa_print_sep", [])
+        if sep_slot >= 0:
+            e_call_rt_void(m, f, "pa_print_str", [e_load_slot(m, f, sep_slot, IR_STR)])
+        else:
+            e_call_rt_void(m, f, "pa_print_sep", [])
         e_jump(m, f, done)
         fn_switch(f, done)
         v: int = gen_expr(m, f, env, args[i])
@@ -580,7 +602,19 @@ def gen_print(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             unsup("print(" + aty + ")")
         e_store_slot(m, f, first, e_const_int(m, f, 0))
         i += 1
-    e_call_rt_void(m, f, "pa_print_end", [])
+    # end 在参数全部输出后才求值（然后才是 flush 求值/调用）。
+    if len(kw_end) > 0:
+        ev: int = gen_expr(m, f, env, kw_end[0])
+        e_call_rt_void(m, f, "pa_print_str", [ev])
+    else:
+        e_call_rt_void(m, f, "pa_print_end", [])
+    if len(kw_flush) > 0:
+        gen_expr(m, f, env, kw_flush[0])
+        skipf: int = 0
+        if kw_flush[0].kind == "LEAF" and kw_flush[0].head == "Constant(False)":
+            skipf = 1
+        if skipf == 0:
+            e_call_rt_void(m, f, "pa_print_flush", [])
     e_call_rt_void(m, f, "pa_print_unlock", [])
     return e_const_none(m, f)
 

@@ -748,3 +748,52 @@ def pymodcls_exc_of_node(e: Node) -> str:
     if ci < 0:
         return ""
     return PM_C_NAME[ci]
+
+
+# ── issubclass（R49）：模块类在 typecheck 期按继承链常量折叠（无运行期调用）──
+def pymodcls_ref_key(n: Node) -> str:
+    # 类引用节点 → 模块类键 "mod.Cls"；非模块类引用返回 ""。
+    if n.kind == "BIN" and n.head[0:11] == "Attribute(.":
+        modr: str = pymod_node_module(n.kids[0])
+        if modr == "":
+            return ""
+        memr: str = n.head[11:len(n.head) - 1]
+        if pymodcls_of_attr(modr, memr) >= 0:
+            return pymodcls_key(modr, memr)
+        return ""
+    if n.kind == "LEAF" and n.head[0:5] == "Name(":
+        nmr: str = head_args(n.head)
+        fr: int = pymod_from_row(nmr)
+        if fr >= 0 and PY_FROM_KIND[fr] == 3:
+            return pymodcls_key(PY_FROM_MOD[fr], PY_FROM_MEM[fr])
+    return ""
+
+
+def pymodcls_issubclass(k1: str, k2: str) -> int:
+    # 沿单继承链（PM_C_BASE）上溯；同键即 True。
+    cur: str = k1
+    while 1:
+        if cur == k2:
+            return 1
+        ci: int = pymodcls_find(cur)
+        if ci < 0:
+            unsup("issubclass 类未建模: " + cur)
+        if PM_C_BASE[ci] == "":
+            return 0
+        if PM_C_BAD[ci] == 1:
+            unsup("issubclass 基类形态未建模: cur")
+        cur = pymodcls_key(PM_C_MOD[ci], PM_C_BASE[ci])
+    return 0
+
+
+def gen_issubclass(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    # stage0 typecheck 对两个类对象的 issubclass 常量折叠成 const bool；
+    # 只建模纯 Python 模块类（用户类继承本子集未建模）。
+    args: list[Node] = maybe_grp(n, "args:")
+    if len(args) != 2:
+        unsup("issubclass argument count")
+    k1: str = pymodcls_ref_key(args[0])
+    k2: str = pymodcls_ref_key(args[1])
+    if k1 == "" or k2 == "":
+        unsup("issubclass 参数未建模（非模块类）")
+    return e_const_bool(m, f, pymodcls_issubclass(k1, k2))

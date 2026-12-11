@@ -443,6 +443,9 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     # R45 网关：from <native> import <fn> 之后的名字调用。
     if mod_resolve_call_name(cnm) == 1:
         return mod_call(m, f, env, n, MOD_RES_M[0], MOD_RES_N[0])
+    # R49：issubclass 常量折叠（模块类继承链）。
+    if cnm == "issubclass":
+        return gen_issubclass(m, f, env, n)
     # R49：from <纯 Python 模块> import <fn|cls> 之后的名字调用。
     fr: int = pymod_from_row(cnm)
     if fr >= 0:
@@ -599,6 +602,12 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if pymodcls_by_ty(at11) >= 0:
             # R48：str(模块类实例) → vcall __str__（stage0 convert_to 的类分支）。
             return pymodcls_dunder_str(m, f, env, args11[0], at11, "__str__")
+        if at11 == "unknown":
+            # R49：str(unknown) → pa_str_any（stage0 convert_to 的 unknown 分支）。
+            avu: int = gen_expr(m, f, env, args11[0])
+            rvu: int = e_call_rt(m, f, "pa_str_any", IR_STR, [avu])
+            rc_temp_push_borrowed(m, f, rvu)
+            return rvu
         if at11 != IR_STR and at11 != IR_FLOAT and at11 != IR_INT and at11 != IR_BOOL:
             unsup("str() on " + at11)
         av11: int = gen_expr(m, f, env, args11[0])
@@ -656,6 +665,12 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if pymodcls_by_ty(rt7) >= 0:
             # R48：repr(模块类实例) → vcall __repr__。
             return pymodcls_dunder_str(m, f, env, args7[0], rt7, "__repr__")
+        if rt7 == "unknown":
+            # R49：repr(unknown) → pa_repr_any（字符串带引号）。
+            rv7u: int = gen_expr(m, f, env, args7[0])
+            r7u: int = e_call_rt(m, f, "pa_repr_any", IR_STR, [rv7u])
+            rc_temp_push_borrowed(m, f, r7u)
+            return r7u
         if rt7 != IR_STR:
             unsup("repr on " + rt7)
         rv7: int = gen_expr(m, f, env, args7[0])

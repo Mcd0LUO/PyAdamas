@@ -152,6 +152,18 @@ def e_store_slot(m: IrMod, f: IrFn, s: int, v: int) -> None:
     fn_emit(m, f, "store.slot", "store.slot s" + str(s) + ", " + vs(v))
 
 
+def store_tmp_slot(m: IrMod, f: IrFn, s: int, v: int, ty: str) -> None:
+    # stage0 new_temp_slot + store_slot：堆槽按 retain → 读旧 → 写 → dec 旧
+    # （print 的 sep 槽等；非堆槽只写）。
+    if is_heap(ty):
+        retain_elem(m, f, v)
+        old: int = e_load_slot(m, f, s, ty)
+        e_store_slot(m, f, s, v)
+        rc_dec(m, f, old)
+        return
+    e_store_slot(m, f, s, v)
+
+
 def e_slot_addr(m: IrMod, f: IrFn, slot: int) -> int:
     # stage0 slot_addr_of：%d = slot.addr sN（str 迭代游标槽的地址，unknown 类型）。
     v: int = fn_alloc(f)
