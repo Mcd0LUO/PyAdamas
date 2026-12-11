@@ -152,6 +152,12 @@ def is_print_rt(name: str) -> int:
         return 1
     if name == "pa_print_bool":
         return 1
+    # R47：bytes/None/异常值/unknown 域的打印入口（普通 ABI，%rdi 一个实参；
+    # pa_print_none 无实参）。
+    if name == "pa_print_bytes" or name == "pa_print_none":
+        return 1
+    if name == "pa_print_any":
+        return 1
     return 0
 
 
@@ -238,8 +244,25 @@ def module_has_unknown_vreg(m: Module) -> int:
             return 1
         gi += 1
     for f in m.funcs:
+        # stage0 ir_module_needs_unknown_index：函数返回/形参/槽的静态类型经
+        # unknown_only_in_containers 判定 —— 任何位置出现 unknown（含
+        # dict[unknown, unknown]/list[unknown] 的元素域）都要保留索引。
+        # 此前只查裸 "unknown" vreg，导致局部 dict[unknown,unknown] 的模块
+        # 多发 pa_disable_unknown_index（IR 逐字节、asm 不逐字节）。
+        if f.ret.find("unknown") >= 0:
+            return 1
+        pi0: int = 0
+        while pi0 < len(f.params):
+            if f.params[pi0].ty.find("unknown") >= 0:
+                return 1
+            pi0 += 1
+        si0: int = 0
+        while si0 < len(f.slot_ty):
+            if f.slot_ty[si0].find("unknown") >= 0:
+                return 1
+            si0 += 1
         for t in f.vtypes:
-            if t == "unknown":
+            if t.find("unknown") >= 0:
                 return 1
     return 0
 
@@ -388,6 +411,29 @@ def emit_rc_cleanup(st: EmitState, f: Func, ins: Inst) -> None:
     emit(st, ".Lcln_" + str(skip) + ":")
 
 
+def rt_raw_ret(rt: str) -> int:
+    # backend/call_inst.cpp 的 raw_ret 集合：这些运行期入口**总是返回机器字**
+    # （%rax），哪怕静态类型是 float —— 它们把 double 的位模式塞进 int64 返回
+    # （多态返回值、按位取元素等）。float dst 时要先把位模式从 %rax 搬到
+    # %xmm0（movq 的 GPR->XMM 形式），再按浮点落位；不能读调用后的 %xmm0。
+    #   * DictKeyAt：dict 的 key 一律机器字，float key 的位模式也从 rax 取；
+    #   * dict 取值全家（DictGet/GetOr/GetOpt/Pop/PopLast）：运行时签名统一
+    #     int64_t，float 值按位模式原样从 rax 返回；
+    #   * JsonLoads/JsonOp：运行时统一返回 int64 位模式；
+    #   * DynAttrGetF：float 域 __getattr__ 入口把 double 位模式塞进 %rax。
+    if rt == "pa_dict_key_at":
+        return 1
+    if rt == "pa_dict_get" or rt == "pa_dict_get_or" or rt == "pa_dict_get_opt":
+        return 1
+    if rt == "pa_dict_pop" or rt == "pa_dict_pop_last":
+        return 1
+    if rt == "pa_json_loads" or rt == "pa_json_op":
+        return 1
+    if rt == "pa_dyn_attr_get_f":
+        return 1
+    return 0
+
+
 def gen_call_rt(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     if ins.rt == "pa_rc_inc":
         emit_inc(st, f, ins.uses[0])
@@ -516,10 +562,14 @@ def gen_call_rt(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
             if f.use_count[ins.dst] > 0:
                 d: str = dst_mop(f, st, ins.dst)
                 dty: str = f.vtypes[ins.dst] if ins.dst < len(f.vtypes) else ""
-                # dict 取值全家（含 _str 快入口）运行时统一返回 int64：float 值
-                # 是按位模式从 %rax 拿，不能读 %xmm0。
-                if ins.rt == "pa_dict_get" or ins.rt == "pa_dict_get_or":
-                    if d != "%rax":
+                # R47 P0：raw_ret 入口（dict 取值全家等）返回 %rax 机器字，
+                # float dst 要先按位模式搬到 %xmm0 再浮点落位（与 stage0
+                # call_inst.cpp 的 raw_ret 分支逐字节一致）。
+                if rt_raw_ret(ins.rt) == 1:
+                    if is_fp_ty(dty) == 1:
+                        emit2(st, "movq", "%rax", "%xmm0")
+                        move_fp(st, d, "%xmm0")
+                    elif d != "%rax":
                         emit2(st, "movq", "%rax", d)
                 elif is_fp_ty(dty) == 1:
                     move_fp(st, d, "%xmm0")

@@ -314,6 +314,11 @@ def key_kind_of(t: str) -> int:
 def own_kind_of(t: str) -> int:
     if is_heap(t) == 1:
         return 1
+    # stage0 impl_rc.h own_kind：unknown 是 2（保守 retain、注册表释放），
+    # 不是 0；空 dict[unknown, unknown] 字面量的 pa_dict_new(key_own,val_own)
+    # 实参逐字节依赖这一条。
+    if t == "unknown":
+        return 2
     return 0
 
 
@@ -324,7 +329,9 @@ def dict_literal_ty(m: IrMod, env: Env, n: Node) -> str:
     if len(ks) == 0:
         if m.expect[0:5] == "dict[":
             return m.expect
-        unsup("empty dict without annotation")
+        # R47：无上下文的空 dict 字面量，stage0 推导类型是
+        # dict[unknown, unknown]（pa_dict_new(3, 2, 2, -1, -1) 同形）。
+        return "dict[unknown, unknown]"
     kt: str = expr_type(m, env, ks[0])
     vt: str = expr_type(m, env, vs[0])
     if kt == IR_BOOL:
@@ -503,6 +510,11 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             if is_time_mod(n.kids[0]) == 1:
                 unsup("time." + attr)
             bt2: str = expr_type(m, env, n.kids[0])
+            # R47 B04：os.uname() 结果对象属性（posix.uname_result；5 个 str 字段）。
+            if bt2 == "posix.uname_result":
+                if uname_field_idx(attr) < 0:
+                    unsup("posix.uname_result has no attribute " + attr)
+                return IR_STR
             ci2: int = cls_find(bt2)
             if ci2 < 0:
                 unsup("attribute on " + bt2)
@@ -825,7 +837,7 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 txt: str = decode_str_inner(inner[1:len(inner) - 1])
                 return e_const_str(m, f, intern_str(m, txt))
             if len(inner) > 1 and inner[0] == "b" and (inner[1] == chr(34) or inner[1] == chr(39)):
-                return e_const_str_ty(m, f, intern_str(m, decode_bytes_inner(inner[2:len(inner) - 1])), "bytes")
+                return e_const_str_ty(m, f, intern_bytes(m, decode_bytes_inner(inner[2:len(inner) - 1])), "bytes")
             if inner[0:4] == "big ":
                 # R39 G10（P3）：parser/desugar 产出的超 u64 字面量。
                 return e_const_big(m, f, big_norm_dec(inner[4:len(inner)]))
@@ -932,6 +944,18 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             if is_time_mod(n.kids[0]) == 1:
                 unsup("time." + attr)
             bt3: str = expr_type(m, env, n.kids[0])
+            # R47 B04：os.uname() 结果对象属性 —— stage0 lower/expr_assign.cpp：
+            # 先求值接收者（值本身不进调用，属性由全局 uname 表读），再
+            # pa_os_uname_field(which) 取 str（新堆串 → 进临时栈）。
+            if bt3 == "posix.uname_result":
+                ufi: int = uname_field_idx(attr)
+                if ufi < 0:
+                    unsup("posix.uname_result has no attribute " + attr)
+                gen_expr(m, f, env, n.kids[0])
+                uidx: int = e_const_int(m, f, ufi)
+                uv2: int = e_call_rt(m, f, "pa_os_uname_field", IR_STR, [uidx])
+                rc_temp_push(m, f, uv2)
+                return uv2
             ci3: int = cls_find(bt3)
             if ci3 < 0:
                 unsup("attribute on " + bt3)

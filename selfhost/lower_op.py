@@ -560,6 +560,19 @@ def gen_print(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             bs: int = e_call_rt(m, f, "pa_big_str", IR_STR, [v])
             rc_temp_push(m, f, bs)
             e_call_rt_void(m, f, "pa_print_str", [bs])
+        elif ty_is_tuple_ty(aty) == 1 or ty_is_list_ty(aty) == 1:
+            gen_print_seq(m, f, v, aty, ty_is_tuple_ty(aty))
+        elif aty == "bytes":
+            # stage0 print_value：bytes → pa_print_bytes(v)。
+            e_call_rt_void(m, f, "pa_print_bytes", [v])
+        elif aty == IR_NONE:
+            # stage0 print_value：None → pa_print_none()（无实参）。
+            e_call_rt_void(m, f, "pa_print_none", [])
+        elif is_exc_name(aty) == 1:
+            # stage0 print_value：异常值 → pa_exc_value_str + push_temp + print_str。
+            es: int = e_call_rt(m, f, "pa_exc_value_str", IR_STR, [v])
+            rc_temp_push(m, f, es)
+            e_call_rt_void(m, f, "pa_print_str", [es])
         else:
             unsup("print(" + aty + ")")
         e_store_slot(m, f, first, e_const_int(m, f, 0))
@@ -569,6 +582,143 @@ def gen_print(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     return e_const_none(m, f)
 
 
+
+
+def print_elem_op(ety: str) -> str:
+    # stage0 lower/print_seq.cpp print_elem：容器元素按 repr 语义打印。
+    if ety == IR_STR:
+        return "repr"
+    if ety == IR_INT:
+        return "i64"
+    if ety == IR_BOOL:
+        return "bool"
+    if ety == IR_FLOAT:
+        return "f64"
+    if ety == "u64":
+        return "u64"
+    if ety == "big":
+        return "big"
+    return ""
+
+
+def gen_print_elem(m: IrMod, f: IrFn, ev: int, ety: str) -> None:
+    mode: str = print_elem_op(ety)
+    if mode == "repr":
+        # CPython 打印容器用元素 repr：字符串带引号。
+        rs: int = e_call_rt(m, f, "pa_repr_str", IR_STR, [ev])
+        rc_temp_push(m, f, rs)
+        e_call_rt_void(m, f, "pa_print_str", [rs])
+        return
+    if mode == "i64":
+        e_call_rt_void(m, f, "pa_print_i64", [ev])
+        return
+    if mode == "bool":
+        e_call_rt_void(m, f, "pa_print_bool", [ev])
+        return
+    if mode == "f64":
+        e_call_rt_void(m, f, "pa_print_f64", [ev])
+        return
+    if mode == "u64":
+        e_call_rt_void(m, f, "pa_print_u64", [ev])
+        return
+    if mode == "big":
+        bs: int = e_call_rt(m, f, "pa_big_str", IR_STR, [ev])
+        rc_temp_push(m, f, bs)
+        e_call_rt_void(m, f, "pa_print_str", [bs])
+        return
+    unsup("print sequence element " + ety)
+
+
+def gen_print_seq(m: IrMod, f: IrFn, v: int, aty: str, is_tuple: int) -> None:
+    # 复刻 stage0 lower/print_seq.cpp 的 print_seq(-O0 IR)：
+    #   开括号 -> idx 槽 -> len -> cond/body/comma/elem/end 五块循环
+    #   （body 内 idx>0 时打 ", "，elem 打元素 repr）-> 闭括号。
+    # 只建模**元素同构**的 list/tuple（异构定长 tuple 的按常量下标展开路径
+    # 未建模，fail-closed）。
+    ets: list[str] = []
+    if is_tuple == 1:
+        ets = tuple_elem_tys(aty)
+    else:
+        ets = [list_inner_ty(aty)]
+    if len(ets) == 0:
+        unsup("print(" + aty + ")")
+    ety: str = ets[0]
+    hetero: int = 0
+    j0: int = 1
+    while j0 < len(ets):
+        if ets[j0] != ety:
+            hetero = 1
+        j0 += 1
+    if is_tuple == 1 and hetero == 1:
+        # stage0 print_seq：异构定长 tuple 按常量下标展开，每个元素用自己
+        # 的静态类型打印（loop 体只能承载单一静态类型）。
+        e_call_rt_void(m, f, "pa_print_str",
+                       [e_const_str(m, f, intern_str(m, "("))])
+        j1: int = 0
+        while j1 < len(ets):
+            if j1 > 0:
+                e_call_rt_void(m, f, "pa_print_str",
+                               [e_const_str(m, f, intern_str(m, ", "))])
+            ety1: str = ets[j1]
+            if print_elem_op(ety1) == "":
+                unsup("print sequence element " + ety1)
+            ev1: int = e_index_get(m, f, v, e_const_int(m, f, j1), ety1)
+            gen_print_elem(m, f, ev1, ety1)
+            j1 += 1
+        if len(ets) == 1:
+            e_call_rt_void(m, f, "pa_print_str",
+                           [e_const_str(m, f, intern_str(m, ","))])
+        e_call_rt_void(m, f, "pa_print_str",
+                       [e_const_str(m, f, intern_str(m, ")"))])
+        return
+    if print_elem_op(ety) == "":
+        unsup("print sequence element " + ety)
+    if is_tuple == 1:
+        e_call_rt_void(m, f, "pa_print_str",
+                       [e_const_str(m, f, intern_str(m, "("))])
+    else:
+        e_call_rt_void(m, f, "pa_print_str",
+                       [e_const_str(m, f, intern_str(m, "["))])
+    idx: int = fn_slot_new(f, IR_INT)
+    e_store_slot(m, f, idx, e_const_int(m, f, 0))
+    nv: int = e_len(m, f, v)
+    cond: int = fn_new_block(f, "print.each.cond")
+    bodyb: int = fn_new_block(f, "print.each.body")
+    comma: int = fn_new_block(f, "print.each.comma")
+    elem: int = fn_new_block(f, "print.each.elem")
+    end: int = fn_new_block(f, "print.each.end")
+    e_jump(m, f, cond)
+    fn_switch(f, cond)
+    more_v: int = e_cmp(m, f, "lt", e_load_slot(m, f, idx, IR_INT), nv)
+    e_branch(m, f, more_v, bodyb, end)
+    fn_switch(f, bodyb)
+    nz_v: int = e_cmp(m, f, "gt", e_load_slot(m, f, idx, IR_INT),
+                      e_const_int(m, f, 0))
+    e_branch(m, f, nz_v, comma, elem)
+    fn_switch(f, comma)
+    e_call_rt_void(m, f, "pa_print_str",
+                   [e_const_str(m, f, intern_str(m, ", "))])
+    e_jump(m, f, elem)
+    fn_switch(f, elem)
+    ev: int = e_index_get(m, f, v, e_load_slot(m, f, idx, IR_INT), ety)
+    # stage0 print_each 把 load_slot(idx) 作为回调第二实参求值（值未使用但
+    # 指令必须发）——IR 逐字节要求这条 load。
+    e_load_slot(m, f, idx, IR_INT)
+    gen_print_elem(m, f, ev, ety)
+    inc: int = e_bin(m, f, "add", e_load_slot(m, f, idx, IR_INT),
+                     e_const_int(m, f, 1))
+    e_store_slot(m, f, idx, inc)
+    e_jump(m, f, cond)
+    fn_switch(f, end)
+    if is_tuple == 1 and len(ets) == 1:
+        e_call_rt_void(m, f, "pa_print_str",
+                       [e_const_str(m, f, intern_str(m, ","))])
+    if is_tuple == 1:
+        e_call_rt_void(m, f, "pa_print_str",
+                       [e_const_str(m, f, intern_str(m, ")"))])
+    else:
+        e_call_rt_void(m, f, "pa_print_str",
+                       [e_const_str(m, f, intern_str(m, "]"))])
 # ── str/int 方法调用（复刻 stage0 lower/method/method_str.cpp 的 -O0 IR）───
 # pa_str_method(recv, op, a0, a1, a2)：操作码见 src/ir/ops.h 的 StrOp（序号必须
 # 与 runtime/rt_obj.c 一致）。这里只覆盖「静态返回标量/str、无关键字实参」的方法。

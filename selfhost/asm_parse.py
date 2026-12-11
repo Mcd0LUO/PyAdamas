@@ -683,7 +683,19 @@ def parse_ir(path: str) -> Module:
             toks: list[str] = split_ws(ln)
             globals_.append(toks[2])
             gty: list[str] = []
-            globals_tys.append(toks[4] if len(toks) > 4 else "")
+            # R47 B04：全局类型文本可能是带空格的函数类型
+            #（func(str, str, unknown=?) -> str）；按冒号之后整段取，
+            # 否则截断成 func(str, 会让 module_has_unknown_vreg 漏判
+            #（stage0 ir_module_needs_unknown_index 对含 unknown 形参的
+            # 函数类型全局要求保留索引）。标量/类类型不受影响。
+            gty_s: str = ""
+            j5: int = 4
+            while j5 < len(toks):
+                if j5 > 4:
+                    gty_s += " "
+                gty_s += toks[j5]
+                j5 += 1
+            globals_tys.append(gty_s)
             i += 1
             continue
         if len(ln) > 7 and ln[0:7] == "string ":
