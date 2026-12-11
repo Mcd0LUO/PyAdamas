@@ -2312,7 +2312,8 @@ endif()
 2. **win64 全运行期静态库每次新 build 目录都要重跑**：`tools/build_win64_rt.sh` 用 mingw
    交叉编译 45 个 runtime 对象 + ar（没有接 ccache），本轮冷构建日志里该边 **19.9 s**。
    `ninja -t clean` 不清 `win64_rt/` 中间产物（不是 ninja 输出），所以**同 build 目录**
-   warm clean 只要 1.4 s；但新 worktree/新 build 目录必须重跑这 ~20 s。
+   warm clean 只要 1.4 s；但新 worktree/新 build 目录必须重跑这 ~20 s。R38b（§26）已把它
+   接入 ccache：跨 build 目录/跨 worktree 45/45 direct hit，该边 0.24–0.48 s。
 3. preprocessed 命中本身不贵：A 树 `CCACHE_NODIRECT=1` warm clean（278 个全 preprocessed
    命中）**4.60 s / 62 CPU·s**；fresh build 的 350–590 CPU·s 主要来自 12 个重编 TU +
    runtime/win64 边。
@@ -2441,7 +2442,8 @@ CI 不需要再手写；若把源码放在与 key 不同的路径，`PYADAMAS_CC
 - **负结论 2：<10 s@J16 的 fresh worktree 目标未达成（实测 26.04 s 中位）。** 瓶颈是被
   fail-closed 的 12 个内嵌路径热 TU（J16 下单条 17–31 s）和未接缓存的 win64 交叉编译
   （~20 s），不是缓存命中路径。改善需要改 build 结构（`-D` 宏局部化 + win64 运行时缓存），
-  超出本轮 launcher 接线范围，建议 lead 另立事项；本轮不擅自扩大改动面。
+  超出本轮 launcher 接线范围，建议 lead 另立事项；本轮不擅自扩大改动面。其中 win64 缓存
+  部分已在 R38b（§26）落地（13–16 s → 0.24–0.48 s），12 个内嵌路径 TU 那半仍未做。
 - NOHASHDIR 在默认无 `-g` 构建下无可测收益（组合实验 §25.1）；保留它是为了 -g/PCH 变体与
   跨机器 CI 的防御性默认，不宣称它是命中提升的必要条件。
 - 全量 cold-fill 与 OFF 的窗口未配对（本机多租户，load 波动大），a3/a4 只作量级参考；
@@ -2480,4 +2482,172 @@ CCACHE_DEBUG=1 CCACHE_DEBUGLEVEL=2 ... cmake --build build/diag -j1   # 对比 A
 # 5) 组合实验（每次独立空缓存）：CCACHE_BASEDIR / CCACHE_NOHASHDIR 逐项开关，见 §25.1 表
 ```
 
+
+## 26. R38b：Win64 全运行期静态库接入 ccache（每个新 build 目录 win64 段 13–16 s → 0.24–0.48 s）
+
+§25.7 负结论 2 指出：fresh worktree / 新 build 目录还剩两个瓶颈——(1) 12 个内嵌 `-D` 路径的热 TU
+（fail-closed 必重编）；(2) win64 全运行期交叉编译（45 个 mingw 对象 + `ar`）每次新目录重跑。
+本轮只做 (2)：(1) 需要改 build 结构（把 `-D` 路径宏局部化到真正用它们的 TU），仍留待 lead 决策。
+
+### 26.1 现状与缓存输入
+
+- 目标：CMake 自定义命令输出 `<build>/rt_win64_full.a`；`tools/build_win64_rt.sh` 用
+  `x86_64-w64-mingw32-gcc -O2 -I runtime -I runtime/win_shim -c` 并行编 44 个 `runtime/*.c`
+  + `runtime/win_shim/win_shim.c` = **45 个 COFF 对象**，再用 `x86_64-w64-mingw32-ar rcs` 归档。
+  另有 `rt_win_min.o`（单文件 hello-world 级运行期，~0.5 s/新目录，本轮**未**接缓存）。
+- 缓存输入天然干净：命令行只有仓库内路径参数（`-I`/`-c`/`-o`），**没有** §25.1 那种内嵌 build
+  目录的 `-D` 路径宏 → 正好能被 ccache 的 `CCACHE_BASEDIR` 归一化成跨 worktree/跨 build 目录
+  一致的相对路径；源码/头文件内容与 mingw 编译器二进制都在哈希里。
+- R37 前该边每次新 build 目录都要 11.8–16.1 s（下表），是 fresh worktree（26 s 中位，§25.3）
+  和新 build 目录里最大的单条边之一。
+
+### 26.2 实现（fail-closed 的接线，不改任何编译 flag）
+
+- `tools/build_win64_rt.sh`：新增可选 `LAUNCHER` 环境变量；非空时每次交叉编译实际执行
+  `"$LAUNCHER" "$CC" ...`（`run_cc` 同时服务 xargs 子 shell 与 win_shim 那一份）；为空 = 直编，
+  与 R37 前完全一致（逐字节，§26.4）。
+- `CMakeLists.txt`：win64 自定义命令的 `cmake -E env` 多传 `LAUNCHER=${PYADAMAS_CCACHE_LAUNCHER}`。
+  该变量只在 `PYADAMAS_USE_CCACHE=ON`（默认）且 `find_program(ccache)` 成功时存在；否则展开为空。
+- 复用 R37b 的 `tools/ccache_wrapper.sh`，缓存键语义与 Linux 构建同一套：
+  `CCACHE_BASEDIR=<本 worktree 根>`（路径归一化）、`CCACHE_NOHASHDIR=1`、
+  `CCACHE_COMPILERCHECK=content`（mingw 编译器换二进制/升级 → 全部 miss，**不会**拿旧编译器
+  产物）、compression。命中时 ccache 原样返回上次生成的 `.o` 字节。
+- 正确性链：对象键 = 源码 + 头文件闭包内容 + 完整命令行 + 编译器二进制内容；归档由
+  `ar rcs` 从这 45 个对象重做（本机 GNU binutils 默认确定性模式，同对象集 → 同 `.a` 字节）。
+  脚本原有「对象比源码/头文件新才跳过」的时间戳逻辑保留，语义不变。
+
+### 26.3 数据
+
+环境同 §24/§25：GCC 15.2.0（本机编译器）、mingw-w64 gcc 13-win32（交叉）、CMake 4.2.3、
+Ninja 1.13.2、ccache 4.12.3、48 逻辑核，**多租户**窗口（每行注 load1 起始值；绝对墙钟不可跨
+窗口比较）。源码 worktree `/src/luo-proj/.wt/p47-w64cache`（基线 `6f96aac7`、候选 = 本 commit），
+fresh worktree 对照 `/src/luo-proj/.wt/w64-{base,pat}{1,2}`（同窗口交替），构建 `-j16`、
+`-DCMAKE_BUILD_TYPE=Release`（`-O2 -DNDEBUG`、无 `-g`）。
+
+**(a) win64 段（主指标）**
+
+| # | 场景 | 基线（R37） | 候选（R38b） | load1 |
+|---|---|---|---|---|
+| a1 | 全新 build 目录 · 只构建 win64 目标（`ninja pyadamas_rt_win64`） | **11.96 s**（冷，无缓存） | **0.30 s**（45/45 direct hit） | ~19 / ~19 |
+| a2 | 新 build 目录 · 完整构建里的 `rt_win64_full.a` 边（同 worktree 第 2 个目录） | 13.24 s / 13.19 s | **0.48 s / 0.26 s** | 21 / 14 |
+| a3 | 同上但 ccache 已全 warm（再建一个全新 build 目录） | 11.83 s | **0.24 s** | 13.7 / 14.4 |
+| a4 | fresh worktree 首次构建里的 win64 边（两组交替） | 16.11 s / 16.02 s | **0.26 s / 0.24 s** | 12.6–15.0 |
+
+**(b) 整口径墙钟（目标口径）**
+
+| # | 口径 | 基线 | 候选 | 变化 | load1 |
+|---|---|---|---|---|---|
+| b1 | fresh worktree 首次 build（两组交替取中位） | 21.27 / 21.08 → **21.18 s** | 18.66 / 18.38 → **18.52 s** | −2.66 s（−12.6%）；user+sys **308.5 → 173.9 CPU·s（−43.6%）** | 12.6–15.0 |
+| b2 | 新 build 目录（同 worktree 第 2 个目录，win64 冷） | **13.28 s** | **8.20 s** | −5.08 s（−38.3%） | 13.4 / 14.3 |
+| b3 | 新 build 目录（ccache 已全 warm，再建全新目录） | **11.92 s** | **1.05 s** | −10.87 s（−91.2%，11.3×） | 13.7 / 14.4 |
+
+读法：
+
+- win64 段本身 −97%～−98%（11.8–16.1 s → 0.24–0.48 s）：45 个对象跨 build 目录/跨 worktree
+  全部 **direct hit**；命中构成实测（fresh worktree）：基线 45 direct + 221 preprocessed，
+  候选 **90 direct**（+45 = win64）+ 221 preprocessed，miss 同为 12（§25.3 的内嵌路径 TU）。
+- b3（warm 新目录）11.92 → 1.05 s 是「新 build 目录」最纯的收益：基线里唯一还贵的就是 win64 边。
+- b1 只 −2.66 s：fresh worktree 的墙钟已由 12 个内嵌 `-D` 路径热 TU 决定（基线 18.86 s 的
+  `call_method.cpp` 降到 16.11 s 主要是 win64 不再抢 CPU）；整口径下限仍是 §25.7 负结论 2 的
+  另一半。CPU −43.6%（−134.7 CPU·s）与 45 次交叉编译的量级一致。
+- b2 候选 8.20 s 的临界路径也不是 win64（0.26 s），而是 3 个内嵌 build 目录路径的 TU
+  （`driver/build.cpp` 7.59 s）——同一类已知缺口，本轮不动。
+- 冷构建（首次在全新机器/清空缓存）没有收益，只有 ccache 哈希/预处理开销；量级沿用
+  §25.4 同窗口配对（38 TU：墙钟 +1.2%、CPU +3.9%），本轮未重测 win64 专属的冷开销。
+
+### 26.4 逐字节等价与 fail-closed 证据
+
+**产物逐字节**（同一绝对路径 `build/bt`：先在基线完整构建一次，再 `rm -rf` 后用候选重建）：
+
+| 产物 | 基线 md5 | 候选重建 md5 | 结论 |
+|---|---|---|---|
+| `rt_win64_full.a` | `234fcde4a3f55f95d107f60f75871e43` | 同 | 一致 |
+| `win64_rt/*.o`（45 个） | 清单保存 | 逐项同 md5 | 一致 |
+| `pyadamas` | `2e5c15943ece45ea137a47991dec6fe9` | 同 | 一致 |
+| `rt.o` | `451da61fbbebf7ba8f76b116737afbba` | 同 | 一致 |
+| `rt_win_min.o` | `c9d0621ec2fea8c870c4ab4d7a8e8792` | 同 | 一致 |
+
+说明：`pyadamas` 内嵌 build 目录绝对路径（`-DPYADAMAS_RT_OBJ` 等，§25.1），**跨目录不可比**，
+所以逐字节对照必须同路径。另：基线三个不同 build 目录（`bt`/`b0`/`b1`）的归档 md5 本来就相同
+（无 `-g`、runtime 不用 `__FILE__/__DATE__/__TIME__`），因此候选在任意新目录产出的归档也可以
+直接和基线比：`w0`/`w1` 均为 `234fcde4…`。
+
+**fail-closed**（新 build 目录、独立缓存统计）：
+
+| 场景 | ccache | 墙钟 | 归档 md5 |
+|---|---|---|---|
+| 未改源码，构建 win64 目标 | 全部 direct hit（45/45） | 0.32 s | `234fcde4…` = 基线 |
+| 改 `runtime/rt_hash.c`（追加一行真实定义） | **1 miss**（其余 44 hit） | 2.00 s | `e3649acd…` **改变** |
+| `git checkout` 还原后重建 | 45/45 direct hit | 0.31 s | `234fcde4…` **回到基线** |
+
+- 内容哈希覆盖源码 + 头文件闭包 + 命令行 + 编译器二进制（`CCACHE_COMPILERCHECK=content`）：
+  源码/头文件/flag/编译器任一变化 → miss 重编；还原 → 回到原字节，无残留污染。
+- `CCACHE_DISABLE=1` / `-DPYADAMAS_USE_CCACHE=OFF` 时 `LAUNCHER` 为空，走直编，产物不变。
+- 共享缓存增量：私有空缓存实测 45 个对象（含 manifest/元数据）压缩后 **7.0 MB**；
+  一次填充后重复构建 45/45 direct hit（0.32 s）。
+
+**win64 门禁**（候选编译器，`tools/check_win64_target.sh`，wine 实跑）：
+`asm 8 例 + build -c 3 例（COFF）+ 链接 PE32+（全运行期）+ wine 实跑 12 例（输出逐字节一致）` **PASS**。
+
+**full 闸门**：`PYADAMAS_BIN=... SUITE_BUILD_DIR=... bash tools/checkall.sh --no-build --full`
+= 全部通过（suite 808 ran ok / difftest 738 例 0 不一致 / bench 48/48 逐字节 / win64_target PASS /
+cache_key PASS / mn_skeleton PASS；`avx512_vect`、`vect-variants`、`perf-baseline` 因本机
+`perf_event_paranoid=4` 无 CAP_PERFMON 而 SKIP，属环境限制、非回退）。
+
+### 26.5 落地清单 / 回退
+
+| 文件 | 改动 | 默认构建影响 |
+|---|---|---|
+| `tools/build_win64_rt.sh` | 新增可选 `LAUNCHER`（`run_cc` 包装）；默认空 = 直编 | 仅 ccache ON 路径 |
+| `CMakeLists.txt` | win64 自定义命令环境多传 `LAUNCHER=${PYADAMAS_CCACHE_LAUNCHER}` | 缓存键归一化；编译 flags/产物不变 |
+| `docs/compile-speed.md` | 新增 §26（本节） | 无 |
+| `docs/targets.md` | win64 构建一节补 ccache 说明 | 无 |
+
+**未改**：版本号/CHANGELOG、默认 J、PCH、Linux 构建 flags、源码/runtime、`build/lead`、
+ccache 全局 config。回退 = `git revert`；只想临时关缓存：`-DPYADAMAS_USE_CCACHE=OFF`
+或 `CCACHE_DISABLE=1`。
+
+### 26.6 未做 / 风险 / 负结论
+
+- **负结论：fresh worktree 整口径仍达不到 <10 s**（b1 18.52 s）。win64 部分已解决，
+  剩余下限是 12 个内嵌 `-D` 路径热 TU（§25.7 负结论 2 的另一半），需要把
+  `PYADAMAS_STDLIB_DIR`/`PYADAMAS_RT_OBJ`/`PYADAMAS_MODCACHE_DIR` 等宏局部化到真正用它们的
+  少数 TU；这改的是 build 结构，本轮不擅自扩大改动面。
+- `rt_win_min.o` 未接缓存（~0.5 s/新目录，占比 <5%）；单文件、收益小，保持改动面最小。
+- 不同 build 目录深度、或 CI 把源码挂到仓库根之外时，`CCACHE_BASEDIR` 归一化范围可能不匹配
+  → 退化为 preprocessed hit 或 miss（**正确性不变**，只是变慢）；可用 `PYADAMAS_CCACHE_BASEDIR`
+  覆盖（同 §25.2）。
+- 非确定性 `ar` 的宿主上归档会带时间戳（与缓存无关的既有行为；本机 GNU ar 确定性模式已由
+  「三个基线目录归档 md5 相同」证明）。
+- 共享缓存容量/清理属于运维（§25.5）；win64 每人次新目录约 +7 MB（压缩后），不改变容量结论。
+- 未跑 difftest / ASan：本轮只改构建脚本与自定义命令（无 codegen/IR/runtime 语义改动），
+  AGENTS §3/§4 判定不需要；full 闸门照跑。
+- 冷构建（无任何缓存）收益为 0，开销未单独配对（沿用 §25.4 的 +1.2% 墙钟 / +3.9% CPU 量级）。
+
+### 26.7 复现命令
+
+```bash
+# 0) 独立 worktree（不碰 build/lead）
+git -C /src/luo-proj/pyadamas worktree add -b p47-w64cache /src/luo-proj/.wt/p47-w64cache 6f96aac7
+
+# 1) 基线：新 build 目录里 win64 边的墙钟（无缓存）
+cmake -S . -B build/b0 -G Ninja -DCMAKE_BUILD_TYPE=Release
+/usr/bin/time -f 'wall=%e' cmake --build build/b0 -j16
+awk 'NR>1 && $4 ~ /rt_win64_full[.]a/ {printf "win64 edge %.2fs\n", ($2-$1)/1000}' build/b0/.ninja_log
+
+# 2) 候选：新 build 目录（第二次起命中）；launcher 已由 CMake 传给 win64 脚本
+cmake -S . -B build/w1 -G Ninja -DCMAKE_BUILD_TYPE=Release
+CCACHE_STATSLOG=/tmp/w1.log /usr/bin/time -f 'wall=%e' cmake --build build/w1 -j16
+ccache --show-log-stats        # 323 可缓存调用：320 hit（90 direct）+ 3 miss（内嵌路径 TU）
+awk 'NR>1 && $4 ~ /rt_win64_full[.]a/ {printf "win64 edge %.2fs\n", ($2-$1)/1000}' build/w1/.ninja_log
+
+# 3) 只看 win64 目标（全新目录，缓存热）
+cmake -S . -B build/w2 -G Ninja -DCMAKE_BUILD_TYPE=Release
+/usr/bin/time -f 'wall=%e' ninja -C build/w2 pyadamas_rt_win64 -j16    # 45/45 direct，~0.3 s
+
+# 4) 逐字节：同路径基线/候选各建一次比 md5；win64 门禁
+PYADAMAS_BIN=$PWD/build/w1/pyadamas bash tools/check_win64_target.sh
+
+# 5) fail-closed：真实改一行 runtime → miss；git checkout 还原 → 回原字节
+```
 
