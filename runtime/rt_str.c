@@ -2534,7 +2534,7 @@ int64_t pa_str_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_
             return pa_sb_finish((PyAdamasList*)(uintptr_t)a0);
         /* R35：pub 按「码点-字节差」累计的 builder 收尾（PYADAMAS_SB_PUBDELTA，
            与 pa_sb_append2 配对；见 rt_list.c 的 pa_sb_finish2）。 */
-        case 46:
+        case 46: /* R35：builder 字节+码点差 */
             return pa_sb_finish2((PyAdamasList*)(uintptr_t)a0);
         default:
             pa_raise_c("ValueError", "unknown string method");
