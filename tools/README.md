@@ -349,6 +349,24 @@ bash tools/netbench/check_rt.sh /tmp/netout                # 功能：M=1/3/8 �
 - `lsda_ref/` —— LSDA 字节格式的参考实现；
 - `win/` —— Windows 移植相关文件。
 
+## selfhost_l5_baseline.sh —— L5 基线回归（R41）
+
+stage0 编 L5 拼合件（整个自举编译器：前端 L4 + lower 三段 + asm 四段 + pa_compiler 驱动），
+只跑 L5 一层的 tests/run tokens/ast/check 对拍（要求 100%）+ 拼接期去重/dup 自校验；
+比完整 `selfhost_stage1_frontend.sh` 快（实测 L5 全口径 ≈22s，`--jobs 8`）。
+
+```bash
+bash tools/selfhost_l5_baseline.sh                            # tokens/ast/check 100%
+bash tools/selfhost_l5_baseline.sh --canonical                # + asm_cases canonical IR/asm 逐字节
+bash tools/selfhost_l5_baseline.sh --canonical --check-diff   # L5 全口径
+python3 tools/selfhost_splice.py gen --work /tmp/gen          # 只看拼合/去重（不调用 stage0）
+python3 tools/selfhost_l5_gaps.py                             # L5 缺口清单（推进链 + dup 判定）
+```
+
+R41 起拼接期对 R39 拆分边界的 6 组重复绑定（u_utf8/unsup/head_args/grp/maybe_grp/
+EXC_TYPE_NAMES）做确定性去重：只删「后定义覆盖 + 加载期从未读取 + 求值无副作用」的死绑定，
+保留最后一份（原语义），删除后 AST 与期望 AST 自校验；L5 dup_tops 必须为 0。
+
 ## 环境注意
 
 WSL 在内存压力下会**整个服务失去响应**（所有命令返回

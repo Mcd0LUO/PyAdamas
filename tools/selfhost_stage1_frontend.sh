@@ -7,8 +7,11 @@
 #   b) pa_compiler canonical 逐层尝试，记录 accept / 首个错误；
 #   c) 被接受的层自动 emit -> cc 链接 -> 该层驱动模式的全语料对拍（阶段里程碑判定）；
 #   d) 输出 report.md + summary.json（含 G1..G20 缺口清单对接）；
-#   e) L5 基线（R40）：stage0 编 L5 -> canonical 全链，对 stage0 `ir -O0`/`asm -O0` 逐字节；
-#      --no-l5 跳过、--l5-check-diff 加跑 check 扩展语料、--require-stage1-full 卡 L5 接受。
+#   e) L5 基线（R40/R41）：stage0 编 L5 -> canonical 全链，对 stage0 `ir -O0`/`asm -O0` 逐字节；
+#      R41 起拼接期对 compiler 段拆分边界的 6 组重复绑定确定性去重（L5 dup_tops 必须为 0）；
+#      --no-l5 跳过、--l5-check-diff = L5 全口径（check/ir/asm，任一不达标返回 1）、
+#      --require-stage1-full 卡 L5 被 pa_compiler 接受。L5 日常回归更快：
+#      bash tools/selfhost_l5_baseline.sh --canonical --check-diff（只构建 L5 一层）。
 #
 # 典型用法：
 #   bash tools/selfhost_stage1_frontend.sh                    # 全语料；默认 stage0=build/lead/pyadamas

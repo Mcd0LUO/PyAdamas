@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""tools/selfhost_splice.py -- R37 stage1 前端拼接 harness（lexer/parser/desugar -> 单文件 L0..L3）。
+"""tools/selfhost_splice.py -- R37 stage1 前端拼接 harness（lexer/parser/desugar -> 单文件 L0..L5）。
 
 子命令：
   gen      生成 L0/L1/L2/L3/L4/L5 单文件 + 每层 driver + 改名/校验清单（不调用 stage0）
+  l5base   L5 基线回归（R41）：只构建 L5 一层，stage0 编 L5 -> tests/run tokens/ast/check
+           100%（--canonical 加跑 asm_cases 的 IR/asm 逐字节、--check-diff 加跑反例语料）；
+           比完整 stage1 快，供 L5 日常回归/合并前闸门使用。
   stage1   分层 stage1 验收（tools/selfhost_stage1_frontend.sh 的实体）：
            a) stage0 编 L0..L3 基线，tests/run 全语料 tokens/ast 对拍；
            b) pa_compiler canonical 逐层尝试，记录 accept / 首个错误；
@@ -21,13 +24,18 @@
   * 正确性优先：stage0 基线必须 100%（L0 tokens / L2 ast / L3 tokens+ast；
     L1 是裸 ast 层，desugar-scope 的 53 例差异是预期）。
   * R40 L5：整个自举编译器（前端 L4 + lower 三段 + asm 四段 + pa_compiler 驱动）；
-    compiler 段作为单一拼合单元（段间裸名互引 + 段内同名 def 后定义覆盖），基线口径 =
-    stage0 编 L5 后 canonical 对 stage0 `ir -O0`/`asm -O0` 逐字节（tests/selfhost/asm_cases）。
+    compiler 段作为单一拼合单元（段间裸名互引），基线口径 = stage0 编 L5 后 canonical
+    对 stage0 `ir -O0`/`asm -O0` 逐字节（tests/selfhost/asm_cases）。
+  * R41 L5 去重：R39 拆分在段边界复制了 6 组共享顶层绑定，原拼接依赖「后定义覆盖」；
+    pa 编译器不建模重名，故 dedupe_shadowed 在拼接期确定性删除被覆盖的死绑定
+    （保留最后一份 = 原语义；AST 自校验 + 加载期读取扫描，fail-closed）。L5 顶层重名
+    必须为 0（不再 allow_dup_tops）；去重记录进 manifest/report。
 """
 import argparse
 import ast
 import collections
 import concurrent.futures
+import copy
 import glob
 import hashlib
 import io
@@ -124,16 +132,20 @@ MODULES = collections.OrderedDict([
     # L5：整个自举编译器主体。R39 拆分后按顺序契约拼接（R39-SPLIT-HEADER；
     # 禁止 glob 排序），asm.py / pa_compiler.py 的入口尾在此裁掉（各文件独立裁）。
     # 注意：这不是 9 个模块各自改名后拼接 —— 编译器段之间靠裸名互引（无 import），
-    # 且段内有 4 组同名 def（u_utf8/unsup/EXC_TYPE_NAMES/head_args 等，后定义覆盖），
-    # 因此整段作为**单一拼合单元**保留原始文本（与 tools/selfhost_e2e.sh 的构建源逐字节
+    # 因此整段作为**单一拼合单元**保留原始文本顺序（与 tools/selfhost_e2e.sh 的构建源
     # 同序同文），跨段引用语义与既有构建路径完全一致。
+    # R41：R39 拆分在段边界复制了 6 组共享顶层绑定（u_utf8/unsup/head_args/grp/
+    # maybe_grp/EXC_TYPE_NAMES），原拼接靠「后定义覆盖」；pa 编译器不建模重名，
+    # 故 dedupe_shadowed=True 在拼接期确定性删除被覆盖的死绑定（保留最后一份=原语义）。
     ("compiler", dict(file="compiler",
                       files=["asm_parse.py", "asm_analysis.py", "asm_emit.py", "asm.py",
                              "lower_base.py", "lower_expr.py", "lower_stmt.py",
                              "pa_compiler.py"],
                       cut_main=["asm.py", "pa_compiler.py"],
+                      dedupe_shadowed=True,
                       tag="cmp",
-                      desc="lower/asm 段 + pa_compiler 驱动（R39 拆分顺序契约，单拼合单元）")),
+                      desc="lower/asm 段 + pa_compiler 驱动（R39 拆分顺序契约，单拼合单元；"
+                           "R41 拆分边界重复绑定去重）")),
 ])
 
 DRIVERS = collections.OrderedDict([
@@ -367,9 +379,10 @@ LAYERS = collections.OrderedDict([
                           desc="前端（lexer+parser）+typecheck + check driver（读源→规范化 check 结果）")),
     # L5：stage1-full 预研层 —— 整个自举编译器（前端 L4 + lower/asm 段 + 驱动）。
     # 每个源文件只出现一次：lexer/parser/desugar/typecheck 由改名器解决顶层重名；
-    # compiler 段内部保留原始拼接（见 MODULES.compiler 注释）。
+    # compiler 段保留原文顺序但拆分边界重复绑定由 dedupe_shadowed 确定性去重（R41）。
+    # 顶层重名必须为 0（不再 allow_dup_tops；validations_ok 会失败）。
     ("L5_full", dict(modules=["lexer", "parser", "desugar", "typecheck", "compiler"],
-                      driver="full", allow_dup_tops=True,
+                      driver="full",
                       bare_deps={"compiler": ["parser"]},
                       desc="整个自举编译器（前端+lower+asm+驱动）+ 多模 driver")),
 ])
@@ -498,6 +511,330 @@ def trim_keep_mains(text, where):
                 kept_lines=len(kept), total_lines=len(lines),
                 mode="keep-mains")
     return NL.join(kept) + NL, info
+
+
+# ---- L5 编译器段：拆分边界的重复顶层定义去重（R41）----
+#
+# R39 把 asm.py / lower.py 拆成多段时，拆分边界复制了 6 组共享顶层绑定：
+#   u_utf8（asm.py / lower_base.py）、unsup / head_args / grp / maybe_grp
+#   （lower_base.py / pa_compiler.py）、EXC_TYPE_NAMES 全局（asm_analysis.py /
+#   lower_base.py）。原拼接依赖 Python 的「后定义覆盖」：只有最后一份绑定可见，
+#   之前的都是死绑定。pa 编译器按「函数名 -> 函数索引」建模（lower_stmt.gen_funcdef），
+#   不建模重名（首错 `function index order mismatch: u_utf8`），所以 L5 拼合件必须
+#   在拼接期做确定性去重：只删除「被后续同名定义覆盖 + 模块加载期从未被读取」的绑定，
+#   保留最后一份（= 原语义）。原始 selfhost/*.py 不改（拆分契约与 e2e 构建源不变）。
+
+def top_binding_nodes(tree):
+    """顶层绑定（def/class/单名全局赋值）按源码顺序：[(name, node, kind)]。"""
+    out = []
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            out.append((node.name, node, "def"))
+        elif isinstance(node, ast.ClassDef):
+            out.append((node.name, node, "class"))
+        elif isinstance(node, ast.Assign):
+            if len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+                out.append((node.targets[0].id, node, "global"))
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            out.append((node.target.id, node, "global"))
+    return out
+
+
+def _ast_dump(node):
+    return ast.dump(node, include_attributes=False)
+
+
+def _is_pure_load_expr(node):
+    """无调用、无副作用的表达式（去重允许丢弃其求值）。"""
+    if node is None:
+        return True
+    if isinstance(node, ast.Constant):
+        return True
+    if isinstance(node, ast.Name):
+        return True
+    if isinstance(node, ast.Attribute):
+        return _is_pure_load_expr(node.value)
+    if isinstance(node, ast.Subscript):
+        return _is_pure_load_expr(node.value) and _is_pure_load_expr(node.slice)
+    if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+        return all(_is_pure_load_expr(e) for e in node.elts)
+    if isinstance(node, ast.Dict):
+        return (all(_is_pure_load_expr(k) for k in node.keys if k is not None) and
+                all(_is_pure_load_expr(v) for v in node.values))
+    if isinstance(node, ast.UnaryOp):
+        return _is_pure_load_expr(node.operand)
+    if isinstance(node, ast.BinOp):
+        return _is_pure_load_expr(node.left) and _is_pure_load_expr(node.right)
+    if isinstance(node, ast.BoolOp):
+        return all(_is_pure_load_expr(v) for v in node.values)
+    if isinstance(node, ast.Compare):
+        return (_is_pure_load_expr(node.left) and
+                all(_is_pure_load_expr(v) for v in node.comparators))
+    if isinstance(node, ast.IfExp):
+        return (_is_pure_load_expr(node.test) and _is_pure_load_expr(node.body) and
+                _is_pure_load_expr(node.orelse))
+    return False
+
+
+def _def_header_pure(node):
+    """丢弃一个定义时，其加载期求值（装饰器/默认值/注解/基类）必须无副作用。"""
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        if node.decorator_list:
+            return False
+        a = node.args
+        vals = list(a.defaults) + [x for x in a.kw_defaults if x is not None]
+        for x in vals:
+            if not _is_pure_load_expr(x):
+                return False
+        for arg in list(a.posonlyargs) + list(a.args) + list(a.kwonlyargs):
+            if not _is_pure_load_expr(arg.annotation):
+                return False
+        if a.vararg and not _is_pure_load_expr(a.vararg.annotation):
+            return False
+        if a.kwarg and not _is_pure_load_expr(a.kwarg.annotation):
+            return False
+        return _is_pure_load_expr(node.returns)
+    if isinstance(node, ast.ClassDef):
+        # 类体在模块加载期执行（可能读/改共享状态）：本项目拆分边界没有重复类，
+        # 保守 fail-closed，将来出现时由人判定是改名还是去重。
+        return False
+    # 全局赋值：注解与值都必须是无副作用表达式（如常量列表）
+    if isinstance(node, ast.AnnAssign):
+        return (_is_pure_load_expr(node.annotation) and
+                _is_pure_load_expr(node.value))
+    return _is_pure_load_expr(node.value)
+
+
+class _LoadScanner(ast.NodeVisitor):
+    """模块加载期（top-level 顺序执行）会读到的 Name Load；跳过函数/方法体。"""
+
+    def __init__(self, name):
+        self.name = name
+        self.hit = False
+
+    def visit_Name(self, node):
+        if isinstance(node.ctx, ast.Load) and node.id == self.name:
+            self.hit = True
+
+    def _visit_def_header(self, node):
+        for d in node.decorator_list:
+            self.visit(d)
+        a = node.args
+        for d in list(a.defaults) + [x for x in a.kw_defaults if x is not None]:
+            self.visit(d)
+        for arg in list(a.posonlyargs) + list(a.args) + list(a.kwonlyargs):
+            if arg.annotation is not None:
+                self.visit(arg.annotation)
+        if a.vararg and a.vararg.annotation is not None:
+            self.visit(a.vararg.annotation)
+        if a.kwarg and a.kwarg.annotation is not None:
+            self.visit(a.kwarg.annotation)
+        if node.returns is not None:
+            self.visit(node.returns)
+
+    def visit_FunctionDef(self, node):
+        self._visit_def_header(node)
+
+    def visit_AsyncFunctionDef(self, node):
+        self._visit_def_header(node)
+
+    def visit_Lambda(self, node):
+        a = node.args
+        for d in list(a.defaults) + [x for x in a.kw_defaults if x is not None]:
+            self.visit(d)
+
+    def visit_ClassDef(self, node):
+        for d in node.decorator_list:
+            self.visit(d)
+        for b in node.bases:
+            self.visit(b)
+        for kw in node.keywords:
+            self.visit(kw)
+        for st in node.body:
+            self.visit(st)
+
+
+def _owner_at(owners, line):
+    if line < 1 or line > len(owners):
+        raise SpliceError("dedupe: line " + str(line) + " outside source segments")
+    return owners[line - 1]
+
+
+def _line_owners(files, parts):
+    owners = []
+    for f, p in zip(files, parts):
+        if not p.endswith(NL):
+            raise SpliceError("dedupe: segment " + f + " does not end with a newline")
+        owners.extend([f] * p.count(NL))
+    return owners
+
+
+def _node_start_line(node):
+    start = node.lineno
+    for d in getattr(node, "decorator_list", []) or []:
+        start = min(start, d.lineno)
+    return start
+
+
+def _node_end_line(node):
+    return node.end_lineno or node.lineno
+
+
+def _constants(node):
+    out = set()
+    for n in ast.walk(node):
+        if isinstance(n, ast.Constant):
+            out.add(repr(n.value))
+    return out
+
+
+def _alpha_dump(node):
+    """函数的 alpha 归一化 dump（局部绑定名 -> v0..vN）；含嵌套作用域时返回 None。"""
+    if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return None
+    for child in ast.walk(node):
+        if child is node:
+            continue
+        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda,
+                              ast.ClassDef, ast.ListComp, ast.SetComp, ast.DictComp,
+                              ast.GeneratorExp)):
+            return None
+    names = []
+
+    def add(nm):
+        if nm and nm not in names:
+            names.append(nm)
+
+    a = node.args
+    for arg in list(a.posonlyargs) + list(a.args) + list(a.kwonlyargs):
+        add(arg.arg)
+    if a.vararg:
+        add(a.vararg.arg)
+    if a.kwarg:
+        add(a.kwarg.arg)
+    for st in ast.walk(node):
+        if isinstance(st, ast.Name) and isinstance(st.ctx, (ast.Store, ast.Del)):
+            add(st.id)
+        elif isinstance(st, ast.ExceptHandler):
+            add(st.name)
+    mapping = dict([(nm, "v" + str(i)) for i, nm in enumerate(names)])
+    n2 = copy.deepcopy(node)
+
+    class Alpha(ast.NodeTransformer):
+        def visit_Name(self, n):
+            if n.id in mapping:
+                n.id = mapping[n.id]
+            return n
+
+        def visit_arg(self, n):
+            if n.arg in mapping:
+                n.arg = mapping[n.arg]
+            return n
+
+        def visit_ExceptHandler(self, n):
+            if n.name and n.name in mapping:
+                n.name = mapping[n.name]
+            self.generic_visit(n)
+            return n
+
+    n2 = Alpha().visit(n2)
+    return _ast_dump(n2)
+
+
+def _literal_dump(node):
+    """把全部字面量抹成 <lit> 的 dump（用于「仅字面量不同」判定）。"""
+    n2 = copy.deepcopy(node)
+
+    class Blank(ast.NodeTransformer):
+        def visit_Constant(self, n):
+            return ast.Constant(value="<lit>")
+
+    n2 = Blank().visit(n2)
+    ast.fix_missing_locations(n2)
+    return _ast_dump(n2)
+
+
+def dedupe_shadowed_tops(text, files, parts, where):
+    """删除被后续同名定义覆盖的顶层绑定（保留最后一份 = 原「后定义覆盖」语义）。
+
+    仅对声明 dedupe_shadowed 的多文件拼合段调用；返回 (新文本, 记录列表)。
+    安全前提（任一不满足即 SpliceError，fail-closed）：
+      1) 只删 def/单名全局赋值，且其加载期求值（装饰器/默认值/注解）无调用/副作用；
+      2) 被删绑定的名字在「被删定义之后、最终定义之前」的模块加载期代码中从未被读取；
+      3) 删除后 AST 必须与「仅移除这些顶层节点」的期望 AST 完全一致（文本切片自校验）。
+    语义论证：模块加载完成后同名绑定只剩最后一份（原语义不变）；前几份只可能在
+    加载期被读到，条件 2 排除了这种情况，故删除不改变任何可观察行为。"""
+    owners = _line_owners(files, parts)
+    tree = ast.parse(text)
+    grouped = collections.OrderedDict()
+    for name, node, kind in top_binding_nodes(tree):
+        grouped.setdefault(name, []).append((node, kind))
+    dropped = []
+    for name, defs in grouped.items():
+        if len(defs) < 2:
+            continue
+        winner, winner_kind = defs[-1]
+        for loser, loser_kind in defs[:-1]:
+            if not _def_header_pure(loser):
+                raise SpliceError(
+                    "dedupe: refusing to drop shadowed binding with load-time side "
+                    "effects: " + name + " at " + _owner_at(owners, loser.lineno) +
+                    ":" + str(loser.lineno) + " (" + where + ")")
+            unsafe = []
+            for st in tree.body:
+                if st is loser or st is winner:
+                    continue
+                if _node_end_line(loser) < st.lineno and st.end_lineno < winner.lineno:
+                    sc = _LoadScanner(name)
+                    sc.visit(st)
+                    if sc.hit:
+                        unsafe.append(st.lineno)
+            if unsafe:
+                raise SpliceError(
+                    "dedupe: shadowed binding " + name + " is read at module load "
+                    "between definitions (lines " + repr(unsafe[:4]) + "); refusing "
+                    "to drop " + _owner_at(owners, loser.lineno) + ":" +
+                    str(loser.lineno) + " (" + where + ")")
+            same_ast = (_ast_dump(loser) == _ast_dump(winner))
+            rec = dict(name=name, loser_kind=loser_kind, winner_kind=winner_kind,
+                       dropped_file=_owner_at(owners, loser.lineno),
+                       dropped_line=loser.lineno,
+                       dropped_end_line=_node_end_line(loser),
+                       winner_file=_owner_at(owners, winner.lineno),
+                       winner_line=winner.lineno,
+                       same_ast=same_ast, alpha_checked=False,
+                       alpha_equivalent=False, literal_only=False)
+            if loser_kind == "def" and winner_kind == "def" and not same_ast:
+                a = _alpha_dump(loser)
+                b = _alpha_dump(winner)
+                if a is not None and b is not None:
+                    rec["alpha_checked"] = True
+                    rec["alpha_equivalent"] = (a == b)
+            if not same_ast and not rec["alpha_equivalent"]:
+                if _literal_dump(loser) == _literal_dump(winner):
+                    rec["literal_only"] = True
+                    rec["literal_diff"] = sorted(
+                        _constants(loser) ^ _constants(winner))[:6]
+            dropped.append((loser, rec))
+    if not dropped:
+        return text, []
+    drop_lines = set()
+    loser_ids = set(id(n) for n, _r in dropped)
+    for node, _rec in dropped:
+        for ln in range(_node_start_line(node), _node_end_line(node) + 1):
+            drop_lines.add(ln)
+    lines = text.split(NL)
+    kept = [ln for i, ln in enumerate(lines, 1) if i not in drop_lines]
+    new_text = NL.join(kept)
+    expected = ast.Module(
+        body=[n for n in tree.body if id(n) not in loser_ids], type_ignores=[])
+    new_tree = ast.parse(new_text)
+    if _ast_dump(expected) != _ast_dump(new_tree):
+        raise SpliceError("dedupe: AST mismatch after dropping shadowed tops (" +
+                          where + ")")
+    records = [rec for _n, rec in sorted(dropped,
+                                            key=lambda nr: nr[1]["dropped_line"])]
+    return new_text, records
 
 
 def strip_layer_imports(text, layer_files):
@@ -1152,8 +1489,8 @@ def module_files(meta):
 def module_source(meta, mains):
     """返回 (trim 后文本, 原始行数, trim 信息)；files 段按 R39 拆分顺序契约拼接。
 
-    编译器段（L5）是单一拼合单元：段间靠裸名互引（无 import），段内有同名 def
-    （后定义覆盖），因此必须保留原始文本顺序，不能逐文件独立改名。
+    编译器段（L5）是单一拼合单元：段间靠裸名互引（无 import），必须保留原始文本
+    顺序，不能逐文件独立改名；拆分边界重复绑定由 dedupe_shadowed 去重（R41）。
     """
     if "files" in meta:
         parts = []
@@ -1171,8 +1508,14 @@ def module_source(meta, mains):
                     cuts.append(dict(file=f, trim=info))
                 t = t2
             parts.append(t)
-        return "".join(parts), total, dict(mode="multi-file", start_line=0,
-                                           cuts=cuts, files=list(meta["files"]))
+        text = "".join(parts)
+        dedupe = []
+        if meta.get("dedupe_shadowed"):
+            text, dedupe = dedupe_shadowed_tops(
+                text, list(meta["files"]), parts, "+".join(meta["files"]))
+        return text, total, dict(mode="multi-file", start_line=0,
+                                 cuts=cuts, files=list(meta["files"]),
+                                 dedupe=dedupe)
     path = os.path.join(SELFHOST, meta["file"])
     orig = read_text(path)
     if mains == "keep":
@@ -1245,10 +1588,13 @@ def plan_layer(layer_key, mains):
     names = top_name_list(tree)
     counts = collections.Counter(names)
     dup = sorted([name for name, cnt in counts.items() if cnt > 1])
+    dedupe = [dict(module=m["key"], **rec) for m in mods
+              for rec in ((m.get("trim") or {}).get("dedupe") or [])]
     return dict(key=layer_key, desc=spec["desc"], spec=spec, mods=mods,
                 driver_key=spec["driver"], driver_text=driver_text,
                 text=spliced, lines=len(spliced.split(NL)), sha=sha16(spliced),
-                dup_tops=dup, top_count=len(names), top_names=names)
+                dup_tops=dup, top_count=len(names), top_names=names,
+                dedupe=dedupe)
 
 
 def compact_layer(info, path, driver_path):
@@ -1260,11 +1606,12 @@ def compact_layer(info, path, driver_path):
                          trim=m["trim"], stripped_imports=m["stripped_imports"],
                          imported_names=sorted(m["imports"].keys()),
                          rename=m["rename_records"], edits=m["edits"],
-                         validation=m["validation"], sha=sha16(m["text2"])))
+                         validation=m["validation"], sha=sha16(m["text2"]),
+                         dedupe=((m.get("trim") or {}).get("dedupe") or [])))
     return dict(key=info["key"], desc=info["desc"], path=path, lines=info["lines"],
                 sha=info["sha"], dup_tops=info["dup_tops"],
                 allow_dup_tops=bool(info["spec"].get("allow_dup_tops")),
-                top_count=info["top_count"], modules=mods,
+                top_count=info["top_count"], modules=mods, dedupe=info["dedupe"],
                 driver=dict(key=info["driver_key"], path=driver_path,
                             lines=len(info["driver_text"].split(NL)),
                             sha=sha16(info["driver_text"]),
@@ -1384,9 +1731,9 @@ def stage0_check_ref(stage0, path):
     return rc, text.encode("utf-8", "surrogateescape")
 
 
-def layer_ref_modes():
+def layer_ref_modes(layers=None):
     refs = []
-    for layer_key in LAYERS:
+    for layer_key in (layers or LAYERS):
         for (mode, _p) in layer_modes(layer_key):
             ref = MODE_META[mode]["ref"]
             if ref not in refs:
@@ -1437,10 +1784,13 @@ def corpus_runners(layer_bins):
     return runners
 
 
-def baseline_corpus(stage0, layer_bins, limit, jobs):
+def baseline_corpus(stage0, layer_bins, limit, jobs, layers=None):
+    """tests/run 全语料 tokens/ast/check 对拍。layers=None 跑全部层；
+    layers=["L5_full"] 只跑 L5（L5 基线回归脚本用，省掉 L0-L4 的构建/对拍）。"""
+    target = list(layers) if layers else list(LAYERS)
     files = corpus_files(limit)
-    runners = corpus_runners(layer_bins)
-    ref_modes = layer_ref_modes()
+    runners = [r for r in corpus_runners(layer_bins) if r["layer"] in target]
+    ref_modes = layer_ref_modes(target)
 
     def one(path):
         rel = os.path.relpath(path, ROOT)
@@ -1460,7 +1810,7 @@ def baseline_corpus(stage0, layer_bins, limit, jobs):
         return statuses
 
     counts = collections.OrderedDict()
-    for layer_key in LAYERS:
+    for layer_key in target:
         counts[layer_key] = collections.OrderedDict()
         for (mode, _prefix) in layer_modes(layer_key):
             counts[layer_key][mode] = dict(ref=0, ok=0, bad=0, same=0, diff=0, run_err=0)
@@ -1493,7 +1843,7 @@ def baseline_corpus(stage0, layer_bins, limit, jobs):
                                           error=row["error"]))
     baseline_ok = True
     expected = collections.OrderedDict()
-    for layer_key in LAYERS:
+    for layer_key in target:
         for (mode, _prefix) in layer_modes(layer_key):
             meta = MODE_META[mode]
             expected[layer_key + ":" + mode] = bool(meta["semantic"])
@@ -1894,6 +2244,58 @@ def l5_canonical_baseline(stage0, l5_exe, work, limit, jobs):
                 counts=counts, fails=fails)
 
 
+def l5_acceptance_summary(base, l5):
+    """L5 全口径验收汇总：tokens/ast/check（tests/run）+ canonical IR/asm（asm_cases）
+    + check_diff（tests/run+fail+strict）。仅当对应数据存在时纳入；全部 pass_ 才 ok=True。
+
+    判定口径（与 stage1 其它层一致 + 扩展）：
+      * tokens/ast/check：bad == 0 且 ref > 0（ast 的 5 个 stage0 自身失败例按 ref 口径排除）；
+      * canonical ir/asm：ir_ok/asm_ok == ref_ok（stage0 ir/asm 均成功的例子）；
+      * check_diff：agree == checked 且 fp == 0（fn 是 typecheck 子集的预期保守放行，
+        不纳入判定，与 tools/selfhost_check_diff.sh 同义）。
+    """
+    gates = collections.OrderedDict()
+    l5base = ((base or {}).get("layers") or {}).get("L5_full") or {}
+    for mode in ("tokens", "ast", "check"):
+        c = l5base.get(mode)
+        if not c:
+            continue
+        gates[mode] = dict(ok=c["ok"], ref=c["ref"], bad=c["bad"],
+                           pass_=(c["bad"] == 0 and c["ref"] > 0))
+    canon = (l5 or {}).get("counts") or {}
+    if canon:
+        gates["ir"] = dict(ok=canon.get("ir_ok", 0), ref=canon.get("ref_ok", 0),
+                           bad=canon.get("ir_bad", 0),
+                           pass_=(canon.get("ref_ok", 0) > 0 and
+                                  canon.get("ir_ok", 0) == canon.get("ref_ok", 0)))
+        gates["asm"] = dict(ok=canon.get("asm_ok", 0), ref=canon.get("ref_ok", 0),
+                            bad=canon.get("asm_bad", 0),
+                            pass_=(canon.get("ref_ok", 0) > 0 and
+                                   canon.get("asm_ok", 0) == canon.get("ref_ok", 0)))
+    cd = ((l5 or {}).get("check_diff") or {}).get("counts") or {}
+    if cd:
+        gates["check_diff"] = dict(
+            ok=cd.get("agree", 0), ref=cd.get("checked", 0),
+            bad=cd.get("checked", 0) - cd.get("agree", 0),
+            fp=cd.get("fp", 0), fn=cd.get("fn", 0),
+            pass_=(cd.get("checked", 0) > 0 and
+                   cd.get("agree", 0) == cd.get("checked", 0) and
+                   cd.get("fp", 1) == 0))
+    ok = bool(gates) and all(g["pass_"] for g in gates.values())
+    return dict(schema="r41-l5-acceptance/1", ok=ok, gates=gates)
+
+
+def say_l5_acceptance(acc, indent="  "):
+    """按行打印 L5 全口径 gates（check/ir/asm 一行一口径）。"""
+    for name, g in acc["gates"].items():
+        extra = ""
+        if name == "check_diff":
+            extra = " fp=" + str(g.get("fp", 0)) + " fn=" + str(g.get("fn", 0))
+        say(indent + "%-10s %d/%d%s %s" % (name, g["ok"], g["ref"], extra,
+                                            "OK" if g["pass_"] else "FAIL"))
+    say(indent + "all_ok = " + str(acc["ok"]))
+
+
 def load_l4_gaps_module():
     try:
         if TOOLS not in sys.path:
@@ -2025,6 +2427,21 @@ def build_markdown(summary):
     lines.append("| 拼合校验（AST+token 双校验 / L3 顶层重名） | " +
                  ("全部通过" if summary["splice"]["validations_ok"] else "失败") + "；L3 dup=" +
                  repr(summary["splice"]["l3_dup_tops"]) + " |")
+    l5lay = summary["layers"]["L5_full"]
+    l5dedupe = l5lay.get("dedupe") or []
+    lines.append("| L5 拆分边界重复绑定去重（R41） | " + str(len(l5dedupe)) + " 组（" +
+                 (", ".join([r["name"] for r in l5dedupe]) or "无") +
+                 "）；L5 dup_tops=" + repr(l5lay["dup_tops"]) + " |")
+    l5acc = (summary.get("l5") or {}).get("acceptance") or {}
+    if l5acc:
+        gate_txt = []
+        for name, g in l5acc.get("gates", {}).items():
+            gate_txt.append(name + " " + str(g["ok"]) + "/" + str(g["ref"]) +
+                            ("" if g["pass_"] else "(FAIL)"))
+        lines.append("| L5 全口径（tokens/ast/check + ir/asm" +
+                     (" + check_diff" if "check_diff" in (l5acc.get("gates") or {}) else "") +
+                     "） | all_ok=" + str(l5acc.get("ok", False)) + "；" +
+                     "；".join(gate_txt) + " |")
     acc_parts = []
     for layer_key in LAYERS:
         row = summary["pa_compiler"]["attempts"].get(layer_key, {})
@@ -2095,6 +2512,29 @@ def build_markdown(summary):
                          ("OK" if v["ast_ok"] else "FAIL") + " | " +
                          ("OK" if v["token_ok"] else "FAIL") + " |")
     lines.append("")
+    lines.append("### 1.4 L5 拆分边界重复绑定去重（R41）")
+    lines.append("")
+    lines.append("> R39 拆分在段边界复制了共享 helper（u_utf8/unsup/head_args/grp/maybe_grp/")
+    lines.append("> EXC_TYPE_NAMES）。原拼接依赖「后定义覆盖」（只有最后一份可见）；pa 编译器")
+    lines.append("> 不建模重名（lower_stmt.gen_funcdef 报 `function index order mismatch`），故拼接期")
+    lines.append("> 确定性删除被覆盖的死绑定。判定：仅删「后定义覆盖 + 加载期从未读取 + 求值无副作用」")
+    lines.append("> 的绑定，保留最后一份（原语义）；删除后 AST 与期望 AST 逐节点自校验。")
+    lines.append("")
+    lines.append("| 层 | 名字 | 类别 | 丢弃位置 | 保留位置 | 同 AST | alpha 等价 | 仅字面量差 |")
+    lines.append("|---|---|---|---|---|---|---|---|")
+    any_dedupe = False
+    for layer_key in LAYERS:
+        for rec in summary["layers"][layer_key].get("dedupe") or []:
+            any_dedupe = True
+            lines.append("| " + layer_key + " | " + rec["name"] + " | " + rec["loser_kind"] +
+                         " | " + rec["dropped_file"] + ":" + str(rec["dropped_line"]) +
+                         " | " + rec["winner_file"] + ":" + str(rec["winner_line"]) + " | " +
+                         ("是" if rec["same_ast"] else "否") + " | " +
+                         ("是" if rec["alpha_equivalent"] else "-") + " | " +
+                         ("是" if rec.get("literal_only") else "-") + " |")
+    if not any_dedupe:
+        lines.append("| - | - | - | - | - | - | - | - |")
+    lines.append("")
     lines.append("## 2. stage0 基线（tests/run 全语料，逐字节）")
     lines.append("")
     lines.append("| 层:模式 | ref | ok/same | bad | run_err | 预期 |")
@@ -2134,6 +2574,47 @@ def build_markdown(summary):
         lines.append("")
         lines.append("> typecheck 只实现子集、未建模语义保守放行，反例 false-negative 属预期；"
                      "正例 false-positive 必须为 0。")
+        lines.append("")
+    l5s = summary.get("l5") or {}
+    lines.append("## 2c. L5（整个编译器）全口径基线（R41 验收钩子）")
+    lines.append("")
+    if not l5s.get("available"):
+        lines.append("未跑（--no-l5 或 L5 未构建）。")
+        lines.append("")
+    else:
+        lc5 = l5s["counts"]
+        lines.append("| 口径 | 结果 |")
+        lines.append("|---|---|")
+        for mode in ("tokens", "ast", "check"):
+            c = base["layers"]["L5_full"][mode]
+            lines.append("| L5 " + mode + "（tests/run，逐字节） | " + str(c["ok"]) +
+                         "/" + str(c["ref"]) +
+                         ("（100%）" if c["bad"] == 0 else "；bad=" + str(c["bad"])) +
+                         " |")
+        lines.append("| L5 canonical（tests/selfhost/asm_cases） | ref_ok=" +
+                     str(lc5["ref_ok"]) + "/" + str(lc5["files"]) +
+                     "；accepted=" + str(lc5["accepted"]) + "；ir=" + str(lc5["ir_ok"]) +
+                     "；asm=" + str(lc5["asm_ok"]) + " |")
+        if l5s.get("check_diff"):
+            cd5 = l5s["check_diff"]["counts"]
+            lines.append("| L5 check_diff（tests/run+fail+strict） | checked=" +
+                         str(cd5["checked"]) + "；agree=" + str(cd5["agree"]) +
+                         "；fp=" + str(cd5["fp"]) + "；fn=" + str(cd5["fn"]) + " |")
+        acc5 = l5s.get("acceptance") or {}
+        if acc5:
+            lines.append("")
+            lines.append("全口径 gates（tokens/ast/check + ir/asm" +
+                         (" + check_diff" if "check_diff" in (acc5.get("gates") or {})
+                          else "") + "）：")
+            lines.append("")
+            for name, g in acc5.get("gates", {}).items():
+                extra = ""
+                if name == "check_diff":
+                    extra = " fp=" + str(g.get("fp", 0)) + " fn=" + str(g.get("fn", 0))
+                lines.append("- " + name + "：" + str(g["ok"]) + "/" + str(g["ref"]) +
+                             extra + (" OK" if g["pass_"] else " FAIL"))
+            lines.append("")
+            lines.append("all_ok = " + str(acc5.get("ok", False)))
         lines.append("")
     lines.append("## 3. pa_compiler canonical 分层尝试")
     lines.append("")
@@ -2302,9 +2783,16 @@ def cmd_gen(args):
     say("work = " + work)
     for layer_key in LAYERS:
         lay = manifest["layers"][layer_key]
-        say("  %-12s %5d 行 顶层名=%-3d dup=%-4s %s" % (
+        say("  %-12s %5d 行 顶层名=%-3d dup=%-4s 去重=%-2d %s" % (
             layer_key, lay["lines"], lay["top_count"], repr(lay["dup_tops"]),
-            lay["path"]))
+            len(lay.get("dedupe") or []), lay["path"]))
+    for layer_key in LAYERS:
+        for rec in manifest["layers"][layer_key].get("dedupe") or []:
+            say("  去重 %-12s %s: %s:%d -> 保留 %s:%d（same_ast=%s alpha=%s%s）" % (
+                layer_key, rec["name"], rec["dropped_file"], rec["dropped_line"],
+                rec["winner_file"], rec["winner_line"], rec["same_ast"],
+                rec["alpha_equivalent"],
+                ",literal_only" if rec.get("literal_only") else ""))
     if args.json:
         write_text(args.json, json.dumps(manifest, indent=1, ensure_ascii=False) + NL)
     say("manifest = " + os.path.join(work, "manifest.json"))
@@ -2313,9 +2801,116 @@ def cmd_gen(args):
         return 2
     dup_layers = [k for k, lay in manifest["layers"].items()
                   if lay["dup_tops"] and not lay.get("allow_dup_tops")]
-    say("splice validation: AST+token 双校验通过，改名层顶层重名 0" +
+    say("splice validation: AST+token 双校验通过，各层顶层重名 0" +
         ("" if not dup_layers else "；声明式保留重名的层: " + repr(dup_layers)))
     return 0
+
+
+def cmd_l5base(args):
+    """L5 基线回归：stage0 编 L5 拼合件 -> tokens/ast/check 100%（可选 canonical IR/asm）。
+
+    这是 L5 的日常回归入口（比完整 stage1 快：只构建 L5 一层，不跑 L0-L4/pa_compiler）。
+    退出码：0 = 全部门（含 --canonical/--check-diff 时对应门）达标；1 = 有 diff；2 = 环境/拼合失败。
+    """
+    t_start = time.time()
+    work = args.work or tempfile.mkdtemp(prefix="l5-baseline-")
+    os.makedirs(work, exist_ok=True)
+    stage0 = resolve_stage0(args.stage0)
+    if not os.access(stage0, os.X_OK):
+        sys.stderr.write("splice: stage0 compiler not executable: " + stage0 + NL)
+        return 2
+    jobs = max(1, min(32, args.jobs))
+    say("# L5 baseline regression（stage0 编 L5 -> tokens/ast/check 100%）")
+    say("stage0 = " + stage0)
+    say("work   = " + work)
+    manifest, _internal = generate_all(work, args.mains)
+    ok, why = validations_ok(manifest)
+    lay = manifest["layers"]["L5_full"]
+    say("L5 拼合件 %5d 行；顶层名 %d；dup_tops=%r；拆分边界去重 %d 组" % (
+        lay["lines"], lay["top_count"], lay["dup_tops"],
+        len(lay.get("dedupe") or [])))
+    for rec in lay.get("dedupe") or []:
+        say("  去重 %-12s %s:%d -> 保留 %s:%d（same_ast=%s alpha=%s%s）" % (
+            rec["name"], rec["dropped_file"], rec["dropped_line"],
+            rec["winner_file"], rec["winner_line"], rec["same_ast"],
+            rec["alpha_equivalent"],
+            ",literal_only" if rec.get("literal_only") else ""))
+    if not ok:
+        sys.stderr.write("splice: validation failed: " + why + NL)
+        return 2
+    exe = os.path.join(work, "bin", "L5_full")
+    os.makedirs(os.path.dirname(exe), exist_ok=True)
+    t0 = time.time()
+    rc, out, err = run_bytes([stage0, "build", "-O2", "-o", exe, lay["path"]],
+                             timeout=600)
+    say("  build L5_full     rc=%-2d %6d ms" % (rc, int((time.time() - t0) * 1000)))
+    if rc != 0:
+        sys.stderr.write("splice: stage0 build failed for L5_full: " +
+                         first_err(err) + NL)
+        return 2
+    bins = {"L5_full": dict(exe=exe, rc=rc, ms=0, error="")}
+    base = baseline_corpus(stage0, bins, args.corpus_limit, jobs,
+                           layers=["L5_full"])
+    for (mode, _p) in layer_modes("L5_full"):
+        c = base["layers"]["L5_full"][mode]
+        say("  L5 %-7s ref=%-4d ok=%-4d bad=%-4d run_err=%-3d" % (
+            mode, c["ref"], c["ok"], c["bad"], c["run_err"]))
+    for f in base["fails"]:
+        say("  FAIL " + f["file"] + " " + f["mode"] + " rc=" + str(f["rc"]) +
+            " " + f["error"])
+    l5 = dict(counts=None, check_diff=None)
+    if args.canonical:
+        say("  canonical（tests/selfhost/asm_cases：IR/asm 逐字节）...")
+        canon = l5_canonical_baseline(stage0, exe, work, args.corpus_limit, jobs)
+        l5["counts"] = canon["counts"]
+        lc = l5["counts"]
+        say("  canonical cases=%-3d ref_ok=%-3d accepted=%-3d ir=%-3d asm=%-3d" % (
+            lc["files"], lc["ref_ok"], lc["accepted"], lc["ir_ok"], lc["asm_ok"]))
+        for f in canon["fails"]:
+            say("  FAIL " + f["file"] + " " + f.get("kind", "") +
+                (" " + f["error"] if f.get("error") else ""))
+    if args.check_diff:
+        say("  check_diff（tests/run + tests/fail + tests/strict）...")
+        l5["check_diff"] = check_diff_extended(stage0, exe, args.corpus_limit,
+                                               jobs, prefix=["check"])
+        cd = l5["check_diff"]["counts"]
+        say("  check_diff checked=%-4d agree=%-4d (%5.1f%%) pos=%d/%d neg=%d/%d "
+            "line=%d/%d fp=%d fn=%d" % (
+                cd["checked"], cd["agree"], cd["rate"], cd["pos_ok"],
+                cd["pos_tot"], cd["neg_ok"], cd["neg_tot"], cd["line_ok"],
+                cd["line_tot"], cd["fp"], cd["fn"]))
+    acc = l5_acceptance_summary(base, l5)
+    say("")
+    say("L5 全口径：")
+    say_l5_acceptance(acc)
+    summary = dict(
+        schema="r41-l5-baseline/1",
+        generated_at=iso_now(),
+        argv=sys.argv,
+        work=work,
+        git=git_info(),
+        stage0=dict(path=stage0, version=stage0_version(stage0)),
+        mains=args.mains,
+        splice=dict(validations_ok=ok, layer=lay),
+        baseline=base,
+        canonical=l5.get("counts"),
+        check_diff=l5.get("check_diff"),
+        acceptance=acc,
+        timings=dict(total_ms=int((time.time() - t_start) * 1000)),
+    )
+    spath = os.path.join(work, "l5_baseline.json")
+    write_text(spath, json.dumps(summary, indent=1, ensure_ascii=False) + NL)
+    if args.json:
+        write_text(args.json, json.dumps(summary, indent=1, ensure_ascii=False) + NL)
+    passed = base["baseline_ok"] and acc["ok"]
+    say("")
+    say("结果: " + ("PASS" if passed else "FAIL") +
+        "（L5 tokens/ast/check 100%" +
+        ("；canonical IR/asm 100%" if args.canonical else "") +
+        ("；check_diff fp=0" if args.check_diff else "") + "）")
+    say("总结: " + spath)
+    say("用时: %d ms" % summary["timings"]["total_ms"])
+    return 0 if passed else 1
 
 
 def cmd_stage1(args):
@@ -2399,6 +2994,8 @@ def cmd_stage1(args):
     elif "L5_full" in bins:
         l5 = l5_canonical_baseline(stage0, bins["L5_full"]["exe"], work,
                                    args.corpus_limit, jobs)
+        l5["available"] = True  # R41 修复：R40 的 l5_canonical_baseline 不返回该键，
+        # 导致 §3c 全口径/§7 汇总/L5 基线闸门全部成为死代码（实测从未打印/从未返回 1）。
         lc = l5["counts"]
         say("  cases=%-3d ref_ok=%-3d accepted=%-3d ir=%-3d asm=%-3d rejected=%-2d" % (
             lc["files"], lc["ref_ok"], lc["accepted"], lc["ir_ok"], lc["asm_ok"],
@@ -2419,6 +3016,17 @@ def cmd_stage1(args):
                     cd["line_tot"], cd["fp"], cd["fn"]))
     else:
         say("  （L5 基线未构建，跳过）")
+    if l5.get("available"):
+        # R41：--l5-check-diff 的口径扩到 check/ir/asm 全口径（tokens/ast/check 走 §2
+        # 的 L5_full 行；ir/asm 走 §3c canonical；check_diff 走 tests/fail+strict）。
+        l5["acceptance"] = l5_acceptance_summary(base, l5)
+        if args.l5_check_diff:
+            say("")
+            say("  ### L5 全口径验收（tokens/ast/check + canonical IR/asm + check_diff）")
+            say_l5_acceptance(l5["acceptance"])
+        else:
+            say("  L5 全口径（tokens/ast/check + ir/asm；未跑 check_diff）all_ok = " +
+                str(l5["acceptance"]["ok"]))
     say("")
     say("## 4. pa_compiler canonical 分层尝试")
     if args.pa_compiler:
@@ -2546,6 +3154,9 @@ def cmd_stage1(args):
         lc5 = l5["counts"]
         say("  L5 canonical 基线: ref_ok=%d/%d accepted=%d ir=%d asm=%d" % (
             lc5["ref_ok"], lc5["files"], lc5["accepted"], lc5["ir_ok"], lc5["asm_ok"]))
+        acc = l5.get("acceptance") or {}
+        say("  L5 全口径: all_ok=" + str(acc.get("ok", False)) + "（check/ir/asm" +
+            ("+check_diff" if l5.get("check_diff") else "") + "）")
     if l4gaps.get("available"):
         say("  L4 typecheck 缺口: " + str(l4gaps["summary"]["gap_count"]) + " 项 " +
             ", ".join(l4gaps["summary"]["gap_items"]))
@@ -2556,6 +3167,10 @@ def cmd_stage1(args):
         return 1
     if l5.get("available") and not l5["counts"]["baseline_ok"]:
         sys.stderr.write("splice: L5 canonical baseline not 100%" + NL)
+        return 1
+    if args.l5_check_diff and l5.get("available") and \
+            not (l5.get("acceptance") or {}).get("ok", False):
+        sys.stderr.write("splice: --l5-check-diff: L5 全口径（check/ir/asm）未达标" + NL)
         return 1
     if args.require_stage1 and not stage1_achieved:
         sys.stderr.write("splice: --require-stage1: stage1-frontend not achieved" + NL)
@@ -2568,13 +3183,22 @@ def cmd_stage1(args):
 
 def main(argv):
     argv = list(argv)
-    if not argv or argv[0] not in ("gen", "stage1"):
+    if not argv or argv[0] not in ("gen", "stage1", "l5base"):
         argv = ["gen"] + argv
     ap = argparse.ArgumentParser(
         description="selfhost frontend splice harness (R37): deterministic rename + layered stage1 acceptance")
     sub = ap.add_subparsers(dest="cmd")
-    gen = sub.add_parser("gen", help="生成 L0..L3 单文件 + driver + 校验清单")
+    gen = sub.add_parser("gen", help="生成 L0..L5 单文件 + driver + 校验/去重清单")
     add_common_args(gen)
+    l5b = sub.add_parser("l5base", help="L5 基线回归（stage0 编 L5 -> tokens/ast/check 100%%）")
+    add_common_args(l5b)
+    l5b.add_argument("--stage0", default="", help="stage0 编译器（默认 PYADAMAS_STAGE0 / build/lead/pyadamas）")
+    l5b.add_argument("--corpus-limit", type=int, default=0, help="0=全语料（默认）")
+    l5b.add_argument("--jobs", type=int, default=8, help="语料对拍并发数（默认 8）")
+    l5b.add_argument("--canonical", action="store_true",
+                     help="加跑 canonical 全链（tests/selfhost/asm_cases，IR/asm 逐字节）")
+    l5b.add_argument("--check-diff", action="store_true",
+                     help="加跑 check 扩展语料差分（tests/run+fail+strict）")
     st1 = sub.add_parser("stage1", help="分层 stage1 验收")
     add_common_args(st1)
     st1.add_argument("--stage0", default="", help="stage0 编译器（默认 PYADAMAS_STAGE0 / build/lead/pyadamas）")
@@ -2590,12 +3214,15 @@ def main(argv):
     st1.add_argument("--no-l5", action="store_true",
                      help="跳过 L5（整个编译器）canonical 基线")
     st1.add_argument("--l5-check-diff", action="store_true",
-                     help="额外跑 L5 check 扩展语料差分（tests/fail+strict，耗时约 1 分钟）")
+                     help="L5 全口径验收钩子：check（tests/fail+strict 差分）+ ir/asm（canonical"
+                          " 逐字节）+ tokens/ast/check；任一不达标返回 1")
     st1.add_argument("--no-g-cases", action="store_true", help="跳过 G 最小 repro case 实跑")
     args = ap.parse_args(argv)
     try:
         if args.cmd == "gen":
             return cmd_gen(args)
+        if args.cmd == "l5base":
+            return cmd_l5base(args)
         return cmd_stage1(args)
     except SpliceError as e:
         sys.stderr.write("splice: " + str(e) + NL)
