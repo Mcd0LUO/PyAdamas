@@ -2282,6 +2282,8 @@ class Checker:
                 entries.append(p)
         anns: list[Node] = st.pannot
         kinds: list[str] = st.labels
+        di: int = 0
+        ki: int = 0
         i: int = 0
         while i < len(entries):
             e: str = entries[i]

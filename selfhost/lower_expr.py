@@ -1418,6 +1418,9 @@ def method_ret_ty(m: IrMod, env: Env, attr: str, rty: str) -> str:
             return IR_STR
         if attr == "join":
             return IR_STR
+        # R40 L4：str.split 返回 list[str]（RC 堆对象，元素 str）。
+        if attr == "split":
+            return "list[str]"
     if rty == IR_INT or rty == IR_BOOL:
         if attr == "bit_count" or attr == "bit_length":
             return IR_INT
@@ -1594,6 +1597,24 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
             recvj: int = gen_expr(m, f, env, fn0.kids[0])
             listj: int = gen_expr(m, f, env, args[0])
             return emit_str_method(m, f, recvj, 10, ret, listj, -1, -1)
+        if attr == "split":
+            # R40 L4：str.split —— 返回 list[str]（RC 堆对象）。
+            # stage0 -O0 IR 口径（常量创建顺序 = 参数求值顺序，op 常量在 emit_op
+            # 内、晚于 a0/a1）：
+            #   split()          → SplitWs=8,   a0/a1/a2 = 0
+            #   split(sep[, n])  → SplitSep=9,  a0=sep, a1=maxsplit（默认 -1）
+            #   split(None[, n]) → SplitWsMax=40, a0=maxsplit（默认 -1）
+            m_arity(attr, args, 0, 2)
+            recvs: int = gen_expr(m, f, env, fn0.kids[0])
+            if len(args) == 0:
+                return emit_str_method(m, f, recvs, 8, ret, -1, -1, -1)
+            t_sp: str = expr_type(m, env, args[0])
+            if t_sp == IR_NONE:
+                mxs: int = m_arg_int(m, f, env, args, 1, -1, attr)
+                return emit_str_method(m, f, recvs, 40, ret, mxs, -1, -1)
+            seps: int = m_arg_str(m, f, env, args, 0, attr)
+            mxs2: int = m_arg_int(m, f, env, args, 1, -1, attr)
+            return emit_str_method(m, f, recvs, 9, ret, seps, mxs2, -1)
     if rty == IR_INT or rty == IR_BOOL:
         if attr == "bit_count" or attr == "bit_length":
             m_arity(attr, args, 0, 0)
@@ -2180,6 +2201,14 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if len(args11) != 1:
             unsup("str argument count")
         at11: str = expr_type(m, env, args11[0])
+        if at11 == IR_EXC:
+            # R40：str(异常值) → pa_exc_value_str（stage0 convert_to
+            # Exception→Str 的分支）。call.rt 新堆串 + 临时栈（借用口径：
+            # 写槽时 stage0 走 rc_inc，不是 take）。
+            av11e: int = gen_expr(m, f, env, args11[0])
+            r11e: int = e_call_rt(m, f, "pa_exc_value_str", IR_STR, [av11e])
+            rc_temp_push_borrowed(m, f, r11e)
+            return r11e
         if at11 == "big":
             # stage0 convert_to Big→Str：pa_big_str（新堆串 + 临时栈）。
             av11b: int = gen_expr(m, f, env, args11[0])
