@@ -369,11 +369,20 @@ def imp_src_ann_ok(t: str, cls_all: list[str]) -> int:
 
 def imp_src_lookup(t: str, flds: list[str], ftys: list[str],
                    imp_names: list[str], imp_tys: list[str],
-                   mpn: list[str], mpa: list[str]) -> str:
+                   mpn: list[str], mpa: list[str],
+                   lpn: list[str], lpa: list[str]) -> str:
     i: int = 0
     while i < len(mpn):
         if mpn[i] == t:
             return "@" + mpa[i]
+        i += 1
+    # R41 G21：方法局部名（顺序文本扫描；未知类型记 ""）。
+    i = 0
+    while i < len(lpn):
+        if lpn[i] == t:
+            if lpa[i] == "":
+                return ""
+            return lpa[i]
         i += 1
     i = 0
     while i < len(imp_names):
@@ -417,7 +426,8 @@ def imp_src_find_op(t: str) -> int:
 
 def imp_src_type(rhs: str, cls_all: list[str], flds: list[str],
                  ftys: list[str], imp_names: list[str], imp_tys: list[str],
-                 mpn: list[str], mpa: list[str], ctx: str) -> str:
+                 mpn: list[str], mpa: list[str],
+                 lpn: list[str], lpa: list[str], ctx: str) -> str:
     t: str = strip_ws(rhs)
     if len(t) == 0:
         fail("implicit field " + ctx + " empty initializer")
@@ -440,7 +450,7 @@ def imp_src_type(rhs: str, cls_all: list[str], flds: list[str],
         at: str = t[5:]
         if imp_src_ident_ok(at) == 1:
             ty0: str = imp_src_lookup(at, flds, ftys, imp_names, imp_tys, mpn,
-                                     mpa)
+                                     mpa, lpn, lpa)
             if len(ty0) > 0 and ty0[0] == "@":
                 return imp_src_ann_type(ty0[1:], cls_all, ctx)
             if ty0 != "":
@@ -456,7 +466,8 @@ def imp_src_type(rhs: str, cls_all: list[str], flds: list[str],
     if ok == 1:
         return "int"
     if imp_src_ident_ok(t) == 1:
-        ty1: str = imp_src_lookup(t, flds, ftys, imp_names, imp_tys, mpn, mpa)
+        ty1: str = imp_src_lookup(t, flds, ftys, imp_names, imp_tys, mpn, mpa,
+                                  lpn, lpa)
         if len(ty1) > 0 and ty1[0] == "@":
             return imp_src_ann_type(ty1[1:], cls_all, ctx)
         if ty1 != "":
@@ -474,9 +485,9 @@ def imp_src_type(rhs: str, cls_all: list[str], flds: list[str],
     opi: int = imp_src_find_op(t)
     if opi > 0:
         lt: str = imp_src_type(t[:opi], cls_all, flds, ftys, imp_names,
-                               imp_tys, mpn, mpa, ctx)
+                               imp_tys, mpn, mpa, lpn, lpa, ctx)
         rt: str = imp_src_type(t[opi + 1:], cls_all, flds, ftys, imp_names,
-                               imp_tys, mpn, mpa, ctx)
+                               imp_tys, mpn, mpa, lpn, lpa, ctx)
         op: str = t[opi:opi + 1]
         if op == "+" and lt == "str" and rt == "str":
             return "str"
@@ -485,6 +496,120 @@ def imp_src_type(rhs: str, cls_all: list[str], flds: list[str],
         fail("implicit field " + ctx + " binop types not modeled: " + t)
     fail("implicit field " + ctx + " initializer type not modeled: " + t)
     return ""
+
+
+def imp_src_ann_type_safe(ann: str, cls_all: list[str]) -> str:
+    # 局部变量注解的安全解码：不支持的形态返回 ""（只有该局部名参与隐式
+    # 字段定型时才在 imp_src_type 里 fail-closed），不在这里报错。
+    t: str = strip_ws(ann)
+    if imp_src_ann_ok(t, cls_all) == 1:
+        return t
+    return ""
+
+
+def imp_src_rhs_ty_safe(rhs: str, cls_all: list[str], flds: list[str],
+                        ftys: list[str], imp_names: list[str],
+                        imp_tys: list[str], mpn: list[str], mpa: list[str],
+                        lpn: list[str], lpa: list[str]) -> str:
+    # 局部名赋值的静态类型（最小文本推断；推不出返回 ""，不报错）。
+    t: str = strip_ws(rhs)
+    if len(t) == 0:
+        return ""
+    if t == "True" or t == "False":
+        return "bool"
+    if t == "None":
+        return ""
+    c0: str = t[0]
+    if c0 == chr(34) or c0 == chr(39):
+        return "str"
+    if len(t) > 1 and c0 == "f":
+        c1: str = t[1]
+        if c1 == chr(34) or c1 == chr(39):
+            return "str"
+    if c0 == "[":
+        return "list[int]"
+    if c0 == "{":
+        return "dict[str, int]"
+    if len(t) > 5 and t[0:5] == "self.":
+        at: str = t[5:]
+        if imp_src_ident_ok(at) == 1:
+            ty0: str = imp_src_lookup(at, flds, ftys, imp_names, imp_tys,
+                                     mpn, mpa, lpn, lpa)
+            if len(ty0) > 0 and ty0[0] == "@":
+                return imp_src_ann_type_safe(ty0[1:], cls_all)
+            return ty0
+        return ""
+    ok: int = 1
+    j: int = 0
+    while j < len(t):
+        c: str = t[j]
+        if c < "0" or c > "9":
+            if not (j == 0 and c == "-"):
+                ok = 0
+        j += 1
+    if ok == 1:
+        return "int"
+    if imp_src_ident_ok(t) == 1:
+        ty1: str = imp_src_lookup(t, flds, ftys, imp_names, imp_tys, mpn,
+                                  mpa, lpn, lpa)
+        if len(ty1) > 0 and ty1[0] == "@":
+            return imp_src_ann_type_safe(ty1[1:], cls_all)
+        return ty1
+    # 顶层二元运算：数值 → int，str + str → str（推不出返回 ""）。
+    opi: int = imp_src_find_op(t)
+    if opi > 0:
+        lt: str = imp_src_rhs_ty_safe(t[:opi], cls_all, flds, ftys, imp_names,
+                                      imp_tys, mpn, mpa, lpn, lpa)
+        rt: str = imp_src_rhs_ty_safe(t[opi + 1:], cls_all, flds, ftys,
+                                      imp_names, imp_tys, mpn, mpa, lpn, lpa)
+        op: str = t[opi:opi + 1]
+        if op == "+" and lt == "str" and rt == "str":
+            return "str"
+        if (lt == "int" or lt == "bool") and (rt == "int" or rt == "bool"):
+            return "int"
+        return ""
+    return ""
+
+
+def imp_src_local_add(lpn: list[str], lpa: list[str], nm: str, ty: str) -> None:
+    i: int = 0
+    while i < len(lpn):
+        if lpn[i] == nm:
+            if lpa[i] != ty:
+                lpa[i] = ""
+            return
+        i += 1
+    lpn.append(nm)
+    lpa.append(ty)
+
+
+def imp_src_local_line(rest2: str, cls_all: list[str], flds: list[str],
+                       ftys: list[str], imp_names: list[str],
+                       imp_tys: list[str], mpn: list[str], mpa: list[str],
+                       lpn: list[str], lpa: list[str]) -> None:
+    # R41 G21：方法体局部名类型（供 self.x = 局部名 的文本扫描定型）。
+    e: int = find_sub(rest2, "=")
+    if e <= 0:
+        return
+    if e + 1 < len(rest2) and rest2[e + 1] == "=":
+        return
+    raw: str = strip_ws(rest2[0:e])
+    cp: int = find_sub(raw, ":")
+    lhs: str = raw
+    annt: str = ""
+    if cp >= 0:
+        lhs = strip_ws(raw[:cp])
+        annt = strip_ws(raw[cp + 1:])
+    if imp_src_ident_ok(lhs) == 0:
+        return
+    ty: str = ""
+    if len(annt) > 0:
+        ty = imp_src_ann_type_safe(annt, cls_all)
+    else:
+        ty = imp_src_rhs_ty_safe(strip_ws(rest2[e + 1:]), cls_all, flds,
+                                 ftys, imp_names, imp_tys, mpn, mpa, lpn,
+                                 lpa)
+    imp_src_local_add(lpn, lpa, lhs, ty)
 
 
 def imp_src_params(sigline: str, mpn: list[str], mpa: list[str]) -> None:
@@ -569,8 +694,11 @@ def imp_src_scan_line(rest2: str, flds: list[str], ftys: list[str],
                       mths: list[str], cls_all: list[str],
                       imp_names: list[str], imp_tys: list[str],
                       imp_hint: list[int], imp_seq: list[int],
-                      mpn: list[str], mpa: list[str]) -> None:
+                      mpn: list[str], mpa: list[str],
+                      lpn: list[str], lpa: list[str]) -> None:
     if rest2[0:5] != "self.":
+        imp_src_local_line(rest2, cls_all, flds, ftys, imp_names, imp_tys,
+                           mpn, mpa, lpn, lpa)
         return
     e: int = find_sub(rest2, "=")
     if e <= 0:
@@ -620,7 +748,7 @@ def imp_src_scan_line(rest2: str, flds: list[str], ftys: list[str],
         ty = imp_src_ann_type(annt, cls_all, ctx)
     else:
         ty = imp_src_type(rhs, cls_all, flds, ftys, imp_names, imp_tys,
-                          mpn, mpa, ctx)
+                          mpn, mpa, lpn, lpa, ctx)
     imp_src_add(imp_names, imp_tys, imp_hint, imp_seq, nm, ty)
 
 
@@ -779,7 +907,21 @@ def parse_ir_source(path: str) -> Src:
             imp_seq: list[int] = []
             mpn: list[str] = []
             mpa: list[str] = []
+            lpn: list[str] = []
+            lpa: list[str] = []
             body_ind: int = -1
+            # R41 G21：@dataclass 类在 stage0 typecheck 里被合成 __init__（本
+            # lowering 同样只合成 __init__），源码文本里看不到——补进方法表。
+            is_dc: int = 0
+            qdc: int = i - 1
+            while qdc >= 0:
+                prev: str = strip_ws(lines[qdc])
+                if len(prev) == 0 or prev[0] == "#":
+                    qdc -= 1
+                    continue
+                if prev == "@dataclass" or prev == "@dataclasses.dataclass":
+                    is_dc = 1
+                break
             j: int = i + 1
             while j < len(lines):
                 l2: str = lines[j]
@@ -801,7 +943,7 @@ def parse_ir_source(path: str) -> Src:
                 if ind > body_ind:
                     imp_src_scan_line(l2[ind:], flds, ftys, mths, cls_all,
                                       imp_names, imp_tys, imp_hint, imp_seq,
-                                      mpn, mpa)
+                                      mpn, mpa, lpn, lpa)
                     j += 1
                     continue
                 rest2: str = l2[ind:]
@@ -814,6 +956,8 @@ def parse_ir_source(path: str) -> Src:
                     mths.append(strip_ws(rest2[4:p3]))
                     mpn = []
                     mpa = []
+                    lpn = []
+                    lpa = []
                     imp_src_params(rest2, mpn, mpa)
                 elif rest2[0:4] == "pass":
                     pass
@@ -828,6 +972,15 @@ def parse_ir_source(path: str) -> Src:
                 j += 1
             imp_src_finish(lines, flds, ftys, mths, imp_names, imp_tys,
                            imp_hint, imp_seq)
+            if is_dc == 1:
+                hdc: int = 0
+                mq: int = 0
+                while mq < len(mths):
+                    if mths[mq] == "__init__":
+                        hdc = 1
+                    mq += 1
+                if hdc == 0:
+                    mths.append("__init__")
             cnames.append(cname)
             cfields.append(flds)
             cmethods.append(mths)

@@ -4,7 +4,139 @@
 # 职责：类预扫描 + 类型辅助（const/容器/注解/切片）+ 表达式降级：expr_type / gen_expr / 二元/比较/boolop/调用/方法/IO/类实例化。
 # 注意：本文件不是独立程序；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R39-SPLIT-HEADER 结束 ──
+# ── R41 G21：@dataclass 编译期展开（canonical 输入是裸 AST，无 desugar 遍）──────
+# stage0 在 typecheck 阶段（src/typecheck/dataclass.cpp expand_dataclass）按字段注解
+# 合成 __init__/__repr__/__eq__ 注入类体。本 lowering 只合成 __init__（构造语义）：
+#   * __repr__/__eq__ 依赖 repr(int)/isinstance（本子集未建模，不合成；编译器段的两个
+#     @dataclass 从不 repr/== 比较 → 语义不受影响；负结论：不是完整 dataclass 语义）；
+#   * 字段默认值 / field(...) / frozen 等选项 / 继承 / 多装饰器 / 带参装饰器
+#     → fail-closed（prescan 的既有报错路径）。
+def dc_dec_head(d: Node) -> str:
+    # 装饰器表达式 -> 被装饰对象名（仅裸名与点号形态；其它返回 ""）。
+    h: str = d.head
+    if d.kind == "LEAF" and h[0:5] == "Name(":
+        return head_args(h)
+    if d.kind == "BIN" and h[0:11] == "Attribute(.":
+        b: Node = d.kids[0]
+        if b.kind == "LEAF" and b.head[0:5] == "Name(":
+            return head_args(b.head) + "." + h[11:len(h) - 1]
+    return ""
+
+
+def dc_is_dataclass_dec(d: Node) -> int:
+    n: str = dc_dec_head(d)
+    if n == "dataclass" or n == "dataclasses.dataclass":
+        return 1
+    return 0
+
+
+def dc_is_dc_import(n: Node) -> int:
+    # `from dataclasses import dataclass`（仅裸名）：编译期展开后无运行期含义。
+    if n.kind != "LEAF" or n.head != "ImportFrom(dataclasses)":
+        return 0
+    if len(n.labels) != 1:
+        return 0
+    if n.labels[0] != "dataclass":
+        return 0
+    return 1
+
+
+def dc_module_has_dataclass(body: list[Node]) -> int:
+    i: int = 0
+    while i < len(body):
+        st: Node = body[i]
+        if st.kind == "CLASSDEF":
+            j: int = 0
+            while j < len(st.dec_exprs):
+                if dc_is_dataclass_dec(st.dec_exprs[j]) == 1:
+                    return 1
+                j += 1
+        i += 1
+    return 0
+
+
+def dc_init_node(st: Node, bs: list[Node]) -> Node:
+    # 合成 __init__(self, f1: T1, ...) 体 = self.f1 = f1 ...（字段声明序）。
+    fn: Node = new_node("FUNCDEF", "FunctionDef(__init__)")
+    fn.line = st.line
+    fn.args_info.append(make_arg("self", "arg"))
+    fn.pannot.append(Node())
+    fnames: list[str] = []
+    anns: list[Node] = []
+    j: int = 0
+    while j < len(bs):
+        b: Node = bs[j]
+        if b.kind == "LABELED" and b.head == "AnnAssign":
+            tg: Node = grp(b, "target:")[0]
+            if tg.kind != "LEAF" or tg.head[0:5] != "Name(":
+                unsup("dataclass field target")
+            fnames.append(head_args(tg.head))
+            anns.append(grp(b, "annotation:")[0])
+        j += 1
+    k: int = 0
+    while k < len(fnames):
+        a: ArgRec = make_arg(fnames[k], "arg")
+        a.ann = anns[k]
+        fn.args_info.append(a)
+        fn.pannot.append(anns[k])
+        k += 1
+    fn.params = format_params(fn.args_info)
+    one_group(fn, "returns:", new_node("LEAF", "Constant(None)"))
+    body2: list[Node] = []
+    k = 0
+    while k < len(fnames):
+        an: Node = new_node("LABELED", "Assign")
+        an.line = st.line
+        tg2: Node = new_node("BIN", "Attribute(." + fnames[k] + ")")
+        tg2.kids.append(new_node("LEAF", "Name(self)"))
+        one_group(an, "target:", tg2)
+        one_group(an, "value:", new_node("LEAF", "Name(" + fnames[k] + ")"))
+        body2.append(an)
+        k += 1
+    if len(body2) == 0:
+        ps: Node = new_node("LEAF", "Pass")
+        ps.line = st.line
+        body2.append(ps)
+    add_group(fn, "body:", body2)
+    return fn
+
+
+def dc_expand_class(st: Node) -> None:
+    if len(st.kids) > 0:
+        unsup("dataclass inheritance")
+    bs: list[Node] = grp(st, "body:")
+    has_init: int = 0
+    j: int = 0
+    while j < len(bs):
+        b: Node = bs[j]
+        if b.kind == "FUNCDEF" and head_args(b.head) == "__init__":
+            has_init = 1
+        j += 1
+    if has_init == 0:
+        bs.append(dc_init_node(st, bs))
+    # 装饰器已消解：prescan 的「class decorator」fail-closed 只保留给其它装饰器。
+    st.dec_exprs = []
+    st.decorators = []
+
+
+def dc_expand_module(body: list[Node]) -> None:
+    # 只在模块确有 @dataclass 时消解 dataclasses from-import（避免把普通
+    # from-import 的 fail-closed 放宽）；随后按声明序展开每个 @dataclass 类。
+    if dc_module_has_dataclass(body) == 0:
+        return
+    i: int = 0
+    while i < len(body):
+        st: Node = body[i]
+        if dc_is_dc_import(st) == 1:
+            body.pop(i)
+            continue
+        if st.kind == "CLASSDEF" and len(st.dec_exprs) == 1 and dc_is_dataclass_dec(st.dec_exprs[0]) == 1:
+            dc_expand_class(st)
+        i += 1
+
+
 def prescan_classes(body: list[Node]) -> None:
+    dc_expand_module(body)
     # 第一遍：类名（字段/返回注解可能引用另一个类，先有全表）。
     i: int = 0
     while i < len(body):
