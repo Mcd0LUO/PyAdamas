@@ -86,8 +86,10 @@ POST_SPLIT_EDITS = {
                "拆分新增 lower_print.py/lower_op_method.py/lower_mod2.py（<=1200 行硬限）；"
                "R50 with1: 非空 list 字面量 typed literal（目标存储类型 want，元素按 want coerce；"
                "裸 list 注解 want=list[unknown] 的 IR 口径）；新增 lower_with.py（R50 With 语句降级："
-               "__enter__/__exit__ 正常 + setjmp 异常路径、文件对象 pa_file_close、早退 handler_discard）",
-               "f3aae597fcc34bfd"),
+               "__enter__/__exit__ 正常 + setjmp 异常路径、文件对象 pa_file_close、早退 handler_discard）；"
+               "R51 tag1: gen_try_zc 置 has_handlers（零开销 try 也走老路径的槽提升 hazard 门禁，"
+               "stage0 lower.cpp 同口径）",
+               "4014d800c31358f1"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -102,8 +104,13 @@ POST_SPLIT_EDITS = {
             "R49 modclass3: pa_print_flush/pa_str_any/pa_repr_any/dict 打印 rt 注册 + module_has_unknown_vreg 补 stage0 registry_rtfn 子集；"
             "R50 with1: list.new 有元素时未定型 kind 3→2（list_kind_filled 口径）+ pa_exc_type_name/"
             "pa_exc_message rt 注册（with landing pad 的 __exit__ 实参）；"
-            "R50 setjmp1: setjmp 指令解析/发射（_setjmp+movslq）、handler/raise_args/any_arith/any_cmp rt 名、handler-hazard 槽提升排除",
-            "31a82afa1b7555fc"),
+            "R50 setjmp1: setjmp 指令解析/发射（_setjmp+movslq）、handler/raise_args/any_arith/any_cmp rt 名、handler-hazard 槽提升排除；"
+            "R51 tag1: P3 shadow tag ABI 建模（unknown vreg/槽 tag 字分配 + 帧布局/prologue 清零、"
+            "unknown 全局 $t 平行字与 Raw 列 0 tag store、LoadGlobal/StoreSlot/Mov/const tag 搬运、"
+            "pa_any_arith_t/pa_any_cmp_t 等 tag 变体、unknown RC 三入口 tag 判别内联、"
+            "零开销 try 置 has_handlers、unknown 槽不提升/常量不折叠/不融合），"
+            "tag 助手函数归入 asm_sort.py 段（保持每段 <=1200 行）",
+            "98fbfa8869454800"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

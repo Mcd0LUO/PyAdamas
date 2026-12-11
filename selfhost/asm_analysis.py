@@ -4,6 +4,8 @@
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
 def analyze_func(m: Module, f: Func) -> None:
+    # R51：P3 shadow tag 门控（模块级，首次调用时算一次）。
+    tags_on(m)
     nv: int = 0
     for bb in f.blocks:
         for ins in bb.insts:
@@ -340,6 +342,24 @@ def analyze_func(m: Module, f: Func) -> None:
             slots[dv] = sent
     f.vreg_slot = slots
     f.n_vreg_slots = nslots
+    # R51 P3：平行 tag 字分配（stage0 backend/block.cpp emit_function）。
+    # 顺序：先 unknown 命名槽（非生成器），再 unknown vreg；每个专属一字。
+    f.slot_tag = neg_list(f.n_named)
+    f.vreg_tag = neg_list(nv)
+    f.n_tag_words = 0
+    if m.tags_on == 1:
+        s = 0
+        while s < f.n_named:
+            if ty_is_unknown(f.slot_ty[s]) == 1:
+                f.slot_tag[s] = f.n_tag_words
+                f.n_tag_words += 1
+            s += 1
+        v = 0
+        while v < nv:
+            if ty_is_unknown(f.vtypes[v]) == 1:
+                f.vreg_tag[v] = f.n_tag_words
+                f.n_tag_words += 1
+            v += 1
     # 循环头（回边目标）与 PYADAMAS_ALIGN_COND 过滤
     loop_header: list[int] = zero_list(nb)
     b = 0
@@ -453,6 +473,11 @@ def analyze_func(m: Module, f: Func) -> None:
             t: str = f.slot_ty[i]
             # stage0（PYADAMAS_NO_RA=1 的按频次分配）：非堆、非浮点的标量槽
             # 全部进候选（int/bool/u64/i64/...）。
+            # R51：unknown 槽不能提升（stage0 build_slot_liveness：「unknown 槽
+            # 可能装着堆指针，GC 要靠帧记录里的栈槽地址找根」）。
+            if ty_is_unknown(t) == 1:
+                i += 1
+                continue
             if ty_is_heap(t) == 0 and is_fp_ty(t) == 0 and t != "":
                 hot_s.append(i)
                 hot_n.append(score[i])
@@ -595,7 +620,7 @@ def analyze_func(m: Module, f: Func) -> None:
         rec_words = 6 + rec_entries
     f.rec_entries = rec_entries
     f.rec_words = rec_words
-    total: int = f.n_named + f.n_vreg_slots + rec_words
+    total: int = f.n_named + f.n_vreg_slots + f.n_tag_words + rec_words
     fixed: int = 8 * f.n_saved + out_bytes
     p: int = 8 * total
     while ((fixed + p) & 15) != 8:

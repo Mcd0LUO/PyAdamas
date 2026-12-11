@@ -230,3 +230,120 @@ def inst_uses(ins: Inst) -> list[int]:
     return ins.uses
 
 
+
+# ── R51 P3 shadow tag（backend/tag.cpp / impl.cpp / block.cpp）───────────
+#
+# unknown 值仍是 8B i64，tag 是平行字：unknown vreg/命名槽各一个专属 tag 字
+# （帧内 tag 区），unknown 全局一个平行 $t 全局。tag 只做 RC/分派快路径的
+# 判据，UNK(0) 一律回退探针 —— 正确性不依赖传播完备，但产物逐字节要求
+# 把 stage0 的 tag 搬运/清零/_t 变体逐条复刻。
+#
+# 门控 = 模块含 AnyArith/AnyCmp/AnyNeg（+ gnu_cfi 的 AnyBigBinary/AnyInvert）：
+# stage0 backend/codegen.cpp gen() 扫全部函数指令后置 tag_.tags_enabled。
+def tags_on(m: Module) -> int:
+    if m.tags_on < 0:
+        on: int = 0
+        for f2 in m.funcs:
+            for bb2 in f2.blocks:
+                for ins2 in bb2.insts:
+                    if ins2.op != "call.rt":
+                        continue
+                    nm2: str = ins2.rt
+                    if (nm2 == "pa_any_arith" or nm2 == "pa_any_cmp" or
+                            nm2 == "pa_any_neg" or nm2 == "pa_any_big_binary" or
+                            nm2 == "pa_any_invert"):
+                        on = 1
+        m.tags_on = on
+    return m.tags_on
+
+
+def ty_is_unknown(t: str) -> int:
+    # stage0 is_unk_ty：null TypePtr 或 TyKind::Unknown（自举 IR 文本里未知
+    # 类型写 "unknown"；空串是 vreg 空洞 —— stage0 的空洞 vreg_ty 是分配时
+    # 的类型，不会是 null，所以这里只认 "unknown"）。
+    if t == "unknown":
+        return 1
+    return 0
+
+
+def tag_off_str(f: Func, w: int) -> str:
+    # backend/impl.cpp tag_off：tag 区在 vreg 栈槽区之上（rec 记录之下）。
+    return str(f.out_bytes + 8 * (f.n_named + f.n_vreg_slots + w)) + "(%rsp)"
+
+
+def vreg_tagged(f: Func, v: int) -> int:
+    if v < 0 or v >= len(f.vreg_tag):
+        return 0
+    if f.vreg_tag[v] >= 0:
+        return 1
+    return 0
+
+
+def slot_tagged(f: Func, s: int) -> int:
+    if s < 0 or s >= len(f.slot_tag):
+        return 0
+    if f.slot_tag[s] >= 0:
+        return 1
+    return 0
+
+
+def tag_mem(f: Func, v: int) -> str:
+    return tag_off_str(f, f.vreg_tag[v])
+
+
+def slot_tag_mem(f: Func, s: int) -> str:
+    return tag_off_str(f, f.slot_tag[s])
+
+
+def static_tag_of_ty(t: str) -> int:
+    # stage0 common/tag_defs.h static_tag_of（type_tags=0 口径）。
+    #   None/bool/int -> INT(1)；float -> FRAW(2)；str -> STR(4)；
+    #   堆类别 -> HEAP(5)；unknown/Optional/BoundMethod/定宽整数 -> UNK(0)。
+    if t == "None" or t == "bool" or t == "int":
+        return 1
+    if t == "float":
+        return 2
+    if t == "str":
+        return 4
+    if t == "i8" or t == "i16" or t == "i32" or t == "u8" or t == "u16" or t == "u32" or t == "u64":
+        return 0
+    if len(t) > 7 and t[0:7] == "method ":
+        return 0
+    if ty_strip_optional(t) != t:
+        return 0
+    if ty_is_heap(t) == 1:
+        return 5
+    return 0
+
+
+def tag_src(f: Func, v: int) -> str:
+    # backend/impl.cpp tag_src：有 tag 字读字；否则按静态类型导常量。
+    if vreg_tagged(f, v) == 1:
+        return tag_mem(f, v)
+    t: str = f.vtypes[v] if v >= 0 and v < len(f.vtypes) else ""
+    return "$" + str(static_tag_of_ty(t))
+
+
+def emit_tag_imm(st: EmitState, f: Func, v: int, t: int) -> None:
+    if vreg_tagged(f, v) == 1:
+        emit2(st, "movq", "$" + str(t), tag_mem(f, v))
+
+
+def global_tag_eligible(m: Module, gi: int) -> int:
+    # backend/impl.cpp global_tag_eligible：非 external 的 unknown 全局（入口
+    # 模块）配平行 tag 字。canonical 单文件编译恒为入口模块。
+    if gi < 0 or gi >= len(m.globals):
+        return 0
+    if extern_global_name(m.globals[gi]) == 1:
+        return 0
+    if gi >= len(m.global_tys):
+        return 0
+    if ty_is_unknown(m.global_tys[gi]) == 0:
+        return 0
+    return 1
+
+
+def global_tag_sym(m: Module, gi: int) -> str:
+    return global_sym(m, gi) + "$t"
+
+

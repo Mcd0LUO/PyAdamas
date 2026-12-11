@@ -136,6 +136,12 @@ class Func:
         self.scan_words: int = 0
         self.scan_mask: list[int] = []
         self.rec_entries: int = 0
+        # R51 P3 shadow tag（stage0 backend/block.cpp 的 tag_.vreg_tag/slot_tag）：
+        # 每个 unknown vreg / unknown 命名槽一个专属字（tag 区在 vreg 栈槽区
+        # 之上、帧记录之下）。门控关时全 0/空。
+        self.n_tag_words: int = 0
+        self.slot_tag: list[int] = []
+        self.vreg_tag: list[int] = []
 
 
 class Module:
@@ -185,6 +191,9 @@ class Module:
         # 任一类的 del_slot>=0 → 发 pa_has_del_classes 强符号（rt_del.c 弱定义覆盖）。
         self.has_del_class: int = 0
         self.has_named_classes: int = 0
+        # R51 P3 shadow tag 门控（stage0 backend/codegen.cpp：模块含
+        # AnyArith/AnyCmp/AnyNeg/AnyBigBinary/AnyInvert 即开）。-1 = 未分析。
+        self.tags_on: int = -1
 
 
 @dataclass
