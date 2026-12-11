@@ -332,6 +332,8 @@ src/opt/intloop.cpp
 # 分别编译成可重定位对象后再用 ld -r 合成一个 rt.o。
 set(PYADAMAS_RT_OBJ "${CMAKE_BINARY_DIR}/rt.o")
 set(PYADAMAS_MODCACHE_DIR "${CMAKE_BINARY_DIR}/modcache")
+# R38b：编译期 stdlib 路径（只在生成 TU pyadamas_build_config.cpp 里出现）。
+set(PYADAMAS_STDLIB_DIR "${CMAKE_SOURCE_DIR}/stdlib")
 option(PYADAMAS_WERROR "把编译告警当作错误（默认开）" ON)
 
 # 运行时用：生成代码里存在调用点 %rsp 未按 16 字节对齐
@@ -523,6 +525,25 @@ add_custom_command(
 )
 add_custom_target(pyadamas_rt_debug DEPENDS "${PYADAMAS_RT_DEBUG_OBJ}")
 
+# ── R38b：构建期绝对路径收敛到 1 个生成 TU ──────────────────────────────
+# rt.o / rt_asan.o / rt_allocdbg.o / win64 两个运行期对象 / 交叉 gcc / modcache /
+# stdlib 这 8 个值以前是 target_compile_definitions 里传给**每个** TU 的 -D 宏；
+# 宏值含 build 目录与仓库根的绝对路径，两个同内容 worktree 的编译命令必然不同，
+# ccache direct 模式因此只能让 12 个内嵌路径的 TU 退回预处理模式（docs/compile-speed.md §25）。
+# 现在路径只在 build/pyadamas_build_config.cpp 里出现一次（configure_file 生成），
+# 其余 TU 经 common/build_config.h 的访问器读取 → 预处理输出跨 worktree 相同。
+if(PYADAMAS_WIN64_CC)
+  set(PYADAMAS_HAS_WIN64_RT true)
+else()
+  set(PYADAMAS_HAS_WIN64_RT false)
+  # find_program 未命中时值是 <VAR>-NOTFOUND，别把这个串写进生成源码。
+  set(PYADAMAS_WIN64_CC "")
+endif()
+configure_file(
+  "${CMAKE_CURRENT_SOURCE_DIR}/cmake/pyadamas_build_config.cpp.in"
+  "${CMAKE_CURRENT_BINARY_DIR}/pyadamas_build_config.cpp"
+  @ONLY)
+
 # R22：需要一次构建齐两变体时（CI 预热/本地调试）用聚合 target；
 # 只有显式 -DPYADAMAS_RT_VARIANTS_ALL=ON 才挂回默认 all（R21 前行为）。
 if(PYADAMAS_RT_VARIANTS_ALL)
@@ -541,7 +562,9 @@ option(PYADAMAS_PCH "预编译公共标准库头（每个配置独立 PCH，flag
 option(PYADAMAS_PCH_PROJECT "PCH 额外包含高扇入项目头（需 PYADAMAS_PCH=ON）" OFF)
 option(PYADAMAS_MODULE_SCAN "C++23 模块扫描（项目未用 C++ modules；默认关：省 89 遍 -E 扫描、去掉 -fmodules-ts 注入、兼容 ccache）" OFF)
 
-add_executable(pyadamas ${PYADAMAS_SOURCES})
+# R38b：生成 TU 承载 build 目录/仓库根的绝对路径（见上面的 configure_file）。
+add_executable(pyadamas ${PYADAMAS_SOURCES}
+               "${CMAKE_CURRENT_BINARY_DIR}/pyadamas_build_config.cpp")
 
 # R25：unity build（`-DCMAKE_UNITY_BUILD=ON`）实验支持。cimport 的 cdecl 解析器自带
 # `struct Tok`（cdecl_internal.h），与 common/token.h 的 `enum class Tok` 同名不同类；
@@ -580,16 +603,8 @@ if(NOT PYADAMAS_MODULE_SCAN)
   # 且 ccache 见 -fmodules-ts 一律拒缓存。显式关闭对行为零影响。
   set_target_properties(pyadamas PROPERTIES CXX_SCAN_FOR_MODULES OFF)
 endif()
-# 把插桩运行时的路径编进编译器，`--asan` 时链接它而不是 rt.o。
-target_compile_definitions(pyadamas PRIVATE
-  PYADAMAS_RT_ASAN_OBJ="${PYADAMAS_RT_ASAN_OBJ}"
-  PYADAMAS_RT_DEBUG_OBJ="${PYADAMAS_RT_DEBUG_OBJ}")
-if(PYADAMAS_WIN64_CC)
-  target_compile_definitions(pyadamas PRIVATE
-    PYADAMAS_RT_WIN64_MIN_OBJ="${PYADAMAS_RT_WIN_MIN_OBJ}"
-    PYADAMAS_RT_WIN64_FULL_OBJ="${PYADAMAS_RT_WIN64_FULL_OBJ}"
-    PYADAMAS_WIN64_CC="${PYADAMAS_WIN64_CC}")
-endif()
+# R38b：rt.o / rt_asan.o / rt_allocdbg.o / win64 运行期对象与交叉 gcc 的路径不再
+# 作为 -D 宏传给每个 TU，改由生成 TU（pyadamas_build_config.cpp）单点提供。
 target_include_directories(pyadamas PRIVATE src "${CMAKE_CURRENT_BINARY_DIR}")
 target_compile_options(pyadamas PRIVATE -Wall -Wextra)
 
@@ -618,11 +633,8 @@ configure_file(
   "${CMAKE_CURRENT_BINARY_DIR}/pyadamas_version.h"
   @ONLY)
 
-target_compile_definitions(pyadamas PRIVATE
-  PYADAMAS_RT_OBJ="${PYADAMAS_RT_OBJ}"
-  PYADAMAS_MODCACHE_DIR="${PYADAMAS_MODCACHE_DIR}"
-  PYADAMAS_STDLIB_DIR="${CMAKE_SOURCE_DIR}/stdlib"
-)
+# R38b：PYADAMAS_RT_OBJ / PYADAMAS_MODCACHE_DIR / PYADAMAS_STDLIB_DIR 同样改由生成
+# TU 单点提供（跨 worktree ccache direct 命中的前提：编译命令里不再有绝对路径）。
 # R22：rt_asan.o / rt_allocdbg.o 已不随默认构建产出（按需 target 见上），
 # 编译器只把它们当链接期可选对象；唯一必须就绪的默认运行时是 pyadamas_rt。
 add_dependencies(pyadamas pyadamas_rt)

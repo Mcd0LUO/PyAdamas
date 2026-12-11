@@ -54,11 +54,7 @@
 #include "cimport/pydecl.h"     // 共用声明文件前端（Lexer/Parser/AST 白名单/装饰器/字面量）
 #include "typecheck/types.h"       // TypePtr/TyKind/LiteralValue/FuncInfo（模型，必要）
 #include "typecheck/annotation.h"  // DeclAnnotationParser（窄接口；P2-3 起不再经 typecheck.h）
-
-// 独立自测（单独编译本头文件）时没有 CMake 的宏。
-#ifndef PYADAMAS_STDLIB_DIR
-#define PYADAMAS_STDLIB_DIR "stdlib"
-#endif
+#include "common/build_config.h"  // R38b：编译期 stdlib 路径（生成 TU 单点定义）
 
 namespace pyadamas {
 namespace nativesig {
@@ -175,7 +171,7 @@ inline bool valid_module_name(std::string_view name) {
 }
 
 inline std::filesystem::path sigs_dir() {
-    return std::filesystem::path(PYADAMAS_STDLIB_DIR) / "sigs";
+    return std::filesystem::path(build_config::stdlib_dir()) / "sigs";
 }
 
 // 相对 sigs/ 的路径（os.path → os/path.pysig）。
