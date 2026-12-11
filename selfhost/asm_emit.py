@@ -65,9 +65,11 @@ def gen_convert_f(st: EmitState, f: Func, ins: Inst) -> None:
             if d != "%rax":
                 emit2(st, "movq", "%rax", d)
             return
-        # R39：str(int/bool) 的朴素路径（语义正确）。stage0 -O0 还有 <10
-        # 驻留表内联快路径（PYADAMAS_I2S_RANGE），本轮未复刻 → asm 非逐字节。
-        # TODO(R40)：复刻 pa_char_tab 快路径做到 asm 逐字节。
+        # R15/R27：str(int) 的个位数内联快路径（stage0 默认开）。0 <= v < 10 的结果
+        # 恒等于 pa_char_tab['0'+v] 驻留对象（= 运行时 pa_str_from_i64 同分支返回值），
+        # 负数与 >=10 落回运行时，语义逐位不变。复刻 backend/ops_cmp.cpp gen_convert
+        # 的 -O0 形态；两次 fresh_label 的分配顺序必须与 stage0 一致（决定后续标签号）。
+        # canonical 固定开关：PYADAMAS_STR_INT_INLINE=1 / PYADAMAS_I2S_RANGE=0。
         if from_ty == "bool":
             emit2(st, "movq", src_mop(f, st, ins.uses[0]), "%rdi")
             emit1(st, "call", "pa_str_from_bool")
@@ -75,8 +77,22 @@ def gen_convert_f(st: EmitState, f: Func, ins: Inst) -> None:
                 emit2(st, "movq", "%rax", d)
             return
         if from_ty == "int" or from_ty == "i32" or from_ty == "u64":
+            slow: int = st.lc[0]
+            st.lc[0] += 1
+            done: int = st.lc[0]
+            st.lc[0] += 1
             emit2(st, "movq", src_mop(f, st, ins.uses[0]), "%rdi")
-            emit1(st, "call", "pa_str_from_i64")
+            emit2(st, "cmpq", "$10", "%rdi")
+            emit1(st, "jae", ".Li2sslow_" + str(slow))
+            emit1(st, "leaq", "pa_char_tab+384(%rip), %r10")
+            emit2(st, "movq", "(%r10,%rdi,8)", "%rax")
+            emit1(st, "jmp", ".Li2sdone_" + str(done))
+            emit(st, ".Li2sslow_" + str(slow) + ":")
+            if from_ty == "u64":
+                emit1(st, "call", "pa_str_from_u64")
+            else:
+                emit1(st, "call", "pa_str_from_i64")
+            emit(st, ".Li2sdone_" + str(done) + ":")
             if d != "%rax":
                 emit2(st, "movq", "%rax", d)
             return

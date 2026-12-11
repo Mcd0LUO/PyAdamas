@@ -65,11 +65,12 @@ selfhost/pa_compiler.py
 
 拆分段 = 文件头 6 行契约注释 + 原文件对应行区间原样文本。把各段头块**剥离**后按序
 拼接，与基线 `6747e514` 的原文件**逐字节相同**（sha256 相等）；顶层符号序列也一致，
-因此不存在新顶层重名/丢名：
+因此不存在新顶层重名/丢名。**唯一例外**是 R39 i2s 修复（§6.1）在 `asm_emit.py`
+新增的一段代码：校验器按「baseline + 该处已记录替换」比较，报告 `EQUAL(+1 recorded delta)`。
 
 | 组 | 段数 | 拼回行数 | 重建 sha256 | 基线 sha256 | 顶层名字数 |
 |---|---|---|---|---|---|
-| asm | 4 | 5755 | `a7b65197abb59e45…` | `a7b65197abb59e45…` | 228 |
+| asm | 4 | 5755（+16 行 i2s 修复） | `46a247adc0624082…`（= baseline + i2s delta） | `a7b65197abb59e45…` | 228 |
 | lower | 3 | 6801 | `f83427060a83c6c9…` | `f83427060a83c6c9…` | 271 |
 
 复现：`python3 tools/selfhost_split_check.py`（默认 `--baseline 6747e514`；退出码 0 = 等价）。
@@ -82,7 +83,7 @@ selfhost/pa_compiler.py
 | 1 | canonical（`selfhost_asm_diff.sh --canonical`） | **309/309** pass、`ir_ok=309`、`runtime_ok=309`、0 fail；`total_asm_lines=327523` |
 | 2 | IR 模式（`selfhost_asm_diff.sh`） | **309/309** pass、`runtime_ok=309`、0 fail；`total_asm_lines=327523` |
 | 3 | `selfhost_e2e.sh` | **36/36** pass、0 fail；负例 **25/25** pass |
-| 4 | `selfhost_io_e2e.sh` | e2e **10/10**、auto 10/10、stage0 10/10、负例 3/3；canonical **9/10**（`stderr_note` 的 canonical asm 与 stage0 asm -O0 不一致——**master 基线同项同样失败**，见 §6.1，非拆分回归） |
+| 4 | `selfhost_io_e2e.sh` | e2e **10/10**、auto 10/10、**canonical 10/10**、stage0 10/10、负例 3/3（`stderr_note` 已由 R39 i2s 修复，见 §6.1） |
 | 5 | `selfhost_ast_diff.sh --entry frontend` | **734/734** 逐字节（parser/desugar 未动） |
 | 6 | `selfhost_check_diff.sh` | **872/872** 一致、neg 117/117、false-pos 0、false-neg 0 |
 | 7 | `bootstrap_fixedpoint.sh --quick` | rc=0 `RESULT: OK`（s1_build/functional 5/5/canonical 全过；`stage2_reached=false` 自洽） |
@@ -95,11 +96,17 @@ selfhost/pa_compiler.py
 
 ## 6. 未验证 / 风险 / 负结论
 
-1. **`selfhost_io_e2e.sh` canonical 9/10（`stderr_note`）是 master 基线既有问题，不是拆分回归**：
-   在 pristine master（`/src/luo-proj/pyadamas`，未拆分）上复跑同一命令得到完全相同的
-   `canonical pass=9 fail=1`、`FAIL stderr_note (canonical asm differs from stage0 asm -O0)`。
-   拆分只改自举 pa 源的文件布局（逐字节等价），不改变该用例行为。建议 lead 另立小项定位
-   （疑为 stage0 `asm -O0` 与 drain 后 canonical 发射的 stderr 相关序列漂移）。
+1. **`stderr_note` canonical asm 差异已于 R39 修复（非 runtime/flush 行为差异，是后端发射器缺口）**：
+   根因 = `selfhost/asm_emit.py` 的 `gen_convert_f` 未复刻 stage0 `backend/ops_cmp.cpp gen_convert`
+   的 **R15 str(int) <10 驻留表内联快路径**（`cmpq $10/jae` + `pa_char_tab['0'+v]` 查表），
+   只发朴素 `call pa_str_from_i64`；同时少分配 2 个 fresh_label 导致后续所有标签编号偏移。
+   用例 `str(123)` 第一次触发该路径，故只有此例 canonical 9/10（其他 accepted 用例无 int→str）。
+   修复：`asm_emit.py` 按 stage0 逐指令复刻快路径（含 u64 → `pa_str_from_u64` 分支）并保持
+   两次 fresh_label 的分配顺序；canonical 固定开关新增 `PYADAMAS_STR_INT_INLINE=1` /
+   `PYADAMAS_I2S_RANGE=0`（后者「x % C 直接查表」形态未复刻，固定关以保证 ref 确定；语料中无该形态）。
+   验证：`stderr_note` asm 逐字节一致（另用多 str(int) 合成用例验证标签编号连续），
+   io_e2e canonical 10/10（e2e/auto/stage0/负例不变），canonical 309/309 与 IR 309/309 零回归。
+   该差异是**编译器后端优化复刻**，不是 runtime 行为差异，无需 lead 接受例外。
 2. **`typecheck.py`（5184 行）本轮未拆**（时间盒）。方案已定：`tc_parse` / `tc_expr` / `tc_stmt` /
    `tc_class` 切法；注意 `typecheck.py` 现在通过 `from parser import` 走模块构建，拆段后
    `selfhost_check_diff.sh` 要么改为「parser（去 main）+ tc 段」拼接（推荐，与 canonical 口径一致），

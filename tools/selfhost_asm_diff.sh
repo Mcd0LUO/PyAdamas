@@ -81,6 +81,10 @@ export PYADAMAS_RA_SLOTALIAS=0
 # R33：EXIT_DEC_ELIDE 默认翻回开后，-O0 IR 的全局释放从 pa_rc_dec 变 pa_rc_dec_exit，
 # 属于 lower 期形态；固定关掉以保持 selfhost 契约（lower.py 目前只发 rc_dec）。
 export PYADAMAS_EXIT_DEC_ELIDE=0
+# R15/R27：str(int) 的 <10 驻留表内联快路径已由 selfhost/asm_emit.py 复刻（R39 i2s 修复），
+# 固定开；「x % C 直接查表」形态（I2S_RANGE）未复刻，固定关以保证 ref 确定。
+export PYADAMAS_STR_INT_INLINE=1
+export PYADAMAS_I2S_RANGE=0
 
 # ── 契约自检：stage0 的 IR dump 必须带源行号 ──
 PROBE=$CASE_DIR/params_add.py

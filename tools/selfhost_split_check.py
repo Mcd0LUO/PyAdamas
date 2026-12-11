@@ -8,7 +8,8 @@
 本工具不调用 stage0、不构建，只做三项静态校验：
   1) 顺序契约：每个拆分段头部必须有 R39-SPLIT-HEADER 块且含「顺序契约：」行；
   2) 逆变换：剥离各段头块后按显式顺序拼接，必须与基线提交里的原文件逐字节相同
-     （sha256 相等；等价于「除文件名/头注释外按行序完全一致」）；
+     （sha256 相等；等价于「除文件名/头注释外按行序完全一致」）；R39 之后
+     唯一有意修改（i2s 快路径修复）以 KNOWN_DELTAS 记录，按「baseline+替换」比较；
   3) 顶层符号：拼回文件的顶层名字序列与基线 AST 的顶层名字序列一致（无重名/丢名）。
 
 用法：python3 tools/selfhost_split_check.py [--baseline REV]
@@ -32,6 +33,16 @@ GROUPS = [
     ("asm", "asm.py", ["asm_parse.py", "asm_analysis.py", "asm_emit.py", "asm.py"]),
     ("lower", "lower.py", ["lower_base.py", "lower_expr.py", "lower_stmt.py"]),
 ]
+
+
+# R39 i2s 修复（复刻 backend/ops_cmp.cpp gen_convert 的 str(int) <10 驻留表内联快路径）
+# 对拆分段内容的唯一有意修改：等价性校验按「baseline 应用该处替换后」比较。
+OLD_I2S_BLOCK = "        # R39：str(int/bool) 的朴素路径（语义正确）。stage0 -O0 还有 <10\n        # 驻留表内联快路径（PYADAMAS_I2S_RANGE），本轮未复刻 → asm 非逐字节。\n        # TODO(R40)：复刻 pa_char_tab 快路径做到 asm 逐字节。\n        if from_ty == \"bool\":\n            emit2(st, \"movq\", src_mop(f, st, ins.uses[0]), \"%rdi\")\n            emit1(st, \"call\", \"pa_str_from_bool\")\n            if d != \"%rax\":\n                emit2(st, \"movq\", \"%rax\", d)\n            return\n        if from_ty == \"int\" or from_ty == \"i32\" or from_ty == \"u64\":\n            emit2(st, \"movq\", src_mop(f, st, ins.uses[0]), \"%rdi\")\n            emit1(st, \"call\", \"pa_str_from_i64\")\n            if d != \"%rax\":\n                emit2(st, \"movq\", \"%rax\", d)\n            return\n"
+NEW_I2S_BLOCK = "        # R15/R27：str(int) 的个位数内联快路径（stage0 默认开）。0 <= v < 10 的结果\n        # 恒等于 pa_char_tab['0'+v] 驻留对象（= 运行时 pa_str_from_i64 同分支返回值），\n        # 负数与 >=10 落回运行时，语义逐位不变。复刻 backend/ops_cmp.cpp gen_convert\n        # 的 -O0 形态；两次 fresh_label 的分配顺序必须与 stage0 一致（决定后续标签号）。\n        # canonical 固定开关：PYADAMAS_STR_INT_INLINE=1 / PYADAMAS_I2S_RANGE=0。\n        if from_ty == \"bool\":\n            emit2(st, \"movq\", src_mop(f, st, ins.uses[0]), \"%rdi\")\n            emit1(st, \"call\", \"pa_str_from_bool\")\n            if d != \"%rax\":\n                emit2(st, \"movq\", \"%rax\", d)\n            return\n        if from_ty == \"int\" or from_ty == \"i32\" or from_ty == \"u64\":\n            slow: int = st.lc[0]\n            st.lc[0] += 1\n            done: int = st.lc[0]\n            st.lc[0] += 1\n            emit2(st, \"movq\", src_mop(f, st, ins.uses[0]), \"%rdi\")\n            emit2(st, \"cmpq\", \"$10\", \"%rdi\")\n            emit1(st, \"jae\", \".Li2sslow_\" + str(slow))\n            emit1(st, \"leaq\", \"pa_char_tab+384(%rip), %r10\")\n            emit2(st, \"movq\", \"(%r10,%rdi,8)\", \"%rax\")\n            emit1(st, \"jmp\", \".Li2sdone_\" + str(done))\n            emit(st, \".Li2sslow_\" + str(slow) + \":\")\n            if from_ty == \"u64\":\n                emit1(st, \"call\", \"pa_str_from_u64\")\n            else:\n                emit1(st, \"call\", \"pa_str_from_i64\")\n            emit(st, \".Li2sdone_\" + str(done) + \":\")\n            if d != \"%rax\":\n                emit2(st, \"movq\", \"%rax\", d)\n            return\n"
+
+KNOWN_DELTAS = {
+    "asm": [(OLD_I2S_BLOCK, NEW_I2S_BLOCK)],
+}
 
 
 def read_text(path):
@@ -128,10 +139,17 @@ def main():
         if base is None:
             print("FAIL: cannot read baseline " + base_name + ": " + err, file=sys.stderr)
             return 2
-        same = rebuilt == base
+        expected = base
+        delta_n = 0
+        for old, new in KNOWN_DELTAS.get(group, []):
+            if old in expected:
+                expected = expected.replace(old, new, 1)
+                delta_n += 1
+        same = rebuilt == expected
+        tag = ("EQUAL(+%d recorded delta)" % delta_n) if delta_n else "EQUAL(逐字节)"
         print("  parts=%d lines=%d | rebuilt sha256=%s | baseline sha256=%s | %s" %
               (len(parts), total, sha256(rebuilt)[:16], sha256(base)[:16],
-               "EQUAL(逐字节)" if same else "MISMATCH"))
+               tag if same else "MISMATCH"))
         if not same:
             bad += 1
             a = rebuilt.splitlines()
