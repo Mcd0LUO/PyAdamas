@@ -624,6 +624,9 @@ def parse_inst(raw: str, typ: str, line: int) -> Inst:
     elif op == "store.slot":
         sidx = int(strip_comma(toks[1])[1:])
         uses.append(parse_vreg(toks[2]))
+    elif op == "slot.addr":
+        # '%N = slot.addr sK'（str 迭代游标槽取地址，R38 heapval）
+        sidx = int(toks[1][1:])
     elif op == "convert":
         uses.append(parse_vreg(toks[1]))
     elif op == "bin.add" or op == "bin.sub" or op == "bin.mul":
@@ -1495,12 +1498,20 @@ def analyze_func(m: Module, f: Func) -> None:
     while i < f.n_named:
         slot_reg.append("")
         i += 1
+    # 取过地址的槽不参与命名槽提升（stage0 assign_slot_regs：SlotAddr 的槽
+    # score 不计 —— 寄存器副本不会跟着地址写更新）。str 迭代游标槽即此类。
+    addr_taken: list[int] = zero_list(f.n_named)
+    for bb in f.blocks:
+        for ins in bb.insts:
+            if ins.op == "slot.addr" and ins.sidx >= 0 and ins.sidx < f.n_named:
+                addr_taken[ins.sidx] = 1
     score: list[int] = zero_list(f.n_named)
     for bb in f.blocks:
         for ins in bb.insts:
             if ins.op == "load.slot" or ins.op == "store.slot":
                 if ins.sidx >= 0 and ins.sidx < f.n_named:
-                    score[ins.sidx] += 1
+                    if addr_taken[ins.sidx] == 0:
+                        score[ins.sidx] += 1
     hot_s: list[int] = []
     hot_n: list[int] = []
     i = 0
@@ -2307,6 +2318,13 @@ def gen_load_slot(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
 
 def gen_store_slot(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     move_to(st, slot_mop(f, ins.sidx), src_mop(f, st, ins.uses[0]))
+
+
+def gen_slot_addr(st: EmitState, f: Func, ins: Inst) -> None:
+    # backend/ops.cpp IrOp::SlotAddr（-O0）：leaq 栈槽地址 -> dst。
+    # 取过地址的槽不参与寄存器提升（见 analyze_func 的 addr_taken 口径）。
+    emit2(st, "leaq", slot_mop(f, ins.sidx), "%rax")
+    move_to(st, dst_mop(f, st, ins.dst), "%rax")
 
 
 # ── 常数除数强度削减（复刻 backend/div_const.cpp；-O0 也生效）────────────
@@ -3226,6 +3244,12 @@ GENERIC_RTS: list[str] = ["pa_str_concat", "pa_list_append", "pa_str_method",
                         # R37 L1 批次 2：ord/chr、str 切片、sys 数据面（-O0 都是
                         # 普通 ABI 调用：实参 %rdi..，返回值 %rax）。
                         "pa_ord", "pa_chr", "pa_str_slice", "pa_sys_argv",
+                        # R38 heapval：str 迭代游标取码点（普通 ABI 调用）。
+                        "pa_str_char_at_cursor",
+                        # R38 heapval：dict 迭代（版本/按插入序取 key）与 RuntimeError 抛。
+                        "pa_dict_version", "pa_dict_key_at", "pa_raise",
+                        # R38 heapval：bytes 迭代先物化成 list[int]。
+                        "pa_bytes_to_list",
                         "pa_sys_stream", "pa_file_write", "pa_sys_exit",
                         # R37 G7/G9：bytes 构造/解码、str 编码、u64 打印。
                         "pa_bytes_from_list", "pa_bytes_decode", "pa_str_encode",
@@ -3239,6 +3263,18 @@ GENERIC_RTS: list[str] = ["pa_str_concat", "pa_list_append", "pa_str_method",
                         "pa_str_contains",
                         # R37 G15（部分）：raise 的异常值构造/抛出是普通 rt 调用。
                         "pa_exc_value_new", "pa_raise_value_from"]
+
+
+def module_has_unknown_vreg(m: Module) -> int:
+    # stage0 ir_module_needs_unknown_index：静态类型 unknown 的 vreg 只要不是
+    # 只喂给 rc_*_unknown / 容器接收者，就必须保留存活堆索引（关索引后运行期
+    # 探针退化成堆链回扫）。本子集的 unknown vreg 来自 slot.addr（str 迭代
+    # 游标指针），出现即保留索引；canonical 语料无「无类 + unknown」用例。
+    for f in m.funcs:
+        for t in f.vtypes:
+            if t == "unknown":
+                return 1
+    return 0
 
 
 def rt_tls(sym: str) -> str:
@@ -3778,6 +3814,8 @@ def gen_inst(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         gen_load_slot(st, m, f, ins)
     elif ins.op == "store.slot":
         gen_store_slot(st, m, f, ins)
+    elif ins.op == "slot.addr":
+        gen_slot_addr(st, f, ins)
     elif bin_kind(ins.op) >= 0:
         gen_bin(st, f, ins)
     elif un_kind(ins.op) >= 0:
@@ -3947,6 +3985,16 @@ def fn_name(m: Module, f: Func) -> str:
     return nm
 
 
+def block_terminated(b: Block) -> int:
+    # stage0 IRBlock::terminated()（本子集可见的终结指令）：jump/branch/return。
+    if len(b.insts) == 0:
+        return 0
+    op: str = b.insts[len(b.insts) - 1].op
+    if op == "jump" or op == "branch" or op == "return":
+        return 1
+    return 0
+
+
 def emit_func(st: EmitState, m: Module, f: Func) -> None:
     emit(st, "")
     emit(st, "# ---- " + f.irname + " (" + f.ret + ") ----")
@@ -4057,6 +4105,12 @@ def emit_func(st: EmitState, m: Module, f: Func) -> None:
         emit(st, block_label(f.idx, bi) + ":")
         emit_block(st, m, f, b, bi)
         bi += 1
+    # backend/block.cpp 同口径：最后发射的块为空或无终结指令（lower 漏终止
+    # 指令；dict 迭代的 end_unreachable 死块就是这种）→ 兜底尾声。
+    last_b: Block = f.blocks[len(f.blocks) - 1]
+    if len(last_b.insts) == 0 or block_terminated(last_b) == 0:
+        emit(st, "\txorl %eax, %eax")
+        emit_epilogue(st, f)
     if f.self_rec == 1:
         emit(st, cold + ":")
         emit1(st, "call", "pa_recursion_guard")
@@ -4876,7 +4930,7 @@ def emit_module(m: Module) -> list[str]:
     emit(st, "\tmovq %rbp, %rdx")
     emit(st, "\tcall pa_gc_init")
     emit(st, "\tcall pa_rc_stats_init")
-    if len(m.cls_names) == 0:
+    if len(m.cls_names) == 0 and module_has_unknown_vreg(m) == 0:
         emit(st, "\tcall pa_disable_unknown_index")
     emit(st, "\tleaq .Lstrtab(%rip), %rdi")
     emit(st, "\tmovq $" + str(len(m.strings)) + ", %rsi")

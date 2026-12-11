@@ -800,6 +800,19 @@ def e_store_slot(m: IrMod, f: IrFn, s: int, v: int) -> None:
     fn_emit(m, f, "store.slot", "store.slot s" + str(s) + ", " + vs(v))
 
 
+def e_slot_addr(m: IrMod, f: IrFn, slot: int) -> int:
+    # stage0 slot_addr_of：%d = slot.addr sN（str 迭代游标槽的地址，unknown 类型）。
+    v: int = fn_alloc(f)
+    r: Rec = Rec()
+    r.op = "slot.addr"
+    r.text = vs(v) + " = slot.addr s" + str(slot)
+    r.dst = v
+    r.typ = "unknown"
+    r.line = m.cur_line
+    f.blocks[f.cur].insts.append(r)
+    return v
+
+
 def e_load_global(m: IrMod, f: IrFn, gi: int, ty: str) -> int:
     return fn_def(m, f, ty, "load.global g" + str(gi))
 
@@ -1642,7 +1655,9 @@ def dict_literal_ty(m: IrMod, env: Env, n: Node) -> str:
         vt = IR_INT
     if kt != IR_STR and kt != IR_INT:
         unsup("dict key type " + kt)
-    if vt != IR_INT and vt != IR_STR and vt != IR_FLOAT:
+    # R38 heapval：值面放宽到堆类型（dict[str, 类] / list[...] / dict[...]）。
+    # 元素表达式本身仍由 gen_expr fail-closed。
+    if vt != IR_INT and vt != IR_STR and vt != IR_FLOAT and is_heap(vt) == 0:
         unsup("dict value type " + vt)
     return "dict[" + kt + ", " + vt + "]"
 
@@ -2811,7 +2826,10 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
             idx12: int = gen_expr(m, f, env, args[0])
             idx12 = coerce(m, f, idx12, it12, IR_INT)
             vt12: str = expr_type(m, env, args[1])
+            exp12: str = m.expect
+            m.expect = ety14
             vv12: int = gen_expr(m, f, env, args[1])
+            m.expect = exp12
             vv12 = coerce(m, f, vv12, vt12, ety14)
             if is_heap(ety14) == 1:
                 retain_elem(m, f, vv12)
@@ -2986,8 +3004,13 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             args3: list[Node] = maybe_grp(n, "args:")
             if len(args3) != 1:
                 unsup("append argument count")
+            # 空容器实参按目标元素类型定型（ds.append({})：期望类型来自
+            # list[dict[...]] 的元素域，stage0 从调用点参数类型拿到）。
+            exp2: str = m.expect
+            m.expect = et2
             av2: int = gen_expr(m, f, env, args3[0])
             at2: str = expr_type(m, env, args3[0])
+            m.expect = exp2
             if at2 != et2:
                 if not (at2 == IR_BOOL and et2 == IR_INT):
                     unsup("append value type")
@@ -3422,13 +3445,28 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
                 is_rng2 = 1
         if is_rng2 == 0:
             ity2: str = expr_type(m, env, it2)
-            if ity2 == "list[float]":
-                fty2 = IR_FLOAT
-            elif ity2 == "list[str]":
+            # R38 heapval：循环变量类型 = 容器元素类型（list[类]/list[list]/…）；
+            # str 迭代产出单码点 str。
+            ety2: str = container_elem_ty(ity2)
+            if ety2 != "":
+                fty2 = ety2
+            elif ity2 == IR_STR:
                 fty2 = IR_STR
-            elif ity2 == "list[bool]":
-                fty2 = IR_BOOL
-            elif ity2 != "list[int]":
+            elif ity2 == "bytes":
+                fty2 = IR_INT
+            elif ty_is_tuple_ty(ity2) == 1:
+                ets2: list[str] = tuple_elem_tys(ity2)
+                if len(ets2) == 0:
+                    unsup("for iterable type " + ity2)
+                fty2 = ets2[0]
+                ei2: int = 1
+                while ei2 < len(ets2):
+                    if ets2[ei2] != fty2:
+                        unsup("for iterable type " + ity2)
+                    ei2 += 1
+            elif ty_is_dict_ty(ity2) == 1:
+                fty2 = dict_key_ty(ity2)
+            else:
                 unsup("for iterable type " + ity2)
         env.set(head_args(tg2.head), fty2)
         infer_stmts(m, env, grp(st, "body:"))
@@ -3819,10 +3857,28 @@ def gen_for(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             is_range = 1
     if is_range == 0:
         ity: str = expr_type(m, env, iter_n)
-        # R37 G16：堆元素 list（list[str] 等）也用同一个 index 循环；元素在
-        # 循环体内按借用 rc_inc 一次（stage0 同序）。
-        if ity == "list[int]" or ity == "list[float]" or ity == "list[str]" or ity == "list[bool]":
-            gen_for_list(m, f, env, n, tg, iter_n)
+        # R38 heapval：序列迭代（list[...] / str）统一走 index 循环
+        # （stage0 lower_for_seq）。元素是堆值（str/类/list/dict/tuple）时
+        # 循环变量按借用 rc_inc 一次再覆盖旧值 —— 与 list[str] 同口径。
+        if ty_is_list_ty(ity) == 1:
+            if container_elem_ty(ity) == "":
+                unsup("for element type " + ity)
+            gen_for_seq(m, f, env, n, tg, iter_n, 0)
+            return
+        if ity == IR_STR:
+            gen_for_seq(m, f, env, n, tg, iter_n, 1)
+            return
+        if ty_is_dict_ty(ity) == 1:
+            gen_for_dict(m, f, env, n, tg, iter_n)
+            return
+        if ity == "bytes":
+            # stage0：bytes 迭代先物化成 list[int]（BytesToList）再走 list 路径。
+            gen_for_seq(m, f, env, n, tg, iter_n, 2)
+            return
+        if ty_is_tuple_ty(ity) == 1:
+            # stage0：定长 tuple 迭代按下标取；元素类型不同时 stage0 推 unknown
+            # （本子集不建模 unknown 循环变量）→ 只支持同构 tuple，异构 fail-closed。
+            gen_for_seq(m, f, env, n, tg, iter_n, 3)
             return
         unsup("for iterable type " + ity)
     args: list[Node] = range_call_args(iter_n)
@@ -3888,9 +3944,27 @@ def gen_for(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     fn_switch(f, end)
 
 
-def gen_for_list(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, iter_n: Node) -> None:
-    # stage0 的 for-in-list 形态：迭代物 retain + 交给临时栈一份，再用隐藏的
-    # 下标槽跑 index 循环；cond 块里的 len 是行号 0 的合成指令（逐字节复刻）。
+def gen_for_seq(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, iter_n: Node,
+                kind: int) -> None:
+    # R38 heapval：stage0 lower_for_seq 的逐字节复刻。
+    #   kind=0 list[...]：index 循环 + 条件里每轮重读 len（patch_cond_reload_len）；
+    #   kind=1 str      ：顺序游标 pa_str_char_at_cursor（每轮新码点串进临时栈）。
+    # 循环水位 loop_mark：body/incr/orelse/end 各一次 cleanup；循环体净 push 为 0
+    # 时整条脚手架删除（vreg 空洞保留）——与 stage0 erase_cleanup 同口径。
+    ity: str = expr_type(m, env, iter_n)
+    ety: str = container_elem_ty(ity)
+    if kind == 1:
+        ety = IR_STR
+    if kind == 3:
+        ets3: list[str] = tuple_elem_tys(ity)
+        if len(ets3) == 0:
+            unsup("for iterable type " + ity)
+        ety = ets3[0]
+        ei3: int = 1
+        while ei3 < len(ets3):
+            if ets3[ei3] != ety:
+                unsup("for iterable type " + ity)
+            ei3 += 1
     m.cur_line = n.line
     it: int = gen_expr(m, f, env, iter_n)
     if fresh_take(f, it) == 0:
@@ -3899,35 +3973,66 @@ def gen_for_list(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, iter_n: Node) -
         rc_inc(m, f, it)
         e_call_rt_void(m, f, "pa_rc_temp", [it])
         f.rc_pushes += 1
-    e_len(m, f, it)  # 死 vreg（stage0 也发，无人使用）
+    if kind == 2:
+        # stage0：bytes 物化成 list[int] 后按普通 list 迭代（元素类型 int）。
+        xs: int = e_call_rt(m, f, "pa_bytes_to_list", "list[int]", [it])
+        rc_temp_push_borrowed(m, f, xs)
+        it = xs
+        ety = IR_INT
+        kind = 0
+    nv: int = e_len(m, f, it)  # 死 vreg（list）；str 的 cond 拿它当上界
     ctr: int = fn_slot_new(f, IR_INT)
     e_store_slot(m, f, ctr, e_const_int(m, f, 0))
+    cp: int = -1
+    if kind == 1:
+        # stage0 new_str_cursor：两个 int 临时槽（码点游标/字节偏移），先发两条
+        # dead slot.addr 再存 -1/0；取过地址的槽不参与寄存器提升（SlotAddr）。
+        cp = fn_slot_new(f, IR_INT)
+        coff: int = fn_slot_new(f, IR_INT)
+        e_slot_addr(m, f, cp)
+        e_slot_addr(m, f, coff)
+        e_store_slot(m, f, cp, e_const_int(m, f, -1))
+        e_store_slot(m, f, coff, e_const_int(m, f, 0))
     cond: int = fn_new_block(f, "for.cond")
     body: int = fn_new_block(f, "for.body")
     incr: int = fn_new_block(f, "for.incr")
     end: int = fn_new_block(f, "for.end")
-    if len(maybe_grp(n, "orelse:")) > 0:
-        unsup("for-else on list iteration")
-    fn_alloc(f)  # loop_mark（循环体内没有新增临时值时被删 → vreg 空洞）
+    og: list[Node] = maybe_grp(n, "orelse:")
+    orelse: int = end
+    if len(og) > 0:
+        orelse = fn_new_block(f, "for.else")
+    pushes_before_loop: int = f.rc_pushes
+    loop_mark: list[int] = rc_mark_emit(m, f)
     e_jump(m, f, cond)
     fn_switch(f, cond)
     m.cur_line = n.line
     cv: int = e_load_slot(m, f, ctr, IR_INT)
-    # cond 的 len 是 patch_cond_reload_len 在**循环体生成之后**才分配的 vreg
-    # （行号 0，插在 cmp 之前、替换 cmp 的右操作数）——编号必须照这个顺序。
     cc_rec: Rec = Rec()
     cc_rec.op = "cmp.lt"
     cc_rec.typ = IR_BOOL
     cc_rec.line = n.line
     cc: int = fn_alloc(f)
     cc_rec.dst = cc
-    cc_rec.text = vs(cc) + " = cmp.lt " + vs(cv) + ", PENDING"
+    if kind == 0:
+        # cond 的 len 是 patch_cond_reload_len 在**循环体生成之后**才分配的
+        # vreg（行号 0，插在 cmp 之前、替换 cmp 右操作数）——编号必须照这个顺序。
+        cc_rec.text = vs(cc) + " = cmp.lt " + vs(cv) + ", PENDING"
+    else:
+        # str/tuple/dict/set 不补 len：cond 直接用入口缓存的 len vreg。
+        cc_rec.text = vs(cc) + " = cmp.lt " + vs(cv) + ", " + vs(nv)
     f.blocks[cond].insts.append(cc_rec)
-    e_branch(m, f, cc, body, end)
+    e_branch(m, f, cc, body, orelse)
     fn_switch(f, body)
+    rc_cleanup(m, f, loop_mark[0])
     iv: int = e_load_slot(m, f, ctr, IR_INT)
-    ety: str = container_elem_ty(expr_type(m, env, iter_n))
-    ev: int = e_index_get(m, f, it, iv, ety)
+    ev: int = -1
+    if kind == 0 or kind == 3:
+        ev = e_index_get(m, f, it, iv, ety)
+    else:
+        curp: int = e_slot_addr(m, f, cp)
+        ev = e_call_rt(m, f, "pa_str_char_at_cursor", IR_STR, [it, iv, curp])
+        # stage0 str_char_at：def + push_temp（**不进 fresh_vregs**）→ 写槽走 retain。
+        rc_temp_push_borrowed(m, f, ev)
     gen_assign_to(m, f, env, tg, ev, ety)
     f.loops_end.append(end)
     f.loops_cont.append(incr)
@@ -3936,25 +4041,143 @@ def gen_for_list(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, iter_n: Node) -
     f.loops_cont.pop()
     if not fn_term(f):
         e_jump(m, f, incr)
-    # 循环体可能有副作用（改列表长度）→ 条件里的 len 每轮重读：
-    # patch_cond_reload_len 在 body 之后分配 len_now vreg（行号 0），
-    # 插到 cond 的 cmp 之前并替换 cmp 的右操作数。
-    ln_now: int = fn_alloc(f)
-    r_ln: Rec = Rec()
-    r_ln.op = "len"
-    r_ln.text = vs(ln_now) + " = len " + vs(it)
-    r_ln.dst = ln_now
-    r_ln.typ = IR_INT
-    r_ln.line = 0
-    f.blocks[cond].insts.insert(len(f.blocks[cond].insts) - 2, r_ln)
-    cc_rec.text = vs(cc) + " = cmp.lt " + vs(cv) + ", " + vs(ln_now)
+    if kind == 0:
+        # 循环体可能有副作用（改列表长度）→ 条件里的 len 每轮重读：
+        # patch_cond_reload_len 在 body 之后分配 len_now vreg（行号 0），
+        # 插到 cond 的 cmp 之前并替换 cmp 的右操作数。
+        ln_now: int = fn_alloc(f)
+        r_ln: Rec = Rec()
+        r_ln.op = "len"
+        r_ln.text = vs(ln_now) + " = len " + vs(it)
+        r_ln.dst = ln_now
+        r_ln.typ = IR_INT
+        r_ln.line = 0
+        f.blocks[cond].insts.insert(len(f.blocks[cond].insts) - 2, r_ln)
+        cc_rec.text = vs(cc) + " = cmp.lt " + vs(cv) + ", " + vs(ln_now)
     fn_switch(f, incr)
+    rc_cleanup(m, f, loop_mark[0])
     iv2: int = e_load_slot(m, f, ctr, IR_INT)
     one: int = e_const_int(m, f, 1)
     iv3: int = e_bin(m, f, "add", iv2, one)
     e_store_slot(m, f, ctr, iv3)
     e_jump(m, f, cond)
+    fn_switch(f, orelse)
+    rc_cleanup(m, f, loop_mark[0])
+    if len(og) > 0:
+        gen_stmts(m, f, env, og)
+        if not fn_term(f):
+            e_jump(m, f, end)
     fn_switch(f, end)
+    rc_cleanup(m, f, loop_mark[0])
+    if f.rc_pushes == pushes_before_loop:
+        rc_mark_erase(f, loop_mark)
+
+
+def e_end_unreachable(m: IrMod, f: IrFn) -> None:
+    # stage0 end_unreachable：raise 之后开一个无终结指令的死块（块名 unreachable）。
+    fn_switch(f, fn_new_block(f, "unreachable"))
+
+
+def e_raise_runtime(m: IrMod, f: IrFn, msg: str) -> None:
+    # stage0 raise_rt(Raise)：pa_raise(const str "RuntimeError", const str msg)。
+    t: int = e_const_str(m, f, intern_str(m, "RuntimeError"))
+    mv: int = e_const_str(m, f, intern_str(m, msg))
+    e_call_rt_void(m, f, "pa_raise", [t, mv])
+
+
+def gen_for_dict(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, iter_n: Node) -> None:
+    # R38 heapval：stage0 lower_for_seq 的 dict 形态（按键插入序迭代 key）。
+    # 条件块里先查「大小变化 → RuntimeError」，再查「key 集合变化 → RuntimeError」
+    # （pa_dict_version 版本槽），之后才是 i < len 的下标循环；key_at 返回借用。
+    ity: str = expr_type(m, env, iter_n)
+    kty: str = dict_key_ty(ity)
+    if kty == "":
+        unsup("dict key type " + ity)
+    m.cur_line = n.line
+    it: int = gen_expr(m, f, env, iter_n)
+    if fresh_take(f, it) == 0:
+        rc_inc(m, f, it)
+        e_call_rt_void(m, f, "pa_rc_temp", [it])
+        f.rc_pushes += 1
+    nv: int = e_len(m, f, it)
+    ctr: int = fn_slot_new(f, IR_INT)
+    e_store_slot(m, f, ctr, e_const_int(m, f, 0))
+    cond: int = fn_new_block(f, "for.cond")
+    body: int = fn_new_block(f, "for.body")
+    incr: int = fn_new_block(f, "for.incr")
+    end: int = fn_new_block(f, "for.end")
+    og: list[Node] = maybe_grp(n, "orelse:")
+    orelse: int = end
+    if len(og) > 0:
+        orelse = fn_new_block(f, "for.else")
+    loop_mark: list[int] = rc_mark_emit(m, f)
+    pushes_before_loop: int = f.rc_pushes
+    # 版本槽：入口处记一次 pa_dict_version（循环内变 key 集合 → RuntimeError）。
+    ver: int = fn_slot_new(f, IR_INT)
+    ver0: int = e_call_rt(m, f, "pa_dict_version", IR_INT, [it])
+    e_store_slot(m, f, ver, ver0)
+    e_jump(m, f, cond)
+    fn_switch(f, cond)
+    m.cur_line = n.line
+    cur_len: int = e_len(m, f, it)
+    ne: int = e_cmp(m, f, "ne", cur_len, nv)
+    changed: int = fn_new_block(f, "for.iter.changed")
+    okb: int = fn_new_block(f, "for.iter.ok")
+    e_branch(m, f, ne, changed, okb)
+    fn_switch(f, changed)
+    e_raise_runtime(m, f, "dictionary changed size during iteration")
+    e_end_unreachable(m, f)
+    fn_switch(f, okb)
+    cur_v: int = e_call_rt(m, f, "pa_dict_version", IR_INT, [it])
+    old_v: int = e_load_slot(m, f, ver, IR_INT)
+    ve: int = e_cmp(m, f, "ne", cur_v, old_v)
+    kch: int = fn_new_block(f, "for.iter.keys")
+    kok: int = fn_new_block(f, "for.iter.keys_ok")
+    e_branch(m, f, ve, kch, kok)
+    fn_switch(f, kch)
+    e_raise_runtime(m, f, "dictionary keys changed during iteration")
+    e_end_unreachable(m, f)
+    fn_switch(f, kok)
+    m.cur_line = n.line
+    cv: int = e_load_slot(m, f, ctr, IR_INT)
+    cc_rec: Rec = Rec()
+    cc_rec.op = "cmp.lt"
+    cc_rec.typ = IR_BOOL
+    cc_rec.line = n.line
+    cc: int = fn_alloc(f)
+    cc_rec.dst = cc
+    cc_rec.text = vs(cc) + " = cmp.lt " + vs(cv) + ", " + vs(nv)
+    f.blocks[kok].insts.append(cc_rec)
+    e_branch(m, f, cc, body, orelse)
+    fn_switch(f, body)
+    rc_cleanup(m, f, loop_mark[0])
+    iv: int = e_load_slot(m, f, ctr, IR_INT)
+    ev: int = e_call_rt(m, f, "pa_dict_key_at", kty, [it, iv])
+    gen_assign_to(m, f, env, tg, ev, kty)
+    f.loops_end.append(end)
+    f.loops_cont.append(incr)
+    gen_stmts(m, f, env, grp(n, "body:"))
+    f.loops_end.pop()
+    f.loops_cont.pop()
+    if not fn_term(f):
+        e_jump(m, f, incr)
+    fn_switch(f, incr)
+    rc_cleanup(m, f, loop_mark[0])
+    iv2: int = e_load_slot(m, f, ctr, IR_INT)
+    one: int = e_const_int(m, f, 1)
+    iv3: int = e_bin(m, f, "add", iv2, one)
+    e_store_slot(m, f, ctr, iv3)
+    e_jump(m, f, cond)
+    fn_switch(f, orelse)
+    rc_cleanup(m, f, loop_mark[0])
+    if len(og) > 0:
+        gen_stmts(m, f, env, og)
+        if not fn_term(f):
+            e_jump(m, f, end)
+    fn_switch(f, end)
+    rc_cleanup(m, f, loop_mark[0])
+    if f.rc_pushes == pushes_before_loop:
+        rc_mark_erase(f, loop_mark)
 
 
 def gen_stmt(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
