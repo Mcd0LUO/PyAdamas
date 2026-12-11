@@ -208,6 +208,12 @@ def gen_try_legacy(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
 
 
 def gen_try_zc(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
+    # R51：零开销 try 也置 has_handlers（stage0 src/lower/lower.cpp 的
+    # 「与老路径的 has_handlers 语义保持一致」：函数里不再有 HandlerPush，
+    # 但槽位提升 / 序言清零 / 循环优化的门禁照旧）。-O0 下它只影响
+    # regalloc 的 handler-hazard 判据 —— 同一函数里若有 for 类迭代的
+    # HandlerPush，保护区内写的 handler 槽不能再提升到 callee-saved。
+    f.has_handlers = 1
     body: list[Node] = grp(n, "body:")
     orelse: list[Node] = n.elsebody
     fin: list[Node] = maybe_grp(n, "finally:")
