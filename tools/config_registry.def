@@ -141,6 +141,7 @@ PYADAMAS_LD_TAIL | macro | stable | 空串 | 0 | n-a | - | direct-ld 尾部 flag
 PYADAMAS_LIST_SUFFIX | env | experimental | off（-O3 开） | 1 | key | docs/list-suffix-design.md | 唯一持有者 list 后缀原地收缩
 PYADAMAS_ALIGN_TAIL | env | experimental | on（32B；=6 用 64B） | 1 | key | - | R26：只对被 list data 指针提升改过循环体的函数，把热循环尾块（自然回边源块，含其前驱收尾块）对齐到 32B，让尾块/回边地址不随循环体尺寸漂移（nqueens list 提升后 Ir −7.1% / 墙钟 −4.3% 的关键配套）；=0 逐字节回退
 PYADAMAS_LIST_PTR | env | experimental | on | 1 | key | - | R26：热循环里同一 list 的 data 指针（对象 +16）提升到 callee-saved 缓存槽，仅在循环内无形状变更调用（或调用目标形状惰性）时复用，否则调用后重载；访问点打 Inst::raw_data_base，后端省掉「基址→data」一级装载；12+6 基准里只改 nqueens（其余 asm 逐字节相同）；=0 逐字节回退
+PYADAMAS_ITUP_LOAD | env | experimental | off | 1 | key | - | R39 E2（opt-in；=1 开）：内联元组元素定偏移读 —— 函数内可证内联（tuple.new ≤8 元素 / 本地「只 append 内联元组」的 list 槽）的元组值，IndexLoadUnchecked 打 Inst::inline_tuple_base，后端用 base+48+8*const_idx 直接寻址、省掉 +16 取 data 指针一级（queue_sim 扫描循环 −1 load/轮）。
 PYADAMAS_LIST_KIND0_UNTRACKED | runtime-env | experimental | on | 0 | n-a | docs/experiment-switches.md | R24 默认开（R23 opt-in 时因 itertools 系列 -O0 过度释放回滚）：runtime/rt_list.c 读取。elem_kind 0/4（元素全是非堆标量/全 float）的 list 分配走 rc_alloc_untracked（不进 GC 堆链/新生代），省 rc_link/rc_unlink；0/4→2 冲突升级时三类写入点 pa_rc_track 补链（R24 同时先摘旧索引再重登记）。=0 回退旧行为
 PYADAMAS_LIST_INLINE_BYTES | macro | stable | 64 | 0 | n-a | runtime/rt_internal.h | 内联列表块的内联缓冲字节数（8 槽 × 8B = 64）；运行时 alloc_size = sizeof(PyAdamasList)+该值，codegen 手写 RC 头 size 必须与之一致（R19 修 176→112）
 PYADAMAS_LI_STATS | env | diagnostic | off | 0 | n-a | docs/regalloc.md | 打印每个函数的活跃区间/寄存器压力统计

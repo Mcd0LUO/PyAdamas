@@ -190,6 +190,16 @@ void AsmGen::gen_index_unchecked_load(const Inst& in) {
             gen_index_unchecked_load_raw(in);
             return;
         }
+        // R39 E2（PYADAMAS_ITUP_LOAD）：可证内联元组（data 缓冲就在对象里），
+        // 常量下标的元素读直接用 base+48+8*idx，省掉「+16 取 data 指针」一级。
+        // tagged 模式（unknown 值可能带 tag）与定宽整数不适用 —— 优化遍已经
+        // 排除，这里再兜一次底，避免别的来源误设 flag 时静默错值。
+        if (in.inline_tuple_base && idx_fast_on() && !tag_.tags_enabled &&
+            !is_fixed_int(in.ty) && !ir_is_float(in.ty) &&
+            src_mop(in.b).kind == MOperandKind::Imm) {
+            gen_index_unchecked_load_itup(in);
+            return;
+        }
         // 调用方（for / 推导式 / sum 等）已经证明 0 <= idx < len，
         // 这里只做一次 data 取址和元素装载。
         //
@@ -339,6 +349,37 @@ void AsmGen::gen_index_unchecked_load_raw(const Inst& in) {
     }
     const MOperand& dop = dst_mop(in.dst);
     if (dop.kind == MOperandKind::Reg && dop.reg != breg && dop.reg != ireg) {
+        emit2(MOp::kMovq, mem, dop.reg);
+    } else {
+        emit2(MOp::kMovq, mem, kRax);
+        move_to(dop, mreg_operand(kRax));
+    }
+}
+
+// R39 E2（PYADAMAS_ITUP_LOAD）：可证内联元组的元素定偏移读。
+// 元组与 list 共用 PyAdamasList 头：+0 len、+16 data；内联元素缓冲紧跟在
+// 结构体之后，即 tuple 值指针 + 48（runtime/rt_internal.h 的 list_inline_at）。
+// 元素地址 = base + 48 + 8*idx。只接常量下标（优化遍只对这一形态打标；
+// 调用点已经确认 src_mop(in.b) 是立即数）。
+void AsmGen::gen_index_unchecked_load_itup(const Inst& in) {
+    idx_fast_flags_ &= ~kIdxUncheckedPrevOk;
+    idx_mem_alias_.clear();
+    const MReg sp = mreg_from_name(target_abi().scratch_ptr);
+    const MOperand& bop = src_mop(in.a);
+    MReg breg = bop.kind == MOperandKind::Reg ? bop.reg : kMRegNone;
+    if (breg == kMRegNone) {
+        emit2(MOp::kMovq, bop, sp);
+        breg = sp;
+    }
+    const MOperand& iop = src_mop(in.b);
+    const MOperand mem = op_mem(breg, 48 + iop.imm * 8);
+    if (idx_fast_flags_ & (kIdxMemCmpPending | kIdxMemBinPending)) {
+        // 元素只被紧邻的 Cmp / Bin 读：装载不发，别名到元素内存操作数。
+        idx_mem_alias_ = mem;
+        return;
+    }
+    const MOperand& dop = dst_mop(in.dst);
+    if (dop.kind == MOperandKind::Reg && dop.reg != breg) {
         emit2(MOp::kMovq, mem, dop.reg);
     } else {
         emit2(MOp::kMovq, mem, kRax);

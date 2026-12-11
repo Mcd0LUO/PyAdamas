@@ -294,6 +294,7 @@ std::string toolchain_id() {
                               "PYADAMAS_INT_INPLACE_DIV",
                               "PYADAMAS_ALIGN_CHECK", "PYADAMAS_FORCE_UNKNOWN_INDEX",
                               "PYADAMAS_LIST_PTR",
+                              "PYADAMAS_ITUP_LOAD",
                               "PYADAMAS_ALIGN_TAIL",
                               "PYADAMAS_CDECL_CPP",
                               "PYADAMAS_LANG_GAPS", "PYADAMAS_TYPE_TAGS",

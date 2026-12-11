@@ -18,6 +18,13 @@ void optimize_ir(IRModule& m, int opt_level, int loop_opt = 0, bool inline_opt =
 bool list_data_ptr_on();
 bool list_data_ptr_function(IRFunction& fn, const std::vector<char>& shape_inert);
 
+// R39 E2（opt/itup_load.cpp）：内联元组元素定偏移读。证明元组值来自本函数内
+// 构造（tuple.new <=8 元素 / 本地「只 append 内联元组」的 list）时，把
+// IndexLoadUnchecked 标成 Inst::inline_tuple_base，后端按 base+48+8*idx 直接
+// 寻址、省掉 data 指针装载。门控 PYADAMAS_ITUP_LOAD（opt-in，默认关；=1 开）。
+bool itup_load_on();
+bool inline_tuple_load_function(IRFunction& fn);
+
 // 方案 A 第二步（opt/exc_direct.cpp）：同一帧零开销 try 里的 raise 直接跳
 // land_direct，绕开 _Unwind。门控 PYADAMAS_EXC_DIRECT（默认关）。
 bool exc_direct_function(IRFunction& fn);
