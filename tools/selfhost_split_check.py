@@ -66,8 +66,9 @@ POST_SPLIT_EDITS = {
     "pa_compiler": ("R44 optspike: --opt=fold 门控 + opt_apply/opt_report 调用"
                      "（docs/arch/97-r44-optspike.md）；R46 licm: --opt=licm|all 门控"
                      "（docs/arch/99-r46-licm.md）；R46 pymod: canonical 契约开关/模块接入"
-                     "（docs/arch/97-r43-r44-results.md）",
-                     "83440335500424b3"),
+                     "（docs/arch/97-r43-r44-results.md）；R47 bce: --opt=bce 门控"
+                     "（docs/arch/101-r47-bce.md）",
+                     "b72a4b4b184fc24c"),
     # R45 gateway：lower 组新增 lower_native.py 段（native 模块成员表 + import/
     # from-import 降级），并接入 lower_mod/lower_expr/lower_call。
     # R46 pymod：lower 组新增 lower_pymod.py 段（纯 Python stdlib 源模块编译管线：
