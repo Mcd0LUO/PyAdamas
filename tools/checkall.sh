@@ -1045,15 +1045,14 @@ merge_classify() {
         case "$f" in
             *.md|docs/*|LICENSE|LICENSE.*|.gitignore|.gitattributes)
                 ;;  # 纯文档：T0（build 增量 + quick 套件）已覆盖
-            selfhost/lexer.py|selfhost/parser.py|selfhost/desugar.py|selfhost/frontend.py)
+            # R43：selfhost/ 全部 .py 已按 <=1200 行拆段（顺序契约见文件头/selfhost/README.md）。
+            selfhost/lexer.py|selfhost/frontend.py|selfhost/parser*.py|selfhost/desugar*.py)
                 TIER4_AST=1; tier_why T4-AST "$f" ;;
-            selfhost/typecheck.py)
+            selfhost/typecheck.py|selfhost/tc_*.py)
                 TIER4_CHECK=1; tier_why T4-CHECK "$f" ;;
-            selfhost/asm_parse.py|selfhost/asm_analysis.py|selfhost/asm_emit.py|selfhost/lower_base.py|selfhost/lower_expr.py|selfhost/lower_stmt.py)
+            selfhost/asm*.py|selfhost/lower*.py)
                 TIER4_CANON=1; tier_why T4-CANON "$f" ;;
-            selfhost/asm.py)
-                TIER4_CANON=1; tier_why T4-CANON "$f" ;;
-            selfhost/pa_compiler.py)
+            selfhost/pc_*.py|selfhost/pa_compiler.py)
                 TIER4_CANON=1; TIER4_E2E=1; TIER4_IO=1
                 tier_why T4-CANON "$f"; tier_why T4-E2E "$f"; tier_why T4-IO "$f" ;;
             selfhost/*)
@@ -1080,6 +1079,12 @@ merge_classify() {
                 TIER4_IO=1; tier_why T4-IO "$f" ;;
             tools/selfhost_splice.py|tools/selfhost_stage1_frontend.sh)
                 TIER4_AST=1; TIER4_CHECK=1; tier_why T4-AST "$f"; tier_why T4-CHECK "$f" ;;
+            tools/selfhost_manifest.py)
+                # 拼接顺序的唯一来源：改动会同时影响 AST/CHECK/CANON/E2E/IO 五组。
+                TIER4_AST=1; TIER4_CHECK=1; TIER4_CANON=1; TIER4_E2E=1; TIER4_IO=1
+                tier_why T4-ALL "$f" ;;
+            tools/selfhost_split_check.py)
+                TIER4_AST=1; tier_why T4-AST "$f" ;;
             tools/selfhost_audit.sh|tools/selfhost_tokens_diff.sh)
                 TIER4_AST=1; tier_why T4-AST "$f" ;;
             runtime/*net*|runtime/rt_vthread*)

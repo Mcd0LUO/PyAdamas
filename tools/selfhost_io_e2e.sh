@@ -53,14 +53,9 @@ SELFHOST_IR_ENV="$SELFHOST_IR_ENV PYADAMAS_CALL_LEA=0 PYADAMAS_INT_TESTFUSE=0 PY
 SELFHOST_IR_ENV="$SELFHOST_IR_ENV PYADAMAS_LEN_CMP=0 PYADAMAS_IDX_FAST=0 PYADAMAS_RA_SLOTALIAS=0"
 SELFHOST_IR_ENV="$SELFHOST_IR_ENV PYADAMAS_EXIT_DEC_ELIDE=0"
 SELFHOST_IR_ENV="$SELFHOST_IR_ENV PYADAMAS_STR_INT_INLINE=1 PYADAMAS_I2S_RANGE=0"
-echo "[build] pa_compiler = selfhost/{parser,asm,lower,pa_compiler}.py (amalgamation)"
-{
-  awk '/^def main\(\) -> int:$/{exit} {print}' "$ROOT/selfhost/parser.py"
-  cat "$ROOT/selfhost/asm_parse.py" "$ROOT/selfhost/asm_analysis.py" "$ROOT/selfhost/asm_emit.py"
-  awk '/^def main\(\) -> int:$/{exit} {print}' "$ROOT/selfhost/asm.py"
-  cat "$ROOT/selfhost/lower_base.py" "$ROOT/selfhost/lower_expr.py" "$ROOT/selfhost/lower_stmt.py"
-  cat "$ROOT/selfhost/pa_compiler.py"
-} > "$TMP/pa_compiler_src.py"
+# R43：拼接顺序的唯一来源 = tools/selfhost_manifest.py（显式文件列表，禁止 glob）。
+echo "[build] pa_compiler = selfhost_manifest --emit compiler (amalgamation)"
+python3 "$ROOT/tools/selfhost_manifest.py" --emit compiler > "$TMP/pa_compiler_src.py" || exit 2
 if ! "$PYADAMAS" build -O2 -o "$TMP/pa_compiler" "$TMP/pa_compiler_src.py" 2> "$TMP/build.err"; then
   echo "selfhost_io_e2e: pa_compiler build failed:" >&2
   head -20 "$TMP/build.err" >&2

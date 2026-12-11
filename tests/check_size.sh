@@ -35,8 +35,10 @@ $1
 
 fail=0
 
-echo "== 文件行数（硬限制 ${FILE_LIMIT}）=="
-for f in $(find src -type f \( -name '*.cpp' -o -name '*.h' \)); do
+echo "== 文件行数（硬限制 ${FILE_LIMIT}；src/*.cpp/*.h + selfhost/*.py）=="
+# R43：selfhost/*.py 与 src/ 同规则（1200 行硬限）。拆分段按原行序纯文本切片，
+# 顺序契约见各文件头 R43-SPLIT-HEADER + tools/selfhost_manifest.py。
+for f in $(find src -type f \( -name '*.cpp' -o -name '*.h' \)) $(find selfhost -type f -name '*.py'); do
     [ -e "$f" ] || continue
     n=$(wc -l < "$f")
     if [ "$n" -gt "$FILE_LIMIT" ]; then

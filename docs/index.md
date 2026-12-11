@@ -97,6 +97,7 @@
 - **R30 自举 canonical 全链（2026-12-11）**：[arch/73-r30-lower.md](arch/73-r30-lower.md)（`selfhost/lower.py`：AST→忠实 stage0 IR→asm，29/29 中间 IR 与 asm 双逐字节；e2e 15/15 零回归）
 - **R39 自举 drain1（2026-12-11）**：[arch/91-r39-drain1.md](arch/91-r39-drain1.md)（隐式字段空 list 类型洞使用点回填 + list()/len_bytes/int(str)/float(str)/str(int) + 空 list 实参定型；canonical 291→302/302 逐字节；stage1 L1 首错推进到 asm std::sort 墙）
 - **R33 仿射指针（2026-12-11）**：[arch/79-r33-affine-ptr.md](arch/79-r33-affine-ptr.md)（仿射下标强度削减 + 装载→Bin 内存操作数融合 + and_chain 真分支修复；nqueens pin 1.138→0.612、墙钟 −45.9%、Bcm −68.5%；17/19 例 asm 不变、三开关 =0 逐字节回退）
+- **R43 自举源全量拆分（2026-12-11）**：[arch/97-r43-splitall.md](arch/97-r43-splitall.md)（**selfhost/ 全部 .py 纳入 1200 行硬限**：29 段纯文本按原行序切片 + 每段 R43-SPLIT-HEADER 顺序契约；`tools/selfhost_manifest.py` 成为拼接顺序单一事实来源；剥头拼回 == 基线逐字节（6 组）、每段 ≤1200；stage1 6/6、L5 全口径、canonical 335/335、stage2 fixed-point P1==P2 保持）
 - **R39 自举源拆分（2026-12-11）**：[arch/91-r39-split.md](arch/91-r39-split.md)（asm.py 5755→4 段、lower.py 6801→3 段，每段 ≤2440 行；显式拼接顺序契约 + 剥头逆变换 sha256 逐字节等价；canonical 309/309、IR 309/309 与拆分前一致；typecheck.py 留 R40）
 - **R42 结果（2026-12-11）**：[arch/96-r42-results.md](arch/96-r42-results.md)（🏆 **stage2 fixed-point 达成：P1==P2 逐字节 2,006,187 行 asm、stage2==stage3 二进制相同**；stdlib cwd 修复；queue_sim 地址反馈 1.0469）
 - **R41 结果（2026-12-11）**：[arch/95-r41-results.md](arch/95-r41-results.md)（⭐ **stage1-full 达成：pa 编译器编译整个 27186 行自身源码，accepted 6/6；L5 tokens/ast/check 739/739/739 + IR/asm 334/334**；stage2 首次自应用成功、第二代冒烟 segfault 待修）

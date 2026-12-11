@@ -36,29 +36,40 @@ closefd/encoding/errors/newline，含 `pa_file_config`）、`read/readline`（�
 `stage1-frontend` 的 L0 首错从 `call to unknown function open`（G8）前进到 `statement Raise`
 （G15）。细节见 `docs/arch/89-r38-g8file.md`（含 `with open` 的负结论：需要 EH 脚手架，L0 不用）。
 
-## 0. R39 文件拆分（当前结构，2026-12-11）
+## 0. R43 文件拆分（当前结构，2026-12-11）
 
-R39 把过大的自举后端/降级器按**原文件行序**拆成多段（纯文本切片 + 每段文件头
-`R39-SPLIT-HEADER` 契约注释，无逻辑改动）：`asm.py` 5755 行 → 4 段、`lower.py`
-6801 行 → 3 段（drain0/drain1 合入后的 master 内容），每段 ≤ 2440 行。**拼接顺序是
-硬契约**：全部 harness 用显式文件列表 cat（禁止 glob 排序）；等价性由
-`python3 tools/selfhost_split_check.py` 校验（剥头块后拼回 == 基线 `6747e514`
-原文件逐字节；顶层名字序列一致）。
+R43 把 `selfhost/` 全部 `.py` 纳入与 `src/` 相同的**单文件 <=1200 行硬限**
+（`tests/check_size.sh` 现在同时扫描 `selfhost/*.py`）：按**原行序纯文本切片** + 每段文件头
+5 行 `R43-SPLIT-HEADER` 顺序契约注释，**零逻辑改动**。拼接顺序是硬契约：所有 harness 通过
+`tools/selfhost_manifest.py` 取显式文件列表（禁止 glob 排序）；等价性由
+`python3 tools/selfhost_split_check.py` 校验（剥离段头后拼回 == 基线原文件**逐字节**、
+顶层名字序列一致、每段 <=1200 行）。
 
-| # | 文件 | 行数 | 职责 |
-|---|---|---|---|
-| 1 | `asm_parse.py` | 1413 | IR 文本 dump 解析 + 源文件扫描 |
-| 2 | `asm_analysis.py` | 1239 | libstdc++ std::sort 复刻 / 热点/帧分析 / 类型分类 |
-| 3 | `asm_emit.py` | 1750 | 指令发射核心（常数/浮点/转换/除魔数/算术/比较/调用/容器/下标） |
-| 4 | `asm.py` | 1377 | 类指令/类元数据 + `emit_module` + 入口 `main`（拼接时裁掉 `def main()` 尾） |
-| 5 | `lower_base.py` | 2440 | IR 数据结构 / vreg-slot / unordered_map 迭代序复刻 / import+隐式字段洞回填预扫描（drain1） |
-| 6 | `lower_expr.py` | 2321 | 类预扫描 + 类型辅助 + 表达式降级（`expr_type` / `gen_expr` / 调用/方法） |
-| 7 | `lower_stmt.py` | 2058 | 语句/控制流/for/异常/函数与类定义/模块汇总 `dump_ir` |
+| 组 | 顺序 | 文件（行数） |
+|---|---|---|
+| 词法 | 1 | `lexer.py` 1001 |
+| 语法 | 1-3 | `parser.py` 1143 -> `parser_parse.py` 1174 -> `parser_atom.py` 667 |
+| 脱糖 | 1-2 | `desugar.py` 670 -> `desugar_class.py` 1133 |
+| 类型检查 | 1-5 | `typecheck.py` 1075 -> `tc_decl.py` 1176 -> `tc_stmt.py` 1173 -> `tc_expr.py` 975 -> `tc_main.py` 812 |
+| asm（IR->asm） | 1-8 | `asm_parse_meta.py` 795 -> `asm_parse.py` 787 -> `asm_sort.py` 232 -> `asm_analysis.py` 1011 -> `asm_emit_alu.py` 1126 -> `asm_emit.py` 733 -> `asm_func.py` 709 -> `asm.py` 751 |
+| lower（AST->IR） | 1-8 | `lower_base.py` 898 -> `lower_ir.py` 868 -> `lower_import.py` 970 -> `lower_expr.py` 975 -> `lower_op.py` 863 -> `lower_call.py` 937 -> `lower_stmt.py` 1056 -> `lower_mod.py` 1061 |
+| 驱动 | 1-3 | `pc_base.py` 377 -> `pc_native.py` 1077 -> `pa_compiler.py` 1153 |
 
-顺序契约（canonical 全链）：`parser.py` → `asm_parse.py → asm_analysis.py →
-asm_emit.py → asm.py` → `lower_base.py → lower_expr.py → lower_stmt.py` →
-`pa_compiler.py`。`typecheck.py`（5184 行）本轮未拆，留 R40；细节与验收见
-[`docs/arch/91-r39-split.md`](../docs/arch/91-r39-split.md)。
+顺序契约（canonical 全链；`tools/selfhost_manifest.py` 是唯一事实来源）：
+
+```
+parser 3 段（裁尾 main）
+-> asm 8 段（asm.py 裁尾 main） -> lower 8 段 -> pc 3 段（pa_compiler.py 含 main）
+```
+
+- **L4 / L5 前端层**：`lexer.py` -> parser 3 段 -> `typecheck` 5 段（另有 `desugar` 2 段进 L2/L3/L5）。
+- **IR 模式**（不动 lower/parser）：asm 8 段（含 `asm.py` 的 `main`）。
+- 入口尾裁剪只发生在 `parser_atom.py` / `asm.py` / `pa_compiler.py` 的 `def main() -> int:`；
+  `typecheck` 5 段在 splice 层按模块裁剪。
+- 拆分段不是独立编译单元；module-build（`from parser import`）由 `--emit-modules` 生成
+  整模块文件（`selfhost_check_diff.sh` / `selfhost_ast_diff.sh` / bootstrap 逐模块探针都走它）。
+- 细节、同步入口清单与验收见 [`docs/arch/97-r43-splitall.md`](../docs/arch/97-r43-splitall.md)；
+  R39 的历史拆分说明见 [`docs/arch/91-r39-split.md`](../docs/arch/91-r39-split.md)。
 
 ## 1. 构建方式（源码拼接 / amalgamation）
 
@@ -66,16 +77,25 @@ asm_emit.py → asm.py` → `lower_base.py → lower_expr.py → lower_stmt.py` 
 构建脚本按固定顺序拼接成一个源文件，再由 stage0 编译成**单二进制**：
 
 ```
-selfhost/parser.py     去掉尾部 `def main()...`（保留 Lexer/Parser/Node/Group）   # R28 前端
-selfhost/asm_parse.py + asm_analysis.py + asm_emit.py   IR 解析/分析/指令发射    # R39 拆分
-selfhost/asm.py        去掉尾部 `def main()...`（类元数据/模块发射/入口）        # R39 拆分
-selfhost/lower_base.py + lower_expr.py + lower_stmt.py  AST -> stage0 IR 文本     # R39 拆分
-selfhost/pa_compiler.py  驱动：模式选择 / 子集判定 / native 后端                  # R29/R30
+# 拼接顺序的唯一来源（显式文件列表，禁止 glob）；--emit compiler 已裁好 parser/asm 的入口尾。
+python3 tools/selfhost_manifest.py --emit compiler > /tmp/pa_compiler_src.py
+#   parser 3 段 -> asm 8 段 -> lower 8 段 -> pc 3 段
+# 其它入口：--emit asm_ir（IR 模式，asm 8 段含 main）、--group NAME（打印显式文件列表）、
+#           --emit-modules DIR（module-build 用的 lexer/parser/desugar/typecheck/frontend 整模块）
+build/lead/pyadamas build -O1 -o /tmp/pa_compiler /tmp/pa_compiler_src.py
 ```
+
+`pa_compiler.py` 不是独立编译单元（pa 无 include、各模块尾部都有 `sys.exit(main())`，
+无法 import）：构建脚本按固定顺序拼接成一个源文件，再由 stage0 编译成**单二进制**。
+
 
 - 一键：`bash tools/selfhost_e2e.sh`（拼接 + stage0 构建 + e2e 对拍）、
   `bash tools/selfhost_asm_diff.sh <stage0> --canonical`（canonical 全链逐字节对拍）。
-- 手工构建：
+- 手工构建：`python3 tools/selfhost_manifest.py --emit compiler > /tmp/pa_compiler_src.py`（见上）。
+
+---
+
+> **以下为 R30/R29 原文存档（历史，数字与文件名已过时；当前结构/构建方式以上文 §0/§1 为准）。**
 
 # selfhost/ —— pa 自举编译器（R30：for/list/float/str native 后端 + 端到端 36/36）
 
@@ -86,15 +106,14 @@ R30 在 R29 的统一入口（`parser.py` + `asm.py` + `pa_compiler.py` 源码�
 的**数据布局与打印**直接复用 stage0 runtime（`rt.o`）导出符号，不在自举后端里复刻
 容器/浮点 repr。
 
-## 1. 构建方式（源码拼接 / amalgamation）
+## 附录 A. R30 构建方式（历史；当前见 §1）
 
 `pa_compiler.py` 不是独立可编译单元（pa 无 include、且 R28 模块尾部都有 `sys.exit(main())`，
 无法 import）。构建脚本按固定顺序拼接成一个源文件，再由 stage0 编译成**单二进制**：
 
 ```
-selfhost/parser.py   去掉尾部 `def main()...`（保留 Lexer/Parser/Node/Group）   # 复用 R28 前端
-selfhost/asm.py      去掉尾部 `def main()...`（保留 IR 解析/发射全部函数）      # 复用 R28 后端（未接通，见 §5）
-selfhost/pa_compiler.py  驱动：AST 子集判定 + 类型推断 + lower + x86-64 发射    # R29/R30
+# R43 起统一走 manifest（历史文件列表已失效）
+python3 tools/selfhost_manifest.py --emit compiler > /tmp/pa_compiler_src.py
 ```
 
 - 构建：`bash tools/selfhost_e2e.sh`（脚本内部完成拼接 + stage0 `build -O2`，然后跑用例）。
@@ -104,11 +123,8 @@ selfhost/pa_compiler.py  驱动：AST 子集判定 + 类型推断 + lower + x86-
 - 手工构建/运行：
 
 ```bash
-{ awk '/^def main\(\) -> int:$/{exit} {print}' selfhost/parser.py;
-  cat selfhost/asm_parse.py selfhost/asm_analysis.py selfhost/asm_emit.py;
-  awk '/^def main\(\) -> int:$/{exit} {print}' selfhost/asm.py;
-  cat selfhost/lower_base.py selfhost/lower_expr.py selfhost/lower_stmt.py;
-  cat selfhost/pa_compiler.py; } > /tmp/pa_compiler_src.py
+# R43 起统一走 manifest（历史文件列表已失效）
+python3 tools/selfhost_manifest.py --emit compiler > /tmp/pa_compiler_src.py
 build/lead/pyadamas build -O1 -o /tmp/pa_compiler /tmp/pa_compiler_src.py
 
 # canonical：AST -> IR -> asm（IR 同时写 /tmp/x.s.ir，便于 diff）

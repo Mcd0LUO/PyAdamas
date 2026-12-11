@@ -42,6 +42,12 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SELFHOST = os.path.join(ROOT, "selfhost")
 PC_PREFIX = "pa_compiler: "
+# R43：模块拼接顺序来自 tools/selfhost_manifest.py；module-build 用的整模块文件在 work 下生成。
+if SELFHOST not in sys.path:
+    sys.path.insert(0, SELFHOST)
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+import selfhost_manifest as MF  # noqa: E402
+MODULE_DIR = SELFHOST  # main() 里改为 <work>/modules（--emit-modules 产物）
 
 
 # ────────────────────────────── 小工具 ──────────────────────────────
@@ -174,9 +180,9 @@ main()
 
 
 def gen_sources(work):
-    lexer = read(os.path.join(SELFHOST, "lexer.py"))
-    parser = read(os.path.join(SELFHOST, "parser.py"))
-    desugar = read(os.path.join(SELFHOST, "desugar.py"))
+    lexer = read(os.path.join(MODULE_DIR, "lexer.py"))
+    parser = read(os.path.join(MODULE_DIR, "parser.py"))
+    desugar = read(os.path.join(MODULE_DIR, "desugar.py"))
     lexer_body = cut_at(lexer, "def main() -> None:")
     parser_body = cut_at(parser, "def main() -> int:")
     desugar_body = strip_imports(desugar)
@@ -304,16 +310,9 @@ def frontend_diff(exe, stage0, limit):
 def build_pa_compiler(work, stage0):
     # R39 拆分后顺序契约（显式列表，禁止 glob）：parser.py -> asm_parse -> asm_analysis
     # -> asm_emit -> asm.py -> lower_base -> lower_expr -> lower_stmt -> pa_compiler.py
-    parts = []
-    parts.append(cut_at(read(os.path.join(SELFHOST, "parser.py")), "def main() -> int:"))
-    for name in ("asm_parse.py", "asm_analysis.py", "asm_emit.py"):
-        parts.append(read(os.path.join(SELFHOST, name)))
-    parts.append(cut_at(read(os.path.join(SELFHOST, "asm.py")), "def main() -> int:"))
-    for name in ("lower_base.py", "lower_expr.py", "lower_stmt.py"):
-        parts.append(read(os.path.join(SELFHOST, name)))
-    parts.append(read(os.path.join(SELFHOST, "pa_compiler.py")))
+    # R43：拼接顺序来自 tools/selfhost_manifest.py（--emit compiler，显式文件列表）。
     src = os.path.join(work, "pa_compiler_src.py")
-    write(src, "\n".join(parts))
+    write(src, MF.compiler_text())
     exe = os.path.join(work, "pa_compiler")
     t0 = time.time()
     rc, out, err = run([stage0, "build", "-O2", "-o", exe, src])
@@ -342,7 +341,7 @@ def probe_compiler(pc, sources, modules):
                          ok_n=probe_one(pc, meta["path"], "native")))
     mod_rows = []
     for name in modules:
-        path = os.path.join(SELFHOST, name)
+        path = os.path.join(MODULE_DIR, name)
         mod_rows.append(dict(label=name, path=path,
                              ok_c=probe_one(pc, path, "canonical"),
                              ok_n=probe_one(pc, path, "native")))
@@ -1281,9 +1280,9 @@ class Census:
 
 def census(work):
     per_module = {}
-    mods = [("lexer.py", os.path.join(SELFHOST, "lexer.py")),
-            ("parser.py", os.path.join(SELFHOST, "parser.py")),
-            ("desugar.py", os.path.join(SELFHOST, "desugar.py"))]
+    mods = [("lexer.py", os.path.join(MODULE_DIR, "lexer.py")),
+            ("parser.py", os.path.join(MODULE_DIR, "parser.py")),
+            ("desugar.py", os.path.join(MODULE_DIR, "desugar.py"))]
     for label, path in mods:
         cs = Census()
         cnt, first = cs.analyze(path)
@@ -1297,9 +1296,9 @@ def census(work):
     existing = {}
     rc, out, err = run([sys.executable,
                         os.path.join(ROOT, "tools", "selfhost_gap_census.py"),
-                        os.path.join(SELFHOST, "lexer.py"),
-                        os.path.join(SELFHOST, "parser.py"),
-                        os.path.join(SELFHOST, "desugar.py")], timeout=180)
+                        os.path.join(MODULE_DIR, "lexer.py"),
+                        os.path.join(MODULE_DIR, "parser.py"),
+                        os.path.join(MODULE_DIR, "desugar.py")], timeout=180)
     for ln in out.splitlines():
         parts = ln.split("\t")
         if len(parts) == 3 and parts[0] == "TOTAL":
@@ -1435,6 +1434,10 @@ def main():
     out("stage0 = " + stage0)
     out("work   = " + work)
 
+    global MODULE_DIR
+    MODULE_DIR = os.path.join(work, "modules")
+    os.makedirs(MODULE_DIR, exist_ok=True)
+    MF.emit_modules(MODULE_DIR)
     sources = gen_sources(work)
     out("\n## 1. 分层拼合（amalgamation）")
     for name, meta in sources.items():

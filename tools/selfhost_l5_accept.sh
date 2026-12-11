@@ -33,14 +33,9 @@ fi
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/selfhost-l5-accept.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 
-echo "[build] pa_compiler = parser + asm{_parse,_analysis,_emit,} + lower{_base,_expr,_stmt} + pa_compiler"
-{
-  awk '/^def main\(\) -> int:$/{exit} {print}' "$ROOT/selfhost/parser.py"
-  cat "$ROOT/selfhost/asm_parse.py" "$ROOT/selfhost/asm_analysis.py" "$ROOT/selfhost/asm_emit.py"
-  awk '/^def main\(\) -> int:$/{exit} {print}' "$ROOT/selfhost/asm.py"
-  cat "$ROOT/selfhost/lower_base.py" "$ROOT/selfhost/lower_expr.py" "$ROOT/selfhost/lower_stmt.py"
-  cat "$ROOT/selfhost/pa_compiler.py"
-} > "$TMP/pa_compiler_src.py"
+# R43：拼接顺序的唯一来源 = tools/selfhost_manifest.py（显式文件列表，禁止 glob）。
+echo "[build] pa_compiler = selfhost_manifest --emit compiler（parser+asm+lower+pc）"
+python3 "$ROOT/tools/selfhost_manifest.py" --emit compiler > "$TMP/pa_compiler_src.py" || exit 2
 if ! "$PYADAMAS" build -O2 -o "$TMP/pa_compiler" "$TMP/pa_compiler_src.py" 2> "$TMP/build.err"; then
   echo "selfhost_l5_accept: pa_compiler build failed" >&2
   head -10 "$TMP/build.err" >&2

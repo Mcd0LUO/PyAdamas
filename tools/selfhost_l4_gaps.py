@@ -27,6 +27,11 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SELFHOST = os.path.join(ROOT, 'selfhost')
 TOOLS = os.path.join(ROOT, 'tools')
+if TOOLS not in sys.path:
+    sys.path.insert(0, TOOLS)
+import selfhost_manifest as MF  # noqa: E402
+# R43：typecheck/parser/desugar 已拆段；静态普查用拼回的原文件（行号 = 原文行号）。
+ANALYSIS_DIR = SELFHOST
 PC_PREFIX = 'pa_compiler: '
 NL = chr(10)
 HEAD = 'import sys' + NL
@@ -691,11 +696,15 @@ def run_cases(stage0, pc, work, cases, inv, front_inv):
 
 
 def analyze(stage0, pc, work, l4_first_error=''):
+    global ANALYSIS_DIR
     t0 = time.time()
-    tc_inv = inventory(os.path.join(SELFHOST, TYPECHECK_FILE))
+    ANALYSIS_DIR = os.path.join(work, 'plain_selfhost')
+    os.makedirs(ANALYSIS_DIR, exist_ok=True)
+    MF.emit_plain_modules(ANALYSIS_DIR)
+    tc_inv = inventory(os.path.join(ANALYSIS_DIR, TYPECHECK_FILE))
     front_inv = Inv()
     for f in FRONTEND_FILES:
-        sub = inventory(os.path.join(SELFHOST, f))
+        sub = inventory(os.path.join(ANALYSIS_DIR, f))
         front_inv.c.update(sub.c)
         for k, v in sub.first.items():
             if k not in front_inv.first or v < front_inv.first[k]:

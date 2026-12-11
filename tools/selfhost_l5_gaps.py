@@ -41,13 +41,16 @@ TOOLS = os.path.join(ROOT, "tools")
 if TOOLS not in sys.path:
     sys.path.insert(0, TOOLS)
 import selfhost_splice as S  # noqa: E402
+import selfhost_manifest as MF  # noqa: E402
 
 NL = chr(10)
 PC_PREFIX = "pa_compiler: "
 HEAD = "import sys" + NL
-COMPILER_FILES = ["asm_parse.py", "asm_analysis.py", "asm_emit.py", "asm.py",
-                  "lower_base.py", "lower_expr.py", "lower_stmt.py", "pa_compiler.py"]
+# R43：拆分段不是独立可解析单元；静态普查用「拼回的原文件」（行号 = 原文件行号），
+# 文件列表是逻辑文件而非拼接段。ANALYSIS_DIR 在 analyze() 里指向落盘的 plain 文件目录。
+COMPILER_FILES = ["asm.py", "lower.py", "pa_compiler.py"]
 FRONT_FILES = ["lexer.py", "parser.py", "desugar.py", "typecheck.py"]
+ANALYSIS_DIR = SELFHOST
 
 
 def read(path):
@@ -474,7 +477,7 @@ def implicit_field_census(tree):
 def duplicate_tops(files):
     owner = collections.defaultdict(list)
     for f in files:
-        tree = ast.parse(read(os.path.join(SELFHOST, f)))
+        tree = ast.parse(read(os.path.join(ANALYSIS_DIR, f)))
         for name in collect_tops(tree):
             owner[name].append(f)
     return {k: v for k, v in owner.items() if len(v) > 1}
@@ -506,7 +509,12 @@ def resolve_stage0(arg):
 
 
 def analyze(stage0, work, rounds, do_chase):
+    global ANALYSIS_DIR
     t0 = time.time()
+    # R43：把拆分组拼回原文件（剥段头）落盘，供逐文件 AST 普查（行号与原文一致）。
+    ANALYSIS_DIR = os.path.join(work, "plain_selfhost")
+    os.makedirs(ANALYSIS_DIR, exist_ok=True)
+    MF.emit_plain_modules(ANALYSIS_DIR)
     manifest, inter = S.generate_all(work, "drop")
     l5path = manifest["layers"]["L5_full"]["path"]
     pc_info = S.build_pa_compiler(stage0, work)
@@ -529,17 +537,17 @@ def analyze(stage0, work, rounds, do_chase):
     # 静态普查
     seg_census = collections.OrderedDict()
     for f in COMPILER_FILES:
-        c, first, tree = census(os.path.join(SELFHOST, f))
+        c, first, tree = census(os.path.join(ANALYSIS_DIR, f))
         seg_census[f] = dict(c=dict(c), first=first)
     front_census = collections.Counter()
     for f in FRONT_FILES:
-        c, first, tree = census(os.path.join(SELFHOST, f))
+        c, first, tree = census(os.path.join(ANALYSIS_DIR, f))
         front_census.update(c)
     comp_all = collections.Counter()
     comp_first = {}
     comp_tree_body = []
     for f in COMPILER_FILES:
-        c, first, tree = census(os.path.join(SELFHOST, f))
+        c, first, tree = census(os.path.join(ANALYSIS_DIR, f))
         comp_all.update(c)
         for k, v in first.items():
             if k not in comp_first or v < comp_first[k]:

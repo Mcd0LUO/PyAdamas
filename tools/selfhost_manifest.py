@@ -1,0 +1,211 @@
+#!/usr/bin/env python3
+"""tools/selfhost_manifest.py -- selfhost 拼接顺序的单一事实来源（R43 全量拆分）。
+
+背景：R39 把 asm.py / lower.py 拆成多段；R43 按「每文件 <=1200 行」硬限把 selfhost/
+全部 .py 机械切片（纯文本按原行序切分，无逻辑改动）。每个拆分段文件头有
+R43-SPLIT-HEADER 顺序契约注释块；拼回原文件逐字节等价由 tools/selfhost_split_check.py 校验。
+
+所有 harness/工具必须经本模块取顺序（禁止 glob 排序）。CLI 供 shell 脚本使用：
+  python3 tools/selfhost_manifest.py --group asm          # 打印相对仓库根的显式文件列表
+  python3 tools/selfhost_manifest.py --emit compiler      # 打印 canonical 编译器拼接源码
+  python3 tools/selfhost_manifest.py --emit asm_ir        # 打印 IR 发射器拼接源码（含 main）
+  python3 tools/selfhost_manifest.py --emit-modules DIR   # 生成 module-build 用的整模块文件
+  python3 tools/selfhost_manifest.py --list               # 列出所有组
+"""
+import argparse
+import collections
+import os
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SELFHOST = os.path.join(ROOT, "selfhost")
+NL = chr(10)
+
+# 显式顺序（与各拆分段文件头的「顺序契约」一致，禁止 glob/排序依赖）。
+GROUPS = collections.OrderedDict([
+    ("lexer", ["lexer.py"]),
+    ("parser", ["parser.py", "parser_parse.py", "parser_atom.py"]),
+    ("desugar", ["desugar.py", "desugar_class.py"]),
+    ("typecheck", ["typecheck.py", "tc_decl.py", "tc_stmt.py", "tc_expr.py", "tc_main.py"]),
+    ("asm", ["asm_parse_meta.py", "asm_parse.py", "asm_sort.py", "asm_analysis.py",
+             "asm_emit_alu.py", "asm_emit.py", "asm_func.py", "asm.py"]),
+    ("lower", ["lower_base.py", "lower_ir.py", "lower_import.py", "lower_expr.py",
+               "lower_op.py", "lower_call.py", "lower_stmt.py", "lower_mod.py"]),
+    ("pc", ["pc_base.py", "pc_native.py", "pa_compiler.py"]),
+])
+
+# canonical 编译器拼接 = parser（段尾 main 裁掉）+ asm（段尾 main 裁掉）+ lower + pc（含 main）。
+COMPILER_GROUPS = ("parser", "asm", "lower", "pc")
+MAIN_MARK = 'def main() -> int:'
+
+
+def group_files(name):
+    if name not in GROUPS:
+        raise KeyError("unknown selfhost group: " + name)
+    return list(GROUPS[name])
+
+
+def group_paths(name, selfhost=SELFHOST):
+    return [os.path.join(selfhost, f) for f in group_files(name)]
+
+
+def read_text(path):
+    with open(path, "r", encoding="utf-8", errors="surrogateescape") as f:
+        return f.read()
+
+
+def write_text(path, text):
+    d = os.path.dirname(path)
+    if d:
+        os.makedirs(d, exist_ok=True)
+    with open(path, "w", encoding="utf-8", errors="surrogateescape") as f:
+        f.write(text)
+
+
+def ensure_nl(text):
+    if text and not text.endswith(NL):
+        return text + NL
+    return text
+
+
+def cut_tail_main(text):
+    """裁掉从最后一个 `def main() -> int:` 起（含其后的入口调用）到文件尾。"""
+    lines = text.split(NL)
+    if lines and lines[-1] == "":
+        lines = lines[:-1]
+    for i, ln in enumerate(lines):
+        if ln == MAIN_MARK:
+            return NL.join(lines[:i]) + NL
+    return text
+
+
+def group_text(name, cut_main=False):
+    parts = []
+    for f in group_files(name):
+        text = read_text(os.path.join(SELFHOST, f))
+        if cut_main:
+            text = cut_tail_main(text)
+        parts.append(ensure_nl(text))
+    return "".join(parts)
+
+
+def compiler_text(extra_srcs=None):
+    parts = []
+    for name in COMPILER_GROUPS:
+        if name == "pc" and extra_srcs:
+            # --extra-src 契约（bootstrap_fixedpoint2）：插在 lower 与 pc 之间，裁尾 main。
+            for p in extra_srcs:
+                parts.append(ensure_nl(cut_tail_main(read_text(p))))
+        parts.append(group_text(name, cut_main=(name in ("parser", "asm"))))
+    return "".join(parts)
+
+
+def asm_ir_text():
+    return group_text("asm")
+
+
+def frontend_text():
+    return read_text(os.path.join(SELFHOST, "frontend.py"))
+
+
+# R43 段头块标记（与 tools/selfhost_split_check.py 一致）。
+SPLIT_START_PREFIX = "# ── R43-SPLIT-HEADER 开始"
+
+
+def strip_split_headers(text):
+    """删除文本中的全部 R43-SPLIT-HEADER 块（含缩进版），返回纯原文件文本。"""
+    out = []
+    inside = False
+    for ln in text.splitlines(keepends=True):
+        s = ln.strip()
+        if not inside and s.startswith(SPLIT_START_PREFIX):
+            inside = True
+            continue
+        if inside:
+            if s.endswith("R43-SPLIT-HEADER 结束 ──"):
+                inside = False
+            continue
+        out.append(ln)
+    return "".join(out)
+
+
+def group_plain_text(name):
+    """整组拼接后剥掉 R43 段头 = 拆分前的原文件（逐字节；行号与原文一致）。"""
+    return "".join(strip_split_headers(read_text(os.path.join(SELFHOST, f)))
+                   for f in group_files(name))
+
+
+def plain_file_names():
+    """分析工具用的逻辑文件：拆分组 -> 原文件名。"""
+    return collections.OrderedDict([
+        ("lexer", "lexer.py"),
+        ("parser", "parser.py"),
+        ("desugar", "desugar.py"),
+        ("typecheck", "typecheck.py"),
+        ("asm", "asm.py"),
+        ("lower", "lower.py"),
+        ("pc", "pa_compiler.py"),
+    ])
+
+
+def emit_plain_modules(outdir):
+    """把各组拼回原文件（剥段头）写到 outdir：供 R43 前的逐文件 AST/行号分析工具使用。"""
+    paths = []
+    for group, name in plain_file_names().items():
+        p = os.path.join(outdir, name)
+        write_text(p, group_plain_text(group))
+        paths.append(p)
+    return paths
+
+
+def module_texts():
+    """module-build（from X import）用的整模块文本：拆分前的原文件内容 + 段头注释。"""
+    return collections.OrderedDict([
+        ("lexer", group_text("lexer")),
+        ("parser", group_text("parser")),
+        ("desugar", group_text("desugar")),
+        ("typecheck", group_text("typecheck")),
+        ("frontend", frontend_text()),
+    ])
+
+
+def emit_modules(outdir):
+    paths = []
+    for name, text in module_texts().items():
+        p = os.path.join(outdir, name + ".py")
+        write_text(p, text)
+        paths.append(p)
+    return paths
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="selfhost 拼接顺序单一事实来源（R43）")
+    ap.add_argument("--group", help="打印组内显式文件列表（相对仓库根，一行一个）")
+    ap.add_argument("--emit", choices=["compiler", "asm_ir"], help="打印拼接源码到 stdout")
+    ap.add_argument("--emit-modules", metavar="DIR", help="生成 module-build 用的整模块文件")
+    ap.add_argument("--extra-src", action="append", default=[], metavar="PATH",
+                    help="--emit compiler 时在 lower 与 pc 之间插入的额外源码（裁尾 main）")
+    ap.add_argument("--list", action="store_true", help="列出所有组及文件")
+    args = ap.parse_args(argv)
+    if args.group:
+        for f in group_files(args.group):
+            print(os.path.join("selfhost", f))
+        return 0
+    if args.emit:
+        text = (compiler_text(args.extra_src) if args.emit == "compiler"
+                else asm_ir_text())
+        sys.stdout.write(text)
+        return 0
+    if args.emit_modules:
+        emit_modules(args.emit_modules)
+        return 0
+    if args.list:
+        for name, files in GROUPS.items():
+            print("%-10s %s" % (name, " ".join(files)))
+        return 0
+    ap.print_help()
+    return 2
+
+
+if __name__ == '__main__':
+    sys.exit(main())

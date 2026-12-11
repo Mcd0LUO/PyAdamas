@@ -55,6 +55,11 @@ CORPUS_DIR = os.path.join(ROOT, "tests", "run")
 NL = chr(10)
 Q = chr(34)
 
+# R43：拼接顺序的单一事实来源（tools/selfhost_manifest.py；显式文件列表，禁止 glob）。
+if TOOLS not in sys.path:
+    sys.path.insert(0, TOOLS)
+import selfhost_manifest  # noqa: E402
+
 
 class SpliceError(Exception):
     pass
@@ -123,30 +128,40 @@ def iso_now():
 MODULES = collections.OrderedDict([
     ("lexer", dict(file="lexer.py", tag="tok",
                    desc="独立词法模块（read_source / utf8_char / Lexer）")),
-    ("parser", dict(file="parser.py", tag="psr",
-                    desc="语法模块（内置 Tok/Lexer + parser + ast dump）")),
-    ("desugar", dict(file="desugar.py", tag="dsg",
-                     desc="脱糖遍（from parser import 8 个名字）")),
-    ("typecheck", dict(file="typecheck.py", tag="chk",
-                       desc="类型检查（from parser import 6 个名字；输入裸 AST）")),
-    # L5：整个自举编译器主体。R39 拆分后按顺序契约拼接（R39-SPLIT-HEADER；
+    # R43：parser/desugar/typecheck 全部按 manifest 显式顺序多段拼接（纯文本原行序）。
+    ("parser", dict(files=selfhost_manifest.group_files("parser"), tag="psr",
+                    cut_main=["parser_atom.py"],
+                    desc="语法模块（内置 Tok/Lexer + parser + ast dump；R43 三段拼接）")),
+    ("desugar", dict(files=selfhost_manifest.group_files("desugar"), tag="dsg",
+                     desc="脱糖遍（from parser import 8 个名字；R43 两段拼接）")),
+    ("typecheck", dict(files=selfhost_manifest.group_files("typecheck"), tag="chk",
+                       cut_main=["tc_main.py"],
+                       desc="类型检查（from parser import 6 个名字；输入裸 AST；R43 五段拼接）")),
+    # L5：整个自举编译器主体。按 manifest 显式顺序拼接（R39/R43-SPLIT-HEADER；
     # 禁止 glob 排序），asm.py / pa_compiler.py 的入口尾在此裁掉（各文件独立裁）。
-    # 注意：这不是 9 个模块各自改名后拼接 —— 编译器段之间靠裸名互引（无 import），
-    # 因此整段作为**单一拼合单元**保留原始文本顺序（与 tools/selfhost_e2e.sh 的构建源
-    # 同序同文），跨段引用语义与既有构建路径完全一致。
+    # 注意：这不是模块各自改名后拼接 —— 编译器段之间靠裸名互引（无 import），
+    # 因此整段作为**单一拼合单元**保留原始文本顺序（与 tools/selfhost_manifest.py
+    # --emit compiler 的构建源同序同文），跨段引用语义与既有构建路径完全一致。
     # R41：R39 拆分在段边界复制了 6 组共享顶层绑定（u_utf8/unsup/head_args/grp/
     # maybe_grp/EXC_TYPE_NAMES），原拼接靠「后定义覆盖」；pa 编译器不建模重名，
     # 故 dedupe_shadowed=True 在拼接期确定性删除被覆盖的死绑定（保留最后一份=原语义）。
     ("compiler", dict(file="compiler",
-                      files=["asm_parse.py", "asm_analysis.py", "asm_emit.py", "asm.py",
-                             "lower_base.py", "lower_expr.py", "lower_stmt.py",
-                             "pa_compiler.py"],
+                      files=(selfhost_manifest.group_files("asm") +
+                             selfhost_manifest.group_files("lower") +
+                             selfhost_manifest.group_files("pc")),
                       cut_main=["asm.py", "pa_compiler.py"],
                       dedupe_shadowed=True,
                       tag="cmp",
-                      desc="lower/asm 段 + pa_compiler 驱动（R39 拆分顺序契约，单拼合单元；"
+                      desc="lower/asm/pc 段 + pa_compiler 驱动（R39/R43 拆分顺序契约，单拼合单元；"
                            "R41 拆分边界重复绑定去重）")),
 ])
+
+# 模块文件名 -> 模块 key（多段模块按 manifest 文件列表注册）。
+MODULE_BY_FILE = collections.OrderedDict()
+for _mk, _meta in MODULES.items():
+    for _mf in (_meta["files"] if "files" in _meta else [_meta["file"]]):
+        MODULE_BY_FILE[_mf] = _mk
+
 
 DRIVERS = collections.OrderedDict([
     ("tokens", dict(
@@ -910,10 +925,7 @@ def effective_visible(m, by_key):
     for name, final in m["local_map"].items():
         vis[name] = final
     for local, (src_file, src_name) in m["imports"].items():
-        src_key = None
-        for key in MODULES:
-            if MODULES[key]["file"] == src_file:
-                src_key = key
+        src_key = MODULE_BY_FILE.get(src_file)
         if src_key is None or src_key not in by_key:
             raise SpliceError("import source module not in layer: " + src_file)
         final = by_key[src_key]["local_map"].get(src_name)
@@ -1486,11 +1498,22 @@ def module_files(meta):
     return [meta["file"]]
 
 
+def trim_keep_entry_text(text):
+    """多段模块的 keep 模式：从最后一个 if __name__ 守卫行起截断（保留 def main）。"""
+    lines = text.split(NL)
+    for i in range(len(lines) - 1, -1, -1):
+        if lines[i].startswith("if __name__"):
+            return NL.join(lines[:i]) + NL
+    return text
+
+
 def module_source(meta, mains):
-    """返回 (trim 后文本, 原始行数, trim 信息)；files 段按 R39 拆分顺序契约拼接。
+    """返回 (trim 后文本, 原始行数, trim 信息)；files 段按 manifest 显式顺序拼接。
 
     编译器段（L5）是单一拼合单元：段间靠裸名互引（无 import），必须保留原始文本
     顺序，不能逐文件独立改名；拆分边界重复绑定由 dedupe_shadowed 去重（R41）。
+    R43：拆分段可能从类体中间开始（不是独立可解析单元），因此多段模块的入口尾
+    裁剪在文本层完成（selfhost_manifest.cut_tail_main，与 trim_entry 语义相同）。
     """
     if "files" in meta:
         parts = []
@@ -1501,9 +1524,18 @@ def module_source(meta, mains):
             total += len(t.split(NL))
             if f in meta.get("cut_main", []):
                 if mains == "keep":
-                    t2, info = trim_keep_mains(t, f)
+                    # keep 模式仅用于验证改名器：保留 def main，剥掉末尾入口调用/守卫。
+                    t2 = trim_keep_entry_text(t)
+                    info = dict(file=f, mode="keep-mains", dropped="entry call tail",
+                                kept_lines=len(t2.split(NL)),
+                                total_lines=len(t.split(NL)))
                 else:
-                    t2, info = trim_entry(t, f)
+                    t2 = selfhost_manifest.cut_tail_main(t)
+                    info = None
+                    if t2 != t:
+                        info = dict(dropped="def main", file=f,
+                                    kept_lines=len(t2.split(NL)),
+                                    total_lines=len(t.split(NL)), mode="drop-entry")
                 if info:
                     cuts.append(dict(file=f, trim=info))
                 t = t2
@@ -1868,18 +1900,9 @@ def cut_at_main(text, where):
 
 
 def build_pa_compiler(stage0, work):
-    # R39 split1：自举源文件按声明顺序拼合（显式文件列表，禁止 glob 排序）：
-    #   parser.py → asm_parse/-_analysis/-_emit/asm.py（切掉 main）→
-    #   lower_base/-_expr/-_stmt → pa_compiler.py。
-    parts = []
-    parts.append(cut_at_main(read_text(os.path.join(SELFHOST, "parser.py")), "parser.py"))
-    for name in ("asm_parse.py", "asm_analysis.py", "asm_emit.py"):
-        parts.append(read_text(os.path.join(SELFHOST, name)))
-    parts.append(cut_at_main(read_text(os.path.join(SELFHOST, "asm.py")), "asm.py"))
-    for name in ("lower_base.py", "lower_expr.py", "lower_stmt.py"):
-        parts.append(read_text(os.path.join(SELFHOST, name)))
-    parts.append(read_text(os.path.join(SELFHOST, "pa_compiler.py")))
-    src = "".join(parts)
+    # R43：自举源按 manifest 的显式顺序拼合（tools/selfhost_manifest.py --emit compiler；
+    # parser → asm → lower → pc，禁止 glob 排序；parser/asm 段尾 main 裁掉）。
+    src = selfhost_manifest.compiler_text()
     src_path = os.path.join(work, "pa_compiler_src.py")
     write_text(src_path, src)
     exe = os.path.join(work, "pa_compiler")

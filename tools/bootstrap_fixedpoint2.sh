@@ -676,17 +676,15 @@ if [ -n "$AMALGAM" ]; then
   meta amalgam.prebuilt 1
   meta amalgam.source_path "$AMALGAM"
 else
-  {
-    cut_tail_main "$ROOT/selfhost/parser.py"
-    cat "$ROOT/selfhost/asm_parse.py" "$ROOT/selfhost/asm_analysis.py" "$ROOT/selfhost/asm_emit.py"
-    cut_tail_main "$ROOT/selfhost/asm.py"
-    cat "$ROOT/selfhost/lower_base.py" "$ROOT/selfhost/lower_expr.py" "$ROOT/selfhost/lower_stmt.py"
-    for e in "${EXTRA_SRCS[@]:-}"; do [ -n "$e" ] && cut_tail_main "$e"; done
-    cat "$ROOT/selfhost/pa_compiler.py"
-  } > "$SRC" || failrun "amalgamation failed"
-  for f in "$ROOT/selfhost/parser.py" "$ROOT/selfhost/asm_parse.py" "$ROOT/selfhost/asm_analysis.py" "$ROOT/selfhost/asm_emit.py" "$ROOT/selfhost/asm.py" "$ROOT/selfhost/lower_base.py" "$ROOT/selfhost/lower_expr.py" "$ROOT/selfhost/lower_stmt.py"; do add_src_row "$f"; done
+  # R43：拼接顺序的唯一来源 = tools/selfhost_manifest.py（显式文件列表，禁止 glob）。
+  MAN_EXTRA=()
+  for e in "${EXTRA_SRCS[@]:-}"; do [ -n "$e" ] && MAN_EXTRA+=(--extra-src "$e"); done
+  python3 "$ROOT/tools/selfhost_manifest.py" --emit compiler \
+      ${MAN_EXTRA[@]+"${MAN_EXTRA[@]}"} > "$SRC" || failrun "amalgamation failed"
+  for g in parser asm lower pc; do
+    while IFS= read -r rel; do add_src_row "$ROOT/$rel"; done < <(python3 "$ROOT/tools/selfhost_manifest.py" --group "$g")
+  done
   for e in "${EXTRA_SRCS[@]:-}"; do [ -n "$e" ] && add_src_row "$e"; done
-  add_src_row "$ROOT/selfhost/pa_compiler.py"
   meta amalgam.prebuilt 0
 fi
 AMALG_LINES=$(wc -l < "$SRC")
