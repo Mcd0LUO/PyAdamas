@@ -2468,6 +2468,24 @@ def compile_canonical(srcpath: str, outpath: str, stats: bool) -> int:
     # R39 G10：IR dump 不含 big 十进制池，由 lower 在进程内交出。
     m.bigs = lower_big_pool()
     s: Src = parse_ir_source(srcpath)
+    # R42：类布局以 lower 的 CLASSES 为准（与 IR 的 field 偏移同一口径）。
+    # parse_ir_source 的类字段/类型是对源码文本的重扫近似：R41 引入隐式字段
+    # （__init__ 内 `self.x: T = v`）后，它的 external 启发式会把只在类里出现的
+    # 名字误判成不可定型，追加到布局尾部；而 lower（AST 口径）按字典序定型。
+    # 两边顺序漂移会让 asm 的 dtor/gcrel/named-slot 偏移与 IR field 偏移错位
+    # （UMap.before、IrFn.* 等）：stage2 自举进程析构时 dec 到非堆值 -> SIGSEGV。
+    if len(CLASSES) != len(s.cls_names):
+        raise ValueError("canonical: class count mismatch: src=" +
+                         str(len(s.cls_names)) + " lower=" + str(len(CLASSES)))
+    ci0: int = 0
+    while ci0 < len(s.cls_names):
+        if CLASSES[ci0].name != s.cls_names[ci0]:
+            raise ValueError("canonical: class order mismatch: " +
+                             s.cls_names[ci0] + " vs " + CLASSES[ci0].name)
+        s.cls_fields[ci0] = CLASSES[ci0].fields
+        s.cls_field_tys[ci0] = CLASSES[ci0].field_tys
+        s.cls_methods[ci0] = CLASSES[ci0].methods
+        ci0 += 1
     m.srcpath = srcpath
     m.defnames = s.names
     m.deflines = s.lines
