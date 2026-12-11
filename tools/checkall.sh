@@ -1049,7 +1049,9 @@ merge_classify() {
                 TIER4_AST=1; tier_why T4-AST "$f" ;;
             selfhost/typecheck.py)
                 TIER4_CHECK=1; tier_why T4-CHECK "$f" ;;
-            selfhost/lower.py|selfhost/asm.py)
+            selfhost/asm_parse.py|selfhost/asm_analysis.py|selfhost/asm_emit.py|selfhost/lower_base.py|selfhost/lower_expr.py|selfhost/lower_stmt.py)
+                TIER4_CANON=1; tier_why T4-CANON "$f" ;;
+            selfhost/asm.py)
                 TIER4_CANON=1; tier_why T4-CANON "$f" ;;
             selfhost/pa_compiler.py)
                 TIER4_CANON=1; TIER4_E2E=1; TIER4_IO=1

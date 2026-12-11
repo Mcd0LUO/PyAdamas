@@ -2,7 +2,8 @@
 # tools/selfhost_io_e2e.sh —— R33 自举运行期 I/O 子集 e2e（open/read/write/close/ord/chr/sys.argv/str 方法）
 #
 # 流程（与 tools/selfhost_e2e.sh 同口径，用例集独立）：
-#   1) 拼接 selfhost/{parser,asm,lower,pa_compiler}.py -> stage0 编译成 pa_compiler（唯一构建者）。
+#   1) 拼接 selfhost/{parser,asm_parse,asm_analysis,asm_emit,asm,lower_base,lower_expr,lower_stmt,pa_compiler}.py
+#      -> stage0 编译成 pa_compiler（唯一构建者；顺序契约见各拆分段文件头）。
 #   2) 对 tests/selfhost/io_cases/*.py 逐例：native 编译 -> cc 链接 -> 运行（带 <case>.args 的实参），
 #      stdout + 退出码与 CPython 3 逐字节/逐值比对；两次发射 .s 逐字节（确定性）。
 #   3) --mode=auto：canonical 拒绝时回退 native，产物 .s 与 native 逐字节相同、运行结果相同。
@@ -54,8 +55,9 @@ SELFHOST_IR_ENV="$SELFHOST_IR_ENV PYADAMAS_EXIT_DEC_ELIDE=0"
 echo "[build] pa_compiler = selfhost/{parser,asm,lower,pa_compiler}.py (amalgamation)"
 {
   awk '/^def main\(\) -> int:$/{exit} {print}' "$ROOT/selfhost/parser.py"
+  cat "$ROOT/selfhost/asm_parse.py" "$ROOT/selfhost/asm_analysis.py" "$ROOT/selfhost/asm_emit.py"
   awk '/^def main\(\) -> int:$/{exit} {print}' "$ROOT/selfhost/asm.py"
-  cat "$ROOT/selfhost/lower.py"
+  cat "$ROOT/selfhost/lower_base.py" "$ROOT/selfhost/lower_expr.py" "$ROOT/selfhost/lower_stmt.py"
   cat "$ROOT/selfhost/pa_compiler.py"
 } > "$TMP/pa_compiler_src.py"
 if ! "$PYADAMAS" build -O2 -o "$TMP/pa_compiler" "$TMP/pa_compiler_src.py" 2> "$TMP/build.err"; then

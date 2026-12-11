@@ -2,8 +2,9 @@
 # tools/selfhost_e2e.sh —— 自举编译器端到端对拍（lexer -> parser -> lower -> x86-64 asm -> 链接运行）
 #
 # 流程：
-#   1) 源码拼接（amalgamation）：selfhost/parser.py（含内置词法，去掉尾部 main）
-#      + selfhost/asm.py（去掉尾部 main） + selfhost/lower.py + selfhost/pa_compiler.py
+#   1) 源码拼接（amalgamation；R39 拆分后用显式文件列表）：selfhost/parser.py（含内置词法，去掉尾部 main）
+#      + selfhost/asm_parse.py + asm_analysis.py + asm_emit.py + asm.py（去掉尾部 main）
+#      + lower_base.py + lower_expr.py + lower_stmt.py + pa_compiler.py
 #      → 单文件；stage0 编译成 pa_compiler 二进制（唯一构建者仍是 stage0）。
 #      默认走 R29 native 后端（自包含 .s，可直接 cc 链接）；canonical 全链
 #      （AST -> lower.py -> stage0 IR -> asm.py）由 tools/selfhost_asm_diff.sh --canonical 覆盖。
@@ -49,12 +50,14 @@ if [ ! -f "$RT_O" ]; then
 fi
 
 # ---- 1) amalgamation + 构建 pa_compiler ----
-# R30 起 lower.py 也并入单二进制（canonical 全链：AST -> 忠实 stage0 IR -> asm.py）。
-echo "[build] pa compiler = selfhost/parser.py + selfhost/asm.py + selfhost/lower.py + selfhost/pa_compiler.py"
+# R30 起 lower 也并入单二进制（canonical 全链：AST -> 忠实 stage0 IR -> asm）；
+# R39 起 asm/lower 各拆多段，下面按顺序契约用显式文件列表拼接（禁止 glob）。
+echo "[build] pa compiler = parser + asm{_parse,_analysis,_emit,} + lower{_base,_expr,_stmt} + pa_compiler"
 {
   awk '/^def main\(\) -> int:$/{exit} {print}' "$ROOT/selfhost/parser.py"
+  cat "$ROOT/selfhost/asm_parse.py" "$ROOT/selfhost/asm_analysis.py" "$ROOT/selfhost/asm_emit.py"
   awk '/^def main\(\) -> int:$/{exit} {print}' "$ROOT/selfhost/asm.py"
-  cat "$ROOT/selfhost/lower.py"
+  cat "$ROOT/selfhost/lower_base.py" "$ROOT/selfhost/lower_expr.py" "$ROOT/selfhost/lower_stmt.py"
   cat "$ROOT/selfhost/pa_compiler.py"
 } > "$TMP/pa_compiler_src.py"
 if ! "$PYADAMAS" build -O2 -o "$TMP/pa_compiler" "$TMP/pa_compiler_src.py" 2> "$TMP/build.err"; then

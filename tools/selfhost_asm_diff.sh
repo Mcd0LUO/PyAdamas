@@ -8,12 +8,15 @@
 #                   逐字节，run-ok 只是语料自检；抽样不改变失败判据（任一 run 不一致仍红）。
 #
 # 三种模式：
-#   * 默认（ir 模式，R28/R29）：stage0 `ir -O0` 文本 -> selfhost/asm.py（pa, stage0 编译）
+#   * 默认（ir 模式，R28/R29）：stage0 `ir -O0` 文本 -> asm 发射器（pa, stage0 编译）
 #     -> 与 stage0 `asm -O0` 逐字节 diff；
 #   * --canonical（R30 全链）：源码 -> pa_compiler --mode=canonical（AST ->
-#     selfhost/lower.py 忠实 stage0 IR 文本 -> selfhost/asm.py）-> .s，同时把中间 IR
+#     lower 忠实 stage0 IR 文本 -> asm 发射器）-> .s，同时把中间 IR
 #     写 <out>.ir；对中间 IR 与 stage0 `ir -O0` 逐字节 diff，对 .s 与 stage0
 #     `asm -O0` 逐字节 diff。这条链证明「lower 复刻的 IR 与后端发射都逐字节」。
+#   * R39 拆分：asm 发射器 = asm_parse.py + asm_analysis.py + asm_emit.py + asm.py；
+#     canonical 再拼 parser.py + lower_base/lower_expr/lower_stmt.py + pa_compiler.py。
+#     顺序契约写在每个拆分段文件头；下面用显式文件列表，禁止 glob 排序。
 #   * --corpus（R31 真语料扫描）：对 --corpus 后的目录（默认 tests/run）逐个源文件跑
 #     canonical 全链，统计 fail-closed 接受数 / IR 逐字节数 / asm 逐字节数。这是
 #     「子集扩到真语料」的口径；不做运行等价（逐字节相同即等价）。
@@ -94,11 +97,12 @@ if ! "$PYADAMAS" ir -O0 "$PROBE" 2>/dev/null | grep -q '  ; @'; then
 fi
 
 if [ "$MODE" = "canonical" ] || [ "$MODE" = "corpus" ]; then
-  echo "[build] pa compiler canonical = selfhost/parser.py + asm.py + lower.py + pa_compiler.py"
+  echo "[build] pa compiler canonical = parser + asm{_parse,_analysis,_emit,} + lower{_base,_expr,_stmt} + pa_compiler"
   {
     awk '/^def main\(\) -> int:$/{exit} {print}' "$ROOT/selfhost/parser.py"
+    cat "$ROOT/selfhost/asm_parse.py" "$ROOT/selfhost/asm_analysis.py" "$ROOT/selfhost/asm_emit.py"
     awk '/^def main\(\) -> int:$/{exit} {print}' "$ROOT/selfhost/asm.py"
-    cat "$ROOT/selfhost/lower.py"
+    cat "$ROOT/selfhost/lower_base.py" "$ROOT/selfhost/lower_expr.py" "$ROOT/selfhost/lower_stmt.py"
     cat "$ROOT/selfhost/pa_compiler.py"
   } > "$TMP/pa_compiler_src.py"
   if ! "$PYADAMAS" build -O1 -o "$TMP/pa_compiler" "$TMP/pa_compiler_src.py" 2> "$TMP/build.err"; then
@@ -107,8 +111,10 @@ if [ "$MODE" = "canonical" ] || [ "$MODE" = "corpus" ]; then
     exit 1
   fi
 else
-  echo "[build] pa asm emitter: selfhost/asm.py"
-  "$PYADAMAS" build -O1 -o "$TMP/pa_asm" "$ROOT/selfhost/asm.py" || {
+  echo "[build] pa asm emitter = selfhost/asm_parse.py + asm_analysis.py + asm_emit.py + asm.py"
+  cat "$ROOT/selfhost/asm_parse.py" "$ROOT/selfhost/asm_analysis.py" "$ROOT/selfhost/asm_emit.py" \
+      "$ROOT/selfhost/asm.py" > "$TMP/pa_asm_src.py"
+  "$PYADAMAS" build -O1 -o "$TMP/pa_asm" "$TMP/pa_asm_src.py" || {
     echo "selfhost_asm_diff: pa emitter build failed" >&2
     exit 1
   }
