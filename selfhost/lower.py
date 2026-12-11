@@ -155,6 +155,20 @@ def maybe_grp(n: Node, label: str) -> list[Node]:
     return []
 
 
+def grp_all(n: Node, label: str) -> list[Node]:
+    # 同一标签重复出现的组（dict 字面量的 key:/value: 对）：按出现序拼接。
+    out: list[Node] = []
+    i: int = 0
+    while i < len(n.groups):
+        if n.groups[i].label == label:
+            j: int = 0
+            while j < len(n.groups[i].kids):
+                out.append(n.groups[i].kids[j])
+                j += 1
+        i += 1
+    return out
+
+
 # ── 64 位无符号辅助（pa 的 int 是 i64；用 16 位分肢避免有符号溢出）──────────
 def u_mul64(a: int, b: int) -> int:
     al: list[int] = [a & 0xFFFF, (a >> 16) & 0xFFFF, (a >> 32) & 0xFFFF, (a >> 48) & 0xFFFF]
@@ -438,6 +452,9 @@ class IrMod:
         # 表达式行号口径（stage0 lower_expr 的 cur_line_ = e.line）：单行语句里
         # 外层表达式节点行号恒为语句行；f-string 内嵌表达式在子解析器里从 1 起。
         self.expr_line: int = 0
+        # R37 G17/G11：空容器字面量的「期望类型」（stage0 从 typecheck 的
+        # expected 上下文拿）；AnnAssign 在求值 RHS 前置入 annotation 类型。
+        self.expect: str = ""
 
 
 def gfind(m: IrMod, name: str) -> int:
@@ -1582,6 +1599,54 @@ def list_elem_ty(m: IrMod, env: Env, n: Node) -> str:
     return et
 
 
+def dict_val_ty(ty: str) -> str:
+    # "dict[str, int]" -> "int"（value 类型）；非 dict 返回空串。
+    if ty[0:5] != "dict[":
+        return ""
+    cpos: int = ty.find(",")
+    if cpos < 0:
+        return ""
+    return ty[cpos + 2:len(ty) - 1]
+
+
+def key_kind_of(t: str) -> int:
+    # 哈希/比较类别：0 int/bool，1 str，2 float，3 其他（按机器字）。
+    if t == IR_INT or t == IR_BOOL:
+        return 0
+    if t == IR_STR:
+        return 1
+    if t == IR_FLOAT:
+        return 2
+    return 3
+
+
+def own_kind_of(t: str) -> int:
+    if is_heap(t) == 1:
+        return 1
+    return 0
+
+
+def dict_literal_ty(m: IrMod, env: Env, n: Node) -> str:
+    # dict 字面量的静态类型：空 dict 取期望类型（注解），非空按首元素推断。
+    ks: list[Node] = grp_all(n, "key:")
+    vs: list[Node] = grp_all(n, "value:")
+    if len(ks) == 0:
+        if m.expect[0:5] == "dict[":
+            return m.expect
+        unsup("empty dict without annotation")
+    kt: str = expr_type(m, env, ks[0])
+    vt: str = expr_type(m, env, vs[0])
+    if kt == IR_BOOL:
+        kt = IR_INT
+    if vt == IR_BOOL:
+        vt = IR_INT
+    if kt != IR_STR and kt != IR_INT:
+        unsup("dict key type " + kt)
+    if vt != IR_INT and vt != IR_STR and vt != IR_FLOAT:
+        unsup("dict value type " + vt)
+    return "dict[" + kt + ", " + vt + "]"
+
+
 def is_sys_mod(n: Node) -> int:
     # `import sys` 只是名字声明；`sys.xxx` 在 AST 里是 Attribute(.xxx) + Name(sys)。
     if n.kind == "LEAF" and n.head == "Name(sys)":
@@ -1680,6 +1745,9 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 if iv < 0 or iv >= len(ets0):
                     unsup("tuple index out of range")
                 return ets0[iv]
+            # R37 G11：dict 下标读的值类型来自 dict[K, V] 注解。
+            if dict_key_ty(bt) != "":
+                return dict_val_ty(bt)
             it: str = expr_type(m, env, n.kids[1])
             if it != IR_INT:
                 unsup("subscript index type " + it)
@@ -1815,6 +1883,8 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 return "list[int]"
             if cnm == "repr":
                 return IR_STR
+            if cnm == "format":
+                return IR_STR
             if cnm == "ord":
                 return IR_INT
             if cnm == "chr":
@@ -1825,6 +1895,9 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             unsup("call to unknown function " + cnm)
         unsup("indirect call")
     if k == "SEQ" and n.head == "List":
+        # R37 G17：空 list 字面量的元素类型取注解（期望类型），否则默认 int。
+        if len(n.kids) == 0 and m.expect[0:5] == "list[":
+            return m.expect
         return "list[" + list_elem_ty(m, env, n) + "]"
     if k == "SEQ" and n.head == "Tuple":
         # R37：tuple 字面量的推导类型（前端 ("文本", 下标) 返回）。
@@ -1843,6 +1916,8 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
     if k == "LABELED" and n.head == "IfExp":
         return ifexp_join(expr_type(m, env, grp(n, "body:")[0]),
                           expr_type(m, env, grp(n, "orelse:")[0]))
+    if k == "LABELED" and n.head == "Dict":
+        return dict_literal_ty(m, env, n)
     unsup("expression kind " + k)
     return ""
 
@@ -1912,6 +1987,16 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 # stage0 对 StrSlice 只 push_temp（不登记 fresh）：写槽走 retain。
                 rc_temp_push_borrowed(m, f, v0)
                 return v0
+            if dict_key_ty(bt) != "":
+                # R37 G11：dict 下标读 → pa_dict_get(base, key)，返回值是容器
+                # 内借用（stage0 call_runtime DictGet 不 push_temp）；写槽/返回
+                # 时按所有权补 rc_inc。
+                ktyd: str = dict_key_ty(bt)
+                base_d: int = gen_expr(m, f, env, n.kids[0])
+                itd: str = expr_type(m, env, n.kids[1])
+                idx_d: int = gen_expr(m, f, env, n.kids[1])
+                idx_d = coerce(m, f, idx_d, itd, ktyd)
+                return e_call_rt(m, f, "pa_dict_get", dict_val_ty(bt), [base_d, idx_d])
             base: int = gen_expr(m, f, env, n.kids[0])
             it5: str = expr_type(m, env, n.kids[1])
             idx: int = gen_expr(m, f, env, n.kids[1])
@@ -1987,6 +2072,8 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         return gen_call(m, f, env, n)
     if k == "SEQ" and n.head == "List":
         et: str = list_elem_ty(m, env, n)
+        if len(n.kids) == 0 and m.expect[0:5] == "list[":
+            et = m.expect[5:len(m.expect) - 1]
         vals: list[int] = []
         fresh_vals: list[int] = []
         i4: int = 0
@@ -2041,8 +2128,43 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         return gen_joined(m, f, env, n)
     if k == "LABELED" and n.head == "IfExp":
         return gen_ifexp(m, f, env, n)
+    if k == "LABELED" and n.head == "Dict":
+        return gen_dict_literal(m, f, env, n)
     unsup("expression kind " + k)
     return 0
+
+
+def gen_dict_literal(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    # stage0 lower_dict：pa_dict_new(hash_kind, key_own, val_own, hslot, eslot)
+    # 后逐个 pa_dict_set；堆键/堆值先 retain_elem 一份引用。
+    ty: str = expr_type(m, env, n)
+    kt: str = dict_key_ty(ty)
+    vt: str = dict_val_ty(ty)
+    if kt == "" or vt == "":
+        unsup("dict literal type")
+    kk: int = e_const_int(m, f, key_kind_of(kt))
+    ko: int = e_const_int(m, f, own_kind_of(kt))
+    vo: int = e_const_int(m, f, own_kind_of(vt))
+    hs: int = e_const_int(m, f, -1)
+    es: int = e_const_int(m, f, -1)
+    d: int = e_call_rt(m, f, "pa_dict_new", ty, [kk, ko, vo, hs, es])
+    # stage0 lower_dict 用 push_temp（不是 def_heap）：写槽走 retain 而非 take。
+    rc_temp_push_borrowed(m, f, d)
+    ks: list[Node] = grp_all(n, "key:")
+    vs: list[Node] = grp_all(n, "value:")
+    i: int = 0
+    while i < len(ks):
+        k: int = gen_expr(m, f, env, ks[i])
+        k = coerce(m, f, k, expr_type(m, env, ks[i]), kt)
+        if is_heap(kt) == 1:
+            retain_elem(m, f, k)
+        v: int = gen_expr(m, f, env, vs[i])
+        v = coerce(m, f, v, expr_type(m, env, vs[i]), vt)
+        if is_heap(vt) == 1:
+            retain_elem(m, f, v)
+        e_call_rt_void(m, f, "pa_dict_set", [d, k, v])
+        i += 1
+    return d
 
 
 def gen_binop(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
@@ -2110,10 +2232,20 @@ def gen_compare(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         kind = "eq"
     elif op == "!=":
         kind = "ne"
+    elif op == "in" or op == "not in":
+        return gen_contains(m, f, env, n, op)
     else:
         unsup("comparison op " + op)
     lt: str = expr_type(m, env, n.kids[0])
     rt: str = expr_type(m, env, n.kids[1])
+    # R37 G12：str 比较（==/!=/< /<=/>/>=）在 IR 里仍是 cmp.*（操作数是 str），
+    # 内容比较由后端（pa_str_eq / pa_str_cmp）完成；这里只放行类型。
+    if lt == IR_STR or rt == IR_STR:
+        if lt != IR_STR or rt != IR_STR:
+            unsup("comparison str with " + lt + "/" + rt)
+        a0: int = gen_expr(m, f, env, n.kids[0])
+        b0: int = gen_expr(m, f, env, n.kids[1])
+        return e_cmp(m, f, kind, a0, b0)
     if is_num_ty(lt) == 0 or is_num_ty(rt) == 0:
         unsup("comparison on non-int")
     cty: str = IR_INT
@@ -2128,6 +2260,54 @@ def gen_compare(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     a = coerce(m, f, a, lt, cty)
     b = coerce(m, f, b, rt, cty)
     return e_cmp(m, f, kind, a, b)
+
+
+def dict_key_ty(ty: str) -> str:
+    # "dict[str, int]" -> "str"（key 类型）；非 dict 返回空串。
+    if ty[0:5] != "dict[":
+        return ""
+    cpos: int = ty.find(",")
+    if cpos < 0:
+        return ""
+    return ty[5:cpos]
+
+
+def list_elem_ty_of(ty: str) -> str:
+    # "list[int]" -> "int"；非 list 返回空串。
+    if ty[0:5] != "list[":
+        return ""
+    return ty[5:len(ty) - 1]
+
+
+def gen_contains(m: IrMod, f: IrFn, env: Env, n: Node, op: str) -> int:
+    # stage0 lower Compare(In/NotIn)：先求左值再求右值，容器是右操作数。
+    lt: str = expr_type(m, env, n.kids[0])
+    rt: str = expr_type(m, env, n.kids[1])
+    v: int = gen_expr(m, f, env, n.kids[0])
+    r: int = gen_expr(m, f, env, n.kids[1])
+    flag: int = -1
+    kty: str = dict_key_ty(rt)
+    ety: str = list_elem_ty_of(rt)
+    if kty != "":
+        v = coerce(m, f, v, lt, kty)
+        flag = e_call_rt(m, f, "pa_dict_contains", IR_BOOL, [r, v])
+    elif ety != "":
+        v = coerce(m, f, v, lt, ety)
+        if ety == IR_INT or ety == IR_BOOL:
+            flag = e_call_rt(m, f, "pa_list_contains_i64", IR_BOOL, [r, v])
+        elif ety == IR_FLOAT:
+            flag = e_call_rt(m, f, "pa_list_contains_f64", IR_BOOL, [r, v])
+        elif ety == IR_STR:
+            flag = e_call_rt(m, f, "pa_list_contains_str", IR_BOOL, [r, v])
+        else:
+            unsup("in list[" + ety + "]")
+    elif rt == IR_STR:
+        flag = e_call_rt(m, f, "pa_str_contains", IR_BOOL, [r, v])
+    else:
+        unsup("in " + rt)
+    if op == "not in":
+        flag = e_un_not(m, f, flag)
+    return flag
 
 
 def truth_val(m: IrMod, f: IrFn, env: Env, v: int, ty: str) -> int:
@@ -2284,10 +2464,15 @@ def fmt_fn_for(ty: str) -> str:
 
 
 def gen_joined(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # stage0 lower/expr_convert.cpp lower_joined（f-string，无 ! 转换/格式说明）：
-    # 先发空串 seed → 逐段 piece（常量 const.str；FormattedValue 走 pa_fmt_*）→
-    # 段间 pa_str_concat。行号口径：内嵌表达式在 f-string 子解析器里从 1 起，
-    # stage0 的 cur_line 被改写后**不恢复**（后续指令沿用，直到下个语句/目标复位）。
+    # stage0 lower/expr_convert.cpp lower_joined（f-string）：先发空串 seed →
+    # 逐段 piece（常量 const.str；FormattedValue 走 pa_fmt_*）→ 段间
+    # pa_str_concat。行号口径：内嵌表达式在 f-string 子解析器里从 1 起，
+    # stage0 的 cur_line 被改写后**不恢复**（后续指令沿用，直到下个语句/目标
+    # 复位）。
+    return gen_joined_parts(m, f, env, n)
+
+
+def gen_joined_parts(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     acc: int = e_const_str(m, f, intern_str(m, ""))
     first: int = 1
     i: int = 0
@@ -2309,8 +2494,6 @@ def gen_joined(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             conv: int = int(ch[eq + 1:])
             if conv != -1:
                 unsup("f-string conversion")
-            if len(maybe_grp(part, "format_spec:")) > 0:
-                unsup("f-string format spec")
             val: Node = grp(part, "value:")[0]
             vty: str = expr_type(m, env, val)
             fn: str = fmt_fn_for(vty)
@@ -2318,7 +2501,12 @@ def gen_joined(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             m.expr_line = 1
             m.cur_line = 1
             rawv: int = gen_expr(m, f, env, val)
+            # stage0：spec 先默认 const.str("")，有格式说明时再按 JoinedStr
+            # 递归 lower（空串 seed 也要发；常量序号/指令序逐字节复刻）。
             spec: int = e_const_str(m, f, intern_str(m, ""))
+            fsv: list[Node] = maybe_grp(part, "format_spec:")
+            if len(fsv) > 0:
+                spec = gen_joined_parts(m, f, env, fsv[0])
             piece = e_call_rt(m, f, fn, IR_STR, [rawv, spec])
             rc_temp_push(m, f, piece)
             m.expr_line = prev
@@ -2406,9 +2594,17 @@ def method_ret_ty(m: IrMod, env: Env, attr: str, rty: str) -> str:
             return IR_STR
         if attr == "ljust" or attr == "rjust" or attr == "center":
             return IR_STR
+        if attr == "join":
+            return IR_STR
     if rty == IR_INT or rty == IR_BOOL:
         if attr == "bit_count" or attr == "bit_length":
             return IR_INT
+    # R37 G14：list.pop / list.insert。
+    if container_elem_ty(rty) != "":
+        if attr == "pop":
+            return container_elem_ty(rty)
+        if attr == "insert":
+            return IR_NONE
     unsup("method call ." + attr)
     return IR_INT
 
@@ -2567,6 +2763,15 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
             new: int = m_arg_str(m, f, env, args, 1, attr)
             cnt: int = m_arg_int(m, f, env, args, 2, -1, attr)
             return emit_str_method(m, f, recv9, 11, ret, old, new, cnt)
+        if attr == "join":
+            # R37 G13：sep.join(list[str]) → pa_str_method(sep, op=10, list)。
+            m_arity(attr, args, 1, 1)
+            aty_j: str = expr_type(m, env, args[0])
+            if aty_j != "list[str]":
+                unsup("join argument type " + aty_j)
+            recvj: int = gen_expr(m, f, env, fn0.kids[0])
+            listj: int = gen_expr(m, f, env, args[0])
+            return emit_str_method(m, f, recvj, 10, ret, listj, -1, -1)
     if rty == IR_INT or rty == IR_BOOL:
         if attr == "bit_count" or attr == "bit_length":
             m_arity(attr, args, 0, 0)
@@ -2575,6 +2780,44 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
             if attr == "bit_length":
                 nm = "pa_int_bit_length"
             return e_call_rt(m, f, nm, IR_INT, [recv10])
+    # R37 G14：list.pop([idx]) / list.insert(idx, value)。pop 先取元素（借用），
+    # 堆元素补 rc_inc + 登记临时栈（del 会释放容器那份引用），再删；insert 对
+    # 堆值先 retain 再带元素种类调 pa_list_insert。
+    ety14: str = container_elem_ty(rty)
+    if ety14 != "":
+        if attr == "pop":
+            m_arity(attr, args, 0, 1)
+            recv11: int = gen_expr(m, f, env, fn0.kids[0])
+            idx11: int = -1
+            if len(args) == 0:
+                lv11: int = e_len(m, f, recv11)
+                one11: int = e_const_int(m, f, 1)
+                idx11 = e_bin(m, f, "sub", lv11, one11)
+            else:
+                it11: str = expr_type(m, env, args[0])
+                idx11 = gen_expr(m, f, env, args[0])
+                idx11 = coerce(m, f, idx11, it11, IR_INT)
+            ev11: int = e_index_get(m, f, recv11, idx11, ety14)
+            if is_heap(ety14) == 1:
+                rc_inc(m, f, ev11)
+                e_call_rt_void(m, f, "pa_rc_temp", [ev11])
+                f.rc_pushes += 1
+            e_call_rt_void(m, f, "pa_list_del_index", [recv11, idx11])
+            return ev11
+        if attr == "insert":
+            m_arity(attr, args, 2, 2)
+            recv12: int = gen_expr(m, f, env, fn0.kids[0])
+            it12: str = expr_type(m, env, args[0])
+            idx12: int = gen_expr(m, f, env, args[0])
+            idx12 = coerce(m, f, idx12, it12, IR_INT)
+            vt12: str = expr_type(m, env, args[1])
+            vv12: int = gen_expr(m, f, env, args[1])
+            vv12 = coerce(m, f, vv12, vt12, ety14)
+            if is_heap(ety14) == 1:
+                retain_elem(m, f, vv12)
+            kd12: int = e_const_int(m, f, own_kind_of(ety14))
+            e_call_rt_void(m, f, "pa_list_insert", [recv12, idx12, vv12, kd12])
+            return e_const_none(m, f)
     unsup("method call ." + attr)
     return 0
 
@@ -2890,6 +3133,21 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         r7: int = e_call_rt(m, f, "pa_repr_str", IR_STR, [rv7])
         rc_temp_push_borrowed(m, f, r7)
         return r7
+    if cnm == "format":
+        # R37 G13：format(v, spec) → pa_fmt_*(v, spec)（def_heap：写槽 take）。
+        argsf: list[Node] = maybe_grp(n, "args:")
+        if len(argsf) != 2:
+            unsup("format argument count")
+        atf: str = expr_type(m, env, argsf[0])
+        stf: str = expr_type(m, env, argsf[1])
+        if stf != IR_STR:
+            unsup("format spec type " + stf)
+        fnf: str = fmt_fn_for(atf)
+        vf: int = gen_expr(m, f, env, argsf[0])
+        sf: int = gen_expr(m, f, env, argsf[1])
+        rf: int = e_call_rt(m, f, fnf, IR_STR, [vf, sf])
+        rc_temp_push(m, f, rf)
+        return rf
     if cnm == "ord":
         argso: list[Node] = maybe_grp(n, "args:")
         if len(argso) != 1:
@@ -3116,12 +3374,24 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
             return
         if h == "Assign":
             vals: list[Node] = grp(st, "value:")
+            # R37 G11：目标类型作为空容器字面量的期望类型（infer 阶段同口径）。
+            expi: str = m.expect
+            tgx: Node = grp(st, "target:")[0]
+            exptx: str = assign_target_ty(m, env, tgx)
+            if exptx != "":
+                m.expect = exptx
             ty2: str = expr_type(m, env, vals[0])
+            m.expect = expi
             infer_targets(m, env, st, ty2)
             return
         if h[0:10] == "AugAssign(":
             # augassign 不引入新名字：目标必须已在 env（局部）或全局表里。
+            # R37 G20：属性/下标目标不绑定名字（与 Assign 的 infer_targets 同口径）。
             tg3: Node = grp(st, "target:")[0]
+            if tg3.kind == "BIN" and tg3.head[0:11] == "Attribute(.":
+                return
+            if tg3.kind == "BIN" and tg3.head == "Subscript":
+                return
             if tg3.kind != "LEAF" or tg3.head[0:5] != "Name(":
                 unsup("non-name augassign target")
             if env.find(head_args(tg3.head)) < 0 and gfind(m, head_args(tg3.head)) < 0:
@@ -3154,7 +3424,11 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
             ity2: str = expr_type(m, env, it2)
             if ity2 == "list[float]":
                 fty2 = IR_FLOAT
-            elif ity2 != "list[int]" and ity2 != "list[bool]" and ity2 != "list[str]":
+            elif ity2 == "list[str]":
+                fty2 = IR_STR
+            elif ity2 == "list[bool]":
+                fty2 = IR_BOOL
+            elif ity2 != "list[int]":
                 unsup("for iterable type " + ity2)
         env.set(head_args(tg2.head), fty2)
         infer_stmts(m, env, grp(st, "body:"))
@@ -3172,10 +3446,55 @@ def infer_stmts(m: IrMod, env: Env, stmts: list[Node]) -> None:
         i += 1
 
 
+def assign_target_ty(m: IrMod, env: Env, tg: Node) -> str:
+    # 赋值目标的静态类型（空容器字面量的期望类型来源）。推不出返回空串。
+    if tg.kind == "LEAF" and tg.head[0:5] == "Name(":
+        nm: str = head_args(tg.head)
+        vi: int = env.find(nm)
+        if vi >= 0:
+            return env.tys[vi]
+        gi: int = gfind(m, nm)
+        if gi >= 0:
+            return m.globals_t[gi]
+        return ""
+    if tg.kind == "BIN" and tg.head[0:11] == "Attribute(.":
+        attr: str = tg.head[11:len(tg.head) - 1]
+        bty: str = expr_type(m, env, tg.kids[0])
+        ci: int = cls_find(bty)
+        if ci < 0:
+            return ""
+        fi: int = cls_field_find(CLASSES[ci], attr)
+        if fi < 0:
+            return ""
+        return CLASSES[ci].field_tys[fi]
+    if tg.kind == "BIN" and tg.head == "Subscript":
+        bt: str = expr_type(m, env, tg.kids[0])
+        if dict_key_ty(bt) != "":
+            return dict_val_ty(bt)
+        return container_elem_ty(bt)
+    return ""
+
+
 # ── 语句降级 ────────────────────────────────────────────────────────
 def gen_assign_to(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> None:
     if tg.kind == "BIN" and tg.head == "Subscript":
         bt0: str = expr_type(m, env, tg.kids[0])
+        if dict_key_ty(bt0) != "":
+            # R37 G11：dict 下标写 → 先求基址、再求键；堆键/堆值 retain 后
+            # pa_dict_set（stage0 expr_assign_target.cpp 同序）。
+            kty0: str = dict_key_ty(bt0)
+            vty0d: str = dict_val_ty(bt0)
+            base_d0: int = gen_expr(m, f, env, tg.kids[0])
+            kt0: str = expr_type(m, env, tg.kids[1])
+            idx_d0: int = gen_expr(m, f, env, tg.kids[1])
+            idx_d0 = coerce(m, f, idx_d0, kt0, kty0)
+            v = coerce(m, f, v, vty, vty0d)
+            if is_heap(kty0) == 1:
+                retain_elem(m, f, idx_d0)
+            if is_heap(vty0d) == 1:
+                retain_elem(m, f, v)
+            e_call_rt_void(m, f, "pa_dict_set", [base_d0, idx_d0, v])
+            return
         et0: str = container_elem_ty(bt0)
         if et0 == "":
             unsup("index assignment base type")
@@ -3268,7 +3587,11 @@ def gen_augassign(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     h: str = n.head
     op: str = h[10:len(h) - 1]
     tg: Node = grp(n, "target:")[0]
-    if tg.kind != "LEAF" or tg.head[0:5] != "Name(":
+    # R37 G20：属性目标（self.x += v）——先 field.get 读旧值，写回走
+    # gen_assign_to 的属性分支（set 前重新求值基址，stage0 指令序）。
+    if tg.kind == "BIN" and tg.head[0:11] == "Attribute(.":
+        pass
+    elif tg.kind != "LEAF" or tg.head[0:5] != "Name(":
         unsup("non-name augassign target")
     tty: str = expr_type(m, env, tg)
     val: Node = grp(n, "value:")[0]
@@ -3496,7 +3819,9 @@ def gen_for(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             is_range = 1
     if is_range == 0:
         ity: str = expr_type(m, env, iter_n)
-        if ity == "list[int]" or ity == "list[float]":
+        # R37 G16：堆元素 list（list[str] 等）也用同一个 index 循环；元素在
+        # 循环体内按借用 rc_inc 一次（stage0 同序）。
+        if ity == "list[int]" or ity == "list[float]" or ity == "list[str]" or ity == "list[bool]":
             gen_for_list(m, f, env, n, tg, iter_n)
             return
         unsup("for iterable type " + ity)
@@ -3728,6 +4053,8 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                 return
             v: int = -1
             vty0: str = ""
+            exp0: str = m.expect
+            m.expect = ty
             if is_empty_list_lit(vals[0]) == 1 and ty[0:5] == "list[":
                 v = gen_empty_list_want(m, f, ty)
                 vty0 = ty
@@ -3738,6 +4065,7 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             else:
                 v = gen_expr(m, f, env, vals[0])
                 vty0 = expr_type(m, env, vals[0])
+            m.expect = exp0
             gen_assign_to(m, f, env, grp(n, "target:")[0], v, vty0)
             return
         if h == "Assign":
@@ -3755,12 +4083,21 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                 jw += 1
             if ntgt == 1:
                 want0 = target_want_ty(m, env, f, tg_first)
+            exp2: str = m.expect
+            expt: str = ""
+            if ntgt == 1:
+                expt = assign_target_ty(m, env, tg_first)
+                if expt != "":
+                    m.expect = expt
+                if want0 == "":
+                    want0 = expt
             if is_empty_list_lit(vals2[0]) == 1 and want0[0:5] == "list[":
                 v2 = gen_empty_list_want(m, f, want0)
                 vty2 = want0
             else:
                 v2 = gen_expr(m, f, env, vals2[0])
                 vty2 = expr_type(m, env, vals2[0])
+            m.expect = exp2
             j: int = 0
             while j < len(n.groups):
                 if n.groups[j].label == "target:":
