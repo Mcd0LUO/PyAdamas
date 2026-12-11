@@ -826,6 +826,19 @@ private:
 
     TypePtr method_call(TypePtr recv, const std::string& name, Call& c,
                         bool self_recv = false);
+
+    // R38b：method_call 按接收者族拆出的私有实现（定义在 typecheck/call_method.cpp）。
+    // 返回 nullptr = 该族不处理（调用方继续下一个族，最终走统一报错）；各族 TyKind 互斥。
+    TypePtr method_call_class_(TypePtr recv, const std::string& name, Call& c,
+                               bool self_recv);
+    TypePtr method_call_async_(const TypePtr& recv, const std::string& name, Call& c,
+                               std::vector<TypePtr>& a);
+    TypePtr method_call_seq_(const TypePtr& recv, const std::string& name, Call& c,
+                             std::vector<TypePtr>& a);
+    TypePtr method_call_native_(const TypePtr& recv, const std::string& name, Call& c,
+                                std::vector<TypePtr>& a);
+    TypePtr method_call_native2_(const TypePtr& recv, const std::string& name, Call& c,
+                                 std::vector<TypePtr>& a);
 };
 
 
