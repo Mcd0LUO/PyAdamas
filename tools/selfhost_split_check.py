@@ -50,10 +50,11 @@ GROUPS = [
       "asm_emit_alu.py", "asm_emit.py", "asm_func.py", "asm.py"]),
     ("lower", "72e5bb81", "lower.py",
      ["lower_base.py", "lower_expr.py", "lower_stmt.py"],
-     ["lower_base.py", "lower_ir.py", "lower_import.py", "lower_native.py",
+     ["lower_base.py", "lower_ir.py", "lower_decl.py", "lower_import.py", "lower_native.py",
       "lower_pymod.py", "lower_pymodcls.py",
       "lower_expr.py", "lower_op.py", "lower_print.py", "lower_op_method.py",
-      "lower_call.py", "lower_fill.py", "lower_stmt.py", "lower_stmt2.py",
+      "lower_call.py", "lower_fill.py", "lower_stmt.py", "lower_raise.py",
+      "lower_stmt2.py",
       "lower_with.py",
       "lower_mod.py", "lower_mod2.py"]),
     ("pa_compiler", "72e5bb81", "pa_compiler.py", None,
@@ -65,55 +66,10 @@ GROUPS = [
 # 这样本工具仍能在「拆分未被重排」上给出信号，而不是因正常开发永久失败。
 # 当前仅 R44 optspike 对 pa_compiler.py 追加了 --opt=fold 门控（+12 行）。
 POST_SPLIT_EDITS = {
-    "pa_compiler": ("R44 optspike: --opt=fold 门控 + opt_apply/opt_report 调用"
-                     "（docs/arch/97-r44-optspike.md）；R46 licm: --opt=licm|all 门控"
-                     "（docs/arch/99-r46-licm.md）；R46 pymod: canonical 契约开关/模块接入"
-                     "（docs/arch/97-r43-r44-results.md）；R47 bce: --opt=bce 门控"
-                     "（docs/arch/101-r47-bce.md）；R49 ilv: --opt=ilv 门控；"
-                     "R49 modclass3: canonical 注册模块类名进 CLASS_TYPE_NAMES（asm 帧记录/槽按堆对象分类）",
-                     "0c7418bcdbfb7f56"),
-    # R45 gateway：lower 组新增 lower_native.py 段（native 模块成员表 + import/
-    # from-import 降级），并接入 lower_mod/lower_expr/lower_call。
-    # R46 pymod：lower 组新增 lower_pymod.py 段（纯 Python stdlib 源模块编译管线：
-    # import.module + extern 全局 + 函数值间接调用）+ lower_mod/expr/call/ir 接入。
-    # R48 P0（p0ir）：模块级 except-as unknown 全局 + 模块 main 出口
-    # release_heap_slots；for-range 循环水位；空 list 洞细化（refine walker
-    # 从 lower_mod 移到 lower_op 以保持 <=1200 行）；list[unknown] coerce。
-    "lower": ("R45 gateway + R46 pymod: lower_native.py + lower_pymod.py（纯 Python"
-               "模块编译管线）接入 lower_mod/expr/call/ir；R48 modclass: lower_pymodcls.py"
-              "（模块类布局/方法表/构造与方法降级）接入 lower_base/ir/expr/call/stmt/op；"
-              "R48 P0: except-as unknown 全局/for-range 水位/空 list 洞细化/list[unknown] coerce；"
-               "R49 P0: 裸容器注解 list[unknown] 接口口径 + 具体容器 -> list[unknown] 无指令 coerce + is/is not（mov/折叠）+ 新增 lower_fill.py（while append 填充惯用法）；"
-               "R49 modclass3: from-import 纯 Python 模块成员/嵌套容器与 dict 打印/模块类注解/"
-               "模块级 for 推断/容器洞 coerce/print sep-end-flush/issubclass 折叠；"
-               "拆分新增 lower_print.py/lower_op_method.py/lower_mod2.py（<=1200 行硬限）；"
-               "R50 with1: 非空 list 字面量 typed literal（目标存储类型 want，元素按 want coerce；"
-               "裸 list 注解 want=list[unknown] 的 IR 口径）；新增 lower_with.py（R50 With 语句降级："
-               "__enter__/__exit__ 正常 + setjmp 异常路径、文件对象 pa_file_close、早退 handler_discard）",
-               "e6cfe7dd17757642"),
-    # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
-    # 内联 fast path（IR/asm 逐字节契约）。
-    # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
-    # 发射、extern 全局符号（mangle 模块前缀）、函数值间接调用（含栈实参）与
-    # unknown-index 判定（全局类型含 unknown）。
-    "asm": ("R45 gateway + R46 pymod: import.module/extern 全局/间接调用发射；"
-            "R48 modclass: 模块类 ctor extern 全局符号（pyadamas$…$n$Cls 原样）与"
-            "vcall 出参区估算（stage0 outgoing_bytes）；"
-            "R48 P0: dunder 槽表/pa_has_del_classes + wide-pow2 常数除数 + list[unknown] elem_kind；"
-            "R49 ilv: index.set.unchecked 解析/分发/裸 store 快路径（gen_index_set_unchecked）；"
-            "R49 P0: mov 指令（同一性比较 as_bits 的机器字拷贝）parse/emit + pa_list_fill 通用 ABI 调用；"
-            "R49 modclass3: pa_print_flush/pa_str_any/pa_repr_any/dict 打印 rt 注册 + module_has_unknown_vreg 补 stage0 registry_rtfn 子集；"
-            "R50 with1: list.new 有元素时未定型 kind 3→2（list_kind_filled 口径）+ pa_exc_type_name/"
-            "pa_exc_message rt 注册（with landing pad 的 __exit__ 实参）",
-            "c86242b0051474b9"),
-    # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
-    # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
-    # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环
-    # 水位 mark/cleanup；表达式节点行号在 lower_expr 消费；PEP 758 多异常。
-    "parser": ("R48 P0: PEP 758 except A, B: → TupleExpr；表达式节点 token 行号"
-                "元数据（parse_subscript_slice/looks_like_genexp 移入 parser_atom "
-                "保持 <=1200 行）",
-                "a31e339f5933da74"),
+    "pa_compiler": ('R44 optspike: --opt=fold 门控 + opt_apply/opt_report 调用；R46 licm: --opt=licm|all 门控；R46 pymod: canonical 契约开关/模块接入；R47 bce: --opt=bce 门控；R49 ilv: --opt=ilv 门控；R49 modclass3: canonical 注册模块类名进 CLASS_TYPE_NAMES（asm 帧记录/槽按堆对象分类）；R50 setjmp1: canonical 传入每函数 handler_flags（老 setjmp hazard 判据）', "0c7418bcdbfb7f56"),
+    "lower": ('R45 gateway + R46 pymod: lower_native.py/lower_pymod.py 模块编译管线；R48 modclass: lower_pymodcls.py 模块类；R48 P0/R49 P0 洞与 coerce/is/is not/lower_fill；R49 modclass3: from-import/嵌套容器/dict 打印/模块级 for 推断；R50 with1: 非空 list 字面量 typed literal + 新增 lower_with.py（With 语句降级）；R50 setjmp1: legacy setjmp try 与多实参 raise、for 类迭代协议、unknown 域算术/比较与 iter/next/len/in 类协议；拆分新增 lower_print/lower_op_method/lower_mod2/lower_decl/lower_raise 段（<=1200 行硬限）', "5821bcb2424bb898"),
+    "asm": ('R45 gateway + R46 pymod: import.module/extern 全局/间接调用发射；R48 modclass: 模块类 ctor 全局符号/出参区；R48 P0: dunder 槽表/wide-pow2/list[unknown] elem_kind；R49 ilv: index.set.unchecked；R49 P0: mov 指令 + pa_list_fill；R49 modclass3: 打印 rt 注册 + unknown-index 判定；R50 setjmp1: setjmp 指令解析/发射、handler/raise_args/any_arith/any_cmp rt 名、handler-hazard 槽提升排除', "7f503170852b45ee"),
+    "parser": ('R48 P0: PEP 758 except A, B → TupleExpr；表达式节点 token 行号元数据', "a31e339f5933da74"),
 }
 
 

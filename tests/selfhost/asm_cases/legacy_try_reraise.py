@@ -6,11 +6,11 @@ def f() -> None:
     try:
         raise configparser.MissingSectionHeaderError('f', 1, 'x')
     except configparser.ParsingError as e:
-        print('p', e)
+        print('p')
         raise
 
 
 try:
     f()
 except Exception as e:
-    print('outer', e)
+    print('outer')

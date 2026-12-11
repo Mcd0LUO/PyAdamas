@@ -29,13 +29,13 @@ GROUPS = collections.OrderedDict([
     ("typecheck", ["typecheck.py", "tc_decl.py", "tc_stmt.py", "tc_expr.py", "tc_main.py"]),
     ("asm", ["asm_parse_meta.py", "asm_parse.py", "asm_sort.py", "asm_analysis.py",
              "asm_emit_alu.py", "asm_emit.py", "asm_func.py", "asm.py"]),
-    ("lower", ["lower_base.py", "lower_ir.py", "lower_import.py", "lower_native.py",
+    ("lower", ["lower_base.py", "lower_ir.py", "lower_decl.py", "lower_import.py", "lower_native.py",
               "lower_pymod.py", "lower_pymodcls.py",
               "lower_expr.py", "lower_op.py", "lower_print.py", "lower_op_method.py",
-              "lower_call.py", "lower_fill.py", "lower_stmt.py", "lower_stmt2.py",
-              # R50：With 语句降级（__enter__/__exit__ 正常 + setjmp 异常路径；
-              # 早退清理）。放在 lower_stmt2 之后、lower_mod 之前（gen_with 由
-              # lower_mod 的 gen_stmt_inner 分发；infer/hoist 走 lower_stmt/call）。
+              "lower_call.py", "lower_fill.py", "lower_stmt.py", "lower_raise.py",
+              "lower_stmt2.py",
+              # R50 with1：With 语句降级（__enter__/__exit__ 正常 + setjmp 异常路径；
+              # 早退清理）。放在 lower_stmt2 之后、lower_mod 之前。
               "lower_with.py",
               "lower_mod.py", "lower_mod2.py"]),
     # R45 irframe：结构化 IR 框架（IR 文本 <-> Module/Func/Block/Inst 对象模型 +
