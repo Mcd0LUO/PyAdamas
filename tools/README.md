@@ -179,6 +179,24 @@ python3 tools/jcc_audit.py /tmp/qs --callgrind /tmp/cg.out --suggest 0x5080 0x52
 padding 判负数据见 [docs/arch/89-r38-qsim14-jcc-layout.md](../docs/arch/89-r38-qsim14-jcc-layout.md)。
 
 
+## jcc_layout.py —— JCC 热分支两遍地址反馈 padding（opt-in）
+
+把 `jcc_audit.py` 的判据做成确定性两遍管线：callgrind 剖面 → 热 taken 越界 jcc 映射回
+modcache 的 `mod.s` → 在「死点」标签（前一条指令是 jmp/ret/ud2，填充不在执行路径上）
+插 `.space D,0x90`，D∈[1,32) 用重汇编重测偏移搜最优 → 缓存命中重链 → 输出等价 +
+（nop/对齐过滤后）指令序列等价校验。只 patch 生成本模块 asm；运行期 rt.o 的热分支不可达。
+R39 实测 obj_dispatch −4.4%（单点 2 字节死填充），dict_wordfreq 噪声内，静态可安全标热
+收益 <0.2% → 不做默认开关。背景/数据见
+[docs/arch/91-r39-jcc2-address-feedback.md](../docs/arch/91-r39-jcc2-address-feedback.md)。
+
+```bash
+export PYADAMAS_CACHE_DIR=/tmp/jcc2/cache   # 私有缓存：工具会原地改 mod.s/mod.o（有 .orig 备份）
+python3 tools/jcc_layout.py patch --bench bench/realistic/obj_dispatch.py     --compiler build/lead/pyadamas --cache /tmp/jcc2/cache --cg /tmp/od.cg -o /tmp/od.cand
+python3 tools/jcc_layout.py check /tmp/od.cand.base /tmp/od.cand
+cp /tmp/od.cand.base /tmp/od.copy
+python3 tools/pin_ab.py 61 auto BASE=/tmp/od.cand.base CAND=/tmp/od.cand COPY=/tmp/od.copy
+```
+
 ## irdump.cpp —— 枚举编号对照
 
 把 IR 日志里的数字对回名字。**调试优化遍时最耗时的就是这个动作**，
