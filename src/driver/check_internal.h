@@ -20,6 +20,7 @@
 
 namespace pyadamas {
 
+struct Scope;
 class TypeChecker;
 
 namespace check_detail {
@@ -55,7 +56,10 @@ void check_preload(const std::string& entry,
 
 // 把某个模块的类型检查结果压成扁平 ModuleInfo（类方法/字段按 MRO 拍平），
 // 和 build_unit 的接口导出逻辑保持一致，但不做编解码归一。
-pyadamas::ModuleInfoPtr check_build_info(pyadamas::TypeChecker& tc,
+// R53：参数从 TypeChecker& 收窄成 module_scope() 的返回值 —— 函数体只用到
+// 这一个入口（调用点 tc->module_scope() 语义不变），使本函数所在的 TU 不必
+// include typecheck/typecheck.h（结构预算：typecheck.h 传递扇入只降不升）。
+pyadamas::ModuleInfoPtr check_build_info(const pyadamas::Scope* sc,
                                          const std::string& runtime_name);
 
 // 按文件解析一个模块、建出接口；ctx.loading 负责环检测。失败时记

@@ -18,7 +18,7 @@
 
 #include "common/pa_format.h"
 #include "ir/module.h"
-#include "typecheck/typecheck.h"
+#include "typecheck/tc_state.h"
 
 namespace pyadamas {
 namespace check_detail {
@@ -26,10 +26,9 @@ namespace check_detail {
 
 // 把某个模块的类型检查结果压成扁平 ModuleInfo（类方法/字段按 MRO 拍平），
 // 和 build_unit 的接口导出逻辑保持一致，但不做编解码归一。
-pyadamas::ModuleInfoPtr check_build_info(pyadamas::TypeChecker& tc,
+pyadamas::ModuleInfoPtr check_build_info(const pyadamas::Scope* sc,
                                           const std::string& runtime_name) {
     auto info = std::make_shared<pyadamas::ModuleInfo>();
-    auto* sc = tc.module_scope();
     if (!sc) return info;
     for (auto& [name, sym] : sc->vars) {
         if (sym.ty && sym.ty->kind == pyadamas::TyKind::Class && sym.ty->cls) {

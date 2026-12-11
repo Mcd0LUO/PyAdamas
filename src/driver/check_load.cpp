@@ -99,7 +99,7 @@ pyadamas::ModuleInfoPtr check_load_file(CheckCtx& ctx, const std::string& name,
             g_check_hard_errors += static_cast<int>(contract_errors.size());
         }
         ctx.keep_alive.push_back(tc);
-        auto info = check_build_info(*tc, name);
+        auto info = check_build_info(tc->module_scope(), name);
         info->name = name;
         info->source_path = path;
         // 与 build 端同口径：接口做一次 encode→decode 归一。检查模式此前直接
