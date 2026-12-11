@@ -153,6 +153,9 @@ set(PYADAMAS_SOURCES
             src/typecheck/call_modules_json.cpp
   src/typecheck/call_method.cpp
             src/typecheck/call_method_table.cpp
+            src/typecheck/call_method_seq.cpp
+            src/typecheck/call_method_async.cpp
+            src/typecheck/call_method_native.cpp
   src/typecheck/builtin.cpp
   src/typecheck/func.cpp
   src/typecheck/classdef.cpp
@@ -321,6 +324,7 @@ src/opt/intloop.cpp
   src/ir/deps_json.cpp
   src/ir/version.cpp
   src/cimport/cimport.cpp
+            src/cimport/native_sigs.cpp
   src/cimport/cdecl.cpp
   src/cimport/cdecl_parse.cpp
   src/cimport/cdecl_types.cpp

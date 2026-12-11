@@ -1,95 +1,31 @@
 // cimport/native_sigs.h —— 声明式原生模块签名（P0：签名从 C++ 挪进数据）
 //
-// 声明文件就是 **Python 语法**的 stub（stdlib/sigs/<模块路径>.pysig）：
+// 声明文件是 **Python 语法**的 stub（stdlib/sigs/<模块路径>.pysig）。加载/解析/
+// 缓存实现集中在 cimport/native_sigs.cpp（R38b：原先是本头的 inline 实现，任何
+// 调用 class_info/class_has_method/module_info 的 TU 都要内联展开「读文件 +
+// pydecl 解析 + DeclParser + thread_local 缓存」整条链，-O2 下单个调用点就多出
+// 5–8 s 的 per-function 优化成本；下沉成外部符号后调用点只剩声明）。
 //
-//   # stdlib/sigs/time.pysig
-//   def time() -> float: pass
-//   def sleep(secs: float) -> None: pass
-//   def localtime(secs: float = -1e300) -> tuple[int, ...]: pass
-//   def strftime(*args: unknown) -> str: pass
-//   CLOCK_MONOTONIC: int = 1
-//
-//   # 约定推导出的符号不适用时用装饰器覆盖
-//   @native("pa_time_time")
-//   def now() -> float: pass
-//
-// 三个关键设计（见 docs/native-stdlib-cookbook.md）：
-//   1. **复用前端**：Lexer + Parser 是编译器自己的，注解走 typecheck 的窄接口
-//      DeclAnnotationParser（typecheck/annotation.h；内部转发到
-//      TypeChecker::parse_annotation）。
-//      这样「类型语法」全项目只有一份，新增类型不用同步第二张表。
-//   2. **native 是兜底语义**：声明里的函数没有实现，天然就是 native；
-//      运行期符号按 `pa_<module>_<name>` 约定推导（模块名的点变下划线），
-//      例外用 `@native("pa_xxx")` 覆盖。
-//   3. **路径即身份**：模块名 = 相对 stdlib/sigs/ 的路径，os/path.pysig →
-//      模块 os.path。没有任何 module 声明语句，也就没有「声明名与文件名
-//      不一致」的可能；同时 import 解析被禁止落进 sigs/ 目录
-//      （driver/modules.cpp），杜绝「把 stub 当实现」。
-//
-// 失败路径一律硬失败并打印 `<文件>:<行号>: <msg>`：签名静默缺失/静默变
-// unknown 会表现成「模块没有这个属性」或「按错的 ABI 传参」，极难查。
-//
-// 下游（RtFn 反查、ModuleInfo、builtin_sigs/lower_import 的接线）与上一版
-// 完全一致，本文件只换「读文件 → 签名结构」这一段前端。
+// 设计要点见 docs/native-stdlib-cookbook.md；新增原生类时在 .cpp 的
+// declared_class_type 里登记一行。
 #pragma once
 
-#include <cctype>
-#include <cstdint>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <filesystem>
 #include <map>
 #include <memory>
 #include <optional>
-#include <set>
 #include <string>
-#include <string_view>
-#include <unordered_map>
-#include <utility>
-#include <vector>
 
-#include "ir/ops.h"     // RtFn + rt_name()
-#include "model/module_info.h"  // ModuleInfo（P1-1a）+ TypePtr/FuncInfo/LiteralValue（经 typecheck/types.h）
-#include "cimport/pydecl.h"     // 共用声明文件前端（Lexer/Parser/AST 白名单/装饰器/字面量）
-#include "typecheck/types.h"       // TypePtr/TyKind/LiteralValue/FuncInfo（模型，必要）
-#include "typecheck/annotation.h"  // DeclAnnotationParser（窄接口；P2-3 起不再经 typecheck.h）
+#include "ir/ops.h"        // RtFn
+#include "typecheck/types.h"  // TypePtr/FuncInfoPtr/LiteralValue（模型，必要）
 #include "common/build_config.h"  // R38b：编译期 stdlib 路径（生成 TU 单点定义）
 
 namespace pyadamas {
+
+struct ModuleInfo;  // model/module_info.h（module_info() 的返回类型，指针语义即可）
+
 namespace nativesig {
 
-// ── 数据模型（与自定义语法版本逐字相同：下游一行没动）──────────────
-
-struct SigParam {
-    std::string name;
-    TypePtr ty;
-    bool kwonly = false;
-    bool has_default = false;
-    LiteralValue def;
-};
-
-struct SigFunc {
-    std::string name;         // 模块内属性名（Python 里看到的名字）
-    std::string rt_symbol;    // 运行期 C 符号（如 "pa_time_sleep"）
-    // @reject("msg")：成员存在但不可用，使用时报编译错误。
-    std::string reject_msg;
-    RtFn fn = RtFn::ListNew;  // 由 rt_symbol 反查 rt_name() 得到
-    std::vector<SigParam> pos;
-    std::vector<SigParam> kwonly;
-    bool varargs = false;
-    std::string vararg_name;
-    TypePtr vararg_ty;
-    bool kwargs = false;
-    std::string kwarg_name;
-    TypePtr kwarg_ty;
-    TypePtr ret;
-    // @ret_specialized：返回类型由调用点按实参特化（FuncInfo::ret_known=false），
-    // 与硬编码里 random.choice/sample/choices 的行为一致。
-    bool ret_specialized = false;
-    int line = 0;  // 声明所在行（诊断用）
-};
-
+// 声明的模块常量（值 + 类型）。find_const() 的返回类型，调用方会读字段。
 struct SigConst {
     std::string name;
     TypePtr ty;
@@ -628,142 +564,15 @@ struct NativeClass {
     std::map<std::string, FuncInfoPtr> methods;
 };
 
-// .pysig 的一条声明 → FuncInfo（函数/方法/构造器共用）。
-inline FuncInfoPtr make_func_info(const SigFunc& f, const std::string& qname) {
-    auto fi = std::make_shared<FuncInfo>();
-    fi->name = qname;
-    fi->native_sig = true;  // R16：check 模式缺信息时按 unknown 放行的依据
-    auto add = [&](const SigParam& p, bool kwonly) {
-        Param pp;
-        pp.name = p.name;
-        pp.ty = p.ty;
-        pp.has_default = p.has_default;
-        if (p.has_default) pp.default_lit = p.def;
-        pp.kwonly = kwonly;
-        return pp;
-    };
-    for (auto& p : f.pos) fi->pos.push_back(add(p, false));
-    for (auto& p : f.kwonly) fi->kwonly.push_back(add(p, true));
-    fi->varargs = f.varargs;
-    fi->vararg_name = f.vararg_name;
-    fi->vararg_ty = f.vararg_ty;
-    fi->kwargs = f.kwargs;
-    fi->kwarg_name = f.kwarg_name;
-    fi->kwarg_ty = f.kwarg_ty;
-    // @ret_specialized：ret 固定 unknown、ret_known=false（与硬编码路径逐字段一致）。
-    fi->ret = f.ret_specialized ? new_ty(TyKind::Unknown) : f.ret;
-    fi->ret_known = !f.ret_specialized;
-    fi->ret_specialized = f.ret_specialized;
-    return fi;
-}
-
-// 声明类的完整信息（构造器 + 方法表）。没有该类的声明返回 nullptr。
-inline const NativeClass* class_info(const std::string& module, const std::string& cls) {
-    // P1-C2：纯缓存，线程私有（返回的 NativeClass* 只在当次调用/同线程内用）。
-    static thread_local std::map<std::string, std::unique_ptr<NativeClass>> cache;
-    const std::string key = module + "." + cls;
-    if (auto it = cache.find(key); it != cache.end()) return it->second.get();
-    const ModuleSig* ms = load(module);
-    if (!ms) return nullptr;
-    const SigClass* sc = nullptr;
-    for (auto& c : ms->classes)
-        if (c.name == cls) {
-            sc = &c;
-            break;
-        }
-    if (!sc) return nullptr;
-    auto out = std::make_unique<NativeClass>();
-    out->module = module;
-    out->name = cls;
-    if (sc->has_init) out->init = make_func_info(sc->init, key);
-    for (auto& m : sc->methods) out->methods[m.name] = make_func_info(m, key + "." + m.name);
-    auto* raw = out.get();
-    cache[key] = std::move(out);
-    return raw;
-}
-
-inline bool class_has_method(const std::string& module, const std::string& cls,
-                             const std::string& method) {
-    const NativeClass* c = class_info(module, cls);
-    return c && c->methods.count(method) > 0;
-}
-
-// 声明 → ModuleInfo（签名表）。没有声明文件返回 nullptr，调用方退回硬编码。
-// 返回的对象被缓存，与 builtin_module 的旧缓存语义一致（同一 ModuleInfoPtr）。
-inline ModuleInfoPtr module_info(const std::string& module) {
-    // P1-C2：线程私有签名缓存。与 builtin_module 的线程私有缓存配套使用：
-    // 同一线程里生成的 ModuleInfo 只引用该线程解析出的 Type/FuncInfo。
-    static thread_local std::map<std::string, ModuleInfoPtr> cache;
-    auto it = cache.find(module);
-    if (it != cache.end()) return it->second;
-    const ModuleSig* ms = load(module);
-    if (!ms) return nullptr;
-    auto info = std::make_shared<ModuleInfo>();
-    info->name = ms->module;
-    info->builtin = true;
-    for (auto& f : ms->funcs) {
-        if (!f.reject_msg.empty()) {
-            info->rejects[f.name] = f.reject_msg;
-            continue;
-        }
-        // 名字按硬编码惯例带模块前缀（"random.choice"）：typecheck 的
-        // check_args 对 random./itertools./operator./collections./json. 前缀的
-        // 函数有「返回类型随实参特化」的专用分派；不带前缀会退化成 unknown。
-        auto fi = make_func_info(f, module + "." + f.name);
-        auto t = new_ty(TyKind::Func);
-        t->fn = std::move(fi);
-        info->globals[f.name] = std::move(t);
-    }
-    for (auto& c : ms->consts) info->globals[c.name] = c.ty;
-    // 原生类：类名作为构造器函数进 globals（random.Random(42)），
-    // 返回类型由编译器按类名映射（declared_class_type）；方法表由
-    // class_info() 提供，供 typecheck 的方法分派使用。
-    for (auto& c : ms->classes) {
-        FuncInfoPtr ctor;
-        if (c.has_init) {
-            ctor = make_func_info(c.init, module + "." + c.name);
-        } else {
-            ctor = std::make_shared<FuncInfo>();
-            ctor->name = module + "." + c.name;
-        }
-        ctor->ret = declared_class_type(module, c.name);
-        ctor->ret_known = true;
-        auto t = new_ty(TyKind::Func);
-        t->fn = std::move(ctor);
-        info->globals[c.name] = std::move(t);
-    }
-    cache[module] = info;
-    return info;
-}
-// 模块成员 → RtFn。没有声明 / 没有这个成员返回 nullopt（调用方继续走硬编码）。
-// 类名也算成员：取它的构造器符号（random.Random → pa_random_new）。
-inline std::optional<RtFn> func_rtfn(const std::string& module, const std::string& member) {
-    const ModuleSig* ms = load(module);
-    if (!ms) return std::nullopt;
-    if (const SigFunc* f = ms->find_func(member)) return f->fn;
-    if (const SigClass* c = ms->find_class(member); c && c->has_init) return c->init.fn;
-    return std::nullopt;
-}
-
-// 声明的模块常量（值 + 类型）。没有则 nullptr。
-inline const SigConst* find_const(const std::string& module, const std::string& member) {
-    const ModuleSig* ms = load(module);
-    if (!ms) return nullptr;
-    return ms->find_const(member);
-}
-
-// 这个模块是否由声明文件驱动（已迁移 / 新模块）。诊断与文档用。
-inline bool is_declared(const std::string& module) { return load(module) != nullptr; }
-
-// 人类可读的转储（自测与调试用；不进编译主路径）。
-inline std::string describe(const ModuleSig& ms) {
-    std::string out = "module " + ms.module + " (" + ms.path + ")\n";
-    for (auto& f : ms.funcs)
-        out += "  def " + f.name + " -> " + f.rt_symbol + " (" + std::to_string(f.pos.size()) +
-               " pos) -> ret\n";
-    for (auto& c : ms.consts) out += "  const " + c.name + "\n";
-    return out;
-}
+// ── 对外接口（实现见 cimport/native_sigs.cpp）──────────────────────────
+// 没有声明文件时一律返回 nullptr/空值，调用方退回硬编码（语义与旧内联版本逐字相同）。
+const NativeClass* class_info(const std::string& module, const std::string& cls);
+bool class_has_method(const std::string& module, const std::string& cls,
+                      const std::string& method);
+std::shared_ptr<ModuleInfo> module_info(const std::string& module);
+std::optional<RtFn> func_rtfn(const std::string& module, const std::string& member);
+const SigConst* find_const(const std::string& module, const std::string& member);
+bool is_declared(const std::string& module);
 
 }  // namespace nativesig
 }  // namespace pyadamas
