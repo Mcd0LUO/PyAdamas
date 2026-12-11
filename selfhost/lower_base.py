@@ -487,6 +487,10 @@ class IrMod:
         self.globals_n: list[str] = []
         self.globals_t: list[str] = []
         self.strings: list[str] = []
+        # R47：字符串常量池按 str/bytes 分域去重（stage0 intern_lit 的 is_bytes
+        # 标志）：同内容的 b"hello" 与 "hello" 是**两个**池项，IR 逐字节要求。
+        # 0 = str，1 = bytes。
+        self.str_bytes: list[int] = []
         # R39 G10：big 字面量池（十进制串，含符号；按首次使用去重）。
         # IR dump 不打印这个大数池（stage0 dump_ir 只打 string #N），asm 侧
         # 需要十进制串来算 limb 表，所以由 lower 通过 lower_big_pool() 传给
@@ -528,10 +532,23 @@ def gadd(m: IrMod, name: str, ty: str) -> int:
 def intern_str(m: IrMod, s: str) -> int:
     i: int = 0
     while i < len(m.strings):
-        if m.strings[i] == s:
+        if m.str_bytes[i] == 0 and m.strings[i] == s:
             return i
         i += 1
     m.strings.append(s)
+    m.str_bytes.append(0)
+    return len(m.strings) - 1
+
+
+def intern_bytes(m: IrMod, s: str) -> int:
+    # stage0 const_bytes / intern_lit(s, is_bytes=true)：与 str 池项互不去重。
+    i: int = 0
+    while i < len(m.strings):
+        if m.str_bytes[i] == 1 and m.strings[i] == s:
+            return i
+        i += 1
+    m.strings.append(s)
+    m.str_bytes.append(1)
     return len(m.strings) - 1
 
 
@@ -573,6 +590,10 @@ def is_heap(ty: str) -> bool:
         return True
     if ty == "bytes" or ty == "big" or ty == "complex":
         return True
+    # R47 B04：native 模块类/特殊结果对象（如 os.uname() 的 posix.uname_result）
+    # 是 RC 堆对象，槽/临时栈/全局按堆口径处理。
+    if ty == "posix.uname_result":
+        return True
     if ty[0:5] == "list[" or ty == "list":
         return True
     if ty[0:6] == "tuple[" or ty == "tuple":
@@ -610,10 +631,14 @@ def float_ir_text(v: float) -> str:
     # 十进制，定长/科学按「谁短用谁、平手取定长」，指数至少两位带符号。
     # 这里用 pa 的 str(float)（= CPython repr，位数与 std::format 一致）拆分
     # 出 digits/decpt 后按 to_chars 的选型规则重排。
+    # R47 B04：math.inf / math.nan 常量（stage0 IR dump 文本 "inf"/"-inf"/"nan"；
+    # 位模式见 asm_analysis.f64_bits）。
     if v != v:
-        unsup("NaN float constant")
-    if v > 1.7976931348623157e308 or v < -1.7976931348623157e308:
-        unsup("infinite float constant")
+        return "nan"
+    if v > 1.7976931348623157e308:
+        return "inf"
+    if v < -1.7976931348623157e308:
+        return "-inf"
     neg: int = 0
     x: float = v
     if v < 0.0:

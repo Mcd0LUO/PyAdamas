@@ -49,6 +49,10 @@ MOD_CONSTS: list[str] = [
     "math|pi|float|f3.141592653589793",
     "math|e|float|f2.718281828459045",
     "math|tau|float|f6.283185307179586",
+    # R47 B04：inf/nan（float("inf")/float("nan") 编码可被 float() 解析；
+    # IR 文本 "inf"/"nan"，asm 位模式在 asm_analysis.f64_bits 特判）。
+    "math|inf|float|finf",
+    "math|nan|float|fnan",
     "os|F_OK|int|i0",
     "os|X_OK|int|i1",
     "os|W_OK|int|i2",
@@ -140,6 +144,14 @@ MOD_FUNCS: list[str] = [
     "math|ldexp|pa_math_ldexp|float,int|float|,",
     "math|fma|pa_math_fma|float,float,float|float|,,",
     "math|isclose|pa_math_isclose|float,float,float,float|bool|,,f1e-09,f0.0",
+    # R47 B04：数学容器函数 / 元组返回（stage0 -O0 均为普通 rt 调用；
+    # list[float]/list[int] 实参按机器字进 %rdi，tuple 返回在 %rax）。
+    "math|fsum|pa_math_fsum|list[float]|float|",
+    "math|prod|pa_math_prod|list[int]|int|",
+    "math|dist|pa_math_dist|list[float],list[float]|float|,",
+    "math|sumprod|pa_math_sumprod|list[int],list[int]|int|,",
+    "math|frexp|pa_math_frexp|float|tuple[float, int]|",
+    "math|modf|pa_math_modf|float|tuple[float, float]|",
     "os|getcwd|pa_os_getcwd||str|",
     "os|cpu_count|pa_os_cpu_count||int|",
     "os|getpid|pa_os_getpid||int|",
@@ -162,6 +174,8 @@ MOD_FUNCS: list[str] = [
     "os|lseek|pa_os_lseek|int,int,int|int|,,",
     "os|dup|pa_os_dup|int|int|",
     "os|urandom|pa_os_urandom|int|bytes|",
+    # R47 B04：os.uname()（属性走 pa_os_uname_field(which)，见 uname_field_idx）。
+    "os|uname|pa_os_uname||posix.uname_result|",
     "os|strerror|pa_os_strerror|int|str|",
     "os|replace|pa_os_rename|str,str|None|,",
     "os.path|exists|pa_os_path_exists|str|bool|",
@@ -178,6 +192,10 @@ MOD_FUNCS: list[str] = [
     "os.path|samefile|pa_os_path_samefile|str,str|bool|,",
     "os.path|getsize|pa_os_path_getsize|str|int|",
     "os.path|getmtime|pa_os_path_getmtime|str|float|",
+    # R47 B04：元组返回的路径函数（heap tuple 返回，调用点进临时栈，
+    # 解包走既有 tuple 下标路径 index.get）。
+    "os.path|split|pa_os_path_split|str|tuple[str, str]|",
+    "os.path|splitext|pa_os_path_splitext|str|tuple[str, str]|",
     "time|time|pa_time_time||float|",
     "time|monotonic|pa_time_monotonic||float|",
     "time|perf_counter|pa_time_perf_counter||float|",
@@ -222,6 +240,9 @@ MOD_FUNCS: list[str] = [
     "net|getsockname_port|pa_net_getsockname_port|int|int|",
     "net|wait_readable|pa_net_wait_readable|int,int|bool|,i-1",
     "net|wait_writable|pa_net_wait_writable|int,int|bool|,i-1",
+    # R47 B04：元组返回的套接字函数。
+    "net|socketpair|pa_net_socketpair||tuple[int, int]|",
+    "net|recvfrom|pa_net_recvfrom|int,int|tuple[bytes, str, int]|,",
 ]
 
 # 解析结果暂存（列表形式避免 tuple；与 CLASSES 等全局表同风格）。
@@ -329,7 +350,28 @@ def mod_ty_of(s: str) -> str:
         return IR_STR
     if s == "bytes":
         return "bytes"
+    # R47 B04：声明里的容器/元组类型文本与 stage0 IR 文本逐字相同，直接透传
+    #（list[str]、tuple[str, str]、tuple[float, int] 等；值面由调用点按既有
+    # RC 口径处理：堆返回进临时栈、tuple 下标走 index.get）。
+    if len(s) > 5 and (s[0:5] == "list[" or s[0:5] == "dict["):
+        return s
+    if len(s) > 6 and s[0:6] == "tuple[":
+        return s
+    # R47 B04：native 特殊结果对象（os.uname 的 posix.uname_result）。
+    if s == "posix.uname_result":
+        return s
     return IR_NONE
+
+
+def uname_field_idx(attr: str) -> int:
+    # stage0 typecheck/expr_attr.cpp + lower/expr_assign.cpp 的 uname 字段序。
+    names: list[str] = ["sysname", "nodename", "release", "version", "machine"]
+    i: int = 0
+    while i < len(names):
+        if names[i] == attr:
+            return i
+        i += 1
+    return -1
 
 
 def mod_alias_add(bind: str, mod: str) -> None:

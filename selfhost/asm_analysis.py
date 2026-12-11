@@ -719,6 +719,13 @@ def f64_bits(txt: str) -> int:
     # IR 的 const.float 文本是 stage0 to_chars 的最短往返十进制；这里还原
     # IEEE-754 位模式（-O0 用 movabsq 立即数装 xmm）。子正规/Inf/NaN 常量
     # 本子集 fail-closed。
+    # R47 B04：const.float 的 inf/-inf/nan 文本（stage0 直接 movabsq 位模式）。
+    if txt == "nan":
+        return 0x7ff8000000000000
+    if txt == "inf":
+        return 0x7ff0000000000000
+    if txt == "-inf":
+        return -0x10000000000000
     v: float = float(txt)
     sign: int = 0
     x: float = v
