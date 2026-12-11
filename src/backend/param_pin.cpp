@@ -36,8 +36,12 @@ namespace {
 
 bool param_pin_on() {
     static const bool on = [] {
+        /* R36 收尾：默认改回 opt-in（=1 开）。R36 合并后全量 difftest 出现 27 例
+           不一致（127_bound_method 等 O2 输出垃圾值/24_async invalid temp mark），
+           二分确认由本开关引入（关闭即 0 不一致）；疑似 hoist 判据未覆盖「槽被
+           闭包/取址捕获后经调用被改写」的情形，待修判据后再翻默认。 */
         const char* v = std::getenv("PYADAMAS_ARG_HOIST");
-        return !(v != nullptr && v[0] == '0' && v[1] == '\0');
+        return (v != nullptr && v[0] == '1' && v[1] == '\0');
     }();
     return on;
 }
