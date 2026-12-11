@@ -175,6 +175,13 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
                     tag_.vreg_tag[static_cast<VReg>(v)] = tag_.n_tag_words++;
 }
 
+        // R36（PYADAMAS_ARG_HOIST）：形参入口 ABI 寄存器直通判定。必须早于
+        // assign_slot_regs（命中槽禁止提升）与序言形参落位（命中槽不落实参）。
+        // **生成器分支也要调用**：判定函数在入口处会清空上表的旧值；只在
+        // 非生成器分支调用会让生成器/协程函数带着上一个函数的 pin 表发射
+        // （R36 事故 24_async：resume 函数把槽 1 读成旧 pin 的 %rsi ——
+        // `invalid temporary stack mark`）。
+        compute_param_entry_regs(f);
         if (gen_) {
             ra_.slot_reg.assign(f.slot_ty.size(), std::string());
             // 生成器帧不提升槽位，但必须清掉上一个函数留下的浮点提升状态，
@@ -214,14 +221,14 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
             // P-A MIR（PYADAMAS_MIR=1，默认关）：函数在支持子集内时改走
             // MIR+线性扫描 RA。旧槽提升必须让路——MIR 自己用 callee-saved
             // 前缀池放值，n_saved_regs_ 由 RA 计划给出（序言按同一前缀 push）。
-            // R36（PYADAMAS_ARG_HOIST）：形参入口 ABI 寄存器直通判定。必须早于
-            // assign_slot_regs（命中槽禁止提升）与序言形参落位（命中槽不落实参）。
-            compute_param_entry_regs(f);
             if (prepare_mir(f)) {
                 ra_.slot_reg.assign(f.slot_ty.size(), std::string());
                 ra_.slot_fpidx.assign(f.slot_ty.size(), -1);
                 ra_.fp_promoted_slots.clear();
                 ra_.fp_promoted_vregs.clear();
+                // MIR 发射不读入口寄存器直通表：清空以保持「MIR 打开时与
+                // R36 之前逐字节一致」（MIR 默认关，但要保证两开关可共存）。
+                slot_entry_reg_.assign(f.slot_ty.size(), nullptr);
             } else {
                 assign_slot_regs();
             }

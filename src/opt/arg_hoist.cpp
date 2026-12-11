@@ -1,4 +1,4 @@
-// opt/arg_hoist.cpp —— R36：调用实参纯计算上提（PYADAMAS_ARG_HOIST，默认关/opt-in）
+// opt/arg_hoist.cpp —— R36：调用实参纯计算上提（PYADAMAS_ARG_HOIST，默认开；=0 逐字节回退）
 //
 // 目标形态（fib 类自递归双调用）：
 //
@@ -21,6 +21,8 @@
 //   * 链上每条指令必须纯（opt_may_raise 为假）：常量 / 只读标量槽的
 //     LoadSlot / 整数或浮点的 Bin·Un·Cmp·Convert（div·mod·int(未定) 会抛，
 //     一概不搬 —— 搬过调用会改变异常先后）；
+//   * R37：`not x` 在 x 静态类型是 unknown 时发射的是 pa_truth_unknown
+//     **运行时调用**（不是纯指令）—— 操作数类型逐个检查，unknown 拒绝；
 //   * 链上的 LoadSlot 只允许**全函数只读**的 int/bool 形参槽（无 StoreSlot /
 //     SlotAddr / 运行时写槽），这样跨调用搬动不会读到不同值；
 //   * 链上其它操作数必须在块内、且在目标点（块内第一个调用）之前已定义；
@@ -44,12 +46,13 @@ namespace {
 // 开关（默认开；=0 逐字节回退）。与后端形参寄存器直通共用 PYADAMAS_ARG_HOIST。
 bool arg_hoist_on() {
     static const bool on = [] {
-        /* R36 收尾：默认改回 opt-in（=1 开）。R36 合并后全量 difftest 出现 27 例
-           不一致（127_bound_method 等 O2 输出垃圾值/24_async invalid temp mark），
-           二分确认由本开关引入（关闭即 0 不一致）；疑似 hoist 判据未覆盖「槽被
-           闭包/取址捕获后经调用被改写」的情形，待修判据后再翻默认。 */
+        /* R37：判据修复后翻回默认开（=0 逐字节回退）。R36 的 27 例 difftest
+           误编译根因有三类（docs/arch/85-r36-fib.md §6）：①形参入口寄存器被
+           块内临时池借用（混合 ABI 形参落在 %r8/%r9）；②入口寄存器表在生成器
+           函数上不重置（生成器 resume 读到上一个函数的 pin）；③load 上提到
+           块首后「第一个破坏点」按 load 处计算，使用点在破坏点之后也放行。 */
         const char* v = std::getenv("PYADAMAS_ARG_HOIST");
-        return (v != nullptr && v[0] == '1' && v[1] == '\0');
+        return !(v != nullptr && v[0] == '0' && v[1] == '\0');
     }();
     return on;
 }
@@ -90,6 +93,15 @@ bool arg_hoist_inst_ok(const Inst& in, const IRFunction& fn,
         case IrOp::Bin:
         case IrOp::Un:
             if (opt_may_raise(in, &fn)) return false;
+            // `not unknown` 的发射是 pa_truth_unknown 运行时调用（不是纯指令）；
+            // 上提一个调用会改变调用顺序/临时栈观察点，直接拒绝。操作数取
+            // 静态类型：Un 的结果类型恒为 bool，只看结果会把这种形态放过去。
+            {
+                TypePtr at = (in.a != kNoReg && static_cast<size_t>(in.a) < fn.vreg_ty.size())
+                                 ? fn.vreg_ty[static_cast<size_t>(in.a)]
+                                 : nullptr;
+                if (!at || at->kind == TyKind::Unknown) return false;
+            }
             return arg_hoist_int_bool(in.ty) || (in.ty && ir_is_float(in.ty));
         case IrOp::Convert:
             if (opt_may_raise(in, &fn)) return false;
