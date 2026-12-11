@@ -237,6 +237,10 @@ GENERIC_RTS: list[str] = ["pa_str_concat", "pa_list_append", "pa_str_method",
 # R49：unknown 域的 str()/repr()（普通 ABI：一个指针实参，返回新堆串）。
 GENERIC_RTS.append("pa_str_any")
 GENERIC_RTS.append("pa_repr_any")
+# R49：dict 打印（键/值列表物化 + 异构 dict 的运行期 repr）。
+GENERIC_RTS.append("pa_dict_keys")
+GENERIC_RTS.append("pa_dict_values")
+GENERIC_RTS.append("pa_repr_dict_any")
 
 
 def module_has_unknown_vreg(m: Module) -> int:
@@ -275,6 +279,22 @@ def module_has_unknown_vreg(m: Module) -> int:
         for t in f.vtypes:
             if t.find("unknown") >= 0:
                 return 1
+    # R49：依赖存活堆索引的 runtime 入口（stage0 ir_module_needs_unknown_index
+    # 的 registry_rtfn 白名单子集）：dict keys/values 的混合种类探针、unknown
+    # 域打印/repr/RC 都要查索引 —— 出现即保留索引（否则 asm 多发
+    # pa_disable_unknown_index，asm 不逐字节）。
+    regs: list[str] = ["pa_dict_keys", "pa_dict_values", "pa_dict_items",
+                       "pa_print_any", "pa_print_any_repr", "pa_repr_any",
+                       "pa_rc_temp_unknown"]
+    for f in m.funcs:
+        for bb in f.blocks:
+            for ins in bb.insts:
+                if ins.op == "call.rt":
+                    ri: int = 0
+                    while ri < len(regs):
+                        if ins.rt == regs[ri]:
+                            return 1
+                        ri += 1
     return 0
 
 

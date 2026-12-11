@@ -584,6 +584,8 @@ def gen_print(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             e_call_rt_void(m, f, "pa_print_str", [bs])
         elif ty_is_tuple_ty(aty) == 1 or ty_is_list_ty(aty) == 1:
             gen_print_seq(m, f, v, aty, ty_is_tuple_ty(aty))
+        elif ty_is_dict_ty(aty) == 1:
+            gen_print_dict(m, f, v, aty)
         elif aty == "bytes":
             # stage0 print_value：bytes → pa_print_bytes(v)。
             e_call_rt_void(m, f, "pa_print_bytes", [v])
@@ -653,6 +655,9 @@ def gen_print_elem(m: IrMod, f: IrFn, ev: int, ety: str) -> None:
         if ty_is_tuple_ty(ety) == 1:
             gen_print_seq(m, f, ev, ety, 1)
             return
+        if ty_is_dict_ty(ety) == 1:
+            gen_print_dict(m, f, ev, ety)
+            return
         if ety == IR_NONE:
             e_call_rt_void(m, f, "pa_print_none", [])
             return
@@ -694,10 +699,61 @@ def print_elem_ok(ety: str) -> int:
         return 1
     if ty_is_list_ty(ety) == 1 or ty_is_tuple_ty(ety) == 1:
         return 1
+    if ty_is_dict_ty(ety) == 1:
+        return 1
     if ety == IR_NONE or ety == "bytes":
         return 1
     return 0
 
+
+def gen_print_dict(m: IrMod, f: IrFn, v: int, aty: str) -> None:
+    # 复刻 stage0 lower/print_seq.cpp print_dict(-O0 IR)：{key: value, ...}。
+    # 键/值都按 repr 语义；未知元素域走 pa_repr_dict_any（运行期探针分派）。
+    ps: list[str] = ty_split_top(aty[5:len(aty) - 1])
+    if len(ps) != 2:
+        unsup("print(" + aty + ")")
+    kt: str = ps[0]
+    vt: str = ps[1]
+    if kt == "unknown" or vt == "unknown":
+        sun: int = e_call_rt(m, f, "pa_repr_dict_any", IR_STR, [v])
+        rc_temp_push_borrowed(m, f, sun)
+        e_call_rt_void(m, f, "pa_print_str", [sun])
+        return
+    e_call_rt_void(m, f, "pa_print_str", [e_const_str(m, f, intern_str(m, "{"))])
+    keys: int = e_call_rt(m, f, "pa_dict_keys", "list[" + kt + "]", [v])
+    rc_temp_push_borrowed(m, f, keys)
+    vals: int = e_call_rt(m, f, "pa_dict_values", "list[" + vt + "]", [v])
+    rc_temp_push_borrowed(m, f, vals)
+    idx: int = fn_slot_new(f, IR_INT)
+    e_store_slot(m, f, idx, e_const_int(m, f, 0))
+    nv: int = e_len(m, f, keys)
+    cond: int = fn_new_block(f, "print.each.cond")
+    bodyb: int = fn_new_block(f, "print.each.body")
+    comma: int = fn_new_block(f, "print.each.comma")
+    elem: int = fn_new_block(f, "print.each.elem")
+    end: int = fn_new_block(f, "print.each.end")
+    e_jump(m, f, cond)
+    fn_switch(f, cond)
+    more_v: int = e_cmp(m, f, "lt", e_load_slot(m, f, idx, IR_INT), nv)
+    e_branch(m, f, more_v, bodyb, end)
+    fn_switch(f, bodyb)
+    nz_v: int = e_cmp(m, f, "gt", e_load_slot(m, f, idx, IR_INT), e_const_int(m, f, 0))
+    e_branch(m, f, nz_v, comma, elem)
+    fn_switch(f, comma)
+    e_call_rt_void(m, f, "pa_print_str", [e_const_str(m, f, intern_str(m, ", "))])
+    e_jump(m, f, elem)
+    fn_switch(f, elem)
+    ev: int = e_index_get(m, f, keys, e_load_slot(m, f, idx, IR_INT), kt)
+    iv: int = e_load_slot(m, f, idx, IR_INT)
+    gen_print_elem(m, f, ev, kt)
+    e_call_rt_void(m, f, "pa_print_str", [e_const_str(m, f, intern_str(m, ": "))])
+    vv: int = e_index_get(m, f, vals, iv, vt)
+    gen_print_elem(m, f, vv, vt)
+    inc: int = e_bin(m, f, "add", e_load_slot(m, f, idx, IR_INT), e_const_int(m, f, 1))
+    e_store_slot(m, f, idx, inc)
+    e_jump(m, f, cond)
+    fn_switch(f, end)
+    e_call_rt_void(m, f, "pa_print_str", [e_const_str(m, f, intern_str(m, "}"))])
 
 def gen_print_seq(m: IrMod, f: IrFn, v: int, aty: str, is_tuple: int) -> None:
     # 复刻 stage0 lower/print_seq.cpp 的 print_seq(-O0 IR)：
