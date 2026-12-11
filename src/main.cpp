@@ -453,16 +453,11 @@ static bool setup_program(Program& prog, const std::string& path,
                          "E4003");
             return 2;
         }
-        // -O3（0.847）：默认打开三类实测非负的 opt-in 改动——inline_opt、
-        // borrow_opt、str_iadd（loop_opt 推荐子集本就是默认）；显式 =0 仍可逐项关。
-        // 不进的：RA_OPT（混合收益）、LOOP_OPT bit2（向量化灾难）、语义性开关
-        //（type_tags/lang_gaps/fast_math）、以及运行期 GC 开关（非编译期）。
+        // -O3（0.847）：默认打开实测非负的 opt-in 改动——borrow_opt、str_iadd
+        //（loop_opt 推荐子集本就是默认；inline_opt R52 起改为 -O2 默认，见下）；
+        // 显式 =0 仍可逐项关。不进的：RA_OPT（混合收益）、LOOP_OPT bit2（向量化
+        // 灾难）、语义性开关（type_tags/lang_gaps/fast_math）、以及运行期 GC 开关。
         const bool o3 = opt_level >= 3;
-        auto gate = [o3](const char* name) {
-            const char* e = std::getenv(name);
-            if (!e) return o3;
-            return std::string_view(e) != "0" && e[0] != 0;
-        };
         // callee-saved 提升增强（PYADAMAS_RA_OPT，默认关）：0.847 实测收益混合
         //（nqueens -1.0%% 变差、b1 +0.1%% 变好，44 案合计中性），**不进 -O3**，
         // 需要时显式 PYADAMAS_RA_OPT=1。参与缓存失效。
@@ -527,8 +522,15 @@ static bool setup_program(Program& prog, const std::string& path,
             // 6.77M → 85.8M 指令），不进 O3；开发期 A/B 用显式 PYADAMAS_LOOP_OPT=7。
             prog.loop_opt = 3;
         }
-        // 内联/devirt 深化：PYADAMAS_INLINE_OPT=1 开启（O3 默认开），参与缓存失效。
-        prog.inline_opt = gate("PYADAMAS_INLINE_OPT");
+        // 内联/devirt 深化：**R52 起 -O2 默认开**（R51 生产 A/B：12+6 基准里
+        // 只有 fib 稳定 −7.5%（self_unroll P3），其余 17 例 ±0.5% 噪声；O3 原本
+        // 就默认开）。显式 PYADAMAS_INLINE_OPT=0 仍可关（=0 的产物与默认化前逐字节
+        // 一致，A/B 逃生门保留）。参与缓存失效（cg 指纹已登记）。
+        prog.inline_opt = [&] {
+            if (const char* e = std::getenv("PYADAMAS_INLINE_OPT"))
+                return std::string_view(e) != "0" && e[0] != '\0';
+            return opt_level >= 2;
+        }();
         // 只读借用槽细化：**R14 起 -O2 默认开**（R14 修掉 print 锁/flush 被
         // classify_rt 判 Bad 导致整函数跳过借用分析的问题后，12 基准 Ir ±0、
         // obj_dispatch −49%、dict_wordfreq −7.3%；difftest/suite/ASan 全绿）。

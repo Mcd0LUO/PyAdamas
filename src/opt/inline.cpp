@@ -776,17 +776,28 @@ bool rewrite_direct_calls(IRModule& m, IRFunction& fn,
 // （白名单外的指令一律拒绝）。每个自调用点用展开前快照内联一层，克隆体
 // 里的自调用保留为 call —— 调用计数降至 ~1/3（每次调用做 3 个节点的工作），
 // 代码增长 ≤3× 且 ≤64 条。traceback 语义透明：这类函数抛不出 Python 异常；
-// 栈深度减半（极端深度下栈溢出崩溃点后移，opt-in 门控默认关，文档记录）。
-bool self_unroll_function(IRModule& m, IRFunction& fn, int fi) {
+// 栈深度减半（极端深度下栈溢出崩溃点后移；R52 起随 INLINE_OPT 在 -O2 默认开，
+// 显式 PYADAMAS_INLINE_OPT=0 可关）。
+// layer≥2（R52 实验，PYADAMAS_SELF_UNROLL_LAYERS=2，默认 1 = 上面单层行为逐字节
+// 不变）：对已单层展开的函数再展开一层（界见函数内 max_*），12 基准里只有 fib
+// 命中（sites 2→4、n 16→46）；fib 调用计数再降 ~3.5×，墙钟 −21%。
+bool self_unroll_function(IRModule& m, IRFunction& fn, int fi, int layer) {
     (void)m;
     if (fn.is_generator || fn.env_slot >= 0 || fn.has_handlers || !fn.eh_regions.empty())
         return false;
-    if (fn.blocks.empty() || fn.blocks.size() > 3) return false;
+    // layer=1（默认）：原判据（≤3 块 / ≤24 条 / ≤2 点 / n×sites≤64），语料里只有
+    // fib 形状命中。layer=2（R52 实验）：对已单层展开的函数再展开一层，4 个残余
+    // 自调用点、克隆体后 ~52 条指令，界放宽到 ≤12 块 / ≤96 条 / ≤4 点 / 384。
+    const size_t max_blocks = layer >= 2 ? 12 : 3;
+    const size_t max_sites = layer >= 2 ? 4 : 2;
+    const int max_inst = layer >= 2 ? 96 : 24;
+    const int max_growth = layer >= 2 ? 384 : 64;
+    if (fn.blocks.empty() || fn.blocks.size() > max_blocks) return false;
     // rewrite_direct_calls 把递归 Call 直调化后留下的死 LoadGlobal 还在块里
     //（末尾 fold_all 才 DCE）：先清一遍，白名单扫描才看到的是活指令。
     dce_function(fn);
     const int n = function_inst_count(fn);
-    if (n > 24) return false;
+    if (n > max_inst) return false;
     auto scalar = [](const TypePtr& t) {
         return t && (t->kind == TyKind::Int || t->kind == TyKind::Bool);
     };
@@ -817,12 +828,12 @@ bool self_unroll_function(IRModule& m, IRFunction& fn, int fi) {
             }
         }
     }
-    if (sites.empty() || sites.size() > 2) return false;
-    if (n * static_cast<int>(sites.size()) > 64) return false;
+    if (sites.empty() || sites.size() > max_sites) return false;
+    if (n * static_cast<int>(sites.size()) > max_growth) return false;
     static const bool dbg = std::getenv("PYADAMAS_INLINE_DBG") != nullptr;
     if (dbg)
-        std::fprintf(stderr, "[unroll] %s sites=%zu n=%d\n", fn.name.c_str(),
-                     sites.size(), n);
+        std::fprintf(stderr, "[unroll] %s layer=%d sites=%zu n=%d\n", fn.name.c_str(),
+                     layer, sites.size(), n);
 
     // 快照先于一切改写：inline_at 读 callee 的同时在改 fn，自内联必须解耦。
     // 倒序内联（后位点先做），前面的位点下标不受块插入/尾部搬移影响。

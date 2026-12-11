@@ -55,7 +55,9 @@ bool inline_calls_in_function(IRModule& m, IRFunction& fn, int fi,
 bool rewrite_direct_calls(IRModule& m, IRFunction& fn,
                           const std::unordered_map<int, int>& gfunc);
 // INLINE_OPT P3：纯标量自递归单层展开（严格界）。见 opt/inline.cpp。
-bool self_unroll_function(IRModule& m, IRFunction& fn, int fi);
+// layer=1 为原单层展开；layer=2 是 R52 实验的「再展开一层」（界放宽，只命中
+// 已单层展开过的 fib 形状；默认层数 1 时行为/产物与改动前逐字节相同）。
+bool self_unroll_function(IRModule& m, IRFunction& fn, int fi, int layer = 1);
 
 bool licm_function(IRFunction& fn, size_t n_globals);
 // RC 冗余消除：删掉互相抵消的 temp/temp_take 对。

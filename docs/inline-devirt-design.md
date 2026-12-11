@@ -1,6 +1,7 @@
 # 去虚拟化深化 + 函数内联扩展（0.337 预留，dv1 分支）
 
-> 门控 `PYADAMAS_INLINE_OPT=0/1` **默认 0**。flag-off 生成 asm 逐字节不变。
+> 门控 `PYADAMAS_INLINE_OPT=0/1`：**R52 起 -O2 默认开**（-O0/-O1 关）。显式 `=0`
+> 关时生成 asm 与默认化前逐字节相同（A/B 逃生门）。
 > 测量先行：perf annotate 取证（基线 615fbe0 / 0.336，绑核 24，-O2）→ 选优化 →
 > abbench 交替 A/B 定生死。本文档随实现更新实测节。
 
@@ -59,7 +60,7 @@ annotate 证实守卫链 ~10%（lea/cmp/je ×3 + vtable 装载），其余头部
 （守卫直调）对本案**预期收益 ≈ 0**——叶子内联比直调更彻底。本轮仍实现
 「非叶子小方法守卫直调」作为通用 OO 能力（其它用例可能受益），如实测量。
 
-## 2. 本轮实现（全部 PYADAMAS_INLINE_OPT 门控，默认关）
+## 2. 本轮实现（全部 PYADAMAS_INLINE_OPT 门控；R52 起 -O2 默认开，`=0` 关）
 
 - **P0 调用入口对齐修复（v2，布局保持式）**：.p2align 填充字节**原样保留**，
   只在对齐后加 .LfNe 别名；call/FuncAddr/vtable/静态闭包/shim 经 entry_ref()

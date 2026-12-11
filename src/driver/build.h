@@ -92,7 +92,7 @@ struct Program {
     // 整数循环优化（PYADAMAS_LOOP_OPT，默认 0 全关）：改变 IR 优化结果，
     // 同样必须写进模块缓存清单参与失效。位掩码见 opt/opt.h。
     int loop_opt = 0;
-    // 内联/devirt 深化（PYADAMAS_INLINE_OPT，默认 0 关）：改变 IR 优化与
+    // 内联/devirt 深化（PYADAMAS_INLINE_OPT，R52 起 -O2 默认开、显式 =0 关）：改变 IR 优化与
     // 代码生成结果，必须写进模块缓存清单参与失效。
     bool inline_opt = false;
     // 只读借用槽细化（PYADAMAS_BORROW_OPT，默认 0 关）：改变 IR 与代码生成

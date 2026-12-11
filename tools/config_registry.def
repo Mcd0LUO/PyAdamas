@@ -126,7 +126,8 @@ PYADAMAS_GUARD_SPEC | env | stable | on | 1 | key | - | 入口 ILV 守卫的「�
 PYADAMAS_GUARD_COLD | env | experimental | on | 1 | key | - | 递归栈守卫冷路径化（R27）：序言热路径改为「安全 fall-through + 越界跳函数末尾冷块 call pa_recursion_guard + jmp 回入口」，消除旧形态 `jae 1f`（每次调用都 taken、跳过内联 call）的分支；**只给自递归函数**（IR 有 call.direct 指向自己），其余函数序言逐字节不变。fib Ir 95.52M 不变、pin-min 18.1→16.4ms（pa/Go 1.08→0.93）；=0 逐字节回退
 PYADAMAS_GUARD_SPEC_ENTRY | env | experimental | off | 1 | key | - | GUARD_SPEC 的「第二入口」版（R17）：同样证「不变检查」在递归自调用点成立，但不复制热循环体 —— 在函数末尾追加保留检查所需的纯计算副本 + 保留检查链，后端发一份 prologue 副本作为第二入口跳进去（热体地址与基线相同）；=1 实测 nqueens Ir 与 R16 克隆体同量级（−8% 级）且墙钟不再回退，默认关（opt-in）；关时产物逐字节不变
 PYADAMAS_INLINE_LIST | env | experimental | off | 1 | key | docs/experiment-switches.md | call.rt pa_list_get/pa_list_set 的内联下标快路径（R2 容器内联实验，backend/inline_containers.cpp；门控关逐字节不变）
-PYADAMAS_INLINE_OPT | env | experimental | off（-O3 开） | 1 | key | docs/experiment-switches.md | 内联/devirt 深化
+PYADAMAS_INLINE_OPT | env | experimental | on（R52 起 -O2 亦开；=0 关） | 1 | key | docs/experiment-switches.md | 内联/devirt 深化（self_unroll P3 + devirt P2 + 入口对齐）
+PYADAMAS_SELF_UNROLL_LAYERS | env | experimental | 1（默认单层；=2 为 R52 fib 专项实验） | 1 | key | docs/experiment-switches.md | self_unroll 展开层数（只影响已单层展开的纯标量自递归函数，12 基准里仅 fib）
 PYADAMAS_INLINE_STRDICT | env | stable | on | 1 | key | docs/experiment-switches.md | R4b：dict[str,标量]/set[str] 专用快入口（chash + 开放寻址探测内联；调用点形状收窄，回落尾调用化）；默认开，=0 回退通用入口
 PYADAMAS_INLINE_NONNEG | env | experimental | on | 1 | key | - | R15 内联体克隆时保留降级期 vreg 非负标记（常数取模走无符号魔数、少 abs/符号还原/余数修正 ~9 条/轮）；默认开，=0 逐字节回退（内联副本不带标记）
 PYADAMAS_INT_TESTFUSE | env | experimental | on | 1 | key | docs/arch/43-r8-testfuse.md | 零值测试的掩码运算整条免发：`x & M` / `x % 2^k` 的结果只被紧邻的 `cmp.eq/ne ..., 0`+branch 用于零值判定时，改发一条 `testq $M, x`（collatz `if n % 2 == 0` 每轮 3 条并成 1 条）；默认开，=0 产物逐字节回退
