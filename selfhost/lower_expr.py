@@ -276,6 +276,12 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             rt: str = expr_type(m, env, n.kids[1])
             if op == "+" and lt == IR_STR and rt == IR_STR:
                 return IR_STR
+            if lt == "big" or rt == "big":
+                if op == "&" or op == "|" or op == "^" or op == "<<" or op == ">>":
+                    if is_fp_ty_l(lt) == 1 or is_fp_ty_l(rt) == 1:
+                        unsup("bitwise op on float")
+                    return "big"
+                return arith_ty(lt, rt, op)
             if is_num_ty(lt) == 0 or is_num_ty(rt) == 0:
                 unsup("binary op " + op + " on non-int")
             if op == "&" or op == "|" or op == "^" or op == "<<" or op == ">>":
@@ -347,6 +353,8 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             op = head_args(h)
             ot: str = expr_type(m, env, n.kids[0])
             if op == "-":
+                if ot == "big":
+                    return "big"
                 if ot == IR_FLOAT:
                     return IR_FLOAT
                 if ot != IR_INT and ot != IR_BOOL:
@@ -355,6 +363,8 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             if op == "not":
                 return IR_BOOL
             if op == "~":
+                if ot == "big":
+                    return "big"
                 if ot != IR_INT and ot != IR_BOOL:
                     unsup("unary ~ on non-int")
                 return IR_INT
@@ -429,6 +439,9 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             if cnm == "len" or cnm == "len_bytes":
                 return IR_INT
             if cnm == "int":
+                ib0: list[Node] = maybe_grp(n, "args:")
+                if len(ib0) == 1 and expr_type(m, env, ib0[0]) == "big":
+                    return "big"
                 return IR_INT
             if cnm == "float":
                 return IR_FLOAT
@@ -521,6 +534,65 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
 
 
 # ── 表达式降级（返回 vreg）────────────────────────────────────────────
+def is_u64_const_leaf(n: Node) -> int:
+    # stage0 typecheck 把「big 上下文里的 u64 大字面量」改写成 CK::Big
+    # （十进制按无符号值；位模式当 i64 会带负号）。
+    if n.kind != "LEAF" or n.head[0:9] != "Constant(":
+        return 0
+    inner: str = const_inner(n.head)
+    if len(inner) > 3 and inner[len(inner) - 3:] == "u64":
+        return 1
+    return 0
+
+
+def gen_big_ann_value(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    # AnnAssign 的 big 标注走 stage0 语法层脱糖（desugar fold_big_ann）：
+    #   * 整型字面量 → Constant(big <正十进制>)；
+    #   * 负字面量 → UnaryOp(- Constant(big <绝对值>))（再走 pa_big_neg）；
+    #   * 正号字面量 → Constant(big <正十进制>)（折叠后无 UnaryOp）。
+    # 这与「调用实参/字段赋值/return」的 typed literal 不同（那边一元节点定型
+    # 后操作数仍是 int，要 const.int + pa_big_from_i64），所以单独一份。
+    if is_int_const_leaf(n) == 1:
+        return e_const_big(m, f, big_norm_dec(const_inner(n.head)))
+    if is_u64_const_leaf(n) == 1:
+        # u64 大字面量在 big 标注下按无符号值改写为 CK::Big。
+        return e_const_big(m, f, big_norm_dec(const_inner(n.head)))
+    if n.kind == 'BIN' and n.head[0:8] == 'UnaryOp(' and len(n.kids) == 1 and is_int_const_leaf(n.kids[0]) == 1:
+        op: str = head_args(n.head)
+        lit: str = const_inner(n.kids[0].head)
+        if op == '-':
+            vb: int = e_const_big(m, f, big_norm_dec(lit))
+            rb: int = e_call_rt(m, f, 'pa_big_neg', 'big', [vb])
+            rc_temp_push(m, f, rb)
+            return rb
+        if op == '+':
+            return e_const_big(m, f, big_norm_dec(lit))
+    return gen_expr(m, f, env, n)
+
+
+def gen_big_value(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    # stage0 typed literal（accept_literal_into 目标 Big）的直接值：
+    #   * 普通整型字面量 → const.big #十进制（lower_constant 的 ct->Big 分支）；
+    #   * 一元 +/- 的整型字面量：accept_literal_into 只给一元节点定型，操作数
+    #     仍是 int → const.int 后按 pa_big_from_i64 加宽，取负走 pa_big_neg；
+    #   * 其余表达式 → 正常 gen_expr（调用方按需 coerce）。
+    if is_int_const_leaf(n) == 1:
+        return e_const_big(m, f, big_norm_dec(const_inner(n.head)))
+    if is_u64_const_leaf(n) == 1:
+        return e_const_big(m, f, big_norm_dec(const_inner(n.head)))
+    if n.kind == 'BIN' and n.head[0:8] == 'UnaryOp(':
+        op: str = head_args(n.head)
+        if (op == '-' or op == '+') and len(n.kids) == 1 and is_int_const_leaf(n.kids[0]) == 1:
+            v: int = e_const_int(m, f, int(const_inner(n.kids[0].head)))
+            bv: int = big_from_i64(m, f, v)
+            if op == '-':
+                r: int = e_call_rt(m, f, 'pa_big_neg', 'big', [bv])
+                rc_temp_push(m, f, r)
+                return r
+            return bv
+    return gen_expr(m, f, env, n)
+
+
 def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     # stage0 lower_expr 入口：表达式节点行号 > 0 时改写 cur_line（单行语句里
     # 等于语句行；f-string 内嵌表达式由 gen_joined 临时设成 1）。
@@ -558,8 +630,8 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             if len(inner) > 1 and inner[0] == "b" and (inner[1] == chr(34) or inner[1] == chr(39)):
                 return e_const_str_ty(m, f, intern_str(m, decode_bytes_inner(inner[2:len(inner) - 1])), "bytes")
             if inner[0:4] == "big ":
-                # G10 后续：const.big 需要 .Lbig 常量池与 asm 侧大数编码。
-                unsup("big constant literal")
+                # R39 G10（P3）：parser/desugar 产出的超 u64 字面量。
+                return e_const_big(m, f, big_norm_dec(inner[4:len(inner)]))
             if len(inner) > 3 and inner[len(inner) - 3:] == "u64":
                 return e_const_int_ty(m, f, parse_u64_text(inner[0:len(inner) - 3]), "u64")
             if inner.find(".") >= 0 or inner.find("e") >= 0:
@@ -652,20 +724,33 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if h[0:8] == "UnaryOp(":
             op: str = head_args(h)
             if op == "-":
-                v: int = gen_expr(m, f, env, n.kids[0])
                 ot0: str = expr_type(m, env, n.kids[0])
+                if ot0 == "big":
+                    vb: int = gen_expr(m, f, env, n.kids[0])
+                    rb: int = e_call_rt(m, f, "pa_big_neg", "big", [vb])
+                    rc_temp_push(m, f, rb)
+                    return rb
+                v: int = gen_expr(m, f, env, n.kids[0])
                 if ot0 == IR_FLOAT:
                     return e_un_neg(m, f, v, IR_FLOAT)
                 return e_un_neg(m, f, v, IR_INT)
             if op == "~":
-                v2: int = gen_expr(m, f, env, n.kids[0])
                 ot2: str = expr_type(m, env, n.kids[0])
+                if ot2 == "big":
+                    v2b: int = gen_expr(m, f, env, n.kids[0])
+                    r2b: int = e_call_rt(m, f, "pa_big_not", "big", [v2b])
+                    rc_temp_push(m, f, r2b)
+                    return r2b
+                v2: int = gen_expr(m, f, env, n.kids[0])
                 if ot2 != IR_INT and ot2 != IR_BOOL:
                     unsup("unary ~ on non-int")
                 return e_un_bitnot(m, f, v2)
             if op == "not":
-                v3: int = gen_expr(m, f, env, n.kids[0])
                 ot3: str = expr_type(m, env, n.kids[0])
+                v3: int = gen_expr(m, f, env, n.kids[0])
+                if ot3 == "big":
+                    # stage0 truth_bool(big) → pa_big_truth 再接 un.not。
+                    return e_un_not(m, f, truth_val(m, f, env, v3, ot3))
                 if ot3 != IR_INT and ot3 != IR_BOOL:
                     unsup("unary not on " + ot3)
                 return e_un_not(m, f, v3)
@@ -774,6 +859,67 @@ def gen_dict_literal(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     return d
 
 
+def big_bin_rt(op: str) -> str:
+    if op == "+":
+        return "pa_big_add"
+    if op == "-":
+        return "pa_big_sub"
+    if op == "*":
+        return "pa_big_mul"
+    if op == "//":
+        return "pa_big_floordiv"
+    if op == "%":
+        return "pa_big_mod"
+    if op == "**":
+        return "pa_big_pow"
+    if op == "&":
+        return "pa_big_and"
+    if op == "|":
+        return "pa_big_or"
+    if op == "^":
+        return "pa_big_xor"
+    if op == "<<":
+        return "pa_big_lshift"
+    if op == ">>":
+        return "pa_big_rshift"
+    if op == "/":
+        return "pa_big_truediv"
+    unsup("big binary op " + op)
+    return ""
+
+
+def gen_big_binop(m: IrMod, f: IrFn, env: Env, n: Node, op: str,
+                  lt: str, rt: str) -> int:
+    # stage0 lower_big_binary：两侧先求值，再按 AST 类型逐个加宽到 big；
+    # 运算全走 pa_big_*（真除 / 是 pa_big_truediv，结果 float）。
+    rty: str = arith_ty(lt, rt, op)
+    exp: str = m.expect
+    m.expect = ""
+    at: str = lt
+    bt: str = rt
+    a: int = -1
+    b: int = -1
+    if is_u64_const_leaf(n.kids[0]) == 1 and lt == "u64":
+        at = "big"
+        a = gen_big_value(m, f, env, n.kids[0])
+    else:
+        a = gen_expr(m, f, env, n.kids[0])
+    if is_u64_const_leaf(n.kids[1]) == 1 and rt == "u64":
+        bt = "big"
+        b = gen_big_value(m, f, env, n.kids[1])
+    else:
+        b = gen_expr(m, f, env, n.kids[1])
+    m.expect = exp
+    fn: str = big_bin_rt(op)
+    a = coerce(m, f, a, at, "big")
+    b = coerce(m, f, b, bt, "big")
+    if rty == IR_FLOAT:
+        return e_call_rt(m, f, fn, IR_FLOAT, [a, b])
+    r: int = e_call_rt(m, f, fn, "big", [a, b])
+    rc_temp_push(m, f, r)
+    return r
+
+
 def gen_binop(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     op: str = head_args(n.head)
     kind: str = ""
@@ -811,6 +957,8 @@ def gen_binop(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         v1: int = e_bin_ty(m, f, "add", IR_STR, a1, b1)
         rc_temp_push(m, f, v1)
         return v1
+    if lt == "big" or rt == "big":
+        return gen_big_binop(m, f, env, n, op, lt, rt)
     if is_num_ty(lt) == 0 or is_num_ty(rt) == 0:
         unsup("binary op " + op + " on non-int")
     rty: str = arith_ty(lt, rt, op)
@@ -820,6 +968,63 @@ def gen_binop(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     a = coerce(m, f, a, lt, rty)
     b = coerce(m, f, b, rt, rty)
     return e_bin_ty(m, f, kind, rty, a, b)
+
+
+def gen_big_compare(m: IrMod, f: IrFn, env: Env, n: Node, kind: str,
+                    lt: str, rt: str) -> int:
+    # stage0 compare_ops：big/big、big/int 走 pa_big_cmp；big/float 用精确
+    # 混比 pa_big_cmp_f64（NaN=-2，序比较再与「!= -2」取 and）。
+    exp: str = m.expect
+    m.expect = ""
+    ct_a: str = lt
+    ct_b: str = rt
+    a: int = -1
+    b: int = -1
+    if is_u64_const_leaf(n.kids[0]) == 1 and lt == "u64":
+        ct_a = "big"
+        a = gen_big_value(m, f, env, n.kids[0])
+    else:
+        a = gen_expr(m, f, env, n.kids[0])
+    if is_u64_const_leaf(n.kids[1]) == 1 and rt == "u64":
+        ct_b = "big"
+        b = gen_big_value(m, f, env, n.kids[1])
+    else:
+        b = gen_expr(m, f, env, n.kids[1])
+    m.expect = exp
+    if lt == IR_FLOAT or rt == IR_FLOAT:
+        lb: int = 0
+        if lt == "big":
+            lb = 1
+        bv: int = -1
+        fv: int = -1
+        if lb == 1:
+            bv = a
+            fv = b
+        else:
+            bv = b
+            fv = a
+        cv: int = e_call_rt(m, f, "pa_big_cmp_f64", IR_INT, [bv, fv])
+        zero: int = e_const_int(m, f, 0)
+        if kind == "eq" or kind == "ne":
+            return e_cmp(m, f, kind, cv, zero)
+        ordk: str = kind
+        if lb == 0:
+            if kind == "lt":
+                ordk = "gt"
+            elif kind == "le":
+                ordk = "ge"
+            elif kind == "gt":
+                ordk = "lt"
+            elif kind == "ge":
+                ordk = "le"
+        c1: int = e_cmp(m, f, ordk, cv, zero)
+        neg2: int = e_const_int(m, f, -2)
+        c2: int = e_cmp(m, f, "ne", cv, neg2)
+        return e_bin_ty(m, f, "and", IR_BOOL, c1, c2)
+    a = coerce(m, f, a, ct_a, "big")
+    b = coerce(m, f, b, ct_b, "big")
+    cv2: int = e_call_rt(m, f, "pa_big_cmp", IR_INT, [a, b])
+    return e_cmp(m, f, kind, cv2, e_const_int(m, f, 0))
 
 
 def gen_compare(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
@@ -853,6 +1058,8 @@ def gen_compare(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         a0: int = gen_expr(m, f, env, n.kids[0])
         b0: int = gen_expr(m, f, env, n.kids[1])
         return e_cmp(m, f, kind, a0, b0)
+    if lt == "big" or rt == "big":
+        return gen_big_compare(m, f, env, n, kind, lt, rt)
     if is_num_ty(lt) == 0 or is_num_ty(rt) == 0:
         unsup("comparison on non-int")
     cty: str = IR_INT
@@ -928,6 +1135,9 @@ def truth_val(m: IrMod, f: IrFn, env: Env, v: int, ty: str) -> int:
     # 后端对堆类型发 `cmpq $0, (%rax)`（测 +0 的 len），空串为假。
     if ty == IR_STR:
         return v
+    if ty == "big":
+        # stage0 truth_bool：big → pa_big_truth（零为假）。
+        return e_call_rt(m, f, "pa_big_truth", IR_BOOL, [v])
     unsup("truth value of " + ty)
     return v
 
@@ -1162,6 +1372,11 @@ def gen_print(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             e_call_rt_void(m, f, "pa_print_f64", [v])
         elif aty == "u64":
             e_call_rt_void(m, f, "pa_print_u64", [v])
+        elif aty == "big":
+            # stage0 print_value：big → pa_big_str + push_temp + print_str。
+            bs: int = e_call_rt(m, f, "pa_big_str", IR_STR, [v])
+            rc_temp_push(m, f, bs)
+            e_call_rt_void(m, f, "pa_print_str", [bs])
         else:
             unsup("print(" + aty + ")")
         e_store_slot(m, f, first, e_const_int(m, f, 0))
@@ -1457,8 +1672,14 @@ def gen_construct(m: IrMod, f: IrFn, env: Env, ci: Cls, n: Node) -> int:
             # R39：构造实参里的空 list 字面量按 __init__ 形参类型定型。
             expw4: str = m.expect
             m.expect = ci.init_ptys[i]
-            aty: str = expr_type(m, env, args[i])
-            av4: int = gen_expr(m, f, env, args[i])
+            aty: str = ""
+            av4: int = -1
+            if ci.init_ptys[i] == "big":
+                aty = "big"
+                av4 = gen_big_value(m, f, env, args[i])
+            else:
+                aty = expr_type(m, env, args[i])
+                av4 = gen_expr(m, f, env, args[i])
             m.expect = expw4
             if aty != ci.init_ptys[i]:
                 if not (aty == IR_BOOL and ci.init_ptys[i] == IR_INT):
@@ -1491,8 +1712,14 @@ def gen_cls_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
         # 与 append 的实参期望类型同款）。
         expw: str = m.expect
         m.expect = want[i + 1]
-        aty: str = expr_type(m, env, args[i])
-        av: int = gen_expr(m, f, env, args[i])
+        aty: str = ""
+        av: int = -1
+        if want[i + 1] == "big":
+            aty = "big"
+            av = gen_big_value(m, f, env, args[i])
+        else:
+            aty = expr_type(m, env, args[i])
+            av = gen_expr(m, f, env, args[i])
         m.expect = expw
         if aty != want[i + 1]:
             if not (aty == IR_BOOL and want[i + 1] == IR_INT):
@@ -1860,6 +2087,9 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             av9s: int = gen_expr(m, f, env, args9[0])
             base9: int = e_const_int(m, f, 10)
             return e_call_rt(m, f, "pa_str_to_i64", IR_INT, [av9s, base9])
+        if at9 == "big":
+            # stage0 builtin_text.cpp：int(big) 是恒等（big 类型原样返回）。
+            return gen_expr(m, f, env, args9[0])
         if at9 != IR_INT and at9 != IR_BOOL and at9 != IR_FLOAT:
             unsup("int() on " + at9)
         av9: int = gen_expr(m, f, env, args9[0])
@@ -1875,6 +2105,9 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             # R39：float(str) → pa_str_to_f64(s)（返回值在 %xmm0）。
             av10s: int = gen_expr(m, f, env, args10[0])
             return e_call_rt(m, f, "pa_str_to_f64", IR_FLOAT, [av10s])
+        if at10 == "big":
+            av10b: int = gen_expr(m, f, env, args10[0])
+            return e_call_rt(m, f, "pa_big_to_f64", IR_FLOAT, [av10b])
         if at10 != IR_INT and at10 != IR_BOOL and at10 != IR_FLOAT:
             # R39 G2：str→float 在 stage0 是 pa_str_to_f64 运行时调用。
             if at10 != IR_STR:
@@ -1947,6 +2180,12 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if len(args11) != 1:
             unsup("str argument count")
         at11: str = expr_type(m, env, args11[0])
+        if at11 == "big":
+            # stage0 convert_to Big→Str：pa_big_str（新堆串 + 临时栈）。
+            av11b: int = gen_expr(m, f, env, args11[0])
+            r11b: int = e_call_rt(m, f, "pa_big_str", IR_STR, [av11b])
+            rc_temp_push(m, f, r11b)
+            return r11b
         if at11 != IR_STR and at11 != IR_FLOAT and at11 != IR_INT and at11 != IR_BOOL:
             unsup("str() on " + at11)
         av11: int = gen_expr(m, f, env, args11[0])
@@ -2095,8 +2334,12 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         # R39：空 list 字面量实参按形参类型定型（stage0 typed_literal 口径）。
         expw3: str = m.expect
         m.expect = want[i]
-        atys.append(expr_type(m, env, args[i]))
-        argvs.append(gen_expr(m, f, env, args[i]))
+        if want[i] == "big":
+            atys.append("big")
+            argvs.append(gen_big_value(m, f, env, args[i]))
+        else:
+            atys.append(expr_type(m, env, args[i]))
+            argvs.append(gen_expr(m, f, env, args[i]))
         m.expect = expw3
         i += 1
     # stage0：实参全部求值后再按位置 coerce 到形参类型（-O0 指令序）。

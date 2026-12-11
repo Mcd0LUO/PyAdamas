@@ -1340,10 +1340,16 @@ def cut_at_main(text, where):
 
 
 def build_pa_compiler(stage0, work):
+    # R39 split1：自举源文件按声明顺序拼合（显式文件列表，禁止 glob 排序）：
+    #   parser.py → asm_parse/-_analysis/-_emit/asm.py（切掉 main）→
+    #   lower_base/-_expr/-_stmt → pa_compiler.py。
     parts = []
-    for name in ("parser.py", "asm.py"):
-        parts.append(cut_at_main(read_text(os.path.join(SELFHOST, name)), name))
-    parts.append(read_text(os.path.join(SELFHOST, "lower.py")))
+    parts.append(cut_at_main(read_text(os.path.join(SELFHOST, "parser.py")), "parser.py"))
+    for name in ("asm_parse.py", "asm_analysis.py", "asm_emit.py"):
+        parts.append(read_text(os.path.join(SELFHOST, name)))
+    parts.append(cut_at_main(read_text(os.path.join(SELFHOST, "asm.py")), "asm.py"))
+    for name in ("lower_base.py", "lower_expr.py", "lower_stmt.py"):
+        parts.append(read_text(os.path.join(SELFHOST, name)))
     parts.append(read_text(os.path.join(SELFHOST, "pa_compiler.py")))
     src = "".join(parts)
     src_path = os.path.join(work, "pa_compiler_src.py")

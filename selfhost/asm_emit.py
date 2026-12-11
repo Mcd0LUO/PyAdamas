@@ -227,6 +227,15 @@ def gen_const(st: EmitState, f: Func, ins: Inst) -> None:
         move_to(st, d, "%rax")
 
 
+def gen_const_big(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
+    # backend/big.cpp gen_const_big：leaq .Lbig<k>(%rip) → dst；静态永生对象
+    # 借用语义（与 const.str 同），不 push_temp。tags 门控在含 big 的模块关闭。
+    if ins.sidx >= len(m.bigs):
+        fail("const.big without big literal pool (asm IR mode; use --canonical)")
+    emit2(st, "leaq", ".Lbig" + str(ins.sidx) + "(%rip)", "%rax")
+    move_to(st, dst_mop(f, st, ins.dst), "%rax")
+
+
 def gen_load_slot(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     sop: str = slot_mop(f, ins.sidx)
     if st.dst_loc == "" and ins.dst >= 0 and f.use_count[ins.dst] == 1 and f.cross_block[ins.dst] == 0:
@@ -1309,6 +1318,18 @@ GENERIC_RTS: list[str] = ["pa_str_concat", "pa_list_append", "pa_str_method",
                         # R39：len_bytes（str/bytes 的 UTF-8 字节长度）与
                         # int(str) 的字符串解析 pa_str_to_i64(s, base)。
                         "pa_len_bytes", "pa_str_to_i64", "pa_str_to_f64",
+                        # R39 G10（P3 big）：指针/整数实参走整型寄存器，返回值
+                        # 按 dst 静态类型落 %rax/%xmm0（与 stage0 call_rt.cpp
+                        # 的 gen_rt_iN / gen_rt_i1f1 分组一致）。f64 实参的特例
+                        # （pa_big_from_f64 / pa_big_cmp_f64）在下面单独发。
+                        "pa_big_from_i64", "pa_big_from_u64", "pa_big_to_i64",
+                        "pa_big_to_f64", "pa_big_from_str", "pa_big_truth",
+                        "pa_big_neg", "pa_big_not", "pa_big_abs", "pa_big_str",
+                        "pa_big_add", "pa_big_sub", "pa_big_mul",
+                        "pa_big_floordiv", "pa_big_mod", "pa_big_pow",
+                        "pa_big_truediv", "pa_big_cmp", "pa_big_and",
+                        "pa_big_or", "pa_big_xor", "pa_big_lshift",
+                        "pa_big_rshift",
                         # R37 G15（部分）：raise 的异常值构造/抛出是普通 rt 调用。
                         "pa_exc_value_new", "pa_raise_value_from",
                         # R38 G15：零开销异常（表驱动）的运行时调用全是普通 ABI；
@@ -1327,6 +1348,49 @@ def module_has_unknown_vreg(m: Module) -> int:
         for t in f.vtypes:
             if t == "unknown":
                 return 1
+    return 0
+
+
+def module_has_big(m: Module) -> int:
+    # stage0 load_program：mentions_big = 源码里出现 big（任一模块命中 →
+    # 整程序 needs_dynamic_big → needs_unknown_index，入口不再发
+    # pa_disable_unknown_index）。canonical 单文件编译按 IR 特征判定：big
+    # 类型出现在全局/槽/形参/返回/vreg，或存在 const.big。
+    i: int = 0
+    while i < len(m.global_tys):
+        if m.global_tys[i] == "big":
+            return 1
+        i += 1
+    f: Func = Func(0, "", "", [], [], [])
+    fi: int = 0
+    while fi < len(m.funcs):
+        f = m.funcs[fi]
+        if f.ret == "big":
+            return 1
+        pi: int = 0
+        while pi < len(f.params):
+            if f.params[pi].ty == "big":
+                return 1
+            pi += 1
+        si: int = 0
+        while si < len(f.slot_ty):
+            if f.slot_ty[si] == "big":
+                return 1
+            si += 1
+        vi: int = 0
+        while vi < len(f.vtypes):
+            if f.vtypes[vi] == "big":
+                return 1
+            vi += 1
+        bi: int = 0
+        while bi < len(f.blocks):
+            ii: int = 0
+            while ii < len(f.blocks[bi].insts):
+                if f.blocks[bi].insts[ii].op == "const.big":
+                    return 1
+                ii += 1
+            bi += 1
+        fi += 1
     return 0
 
 
@@ -1488,6 +1552,26 @@ def gen_call_rt(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         # 放进 %rax（GR0），不占普通实参位，直接搬到第一个整型实参寄存器。
         emit2(st, "movq", "%rax", "%rdi")
         emit1(st, "call", ins.rt)
+        return
+    if ins.rt == "pa_big_from_f64":
+        # backend GenRtF1：double 实参在 %xmm0；返回 big* 在 %rax。
+        emit2(st, "movsd", src_mop(f, st, ins.uses[0]), "%xmm0")
+        emit1(st, "call", ins.rt)
+        if ins.dst >= 0 and f.use_count[ins.dst] > 0:
+            dbf: str = dst_mop(f, st, ins.dst)
+            if dbf != "%rax":
+                emit2(st, "movq", "%rax", dbf)
+        return
+    if ins.rt == "pa_big_cmp_f64":
+        # backend GenRtI1F1：实参 0 big* 走 %rdi，实参 1 double 走 %xmm0；
+        # 返回值 int64 在 %rax。
+        emit2(st, "movq", src_mop(f, st, ins.uses[0]), ARG_REGS[0])
+        emit2(st, "movsd", src_mop(f, st, ins.uses[1]), "%xmm0")
+        emit1(st, "call", ins.rt)
+        if ins.dst >= 0 and f.use_count[ins.dst] > 0:
+            dbc: str = dst_mop(f, st, ins.dst)
+            if dbc != "%rax":
+                emit2(st, "movq", "%rax", dbc)
         return
     if is_print_rt(ins.rt) == 1 or rt_is_generic(ins.rt) == 1:
         callee: str = ins.rt

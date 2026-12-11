@@ -100,6 +100,8 @@ def gen_inst(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         else:
             emit2(st, "leaq", ".Lstr" + str(ins.sidx) + "(%rip)", "%rax")
         move_to(st, dst_mop(f, st, ins.dst), "%rax")
+    elif ins.op == "const.big":
+        gen_const_big(st, m, f, ins)
     elif ins.op == "load.global":
         emit2(st, "movq", global_sym(m, ins.gidx) + "(%rip)", "%rax")
         move_to(st, dst_mop(f, st, ins.dst), "%rax")
@@ -692,6 +694,9 @@ def field_heap_of(m: Module, t: str) -> int:
         return 0
     if tt == "str":
         return 1
+    if tt == "big":
+        # R39 G10：big 字段是 8 字节 RC 堆指针（dtor/gcrel 口径与 str 同）。
+        return 1
     if tt[0:5] == "list[" or tt[0:5] == "dict[" or tt[0:5] == "type[":
         return 1
     i: int = 0
@@ -1187,6 +1192,53 @@ def emit_eh_tables(st: EmitState) -> None:
         emit(st, "DW.ref.pa_personality:")
         emit(st, "\t.quad pa_personality")
 
+def big_limbs(dec: str) -> list[int]:
+    # backend/big.cpp big_literal_limbs：十进制串（可带负号）→ 基 2^32 小端
+    # limb。返回 [nd, limb0, limb1, ...]：nd 为带符号 limb 数（与 rt_big.c
+    # 的 PyAdamasBig.nd 同口径），limbs 是 uint32 值。pa int 是 i64：
+    # limb*10+carry < 2^36，安全。
+    t: str = dec
+    neg: int = 0
+    if len(t) > 0 and t[0] == "-":
+        neg = 1
+        t = t[1:]
+    elif len(t) > 0 and t[0] == "+":
+        t = t[1:]
+    limbs: list[int] = []
+    i: int = 0
+    while i < len(t):
+        c: str = t[i]
+        if c == "_":
+            i += 1
+            continue
+        digit: int = ord(c) - 48
+        if digit < 0 or digit > 9:
+            fail("bad big literal decimal: " + dec)
+        carry: int = digit
+        k: int = 0
+        while k < len(limbs):
+            cur: int = limbs[k] * 10 + carry
+            limbs[k] = cur & 0xFFFFFFFF
+            carry = cur >> 32
+            k += 1
+        while carry > 0:
+            limbs.append(carry & 0xFFFFFFFF)
+            carry = carry >> 32
+        i += 1
+    while len(limbs) > 0 and limbs[len(limbs) - 1] == 0:
+        limbs.pop()
+    out: list[int] = []
+    if neg == 1:
+        out.append(0 - len(limbs))
+    else:
+        out.append(len(limbs))
+    k = 0
+    while k < len(limbs):
+        out.append(limbs[k])
+        k += 1
+    return out
+
+
 def emit_module(m: Module) -> list[str]:
     st: EmitState = EmitState(0)
     path: str = m.srcpath
@@ -1216,6 +1268,26 @@ def emit_module(m: Module) -> list[str]:
         emit(st, "\t.ascii \"" + asm_escape_bytes(s) + "\"")
         emit(st, "\t.byte 0")
         i += 1
+    if len(m.bigs) > 0:
+        # P3 big 字面量：永生 BigInt 静态对象，RC 头/limb 与 rt_big.c 一致。
+        emit(st, "\t.section .data.rel.ro,\"aw\",@progbits")
+        i = 0
+        while i < len(m.bigs):
+            bl: list[int] = big_limbs(m.bigs[i])
+            emit(st, "\t.align 8")
+            emit(st, "\t.quad 0")
+            emit(st, "\t.quad 0")
+            emit(st, "\t.long 0x80000000")
+            emit(st, "\t.long " + str(32 + (len(bl) - 1) * 4))
+            emit(st, "\t.long 9")
+            emit(st, "\t.long 0")
+            emit(st, ".Lbig" + str(i) + ":")
+            emit(st, "\t.quad " + str(bl[0]))
+            j: int = 1
+            while j < len(bl):
+                emit(st, "\t.long " + str(bl[j]))
+                j += 1
+            i += 1
     emit(st, "\t.section .data.rel.ro,\"aw\",@progbits")
     emit(st, "\t.align 8")
     emit(st, ".Lstrtab:")
@@ -1223,7 +1295,12 @@ def emit_module(m: Module) -> list[str]:
     while i < len(m.strings):
         emit(st, q(".Lstr" + str(i)))
         i += 1
-    if len(m.strings) == 0:
+    # big 字面量与 str 共用登记表（pa_register_literals 按 RC 头登记）。
+    i = 0
+    while i < len(m.bigs):
+        emit(st, q(".Lbig" + str(i)))
+        i += 1
+    if len(m.strings) == 0 and len(m.bigs) == 0:
         emit(st, "\t.quad 0")
     emit(st, "\t.bss")
     emit(st, "\t.align 8")
@@ -1320,10 +1397,12 @@ def emit_module(m: Module) -> list[str]:
     emit(st, "\tmovq %rbp, %rdx")
     emit(st, "\tcall pa_gc_init")
     emit(st, "\tcall pa_rc_stats_init")
-    if len(m.cls_names) == 0 and module_has_unknown_vreg(m) == 0:
+    if len(m.cls_names) == 0 and module_has_unknown_vreg(m) == 0 and module_has_big(m) == 0:
+        # stage0：big 模块令 needs_dynamic_big=true → needs_unknown_index=true，
+        # 入口不发 pa_disable_unknown_index（未知域探针要查存活堆索引）。
         emit(st, "\tcall pa_disable_unknown_index")
     emit(st, "\tleaq .Lstrtab(%rip), %rdi")
-    emit(st, "\tmovq $" + str(len(m.strings)) + ", %rsi")
+    emit(st, "\tmovq $" + str(len(m.strings) + len(m.bigs)) + ", %rsi")
     emit(st, "\tcall pa_register_literals")
     emit(st, "\tcall pa_static_strs_init")
     if m.has_named_classes == 1:

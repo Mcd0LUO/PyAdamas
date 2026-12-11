@@ -142,6 +142,11 @@ class Module:
         self.globals: list[str] = globals_
         self.strings: list[str] = strings
         self.pubs: list[int] = pubs
+        # R39 G10：big 字面量十进制池（IR dump 不含该表，canonical 路径由
+        # lower_big_pool() 在进程内传入；ir 模式为空 → const.big fail-closed）。
+        self.bigs: list[str] = []
+        # IR dump 的 global 行带类型（big 判定需要；stage0 mentions_big 口径）。
+        self.global_tys: list[str] = []
         self.funcs: list[Func] = funcs
         self.srcpath: str = ""
         self.defnames: list[str] = []
@@ -1050,6 +1055,9 @@ def parse_inst(raw: str, typ: str, line: int) -> Inst:
     func: int = -1
     if op == "const.str":
         sidx = int(toks[1][1:])
+    elif op == "const.big":
+        # '%N = const.big #K'（R39 G10）：K 指向 lower 的 big 十进制池。
+        sidx = int(toks[1][1:])
     elif op == "const.float":
         ival = f64_bits(toks[1])
     elif op == "const.int":
@@ -1238,6 +1246,7 @@ def parse_ir(path: str) -> Module:
     text: str = read_ir_text(path)
     lines: list[str] = text.split("\n")
     globals_: list[str] = []
+    globals_tys: list[str] = []
     strings: list[str] = []
     pubs: list[int] = []
     funcs: list[Func] = []
@@ -1286,6 +1295,8 @@ def parse_ir(path: str) -> Module:
         if len(ln) > 7 and ln[0:7] == "global ":
             toks: list[str] = split_ws(ln)
             globals_.append(toks[2])
+            gty: list[str] = []
+            globals_tys.append(toks[4] if len(toks) > 4 else "")
             i += 1
             continue
         if len(ln) > 7 and ln[0:7] == "string ":
@@ -1405,6 +1416,7 @@ def parse_ir(path: str) -> Module:
             continue
         i += 1
     m: Module = Module(globals_, strings, pubs, funcs)
+    m.global_tys = globals_tys
     m.cls_names = cls_names
     m.cls_nfields = cls_nfields
     m.cls_vtables = cls_vtables
