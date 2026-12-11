@@ -40,6 +40,13 @@ constexpr int kNScratch = 4;
 const char* const kWin64BlockTemps[] = {"%r8", "%r9"};
 constexpr int kNWin64BlockTemps = 2;
 
+// caller-saved 变量池（PYADAMAS_RA_CALLER）：只在无调用区域里承载跨块
+// 整型 vreg。SysV 只给 r10/r11 —— block_temps 只借 r8/r9，两者不交叠；
+// 这 4 个都是易失寄存器，所以分配器只在 vreg 的活跃区段完全不含「会写
+// r10/r11 的指令」时使用（判据见 backend/regalloc_temp.cpp）。
+const char* const kSysVVarCaller[] = {"%r11"};
+constexpr int kNSysVVarCaller = 1;
+
 const TargetABI kX86_64SysV{
     "x86_64-sysv",
     kSysVArgInt, 6,
@@ -62,6 +69,7 @@ const TargetABI kX86_64SysV{
     "_setjmp",
     "_longjmp",
     "%rcx",
+    kSysVVarCaller, kNSysVVarCaller,
 };
 
 const TargetABI kX86_64Win64{
@@ -83,6 +91,7 @@ const TargetABI kX86_64Win64{
     "pa_win_setjmp",
     "pa_win_longjmp",
     "%r10",
+    nullptr, 0,
 };
 
 const TargetABI* g_current = &kX86_64SysV;

@@ -36,6 +36,19 @@ static bool bt_p0a_on() {
     return on;
 }
 
+// PYADAMAS_RA_BT_LOADSLOT（默认开；=0 回退旧判据）：多次使用的 load.slot
+// 结果也参与块内临时寄存器分配。单次使用的 load.slot 有块内别名机制
+//（整条装载不发），不抢寄存器；但多使用时别名不了，落栈后每个使用点都
+// 要重载 —— 典型如「list 指针同时喂 len 与另一次取值」，块内临时寄存器
+// 能把这组重载全部省掉。
+static bool ra_bt_loadslot_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_RA_BT_LOADSLOT");
+        return v != nullptr && v[0] == '1' && v[1] == '\0';
+    }();
+    return on;
+}
+
 bool AsmGen::temp_reg_op_ok(const Inst& in) const {
         const bool p0a_fix = bt_p0a_on();
         switch (in.op) {
@@ -255,8 +268,14 @@ void AsmGen::assign_block_temp_regs() {
                     vt->kind == TyKind::Optional)
                     continue;
                 IrOp op = def_inst[v]->op;
-                // LoadSlot 有自己的别名机制；常量可以延迟成立即数，不用占寄存器。
-                if (op == IrOp::LoadSlot || op == IrOp::ConstInt || op == IrOp::ConstNone)
+                // 常量可以延迟成立即数，不用占寄存器。
+                if (op == IrOp::ConstInt || op == IrOp::ConstNone) continue;
+                // LoadSlot：单次使用走块内别名（整条装载不发）；多次使用时
+                // 别名不了，落栈后每个使用点都要重载 → 交给块内临时寄存器。
+                if (op == IrOp::LoadSlot &&
+                    (!ra_bt_loadslot_on() ||
+                     (static_cast<size_t>(v) < use_count_.size() &&
+                      use_count_[static_cast<size_t>(v)] <= 1)))
                     continue;
                 ranges.push_back(Range{d, last_use[v], static_cast<VReg>(v)});
             }
@@ -346,6 +365,18 @@ static bool ra_slot_alias_on() {
     static const bool on = [] {
         const char* v = std::getenv("PYADAMAS_RA_SLOTALIAS");
         return !(v != nullptr && v[0] == '0' && v[1] == '\0');
+    }();
+    return on;
+}
+
+// PYADAMAS_RA_CALLER（默认开；=0 逐字节回退）：caller-saved 变量池。
+// 跨块整型 vreg 在 callee-saved 池排满后不再一律落栈：若它的整条活跃区段
+// 都在「不含会写 %r10/%r11 的指令」的区域里，就分配 caller-saved 变量池
+// 寄存器（SysV r10/r11，见 TargetABI::var_caller）而不落栈。
+static bool ra_caller_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_RA_CALLER");
+        return v != nullptr && v[0] == '1' && v[1] == '\0';
     }();
     return on;
 }
@@ -525,6 +556,214 @@ void AsmGen::assign_global_vreg_regs() {
             if (used > 0)
                 block_temp_pool_.erase(block_temp_pool_.begin(),
                                        block_temp_pool_.begin() + used);
+        }
+        // ── caller-saved 变量池：无调用区域（PYADAMAS_RA_CALLER，默认开）──
+        //
+        // callee-saved 池（6 个，整型槽先按活跃区间分配）排满后，剩余的最热
+        // 跨块整型 vreg 一律落栈。但它们中的一部分整条活跃区段都在「不含
+        // 调用、也不含借 %r10/%r11 的发射序列」的区域里（典型：循环前置块
+        // 算出的 list data 指针，循环体无调用、每轮读一次）；SysV 的
+        // %r10/%r11 在无调用区域里是自由的（块内临时池只借 %r8/%r9），
+        // 放进去就不必每次使用都从栈重载。
+        //
+        // 安全条件（保守、充分）：vreg 单定义；类型确定 int/bool（非 GC 根、
+        // 无 RC 语义）；从定义块出发到**每个**使用块的**每条**路径上都没有
+        //「会写 caller 池寄存器」的指令（块级 must 分析）。这类指令 = 不满足
+        // temp_reg_op_ok 的指令（调用/整数除模/容器分配/虚拟调用…，其发射
+        // 序列借用 %r10/%r11）与字符串比较（快路径把 data 指针装进 %r10/%r11
+        // 逐字节比较）。handler/生成器函数在本函数入口已整段挡掉。
+        if (ra_caller_on() && ci < cands.size() && target_abi().n_var_caller > 0) {
+            const int nb = static_cast<int>(f_->blocks.size());
+            // 1) 块级「破坏 caller 池」标记。
+            auto clob = [&](const Inst& in) {
+                if (!temp_reg_op_ok(in)) return true;
+                if (in.op != IrOp::Cmp) return false;
+                auto nonnum = [&](VReg r) {
+                    if (r == kNoReg || static_cast<size_t>(r) >= nv) return false;
+                    TypePtr t = f_->vreg_ty[static_cast<size_t>(r)];
+                    return !(t && (t->kind == TyKind::Int || t->kind == TyKind::Bool ||
+                                   t->kind == TyKind::Float));
+                };
+                return nonnum(in.a) || nonnum(in.b);
+            };
+            std::vector<uint8_t> block_clob(static_cast<size_t>(nb), 0);
+            for (int b = 0; b < nb; ++b)
+                for (const auto& in : f_->blocks[static_cast<size_t>(b)].insts)
+                    if (clob(in)) {
+                        block_clob[static_cast<size_t>(b)] = 1;
+                        break;
+                    }
+            // 2) CFG 后继/前驱（与 assign_vreg_slots 同口径）。
+            std::vector<std::vector<int>> succ(static_cast<size_t>(nb)),
+                preds(static_cast<size_t>(nb));
+            for (int b = 0; b < nb; ++b) {
+                const auto& insts = f_->blocks[static_cast<size_t>(b)].insts;
+                auto add = [&](int t) {
+                    if (t >= 0 && t < nb) {
+                        succ[static_cast<size_t>(b)].push_back(t);
+                        preds[static_cast<size_t>(t)].push_back(b);
+                    }
+                };
+                if (insts.empty()) {
+                    if (b + 1 < nb) add(b + 1);
+                    continue;
+                }
+                const Inst& last = insts.back();
+                switch (last.op) {
+                    case IrOp::Jump: add(last.target); break;
+                    case IrOp::Branch: add(last.target); add(last.target2); break;
+                    case IrOp::Return:
+                    case IrOp::GenYield:
+                    case IrOp::GenAwait:
+                    case IrOp::GenRethrow:
+                    case IrOp::GenDone: break;
+                    default: add(b + 1); break;
+                }
+            }
+            // 3) 剩余候选里挑 int/bool、还没分配位置的。
+            std::vector<int> rem;
+            std::vector<int> rem_idx(nv, -1);
+            for (size_t k = ci; k < cands.size(); ++k) {
+                const int v = cands[k].v;
+                if (v < 0 || static_cast<size_t>(v) >= nv) continue;
+                if (!vreg_reg_[static_cast<size_t>(v)].empty()) continue;
+                if (global_imm_.contains(static_cast<VReg>(v))) continue;
+                TypePtr vt = f_->vreg_ty[static_cast<size_t>(v)];
+                if (!vt || (vt->kind != TyKind::Int && vt->kind != TyKind::Bool))
+                    continue;
+                // LoadSlot/常量定义的值放栈上本来就能被使用点直接当内存操作数
+                //（或延迟成立即数），放寄存器不省指令；浅拷贝还会掩盖真正
+                // 需要寄存器的计算值（E1 的 data 指针是 field.load 定义）。
+                const int db = def_block_[static_cast<size_t>(v)];
+                if (db < 0) continue;
+                bool copy_def = false;
+                for (const auto& in : f_->blocks[static_cast<size_t>(db)].insts)
+                    if (in.dst == static_cast<VReg>(v) &&
+                        (in.op == IrOp::LoadSlot || in.op == IrOp::ConstInt ||
+                         in.op == IrOp::ConstNone)) {
+                        copy_def = true;
+                        break;
+                    }
+                if (copy_def) continue;
+                rem_idx[static_cast<size_t>(v)] = static_cast<int>(rem.size());
+                rem.push_back(v);
+            }
+            if (!rem.empty()) {
+                // 4) 一次扫描：每个候选的定义块/定义次数/使用块。
+                std::vector<int> dcount(rem.size(), 0), dblk(rem.size(), -1);
+                std::vector<std::vector<int>> ublk(rem.size());
+                std::vector<int> stamp(rem.size(), -1);
+                for (int b = 0; b < nb; ++b) {
+                    for (const auto& in : f_->blocks[static_cast<size_t>(b)].insts) {
+                        auto use = [&](VReg r) {
+                            if (r == kNoReg || static_cast<size_t>(r) >= nv) return;
+                            const int ri = rem_idx[static_cast<size_t>(r)];
+                            if (ri < 0) return;
+                            if (stamp[static_cast<size_t>(ri)] == b) return;
+                            stamp[static_cast<size_t>(ri)] = b;
+                            ublk[static_cast<size_t>(ri)].push_back(b);
+                        };
+                        use(in.a);
+                        use(in.b);
+                        use(in.c);
+                        for (VReg r : in.args) use(r);
+                        if (in.dst != kNoReg && static_cast<size_t>(in.dst) < nv) {
+                            const int ri = rem_idx[static_cast<size_t>(in.dst)];
+                            if (ri >= 0) {
+                                ++dcount[static_cast<size_t>(ri)];
+                                dblk[static_cast<size_t>(ri)] = b;
+                            }
+                        }
+                    }
+                }
+                // 5) 每个不同定义块算一次「从该块出发 must-clean」的块状态。
+                //    out[b] = 从 def 块入口到 b 出口的每条路径都无破坏指令。
+                //    回到 def 块的路径按「def 会重新定义」处理（out[def] 固定
+                //    为 def 块自身是否干净），这正是单定义 SSA 的性质。
+                std::vector<int> seen_def;
+                std::vector<std::vector<uint8_t>> reg_reach, reg_out;
+                auto region = [&](int d) -> size_t {
+                    for (size_t i = 0; i < seen_def.size(); ++i)
+                        if (seen_def[i] == d) return i;
+                    std::vector<uint8_t> reach(static_cast<size_t>(nb), 0);
+                    std::vector<int> work{d};
+                    reach[static_cast<size_t>(d)] = 1;
+                    while (!work.empty()) {
+                        const int b = work.back();
+                        work.pop_back();
+                        for (int s2 : succ[static_cast<size_t>(b)])
+                            if (!reach[static_cast<size_t>(s2)]) {
+                                reach[static_cast<size_t>(s2)] = 1;
+                                work.push_back(s2);
+                            }
+                    }
+                    std::vector<uint8_t> out(static_cast<size_t>(nb), 0);
+                    for (int b = 0; b < nb; ++b)
+                        out[static_cast<size_t>(b)] =
+                            static_cast<uint8_t>(reach[static_cast<size_t>(b)]);
+                    out[static_cast<size_t>(d)] =
+                        block_clob[static_cast<size_t>(d)] ? 0 : 1;
+                    bool chg = true;
+                    while (chg) {
+                        chg = false;
+                        for (int b = 0; b < nb; ++b) {
+                            if (!reach[static_cast<size_t>(b)] || b == d) continue;
+                            bool any = false, must = true;
+                            for (int p : preds[static_cast<size_t>(b)])
+                                if (reach[static_cast<size_t>(p)]) {
+                                    any = true;
+                                    if (!out[static_cast<size_t>(p)]) {
+                                        must = false;
+                                        break;
+                                    }
+                                }
+                            const uint8_t v2 =
+                                (any && must && !block_clob[static_cast<size_t>(b)]) ? 1 : 0;
+                            if (v2 != out[static_cast<size_t>(b)]) {
+                                out[static_cast<size_t>(b)] = v2;
+                                chg = true;
+                            }
+                        }
+                    }
+                    seen_def.push_back(d);
+                    reg_reach.push_back(std::move(reach));
+                    reg_out.push_back(std::move(out));
+                    return seen_def.size() - 1;
+                };
+                // 6) 按 weight 顺序（cands 已排序）分配 caller 池，一值一寄存器。
+                int nc_used = 0;
+                for (size_t k = ci; k < cands.size() && nc_used < target_abi().n_var_caller;
+                     ++k) {
+                    const int v = cands[k].v;
+                    if (v < 0 || static_cast<size_t>(v) >= nv) continue;
+                    const int ri = rem_idx[static_cast<size_t>(v)];
+                    if (ri < 0) continue;
+                    if (dcount[static_cast<size_t>(ri)] != 1 ||
+                        dblk[static_cast<size_t>(ri)] < 0)
+                        continue;
+                    if (ublk[static_cast<size_t>(ri)].empty()) continue;
+                    const size_t gi = region(dblk[static_cast<size_t>(ri)]);
+                    bool ok = true;
+                    for (int ub : ublk[static_cast<size_t>(ri)])
+                        if (!reg_out[gi][static_cast<size_t>(ub)]) {
+                            ok = false;
+                            break;
+                        }
+                    if (!ok) continue;
+                    vreg_reg_[static_cast<size_t>(v)] =
+                        target_abi().var_caller[nc_used];
+                    if (std::getenv("PYADAMAS_RA_DEBUG"))
+                        std::fprintf(stderr, "[ra]   caller-pool v%u -> %s (def bb%d)\n",
+                                     static_cast<unsigned>(v),
+                                     target_abi().var_caller[nc_used],
+                                     dblk[static_cast<size_t>(ri)]);
+                    ++nc_used;
+                }
+                if (nc_used > 0 && std::getenv("PYADAMAS_RA_DEBUG"))
+                    std::fprintf(stderr, "[ra] %s: caller-pool %d/%d vregs\n",
+                                 f_->name.c_str(), nc_used,
+                                 static_cast<int>(rem.size()));
+            }
         }
         // 跨块浮点 vreg 提升：只在「无调用」函数里做。
         //

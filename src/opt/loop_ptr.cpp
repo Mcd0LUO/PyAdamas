@@ -77,6 +77,16 @@ bool lp_call_shapes_inert(const Inst& in, const std::vector<char>& inert) {
     return inert[static_cast<size_t>(in.idx)] != 0;
 }
 
+// PYADAMAS_LIST_PTR_DIRECT（默认开；=0 逐字节回退）：循环体完全无调用时，
+// data 指针直接产出跨块 vreg（而非 R26 的缓存槽），访问点 0 条装载。
+bool list_ptr_direct_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_LIST_PTR_DIRECT");
+        return v != nullptr && v[0] == '1' && v[1] == '\0';
+    }();
+    return on;
+}
+
 }  // namespace
 
 bool list_data_ptr_loop(IRFunction& fn, int h, const std::vector<char>& body,
@@ -299,6 +309,241 @@ bool list_data_ptr_loop(IRFunction& fn, int h, const std::vector<char>& body,
     return true;
 }
 
+// ── list data 指针直接提升（R40 qsim17；E1 的 RA 协同版）────────────
+//
+// R26 的缓存槽模式每次访问仍有一条「load.slot 缓存槽」，且访问数 <2 的
+// 循环不覆盖。本模式对**循环体内完全没有调用**的热循环：data 指针不会
+// 在循环内失效，不需要缓存槽 —— 直接在前置块产出跨块 data 指针 vreg，
+// 访问点拿它当裸基址（0 条装载）；前置块复用已有的同槽 load.slot，只多
+// 一条 field.load。新 vreg 依赖 PYADAMAS_RA_CALLER 放进 caller-saved
+//（循环无调用 ⇒ 活跃区段无破坏点）；若落栈，前置块 store/reload 会把
+// 收益吃光（R39 E1 判负的根因）。
+//
+// 资格：循环体零调用；槽未写、未取地址；该槽在循环内的**全部**访问都可
+// 改写；前置块已有同槽 load.slot（复用它，避免前置块新增装载）且不写该
+// 槽；每循环 <=2、每函数 <=2（caller 池大小）。R26 缓存槽命中的槽跳过。
+bool list_data_ptr_direct_loop(IRFunction& fn, int h, const std::vector<char>& body,
+                               const std::vector<char>& addr_taken,
+                               const std::vector<char>& reach,
+                               std::vector<int>& def_cnt,
+                               std::vector<char>& handled, int& direct_budget) {
+    const int nb = static_cast<int>(fn.blocks.size());
+    const int ns = static_cast<int>(fn.slot_ty.size());
+    int pre = -1;
+    int n_out = 0;
+    for (int b = 0; b < nb; ++b) {
+        if (body[static_cast<size_t>(b)]) continue;
+        // 只数**可达**的循环外前驱：降级器会留下不可达的死块，它们也有
+        // 指向循环头的边，但不参与执行（否则前置块永远不唯一）。
+        if (b >= static_cast<int>(reach.size()) || !reach[static_cast<size_t>(b)])
+            continue;
+        const auto& insts = fn.blocks[static_cast<size_t>(b)].insts;
+        if (insts.empty()) continue;
+        const Inst& last = insts.back();
+        const bool to_h = (last.op == IrOp::Jump && last.target == h) ||
+                          (last.op == IrOp::Branch &&
+                           (last.target == h || last.target2 == h));
+        if (to_h) {
+            pre = b;
+            ++n_out;
+        }
+    }
+    if (pre < 0 || n_out != 1) return false;
+
+    // 循环体内必须完全没有调用：caller-saved 变量池只在无调用区域有效。
+    for (int b = 0; b < nb; ++b) {
+        if (!body[static_cast<size_t>(b)]) continue;
+        for (const auto& in : fn.blocks[static_cast<size_t>(b)].insts)
+            if (lp_is_call_op(in.op)) return false;
+    }
+
+    // 循环内 load.slot → 槽号（同 list_data_ptr_loop 判据）。
+    std::unordered_map<VReg, int> vreg_slot;
+    for (int b = 0; b < nb; ++b) {
+        if (!body[static_cast<size_t>(b)]) continue;
+        for (const auto& in : fn.blocks[static_cast<size_t>(b)].insts) {
+            if (in.op != IrOp::LoadSlot || in.dst == kNoReg) continue;
+            if (in.dst < static_cast<VReg>(def_cnt.size()) && def_cnt[in.dst] != 1)
+                continue;
+            if (in.idx < 0 || in.idx >= ns) continue;
+            if (!ir_is_heap(fn.slot_ty[static_cast<size_t>(in.idx)])) continue;
+            if (addr_taken[static_cast<size_t>(in.idx)]) continue;
+            vreg_slot[in.dst] = in.idx;
+        }
+    }
+    if (vreg_slot.empty()) return false;
+
+    std::vector<char> slot_written(static_cast<size_t>(ns), 0);
+    for (int b = 0; b < nb; ++b) {
+        if (!body[static_cast<size_t>(b)]) continue;
+        for (const auto& in : fn.blocks[static_cast<size_t>(b)].insts)
+            if (in.op == IrOp::StoreSlot && in.idx >= 0 && in.idx < ns)
+                slot_written[static_cast<size_t>(in.idx)] = 1;
+    }
+
+    // 元素类型放宽：元素装载本身语义不变（基址换裸 data），只需排除机器
+    // 表示有歧义的类型（float 位模式 / unknown tag / optional / 窄定宽整数）。
+    auto elem_ok = [](const TypePtr& t) {
+        if (!t) return false;
+        switch (t->kind) {
+            case TyKind::Float:
+            case TyKind::Unknown:
+            case TyKind::Optional:
+            case TyKind::I8:
+            case TyKind::I16:
+            case TyKind::I32:
+            case TyKind::U8:
+            case TyKind::U16:
+            case TyKind::U32:
+                return false;
+            default:
+                return true;
+        }
+    };
+
+    std::vector<std::vector<std::pair<size_t, int>>> rewrites(
+        static_cast<size_t>(nb));
+    std::unordered_map<int, int> cand_cnt;
+    std::unordered_map<int, int> access_cnt;
+    for (int b = 0; b < nb; ++b) {
+        if (!body[static_cast<size_t>(b)]) continue;
+        const auto& insts = fn.blocks[static_cast<size_t>(b)].insts;
+        for (size_t i = 0; i < insts.size(); ++i) {
+            const Inst& in = insts[i];
+            if (in.op != IrOp::IndexLoadUnchecked && in.op != IrOp::IndexStoreUnchecked)
+                continue;
+            if (in.a == kNoReg) continue;
+            auto it = vreg_slot.find(in.a);
+            if (it == vreg_slot.end()) continue;
+            const int s = it->second;
+            ++access_cnt[s];
+            if (slot_written[static_cast<size_t>(s)]) continue;
+            if (in.op == IrOp::IndexLoadUnchecked) {
+                if (!elem_ok(in.ty)) continue;
+            } else if (in.imm != 1) {
+                continue;
+            } else {
+                TypePtr vt = in.c < fn.vreg_ty.size() ? fn.vreg_ty[in.c] : nullptr;
+                if (!lp_scalar_int_ty(vt)) continue;
+            }
+            rewrites[static_cast<size_t>(b)].push_back({i, s});
+            ++cand_cnt[s];
+        }
+    }
+    if (cand_cnt.empty()) return false;
+
+    // 前置块：同槽已有 load.slot 才做（复用它当 field.load 的基址）。
+    std::vector<VReg> pre_base(static_cast<size_t>(ns), kNoReg);
+    std::vector<char> pre_store(static_cast<size_t>(ns), 0);
+    {
+        const auto& insts = fn.blocks[static_cast<size_t>(pre)].insts;
+        for (const auto& in : insts)
+            if (in.op == IrOp::StoreSlot && in.idx >= 0 && in.idx < ns)
+                pre_store[static_cast<size_t>(in.idx)] = 1;
+        for (size_t i = insts.size(); i-- > 0;) {
+            const Inst& in = insts[i];
+            if (in.op != IrOp::LoadSlot || in.dst == kNoReg) continue;
+            if (in.idx < 0 || in.idx >= ns) continue;
+            if (in.dst >= static_cast<VReg>(def_cnt.size()) || def_cnt[in.dst] != 1)
+                continue;
+            pre_base[static_cast<size_t>(in.idx)] = in.dst;
+        }
+    }
+
+    std::vector<int> cands;
+    for (const auto& [s, c] : cand_cnt) {
+        (void)c;
+        if (s < 0 || s >= ns) continue;
+        if (handled[static_cast<size_t>(s)]) continue;
+        if (access_cnt[s] != cand_cnt[s]) continue;  // 存在不可改写的访问
+        if (slot_written[static_cast<size_t>(s)]) continue;
+        if (pre_store[static_cast<size_t>(s)]) continue;
+        if (pre_base[static_cast<size_t>(s)] == kNoReg) continue;
+        cands.push_back(s);
+    }
+    if (cands.empty()) return false;
+    std::sort(cands.begin(), cands.end(), [&](int a, int b) {
+        const int ca = cand_cnt[a];
+        const int cb = cand_cnt[b];
+        return ca != cb ? ca > cb : a < b;
+    });
+    constexpr int kMaxDirectPerLoop = 2;
+    if (static_cast<int>(cands.size()) > kMaxDirectPerLoop)
+        cands.resize(kMaxDirectPerLoop);
+    if (static_cast<int>(cands.size()) > direct_budget)
+        cands.resize(static_cast<size_t>(direct_budget));
+    if (cands.empty()) return false;
+    direct_budget -= static_cast<int>(cands.size());
+
+    auto alloc_v = [&](TypePtr ty) {
+        VReg v = static_cast<VReg>(fn.vreg_ty.size());
+        fn.vreg_ty.push_back(ty ? ty : t_unknown());
+        if (fn.vreg_nonneg.size() < fn.vreg_ty.size()) fn.vreg_nonneg.push_back(0);
+        def_cnt.push_back(1);
+        return v;
+    };
+
+    // 1) 前置块：%D = field.load %base+16（data 指针，裸整数）。
+    std::vector<Inst> add;
+    std::unordered_map<int, VReg> d_of;
+    for (int s : cands) {
+        const VReg d = alloc_v(t_int());
+        Inst fl;
+        fl.op = IrOp::FieldLoad;
+        fl.a = pre_base[static_cast<size_t>(s)];
+        fl.imm = 16;
+        fl.fwidth = 8;
+        fl.dst = d;
+        fl.ty = t_int();
+        add.push_back(std::move(fl));
+        d_of[s] = d;
+    }
+    {
+        auto& insts = fn.blocks[static_cast<size_t>(pre)].insts;
+        insts.insert(insts.end() - 1, add.begin(), add.end());
+    }
+
+    // 2) 访问点改写：a 换成 D，打 raw_data_base，0 条装载。
+    std::vector<VReg> body_bases;
+    for (int b = 0; b < nb; ++b) {
+        if (rewrites[static_cast<size_t>(b)].empty()) continue;
+        auto& insts = fn.blocks[static_cast<size_t>(b)].insts;
+        for (const auto& [i, s] : rewrites[static_cast<size_t>(b)]) {
+            Inst& op = insts[i];
+            body_bases.push_back(op.a);
+            op.a = d_of[s];
+            op.raw_data_base = true;
+        }
+    }
+
+    // 3) 原 base 的 load.slot 若已无使用者就删掉（省掉每轮一条装载）。
+    std::unordered_map<VReg, int> remain;
+    for (VReg v : body_bases) remain.emplace(v, 0);
+    for (const auto& blk : fn.blocks) {
+        auto bump = [&](VReg r) {
+            if (r == kNoReg) return;
+            auto it = remain.find(r);
+            if (it != remain.end()) ++it->second;
+        };
+        for (const auto& in : blk.insts) {
+            bump(in.a);
+            bump(in.b);
+            bump(in.c);
+            for (VReg r : in.args) bump(r);
+        }
+    }
+    for (auto& blk : fn.blocks)
+        std::erase_if(blk.insts, [&](const Inst& in) {
+            if (in.op != IrOp::LoadSlot || in.dst == kNoReg) return false;
+            auto it = remain.find(in.dst);
+            return it != remain.end() && it->second == 0;
+        });
+
+    for (int s : cands) handled[static_cast<size_t>(s)] = 1;
+    return true;
+}
+
+
 bool list_data_ptr_function_impl(IRFunction& fn, const std::vector<char>& shape_inert) {
     if (fn.has_handlers || fn.is_generator) return false;
     const int nb0 = static_cast<int>(fn.blocks.size());
@@ -366,6 +611,17 @@ bool list_data_ptr_function_impl(IRFunction& fn, const std::vector<char>& shape_
         if (list_data_ptr_loop(fn, li.h, li.body, addr_taken, def_cnt, shape_inert,
                                handled, cache_budget))
             any = true;
+    }
+    // R40 qsim17：无调用循环的 data 指针直接提升（E1 的 RA 协同版）。
+    // 跑在缓存槽模式之后：已被缓存槽覆盖的槽（handled）不重复做。
+    if (list_ptr_direct_on()) {
+        int direct_budget = 2;
+        for (const auto& li : loops) {
+            if (direct_budget <= 0) break;
+            if (list_data_ptr_direct_loop(fn, li.h, li.body, addr_taken, g.reach,
+                                          def_cnt, handled, direct_budget))
+                any = true;
+        }
     }
     return any;
 }

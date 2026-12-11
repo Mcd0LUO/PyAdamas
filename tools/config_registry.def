@@ -141,6 +141,7 @@ PYADAMAS_LD_TAIL | macro | stable | 空串 | 0 | n-a | - | direct-ld 尾部 flag
 PYADAMAS_LIST_SUFFIX | env | experimental | off（-O3 开） | 1 | key | docs/list-suffix-design.md | 唯一持有者 list 后缀原地收缩
 PYADAMAS_ALIGN_TAIL | env | experimental | on（32B；=6 用 64B） | 1 | key | - | R26：只对被 list data 指针提升改过循环体的函数，把热循环尾块（自然回边源块，含其前驱收尾块）对齐到 32B，让尾块/回边地址不随循环体尺寸漂移（nqueens list 提升后 Ir −7.1% / 墙钟 −4.3% 的关键配套）；=0 逐字节回退
 PYADAMAS_LIST_PTR | env | experimental | on | 1 | key | - | R26：热循环里同一 list 的 data 指针（对象 +16）提升到 callee-saved 缓存槽，仅在循环内无形状变更调用（或调用目标形状惰性）时复用，否则调用后重载；访问点打 Inst::raw_data_base，后端省掉「基址→data」一级装载；12+6 基准里只改 nqueens（其余 asm 逐字节相同）；=0 逐字节回退
+PYADAMAS_LIST_PTR_DIRECT | env | experimental | off | 1 | key | docs/arch/94-r40-qsim17.md | R40 qsim17：循环体完全无调用时，data 指针直接产出跨块 vreg（复用前置块已有的同槽 load.slot，访问点用裸 data 基址、0 条装载；不再建缓存槽）；依赖 PYADAMAS_RA_CALLER 把它放进 caller-saved 而非落栈（R39 E1 判负根因）；每循环/每函数 <=2；=0 逐字节回退
 PYADAMAS_ITUP_LOAD | env | experimental | on | 1 | key | - | R39 E2（opt-in；=1 开）：内联元组元素定偏移读 —— 函数内可证内联（tuple.new ≤8 元素 / 本地「只 append 内联元组」的 list 槽）的元组值，IndexLoadUnchecked 打 Inst::inline_tuple_base，后端用 base+48+8*const_idx 直接寻址、省掉 +16 取 data 指针一级（queue_sim 扫描循环 −1 load/轮）。
 PYADAMAS_LIST_KIND0_UNTRACKED | runtime-env | experimental | on | 0 | n-a | docs/experiment-switches.md | R24 默认开（R23 opt-in 时因 itertools 系列 -O0 过度释放回滚）：runtime/rt_list.c 读取。elem_kind 0/4（元素全是非堆标量/全 float）的 list 分配走 rc_alloc_untracked（不进 GC 堆链/新生代），省 rc_link/rc_unlink；0/4→2 冲突升级时三类写入点 pa_rc_track 补链（R24 同时先摘旧索引再重登记）。=0 回退旧行为
 PYADAMAS_LIST_INLINE_BYTES | macro | stable | 64 | 0 | n-a | runtime/rt_internal.h | 内联列表块的内联缓冲字节数（8 槽 × 8B = 64）；运行时 alloc_size = sizeof(PyAdamasList)+该值，codegen 手写 RC 头 size 必须与之一致（R19 修 176→112）
@@ -186,6 +187,10 @@ PYADAMAS_RA_GRAPH | env | experimental | 未设（设非 0 → rc=2） | 0 | n-a
 PYADAMAS_RA_LIVENESS_STATS | stale | diagnostic | n-a | 0 | n-a | docs/regalloc-architecture.md | 旧活跃性统计开关：src 仅注释引用，无读取点（已废弃，待清理）
 PYADAMAS_RA_OPT | env | experimental | off | 1 | key | docs/ra-opt-design.md | callee-saved 提升增强（实测混合收益，不进 -O3）
 PYADAMAS_RA_COLDW | env | experimental | on | 1 | key | - | callee-saved 候选按版本化回退块降权（R12）：版本化克隆出的原循环体（Block::cold）里的使用点不计循环深度，热副本优先拿 callee-saved（nqueens place_1 的 row+c 热副本从栈搬进 %r15/%rbp）；默认开，=0 逐字节回退
+PYADAMAS_RA_CALLER | env | experimental | off | 1 | key | docs/ra-opt-design.md | caller-saved 变量池：callee-saved 池排满后，整条活跃区段都在「无调用/不借 r10-r11」区域里的跨块整型 vreg 放进 SysV %r10/%r11（块级 must 分析证明定义→全部使用无破坏指令），不再落栈；queue_sim 扫描循环的 data 指针因此常驻寄存器；默认开，=0 逐字节回退
+PYADAMAS_RA_BT_LOADSLOT | env | experimental | off | 1 | key | docs/ra-opt-design.md | 多次使用（>=2）的 load.slot 结果参与块内临时寄存器分配：单次使用走块内别名（整条不发），多次使用时别名不了、落栈后每个使用点都要重载，交给 r8/r9 更划算；默认开，=0 回退旧判据
+PYADAMAS_FIELD_LOAD_DIRECT | env | experimental | off | 1 | key | docs/arch/94-r40-qsim17.md | 8 字节整型/指针字段装载、基址已在寄存器时直接寻址（目标寄存器 1 条 mov，目标内存 2 条；旧序列固定先搬 %rax 共 3 条）；不带 tag 探针的字段才走；默认开，=0 回退旧序列
+PYADAMAS_LEN_DIRECT | env | experimental | off | 1 | key | docs/arch/94-r40-qsim17.md | len（静态类型已知、非 unknown、无 tag）基址已在寄存器时直接寻址：目标寄存器 1 条 mov（旧序列 3 条）；静态类型 unknown 仍走 pa_any_len；默认开，=0 回退旧序列
 PYADAMAS_RA_SLOTALIAS | env | experimental | on | 1 | key | docs/ra-opt-design.md | 只读音寄存器别名（R12 默认开，原 RA_OPT 的 P2）：只读参数槽整函数驻留 callee-saved、且该寄存器无第二个槽认领时，load.slot 出来的 vreg 直接别名槽寄存器（不占新寄存器），nqueens place_1 省 4~6 条拷贝写；=0 回退到别名关闭（RA_OPT 的 P1 仍默认关）
 PYADAMAS_RA_POOLCAP | env | experimental | 未设（完整池） | 1 | key | docs/regalloc.md | 把槽寄存器池限制到 N 个，用于量化寄存器容量价值
 PYADAMAS_RA_SPLIT | env | experimental | 未设（设非 0 → rc=2） | 0 | n-a | docs/experiment-switches.md | 已删除：split 分配器只留报错口（会死循环/算错值）
