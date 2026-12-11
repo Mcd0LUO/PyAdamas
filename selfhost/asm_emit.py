@@ -1338,7 +1338,10 @@ GENERIC_RTS: list[str] = ["pa_str_concat", "pa_list_append", "pa_str_method",
                         "pa_eh_reraise", "pa_eh_rethrow", "pa_eh_leave",
                         "pa_exc_done", "pa_exc_matches", "pa_exc_accept_value",
                         # R40 L4：str(异常值) → pa_exc_value_str(v) 返回新堆串。
-                        "pa_exc_value_str"]
+                        "pa_exc_value_str",
+                        # R41 L5：time.perf_counter() → 无参 double 返回（%xmm0），
+                        # 普通 ABI 调用（stage0 import_native.cpp）。
+                        "pa_time_perf_counter"]
 
 
 def module_has_unknown_vreg(m: Module) -> int:

@@ -298,6 +298,11 @@ def gen_augassign(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     # gen_assign_to 的属性分支（set 前重新求值基址，stage0 指令序）。
     if tg.kind == "BIN" and tg.head[0:11] == "Attribute(.":
         pass
+    elif tg.kind == "BIN" and tg.head == "Subscript":
+        # R41 L5：下标目标（list[i] += v / dict[k] += v）——stage0 lower_aug_assign
+        # 先按目标求值（下标读），再求值 RHS、bin，最后 assign_to 重新求值目标
+        # （读-改-写；下标表达式被求值两次，stage0 -O0 指令序即如此）。
+        pass
     elif tg.kind != "LEAF" or tg.head[0:5] != "Name(":
         unsup("non-name augassign target")
     tty: str = expr_type(m, env, tg)
@@ -308,6 +313,8 @@ def gen_augassign(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         # 结果按「非 fresh」处理（rc_inc 后写回全局）。
         if op != "+=":
             unsup("augassign on str: " + op)
+        if tg.kind != "LEAF":
+            unsup("str augassign on non-name target")
         if vty != IR_STR:
             unsup("augassign str rhs " + vty)
         nm: str = head_args(tg.head)
@@ -1447,6 +1454,10 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             # vreg 空洞仍消耗一个）。其它模块未建模 → fail-closed。
             if n.head == "Import sys":
                 return
+            # R41 L5：`import time` 同 sys 只是名字声明（time.perf_counter 由
+            # lower_expr 的 native 调用映射发射）。
+            if n.head == "Import time":
+                return
             unsup("import " + n.head[7:])
         if n.head[0:11] == "ImportFrom(":
             unsup("from-import " + n.head[11:len(n.head) - 1])
@@ -1834,7 +1845,8 @@ def scan_globals(stmts: list[Node], out: list[str]) -> None:
         elif k == "LEAF" and st.head[0:7] == "Import ":
             # `import sys` 只是名字声明：不产生全局名（stage0 IR 的 globals
             # 表也只有 __name__/__file__/用户全局）。其它模块 fail-closed。
-            if st.head != "Import sys":
+            # R41 L5：import time 同样只是名字声明，不产生全局名。
+            if st.head != "Import sys" and st.head != "Import time":
                 unsup("import " + st.head[7:])
         elif k == "LEAF" and st.head[0:11] == "ImportFrom(":
             unsup("from-import")

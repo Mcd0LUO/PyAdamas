@@ -216,6 +216,14 @@ def is_sys_mod(n: Node) -> int:
     return 0
 
 
+def is_time_mod(n: Node) -> int:
+    # `import time` 同 sys：只是名字声明；`time.xxx` 是 Attribute(.xxx) + Name(time)。
+    # R41 L5 缺口：pa_compiler.py 的计时统计用 time.perf_counter（8 处）。
+    if n.kind == "LEAF" and n.head == "Name(time)":
+        return 1
+    return 0
+
+
 def is_slice_node(n: Node) -> int:
     # parser.parse_subscript_slice 产出的切片节点：LABELED/Slice + lower:/upper:/step: 组。
     if n.kind == "LABELED" and n.head == "Slice":
@@ -341,6 +349,8 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 if attr == "stdout" or attr == "stderr" or attr == "stdin":
                     return IR_FILE
                 unsup("sys." + attr)
+            if is_time_mod(n.kids[0]) == 1:
+                unsup("time." + attr)
             bt2: str = expr_type(m, env, n.kids[0])
             ci2: int = cls_find(bt2)
             if ci2 < 0:
@@ -407,6 +417,10 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 if attr0 == "exit":
                     return IR_NONE
                 unsup("sys." + attr0 + "()")
+            if is_time_mod(fn0.kids[0]) == 1:
+                if attr0 == "perf_counter":
+                    return IR_FLOAT
+                unsup("time." + attr0 + "()")
             bty0: str = expr_type(m, env, fn0.kids[0])
             if bty0 == IR_FILE:
                 if attr0 == "write":
@@ -712,6 +726,8 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                     wv: int = e_const_int(m, f, which)
                     return e_call_rt(m, f, "pa_sys_stream", IR_FILE, [wv])
                 unsup("sys." + attr)
+            if is_time_mod(n.kids[0]) == 1:
+                unsup("time." + attr)
             bt3: str = expr_type(m, env, n.kids[0])
             ci3: int = cls_find(bt3)
             if ci3 < 0:
@@ -1792,6 +1808,21 @@ def gen_sys_exit(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     return e_const_none(m, f)
 
 
+def gen_time_perf_counter(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    # stage0 import_native.cpp：time.perf_counter() 是无参 double 返回的 native
+    # 调用（R41 L5 缺口）→ call.rt pa_time_perf_counter()（float，%xmm0 返回）。
+    ig: int = 0
+    while ig < len(n.groups):
+        lab: str = n.groups[ig].label
+        if lab[0:8] == "keyword " and lab != "args:":
+            unsup("time.perf_counter keyword argument")
+        ig += 1
+    args: list[Node] = maybe_grp(n, "args:")
+    if len(args) > 0:
+        unsup("time.perf_counter argument count")
+    return e_call_rt(m, f, "pa_time_perf_counter", IR_FLOAT, [])
+
+
 def gen_file_write(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
     # stage0 method_misc.cpp：file.write(str) → recv 先求值，再求值实参，
     # call.rt pa_file_write(file, str) -> int（返回值可丢弃）。
@@ -2001,6 +2032,10 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             if attr == "exit":
                 return gen_sys_exit(m, f, env, n)
             unsup("sys." + attr + "()")
+        if is_time_mod(fn0.kids[0]) == 1:
+            if attr == "perf_counter":
+                return gen_time_perf_counter(m, f, env, n)
+            unsup("time." + attr + "()")
         bty4: str = expr_type(m, env, fn0.kids[0])
         if bty4 == IR_FILE:
             if attr == "write":
