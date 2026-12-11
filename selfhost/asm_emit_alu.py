@@ -64,6 +64,12 @@ def gen_convert_f(st: EmitState, f: Func, ins: Inst) -> None:
             if d != "%rax":
                 emit2(st, "movq", "%rax", d)
             return
+        if from_ty == "None":
+            # R50：None → str（stage0 ops_cmp.cpp：无实参 pa_str_from_none）。
+            emit1(st, "call", "pa_str_from_none")
+            if d != "%rax":
+                emit2(st, "movq", "%rax", d)
+            return
         # R15/R27：str(int) 的个位数内联快路径（stage0 默认开）。0 <= v < 10 的结果
         # 恒等于 pa_char_tab['0'+v] 驻留对象（= 运行时 pa_str_from_i64 同分支返回值），
         # 负数与 >=10 落回运行时，语义逐位不变。复刻 backend/ops_cmp.cpp gen_convert
@@ -1136,4 +1142,3 @@ def gen_cmp_branch(st: EmitState, f: Func, ins: Inst, br: Inst) -> None:
     else:
         emit1(st, CMP_JCC[ins.ival], block_label(f.idx, br.tgt))
     emit1(st, "jmp", block_label(f.idx, br.tgt2))
-

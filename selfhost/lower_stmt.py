@@ -1016,6 +1016,12 @@ def emit_cleanup_exits(m: IrMod, f: IrFn, env: Env, down_to: int) -> None:
             e_call_rt_void(m, f, "pa_eh_leave", [])
             mv: int = e_load_slot(m, f, f.ck_slot[i], IR_INT)
             rc_cleanup(m, f, mv)
+        elif k == "handler":
+            # stage0 emit_cleanup_exits 的 Handler 项：早退（return/break/continue
+            # 穿出老 setjmp 保护区）先 HandlerDiscard（不 leave，异常路径由 land
+            # 块的 HandlerLeave 负责）。
+            e_call_rt_void(m, f, "pa_handler_discard",
+                           [e_load_slot(m, f, f.ck_slot[i], IR_INT)])
         i -= 1
 
 
@@ -1088,7 +1094,10 @@ def gen_raise_exc_mod(m: IrMod, f: IrFn, env: Env, exc: Node, en: str) -> None:
             unsup("raise does not accept keyword arguments")
         args: list[Node] = maybe_grp(exc, "args:")
         if len(args) > 1:
-            unsup("multiple exception constructor arguments")
+            # R50：多位置实参（stage0 exc_raise.cpp 的 RaiseArgs 分支）：
+            # 逐个 convert_to(str) 收集成 list[str]，最后 pa_raise_args(type, list)。
+            gen_raise_args_multi(m, f, env, args, en)
+            return
         if len(args) == 1:
             aty: str = expr_type(m, env, args[0])
             if aty != IR_STR:
@@ -1105,6 +1114,52 @@ def gen_raise_exc_mod(m: IrMod, f: IrFn, env: Env, exc: Node, en: str) -> None:
     e_call_rt_void(m, f, nm_rt, [tv, msg])
 
 
+def convert_to_str(m: IrMod, f: IrFn, v: int, from_ty: str) -> int:
+    # stage0 Lowerer::convert_to 的 str 目标可见子集（多参 raise 的实参字符串化）。
+    # 数值源走 convert 指令（asm 侧已复刻 str(int) 内联/浮点分支），异常值走
+    # pa_exc_value_str，big 走 pa_big_str；新堆串进临时栈（str(int) 结果口径 =
+    # def_heap：push_temp + fresh）。
+    if from_ty == IR_STR:
+        return v
+    if from_ty == IR_EXC:
+        r: int = e_call_rt(m, f, "pa_exc_value_str", IR_STR, [v])
+        rc_temp_push_borrowed(m, f, r)
+        return r
+    if from_ty == "big":
+        r2: int = e_call_rt(m, f, "pa_big_str", IR_STR, [v])
+        rc_temp_push(m, f, r2)
+        return r2
+    if (from_ty == IR_INT or from_ty == IR_BOOL or from_ty == "u64" or
+            from_ty == IR_FLOAT or from_ty == IR_NONE):
+        r3: int = fn_def(m, f, IR_STR, "convert " + vs(v))
+        rc_temp_push(m, f, r3)
+        return r3
+    unsup("exception argument type " + from_ty)
+    return v
+
+
+def gen_raise_args_multi(m: IrMod, f: IrFn, env: Env, args: list[Node], en: str) -> None:
+    # stage0 exc_raise.cpp 多位置实参 raise 的逐句复刻：
+    #   %l = call.rt pa_list_new(n, 1) ; rc_temp(%l)
+    #   每个实参：求值 → convert_to(str) → retain_elem(kind=1) → pa_list_append(%l, s, 1)
+    #   %t = const.str <异常名> ; call.rt pa_raise_args(%t, %l)
+    n: int = len(args)
+    avail: int = e_call_rt(m, f, "pa_list_new", "list[str]",
+                          [e_const_int(m, f, n), e_const_int(m, f, 1)])
+    rc_temp_push(m, f, avail)
+    i: int = 0
+    while i < n:
+        aty: str = expr_type(m, env, args[i])
+        av: int = gen_expr(m, f, env, args[i])
+        sm: int = convert_to_str(m, f, av, aty)
+        # stage0 retain_elem(kind=1)：堆值只补一份引用（**不**走 fresh take ——
+        # 与 move_fresh 不同，convert 出的新串仍留在临时栈上）。
+        rc_inc(m, f, sm)
+        k1: int = e_const_int(m, f, 1)
+        e_call_rt_void(m, f, "pa_list_append", [avail, sm, k1])
+        i += 1
+    tv: int = e_const_str(m, f, intern_str(m, en))
+    e_call_rt_void(m, f, "pa_raise_args", [tv, avail])
 def gen_raise(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     kids: list[Node] = n.kids
     # handler 体里登记的内联 finally 体：显式/裸 raise 前都要先跑一遍

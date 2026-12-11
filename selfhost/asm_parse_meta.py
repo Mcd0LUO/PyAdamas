@@ -152,6 +152,10 @@ class Module:
         # R46：import.module 的模块名池（IR dump 不含模块名；canonical 路径由
         # lower 的 pymod_import_pool() 在进程内传入，下标 = import.module 的 imm）。
         self.imports: list[str] = []
+        # R50：每函数 has_handlers 标志（IR dump 不含；canonical 路径由 lower 的
+        # lower_handler_flags() 在进程内传入，下标 = IR 函数下标）。缺省空 = 全 0
+        #（asm_ir 纯 IR 模式）：老 setjmp 函数在该模式下不做 hazard 判据。
+        self.handler_flags: list[int] = []
         self.funcs: list[Func] = funcs
         self.srcpath: str = ""
         self.defnames: list[str] = []

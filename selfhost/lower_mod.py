@@ -3,7 +3,211 @@
 # 顺序契约：lower_stmt.py → lower_mod.py → lower_mod2.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+# ── R50：try 路径选择（stage0 collect_zero_cost_tries 的逐 try 判定）──────
+# 老 setjmp 路径（lower_try_core）的可用形状：try 体/各 except 体子树里没有
+# with、没有多位置实参 raise、没有 * 实参 raise。其余（含可挂起函数整体排除，
+# 本子集无生成器）都走零开销表驱动路径。判据逐条对应 src/lower/exc.cpp。
+def zc_bad_list(stmts: list[Node]) -> int:
+    i: int = 0
+    while i < len(stmts):
+        if zc_bad_one(stmts[i]) == 1:
+            return 1
+        i += 1
+    return 0
+
+
+def zc_bad_one(n: Node) -> int:
+    k: str = n.kind
+    if k == "WITH":
+        return 1
+    if k == "BIN" and n.head == "Raise":
+        if len(n.kids) == 1 and n.kids[0].kind == "CALL":
+            args: list[Node] = maybe_grp(n.kids[0], "args:")
+            if len(args) > 1:
+                return 1
+            j: int = 0
+            while j < len(args):
+                aj: Node = args[j]
+                if aj.kind == "BIN" and aj.head[0:7] == "Starred":
+                    return 1
+                if aj.kind == "LEAF" and aj.head[0:8] == "Starred(":
+                    return 1
+                j += 1
+    if k == "TRY":
+        if zc_bad_list(grp(n, "body:")) == 1:
+            return 1
+        j2: int = 0
+        while j2 < len(n.groups):
+            lab: str = n.groups[j2].label
+            if lab[0:7] == "except " or lab == "finally:":
+                if zc_bad_list(n.groups[j2].kids) == 1:
+                    return 1
+            j2 += 1
+        return zc_bad_list(n.elsebody)
+    if k == "IF":
+        j3: int = 0
+        while j3 < len(n.groups):
+            if n.groups[j3].label != "branch(test):":
+                if zc_bad_list(n.groups[j3].kids) == 1:
+                    return 1
+            j3 += 1
+        return 0
+    if k == "WHILE" or k == "FOR":
+        if zc_bad_list(maybe_grp(n, "body:")) == 1:
+            return 1
+        return zc_bad_list(maybe_grp(n, "orelse:"))
+    if k == "MATCH":
+        j4: int = 0
+        while j4 < len(n.groups):
+            if zc_bad_list(n.groups[j4].kids) == 1:
+                return 1
+            j4 += 1
+        return 0
+    if k == "CLASSDEF":
+        return zc_bad_list(maybe_grp(n, "body:"))
+    return 0
+
+
+def try_is_zero_cost(n: Node) -> int:
+    if zc_bad_list(grp(n, "body:")) == 1:
+        return 0
+    i: int = 0
+    while i < len(n.groups):
+        lab: str = n.groups[i].label
+        if lab[0:7] == "except ":
+            if zc_bad_list(n.groups[i].kids) == 1:
+                return 0
+        i += 1
+    return 1
+
+
 def gen_try(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
+    # stage0 lower_try 的分派：finally 存在且不走零开销路径时逐句移植的
+    # 老路径 finally 未建模（fail-closed）；其余按零开销/老 setjmp 二选一。
+    if try_is_zero_cost(n) == 1:
+        gen_try_zc(m, f, env, n)
+        return
+    if len(maybe_grp(n, "finally:")) > 0:
+        # stage0 的老路径 finally（lower_finally，双份内联 + ExcTakeValue）
+        # 本轮未建模：fail-closed，绝不发错 IR。
+        unsup("legacy try/finally")
+    gen_try_legacy(m, f, env, n)
+
+
+def gen_try_legacy(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
+    # stage0 exc.cpp lower_try_core（老 setjmp 路径）逐句复刻：
+    #   hs = push_handler(); sj = setjmp(hs); branch sj, land, body
+    #   body: [Handler 清理项] try 体; HandlerLeave; jump else/end
+    #   land: HandlerLeave; except 分发链（ExcMatches/Branch → body/next）;
+    #         无裸 except 时 ExcReraise + 死块
+    #   except 体: ExcAcceptValue → （绑定槽）→ 体; ExcDone; jump end
+    body: list[Node] = grp(n, "body:")
+    orelse: list[Node] = n.elsebody
+    hnames: list[str] = []
+    hbodies: list[list[Node]] = []
+    gi: int = 0
+    while gi < len(n.groups):
+        lab: str = n.groups[gi].label
+        if lab[0:7] == "except ":
+            hnames.append(strip_sp_l(lab[7:len(lab) - 1]))
+            hbodies.append(n.groups[gi].kids)
+        gi += 1
+    if len(hnames) == 0:
+        gen_stmts(m, f, env, body)
+        gen_stmts(m, f, env, orelse)
+        return
+    htypes: list[Node] = []
+    gi = 0
+    while gi < len(hnames):
+        if gi < len(n.exc_types):
+            htypes.append(n.exc_types[gi])
+        else:
+            htypes.append(Node())
+        gi += 1
+    hs: int = e_push_handler(m, f)
+    sj: int = e_setjmp_handler(m, f, hs)
+    body_b: int = fn_new_block(f, "try.body")
+    land: int = fn_new_block(f, "try.land")
+    end: int = fn_new_block(f, "try.end")
+    else_b: int = end
+    if len(orelse) > 0:
+        else_b = fn_new_block(f, "try.else")
+    e_branch(m, f, sj, land, body_b)
+    fn_switch(f, body_b)
+    clean_push(f, "handler", hs, [])
+    gen_stmts(m, f, env, body)
+    clean_pop(f)
+    if not fn_term(f):
+        e_call_rt_void(m, f, "pa_handler_leave", [e_load_slot(m, f, hs, IR_INT)])
+        e_jump(m, f, else_b)
+    fn_switch(f, land)
+    e_call_rt_void(m, f, "pa_handler_leave", [e_load_slot(m, f, hs, IR_INT)])
+    hb_blocks: list[int] = []
+    bare: int = 0
+    hi: int = 0
+    while hi < len(hnames):
+        hb: int = fn_new_block(f, "except.body")
+        hb_blocks.append(hb)
+        if bare == 1:
+            hi += 1
+            continue
+        if htypes[hi].kind != "":
+            mres: int = gen_exc_match(m, f, htypes[hi])
+            nxt: int = fn_new_block(f, "except.next")
+            e_branch(m, f, mres, hb, nxt)
+            fn_switch(f, nxt)
+        else:
+            bare = 1
+            e_jump(m, f, hb)
+        hi += 1
+    if bare == 0:
+        e_call_rt_void(m, f, "pa_exc_reraise", [])
+        end_unreachable(f)
+    hi = 0
+    while hi < len(hb_blocks):
+        fn_switch(f, hb_blocks[hi])
+        ev: int = e_call_rt(m, f, "pa_exc_accept_value", IR_EXC, [])
+        shadow: int = -1
+        saved_t: str = ""
+        has_saved: int = 0
+        vi0: int = -1
+        if hnames[hi] != "":
+            shadow = fn_slot_new(f, IR_EXC)
+            store_exc_slot(m, f, shadow, ev)
+            vi0 = env.find(hnames[hi])
+            if vi0 >= 0:
+                saved_t = env.tys[vi0]
+                has_saved = 1
+            env.set(hnames[hi], IR_EXC)
+            if fn_slot_find(f, hnames[hi]) >= 0:
+                unsup("except binding shadows an existing local: " + hnames[hi])
+            f.slot_names[shadow] = hnames[hi]
+        rc_dec(m, f, ev)
+        clean_push(f, "done", -1, [])
+        gen_stmts(m, f, env, hbodies[hi])
+        clean_pop(f)
+        if shadow >= 0:
+            if has_saved == 1:
+                env.set(hnames[hi], saved_t)
+            else:
+                vi2: int = env.find(hnames[hi])
+                if vi2 >= 0:
+                    env.names.pop(vi2)
+                    env.tys.pop(vi2)
+            f.slot_names[shadow] = ""
+        if not fn_term(f):
+            e_call_rt_void(m, f, "pa_exc_done", [])
+            e_jump(m, f, end)
+        hi += 1
+    if else_b != end:
+        fn_switch(f, else_b)
+        gen_stmts(m, f, env, orelse)
+        if not fn_term(f):
+            e_jump(m, f, end)
+    fn_switch(f, end)
+
+
+def gen_try_zc(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     body: list[Node] = grp(n, "body:")
     orelse: list[Node] = n.elsebody
     fin: list[Node] = maybe_grp(n, "finally:")
@@ -898,5 +1102,3 @@ def scan_globals(stmts: list[Node], out: list[str], hout: list[str]) -> None:
                     scan_add_str(out, labs[j])
                 j += 1
         i += 1
-
-

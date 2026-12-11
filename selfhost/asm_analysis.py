@@ -400,11 +400,56 @@ def analyze_func(m: Module, f: Func) -> None:
                 if ins.sidx >= 0 and ins.sidx < f.n_named:
                     if addr_taken[ins.sidx] == 0:
                         score[ins.sidx] += 1
+    # R50 legacy setjmp：handler-hazard 槽不参与命名槽提升。stage0
+    # backend/regalloc_scan.cpp：把每个 HandlerPush..HandlerLeave 覆盖的**块**
+    # 标成 in_handler；槽在保护区内被 store、且函数内被 load → hazard（longjmp
+    # 会把 callee-saved 寄存器回滚到 setjmp 时刻，寄存器副本会悄悄回退）。
+    # 只对 has_handlers 函数生效（IR dump 不含该标志，canonical 由 lower 传入；
+    # for 迭代协议这类直接 HandlerPush 的函数 stage0 不置 has_handlers）。
+    hz: list[int] = zero_list(f.n_named)
+    hf: int = 0
+    if f.idx >= 0 and f.idx < len(m.handler_flags):
+        hf = m.handler_flags[f.idx]
+    if hf == 1:
+        in_handler: list[int] = zero_list(len(f.blocks))
+        opened: int = 0
+        b = 0
+        while b < len(f.blocks):
+            for ins in f.blocks[b].insts:
+                if ins.op == "call.rt" and ins.rt == "pa_handler_push":
+                    opened += 1
+                elif ins.op == "call.rt" and (ins.rt == "pa_handler_leave" or
+                                               ins.rt == "pa_handler_discard"):
+                    if opened > 0:
+                        opened -= 1
+            if opened > 0:
+                in_handler[b] = 1
+            b += 1
+        s = 0
+        while s < f.n_named:
+            wrote: int = 0
+            readv: int = 0
+            b = 0
+            while b < len(f.blocks):
+                for ins in f.blocks[b].insts:
+                    if ins.op == "store.slot":
+                        if ins.sidx == s and in_handler[b] == 1:
+                            wrote = 1
+                    elif ins.op == "load.slot":
+                        if ins.sidx == s:
+                            readv = 1
+                b += 1
+            if wrote == 1 and readv == 1:
+                hz[s] = 1
+            s += 1
     hot_s: list[int] = []
     hot_n: list[int] = []
     i = 0
     while i < f.n_named:
         if score[i] > 0:
+            if hz[i] == 1:
+                i += 1
+                continue
             t: str = f.slot_ty[i]
             # stage0（PYADAMAS_NO_RA=1 的按频次分配）：非堆、非浮点的标量槽
             # 全部进候选（int/bool/u64/i64/...）。

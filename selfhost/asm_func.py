@@ -171,6 +171,8 @@ def gen_inst(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         move_to(st, dst_mop(f, st, ins.dst), "%rax")
     elif ins.op == "load.slot":
         gen_load_slot(st, m, f, ins)
+    elif ins.op == "setjmp":
+        gen_setjmp(st, f, ins)
     elif ins.op == "store.slot":
         gen_store_slot(st, m, f, ins)
     elif ins.op == "mov":
