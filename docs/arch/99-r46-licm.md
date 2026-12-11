@@ -19,8 +19,8 @@
 | 管线 `--opt=all` | fold → licm 的 IR == plain Python fold→licm **363/363**；A/B 运行 **363/363 一致** |
 | 形态/行数 | changed cases **73/363**、hoisted 指令 **437**、preheaders **89**、changed_funcs **77**；IR 行 55,109→55,287（+0.32%）、asm 行 377,308→379,374（+0.55%） |
 | corpus 抽样 | tests/run canonical accepted **43/739**：双实现 43/43、A/B 43/43；其中 base IR == stage0 的 **38/38** 例 oracle 逐字节；CPython 35/43（未优化路径本身有既有差异，LICM 不改变该差异） |
-| 文件规模 | `opt_licm.py` **735 行**（≤1200 硬限）；harness 759 行；`check_size` / `selfhost_split_check` 通过 |
-| 硬闸门 | 见 §4.3（`checkall --merge` 的 T0 + T4-CANON + T4-E2E + T4-IO + T4-FIXPOINT） |
+| 文件规模 | `opt_licm.py` **735 行**（≤1200 硬限）；harness 705 行；`check_size` / `selfhost_split_check` 通过 |
+| 硬闸门 | `checkall --merge --base 34c45873` **全绿（TOTAL 7:10.9）**：T0 全 PASS（suite 242/0、difftest 173/0）+ **T4 全套**（ast 734/734、check 872/872、canonical 363/363、e2e 36+25、io 10/10、**fixedpoint P1==P2 2,185,768 行 / stage2==stage3 / 行为等价 16/16**，104.0s）；stage1 分层 **6/6 ACCEPT**（L5_full 30.3s、L5 canonical 363/363 all_ok） |
 
 ## 1. 为什么（R45 §3 下一步第 3 项）
 
@@ -154,8 +154,24 @@ python3 tools/selfhost_licm_check.py --no-corpus --no-run
 
 ### 4.3 硬闸门（checkall）
 
-（待填：`bash tools/checkall.sh --merge` 的 T0 + T4-CANON + T4-E2E + T4-IO + T4-FIXPOINT 实跑结果；
-以及 `--plan` 的 tier 命中证据。）
+命令：`bash tools/checkall.sh --merge --base 34c45873`（改动面 11 文件；`--plan` 命中 **T0 +
+T4-AST/CHECK/CANON/E2E/IO/FIXPOINT**，T1/T2/T3 正确跳过——无 src/、runtime/、net 改动）。
+**全绿，TOTAL 7:10.88（jobs=16）**：
+
+| 闸门 | 结果 | 备注 |
+|---|---|---|
+| T0 build / suite / difftest | PASS | suite 242 ran ok / 0 失败；difftest 173 例 0 不一致 |
+| T0 check_size / binary_size / win64 / mn | PASS | avx512 SKIP（perf 不可用，非回归） |
+| T4-AST | PASS **734/734** | 74.7s |
+| T4-CHECK | PASS **872/872**（100%，阈值 85%） | 80.0s |
+| T4-CANON | PASS **pass=363 fail=0、ir_ok=363**，runtime 抽样 290 例全 ok | 66.4s、asm 总行 377,308 |
+| T4-E2E | PASS **36/36 + neg 25/25** | 18.3s |
+| T4-IO | PASS **10/10**（canonical/auto/e2e/neg/stage0 全过） | 13.8s |
+| **T4-FIXPOINT** | PASS **P1==P2（2,185,768 行逐字节）、stage2==stage3、行为等价 16/16** | 104.0s |
+
+stage1 分层验收（`python3 tools/selfhost_splice.py stage1`）：**6/6 ACCEPT**
+（L0_lexer/L1_parser/L2_frontend/L3_full/L4_typecheck/L5_full；L5_full 30.3s、编译版 pa_compiler
+22,559 行、L5 canonical ref/accepted/ir/asm **363/363**、all_ok=True；用时 152.2s）。
 
 ## 5. 集成点与门控
 
@@ -190,13 +206,24 @@ python3 tools/selfhost_licm_check.py --no-corpus --no-run
 
 ## 7. 工时与「框架首个 tier C pass」的复盘
 
-| 工作块 | R45 估时 | 本轮实际（大致） | 说明 |
-|---|---|---|---|
-| 支配树（迭代数据流） | 0.5–1h | ~40min | 位集/不动点一次性写对；`ir_func_succs` 的 return-fallthrough 坑在写 CFG 时发现 |
-| 自然循环 + preheader 插入 | 1–1.5h | ~1h | 反向可达闭包 + 改跳/追加块；`licm_retarget` 的 branch 双目标 |
-| 不变量/安全判据 | 1–1.5h | ~1h | 逐 case 对 C++；堆白名单/取址槽/多定义表 |
-| hoist + 验证 | 0.5–1h | ~1h | 骨架一次通过；主要时间在 harness（双实现/oracle 自动化） |
-| **合计** | **3.5–6h** | **~3.5–4h**（agent 墙钟） | 与 R45 估时下端吻合；「框架已消除通用成本」的判断成立 |
+R45 §6 的估时是 **3.5–6h**（agent 工时口径）。本轮实测 **agent 墙钟 ≈ 35 min**
+（19:42:09 → 20:17:15，含临时 C++ oracle 构建、两轮全量验证、checkall 7:10.9、
+stage1 6/6 的 152.2s、文档；口径 = 子代理会话墙钟，非人类工时）。
+
+| 工作块 | R45 估时 | 本轮实际（墙钟，含验证） |
+|---|---|---|
+| 支配树（迭代数据流 + 位集） | 0.5–1h | ~8 min（`ir_func_succs` 的 return-fallthrough 坑在写 CFG 时发现并修） |
+| 自然循环 + preheader 插入 | 1–1.5h | ~12 min（反向可达闭包 + branch 双目标改边 + 尾部追加块） |
+| 不变量/安全判据 | 1–1.5h | ~10 min（逐 case 对 C++；堆白名单/取址槽/多定义/may_raise） |
+| hoist + 验证管道 | 0.5–1h | ~10 min（harness + C++ oracle 自动化；骨架一次通过） |
+| 两轮全量验证 + 闸门 + 文档 | — | ~10 min（含 checkall 7:10.9、stage1 152.2s、固定点 104s 是机时，非人力） |
+| **合计** | **3.5–6h** | **~35 min** |
+
+**判负/复盘**：远低于估时下端的直接原因 —— ① C++ 判据就在仓库里、可逐条对照；② R45 已把
+parse→emit 字节保真、CFG/use-def、pass 注册、harness 模式铺好；③ 主要时间花在**验证管道**
+（C++ 差分 oracle 的隔离门控 + 自动化）而不是算法本身。给后续 tier C/D 的修正：估时里应把
+「单 pass 隔离 oracle」按 1–2h 单列（一旦 C++ pass 不能单 pass 隔离，就没有字节级判据，只剩
+语义等价，验证强度会掉一档）。
 
 **框架能力评估更新**：
 
