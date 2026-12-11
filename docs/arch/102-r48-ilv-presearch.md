@@ -96,8 +96,9 @@ nqueens 命中发生在 **LICM/槽转发/旋转之后**的循环形态上；本�
 单 pass ILV 永远 0 命中，不单独暴露）；`--opt=all` = fold → licm → **ilv** → bce（与 C++ 固定顺序一致）。
 
 **oracle 的 fold 缺口（实现轮必须绕开）**：C++ `fold_all`（本轮临时抽出单 pass）与 pa
-`opt_fold` 在 **240/389 例逐字节相同、149 例不同**（pa 是 R44 保守最小核心）。因此
-**不能**拿 [fold→licm→ilv] 全链做 C++ oracle；验证分工 = `--opt=ilv` 用 [licm→ilv] oracle 逐字节、
+`opt_fold` 在 **240/389 例逐字节相同、149 例不同**（差异 = pa 沿用 R44/R45 的宽松 nv 口径：只数 uses
+不数 def，高位死指令不 DCE，例如 `ann_alias_dict.py` 的 `%7 = const.int 0`；这是已记录的有意保守，不是 bug）。
+因此 **不能**拿 [fold→licm→ilv] 全链做 C++ oracle；验证分工 = `--opt=ilv` 用 [licm→ilv] oracle 逐字节、
 fold 用 R44/R45 既有口径、`--opt=all` 用 plain-Python 双实现 + A/B（R47 已固化的组合）。
 
 ## 5. 风险 / 未验证 / 顺带发现
@@ -121,5 +122,13 @@ fold 用 R44/R45 既有口径、`--opt=all` 用 plain-Python 双实现 + A/B（R
 
 本分支只新增 `docs/arch/102-r48-ilv-presearch.md` + `tools/selfhost_ilv_presstudy.py`（+ docs/index 一行），
 **未改 selfhost/编译器/runtime 源码**：默认路径零调用/产物不变（无需重跑 canonical 387）；
-L5 拼接源未动 ⇒ stage1 6/6 与 stage2 fixed-point（P1==P2）沿用基线 `e3104c36` 结论；
-selfhost 文件规模未变 ⇒ check_size 不受影响。复现 §2/§3 数据：见 harness 用法。
+L5 拼接源未动 ⇒ stage1 6/6 与 stage2 fixed-point 沿用基线 `e3104c36` 结论（本分支复核见下）；
+selfhost 文件规模未变 ⇒ check_size 不受影响。
+
+本分支实跑闸门（2026-12-11，`PYADAMAS_BIN=主仓 build/lead` + `CHECKALL_SKIP_BUILD=1`）：
+- `checkall.sh --merge --base e3104c36`：**T0 全 PASS**（suite 242/0、quick difftest 173/0、check_size、
+binary_size、win64_target、mn_skeleton；avx512_vect SKIP=perf 不可用；TOTAL 1:14）。
+- `checkall.sh --fixedpoint`（冷跑 165s）：**PASS — P1==P2=1（2,297,302 行逐字节）、stage2==stage3=1、
+行为等价 16/16**。
+- `tools/selfhost_ilv_presstudy.py --build-oracle` 本分支 HEAD 实测：临时 worktree 自动建/删、
+扫描 + 前置链 398/398 + nqueens A/B（min 0.2021→0.1486，−26.5%；med 0.2161→0.1632，−24.5%）均通过。
