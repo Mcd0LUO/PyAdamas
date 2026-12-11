@@ -1,17 +1,23 @@
 #!/usr/bin/env python3
-"""tools/selfhost_l5_gaps.py -- R40 stage1-full 预研：L5（整个自举编译器）缺口清单。
+"""tools/selfhost_l5_gaps.py -- R40/R41 stage1-full 预研：L5（整个自举编译器）缺口清单。
 
 背景（R39）：stage1-frontend 已 4/5（L0..L3 被 pa_compiler canonical 接受，L4 只剩
 `str.split`）。R40 的下一层是 **L5 = 整个自举编译器**：lexer/parser/desugar/typecheck
 + R39 拆分的 lower 三段 + asm 四段 + pa_compiler 驱动（tools/selfhost_splice.py 的
-L5_full 层，26751 行）。本工具只做**预研测量**，不改 selfhost/*.py：
+L5_full 层）。本工具只做**预研测量**，不改 selfhost/*.py：
 
-  1. 用 stage0 现场构建 pa_compiler（= 编译器拼接源，18743 行），对 L5 拼接件跑
+  1. 用 stage0 现场构建 pa_compiler（= 编译器拼接源），对 L5 拼接件跑
      canonical，记录首错；
   2. 对「编译器拼接源」本身跑 canonical（stage2 自编译预演），记录首错；
-  3. 逐轮中和（bypass）首错推进链：每轮记录一条缺口 + 中和手法，直到接受/无规则；
+  3. 逐轮中和（bypass）首错推进链：每轮记录一条缺口 + 中和手法，直到接受/无规则。
+     R41 起推进链在 **L5 拼接件**（splice 去重后的验收目标）上测量；R39 拆分在
+     compiler 段边界复制的 6 组重名绑定已由 tools/selfhost_splice.py 的
+     dedupe_shadowed 在拼接期确定性去重（原始 selfhost/*.py 不改），因此重名 def
+     不再出现在 L5 缺口链里；
   4. 最小 repro 矩阵：每类缺口一只 stage0 合法小例，实录 stage0 `ir -O0` 期望形态；
-  5. 静态普查：编译器段的类装饰器/隐式字段/非 Name AugAssign/重名 def 等频次。
+     重名 def 一例按「splice 去重规避」单列（不再计为 L5 缺口）；
+  5. 静态普查：编译器段的类装饰器/隐式字段/非 Name AugAssign/重名 def 等频次；
+     并输出 L5 拼接件的 dup_tops 与去重判定清单（splice 自校验）。
 
 用法：
   python3 tools/selfhost_l5_gaps.py [--stage0 PATH] [--work DIR] [--json FILE]
@@ -182,8 +188,9 @@ def chase(pc, src, work, max_rounds):
 def build_cases():
     cases = []
 
-    def add(name, cat, desc, body):
-        cases.append(dict(name=name, cat=cat, desc=desc, code=HEAD + body))
+    def add(name, cat, desc, body, avoided=False):
+        cases.append(dict(name=name, cat=cat, desc=desc, code=HEAD + body,
+                          avoided=avoided))
 
     add("class_decorator_dataclass", "类/装饰器",
         "@dataclass 类装饰器（asm_parse.py 的 Inst/Tok 等 2 处；类预扫描在方法体之前命中）",
@@ -269,8 +276,11 @@ def build_cases():
         "    print(c.n)" + NL +
         "    return 0" + NL +
         "sys.exit(main())" + NL)
-    add("duplicate_top_def", "重名 def",
-        "同层同名顶层 def（编译器段 u_utf8/unsup/EXC_TYPE_NAMES 等 6 组，后定义覆盖）",
+    add("duplicate_top_def", "重名 def（R41 已由 splice 去重规避）",
+        "同层同名顶层 def：pa 编译器 lower_stmt.gen_funcdef 不建模重名（报 function "
+        "index order mismatch）。R41 起 L5 拼接期由 tools/selfhost_splice.py 的 "
+        "dedupe_shadowed 确定性去重（6 组拆分边界复制绑定），本 case 不再计为 L5 缺口；"
+        "仅作「pa 编译器本身仍不支持重名」的记录。",
         "def f(x: int) -> int:" + NL +
         "    return x + 1" + NL +
         "def f(x: int) -> int:" + NL +
@@ -278,7 +288,8 @@ def build_cases():
         "def main() -> int:" + NL +
         "    print(f(1))" + NL +
         "    return 0" + NL +
-        "sys.exit(main())" + NL)
+        "sys.exit(main())" + NL,
+        avoided=True)
     add("ifexp_ternary", "对照（预期接受）",
         "条件表达式（编译器段 20 处；L4 前端无此形态，预期 pc 已支持）",
         "def main() -> int:" + NL +
@@ -339,17 +350,27 @@ def run_cases(stage0, pc, work, cases):
         rows.append(dict(name=case["name"], cat=case["cat"], desc=case["desc"],
                          path=p, s0_rc=s0[0], canon_rc=res["rc"],
                          canon_err=res["first_error"],
+                         avoided=bool(case.get("avoided")),
                          ir=(ir_excerpt(stage0, p) if s0[0] == 0 else ""),
-                         gap=(s0[0] == 0 and res["rc"] != 0)))
+                         gap=(s0[0] == 0 and res["rc"] != 0 and
+                              not case.get("avoided"))))
     return rows
 
 # ---- 静态普查 ----
 
 def collect_tops(tree):
+    """顶层绑定名（def/class/单名全局赋值/注解赋值）-> 首次定义行。
+
+    R41 起把全局赋值也纳入：编译器段拆分边界还复制了 EXC_TYPE_NAMES 全局列表。"""
     tops = collections.OrderedDict()
     for n in tree.body:
         if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             tops.setdefault(n.name, n.lineno)
+        elif isinstance(n, ast.Assign):
+            if len(n.targets) == 1 and isinstance(n.targets[0], ast.Name):
+                tops.setdefault(n.targets[0].id, n.lineno)
+        elif isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name):
+            tops.setdefault(n.target.id, n.lineno)
     return tops
 
 
@@ -499,7 +520,11 @@ def analyze(stage0, work, rounds, do_chase):
     comp_attempt = attempt(pc, comp_src_path, out_comp)
     steps, final_src = ([], "")
     if do_chase:
-        steps, final_src = chase(pc, read(comp_src_path), work, rounds)
+        # R41：推进链测 L5 拼接件（= splice 去重后的验收目标），不再测 e2e 原始拼接源
+        # （后者仍含拆分边界重名，仅用于 stage2 预演的「首错」测量）。
+        steps, final_src = chase(pc, read(l5path), work, rounds)
+        if steps and steps[-1]["accepted"]:
+            write(os.path.join(work, "l5_chase_accepted.py"), final_src)
     cases = run_cases(stage0, pc, work, build_cases())
     # 静态普查
     seg_census = collections.OrderedDict()
@@ -529,13 +554,17 @@ def analyze(stage0, work, rounds, do_chase):
     gap_items = []
     for r in gap_cases:
         gap_items.append(dict(id=r["name"], title=r["desc"], first_error=r["canon_err"]))
+    l5lay = manifest["layers"]["L5_full"]
+    l5_dedupe = l5lay.get("dedupe") or []
+    l5_dup_ok = not l5lay["dup_tops"]
     res = dict(
-        schema="r40-l5-gaps/1",
+        schema="r41-l5-gaps/1",
         generated_at=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         stage0=stage0,
         work=work,
-        l5=dict(path=l5path, lines=manifest["layers"]["L5_full"]["lines"],
-                dup_tops=manifest["layers"]["L5_full"]["dup_tops"],
+        l5=dict(path=l5path, lines=l5lay["lines"], top_count=l5lay["top_count"],
+                dup_tops=l5lay["dup_tops"], dup_ok=l5_dup_ok,
+                dedupe=l5_dedupe, chase_target="L5_full",
                 attempt=l5_attempt),
         compiler=dict(path=comp_src_path, lines=pc_info["lines"],
                       attempt=comp_attempt),
@@ -557,22 +586,30 @@ def build_markdown(res):
     lines = []
     l5 = res["l5"]
     comp = res["compiler"]
-    lines.append("# R40 stage1-full 预研：L5（整个自举编译器）缺口清单")
+    lines.append("# R40/R41 stage1-full：L5（整个自举编译器）缺口清单")
     lines.append("")
     lines.append("> 生成时间：" + res["generated_at"] + "；stage0：" + res["stage0"])
     lines.append("> 工具：tools/selfhost_l5_gaps.py（只读 selfhost/*.py）")
     lines.append("")
     lines.append("## 0. 结论")
     lines.append("")
-    lines.append("- L5 拼接件：%d 行（tools/selfhost_splice.py L5_full；compiler 段内部重名 %s）" % (
-                 l5["lines"], repr(l5["dup_tops"])))
+    lines.append("- L5 拼接件：%d 行；顶层名 %d；**dup_tops=%s**；R41 拆分边界重复绑定去重 %d 组" % (
+                 l5["lines"], l5.get("top_count", 0), repr(l5["dup_tops"]),
+                 len(l5.get("dedupe") or [])))
+    if not l5.get("dup_ok", True):
+        lines.append("- ⚠ **L5 拼接件仍有顶层重名 " + repr(l5["dup_tops"]) +
+                     "（splice 去重失效，必须修复）**")
     lines.append("- pa_compiler canonical 对 **L5** 首错：**" + (l5["attempt"]["first_error"] or "接受") + "**")
     lines.append("- pa_compiler canonical 对 **编译器拼接源自身**（stage2 预演）首错：**" +
                  (comp["attempt"]["first_error"] or "接受") + "**")
-    lines.append("- 最小 repro：%d 例，缺口 %d 项。" % (len(res["cases"]), res["gap_count"]))
+    lines.append("- 最小 repro：%d 例，缺口 %d 项（重名 def 一例按「splice 去重规避」单列、不计缺口）。" % (
+                 len(res["cases"]), res["gap_count"]))
     if res["chain"]:
-        lines.append("- 首错推进链（bypass 中和，仅测量排序）：" +
+        lines.append("- 首错推进链（在 **L5 拼接件** 上逐轮 bypass，仅测量排序）：" +
                      " -> ".join([("ACCEPT" if s["accepted"] else s["msg"]) for s in res["chain"]]))
+        if res["chain"][-1]["accepted"]:
+            lines.append("- **推进链结论：按已登记 bypass 逐轮中和后 L5 被 pa_compiler canonical "
+                         "接受 → 去重后无重名类缺口，L5 剩余缺口即链上前几项（l5a/l5b 负责）。**")
     lines.append("")
     lines.append("## 1. 两处 canonical 尝试")
     lines.append("")
@@ -601,10 +638,16 @@ def build_markdown(res):
     lines.append("| case | 类别 | stage0 | canonical | 首错 | 缺口 |")
     lines.append("|---|---|---|---|---|---|")
     for r in res["cases"]:
+        if r.get("avoided"):
+            gap_txt = "规避（splice 去重）"
+        elif r["gap"]:
+            gap_txt = "是"
+        else:
+            gap_txt = ""
         lines.append("| " + r["name"] + " | " + r["cat"] + " | " +
                      ("ok" if r["s0_rc"] == 0 else "fail") + " | " +
                      ("接受" if r["canon_rc"] == 0 else "拒绝") + " | " +
-                     (r["canon_err"] or "-") + " | " + ("是" if r["gap"] else "") + " |")
+                     (r["canon_err"] or "-") + " | " + gap_txt + " |")
     lines.append("")
     for r in res["cases"]:
         lines.append("### " + r["name"] + "（" + r["cat"] + "）")
@@ -612,6 +655,9 @@ def build_markdown(res):
         lines.append("- 说明：" + r["desc"])
         lines.append("- stage0 build：" + ("ok" if r["s0_rc"] == 0 else "fail") +
                      "；canonical：" + ("接受" if r["canon_rc"] == 0 else ("拒绝（" + r["canon_err"] + "）")))
+        if r.get("avoided"):
+            lines.append("- R41 判定：**splice 去重规避**，不计入 L5 缺口"
+                         "（pa 编译器本身仍不建模重名 def）")
         lines.append("- 期望 IR（stage0 ir -O0 实录片段）：" + (r["ir"] or "-"))
         lines.append("- 复现文件：" + r["path"])
         lines.append("")
@@ -631,12 +677,38 @@ def build_markdown(res):
                                       key=lambda kv: -kv[1])]
     lines.extend(md_table(["初始化形态", "次数"], rows))
     lines.append("")
-    lines.append("### 4.2 编译器段内重名顶层 def（后定义覆盖语义；pc canonical 拒绝）")
+    lines.append("### 4.2 原始 selfhost/*.py 中的重名顶层绑定（R39 拆分边界复制；splice 已去重）")
+    lines.append("")
+    lines.append("> 原始文件**不改**（e2e/拆分契约不变）；这些重名由 R41 的 splice 去重处理，")
+    lines.append("> 因此 pa 编译器看到的 L5 拼接件里同名绑定只有一份。")
     lines.append("")
     extra = {k: v for k, v in res["duplicates_all"].items()
-             if all(f in COMPILER_FILES for f in v)}
+             if all(f in COMPILER_FILES for f in v) and k != "main"}
     rows = [[k, ",".join(v)] for k, v in sorted(extra.items())]
     lines.extend(md_table(["顶层名", "定义文件"], rows) if rows else ["（无）"])
+    lines.append("")
+    lines.append("> 另：`main`（asm.py / pa_compiler.py 各一份）由 splice 的入口尾裁剪消除"
+                 "（MODULES.compiler.cut_main），两份都不进入拼合件；上表只列留在拼合件里的重名。")
+    lines.append("")
+    lines.append("### 4.3 L5 拼接件去重判定（R41：splice 自校验；交付口径）")
+    lines.append("")
+    dedupe = l5.get("dedupe") or []
+    rows = []
+    for rec in dedupe:
+        rows.append([rec["name"], rec["loser_kind"],
+                     rec["dropped_file"] + ":" + str(rec["dropped_line"]),
+                     rec["winner_file"] + ":" + str(rec["winner_line"]),
+                     "是" if rec["same_ast"] else "否",
+                     "是" if rec["alpha_equivalent"] else "-",
+                     "是" if rec.get("literal_only") else "-"])
+    lines.extend(md_table(["名字", "类别", "丢弃（被覆盖）", "保留（最后绑定）",
+                           "同 AST", "alpha 等价", "仅字面量差"],
+                          rows) if rows else ["（无）"])
+    lines.append("")
+    lines.append("> 判定规则：模块级同名绑定按源码顺序「后定义覆盖」，只有最后一份在加载后可见；"
+                 "被覆盖的前几份若在两次定义之间从未被模块加载期的代码读到、且其求值无副作用，"
+                 "删除不改变任何可观察行为。splice 删除后做 AST 自校验（文本结果 == "
+                 "「原 AST 仅移除这些顶层节点」）。R41 后 L5 dup_tops=" + repr(l5["dup_tops"]) + "。")
     lines.append("")
     lines.append("## 5. 复现")
     lines.append("")
@@ -644,6 +716,7 @@ def build_markdown(res):
     lines.append("      python3 tools/selfhost_l5_gaps.py --work /tmp/l5gaps --json /tmp/l5gaps.json")
     lines.append("")
     lines.append("    bash tools/selfhost_stage1_frontend.sh --work /tmp/s1   # L5 基础层 + canonical 基线")
+    lines.append("    bash tools/selfhost_l5_baseline.sh --canonical --check-diff   # L5 基线回归（R41）")
     lines.append("")
     lines.append("用时 %d ms。" % res["ms"])
     return NL.join(lines) + NL
