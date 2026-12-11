@@ -883,6 +883,16 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
                 if (guard_chain_ok && static_cast<size_t>(bi) < guard_chain.skip.size() &&
                     guard_chain.skip[static_cast<size_t>(bi)])
                     continue;
+                // R42：depth>=2 热自然循环「死区 padding」（PYADAMAS_INNERLOOP_PAD，
+                // opt-in）。布局计划保证上一发射块以无条件跳转/返回结束 —— 填充
+                // 不在执行路径上（零指令成本），只改变该循环及其后代码的绝对
+                // 地址；δ 由 tools/innerloop_pad.py 两遍地址反馈选择。
+                if (!guard_chain_ok &&
+                    layout_plan.innerloop_pad_before.size() == f.blocks.size() &&
+                    layout_plan.innerloop_pad_before[static_cast<size_t>(bi)] != 0) {
+                    const int pad_delta = innerloop_pad_delta();
+                    if (pad_delta > 0) line(pa_format(".space {},0x90", pad_delta));
+                }
                 label(block_label(bi));
                 gen_block(f.blocks[static_cast<size_t>(bi)]);
             }

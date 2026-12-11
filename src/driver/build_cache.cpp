@@ -284,6 +284,7 @@ std::string toolchain_id() {
                               "PYADAMAS_LOAD_BIN_MEM",
                               "PYADAMAS_ALIGN_HOTLOOP",
                               "PYADAMAS_ALIGN_LOOPBODY",
+                              "PYADAMAS_INNERLOOP_PAD",
                               "PYADAMAS_BLOCK_LAYOUT",
                               "PYADAMAS_LAYOUT_IRPREF",
                               "PYADAMAS_NARROW_FLOW",
