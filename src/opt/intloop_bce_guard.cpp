@@ -577,6 +577,11 @@ std::vector<char> il_kind0_slots(const IRFunction& fn) {
                 const Inst* kd = def1(d->args[1]);
                 is_new = kd != nullptr && kd->op == IrOp::ConstInt && kd->imm == 0;
             }
+            // R54：fresh-slice 融合的复用入口结果恒为 kind 0（可复用时保持旧表
+            // 的 kind 0，回退时新建 kind0 空表）——按「创建即 kind0」处理。
+            if (!is_new && d->op == IrOp::CallRt &&
+                static_cast<RtFn>(d->imm) == RtFn::ListSliceReuse)
+                is_new = true;
             // 创建结果除这次 store 外只能被 RC 记账消费（rc_temp/rc_temp_take，
             // 它们是所有权簿记、不改 kind 也不逃逸；后续 rc_redundant_pairs 会清掉）。
             if (!is_new || d->dst >= nv || uses[d->dst] - book_uses[d->dst] != 1) {
@@ -622,6 +627,13 @@ std::vector<char> il_kind0_slots(const IRFunction& fn) {
                                     const0(x.args[4]))
                                     return;
                             }
+                        } else if ((f == RtFn::ListSliceReuseOk ||
+                                    f == RtFn::ListSliceReuse) &&
+                                   x.args.size() >= 2 &&
+                                   (x.args[0] == r || x.args[1] == r)) {
+                            // R54：ok 是纯查询；reuse 复用旧表（kind 0 保持）或
+                            // 回退成新建 kind0 空表 —— 两个容器实参位都不改种类。
+                            return;
                         }
                     }
                     bad[s] = 1;

@@ -679,6 +679,8 @@ void AsmGen::gen_rt_args(const Inst& in, RtFn fn) {
         case RtFn::StrMethod:
         case RtFn::BytesMethod:
         case RtFn::ListCopyRange:
+        case RtFn::ListSliceReuseOk:
+        case RtFn::ListSliceReuse:
         case RtFn::JsonDumps:
         case RtFn::JsonDump:
             gen_rt_i5(in);

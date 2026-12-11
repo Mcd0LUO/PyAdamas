@@ -1707,6 +1707,19 @@ int64_t pa_sb_finish2(PyAdamasList* sb);
 PyAdamasList* pa_list_self_suffix(PyAdamasList* l, int64_t lo, int64_t hi);
 void pa_list_copy_range(PyAdamasList* dst, PyAdamasList* src, int64_t lo, int64_t hi,
                         int64_t heap);
+/* R54：「fresh 空表的 prologue」与紧随其后的整段拷贝融合。降级器识别
+   `dst = []` 的 prologue（MakeList + 旧值 load/store/dec）与 while 形态
+   copy_range 惯用法同块相邻时，把 prologue 删掉改发这两个调用：
+   reuse_ok 判定「旧表可原地复用」→ 1/0；可复用时 reuse 把 src[lo:hi]
+   memcpy 进旧表（同一对象、同一 data 缓冲），免掉一次分配 + 一次释放。
+   安全口径：rc == 1 证明全程序只有目标槽持有旧表 —— 调用点马上用同一
+   指针覆盖该槽，旧内容无其它观察者（元素是 kind 0 非堆标量，无析构），
+   就地改内容不可观测。任何一条不满足（堆/float/unknown 元素、容量不够、
+   区间非法、old == src）都返回 0，降级器走原分配路径。 */
+int64_t pa_list_slice_reuse_ok(PyAdamasList* old, PyAdamasList* src, int64_t lo,
+                               int64_t hi, int64_t heap);
+PyAdamasList* pa_list_slice_reuse(PyAdamasList* old, PyAdamasList* src, int64_t lo,
+                                  int64_t hi, int64_t heap);
 /* 空列表第一次写入前定型：vk = 0 非堆 / 1 堆 / 2 unknown / 4 float；
    owned 非 0 表示引用已经转给容器（新值），不再 retain。 */
 void pa_list_prep(PyAdamasList* l, int64_t v, int64_t vk, int64_t owned);

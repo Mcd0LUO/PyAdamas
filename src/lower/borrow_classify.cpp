@@ -23,6 +23,9 @@ RtClass classify_rt(RtFn f, int& recv) {
         // R20：B2 的原地后缀收缩也改根容器（释放被丢弃区间的元素引用）。
         // 借用安全由 borrow.cpp 的 shrink liveness 检查兜住，不能当 Pure。
         case RtFn::ListSelfSuffix:
+        // R54：fresh-slice 融合的复用入口会就地改旧表的 len/data（等价于
+        // 「新建 + 拷贝 + 释放旧表」），按 list 修改类处理。
+        case RtFn::ListSliceReuse:
             return RtClass::ListMut;
         case RtFn::RandShuffle: case RtFn::RandGShuffle:
             recv = 1; return RtClass::ListMut;
@@ -89,6 +92,7 @@ RtClass classify_rt(RtFn f, int& recv) {
         case RtFn::ListIndex: case RtFn::ListCount: case RtFn::ListSumI64: case RtFn::ListSumF64:
         case RtFn::ListMinI64: case RtFn::ListMaxI64: case RtFn::ListSlice: case RtFn::ListCopy:
         case RtFn::ListReversed: case RtFn::SortedList: case RtFn::ListSortedBy:
+        case RtFn::ListSliceReuseOk:  // R54：只读判定（rc/种类/区间/容量）
         case RtFn::ListRepeat:
         case RtFn::StrConcat: case RtFn::StrCharAt: case RtFn::StrCharAtCursor:
         case RtFn::StrSlice: case RtFn::StrLenBytes: case RtFn::StrToI64: case RtFn::StrToF64:

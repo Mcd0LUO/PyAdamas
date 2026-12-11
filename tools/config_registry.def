@@ -66,6 +66,7 @@ PYADAMAS_CC_FLAGS | env | experimental | 空串 | 1 | key | docs/development.md 
 PYADAMAS_CDECL_CPP | env | experimental | cc | 1 | key | docs/arch/12-architecture.md | cimport 预处理所用 C 编译器；换编译器会改变展开结果，已进缓存键
 PYADAMAS_CMP_STRCONST | env | experimental | on | 1 | key | - | R15 str 相等比较一侧是编译期字面量（<=8 字节）时特化成「长度 + 字节立即数」逐字节比较，省常量侧两次 len 检查与 data 装载；默认开，=0 逐字节回退旧快路径
 PYADAMAS_COPY_RANGE_WHILE | env | experimental | on | 1 | key | docs/experiment-switches.md | R32 while 形态切片拷贝惯用法：while i < N: dst.append(src[i]); i += 1（N 纯表达式、两侧元素类型相同、i 普通局部）识别后一次 pa_list_copy_range（快路径扩容+memcpy+批量 retain，慢路径逐元素异常行为不变）；fannkuch temp 拷贝循环每轮 171→~50 Ir；默认开，=0 时降级器不识别、生成码与基线逐字节一致
+PYADAMAS_FRESH_SLICE | env | experimental | on | 1 | key | docs/arch/116-r54-fannkuch.md | R54：`dst = []` prologue + 紧随的 while 形态 copy_range 融合 —— 删掉 prologue（list.new + 旧值 dec），改发 pa_list_slice_reuse_ok/pa_list_slice_reuse：旧表 rc==1 时复用其 data 缓冲一次 memcpy（等价于「新建+拷贝+释放旧表」），否则走原分配块；fannkuch 每轮 temp 重建的 3 次运行时调用合成 1 次；默认开，=0 时降级器不融合、产物逐字节回退 R32 形态
 PYADAMAS_CHECK_TYPE_OWNERSHIP | macro | diagnostic | 未定义 | 0 | n-a | - | 手动 -D 打开：读 TypePtr/类 alive 标志校验（仅调试，发现 UAF）
 PYADAMAS_CROSS_CC | env | stable | x86_64-w64-mingw32-gcc | 1 | key | docs/targets.md | Win64 目标的交叉汇编/链接器路径。R28 起进工具链指纹（换交叉工具链可能改 mod.o 字节）；未设时指纹不变
 PYADAMAS_DEVIRT_DBG | env | diagnostic | off | 0 | n-a | docs/inline-devirt-design.md | 打印去虚拟化/函数变量间接调用优化决策

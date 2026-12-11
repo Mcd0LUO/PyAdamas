@@ -644,6 +644,8 @@ inline const char* rt_name(RtFn f) {
         case RtFn::DequeCopy: return "pa_deque_copy";
         case RtFn::ListCopyRange: return "pa_list_copy_range";
         case RtFn::ListSelfSuffix: return "pa_list_self_suffix";
+        case RtFn::ListSliceReuseOk: return "pa_list_slice_reuse_ok";
+        case RtFn::ListSliceReuse: return "pa_list_slice_reuse";
         case RtFn::VtSpawn: return "pa_vt_spawn";
         case RtFn::VtJoin: return "pa_vt_join";
         case RtFn::VtSleep: return "pa_vt_sleep";

@@ -134,6 +134,12 @@ struct FuncCtx {
     // 本函数内产生、尚未被槽/全局/字段/返回值接管的堆值：所有权还在
     // 临时栈上，写入目标时可以「移动」而不必 inc 后再等 cleanup dec。
     std::unordered_set<VReg> fresh_vregs;
+    // R54：while 条件里已经算过的「下标读」值。循环体第一条语句若原样重读
+    // 同一个下标（`while xs[k] != v: x = xs[k]`），直接复用这个 vreg，
+    // 省掉一次 bounds 检查 + 装载。只在紧随其后的第一条语句有效（降级器
+    // 在那条语句之后立即清掉），嵌套函数有自己的 FuncCtx 不会串。
+    VReg pending_cond_elem = kNoReg;
+    const Expr* pending_cond_elem_ast = nullptr;
     // 本函数产生过多少个临时堆值。0 表示整条 RC 脚手架都可以省掉。
     size_t rc_pushes = 0;
     int fn_mark_block = -1;

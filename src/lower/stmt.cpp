@@ -13,6 +13,11 @@ namespace pyadamas {
 
 // ────────────────────────── 语句 ──────────────────────────
 
+namespace {
+// R54：条件读值复用（定义在下方 copy_range 惯用法附近的匿名命名空间）。
+bool same_simple_elem_read(const Expr& a, const Expr& b);
+}  // namespace
+
 void Lowerer::stmt(Stmt& s) {
     cur_line_ = s.line;
     // 每条语句一个临时值栈水位：表达式产生的堆值在语句结束时统一释放。
@@ -81,6 +86,16 @@ void Lowerer::stmt(Stmt& s) {
                     want_f64_ret_ = true;
                     f64_hint = true;
                 }
+            }
+            // R54：while 条件块已经算过同一个下标读值时（`while xs[K] != C:
+            // x = xs[K]`），直接复用那个 vreg，不再重读一次。
+            if (st_->pending_cond_elem != kNoReg && st_->pending_cond_elem_ast &&
+                a.targets.size() == 1 &&
+                same_simple_elem_read(*a.value, *st_->pending_cond_elem_ast)) {
+                VReg pv = st_->pending_cond_elem;
+                TypePtr pt = tc_.type_of(a.value.get());
+                for (auto& t : a.targets) assign_to(*t, pv, pt);
+                break;
             }
             VReg v = expr(*a.value);
             want_f64_ret_ = false;
@@ -665,6 +680,25 @@ bool Lowerer::lower_append_fill_idiom(While& f) {
 
 namespace {
 
+// R54：`while xs[K] <cmp> C: x = xs[K]`（K 整型常量）—— 条件块算出的下标读
+// 值被循环体第一条语句原样重读，复用它省一次 bounds 检查 + 装载。判据：
+// 两边都是「同一 Name 的同一整型常量下标」，元素静态类型 int/bool
+// （非堆值，无 RC 生命周期问题）。
+bool same_simple_elem_read(const Expr& a, const Expr& b) {
+    if (a.kind != ExprKind::Subscript || b.kind != ExprKind::Subscript) return false;
+    const auto& sa = static_cast<const Subscript&>(a);
+    const auto& sb = static_cast<const Subscript&>(b);
+    if (!sa.value || !sb.value || !sa.slice || !sb.slice) return false;
+    if (sa.value->kind != ExprKind::Name || sb.value->kind != ExprKind::Name) return false;
+    if (static_cast<const Name&>(*sa.value).id != static_cast<const Name&>(*sb.value).id)
+        return false;
+    auto ca = as_const(sa.slice.get());
+    auto cb = as_const(sb.slice.get());
+    if (!ca || !cb || !ca->ty || !cb->ty) return false;
+    if (ca->ty->kind != TyKind::Int || cb->ty->kind != TyKind::Int) return false;
+    return ca->i == cb->i;
+}
+
 // while 形态切片拷贝惯用法开关（默认开；PYADAMAS_COPY_RANGE_WHILE=0 时降级器
 // 不识别，生成码与基线逐字节一致）。
 bool copy_range_while_enabled() {
@@ -673,6 +707,94 @@ bool copy_range_while_enabled() {
         return !(v != nullptr && v[0] == '0' && v[1] == '\0');
     }();
     return on;
+}
+
+// R54：`dst = []` prologue + copy_range 的运行时复用融合开关（默认开；
+// PYADAMAS_FRESH_SLICE=0 时不融合，IR/asm 回到只发 copy_range 的 R32 形态）。
+bool fresh_slice_enabled() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_FRESH_SLICE");
+        return !(v != nullptr && v[0] == '0' && v[1] == '\0');
+    }();
+    return on;
+}
+
+// `dst = []` 的 prologue 在 IR 里的形状（assign_to 的 owned list 槽赋值）：
+//   %m  = list.new{}        ; MakeList，空 args（空表字面量）
+//   rc_temp(%m) / rc_temp_take(%m)   ; 所有权簿记的成对调用（净零，可一并删）
+//   %o  = load.slot dst
+//   store.slot dst, %m
+//   rc_dec(%o)
+struct FreshPrologue {
+    size_t mk = size_t(-1), st = size_t(-1), dec = size_t(-1);
+};
+
+// 在当前块（ins）里找 dst 槽**最后一次**写入是否是上面这个 prologue。
+// fail-closed：形状有任何一处不符、%m/%o 除本 prologue 外还有消费、
+// prologue 之后本块里再读写 dst 槽，都返回 false。
+bool find_fresh_list_prologue(const IRFunction& fn, const std::vector<Inst>& ins,
+                              int slot, FreshPrologue& out) {
+    size_t st = size_t(-1);
+    for (size_t i = ins.size(); i-- > 0;)
+        if (ins[i].op == IrOp::StoreSlot && ins[i].idx.value == slot) {
+            st = i;
+            break;
+        }
+    if (st == size_t(-1) || st < 1 || st + 1 >= ins.size()) return false;
+    const Inst& ld = ins[st - 1];
+    const Inst& dec = ins[st + 1];
+    if (ld.op != IrOp::LoadSlot || ld.idx.value != slot || ld.dst == kNoReg) return false;
+    // 从 LoadSlot 往前是「%m = list.new{}」+ 若干 rc_temp/rc_temp_take 簿记对。
+    size_t mk_pos = size_t(-1);
+    for (size_t k = st - 1; k-- > 0;) {
+        const Inst& q = ins[k];
+        if (q.op == IrOp::CallRt) {
+            const RtFn f = static_cast<RtFn>(q.imm);
+            if ((f == RtFn::RcTemp || f == RtFn::RcTempTake) && q.args.size() == 1) continue;
+        }
+        if (q.op == IrOp::MakeList && q.args.empty() && q.dst != kNoReg) mk_pos = k;
+        break;
+    }
+    if (mk_pos == size_t(-1)) return false;
+    const Inst& mk = ins[mk_pos];
+    for (size_t k = mk_pos + 1; k < st - 1; ++k) {
+        const Inst& q = ins[k];
+        if (q.op != IrOp::CallRt || q.args.size() != 1 || q.args[0] != mk.dst) return false;
+        const RtFn f = static_cast<RtFn>(q.imm);
+        if (f != RtFn::RcTemp && f != RtFn::RcTempTake) return false;
+    }
+    if (ins[st].a != mk.dst) return false;
+    if (dec.op != IrOp::CallRt || static_cast<RtFn>(dec.imm) != RtFn::RcDec ||
+        dec.args.size() != 1 || dec.args[0] != ld.dst)
+        return false;
+    // prologue 之后到当前块尾不能再有 dst 槽的读写（中间只允许 i = 0 这类
+    // 无关语句；有任何一项说明旧表在这个窗口里被观察过，不能就地复用）。
+    for (size_t i = st + 2; i < ins.size(); ++i)
+        if ((ins[i].op == IrOp::LoadSlot || ins[i].op == IrOp::StoreSlot) &&
+            ins[i].idx.value == slot)
+            return false;
+    // %m / %o 的消费各恰好一次（store / dec）：删除 prologue 后不留悬空 vreg。
+    auto uses_of = [&](VReg v, bool skip_book) {
+        int n = 0;
+        for (const auto& bb : fn.blocks)
+            for (const auto& in : bb.insts) {
+                if (skip_book && in.op == IrOp::CallRt) {
+                    const RtFn f = static_cast<RtFn>(in.imm);
+                    if (f == RtFn::RcTemp || f == RtFn::RcTempTake) continue;
+                }
+                if (in.a == v) ++n;
+                if (in.b == v) ++n;
+                if (in.c == v) ++n;
+                for (VReg r : in.args)
+                    if (r == v) ++n;
+            }
+        return n;
+    };
+    if (uses_of(mk.dst, true) != 1 || uses_of(ld.dst, true) != 1) return false;
+    out.mk = mk_pos;
+    out.st = st;
+    out.dec = st + 1;
+    return true;
 }
 
 }  // namespace
@@ -764,9 +886,123 @@ bool lower_copy_range_while_idiom(Lowerer& L, While& f) {
     if (L.st_->globals_decl.count(loop_var) || !L.is_local(loop_var)) return false;
     if (L.is_cell(loop_var) || L.is_env(loop_var) || L.comp_slot(loop_var) >= 0) return false;
 
+    // ── R54：与同块紧邻的 `dst = []` prologue 融合（可选，fail-closed）──
+    //
+    // 形态：外层循环里每轮 `dst = []` 后紧跟本惯用法（fannkuch 的 temp）。
+    // 每轮的 list.new + copy_range + rc_dec 三次运行时调用合成一次调用：
+    // 旧表唯一持有（rc==1）时直接复用它的 data 缓冲做 memcpy，否则走原分配
+    // 路径。判据全部静态（同块相邻 prologue + 在循环里），运行期由
+    // pa_list_slice_reuse_ok 再兜底（rc/种类/容量/区间任一不满足就退回）。
+    bool fused = false;
+    int fresh_slot = -1;
+    FreshPrologue fp;
+    if (fresh_slice_enabled() && !L.st_->loops.empty() && !L.st_->is_generator &&
+        recv.id != src.id) {
+        auto it = L.st_->slots.find(recv.id);
+        if (it != L.st_->slots.end()) {
+            const int slot = it->second;
+            const size_t si = static_cast<size_t>(slot);
+            if (L.is_local(recv.id) && !L.is_cell(recv.id) && !L.is_env(recv.id) &&
+                L.comp_slot(recv.id) < 0 && slot >= 0 &&
+                si < L.st_->fn->slot_owned.size() && L.st_->fn->slot_owned[si] &&
+                si < L.st_->fn->slot_ty.size() && L.st_->fn->slot_ty[si] &&
+                L.st_->fn->slot_ty[si]->kind == TyKind::List &&
+                find_fresh_list_prologue(*L.st_->fn, L.cur().insts, slot, fp)) {
+                fresh_slot = slot;
+                fused = true;
+            }
+        }
+    }
+
     // ── 发射 ─────────────────────────────────────────────────
     // 求值顺序与原循环一致：先条件（i、N），零迭代时不得求值体的名字。
     L.cur_line_ = f.line;
+    if (fused) {
+        // 把 prologue 的四条指令整体搬到 alloc 块（顺序/所有权与基线逐位一致），
+        // 当前块里删掉：旧表不再立即释放，交给复用调用处置。
+        std::vector<Inst> prologue;
+        prologue.reserve(4);
+        {
+            auto& ins = L.cur().insts;
+            for (size_t k = fp.mk; k <= fp.dec; ++k) prologue.push_back(ins[k]);
+            ins.erase(ins.begin() + static_cast<std::ptrdiff_t>(fp.mk),
+                      ins.begin() + static_cast<std::ptrdiff_t>(fp.dec + 1));
+        }
+        TypePtr slot_ty = L.st_->fn->slot_ty[static_cast<size_t>(fresh_slot)];
+        VReg i0 = L.expr(*cmp.left);
+        VReg nv = L.expr(bound);
+        VReg sv = L.expr(*sub.value);
+        VReg oldv = L.expr(*at.value);
+        const int heap = L.write_kind(et);
+        VReg heapv = L.const_int(heap);
+        VReg ok = L.call_runtime(RtFn::ListSliceReuseOk, t_bool(), {oldv, sv, i0, nv, heapv});
+        const int reuse_blk = L.new_block("freshslice.reuse");
+        const int alloc_blk = L.new_block("freshslice.alloc");
+        const int fast = L.new_block("copyrange.fast");
+        const int end = L.new_block("copyrange.end");
+        Inst br;
+        br.op = IrOp::Branch;
+        br.a = ok;
+        br.target = reuse_blk;
+        br.target2 = alloc_blk;
+        L.emit(std::move(br));
+        // 复用路径：就地 memcpy 进旧表（同一对象），再写回槽 + 循环变量终值。
+        L.switch_to(reuse_blk);
+        L.cur_line_ = app_stmt->line;
+        VReg m = L.call_runtime(RtFn::ListSliceReuse, slot_ty, {oldv, sv, i0, nv, heapv});
+        L.store_slot_raw(fresh_slot, m);
+        L.assign_to(*cmp.left, nv, ity);
+        Inst jr;
+        jr.op = IrOp::Jump;
+        jr.target = end;
+        L.emit(std::move(jr));
+        // 分配路径：原 prologue（新空表 + 释放旧表）+ 原条件分支 + copy_range。
+        // 注意 Lowerer::emit 会把 dst 清成 kNoReg（它服务无结果指令），带结果的
+        // 指令必须走 def 重新分配 vreg，并把 prologue 内部对旧 vreg 的引用重映射。
+        L.switch_to(alloc_blk);
+        std::unordered_map<VReg, VReg> remap;
+        for (auto& pi : prologue) {
+            auto fix = [&](VReg& r) {
+                auto it = remap.find(r);
+                if (it != remap.end()) r = it->second;
+            };
+            fix(pi.a);
+            fix(pi.b);
+            fix(pi.c);
+            for (auto& r : pi.args) fix(r);
+            if (pi.dst != kNoReg) {
+                const VReg old = pi.dst;
+                const VReg nw = L.def(pi.ty, std::move(pi));
+                remap[old] = nw;
+            } else {
+                L.emit(std::move(pi));
+            }
+        }
+        Inst c;
+        c.op = IrOp::Cmp;
+        c.cop = CmpKind::Lt;
+        c.a = i0;
+        c.b = nv;
+        VReg cc = L.def(t_bool(), std::move(c));
+        Inst br2;
+        br2.op = IrOp::Branch;
+        br2.a = cc;
+        br2.target = fast;
+        br2.target2 = end;
+        L.emit(std::move(br2));
+        L.switch_to(fast);
+        L.cur_line_ = app_stmt->line;
+        VReg dv = L.expr(*at.value);
+        VReg sv2 = L.expr(*sub.value);
+        L.call_void(RtFn::ListCopyRange, {dv, sv2, i0, nv, heapv});
+        L.assign_to(*cmp.left, nv, ity);
+        Inst jf;
+        jf.op = IrOp::Jump;
+        jf.target = end;
+        L.emit(std::move(jf));
+        L.switch_to(end);
+        return true;
+    }
     VReg i0 = L.expr(*cmp.left);
     VReg nv = L.expr(bound);
     Inst c;
@@ -830,7 +1066,35 @@ void Lowerer::lower_while(While& f) {
 
     switch_to(cond);
     size_t pushes_before_cond = st_->rc_pushes;
-    VReg c = expr(*f.cond);
+    // R54：条件 `xs[K] <cmp> C` 的下标读值若被循环体第一条语句原样重读，
+    // 复用条件块算出的 vreg（fannkuch 的 `while temp[0] != 0: m = temp[0]`）。
+    Compare* cond_cmp = nullptr;
+    if (f.cond && f.cond->kind == ExprKind::Compare) {
+        auto& cx = static_cast<Compare&>(*f.cond);
+        if (cx.ops.size() == 1 && cx.comparators.size() == 1 && cx.left &&
+            cx.comparators[0] &&
+            (cx.ops[0] == CmpOp::Eq || cx.ops[0] == CmpOp::Ne) &&
+            cx.left->kind == ExprKind::Subscript) {
+            auto& ss = static_cast<Subscript&>(*cx.left);
+            TypePtr et = tc_.type_of(cx.left.get());
+            TypePtr rt = tc_.type_of(cx.comparators[0].get());
+            if (et && (et->kind == TyKind::Int || et->kind == TyKind::Bool) && rt &&
+                (rt->kind == TyKind::Int || rt->kind == TyKind::Bool) && ss.value &&
+                ss.value->kind == ExprKind::Name && ss.slice && as_const(ss.slice.get()))
+                cond_cmp = &cx;
+        }
+    }
+    VReg cond_elem = kNoReg;
+    VReg c;
+    if (cond_cmp) {
+        cond_elem = expr(*cond_cmp->left);
+        VReg rv = expr(*cond_cmp->comparators[0]);
+        c = lower_cmp_single(cond_elem, tc_.type_of(cond_cmp->left.get()), rv,
+                             tc_.type_of(cond_cmp->comparators[0].get()),
+                             cond_cmp->ops[0], cond_cmp->line, cond_cmp->col);
+    } else {
+        c = expr(*f.cond);
+    }
     c = truth_bool(c, tc_.type_of(f.cond.get()));
     Inst br;
     br.op = IrOp::Branch;
@@ -843,7 +1107,18 @@ void Lowerer::lower_while(While& f) {
     clean();
     st_->loops.push_back({end, cond});
     st_->loop_cleanup_depth.push_back(st_->cleanups.size());
-    stmts(f.body);
+    // 条件读值只对紧随其后的第一条语句有效；第一条语句落下后立即失效。
+    if (cond_cmp && cond_elem != kNoReg && !f.body.empty() &&
+        f.body[0]->kind == StmtKind::Assign) {
+        st_->pending_cond_elem = cond_elem;
+        st_->pending_cond_elem_ast = cond_cmp->left.get();
+        stmt(*f.body[0]);
+        st_->pending_cond_elem = kNoReg;
+        st_->pending_cond_elem_ast = nullptr;
+        for (size_t bi = 1; bi < f.body.size(); ++bi) stmt(*f.body[bi]);
+    } else {
+        stmts(f.body);
+    }
     st_->loops.pop_back();
     st_->loop_cleanup_depth.pop_back();
     if (!terminated()) {
