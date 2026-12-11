@@ -131,6 +131,10 @@ bool loop_bound_bce_function(IRFunction& fn, const std::vector<char>* shape_iner
 // 的检查型下标版本化（PYADAMAS_DUAL_IV_BCE，默认开）：入口守卫 m0 < len(base)
 // + 存储基址 elem_kind==0，通过走 unchecked 克隆循环，失败走原检查循环。
 bool dual_iv_bce_function(IRFunction& fn, const std::vector<char>* shape_inert);
+// R53 单 IV 左移复制循环（`while j < i: a[j] = a[j+1]; j += 1`）的检查型
+// 下标版本化（PYADAMAS_SHIFT_BCE，默认开）：入口守卫 i < len(a) + 基址
+// elem_kind==0，通过走 unchecked 克隆循环，失败走原检查循环。
+bool shift_bce_function(IRFunction& fn, const std::vector<char>* shape_inert);
 // 循环旋转：把条件计算复制到循环体之后，回边直接走 latch，消掉每次
 // 迭代的无条件跳转（代码生成会把「跳到下一块」的 jmp 省掉）。
 bool rotate_loops_function(IRFunction& fn);
