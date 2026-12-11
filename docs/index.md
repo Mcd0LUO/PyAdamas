@@ -99,6 +99,7 @@
 - **R33 仿射指针（2026-12-11）**：[arch/79-r33-affine-ptr.md](arch/79-r33-affine-ptr.md)（仿射下标强度削减 + 装载→Bin 内存操作数融合 + and_chain 真分支修复；nqueens pin 1.138→0.612、墙钟 −45.9%、Bcm −68.5%；17/19 例 asm 不变、三开关 =0 逐字节回退）
 - **R39 自举源拆分（2026-12-11）**：[arch/91-r39-split.md](arch/91-r39-split.md)（asm.py 5755→4 段、lower.py 6801→3 段，每段 ≤2440 行；显式拼接顺序契约 + 剥头逆变换 sha256 逐字节等价；canonical 309/309、IR 309/309 与拆分前一致；typecheck.py 留 R40）
 - **R39 结果（2026-12-11）**：[arch/93-r39-results.md](arch/93-r39-results.md)（**stage1-frontend 4/5 层被 pa 编译器接受：L3 tokens 739/739+ast 734/734**；canonical 316/316；12 基准全部 ≤0.95（bt2 binary_trees 0.85）；checkall --merge 分层）
+- **R40 stage2 预研（2026-12-11）**：[arch/94-r40-stage2-prep.md](arch/94-r40-stage2-prep.md)（确定性契约审计 19 条 + `tools/bootstrap_fixedpoint2.sh` stage2 fixed-point harness（`--selftest` 5/5、未就绪 exit 3、L5 落地后 `--amalgam` 直接验收）+ 风险清单；stage2 仍 fail-closed：canonical 首错 `class decorator`）
 - **R38 结果（2026-12-11）**：[arch/90-r38-results.md](arch/90-r38-results.md)（canonical 291/291、构建三件套（路径宏/win64/热 TU 4.04s）、queue_sim 1.07、JCC 归因负结论、验证分层立项）
 - **R37 结果（2026-12-11）**：[arch/88-r37-results.md](arch/88-r37-results.md)（canonical 211/211、ARG_HOIST 修复默认开 fib 0.83、ccache 跨 worktree 95.7%、stage1 L0 推进到 open）
 - **R38 G8 自举文件 I/O（2026-12-11）**：[arch/89-r38-g8file.md](arch/89-r38-g8file.md)（canonical open/read/readline/write/flush/close + file 槽 RC 口径 + sys.stdin/sys.exit(str) + 堆形参重绑定 + list 切片；canonical 235/235 逐字节、io e2e canonical 接受 10/10；stage1 L0 首墙 open→Raise/G15；with-open 负结论）

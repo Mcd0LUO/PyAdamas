@@ -1,0 +1,239 @@
+# 94 — R40 stage2 预研：确定性契约审计 + fixed-point harness（2026-12-11）
+
+> 基线 master `06206c44`（R39 已合并：stage1-frontend 4/5、canonical 316/316）。
+> worktree `p410-stage2prep`，本文件 + `tools/bootstrap_fixedpoint2.sh` 两个文件，**零编译器/runtime/codegen
+> 改动**（按 AGENTS §2/§4 不需要 suite/difftest/ASan 闸门；理由与 R31 文档一致）。
+>
+> 分工：R31（`docs/arch/75-r31-fixedpoint.md`）回答「stage1 是否验证通过、stage2 还差什么」；
+> 本文回答「stage2 真正可达后**怎么判**、判据会受哪些不确定性污染、这些源头逐一判定」，
+> 并交付可直接运行的 harness：现在就报「未就绪 + 缺口」，L5 落地后同一条命令直接给 fixed-point 结论。
+
+## 0. 结论（先看这个）
+
+| 目标 | 本轮结果 |
+|---|---|
+| 确定性契约审计 | ✅ **19 条来源逐一判定**（§2）：产品级确定性的 6 类主要风险全部给出「是否影响产物」结论与证据；其中 4 条是**真实边界**（源路径、继承的环境开关、cc 直编 .s 的临时名、`PYADAMAS_INC_PATH=0` 回退），其余为「可复现但实现定义」或「仅诊断/缓存命中」。 |
+| harness `tools/bootstrap_fixedpoint2.sh` | ✅ 骨架可跑：`--selftest` **5/5**；真实链按预期在 [4/8] 判 **BLOCKED**（fail-closed）并以 exit 3 报未就绪；`--expect-not-ready`→0 / `--require-fixedpoint`→1 的映射实测正确。 |
+| stage2 fixed point | ❌ **仍不可达**（符合 R40 预期）：canonical 首错 `pa_compiler: unsupported: class decorator`，native/auto 首错 `unsupported annotation: ArgRec`；3/3 mode 均 rc=2 + 0 字节产物（fail-closed，无静默产物）。 |
+| 就绪条件 | **L4 `str.split`（typecheck.py 7 处）→ L4 accepted → L5 = 21k 行全量拼接自编译**（R39 结论）；本 harness 用 `--amalgam` 直接吃 L5 拼接产物，接口不变。 |
+
+**一句话**：fixed-point 的**主判据只依赖 pa 编译器自身**（stage1 vs stage2 两代编译器对同一份源码的 asm），
+不依赖 C++ stage0 的 codegen；stage0 的确定性只影响「stage1 能否复现」和 R31 的 canonical 对拍。
+这条分工是本轮审计的骨架，也是 §4 比较口径的依据。
+
+## 1. 口径与命名（与 docs/self-hosting.md §6、R31 §1 对齐）
+
+| 名字 | 定义 | 本 harness 产物 |
+|---|---|---|
+| stage0 | 现有 C++ 编译器（唯一构建者；本脚本**不构建**） | `--stage0`（默认 `build/lead/pyadamas`） |
+| stage1 | stage0(pa 编译器源码) | `<work>/bin/stage1` |
+| **P1** | **stage1(pa 编译器源码)** —— 第一代自举产物（asm） | `<work>/gen/P1.s` |
+| stage2 | as+cc(P1 + rt.o) —— 第二代编译器 | `<work>/bin/stage2` |
+| **P2** | **stage2(pa 编译器源码)** —— 第二代自举产物（asm） | `<work>/gen/P2.s` |
+| stage3 | as+cc(P2 + rt.o) | `<work>/bin/stage3` |
+
+**验收口径（两级）**：
+
+1. **主口径（fixed point 本体）**：`P1` 与 `P2` **逐字节相同**。即「第一代编译器编出的编译器源码 asm」
+   与「第二代编译器编出的同一份 asm」完全一致。两代编译器的**输入路径、mode、语言子集、rt.o、cc/as 版本**
+   全部相同，因此这是纯 pa 侧确定性判据。
+2. **次口径（链接确定性）**：`stage2` 与 `stage3` 二进制逐字节相同。asm 相同是它的充分条件（harness 用**固定
+   中间路径** as+cc：`<work>/gen/prog.o`，见 §2 D7），若 asm 相同而二进制不同 ⇒ 链接链（as/cc/ld）不确定。
+3. 不达成时的诊断口径：diff 定位到**首个差异行 + 所在 section/函数 + diff 行数/hunks**，并单独判定
+   `path_only`（差异是否只与源路径及其 hash 有关）；同时保留 `diff.patch` 供 lead 归档。
+
+**语义等价口径（降级用，本轮未启用）**：若未来必须换工具链/换路径比较，规范做法是「归一化 asm（源路径 → `@SRC@`）
++ 归一化 str hash 值 + 行为语料对拍」。但 `__file__` 的 str hash 是路径内容的 FNV 哈希，**路径一变 hash 必变**，
+归一化要同时重算 hash，成本高且容易把真差异一起抹掉；因此默认要求「同路径编译、直接逐字节比」，
+只有换工具链时才退到归一化口径（并在 JSON 里标 `normalized`，本轮未实现）。
+
+## 2. 确定性契约清单（19 条：来源 → 是否影响产物 → 判定）
+
+扫描面：`src/`（466 处 unordered_* 出现（声明/使用）、37 处 std::sort、driver 全链路）与
+`selfhost/`（13 文件 26789 行，pa 侧数据面）。「影响产物」中的「产物」= 编译器输出（asm/二进制/模块接口），
+不含 stderr 诊断与缓存内容（两者单列）。
+
+### A. 绝对路径（**影响产物，是 fixed-point 的硬约束**）
+
+| # | 来源 | 位置/证据 | 判定 |
+|---|---|---|---|
+| A1 | `__file__` 全局 = 源文件绝对路径 | `src/lower/lower.cpp:478-482` 把 `mod.source_path` 存成 str 全局；asm 里表现为 `.LstrN_c: .ascii \"/abs/path.py\"` + 该串的 FNV hash `.quad 0x…` | **影响**。同内容不同路径 → asm 至少 10 行不同（实测 §3 E3）。fixed point 必须两代编译**同一绝对路径**。 |
+| A2 | 调试表 `.Ldbfile` / `.LfnnameN` / `.file 1 \"<path>\"` | `src/backend/codegen.cpp:125`（`dbg_on_ = !source_path.empty()`，正常文件输入恒真）、`578-604`；`src/backend/block.cpp:340,951` | **影响**（同一来源的另一条路径）。同 A1。 |
+| A3 | 路径规范化 | `src/driver/modules.cpp:36-40` `weakly_canonical`（失败退 absolute+lexically_normal） | **不影响**「同一文件经相对/绝对路径访问」：实测 asm 逐字节相同（§3 E2）。不同文件路径 → 不同产物（A1/A2），这是**有意的**（R32 修复）。 |
+| A4 | 模块缓存目录键含源路径 | `src/driver/build_cache.cpp:405-430`（`path_scoped_module_cache`，默认开）、`432-464`（键 = 名字+版本+源码哈希+工具链+路径哈希） | **不影响产物字节**，只影响缓存分桶。但**回退开关 `PYADAMAS_INC_PATH=0` 会重开 R31 §6 记录的静默错值**（同内容不同路径命中旧产物；本轮复现，§3 E4）→ harness 不得设置该回退。 |
+
+### B. 时间戳 / 随机数 / 临时文件名（**不影响产物**，一处链接级例外）
+
+| # | 来源 | 位置/证据 | 判定 |
+|---|---|---|---|
+| B1 | 墙钟时间 | `src/driver/build_unit.cpp:216-313`、`build_parallel.cpp:563-604`、`build.cpp:334-421`、`src/backend/block.cpp:159,318-319,976`（计时段）、`src/main.cpp:639-648`；selfhost 侧 `pa_compiler.py:2457+` 的 `time.perf_counter` | **不影响产物**：只进 stderr 计时/`--stats` 行（`pa_compiler.py:2449-2451` 只写 stderr），asm/IR 无时间字段。实测 stats 行只进 stderr、不进 `.s`。 |
+| B2 | 随机数 | `src/` 无 `rand()`/`random_device`；`runtime/rt_random.c` 的 `mt_time_seed` 只服务用户 `random` 模块；编译器字符串哈希是 **FNV-1a + mix64、无种子**（`runtime/rt_internal.h:1763-1777`）；selfhost 无 `random` | **不影响**。asm 字符串池里的 `0x…` 是内容哈希（无 ASLR/无种子），跨进程可复现。 |
+| B3 | 临时文件名 / pid | `src/driver/build_cache.cpp:70-74` `cache_temp_path` = `path + \".tmp.\" + getpid + seq`；`build_unit.cpp:81-143` 先写 tmp 再原子 rename；progcache 同 | **不影响产物**：tmp 名只做原子写，最终链接输入是稳定名 `mod.o`（ld 的 `.symtab` 只记 basename；实测 build 两次冷重建二进制相同，§3 E6）。 |
+| B4 | **cc 直编 `.s` 的临时名**（链接级） | `cc -O0 -o x a.s rt.o` 时 gcc 驱动生成随机 tmp `.o`（如 `ccPdFNPs.o`），ld 把它写进 `.symtab`/`.strtab` | **影响「二进制逐字节」**（不影响到 asm）：同一份 .s 两次链接出 6 字节不同（§3 E5）。→ harness 用 **固定路径 as+cc**（先 `as -o <work>/gen/prog.o` 再 `cc` 链接）；R31 脚本未涉及二进制比较，故未暴露。 |
+
+### C. 指针 / 哈希顺序（unordered_map/unordered_set 迭代）
+
+| # | 来源 | 位置/证据 | 判定 |
+|---|---|---|---|
+| C1 | **指针键**容器的 range-for 迭代（ASLR 会暴露） | 静态扫描 `src/`：466 处 unordered_* 声明中指针键（`ClassInfo*`/`FunctionDef*`/`Inst*`/`Try*` 等）全部只做查找/插入；**range-for 迭代指针键容器 = 0 处**（`src/lower/lower_state.h:78-98`、`lower.cpp:435`、`syntax/desugar.cpp:53,59,1104`、`opt/{devirt,and_chain}.cpp` 等） | **不影响**（无指针序泄漏；§3 E1 的 30/30 跨进程一致也佐证）。 |
+| C2 | **string/int 键**迭代影响布局/顺序 | ① `Scope::vars` 是 `std::unordered_map<std::string, Symbol>`（`typecheck/tc_state.h:72-73`），**局部槽号按它的迭代序编号**（`lower/lower.cpp:646-658`、`gen_suspend.cpp:82-95`）；② 分支合并 declare 顺序 `typecheck/stmt.cpp:201-208`、`stmt_forms.cpp:519-641`；③ 诊断顺序 `classdef.cpp:513-540`（方法 kinds）、`cimport/native_sigs_parse.cpp:428-449`；④ opt 顺序 `opt/global_promote.cpp:234-325`（body/loop set 驱动 touched 序）、`affine_ptr.cpp:347`（随后 `1068` 显式排序收敛）、`loop_ptr.cpp:176`（随后 `183-187` 按 (count, slot) 排序收敛）、`vect_planner_slp.cpp:289`、`vect_planner_intfast.cpp:156-165`；⑤ `ir/module.cpp:982`（imported_refs 生命周期，不进接口 hash） | **影响产物布局但可复现**：`std::hash<std::string>` 是内容哈希（无种子），int 键是恒等哈希；同一 libstdc++ + 同一插入序列 → 同一次序（无 ASLR 依赖）。**跨 libstdc++ 版本/跨平台不稳定** → 这是「stage1 产物 vs stage0 `asm -O0`」逐字节对拍的隐含契约，selfhost 已显式复刻（见 D 组 I2）。 |
+| C3 | 局部槽编号的实现定义契约 | `selfhost/lower_base.py:62-66`（murmur64A 常量）、`253-399`（`u_hash` + prime 桶 + rehash + 迭代语义）；`selfhost/README.md:167-169` | **契约化**：canonical 路径把 stage0 的 unordered 迭代序当作规范复刻。stage2 主判据（P1 vs P2）不经过 stage0，但 R31 canonical 对拍依赖它 → 换 GCC/libstdc++ 会破 canonical 对拍（风险 §6 R3）。 |
+
+### D. 排序 / 并行构建 / 缓存
+
+| # | 来源 | 位置/证据 | 判定 |
+|---|---|---|---|
+| D1 | `std::sort` 不稳定序 / 平局 | 37 处（`backend/layout.cpp:430,527,569,628`、`mir.cpp:422,475,613`、`regalloc*.cpp`、`opt/*`）。多数有显式平局键（block/slot/start/end），少数只按单一度量（`layout.cpp:628` 只按 freq；`mir.cpp:613` 只按 start） | **不影响 run-to-run**：同实现 + 同输入 → `std::sort` 是确定性函数（不稳定 ≠ 随机）。**跨 libstdc++ 版本/跨机器**可能改变平局序 → canonical 对拍需固定工具链；selfhost 的 `asm_analysis.py` 复刻了 libstdc++ `std::sort` 比较序列（R39 README），同属 C3 类契约。 |
+| D2 | 并行构建顺序 | `src/driver/build_parallel.cpp:84-100`：默认未设 = `min(8, 硬件线程)` **并行**（注意 84 行旧注释写「0/1/未设→串行」与 89-100 行代码矛盾，以实现为准）；front/lower 严格按 `p.order` 串行语义、只并行 finish/自包含模块（`build_parallel.cpp:61-127`）；mode1/2 声称产物逐字节同串行；mode3（`PYADAMAS_JOBS_EMIT=3`）是**显式 opt-in**，会改 needs_dict 合并 → 产物可不同，模式位进缓存指纹（`build_mode.h`、`program_opts.cpp:84-100`） | **不影响**：实测 JOBS=1 vs JOBS=8 二进制逐字节相同（§3 E7）；mode3 与默认在 `tests/modules/basic` 上产物相同（E8）。harness 不设置 `PYADAMAS_JOBS*`，用默认（并行）即可。 |
+| D3 | 模块缓存键 / 工具链指纹 | `build_cache.cpp:178-374`：`toolchain_id()` = exe build-id + rt.o 摘要 + 模块格式/ABI + **224 条注册开关**（`tools/config_registry.def` 的 `^PYADAMAS_` 行）中影响 codegen 的部分；`progcache.cpp:118-136` 键 = 各 .o 内容摘要 + extra；缓存根路径**不嵌入产物**（实测 `strings prog.bin \| grep -c <cachedir>` = 0） | **不影响产物**（键只影响命中/重编）；曾有「缺项 = 静默错值」历史（R28/R32 已修）。缓存目录也不进 asm。 |
+
+### E. asm 结构 / 地址泄漏
+
+| # | 来源 | 位置/证据 | 判定 |
+|---|---|---|---|
+| E1 | asm 标签 / 段 / 字符串池顺序 | 标签号 = 每函数归零计数器（`backend/emitter.h:18-34`）；发射按 `MachFunc` MItem **插入序**（`backend/comment.cpp:1-25`）；段顺序由 `codegen.cpp:570-604` 固定；字符串池 `.LstrN` 按插入序 | **不影响**：全部由 IR/遍历顺序决定（无哈希/无地址）；实测同二进制重复发射一致（E1 30/30 + 冷缓存 10/10）。 |
+| E2 | 指针/地址打印 | `src/` 中 `%p` 仅 `typecheck/dict_audit.h:69`（DICTAUDIT 审计格式，头注释「默认关」）；`reinterpret_cast<...void*>` 无；asm 无地址字面量 | **不影响**：地址只可能进**诊断**，不进产物。GC 的堆地址/时序只影响运行期墙钟，不进 asm。 |
+| E3 | 模块接口字节（多模块） | 接口 `mod.pya` / `interface_hash` 由类字段/方法**vector 序**编码；`ir/deps_json.cpp:59,98` 对依赖排序 | **不参与 stage2 主链**：L5 的编译器源是单文件 amalgamation（无 import）→ 无模块接口。多模块差分语料（harness `--corpus`）目前只比 asm，接口层留待 R41 另审（§6）。 |
+
+### F. 环境变量 / selfhost 侧数据面
+
+| # | 来源 | 位置/证据 | 判定 |
+|---|---|---|---|
+| F1 | 继承的 `PYADAMAS_*` 开关 | 224 条注册开关；实测 `PYADAMAS_NO_RA=1` 即让同一用例 asm 差 28 行（§3 E9）；`PYADAMAS_CC_FLAGS` 进链接输入 | **影响**：harness 启动时**清空全部继承 `PYADAMAS_*`**（记录进 JSON `env_unset`），每个 stage 只用命令前缀显式设缓存根。 |
+| F2 | selfhost(pa) 侧数据面 | 全量 grep：无 `.items()` 迭代、无 `set()`/`sorted()` 调用、无 `os.*`/`glob`、无 `random`、无 `id()/hash()`、不读自身 `__file__`/`argv[0]`（3 处 `__file__` 都是「给被编译程序发 __file__ 全局」）；`sys.argv` 只做 CLI；`time.perf_counter` 只进 `--stats`；str hash 走 runtime FNV（无种子）；唯一哈希序契约是 C3 的 `UMap` 复刻 | **不影响**：这就是 stage2 主判据（P1 vs P2）可以期待逐字节的根据。pa 侧全部容器是 list/vec + 显式排序，顺序由源码语义决定。 |
+
+## 3. 实测证据（2026-12-11；48 核 Linux x86-64；stage0 `pyadamas 0.952` sha256 `7c9d3cc4…`；
+cc `gcc 15.2.0-16ubuntu1`、`as 2.46`）
+
+> 计量口径：`asm`/`build` 都用 stage0 直接跑；「两次」= 两个独立进程（ASLR 生效），缓存根按需隔离。
+> 命令模板见 §7；下表全部为本轮实跑，非引用。
+
+| # | 实验 | 结果 | 结论 |
+|---|---|---|---|
+| E1 | 30 个 `tests/run` 文件：同二进制、同缓存根、两次进程 asm 对比 | **30/30 逐字节相同**（0 diff） | 无跨进程不确定性（指针序/时间/随机/地址） |
+| E2 | 同一文件绝对路径 vs 相对路径（不同 cwd）编译 | asm **逐字节相同** | 路径规范化生效（A3） |
+| E3 | 同内容复制到两个路径编译 | asm **10 行不同**：2×`.quad hash`（4 行）+ `.ascii`/`.Ldbfile`/`.file` 路径（6 行） | 路径是产物真实输入（A1/A2）；其余 550 行相同 |
+| E4 | 同内容 a/b 两路径 `build` 后运行打印 `__file__` | 默认：各自打印自己的路径（正确）；`PYADAMAS_INC_PATH=0`：b 打印 a 的路径（旧 bug 复现） | 路径进缓存键默认开；回退开关会重开静默错值（A4） |
+| E5 | `cc -O0 x.s rt.o` 同一 .s 两次 | 二进制 890896B 相同大小、**6 字节不同**（offset 863434：`.symtab` 里临时对象名 `ccPdFNPs.o` vs `cchtbEnJ.o`） | cc 直编 .s 不可作二进制判据（B4）；as+cc 固定路径后相同（E6） |
+| E6 | `build` 两次（冷缓存、同路径） | 二进制 sha **相同**（3a371567…） | stage0->stage1 可复现（R31 的 deterministic=1 复验） |
+| E7 | `tests/modules/basic`：`PYADAMAS_JOBS=1` vs `=8`（冷缓存、同缓存根） | 二进制 sha **相同**；运行输出相同（3/7） | 并行构建不改产物（D2） |
+| E8 | 同上：`PYADAMAS_JOBS_EMIT=3` vs 默认（JOBS=8） | 二进制 sha **相同**；运行输出相同 | mode3 在该 fixture 上未改产物；仍是 opt-in + 指纹隔离 |
+| E9 | `PYADAMAS_NO_RA=1` vs 默认（同一用例） | asm **28 行不同** | 继承开关会改产物（F1）→ harness 必须清空环境 |
+| E10 | 10 个文件冷缓存（每次清空缓存根）两次 asm | **10/10 相同** | 缓存冷/热不影响产物 |
+| E11 | 多模块 `tests/modules/basic/main.py`：`asm` 两次（默认 jobs vs `JOBS=8`） | 708 行 asm **逐字节相同** | 多模块 + 并行路径也确定 |
+| E12 | R31 harness `bootstrap_fixedpoint.sh --quick`（本轮基线树） | 墙钟 **66.1s**；stage1 build **3584ms** deterministic=1；canonical **IR 316/316、asm 316/316**；stage2 探针 blocked；census **18744 行 / 559 超子集构造 / 1735 超子集注解** | stage1 侧既有结论复验（A/B 类证据的底座） |
+
+**harness 本轮实跑**（同一 stage0）：拼接 18744 行 / 681493 B sha256 `c4e7c288…`；stage1 构建 3729ms、冷重建 3578ms deterministic=1、5643664 B sha256 `b6e1b1ac…`；canonical 冒烟用例 625 行 asm、stdout 与 CPython 一致；[4/8] 三 mode 探针：canonical 1389ms、native 1478ms、auto 2683ms，全部 rc=2/0 字节，首错见 §0；**exit 3**；`--selftest` 5/5。
+
+## 4. harness：`tools/bootstrap_fixedpoint2.sh`
+
+### 4.1 与 `tools/bootstrap_fixedpoint.sh`（R31）的分工
+
+| | R31 脚本 | 本脚本 |
+|---|---|---|
+| 回答的问题 | stage0->stage1 是否可信、stage2 为什么还不行 | stage2 可达后「两代是否不动点」、不达标差在哪 |
+| 覆盖阶段 | [1] stage1 构建、[2] 功能对拍、[3] canonical 对拍、[4] stage2 探针 + 缺口普查 | [1]~[3] 同左（精简）、[4] readiness、[5] stage2、[6] P2、[7] 对比+定位、[8] 差分语料 |
+| 比较对象 | stage1 产物 vs stage0 `asm -O0`（跨实现对拍） | **P1 vs P2**（同实现两代，不依赖 stage0 codegen）+ stage2 vs stage3 二进制 |
+| 未就绪时 | exit 0（探针自洽即可） | exit 3（默认）/ 0（`--expect-not-ready`）/ 1（`--require-fixedpoint`） |
+
+### 4.2 步骤（8 步，每步落 `results/*.tsv` + 汇总 JSON）
+
+1. **[0/8] 环境**：清空继承 `PYADAMAS_*`、`LC_ALL=C/TZ=UTC`；记录 stage0/rt.o sha、cc/as 版本、git HEAD、host、被清空变量名。
+2. **[1/8] 拼接**：默认按 R39 显式文件列表（parser → asm_parse/analysis/emit → asm 去尾 main → lower_base/expr/stmt → 可选 `--extra-src` → pa_compiler）；**固定路径** `<work>/amalgam/pa_compiler_src.py`；`--amalgam` 可直接吃 L5 全量拼接产物。逐文件 sha 落 `results/amalgam.tsv`。
+3. **[2/8] stage1**：stage0 构建 + **清缓存同路径冷重建**，要求二进制逐字节相同（否则直接失败）。
+4. **[3/8] stage1 冒烟**：stage1 编译 `tests/selfhost/e2e_cases/rec_fact.py`（默认；可 `--smoke-case`）→ as+cc → 运行，stdout/rc 必须与 CPython 一致。目的：把「stage1 二进制坏了」与「子集缺口」分开。
+5. **[4/8] readiness**：stage1 自编译 `<amalgam>`；状态机三态——`accepted`（rc=0 且 asm>0）/ `blocked`（rc=2 且 0 字节）/ `broken`（其它）。blocked → 记录首错、额外探针其它 mode、`readiness.ready=false`，走 exit 3 收尾。
+6. **[5/8] stage2**：P1 → `as --64 -o <work>/gen/prog.o` → `cc -O0 … rt.o -lm -lpthread -ldl` → `stage2`；再跑冒烟用例，要求 **stage2 的 asm 与 stage1 逐字节相同**（第二代语义未漂移的强证据；比 fixed point 更早失败）。
+7. **[6/8] P2**：stage2 自编译同一 `<amalgam>`（同 mode、同路径）+ 二次发射确定性检查；非 accepted → 直接判失败（此时 stage2 可达但产物不合格，是真 bug，不是就绪缺口）。
+8. **[7/8] 对比 + [8/8] 可选语料**：`cmp P1 P2`；不等时由内嵌 python 定位「首个差异行 / section / 函数 / diff 行数 / hunks / path_only」并写 `diff.patch`；再链接 stage3 比较二进制；`--corpus DIR` 时对 `DIR/*.py` 做 stage1 vs stage2 的 asm 对拍（默认 8 例，固定 point 未成立时 SKIP）。
+
+### 4.3 选项 / 退出码
+
+```bash
+bash tools/bootstrap_fixedpoint2.sh                       # 默认 canonical；R40 预期 exit 3
+bash tools/bootstrap_fixedpoint2.sh --selftest            # 机制自检（不需要 L5），5/5 → exit 0
+bash tools/bootstrap_fixedpoint2.sh --expect-not-ready    # 未就绪也 exit 0（R40 CI 用）
+bash tools/bootstrap_fixedpoint2.sh --require-fixedpoint  # 未就绪算失败（发布闸门用）
+bash tools/bootstrap_fixedpoint2.sh --amalgam <L5-full-src.py>   # L5 落地后直接验收
+bash tools/bootstrap_fixedpoint2.sh --mode native|canonical|auto --corpus tests/selfhost/e2e_cases --corpus-limit 8
+```
+
+| 退出码 | 含义 |
+|---|---|
+| 0 | fixed point 已验证：P1==P2 且 stage2==stage3（`--corpus` 时还要求 0 diff） |
+| 3 | **未就绪但状态自洽**：stage1 fail-closed 拒绝自编译（无静默产物）——R40 预期 |
+| 1 | 失败：状态不自洽 / stage1 构建不可复现 / stage2 冒烟漂移 / P1!=P2 / 二进制不一致 |
+| 2 | 环境或参数错误 |
+
+### 4.4 JSON（默认 `$TMPDIR/bootstrap_fixedpoint2.json`）
+
+主要字段：`kind`（stage2-fixedpoint/selftest）、`env`（stage0/rt.o sha、cc/as、host、git、`env_unset`）、`amalgam`（lines/bytes/sha256/ms/逐文件表）、`s1_build`、`s1_smoke`、`s1_selfapply`、`readiness{ready,blocker}`、`s2_build`、`s2_smoke`、`s2_selfapply`、`s3_build`、`fixedpoint{p1_p2_equal,binaries_equal,first_diff_line,diff_lines,hunks,path_only}`、`corpus`、`verdict{result,fixed_point,binaries_equal,corpus_diff}`、`exit_code`、`tables{probes,fixedpoint,corpus}`。
+
+### 4.5 `--selftest` 的 5 项（本轮 5/5，worktree 实测）
+
+| id | 验证什么 |
+|---|---|
+| T1 | 同二进制两次发射 asm 逐字节相同（ASLR 跨进程） |
+| T2 | 固定路径 as+cc 两次链接二进制相同（B4 的回归锚点） |
+| T3 | 差异定位器：注入第 30 行差异 → 必须报 `first_diff_line=30、diff_lines=1、hunks=1` |
+| T4 | 状态机三态：accepted / blocked / broken（含 rc=0 空文件、rc=1 有产物） |
+| T5 | 定点比较成功路径：相同副本判 equal、注入差异判 differ |
+
+## 5. 到 stage2 还差什么（就绪条件）
+
+| # | 条件 | 现状（R40 基线） |
+|---|---|---|
+| R1 | stage0 输出可复现（stage1 冷重建逐字节） | ✅ 实测 deterministic=1 |
+| R2 | stage1 二进制可用（冒烟用例与 CPython 一致） | ✅ 本轮 625 行 asm、stdout/rc 一致 |
+| R3 | **L4_typecheck 被 pa 编译器接受** | ❌ 唯一缺口 `str.split`（`typecheck.py` 7 处，R39 结论）；其余 20/21 构造 accepted |
+| R4 | **L5：整个 21k 行编译器（加 lower/asm 段）可被自编译** | ❌ 未开始；本轮 harness 实测 3/3 mode fail-closed |
+| R5 | stage1 自编译产出的 P1 确定（两次发射相同） | ⏳ 不可测（R3/R4 未过） |
+| R6 | stage2 可链接、可运行、产物 P2 确定 | ⏳ 不可测 |
+| R7 | P1==P2（主判据） | ⏳ 不可测 |
+| R8 | stage2==stage3 二进制（次判据） | ⏳ 不可测 |
+| R9 | 差分语料 stage1 vs stage2 全等（可选） | ⏳ 不可测 |
+
+缺口量化（R31 census 口径复跑，R39 树）：拼接 18744 行 / 559 处超子集**构造**（Slice 440、Raise 47、Tuple 36、ClassDef 24、Import 4、Dict 4）、1735/5476 处超子集**注解**（`Node` 374、`list[str]` 317、`list[Node]` 189…）。这一组数字只用于「R4 需要补什么」，不参与判定；R40 本轮没有改编译器，数字与 R39 一致。
+
+## 6. 风险 / 负结论 / 未验证
+
+1. **路径是产物输入（最大实践风险）**：fixed point 必须「两代编译同一绝对路径的同一文件」。CI/基准若把 work 目录换掉再比 asm，会得到 10+ 行假差异（E3）。harness 已固定 `<work>/amalgam/pa_compiler_src.py`；lead 若移动 work 目录，只影响与历史运行的可比性，不影响单次内部自洽。
+2. **`cc` 直编 `.s` 不能作二进制判据**：随机临时对象名进 `.symtab`（E5）。任何「比二进制」的脚本都应先 `as -o` 固定路径；harness 已内置（B4）。
+3. **libstdc++ 迭代序契约**：stage1 产物 vs stage0 `asm -O0` 的逐字节对拍依赖 `std::hash<std::string>`（murmur64A）+ 桶增长/迭代语义，selfhost 用 `UMap` 显式复刻（C3）。换 GCC/libstdc++ 版本可能破 canonical 对拍（不影响 P1 vs P2 主判据）。对策：canonical 对拍与构建绑定同工具链；跨工具链改走归一化口径（本轮未实现）。
+4. **`PYADAMAS_INC_PATH=0` / 环境回退开关**：默认开是对的（R32 修复），但回退开关会重开静默错值（E4）。harness **清空**继承 `PYADAMAS_*`（F1），并且不使用任何回退开关。
+5. **并行构建默认开**：未设 `PYADAMAS_JOBS` 时是 `min(8, hw)` 并行（`build_parallel.cpp:89-100`；同处 84 行注释「未设→串行」已过时，建议 lead 顺手修注释）。产物实测确定（E7/E8/E11），但若 R41 新增调度模式，需同时给「产物无关」证据与缓存指纹位。
+6. **诊断顺序未纳入主判据**：§6 的「差分：判定与 stage0 完全一致（含错误消息）」目前不在本 harness：C2 的多错误顺序（`classdef kinds`、`native_sigs want` 迭代）可能随 libstdc++ 变；R4 之后要单独设计诊断对拍（含 stderr 顺序）才能收 §6 第 2 条。
+7. **模块接口/多模块未审入 fixed point**：L5 amalgam 是单文件，无 import；`mod.pya`/`interface_hash`（E3 组）与多模块差分语料本轮未覆盖，R41 若走「多文件编译器源码」需重审。
+8. **未验证**：其它 stage0 版本/机器；`--mode native|auto` 的完整 fixed-point 路径（当前都 blocked）；链接确定性只在 `as 2.46 + gcc 15.2.0 + -O0` 下验证；`--corpus` 路径未实跑（fixed point 未成立）。
+9. **负结论（不做的方向）**：不把「stage1 产物 vs stage0 asm」当作 stage2 fixed point 判据——那是 R31 的 stage1 交叉校验；stage2 的可信判据只能是 P1 vs P2（外加行为语料），否则 stage0 的 C++ 实现细节会永久耦合进验收。
+
+## 7. 复现
+
+```bash
+# 1) harness 机制自检（不需要 L5；当前应 5/5）
+bash tools/bootstrap_fixedpoint2.sh --selftest --json /tmp/fx2-selftest.json
+
+# 2) 当前 readiness（R40 预期 exit 3；--keep 保留 work 目录）
+bash tools/bootstrap_fixedpoint2.sh --keep --work /tmp/fx2run --json /tmp/fx2run.json
+
+# 3) L5 落地后验收（全量拼接产物经 --amalgam 注入；或去掉 --amalgam 用默认 R39 列表）
+bash tools/bootstrap_fixedpoint2.sh --require-fixedpoint --amalgam /tmp/pa_compiler_full_src.py \
+     --json /tmp/fx2-full.json
+
+# 4) 机器可读结论
+python3 -c \"import json;d=json.load(open('/tmp/fx2run.json'));print(d['verdict'],d['readiness'])\"
+
+# 5) 本轮确定性实验的独立复现（口径见 §3）
+STAGE0=/src/luo-proj/pyadamas/build/lead/pyadamas
+\$STAGE0 asm -O2 tests/selfhost/asm_cases/while_sum.py > /tmp/a1.s
+\$STAGE0 asm -O2 tests/selfhost/asm_cases/while_sum.py > /tmp/a2.s
+cmp /tmp/a1.s /tmp/a2.s && echo asm-deterministic
+```
+
+## 8. 本轮改动 / 闸门
+
+- 新增：`tools/bootstrap_fixedpoint2.sh`（骨架 + selftest + readiness + fixed-point 对比/定位）、本文件。
+- 零 `src/`、`runtime/`、`selfhost/` 改动 → 按 AGENTS §2/§4 不跑 suite/difftest/ASan；`--selftest` 与真实链已覆盖脚本逻辑。
+- 与 R31 脚本的回退关系：R31 脚本继续作为 stage0->stage1 + 缺口普查入口；本脚本只做 stage2 验收，二者不互相替代。
+- 已知限制：真实 fixed-point 分支（[5]~[8]）当前不可达，仅有 `--selftest` T5 覆盖「比较成功路径」的逻辑；`diff 定位` 已用注入差异验证（T3）。
+
