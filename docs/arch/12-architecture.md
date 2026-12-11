@@ -365,3 +365,4 @@
 > **预算备注（2026-12-10 R27 追加）**：AsmGen 方法 250→255 —— R27 槽转发三段/ASCII 下标/str(int) 范围/append kind/自递归冷守卫发射入口。
 > **预算备注（2026-12-11 R35）**：AsmGen 方法 255→256 —— `emit_class_dtors`（类堆字段 dtor/gcrel 发射，与 codegen.cpp 同文本）。
 > **预算备注（2026-12-11 R36）**：AsmGen 方法 256→257、字段 67→68 —— R36 形参入口 ABI 寄存器直通判定（param_pin，`PYADAMAS_ARG_HOIST`）。
+> **预算备注（2026-12-11 R39）**：AsmGen 方法 257→258 —— R39 E2 内联元组定偏移读（`gen_index_unchecked_load_itup`，opt/itup_load + backend/call.cpp）。
