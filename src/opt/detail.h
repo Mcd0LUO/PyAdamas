@@ -54,6 +54,21 @@ bool inline_calls_in_function(IRModule& m, IRFunction& fn, int fi,
                               bool inline_opt = false);
 bool rewrite_direct_calls(IRModule& m, IRFunction& fn,
                           const std::unordered_map<int, int>& gfunc);
+// inline.cpp 的通用内联工具（R54 起被 opt/tailr1.cpp 复用）：analyze_callee
+// 从 callee 快照算一次调用点事实，inline_at 把 callee 克隆进 fn 的 (bi, ii)。
+// 调用方负责先用快照与站点解耦（inline_at 读 callee 的同时在改 fn）。
+struct InlineFacts {
+    // 槽 → 只读形参下标；-1 表示这个槽要在调用点复制一份。
+    std::vector<int> subst;
+    // 可能读到未赋值值的槽：内联入口要补一次清零。
+    std::vector<bool> need_zero;
+    // callee vreg 在 callee 内的使用次数，用于单返回直写的融合判断。
+    std::vector<int> uses;
+    int n_returns = 0;
+};
+InlineFacts analyze_callee(const IRFunction& callee);
+void inline_at(IRFunction& fn, size_t bi, size_t ii, const IRFunction& callee,
+               const Inst& call, const InlineFacts& facts);
 // INLINE_OPT P3：纯标量自递归单层展开（严格界）。见 opt/inline.cpp。
 // layer=1 为原单层展开；layer=2 是 R52 实验的「再展开一层」（界放宽，只命中
 // 已单层展开过的 fib 形状；默认层数 1 时行为/产物与改动前逐字节相同）。
@@ -142,6 +157,11 @@ std::vector<char> il_kind0_slots(const IRFunction& fn);
 // 循环旋转：把条件计算复制到循环体之后，回边直接走 latch，消掉每次
 // 迭代的无条件跳转（代码生成会把「跳到下一块」的 jmp 省掉）。
 bool rotate_loops_function(IRFunction& fn);
+// R54 INLINE_OPT P4：尾递归模加法（TRMA）—— 纯标量双自递归 f(n)=A(n)+f(n-k)
+// 改写成「累加器循环 + 单自调用」（g++ tailr1 的同类变换）。levels>=2 时在
+// 变换后的唯一自调用点把函数体再内联 levels-1 层（循环套循环）。判据/语义
+// 见 src/opt/inline.cpp 的 tailr1_function 注释与 docs/arch/117。
+bool tailr1_function(IRFunction& fn, int fi, int levels);
 // 循环旋转泛化（R12，PYADAMAS_LOOP_ROTATE 默认开）：头块 branch 后继不必
 // 是回边块（for/continue 多块循环体也能旋转）。必须排在 BCE/ILV 之后 ——
 // 旋转会改变自然循环回边位置，先旋转会让 BCE 匹配不到。

@@ -129,6 +129,8 @@ PYADAMAS_GUARD_SPEC_ENTRY | env | experimental | off | 1 | key | - | GUARD_SPEC 
 PYADAMAS_INLINE_LIST | env | experimental | off | 1 | key | docs/experiment-switches.md | call.rt pa_list_get/pa_list_set 的内联下标快路径（R2 容器内联实验，backend/inline_containers.cpp；门控关逐字节不变）
 PYADAMAS_INLINE_OPT | env | experimental | on（R52 起 -O2 亦开；=0 关） | 1 | key | docs/experiment-switches.md | 内联/devirt 深化（self_unroll P3 + devirt P2 + 入口对齐）
 PYADAMAS_SELF_UNROLL_LAYERS | env | experimental | 2（R53 起默认双层；显式 =1 回单层，产物逐字节回退） | 1 | key | docs/experiment-switches.md | self_unroll 展开层数：layer=1 按原严格界命中后再展开第二层（只影响已被单层命中的纯标量自递归函数，12 基准里仅 fib）；fib pa/C++ 1.71→1.32
+PYADAMAS_TAILR1 | env | experimental | off（0/未设=关；1=仅累加器循环；2..8=循环套循环层数） | 1 | key | docs/arch/117-r54-fibtail.md | R54 INLINE_OPT P4 尾递归模加法（TRMA，src/opt/inline.cpp 的 tailr1_function）：纯标量双自递归 f(n)=A(n)+f(n-k) 改写成「累加器循环 + 单自调用」（g++ tailr1 同类变换）。12 基准里只有 fib 命中。判定：**不建议默认开**——fib 调用数下降但 Ir/误预测与墙钟都变差（累加器循环的槽读写 + 代码膨胀），pa 的调用开销低于循环开销；数据见 docs/arch/117
+PYADAMAS_TAILR1_DBG | env | diagnostic | off | 0 | n-a | docs/arch/117-r54-fibtail.md | 打印 TRMA 命中函数/步长/层数与内联层级（调试用）
 PYADAMAS_SHIFT_BCE | env | experimental | on | 1 | key | docs/arch/113-r53-fannkuch.md | R53 单 IV 左移复制循环（while j < i: a[j] = a[j+1]; j += 1，fannkuch 排列前缀移位）的检查型下标版本化（opt/intloop_bce_shift.cpp）：入口守卫 i < len(a) + 基址 elem_kind==0，通过走 unchecked 克隆循环，失败走原检查循环；默认开，=0 时 pass 不进入、产物逐字节回退
 PYADAMAS_SHIFT_DBG | env | diagnostic | off | 0 | n-a | - | 打印左移复制循环版本化（PYADAMAS_SHIFT_BCE）的命中决策（函数/头块/体块/基址槽/IV 槽）
 PYADAMAS_KIND0_DBG | env | diagnostic | off | 0 | n-a | - | 打印槽级「运行期 elem_kind 恒 0」静态证明（opt/intloop_bce_guard.cpp 的 il_kind0_slots，R33/R53 共用）的逐槽判定（cand/bad_store/proven/创建点）

@@ -239,6 +239,7 @@ set(PYADAMAS_SOURCES
   src/opt/forward.cpp
   src/opt/unroll.cpp
   src/opt/cse.cpp
+  src/opt/tailr1.cpp
   src/ir/verify.cpp
   src/opt/rc.cpp
   src/opt/affine_ptr.cpp

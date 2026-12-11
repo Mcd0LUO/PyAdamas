@@ -238,6 +238,7 @@ std::string toolchain_id() {
                               "PYADAMAS_UNROLL_CONST",
                               "PYADAMAS_INLINE_OPT",
                               "PYADAMAS_SELF_UNROLL_LAYERS",
+                              "PYADAMAS_TAILR1",
                               "PYADAMAS_NO_INLINE",
                               "PYADAMAS_INLINE_STRDICT",
                               "PYADAMAS_INLINE_LIST",

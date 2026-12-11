@@ -31,6 +31,7 @@ EXPECTED = [
     'inline#1',
     'rewrite_direct_calls',
     'inline#2',
+    'tailr1',
     'self_unroll',
     'exc_direct',
     'licm',
