@@ -29,8 +29,8 @@
 > bash tools/checkall.sh --merge --full   # T5：full + net + 全套自举 + pin/realistic
 > ```
 > 分层：T0 quick（~60s，改文档/tools/bench 即只跑这层）；T1 codegen（src/、CMake；+difftest/bench-12x4）；
-> T2 runtime（runtime/；+ASan 全量）；T3 net（rt_net/vthread；+net 门禁）；T4 selfhost（按文件映射单 harness）；
-> T5 显式 --full。未知路径保守升级 T1，不会静默跳过。
+> T2 runtime（runtime/；+ASan 全量）；T3 net（rt_net/vthread；+net 门禁）；T4 selfhost（按文件映射单 harness；
+> 自举编译器源码再加 stage2 fixed-point 闸门）；T5 显式 --full。未知路径保守升级 T1，不会静默跳过。
 
 ```bash
 # 构建（增量，改 C++ 后约 30 秒）
@@ -39,7 +39,8 @@ cmake -S . -B build/lead -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build bu
 # 闸门（R39 起日常/发版分开）
 bash tools/checkall.sh --merge                 # ★ 日常合并：改动面 → tier 并集（T0 总是）
 bash tools/checkall.sh --merge --plan          # 只看会跑哪些 tier/为什么/触发文件，不跑闸门
-bash tools/checkall.sh --merge --full          # 发版/轮末：T5 = full + net + 全套自举 + pin/realistic
+bash tools/checkall.sh --merge --full          # 发版/轮末：T5 = full + net + 全套自举 + fixed-point + pin/realistic
+bash tools/checkall.sh --fixedpoint            # R43：一条命令复现「stage2 fixed-point verified」（只跑该闸门）
 bash tools/checkall.sh --quick                 # 旧语义保留：固定 quick 集合（排查/对照用）
 bash tools/checkall.sh --full                  # 旧语义保留：固定 full 全套（不含 net/自举/pin）
 ctest --test-dir build/lead                    # 9 项（含 import 检查、traceback、opt 档位、progcache、pkg、gc_conservative）
@@ -54,9 +55,17 @@ ctest --test-dir build/lead                    # 9 项（含 import 检查、tra
   | T1 codegen | `src/**`（`src/*net*` 再加 T3）、`CMakeLists.txt`/`cmake/**`/`include/**`、**未命中规则的未知路径** | difftest **全量** + bench-12x4（win64 已在 T0） |
   | T2 runtime | `runtime/**`（`*net*`/`rt_vthread*` 再加 T3） | **全量套件开 ASan**（构建补 `pyadamas_rt_asan`），替代 T0 的 quick 套件 |
   | T3 net | `runtime/*net*`、`runtime/rt_vthread*`、`src/*net*`、`tools/netbench/**` | netbench 门禁（A/B×7 + M=1/4/8 缩放 + 稳定性×10） |
-  | T4 selfhost | `selfhost/**`、`tests/selfhost/**`、selfhost harness 脚本 | 按文件映射**单 harness**：parser/lexer/desugar/frontend→AST 对拍；typecheck→check 对拍；lower/asm→canonical（run-ok 每 5 例抽 1 例）；pa_compiler→canonical+e2e+io；未知 selfhost 文件→四组全跑 |
-  | T5 | 仅 `--merge --full` | 现有 full 全套 + net + 全套自举 5 项 + pin/realistic（pa/Go pin-min 15 轮） |
+  | T4 selfhost | `selfhost/**`、`tests/selfhost/**`、selfhost harness 脚本 | 按文件映射**单 harness**：parser/lexer/desugar/frontend→AST 对拍；typecheck→check 对拍；lower/asm→canonical（run-ok 每 5 例抽 1 例）；pa_compiler→canonical+e2e+io；未知 selfhost 文件→四组全跑。**自举编译器源码（L5 输入）再追加 stage2 fixed-point 闸门**（见下） |
+  | T5 | 仅 `--merge --full` | 现有 full 全套 + net + 全套自举 5 项 + **stage2 fixed-point（强制新鲜 + 全量行为等价）** + pin/realistic（pa/Go pin-min 15 轮） |
 
+- **stage2 fixed-point（R43 起进闸门）**：自举编译器源码（L5 拼合输入：lexer/parser/desugar/typecheck +
+  lower/asm 段 + pa_compiler）改动的合并必须保持不动点。判据 = **P1==P2 asm 逐字节相同**
+  + stage2==stage3 二进制相同 + 行为等价抽样（stage2 编 e2e/基准，stdout+rc 与 stage1 一致）；
+  失败会打印哪一步失败与 P1 vs P2 首差行。`--merge` 的 T4 自动追加；独立复现/排障用
+  `bash tools/checkall.sh --fixedpoint`（= `tools/bootstrap_fixedpoint2.sh --fixedpoint`）。
+  指纹缓存默认 `build/checkall/fixedpoint-cache`（`--no-cache` / `CHECKALL_FIXEDPOINT_FRESH=1` 强制重跑）；
+  实测（2026-12-11，R43 树，私有 build）：真冷跑 **92.5–94.1s**、仅结论未命中（L5 已缓存）**82.5s**、
+  同指纹命中 **0.8s**；失败（P1!=P2/行为不等价/自举被拒）会打印哪一步 + 首差（口径见 `tools/README.md`）。
 - **base 与回退**：默认 `origin/master`；可用 `--base REV` / `PYADAMAS_DIFF_BASE` 覆盖（R38/R39 未合并期间必须显式给 base）。
   取不到 git/diff 时回退 T0（= `--quick`）并在开头打印原因；未知路径保守升 T1，**不允许静默跳过**。
 - **解释与失败**：`--plan` 打印命中/跳过的 tier 与触发文件；失败时汇总表后打印「失败项：…」清单。
@@ -114,6 +123,7 @@ R39 起：`--merge` 对 codegen 改动（T1）自动跑**全量** difftest；run
 | 脚本 | 用途 | 典型命令 |
 |---|---|---|
 | `tools/checkall.sh` | 闸门（`--merge` 分层 / `--quick` / `--full`） | `bash tools/checkall.sh --merge`（日常）、`--merge --plan`、`--merge --full`（发版） |
+| `tools/bootstrap_fixedpoint2.sh` | **stage2 fixed-point 验收/闸门**（L5 → P1==P2、stage2==stage3、行为等价） | `bash tools/bootstrap_fixedpoint2.sh --fixedpoint`（缓存 ~1s，冷跑 ~93s）；`--selftest` 7/7 自检 |
 | `tools/difftest.sh` | `-O0` vs `-O2` 差分 | `PYADAMAS_TEST_JOBS=8 bash tools/difftest.sh build/lead/pyadamas` |
 | `tools/frontend_baseline.sh` | **前端基线四口径**（syntax/default/old/imports） | `bash tools/frontend_baseline.sh` |
 | `tools/abbench.sh` | A/B 性能（独立 worktree + 交替测量 + 中位数） | `bash tools/abbench.sh HEAD realistic 11` |

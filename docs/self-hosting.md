@@ -186,10 +186,19 @@ tools `check` 仍 11/15：剩余簇是 29 条跨模块契约 + 12 条 tuple 属�
    （107）+ `tests/strict`，判定与 stage0 完全一致（含错误消息）。
 3. **基准**：12 基准 + `tests/diff` 随机程序输出与 CPython/stage0 逐字节一致。
 4. **预算**：自举全链构建时间、峰值内存写入闸门（阈值由 P1 实测后定）。
+5. **闸门（R43 起）**：`bash tools/bootstrap_fixedpoint2.sh --fixedpoint`（或 `bash tools/checkall.sh --fixedpoint`）
+   一条命令给出 P1==P2 + stage2==stage3 + 行为等价结论，并被 `checkall.sh --merge` 的 T4（自举编译器源码/
+   生成器改动）与 T5（强制新鲜 + 全量等价）强制执行——自举源码一改就必须保持不动点，失败会打印哪一步失败与
+   P1 vs P2 首差行。判据用 `tools/selfhost_splice.py gen` 生成的 **L5 拼合件**（与 R42 验收同源）；
+   行为等价 = stage2 vs stage1 编译 e2e/基准抽样后 stdout+rc 一致（pa 不支持的基准显式 skip）。
+   实测（R43 树）：冷跑 ~93s、同指纹缓存命中 ~1s，详见 `tools/README.md`。
 
 ## 7. 复现命令与最小复现
 
 ```bash
+# stage2 fixed-point 闸门（R43：P1==P2 + stage2==stage3 + 行为等价；指纹缓存命中 ~1s）
+bash tools/bootstrap_fixedpoint2.sh --fixedpoint
+
 # 一键审计（本文件 §1 的三类语料；自定义编译器路径：tools/selfhost_audit.sh <pyadamas>）
 bash tools/selfhost_audit.sh build/lead/pyadamas
 

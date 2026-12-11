@@ -10,7 +10,8 @@
 #   bash tools/checkall.sh --net           # 追加 net IO 门禁（netbench gate：A/B + 稳定性）
 #   bash tools/checkall.sh --merge         # R39：改动面驱动的分层闸门（日常合并；T0..T4 按 diff 选）
 #   bash tools/checkall.sh --merge --plan  # 只打印 tier 计划与命中原因，不跑任何闸门
-#   bash tools/checkall.sh --merge --full  # T5：显式完整验证 = full + net + 全套自举 + pin/realistic
+#   bash tools/checkall.sh --merge --full  # T5：显式完整验证 = full + net + 全套自举 + fixed-point + pin/realistic
+#   bash tools/checkall.sh --fixedpoint    # R43：只跑 stage2 fixed-point 闸门（一条命令复现）
 #   bash tools/checkall.sh --merge --base REV  # 指定 diff 基线（默认 origin/master）
 #
 # 环境变量：
@@ -19,6 +20,10 @@
 #   CHECKALL_SKIP_BUILD=1  跳过第 1 步增量构建
 #   PYADAMAS_DIFF_BASE  --merge 的 diff 基线（等价 --base；优先级低于 --base）
 #   CHECKALL_SELFHOST_RUN_SAMPLE  T4 canonical 的 run-ok 抽样（默认 5，每 5 例跑 1 例）
+#   CHECKALL_FIXEDPOINT_CACHE_DIR T4/T5 stage2 fixed-point 的指纹缓存目录
+#                                 （默认 build/checkall/fixedpoint-cache；命中 ~1s 复用 verified）
+#   CHECKALL_FIXEDPOINT_FRESH=1   fixed-point 闸门不读缓存（强制重跑；T5 固定启用）
+#   CHECKALL_FIXEDPOINT_FULL_EQUIV=1  行为等价用全量（12 基准 + 全部 e2e；T5 固定启用）
 #   CHECKALL_PIN_ROUNDS           T5 pin/realistic 的轮数（默认 15）
 #   CHECKALL_WARN_PCT / CHECKALL_FAIL_PCT / CHECKALL_PERF_REPS 阈值与轮数
 #   CHECKALL_NET_RUNS / CHECKALL_NET_STABILITY / CHECKALL_NET_MAX_REGRESS
@@ -67,9 +72,10 @@ QUICK_SEEN=0
 PERF_SEEN=0
 BASE_ARG=      # --merge 的 diff 基线
 PLAN_ONLY=0    # --merge --plan：只打印计划
+FP_SEEN=0      # --fixedpoint：只跑 stage2 fixed-point 闸门（R43）
 # --merge：T0 之外的 tier 标志与触发文件（由 merge_classify 填）
 TIER1=0; TIER2=0; TIER3=0
-TIER4_AST=0; TIER4_CHECK=0; TIER4_CANON=0; TIER4_E2E=0; TIER4_IO=0
+TIER4_AST=0; TIER4_CHECK=0; TIER4_CANON=0; TIER4_E2E=0; TIER4_IO=0; TIER4_FIXEDPOINT=0
 SUITE_FULL_FORCE=0
 MERGE_BASE=""; MERGE_BASE_DESC=""; MERGE_BASE_REV=""
 MERGE_BASE_FALLBACK=0; MERGE_FALLBACK_WHY=""
@@ -89,7 +95,8 @@ usage() {
                 T3 net / T4 selfhost 由 git diff 的文件路径决定；未知路径保守升 T1）。
                 先打印「命中了哪些 tier、为什么、触发了哪些文件」，再执行；失败打印失败项清单。
   --merge --plan   只打印上述计划，不跑闸门（用于评审/排障）。
-  --merge --full   T5：显式完整验证 = 现有 --full 全套 + net + 全套自举 + pin/realistic。
+  --merge --full   T5：显式完整验证 = 现有 --full 全套 + net + 全套自举 + stage2 fixed-point
+                  （强制新鲜 + 全量行为等价）+ pin/realistic。
                   单独 --full 的语义保持不变；T5 只在 --merge 下触发。
   --base REV        --merge 的 diff 基线（默认 origin/master；环境变量 PYADAMAS_DIFF_BASE 次之）。
   --jobs N      并行度（默认 16，上限 16）
@@ -101,6 +108,9 @@ usage() {
                 非此类改动不要开；--full/--perf 的指令数告警不会自动触发 ASan。
                 R22：rt_asan.o 已不随默认构建产出，本开关会在构建闸门里按需补构建
                 （target pyadamas_rt_asan；run_tests.sh 自身也有兜底自动构建）。
+  --fixedpoint  R43：只跑 stage2 fixed-point 闸门（tools/bootstrap_fixedpoint2.sh --fixedpoint：
+                L5 拼合件 → P1==P2 逐字节 + stage2==stage3 + 行为等价抽样；指纹缓存命中 ~1s）。
+                --merge 命中自举编译器源码改动时 T4 自动追加；T5 强制新鲜 + 全量等价。
   --net         追加 net IO 门禁（tools/netbench/gate.py：基线/候选运行期交替 A/B
                 + M=1/3/8 短稳定性 + M>=4 缩放比第二判据）。默认不跑；时长约 30–60s，
                 可用 CHECKALL_NET_RUNS / CHECKALL_NET_STABILITY / CHECKALL_NET_MAX_REGRESS /
@@ -114,6 +124,7 @@ while [ $# -gt 0 ]; do
         --quick) MODE=quick; QUICK_SEEN=1 ;;
         --perf) MODE=perf; PERF_SEEN=1 ;;
         --merge) MERGE=1 ;;
+        --fixedpoint) FP_SEEN=1 ;;
         --base) shift; BASE_ARG=${1:?--base 需要一个 git 版本} ;;
         --base=*) BASE_ARG=${1#*=} ;;
         --plan) PLAN_ONLY=1 ;;
@@ -160,6 +171,14 @@ else
     if [ -n "$BASE_ARG" ]; then
         echo "checkall: --base 只能与 --merge 一起用" >&2; exit 2
     fi
+fi
+# --fixedpoint（R43）：独立模式，只跑 stage2 fixed-point 闸门；不与其它模式混用。
+if [ "$FP_SEEN" -eq 1 ]; then
+    if [ "$MERGE" -eq 1 ] || [ "$FULL_SEEN" -eq 1 ] || [ "$QUICK_SEEN" -eq 1 ] || [ "$PERF_SEEN" -eq 1 ]; then
+        echo "checkall: --fixedpoint 是独立模式（--merge 的 T4/T5 会自动跑 fixed-point 闸门）" >&2
+        exit 2
+    fi
+    MODE=fixedpoint
 fi
 # 旧模式沿用 0.867 的 quick 子集；merge 模式在 merge_run 里按 tier 改写。
 if [ "$MODE" = "quick" ]; then
@@ -801,6 +820,8 @@ gate_net() {
 # canonical 的真正判据是 IR/asm 逐字节，run-ok 只是语料自检；抽样后仍保留失败即红。
 SELFHOST_RUN_SAMPLE=${CHECKALL_SELFHOST_RUN_SAMPLE:-5}
 SH_WORK=$ROOT/build/checkall/selfhost
+# R43：stage2 fixed-point 指纹缓存（L5 拼合件 + verified 结论；--no-cache 可绕过）。
+FIXEDPOINT_CACHE_DIR=${CHECKALL_FIXEDPOINT_CACHE_DIR:-$ROOT/build/checkall/fixedpoint-cache}
 
 # 自举闸门通用记录器：成功打印 summary 行；失败打印末 25 行并保留日志路径。
 selfhost_record() {
@@ -883,6 +904,62 @@ gate_selfhost_io() {
     rc=$?
     selfhost_record "selfhost-io" "$t0" "$rc" "$log" 'selfhost_io_e2e:' \
         "bash tools/selfhost_io_e2e.sh $BIN"
+    return 0
+}
+
+# ── T4-FIXPOINT：stage2 fixed-point 闸门（R43）────────────────────────────
+# 判据（R42 已达成的固定点，改动必须保持）：
+#   * P1 == P2：stage1(自举源码) 与 stage2(自举源码) 的 asm **逐字节相同**
+#     （L5 拼合件由 tools/selfhost_splice.py gen 现场生成/指纹缓存，是 R42 验收口径）；
+#   * stage2 == stage3：asm → as+cc 的二进制逐字节相同（链接确定性次口径）；
+#   * 行为等价抽样：stage2 编译 e2e 语料/12 基准子集，产物 stdout+rc 与 stage1 一致。
+# 轻量模式（--fixedpoint）跳过冗余确定性复跑（同路径冷重建、P1/P2 双发射），
+# 完整重跑/全量等价由 T5 用 CHECKALL_FIXEDPOINT_FRESH=1 + FULL_EQUIV=1 负责。
+# 成本：冷跑约 80–100s（L5 ~10s + stage1 构建 ~6s + 两次自编译发射 ~60s + 等价 ~3s）；
+#       同指纹缓存命中 ~1s；CHECKALL_SELFHOST_RUN_SAMPLE 与此无关。
+gate_fixedpoint() {
+    local t0 rc log rto args detail
+    t0=$(timer_start)
+    log=$(mktemp /tmp/checkall-fixpoint.XXXXXX)
+    echo "──── [T4-FIXPOINT] stage2 fixed-point 闸门（P1==P2 + stage2==stage3 + 行为等价）────"
+    rto=$(dirname "$BIN")/rt.o
+    if [ ! -f "$rto" ]; then
+        echo "  SKIP: 缺 stage0 runtime 对象 $rto（需要完整的编译器构建目录）"
+        record "fixedpoint" "$(timer_end "$t0")" 2 "SKIP: 缺 rt.o（$rto）"
+        rm -f "$log"
+        return 0
+    fi
+    mkdir -p "$SH_WORK" "$FIXEDPOINT_CACHE_DIR"
+    args=(--stage0 "$BIN" --rt-o "$rto" --fixedpoint --json "$SH_WORK/fixedpoint.json" \
+          --cache-dir "$FIXEDPOINT_CACHE_DIR")
+    if [ "${CHECKALL_FIXEDPOINT_FRESH:-0}" = "1" ]; then args+=(--no-cache); fi
+    if [ "${CHECKALL_FIXEDPOINT_FULL_EQUIV:-0}" = "1" ]; then args+=(--full-equiv); fi
+    bash "$ROOT/tools/bootstrap_fixedpoint2.sh" "${args[@]}" > "$log" 2>&1
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+        echo "  ── fixed-point 失败输出（末 30 行；含逐步状态 / P1 vs P2 首差）──"
+        tail -30 "$log" | sed 's/^/    /'
+        echo "    完整日志：$log"
+        # 失败摘要：优先 bfp2/splice 的报错行（哪一步失败），其次 RESULT: 行。
+        detail=$(grep -E '^bootstrap_fixedpoint2:|^splice:' "$log" | tail -1 | cut -c1-160)
+        [ -z "$detail" ] && detail=$(grep -E '^RESULT:' "$log" | tail -1 | sed 's/^RESULT: //')
+        [ -z "$detail" ] && detail="FAIL（P1!=P2 / 行为不等价；明细见 $log）"
+        record "fixedpoint" "$(timer_end "$t0")" "$rc" "$detail" \
+            "bash tools/bootstrap_fixedpoint2.sh --stage0 $BIN --fixedpoint --no-cache"
+        return 0
+    fi
+    if grep -q 'cache hit' "$log"; then
+        detail="cache hit（同指纹复用 verified）"
+    else
+        # 成功时取 RESULT: 行；异常路径取 bfp2/splice 的最后一条错误（哪一步失败）。
+        detail=$(grep -E '^bootstrap_fixedpoint2:|^splice:' "$log" | tail -1 | cut -c1-160)
+        [ -z "$detail" ] && detail=$(grep -E '^RESULT:' "$log" | tail -1 | sed 's/^RESULT: //')
+        [ -z "$detail" ] && detail="P1==P2 + stage2==stage3 + 行为等价"
+    fi
+    grep -E '^  \[7\] fixed point|^      equiv:' "$log" | sed 's/^ */  /' | head -3
+    record "fixedpoint" "$(timer_end "$t0")" 0 "$detail" \
+        "bash tools/bootstrap_fixedpoint2.sh --stage0 $BIN --fixedpoint"
+    rm -f "$log"
     return 0
 }
 
@@ -1046,18 +1123,22 @@ merge_classify() {
             *.md|docs/*|LICENSE|LICENSE.*|.gitignore|.gitattributes)
                 ;;  # 纯文档：T0（build 增量 + quick 套件）已覆盖
             selfhost/lexer.py|selfhost/parser.py|selfhost/desugar.py|selfhost/frontend.py)
-                TIER4_AST=1; tier_why T4-AST "$f" ;;
+                TIER4_AST=1; TIER4_FIXEDPOINT=1
+                tier_why T4-AST "$f"; tier_why T4-FIXPOINT "$f" ;;
             selfhost/typecheck.py)
-                TIER4_CHECK=1; tier_why T4-CHECK "$f" ;;
+                TIER4_CHECK=1; TIER4_FIXEDPOINT=1
+                tier_why T4-CHECK "$f"; tier_why T4-FIXPOINT "$f" ;;
             selfhost/asm_parse.py|selfhost/asm_analysis.py|selfhost/asm_emit.py|selfhost/lower_base.py|selfhost/lower_expr.py|selfhost/lower_stmt.py)
-                TIER4_CANON=1; tier_why T4-CANON "$f" ;;
+                TIER4_CANON=1; TIER4_FIXEDPOINT=1
+                tier_why T4-CANON "$f"; tier_why T4-FIXPOINT "$f" ;;
             selfhost/asm.py)
-                TIER4_CANON=1; tier_why T4-CANON "$f" ;;
+                TIER4_CANON=1; TIER4_FIXEDPOINT=1
+                tier_why T4-CANON "$f"; tier_why T4-FIXPOINT "$f" ;;
             selfhost/pa_compiler.py)
-                TIER4_CANON=1; TIER4_E2E=1; TIER4_IO=1
-                tier_why T4-CANON "$f"; tier_why T4-E2E "$f"; tier_why T4-IO "$f" ;;
+                TIER4_CANON=1; TIER4_E2E=1; TIER4_IO=1; TIER4_FIXEDPOINT=1
+                tier_why T4-CANON "$f"; tier_why T4-E2E "$f"; tier_why T4-IO "$f"; tier_why T4-FIXPOINT "$f" ;;
             selfhost/*)
-                TIER4_AST=1; TIER4_CHECK=1; TIER4_CANON=1; TIER4_E2E=1; TIER4_IO=1
+                TIER4_AST=1; TIER4_CHECK=1; TIER4_CANON=1; TIER4_E2E=1; TIER4_IO=1; TIER4_FIXEDPOINT=1
                 tier_why T4-ALL "$f" ;;
             tests/selfhost/asm_cases/*|tests/selfhost/asm_neg_cases/*)
                 TIER4_CANON=1; tier_why T4-CANON "$f" ;;
@@ -1068,6 +1149,8 @@ merge_classify() {
             tests/selfhost/*)
                 TIER4_AST=1; TIER4_CHECK=1; TIER4_CANON=1; TIER4_E2E=1; TIER4_IO=1
                 tier_why T4-ALL "$f" ;;
+            tools/selfhost_splice.py|tools/bootstrap_fixedpoint2.sh)
+                TIER4_FIXEDPOINT=1; tier_why T4-FIXPOINT "$f" ;;
             tools/selfhost_ast_diff.sh)
                 TIER4_AST=1; tier_why T4-AST "$f" ;;
             tools/selfhost_check_diff.sh)
@@ -1152,13 +1235,14 @@ merge_print_plan() {
     else
         echo "T3 net         [跳过] 无 rt_net/rt_vthread/src/*net* 或 tools/netbench/ 改动"
     fi
-    if [ "$TIER4_AST" -eq 1 ] || [ "$TIER4_CHECK" -eq 1 ] || [ "$TIER4_CANON" -eq 1 ] || [ "$TIER4_E2E" -eq 1 ] || [ "$TIER4_IO" -eq 1 ]; then
+    if [ "$TIER4_AST" -eq 1 ] || [ "$TIER4_CHECK" -eq 1 ] || [ "$TIER4_CANON" -eq 1 ] || [ "$TIER4_E2E" -eq 1 ] || [ "$TIER4_IO" -eq 1 ] || [ "$TIER4_FIXEDPOINT" -eq 1 ]; then
         echo "T4 selfhost    [命中] 按文件映射（只跑必要的，不做全套 5 个）："
         [ "$TIER4_AST" -eq 1 ]   && echo "                 - AST 对拍（selfhost_ast_diff.sh）        触发：${TIER_WHY[T4-AST]:-${TIER_WHY[T4-ALL]:-}}"
         [ "$TIER4_CHECK" -eq 1 ] && echo "                 - 类型检查对拍（selfhost_check_diff.sh）   触发：${TIER_WHY[T4-CHECK]:-${TIER_WHY[T4-ALL]:-}}"
         [ "$TIER4_CANON" -eq 1 ] && echo "                 - canonical IR/asm（selfhost_asm_diff.sh，run-ok 每 $SELFHOST_RUN_SAMPLE 例 1 例）触发：${TIER_WHY[T4-CANON]:-${TIER_WHY[T4-ALL]:-}}"
         [ "$TIER4_E2E" -eq 1 ]   && echo "                 - 端到端（selfhost_e2e.sh）                触发：${TIER_WHY[T4-E2E]:-${TIER_WHY[T4-ALL]:-}}"
         [ "$TIER4_IO" -eq 1 ]    && echo "                 - I/O e2e（selfhost_io_e2e.sh）            触发：${TIER_WHY[T4-IO]:-${TIER_WHY[T4-ALL]:-}}"
+        [ "$TIER4_FIXEDPOINT" -eq 1 ] && echo "                 - fixed-point（bootstrap_fixedpoint2.sh --fixedpoint：P1==P2 + 行为等价；缓存命中 ~1s/冷跑 ~80-100s）触发：${TIER_WHY[T4-FIXPOINT]:-${TIER_WHY[T4-ALL]:-}}"
     else
         echo "T4 selfhost    [跳过] 无 selfhost/ 或 tests/selfhost/ 改动"
     fi
@@ -1228,6 +1312,8 @@ merge_run() {
     [ "$TIER4_CANON" -eq 1 ] && gate_selfhost_canonical
     [ "$TIER4_E2E" -eq 1 ] && gate_selfhost_e2e
     [ "$TIER4_IO" -eq 1 ] && gate_selfhost_io
+    # T4-FIXPOINT：自举编译器源码（L5 输入）改动 → 必须保持 stage2 fixed-point（缓存可命中）
+    [ "$TIER4_FIXEDPOINT" -eq 1 ] && gate_fixedpoint
     return 0
 }
 
@@ -1243,6 +1329,7 @@ merge_run_t5() {
         echo "    win64 / avx512 / mn / cache_key / bench-12x4 / vect / git-status / perf-baseline"
         echo "  - net 门禁（netbench gate）"
         echo "  - 自举 5 项：AST / check / canonical / e2e / I/O e2e"
+        echo "  - stage2 fixed-point（强制新鲜：--no-cache；P1==P2 + stage2==stage3 + 全量行为等价）"
         echo "  - pin/realistic（pa vs Go，pin-min；CHECKALL_PIN_ROUNDS 默认 15）"
         if [ "$MERGE_BASE_FALLBACK" -ne 1 ]; then
             echo "改动面：${#MERGE_FILES[@]} 个文件（基线 $MERGE_BASE_REV；T5 不按改动面裁剪，仅作记录）"
@@ -1275,6 +1362,8 @@ merge_run_t5() {
     gate_selfhost_canonical
     gate_selfhost_e2e
     gate_selfhost_io
+    # fixed-point：发布闸门固定「新鲜 + 全量行为等价」（不吃缓存，避免旧证据）
+    CHECKALL_FIXEDPOINT_FRESH=1 CHECKALL_FIXEDPOINT_FULL_EQUIV=1 gate_fixedpoint
     gate_cache_key
     gate_bench_modes
     gate_vect
@@ -1286,6 +1375,12 @@ merge_run_t5() {
 
 
 case "$MODE" in
+    fixedpoint)
+        # R43：一条命令复现「stage2 fixed-point verified」（只跑该闸门；不吃 T0 构建）
+        gate_fixedpoint
+        summary
+        exit "$overall"
+        ;;
     merge)
         if [ "$FORCE_FULL" -eq 1 ]; then
             merge_run_t5

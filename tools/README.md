@@ -11,7 +11,8 @@ R39 起**日常合并**用 `bash tools/checkall.sh --merge`：它用 `git diff -
 ```bash
 bash tools/checkall.sh --merge             # 日常合并（docs-only 实测 ≈74s；backend ≈91s）
 bash tools/checkall.sh --merge --plan      # 只打印「命中/跳过哪些 tier、为什么、触发文件」，不跑闸门
-bash tools/checkall.sh --merge --full      # T5：full 全套 + net + 全套自举 5 项 + pin/realistic
+bash tools/checkall.sh --merge --full      # T5：full 全套 + net + 全套自举 5 项 + fixed-point + pin/realistic
+bash tools/checkall.sh --fixedpoint        # R43：只跑 stage2 fixed-point 闸门（一条命令复现）
 bash tools/checkall.sh --merge --base REV  # 指定 diff 基线（默认 origin/master；或 PYADAMAS_DIFF_BASE）
 bash tools/checkall.sh --merge --jobs 16   # 并行度（默认 16，上限 16；BUILD_JOBS 控构建并行，默认 8）
 ```
@@ -24,8 +25,8 @@ tier 映射（路径 → 追加验证；自上而下匹配；**未命中任何�
 | T1 codegen | `src/**`（`src/*net*` 再加 T3）、`CMakeLists.txt`/`cmake/**`/`include/**`、未知路径 | difftest **全量** + bench-12x4（win64 已在 T0） |
 | T2 runtime | `runtime/**`（`*net*`/`rt_vthread*` 再加 T3） | **全量套件开 ASan**（构建补 `pyadamas_rt_asan`），替代 T0 的 quick 套件 |
 | T3 net | `runtime/*net*`、`runtime/rt_vthread*`、`src/*net*`、`tools/netbench/**` | netbench 门禁（A/B×7 + M=1/4/8 缩放 + 稳定性×10） |
-| T4 selfhost | `selfhost/**`、`tests/selfhost/**`、selfhost harness 脚本 | 按文件映射**单 harness**：parser/lexer/desugar/frontend→AST 对拍；typecheck→check 对拍；lower/asm→canonical；pa_compiler→canonical+e2e+io；未知 selfhost 文件→四组全跑 |
-| T5 | 仅 `--merge --full` | 现有 full 全套 + net + 全套自举 5 项 + pin/realistic（pa/Go pin-min 15 轮） |
+| T4 selfhost | `selfhost/**`、`tests/selfhost/**`、selfhost harness 脚本 | 按文件映射**单 harness**：parser/lexer/desugar/frontend→AST 对拍；typecheck→check 对拍；lower/asm→canonical；pa_compiler→canonical+e2e+io；未知 selfhost 文件→四组全跑。**自举编译器源码（L5 输入）/splice/bfp2 改动再追加 T4-FIXPOINT** |
+| T5 | 仅 `--merge --full` | 现有 full 全套 + net + 全套自举 5 项 + **stage2 fixed-point（强制新鲜 + 全量行为等价）** + pin/realistic（pa/Go pin-min 15 轮） |
 
 行为约定：
 
@@ -36,6 +37,11 @@ tier 映射（路径 → 追加验证；自上而下匹配；**未命中任何�
 - T4 canonical 的 run-ok 抽样为每 5 例 1 例（`CHECKALL_SELFHOST_RUN_SAMPLE`，默认 5），IR/asm 逐字节判定仍全量；
   对应开关是 `tools/selfhost_asm_diff.sh --run-sample N`（默认 1 = 全查）。
 - T5 的 pin/realistic 轮数用 `CHECKALL_PIN_ROUNDS`（默认 15）；失败时汇总表后打印「失败项：…」清单。
+- **T4-FIXPOINT（R43）**：自举编译器源码（L5 拼合输入：`selfhost/*.py` 中的 lexer/parser/desugar/
+  typecheck + lower/asm 段 + pa_compiler）、`tools/selfhost_splice.py`、`tools/bootstrap_fixedpoint2.sh`
+  改动 → 追加 `bootstrap_fixedpoint2.sh --fixedpoint`（P1==P2 逐字节 + stage2==stage3 + 行为等价抽样）。
+  指纹缓存目录 `CHECKALL_FIXEDPOINT_CACHE_DIR`（默认 `build/checkall/fixedpoint-cache`）；
+  T5 固定 `CHECKALL_FIXEDPOINT_FRESH=1 CHECKALL_FIXEDPOINT_FULL_EQUIV=1`（不吃缓存、全量等价）。
 - 单独 `--full` 保持旧语义（不含 net/自举/pin）；T5 只在 `--merge --full` 触发。
 
 实测（2026-12-11，R38 树，私有 build；`--jobs 16` + `BUILD_JOBS=8`；loadavg 随行记录；
@@ -52,6 +58,69 @@ tier 映射（路径 → 追加验证；自上而下匹配；**未命中任何�
 口径：`--full` 与改动面无关，表中多个 full 值是不同窗口的重复实测；共享机负载 37–41 时 full 可从 150s 抖到 299s，
 收益判断只看同窗口对照。自举单脚本耗时（解释 T4）：AST 27.9s 暖/74.8s 冷、canonical 51.4s（291 例、run-ok 抽样 59）、
 e2e 18.6s、io e2e 11.5s、check 对拍冷启动 ≈79s；golden/中间产物缓存在 `build/checkall/selfhost/`。
+
+**R43 增量**：上表 R39 数字未含 T4-FIXPOINT。自举编译器源码改动的 T4 会追加该闸门，独立实测
+真冷跑 **92.5–94.1s**（L5 gen 9.7s + stage1 build 6.0s + P1 25.8s + P2 34.6s + 链接 10.8s + 行为等价 4.1s，
+2026-12-11 / 私有 build）、L5 已缓存时 **82.5s**、**同指纹缓存命中 0.8s**；T5 的
+`--no-cache --full-equiv` 口径 **101.5s**。
+
+## bootstrap_fixedpoint2.sh —— stage2 fixed-point 闸门（R43）
+
+R42 达成 stage2 fixed-point（P1==P2 逐字节）后，R43 把它纳入常规闸门：**自举编译器源码（L5 拼合输入）
+一改就必须保持不动点**，不允许静默破坏。本脚本是唯一判据入口，`checkall` 的 T4/T5 只负责接线。
+
+```bash
+# 一条命令：L5 拼合件（按 selfhost/ 源码 sha 缓存）→ P1==P2 → stage2==stage3 → 行为等价
+bash tools/bootstrap_fixedpoint2.sh --fixedpoint               # 指纹缓存命中 ~1s；冷跑 ~93s
+bash tools/bootstrap_fixedpoint2.sh --fixedpoint --no-cache    # 强制全新证据（T5/发布用）
+bash tools/checkall.sh --fixedpoint                            # 同上（闸门口径，计入 PASS/FAIL 汇总）
+bash tools/bootstrap_fixedpoint2.sh --selftest                 # harness 机制自检 7/7（不需要 L5）
+```
+
+判据（全部通过才 `verdict.result=verified`）：
+
+1. **P1 == P2**：stage1(自举源码) 与 stage2(自举源码) 的 asm **逐字节相同**（R42 口径：2,006,187 行 / 41.6MB）；
+2. **stage2 == stage3**：asm→as+cc 后二进制逐字节相同（链接确定性次口径）；
+3. **行为等价**（`--equiv`/`--fixedpoint` 默认开）：stage2 编译 e2e 语料（默认抽 12/36）与 12 基准抽样
+   （默认 4/12），产物 stdout+rc 与 stage1 产物一致；pa 编译器不支持的基准记 `skip_s1`
+   （**不掩盖为 fail**，明细在 `equiv.tsv`）。
+
+闸门接线：
+
+- `checkall.sh --merge`：改动面命中 `selfhost/**.py`（L5 输入）、`tools/selfhost_splice.py`、
+  `tools/bootstrap_fixedpoint2.sh` → T4 自动追加 **T4-FIXPOINT**（失败=合并红）；
+- `checkall.sh --merge --full`（T5）：固定跑**新鲜 + 全量等价**（`--no-cache --full-equiv`：12 基准逐个尝试
+  + 全部 36 e2e），不吃缓存；
+- 缓存键 = 本脚本 sha + stage0/rt.o/L5 sha + mode/o-level/链接工具链版本 + 等价参数；**只缓存 verified**
+  （失败每次重跑可见），`--inject-diff` 自测永不读写缓存。
+
+失败诊断：打印「哪一步失败」（[1/8] L5 拼合 / [2/8] stage1 构建 / [4/8] stage1 自编译被拒 /
+[6/8] stage2 自编译 / [7/8] fixed point / [9/9] 行为等价），P1!=P2 时给出 **首差行 + section/函数 +
+diff.patch**；退出码 1。`--fixedpoint` 下「未就绪（fail-closed 拒绝自编译）」也按失败处理
+（R42 之后不动点破坏=回归）。
+
+实测（2026-12-11，R43 树，私有 build，stage0=R42 `build/lead`，48 逻辑核）：
+
+| 场景 | 墙钟 | 拆解 / 说明 |
+|---|---|---|
+| `--fixedpoint` 真冷跑（L5+结论都无缓存） | **92.5s / 94.1s**（两次） | L5 gen 9.7s + stage1 build 6.0s + P1 25.8s + P2 34.6s + 链接 10.8s + 等价 4.1s |
+| 仅结论未命中（L5 已缓存） | **82.5s** | 省掉 L5 splice gen；自举链本身 ~80s |
+| 同指纹缓存命中 | **0.78s** | 仅 L5 指纹 + 缓存校验，不发 asm/不链接 |
+| T5 口径（`--no-cache --full-equiv`） | **101.5s** | 真冷 + 等价全量 13.0s（48 项：36 e2e + 12 基准尝试，compared 40 / skip 8） |
+| `--selftest` | 0.9s（暖） | 7/7：asm 确定性 / 固定路径链接 / 差异定位 / 状态机 / 比较路径 / 路径契约 / 分类器安全 |
+
+失败路径实测（`--inject-diff` 自测 + 真实回归注入）：P1!=P2 → `asm_mismatch`（首差行/差异行数/hunks/
+diff.patch，exit 1，失败 work 保留）；二进制注入 → `binary_mismatch`；行为输出注入 → `behavior_mismatch`
+（criteria 明细 `equiv.tsv`）；自举源码被 stage1 拒绝（not-ready）→ 闸门 exit 1 并打印首错（22s）。
+
+负结论/边界（R43 实测）：
+
+- pa 编译器（自举产物）当前只覆盖 12 基准中的 **4 个**（collatz/fib/mandelbrot/sieve，行为一致）；
+  其余 8 个被 pa 子集缺口拒绝（`skip_s1`，不算 fail）：binary_trees（Optional[Node]）、fannkuch（tuple）、
+  fasta（append str）、matmul/nqueens/wordfreq（list 注解）、nbody/spectral_norm（list[float]）。所以基准
+  行为等价是「抽样 + 显式 skip」，不是 12/12；e2e 36/36 全部接受且 stdout+rc 一致。
+- 闸门冷跑 ~93s 是 T4 的净增量（同指纹重跑才 ~1s）。它换的是「自举源码改动静默破坏不动点」这类事故的
+  拦截能力，因此 T4 只对**编译器源码/生成器/本脚本**触发，`tests/selfhost/**` 不触发。
 
 ## build_pch.sh —— PCH 冷构建 profile（低并行机 / CI）
 
