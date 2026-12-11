@@ -53,6 +53,31 @@ bash tools/ccache_setup.sh --env github # CI 用 actions/cache 片段
 跨 worktree / CI 的关键是 `CCACHE_BASEDIR=<checkout 根>` + `CCACHE_NOHASHDIR=1`：
 单 TU 实测不同 worktree 路径可命中 preprocessed 缓存（不加则 miss）。
 
+## ccache_wrapper.sh —— 默认构建的 ccache launcher（跨 worktree 共享缓存，R37b）
+
+默认构建（`PYADAMAS_USE_CCACHE=ON`）的 `CMAKE_<C,CXX>_COMPILER_LAUNCHER` 现在指向本脚本
+（不再直接指向裸 ccache）：它给 ccache 补 4 个默认环境变量后 `exec ccache "$@"`——
+`CCACHE_BASEDIR=<仓库根>`、`CCACHE_NOHASHDIR=1`、`CCACHE_COMPRESS=true`、
+`CCACHE_COMPILERCHECK=content`（用户已显式设置的变量优先；`PYADAMAS_CCACHE_BASEDIR`
+可覆盖仓库根，CI 把源码挂到别的路径时用）。每个 TU 只多一次 `sh` 启动、不 fork 子进程，
+231 TU 的 warm clean 仍是 ~1.4–1.5 s。
+
+```bash
+# 默认构建自动使用，无需手工操作；关掉仍是 -DPYADAMAS_USE_CCACHE=OFF
+cmake -S . -B build/lead -G Ninja -DCMAKE_BUILD_TYPE=Release
+# 手工调用（等价于 launcher 行为）：
+tools/ccache_wrapper.sh /usr/bin/c++ -c foo.cpp -o foo.o
+```
+
+效果（同机共享缓存实测，见 docs/compile-speed.md §25）：同一 checkout 的 warm clean
+仍是 100% direct hit（J=16 1.42 s）；**新建 worktree（同内容）首次 clean build 命中
+95.7%**（278 个缓存调用命中 266；墙钟 22 s@J=16，冷构建对照 139 s@J=8）。
+注意**不是 100% direct hit**：本仓库把 build 目录/源码根绝对路径用 `-D` 宏编进编译器，
+ccache 的 `BASE_DIR` 不重写 `-D` 宏值里的路径——这些 TU 跨 worktree 必须 miss
+（fail-closed，不会误命中）；其余 TU 走 preprocessed 命中。跨 worktree 复用时 build
+目录相对仓库根的**深度要一致**（如都用 `build/w`），否则相对路径前缀不同会 miss
+（安全，不靠放宽）。
+
 
 ## difftest.sh —— 差分测试（并行）
 

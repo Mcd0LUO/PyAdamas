@@ -2125,124 +2125,359 @@ bash tools/ccache_setup.sh --env github
 - 未跑 full/difftest：本轮只改 docs/tools（无 codegen/IR/runtime 改动，AGENTS §3/§4 判定不需要）；
   clean build 与基线逐字节等价性由「未改 CMakeLists/源码」结构性保证。
 
-## 25. R37：跨 worktree ccache 命中（wrapper 接线，实测 7% → 95.7%）
+## 25. R37b：ccache 跨 worktree 共享（BASE_DIR wrapper 落地、direct hit 上限与负结论）
 
-> 2026-12-11 R37b。目的：让「不同 worktree / 不同构建目录、同源码同内容」的 TU 复用共享 ccache。
-> 结论：\`tools/ccache_wrapper.sh\` 作为 CMake launcher 默认接入后，**fresh worktree clean build 命中率 95.7%（266/278）**，warm clean J=16 **1.40s（100% 命中）**；内容改动仍正确 miss（fail-closed）。
+R36（§24.4）只做了**单 TU** 的 `CCACHE_BASEDIR` + `CCACHE_NOHASHDIR` 跨路径验证，
+并给出假设：这两个变量能让整轮 clean build 在不同 worktree 之间命中。R37b 复核
+（§25.1 诊断）发现：**该假设只对一半 TUs 成立**——跨 worktree 共享可以做到 95.7%
+命中，但 **100% direct hit 结构上不可能**，强行做会得到内嵌错误绝对路径的编译器
+二进制（缓存误命中）。本轮把安全的部分落地（`tools/ccache_wrapper.sh` + CMake
+launcher 默认接线），并给出实测矩阵与治理建议。
 
-### 25.1 根因（R36 实测 7.05% 命中率）
+测量环境（**多租户**，窗口 1min load 见每行注记；绝对墙钟不可跨窗口比较）：
 
-- 共享缓存 5.4GB / 69485 次调用，Hits 4769（direct 2999 / preprocessed 1770）——命中几乎全部来自「同 路径 + 同 build 目录」的重复编译；跨 worktree（\`/src/luo-proj/.wt/<name>\` 与主树）全部 miss。
-- 原因：ccache 默认把 **CWD** 与命令行里的绝对路径（\`-I\`、\`-MF\`、\`-c\`、\`-o\`、\`-D\` 值）都纳入哈希；不同 worktree 路径不同 → 同一份内容必然 miss；且 \`CCACHE_NOHASHDIR\` 未开时路径也进哈希。
+- 源码：分支 worktree `/src/luo-proj/.wt/p46-ccache2` @ `d7933939`（= `a4d746d0` + 本
+  节改动），**不碰 `build/lead`**；同内容对照 worktree `/src/luo-proj/.wt/p46-ccache2-fresh*`
+  （`git worktree add` 同提交，路径不同）；不同 HEAD 对照 worktree
+  `/src/luo-proj/.wt/p46-ccache2-head2` @ `a1596fda`（与 `a4d746d0` 有 13 个源文件差异）；
+- 工具链同 §24：GCC 15.2.0、CMake 4.2.3、Ninja 1.13.2、ccache 4.12.3、48 逻辑核；
+- 构建：私有目录 `build/w`（J=8/J=16 复用）、`build/off`（ccache 关）、`build/cold8` /
+  `build/cold16`（ccache 开、私有空缓存），`-DCMAKE_BUILD_TYPE=Release`（`-O2 -DNDEBUG`、无 `-g`）；
+- 缓存：共享目录 `/srv/dsh-dev/.cache/ccache`（默认；多 agent 共用）或私有目录
+  `/tmp/cc2/ccache-*`（冷构建口径）；每次构建用 `CCACHE_STATSLOG` 单独统计本次 hit/miss；
+- 数据源：`/usr/bin/time -f 'wall=%e user=%U sys=%S'` + `.ninja_log`；每行附构建时 load1。
 
-### 25.2 方案：launcher wrapper（默认生效，可回退）
+### 25.1 命中率低的根因：命中输入里的绝对路径（`-D` 宏值）
 
-- \`tools/ccache_wrapper.sh\`：由脚本自身位置推导仓库根作为 \`CCACHE_BASEDIR\`，补默认 \`CCACHE_BASEDIR\` / \`NOHASHDIR=1\` / \`COMPRESS=true\` / \`COMPILERCHECK=content\`，然后 \`exec ccache\`；用户显式环境变量优先，\`PYADAMAS_CCACHE_BASEDIR\` 可覆盖仓库根。无 fork 子进程（231 TU 开销可忽略）。
-- \`CMakeLists.txt\`：\`PYADAMAS_USE_CCACHE=ON\`（默认）时 \`CMAKE_{C,CXX}_COMPILER_LAUNCHER\` 优先指向 wrapper；wrapper 缺失（旧 checkout）退回裸 ccache，行为同 R36；\`-DPYADAMAS_USE_CCACHE=OFF\` 不变。
+起点（共享缓存在 2026-12-11 10:55 的 `ccache -s -v`，含其他 agent 的构建，只作量级参考）：
 
-### 25.3 实测（同机 48 核，Release -O2 无 -g；共享 ccache 目录）
-
-| 场景 | 命中率 | 墙钟 |
+| 指标 | 数值 | 说明 |
 |---|---|---|
-| fresh worktree clean J=8（R37b 前：跨树全 miss） | **95.68%（266/278）** | 27.2s（当时 loadavg 高，含 rt 变体构建） |
-| 同树 \`ninja -t clean\` + J=16 warm | **100%（278/278）** | **1.40s** |
-| 内容改动（\`src/opt/cse.cpp\` 加代码） | 1 miss + 2 hit（头文件/预处理未变 TU 命中） | 正确 fail-closed |
-| 注释改动 | hit（预处理器不改变输出，产物等价） | 正确 |
+| Cacheable calls | 68549 / 69485 | 98.65% |
+| Hits | 4769（**6.96%**） | Direct 2999（命中里 62.9%）、Preprocessed 1770（37.1%） |
+| Misses | 63780 | 93.04% |
+| Uncacheable | 854 | PCH 432、unsupported option 284、编译失败 125、输出缺失 13 |
+| 缓存大小 | 5.4 GB / 20 GB | 110242 个文件；`compression=true` 压缩比 3.99× |
+| 配置 | `base_dir=`（空）、`hash_dir=true`、`compiler_check=mtime`、`hard_link=false`、`inode_cache=true` | 均为默认，未做路径归一化 |
 
-### 25.4 边界（fail-closed 说明）
+诊断方法：`CCACHE_DEBUG=1` + `CCACHE_DEBUGDIR`，ccache 会在对象旁生成
+`<obj>.<ts>.ccache-input-text`（COMMON / DIRECT MODE / PREPROCESSOR MODE 三段的可 diff
+文本，见 ccache CACHE DEBUGGING）。取 4 个代表 TU（`main.cpp`、`typecheck/call_method.cpp`、
+`opt/cse.cpp`、`lower/module/import.cpp`）在两个**同内容、不同路径**的 worktree（A 填充、B
+查找，均 @ `a4d746d0`，build 目录都不叫同名）对比哈希输入：
 
-- 本仓把 build 目录/源码根的绝对路径用 \`-D\` 宏编进编译器（\`PYADAMAS_RT_OBJ\`、\`PYADAMAS_MODCACHE_DIR\`、\`PYADAMAS_STDLIB_DIR\` 等）。**ccache 的 BASE_DIR 只归一化路径类参数，不改写 -D 宏值里的路径**：
-  * 直接模式：命令行含这些路径 → 必然 miss（正确）；
-  * 预处理模式：预处理后源码不含这些路径的 TU 仍命中（产物逐字节等价，安全）；含路径的 TU miss。
-- 因此跨 worktree 命中率不是 100%（本次 95.7%），剩余 miss 是「路径被编进产物的 TU」——这是正确性要求的代价，不建议用 sloppiness 消除。
-- \`-g\` 构建（带调试信息，路径进 DWARF）跨 worktree 不保证命中；本仓 Release 默认无 \`-g\`。
+- DIRECT MODE 段 A/B 差异**只有 7 行**，全部是编译命令里的 `-D` 宏值：
 
-### 25.5 推荐命令
-
-\`\`\`bash
-# clean / 新 worktree / CI：J=16（R36 实测 100.8s；J=8 137.7s）
-cmake -S . -B build/lead -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build/lead -j16
-# 日常增量：任意 J（改 1 TU 中位 3.8s；ccache warm 重复构建 1.4~1.8s）
-bash tools/ccache_setup.sh --apply   # 一次性写入 max_size/compression/hard_link
-bash tools/ccache_setup.sh --env github   # CI 片段
-\`\`\`
-
-### 25.6 复现
-
-\`\`\`bash
-# 1) 造一个同内容 fresh worktree 并观察跨树命中
-git worktree add /tmp/cc-test <same-commit>
-cd /tmp/cc-test && ccache -z && cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j8
-ccache -s | grep -E 'Hits:|Misses:'
-# 2) 内容改动必须 miss（在 src/ 任意 TU 里加一行代码后重建）
-# 3) 回退行为：cmake -DPYADAMAS_USE_CCACHE=OFF ...（或删除 wrapper，自动退回裸 ccache）
-\`\`\`
-
-### 25.7 未做 / 风险
-
-- 未在真实 GitHub Actions runner 实测（CI 片段见 \`tools/ccache_setup.sh --env github\`）。
-- 高负载窗口墙钟数据噪声大（27.2s 一栏为多代理并行时测得）；命中率不受负载影响，可作主指标。
-- 共享缓存目录可能被其他 worktree 填充；\`cache_dir\` 满后 ccache 按 LRU 清理（不影响正确性）。
-
-## 25. R37：跨 worktree ccache 命中（wrapper 接线，实测 7% → 95.7%）
-
-> 2026-12-11 R37b。目的：让「不同 worktree / 不同构建目录、同源码同内容」的 TU 复用共享 ccache。
-> 结论：`tools/ccache_wrapper.sh` 作为 CMake launcher 默认接入后，**fresh worktree clean build 命中率 95.7%（266/278）**，warm clean J=16 **1.40s（100% 命中）**；内容改动仍正确 miss（fail-closed）。
-
-### 25.1 根因（R36 实测 7.05% 命中率）
-
-- 共享缓存 5.4GB / 69485 次调用，Hits 4769（direct 2999 / preprocessed 1770）——命中几乎全部来自「同路径 + 同 build 目录」的重复编译；跨 worktree（`/src/luo-proj/.wt/<name>` 与主树）全部 miss。
-- 原因：ccache 默认把 **CWD** 与命令行里的绝对路径（`-I`、`-MF`、`-c`、`-o`、`-D` 值）都纳入哈希；不同 worktree 路径不同 → 同一份内容必然 miss。
-
-### 25.2 方案：launcher wrapper（默认生效，可回退）
-
-- `tools/ccache_wrapper.sh`：由脚本自身位置推导仓库根作为 `CCACHE_BASEDIR`，补默认 `CCACHE_BASEDIR` / `CCACHE_NOHASHDIR=1` / `CCACHE_COMPRESS=true` / `CCACHE_COMPILERCHECK=content`，然后 `exec ccache`；用户显式环境变量优先，`PYADAMAS_CCACHE_BASEDIR` 可覆盖仓库根。无 fork 子进程（231 TU 开销可忽略）。
-- `CMakeLists.txt`：`PYADAMAS_USE_CCACHE=ON`（默认）时 `CMAKE_{C,CXX}_COMPILER_LAUNCHER` 优先指向 wrapper；wrapper 缺失（旧 checkout）退回裸 ccache，行为同 R36；`-DPYADAMAS_USE_CCACHE=OFF` 不变。
-
-### 25.3 实测（同机 48 核，Release -O2 无 -g；共享 ccache 目录）
-
-| 场景 | 命中率 | 墙钟 |
-|---|---|---|
-| fresh worktree clean J=8（R37b 前：跨树全 miss） | **95.68%（266/278）** | 27.2s（高负载窗口，含 rt 变体构建） |
-| 同树 `ninja -t clean` + J=16 warm | **100%（278/278）** | **1.40s** |
-| 内容改动（`src/opt/cse.cpp` 加代码） | 1 miss + 2 hit（头文件/预处理未变 TU 命中） | 正确 fail-closed |
-| 注释改动 | hit（预处理器不改变输出，产物等价） | 正确 |
-
-### 25.4 边界（fail-closed 说明）
-
-- 本仓把 build 目录/源码根的绝对路径用 `-D` 宏编进编译器（`PYADAMAS_RT_OBJ`、`PYADAMAS_MODCACHE_DIR`、`PYADAMAS_STDLIB_DIR` 等）。**ccache 的 BASE_DIR 只归一化路径类参数，不改写 -D 宏值里的路径**：
-  * 直接模式：命令行含这些路径 → 必然 miss（正确）；
-  * 预处理模式：预处理后源码不含这些路径的 TU 仍命中（产物逐字节等价，安全）；含路径的 TU miss。
-  * 因此跨 worktree 命中率不是 100%（本次 95.7%），剩余 miss 是「路径被编进产物的 TU」——这是正确性要求的代价，不建议用 sloppiness 消除。
-- `-g` 构建（路径进 DWARF）跨 worktree 不保证命中；本仓 Release 默认无 `-g`。
-
-### 25.5 推荐命令
-
-```bash
-# clean / 新 worktree / CI：J=16（R36 实测 100.8s；J=8 137.7s）
-cmake -S . -B build/lead -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build/lead -j16
-# 日常增量：任意 J（改 1 TU 中位 3.8s；ccache warm 重复构建 1.4~1.8s）
-bash tools/ccache_setup.sh --apply
-bash tools/ccache_setup.sh --env github   # CI 片段
+```text
+-DPYADAMAS_MODCACHE_DIR="/<root>/build/<dir>/modcache"
+-DPYADAMAS_RT_ASAN_OBJ="/<root>/build/<dir>/rt_asan.o"
+-DPYADAMAS_RT_DEBUG_OBJ="/<root>/build/<dir>/rt_allocdbg.o"
+-DPYADAMAS_RT_OBJ="/<root>/build/<dir>/rt.o"
+-DPYADAMAS_RT_WIN64_FULL_OBJ="/<root>/build/<dir>/rt_win64_full.a"
+-DPYADAMAS_RT_WIN64_MIN_OBJ="/<root>/build/<dir>/rt_win_min.o"
+-DPYADAMAS_STDLIB_DIR="/<root>/stdlib"
 ```
 
-### 25.6 复现
+  ccache 的 `base_dir` 只重写**路径类参数**（`-I`/`-MF`/`-c`/`-o` …；§25.2 的 wrapper 正是
+  靠它把其它行归一化），**不重写 `-D` 宏值内部的绝对路径** → 这 7 行在 A/B 之间永远不同，
+  直接模式哈希必然不同。**没有任何 `sloppiness` 组合能安全消除它**：唯一能强行忽略这 7 个
+  参数的是 `ignore_options`，但那样会把 A 树编出的、内嵌 A 路径的对象发给 B 树，B 的编译
+  器会在运行时去 A 的 build/modcache、A 的 stdlib 找文件——**缓存误命中**，禁止（见 §25.6）。
+- 源文件 mtime/ctime/checkout 时间**不在哈希输入里**：A/B 文件 mtime 不同但 DIRECT 段没有
+  对应差异（ccache manifest 用内容哈希；mtime 只用于快速判定是否重读文件），所以“不同
+  worktree 的 checkout 时间不同”不是 miss 原因。
+- PREPROCESSOR MODE 段：`main.cpp` 的预处理结果 A/B **逐字节相同**（这 7 个宏在该 TU 的
+  预处理结果里没有展开）→ 预处理模式可命中；`typecheck/call_method.cpp` 有 1 行展开差异
+  （`cimport/native_sigs.h:178` 的内联函数把 `PYADAMAS_STDLIB_DIR` 写进预处理结果）→ miss。
 
-```bash
-# 1) 同内容 fresh worktree 观察跨树命中
-git worktree add /tmp/cc-test <same-commit>
-cd /tmp/cc-test && ccache -z && cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j8
-ccache -s | grep -E 'Hits:|Misses:'
-# 2) 内容改动必须 miss（在 src/ 任意 TU 里加一行代码后重建）
-# 3) 回退：cmake -DPYADAMAS_USE_CCACHE=OFF ...（或删除 wrapper，自动退回裸 ccache）
+用 233 个 C++ TU（pyadamas target）逐 TU 在全量预处理输出里扫「非 `#` 行包含 worktree 绝对路径」：恰好
+**12 个 TU** 的预处理结果内嵌绝对路径（其余 221 个不含）：
+
+```text
+driver/build.cpp  driver/build_cache.cpp  driver/link_win64.cpp  driver/modules.cpp
+driver/util.cpp   lower/method/method.cpp  lower/method/method_cimport.cpp
+lower/method/method_value.cpp  lower/module/import.cpp
+typecheck/builtin_sigs.cpp  typecheck/call_method.cpp  typecheck/call_method_table.cpp
 ```
 
-### 25.7 未做 / 风险
+这 12 个 TU 也就是跨 worktree 时**必须 miss** 的集合（fail-closed）；其余 221 个 C++ TU
+可以靠预处理模式安全命中。runtime 的 42 个 C TU 编译命令里没有 `-D` 路径宏，路径参数全部
+被 `base_dir` 归一化 → 跨 worktree 可 **direct hit**。
 
-- 未在真实 GitHub Actions runner 实测（CI 片段见 `tools/ccache_setup.sh --env github`）。
-- 高负载窗口墙钟数据噪声大（27.2s 一栏为多代理并行时测得）；命中率不受负载影响，可作主指标。
-- 共享缓存目录可能被其他 worktree 填充；`cache_dir` 满后 ccache 按 LRU 清理（不影响正确性）。
+**BASE_DIR / NOHASHDIR / SLOPPINESS 组合隔离实验**（每个组合独立空缓存；A 填充 → B 查找；
+3 个调用：`main.cpp`（预处理可命中）、`call_method.cpp`（内嵌路径必 miss）、`runtime/rt_core.c`
+（direct 可命中））：
+
+| base_dir | NOHASHDIR | A 填充 | B：direct / preprocessed / miss | 结论 |
+|---|---|---|---|---|
+| 开 | 开 | 3 miss | 1 / 1 / 1 | 当前 wrapper 口径 |
+| 开 | 关 | 3 miss | 1 / 1 / 1 | **无 -g 时 hash_dir 不进哈希**，与 NOHASHDIR 无关 |
+| 关 | 开 | 3 miss | 0 / 0 / 3 | 缺 BASE_DIR 全部 miss |
+| 关 | 关 | 3 miss | 0 / 0 / 3 | 缺 BASE_DIR 全部 miss |
+
+读法：**`CCACHE_BASEDIR` 是跨 worktree 命中的必要且充分条件**；默认构建不带 `-g`，
+`CCACHE_NOHASHDIR=1` 在本项目当前 flags 下没有可测差异（保留它作为 -g/PCH 变体与 CI 的
+防御性默认；`hash_dir` 只在 debug info/`.gcno` 场景进入哈希）。`sloppiness` 不参与、也
+不应参与跨路径命中（见上）。
+
+### 25.2 wrapper 方案与 CMake 接线
+
+`tools/ccache_wrapper.sh`（POSIX sh，~40 行）：给 ccache 补默认环境后 `exec ccache "$@"`，
+不做别的：
+
+| 变量 | 默认值 | 作用 |
+|---|---|---|
+| `CCACHE_BASEDIR` | 脚本所在 `tools/` 的上一级（仓库根）；可用 `PYADAMAS_CCACHE_BASEDIR` 覆盖 | 仓库内绝对路径归一化成 CWD 相对路径 |
+| `CCACHE_NOHASHDIR` | `1` | 不把 CWD 并入哈希（默认构建无 -g） |
+| `CCACHE_COMPRESS` | `true` | 压缩缓存（§25.5） |
+| `CCACHE_COMPILERCHECK` | `content` | 按编译器内容而非 mtime 区分，换工具链/跨机器不误命中 |
+
+用户已显式 export 的 `CCACHE_*` 优先（`: "${VAR:=默认}"` 语义）；仓库根用参数展开从
+`$0` 推导（调用方是 CMake，传绝对路径），**不 fork 子进程**（`dirname`/子 shell 在 231 个 TU
+上是可测开销）；CMakeLists.txt 的接线：
+
+```cmake
+if(PYADAMAS_USE_CCACHE)
+  find_program(PYADAMAS_CCACHE_EXECUTABLE ccache)
+  if(PYADAMAS_CCACHE_EXECUTABLE)
+    set(PYADAMAS_CCACHE_LAUNCHER "${PYADAMAS_CCACHE_EXECUTABLE}")      # 回退：裸 ccache
+    set(_pa_ccache_wrapper "${CMAKE_CURRENT_SOURCE_DIR}/tools/ccache_wrapper.sh")
+    if(EXISTS "${_pa_ccache_wrapper}")
+      set(PYADAMAS_CCACHE_LAUNCHER "${_pa_ccache_wrapper}")           # 默认：wrapper
+    endif()
+    set(CMAKE_C_COMPILER_LAUNCHER   "${PYADAMAS_CCACHE_LAUNCHER}")
+    set(CMAKE_CXX_COMPILER_LAUNCHER "${PYADAMAS_CCACHE_LAUNCHER}")
+  endif()
+endif()
+```
+
+- `-DPYADAMAS_USE_CCACHE=OFF` 行为不变（不设 launcher）；ccache 未安装时自动退回直接编译；
+  wrapper 不存在（旧 checkout 不完整）时退回裸 ccache，与 R36 行为一致。
+- 运行期 C 的 `add_custom_command` 也走同一个 `CMAKE_C_COMPILER_LAUNCHER`（`PYADAMAS_RT_LAUNCHER`），
+  runtime 42 个 C TU 因此同样吃到 BASE_DIR 归一化的 direct 跨 worktree 命中。
+- 单元验证（`tools/ccache_wrapper.sh --show-config`，继承环境从 `$0` 推导仓库根）：
+
+```text
+(environment) base_dir = /src/luo-proj/.wt/p46-ccache2
+(environment) compiler_check = content
+(environment) compression = true
+(environment) hash_dir = false
+```
+
+- 说明：`CCACHE_BASEDIR` 的重写结果是**相对 CWD** 的，所以跨 worktree 复用时 build 目录
+  相对仓库根的**深度必须一致**（例如都用 `build/w`；A `build/w` → `B build/w` 的 `../src/x`
+  相同）。不同深度只会 miss（安全），不会误命中。
+- 现有 build 目录重配（`cmake -S . -B <dir>`）后 launcher/hash 口径变化：缓存键改变，
+  下一次 clean build 会全量 miss 填一次新键；之后 warm clean 与 R36 相同（§25.4 实测）。
+
+### 25.3 跨 worktree 实测：fill → 全新 worktree
+
+口径：A 树（`/src/luo-proj/.wt/p46-ccache2`）用 wrapper 做一次 clean build 填充共享缓存
+（J=16，`build/w`；本窗口 load1 6→34，墙钟 171.6 s，278 个缓存调用全 miss，压缩后 15 MB）；
+然后对**同提交、不同路径**的新 worktree 各做一次 clean build（`git worktree add` 新建，
+`build/w` 同深度，`-j16`，构建前只 `cmake` 配置、不计配置时间）：
+
+| 样本 | 墙钟 | user+sys CPU·s | load1（起） | 命中 | direct / preprocessed / miss |
+|---|---|---|---|---|---|
+| fresh-wt2 | 25.58 s | 409.6 | 22.25 | **95.68%** | 45 / 221 / 12 |
+| fresh-wt3 | 26.04 s | 341.3 | 22.53 | **95.68%** | 45 / 221 / 12 |
+| fresh-wt4 | 34.72 s | 592.4 | 22.46 | **95.68%** | 45 / 221 / 12 |
+| **中位** | **26.04 s** | 409.6 | ~22 | **95.68%** | 266 / 278 |
+
+补充样本（更早、load5≈19–21）：21.94 s，命中明细相同。命中构成
+（278 个可缓存调用 + 2 个不可缓存）：
+
+- 45 个 **direct hit** = runtime 42 个 C TU + 3 个 C 测试 TU（C 命令里没有 `-D` 路径宏，
+  路径参数被 BASE_DIR 归一化，跨 worktree 直接命中）；
+- 221 个 **preprocessed hit** = 233 个 C++ TU 中除 12 个内嵌绝对路径者之外的全部；
+- 12 个 miss = §25.1 的 12 个内嵌路径 TU（fail-closed，**必须**重编）。
+
+新 worktree 建好后**同目录第二次** clean build（wt2）：**1.44 s**、278/278 direct hit
+——fresh worktree 的收益是一次性的，之后回落到与主树相同的 warm 口径。
+补充（同一 checkout、**新 build 目录名**）：`build/lead` 从共享缓存首次构建 **12.62 s /
+275（278）=98.92% 命中**（45 direct + 230 preprocessed，3 miss）。说明新 build 目录也能吃到
+同树缓存；其中 3 个 miss 是预处理结果里展开了 build 目录路径（`PYADAMAS_RT_OBJ`/
+`PYADAMAS_MODCACHE_DIR`）的 TU，跨 build 目录同样 fail-closed。
+
+对照本轮 ccache 关的 clean build：J=16 中位 **98.96 s**、J=8 中位 **139.10 s**。
+即新建同内容 worktree 的首次 clean build 相对冷构建：**−73.7%（3.8×）@J16、−81.3%
+（5.3×）@J8**。目标「>90% 命中」达成；**目标「<10 s@J16」未达成**，原因可定量归因
+（不是 ccache 命中本身慢）：
+
+1. **12 个内嵌路径的热 TU 必须重编**：本轮 J=16 冷构建 `.ninja_log` 里这 12 条边的 wall
+   合计 176.9 s（同窗口 load≈19），最慢 `typecheck/call_method.cpp` 30.6 s、
+   `typecheck/builtin_sigs.cpp` 28.1 s、`typecheck/call_method_table.cpp` 18.3 s、
+   `driver/modules.cpp` 17.7 s、`lower/method/method.cpp` 17.5 s。fresh worktree 即使其余
+   全部命中，墙钟也由这几条决定（实测 26–35 s）。
+2. **win64 全运行期静态库每次新 build 目录都要重跑**：`tools/build_win64_rt.sh` 用 mingw
+   交叉编译 45 个 runtime 对象 + ar（没有接 ccache），本轮冷构建日志里该边 **19.9 s**。
+   `ninja -t clean` 不清 `win64_rt/` 中间产物（不是 ninja 输出），所以**同 build 目录**
+   warm clean 只要 1.4 s；但新 worktree/新 build 目录必须重跑这 ~20 s。
+3. preprocessed 命中本身不贵：A 树 `CCACHE_NODIRECT=1` warm clean（278 个全 preprocessed
+   命中）**4.60 s / 62 CPU·s**；fresh build 的 350–590 CPU·s 主要来自 12 个重编 TU +
+   runtime/win64 边。
+
+→ 要把 fresh worktree 首次 build 压到 <10 s，只能改 build 结构（把 7 个 `-D` 路径宏
+局部化到用它们的 12 个 TU，让其余 221 个走 direct；并让 win64 runtime 交叉编译接缓存/
+预生成）。这两项都超出「launcher 接线」范围，且第一项本质是把「编译期绝对路径」改成
+可跨树复用的形态，交 lead 决策（§25.7）。**本轮不擅自改。**
+
+**fail-closed 验证（不同内容/不同 HEAD 不得误命中）**：
+
+| 场景 | 源内容 sha256 | 结果 | 说明 |
+|---|---|---|---|
+| 基线 A → 不同 HEAD worktree（`a1596fda`）`backend/block.cpp` | `637d0aa3…` → `b1990659…` 不同 | **preprocessed miss** | 内容不同必须 miss |
+| 同上 `syntax/parser.cpp` | `ad92eee4…` 相同、头文件闭包未变 | preprocessed hit | 同内容安全复用 |
+| 同上 `runtime/rt_core.c` | `d9a867e3…` 相同 | direct hit | runtime C 跨树 direct |
+| B 树改 `typecheck/call_method.cpp`（加真实符号） | 内容改变 | **1 miss**（14.28 s） | 真实改动不走缓存 |
+| 恢复该文件后重建 | 内容还原 | **1 direct hit**（0.55 s） | 无残留污染 |
+
+注：`opt/cse.cpp` 源内容在两 HEAD 间相同但 `opt/detail.h` 变了，实测 **preprocessed miss**
+——头文件内容参与哈希，也是 fail-closed 的正确行为。
+
+### 25.4 实测矩阵（同机，3 次取中位；多租户窗口 load 随行注记）
+
+| # | 口径 | 3 次 / 中位（s） | user+sys CPU·s（中位） | load1 起 | ccache 明细 |
+|---|---|---|---|---|---|
+| a1 | A 树 clean **ccache OFF** J=8 | 139.19 / 139.10 / 137.21 → **139.10** | 1076 | 20.2 / 13.1 / 12.7 | 关 |
+| a2 | A 树 clean **ccache OFF** J=16 | 90.43 / 104.86 / 98.96 → **98.96** | 1466 | 13.6 / 21.5 / 25.9 | 关 |
+| a3 | A 树 clean **ccache ON 冷填充** J=8（私有空缓存） | 153.97（单次） | 1265 | 26.0 | 278 miss |
+| a4 | A 树 clean **ccache ON 冷填充** J=16（私有空缓存） | 115.81（单次） | 1802 | 13.9 | 278 miss |
+| b1 | A 树 **warm clean** J=16（`ninja -t clean` 后全命中） | 1.46 / 1.42 / 1.42 → **1.42** | 7.3 | 18.6–19.6 | 278/278 direct |
+| b2 | A 树 warm clean J=8 | 3.44（page cache 冷）/ **1.52** | 7.9 / 4.4 | 18.6 / 20.2 | 278/278 direct |
+| c | fresh worktree 首次 clean build J=16 | 25.58 / 26.04 / 34.72 → **26.04** | 409.6 | 22.2–22.5 | 266/278 命中（45 direct + 221 preprocessed） |
+| c2 | 同一 fresh worktree 第二次 clean build J=16 | **1.44** | 7.3 | 22.5 | 278/278 direct |
+| d1 | 热 TU（`typecheck/call_method.cpp`）真实内容改动，ccache ON | 14.55 / 14.19 / 14.48 → **14.48** | 14.5 | 18.7–26.9 | 1 miss（重编+链接） |
+| d2 | 同上，恢复原内容后重建 | **0.53** | 0.5 | 15.5 | 1/1 direct hit |
+| d3 | 同上内容改动，ccache OFF（build/off） | **13.99**（单次） | 14.0 | ~15 | 关（仅对照增量开销） |
+| e | 共享缓存全局统计 | 起点 6.96% → 本轮结束 10.43% | — | — | 见 §25.5 |
+
+读法与限制：
+
+- a3/a4 的 cold-fill 与 a1/a2 的 OFF 不在同一批窗口内（load 不同），**不能直接相减**
+  得出「开 ccache 冷构建慢多少」。同窗口配对用 38 个 TU 直接对比（含全部 12 个内嵌路径
+  TU）：`g++` 直编 24.83 s / 258.4 CPU·s vs ccache 冷 25.13 s / 268.5 CPU·s →
+  **+1.2% 墙钟、+3.9% CPU**（含 wrapper 进程、编译器 content 哈希、-E 复核、压缩写缓存），
+  与 R36 的「冷构建无实质惩罚」方向一致。
+- b1/b2 是「同一 checkout、同一 build 目录」的 warm clean：wrapper 未破坏 R36 的 ~1.5 s 口径
+  （J=8 1.52 s、J=16 1.42 s，均 100% direct）。b2 的 3.44 s 是首次构建后 page cache 冷的一次性现象。
+- c 的墙钟受 12 个内嵌路径 TU + win64 交叉编译影响（§25.3），load 22–25 的窗口里 26 s 已是
+  「ccache 侧全部命中」的下限附近；不要把 26 s 当作缓存效率指标（命中率 95.68% 才是）。
+- d3 说明内容改动时 ccache ON/OFF 增量墙钟基本持平（14.48 vs 13.99，+3.5%，含 wrapper 与
+  链接），与 R36 的「改动 TU 必然 miss、增量无收益」一致。
+
+### 25.5 共享缓存治理（现状核对与建议）
+
+本轮核对（`ccache -p` / `-s -v` / `--show-compression`，2026-12-11）：
+
+| 配置/指标 | 现状 | 说明 |
+|---|---|---|
+| `cache_dir` | `/srv/dsh-dev/.cache/ccache` | 多 agent 共用；本轮测试用私有 `/tmp/cc2/ccache-*` 做冷口径 |
+| `max_size` | **20 GB**（用户 config） | 结束时用量 5.4 GB（26.8%）、111043 个文件 |
+| `compression` | true（默认，未显式改） | 原始 21.4 GB → 5.4 GB，**3.99×** 压缩 |
+| `hard_link` | **false（默认，未启用）** | R36 实测命中取回 1.49 vs 1.54 s；`ccache_setup.sh --apply` 才写入 |
+| `inode_cache` | true（默认） | — |
+| `base_dir` / `hash_dir` / `compiler_check` | 空 / true / mtime（全局默认） | wrapper 在**构建进程环境**里覆盖为 仓库根 / false / content，不改全局 config |
+| `sloppiness` | 空（默认） | 本方案不需要、也不应放宽 |
+| 自动清理 | `Cleanups: 17` | cap 满时 ccache 自动 LRU 清理；本轮未手工清 |
+
+容量模型：一次**全新 build 目录**的全量填充（278 对象）压缩后 **15 MB / 556 个文件**。
+20 GB 理论上可容纳 ~1300 次「不同内容」的全量填充；若每天新增 N 个不同 HEAD/变体 × 15 MB，
+约 1300/N 天后才会碰到上限并触发自动 LRU。当前 5.4 GB 主要是**历史上多 worktree、
+不同 build 目录、未做路径归一化**的低复用产物，不必因「只用了 27%」而调大上限。
+
+建议（均不改仓库默认值，运维侧执行）：
+
+1. `bash tools/ccache_setup.sh --apply`：写入 `max_size=20G`、`compression=true`、
+   `hard_link=true`、`inode_cache=true`（R36 有据）。**不要**开 `sloppiness`。
+2. 清理：`ccache --evict-older-than 30d`（4.12 支持按 LRU 淘汰）、`ccache -C` 全清、
+   `ccache --cleanup` 手动触发 LRU；日常靠 cap 自动清理即可。
+3. 归因：多 agent 共享缓存时 `ccache -s` 是全局限；按构建归因用
+   `CCACHE_STATSLOG=/tmp/<name>.log … && ccache --show-log-stats`（本轮数据来源），
+   或构建后用 `ccache --show-stats -v` 前后差值。
+4. 并发安全：ccache 多进程并发读写同一 `cache_dir` 是安全的（文件锁）；本轮三个 worktree
+   交替构建未出现 corruption。不同编译器/机器混用同一缓存时，wrapper 的
+   `compiler_check=content` 保证按二进制内容区分，不会拿旧编译器产物。
+
+CI（GitHub Actions）片段（首次必冷，只有 restore 命中才有收益；wrapper 自动 BASE_DIR）：
+
+```yaml
+- name: ccache
+  uses: actions/cache@v4
+  with:
+    path: ${{ runner.temp }}/ccache
+    key: ccache-${{ runner.os }}-gcc-${{ hashFiles('src/**', 'runtime/**', 'stdlib/**', 'CMakeLists.txt') }}
+    restore-keys: ccache-${{ runner.os }}-gcc-
+- name: build
+  env:
+    CCACHE_DIR: ${{ runner.temp }}/ccache
+    CCACHE_MAXSIZE: 2G
+  run: |
+    cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+    cmake --build build -j$(nproc)
+```
+
+（`CCACHE_BASEDIR`/`NOHASHDIR`/`COMPRESS`/`COMPILERCHECK` 由默认 launcher 的 wrapper 自动设置，
+CI 不需要再手写；若把源码放在与 key 不同的路径，`PYADAMAS_CCACHE_BASEDIR` 可覆盖。）
+
+### 25.6 落地清单 / 回退
+
+| 文件 | 改动 | 默认构建影响 |
+|---|---|---|
+| `tools/ccache_wrapper.sh` | 新增：ccache launcher 前置脚本（4 个默认环境变量后 exec） | 仅 ccache ON 路径 |
+| `CMakeLists.txt` | `CMAKE_<C,CXX>_COMPILER_LAUNCHER` 优先指向 wrapper，缺失时回退裸 ccache | 缓存键归一化；编译 flags/产物不变 |
+| `tools/README.md` | 登记 wrapper | 无 |
+| `docs/compile-speed.md` | 新增 §25（本节） | 无 |
+
+**未改**：版本号/CHANGELOG、默认 J、PCH、CI workflow、源码、`build/lead`、ccache 全局 config。
+回退：`git revert` 本 commit 即恢复 R36 行为；只想临时关缓存用
+`-DPYADAMAS_USE_CCACHE=OFF`，或 `CCACHE_DISABLE=1`（wrapper 会原样传给 ccache）。
+
+### 25.7 未做 / 风险 / 负结论
+
+- **负结论 1：跨 worktree 100% direct hit 不可行。** 7 个 `-D` 宏值内嵌 build 目录/源码根的
+  绝对路径，`BASE_DIR` 不重写宏值内部；任何用 `ignore_options`/`sloppiness` 强推的做法都会
+  把 A 树产物发给 B 树（编译器的 rt.o/modcache/stdlib 路径指向 A），属于缓存误命中，**禁止**。
+- **负结论 2：<10 s@J16 的 fresh worktree 目标未达成（实测 26.04 s 中位）。** 瓶颈是被
+  fail-closed 的 12 个内嵌路径热 TU（J16 下单条 17–31 s）和未接缓存的 win64 交叉编译
+  （~20 s），不是缓存命中路径。改善需要改 build 结构（`-D` 宏局部化 + win64 运行时缓存），
+  超出本轮 launcher 接线范围，建议 lead 另立事项；本轮不擅自扩大改动面。
+- NOHASHDIR 在默认无 `-g` 构建下无可测收益（组合实验 §25.1）；保留它是为了 -g/PCH 变体与
+  跨机器 CI 的防御性默认，不宣称它是命中提升的必要条件。
+- 全量 cold-fill 与 OFF 的窗口未配对（本机多租户，load 波动大），a3/a4 只作量级参考；
+  冷构建开销结论以 38 TU 同窗口配对（+1.2% 墙钟 / +3.9% CPU）为准。
+- 未在真实 GitHub runner 跑 CI 片段；跨机器/HTTP 共享缓存、不同 build 目录深度、Windows
+  均未实测（机制上不同深度只会 miss，不会误命中）。
+- 12 个内嵌路径 TU 清单来自「预处理输出非 `#` 行含 worktree 路径」扫描；未来若新增同类 TU，
+  会自然进入 miss 集合，不会误命中。
+- 既有 build 目录重配后缓存键变化：第一次 clean build 全量 miss 一次，之后恢复 warm 口径
+  （会在 merge 后第一次构建时观察到 ~2 分钟，属预期）。
+
+### 25.8 复现命令
+
+```bash
+# 0) 独立 worktree（不碰 build/lead）
+git -C /src/luo-proj/pyadamas worktree add -b p46-ccache2 /src/luo-proj/.wt/p46-ccache2 a4d746d0
+git -C /src/luo-proj/.wt/p46-ccache2 worktree add --detach /src/luo-proj/.wt/p46-ccache2-fresh <same-commit>
+
+# 1) 默认 launcher 已指向 wrapper；确认
+cmake -S . -B build/w -G Ninja -DCMAKE_BUILD_TYPE=Release
+grep -m1 LAUNCHER build/w/build.ninja    # → tools/ccache_wrapper.sh
+tools/ccache_wrapper.sh --show-config | grep -E 'base_dir|hash_dir|compression|compiler_check'
+
+# 2) A 树冷填充 → B 树 fresh worktree 首次构建（跨 worktree 命中）
+CCACHE_DIR=/srv/dsh-dev/.cache/ccache CCACHE_STATSLOG=/tmp/fill.log cmake --build build/w -j16
+cd ../p46-ccache2-fresh && cmake -S . -B build/w -G Ninja -DCMAKE_BUILD_TYPE=Release
+CCACHE_STATSLOG=/tmp/fresh.log cmake --build build/w -j16
+ccache --show-log-stats     # 266/278 命中：45 direct + 221 preprocessed，12 miss
+
+# 3) warm clean（同 build 目录）与增量
+cd build/w && ninja -t clean && time cmake --build . -j16       # ~1.4 s，278/278 direct
+
+# 4) 诊断：抓 hash 输入（对象旁生成 <obj>.<ts>.ccache-input-text）
+CCACHE_DEBUG=1 CCACHE_DEBUGLEVEL=2 ... cmake --build build/diag -j1   # 对比 A/B 树的该文件
+
+# 5) 组合实验（每次独立空缓存）：CCACHE_BASEDIR / CCACHE_NOHASHDIR 逐项开关，见 §25.1 表
+```
+
+
