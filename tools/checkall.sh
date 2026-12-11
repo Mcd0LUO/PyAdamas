@@ -1129,7 +1129,7 @@ merge_classify() {
             selfhost/typecheck.py|selfhost/tc_*.py)
                 TIER4_CHECK=1; TIER4_FIXEDPOINT=1
                 tier_why T4-CHECK "$f"; tier_why T4-FIXPOINT "$f" ;;
-            selfhost/asm*.py|selfhost/lower*.py)
+            selfhost/asm*.py|selfhost/lower*.py|selfhost/opt_*.py)
                 TIER4_CANON=1; TIER4_FIXEDPOINT=1
                 tier_why T4-CANON "$f"; tier_why T4-FIXPOINT "$f" ;;
             selfhost/pc_*.py|selfhost/pa_compiler.py)
