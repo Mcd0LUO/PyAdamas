@@ -100,6 +100,7 @@
 - **R37 结果（2026-12-11）**：[arch/88-r37-results.md](arch/88-r37-results.md)（canonical 211/211、ARG_HOIST 修复默认开 fib 0.83、ccache 跨 worktree 95.7%、stage1 L0 推进到 open）
 - **R38 G8 自举文件 I/O（2026-12-11）**：[arch/89-r38-g8file.md](arch/89-r38-g8file.md)（canonical open/read/readline/write/flush/close + file 槽 RC 口径 + sys.stdin/sys.exit(str) + 堆形参重绑定 + list 切片；canonical 235/235 逐字节、io e2e canonical 接受 10/10；stage1 L0 首墙 open→Raise/G15；with-open 负结论）
 - **R38 queue_sim 布局/JCC 归因（2026-12-11）**：[arch/89-r38-qsim14-jcc-layout.md](arch/89-r38-qsim14-jcc-layout.md)（64 偏移族 + JCC 32B 越界模型 R²=0.97；queue_sim 基线热分支已干净、布局余量≈1%；热路径 no-taken 重排有 1–2% 潜力但需地址反馈 δ 管线；负结论 + `tools/jcc_audit.py`/`pin_ab.py`）
+- **R39 JCC 地址反馈 padding（2026-12-11）**：[arch/91-r39-jcc2-address-feedback.md](arch/91-r39-jcc2-address-feedback.md)（callgrind→mod.s 死点 padding 两遍管线；obj_dispatch −4.4%、dict 噪声；运行期 rt.o 热分支不可达 + 静态可安全标热收益 <0.2% → opt-in 负结论；`tools/jcc_layout.py`）
 - **R38 heapval（2026-12-11）**：[arch/89-r38-heapval.md](arch/89-r38-heapval.md)（G1/G2/G3 值面：list[类]/tuple[类]/dict[str,类] 读写与 for-in（list/str/bytes/dict）、RC 逐字节；canonical 211→238/238、定向矩阵 31/31）
 - **R36 结果（2026-12-11）**：[arch/86-r36-results.md](arch/86-r36-results.md)（canonical 153/153、stage1 探针 20 项缺口、queue_sim 1.09、fib 0.82、12 基准全部 ≤0.98）
 - **R35 结果（2026-12-11）**：[arch/84-r35-results.md](arch/84-r35-results.md)（12 基准全部 <1.01；dict 0.66/sort 0.67/str_build 1.00；fib 0.85；canonical 109/109）
