@@ -1787,9 +1787,11 @@ def imp_ty_ok(ty: str) -> int:
     return 0
 
 
-def imp_rhs_ty(n: Node, pn: list[str], pt: list[str], ci: Cls,
-               cn: list[str], cty: list[str], ctx: str) -> str:
-    # 隐式字段初值的静态类型（最小推断：常量/形参/已见 self 字段/类构造/列表字面量）。
+def imp_rhs_ty(n: Node, pn: list[str], pt: list[str], ns: list[str],
+               ts: list[str], ci: Cls, cn: list[str], cty: list[str],
+               ctx: str) -> str:
+    # 隐式字段初值的静态类型（最小推断：常量/形参/局部名/一元表达式/已见 self
+    # 字段/类构造/列表字面量）。
     k: str = n.kind
     if k == "LEAF":
         h: str = n.head
@@ -1804,6 +1806,13 @@ def imp_rhs_ty(n: Node, pn: list[str], pt: list[str], ci: Cls,
                         unsup("implicit field " + ctx + " = None (未知类型 join)")
                     return pt[i]
                 i += 1
+            # R41 G21：局部名按顺序静态类型表定型（未知/多态 → fail-closed）。
+            i = imp_env_find(ns, nm)
+            if i >= 0:
+                if ts[i] == "" or ts[i] == IR_NONE:
+                    unsup("implicit field " + ctx + " initializer local " +
+                          nm + " (局部类型未知/多态)")
+                return ts[i]
             unsup("implicit field " + ctx + " initializer name " + nm +
                   " (非形参/局部推断未建模)")
         if h[0:9] == "Constant(":
@@ -1835,10 +1844,10 @@ def imp_rhs_ty(n: Node, pn: list[str], pt: list[str], ci: Cls,
             # R39 G21：空 list 初值 = 元素类型洞，返回 "" 记成待回填；
             # 使用点（append 实参）证据唯一时回填 list[T]，否则 fail-closed。
             return ""
-        et: str = imp_rhs_ty(n.kids[0], pn, pt, ci, cn, cty, ctx)
+        et: str = imp_rhs_ty(n.kids[0], pn, pt, ns, ts, ci, cn, cty, ctx)
         i2: int = 1
         while i2 < len(n.kids):
-            if imp_rhs_ty(n.kids[i2], pn, pt, ci, cn, cty, ctx) != et:
+            if imp_rhs_ty(n.kids[i2], pn, pt, ns, ts, ci, cn, cty, ctx) != et:
                 unsup("implicit field " + ctx + " list elements differ in type")
             i2 += 1
         return "list[" + et + "]"
@@ -1864,10 +1873,32 @@ def imp_rhs_ty(n: Node, pn: list[str], pt: list[str], ci: Cls,
                     return cty[i3]
                 i3 += 1
         unsup("implicit field " + ctx + " initializer attribute (非已知 self 字段)")
+    if k == "BIN" and n.head[0:8] == "UnaryOp(":
+        # R41 G21：一元表达式（UMap.before = -1 等）；按操作数静态类型定型
+        # （stage0 typecheck/expr.cpp UnaryOp 规则：not→bool；~ 定宽保宽、
+        # bool→int；+/- 上 bool→int、float/u64/big 保持）。
+        uop: str = head_args(n.head)
+        ut: str = imp_rhs_ty(n.kids[0], pn, pt, ns, ts, ci, cn, cty, ctx)
+        if uop == "not":
+            return IR_BOOL
+        if uop == "-" or uop == "+":
+            if ut == IR_BOOL:
+                return IR_INT
+            if ut == IR_INT or ut == IR_FLOAT or ut == "u64" or ut == "big":
+                return ut
+            unsup("implicit field " + ctx + " initializer unary " + uop +
+                  " on " + ut)
+        if uop == "~":
+            if ut == IR_BOOL:
+                return IR_INT
+            if ut == IR_INT or ut == "u64" or ut == "big":
+                return ut
+            unsup("implicit field " + ctx + " initializer unary ~ on " + ut)
+        unsup("implicit field " + ctx + " initializer unary op " + uop)
     if k == "BIN" and n.head[0:6] == "BinOp(":
         op: str = head_args(n.head)
-        lt: str = imp_rhs_ty(n.kids[0], pn, pt, ci, cn, cty, ctx)
-        rt: str = imp_rhs_ty(n.kids[1], pn, pt, ci, cn, cty, ctx)
+        lt: str = imp_rhs_ty(n.kids[0], pn, pt, ns, ts, ci, cn, cty, ctx)
+        rt: str = imp_rhs_ty(n.kids[1], pn, pt, ns, ts, ci, cn, cty, ctx)
         if op == "+" and lt == IR_STR and rt == IR_STR:
             return IR_STR
         if is_num_ty(lt) == 1 and is_num_ty(rt) == 1:
@@ -1904,9 +1935,77 @@ def imp_add_write(ci: Cls, names: list[str], tys: list[str], hint: list[int],
     seq.append(len(names) - 1)
 
 
+def imp_ann_ty(n: Node) -> str:
+    # 局部变量注解的安全解码（只覆盖 ann_ty 的形态；其它返回 "" = 未知，
+    # 不 fail-closed —— 该局部名只有参与隐式字段定型时才要求已知）。
+    h: str = n.head
+    if n.kind == "LEAF":
+        if h == "Constant(None)":
+            return IR_NONE
+        if h[0:5] == "Name(":
+            nm: str = head_args(h)
+            if nm == "int":
+                return IR_INT
+            if nm == "bool":
+                return IR_BOOL
+            if nm == "str":
+                return IR_STR
+            if nm == "float":
+                return IR_FLOAT
+            if nm == "bytes":
+                return "bytes"
+            if nm == "u64":
+                return "u64"
+            if nm == "big":
+                return "big"
+            if ty_is_cls(nm) == 1:
+                return nm
+        return ""
+    if n.kind != "BIN" or n.head != "Subscript":
+        return ""
+    if n.kids[0].kind != "LEAF" or n.kids[0].head[0:5] != "Name(":
+        return ""
+    cn: str = head_args(n.kids[0].head)
+    if cn == "list":
+        et: str = imp_ann_ty(n.kids[1])
+        if et == "" or et == IR_NONE:
+            return ""
+        return "list[" + et + "]"
+    if cn == "dict":
+        tk: Node = n.kids[1]
+        if tk.kind != "SEQ" or tk.head != "Tuple" or len(tk.kids) != 2:
+            return ""
+        kt: str = imp_ann_ty(tk.kids[0])
+        vt: str = imp_ann_ty(tk.kids[1])
+        if kt != IR_STR or vt == "" or vt == IR_NONE:
+            return ""
+        if vt != IR_INT and vt != IR_BOOL and vt != IR_STR and ty_is_cls(vt) != 1:
+            return ""
+        return "dict[" + kt + ", " + vt + "]"
+    if cn == "tuple":
+        tk2: Node = n.kids[1]
+        parts: list[Node] = []
+        if tk2.kind == "SEQ" and tk2.head == "Tuple":
+            parts = tk2.kids
+        else:
+            parts.append(tk2)
+        txt: str = "tuple["
+        i: int = 0
+        while i < len(parts):
+            et2: str = imp_ann_ty(parts[i])
+            if et2 == "" or et2 == IR_NONE:
+                return ""
+            if i > 0:
+                txt += ", "
+            txt += et2
+            i += 1
+        return txt + "]"
+    return ""
+
+
 def imp_scan_stmts(stmts: list[Node], ci: Cls, pn: list[str], pt: list[str],
-                   names: list[str], tys: list[str], hint: list[int],
-                   seq: list[int]) -> None:
+                   ns: list[str], ts: list[str], names: list[str],
+                   tys: list[str], hint: list[int], seq: list[int]) -> None:
     i: int = 0
     while i < len(stmts):
         st: Node = stmts[i]
@@ -1926,12 +2025,30 @@ def imp_scan_stmts(stmts: list[Node], ci: Cls, pn: list[str], pt: list[str],
                                     unsup("assignment to method " + ci.name +
                                           "." + at)
                                 vty = imp_rhs_ty(grp(st, "value:")[0], pn, pt,
-                                                 ci, names, tys,
+                                                 ns, ts, ci, names, tys,
                                                  ci.name + "." + at)
                             imp_add_write(ci, names, tys, hint, seq, at, vty,
                                           ci.name + "." + at)
                     j += 1
+                # R41 G21：局部名类型（供后续 self.x = 局部名 定型）；保守：
+                # 未知类型记 ""（后续使用 fail-closed），不同类型合并记 ""。
+                vt: str = imp_use_expr_ty(grp(st, "value:")[0], pn, pt, ns, ts)
+                j = 0
+                while j < len(st.groups):
+                    if st.groups[j].label == "target:":
+                        tg2: Node = st.groups[j].kids[0]
+                        if tg2.kind == "LEAF" and tg2.head[0:5] == "Name(":
+                            imp_env_set(ns, ts, head_args(tg2.head), vt)
+                    j += 1
             elif h == "AnnAssign":
+                # R41 G21：局部注解绑定（UMap.rehash 的 nb: list[int] 等）。
+                tg0: Node = grp(st, "target:")[0]
+                if tg0.kind == "LEAF" and tg0.head[0:5] == "Name(":
+                    ag0: list[Node] = maybe_grp(st, "annotation:")
+                    ty0: str = ""
+                    if len(ag0) == 1:
+                        ty0 = imp_ann_ty(ag0[0])
+                    imp_env_set(ns, ts, head_args(tg0.head), ty0)
                 at2: str = attr_self_name(grp(st, "target:")[0])
                 if at2 != "" and cls_field_find(ci, at2) < 0 and cls_method_find(ci, at2) < 0:
                     ty2: str = ann_ty(grp(st, "annotation:")[0])
@@ -1959,8 +2076,8 @@ def imp_scan_stmts(stmts: list[Node], ci: Cls, pn: list[str], pt: list[str],
         while j2 < len(st.groups):
             lab: str = st.groups[j2].label
             if lab == "body:" or lab == "orelse:":
-                imp_scan_stmts(st.groups[j2].kids, ci, pn, pt, names, tys,
-                               hint, seq)
+                imp_scan_stmts(st.groups[j2].kids, ci, pn, pt, ns, ts,
+                               names, tys, hint, seq)
             j2 += 1
         i += 1
 
@@ -2047,8 +2164,11 @@ def imp_scan_class(ci: Cls, ext: list[str]) -> None:
     seq: list[int] = []
     j: int = 0
     while j < len(ci.method_defs):
+        # R41 G21：每个方法独立的局部名类型表（形参表之外）。
+        ns: list[str] = []
+        ts: list[str] = []
         imp_scan_stmts(grp(ci.method_defs[j], "body:"), ci, ci.method_pnames[j],
-                       ci.method_ptys[j], names, tys, hint, seq)
+                       ci.method_ptys[j], ns, ts, names, tys, hint, seq)
         j += 1
     if len(names) == 0:
         return

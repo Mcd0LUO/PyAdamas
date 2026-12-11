@@ -347,7 +347,12 @@ bash tools/netbench/check_rt.sh /tmp/netout                # 功能：M=1/3/8 �
 ## 其它
 
 - `lsda_ref/` —— LSDA 字节格式的参考实现；
-- `win/` —— Windows 移植相关文件。
+- `win/` —— Windows 移植相关文件；
+- `selfhost_l5_accept.sh` —— L5 接受语料回归（R41 起）：`pa_compiler` canonical 必须接受
+  `tests/selfhost/l5_accept_cases/` 里的用例，产物链接后运行 stdout 与 CPython 逐字节一致。
+  收 `asm_cases` 收不了的形态（@dataclass 展开依赖 stage0 lang_gaps/typecheck-expand，
+  pa 只建模构造语义 → 产物不与 stage0 -O0 逐字节），用法 
+  `bash tools/selfhost_l5_accept.sh [pyadamas]`。
 
 ## 环境注意
 
