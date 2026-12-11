@@ -438,6 +438,48 @@ def gen_empty_list_want(m: IrMod, f: IrFn, want: str) -> int:
     return v
 
 
+def gen_list_typed_literal(m: IrMod, f: IrFn, env: Env, n: Node, want: str) -> int:
+    # R50：stage0 AnnAssign 的 typed literal（stmt.cpp lower_list_like(want)）——
+    # 非空 list 字面量在「目标存储类型与字面量同容器种类」时按 want 构造：
+    # 元素按 want 的元素类型 coerce，容器类型用 want（不是字面量自身推出的类型）。
+    # 典型：`h: list = [1, 2]` 的 want=list[unknown]（裸 list 注解的洞），
+    # 元素 int→unknown 是直通；`x: list[float] = [1, 2]` 元素 int→float 发 convert。
+    et: str = want[5:len(want) - 1]
+    vals: list[int] = []
+    fresh_vals: list[int] = []
+    i: int = 0
+    while i < len(n.kids):
+        ety: str = expr_type(m, env, n.kids[i])
+        ev: int = gen_expr(m, f, env, n.kids[i])
+        rty: str = et
+        if et == "unknown":
+            # stage0 coerce(x, unknown)：只有 float→unknown 要装盒（未建模，
+            # fail-closed）；其余是机器字直通，vreg 的静态类型保持元素原类型。
+            if ety == IR_FLOAT:
+                unsup("float element in a bare list typed literal")
+            rty = ety
+        else:
+            ev = coerce(m, f, ev, ety, et)
+        # 所有权类别与 stage0 retain_elem(v, list_kind(want)) 同口径：按 coerce
+        # 后 vreg 的静态类型（heap / unknown / 标量）决定 retain。
+        if is_heap(rty):
+            if fresh_take(f, ev) == 1:
+                fresh_vals.append(ev)
+            else:
+                rc_inc(m, f, ev)
+        elif rty == "unknown":
+            rc_inc_unknown(m, f, ev)
+        vals.append(ev)
+        i += 1
+    v: int = e_list_new(m, f, vals, want)
+    rc_temp_push(m, f, v)
+    i = 0
+    while i < len(fresh_vals):
+        rc_temp_take(m, f, fresh_vals[i])
+        i += 1
+    return v
+
+
 def target_want_ty(m: IrMod, env: Env, f: IrFn, tg: Node) -> str:
     # 赋值/标注目标的静态类型（空 list 字面量的期望类型来源）。
     if tg.kind == "LEAF" and tg.head[0:5] == "Name(":
@@ -489,9 +531,24 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             vty0: str = ""
             exp0: str = m.expect
             m.expect = ty
+            tgw0: Node = grp(n, "target:")[0]
+            want_lit: str = ""
+            typed_lit: int = 0
+            if tgw0.kind == "LEAF" and tgw0.head[0:5] == "Name(":
+                want_lit = target_want_ty(m, env, f, tgw0)
+            # R50：非空 list 字面量的 typed literal（stage0 stmt.cpp：want = 目标
+            # 存储类型，与字面量同容器种类时按 want 构造）。注解本身也是候选。
+            if vals[0].kind == "SEQ" and vals[0].head == "List" and len(vals[0].kids) > 0:
+                if want_lit[0:5] != "list[":
+                    want_lit = ty
+                if want_lit[0:5] == "list[":
+                    typed_lit = 1
             if is_empty_list_lit(vals[0]) == 1 and ty[0:5] == "list[":
                 v = gen_empty_list_want(m, f, ty)
                 vty0 = ty
+            elif typed_lit == 1:
+                v = gen_list_typed_literal(m, f, env, vals[0], want_lit)
+                vty0 = want_lit
             elif ty == "u64" and is_int_const_leaf(vals[0]) == 1:
                 # stage0 typed literal：u64 标注下的整型常量直接以 u64 发射。
                 v = e_const_int_ty(m, f, int(const_inner(vals[0].head)), "u64")
