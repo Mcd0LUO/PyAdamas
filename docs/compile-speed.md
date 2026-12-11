@@ -1960,3 +1960,167 @@ build/archsplit/pyadamas asm -O2 bench/compare/nqueens.py > b.s && cmp a.s b.s
 printf '\ninline int probe_x() { return 1; }\n' >> src/opt/intloop_bce_ilv.cpp
 time cmake --build build/archsplit -j8
 ```
+
+## 24. R36：构建速度基线复测、PCH/LINK_DEPENDS 复评与 ccache 配置落地
+
+测量环境（**多租户**，所有数字带窗口负载注记；绝对墙钟不可跨窗口比较）：
+
+- 源码：独立 worktree `/src/luo-proj/.wt/p44-speed1` @ `b4afde0f`（R35 合并基线），
+  **不碰 `build/lead`**；基线对照树 `/src/luo-proj/.wt/p44-speed1-base` @ `b4afde0f`（detached）；
+- 工具链：GCC 15.2.0、CMake 4.2.3、Ninja 1.13.2、ccache 4.12.3；48 逻辑核；
+- 构建：私有目录 `build/{solo-base,solo-j16,solo-j32,u-off,u-pch,p-off,p-pch,s1-off,s1-on}`，
+  `-DCMAKE_BUILD_TYPE=Release`（= `-O2 -DNDEBUG`、无 `-g`），`-j8`（J 缩放一节除外），
+  ccache 按表格「关/开」；冷构建每轮 `rm -rf` 后重新 configure；
+- 数据源：`/usr/bin/time -f 'wall=%e user=%U sys=%S'` + `.ninja_log`（每边 start/end，
+  同一 output 取最后一次；相对/绝对路径双记录先按 basename 去重）。
+
+### 24.1 基线：clean / warm / 单点增量
+
+clean build（ccache 关，solo，窗口 1min load ≈12）：
+
+| 口径 | 墙钟 | user+sys CPU·s | C++ TU 合计 CPU·s | 备注 |
+|---|---|---|---|---|
+| clean build J=8 | **137.70 s** | 1137.8 | 1020.6（231 TU） | 中位 4.14 s、p90 7.46 s、Top10 占 21.2% |
+
+Top10 重 TU（秒）：`typecheck/call_method` 15.16、`lower/method` 13.98、
+`typecheck/builtin_sigs` 12.64、`lower/module/import` 11.13、`main` 10.90、
+`driver/modules` 9.68、`typecheck/call_method_table` 9.47、`typecheck/typecheck` 9.29、
+`driver/check` 9.27、`driver/build_units` 9.07。
+构建阶段：runtime C（42 边 + `ld -r`）0.04→4.58 s，首个 C++ TU 4.64 s 才开始——
+rt 阶段串行占墙钟 **3.3%**（见 §24.3）。
+
+ccache（仓库默认 `PYADAMAS_USE_CCACHE=ON`）：
+
+| 口径 | 墙钟 | 说明 |
+|---|---|---|
+| clean build ccache ON（冷，同窗口配对） | 429.79 s（OFF 428.02 s，**+0.4%**） | 高负载窗口 load 49–78，276 次 miss：CPU +1.3%（哈希开销），冷构建无实质惩罚 |
+| warm clean（`ninja -t clean` 后全命中，tmpfs 缓存） | **1.55 s / 1.79 s** | load 6.5 / 9.4；≈ 137.7 s 的 1/75–1/90，只剩链接 |
+| warm clean（磁盘缓存 `hard_link=false` / `true`） | 1.54 s / **1.49 s** | 缓存 21 MB（276 对象、compression=true） |
+| 纯注释改动（ccache 命中） | **0.79 s** | 对照 ccache 关：3.61 s（重编 1 TU + 链接） |
+| 真实内容改动·中位 TU（`opt/cse.cpp`） | 3.76 s（ccache miss）/ 3.58 s（ccache 关） | TU 本身 3.24 / 3.02 s，链接 ~0.5 s |
+| 真实内容改动·热 TU（`typecheck/call_method.cpp`） | **14.18 s** | TU 本身 13.67 s |
+
+**J 缩放**（同源码、ccache 关、各 J 独立新目录；多租户窗口 load 见注记）：
+
+| J | 墙钟 | user+sys CPU·s | C++ TU 合计 CPU·s | 窗口 1min load |
+|---|---|---|---|---|
+| 8 | 137.70 s | 1137.8 | 1020.6 | ~12 |
+| 16 | **100.78 s（−26.8%）** | 1581.5（+39%） | 1448.3 | 7.0→19.4 |
+| 32 | **89.22 s（−35.2%）** | 2749.3（+142%） | 2536.8 | 19.4→33.3 |
+
+读法：单 TU 的 `.ninja_log` 时长随 J 明显膨胀（内存带宽/HT 争抢），所以墙钟收益递减、
+CPU 成本陡增。共享多租户机建议 J ≤ 本进程可用核数；CI 独占 runner 才用 J=nproc。
+（本轮未改任何脚本的默认 J。）
+
+### 24.2 PCH 复评：头文件结构变化后**仍未翻正**（默认继续 OFF）
+
+口径：4 路同窗口（`u-off`/`u-pch`/`p-off`/`p-pch` 同时 `-j8` 启动，ccache 关；窗口 load 4.5→33），
+`u-*` = 基线树，`p-*` = LINK_DEPENDS 实验树（§24.3）；PCH = `-DPYADAMAS_PCH=ON -DPYADAMAS_PCH_PROJECT=ON`：
+
+| 档 | 墙钟 | user+sys CPU·s | C++ TU 合计 CPU·s | PCH 边（时长@起始） |
+|---|---|---|---|---|
+| u-off 基线 | 303.13 s | 2562.9 | 2280.7 | — |
+| u-pch | 306.74 s（**+1.2%**） | 2441.9（−4.7%） | 2130.1（−6.6%） | 30.05 s @ 9.10 s |
+| p-pch | 305.43 s | 2439.9 | 2126.7 | 32.58 s @ 4.26 s |
+
+- TU CPU 仍降 6.6%（与 §20.5 的 −7.8%~−9.6% 同方向），但 **PCH 单条串行边 30 s**
+  在 J=8 下吃不掉：静默窗口的 rt 阶段只有 4.5 s，可掩盖的并行窗口就这么大；
+  四路窗口里 PCH 档墙钟仍 +1.2%（与 R25 §22.3 的 −0.5% 属同一噪声带）。
+- 结论：**默认继续 OFF**（与 §22.8 一致，头文件结构变化未改变判定）；`release-pch` /
+  `tools/build_pch.sh` 仍是显式冷构建 profile。PCH + ccache 的互斥结论也不变
+  （默认配置下 PCH TU 不可缓存，见 §22.7；不要为它开全局 sloppiness）。
+
+### 24.3 LINK_DEPENDS 解耦 rt 阶段：负结论（未采用）
+
+现状：`add_dependencies(pyadamas pyadamas_rt)` 被 Ninja 展开成
+`cmake_object_order_depends_target_pyadamas`（phony `|| pyadamas_rt`），
+被 pyadamas 的**全部 231 条编译边** order-only 引用 → clean build 必须先串行编完
+42 个 runtime C 部件 + `ld -r`，第一个 C++ TU 才能开始（§24.1：rt 阶段 4.5 s）。
+
+实验：把该 target 级依赖换成 `set_target_properties(pyadamas PROPERTIES LINK_DEPENDS "${PYADAMAS_RT_OBJ}")`
+（只让链接边等 rt.o；`--target pyadamas` 语义保留），生成图验证：链接边 `| rt.o`、
+编译边不再等 rt。结果（4 路同窗口）：
+
+| 档 | 墙钟 | user+sys CPU·s | 首个 C++ TU 起始 | 尾部 |
+|---|---|---|---|---|
+| u-off（基线） | **303.13 s** | 2562.9 | 9.03 s | 链接 302.51→303.11 s |
+| p-off（LINK_DEPENDS） | **313.17 s（+3.3%）** | 2492.7（−2.7%） | 4.06 s | rt 尾部（`rt_win64_full.a`）301.08→313.14 s |
+
+解耦本身成立（首 TU 提前 ~5 s），但墙钟没有变快反而略负：J=8 的 clean build 是**吞吐受限**
+（总 CPU 1137.8 / 8 ≈ 142 s ≈ 静默墙钟 137.7 s），阶段顺序不改变总工作量；而 Ninja 把
+低优先级 rt 边排到尾部，win64 归档的尾部串行（~12 s）又加回墙钟。**不采用**（实验代码已
+revert，未进本分支）。若未来 PCH 的串行边缩短到 rt 阶段量级，可再评。
+
+### 24.4 ccache 配置与 CI（本轮落地）
+
+- 参数建议（`tools/ccache_setup.sh --apply` 写入）：`max_size=20G`（历史 5 G 曾 99.7% 满）、
+  `compression=true`（276 个对象只占 21 MB）、`hard_link=true`（同文件系统命中走硬链接，
+  实测 1.49 vs 1.54 s；跨文件系统 ccache 自动回退复制）、`inode_cache=true`（默认）。
+- **跨 worktree / CI 路径归一化**：`CCACHE_BASEDIR=<checkout 根>` + `CCACHE_NOHASHDIR=1`。
+  单 TU 实测（两个不同 worktree、同一提交）：A 路径填充缓存后，B 路径命中
+  `preprocessed_cache_hit`；不加这两个变量则 miss（direct mode 跨路径不命中是预期，
+  preprocessed 命中仍有价值）。共享缓存目录现为 5.1 GB / 67614 次缓存调用 / 命中率 7.05%
+  （多 agent 多 worktree 并存、路径未归一化 → 大量可避免的 miss）。
+- 工具：`tools/ccache_setup.sh`（体检 / `--apply` / `--stats` / `--env [github]`）。
+  `--env` 供多 worktree 与 CI 使用，`--env github` 直接给 `actions/cache@v4` 片段。
+  现状 `.github/workflows/release.yml` 只有 tag 触发的一次性构建（ubuntu-latest），未接 ccache；
+  将来加 test workflow 时按该片段接。
+- 日常使用不变：默认构建自动探测 ccache；真实源码改动的增量无收益（miss），
+  warm clean/切分支/worktree 初始化才是收益场景。
+
+### 24.5 落地清单 / 回退
+
+| 文件 | 改动 | 默认构建影响 |
+|---|---|---|
+| `tools/ccache_setup.sh` | 新增：ccache 配置/体检/CI 环境输出 | 无（脚本不参与构建） |
+| `tools/README.md` | 登记新脚本 | 无 |
+| `docs/compile-speed.md` | 新增 §24（本节） | 无 |
+
+**未改 `CMakeLists.txt`、未改默认 PCH/J/版本号/CHANGELOG**；回退 = revert 单个 commit。
+
+### 24.6 复现命令
+
+```bash
+# 0) 独立 worktree（不碰 build/lead）
+git -C /src/luo-proj/pyadamas worktree add -b p44-speed1 /src/luo-proj/.wt/p44-speed1 b4afde0f
+git -C /src/luo-proj/pyadamas worktree add --detach /src/luo-proj/.wt/p44-speed1-base b4afde0f
+
+# 1) 基线 clean build（ccache 关；每轮 rm -rf + configure）
+cmake -S . -B build/solo-base -G Ninja -DCMAKE_BUILD_TYPE=Release -DPYADAMAS_USE_CCACHE=OFF
+/usr/bin/time -f 'wall=%e user=%U sys=%S' cmake --build build/solo-base -j8
+
+# 2) J 缩放：同命令换 -j16 / -j32 与新 build 目录
+
+# 3) ccache：冷构建（填充）→ ninja -t clean → warm 重建
+CCACHE_DIR=/tmp/p44s1/ccache cmake -S . -B build/s1-on -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release -DPYADAMAS_USE_CCACHE=ON
+CCACHE_DIR=/tmp/p44s1/ccache cmake --build build/s1-on -j8          # cold
+(cd build/s1-on && ninja -t clean) && CCACHE_DIR=/tmp/p44s1/ccache \
+  /usr/bin/time -f 'wall=%e' cmake --build build/s1-on -j8          # warm
+
+# 4) PCH 同窗口四路（A/B 同时启动；ccache 关）
+cmake -S . -B build/u-pch -G Ninja -DCMAKE_BUILD_TYPE=Release -DPYADAMAS_USE_CCACHE=OFF \
+  -DPYADAMAS_PCH=ON -DPYADAMAS_PCH_PROJECT=ON
+# u-off / p-off / p-pch 同法；四条 cmake --build -j8 同时 &，等全部结束
+
+# 5) 跨 worktree ccache（路径归一化）单 TU 验证
+ccache --print-stats | grep -E '^(direct|preprocessed)_cache_(hit|miss)'
+# A 树同一编译命令跑两次（第二次 direct hit）；把命令里的 A 根替换成 B 根后
+# 加 CCACHE_BASEDIR=$B CCACHE_NOHASHDIR=1 跑 → preprocessed_cache_hit +1
+
+# 6) ccache 体检 / 配置 / CI 片段
+bash tools/ccache_setup.sh
+bash tools/ccache_setup.sh --apply
+bash tools/ccache_setup.sh --env github
+```
+
+### 24.7 未做 / 风险
+
+- PCH 未测 J>8 与「LINK_DEPENDS + PCH 同时开」的干净配对（四路窗口只能给方向）；
+  PCH 默认仍 OFF，无默认行为变化。
+- `CCACHE_BASEDIR` 只做了单 TU 跨路径验证，未做整次 clean build 的跨 worktree 命中率实测；
+  CI 片段未在真实 GitHub runner 上跑过。
+- ccache 统计来自本机共享缓存目录（含其他 agent 的构建），只作量级参考。
+- `-ftime-report` 热点复核未做：§20.3 的「语法 41.3% / opt+gen 54.3% / 模板实例化 20.9%」是最近一次全量测量，本轮未重跑（未发现低成本缓解候选）。
+- 未跑 full/difftest：本轮只改 docs/tools（无 codegen/IR/runtime 改动，AGENTS §3/§4 判定不需要）；
+  clean build 与基线逐字节等价性由「未改 CMakeLists/源码」结构性保证。
