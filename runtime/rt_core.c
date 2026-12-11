@@ -838,6 +838,29 @@ static int rc_index_readonly;
    清扫垃圾容器时对这类子对象直接走正常 RC 释放。 */
 static int gc_untracked_leaves;
 
+/* R39（bt2）：**堆里是否出现过「不可跟踪叶子」的 sticky 标志**。
+ *
+ * 退出清扫 pa_gc_shutdown 的 release 阶段，目的是把 tracked 对象引用的
+ * untracked/leaf 子对象（运行时字符串、float 盒、kind0 元组、leaf 容器、
+ * 无 dtor 的叶子实例…）按 RC 释放；对**全 tracked 出边**，sweep 相位里
+ * gc_phase_dec 只检查 MARK 位就返回，整段是纯空转。
+ *
+ * 这里只记「是否曾经出现过 rc 非永生的 untracked/leaf 对象」（单调，不清零）：
+ *   - 0 → 整堆只有 tracked 对象，release 阶段可整段跳过（链上对象由下面的
+ *     fast-exit 循环统一释放，语义不变）；
+ *   - 1 → 完全走原路径，行为与改动前逐条一致。
+ * 永生静态字面量不计入（dec 本来就不碰它们），所以纯数字/类程序不会因为
+ * 模块里有字符串字面量而失效。任何漏记只会让标志偏大 → 回落原路径，安全。 */
+static int gc_untracked_seen;
+
+/* R39（bt2）：本轮三项运行期快路径的总开关（PYADAMAS_RC_FASTPATH，默认开）。
+ * =0 时三项全部退回改动前行为（逐条同语义，只为回退/排障）：
+ *   1. rc_index_put_hot 的同页 put 缓存（回落通用 rc_index_put）；
+ *   2. rc_link/rc_unlink 的单线程 GC 记账计数器普通读写（回落原子）；
+ *   3. pa_gc_shutdown 在「从未出现非永生叶子」时跳过 release 段。
+ * 由 pa_rc_stats_init 解析一次；产物不变（运行期环境变量，n-a 缓存键）。 */
+static int rc_fastpath_on = 1;
+
 /* **索引叶子模式**（PYADAMAS_RC_LEAF，0.321）：索引维护开启时（非
    exact-RC），str/bytes 也不进 GC 记账，只在索引里留成员资格。
    PYADAMAS_GC_CONSERVATIVE=1 时关掉，回到旧的「字符串全跟踪」口径，
@@ -1156,6 +1179,7 @@ static inline PyAdamasStr* str_sso_alloc_fast(void) {
     h->prev = NULL;
     h->next = NULL;
     h->marked = PYADAMAS_RC_UNTRACKED;
+    gc_untracked_seen = 1;
     return (PyAdamasStr*)((char*)h + PYADAMAS_RC_HDR);
 }
 
@@ -1193,6 +1217,7 @@ PyAdamasStr* pa_str_alloc_pool_fast(int64_t total) {
     h->prev = NULL;
     h->next = NULL;
     h->marked = PYADAMAS_RC_UNTRACKED;
+    gc_untracked_seen = 1;
     return (PyAdamasStr*)((char*)h + PYADAMAS_RC_HDR);
 }
 
@@ -1397,6 +1422,7 @@ PyAdamasList* pa_list_inline8_alloc_fast(void) {
     h->prev = NULL;
     h->next = NULL;
     h->marked = PYADAMAS_RC_UNTRACKED;
+    gc_untracked_seen = 1;
     PyAdamasList* l = (PyAdamasList*)((char*)h + PYADAMAS_RC_HDR);
     l->cap = PYADAMAS_LIST_INLINE_CAP;
     l->data = list_inline_at(l);
@@ -1935,6 +1961,27 @@ typedef struct RcPageEnt {
     uint64_t bits[LEAF_PAGE_WORDS];  /* 16 字节槽位图（256 位） */
 } RcPageEnt;
 
+/* R39（bt2）：**同页连续 put 的上一页缓存**。
+ *
+ * 分配路径上 rc_link → rc_index_put 的页位图定位（pa_heap/per-M 解析 →
+ * 页表堆哈希 → 开放寻址探测 → 取表项）在「同一 slab/页里连续分配」的形态下
+ * 每次都重复同一件事：二进制树基准 4095 个节点里 98% 的 put 落在同一页。
+ * 缓存上一个页基址 + 表项指针 + 页表代号，命中时只做位设置（~20 Ir），
+ * 跳过 ~70 Ir 的定位。语义与 rc_page_put 逐位相同（同一个 bits/live 更新）。
+ *
+ * 失效规则（三条，缺一不可）：
+ *   1. 每次 rc_page_rehash 递增 rc_page_gen_g —— 旧表项指针整表失效；
+ *   2. rc_page_del 把页摘成墓碑时清缓存 —— 否则「清空后再分配同页」会把位
+ *      写进墓碑表项，rc_page_has 看不到（索引假阴性）；
+ *   3. 只在单堆 + 非原子 RC（单线程）模式启用 —— M>1 并发模式下共享页表
+ *      可能被别的线程 rehash，缓存指针的「代号比对」不是原子协议；此时
+ *      一律回落到通用 rc_index_put。
+ * 缓存只用 TLS 字段，any 模式下写入也不会被其他线程读到。 */
+static __thread uintptr_t rc_put_cache_base;   /* 0 = 无缓存（页基址非 0） */
+static __thread RcPageEnt* rc_put_cache_ent;
+static __thread uint32_t rc_put_cache_gen;
+static uint32_t rc_page_gen_g = 1;             /* 每次 rehash 递增（0 保留给无效） */
+
 /* 0.885b：rc_page_tab/cap/fill/live 在 PaHeap。 */
 
 /* R13（realbench）：页表视图 —— 把「本 M / 共享表」的选择与 pa_heap()
@@ -1995,6 +2042,7 @@ static inline size_t rc_page_slot(uintptr_t base, size_t cap) {
 }
 
 static void rc_page_rehash(RcPageView* v, size_t ncap) {
+    rc_page_gen_g++;   /* R39（bt2）：让同页缓存里的旧表项指针整表失效 */
     RcPageEnt* old = *v->tab;
     size_t ocap = *v->cap;
     RcPageEnt* nt = (RcPageEnt*)calloc(ncap, sizeof(RcPageEnt));
@@ -2072,6 +2120,13 @@ static void rc_page_put(PyAdamasRc* h) {
         e->bits[slot >> 6] |= bit;
         e->live++;
     }
+    /* R39（bt2）：记住本页表项，下一次同页 put 直接置位（见 rc_put_cache 说明）。
+       =0 回退时缓存从不被读，直接跳过这三条 store。 */
+    if (__builtin_expect(rc_fastpath_on, 1)) {
+        rc_put_cache_base = base;
+        rc_put_cache_ent = e;
+        rc_put_cache_gen = rc_page_gen_g;
+    }
     if (rc_istats_on && (size_t)ist_page_peak < *v.live)
         ist_page_peak = (int64_t)*v.live;
 }
@@ -2093,6 +2148,11 @@ static void rc_page_del(PyAdamasRc* h) {
         memset(e->bits, 0, sizeof e->bits);
         e->base = RC_PAGE_TOMB;
         (*v.live)--;
+        /* R39（bt2）：页摘成墓碑后同页缓存必须失效 —— 否则同页地址复用后会把位
+           写进墓碑表项（base 已是 TOMB），rc_page_find 找不到该页，索引出现
+           假阴性（unknown 探针漏判）。 */
+        if (rc_put_cache_base == ((uintptr_t)h & ~LEAF_PAGE_MASK))
+            rc_put_cache_base = 0;
     }
 }
 
@@ -2109,6 +2169,36 @@ static inline __attribute__((always_inline)) void untracked_index_del(PyAdamasRc
         return;
     }
     rc_index_del(h);
+}
+
+/* R39（bt2）：分配热路径的索引登记快路径（同页缓存），见 rc_put_cache 说明。
+ * 仅在「单堆 + 非原子 RC（单线程）+ 位图索引 + 16 字节对齐」时尝试命中，
+ * 其余情形（含索引关闭/只读、哈希索引、M>1 并发模式）原样回落
+ * rc_index_put —— 语义与改动前逐位相同，只是少一次页表定位。 */
+static inline __attribute__((always_inline)) void rc_index_put_hot(PyAdamasRc* h) {
+    if (__builtin_expect(!rc_fastpath_on, 0)) {   /* PYADAMAS_RC_FASTPATH=0 回退 */
+        rc_index_put(h);
+        return;
+    }
+    if (__builtin_expect(rc_index_off == 0 && rc_index_readonly == 0 &&
+                             rc_index_bitmap && !pa_heap_per_m_fast &&
+                             !pa_rc_atomic_enabled && !rc_istats_on &&
+                             (((uintptr_t)h & 15) == 0), 1)) {
+        uintptr_t a = (uintptr_t)h;
+        uintptr_t base = a & ~LEAF_PAGE_MASK;
+        if (__builtin_expect(base == rc_put_cache_base &&
+                                 rc_put_cache_gen == rc_page_gen_g, 1)) {
+            RcPageEnt* e = rc_put_cache_ent;
+            size_t slot = (a & LEAF_PAGE_MASK) >> 4;
+            uint64_t bit = (uint64_t)1 << (slot & 63);
+            if (!(e->bits[slot >> 6] & bit)) {
+                e->bits[slot >> 6] |= bit;
+                e->live++;
+            }
+            return;
+        }
+    }
+    rc_index_put(h);
 }
 
 /* 注意：h 可能是任意整数减过头的地址，**不能解引用**。 */
@@ -2614,11 +2704,12 @@ void rc_link(PyAdamasRc* h) {
         h->prev = NULL;
         h->next = NULL;
         h->marked = PYADAMAS_RC_UNTRACKED;
+        gc_untracked_seen = 1;
         // 0.952：索引开启时仍要登记 —— unknown 探针（pa_unknown_is_heap）靠索引
         // 识别堆对象；漏登记会让容器里的这类值（kind0 小元组等）永不释放、
         // 判等走错分支。与下面 gc_leaf_mode 对字符串的处理同构。
         if (__builtin_expect(rc_index_off == 0 && rc_index_readonly == 0, 1))
-            rc_index_put(h);
+            rc_index_put_hot(h);
         else if (rc_index_off == 0)
             rc_index_put_leaf(h);
         return;
@@ -2630,8 +2721,9 @@ void rc_link(PyAdamasRc* h) {
         h->prev = NULL;
         h->next = NULL;
         h->marked = PYADAMAS_RC_LEAF;
+        gc_untracked_seen = 1;
         if (__builtin_expect(rc_index_off == 0 && rc_index_readonly == 0, 1))
-            rc_index_put(h);
+            rc_index_put_hot(h);
         else if (rc_index_off == 0)
             rc_index_put_leaf(h);
         return;
@@ -2640,9 +2732,19 @@ void rc_link(PyAdamasRc* h) {
     h->next = heap_head;
     if (heap_head) heap_head->prev = h;
     heap_head = h;
-    __atomic_add_fetch(&gc_tracked_count, 1, __ATOMIC_RELAXED);
-    if (pa_rc_kind_is_obj_payload(h->kind) || h->kind == PYADAMAS_RC_INSTANCE)
-        __atomic_add_fetch(&gc_conservative_count, 1, __ATOMIC_RELAXED);
+    /* R39（bt2）：单线程模式（M<=1 且非 per-M 堆）下 GC 记账计数器只有本线程
+       读写，不需要 locked 指令 —— lock add 每次约 20 cycle，分配热路径上每个
+       对象两次。M>1 并发（pa_rc_atomic_enabled）或 per-M 堆（多 M 共享这两个
+       全局计数）保持原子实现，语义与改动前逐条相同。 */
+    if (__builtin_expect(!rc_fastpath_on || pa_rc_atomic_enabled || pa_heap_per_m_fast, 0)) {
+        __atomic_add_fetch(&gc_tracked_count, 1, __ATOMIC_RELAXED);
+        if (pa_rc_kind_is_obj_payload(h->kind) || h->kind == PYADAMAS_RC_INSTANCE)
+            __atomic_add_fetch(&gc_conservative_count, 1, __ATOMIC_RELAXED);
+    } else {
+        gc_tracked_count++;
+        if (pa_rc_kind_is_obj_payload(h->kind) || h->kind == PYADAMAS_RC_INSTANCE)
+            gc_conservative_count++;
+    }
     // **内联判断 rc_index_off，避免热路径上的函数调用。**
     //
     // rc_index_put 内部第一件事就是 `if (rc_index_off || rc_index_readonly) return;`，
@@ -2650,7 +2752,7 @@ void rc_link(PyAdamasRc* h) {
     // 索引全程关闭，这个调用纯属浪费 —— 实测 bench_rc_gen 有 65.6 万次分配，
     // rc_link 占 gprof 采样的 50%。
     if (__builtin_expect(rc_index_off == 0 && rc_index_readonly == 0, 1))
-        rc_index_put(h);
+        rc_index_put_hot(h);
     young_add(h);
     gc_alloc_black(h);
 }
@@ -2677,9 +2779,16 @@ void rc_unlink(PyAdamasRc* h) {
     if (h->prev) h->prev->next = h->next;
     else heap_head = h->next;
     if (h->next) h->next->prev = h->prev;
-    __atomic_sub_fetch(&gc_tracked_count, 1, __ATOMIC_RELAXED);
-    if (pa_rc_kind_is_obj_payload(h->kind) || h->kind == PYADAMAS_RC_INSTANCE)
-        __atomic_sub_fetch(&gc_conservative_count, 1, __ATOMIC_RELAXED);
+    /* R39（bt2）：与 rc_link 同款快慢分支（单线程模式用普通读写）。 */
+    if (__builtin_expect(!rc_fastpath_on || pa_rc_atomic_enabled || pa_heap_per_m_fast, 0)) {
+        __atomic_sub_fetch(&gc_tracked_count, 1, __ATOMIC_RELAXED);
+        if (pa_rc_kind_is_obj_payload(h->kind) || h->kind == PYADAMAS_RC_INSTANCE)
+            __atomic_sub_fetch(&gc_conservative_count, 1, __ATOMIC_RELAXED);
+    } else {
+        gc_tracked_count--;
+        if (pa_rc_kind_is_obj_payload(h->kind) || h->kind == PYADAMAS_RC_INSTANCE)
+            gc_conservative_count--;
+    }
     /* exact-RC 模式索引全程关闭：内联守卫省掉一次 call/ret（rc_link 已经这么做）。 */
     if (__builtin_expect(rc_index_off == 0 && rc_index_readonly == 0, 1))
         rc_index_del(h);
@@ -2858,13 +2967,14 @@ static void* rc_alloc_core(int64_t size, void (*dtor)(void*), void (*release)(vo
         h->prev = NULL;
         h->next = NULL;
         h->marked = PYADAMAS_RC_UNTRACKED;
+        gc_untracked_seen = 1;
         /* 0.952：索引开启时仍要登记 —— pa_unknown_is_heap 在索引开启时只查
            索引；漏登记会让这类对象（kind0 小元组等）在 unknown 域被当成
            非堆（判等走错分支、容器里永不释放）。unlink 侧已配对删除。
            readonly 模式（不维护容器索引）同样要登记叶子，否则探针在
            这类模块里恒 false（静默错值）。 */
         if (__builtin_expect(rc_index_off == 0 && rc_index_readonly == 0, 1))
-            rc_index_put(h);
+            rc_index_put_hot(h);
         else if (rc_index_off == 0)
             rc_index_put_leaf(h);
     } else if (kind == PYADAMAS_RC_STR && gc_untracked_leaves) {
@@ -2874,8 +2984,9 @@ static void* rc_alloc_core(int64_t size, void (*dtor)(void*), void (*release)(vo
         h->prev = NULL;
         h->next = NULL;
         h->marked = PYADAMAS_RC_UNTRACKED;
+        gc_untracked_seen = 1;
         if (__builtin_expect(rc_index_off == 0 && rc_index_readonly == 0, 1))
-            rc_index_put(h);
+            rc_index_put_hot(h);
         else if (rc_index_off == 0)
             rc_index_put_leaf(h);
     } else if (leaf && gc_leaf_mode) {
@@ -2886,8 +2997,9 @@ static void* rc_alloc_core(int64_t size, void (*dtor)(void*), void (*release)(vo
         h->prev = NULL;
         h->next = NULL;
         h->marked = PYADAMAS_RC_LEAF;
+        gc_untracked_seen = 1;
         if (__builtin_expect(rc_index_off == 0 && rc_index_readonly == 0, 1))
-            rc_index_put(h);
+            rc_index_put_hot(h);
     } else {
         h->marked = 0;
         rc_link(h);
@@ -4562,6 +4674,11 @@ void pa_gc_init(void** roots, int64_t n_roots, void* stack_top) {
 void pa_rc_stats_init(void) {
     if (getenv("PYADAMAS_RT_SELFTEST")) pa_rt_selftest();
     if (getenv("PYADAMAS_WEAKREF_SELFTEST")) pa_weakref_selftest();
+    /* R39（bt2）：运行期快路径总开关（默认开，=0 全回退）。 */
+    {
+        const char* e = getenv("PYADAMAS_RC_FASTPATH");
+        if (e != NULL && e[0] == '0' && e[1] == 0) rc_fastpath_on = 0;
+    }
     /* R27：self_suffix 的 queue 前进内联释放（默认开，=0 回退 R26 行为）。
        在序言一次性解析环境变量，热路径只读一个全局字节。 */
     {
@@ -5461,8 +5578,14 @@ void pa_gc_shutdown(void) {
     gc_wb_flush();  /* 0.702: 清扫前排空缓冲式写屏障，否则漏标 */
     gc_phase = GC_PHASE_SWEEP;
     pa_rc_mode_refresh();
-    for (PyAdamasRc* h = heap_head; h; h = h->next) {
-        if (pa_rc_release_of(h)) pa_rc_release_of(h)((char*)h + PYADAMAS_RC_HDR);
+    /* R39（bt2）：堆里从未出现过非永生 untracked/leaf 对象时，release 阶段
+       对全 tracked 出边是纯空转（sweep 相位下 gc_phase_dec 只查 MARK 位就
+       返回）—— 整段跳过。链上对象全部由本函数后面的 fast-exit 循环释放，
+       语义不变；只要出现过任何叶子就完全走原路径。见 gc_untracked_seen。 */
+    if (__builtin_expect(gc_untracked_seen || !rc_fastpath_on, 1)) {
+        for (PyAdamasRc* h = heap_head; h; h = h->next) {
+            if (pa_rc_release_of(h)) pa_rc_release_of(h)((char*)h + PYADAMAS_RC_HDR);
+        }
     }
     gc_phase = GC_PHASE_NONE;
     pa_rc_mode_refresh();
