@@ -402,6 +402,10 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             #（语句级 mark vreg 空洞仍消耗一个，由 gen_stmt 统一分配）；别名/
             # 合法性已在 mod_scan_imports 校验。非 native 模块这里再兜底一次
             #（函数内 import 不走预扫描），保证不静默接受 import.module 形态。
+            # R46：纯 Python stdlib 源模块（ModuleKind::Python）走模块编译管线
+            #（pymod_gen_import：登记别名 + 发 import.module，stage0 同口径）。
+            if pymod_gen_import(m, f, n) == 1:
+                return
             nimp: int = mod_import_items(n.head)
             return
         if n.head[0:11] == "ImportFrom(":
@@ -1064,7 +1068,9 @@ def lower_module_ir(mod: Node, srcpath: str) -> str:
     body: list[Node] = mod.kids
     cls_clear()
     mod_native_reset()
+    pymod_reset()
     mod_scan_imports(body)
+    pymod_scan_imports(body, srcpath)
     prescan_classes(body)
     precompute_funcs(m, body)
     env: Env = setup_globals(m, body)

@@ -51,6 +51,7 @@ GROUPS = [
     ("lower", "72e5bb81", "lower.py",
      ["lower_base.py", "lower_expr.py", "lower_stmt.py"],
      ["lower_base.py", "lower_ir.py", "lower_import.py", "lower_native.py",
+      "lower_pymod.py",
       "lower_expr.py", "lower_op.py", "lower_call.py", "lower_stmt.py",
       "lower_mod.py"]),
     ("pa_compiler", "72e5bb81", "pa_compiler.py", None,
@@ -64,15 +65,21 @@ GROUPS = [
 POST_SPLIT_EDITS = {
     "pa_compiler": ("R44 optspike: --opt=fold 门控 + opt_apply/opt_report 调用"
                      "（docs/arch/97-r44-optspike.md）",
-                     "c85b3d44d769c1a3"),
+                     "5c518f7765a03218"),
     # R45 gateway：lower 组新增 lower_native.py 段（native 模块成员表 + import/
     # from-import 降级），并接入 lower_mod/lower_expr/lower_call。
-    "lower": ("R45 gateway: lower_native.py（B03/B04 网关）+ lower_mod/expr/call 接入",
-               "983c9e409ced1946"),
+    # R46 pymod：lower 组新增 lower_pymod.py 段（纯 Python stdlib 源模块编译管线：
+    # import.module + extern 全局 + 函数值间接调用）+ lower_mod/expr/call/ir 接入。
+    "lower": ("R45 gateway + R46 pymod: lower_native.py + lower_pymod.py（纯 Python"
+               "模块编译管线）接入 lower_mod/expr/call/ir",
+               "f2d7e690c52f9783"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
-    "asm": ("R45 gateway: asm_emit.py native 成员调用编组 + math.sqrt 内联 fast path",
-            "b26964bb275c6e8b"),
+    # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
+    # 发射、extern 全局符号（mangle 模块前缀）、函数值间接调用（含栈实参）与
+    # unknown-index 判定（全局类型含 unknown）。
+    "asm": ("R45 gateway + R46 pymod: import.module/extern 全局/间接调用发射",
+            "e0b81a8091c80511"),
 }
 
 

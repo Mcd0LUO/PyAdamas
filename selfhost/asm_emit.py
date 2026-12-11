@@ -227,6 +227,16 @@ def module_has_unknown_vreg(m: Module) -> int:
     # 只喂给 rc_*_unknown / 容器接收者，就必须保留存活堆索引（关索引后运行期
     # 探针退化成堆链回扫）。本子集的 unknown vreg 来自 slot.addr（str 迭代
     # 游标指针），出现即保留索引；canonical 语料无「无类 + unknown」用例。
+    # R46：**全局类型里出现 unknown** 也强制保留索引（stage0 的
+    # unknown_only_in_containers 对 func 形参/返回、容器元素域的 unknown 均
+    # 返回 false → needs_unknown_index）。纯 Python 模块函数值 extern 全局的
+    # 类型文本带 unknown 时（pprint.pformat 等）这一条决定入口是否发
+    # pa_disable_unknown_index。
+    gi: int = 0
+    while gi < len(m.global_tys):
+        if m.global_tys[gi].find("unknown") >= 0:
+            return 1
+        gi += 1
     for f in m.funcs:
         for t in f.vtypes:
             if t == "unknown":
@@ -816,5 +826,4 @@ def gen_len(st: EmitState, f: Func, ins: Inst) -> None:
     d: str = dst_mop(f, st, ins.dst)
     if d != "%rax":
         emit2(st, "movq", "%rax", d)
-
 

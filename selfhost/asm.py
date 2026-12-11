@@ -601,17 +601,22 @@ def emit_module(m: Module) -> list[str]:
     emit(st, "\t.align 8")
     i = 0
     while i < len(m.globals):
-        g: str = global_sym(m, i)
-        emit(st, "\t.globl " + g)
-        emit(st, g + ":")
-        emit(st, "\t.zero 8")
+        # R46：跨模块 extern 全局（debug 名含点号）的存储属于对方模块，本模块
+        # 只引用符号（stage0 codegen.cpp 的 `if (m.globals[i].external) continue`）。
+        if m.globals[i].find(".") < 0:
+            g: str = global_sym(m, i)
+            emit(st, "\t.globl " + g)
+            emit(st, g + ":")
+            emit(st, "\t.zero 8")
         i += 1
     emit(st, "\t.section .data.rel.ro,\"aw\",@progbits")
     emit(st, "\t.align 8")
     emit(st, ENTRY_SYM + "$roots:")
     i = 0
     while i < len(m.globals):
-        emit(st, q(global_sym(m, i)))
+        # 外部全局不在本模块的 GC 根表里（存储属于对方模块）。
+        if m.globals[i].find(".") < 0:
+            emit(st, q(global_sym(m, i)))
         i += 1
     # R34：类元数据（vtable/MRO/own_slots/dunder 槽/named 表）在 roots 之后、
     # 闭包池之前（backend/codegen.cpp 同一位置）。
@@ -688,7 +693,14 @@ def emit_module(m: Module) -> list[str]:
     emit(st, "\tmovq %rdi, (%rsp)")
     emit(st, "\tmovq %rsi, 8(%rsp)")
     emit(st, "\tleaq " + ENTRY_SYM + "$roots(%rip), %rdi")
-    emit(st, "\tmovq $" + str(len(m.globals)) + ", %rsi")
+    # R46：GC 根表只数本模块全局（stage0 local_global_count 跳过 external）。
+    local_n: int = 0
+    gi2: int = 0
+    while gi2 < len(m.globals):
+        if m.globals[gi2].find(".") < 0:
+            local_n += 1
+        gi2 += 1
+    emit(st, "\tmovq $" + str(local_n) + ", %rsi")
     emit(st, "\tmovq %rbp, %rdx")
     emit(st, "\tcall pa_gc_init")
     emit(st, "\tcall pa_rc_stats_init")

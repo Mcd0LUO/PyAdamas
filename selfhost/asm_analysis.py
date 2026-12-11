@@ -443,6 +443,10 @@ def analyze_func(m: Module, f: Func) -> None:
             need: int = 0
             if ins.op == "call.rt" or ins.op == "call.direct":
                 need = 8 * (len(ins.uses) + 2)
+            if ins.op == "call":
+                # R46：函数值间接调用（调用点 uses[0]=callee，其余是实参）；
+                # stage0 outgoing_bytes 的 Call 分支 = 8 * (args + 2)。
+                need = 8 * (len(ins.uses) - 1 + 2)
             if need > worst:
                 worst = need
     out_bytes: int = (worst + 15) & (0 - 16)
@@ -657,7 +661,52 @@ def global_sym(m: Module, idx: int) -> str:
     # 类 ctor 包装的隐藏全局按 module_class_new_symbol 命名为 $n$<class>。
     if len(nm) > 15 and nm[0:15] == "__pyadamas$new$":
         return ENTRY_SYM + "$n$" + nm[15:]
+    # R46：跨模块 extern 全局（debug 名 mod.member，来自纯 Python 模块接口）
+    # 的符号 = pyadamas$<mangle(mod)>$v$0$g$<member>（ir/module_symbols.cpp 口径）。
+    dot: int = nm.rfind(".")
+    if dot >= 0:
+        return "pyadamas$" + mangle_component(nm[0:dot]) + "$v$0$g$" + nm[dot + 1:]
     return ENTRY_SYM + "$g$" + nm
+
+
+def mangle_component(s: str) -> str:
+    # ir/module_symbols.cpp mangle_component 的复刻（单射编码；符号名口径）。
+    if s == "":
+        return "_0"
+    out: str = ""
+    i: int = 0
+    while i < len(s):
+        c: str = s[i]
+        o: int = ord(c)
+        alnum: int = 0
+        if o >= 48 and o <= 57:
+            alnum = 1
+        if o >= 65 and o <= 90:
+            alnum = 1
+        if o >= 97 and o <= 122:
+            alnum = 1
+        if alnum == 1:
+            out += c
+        elif c == "_":
+            out += "_1"
+        elif c == ".":
+            out += "_2"
+        elif c == "-":
+            out += "_3"
+        elif c == "@":
+            out += "_5"
+        else:
+            out += "_4"
+            out += "0123456789abcdef"[o >> 4]
+            out += "0123456789abcdef"[o & 15]
+        i += 1
+    return out
+
+
+def module_prefix(mod: str) -> str:
+    # pyadamas$<enc(module)>$v$<enc(version)>；version 默认 "0"
+    #（PYADAMAS_MODULE_VERSION 未设时 stage0 module_version() == "0"）。
+    return "pyadamas$" + mangle_component(mod) + "$v$0"
 
 
 def is_fp_ty(t: str) -> int:
@@ -1008,4 +1057,3 @@ def emit_dec(st: EmitState, f: Func, v: int) -> None:
     emit(st, ".Ldecslow_" + str(slow) + ":")
     emit1(st, "call", "pa_rc_dec_slow")
     emit(st, ".Ldecdone_" + str(done) + ":")
-

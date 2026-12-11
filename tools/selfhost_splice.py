@@ -2175,6 +2175,10 @@ STAGE0_CONTRACT_ENV = collections.OrderedDict([
     ("PYADAMAS_EXIT_DEC_ELIDE", "0"),
     ("PYADAMAS_STR_INT_INLINE", "1"),
     ("PYADAMAS_I2S_RANGE", "0"),
+    # R46：P2 运行期类型标签（tag ABI）尚未在 canonical 发射器建模；固定关掉让
+    # stage0 ref 与自举产物都走同一确定性形态（与 EXIT_DEC_ELIDE=0 同类口径）。
+    # 纯 Python 模块（pprint 等）源码里的 isinstance 会触发 stage0 的按需自动开。
+    ("PYADAMAS_TYPE_TAGS", "0"),
 ])
 
 

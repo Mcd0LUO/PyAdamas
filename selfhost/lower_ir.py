@@ -296,7 +296,9 @@ def release_globals(m: IrMod, f: IrFn) -> None:
     gi: int = 0
     while gi < len(m.globals_n):
         ty: str = m.globals_t[gi]
-        if is_heap(ty):
+        # R46：跨模块 extern 全局（debug 名含点号）的存储属于对方模块，
+        # 出口不释放（stage0 release_globals 的 `if (g.external) continue`）。
+        if is_heap(ty) and m.globals_n[gi].find(".") < 0:
             rc_dec(m, f, e_load_global(m, f, gi, ty))
         gi += 1
 
@@ -864,5 +866,4 @@ def attr_self_name(tg: Node) -> str:
     if b.kind == "LEAF" and b.head == "Name(self)":
         return tg.head[11:len(tg.head) - 1]
     return ""
-
 

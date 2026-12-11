@@ -569,6 +569,31 @@ def parse_inst(raw: str, typ: str, line: int) -> Inst:
     elif op == "eh.begin" or op == "eh.end" or op == "eh.landing.pad":
         # G15 零开销异常三个标记指令：无操作数；标签/调用在 gen_inst 发。
         pass
+    elif op == "import.module":
+        # R46：'import.module mK'（K = imports 表下标；模块名由 canonical 路径
+        # 通过 lower 的池在进程内注入；asm 侧据此发 init/ready 符号地址）。
+        ival = int(toks[1][1:])
+    elif op == "call":
+        # R46：函数值间接调用 '%d = call %f(%a, %b)'（跨模块导入函数）。
+        t7: str = rest[len(op):]
+        t7 = strip_ws(t7)
+        q7: int = find_sub(t7, "(")
+        if q7 < 0:
+            fail("bad call: " + raw)
+        callee: int = parse_vreg(t7[:q7])
+        argtxt7: str = t7[q7 + 1:]
+        i7: int = find_sub(argtxt7, ")")
+        if i7 >= 0:
+            argtxt7 = argtxt7[:i7]
+        # callee 也是 vreg 使用（use-def/槽分配口径）：放在 uses[0]，
+        # 实参从 uses[1:] 起（gen_call_indirect 同口径）。
+        uses = [callee]
+        arg_uses: list[int] = parse_call_args(argtxt7)
+        j7: int = 0
+        while j7 < len(arg_uses):
+            uses.append(arg_uses[j7])
+            j7 += 1
+        ival = callee
     else:
         fail("unsupported IR op: " + rest)
     return Inst(s, op, dst, uses, gidx, sidx, ival, tgt, tgt2, rt, func, typ, line)
@@ -783,5 +808,3 @@ def parse_ir(path: str) -> Module:
     m.cls_nfields = cls_nfields
     m.cls_vtables = cls_vtables
     return m
-
-
