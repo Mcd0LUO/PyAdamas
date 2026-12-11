@@ -225,7 +225,10 @@ GENERIC_RTS: list[str] = ["pa_str_concat", "pa_list_append", "pa_str_method",
                         "pa_exc_value_str",
                         # R41 L5：time.perf_counter() → 无参 double 返回（%xmm0），
                         # 普通 ABI 调用（stage0 import_native.cpp）。
-                        "pa_time_perf_counter"]
+                        "pa_time_perf_counter",
+                        # R48 模块类 unknown 域返回的 RC 保守路径（普通 ABI 调用；
+                        # stage0 backend/call_rc.cpp GenRtI1）。
+                        "pa_rc_temp_unknown", "pa_rc_inc_unknown", "pa_rc_dec_unknown"]
 
 
 def module_has_unknown_vreg(m: Module) -> int:

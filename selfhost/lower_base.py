@@ -610,6 +610,10 @@ def is_heap(ty: str) -> bool:
         if ty == CLASS_TYS[i]:
             return True
         i += 1
+    # R48：纯 Python stdlib 模块类（queue.Queue/io.StringIO/...）与模块异常类
+    # 都是 RC 堆对象（槽/临时栈/全局按堆口径处理）。
+    if pymodcls_is_ty(ty) == 1 or pymodcls_is_exc_ty(ty) == 1:
+        return True
     return False
 
 

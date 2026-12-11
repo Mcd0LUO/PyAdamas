@@ -501,6 +501,11 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             if pv == 3:
                 unsup("import " + PY_RES_M[0] + " member " + PY_RES_N[0] +
                       " (模块成员表未建模)")
+            if pv == 4:
+                # R48：模块类作为值（`C = queue.Queue` / isinstance 等）未建模；
+                # 构造/方法调用/属性另有专门降级路径。
+                unsup("import " + PY_RES_M[0] + " class " + PY_RES_N[0] +
+                      " as value (模块类值未建模)")
             if is_sys_mod(n.kids[0]) == 1:
                 if attr == "argv":
                     return "list[str]"
@@ -517,6 +522,10 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 return IR_STR
             ci2: int = cls_find(bt2)
             if ci2 < 0:
+                # R48：模块类实例属性（property getter 走 vcall；注解字段走布局）。
+                pci2: int = pymodcls_by_ty(bt2)
+                if pci2 >= 0:
+                    return pymodcls_attr_ty(pci2, attr)
                 unsup("attribute on " + bt2)
             fi2: int = cls_field_find(CLASSES[ci2], attr)
             if fi2 < 0:
@@ -598,6 +607,9 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             if pv2 == 3:
                 unsup("import " + PY_RES_M[0] + " member " + PY_RES_N[0] +
                       " (模块成员表未建模)")
+            if pv2 == 4:
+                # R48：模块类构造表达式静态类型 = 类名（stage0 mk_class）。
+                return PY_RES_N[0]
             attr0: str = method_attr_name(fn0)
             if is_sys_mod(fn0.kids[0]) == 1:
                 if attr0 == "exit":
@@ -629,6 +641,13 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 if mi0 < 0:
                     unsup("class method ." + attr0)
                 return CLASSES[ci0].method_rets[mi0]
+            pci0: int = pymodcls_by_ty(bty0)
+            if pci0 >= 0:
+                prt: str = pymodcls_method_ret(pci0, attr0)
+                if prt == "":
+                    unsup("module class " + bty0 + "." + attr0 +
+                          " return type not annotated (inference not modeled)")
+                return prt
             return method_ret_ty(m, env, attr0, expr_type(m, env, fn0.kids[0]))
         if fn0.kind == "LEAF" and fn0.head[0:5] == "Name(":
             cnm: str = head_args(fn0.head)
@@ -928,6 +947,9 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             if pv3 == 3:
                 unsup("import " + PY_RES_M[0] + " member " + PY_RES_N[0] +
                       " (模块成员表未建模)")
+            if pv3 == 4:
+                unsup("import " + PY_RES_M[0] + " class " + PY_RES_N[0] +
+                      " as value (模块类值未建模)")
             if is_sys_mod(n.kids[0]) == 1:
                 if attr == "argv":
                     # 借用全局 argv 列表（不进临时栈）。
@@ -958,6 +980,13 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 return uv2
             ci3: int = cls_find(bt3)
             if ci3 < 0:
+                # R48：模块类实例属性读（property→vcall；注解字段→field.get）。
+                pci3: int = pymodcls_by_ty(bt3)
+                if pci3 >= 0:
+                    prow: int = pymodcls_method_row(pci3, attr)
+                    if prow >= 0 and PM_M_KIND[prow] == 3:
+                        return pymodcls_prop_get(m, f, env, n, pci3, attr)
+                    return pymodcls_field_get(m, f, env, n, pci3, attr)
                 unsup("attribute on " + bt3)
             fi3: int = cls_field_find(CLASSES[ci3], attr)
             if fi3 < 0:

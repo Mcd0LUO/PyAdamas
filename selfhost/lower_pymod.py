@@ -73,6 +73,8 @@ def pymod_reset() -> None:
     while len(PY_RES_M) > 0:
         PY_RES_M.pop()
         PY_RES_N.pop()
+    # R48 模块类管线（lower_pymodcls.py）的类表/方法表/槽表一并清空。
+    pymodcls_reset()
 
 
 def pymod_alias_add(bind: str, mod: str) -> None:
@@ -224,6 +226,10 @@ def pymod_default_enc(n: Node) -> str:
         return "x"
     if n.kind != "LEAF" or n.head[0:9] != "Constant(":
         return "x"
+    if node_has_label(n, "float") == 1:
+        # parser dump 的 float 文本是 .6g（1.0 会退化成 Constant(1)）：默认值按
+        # 源码原文编码，交给 float() 还原（stage0 LiteralValue::Float 同口径）。
+        return "f" + n.ftext
     inner: str = const_inner(n.head)
     if inner == "None":
         return "n"
@@ -231,6 +237,9 @@ def pymod_default_enc(n: Node) -> str:
         return "b1"
     if inner == "False":
         return "b0"
+    if len(inner) > 1 and inner[0] == "b" and (inner[1] == chr(34) or inner[1] == chr(39)):
+        # bytes 默认值：stage0 LiteralValue::Kind::Bytes（IR const.bytes）。
+        return "y" + decode_bytes_inner(inner[2:len(inner) - 1])
     if len(inner) > 0 and (inner[0] == chr(34) or inner[0] == chr(39)):
         if len(inner) < 2:
             return "x"
@@ -254,6 +263,8 @@ def pymod_default_ty(enc: str) -> str:
         return IR_STR
     if c == "n":
         return IR_NONE
+    if c == "y":
+        return "bytes"
     return ""
 
 
@@ -406,6 +417,8 @@ def pymod_extract(mod: str, stmts: list[Node]) -> None:
         if st.kind == "CLASSDEF":
             pymod_add_cls(mod, head_args(st.head))
         i += 1
+    # R48：模块类布局/方法表（构造签名 + vcall 槽号 + 属性/异常类）。
+    pymodcls_scan(mod, stmts)
     i = 0
     while i < len(stmts):
         st = stmts[i]
@@ -603,6 +616,9 @@ def pymod_attr_resolve(n: Node) -> int:
         return 1
     if pymod_const_idx(mod, member) >= 0:
         return 2
+    # R48：模块类（构造/方法/属性/异常类，lower_pymodcls.py）。
+    if pymodcls_of_attr(mod, member) >= 0:
+        return 4
     return 3
 
 
@@ -655,6 +671,8 @@ def pymod_default_emit(m: IrMod, f: IrFn, want: str, enc: str) -> int:
         return e_const_bool(m, f, bv)
     if c == "s":
         return e_const_str(m, f, intern_str(m, enc[1:len(enc)]))
+    if c == "y":
+        return e_const_str_ty(m, f, intern_bytes(m, enc[1:len(enc)]), "bytes")
     unsup("模块函数默认值未建模")
     return -1
 

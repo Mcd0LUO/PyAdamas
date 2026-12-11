@@ -52,7 +52,7 @@ R43 把 `selfhost/` 全部 `.py` 纳入与 `src/` 相同的**单文件 <=1200 �
 | 脱糖 | 1-2 | `desugar.py` 670 -> `desugar_class.py` 1133 |
 | 类型检查 | 1-5 | `typecheck.py` 1075 -> `tc_decl.py` 1176 -> `tc_stmt.py` 1173 -> `tc_expr.py` 975 -> `tc_main.py` 812 |
 | asm（IR->asm） | 1-8 | `asm_parse_meta.py` 795 -> `asm_parse.py` 787 -> `asm_sort.py` 232 -> `asm_analysis.py` 1011 -> `asm_emit_alu.py` 1126 -> `asm_emit.py` 733 -> `asm_func.py` 709 -> `asm.py` 751 |
-| lower（AST->IR） | 1-10 | `lower_base.py` 898 -> `lower_ir.py` 869 -> `lower_import.py` 970 -> `lower_native.py` 711（R45 网关：native 模块成员表 + import/from-import 降级） -> `lower_pymod.py` 905（R46：纯 Python stdlib 源模块编译管线） -> `lower_expr.py` 1046 -> `lower_op.py` 863 -> `lower_call.py` 957 -> `lower_stmt.py` 1056 -> `lower_mod.py` 1122 |
+| lower（AST->IR） | 1-11 | `lower_base.py` 898 -> `lower_ir.py` 869 -> `lower_import.py` 970 -> `lower_native.py` 711（R45 网关：native 模块成员表 + import/from-import 降级） -> `lower_pymod.py` 905（R46：纯 Python stdlib 源模块编译管线） -> `lower_pymodcls.py`（R48：纯 Python stdlib **模块类**：构造/方法表/vcall/属性/扁平异常类降级） -> `lower_expr.py` 1046 -> `lower_op.py` 863 -> `lower_call.py` 957 -> `lower_stmt.py` 1056 -> `lower_mod.py` 1122 |
 | 结构化 IR 框架（R45） | 1 | `ir_model.py` 1115（IR 文本 <-> Module/Func/Block/Inst 对象模型 + pass 注册/遍历/CFG/use-def/字符串池） |
 | 优化 pass（R44/R45/R46/R47，opt-in） | 1-3 | `opt_fold.py` 262（fold+DCE，已迁移到 irframe 的 IRInst 级）+ `opt_licm.py` 736（R46 tier C：循环不变量外提，C++ `licm_function` 移植）+ `opt_bce.py` 812（R47 tier C：while-BCE，C++ `loop_bound_bce_function` 移植）；`pa_compiler --opt=fold|licm|bce|all`，默认关 |
 | 驱动 | 1-3 | `pc_base.py` 377 -> `pc_native.py` 1077 -> `pa_compiler.py` 1153 |
@@ -61,8 +61,8 @@ R43 把 `selfhost/` 全部 `.py` 纳入与 `src/` 相同的**单文件 <=1200 �
 
 ```
 parser 3 段（裁尾 main）
--> asm 8 段（asm.py 裁尾 main） -> lower 10 段（含 lower_native/lower_pymod） -> ir 1 段 -> opt 2 段（opt_fold -> opt_licm） -> pc 3 段（pa_compiler.py 含 main）
--> asm 8 段（asm.py 裁尾 main） -> lower 10 段（含 lower_native/lower_pymod） -> ir 1 段 -> opt 3 段（opt_fold -> opt_licm -> opt_bce） -> pc 3 段（pa_compiler.py 含 main）
+-> asm 8 段（asm.py 裁尾 main） -> lower 11 段（含 lower_native/lower_pymod/lower_pymodcls） -> ir 1 段 -> opt 2 段（opt_fold -> opt_licm） -> pc 3 段（pa_compiler.py 含 main）
+-> asm 8 段（asm.py 裁尾 main） -> lower 11 段（含 lower_native/lower_pymod/lower_pymodcls） -> ir 1 段 -> opt 3 段（opt_fold -> opt_licm -> opt_bce） -> pc 3 段（pa_compiler.py 含 main）
 ```
 
 - **L4 / L5 前端层**：`lexer.py` -> parser 3 段 -> `typecheck` 5 段（另有 `desugar` 2 段进 L2/L3/L5）。
@@ -88,7 +88,14 @@ parser 3 段（裁尾 main）
    模块接口由**模块源码 AST 机械提取**（不逐模块特判）。canonical 契约新增简化开关
   `PYADAMAS_TYPE_TAGS=0`（P2 tag ABI 未建模），已同步到 `selfhost_asm_diff.sh` /
   `selfhost_corpus_gaps.py` / `selfhost_splice.py` 的 `STAGE0_CONTRACT_ENV`。
- - R47 在 `opt` 组追加 `opt_bce.py`（**BCE 边界检查消除**，`--opt=bce|all`；`all` =
+ - R48 在 `lower` 组追加 `lower_pymodcls.py`：**纯 Python stdlib 模块类**（B04 剩余大头）。
+  stage0 口径（src/ir/module_symbols.cpp + src/lower/module/import.cpp）：模块类构造 =
+  符号 `pyadamas$<mod>$v$0$n$<Cls>` 的 extern 全局（类型 = __init__ 调用签名 `func(...) -> None`）
+  + 间接 call + def_heap；方法调用 = `vcall recv[slot]`（slot 按方法名在模块内首现序，
+  property 用 @get:/@set:/@del: 键）；属性 = 注解字段 field.get/set；pass-only 异常类按
+  异常名与 `pa_[eh_]raise` / `pa_exc_matches` 走扁平异常。类型/默认值由模块源码 AST
+  机械提取（未注解返回类型不猜：调用即 fail-closed）。
+- R47 在 `opt` 组追加 `opt_bce.py`（**BCE 边界检查消除**，`--opt=bce|all`；`all` =
    fold -> licm -> bce，与 C++ 固定 pass 相对顺序一致）：C++ `src/opt/intloop_bce.cpp`
    的 R22 while-BCE（`loop_bound_bce_function`）逐判据移植 —— while 头块 `iv < bound`
    且 bound 可追溯到 `len(base)` 时，体入口块的检查型下标改 unchecked；配套移植

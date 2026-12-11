@@ -222,6 +222,11 @@ def gen_assign_to(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> No
         bt: str = expr_type(m, env, tg.kids[0])
         ci: int = cls_find(bt)
         if ci < 0:
+            # R48：模块类实例的注解字段写入（field.set + retain/dec 口径）。
+            pci: int = pymodcls_by_ty(bt)
+            if pci >= 0:
+                pymodcls_field_set(m, f, env, tg, v, vty, pci, attr)
+                return
             unsup("attribute assignment base " + bt)
         fi2: int = cls_field_find(CLASSES[ci], attr)
         if fi2 < 0:
@@ -957,6 +962,11 @@ def emit_cleanup_exits(m: IrMod, f: IrFn, env: Env, down_to: int) -> None:
 
 
 def exc_match_one(m: IrMod, f: IrFn, e: Node) -> int:
+    # R48：模块扁平异常类（except queue.Empty）按异常名匹配（stage0 同口径）。
+    en: str = pymodcls_exc_of_node(e)
+    if en != "":
+        s0: int = e_const_str(m, f, intern_str(m, en))
+        return e_call_rt(m, f, "pa_exc_matches", IR_BOOL, [s0])
     if e.kind != "LEAF" or e.head[0:5] != "Name(":
         unsup("except requires a built-in exception name")
     nm: str = head_args(e.head)
@@ -1011,6 +1021,32 @@ def gen_raise_ctor(m: IrMod, f: IrFn, env: Env, call: Node, cname: str) -> None:
     e_call_rt_void(m, f, raise_rt_name(f), [v, c0])
 
 
+def gen_raise_exc_mod(m: IrMod, f: IrFn, env: Env, exc: Node, en: str) -> None:
+    # stage0 exc_raise.cpp 的模块异常类分支：msg = 唯一位置实参（转 str），
+    # 缺省 const.str ""；随后发 type 常量；最后 pa_[eh_]raise(type, msg)。
+    msg: int = -1
+    if exc.kind == "CALL":
+        if has_group(exc, "keywords:") == 1:
+            unsup("raise does not accept keyword arguments")
+        args: list[Node] = maybe_grp(exc, "args:")
+        if len(args) > 1:
+            unsup("multiple exception constructor arguments")
+        if len(args) == 1:
+            aty: str = expr_type(m, env, args[0])
+            if aty != IR_STR:
+                unsup("exception message type " + aty)
+            msg = gen_expr(m, f, env, args[0])
+    if msg < 0:
+        msg = e_const_str(m, f, intern_str(m, ""))
+    tv: int = e_const_str(m, f, intern_str(m, en))
+    # 按名抛出（stage0 exc_raise.cpp 的 Raise 分支）：保护区里用 pa_eh_raise，
+    # 否则 pa_raise —— 不是 ValueFrom 变体。
+    nm_rt: str = "pa_raise"
+    if f.zc_depth > 0:
+        nm_rt = "pa_eh_raise"
+    e_call_rt_void(m, f, nm_rt, [tv, msg])
+
+
 def gen_raise(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     kids: list[Node] = n.kids
     # handler 体里登记的内联 finally 体：显式/裸 raise 前都要先跑一遍
@@ -1038,6 +1074,18 @@ def gen_raise(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             if is_exc_name(cname) == 1:
                 gen_raise_ctor(m, f, env, exc, cname)
                 return
+        if len(fk) == 1:
+            # R48：raise queue.Full("msg") —— 模块扁平异常按异常名 + 消息抛
+            #（stage0 exc_raise.cpp：msg 先求值，type 后发，pa_[eh_]raise(type,msg)）。
+            en0: str = pymodcls_exc_of_node(fk[0])
+            if en0 != "":
+                gen_raise_exc_mod(m, f, env, exc, en0)
+                return
+    if exc.kind == "BIN" and exc.head[0:11] == "Attribute(.":
+        en1: str = pymodcls_exc_of_node(exc)
+        if en1 != "":
+            gen_raise_exc_mod(m, f, env, exc, en1)
+            return
     ty: str = expr_type(m, env, exc)
     if ty != IR_EXC:
         unsup("raise requires an exception instance (got " + ty + ")")

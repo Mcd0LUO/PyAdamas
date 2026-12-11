@@ -601,9 +601,9 @@ def emit_module(m: Module) -> list[str]:
     emit(st, "\t.align 8")
     i = 0
     while i < len(m.globals):
-        # R46：跨模块 extern 全局（debug 名含点号）的存储属于对方模块，本模块
-        # 只引用符号（stage0 codegen.cpp 的 `if (m.globals[i].external) continue`）。
-        if m.globals[i].find(".") < 0:
+        # R46/R48：跨模块 extern 全局（debug 名含点号 / 模块类 ctor 符号）的存储
+        # 属于对方模块，本模块只引用符号（stage0 codegen.cpp 的 external 跳过）。
+        if extern_global_name(m.globals[i]) == 0:
             g: str = global_sym(m, i)
             emit(st, "\t.globl " + g)
             emit(st, g + ":")
@@ -615,7 +615,7 @@ def emit_module(m: Module) -> list[str]:
     i = 0
     while i < len(m.globals):
         # 外部全局不在本模块的 GC 根表里（存储属于对方模块）。
-        if m.globals[i].find(".") < 0:
+        if extern_global_name(m.globals[i]) == 0:
             emit(st, q(global_sym(m, i)))
         i += 1
     # R34：类元数据（vtable/MRO/own_slots/dunder 槽/named 表）在 roots 之后、
@@ -697,7 +697,7 @@ def emit_module(m: Module) -> list[str]:
     local_n: int = 0
     gi2: int = 0
     while gi2 < len(m.globals):
-        if m.globals[gi2].find(".") < 0:
+        if extern_global_name(m.globals[gi2]) == 0:
             local_n += 1
         gi2 += 1
     emit(st, "\tmovq $" + str(local_n) + ", %rsi")
