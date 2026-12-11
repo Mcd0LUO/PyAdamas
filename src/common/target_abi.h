@@ -81,6 +81,14 @@ struct TargetABI {
     // %rax，值需要另借一个 caller-saved 寄存器。SysV 历史上是 %rcx；但
     // Win64 的 %rcx 是第 1 个实参，借用会读到调用残留，改由 ABI 给出。
     const char* scratch_field;
+
+    // caller-saved 变量池（PYADAMAS_RA_CALLER）：只在「无调用区域」里承载
+    // 跨块整型 vreg 的寄存器。分配器证明 vreg 的定义点到全部使用点之间没有
+    // 会写这些寄存器的指令后，才把落栈的 vreg 放进来；与 block_temps 不相交。
+    // SysV 是 r10/r11（块内临时池只借 r8/r9，r10/r11 空着）。Win64 为空：
+    // 内联下标检查把 r10/r11 当 scratch，且该序列在「无调用块」里也会发射。
+    const char* const* var_caller;
+    int n_var_caller;
 };
 
 // 当前编译目标（默认 x86-64 SysV）。

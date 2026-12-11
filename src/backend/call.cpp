@@ -406,6 +406,28 @@ void AsmGen::gen_obj_new(const Inst& in) {
     }
 
 void AsmGen::gen_field_load(const Inst& in) {
+        // R40 qsim17（PYADAMAS_FIELD_LOAD_DIRECT，默认开；=0 回退旧序列）：
+        // 基址已经在寄存器、且是 8 字节整型/指针字段（不带 tag 探针）时，
+        // 直接按「基址寄存器 + 位移」寻址：目标在寄存器就是 1 条 mov；
+        // 目标在内存是 2 条（省掉一条「基址搬 %rax」）。
+        // 旧序列固定先搬 %rax：movq a,%rax; movq imm(%rax),%rax; move_to dst。
+        static const bool fld_direct = [] {
+            const char* v = std::getenv("PYADAMAS_FIELD_LOAD_DIRECT");
+            return v != nullptr && v[0] == '1' && v[1] == '\0';
+        }();
+        if (fld_direct && in.fwidth == 8 && !vreg_tagged(in.dst)) {
+            const MOperand& bop = src_mop(in.a);
+            if (bop.kind == MOperandKind::Reg && bop.reg != kMRegNone) {
+                const MOperand& dop = dst_mop(in.dst);
+                if (dop.kind == MOperandKind::Reg) {
+                    emit2(MOp::kMovq, op_mem(bop.reg, in.imm), dop.reg);
+                    return;
+                }
+                emit2(MOp::kMovq, op_mem(bop.reg, in.imm), kRax);
+                move_to(dop, mreg_operand(kRax));
+                return;
+            }
+        }
         emit2(MOp::kMovq, src_mop(in.a), kRax);
         if (ir_is_float(in.ty) && in.fwidth == 4) {
             // C float 字段：单精度装载后提升成 double（与 ptr[float32] 同口径）。

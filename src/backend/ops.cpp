@@ -221,9 +221,28 @@ void AsmGen::gen_inst(const Inst& in) {
                     emit2(MOp::kMovq, kRax, kRax);
                     move_to(dst_mop(in.dst), mreg_operand(kRax));
                 } else {
-                    emit2(MOp::kMovq, src_mop(in.a), kRax);
-                    emit2(MOp::kMovq, op_mem(kRax), kRax);
-                    move_to(dst_mop(in.dst), mreg_operand(kRax));
+                    // R40 qsim17（PYADAMAS_LEN_DIRECT，默认开；=0 回退）：
+                    // 基址已在寄存器且不带 tag 时直接寻址 —— 目标寄存器
+                    // 一条 mov，目标内存两条（旧序列固定先搬 %rax 共 3 条）。
+                    static const bool len_direct = [] {
+                        const char* v = std::getenv("PYADAMAS_LEN_DIRECT");
+                        return v != nullptr && v[0] == '1' && v[1] == '\0';
+                    }();
+                    const MOperand& bop = src_mop(in.a);
+                    if (len_direct && bop.kind == MOperandKind::Reg &&
+                        bop.reg != kMRegNone && !vreg_tagged(in.dst)) {
+                        const MOperand& dop = dst_mop(in.dst);
+                        if (dop.kind == MOperandKind::Reg) {
+                            emit2(MOp::kMovq, op_mem(bop.reg), dop.reg);
+                        } else {
+                            emit2(MOp::kMovq, op_mem(bop.reg), kRax);
+                            move_to(dop, mreg_operand(kRax));
+                        }
+                    } else {
+                        emit2(MOp::kMovq, src_mop(in.a), kRax);
+                        emit2(MOp::kMovq, op_mem(kRax), kRax);
+                        move_to(dst_mop(in.dst), mreg_operand(kRax));
+                    }
                 }
                 break;
             }
