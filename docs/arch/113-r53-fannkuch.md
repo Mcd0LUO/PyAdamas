@@ -19,8 +19,9 @@
 3. **fannkuch（pin 15 轮 A/B，同一编译器只切 flag，三个窗口）**：
    min **−2.4% / −4.5% / −9.1%**、median **−4.6% / −3.2% / −7.2%**；
    pa/C++ **1.343→1.311、1.352→1.278、1.363→1.239**（三个窗口 C++ 各自 4.173/4.183/4.160 ms）。
-   **目标 ≤1.27：三个窗口里两个达标（1.278 边界、1.239），一个 1.311 未达**；
-   跨窗口合计约 **−4%（Ir 口径 −3.7%）**，少样本 min 的口径波动见 §4.2。
+   **目标 ≤1.27：C 窗口严格达标（1.239）；B 窗口 1.278（距目标 +0.008 ≈ 0.6%，在窗口
+   噪声内）；A 窗口 1.311 未达** → 综合判「接近但未稳定达标」。跨窗口合计约
+   **−4%（Ir 口径 −3.7%）**，少样本 min 的窗口波动见 §4.2。
 4. **无回退**：12 基准 asm 只有 fannkuch 变化（其余 11/11 逐字节相同）；realistic 6 例 asm 全同；
    12 基准 + realistic pin A/B 在噪声带内（§4.3/§4.4），全语料 asm 变化清单见 §5。
 5. **附带修复（正确性）**：实现 kind 守卫时发现 **R33 双 IV BCE 的守卫链目标块号 off-by-one**
@@ -159,11 +160,11 @@ fannkuch 命中；其余基准/realistic 逐字节不变（§5）。同一构建
 | B（12 基准同批） | 7.99 | 5.656 | 5.404 | −4.5% | −3.2% | 1.352 | **1.278** |
 | C | 6.89 | 5.671 | 5.155 | −9.1% | −7.2% | 1.363 | **1.239** |
 
-判定口径：每窗口 off/on 各自 median/min ≤1.10（A 1.087/1.084、B 1.037/1.051、C 1.074/1.096）；
+判定口径：每窗口 off/on 各自 median/min ≤1.10（A 1.083/1.059、B 1.037/1.051、C 1.074/1.096）；
 共享机负载 7–16 时仍观察到窗口间 min 摆动（C 的 off 样本整体偏慢），因此**结论取跨窗口
 方向一致 + median 一致**：约 **−4%～−6% 墙钟**，Ir 口径 −3.70%（确定性）。
-目标 ≤1.27：B/C 达标（1.278 边界 / 1.239），A 未达（1.311）——**判「基本达标但跨窗口
-不稳定」**，不作「稳定 ≤1.27」结论。
+目标 ≤1.27：C 严格达标（1.239）；B 为 1.278（差 0.008 ≈ 0.6%，在窗口噪声内）；A 未达
+（1.311）——**判「接近但未稳定达标」**，不作「稳定 ≤1.27」结论。
 
 ### 4.3 12 基准 pin A/B（两窗口，`=0` vs 默认；只列 per-case min 与 pa/C++）
 
@@ -185,6 +186,9 @@ fannkuch 命中；其余基准/realistic 逐字节不变（§5）。同一构建
 ⚠ = 该行 median/min>1.10（binary_trees 1.33/1.19、sieve 1.22/1.06），pin-min 口径判「不可信行」；
 且这两例（以及其余 11 例）的 `asm -O2` 与基线**逐字节相同**（§5）——机器负载窗口噪声，
 不是本改动引入的回退（A/A 对照噪声带按 R52 口径 ±0.6%，本窗口负载 7–9）。
+
+注：A/B 两窗口的编译器含 shift pass；与最终构建的差异只有 R33 修复/kind0 证明（对 11 个
+无命中基准 asm 逐字节相同、fannkuch 热路径相同）。fannkuch 最终构建复测 = §4.2 窗口 C。
 
 ### 4.4 realistic pin A/B（pa vs Go，15 轮；pa min ms）
 
@@ -217,8 +221,27 @@ fannkuch 命中；其余基准/realistic 逐字节不变（§5）。同一构建
 
 ## 6. 闸门
 
-（`tools/checkall.sh --merge --full --base 9e778380` 结果见下方/最终报告；suite / difftest /
-T4 自举全套 / stage2 fixed-point / bench-12x4 / net / pin-realistic。）
+`CHECKALL_SKIP_BUILD=1 PYADAMAS_BIN=build/fann3/pyadamas bash tools/checkall.sh --merge --full --base 9e778380`
+（私有构建；T5 全量；2026-12-12 实跑，负载 loadavg 7–14）：
+
+| 项 | 结果 |
+|---|---|
+| 测试套件 | **PASS** 814 ran ok / 0 失败（75.6s） |
+| difftest（全量） | **PASS** 744 用例 / 0 不一致（35.3s） |
+| check_size / binary_size / win64 / mn_skeleton | PASS（7.4 / 0.1 / 4.2 / 2.3s）；avx512_vect SKIP（本机 perf 不可用） |
+| netbench（T5） | PASS（A/B M=1,4,8 ×7 + 缩放 + 稳定性 120/120；48.6s） |
+| T4 自举 AST / CHECK | PASS 740/740、878/878 |
+| T4 自举 canonical | **PASS 417/417**（IR/asm 逐字节；429,343 行 asm） |
+| T4 自举 e2e / io | PASS 36+26 / 10+10+10+3+10 |
+| T4-FIXPOINT（T5 强制新鲜 + 全量等价） | **PASS**（168.8s；P1==P2 2,745,549 行逐字节、stage2==stage3、行为等价 43/48 diff=0） |
+| cache_key | PASS（55.9s；翻转 codegen 开关必 miss / 回退字节一致） |
+| bench-12x4 | **PASS 48/48 逐字节一致** |
+| git-status | PASS；perf-baseline SKIP（本机 perf 不可用，非代码回退） |
+| T5-PIN realistic | PASS（37.4s，pin-min pa vs Go） |
+| **TOTAL** | **11:10.83，结果：全部通过（EXIT 0）** |
+
+**定向 ASan**（未改 `runtime/`，只补一处 unchecked 写路径证据）：`build --asan -O1` 的
+fannkuch（默认 / `PYADAMAS_SHIFT_BCE=0`）与 `tests/run/dual_iv_bce.py` 均 rc=0、无 ASan 报告。
 
 过程记录：
 
