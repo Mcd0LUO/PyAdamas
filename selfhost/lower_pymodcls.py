@@ -35,6 +35,10 @@ PM_C_FNAMES: list[list[str]] = []
 PM_C_FTYS: list[list[str]] = []
 PM_C_MS: list[int] = []       # 方法表起始下标
 PM_C_MN: list[int] = []       # 方法数
+# R49：__init__ 内 `self.x = <字面量>` 的隐式字段类型（仅用于方法返回类型
+# 推断；类布局/field 偏移仍只按注解字段，避免影响既有 accepted 用例的偏移）。
+PM_C_IMFN: list[list[str]] = []
+PM_C_IMTY: list[list[str]] = []
 # 方法表（扁平；每类连续一段）
 PM_M_NAME: list[str] = []
 PM_M_KIND: list[int] = []     # 0 normal 1 static 2 classmethod 3 @get 4 @set 5 @del 9 unsupported
@@ -66,6 +70,8 @@ def pymodcls_reset() -> None:
         PM_C_FTYS.pop()
         PM_C_MS.pop()
         PM_C_MN.pop()
+        PM_C_IMFN.pop()
+        PM_C_IMTY.pop()
     while len(PM_M_NAME) > 0:
         PM_M_NAME.pop()
         PM_M_KIND.pop()
@@ -267,6 +273,9 @@ def pymodcls_scan_method(ci: int, fn: Node) -> None:
         if mn == "__init__":
             # stage0 __init__ 的返回类型恒 None（ctor_sig 用它）。
             ret = IR_NONE
+        if ret == "" and mn != "__init__":
+            # R49：未注解返回类型按 stage0 口径从函数体 return 处推断。
+            ret = pymodcls_infer_ret(ci, fn, pnames2, params2)
     else:
         ret = ""
     PM_M_NAME.append(mn)
@@ -286,6 +295,262 @@ def pymodcls_scan_method(ci: int, fn: Node) -> None:
     PM_M_RET.append(ret)
 
 
+def pymodcls_imp_ty(ci: int, name: str) -> str:
+    # __init__ 里 `self.x = <字面量>` 推出的隐式字段类型（仅推断用）。
+    i: int = 0
+    while i < len(PM_C_IMFN[ci]):
+        if PM_C_IMFN[ci][i] == name:
+            return PM_C_IMTY[ci][i]
+        i += 1
+    return ""
+
+
+def pymodcls_scan_implicit(ci: int, fn: Node) -> None:
+    # R49：stage0 typecheck 对 `self.x = <常量>` 会 add_implicit_field（字段类型=
+    # 常量类型）。这里只登记隐式字段类型供方法返回类型推断；**不改**类布局/
+    # field 偏移（布局仍按注解字段，避免影响既有 accepted 用例）。
+    self_nm: str = "self"
+    if len(fn.args_info) > 0:
+        self_nm = fn.args_info[0].name
+    bs: list[Node] = grp(fn, "body:")
+    i: int = 0
+    while i < len(bs):
+        st: Node = bs[i]
+        if st.kind == "LABELED" and st.head == "Assign":
+            tg: list[Node] = grp(st, "target:")
+            vals: list[Node] = grp(st, "value:")
+            if len(tg) == 1 and len(vals) == 1:
+                if tg[0].kind == "BIN" and tg[0].head[0:11] == "Attribute(.":
+                    base: Node = tg[0].kids[0]
+                    if base.kind == "LEAF" and base.head[0:5] == "Name(":
+                        if head_args(base.head) == self_nm:
+                            attr: str = tg[0].head[11:len(tg[0].head) - 1]
+                            enc: str = pymod_default_enc(vals[0])
+                            if enc != "" and enc != "x":
+                                fty: str = pymod_default_ty(enc)
+                                if fty != "" and pymodcls_field_ty(ci, attr) == "":
+                                    PM_C_IMFN[ci].append(attr)
+                                    PM_C_IMTY[ci].append(fty)
+        i += 1
+
+
+def pymodcls_ty_join(a: str, b: str) -> str:
+    # stage0 join 的可见子集：相同类型/unknown 传播/bool+int→int；其余 unknown。
+    if a == b:
+        return a
+    if a == "" or a == "unknown" or b == "" or b == "unknown":
+        return "unknown"
+    if (a == IR_INT and b == IR_BOOL) or (a == IR_BOOL and b == IR_INT):
+        return IR_INT
+    return "unknown"
+
+
+def pymodcls_ty_expr(ci: int, env: Env, n: Node) -> str:
+    # 方法体表达式的静态类型（stage0 typecheck 的可见子集；推不出返回 unknown）。
+    if n.kind == "LEAF":
+        h: str = n.head
+        if h[0:5] == "Name(":
+            nm: str = head_args(h)
+            vi: int = env.find(nm)
+            if vi >= 0:
+                return env.tys[vi]
+            if nm == "self" or nm == "cls":
+                return PM_C_NAME[ci]
+            return "unknown"
+        if h[0:9] == "Constant(":
+            enc: str = pymod_default_enc(n)
+            ty: str = pymod_default_ty(enc)
+            if ty == "":
+                return "unknown"
+            return ty
+        return "unknown"
+    if n.kind == "SEQ" and n.head == "List":
+        et: str = "unknown"
+        i: int = 0
+        while i < len(n.kids):
+            et = pymodcls_ty_join(et, pymodcls_ty_expr(ci, env, n.kids[i]))
+            i += 1
+        return "list[" + et + "]"
+    if n.kind == "CALL":
+        fk: list[Node] = grp(n, "func:")
+        if len(fk) == 1:
+            fn0: Node = fk[0]
+            if fn0.kind == "BIN" and fn0.head[0:11] == "Attribute(.":
+                attr: str = fn0.head[11:len(fn0.head) - 1]
+                bt: str = pymodcls_ty_expr(ci, env, fn0.kids[0])
+                if bt == PM_C_NAME[ci]:
+                    r: str = pymodcls_method_ret(ci, attr)
+                    if r != "":
+                        return r
+            if fn0.kind == "LEAF" and fn0.head[0:5] == "Name(":
+                nm: str = head_args(fn0.head)
+                if nm == "len" or nm == "int" or nm == "ord" or nm == "abs":
+                    return IR_INT
+                if nm == "str" or nm == "repr" or nm == "chr" or nm == "format":
+                    return IR_STR
+                if nm == "bool" or nm == "isinstance" or nm == "callable":
+                    return IR_BOOL
+                if nm == "float":
+                    return IR_FLOAT
+                if nm == "print":
+                    return IR_NONE
+                r2: str = pymodcls_method_ret(ci, nm)
+                if r2 != "":
+                    return r2
+        return "unknown"
+    if n.kind != "BIN" and n.kind != "CMP":
+        return "unknown"
+    h2: str = n.head
+    if h2[0:8] == "UnaryOp(":
+        op: str = head_args(h2)
+        if op == "not":
+            return IR_BOOL
+        if len(n.kids) != 1:
+            return "unknown"
+        return pymodcls_ty_expr(ci, env, n.kids[0])
+    if h2 == "Compare":
+        return IR_BOOL
+    if h2[0:7] == "BoolOp(":
+        acc: str = ""
+        i = 0
+        while i < len(n.kids):
+            t2: str = pymodcls_ty_expr(ci, env, n.kids[i])
+            if acc == "":
+                acc = t2
+            else:
+                acc = pymodcls_ty_join(acc, t2)
+            i += 1
+        if acc == "":
+            return "unknown"
+        return acc
+    if h2[0:6] == "BinOp(":
+        op2: str = head_args(h2)
+        if len(n.kids) != 2:
+            return "unknown"
+        lt: str = pymodcls_ty_expr(ci, env, n.kids[0])
+        rt: str = pymodcls_ty_expr(ci, env, n.kids[1])
+        if op2 == "/":
+            return IR_FLOAT
+        if lt == IR_FLOAT or rt == IR_FLOAT:
+            return IR_FLOAT
+        if lt == "big" or rt == "big":
+            return "big"
+        if lt == IR_INT or lt == IR_BOOL:
+            if rt == IR_INT or rt == IR_BOOL:
+                return IR_INT
+        return "unknown"
+    if h2 == "Subscript":
+        bt2: str = pymodcls_ty_expr(ci, env, n.kids[0])
+        if bt2 == IR_STR:
+            return IR_STR
+        et2: str = container_elem_ty(bt2)
+        if et2 == "":
+            return "unknown"
+        return et2
+    if h2[0:11] == "Attribute(.":
+        attr2: str = h2[11:len(h2) - 1]
+        bt3: str = pymodcls_ty_expr(ci, env, n.kids[0])
+        if bt3 == PM_C_NAME[ci]:
+            fty2: str = pymodcls_field_ty(ci, attr2)
+            if fty2 != "":
+                return fty2
+            ity2: str = pymodcls_imp_ty(ci, attr2)
+            if ity2 != "":
+                return ity2
+        return "unknown"
+    return "unknown"
+
+
+def pymodcls_infer_walk(ci: int, env: Env, stmts: list[Node], rets: list[str]) -> None:
+    # 顺序遍历方法体，收集 Return 表达式的类型（stage0 rets_ 口径）。
+    i: int = 0
+    while i < len(stmts):
+        st: Node = stmts[i]
+        k: str = st.kind
+        if k == "LABELED":
+            h: str = st.head
+            if h == "Assign":
+                vals: list[Node] = grp(st, "value:")
+                ty: str = "unknown"
+                if len(vals) == 1:
+                    ty = pymodcls_ty_expr(ci, env, vals[0])
+                tg: list[Node] = grp(st, "target:")
+                j: int = 0
+                while j < len(tg):
+                    if tg[j].kind == "LEAF" and tg[j].head[0:5] == "Name(":
+                        env.set(head_args(tg[j].head), ty)
+                    j += 1
+            elif h == "AnnAssign":
+                tg2: list[Node] = grp(st, "target:")
+                if len(tg2) == 1 and tg2[0].kind == "LEAF" and tg2[0].head[0:5] == "Name(":
+                    at: str = pymod_ann_ty(grp(st, "annotation:")[0], PM_C_MOD[ci])
+                    env.set(head_args(tg2[0].head), at)
+        elif k == "BIN":
+            if st.head == "Return":
+                rty: str = IR_NONE
+                if len(st.kids) > 0:
+                    rty = pymodcls_ty_expr(ci, env, st.kids[0])
+                rets.append(rty)
+        elif k == "IF":
+            j2: int = 0
+            while j2 < len(st.groups):
+                g: Group = st.groups[j2]
+                if g.label == "branch(test):":
+                    if j2 + 1 < len(st.groups):
+                        pymodcls_infer_walk(ci, env, st.groups[j2 + 1].kids, rets)
+                    j2 += 2
+                elif g.label == "orelse:":
+                    pymodcls_infer_walk(ci, env, g.kids, rets)
+                    j2 += 1
+                else:
+                    j2 += 1
+        elif k == "WHILE":
+            pymodcls_infer_walk(ci, env, grp(st, "body:"), rets)
+        elif k == "FOR":
+            tg3: list[Node] = grp(st, "target:")
+            if len(tg3) == 1 and tg3[0].kind == "LEAF" and tg3[0].head[0:5] == "Name(":
+                ity: str = pymodcls_ty_expr(ci, env, grp(st, "iter:")[0])
+                et3: str = container_elem_ty(ity)
+                if et3 == "":
+                    et3 = "unknown"
+                env.set(head_args(tg3[0].head), et3)
+            pymodcls_infer_walk(ci, env, grp(st, "body:"), rets)
+        elif k == "TRY":
+            pymodcls_infer_walk(ci, env, grp(st, "body:"), rets)
+            j3: int = 0
+            while j3 < len(st.groups):
+                lab: str = st.groups[j3].label
+                if lab[0:7] == "except " or lab == "finally:":
+                    pymodcls_infer_walk(ci, env, st.groups[j3].kids, rets)
+                j3 += 1
+            pymodcls_infer_walk(ci, env, st.elsebody, rets)
+        i += 1
+
+
+def pymodcls_infer_ret(ci: int, fn: Node, pnames: list[str], ptys: list[str]) -> str:
+    # stage0 typecheck 的「无返回注解函数：从所有 return 处推断返回类型」
+    # （src/typecheck/func.cpp：join(rets)）。无 return → None。
+    env: Env = Env()
+    if len(fn.args_info) > 0:
+        env.set(fn.args_info[0].name, PM_C_NAME[ci])
+    i: int = 0
+    while i < len(pnames):
+        env.set(pnames[i], ptys[i])
+        i += 1
+    rets: list[str] = []
+    pymodcls_infer_walk(ci, env, grp(fn, "body:"), rets)
+    if len(rets) == 0:
+        return IR_NONE
+    acc: str = rets[0]
+    i = 1
+    while i < len(rets):
+        acc = pymodcls_ty_join(acc, rets[i])
+        i += 1
+    if acc == "":
+        return "unknown"
+    return acc
+
+
 def pymodcls_scan_body(ci: int, st: Node) -> None:
     bs: list[Node] = grp(st, "body:")
     ms: int = len(PM_M_NAME)
@@ -302,6 +567,8 @@ def pymodcls_scan_body(ci: int, st: Node) -> None:
                 PM_C_FTYS[ci].append(ft)
         elif b.kind == "FUNCDEF":
             pymodcls_scan_method(ci, b)
+            if head_args(b.head) == "__init__":
+                pymodcls_scan_implicit(ci, b)
         elif b.kind == "LEAF" and b.head == "Pass":
             pass
         elif b.kind == "LEAF" and b.head[0:9] == "Constant(":
@@ -357,6 +624,8 @@ def pymodcls_scan(mod: str, stmts: list[Node]) -> None:
             PM_C_FTYS.append([])
             PM_C_MS.append(len(PM_M_NAME))
             PM_C_MN.append(0)
+            PM_C_IMFN.append([])
+            PM_C_IMTY.append([])
         i += 1
     # 第二遍：类体（方法槽按类定义序 + 方法书写序分配，与 stage0 typecheck 一致）
     i = 0
@@ -656,6 +925,31 @@ def pymodcls_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
     return res
 
 
+def pymodcls_instance_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, ci: int) -> int:
+    # 模块类实例当函数调用：r() → vcall __call__（stage0 对 TyKind::Class 的
+    # 调用走方法槽；ret 由 R49 的返回类型推断给出，未建模则 fail-closed）。
+    row: int = pymodcls_method_row(ci, "__call__")
+    if row < 0:
+        unsup("module class " + PM_C_NAME[ci] + " has no __call__")
+    if PM_M_KIND[row] != 0:
+        unsup("module class " + PM_C_NAME[ci] + ".__call__ kind not modeled")
+    ret: str = PM_M_RET[row]
+    if ret == "":
+        unsup("module class " + PM_C_NAME[ci] + ".__call__ return type not annotated")
+    recv: int = gen_expr(m, f, env, fn0)
+    diag: str = "module class " + PM_C_NAME[ci] + ".__call__"
+    more: list[int] = pymodcls_bind_args(m, f, env, n, PM_M_PTYS[row],
+                                        PM_M_DEFS[row], PM_M_PNAMES[row], diag)
+    argv: list[int] = [recv]
+    i: int = 0
+    while i < len(more):
+        argv.append(more[i])
+        i += 1
+    res: int = e_vcall(m, f, PM_M_SLOT[row], ret, argv)
+    pymodcls_rc_ret(m, f, res, ret)
+    return res
+
+
 def pymodcls_prop_get(m: IrMod, f: IrFn, env: Env, n: Node, ci: int, attr: str) -> int:
     row: int = pymodcls_method_row(ci, attr)
     if row < 0:
@@ -742,4 +1036,3 @@ def pymodcls_exc_of_node(e: Node) -> str:
     if ci < 0:
         return ""
     return PM_C_NAME[ci]
-

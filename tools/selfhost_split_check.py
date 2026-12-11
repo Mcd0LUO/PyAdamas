@@ -81,7 +81,7 @@ POST_SPLIT_EDITS = {
               "（模块类布局/方法表/构造与方法降级）接入 lower_base/ir/expr/call/stmt/op；"
               "R48 P0: except-as unknown 全局/for-range 水位/空 list 洞细化/list[unknown] coerce；"
                "R49 P0: 裸容器注解 list[unknown] 接口口径 + 具体容器 -> list[unknown] 无指令 coerce + is/is not（mov/折叠）+ 新增 lower_fill.py（while append 填充惯用法）",
-               "8474ea8fddea2cf8"),
+               "a5a6e85cedb50e25"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
