@@ -47,13 +47,6 @@
 #include "typecheck/typecheck.h"
 #include "typecheck/contract.h"
 
-#ifndef PYADAMAS_RT_OBJ
-#define PYADAMAS_RT_OBJ "build/dev/rt.o"
-#endif
-#ifndef PYADAMAS_MODCACHE_DIR
-#define PYADAMAS_MODCACHE_DIR "build/dev/modcache"
-#endif
-
 #include "ir/deps_json.h"
 #include "driver/build.h"
 #include "driver/lock.h"

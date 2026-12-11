@@ -10,6 +10,7 @@
 #include "driver/progcache.h"
 #include "driver/util.h"
 #include "common/target_abi.h"
+#include "common/build_config.h"  // R38b：构建期路径（生成 TU 单点定义）
 
 #include <algorithm>
 #include <atomic>
@@ -55,15 +56,6 @@
 #include "common/pa_format.h"
 #include <ranges>
 
-#ifndef PYADAMAS_RT_OBJ
-#define PYADAMAS_RT_OBJ "build/dev/rt.o"
-#endif
-#ifndef PYADAMAS_RT_DEBUG_OBJ
-#define PYADAMAS_RT_DEBUG_OBJ "build/dev/rt_allocdbg.o"
-#endif
-#ifndef PYADAMAS_MODCACHE_DIR
-#define PYADAMAS_MODCACHE_DIR "build/dev/modcache"
-#endif
 
 namespace pyadamas {
 
@@ -457,18 +449,19 @@ bool link_program(Program& p, const std::string& output) {
     // 互斥，文档里写清）。
     bool dbg_rt = false;
     if (!g_use_asan_runtime && debug_alloc_runtime_enabled()) {
-        if (file_digest(PYADAMAS_RT_DEBUG_OBJ) == 0) {
+        if (file_digest(build_config::rt_debug_obj_path().c_str()) == 0) {
             report_error(pa_format("PYADAMAS_CANARY/PYADAMAS_GUARD 需要分配器调试版运行时\n"
                                    "       （{} 不存在；先重新构建，或取消该环境变量）",
-                                   PYADAMAS_RT_DEBUG_OBJ),
+                                   build_config::rt_debug_obj_path()),
                          "E4005");
             return false;
         }
         dbg_rt = true;
     }
-    const std::string rt_obj = g_use_asan_runtime
-                                  ? PYADAMAS_RT_ASAN_OBJ
-                                  : (dbg_rt ? PYADAMAS_RT_DEBUG_OBJ : PYADAMAS_RT_OBJ);
+    const std::string& rt_obj =
+        g_use_asan_runtime
+            ? build_config::rt_asan_obj_path()
+            : (dbg_rt ? build_config::rt_debug_obj_path() : build_config::rt_obj_path());
     // 运行时侧另有 PYADAMAS_HUGEPAGE（runtime/rt_list.c：大块列表 data 缓冲的
     // 透明大页提示，运行期读 env），不影响编译产物、不进缓存键。
     obj_paths.push_back(rt_obj);

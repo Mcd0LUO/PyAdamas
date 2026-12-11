@@ -514,11 +514,15 @@ build/asan/pyadamas check tests/09_types.py
 ### 严格警告
 
 ```bash
+# R38b：构建期路径（rt.o / stdlib / modcache 等）只在 CMake 生成的
+# build/dev/pyadamas_build_config.cpp 里出现（其余 TU 经 common/build_config.h
+# 的访问器读取，见 docs/compile-speed.md §26）。先配置一次把它生成出来。
+cmake -S . -B build/dev -G Ninja -DCMAKE_BUILD_TYPE=Release > /dev/null
 g++ -std=c++23 -O0 -g -Wall -Wextra -Wshadow -Wnon-virtual-dtor -Wold-style-cast -Wcast-qual \
-    -Isrc -DPYADAMAS_RT_OBJ="\"$PWD/build/dev/rt.o\"" $(find src -name '*.cpp') -o /tmp/PyAdamas-strict
+    -Isrc $(find src -name '*.cpp') build/dev/pyadamas_build_config.cpp -o /tmp/PyAdamas-strict
 ```
 
-直接用上面的 g++ 命令；不要用 `cmake -DCMAKE_CXX_FLAGS=...` 覆盖，`PYADAMAS_RT_OBJ` 由 CMake 生成，手改 flags 会丢。
+直接用上面的 g++ 命令；不要用 `cmake -DCMAKE_CXX_FLAGS=...` 覆盖，构建期路径由 CMake 生成，手改 flags 会丢。
 
 当前零警告（`build/lead` 默认 `PYADAMAS_WERROR=ON`，所以零警告是构建的硬前提）。新代码请保持。
 

@@ -57,16 +57,6 @@
 #include "common/pa_format.h"
 #include <ranges>
 
-#ifndef PYADAMAS_RT_OBJ
-#define PYADAMAS_RT_OBJ "build/dev/rt.o"
-#endif
-#ifndef PYADAMAS_RT_DEBUG_OBJ
-#define PYADAMAS_RT_DEBUG_OBJ "build/dev/rt_allocdbg.o"
-#endif
-#ifndef PYADAMAS_MODCACHE_DIR
-#define PYADAMAS_MODCACHE_DIR "build/dev/modcache"
-#endif
-
 #include "driver/build_parallel.h"
 
 

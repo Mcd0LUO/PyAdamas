@@ -9,12 +9,11 @@
 #   * CCACHE_COMPRESS=true：缓存占用降一个量级（R36：276 个对象 21MB）；
 #   * CCACHE_COMPILERCHECK=content：编译器换二进制/升级时按内容区分，避免误命中。
 #
-# 重要（fail-closed）：本仓库把 build 目录/源码根的绝对路径用 -D 宏编进编译器
-# （PYADAMAS_RT_OBJ、PYADAMAS_MODCACHE_DIR、PYADAMAS_STDLIB_DIR ...）。ccache 的
-# BASE_DIR 只重写路径类参数，不重写 -D 宏值里的路径。所以跨 worktree：
-#   - 直接模式哈希含完整命令行 → 这些 TU 必然 miss；
-#   - 预处理模式哈希的是预处理后的源码 → 展开后不含这些路径的 TU 仍会命中
-#     （产物逐字节等价，安全）；含路径的 TU miss（正确，不会误命中）。见 §25.4。
+# 重要（fail-closed）：ccache 的 BASE_DIR 只重写路径类参数（-I/-MF/-c/-o ...），不重写
+# -D 宏值里内嵌的绝对路径。R37b 时 build 目录/源码根路径是经 -D 宏编进编译器的
+# （rt.o/modcache/stdlib 等 7 个），所以跨 worktree 有 12 个 TU 必然 miss（§25.4）。
+# R38b（§26）把这些路径收敛到 1 个 configure_file 生成的 TU 后，编译命令里已无
+# build/source 绝对路径：跨 worktree 除生成 TU 外全部 direct 命中，生成 TU 仍 miss。
 #
 # 用法：默认由 CMake 的 CMAKE_<C,CXX>_COMPILER_LAUNCHER 指向本脚本；
 # 手工调用 = tools/ccache_wrapper.sh <真实编译器> <参数...>。

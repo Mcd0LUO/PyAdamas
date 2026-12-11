@@ -4,6 +4,7 @@
 #include "driver/progcache.h"
 #include "driver/util.h"
 #include "common/target_abi.h"
+#include "common/build_config.h"  // R38b：构建期路径（生成 TU 单点定义）
 #include <algorithm>
 #include <atomic>
 #include <fcntl.h>
@@ -321,7 +322,8 @@ std::string toolchain_id() {
         // 把调试版摘要也并进工具链指纹更保守（换回默认时命中缓存也安全）。
         unsigned long long dbg = 0;
         if (debug_alloc_runtime_enabled())
-            dbg = static_cast<unsigned long long>(file_digest(PYADAMAS_RT_DEBUG_OBJ));
+            dbg = static_cast<unsigned long long>(
+                file_digest(build_config::rt_debug_obj_path().c_str()));
         // ── exe 身份：优先读 ELF build-id（P0-1）────────────────────────
         // 旧实现每次都把 /proc/self/exe 整个文件做内容摘要：开发构建带 -g
         // 时本机实测 313 MB，一次 build 固定烧 ~150 ms（docs/arch/13-complexity.md
@@ -355,7 +357,8 @@ std::string toolchain_id() {
         // rt: 字段）已经把运行时内容的身份带进来了，运行时行为变化必然改变 exe_id。
         std::string tid =
             pa_format("{}|rt:{:016x}|dbg:{:016x}|fmt:{}|abi:{}|nb:{}|nbi:{}|cg:{}",
-                      exe_id, static_cast<unsigned long long>(file_digest(PYADAMAS_RT_OBJ)),
+                      exe_id,
+                      static_cast<unsigned long long>(file_digest(build_config::rt_obj_path().c_str())),
                       dbg, pyadamas::kModuleFormatVersion, pyadamas::kModuleAbiVersion, nb,
                       nbi, cg);
         // P2-S2：PYADAMAS_JOBS_EMIT 的模式位进缓存身份。默认模式（0/未设）不
@@ -371,7 +374,7 @@ std::string toolchain_id() {
 std::string cache_root() {
     if (const char* d = std::getenv("PYADAMAS_CACHE_DIR"); d && d[0] != '\0')
         return d;
-    return PYADAMAS_MODCACHE_DIR;
+    return build_config::modcache_dir();
 }
 // R28（自举增量构建）：模块缓存**目录键**是否带工具链指纹。默认开，=0 回退
 // 旧键（旧键 = 模块名 + 模块版本 + 源码内容哈希，见 set_cache_paths）。
