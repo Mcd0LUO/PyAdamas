@@ -232,6 +232,7 @@ std::string toolchain_id() {
                              "PYADAMAS_LOOP_OPT", "PYADAMAS_BCE", "PYADAMAS_LOOP_ROTATE",
                              "PYADAMAS_WHILE_BCE", "PYADAMAS_DUAL_IV_BCE",
                              "PYADAMAS_SHIFT_BCE",
+                             "PYADAMAS_PARITY_FUSE",
                              "PYADAMAS_DIVMULHI",
                               "PYADAMAS_DIVMEM",
                               "PYADAMAS_ITUPLE",

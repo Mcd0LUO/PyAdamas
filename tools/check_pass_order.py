@@ -55,6 +55,7 @@ EXPECTED = [
     'loop_bound_bce',
     'rotate_loops_function#2',
     'rc_redundant_pairs',
+    'parity_fuse',
     'rc_unknown_specialize',
     'rc_immortal_elide',
     'inline_tuple_load',

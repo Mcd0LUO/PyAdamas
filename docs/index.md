@@ -57,6 +57,7 @@
 
 ### 其余设计与落地记录（按主题，避免主表过长）
 
+- **R55 collatz 融合（2026-12-12）**：[arch/121-r55-collatz.md](arch/121-r55-collatz.md)（**`PYADAMAS_PARITY_FUSE` 默认开**：奇偶分派循环的「奇数臂 + 后续偶数步」融合 —— 奇数臂算出的值奇偶性可证为偶时，把偶数臂的 `//2` 与计数 `+1` 融进奇数臂（等价 g++ 对 Collatz 的算法级融合，判据为纯 IR 形状 + 局部奇偶格，无源码特判）；collatz cachegrind Ir **−22.0%**、条件分支 **−32.5%**、误预测不变，pin A/B 墙钟 **−5.2% / −1.6%** 两窗口，pa/C++ **1.06 → 0.99–1.01**（官方 pin 窗口 0.99），≤1.03 目标达成；`=0` 逐字节回退；12 基准 + 6 realistic **18 个产物 17 个二进制逐字节相同**（仅 collatz 变化）、tests/run 748 文件 asm 全同；suite 817/0、difftest 747/0、T5 13:00 除当时未登记的 pass 契约项外全绿、fixedpoint P1==P2）
 - **夜间轮汇总（0.499–0.514）**：[nightly-2026-11-25.md](nightly-2026-11-25.md)（这一夜做了什么、判负清单、还剩什么）
 - **多继承布局**：[mi-layout.md](mi-layout.md)（非主基类方法的字段偏移静默错值：实测、根因、两条修法与验收）
 - **装饰器建模**：[decorator-modeling-design.md](decorator-modeling-design.md)（contextmanager/singledispatch/types.coroutine 的三种合成类型与分步验收）

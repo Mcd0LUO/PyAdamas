@@ -98,12 +98,13 @@ int tailr1_levels() {
 //  25  loop_bound_bce              version_bounds_affine R22 while 形态「循环条件即下标上界」BCE（PYADAMAS_WHILE_BCE，默认开）：不版本化不加守卫，直接复用 while 头块已有的 iv<bound 比较；同一调用点内还有 R33 双 IV 对消循环的**版本化** BCE（PYADAMAS_DUAL_IV_BCE，默认开：while i<m 且 i 每轮 +1、m 每轮 -1，入口守卫 m0<len 后走 unchecked 克隆）与 R53 单 IV 左移复制循环的版本化 BCE（PYADAMAS_SHIFT_BCE，默认开：while j<i: a[j]=a[j+1]; j+=1，入口守卫 i<len(a)+elem_kind==0 后走 unchecked 克隆，等价于 C++ 侧 g++ 的 memmove 变换但无调用开销）；放 ILV 之后（ILV 克隆会改写循环形状），旋转之前（旋转改回边位置会让循环识别失败）
 //  26  rotate_loops_function#2     loop_bound_bce        PYADAMAS_LOOP_ROTATE 门控的通用形状旋转：头块 branch 后继不必是回边块（for/continue 多块循环体）。必须晚于 BCE/ILV——旋转改变自然循环回边位置，先旋转会让 BCE 匹配不到（nqueens 实测 −31M Ir）
 //  27  rc_redundant_pairs          rotate_loops_function#2 所有 CFG 变换之后：内联/旋转产生新的相邻 temp/temp_take 对，再消除 RC 冗余
-//  28  rc_unknown_specialize       rc_redundant_pairs    静态类型已知的堆值不走 unknown 注册表查询（槽从 unknown 升级后残留的 dec_unknown）；
-//  29  rc_immortal_elide           rc_unknown_specialize RC 惰性值消除（PYADAMAS_RC_IMMORTAL 默认开）：数据流证明 vreg/槽恒为 immortal 对象或 NULL 时删掉其 inc/dec/temp（本来就是空操作）；放所有 CFG/类型变换之后，不改所有权语义
-//  30  inline_tuple_load           rc_immortal_elide    内联元组元素定偏移读（PYADAMAS_ITUP_LOAD opt-in，默认关）：本函数内可证内联的元组值（tuple.new <=8 元素、或本地「只 append 内联元组」的 list 槽读出）的 unchecked 常量下标读打 Inst::inline_tuple_base，后端用 base+48+8*idx 直接寻址（省掉 +16 取 data 指针一级）。必须排在 list_data_ptr **之前**：后者把 list 下标访问的 a 换成裸 data 指针，会切断元组值的 provenance 链；本遍只打标记、不改 CFG/不新建 vreg
-//  31  list_data_ptr               inline_tuple_load   热循环 list data 指针提升（PYADAMAS_LIST_PTR 默认开，=0 回退）：同一堆槽的多次 unchecked 下标访问共享 data 指针，提到前置块（并在每次调用后重载）；新建缓存槽由后端优先放 callee-saved。必须是最后一个「改 CFG/访问形态」的变换
-//  32  and_chain                   list_data_ptr       短路 and 链急切求值融合（PYADAMAS_AND_FUSE **默认开**，=0 回退）：把 cmp.eq(x_i,0) 的链式分支改写成「急切算完所有条件 + OR 成一个值 + 单分支」，消掉数据相关分支；被搬动指令必须纯且不抛（unchecked 下标读/槽读/算术），链长 <=6，body 单前驱。必须晚于 list_data_ptr（先合并会把 data 指针提升打散）。R33：修正合并后真边丢失 body 的 bug，并让 OR 与装载交错；配合 affine_ptr（#29 内的收尾）+ LOAD_BIN_MEM 后 nqueens 循环 21→10 条/轮、墙钟 −45.9%、pin 1.138→0.612（docs/arch/79）
-//  33  arg_hoist                   and_chain            调用实参纯计算上提（PYADAMAS_ARG_HOIST **默认开**，=0 回退）：把「第二个调用实参的纯计算链」提到块内第一个调用之前；只搬不抛、只读 int/bool 形参槽的链，其它操作数必须已在目标点前定义。必须最后跑（读最终指令形态，只做块内重排、不改 CFG），后端据此做形参入口寄存器直通。fib 循环口径墙钟 −10%（docs/arch/85）
+//  28  parity_fuse                rc_redundant_pairs    R55 奇偶分派循环的「奇数臂 + 后续偶数步」融合（PYADAMAS_PARITY_FUSE 默认开，=0 逐字节回退）：奇数臂算出的值奇偶性可证为偶时，把偶数臂的 //2 与计数 +1 融进奇数臂（跳过这一次的退出/奇偶检查与一次迭代）；判据为纯 IR 形状 + 局部奇偶格，无源码特判。必须放在所有 CFG 变换之后（旋转/BCE 会改循环形状；本遍只改块内指令与一条 jump 目标，不改块数）
+//  29  rc_unknown_specialize       rc_redundant_pairs    静态类型已知的堆值不走 unknown 注册表查询（槽从 unknown 升级后残留的 dec_unknown）；
+//  30  rc_immortal_elide           rc_unknown_specialize RC 惰性值消除（PYADAMAS_RC_IMMORTAL 默认开）：数据流证明 vreg/槽恒为 immortal 对象或 NULL 时删掉其 inc/dec/temp（本来就是空操作）；放所有 CFG/类型变换之后，不改所有权语义
+//  31  inline_tuple_load           rc_immortal_elide    内联元组元素定偏移读（PYADAMAS_ITUP_LOAD opt-in，默认关）：本函数内可证内联的元组值（tuple.new <=8 元素、或本地「只 append 内联元组」的 list 槽读出）的 unchecked 常量下标读打 Inst::inline_tuple_base，后端用 base+48+8*idx 直接寻址（省掉 +16 取 data 指针一级）。必须排在 list_data_ptr **之前**：后者把 list 下标访问的 a 换成裸 data 指针，会切断元组值的 provenance 链；本遍只打标记、不改 CFG/不新建 vreg
+//  32  list_data_ptr               inline_tuple_load   热循环 list data 指针提升（PYADAMAS_LIST_PTR 默认开，=0 回退）：同一堆槽的多次 unchecked 下标访问共享 data 指针，提到前置块（并在每次调用后重载）；新建缓存槽由后端优先放 callee-saved。必须是最后一个「改 CFG/访问形态」的变换
+//  33  and_chain                   list_data_ptr       短路 and 链急切求值融合（PYADAMAS_AND_FUSE **默认开**，=0 回退）：把 cmp.eq(x_i,0) 的链式分支改写成「急切算完所有条件 + OR 成一个值 + 单分支」，消掉数据相关分支；被搬动指令必须纯且不抛（unchecked 下标读/槽读/算术），链长 <=6，body 单前驱。必须晚于 list_data_ptr（先合并会把 data 指针提升打散）。R33：修正合并后真边丢失 body 的 bug，并让 OR 与装载交错；配合 affine_ptr（#29 内的收尾）+ LOAD_BIN_MEM 后 nqueens 循环 21→10 条/轮、墙钟 −45.9%、pin 1.138→0.612（docs/arch/79）
+//  34  arg_hoist                   and_chain            调用实参纯计算上提（PYADAMAS_ARG_HOIST **默认开**，=0 回退）：把「第二个调用实参的纯计算链」提到块内第一个调用之前；只搬不抛、只读 int/bool 形参槽的链，其它操作数必须已在目标点前定义。必须最后跑（读最终指令形态，只做块内重排、不改 CFG），后端据此做形参入口寄存器直通。fib 循环口径墙钟 −10%（docs/arch/85）
 // PASS-ORDER-END
 //
 // 注 1：fold_dce 不用 opt_stats_run 注册（走 opt_stats_observe），在首尾各跑一次：
@@ -586,6 +587,12 @@ void optimize_ir(IRModule& m, int opt_level, int loop_opt, bool inline_opt) {
     // 放在所有 CFG 变换之后 —— 前面的内联/旋转会产生新的相邻形态。
     for (auto& fptr : m.funcs)
         opt_stats_run("rc_redundant_pairs", *fptr, [&] { rc_redundant_pairs(*fptr); });
+
+    // R55：奇偶分派循环的「奇数臂 + 后续偶数步」融合（PYADAMAS_PARITY_FUSE
+    // 默认开，=0 逐字节回退）。放在循环旋转之后：需要看到最终的循环形状
+    // （非旋转/旋转两种形态都匹配）；只改块内指令与一条 jump 的目标。
+    for (auto& fptr : m.funcs)
+        opt_stats_run("parity_fuse", *fptr, [&] { parity_fuse_function(*fptr); });
 
     // 静态类型已知的堆值不用走 unknown 注册表查询（槽从 unknown 升级后
     // 残留的 dec_unknown）。IR 结构判据：vreg 类型 ir_is_heap。

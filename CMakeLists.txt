@@ -254,6 +254,7 @@ set(PYADAMAS_SOURCES
   src/backend/mir_emit.cpp
   src/opt/fold.cpp
   src/opt/ifconv.cpp
+  src/opt/parity_fuse.cpp
   src/opt/exc_direct.cpp
   src/opt/inline.cpp
   src/opt/loop.cpp
