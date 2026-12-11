@@ -228,7 +228,7 @@ timer_end() {
     awk -v a="$t0" -v b="$t1" 'BEGIN{printf "%.2f", b-a}'
 }
 
-if [ ! -x "$BIN" ]; then
+if [ "$PLAN_ONLY" -eq 0 ] && [ ! -x "$BIN" ]; then
     echo "checkall: 找不到编译器 $BIN；先 cmake --build build/lead 或设 PYADAMAS_BIN" >&2
     exit 2
 fi
@@ -901,7 +901,7 @@ gate_pin_realistic() {
     PYADAMAS_BIN="$BIN" python3 "$ROOT/bench/realistic/run_realistic.py" \
         --rounds "$rounds" > "$log" 2>&1
     rc=$?
-    detail=$(grep -E '^(总计|合计|realistic)' "$log" | tail -1 || true)
+    detail=$(grep -E '^\[pin\]|pa/Go' "$log" | tail -1 || true)
     if [ "$rc" -eq 0 ]; then
         tail -12 "$log"
         record "pin-realistic" "$(timer_end "$t0")" 0 "${detail:-pin-min 完成}" \
@@ -1233,6 +1233,24 @@ merge_run() {
 merge_run_t5() {
     merge_resolve_base
     merge_classify
+    if [ "$PLAN_ONLY" -eq 1 ]; then
+        echo
+        echo "================ T5：显式完整验证（--merge --full）================"
+        echo "T5 与改动面无关，固定执行："
+        echo "  - 现有 --full 全套：build / suite 全量 / difftest 全量 / check_size / binary_size /"
+        echo "    win64 / avx512 / mn / cache_key / bench-12x4 / vect / git-status / perf-baseline"
+        echo "  - net 门禁（netbench gate）"
+        echo "  - 自举 5 项：AST / check / canonical / e2e / I/O e2e"
+        echo "  - pin/realistic（pa vs Go，pin-min；CHECKALL_PIN_ROUNDS 默认 15）"
+        if [ "$MERGE_BASE_FALLBACK" -ne 1 ]; then
+            echo "改动面：${#MERGE_FILES[@]} 个文件（基线 $MERGE_BASE_REV；T5 不按改动面裁剪，仅作记录）"
+        else
+            echo "改动面：不可用 —— $MERGE_FALLBACK_WHY（T5 与改动面无关）"
+        fi
+        echo
+        echo "（--plan：未运行任何闸门）"
+        exit 0
+    fi
     echo
     echo "================ T5：显式完整验证（--merge --full）================"
     if [ "$MERGE_BASE_FALLBACK" -eq 1 ]; then
