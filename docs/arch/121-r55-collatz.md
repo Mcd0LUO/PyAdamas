@@ -206,12 +206,18 @@ pa/C++ 比值跨窗口的漂移主要来自 C++ 侧 min 抖动（窗口 B 的 cp
 - **12 基准 × 4 档（-O0..-O3）输出 vs CPython**：48/48 逐字节一致（闸门 [5]）。
 - **测试套件**：817 ran ok / 0 失败。
 - **difftest 全量**（-O0 vs -O2）：747 用例 / 0 不一致。
-- **T5 full 闸门**（`--merge --full --no-build`，私有 `build/collatz3` + 私有 suite 目录；
-  唯一 FAIL 是 `check_size` 的 pass 顺序契约 —— 新 pass 未登记，已在本轮内修好：
-  `tools/check_pass_order.py` EXPECTED + `opt.cpp` 契约表 + `00-overview.md` 的 pass 数 33→34；
-  其余全绿：suite 817/0、difftest 747/0、binary_size、win64、netbench、selfhost-ast 743/743、
-  selfhost-check 881/881、**selfhost-canonical 417/0**（total_asm_lines 429343 与基线相同）、
-  selfhost-e2e 36/36 + 负例 26/26（其余 T5 项见提交报告）。
+- **T5 full 闸门**（`--merge --full --no-build`，私有 `build/collatz3` + 私有 suite/固定点目录，
+  **TOTAL 13:00.70**）：除 `check_size` 外**全部 PASS** —— suite 817/0、difftest 747/0、
+  binary_size、win64（wine 实跑 12 例逐字节）、netbench、cache_key、
+  bench-12x4 **48/48 逐字节一致**、pin-realistic、
+  selfhost-ast 743/743、selfhost-check 881/881、**selfhost-canonical 417/0**
+  （ir_ok 417、asm **429343 行与基线完全相同**）、selfhost-e2e 36/36 + 负例 26/26、
+  selfhost-io 全组、**fixedpoint PASS**（stage2 fixed-point：P1==P2、stage2==stage3、
+  行为等价 43/48）。
+- `check_size` 的失败是**新 pass 未登记 pass 顺序契约**（不是代码缺陷）：已在同一轮内补
+  `tools/check_pass_order.py` EXPECTED + `opt.cpp` PASS-ORDER 表（34 个注册点 / 28 个变换）
+  + `00-overview.md` pass 数 33→34、cpp 数 243→244；修复后单独复跑 `tests/check_size.sh`
+  通过（「文件规模检查通过」）、`check_doc_numbers.py` 5 项通过。
 
 ## 6. 风险 / 未验证
 
