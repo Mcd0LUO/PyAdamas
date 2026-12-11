@@ -52,6 +52,10 @@ class Node:
     decorators: list[Node]
     patterns: list[str]
     pat_lines: list[int]
+    # R39：if/elif 每个分支的关键字行号（elif 在 stage0 AST 里是嵌套 If 的
+    # lineno；自举 AST 把多分支存在同一节点，canonical lower 需要它复刻 @行号）。
+    # dump_node 不读，ast 输出仍逐字节一致。
+    branch_lines: list[int]
     def __init__(self) -> None:
         self.kind = ''
         self.head = ''
@@ -74,6 +78,7 @@ class Node:
         # 重新 lex 后做模式语义检查）。dump_node 不读，ast 输出仍逐字节一致。
         self.patterns = []
         self.pat_lines = []
+        self.branch_lines = []
         # R36：float 字面量的全精度十进制文本（17 位有效数字，可精确回转）。
         # dump_node 不读，ast 输出不变；canonical lower 需要它生成 const.float。
         self.ftext = ''
@@ -1305,8 +1310,9 @@ class Parser:
         return body
 
     def parse_if(self) -> Node:
-        self.adv()
         n: Node = new_node('IF', 'If')
+        n.branch_lines.append(self.cur().line)
+        self.adv()
         while True:
             cond: Node = self.parse_namedexpr()
             self.expect(':')
@@ -1314,6 +1320,7 @@ class Parser:
             one_group(n, 'branch(test):', cond)
             add_group(n, 'body:', body)
             if self.at('elif'):
+                n.branch_lines.append(self.cur().line)
                 self.adv()
                 continue
             if self.at('else'):
