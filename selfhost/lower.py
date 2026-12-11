@@ -432,6 +432,10 @@ class IrFn:
         self.fn_mark: int = -1
         self.fn_mark_used: int = 0
         self.param_slots: list[int] = []
+        # 被函数体写过的形参（按形参序号的子集）：stage0 inc_params 对全部堆
+        # 形参入口 retain，finalize_param_borrows 只删「只读」那部分；写过的
+        # 形参槽因此是 owned，出口照常 release。
+        self.param_stored: list[int] = []
         # borrow 槽（stage0 new_borrow_slot：BoolOp 的判真/结果槽）：退栈时
         # release_slots 跳过，帧记录也不登记 owned。
         self.borrow_slots: list[int] = []
@@ -487,6 +491,10 @@ def intern_str(m: IrMod, s: str) -> int:
 
 def is_heap(ty: str) -> bool:
     if ty == IR_STR:
+        return True
+    # R38 G8：file 是 RC 堆对象（runtime PYADAMAS_RC_OBJ_FILE），槽类型/临时栈
+    # 与 str/list 同口径；它不是容器元素值类型（typed literal 里不出现）。
+    if ty == IR_FILE:
         return True
     if ty[0:5] == "func(":
         return True
@@ -1024,6 +1032,22 @@ def e_store_global_raw(m: IrMod, f: IrFn, gi: int, v: int) -> None:
     fn_emit(m, f, "store.global", "store.global g" + str(gi) + ", " + vs(v))
 
 
+def param_slot_stored(f: IrFn, slot: int) -> int:
+    # 槽 slot 是不是「被函数体写过的堆形参」：stage0 inc_params 入口 retain
+    # 保留、出口 release 保留的那类。
+    i: int = 0
+    while i < len(f.params):
+        if f.params[i] == slot:
+            j: int = 0
+            while j < len(f.param_stored):
+                if f.param_stored[j] == i:
+                    return 1
+                j += 1
+            return 0
+        i += 1
+    return 0
+
+
 def release_heap_slots(m: IrMod, f: IrFn) -> None:
     # stage0 release_slots：出口按槽号升序释放 owned 堆槽（load/dec/清零）。
     # 借用的堆形参只留 vreg 空洞（stage0 的 load/dec/store 在 borrow 收尾时被
@@ -1049,7 +1073,10 @@ def release_heap_slots(m: IrMod, f: IrFn) -> None:
             if borrowed == 2:
                 s += 1
                 continue
-            if borrowed == 1:
+            # 只读堆形参：入口 retain/出口 release 都被 finalize_param_borrows
+            # 删掉，只剩 load vreg 空洞 + 共享的 const.int 0；被写过的形参槽
+            # 与 owned 局部槽同形（load/dec/清零）。
+            if borrowed == 1 and param_slot_stored(f, s) == 0:
                 fn_alloc(f)
                 if zero < 0:
                     zero = e_const_int(m, f, 0)
@@ -1725,10 +1752,13 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
         if h == "Subscript":
             bt: str = expr_type(m, env, n.kids[0])
             if is_slice_node(n.kids[1]) == 1:
-                # str 切片返回 str（list 切片不在本子集：fail-closed）。
-                if bt != IR_STR:
-                    unsup("slice of " + bt)
-                return IR_STR
+                # str 切片返回 str；list 切片返回同类型 list（stage0 对
+                # List 类型发 pa_list_slice，返回类型就是容器基因类型）。
+                if bt == IR_STR:
+                    return IR_STR
+                if ty_is_list_ty(bt) == 1:
+                    return bt
+                unsup("slice of " + bt)
             if bt == IR_STR:
                 # str 下标返回单字符 str（新的堆串）。
                 it0: str = expr_type(m, env, n.kids[1])
@@ -1760,7 +1790,7 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             if is_sys_mod(n.kids[0]) == 1:
                 if attr == "argv":
                     return "list[str]"
-                if attr == "stdout" or attr == "stderr":
+                if attr == "stdout" or attr == "stderr" or attr == "stdin":
                     return IR_FILE
                 unsup("sys." + attr)
             bt2: str = expr_type(m, env, n.kids[0])
@@ -1829,6 +1859,11 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             if bty0 == IR_FILE:
                 if attr0 == "write":
                     return IR_INT
+                # R38 G8：read/readline 返回新串；close/flush 返回 None。
+                if attr0 == "read" or attr0 == "readline":
+                    return IR_STR
+                if attr0 == "close" or attr0 == "flush":
+                    return IR_NONE
                 unsup("file method ." + attr0)
             if bty0 == "bytes" and attr0 == "decode":
                 return IR_STR
@@ -1889,6 +1924,9 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 return IR_INT
             if cnm == "chr":
                 return IR_STR
+            # R38 G8：open() 返回 file 堆对象（stage0 t_file()）。
+            if cnm == "open":
+                return IR_FILE
             fi: int = fn_find(m, cnm)
             if fi > 0:
                 return m.fn_rets[fi - 1]
@@ -1975,13 +2013,20 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if h == "Subscript":
             bt: str = expr_type(m, env, n.kids[0])
             if is_slice_node(n.kids[1]) == 1:
-                if bt != IR_STR:
-                    unsup("slice of " + bt)
                 base0: int = gen_expr(m, f, env, n.kids[0])
                 sl0: Node = n.kids[1]
                 start0: int = slice_bound(m, f, env, sl0, "lower:")
                 stop0: int = slice_bound(m, f, env, sl0, "upper:")
                 step0: int = slice_bound(m, f, env, sl0, "step:")
+                if bt != IR_STR and ty_is_list_ty(bt) == 1:
+                    # R38 G1 值面：list 切片 → pa_list_slice，返回同基因 list；
+                    # 与 stage0 同口径只 push_temp（不登记 fresh）。
+                    lv0: int = e_call_rt(m, f, "pa_list_slice", bt,
+                                         [base0, start0, stop0, step0])
+                    rc_temp_push_borrowed(m, f, lv0)
+                    return lv0
+                if bt != IR_STR:
+                    unsup("slice of " + bt)
                 v0: int = e_call_rt(m, f, "pa_str_slice", IR_STR,
                                     [base0, start0, stop0, step0])
                 # stage0 对 StrSlice 只 push_temp（不登记 fresh）：写槽走 retain。
@@ -2026,10 +2071,12 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 if attr == "argv":
                     # 借用全局 argv 列表（不进临时栈）。
                     return e_call_rt(m, f, "pa_sys_argv", "list[str]", [])
-                if attr == "stdout" or attr == "stderr":
+                if attr == "stdout" or attr == "stderr" or attr == "stdin":
                     which: int = 1
                     if attr == "stderr":
                         which = 2
+                    if attr == "stdin":
+                        which = 0
                     wv: int = e_const_int(m, f, which)
                     return e_call_rt(m, f, "pa_sys_stream", IR_FILE, [wv])
                 unsup("sys." + attr)
@@ -2890,8 +2937,8 @@ def gen_cls_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
 
 def gen_sys_exit(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     # stage0 import_native.cpp：sys.exit(int) 先把实参 coerce 到 int 再
-    # call.rt pa_sys_exit；无实参等价 exit(0)；str/None 实参另有 SysExitStr /
-    # 常量 0 分支（本子集未建模 → fail-closed）。返回 const.none。
+    # call.rt pa_sys_exit；str 实参走 pa_sys_exit_str；None 实参按实参顺序
+    # 求值后等价 exit(0)；无实参等价 exit(0)。返回 const.none。
     ig: int = 0
     while ig < len(n.groups):
         lab: str = n.groups[ig].label
@@ -2905,6 +2952,16 @@ def gen_sys_exit(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         e_call_rt_void(m, f, "pa_sys_exit", [e_const_int(m, f, 0)])
         return e_const_none(m, f)
     at: str = expr_type(m, env, args[0])
+    if at == IR_STR:
+        # R38：stage0 coerce(expr, str, str) 是空操作 → 直接 pa_sys_exit_str。
+        avs: int = gen_expr(m, f, env, args[0])
+        e_call_rt_void(m, f, "pa_sys_exit_str", [avs])
+        return e_const_none(m, f)
+    if at == IR_NONE:
+        # stage0：None 字面量无副作用，但仍按实参顺序求值，再 exit(0)。
+        gen_expr(m, f, env, args[0])
+        e_call_rt_void(m, f, "pa_sys_exit", [e_const_int(m, f, 0)])
+        return e_const_none(m, f)
     if at != IR_INT and at != IR_BOOL:
         unsup("sys.exit(" + at + ")")
     av: int = gen_expr(m, f, env, args[0])
@@ -2933,6 +2990,184 @@ def gen_file_write(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
     return e_call_rt(m, f, "pa_file_write", IR_INT, [recv, av])
 
 
+def gen_file_read(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) -> int:
+    # stage0 method_misc.cpp::lower_method_file：接收者先求值；read(size)/
+    # readline(size) 的 size 缺省 -1（实参 coerce 到 int）；返回值是新串，
+    # 由 call_runtime 进临时栈（push_temp，非 fresh）。
+    if call_has_keywords(n) == 1:
+        unsup("file method keyword argument")
+    args: list[Node] = maybe_grp(n, "args:")
+    if len(args) > 1:
+        unsup("file." + attr + " argument count")
+    recv: int = gen_expr(m, f, env, fn0.kids[0])
+    nv: int = 0
+    if len(args) == 0:
+        nv = e_const_int(m, f, -1)
+    else:
+        at: str = expr_type(m, env, args[0])
+        av: int = gen_expr(m, f, env, args[0])
+        nv = coerce(m, f, av, at, IR_INT)
+    fn: str = "pa_file_read"
+    if attr == "readline":
+        fn = "pa_file_readline"
+    rv: int = e_call_rt(m, f, fn, IR_STR, [recv, nv])
+    rc_temp_push_borrowed(m, f, rv)
+    return rv
+
+
+def gen_file_close(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) -> int:
+    # stage0：close/flush 无实参，接收者先求值；call.rt 返回 void，
+    # 表达式语句再补一个 const.none（与 f.close() 的 IR 一致）。
+    if call_has_keywords(n) == 1:
+        unsup("file method keyword argument")
+    args: list[Node] = maybe_grp(n, "args:")
+    if len(args) != 0:
+        unsup("file." + attr + " argument count")
+    recv: int = gen_expr(m, f, env, fn0.kids[0])
+    fn: str = "pa_file_close"
+    if attr == "flush":
+        fn = "pa_file_flush"
+    e_call_rt_void(m, f, fn, [recv])
+    return e_const_none(m, f)
+
+
+OPEN_PARAMS: list[str] = ["file", "mode", "buffering", "encoding", "errors",
+                          "newline", "closefd", "opener"]
+
+
+def open_param_index(nm: str) -> int:
+    i: int = 0
+    while i < len(OPEN_PARAMS):
+        if OPEN_PARAMS[i] == nm:
+            return i
+        i += 1
+    return -1
+
+
+def open_newline_const(n: Node) -> int:
+    # stage0 builtin_misc.cpp：newline 必须是字面量（None/空串/LF/CR/CRLF）→ 0..4；
+    # 其它形态由 typecheck/降级报错。
+    if n.kind != "LEAF" or n.head[0:9] != "Constant(":
+        unsup("open newline must be a literal")
+    inner: str = const_inner(n.head)
+    if inner == "None":
+        return 0
+    if len(inner) < 2:
+        unsup("open newline value")
+    q: str = inner[0]
+    if q != chr(34) and q != chr(39):
+        unsup("open newline value")
+    s: str = decode_str_inner(inner[1:len(inner) - 1])
+    if len(s) == 0:
+        return 1
+    if s == chr(10):
+        return 2
+    if s == chr(13):
+        return 3
+    if s == chr(13) + chr(10):
+        return 4
+    unsup("open newline value")
+    return 0
+
+
+def gen_open(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    # stage0 builtin_misc.cpp::lower_builtin_misc(open)：
+    #   1) 位置实参按序求值，然后关键字按出现顺序求值（全部求值，含被丢弃的
+    #      newline 值）；
+    #   2) mode 缺省 const.int 0（运行期哨兵），buffering 缺省 -1，
+    #      closefd 缺省 1（缺失的 const 在 args 之前发射）；
+    #   3) in.args = {path, fd=-1, mode, buffering, nl, closefd}；
+    #   4) def(t_file) + push_temp；encoding/errors 任一给出时再发
+    #      pa_file_config(f, enc|0, err|0)。
+    args: list[Node] = maybe_grp(n, "args:")
+    if len(args) > 8:
+        unsup("open argument count")
+    bound: list[int] = []
+    bty: list[str] = []
+    bnode: list[Node] = []
+    i: int = 0
+    while i < 8:
+        bound.append(-1)
+        bty.append("")
+        bnode.append(Node())
+        i += 1
+    i = 0
+    while i < len(args):
+        if args[i].kind == "BIN" and args[i].head == "Starred":
+            unsup("open starred argument")
+        bound[i] = gen_expr(m, f, env, args[i])
+        bty[i] = expr_type(m, env, args[i])
+        bnode[i] = args[i]
+        i += 1
+    ig: int = 0
+    while ig < len(n.groups):
+        lab: str = n.groups[ig].label
+        if lab[0:8] == "keyword ":
+            if lab == "keyword **:":
+                unsup("open **kwargs")
+            kname: str = lab[8:len(lab) - 1]
+            kidx: int = open_param_index(kname)
+            if kidx < 0:
+                unsup("open unexpected keyword " + kname)
+            if bound[kidx] >= 0:
+                unsup("open multiple values for " + kname)
+            kv: list[Node] = n.groups[ig].kids
+            if len(kv) != 1:
+                unsup("open keyword shape")
+            bound[kidx] = gen_expr(m, f, env, kv[0])
+            bty[kidx] = expr_type(m, env, kv[0])
+            bnode[kidx] = kv[0]
+        ig += 1
+    if bound[0] < 0:
+        unsup("open missing file argument")
+    if bound[7] >= 0:
+        unsup("open opener argument")
+    if bty[0] != IR_STR:
+        unsup("open path type " + bty[0])
+    mode: int = 0
+    if bound[1] < 0:
+        mode = e_const_int(m, f, 0)
+    else:
+        if bty[1] != IR_STR:
+            unsup("open mode type " + bty[1])
+        mode = bound[1]
+    buffering: int = 0
+    if bound[2] < 0:
+        buffering = e_const_int(m, f, -1)
+    else:
+        buffering = coerce(m, f, bound[2], bty[2], IR_INT)
+    nl: int = 0
+    if bound[5] >= 0:
+        nl = open_newline_const(bnode[5])
+    closefd: int = 0
+    if bound[6] < 0:
+        closefd = e_const_int(m, f, 1)
+    else:
+        closefd = coerce(m, f, bound[6], bty[6], IR_INT)
+    fdv: int = e_const_int(m, f, -1)
+    nlv: int = e_const_int(m, f, nl)
+    v: int = e_call_rt(m, f, "pa_file_open", IR_FILE,
+                       [bound[0], fdv, mode, buffering, nlv, closefd])
+    rc_temp_push_borrowed(m, f, v)
+    if bound[3] >= 0 or bound[4] >= 0:
+        encv: int = 0
+        if bound[3] < 0:
+            encv = e_const_int(m, f, 0)
+        else:
+            if bty[3] != IR_STR and bty[3] != IR_NONE:
+                unsup("open encoding type " + bty[3])
+            encv = bound[3]
+        errv: int = 0
+        if bound[4] < 0:
+            errv = e_const_int(m, f, 0)
+        else:
+            if bty[4] != IR_STR and bty[4] != IR_NONE:
+                unsup("open errors type " + bty[4])
+            errv = bound[4]
+        e_call_rt_void(m, f, "pa_file_config", [v, encv, errv])
+    return v
+
+
 def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     fk: list[Node] = grp(n, "func:")
     if len(fk) != 1:
@@ -2948,6 +3183,10 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if bty4 == IR_FILE:
             if attr == "write":
                 return gen_file_write(m, f, env, n, fn0)
+            if attr == "read" or attr == "readline":
+                return gen_file_read(m, f, env, n, fn0, attr)
+            if attr == "close" or attr == "flush":
+                return gen_file_close(m, f, env, n, fn0, attr)
             unsup("file method ." + attr)
         if bty4 == "bytes" and attr == "decode":
             # stage0：recv 先求值，encoding/errors 实参照常求值后丢弃，
@@ -3007,6 +3246,9 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     cnm: str = head_args(fn0.head)
     if cls_find(cnm) >= 0:
         return gen_construct(m, f, env, CLASSES[cls_find(cnm)], n)
+    # R38 G8：open(...) 返回 file 对象（stage0 builtin open 的 IR 形态）。
+    if cnm == "open":
+        return gen_open(m, f, env, n)
     if cnm == "print":
         return gen_print(m, f, env, n)
     if cnm == "len":
@@ -3271,6 +3513,10 @@ def hoist_collect(stmts: list[Node], out: list[str]) -> None:
             while j < len(st.groups):
                 if st.groups[j].label == "body:":
                     hoist_collect(st.groups[j].kids, out)
+                elif st.groups[j].label == "orelse:":
+                    # stage0 typecheck 的 hoist 走 if/else 两个体：else 里
+                    # 首次绑定的局部名也必须进槽集合（否则赋值落到全局表）。
+                    hoist_collect(st.groups[j].kids, out)
                 j += 1
         elif k == "WHILE":
             hoist_collect(grp(st, "body:"), out)
@@ -3285,6 +3531,95 @@ def hoist_collect(stmts: list[Node], out: list[str]) -> None:
                 hoist_collect(og2, out)
         elif k == "FUNCDEF":
             unsup("nested function definition")
+        i += 1
+
+
+def written_names_add(tg: Node, out: list[str]) -> None:
+    # 函数体内的 StoreSlot 目标名（属性/下标目标不是槽写）。
+    if tg.kind == "BIN":
+        return
+    if tg.kind != "LEAF" or tg.head[0:5] != "Name(":
+        return
+    nm: str = head_args(tg.head)
+    i: int = 0
+    while i < len(out):
+        if out[i] == nm:
+            return
+        i += 1
+    out.append(nm)
+
+
+def written_names(stmts: list[Node], out: list[str]) -> None:
+    # 本子集全部可能写槽的名字来源：Assign/AnnAssign/AugAssign 目标、for 目标，
+    # 以及 if/while/for 的各分支体。用途：判定哪些堆形参要走「入口 retain +
+    # 出口 release」（stage0 finalize_param_borrows 只删只读形参那对指令）。
+    i: int = 0
+    while i < len(stmts):
+        st: Node = stmts[i]
+        k: str = st.kind
+        if k == "LABELED":
+            h: str = st.head
+            if h == "Assign":
+                j: int = 0
+                while j < len(st.groups):
+                    if st.groups[j].label == "target:":
+                        written_names_add(st.groups[j].kids[0], out)
+                    j += 1
+            elif h == "AnnAssign" or h[0:10] == "AugAssign(":
+                written_names_add(grp(st, "target:")[0], out)
+        elif k == "IF":
+            j = 0
+            while j < len(st.groups):
+                gl: str = st.groups[j].label
+                if gl == "body:" or gl == "orelse:":
+                    written_names(st.groups[j].kids, out)
+                j += 1
+        elif k == "WHILE":
+            written_names(grp(st, "body:"), out)
+            og: list[Node] = maybe_grp(st, "orelse:")
+            if len(og) > 0:
+                written_names(og, out)
+        elif k == "FOR":
+            written_names_add(grp(st, "target:")[0], out)
+            written_names(grp(st, "body:"), out)
+            og2: list[Node] = maybe_grp(st, "orelse:")
+            if len(og2) > 0:
+                written_names(og2, out)
+        i += 1
+
+
+def param_stored_list(pn: list[str], pt: list[str], body: list[Node]) -> list[int]:
+    # 被函数体写过的堆形参（形参序号）→ f.param_stored。
+    w: list[str] = []
+    written_names(body, w)
+    out: list[int] = []
+    i: int = 0
+    while i < len(pn):
+        if is_heap(pt[i]) == 1:
+            j: int = 0
+            while j < len(w):
+                if w[j] == pn[i]:
+                    out.append(i)
+                    j = len(w)
+                else:
+                    j += 1
+        i += 1
+    return out
+
+
+def emit_param_prolog(m: IrMod, f: IrFn) -> None:
+    # stage0 inc_params：入口按形参序对每个堆形参发 `load.slot + pa_rc_inc`；
+    # 只读形参这一对随后被 finalize_param_borrows 删除（只剩 load 的 vreg
+    # 空洞），被写过的形参保留。两种形态各消耗一个 vreg，编号必须一致。
+    f.param_slots = f.params
+    i: int = 0
+    while i < len(f.param_ty):
+        if is_heap(f.param_ty[i]) == 1:
+            if param_slot_stored(f, f.params[i]) == 1:
+                lv: int = e_load_slot(m, f, f.params[i], f.param_ty[i])
+                rc_inc(m, f, lv)
+            else:
+                fn_alloc(f)
         i += 1
 
 
@@ -3402,6 +3737,9 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
         j: int = 0
         while j < len(st.groups):
             if st.groups[j].label == "body:":
+                infer_stmts(m, env, st.groups[j].kids)
+            elif st.groups[j].label == "orelse:":
+                # 与 hoist 同口径：else 体的绑定也要推断类型（stage0 同）。
                 infer_stmts(m, env, st.groups[j].kids)
             j += 1
     elif k == "WHILE":
@@ -3529,11 +3867,6 @@ def gen_assign_to(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> No
         ty2: str = f.slot_ty[s]
         v = coerce(m, f, v, vty, ty2)
         if is_heap(ty2):
-            kp: int = 0
-            while kp < len(f.param_slots):
-                if f.param_slots[kp] == s:
-                    unsup("heap parameter reassignment (borrow 分析未建模)")
-                kp += 1
             # 堆局部槽持有引用：fresh 值 take 转移，否则 retain；覆盖前 dec 旧值。
             if fresh_take(f, v) == 1:
                 rc_temp_take(m, f, v)
@@ -4274,14 +4607,9 @@ def compile_fn(m: IrMod, n: Node, fi: int) -> None:
             f.slot_names[s2] = nm2
         i += 1
     f.fn_mark = fn_alloc(f)  # fn_mark（不产生临时值时只剩 vreg 空洞 %0）
-    # 借用的堆形参：stage0 inc_params 在入口保留一份引用（一个 load vreg），
-    # borrow 收尾删除指令后只剩 vreg 空洞 —— 编号必须复刻。
-    f.param_slots = f.params
-    i5: int = 0
-    while i5 < len(f.param_ty):
-        if is_heap(f.param_ty[i5]):
-            fn_alloc(f)
-        i5 += 1
+    # 堆形参入口 retain/release 的最终形态由「函数体是否写过」决定。
+    f.param_stored = param_stored_list(pn, pt, body)
+    emit_param_prolog(m, f)
     gen_stmts(m, f, env, body)
     if not fn_term(f):
         if f.rc_pushes > 0 and f.fn_mark >= 0:
@@ -4381,12 +4709,8 @@ def compile_method(m: IrMod, ci: Cls, j: int, fi: int) -> None:
             f.slot_names[s2] = nm2
         i += 1
     f.fn_mark = fn_alloc(f)
-    f.param_slots = f.params
-    i = 0
-    while i < len(f.param_ty):
-        if is_heap(f.param_ty[i]):
-            fn_alloc(f)
-        i += 1
+    f.param_stored = param_stored_list(pn, pt, body)
+    emit_param_prolog(m, f)
     gen_stmts(m, f, env, body)
     if not fn_term(f):
         if f.rc_pushes > 0 and f.fn_mark >= 0:
@@ -4415,13 +4739,8 @@ def compile_ctor(m: IrMod, fmain: IrFn, ci: Cls) -> None:
         f.param_ty.append(ci.init_ptys[i])
         i += 1
     f.fn_mark = fn_alloc(f)
-    # 堆形参的入口借用 vreg（stage0 inc_params + finalize_param_borrows 的残影）。
-    f.param_slots = f.params
-    i = 0
-    while i < len(f.param_ty):
-        if is_heap(f.param_ty[i]):
-            fn_alloc(f)
-        i += 1
+    # ctor 的形参只用于 obj.new/vcall，从不写槽 → 全按只读形参（空洞）。
+    emit_param_prolog(m, f)
     obj: int = e_obj_new(m, f, ci)
     args: list[int] = [obj]
     i = 0

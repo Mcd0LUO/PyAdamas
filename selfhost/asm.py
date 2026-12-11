@@ -1930,6 +1930,10 @@ def ty_is_heap(t: str) -> int:
     t2: str = ty_strip_optional(t)
     if t2 == "str" or t2 == "bytes" or t2 == "func" or t2 == "big" or t2 == "complex":
         return 1
+    # R38 G8：file 是 RC 堆对象（runtime PYADAMAS_RC_OBJ_FILE）；槽释放/帧记录
+    # 的 owned 推导与 str 同口径。
+    if t2 == "file":
+        return 1
     if t2[0:5] == "type[":
         return 1
     if t2[0:5] == "func(":
@@ -3226,7 +3230,13 @@ GENERIC_RTS: list[str] = ["pa_str_concat", "pa_list_append", "pa_str_method",
                         # R37 L1 批次 2：ord/chr、str 切片、sys 数据面（-O0 都是
                         # 普通 ABI 调用：实参 %rdi..，返回值 %rax）。
                         "pa_ord", "pa_chr", "pa_str_slice", "pa_sys_argv",
+                        # R38 G1 值面：list 切片（普通 ABI 调用，返回 list*）。
+                        "pa_list_slice",
                         "pa_sys_stream", "pa_file_write", "pa_sys_exit",
+                        # R38 G8：open/配置/读/行读/关/刷 + sys.exit(str)。
+                        "pa_file_open", "pa_file_config", "pa_file_read",
+                        "pa_file_readline", "pa_file_close", "pa_file_flush",
+                        "pa_sys_exit_str",
                         # R37 G7/G9：bytes 构造/解码、str 编码、u64 打印。
                         "pa_bytes_from_list", "pa_bytes_decode", "pa_str_encode",
                         "pa_print_u64",
