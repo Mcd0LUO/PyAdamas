@@ -235,6 +235,7 @@ PYADAMAS_VERIFY_IR | env | diagnostic | 0 | 0 | n-a | docs/ir-verify.md | IR 校
 PYADAMAS_VERSION | macro | stable | CHANGELOG 最新版本 | 0 | n-a | docs/compile-speed.md | 编译器版本串（只生成一个头、只被 ir/version.cpp 包含）
 PYADAMAS_VT_ISOLATE | env | experimental | off | 0 | n-a | docs/mn-concurrency-design.md | P2 隔离模式：go/make_chan 只允许标量等静态边界检查
 PYADAMAS_VT_SPIN | runtime-env | experimental | on（25us） | 0 | n-a | docs/net-lib-design.md | runtime/rt_vthread.c 读取：M>1 调度器空闲时先在本 M 的 fd 等待集上 poll(0) 空转一小段（默认 25µs，命中即停、连续落空按 25µs→50µs→…→1ms 退避，并按实测唤醒开销/长短等待比自适应决定是否值得空转），把跨核唤醒延迟从「内核调度唤醒」降到「下一次 poll」；=0 关闭，=N 改预算
+PYADAMAS_VT_SPIN_ADAPT | runtime-env | experimental | on | 0 | n-a | docs/net-lib-design.md | R35 net4：runtime/rt_vthread.c 读取，M>1 空闲 spin 的单次预算自适应 —— 基准 = PYADAMAS_VT_SPIN（默认 25µs），连续命中（poll(0) 当场收到数据）倍增、整段落空减半，上下界 [基准, 200µs]；命中型负载（pp/fanin 对端马上回包）把整串握手留在用户态，稀疏负载迅速回基准不长期烧 CPU。=0 回退固定预算（R26 行为；M=1 恒不生效）
 PYADAMAS_VT_NO_GIL | stale | diagnostic | n-a | 0 | n-a | - | R18 已删除：GIL 彻底移除，运行时不再读取该变量（M>1 一律无 GIL 并发；M=1 单线程）；历史名仅留档
 PYADAMAS_VT_SPIN_GIL | stale | diagnostic | n-a | 0 | n-a | - | R18 已删除：GIL 彻底移除，空闲 spin 的「非并发模式自动关」门槛随 GIL 一并删除，运行时不再读取；历史名仅留档
 PYADAMAS_WHILE_BCE | env | experimental | on | 1 | key | docs/experiment-switches.md | R22：while 形态「循环条件即下标上界」BCE（opt/intloop_bce.cpp）：`while i < n` 且 n == len(base) 循环内不变、i 从 0 每轮 +1 时，体入口 `base[i]` 的边界检查直接降 unchecked（不版本化不加守卫）；默认开，=0 逐字节回退
