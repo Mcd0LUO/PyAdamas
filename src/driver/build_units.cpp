@@ -21,6 +21,7 @@
 #include "ir/module.h"
 #include "ir/module_io.h"  // encode/decode_module_interface（R10 头拆分）
 #include "typecheck/contract.h"
+#include "typecheck/builtin_sigs.h"  // builtin_module（R52：build.h 不再传递包含它）
 #include "typecheck/dict_demand.h"
 #include "typecheck/typecheck.h"
 
@@ -52,8 +53,7 @@ pyadamas::ModuleInfoPtr program_module(Program& p, const std::string& name) {
 
 UnitStage build_unit_front(Program& p, ModuleUnit& u, bool emit_object, bool entry_ir,
                            bool early_iface, std::string* early_iface_bytes, UnitTiming& tm) {
-    auto now = [] { return std::chrono::steady_clock::now(); };
-    auto t0 = now();
+    const UnitTimeNs t0 = unit_now_ns();
     auto tc = std::make_shared<pyadamas::TypeChecker>(u.path);
     tc->set_module_lookup([&p](const std::string& name) -> pyadamas::ModuleInfoPtr {
         return program_module(p, name);
@@ -64,7 +64,7 @@ UnitStage build_unit_front(Program& p, ModuleUnit& u, bool emit_object, bool ent
     tc->set_strict_module_names(true);
     tc->set_lang_gaps(p.lang_gaps);
     tc->check(*u.ast);
-    auto t1 = now();
+    const UnitTimeNs t1 = unit_now_ns();
     tm.t0 = t0;
     tm.t1 = t1;
     // P4-S2b：第二轮 front 的预置需求集（全局合并后的最终 needs_dict）。在

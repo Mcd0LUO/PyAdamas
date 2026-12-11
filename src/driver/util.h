@@ -9,6 +9,11 @@ namespace pyadamas {
 
 std::expected<std::string, std::string> read_file(const std::string& path);
 
+// 是否是常规文件（实现见 util.cpp，走 std::filesystem）。R52：让只需要这一个
+// 判断的 TU（如 driver/check.cpp）不必自己 include <filesystem> —— 后者在
+// libstdc++ 15 会带进 iomanip/sstream 整条模板链，隔离单编 +1.3 s。
+bool is_regular_file(const std::string& path);
+
 // 诊断输出（P1-3）。默认格式不变：`path:line:col: error: msg` + 源码片段。
 // --json-diagnostics 打开后，每条诊断改为向 stderr 输出一行固定顺序的 JSON：
 //   {"file":"...","line":N,"col":N,"severity":"error","code":"...","message":"..."}

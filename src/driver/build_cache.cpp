@@ -10,7 +10,6 @@
 #include <fcntl.h>
 #include <sys/file.h>
 #include <unistd.h>
-#include <cctype>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -19,16 +18,13 @@
 #if defined(__linux__)
 #include <elf.h>
 #endif
-#include <expected>
 #include <string_view>
 #include <filesystem>
 #include <fstream>
-#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
 #include <set>
-#include <sstream>
 #include <string>
 #include <string_view>
 #include <sys/stat.h>

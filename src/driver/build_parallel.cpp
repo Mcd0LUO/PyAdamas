@@ -13,7 +13,6 @@
 #include <algorithm>
 #include <atomic>
 #include <unistd.h>
-#include <cctype>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -21,17 +20,13 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
-#include <expected>
 #include <string_view>
 #include <filesystem>
-#include <fstream>
-#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
-#include <sstream>
 #include <string>
 #include <string_view>
 #include <sys/stat.h>
@@ -52,7 +47,6 @@
 #include "typecheck/contract.h"
 #include "typecheck/dict_demand.h"  // P2-S2：needs_dict 写点统一入口
 #include "common/pa_format.h"
-#include <ranges>
 
 #include "driver/build_parallel.h"
 
@@ -560,7 +554,7 @@ bool build_parallel_codegen(Program& p, int jobs) {
     struct Task {
         ModuleUnit* unit = nullptr;
         UnitTiming tm;
-        std::chrono::steady_clock::time_point t_as{};  // as 结束（PYADAMAS_TIMING）
+        UnitTimeNs t_as = 0;  // as 结束（PYADAMAS_TIMING）
         std::string iface_bytes;                       // front 定稿的接口字节
         std::string diag;                              // worker 诊断缓冲
         bool ok = true;
@@ -601,7 +595,7 @@ bool build_parallel_codegen(Program& p, int jobs) {
                         report_file_error(u.path, err, "E4005");
                         good = false;
                     } else {
-                        t.t_as = std::chrono::steady_clock::now();
+                        t.t_as = unit_now_ns();
                         if (!u.is_entry) {
                             std::error_code ec;
                             std::filesystem::create_directories(u.cache_dir, ec);
@@ -697,12 +691,10 @@ bool build_parallel_codegen(Program& p, int jobs) {
         Task& t = tasks[i];
         if (!t.diag.empty()) pyadamas::diag_write(t.diag);
         if (timing) {
-            auto ms = [](auto a, auto b) {
-                return std::chrono::duration<double, std::milli>(b - a).count();
-            };
             std::fprintf(stderr, "[timing] %s check=%.1f lower=%.1f asm=%.1f cc=%.1f ms\n",
-                         t.unit->name.c_str(), ms(t.tm.t0, t.tm.t1), ms(t.tm.t1, t.tm.t2),
-                         ms(t.tm.t2, t.tm.t3), ms(t.tm.t3, t.t_as));
+                         t.unit->name.c_str(), unit_ns_to_ms(t.tm.t0, t.tm.t1),
+                         unit_ns_to_ms(t.tm.t1, t.tm.t2), unit_ns_to_ms(t.tm.t2, t.tm.t3),
+                         unit_ns_to_ms(t.tm.t3, t.t_as));
         }
         if (!t.ok) {
             any_failed = true;
@@ -753,7 +745,7 @@ bool emit2_fallback_serial(Program& p, int jobs) {
         (void)key;
         if (!parse_unit(*unit)) return false;
     }
-    p.needs_dynamic_big = std::ranges::any_of(p.order, [](const ModuleUnit* u) {
+    p.needs_dynamic_big = std::any_of(p.order.begin(), p.order.end(), [](const ModuleUnit* u) {
         return u->mentions_big;
     });
     p.needs_unknown_index.store(false, std::memory_order_relaxed);
@@ -797,7 +789,7 @@ bool build_parallel_emit2(Program& p, int jobs) {
     struct Task {
         ModuleUnit* unit = nullptr;
         UnitTiming tm;
-        clock::time_point t_as{};  // as 结束（PYADAMAS_TIMING）
+        UnitTimeNs t_as = 0;       // as 结束（PYADAMAS_TIMING）
         std::string iface_bytes;   // front 定稿的接口字节
         std::string diag;          // 本模块诊断缓冲（front + worker）
         bool pending = false;      // 需要 lower/codegen/as
@@ -912,7 +904,7 @@ bool build_parallel_emit2(Program& p, int jobs) {
                         report_file_error(tk.unit->path, err, "E4005");
                         good = false;
                     } else {
-                        tk.t_as = now();
+                        tk.t_as = unit_now_ns();
                         if (!tk.unit->is_entry) {
                             std::error_code ec;
                             std::filesystem::create_directories(tk.unit->cache_dir, ec);
@@ -1046,14 +1038,15 @@ bool build_parallel_emit2(Program& p, int jobs) {
             Task& tk = tasks[i];
             if (!tk.pending) continue;
             if (!tk.diag.empty()) pyadamas::diag_write(tk.diag);
-            sum_lower += ms(tk.tm.t1, tk.tm.t2);
-            sum_codegen += ms(tk.tm.t2, tk.tm.t3);
-            sum_as += ms(tk.tm.t3, tk.t_as);
+            sum_lower += unit_ns_to_ms(tk.tm.t1, tk.tm.t2);
+            sum_codegen += unit_ns_to_ms(tk.tm.t2, tk.tm.t3);
+            sum_as += unit_ns_to_ms(tk.tm.t3, tk.t_as);
             if (timing) {
                 std::fprintf(stderr, "[timing] %s check=%.1f lower=%.1f asm=%.1f cc=%.1f ms\n",
-                             tk.unit->name.c_str(), ms(tk.tm.t0, tk.tm.t1),
-                             ms(tk.tm.t1, tk.tm.t2), ms(tk.tm.t2, tk.tm.t3),
-                             ms(tk.tm.t3, tk.t_as));
+                             tk.unit->name.c_str(), unit_ns_to_ms(tk.tm.t0, tk.tm.t1),
+                             unit_ns_to_ms(tk.tm.t1, tk.tm.t2),
+                             unit_ns_to_ms(tk.tm.t2, tk.tm.t3),
+                             unit_ns_to_ms(tk.tm.t3, tk.t_as));
             }
         }
     }

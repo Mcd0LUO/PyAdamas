@@ -14,8 +14,9 @@
 #include <set>
 
 #include "cimport/native_sigs.h"  // 声明式原生模块（P0）：stdlib/sigs/<name>.pysig 自动登记
+#include "common/ast.h"            // R52：modules.h 不再传递包含（Stmt 完整定义）
+#include "driver/build.h"          // R52：modules.h 只前置声明 ModuleUnit
 #include <optional>
-#include <algorithm>
 #include <cstdlib>
 #include <cerrno>
 

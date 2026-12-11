@@ -14,21 +14,17 @@
 //   pyadamas resolve <file.py|dir>  读 pyadamas.toml，解析 path 依赖闭包并写锁
 //   pyadamas        <file.py>   等价于 ast
 #include <algorithm>
-#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <expected>
 #include <filesystem>
 #include <fstream>
-#include <functional>
 #include <iostream>
 #include <map>
 #include <memory>
 #include <optional>
 #include <set>
-#include <sstream>
 #include <string>
 #include <string_view>
 #include <sys/wait.h>
@@ -49,13 +45,13 @@
 
 #include "ir/deps_json.h"
 #include "driver/build.h"
+#include "driver/build_check.h"
 #include "driver/lock.h"
 #include "driver/manifest.h"
 #include "driver/modules.h"
 #include "common/target_abi.h"
 #include "driver/util.h"
 #include "common/pa_format.h"
-#include <ranges>
 
 using pyadamas::read_file;
 using pyadamas::report;
@@ -774,9 +770,9 @@ static int cmd_frontend(const std::string& path, const std::string& src,
             if (!fe->tc.unsupported.empty() && !no_unsupported_note &&
                 !pyadamas::json_diagnostics()) {
                 auto& uns = fe->tc.unsupported;
-                std::ranges::sort(uns);
-                auto uniq = std::ranges::unique(uns);
-                uns.erase(uniq.begin(), uniq.end());
+                std::sort(uns.begin(), uns.end());
+                auto uniq = std::unique(uns.begin(), uns.end());
+                uns.erase(uniq, uns.end());
                 // 按类别（冒号/引号前的前缀）汇总，最多列 6 类，避免刷屏。
                 std::map<std::string, size_t> by_kind;
                 for (auto& u : uns) {
@@ -924,7 +920,8 @@ static int parse_options(int argc, char** argv, Options& o) {
             for (++i; i < argc; ++i) o.prog_args.push_back(argv[i]);
             break;
         }
-        else if (o.mode.empty() && std::ranges::find(kModes, a) != kModes.end()) o.mode = a;
+        else if (o.mode.empty() && std::find(kModes.begin(), kModes.end(), a) != kModes.end())
+            o.mode = a;
         else if (a.size() > 1 && a[0] == '-') {
             // 0.952：未知选项必须报错。原来一律当文件路径静默吞掉（`--rebild`
             // 会被当成输入文件名，导致「拼错 flag 但 rc=0」）。
