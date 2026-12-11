@@ -129,9 +129,33 @@ R53 基线**逐字节相同**（12 基准 + 6 realistic 的 `asm -O2` md5 全同
 - 负结论：**不默认开**；不建议沿「减少 fib 调用数」继续（本遍与 recursive-inline
   depth 两种机制撞同一堵墙）。`PYADAMAS_TAILR1` 保留为实验开关。
 
-### 6.1 T5 结果
+### 6.1 T5 结果（私有 build + 私有 SUITE_BUILD_DIR，`--no-build`）
 
-（见本轮 gate 日志；默认关路径不改变生成码。）
+**TOTAL 10:24.64，结果：全部通过。**
+
+| 闸门 | 结果 |
+|---|---|
+| suite | PASS 64.83s：全量 **814 ran ok / 0 失败** |
+| difftest | PASS 41.77s：**744 用例 / 0 不一致** |
+| check_size / binary_size | PASS |
+| win64_target | PASS 4.26s（asm 8 + COFF build 3 + PE32+ 链接 + wine 12 例输出逐字节） |
+| mn_skeleton | PASS 4.39s |
+| netbench | PASS 53.14s（A/B M=1,4,8 ×7 + 缩放 + 稳定性 ×10） |
+| selfhost-ast | PASS 30.70s：**740/740** |
+| selfhost-check | PASS 39.15s：**878/878** |
+| selfhost-canonical | PASS 77.42s：**canonical 417/417**（429,343 行 asm） |
+| selfhost-e2e / io | PASS：36/0 + neg 26/0；io 10/10/10/10/3 |
+| fixedpoint | PASS 146.60s：**P1==P2、stage2==stage3、行为等价 43/48** |
+| cache_key | PASS 55.54s（含新登记的 `PYADAMAS_TAILR1` 翻转必 miss） |
+| bench-12x4 | PASS 10.47s：48/48 输出逐字节 |
+| pin-realistic | PASS 53.56s |
+| git-status | PASS：0 项变更 |
+| vect-variants / perf-baseline | **SKIP**：本机 perf 不可用（与代码无关） |
+
+注：本轮首次（拆分前）T5 曾因 `src/opt/inline.cpp` 1287 行触发 check_size 硬限而 FAIL；
+按仓库「≤1200 行」纪律把 TRMA 段拆成 `src/opt/tailr1.cpp`（并把 `InlineFacts`/
+`analyze_callee`/`inline_at` 从 inline.cpp 匿名命名空间提升到 `optdetail` 以复用）后复跑
+即上表全绿；默认关路径的 12+6 基准产物在拆分前后各验证一次**逐字节相同**。
 
 ## 7. 建议下一步（含风险评级）
 
