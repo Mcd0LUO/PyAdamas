@@ -18,9 +18,10 @@
 # （通过裸名调用 selfhost/opt_licm.py 的 opt_licm_text/opt_licm_report）。
 # R47 起 --opt=bce 同样从这里 dispatch（opt_bce.py 的 R22 while-BCE）；R49 起
 # --opt=ilv dispatch 到 opt_ilv.py（契约 = LICM→ILV；C++ 受控链 oracle `li` 即此链）；
-# --opt=all = fold → licm → ilv → bce（与 C++ 固定 pass 的相对顺序一致）。
+# --opt=all = fold → inline → licm → ilv → bce（与 C++ 固定 pass 的相对顺序一致）。
 # 拼接顺序（tools/selfhost_manifest.py）：lower -> ir -> opt -> pc；opt 组内
-# opt_fold.py -> opt_licm.py -> opt_bce.py -> opt_ilv.py（fold → licm → ilv → bce）。
+# opt_fold.py -> opt_licm.py -> opt_bce.py -> opt_ilv.py -> opt_inline.py
+# （fold → inline → licm → ilv → bce）。
 
 # 计数器：[folded, branch_folded, deleted, changed_funcs]（pa 无 global 语句，靠 list
 # 原地改；与 R44 同约定）。opt_pass_fold 每调用一次累加一次（pa_compiler 每次编译只调一次）。
@@ -238,6 +239,8 @@ def opt_apply(text: str, name: str) -> str:
         return opt_licm_text(text)
     if name == "ilv":
         return opt_ilv_text(text)
+    if name == "inline":
+        return opt_inline_text(text)
     if name == "bce":
         return opt_bce_text(text)
     if name == "all":
@@ -250,6 +253,7 @@ def opt_apply(text: str, name: str) -> str:
 def opt_pipeline_text(text: str) -> str:
     m: IRModule = ir_parse_text(text)
     opt_pass_fold(m)
+    opt_pass_inline(m)
     opt_pass_licm(m)
     opt_pass_ilv(m)
     opt_pass_bce(m)
@@ -263,7 +267,10 @@ def opt_report() -> str:
         return opt_ilv_report()
     if OPT_CFG[0] == "bce":
         return opt_bce_report()
+    if OPT_CFG[0] == "inline":
+        return opt_inline_report()
     if OPT_CFG[0] == "all":
-        return (ir_stats_text("fold", OPT_STATS) + chr(10) + opt_licm_report() +
-                chr(10) + opt_ilv_report() + chr(10) + opt_bce_report())
+        return (ir_stats_text("fold", OPT_STATS) + chr(10) + opt_inline_report() +
+                chr(10) + opt_licm_report() + chr(10) + opt_ilv_report() +
+                chr(10) + opt_bce_report())
     return ir_stats_text(OPT_CFG[0], OPT_STATS)
