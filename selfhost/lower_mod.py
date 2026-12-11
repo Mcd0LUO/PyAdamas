@@ -870,6 +870,11 @@ def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
                 if tg.kind == "LEAF" and tg.head[0:5] == "Name(":
                     nm: str = head_args(tg.head)
                     ty: str = ann_ty(grp(st, "annotation:")[0])
+                    # R46 b02ann：解码成功但下游未建模的类型（unknown/union/
+                    # 导入类型等）在这里就 fail-closed，避免把未建模类型当成
+                    # 已建模 IR 类型发射（静默错值比拒编更糟）。
+                    if sup_ty(ty) == 0:
+                        unsup("annotation type " + ty)
                     gi: int = gfind(m, nm)
                     if gi >= 0 and m.globals_t[gi] == "":
                         m.globals_t[gi] = ty
