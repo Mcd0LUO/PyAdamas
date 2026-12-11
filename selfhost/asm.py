@@ -623,6 +623,13 @@ def emit_module(m: Module) -> list[str]:
             emit(st, "\t.globl " + g)
             emit(st, g + ":")
             emit(st, "\t.zero 8")
+            # R51 P3：unknown 全局的平行 tag 字（backend/codegen.cpp 的
+            # global_tag_eligible 口径）。初值 0 = UNK 探针回退。
+            if m.tags_on == 1 and global_tag_eligible(m, i) == 1:
+                gt: str = global_tag_sym(m, i)
+                emit(st, "\t.globl " + gt)
+                emit(st, gt + ":")
+                emit(st, "\t.zero 8")
         i += 1
     emit(st, "\t.section .data.rel.ro,\"aw\",@progbits")
     emit(st, "\t.align 8")

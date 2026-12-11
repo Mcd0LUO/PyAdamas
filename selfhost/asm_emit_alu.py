@@ -222,8 +222,12 @@ def gen_const(st: EmitState, f: Func, ins: Inst) -> None:
     d: str = dst_mop(f, st, ins.dst)
     if ins.op == "const.none":
         move_to(st, d, "$0")
+        # R51 P3：None 在 unknown 域仍是裸 0，tag 落 INT（type_tags=0 口径）。
+        emit_tag_imm(st, f, ins.dst, 1)
         return
     v: int = ins.ival
+    # R51 P3：tag 先写（stage0 ops.cpp gen_const_int 同一发射顺序）。
+    emit_tag_imm(st, f, ins.dst, 1)
     if v >= -2147483648 and v <= 2147483647:
         emit2(st, "movq", "$" + str(v), d)
     else:
@@ -242,6 +246,15 @@ def gen_const_big(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
 
 
 def gen_load_slot(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
+    # R51 P3：unknown 槽不走别名优化（别名只搬 payload 会丢 tag），
+    # 老老实实搬 payload + tag 两个字（stage0 ops.cpp gen_load_slot）。
+    if slot_tagged(f, ins.sidx) == 1:
+        move_to(st, dst_mop(f, st, ins.dst), slot_mop(f, ins.sidx))
+        if vreg_tagged(f, ins.dst) == 1:
+            move_to(st, tag_mem(f, ins.dst), slot_tag_mem(f, ins.sidx))
+        else:
+            emit_tag_imm(st, f, ins.dst, 0)
+        return
     sop: str = slot_mop(f, ins.sidx)
     if st.dst_loc == "" and ins.dst >= 0 and f.use_count[ins.dst] == 1 and f.cross_block[ins.dst] == 0:
         # -O0：只有提升到寄存器的槽才走「单次使用别名」；内存槽照常搬一次。
@@ -262,6 +275,9 @@ def gen_load_slot(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
 
 def gen_store_slot(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     move_to(st, slot_mop(f, ins.sidx), src_mop(f, st, ins.uses[0]))
+    # R51 P3：unknown 槽写入同时写 tag 字。
+    if slot_tagged(f, ins.sidx) == 1:
+        move_to(st, slot_tag_mem(f, ins.sidx), tag_src(f, ins.uses[0]))
 
 
 def gen_slot_addr(st: EmitState, f: Func, ins: Inst) -> None:

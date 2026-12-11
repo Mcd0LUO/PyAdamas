@@ -166,14 +166,32 @@ def gen_inst(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         else:
             emit2(st, "leaq", ".Lstr" + str(ins.sidx) + "(%rip)", "%rax")
         move_to(st, dst_mop(f, st, ins.dst), "%rax")
+        # R51 P3：unknown dst 的 const.str 落 STR tag。
+        emit_tag_imm(st, f, ins.dst, 4)
     elif ins.op == "const.big":
         gen_const_big(st, m, f, ins)
     elif ins.op == "load.global":
         emit2(st, "movq", global_sym(m, ins.gidx) + "(%rip)", "%rax")
         move_to(st, dst_mop(f, st, ins.dst), "%rax")
+        # R51 P3：unknown 全局装载同时装 tag；无 tag 字的全局落 UNK。
+        if vreg_tagged(f, ins.dst) == 1:
+            if global_tag_eligible(m, ins.gidx) == 1:
+                emit2(st, "movq", global_tag_sym(m, ins.gidx) + "(%rip)", "%rax")
+                move_to(st, tag_mem(f, ins.dst), "%rax")
+            else:
+                emit_tag_imm(st, f, ins.dst, 0)
     elif ins.op == "store.global":
         emit2(st, "movq", src_mop(f, st, ins.uses[0]), "%rax")
         emit2(st, "movq", "%rax", global_sym(m, ins.gidx) + "(%rip)")
+        # R51 P3：unknown 全局写入同时写平行 tag 字。含 '$' 的 mangled 符号
+        # 在 stage0 的 MOperand 文法里是 Raw → 整条指令列 0（无缩进）。
+        if m.tags_on == 1 and global_tag_eligible(m, ins.gidx) == 1:
+            ts: str = tag_src(f, ins.uses[0])
+            if ts[0:1] == "$":
+                emit(st, "movq " + ts + ", " + global_tag_sym(m, ins.gidx) + "(%rip)")
+            else:
+                emit2(st, "movq", ts, "%rax")
+                emit(st, "movq %rax, " + global_tag_sym(m, ins.gidx) + "(%rip)")
     elif ins.op == "func.addr":
         emit2(st, "leaq", ".Lclos" + str(ins.tgt) + "(%rip)", "%rax")
         move_to(st, dst_mop(f, st, ins.dst), "%rax")
@@ -186,6 +204,9 @@ def gen_inst(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     elif ins.op == "mov":
         # R49 P0：stage0 backend IrOp::Mov（Gpr→Gpr / 栈槽之间按位拷贝）。
         move_to(st, dst_mop(f, st, ins.dst), src_mop(f, st, ins.uses[0]))
+        # R51 P3：unknown dst 的搬运同时搬 tag（tag 跟值走）。
+        if vreg_tagged(f, ins.dst) == 1:
+            move_to(st, tag_mem(f, ins.dst), tag_src(f, ins.uses[0]))
     elif ins.op == "slot.addr":
         gen_slot_addr(st, f, ins)
     elif bin_kind(ins.op) >= 0:
@@ -259,6 +280,11 @@ def can_fuse_store(f: Func, ins: Inst, nx: Inst) -> int:
         return 0
     if len(nx.uses) < 1 or nx.uses[0] != ins.dst:
         return 0
+    # R51 P3：unknown 结果不融合 —— 融合绕过 StoreSlot 的 tag 搬运
+    # （stage0 backend/fuse.cpp can_fuse 的同一判据；unknown vreg 一定带
+    # tag 字，所以 f.n_tag_words>0 等价于门控开）。
+    if f.n_tag_words > 0 and ins.dst < len(f.vtypes) and ty_is_unknown(f.vtypes[ins.dst]) == 1:
+        return 0
     s: int = nx.sidx
     if s < 0 or s >= f.n_named:
         return 0
@@ -331,7 +357,11 @@ def emit_block(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> None:
                 st.dst_loc = slot_mop(f, fused_slot)
         # 3) 可延迟常量：不生成指令，使用者直接当立即数
         if fused_slot < 0 and (ins.op == "const.int" or ins.op == "const.none") and ins.dst >= 0:
-            if single_use_in_block(f, ins.dst) == 1:
+            # R51 P3：unknown dst 的常量不折叠（折叠会跳过 tag 字写入）。
+            if (f.n_tag_words > 0 and ins.dst < len(f.vtypes) and
+                    ty_is_unknown(f.vtypes[ins.dst]) == 1):
+                pass
+            elif single_use_in_block(f, ins.dst) == 1:
                 v2: int = ins.ival
                 if v2 >= -2147483648 and v2 <= 2147483647:
                     st.cv_has[ins.dst] = 1
@@ -431,6 +461,12 @@ def emit_func(st: EmitState, m: Module, f: Func) -> None:
         emit2(st, "subq", "$" + str(f.pad), "%rsp")
         cfa = 8 + 8 * f.n_saved + f.pad
         emit(st, "\t.cfi_def_cfa_offset " + str(cfa))
+    # R51 P3：tag 区清零（UNK=0 探针回退），在帧分配之后、槽清零之前
+    # （stage0 backend/block.cpp emit_body_prologue 的同一位置）。
+    w: int = 0
+    while w < f.n_tag_words:
+        emit2(st, "movq", "$0", tag_off_str(f, w))
+        w += 1
     is_param: list[int] = zero_list(f.n_named)
     for pp in f.params:
         if pp.slot >= 0 and pp.slot < f.n_named:

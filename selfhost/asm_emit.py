@@ -494,6 +494,117 @@ def rt_raw_ret(rt: str) -> int:
     return 0
 
 
+def any_tag_arg(f: Func, rt: str, v: int) -> str:
+    # backend/tag.cpp gen_any_tagged 的 arg_tag：AnyBigBinary 的 u64 操作数用
+    # -1、其余定宽整数用 1（大数运算法用定宽 tag 区分），其余按 tag_src。
+    if rt == "pa_any_big_binary":
+        t: str = f.vtypes[v] if v >= 0 and v < len(f.vtypes) else ""
+        if t == "u64":
+            return "$-1"
+        if t == "i8" or t == "i16" or t == "i32" or t == "u8" or t == "u16" or t == "u32":
+            return "$1"
+    return tag_src(f, v)
+
+
+def gen_any_tagged(st: EmitState, f: Func, ins: Inst) -> None:
+    # backend/tag.cpp gen_any_tagged（type_tags=0 口径，SysV）：
+    #   AnyArith/AnyCmp/AnyBigBinary: (op, a, tag_a, b, tag_b[, reuse])
+    #   AnyNeg/AnyInvert:             (a, tag_a[, reuse])
+    #   单操作数 AnyIsFloat/AnyToF64/AnyToI64: (a, tag_a)
+    # 返回 PaAnyPair {i64,i64} = %rax payload / %rdx tag（AnyCmp 返回 bool）。
+    rt: str = ins.rt
+    if rt == "pa_any_arith" or rt == "pa_any_cmp" or rt == "pa_any_big_binary":
+        emit2(st, "movq", src_mop(f, st, ins.uses[0]), ARG_REGS[0])
+        emit2(st, "movq", src_mop(f, st, ins.uses[1]), ARG_REGS[1])
+        emit2(st, "movq", any_tag_arg(f, rt, ins.uses[1]), ARG_REGS[2])
+        emit2(st, "movq", src_mop(f, st, ins.uses[2]), ARG_REGS[3])
+        emit2(st, "movq", any_tag_arg(f, rt, ins.uses[2]), ARG_REGS[4])
+        if rt == "pa_any_arith":
+            # any_reuse_ok：-O0（opt_<1）恒 0。
+            emit2(st, "movq", "$0", ARG_REGS[5])
+        callee: str = "pa_any_arith_t"
+        if rt == "pa_any_cmp":
+            callee = "pa_any_cmp_t"
+        elif rt == "pa_any_big_binary":
+            callee = "pa_any_big_binary_t"
+        emit1(st, "call", callee)
+        if ins.dst >= 0 and f.use_count[ins.dst] > 0:
+            d: str = dst_mop(f, st, ins.dst)
+            emit2(st, "movq", "%rax", d)
+            if rt != "pa_any_cmp" and vreg_tagged(f, ins.dst) == 1:
+                emit2(st, "movq", "%rdx", tag_mem(f, ins.dst))
+        return
+    if rt == "pa_any_neg" or rt == "pa_any_invert":
+        emit2(st, "movq", src_mop(f, st, ins.uses[0]), ARG_REGS[0])
+        emit2(st, "movq", tag_src(f, ins.uses[0]), ARG_REGS[1])
+        if rt == "pa_any_neg":
+            emit2(st, "movq", "$0", ARG_REGS[2])
+        emit1(st, "call", "pa_any_neg_t" if rt == "pa_any_neg" else "pa_any_invert_t")
+        if ins.dst >= 0 and f.use_count[ins.dst] > 0:
+            d2: str = dst_mop(f, st, ins.dst)
+            emit2(st, "movq", "%rax", d2)
+            if vreg_tagged(f, ins.dst) == 1:
+                emit2(st, "movq", "%rdx", tag_mem(f, ins.dst))
+        return
+    emit2(st, "movq", src_mop(f, st, ins.uses[0]), ARG_REGS[0])
+    emit2(st, "movq", tag_src(f, ins.uses[0]), ARG_REGS[1])
+    callee2: str = "pa_any_is_float_t"
+    if rt == "pa_any_to_f64":
+        callee2 = "pa_any_to_f64_t"
+    elif rt == "pa_any_to_i64":
+        callee2 = "pa_any_to_i64_t"
+    emit1(st, "call", callee2)
+    if ins.dst >= 0 and f.use_count[ins.dst] > 0:
+        d3: str = dst_mop(f, st, ins.dst)
+        if rt == "pa_any_to_f64":
+            move_fp(st, d3, "%xmm0")
+        else:
+            emit2(st, "movq", "%rax", d3)
+
+
+def gen_rc_unknown_tagged(st: EmitState, f: Func, ins: Inst) -> None:
+    # backend/tag.cpp gen_rc_unknown_tagged（type_tags=0 口径）：
+    #   tag==0(UNK) -> 旧 pa_rc_*_unknown（探针）；tag<3 -> 非堆标量跳过；
+    #   tag>=3 -> 堆指针，直接 pa_rc_inc/dec/temp（免探针）。
+    v: int = ins.uses[0]
+    fb: str = fresh_label(st, "rcut_fb")
+    done: str = fresh_label(st, "rcut_done")
+    emit2(st, "movq", tag_mem(f, v), "%rax")
+    emit1(st, "testq", "%rax, %rax")
+    emit1(st, "je", fb)
+    emit2(st, "cmpq", "$3", "%rax")
+    emit1(st, "jl", done)
+    emit2(st, "movq", src_mop(f, st, v), ARG_REGS[0])
+    fast: str = "pa_rc_inc"
+    if ins.rt == "pa_rc_dec_unknown":
+        fast = "pa_rc_dec"
+    elif ins.rt == "pa_rc_temp_unknown":
+        fast = "pa_rc_temp"
+    emit1(st, "call", fast)
+    emit1(st, "jmp", done)
+    emit(st, fb + ":")
+    emit2(st, "movq", src_mop(f, st, v), ARG_REGS[0])
+    emit1(st, "call", ins.rt)
+    emit(st, done + ":")
+
+
+def emit_call_dst_tag(st: EmitState, f: Func, ins: Inst) -> None:
+    # backend/tag.cpp emit_call_dst_tag：调用返回的 unknown dst 落 tag
+    # （AnyFromF64 -> FBOX(3)、StrAny -> STR(4)，其余 UNK 探针回退）。
+    if ins.dst < 0 or ins.dst >= f.nv:
+        return
+    if f.use_count[ins.dst] == 0:
+        return
+    if vreg_tagged(f, ins.dst) == 0:
+        return
+    t: int = 0
+    if ins.rt == "pa_any_from_f64":
+        t = 3
+    elif ins.rt == "pa_str_any":
+        t = 4
+    emit_tag_imm(st, f, ins.dst, t)
+
+
 def gen_call_rt(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     if ins.rt == "pa_rc_inc":
         emit_inc(st, f, ins.uses[0])
@@ -514,6 +625,12 @@ def gen_call_rt(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     # 单实参进 %rdi，void 返回；-O0 tags 关闭时就是一条直调）。
     if (ins.rt == "pa_rc_inc_unknown" or ins.rt == "pa_rc_dec_unknown" or
             ins.rt == "pa_rc_temp_unknown"):
+        # R51 P3：tag 判别内联（stage0 backend/call_rc.cpp gen_rc_inline →
+        # gen_rc_unknown_tagged）：tag==0 回退探针；tag 3..5/>=8 直接调
+        # pa_rc_inc/dec/temp；type_tags=0 时 1..2 非堆跳过。
+        if vreg_tagged(f, ins.uses[0]) == 1:
+            gen_rc_unknown_tagged(st, f, ins)
+            return
         emit2(st, "movq", src_mop(f, st, ins.uses[0]), ARG_REGS[0])
         emit1(st, "call", ins.rt)
         return
@@ -608,6 +725,19 @@ def gen_call_rt(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
             dd0: str = dst_mop(f, st, ins.dst)
             move_fp(st, dd0, "%xmm0")
             return
+    # R51 P3：unknown 域动态算子改发 tag 版（stage0 backend/call_inst.cpp 的
+    # P3 拦截；tag 从平行 tag 区/静态类型装填，双字返回 %rax/%rdx）。
+    if m.tags_on == 1:
+        if (ins.rt == "pa_any_arith" or ins.rt == "pa_any_cmp" or
+                ins.rt == "pa_any_neg" or ins.rt == "pa_any_big_binary" or
+                ins.rt == "pa_any_invert"):
+            gen_any_tagged(st, f, ins)
+            return
+        if (len(ins.uses) == 1 and vreg_tagged(f, ins.uses[0]) == 1 and
+                (ins.rt == "pa_any_is_float" or ins.rt == "pa_any_to_f64" or
+                 ins.rt == "pa_any_to_i64")):
+            gen_any_tagged(st, f, ins)
+            return
     if is_print_rt(ins.rt) == 1 or rt_is_generic(ins.rt) == 1:
         callee: str = ins.rt
         # R37 G11：dict[str, 标量] 的取/写/存在性走 _str 快入口。
@@ -642,6 +772,7 @@ def gen_call_rt(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
                     move_fp(st, d, "%xmm0")
                 elif d != "%rax":
                     emit2(st, "movq", "%rax", d)
+                emit_call_dst_tag(st, f, ins)
         return
     # R45 网关：native 模块成员调用（pa_math_*/pa_os_*/pa_os_path_*/pa_time_*/
     # pa_random_*/pa_net_*/pa_sys_*）—— SysV：double 实参按序进 %xmm0..，其余
@@ -677,6 +808,7 @@ def gen_call_rt(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
                     move_fp(st, nd, "%xmm0")
                 elif nd != "%rax":
                     emit2(st, "movq", "%rax", nd)
+                emit_call_dst_tag(st, f, ins)
         return
     fail("unsupported call.rt: " + ins.rt)
 
