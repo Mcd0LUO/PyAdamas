@@ -484,6 +484,16 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             if mv == 2:
                 unsup("import " + MOD_RES_M[0] + " member " + MOD_RES_N[0] +
                       " (模块成员表未建模)")
+            # R46：纯 Python stdlib 源模块成员（模块编译管线，pymod_attr_resolve）。
+            pv: int = pymod_attr_resolve(n)
+            if pv == 1:
+                unsup("import " + PY_RES_M[0] + " member " + PY_RES_N[0] +
+                      " must be called (函数值未建模)")
+            if pv == 2:
+                return pymod_member_ty_text(PY_RES_M[0], PY_RES_N[0])
+            if pv == 3:
+                unsup("import " + PY_RES_M[0] + " member " + PY_RES_N[0] +
+                      " (模块成员表未建模)")
             if is_sys_mod(n.kids[0]) == 1:
                 if attr == "argv":
                     return "list[str]"
@@ -565,6 +575,16 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 return rty
             if mv == 2:
                 unsup("import " + MOD_RES_M[0] + " member " + MOD_RES_N[0] +
+                      " (模块成员表未建模)")
+            # R46：纯 Python stdlib 源模块成员调用。
+            pv2: int = pymod_attr_resolve(fn0)
+            if pv2 == 1:
+                return pymod_ret_ty_text(PY_RES_M[0], PY_RES_N[0])
+            if pv2 == 2:
+                unsup("import " + PY_RES_M[0] + " member " + PY_RES_N[0] +
+                      " 不可调用 (常量)")
+            if pv2 == 3:
+                unsup("import " + PY_RES_M[0] + " member " + PY_RES_N[0] +
                       " (模块成员表未建模)")
             attr0: str = method_attr_name(fn0)
             if is_sys_mod(fn0.kids[0]) == 1:
@@ -886,6 +906,16 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             if mv == 2:
                 unsup("import " + MOD_RES_M[0] + " member " + MOD_RES_N[0] +
                       " (模块成员表未建模)")
+            # R46：纯 Python stdlib 源模块常量（extern 全局 load.global）。
+            pv3: int = pymod_attr_resolve(n)
+            if pv3 == 1:
+                unsup("import " + PY_RES_M[0] + " member " + PY_RES_N[0] +
+                      " must be called (函数值未建模)")
+            if pv3 == 2:
+                return pymod_gen_const(m, f, PY_RES_M[0], PY_RES_N[0])
+            if pv3 == 3:
+                unsup("import " + PY_RES_M[0] + " member " + PY_RES_N[0] +
+                      " (模块成员表未建模)")
             if is_sys_mod(n.kids[0]) == 1:
                 if attr == "argv":
                     # 借用全局 argv 列表（不进临时栈）。
@@ -1013,5 +1043,4 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         return gen_dict_literal(m, f, env, n)
     unsup("expression kind " + k)
     return 0
-
 

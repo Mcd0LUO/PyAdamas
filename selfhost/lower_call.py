@@ -343,6 +343,17 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if mv == 2:
             unsup("import " + MOD_RES_M[0] + " member " + MOD_RES_N[0] +
                   " (模块成员表未建模)")
+        # R46：纯 Python stdlib 源模块成员调用（模块编译管线：extern 全局
+        # 函数值 + 间接 call，默认实参在调用点补 const）。
+        pv: int = pymod_attr_resolve(fn0)
+        if pv == 1:
+            return pymod_call(m, f, env, n, PY_RES_M[0], PY_RES_N[0])
+        if pv == 2:
+            unsup("import " + PY_RES_M[0] + " member " + PY_RES_N[0] +
+                  " 不可调用 (常量)")
+        if pv == 3:
+            unsup("import " + PY_RES_M[0] + " member " + PY_RES_N[0] +
+                  " (模块成员表未建模)")
         attr: str = fn0.head[11:len(fn0.head) - 1]
         if is_sys_mod(fn0.kids[0]) == 1:
             if attr == "exit":
@@ -943,5 +954,4 @@ def collect_global_names(stmts: list[Node], out: list[str]) -> None:
                 j += 1
             collect_global_names(st.elsebody, out)
         i += 1
-
 

@@ -146,6 +146,9 @@ class Module:
         self.bigs: list[str] = []
         # IR dump 的 global 行带类型（big 判定需要；stage0 mentions_big 口径）。
         self.global_tys: list[str] = []
+        # R46：import.module 的模块名池（IR dump 不含模块名；canonical 路径由
+        # lower 的 pymod_import_pool() 在进程内传入，下标 = import.module 的 imm）。
+        self.imports: list[str] = []
         self.funcs: list[Func] = funcs
         self.srcpath: str = ""
         self.defnames: list[str] = []
@@ -791,5 +794,4 @@ def imp_src_sort(ns: list[str]) -> list[str]:
         out[j] = ns[i]
         i += 1
     return out
-
 

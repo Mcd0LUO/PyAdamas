@@ -1032,6 +1032,9 @@ def compile_canonical(srcpath: str, outpath: str, stats: bool) -> int:
     m: Module = parse_ir(irpath)
     # R39 G10：IR dump 不含 big 十进制池，由 lower 在进程内交出。
     m.bigs = lower_big_pool()
+    # R46：IR dump 不含 imports 表，由 lower 的 pymod 管线在进程内交出
+    #（import.module 的 imm 是池下标；asm 侧据此发 init/ready 符号地址）。
+    m.imports = pymod_import_pool()
     s: Src = parse_ir_source(srcpath)
     # R42：类布局以 lower 的 CLASSES 为准（与 IR 的 field 偏移同一口径）。
     # parse_ir_source 的类字段/类型是对源码文本的重扫近似：R41 引入隐式字段

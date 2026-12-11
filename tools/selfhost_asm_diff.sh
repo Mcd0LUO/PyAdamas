@@ -85,6 +85,9 @@ export PYADAMAS_EXIT_DEC_ELIDE=0
 # 固定开；「x % C 直接查表」形态（I2S_RANGE）未复刻，固定关以保证 ref 确定。
 export PYADAMAS_STR_INT_INLINE=1
 export PYADAMAS_I2S_RANGE=0
+# R46：P2 运行期类型标签（tag ABI）尚未在 canonical 发射器建模；固定关掉让 ref 侧
+# 走同一确定性形态（与 EXIT_DEC_ELIDE=0 同类的简化开关口径）。
+export PYADAMAS_TYPE_TAGS=0
 
 # ── 契约自检：stage0 的 IR dump 必须带源行号 ──
 PROBE=$CASE_DIR/params_add.py

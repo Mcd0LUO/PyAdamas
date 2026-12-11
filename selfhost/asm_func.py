@@ -79,9 +79,68 @@ def gen_vcall(st: EmitState, f: Func, ins: Inst) -> None:
             emit2(st, "movq", "%rax", d)
 
 
+def gen_import_module(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
+    # R46：stage0 backend/ops.cpp ImportModule：
+    #   leaq <prefix>$ready(%rip), %rdi
+    #   leaq <prefix>$init(%rip), %rsi
+    #   call pa_import_module
+    # 模块名池由 canonical 路径在进程内注入（IR dump 不含 imports 表）。
+    if ins.ival < 0 or ins.ival >= len(m.imports):
+        fail("import.module: imports pool missing (canonical path must pass it)")
+    pre: str = module_prefix(m.imports[ins.ival])
+    emit2(st, "leaq", pre + "$ready(%rip)", "%rdi")
+    emit2(st, "leaq", pre + "$init(%rip)", "%rsi")
+    emit1(st, "call", "pa_import_module")
+
+
+def gen_call_indirect(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
+    # R46：stage0 backend/call_inst.cpp gen_call（统一调用约定）：
+    # 保留 callee 到 %r11；第 i 个实参放第 i 个整型实参寄存器（浮点按位模式
+    # 先搬 %xmm15 再入整型寄存器）；%r10 = 闭包环境；xorl %eax；call *(%r11)。
+    # uses[0] = callee vreg（也是 use-def 使用）；实参从 uses[1] 起。
+    emit2(st, "movq", src_mop(f, st, ins.uses[0]), "%r11")
+    i: int = 0
+    while i + 1 < len(ins.uses):
+        u: int = ins.uses[i + 1]
+        uty: str = ""
+        if u >= 0 and u < len(f.vtypes):
+            uty = f.vtypes[u]
+        if i >= 6:
+            # 寄存器用完的实参落出参区：out_base(0) + (i-6)*8（stage0
+            # call_inst.cpp 的栈实参路径；%r10 当搬运 scratch）。
+            emit2(st, "movq", src_mop(f, st, u), "%r10")
+            emit2(st, "movq", "%r10", str((i - 6) * 8) + "(%rsp)")
+        elif is_fp_ty(uty) == 1:
+            emit2(st, "movq", src_mop(f, st, u), "%xmm15")
+            emit2(st, "movq", "%xmm15", ARG_REGS[i])
+        else:
+            emit2(st, "movq", src_mop(f, st, u), ARG_REGS[i])
+        i += 1
+    emit2(st, "movq", "%r11", "%r10")
+    emit1(st, "xorl", "%eax, %eax")
+    emit1(st, "call", "*(%r11)")
+    if ins.dst >= 0 and f.use_count[ins.dst] > 0:
+        dty: str = ""
+        if ins.dst < len(f.vtypes):
+            dty = f.vtypes[ins.dst]
+        d: str = dst_mop(f, st, ins.dst)
+        if is_fp_ty(dty) == 1:
+            emit2(st, "movq", "%rax", "%xmm0")
+            move_fp(st, d, "%xmm0")
+        else:
+            move_to(st, d, "%rax")
+
+
 def gen_inst(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     if ins.op == "const.int" or ins.op == "const.none":
         gen_const(st, f, ins)
+    elif ins.op == "import.module":
+        # R46：pa_import_module(&ready, &init)（stage0 backend/ops.cpp ImportModule）。
+        gen_import_module(st, m, f, ins)
+    elif ins.op == "call":
+        # R46：函数值间接调用（跨模块导入函数）：统一调用约定（all-int regs，
+        # 浮点按位模式搬入整型寄存器；闭包环境 %r10 = callee）。
+        gen_call_indirect(st, m, f, ins)
     elif ins.op == "const.float":
         gen_const_float(st, f, ins)
     elif ins.op == "convert":
@@ -705,5 +764,3 @@ def field_heap_of(m: Module, t: str) -> int:
         i += 1
     fail("class field type not modeled: " + t)
     return 0
-
-

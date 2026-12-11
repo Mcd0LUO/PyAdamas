@@ -49,6 +49,9 @@ ENV.update({
     'PYADAMAS_STG_FWD': '0', 'PYADAMAS_LEN_CMP': '0', 'PYADAMAS_IDX_FAST': '0',
     'PYADAMAS_RA_SLOTALIAS': '0', 'PYADAMAS_EXIT_DEC_ELIDE': '0',
     'PYADAMAS_STR_INT_INLINE': '1', 'PYADAMAS_I2S_RANGE': '0',
+    # R46：P2 运行期类型标签（tag ABI）尚未在 canonical 发射器建模；固定关掉让
+    # ref 走同一确定性形态（与 EXIT_DEC_ELIDE=0 同类的简化开关口径）。
+    'PYADAMAS_TYPE_TAGS': '0',
 })
 
 # 拼接顺序的唯一来源 = tools/selfhost_manifest.py（R43 splitall 后 selfhost 全量拆段，
