@@ -103,7 +103,8 @@ C++ 在 inline#2 之后的 `self_unroll` 是独立 pass，本轮不移植）。
 |---|---|
 | check_size（`bash tests/check_size.sh`） | 通过（opt_inline.py 1185 ≤ 1200；其余文件未新增超限） |
 | stage1 分层（`bash tools/selfhost_stage1_frontend.sh --require-stage1`） | **6/6 ACCEPT，stage1-full 达成**（L5_full 接受；L5 canonical 基线 ref_ok=404/404 accepted=404 ir=404 asm=404；全口径 all_ok=True） |
-| stage2 fixed-point（`bash tools/checkall.sh --fixedpoint`，PYADAMAS_BIN=主仓 build/lead） | **PASS**：P1==P2（2,607,766 行逐字节）、stage2==stage3、行为等价 16/16；129.99s |
-| canonical 404 默认路径 | IR+asm 404/404 逐字节 |
+| stage2 fixed-point（`bash tools/checkall.sh --fixedpoint`，PYADAMAS_BIN=主仓 build/lead） | **PASS**：P1==P2（2,641,619 行逐字节）、stage2==stage3、行为等价 16/16；133.13s |
+| canonical 404 默认路径 | IR+asm 404/404 逐字节（rebase 后复跑：零回归/双实现/oracle 各 404/404） |
+| split_check（`python3 tools/selfhost_split_check.py`） | OK（rebase 到 `e3444026` 后 6 组逐字节；pa_compiler 组后置改动指纹按实跑重算 = `cee1a806cc649b75`） |
 | manifest | `tools/selfhost_manifest.py` opt 组 = fold -> licm -> bce -> ilv -> inline（唯一拼接来源；L5 splice 已含 opt_inline.py） |
 
