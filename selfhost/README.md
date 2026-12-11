@@ -52,7 +52,7 @@ R43 把 `selfhost/` 全部 `.py` 纳入与 `src/` 相同的**单文件 <=1200 �
 | 脱糖 | 1-2 | `desugar.py` 670 -> `desugar_class.py` 1133 |
 | 类型检查 | 1-5 | `typecheck.py` 1075 -> `tc_decl.py` 1176 -> `tc_stmt.py` 1173 -> `tc_expr.py` 975 -> `tc_main.py` 812 |
 | asm（IR->asm） | 1-8 | `asm_parse_meta.py` 795 -> `asm_parse.py` 787 -> `asm_sort.py` 232 -> `asm_analysis.py` 1011 -> `asm_emit_alu.py` 1126 -> `asm_emit.py` 733 -> `asm_func.py` 709 -> `asm.py` 751 |
-| lower（AST->IR） | 1-8 | `lower_base.py` 898 -> `lower_ir.py` 868 -> `lower_import.py` 970 -> `lower_expr.py` 975 -> `lower_op.py` 863 -> `lower_call.py` 937 -> `lower_stmt.py` 1056 -> `lower_mod.py` 1061 |
+| lower（AST->IR） | 1-9 | `lower_base.py` 898 -> `lower_ir.py` 868 -> `lower_import.py` 970 -> `lower_native.py` 710（R45 网关：native 模块成员表 + import/from-import 降级） -> `lower_expr.py` 1017 -> `lower_op.py` 863 -> `lower_call.py` 947 -> `lower_stmt.py` 1056 -> `lower_mod.py` 1116 |
 | 优化 pass（R44，opt-in） | 1 | `opt_fold.py` 439（IR 文本 fold+DCE；`pa_compiler --opt=fold`，默认关） |
 | 驱动 | 1-3 | `pc_base.py` 377 -> `pc_native.py` 1077 -> `pa_compiler.py` 1153 |
 

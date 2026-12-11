@@ -398,17 +398,45 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         unsup("statement " + n.head)
     if k == "LEAF":
         if n.head[0:7] == "Import ":
-            # `import sys` 只是名字声明：stage0 -O0 IR 不发指令（语句级 mark
-            # vreg 空洞仍消耗一个）。其它模块未建模 → fail-closed。
-            if n.head == "Import sys":
-                return
-            # R41 L5：`import time` 同 sys 只是名字声明（time.perf_counter 由
-            # lower_expr 的 native 调用映射发射）。
-            if n.head == "Import time":
-                return
-            unsup("import " + n.head[7:])
+            # R45 网关：native 模块 import 只是名字声明，stage0 -O0 IR 不发指令
+            #（语句级 mark vreg 空洞仍消耗一个，由 gen_stmt 统一分配）；别名/
+            # 合法性已在 mod_scan_imports 校验。非 native 模块这里再兜底一次
+            #（函数内 import 不走预扫描），保证不静默接受 import.module 形态。
+            nimp: int = mod_import_items(n.head)
+            return
         if n.head[0:11] == "ImportFrom(":
-            unsup("from-import " + n.head[11:len(n.head) - 1])
+            # R45 网关：native from-import。函数名绑定无 IR（stage0 同口径）；
+            # 常量在 import 语句处初始化模块级全局（const + store.global）。
+            mod0: str = n.head[11:len(n.head) - 1]
+            if mod0 == "":
+                unsup("from-import (relative)")
+            if mod_is_native(mod0) == 0:
+                unsup("from-import " + mod0)
+            labs0: list[str] = n.labels
+            if len(labs0) == 1:
+                if labs0[0] == "*":
+                    unsup("from-import " + mod0 + " *")
+            j0: int = 0
+            while j0 < len(labs0):
+                nm0: str = labs0[j0]
+                if mod0 == "os.path" and nm0 == "join":
+                    pass
+                elif mod_fn_row(mod0, nm0) == "":
+                    if mod_const_row(mod0, nm0) == "":
+                        unsup("from-import " + mod0 + " member " + nm0)
+                    if f.label != "__pa_main":
+                        unsup("from-import " + mod0 + " member " + nm0 +
+                              " (函数内常量导入未建模)")
+                    gv: int = mod_const_emit(m, f, mod0, nm0)
+                    gi0: int = gfind(m, nm0)
+                    if gi0 < 0:
+                        unsup("from-import " + mod0 + " member " + nm0)
+                    store_global(m, f, gi0, gv)
+                elif f.label != "__pa_main":
+                    # 函数内 from-import 函数名：stage0 无 IR（编译期别名），接受。
+                    pass
+                j0 += 1
+            return
         if n.head[0:7] == "Global ":
             # global 声明只在类型检查阶段生效：stage0 的 -O0 IR 不发射指令，但语句级
             # mark vreg 空洞仍消耗一个 vreg（与 lower/stmt.cpp 的每语句 mark 同口径）。
@@ -739,6 +767,16 @@ def scan_add_name(tg: Node, out: list[str]) -> None:
     out.append(nm)
 
 
+def scan_add_str(out: list[str], nm: str) -> None:
+    # R45 网关：from-import 绑定名占模块级全局槽（stage0 hoist_globals 同口径）。
+    i: int = 0
+    while i < len(out):
+        if out[i] == nm:
+            return
+        i += 1
+    out.append(nm)
+
+
 def scan_globals(stmts: list[Node], out: list[str]) -> None:
     i: int = 0
     while i < len(stmts):
@@ -791,13 +829,20 @@ def scan_globals(stmts: list[Node], out: list[str]) -> None:
             if foundc == 0:
                 out.append(nmc)
         elif k == "LEAF" and st.head[0:7] == "Import ":
-            # `import sys` 只是名字声明：不产生全局名（stage0 IR 的 globals
-            # 表也只有 __name__/__file__/用户全局）。其它模块 fail-closed。
-            # R41 L5：import time 同样只是名字声明，不产生全局名。
-            if st.head != "Import sys" and st.head != "Import time":
-                unsup("import " + st.head[7:])
+            # R45 网关：native 模块 import 只是名字声明，不产生全局名
+            #（stage0 IR 的 globals 表也只有 __name__/__file__/用户全局）。
+            # 非 native 模块在 mod_scan_imports 里 fail-closed。
+            pass
         elif k == "LEAF" and st.head[0:11] == "ImportFrom(":
-            unsup("from-import")
+            # R45 网关：可建模的 from-import 绑定名占模块级全局槽（stage0
+            # hoist_globals 同口径）；未建模成员不进 globals，留给 gen_stmt
+            # 在语句顺序处 fail-closed（保持首错口径）。
+            labs: list[str] = st.labels
+            j: int = 0
+            while j < len(labs):
+                if mod_glob_ty(labs[j]) != "":
+                    scan_add_str(out, labs[j])
+                j += 1
         i += 1
 
 
@@ -887,6 +932,14 @@ def setup_globals(m: IrMod, body: list[Node]) -> Env:
     i: int = 0
     while i < len(names):
         nm: str = names[i]
+        pty: str = mod_glob_ty(nm)
+        if pty != "":
+            # R45 网关：from-import native 成员的全局类型来自成员表
+            #（函数 = func(...) 文本，含默认参数 `=?` 标记）。
+            m.globals_n.append(nm)
+            m.globals_t.append(pty)
+            i += 1
+            continue
         fi: int = fn_find(m, nm)
         if cls_find(nm) >= 0:
             m.globals_n.append(nm)
@@ -1010,6 +1063,8 @@ def lower_module_ir(mod: Node, srcpath: str) -> str:
     m: IrMod = IrMod(srcpath)
     body: list[Node] = mod.kids
     cls_clear()
+    mod_native_reset()
+    mod_scan_imports(body)
     prescan_classes(body)
     precompute_funcs(m, body)
     env: Env = setup_globals(m, body)

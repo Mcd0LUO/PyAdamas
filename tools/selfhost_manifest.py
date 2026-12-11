@@ -29,8 +29,9 @@ GROUPS = collections.OrderedDict([
     ("typecheck", ["typecheck.py", "tc_decl.py", "tc_stmt.py", "tc_expr.py", "tc_main.py"]),
     ("asm", ["asm_parse_meta.py", "asm_parse.py", "asm_sort.py", "asm_analysis.py",
              "asm_emit_alu.py", "asm_emit.py", "asm_func.py", "asm.py"]),
-    ("lower", ["lower_base.py", "lower_ir.py", "lower_import.py", "lower_expr.py",
-               "lower_op.py", "lower_call.py", "lower_stmt.py", "lower_mod.py"]),
+    ("lower", ["lower_base.py", "lower_ir.py", "lower_import.py", "lower_native.py",
+               "lower_expr.py", "lower_op.py", "lower_call.py", "lower_stmt.py",
+               "lower_mod.py"]),
     # R44 optspike：IR 文本 -> IR 文本优化 pass（opt-in，默认关；opt_fold.py 自包含，
     # 只被 pa_compiler.py 的 --opt= 调用；放在 pc 组之前 = canonical 拼接顺序 lower -> opt -> pc）。
     ("opt", ["opt_fold.py"]),

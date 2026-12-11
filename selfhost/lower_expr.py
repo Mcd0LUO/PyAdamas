@@ -474,6 +474,16 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             return et
         if h[0:11] == "Attribute(.":
             attr: str = h[11:len(h) - 1]
+            # R45 网关：native 模块常量（math.pi/os.sep/sys.maxsize/...）。
+            mv: int = mod_resolve_attr(n)
+            if mv == 1:
+                if mod_const_row(MOD_RES_M[0], MOD_RES_N[0]) == "":
+                    unsup("import " + MOD_RES_M[0] + " member " +
+                          MOD_RES_N[0] + " must be called (函数值未建模)")
+                return mod_const_ty(MOD_RES_M[0], MOD_RES_N[0])
+            if mv == 2:
+                unsup("import " + MOD_RES_M[0] + " member " + MOD_RES_N[0] +
+                      " (模块成员表未建模)")
             if is_sys_mod(n.kids[0]) == 1:
                 if attr == "argv":
                     return "list[str]"
@@ -543,6 +553,19 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             unsup("call func shape")
         fn0: Node = fk[0]
         if fn0.kind == "BIN" and fn0.head[0:11] == "Attribute(.":
+            # R45 网关：native 模块成员调用（math.sqrt/os.path.exists/...）。
+            mv: int = mod_resolve_attr(fn0)
+            if mv == 1:
+                rty: str = mod_fn_ret_ty(MOD_RES_M[0], MOD_RES_N[0])
+                if rty == "":
+                    if MOD_RES_M[0] == "os.path" and MOD_RES_N[0] == "join":
+                        return IR_STR
+                    unsup("import " + MOD_RES_M[0] + " member " +
+                          MOD_RES_N[0] + " 不可调用")
+                return rty
+            if mv == 2:
+                unsup("import " + MOD_RES_M[0] + " member " + MOD_RES_N[0] +
+                      " (模块成员表未建模)")
             attr0: str = method_attr_name(fn0)
             if is_sys_mod(fn0.kids[0]) == 1:
                 if attr0 == "exit":
@@ -579,6 +602,15 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             cnm: str = head_args(fn0.head)
             if cls_find(cnm) >= 0:
                 return cnm
+            # R45 网关：from <native> import <fn> 之后的名字调用。
+            if mod_resolve_call_name(cnm) == 1:
+                nrt: str = mod_fn_ret_ty(MOD_RES_M[0], MOD_RES_N[0])
+                if nrt == "":
+                    if MOD_RES_M[0] == "os.path" and MOD_RES_N[0] == "join":
+                        return IR_STR
+                    unsup("import " + MOD_RES_M[0] + " member " +
+                          MOD_RES_N[0] + " 不可调用")
+                return nrt
             if cnm == "print":
                 return IR_NONE
             if cnm == "len" or cnm == "len_bytes":
@@ -844,6 +876,16 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             return e_index_get(m, f, base, idx, et)
         if h[0:11] == "Attribute(.":
             attr: str = h[11:len(h) - 1]
+            # R45 网关：native 模块常量折叠（math.pi/os.sep/sys.maxsize/...）。
+            mv: int = mod_resolve_attr(n)
+            if mv == 1:
+                if mod_const_row(MOD_RES_M[0], MOD_RES_N[0]) == "":
+                    unsup("import " + MOD_RES_M[0] + " member " +
+                          MOD_RES_N[0] + " must be called (函数值未建模)")
+                return mod_const_emit(m, f, MOD_RES_M[0], MOD_RES_N[0])
+            if mv == 2:
+                unsup("import " + MOD_RES_M[0] + " member " + MOD_RES_N[0] +
+                      " (模块成员表未建模)")
             if is_sys_mod(n.kids[0]) == 1:
                 if attr == "argv":
                     # 借用全局 argv 列表（不进临时栈）。

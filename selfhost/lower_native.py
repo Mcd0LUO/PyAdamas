@@ -1,0 +1,711 @@
+# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
+# 本文件：lower_native.py —— R45 新增段（无语料基线整文件；native 模块成员表 + 网关降级）。
+# 顺序契约：lower_base.py → lower_ir.py → lower_import.py → lower_native.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
+# ── R43-SPLIT-HEADER 结束 ──
+# ── R45 网关：native 模块成员表（B03 from-import + B04 import 模块）──────────
+# 背景：canonical lower 此前只认 sys/time 的少量 native 成员，`import <module>` /
+# `from <module> import ...` 一律 fail-closed（R44 语料缺口 B04 179 / B03 41）。
+# 本段把 stage0 的『声明式 native 签名』（stdlib/sigs/*.pysig）里标量可降级的
+# 成员搬成运行期数据表，并按 stage0 -O0 的 IR 形态降级：
+#   * `import <native>`：无 IR（仅名字声明；语句级 mark vreg 空洞由 gen_stmt 统一）；
+#     模块别名（`import os.path as op`）登记为编译期别名；
+#   * `from <native> import fn`：模块级全局声明（func 类型，默认参数带 `=?`），
+#     调用点发射 `call.rt pa_<mod>_<fn>(...)`（from 名不初始化，stage0 同口径）；
+#   * `from <native> import const`：全局声明 + import 语句处 const 初始化；
+#   * `<mod>.<const>`：常量折叠（const.int/float/str/bool/none）；
+#   * `<mod>.<fn>(...)`：实参按签名 coerce（int→float 发 convert）、缺省实参补
+#     字面量、堆返回进临时栈（pa_rc_temp；写槽时 retain，与 stage0 一致）。
+# 表由 stdlib/sigs/*.pysig 机械生成（只收 float/int/bool/str/bytes/None 标量面）；
+# 特殊降级成员（sys.exit、os.makedirs、re.search/findall、random.randrange 等）
+# 不进表，仍走原专用路径或 fail-closed —— 见 MOD_SPECIAL 与 gen_call 的既有分支。
+#
+# 口径要点（stage0 实测）：
+#   * import 原生模块 = 0 条 IR 指令；语句级 mark vreg 空洞由 gen_stmt 统一分配；
+#   * from-import 名**总是**占模块级全局槽（hoist_globals 同口径），函数名不初始化；
+#   * 全局类型文本：`func(float, float=?) -> float`（有默认值形参标 `=?`）。
+#
+# 覆盖的 native 模块 = stage0 builtin_module（IN import 无 import.module IR 的那些）。
+MOD_NATIVE: list[str] = [
+    "asyncio", "c", "collections", "datetime", "dylib", "json", "math",
+    "net", "operator", "os", "os.path", "pathlib", "random", "re",
+    "subprocess", "sys", "time",
+]
+
+# stage0 里由 C++ 手工装配或 lower 专路径覆盖的成员：解析时回落到原有分支
+#（sys.exit 的 int|str 分派、sys.argv/标准流、time.strftime 的 9 元组等）。
+MOD_SPECIAL: list[str] = [
+    "sys.exit", "sys.exc_info", "sys.argv", "sys.executable",
+    "sys.float_info", "sys.flags", "sys.version_info", "sys.prefix",
+    "sys.exec_prefix", "sys.path", "sys.stdin", "sys.stdout", "sys.stderr",
+]
+
+# ── 表（stdlib/sigs/*.pysig 机械生成；行格式见各函数注释）──────────────
+# MOD_CONSTS 行：mod|member|类型|编码值；编码值 c[0]：i=int(十进制)、f=float
+#（float() 可解析）、b=bool(0/1)、s=str；类型 None 时编码值为空。
+# MOD_FUNCS 行：mod|member|运行期符号|形参类型(逗号分隔)|返回类型|默认值(逗号分隔)
+# 默认值编码同上（空 = 该形参无默认值）。
+MOD_CONSTS: list[str] = [
+    "math|pi|float|f3.141592653589793",
+    "math|e|float|f2.718281828459045",
+    "math|tau|float|f6.283185307179586",
+    "os|F_OK|int|i0",
+    "os|X_OK|int|i1",
+    "os|W_OK|int|i2",
+    "os|R_OK|int|i4",
+    "os|sep|str|s/",
+    "os|linesep|str|s\n",
+    "os|name|str|sposix",
+    "os|curdir|str|s.",
+    "os|pardir|str|s..",
+    "os|altsep|None|",
+    "os|pathsep|str|s:",
+    "os|extsep|str|s.",
+    "os|devnull|str|s/dev/null",
+    "os|O_RDONLY|int|i0",
+    "os|O_WRONLY|int|i1",
+    "os|O_RDWR|int|i2",
+    "os|O_CREAT|int|i64",
+    "os|O_EXCL|int|i128",
+    "os|O_TRUNC|int|i512",
+    "os|O_APPEND|int|i1024",
+    "os|O_NONBLOCK|int|i2048",
+    "time|CLOCK_REALTIME|int|i0",
+    "time|CLOCK_MONOTONIC|int|i1",
+    "time|CLOCK_PROCESS_CPUTIME_ID|int|i2",
+    "sys|maxsize|int|i9223372036854775807",
+    "sys|platform|str|slinux",
+    "sys|api_version|int|i1013",
+    "sys|dont_write_bytecode|bool|b0",
+    "sys|version|str|s3.14.4 (pyadamas)",
+    "sys|byteorder|str|slittle",
+    "sys|maxunicode|int|i1114111",
+    "sys|hexversion|int|i51250416",
+    "re|A|int|i256",
+    "re|ASCII|int|i256",
+    "re|U|int|i32",
+    "re|UNICODE|int|i32",
+    "re|NOFLAG|int|i0",
+]
+
+MOD_FUNCS: list[str] = [
+    "math|sqrt|pa_math_sqrt|float|float|",
+    "math|fabs|pa_math_fabs|float|float|",
+    "math|sin|pa_math_sin|float|float|",
+    "math|cos|pa_math_cos|float|float|",
+    "math|tan|pa_math_tan|float|float|",
+    "math|log|pa_math_log_base|float,float|float|,f0.0",
+    "math|log2|pa_math_log2|float|float|",
+    "math|log10|pa_math_log10|float|float|",
+    "math|exp|pa_math_exp|float|float|",
+    "math|degrees|pa_math_degrees|float|float|",
+    "math|radians|pa_math_radians|float|float|",
+    "math|acos|pa_math_acos|float|float|",
+    "math|asin|pa_math_asin|float|float|",
+    "math|atan|pa_math_atan|float|float|",
+    "math|acosh|pa_math_acosh|float|float|",
+    "math|asinh|pa_math_asinh|float|float|",
+    "math|atanh|pa_math_atanh|float|float|",
+    "math|cbrt|pa_math_cbrt|float|float|",
+    "math|cosh|pa_math_cosh|float|float|",
+    "math|sinh|pa_math_sinh|float|float|",
+    "math|tanh|pa_math_tanh|float|float|",
+    "math|exp2|pa_math_exp2|float|float|",
+    "math|expm1|pa_math_expm1|float|float|",
+    "math|log1p|pa_math_log1p|float|float|",
+    "math|erf|pa_math_erf|float|float|",
+    "math|erfc|pa_math_erfc|float|float|",
+    "math|gamma|pa_math_gamma|float|float|",
+    "math|lgamma|pa_math_lgamma|float|float|",
+    "math|ulp|pa_math_ulp|float|float|",
+    "math|floor|pa_math_floor|float|int|",
+    "math|ceil|pa_math_ceil|float|int|",
+    "math|trunc|pa_math_trunc|float|int|",
+    "math|isnan|pa_math_isnan|float|bool|",
+    "math|isinf|pa_math_isinf|float|bool|",
+    "math|isfinite|pa_math_isfinite|float|bool|",
+    "math|pow|pa_math_pow|float,float|float|,",
+    "math|fmod|pa_math_fmod|float,float|float|,",
+    "math|atan2|pa_math_atan2|float,float|float|,",
+    "math|hypot|pa_math_hypot|float,float|float|,",
+    "math|copysign|pa_math_copysign|float,float|float|,",
+    "math|nextafter|pa_math_nextafter|float,float|float|,",
+    "math|remainder|pa_math_remainder|float,float|float|,",
+    "math|factorial|pa_math_factorial|int|int|",
+    "math|isqrt|pa_math_isqrt|int|int|",
+    "math|gcd|pa_math_gcd|int,int|int|,",
+    "math|lcm|pa_math_lcm|int,int|int|,",
+    "math|comb|pa_math_comb|int,int|int|,",
+    "math|perm|pa_math_perm|int,int|int|,",
+    "math|ldexp|pa_math_ldexp|float,int|float|,",
+    "math|fma|pa_math_fma|float,float,float|float|,,",
+    "math|isclose|pa_math_isclose|float,float,float,float|bool|,,f1e-09,f0.0",
+    "os|getcwd|pa_os_getcwd||str|",
+    "os|cpu_count|pa_os_cpu_count||int|",
+    "os|getpid|pa_os_getpid||int|",
+    "os|getuid|pa_os_getuid||int|",
+    "os|geteuid|pa_os_geteuid||int|",
+    "os|getppid|pa_os_getppid||int|",
+    "os|mkdir|pa_os_mkdir|str|None|",
+    "os|rmdir|pa_os_rmdir|str|None|",
+    "os|remove|pa_os_remove|str|None|",
+    "os|unlink|pa_os_remove|str|None|",
+    "os|chdir|pa_os_chdir|str|None|",
+    "os|rename|pa_os_rename|str,str|None|,",
+    "os|chmod|pa_os_chmod|str,int|None|,",
+    "os|access|pa_os_access|str,int|bool|,",
+    "os|system|pa_os_system|str|int|",
+    "os|close|pa_os_close|int|None|",
+    "os|open|pa_os_open|str,int,int|int|,,i511",
+    "os|read|pa_os_read|int,int|bytes|,",
+    "os|write|pa_os_write|int,bytes|int|,",
+    "os|lseek|pa_os_lseek|int,int,int|int|,,",
+    "os|dup|pa_os_dup|int|int|",
+    "os|urandom|pa_os_urandom|int|bytes|",
+    "os|strerror|pa_os_strerror|int|str|",
+    "os|replace|pa_os_rename|str,str|None|,",
+    "os.path|exists|pa_os_path_exists|str|bool|",
+    "os.path|isdir|pa_os_path_isdir|str|bool|",
+    "os.path|isfile|pa_os_path_isfile|str|bool|",
+    "os.path|islink|pa_os_path_islink|str|bool|",
+    "os.path|basename|pa_os_path_basename|str|str|",
+    "os.path|dirname|pa_os_path_dirname|str|str|",
+    "os.path|normpath|pa_os_path_normpath|str|str|",
+    "os.path|abspath|pa_os_path_abspath|str|str|",
+    "os.path|relpath|pa_os_path_relpath|str,str|str|,s.",
+    "os.path|expanduser|pa_os_path_expanduser|str|str|",
+    "os.path|realpath|pa_os_path_realpath|str|str|",
+    "os.path|samefile|pa_os_path_samefile|str,str|bool|,",
+    "os.path|getsize|pa_os_path_getsize|str|int|",
+    "os.path|getmtime|pa_os_path_getmtime|str|float|",
+    "time|time|pa_time_time||float|",
+    "time|monotonic|pa_time_monotonic||float|",
+    "time|perf_counter|pa_time_perf_counter||float|",
+    "time|sleep|pa_time_sleep|float|None|",
+    "time|time_ns|pa_time_time_ns||int|",
+    "time|monotonic_ns|pa_time_monotonic_ns||int|",
+    "time|perf_counter_ns|pa_time_perf_counter_ns||int|",
+    "time|process_time|pa_time_process_time||float|",
+    "sys|intern|pa_sys_intern|str|str|",
+    "sys|getrecursionlimit|pa_sys_getrecursionlimit||int|",
+    "sys|setrecursionlimit|pa_sys_setrecursionlimit|int|int|",
+    "random|random|pa_random_gnext||float|",
+    "random|randint|pa_random_grandint|int,int|int|,",
+    "random|uniform|pa_random_guniform|float,float|float|,",
+    "random|seed|pa_random_gseed|int|None|i-9223372036854775808",
+    "random|normalvariate|pa_random_gnormalvariate|float,float|float|f0.0,f1.0",
+    "random|gammavariate|pa_random_ggammavariate|float,float|float|,",
+    "random|betavariate|pa_random_gbetavariate|float,float|float|,",
+    "random|lognormvariate|pa_random_glognormvariate|float,float|float|,",
+    "random|paretovariate|pa_random_gparetovariate|float|float|",
+    "random|weibullvariate|pa_random_gweibullvariate|float,float|float|,",
+    "random|randbytes|pa_random_randbytes|int|bytes|",
+    "net|socket|pa_net_socket||int|",
+    "net|socket_dgram|pa_net_socket_dgram||int|",
+    "net|sendto|pa_net_sendto|int,bytes,str,int|int|,,,",
+    "net|resolve|pa_net_resolve|str|str|",
+    "net|gethostname|pa_net_gethostname||str|",
+    "net|getpeername_host|pa_net_getpeername_host|int|str|",
+    "net|getsockname_host|pa_net_getsockname_host|int|str|",
+    "net|setsockopt_int|pa_net_setsockopt_int|int,int,int,int|None|,,,",
+    "net|getsockopt_int|pa_net_getsockopt_int|int,int,int|int|,,",
+    "net|bind|pa_net_bind|int,str,int|None|,,",
+    "net|listen|pa_net_listen|int,int|None|,i128",
+    "net|accept|pa_net_accept|int|int|",
+    "net|connect|pa_net_connect|int,str,int|None|,,",
+    "net|send|pa_net_send|int,bytes|int|,",
+    "net|send_all|pa_net_send_all|int,bytes|int|,",
+    "net|recv|pa_net_recv|int,int|bytes|,",
+    "net|close|pa_net_close|int|None|",
+    "net|shutdown|pa_net_shutdown|int,int|None|,",
+    "net|set_nonblocking|pa_net_set_nonblocking|int,bool|None|,",
+    "net|getsockname_port|pa_net_getsockname_port|int|int|",
+    "net|wait_readable|pa_net_wait_readable|int,int|bool|,i-1",
+    "net|wait_writable|pa_net_wait_writable|int,int|bool|,i-1",
+]
+
+# 解析结果暂存（列表形式避免 tuple；与 CLASSES 等全局表同风格）。
+MOD_RES_M: list[str] = []
+MOD_RES_N: list[str] = []
+MOD_ITEM_M: list[str] = []
+MOD_ITEM_N: list[str] = []
+MOD_IMP_FN_N: list[str] = []
+MOD_IMP_FN_M: list[str] = []
+MOD_IMP_FN_F: list[str] = []
+MOD_ALIAS_N: list[str] = []
+MOD_ALIAS_M: list[str] = []
+MOD_GLOB_N: list[str] = []
+MOD_GLOB_T: list[str] = []
+
+
+def mod_row_parts(row: str) -> list[str]:
+    # 按 '|' 切行（表内字段不含 '|'；字符串值里的 | 已在生成时排除）。
+    parts: list[str] = []
+    cur: str = ""
+    i: int = 0
+    while i < len(row):
+        c: str = row[i]
+        if c == "|":
+            parts.append(cur)
+            cur = ""
+        else:
+            cur += c
+        i += 1
+    parts.append(cur)
+    return parts
+
+
+def mod_split(s: str, sep: str) -> list[str]:
+    out: list[str] = []
+    cur: str = ""
+    i: int = 0
+    while i < len(s):
+        c: str = s[i]
+        if c == sep:
+            out.append(cur)
+            cur = ""
+        else:
+            cur += c
+        i += 1
+    out.append(cur)
+    return out
+
+
+def mod_csv(s: str) -> list[str]:
+    # 逗号分隔字段（空串 = 空列表：无默认值时与「全空」区分由调用点处理）。
+    out: list[str] = []
+    if s == "":
+        return out
+    return mod_split(s, ",")
+
+
+def mod_is_native(nm: str) -> int:
+    i: int = 0
+    while i < len(MOD_NATIVE):
+        if MOD_NATIVE[i] == nm:
+            return 1
+        i += 1
+    return 0
+
+
+def mod_member_special(mod: str, member: str) -> int:
+    key: str = mod + "." + member
+    i: int = 0
+    while i < len(MOD_SPECIAL):
+        if MOD_SPECIAL[i] == key:
+            return 1
+        i += 1
+    return 0
+
+
+def mod_fn_row(mod: str, member: str) -> str:
+    i: int = 0
+    while i < len(MOD_FUNCS):
+        ps: list[str] = mod_row_parts(MOD_FUNCS[i])
+        if ps[0] == mod and ps[1] == member:
+            return MOD_FUNCS[i]
+        i += 1
+    return ""
+
+
+def mod_const_row(mod: str, member: str) -> str:
+    i: int = 0
+    while i < len(MOD_CONSTS):
+        ps: list[str] = mod_row_parts(MOD_CONSTS[i])
+        if ps[0] == mod and ps[1] == member:
+            return MOD_CONSTS[i]
+        i += 1
+    return ""
+
+
+def mod_ty_of(s: str) -> str:
+    if s == "float":
+        return IR_FLOAT
+    if s == "int":
+        return IR_INT
+    if s == "bool":
+        return IR_BOOL
+    if s == "str":
+        return IR_STR
+    if s == "bytes":
+        return "bytes"
+    return IR_NONE
+
+
+def mod_alias_add(bind: str, mod: str) -> None:
+    i: int = 0
+    while i < len(MOD_ALIAS_N):
+        if MOD_ALIAS_N[i] == bind:
+            MOD_ALIAS_M[i] = mod
+            return
+        i += 1
+    MOD_ALIAS_N.append(bind)
+    MOD_ALIAS_M.append(mod)
+
+
+def mod_alias_find(bind: str) -> str:
+    i: int = 0
+    while i < len(MOD_ALIAS_N):
+        if MOD_ALIAS_N[i] == bind:
+            return MOD_ALIAS_M[i]
+        i += 1
+    return ""
+
+
+def mod_glob_add(nm: str, ty: str) -> None:
+    i: int = 0
+    while i < len(MOD_GLOB_N):
+        if MOD_GLOB_N[i] == nm:
+            MOD_GLOB_T[i] = ty
+            return
+        i += 1
+    MOD_GLOB_N.append(nm)
+    MOD_GLOB_T.append(ty)
+
+
+def mod_glob_ty(nm: str) -> str:
+    i: int = 0
+    while i < len(MOD_GLOB_N):
+        if MOD_GLOB_N[i] == nm:
+            return MOD_GLOB_T[i]
+        i += 1
+    return ""
+
+
+def mod_imp_fn_find(bind: str) -> int:
+    i: int = 0
+    while i < len(MOD_IMP_FN_N):
+        if MOD_IMP_FN_N[i] == bind:
+            return 1
+        i += 1
+    return 0
+
+
+def mod_native_reset() -> None:
+    while len(MOD_RES_M) > 0:
+        MOD_RES_M.pop()
+        MOD_RES_N.pop()
+    while len(MOD_ITEM_M) > 0:
+        MOD_ITEM_M.pop()
+        MOD_ITEM_N.pop()
+    while len(MOD_IMP_FN_N) > 0:
+        MOD_IMP_FN_N.pop()
+        MOD_IMP_FN_M.pop()
+        MOD_IMP_FN_F.pop()
+    while len(MOD_ALIAS_N) > 0:
+        MOD_ALIAS_N.pop()
+        MOD_ALIAS_M.pop()
+    while len(MOD_GLOB_N) > 0:
+        MOD_GLOB_N.pop()
+        MOD_GLOB_T.pop()
+
+
+def mod_func_ty_text(row: str) -> str:
+    # from-import native 函数的全局类型文本：stage0 的 func(...) 带默认值标记 `=?`。
+    ps: list[str] = mod_row_parts(row)
+    params: list[str] = mod_csv(ps[3])
+    defs: list[str] = mod_csv(ps[5])
+    s: str = "func("
+    i: int = 0
+    while i < len(params):
+        if i > 0:
+            s += ", "
+        s += mod_ty_of(params[i])
+        if i < len(defs):
+            if defs[i] != "":
+                s += "=?"
+        i += 1
+    s += ") -> "
+    s += mod_ty_of(ps[4])
+    return s
+
+
+def mod_default_emit(m: IrMod, f: IrFn, ty: str, enc: str) -> int:
+    # 缺省实参 / 常量初始化：按编码值发射与 stage0 完全相同的 const 指令。
+    if ty == IR_FLOAT:
+        return e_const_float(m, f, float(enc[1:len(enc)]))
+    if ty == IR_INT:
+        return e_const_int(m, f, int(enc[1:len(enc)]))
+    if ty == IR_BOOL:
+        bv: int = 0
+        if enc == "b1":
+            bv = 1
+        return e_const_bool(m, f, bv)
+    if ty == IR_STR:
+        return e_const_str(m, f, intern_str(m, enc[1:len(enc)]))
+    return e_const_none(m, f)
+
+
+def mod_const_emit(m: IrMod, f: IrFn, mod: str, member: str) -> int:
+    row: str = mod_const_row(mod, member)
+    if row == "":
+        unsup("import " + mod + " member " + member + " (模块成员表未建模)")
+    ps: list[str] = mod_row_parts(row)
+    return mod_default_emit(m, f, mod_ty_of(ps[2]), ps[3])
+
+
+def mod_const_ty(mod: str, member: str) -> str:
+    row: str = mod_const_row(mod, member)
+    if row == "":
+        return ""
+    ps: list[str] = mod_row_parts(row)
+    return mod_ty_of(ps[2])
+
+
+def mod_fn_ret_ty(mod: str, member: str) -> str:
+    row: str = mod_fn_row(mod, member)
+    if row == "":
+        return ""
+    ps: list[str] = mod_row_parts(row)
+    return mod_ty_of(ps[4])
+
+
+def mod_node_module(n: Node) -> str:
+    # 把 `os` / `os.path` 形态的模块引用解析成模块名（依赖 import 别名表）。
+    if n.kind == "LEAF" and n.head[0:5] == "Name(":
+        return mod_alias_find(head_args(n.head))
+    if n.kind == "BIN" and n.head[0:11] == "Attribute(.":
+        base: str = mod_node_module(n.kids[0])
+        if base == "":
+            return ""
+        sub: str = base + "." + n.head[11:len(n.head) - 1]
+        if mod_is_native(sub) == 1:
+            return sub
+    return ""
+
+
+def mod_resolve_attr(n: Node) -> int:
+    # Attribute 节点解析：0=不是 native 模块成员（回落原路径）、1=命中本表、
+    # 2=模块已识别但该成员未建模（fail-closed，错误归 B04 模块成员表）。
+    if n.kind != "BIN" or n.head[0:11] != "Attribute(.":
+        return 0
+    mod: str = mod_node_module(n.kids[0])
+    if mod == "":
+        return 0
+    nm: str = n.head[11:len(n.head) - 1]
+    if mod_member_special(mod, nm) == 1:
+        return 0
+    while len(MOD_RES_M) > 0:
+        MOD_RES_M.pop()
+        MOD_RES_N.pop()
+    MOD_RES_M.append(mod)
+    MOD_RES_N.append(nm)
+    if mod_fn_row(mod, nm) != "":
+        return 1
+    if mod_const_row(mod, nm) != "":
+        return 1
+    if mod == "os.path" and nm == "join":
+        return 1
+    return 2
+
+
+def mod_resolve_call_name(cnm: str) -> int:
+    i: int = 0
+    while i < len(MOD_IMP_FN_N):
+        if MOD_IMP_FN_N[i] == cnm:
+            while len(MOD_RES_M) > 0:
+                MOD_RES_M.pop()
+                MOD_RES_N.pop()
+            MOD_RES_M.append(MOD_IMP_FN_M[i])
+            MOD_RES_N.append(MOD_IMP_FN_F[i])
+            return 1
+        i += 1
+    return 0
+
+
+def mod_import_items(h: str) -> int:
+    # `Import a as b, c` 头解析：填 MOD_ITEM_M（模块名）/MOD_ITEM_N（绑定名），
+    # 返回条目数；非 native 模块 / 无 as 的点号导入在这里 fail-closed。
+    while len(MOD_ITEM_M) > 0:
+        MOD_ITEM_M.pop()
+        MOD_ITEM_N.pop()
+    tokens: list[str] = mod_split(h[7:].replace(",", " "), " ")
+    toks: list[str] = []
+    i0: int = 0
+    while i0 < len(tokens):
+        if tokens[i0] != "":
+            toks.append(tokens[i0])
+        i0 += 1
+    i: int = 0
+    while i < len(toks):
+        mname: str = toks[i]
+        bind: str = mname
+        if i + 2 < len(toks):
+            if toks[i + 1] == "as":
+                bind = toks[i + 2]
+                i += 2
+        if bind == mname:
+            if mname.find(".") >= 0:
+                unsup("import " + mname)
+        if mod_is_native(mname) == 0:
+            unsup("import " + mname)
+        MOD_ITEM_M.append(mname)
+        MOD_ITEM_N.append(bind)
+        i += 1
+    return len(MOD_ITEM_M)
+
+
+def mod_scan_import_lazy(h: str) -> None:
+    # 惰性版 import 预扫描：只登记能解析的 native 模块别名，不报错
+    #（校验在 gen_stmt 里按语句顺序做）。
+    toks: list[str] = mod_split(h[7:].replace(",", " "), " ")
+    items: list[str] = []
+    i0: int = 0
+    while i0 < len(toks):
+        if toks[i0] != "":
+            items.append(toks[i0])
+        i0 += 1
+    i: int = 0
+    while i < len(items):
+        mname: str = items[i]
+        bind: str = mname
+        if i + 2 < len(items):
+            if items[i + 1] == "as":
+                bind = items[i + 2]
+                i += 2
+        if mod_is_native(mname) == 1:
+            mod_alias_add(bind, mname)
+        i += 1
+
+
+def mod_scan_import_from(st: Node) -> None:
+    # 惰性版 from-import 预扫描：登记可建模成员的全局类型/函数别名，不报错
+    #（未知模块/成员留给 gen_stmt 按语句顺序 fail-closed）。
+    h: str = st.head
+    mod: str = h[11:len(h) - 1]
+    if mod_is_native(mod) == 0:
+        return
+    labels: list[str] = st.labels
+    if len(labels) == 1:
+        if labels[0] == "*":
+            return
+    i: int = 0
+    while i < len(labels):
+        nm: str = labels[i]
+        if mod_member_special(mod, nm) == 1:
+            i += 1
+            continue
+        if mod == "os.path" and nm == "join":
+            # stage0 变长 native 函数的全局类型文本：func(*str) -> str。
+            mod_glob_add(nm, "func(*str) -> str")
+            MOD_IMP_FN_N.append(nm)
+            MOD_IMP_FN_M.append(mod)
+            MOD_IMP_FN_F.append(nm)
+            i += 1
+            continue
+        row: str = mod_fn_row(mod, nm)
+        if row != "":
+            mod_glob_add(nm, mod_func_ty_text(row))
+            MOD_IMP_FN_N.append(nm)
+            MOD_IMP_FN_M.append(mod)
+            MOD_IMP_FN_F.append(nm)
+        else:
+            cty: str = mod_const_ty(mod, nm)
+            if cty != "":
+                mod_glob_add(nm, cty)
+        i += 1
+
+
+def mod_scan_imports(stmts: list[Node]) -> None:
+    # 模块级 import 预处理（stage0 hoist_globals + 编译期 module_aliases 的
+    # 对应物）：只登记可建模的绑定，**不**在这里报错 —— 错误必须按语句顺序
+    # 在 gen_stmt 里出（与 stage0 首错口径一致：注解/类 prescan 等更早的门
+    # 仍应先命中）。IF/WHILE/FOR 体内的模块级 import 也按其扫描。
+    i: int = 0
+    while i < len(stmts):
+        st: Node = stmts[i]
+        k: str = st.kind
+        if k == "LEAF":
+            h: str = st.head
+            if h[0:7] == "Import ":
+                mod_scan_import_lazy(h)
+            elif h[0:11] == "ImportFrom(":
+                mod_scan_import_from(st)
+        elif k == "IF" or k == "WHILE" or k == "FOR":
+            j2: int = 0
+            while j2 < len(st.groups):
+                lab: str = st.groups[j2].label
+                if lab == "body:" or lab == "orelse:":
+                    mod_scan_imports(st.groups[j2].kids)
+                j2 += 1
+        i += 1
+
+
+def mod_arg(m: IrMod, f: IrFn, env: Env, an: Node, want: str) -> int:
+    # 实参按签名 coerce：stage0 bind_args 同口径（int→float 发 convert；
+    # bool 是 int 子类型，不发指令；其余类型不匹配 fail-closed）。
+    aty: str = expr_type(m, env, an)
+    if aty == want:
+        return gen_expr(m, f, env, an)
+    if want == IR_FLOAT:
+        if aty == IR_INT or aty == IR_BOOL:
+            av: int = gen_expr(m, f, env, an)
+            return fn_def(m, f, IR_FLOAT, "convert " + vs(av))
+    if want == IR_INT and aty == IR_BOOL:
+        return gen_expr(m, f, env, an)
+    unsup("native 调用实参类型 " + aty + " -> " + want)
+    return -1
+
+
+def mod_join_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    # os.path.join(*parts)：stage0 bind_args 的变长实参装配（pa_list_new(0, 1)
+    # + 逐元素 retain+append），结果串进临时栈。
+    args: list[Node] = maybe_grp(n, "args:")
+    if len(args) == 0:
+        unsup("os.path.join 需要至少 1 个实参")
+    lv: int = -1
+    i: int = 0
+    while i < len(args):
+        aty: str = expr_type(m, env, args[i])
+        if aty != IR_STR:
+            unsup("os.path.join 实参类型 " + aty)
+        av: int = gen_expr(m, f, env, args[i])
+        rc_inc(m, f, av)
+        if lv < 0:
+            z0: int = e_const_int(m, f, 0)
+            k0: int = e_const_int(m, f, 1)
+            lv = e_call_rt(m, f, "pa_list_new", "list[str]", [z0, k0])
+            rc_temp_push(m, f, lv)
+        hk: int = e_const_int(m, f, 1)
+        e_call_rt_void(m, f, "pa_list_append", [lv, av, hk])
+        i += 1
+    rv: int = e_call_rt(m, f, "pa_os_path_join", IR_STR, [lv])
+    rc_temp_push_borrowed(m, f, rv)
+    return rv
+
+
+def mod_call(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str) -> int:
+    if mod == "os.path" and member == "join":
+        return mod_join_call(m, f, env, n)
+    row: str = mod_fn_row(mod, member)
+    if row == "":
+        unsup("import " + mod + " member " + member + " (模块成员表未建模)")
+    ps: list[str] = mod_row_parts(row)
+    sym: str = ps[2]
+    params: list[str] = mod_csv(ps[3])
+    defs: list[str] = mod_csv(ps[5])
+    ret: str = mod_ty_of(ps[4])
+    args: list[Node] = maybe_grp(n, "args:")
+    if call_has_keywords(n) == 1:
+        unsup("import " + mod + " member " + member + " (关键字实参未建模)")
+    if len(args) > len(params):
+        unsup("import " + mod + " member " + member + " (实参过多)")
+    argv: list[int] = []
+    i: int = 0
+    while i < len(params):
+        want: str = mod_ty_of(params[i])
+        if i < len(args):
+            argv.append(mod_arg(m, f, env, args[i], want))
+        elif i < len(defs):
+            denc: str = defs[i]
+            if denc == "":
+                unsup("import " + mod + " member " + member + " (实参不足)")
+            argv.append(mod_default_emit(m, f, want, denc))
+        else:
+            unsup("import " + mod + " member " + member + " (实参不足)")
+        i += 1
+    v: int = e_call_rt(m, f, sym, ret, argv)
+    if ret != IR_NONE:
+        if is_heap(ret) == 1:
+            rc_temp_push_borrowed(m, f, v)
+    return v

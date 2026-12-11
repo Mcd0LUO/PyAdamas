@@ -50,8 +50,9 @@ GROUPS = [
       "asm_emit_alu.py", "asm_emit.py", "asm_func.py", "asm.py"]),
     ("lower", "72e5bb81", "lower.py",
      ["lower_base.py", "lower_expr.py", "lower_stmt.py"],
-     ["lower_base.py", "lower_ir.py", "lower_import.py", "lower_expr.py",
-      "lower_op.py", "lower_call.py", "lower_stmt.py", "lower_mod.py"]),
+     ["lower_base.py", "lower_ir.py", "lower_import.py", "lower_native.py",
+      "lower_expr.py", "lower_op.py", "lower_call.py", "lower_stmt.py",
+      "lower_mod.py"]),
     ("pa_compiler", "72e5bb81", "pa_compiler.py", None,
      ["pc_base.py", "pc_native.py", "pa_compiler.py"]),
 ]
@@ -64,6 +65,14 @@ POST_SPLIT_EDITS = {
     "pa_compiler": ("R44 optspike: --opt=fold 门控 + opt_apply/opt_report 调用"
                      "（docs/arch/97-r44-optspike.md）",
                      "c85b3d44d769c1a3"),
+    # R45 gateway：lower 组新增 lower_native.py 段（native 模块成员表 + import/
+    # from-import 降级），并接入 lower_mod/lower_expr/lower_call。
+    "lower": ("R45 gateway: lower_native.py（B03/B04 网关）+ lower_mod/expr/call 接入",
+               "983c9e409ced1946"),
+    # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
+    # 内联 fast path（IR/asm 逐字节契约）。
+    "asm": ("R45 gateway: asm_emit.py native 成员调用编组 + math.sqrt 内联 fast path",
+            "b26964bb275c6e8b"),
 }
 
 
@@ -222,8 +231,28 @@ def main():
             na = []
             nb = []
         if na != nb:
-            bad += 1
-            print("  FAIL: 顶层名字序列不一致 rebuilt=%d baseline=%d" % (len(na), len(nb)))
+            # 后置改动登记组允许「新增顶层名」（新拆段/新函数），但基线名序列
+            # 必须原序保留（无丢名/无重排）。
+            if same and not exact:
+                ok_seq: int = 1
+                pos: int = 0
+                for bn in nb:
+                    while pos < len(na) and na[pos] != bn:
+                        pos += 1
+                    if pos >= len(na):
+                        ok_seq = 0
+                        break
+                    pos += 1
+                if ok_seq == 1:
+                    print("  顶层名字: %d -> %d（后置改动新增 %d 个；基线序列原序保留）"
+                          % (len(nb), len(na), len(na) - len(nb)))
+                else:
+                    bad += 1
+                    print("  FAIL: 顶层名字序列不一致 rebuilt=%d baseline=%d"
+                          % (len(na), len(nb)))
+            else:
+                bad += 1
+                print("  FAIL: 顶层名字序列不一致 rebuilt=%d baseline=%d" % (len(na), len(nb)))
         else:
             print("  顶层名字: %d 个，序列与基线一致（无重名/丢名）" % len(na))
         print("")

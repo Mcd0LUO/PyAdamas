@@ -456,6 +456,35 @@ def gen_call_rt(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
             if dbc != "%rax":
                 emit2(st, "movq", "%rax", dbc)
         return
+    # R45 网关：math.sqrt 的 stage0 内联 fast path（backend/call_inst.cpp）：
+    # 判负 → sqrtsd；负数落到真调用。标签分配顺序与 stage0 fresh_label 一致。
+    if ins.rt == "pa_math_sqrt" and len(ins.uses) > 0:
+        dty0: str = ""
+        if ins.dst >= 0 and ins.dst < len(f.vtypes):
+            dty0 = f.vtypes[ins.dst]
+        if is_fp_ty(dty0) == 1:
+            x0: str = src_mop(f, st, ins.uses[0])
+            if x0[0:1] == "$":
+                fail("sqrt immediate arg")
+            if is_mem(x0) == 1:
+                emit2(st, "movsd", x0, "%xmm0")
+            else:
+                emit2(st, "movapd", x0, "%xmm0")
+            emit2(st, "xorpd", "%xmm1", "%xmm1")
+            emit2(st, "comisd", "%xmm0", "%xmm1")
+            cold0: int = st.lc[0]
+            st.lc[0] += 1
+            done0: int = st.lc[0]
+            st.lc[0] += 1
+            emit1(st, "ja", ".Lsqrtneg_" + str(cold0))
+            emit2(st, "sqrtsd", "%xmm0", "%xmm0")
+            emit1(st, "jmp", ".Lsqrtdone_" + str(done0))
+            emit(st, ".Lsqrtneg_" + str(cold0) + ":")
+            emit1(st, "call", "pa_math_sqrt")
+            emit(st, ".Lsqrtdone_" + str(done0) + ":")
+            dd0: str = dst_mop(f, st, ins.dst)
+            move_fp(st, dd0, "%xmm0")
+            return
     if is_print_rt(ins.rt) == 1 or rt_is_generic(ins.rt) == 1:
         callee: str = ins.rt
         # R37 G11：dict[str, 标量] 的取/写/存在性走 _str 快入口。
@@ -487,6 +516,41 @@ def gen_call_rt(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
                 elif d != "%rax":
                     emit2(st, "movq", "%rax", d)
         return
+    # R45 网关：native 模块成员调用（pa_math_*/pa_os_*/pa_os_path_*/pa_time_*/
+    # pa_random_*/pa_net_*/pa_sys_*）—— SysV：double 实参按序进 %xmm0..，其余
+    # 按序进 %rdi..；返回按 dst 静态类型取 %xmm0/%rax（stage0 call_rt 编组）。
+    if is_native_mod_rt(ins.rt) == 1:
+        ntypes: list[str] = []
+        ni: int = 0
+        while ni < len(ins.uses):
+            ntypes.append(f.vtypes[ins.uses[ni]] if ins.uses[ni] < len(f.vtypes) else "")
+            ni += 1
+        nlocs: list[list[int]] = classify_args(ntypes)
+        ni = 0
+        while ni < len(ins.uses):
+            if nlocs[ni][2] >= 0:
+                fail("native call stack arg out of subset: " + ins.rt)
+            ni += 1
+        ni = 0
+        while ni < len(ins.uses):
+            nfp: int = nlocs[ni][0]
+            nreg: int = nlocs[ni][1]
+            ns: str = src_mop(f, st, ins.uses[ni])
+            if nfp == 1:
+                move_fp(st, "%xmm" + str(nreg), ns)
+            elif ns != ARG_REGS[nreg]:
+                emit2(st, "movq", ns, ARG_REGS[nreg])
+            ni += 1
+        emit1(st, "call", ins.rt)
+        if ins.dst >= 0:
+            if f.use_count[ins.dst] > 0:
+                nd: str = dst_mop(f, st, ins.dst)
+                ndty: str = f.vtypes[ins.dst] if ins.dst < len(f.vtypes) else ""
+                if is_fp_ty(ndty) == 1:
+                    move_fp(st, nd, "%xmm0")
+                elif nd != "%rax":
+                    emit2(st, "movq", "%rax", nd)
+        return
     fail("unsupported call.rt: " + ins.rt)
 
 
@@ -511,6 +575,29 @@ def rt_is_generic(name: str) -> int:
     for nm in GENERIC_RTS:
         if nm == name:
             return 1
+    return 0
+
+
+# R45 网关：native 模块成员调用的运行期符号前缀（stdlib/sigs/*.pysig 约定
+# pa_<module>_<member>；模块名里的 '.' 换成 '_'）。这些符号在 -O0 下都是普通
+# SysV 调用，编组由实参静态类型决定（见 gen_call_rt 的 native 分支）。
+NATIVE_RT_PREFIXES: list[str] = ["pa_math_", "pa_os_", "pa_time_",
+                                 "pa_random_", "pa_net_", "pa_sys_",
+                                 "pa_re_"]
+
+
+def is_native_mod_rt(name: str) -> int:
+    i: int = 0
+    while i < len(NATIVE_RT_PREFIXES):
+        p: str = NATIVE_RT_PREFIXES[i]
+        if len(name) >= len(p) and name[0:len(p)] == p:
+            # 已有专用发射路径的符号由上面的 case 先拦（sqrt/fabs 等）。
+            if name == "pa_math_sqrt":
+                return 0
+            if name == "pa_math_fabs":
+                return 0
+            return 1
+        i += 1
     return 0
 
 
