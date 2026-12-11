@@ -264,6 +264,9 @@ GENERIC_RTS.append("pa_handler_leave")
 GENERIC_RTS.append("pa_handler_discard")
 GENERIC_RTS.append("pa_exc_clear")
 GENERIC_RTS.append("pa_exc_reraise")
+# R50 With：landing pad 里 __exit__ 的异常上下文实参（() -> str*，普通 ABI）。
+GENERIC_RTS.append("pa_exc_type_name")
+GENERIC_RTS.append("pa_exc_message")
 
 
 def module_has_unknown_vreg(m: Module) -> int:

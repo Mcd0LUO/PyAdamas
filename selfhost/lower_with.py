@@ -105,22 +105,6 @@ def with_enter_ret_ty(m: IrMod, env: Env, ctx: Node) -> str:
     return info[2]
 
 
-def with_push_handler(m: IrMod, f: IrFn) -> int:
-    # stage0 Lowerer::push_handler：handler 记录进槽（int），异常时 longjmp 回
-    # setjmp 点。handler_slot 的分配顺序 = 槽号顺序（IR 逐字节）。
-    h: int = e_call_rt(m, f, "pa_handler_push", IR_INT, [])
-    slot: int = fn_slot_new(f, IR_INT)
-    e_store_slot(m, f, slot, h)
-    return slot
-
-
-def with_setjmp(m: IrMod, f: IrFn, hs: int) -> int:
-    # stage0 Lowerer::setjmp_handler：load.slot + `setjmp %h`（IrOp::Setjmp；
-    # asm 侧 _setjmp + movslq）。
-    a: int = e_load_slot(m, f, hs, IR_INT)
-    return fn_def(m, f, IR_INT, "setjmp " + vs(a))
-
-
 def with_emit_file_close(m: IrMod, f: IrFn, mgr_slot: int) -> int:
     # stage0 emit_exit_call 的 FileClose 分支：pa_file_close + const_bool(false)
     #（返回的 bool 在两条路径上都只发不用，指令必须发）。
@@ -214,8 +198,11 @@ def gen_with_item(m: IrMod, f: IrFn, env: Env, n: Node, idx: int,
             rc_temp_push(m, f, ev)
         if tgt != "":
             gen_assign_to(m, f, env, with_name_node(tgt), ev, en_ret)
-    hs: int = with_push_handler(m, f)
-    sj: int = with_setjmp(m, f, hs)
+    # stage0 Lowerer::push_handler + setjmp_handler（R50 原语段提供）：
+    # e_push_handler 会置 IrFn.has_handlers=1（asm 的 setjmp handler-hazard
+    # 槽不提升判据），handler 槽按槽号顺序分配（IR 逐字节）。
+    hs: int = e_push_handler(m, f)
+    sj: int = e_setjmp_handler(m, f, hs)
     # 块创建顺序 = stage0：body → land → end（在 body 内容之前）。
     body: int = fn_new_block(f, "with.body")
     land: int = fn_new_block(f, "with.land")
