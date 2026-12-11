@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # tools/selfhost_stage1_frontend.sh -- R37 stage1 前端分层验收（薄壳；实现见 selfhost_splice.py）
 #
-# 做什么（a-d 见 docs/arch/87-r37-splice.md）：
+# 做什么（a-d 见 docs/arch/87-r37-splice.md；L5 见 docs/arch/94-r40-stage1-full-prep.md）：
 #   a) stage0 编 L0..L3 拼合件（lexer/parser/desugar 确定性改名），tests/run 全语料 tokens/ast 对拍；
+#      R40 起还有 L4_typecheck 与 L5_full（整个自举编译器 26751 行）；
 #   b) pa_compiler canonical 逐层尝试，记录 accept / 首个错误；
 #   c) 被接受的层自动 emit -> cc 链接 -> 该层驱动模式的全语料对拍（阶段里程碑判定）；
-#   d) 输出 report.md + summary.json（含 G1..G20 缺口清单对接）。
+#   d) 输出 report.md + summary.json（含 G1..G20 缺口清单对接）；
+#   e) L5 基线（R40）：stage0 编 L5 -> canonical 全链，对 stage0 `ir -O0`/`asm -O0` 逐字节；
+#      --no-l5 跳过、--l5-check-diff 加跑 check 扩展语料、--require-stage1-full 卡 L5 接受。
 #
 # 典型用法：
 #   bash tools/selfhost_stage1_frontend.sh                    # 全语料；默认 stage0=build/lead/pyadamas

@@ -2,7 +2,7 @@
 """tools/selfhost_splice.py -- R37 stage1 前端拼接 harness（lexer/parser/desugar -> 单文件 L0..L3）。
 
 子命令：
-  gen      生成 L0/L1/L2/L3 单文件 + 每层 driver + 改名/校验清单（不调用 stage0）
+  gen      生成 L0/L1/L2/L3/L4/L5 单文件 + 每层 driver + 改名/校验清单（不调用 stage0）
   stage1   分层 stage1 验收（tools/selfhost_stage1_frontend.sh 的实体）：
            a) stage0 编 L0..L3 基线，tests/run 全语料 tokens/ast 对拍；
            b) pa_compiler canonical 逐层尝试，记录 accept / 首个错误；
@@ -20,6 +20,9 @@
     token 序列除被改名的 NAME 外必须逐 token 相同。
   * 正确性优先：stage0 基线必须 100%（L0 tokens / L2 ast / L3 tokens+ast；
     L1 是裸 ast 层，desugar-scope 的 53 例差异是预期）。
+  * R40 L5：整个自举编译器（前端 L4 + lower 三段 + asm 四段 + pa_compiler 驱动）；
+    compiler 段作为单一拼合单元（段间裸名互引 + 段内同名 def 后定义覆盖），基线口径 =
+    stage0 编 L5 后 canonical 对 stage0 `ir -O0`/`asm -O0` 逐字节（tests/selfhost/asm_cases）。
 """
 import argparse
 import ast
@@ -68,9 +71,9 @@ def sha16(text):
     return hashlib.sha256(text.encode("utf-8", "surrogateescape")).hexdigest()[:16]
 
 
-def run_bytes(cmd, timeout=300, cwd=None):
+def run_bytes(cmd, timeout=300, cwd=None, env=None):
     try:
-        p = subprocess.run(cmd, capture_output=True, timeout=timeout, cwd=cwd)
+        p = subprocess.run(cmd, capture_output=True, timeout=timeout, cwd=cwd, env=env)
         return p.returncode, p.stdout, p.stderr
     except subprocess.TimeoutExpired:
         return 124, b"", b"timeout"
@@ -118,6 +121,19 @@ MODULES = collections.OrderedDict([
                      desc="脱糖遍（from parser import 8 个名字）")),
     ("typecheck", dict(file="typecheck.py", tag="chk",
                        desc="类型检查（from parser import 6 个名字；输入裸 AST）")),
+    # L5：整个自举编译器主体。R39 拆分后按顺序契约拼接（R39-SPLIT-HEADER；
+    # 禁止 glob 排序），asm.py / pa_compiler.py 的入口尾在此裁掉（各文件独立裁）。
+    # 注意：这不是 9 个模块各自改名后拼接 —— 编译器段之间靠裸名互引（无 import），
+    # 且段内有 4 组同名 def（u_utf8/unsup/EXC_TYPE_NAMES/head_args 等，后定义覆盖），
+    # 因此整段作为**单一拼合单元**保留原始文本（与 tools/selfhost_e2e.sh 的构建源逐字节
+    # 同序同文），跨段引用语义与既有构建路径完全一致。
+    ("compiler", dict(file="compiler",
+                      files=["asm_parse.py", "asm_analysis.py", "asm_emit.py", "asm.py",
+                             "lower_base.py", "lower_expr.py", "lower_stmt.py",
+                             "pa_compiler.py"],
+                      cut_main=["asm.py", "pa_compiler.py"],
+                      tag="cmp",
+                      desc="lower/asm 段 + pa_compiler 驱动（R39 拆分顺序契约，单拼合单元）")),
 ])
 
 DRIVERS = collections.OrderedDict([
@@ -229,6 +245,98 @@ DRIVERS = collections.OrderedDict([
             "    return 0",
             "sys.exit(main())",
         ])),
+    ("full", dict(
+        # L5：整个自举编译器（前端 lexer/parser/desugar/typecheck + 后端 lower/asm 段 + 驱动）。
+        # driver 兼作多模探针：tokens/ast/check 供 tests/run 全语料对拍（复用 L0..L4 口径），
+        # ir/canonical/native 直接走编译器主体（canonical 产物 = <out>.s + <out>.s.ir）；
+        # 未命中探针模式时回退 pa_compiler CLI（<src> <out> [--mode=...] [--stats]）。
+        modes=[("tokens", ["tokens"]), ("ast", ["ast"]), ("check", ["check"])],
+        lines=[
+            "",
+            "def main() -> int:",
+            "    args: list[str] = sys.argv",
+            "    if len(args) < 3:",
+            "        sys.stderr.write(" + Q + "usage: stage1full <tokens|ast|check|ir|canonical|native> <src> [out]" + Q + " + chr(10))",
+            "        return 2",
+            "    mode: str = args[1]",
+            "    path: str = args[2]",
+            "    if mode == " + Q + "tokens" + Q + ":",
+            "        lx: @lexer.Lexer@ = @lexer.Lexer@(@lexer.read_source@(path))",
+            "        lx.run()",
+            "        sys.stdout.write(" + Q + Q + ".join(lx.out))",
+            "        return 0",
+            "    if mode == " + Q + "ast" + Q + ":",
+            "        mod: @parser.Node@ = @parser.parse_source@(@parser.read_source@(path))",
+            "        @desugar.desugar_module@(mod)",
+            "        @parser.dump_module@(mod)",
+            "        return 0",
+            "    if mode == " + Q + "check" + Q + ":",
+            "        f = open(path, 'r')",
+            "        src: str = f.read()",
+            "        f.close()",
+            "        src = @typecheck.normalize_src@(src)",
+            "        toks: list[@parser.Tok@] = []",
+            "        pr: @parser.Parser@ = @parser.Parser@(toks)",
+            "        mod2: @parser.Node@ = @parser.Node@()",
+            "        try:",
+            "            toks = @parser.Lexer@(src).run()",
+            "            pr = @parser.Parser@(toks)",
+            "            mod2 = pr.parse()",
+            "        except ValueError as e2:",
+            "            eline: int = 1",
+            "            if pr.err_line > 0:",
+            "                eline = pr.err_line",
+            "            sys.stdout.write(" + Q + "check: error line=" + Q + " + str(eline) + chr(10))",
+            "            return 1",
+            "        ck: @typecheck.Checker@ = @typecheck.Checker@(path)",
+            "        try:",
+            "            ck.check_module(mod2)",
+            "        except ValueError as e3:",
+            "            if ck.err_seen == 0:",
+            "                sys.stdout.write(" + Q + "check: error line=1" + Q + " + chr(10))",
+            "                return 1",
+            "        if ck.err_seen == 1:",
+            "            sys.stdout.write(" + Q + "check: error line=" + Q + " + str(ck.err_line) + chr(10))",
+            "            return 1",
+            "        sys.stdout.write(" + Q + "check: ok" + Q + " + chr(10))",
+            "        return 0",
+            "    if mode == " + Q + "ir" + Q + ":",
+            "        m3: @parser.Node@ = @parser.parse_source@(@parser.read_source@(path))",
+            "        sys.stdout.write(@compiler.lower_module_ir@(m3, path))",
+            "        return 0",
+            "    if mode == " + Q + "canonical" + Q + ":",
+            "        if len(args) < 4:",
+            "            return 2",
+            "        return @compiler.compile_canonical@(path, args[3], False)",
+            "    if mode == " + Q + "native" + Q + ":",
+            "        if len(args) < 4:",
+            "            return 2",
+            "        return @compiler.compile_file@(path, args[3], False)",
+            "    srcpath: str = args[1]",
+            "    outpath: str = args[2]",
+            "    stats: bool = False",
+            "    cmode: str = " + Q + "native" + Q,
+            "    i: int = 3",
+            "    while i < len(args):",
+            "        if args[i] == " + Q + "--stats" + Q + ":",
+            "            stats = True",
+            "        elif args[i] == " + Q + "--mode=native" + Q + ":",
+            "            cmode = " + Q + "native" + Q,
+            "        elif args[i] == " + Q + "--mode=canonical" + Q + ":",
+            "            cmode = " + Q + "canonical" + Q,
+            "        elif args[i] == " + Q + "--mode=auto" + Q + ":",
+            "            cmode = " + Q + "auto" + Q,
+            "        else:",
+            "            sys.stderr.write(" + Q + "unknown option: " + Q + " + args[i] + chr(10))",
+            "            return 2",
+            "        i += 1",
+            "    try:",
+            "        return @compiler.compile_dispatch@(srcpath, outpath, stats, cmode)",
+            "    except ValueError as e4:",
+            "        sys.stderr.write(" + Q + "pa_compiler: " + Q + " + str(e4) + chr(10))",
+            "        return 2",
+            "sys.exit(main())",
+        ])),
 ])
 
 MODE_META = collections.OrderedDict([
@@ -257,6 +365,13 @@ LAYERS = collections.OrderedDict([
     ("L4_typecheck", dict(modules=["lexer", "parser", "typecheck"],
                           driver="check",
                           desc="前端（lexer+parser）+typecheck + check driver（读源→规范化 check 结果）")),
+    # L5：stage1-full 预研层 —— 整个自举编译器（前端 L4 + lower/asm 段 + 驱动）。
+    # 每个源文件只出现一次：lexer/parser/desugar/typecheck 由改名器解决顶层重名；
+    # compiler 段内部保留原始拼接（见 MODULES.compiler 注释）。
+    ("L5_full", dict(modules=["lexer", "parser", "desugar", "typecheck", "compiler"],
+                      driver="full", allow_dup_tops=True,
+                      bare_deps={"compiler": ["parser"]},
+                      desc="整个自举编译器（前端+lower+asm+驱动）+ 多模 driver")),
 ])
 
 
@@ -1028,22 +1143,81 @@ def validate_rename(before, after, forward, label):
 
 # ---- 分层拼合 ----
 
+def module_files(meta):
+    if "files" in meta:
+        return list(meta["files"])
+    return [meta["file"]]
+
+
+def module_source(meta, mains):
+    """返回 (trim 后文本, 原始行数, trim 信息)；files 段按 R39 拆分顺序契约拼接。
+
+    编译器段（L5）是单一拼合单元：段间靠裸名互引（无 import），段内有同名 def
+    （后定义覆盖），因此必须保留原始文本顺序，不能逐文件独立改名。
+    """
+    if "files" in meta:
+        parts = []
+        cuts = []
+        total = 0
+        for f in meta["files"]:
+            t = read_text(os.path.join(SELFHOST, f))
+            total += len(t.split(NL))
+            if f in meta.get("cut_main", []):
+                if mains == "keep":
+                    t2, info = trim_keep_mains(t, f)
+                else:
+                    t2, info = trim_entry(t, f)
+                if info:
+                    cuts.append(dict(file=f, trim=info))
+                t = t2
+            parts.append(t)
+        return "".join(parts), total, dict(mode="multi-file", start_line=0,
+                                           cuts=cuts, files=list(meta["files"]))
+    path = os.path.join(SELFHOST, meta["file"])
+    orig = read_text(path)
+    if mains == "keep":
+        trimmed, trim_info = trim_keep_mains(orig, meta["file"])
+    else:
+        trimmed, trim_info = trim_entry(orig, meta["file"])
+    return trimmed, len(orig.split(NL)), trim_info
+
+
+def check_bare_deps(mods, layer_key):
+    """自举拼合约定：层内模块可无 import 裸名互引；被引用名若被改名会静默断链。"""
+    deps = LAYERS[layer_key].get("bare_deps") or {}
+    by_key = {m["key"]: m for m in mods}
+    ids = {m["key"]: collect_identifiers(m["tree"]) for m in mods}
+    for user, targets in deps.items():
+        if user not in by_key:
+            continue
+        for tgt in targets:
+            if tgt not in by_key:
+                continue
+            src = by_key[tgt]
+            for name, final in src["local_map"].items():
+                if final != name and name in ids[user]:
+                    raise SpliceError("bare cross-ref broken: " + layer_key + " " + user +
+                                      " uses " + name + ", but " + tgt +
+                                      " renamed it to " + final)
+
+
 def plan_layer(layer_key, mains):
     spec = LAYERS[layer_key]
-    layer_files = set(MODULES[k]["file"] for k in spec["modules"])
+    layer_files = set()
+    for k in spec["modules"]:
+        for f in module_files(MODULES[k]):
+            layer_files.add(f)
     mods = []
     for mk in spec["modules"]:
         meta = MODULES[mk]
-        path = os.path.join(SELFHOST, meta["file"])
-        orig = read_text(path)
-        if mains == "keep":
-            trimmed, trim_info = trim_keep_mains(orig, meta["file"])
-        else:
-            trimmed, trim_info = trim_entry(orig, meta["file"])
+        trimmed, orig_lines, trim_info = module_source(meta, mains)
         stripped, strip_info, imports = strip_layer_imports(trimmed, layer_files)
         tree = ast.parse(stripped)
-        mods.append(dict(key=mk, file=meta["file"], tag=meta["tag"], path=path,
-                         desc=meta["desc"], orig=orig, orig_lines=len(orig.split(NL)),
+        mfiles = module_files(meta)
+        mods.append(dict(key=mk, file=meta.get("file") or "+".join(mfiles),
+                         files=mfiles, tag=meta["tag"],
+                         path=os.path.join(SELFHOST, mfiles[0]),
+                         desc=meta["desc"], orig_lines=orig_lines,
                          trim=trim_info, stripped_imports=strip_info, imports=imports,
                          text=stripped, tree=tree, tops=collect_tops(tree),
                          lines=len(stripped.split(NL))))
@@ -1059,6 +1233,7 @@ def plan_layer(layer_key, mains):
         if not (m["validation"]["ast_ok"] and m["validation"]["token_ok"]):
             raise SpliceError("rename validation failed for " + layer_key + "/" + m["key"] +
                               ": " + m["validation"]["detail"])
+    check_bare_deps(mods, layer_key)
     driver_text = resolve_driver_text(spec["driver"], by_key)
     parts = [ensure_nl(m["text2"]) for m in mods]
     parts.append(ensure_nl(driver_text))
@@ -1079,7 +1254,8 @@ def plan_layer(layer_key, mains):
 def compact_layer(info, path, driver_path):
     mods = []
     for m in info["mods"]:
-        mods.append(dict(key=m["key"], file=m["file"], tag=m["tag"], path=m["path"],
+        mods.append(dict(key=m["key"], file=m["file"], files=m["files"], tag=m["tag"],
+                         path=m["path"],
                          desc=m["desc"], orig_lines=m["orig_lines"], lines=m["lines"],
                          trim=m["trim"], stripped_imports=m["stripped_imports"],
                          imported_names=sorted(m["imports"].keys()),
@@ -1087,6 +1263,7 @@ def compact_layer(info, path, driver_path):
                          validation=m["validation"], sha=sha16(m["text2"])))
     return dict(key=info["key"], desc=info["desc"], path=path, lines=info["lines"],
                 sha=info["sha"], dup_tops=info["dup_tops"],
+                allow_dup_tops=bool(info["spec"].get("allow_dup_tops")),
                 top_count=info["top_count"], modules=mods,
                 driver=dict(key=info["driver_key"], path=driver_path,
                             lines=len(info["driver_text"].split(NL)),
@@ -1117,7 +1294,8 @@ def generate_all(work, mains, keep_driver_text=False):
         root=ROOT,
         selfhost=SELFHOST,
         mains=mains,
-        modules=[dict(key=k, file=MODULES[k]["file"], tag=MODULES[k]["tag"],
+        modules=[dict(key=k, file=MODULES[k].get("file") or "+".join(module_files(MODULES[k])),
+                      files=module_files(MODULES[k]), tag=MODULES[k]["tag"],
                       desc=MODULES[k]["desc"]) for k in MODULES],
         layers=layers,
     )
@@ -1129,7 +1307,7 @@ def generate_all(work, mains, keep_driver_text=False):
 def validations_ok(manifest):
     for layer_key in manifest["layers"]:
         lay = manifest["layers"][layer_key]
-        if lay["dup_tops"]:
+        if lay["dup_tops"] and not lay.get("allow_dup_tops"):
             return False, layer_key + " dup_tops=" + repr(lay["dup_tops"])
         for m in lay["modules"]:
             v = m["validation"]
@@ -1604,6 +1782,118 @@ def check_diff_extended(stage0, l4_exe, limit, jobs, prefix=None):
                 dirs=[dict(dir=d, pos=p) for d, p in CHECK_DIFF_DIRS])
 
 
+# ---- L5（stage1-full 预研）：整个编译器 canonical 全链基线 ----
+
+# 与 tools/selfhost_asm_diff.sh 完全一致的 -O0 简化开关契约：stage0 ref 与
+# 自举 lower/asm 建模的是同一份「简化 -O0」IR/汇编形态（见该脚本头注释）。
+STAGE0_CONTRACT_ENV = collections.OrderedDict([
+    ("PYADAMAS_NO_RA", "1"),
+    ("PYADAMAS_FWD_TEMP", "0"),
+    ("PYADAMAS_SLOT_FWD", "0"),
+    ("PYADAMAS_FWD_GLOBAL", "0"),
+    ("PYADAMAS_CALL_LEA", "0"),
+    ("PYADAMAS_INT_TESTFUSE", "0"),
+    ("PYADAMAS_STG_FWD", "0"),
+    ("PYADAMAS_LEN_CMP", "0"),
+    ("PYADAMAS_IDX_FAST", "0"),
+    ("PYADAMAS_RA_SLOTALIAS", "0"),
+    ("PYADAMAS_EXIT_DEC_ELIDE", "0"),
+    ("PYADAMAS_STR_INT_INLINE", "1"),
+    ("PYADAMAS_I2S_RANGE", "0"),
+])
+
+
+def stage0_contract_env():
+    env = dict(os.environ)
+    for k, v in STAGE0_CONTRACT_ENV.items():
+        env[k] = v
+    return env
+
+
+def canon_corpus_files(limit):
+    files = sorted(glob.glob(os.path.join(ROOT, "tests", "selfhost", "asm_cases", "*.py")))
+    if limit and limit > 0:
+        files = files[:limit]
+    return files
+
+
+def text_to_bytes(text):
+    return text.encode("utf-8", "surrogateescape")
+
+
+def read_file_bytes(path):
+    """按字节读：canonical 的 IR/asm 里可以含有裸 CR（stage0 Constant::quote 不转义），
+    文本模式读会被 universal newline 改写，必须逐字节比。"""
+    with open(path, "rb") as f:
+        return f.read()
+
+
+def l5_canonical_baseline(stage0, l5_exe, work, limit, jobs):
+    """L5 基线：stage0 编出的整个编译器（26.7k 行拼合件）跑 canonical 全链，
+    与 stage0 `ir -O0` / `asm -O0` 逐字节对拍（口径 = selfhost_asm_diff.sh --canonical）。"""
+    files = canon_corpus_files(limit)
+    cdir = os.path.join(work, "l5canon")
+    os.makedirs(cdir, exist_ok=True)
+    env = stage0_contract_env()
+
+    def one(item):
+        i, path = item
+        rel = os.path.relpath(path, ROOT)
+        rrc, rout, rerr = run_bytes([stage0, "ir", "-O0", path], timeout=180, env=env)
+        arc, aout, aerr = run_bytes([stage0, "asm", "-O0", path], timeout=180, env=env)
+        sdir = os.path.join(cdir, "c%04d" % i)
+        os.makedirs(sdir, exist_ok=True)
+        s = os.path.join(sdir, "out.s")
+        for p in (s, s + ".ir"):
+            if os.path.exists(p):
+                os.remove(p)
+        crc, cout, cerr = run_bytes([l5_exe, "canonical", path, s], timeout=180)
+        row = dict(file=rel, ref_ok=(rrc == 0 and arc == 0), rc=crc,
+                   accepted=(crc == 0), ir_ok=False, asm_ok=False,
+                   error=first_err(cerr))
+        if row["accepted"] and row["ref_ok"]:
+            irpath = s + ".ir"
+            if os.path.exists(irpath):
+                row["ir_ok"] = (read_file_bytes(irpath) == rout)
+            if os.path.exists(s):
+                row["asm_ok"] = (read_file_bytes(s) == aout)
+        return row
+
+    counts = dict(files=len(files), ref_ok=0, accepted=0, ir_ok=0, asm_ok=0,
+                  rejected=0, ir_bad=0, asm_bad=0)
+    fails = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as ex:
+        for row in ex.map(one, list(enumerate(files))):
+            if row["ref_ok"]:
+                counts["ref_ok"] += 1
+            else:
+                continue
+            if not row["accepted"]:
+                counts["rejected"] += 1
+                if len(fails) < 12:
+                    fails.append(dict(file=row["file"], kind="reject",
+                                      error=row["error"]))
+                continue
+            counts["accepted"] += 1
+            if row["ir_ok"]:
+                counts["ir_ok"] += 1
+            else:
+                counts["ir_bad"] += 1
+                if len(fails) < 12:
+                    fails.append(dict(file=row["file"], kind="ir"))
+                continue
+            if row["asm_ok"]:
+                counts["asm_ok"] += 1
+            else:
+                counts["asm_bad"] += 1
+                if len(fails) < 12:
+                    fails.append(dict(file=row["file"], kind="asm"))
+    counts["baseline_ok"] = (counts["ref_ok"] == counts["files"] and
+                              counts["asm_ok"] == counts["files"])
+    return dict(schema="r40-l5-canonical/1", dir=os.path.dirname(files[0]) if files else "",
+                counts=counts, fails=fails)
+
+
 def load_l4_gaps_module():
     try:
         if TOOLS not in sys.path:
@@ -1644,8 +1934,11 @@ def g_census_counts(manifest, probe):
     out = collections.OrderedDict()
     for layer_key in LAYERS:
         info = manifest["layers"][layer_key]
-        census = probe.Census()
-        counts, first = census.analyze(info["path"])
+        try:
+            census = probe.Census()
+            counts, first = census.analyze(info["path"])
+        except Exception:
+            counts, first = {}, {}
         row = collections.OrderedDict()
         for gid, feat in probe.FEATURES.items():
             total = 0
@@ -2018,7 +2311,10 @@ def cmd_gen(args):
     if not ok:
         say("SPLICE VALIDATION FAILED: " + why)
         return 2
-    say("splice validation: AST+token 双校验通过，各层顶层重名 0")
+    dup_layers = [k for k, lay in manifest["layers"].items()
+                  if lay["dup_tops"] and not lay.get("allow_dup_tops")]
+    say("splice validation: AST+token 双校验通过，改名层顶层重名 0" +
+        ("" if not dup_layers else "；声明式保留重名的层: " + repr(dup_layers)))
     return 0
 
 
@@ -2095,6 +2391,36 @@ def cmd_stage1(args):
         say("  （L4 基线未构建，跳过）")
     say("")
     say("## 4. pa_compiler canonical 分层尝试")
+    say("")
+    say("## 3c. L5 基线：整个编译器（前端+lower+asm+驱动）canonical 全链（IR+asm 逐字节）")
+    l5 = dict(available=False)
+    if args.no_l5:
+        say("  --no-l5：跳过")
+    elif "L5_full" in bins:
+        l5 = l5_canonical_baseline(stage0, bins["L5_full"]["exe"], work,
+                                   args.corpus_limit, jobs)
+        lc = l5["counts"]
+        say("  cases=%-3d ref_ok=%-3d accepted=%-3d ir=%-3d asm=%-3d rejected=%-2d" % (
+            lc["files"], lc["ref_ok"], lc["accepted"], lc["ir_ok"], lc["asm_ok"],
+            lc["rejected"]))
+        for f in l5["fails"]:
+            say("  FAIL " + f["file"] + " " + f.get("kind", "") +
+                (" " + f["error"] if f.get("error") else ""))
+        say("  L5 canonical baseline_ok = " + str(lc["baseline_ok"]))
+        if args.l5_check_diff:
+            l5cd = check_diff_extended(stage0, bins["L5_full"]["exe"],
+                                       args.corpus_limit, jobs, prefix=["check"])
+            l5["check_diff"] = l5cd
+            cd = l5cd["counts"]
+            say("  check_diff checked=%-4d agree=%-4d (%5.1f%%) pos=%d/%d neg=%d/%d "
+                "line=%d/%d fp=%d fn=%d" % (
+                    cd["checked"], cd["agree"], cd["rate"], cd["pos_ok"],
+                    cd["pos_tot"], cd["neg_ok"], cd["neg_tot"], cd["line_ok"],
+                    cd["line_tot"], cd["fp"], cd["fn"]))
+    else:
+        say("  （L5 基线未构建，跳过）")
+    say("")
+    say("## 4. pa_compiler canonical 分层尝试")
     if args.pa_compiler:
         pc_info = dict(exe=os.path.abspath(args.pa_compiler), rc=0, ms=0,
                        lines=0, error="", src="")
@@ -2140,6 +2466,8 @@ def cmd_stage1(args):
                         str(mm["milestone"])))
     target_layer = "L4_typecheck" if "L4_typecheck" in LAYERS else "L3_full"
     stage1_achieved = bool(hooks.get(target_layer, {}).get("ok", False))
+    target_full = "L5_full" if "L5_full" in LAYERS else target_layer
+    stage1_full_achieved = bool(hooks.get(target_full, {}).get("ok", False))
     say("")
     say("## 6. G 清单对接")
     probe = load_probe_module()
@@ -2193,8 +2521,10 @@ def cmd_stage1(args):
                          attempts=attempts, accepted=len(accepted)),
         check_diff=check_diff,
         l4_gaps=l4gaps,
+        l5=l5,
         stage1=dict(achieved=stage1_achieved, hooks=hooks, hook_self_check=hook_self,
-                    tail=dict(accepted=accepted, target=target_layer)),
+                    achieved_full=stage1_full_achieved,
+                    tail=dict(accepted=accepted, target=target_layer, target_full=target_full)),
         g=g,
         timings=dict(total_ms=int((time.time() - t_start) * 1000)),
     )
@@ -2210,6 +2540,12 @@ def cmd_stage1(args):
     say("  pa_compiler canonical 接受: " + str(len(accepted)) + "/" + str(len(LAYERS)))
     say("  stage1-frontend(" + target_layer + "): " +
         ("达成" if stage1_achieved else "未达成"))
+    say("  stage1-full(" + target_full + ", 整个编译器): " +
+        ("达成" if stage1_full_achieved else "未达成"))
+    if l5.get("available"):
+        lc5 = l5["counts"]
+        say("  L5 canonical 基线: ref_ok=%d/%d accepted=%d ir=%d asm=%d" % (
+            lc5["ref_ok"], lc5["files"], lc5["accepted"], lc5["ir_ok"], lc5["asm_ok"]))
     if l4gaps.get("available"):
         say("  L4 typecheck 缺口: " + str(l4gaps["summary"]["gap_count"]) + " 项 " +
             ", ".join(l4gaps["summary"]["gap_items"]))
@@ -2218,8 +2554,14 @@ def cmd_stage1(args):
     say("  用时: %d ms" % summary["timings"]["total_ms"])
     if not base["baseline_ok"]:
         return 1
+    if l5.get("available") and not l5["counts"]["baseline_ok"]:
+        sys.stderr.write("splice: L5 canonical baseline not 100%" + NL)
+        return 1
     if args.require_stage1 and not stage1_achieved:
         sys.stderr.write("splice: --require-stage1: stage1-frontend not achieved" + NL)
+        return 1
+    if args.require_stage1_full and not stage1_full_achieved:
+        sys.stderr.write("splice: --require-stage1-full: stage1-full not achieved" + NL)
         return 1
     return 0
 
@@ -2243,6 +2585,12 @@ def main(argv):
                      help="用 stage0 asm 代跑 stage1 钩子，验证判定逻辑")
     st1.add_argument("--require-stage1", action="store_true",
                      help="未达成 stage1 时返回 1（最终闸门用）")
+    st1.add_argument("--require-stage1-full", action="store_true",
+                     help="未达成 stage1-full（L5 整个编译器被接受）时返回 1")
+    st1.add_argument("--no-l5", action="store_true",
+                     help="跳过 L5（整个编译器）canonical 基线")
+    st1.add_argument("--l5-check-diff", action="store_true",
+                     help="额外跑 L5 check 扩展语料差分（tests/fail+strict，耗时约 1 分钟）")
     st1.add_argument("--no-g-cases", action="store_true", help="跳过 G 最小 repro case 实跑")
     args = ap.parse_args(argv)
     try:
