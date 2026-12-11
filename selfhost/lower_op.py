@@ -610,6 +610,21 @@ def print_elem_op(ety: str) -> str:
 
 def gen_print_elem(m: IrMod, f: IrFn, ev: int, ety: str) -> None:
     mode: str = print_elem_op(ety)
+    if mode == "":
+        # R49：容器元素的递归 print_value（stage0 print_elem 的 else 分支：
+        # list/tuple 元素走 print_seq 递归、None/bytes 有独立 rt 调用）。
+        if ty_is_list_ty(ety) == 1:
+            gen_print_seq(m, f, ev, ety, 0)
+            return
+        if ty_is_tuple_ty(ety) == 1:
+            gen_print_seq(m, f, ev, ety, 1)
+            return
+        if ety == IR_NONE:
+            e_call_rt_void(m, f, "pa_print_none", [])
+            return
+        if ety == "bytes":
+            e_call_rt_void(m, f, "pa_print_bytes", [ev])
+            return
     if mode == "repr":
         # CPython 打印容器用元素 repr：字符串带引号。
         rs: int = e_call_rt(m, f, "pa_repr_str", IR_STR, [ev])
@@ -637,6 +652,17 @@ def gen_print_elem(m: IrMod, f: IrFn, ev: int, ety: str) -> None:
         e_call_rt_void(m, f, "pa_print_any_repr", [ev])
         return
     unsup("print sequence element " + ety)
+
+
+def print_elem_ok(ety: str) -> int:
+    # 容器元素是否可打印：标量（print_elem_op）+ 嵌套容器 / None / bytes。
+    if print_elem_op(ety) != "":
+        return 1
+    if ty_is_list_ty(ety) == 1 or ty_is_tuple_ty(ety) == 1:
+        return 1
+    if ety == IR_NONE or ety == "bytes":
+        return 1
+    return 0
 
 
 def gen_print_seq(m: IrMod, f: IrFn, v: int, aty: str, is_tuple: int) -> None:
@@ -670,7 +696,7 @@ def gen_print_seq(m: IrMod, f: IrFn, v: int, aty: str, is_tuple: int) -> None:
                 e_call_rt_void(m, f, "pa_print_str",
                                [e_const_str(m, f, intern_str(m, ", "))])
             ety1: str = ets[j1]
-            if print_elem_op(ety1) == "":
+            if print_elem_ok(ety1) == 0:
                 unsup("print sequence element " + ety1)
             ev1: int = e_index_get(m, f, v, e_const_int(m, f, j1), ety1)
             gen_print_elem(m, f, ev1, ety1)
@@ -681,7 +707,7 @@ def gen_print_seq(m: IrMod, f: IrFn, v: int, aty: str, is_tuple: int) -> None:
         e_call_rt_void(m, f, "pa_print_str",
                        [e_const_str(m, f, intern_str(m, ")"))])
         return
-    if print_elem_op(ety) == "":
+    if print_elem_ok(ety) == 0:
         unsup("print sequence element " + ety)
     if is_tuple == 1:
         e_call_rt_void(m, f, "pa_print_str",

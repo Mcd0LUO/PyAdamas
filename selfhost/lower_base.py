@@ -801,6 +801,16 @@ def coerce(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
     if from_ty[0:5] == "list[" and to_ty[0:5] == "list[":
         if from_ty[5:len(from_ty) - 1] == "unknown":
             return v
+        # R49：反方向（具体元素 → unknown 洞形参）同样无指令。典型：stdlib/csv
+        # 的 writerow(row: list[object])，object 在 IR 里是 unknown 元素洞；
+        # stage0 对 list[str] 实参不发 convert（容器指针同一 ABI）。
+        if to_ty[5:len(to_ty) - 1] == "unknown":
+            return v
+        fi_r: str = from_ty[5:len(from_ty) - 1]
+        ti_r: str = to_ty[5:len(to_ty) - 1]
+        if fi_r[0:5] == "list[" and ti_r[0:5] == "list[":
+            if fi_r[5:len(fi_r) - 1] == "unknown" or ti_r[5:len(ti_r) - 1] == "unknown":
+                return v
     # R39 G10（P3 big）：stage0 convert_to 的 big 目标/来源分支。
     if to_ty == "big":
         if from_ty == "u64":
@@ -929,4 +939,3 @@ def e_const_int(m: IrMod, f: IrFn, v: int) -> int:
 def e_const_int_ty(m: IrMod, f: IrFn, v: int, ty: str) -> int:
     # stage0：常量在标注/期望类型下直接以该类型发射（u64 字面量 2^64-1 → -1）。
     return fn_def(m, f, ty, "const.int " + str(v))
-

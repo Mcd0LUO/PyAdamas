@@ -961,6 +961,19 @@ def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
                 j += 1
         elif k == "WHILE":
             infer_module_globals(m, grp(st, "body:"), env)
+        elif k == "TRY":
+            # R49：模块级 try 体的赋值也推断全局类型（stage0 hoist_globals 同序：
+            # body -> 各 except -> else -> finally）。
+            infer_module_globals(m, grp(st, "body:"), env)
+            jt: int = 0
+            while jt < len(st.groups):
+                labt: str = st.groups[jt].label
+                if labt[0:7] == "except ":
+                    infer_module_globals(m, st.groups[jt].kids, env)
+                elif labt == "finally:":
+                    infer_module_globals(m, st.groups[jt].kids, env)
+                jt += 1
+            infer_module_globals(m, st.elsebody, env)
         elif k == "FOR":
             tgf: Node = grp(st, "target:")[0]
             if tgf.kind != "LEAF" or tgf.head[0:5] != "Name(":
@@ -976,9 +989,28 @@ def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
                     is_rngf = 1
             if is_rngf == 0:
                 ityf: str = expr_type(m, env, itf)
-                if ityf == "list[float]":
-                    ftyf = IR_FLOAT
-                elif ityf != "list[int]" and ityf != "list[bool]" and ityf != "list[str]":
+                # R49：与 infer_stmt 的 FOR 同口径（容器元素类型/str/bytes/
+                # 同构 tuple/dict 键；模块级 for 此前只认 4 种 list[T]）。
+                etyf: str = container_elem_ty(ityf)
+                if etyf != "":
+                    ftyf = etyf
+                elif ityf == IR_STR:
+                    ftyf = IR_STR
+                elif ityf == "bytes":
+                    ftyf = IR_INT
+                elif ty_is_tuple_ty(ityf) == 1:
+                    etsf: list[str] = tuple_elem_tys(ityf)
+                    if len(etsf) == 0:
+                        unsup("for iterable type " + ityf)
+                    ftyf = etsf[0]
+                    eif: int = 1
+                    while eif < len(etsf):
+                        if etsf[eif] != ftyf:
+                            unsup("for iterable type " + ityf)
+                        eif += 1
+                elif ty_is_dict_ty(ityf) == 1:
+                    ftyf = dict_key_ty(ityf)
+                else:
                     unsup("for iterable type " + ityf)
             if gif >= 0 and m.globals_t[gif] == "":
                 m.globals_t[gif] = ftyf

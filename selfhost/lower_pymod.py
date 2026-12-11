@@ -828,8 +828,11 @@ def pymod_call(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str,
         if pos >= npos:
             unsup("import " + mod + " member " + member + " (位置实参过多)")
         pty0: str = params[pos]
+        exp_p0: str = m.expect
+        m.expect = pty0
         aty0: str = expr_type(m, env, args[pos])
         av0: int = gen_expr(m, f, env, args[pos])
+        m.expect = exp_p0
         if aty0 != pty0 and pty0 != "unknown":
             av0 = coerce(m, f, av0, aty0, pty0)
         vals[pos] = av0
@@ -850,8 +853,11 @@ def pymod_call(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str,
         if hasv[pi] == 1:
             unsup("import " + mod + " member " + member + " (重复实参 " + kw_name[j] + ")")
         pty1: str = params[pi]
+        exp_p1: str = m.expect
+        m.expect = pty1
         aty1: str = expr_type(m, env, kw_node[j])
         av1: int = gen_expr(m, f, env, kw_node[j])
+        m.expect = exp_p1
         if aty1 != pty1 and pty1 != "unknown":
             av1 = coerce(m, f, av1, aty1, pty1)
         vals[pi] = av1

@@ -530,8 +530,11 @@ def pymodcls_bind_args(m: IrMod, f: IrFn, env: Env, n: Node,
     pos: int = 0
     while pos < len(args):
         pty: str = params[pos]
+        exp_pd: str = m.expect
+        m.expect = pty
         aty: str = expr_type(m, env, args[pos])
         av: int = gen_expr(m, f, env, args[pos])
+        m.expect = exp_pd
         if pty != "unknown" and aty != pty:
             av = coerce(m, f, av, aty, pty)
         vals[pos] = av
@@ -552,8 +555,11 @@ def pymodcls_bind_args(m: IrMod, f: IrFn, env: Env, n: Node,
         if hasv[pi] == 1:
             unsup(diag + ": duplicate argument " + kw_name[j])
         pty2: str = params[pi]
+        exp_pd2: str = m.expect
+        m.expect = pty2
         aty2: str = expr_type(m, env, kw_node[j])
         av2: int = gen_expr(m, f, env, kw_node[j])
+        m.expect = exp_pd2
         if pty2 != "unknown" and aty2 != pty2:
             av2 = coerce(m, f, av2, aty2, pty2)
         vals[pi] = av2
@@ -742,4 +748,3 @@ def pymodcls_exc_of_node(e: Node) -> str:
     if ci < 0:
         return ""
     return PM_C_NAME[ci]
-
