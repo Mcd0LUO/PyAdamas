@@ -1716,10 +1716,8 @@ void pa_list_copy_range(PyAdamasList* dst, PyAdamasList* src, int64_t lo, int64_
    指针覆盖该槽，旧内容无其它观察者（元素是 kind 0 非堆标量，无析构），
    就地改内容不可观测。任何一条不满足（堆/float/unknown 元素、容量不够、
    区间非法、old == src）都返回 0，降级器走原分配路径。 */
-int64_t pa_list_slice_reuse_ok(PyAdamasList* old, PyAdamasList* src, int64_t lo,
+int64_t pa_list_slice_reuse_do(PyAdamasList* old, PyAdamasList* src, int64_t lo,
                                int64_t hi, int64_t heap);
-PyAdamasList* pa_list_slice_reuse(PyAdamasList* old, PyAdamasList* src, int64_t lo,
-                                  int64_t hi, int64_t heap);
 /* 空列表第一次写入前定型：vk = 0 非堆 / 1 堆 / 2 unknown / 4 float；
    owned 非 0 表示引用已经转给容器（新值），不再 retain。 */
 void pa_list_prep(PyAdamasList* l, int64_t v, int64_t vk, int64_t owned);

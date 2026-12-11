@@ -892,9 +892,8 @@ bool lower_copy_range_while_idiom(Lowerer& L, While& f) {
     // 每轮的 list.new + copy_range + rc_dec 三次运行时调用合成一次调用：
     // 旧表唯一持有（rc==1）时直接复用它的 data 缓冲做 memcpy，否则走原分配
     // 路径。判据全部静态（同块相邻 prologue + 在循环里），运行期由
-    // pa_list_slice_reuse_ok 再兜底（rc/种类/容量/区间任一不满足就退回）。
+    // pa_list_slice_reuse_do 一次调用兜底判定 + 拷贝（R55：R54 的两入口合并）。
     bool fused = false;
-    int fresh_slot = -1;
     FreshPrologue fp;
     if (fresh_slice_enabled() && !L.st_->loops.empty() && !L.st_->is_generator &&
         recv.id != src.id) {
@@ -908,7 +907,6 @@ bool lower_copy_range_while_idiom(Lowerer& L, While& f) {
                 si < L.st_->fn->slot_ty.size() && L.st_->fn->slot_ty[si] &&
                 L.st_->fn->slot_ty[si]->kind == TyKind::List &&
                 find_fresh_list_prologue(*L.st_->fn, L.cur().insts, slot, fp)) {
-                fresh_slot = slot;
                 fused = true;
             }
         }
@@ -928,14 +926,15 @@ bool lower_copy_range_while_idiom(Lowerer& L, While& f) {
             ins.erase(ins.begin() + static_cast<std::ptrdiff_t>(fp.mk),
                       ins.begin() + static_cast<std::ptrdiff_t>(fp.dec + 1));
         }
-        TypePtr slot_ty = L.st_->fn->slot_ty[static_cast<size_t>(fresh_slot)];
         VReg i0 = L.expr(*cmp.left);
         VReg nv = L.expr(bound);
         VReg sv = L.expr(*sub.value);
         VReg oldv = L.expr(*at.value);
         const int heap = L.write_kind(et);
         VReg heapv = L.const_int(heap);
-        VReg ok = L.call_runtime(RtFn::ListSliceReuseOk, t_bool(), {oldv, sv, i0, nv, heapv});
+        // R55：单次调用完成「判定 + 就地 memcpy」；返回旧表指针（非 0）表示
+        // 已复用（此时改写的就是 oldv 本身），返回 0 表示走原分配块。
+        VReg ok = L.call_runtime(RtFn::ListSliceReuseDo, t_bool(), {oldv, sv, i0, nv, heapv});
         const int reuse_blk = L.new_block("freshslice.reuse");
         const int alloc_blk = L.new_block("freshslice.alloc");
         const int fast = L.new_block("copyrange.fast");
@@ -946,11 +945,12 @@ bool lower_copy_range_while_idiom(Lowerer& L, While& f) {
         br.target = reuse_blk;
         br.target2 = alloc_blk;
         L.emit(std::move(br));
-        // 复用路径：就地 memcpy 进旧表（同一对象），再写回槽 + 循环变量终值。
+        // 复用路径：调用已就地 memcpy 进旧表（同一对象），而槽里本来指向的
+        // 就是这张表 —— 没有任何写回动作（store 会白改一次并让旧表 vreg
+        // 多活过调用；R55 实测那会让热 flip 循环多出寄存器溢出）。只写循环
+        // 变量终值。
         L.switch_to(reuse_blk);
         L.cur_line_ = app_stmt->line;
-        VReg m = L.call_runtime(RtFn::ListSliceReuse, slot_ty, {oldv, sv, i0, nv, heapv});
-        L.store_slot_raw(fresh_slot, m);
         L.assign_to(*cmp.left, nv, ity);
         Inst jr;
         jr.op = IrOp::Jump;
