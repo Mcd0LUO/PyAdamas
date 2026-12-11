@@ -419,6 +419,9 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         if n.head[0:11] == "ImportFrom(":
             # R45 网关：native from-import。函数名绑定无 IR（stage0 同口径）；
             # 常量在 import 语句处初始化模块级全局（const + store.global）。
+            # R49：纯 Python 模块 from-import（成员绑定全局 + 初始化 IR）。
+            if pymod_fromimport(m, f, n) == 1:
+                return
             mod0: str = n.head[11:len(n.head) - 1]
             if mod0 == "":
                 unsup("from-import (relative)")
@@ -883,7 +886,12 @@ def scan_globals(stmts: list[Node], out: list[str], hout: list[str]) -> None:
             labs: list[str] = st.labels
             j: int = 0
             while j < len(labs):
-                if mod_glob_ty(labs[j]) != "":
+                # R49：native 成员表优先；纯 Python 模块 from-import 绑定按
+                # 模块接口类型占全局槽（stage0 hoist_globals 同口径）。
+                gty_f: str = mod_glob_ty(labs[j])
+                if gty_f == "":
+                    gty_f = pymod_from_ty(labs[j])
+                if gty_f != "":
                     scan_add_str(out, labs[j])
                 j += 1
         i += 1
@@ -986,6 +994,9 @@ def setup_globals(m: IrMod, body: list[Node]) -> Env:
     while i < len(names):
         nm: str = names[i]
         pty: str = mod_glob_ty(nm)
+        if pty == "":
+            # R49：纯 Python 模块 from-import 绑定（函数/常量/类）。
+            pty = pymod_from_ty(nm)
         if pty != "":
             # R45 网关：from-import native 成员的全局类型来自成员表
             #（函数 = func(...) 文本，含默认参数 `=?` 标记）。

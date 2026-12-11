@@ -347,7 +347,7 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         # 函数值 + 间接 call，默认实参在调用点补 const）。
         pv: int = pymod_attr_resolve(fn0)
         if pv == 1:
-            return pymod_call(m, f, env, n, PY_RES_M[0], PY_RES_N[0])
+            return pymod_call(m, f, env, n, PY_RES_M[0], PY_RES_N[0], -1)
         if pv == 2:
             unsup("import " + PY_RES_M[0] + " member " + PY_RES_N[0] +
                   " 不可调用 (常量)")
@@ -443,6 +443,15 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     # R45 网关：from <native> import <fn> 之后的名字调用。
     if mod_resolve_call_name(cnm) == 1:
         return mod_call(m, f, env, n, MOD_RES_M[0], MOD_RES_N[0])
+    # R49：from <纯 Python 模块> import <fn|cls> 之后的名字调用。
+    fr: int = pymod_from_row(cnm)
+    if fr >= 0:
+        fk: int = PY_FROM_KIND[fr]
+        if fk == 1:
+            return pymod_call_bound(m, f, env, n, fr)
+        if fk == 3:
+            return pymodcls_construct(m, f, env, n, PY_FROM_MOD[fr], PY_FROM_MEM[fr])
+        unsup("from-import " + cnm + " 不可调用 (常量)")
     if cls_find(cnm) >= 0:
         return gen_construct(m, f, env, CLASSES[cls_find(cnm)], n)
     # R38 G8：open(...) 返回 file 对象（stage0 builtin open 的 IR 形态）。
@@ -967,4 +976,3 @@ def collect_global_names(stmts: list[Node], out: list[str]) -> None:
                 j += 1
             collect_global_names(st.elsebody, out)
         i += 1
-
