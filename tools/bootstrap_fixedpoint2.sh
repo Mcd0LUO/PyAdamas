@@ -45,11 +45,30 @@
 #   --selftest           只跑 harness 机制自检（不需要 L5；不产生 fixed-point 证据）
 #   --expect-not-ready   未就绪（fail-closed 自洽）也返回 0（R40 当前预期状态；CI 用）
 #   --require-fixedpoint 未就绪算失败（发布闸门用）
+#   --fixedpoint         轻量闸门模式（R43）：自动生成/复用 L5 拼合件
+#                        （tools/selfhost_splice.py gen，按 selfhost/ 源码 sha 指纹缓存），
+#                        跑 P1==P2 + stage2==stage3 + 行为等价回归；跳过冗余确定性复跑
+#                        （[2/8] 同路径冷重建、P1/P2 双发射）。未就绪/失败一律 exit 1
+#                        （fixed point 已达成的树上，破坏不动点 = 回归）。
+#   --full-equiv         行为等价用全量（12 基准逐个尝试 + 全部 e2e 用例）
+#   --equiv-e2e N        行为等价 e2e 用例数（默认 --fixedpoint 12；0=跳过）
+#   --equiv-bench N      行为等价 12 基准抽样数（默认 --fixedpoint 4；0=跳过）
+#   --equiv-mode M       行为等价编译档：auto|native|canonical（默认 auto：先 canonical
+#                        失败回退 native，覆盖最广；见 pa_compiler 用法）
+#   --no-equiv           关闭行为等价回归
+#   --cache-dir DIR      指纹缓存目录（默认 --fixedpoint 时 build/checkall/fixedpoint-cache；
+#                        空=不缓存）。命中时直接复用上次 verified 结论（~1s）。
+#   --no-cache           禁用指纹缓存（强制重跑；T5/发布闸门用）
+#   --keep-on-fail       失败时保留 work 目录（--fixedpoint 默认开，便于定位首差）
+#   --inject-diff X      !! 仅失败路径自测，不产生可信证据：
+#                        p2=P1/P2 注入一行差异；bin=stage3 注入一个字节；
+#                        equiv=行为等价运行输出注入。用于验证闸门失败路径与报错。
 #   -h|--help            帮助
 #
 # 退出码：0 = fixed point 已验证；3 = 未就绪但状态自洽（fail-closed、无静默产物；
 #          R40 预期；--expect-not-ready 映射为 0，--require-fixedpoint 映射为 1）；
-#          1 = 失败（状态不自洽 / 构建失败 / P1!=P2 / 二进制不一致）；2 = 环境/参数错误。
+#          --fixedpoint 模式下未就绪也映射为 1（闸门语义）；
+#          1 = 失败（状态不自洽 / 构建失败 / P1!=P2 / 二进制不一致 / 行为不等价）；2 = 环境/参数错误。
 set -u
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -73,6 +92,21 @@ SELFTEST=0
 EXPECT_NOT_READY=0
 REQUIRE_FP=0
 FAILS=0
+# R43：fixed-point 闸门工程化（轻量模式 / 行为等价 / 指纹缓存）
+FIXEDPOINT=0
+EQUIV=0
+NO_EQUIV=0
+EQUIV_MODE=auto
+EQUIV_E2E=-1          # -1 = 按模式取默认
+EQUIV_BENCH=-1
+FULL_EQUIV=0
+CACHE_DIR_ARG=
+NO_CACHE=0
+KEEP_ON_FAIL=0
+INJECT_DIFF=
+EQ_TOTAL=0; EQ_COMPARED=0; EQ_DIFF=0; EQ_SKIP=0; EQ_ASM_DIFF=0
+FP_FP=
+FP_CACHE_FILE=
 
 die() { echo "bootstrap_fixedpoint2: $*" >&2; exit 2; }
 failrun() { echo "bootstrap_fixedpoint2: $*" >&2; exit 1; }
@@ -86,6 +120,8 @@ usage() {
   echo "        [--mode canonical|native|auto] [--amalgam PATH] [--extra-src PATH]... [--smoke-case PATH]"
   echo "        [--corpus DIR] [--corpus-limit N] [--cc-flags FLAGS]"
   echo "        [--work DIR] [--keep] [--json PATH] [--selftest] [--expect-not-ready] [--require-fixedpoint]"
+  echo "        [--fixedpoint] [--full-equiv] [--equiv-e2e N] [--equiv-bench N] [--equiv-mode M] [--no-equiv]"
+  echo "        [--cache-dir DIR] [--no-cache] [--keep-on-fail] [--inject-diff p2|bin|equiv]"
 }
 
 while [ $# -gt 0 ]; do
@@ -106,6 +142,16 @@ while [ $# -gt 0 ]; do
     --selftest) SELFTEST=1; shift ;;
     --expect-not-ready) EXPECT_NOT_READY=1; shift ;;
     --require-fixedpoint) REQUIRE_FP=1; shift ;;
+    --fixedpoint) FIXEDPOINT=1; shift ;;
+    --full-equiv) FULL_EQUIV=1; shift ;;
+    --equiv-e2e) [ $# -ge 2 ] || die "missing value for --equiv-e2e"; EQUIV_E2E=$2; shift 2 ;;
+    --equiv-bench) [ $# -ge 2 ] || die "missing value for --equiv-bench"; EQUIV_BENCH=$2; shift 2 ;;
+    --equiv-mode) [ $# -ge 2 ] || die "missing value for --equiv-mode"; EQUIV_MODE=$2; shift 2 ;;
+    --no-equiv) NO_EQUIV=1; shift ;;
+    --cache-dir) [ $# -ge 2 ] || die "missing value for --cache-dir"; CACHE_DIR_ARG=$2; shift 2 ;;
+    --no-cache) NO_CACHE=1; shift ;;
+    --keep-on-fail) KEEP_ON_FAIL=1; shift ;;
+    --inject-diff) [ $# -ge 2 ] || die "missing value for --inject-diff"; INJECT_DIFF=$2; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "unknown option: $1" >&2; usage >&2; exit 2 ;;
   esac
@@ -118,6 +164,29 @@ esac
 case "$CORPUS_LIMIT" in
   ''|*[!0-9]*) die "--corpus-limit must be a non-negative integer: $CORPUS_LIMIT" ;;
 esac
+case "$EQUIV_MODE" in auto|native|canonical) ;; *) die "--equiv-mode must be auto|native|canonical: $EQUIV_MODE" ;; esac
+case "$INJECT_DIFF" in ''|p2|bin|equiv) ;; *) die "--inject-diff must be p2|bin|equiv（仅失败路径自测）: $INJECT_DIFF" ;; esac
+for v in "$EQUIV_E2E" "$EQUIV_BENCH"; do
+  case "$v" in -1|''|*[!0-9]*) [ "$v" = "-1" ] || die "行为等价参数必须是 0 或正整数: $v" ;; esac
+done
+# 模式收口：--fixedpoint 隐含「轻量 + 行为等价 + 缓存」，--full-equiv 放大等价套件。
+if [ "$FIXEDPOINT" = "1" ]; then
+  [ "$EQUIV_E2E" = "-1" ] && EQUIV_E2E=12
+  [ "$EQUIV_BENCH" = "-1" ] && EQUIV_BENCH=4
+  EQUIV=1
+  [ "$KEEP" = "0" ] && KEEP_ON_FAIL=1
+else
+  [ "$EQUIV_E2E" = "-1" ] && EQUIV_E2E=0
+  [ "$EQUIV_BENCH" = "-1" ] && EQUIV_BENCH=0
+fi
+if [ "$FULL_EQUIV" = "1" ]; then
+  EQUIV=1; EQUIV_E2E=100000; EQUIV_BENCH=12
+fi
+[ "$NO_EQUIV" = "1" ] && EQUIV=0
+if [ "$FIXEDPOINT" = "1" ] && [ -z "$CACHE_DIR_ARG" ] && [ "$NO_CACHE" = "0" ]; then
+  CACHE_DIR_ARG=$ROOT/build/checkall/fixedpoint-cache
+fi
+[ "$NO_CACHE" = "1" ] && CACHE_DIR_ARG=
 
 # ---------- 环境净化（确定性契约 §3）：清空继承的 PYADAMAS_* ----------
 # 这些开关会改 codegen/缓存键（实测 PYADAMAS_NO_RA=1 即改 asm 28 行）。
@@ -170,7 +239,17 @@ if [ -z "$RT_O" ]; then RT_O=$(dirname "$STAGE0")/rt.o; fi
 # ---------- 工作目录 ----------
 if [ "$WORK_GIVEN" = "0" ]; then
   WORK=$(mktemp -d "${TMPDIR:-/tmp}/bootstrap-fp2.XXXXXX") || die "mktemp failed"
-  if [ "$KEEP" = "0" ]; then trap 'rm -rf "$WORK"' EXIT; fi
+  # 失败保留（--keep-on-fail，--fixedpoint 默认开）：诊断 P1/P2 首差/行为差异时需要 work。
+  cleanup_work() {
+    local rc=$?
+    [ "$KEEP" = "1" ] && return 0
+    if [ "$KEEP_ON_FAIL" = "1" ] && [ "$rc" -ne 0 ] && [ -d "$WORK" ]; then
+      say "（失败：保留 work 目录供诊断：$WORK）" >&2
+      return 0
+    fi
+    rm -rf "$WORK"
+  }
+  trap cleanup_work EXIT
 else
   if [ -e "$WORK" ]; then
     [ -d "$WORK" ] || die "work path is not a directory: $WORK"
@@ -198,6 +277,104 @@ KV=$RESULTS/kv.tsv
 
 meta() { printf '%s%s%s\n' "$1" "$TAB" "$2" >> "$KV"; }
 
+say "bootstrap fixed-point 2 (stage1 -> stage2 -> stage3)"
+say "  stage0 : $STAGE0"
+say "  rt.o   : $RT_O"
+say "  mode   : $MODE   o-level(build stage1): $OLEVEL"
+say "  work   : $WORK"
+if [ -n "$ENV_UNSET" ]; then say "  env    : 清空继承的 PYADAMAS_* 变量:$ENV_UNSET"; fi
+if [ "$FIXEDPOINT" = "1" ]; then
+  say "  gate   : --fixedpoint（L5 自动 → P1==P2 + stage2==stage3 + 行为等价）"
+fi
+say ""
+
+# ---------- R43：指纹缓存目录（--fixedpoint 用）----------
+# 缓存两类东西：
+#   1) L5 拼合件：键 = selfhost/ 编译器源码 sha（+ tools/selfhost_splice.py sha）；
+#      命中则跳过 selfhost_splice gen（实测 ~10s）；
+#   2) verified 结论：键 = stage0/rt.o/L5/mode/链接工具链/等价套件参数；
+#      命中则整条链跳过（~1s），未命中才真正构建/发射。
+# 缓存只复用「已验证」结论，不缓存失败（失败必须每次可见、可复现）。
+CACHE_DIR=
+if [ -n "$CACHE_DIR_ARG" ]; then
+  mkdir -p "$CACHE_DIR_ARG" || die "cannot create cache dir: $CACHE_DIR_ARG"
+  CACHE_DIR=$(cd "$CACHE_DIR_ARG" && pwd) || die "cannot resolve cache dir: $CACHE_DIR_ARG"
+fi
+meta gate.mode "$([ "$FIXEDPOINT" = "1" ] && echo fixedpoint || echo full)"
+meta gate.equiv "$EQUIV"
+meta gate.equiv_mode "$EQUIV_MODE"
+meta gate.equiv_e2e "$EQUIV_E2E"
+meta gate.equiv_bench "$EQUIV_BENCH"
+meta cache.dir "$CACHE_DIR"
+meta cache.enabled "$([ -n "$CACHE_DIR" ] && echo 1 || echo 0)"
+if [ -n "$INJECT_DIFF" ]; then
+  say "!! --inject-diff $INJECT_DIFF：仅失败路径自测，结果不写缓存、不产生可信证据"
+  meta inject.mode "$INJECT_DIFF"
+fi
+
+# L5 拼合件（--fixedpoint 缺省输入）：R42 fixed-point 的口径是**整个自举编译器**的 L5
+# 拼合件（前端 lexer/parser/desugar + typecheck + lower/asm 段 + pa_compiler），由
+# tools/selfhost_splice.py gen 生成（含拆分边界去重/重名校验）。[1/8] 的默认 R39 文件
+# 列表是固定点达成前的子集（不含 typecheck/lexer/desugar），不能用于闸门判据。
+l5_source_fingerprint() {
+  local f
+  {
+    sha_of "$ROOT/tools/selfhost_splice.py"
+    for f in lexer parser desugar typecheck asm_parse asm_analysis asm_emit asm lower_base lower_expr lower_stmt pa_compiler; do
+      sha_of "$ROOT/selfhost/$f.py"
+    done
+  } | sha256sum | cut -d' ' -f1
+}
+# fixed-point 结论缓存键：任何会改变 P1/P2/链/等价套件结果的输入变化都必须改变指纹。
+# 注意 harness_sha 包含本脚本自身（改判据/阈值/等价实现即失效重跑）。
+fixedpoint_fingerprint() {
+  {
+    echo "schema=r43-fixedpoint-1"
+    echo "harness_sha=$(sha_of "$ROOT/tools/bootstrap_fixedpoint2.sh")"
+    echo "stage0_sha=$(sha_of "$STAGE0")"
+    echo "rt_o_sha=$(sha_of "$RT_O")"
+    echo "amalgam_sha=$AMALG_SHA"
+    echo "mode=$MODE"
+    echo "o_level=$OLEVEL"
+    echo "cc_flags=$CC_FLAGS"
+    echo "cc_version=$(cc --version 2>/dev/null | head -1)"
+    echo "as_version=$(as --version 2>/dev/null | head -1)"
+    echo "host_arch=$(uname -srm)"
+    echo "fixedpoint=$FIXEDPOINT"
+    echo "equiv=$EQUIV"
+    echo "equiv_mode=$EQUIV_MODE"
+    echo "equiv_e2e=$EQUIV_E2E"
+    echo "equiv_bench=$EQUIV_BENCH"
+    echo "inject=$INJECT_DIFF"
+  } | sha256sum | cut -d' ' -f1
+}
+L5_AUTO=0; L5_FP=; L5_CACHE_HIT=0
+if [ "$FIXEDPOINT" = "1" ] && [ "$SELFTEST" = "0" ] && [ -z "$AMALGAM" ]; then
+  L5_AUTO=1
+  L5_FP=$(l5_source_fingerprint)
+  meta l5.source_fingerprint "$L5_FP"
+  if [ -n "$CACHE_DIR" ] && [ -s "$CACHE_DIR/l5-$L5_FP.py" ]; then
+    AMALGAM=$CACHE_DIR/l5-$L5_FP.py
+    L5_CACHE_HIT=1
+    say "  L5 : 命中指纹缓存 $AMALGAM"
+  else
+    say "  L5 : selfhost_splice gen（整个自举编译器拼合件；指纹 $L5_FP）"
+    L5_T0=$(now_ns)
+    if ! python3 "$ROOT/tools/selfhost_splice.py" gen --work "$WORK/l5gen" > "$WORK/l5gen.log" 2>&1; then
+      tail -6 "$WORK/l5gen.log" >&2
+      failrun "L5 拼合失败（tools/selfhost_splice.py gen）：selfhost/ 的 AST/token 校验未通过，fixed-point 无法验证；日志 $WORK/l5gen.log"
+    fi
+    AMALGAM=$WORK/l5gen/amal/L5_full.py
+    [ -s "$AMALGAM" ] || failrun "L5 拼合失败：未产出 $AMALGAM"
+    meta l5.gen_ms "$(( ($(now_ns) - L5_T0) / 1000000 ))"
+    if [ -n "$CACHE_DIR" ]; then
+      cp "$AMALGAM" "$CACHE_DIR/l5-$L5_FP.py.tmp.$$" && mv "$CACHE_DIR/l5-$L5_FP.py.tmp.$$" "$CACHE_DIR/l5-$L5_FP.py" || say "  WARN: L5 缓存写入失败（继续，不影响判据）"
+    fi
+  fi
+  meta l5.auto 1
+  meta l5.cache_hit "$L5_CACHE_HIT"
+fi
+
 STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 meta started_at "$STARTED_AT"
 meta tool tools/bootstrap_fixedpoint2.sh
@@ -223,14 +400,6 @@ meta env_unset "$(echo "$ENV_UNSET" | cut -c2-)"
 meta smoke_case "$SMOKE_CASE"
 meta selftest "$SELFTEST"
 
-say "bootstrap fixed-point 2 (stage1 -> stage2 -> stage3)"
-say "  stage0 : $STAGE0"
-say "  rt.o   : $RT_O"
-say "  mode   : $MODE   o-level(build stage1): $OLEVEL"
-say "  work   : $WORK"
-if [ -n "$ENV_UNSET" ]; then say "  env    : 清空继承的 PYADAMAS_* 变量:$ENV_UNSET"; fi
-say ""
-
 # ---------- 共用小工具 ----------
 # 固定路径 as+cc：同一套中间路径在 stage2/stage3 间复用，使二进制可比。
 # 注意：不能直接 cc 编译 .s —— gcc 驱动会生成随机临时 .o 名，ld 把它写进 .symtab（实测），
@@ -255,6 +424,71 @@ classify_state() { # rc asm_path -> accepted|blocked|broken
   elif [ "$rc" = "2" ] && [ "$bytes" = "0" ]; then state=blocked
   fi
   echo "$state"
+}
+# ---------- R43：行为等价回归（stage2 vs stage1，stdout+rc）----------
+# 主口径 P1==P2 只证明两代编译器在**编译器源码**上一致；行为等价再验：
+# stage2（自举产物）作为日常编译器编译语料/基准时，产物程序 stdout+rc 与 stage1 一致。
+# 同一输入、同一 mode、同一 (as+cc+rt.o) 链接链；输入路径逐字节相同（两代都读同一个 src）。
+EQUIV_TIMEOUT=${EQUIV_TIMEOUT:-120}
+RC_STATE=; RC_RC1=; RC_RC2=; RC_OUT_EQ=0; RC_RC_EQ=0; RC_ERR=
+behavior_cmp() { # asm1 asm2 -> RC_STATE=equal|link_s1|link_s2|out_diff|rc_diff
+  local asm1=$1 asm2=$2
+  RC_STATE=skip; RC_RC1=; RC_RC2=; RC_OUT_EQ=0; RC_RC_EQ=0; RC_ERR=
+  mkdir -p "$WORK/run" || { RC_STATE=broken; RC_ERR="cannot create $WORK/run"; return 0; }
+  if ! assemble_and_link "$asm1" "$GEN/eq_b1.bin"; then
+    RC_STATE=link_s1; RC_ERR="as=$(first_line "$GEN/as.err") cc=$(first_line "$GEN/cc.err")"; return 0
+  fi
+  if ! assemble_and_link "$asm2" "$GEN/eq_b2.bin"; then
+    RC_STATE=link_s2; RC_ERR="as=$(first_line "$GEN/as.err") cc=$(first_line "$GEN/cc.err")"; return 0
+  fi
+  ( cd "$WORK/run" && timeout "$EQUIV_TIMEOUT" "$GEN/eq_b1.bin" > "$GEN/eq_r1.out" 2> "$GEN/eq_r1.err" )
+  RC_RC1=$?
+  ( cd "$WORK/run" && timeout "$EQUIV_TIMEOUT" "$GEN/eq_b2.bin" > "$GEN/eq_r2.out" 2> "$GEN/eq_r2.err" )
+  RC_RC2=$?
+  [ "$INJECT_DIFF" = "equiv" ] && printf 'INJECTED-EQUIV-DIFF\n' >> "$GEN/eq_r2.out"
+  cmp -s "$GEN/eq_r1.out" "$GEN/eq_r2.out" && RC_OUT_EQ=1
+  [ "$RC_RC1" = "$RC_RC2" ] && RC_RC_EQ=1
+  if [ "$RC_OUT_EQ" = "1" ] && [ "$RC_RC_EQ" = "1" ]; then RC_STATE=equal
+  elif [ "$RC_OUT_EQ" = "0" ]; then RC_STATE=out_diff
+  else RC_STATE=rc_diff
+  fi
+  return 0
+}
+equiv_row() { printf '%s%s%s%s%s%s%s%s%s%s%s%s%s\n' "$1" "$TAB" "$2" "$TAB" "$3" "$TAB" "$4" "$TAB" "$5" "$TAB" "$6" "$TAB" "$7" >> "$RESULTS/equiv.tsv"; }
+equiv_entry() { # kind name src：stage1/stage2 各编译一次 → 链接运行 → 比较 stdout+rc
+  local kind=$1 name=$2 src=$3 r1 r2 asm_eq=0 state
+  EQ_TOTAL=$((EQ_TOTAL + 1))
+  rm -f "$GEN/eq1.s" "$GEN/eq2.s"
+  "$S1" "$src" "$GEN/eq1.s" "--mode=$EQUIV_MODE" 2> "$GEN/eq1.err"; r1=$?
+  if [ "$r1" != "0" ] || [ ! -s "$GEN/eq1.s" ]; then
+    EQ_SKIP=$((EQ_SKIP + 1))
+    equiv_row "$kind" "$name" skip_s1 0 0 0 "$(first_line "$GEN/eq1.err")"
+    return 0
+  fi
+  "$S2" "$src" "$GEN/eq2.s" "--mode=$EQUIV_MODE" 2> "$GEN/eq2.err"; r2=$?
+  if [ "$r2" != "0" ] || [ ! -s "$GEN/eq2.s" ]; then
+    EQ_DIFF=$((EQ_DIFF + 1))
+    equiv_row "$kind" "$name" compile_s2_fail 0 0 0 "$(first_line "$GEN/eq2.err")"
+    say "  FAIL [$kind] $name：stage1 接受但 stage2 拒绝（s2 rc=$r2：$(first_line "$GEN/eq2.err")）"
+    return 0
+  fi
+  cmp -s "$GEN/eq1.s" "$GEN/eq2.s" && asm_eq=1
+  behavior_cmp "$GEN/eq1.s" "$GEN/eq2.s"
+  state=$RC_STATE
+  if [ "$asm_eq" = "0" ] && [ "$state" = "equal" ]; then state=asm_diff; fi
+  if [ "$asm_eq" = "1" ] && [ "$RC_STATE" = "equal" ]; then
+    EQ_COMPARED=$((EQ_COMPARED + 1))
+    equiv_row "$kind" "$name" equal "$asm_eq" "$RC_OUT_EQ" "$RC_RC_EQ" ""
+    return 0
+  fi
+  EQ_DIFF=$((EQ_DIFF + 1))
+  [ "$asm_eq" = "0" ] && EQ_ASM_DIFF=$((EQ_ASM_DIFF + 1))
+  equiv_row "$kind" "$name" "$state" "$asm_eq" "$RC_OUT_EQ" "$RC_RC_EQ" "$RC_ERR"
+  say "  FAIL [$kind] $name：$state asm_equal=$asm_eq out_equal=$RC_OUT_EQ rc=$RC_RC1/$RC_RC2 $RC_ERR"
+  if [ "$RC_STATE" = "out_diff" ]; then
+    diff "$GEN/eq_r1.out" "$GEN/eq_r2.out" 2>/dev/null | head -6 | sed 's/^/      /'
+  fi
+  return 0
 }
 
 # 差异定位（asm 级）：首差行 / 所在 section 与函数 / diff 行数 / 是否仅路径相关。
@@ -474,7 +708,8 @@ for key, val in kv.items():
         except ValueError:
             node[leaf] = val
 doc['exit_code'] = exit_code
-for name, fn in (('probes', 'probes.tsv'), ('fixedpoint', 'fixedpoint.tsv'), ('corpus', 'corpus.tsv')):
+for name, fn in (('probes', 'probes.tsv'), ('fixedpoint', 'fixedpoint.tsv'),
+                  ('corpus', 'corpus.tsv'), ('equiv', 'equiv.tsv'), ('selftest', 'selftest.tsv')):
     rows = read_table(os.path.join(res, fn))
     if rows:
         doc.setdefault('tables', {})[name] = rows
@@ -708,7 +943,53 @@ amalgam_guard() { # when
     failrun "源路径契约破坏：amalgam 内容在 $1 期间改变（$AMALG_SHA -> $now）：P1/P2 不再可比"
   fi
 }
-say "      amalgamated: $AMALG_LINES lines / $AMALG_BYTES bytes sha256=${AMALG_SHA:0:16}..."
+# ---------- R43 指纹缓存：整链 verified 结论 ----------
+# 只缓存「verified」：失败必须每次重跑可见（不缓存失败，避免掩盖）；--no-cache 强制重跑。
+# 缓存命中时把上次的完整 JSON 复制到 --json 路径并打印摘要（~1s）。
+FP_CACHE_FILE=
+# 注入自测永不读缓存（否则会被历史的 verified 命中掩盖，失败路径测不出来）。
+if [ -n "$CACHE_DIR" ] && [ -z "$INJECT_DIFF" ]; then
+  FP_FP=$(fixedpoint_fingerprint)
+  FP_CACHE_FILE=$CACHE_DIR/verdict-$FP_FP.json
+  meta fixedpoint_cache.fingerprint "$FP_FP"
+  meta fixedpoint_cache.file "$FP_CACHE_FILE"
+  if [ -s "$FP_CACHE_FILE" ]; then
+    if python3 - "$FP_CACHE_FILE" "$FP_FP" <<'PY'
+import json
+import sys
+try:
+    doc = json.load(open(sys.argv[1], encoding='utf-8'))
+except Exception:
+    sys.exit(1)
+verdict = doc.get('verdict') or {}
+cache = doc.get('fixedpoint_cache') or {}
+sys.exit(0 if verdict.get('result') == 'verified' and cache.get('fingerprint') == sys.argv[2] else 1)
+PY
+    then
+      cp "$FP_CACHE_FILE" "$JSON_PATH" || die "cannot write cache-hit json: $JSON_PATH"
+      meta cache.hit 1
+      say ""
+      say "cache hit：指纹 ${FP_FP:0:16}...（stage0/rt.o/L5/mode/链接工具链/等价套件参数均未变）"
+      python3 - "$JSON_PATH" <<'PY'
+import json
+import sys
+d = json.load(open(sys.argv[1], encoding='utf-8'))
+v = d.get('verdict') or {}
+fp = d.get('fixedpoint') or {}
+s1 = d.get('s1_build') or {}
+s2 = d.get('s2_build') or {}
+eq = d.get('equiv') or {}
+print('  verified_at : ' + str(d.get('started_at', '?')))
+print('  stage1 sha  : ' + str(s1.get('sha256', '?'))[:16] + '...   stage2: ' + str(s2.get('sha256', '?'))[:16] + '...')
+print('  P1==P2      : ' + str(fp.get('p1_p2_equal')) + '    stage2==stage3: ' + str(fp.get('binaries_equal')))
+if eq:
+    print('  equiv       : total=%s compared=%s diff=%s skip=%s' % (eq.get('total'), eq.get('compared'), eq.get('diff'), eq.get('skip')))
+PY
+      say "RESULT: OK（stage2 fixed-point verified，cache hit；--no-cache 强制重跑）"
+      exit 0
+    fi
+  fi
+fi
 say ""
 # ==========================================================================
 # [2/8] stage1 = stage0(pa 编译器源码)；同路径冷重建确定性
@@ -726,17 +1007,23 @@ B1=$(now_ns)
 S1_BYTES=$(wc -c < "$BIN_DIR/stage1")
 S1_SHA=$(sha_of "$BIN_DIR/stage1")
 say "      stage1: ${S1_BYTES}B sha256=${S1_SHA:0:16}... build=$(( (B1 - B0) / 1000000 ))ms"
-# 冷重建：清缓存后同路径再构建一次，要求二进制逐字节相同（stage0 输出确定性的直接证据）
-rm -rf "$CACHE0" && mkdir -p "$CACHE0" || failrun "cannot reset stage0 cache"
-B2=$(now_ns)
-PYADAMAS_CACHE_DIR="$CACHE0" stage0_run build "$OLEVEL" -o "$BIN_DIR/stage1" "$SRC" 2> "$WORK/s1_rebuild.err" || failrun "stage0 rebuild failed"
-B3=$(now_ns)
-S1_REBUILD_SHA=$(sha_of "$BIN_DIR/stage1")
-S1_DET=0
-[ "$S1_SHA" = "$S1_REBUILD_SHA" ] && S1_DET=1
-say "      rebuild: $(( (B3 - B2) / 1000000 ))ms deterministic=$S1_DET"
-if [ "$S1_DET" = "0" ]; then
-  failrun "stage0 构建不可复现：同路径冷重建二进制不同（$S1_SHA vs $S1_REBUILD_SHA）"
+if [ "$FIXEDPOINT" = "1" ]; then
+  # 轻量闸门：跳过同路径冷重建（~6s）。确定性复跑由完整模式 / T5/发布闸门负责。
+  S1_REBUILD_SHA=; S1_DET=-1
+  say "      rebuild: skipped（--fixedpoint 轻量：确定性复跑见完整模式/T5）"
+else
+  # 冷重建：清缓存后同路径再构建一次，要求二进制逐字节相同（stage0 输出确定性的直接证据）
+  rm -rf "$CACHE0" && mkdir -p "$CACHE0" || failrun "cannot reset stage0 cache"
+  B2=$(now_ns)
+  PYADAMAS_CACHE_DIR="$CACHE0" stage0_run build "$OLEVEL" -o "$BIN_DIR/stage1" "$SRC" 2> "$WORK/s1_rebuild.err" || failrun "stage0 rebuild failed"
+  B3=$(now_ns)
+  S1_REBUILD_SHA=$(sha_of "$BIN_DIR/stage1")
+  S1_DET=0
+  [ "$S1_SHA" = "$S1_REBUILD_SHA" ] && S1_DET=1
+  say "      rebuild: $(( (B3 - B2) / 1000000 ))ms deterministic=$S1_DET"
+  if [ "$S1_DET" = "0" ]; then
+    failrun "stage0 构建不可复现：同路径冷重建二进制不同（$S1_SHA vs $S1_REBUILD_SHA）"
+  fi
 fi
 meta s1_build.ok 1
 meta s1_build.bytes "$S1_BYTES"
@@ -871,7 +1158,7 @@ probe_emit() { # id mode out
   state=$(classify_state "$rc" "$out")
   bytes=0; [ -f "$out" ] && bytes=$(wc -c < "$out")
   err=; [ "$state" != "accepted" ] && err=$(first_line "$WORK/probe.err")
-  if [ "$state" = "accepted" ]; then
+  if [ "$state" = "accepted" ] && [ "$FIXEDPOINT" = "0" ]; then
     "$S1" "$SRC" "$out.b" "--mode=$md" 2>/dev/null
     cmp -s "$out" "$out.b" && det=1
     rm -f "$out.b"
@@ -881,16 +1168,19 @@ probe_emit() { # id mode out
 }
 P1=$GEN/P1.s
 NOT_READY=0
+STAGE_T0=$(now_ns)
 amalgam_guard "[4/8] P1 前"
 probe_emit "self:$MODE" "$MODE" "$P1"
 P1_RC=$PROBE_RC; P1_STATE=$PROBE_STATE; P1_ERR=$PROBE_ERR; P1_BYTES=$PROBE_BYTES; P1_DET=$PROBE_DET
 amalgam_guard "[4/8] P1 后"
+meta s1_selfapply.ms "$(( ($(now_ns) - STAGE_T0) / 1000000 ))"
+[ "$FIXEDPOINT" = "1" ] && [ "$P1_STATE" = "accepted" ] && P1_DET=-1
 say "      self:$MODE rc=$P1_RC state=$P1_STATE asm_bytes=$P1_BYTES deterministic=$P1_DET"
 if [ "$P1_ERR" != "" ]; then say "      first error: $P1_ERR"; fi
 if [ "$P1_STATE" = "broken" ]; then
   failrun "stage1 self-apply 状态不自洽（rc=$P1_RC asm_bytes=$P1_BYTES）：既非成功产出也非 fail-closed"
 fi
-if [ "$P1_STATE" = "accepted" ] && [ "$P1_DET" != "1" ]; then
+if [ "$P1_STATE" = "accepted" ] && [ "$P1_DET" != "1" ] && [ "$FIXEDPOINT" = "0" ]; then
   failrun "stage1 自编译产物不确定：同一输入两次发射 asm 不同（fixed-point 前置失败）"
 fi
 if [ "$P1_STATE" = "accepted" ]; then
@@ -924,7 +1214,7 @@ say ""
 S2=$BIN_DIR/stage2
 P2=$GEN/P2.s
 STAGE3=$BIN_DIR/stage3
-BIN_EQ=0; FP_EQ=0; CORPUS_DIFF=0; CORPUS_TOTAL=0; CORPUS_COMPARED=0
+BIN_EQ=0; FP_EQ=0; CORPUS_DIFF=0; CORPUS_TOTAL=0; CORPUS_COMPARED=0; CORPUS_RUN_DIFF=0
 if [ "$NOT_READY" = "0" ]; then
   say "[5/8] stage2 = as+cc(P1 + rt.o)"
   STAGE_T0=$(now_ns)
@@ -971,10 +1261,11 @@ if [ "$NOT_READY" = "0" ]; then
   P2_BYTES=0; [ -f "$P2" ] && P2_BYTES=$(wc -c < "$P2")
   P2_ERR=; [ "$P2_STATE" != "accepted" ] && P2_ERR=$(first_line "$WORK/p2.err")
   P2_DET=0
-  if [ "$P2_STATE" = "accepted" ]; then
+  if [ "$P2_STATE" = "accepted" ] && [ "$FIXEDPOINT" = "0" ]; then
     "$S2" "$SRC" "$GEN/P2b.s" "--mode=$MODE" 2>/dev/null
     cmp -s "$P2" "$GEN/P2b.s" && P2_DET=1
   fi
+  [ "$FIXEDPOINT" = "1" ] && [ "$P2_STATE" = "accepted" ] && P2_DET=-1
   amalgam_guard "[6/8] P2 后"
   if [ "$P2_STATE" = "accepted" ]; then
     P2_LITERALS=$(grep -Fc "$SRC_REAL" "$P2" 2>/dev/null || true)
@@ -1014,6 +1305,11 @@ if [ "$NOT_READY" = "0" ]; then
   fi
   printf 'artifact%spath%slines%sbytes%ssha256%sstate\n' "$TAB" "$TAB" "$TAB" "$TAB" "$TAB" > "$RESULTS/fixedpoint.tsv"
   fp_row() { printf '%s%s%s%s%s%s%s%s%s%s%s\n' "$1" "$TAB" "$2" "$TAB" "$3" "$TAB" "$4" "$TAB" "$5" "$TAB" "$6" >> "$RESULTS/fixedpoint.tsv"; }
+  FIRST_DIFF=0; DIFF_LINES=0; HUNKS=0; PATH_ONLY=0
+  if [ "$INJECT_DIFF" = "p2" ]; then
+    printf '# INJECTED-P2-DIFF-SELFTEST\n' >> "$P2"
+    say "      !! --inject-diff p2：已向 P2 注入一行差异（仅失败路径自测，证据不可信）"
+  fi
   FP_EQ=0
   if cmp -s "$P1" "$P2"; then
     FP_EQ=1
@@ -1045,6 +1341,10 @@ if [ "$NOT_READY" = "0" ]; then
   # 次口径：stage3 = as+cc(P2)，用与 stage2 相同的固定中间路径，比较二进制
   STAGE_T0=$(now_ns)
   assemble_and_link "$P2" "$STAGE3" || failrun "stage3 link failed (as=$(first_line "$GEN/as.err") cc=$(first_line "$GEN/cc.err"))"
+  if [ "$INJECT_DIFF" = "bin" ]; then
+    printf 'X' >> "$STAGE3"
+    say "      !! --inject-diff bin：已向 stage3 注入一个字节（仅失败路径自测，证据不可信）"
+  fi
   S3_BYTES=$(wc -c < "$STAGE3")
   S3_SHA=$(sha_of "$STAGE3")
   if cmp -s "$S2" "$STAGE3"; then BIN_EQ=1; fi
@@ -1065,7 +1365,7 @@ if [ "$NOT_READY" = "0" ]; then
   # ========================================================================
   if [ -n "$CORPUS_DIR" ]; then
     say "[8/8] corpus cross-check: $CORPUS_DIR (limit $CORPUS_LIMIT)"
-    printf 'file%ss1_rc%ss2_rc%sequal%sstate\n' "$TAB" "$TAB" "$TAB" "$TAB" > "$RESULTS/corpus.tsv"
+    printf 'file%ss1_rc%ss2_rc%sasm_equal%srun_equal%srun_rc1%srun_rc2%sstate\n' "$TAB" "$TAB" "$TAB" "$TAB" "$TAB" "$TAB" "$TAB" > "$RESULTS/corpus.tsv"
     if [ "$FP_EQ" != "1" ] || [ "$BIN_EQ" != "1" ]; then
       say "      SKIP：fixed point 未成立，差分对拍无意义"
       meta corpus.skipped 1
@@ -1082,20 +1382,85 @@ if [ "$NOT_READY" = "0" ]; then
         c1_rc=$?
         "$S2" "$f" "$GEN/c2.s" "--mode=$MODE" 2> /dev/null
         c2_rc=$?
-        state=skip; equal=0
+        state=skip; equal=0; run_state=-; run_equal=-; run_rc1=-; run_rc2=-
         if [ "$c1_rc" = "0" ] && [ "$c2_rc" = "0" ] && [ -s "$GEN/c1.s" ] && [ -s "$GEN/c2.s" ]; then
           CORPUS_COMPARED=$((CORPUS_COMPARED + 1))
           if cmp -s "$GEN/c1.s" "$GEN/c2.s"; then equal=1; state=equal; else state=differ; CORPUS_DIFF=$((CORPUS_DIFF + 1)); fi
+          # R43：--equiv/--fixedpoint 时同一语料再验行为（stdout+rc）；asm 已不同的不再重复计。
+          if [ "$EQUIV" = "1" ] && [ "$state" = "equal" ]; then
+            behavior_cmp "$GEN/c1.s" "$GEN/c2.s"
+            run_state=$RC_STATE; run_rc1=$RC_RC1; run_rc2=$RC_RC2
+            if [ "$RC_STATE" = "equal" ]; then run_equal=1; else
+              run_equal=0; state="run_$RC_STATE"; CORPUS_DIFF=$((CORPUS_DIFF + 1)); CORPUS_RUN_DIFF=$((CORPUS_RUN_DIFF + 1))
+            fi
+          fi
         elif [ "$c1_rc" != "$c2_rc" ]; then
           state=rc_mismatch; CORPUS_DIFF=$((CORPUS_DIFF + 1))
         fi
         rel=${f#"$ROOT"/}
-        printf '%s%s%s%s%s%s%s%s%s\n' "$rel" "$TAB" "$c1_rc" "$TAB" "$c2_rc" "$TAB" "$equal" "$TAB" "$state" >> "$RESULTS/corpus.tsv"
+        printf '%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s\n' "$rel" "$TAB" "$c1_rc" "$TAB" "$c2_rc" "$TAB" "$equal" "$TAB" "$run_equal" "$TAB" "$run_rc1" "$TAB" "$run_rc2" "$TAB" "$state" >> "$RESULTS/corpus.tsv"
       done
       say "      corpus: total=$CORPUS_TOTAL compared=$CORPUS_COMPARED diff=$CORPUS_DIFF"
       meta corpus.total "$CORPUS_TOTAL"
       meta corpus.compared "$CORPUS_COMPARED"
       meta corpus.diff "$CORPUS_DIFF"
+      meta corpus.run_diff "$CORPUS_RUN_DIFF"
+    fi
+    say ""
+  fi
+  # ========================================================================
+  # [9/9] 行为等价回归：stage2 vs stage1 编译语料/基准 → 链接运行 → 比较 stdout+rc
+  # ========================================================================
+  if [ "$EQUIV" = "1" ]; then
+    say "[9/9] 行为等价回归（stage1 vs stage2：stdout+rc；mode=$EQUIV_MODE；e2e≤$EQUIV_E2E，bench≤$EQUIV_BENCH）"
+    printf 'kind%sname%sresult%sasm_equal%sout_equal%src_equal%sdetail\n' "$TAB" "$TAB" "$TAB" "$TAB" "$TAB" "$TAB" > "$RESULTS/equiv.tsv"
+    if [ "$FP_EQ" != "1" ] || [ "$BIN_EQ" != "1" ]; then
+      say "      SKIP：fixed point 未成立，行为不等价的归因无意义"
+      meta equiv.skipped 1
+    else
+      meta equiv.skipped 0
+      EQ_T0=$(now_ns)
+      # 9a) 自举 e2e 语料（tests/selfhost/e2e_cases，pa 编译器子集；按上限等距抽样）
+      if [ "$EQUIV_E2E" -gt 0 ] && [ -d "$ROOT/tests/selfhost/e2e_cases" ]; then
+        EQ_FILES=( "$ROOT"/tests/selfhost/e2e_cases/*.py )
+        if [ -e "${EQ_FILES[0]:-}" ]; then
+          EQ_TOTAL_FILES=${#EQ_FILES[@]}
+          EQ_LIMIT=$EQUIV_E2E
+          [ "$EQ_LIMIT" -gt "$EQ_TOTAL_FILES" ] && EQ_LIMIT=$EQ_TOTAL_FILES
+          EQ_K=0
+          while [ "$EQ_K" -lt "$EQ_LIMIT" ]; do
+            EQ_IDX=$(( EQ_K * EQ_TOTAL_FILES / EQ_LIMIT ))
+            EQ_F=${EQ_FILES[$EQ_IDX]}
+            equiv_entry e2e "$(basename "$EQ_F" .py)" "$EQ_F"
+            EQ_K=$((EQ_K + 1))
+          done
+        fi
+      fi
+      # 9b) 12 基准抽样（pa 编译器只支持子集：不支持的记 skip，不掩盖为 fail）
+      if [ "$EQUIV_BENCH" -gt 0 ]; then
+        # 顺序 = 轻量抽样优先级：pa 子集内可编译的 4 个基准排前 → --fixedpoint 默认 4/12
+        # 抽样即可覆盖全部「可编译」基准；T5 --full-equiv 仍是 12 个逐个尝试（不支持的 skip）。
+        EQ_BENCH=(collatz fib mandelbrot sieve binary_trees fannkuch fasta matmul nbody nqueens spectral_norm wordfreq)
+        EQ_TOTAL_FILES=${#EQ_BENCH[@]}
+        EQ_LIMIT=$EQUIV_BENCH
+        [ "$EQ_LIMIT" -gt "$EQ_TOTAL_FILES" ] && EQ_LIMIT=$EQ_TOTAL_FILES
+        EQ_K=0
+        while [ "$EQ_K" -lt "$EQ_LIMIT" ]; do
+          # 轻量抽样取列表前 N（列表已按「可编译优先」排序）；全量 N=12 即逐个尝试。
+          EQ_IDX=$EQ_K
+          EQ_N=${EQ_BENCH[$EQ_IDX]}
+          EQ_F=$ROOT/bench/compare/$EQ_N.py
+          [ -f "$EQ_F" ] && equiv_entry bench "$EQ_N" "$EQ_F"
+          EQ_K=$((EQ_K + 1))
+        done
+      fi
+      meta equiv.ms "$(( ($(now_ns) - EQ_T0) / 1000000 ))"
+      say "      equiv: total=$EQ_TOTAL compared=$EQ_COMPARED diff=$EQ_DIFF skip=$EQ_SKIP asm_diff=$EQ_ASM_DIFF"
+      meta equiv.total "$EQ_TOTAL"
+      meta equiv.compared "$EQ_COMPARED"
+      meta equiv.diff "$EQ_DIFF"
+      meta equiv.skip "$EQ_SKIP"
+      meta equiv.asm_diff "$EQ_ASM_DIFF"
     fi
     say ""
   fi
@@ -1107,41 +1472,67 @@ RESULT=failed
 EXIT_CODE=1
 if [ "$NOT_READY" = "1" ]; then
   RESULT=not_ready
-  EXIT_CODE=3
-elif [ "$FP_EQ" = "1" ] && [ "$BIN_EQ" = "1" ] && [ "$CORPUS_DIFF" = "0" ]; then
-  RESULT=verified
-  EXIT_CODE=0
-elif [ "$FP_EQ" = "1" ] && [ "$BIN_EQ" = "0" ]; then
-  RESULT=binary_mismatch
+  # 闸门模式下「未就绪」= 回归（fixed point 已在 R42 达成，自举源码/工具链改动破坏它必须红）。
+  if [ "$FIXEDPOINT" = "1" ]; then EXIT_CODE=1; else EXIT_CODE=3; fi
 elif [ "$FP_EQ" = "0" ]; then
   RESULT=asm_mismatch
+elif [ "$BIN_EQ" = "0" ]; then
+  RESULT=binary_mismatch
+elif [ "$CORPUS_DIFF" != "0" ]; then
+  RESULT=corpus_mismatch
+elif [ "$EQ_DIFF" != "0" ]; then
+  RESULT=behavior_mismatch
+else
+  RESULT=verified
+  EXIT_CODE=0
 fi
 meta verdict.result "$RESULT"
 meta verdict.fixed_point "$FP_EQ"
 meta verdict.binaries_equal "$BIN_EQ"
 meta verdict.corpus_diff "$CORPUS_DIFF"
+meta verdict.corpus_run_diff "$CORPUS_RUN_DIFF"
+meta verdict.equiv_diff "$EQ_DIFF"
+meta cache.hit 0
 say "======================================================================="
 say "summary"
 say "  [1] amalgam          : $AMALG_LINES lines / $AMALG_BYTES bytes sha256=${AMALG_SHA:0:16}..."
-say "  [2] stage1 build     : ${S1_BYTES}B sha256=${S1_SHA:0:16}... deterministic=$S1_DET"
+S1_DET_SHOW=$S1_DET; [ "$S1_DET" = "-1" ] && S1_DET_SHOW=skip
+say "  [2] stage1 build     : ${S1_BYTES}B sha256=${S1_SHA:0:16}... deterministic=$S1_DET_SHOW"
 if [ "$NOT_READY" = "0" ]; then
+  P1_DET_SHOW=$P1_DET; [ "$P1_DET" = "-1" ] && P1_DET_SHOW=skip
+  P2_DET_SHOW=$P2_DET; [ "$P2_DET" = "-1" ] && P2_DET_SHOW=skip
   say "  [3] stage1 smoke     : mode=$SMOKE_MODE stdout_ok=$SMOKE_OUT_OK"
-  say "  [4] stage1 selfapply : state=$P1_STATE asm=${P1_BYTES}B det=$P1_DET"
+  say "  [4] stage1 selfapply : state=$P1_STATE asm=${P1_BYTES}B det=$P1_DET_SHOW"
   say "  [5] stage2 build     : ${S2_BYTES}B smoke_ok=$S2_SMOKE_OK"
-  say "  [6] stage2 selfapply : state=$P2_STATE asm=${P2_BYTES}B det=$P2_DET"
-  say "  [7] fixed point     : P1==P2=$FP_EQ asm->bin stage2==stage3=$BIN_EQ"
-  [ -n "$CORPUS_DIR" ] && say "  [8] corpus           : total=$CORPUS_TOTAL compared=$CORPUS_COMPARED diff=$CORPUS_DIFF"
+  say "  [6] stage2 selfapply : state=$P2_STATE asm=${P2_BYTES}B det=$P2_DET_SHOW"
+  if [ "$FP_EQ" = "1" ]; then
+    say "  [7] fixed point     : P1==P2=1（$(wc -l < "$P1") 行逐字节）stage2==stage3=$BIN_EQ"
+  else
+    say "  [7] fixed point     : FAIL P1!=P2 first-diff=line $FIRST_DIFF diff_lines=$DIFF_LINES hunks=$HUNKS path_only=$PATH_ONLY（patch: $RESULTS/diff.patch）"
+  fi
+  [ -n "$CORPUS_DIR" ] && say "  [8] corpus           : total=$CORPUS_TOTAL compared=$CORPUS_COMPARED diff=$CORPUS_DIFF run_diff=$CORPUS_RUN_DIFF"
+  if [ "$EQUIV" = "1" ]; then
+    say "  [9] behavior equiv   : total=$EQ_TOTAL compared=$EQ_COMPARED diff=$EQ_DIFF skip=$EQ_SKIP asm_diff=$EQ_ASM_DIFF"
+  fi
 else
   say "  [3] stage1 smoke     : mode=$SMOKE_MODE stdout_ok=$SMOKE_OUT_OK"
-  say "  [4] stage1 selfapply : BLOCKED（fail-closed；stage2 不可达，R40 预期状态）"
+  say "  [4] stage1 selfapply : BLOCKED（fail-closed）首错：$P1_ERR"
 fi
 say "  json               : $JSON_PATH"
+if [ -n "$CACHE_DIR" ]; then say "  cache              : $CACHE_DIR"; fi
 say "  docs               : docs/arch/94-r40-stage2-prep.md"
 case "$RESULT" in
-  verified) say "RESULT: OK（stage2 fixed-point 已验证：P1==P2、stage2==stage3）" ;;
-  not_ready) say "RESULT: NOT READY（stage1 无法自编译；fail-closed 自洽。缺口见 probes.tsv / docs §6）" ;;
-  asm_mismatch) say "RESULT: FAIL（stage2 可达但 P1!=P2：自举产物未达不动点；差异见 diff.patch）" ;;
+  verified) say "RESULT: OK（stage2 fixed-point 已验证：P1==P2、stage2==stage3$( [ "$EQUIV" = "1" ] && echo "、行为等价 $EQ_COMPARED/$EQ_TOTAL" )）" ;;
+  not_ready)
+    if [ "$FIXEDPOINT" = "1" ]; then
+      say "RESULT: FAIL（闸门：stage1 无法自编译自举源码 = fixed-point 回归；首错：$P1_ERR）"
+    else
+      say "RESULT: NOT READY（stage1 无法自编译；fail-closed 自洽。缺口见 probes.tsv / docs §6）"
+    fi ;;
+  asm_mismatch) say "RESULT: FAIL（stage2 可达但 P1!=P2：自举产物未达不动点；first-diff=line $FIRST_DIFF，差异见 $RESULTS/diff.patch）" ;;
   binary_mismatch) say "RESULT: FAIL（asm 一致但 stage2/stage3 二进制不同：链接确定性缺口）" ;;
+  corpus_mismatch) say "RESULT: FAIL（--corpus 差分语料不一致：diff=$CORPUS_DIFF run_diff=$CORPUS_RUN_DIFF）" ;;
+  behavior_mismatch) say "RESULT: FAIL（行为等价回归失败：diff=$EQ_DIFF/$EQ_TOTAL（stdout/rc/编译接受性）；明细 $RESULTS/equiv.tsv）" ;;
   *) say "RESULT: FAIL" ;;
 esac
 if [ "$EXIT_CODE" = "3" ] && [ "$REQUIRE_FP" = "1" ]; then
@@ -1154,5 +1545,8 @@ if [ "$EXIT_CODE" = "3" ] && [ "$EXPECT_NOT_READY" = "1" ]; then
   exit 0
 fi
 json_summary "$EXIT_CODE"
+# R43：只缓存 verified（失败必每次重跑可见）；注入自测永不写缓存。
+if [ "$EXIT_CODE" = "0" ] && [ -n "$CACHE_DIR" ] && [ -z "$INJECT_DIFF" ]; then
+  cp "$JSON_PATH" "$FP_CACHE_FILE.tmp.$$" && mv "$FP_CACHE_FILE.tmp.$$" "$FP_CACHE_FILE"     && say "cache: 写入 $FP_CACHE_FILE（同指纹下次 ~1s 复用；--no-cache 强制重跑）"
+fi
 exit "$EXIT_CODE"
-
