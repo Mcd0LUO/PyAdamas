@@ -159,7 +159,7 @@ def count_ir(lines):
     return n, inst
 
 
-# ── [1] stage0 中间 IR ──────────────────────────────────────────────
+# ── [1] stage0 中间 IR / asm（canonical 对拍基线）────────────────────
 def gen_stage0_ir(stage0, cases, outdir, jobs):
     os.makedirs(outdir, exist_ok=True)
 
@@ -167,6 +167,23 @@ def gen_stage0_ir(stage0, cases, outdir, jobs):
         name = os.path.splitext(os.path.basename(src))[0]
         out = os.path.join(outdir, name + '.ir')
         rc, stdout, stderr = run([stage0, 'ir', '-O0', src], timeout=300)
+        if rc != 0:
+            return (name, out, rc, stderr.decode('utf-8', 'replace')[:200])
+        with open(out, 'wb') as f:
+            f.write(stdout)
+        return (name, out, 0, '')
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+        return list(pool.map(one, cases))
+
+
+def gen_stage0_asm(stage0, cases, outdir, jobs):
+    os.makedirs(outdir, exist_ok=True)
+
+    def one(src):
+        name = os.path.splitext(os.path.basename(src))[0]
+        out = os.path.join(outdir, name + '.s')
+        rc, stdout, stderr = run([stage0, 'asm', '-O0', src], timeout=300)
         if rc != 0:
             return (name, out, rc, stderr.decode('utf-8', 'replace')[:200])
         with open(out, 'wb') as f:
@@ -321,7 +338,7 @@ def structural_check(ns, text):
 
 
 # ── 单例：零回归 + 双实现对拍 + 语义 A/B ───────────────────────────
-def one_case(pa, rt, cases_dir, src, st0_ir, jobs_env=None):
+def one_case(pa, rt, cases_dir, src, st0_ir, st0_asm):
     name = os.path.splitext(os.path.basename(src))[0]
     r = {'name': name, 'status': 'ok'}
     base_s = os.path.join(pa['work'], name + '.base.s')
@@ -333,6 +350,9 @@ def one_case(pa, rt, cases_dir, src, st0_ir, jobs_env=None):
         return r
     if read_bytes(base_s + '.ir') != read_bytes(st0_ir):
         r['status'] = 'base-ir-diff'
+        return r
+    if read_bytes(base_s) != read_bytes(st0_asm):
+        r['status'] = 'base-asm-diff'
         return r
     rc, _, err = run([pa['exe'], src, licm_s, '--mode=canonical', '--opt=licm'], timeout=300)
     if rc != 0:
@@ -459,7 +479,19 @@ def main():
     st0 = {}
     for (n, p, _rc, _e) in gen:
         st0[n] = p
-    say('[1] stage0 ir -O0: %d/%d' % (len(st0), len(cases)))
+    asm_dir = os.path.join(work, 'stage0_asm')
+    agen = gen_stage0_asm(stage0, cases, asm_dir, a.jobs)
+    agen_bad = [(n, e) for (n, _p, rc, e) in agen if rc != 0]
+    if agen_bad:
+        say('[1] stage0 asm -O0: FAIL %d' % len(agen_bad))
+        for n, e in agen_bad[:10]:
+            say('    %s %s' % (n, e))
+        return 1
+    st0asm = {}
+    for (n, p, _rc, _e) in agen:
+        st0asm[n] = p
+    say('[1] stage0 ir/asm -O0: %d/%d + %d/%d' %
+        (len(st0), len(cases), len(st0asm), len(cases)))
 
     # ── C++ oracle（可选，先把 oracle 编译器准备好再逐例比对）──
     oracle = a.oracle
@@ -493,7 +525,9 @@ def main():
     say('[2/3/5] pcases=%d（零回归 + plain Python 双实现 + A/B 运行）' % len(cases))
     with concurrent.futures.ThreadPoolExecutor(max_workers=a.jobs) as pool:
         results = list(pool.map(lambda s: one_case(
-            pa, rt, a.cases, s, st0[os.path.splitext(os.path.basename(s))[0]]), cases))
+            pa, rt, a.cases, s,
+            st0[os.path.splitext(os.path.basename(s))[0]],
+            st0asm[os.path.splitext(os.path.basename(s))[0]]), cases))
     ok2 = summarize('canonical %d 例（零回归 + 双实现 + A/B）' % len(cases), results)
     ok_all = ok_all and ok2
 
