@@ -16,7 +16,7 @@
 | **L5 canonical 全链**（tests/selfhost/asm_cases） | **316/316 accepted，IR 316/316 + asm 316/316 逐字节**（baseline_ok=True） |
 | pa_compiler canonical 对 **L5** | 拒绝，首错 **`unsupported: class decorator`**（2714 ms） |
 | pa_compiler canonical 对 **编译器拼接源自身**（stage2 预演） | 拒绝，同一首错 `unsupported: class decorator` |
-| 「L5 被接受还差 X 项」 | **8 项（7 类）**：类装饰器/@dataclass、from-import、隐式字段（局部名/一元）、import time、str.split、下标 AugAssign、重名顶层 def |
+| 「L5 被接受还差 X 项」 | **基线 06206c44 上 8 项（7 类）**：类装饰器/@dataclass、from-import、隐式字段（局部名/一元）、import time、str.split、下标 AugAssign、重名顶层 def；**合并 R40 l4split（L4 接受 + canonical 318）后降为 7 项（6 类）**——str.split 由 L4 修复移除，见 §6 |
 
 **关键发现（修正 R39 预判）**：L5 首错**不是** L4 的 `str.split`，而是 `@dataclass` 类装饰器。
 pa 编译器 lowering 对「类/模块级声明」的预扫描（class decorator → 隐式字段 → import）发生在
@@ -111,3 +111,22 @@ python3 tools/selfhost_splice.py gen --work /tmp/gen   # L5_full 26751 行 / dup
 4. **`str.split`**（缺口 6，与 L4 同修）：`pa_str_method SPLIT` + list[str] 返回 + rc_temp。
 5. **下标 AugAssign**（缺口 7）与**重名 def**（缺口 8：pc 接受后定义覆盖，或拆分源去重）→ L5 被接受。
 6. 之后才是 stage2 fixed-point（同一 L5 源 → pc 产物 → 再编译自身逐字节）。
+
+## 6. 合并 R40 l4split 后预演（分支 p410-l4split，实测）
+
+并行轨 `p410-l4split`（L4 接受、canonical 316→318、修 `str.split`/`str(异常值)`）与本分支在临时
+worktree 合并后复跑同一口径：
+
+| 项 | 合并前（06206c44） | 合并 l4split 后 |
+|---|---|---|
+| L5 拼接件 | 26751 行（sha 166cb15a9994e3d2） | **26784 行（sha 1f4d3bba09622676）** |
+| stage0 编 L5 | 6015 ms | **5747 ms** |
+| L5 canonical（asm_cases） | 316/316（IR 316 + asm 316） | **318/318（IR 318 + asm 318 逐字节，baseline_ok=True）** |
+| L4 canonical | 未接受（首错 str.split） | **接受** |
+| L5 canonical 首错 | class decorator | **class decorator**（不变：类预扫描先于方法体） |
+| 缺口推进链 | 8 轮（含 .split） | **7 轮（.split 消失）**：class decorator → 隐式字段×3 → import time → 下标 AugAssign → 重名 def |
+| 缺口项 | 8 项（7 类） | **7 项（6 类）** |
+
+> 合并口径：`git merge p410-l4split` + `git merge p410-l5prep`（docs/index.md 一处 expected 冲突，
+> 保留双方条目即可）。这说明 **L4 的 str.split 修复不会让 L5 前进**：L5 首错自始至终是
+> @dataclass 类装饰器，下一阶段必须按 §5 的顺序处理 6 类缺口。
