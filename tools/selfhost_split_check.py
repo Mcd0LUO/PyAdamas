@@ -70,8 +70,9 @@ POST_SPLIT_EDITS = {
                      "（docs/arch/99-r46-licm.md）；R46 pymod: canonical 契约开关/模块接入"
                      "（docs/arch/97-r43-r44-results.md）；R47 bce: --opt=bce 门控"
                      "（docs/arch/101-r47-bce.md）；R49 ilv: --opt=ilv 门控；"
-                     "R49 modclass3: canonical 注册模块类名进 CLASS_TYPE_NAMES（asm 帧记录/槽按堆对象分类）",
-                     "0c7418bcdbfb7f56"),
+                     "R49 modclass3: canonical 注册模块类名进 CLASS_TYPE_NAMES（asm 帧记录/槽按堆对象分类）；"
+                     "R50 inline: --opt=inline 门控（docs/arch/103-r50-inline.md）",
+                     "cee1a806cc649b75"),
     # R45 gateway：lower 组新增 lower_native.py 段（native 模块成员表 + import/
     # from-import 降级），并接入 lower_mod/lower_expr/lower_call。
     # R46 pymod：lower 组新增 lower_pymod.py 段（纯 Python stdlib 源模块编译管线：
