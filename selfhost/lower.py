@@ -1458,6 +1458,343 @@ def cls_ann_ty(n: Node, ctx: str) -> str:
     return t
 
 
+# ── R38 G21：隐式字段（__init__/方法体里 self.x = v，类体无标注）──────────
+# stage0 typecheck 语义（src/typecheck/stmt.cpp add_implicit_field +
+# fieldtype.cpp R31 定型）：
+#   * 写点 = 声明类自己方法里的 self.x = v（任意方法，检查序 = 方法声明序）；
+#   * 类体无标注的字段类型由写点值类型定；R31 hint 可定型时字段在方法体检查
+#     前按名字字典序预建（apply_field_hints），不可定型时按首写序追加；
+#   * 外部写（o.x = v）会让该字段整条放弃定型 → 首写序。
+# 本实现只建模可证明的形态，其余 fail-closed：写点类型互不相同 / 值类型推不出 /
+# 空 list 字面量（类型洞要等使用点回填，未建模）/ None 初值。
+
+
+def attr_self_name(tg: Node) -> str:
+    # 赋值目标 self.<name> → name；其余（局部/全局/下标/其他属性）→ ""。
+    if tg.kind != "BIN" or tg.head[0:11] != "Attribute(.":
+        return ""
+    if len(tg.kids) != 1:
+        return ""
+    b: Node = tg.kids[0]
+    if b.kind == "LEAF" and b.head == "Name(self)":
+        return tg.head[11:len(tg.head) - 1]
+    return ""
+
+
+def imp_ty_ok(ty: str) -> int:
+    # hint_type_supported 的本子集镜像：标量/容器/local class 可跨轮定型。
+    if ty == IR_INT or ty == IR_BOOL or ty == IR_STR or ty == IR_FLOAT:
+        return 1
+    if ty == "bytes" or ty == "u64" or ty == "big" or ty == "complex":
+        return 1
+    if ty_is_cls(ty) == 1:
+        return 1
+    if ty_is_list_ty(ty) == 1:
+        return imp_ty_ok(list_inner_ty(ty))
+    if ty_is_dict_ty(ty) == 1:
+        ps: list[str] = ty_split_top(ty[5:len(ty) - 1])
+        if len(ps) == 2:
+            if imp_ty_ok(ps[0]) == 1 and imp_ty_ok(ps[1]) == 1:
+                return 1
+        return 0
+    if ty_is_tuple_ty(ty) == 1:
+        es: list[str] = tuple_elem_tys(ty)
+        i: int = 0
+        while i < len(es):
+            if imp_ty_ok(es[i]) == 0:
+                return 0
+            i += 1
+        return 1
+    return 0
+
+
+def imp_rhs_ty(n: Node, pn: list[str], pt: list[str], ci: Cls,
+               cn: list[str], cty: list[str], ctx: str) -> str:
+    # 隐式字段初值的静态类型（最小推断：常量/形参/已见 self 字段/类构造/列表字面量）。
+    k: str = n.kind
+    if k == "LEAF":
+        h: str = n.head
+        if h[0:5] == "Name(":
+            nm: str = head_args(h)
+            if nm == "True" or nm == "False":
+                return IR_BOOL
+            i: int = 0
+            while i < len(pn):
+                if pn[i] == nm:
+                    if pt[i] == IR_NONE:
+                        unsup("implicit field " + ctx + " = None (未知类型 join)")
+                    return pt[i]
+                i += 1
+            unsup("implicit field " + ctx + " initializer name " + nm +
+                  " (非形参/局部推断未建模)")
+        if h[0:9] == "Constant(":
+            inner: str = const_inner(h)
+            if inner == "True" or inner == "False":
+                return IR_BOOL
+            if inner == "None":
+                unsup("implicit field " + ctx + " = None (未知类型 join)")
+            if node_has_label(n, "float") == 1:
+                return IR_FLOAT
+            if len(inner) > 0:
+                c0: str = inner[0]
+                if c0 == chr(34) or c0 == chr(39):
+                    return IR_STR
+            if len(inner) > 1 and inner[0] == "b":
+                c1: str = inner[1]
+                if c1 == chr(34) or c1 == chr(39):
+                    return "bytes"
+            if inner[0:4] == "big ":
+                return "big"
+            if len(inner) > 3 and inner[len(inner) - 3:] == "u64":
+                return "u64"
+            if inner.find(".") >= 0 or inner.find("e") >= 0:
+                return IR_FLOAT
+            return IR_INT
+        unsup("implicit field " + ctx + " initializer leaf " + h)
+    if k == "SEQ" and n.head == "List":
+        if len(n.kids) == 0:
+            unsup("implicit field " + ctx + " = [] (类型洞需使用点回填，未建模)")
+        et: str = imp_rhs_ty(n.kids[0], pn, pt, ci, cn, cty, ctx)
+        i2: int = 1
+        while i2 < len(n.kids):
+            if imp_rhs_ty(n.kids[i2], pn, pt, ci, cn, cty, ctx) != et:
+                unsup("implicit field " + ctx + " list elements differ in type")
+            i2 += 1
+        return "list[" + et + "]"
+    if k == "SEQ" and n.head == "JoinedStr":
+        return IR_STR
+    if k == "CALL":
+        fk: list[Node] = maybe_grp(n, "func:")
+        if len(fk) == 1:
+            if fk[0].kind == "LEAF" and fk[0].head[0:5] == "Name(":
+                cnm: str = head_args(fk[0].head)
+                if ty_is_cls(cnm) == 1:
+                    return cnm
+        unsup("implicit field " + ctx + " initializer call (非类构造未建模)")
+    if k == "BIN" and n.head[0:11] == "Attribute(.":
+        at: str = attr_self_name(n)
+        if at != "":
+            fi: int = cls_field_find(ci, at)
+            if fi >= 0:
+                return ci.field_tys[fi]
+            i3: int = 0
+            while i3 < len(cn):
+                if cn[i3] == at:
+                    return cty[i3]
+                i3 += 1
+        unsup("implicit field " + ctx + " initializer attribute (非已知 self 字段)")
+    if k == "BIN" and n.head[0:6] == "BinOp(":
+        op: str = head_args(n.head)
+        lt: str = imp_rhs_ty(n.kids[0], pn, pt, ci, cn, cty, ctx)
+        rt: str = imp_rhs_ty(n.kids[1], pn, pt, ci, cn, cty, ctx)
+        if op == "+" and lt == IR_STR and rt == IR_STR:
+            return IR_STR
+        if is_num_ty(lt) == 1 and is_num_ty(rt) == 1:
+            return arith_ty(lt, rt, op)
+        unsup("implicit field " + ctx + " initializer binop " + op)
+    unsup("implicit field " + ctx + " initializer kind " + k + " " + n.head)
+    return ""
+
+
+def imp_add_write(ci: Cls, names: list[str], tys: list[str], hint: list[int],
+                  seq: list[int], nm: str, ty: str, ctx: str) -> None:
+    if cls_field_find(ci, nm) >= 0:
+        return
+    if cls_method_find(ci, nm) >= 0:
+        unsup("assignment to method " + ci.name + "." + nm)
+    if ty == IR_NONE:
+        unsup("implicit field " + ctx + " 写点类型为 None (未知 join)")
+    i: int = 0
+    while i < len(names):
+        if names[i] == nm:
+            if tys[i] != ty:
+                unsup("implicit field " + ctx + " 写点类型不一致: " + tys[i] +
+                      " / " + ty)
+            return
+        i += 1
+    names.append(nm)
+    tys.append(ty)
+    hint.append(1)
+    seq.append(len(names) - 1)
+
+
+def imp_scan_stmts(stmts: list[Node], ci: Cls, pn: list[str], pt: list[str],
+                   names: list[str], tys: list[str], hint: list[int],
+                   seq: list[int]) -> None:
+    i: int = 0
+    while i < len(stmts):
+        st: Node = stmts[i]
+        k: str = st.kind
+        if k == "LABELED":
+            h: str = st.head
+            if h == "Assign":
+                vty: str = ""
+                j: int = 0
+                while j < len(st.groups):
+                    if st.groups[j].label == "target:":
+                        tg: Node = st.groups[j].kids[0]
+                        at: str = attr_self_name(tg)
+                        if at != "" and cls_field_find(ci, at) < 0:
+                            if vty == "":
+                                if cls_method_find(ci, at) >= 0:
+                                    unsup("assignment to method " + ci.name +
+                                          "." + at)
+                                vty = imp_rhs_ty(grp(st, "value:")[0], pn, pt,
+                                                 ci, names, tys,
+                                                 ci.name + "." + at)
+                            imp_add_write(ci, names, tys, hint, seq, at, vty,
+                                          ci.name + "." + at)
+                    j += 1
+            elif h == "AnnAssign":
+                at2: str = attr_self_name(grp(st, "target:")[0])
+                if at2 != "" and cls_field_find(ci, at2) < 0 and cls_method_find(ci, at2) < 0:
+                    ty2: str = ann_ty(grp(st, "annotation:")[0])
+                    if sup_ty(ty2) == 0:
+                        unsup("implicit field " + ci.name + "." + at2 +
+                              " annotation " + ty2)
+                    imp_add_write(ci, names, tys, hint, seq, at2, ty2,
+                                  ci.name + "." + at2)
+            elif h == "AugAssign":
+                at3: str = attr_self_name(grp(st, "target:")[0])
+                if at3 != "" and cls_field_find(ci, at3) < 0:
+                    found3: int = 0
+                    j3: int = 0
+                    while j3 < len(names):
+                        if names[j3] == at3:
+                            found3 = 1
+                        j3 += 1
+                    if found3 == 0:
+                        unsup("implicit field " + ci.name + "." + at3 +
+                              " 首写是 AugAssign (读点类型未建模)")
+        if k == "FUNCDEF":
+            i += 1
+            continue
+        j2: int = 0
+        while j2 < len(st.groups):
+            lab: str = st.groups[j2].label
+            if lab == "body:" or lab == "orelse:":
+                imp_scan_stmts(st.groups[j2].kids, ci, pn, pt, names, tys,
+                               hint, seq)
+            j2 += 1
+        i += 1
+
+
+def imp_mark_ext_target(kids: list[Node], out: list[str]) -> None:
+    i: int = 0
+    while i < len(kids):
+        t: Node = kids[i]
+        if t.kind == "BIN" and t.head[0:11] == "Attribute(.":
+            b: Node = t.kids[0]
+            if not (b.kind == "LEAF" and b.head == "Name(self)"):
+                out.append(t.head[11:len(t.head) - 1])
+        elif t.kind == "SEQ" or (t.kind == "BIN" and t.head == "Tuple"):
+            imp_mark_ext_target(t.kids, out)
+        i += 1
+
+
+def imp_collect_ext(stmts: list[Node], out: list[str]) -> None:
+    # 全模块外部字段写（接收者不是字面 self）→ stage0 记 bad，放弃定型。
+    i: int = 0
+    while i < len(stmts):
+        st: Node = stmts[i]
+        k: str = st.kind
+        if k == "LABELED":
+            h: str = st.head
+            if h == "Assign":
+                j: int = 0
+                while j < len(st.groups):
+                    if st.groups[j].label == "target:":
+                        imp_mark_ext_target(st.groups[j].kids, out)
+                    j += 1
+            elif h == "AnnAssign":
+                imp_mark_ext_target(grp(st, "target:"), out)
+            elif h == "AugAssign":
+                imp_mark_ext_target(grp(st, "target:"), out)
+        if k == "FUNCDEF" or k == "CLASSDEF":
+            j2: int = 0
+            while j2 < len(st.groups):
+                if st.groups[j2].label == "body:":
+                    imp_collect_ext(st.groups[j2].kids, out)
+                j2 += 1
+        elif k == "IF" or k == "WHILE" or k == "FOR" or k == "TRY" or k == "WITH":
+            j3: int = 0
+            while j3 < len(st.groups):
+                lab3: str = st.groups[j3].label
+                if lab3 == "body:" or lab3 == "orelse:":
+                    imp_collect_ext(st.groups[j3].kids, out)
+                j3 += 1
+        i += 1
+
+
+def imp_name_in(ns: list[str], nm: str) -> int:
+    i: int = 0
+    while i < len(ns):
+        if ns[i] == nm:
+            return 1
+        i += 1
+    return 0
+
+
+def imp_sort_names(ns: list[str]) -> list[str]:
+    out: list[str] = []
+    i: int = 0
+    while i < len(ns):
+        j: int = 0
+        while j < len(out) and out[j] < ns[i]:
+            j += 1
+        out.append("")
+        k: int = len(out) - 1
+        while k > j:
+            out[k] = out[k - 1]
+            k -= 1
+        out[j] = ns[i]
+        i += 1
+    return out
+
+
+def imp_scan_class(ci: Cls, ext: list[str]) -> None:
+    names: list[str] = []
+    tys: list[str] = []
+    hint: list[int] = []
+    seq: list[int] = []
+    j: int = 0
+    while j < len(ci.method_defs):
+        imp_scan_stmts(grp(ci.method_defs[j], "body:"), ci, ci.method_pnames[j],
+                       ci.method_ptys[j], names, tys, hint, seq)
+        j += 1
+    if len(names) == 0:
+        return
+    i: int = 0
+    while i < len(names):
+        if imp_ty_ok(tys[i]) == 0:
+            hint[i] = 0
+        if imp_name_in(ext, names[i]) == 1:
+            hint[i] = 0
+        i += 1
+    # 布局：显式字段（已有）→ 可定型隐式字段（字典序）→ 不可定型（首写序）。
+    hn: list[str] = []
+    i = 0
+    while i < len(names):
+        if hint[i] == 1:
+            hn.append(names[i])
+        i += 1
+    hn = imp_sort_names(hn)
+    i = 0
+    while i < len(hn):
+        k: int = 0
+        while names[k] != hn[i]:
+            k += 1
+        ci.fields.append(names[k])
+        ci.field_tys.append(tys[k])
+        i += 1
+    i = 0
+    while i < len(seq):
+        k2: int = seq[i]
+        if hint[k2] == 0:
+            ci.fields.append(names[k2])
+            ci.field_tys.append(tys[k2])
+        i += 1
+
 def prescan_classes(body: list[Node]) -> None:
     # 第一遍：类名（字段/返回注解可能引用另一个类，先有全表）。
     i: int = 0
@@ -1547,6 +1884,13 @@ def prescan_classes(body: list[Node]) -> None:
         if cls_node_used_list(body, ci.name) == 0:
             unsup("class " + ci.name + " is never constructed (need_class_obj 未建模)")
         CLASSES.append(ci)
+        i += 1
+    # R38 G21：隐式字段补齐（显式字段/方法签名已就绪，按 stage0 定型序布局）。
+    ext: list[str] = []
+    imp_collect_ext(body, ext)
+    i = 0
+    while i < len(CLASSES):
+        imp_scan_class(CLASSES[i], ext)
         i += 1
     # 第三遍：vtable 尺寸 = 模块内方法名（首现）总数；空槽 -1。
     i = 0
@@ -3368,6 +3712,10 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
         if h == "AnnAssign":
             ty: str = ann_ty(grp(st, "annotation:")[0])
             tg: Node = grp(st, "target:")[0]
+            # R38 G21：self.x: T = v —— stage0 把它当字段标注（add_implicit_field
+            # want=ann）。目标不绑定局部名，降级走 gen_assign_to 的属性路径。
+            if tg.kind == "BIN" and tg.head[0:11] == "Attribute(.":
+                return
             if tg.kind != "LEAF" or tg.head[0:5] != "Name(":
                 unsup("non-name annotated target")
             env.set(head_args(tg.head), ty)

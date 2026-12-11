@@ -300,6 +300,391 @@ def read_text(path: str) -> str:
     return t
 
 
+# ── R38 G21：隐式字段（源码扫描）────────────────────────────────────────
+# IR dump 的 class 行只有字段数，字段名/堆位图要从源码补。stage0 允许
+# __init__/方法体里的 self.x = v 自动长字段（typecheck add_implicit_field +
+# R31 定型）：可定型字段按名字字典序预建，其余按首写序追加。这里用文本扫描
+# 复刻同一顺序；类型只需分类到 heap/标量（field_heap_of 口径）。
+
+
+def imp_src_ident_ok(t: str) -> int:
+    if len(t) == 0:
+        return 0
+    i: int = 0
+    while i < len(t):
+        c: str = t[i]
+        if not ((c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or
+                (c >= "0" and c <= "9") or c == "_"):
+            return 0
+        i += 1
+    return 1
+
+
+def imp_src_ann_ok(t: str, cls_all: list[str]) -> int:
+    if t == "int" or t == "bool" or t == "str" or t == "float":
+        return 1
+    if t[0:5] == "list[" or t[0:5] == "dict[" or t[0:6] == "tuple[":
+        return 1
+    i: int = 0
+    while i < len(cls_all):
+        if cls_all[i] == t:
+            return 1
+        i += 1
+    return 0
+
+
+def imp_src_lookup(t: str, flds: list[str], ftys: list[str],
+                   imp_names: list[str], imp_tys: list[str],
+                   mpn: list[str], mpa: list[str]) -> str:
+    i: int = 0
+    while i < len(mpn):
+        if mpn[i] == t:
+            return "@" + mpa[i]
+        i += 1
+    i = 0
+    while i < len(imp_names):
+        if imp_names[i] == t:
+            return imp_tys[i]
+        i += 1
+    i = 0
+    while i < len(flds):
+        if flds[i] == t:
+            return ftys[i]
+        i += 1
+    return ""
+
+
+def imp_src_find_op(t: str) -> int:
+    depth: int = 0
+    i: int = 0
+    while i < len(t):
+        c: str = t[i]
+        if c == chr(34) or c == chr(39):
+            q: str = c
+            i += 1
+            while i < len(t) and t[i] != q:
+                i += 1
+            i += 1
+            continue
+        if c == "(" or c == "[" or c == "{":
+            depth += 1
+        elif c == ")" or c == "]" or c == "}":
+            depth -= 1
+        elif depth == 0 and i > 0:
+            if c == "+" or c == "*" or c == "/" or c == "%" or c == "&":
+                return i
+            if c == "|" or c == "^":
+                return i
+            if c == "-" and i + 1 < len(t) and t[i + 1] == " ":
+                return i
+        i += 1
+    return -1
+
+
+def imp_src_type(rhs: str, cls_all: list[str], flds: list[str],
+                 ftys: list[str], imp_names: list[str], imp_tys: list[str],
+                 mpn: list[str], mpa: list[str], ctx: str) -> str:
+    t: str = strip_ws(rhs)
+    if len(t) == 0:
+        fail("implicit field " + ctx + " empty initializer")
+    if t == "True" or t == "False":
+        return "bool"
+    if t == "None":
+        fail("implicit field " + ctx + " = None")
+    c0: str = t[0]
+    if c0 == chr(34) or c0 == chr(39):
+        return "str"
+    if len(t) > 1 and c0 == "f":
+        c1: str = t[1]
+        if c1 == chr(34) or c1 == chr(39):
+            return "str"
+    if c0 == "[":
+        return "list[int]"
+    if c0 == "{":
+        return "dict[str, int]"
+    if len(t) > 5 and t[0:5] == "self.":
+        at: str = t[5:]
+        if imp_src_ident_ok(at) == 1:
+            ty0: str = imp_src_lookup(at, flds, ftys, imp_names, imp_tys, mpn,
+                                     mpa)
+            if len(ty0) > 0 and ty0[0] == "@":
+                return imp_src_ann_type(ty0[1:], cls_all, ctx)
+            if ty0 != "":
+                return ty0
+    ok: int = 1
+    j: int = 0
+    while j < len(t):
+        c: str = t[j]
+        if c < "0" or c > "9":
+            if not (j == 0 and c == "-"):
+                ok = 0
+        j += 1
+    if ok == 1:
+        return "int"
+    if imp_src_ident_ok(t) == 1:
+        ty1: str = imp_src_lookup(t, flds, ftys, imp_names, imp_tys, mpn, mpa)
+        if len(ty1) > 0 and ty1[0] == "@":
+            return imp_src_ann_type(ty1[1:], cls_all, ctx)
+        if ty1 != "":
+            return ty1
+        fail("implicit field " + ctx + " initializer unknown name: " + t)
+    p: int = find_sub(t, "(")
+    if p > 0 and len(t) > 0 and t[len(t) - 1] == ")":
+        nm: str = strip_ws(t[:p])
+        i: int = 0
+        while i < len(cls_all):
+            if cls_all[i] == nm:
+                return nm
+            i += 1
+        fail("implicit field " + ctx + " initializer call not a class: " + t)
+    opi: int = imp_src_find_op(t)
+    if opi > 0:
+        lt: str = imp_src_type(t[:opi], cls_all, flds, ftys, imp_names,
+                               imp_tys, mpn, mpa, ctx)
+        rt: str = imp_src_type(t[opi + 1:], cls_all, flds, ftys, imp_names,
+                               imp_tys, mpn, mpa, ctx)
+        op: str = t[opi:opi + 1]
+        if op == "+" and lt == "str" and rt == "str":
+            return "str"
+        if (lt == "int" or lt == "bool") and (rt == "int" or rt == "bool"):
+            return "int"
+        fail("implicit field " + ctx + " binop types not modeled: " + t)
+    fail("implicit field " + ctx + " initializer type not modeled: " + t)
+    return ""
+
+
+def imp_src_params(sigline: str, mpn: list[str], mpa: list[str]) -> None:
+    p: int = find_sub(sigline, "(")
+    if p < 0:
+        return
+    depth: int = 0
+    e: int = len(sigline)
+    q: int = p
+    while q < len(sigline):
+        c: str = sigline[q]
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                e = q
+                break
+        q += 1
+    inner: str = sigline[p + 1:e]
+    parts: list[str] = []
+    cur: str = ""
+    depth2: int = 0
+    k: int = 0
+    while k < len(inner):
+        c2: str = inner[k]
+        if c2 == "(" or c2 == "[" or c2 == "{":
+            depth2 += 1
+        elif c2 == ")" or c2 == "]" or c2 == "}":
+            depth2 -= 1
+        if c2 == "," and depth2 == 0:
+            parts.append(strip_ws(cur))
+            cur = ""
+        else:
+            cur += c2
+        k += 1
+    if strip_ws(cur) != "":
+        parts.append(strip_ws(cur))
+    i: int = 0
+    while i < len(parts):
+        pt: str = parts[i]
+        cp: int = find_sub(pt, ":")
+        if cp > 0:
+            mpn.append(strip_ws(pt[:cp]))
+            mpa.append(strip_ws(pt[cp + 1:]))
+        i += 1
+
+
+
+
+def imp_src_ann_type(ann: str, cls_all: list[str], ctx: str) -> str:
+    t: str = strip_ws(ann)
+    if t == "int" or t == "bool" or t == "str" or t == "float":
+        return t
+    if t[0:5] == "list[" or t[0:5] == "dict[" or t[0:6] == "tuple[":
+        return t
+    i: int = 0
+    while i < len(cls_all):
+        if cls_all[i] == t:
+            return t
+        i += 1
+    fail("implicit field " + ctx + " annotation not modeled: " + t)
+    return ""
+
+
+def imp_src_add(imp_names: list[str], imp_tys: list[str], imp_hint: list[int],
+                imp_seq: list[int], nm: str, ty: str) -> None:
+    i: int = 0
+    while i < len(imp_names):
+        if imp_names[i] == nm:
+            if imp_tys[i] != ty:
+                imp_hint[i] = 0
+            return
+        i += 1
+    imp_names.append(nm)
+    imp_tys.append(ty)
+    imp_hint.append(1)
+    imp_seq.append(len(imp_names) - 1)
+
+
+def imp_src_scan_line(rest2: str, flds: list[str], ftys: list[str],
+                      mths: list[str], cls_all: list[str],
+                      imp_names: list[str], imp_tys: list[str],
+                      imp_hint: list[int], imp_seq: list[int],
+                      mpn: list[str], mpa: list[str]) -> None:
+    if rest2[0:5] != "self.":
+        return
+    e: int = find_sub(rest2, "=")
+    if e <= 0:
+        return
+    if e + 1 < len(rest2) and rest2[e + 1] == "=":
+        return
+    raw: str = strip_ws(rest2[0:e])
+    cp: int = find_sub(raw, ":")
+    lhs: str = raw
+    annt: str = ""
+    if cp >= 0:
+        lhs = strip_ws(raw[:cp])
+        annt = strip_ws(raw[cp + 1:])
+    if len(lhs) < 6:
+        return
+    last: str = lhs[len(lhs) - 1]
+    if last == "+" or last == "-" or last == "*" or last == "/" or last == "%":
+        return
+    if last == "&" or last == "|" or last == "^" or last == "<":
+        return
+    if lhs[0:5] != "self.":
+        return
+    nm: str = strip_ws(lhs[5:])
+    if len(nm) == 0:
+        return
+    i: int = 0
+    while i < len(nm):
+        c: str = nm[i]
+        if not ((c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or
+                (c >= "0" and c <= "9") or c == "_"):
+            return
+        i += 1
+    i = 0
+    while i < len(flds):
+        if flds[i] == nm:
+            return
+        i += 1
+    i = 0
+    while i < len(mths):
+        if mths[i] == nm:
+            return
+        i += 1
+    rhs: str = strip_ws(rest2[e + 1:])
+    ctx: str = "implicit field ." + nm
+    ty: str = ""
+    if len(annt) > 0:
+        ty = imp_src_ann_type(annt, cls_all, ctx)
+    else:
+        ty = imp_src_type(rhs, cls_all, flds, ftys, imp_names, imp_tys,
+                          mpn, mpa, ctx)
+    imp_src_add(imp_names, imp_tys, imp_hint, imp_seq, nm, ty)
+
+
+def imp_src_external(lines: list[str], nm: str) -> int:
+    pat: str = "." + nm
+    i: int = 0
+    while i < len(lines):
+        ln: str = lines[i]
+        p: int = find_sub(ln, pat)
+        while p >= 0:
+            q: int = p + len(pat)
+            while q < len(ln) and (ln[q] == " " or ln[q] == "\t"):
+                q += 1
+            if q < len(ln) and ln[q] == "=":
+                eq2: int = 0
+                if q + 1 < len(ln) and ln[q + 1] == "=":
+                    eq2 = 1
+                if eq2 == 0:
+                    is_self: int = 0
+                    if p >= 4 and ln[p - 4:p] == "self":
+                        is_self = 1
+                    if is_self == 0:
+                        return 1
+            p = find_sub_from(ln, pat, p + 1)
+        i += 1
+    return 0
+
+
+def imp_src_sort(ns: list[str]) -> list[str]:
+    out: list[str] = []
+    i: int = 0
+    while i < len(ns):
+        j: int = 0
+        while j < len(out) and out[j] < ns[i]:
+            j += 1
+        out.append("")
+        k: int = len(out) - 1
+        while k > j:
+            out[k] = out[k - 1]
+            k -= 1
+        out[j] = ns[i]
+        i += 1
+    return out
+
+
+def imp_src_finish(lines: list[str], flds: list[str], ftys: list[str],
+                   mths: list[str], imp_names: list[str], imp_tys: list[str],
+                   imp_hint: list[int], imp_seq: list[int]) -> None:
+    if len(imp_names) == 0:
+        return
+    # 显式字段/后置方法优先（stage0 方法表在方法体检查前登记完）。
+    keep: list[int] = []
+    i: int = 0
+    while i < len(imp_names):
+        ok: int = 1
+        j: int = 0
+        while j < len(flds):
+            if flds[j] == imp_names[i]:
+                ok = 0
+            j += 1
+        j = 0
+        while j < len(mths):
+            if mths[j] == imp_names[i]:
+                ok = 0
+            j += 1
+        if imp_src_external(lines, imp_names[i]) == 1:
+            imp_hint[i] = 0
+        if imp_tys[i] == "float":
+            imp_hint[i] = 0
+        if ok == 1:
+            keep.append(i)
+        i += 1
+    hn: list[str] = []
+    i = 0
+    while i < len(keep):
+        k: int = keep[i]
+        if imp_hint[k] == 1:
+            hn.append(imp_names[k])
+        i += 1
+    hn = imp_src_sort(hn)
+    i = 0
+    while i < len(hn):
+        k2: int = 0
+        while k2 < len(imp_names):
+            if imp_names[k2] == hn[i]:
+                flds.append(imp_names[k2])
+                ftys.append(imp_tys[k2])
+            k2 += 1
+        i += 1
+    i = 0
+    while i < len(keep):
+        k3: int = keep[i]
+        if imp_hint[k3] == 0:
+            flds.append(imp_names[k3])
+            ftys.append(imp_tys[k3])
+        i += 1
+
+
 def parse_ir_source(path: str) -> Src:
     text: str = read_text(path)
     lines: list[str] = text.split("\n")
@@ -323,6 +708,22 @@ def parse_ir_source(path: str) -> Src:
     cfields: list[list[str]] = []
     cmethods: list[list[str]] = []
     cfieldtys: list[list[str]] = []
+    cls_all: list[str] = []
+    i = 0
+    while i < len(lines):
+        ln = lines[i]
+        if len(ln) > 6 and ln[0:6] == "class " and (len(ln) == 6 or ln[6:7] != " "):
+            hdr0: str = ln[6:]
+            p0: int = find_sub(hdr0, "(")
+            if p0 < 0:
+                p0 = len(hdr0)
+            nm0: str = strip_ws(hdr0[:p0])
+            cn0: int = find_sub(nm0, ":")
+            if cn0 >= 0:
+                nm0 = strip_ws(nm0[:cn0])
+            cls_all.append(nm0)
+        i += 1
+    i = 0
     i = 0
     while i < len(lines):
         ln = lines[i]
@@ -338,6 +739,12 @@ def parse_ir_source(path: str) -> Src:
             flds: list[str] = []
             ftys: list[str] = []
             mths: list[str] = []
+            imp_names: list[str] = []
+            imp_tys: list[str] = []
+            imp_hint: list[int] = []
+            imp_seq: list[int] = []
+            mpn: list[str] = []
+            mpa: list[str] = []
             body_ind: int = -1
             j: int = i + 1
             while j < len(lines):
@@ -358,6 +765,9 @@ def parse_ir_source(path: str) -> Src:
                 if ind < body_ind:
                     break
                 if ind > body_ind:
+                    imp_src_scan_line(l2[ind:], flds, ftys, mths, cls_all,
+                                      imp_names, imp_tys, imp_hint, imp_seq,
+                                      mpn, mpa)
                     j += 1
                     continue
                 rest2: str = l2[ind:]
@@ -368,6 +778,9 @@ def parse_ir_source(path: str) -> Src:
                     if find_sub(rest2, "=") >= 0 or find_sub(rest2, "*") >= 0:
                         fail("class method signature not modeled (defaults/*args): " + l2)
                     mths.append(strip_ws(rest2[4:p3]))
+                    mpn = []
+                    mpa = []
+                    imp_src_params(rest2, mpn, mpa)
                 elif rest2[0:4] == "pass":
                     pass
                 else:
@@ -379,6 +792,8 @@ def parse_ir_source(path: str) -> Src:
                     flds.append(strip_ws(rest2[:cp]))
                     ftys.append(strip_ws(rest2[cp + 1:]))
                 j += 1
+            imp_src_finish(lines, flds, ftys, mths, imp_names, imp_tys,
+                           imp_hint, imp_seq)
             cnames.append(cname)
             cfields.append(flds)
             cmethods.append(mths)
