@@ -560,6 +560,11 @@ void AsmGen::build_slot_liveness() {
         // 浮点要求 opt_ >= 1（与旧逻辑一致）；整型无此限制。
         for (int s2 = 0; s2 < ns; ++s2) {
             if (ir_is_heap(f_->slot_ty[static_cast<size_t>(s2)])) continue;
+            // R36：形参入口寄存器直通的槽不参与提升（值在 ABI 实参寄存器里，
+            // 提升只会多付 push/pop）。
+            if (s2 < static_cast<int>(slot_entry_reg_.size()) &&
+                slot_entry_reg_[static_cast<size_t>(s2)] != nullptr)
+                continue;
             // **unknown 槽不能提升。** 它可能装着堆指针，GC 要靠帧记录里的
             // 栈槽地址找根。提升后栈槽不再更新，GC 读到序言清零的 0，
             // 对象被提前回收 —— ASan 实测 SEGV（x_min.py 里 u 是 unknown 槽）。

@@ -275,6 +275,7 @@ std::string toolchain_id() {
                               "PYADAMAS_SLOT_XBLOCK",
                               "PYADAMAS_ALIGN_COND",
                               "PYADAMAS_AND_FUSE", "PYADAMAS_AFFINE_PTR",
+                              "PYADAMAS_ARG_HOIST",
                               "PYADAMAS_LOAD_BIN_MEM",
                               "PYADAMAS_ALIGN_HOTLOOP",
                               "PYADAMAS_ALIGN_LOOPBODY",

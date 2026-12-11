@@ -214,6 +214,9 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
             // P-A MIR（PYADAMAS_MIR=1，默认关）：函数在支持子集内时改走
             // MIR+线性扫描 RA。旧槽提升必须让路——MIR 自己用 callee-saved
             // 前缀池放值，n_saved_regs_ 由 RA 计划给出（序言按同一前缀 push）。
+            // R36（PYADAMAS_ARG_HOIST）：形参入口 ABI 寄存器直通判定。必须早于
+            // assign_slot_regs（命中槽禁止提升）与序言形参落位（命中槽不落实参）。
+            compute_param_entry_regs(f);
             if (prepare_mir(f)) {
                 ra_.slot_reg.assign(f.slot_ty.size(), std::string());
                 ra_.slot_fpidx.assign(f.slot_ty.size(), -1);
@@ -435,6 +438,11 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
             for (size_t i = 0; i < f.params.size(); ++i) {
                 const auto& p = f.params[i];
                 const auto& l = locs[i];
+                // R36：形参寄存器直通的槽不落实参（值一直在入口实参寄存器里）。
+                if (p.slot >= 0 &&
+                    static_cast<size_t>(p.slot) < slot_entry_reg_.size() &&
+                    slot_entry_reg_[static_cast<size_t>(p.slot)] != nullptr)
+                    continue;
                 if (l.stack_off >= 0) {
                     // 栈上实参在返回地址上面：rsp + 帧长 + 8 + 偏移。
                     emit2(MOp::kMovq, op_mem(kRsp, frame_.bytes + 8 + l.stack_off), kRax);

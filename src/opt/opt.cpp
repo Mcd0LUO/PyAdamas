@@ -52,6 +52,7 @@ using namespace optdetail;
 //  28  rc_immortal_elide           rc_unknown_specialize RC 惰性值消除（PYADAMAS_RC_IMMORTAL 默认开）：数据流证明 vreg/槽恒为 immortal 对象或 NULL 时删掉其 inc/dec/temp（本来就是空操作）；放所有 CFG/类型变换之后，不改所有权语义
 //  29  list_data_ptr               rc_immortal_elide   热循环 list data 指针提升（PYADAMAS_LIST_PTR 默认开，=0 回退）：同一堆槽的多次 unchecked 下标访问共享 data 指针，提到前置块（并在每次调用后重载）；新建缓存槽由后端优先放 callee-saved。必须是最后一个「改 CFG/访问形态」的变换
 //  30  and_chain                   list_data_ptr       短路 and 链急切求值融合（PYADAMAS_AND_FUSE **默认开**，=0 回退）：把 cmp.eq(x_i,0) 的链式分支改写成「急切算完所有条件 + OR 成一个值 + 单分支」，消掉数据相关分支；被搬动指令必须纯且不抛（unchecked 下标读/槽读/算术），链长 <=6，body 单前驱。必须晚于 list_data_ptr（先合并会把 data 指针提升打散）。R33：修正合并后真边丢失 body 的 bug，并让 OR 与装载交错；配合 affine_ptr（#29 内的收尾）+ LOAD_BIN_MEM 后 nqueens 循环 21→10 条/轮、墙钟 −45.9%、pin 1.138→0.612（docs/arch/79）
+//  31  arg_hoist                   and_chain            调用实参纯计算上提（PYADAMAS_ARG_HOIST **默认开**，=0 回退）：把「第二个调用实参的纯计算链」提到块内第一个调用之前；只搬不抛、只读 int/bool 形参槽的链，其它操作数必须已在目标点前定义。必须最后跑（读最终指令形态，只做块内重排、不改 CFG），后端据此做形参入口寄存器直通。fib 循环口径墙钟 −10%（docs/arch/85）
 // PASS-ORDER-END
 //
 // 注 1：fold_dce 不用 opt_stats_run 注册（走 opt_stats_observe），在首尾各跑一次：
@@ -552,6 +553,13 @@ void optimize_ir(IRModule& m, int opt_level, int loop_opt, bool inline_opt) {
 
     // 内联带进来的实参常量继续折；顺带清掉失效的 load.global / func.addr。
     fold_stats();
+
+    // R36：调用实参纯计算上提（PYADAMAS_ARG_HOIST 默认开，=0 回退）。排在
+    // 最后：只做块内纯指令重排、不改 CFG；后端（backend/param_pin.cpp）在同
+    // 一开关下把「全部读取都在破坏点之前」的只读 int/bool 形参留在入口 ABI
+    // 实参寄存器里。
+    for (auto& fptr : m.funcs)
+        opt_stats_run("arg_hoist", *fptr, [&] { arg_hoist_function(*fptr); });
 }
 
 }  // namespace pyadamas

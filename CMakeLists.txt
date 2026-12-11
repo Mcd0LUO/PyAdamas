@@ -229,6 +229,7 @@ set(PYADAMAS_SOURCES
   src/opt/rc.cpp
   src/opt/affine_ptr.cpp
   src/opt/and_chain.cpp
+  src/opt/arg_hoist.cpp
     src/opt/dict_bump.cpp
     src/opt/dict_fuse.cpp
     src/opt/global_promote.cpp
@@ -259,6 +260,7 @@ src/opt/intloop.cpp
             src/backend/regalloc_cls.cpp
   src/backend/ra_opt.cpp
   src/backend/block.cpp
+  src/backend/param_pin.cpp
   src/backend/gen_block.cpp
             src/backend/block_shim.cpp
   src/backend/layout.cpp
