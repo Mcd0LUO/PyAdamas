@@ -2163,6 +2163,13 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             if op == "&" or op == "|" or op == "^" or op == "<<" or op == ">>":
                 if is_fp_ty_l(lt) == 1 or is_fp_ty_l(rt) == 1:
                     unsup("bitwise op on float")
+                # G9：位运算的 u64 语义（stage0 int_fixed）：& | ^ 任一侧 u64 则
+                # 结果 u64（int 侧隐式 convert）；<< >> 结果跟随左操作数类型。
+                if op == "&" or op == "|" or op == "^":
+                    if lt == "u64" or rt == "u64":
+                        return "u64"
+                elif lt == "u64":
+                    return "u64"
                 return IR_INT
             # bool 是 int 的子类型：stage0 的 bin.add 直接吃 bool vreg。
             return arith_ty(lt, rt, op)
@@ -2309,6 +2316,9 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 return IR_FLOAT
             if cnm == "cast_u64":
                 return "u64"
+            # R39 G1：cast_i64 是 cast_u64 的符号版（同宽重解释/截断），结果 IR 类型恒 int。
+            if cnm == "cast_i64":
+                return IR_INT
             if cnm == "bytes":
                 return "bytes"
             if cnm == "abs":
@@ -3704,8 +3714,11 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             unsup("float argument count")
         at10: str = expr_type(m, env, args10[0])
         if at10 != IR_INT and at10 != IR_BOOL and at10 != IR_FLOAT:
-            # str→float 在 stage0 是 pa_str_to_f64 运行时调用，本子集未建模。
-            unsup("float() on " + at10)
+            # R39 G2：str→float 在 stage0 是 pa_str_to_f64 运行时调用。
+            if at10 != IR_STR:
+                unsup("float() on " + at10)
+            avs10: int = gen_expr(m, f, env, args10[0])
+            return e_call_rt(m, f, "pa_str_to_f64", IR_FLOAT, [avs10])
         av10: int = gen_expr(m, f, env, args10[0])
         if at10 == IR_FLOAT:
             return av10
@@ -3719,6 +3732,18 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             unsup("cast_u64(" + atc64 + ")")
         avc64: int = gen_expr(m, f, env, argsc64[0])
         return explicit_convert(m, f, avc64, atc64, "u64")
+    if cnm == "cast_i64":
+        # R39 G1：stage0 lower_builtin_call 的 cast_* 一视同仁走 convert_to；
+        # 这里补符号版：int/bool/u64/float → int 全部是显式 convert
+        # （int→int 无指令，stage0 同）。
+        argsi64: list[Node] = maybe_grp(n, "args:")
+        if len(argsi64) != 1:
+            unsup("cast_i64 argument count")
+        ati64: str = expr_type(m, env, argsi64[0])
+        if ati64 != IR_INT and ati64 != IR_BOOL and ati64 != "u64" and ati64 != IR_FLOAT:
+            unsup("cast_i64(" + ati64 + ")")
+        avi64: int = gen_expr(m, f, env, argsi64[0])
+        return explicit_convert(m, f, avi64, ati64, IR_INT)
     if cnm == "bytes":
         # stage0 builtin_seq bytes()：list 实参先求值一次（丢弃），再求值一次
         # 交给 pa_bytes_from_list（-O0 IR 里是两条 list.new 序列）。
@@ -4476,6 +4501,17 @@ def gen_if(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         if g.label == "branch(test):":
             if i + 1 >= len(n.groups):
                 unsup("malformed if")
+            # 分支条件按「分支自身」的行号发射：stage0 对 elif 展开成嵌套 If，
+            # 其 lineno 是 elif 关键字行（不是外层 if 行，也不是上一条语句行）。
+            # 自举 AST 把一个 If 的多个分支存在同一节点里，行号由 parser 记在
+            # branch_lines（第 i//2 个分支）。
+            bi_line: int = i // 2
+            if bi_line < len(n.branch_lines):
+                m.cur_line = n.branch_lines[bi_line]
+                # gen_expr 入口会用 m.expr_line 覆盖 cur_line（模拟 stage0 表达式
+                # 节点自带行号）；elif 分支必须把它一起改成 elif 行，否则会被
+                # 上一个语句的 expr_line（then 体最后一句）覆盖。
+                m.expr_line = n.branch_lines[bi_line]
             c: int = gen_expr(m, f, env, g.kids[0])
             cty: str = expr_type(m, env, g.kids[0])
             c = truth_val(m, f, env, c, cty)

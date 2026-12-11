@@ -313,6 +313,16 @@ def read_text(path: str) -> str:
     return t
 
 
+def read_ir_text(path: str) -> str:
+    # R39 G3：IR dump 的字符串常量把 CR 原样写进 "..."（stage0 Constant::quote
+    # 只转义 " \\ \n \t），通用换行读取会把常量里的 CR 折成 LF，行结构被破坏
+    # （首个受影响形态：string #N = "<CR>" (pub 1)）。IR 必须 newline="" 原样读。
+    f = open(path, "r", newline="")
+    t: str = f.read()
+    f.close()
+    return t
+
+
 # ── R38 G21：隐式字段（源码扫描）────────────────────────────────────────
 # IR dump 的 class 行只有字段数，字段名/堆位图要从源码补。stage0 允许
 # __init__/方法体里的 self.x = v 自动长字段（typecheck add_implicit_field +
@@ -1219,7 +1229,7 @@ def split_note(raw: str) -> list[str]:
 
 
 def parse_ir(path: str) -> Module:
-    text: str = read_text(path)
+    text: str = read_ir_text(path)
     lines: list[str] = text.split("\n")
     globals_: list[str] = []
     strings: list[str] = []
@@ -1495,10 +1505,79 @@ def srt_unguarded_partition_pivot(idx: list[int], s: list[int], e: list[int], fi
     return srt_unguarded_partition(idx, s, e, first + 1, last, first)
 
 
+# libstdc++ __introsort_loop 的深度预算耗尽时不是报错，而是回落
+# __partial_sort（= __make_heap + __sort_heap）。L0 lexer 的 vreg 活区间
+# （实测 n=349；大量 (0,total+1) 与近有序 start 混排）就会触发该回落，
+# 所以必须逐条复刻 heap 序列，否则无法复现 stage0 的槽位号（逐字节契约）。
+def srt_push_heap(idx: list[int], s: list[int], e: list[int], first: int, hole: int,
+                  top: int, value: int) -> None:
+    parent: int = (hole - 1) // 2
+    while hole > top and srt_cmp(s, e, idx[first + parent], value) == 1:
+        idx[first + hole] = idx[first + parent]
+        hole = parent
+        parent = (hole - 1) // 2
+    idx[first + hole] = value
+
+
+def srt_adjust_heap(idx: list[int], s: list[int], e: list[int], first: int, hole: int,
+                    ln: int, value: int) -> None:
+    top: int = hole
+    second: int = hole
+    while second < (ln - 1) // 2:
+        second = 2 * (second + 1)
+        if srt_cmp(s, e, idx[first + second], idx[first + second - 1]) == 1:
+            second -= 1
+        idx[first + hole] = idx[first + second]
+        hole = second
+    if ln % 2 == 0 and second == (ln - 2) // 2:
+        second = 2 * (second + 1)
+        idx[first + hole] = idx[first + second - 1]
+        hole = second - 1
+    srt_push_heap(idx, s, e, first, hole, top, value)
+
+
+def srt_make_heap(idx: list[int], s: list[int], e: list[int], first: int, last: int) -> None:
+    ln: int = last - first
+    if ln < 2:
+        return
+    parent: int = (ln - 2) // 2
+    while 1 == 1:
+        value: int = idx[first + parent]
+        srt_adjust_heap(idx, s, e, first, parent, ln, value)
+        if parent == 0:
+            return
+        parent -= 1
+
+
+def srt_pop_heap(idx: list[int], s: list[int], e: list[int], first: int, last: int,
+                 result: int) -> None:
+    value: int = idx[result]
+    idx[result] = idx[first]
+    srt_adjust_heap(idx, s, e, first, 0, last - first, value)
+
+
+def srt_sort_heap(idx: list[int], s: list[int], e: list[int], first: int, last: int) -> None:
+    while last - first > 1:
+        last -= 1
+        srt_pop_heap(idx, s, e, first, last, last)
+
+
+def srt_partial_sort(idx: list[int], s: list[int], e: list[int], first: int, middle: int,
+                     last: int) -> None:
+    srt_make_heap(idx, s, e, first, middle)
+    i: int = middle
+    while i < last:
+        if srt_cmp(s, e, idx[i], idx[first]) == 1:
+            srt_pop_heap(idx, s, e, first, middle, i)
+        i += 1
+    srt_sort_heap(idx, s, e, first, middle)
+
+
 def srt_introsort_loop(idx: list[int], s: list[int], e: list[int], first: int, last: int, depth: int) -> None:
     while last - first > SORT_THRESHOLD:
         if depth == 0:
-            fail("std::sort depth exhausted (ranges too adversarial)")
+            srt_partial_sort(idx, s, e, first, last, last)
+            return
         depth -= 1
         cut: int = srt_unguarded_partition_pivot(idx, s, e, first, last)
         srt_introsort_loop(idx, s, e, cut, last, depth)
@@ -3153,6 +3232,82 @@ def bin_mnem(bop: int) -> str:
     return "addq"
 
 
+def gen_udiv64(st: EmitState, f: Func, ins: Inst) -> None:
+    # backend/int_fixed.cpp gen_udiv64：divq 的语义正好是 C 的截断除法，
+    # 只需除零守卫（u64 域没有 INT64_MIN/-1 溢出）。注意 divok2 的 label 号
+    # 照样消耗掉（stage0 gen_div_guard 先取两个 fresh label 再判 check_overflow）。
+    sb: str = src_mop(f, st, ins.uses[1])
+    emit2(st, "movq", sb, "%rcx")
+    ok: str = fresh_label(st, "divok")
+    fresh_label(st, "divok2")
+    emit2(st, "testq", "%rcx", "%rcx")
+    emit1(st, "jne", ok)
+    emit1(st, "call", "pa_panic_div0")
+    emit(st, ok + ":")
+    emit1(st, "xorq", "%rdx, %rdx")
+    emit1(st, "divq", "%rcx")
+
+
+def gen_bin_u64(st: EmitState, f: Func, ins: Inst, bop: int) -> None:
+    # backend/int_fixed.cpp gen_bin_int_fixed 的 u64 路径（宽度 64 不归一化）：
+    #   先 movq 左操作数到 %rax（没有 int 路径的 in-place 优化）；
+    #   2 的幂常数除数走 shrq/andq 快路径；
+    #   Div/FloorDiv 用 divq（u64 下 // 与截断除法同语义），Mod 取 %rdx。
+    sa: str = src_mop(f, st, ins.uses[0])
+    sb: str = src_mop(f, st, ins.uses[1])
+    d: str = dst_mop(f, st, ins.dst)
+    if sa != "%rax":
+        emit2(st, "movq", sa, "%rax")
+    sv: list[int] = imm_parse(sb)
+    cdiv: int = 0
+    pow2_const: int = 0
+    if sv[0] == 1:
+        cdiv = sv[1]
+        if cdiv > 1 and (cdiv & (cdiv - 1)) == 0:
+            pow2_const = 1
+    if bop == BIN_ADD:
+        emit2(st, "addq", sb, "%rax")
+    elif bop == BIN_SUB:
+        emit2(st, "subq", sb, "%rax")
+    elif bop == BIN_MUL:
+        emit2(st, "imulq", sb, "%rax")
+    elif bop == BIN_BITAND:
+        emit2(st, "andq", sb, "%rax")
+    elif bop == BIN_BITOR:
+        emit2(st, "orq", sb, "%rax")
+    elif bop == BIN_BITXOR:
+        emit2(st, "xorq", sb, "%rax")
+    elif bop == BIN_SHL:
+        emit2(st, "movq", sb, "%rcx")
+        emit2(st, "shlq", "%cl", "%rax")
+    elif bop == BIN_SHR:
+        emit2(st, "movq", sb, "%rcx")
+        emit2(st, "shrq", "%cl", "%rax")
+    elif bop == BIN_DIV:
+        if pow2_const == 1:
+            emit_imm_i(st, "shrq", pow2_log2_i(cdiv), "%rax")
+        else:
+            gen_udiv64(st, f, ins)
+    elif bop == BIN_FLOORDIV:
+        if pow2_const == 1:
+            emit_imm_i(st, "shrq", pow2_log2_i(cdiv), "%rax")
+        else:
+            gen_udiv64(st, f, ins)
+    elif bop == BIN_MOD:
+        if pow2_const == 1:
+            emit_imm_i(st, "andq", cdiv - 1, "%rax")
+        else:
+            gen_udiv64(st, f, ins)
+            emit2(st, "movq", "%rdx", "%rax")
+    elif bop == BIN_POW:
+        emit2(st, "movq", sa, ARG_REGS[0])
+        emit2(st, "movq", sb, ARG_REGS[1])
+        emit1(st, "call", "pa_pow_i64")
+    else:
+        fail("unsupported u64 binop: " + ins.text)
+    move_to(st, d, "%rax")
+
+
 def gen_bin(st: EmitState, f: Func, ins: Inst) -> None:
     bop: int = ins.ival
     sa: str = src_mop(f, st, ins.uses[0])
@@ -3224,6 +3379,9 @@ def gen_bin(st: EmitState, f: Func, ins: Inst) -> None:
         emit2(st, "movq", sb, ARG_REGS[1])
         emit1(st, "call", "pa_str_concat")
         move_to(st, d, "%rax")
+        return
+    if ins.typ == "u64":
+        gen_bin_u64(st, f, ins, bop)
         return
     if bop == BIN_FLOORDIV or bop == BIN_MOD:
         mode: int = DIV_MODE_FLOOR
@@ -3736,6 +3894,8 @@ GENERIC_RTS: list[str] = ["pa_str_concat", "pa_list_append", "pa_str_method",
                         "pa_file_open", "pa_file_config", "pa_file_read",
                         "pa_file_readline", "pa_file_close", "pa_file_flush",
                         "pa_sys_exit_str",
+                        # R39 G2：str->float 是普通 ABI 调用（double 返回在 %xmm0）。
+                        "pa_str_to_f64",
                         # R37 G7/G9：bytes 构造/解码、str 编码、u64 打印。
                         "pa_bytes_from_list", "pa_bytes_decode", "pa_str_encode",
                         "pa_print_u64",
