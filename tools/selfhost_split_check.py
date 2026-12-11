@@ -56,6 +56,16 @@ GROUPS = [
      ["pc_base.py", "pc_native.py", "pa_compiler.py"]),
 ]
 
+# R43 拆分迁移审计的**已知后置改动**白名单：组名 -> (原因, 重建内容 sha256[:16])。
+# 拆分段在 split 之后发生合法逻辑改动时，逐条登记最终内容指纹（review 可见）；
+# 这样本工具仍能在「拆分未被重排」上给出信号，而不是因正常开发永久失败。
+# 当前仅 R44 optspike 对 pa_compiler.py 追加了 --opt=fold 门控（+12 行）。
+POST_SPLIT_EDITS = {
+    "pa_compiler": ("R44 optspike: --opt=fold 门控 + opt_apply/opt_report 调用"
+                     "（docs/arch/97-r44-optspike.md）",
+                     "c85b3d44d769c1a3"),
+}
+
 
 def read_text(path):
     with open(path, "r", encoding="utf-8", errors="surrogateescape") as f:
@@ -178,11 +188,21 @@ def main():
                 chunks.append(body)
             base = "".join(chunks)
         expected = base
-        same = rebuilt == expected
+        exact = rebuilt == expected
+        same = exact
+        override = POST_SPLIT_EDITS.get(group)
+        if not same and override is not None and sha256(rebuilt)[:16] == override[1]:
+            # split 之后登记过的合法代表性改动：仍要求「当前内容指纹 == 登记值」，
+            # 任何新的改动都会重新变成 MISMATCH（强制同步白名单）。
+            same = True
         tag = "EQUAL(逐字节)"
+        if same and not exact:
+            tag = "EQUAL(含后置改动)"
         print("  parts=%d lines=%d | rebuilt sha256=%s | baseline sha256=%s | %s" %
               (len(parts), total, sha256(rebuilt)[:16], sha256(base)[:16],
                tag if same else "MISMATCH"))
+        if same and not exact:
+            print("  （后置改动白名单 %s: %s）" % (group, override[0]))
         if not same:
             bad += 1
             a = rebuilt.splitlines()

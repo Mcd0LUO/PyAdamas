@@ -53,13 +53,14 @@ R43 把 `selfhost/` 全部 `.py` 纳入与 `src/` 相同的**单文件 <=1200 �
 | 类型检查 | 1-5 | `typecheck.py` 1075 -> `tc_decl.py` 1176 -> `tc_stmt.py` 1173 -> `tc_expr.py` 975 -> `tc_main.py` 812 |
 | asm（IR->asm） | 1-8 | `asm_parse_meta.py` 795 -> `asm_parse.py` 787 -> `asm_sort.py` 232 -> `asm_analysis.py` 1011 -> `asm_emit_alu.py` 1126 -> `asm_emit.py` 733 -> `asm_func.py` 709 -> `asm.py` 751 |
 | lower（AST->IR） | 1-8 | `lower_base.py` 898 -> `lower_ir.py` 868 -> `lower_import.py` 970 -> `lower_expr.py` 975 -> `lower_op.py` 863 -> `lower_call.py` 937 -> `lower_stmt.py` 1056 -> `lower_mod.py` 1061 |
+| 优化 pass（R44，opt-in） | 1 | `opt_fold.py` 439（IR 文本 fold+DCE；`pa_compiler --opt=fold`，默认关） |
 | 驱动 | 1-3 | `pc_base.py` 377 -> `pc_native.py` 1077 -> `pa_compiler.py` 1153 |
 
 顺序契约（canonical 全链；`tools/selfhost_manifest.py` 是唯一事实来源）：
 
 ```
 parser 3 段（裁尾 main）
--> asm 8 段（asm.py 裁尾 main） -> lower 8 段 -> pc 3 段（pa_compiler.py 含 main）
+ -> asm 8 段（asm.py 裁尾 main） -> lower 8 段 -> opt 1 段 -> pc 3 段（pa_compiler.py 含 main）
 ```
 
 - **L4 / L5 前端层**：`lexer.py` -> parser 3 段 -> `typecheck` 5 段（另有 `desugar` 2 段进 L2/L3/L5）。
@@ -68,6 +69,8 @@ parser 3 段（裁尾 main）
   `typecheck` 5 段在 splice 层按模块裁剪。
 - 拆分段不是独立编译单元；module-build（`from parser import`）由 `--emit-modules` 生成
   整模块文件（`selfhost_check_diff.sh` / `selfhost_ast_diff.sh` / bootstrap 逐模块探针都走它）。
+ - R44 另加 `opt` 组（`opt_fold.py`：IR 文本 fold+DCE pass，`--opt=fold` 默认关，产物零回归），
+   排在 `lower` 与 `pc` 之间；细节与验证见 [`docs/arch/97-r44-optspike.md`](../docs/arch/97-r44-optspike.md)。
 - 细节、同步入口清单与验收见 [`docs/arch/97-r43-splitall.md`](../docs/arch/97-r43-splitall.md)；
   R39 的历史拆分说明见 [`docs/arch/91-r39-split.md`](../docs/arch/91-r39-split.md)。
 
@@ -79,7 +82,7 @@ parser 3 段（裁尾 main）
 ```
 # 拼接顺序的唯一来源（显式文件列表，禁止 glob）；--emit compiler 已裁好 parser/asm 的入口尾。
 python3 tools/selfhost_manifest.py --emit compiler > /tmp/pa_compiler_src.py
-#   parser 3 段 -> asm 8 段 -> lower 8 段 -> pc 3 段
+ #   parser 3 段 -> asm 8 段 -> lower 8 段 -> opt 1 段 -> pc 3 段
 # 其它入口：--emit asm_ir（IR 模式，asm 8 段含 main）、--group NAME（打印显式文件列表）、
 #           --emit-modules DIR（module-build 用的 lexer/parser/desugar/typecheck/frontend 整模块）
 build/lead/pyadamas build -O1 -o /tmp/pa_compiler /tmp/pa_compiler_src.py
