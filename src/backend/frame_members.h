@@ -26,6 +26,10 @@
     // 计算布局量；必须在 build_operand_caches 之前调用——槽位操作数是在那时
     // 格式化好的。
     void layout_frame(int total_slots);
+    // R36（PYADAMAS_ARG_HOIST）：判定哪些 int/bool 形参槽可以全程留在入口
+    // ABI 实参寄存器里（结果写 slot_entry_reg_）。必须在 assign_slot_regs
+    // 之前调用——它决定哪些槽禁止提升、prologue 是否落实参。
+    void compute_param_entry_regs(const IRFunction& f);
     // 发 subq 并把 CFA 偏移推到函数体状态。
     void frame_alloc();
 
@@ -68,4 +72,3 @@
 
     std::vector<char> ra_opt_readonly_alias();
     std::vector<std::pair<int, int>> ra_opt_call_block_cands(const std::vector<int64_t>& weight);
-

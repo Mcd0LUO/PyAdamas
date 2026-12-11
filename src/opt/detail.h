@@ -69,6 +69,10 @@ bool rc_immortal_elide(IRFunction& fn, const IRModule& m);
 // R32（PYADAMAS_AND_FUSE 默认开，=0 回退）：短路 and 链急切求值融合 ——
 // 把 cmp.eq(x_i,0) 的链式分支合并成「OR 三个值 + 单分支」。见 opt/and_chain.cpp。
 bool and_chain_function(IRFunction& fn);
+// R36（PYADAMAS_ARG_HOIST 默认开，=0 回退）：调用实参的纯计算链上提到块内
+// 第一个调用之前，让只读形参的全部读取落在「任何破坏实参寄存器之前」，
+// 后端据此把形参全程留在入口 ABI 实参寄存器里。见 opt/arg_hoist.cpp。
+bool arg_hoist_function(IRFunction& fn);
 // R33（PYADAMAS_AFFINE_PTR 默认开，=0 回退）：list data 缓存槽的仿射下标强度
 // 削减 —— 循环内 `data[iv ± C]` 的缓存槽改存派生指针，访问降成「指针 + iv」
 // 或「指针[0]」。与 list_data_ptr 同一 opt_stats 注册点内调用。见 affine_ptr.cpp。

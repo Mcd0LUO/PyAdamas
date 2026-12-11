@@ -58,6 +58,7 @@ EXPECTED = [
     'rc_immortal_elide',
     'list_data_ptr',
     'and_chain',
+    'arg_hoist',
 ]
 
 REG_RE = re.compile(r'opt_stats_run\s*\(\s*"([^"]+)"')

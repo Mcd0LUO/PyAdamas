@@ -204,6 +204,10 @@ void AsmGen::assign_slot_regs() {
         std::vector<std::pair<int, int>> hot_int, hot_fp;
         for (int i = 0; i < ns; ++i) {
             if (score[i] <= 0) continue;
+            // R36：形参入口寄存器直通的槽不提升（同 assign_slot_regs_linear）。
+            if (i < static_cast<int>(slot_entry_reg_.size()) &&
+                slot_entry_reg_[static_cast<size_t>(i)] != nullptr)
+                continue;
             // 持有引用的堆槽必须留在内存：帧记录存的是栈槽地址，异常
             // 展开时直接从地址读值；提升到寄存器会让栈槽里留下旧值。
             if (ir_is_heap(f_->slot_ty[static_cast<size_t>(i)])) continue;

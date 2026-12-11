@@ -21,6 +21,11 @@
     // 槽/跨块 vreg 的寄存器提升状态已拆到 RegAlloc（src/backend/reg_alloc.h）。
     RegAlloc ra_;
     int n_saved_regs_ = 0;  // 实际 push 了几个 callee-saved
+    // R36（PYADAMAS_ARG_HOIST，默认开）：形参「入口 ABI 寄存器直通」表。
+    // 下标 = 槽号；非空表示该槽的值在入口实参寄存器里，且本函数对它的全部
+    // 读取都发生在任何破坏实参寄存器的指令之前（判定见 backend/param_pin.cpp）。
+    // 这类槽不落实参、不参与寄存器提升，load.slot 直接读入口寄存器。
+    std::vector<const char*> slot_entry_reg_;
 
     // 当前块内的位置索引，gen_block 开头重建。
     std::unordered_map<int, std::vector<int>> block_stores_;
