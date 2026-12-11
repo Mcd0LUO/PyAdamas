@@ -85,6 +85,7 @@
   [stdlib-batch4.md](stdlib-batch4.md)、[stdlib-batch6.md](stdlib-batch6.md)、[stdlib-batch7.md](stdlib-batch7.md)
   （批次 5 不存在）、[stdlib-round2.md](stdlib-round2.md)（标准库第二轮优化）
 - **weakref 施工图**：[weakref-design.md](weakref-design.md)（旁表 + 释放 hook，不改 RC 头布局；threading 前置条件评估）
+- **R54 深链析构爆栈修复（2026-12-12）**：[arch/118-r54-rcdestroy.md](arch/118-r54-rcdestroy.md)（**P0 正确性：嵌套容器链式析构 C 递归爆栈**。基线 8 MiB 主栈 5.5 万层 OK / 6 万 SIGSEGV、vthread 256 KiB 栈 1.5 千/2 千同崩（R53 发现，gdb 17.47 万帧 `list_destroy→pa_rc_dec_slow`，与 unroll 层无关）；修复 = dtor 深度闸 128 + 每线程显式回收栈迭代回灌（`rc_release_zeroed` 共用释放本体，延迟点在 rc_unlink 前 → GC 可见性不变），链式结构析构顺序逐位不变、**分叉结构 >128 层有 CPython-trashcan 同类顺序偏差**（已登记）；顺带修「`__del__` 级联中途 major GC 把半死父容器的兄弟子树当垃圾 free」的既有 UAF（基线 ASan 确定性复现）。1e6 层显式 drop/退出 rc=0、vthread 10 万层（含 64 KiB 栈）OK、ASan leak check 干净；全量套件 817/0（普通与 T2 ASan 各一次）、difftest 747/0、`--merge`（T0+T2）与 T5 全绿；18 基准 pin-min A/B 无回退（min 0.98–1.01，dtor 热点 queue_sim/obj_dispatch/dict_wordfreq 在噪声带内）；无开关（默认行为修复，build_cache 由 rt.o 摘要分桶））
 - **并行默认化评估（2026-12-09）**：[arch/21-parallel-default.md](arch/21-parallel-default.md)（4 类语料 × 4 模式交替实测、失败路径/内存峰值；建议 JOBS+CODEGEN 默认、EMIT2 保持 opt-in）
 - **甩开 Go：性能归因与路线（讨论稿，2026-12-09）**：[arch/24-beating-go.md](arch/24-beating-go.md)（指令数口径、容器/RA 热点、R1–R8 路线）
 - **更优雅的架构：LLVM 可吸收清单与扬弃（讨论稿，2026-12-09）**：[arch/25-architecture-evolution.md](arch/25-architecture-evolution.md)（MIR/RA、PassManager、Options、扬弃清单）
