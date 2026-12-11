@@ -27,6 +27,16 @@ ENV.update({
     'PYADAMAS_STG_FWD': '0', 'PYADAMAS_LEN_CMP': '0', 'PYADAMAS_IDX_FAST': '0',
     'PYADAMAS_RA_SLOTALIAS': '0',
 })
+# R49：与 tools/selfhost_asm_diff.sh 的 ENV 全量对齐（此前漏了 R33 的
+# EXIT_DEC_ELIDE=0 与 R15/R27/R46 的 STR_INT_INLINE/I2S_RANGE/TYPE_TAGS，
+# 导致 stage0 ir 用默认 rc_dec_exit 而 pa 发 rc_dec → 全量 IR 判 difff 的
+# 假阴性：accepted 全显示 IR-DIFF / ir_identical=0）。
+ENV.update({
+    'PYADAMAS_EXIT_DEC_ELIDE': '0',
+    'PYADAMAS_STR_INT_INLINE': '1',
+    'PYADAMAS_I2S_RANGE': '0',
+    'PYADAMAS_TYPE_TAGS': '0',
+})
 
 
 def build_compiler(stage0, tmp):
