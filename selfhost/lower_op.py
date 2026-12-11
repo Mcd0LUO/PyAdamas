@@ -223,6 +223,8 @@ def gen_compare(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         kind = "ne"
     elif op == "in" or op == "not in":
         return gen_contains(m, f, env, n, op)
+    elif op == "is" or op == "is not":
+        return gen_identity_compare(m, f, env, n, op)
     else:
         unsup("comparison op " + op)
     lt: str = expr_type(m, env, n.kids[0])

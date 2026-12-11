@@ -78,9 +78,10 @@ POST_SPLIT_EDITS = {
     # 从 lower_mod 移到 lower_op 以保持 <=1200 行）；list[unknown] coerce。
     "lower": ("R45 gateway + R46 pymod: lower_native.py + lower_pymod.py（纯 Python"
                "模块编译管线）接入 lower_mod/expr/call/ir；R48 modclass: lower_pymodcls.py"
-               "（模块类布局/方法表/构造与方法降级）接入 lower_base/ir/expr/call/stmt/op；"
-               "R48 P0: except-as unknown 全局/for-range 水位/空 list 洞细化/list[unknown] coerce",
-               "d17763058aa5f328"),
+              "（模块类布局/方法表/构造与方法降级）接入 lower_base/ir/expr/call/stmt/op；"
+              "R48 P0: except-as unknown 全局/for-range 水位/空 list 洞细化/list[unknown] coerce；"
+               "R49 P0: 裸容器注解 list[unknown] 接口口径 + 具体容器 -> list[unknown] 无指令 coerce + is/is not（mov/折叠）",
+               "74f1f02a17bf7d45"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -89,8 +90,9 @@ POST_SPLIT_EDITS = {
     "asm": ("R45 gateway + R46 pymod: import.module/extern 全局/间接调用发射；"
             "R48 modclass: 模块类 ctor extern 全局符号（pyadamas$…$n$Cls 原样）与"
             "vcall 出参区估算（stage0 outgoing_bytes）；"
-            "R48 P0: dunder 槽表/pa_has_del_classes + wide-pow2 常数除数 + list[unknown] elem_kind",
-            "57b82259c948606c"),
+            "R48 P0: dunder 槽表/pa_has_del_classes + wide-pow2 常数除数 + list[unknown] elem_kind；"
+            "R49 P0: mov 指令（同一性比较 as_bits 的机器字拷贝）parse/emit",
+            "5366624267397c65"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

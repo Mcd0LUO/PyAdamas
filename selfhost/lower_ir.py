@@ -189,6 +189,47 @@ def e_cmp(m: IrMod, f: IrFn, kind: str, a: int, b: int) -> int:
     return fn_def(m, f, IR_BOOL, "cmp." + kind + " " + vs(a) + ", " + vs(b))
 
 
+def e_mov(m: IrMod, f: IrFn, a: int, ty: str) -> int:
+    # stage0 backend IrOp::Mov：寄存器/栈槽之间的机器字拷贝（按位，不做类型
+    # 转换）。lower 里只用于同一性比较前把堆/unknown/float 操作数 Mov 成 int。
+    return fn_def(m, f, ty, "mov " + vs(a))
+
+
+def cmp_as_bits(m: IrMod, f: IrFn, v: int, ty: str) -> int:
+    # stage0 lower_cmp_single 的 as_bits：同一性比较按机器字比。堆类型 / unknown /
+    # float 必须 Mov 成 int（否则后端按 vreg 静态类型走内容比较：str 会 pa_str_eq、
+    # float 会发 ucomisd 立即数）；None/标量直接是机器字。
+    if ty != "" and ty != "unknown" and ty != IR_FLOAT and is_heap(ty) == False:
+        return v
+    return e_mov(m, f, v, IR_INT)
+
+
+def gen_identity_compare(m: IrMod, f: IrFn, env: Env, n: Node, op: str) -> int:
+    # stage0 lower_cmp_single 的 `is` / `is not` 分支（R49 P0）：先求两侧（保留
+    # 求值副作用），再按静态类型折叠或机器字比较。
+    lt: str = expr_type(m, env, n.kids[0])
+    rt: str = expr_type(m, env, n.kids[1])
+    a0: int = gen_expr(m, f, env, n.kids[0])
+    b0: int = gen_expr(m, f, env, n.kids[1])
+    is_not: int = 0
+    if op == "is not":
+        is_not = 1
+    # 静态折叠：另一侧确定是 None 字面量、这侧确定不是 None（数值/布尔域，
+    # None 与 0 同形的冲突只在这些类型上）。判据 = C++ ty_num_none_ambiguous。
+    fold: int = 0
+    if rt == IR_NONE and is_num_ty(lt) == 1:
+        fold = 1
+    if lt == IR_NONE and is_num_ty(rt) == 1:
+        fold = 1
+    if fold == 1:
+        return e_const_bool(m, f, is_not)
+    a: int = cmp_as_bits(m, f, a0, lt)
+    b: int = cmp_as_bits(m, f, b0, rt)
+    if is_not == 1:
+        return e_cmp(m, f, "ne", a, b)
+    return e_cmp(m, f, "eq", a, b)
+
+
 def e_branch(m: IrMod, f: IrFn, v: int, b1: int, b2: int) -> None:
     fn_emit(m, f, "branch", "branch " + vs(v) + ", bb" + str(b1) + ", bb" + str(b2))
 

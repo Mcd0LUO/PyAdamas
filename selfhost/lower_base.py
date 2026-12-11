@@ -801,6 +801,11 @@ def coerce(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
     if from_ty[0:5] == "list[" and to_ty[0:5] == "list[":
         if from_ty[5:len(from_ty) - 1] == "unknown":
             return v
+    # R49 P0（取反方向）：具体元素类型的容器传给「裸 list 注解」的形参
+    # （模块接口里是 list[unknown]，stage0 typecheck 的洞）同样是无指令的。
+    if from_ty[0:5] == "list[" and to_ty[0:5] == "list[":
+        if to_ty[5:len(to_ty) - 1] == "unknown":
+            return v
     # R39 G10（P3 big）：stage0 convert_to 的 big 目标/来源分支。
     if to_ty == "big":
         if from_ty == "u64":
@@ -929,4 +934,3 @@ def e_const_int(m: IrMod, f: IrFn, v: int) -> int:
 def e_const_int_ty(m: IrMod, f: IrFn, v: int, ty: str) -> int:
     # stage0：常量在标注/期望类型下直接以该类型发射（u64 字面量 2^64-1 → -1）。
     return fn_def(m, f, ty, "const.int " + str(v))
-

@@ -109,7 +109,7 @@ def fnmatchcase(name: str, pat: str) -> bool:
     return fnmatch(name, pat)
 
 
-def filter(names: list, pat: str) -> list:
+def filter(names: list[str], pat: str) -> list[str]:
     """返回 names 里匹配 pat 的那些。"""
     out: list = []
     p = _compile(pat)
