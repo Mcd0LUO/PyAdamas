@@ -25,8 +25,8 @@ std::vector<char> shape_inert_functions(const IRModule& m) {
             case RtFn::ListExtend: case RtFn::ListInplaceRepeat:
             case RtFn::ListFill:
             case RtFn::ListReverse: case RtFn::ListSort:
-            // R54：fresh-slice 融合的复用入口会就地改旧表的 len/data。
-            case RtFn::ListSliceReuse:
+            // R54/R55：fresh-slice 融合的复用入口会就地改旧表的 len/data。
+            case RtFn::ListSliceReuseDo:
             case RtFn::DictSet: case RtFn::DictRemove: case RtFn::DictClear:
             case RtFn::DictUpdate: case RtFn::DictBump:
             case RtFn::DictSetDefaultFactory: case RtFn::DictPop:

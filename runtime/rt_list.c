@@ -1154,10 +1154,11 @@ void pa_list_copy_range(PyAdamasList* dst, PyAdamasList* src, int64_t lo, int64_
     }
 }
 
-/* R54：「fresh 空表 prologue + 整段拷贝」的融合路径（判定口径见
-   rt_internal.h 的声明处）。两个入口共享同一组条件，reuse 是 reuse_ok 的
-   无条件版本；reuse 内部再查一遍是防御性的（正常不可达，但真触发时按
-   「新表 + 拷贝 + 交还旧表引用」的等价路径收尾，不静默错值）。 */
+/* R54/R55：「fresh 空表 prologue + 整段拷贝」的融合路径（判定口径见
+   rt_internal.h 的声明处）。R55 把 R54 的 reuse_ok + reuse 两个入口合并成
+   一次调用：热路径省掉第二次调用的 5 个实参搬用与「契约重查」的往返，
+   判定/拷贝/写 len 全在同一次调用里完成，不可复用时返回 0，调用点走原
+   分配块（异常时机与 R54 alloc 块逐位一致）。 */
 static inline int list_slice_reuse_ok_raw(PyAdamasList* old, PyAdamasList* src,
                                           int64_t lo, int64_t hi, int64_t heap) {
     if (!old || !src || old == src) return 0;
@@ -1174,27 +1175,15 @@ static inline int list_slice_reuse_ok_raw(PyAdamasList* old, PyAdamasList* src,
     return 1;
 }
 
-int64_t pa_list_slice_reuse_ok(PyAdamasList* old, PyAdamasList* src, int64_t lo,
+int64_t pa_list_slice_reuse_do(PyAdamasList* old, PyAdamasList* src, int64_t lo,
                                int64_t hi, int64_t heap) {
-    return (int64_t)list_slice_reuse_ok_raw(old, src, lo, hi, heap);
-}
-
-PyAdamasList* pa_list_slice_reuse(PyAdamasList* old, PyAdamasList* src, int64_t lo,
-                                  int64_t hi, int64_t heap) {
-    /* 契约：调用点已用同一条 reuse_ok 判定过（rc==1 / kind0 / 区间与容量合法 /
-       非别名）。正常路径只保留写入方向必需的一条防御（n <= cap），剩下就是
-       一次 memcpy + len 写 —— 这是每轮热路径，省掉重复的六项判定。 */
+    if (!list_slice_reuse_ok_raw(old, src, lo, hi, heap)) return 0;
+    /* 复用：旧表唯一持有（rc==1）、kind 0 非堆标量、区间/容量合法。
+       就地 memcpy 覆写 + 写 len，返回非 0（旧表指针）；不可复用返回 0。 */
     int64_t n = hi - lo;
-    if (__builtin_expect(old != NULL && n >= 0 && n <= old->cap, 1)) {
-        if (n > 0) memcpy(old->data, src->data + lo, (size_t)n * sizeof(int64_t));
-        old->len = n;
-        return old;
-    }
-    /* 防御路径（契约被破坏，正常不可达）：与降级器 alloc 块逐位等价。 */
-    PyAdamasList* nl = pa_list_new(0, 0);
-    if (old) pa_rc_dec(old);
-    pa_list_copy_range(nl, src, lo, hi, heap);
-    return nl;
+    if (n > 0) memcpy(old->data, src->data + lo, (size_t)n * sizeof(int64_t));
+    old->len = n;
+    return (int64_t)(uintptr_t)old;
 }
 
 int64_t pa_list_get(PyAdamasList* l, int64_t i) {
