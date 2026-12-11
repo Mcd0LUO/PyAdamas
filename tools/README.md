@@ -144,6 +144,41 @@ PYADAMAS_BIN=build/dev/pyadamas REP=9 bash tools/quickbench.sh
 `build/release/pyadamas`）、`OUT=` 中间产物目录（默认 `/tmp/pyadamas-quickbench`）。
 每个用例打印最短耗时和输出的前 40 字节；用例不存在或构建失败时退出码非 0。
 
+## pin_ab.py —— 已编译二进制的配对 A/B（pin-min 口径）
+
+比的是**已有二进制**（同一源码不同编译器/开关/代码布局产出的程序，或和 Go/C++
+对照二进制），不是编译器；适合布局/对齐类实验：同一份 asm 手改 padding 后
+`as`+`ld` 重链，再用它做配对测量。口径同 `bench/pinbench.py`：按 /proc/stat
+挑空闲核 taskset 绑核、每轮各跑一次、轮内顺序轮转 + 奇数轮反转（ABBA），
+报 min/median 与**逐轮配对比值中位**（p25–p75 覆盖 1.0 即噪声）。
+
+```bash
+python3 tools/pin_ab.py 31 auto BASE=/tmp/a NEW=/tmp/b GO=/tmp/c
+python3 tools/pin_ab.py 61 95 BASE=/tmp/a NEW=/tmp/b   # 指定 CPU 编号
+```
+
+参数：`<轮数> <cpu|auto> 标签=路径 ...`（≥2 个候选）。用法与 queue_sim 布局
+实验数据见 [docs/arch/89-r38-qsim14-jcc-layout.md](../docs/arch/89-r38-qsim14-jcc-layout.md)。
+
+## jcc_audit.py —— 热条件分支 32B/64B 边界越界审计（JCC erratum）
+
+Intel JCC erratum（Cascade Lake 等受影响）：条件分支**跨越 32B 边界或恰好结束
+在 32B 边界**时每次执行可能吃罚。实测 queue_sim 的代码布局敏感度（同一段代码
+平移 0..63 字节，墙钟 1.00→1.30）用该判据做线性拟合 R²=0.97。任何 codegen/布局
+改动后，用它确认「热越界分支 = 0」（热点 = 执行次数/ taken 达阈值）：
+
+```bash
+python3 tools/jcc_audit.py /tmp/qs                 # 静态：列出全部越界条件分支
+python3 tools/jcc_audit.py /tmp/qs --profile       # 跑 valgrind callgrind 采执行次数
+python3 tools/jcc_audit.py /tmp/qs --callgrind /tmp/cg.out --json
+python3 tools/jcc_audit.py /tmp/qs --callgrind /tmp/cg.out --suggest 0x5080 0x5280
+```
+
+退出码 1 = 存在「热且 taken」的越界分支。`--suggest LO HI` 对给定地址区间做
+「入口 padding δ」搜索（需要剖面），是两遍 δ 管线的离线原型。背景与入口
+padding 判负数据见 [docs/arch/89-r38-qsim14-jcc-layout.md](../docs/arch/89-r38-qsim14-jcc-layout.md)。
+
+
 ## irdump.cpp —— 枚举编号对照
 
 把 IR 日志里的数字对回名字。**调试优化遍时最耗时的就是这个动作**，
