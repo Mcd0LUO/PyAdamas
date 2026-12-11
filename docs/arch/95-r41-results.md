@@ -40,7 +40,7 @@
 - 审计：路径进产物仅 **3 处字面量 + 2 个派生 FNV hash**（`.Lstr`/`.Ldbfile`/`.file` + 2 `.quad`）；同路径双发逐字节相同；同内容异路径 5–7 个位置差（等长 5、不等长 7）。
 - **方案 a（产物内归一化路径）判负**：`__file__` 是用户可见语义（tests/modules/stat_xmod、traceback、modcache_path 断言）、相对路径引入 cwd 依赖、basename 多模块撞值、R32 路径进缓存键是 P0 修复。
 - **方案 b 采纳**：两代编译同一绝对源路径，写进 harness（[3.5/8] 探针 + [4/8][6/8] amalgam sha guard + [7/8] 内嵌路径硬检查 + locate_diff 字符串池归一化 + selftest 7/7）。
-- 附带发现（待 lead 修）：`src/cimport/native_sigs_parse.cpp:35-36` 仍有 cwd 相对 `stdlib` 回退（R38b 回归），从 /tmp 编译 import time 会找不到签名 → 下轮改用 `build_config::stdlib_dir()`。
+- 附带发现（**R42 已修**）：`src/cimport/native_sigs_parse.cpp:35-36` 曾有 cwd 相对 `stdlib` 回退（R38b 回归），从 /tmp 编译 import time 找不到签名。R42 改为 `pyadamas::stdlib_dir()`（不是 `build_config::stdlib_dir()`：后者跳过 `PYADAMAS_STDLIB` 与发布布局回退，见 [96-r42-stdlibpath.md](96-r42-stdlibpath.md)）。
 
 ## 4. 下一步（R42）
 

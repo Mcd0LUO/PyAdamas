@@ -387,6 +387,10 @@ embedded_src_matches_input/ms`。
    `cd $ROOT` 隔离；**建议 lead 下轮把该 TU 改用 `pyadamas::stdlib_dir()`（build_config 访问器）**，
    并同样给 `tools/bootstrap_fixedpoint.sh`（R31 脚本）加 cwd 隔离。
 
+   **R42 追加：已修**。[96-r42-stdlibpath.md](96-r42-stdlibpath.md)：`sigs_dir()` 改调 `pyadamas::stdlib_dir()`
+   （env → 编译期路径 → 发布布局，与模块表同源），从任意 cwd 编译一致、12 基准 asm 逐字节不变；
+   harness 的 cwd 隔离不再必要（本轮未改 harness）。
+
 ### 9.7 复现
 
 ```bash

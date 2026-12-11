@@ -8,6 +8,9 @@
 // 拆 TU 的目标是**增量编译**：改解析/诊断只重编本 TU；改 declared_class_type
 // 或对外接口只重编轻量的 native_sigs.cpp。语义（缓存、错误路径、输出）与
 // R38b 单 TU 版逐字相同。
+//
+// R42：sigs 目录不再有「相对 cwd 的 stdlib」回退，改为与模块表/导入解析同源的
+// pyadamas::stdlib_dir()（原因见 sigs_dir() 的注释）。
 #include "cimport/native_sigs_impl.h"
 
 #include <cctype>
@@ -26,15 +29,11 @@
 
 #include "common/type.h"
 #include "cimport/pydecl.h"
+#include "driver/util.h"
 #include "ir/ops.h"
 #include "syntax/parser.h"
 #include "typecheck/annotation.h"
 #include "typecheck/types.h"
-
-// 独立自测（单独编译本文件）时没有 CMake 的宏。
-#ifndef PYADAMAS_STDLIB_DIR
-#define PYADAMAS_STDLIB_DIR "stdlib"
-#endif
 
 namespace pyadamas {
 namespace nativesig {
@@ -71,8 +70,17 @@ inline bool valid_module_name(std::string_view name) {
     return !start;
 }
 
+// 签名目录 = <stdlib 根>/sigs，根目录定位口径与模块表/导入解析完全同源：
+// pyadamas::stdlib_dir()（PYADAMAS_STDLIB 环境变量 → 编译期路径 → 可执行文件
+// 旁的发布布局，见 driver/util.cpp）。
+//
+// R42 修复（R41 附带发现的 R38b 回归）：这里原先回退到相对路径 "stdlib"。
+// R38b 把 PYADAMAS_STDLIB_DIR 从 -D 宏收进生成 TU 后，该宏在本 TU 已不存在，
+// 于是 sigs 查找实际解析成 <cwd>/stdlib/sigs：从 /tmp 编译 `import time` 找不到
+// 签名（time.perf_counter → module 'time' has no attribute）；cwd 下恰好有旧的
+// stdlib/sigs 时则会静默改变类型检查/产物。绝不回退到 cwd（fail-closed）。
 inline std::filesystem::path sigs_dir() {
-    return std::filesystem::path(PYADAMAS_STDLIB_DIR) / "sigs";
+    return std::filesystem::path(pyadamas::stdlib_dir()) / "sigs";
 }
 
 // 相对 sigs/ 的路径（os.path → os/path.pysig）。
