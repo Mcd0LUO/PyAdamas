@@ -54,14 +54,15 @@ R43 把 `selfhost/` 全部 `.py` 纳入与 `src/` 相同的**单文件 <=1200 �
 | asm（IR->asm） | 1-8 | `asm_parse_meta.py` 795 -> `asm_parse.py` 787 -> `asm_sort.py` 232 -> `asm_analysis.py` 1011 -> `asm_emit_alu.py` 1126 -> `asm_emit.py` 733 -> `asm_func.py` 709 -> `asm.py` 751 |
 | lower（AST->IR） | 1-10 | `lower_base.py` 898 -> `lower_ir.py` 869 -> `lower_import.py` 970 -> `lower_native.py` 711（R45 网关：native 模块成员表 + import/from-import 降级） -> `lower_pymod.py` 905（R46：纯 Python stdlib 源模块编译管线） -> `lower_expr.py` 1046 -> `lower_op.py` 863 -> `lower_call.py` 957 -> `lower_stmt.py` 1056 -> `lower_mod.py` 1122 |
 | 结构化 IR 框架（R45） | 1 | `ir_model.py` 1115（IR 文本 <-> Module/Func/Block/Inst 对象模型 + pass 注册/遍历/CFG/use-def/字符串池） |
-| 优化 pass（R44/R45/R46，opt-in） | 1-2 | `opt_fold.py` 227（fold+DCE，已迁移到 irframe 的 IRInst 级）+ `opt_licm.py` 735（R46 tier C：循环不变量外提，C++ `licm_function` 移植）；`pa_compiler --opt=fold|licm|all`，默认关 |
+| 优化 pass（R44/R45/R46/R47，opt-in） | 1-3 | `opt_fold.py` 262（fold+DCE，已迁移到 irframe 的 IRInst 级）+ `opt_licm.py` 736（R46 tier C：循环不变量外提，C++ `licm_function` 移植）+ `opt_bce.py` 812（R47 tier C：while-BCE，C++ `loop_bound_bce_function` 移植）；`pa_compiler --opt=fold|licm|bce|all`，默认关 |
 | 驱动 | 1-3 | `pc_base.py` 377 -> `pc_native.py` 1077 -> `pa_compiler.py` 1153 |
 
 顺序契约（canonical 全链；`tools/selfhost_manifest.py` 是唯一事实来源）：
 
 ```
 parser 3 段（裁尾 main）
- -> asm 8 段（asm.py 裁尾 main） -> lower 10 段（含 lower_native/lower_pymod） -> ir 1 段 -> opt 2 段（opt_fold -> opt_licm） -> pc 3 段（pa_compiler.py 含 main）
+-> asm 8 段（asm.py 裁尾 main） -> lower 10 段（含 lower_native/lower_pymod） -> ir 1 段 -> opt 2 段（opt_fold -> opt_licm） -> pc 3 段（pa_compiler.py 含 main）
+-> asm 8 段（asm.py 裁尾 main） -> lower 10 段（含 lower_native/lower_pymod） -> ir 1 段 -> opt 3 段（opt_fold -> opt_licm -> opt_bce） -> pc 3 段（pa_compiler.py 含 main）
 ```
 
 - **L4 / L5 前端层**：`lexer.py` -> parser 3 段 -> `typecheck` 5 段（另有 `desugar` 2 段进 L2/L3/L5）。
@@ -85,8 +86,19 @@ parser 3 段（裁尾 main）
    `<mod>.<常量>` 是 extern 全局 `load.global`（符号 `pyadamas$<mod>$v$0$g$<member>`）；
    `<mod>.<fn>(...)` 是 load.global 函数值 + 间接 `call`（实参序 = stage0 bind_args）；
    模块接口由**模块源码 AST 机械提取**（不逐模块特判）。canonical 契约新增简化开关
-   `PYADAMAS_TYPE_TAGS=0`（P2 tag ABI 未建模），已同步到 `selfhost_asm_diff.sh` /
-   `selfhost_corpus_gaps.py` / `selfhost_splice.py` 的 `STAGE0_CONTRACT_ENV`。
+  `PYADAMAS_TYPE_TAGS=0`（P2 tag ABI 未建模），已同步到 `selfhost_asm_diff.sh` /
+  `selfhost_corpus_gaps.py` / `selfhost_splice.py` 的 `STAGE0_CONTRACT_ENV`。
+ - R47 在 `opt` 组追加 `opt_bce.py`（**BCE 边界检查消除**，`--opt=bce|all`；`all` =
+   fold -> licm -> bce，与 C++ 固定 pass 相对顺序一致）：C++ `src/opt/intloop_bce.cpp`
+   的 R22 while-BCE（`loop_bound_bce_function`）逐判据移植 —— while 头块 `iv < bound`
+   且 bound 可追溯到 `len(base)` 时，体入口块的检查型下标改 unchecked；配套移植
+   `il_loop_op_safe`（循环体形状不变白名单）与 `shape_inert_functions`（opt/shape_inert.cpp）。
+   与 C++ R22 单 pass 差分 oracle **368/368 逐字节**（临时 worktree env 门控，自动构建/
+   清理、不提交 C++）、默认路径零回归 368/368。一键验证：
+   `python3 tools/selfhost_bce_check.py --build-oracle`；细节见
+   [`docs/arch/101-r47-bce.md`](../docs/arch/101-r47-bce.md)。
+ - R47 同时补了 IR 框架对 R46 pymod 两种 canonical op（`import.module`、函数值间接
+   `call`）的识别：此前 `--opt=*` 在 5 个 `stdlib_pymod_*` canonical 用例上 fail-closed。
 - 细节、同步入口清单与验收见 [`docs/arch/97-r43-splitall.md`](../docs/arch/97-r43-splitall.md)；
   R39 的历史拆分说明见 [`docs/arch/91-r39-split.md`](../docs/arch/91-r39-split.md)。
 

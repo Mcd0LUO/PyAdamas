@@ -52,7 +52,13 @@ IR_ALL_OPS: list[str] = [
     "un.neg", "un.pos", "un.bitnot", "un.not",
     "cmp.lt", "cmp.le", "cmp.gt", "cmp.ge", "cmp.eq", "cmp.ne",
     "branch", "jump", "return",
-    "call.direct", "call.rt", "vcall",
+    # R47：`call` = 函数值间接调用（R46 pymod 后 canonical 路径新增；C++ IrOp::CallPtr）。
+    # 补全集后 --opt=* 才能解析这些用例（默认路径本来就不经过 IR 模型，一直正常）。
+    "call.direct", "call.rt", "vcall", "call",
+    # R46 pymod：canonical 路径的 `import.module mK` 模块接入指令（无 def/无 vreg
+    # 操作数；R47 前 IR 框架不认识它，导致 --opt=* 在 5 个 stdlib_pymod 用例上
+    # fail-closed。补进全集后这些用例能正常走 opt 链路（parse->emit 逐字节不变）。
+    "import.module",
     "list.new", "tuple.new", "index.get", "index.get.unchecked", "index.set",
     "field.get", "field.set",
     "eh.begin", "eh.end", "eh.landing.pad",
@@ -78,7 +84,9 @@ IR_UN_INT_OPS: list[str] = ["un.neg", "un.bitnot"]
 # pass 注册表（顺序 = 执行顺序；新 pass 在此追加 + ir_run_pass 加 dispatch 分支）。
 # R46：新增 stdout 侧 LICM（selfhost/opt_licm.py）。顺序 fold→licm 与 C++ 固定 pass
 # 顺序一致（C++ 是 fold → inline → licm，pa 侧暂无 inline 移植；LICM 看到的是 fold 后 IR）。
-IR_PASS_ORDER: list[str] = ["fold", "licm"]
+# R47：新增 BCE（selfhost/opt_bce.py，C++ intloop_bce.cpp 的 R22 while-BCE 移植）；
+# fold → licm → bce 与 C++ 固定 pass 的相对顺序一致（BCE 在 LICM 之后）。
+IR_PASS_ORDER: list[str] = ["fold", "licm", "bce"]
 
 
 class IRGlobal:
@@ -1107,6 +1115,8 @@ def ir_run_pass(m: IRModule, name: str) -> list[int]:
         return opt_pass_fold(m)
     if name == "licm":
         return opt_pass_licm(m)
+    if name == "bce":
+        return opt_pass_bce(m)
     raise ValueError("ir_model: unknown IR pass: " + name)
 
 

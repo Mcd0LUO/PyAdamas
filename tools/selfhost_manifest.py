@@ -37,11 +37,11 @@ GROUPS = collections.OrderedDict([
     # pass 注册/遍历/CFG/use-def/字符串池）。opt_fold 迁移到该框架之上；默认路径
     # （不加 --opt）零调用。顺序 = lower -> ir -> opt -> pc。
     ("ir", ["ir_model.py"]),
-    # R44 optspike + R45 irframe + R46 tier C：IR 文本 -> IR 文本优化 pass（opt-in，
-    # 默认关；opt_fold.py 是门控入口，opt_licm.py 是 LICM；都只被 pa_compiler.py 的
-    # --opt= 调用；放在 pc 组之前 = 拼接顺序 lower -> ir -> opt -> pc）。opt 组内顺序
-    # = C++ pass 顺序：fold -> licm。
-    ("opt", ["opt_fold.py", "opt_licm.py"]),
+    # R44 optspike + R45 irframe + R46 tier C + R47 BCE：IR 文本 -> IR 文本优化 pass
+    # （opt-in，默认关；opt_fold.py 是门控入口，opt_licm.py 是 LICM，opt_bce.py 是
+    # R22 while-BCE；都只被 pa_compiler.py 的 --opt= 调用；放在 pc 组之前 = 拼接顺序
+    # lower -> ir -> opt -> pc）。opt 组内顺序 = C++ pass 顺序：fold -> licm -> bce。
+    ("opt", ["opt_fold.py", "opt_licm.py", "opt_bce.py"]),
     ("pc", ["pc_base.py", "pc_native.py", "pa_compiler.py"]),
 ])
 

@@ -50,8 +50,9 @@ LICM_NONHEAP: list[str] = ["int", "bool", "float", "None", "unknown",
                            "ptr", "method"]
 
 # 可能抛异常的调用类 op（C++ opt_may_raise 的 Call/CallRt/CallDirect/VCall 族；
-# pa canonical IR 只有这三种）。
-LICM_CALL_OPS: list[str] = ["call.direct", "call.rt", "vcall"]
+# pa canonical IR：direct/rt/vcall + R46 pymod 后新增的函数值间接调用 `call`
+# （R47 补：不把它算进 has_call 会让循环内 load.global 被错误外提））。
+LICM_CALL_OPS: list[str] = ["call.direct", "call.rt", "vcall", "call"]
 # 其余可能抛异常的 op：检查型下标 + 除法/取模（C++ opt_may_raise 的 IndexLoad/
 # IndexStore + BinKind::Div/Mod/FloorDiv）。index.get.unchecked 不抛，不在表里。
 LICM_RAISE_OPS: list[str] = ["index.get", "index.set", "bin.div", "bin.floordiv",
