@@ -356,6 +356,35 @@ def store_global(m: IrMod, f: IrFn, gi: int, v: int) -> None:
         e_store_global_raw(m, f, gi, v)
         rc_dec_unknown(m, f, oldu)
         return
+    store_global_known(m, f, gi, v)
+
+
+def store_global_src(m: IrMod, f: IrFn, gi: int, v: int, src_ty: str) -> None:
+    # R50：带源静态类型的 store_global（stage0 store_global 的 move_fresh +
+    # retain_for_store 口径）。只有 unknown 目标槽需要按源类型分流：
+    #   堆源 → rc_inc；unknown 源 → rc_inc_unknown；标量源 → 不 retain。
+    ty: str = m.globals_t[gi]
+    if ty != "unknown":
+        store_global_known(m, f, gi, v)
+        return
+    moved: int = 0
+    if fresh_take(f, v) == 1:
+        # move_fresh：fresh 值（必为堆）把临时栈那份转给全局（take）。
+        rc_temp_take(m, f, v)
+        f.rc_pushes -= 1
+        moved = 1
+    if moved == 0:
+        if src_ty == "unknown" or src_ty == "":
+            rc_inc_unknown(m, f, v)
+        elif is_heap(src_ty) == 1:
+            rc_inc(m, f, v)
+    oldu: int = e_load_global(m, f, gi, ty)
+    e_store_global_raw(m, f, gi, v)
+    rc_dec_unknown(m, f, oldu)
+
+
+def store_global_known(m: IrMod, f: IrFn, gi: int, v: int) -> None:
+    ty: str = m.globals_t[gi]
     if is_heap(ty):
         if fresh_take(f, v) == 1:
             # 刚产生的堆值：把临时栈那份引用转给全局（take，不 inc）。

@@ -115,6 +115,23 @@ def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
                     is_rngf = 1
             if is_rngf == 0:
                 ityf: str = expr_type(m, env, itf)
+                if ty_is_cls(ityf) == 1 or pymodcls_is_ty(ityf) == 1:
+                    # R50：类实例迭代（stage0 hoist_globals 的类分支）：按 __iter__
+                    # 的**原始返回注解**取元素类型——注解为 list[T] 时是 T，其余
+                    # 一律 unknown（与 stage0 实测：StringIO/Counter 的循环变量
+                    # 全局是 unknown，TarFile 的 list[TarInfo] 是 TarInfo）。
+                    ftyf = "unknown"
+                    rit: str = iter_ann_ret(ityf, "__iter__")
+                    if ty_is_list_ty(rit) == 1:
+                        eit: str = container_elem_ty(rit)
+                        if eit != "":
+                            ftyf = eit
+                    if gif >= 0 and m.globals_t[gif] == "":
+                        m.globals_t[gif] = ftyf
+                        env.set(nmf, ftyf)
+                    infer_module_globals(m, grp(st, "body:"), env)
+                    i += 1
+                    continue
                 # R49：与 infer_stmt 的 FOR 同口径（容器元素类型/str/bytes/
                 # 同构 tuple/dict 键；模块级 for 此前只认 4 种 list[T]）。
                 etyf: str = container_elem_ty(ityf)

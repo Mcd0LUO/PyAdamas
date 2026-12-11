@@ -838,6 +838,12 @@ def coerce(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
         if fi_r[5:len(fi_r) - 1] == "unknown" or ti_r[5:len(ti_r) - 1] == "unknown":
             return v
     # R39 G10（P3 big）：stage0 convert_to 的 big 目标/来源分支。
+    # R50：unknown 域的机器字直通（stage0 coerce 末尾：非数值域两侧任一 unknown
+    # → 原样返回）。float/big 的装箱/解盒本子集未建模 → fail-closed。
+    if from_ty == "unknown" or to_ty == "unknown":
+        if from_ty == IR_FLOAT or to_ty == IR_FLOAT or to_ty == "big":
+            unsup("coerce unknown <-> " + from_ty + "/" + to_ty)
+        return v
     if to_ty == "big":
         if from_ty == "u64":
             return big_from_u64(m, f, v)

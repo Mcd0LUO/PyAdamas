@@ -276,7 +276,11 @@ def gen_assign_to(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> No
     if gi < 0:
         unsup("assignment to unknown global " + nm)
     v = coerce(m, f, v, vty, m.globals_t[gi])
-    store_global(m, f, gi, v)
+    if m.globals_t[gi] == "unknown":
+        # R50：unknown 全局按源类型决定 retain 口径（stage0 store_global）。
+        store_global_src(m, f, gi, v, vty)
+    else:
+        store_global(m, f, gi, v)
 
 
 def aug_bin_kind(op: str) -> str:
@@ -633,6 +637,12 @@ def gen_for(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             # （本子集不建模 unknown 循环变量）→ 只支持同构 tuple，异构 fail-closed。
             gen_for_seq(m, f, env, n, tg, iter_n, 3)
             return
+        if ty_is_cls(ity) == 1 or pymodcls_is_ty(ity) == 1:
+            # R50：用户类/模块类的经典迭代器协议（stage0 lower_for_seq 的
+            # TyKind::Class 分支）：先调 __iter__，返回含 __next__ 的类实例时
+            # 每轮在 handler 保护区里调 __next__（老 setjmp 路径）。
+            gen_for_iter_proto(m, f, env, n, tg, iter_n, ity)
+            return
         unsup("for iterable type " + ity)
     args: list[Node] = range_call_args(iter_n)
     step: int = 1
@@ -708,6 +718,262 @@ def gen_for(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         rc_mark_erase(f, loop_mark)
 
 
+# ── R50：用户类/模块类经典迭代器协议（stage0 gen_for.cpp lower_for_iter_class）──
+def cls_ret_scan(stmts: list[Node], self_nm: str) -> int:
+    # -1 = 出现非 self 的 return（不可推断）；0 = 没有任何 return；1 = 全部 return self。
+    res: int = 0
+    i: int = 0
+    while i < len(stmts):
+        sn: Node = stmts[i]
+        k: str = sn.kind
+        r2: int = 0
+        if k == "BIN" and sn.head == "Return":
+            if len(sn.kids) != 1:
+                return -1
+            e0: Node = sn.kids[0]
+            if e0.kind != "LEAF" or e0.head != "Name(" + self_nm + ")":
+                return -1
+            res = 1
+        elif k == "IF":
+            j: int = 0
+            while j < len(sn.groups):
+                if sn.groups[j].label != "branch(test):":
+                    r2 = cls_ret_scan(sn.groups[j].kids, self_nm)
+                    if r2 < 0:
+                        return -1
+                    if r2 == 1:
+                        res = 1
+                j += 1
+        elif k == "WHILE" or k == "FOR":
+            r2 = cls_ret_scan(maybe_grp(sn, "body:"), self_nm)
+            if r2 < 0:
+                return -1
+            if r2 == 1:
+                res = 1
+            r2 = cls_ret_scan(maybe_grp(sn, "orelse:"), self_nm)
+            if r2 < 0:
+                return -1
+            if r2 == 1:
+                res = 1
+        elif k == "TRY":
+            r2 = cls_ret_scan(grp(sn, "body:"), self_nm)
+            if r2 < 0:
+                return -1
+            if r2 == 1:
+                res = 1
+            j = 0
+            while j < len(sn.groups):
+                labw: str = sn.groups[j].label
+                if labw[0:7] == "except " or labw == "finally:":
+                    r2 = cls_ret_scan(sn.groups[j].kids, self_nm)
+                    if r2 < 0:
+                        return -1
+                    if r2 == 1:
+                        res = 1
+                j += 1
+            r2 = cls_ret_scan(sn.elsebody, self_nm)
+            if r2 < 0:
+                return -1
+            if r2 == 1:
+                res = 1
+        elif k == "WITH":
+            r2 = cls_ret_scan(maybe_grp(sn, "body:"), self_nm)
+            if r2 < 0:
+                return -1
+            if r2 == 1:
+                res = 1
+        i += 1
+    return res
+
+
+def cls_method_ret_inferred(ci: Cls, mi: int) -> str:
+    # 未注解方法的返回类型推断（stage0 typecheck join(rets) 的最小子集）：
+    # 只认「方法体所有 return 都是 self」→ 类自身；其余 fail-closed（返回 ""）。
+    ret: str = ci.method_rets[mi]
+    # 用户类方法的无注解返回在 ret_ty 里是 None（不是 ""）：先按 None 走推断；
+    # 真返回 None 的方法扫描不到 self return，原样返回 None。
+    if ret != "" and ret != IR_NONE:
+        return ret
+    self_nm: str = "self"
+    if len(ci.method_pnames[mi]) > 0:
+        self_nm = ci.method_pnames[mi][0]
+    if cls_ret_scan(grp(ci.method_defs[mi], "body:"), self_nm) == 1:
+        return ci.name
+    return ret
+
+
+def iter_m_total(ity: str, name: str) -> int:
+    # 方法可当迭代器协议用（stage0 dunder_call / lower_for_iter_class 判据）：
+    # 普通方法、槽可用、返回类型已建模、除 self 外无位置形参。
+    if ty_is_cls(ity) == 1:
+        ci: int = cls_find(ity)
+        if ci < 0:
+            return 0
+        mi: int = cls_method_find(CLASSES[ci], name)
+        if mi < 0:
+            return 0
+        if len(CLASSES[ci].method_ptys[mi]) != 1:
+            return 0
+        if cls_method_ret_inferred(CLASSES[ci], mi) == "":
+            return 0
+        return 1
+    pci: int = pymodcls_by_ty(ity)
+    if pci < 0:
+        return 0
+    row: int = pymodcls_method_row(pci, name)
+    if row < 0:
+        return 0
+    if PM_M_KIND[row] != 0:
+        return 0
+    if len(PM_M_PTYS[row]) != 0:
+        return 0
+    if PM_M_RET[row] == "":
+        return 0
+    return 1
+
+
+def iter_m_ret(ity: str, name: str) -> str:
+    if ty_is_cls(ity) == 1:
+        ci: int = cls_find(ity)
+        mi: int = cls_method_find(CLASSES[ci], name)
+        return cls_method_ret_inferred(CLASSES[ci], mi)
+    pci: int = pymodcls_by_ty(ity)
+    row: int = pymodcls_method_row(pci, name)
+    return PM_M_RET[row]
+
+
+def iter_ann_ret(ity: str, name: str) -> str:
+    # __iter__ 的**原始注解**返回类型（hoist 全局推断口径；不做推断）。
+    if ty_is_cls(ity) == 1:
+        ci: int = cls_find(ity)
+        mi: int = cls_method_find(CLASSES[ci], name)
+        return CLASSES[ci].method_rets[mi]
+    pci: int = pymodcls_by_ty(ity)
+    row: int = pymodcls_method_row(pci, name)
+    return PM_M_RET_ANN[row]
+
+
+def iter_m_slot(ity: str, name: str) -> int:
+    if ty_is_cls(ity) == 1:
+        ci: int = cls_find(ity)
+        mi: int = cls_method_find(CLASSES[ci], name)
+        return CLASSES[ci].method_slots[mi]
+    pci: int = pymodcls_by_ty(ity)
+    row: int = pymodcls_method_row(pci, name)
+    return PM_M_SLOT[row]
+
+
+def for_target_ty(m: IrMod, f: IrFn, env: Env, tg: Node) -> str:
+    # 循环目标的声明类型（stage0 tc_.type_of(f.target)；unknown 表示无标注）。
+    if tg.kind != "LEAF" or tg.head[0:5] != "Name(":
+        return ""
+    nm: str = head_args(tg.head)
+    s: int = fn_slot_find(f, nm)
+    if s >= 0:
+        return f.slot_ty[s]
+    gi: int = gfind(m, nm)
+    if gi >= 0:
+        return m.globals_t[gi]
+    vi: int = env.find(nm)
+    if vi >= 0:
+        return env.tys[vi]
+    return ""
+
+
+def gen_for_iter_class(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
+                       it: int, it_ty: str, et: str) -> None:
+    # stage0 Lowerer::lower_for_iter_class 的逐句复刻。注意 handler push 这里
+    # **不走** e_push_handler（stage0 直接 call_runtime(HandlerPush) 不置
+    # has_handlers → asm 的 regalloc hazard 判据不生效，逐字节契约要求一致）。
+    next_try: int = fn_new_block(f, "for.iter.next")
+    fetch: int = fn_new_block(f, "for.iter.fetch")
+    land: int = fn_new_block(f, "for.iter.land")
+    reraise_b: int = fn_new_block(f, "for.iter.reraise")
+    body: int = fn_new_block(f, "for.iter.body")
+    end: int = fn_new_block(f, "for.iter.end")
+    og: list[Node] = maybe_grp(n, "orelse:")
+    orelse: int = end
+    if len(og) > 0:
+        orelse = fn_new_block(f, "for.iter.else")
+    hs_slot: int = fn_slot_new(f, IR_INT)
+    e_jump(m, f, next_try)
+    fn_switch(f, next_try)
+    h: int = e_call_rt(m, f, "pa_handler_push", IR_INT, [])
+    e_store_slot(m, f, hs_slot, h)
+    sj: int = e_setjmp_handler(m, f, hs_slot)
+    e_branch(m, f, sj, land, fetch)
+    fn_switch(f, fetch)
+    slot: int = iter_m_slot(it_ty, "__next__")
+    ev: int = e_vcall(m, f, slot, et, [it])
+    e_call_rt_void(m, f, "pa_handler_leave", [e_load_slot(m, f, hs_slot, IR_INT)])
+    if is_heap(et) == 1:
+        # stage0 push_temp（不是 def_heap）：进临时栈但不进 fresh —— 随后
+        # store_global 的 move_fresh 不命中，走 retain（rc_inc）。
+        rc_temp_push_borrowed(m, f, ev)
+    gen_assign_to(m, f, env, tg, ev, et)
+    if tg.kind == "LEAF" and tg.head[0:5] == "Name(":
+        # 局部循环变量按元素类型流敏感窄化；全局保持声明的静态类型（stage0
+        # 的全局类型不随循环变量回写：print(全局) 按 unknown 走 pa_print_any）。
+        nmt: str = head_args(tg.head)
+        if fn_slot_find(f, nmt) >= 0:
+            env.set(nmt, et)
+    e_jump(m, f, body)
+    fn_switch(f, land)
+    e_call_rt_void(m, f, "pa_handler_leave", [e_load_slot(m, f, hs_slot, IR_INT)])
+    stop_s: int = e_const_str(m, f, intern_str(m, "StopIteration"))
+    mm: int = e_call_rt(m, f, "pa_exc_matches", IR_BOOL, [stop_s])
+    stop_ok: int = fn_new_block(f, "for.iter.stop")
+    e_branch(m, f, mm, stop_ok, reraise_b)
+    fn_switch(f, reraise_b)
+    e_call_rt_void(m, f, "pa_exc_reraise", [])
+    e_end_unreachable(m, f)
+    fn_switch(f, stop_ok)
+    e_call_rt_void(m, f, "pa_exc_clear", [])
+    e_jump(m, f, orelse)
+    fn_switch(f, body)
+    f.loops_end.append(end)
+    f.loops_cont.append(next_try)
+    gen_stmts(m, f, env, grp(n, "body:"))
+    f.loops_end.pop()
+    f.loops_cont.pop()
+    if not fn_term(f):
+        e_jump(m, f, next_try)
+    fn_switch(f, orelse)
+    if len(og) > 0:
+        gen_stmts(m, f, env, og)
+        if not fn_term(f):
+            e_jump(m, f, end)
+    fn_switch(f, end)
+
+
+def gen_for_iter_proto(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
+                       iter_n: Node, ity: str) -> None:
+    # stage0 lower_for_seq 的 TyKind::Class 分支：序列求值 + 循环期持有引用 →
+    # 调 __iter__（heap 返回进临时栈）→ 返回类型含 __next__ 时走经典协议。
+    if iter_m_total(ity, "__iter__") == 0:
+        unsup("for iterable type " + ity + " (no usable __iter__)")
+    m.cur_line = n.line
+    seq: int = gen_expr(m, f, env, iter_n)
+    if is_heap(ity) == 1 and fresh_take(f, seq) == 0:
+        rc_inc(m, f, seq)
+        e_call_rt_void(m, f, "pa_rc_temp", [seq])
+        f.rc_pushes += 1
+    it_ty: str = iter_m_ret(ity, "__iter__")
+    it: int = e_vcall(m, f, iter_m_slot(ity, "__iter__"), it_ty, [seq])
+    if is_heap(it_ty) == 1:
+        rc_temp_push(m, f, it)
+    if ty_is_cls(it_ty) == 1 or pymodcls_is_ty(it_ty) == 1:
+        if iter_m_total(it_ty, "__next__") == 1:
+            et: str = iter_m_ret(it_ty, "__next__")
+            tt: str = for_target_ty(m, f, env, tg)
+            if tt != "" and tt != "unknown":
+                et = tt
+            gen_for_iter_class(m, f, env, n, tg, it, it_ty, et)
+            return
+    # 其余 __iter__ 返回类型（list/str/dict/generator/unknown）的续接路径本轮
+    # 未建模：fail-closed，绝不发错 IR。
+
+    unsup("cannot iterate over " + ity + ": __iter__ result not modeled")
 def gen_for_seq(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, iter_n: Node,
                 kind: int) -> None:
     # R38 heapval：stage0 lower_for_seq 的逐字节复刻。
