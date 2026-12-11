@@ -478,6 +478,13 @@ class IrFn:
         self.ck_kind: list[str] = []
         self.ck_slot: list[int] = []
         self.ck_body: list[list[Node]] = []
+        # R50 With："with" 项的 __exit__ 清理信息（早退 return/break/continue 时
+        # emit_cleanup_exits 要发 handler_discard + __exit__(None×n)）。其他 kind
+        # 的占位值是 -1/""/0（clean_push/clean_pop 保持一致的长度）。
+        self.ck_mgr: list[int] = []
+        self.ck_exit: list[int] = []
+        self.ck_ret: list[str] = []
+        self.ck_nargs: list[int] = []
         # 当前是否在零开销 try 保护区内：决定 raise 走 pa_eh_raise*（_Unwind 版）。
         self.zc_depth: int = 0
         # R50 legacy setjmp：函数里出现过 HandlerPush（老 try 路径/with）。

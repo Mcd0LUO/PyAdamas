@@ -624,6 +624,9 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     if k == "TRY":
         gen_try(m, f, env, n)
         return
+    if k == "WITH":
+        gen_with(m, f, env, n)
+        return
     if k == "BIN":
         if n.head == "ExprStmt":
             gen_expr(m, f, env, n.kids[0])
