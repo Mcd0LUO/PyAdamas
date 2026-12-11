@@ -42,6 +42,22 @@ bool AsmGen::div_mem_on() {
     return on;
 }
 
+// R35 PYADAMAS_DIVPOW2WIDE（默认开；=0 逐字节回退）：正 2 的幂除数即使超过
+// INT32_MAX（典型 2^31，如 LCG 的 % 2147483648）也走「移位/掩码」快路径。
+// 原来 gen_div_const 的 INT32 范围检查是给通用魔数路径的 `imulq $d`（imm32
+// 限制）挡的，把 2^31 也一起挡掉了，退化成 idivq（~25 周期 + 一条会 #DE 的
+// 除数检查链）。2 的幂情形根本不用 imulq：掩码 d-1 <= INT32_MAX 仍可用
+// imm32 编码（2^31-1 = INT32_MAX），// 是 sarq、% 是 andq、trunc 是
+// andq+sarq，三条式子对全部 int64 成立（证明见本文件幂快路径注释）。
+// 只放宽到 2^31（更大的幂掩码超 imm32，仍走 idivq）。
+bool AsmGen::div_pow2_wide_on() {
+    static const bool on = [] {
+        const char* e = std::getenv("PYADAMAS_DIVPOW2WIDE");
+        return !(e != nullptr && e[0] == '0' && e[1] == '\0');
+    }();
+    return on;
+}
+
 // idiv 在除数为 0、以及 INT64_MIN / -1 时都会触发 #DE，
     // 那个信号没法带任何上下文。提前挡掉，给一条能看懂的消息。
 
@@ -179,12 +195,29 @@ void AsmGen::gen_div_const_emit(int64_t d, int mode, bool a_nonneg) {
 bool AsmGen::gen_div_const(const Inst& in, int mode) {
         if (in.a == kNoReg || in.b == kNoReg) return false;
         int64_t d = 0;
-        if (!operand_const_imm(src_op(in.b), &d)) return false;
+        if (!operand_const_imm(src_op(in.b), &d)) {
+            // R35 DIVPOW2WIDE：除数不一定以立即数操作数出现 —— 超出 imm32
+            // 的常数（如 2^31）会被物化成寄存器的 ConstInt vreg（常见于
+            // LICM 提到循环前缀）。定义唯一且是 ConstInt 时按同一常量处理，
+            // 才能把 `% 2147483648` 从 idivq 降成一条 AND。=0 时整段不生效，
+            // 行为与改动前逐字节一致（超范围常数继续走 idivq）。
+            if (!div_pow2_wide_on()) return false;
+            const Inst* rd = vreg_def_inst(in.b);
+            if (rd == nullptr || rd->op != IrOp::ConstInt) return false;
+            d = rd->imm;
+        }
         // 除数 0 交给通用路径（它调 pa_panic_div0 给可读报错）；除数 -1 也要
         // 走通用路径：x * -1 的 INT64_MIN 溢出保护省不得，而魔数法算不出那个
         // 上溢（它会安静地给出 INT64_MIN）。
         if (d == 0 || d == -1 || d == INT64_MIN) return false;
-        if (d < INT32_MIN || d > INT32_MAX) return false;
+        if (d < INT32_MIN || d > INT32_MAX) {
+            // R35 DIVPOW2WIDE：2^31 这类正 2 的幂除数也放进幂快路径（掩码
+            // d-1 仍是 imm32）；=0 或更大的幂/非幂按旧行为回退 idivq。
+            const bool wide_pow2 =
+                div_pow2_wide_on() && d > 0 && d <= (INT64_C(1) << 31) &&
+                (d & (d - 1)) == 0;
+            if (!wide_pow2) return false;
+        }
         if (mode == kDivModeMod && d == 1) { line("xorq %rax, %rax"); return true; }
         // 被除数已由调用方（gen_bin_int / gen_bin_int_fixed）装入 %rax，
         // 这里不要重复 emit mov src,%rax —— 每条常数除/取模的快路径都会

@@ -1698,6 +1698,10 @@ void pa_sb_append(PyAdamasList* sb, PyAdamasStr* s, int64_t unused);
 /* 收尾：把 builder 的字节转成一个 str（一次分配 + 一次拷贝），并释放 builder
    的引用（与 R26 join-own 语义一致：调用方把列表引用一并转交）。 */
 int64_t pa_sb_finish(PyAdamasList* sb);
+/* R35 SB_PUBDELTA：pub 以「码点-字节差」累计的 builder 版本（见 rt_list.c）。
+   与 pa_sb_append/pa_sb_finish 成对使用，混用会算错码点数。 */
+void pa_sb_append2(PyAdamasList* sb, PyAdamasStr* s, int64_t unused);
+int64_t pa_sb_finish2(PyAdamasList* sb);
 /* for k in range(lo, hi): dst.append(src[k]) 的批量版（降级器惯用法识别）。
    heap 是源元素静态种类 0/1/2/4；语义与逐元素 prep+append 一致。 */
 PyAdamasList* pa_list_self_suffix(PyAdamasList* l, int64_t lo, int64_t hi);

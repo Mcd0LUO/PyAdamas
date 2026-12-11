@@ -299,6 +299,8 @@ std::string toolchain_id() {
                               "PYADAMAS_STR_JOIN_OWN",
                               "PYADAMAS_STR_BUILDER",
                               "PYADAMAS_SB_FAST",
+                              "PYADAMAS_SB_PUBDELTA",
+                              "PYADAMAS_DIVPOW2WIDE",
                               "PYADAMAS_ZERO_COST_EXC"}) {
             const char* v = std::getenv(k);
             if (v && v[0] != '\0') { cg += k; cg += '='; cg += v; cg += ';'; }

@@ -225,3 +225,10 @@ rec_memo −1.65%、b1_log_parse −1.35%、d6_rec_memo −1.08%、nqueens −0.
 `PYADAMAS_TEST_OPT=3` 可把整套 619 用例按 `-O3` 编译跑（0.847 全绿）；
 `checkall --full` 的 bench 闸门改为 12 基准 × 4 档（0.847 顺带修了它原来 `-"$o"` 实际全按
 `-O2` 编的 bug）。
+
+## R35（realistic 收尾：`dict_wordfreq` / `str_build`，2026-12-11）
+
+| 开关 | 默认 | 读取位置 | 结论 | 证据 / 理由 |
+|---|---|---|---|---|
+| `PYADAMAS_DIVPOW2WIDE` | **开** | `src/backend/div_const.cpp`（`gen_div_const` 的除数识别 + 范围检查）、`src/backend/ops.cpp`（就地 and/sar 路径）；缓存键 `src/driver/build_cache.cpp` 已登记 | **默认开（R35）** | 正 2 的幂除数放宽到 **2^31**（掩码 `d-1 <= INT32_MAX` 仍是 imm32，//=% 的闭式对全部 int64 成立），并把「被 LICM 物化成寄存器 ConstInt vreg 的常数除数」也识别进来 —— `x % 2147483648` 原来因为除数超 imm32 退化成 idivq 链（含除零/溢出检查 + 符号修正共 ~11 条、idivq ~25 周期）。实测 dict_wordfreq：**Ir 949.90M→892.31M（−6.06%）**、callgrind 里 `idiv` 从生成代码消失（剩 3 处都是运行期函数）、一样本 taskset 绑核 min-of-9 墙钟 **170.2→110.3 ms（−35.2%）**；pin-min 7 轮 pyadamas/Go **1.02→0.66**。`=0` 时 2^31 与 vreg 常数都回退 idivq，产物与 R34 逐字节相同。正确性：12 个边界值（±2^31±1、INT64_MIN/MAX 经 `-2^63` 构造）× %/ // × 字面量/动态除数，-O0/-O2/CPython/旧编译器四路一致。 |
+| `PYADAMAS_SB_PUBDELTA` | **开** | `src/backend/inline_containers.cpp`（SbAppend 快路径/慢路径符号）、`src/lower/list_suffix.cpp`（join 改写发 `SbFinishP`=46；`src/ir/ops.h`）、运行期 `runtime/rt_list.c`（`pa_sb_append2`/`pa_sb_finish2`）+ `runtime/rt_str.c`（op 46 分派）；缓存键 `src/driver/build_cache.cpp` 已登记 | **默认开（R35）** | builder 的 `pub`（码点数）不再由快路径每字符 `incq pub` 累加：慢路径 `pa_sb_append2` 只累计 (码点−字节) 差（单字节元素恒 0），收尾 `pa_sb_finish2` 用 字节数+差 一次还原码点数；顺带把「多字节元素 → 慢路径」的检查从 mov+cmp 改成 `cmpq $1, 8(%rsi)`（每 append 省 1 条）。全 ASCII 负载（两个 benchmark 的全部元素）快路径每 append 少 1 条 incq。实测 str_build：**Ir 332.37M→321.02M（−3.42%）**、pin-min 7 轮 pyadamas/Go **1.03→0.98**；多字节回归 `tests/run/str_builder_multibyte.py`（漢/é/🙂/混合/空表，op46 路径）。`=0` 时 lower 仍发 op45、快路径仍 incq pub、慢路径仍 `pa_sb_append`/`pa_sb_finish`，产物与 R34 逐字节相同。 |
