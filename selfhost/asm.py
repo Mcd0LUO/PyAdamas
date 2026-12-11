@@ -151,6 +151,10 @@ class Module:
         self.ns_max: list[list[int]] = []
         self.nf_names: list[list[str]] = []
         self.nf_offs: list[list[int]] = []
+        # R35：类字段堆类型位图（1 = 已知堆指针）。IR dump 的 class 行只有
+        # 字段数，堆字段要从源代码注解补（与 dtor/gcrel 发射同口径）。
+        self.cls_field_heap: list[list[int]] = []
+        self.cls_has_dtor: list[int] = []
         self.has_named_classes: int = 0
 
 
@@ -161,6 +165,7 @@ class Src:
     cls_names: list[str]
     cls_fields: list[list[str]]
     cls_methods: list[list[str]]
+    cls_field_tys: list[list[str]]
 
 
 class EmitState:
@@ -313,6 +318,7 @@ def parse_ir_source(path: str) -> Src:
     cnames: list[str] = []
     cfields: list[list[str]] = []
     cmethods: list[list[str]] = []
+    cfieldtys: list[list[str]] = []
     i = 0
     while i < len(lines):
         ln = lines[i]
@@ -326,6 +332,7 @@ def parse_ir_source(path: str) -> Src:
             if cn >= 0:
                 cname = strip_ws(cname[:cn])
             flds: list[str] = []
+            ftys: list[str] = []
             mths: list[str] = []
             body_ind: int = -1
             j: int = i + 1
@@ -366,14 +373,16 @@ def parse_ir_source(path: str) -> Src:
                     if cp <= 0:
                         fail("unsupported class body line: " + l2)
                     flds.append(strip_ws(rest2[:cp]))
+                    ftys.append(strip_ws(rest2[cp + 1:]))
                 j += 1
             cnames.append(cname)
             cfields.append(flds)
             cmethods.append(mths)
+            cfieldtys.append(ftys)
             i = j
             continue
         i += 1
-    return Src(names, nums, cnames, cfields, cmethods)
+    return Src(names, nums, cnames, cfields, cmethods, cfieldtys)
 def find_sub_from(s: str, sub: str, start: int) -> int:
     n: int = len(sub)
     i: int = start
@@ -2722,7 +2731,9 @@ def is_print_rt(name: str) -> int:
 GENERIC_RTS: list[str] = ["pa_str_concat", "pa_list_append", "pa_str_method",
                         "pa_int_bit_count", "pa_int_bit_length", "pa_abs_i64",
                         "pa_list_sum_i64", "pa_sorted_list", "pa_repr_str",
-                        "pa_list_reverse", "pa_class_new"]
+                        "pa_list_reverse", "pa_class_new",
+                        # R35 f-string：pa_fmt_*(value, spec)。
+                        "pa_fmt_i64", "pa_fmt_bool", "pa_fmt_str"]
 
 
 def rt_tls(sym: str) -> str:
@@ -3538,6 +3549,37 @@ def ir_method_name(irname: str, cname: str) -> str:
     return rest[:r]
 
 
+def ty_norm_asm(t: str) -> str:
+    # 去掉注解文本里的空白（dict[str, str] 与 dict[str,str] 同口径）。
+    out: str = ""
+    i: int = 0
+    while i < len(t):
+        c: str = t[i]
+        if c != " " and c != "\t":
+            out += c
+        i += 1
+    return out
+
+
+def field_heap_of(m: Module, t: str) -> int:
+    # 字段类型 -> ir_is_heap 位（1 = 已知堆指针）。canonical 子集外的类型
+    # 一律 fail-closed（float/bytes/unknown 字段的 dtor 口径未建模）。
+    tt: str = ty_norm_asm(t)
+    if tt == "int" or tt == "bool":
+        return 0
+    if tt == "str":
+        return 1
+    if tt[0:5] == "list[" or tt[0:5] == "dict[" or tt[0:5] == "type[":
+        return 1
+    i: int = 0
+    while i < len(m.cls_names):
+        if m.cls_names[i] == tt:
+            return 1
+        i += 1
+    fail("class field type not modeled: " + t)
+    return 0
+
+
 def build_class_meta(m: Module, src: Src) -> None:
     if len(m.cls_names) != len(src.cls_names):
         fail("class count mismatch: IR=" + str(len(m.cls_names)) + " src=" +
@@ -3639,6 +3681,22 @@ def build_class_meta(m: Module, src: Src) -> None:
         qual: str = "__main__." + cname
         m.cls_quals.append(qual)
         m.cls_ids.append(fnv1a64_str(qual))
+        tys: list[str] = src.cls_field_tys[i]
+        if len(tys) != len(fields):
+            fail("class field annotation count mismatch: " + cname)
+        heapv: list[int] = []
+        fi4: int = 0
+        while fi4 < len(tys):
+            heapv.append(field_heap_of(m, tys[fi4]))
+            fi4 += 1
+        m.cls_field_heap.append(heapv)
+        hd: int = 0
+        fi5: int = 0
+        while fi5 < len(heapv):
+            if heapv[fi5] != 0:
+                hd = 1
+            fi5 += 1
+        m.cls_has_dtor.append(hd)
         if len(ns_names) > 0 or len(nf_names) > 0:
             m.cls_named.append(1)
             m.has_named_classes = 1
@@ -3660,8 +3718,13 @@ def emit_class_meta(m: Module, st: EmitState) -> None:
         emit(st, "\t.quad 0")
         emit(st, q(".Lvtdun" + str(i)))
         emit(st, q(str(m.cls_ids[i])))
-        emit(st, "\t.quad 0")
-        emit(st, "\t.quad 0")
+        # 0.694：元数据第 9/10 字是该类的 dtor/gcrel；无堆字段时为 0。
+        if m.cls_has_dtor[i] == 1:
+            emit(st, q(".Ldtor" + str(i)))
+            emit(st, q(".Lgcrel" + str(i)))
+        else:
+            emit(st, "\t.quad 0")
+            emit(st, "\t.quad 0")
         emit(st, ".Lvt" + str(i) + ":")
         vt: list[int] = m.cls_vtables[i]
         if len(vt) == 0:
@@ -3749,6 +3812,57 @@ def emit_class_meta(m: Module, st: EmitState) -> None:
             i += 1
 
 
+def emit_class_dtors(m: Module, st: EmitState) -> None:
+    # 每个有堆字段的类生成析构器/GC 释放函数（backend/codegen.cpp 同文本）。
+    i: int = 0
+    while i < len(m.cls_names):
+        if m.cls_has_dtor[i] == 0:
+            i += 1
+            continue
+        fh: list[int] = m.cls_field_heap[i]
+        emit(st, "")
+        emit(st, "# ---- dtor class " + m.cls_names[i] + " ----")
+        emit(st, "\t.align 8")
+        emit(st, ".Ldtor" + str(i) + ":")
+        emit(st, "\t.cfi_startproc")
+        emit(st, "\tpushq %rbx")
+        emit(st, "\t.cfi_def_cfa_offset 16")
+        emit(st, "\t.cfi_offset %rbx, -16")
+        emit(st, "\tmovq %rdi, %rbx")
+        f: int = 0
+        while f < len(fh):
+            if fh[f] != 0:
+                emit(st, "\tmovq " + str(8 * (f + 1)) + "(%rbx), %rdi")
+                emit(st, "\tcall pa_rc_dec")
+            f += 1
+        emit(st, "\tpopq %rbx")
+        emit(st, "\t.cfi_def_cfa_offset 8")
+        emit(st, "\t.cfi_restore %rbx")
+        emit(st, "\tret")
+        emit(st, "\t.cfi_endproc")
+        emit(st, "")
+        emit(st, "# ---- gc release class " + m.cls_names[i] + " ----")
+        emit(st, "\t.align 8")
+        emit(st, ".Lgcrel" + str(i) + ":")
+        emit(st, "\t.cfi_startproc")
+        emit(st, "\tpushq %rbx")
+        emit(st, "\t.cfi_def_cfa_offset 16")
+        emit(st, "\t.cfi_offset %rbx, -16")
+        emit(st, "\tmovq %rdi, %rbx")
+        f = 0
+        while f < len(fh):
+            if fh[f] != 0:
+                emit(st, "\tmovq " + str(8 * (f + 1)) + "(%rbx), %rdi")
+                emit(st, "\tcall pa_gc_unref_child")
+            f += 1
+        emit(st, "\tpopq %rbx")
+        emit(st, "\t.cfi_def_cfa_offset 8")
+        emit(st, "\t.cfi_restore %rbx")
+        emit(st, "\tret")
+        emit(st, "\t.cfi_endproc")
+        i += 1
+
+
 def emit_module(m: Module) -> list[str]:
     st: EmitState = EmitState(0)
     path: str = m.srcpath
@@ -3830,6 +3944,8 @@ def emit_module(m: Module) -> list[str]:
         i += 1
     emit(st, "\t.text")
     emit(st, "\t.file 1 \"" + asm_escape(path) + "\"")
+    if len(m.cls_names) > 0:
+        emit_class_dtors(m, st)
     for f in m.funcs:
         emit_func(st, m, f)
     i = 0
