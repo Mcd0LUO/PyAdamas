@@ -30,9 +30,9 @@ GROUPS = collections.OrderedDict([
     ("asm", ["asm_parse_meta.py", "asm_parse.py", "asm_sort.py", "asm_analysis.py",
              "asm_emit_alu.py", "asm_emit.py", "asm_func.py", "asm.py"]),
     ("lower", ["lower_base.py", "lower_ir.py", "lower_import.py", "lower_native.py",
-               "lower_pymod.py", "lower_pymodcls.py",
-               "lower_expr.py", "lower_op.py", "lower_call.py", "lower_stmt.py",
-               "lower_mod.py"]),
+              "lower_pymod.py", "lower_pymodcls.py",
+              "lower_expr.py", "lower_op.py", "lower_call.py", "lower_fill.py", "lower_stmt.py",
+              "lower_mod.py"]),
     # R45 irframe：结构化 IR 框架（IR 文本 <-> Module/Func/Block/Inst 对象模型 +
     # pass 注册/遍历/CFG/use-def/字符串池）。opt_fold 迁移到该框架之上；默认路径
     # （不加 --opt）零调用。顺序 = lower -> ir -> opt -> pc。

@@ -468,6 +468,10 @@ def rc_mark_erase(f: IrFn, info: list[int]) -> None:
 
 
 def gen_while(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
+    # R49 P0：while i < N: xs.append(v); i += 1 的批量填充惯用法（stage0
+    # lower_append_fill_idiom 同口径）。匹配失败无副作用，退回通用 while 降级。
+    if lower_append_fill_idiom(m, f, env, n) == 1:
+        return
     cond: int = fn_new_block(f, "while.cond")
     body: int = fn_new_block(f, "while.body")
     end: int = fn_new_block(f, "while.end")
@@ -1111,4 +1115,3 @@ def store_exc_slot(m: IrMod, f: IrFn, s: int, v: int) -> None:
     old: int = e_load_slot(m, f, s, IR_EXC)
     e_store_slot(m, f, s, v)
     rc_dec(m, f, old)
-
