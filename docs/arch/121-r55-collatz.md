@@ -204,7 +204,9 @@ pa/C++ 比值跨窗口的漂移主要来自 C++ 侧 min 抖动（窗口 B 的 cp
   `bench/compare` 12 + `bench/realistic` 6 = 18 个产物里只有 `collatz` 的 asm/二进制变化。
   即本 pass 在现语料上的作用面 = collatz 一个用例（奇偶分派 + 折半族循环）。
 - **12 基准 × 4 档（-O0..-O3）输出 vs CPython**：48/48 逐字节一致（闸门 [5]）。
-- **测试套件**：817 ran ok / 0 失败。
+- **测试套件**：817 ran ok / 0 失败（T5 全量）；修复契约后另跑 clean `--merge`（T0+T1，
+  `--no-build`）**全部通过 TOTAL 1:48.04**（suite 242/0、difftest 747/0、check_size、
+  binary_size、win64、mn、bench-12x4 48/48）。
 - **difftest 全量**（-O0 vs -O2）：747 用例 / 0 不一致。
 - **T5 full 闸门**（`--merge --full --no-build`，私有 `build/collatz3` + 私有 suite/固定点目录，
   **TOTAL 13:00.70**）：除 `check_size` 外**全部 PASS** —— suite 817/0、difftest 747/0、
