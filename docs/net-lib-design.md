@@ -1234,3 +1234,111 @@ M=1 对照（pp-8p，`strace -c`）：base 75260 / new 75276 次，逐项相同�
   M=1 路径不经过新代码；无 RC/GC/堆布局变化，只新增两块静态 `_Atomic unsigned char`
   数组与 `PaVtM` 一个 int64 字段。建议 lead 按既有 net 清单跑 ASan（覆盖 rt_net.c /
   rt_vthread.c 的 M=1 路径），M>1 靠上面的功能/稳定性矩阵兜底。
+
+## 附录：R35 net4 —— M>1 唤醒路径测量、socketpair 直醒（负结论）、空闲 spin 预算自适应
+
+> 轮次：R35（net4）。基线 `2562411e`，构建 `build/lead`（Release，-O2 无 -g）；只改
+> `runtime/rt_vthread.c` / `tools/config_registry.def` 与本文件（M=1 路径逐字节不变）。
+> 口径：同一份 bench `.s` 分别链接 `rt_base.o`（基线运行期）/ `rt_new.o`（本 worktree
+> 改动 TU），交替逐轮配对（`tools/netbench/gate.py`）；48 核共享容器（本轮窗口
+> loadavg 3.5–33，见各表注记）；绑核、墙钟。
+
+### 1. 当前 M>1 的账（R34 之后还有多少 syscall / 唤醒）
+
+`strace -f -c`，同一份 bench `.s` 换 rt.o（M=8，pp-8p-8B 1500 轮 = 24000 条消息）：
+
+| 场景 | recvfrom | poll | sendto | futex | 每消息 syscall |
+|---|---|---|---|---|---|
+| pp-8p-8B | 24016（16 EAGAIN） | 24993 | 24000 | 432 | **3.05** |
+| pp-1p-8B（3000 RTT） | 6002（2 EAGAIN） | 0（R34 折叠生效） | 6000 | 326 | **4.0/RTT** |
+| fanin-16w（200 轮 ×16） | 3216 | 3014 | 3200 | 4670 | — |
+
+- pp-8p 每消息仍是「1 次 recv + 1 次 poll + 1 次 send」：R34 的 wait-first 把
+  EAGAIN 探针消掉了（24016 ≈ 24000），但 **阻塞等待本身仍要一次 poll** —— 只要本 M
+  还有别的 fd 等待者（poll_n>0），R34 的 blockrecv 折叠就不能用（会饿死同 M 的
+  另一个等待者，R34 §5 已判负）。
+- fanin 的 futex 数（4670）远高于消息数：16 个 worker 的唤醒/join 都走 per-M
+  run queue 的 cond signal，加上每轮 spawn 16 个 vthread。fanin 计时切成两段
+  （本地 instrument 版，200 轮，M=8）：**send 段 14.0–17.6ms / join 段 6–20ms**
+  （总 ~24ms）；M=1 对照 send 段仅 0.5ms、join 段 ~20ms —— **M=8 的 send 段就是
+  16 次跨核唤醒（每次 send(2) 内联唤醒对端 M），不是 send 系统调用本身**。
+- 单对 ping-pong 的唤醒机制微基准（2 线程绑核 24/25、100k RTT、同窗口）：
+  condvar 握手 **5.4µs/RTT**、socketpair 阻塞 send/recv **10.3µs/RTT**、
+  poll+MSG_DONTWAIT recv **12.0µs/RTT**。即：内核 socket 唤醒比 futex 唤醒贵
+  ~2×；但**把等待从 poll 换成 futex 必须同时消掉 socket 唤醒才有意义**（见 §3 负结论）。
+
+### 2. 改动：`PYADAMAS_VT_SPIN_ADAPT`（默认开；=0 回退固定预算）
+
+只改 `runtime/rt_vthread.c`（`PaVtM` 新增一个 int64 字段 + `vt_spin_idle` 的预算
+取值逻辑），M=1 不经过该路径。R26 的空闲 spin 用固定 25µs 预算；本轮改成自适应：
+
+- 基准预算 = `PYADAMAS_VT_SPIN`（默认 25µs，=0 仍整体关闭 spin）；
+- `vt_poll_ready(0)` 命中（数据已经到了）→ 本 M 下一轮预算**翻倍**，上限 200µs；
+- 一整段预算落空 → 预算**减半**回基准（下限 = 基准），并沿用 R26 的指数退避。
+
+理由：共享机器上 M>1 的跨核唤醒延迟 5–20µs，固定 25µs 常常「差一点」就睡下去，
+随后付一次内核唤醒；命中型负载（pp / fanin 这种对端马上回包的形态）连续命中后
+把整串握手留在用户态，稀疏/长等待负载整段落空后迅速回到 25µs，不长期烧 CPU。
+正确性无关（纯等待时长启发式），=0 时逐行回到 R26 行为（固定预算）。
+
+### 3. 负结论：同进程 socketpair「直醒」（试过、**不提交**）
+
+动机：socketpair 两端都在本进程内 —— send(2) 成功后由发送线程把对端 fd 上等待可读
+的 vthread 直接 `rq_push` 回 home M（`pa_vt_net_wake`），并登记/清理等待者槽，
+省掉接收侧一次 poll 与内核 socket 唤醒。做了两版：
+
+1. **直醒 + 等待者睡条件变量**（本 M 的 fd 等待者全部可直醒时不再 poll，睡 q_cond，
+   2ms 定时 poll(0) 兜底外部写入）：`gate.py --runs 7 --ms 1,4,8` **FAIL**：
+   pp-1p-8B M=4 **0.38×**、M=8 0.43×，pp-8p M=8 0.86×，pp-32p M=8 0.83×，
+   fanin M=8 0.83×。strace 显示每消息 poll 只少 9%，却新增 ~1.6 次 futex
+   （park 前后各一次 poll(0) + FUTEX_WAIT/WAKE），最终比内核唤醒更贵。
+2. **只直醒、仍 poll 睡眠**：`gate.py` 仍 **FAIL**：pp-1p M=8 0.86×、pp-8p M=4
+   0.90×、pp-32p M=4/8 0.89×。原因：多出来的登记/清槽原子锁与 rq_push，在
+   「M 正在 poll 睡眠」的稳态里是纯开销；只有「接收 M 正忙、数据在它睡下去之前
+   到达」的窄窗口才有收益，命中率不足以覆盖成本。
+
+推论：M>1 的瓶颈是**睡下去再被唤醒的延迟**，不是 poll 系统调用本身；减少 syscall
+不等于减少墙钟，真正有效的是别睡（§2 的 spin 预算）。另：两版都做过 M=3/8 的功能
+逐字节比对与 144 格挂死压测之外的抽查，未发现正确性问题（直醒的醒者持槽位锁读
+指针 + 等待者醒来在锁下清槽，rq_push 幂等），但性能判负，代码已全部回退。
+
+### 4. 实测（`gate.py` 逐轮配对 `pair_x`，>1 = 候选更快）
+
+最终验证 `gate.py --runs 9 --ms 1,4,8`（loadavg 27.6→24.2 的尖峰窗口，其他代理在跑；
+本表为这一次运行的数字，越低越保守）：
+
+| 场景 | M=1 | M=4 | M=8 |
+|---|---|---|---|
+| pp-1p-8B | 0.99 | 0.99 | 1.00 |
+| pp-8p-8B | 1.00 | 0.98 | **1.03**（min 1.26 / med 1.07） |
+| pp-32p-8B | 0.99 | 1.02 | **1.06**（med 1.03） |
+| stream-8B | 1.01 | 1.03 | 1.03 |
+| stream-64B | 0.98 | **1.10** | 0.97 |
+| stream-4KB | 1.00 | 0.96（min 0.76，噪声见注） | **1.10** |
+| udp-1p-64B | 1.00 | 0.96 | 1.01 |
+| udp-8p-64B | 0.99 | 1.01 | 0.98 |
+| fanin-16w | 1.00 | 1.01 | 1.01 |
+
+- **门禁 PASS**：所有场景配对中位回退 ≤ 8%、M≥4 缩放比回退 ≤ 10%；最差格
+  stream-4KB M=4 0.96×（同格 min_x 0.76 是共享机尖峰，中位 0.96）。
+- 同日更早一个较安静窗口（loadavg 10.8，`--runs 7`）同向更大：pp-8p M=8 **1.10×**、
+  fanin M=8 **1.12×**、pp-32p M=4/8 1.05/1.03、stream-64B M=4 1.14× —— 收益随
+  唤醒延迟在共享机上的占比变化；**门禁以「不劣化」判定为准，正收益看同向格子**。
+- M=1 列全部 0.98–1.01（0.99–1.02 口径内；本改动 M=1 不经过 spin 新逻辑，生成
+  代码与运行期路径逐字节不变）。
+- syscall 构成（`strace -f -c`，pp-8p-8B M=8，同一份 `.s` 换 rt.o）：基线
+  recvfrom 24016 / poll 24993 / sendto 24000 / futex 432；候选 poll 24254 /
+  futex 101 —— **syscall 数不增（poll −3%、futex −77%）**，收益纯来自「少睡 +
+  睡得更短」。fanin-16w M=8 同理（poll 3014→3009、futex 4670→4675）。
+
+### 5. 功能 / 稳定性
+
+- `tools/netbench/check_rt.sh`（base/new 运行期，M=1/3/8 逐字节）：net_* 全 16 例
+  OK、310_borrow_vthread / mn_stress / mn_threads / mn_isolate_* / mn_container_workers OK。
+- 既有 flake（与本次改动无关，base-vs-base 同样出现）：`220_vthread` M=3/8 行序、
+  `mn_cross_m_free` M=8 偶发 SIGSEGV（R20 已记录；本轮各 20 次复跑 base/new 均 0/20）。
+- 挂死/稳定矩阵（`tools/netbench/stress.py --workers ... --iters 20 --ms 2,4,8`）：7 场景 × 3 个 M × 20 次 = **420/420 无硬失败**（当时 loadavg 13.7）；`--functional --func-iters 3`：14 个 net/vthread/mn 用例各 9/9 输出一致。
+- ASan：本改动只在 M>1 空闲 spin 路径（ASan 构建强制 M=1、且 `vt_spin_idle` 只在
+  `vt_nm>1` 分支调用），M=1 路径不经过新代码；无 RC/GC/堆布局变化（仅 `PaVtM`
+  一个 int64 字段）。建议 lead 按既有 net 清单跑 ASan 覆盖 M=1 路径。
+

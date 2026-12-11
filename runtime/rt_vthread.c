@@ -179,6 +179,7 @@ typedef struct PaVtM {
     int64_t spin_next_ns;  /* 下次允许空闲 spin 的时间点（自适应退避） */
     int64_t spin_backoff_ns; /* 连续 spin 未命中后的退避量（命中即清零） */
     int64_t spin_hit_ns;   /* netperf4：最近一次 spin 命中的时间（命中后的「保持自旋」窗口） */
+    int64_t spin_budget_ns;  /* R35 net4：自适应单次 spin 预算（0 = 未初始化） */
     int64_t wake_ns;       /* 最近 poll 等待的唤醒耗时（只统计短等待样本） */
     int wake_short;        /* 近期「等到了且来得快（<200µs）」的样本数（带衰减） */
     int wake_long;         /* 近期「等到但等了很久」的样本数（带衰减） */
@@ -1058,6 +1059,30 @@ static int vt_spin_hit_keep_ns(void) {
     return v;
 }
 
+/* R35 net4（PYADAMAS_VT_SPIN_ADAPT，默认开；=0 回退固定预算）：
+   空闲 spin 的单次预算自适应 —— 基准 = PYADAMAS_VT_SPIN（默认 25µs），连续
+   命中倍增、整段落空减半（上下界 [基准, 200µs]）。依据：M>1 的跨核唤醒延迟
+   在共享机器上可达 5–20µs，固定 25µs 的预算常常刚好差一点就睡下去，随后要
+   付一次内核唤醒；命中型负载（pp/fanin 这类「对端马上回包」形态）一旦连续
+   命中就把预算拉到 200µs，把整串握手留在用户态。稀疏/长等待负载（每次预算
+   都落空）迅速减半回基准，不长期烧 CPU。纯启发式，只影响 M>1 空闲等待的
+   长度；M=1 不经过本路径（行为逐字节不变）。 */
+#define VT_SPIN_ADAPT_CAP_NS 200000LL
+static int vt_spin_adapt_on(void) {
+    static int v = -1;
+    if (v < 0) {
+        const char* e = getenv("PYADAMAS_VT_SPIN_ADAPT");
+        v = !(e && e[0] == '0' && e[1] == 0);
+    }
+    return v;
+}
+/* 本 M 当前的单次预算（首次用基准值；自适应由 vt_spin_idle 的命中/落空调整）。 */
+static int64_t vt_spin_budget_ns(PaVtM* m) {
+    int64_t base = (int64_t)vt_spin_budget_us() * 1000;
+    if (m->spin_budget_ns <= 0) m->spin_budget_ns = base;
+    return m->spin_budget_ns;
+}
+
 #if defined(__x86_64__) || defined(__i386__)
 #define VT_CPU_RELAX() __builtin_ia32_pause()
 #else
@@ -1069,6 +1094,8 @@ static int vt_spin_idle(void) {
     PaVtM* m = VTM;
     int us = vt_spin_budget_us();
     if (us <= 0) return 0;
+    const int64_t spin_base_ns = (int64_t)us * 1000;
+    const int64_t spin_budget_ns = vt_spin_budget_ns(m);
     int64_t now = vt_now_ns();
     if (m->spin_next_ns > now) return 0;          /* 退避中 */
     if (m->wake_ns < VT_SPIN_MIN_WAKE_NS) return 0;   /* 睡下去很便宜：不值得空转 */
@@ -1086,17 +1113,28 @@ static int vt_spin_idle(void) {
           now - m->spin_hit_ns < vt_spin_hit_keep_ns()))
         return 0;
     if (m->last_run_ns == 0 || now - m->last_run_ns > VT_SPIN_WINDOW_NS) return 0;
-    int64_t deadline = now + (int64_t)us * 1000;
+    int64_t deadline = now + spin_budget_ns;
     do {
         if (vt_poll_ready(0) > 0) {
             m->spin_backoff_ns = 0;           /* 命中：延迟敏感期，保持自旋 */
             m->spin_hit_ns = vt_now_ns();     /* netperf4：记录命中，开启保持窗口 */
+            if (vt_spin_adapt_on()) {         /* R35 net4：命中 → 预算倍增 */
+                int64_t nb = spin_budget_ns * 2;
+                if (nb > VT_SPIN_ADAPT_CAP_NS) nb = VT_SPIN_ADAPT_CAP_NS;
+                if (nb < spin_base_ns) nb = spin_base_ns;
+                m->spin_budget_ns = nb;
+            }
             return 1;
         }
         /* poll(0) 是系统调用（~0.3µs）：查一次后用 pause 空转一小段再查，
            把「命中前浪费的系统调用」压到 1/4 左右，检测延迟仍 <1µs。 */
         for (int i = 0; i < 24; ++i) VT_CPU_RELAX();
     } while (vt_now_ns() < deadline);
+    if (vt_spin_adapt_on()) {   /* R35 net4：整段落空 → 预算减半回基准，别长期烧 CPU */
+        int64_t nb = spin_budget_ns / 2;
+        if (nb < spin_base_ns) nb = spin_base_ns;
+        m->spin_budget_ns = nb;
+    }
     /* 一整个预算都没等到数据：指数退避，避免把 CPU 烧在必然的等待上。 */
     int64_t bo = m->spin_backoff_ns ? m->spin_backoff_ns * 2 : 25000;
     if (bo > VT_SPIN_BACKOFF_MAX_NS) bo = VT_SPIN_BACKOFF_MAX_NS;
