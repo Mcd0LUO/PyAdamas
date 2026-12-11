@@ -112,6 +112,8 @@ set(PYADAMAS_SOURCES
   src/driver/progcache.cpp
   src/driver/modules.cpp
   src/driver/check.cpp
+  src/driver/check_load.cpp
+  src/driver/check_info.cpp
   src/driver/sha256.cpp
   src/driver/manifest.cpp
   src/driver/lock.cpp
