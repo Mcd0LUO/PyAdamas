@@ -4499,15 +4499,6 @@ def fn_name(m: Module, f: Func) -> str:
     return nm
 
 
-def block_terminated(b: Block) -> int:
-    # stage0 IRBlock::terminated()（本子集可见的终结指令）：jump/branch/return。
-    if len(b.insts) == 0:
-        return 0
-    op: str = b.insts[len(b.insts) - 1].op
-    if op == "jump" or op == "branch" or op == "return":
-        return 1
-    return 0
-
 
 def emit_func(st: EmitState, m: Module, f: Func) -> None:
     # 零开销异常（Z2-b2）：预扫本函数的 EH 标记、按块/指令发射顺序分配标签
