@@ -437,6 +437,81 @@ BlockLayoutPlan compute_block_layout_plan(const IRFunction& f) {
     }
 
     // 目标块的后继优先序：静态频率降序，其次分支概率降序，再次块号（确定性）。
+    // ── R36：最热**顶层**自然循环的循环头（PYADAMAS_ALIGN_LOOPBODY） ──
+    // 旋转后的热循环起点就是 header（queue_sim 的 for 体入口 = 自然回边目标）。
+    // 只取一个：填充会改变其后所有块的地址，两层叠着对齐实测 queue_sim 反而
+    // +15%（见 layout.h 的说明）。判据纯 CFG/静态频率，无程序特判。
+    if (align_loopbody_on()) {
+        plan.hot_loop_body.assign(static_cast<size_t>(n), 0);
+        int64_t best_freq = -1;
+        int best_block = -1;
+        std::vector<char> seen_body(static_cast<size_t>(n), 0);
+        for (int u = 0; u < n; ++u) {
+            if (!g.live[static_cast<size_t>(u)]) continue;
+            const Block& blk = f.blocks[static_cast<size_t>(u)];
+            if (blk.insts.empty()) continue;
+            const Inst& t = blk.insts.back();
+            const int nt = (t.op == IrOp::Jump) ? 1 : (t.op == IrOp::Branch ? 2 : 0);
+            for (int k = 0; k < nt; ++k) {
+                const int v = (k == 0) ? t.target : t.target2;
+                if (v < 0 || v >= n || v == u || !g.live[static_cast<size_t>(v)]) continue;
+                if (!g.dom_test(v, u)) continue;              // 非自然回边
+                if (g.depth[static_cast<size_t>(v)] != 1) continue;  // 只做顶层循环
+                if (seen_body[static_cast<size_t>(v)]) continue;
+                seen_body[static_cast<size_t>(v)] = 1;
+                // 只对齐「大且含调用的循环体」：小的纯算术热循环对任何代码位移都
+                // 极敏感（collatz 实测 +21%），而大循环体（queue_sim/dict）的
+                // 对齐收益稳定（−3%/−5%）。判据纯结构，无程序特判。
+                std::vector<char> in_body(static_cast<size_t>(n), 0);
+                {
+                    std::vector<int> work{u};
+                    in_body[static_cast<size_t>(u)] = 1;
+                    while (!work.empty()) {
+                        const int x = work.back();
+                        work.pop_back();
+                        for (int p : g.pred[static_cast<size_t>(x)]) {
+                            if (p == v || p < 0 || p >= n) continue;
+                            if (!g.live[static_cast<size_t>(p)] || in_body[static_cast<size_t>(p)])
+                                continue;
+                            in_body[static_cast<size_t>(p)] = 1;
+                            work.push_back(p);
+                        }
+                    }
+                }
+                int body_blocks = 0;
+                int body_insts = 0;
+                bool body_has_call = false;
+                for (int b = 0; b < n; ++b) {
+                    if (!in_body[static_cast<size_t>(b)]) continue;
+                    ++body_blocks;
+                    for (const auto& in2 : f.blocks[static_cast<size_t>(b)].insts) {
+                        ++body_insts;
+                        switch (in2.op) {
+                            case IrOp::Call:
+                            case IrOp::CallRt:
+                            case IrOp::CallExtern:
+                            case IrOp::CallDirect:
+                            case IrOp::CallPtr:
+                            case IrOp::VCall:
+                            case IrOp::VCallStatic:
+                            case IrOp::SuperVCall:
+                                body_has_call = true;
+                                break;
+                            default: break;
+                        }
+                    }
+                }
+                if (!body_has_call || body_blocks < 6 || body_insts < 30) continue;
+                const int64_t fh = freq[static_cast<size_t>(v)];
+                if (best_block < 0 || fh > best_freq ||
+                    (fh == best_freq && v < best_block)) {
+                    best_freq = fh;
+                    best_block = v;
+                }
+            }
+        }
+        if (best_block >= 0) plan.hot_loop_body[static_cast<size_t>(best_block)] = 1;
+    }
     std::vector<std::vector<int>> pref(static_cast<size_t>(n));
     for (int u = 0; u < n; ++u) {
         const auto& ss = g.succ[static_cast<size_t>(u)];
@@ -705,4 +780,15 @@ bool align_cond_on() {
 }
 
 
+// PYADAMAS_ALIGN_LOOPBODY（R36，默认开，=0 回退）：每个函数**最热的那一层顶层
+// 自然循环**的循环头（支配分析求出的自然回边目标）对齐到 16B。只做一个：两层
+// 都对齐实测 queue_sim 墙钟 +15%（填充叠层把后续块推进坏地址）；探针（同一份
+// asm 手工加/不加 .p2align 4）31 轮 pin-min 配对中位墙钟 0.950–0.955，Ir 不变。
+bool align_loopbody_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_ALIGN_LOOPBODY");
+        return !(v && v[0] == '0' && v[1] == '\0');
+    }();
+    return on;
+}
 }  // namespace pyadamas

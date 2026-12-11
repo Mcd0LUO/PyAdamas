@@ -277,6 +277,7 @@ std::string toolchain_id() {
                               "PYADAMAS_AND_FUSE", "PYADAMAS_AFFINE_PTR",
                               "PYADAMAS_LOAD_BIN_MEM",
                               "PYADAMAS_ALIGN_HOTLOOP",
+                              "PYADAMAS_ALIGN_LOOPBODY",
                               "PYADAMAS_BLOCK_LAYOUT",
                               "PYADAMAS_LAYOUT_IRPREF",
                               "PYADAMAS_NARROW_FLOW",
