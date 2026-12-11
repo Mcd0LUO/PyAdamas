@@ -145,9 +145,32 @@
 - `bash tools/checkall.sh --merge --full --base dda8de78`（T5，私有 build + 私有
   `SUITE_BUILD_DIR`）：**结果见 §6.1**（bench 环境受限项记 SKIP 口径）。
 
-### 6.1 T5 结果（占位，闸门完成后回填）
+### 6.1 T5 结果（`--merge --full --base dda8de78`，私有 build/optlead + 私有 SUITE_BUILD_DIR，`--no-build`）
 
-（待填）
+**TOTAL 13:10.18，结果：全部通过。**
+
+| 闸门 | 结果 | 明细 |
+|---|---|---|
+| suite | PASS 0:52.65 | 全量 814 ran ok / 0 失败 |
+| difftest | PASS 0:28.27 | 744 用例 / **0 不一致** |
+| check_size / binary_size | PASS | — |
+| win64_target | PASS 0:04.27 | asm 8 + COFF `build -c` 3 + PE32+ 链接 + wine 实跑 12 例输出逐字节 |
+| mn_skeleton | PASS 0:02.32 | PYADAMAS_VT_M=3 线程数 + 输出一致 |
+| netbench | PASS 2:49.02 | A/B M=1,4,8 ×7 + 缩放 10% + 稳定性 ×10（120/120 通过） |
+| selfhost-ast | PASS 1:14.63 | **740/740** |
+| selfhost-check | PASS 1:21.02 | **878/878** |
+| selfhost-canonical | PASS 1:18.63 | **canonical 414/414**、IR 414/414、asm 425,765 行、run-ok 抽样 83 全过 |
+| selfhost-e2e | PASS 0:20.73 | 36/0（neg 26/0） |
+| selfhost-io | PASS 0:15.83 | 10/0（auto/canonical/stage0/neg 全 0 fail） |
+| fixedpoint（强制新鲜 + 全量行为等价） | PASS 2:29.09 | **P1==P2（2,709,327 行 asm 逐字节）、stage2==stage3、行为等价 43/48（5 skip）** |
+| cache_key | PASS 0:55.73 | 翻转 codegen 开关必 miss（含新登记的 `PYADAMAS_SELF_UNROLL_LAYERS`） |
+| bench-12x4 | PASS 0:10.71 | 48/48 输出与 CPython 逐字节 |
+| git-status | PASS | 0 项变更 |
+| pin-realistic | PASS 0:38.62 | pa/Go pin-min 15 轮（窗口 loadavg 结束后 10.5） |
+| avx512_vect / vect-variants / perf-baseline | **SKIP** | 本机 `perf_event_paranoid=4`、无 CAP_PERFMON（`perf stat -e instructions:u` 不可用），非代码失败 |
+
+- 闸门窗口 loadavg 4–14（与并行子代理共用机器），绝对耗时只作记录；正确性闸门不受负载影响。
+- `build` 项记 `skipped (--no-build)`：私有 `build/optlead` 在跑闸门前已增量构建（与 `PYADAMAS_BIN` 同一二进制），故跳过重复构建。
 
 ## 7 复现
 
