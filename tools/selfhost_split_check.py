@@ -51,7 +51,7 @@ GROUPS = [
     ("lower", "72e5bb81", "lower.py",
      ["lower_base.py", "lower_expr.py", "lower_stmt.py"],
      ["lower_base.py", "lower_ir.py", "lower_import.py", "lower_native.py",
-      "lower_pymod.py",
+      "lower_pymod.py", "lower_pymodcls.py",
       "lower_expr.py", "lower_op.py", "lower_call.py", "lower_stmt.py",
       "lower_mod.py"]),
     ("pa_compiler", "72e5bb81", "pa_compiler.py", None,
@@ -74,15 +74,18 @@ POST_SPLIT_EDITS = {
     # R46 pymod：lower 组新增 lower_pymod.py 段（纯 Python stdlib 源模块编译管线：
     # import.module + extern 全局 + 函数值间接调用）+ lower_mod/expr/call/ir 接入。
     "lower": ("R45 gateway + R46 pymod: lower_native.py + lower_pymod.py（纯 Python"
-               "模块编译管线）接入 lower_mod/expr/call/ir",
-               "0ea0550f3a643190"),
+               "模块编译管线）接入 lower_mod/expr/call/ir；R48 modclass: lower_pymodcls.py"
+               "（模块类布局/方法表/构造与方法降级）接入 lower_base/ir/expr/call/stmt/op",
+               "35fc80c334e6c162"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
     # 发射、extern 全局符号（mangle 模块前缀）、函数值间接调用（含栈实参）与
     # unknown-index 判定（全局类型含 unknown）。
-    "asm": ("R45 gateway + R46 pymod: import.module/extern 全局/间接调用发射",
-            "e0b81a8091c80511"),
+    "asm": ("R45 gateway + R46 pymod: import.module/extern 全局/间接调用发射；"
+            "R48 modclass: 模块类 ctor extern 全局符号（pyadamas$…$n$Cls 原样）与"
+            "vcall 出参区估算（stage0 outgoing_bytes）",
+            "3cabb44e8345053d"),
 }
 
 

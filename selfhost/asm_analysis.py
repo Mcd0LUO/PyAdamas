@@ -447,6 +447,11 @@ def analyze_func(m: Module, f: Func) -> None:
                 # R46：函数值间接调用（调用点 uses[0]=callee，其余是实参）；
                 # stage0 outgoing_bytes 的 Call 分支 = 8 * (args + 2)。
                 need = 8 * (len(ins.uses) - 1 + 2)
+            if ins.op == "vcall":
+                # R48：vcall 的 uses[0] 是接收者（stage0 IrOp::VCall 把 self 放在
+                # a，args 只含显式实参）→ outgoing_bytes = 8 * (args + 2)。
+                # 模块类方法调用点常带默认实参，出参区必须按 stage0 口径算。
+                need = 8 * (len(ins.uses) - 1 + 2)
             if need > worst:
                 worst = need
     out_bytes: int = (worst + 15) & (0 - 16)
@@ -656,11 +661,26 @@ def block_label(fi: int, bi: int) -> str:
     return ".Lf" + str(fi) + "_b" + str(bi)
 
 
+def extern_global_name(nm: str) -> int:
+    # 跨模块 extern 全局（stage0 IRGlobal.external）在 selfhost IR 文本里的两种
+    # debug 名：纯 Python 模块成员 `mod.member`（R46）；模块类 ctor 符号
+    # `pyadamas$<enc(mod)>$v$0$n$<Cls>`（R48，stage0 extern_global 的 debug 名
+    # 就是符号本身）。这些全局的存储/GC 根属于对方模块。
+    if len(nm) >= 9 and nm[0:9] == "pyadamas$":
+        return 1
+    if nm.find(".") >= 0:
+        return 1
+    return 0
+
+
 def global_sym(m: Module, idx: int) -> str:
     nm: str = m.globals[idx]
     # 类 ctor 包装的隐藏全局按 module_class_new_symbol 命名为 $n$<class>。
     if len(nm) > 15 and nm[0:15] == "__pyadamas$new$":
         return ENTRY_SYM + "$n$" + nm[15:]
+    # R48：模块类 ctor extern 全局的 debug 名就是完整符号（原样使用）。
+    if len(nm) >= 9 and nm[0:9] == "pyadamas$":
+        return nm
     # R46：跨模块 extern 全局（debug 名 mod.member，来自纯 Python 模块接口）
     # 的符号 = pyadamas$<mangle(mod)>$v$0$g$<member>（ir/module_symbols.cpp 口径）。
     dot: int = nm.rfind(".")

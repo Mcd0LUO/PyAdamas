@@ -565,6 +565,9 @@ def gen_print(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         elif aty == "bytes":
             # stage0 print_value：bytes → pa_print_bytes(v)。
             e_call_rt_void(m, f, "pa_print_bytes", [v])
+        elif aty == "unknown":
+            # R48：unknown 域动态打印（stage0 print_value 的 pa_print_any）。
+            e_call_rt_void(m, f, "pa_print_any", [v])
         elif aty == IR_NONE:
             # stage0 print_value：None → pa_print_none()（无实参）。
             e_call_rt_void(m, f, "pa_print_none", [])

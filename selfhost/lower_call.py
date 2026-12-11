@@ -354,6 +354,9 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if pv == 3:
             unsup("import " + PY_RES_M[0] + " member " + PY_RES_N[0] +
                   " (模块成员表未建模)")
+        if pv == 4:
+            # R48：模块类构造（extern ctor 全局 + 间接 call + def_heap 口径）。
+            return pymodcls_construct(m, f, env, n, PY_RES_M[0], PY_RES_N[0])
         attr: str = fn0.head[11:len(fn0.head) - 1]
         if is_sys_mod(fn0.kids[0]) == 1:
             if attr == "exit":
@@ -400,6 +403,10 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         ci4: int = cls_find(bty4)
         if ci4 >= 0:
             return gen_cls_method_call(m, f, env, n, fn0, CLASSES[ci4], attr)
+        pci4: int = pymodcls_by_ty(bty4)
+        if pci4 >= 0:
+            # R48：模块类实例方法（vcall 槽来自模块方法表）。
+            return pymodcls_method_call(m, f, env, n, fn0, pci4, attr)
         if attr == "append":
             bty2: str = expr_type(m, env, fn0.kids[0])
             et2: str = container_elem_ty(bty2)
@@ -580,6 +587,9 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             r11b: int = e_call_rt(m, f, "pa_big_str", IR_STR, [av11b])
             rc_temp_push(m, f, r11b)
             return r11b
+        if pymodcls_by_ty(at11) >= 0:
+            # R48：str(模块类实例) → vcall __str__（stage0 convert_to 的类分支）。
+            return pymodcls_dunder_str(m, f, env, args11[0], at11, "__str__")
         if at11 != IR_STR and at11 != IR_FLOAT and at11 != IR_INT and at11 != IR_BOOL:
             unsup("str() on " + at11)
         av11: int = gen_expr(m, f, env, args11[0])
@@ -634,6 +644,9 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if len(args7) != 1:
             unsup("repr argument count")
         rt7: str = expr_type(m, env, args7[0])
+        if pymodcls_by_ty(rt7) >= 0:
+            # R48：repr(模块类实例) → vcall __repr__。
+            return pymodcls_dunder_str(m, f, env, args7[0], rt7, "__repr__")
         if rt7 != IR_STR:
             unsup("repr on " + rt7)
         rv7: int = gen_expr(m, f, env, args7[0])

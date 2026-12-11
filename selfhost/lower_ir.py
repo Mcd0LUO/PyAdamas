@@ -278,6 +278,14 @@ def rc_dec(m: IrMod, f: IrFn, v: int) -> None:
 
 def store_global(m: IrMod, f: IrFn, gi: int, v: int) -> None:
     ty: str = m.globals_t[gi]
+    if ty == "unknown":
+        # stage0 store_global（unknown 槽）：incoming 可能不是堆 → rc_inc_unknown，
+        # 旧值用 dec_unknown（保守判堆，与 RcTempUnknown 同口径）。
+        rc_inc_unknown(m, f, v)
+        oldu: int = e_load_global(m, f, gi, ty)
+        e_store_global_raw(m, f, gi, v)
+        rc_dec_unknown(m, f, oldu)
+        return
     if is_heap(ty):
         if fresh_take(f, v) == 1:
             # 刚产生的堆值：把临时栈那份引用转给全局（take，不 inc）。
@@ -298,7 +306,15 @@ def release_globals(m: IrMod, f: IrFn) -> None:
         ty: str = m.globals_t[gi]
         # R46：跨模块 extern 全局（debug 名含点号）的存储属于对方模块，
         # 出口不释放（stage0 release_globals 的 `if (g.external) continue`）。
-        if is_heap(ty) and m.globals_n[gi].find(".") < 0:
+        # R48：模块类 ctor extern 全局（debug 名 = pyadamas$... 符号）同样跳过。
+        if extern_global_name(m.globals_n[gi]) == 1:
+            gi += 1
+            continue
+        if ty == "unknown":
+            rc_dec_unknown(m, f, e_load_global(m, f, gi, ty))
+            gi += 1
+            continue
+        if is_heap(ty):
             rc_dec(m, f, e_load_global(m, f, gi, ty))
         gi += 1
 
@@ -335,6 +351,21 @@ def rc_temp_push_borrowed(m: IrMod, f: IrFn, v: int) -> None:
 
 def rc_temp_take(m: IrMod, f: IrFn, v: int) -> None:
     e_call_rt_void(m, f, "pa_rc_temp_take", [v])
+
+
+def rc_temp_push_unknown(m: IrMod, f: IrFn, v: int) -> None:
+    # stage0 push_temp_unknown：unknown 域的用户调用返回可能是 int 也可能是堆盒，
+    # 只能走保守 RcTempUnknown；**不进 fresh**（容器 take 快路径假设堆）。
+    f.rc_pushes += 1
+    e_call_rt_void(m, f, "pa_rc_temp_unknown", [v])
+
+
+def rc_inc_unknown(m: IrMod, f: IrFn, v: int) -> None:
+    e_call_rt_void(m, f, "pa_rc_inc_unknown", [v])
+
+
+def rc_dec_unknown(m: IrMod, f: IrFn, v: int) -> None:
+    e_call_rt_void(m, f, "pa_rc_dec_unknown", [v])
 
 
 def rc_cleanup(m: IrMod, f: IrFn, mark: int) -> None:
