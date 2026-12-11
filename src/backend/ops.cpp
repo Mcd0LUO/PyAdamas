@@ -523,7 +523,11 @@ void AsmGen::gen_bin_int(const Inst& in) {
                 case BinKind::Mod:
                     if (opt_ >= 2 && int_inplace_div_on()) {
                         const int64_t divisor = sb.kind == MOperandKind::Imm ? sb.imm : 0;
-                        if (divisor > 1 && divisor <= INT32_MAX &&
+                        // R35 DIVPOW2WIDE：2^31 的掩码仍是 imm32（INT32_MAX），
+                        // 与 gen_div_const 的幂快路径同口径放宽（=0 回退）。
+                        const int64_t max_div =
+                            div_pow2_wide_on() ? (INT64_C(1) << 31) : INT32_MAX;
+                        if (divisor > 1 && divisor <= max_div &&
                             (divisor & (divisor - 1)) == 0) {
                             const int pl = pow2_log2(divisor);
                             if (in.bop == BinKind::Mod) {

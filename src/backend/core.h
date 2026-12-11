@@ -212,6 +212,9 @@ private:
     std::string emit_ro_const64(uint64_t v, const char* tag);
     // 开关：默认开；PYADAMAS_DIVMEM=0 逐字节回退旧形态。
     static bool div_mem_on();
+    // R35（PYADAMAS_DIVPOW2WIDE，默认开）：正 2 的幂除数放宽到 2^31 也走
+    // 移位/掩码快路径（掩码仍是 imm32）；=0 时 2^31 回退 idivq。
+    static bool div_pow2_wide_on();
     void emit_type_func(const std::string& n);
     void emit_size_func(const std::string& n);
     void emit_gnu_stack_note();

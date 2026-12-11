@@ -587,6 +587,7 @@ static bool setup_program(Program& prog, const std::string& path,
             prog.str_builder = e ? (std::string_view(e) != "0" && e[0] != 0)
                                  : opt_level >= 2;
         }
+
         // R4b：dict[str, 标量]/set[str] 专用快入口**默认开**（任何 -O 档）。
         // 只换 DictGet/DictSet/DictContains/DictTryGet/GetOr/GetOpt/Bump 的
         // 调用目标，不换实参编组；调用点按静态形状收窄（非 str 键/未注解 {}/

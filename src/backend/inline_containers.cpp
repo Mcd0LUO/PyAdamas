@@ -207,6 +207,20 @@ bool sb_fast_on() {
     return on;
 }
 
+// R35 PYADAMAS_SB_PUBDELTA（默认开；=0 逐字节回退）：builder append 快路径
+// 不再每字符 incq pub（bits_cap），改由慢路径累计「码点-字节差」、收尾一次
+// 还原码点数（runtime/rt_list.c 的 pa_sb_append2/pa_sb_finish2，lower 侧
+// lower/list_suffix.cpp 发 SbFinishP=46 与之配对）。单字节元素（ASCII 负载
+// 的全部元素）差恒为 0，快路径每字符省一条 incq；多字节元素由差记账，
+// 码点数逐位不变。与 lower 侧同名开关同源（同一 env，进程内各读一次）。
+bool sb_pubdelta_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_SB_PUBDELTA");
+        return !(v != nullptr && v[0] == '0' && v[1] == '\0');
+    }();
+    return on;
+}
+
 }  // namespace
 
 // list.append 内联快路径（0.282）：len<cap（不扩容）、heap_bits==NULL
@@ -262,8 +276,15 @@ void AsmGen::gen_append_inline(const Inst& in) {
             // need = len+1），删掉；known 分支的 `movq $1, %r10` 被下面的 leaq
             // 覆盖，是死指令，删掉。
             if (!known) {
-                emit2(MOp::kMovq, op_mem(bv, 8), kR10);
-                emit_imm(MOp::kCmpq, 1, kR10);
+                // R35 SB_PUBDELTA：直接与内存比较（`cmpq $1, 8(%rsi)`），
+                // 省掉先装载到 %r10 的一条 mov（%r10 下面立刻被 leaq need
+                // 覆盖）；=0 时保持 R34 的 mov+cmp 序列（逐字节回退）。
+                if (sb_pubdelta_on()) {
+                    emit_imm(MOp::kCmpq, 1, op_mem(bv, 8));
+                } else {
+                    emit2(MOp::kMovq, op_mem(bv, 8), kR10);
+                    emit_imm(MOp::kCmpq, 1, kR10);
+                }
                 emit_jmp(MOp::kJne, sbslow);       // 多字节元素 → 运行时
             }
             emit2(MOp::kLeaq, op_mem(kRax, 1), kR10);   // need = len + 1
@@ -274,6 +295,9 @@ void AsmGen::gen_append_inline(const Inst& in) {
             emit_jmp(MOp::kJg, sbslow);            // len > cap → 需要扩容
             if (known) {
                 emit_imm(MOp::kMovq, 1, kR10);
+            } else if (sb_pubdelta_on()) {
+                emit_imm(MOp::kCmpq, 1, op_mem(bv, 8));
+                emit_jmp(MOp::kJne, sbslow);       // 多字节元素 → 运行时
             } else {
                 emit2(MOp::kMovq, op_mem(bv, 8), kR10);
                 emit_imm(MOp::kCmpq, 1, kR10);
@@ -293,7 +317,9 @@ void AsmGen::gen_append_inline(const Inst& in) {
         emit2(MOp::kMovq, op_mem(bl, 16), kR11);    // 缓冲数据指针
         emit2(MOp::kMovb, mreg_operand(kR10b), op_mem(kR11, kRax, 1));
         emit1(MOp::kIncq, op_mem(bl));              // len += 1
-        emit1(MOp::kIncq, op_mem(bl, 40));          // pub += 1（bits_cap 借用）
+        // R35 SB_PUBDELTA：单字节元素 pub 恒 +1，由收尾一次补（差记账在慢
+        // 路径），快路径不再每字符 incq pub；=0 回退 R30 的逐字符累加。
+        if (!sb_pubdelta_on()) emit1(MOp::kIncq, op_mem(bl, 40));  // pub += 1
         emit_jmp(MOp::kJmp, sbdone);
         label(sbslow);
         // bl/bv 在快路径开头装载后没有被写过（中间只用 rax/r10/r11），这里
@@ -305,7 +331,7 @@ void AsmGen::gen_append_inline(const Inst& in) {
         else
             emit_imm(MOp::kMovq, 0, arg_reg_i(2));
         spill_fp_slots();
-        line("call pa_sb_append");
+        line(sb_pubdelta_on() ? "call pa_sb_append2" : "call pa_sb_append");
         reload_fp_slots();
         label(sbdone);
         return;
