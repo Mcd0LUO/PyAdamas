@@ -464,5 +464,191 @@ void ilv_guard_spec_emit(IRFunction& fn, int h, int check_base, int guard_idx,
 
 }
 
+// ── R53：槽级「运行期 elem_kind 恒 0」静态证明（R33/R53 守卫共用）─────
+//
+// 版本化 BCE（R33 dual-IV、R53 shift）的 unchecked 克隆要求「基址运行期
+// elem_kind==0」：unchecked 读不做 kind 处理、unchecked 写只走 kind0 纯 mov
+// 快路径。没有静态证明时两条 pass 都会发一条入口 kind 守卫。本函数在
+// pass #24 的 IR 上做保守的槽级证明，成立时省掉该守卫（少一次入口检查 +
+// 一条分支，短循环尤其值钱）。
+//
+// 判据（纯 IR 结构、fail-closed；思路与 backend/block.cpp 的 R27
+// compute_trusted_append_slots 同源）：
+//   ① 槽静态类型 list[T]，T 映射 kind0（非堆、非 float/unknown/optional），
+//      槽未被取址；
+//   ② 槽的每次 StoreSlot 都是「创建即 kind0」：值唯一 def 是
+//      MakeList（空 args、imm==0）或 ListNew（第二实参常量 0），且该创建
+//      结果的其它消费为零；或出口清零 ConstInt 0。没有创建点（形参/外部
+//      来源）不证；
+//   ③ 槽的每次 LoadSlot 的每个消费都在 kind0 保持白名单里：index.get/set
+//      的基址位（写值必须静态非堆标量）、len、as src 的 copy_range、
+//      append（heap 实参常量 0 且值静态非堆标量）、rc_inc/rc_dec（不改
+//      kind）。copy_range 的目标位要求源槽也已证 → 固定点迭代（≤8 轮）。
+std::vector<char> il_kind0_slots(const IRFunction& fn) {
+    const size_t ns = fn.slot_ty.size();
+    const size_t nv = fn.vreg_ty.size();
+    std::vector<char> proven(ns, 0);
+    if (ns == 0 || nv == 0) return proven;
+    std::vector<const Inst*> defs(nv, nullptr);
+    std::vector<int> ndefs(nv, 0);
+    std::vector<int> uses(nv, 0);      // 全部操作数消费
+    std::vector<int> book_uses(nv, 0);  // RC 记账类消费（temp/take，不改 kind、不逃逸）
+    std::vector<char> slot_addr(ns, 0);
+    for (const auto& bb : fn.blocks) {
+        for (const auto& x : bb.insts) {
+            if (x.dst != kNoReg && x.dst < nv) {
+                ++ndefs[x.dst];
+                defs[x.dst] = &x;
+            }
+            if (x.op == IrOp::SlotAddr && x.idx >= 0 && x.idx < static_cast<int>(ns))
+                slot_addr[static_cast<size_t>(x.idx)] = 1;
+            bool book = false;
+            if (x.op == IrOp::CallRt) {
+                const RtFn f = static_cast<RtFn>(x.imm);
+                book = (f == RtFn::RcTemp || f == RtFn::RcTempUnknown ||
+                        f == RtFn::RcTempTake);
+            }
+            auto use = [&](VReg r) {
+                if (r == kNoReg || r >= nv) return;
+                ++uses[r];
+                if (book) ++book_uses[r];
+            };
+            use(x.a);
+            use(x.b);
+            use(x.c);
+            for (VReg r : x.args) use(r);
+        }
+    }
+    auto def1 = [&](VReg v) -> const Inst* {
+        return (v != kNoReg && v < nv && ndefs[v] == 1) ? defs[v] : nullptr;
+    };
+    auto const0 = [&](VReg v) -> bool {
+        const Inst* d = def1(v);
+        return d != nullptr && d->op == IrOp::ConstInt && d->imm == 0;
+    };
+    // 写入值 / append 值的静态种类（与 backend/index.cpp 的 idx_store_heap_kind 同口径）。
+    auto hk = [&](VReg v) -> int {
+        TypePtr ct = v < nv ? fn.vreg_ty[v] : nullptr;
+        if (ct && ct->kind == TyKind::Float) return 4;
+        if (ir_is_heap(ct)) return 1;
+        if (!ct || ct->kind == TyKind::Unknown) return 2;
+        return 0;
+    };
+    auto kind0_elem = [](TypePtr et) -> bool {
+        if (!et) return false;
+        if (et->kind == TyKind::Float || et->kind == TyKind::Unknown ||
+            et->kind == TyKind::Optional || et->kind == TyKind::None)
+            return false;
+        return !ir_is_heap(et);
+    };
+    std::vector<char> cand(ns, 0);
+    std::vector<std::vector<const Inst*>> stores(ns);
+    std::vector<char> bad_store(ns, 0);
+    for (size_t s = 0; s < ns; ++s) {
+        TypePtr t = fn.slot_ty[s];
+        if (!t || t->kind != TyKind::List || t->sub.empty()) continue;
+        if (slot_addr[s] || !kind0_elem(t->sub[0])) continue;
+        cand[s] = 1;
+    }
+    for (const auto& bb : fn.blocks) {
+        for (const auto& x : bb.insts) {
+            if (x.op != IrOp::StoreSlot || x.idx < 0 || x.idx >= static_cast<int>(ns))
+                continue;
+            const size_t s = static_cast<size_t>(x.idx);
+            if (!cand[s]) continue;
+            stores[s].push_back(&x);
+        }
+    }
+    for (size_t s = 0; s < ns; ++s) {
+        if (!cand[s]) continue;
+        if (stores[s].empty()) { bad_store[s] = 1; continue; }
+        for (const Inst* st : stores[s]) {
+            const Inst* d = def1(st->a);
+            if (d == nullptr) { bad_store[s] = 1; break; }
+            if (std::getenv("PYADAMAS_KIND0_DBG") != nullptr)
+                std::fprintf(stderr, "[kind0]   s%zu store a=%%%d op=%d imm=%lld args=%zu uses=%d\n",
+                             s, static_cast<int>(st->a), d ? static_cast<int>(d->op) : -1,
+                             d ? static_cast<long long>(d->imm) : 0LL,
+                             d ? d->args.size() : 0, st->a < nv ? uses[st->a] : -1);
+            if (d->op == IrOp::ConstInt && d->imm == 0) continue;  // 出口清零
+            bool is_new = d->op == IrOp::MakeList && d->args.empty() && d->imm == 0;
+            if (!is_new && d->op == IrOp::CallRt &&
+                static_cast<RtFn>(d->imm) == RtFn::ListNew && d->args.size() >= 2) {
+                const Inst* kd = def1(d->args[1]);
+                is_new = kd != nullptr && kd->op == IrOp::ConstInt && kd->imm == 0;
+            }
+            // 创建结果除这次 store 外只能被 RC 记账消费（rc_temp/rc_temp_take，
+            // 它们是所有权簿记、不改 kind 也不逃逸；后续 rc_redundant_pairs 会清掉）。
+            if (!is_new || d->dst >= nv || uses[d->dst] - book_uses[d->dst] != 1) {
+                bad_store[s] = 1;
+                break;
+            }
+        }
+    }
+    // 固定点：copy_range 目标位依赖源槽。
+    for (int round = 0; round < 8; ++round) {
+        std::vector<char> bad(ns, 0);
+        for (const auto& bb : fn.blocks) {
+            for (const auto& x : bb.insts) {
+                auto check = [&](VReg r) {
+                    if (r == kNoReg || r >= nv) return;
+                    const Inst* d = def1(r);
+                    if (d == nullptr || d->op != IrOp::LoadSlot) return;
+                    const int sl = d->idx;
+                    if (sl < 0 || sl >= static_cast<int>(ns)) return;
+                    const size_t s = static_cast<size_t>(sl);
+                    if (!cand[s] || proven[s]) return;
+                    if (x.op == IrOp::IndexLoad && x.a == r) return;
+                    if (x.op == IrOp::IndexStore && x.a == r) {
+                        if (hk(x.c) == 0) return;
+                    } else if (x.op == IrOp::Len && x.a == r) {
+                        return;
+                    } else if (x.op == IrOp::CallRt) {
+                        const RtFn f = static_cast<RtFn>(x.imm);
+                        if (f == RtFn::RcInc || f == RtFn::RcDec || f == RtFn::RcDecExit ||
+                            f == RtFn::RcIncUnknown || f == RtFn::RcDecUnknown ||
+                            f == RtFn::RcTemp || f == RtFn::RcTempUnknown ||
+                            f == RtFn::RcTempTake)
+                            return;
+                        if (f == RtFn::ListAppend && x.args.size() >= 3 && x.args[0] == r) {
+                            if (const0(x.args[2]) && hk(x.args[1]) == 0) return;
+                        } else if (f == RtFn::ListCopyRange && x.args.size() >= 5) {
+                            if (x.args[1] == r) return;  // 源位：只读
+                            if (x.args[0] == r) {       // 目标位：源也必须已证
+                                const Inst* src = def1(x.args[1]);
+                                if (src != nullptr && src->op == IrOp::LoadSlot &&
+                                    src->idx >= 0 && src->idx < static_cast<int>(ns) &&
+                                    proven[static_cast<size_t>(src->idx)] &&
+                                    const0(x.args[4]))
+                                    return;
+                            }
+                        }
+                    }
+                    bad[s] = 1;
+                };
+                check(x.a);
+                check(x.b);
+                check(x.c);
+                for (VReg r : x.args) check(r);
+            }
+        }
+        bool changed = false;
+        for (size_t s = 0; s < ns; ++s) {
+            if (!cand[s] || proven[s] || bad_store[s] || bad[s]) continue;
+            proven[s] = 1;
+            changed = true;
+        }
+        if (!changed) break;
+    }
+    if (std::getenv("PYADAMAS_KIND0_DBG") != nullptr) {
+        for (size_t s = 0; s < ns; ++s)
+            std::fprintf(stderr, "[kind0] %s s%zu cand=%d bad_store=%d proven=%d stores=%zu\n",
+                         fn.name.c_str(), s, static_cast<int>(cand[s]),
+                         static_cast<int>(bad_store[s]), static_cast<int>(proven[s]),
+                         stores[s].size());
+    }
+    return proven;
+}
+
 }  // namespace optdetail
 }  // namespace pyadamas

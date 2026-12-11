@@ -135,6 +135,10 @@ bool dual_iv_bce_function(IRFunction& fn, const std::vector<char>* shape_inert);
 // 下标版本化（PYADAMAS_SHIFT_BCE，默认开）：入口守卫 i < len(a) + 基址
 // elem_kind==0，通过走 unchecked 克隆循环，失败走原检查循环。
 bool shift_bce_function(IRFunction& fn, const std::vector<char>* shape_inert);
+// R53：槽级「运行期 elem_kind 恒 0」静态证明（R33/R53 守卫共用）：证明成立
+// 时版本化 BCE 省掉运行期 elem_kind==0 守卫。fail-closed，判据见实现注释
+// （opt/intloop_bce_guard.cpp 的 il_kind0_slots）。
+std::vector<char> il_kind0_slots(const IRFunction& fn);
 // 循环旋转：把条件计算复制到循环体之后，回边直接走 latch，消掉每次
 // 迭代的无条件跳转（代码生成会把「跳到下一块」的 jmp 省掉）。
 bool rotate_loops_function(IRFunction& fn);

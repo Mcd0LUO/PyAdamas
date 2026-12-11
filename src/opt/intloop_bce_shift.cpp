@@ -67,6 +67,8 @@ bool shift_bce_once(IRFunction& fn, const std::vector<char>* shape_inert) {
     const size_t nv = fn.vreg_ty.size();
     const size_t ns = fn.slot_ty.size();
     if (ns == 0) return false;
+    // 基址槽「运行期 elem_kind==0」的静态证明（fail-closed；证明失败保留守卫）。
+    const std::vector<char> k0 = il_kind0_slots(fn);
     IlCfg g = il_build_cfg(fn);
     auto dom = il_compute_dom(g);
 
@@ -317,7 +319,12 @@ bool shift_bce_once(IRFunction& fn, const std::vector<char>* shape_inert) {
         // data 指针缓存序列插在该块）。
         const int guard_idx = nb;
         const int chk_base = nb + 1;
-        constexpr int n_checks = 2;
+        // 基址槽的 elem_kind==0 若能静态证明（il_kind0_slots），省掉运行期
+        // kind 守卫；否则保留（unchecked 写只对 kind0 是安全的）。
+        const bool need_kind =
+            !(base_slot >= 0 && static_cast<size_t>(base_slot) < k0.size() &&
+              k0[static_cast<size_t>(base_slot)]);
+        const int n_checks = need_kind ? 2 : 1;
         const int pre_idx = chk_base + n_checks;
         const int cl_h = pre_idx + 1;
         const int cl_e = cl_h + 1;
@@ -377,7 +384,7 @@ bool shift_bce_once(IRFunction& fn, const std::vector<char>* shape_inert) {
             preinst.push_back(std::move(ln));
             emit_check(CmpKind::Lt, std::move(preinst), bound_v, len);  // i < len
         }
-        {
+        if (need_kind) {
             VReg bv = alloc_v(bty);
             VReg kv = alloc_v(t_int());
             VReg zero = alloc_v(t_int());
@@ -407,7 +414,8 @@ bool shift_bce_once(IRFunction& fn, const std::vector<char>* shape_inert) {
         for (int k = 0; k < n_checks; ++k) {
             Block& cb = gblocks[static_cast<size_t>(k) + 1];
             Inst& brn = cb.insts.back();
-            brn.target = (k + 1 < n_checks) ? chk_base + k + 2 : pre_idx;
+            // 下一个检查块号 = chk_base + k + 1（gblocks[k+1] 在 chk_base+k）。
+            brn.target = (k + 1 < n_checks) ? chk_base + k + 1 : pre_idx;
         }
         // 克隆头块 + 体块（vreg 全换新，跳转目标映射到克隆体；体块里两处
         // 候选访问翻成 unchecked，写侧 imm=1 = kind0 已由守卫证明）。

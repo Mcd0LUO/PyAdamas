@@ -508,6 +508,9 @@ bool dual_iv_bce_once(IRFunction& fn, const std::vector<char>* shape_inert) {
     const size_t nv = fn.vreg_ty.size();
     const size_t ns = fn.slot_ty.size();
     if (ns == 0) return false;
+    // 基址槽「运行期 elem_kind==0」的静态证明（R53 il_kind0_slots；fail-closed，
+    // 证明失败保留运行期 kind 守卫）。
+    const std::vector<char> k0 = il_kind0_slots(fn);
     IlCfg g = il_build_cfg(fn);
     auto dom = il_compute_dom(g);
 
@@ -793,12 +796,14 @@ bool dual_iv_bce_once(IRFunction& fn, const std::vector<char>* shape_inert) {
         // list_data_ptr 把 data 指针缓存序列插在该块，不拆散 cmp/branch。
         const int guard_idx = nb;
         const int chk_base = nb + 1;
+        // kind 守卫只在没有静态证明时发射（R53 il_kind0_slots）。
+        auto need_kind = [&](int bs) {
+            if (bs < 0 || static_cast<size_t>(bs) >= k0.size() || k0[static_cast<size_t>(bs)])
+                return false;
+            return std::find(kind_slots.begin(), kind_slots.end(), bs) != kind_slots.end();
+        };
         int n_checks = 0;
-        for (int bs : base_slots)
-            n_checks += (std::find(kind_slots.begin(), kind_slots.end(), bs) !=
-                         kind_slots.end())
-                            ? 2
-                            : 1;
+        for (int bs : base_slots) n_checks += need_kind(bs) ? 2 : 1;
         const int pre_idx = chk_base + n_checks;
         const int cl_h = pre_idx + 1;
         const int cl_e = cl_h + 1;
@@ -859,7 +864,7 @@ bool dual_iv_bce_once(IRFunction& fn, const std::vector<char>* shape_inert) {
                 preinst.push_back(std::move(ln));
                 emit_check(CmpKind::Lt, std::move(preinst), pre_bd_val, len);  // m0 < len
             }
-            if (std::find(kind_slots.begin(), kind_slots.end(), bs) != kind_slots.end()) {
+            if (need_kind(bs)) {
                 VReg bv = alloc_v(bty);
                 VReg kv = alloc_v(t_int());
                 VReg zero = alloc_v(t_int());
@@ -890,7 +895,10 @@ bool dual_iv_bce_once(IRFunction& fn, const std::vector<char>* shape_inert) {
         for (int k = 0; k < n_checks; ++k) {
             Block& cb = gblocks[static_cast<size_t>(k) + 1];
             Inst& brn = cb.insts.back();
-            brn.target = (k + 1 < n_checks) ? chk_base + k + 2 : pre_idx;
+            // 下一个检查块号 = chk_base + k + 1（gblocks[k+1] 在 chk_base+k）。
+            // R53 修正：原为 +2，n_checks>1 时第一条检查直接跳过第二条（kind
+            // 守卫从未执行，属静默错值风险；见 docs/arch/113 §2）。
+            brn.target = (k + 1 < n_checks) ? chk_base + k + 1 : pre_idx;
         }
         // 克隆头块 + 体块（vreg 全换新，跳转目标映射到克隆体）。
         std::vector<VReg> vmap(nv, kNoReg);

@@ -130,6 +130,7 @@ PYADAMAS_INLINE_OPT | env | experimental | on（R52 起 -O2 亦开；=0 关） |
 PYADAMAS_SELF_UNROLL_LAYERS | env | experimental | 1（默认单层；=2 为 R52 fib 专项实验） | 1 | key | docs/experiment-switches.md | self_unroll 展开层数（只影响已单层展开的纯标量自递归函数，12 基准里仅 fib）
 PYADAMAS_SHIFT_BCE | env | experimental | on | 1 | key | docs/arch/113-r53-fannkuch.md | R53 单 IV 左移复制循环（while j < i: a[j] = a[j+1]; j += 1，fannkuch 排列前缀移位）的检查型下标版本化（opt/intloop_bce_shift.cpp）：入口守卫 i < len(a) + 基址 elem_kind==0，通过走 unchecked 克隆循环，失败走原检查循环；默认开，=0 时 pass 不进入、产物逐字节回退
 PYADAMAS_SHIFT_DBG | env | diagnostic | off | 0 | n-a | - | 打印左移复制循环版本化（PYADAMAS_SHIFT_BCE）的命中决策（函数/头块/体块/基址槽/IV 槽）
+PYADAMAS_KIND0_DBG | env | diagnostic | off | 0 | n-a | - | 打印槽级「运行期 elem_kind 恒 0」静态证明（opt/intloop_bce_guard.cpp 的 il_kind0_slots，R33/R53 共用）的逐槽判定（cand/bad_store/proven/创建点）
 PYADAMAS_INLINE_STRDICT | env | stable | on | 1 | key | docs/experiment-switches.md | R4b：dict[str,标量]/set[str] 专用快入口（chash + 开放寻址探测内联；调用点形状收窄，回落尾调用化）；默认开，=0 回退通用入口
 PYADAMAS_INLINE_NONNEG | env | experimental | on | 1 | key | - | R15 内联体克隆时保留降级期 vreg 非负标记（常数取模走无符号魔数、少 abs/符号还原/余数修正 ~9 条/轮）；默认开，=0 逐字节回退（内联副本不带标记）
 PYADAMAS_INT_TESTFUSE | env | experimental | on | 1 | key | docs/arch/43-r8-testfuse.md | 零值测试的掩码运算整条免发：`x & M` / `x % 2^k` 的结果只被紧邻的 `cmp.eq/ne ..., 0`+branch 用于零值判定时，改发一条 `testq $M, x`（collatz `if n % 2 == 0` 每轮 3 条并成 1 条）；默认开，=0 产物逐字节回退
