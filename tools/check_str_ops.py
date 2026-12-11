@@ -82,6 +82,7 @@ COMMENT_PREFIX = {
     "Join": "join(parts)",
     "JoinOwn": "R26：join(parts)",  # R26：join(parts) 后 dec(parts) 的所有权融合
     "SbFinish": "R30：builder 收尾",  # R30：parts 是 str builder（直接写字节缓冲）
+    "SbFinishP": "R35：builder 字节+码点差",  # R35：SbFinishP 用字节+码点差还原 pub
     "Replace": "replace(old",
     "Find": "find(sub",
     "RFind": "rfind",

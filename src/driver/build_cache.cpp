@@ -272,6 +272,7 @@ std::string toolchain_id() {
                               "PYADAMAS_GUARD_COLD",
                               "PYADAMAS_SLOT_COPY",
                               "PYADAMAS_SLOT_FWD_WIDE",
+                              "PYADAMAS_SLOT_XBLOCK",
                               "PYADAMAS_ALIGN_COND",
                               "PYADAMAS_AND_FUSE", "PYADAMAS_AFFINE_PTR",
                               "PYADAMAS_LOAD_BIN_MEM",
@@ -280,7 +281,8 @@ std::string toolchain_id() {
                               "PYADAMAS_LAYOUT_IRPREF",
                               "PYADAMAS_NARROW_FLOW",
                               "PYADAMAS_NARROW_FALSY",
-                               "PYADAMAS_ELIF_NARROW",
+                             "PYADAMAS_ELIF_NARROW",
+                             "PYADAMAS_ENTRY_PEEL",
                               "PYADAMAS_FN_SIG_ALIAS",
                               "PYADAMAS_RC_IMMORTAL",
                               "PYADAMAS_EXIT_DEC_ELIDE",
@@ -297,6 +299,8 @@ std::string toolchain_id() {
                               "PYADAMAS_STR_JOIN_OWN",
                               "PYADAMAS_STR_BUILDER",
                               "PYADAMAS_SB_FAST",
+                              "PYADAMAS_SB_PUBDELTA",
+                              "PYADAMAS_DIVPOW2WIDE",
                               "PYADAMAS_ZERO_COST_EXC"}) {
             const char* v = std::getenv(k);
             if (v && v[0] != '\0') { cg += k; cg += '='; cg += v; cg += ';'; }

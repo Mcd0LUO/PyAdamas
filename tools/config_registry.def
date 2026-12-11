@@ -78,6 +78,7 @@ PYADAMAS_DUAL_IV_DBG | env | diagnostic | off | 0 | n-a | - | 打印双 IV 对�
 PYADAMAS_RC_IMMORTAL | env | experimental | on | 1 | key | - | R24：RC 惰性值消除 —— 数据流证明 vreg/槽的值恒为 immortal 对象或 NULL（str 下标单码点结果 / 单字节 ASCII str 字面量 / 0 常量 / 堆槽入口 0 + StoreSlot 传播）时删掉其 inc/dec/temp（本来就是空操作）；配套运行期把星平面单码点串也做成永久驻留，保证「str 下标结果恒 immortal」契约覆盖全部码点；默认开，=0 产物逐字节回退
 PYADAMAS_FN_SIG_ALIAS | env | experimental | on | 1 | key | - | R23：函数值合流签名候选别名回填（fs = [f, g]; fs[i](x) 时把等价签名的其余函数按同一份实参证据回填，tools/check_str_ops.py 依赖）；只改静态推断。默认开，=0 回退。
 PYADAMAS_ELIF_NARROW | env | experimental | on | 1 | key | - | R23：elif 条件在「前面所有分支条件为假」的环境里检查与窄化（if x is None: ... elif x.foo() 里的 x 不再是 T 与 None 的联合）。只改静态类型/守卫生成，不动槽表示；默认开，=0 逐字节回退。
+PYADAMAS_ENTRY_PEEL | env | experimental | on | 1 | key | - | R35：入口守卫快速返回路径剥离。函数入口恰为「%a=load.slot 形参; %b=const.int K; cmp.lt %a,%b; branch → 一支只含 load.slot 同一形参 + return」且形参/返回都是 int 时，在序言之前用原始实参寄存器复刻比较，命中直接 mov arg,%rax; ret（4 条指令，不建帧/不压 callee-saved/不查栈守卫）；未中走原序言，入口块不再重复发射、序言后顺序落入 body 块。递归基例（返回形参的提前退出）从约 12 条降到 4 条，fib 计算段约 −9%（8×fib(32) loop 口径）。默认开，=0 逐字节回退。
 PYADAMAS_EXC_DIRECT | env | experimental | off | 1 | key | docs/experiment-switches.md | 同帧 raise 直接跳 landing pad（绕开 _Unwind）；设置为任何值即开启
 PYADAMAS_EXC_TRACE | runtime-env | diagnostic | off | 0 | n-a | docs/development.md | runtime/rt_diag.c 读取：追踪异常对象生命周期（诊断输出）
 PYADAMAS_EXPORT_INFER | env | experimental | on | 1 | key | docs/self-hosting.md | R15/R16 导出面类型推导：①try/except 汇合后终止型 handler 不再把 try 内赋值的类型污染成 unknown（非终止 handler 出口与正常路径 join）；②带洞字段（裸 list 等注解）的读隔离——字段 Type 是类布局元数据，定义类检查期结束后读返回结构副本，防止无关调用点经 fill_hole 原地改写字段类型（R16 把隔离粒度收窄到「定义类检查期之后」，修掉 weakref 段错误）。默认开，=0 逐字节回退（诊断与生成码回到改动前）
@@ -190,9 +191,12 @@ PYADAMAS_RT_OBJ | macro | stable | ${CMAKE_BINARY_DIR}/rt.o | 0 | n-a | docs/run
 PYADAMAS_RT_WIN64_FULL_OBJ | macro | stable | ${CMAKE_BINARY_DIR}/rt_win64_full.a | 0 | n-a | docs/targets.md | configure 写入的 Win64 全运行期静态库路径
 PYADAMAS_RT_WIN64_MIN_OBJ | macro | stable | ${CMAKE_BINARY_DIR}/rt_win_min.o | 0 | n-a | docs/targets.md | configure 写入的 Win64 最小运行期对象路径
 PYADAMAS_SB_FAST | env | experimental | on | 1 | key | docs/experiment-switches.md | R34：src/backend/inline_containers.cpp 读取 —— builder append 内联快路径删掉被第二次容量检查完全蕴含的首次检查（len > cap*8）与 known 分支被 leaq 覆盖的死 movq；默认开，=0 发射原序列（产物逐字节回退）
+PYADAMAS_SB_PUBDELTA | env | experimental | on | 1 | key | docs/experiment-switches.md | R35：src/backend/inline_containers.cpp + src/lower/list_suffix.cpp 读取 —— builder 的 pub（码点数）改成「码点-字节差」增量：快路径不再每字符 incq pub（全 ASCII 负载少一条），慢路径 pa_sb_append2 记差、收尾 pa_sb_finish2 用 字节+差 还原码点数（lower 发 SbFinishP=46）；默认开，=0 回退 R30 的逐字符累加 + pa_sb_append/pa_sb_finish（产物逐字节回退）
+PYADAMAS_DIVPOW2WIDE | env | experimental | on | 1 | key | docs/experiment-switches.md | R35：src/backend/div_const.cpp + src/backend/ops.cpp 读取 —— 正 2 的幂除数放宽到 2^31 也走移位/掩码快路径（掩码 d-1 仍是 imm32），并把「物化成 ConstInt vreg 的常数除数」也识别进来（LICM 会把超 imm32 的 2^31 提到循环前缀寄存器），`% 2147483648` 从 idivq 链降成一条 andq；默认开，=0 回退「超 INT32_MAX 一律 idivq」（产物逐字节回退）
 PYADAMAS_SIMD | env | experimental | 未设（设非 0 → rc=2） | 0 | n-a | docs/experiment-switches.md | 已删除：特化 SIMD 模板只留报错口；缓存键里仍残留该名字（待清理）
 PYADAMAS_SLOT_COPY | env | experimental | on | 1 | key | - | 槽位拷贝传播（R11）：for 循环变量「计数→用户变量」同块相邻拷贝，在 d 的每个读点值都与源槽 s 恒等时改读 s 并删掉拷贝写（nqueens place_1 每轮 1 条 mov）；默认开，=0 逐字节回退
 PYADAMAS_SLOT_FWD_WIDE | env | experimental | on | 1 | key | - | R27：块内 store.slot → load.slot 转发的窄口径推广（原口径只转发布尔）：装载结果全函数只读一次、读点紧跟装载（≤4 条）、写入点到读点之间无调用、源值单定义且区间内未被重定义、类型一致非 unknown 时把读点改到写入源并删掉装载（queue_sim 的 `item = pending[head]; item[0]+item[1]` 每轮省一次 spill/reload 往返）；默认开，=0 逐字节回退
+PYADAMAS_SLOT_XBLOCK | env | experimental | off | 1 | key | - | R35（opt-in）：跨块槽值转发 —— 标量槽全函数恰好一处 store.slot、该 store 块支配所有 load 块与读点、写入源 vreg 单定义且类型与装载一致时，删掉装载并把读点改到写入源 vreg；=1 开启（queue_sim Ir −1.71%，但墙钟 +3.2% 判负，故默认关），未设/=0 逐字节回退
 PYADAMAS_SPLIT_MAXREG | env | experimental | 未设（设非空 → rc=2） | 0 | n-a | docs/experiment-switches.md | 已删除：随 RA_SPLIT 删除，设了即报错
 PYADAMAS_STDLIB | env | stable | 空串（回退 STDLIB_DIR） | 0 | n-a | docs/module-hole-abi.md | 覆盖 stdlib 目录（发布版二进制定位用）
 PYADAMAS_STDLIB_DIR | macro | stable | <repo>/stdlib | 0 | n-a | docs/development.md | configure 写入的编译期 stdlib 路径
@@ -235,6 +239,7 @@ PYADAMAS_VERIFY_IR | env | diagnostic | 0 | 0 | n-a | docs/ir-verify.md | IR 校
 PYADAMAS_VERSION | macro | stable | CHANGELOG 最新版本 | 0 | n-a | docs/compile-speed.md | 编译器版本串（只生成一个头、只被 ir/version.cpp 包含）
 PYADAMAS_VT_ISOLATE | env | experimental | off | 0 | n-a | docs/mn-concurrency-design.md | P2 隔离模式：go/make_chan 只允许标量等静态边界检查
 PYADAMAS_VT_SPIN | runtime-env | experimental | on（25us） | 0 | n-a | docs/net-lib-design.md | runtime/rt_vthread.c 读取：M>1 调度器空闲时先在本 M 的 fd 等待集上 poll(0) 空转一小段（默认 25µs，命中即停、连续落空按 25µs→50µs→…→1ms 退避，并按实测唤醒开销/长短等待比自适应决定是否值得空转），把跨核唤醒延迟从「内核调度唤醒」降到「下一次 poll」；=0 关闭，=N 改预算
+PYADAMAS_VT_SPIN_ADAPT | runtime-env | experimental | on | 0 | n-a | docs/net-lib-design.md | R35 net4：runtime/rt_vthread.c 读取，M>1 空闲 spin 的单次预算自适应 —— 基准 = PYADAMAS_VT_SPIN（默认 25µs），连续命中（poll(0) 当场收到数据）倍增、整段落空减半，上下界 [基准, 200µs]；命中型负载（pp/fanin 对端马上回包）把整串握手留在用户态，稀疏负载迅速回基准不长期烧 CPU。=0 回退固定预算（R26 行为；M=1 恒不生效）
 PYADAMAS_VT_NO_GIL | stale | diagnostic | n-a | 0 | n-a | - | R18 已删除：GIL 彻底移除，运行时不再读取该变量（M>1 一律无 GIL 并发；M=1 单线程）；历史名仅留档
 PYADAMAS_VT_SPIN_GIL | stale | diagnostic | n-a | 0 | n-a | - | R18 已删除：GIL 彻底移除，空闲 spin 的「非并发模式自动关」门槛随 GIL 一并删除，运行时不再读取；历史名仅留档
 PYADAMAS_WHILE_BCE | env | experimental | on | 1 | key | docs/experiment-switches.md | R22：while 形态「循环条件即下标上界」BCE（opt/intloop_bce.cpp）：`while i < n` 且 n == len(base) 循环内不变、i 从 0 每轮 +1 时，体入口 `base[i]` 的边界检查直接降 unchecked（不版本化不加守卫）；默认开，=0 逐字节回退

@@ -13,7 +13,8 @@ import ast
 import sys
 import collections
 
-SUP_ANNOT = {"int", "float", "str", "bool", "None", "list[int]", "list[str]"}
+SUP_ANNOT = {"int", "float", "str", "bool", "None", "list[int]", "list[str]",
+             "list[bool]", "dict[str, str]", "dict[str, int]", "dict[str, bool]" }
 SUP_METHODS = {
     "append", "join", "find", "rfind", "startswith", "endswith", "isdigit",
     "isalpha", "isspace", "isalnum", "isupper", "islower", "isascii", "upper",

@@ -409,6 +409,38 @@ int64_t pa_sb_finish(PyAdamasList* sb) {
     pa_rc_dec(sb);
     return (int64_t)str_seal_n(out, pub);
 }
+
+/* ── R35 SB_PUBDELTA：pub 改成「码点-字节差」增量 ─────────────────────
+   动机：builder append 的内联快路径每个字符都要 incq pub（bits_cap），而
+   单字节元素（ASCII 负载的全部元素）满足 pub == len，两个计数器恒等。
+   改成只让**慢路径**累计 (s->pub - s->len)：单字节元素差 0（快路径零指令），
+   多字节元素差为负；收尾时 pub = 字节数 + 差 一次算出码点数。
+   与 pa_sb_append/pa_sb_finish 语义逐位等价（快路径跳过的那些 +1 在收尾
+   统一补回），只是把每字符的计数工作摊到一次减法。 */
+void pa_sb_append2(PyAdamasList* sb, PyAdamasStr* s, int64_t unused) {
+    (void)unused;
+    const int64_t need = sb->len + s->len;
+    if (__builtin_expect(need > sb->cap * (int64_t)sizeof(int64_t), 0)) {
+        int64_t ncap = sb->cap * 2;
+        while (ncap * (int64_t)sizeof(int64_t) < need) ncap *= 2;
+        list_buf_grow(sb, ncap);
+    }
+    memcpy((char*)sb->data + sb->len, s->data, (size_t)s->len);
+    sb->len = need;
+    /* 只累计差值：单字节元素恒 0（快路径已写 1 字节=1 码点，无需记账）。 */
+    sb->bits_cap += s->pub - s->len;
+    if (__builtin_expect((((const PyAdamasRc*)s) - 1)->rc != PYADAMAS_RC_IMMORTAL, 0))
+        pa_rc_dec(s);
+}
+
+int64_t pa_sb_finish2(PyAdamasList* sb) {
+    const int64_t n = sb->len;
+    const int64_t pub = n + sb->bits_cap;   /* 字节数 + (码点-字节) 差 */
+    PyAdamasStr* out = str_alloc_raw(n);
+    if (n > 0) memcpy((char*)out->data, sb->data, (size_t)n);
+    pa_rc_dec(sb);
+    return (int64_t)str_seal_n(out, pub);
+}
 /* 一次调用构造「定长、无位图」列表/元组。
  *
  * `tuple.new{a, b}` 现在编译成 pa_list_new + N 次 pa_list_append，也就是

@@ -18,6 +18,44 @@ namespace pyadamas {
 namespace {
 }  // namespace
 
+// PYADAMAS_ENTRY_PEEL（R35，默认开，=0 逐字节回退）：入口守卫快速返回路径。
+//
+// 形态（纯 IR 结构判据，不看函数名/基准名）：
+//   bb0(entry): %a = load.slot <形参槽>; %b = const.int K;
+//               %c = cmp.lt %a, %b; branch %c, bbRet, bbBody
+//   bbRet:      %v = load.slot <同一形参槽>; return %v
+// 且形参/返回类型都是 int（纯机器整数，无 RC/GC/浮点语义），函数没有
+// handler / tag ABI / 生成器 / MIR 计划 / 帧记录 / 第二入口。
+//
+// 发射：在序言之前用**原始实参寄存器**做同一条比较，命中直接
+// `mov <arg>, %rax; ret` 返回（4 条指令、不碰栈），不中的走原序言；
+// bb0 的派发由这条比较替代，序言后直接进入 bbBody（不重复发射 bb0）。
+// 递归基例（返回形参的提前退出）从「压 callee-saved + 建帧 + 栈守卫 +
+// 尾声」约 12 条降到 4 条，且快速路径不触碰栈帧与栈守卫。
+//
+// 快速路径为什么不查栈守卫：它不分配帧、不再递归、不持有堆引用，只用
+// 调用点已经压入的返回地址；守卫阈值本身留了 RLIMIT 以下 256KB 余量，
+// 因此不可能越过真实栈边界（越界仍由后续非快速路径的调用点抛 RecursionError）。
+namespace {
+
+bool entry_peel_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_ENTRY_PEEL");
+        return !(v != nullptr && v[0] == '0' && v[1] == '\0');
+    }();
+    return on;
+}
+
+struct EntryPeelPlan {
+    bool ok = false;
+    int body_bi = -1;       // 序言后应该进入的块
+    std::string fast_label; // 快速返回块标签
+    std::string arg_reg;    // 形参 0 的目标 ABI 实参寄存器（SysV 下如 %rdi）
+    int64_t cmp_const = 0;  // cmp.lt 的右操作数（整型常量）
+};
+
+}  // namespace
+
 static std::string debug_func_symbol(int fi, const std::string& name) {
     std::string s = "pyadamas_fn_" + std::to_string(fi);
     for (char c : name) s.push_back(std::isalnum(static_cast<unsigned char>(c)) ? c : '_');
@@ -456,6 +494,69 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
             }
         }
         };
+        // ── PYADAMAS_ENTRY_PEEL：入口守卫快速返回路径（判据见文件顶注释）──
+        EntryPeelPlan peel;
+        if (entry_peel_on() && opt_ >= 2 && !gen_ && !f.has_handlers &&
+            !tag_.tags_enabled && !ra_.mir_plan && f.alt_entry_block == 0 &&
+            rec_words == 0 && f.blocks.size() >= 2 && !f.params.empty() &&
+            (m_->is_entry || fi != m_->entry)) {
+            const int ps = f.params[0].slot;
+            const Block& b0 = f.blocks[0];
+            TypePtr p0ty = f.params[0].ty;
+            TypePtr rty = f.ret;
+            if (ps >= 0 && p0ty && p0ty->kind == TyKind::Int && rty &&
+                rty->kind == TyKind::Int && b0.insts.size() == 4) {
+                const Inst& i0 = b0.insts[0];
+                const Inst& i1 = b0.insts[1];
+                const Inst& i2 = b0.insts[2];
+                const Inst& i3 = b0.insts[3];
+                auto ret_block_ok = [&](int bi) {
+                    if (bi <= 0 || bi >= static_cast<int>(f.blocks.size())) return false;
+                    const Block& rb = f.blocks[static_cast<size_t>(bi)];
+                    if (rb.insts.size() != 2) return false;
+                    const Inst& l = rb.insts[0];
+                    const Inst& r = rb.insts[1];
+                    return l.op == IrOp::LoadSlot && l.idx == ps && l.dst != kNoReg &&
+                           r.op == IrOp::Return && r.a == l.dst;
+                };
+                const int tgt = i3.target;
+                const int tgt2 = i3.target2;
+                const int rb = ret_block_ok(tgt) ? tgt : (ret_block_ok(tgt2) ? tgt2 : -1);
+                const int body = (rb == tgt) ? tgt2 : tgt;
+                if (i0.op == IrOp::LoadSlot && i0.idx == ps && i0.dst != kNoReg &&
+                    i1.op == IrOp::ConstInt && i1.imm >= -2147483648LL &&
+                    i1.imm <= 2147483647LL && i2.op == IrOp::Cmp &&
+                    i2.cop == CmpKind::Lt && i2.a == i0.dst && i2.b == i1.dst &&
+                    i3.op == IrOp::Branch && i3.a == i2.dst) {
+                    // 入口块不能再被任何跳转命中：剥离后它的标签不再发射。
+                    bool targeted = false;
+                    for (const Block& ob : f.blocks) {
+                        if (ob.insts.empty()) continue;
+                        const Inst& t = ob.insts.back();
+                        if (t.op == IrOp::Jump && t.target == 0) targeted = true;
+                        if (t.op == IrOp::Branch && (t.target == 0 || t.target2 == 0))
+                            targeted = true;
+                    }
+                    std::vector<TypePtr> ptypes;
+                    ptypes.reserve(f.params.size());
+                    for (auto& p : f.params) ptypes.push_back(p.ty);
+                    auto locs = classify(ptypes);
+                    if (!targeted && rb >= 0 && body >= 1 && !locs.empty() &&
+                        !locs[0].fp && locs[0].stack_off < 0 && locs[0].reg >= 0) {
+                        peel.ok = true;
+                        peel.body_bi = body;
+                        peel.fast_label = fresh_label("fr");
+                        peel.arg_reg = arg_reg_i(locs[0].reg);
+                        peel.cmp_const = i1.imm;
+                    }
+                }
+            }
+        }
+        if (peel.ok) {
+            // 用原始实参寄存器复刻入口比较；命中直接返回形参值。
+            line("cmpq $" + std::to_string(peel.cmp_const) + ", " + peel.arg_reg);
+            emit_jmp("jl", peel.fast_label);
+        }
         emit_body_prologue();
 
         // 被导入模块的 init：先把自己的全局根表交给 GC，再跑顶层代码。
@@ -507,7 +608,9 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
         bool layout_reordered = false;
         {
             const size_t nb = f.blocks.size();
-            if (opt_ >= 2 && !ra_.mir_plan) layout_plan = compute_block_layout_plan(f);
+            // ENTRY_PEEL 时保持 IR 原序：bb0 被剥离，序言后要顺序落入 body 块。
+            if (opt_ >= 2 && !ra_.mir_plan && !peel.ok)
+                layout_plan = compute_block_layout_plan(f);
             if (layout_plan.order.size() != nb) {
                 emit_order.resize(nb);
                 for (size_t i = 0; i < nb; ++i) emit_order[i] = static_cast<int>(i);
@@ -579,7 +682,8 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
         // 只在发射期把「纯计算前导块 + ilv.chk 检查链」当一个虚拟块重新调度；
         // 计划无效（判据不成立/开关关）时发射路径与基线逐字节相同。
         GuardChainPlan guard_chain;
-        const bool guard_chain_ok = plan_guard_chain(f, emit_order, &guard_chain);
+        const bool guard_chain_ok =
+            !peel.ok && plan_guard_chain(f, emit_order, &guard_chain);
         if (!layout_reordered && align_cond_on()) {
             for (size_t bi = 1; bi < f.blocks.size(); ++bi) {
                 if (!loop_header[bi]) continue;
@@ -633,6 +737,20 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
             line("1:");
         };
         emit_stack_guard();
+        // 剥离 bb0 后，序言/守卫的落点必须是 body 块（否则补一条 jmp）。
+        if (peel.ok) {
+            int first_emitted = -1;
+            for (int b : emit_order)
+                if (b != 0) {
+                    first_emitted = b;
+                    break;
+                }
+            const bool hdr_align = peel.body_bi >= 0 &&
+                                   static_cast<size_t>(peel.body_bi) < loop_header.size() &&
+                                   loop_header[static_cast<size_t>(peel.body_bi)];
+            if (first_emitted != peel.body_bi || hdr_align)
+                emit_jmp(MOp::kJmp, block_label(peel.body_bi));
+        }
         // P-A MIR：计划就绪时整函数体由 MIR 发射（块标签/终止指令自带），
         // 否则逐字节走原 AsmGen 路径。
         if (ra_.mir_plan) {
@@ -641,6 +759,7 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
             for (size_t k = 0; k < emit_order.size(); ++k) {
                 const int bi = emit_order[k];
                 cur_block_ = bi;
+                if (peel.ok && bi == 0) continue;  // 入口块已由序言前的比较替代
                 // 重排后：上一块若按 fall-through 落进本块，对齐填充会落在
                 // 执行路径上（R10 ALIGN_COND 同一问题的推广）→ 本块不填充。
                 bool prev_falls = false;
@@ -779,6 +898,21 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
             label(g.cold);
             line("call pa_recursion_guard");
             emit_jmp(MOp::kJmp, g.ok);
+        }
+        // ENTRY_PEEL 的快速返回块：放在所有正常代码之后（不占热路径取指窗口）。
+        // CFI 要把展开规则从「函数体」状态拉回「函数入口」状态：快速路径没压
+        // callee-saved、没建帧，实际 rsp 就是入口 rsp。
+        if (peel.ok) {
+            label(peel.fast_label);
+            cfi(".cfi_remember_state");
+            const int body_cfa = frame_.cfa_off;
+            frame_.cfa_off = 8;
+            cfi_cfa_offset();
+            for (int i = 0; i < n_saved_regs_; ++i) cfi_restore(kSlotRegs()[i]);
+            line("movq " + peel.arg_reg + ", %rax");
+            emit0(MOp::kRet);
+            cfi(".cfi_restore_state");
+            frame_.cfa_off = body_cfa;
         }
         if (dbg_on_) {
             std::string end = num_label(".LdbgEnd", fi);

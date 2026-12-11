@@ -399,12 +399,29 @@ void list_suffix_refine(IRFunction& fn, bool enabled) {
 //   * 所有 load.slot L 的消费都在白名单里（append 接收者 / 本次 join /
 //     本次释放 dec），列表不可能逃逸 → 运行期 rc==1 成立；
 //   * join 的 op 常量 vreg 只被这一次调用使用（原地改成 44 不会影响别处）。
+// R35 PYADAMAS_SB_PUBDELTA（默认开；=0 逐字节回退）：builder 的 pub（码点数）
+// 不再由快路径逐字符累加，而是由运行期按「码点-字节差」增量累计 ——
+// 全 ASCII 负载下差值恒为 0（fast path 少一条 incq），多字节元素由
+// pa_sb_append2 记负差、pa_sb_finish2 用 字节+差 还原码点数。
+// 与 src/backend/inline_containers.cpp 的同名开关必须同值（同一个 env，
+// 同一进程内读一次；=0 时两边都回退 R30 形态，产物逐字节相同）。
+static bool sb_pubdelta_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_SB_PUBDELTA");
+        return !(v != nullptr && v[0] == '0' && v[1] == '\0');
+    }();
+    return on;
+}
+
 void str_join_own_refine(IRFunction& fn, bool enabled, bool builder,
                          const std::vector<IRStringLit>* strings) {
     if (!enabled) return;
     const int64_t kJoin = static_cast<int64_t>(StrOp::Join);
     const int64_t kJoinOwn = static_cast<int64_t>(StrOp::JoinOwn);
     const int64_t kSbFinish = static_cast<int64_t>(StrOp::SbFinish);
+    // R35：SbFinishP 只在 pubdelta 开时使用（=0 回退 kSbFinish，IR 逐字节相同）。
+    const int64_t kSbFinishSel =
+        sb_pubdelta_on() ? static_cast<int64_t>(StrOp::SbFinishP) : kSbFinish;
     bool again = true;
     while (again) {
         again = false;
@@ -614,7 +631,7 @@ void str_join_own_refine(IRFunction& fn, bool enabled, bool builder,
                 for (auto& bb2 : fn.blocks)
                     for (auto& in : bb2.insts)
                         if (in.dst == call.args[1] && in.op == IrOp::ConstInt)
-                            in.imm = builder_ok ? kSbFinish : kJoinOwn;
+                            in.imm = builder_ok ? kSbFinishSel : kJoinOwn;
                 if (builder_ok) {
                     // 列表创建改 kind 0（未跟踪、data 按字节缓冲用）；append 全改
                     // 发 pa_sb_append（实参编组同为 i3，保留 3 个实参）。

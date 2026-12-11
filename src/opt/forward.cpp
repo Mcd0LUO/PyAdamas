@@ -11,6 +11,7 @@
 // 改写成直接分支，让后端已有的 cmp+branch 融合生效；两个分支都改完后，
 // 没人再读的槽写入会被删掉。
 #include "opt/detail.h"
+#include "opt/loop_cfg.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -685,6 +686,184 @@ void forward_wide_slot_loads(IRFunction& fn) {
     }
 }
 
+// ── 跨块槽值转发（PYADAMAS_SLOT_XBLOCK，默认开；=0 逐字节回退）──────────
+//
+// 场景（R35 / queue_sim）：临时标量槽在**全函数只有一处** store.slot，装载
+// 点却在别的块里 —— `t` 的临时槽 s6（`t % 3` 与元组元素共用）与
+// `n = len(pending)` 的槽 s2（内层 while 每轮比较）都是这种形态。后端会为
+// 每次装载单开一个寄存器/做一次拷贝；把装载整条删掉、读点直接改到写入源
+// vreg 后，RA 用一个寄存器覆盖全部读点（实测 queue_sim t 的 4 次装载合并成
+// 一次，每轮省 3 条装载/拷贝）。
+//
+// 判据（宁严勿松，全部是函数内 IR 结构）：
+//   * 槽不是取地址槽（SlotAddr 会让间接写失效）、非拥有、非 unknown 的
+//     int/bool 标量槽；装载 dst 与写入值 vreg 的类型都和槽类型逐项一致
+//     （转发不能改变 vreg 的寄存器类/所有权规则）；
+//   * 槽在全函数恰好一处 store；该 store 块**支配**每个装载块，同块装载在
+//     store 之后；写入值 vreg 全函数单一定义（转发后区间内不会被改写）；
+//   * 每个读点所在块也被 store 块支配 —— 否则存在「未经过 store」的路径，
+//     读点看到的是未定义 vreg。
+// 装载删掉后 drop_dead_slot_stores 会自然收走失去读者的写槽。有 handler/
+// 生成器/异常区的函数整函数跳过（异常边不在普通 CFG 里，支配结论不成立）。
+bool slot_xblock_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_SLOT_XBLOCK");
+        // R35 实测：Ir −1.7%，但 queue_sim 墙钟 34.66→35.78ms（+3.2%）。
+        // 装载删掉后写入源 vreg 的活跃区间被拉长，RA 把 `t` 钉进 callee-saved
+        // 并让出临时值寄存器位，净负；先保持 opt-in，待「只转发不延长循环内
+        // 活跃区间」的判据落地后再评估默认开。
+        return v != nullptr && v[0] != '0' && v[0] != '\0';
+    }();
+    return on;
+}
+
+bool forward_cross_block_slot_values(IRFunction& fn) {
+    if (!slot_xblock_on() || fn.blocks.empty()) return false;
+    if (fn.has_handlers || fn.is_generator || !fn.eh_regions.empty()) return false;
+    const size_t nb = fn.blocks.size();
+    const size_t nslots = fn.slot_ty.size();
+    std::unordered_set<int> addr_taken;
+    for (const auto& b : fn.blocks)
+        for (const auto& in : b.insts)
+            if (in.op == IrOp::SlotAddr && in.idx >= 0) addr_taken.insert(in.idx);
+    auto scalar_slot = [&](int s) {
+        if (s < 0 || static_cast<size_t>(s) >= nslots) return false;
+        if (addr_taken.contains(s)) return false;
+        const size_t us = static_cast<size_t>(s);
+        if (us < fn.slot_owned.size() && fn.slot_owned[us]) return false;
+        if (us < fn.slot_unknown.size() && fn.slot_unknown[us]) return false;
+        TypePtr t = fn.slot_ty[us];
+        return t && (t->kind == TyKind::Int || t->kind == TyKind::Bool);
+    };
+
+    struct StoreSite {
+        size_t bi = 0;
+        size_t ii = 0;
+        VReg val = kNoReg;
+        int count = 0;
+    };
+    std::unordered_map<int, StoreSite> stores;
+    std::unordered_map<VReg, int> def_count;
+    std::unordered_map<VReg, std::pair<size_t, size_t>> def_at;
+    std::unordered_map<VReg, std::vector<std::pair<size_t, size_t>>> uses;
+    std::vector<std::vector<std::pair<size_t, size_t>>> loads(nslots);
+    for (size_t bi = 0; bi < nb; ++bi) {
+        const auto& insts = fn.blocks[bi].insts;
+        for (size_t ii = 0; ii < insts.size(); ++ii) {
+            const Inst& in = insts[ii];
+            if (in.dst != kNoReg) ++def_count[in.dst];
+            if (in.dst != kNoReg) def_at.emplace(in.dst, std::make_pair(bi, ii));
+            if (in.op == IrOp::StoreSlot && in.idx >= 0) {
+                StoreSite& ss = stores[in.idx];
+                ++ss.count;
+                ss.bi = bi;
+                ss.ii = ii;
+                ss.val = in.a;
+            } else if (in.op == IrOp::LoadSlot && in.idx >= 0 &&
+                       static_cast<size_t>(in.idx) < nslots) {
+                loads[static_cast<size_t>(in.idx)].push_back({bi, ii});
+            }
+            auto note = [&](VReg r) {
+                if (r != kNoReg) uses[r].push_back({bi, ii});
+            };
+            note(in.a);
+            note(in.b);
+            note(in.c);
+            for (VReg r : in.args) note(r);
+        }
+    }
+
+    const loopcfg::Cfg g = loopcfg::build_cfg(fn);
+    const std::vector<loopcfg::DomSet> dom = loopcfg::compute_dom(g);
+
+    struct Pending {
+        size_t bi, ii;
+        VReg from, to;
+    };
+    std::vector<Pending> pending;
+    for (size_t s = 0; s < nslots; ++s) {
+        if (loads[s].empty() || !scalar_slot(static_cast<int>(s))) continue;
+        auto sit = stores.find(static_cast<int>(s));
+        if (sit == stores.end() || sit->second.count != 1) continue;
+        const StoreSite& ss = sit->second;
+        if (ss.val == kNoReg || ss.val >= fn.vreg_ty.size()) continue;
+        if (def_count[ss.val] != 1) continue;
+        const TypePtr st = fn.vreg_ty[ss.val];
+        if (!st || (st->kind != TyKind::Int && st->kind != TyKind::Bool)) continue;
+        if (!type_eq(fn.slot_ty[s], st)) continue;
+        // 链式转发（写入源本身是另一个槽/全局的装载）会把临时值的活跃区间
+        // 从「一次使用」拉长到整个循环 —— queue_sim 实测把 `t` 钉进一个
+        // callee-saved 寄存器，Ir 降但墙钟退。只转发由计算/常量定义的槽值。
+        {
+            auto dit = def_at.find(ss.val);
+            if (dit != def_at.end()) {
+                const Inst& dinst = fn.blocks[dit->second.first].insts[dit->second.second];
+                if (dinst.op == IrOp::LoadSlot || dinst.op == IrOp::LoadGlobal) continue;
+            }
+        }
+        bool ok = true;
+        std::vector<VReg> froms;
+        for (const auto& [lb, lp] : loads[s]) {
+            const Inst& in = fn.blocks[lb].insts[lp];
+            if (in.dst == kNoReg || in.dst >= fn.vreg_ty.size()) { ok = false; break; }
+            const TypePtr dt = fn.vreg_ty[in.dst];
+            if (!dt || !type_eq(dt, st)) { ok = false; break; }
+            if (def_count[in.dst] != 1) { ok = false; break; }
+            if (!loopcfg::dom_has(dom, static_cast<int>(lb), static_cast<int>(ss.bi))) {
+                ok = false;
+                break;
+            }
+            if (lb == ss.bi && lp <= ss.ii) { ok = false; break; }
+            auto uit = uses.find(in.dst);
+            if (uit != uses.end()) {
+                for (const auto& [ub, up] : uit->second) {
+                    if (!loopcfg::dom_has(dom, static_cast<int>(ub), static_cast<int>(ss.bi))) {
+                        ok = false;
+                        break;
+                    }
+                    if (ub == ss.bi && up <= ss.ii) { ok = false; break; }
+                }
+            }
+            if (!ok) break;
+            froms.push_back(in.dst);
+            pending.push_back(Pending{lb, lp, in.dst, ss.val});
+        }
+        if (!ok) {
+            for (size_t k = 0; k < froms.size(); ++k) pending.pop_back();
+            continue;
+        }
+    }
+    if (pending.empty()) return false;
+
+    // 解析转发链：写入源 vreg 也可能是一个将被删掉的装载 dst。
+    std::unordered_map<VReg, VReg> resolve;
+    for (const auto& p : pending) resolve[p.from] = p.to;
+    auto resolve_to = [&](VReg v) {
+        for (int guard = 0; guard < 64; ++guard) {
+            auto it = resolve.find(v);
+            if (it == resolve.end()) break;
+            v = it->second;
+        }
+        return v;
+    };
+    for (auto& p : pending) p.to = resolve_to(p.to);
+    for (const auto& p : pending) {
+        if (p.from == p.to) continue;
+        for (auto& b : fn.blocks)
+            for (auto& in : b.insts) replace_uses(in, p.from, p.to);
+    }
+    // 按（块升序、块内位置降序）删除装载，位置不会因删除而失效。
+    std::sort(pending.begin(), pending.end(), [](const Pending& x, const Pending& y) {
+        if (x.bi != y.bi) return x.bi < y.bi;
+        return x.ii > y.ii;
+    });
+    for (const auto& p : pending)
+        fn.blocks[p.bi].insts.erase(
+            fn.blocks[p.bi].insts.begin() + static_cast<std::ptrdiff_t>(p.ii));
+    return true;
+}
+
+
 void forward_slot_loads(IRFunction& fn) {
     if (fn.blocks.empty()) return;
 
@@ -695,6 +874,9 @@ void forward_slot_loads(IRFunction& fn) {
 
     forward_within_blocks(fn, addr_taken);
     forward_wide_slot_loads(fn);
+    // 跨块槽值转发（PYADAMAS_SLOT_XBLOCK，默认开）：单一定义的标量槽在别的
+    // 块里被装载时直接改读到写入源 vreg，省掉后端为装载单开的寄存器/拷贝。
+    const bool xblock = forward_cross_block_slot_values(fn);
     // 槽位拷贝传播：消掉 for 循环变量的「计数 → 用户变量」拷贝。必须在
     // drop_dead_slot_stores 之前重写读点（否则拷贝写删不掉），之后 dce 才能
     // 把失去读者的 load 也清掉。
@@ -702,7 +884,7 @@ void forward_slot_loads(IRFunction& fn) {
     thread_branches(fn);
     prune_unreachable(fn);
     drop_dead_slot_stores(fn);
-    if (copies) dce_function(fn);
+    if (copies || xblock) dce_function(fn);
 }
 
 }  // namespace optdetail
