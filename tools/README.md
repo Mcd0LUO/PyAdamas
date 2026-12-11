@@ -29,6 +29,13 @@ python3 tools/tu_time_report.py build/release --top 25
 口径：ninja `.ninja_log` 每个构建边的 start/end（同一 output 取最近一次构建）× `compile_commands.json`
 的当前源文件集合；多租户下绝对值会漂移，比较不同提交请用同一构建目录的相邻 clean 构建。
 
+## ccache_wrapper.sh —— CMake launcher：跨 worktree 共享 ccache（R37b）
+
+`CMAKE_{C,CXX}_COMPILER_LAUNCHER` 默认指向本脚本：补 `CCACHE_BASEDIR`/`NOHASHDIR`/
+`COMPRESS`/`COMPILERCHECK` 默认值后 exec ccache。fresh worktree clean build 命中率
+95.7%（R36 前 7%）；内容改动仍正确 miss（fail-closed）。详见 docs/compile-speed.md §25。
+回退：`-DPYADAMAS_USE_CCACHE=OFF`（或删除本脚本自动退回裸 ccache）。
+
 ## ccache_setup.sh —— ccache 配置 / 体检 / CI 环境（R36）
 
 本仓默认构建自动探测 ccache（`PYADAMAS_USE_CCACHE=ON`）。这个脚本只服务「让缓存
