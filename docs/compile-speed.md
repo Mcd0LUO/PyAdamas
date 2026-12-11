@@ -2480,4 +2480,206 @@ CCACHE_DEBUG=1 CCACHE_DEBUGLEVEL=2 ... cmake --build build/diag -j1   # 对比 A
 # 5) 组合实验（每次独立空缓存）：CCACHE_BASEDIR / CCACHE_NOHASHDIR 逐项开关，见 §25.1 表
 ```
 
+## 26. R38b：热 TU 关键路径（-ftime-report 相位 + 头文件/inline 瘦身）
+
+### 26.1 口径与基线
+
+- 源码：独立 worktree `/src/luo-proj/.wt/p47-tuhot` @ `6f96aac7`（基线）；对照树
+  `/src/luo-proj/.wt/p47-tuhot-base` @ 同 commit（detached）；**不碰 `build/lead`**；
+- 工具链：GCC 15.2.0、CMake 4.2.3、Ninja 1.13.2；48 逻辑核；多租户（每项数字带窗口 load 注记）；
+- 构建：私有目录 `build/{tuhot-base,c1,c2}`，`-DCMAKE_BUILD_TYPE=Release`（`-O2 -DNDEBUG`、无 `-g`），
+  相位/单 TU 实验一律 ccache 关；clean 上限对照见 §27.4；
+- 本机 `perf_event_paranoid=4`，全闸门的 instructions 基线只 SKIP 不失败（不是回退）；
+  相位数据用 `-ftime-report` / `-ftime-report-details` 手工抓（脚本见 §27.6）。
+
+### 26.2 相位数据（改前 Top TU，`-ftime-report`，单 TU 静载窗口 load≈8–12）
+
+| TU（改前） | wall | parse | lang. deferred | template inst | opt+generate | callgraph functions expansion |
+|---|---|---|---|---|---|---|
+| typecheck/call_method | 14.5–15.1 | 2.2–2.3 | 1.7 | 2.0–2.1 | 9.9–10.8 | 8.0–8.9 |
+| lower/method/method | 19.9 | 4.91 | 3.45 | 4.26 | 11.34 | 8.20 |
+| typecheck/builtin_sigs | 12.4 | 2.06 | 1.37 | 1.57 | 8.74 | 7.11 |
+| lower/module/import | 10.1 | 2.19 | 1.65 | 1.96 | 6.13 | 4.66 |
+| driver/modules | 9.4 | 2.03 | 1.49 | 1.69 | 5.69 | 4.34 |
+| typecheck/call_method_table | 8.9 | 2.12 | 1.63 | 1.97 | 5.05 | 3.89 |
+
+读法：`opt and generate` 占 57–75%，其中 **callgraph functions expansion 是单一最大项**；
+语法侧 parse+deferred+模板实例化 ≈ 3.7–8.6 s。两个反直觉的实测结论：
+
+1. **拆巨型函数几乎不降编译时间**：把 1080 行的 `method_call` 在同一 TU 内拆成 5 个
+   150–450 行的函数（语义逐字不变、`nm` 确认未被内联回去），call_method 的
+   `cg_exp` 只从 8.2 s 降到 7.7 s、wall 14.7→13.8 s（−6%）。GCC -O2 的 per-function
+   趟成本对函数规模近似线性，不是超线性——「拆函数=大幅降编译时间」的直觉是错的。
+2. **真正的大头是 header inline 链**：`cimport/native_sigs.h` 把 pydecl 解析、
+   `DeclParser`、`load()`、`class_info()`、`module_info()` 整条链写成 inline。任何调用点
+   （哪怕只有 200 行）都会把这条链内联展开并参与 -O2 优化，实测把本应 ~1 s 的 TU
+   推到 5–8 s。这是本轮的主攻点。
+
+### 26.3 瘦身清单（全部逐字节等价）
+
+**(a) `cimport/native_sigs.h` 实现下沉（主收益）**：773 → 56 行 header，新增唯一实例化
+TU `src/cimport/native_sigs.cpp`（733 行）。下沉的实现：`detail::{valid_module_name, sigs_dir,
+sig_rel_path, sig_path, resolve_type, default_symbol, to_literal_value, DeclParser,
+rtfn_by_symbol, resolve_rt_symbols}` + 对外 API `{load, declared_class_type, make_func_info,
+class_info, class_has_method, module_info, func_rtfn, find_const, is_declared, describe}`。
+header 只留数据模型（`SigConst`/`NativeClass`）+ 声明；`thread_local` 缓存与错误路径
+（fatal/exit）语义逐字不变。副作用：pydecl/parser/filesystem 等不再经本头传递，
+含 `typecheck/annotation.h`、`typecheck/tc_query.h` 的 TU 一并变轻。
+
+同窗口交替 A/B（源码树 base vs new，2 轮中位；只含本项 + 下面 (b)(c)，**不含** §27 的 TU 拆分）：
+
+| TU | 改前 | 改后 | Δ | 备注 |
+|---|---|---|---|---|
+| typecheck/call_method_table | 9.86 | 2.73 | **−72%** | 7 处 `class_has_method` 调用点 |
+| typecheck/builtin_sigs | 12.67 | 8.26 | **−35%** | `module_info()` |
+| lower/module/import | 10.30 | 4.12 | **−60%** | `func_rtfn()/find_const()` |
+| driver/modules | 9.00 | 5.31 | **−41%** | `is_declared()` |
+| lower/method/method | 12.36 | 5.87 | **−52%** | `module_info()` |
+| typecheck/annotation（对照） | 6.42 | 6.40 | 0% | 不含 native_sigs 调用点，验证窗口噪声 |
+
+5 个受影响 TU 合计 **54.2 → 26.3 CPU·s（−51%）**。
+
+**(b) `static const std::unordered_set<std::string>` → 编译期字面量表**：
+`call_method_table.cpp` 11 处、`call_method.cpp` 2 处成员表改为 `const char* const[]` +
+`in_list()` 线性查找（匿名 namespace 内 9 行 helper）。不再为每个 TU 展开 hashtable
+模板的构造/初始化，语义（集合成员判定；表内重复项无影响）与生成码零变化。单测：
+`call_method_table.cpp` 8.94 → 8.73 s（−2.2%）——本项是小头，主收益是 (a)。
+
+**(c) 无用 include 清理**：`call_method.cpp` 去掉 `<cstdio>`、`<optional>`、
+`model/module_info.h`、`cimport/native_sigs.h`（改前已无使用点，`-Werror` 下验证）。
+
+**(d) `typecheck/typecheck.h`**：只加 5 个辅助函数声明（§27），传递扇入 42 → 45，
+仍在本轮 `check_structure` 预算 45 内（未放宽任何预算）。
+
+### 26.4 瘦身结论
+
+- 头文件 inline 下沉是**真实、可复现**的单 TU 收益（−35%~−72%，5 TU 合计 −28 CPU·s）；
+- 但它解释不了 clean J16 的墙钟：见 §27.4——拆 TU 带来的 4 个新 TU 首编成本与它同量级，
+  净变化落在多租户噪声带内。若目标只有 clean，**只保留本节、回滚 §27 的 TU 拆分**
+  更划算（预计 −1%~−2% CPU，热 TU 回到 ~14 s，二者不可兼得）。
+
+## 27. R38b：`method_call` 分族拆 TU 与验收
+
+### 27.1 拆分结构与行为不变性
+
+`typecheck/call_method.cpp` 改前是单个 1080 行的 `TypeChecker::method_call`（一个函数），
+按接收者 TyKind 族拆成 5 个私有成员函数，其中 4 个各自成为新 TU：
+
+| 文件 | 行数 | 职责 |
+|---|---|---|
+| `src/typecheck/call_method.cpp` | 192 | 入口：Optional/联合接收者归一化、实参求值、Class 族、数值/Func/Exception/None/兜底、族分发 |
+| `src/typecheck/call_method_seq.cpp` | 301 | List / Bytes / Str / Dict / Tuple / Set（容器/序列族） |
+| `src/typecheck/call_method_async.cpp` | 276 | Generator / AsyncGenerator / Task / Future / Chan / AsyncEvent / AsyncLock / AsyncQueue / AsyncTimeout / AsyncSemaphore / AsyncTaskGroup |
+| `src/typecheck/call_method_native.cpp` | 433 | Random / DateTime / TimeDelta / Path / Deque / Popen / Regex / Match / File |
+| `src/cimport/native_sigs.cpp` | 733 | §26.3(a) 的声明式签名加载器唯一实例化 TU（本轮新增，非拆自 call_method） |
+
+- 族间 TyKind 互斥；辅助函数返回 `nullptr` = 「本族不处理」，分发顺序无关；
+  原单函数内的局部 lambda（`argc`/`elem`/`check_affix_tuple`）在各族内原样重建，诊断文案逐字不变；
+- `CMakeLists.txt` 登记 4 个新 `.cpp`：C++ TU **233 → 237**（构建边 292 → 296）；
+  同步 `docs/arch/00-overview.md`（237 cpp / 102313 行、短 cpp 104）——`check_size` 的
+  文档数字校验因此保持通过（**未放宽任何预算**）；
+- 拆分点处没有改判据、顺序或开关默认值；`typecheck.h` 只加声明。
+
+### 27.2 逐字节证据（产物）
+
+- 12 基准（`bench/compare`）+ 6 realistic（`bench/realistic`）：`pyadamas asm -O2` 输出
+  **18/18 逐字节相同**（改前二进制 `/tmp/pyadamas-base` vs 改后 `build/c1/pyadamas`）；
+- 抽样 6 个 `build --rebuild -O2` 可执行文件 sha256 相同：
+  binary_trees `9861dd27…`、fannkuch `ea6ebd18…`、nqueens `d60b85f5…`、matmul `877da27e…`、
+  wordfreq `faac3254…`、fib `d2ecc8f9…`（完整哈希见 §27.6 脚本输出）；
+- full 闸门（`PYADAMAS_BIN=… SUITE_BUILD_DIR=… bash tools/checkall.sh --no-build --full`）：
+  suite **808 ran ok / 0 失败**、difftest **738 用例 / 0 不一致**、bench-12x4 **48/48 逐字节一致**、
+  win64_target / mn_skeleton / cache_key / binary_size / check_size 全部 PASS；
+  perf-baseline 与 avx512/vect 指令数比对因 `perf_event_paranoid=4` SKIP（不是回退）。
+  注：首次 full 闸门只在 `check_size` 的「文档数字校验」失败（233/102 与新结构不符），
+  同步 `docs/arch/00-overview.md` 后重跑通过——属文档同步问题，不是行为差异。
+
+### 27.3 单点增量（同窗口交替实测，ccache 关）
+
+| 口径 | 改前 | 改后 | Δ |
+|---|---|---|---|
+| 热 TU `typecheck/call_method.cpp` 重编 wall（touch + `cmake --build -j16`） | **13.96 s** | **4.04 s** | **−71%** |
+| 同上，TU 本身（`.ninja_log`） | 13.43 s | **3.48 s** | −74%（目标 <10 s ✅） |
+| 中位 TU（`opt/cse.cpp`，×2 轮） | 3.47 / 3.46 s | 3.46 / 3.47 s | 0（不回升 ✅） |
+| 较热 TU（`lower/match.cpp`，×2 轮） | 5.48 / 5.41 s | 5.37 / 5.42 s | −1%~0（不回升 ✅） |
+| 拆出的 `call_method_seq/async/native`（隔离单编） | — | 5.1 / 4.2 / 5.2 s | 均 <10 s |
+
+### 27.4 clean build J16：同窗口配对与判定（**未达成 <90 s**）
+
+两轮「两棵树同时 `rm -rf` + configure + `cmake --build -j16`」配对（同事 agent 也在构建，
+load 逐轮注记；绝对墙钟不可跨窗口比较）：
+
+| 轮 | 窗口 load | 改前 wall | 改后 wall | 改前 CPU·s | 改后 CPU·s | 方向 |
+|---|---|---|---|---|---|---|
+| R1 | 54（另有并发构建） | 265.58 s | 264.14 s | 4088.6 | 4042.8 | −0.5% / −1.1% |
+| R2 | 30 | 153.13 s | 156.92 s | 2517.1 | 2571.6 | +2.5% / +2.2% |
+
+两轮方向相反、均在多租户噪声带内；R2 的 233 个共同 TU 逐 TU 中位比值 1.0074（≈1）。
+逐 TU 归因（R2 `.ninja_log`，只作量级）：受影响 TU 合计 −50~−63 s（§26.3），但
+`call_method` 一个 TU 拆成 5 个后首编成本 +22.7 s（单 TU 静载口径 +9 s），
+新增 TU 首编与瘦身收益互相抵消；clean 总 CPU 净变化在噪声内。
+
+**判定：clean J16 100.8 → <90 s 本轮未达成，也不声称有可测提速。** 与 §23（R34）
+结论一致：拆 TU 不降 clean 总 CPU，本轮新增 TU 的首编成本恰好与头文件收益同量级。
+若要优先 clean：按 §26.4 只保留瘦身、回滚本节的 TU 拆分（预计 −1%~−2% CPU，热 TU 回 ~14 s）。
+
+### 27.5 未验证 / 风险 / 负结论
+
+- **未验证：轻载独占 runner 的 clean J16**。本机两轮配对 load 54/30 且方向相反，
+  <90 s 需要 −11% 才成立，当前数据不支持任何 clean 提速声明；建议在独占 CI（`ubuntu-latest`
+  或空闲 48 核）用 §27.6 的配对脚本复测。
+- 未测编译器自身吞吐：native_sigs 外部符号化只减少内联（调用点在编译器运行期，量级 ~ns），
+  但未做 pyadamas 自身「编译用户程序」的 A/B；生成码逐字节相同已保证不影响用户程序。
+- 拆分收益对「改哪个文件」敏感：改 `call_method.cpp` 4.0 s、seq/async/native 4~6 s、
+  `native_sigs.cpp` ~8 s——目标文件 call_method 已达标，但 native_sigs.cpp 是新的单点。
+- 负结论 1：拆巨型函数本身不降编译时间（−6%），不要把它当 clean 手段；
+  负结论 2：只增 TU 不降总 CPU（+4 TU 首编 ≈ +9 CPU·s 静载），clean 中性偏负。
+- 未跑 ASan/全量 ASan：本轮无 runtime/内存布局/codegen 改动，按 AGENTS §3 不需要。
+
+### 27.6 复现命令
+
+```bash
+# 0) 独立 worktree（不碰 build/lead）；对照树 @ 同一 commit
+git -C /src/luo-proj/pyadamas worktree add -b p47-tuhot /src/luo-proj/.wt/p47-tuhot 6f96aac7
+git -C /src/luo-proj/pyadamas worktree add --detach /src/luo-proj/.wt/p47-tuhot-base 6f96aac7
+
+# 1) 相位数据：取该 TU 的编译命令，加 -ftime-report（-ftime-report-details 看子相位）
+python3 - <<'EOF'
+import json,shlex,subprocess
+cc=json.load(open('build/tuhot-base/compile_commands.json'))
+e=[x for x in cc if x['file'].endswith('/typecheck/call_method.cpp')][0]
+a=shlex.split(e['command']); out=[]; i=0
+while i<len(a):
+    if a[i] in ('-o','-c'): i+=2; continue
+    if a[i]==e['file']: i+=1; continue
+    out.append(a[i]); i+=1
+subprocess.run(out+['-ftime-report','-o','/tmp/x.o','-c',e['file']],cwd=e['directory'])
+EOF
+
+# 2) 热 TU / 中位 TU 单点增量（两棵树同窗口交替；ccache 关）
+touch src/typecheck/call_method.cpp && time cmake --build build/c2 -j16
+touch src/opt/cse.cpp && time cmake --build build/c2 -j16
+
+# 3) clean J16 配对（两棵树同时 rm -rf + configure + build；多租户需同窗口）
+( cd ../p47-tuhot-base && rm -rf build/c2 && cmake -S . -B build/c2 -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release -DPYADAMAS_USE_CCACHE=OFF && \
+    /usr/bin/time -f 'base %e %U %S' cmake --build build/c2 -j16 ) &
+( cd ../p47-tuhot && rm -rf build/c2 && cmake -S . -B build/c2 -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release -DPYADAMAS_USE_CCACHE=OFF && \
+    /usr/bin/time -f 'new %e %U %S' cmake --build build/c2 -j16 ) & wait
+
+# 4) 逐字节：18 组 asm + 6 组可执行 sha256
+B=/tmp/pyadamas-base; N=$PWD/build/c1/pyadamas
+for f in bench/compare/*.py bench/realistic/*.py; do case $f in *run_*) continue;; esac
+  $B asm -O2 $f > /tmp/a.s && $N asm -O2 $f > /tmp/b.s && cmp /tmp/a.s /tmp/b.s || echo DIFF $f; done
+for b in binary_trees fannkuch nqueens matmul wordfreq fib; do
+  $B build --rebuild -O2 -o /tmp/$b.base bench/compare/$b.py
+  $N build --rebuild -O2 -o /tmp/$b.new bench/compare/$b.py
+  sha256sum /tmp/$b.base /tmp/$b.new; done
+
+# 5) full 闸门（私有构建；不碰 build/lead）
+PYADAMAS_BIN=$PWD/build/c1/pyadamas SUITE_BUILD_DIR=/tmp/tuhot-gate \
+  bash tools/checkall.sh --no-build --full
+```
+
 
