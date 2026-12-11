@@ -778,16 +778,17 @@ bool rewrite_direct_calls(IRModule& m, IRFunction& fn,
 // 代码增长 ≤3× 且 ≤64 条。traceback 语义透明：这类函数抛不出 Python 异常；
 // 栈深度减半（极端深度下栈溢出崩溃点后移；R52 起随 INLINE_OPT 在 -O2 默认开，
 // 显式 PYADAMAS_INLINE_OPT=0 可关）。
-// layer≥2（R52 实验，PYADAMAS_SELF_UNROLL_LAYERS=2，默认 1 = 上面单层行为逐字节
-// 不变）：对已单层展开的函数再展开一层（界见函数内 max_*），12 基准里只有 fib
-// 命中（sites 2→4、n 16→46）；fib 调用计数再降 ~3.5×，墙钟 −21%。
+// layer≥2（R53 起默认层数 = 2，显式 PYADAMAS_SELF_UNROLL_LAYERS=1 回单层）：对已单层
+// 展开的函数再展开一层（界见函数内 max_*），12 基准里只有 fib 命中（sites 2→4、
+// n 16→46）；fib 调用计数再降 ~3.5×，墙钟 −21%、fib pa/C++ 1.71→1.32。
 bool self_unroll_function(IRModule& m, IRFunction& fn, int fi, int layer) {
     (void)m;
     if (fn.is_generator || fn.env_slot >= 0 || fn.has_handlers || !fn.eh_regions.empty())
         return false;
-    // layer=1（默认）：原判据（≤3 块 / ≤24 条 / ≤2 点 / n×sites≤64），语料里只有
-    // fib 形状命中。layer=2（R52 实验）：对已单层展开的函数再展开一层，4 个残余
-    // 自调用点、克隆体后 ~52 条指令，界放宽到 ≤12 块 / ≤96 条 / ≤4 点 / 384。
+    // layer=1：原判据（≤3 块 / ≤24 条 / ≤2 点 / n×sites≤64），语料里只有 fib 形状
+    // 命中。layer=2（R53 起随 PYADAMAS_SELF_UNROLL_LAYERS 默认 2 在生产生效）：
+    // 只对 layer=1 已命中的函数再展开一层，4 个残余自调用点、克隆体后 ~52 条指令，
+    // 界放宽到 ≤12 块 / ≤96 条 / ≤4 点 / 384。显式 =1 回到单层（产物逐字节回退）。
     const size_t max_blocks = layer >= 2 ? 12 : 3;
     const size_t max_sites = layer >= 2 ? 4 : 2;
     const int max_inst = layer >= 2 ? 96 : 24;
