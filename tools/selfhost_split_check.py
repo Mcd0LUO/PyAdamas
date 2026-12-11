@@ -67,8 +67,8 @@ POST_SPLIT_EDITS = {
                      "（docs/arch/97-r44-optspike.md）；R46 licm: --opt=licm|all 门控"
                      "（docs/arch/99-r46-licm.md）；R46 pymod: canonical 契约开关/模块接入"
                      "（docs/arch/97-r43-r44-results.md）；R47 bce: --opt=bce 门控"
-                     "（docs/arch/101-r47-bce.md）",
-                     "b72a4b4b184fc24c"),
+                     "（docs/arch/101-r47-bce.md）；R49 ilv: --opt=ilv 门控",
+                     "914cecf7ab24f208"),
     # R45 gateway：lower 组新增 lower_native.py 段（native 模块成员表 + import/
     # from-import 降级），并接入 lower_mod/lower_expr/lower_call。
     # R46 pymod：lower 组新增 lower_pymod.py 段（纯 Python stdlib 源模块编译管线：
@@ -89,8 +89,9 @@ POST_SPLIT_EDITS = {
     "asm": ("R45 gateway + R46 pymod: import.module/extern 全局/间接调用发射；"
             "R48 modclass: 模块类 ctor extern 全局符号（pyadamas$…$n$Cls 原样）与"
             "vcall 出参区估算（stage0 outgoing_bytes）；"
-            "R48 P0: dunder 槽表/pa_has_del_classes + wide-pow2 常数除数 + list[unknown] elem_kind",
-            "57b82259c948606c"),
+            "R48 P0: dunder 槽表/pa_has_del_classes + wide-pow2 常数除数 + list[unknown] elem_kind；"
+            "R49 ilv: index.set.unchecked 解析/分发/裸 store 快路径（gen_index_set_unchecked）",
+            "da992bdf2b3c0d45"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

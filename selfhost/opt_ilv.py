@@ -131,6 +131,28 @@ def ilv_has_eh(f: IRFunc) -> int:
 # 单循环分析的只读上下文（C++ version_bounds_affine_loop 里的 defs/槽表 + 递归判据）。
 # 构造时一次性扫全函数：定义表、槽写/取地址事实；之后只读。
 class IlvCtx:
+    # 显式字段声明（pa 的类 lowering 只对「显式字段」建模任意初始化调用；隐式
+    # 字段的初值只支持常量/形参/局部名/类构造，见 lower_import.py 的 imp_rhs_ty）。
+    f: IRFunc
+    h: int
+    in_loop: list[int]
+    dom: list[list[int]]
+    iv_slot: int
+    nv: int
+    ns: int
+    def_blk: list[int]
+    def_pos: list[int]
+    ndefs: list[int]
+    slot_addr: list[int]
+    slot_stores_loop: list[int]
+    slot_stores_out: list[int]
+    slot_store_out_block: list[int]
+    slot_store_out_val: list[int]
+    slot_store_loop_block: list[int]
+    slot_store_loop_pos: list[int]
+    slot_store_loop_val: list[int]
+    is_iv_copy: list[int]
+
     def __init__(self, f: IRFunc, h: int, in_loop: list[int],
                  dom: list[list[int]]) -> None:
         self.f: IRFunc = f
@@ -398,6 +420,10 @@ class IlvCtx:
 # 守卫发射器（C++ gcompute/alloc_v 的 pa 面）：vreg 分配序必须与 C++ 完全一致
 # （先 clone vmap、再 zero/one/bound_m1、再逐候选 len/base/max/min、最后 cmp）。
 class IlvEmit:
+    f: IRFunc
+    nv_cur: int
+    gcompute: list[IRInst]
+
     def __init__(self, f: IRFunc, nv: int) -> None:
         self.f: IRFunc = f
         self.nv_cur: int = nv

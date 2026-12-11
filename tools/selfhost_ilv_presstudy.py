@@ -96,6 +96,37 @@ ORACLE_EDITS = [
      '        optimize_ir(res.mod, options.opt_level, options.loop_opt, options.inline_opt);',
      '        optimize_ir(res.mod, options.opt_level >= 2 ? options.opt_level : 2,' + L +
      '                    options.loop_opt, options.inline_opt);'),
+    # R49：C++ 内存态 vreg_ty.size() 含 lower 期「已删指令但未回收」的尾部幽灵
+    # vreg（文本看不到；pa 端是 text->text，只能按「文本里出现过的最大 vreg + 1」
+    # 算新 vreg 基址）。模式串含 't' 时把 vreg_ty 尾部截到文本口径，让 oracle
+    # 与 pa 的 vreg 分配序逐字节可比；不含 't' 时保持原 C++ 内存态口径。
+    ('src/opt/opt.cpp',
+     '            const std::string mode(ilv_oracle);' + L,
+     '            const std::string mode(ilv_oracle);' + L +
+     '            // TEMP ORACLE（R49 ilv 实测）：文本语义 vreg_ty 截尾。' + L +
+     '            if (mode.find(' + chr(39) + 't' + chr(39) + ') != std::string::npos) {' + L +
+     '                for (auto& fp : m.funcs) {' + L +
+     '                    IRFunction& fn_t = *fp;' + L +
+     '                    int mx_t = -1;' + L +
+     '                    for (const auto& bb : fn_t.blocks)' + L +
+     '                        for (const auto& in : bb.insts) {' + L +
+     '                            if (in.dst != kNoReg && static_cast<int>(in.dst) > mx_t)' + L +
+     '                                mx_t = static_cast<int>(in.dst);' + L +
+     '                            for (VReg r : {in.a, in.b, in.c})' + L +
+     '                                if (r != kNoReg && static_cast<int>(r) > mx_t)' + L +
+     '                                    mx_t = static_cast<int>(r);' + L +
+     '                            for (VReg r : in.args)' + L +
+     '                                if (r != kNoReg && static_cast<int>(r) > mx_t)' + L +
+     '                                    mx_t = static_cast<int>(r);' + L +
+     '                        }' + L +
+     '                    if (mx_t >= 0) {' + L +
+     '                        if (fn_t.vreg_ty.size() > static_cast<size_t>(mx_t) + 1)' + L +
+     '                            fn_t.vreg_ty.resize(static_cast<size_t>(mx_t) + 1);' + L +
+     '                        if (fn_t.vreg_nonneg.size() > static_cast<size_t>(mx_t) + 1)' + L +
+     '                            fn_t.vreg_nonneg.resize(static_cast<size_t>(mx_t) + 1);' + L +
+     '                    }' + L +
+     '                }' + L +
+     '            }' + L),
 ]
 MODE_NAMES = {'i': 'ILV alone', 'l': 'LICM alone', 'li': 'LICM->ILV',
               'lb': 'LICM->BCE', 'lib': 'LICM->ILV->BCE'}
