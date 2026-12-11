@@ -11,12 +11,21 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # ccache：透明加速重复编译（clean 重建/切分支/CI/worktree 初始化实测 13×）。
 # 自动探测，-DPYADAMAS_USE_CCACHE=OFF 可关。不改编译 flags，行为零变化；
 # 真实源码改动的增量不受影响（改动 TU 必然 miss）。详见 docs/compile-speed.md。
+# R37b：launcher 优先指向仓库自带 wrapper（tools/ccache_wrapper.sh），它给 ccache 补
+# CCACHE_BASEDIR/NOHASHDIR/COMPRESS/COMPILERCHECK 默认值，使不同 worktree 的同内容
+# TU 能复用共享缓存（§25；直接用的 ccache 只有同路径同 build 目录才命中）。
+# wrapper 不存在（旧 checkout）时退回裸 ccache，行为与 R36 相同。
 option(PYADAMAS_USE_CCACHE "用 ccache 加速重复编译（自动探测，可关）" ON)
 if(PYADAMAS_USE_CCACHE)
   find_program(PYADAMAS_CCACHE_EXECUTABLE ccache)
   if(PYADAMAS_CCACHE_EXECUTABLE)
-    set(CMAKE_C_COMPILER_LAUNCHER "${PYADAMAS_CCACHE_EXECUTABLE}")
-    set(CMAKE_CXX_COMPILER_LAUNCHER "${PYADAMAS_CCACHE_EXECUTABLE}")
+    set(PYADAMAS_CCACHE_LAUNCHER "${PYADAMAS_CCACHE_EXECUTABLE}")
+    set(_pa_ccache_wrapper "${CMAKE_CURRENT_SOURCE_DIR}/tools/ccache_wrapper.sh")
+    if(EXISTS "${_pa_ccache_wrapper}")
+      set(PYADAMAS_CCACHE_LAUNCHER "${_pa_ccache_wrapper}")
+    endif()
+    set(CMAKE_C_COMPILER_LAUNCHER "${PYADAMAS_CCACHE_LAUNCHER}")
+    set(CMAKE_CXX_COMPILER_LAUNCHER "${PYADAMAS_CCACHE_LAUNCHER}")
   endif()
 endif()
 
