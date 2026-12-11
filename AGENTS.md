@@ -64,8 +64,9 @@ ctest --test-dir build/lead                    # 9 项（含 import 检查、tra
   失败会打印哪一步失败与 P1 vs P2 首差行。`--merge` 的 T4 自动追加；独立复现/排障用
   `bash tools/checkall.sh --fixedpoint`（= `tools/bootstrap_fixedpoint2.sh --fixedpoint`）。
   指纹缓存默认 `build/checkall/fixedpoint-cache`（`--no-cache` / `CHECKALL_FIXEDPOINT_FRESH=1` 强制重跑）；
-  实测（2026-12-11，R43 树，私有 build）：真冷跑 **92.5–94.1s**、仅结论未命中（L5 已缓存）**82.5s**、
-  同指纹命中 **0.8s**；失败（P1!=P2/行为不等价/自举被拒）会打印哪一步 + 首差（口径见 `tools/README.md`）。
+  实测（2026-12-11，R43 树，私有 build）：真冷跑 **92.5–96s**、仅结论未命中（L5 已缓存）
+  **81.7–86.4s**、同指纹命中 **0.8s**；失败（P1!=P2/行为不等价/自举被拒）会打印哪一步 + 首差
+  （口径见 `tools/README.md`）。
 - **base 与回退**：默认 `origin/master`；可用 `--base REV` / `PYADAMAS_DIFF_BASE` 覆盖（R38/R39 未合并期间必须显式给 base）。
   取不到 git/diff 时回退 T0（= `--quick`）并在开头打印原因；未知路径保守升 T1，**不允许静默跳过**。
 - **解释与失败**：`--plan` 打印命中/跳过的 tier 与触发文件；失败时汇总表后打印「失败项：…」清单。

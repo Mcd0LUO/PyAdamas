@@ -60,9 +60,9 @@ tier 映射（路径 → 追加验证；自上而下匹配；**未命中任何�
 e2e 18.6s、io e2e 11.5s、check 对拍冷启动 ≈79s；golden/中间产物缓存在 `build/checkall/selfhost/`。
 
 **R43 增量**：上表 R39 数字未含 T4-FIXPOINT。自举编译器源码改动的 T4 会追加该闸门，独立实测
-真冷跑 **92.5–94.1s**（L5 gen 9.7s + stage1 build 6.0s + P1 25.8s + P2 34.6s + 链接 10.8s + 行为等价 4.1s，
-2026-12-11 / 私有 build）、L5 已缓存时 **82.5s**、**同指纹缓存命中 0.8s**；T5 的
-`--no-cache --full-equiv` 口径 **101.5s**。
+真冷跑 **92.5–96s**（L5 gen ~9.9s + stage1 build 6.0s + P1 25.8s + P2 34.6s + 链接 10.8s + 行为等价 ~4–5s，
+2026-12-11 / 私有 build / 共享机负载随行）、L5 已缓存时 **81.7–86.4s**、**同指纹缓存命中 0.76–0.83s**；
+T5 的 `--no-cache --full-equiv` 口径 **101.5s**。
 
 ## bootstrap_fixedpoint2.sh —— stage2 fixed-point 闸门（R43）
 
@@ -82,8 +82,10 @@ bash tools/bootstrap_fixedpoint2.sh --selftest                 # harness 机制�
 1. **P1 == P2**：stage1(自举源码) 与 stage2(自举源码) 的 asm **逐字节相同**（R42 口径：2,006,187 行 / 41.6MB）；
 2. **stage2 == stage3**：asm→as+cc 后二进制逐字节相同（链接确定性次口径）；
 3. **行为等价**（`--equiv`/`--fixedpoint` 默认开）：stage2 编译 e2e 语料（默认抽 12/36）与 12 基准抽样
-   （默认 4/12），产物 stdout+rc 与 stage1 产物一致；pa 编译器不支持的基准记 `skip_s1`
-   （**不掩盖为 fail**，明细在 `equiv.tsv`）。
+   （轻量默认 4/12 = pa 子集内全部可编译基准 collatz/fib/mandelbrot/sieve；T5 全量逐个尝试 12 个），
+   产物 stdout+rc 与 stage1 产物一致；pa 编译器不支持的基准记 `skip_s1`（**不掩盖为 fail**，明细在
+   `equiv.tsv`）。轻量实测 16/16（12 e2e + 4 基准）全部 equal；全量实测 40/48（36 e2e + 4 基准 equal，
+   8 基准 skip）。
 
 闸门接线：
 
@@ -103,9 +105,9 @@ diff.patch**；退出码 1。`--fixedpoint` 下「未就绪（fail-closed 拒绝
 
 | 场景 | 墙钟 | 拆解 / 说明 |
 |---|---|---|
-| `--fixedpoint` 真冷跑（L5+结论都无缓存） | **92.5s / 94.1s**（两次） | L5 gen 9.7s + stage1 build 6.0s + P1 25.8s + P2 34.6s + 链接 10.8s + 等价 4.1s |
-| 仅结论未命中（L5 已缓存） | **82.5s** | 省掉 L5 splice gen；自举链本身 ~80s |
-| 同指纹缓存命中 | **0.78s** | 仅 L5 指纹 + 缓存校验，不发 asm/不链接 |
+| `--fixedpoint` 真冷跑（L5+结论都无缓存） | **92.5–96s**（多次） | L5 gen ~9.9s + stage1 build 6.0s + P1 25.8s + P2 34.6s + 链接 10.8s + 等价 ~4–5s |
+| 仅结论未命中（L5 已缓存） | **81.7–86.4s**（两次，随负载） | 省掉 L5 splice gen；自举链本身 ~80s |
+| 同指纹缓存命中 | **0.76–0.83s** | 仅 L5 指纹 + 缓存校验，不发 asm/不链接 |
 | T5 口径（`--no-cache --full-equiv`） | **101.5s** | 真冷 + 等价全量 13.0s（48 项：36 e2e + 12 基准尝试，compared 40 / skip 8） |
 | `--selftest` | 0.9s（暖） | 7/7：asm 确定性 / 固定路径链接 / 差异定位 / 状态机 / 比较路径 / 路径契约 / 分类器安全 |
 
@@ -117,8 +119,9 @@ diff.patch，exit 1，失败 work 保留）；二进制注入 → `binary_mismat
 
 - pa 编译器（自举产物）当前只覆盖 12 基准中的 **4 个**（collatz/fib/mandelbrot/sieve，行为一致）；
   其余 8 个被 pa 子集缺口拒绝（`skip_s1`，不算 fail）：binary_trees（Optional[Node]）、fannkuch（tuple）、
-  fasta（append str）、matmul/nqueens/wordfreq（list 注解）、nbody/spectral_norm（list[float]）。所以基准
-  行为等价是「抽样 + 显式 skip」，不是 12/12；e2e 36/36 全部接受且 stdout+rc 一致。
+  fasta（append str）、matmul/nqueens/wordfreq（list 注解）、nbody/spectral_norm（list[float]）。所以全量
+  基准行为等价是「逐个尝试 + 显式 skip」，不是 12/12（轻量默认 4/12 抽到的正是 4 个可编译基准）；
+  e2e 36/36 全部接受且 stdout+rc 一致。
 - 闸门冷跑 ~93s 是 T4 的净增量（同指纹重跑才 ~1s）。它换的是「自举源码改动静默破坏不动点」这类事故的
   拦截能力，因此 T4 只对**编译器源码/生成器/本脚本**触发，`tests/selfhost/**` 不触发。
 

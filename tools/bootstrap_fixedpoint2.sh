@@ -1438,13 +1438,16 @@ if [ "$NOT_READY" = "0" ]; then
       fi
       # 9b) 12 基准抽样（pa 编译器只支持子集：不支持的记 skip，不掩盖为 fail）
       if [ "$EQUIV_BENCH" -gt 0 ]; then
-        EQ_BENCH=(binary_trees collatz fannkuch fasta fib mandelbrot matmul nbody nqueens sieve spectral_norm wordfreq)
+        # 顺序 = 轻量抽样优先级：pa 子集内可编译的 4 个基准排前 → --fixedpoint 默认 4/12
+        # 抽样即可覆盖全部「可编译」基准；T5 --full-equiv 仍是 12 个逐个尝试（不支持的 skip）。
+        EQ_BENCH=(collatz fib mandelbrot sieve binary_trees fannkuch fasta matmul nbody nqueens spectral_norm wordfreq)
         EQ_TOTAL_FILES=${#EQ_BENCH[@]}
         EQ_LIMIT=$EQUIV_BENCH
         [ "$EQ_LIMIT" -gt "$EQ_TOTAL_FILES" ] && EQ_LIMIT=$EQ_TOTAL_FILES
         EQ_K=0
         while [ "$EQ_K" -lt "$EQ_LIMIT" ]; do
-          EQ_IDX=$(( EQ_K * EQ_TOTAL_FILES / EQ_LIMIT ))
+          # 轻量抽样取列表前 N（列表已按「可编译优先」排序）；全量 N=12 即逐个尝试。
+          EQ_IDX=$EQ_K
           EQ_N=${EQ_BENCH[$EQ_IDX]}
           EQ_F=$ROOT/bench/compare/$EQ_N.py
           [ -f "$EQ_F" ] && equiv_entry bench "$EQ_N" "$EQ_F"
