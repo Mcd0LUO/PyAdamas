@@ -20,6 +20,9 @@
 它的真正优势是**可证明性**（asm 逐字节、difftest、rtfn 三重校验、verify_ir、strict contract、判负归档）；
 真正的短板是**变更局部性**（加类型 32 文件、加 IR 指令 16 文件、改 typecheck.h 传递扇入 42、波及 87% TU）。
 
+> 规模约束（R43）：`selfhost/` 与 `src/` 同规则——单文件 <=1200 行；selfhost 31 个 .py 全部达标
+> （29 个 `R43-SPLIT-HEADER` 拼接段 + lexer/frontend），拼接顺序唯一来源 `tools/selfhost_manifest.py`。
+
 ---
 
 ## 1. 三个判断

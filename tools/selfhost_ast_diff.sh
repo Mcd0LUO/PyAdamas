@@ -45,13 +45,21 @@ if [ ! -x "$STAGE0" ]; then
   exit 2
 fi
 
+# R43：parser/desugar 已拆成多段（不是独立模块）。module-build（from X import）用的
+# 整模块文件由 tools/selfhost_manifest.py 生成到 $WORK/modules（stage0 在模块目录内构建）。
+MODSRC=$WORK/modules
+mkdir -p "$MODSRC" || exit 2
+if ! python3 "$ROOT/tools/selfhost_manifest.py" --emit-modules "$MODSRC"; then
+  echo "FAIL: cannot emit selfhost modules" >&2
+  exit 2
+fi
 case "$ENTRY" in
   frontend)
-    SRC=$ROOT/selfhost/frontend.py
-    DEPS="$ROOT/selfhost/parser.py $ROOT/selfhost/desugar.py"
+    SRC=$MODSRC/frontend.py
+    DEPS=""
     ;;
   parser)
-    SRC=$ROOT/selfhost/parser.py
+    SRC=$MODSRC/parser.py
     DEPS=""
     ;;
   *) echo "unknown entry: $ENTRY (frontend|parser)" >&2; exit 2 ;;
@@ -69,7 +77,7 @@ BIN=$WORK/selfhost_frontend.pa
 
 # ---- 1. 用 stage0 编译 pa 前端（私有目录，不碰 build/lead 的产物） ----
 t_start=$(date +%s%N)
-if ! "$STAGE0" build -o "$BIN" "$SRC" >"$WORK/build.log" 2>&1; then
+if ! ( cd "$MODSRC" && "$STAGE0" build -o "$BIN" "$SRC" ) >"$WORK/build.log" 2>&1; then
   echo "FAIL: stage0 cannot build $SRC" >&2
   tail -20 "$WORK/build.log" >&2
   exit 2

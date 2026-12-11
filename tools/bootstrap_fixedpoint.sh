@@ -168,16 +168,10 @@ say ""
 # ========================================================================
 # [1/4] s1_build：amalgamation + stage0 build + 重建确定性
 # ========================================================================
-say "[1/4] s1_build: amalgamate parser + asm{_parse,_analysis,_emit,} + lower{_base,_expr,_stmt} + pa_compiler"
+say "[1/4] s1_build: amalgamate per tools/selfhost_manifest.py --emit compiler（parser+asm+lower+pc）"
 STAGE_T0=$(now_ns)
 AMALG=$WORK/pa_compiler_src.py
-{
-  cut_tail_main "$ROOT/selfhost/parser.py"
-  cat "$ROOT/selfhost/asm_parse.py" "$ROOT/selfhost/asm_analysis.py" "$ROOT/selfhost/asm_emit.py"
-  cut_tail_main "$ROOT/selfhost/asm.py"
-  cat "$ROOT/selfhost/lower_base.py" "$ROOT/selfhost/lower_expr.py" "$ROOT/selfhost/lower_stmt.py"
-  cat "$ROOT/selfhost/pa_compiler.py"
-} > "$AMALG" || failrun "amalgamation failed"
+python3 "$ROOT/tools/selfhost_manifest.py" --emit compiler > "$AMALG" || failrun "amalgamation failed"
 STAGE_T1=$(now_ns)
 AMALG_MS=$(( (STAGE_T1 - STAGE_T0) / 1000000 ))
 AMALG_LINES=$(wc -l < "$AMALG")
@@ -512,10 +506,19 @@ say "      self:auto      rc=$SELF_AUTO_RC asm=${SELF_AUTO_BYTES}B <- $SELF_AUTO
 # 逐模块探针：selfhost/ 每个独立模块单独试编译（native 档），记录首个拒绝原因。
 # R39 拆分后 asm_*.py / lower_*.py 是拼接段而非独立模块（单独编译必然缺符号），
 # 其整体由 [1] 的 amalgamation 构建覆盖，故不逐段探测。
+# R43：拆分段不是独立模块；module-build（from X import）用的整模块文件由 manifest 生成。
+MODPROBE=$WORK/modprobe
+mkdir -p "$MODPROBE"
+python3 "$ROOT/tools/selfhost_manifest.py" --emit-modules "$MODPROBE" || failrun "module amalgamation failed"
 SELF_MODULES="lexer parser desugar frontend typecheck pa_compiler"
 mod_total=0; mod_rej=0
 for m in $SELF_MODULES; do
-  f=$ROOT/selfhost/$m.py
+  if [ "$m" = "pa_compiler" ]; then
+    # pa_compiler 不是独立可编译单元（无 import 的拼接段）；保留 fail-closed 探针。
+    f=$ROOT/selfhost/pa_compiler.py
+  else
+    f=$MODPROBE/$m.py
+  fi
   [ -f "$f" ] || continue
   mod_total=$((mod_total + 1))
   run_probe "module:$m.py" "$f" native "$WORK/mod_$m.s" "selfhost/$m.py"

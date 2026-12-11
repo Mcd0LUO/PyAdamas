@@ -44,19 +44,25 @@ if [ ! -x "$STAGE0" ]; then
   exit 2
 fi
 
-TC=$ROOT/selfhost/typecheck.py
+# R43：typecheck.py 已拆成 5 段（不是独立模块）。module-build（from parser import）
+# 用的整模块文件由 tools/selfhost_manifest.py 生成到 $WORK/modules（parser.py 同目录）。
+MODSRC=$WORK/modules
+mkdir -p "$MODSRC" "$WORK/gold" || exit 2
+if ! python3 "$ROOT/tools/selfhost_manifest.py" --emit-modules "$MODSRC"; then
+  echo "FAIL: cannot emit selfhost modules" >&2
+  exit 2
+fi
+TC=$MODSRC/typecheck.py
 if [ ! -f "$TC" ]; then
   echo "typecheck source not found: $TC" >&2
   exit 2
 fi
-
-mkdir -p "$WORK/gold" || exit 2
 BIN=$WORK/typecheck.pa
 
 # ---- 1. 用 stage0 编译 pa typecheck（私有目录，不碰 build/lead 的产物） ----
 t_start=$(date +%s%N)
-if ! ( cd "$ROOT/selfhost" && "$STAGE0" build -O2 typecheck.py -o "$BIN" ) >"$WORK/build.log" 2>&1; then
-  echo "FAIL: stage0 cannot build selfhost/typecheck.py" >&2
+if ! ( cd "$MODSRC" && "$STAGE0" build -O2 typecheck.py -o "$BIN" ) >"$WORK/build.log" 2>&1; then
+  echo "FAIL: stage0 cannot build $TC" >&2
   tail -20 "$WORK/build.log" >&2
   exit 2
 fi

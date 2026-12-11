@@ -30,27 +30,12 @@ ENV.update({
 
 
 def build_compiler(stage0, tmp):
+    # R43：拼接顺序的唯一来源 = tools/selfhost_manifest.py（--emit compiler）。
+    sys.path.insert(0, os.path.join(ROOT, 'tools'))
+    import selfhost_manifest as MF  # noqa: E402
     src = os.path.join(tmp, 'pa_compiler_src.py')
-    parts = []
-    # R39 拆分后的显式拼接顺序（禁止 glob）：
-    # parser.py -> asm_parse -> asm_analysis -> asm_emit -> asm.py -> lower_base
-    # -> lower_expr -> lower_stmt -> pa_compiler.py；parser/asm 去掉尾部 def main()。
-    order = ('parser.py', 'asm_parse.py', 'asm_analysis.py', 'asm_emit.py', 'asm.py',
-             'lower_base.py', 'lower_expr.py', 'lower_stmt.py', 'pa_compiler.py')
-    for name in order:
-        with open(os.path.join(ROOT, 'selfhost', name), 'r') as f:
-            text = f.read()
-        if name in ('parser.py', 'asm.py'):
-            out = []
-            for line in text.split('\n'):
-                if line == 'def main() -> int:':
-                    break
-                out.append(line)
-            parts.append('\n'.join(out))
-        else:
-            parts.append(text)
     with open(src, 'w') as f:
-        f.write('\n'.join(parts))
+        f.write(MF.compiler_text())
     exe = os.path.join(tmp, 'pa_compiler')
     r = subprocess.run([stage0, 'build', '-O1', '-o', exe, src], capture_output=True, text=True, env=ENV, errors='replace')
     if r.returncode != 0:
