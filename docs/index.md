@@ -96,6 +96,7 @@
 - **R32 自举 asm4（2026-12-11）**：[arch/77-r32-asm4.md](arch/77-r32-asm4.md)（帧记录 owned/scan/scan_mask + str/list 运行时调用 + RC 内联序列 + libstdc++ std::sort 复刻；canonical asm 50/50→73/73 逐字节、e2e canonical 接受 14/36→23/36；tests/run 1/736→5/736，负结论与下一层缺口）
 - **R30 自举 canonical 全链（2026-12-11）**：[arch/73-r30-lower.md](arch/73-r30-lower.md)（`selfhost/lower.py`：AST→忠实 stage0 IR→asm，29/29 中间 IR 与 asm 双逐字节；e2e 15/15 零回归）
 - **R33 仿射指针（2026-12-11）**：[arch/79-r33-affine-ptr.md](arch/79-r33-affine-ptr.md)（仿射下标强度削减 + 装载→Bin 内存操作数融合 + and_chain 真分支修复；nqueens pin 1.138→0.612、墙钟 −45.9%、Bcm −68.5%；17/19 例 asm 不变、三开关 =0 逐字节回退）
+- **R36 结果（2026-12-11）**：[arch/86-r36-results.md](arch/86-r36-results.md)（canonical 153/153、stage1 探针 20 项缺口、queue_sim 1.09、fib 0.82、12 基准全部 ≤0.98）
 - **R35 结果（2026-12-11）**：[arch/84-r35-results.md](arch/84-r35-results.md)（12 基准全部 <1.01；dict 0.66/sort 0.67/str_build 1.00；fib 0.85；canonical 109/109）
 - **R34 结果（2026-12-11）**：[arch/82-r34-results.md](arch/82-r34-results.md)（12 基准全部 ≤Go：nqueens 0.61/fasta 0.95/fannkuch 0.95/binary_trees 1.03；str_build 1.03；canonical 95/95）
 - **R33 结果（2026-12-11）**：[arch/80-r33-results.md](arch/80-r33-results.md)（nqueens 0.61、fannkuch 1.00、binary_trees 1.06；canonical 83/83；io e2e 10/10）

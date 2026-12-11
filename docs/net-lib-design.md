@@ -1342,3 +1342,132 @@ M=1 对照（pp-8p，`strace -c`）：base 75260 / new 75276 次，逐项相同�
   `vt_nm>1` 分支调用），M=1 路径不经过新代码；无 RC/GC/堆布局变化（仅 `PaVtM`
   一个 int64 字段）。建议 lead 按既有 net 清单跑 ASan 覆盖 M=1 路径。
 
+
+## 附录：R36 net6 —— M>1 spin 预读（wait-first 等待者直接 recv 进读缓冲）
+
+> 轮次：R36（net6）。基线 `b4afde0f`，只改 `runtime/rt_net.c` / `runtime/rt_vthread.c` /
+> `runtime/rt_internal.h` / `tools/config_registry.def` 与本文件。构建 `build/lead`（Release，
+> -O2 无 -g）。口径：同一份 bench `.s` 分别链接 `rt_base.o`（基线运行期）/`rt_new.o`（本 worktree
+> 改动 TU），逐轮配对（`tools/netbench/gate.py`）；48 核共享容器，本轮窗口 loadavg 9.9→7.3
+> （另有 10.8 与 20.4 两个复核窗口，见 §4）。M=1 路径**零改动**：所有新代码只在 M>1 的
+> wait-first / 空闲 spin 分支里（M=1 的 `net_mt_mode()` 恒 0、`vt_spin_idle` 只在 `vt_nm>1`
+> 分支被调用）。
+
+### 1. 现状与账（R35 之后还剩哪一次 syscall）
+
+R34 的 wait-first 已经把「EAGAIN 探针」消掉、R35 的自适应 spin 已经把「睡下去再被叫醒」
+在命中型负载上压到接近零；pp-8p M=8 仍是每消息 3 次 syscall（recv + poll + send，C 的阻塞
+send/recv 是 2 次）。本轮先用私有仪表版 runtime（`/tmp` 下插桩重建 `rt_net.c`/`rt_vthread.c`，
+**不提交**）量清剩余结构（pp-8p M=8，1500 轮 = 24000 消息，绑安静核）：
+
+- spin：调用 23038 次、命中 22793 次（**99%**）、整段落空 2 次；spin 内 `poll(0)` 共 29814 次
+  （≈1.3 次/命中）；**真正睡眠的阻塞 poll 只有 12 次**（`block_polls=12`）。
+- 等待时长（从挂起登记到数据到手）：p50 ≈ 8–12µs（其中对端用户态执行 ~5–7µs）；
+  vthread 单次运行时长 p50 5–8µs。
+- `rq_push` 本 M 22497 次 vs 跨 M 仅 17 次（fd 就绪唤醒都是同 M 调度器自己做的）。
+- pp-1p M=8：spin 命中 75%、blockrecv 折叠命中 2103/6000（35%）；stream-8B M=8：40000 次
+  recv 全部命中读缓冲、内核读只有 7 次、直发 1 次——**stream M>1 的等待/唤醒近似为零**；
+  fanin-16w M=8：blockrecv 折叠 50%，1ms sleep 后的跨 M 唤醒延迟 20–50µs（`rq_push` 跨 M
+  2812 次）。
+
+结论：**「睡下去再叫醒」在 pp 上已经被 spin 消化掉**（整段只有 12 次真睡），剩下的固定
+开销是「每次命中要一次 `poll(0)` 探就绪 → resume → vthread 自己再 `recv` 一次」：两次
+系统调用做同一件事（一次就绪探测 + 一次取数据）。
+
+### 2. 改动：`PYADAMAS_NET_SPINREAD`（默认开；=0 逐位回退 R35 的 poll(0) spin）
+
+1. **`runtime/rt_net.c`**：新增 per-fd owner token 表；wait-first 挂起前登记当前 vthread
+   token（`pa_vt_current_token()`），返回后清除（fd close / rbuf 销毁也清）。新增
+   `pa_net_spin_prefill(fd, token)`：owner 匹配时直接在读缓冲上做 `MSG_DONTWAIT recv` ——
+   成功 = 数据/EOF 已就绪（返回 1）、EAGAIN = 返回 -1、不可预读 = 0。前提与 R34 wait-first
+   相同：M>1、读缓冲空/未 EOF、`cap==8KB`（一次一条消息形态）；同一 fd 多读者时 owner 是
+   最后一个登记等待者，其它 M 的 token 不符就回落 `poll(0)`（语义不变）。
+2. **`runtime/rt_vthread.c`**：空闲 spin 的每轮探测先走「预读」（`vt_spin_prefill`）：只在本 M
+   的 fd 等待集**全部**是 POLLIN 的 wait-first 等待者、且 `poll_n<=2` 时启用 —— 一次成功的
+   recv 兼作就绪探测，省掉那次 `poll(0)`；全部 EAGAIN 时连本轮的 `poll(0)` 也省（纯预读
+   自旋）。等待集里有不可预读者（POLLOUT / 非 net fd / 不在 wait-first）或 `poll_n>2` 时
+   整轮回退 R35 的 `poll(0)`，行为与 R35 逐位一致。
+
+与 R35 试过并判负的「同进程 socketpair 直醒」的区别：**不引入** 等待者睡条件变量 / 醒者
+`rq_push` / 跨线程登记锁，也不改睡眠机制；只在 spin 阶段把「poll 探就绪」换成「recv 取
+数据」。登记只是两个 relaxed 原子写（每次等待），没有 futex。
+
+### 3. syscall 实测（`strace -f -c`，pp-8p M=8、1500 轮 = 24000 消息；同一份 .s 换 rt.o）
+
+| 版本 | poll | recvfrom | sendto | futex | 每消息 syscall |
+|---|---|---|---|---|---|
+| base | 24494 | 24016 | 24000 | 133 | **3.02** |
+| new | **159（−99.4%）** | 26732（+2716 预读 EAGAIN 探针） | 24000 | 119 | **2.12（−30%）** |
+
+- 原来 24000 次「命中 poll」被 24000 次「成功的预读 recv」取代：数据 recv 数不变，
+  只多出 2716 次预读 EAGAIN（约为命中数的 11%），**净省 ~21600 次 syscall**。
+- M=1 对照（pp-8p，`strace -c`）：base/new 逐项相同（差异为进程启动噪声）。
+
+### 4. 性能实测（`gate.py` 逐轮配对 `pair_x`，>1 = 候选更快；安静窗口 loadavg 9.94→7.32，
+--runs 9，绑 8 个当前最闲核）
+
+| 场景 | M=1 | M=4 | M=8 |
+|---|---|---|---|
+| pp-1p-8B | 0.99 | 1.03（min 1.21） | 1.03（min 1.07） |
+| pp-8p-8B | 1.00 | 1.02 | 1.00（min 1.03） |
+| pp-32p-8B | 1.00 | 1.01 | 1.03 |
+| stream-8B | 0.98 | 1.11 | 1.00 |
+| stream-64B | 0.96 | 0.93（min 0.96，27 轮复核） | 0.99 |
+| stream-4KB | 1.00 | 0.96 | 0.96 |
+| udp-1p-64B | 1.02 | 1.01 | 0.98 |
+| udp-8p-64B | 1.00 | 1.00 | 1.05 |
+| fanin-16w | 1.01 | 1.00 | 1.00 |
+
+**门禁 PASS**（主判据：所有场景配对中位回退 ≤8%；M≥4 缩放第二判据全部 ≥0.96）。
+
+- 正收益集中在 **poll_n==1 的形态**：pp-1p M=4/M=8 在另一个窗口更明显（pp-1p M=4 **1.20×**、
+  M=8 **1.11×**，loadavg 10.8；阈值修复后的复核窗口 M=8 **1.10×**）。pp-8p 基本中性
+  （0.99–1.02）：它的等待集常常是 2 个等待者、且每消息只会命中一次，「省 poll」的墙钟占比
+  被对端用户态 ~6µs 摊薄。
+- stream / udp：不经过「读缓冲 wait-first 等待」路径（stream 的读缓冲很快涨到 >8KB、udp 没有
+  读缓冲），数字是噪声；stream M>1 的 syscall 本来就只有 ~1k/进程（§1），与唤醒无关。
+
+- **无锁忙轮询上界（pp-8p M=8，同机安静窗口 loadavg 4.7，5 轮交错，绑 8 核，ms）：
+  `PYADAMAS_VT_SPIN=0`（不空转、睡下去等）**21.76**（min 20.78）/ 默认（自适应 25→200µs）
+  **20.94**（min 19.82）/ `PYADAMAS_VT_SPIN=1000`（1ms 预算，短等待下等价「永不睡」）**19.34**
+  （min 18.80）。即：① 不空转比默认慢 3.8%，② 默认距「永不睡」的忙轮询上界还差 **8.3%**
+  （≈0.53µs/消息 ≈ 一次睡→醒的代价），③ 该上界可测但不能白拿——`SPIN=1000` 让 8 个 M 在
+  空闲期常驻自旋，R35 的「按命中自适应」判据保留（本轮 READ 的预读只减少命中路径 syscall，
+  不改变这条上界）。**这定量回答了「无锁忙轮询能否定位上界」：能（它就是 invariant 的
+  上界），但把上界变成默认需要 CPU 预算。**
+- **M=1**：0.96–1.02。M=1 代码路径逐字未改，重编译本底噪声用对照实验量过：同源码重编译
+  一份 rt.o（无新代码）对 base 的 M=1 pair_x = stream-8B **1.013**、stream-64B **0.974**、
+  pp-8p M=8 **0.995** —— 即 ±2–3% 是「重编译布局」噪声，不是改动效果。
+
+### 5. 负结论 / 边界
+
+- **poll_n>2 时逐 fd 预读是负优化**：`poll(0)` 一次能查全部 fd，而预读每个等待 fd 一次
+  `recv` —— pp-32p M=8（每 M 8 个等待者）实测 **0.92–0.94×**（两个窗口、追加 14/27 轮复核
+  仍同向）。加 `poll_n<=2` 门控后 pp-32p M=8 回到 **1.01–1.03×**。预读收益的形态前提是
+  「本 M 同时等待的 fd ≤2」。
+- **pp-8p 墙钟基本中性**，正面佐证 R35 的判断：这个形态的瓶颈不是 poll 次数，而是「数据
+  在 spin 窗口内到达」的延迟本身；本轮仪表显示整段只有 12 次真睡，spin 命中 99%，因此
+  「把命中那次 poll 换成预读 recv」只能省 syscall 与 ~0.3µs，翻不动墙钟。减少 poll 次数
+  只在 poll_n==1（单等待者）的形态转化为墙钟（pp-1p +3~20%）。
+- **未做**：把 blockrecv 折叠条件放宽到 poll_n>0（R34 已判负：会饿死同 M 其它 fd 等待者，
+  0.63–0.70×）；等待集 >2 的自适应预读（内核没有「一次 recv 查 N 个 fd」的原语，poll 已最优）。
+- **同 fd 多读者**：owner 只有单槽，非最后登记者回落 poll，语义不变（与 R34 hint 的保守失效
+  同类，属已记录边界）。
+- **未验证/风险**：ASan 构建强制 M=1，新代码在 M>1 路径不执行；M=1 路径零改动、无 RC/GC/
+  堆布局变化（只新增两块静态表与三个函数），建议 lead 按既有 net ASan 清单覆盖 M=1 路径，
+  M>1 靠 §6 的功能/稳定性矩阵兜底。共享机负载尖峰时 gate 单轮可能超阈值（另一轮 loadavg 30
+  的窗口 stream-8B M=8 0.92 判红而 min 1.16，复核未收敛，属噪声；同一代码在 10.8 与 9.9
+  两个窗口均 PASS）。
+
+### 6. 功能 / 稳定性（不重建编译器）
+
+- `tools/netbench/check_rt.sh`（base/new 运行期，M=1/3/8 逐字节比对）：net_* 全 16 例 OK
+  （net_basic/net_vthread/net_mt_stream/net_mn_pp/net_udp/net_udp_vthread/net_udp_edge/
+  net_wait/net_poll_stress/net_recvbuf/net_sndbuf/net_sockopt/net_getpeername/
+  net_getsockname/net_resolve/net_gethostname）+ vthread/mn 组 OK。
+- 两处**既有** flake 与本次改动无关（base 侧同样出现）：`mn_cross_m_free` M=3/8（base 连跑
+  12 次也出现 3/600、4/800 与中途崩溃，R30 已记录）、`220_vthread` M=8 行序（R35 已记录）。
+- `tools/netbench/stress.py --iters 10 --ms 2,4,8`：4 场景（pp-1p/udp-1p/stream/fanin）× 3 M
+  × 2 个 spin 臂（default/25µs）× 10 次 = **240/240 无硬失败**（loadavg 5.0→5.3）。
+- 回归用例覆盖：`net_recvbuf` / `net_mt_stream` / `net_mn_pp` / `net_poll_stress` 已覆盖
+  wait-first / 读缓冲 / M>1 recv 等待路径；本轮语义面无新 API。

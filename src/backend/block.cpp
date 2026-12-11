@@ -214,6 +214,9 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
             // P-A MIR（PYADAMAS_MIR=1，默认关）：函数在支持子集内时改走
             // MIR+线性扫描 RA。旧槽提升必须让路——MIR 自己用 callee-saved
             // 前缀池放值，n_saved_regs_ 由 RA 计划给出（序言按同一前缀 push）。
+            // R36（PYADAMAS_ARG_HOIST）：形参入口 ABI 寄存器直通判定。必须早于
+            // assign_slot_regs（命中槽禁止提升）与序言形参落位（命中槽不落实参）。
+            compute_param_entry_regs(f);
             if (prepare_mir(f)) {
                 ra_.slot_reg.assign(f.slot_ty.size(), std::string());
                 ra_.slot_fpidx.assign(f.slot_ty.size(), -1);
@@ -435,6 +438,11 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
             for (size_t i = 0; i < f.params.size(); ++i) {
                 const auto& p = f.params[i];
                 const auto& l = locs[i];
+                // R36：形参寄存器直通的槽不落实参（值一直在入口实参寄存器里）。
+                if (p.slot >= 0 &&
+                    static_cast<size_t>(p.slot) < slot_entry_reg_.size() &&
+                    slot_entry_reg_[static_cast<size_t>(p.slot)] != nullptr)
+                    continue;
                 if (l.stack_off >= 0) {
                     // 栈上实参在返回地址上面：rsp + 帧长 + 8 + 偏移。
                     emit2(MOp::kMovq, op_mem(kRsp, frame_.bytes + 8 + l.stack_off), kRax);
@@ -807,6 +815,23 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
                 const bool tail_align =
                     bi >= 0 && static_cast<size_t>(bi) < tail_align_block.size() &&
                     tail_align_block[static_cast<size_t>(bi)] != 0;
+                // R36：最热顶层循环的循环头（旋转后=体入口）16B 对齐（PYADAMAS_ALIGN_LOOPBODY）。
+                // 与 tail_align 不同：**不加 jmp 跳板** —— 探针实测顺序落入时让
+                // 填充（≤15B，16B 对齐）直接执行仍然净赚 4.5%；加跳板反而多一条
+                // 每轮 taken 的 jmp。块本身仍从分支目标处进入时填充不可达。
+                const bool body_align =
+                    align_loopbody_on() && layout_reordered && bi >= 0 &&
+                    static_cast<size_t>(bi) < layout_plan.hot_loop_body.size() &&
+                    layout_plan.hot_loop_body[static_cast<size_t>(bi)] != 0;
+                // 顺序落入且上一块就是自然回边源块（latch 直接落进 header）时，
+                // 对齐填充会进每轮路径（≤15 条 nop）——与 ALIGN_HOTLOOP 同口径放弃。
+                bool body_align_ok = body_align;
+                if (body_align_ok && prev_falls && k > 0) {
+                    const int pb = emit_order[k - 1];
+                    if (pb >= 0 && static_cast<size_t>(pb) < layout_plan.backedge_src.size() &&
+                        layout_plan.backedge_src[static_cast<size_t>(pb)])
+                        body_align_ok = false;
+                }
                 // 触发条件再收紧一层：只在**本函数真的发生了守卫链融合**时对齐。
                 // 融合是「热循环前面代码尺寸突变」的根源；无条件给所有循环头
                 // 对齐实测是赌博（collatz 热循环从好地址挪到坏地址，墙钟 −25%），
@@ -837,6 +862,8 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
                 } else if (hot_align && !hot_align_blocked) {
                     if (prev_falls) emit_jmp(MOp::kJmp, block_label(bi));
                     line(".p2align 6");
+                } else if (body_align_ok) {
+                    line(".p2align 4");
                 } else if (loop_header[static_cast<size_t>(bi)] &&
                            (!layout_reordered || !prev_falls)) {
                     line(".p2align 5");

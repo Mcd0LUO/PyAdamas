@@ -373,6 +373,24 @@ void AsmGen::gen_load_slot(const Inst& in) {
                 emit_tag_imm(in.dst, kTagUnk);
             return;
         }
+        // R36（PYADAMAS_ARG_HOIST）：形参入口 ABI 寄存器直通。判定（见
+        // backend/param_pin.cpp）已保证本 load 在任何会破坏实参寄存器的指令
+        // 之前，且 dst vreg 的全部使用都在同一块、也在破坏点之前 —— 所以整条
+        // load 可以别名到入口实参寄存器（单次使用），否则在此搬一次真 mov
+        // （值已安全离开该寄存器，后续使用任意）。
+        if (in.idx >= 0 && static_cast<size_t>(in.idx) < slot_entry_reg_.size() &&
+            slot_entry_reg_[static_cast<size_t>(in.idx)] != nullptr) {
+            const MOperand& er = mreg_operand(
+                mreg_from_name(slot_entry_reg_[static_cast<size_t>(in.idx)]));
+            if (dst_loc_.empty() && in.dst != kNoReg && in.dst < use_count_.size() &&
+                use_count_[in.dst] == 1 && !cross_block_[in.dst]) {
+                alias_[in.dst] = er;
+                return;
+            }
+            idx_fast_flags_ &= ~kIdxUncheckedPrevOk;
+            move_to(dst_mop(in.dst), er);
+            return;
+        }
         const MOperand& sop = slot_mop(in.idx);
         // 融合目标非空时**必须**真的写过去，不能走别名——别名只是
         // 让 %v 指向变量的位置，而 `store.slot s, %v` 已经被吞掉，
@@ -548,6 +566,28 @@ void AsmGen::gen_bin_int(const Inst& in) {
         // 操作数」两条（`movq %rax,槽` + `movq sa,%rax` + `op 槽,%rax`
         // → `op sa,%rax`）。非交换律不会出现这种形态：融合判据
         // can_fuse_call_result_bin() 只对交换律放行，这里不做换序。
+        // R36：目标在内存（栈槽）、左操作数在**整数 ABI 实参寄存器**、右操作数
+        // 是 imm32 的 add/sub → `leaq disp(实参寄存器), %rax` + 存一次（2 条），
+        // 省掉通用路径的 `mov 实参寄存器,%rax; op imm,%rax` 里的那条 mov（3→2）。
+        // 典型来源：形参寄存器直通后，`n-2` 这类派生值是跨第一个调用保存的。
+        // 只在左操作数是实参寄存器时生效，控制生成码影响面。
+        if (d.kind == MOperandKind::Mem && sa.kind == MOperandKind::Reg &&
+            sb.kind == MOperandKind::Imm &&
+            (in.bop == BinKind::Add || in.bop == BinKind::Sub)) {
+            bool sa_is_arg = false;
+            for (int ai = 0; ai < kMaxIntArgs(); ++ai)
+                if (sa.reg == mreg_from_name(arg_reg_i(ai))) {
+                    sa_is_arg = true;
+                    break;
+                }
+            const int64_t disp = in.bop == BinKind::Add ? sb.imm : -sb.imm;
+            if (sa_is_arg && sa.reg != kRax && sb.imm != INT64_MIN &&
+                disp >= INT32_MIN && disp <= INT32_MAX) {
+                emit2(MOp::kLeaq, op_mem(sa.reg, disp), kRax);
+                move_to(d, mreg_operand(kRax));
+                return;
+            }
+        }
         if (sb.text == mreg_operand(kRax).text && sa.text != mreg_operand(kRax).text &&
             bin_commutative(in.bop)) {
             switch (in.bop) {

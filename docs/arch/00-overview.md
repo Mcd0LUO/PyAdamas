@@ -139,7 +139,7 @@ P1-B 的类型内核下沉到 `common/type.h` 后为 94/211；P1-C 让 lower 走
 3. **不变量可执行**：约定是写在注释里，还是能被闸门证明。这里的强项恰恰是很多编译器项目缺的：asm 逐字节、difftest、`verify_ir`、rtfn 三重校验、strict contract、判负归档。
 
 按这三条，正确的动作不是「大重构」，而是：**把共享模型移回正确的层（提高局部性）+ 把隐式约定变成生成式闸门（提高可执行性）**。
-这也解释了为什么 `modularization.md` 的 AsmGen 协作对象抽取是成功的（改函数体 54s→7.9s），而「按行数继续切文件」不是——101/231 个 .cpp 已经 ≤300 行，再切只改路径不改耦合。
+这也解释了为什么 `modularization.md` 的 AsmGen 协作对象抽取是成功的（改函数体 54s→7.9s），而「按行数继续切文件」不是——102/233 个 .cpp 已经 ≤300 行，再切只改路径不改耦合。
 
 ---
 
@@ -163,7 +163,7 @@ P1-B 的类型内核下沉到 `common/type.h` 后为 94/211；P1-C 让 lower 走
 | 方向 | 理由 |
 |---|---|
 | SSA / 槽位 SSA | vreg 已天然 SSA；改造成本不抵收益，已判负 |
-| pass 框架 / analysis 求解器（LLVM 式） | 30 个 pass、无 analysis 框架；收益是「优雅」不是数字，先用注释+周期体检 |
+| pass 框架 / analysis 求解器（LLVM 式） | 31 个 pass、无 analysis 框架；收益是「优雅」不是数字，先用注释+周期体检 |
 | 跨编译器版本的缓存复用 | 安全优先；salt 只解决目录卫生 |
 | 大重构（Lowerer 全拆 + TypeChecker 拆 + 目录重排） | 2.5–3.5 人月；当前收益无法用数字证明 |
 | 按行数继续切文件 | 只改路径不改耦合；应加结构预算 |
@@ -196,7 +196,7 @@ P1-B 的类型内核下沉到 `common/type.h` 后为 94/211；P1-C 让 lower 走
 | 「`PYADAMAS_*` 668 个」 | 唯一名：src 91 / runtime 129 / tools 32，去重 **219**；668 是「文件:变量」出现行数（lead 口径错误） | 11 §1 #21；12 §1.4 |
 | `docs/architecture.md:63` 「严格单向，没有环」 | 7 对双向边；`typecheck→driver` 14、`opt↔backend` 10/2、`ir→typecheck` 2 | 12 §1.2 |
 | `docs/ir.md:40-45` 用 `uses_of/def_of` 论证「不需要 SSA」 | 这三张索引 0.3xx 已删除（`src/ir/types.h:254`、`ir/ir.cpp:64`），文档仍在引用 | lead 复核；11 附录 |
-| `docs/modularization.md:7` 基线 124 cpp / 73.9k 行 | 现状 231 cpp / 100222 行（+86% cpp、+36% 行数） | 12 §1.1 |
+| `docs/modularization.md:7` 基线 124 cpp / 73.9k 行 | 现状 233 cpp / 101219 行（+88% cpp、+37% 行数） | 12 §1.1 |
 
 ---
 

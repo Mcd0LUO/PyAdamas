@@ -2490,6 +2490,17 @@ int64_t pa_vt_wait_fd_nowait(int64_t fd, int64_t events);
    退避（5ms 内不再折叠）。仅 rt_net.c 的 M>1 recv 路径用；M=1 恒 0。 */
 int pa_vt_block_recv_ok(void);
 void pa_vt_block_recv_timeout(void);
+/* R36 net6（PYADAMAS_NET_SPINREAD）：M>1 空闲 spin 的「预读」——本 M 的 fd 等待
+   集里若全是 POLLIN 的 wait-first 等待者，就直接让 rt_net.c 对这些 fd 做
+   MSG_DONTWAIT recv 把数据读进等待者的读缓冲，一次成功 recv 兼作就绪探测，
+   省掉「poll(0) 探就绪 → resume → vthread 自己再 recv」里的 poll 系统调用。
+   返回 1 = 数据/EOF 已就绪（等待者只做 memcpy）；-1 = 可预读但当前 EAGAIN；
+   0 = 不可预读（调用方回落 poll）。仅 rt_vthread.c 的 M>1 空闲 spin 调用。 */
+int pa_net_spin_prefill(int64_t fd, int64_t token);
+int pa_net_spin_prefillable(int64_t fd, int64_t token);
+/* R36 net6：当前 vthread 的身份 token（= PaVt* 指针值；无 vthread 上下文返回 0）。
+   rt_net.c 用它在 wait-first 挂起前登记「哪个等待者在这个 fd 上等」。 */
+int64_t pa_vt_current_token(void);
 /* rt_net.c 的 send 侧跨调用合并（PYADAMAS_NET_SNDBUF）冲刷钩子：vthread 即将
    挂起 / 退出前把用户态待发数据推给内核。无待发数据时是一次全局 int 读，
    M>1 下走「每 vthread 私有缓冲」路径（见 rt_net.c NetSv 段）。 */

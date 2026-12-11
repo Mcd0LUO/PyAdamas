@@ -330,6 +330,81 @@ static _Atomic unsigned char net_bt_flat[NET_NB_FDS];    /* 已设 SO_RCVTIMEO *
 static _Atomic unsigned char net_wf_hint[NET_NB_FDS];    /* 上次 recv 进来时空 */
 static _Atomic unsigned char net_wf_probe[NET_NB_FDS];   /* wait-first 直读探针计数 */
 
+/* ── R36 net6：M>1 spin 预读（PYADAMAS_NET_SPINREAD，默认开；=0 回退）─────────
+   R34 的 wait-first 让 recv 先挂进调度器 poll 集、等就绪再补读，省掉一次必然
+   EAGAIN 的 recv；但每个消息仍要付「poll(0) 探就绪 → resume → vthread 自己
+   recv」里的 poll 系统调用（pp-8p M=8 实测每消息 ~3.05 次 syscall：recv + poll
+   + send；C 的阻塞 send/recv 是 2 次）。这里把等待者 spin 阶段的就绪探测换成
+   **直接预读**：等待者登记 per-fd owner（vthread token）后挂起，rt_vthread.c 的
+   空闲 spin 对这些 fd 直接做 MSG_DONTWAIT recv 把数据读进它的读缓冲 —— 一次
+   成功的 recv 同时兼作就绪探测，等待者被唤醒后只做 memcpy，不再进内核。
+   只对 M>1 + 等待者处于 wait-first 等待 + 读缓冲空/未 EOF/cap 仍 8KB（一次一
+   条消息形态，与 wait-first 同一前提）的 fd 生效；同一 fd 多读者时 owner 是最
+   后一个等待者，其它等待者的 M token 不符就回落 poll（语义不变）。
+   返回 1 = 数据/EOF 已就绪；-1 = 可预读但当前 EAGAIN（纯预读自旋可跳过 poll）；
+   0 = 不可预读（调用方回落 poll(0)）。 */
+static _Atomic int64_t net_pf_owner[NET_NB_FDS];
+static int net_spinread_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char* v = getenv("PYADAMAS_NET_SPINREAD");
+        on = !(v && v[0] == '0' && v[1] == 0);
+    }
+    return on;
+}
+static inline void net_pf_enter(int fdi) {
+    if (net_spinread_on() && net_mt_mode()) {
+        int64_t tok = pa_vt_current_token();
+        if (tok) atomic_store_explicit(&net_pf_owner[fdi], tok, memory_order_relaxed);
+    }
+}
+static inline void net_pf_leave(int fdi) {
+    atomic_store_explicit(&net_pf_owner[fdi], 0, memory_order_relaxed);
+}
+/* 廉价资格判定（不读、不改状态）：rt_vthread.c 先用它确认整个等待集都可预读，
+   再调用下面的真预读；避免「部分可预读」时多付一次 recv 系统调用。 */
+int pa_net_spin_prefillable(int64_t fd, int64_t token) {
+    if (!net_spinread_on() || !net_mt_mode()) return 0;
+    int fdi = (int)fd;
+    if (fdi < 0 || fdi >= NET_NB_FDS) return 0;
+    if (atomic_load_explicit(&net_pf_owner[fdi], memory_order_relaxed) != token) return 0;
+    if (net_kind_get(fdi) != NET_KIND_STREAM) return 0;
+    return atomic_load_explicit(&net_rbuf_tab[fdi], memory_order_acquire) != NULL;
+}
+int pa_net_spin_prefill(int64_t fd, int64_t token) {
+    if (!net_spinread_on() || !net_mt_mode()) return 0;
+    int fdi = (int)fd;
+    if (fdi < 0 || fdi >= NET_NB_FDS) return 0;
+    if (atomic_load_explicit(&net_pf_owner[fdi], memory_order_relaxed) != token) return 0;
+    if (net_kind_get(fdi) != NET_KIND_STREAM) return 0;
+    NetRbuf* rb = atomic_load_explicit(&net_rbuf_tab[fdi], memory_order_acquire);
+    if (!rb) return 0;
+    NET_RB_LOCK(rb);
+    if (rb->len > rb->off || rb->eof || rb->cap > NET_RBUF_MIN) {
+        NET_RB_UNLOCK(rb);
+        return 0;
+    }
+    ssize_t got;
+    do {
+        got = recv(fdi, rb->data, (size_t)rb->cap, MSG_DONTWAIT);
+    } while (got < 0 && errno == EINTR);
+    if (got > 0) {
+        rb->len = (int)got;
+        rb->off = 0;
+        rb->grow = (got == rb->cap);
+        NET_RB_UNLOCK(rb);
+        return 1;
+    }
+    if (got == 0) {   /* EOF：与 poll 的 POLLHUP 同语义，唤醒后返回空 bytes */
+        rb->eof = 1;
+        NET_RB_UNLOCK(rb);
+        return 1;
+    }
+    int e = errno;
+    NET_RB_UNLOCK(rb);
+    return (e == EAGAIN || e == EWOULDBLOCK) ? -1 : 0;
+}
+
 static int net_blockrecv_on(void) {
     static int on = -1;
     if (on < 0) {
@@ -359,6 +434,7 @@ static void net_bt_del(int fd) {
     atomic_store_explicit(&net_bt_flat[fd], 0, memory_order_relaxed);
     atomic_store_explicit(&net_wf_hint[fd], 0, memory_order_relaxed);
     atomic_store_explicit(&net_wf_probe[fd], 0, memory_order_relaxed);
+    atomic_store_explicit(&net_pf_owner[fd], 0, memory_order_relaxed);
 }
 
 /* net 自建的阻塞 stream fd：设 SO_RCVTIMEO，供上面的折叠阻塞 recv 用。
@@ -419,6 +495,7 @@ static void net_rbuf_del(int fd) {
     if (fd < 0 || fd >= NET_NB_FDS) return;
     NetRbuf* rb = atomic_exchange_explicit(&net_rbuf_tab[fd], NULL, memory_order_acq_rel);
     if (!rb) return;
+    atomic_store_explicit(&net_pf_owner[fd], 0, memory_order_relaxed);
     pthread_mutex_destroy(&rb->mu);
     free(rb->data);
     free(rb);
@@ -1295,7 +1372,9 @@ PyAdamasStr* pa_net_recv(int64_t fd, int64_t n) {
                 if (empty) {
                     atomic_store_explicit(&net_wf_probe[fdi], (unsigned char)(pr + 1),
                                           memory_order_relaxed);
+                    net_pf_enter(fdi);
                     net_block_until(fd, POLLIN);
+                    net_pf_leave(fdi);
                     wf_waited = 1;
                 }
             } else {
@@ -1341,7 +1420,9 @@ PyAdamasStr* pa_net_recv(int64_t fd, int64_t n) {
                 atomic_store_explicit(&net_wf_probe[fdi], (unsigned char)(pr + 1),
                                       memory_order_relaxed);
                 NET_RB_UNLOCK(rb);
+                net_pf_enter(fdi);
                 net_block_until(fd, POLLIN);
+                net_pf_leave(fdi);
                 wf_waited = 1;
                 continue;
             }

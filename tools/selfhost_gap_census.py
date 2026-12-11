@@ -5,7 +5,10 @@
 量化成可复现的数字。口径说明：
   * supported: 本子集已支持的构造（R33 后）；unsupported: 仍需补的。
   * Subscript/Slice 无法静态区分 str/list（由从哪里来），按全部计数给出上界。
-  * Annotation 按文本分类：int/float/str/bool/None/list[int]/list[str] 之外全部记为 unsup。
+  * Annotation 按文本分类：int/float/str/bool/None/list[int]/list[float]/list[str]/
+    list[bool]/dict[...] 之外全部记为 unsup（R36：float 与 list[float] 已进 canonical）。
+  * R37：`import sys` / ord / chr / str 下标与切片 / BoolOp 值语义已进 canonical，
+    Import 节点里 `import sys` 单列 import_sys（其余 import 仍记 node:Import）。
 
 用法: python3 tools/selfhost_gap_census.py [selfhost/lexer.py ...]
 """
@@ -13,7 +16,7 @@ import ast
 import sys
 import collections
 
-SUP_ANNOT = {"int", "float", "str", "bool", "None", "list[int]", "list[str]",
+SUP_ANNOT = {"int", "float", "str", "bool", "None", "list[int]", "list[float]", "list[str]",
              "list[bool]", "dict[str, str]", "dict[str, int]", "dict[str, bool]" }
 SUP_METHODS = {
     "append", "join", "find", "rfind", "startswith", "endswith", "isdigit",
@@ -47,7 +50,10 @@ def main():
                      "Delete", "Assert", "Await", "AsyncFunctionDef"):
                 c["node:" + t] += 1
             if isinstance(n, ast.Import):
-                c["node:Import"] += len(n.names)
+                if [a.name for a in n.names] == ["sys"]:
+                    c["import_sys"] += 1
+                else:
+                    c["node:Import"] += len(n.names)
             if isinstance(n, ast.ImportFrom):
                 c["node:ImportFrom"] += 1
             if isinstance(n, ast.Subscript):

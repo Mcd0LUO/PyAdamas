@@ -364,3 +364,4 @@
 > **预算备注（2026-12-10 R27）**：AsmGen 字段 64→67 —— R27 新增 `raw_data_base` 数据指针直通标记、自递归栈守卫冷块标签/地址、槽转发的 trusted-append 判据缓存。
 > **预算备注（2026-12-10 R27 追加）**：AsmGen 方法 250→255 —— R27 槽转发三段/ASCII 下标/str(int) 范围/append kind/自递归冷守卫发射入口。
 > **预算备注（2026-12-11 R35）**：AsmGen 方法 255→256 —— `emit_class_dtors`（类堆字段 dtor/gcrel 发射，与 codegen.cpp 同文本）。
+> **预算备注（2026-12-11 R36）**：AsmGen 方法 256→257、字段 67→68 —— R36 形参入口 ABI 寄存器直通判定（param_pin，`PYADAMAS_ARG_HOIST`）。

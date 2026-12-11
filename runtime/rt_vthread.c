@@ -1089,6 +1089,55 @@ static int64_t vt_spin_budget_ns(PaVtM* m) {
 #define VT_CPU_RELAX() ((void)0)
 #endif
 
+/* R36 net6（PYADAMAS_NET_SPINREAD，默认开；=0 回退）：
+   M>1 空闲 spin 的「预读」路径 —— 本 M 的 fd 等待集里若全部是 POLLIN 等待者、
+   且都正在 rt_net.c 的 wait-first 等待（登记了 vthread token），就在 spin 里
+   直接让 rt_net.c 对这些 fd 做 MSG_DONTWAIT recv：成功即数据进读取缓冲、等待者
+   只做 memcpy，省掉「poll(0) 探就绪 → resume → vthread 自己 recv」里的 poll
+   系统调用（pp/pp-8p 每消息 syscall 3→2，与 C 的阻塞 send/recv 同量级）。
+   部分等待者不能预读（POLLOUT / 非 net fd / 不在 wait-first）时整轮回落 poll(0)
+   ——避免为可预读的那部分多付一次 recv 探测，行为与 R35 完全一致。
+   返回：>0 = 已把就绪等待者推入本 M 队列（spin 命中）；0 = 有不能预读的等待者，
+   调用方回落 poll(0)；-1 = 全部可预读但当前都 EAGAIN（本轮不必 poll）。 */
+static int vt_net_spinread_on(void) {
+    static int v = -1;
+    if (v < 0) {
+        const char* e = getenv("PYADAMAS_NET_SPINREAD");
+        v = !(e && e[0] == '0' && e[1] == 0);
+    }
+    return v;
+}
+static int vt_spin_prefill(void) {
+    PaVtM* m = VTM;
+    /* 等待集超过 2 个时不做预读：poll(0) 一次能查全部 fd，而预读每个 fd 一次
+       recv，pp-32p M=8（每 M 8 个等待者）实测回退 5–8%。 */
+    if (m->poll_n == 0 || m->poll_n > 2) return 0;
+    /* 第一遍只做廉价资格判定（不读内核）：有任何一个不能预读就整体回落 poll，
+       避免「部分可预读」时每轮多付一次 recv 探测。 */
+    for (int i = 0; i < m->poll_n; ++i) {
+        if (!(m->poll_fds[i].events & POLLIN)) return 0;
+        if (!pa_net_spin_prefillable((int64_t)m->poll_fds[i].fd,
+                                     (int64_t)(uintptr_t)m->poll_vts[i]))
+            return 0;
+    }
+    /* 第二遍：逐个真预读。任一成功 → 标就绪/摘出等待集/入队（与 vt_poll_ready
+       的唤醒记账一致）；EAGAIN → 继续看下一个；不可预读/错误 → 回落 poll。 */
+    for (int i = 0; i < m->poll_n;) {
+        PaVt* v = m->poll_vts[i];
+        int r = pa_net_spin_prefill((int64_t)m->poll_fds[i].fd, (int64_t)(uintptr_t)v);
+        if (r > 0) {
+            v->fd_ready = 1;
+            v->fd_wait_fd = -1;
+            vt_poll_remove_at(i);
+            rq_push(v);
+            return 1;
+        }
+        if (r < 0) { ++i; continue; }
+        return 0;
+    }
+    return -1;
+}
+
 /* 返回 1 = 已把至少一个就绪 fd 的 vthread 推入本 M 的队列。 */
 static int vt_spin_idle(void) {
     PaVtM* m = VTM;
@@ -1115,7 +1164,17 @@ static int vt_spin_idle(void) {
     if (m->last_run_ns == 0 || now - m->last_run_ns > VT_SPIN_WINDOW_NS) return 0;
     int64_t deadline = now + spin_budget_ns;
     do {
-        if (vt_poll_ready(0) > 0) {
+        int hit = 0;
+        if (__builtin_expect(vt_net_spinread_on(), 1)) {
+            /* R36 net6：先试「直接预读」——对 wait-first 等待集，一次成功的 recv
+               兼作就绪探测，省掉一次 poll(0)（见 rt_net.c pa_net_spin_prefill）。 */
+            int r = vt_spin_prefill();
+            if (r > 0) hit = 1;
+            else if (r == 0) hit = vt_poll_ready(0) > 0;
+        } else {
+            hit = vt_poll_ready(0) > 0;
+        }
+        if (hit) {
             m->spin_backoff_ns = 0;           /* 命中：延迟敏感期，保持自旋 */
             m->spin_hit_ns = vt_now_ns();     /* netperf4：记录命中，开启保持窗口 */
             if (vt_spin_adapt_on()) {         /* R35 net4：命中 → 预算倍增 */
@@ -1126,8 +1185,8 @@ static int vt_spin_idle(void) {
             }
             return 1;
         }
-        /* poll(0) 是系统调用（~0.3µs）：查一次后用 pause 空转一小段再查，
-           把「命中前浪费的系统调用」压到 1/4 左右，检测延迟仍 <1µs。 */
+        /* poll(0)/预读 recv 都是系统调用（~0.3µs）：查一次后用 pause 空转一小段
+           再查，把「命中前浪费的系统调用」压到 1/4 左右，检测延迟仍 <1µs。 */
         for (int i = 0; i < 24; ++i) VT_CPU_RELAX();
     } while (vt_now_ns() < deadline);
     if (vt_spin_adapt_on()) {   /* R35 net4：整段落空 → 预算减半回基准，别长期烧 CPU */
@@ -1572,6 +1631,11 @@ void pa_vt_join(int64_t h) {
 }
 
 int64_t pa_vt_active(void) { return vt_current ? 1 : 0; }
+
+/* R36 net6：当前 vthread 的身份 token（= PaVt* 指针值；无 vthread 上下文返回 0）。
+   rt_net.c 的 wait-first 挂起前用它登记 per-fd owner，spin 预读时用同一个值校验
+   「这个 fd 上等着的确实是本 M 这个等待者」。 */
+int64_t pa_vt_current_token(void) { return (int64_t)(uintptr_t)vt_current; }
 
 /* rt_net.c 用：本 vthread 的 net 发送缓冲归属槽（没有 vthread 上下文返回 NULL）。 */
 void** pa_vt_net_sbuf_slot(void) {
