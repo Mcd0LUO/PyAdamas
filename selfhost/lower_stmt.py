@@ -208,7 +208,7 @@ def gen_assign_to(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> No
             return
         et0: str = container_elem_ty(bt0)
         if et0 == "":
-            unsup("index assignment base type")
+            unsup("subscript base type (assignment)")
         # stage0 的下标写入求值序：值（调用方已算）→ 基址 → 下标。
         base: int = gen_expr(m, f, env, tg.kids[0])
         idx: int = gen_expr(m, f, env, tg.kids[1])
@@ -534,7 +534,7 @@ def range_call_args(n: Node) -> list[Node]:
 def gen_for(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     tg: Node = grp(n, "target:")[0]
     if tg.kind != "LEAF" or tg.head[0:5] != "Name(":
-        unsup("for target")
+        unsup("non-name for target")
     iter_n: Node = grp(n, "iter:")[0]
     is_range: int = 0
     if iter_n.kind == "CALL":

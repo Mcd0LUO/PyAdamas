@@ -550,68 +550,242 @@ def tuple_elem_tys(t: str) -> list[str]:
     return ty_split_top(t[6:len(t) - 1])
 
 
-def ann_ty(n: Node) -> str:
-    if n.kind == "LEAF" and n.head == "Name(int)":
+# ── R46 b02ann：注解解析面扩展（stage0 `ir -O0` 类型文本口径，R46 实测）──────
+# 只做「形状解码 + 名字解析」；类型是否被下游建模仍由 sup_ty/各类白名单决定：
+# 解码结果进 sup_ty 后不支持的仍然 fail-closed（不静默、不猜类型）。
+#   object / Any                          -> unknown
+#   裸 list / dict / tuple / set          -> list[unknown] / dict[unknown, unknown]
+#                                           / tuple[unknown, ...] / set[unknown]
+#   typing 别名 List/Dict/Tuple/Set       -> 同裸内建名（下标形态同内建）
+#   Optional[T] / Union[A, B] / X | Y     -> "T | None" / "A | B"（stage0 空格口径）
+#   Callable[[..], R]                     -> func(..) -> R；Callable[..., R] -> unknown
+#   Generator[Y, S, R] / Generator[Y]     -> generator[Y]（只取产出类型）
+#   Iterator/Iterable/Sequence[..]        -> unknown（stage0 实测）
+#   前向引用 "P" / "Q | float"             -> 解析字符串内文本（名字/联合）
+#   定宽 u8/i8/u16/i16/u32/i32 -> 同名；i64 -> int；bytearray -> bytes
+#   导入类型名（deque/Path/datetime/StringIO/Pattern/Match/Lock/Queue）与
+#   模块限定（re.Pattern / io.BytesIO / threading.Lock ...）-> 类型文本。
+ANN_BARE_TYS: list[str] = [
+    "object|unknown", "Any|unknown", "complex|complex",
+    "range|range[int]", "bytearray|bytes", "i64|int",
+    "bytes|bytes", "u64|u64", "big|big",
+    "u8|u8", "i8|i8", "u16|u16", "i16|i16", "u32|u32", "i32|i32",
+    "list|list[unknown]", "dict|dict[unknown, unknown]",
+    "tuple|tuple[unknown, ...]", "set|set[unknown]",
+    "List|list[unknown]", "Dict|dict[unknown, unknown]",
+    "Tuple|tuple[unknown, ...]", "Set|set[unknown]",
+    "Iterator|unknown", "Iterable|unknown", "Sequence|unknown",
+    "memoryview|unknown", "type|unknown",
+]
+ANN_ALIAS_BASE: list[str] = [
+    "List|list", "Dict|dict", "Tuple|tuple", "Set|set", "FrozenSet|set",
+]
+ANN_GEN_ELT: list[str] = ["Generator|generator", "AsyncGenerator|generator"]
+ANN_IMP_TYS: list[str] = [
+    "deque|collections.deque", "Path|pathlib.Path", "datetime|datetime",
+    "StringIO|unknown", "BytesIO|BytesIO", "Pattern|re.Pattern",
+    "Match|re.Match", "Lock|Lock", "Queue|Queue",
+]
+ANN_ATTR_TYS: list[str] = [
+    "re.Pattern|re.Pattern", "re.Match|re.Match", "io.StringIO|unknown",
+    "io.BytesIO|BytesIO", "threading.Lock|Lock", "queue.Queue|Queue",
+    "asyncio.Lock|Lock", "collections.deque|collections.deque",
+]
+
+
+def ann_tbl_find(tbl: list[str], key: str) -> str:
+    i: int = 0
+    while i < len(tbl):
+        row: str = tbl[i]
+        p: int = row.find("|")
+        if p >= 0 and row[:p] == key:
+            return row[p + 1:]
+        i += 1
+    return ""
+
+
+def ann_split_bar(text: str) -> list[str]:
+    # 顶层 `|` 分段（尊重 [] () {} 嵌套）：联合/前向引用文本用。
+    out: list[str] = []
+    cur: str = ""
+    depth: int = 0
+    i: int = 0
+    while i < len(text):
+        c: str = text[i]
+        if c == "[" or c == "(" or c == "{":
+            depth += 1
+        elif c == "]" or c == ")" or c == "}":
+            depth -= 1
+        if c == "|" and depth == 0:
+            out.append(strip_sp_l(cur))
+            cur = ""
+        else:
+            cur += c
+        i += 1
+    out.append(strip_sp_l(cur))
+    return out
+
+
+def ann_name_ty(nm: str) -> str:
+    # 注解名字 -> stage0 类型文本；"" = 未建模（调用方 fail-closed）。
+    if nm == "int":
         return IR_INT
-    if n.kind == "LEAF" and n.head == "Name(bool)":
+    if nm == "bool":
         return IR_BOOL
-    if n.kind == "LEAF" and n.head == "Name(str)":
+    if nm == "str":
         return IR_STR
-    if n.kind == "LEAF" and n.head == "Name(float)":
+    if nm == "float":
         return IR_FLOAT
-    if n.kind == "LEAF" and n.head == "Name(bytes)":
-        return "bytes"
-    if n.kind == "LEAF" and n.head == "Name(u64)":
-        return "u64"
-    if n.kind == "LEAF" and n.head == "Name(big)":
-        return "big"
-    if n.kind == "LEAF" and n.head[0:5] == "Name(":
-        nm: str = head_args(n.head)
-        i: int = 0
-        while i < len(CLASS_TYS):
-            if CLASS_TYS[i] == nm:
-                return nm
-            i += 1
-    if n.kind == "BIN" and n.head == "Subscript":
-        if n.kids[0].kind == "LEAF" and n.kids[0].head == "Name(list)":
-            et: str = ann_ty(n.kids[1])
-            if et == IR_INT or et == IR_BOOL or et == IR_STR or et == IR_FLOAT:
-                return "list[" + et + "]"
-            # R37 prescan：list[类] / list[容器]（前端 Group.kids: list[Node] 等）。
-            if ty_is_cls(et) == 1 or ty_is_list_ty(et) == 1 or ty_is_dict_ty(et) == 1 or ty_is_tuple_ty(et) == 1:
-                return "list[" + et + "]"
-            unsup("list element type " + et)
-        if n.kids[0].kind == "LEAF" and n.kids[0].head == "Name(dict)":
-            tk: Node = n.kids[1]
-            if tk.kind != "SEQ" or tk.head != "Tuple" or len(tk.kids) != 2:
-                unsup("dict annotation shape")
-            kt: str = ann_ty(tk.kids[0])
-            vt: str = ann_ty(tk.kids[1])
-            if kt == IR_STR and (vt == IR_INT or vt == IR_BOOL or vt == IR_STR or ty_is_cls(vt) == 1):
-                return "dict[" + kt + ", " + vt + "]"
-            unsup("dict key/value type")
-        if n.kids[0].kind == "LEAF" and n.kids[0].head == "Name(tuple)":
-            # R37 prescan：tuple[...]（前端 decode_escape 返回 tuple[str, int]）。
-            tk2: Node = n.kids[1]
-            parts: list[Node] = []
-            if tk2.kind == "SEQ" and tk2.head == "Tuple":
-                parts = tk2.kids
-            else:
-                parts.append(tk2)
-            txt: str = "tuple["
-            i2: int = 0
-            while i2 < len(parts):
-                et2: str = ann_ty(parts[i2])
-                if et2 == IR_NONE:
-                    unsup("tuple element type None")
-                if i2 > 0:
-                    txt += ", "
-                txt += et2
-                i2 += 1
-            return txt + "]"
-    if n.kind == "LEAF" and n.head == "Constant(None)":
+    if nm == "None":
         return IR_NONE
+    if ty_is_cls(nm) == 1:
+        return nm
+    t: str = ann_tbl_find(ANN_BARE_TYS, nm)
+    if t != "":
+        return t
+    return ann_tbl_find(ANN_IMP_TYS, nm)
+
+
+def ann_text_ty(txt: str) -> str:
+    # 前向引用字符串注解内文本：名字 / 顶层 | 联合（stage0 实测 "Q | float"）。
+    parts: list[str] = ann_split_bar(txt)
+    if len(parts) == 1:
+        return ann_name_ty(parts[0])
+    out: str = ""
+    i: int = 0
+    while i < len(parts):
+        t: str = ann_name_ty(parts[i])
+        if t == "":
+            return ""
+        if i > 0:
+            out += " | "
+        out += t
+        i += 1
+    return out
+
+
+def ann_attr_ty(n: Node) -> str:
+    # 模块限定注解（re.Pattern 等）：模块别名经 R45 网关 alias 表解析。
+    if n.kind != "BIN" or n.head[0:11] != "Attribute(." or len(n.kids) != 1:
+        unsup("annotation " + n.head)
+    mod: str = mod_node_module(n.kids[0])
+    if mod != "":
+        nm: str = n.head[11:len(n.head) - 1]
+        t: str = ann_tbl_find(ANN_ATTR_TYS, mod + "." + nm)
+        if t != "":
+            return t
     unsup("annotation " + n.head)
+    return ""
+
+
+def ann_tuple_ty(arg: Node) -> str:
+    parts: list[Node] = []
+    if arg.kind == "SEQ" and arg.head == "Tuple":
+        parts = arg.kids
+    else:
+        parts.append(arg)
+    # tuple[int, ...]（变长 tuple）：stage0 文本 tuple[int, ...]。
+    if len(parts) == 2 and parts[1].kind == "LEAF" and parts[1].head == "Constant(Ellipsis)":
+        return "tuple[" + ann_ty(parts[0]) + ", ...]"
+    txt: str = "tuple["
+    i: int = 0
+    while i < len(parts):
+        if i > 0:
+            txt += ", "
+        txt += ann_ty(parts[i])
+        i += 1
+    return txt + "]"
+
+
+def ann_sub_ty(n: Node) -> str:
+    if len(n.kids) != 2:
+        unsup("annotation Subscript")
+    base: Node = n.kids[0]
+    arg: Node = n.kids[1]
+    if base.kind != "LEAF" or base.head[0:5] != "Name(":
+        unsup("annotation " + base.head)
+    bn: str = head_args(base.head)
+    if bn == "Optional":
+        return ann_ty(arg) + " | None"
+    if bn == "Union":
+        outer: list[Node] = []
+        if arg.kind == "SEQ" and arg.head == "Tuple":
+            outer = arg.kids
+        else:
+            outer.append(arg)
+        txt2: str = ""
+        i2: int = 0
+        while i2 < len(outer):
+            if i2 > 0:
+                txt2 += " | "
+            txt2 += ann_ty(outer[i2])
+            i2 += 1
+        return txt2
+    if bn == "Callable":
+        if arg.kind != "SEQ" or arg.head != "Tuple" or len(arg.kids) != 2:
+            unsup("annotation Callable shape")
+        pk: Node = arg.kids[0]
+        if pk.kind != "SEQ" or pk.head != "List":
+            return "unknown"  # Callable[..., R]（stage0 实测 unknown）
+        ps: list[str] = []
+        i3: int = 0
+        while i3 < len(pk.kids):
+            ps.append(ann_ty(pk.kids[i3]))
+            i3 += 1
+        return ty_func(ps, ann_ty(arg.kids[1]))
+    gen: str = ann_tbl_find(ANN_GEN_ELT, bn)
+    if gen != "":
+        if arg.kind == "SEQ" and arg.head == "Tuple" and len(arg.kids) > 0:
+            return gen + "[" + ann_ty(arg.kids[0]) + "]"
+        return gen + "[" + ann_ty(arg) + "]"
+    canon: str = bn
+    al: str = ann_tbl_find(ANN_ALIAS_BASE, bn)
+    if al != "":
+        canon = al
+    if canon == "list":
+        return "list[" + ann_ty(arg) + "]"
+    if canon == "set":
+        return "set[" + ann_ty(arg) + "]"
+    if canon == "dict":
+        if arg.kind != "SEQ" or arg.head != "Tuple" or len(arg.kids) != 2:
+            unsup("dict annotation shape")
+        return "dict[" + ann_ty(arg.kids[0]) + ", " + ann_ty(arg.kids[1]) + "]"
+    if canon == "tuple":
+        return ann_tuple_ty(arg)
+    if bn == "Future":
+        return "unknown"
+    unsup("annotation " + bn + "[...]")
+    return ""
+
+
+def ann_ty(n: Node) -> str:
+    if n.kind == "LEAF":
+        h: str = n.head
+        if h[0:5] == "Name(":
+            t: str = ann_name_ty(head_args(h))
+            if t == "":
+                unsup("annotation " + h)
+            return t
+        if h == "Constant(None)":
+            return IR_NONE
+        if h[0:9] == "Constant(":
+            # 前向引用字符串注解（PEP 563 风格）：解析字符串内文本。
+            inner: str = h[9:len(h) - 1]
+            t2: str = ann_text_ty(decode_str_inner(inner[1:len(inner) - 1]))
+            if t2 == "":
+                unsup("annotation " + h)
+            return t2
+        unsup("annotation " + h)
+    if n.kind == "BIN":
+        h2: str = n.head
+        if h2 == "Subscript":
+            return ann_sub_ty(n)
+        if h2 == "BinOp(|)":
+            return ann_ty(n.kids[0]) + " | " + ann_ty(n.kids[1])
+        if h2[0:11] == "Attribute(.":
+            return ann_attr_ty(n)
+        unsup("annotation " + h2)
+    unsup("annotation")
     return ""
 
 
@@ -639,12 +813,23 @@ def sup_ty(t: str) -> int:
         return 1
     if t == "bytes" or t == "u64" or t == "big":
         return 1
+    # R46 b02ann：complex 是 RC 堆类型（stage0 is_heap 口径），值面操作未建模，
+    # 但「只声明/传递」的签名可逐字节；用到值面时由 expr_type 分支 fail-closed。
+    if t == "complex":
+        return 1
     if ty_is_list_ty(t) == 1:
-        if sup_ty(list_inner_ty(t)) == 1:
+        li: str = list_inner_ty(t)
+        if sup_ty(li) == 1 or li == "unknown":
             return 1
         return 0
     if ty_is_tuple_ty(t) == 1:
         es: list[str] = tuple_elem_tys(t)
+        # R46 b02ann：tuple[T, ...] 变长形态（stage0 文本）解码可识别；值面
+        # 迭代/下标仍按固定元组处理，用到时由 expr_type fail-closed。
+        if len(es) == 2 and es[1] == "...":
+            if sup_ty(es[0]) == 1 or es[0] == "unknown":
+                return 1
+            return 0
         i: int = 0
         while i < len(es):
             if sup_ty(es[i]) == 0:
@@ -653,8 +838,14 @@ def sup_ty(t: str) -> int:
         return 1
     if ty_is_dict_ty(t) == 1:
         ps: list[str] = ty_split_top(t[5:len(t) - 1])
-        if len(ps) == 2 and ps[0] == IR_STR and sup_ty(ps[1]) == 1:
-            return 1
+        # R46 b02ann：键放宽到 str/int/bool（stage0 实测 dict[int, int] 合法），
+        # 值按递归 sup_ty（容器值、float/big/bytes 等）；unknown 仍 fail-closed。
+        if len(ps) == 2 and sup_ty(ps[1]) == 1:
+            if ps[0] == IR_STR or ps[0] == IR_INT or ps[0] == IR_BOOL:
+                return 1
+        if len(ps) == 2 and (ps[0] == "unknown" or ps[0] == IR_STR or ps[0] == IR_INT or ps[0] == IR_BOOL):
+            if ps[1] == "unknown" or sup_ty(ps[1]) == 1:
+                return 1
         return 0
     if ty_is_cls(t) == 1:
         return 1
@@ -839,7 +1030,9 @@ def cls_node_used_list(ns: list[Node], cname: str) -> int:
 def cls_ann_ty(n: Node, ctx: str) -> str:
     t: str = ann_ty(n)
     if sup_ty(t) == 0:
-        unsup("class member type " + t + " (" + ctx + ")")
+        # R46 b02ann：错误文本保持 "annotation " 前缀（桶归因与 ann_ty 同口径），
+        # 但明确区分「注解形状已解码、下游类型面未建模」的 fail-closed 边界。
+        unsup("annotation class member type " + t + " (" + ctx + ")")
     return t
 
 
@@ -864,5 +1057,3 @@ def attr_self_name(tg: Node) -> str:
     if b.kind == "LEAF" and b.head == "Name(self)":
         return tg.head[11:len(tg.head) - 1]
     return ""
-
-
