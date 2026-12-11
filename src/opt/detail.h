@@ -107,6 +107,11 @@ bool fuse_dict_bump(IRFunction& fn);
 // 简单菱形 if-conversion：`if cond: acc ±= 1`（then 块只有累加、else 空）压成单块，
 // 让循环体满足向量化器的「单块直线」要求。见 opt/ifconv.cpp。
 bool if_convert_accumulators(IRFunction& fn);
+// R55（PYADAMAS_PARITY_FUSE 默认开，=0 逐字节回退）：奇偶分派循环的
+// 「奇数臂 + 后续偶数步」融合 —— 奇数臂算出的值奇偶性可证为偶时，把
+// 偶数臂的除法与计数 +1 直接融进奇数臂（等价于 g++ 对 Collatz 的算法级
+// 融合，判据是纯 IR 结构 + 局部奇偶格）。见 opt/parity_fuse.cpp。
+bool parity_fuse_function(IRFunction& fn);
 bool fuse_dict_tryget(IRFunction& fn);
 void forward_global_loads(IRFunction& fn);
 // 循环内全局变量寄存器化：把全局缓存到局部槽、出口写回。入口模块里

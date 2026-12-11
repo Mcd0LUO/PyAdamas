@@ -587,6 +587,12 @@ void optimize_ir(IRModule& m, int opt_level, int loop_opt, bool inline_opt) {
     for (auto& fptr : m.funcs)
         opt_stats_run("rc_redundant_pairs", *fptr, [&] { rc_redundant_pairs(*fptr); });
 
+    // R55：奇偶分派循环的「奇数臂 + 后续偶数步」融合（PYADAMAS_PARITY_FUSE
+    // 默认开，=0 逐字节回退）。放在循环旋转之后：需要看到最终的循环形状
+    // （非旋转/旋转两种形态都匹配）；只改块内指令与一条 jump 的目标。
+    for (auto& fptr : m.funcs)
+        opt_stats_run("parity_fuse", *fptr, [&] { parity_fuse_function(*fptr); });
+
     // 静态类型已知的堆值不用走 unknown 注册表查询（槽从 unknown 升级后
     // 残留的 dec_unknown）。IR 结构判据：vreg 类型 ir_is_heap。
     for (auto& fptr : m.funcs)
