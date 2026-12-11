@@ -473,11 +473,10 @@ def analyze_func(m: Module, f: Func) -> None:
             t: str = f.slot_ty[i]
             # stage0（PYADAMAS_NO_RA=1 的按频次分配）：非堆、非浮点的标量槽
             # 全部进候选（int/bool/u64/i64/...）。
-            # R51：unknown 槽不能提升（stage0 build_slot_liveness：「unknown 槽
-            # 可能装着堆指针，GC 要靠帧记录里的栈槽地址找根」）。
-            if ty_is_unknown(t) == 1:
-                i += 1
-                continue
+            # R52 cover1：unknown 槽在 NO_RA=1 的按频次路径下 stage0 **会**提升
+            # （build_slot_liveness 的 unknown 排除只属于线性扫描；频次路径只排除
+            # 堆槽/取地址槽/handler hazard/浮点值槽）。提升后的 unknown 槽由
+            # gc_scan_registers 兜底登记。
             if ty_is_heap(t) == 0 and is_fp_ty(t) == 0 and t != "":
                 hot_s.append(i)
                 hot_n.append(score[i])

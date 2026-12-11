@@ -156,6 +156,19 @@ def pymod_is_file(p: str) -> int:
 
 
 # ── 接口提取（模块源码 AST -> 类型文本表）──────────────────────────
+def pymod_ann_other_cls(nm: str) -> str:
+    # R52 cover1：已加载模块类表里按类名（后缀匹配）找跨模块类注解名；
+    # 找不到返回空串（调用方回退 unknown）。
+    suffix: str = "." + nm
+    i: int = 0
+    while i < len(PY_CLS_KEY):
+        k: str = PY_CLS_KEY[i]
+        if len(k) > len(suffix) and k[len(k) - len(suffix):len(k)] == suffix:
+            return nm
+        i += 1
+    return ""
+
+
 def pymod_ann_ty(n: Node, mod: str) -> str:
     if n.kind == "LEAF":
         h: str = n.head
@@ -194,7 +207,16 @@ def pymod_ann_ty(n: Node, mod: str) -> str:
                 if PY_CLS_KEY[i] == key:
                     return nm
                 i += 1
+            # R52 cover1：跨模块类名的注解（tarfile 里 `-> BytesIO` 的 io.BytesIO
+            # 由模块内 from io import 引入；stage0 typecheck 解析成类名）。
+            other: str = pymod_ann_other_cls(nm)
+            if other != "":
+                return other
             return "unknown"
+        if h[0:9] == "Constant(":
+            # R52 cover1：前向引用字符串注解（class 名在函数之后定义时 stage0
+            # typecheck 按名字解析）→ 与 Name 注解同口径解析。
+            return pymod_ann_const(h, mod)
         return "unknown"
     if n.kind == "BIN" and n.head == "Subscript":
         if n.kids[0].kind != "LEAF":
@@ -231,7 +253,68 @@ def pymod_ann_ty(n: Node, mod: str) -> str:
 
 # 默认值编码：i<十进制> / f<十进制文本> / b0|b1 / s<原始串> / n(None) /
 # x=有默认值但不可字面化（调用点用默认时 fail-closed）。"" = 无默认值。
+# R52 cover1：模块常量名的默认值（tarfile.open(format=PAX_FORMAT)）按模块
+# 常量表里登记的字面量编码还原（stage0 在调用点直接内联 const.int 2）。
+PY_CUR_MOD: list[str] = []
+PY_DEFV_KEY: list[str] = []
+PY_DEFV_VAL: list[str] = []
+
+
+def pymod_defval_add(mod: str, name: str, enc: str) -> None:
+    key: str = mod + "." + name
+    i: int = 0
+    while i < len(PY_DEFV_KEY):
+        if PY_DEFV_KEY[i] == key:
+            PY_DEFV_VAL[i] = enc
+            return
+        i += 1
+    PY_DEFV_KEY.append(key)
+    PY_DEFV_VAL.append(enc)
+
+
+def pymod_defval_find(mod: str, name: str) -> str:
+    key: str = mod + "." + name
+    i: int = 0
+    while i < len(PY_DEFV_KEY):
+        if PY_DEFV_KEY[i] == key:
+            return PY_DEFV_VAL[i]
+        i += 1
+    return ""
+
+
+def pymod_scan_defvals(mod: str, st: Node) -> None:
+    # 模块级「标注/赋值 + 字面量初值」常量：登记默认值可还原的字面量编码。
+    tg: Node = st
+    vn: list[Node] = []
+    if st.kind == "LABELED" and st.head == "AnnAssign":
+        tg = grp(st, "target:")[0]
+        vals0: list[Node] = maybe_grp(st, "value:")
+        if len(vals0) == 1:
+            vn.append(vals0[0])
+    elif st.kind == "LABELED" and st.head == "Assign":
+        vals1: list[Node] = grp(st, "value:")
+        if len(vals1) == 1:
+            vn.append(vals1[0])
+        tg = grp(st, "target:")[0]
+    if len(vn) == 0:
+        return
+    if tg.kind != "LEAF" or tg.head[0:5] != "Name(":
+        return
+    enc: str = pymod_default_enc(vn[0])
+    if enc != "" and enc != "x":
+        pymod_defval_add(mod, head_args(tg.head), enc)
+
+
 def pymod_default_enc(n: Node) -> str:
+    if n.kind == "LEAF" and n.head[0:5] == "Name(":
+        # R52 cover1：默认值是模块常量名（tarfile.open(format=PAX_FORMAT)）：
+        # 模块常量表里登记过字面量初值时按同值编码（stage0 在调用点内联常量）。
+        if len(PY_CUR_MOD) > 0:
+            found: str = pymod_defval_find(PY_CUR_MOD[0], head_args(n.head))
+            if found != "":
+                return found
+        # 非字面量默认值：编码 x = 调用点用默认时 fail-closed（保持「有默认」形状）。
+        return "x"
     if n.kind == "BIN" and n.head[0:8] == "UnaryOp(":
         op: str = head_args(n.head)
         if op == "-" and len(n.kids) == 1:
@@ -427,12 +510,17 @@ def pymod_const_ty(mod: str, n: Node) -> str:
 
 
 def pymod_extract(mod: str, stmts: list[Node]) -> None:
-    # 先登记类名（注解解析用），再提取函数/常量。
+    # 先登记类名（注解解析用）与常量字面量默认值表，再提取函数/常量。
+    while len(PY_CUR_MOD) > 0:
+        PY_CUR_MOD.pop()
+    PY_CUR_MOD.append(mod)
     i: int = 0
     while i < len(stmts):
         st: Node = stmts[i]
         if st.kind == "CLASSDEF":
             pymod_add_cls(mod, head_args(st.head))
+        else:
+            pymod_scan_defvals(mod, st)
         i += 1
     # R48：模块类布局/方法表（构造签名 + vcall 槽号 + 属性/异常类）。
     pymodcls_scan(mod, stmts)

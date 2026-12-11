@@ -34,6 +34,10 @@ GROUPS = collections.OrderedDict([
               "lower_expr.py", "lower_op.py", "lower_print.py", "lower_op_method.py",
               "lower_call.py", "lower_fill.py", "lower_stmt.py", "lower_raise.py",
               "lower_stmt2.py",
+              # R52 cover1：for 迭代续接面（类 __iter__ 返回 generator/list/unknown）、
+              # unknown 可迭代 AnyIterList、list(类生成器) 物化、类 __getitem__ 下标、
+              # 模块接口前向引用字符串注解。纯新增段，顺序无依赖。
+              "lower_for_cls.py",
               # R50 with1：With 语句降级（__enter__/__exit__ 正常 + setjmp 异常路径；
               # 早退清理）。放在 lower_stmt2 之后、lower_mod 之前。
               "lower_with.py",

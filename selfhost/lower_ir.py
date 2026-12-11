@@ -550,6 +550,17 @@ def release_heap_slots(m: IrMod, f: IrFn) -> None:
     s: int = 0
     while s < len(f.slot_ty):
         ty: str = f.slot_ty[s]
+        if ty == "unknown":
+            # R52 cover1：stage0 release_slots 的 unknown 槽分支——只释放写过
+            # （slot_owned）的槽，按注册表 dec，再清零（共享 const.int 0）。
+            if s < len(f.slot_owned) and f.slot_owned[s] == 1:
+                v0: int = e_load_slot(m, f, s, ty)
+                rc_dec_unknown(m, f, v0)
+                if zero < 0:
+                    zero = e_const_int(m, f, 0)
+                e_store_slot(m, f, s, zero)
+            s += 1
+            continue
         if is_heap(ty):
             borrowed: int = 0
             k: int = 0
@@ -951,6 +962,10 @@ def container_elem_ty(ty: str) -> str:
     if ty_is_list_ty(ty) == 1 and len(ty) > 6:
         inner: str = list_inner_ty(ty)
         if ty_is_cls(inner) == 1 or ty_is_list_ty(inner) == 1 or ty_is_dict_ty(inner) == 1 or ty_is_tuple_ty(inner) == 1:
+            return inner
+        # R52 cover1：list[模块类]（TarInfo 等）的元素面（类 __iter__ 返回
+        # list[模块类] 的续接路径需要）。
+        if pymodcls_is_ty(inner) == 1:
             return inner
     return ""
 

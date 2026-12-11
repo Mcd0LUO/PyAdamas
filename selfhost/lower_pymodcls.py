@@ -280,6 +280,10 @@ def pymodcls_scan_method(ci: int, fn: Node) -> None:
         if ret == "" and mn != "__init__":
             # R49：未注解返回类型按 stage0 口径从函数体 return 处推断。
             ret = pymodcls_infer_ret(ci, fn, pnames2, params2)
+        if (ret == "" or ret == IR_NONE) and mn != "__init__":
+            # R52 cover1：含 yield 的方法 = 生成器函数，返回 generator[Y]。
+            if pymodcls_has_yield(grp(fn, "body:")) == 1:
+                ret = "generator[unknown]"
     else:
         ret = ""
     PM_M_NAME.append(mn)
@@ -554,6 +558,30 @@ def pymodcls_infer_ret(ci: int, fn: Node, pnames: list[str], ptys: list[str]) ->
     if acc == "":
         return "unknown"
     return acc
+
+
+def pymodcls_has_yield(stmts: list[Node]) -> int:
+    # 生成器方法识别（R52 cover1）：类体里含 yield 的方法在 stage0 typecheck
+    # 的返回类型是 generator[Y]（Y = 产出值 join；本子集按 unknown 建模），
+    # 而不是「无 return → None」。WeakSet.__iter__ 是 io/weakref 这类模块类
+    # 迭代协议的常见形态（`for x in ws` / `list(ws)` 依赖它）。
+    i: int = 0
+    while i < len(stmts):
+        n: Node = stmts[i]
+        if n.kind == "FUNCDEF" or n.kind == "LAMBDA":
+            i += 1
+            continue
+        if n.kind == "BIN" and (n.head == "Yield" or n.head == "YieldFrom"):
+            return 1
+        j: int = 0
+        while j < len(n.groups):
+            if pymodcls_has_yield(n.groups[j].kids) == 1:
+                return 1
+            j += 1
+        if pymodcls_has_yield(n.kids) == 1:
+            return 1
+        i += 1
+    return 0
 
 
 def pymodcls_scan_body(ci: int, st: Node) -> None:

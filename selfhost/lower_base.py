@@ -447,6 +447,9 @@ class IrFn:
         self.params: list[int] = []      # 形参槽号（按位置顺序）
         self.param_ty: list[str] = []
         self.slot_ty: list[str] = []
+        # R52 cover1：unknown 槽的「持有引用」静态标记（stage0 slot_owned）。
+        # 出口 release_slots 只释放写过的 unknown 槽（未写过的槽是 0，不能 dec）。
+        self.slot_owned: list[int] = []
         self.slot_names: list[str] = []  # 槽号 -> 名字（查表用）
         self.slot_ids: list[int] = []
         self.blocks: list[BBlk] = []
@@ -626,6 +629,12 @@ def is_heap(ty: str) -> bool:
     if ty[0:5] == "dict[" or ty == "dict":
         return True
     if ty[0:4] == "set[" or ty == "set":
+        return True
+    # R52 cover1：生成器/异步生成器是 RC 堆值（stage0 common/type.h 的
+    # traits_of(Generator).heap = true）：槽/临时栈/容器元素按堆口径。
+    if ty == "generator" or ty[0:10] == "generator[":
+        return True
+    if ty == "asyncgen" or ty[0:11] == "asyncgen[":
         return True
     if is_exc_name(ty) == 1:
         # G15：异常值（stage0 ir_is_heap：TyKind::Exception / 富异常实例）。
@@ -951,6 +960,7 @@ def fn_switch(f: IrFn, b: int) -> None:
 
 def fn_slot_new(f: IrFn, ty: str) -> int:
     f.slot_ty.append(ty)
+    f.slot_owned.append(0)
     f.slot_names.append("")
     f.slot_ids.append(len(f.slot_ty) - 1)
     return len(f.slot_ty) - 1
