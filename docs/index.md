@@ -99,6 +99,7 @@
 - **R33 仿射指针（2026-12-11）**：[arch/79-r33-affine-ptr.md](arch/79-r33-affine-ptr.md)（仿射下标强度削减 + 装载→Bin 内存操作数融合 + and_chain 真分支修复；nqueens pin 1.138→0.612、墙钟 −45.9%、Bcm −68.5%；17/19 例 asm 不变、三开关 =0 逐字节回退）
 - **R39 自举源拆分（2026-12-11）**：[arch/91-r39-split.md](arch/91-r39-split.md)（asm.py 5755→4 段、lower.py 6801→3 段，每段 ≤2440 行；显式拼接顺序契约 + 剥头逆变换 sha256 逐字节等价；canonical 309/309、IR 309/309 与拆分前一致；typecheck.py 留 R40）
 - **R41 结果（2026-12-11）**：[arch/95-r41-results.md](arch/95-r41-results.md)（⭐ **stage1-full 达成：pa 编译器编译整个 27186 行自身源码，accepted 6/6；L5 tokens/ast/check 739/739/739 + IR/asm 334/334**；stage2 首次自应用成功、第二代冒烟 segfault 待修）
+- **R42 stdlibpath（2026-12-11）**：[arch/96-r42-stdlibpath.md](arch/96-r42-stdlibpath.md)（stage0 `.pysig` 查找去掉 cwd 依赖（R38b 回归）：`sigs_dir()` 改 `pyadamas::stdlib_dir()`，从任意 cwd 编译一致、cwd 里的旧 sigs 不再影响产物；12 基准 asm 逐字节不变、difftest 738/0、full 闸门全绿）
 - **R40 结果（2026-12-11）**：[arch/94-r40-results.md](arch/94-r40-results.md)（⭐ stage1-frontend 达成（5/5 层被 pa 编译器接受）；L5 全编译器拼接基线 100%、缺口 7 项；stage2 确定性审计 19 条 + fixed-point harness 就绪）
 - **R39 结果（2026-12-11）**：[arch/93-r39-results.md](arch/93-r39-results.md)（**stage1-frontend 4/5 层被 pa 编译器接受：L3 tokens 739/739+ast 734/734**；canonical 316/316；12 基准全部 ≤0.95（bt2 binary_trees 0.85）；checkall --merge 分层）
 - **R40 stage1-frontend 收尾（2026-12-11）**：[arch/94-r40-stage1-frontend.md](arch/94-r40-stage1-frontend.md)（**L4_typecheck 被 pa 编译器接受 → stage1-frontend 达成（accepted 5/5）**：`str.split` 三形态 + `str(异常值)` + typecheck.py `parse_sig` latent bug 修复；L4 钩子 check 739/739、check_diff 872/872、canonical 318/318、e2e/io/ast 零回归）

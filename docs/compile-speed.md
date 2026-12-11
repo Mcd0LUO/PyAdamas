@@ -2572,6 +2572,13 @@ worktree `/src/luo-proj/.wt/p47-tupath`（不碰 `build/lead`），基线 = `6f9
 它们是 configure 期探测到的**系统**工具链路径，同机跨 worktree 完全相同，不造成跨
 worktree miss；且 `LD_FLAGS` 约 1.2 KB，本轮不动以缩小改动面（见 §26.6）。
 
+> **R42 补记**：上表「`src/cimport/native_sigs.h`：删『独立自测』的 `#ifndef` 回退定义」这一步实际没落地——
+> R38b 同日的热 TU 瘦身把 header inline 实现搬进 `native_sigs.cpp` 时原样带上了
+> `#ifndef PYADAMAS_STDLIB_DIR → #define "stdlib"` 回退，R39 拆 TU 又搬到 `native_sigs_parse.cpp`；
+> 宏已被收进生成 TU ⇒ 回退真的生效，`.pysig` 查找变成 `<cwd>/stdlib/sigs`（R41 发现）。R42 改为
+> `pyadamas::stdlib_dir()`（R38b 原计划的 `build_config::stdlib_dir()` 只覆盖编译期路径一层，会丢掉
+> `PYADAMAS_STDLIB`/发布布局两种回退）。细节与实测见 [arch/96-r42-stdlibpath.md](arch/96-r42-stdlibpath.md)。
+
 ### 26.3 实测（同机同窗口配对，每行注 load1）
 
 | # | 口径 | 基线 `6f96aac7` | 本轮 | 说明 |
