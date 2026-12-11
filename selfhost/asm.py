@@ -1718,7 +1718,17 @@ def f64_bits(txt: str) -> int:
         e -= 1
     expf: int = e + 1023
     if expf <= 0:
-        fail("float subnormal constant unsupported: " + txt)
+        # 子正规数：尾数 = value * 2^1074（52 位以内整数），指数位为 0。
+        # 归一化循环已把 x 推到 [1,2)，value = x * 2^e，故 x*2^(e+1074) 即尾数。
+        km: int = e + 1074
+        r: float = x
+        while km > 0:
+            r = r * 2.0
+            km -= 1
+        mant_s: int = int(r)
+        hi_s: int = (sign << 31) | (mant_s >> 32)
+        lo_s: int = mant_s & 4294967295
+        return hi_s * 4294967296 + lo_s
     if expf >= 2047:
         fail("float inf/nan constant unsupported: " + txt)
     mant: int = int((x - 1.0) * 4503599627370496.0)
@@ -1941,20 +1951,54 @@ def gen_const_float(st: EmitState, f: Func, ins: Inst) -> None:
 
 
 def gen_convert_f(st: EmitState, f: Func, ins: Inst) -> None:
-    # backend/ops_cmp.cpp gen_convert 的 float 目标；float→int 走范围检查序列，
-    # 本子集 fail-closed。
+    # backend/ops_cmp.cpp gen_convert：按目标类型分派（-O0 口径）。
     from_ty: str = f.vtypes[ins.uses[0]] if ins.uses[0] < len(f.vtypes) else ""
+    d: str = dst_mop(f, st, ins.dst)
     if ins.typ == "float":
         if is_fp_ty(from_ty) == 1:
-            move_fp(st, dst_mop(f, st, ins.dst), src_mop(f, st, ins.uses[0]))
+            move_fp(st, d, src_mop(f, st, ins.uses[0]))
             return
         sa: str = src_mop(f, st, ins.uses[0])
         if len(sa) > 0 and sa[0] == "$":
             emit2(st, "movq", sa, "%rax")
             sa = "%rax"
         emit2(st, "cvtsi2sdq", sa, "%xmm0")
-        move_fp(st, dst_mop(f, st, ins.dst), "%xmm0")
+        move_fp(st, d, "%xmm0")
         return
+    if ins.typ == "int" or ins.typ == "bool":
+        if is_fp_ty(from_ty) == 1:
+            # float→int：cvttsd2siq 撞 INT64_MIN 哨兵才进慢路径（NaN/越界 raise）。
+            sa2: str = src_mop(f, st, ins.uses[0])
+            emit2(st, "cvttsd2siq", sa2, "%rax")
+            ok: int = st.lc[0]
+            st.lc[0] += 1
+            nanp: int = st.lc[0]
+            st.lc[0] += 1
+            emit1(st, "movabsq", "$0x8000000000000000, %rcx")
+            emit2(st, "cmpq", "%rcx", "%rax")
+            emit1(st, "jne", ".Lf2iok_" + str(ok))
+            move_fp(st, "%xmm0", sa2)
+            emit1(st, "cvtsi2sdq", "%rcx, %xmm1")
+            emit2(st, "ucomisd", "%xmm1", "%xmm0")
+            emit1(st, "jp", ".Lf2inan_" + str(nanp))
+            emit1(st, "je", ".Lf2iok_" + str(ok))
+            emit(st, ".Lf2inan_" + str(nanp) + ":")
+            emit1(st, "call", "pa_int_from_f64_check")
+            emit(st, ".Lf2iok_" + str(ok) + ":")
+            emit2(st, "movq", "%rax", d)
+            return
+        # 非浮点源（bool→int）：机器字直通。
+        emit2(st, "movq", src_mop(f, st, ins.uses[0]), "%rax")
+        emit2(st, "movq", "%rax", d)
+        return
+    if ins.typ == "str":
+        if is_fp_ty(from_ty) == 1:
+            move_fp(st, "%xmm0", src_mop(f, st, ins.uses[0]))
+            emit1(st, "call", "pa_str_from_f64")
+            if d != "%rax":
+                emit2(st, "movq", "%rax", d)
+            return
+        fail("unsupported convert to str: " + ins.text)
     fail("unsupported convert target: " + ins.text)
 
 
@@ -2488,22 +2532,60 @@ def gen_bin(st: EmitState, f: Func, ins: Inst) -> None:
     if ins.typ == "float":
         # backend/ops.cpp gen_bin_fp（-O0 通用路径）：xmm0 装左操作数，
         # 右操作数是内存操作数；结果 move_fp 落到目标槽。
-        mn: str = ""
-        if bop == BIN_ADD:
-            mn = "addsd"
-        elif bop == BIN_SUB:
-            mn = "subsd"
-        elif bop == BIN_MUL:
-            mn = "mulsd"
-        elif bop == BIN_DIV:
-            mn = "divsd"
-        else:
-            fail("unsupported float binop: " + ins.text)
         if sa[0:1] == "$":
             fail("float binop with immediate operand: " + ins.text)
-        move_fp(st, "%xmm0", sa)
-        emit2(st, mn, sb, "%xmm0")
-        move_fp(st, d, "%xmm0")
+        if bop == BIN_ADD or bop == BIN_SUB or bop == BIN_MUL or bop == BIN_DIV:
+            mn: str = "addsd"
+            if bop == BIN_SUB:
+                mn = "subsd"
+            elif bop == BIN_MUL:
+                mn = "mulsd"
+            elif bop == BIN_DIV:
+                mn = "divsd"
+            move_fp(st, "%xmm0", sa)
+            emit2(st, mn, sb, "%xmm0")
+            move_fp(st, d, "%xmm0")
+            return
+        if bop == BIN_FLOORDIV:
+            move_fp(st, "%xmm0", sa)
+            emit2(st, "divsd", sb, "%xmm0")
+            emit1(st, "call", "floor")
+            move_fp(st, d, "%xmm0")
+            return
+        if bop == BIN_MOD:
+            move_fp(st, "%xmm0", sa)
+            emit2(st, "movsd", sb, "%xmm1")
+            emit1(st, "call", "fmod")
+            emit2(st, "movsd", sb, "%xmm1")
+            emit1(st, "xorpd", "%xmm2, %xmm2")
+            emit2(st, "ucomisd", "%xmm2", "%xmm0")
+            done: int = st.lc[0]
+            st.lc[0] += 1
+            nz: int = st.lc[0]
+            st.lc[0] += 1
+            emit1(st, "jp", ".Lfmod_" + str(done))
+            emit1(st, "jne", ".Lfmodnz_" + str(nz))
+            emit2(st, "movq", "%xmm1", "%rdx")
+            emit1(st, "movabsq", "$0x8000000000000000, %rax")
+            emit2(st, "andq", "%rdx", "%rax")
+            emit2(st, "movq", "%rax", "%xmm0")
+            emit1(st, "jmp", ".Lfmod_" + str(done))
+            emit(st, ".Lfmodnz_" + str(nz) + ":")
+            emit2(st, "movq", "%xmm0", "%rax")
+            emit2(st, "movq", "%xmm1", "%rdx")
+            emit2(st, "xorq", "%rdx", "%rax")
+            emit1(st, "jns", ".Lfmod_" + str(done))
+            emit2(st, "addsd", "%xmm1", "%xmm0")
+            emit(st, ".Lfmod_" + str(done) + ":")
+            move_fp(st, d, "%xmm0")
+            return
+        if bop == BIN_POW:
+            move_fp(st, "%xmm0", sa)
+            emit2(st, "movsd", sb, "%xmm1")
+            emit1(st, "call", "pow")
+            move_fp(st, d, "%xmm0")
+            return
+        fail("unsupported float binop: " + ins.text)
         return
     if ins.typ == "str" or ins.typ == "bytes":
         # backend/ops.cpp gen_bin：字符串只有 +（拼接），走 pa_str_concat。
@@ -2620,6 +2702,16 @@ def gen_cmp_branch(st: EmitState, f: Func, ins: Inst, br: Inst) -> None:
 
 def gen_branch(st: EmitState, f: Func, ins: Inst) -> None:
     sa: str = src_mop(f, st, ins.uses[0])
+    aty: str = f.vtypes[ins.uses[0]] if ins.uses[0] < len(f.vtypes) else ""
+    if is_fp_ty(aty) == 1:
+        # backend/block.cpp gen_branch 的 float 路径：0.0 为假，NaN 为真。
+        emit2(st, "movsd", sa, "%xmm0")
+        emit1(st, "xorpd", "%xmm1, %xmm1")
+        emit2(st, "ucomisd", "%xmm1", "%xmm0")
+        emit1(st, "jne", block_label(f.idx, ins.tgt))
+        emit1(st, "jp", block_label(f.idx, ins.tgt))
+        emit1(st, "jmp", block_label(f.idx, ins.tgt2))
+        return
     if len(sa) > 0 and sa[0] == "$":
         v: int = int(sa[1:])
         if v != 0:
@@ -2864,6 +2956,31 @@ def gen_call_rt(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         emit2(st, "movsd", src_mop(f, st, ins.uses[0]), "%xmm0")
         emit1(st, "call", ins.rt)
         return
+    if ins.rt == "pa_fmt_f64":
+        # backend GenRtF1I1：实参 0 是 double（xmm0），实参 1 是 spec 串（%rdi）。
+        emit2(st, "movsd", src_mop(f, st, ins.uses[0]), "%xmm0")
+        emit2(st, "movq", src_mop(f, st, ins.uses[1]), ARG_REGS[0])
+        emit1(st, "call", ins.rt)
+        if ins.dst >= 0 and f.use_count[ins.dst] > 0:
+            df: str = dst_mop(f, st, ins.dst)
+            if df != "%rax":
+                emit2(st, "movq", "%rax", df)
+        return
+    if ins.rt == "pa_math_fabs":
+        # backend GenRtF1：单 double 实参，返回值在 %xmm0。
+        emit2(st, "movsd", src_mop(f, st, ins.uses[0]), "%xmm0")
+        emit1(st, "call", ins.rt)
+        if ins.dst >= 0 and f.use_count[ins.dst] > 0:
+            move_fp(st, dst_mop(f, st, ins.dst), "%xmm0")
+        return
+    if ins.rt == "pa_round_f64":
+        # backend GenRtF1I1：实参 0 是 double（xmm0），实参 1 是 ndigits（%rdi）。
+        emit2(st, "movsd", src_mop(f, st, ins.uses[0]), "%xmm0")
+        emit2(st, "movq", src_mop(f, st, ins.uses[1]), ARG_REGS[0])
+        emit1(st, "call", ins.rt)
+        if ins.dst >= 0 and f.use_count[ins.dst] > 0:
+            move_fp(st, dst_mop(f, st, ins.dst), "%xmm0")
+        return
     if is_print_rt(ins.rt) == 1 or rt_is_generic(ins.rt) == 1:
         i: int = 0
         while i < len(ins.uses):
@@ -2873,7 +2990,10 @@ def gen_call_rt(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         if ins.dst >= 0:
             if f.use_count[ins.dst] > 0:
                 d: str = dst_mop(f, st, ins.dst)
-                if d != "%rax":
+                dty: str = f.vtypes[ins.dst] if ins.dst < len(f.vtypes) else ""
+                if is_fp_ty(dty) == 1:
+                    move_fp(st, d, "%xmm0")
+                elif d != "%rax":
                     emit2(st, "movq", "%rax", d)
         return
     fail("unsupported call.rt: " + ins.rt)
@@ -2900,11 +3020,15 @@ def gen_list_new(st: EmitState, f: Func, ins: Inst) -> None:
         hk: int = kind
         if kind != 0 and kind != 1:
             hk = 2
-            et: int = ty_class(f.vtypes[ins.uses[i]]) if ins.uses[i] < len(f.vtypes) else -1
-            if et == 1:
-                hk = 1
-            elif et == 0:
-                hk = 0
+            vt: str = f.vtypes[ins.uses[i]] if ins.uses[i] < len(f.vtypes) else ""
+            if vt == "float":
+                hk = 4
+            elif vt != "":
+                et: int = ty_class(vt)
+                if et == 1:
+                    hk = 1
+                elif et == 0:
+                    hk = 0
         emit2(st, "movq", d, ARG_REGS[0])
         emit2(st, "movq", src_mop(f, st, ins.uses[i]), ARG_REGS[1])
         emit2(st, "movq", "$" + str(hk), ARG_REGS[2])
@@ -3863,6 +3987,157 @@ def emit_class_dtors(m: Module, st: EmitState) -> None:
         i += 1
 
 
+def shim_any_fp(f: Func) -> int:
+    # backend/block_shim.cpp emit_closure_shim 的 any_fp：返回或任一形参是 float。
+    if is_fp_ty(f.ret) == 1:
+        return 1
+    i: int = 0
+    while i < len(f.params):
+        if is_fp_ty(f.params[i].ty) == 1:
+            return 1
+        i += 1
+    return 0
+
+
+def emit_closure_shim(st: EmitState, f: Func, fi: int) -> None:
+    # backend/block_shim.cpp emit_closure_shim：签名无浮点时尾跳快路径；
+    # 含浮点（形参或返回）走慢路径，按真实 ABI 重排实参/返回值。
+    emit(st, "\t.Lshim" + str(fi) + ":")
+    emit(st, "\t.cfi_startproc")
+    if shim_any_fp(f) == 0:
+        emit(st, "\tmovq %fs:pa_dyn_ret_f64@tpoff, %rax")
+        emit(st, "\tmovq $0, %fs:pa_dyn_ret_f64@tpoff")
+        emit(st, "\ttestq %rax, %rax")
+        emit(st, "\tjne .Lshimfastf64" + str(fi))
+        emit(st, "\tjmp .Lf" + str(fi))
+        emit(st, "\t.Lshimfastf64" + str(fi) + ":")
+        emit(st, "\tsubq $8, %rsp")
+        emit(st, "\t.cfi_def_cfa_offset 16")
+        emit(st, "\tcall .Lf" + str(fi))
+        emit(st, "\tmovq %rax, %rdi")
+        emit(st, "\tcall pa_any_to_f64")
+        emit(st, "\tmovq %xmm0, %rax")
+        emit(st, "\taddq $8, %rsp")
+        emit(st, "\t.cfi_def_cfa_offset 8")
+        emit(st, "\t.cfi_endproc")
+        emit(st, "\tret")
+        return
+    n: int = len(f.params)
+    ptypes: list[str] = []
+    ip: int = 0
+    while ip < n:
+        ptypes.append(f.params[ip].ty)
+        ip += 1
+    locs: list[list[int]] = classify_args(ptypes)
+    nstack: int = 0
+    i1: int = 0
+    while i1 < n:
+        if locs[i1][2] >= 0:
+            nstack += 1
+        i1 += 1
+    spill: int = 8 * n
+    stack_bytes: int = 8 * nstack
+    tmp: int = ((spill + stack_bytes + 15) // 16) * 16
+    while ((8 - tmp + spill) % 16) != 0:
+        tmp += 8
+    tmp += 32
+    fpad: int = (16 - ((8 - tmp) % 16)) % 16
+    emit(st, "\tsubq $" + str(tmp) + ", %rsp")
+    emit(st, "\t.cfi_def_cfa_offset " + str(8 + tmp))
+    emit2(st, "movq", "%r10", str(tmp - 24) + "(%rsp)")
+    emit2(st, "movq", "%fs:pa_dyn_argbox@tpoff", "%rax")
+    emit2(st, "movq", "%rax", str(tmp - 16) + "(%rsp)")
+    emit(st, "\tmovq $0, %fs:pa_dyn_argbox@tpoff")
+    emit2(st, "movq", "%fs:pa_dyn_boxret@tpoff", "%rax")
+    emit2(st, "movq", "%rax", str(tmp - 8) + "(%rsp)")
+    emit(st, "\tmovq $0, %fs:pa_dyn_boxret@tpoff")
+    emit2(st, "movq", "%fs:pa_dyn_ret_f64@tpoff", "%rax")
+    emit2(st, "movq", "%rax", str(tmp - 32) + "(%rsp)")
+    emit(st, "\tmovq $0, %fs:pa_dyn_ret_f64@tpoff")
+    i2: int = 0
+    while i2 < n:
+        if i2 < len(ARG_REGS):
+            emit2(st, "movq", ARG_REGS[i2], str(8 * i2) + "(%rsp)")
+        else:
+            emit2(st, "movq", str(tmp + 8 + 8 * (i2 - len(ARG_REGS))) + "(%rsp)", "%rax")
+            emit2(st, "movq", "%rax", str(8 * i2) + "(%rsp)")
+        i2 += 1
+    any_fp_arg: int = 0
+    i3: int = 0
+    while i3 < n:
+        if locs[i3][0] == 1:
+            any_fp_arg = 1
+        i3 += 1
+    if any_fp_arg == 1:
+        emit(st, "\tmovq " + str(tmp - 16) + "(%rsp), %rax")
+        emit(st, "\ttestq %rax, %rax")
+        emit(st, "\tje .Lshimskip" + str(fi))
+        if fpad > 0:
+            emit(st, "\tsubq $" + str(fpad) + ", %rsp")
+        i4: int = 0
+        while i4 < n:
+            if locs[i4][0] == 1:
+                emit(st, "\tmovq " + str(fpad + 8 * i4) + "(%rsp), %rdi")
+                emit(st, "\tcall pa_dyn_unbox_f64")
+                emit(st, "\tmovsd %xmm0, " + str(fpad + 8 * i4) + "(%rsp)")
+            i4 += 1
+        if fpad > 0:
+            emit(st, "\taddq $" + str(fpad) + ", %rsp")
+        emit(st, "\t.Lshimskip" + str(fi) + ":")
+    emit(st, "\tmovq " + str(tmp - 24) + "(%rsp), %r10")
+    sslot: int = 0
+    i5: int = 0
+    while i5 < n:
+        fp: int = locs[i5][0]
+        reg: int = locs[i5][1]
+        off: int = locs[i5][2]
+        if off >= 0:
+            emit(st, "\tmovq " + str(8 * i5) + "(%rsp), %rax")
+            emit(st, "\tmovq %rax, " + str(spill + 8 * sslot) + "(%rsp)")
+            sslot += 1
+        elif fp == 1:
+            emit(st, "\tmovsd " + str(8 * i5) + "(%rsp), %xmm" + str(reg))
+        else:
+            emit(st, "\tmovq " + str(8 * i5) + "(%rsp), " + ARG_REGS[reg])
+        i5 += 1
+    if spill > 0:
+        emit(st, "\taddq $" + str(spill) + ", %rsp")
+        emit(st, "\t.cfi_def_cfa_offset " + str(8 + tmp - spill))
+    emit(st, "\tcall .Lf" + str(fi))
+    if spill > 0:
+        emit(st, "\tsubq $" + str(spill) + ", %rsp")
+        emit(st, "\t.cfi_def_cfa_offset " + str(8 + tmp))
+    if is_fp_ty(f.ret) == 1:
+        emit(st, "\tmovq " + str(tmp - 8) + "(%rsp), %r10")
+        emit(st, "\ttestq %r10, %r10")
+        emit(st, "\tje .Lshimraw" + str(fi))
+        if fpad > 0:
+            emit(st, "\tsubq $" + str(fpad) + ", %rsp")
+        emit(st, "\tcall pa_any_from_f64")
+        if fpad > 0:
+            emit(st, "\taddq $" + str(fpad) + ", %rsp")
+        emit(st, "\tjmp .Lshimdone" + str(fi))
+        emit(st, "\t.Lshimraw" + str(fi) + ":")
+        emit(st, "\tmovq %xmm0, %rax")
+        emit(st, "\t.Lshimdone" + str(fi) + ":")
+    else:
+        emit(st, "\tmovq " + str(tmp - 32) + "(%rsp), %r10")
+        emit(st, "\ttestq %r10, %r10")
+        emit(st, "\tje .Lshimrawret" + str(fi))
+        emit(st, "\tmovq %rax, %rdi")
+        if fpad > 0:
+            emit(st, "\tsubq $" + str(fpad) + ", %rsp")
+        emit(st, "\tcall pa_any_to_f64")
+        if fpad > 0:
+            emit(st, "\taddq $" + str(fpad) + ", %rsp")
+        emit(st, "\tmovq %xmm0, %rax")
+        emit(st, "\t.Lshimrawret" + str(fi) + ":")
+    emit(st, "\taddq $" + str(tmp) + ", %rsp")
+    emit(st, "\t.cfi_def_cfa_offset 8")
+    emit(st, "\tret")
+    emit(st, "\t.cfi_endproc")
+
+
 def emit_module(m: Module) -> list[str]:
     st: EmitState = EmitState(0)
     path: str = m.srcpath
@@ -3950,24 +4225,7 @@ def emit_module(m: Module) -> list[str]:
         emit_func(st, m, f)
     i = 0
     while i < len(m.funcs):
-        emit(st, "\t.Lshim" + str(i) + ":")
-        emit(st, "\t.cfi_startproc")
-        emit(st, "\tmovq %fs:pa_dyn_ret_f64@tpoff, %rax")
-        emit(st, "\tmovq $0, %fs:pa_dyn_ret_f64@tpoff")
-        emit(st, "\ttestq %rax, %rax")
-        emit(st, "\tjne .Lshimfastf64" + str(i))
-        emit(st, "\tjmp .Lf" + str(i))
-        emit(st, "\t.Lshimfastf64" + str(i) + ":")
-        emit(st, "\tsubq $8, %rsp")
-        emit(st, "\t.cfi_def_cfa_offset 16")
-        emit(st, "\tcall .Lf" + str(i))
-        emit(st, "\tmovq %rax, %rdi")
-        emit(st, "\tcall pa_any_to_f64")
-        emit(st, "\tmovq %xmm0, %rax")
-        emit(st, "\taddq $8, %rsp")
-        emit(st, "\t.cfi_def_cfa_offset 8")
-        emit(st, "\t.cfi_endproc")
-        emit(st, "\tret")
+        emit_closure_shim(st, m.funcs[i], i)
         i += 1
     emit(st, "\t.section .data.rel.ro,\"aw\",@progbits")
     emit(st, "\t.align 8")

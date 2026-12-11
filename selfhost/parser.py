@@ -74,6 +74,9 @@ class Node:
         # 重新 lex 后做模式语义检查）。dump_node 不读，ast 输出仍逐字节一致。
         self.patterns = []
         self.pat_lines = []
+        # R36：float 字面量的全精度十进制文本（17 位有效数字，可精确回转）。
+        # dump_node 不读，ast 输出不变；canonical lower 需要它生成 const.float。
+        self.ftext = ''
 
 class ArgRec:
     name: str
@@ -2314,6 +2317,8 @@ class Parser:
             # labels 标记 float 字面量：dump 的 LEAF 分支不读 labels，ast 输出不变；
             # 但 %.6g 会把 0.0 打成 '0'，自举 typecheck 需要这个标记区分 int/float。
             fnode.labels.append('float')
+            # const.float 需要全精度：%.6g 只有 6 位，存一份可回转的 17 位文本。
+            fnode.ftext = format(t4.fval, '.17e')
             return fnode
         if k == 'COMPLEX':
             t5: Tok = self.adv()
