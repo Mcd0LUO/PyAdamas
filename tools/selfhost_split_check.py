@@ -79,7 +79,7 @@ POST_SPLIT_EDITS = {
     "lower": ("R45 gateway + R46 pymod: lower_native.py + lower_pymod.py（纯 Python"
                "模块编译管线）接入 lower_mod/expr/call/ir；R48 P0: except-as "
                "unknown 全局/for-range 水位/空 list 洞细化/list[unknown] coerce",
-               "281a033019b1381f"),
+               "db40ae725dad3b24"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module

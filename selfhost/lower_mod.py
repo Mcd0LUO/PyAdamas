@@ -273,6 +273,14 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             vals: list[Node] = maybe_grp(n, "value:")
             if len(vals) == 0:
                 return
+            # R48 P0：裸 `x: list = []` 的注解没有元素类型，但 stage0 typecheck
+            # 会按使用点把洞细化（x.append(1) → list[int]），lowering 按**细化后**
+            # 的目标类型建表。目标当前类型已是具体 list[T] 时优先用它。
+            if is_empty_list_lit(vals[0]) == 1 and ty[0:5] == "list[" and ty[5:len(ty) - 1] == "unknown":
+                tgw: Node = grp(n, "target:")[0]
+                want1: str = target_want_ty(m, env, f, tgw)
+                if want1[0:5] == "list[" and want1[5:len(want1) - 1] != "unknown":
+                    ty = want1
             v: int = -1
             vty0: str = ""
             exp0: str = m.expect
