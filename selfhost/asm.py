@@ -94,6 +94,10 @@ class Func:
         # ── 分析结果 ──
         self.nv: int = 0
         self.vtypes: list[str] = []
+        # R37 G12：const.str vreg 的字面量文本与 UTF-8 字节长度（-1 = 非 const.str）。
+        # 用于 backend/ops_cmp.cpp cmp_strconst_operand 的字面量特化判据。
+        self.cstr_txt: list[str] = []
+        self.cstr_len: list[int] = []
         self.use_count: list[int] = []
         self.cross_block: list[int] = []
         self.def_count: list[int] = []
@@ -458,9 +462,14 @@ def parse_params(txt: str) -> list[Param]:
     cur: str = ""
     parts: list[str] = []
     i: int = 0
+    depth: int = 0
     while i < len(txt):
         c: str = txt[i]
-        if c == ",":
+        if c == "[":
+            depth += 1
+        elif c == "]":
+            depth -= 1
+        if c == "," and depth == 0:
             parts.append(cur)
             cur = ""
         else:
@@ -485,6 +494,9 @@ CMP_NAMES: list[str] = ["lt", "le", "gt", "ge", "eq", "ne"]
 CMP_JCC: list[str] = ["jl", "jle", "jg", "jge", "je", "jne"]
 CMP_INV: list[str] = ["jge", "jg", "jle", "jl", "jne", "je"]
 CMP_SETCC: list[str] = ["setl", "setle", "setg", "setge", "sete", "setne"]
+# G9：u64 比较走无符号条件码（stage0 TyKind::U64 的 gen_cmp）。
+CMP_SETCC_U: list[str] = ["setb", "setbe", "seta", "setae", "sete", "setne"]
+CMP_JCC_U: list[str] = ["jb", "jbe", "ja", "jae", "je", "jne"]
 
 
 def cmp_kind(op: str) -> int:
@@ -666,9 +678,12 @@ def parse_inst(raw: str, typ: str, line: int) -> Inst:
         if i3 >= 0:
             argtxt2 = argtxt2[:i3]
         uses = parse_call_args(argtxt2)
-    elif op[0:8] == "list.new":
-        # "%N = list.new{%a, %b, ...}"（空表 "list.new{}"）。
-        op = "list.new"
+    elif op[0:8] == "list.new" or op[0:9] == "tuple.new":
+        # "%N = list.new{%a, %b, ...}" / "tuple.new{...}"（空表 "{}"）。
+        if op[0:9] == "tuple.new":
+            op = "tuple.new"
+        else:
+            op = "list.new"
         r3: str = rest
         lb2: int = find_sub(r3, "{")
         rb2: int = find_sub(r3, "}")
@@ -680,8 +695,8 @@ def parse_inst(raw: str, typ: str, line: int) -> Inst:
             parts: list[str] = inner.split(",")
             for p in parts:
                 uses.append(parse_vreg(strip_ws(p)))
-    elif op == "index.get":
-        # "%N = index.get %base[%idx]"
+    elif op == "index.get" or op == "index.get.unchecked":
+        # "%N = index.get[.unchecked] %base[%idx]"
         t3: str = toks[1]
         lb3: int = find_sub(t3, "[")
         rb3: int = find_sub(t3, "]")
@@ -862,15 +877,46 @@ def parse_ir(path: str) -> Module:
                 st = st[1:]
             if st == "slots:" or len(st) > 6 and st[0:6] == "slots:":
                 rest3: str = st[6:]
-                spt: list[str] = split_ws(rest3)
-                for item in spt:
-                    c: int = find_sub(item, "=")
-                    if c < 0:
-                        fail("bad slot decl: " + item)
-                    ss: int = int(item[1:c])
+                # 类型里可能含空格（tuple[int, int] / func(...) -> int）：
+                # 按 "s<digits>=" 的声明边界切，不按空白切。
+                si: int = 0
+                sn: int = len(rest3)
+                while si < sn:
+                    while si < sn and rest3[si] == " ":
+                        si += 1
+                    if si >= sn:
+                        break
+                    if rest3[si] != "s":
+                        fail("bad slot decl at: " + rest3[si:])
+                    sj: int = si + 1
+                    while sj < sn and rest3[sj] >= "0" and rest3[sj] <= "9":
+                        sj += 1
+                    if sj >= sn or rest3[sj] != "=":
+                        fail("bad slot decl: " + rest3[si:])
+                    ss: int = int(rest3[si + 1:sj])
                     if len(slot_ty) != ss:
-                        fail("non-contiguous slot decl: " + item)
-                    slot_ty.append(item[c + 1:])
+                        fail("non-contiguous slot decl: " + rest3[si:sj])
+                    sj += 1
+                    depth: int = 0
+                    sk: int = sj
+                    while sk < sn:
+                        ch: int = ord(rest3[sk])
+                        if rest3[sk] == "[":
+                            depth += 1
+                        elif rest3[sk] == "]":
+                            depth -= 1
+                        if depth == 0 and rest3[sk] == " ":
+                            # 下一个 "s<digits>=" 是下一条声明
+                            sm: int = sk + 1
+                            if sm < sn and rest3[sm] == "s":
+                                se: int = sm + 1
+                                while se < sn and rest3[se] >= "0" and rest3[se] <= "9":
+                                    se += 1
+                                if se < sn and rest3[se] == "=":
+                                    break
+                        sk += 1
+                    slot_ty.append(rest3[sj:sk])
+                    si = sk
             else:
                 fail("expected slots line: " + sl)
             i += 1
@@ -1073,7 +1119,7 @@ def inst_uses(ins: Inst) -> list[int]:
     return ins.uses
 
 
-def analyze_func(f: Func) -> None:
+def analyze_func(m: Module, f: Func) -> None:
     nv: int = 0
     for bb in f.blocks:
         for ins in bb.insts:
@@ -1083,6 +1129,22 @@ def analyze_func(f: Func) -> None:
                 if u > nv - 1:
                     nv = u + 1
     f.nv = nv
+    # R37 G12：const.str vreg 表（backend/regalloc.cpp vreg_const_str_ 的 -O0 子集）
+    ctxt: list[str] = []
+    clen: list[int] = []
+    i0: int = 0
+    while i0 < nv:
+        ctxt.append("")
+        clen.append(-1)
+        i0 += 1
+    for bb in f.blocks:
+        for ins in bb.insts:
+            if ins.op == "const.str" and ins.dst >= 0 and ins.dst < nv:
+                lit: str = m.strings[ins.sidx]
+                ctxt[ins.dst] = lit
+                clen[ins.dst] = len(u_utf8(lit))
+    f.cstr_txt = ctxt
+    f.cstr_len = clen
     vt: list[str] = []
     use_count: list[int] = zero_list(nv)
     def_pos: list[int] = neg_list(nv)
@@ -1445,7 +1507,9 @@ def analyze_func(f: Func) -> None:
     while i < f.n_named:
         if score[i] > 0:
             t: str = f.slot_ty[i]
-            if t == "int" or t == "bool":
+            # stage0（PYADAMAS_NO_RA=1 的按频次分配）：非堆、非浮点的标量槽
+            # 全部进候选（int/bool/u64/i64/...）。
+            if ty_is_heap(t) == 0 and is_fp_ty(t) == 0 and t != "":
                 hot_s.append(i)
                 hot_n.append(score[i])
         i += 1
@@ -1807,6 +1871,61 @@ def ty_strip_optional(t: str) -> str:
     return t
 
 
+def ty_split_top_l(inner: str) -> list[str]:
+    out: list[str] = []
+    cur: str = ""
+    depth: int = 0
+    i: int = 0
+    while i < len(inner):
+        c: str = inner[i]
+        if c == "[":
+            depth += 1
+        elif c == "]":
+            depth -= 1
+        if c == "," and depth == 0:
+            out.append(strip_ws(cur))
+            cur = ""
+        else:
+            cur += c
+        i += 1
+    out.append(strip_ws(cur))
+    return out
+
+
+def tuple_owner_kind(ty: str) -> int:
+    # lower 的 list_kind(tuple[...])：0 全非堆 / 1 全堆 / 2 混合(含 unknown) /
+    # 3 空(未定) / 4 全 float。IR dump 不带 imm，asm 侧按类型重建。
+    if ty == "tuple":
+        return 3
+    if len(ty) <= 7 or ty[0:6] != "tuple[" or ty[len(ty) - 1] != "]":
+        fail("bad tuple type: " + ty)
+    es: list[str] = ty_split_top_l(ty[6:len(ty) - 1])
+    if len(es) == 1 and es[0] == "":
+        return 3
+    nh: int = 0
+    nn: int = 0
+    nf: int = 0
+    i: int = 0
+    while i < len(es):
+        e: str = ty_strip_optional(es[i])
+        if e == "" or e == "unknown":
+            return 2
+        if e == "float":
+            nf += 1
+        elif ty_is_heap(e) == 1:
+            nh += 1
+        else:
+            nn += 1
+        i += 1
+    if nf == len(es):
+        return 4
+    if nh == len(es):
+        return 1
+    if nn == len(es):
+        return 0
+    return 2
+
+
 def ty_is_heap(t: str) -> int:
     t2: str = ty_strip_optional(t)
     if t2 == "str" or t2 == "bytes" or t2 == "func" or t2 == "big" or t2 == "complex":
@@ -1997,6 +2116,11 @@ def gen_convert_f(st: EmitState, f: Func, ins: Inst) -> None:
             sa = "%rax"
         emit2(st, "cvtsi2sdq", sa, "%xmm0")
         move_fp(st, d, "%xmm0")
+        return
+    if ins.typ == "u64" or ins.typ == "i64" or ins.typ == "i32" or ins.typ == "i8" or ins.typ == "i16":
+        # G9：整型域 convert（u64 与 i64 同机器字直通）。
+        emit2(st, "movq", src_mop(f, st, ins.uses[0]), "%rax")
+        emit2(st, "movq", "%rax", d)
         return
     if ins.typ == "int" or ins.typ == "bool":
         if is_fp_ty(from_ty) == 1:
@@ -2710,26 +2834,258 @@ def cmp_compare(st: EmitState, f: Func, ins: Inst) -> None:
         emit2(st, "cmpq", sb, "%rax")
 
 
+# ── R37 G12：str 比较（backend/ops_cmp.cpp gen_cmp 的 str/bytes 路径）──
+def cmp_strconst_operand(f: Func, ins: Inst) -> list[int]:
+    # 一侧是编译期 str 字面量且 UTF-8 字节数 <= 8（PYADAMAS_CMP_STRCONST 默认开）：
+    # 返回 [x_vreg, c_vreg, byte_len]；不特化返回空表。只认 Eq/Ne（顺序比较不做
+    # 内容立即数展开）。
+    if ins.ival != 4 and ins.ival != 5:
+        return []
+    ib: int = -1
+    ia: int = -1
+    if ins.uses[1] < len(f.cstr_len):
+        ib = f.cstr_len[ins.uses[1]]
+    if ins.uses[0] < len(f.cstr_len):
+        ia = f.cstr_len[ins.uses[0]]
+    x: int = -1
+    c: int = -1
+    n: int = -1
+    if ib >= 0:
+        x = ins.uses[0]
+        c = ins.uses[1]
+        n = ib
+    elif ia >= 0:
+        x = ins.uses[1]
+        c = ins.uses[0]
+        n = ia
+    else:
+        return []
+    if n > 8:
+        return []
+    r: list[int] = []
+    r.append(x)
+    r.append(c)
+    r.append(n)
+    return r
+
+
+def gen_cmp_str(st: EmitState, f: Func, ins: Inst) -> None:
+    # str/bytes 的 Eq/Ne：同对象指针快路径 + 单字节内容快路径 + pa_str_eq 慢路；
+    # 一侧是 <=8 字节字面量时走 CMP_STRCONST 立即数特化。顺序比较走 pa_str_cmp。
+    eq: int = 0
+    if ins.ival == 4:
+        eq = 1
+    d: str = dst_mop(f, st, ins.dst)
+    if ins.ival == 4 or ins.ival == 5:
+        same: str = fresh_label(st, "streq")
+        done: str = fresh_label(st, "streqd")
+        sc: list[int] = cmp_strconst_operand(f, ins)
+        if len(sc) == 3:
+            n: int = sc[2]
+            data: list[int] = u_utf8(f.cstr_txt[sc[1]])
+            sc_done: str = fresh_label(st, "scdone")
+            sc_slow: str = fresh_label(st, "scslow")
+            sc_ne: str = fresh_label(st, "scne")
+            emit2(st, "movq", src_mop(f, st, sc[0]), "%rdi")
+            emit2(st, "cmpq", "$" + str(n), "8(%rdi)")
+            emit1(st, "jne", sc_slow)
+            if n > 0:
+                emit2(st, "movq", "24(%rdi)", "%r10")
+                k: int = 0
+                while k + 1 < n:
+                    emit2(st, "cmpb", "$" + str(data[k]), str(k) + "(%r10)")
+                    emit1(st, "jne", sc_ne)
+                    k += 1
+                emit2(st, "cmpb", "$" + str(data[n - 1]), str(n - 1) + "(%r10)")
+                if eq == 1:
+                    emit1(st, "sete", "%al")
+                else:
+                    emit1(st, "setne", "%al")
+                emit2(st, "movzbq", "%al", "%rax")
+                emit1(st, "jmp", sc_done)
+                emit(st, sc_ne + ":")
+                if eq == 1:
+                    emit2(st, "movq", "$0", "%rax")
+                else:
+                    emit2(st, "movq", "$1", "%rax")
+                emit1(st, "jmp", sc_done)
+            else:
+                if eq == 1:
+                    emit2(st, "movq", "$1", "%rax")
+                else:
+                    emit2(st, "movq", "$0", "%rax")
+                emit1(st, "jmp", sc_done)
+            emit(st, sc_slow + ":")
+            emit2(st, "movq", src_mop(f, st, sc[1]), "%rsi")
+            emit1(st, "call", "pa_str_eq")
+            if eq == 0:
+                emit2(st, "xorq", "$1", "%rax")
+            emit(st, sc_done + ":")
+            emit2(st, "movq", "%rax", d)
+            return
+        emit2(st, "movq", src_mop(f, st, ins.uses[0]), "%rdi")
+        emit2(st, "movq", src_mop(f, st, ins.uses[1]), "%rsi")
+        emit2(st, "cmpq", "%rsi", "%rdi")
+        emit1(st, "je", same)
+        slow: str = fresh_label(st, "strslow")
+        emit2(st, "cmpq", "$1", "8(%rdi)")
+        emit1(st, "jne", slow)
+        emit2(st, "cmpq", "$1", "8(%rsi)")
+        emit1(st, "jne", slow)
+        emit2(st, "movq", "24(%rdi)", "%r10")
+        emit2(st, "movq", "24(%rsi)", "%r11")
+        emit1(st, "movzbq", "(%r10), %rax")
+        emit1(st, "cmpb", "(%r11), %al")
+        emit1(st, "je", same)
+        if eq == 1:
+            emit2(st, "movq", "$0", "%rax")
+        else:
+            emit2(st, "movq", "$1", "%rax")
+        emit1(st, "jmp", done)
+        emit(st, slow + ":")
+        emit1(st, "call", "pa_str_eq")
+        if eq == 0:
+            emit2(st, "xorq", "$1", "%rax")
+        emit1(st, "jmp", done)
+        emit(st, same + ":")
+        if eq == 1:
+            emit2(st, "movq", "$1", "%rax")
+        else:
+            emit2(st, "movq", "$0", "%rax")
+        emit(st, done + ":")
+        emit2(st, "movq", "%rax", d)
+        return
+    emit2(st, "movq", src_mop(f, st, ins.uses[0]), "%rdi")
+    emit2(st, "movq", src_mop(f, st, ins.uses[1]), "%rsi")
+    emit1(st, "call", "pa_str_cmp")
+    emit2(st, "cmpq", "$0", "%rax")
+    if ins.ival == 0:
+        emit1(st, "setl", "%al")
+    elif ins.ival == 1:
+        emit1(st, "setle", "%al")
+    elif ins.ival == 2:
+        emit1(st, "setg", "%al")
+    else:
+        emit1(st, "setge", "%al")
+    emit2(st, "movzbq", "%al", "%rax")
+    emit2(st, "movq", "%rax", d)
+
+
+def can_fuse_branch_f(f: Func, ins: Inst) -> int:
+    # backend/fuse.cpp can_fuse_branch 的 str 判据：只有「一侧 <=8 字节字面量的
+    # Eq/Ne」才允许融合；顺序比较绝不能融合（内容顺序 != 指针顺序）。
+    aty: str = f.vtypes[ins.uses[0]] if ins.uses[0] < len(f.vtypes) else ""
+    if aty == "str" or aty == "bytes":
+        if ins.ival != 4 and ins.ival != 5:
+            return 0
+        if len(cmp_strconst_operand(f, ins)) == 3:
+            return 1
+        return 0
+    return 1
+
+
+def gen_cmp_branch_str(st: EmitState, f: Func, ins: Inst, br: Inst) -> None:
+    # backend/ops_cmp.cpp gen_cmp_strconst_branch：长度立即数 + 逐字节立即数直接
+    # 跳目标块；长度不符走 pa_str_eq 慢路。
+    eq: int = 0
+    if ins.ival == 4:
+        eq = 1
+    tgt_t: str = block_label(f.idx, br.tgt)
+    tgt_f: str = block_label(f.idx, br.tgt2)
+    sc: list[int] = cmp_strconst_operand(f, ins)
+    if len(sc) != 3:
+        # 判据与 can_fuse_branch 同源，正常到不了；兜底走完整 pa_str_eq。
+        emit2(st, "movq", src_mop(f, st, ins.uses[0]), "%rdi")
+        emit2(st, "movq", src_mop(f, st, ins.uses[1]), "%rsi")
+        emit1(st, "call", "pa_str_eq")
+        emit2(st, "testq", "%rax", "%rax")
+        emit1(st, "jne" if eq == 1 else "je", tgt_t)
+        emit1(st, "jmp", tgt_f)
+        return
+    n: int = sc[2]
+    data: list[int] = u_utf8(f.cstr_txt[sc[1]])
+    slow: str = fresh_label(st, "scbslow")
+    ne_tgt: str = tgt_f
+    if eq == 0:
+        ne_tgt = tgt_t
+    eq_tgt: str = tgt_t
+    if eq == 0:
+        eq_tgt = tgt_f
+    emit2(st, "movq", src_mop(f, st, sc[0]), "%rdi")
+    emit2(st, "cmpq", "$" + str(n), "8(%rdi)")
+    emit1(st, "jne", slow)
+    if n > 0:
+        emit2(st, "movq", "24(%rdi)", "%r10")
+        k: int = 0
+        while k < n:
+            emit2(st, "cmpb", "$" + str(data[k]), str(k) + "(%r10)")
+            emit1(st, "jne", ne_tgt)
+            k += 1
+    emit1(st, "jmp", eq_tgt)
+    emit(st, slow + ":")
+    emit2(st, "movq", src_mop(f, st, sc[1]), "%rsi")
+    emit1(st, "call", "pa_str_eq")
+    emit2(st, "testq", "%rax", "%rax")
+    emit1(st, "jne" if eq == 1 else "je", tgt_t)
+    emit1(st, "jmp", tgt_f)
+
+
+def gen_cmp_branch_strorder(st: EmitState, f: Func, ins: Inst, br: Inst) -> None:
+    # 顺序比较兜底（can_fuse_branch 不放行，正常到不了）：pa_str_cmp + setcc。
+    comment(st, ins.text + " -> " + br.text + " (str order)")
+    emit2(st, "movq", src_mop(f, st, ins.uses[0]), "%rdi")
+    emit2(st, "movq", src_mop(f, st, ins.uses[1]), "%rsi")
+    emit1(st, "call", "pa_str_cmp")
+    emit2(st, "cmpq", "$0", "%rax")
+    if ins.ival == 0:
+        emit1(st, "setl", "%al")
+    elif ins.ival == 1:
+        emit1(st, "setle", "%al")
+    elif ins.ival == 2:
+        emit1(st, "setg", "%al")
+    else:
+        emit1(st, "setge", "%al")
+    emit2(st, "movzbq", "%al", "%rax")
+    emit2(st, "testq", "%rax", "%rax")
+    emit1(st, "jne", block_label(f.idx, br.tgt))
+    emit1(st, "jmp", block_label(f.idx, br.tgt2))
+
+
 def gen_cmp(st: EmitState, f: Func, ins: Inst) -> None:
     aty: str = f.vtypes[ins.uses[0]] if ins.uses[0] < len(f.vtypes) else ""
+    if aty == "str" or aty == "bytes":
+        gen_cmp_str(st, f, ins)
+        return
     if is_fp_ty(aty) == 1:
         gen_cmp_fp(st, f, ins)
         return
     cmp_compare(st, f, ins)
     d: str = dst_mop(f, st, ins.dst)
-    emit1(st, CMP_SETCC[ins.ival], "%al")
+    if aty == "u64":
+        emit1(st, CMP_SETCC_U[ins.ival], "%al")
+    else:
+        emit1(st, CMP_SETCC[ins.ival], "%al")
     emit2(st, "movzbq", "%al", "%rax")
     move_to(st, d, "%rax")
 
 
 def gen_cmp_branch(st: EmitState, f: Func, ins: Inst, br: Inst) -> None:
     aty: str = f.vtypes[ins.uses[0]] if ins.uses[0] < len(f.vtypes) else ""
+    if aty == "str" or aty == "bytes":
+        if ins.ival == 4 or ins.ival == 5:
+            gen_cmp_branch_str(st, f, ins, br)
+        else:
+            gen_cmp_branch_strorder(st, f, ins, br)
+        return
     if is_fp_ty(aty) == 1:
         gen_cmp_branch_fp(st, f, ins, br)
         return
     comment(st, ins.text + " -> " + br.text)
     cmp_compare(st, f, ins)
-    emit1(st, CMP_JCC[ins.ival], block_label(f.idx, br.tgt))
+    if aty == "u64":
+        emit1(st, CMP_JCC_U[ins.ival], block_label(f.idx, br.tgt))
+    else:
+        emit1(st, CMP_JCC[ins.ival], block_label(f.idx, br.tgt))
     emit1(st, "jmp", block_label(f.idx, br.tgt2))
 
 
@@ -2870,7 +3226,19 @@ GENERIC_RTS: list[str] = ["pa_str_concat", "pa_list_append", "pa_str_method",
                         # R37 L1 批次 2：ord/chr、str 切片、sys 数据面（-O0 都是
                         # 普通 ABI 调用：实参 %rdi..，返回值 %rax）。
                         "pa_ord", "pa_chr", "pa_str_slice", "pa_sys_argv",
-                        "pa_sys_stream", "pa_file_write", "pa_sys_exit"]
+                        "pa_sys_stream", "pa_file_write", "pa_sys_exit",
+                        # R37 G7/G9：bytes 构造/解码、str 编码、u64 打印。
+                        "pa_bytes_from_list", "pa_bytes_decode", "pa_str_encode",
+                        "pa_print_u64",
+                        # R37 G14：list.pop / list.insert（普通 ABI 调用）。
+                        "pa_list_del_index", "pa_list_insert",
+                        # R37 G11：dict 数据面（普通 ABI 调用）。
+                        "pa_dict_new", "pa_dict_set", "pa_dict_get",
+                        "pa_dict_contains", "pa_list_contains_i64",
+                        "pa_list_contains_f64", "pa_list_contains_str",
+                        "pa_str_contains",
+                        # R37 G15（部分）：raise 的异常值构造/抛出是普通 rt 调用。
+                        "pa_exc_value_new", "pa_raise_value_from"]
 
 
 def rt_tls(sym: str) -> str:
@@ -3027,21 +3395,54 @@ def gen_call_rt(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
             move_fp(st, dst_mop(f, st, ins.dst), "%xmm0")
         return
     if is_print_rt(ins.rt) == 1 or rt_is_generic(ins.rt) == 1:
+        callee: str = ins.rt
+        # R37 G11：dict[str, 标量] 的取/写/存在性走 _str 快入口。
+        if (ins.rt == "pa_dict_get" or ins.rt == "pa_dict_set" or ins.rt == "pa_dict_contains") and len(ins.uses) > 0:
+            aty0: str = f.vtypes[ins.uses[0]] if ins.uses[0] < len(f.vtypes) else ""
+            if strdict_fast_shape(aty0) == 1:
+                if ins.rt == "pa_dict_get":
+                    callee = "pa_dict_get_str"
+                elif ins.rt == "pa_dict_set":
+                    callee = "pa_dict_set_str"
+                else:
+                    callee = "pa_dict_contains_str"
         i: int = 0
         while i < len(ins.uses):
             emit2(st, "movq", src_mop(f, st, ins.uses[i]), ARG_REGS[i])
             i += 1
-        emit1(st, "call", ins.rt)
+        emit1(st, "call", callee)
         if ins.dst >= 0:
             if f.use_count[ins.dst] > 0:
                 d: str = dst_mop(f, st, ins.dst)
                 dty: str = f.vtypes[ins.dst] if ins.dst < len(f.vtypes) else ""
-                if is_fp_ty(dty) == 1:
+                # dict 取值全家（含 _str 快入口）运行时统一返回 int64：float 值
+                # 是按位模式从 %rax 拿，不能读 %xmm0。
+                if ins.rt == "pa_dict_get" or ins.rt == "pa_dict_get_or":
+                    if d != "%rax":
+                        emit2(st, "movq", "%rax", d)
+                elif is_fp_ty(dty) == 1:
                     move_fp(st, d, "%xmm0")
                 elif d != "%rax":
                     emit2(st, "movq", "%rax", d)
         return
     fail("unsupported call.rt: " + ins.rt)
+
+
+# R37 G11：backend/call_inst.cpp strdict_fast_shape —— dict[str, 标量] / set[str]
+# 的取/写/存在性调用换运行期快入口（符号替换，实参编组不变）。
+def strdict_fast_shape(ty: str) -> int:
+    if ty[0:5] != "dict[":
+        return 0
+    cpos: int = ty.find(",")
+    if cpos < 0:
+        return 0
+    kt: str = ty[5:cpos]
+    vt: str = ty[cpos + 2:len(ty) - 1]
+    if kt != "str":
+        return 0
+    if vt == "int" or vt == "float" or vt == "bool":
+        return 1
+    return 0
 
 
 def rt_is_generic(name: str) -> int:
@@ -3079,6 +3480,150 @@ def gen_list_new(st: EmitState, f: Func, ins: Inst) -> None:
         emit2(st, "movq", "$" + str(hk), ARG_REGS[2])
         emit1(st, "call", "pa_list_append")
         i += 1
+
+
+def gen_tuple_new(st: EmitState, f: Func, ins: Inst) -> None:
+    # backend/call.cpp gen_make_list（IrOp::MakeTuple，-O0 口径）三条路径：
+    #   imm==0 且元素数 1..4 且全整型字 → 内联池快路径（gen_tuple_inline）；
+    #   imm==1 且元素数 1..4 且全整型字 → pa_list_new_filled；
+    #   其余 → pa_list_new + 逐元素 pa_list_append。
+    n: int = len(ins.uses)
+    d: str = dst_mop(f, st, ins.dst)
+    kind: int = tuple_owner_kind(ins.typ)
+    if kind == 3:
+        kind = 2
+    all_word: int = 1
+    i: int = 0
+    while i < n:
+        vt: str = f.vtypes[ins.uses[i]] if ins.uses[i] < len(f.vtypes) else ""
+        if is_fp_ty(vt) == 1 or vt == "":
+            all_word = 0
+        i += 1
+    if kind == 0 and n >= 1 and n <= 4 and all_word == 1:
+        gen_tuple_new_inline(st, f, ins, d, n)
+        return
+    if kind == 1 and n >= 1 and n <= 4 and all_word == 1:
+        emit2(st, "movq", "$" + str(n), ARG_REGS[0])
+        emit2(st, "movq", "$1", ARG_REGS[1])
+        ai: int = 0
+        while ai < 4:
+            if ai < n:
+                emit2(st, "movq", src_mop(f, st, ins.uses[ai]), ARG_REGS[2 + ai])
+            else:
+                emit2(st, "movq", "$0", ARG_REGS[2 + ai])
+            ai += 1
+        emit1(st, "call", "pa_list_new_filled")
+        emit2(st, "movq", "%rax", d)
+        return
+    emit2(st, "movq", "$" + str(n), ARG_REGS[0])
+    emit2(st, "movq", "$" + str(kind), ARG_REGS[1])
+    emit1(st, "call", "pa_list_new")
+    emit2(st, "movq", "%rax", d)
+    i = 0
+    while i < n:
+        hk: int = kind
+        if kind != 0 and kind != 1:
+            hk = 2
+            vt2: str = f.vtypes[ins.uses[i]] if ins.uses[i] < len(f.vtypes) else ""
+            if vt2 == "float":
+                hk = 4
+            elif vt2 != "":
+                et2: int = ty_class(vt2)
+                if et2 == 1:
+                    hk = 1
+                elif et2 == 0:
+                    hk = 0
+        emit2(st, "movq", d, ARG_REGS[0])
+        emit2(st, "movq", src_mop(f, st, ins.uses[i]), ARG_REGS[1])
+        emit2(st, "movq", "$" + str(hk), ARG_REGS[2])
+        emit1(st, "call", "pa_list_append")
+        i += 1
+
+
+def gen_tuple_new_inline(st: EmitState, f: Func, ins: Inst, d: str, n: int) -> None:
+    # backend/inline_containers.cpp gen_tuple_inline：ITUPLE 默认开时 imm==0 的
+    # 内联池快路径。标签分配顺序必须与 stage0 一致（slow/full/finish/done）。
+    slow: str = ".Ltupslow_" + str(st.lc[0])
+    st.lc[0] += 1
+    full: str = ".Ltupfull_" + str(st.lc[0])
+    st.lc[0] += 1
+    finish: str = ".Ltupfinish_" + str(st.lc[0])
+    st.lc[0] += 1
+    done: str = ".Ltupdone_" + str(st.lc[0])
+    st.lc[0] += 1
+    ai: int = 0
+    while ai < n:
+        emit2(st, "movq", src_mop(f, st, ins.uses[ai]), ARG_REGS[2 + ai])
+        ai += 1
+    emit1(st, "cmpl", "$0, gc_need_check(%rip)")
+    emit1(st, "jne", slow)
+    emit1(st, "cmpl", "$0, pa_diag_rc_on(%rip)")
+    emit1(st, "jne", slow)
+    emit1(st, "movq", "%fs:pa_tuple_itup_pool@tpoff, %rax")
+    emit1(st, "testq", "%rax, %rax")
+    emit(st, "jz " + full)  # stage0 这两条 jz 不带缩进（逐字节契约）
+    emit1(st, "movq", "(%rax), %r10")
+    emit1(st, "movq", "%r10, %fs:pa_tuple_itup_pool@tpoff")
+    emit1(st, "decl", "%fs:pa_tuple_itup_pool_count@tpoff")
+    emit1(st, "movl", "$1, 16(%rax)")
+    emit2(st, "movq", "$" + str(n), "32(%rax)")
+    ai = 0
+    while ai < n:
+        emit2(st, "movq", ARG_REGS[2 + ai], str(80 + 8 * ai) + "(%rax)")
+        ai += 1
+    emit1(st, "jmp", finish)
+    emit(st, full + ":")
+    emit1(st, "movq", "%fs:pa_list_inline_pool@tpoff, %rax")
+    emit1(st, "testq", "%rax, %rax")
+    emit(st, "jz " + slow)
+    emit1(st, "movq", "(%rax), %r10")
+    emit1(st, "movq", "%r10, %fs:pa_list_inline_pool@tpoff")
+    emit1(st, "decl", "%fs:pa_list_inline_pool_count@tpoff")
+    emit1(st, "movq", "$0, (%rax)")
+    emit1(st, "movq", "$0, 8(%rax)")
+    emit1(st, "movl", "$1, 16(%rax)")
+    emit1(st, "movl", "$112, 20(%rax)")
+    emit1(st, "movb", "$1, 24(%rax)")
+    emit1(st, "movb", "$66, 25(%rax)")
+    emit2(st, "movq", "$" + str(n), "32(%rax)")
+    emit1(st, "movq", "$8, 40(%rax)")
+    emit1(st, "leaq", "80(%rax), %r10")
+    emit1(st, "movq", "%r10, 48(%rax)")
+    emit1(st, "movq", "$0, 56(%rax)")
+    emit1(st, "movq", "$0, 64(%rax)")
+    emit1(st, "movq", "$0, 72(%rax)")
+    ai = 0
+    while ai < n:
+        emit2(st, "movq", ARG_REGS[2 + ai], str(80 + 8 * ai) + "(%rax)")
+        ai += 1
+    emit(st, finish + ":")
+    emit1(st, "leaq", "32(%rax), %rax")
+    emit1(st, "jmp", done)
+    emit(st, slow + ":")
+    emit2(st, "movq", "$" + str(n), ARG_REGS[0])
+    emit2(st, "movq", "$0", ARG_REGS[1])
+    ai = n
+    while ai < 4:
+        emit2(st, "movq", "$0", ARG_REGS[2 + ai])
+        ai += 1
+    emit1(st, "call", "pa_tuple_new_filled")
+    emit(st, done + ":")
+    emit2(st, "movq", "%rax", d)
+
+
+def gen_index_unchecked(st: EmitState, f: Func, ins: Inst) -> None:
+    # backend/call.cpp gen_index_unchecked_load（IDX_FAST=0 的通用路径）：
+    # pa_list 布局 +0 len / +16 data，直接 data[idx]（调用方已证 bounds）。
+    emit2(st, "movq", src_mop(f, st, ins.uses[0]), ARG_REGS[0])
+    emit2(st, "movq", src_mop(f, st, ins.uses[1]), ARG_REGS[1])
+    emit1(st, "movq", "16(%rdi), %rdx")
+    d: str = dst_mop(f, st, ins.dst)
+    if is_fp_ty(ins.typ) == 1:
+        emit1(st, "movsd", "(%rdx,%rsi,8), %xmm0")
+        move_fp(st, d, "%xmm0")
+        return
+    emit1(st, "movq", "(%rdx,%rsi,8), %rax")
+    move_to(st, d, "%rax")
 
 
 def gen_index_get(st: EmitState, f: Func, ins: Inst) -> None:
@@ -3261,8 +3806,12 @@ def gen_inst(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         gen_call_rt(st, m, f, ins)
     elif ins.op == "list.new":
         gen_list_new(st, f, ins)
+    elif ins.op == "tuple.new":
+        gen_tuple_new(st, f, ins)
     elif ins.op == "index.get":
         gen_index_get(st, f, ins)
+    elif ins.op == "index.get.unchecked":
+        gen_index_unchecked(st, f, ins)
     elif ins.op == "index.set":
         gen_index_set(st, f, ins)
     elif ins.op == "len":
@@ -3339,9 +3888,10 @@ def emit_block(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> None:
             nx: Inst = b.insts[i + 1]
             if cmp_kind(ins.op) >= 0 and nx.op == "branch":
                 if len(nx.uses) > 0 and nx.uses[0] == ins.dst and single_use_in_block(f, ins.dst) == 1:
-                    gen_cmp_branch(st, f, ins, nx)
-                    i += 2
-                    continue
+                    if can_fuse_branch_f(f, ins) == 1:
+                        gen_cmp_branch(st, f, ins, nx)
+                        i += 2
+                        continue
         # 2) 生产者 -> store.slot 融合（-O0：目标槽必须在寄存器）
         fused_slot: int = -1
         if i + 1 < len(b.insts):
@@ -4373,7 +4923,7 @@ def main() -> int:
     if len(m.funcs) == 0:
         fail("no functions in IR")
     for f in m.funcs:
-        analyze_func(f)
+        analyze_func(m, f)
     lines: list[str] = emit_module(m)
     sys.stdout.write("\n".join(lines) + "\n")
     return 0
