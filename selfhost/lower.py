@@ -84,6 +84,12 @@ class Cls:
         self.init_pnames: list[str] = []
         self.init_ptys: list[str] = []
         self.vtable: list[int] = []
+        # R39 G21：隐式字段的两阶段扫描中间态（写点证据 → 空 list 类型洞
+        # 使用点回填 → 布局定稿）。imp_tys 里的 "" 表示「元素类型洞待回填」。
+        self.imp_names: list[str] = []
+        self.imp_tys: list[str] = []
+        self.imp_hint: list[int] = []
+        self.imp_seq: list[int] = []
 
 
 CLASSES: list[Cls] = []
@@ -677,7 +683,7 @@ def coerce(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
         return v
     if from_ty == IR_INT and to_ty == IR_FLOAT:
         return fn_def(m, f, IR_FLOAT, "convert " + vs(v))
-    unsup("coerce " + from_ty + " -> " + to_ty)
+    unsup("coerce " + from_ty + " -> " + to_ty + " @line " + str(m.cur_line))
     return v
 
 
@@ -1097,6 +1103,7 @@ def e_list_new(m: IrMod, f: IrFn, args: list[int], ty: str) -> int:
 
 def e_len(m: IrMod, f: IrFn, a: int) -> int:
     return fn_def(m, f, IR_INT, "len " + vs(a))
+
 
 
 def e_store_global_raw(m: IrMod, f: IrFn, gi: int, v: int) -> None:
@@ -1651,7 +1658,9 @@ def imp_rhs_ty(n: Node, pn: list[str], pt: list[str], ci: Cls,
         unsup("implicit field " + ctx + " initializer leaf " + h)
     if k == "SEQ" and n.head == "List":
         if len(n.kids) == 0:
-            unsup("implicit field " + ctx + " = [] (类型洞需使用点回填，未建模)")
+            # R39 G21：空 list 初值 = 元素类型洞，返回 "" 记成待回填；
+            # 使用点（append 实参）证据唯一时回填 list[T]，否则 fail-closed。
+            return ""
         et: str = imp_rhs_ty(n.kids[0], pn, pt, ci, cn, cty, ctx)
         i2: int = 1
         while i2 < len(n.kids):
@@ -1705,7 +1714,12 @@ def imp_add_write(ci: Cls, names: list[str], tys: list[str], hint: list[int],
     i: int = 0
     while i < len(names):
         if names[i] == nm:
-            if tys[i] != ty:
+            # R39：空 list 洞（""）与具体写点共存时取具体类型（stage0 join
+            # 口径 list[hole] ∪ list[T] = list[T]）；两个洞仍待使用点回填。
+            if tys[i] == "" and ty != "":
+                tys[i] = ty
+                return
+            if ty != "" and tys[i] != ty:
                 unsup("implicit field " + ctx + " 写点类型不一致: " + tys[i] +
                       " / " + ty)
             return
@@ -1851,6 +1865,8 @@ def imp_sort_names(ns: list[str]) -> list[str]:
 
 
 def imp_scan_class(ci: Cls, ext: list[str]) -> None:
+    # 第一遍（准备）：收集写点证据。空 list 初值记成「类型洞」（ty=""），
+    # 等 imp_infer_holes 从使用点回填后，再由 imp_layout_class 定稿布局。
     names: list[str] = []
     tys: list[str] = []
     hint: list[int] = []
@@ -1864,14 +1880,29 @@ def imp_scan_class(ci: Cls, ext: list[str]) -> None:
         return
     i: int = 0
     while i < len(names):
-        if imp_ty_ok(tys[i]) == 0:
+        if tys[i] == "":
+            hint[i] = 0
+        elif imp_ty_ok(tys[i]) == 0:
             hint[i] = 0
         if imp_name_in(ext, names[i]) == 1:
             hint[i] = 0
         i += 1
+    ci.imp_names = names
+    ci.imp_tys = tys
+    ci.imp_hint = hint
+    ci.imp_seq = seq
+
+
+def imp_layout_class(ci: Cls) -> None:
+    names: list[str] = ci.imp_names
+    if len(names) == 0:
+        return
+    tys: list[str] = ci.imp_tys
+    hint: list[int] = ci.imp_hint
+    seq: list[int] = ci.imp_seq
     # 布局：显式字段（已有）→ 可定型隐式字段（字典序）→ 不可定型（首写序）。
     hn: list[str] = []
-    i = 0
+    i: int = 0
     while i < len(names):
         if hint[i] == 1:
             hn.append(names[i])
@@ -1892,6 +1923,514 @@ def imp_scan_class(ci: Cls, ext: list[str]) -> None:
             ci.fields.append(names[k2])
             ci.field_tys.append(tys[k2])
         i += 1
+
+# ── R39 G21：隐式字段空 list 类型洞的使用点回填 ─────────────────────────
+# stage0 typecheck 口径：`self.x = []` 初值类型是 list[fresh_hole]，使用点
+# （append 实参 / 元素写点）原地填洞；R31 hint 迭代收敛后字段按可定型布局。
+# 本实现是单遍静态近似：扫所有类方法与模块函数的方法体（维护局部名类型表），
+# 取「元素使用点」（append 实参）的类型证据；证据唯一 → 回填 list[T]；
+# 无证据 / 证据不一致（多态）→ fail-closed，绝不猜。
+IMP_FN_NAMES: list[str] = []
+IMP_FN_RETS: list[str] = []
+
+
+def imp_init_fn_table(body: list[Node]) -> None:
+    while len(IMP_FN_NAMES) > 0:
+        IMP_FN_NAMES.pop()
+    while len(IMP_FN_RETS) > 0:
+        IMP_FN_RETS.pop()
+    i: int = 0
+    while i < len(body):
+        st: Node = body[i]
+        if st.kind == "FUNCDEF":
+            IMP_FN_NAMES.append(head_args(st.head))
+            IMP_FN_RETS.append(ret_ty(st))
+        i += 1
+
+
+def imp_cls_index(name: str) -> int:
+    i: int = 0
+    while i < len(CLASSES):
+        if CLASSES[i].name == name:
+            return i
+        i += 1
+    return -1
+
+
+def imp_env_find(ns: list[str], nm: str) -> int:
+    i: int = 0
+    while i < len(ns):
+        if ns[i] == nm:
+            return i
+        i += 1
+    return -1
+
+
+def imp_env_set(ns: list[str], ts: list[str], nm: str, ty: str) -> None:
+    # 使用点扫描的局部名类型表：重复绑定同类型保持；不同类型/未知 → 记未知
+    # （保守：后续证据不采信，宁可 fail-closed）。
+    i: int = imp_env_find(ns, nm)
+    if i < 0:
+        ns.append(nm)
+        ts.append(ty)
+        return
+    if ts[i] != ty:
+        ts[i] = ""
+
+
+def imp_use_call_ty(n: Node, pn: list[str], pt: list[str], ns: list[str],
+                    ts: list[str]) -> str:
+    fk: list[Node] = maybe_grp(n, "func:")
+    if len(fk) != 1:
+        return ""
+    fn0: Node = fk[0]
+    attr: str = ""
+    bty: str = ""
+    ci: int = -1
+    mi: int = -1
+    cnm: str = ""
+    if fn0.kind == "BIN" and fn0.head[0:11] == "Attribute(.":
+        attr = fn0.head[11:len(fn0.head) - 1]
+        if is_sys_mod(fn0.kids[0]) == 1:
+            return ""
+        bty = imp_use_expr_ty(fn0.kids[0], pn, pt, ns, ts)
+        if bty == IR_STR:
+            if attr == "encode":
+                return "bytes"
+            return ""
+        if bty == "bytes":
+            if attr == "decode":
+                return IR_STR
+            return ""
+        ci = imp_cls_index(bty)
+        if ci < 0:
+            return ""
+        mi = cls_method_find(CLASSES[ci], attr)
+        if mi < 0:
+            return ""
+        return CLASSES[ci].method_rets[mi]
+    if fn0.kind != "LEAF" or fn0.head[0:5] != "Name(":
+        return ""
+    cnm = head_args(fn0.head)
+    if imp_cls_index(cnm) >= 0:
+        return cnm
+    if cnm == "len" or cnm == "ord" or cnm == "int":
+        return IR_INT
+    if cnm == "float":
+        return IR_FLOAT
+    if cnm == "str" or cnm == "chr" or cnm == "repr" or cnm == "format":
+        return IR_STR
+    if cnm == "open":
+        return IR_FILE
+    if cnm == "list":
+        args0: list[Node] = maybe_grp(n, "args:")
+        if len(args0) == 1:
+            at0: str = imp_use_expr_ty(args0[0], pn, pt, ns, ts)
+            if at0 == IR_STR:
+                return "list[str]"
+            if ty_is_list_ty(at0) == 1:
+                return at0
+        return ""
+    i: int = 0
+    while i < len(IMP_FN_NAMES):
+        if IMP_FN_NAMES[i] == cnm:
+            return IMP_FN_RETS[i]
+        i += 1
+    return ""
+
+
+def imp_use_expr_ty(n: Node, pn: list[str], pt: list[str], ns: list[str],
+                    ts: list[str]) -> str:
+    # 使用点扫描的最小静态类型（只服务「append 实参类型」证据；推不出返回 ""）。
+    k: str = n.kind
+    h: str = ""
+    nm: str = ""
+    i: int = 0
+    inner: str = ""
+    c0: str = ""
+    c1: str = ""
+    et: str = ""
+    ti: str = ""
+    op: str = ""
+    lt: str = ""
+    rt: str = ""
+    bt: str = ""
+    attr: str = ""
+    bt2: str = ""
+    op2: str = ""
+    ot: str = ""
+    t0: str = ""
+    t1: str = ""
+    t2: str = ""
+    fi2: int = -1
+    if k == "LEAF":
+        h = n.head
+        if h[0:5] == "Name(":
+            nm = head_args(h)
+            if nm == "True" or nm == "False":
+                return IR_BOOL
+            i = 0
+            while i < len(pn):
+                if pn[i] == nm:
+                    return pt[i]
+                i += 1
+            i = imp_env_find(ns, nm)
+            if i >= 0:
+                return ts[i]
+            return ""
+        if h[0:9] == "Constant(":
+            inner = const_inner(h)
+            if inner == "True" or inner == "False":
+                return IR_BOOL
+            if inner == "None":
+                return IR_NONE
+            if node_has_label(n, "float") == 1:
+                return IR_FLOAT
+            if len(inner) > 0:
+                c0 = inner[0]
+                if c0 == chr(34) or c0 == chr(39):
+                    return IR_STR
+            if len(inner) > 1 and inner[0] == "b":
+                c1 = inner[1]
+                if c1 == chr(34) or c1 == chr(39):
+                    return "bytes"
+            if inner[0:4] == "big ":
+                return "big"
+            if len(inner) > 3 and inner[len(inner) - 3:] == "u64":
+                return "u64"
+            if inner.find(".") >= 0:
+                return IR_FLOAT
+            return IR_INT
+        return ""
+    if k == "SEQ" and n.head == "List":
+        if len(n.kids) == 0:
+            return ""
+        et = imp_use_expr_ty(n.kids[0], pn, pt, ns, ts)
+        if et == "":
+            return ""
+        i = 1
+        while i < len(n.kids):
+            ti = imp_use_expr_ty(n.kids[i], pn, pt, ns, ts)
+            if ti == et:
+                i += 1
+                continue
+            if (et == IR_INT and ti == IR_BOOL) or (et == IR_BOOL and ti == IR_INT):
+                et = IR_INT
+            else:
+                return ""
+            i += 1
+        return "list[" + et + "]"
+    if k == "SEQ" and n.head == "JoinedStr":
+        return IR_STR
+    if k == "CMP":
+        return IR_BOOL
+    if k == "CALL":
+        return imp_use_call_ty(n, pn, pt, ns, ts)
+    if k == "BIN":
+        h = n.head
+        if h[0:6] == "BinOp(":
+            op = head_args(h)
+            lt = imp_use_expr_ty(n.kids[0], pn, pt, ns, ts)
+            rt = imp_use_expr_ty(n.kids[1], pn, pt, ns, ts)
+            if op == "+" and lt == IR_STR and rt == IR_STR:
+                return IR_STR
+            if is_num_ty(lt) == 1 and is_num_ty(rt) == 1:
+                return arith_ty(lt, rt, op)
+            return ""
+        if h == "Subscript":
+            bt = imp_use_expr_ty(n.kids[0], pn, pt, ns, ts)
+            if bt == IR_STR:
+                return IR_STR
+            if ty_is_list_ty(bt) == 1:
+                return list_inner_ty(bt)
+            return dict_val_ty(bt)
+        if h[0:11] == "Attribute(.":
+            attr = h[11:len(h) - 1]
+            if is_sys_mod(n.kids[0]) == 1:
+                if attr == "argv":
+                    return "list[str]"
+                if attr == "stdout" or attr == "stderr" or attr == "stdin":
+                    return IR_FILE
+                return ""
+            bt2 = imp_use_expr_ty(n.kids[0], pn, pt, ns, ts)
+            i = imp_cls_index(bt2)
+            if i < 0:
+                return ""
+            fi2 = cls_field_find(CLASSES[i], attr)
+            if fi2 < 0:
+                return ""
+            return CLASSES[i].field_tys[fi2]
+        if h[0:8] == "UnaryOp(":
+            op2 = head_args(h)
+            if op2 == "not":
+                return IR_BOOL
+            ot = imp_use_expr_ty(n.kids[0], pn, pt, ns, ts)
+            if op2 == "-":
+                if ot == IR_FLOAT:
+                    return IR_FLOAT
+                if is_num_ty(ot) == 1:
+                    return IR_INT
+                return ""
+            if op2 == "~":
+                if is_num_ty(ot) == 1:
+                    return IR_INT
+                return ""
+            return ""
+        if h[0:7] == "BoolOp(":
+            t0 = imp_use_expr_ty(n.kids[0], pn, pt, ns, ts)
+            if t0 != IR_INT and t0 != IR_BOOL and t0 != IR_STR and t0 != IR_FLOAT:
+                return ""
+            i = 1
+            while i < len(n.kids):
+                ti = imp_use_expr_ty(n.kids[i], pn, pt, ns, ts)
+                if ti == t0:
+                    i += 1
+                    continue
+                if (ti == IR_INT or ti == IR_BOOL) and (t0 == IR_INT or t0 == IR_BOOL):
+                    t0 = IR_INT
+                else:
+                    return ""
+                i += 1
+            return t0
+        return ""
+    if k == "LABELED" and n.head == "IfExp":
+        t1 = imp_use_expr_ty(grp(n, "body:")[0], pn, pt, ns, ts)
+        t2 = imp_use_expr_ty(grp(n, "orelse:")[0], pn, pt, ns, ts)
+        if t1 == t2:
+            return t1
+        if (t1 == IR_INT or t1 == IR_BOOL) and (t2 == IR_INT or t2 == IR_BOOL):
+            return IR_INT
+        return ""
+    return ""
+
+
+def imp_body_label(lab: str) -> int:
+    if lab == "body:" or lab == "orelse:" or lab == "finally:":
+        return 1
+    if len(lab) > 7 and lab[0:7] == "except ":
+        return 1
+    return 0
+
+
+def imp_hole_find(bty: str, fname: str, hci: list[int], hfi: list[int]) -> int:
+    ci_i: int = imp_cls_index(bty)
+    if ci_i < 0:
+        return -1
+    j: int = 0
+    while j < len(CLASSES[ci_i].imp_names):
+        if CLASSES[ci_i].imp_names[j] == fname and CLASSES[ci_i].imp_tys[j] == "":
+            h: int = 0
+            while h < len(hci):
+                if hci[h] == ci_i and hfi[h] == j:
+                    return h
+                h += 1
+            return -1
+        j += 1
+    return -1
+
+
+def imp_hole_note(cand: list[str], multi: list[int], h: int, ty: str) -> None:
+    if ty == "":
+        return
+    if ty == IR_NONE:
+        multi[h] = 1
+        return
+    if cand[h] == "":
+        cand[h] = ty
+        return
+    if cand[h] != ty:
+        multi[h] = 1
+
+
+def imp_hole_walk(n: Node, pn: list[str], pt: list[str], ns: list[str],
+                  ts: list[str], hci: list[int], hfi: list[int],
+                  cand: list[str], multi: list[int]) -> None:
+    k: str = n.kind
+    fk: list[Node] = []
+    at: str = ""
+    recv: Node = Node()
+    fnm: str = ""
+    bty: str = ""
+    hi: int = -1
+    args: list[Node] = []
+    aty: str = ""
+    i: int = 0
+    j: int = 0
+    if k == "CALL":
+        fk = maybe_grp(n, "func:")
+        if len(fk) == 1 and fk[0].kind == "BIN" and fk[0].head[0:11] == "Attribute(.":
+            at = fk[0].head[11:len(fk[0].head) - 1]
+            if at == "append":
+                recv = fk[0].kids[0]
+                if recv.kind == "BIN" and recv.head[0:11] == "Attribute(.":
+                    fnm = recv.head[11:len(recv.head) - 1]
+                    bty = imp_use_expr_ty(recv.kids[0], pn, pt, ns, ts)
+                    hi = imp_hole_find(bty, fnm, hci, hfi)
+                    if hi >= 0:
+                        args = maybe_grp(n, "args:")
+                        if len(args) == 1:
+                            aty = imp_use_expr_ty(args[0], pn, pt, ns, ts)
+                            imp_hole_note(cand, multi, hi, aty)
+    i = 0
+    while i < len(n.groups):
+        if imp_body_label(n.groups[i].label) == 0:
+            j = 0
+            while j < len(n.groups[i].kids):
+                imp_hole_walk(n.groups[i].kids[j], pn, pt, ns, ts, hci, hfi,
+                              cand, multi)
+                j += 1
+        i += 1
+    i = 0
+    while i < len(n.kids):
+        imp_hole_walk(n.kids[i], pn, pt, ns, ts, hci, hfi, cand, multi)
+        i += 1
+
+
+def imp_hole_scan_stmts(stmts: list[Node], pn: list[str], pt: list[str],
+                        ns: list[str], ts: list[str], hci: list[int],
+                        hfi: list[int], cand: list[str],
+                        multi: list[int], top: int) -> None:
+    # top=1：模块顶层语句（使用全局名类型表；函数/类体由调用方另行扫描）。
+    i: int = 0
+    j: int = 0
+    j2: int = 0
+    st: Node = Node()
+    k: str = ""
+    h: str = ""
+    tg: Node = Node()
+    ag: list[Node] = []
+    ty0: str = ""
+    vals: list[Node] = []
+    vty: str = ""
+    tg2: Node = Node()
+    ig: list[Node] = []
+    tty: str = ""
+    ity: str = ""
+    tgs: list[Node] = []
+    while i < len(stmts):
+        st = stmts[i]
+        k = st.kind
+        if top == 1 and (k == "FUNCDEF" or k == "CLASSDEF"):
+            i += 1
+            continue
+        if k == "LABELED":
+            h = st.head
+            if h == "AnnAssign":
+                tg = grp(st, "target:")[0]
+                if tg.kind == "LEAF" and tg.head[0:5] == "Name(":
+                    ag = maybe_grp(st, "annotation:")
+                    ty0 = ""
+                    if len(ag) == 1:
+                        ty0 = ann_ty(ag[0])
+                    imp_env_set(ns, ts, head_args(tg.head), ty0)
+            elif h == "Assign":
+                vals = grp(st, "value:")
+                vty = imp_use_expr_ty(vals[0], pn, pt, ns, ts)
+                j = 0
+                while j < len(st.groups):
+                    if st.groups[j].label == "target:":
+                        tg2 = st.groups[j].kids[0]
+                        if tg2.kind == "LEAF" and tg2.head[0:5] == "Name(":
+                            imp_env_set(ns, ts, head_args(tg2.head), vty)
+                    j += 1
+        elif k == "FOR":
+            ig = maybe_grp(st, "iter:")
+            tty = ""
+            if len(ig) == 1:
+                ity = imp_use_expr_ty(ig[0], pn, pt, ns, ts)
+                if ity == IR_STR:
+                    tty = IR_STR
+                else:
+                    tty = container_elem_ty(ity)
+            tgs = maybe_grp(st, "target:")
+            if len(tgs) == 1 and tgs[0].kind == "LEAF" and tgs[0].head[0:5] == "Name(":
+                imp_env_set(ns, ts, head_args(tgs[0].head), tty)
+        imp_hole_walk(st, pn, pt, ns, ts, hci, hfi, cand, multi)
+        j2 = 0
+        while j2 < len(st.groups):
+            if imp_body_label(st.groups[j2].label) == 1:
+                imp_hole_scan_stmts(st.groups[j2].kids, pn, pt, ns, ts, hci,
+                                    hfi, cand, multi, 0)
+            j2 += 1
+        i += 1
+
+
+def imp_infer_holes(body: list[Node], ext: list[str]) -> None:
+    # 空 list 隐式字段的类型洞回填：扫全模块使用点，单态证据唯一才回填。
+    hci: list[int] = []
+    hfi: list[int] = []
+    cand: list[str] = []
+    multi: list[int] = []
+    i: int = 0
+    j: int = 0
+    ci: Cls = Cls(-1, "")
+    ns: list[str] = []
+    ts: list[str] = []
+    st: Node = Node()
+    ns2: list[str] = []
+    ts2: list[str] = []
+    h: int = 0
+    ci2: Cls = Cls(-1, "")
+    j2: int = 0
+    nm: str = ""
+    ctx: str = ""
+    while i < len(CLASSES):
+        j = 0
+        while j < len(CLASSES[i].imp_tys):
+            if CLASSES[i].imp_tys[j] == "":
+                hci.append(i)
+                hfi.append(j)
+                cand.append("")
+                multi.append(0)
+            j += 1
+        i += 1
+    if len(hci) == 0:
+        return
+    imp_init_fn_table(body)
+    i = 0
+    while i < len(CLASSES):
+        ci = CLASSES[i]
+        j = 0
+        while j < len(ci.method_defs):
+            ns = []
+            ts = []
+            imp_hole_scan_stmts(grp(ci.method_defs[j], "body:"),
+                                ci.method_pnames[j], ci.method_ptys[j],
+                                ns, ts, hci, hfi, cand, multi, 0)
+            j += 1
+        i += 1
+    i = 0
+    while i < len(body):
+        st = body[i]
+        if st.kind == "FUNCDEF":
+            ns2 = []
+            ts2 = []
+            imp_hole_scan_stmts(grp(st, "body:"), arg_pos_params(st),
+                                arg_pos_types(st), ns2, ts2, hci, hfi,
+                                cand, multi, 0)
+        i += 1
+    ns3: list[str] = []
+    ts3: list[str] = []
+    imp_hole_scan_stmts(body, [], [], ns3, ts3, hci, hfi, cand, multi, 1)
+    h = 0
+    while h < len(hci):
+        ci2 = CLASSES[hci[h]]
+        j2 = hfi[h]
+        nm = ci2.imp_names[j2]
+        ctx = "implicit field " + ci2.name + "." + nm + " = []"
+        if multi[h] == 1:
+            unsup(ctx + " 类型洞多态（使用点元素类型不一致，fail-closed）")
+        if cand[h] == "":
+            unsup(ctx + " 类型洞无使用点证据（append/元素使用未建模，fail-closed）")
+        if imp_ty_ok(cand[h]) == 0:
+            unsup(ctx + " 类型洞元素类型不支持: " + cand[h])
+        ci2.imp_tys[j2] = "list[" + cand[h] + "]"
+        if imp_name_in(ext, nm) == 1:
+            ci2.imp_hint[j2] = 0
+        else:
+            ci2.imp_hint[j2] = 1
+        h += 1
+
 
 def prescan_classes(body: list[Node]) -> None:
     # 第一遍：类名（字段/返回注解可能引用另一个类，先有全表）。
@@ -1989,6 +2528,13 @@ def prescan_classes(body: list[Node]) -> None:
     i = 0
     while i < len(CLASSES):
         imp_scan_class(CLASSES[i], ext)
+        i += 1
+    # R39 G21：空 list 隐式字段的类型洞使用点回填（单态；多态/无证据 fail-closed），
+    # 回填完成后再按 stage0 定型序定稿布局。
+    imp_infer_holes(body, ext)
+    i = 0
+    while i < len(CLASSES):
+        imp_layout_class(CLASSES[i])
         i += 1
     # 第三遍：vtable 尺寸 = 模块内方法名（首现）总数；空槽 -1。
     i = 0
@@ -2308,7 +2854,7 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 return cnm
             if cnm == "print":
                 return IR_NONE
-            if cnm == "len":
+            if cnm == "len" or cnm == "len_bytes":
                 return IR_INT
             if cnm == "int":
                 return IR_INT
@@ -2354,6 +2900,21 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             # R38 G8：open() 返回 file 堆对象（stage0 t_file()）。
             if cnm == "open":
                 return IR_FILE
+            # R39：list(x)：stage0 builtin list 的静态结果类型。
+            # 空实参 list() 的 stage0 类型是 list[unknown]（typecheck 不给它
+            # pending 标注类型，kind=3），本子集没有 unknown 类型 → fail-closed。
+            if cnm == "list":
+                lb0: list[Node] = maybe_grp(n, "args:")
+                if len(lb0) == 0:
+                    unsup("list() 空表（stage0 结果类型 list[unknown]）未建模")
+                if len(lb0) != 1:
+                    unsup("list argument count")
+                lt0: str = expr_type(m, env, lb0[0])
+                if lt0 == IR_STR:
+                    return "list[str]"
+                if ty_is_list_ty(lt0) == 1:
+                    return lt0
+                unsup("list(" + lt0 + ")")
             fi: int = fn_find(m, cnm)
             if fi > 0:
                 return m.fn_rets[fi - 1]
@@ -3321,11 +3882,16 @@ def gen_construct(m: IrMod, f: IrFn, env: Env, ci: Cls, n: Node) -> int:
         argv: list[int] = [obj]
         i: int = 0
         while i < len(args):
+            # R39：构造实参里的空 list 字面量按 __init__ 形参类型定型。
+            expw4: str = m.expect
+            m.expect = ci.init_ptys[i]
             aty: str = expr_type(m, env, args[i])
+            av4: int = gen_expr(m, f, env, args[i])
+            m.expect = expw4
             if aty != ci.init_ptys[i]:
                 if not (aty == IR_BOOL and ci.init_ptys[i] == IR_INT):
                     unsup("constructor argument type mismatch: " + ci.name)
-            argv.append(gen_expr(m, f, env, args[i]))
+            argv.append(av4)
             i += 1
         if ci.init_fidx >= 0:
             e_call_direct(m, f, ci.init_fidx, ci.method_rets[mi], argv)
@@ -3349,11 +3915,17 @@ def gen_cls_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
     argv: list[int] = [recv]
     i: int = 0
     while i < len(args):
+        # R39：空 list 字面量实参按形参类型定型（stage0 typed_literal 口径，
+        # 与 append 的实参期望类型同款）。
+        expw: str = m.expect
+        m.expect = want[i + 1]
         aty: str = expr_type(m, env, args[i])
+        av: int = gen_expr(m, f, env, args[i])
+        m.expect = expw
         if aty != want[i + 1]:
             if not (aty == IR_BOOL and want[i + 1] == IR_INT):
                 unsup("method argument type mismatch: " + attr)
-        argv.append(gen_expr(m, f, env, args[i]))
+        argv.append(av)
         i += 1
     rty: str = ci.method_rets[mi]
     if ci.method_fidx[mi] >= 0:
@@ -3686,6 +4258,16 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         return gen_open(m, f, env, n)
     if cnm == "print":
         return gen_print(m, f, env, n)
+    if cnm == "len_bytes":
+        # R39：len_bytes(str/bytes) → pa_len_bytes（UTF-8 字节数，O(1)）。
+        args4b: list[Node] = maybe_grp(n, "args:")
+        if len(args4b) != 1:
+            unsup("len_bytes argument count")
+        lty4: str = expr_type(m, env, args4b[0])
+        if lty4 != IR_STR and lty4 != "bytes":
+            unsup("len_bytes on " + lty4)
+        lv4: int = gen_expr(m, f, env, args4b[0])
+        return e_call_rt(m, f, "pa_len_bytes", IR_INT, [lv4])
     if cnm == "len":
         args4: list[Node] = maybe_grp(n, "args:")
         if len(args4) != 1:
@@ -3701,8 +4283,12 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if len(args9) != 1:
             unsup("int argument count")
         at9: str = expr_type(m, env, args9[0])
+        if at9 == IR_STR:
+            # R39：int(str) → pa_str_to_i64(s, 10)（stage0 builtin_text.cpp）。
+            av9s: int = gen_expr(m, f, env, args9[0])
+            base9: int = e_const_int(m, f, 10)
+            return e_call_rt(m, f, "pa_str_to_i64", IR_INT, [av9s, base9])
         if at9 != IR_INT and at9 != IR_BOOL and at9 != IR_FLOAT:
-            # str→int 在 stage0 是 pa_str_to_i64 运行时调用，本子集未建模。
             unsup("int() on " + at9)
         av9: int = gen_expr(m, f, env, args9[0])
         if at9 == IR_INT:
@@ -3713,6 +4299,10 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if len(args10) != 1:
             unsup("float argument count")
         at10: str = expr_type(m, env, args10[0])
+        if at10 == IR_STR:
+            # R39：float(str) → pa_str_to_f64(s)（返回值在 %xmm0）。
+            av10s: int = gen_expr(m, f, env, args10[0])
+            return e_call_rt(m, f, "pa_str_to_f64", IR_FLOAT, [av10s])
         if at10 != IR_INT and at10 != IR_BOOL and at10 != IR_FLOAT:
             # R39 G2：str→float 在 stage0 是 pa_str_to_f64 运行时调用。
             if at10 != IR_STR:
@@ -3760,12 +4350,32 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         rvb2: int = e_call_rt(m, f, "pa_bytes_from_list", "bytes", [itemb])
         rc_temp_push_borrowed(m, f, rvb2)
         return rvb2
+    # R39：stage0 builtin list(x)/list()（pa_str_to_list / pa_list_copy /
+    # 空表 pa_list_new(0, kind)）；返回值是新堆值，push_temp 口径 = borrowed。
+    if cnm == "list":
+        argsl: list[Node] = maybe_grp(n, "args:")
+        if len(argsl) == 0:
+            unsup("list() 空表（stage0 结果类型 list[unknown]）未建模")
+        if len(argsl) != 1:
+            unsup("list argument count")
+        atl: str = expr_type(m, env, argsl[0])
+        if atl == IR_STR:
+            avl: int = gen_expr(m, f, env, argsl[0])
+            rvl: int = e_call_rt(m, f, "pa_str_to_list", "list[str]", [avl])
+            rc_temp_push_borrowed(m, f, rvl)
+            return rvl
+        if ty_is_list_ty(atl) == 1:
+            avl2: int = gen_expr(m, f, env, argsl[0])
+            rvl2: int = e_call_rt(m, f, "pa_list_copy", atl, [avl2])
+            rc_temp_push_borrowed(m, f, rvl2)
+            return rvl2
+        unsup("list(" + atl + ")")
     if cnm == "str":
         args11: list[Node] = maybe_grp(n, "args:")
         if len(args11) != 1:
             unsup("str argument count")
         at11: str = expr_type(m, env, args11[0])
-        if at11 != IR_STR and at11 != IR_FLOAT:
+        if at11 != IR_STR and at11 != IR_FLOAT and at11 != IR_INT and at11 != IR_BOOL:
             unsup("str() on " + at11)
         av11: int = gen_expr(m, f, env, args11[0])
         if at11 == IR_STR:
@@ -3907,15 +4517,20 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         unsup("call argument count mismatch: " + cnm)
     callee: int = gen_expr(m, f, env, fn0)
     argvs: list[int] = []
+    atys: list[str] = []
     i: int = 0
     while i < len(args):
+        # R39：空 list 字面量实参按形参类型定型（stage0 typed_literal 口径）。
+        expw3: str = m.expect
+        m.expect = want[i]
+        atys.append(expr_type(m, env, args[i]))
         argvs.append(gen_expr(m, f, env, args[i]))
+        m.expect = expw3
         i += 1
     # stage0：实参全部求值后再按位置 coerce 到形参类型（-O0 指令序）。
     i = 0
     while i < len(args):
-        aty: str = expr_type(m, env, args[i])
-        argvs[i] = coerce(m, f, argvs[i], aty, want[i])
+        argvs[i] = coerce(m, f, argvs[i], atys[i], want[i])
         i += 1
     rtyv: str = m.fn_rets[fi - 1]
     res: int = e_call_direct(m, f, m.fn_expected[fi - 1], rtyv, argvs)

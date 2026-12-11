@@ -95,6 +95,7 @@
 - **R31 自举 asm3（2026-12-11）**：[arch/75-r31-asm3.md](arch/75-r31-asm3.md)（`// %` 除法序列 + 常数除数魔数强度削减 + 位运算/`**`/`not`/AugAssign；canonical asm 50/50 逐字节、e2e canonical 接受 5/36→14/36；tests/run 真语料持平 1/736，负结论与下一层缺口）
 - **R32 自举 asm4（2026-12-11）**：[arch/77-r32-asm4.md](arch/77-r32-asm4.md)（帧记录 owned/scan/scan_mask + str/list 运行时调用 + RC 内联序列 + libstdc++ std::sort 复刻；canonical asm 50/50→73/73 逐字节、e2e canonical 接受 14/36→23/36；tests/run 1/736→5/736，负结论与下一层缺口）
 - **R30 自举 canonical 全链（2026-12-11）**：[arch/73-r30-lower.md](arch/73-r30-lower.md)（`selfhost/lower.py`：AST→忠实 stage0 IR→asm，29/29 中间 IR 与 asm 双逐字节；e2e 15/15 零回归）
+- **R39 自举 drain1（2026-12-11）**：[arch/91-r39-drain1.md](arch/91-r39-drain1.md)（隐式字段空 list 类型洞使用点回填 + list()/len_bytes/int(str)/float(str)/str(int) + 空 list 实参定型；canonical 291→302/302 逐字节；stage1 L1 首错推进到 asm std::sort 墙）
 - **R33 仿射指针（2026-12-11）**：[arch/79-r33-affine-ptr.md](arch/79-r33-affine-ptr.md)（仿射下标强度削减 + 装载→Bin 内存操作数融合 + and_chain 真分支修复；nqueens pin 1.138→0.612、墙钟 −45.9%、Bcm −68.5%；17/19 例 asm 不变、三开关 =0 逐字节回退）
 - **R38 结果（2026-12-11）**：[arch/90-r38-results.md](arch/90-r38-results.md)（canonical 291/291、构建三件套（路径宏/win64/热 TU 4.04s）、queue_sim 1.07、JCC 归因负结论、验证分层立项）
 - **R37 结果（2026-12-11）**：[arch/88-r37-results.md](arch/88-r37-results.md)（canonical 211/211、ARG_HOIST 修复默认开 fib 0.83、ccache 跨 worktree 95.7%、stage1 L0 推进到 open）

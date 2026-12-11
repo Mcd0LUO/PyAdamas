@@ -2699,6 +2699,21 @@ def gen_convert_f(st: EmitState, f: Func, ins: Inst) -> None:
             if d != "%rax":
                 emit2(st, "movq", "%rax", d)
             return
+        # R39：str(int/bool) 的朴素路径（语义正确）。stage0 -O0 还有 <10
+        # 驻留表内联快路径（PYADAMAS_I2S_RANGE），本轮未复刻 → asm 非逐字节。
+        # TODO(R40)：复刻 pa_char_tab 快路径做到 asm 逐字节。
+        if from_ty == "bool":
+            emit2(st, "movq", src_mop(f, st, ins.uses[0]), "%rdi")
+            emit1(st, "call", "pa_str_from_bool")
+            if d != "%rax":
+                emit2(st, "movq", "%rax", d)
+            return
+        if from_ty == "int" or from_ty == "i32" or from_ty == "u64":
+            emit2(st, "movq", src_mop(f, st, ins.uses[0]), "%rdi")
+            emit1(st, "call", "pa_str_from_i64")
+            if d != "%rax":
+                emit2(st, "movq", "%rax", d)
+            return
         fail("unsupported convert to str: " + ins.text)
     fail("unsupported convert target: " + ins.text)
 
@@ -3906,6 +3921,12 @@ GENERIC_RTS: list[str] = ["pa_str_concat", "pa_list_append", "pa_str_method",
                         "pa_dict_contains", "pa_list_contains_i64",
                         "pa_list_contains_f64", "pa_list_contains_str",
                         "pa_str_contains",
+                        # R39：list(x)/list() 的容器转换（普通 ABI：pa_str_to_list /
+                        # pa_list_copy / 空表 pa_list_new(0, kind)）。
+                        "pa_str_to_list", "pa_list_copy", "pa_list_new",
+                        # R39：len_bytes（str/bytes 的 UTF-8 字节长度）与
+                        # int(str) 的字符串解析 pa_str_to_i64(s, base)。
+                        "pa_len_bytes", "pa_str_to_i64", "pa_str_to_f64",
                         # R37 G15（部分）：raise 的异常值构造/抛出是普通 rt 调用。
                         "pa_exc_value_new", "pa_raise_value_from",
                         # R38 G15：零开销异常（表驱动）的运行时调用全是普通 ABI；
@@ -5043,7 +5064,9 @@ def field_heap_of(m: Module, t: str) -> int:
     # 字段类型 -> ir_is_heap 位（1 = 已知堆指针）。canonical 子集外的类型
     # 一律 fail-closed（float/bytes/unknown 字段的 dtor 口径未建模）。
     tt: str = ty_norm_asm(t)
-    if tt == "int" or tt == "bool":
+    if tt == "int" or tt == "bool" or tt == "float":
+        # R39：float 字段在 -O0 里就是 8 字节原始字（field.get/set 都 movq，
+        # double 位模式直接搬），dtor/gcrel 口径与 int 相同（非堆）。
         return 0
     if tt == "str":
         return 1
