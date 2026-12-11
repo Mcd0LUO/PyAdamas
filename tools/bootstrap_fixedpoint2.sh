@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# tools/bootstrap_fixedpoint2.sh —— R40 stage2 fixed-point harness（stage1 -> stage2 -> stage3）
+# tools/bootstrap_fixedpoint2.sh —— R40/R41 stage2 fixed-point harness（stage1 -> stage2 -> stage3）
 #
-# 口径：docs/self-hosting.md §6、docs/arch/75-r31-fixedpoint.md、docs/arch/94-r40-stage2-prep.md §4。
+# 口径：docs/self-hosting.md §6、docs/arch/75-r31-fixedpoint.md、docs/arch/94-r40-stage2-prep.md §4/§9。
 #
 # 命名（与 R31 文档 §1 对齐）：
 #   stage0 = C++ 编译器（唯一构建者；本脚本**不构建**它，只使用 --stage0 指定的既有二进制）
@@ -18,11 +18,14 @@
 #   * bfp2.sh  = stage2 可达之后的**定点验收**（两代产物对比 + 差异定位），
 #                现在就可用「未就绪报告」（readiness）与 --selftest 机制自检。
 #
-# 设计约束（确定性契约，见 docs/arch/94-r40-stage2-prep.md §3）：
+# 设计约束（确定性契约，见 docs/arch/94-r40-stage2-prep.md §3、§9）：
 #   * 两代编译的**输入源码路径逐字节相同**（都编译 <work>/amalgam/pa_compiler_src.py）；
 #     asm 内嵌源路径（__file__ / .Ldbfile / .file 1 / str hash），路径不同 = 产物必然不同；
+#     R41：契约升级为「同一绝对路径 + 同一份内容」——[3.5/8] 实测同内容异路径的差异
+#     并强制归类为 path_only，[4/8]/[6/8] 前后用 amalgam sha guard 校验内容未变；
 #   * 启动前清空继承的 PYADAMAS_* 环境（它们会改 codegen/缓存键；实测 NO_RA=1 即改 asm）；
 #   * 每代 stage0 构建用独立 --cache 根，避免跨代缓存命中掩盖不确定性；
+#   * 所有 stage0 调用固定 cd 到 $ROOT（R41：stage0 的 .pysig 查找有 cwd 依赖，见 §9.6 第 7 条）；
 #   * as+cc 用**固定的中间路径**（<work>/gen/prog.o），避免 gcc 驱动随机临时名进入 .symtab。
 #
 # 用法：bash tools/bootstrap_fixedpoint2.sh [选项]
@@ -36,7 +39,7 @@
 #   --corpus DIR         fixed-point 达成后的差分语料目录（可选，默认不跑）
 #   --corpus-limit N     差分语料上限（默认 8）
 #   --cc-flags FLAGS     as+cc 链接的额外 flags（默认 -O0）
-#   --work DIR           工作目录（默认 mktemp -d；须不存在或为空）
+#   --work DIR           工作目录（默认 mktemp -d；须不存在或为空；**跨运行复现 P1 须固定绝对路径**）
 #   --keep               保留工作目录（默认只留 JSON）
 #   --json PATH          汇总 JSON（默认 ${TMPDIR:-/tmp}/bootstrap_fixedpoint2.json）
 #   --selftest           只跑 harness 机制自检（不需要 L5；不产生 fixed-point 证据）
@@ -130,7 +133,7 @@ export LC_ALL=C
 export TZ=UTC
 
 # ---------- 前置检查 ----------
-for tool in cc as python3 sha256sum diff cmp wc cut head grep; do
+for tool in cc as python3 sha256sum diff cmp wc cut head grep readlink; do
   command -v "$tool" > /dev/null 2>&1 || die "missing required tool: $tool"
 done
 [ -f "$SMOKE_CASE" ] || die "smoke case not found: $SMOKE_CASE"
@@ -147,6 +150,20 @@ if [ -z "$STAGE0" ]; then
   [ -n "$STAGE0" ] || STAGE0="$ROOT/build/lead/pyadamas"
 fi
 [ -x "$STAGE0" ] || die "stage0 not executable: $STAGE0（stage0 是 C++ 构建产物，本脚本不构建它）"
+case "$STAGE0" in
+  /*) ;;
+  *) STAGE0=$(cd "$(dirname "$STAGE0")" && pwd)/$(basename "$STAGE0") ;;
+esac
+# R41 发现的 stage0 cwd 依赖（见 docs/arch/94-r40-stage2-prep.md §9.6）：stage0 的
+# .pysig 查找仍走 src/cimport/native_sigs_parse.cpp 的
+#   #ifndef PYADAMAS_STDLIB_DIR -> #define "stdlib"   （相对 cwd）
+# 回退（R38b 把该宏收进生成 TU 时漏了这个 TU）。于是从仓库外 cwd 调用 stage0 编译
+# `import time` 会 fail-closed（time.perf_counter 缺失），从"恰好带旧 stdlib/sigs 的
+# 目录"调用则可能静默改变类型检查/产物。harness 的所有 stage0 调用固定 cd 到 $ROOT，
+# 使「同一输入 ⇒ 同一产物」不依赖调用者的 cwd（根因修复属 src/，需另轮 T1/full 闸门）。
+stage0_run() { # 参数原样传给 stage0（在 $ROOT 下执行）
+  ( cd "$ROOT" && "$STAGE0" "$@" )
+}
 if [ -z "$RT_O" ]; then RT_O=$(dirname "$STAGE0")/rt.o; fi
 [ -f "$RT_O" ] || die "stage0 runtime object not found: $RT_O（用 --rt-o 指定）"
 
@@ -161,6 +178,12 @@ else
   else
     mkdir -p "$WORK" || die "cannot create work dir: $WORK"
   fi
+  # 源路径契约（§9）：work 规范成绝对路径。P1/P2 都编译 $SRC，同一路径即可比；
+  # 跨运行对比归档 P1 时必须固定同一个绝对 --work（默认 mktemp 每次不同）。
+  case "$WORK" in
+    /*) ;;
+    *) WORK=$(cd "$WORK" && pwd) || die "cannot resolve work dir to absolute path: $WORK" ;;
+  esac
 fi
 if [ -z "$JSON_PATH" ]; then JSON_PATH=${TMPDIR:-/tmp}/bootstrap_fixedpoint2.json; fi
 RESULTS=$WORK/results
@@ -182,7 +205,7 @@ meta docs docs/arch/94-r40-stage2-prep.md
 meta kind "$([ "$SELFTEST" = "1" ] && echo selftest || echo stage2-fixedpoint)"
 meta stage0_path "$STAGE0"
 meta stage0_sha256 "$(sha_of "$STAGE0")"
-meta stage0_version "$("$STAGE0" --help 2>&1 | head -1)"
+meta stage0_version "$(stage0_run --help 2>&1 | head -1)"
 meta rt_o_path "$RT_O"
 meta rt_o_sha256 "$(sha_of "$RT_O")"
 meta o_level "$OLEVEL"
@@ -235,26 +258,116 @@ classify_state() { # rc asm_path -> accepted|blocked|broken
 }
 
 # 差异定位（asm 级）：首差行 / 所在 section 与函数 / diff 行数 / 是否仅路径相关。
+#
+# R41（docs/arch/94-r40-stage2-prep.md §9）：path_only 不再用「路径串是否出现在差异行
+# ±4 窗口」的启发式 —— .Lstr 串块里 hash/长度 .quad 行离 .ascii 路径行可能超过 4 行，
+# 同长路径恰好 5 个位置（10 行）时会误判。改为**字符串池感知归一化**：把源路径字面量
+# 相关行替换成占位符后重比，归一化全等 ⇔ 差异仅由源路径引起。非路径 .ascii/.quad
+# 一律不动，因此真差异不会被吞（selftest T7 守这条）。口径：diff_lines 按「行位置」
+# 计（两侧合计=2 倍），不是 diff 输出行数。
 locate_diff() { # a b out.json
   python3 - "$1" "$2" "$3" "$SRC" <<'PY'
 import json
+import re
 import sys
+
 a_path, b_path, out_path, src = sys.argv[1:5]
+NL = chr(10)
+SRC_EXTS = ('.py', '.pyi', '.pysig')
+
+
 def read_lines(p):
     with open(p, encoding='utf-8', errors='replace') as f:
-        return f.read().split(chr(10))
+        return f.read().split(NL)
+
+
+def ascii_content(line):
+    i = line.find('"')
+    j = line.rfind('"')
+    if i < 0 or j <= i:
+        return None
+    return line[i + 1:j]
+
+
+def path_like(raw):
+    # 只认「源文件绝对路径」形态：以 / 开头、含目录分隔、扩展名为源文件扩展名；
+    # 或恰好等于本次编译的源路径实参。用户普通字符串（如 "/etc/passwd" 无 .py）
+    # 与 .py 字面量（如 ".py"、"a.py" 非绝对路径）都不归一化，避免掩盖真差异。
+    if raw is None:
+        return False
+    if raw == src:
+        return True
+    if not raw.startswith('/'):
+        return False
+    return '/' in raw[1:] and raw.endswith(SRC_EXTS)
+
+
+def mark_path_lines(lines):
+    # 返回 {行号: 归一化后的行文本}，只标源路径字面量相关行：
+    #   * 字符串池路径串块：.LstrN: 之后、.LstrN_c 之前的数值 .quad（pub/bytes/hash）
+    #     与 .ascii 内容（路径长度不同时 pub/bytes 也不同，必须一起归一化）
+    #   * .Ldbfile: .asciz "<path>" 与 .file 1 "<path>"
+    marks = {}
+    n = len(lines)
+    i = 0
+    while i < n:
+        line = lines[i]
+        m = re.match(r'^\.Lstr(\d+):$', line)
+        if m:
+            j = i + 1
+            ascii_idx = -1
+            while j < n and j <= i + 12:
+                lj = lines[j]
+                if lj.startswith('\t.ascii "'):
+                    ascii_idx = j
+                    break
+                if lj.startswith('\t.Lstr') or lj.startswith('\t.byte 0'):
+                    break
+                j += 1
+            if ascii_idx > 0 and path_like(ascii_content(lines[ascii_idx])):
+                for k in range(i + 1, ascii_idx):
+                    if re.match(r'^\t\.quad (0x[0-9a-f]+|-?\d+)$', lines[k]):
+                        marks[k] = '\t.quad @STRPATH_META@'
+                marks[ascii_idx] = '\t.ascii "@SRCPATH@"'
+                i = ascii_idx
+        else:
+            m2 = re.match(r'^\t\.Ldbfile: \.asciz "(.*)"$', line)
+            if m2 and path_like(m2.group(1)):
+                marks[i] = '\t.Ldbfile: .asciz "@SRCPATH@"'
+            else:
+                m3 = re.match(r'^\t\.file 1 "(.*)"$', line)
+                if m3 and path_like(m3.group(1)):
+                    marks[i] = '\t.file 1 "@SRCPATH@"'
+        i += 1
+    return marks
+
+
+def apply_marks(lines, marks):
+    out = list(lines)
+    for i, rep in marks.items():
+        if i < len(out):
+            out[i] = rep
+    return out
+
+
 A = read_lines(a_path)
 B = read_lines(b_path)
+marks_a = mark_path_lines(A)
+marks_b = mark_path_lines(B)
+NA = apply_marks(A, marks_a)
+NB = apply_marks(B, marks_b)
+
 n = min(len(A), len(B))
-first = -1
-diffs = []
-for i in range(n):
-    if A[i] != B[i]:
-        if first < 0:
-            first = i
-        diffs.append(i)
-if first < 0 and len(A) != len(B):
-    first = n
+raw = [i for i in range(n) if A[i] != B[i]]
+first = raw[0] if raw else (n if len(A) != len(B) else -1)
+
+nn = min(len(NA), len(NB))
+nd = [i for i in range(nn) if NA[i] != NB[i]]
+length_diff = abs(len(A) - len(B))
+path_only = (bool(raw) or length_diff > 0) and not nd and len(NA) == len(NB)
+path_related = sum(1 for i in raw if i in marks_a and i in marks_b)
+
+
 def context(lines, idx):
     section = ''
     func = ''
@@ -267,29 +380,29 @@ def context(lines, idx):
         if func and section:
             break
     return section, func
+
+
 hunks = 0
 prev = -10
-for i in diffs:
+for i in raw:
     if i - prev > 1:
         hunks += 1
     prev = i
-pathish = 0
-for i in diffs:
-    lo = max(0, i - 4)
-    hi = min(len(A), i + 5)
-    window = A[lo:hi] + B[lo:hi]
-    if any(src in x for x in window):
-        pathish += 1
+
 doc = {
     'a': a_path,
     'b': b_path,
     'a_lines': len(A),
     'b_lines': len(B),
     'first_diff_line': (first + 1) if first >= 0 else 0,
-    'diff_lines': len(diffs) + (abs(len(A) - len(B)) if first >= 0 else 0),
+    'diff_lines': len(raw) + (length_diff if first >= 0 else 0),
     'hunks': hunks,
-    'path_related_diff_lines': pathish,
-    'path_only': bool(diffs) and pathish == len(diffs),
+    'path_only': path_only,
+    'path_related_diff_lines': path_related,
+    'non_path_diff_lines': len(nd) + (abs(len(NA) - len(NB)) if nd else 0),
+    'first_nonpath_diff_line': (nd[0] + 1) if nd else 0,
+    'path_marks_a': len(marks_a),
+    'path_marks_b': len(marks_b),
     'section': '',
     'function': '',
     'first_diff_a': '',
@@ -301,14 +414,16 @@ if first >= 0:
     doc['first_diff_b'] = (B[first][:200] if first < len(B) else '<eof>')
 with open(out_path, 'w', encoding='utf-8') as f:
     json.dump(doc, f, ensure_ascii=False, indent=1)
-    f.write(chr(10))
+    f.write(NL)
 if first >= 0:
     print('  first-diff: line %d section=%r func=%r' % (first + 1, doc['section'], doc['function']))
     print('    a: ' + doc['first_diff_a'])
     print('    b: ' + doc['first_diff_b'])
+print('  path_only=%s path_lines=%d nonpath_lines=%d path_blocks=%d/%d'
+      % (path_only, doc['path_related_diff_lines'], doc['non_path_diff_lines'],
+         doc['path_marks_a'], doc['path_marks_b']))
 PY
 }
-
 json_summary() { # exit_code
   python3 - "$RESULTS" "$JSON_PATH" "$1" <<'PY'
 import json
@@ -344,7 +459,7 @@ def read_table(p):
     return rows
 kv = read_kv(os.path.join(res, 'kv.tsv'))
 doc = {}
-bool_suffix = ('_ok', '_equal', '_deterministic', '_ready', '_verified', '_present', '_path_only')
+bool_suffix = ('_ok', '_equal', '_deterministic', '_ready', '_verified', '_present', '_path_only', '_only')
 for key, val in kv.items():
     node = doc
     parts = key.split('.')
@@ -384,6 +499,8 @@ PY
 #   T3 差异定位器（注入一行差异，必须定位到该行）
 #   T4 状态机（accepted / blocked / broken 三态判定）
 #   T5 定点比较成功路径（P1==P2 判 equal；注入差异判 differ）
+#   T6 源路径契约前提（同内容异路径 → 差异仅路径相关；R41）
+#   T7 path_only 分类器安全（真差异不得被路径归一化掩盖；R41）
 # ==========================================================================
 run_selftest() {
   local st=$WORK/selftest fails=0
@@ -397,9 +514,9 @@ run_selftest() {
 
   # T1: 同二进制、不同缓存根两次发射 asm 必须逐字节相同
   rm -rf "$WORK/cache/st-a" "$WORK/cache/st-b"
-  PYADAMAS_CACHE_DIR=$WORK/cache/st-a "$STAGE0" asm -O2 "$probe" > "$st/a.s" 2> "$st/a.err"
+  PYADAMAS_CACHE_DIR=$WORK/cache/st-a stage0_run asm -O2 "$probe" > "$st/a.s" 2> "$st/a.err"
   local rc_a=$?
-  PYADAMAS_CACHE_DIR=$WORK/cache/st-b "$STAGE0" asm -O2 "$probe" > "$st/b.s" 2> "$st/b.err"
+  PYADAMAS_CACHE_DIR=$WORK/cache/st-b stage0_run asm -O2 "$probe" > "$st/b.s" 2> "$st/b.err"
   local rc_b=$?
   if [ "$rc_a" = "0" ] && [ "$rc_b" = "0" ] && cmp -s "$st/a.s" "$st/b.s"; then
     selftest_row T1_asm_deterministic pass "asm=$(wc -l < "$st/a.s")L"
@@ -477,17 +594,56 @@ run_selftest() {
     fails=$((fails + 1))
   fi
 
-  meta selftest_checks 5
+  # T6（R41 源路径契约）：同一份源码放到**另一个路径** → asm 必须有差异，且差异
+  #     全部是路径相关行（path_only=true）。异长路径还会多出 .quad pub/bytes 两个位置，
+  #     用来覆盖「路径长度不同」的归一化分支。
+  local alt_dir=$st/alt_path_dir
+  mkdir -p "$alt_dir"
+  cp "$probe" "$alt_dir/probe.py"
+  PYADAMAS_CACHE_DIR=$WORK/cache/st-alt stage0_run asm -O2 "$alt_dir/probe.py" > "$st/alt.s" 2> "$st/alt.err"
+  local rc_alt=$?
+  local alt_diff=-1 alt_only=false alt_nonpath=-1
+  if [ "$rc_alt" = "0" ]; then
+    locate_diff "$st/a.s" "$st/alt.s" "$st/diff_alt.json" > /dev/null 2>&1 || true
+    alt_diff=$(grep -m1 '"diff_lines"' "$st/diff_alt.json" 2>/dev/null | cut -d: -f2 | tr -d ' ,')
+    alt_nonpath=$(grep -m1 '"non_path_diff_lines"' "$st/diff_alt.json" 2>/dev/null | cut -d: -f2 | tr -d ' ,')
+    grep -q '"path_only": true' "$st/diff_alt.json" 2>/dev/null && alt_only=true
+  fi
+  if [ "$rc_alt" = "0" ] && [ "$alt_diff" -ge 5 ] && [ "$alt_only" = "true" ] && [ "$alt_nonpath" = "0" ]; then
+    selftest_row T6_path_contract pass "same content @2 paths: diff=$alt_diff positions, path_only=true"
+  else
+    selftest_row T6_path_contract FAIL "rc=$rc_alt diff=$alt_diff path_only=$alt_only non_path=$alt_nonpath"
+    fails=$((fails + 1))
+  fi
+
+  # T7（R41 分类器安全）：「异路径差异」再叠一处**非路径**差异 → path_only 必须为
+  #     false（路径归一化不得把真差异一起抹掉），且 non_path_diff_lines>=1。
+  local mix_diff=-1 mix_only=false mix_nonpath=-1
+  if [ -s "$st/alt.s" ]; then
+    awk 'NR==3 {print "# SELFTEST-MUTATED-LINE"; next} {print}' "$st/alt.s" > "$st/alt_mut.s"
+    locate_diff "$st/a.s" "$st/alt_mut.s" "$st/diff_mix.json" > /dev/null 2>&1 || true
+    mix_diff=$(grep -m1 '"diff_lines"' "$st/diff_mix.json" 2>/dev/null | cut -d: -f2 | tr -d ' ,')
+    mix_nonpath=$(grep -m1 '"non_path_diff_lines"' "$st/diff_mix.json" 2>/dev/null | cut -d: -f2 | tr -d ' ,')
+    grep -q '"path_only": true' "$st/diff_mix.json" 2>/dev/null && mix_only=true
+  fi
+  if [ "$mix_only" = "false" ] && [ "$mix_nonpath" -ge 1 ]; then
+    selftest_row T7_path_only_safe pass "path diff + 1 real diff: path_only=false non_path=$mix_nonpath"
+  else
+    selftest_row T7_path_only_safe FAIL "diff=$mix_diff path_only=$mix_only non_path=$mix_nonpath（真差异被路径归一化掩盖？）"
+    fails=$((fails + 1))
+  fi
+
+  meta selftest_checks 7
   meta selftest_fail "$fails"
   meta selftest_pass "$([ "$fails" = "0" ] && echo 1 || echo 0)"
   meta verdict.value "$([ "$fails" = "0" ] && echo selftest_pass || echo selftest_fail)"
   say ""
   if [ "$fails" = "0" ]; then
-    say "[selftest] 5/5 pass —— harness 机制可运行（asm 确定性 / 固定路径链接 / 差异定位 / 状态机 / 比较路径）"
+    say "[selftest] 7/7 pass —— harness 机制可运行（asm 确定性 / 固定路径链接 / 差异定位 / 状态机 / 比较路径 / 路径契约 / 分类器安全）"
     json_summary 0
     exit 0
   fi
-  say "[selftest] $fails/5 FAIL"
+  say "[selftest] $fails/7 FAIL"
   json_summary 1
   exit 1
 }
@@ -540,6 +696,18 @@ meta amalgam.lines "$AMALG_LINES"
 meta amalgam.bytes "$AMALG_BYTES"
 meta amalgam.sha256 "$AMALG_SHA"
 meta amalgam.ms "$(( ($(now_ns) - STAGE_T0) / 1000000 ))"
+# R41 源路径契约（docs/arch/94-r40-stage2-prep.md §9）：P1 与 P2 必须是**同一路径的
+# 同一份内容**编译出来的，否则 asm 里内嵌的源路径（__file__/.Ldbfile/.file/hash）
+# 本身就造成差异，fixed-point 判据失效。构造保证是「两代都用 $SRC」；这个 guard 再
+# 加一层运行时校验：两代之间 amalgam 内容（sha）不得变化。
+SRC_REAL=$(readlink -f "$SRC" 2>/dev/null || echo "$SRC")
+amalgam_guard() { # when
+  local now
+  now=$(sha_of "$SRC")
+  if [ "$now" != "$AMALG_SHA" ]; then
+    failrun "源路径契约破坏：amalgam 内容在 $1 期间改变（$AMALG_SHA -> $now）：P1/P2 不再可比"
+  fi
+}
 say "      amalgamated: $AMALG_LINES lines / $AMALG_BYTES bytes sha256=${AMALG_SHA:0:16}..."
 say ""
 # ==========================================================================
@@ -550,7 +718,7 @@ STAGE_T0=$(now_ns)
 S1=$BIN_DIR/stage1
 rm -rf "$CACHE0" && mkdir -p "$CACHE0" || failrun "cannot reset stage0 cache"
 B0=$(now_ns)
-PYADAMAS_CACHE_DIR="$CACHE0" "$STAGE0" build "$OLEVEL" -o "$BIN_DIR/stage1" "$SRC" 2> "$WORK/s1_build.err" || {
+PYADAMAS_CACHE_DIR="$CACHE0" stage0_run build "$OLEVEL" -o "$BIN_DIR/stage1" "$SRC" 2> "$WORK/s1_build.err" || {
   head -20 "$WORK/s1_build.err" >&2
   failrun "stage0 build of amalgamated compiler failed"
 }
@@ -561,7 +729,7 @@ say "      stage1: ${S1_BYTES}B sha256=${S1_SHA:0:16}... build=$(( (B1 - B0) / 1
 # 冷重建：清缓存后同路径再构建一次，要求二进制逐字节相同（stage0 输出确定性的直接证据）
 rm -rf "$CACHE0" && mkdir -p "$CACHE0" || failrun "cannot reset stage0 cache"
 B2=$(now_ns)
-PYADAMAS_CACHE_DIR="$CACHE0" "$STAGE0" build "$OLEVEL" -o "$BIN_DIR/stage1" "$SRC" 2> "$WORK/s1_rebuild.err" || failrun "stage0 rebuild failed"
+PYADAMAS_CACHE_DIR="$CACHE0" stage0_run build "$OLEVEL" -o "$BIN_DIR/stage1" "$SRC" 2> "$WORK/s1_rebuild.err" || failrun "stage0 rebuild failed"
 B3=$(now_ns)
 S1_REBUILD_SHA=$(sha_of "$BIN_DIR/stage1")
 S1_DET=0
@@ -583,6 +751,7 @@ say ""
 say "[3/8] stage1 smoke: compile+link+run $SMOKE_CASE"
 STAGE_T0=$(now_ns)
 SMOKE_MODE="$MODE"
+SMOKE_MODE_FLAG=1
 "$S1" "$SMOKE_CASE" "$GEN/s1_smoke.s" "--mode=$MODE" 2> "$WORK/s1_smoke.err"
 SMOKE_RC=$?
 SMOKE_STATE=$(classify_state "$SMOKE_RC" "$GEN/s1_smoke.s")
@@ -592,6 +761,7 @@ if [ "$SMOKE_STATE" != "accepted" ]; then
   SMOKE_RC=$?
   SMOKE_STATE=$(classify_state "$SMOKE_RC" "$GEN/s1_smoke.s")
   SMOKE_MODE=native
+  SMOKE_MODE_FLAG=0
 fi
 if [ "$SMOKE_STATE" != "accepted" ]; then
   failrun "stage1 smoke: state=$SMOKE_STATE rc=$SMOKE_RC err=$(first_line "$WORK/s1_smoke.err")"
@@ -612,6 +782,79 @@ meta s1_smoke.mode "$SMOKE_MODE"
 meta s1_smoke.rc "$SMOKE_RUN_RC"
 meta s1_smoke.ms "$(( ($(now_ns) - STAGE_T0) / 1000000 ))"
 say ""
+
+# ==========================================================================
+# [3.5/8] 源路径契约探针（R41）：P1==P2 的**先决条件**
+# ==========================================================================
+# 契约（docs/arch/94-r40-stage2-prep.md §9）：P1 与 P2 必须由**同一绝对源路径**的
+# 同一份内容编译。源路径是产物真实输入（实测 L5 asm 1,445,582 行中）：
+#   * __file__ 全局 → .Lstr 串块（.ascii 路径 + 2 个编译期 FNV hash .quad）；
+#   * 调试表 → .Ldbfile: .asciz "<path>" 与 .file 1 "<path>"（traceback 用）。
+# 同内容异路径 = 5 个行位置不同（路径等长；diff 输出 10 行）/ 7 个位置（长度不同）。
+# 本步骤把「这台 pa 编译器」上的路径行为实测进 JSON（不改变固定点判据本身）：
+#   * 同路径两次发射必须逐字节相同（不确定性下限，硬失败）；
+#   * 同内容另起路径 → 差异必须全部是路径相关行（path_only），否则记录
+#     premise_ok=0 并 WARN —— 说明路径还影响别的产物位（新风险，需复查）。
+say "[3.5/8] path contract probe（同内容异路径 → 仅路径行差异；P1/P2 必须同绝对路径）"
+STAGE_T0=$(now_ns)
+PROBE_PATH_DIR=$WORK/pathprobe
+mkdir -p "$PROBE_PATH_DIR" || failrun "cannot create path probe dir"
+PROBE_ALT=$PROBE_PATH_DIR/$(basename "$SMOKE_CASE")
+cp "$SMOKE_CASE" "$PROBE_ALT" || failrun "cannot copy smoke case to alt path"
+smoke_emit() { # src out（与 [3/8] 冒烟完全相同的 mode 语义）
+  if [ "$SMOKE_MODE_FLAG" = "1" ]; then
+    "$S1" "$1" "$2" "--mode=$SMOKE_MODE" 2> "$GEN/pathprobe.err"
+  else
+    "$S1" "$1" "$2" 2> "$GEN/pathprobe.err"
+  fi
+}
+# (1) 同路径两次发射：必须逐字节相同
+smoke_emit "$SMOKE_CASE" "$GEN/path_same.s"
+PC_SAME_RC=$?
+PC_SAME_EQ=0
+if [ "$PC_SAME_RC" = "0" ] && cmp -s "$GEN/s1_smoke.s" "$GEN/path_same.s"; then PC_SAME_EQ=1; fi
+if [ "$PC_SAME_EQ" != "1" ]; then
+  failrun "path contract: 同路径两次发射不同（rc=$PC_SAME_RC）—— 连不确定性下限都不满足"
+fi
+# (2) 同内容、另起路径：差异必须全部是路径相关行
+smoke_emit "$PROBE_ALT" "$GEN/path_alt.s"
+PC_ALT_RC=$?
+PC_ALT_DIFF=0; PC_ALT_ONLY=0; PC_ALT_NONPATH=0; PC_ALT_MARKS=0
+if [ "$PC_ALT_RC" = "0" ] && [ -s "$GEN/path_alt.s" ]; then
+  locate_diff "$GEN/s1_smoke.s" "$GEN/path_alt.s" "$RESULTS/path_contract.json" > "$WORK/path_probe.log" 2>&1 || true
+  if [ -f "$RESULTS/path_contract.json" ]; then
+    PC_ALT_DIFF=$(grep -m1 '"diff_lines"' "$RESULTS/path_contract.json" | cut -d: -f2 | tr -d ' ,')
+    PC_ALT_NONPATH=$(grep -m1 '"non_path_diff_lines"' "$RESULTS/path_contract.json" | cut -d: -f2 | tr -d ' ,')
+    PC_ALT_MARKS=$(grep -m1 '"path_marks_a"' "$RESULTS/path_contract.json" | cut -d: -f2 | tr -d ' ,')
+    grep -q '"path_only": true' "$RESULTS/path_contract.json" && PC_ALT_ONLY=1
+  fi
+fi
+PC_PREMISE=0
+if [ "$PC_ALT_ONLY" = "1" ] && [ "$PC_ALT_NONPATH" = "0" ] && [ "$PC_ALT_DIFF" -ge 5 ]; then PC_PREMISE=1; fi
+SMOKE_REAL=$(readlink -f "$SMOKE_CASE" 2>/dev/null || echo "$SMOKE_CASE")
+PC_LITERALS=$(grep -Fc "$SMOKE_REAL" "$GEN/s1_smoke.s" 2>/dev/null || true)
+[ -n "$PC_LITERALS" ] || PC_LITERALS=0
+say "      same-path emit equal=$PC_SAME_EQ ; alt-path diff=$PC_ALT_DIFF lines path_only=$PC_ALT_ONLY non_path=$PC_ALT_NONPATH ; smoke path literals=$PC_LITERALS"
+if [ "$PC_PREMISE" != "1" ]; then
+  say "      WARN: 异路径差异不是「纯路径行」（path_only=$PC_ALT_ONLY non_path=$PC_ALT_NONPATH）：路径可能影响其它产物位，需复查"
+fi
+meta path_contract.mode "same-absolute-path"
+meta path_contract.src_path "$SRC"
+meta path_contract.src_realpath "$SRC_REAL"
+meta path_contract.src_sha256 "$AMALG_SHA"
+# 默认 --work 是 mktemp：跨运行复现（归档 P1 vs 新跑 P1）需要固定 --work 绝对路径。
+meta path_contract.cross_run_requires_fixed_work "$([ "$WORK_GIVEN" = "1" ] && echo 0 || echo 1)"
+meta path_contract.smoke_path_literals "$PC_LITERALS"
+meta path_contract.same_path_emit_equal "$PC_SAME_EQ"
+meta path_contract.alt_path "$PROBE_ALT"
+meta path_contract.alt_diff_lines "$PC_ALT_DIFF"
+meta path_contract.alt_path_only "$PC_ALT_ONLY"
+meta path_contract.alt_non_path_lines "$PC_ALT_NONPATH"
+meta path_contract.alt_path_blocks "$PC_ALT_MARKS"
+meta path_contract.premise_ok "$PC_PREMISE"
+meta path_contract.ms "$(( ($(now_ns) - STAGE_T0) / 1000000 ))"
+say ""
+
 # ==========================================================================
 # [4/8] stage1 自编译（P1 = stage1(编译器源码)）：readiness 判定
 # ==========================================================================
@@ -638,8 +881,10 @@ probe_emit() { # id mode out
 }
 P1=$GEN/P1.s
 NOT_READY=0
+amalgam_guard "[4/8] P1 前"
 probe_emit "self:$MODE" "$MODE" "$P1"
 P1_RC=$PROBE_RC; P1_STATE=$PROBE_STATE; P1_ERR=$PROBE_ERR; P1_BYTES=$PROBE_BYTES; P1_DET=$PROBE_DET
+amalgam_guard "[4/8] P1 后"
 say "      self:$MODE rc=$P1_RC state=$P1_STATE asm_bytes=$P1_BYTES deterministic=$P1_DET"
 if [ "$P1_ERR" != "" ]; then say "      first error: $P1_ERR"; fi
 if [ "$P1_STATE" = "broken" ]; then
@@ -647,6 +892,12 @@ if [ "$P1_STATE" = "broken" ]; then
 fi
 if [ "$P1_STATE" = "accepted" ] && [ "$P1_DET" != "1" ]; then
   failrun "stage1 自编译产物不确定：同一输入两次发射 asm 不同（fixed-point 前置失败）"
+fi
+if [ "$P1_STATE" = "accepted" ]; then
+  # 契约证据：P1 里源路径字面量出现次数（预期 3 = .Lstr ascii + .Ldbfile + .file）
+  P1_LITERALS=$(grep -Fc "$SRC_REAL" "$P1" 2>/dev/null || true)
+  [ -n "$P1_LITERALS" ] || P1_LITERALS=0
+  meta path_contract.p1_path_literals "$P1_LITERALS"
 fi
 if [ "$P1_STATE" = "blocked" ]; then
   NOT_READY=1
@@ -713,6 +964,7 @@ if [ "$NOT_READY" = "0" ]; then
   # ========================================================================
   say "[6/8] stage2 self-apply (mode=$MODE) -> P2"
   STAGE_T0=$(now_ns)
+  amalgam_guard "[6/8] P2 前"
   "$S2" "$SRC" "$P2" "--mode=$MODE" 2> "$WORK/p2.err"
   P2_RC=$?
   P2_STATE=$(classify_state "$P2_RC" "$P2")
@@ -722,6 +974,12 @@ if [ "$NOT_READY" = "0" ]; then
   if [ "$P2_STATE" = "accepted" ]; then
     "$S2" "$SRC" "$GEN/P2b.s" "--mode=$MODE" 2>/dev/null
     cmp -s "$P2" "$GEN/P2b.s" && P2_DET=1
+  fi
+  amalgam_guard "[6/8] P2 后"
+  if [ "$P2_STATE" = "accepted" ]; then
+    P2_LITERALS=$(grep -Fc "$SRC_REAL" "$P2" 2>/dev/null || true)
+    [ -n "$P2_LITERALS" ] || P2_LITERALS=0
+    meta path_contract.p2_path_literals "$P2_LITERALS"
   fi
   say "      self:$MODE rc=$P2_RC state=$P2_STATE asm_bytes=$P2_BYTES deterministic=$P2_DET"
   if [ "$P2_ERR" != "" ]; then say "      first error: $P2_ERR"; fi
@@ -740,6 +998,20 @@ if [ "$NOT_READY" = "0" ]; then
   # [7/8] fixed-point 对比：P1 vs P2（主口径）+ stage2 vs stage3（次口径）
   # ========================================================================
   say "[7/8] fixed point: P1 vs P2 (asm, byte-identical)"
+  # R41 源路径契约的定义性检查：P1/P2 内嵌的源路径必须逐字节相同
+  # （.file 1 "<path>" 是调试表里的源路径；__file__ 串块与 .Ldbfile 同源）。
+  # 构造上两代都编译 $SRC，所以这条恒成立；一旦不同就是契约被破坏，直接失败。
+  P1_EMB_SRC=$(grep -m1 -F '.file 1 "' "$P1" 2>/dev/null | sed 's/^[[:space:]]*\.file 1 "//; s/"$//')
+  P2_EMB_SRC=$(grep -m1 -F '.file 1 "' "$P2" 2>/dev/null | sed 's/^[[:space:]]*\.file 1 "//; s/"$//')
+  meta path_contract.p1_embedded_src "$P1_EMB_SRC"
+  meta path_contract.p2_embedded_src "$P2_EMB_SRC"
+  meta path_contract.embedded_src_equal "$([ "$P1_EMB_SRC" = "$P2_EMB_SRC" ] && echo 1 || echo 0)"
+  P1_EMB_EQ_INPUT=0
+  if [ "$P1_EMB_SRC" = "$SRC_REAL" ] || [ "$P1_EMB_SRC" = "$SRC" ]; then P1_EMB_EQ_INPUT=1; fi
+  meta path_contract.embedded_src_matches_input "$P1_EMB_EQ_INPUT"
+  if [ "$P1_EMB_SRC" != "$P2_EMB_SRC" ]; then
+    failrun "源路径契约破坏：P1/P2 内嵌源路径不同（$P1_EMB_SRC vs $P2_EMB_SRC）：固定点判据不可比"
+  fi
   printf 'artifact%spath%slines%sbytes%ssha256%sstate\n' "$TAB" "$TAB" "$TAB" "$TAB" "$TAB" > "$RESULTS/fixedpoint.tsv"
   fp_row() { printf '%s%s%s%s%s%s%s%s%s%s%s\n' "$1" "$TAB" "$2" "$TAB" "$3" "$TAB" "$4" "$TAB" "$5" "$TAB" "$6" >> "$RESULTS/fixedpoint.tsv"; }
   FP_EQ=0
@@ -759,6 +1031,9 @@ if [ "$NOT_READY" = "0" ]; then
     fi
     say "      diff: first_line=$FIRST_DIFF diff_lines=$DIFF_LINES hunks=$HUNKS path_only=$PATH_ONLY"
     say "      patch: $RESULTS/diff.patch"
+    if [ "$PATH_ONLY" = "1" ]; then
+      say "      => 差异全部是源路径相关行：P1/P2 未在同一绝对路径上编译（本 harness 构造上不应发生；多见于跨 work 目录比较归档产物）"
+    fi
     meta fixedpoint.first_diff_line "$FIRST_DIFF"
     meta fixedpoint.diff_lines "$DIFF_LINES"
     meta fixedpoint.hunks "$HUNKS"
