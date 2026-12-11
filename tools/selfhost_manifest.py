@@ -31,11 +31,14 @@ GROUPS = collections.OrderedDict([
              "asm_emit_alu.py", "asm_emit.py", "asm_func.py", "asm.py"]),
     ("lower", ["lower_base.py", "lower_ir.py", "lower_import.py", "lower_expr.py",
                "lower_op.py", "lower_call.py", "lower_stmt.py", "lower_mod.py"]),
+    # R44 optspike：IR 文本 -> IR 文本优化 pass（opt-in，默认关；opt_fold.py 自包含，
+    # 只被 pa_compiler.py 的 --opt= 调用；放在 pc 组之前 = canonical 拼接顺序 lower -> opt -> pc）。
+    ("opt", ["opt_fold.py"]),
     ("pc", ["pc_base.py", "pc_native.py", "pa_compiler.py"]),
 ])
 
-# canonical 编译器拼接 = parser（段尾 main 裁掉）+ asm（段尾 main 裁掉）+ lower + pc（含 main）。
-COMPILER_GROUPS = ("parser", "asm", "lower", "pc")
+# canonical 编译器拼接 = parser（段尾 main 裁掉）+ asm（段尾 main 裁掉）+ lower + opt + pc（含 main）。
+COMPILER_GROUPS = ("parser", "asm", "lower", "opt", "pc")
 MAIN_MARK = 'def main() -> int:'
 
 

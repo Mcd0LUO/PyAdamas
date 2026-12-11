@@ -148,6 +148,7 @@ MODULES = collections.OrderedDict([
     ("compiler", dict(file="compiler",
                       files=(selfhost_manifest.group_files("asm") +
                              selfhost_manifest.group_files("lower") +
+                             selfhost_manifest.group_files("opt") +
                              selfhost_manifest.group_files("pc")),
                       cut_main=["asm.py", "pa_compiler.py"],
                       dedupe_shadowed=True,

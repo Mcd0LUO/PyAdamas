@@ -452,7 +452,7 @@ R43 起 `selfhost/` 全部 .py 按「单文件 <=1200 行」拆段（29 段，�
 ```bash
 python3 tools/selfhost_manifest.py --list                  # 所有组及显式文件列表
 python3 tools/selfhost_manifest.py --group asm             # 打印组内文件（相对仓库根）
-python3 tools/selfhost_manifest.py --emit compiler         # canonical 编译器整源（parser+asm+lower+pc，裁 main）
+python3 tools/selfhost_manifest.py --emit compiler         # canonical 编译器整源（parser+asm+lower+opt+pc，裁 main）
 python3 tools/selfhost_manifest.py --emit asm_ir           # IR 模式整源（asm 8 段含 main）
 python3 tools/selfhost_manifest.py --emit-modules DIR      # module-build 用的 lexer/parser/desugar/typecheck/frontend
 python3 tools/selfhost_split_check.py                      # 剥头拼回逐字节等价 + 顺序契约 + 行限 + 顶层名

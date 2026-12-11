@@ -1014,12 +1014,16 @@ def stats_out(pu: int, lu: int, eu: int, tu: int) -> None:
 
 # canonical 路径：AST -> lower 三段（忠实 stage0 IR 文本）-> asm 四段（IR -> x86-64）。
 # 与 stage0 `asm -O0` 逐字节一致（int 子集）；IR 同时落盘到 <outpath>.ir 便于对拍诊断。
+# R44 optspike：--opt=fold 时在 lower 之后、asm 解析之前插一个 IR 文本 -> IR 文本的
+# fold+DCE pass（selfhost/opt_fold.py）。默认关：OPT_CFG[0] == "" 时零调用、产物逐字节不变。
 def compile_canonical(srcpath: str, outpath: str, stats: bool) -> int:
     t0: float = time.perf_counter()
     src: str = read_source(srcpath)
     mod: Node = parse_source(src)
     t1: float = time.perf_counter()
     irtxt: str = lower_module_ir(mod, srcpath)
+    if OPT_CFG[0] != "":
+        irtxt = opt_apply(irtxt, OPT_CFG[0])
     irpath: str = outpath + ".ir"
     fi = open(irpath, "w")
     fi.write(irtxt)
@@ -1066,6 +1070,8 @@ def compile_canonical(srcpath: str, outpath: str, stats: bool) -> int:
     fo.write(txt)
     fo.close()
     t3: float = time.perf_counter()
+    if OPT_CFG[0] != "":
+        sys.stderr.write(opt_report() + chr(10))
     if stats:
         pu: int = int((t1 - t0) * 1000000.0 + 0.5)
         lu: int = int((t2 - t1) * 1000000.0 + 0.5)
@@ -1123,7 +1129,7 @@ def main() -> int:
     args: list[str] = sys.argv
     if len(args) < 3:
         sys.stderr.write("usage: pa_compiler <src.py> <out.s> [--stats] " +
-                         "[--mode=native|canonical|auto]\n")
+                         "[--mode=native|canonical|auto] [--opt=fold|none]\n")
         return 2
     srcpath: str = args[1]
     outpath: str = args[2]
@@ -1139,6 +1145,10 @@ def main() -> int:
             mode = "canonical"
         elif args[i] == "--mode=auto":
             mode = "auto"
+        elif args[i] == "--opt=fold":
+            OPT_CFG[0] = "fold"
+        elif args[i] == "--opt=none":
+            OPT_CFG[0] = ""
         else:
             sys.stderr.write("unknown option: " + args[i] + chr(10))
             return 2

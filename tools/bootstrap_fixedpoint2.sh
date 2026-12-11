@@ -916,7 +916,7 @@ else
   for e in "${EXTRA_SRCS[@]:-}"; do [ -n "$e" ] && MAN_EXTRA+=(--extra-src "$e"); done
   python3 "$ROOT/tools/selfhost_manifest.py" --emit compiler \
       ${MAN_EXTRA[@]+"${MAN_EXTRA[@]}"} > "$SRC" || failrun "amalgamation failed"
-  for g in parser asm lower pc; do
+  for g in parser asm lower opt pc; do
     while IFS= read -r rel; do add_src_row "$ROOT/$rel"; done < <(python3 "$ROOT/tools/selfhost_manifest.py" --group "$g")
   done
   for e in "${EXTRA_SRCS[@]:-}"; do [ -n "$e" ] && add_src_row "$e"; done
