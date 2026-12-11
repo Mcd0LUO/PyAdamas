@@ -272,6 +272,7 @@ std::string toolchain_id() {
                               "PYADAMAS_GUARD_COLD",
                               "PYADAMAS_SLOT_COPY",
                               "PYADAMAS_SLOT_FWD_WIDE",
+                              "PYADAMAS_SLOT_XBLOCK",
                               "PYADAMAS_ALIGN_COND",
                               "PYADAMAS_AND_FUSE", "PYADAMAS_AFFINE_PTR",
                               "PYADAMAS_LOAD_BIN_MEM",

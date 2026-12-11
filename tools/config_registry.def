@@ -193,6 +193,7 @@ PYADAMAS_SB_FAST | env | experimental | on | 1 | key | docs/experiment-switches.
 PYADAMAS_SIMD | env | experimental | 未设（设非 0 → rc=2） | 0 | n-a | docs/experiment-switches.md | 已删除：特化 SIMD 模板只留报错口；缓存键里仍残留该名字（待清理）
 PYADAMAS_SLOT_COPY | env | experimental | on | 1 | key | - | 槽位拷贝传播（R11）：for 循环变量「计数→用户变量」同块相邻拷贝，在 d 的每个读点值都与源槽 s 恒等时改读 s 并删掉拷贝写（nqueens place_1 每轮 1 条 mov）；默认开，=0 逐字节回退
 PYADAMAS_SLOT_FWD_WIDE | env | experimental | on | 1 | key | - | R27：块内 store.slot → load.slot 转发的窄口径推广（原口径只转发布尔）：装载结果全函数只读一次、读点紧跟装载（≤4 条）、写入点到读点之间无调用、源值单定义且区间内未被重定义、类型一致非 unknown 时把读点改到写入源并删掉装载（queue_sim 的 `item = pending[head]; item[0]+item[1]` 每轮省一次 spill/reload 往返）；默认开，=0 逐字节回退
+PYADAMAS_SLOT_XBLOCK | env | experimental | off | 1 | key | - | R35（opt-in）：跨块槽值转发 —— 标量槽全函数恰好一处 store.slot、该 store 块支配所有 load 块与读点、写入源 vreg 单定义且类型与装载一致时，删掉装载并把读点改到写入源 vreg；=1 开启（queue_sim Ir −1.71%，但墙钟 +3.2% 判负，故默认关），未设/=0 逐字节回退
 PYADAMAS_SPLIT_MAXREG | env | experimental | 未设（设非空 → rc=2） | 0 | n-a | docs/experiment-switches.md | 已删除：随 RA_SPLIT 删除，设了即报错
 PYADAMAS_STDLIB | env | stable | 空串（回退 STDLIB_DIR） | 0 | n-a | docs/module-hole-abi.md | 覆盖 stdlib 目录（发布版二进制定位用）
 PYADAMAS_STDLIB_DIR | macro | stable | <repo>/stdlib | 0 | n-a | docs/development.md | configure 写入的编译期 stdlib 路径
