@@ -1,7 +1,7 @@
 # R44 corpus1：tests/run canonical 缺口桶、掩蔽分析与路线图
 
 > 角色：R44 并行冲刺 corpus1（只读分析 + 工具 + 文档；**未改 selfhost/、未改编译器、未改 tests/**）。
-> 基线：master `72e5bb81`（worktree `p414-corpus1`）。工具：`tools/selfhost_corpus_gaps.py`。
+> 基线：master `72e5bb81`；R43 splitall 合并后已同步到 master `805113a3`（manifest 22 段拼接；accepted/IR/asm 复测仍为 38/33/31）。工具：`tools/selfhost_corpus_gaps.py`。
 > 自动生成报告：`build/r44-corpus-gaps/report.md` / `report.json` / `report.tsv` / `repro/repro.md`（均在 gitignore 的 build/ 下）。
 
 ## 0. 结论先行（TL;DR）
@@ -35,9 +35,9 @@ python3 tools/selfhost_corpus_gaps.py --stage0 build/lead/pyadamas --repro
 ```
 
 - 判定与 `tools/selfhost_asm_diff.sh --corpus` **同口径**：固定 -O0 简化开关；stage0 `ir -O0` 预筛；pa_compiler `--mode=canonical`；IR/asm 逐字节比较。
-- pa_compiler 由工具按 R39 拆分顺序拼接后 `stage0 build -O1` 构建，缓存于 `build/r44-corpus-gaps/`（`--pa-compiler` 可复用外部产物，`--rebuild` 强制重建）。
+- pa_compiler 的拼接源 = `tools/selfhost_manifest.py --emit compiler`（R43 splitall 后唯一来源；canonical = parser+asm+lower+pc 共 22 段。工具**不内置**拼接列表，拆段/重排自动跟随），再 `stage0 build -O1` 构建并缓存于 `build/r44-corpus-gaps/`（`--pa-compiler` 可复用外部产物，`--rebuild` 强制重建）。
 - 首错 = pa_compiler stderr 第一条非空行（去 `pa_compiler: ` / `pa_compiler: unsupported: ` 前缀），数字规范化为 N 后按 `RULE_ORDER` 规则表匹配（顺序敏感，首个命中）。
-- **实测耗时**（本机，8 jobs）：首跑总墙钟 **3.32s**（含拼接编译 0.1–4.2s，视冷热）；scan 墙钟 **1.39s**（stage0 ir 累计 4.8s / pa_compiler 累计 4.9s，平均 13ms/例）；复跑/生成报告总 **1.75s**；`--classify-only` **1.69s**。
+- **实测耗时**（本机，8 jobs，loadavg≈10）：splitall 后首跑总墙钟 **3.37s**（stage0 progcache 命中时拼接编译 0.1s；全新源码冷编译 5.2–7.8s，视负载）；冷编译时首跑总墙钟 ≈7.4s；scan 墙钟 **1.38–1.43s**（stage0 ir 累计 4.8–5.0s / pa_compiler 累计 4.9–5.2s，平均 13–14ms/例）；复跑/生成报告总 **1.78s**；`--classify-only` ≈1.7s。与拆段前（3.32s / 1.39s / 1.75s）持平，无实质退化。
 - 缓存 key = stage0 sha16 + pa_compiler sha16 + 语料 (文件名,大小,mtime)；tests/run 变动会自动重扫。
 
 ## 2. 全量缺口桶表（按 用例数/工作量 排序）
@@ -152,7 +152,7 @@ python3 tools/selfhost_corpus_gaps.py --stage0 build/lead/pyadamas --repro
 | B23 | B23_finally_return.py | early exit through finally |
 | B24 | B24_tuple_unpack_assign.py | assignment target |
 
-这些 repro 可直接当后续轨的回归测试骨架（未提交 tests/，避免与 R43 splitall 冲突）。
+这些 repro 可直接当后续轨的回归测试骨架（未提交 tests/；R43 splitall 已合并，仅作参考）。
 
 ## 6. 正确性风险（不是缺口，是 bug 面；建议优先）
 
@@ -187,7 +187,7 @@ python3 tools/selfhost_corpus_gaps.py --stage0 build/lead/pyadamas --repro
 - **effort 权重主观**：S/M/L/XL=1/2/4/8 是相对值；score=count/effort 仅用于排序，不是工时。
 - **证据分两级**：construct 桶（B01-B05、B07、B09-B12、B21、B22、B24 等）机械核对率 99.2%（522/526），是强结论；heuristic 桶 B16/B17/B18 核对率仅 28%/44%/43%，只能说明文件里存在该类形态，具体首错元凶需 `--explain` 人工看。
 - **B21/B26 文件**多为 pyadamas 扩展语法，CPython ast 解析失败，其它桶 detector 对它们记 n/a（共现矩阵为空）。
-- **R43 splitall 兼容**：工具内置的拼接顺序是 R39 拆分（parser→asm 四段→lower 三段→pa_compiler）。splitall 合并后若重排 selfhost 文件，需同步该列表，或直接用 `--pa-compiler` 指向既有产物；建议后续改调 `tools/selfhost_splice.py::build_pa_compiler` 作为唯一拼接源。**本轮未改 selfhost/*.py，无冲突点。**
+- **R43 splitall 兼容（已同步）**：拼接顺序唯一来源 = `tools/selfhost_manifest.py`（`--emit compiler`；canonical = parser+asm+lower+pc，当前 22 段）。工具不内置 R39 列表，splitall 再拆段/重排会自动跟随；旧树（R39-R42 无 manifest）才退回 LEGACY 兼容列表；`--pa-compiler` 可直接复用既有产物。同步复测（master `805113a3`）：accepted/IR/asm = 38/33/31、rejected 699、27 桶逐桶计数与拆段前一致，scan 1.38–1.42s 无退化。**本轮仍只改 tools/+docs/，未改 selfhost/*.py。**
 - 后续可加：`--top` 只扫前 N 类、按桶导出 `--repro` 到 docs、把 idiom_all 与 cooccur 用于自动排序（当前人工判断）。
 
 ## 9. 交付物

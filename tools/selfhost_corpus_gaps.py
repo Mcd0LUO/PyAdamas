@@ -38,7 +38,7 @@ SELFHOST_DIR = os.path.join(ROOT, 'selfhost')
 DEFAULT_STAGE0 = os.path.join(ROOT, 'build', 'lead', 'pyadamas')
 DEFAULT_CORPUS = os.path.join(ROOT, 'tests', 'run')
 DEFAULT_WORK = os.path.join(ROOT, 'build', 'r44-corpus-gaps')
-CACHE_VERSION = 3
+CACHE_VERSION = 4
 NL = chr(10)
 
 # 与 tools/selfhost_asm_diff.sh 的 -O0 简化开关同口径（同 ENV 才可能 IR 逐字节）。
@@ -51,12 +51,13 @@ ENV.update({
     'PYADAMAS_STR_INT_INLINE': '1', 'PYADAMAS_I2S_RANGE': '0',
 })
 
-# R39 拆分后的 canonical 拼接顺序（显式列表，禁止 glob 排序；与 selfhost_asm_diff.sh /
-# selfhost_corpus_report.py 一致）。R43 splitall 若重排 selfhost 文件，同步这里，或用
-# --pa-compiler 指向既有 pa_compiler 产物。
-SPLICE_ORDER = ['parser.py', 'asm_parse.py', 'asm_analysis.py', 'asm_emit.py', 'asm.py',
-                'lower_base.py', 'lower_expr.py', 'lower_stmt.py', 'pa_compiler.py']
-CUT_BEFORE_MAIN = ('parser.py', 'asm.py')
+# 拼接顺序的唯一来源 = tools/selfhost_manifest.py（R43 splitall 后 selfhost 全量拆段，
+# canonical 拼接 = manifest --emit compiler：parser+asm+lower+pc）。本工具不内置拼接列表，
+# splitall 再重排也自动跟随；只有旧树（R39-R42，无 manifest）才退回 LEGACY_* 兼容列表。
+TOOLS_DIR = os.path.join(ROOT, 'tools')
+LEGACY_SPLICE_ORDER = ['parser.py', 'asm_parse.py', 'asm_analysis.py', 'asm_emit.py', 'asm.py',
+                       'lower_base.py', 'lower_expr.py', 'lower_stmt.py', 'pa_compiler.py']
+LEGACY_CUT_BEFORE_MAIN = ('parser.py', 'asm.py')
 
 
 # ---------------------------------------------------------------- 基础
@@ -121,14 +122,31 @@ def run_cmd(argv, timeout=300, stdout_path=None):
 
 
 def splice_source():
+    # R43：唯一拼接源 tools/selfhost_manifest.py（--emit compiler）；旧树才走 LEGACY 列表。
+    if TOOLS_DIR not in sys.path:
+        sys.path.insert(0, TOOLS_DIR)
+    try:
+        import selfhost_manifest
+    except ImportError:
+        selfhost_manifest = None
+    if selfhost_manifest is not None:
+        try:
+            src = selfhost_manifest.compiler_text()
+        except OSError as e:
+            sys.stderr.write('selfhost_manifest --emit compiler 失败: ' + str(e) + NL)
+            sys.exit(2)
+        segs = 0
+        for g in selfhost_manifest.COMPILER_GROUPS:
+            segs += len(selfhost_manifest.group_files(g))
+        return src, 'manifest（' + str(segs) + ' 段）'
     parts = []
-    for name in SPLICE_ORDER:
+    for name in LEGACY_SPLICE_ORDER:
         path = os.path.join(SELFHOST_DIR, name)
         if not os.path.isfile(path):
             sys.stderr.write('selfhost 拼接缺文件: ' + path + NL)
             sys.exit(2)
         text = read_text(path)
-        if name in CUT_BEFORE_MAIN:
+        if name in LEGACY_CUT_BEFORE_MAIN:
             keep = []
             for line in text.split(NL):
                 if line == 'def main() -> int:':
@@ -136,11 +154,11 @@ def splice_source():
                 keep.append(line)
             text = NL.join(keep)
         parts.append(text)
-    return NL.join(parts)
+    return NL.join(parts), 'legacy（R39 列表，旧树兼容）'
 
 
 def build_pa_compiler(stage0, work, rebuild):
-    src_text = splice_source()
+    src_text, splice_how = splice_source()
     src_sha = sha16_text(src_text)
     src_path = os.path.join(work, 'pa_compiler_src.py')
     exe = os.path.join(work, 'pa_compiler')
@@ -155,7 +173,7 @@ def build_pa_compiler(stage0, work, rebuild):
     if (not rebuild) and os.path.isfile(exe) and meta.get('src_sha') == src_sha \
             and meta.get('stage0') == stage0_abs:
         say('[build ] 复用 pa_compiler: ' + exe + '（src_sha=' + src_sha +
-            ', 行数=' + str(meta.get('lines', '?')) + '）')
+            ', 行数=' + str(meta.get('lines', '?')) + ', 拼接源=' + splice_how + '）')
         return exe, meta
     write_text(src_path, src_text)
     rc, _out, err, ms = run_cmd([stage0, 'build', '-O1', '-o', exe, src_path], timeout=600)
@@ -163,11 +181,11 @@ def build_pa_compiler(stage0, work, rebuild):
         sys.stderr.write('pa_compiler 构建失败（stage0 build -O1）：' + NL + err[:3000] + NL)
         sys.exit(2)
     meta = dict(exe=exe, src=src_path, src_sha=src_sha, stage0=stage0_abs,
-                lines=len(src_text.split(NL)), build_ms=ms,
+                lines=len(src_text.split(NL)), splice=splice_how, build_ms=ms,
                 built_at=time.strftime('%Y-%m-%dT%H:%M:%S'))
     write_text(meta_path, json.dumps(meta, ensure_ascii=False, indent=1))
     say('[build ] pa_compiler 构建完成: ' + str(meta['lines']) + ' 行, ' +
-        str(ms) + ' ms -> ' + exe)
+        str(ms) + ' ms, 拼接源=' + splice_how + ' -> ' + exe)
     return exe, meta
 
 
