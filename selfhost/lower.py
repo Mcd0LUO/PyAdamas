@@ -582,7 +582,7 @@ def float_ir_text(v: float) -> str:
 
 
 def is_num_ty(t: str) -> int:
-    if t == IR_INT or t == IR_BOOL or t == IR_FLOAT:
+    if t == IR_INT or t == IR_BOOL or t == IR_FLOAT or t == "u64":
         return 1
     return 0
 
@@ -602,6 +602,11 @@ def arith_ty(lt: str, rt: str, op: str) -> str:
         if lt == IR_BOOL or rt == IR_BOOL:
             unsup("bool/float arithmetic")
         return IR_FLOAT
+    if lt == "u64" or rt == "u64":
+        # G9：u64 算术结果保持 u64（回绕）；u64/int 混用在 typecheck 已拒。
+        if lt != "u64" or rt != "u64":
+            unsup("mixed u64/int arithmetic")
+        return "u64"
     return IR_INT
 
 
@@ -703,6 +708,48 @@ def e_const_int(m: IrMod, f: IrFn, v: int) -> int:
     return fn_def(m, f, IR_INT, "const.int " + str(v))
 
 
+def e_const_int_ty(m: IrMod, f: IrFn, v: int, ty: str) -> int:
+    # stage0：常量在标注/期望类型下直接以该类型发射（u64 字面量 2^64-1 → -1）。
+    return fn_def(m, f, ty, "const.int " + str(v))
+
+
+def parse_u64_text(s: str) -> int:
+    # 无符号字面量文本（可带 0x/0o/0b 与前缀下划线）→ i64 补码位模式。
+    t: str = ""
+    i0: int = 0
+    while i0 < len(s):
+        if s[i0] != "_":
+            t += s[i0]
+        i0 += 1
+    base: int = 10
+    if len(t) > 2 and t[0] == "0" and (t[1] == "x" or t[1] == "X"):
+        base = 16
+        t = t[2:]
+    elif len(t) > 2 and t[0] == "0" and (t[1] == "o" or t[1] == "O"):
+        base = 8
+        t = t[2:]
+    elif len(t) > 2 and t[0] == "0" and (t[1] == "b" or t[1] == "B"):
+        base = 2
+        t = t[2:]
+    mag: u64 = cast_u64(0)
+    base64: u64 = cast_u64(base)
+    i1: int = 0
+    while i1 < len(t):
+        c: str = t[i1]
+        dv: int = 0
+        if c >= "0" and c <= "9":
+            dv = ord(c) - 48
+        elif c >= "a" and c <= "f":
+            dv = ord(c) - 87
+        elif c >= "A" and c <= "F":
+            dv = ord(c) - 55
+        else:
+            unsup("bad digit in integer literal")
+        mag = mag * base64 + cast_u64(dv)
+        i1 += 1
+    return cast_i64(mag)
+
+
 def e_const_bool(m: IrMod, f: IrFn, v: int) -> int:
     return fn_def(m, f, IR_BOOL, "const.int " + str(v))
 
@@ -713,6 +760,11 @@ def e_const_none(m: IrMod, f: IrFn) -> int:
 
 def e_const_str(m: IrMod, f: IrFn, si: int) -> int:
     return fn_def(m, f, IR_STR, "const.str #" + str(si))
+
+
+def e_const_str_ty(m: IrMod, f: IrFn, si: int, ty: str) -> int:
+    # bytes 字面量：const.str #k ; bytes（stage0 的字符串常量池同表）。
+    return fn_def(m, f, ty, "const.str #" + str(si))
 
 
 def e_const_float(m: IrMod, f: IrFn, v: float) -> int:
@@ -913,6 +965,24 @@ def e_index_get(m: IrMod, f: IrFn, base: int, idx: int, ty: str) -> int:
     return fn_def(m, f, ty, "index.get " + vs(base) + "[" + vs(idx) + "]")
 
 
+def e_index_get_unchecked(m: IrMod, f: IrFn, base: int, idx: int, ty: str) -> int:
+    # stage0 tuple 下标：越界不检查（index.get.unchecked）。
+    return fn_def(m, f, ty, "index.get.unchecked " + vs(base) + "[" + vs(idx) + "]")
+
+
+def e_tuple_new(m: IrMod, f: IrFn, args: list[int], ty: str) -> int:
+    # stage0 MakeTuple：-O0 走 pa_list_new+append（asm.py 复刻三条路径）。
+    body: str = "tuple.new{"
+    i: int = 0
+    while i < len(args):
+        if i > 0:
+            body += ", "
+        body += vs(args[i])
+        i += 1
+    body += "}"
+    return fn_def(m, f, ty, body)
+
+
 def e_index_set(m: IrMod, f: IrFn, base: int, idx: int, v: int) -> None:
     fn_emit(m, f, "index.set", "index.set " + vs(base) + "[" + vs(idx) + "] = " + vs(v))
 
@@ -1004,6 +1074,80 @@ class Env:
         self.tys[i] = ty
 
 
+def strip_sp_l(s: str) -> str:
+    a: int = 0
+    b: int = len(s)
+    while a < b and (s[a] == " " or s[a] == "\t"):
+        a += 1
+    while b > a and (s[b - 1] == " " or s[b - 1] == "\t"):
+        b -= 1
+    return s[a:b]
+
+
+def ty_split_top(inner: str) -> list[str]:
+    # 在顶层逗号处分段（尊重 [] 嵌套）："dict[str, Node]" 的 inner 用。
+    out: list[str] = []
+    cur: str = ""
+    depth: int = 0
+    i: int = 0
+    while i < len(inner):
+        c: str = inner[i]
+        if c == "[":
+            depth += 1
+        elif c == "]":
+            depth -= 1
+        if c == "," and depth == 0:
+            out.append(strip_sp_l(cur))
+            cur = ""
+        else:
+            cur += c
+        i += 1
+    out.append(strip_sp_l(cur))
+    return out
+
+
+def ty_is_list_ty(t: str) -> int:
+    if t == "list":
+        return 1
+    if len(t) > 6 and t[0:5] == "list[" and t[len(t) - 1] == "]":
+        return 1
+    return 0
+
+
+def ty_is_tuple_ty(t: str) -> int:
+    if t == "tuple":
+        return 1
+    if len(t) > 7 and t[0:6] == "tuple[" and t[len(t) - 1] == "]":
+        return 1
+    return 0
+
+
+def ty_is_dict_ty(t: str) -> int:
+    if t == "dict":
+        return 1
+    if len(t) > 6 and t[0:5] == "dict[" and t[len(t) - 1] == "]":
+        return 1
+    return 0
+
+
+def list_inner_ty(t: str) -> str:
+    if t == "list":
+        return ""
+    return t[5:len(t) - 1]
+
+
+def dict_inner_ty(t: str) -> str:
+    if t == "dict":
+        return ""
+    return t[5:len(t) - 1]
+
+
+def tuple_elem_tys(t: str) -> list[str]:
+    if t == "tuple":
+        return []
+    return ty_split_top(t[6:len(t) - 1])
+
+
 def ann_ty(n: Node) -> str:
     if n.kind == "LEAF" and n.head == "Name(int)":
         return IR_INT
@@ -1013,6 +1157,12 @@ def ann_ty(n: Node) -> str:
         return IR_STR
     if n.kind == "LEAF" and n.head == "Name(float)":
         return IR_FLOAT
+    if n.kind == "LEAF" and n.head == "Name(bytes)":
+        return "bytes"
+    if n.kind == "LEAF" and n.head == "Name(u64)":
+        return "u64"
+    if n.kind == "LEAF" and n.head == "Name(big)":
+        return "big"
     if n.kind == "LEAF" and n.head[0:5] == "Name(":
         nm: str = head_args(n.head)
         i: int = 0
@@ -1025,6 +1175,9 @@ def ann_ty(n: Node) -> str:
             et: str = ann_ty(n.kids[1])
             if et == IR_INT or et == IR_BOOL or et == IR_STR or et == IR_FLOAT:
                 return "list[" + et + "]"
+            # R37 prescan：list[类] / list[容器]（前端 Group.kids: list[Node] 等）。
+            if ty_is_cls(et) == 1 or ty_is_list_ty(et) == 1 or ty_is_dict_ty(et) == 1 or ty_is_tuple_ty(et) == 1:
+                return "list[" + et + "]"
             unsup("list element type " + et)
         if n.kids[0].kind == "LEAF" and n.kids[0].head == "Name(dict)":
             tk: Node = n.kids[1]
@@ -1032,9 +1185,28 @@ def ann_ty(n: Node) -> str:
                 unsup("dict annotation shape")
             kt: str = ann_ty(tk.kids[0])
             vt: str = ann_ty(tk.kids[1])
-            if kt == IR_STR and (vt == IR_INT or vt == IR_BOOL or vt == IR_STR):
+            if kt == IR_STR and (vt == IR_INT or vt == IR_BOOL or vt == IR_STR or ty_is_cls(vt) == 1):
                 return "dict[" + kt + ", " + vt + "]"
             unsup("dict key/value type")
+        if n.kids[0].kind == "LEAF" and n.kids[0].head == "Name(tuple)":
+            # R37 prescan：tuple[...]（前端 decode_escape 返回 tuple[str, int]）。
+            tk2: Node = n.kids[1]
+            parts: list[Node] = []
+            if tk2.kind == "SEQ" and tk2.head == "Tuple":
+                parts = tk2.kids
+            else:
+                parts.append(tk2)
+            txt: str = "tuple["
+            i2: int = 0
+            while i2 < len(parts):
+                et2: str = ann_ty(parts[i2])
+                if et2 == IR_NONE:
+                    unsup("tuple element type None")
+                if i2 > 0:
+                    txt += ", "
+                txt += et2
+                i2 += 1
+            return txt + "]"
     if n.kind == "LEAF" and n.head == "Constant(None)":
         return IR_NONE
     unsup("annotation " + n.head)
@@ -1051,6 +1223,11 @@ def container_elem_ty(ty: str) -> str:
         return IR_STR
     if ty == "list[float]":
         return IR_FLOAT
+    # R37：list[类] / list[dict[...]] / list[list[...]]（前端节点表）。
+    if ty_is_list_ty(ty) == 1 and len(ty) > 6:
+        inner: str = list_inner_ty(ty)
+        if ty_is_cls(inner) == 1 or ty_is_list_ty(inner) == 1 or ty_is_dict_ty(inner) == 1 or ty_is_tuple_ty(inner) == 1:
+            return inner
     return ""
 
 
@@ -1058,10 +1235,25 @@ def sup_ty(t: str) -> int:
     # R35：类成员（字段/方法签名）允许的类型集合（与顶层函数口径一致）。
     if t == IR_INT or t == IR_BOOL or t == IR_STR or t == IR_NONE or t == IR_FLOAT:
         return 1
-    if t == "list[int]" or t == "list[bool]" or t == "list[str]" or t == "list[float]":
+    if t == "bytes" or t == "u64" or t == "big":
         return 1
-    if t == "dict[str, int]" or t == "dict[str, bool]" or t == "dict[str, str]":
+    if ty_is_list_ty(t) == 1:
+        if sup_ty(list_inner_ty(t)) == 1:
+            return 1
+        return 0
+    if ty_is_tuple_ty(t) == 1:
+        es: list[str] = tuple_elem_tys(t)
+        i: int = 0
+        while i < len(es):
+            if sup_ty(es[i]) == 0:
+                return 0
+            i += 1
         return 1
+    if ty_is_dict_ty(t) == 1:
+        ps: list[str] = ty_split_top(t[5:len(t) - 1])
+        if len(ps) == 2 and ps[0] == IR_STR and sup_ty(ps[1]) == 1:
+            return 1
+        return 0
     if ty_is_cls(t) == 1:
         return 1
     return 0
@@ -1085,6 +1277,36 @@ def decode_str_inner(inner: str) -> str:
                 out += chr(9)
             else:
                 unsup("unsupported escape in string literal")
+            i += 2
+        else:
+            out += c
+            i += 1
+    return out
+
+
+def decode_bytes_inner(inner: str) -> str:
+    # bytes 字面量的 AST 内容：ASCII 原样；字节值 128..255 被 parser 编码成
+    # chr(57344+o)（quote_bytes）。IR string 表存原始字节，但 pa 的 str 是
+    # UTF-8 —— 高位字节无法无损表示，先 fail-closed（前端 bytes 字面量全 ASCII）。
+    out: str = ""
+    i: int = 0
+    while i < len(inner):
+        c: str = inner[i]
+        o: int = ord(c)
+        if o >= 128:
+            unsup("non-ascii bytes literal")
+        if c == chr(92) and i + 1 < len(inner):
+            nx: str = inner[i + 1]
+            if nx == chr(92):
+                out += chr(92)
+            elif nx == chr(34):
+                out += chr(34)
+            elif nx == "n":
+                out += chr(10)
+            elif nx == "t":
+                out += chr(9)
+            else:
+                unsup("unsupported escape in bytes literal")
             i += 2
         else:
             out += c
@@ -1341,7 +1563,9 @@ def list_elem_ty(m: IrMod, env: Env, n: Node) -> str:
     if len(n.kids) > 0:
         et = expr_type(m, env, n.kids[0])
         if et != IR_INT and et != IR_STR and et != IR_BOOL and et != IR_FLOAT:
-            unsup("list literal element type " + et)
+            # R37：list[类] / list[dict[...]] 字面量（前端 [kid] / [d]）。
+            if ty_is_cls(et) != 1 and ty_is_list_ty(et) != 1 and ty_is_dict_ty(et) != 1 and ty_is_tuple_ty(et) != 1:
+                unsup("list literal element type " + et)
     i: int = 0
     while i < len(n.kids):
         ti: str = expr_type(m, env, n.kids[i])
@@ -1407,8 +1631,12 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 return IR_FLOAT
             if len(inner) > 0 and (inner[0] == chr(34) or inner[0] == chr(39)):
                 return IR_STR
-            if inner[0:4] == "big " or inner.find("u64") >= 0:
-                unsup("big/int-typed constant")
+            if len(inner) > 1 and inner[0] == "b" and (inner[1] == chr(34) or inner[1] == chr(39)):
+                return "bytes"
+            if inner[0:4] == "big ":
+                return "big"
+            if len(inner) > 3 and inner[len(inner) - 3:] == "u64":
+                return "u64"
             if inner.find(".") >= 0 or inner.find("e") >= 0:
                 unsup("float constant")
             return IR_INT
@@ -1442,6 +1670,16 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 if it0 != IR_INT and it0 != IR_BOOL:
                     unsup("str index type " + it0)
                 return IR_STR
+            if ty_is_tuple_ty(bt) == 1:
+                # tuple 下标：元素类型取注解序号（stage0 index.get.unchecked）。
+                idxn: Node = n.kids[1]
+                if idxn.kind != "LEAF" or idxn.head[0:9] != "Constant(":
+                    unsup("tuple index must be constant")
+                iv: int = int(const_inner(idxn.head))
+                ets0: list[str] = tuple_elem_tys(bt)
+                if iv < 0 or iv >= len(ets0):
+                    unsup("tuple index out of range")
+                return ets0[iv]
             it: str = expr_type(m, env, n.kids[1])
             if it != IR_INT:
                 unsup("subscript index type " + it)
@@ -1524,6 +1762,12 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 if attr0 == "write":
                     return IR_INT
                 unsup("file method ." + attr0)
+            if bty0 == "bytes" and attr0 == "decode":
+                return IR_STR
+            if bty0 == "bytes":
+                unsup("bytes method ." + attr0)
+            if bty0 == IR_STR and attr0 == "encode":
+                return "bytes"
             ci0: int = cls_find(bty0)
             if ci0 >= 0:
                 mi0: int = cls_method_find(CLASSES[ci0], attr0)
@@ -1543,6 +1787,10 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 return IR_INT
             if cnm == "float":
                 return IR_FLOAT
+            if cnm == "cast_u64":
+                return "u64"
+            if cnm == "bytes":
+                return "bytes"
             if cnm == "abs":
                 ab0: list[Node] = maybe_grp(n, "args:")
                 if len(ab0) != 1:
@@ -1578,6 +1826,18 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
         unsup("indirect call")
     if k == "SEQ" and n.head == "List":
         return "list[" + list_elem_ty(m, env, n) + "]"
+    if k == "SEQ" and n.head == "Tuple":
+        # R37：tuple 字面量的推导类型（前端 ("文本", 下标) 返回）。
+        if len(n.kids) == 0:
+            unsup("empty tuple literal")
+        txt: str = "tuple["
+        i5: int = 0
+        while i5 < len(n.kids):
+            if i5 > 0:
+                txt += ", "
+            txt += expr_type(m, env, n.kids[i5])
+            i5 += 1
+        return txt + "]"
     if k == "SEQ" and n.head == "JoinedStr":
         return IR_STR
     if k == "LABELED" and n.head == "IfExp":
@@ -1622,8 +1882,13 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             if len(inner) > 0 and (inner[0] == chr(34) or inner[0] == chr(39)):
                 txt: str = decode_str_inner(inner[1:len(inner) - 1])
                 return e_const_str(m, f, intern_str(m, txt))
-            if inner[0:4] == "big " or inner.find("u64") >= 0:
-                unsup("big/int-typed constant")
+            if len(inner) > 1 and inner[0] == "b" and (inner[1] == chr(34) or inner[1] == chr(39)):
+                return e_const_str_ty(m, f, intern_str(m, decode_bytes_inner(inner[2:len(inner) - 1])), "bytes")
+            if inner[0:4] == "big ":
+                # G10 后续：const.big 需要 .Lbig 常量池与 asm 侧大数编码。
+                unsup("big constant literal")
+            if len(inner) > 3 and inner[len(inner) - 3:] == "u64":
+                return e_const_int_ty(m, f, parse_u64_text(inner[0:len(inner) - 3]), "u64")
             if inner.find(".") >= 0 or inner.find("e") >= 0:
                 unsup("float constant")
             return e_const_int(m, f, int(inner))
@@ -1656,6 +1921,16 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 v1: int = e_index_get(m, f, base, idx, IR_STR)
                 rc_temp_push(m, f, v1)
                 return v1
+            if ty_is_tuple_ty(bt) == 1:
+                # R37：tuple 下标（stage0 index.get.unchecked，元素借自元组）。
+                idxn2: Node = n.kids[1]
+                if idxn2.kind != "LEAF" or idxn2.head[0:9] != "Constant(":
+                    unsup("tuple index must be constant")
+                iv2: int = int(const_inner(idxn2.head))
+                ets2: list[str] = tuple_elem_tys(bt)
+                if iv2 < 0 or iv2 >= len(ets2):
+                    unsup("tuple index out of range")
+                return e_index_get_unchecked(m, f, base, idx, ets2[iv2])
             et: str = container_elem_ty(bt)
             if et == "":
                 unsup("subscript base type " + bt)
@@ -1713,18 +1988,55 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     if k == "SEQ" and n.head == "List":
         et: str = list_elem_ty(m, env, n)
         vals: list[int] = []
+        fresh_vals: list[int] = []
         i4: int = 0
         while i4 < len(n.kids):
             ety4: str = expr_type(m, env, n.kids[i4])
             ev: int = gen_expr(m, f, env, n.kids[i4])
             ev = coerce(m, f, ev, ety4, et)
             if is_heap(et):
-                retain_elem(m, f, ev)
+                # stage0 lower_list_like：fresh 元素先记下，容器构造完再 take
+                # （直接 rc_temp_take，不调整 rc_pushes —— 语句水位保留）。
+                if fresh_take(f, ev) == 1:
+                    fresh_vals.append(ev)
+                else:
+                    rc_inc(m, f, ev)
             vals.append(ev)
             i4 += 1
         v: int = e_list_new(m, f, vals, "list[" + et + "]")
         rc_temp_push(m, f, v)
+        i4 = 0
+        while i4 < len(fresh_vals):
+            rc_temp_take(m, f, fresh_vals[i4])
+            i4 += 1
         return v
+    if k == "SEQ" and n.head == "Tuple":
+        # R37：tuple 字面量（元素先逐个求值；堆元素 retain，整体进临时栈）。
+        if len(n.kids) == 0:
+            unsup("empty tuple literal")
+        tt: str = expr_type(m, env, n)
+        ets3: list[str] = tuple_elem_tys(tt)
+        tvals: list[int] = []
+        tfresh: list[int] = []
+        i6: int = 0
+        while i6 < len(n.kids):
+            ety6: str = expr_type(m, env, n.kids[i6])
+            ev6: int = gen_expr(m, f, env, n.kids[i6])
+            ev6 = coerce(m, f, ev6, ety6, ets3[i6])
+            if is_heap(ets3[i6]):
+                if fresh_take(f, ev6) == 1:
+                    tfresh.append(ev6)
+                else:
+                    rc_inc(m, f, ev6)
+            tvals.append(ev6)
+            i6 += 1
+        tv: int = e_tuple_new(m, f, tvals, tt)
+        rc_temp_push(m, f, tv)
+        i6 = 0
+        while i6 < len(tfresh):
+            rc_temp_take(m, f, tfresh[i6])
+            i6 += 1
+        return tv
     if k == "SEQ" and n.head == "JoinedStr":
         return gen_joined(m, f, env, n)
     if k == "LABELED" and n.head == "IfExp":
@@ -1807,6 +2119,10 @@ def gen_compare(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     cty: str = IR_INT
     if is_fp_ty_l(lt) == 1 or is_fp_ty_l(rt) == 1:
         cty = IR_FLOAT
+    if lt == "u64" or rt == "u64":
+        if lt != "u64" or rt != "u64":
+            unsup("mixed u64/int comparison")
+        cty = "u64"
     a: int = gen_expr(m, f, env, n.kids[0])
     b: int = gen_expr(m, f, env, n.kids[1])
     a = coerce(m, f, a, lt, cty)
@@ -2049,6 +2365,8 @@ def gen_print(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             e_call_rt_void(m, f, "pa_print_bool", [v])
         elif aty == IR_FLOAT:
             e_call_rt_void(m, f, "pa_print_f64", [v])
+        elif aty == "u64":
+            e_call_rt_void(m, f, "pa_print_u64", [v])
         else:
             unsup("print(" + aty + ")")
         e_store_slot(m, f, first, e_const_int(m, f, 0))
@@ -2388,6 +2706,31 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             if attr == "write":
                 return gen_file_write(m, f, env, n, fn0)
             unsup("file method ." + attr)
+        if bty4 == "bytes" and attr == "decode":
+            # stage0：recv 先求值，encoding/errors 实参照常求值后丢弃，
+            # pa_bytes_decode 只吃接收者。
+            recv0: int = gen_expr(m, f, env, fn0.kids[0])
+            bargs: list[Node] = maybe_grp(n, "args:")
+            ib: int = 0
+            while ib < len(bargs):
+                gen_expr(m, f, env, bargs[ib])
+                ib += 1
+            rvb: int = e_call_rt(m, f, "pa_bytes_decode", IR_STR, [recv0])
+            rc_temp_push_borrowed(m, f, rvb)
+            return rvb
+        if bty4 == "bytes":
+            unsup("bytes method ." + attr)
+        if bty4 == IR_STR and attr == "encode":
+            # stage0：recv 先求值，encoding 实参求值后丢弃，pa_str_encode(recv)。
+            recv1: int = gen_expr(m, f, env, fn0.kids[0])
+            eargs: list[Node] = maybe_grp(n, "args:")
+            ie: int = 0
+            while ie < len(eargs):
+                gen_expr(m, f, env, eargs[ie])
+                ie += 1
+            rve: int = e_call_rt(m, f, "pa_str_encode", "bytes", [recv1])
+            rc_temp_push_borrowed(m, f, rve)
+            return rve
         ci4: int = cls_find(bty4)
         if ci4 >= 0:
             return gen_cls_method_call(m, f, env, n, fn0, CLASSES[ci4], attr)
@@ -2428,7 +2771,8 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if len(args4) != 1:
             unsup("len argument count")
         lty: str = expr_type(m, env, args4[0])
-        if lty != IR_STR and container_elem_ty(lty) == "" and lty[0:5] != "dict[":
+        if (lty != IR_STR and container_elem_ty(lty) == "" and lty[0:5] != "dict[" and
+                lty != "bytes" and ty_is_tuple_ty(lty) == 0):
             unsup("len on " + lty)
         lv: int = gen_expr(m, f, env, args4[0])
         return e_len(m, f, lv)
@@ -2456,6 +2800,31 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if at10 == IR_FLOAT:
             return av10
         return explicit_convert(m, f, av10, at10, IR_FLOAT)
+    if cnm == "cast_u64":
+        argsc64: list[Node] = maybe_grp(n, "args:")
+        if len(argsc64) != 1:
+            unsup("cast_u64 argument count")
+        atc64: str = expr_type(m, env, argsc64[0])
+        if atc64 != IR_INT and atc64 != IR_BOOL and atc64 != "u64":
+            unsup("cast_u64(" + atc64 + ")")
+        avc64: int = gen_expr(m, f, env, argsc64[0])
+        return explicit_convert(m, f, avc64, atc64, "u64")
+    if cnm == "bytes":
+        # stage0 builtin_seq bytes()：list 实参先求值一次（丢弃），再求值一次
+        # 交给 pa_bytes_from_list（-O0 IR 里是两条 list.new 序列）。
+        argsb: list[Node] = maybe_grp(n, "args:")
+        if len(argsb) == 0 or len(argsb) > 2:
+            unsup("bytes argument count")
+        atb: str = expr_type(m, env, argsb[0])
+        if atb == "bytes":
+            return gen_expr(m, f, env, argsb[0])
+        if atb != "list[int]" and atb != "list[bool]":
+            unsup("bytes(" + atb + ")")
+        gen_expr(m, f, env, argsb[0])
+        itemb: int = gen_expr(m, f, env, argsb[0])
+        rvb2: int = e_call_rt(m, f, "pa_bytes_from_list", "bytes", [itemb])
+        rc_temp_push_borrowed(m, f, rvb2)
+        return rvb2
     if cnm == "str":
         args11: list[Node] = maybe_grp(n, "args:")
         if len(args11) != 1:
@@ -3290,6 +3659,64 @@ def gen_stmt(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     rc_cleanup(m, f, mark_v)
 
 
+def is_empty_list_lit(n: Node) -> int:
+    if n.kind == "SEQ" and n.head == "List" and len(n.kids) == 0:
+        return 1
+    return 0
+
+
+def is_int_const_leaf(n: Node) -> int:
+    if n.kind != "LEAF" or n.head[0:9] != "Constant(":
+        return 0
+    inner: str = const_inner(n.head)
+    if len(inner) > 0 and (inner[0] == chr(34) or inner[0] == chr(39)):
+        return 0
+    if inner == "True" or inner == "False" or inner == "None":
+        return 0
+    if inner[0:4] == "big " or len(inner) > 3 and inner[len(inner) - 3:] == "u64":
+        return 0
+    if inner.find(".") >= 0 or inner.find("e") >= 0:
+        return 0
+    return 1
+
+
+def gen_empty_list_want(m: IrMod, f: IrFn, want: str) -> int:
+    # stage0 typed_literal：空 list 字面量按标注构造（list.new{} ; list[T]）。
+    v: int = e_list_new(m, f, [], want)
+    rc_temp_push(m, f, v)
+    return v
+
+
+def target_want_ty(m: IrMod, env: Env, f: IrFn, tg: Node) -> str:
+    # 赋值/标注目标的静态类型（空 list 字面量的期望类型来源）。
+    if tg.kind == "LEAF" and tg.head[0:5] == "Name(":
+        nm: str = head_args(tg.head)
+        s: int = fn_slot_find(f, nm)
+        if s >= 0:
+            return f.slot_ty[s]
+        gi: int = gfind(m, nm)
+        if gi >= 0:
+            return m.globals_t[gi]
+        vi: int = env.find(nm)
+        if vi >= 0:
+            return env.tys[vi]
+        return ""
+    if tg.kind == "BIN" and tg.head[0:11] == "Attribute(.":
+        attr: str = tg.head[11:len(tg.head) - 1]
+        bt: str = expr_type(m, env, tg.kids[0])
+        ci: int = cls_find(bt)
+        if ci < 0:
+            return ""
+        fi: int = cls_field_find(CLASSES[ci], attr)
+        if fi < 0:
+            return ""
+        return CLASSES[ci].field_tys[fi]
+    if tg.kind == "BIN" and tg.head == "Subscript":
+        bt2: str = expr_type(m, env, tg.kids[0])
+        return container_elem_ty(bt2)
+    return ""
+
+
 def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     k: str = n.kind
     if k == "LABELED":
@@ -3299,14 +3726,41 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             vals: list[Node] = maybe_grp(n, "value:")
             if len(vals) == 0:
                 return
-            v: int = gen_expr(m, f, env, vals[0])
-            vty0: str = expr_type(m, env, vals[0])
+            v: int = -1
+            vty0: str = ""
+            if is_empty_list_lit(vals[0]) == 1 and ty[0:5] == "list[":
+                v = gen_empty_list_want(m, f, ty)
+                vty0 = ty
+            elif ty == "u64" and is_int_const_leaf(vals[0]) == 1:
+                # stage0 typed literal：u64 标注下的整型常量直接以 u64 发射。
+                v = e_const_int_ty(m, f, int(const_inner(vals[0].head)), "u64")
+                vty0 = "u64"
+            else:
+                v = gen_expr(m, f, env, vals[0])
+                vty0 = expr_type(m, env, vals[0])
             gen_assign_to(m, f, env, grp(n, "target:")[0], v, vty0)
             return
         if h == "Assign":
             vals2: list[Node] = grp(n, "value:")
-            v2: int = gen_expr(m, f, env, vals2[0])
-            vty2: str = expr_type(m, env, vals2[0])
+            v2: int = -1
+            vty2: str = ""
+            want0: str = ""
+            tg_first: Node = Node()
+            ntgt: int = 0
+            jw: int = 0
+            while jw < len(n.groups):
+                if n.groups[jw].label == "target:":
+                    ntgt += 1
+                    tg_first = n.groups[jw].kids[0]
+                jw += 1
+            if ntgt == 1:
+                want0 = target_want_ty(m, env, f, tg_first)
+            if is_empty_list_lit(vals2[0]) == 1 and want0[0:5] == "list[":
+                v2 = gen_empty_list_want(m, f, want0)
+                vty2 = want0
+            else:
+                v2 = gen_expr(m, f, env, vals2[0])
+                vty2 = expr_type(m, env, vals2[0])
             j: int = 0
             while j < len(n.groups):
                 if n.groups[j].label == "target:":
@@ -3334,8 +3788,15 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             rv2: int = -1
             rty2: str = IR_NONE
             if len(n.kids) > 0:
-                rv2 = gen_expr(m, f, env, n.kids[0])
-                rty2 = expr_type(m, env, n.kids[0])
+                if is_empty_list_lit(n.kids[0]) == 1 and f.ret[0:5] == "list[":
+                    rv2 = gen_empty_list_want(m, f, f.ret)
+                    rty2 = f.ret
+                elif f.ret == "u64" and is_int_const_leaf(n.kids[0]) == 1:
+                    rv2 = e_const_int_ty(m, f, int(const_inner(n.kids[0].head)), "u64")
+                    rty2 = "u64"
+                else:
+                    rv2 = gen_expr(m, f, env, n.kids[0])
+                    rty2 = expr_type(m, env, n.kids[0])
                 if f.ret != IR_NONE:
                     rv2 = coerce(m, f, rv2, rty2, f.ret)
                 if is_heap(rty2):
