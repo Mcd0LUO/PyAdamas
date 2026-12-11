@@ -34,15 +34,9 @@ int function_inst_count(const IRFunction& f) {
     return n;
 }
 
-struct InlineFacts {
-    // 槽 → 只读形参下标；-1 表示这个槽要在调用点复制一份。
-    std::vector<int> subst;
-    // 可能读到未赋值值的槽：内联入口要补一次清零。
-    std::vector<bool> need_zero;
-    // callee vreg 在 callee 内的使用次数，用于单返回直写的融合判断。
-    std::vector<int> uses;
-    int n_returns = 0;
-};
+}  // namespace
+
+namespace optdetail {
 
 InlineFacts analyze_callee(const IRFunction& callee) {
     InlineFacts f;
@@ -553,8 +547,7 @@ void inline_at(IRFunction& fn, size_t bi, size_t ii, const IRFunction& callee,
     fn.blocks = std::move(fresh);
     release_inlined_slots_at_returns(fn, new_owned_slots);
 }
-
-}  // namespace
+}  // namespace optdetail
 
 namespace optdetail {
 
@@ -846,6 +839,5 @@ bool self_unroll_function(IRModule& m, IRFunction& fn, int fi, int layer) {
     }
     return true;
 }
-
 }  // namespace optdetail
 }  // namespace pyadamas

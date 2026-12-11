@@ -41,6 +41,22 @@ int self_unroll_layers() {
     return layers;
 }
 
+// R54 INLINE_OPT P4 尾递归模加法（TRMA）层数（PYADAMAS_TAILR1）。
+// 未设/0 = 关；1 = 只做 TRMA（累加器循环 + 单自调用）；2..8 = 再在自调用点
+// 内联 1..7 层（循环套循环，每层用原始 4 块体做内联源、代码线性增长）。12 基准
+// 里只有 fib 命中该形状；R54 实测判负（见 docs/arch/117），默认关。产物 A/B 时
+// 配合独立 modcache（--rebuild）使用。
+int tailr1_levels() {
+    static const int levels = [] {
+        const char* e = std::getenv("PYADAMAS_TAILR1");
+        if (e == nullptr || e[0] == '\0') return 0;
+        const int v = e[0] - '0';
+        if (v < 1) return 0;
+        return v > 8 ? 8 : v;
+    }();
+    return levels;
+}
+
 }  // namespace
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -58,35 +74,36 @@ int self_unroll_layers() {
 //   1  inline#1                    fold_dce              首轮 fold 清常量/DCE 后第一轮内联静态小函数（内联会引入新的常量操作数）
 //   2  rewrite_direct_calls        inline#1              内联后把剩余静态调用改成直接调用（调用图不变，只是边的种类变了）
 //   3  inline#2                    rewrite_direct_calls  直接化产生新的 call.direct：静态可解析的闭包调用现在也是直接下标，给第二轮内联机会
-//   4  self_unroll                 inline#2              纯标量自递归单层展开（fib 形态）；放常规内联后：递归 callee 常规内联本就跳过，克隆体里的自调用不会再命中
-//   5  exc_direct                  inline#2              跨函数 raise 内联后才知道自己在保护区里；且必须早于 LICM/ifconv——它用块布局下标区间判保护区，依赖 fn.blocks 顺序=布局顺序
-//   6  licm                        exc_direct            内联/直接化后的 CFG 再做循环不变量外提
-//   7  forward_slot_loads#1        licm                  短路布尔经临时槽往返：转发+分支线程化，让 cmp+branch 融合
-//   8  unroll_const_loops          forward_slot_loads#1  常量 trip count 循环全展开（PYADAMAS_UNROLL_CONST，默认开）：range 的 LO/HI/STEP 全是编译期常量、trip 小（≤8）时把循环体复制成直线代码，每轮归纳变量代入常量，由它派生的下标重算/守卫交给后续 fold；放槽位转发之后（循环变量读已归一到私有计数器槽，起始常量可证）、内层循环优化之前（展开出的内层循环还能吃 BCE/旋转/向量化）
-//   9  forward_global_loads        forward_slot_loads#1  全局赋值后立即读回（模块级循环变量当 self）：转发掉 load.global
-//  10  fuse_dict_bump              forward_global_loads  字典计数器融合 d[k]=d.get(k,def)+delta；放内联后（可能带进新形态）、CSE 前
-//  11  fuse_dict_tryget            fuse_dict_bump        contains+get 双查找融合；放内联后、bump 后（两类形态互不重叠）
-//  12  if_convert_accumulators#1   fuse_dict_tryget      简单菱形 if 压成单块；放全局寄存器化之前：先简化 CFG，让提升看到单块循环体（向量化器的第一道门）
-//  13  promote_globals_in_loops    if_convert_accumulators#1 循环内全局标量寄存器化；入口模块私有标量全局允许循环体有用户调用（实测全局访问慢 8.7 倍）
-//  14  fuse_dict_tryget#2          promote_globals_in_loops 提升把 global 变 slot 后 same_slot 判据才可能满足（融合器只认 load.slot）；再跑纯结构融合
-//  15  if_convert_accumulators#2   fuse_dict_tryget#2    提升把模块级累加器变成槽后，之前因「累加器是全局」被拒的菱形此刻满足「槽累加器 ±1」判据；判据/变换与 #11 完全相同
-//  16  version_bounds_function     if_convert_accumulators#2 循环内不变量的检查型下标：入口检一次边界，通过则走无检查的循环副本
-//  17  rotate_loops_function#1     version_bounds_function 旧形状循环旋转：头块分支直接指向回边块（单块循环体 while），体块回边改走条件 latch
-//  18  forward_slot_loads#2        rotate_loops_function#1 旋转后 CFG 变了，再收一次新的 load+branch 形态（#7 的补充轮）
-//  19  cse#1                       forward_slot_loads#2  跨块 CSE：条件块算过的纯表达式（如循环条件里的 zr*zr）在体块里复用
-//  20  dedup_block_loads           cse#1                 LOOP_OPT&4 门控：循环体块去重；loop_opt 链路顺序为 去重→CSE→线程化→仿射 BCE
-//  21  cse#2                       dedup_block_loads     LOOP_OPT&4 门控：去重合并块后暴露的公共表达式再收一遍（与 cse#1 同判据，输入形态不同）
-//  22  thread_jump_blocks          cse#2                 LOOP_OPT&1 门控：跳转线程化，消掉串联的空块跳转
-//  23  version_bounds_affine       thread_jump_blocks    LOOP_OPT&2 门控：仿射 BCE；要求循环体调用的函数保证 list len/elem_kind 不变（shape_inert 分析）
-//  24  loop_bound_bce              version_bounds_affine R22 while 形态「循环条件即下标上界」BCE（PYADAMAS_WHILE_BCE，默认开）：不版本化不加守卫，直接复用 while 头块已有的 iv<bound 比较；同一调用点内还有 R33 双 IV 对消循环的**版本化** BCE（PYADAMAS_DUAL_IV_BCE，默认开：while i<m 且 i 每轮 +1、m 每轮 -1，入口守卫 m0<len 后走 unchecked 克隆）与 R53 单 IV 左移复制循环的版本化 BCE（PYADAMAS_SHIFT_BCE，默认开：while j<i: a[j]=a[j+1]; j+=1，入口守卫 i<len(a)+elem_kind==0 后走 unchecked 克隆，等价于 C++ 侧 g++ 的 memmove 变换但无调用开销）；放 ILV 之后（ILV 克隆会改写循环形状），旋转之前（旋转改回边位置会让循环识别失败）
-//  25  rotate_loops_function#2     loop_bound_bce        PYADAMAS_LOOP_ROTATE 门控的通用形状旋转：头块 branch 后继不必是回边块（for/continue 多块循环体）。必须晚于 BCE/ILV——旋转改变自然循环回边位置，先旋转会让 BCE 匹配不到（nqueens 实测 −31M Ir）
-//  26  rc_redundant_pairs          rotate_loops_function#2 所有 CFG 变换之后：内联/旋转产生新的相邻 temp/temp_take 对，再消除 RC 冗余
-//  27  rc_unknown_specialize       rc_redundant_pairs    静态类型已知的堆值不走 unknown 注册表查询（槽从 unknown 升级后残留的 dec_unknown）；
-//  28  rc_immortal_elide           rc_unknown_specialize RC 惰性值消除（PYADAMAS_RC_IMMORTAL 默认开）：数据流证明 vreg/槽恒为 immortal 对象或 NULL 时删掉其 inc/dec/temp（本来就是空操作）；放所有 CFG/类型变换之后，不改所有权语义
-//  29  inline_tuple_load           rc_immortal_elide    内联元组元素定偏移读（PYADAMAS_ITUP_LOAD opt-in，默认关）：本函数内可证内联的元组值（tuple.new <=8 元素、或本地「只 append 内联元组」的 list 槽读出）的 unchecked 常量下标读打 Inst::inline_tuple_base，后端用 base+48+8*idx 直接寻址（省掉 +16 取 data 指针一级）。必须排在 list_data_ptr **之前**：后者把 list 下标访问的 a 换成裸 data 指针，会切断元组值的 provenance 链；本遍只打标记、不改 CFG/不新建 vreg
-//  30  list_data_ptr               inline_tuple_load   热循环 list data 指针提升（PYADAMAS_LIST_PTR 默认开，=0 回退）：同一堆槽的多次 unchecked 下标访问共享 data 指针，提到前置块（并在每次调用后重载）；新建缓存槽由后端优先放 callee-saved。必须是最后一个「改 CFG/访问形态」的变换
-//  31  and_chain                   list_data_ptr       短路 and 链急切求值融合（PYADAMAS_AND_FUSE **默认开**，=0 回退）：把 cmp.eq(x_i,0) 的链式分支改写成「急切算完所有条件 + OR 成一个值 + 单分支」，消掉数据相关分支；被搬动指令必须纯且不抛（unchecked 下标读/槽读/算术），链长 <=6，body 单前驱。必须晚于 list_data_ptr（先合并会把 data 指针提升打散）。R33：修正合并后真边丢失 body 的 bug，并让 OR 与装载交错；配合 affine_ptr（#29 内的收尾）+ LOAD_BIN_MEM 后 nqueens 循环 21→10 条/轮、墙钟 −45.9%、pin 1.138→0.612（docs/arch/79）
-//  32  arg_hoist                   and_chain            调用实参纯计算上提（PYADAMAS_ARG_HOIST **默认开**，=0 回退）：把「第二个调用实参的纯计算链」提到块内第一个调用之前；只搬不抛、只读 int/bool 形参槽的链，其它操作数必须已在目标点前定义。必须最后跑（读最终指令形态，只做块内重排、不改 CFG），后端据此做形参入口寄存器直通。fib 循环口径墙钟 −10%（docs/arch/85）
+//   4  tailr1                     inline#2             R54 INLINE_OPT P4 尾递归模加法（TRMA，PYADAMAS_TAILR1 门控，默认关）：纯标量双自递归 f(n)=A(n)+f(n-k) 折成「累加器循环 + 单自调用」（g++ tailr1 同类变换）；放大：常规内联后递归体已定型，且变换后 4 块超出 self_unroll 单层界（≤3 块），两者不叠加
+//   5  self_unroll                 inline#2              纯标量自递归单层展开（fib 形态）；放常规内联后：递归 callee 常规内联本就跳过，克隆体里的自调用不会再命中
+//   6  exc_direct                  inline#2              跨函数 raise 内联后才知道自己在保护区里；且必须早于 LICM/ifconv——它用块布局下标区间判保护区，依赖 fn.blocks 顺序=布局顺序
+//   7  licm                        exc_direct            内联/直接化后的 CFG 再做循环不变量外提
+//   8  forward_slot_loads#1        licm                  短路布尔经临时槽往返：转发+分支线程化，让 cmp+branch 融合
+//   9  unroll_const_loops          forward_slot_loads#1  常量 trip count 循环全展开（PYADAMAS_UNROLL_CONST，默认开）：range 的 LO/HI/STEP 全是编译期常量、trip 小（≤8）时把循环体复制成直线代码，每轮归纳变量代入常量，由它派生的下标重算/守卫交给后续 fold；放槽位转发之后（循环变量读已归一到私有计数器槽，起始常量可证）、内层循环优化之前（展开出的内层循环还能吃 BCE/旋转/向量化）
+//   10  forward_global_loads        forward_slot_loads#1  全局赋值后立即读回（模块级循环变量当 self）：转发掉 load.global
+//  11  fuse_dict_bump              forward_global_loads  字典计数器融合 d[k]=d.get(k,def)+delta；放内联后（可能带进新形态）、CSE 前
+//  12  fuse_dict_tryget            fuse_dict_bump        contains+get 双查找融合；放内联后、bump 后（两类形态互不重叠）
+//  13  if_convert_accumulators#1   fuse_dict_tryget      简单菱形 if 压成单块；放全局寄存器化之前：先简化 CFG，让提升看到单块循环体（向量化器的第一道门）
+//  14  promote_globals_in_loops    if_convert_accumulators#1 循环内全局标量寄存器化；入口模块私有标量全局允许循环体有用户调用（实测全局访问慢 8.7 倍）
+//  15  fuse_dict_tryget#2          promote_globals_in_loops 提升把 global 变 slot 后 same_slot 判据才可能满足（融合器只认 load.slot）；再跑纯结构融合
+//  16  if_convert_accumulators#2   fuse_dict_tryget#2    提升把模块级累加器变成槽后，之前因「累加器是全局」被拒的菱形此刻满足「槽累加器 ±1」判据；判据/变换与 #11 完全相同
+//  17  version_bounds_function     if_convert_accumulators#2 循环内不变量的检查型下标：入口检一次边界，通过则走无检查的循环副本
+//  18  rotate_loops_function#1     version_bounds_function 旧形状循环旋转：头块分支直接指向回边块（单块循环体 while），体块回边改走条件 latch
+//  19  forward_slot_loads#2        rotate_loops_function#1 旋转后 CFG 变了，再收一次新的 load+branch 形态（#7 的补充轮）
+//  20  cse#1                       forward_slot_loads#2  跨块 CSE：条件块算过的纯表达式（如循环条件里的 zr*zr）在体块里复用
+//  21  dedup_block_loads           cse#1                 LOOP_OPT&4 门控：循环体块去重；loop_opt 链路顺序为 去重→CSE→线程化→仿射 BCE
+//  22  cse#2                       dedup_block_loads     LOOP_OPT&4 门控：去重合并块后暴露的公共表达式再收一遍（与 cse#1 同判据，输入形态不同）
+//  23  thread_jump_blocks          cse#2                 LOOP_OPT&1 门控：跳转线程化，消掉串联的空块跳转
+//  24  version_bounds_affine       thread_jump_blocks    LOOP_OPT&2 门控：仿射 BCE；要求循环体调用的函数保证 list len/elem_kind 不变（shape_inert 分析）
+//  25  loop_bound_bce              version_bounds_affine R22 while 形态「循环条件即下标上界」BCE（PYADAMAS_WHILE_BCE，默认开）：不版本化不加守卫，直接复用 while 头块已有的 iv<bound 比较；同一调用点内还有 R33 双 IV 对消循环的**版本化** BCE（PYADAMAS_DUAL_IV_BCE，默认开：while i<m 且 i 每轮 +1、m 每轮 -1，入口守卫 m0<len 后走 unchecked 克隆）与 R53 单 IV 左移复制循环的版本化 BCE（PYADAMAS_SHIFT_BCE，默认开：while j<i: a[j]=a[j+1]; j+=1，入口守卫 i<len(a)+elem_kind==0 后走 unchecked 克隆，等价于 C++ 侧 g++ 的 memmove 变换但无调用开销）；放 ILV 之后（ILV 克隆会改写循环形状），旋转之前（旋转改回边位置会让循环识别失败）
+//  26  rotate_loops_function#2     loop_bound_bce        PYADAMAS_LOOP_ROTATE 门控的通用形状旋转：头块 branch 后继不必是回边块（for/continue 多块循环体）。必须晚于 BCE/ILV——旋转改变自然循环回边位置，先旋转会让 BCE 匹配不到（nqueens 实测 −31M Ir）
+//  27  rc_redundant_pairs          rotate_loops_function#2 所有 CFG 变换之后：内联/旋转产生新的相邻 temp/temp_take 对，再消除 RC 冗余
+//  28  rc_unknown_specialize       rc_redundant_pairs    静态类型已知的堆值不走 unknown 注册表查询（槽从 unknown 升级后残留的 dec_unknown）；
+//  29  rc_immortal_elide           rc_unknown_specialize RC 惰性值消除（PYADAMAS_RC_IMMORTAL 默认开）：数据流证明 vreg/槽恒为 immortal 对象或 NULL 时删掉其 inc/dec/temp（本来就是空操作）；放所有 CFG/类型变换之后，不改所有权语义
+//  30  inline_tuple_load           rc_immortal_elide    内联元组元素定偏移读（PYADAMAS_ITUP_LOAD opt-in，默认关）：本函数内可证内联的元组值（tuple.new <=8 元素、或本地「只 append 内联元组」的 list 槽读出）的 unchecked 常量下标读打 Inst::inline_tuple_base，后端用 base+48+8*idx 直接寻址（省掉 +16 取 data 指针一级）。必须排在 list_data_ptr **之前**：后者把 list 下标访问的 a 换成裸 data 指针，会切断元组值的 provenance 链；本遍只打标记、不改 CFG/不新建 vreg
+//  31  list_data_ptr               inline_tuple_load   热循环 list data 指针提升（PYADAMAS_LIST_PTR 默认开，=0 回退）：同一堆槽的多次 unchecked 下标访问共享 data 指针，提到前置块（并在每次调用后重载）；新建缓存槽由后端优先放 callee-saved。必须是最后一个「改 CFG/访问形态」的变换
+//  32  and_chain                   list_data_ptr       短路 and 链急切求值融合（PYADAMAS_AND_FUSE **默认开**，=0 回退）：把 cmp.eq(x_i,0) 的链式分支改写成「急切算完所有条件 + OR 成一个值 + 单分支」，消掉数据相关分支；被搬动指令必须纯且不抛（unchecked 下标读/槽读/算术），链长 <=6，body 单前驱。必须晚于 list_data_ptr（先合并会把 data 指针提升打散）。R33：修正合并后真边丢失 body 的 bug，并让 OR 与装载交错；配合 affine_ptr（#29 内的收尾）+ LOAD_BIN_MEM 后 nqueens 循环 21→10 条/轮、墙钟 −45.9%、pin 1.138→0.612（docs/arch/79）
+//  33  arg_hoist                   and_chain            调用实参纯计算上提（PYADAMAS_ARG_HOIST **默认开**，=0 回退）：把「第二个调用实参的纯计算链」提到块内第一个调用之前；只搬不抛、只读 int/bool 形参槽的链，其它操作数必须已在目标点前定义。必须最后跑（读最终指令形态，只做块内重排、不改 CFG），后端据此做形参入口寄存器直通。fib 循环口径墙钟 −10%（docs/arch/85）
 // PASS-ORDER-END
 //
 // 注 1：fold_dce 不用 opt_stats_run 注册（走 opt_stats_observe），在首尾各跑一次：
@@ -393,6 +410,15 @@ void optimize_ir(IRModule& m, int opt_level, int loop_opt, bool inline_opt) {
     // R53：默认（PYADAMAS_SELF_UNROLL_LAYERS 未设）= 2，对 layer=1 命中的函数再做
     // 一层展开（更少调用、更多代码）；显式 =1 = 原单层行为逐字节不变。
     if (inline_opt) {
+        // INLINE_OPT P4（R54）：尾递归模加法（TRMA，PYADAMAS_TAILR1 门控，默认
+        // 关）。放常规内联之后、self_unroll 之前：变换后函数有 4 块，超出
+        // self_unroll 单层的 ≤3 块界，所以两者不会叠加（层数由本开关控制）。
+        const int trma_levels = tailr1_levels();
+        if (trma_levels > 0)
+            for (size_t i = 0; i < m.funcs.size(); ++i)
+                opt_stats_run("tailr1", *m.funcs[i], [&] {
+                    tailr1_function(*m.funcs[i], static_cast<int>(i), trma_levels);
+                });
         const int layers = self_unroll_layers();
         for (size_t i = 0; i < m.funcs.size(); ++i)
             opt_stats_run("self_unroll", *m.funcs[i], [&] {
