@@ -554,8 +554,8 @@ def inl_callee_facts(f: IRFunc, nv: int) -> tuple[list[int], list[int], list[int
         if s >= 0 and s < ns:
             entry_assigned[s] = 1
         p += 1
-    ins_ = []
-    outs = []
+    ins_: list[list[int]] = []
+    outs: list[list[int]] = []
     b = 0
     while b < nb:
         row: list[int] = inl_zero_list2(ns)
@@ -949,7 +949,7 @@ def inl_at(f: IRFunc, fi: int, bi: int, ii: int, callee: IRFunc, cidx: int,
     insert_at: int = ctx.insert_at
     shift: int = nb + 1
     out = f.blocks[bi].insts
-    suffix = []
+    suffix: list[IRInst] = []
     j = ii + 1
     while j < len(out):
         suffix.append(out[j])

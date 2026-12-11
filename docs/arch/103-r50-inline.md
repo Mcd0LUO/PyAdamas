@@ -77,11 +77,11 @@ C++ 在 inline#2 之后的 `self_unroll` 是独立 pass，本轮不移植）。
 | 命中面 bench 12 | 同上 | 4/12（binary_trees / collatz / matmul / spectral_norm）、6 点；指令 +164、静态调用 -6 |
 | 命中面 tests/run 739 | 同上 | 245/739 例、1701 点；指令 +32494、静态调用 -1600；196 例 IR 模型既有缺口 fail-closed（cimport/struct/with/闭包等） |
 | bench oracle 对拍 | 可进 canonical 的 bench 例 | 7/12 可编译（另 5 例是 pa lower 既有缺口，未加 --opt 同样失败）；**7/7 逐字节**（含 collatz、spectral_norm） |
-| 基准 A/B（oracle -O0 base vs -O0+inline，ABBA 7 轮，pin） | min/med 墙钟 | binary_trees −12.9%/−1.3%；collatz −0.8%/−10.7%；matmul +27.0%/−5.0%；spectral_norm −0.4%/+2.7% —— 噪声主导，**-O0 受控链不给出可信收益结论** |
+| 基准 A/B（oracle -O0 base vs -O0+inline，ABBA 7 轮，pin；两次独立运行） | min/med 墙钟 | 最终跑：binary_trees −1.1%/+0.3%；collatz −0.8%/+0.2%；matmul +0.7%/+5.9%；spectral_norm −0.4%/+1.1%（另一次 ±30% 级抖动）—— bench 命中仅 6 个内联点，**-O0 受控链不给出可信收益结论**；与 C++ `inline.cpp` 的 INLINE_OPT P1 负结论同向 |
 | nqueens / fib | inline 候选 | 0：fib 递归被 recursive 保护整类跳过；nqueens 唯一候选 count（83 指令）超 48 指令门限 |
 | 自举冒烟 | pa `--opt=inline` 产物 as+cc 运行 | inline.cont 出现、stdout+rc == 未优化 == CPython |
 | check_size | `bash tests/check_size.sh` | 通过（opt_inline.py 1185 ≤ 1200） |
-| 自举闸门 | stage1 分层 / stage2 fixed-point | 见 §5 末尾（本轮实跑） |
+| 自举闸门 | stage1 分层 / stage2 fixed-point | 见 §4.1（本轮实跑全绿） |
 
 ## 5. 风险与未验证
 
@@ -96,4 +96,14 @@ C++ 在 inline#2 之后的 `self_unroll` 是独立 pass，本轮不移植）。
   的差异只在 self_unroll。
 - 本 pass 的 A/B 收益在 -O0 受控链上噪声大（见数据），不能据此推断 O2 全流水线收益；
   C++ 侧 INLINE_OPT P1 的放宽实验也无语料收益（inline.cpp 注释），本轮只做忠实移植。
+
+### 4.1 闸门（本分支实跑）
+
+| 闸门 | 结果 |
+|---|---|
+| check_size（`bash tests/check_size.sh`） | 通过（opt_inline.py 1185 ≤ 1200；其余文件未新增超限） |
+| stage1 分层（`bash tools/selfhost_stage1_frontend.sh --require-stage1`） | **6/6 ACCEPT，stage1-full 达成**（L5_full 接受；L5 canonical 基线 ref_ok=404/404 accepted=404 ir=404 asm=404；全口径 all_ok=True） |
+| stage2 fixed-point（`bash tools/checkall.sh --fixedpoint`，PYADAMAS_BIN=主仓 build/lead） | **PASS**：P1==P2（2,607,766 行逐字节）、stage2==stage3、行为等价 16/16；129.99s |
+| canonical 404 默认路径 | IR+asm 404/404 逐字节 |
+| manifest | `tools/selfhost_manifest.py` opt 组 = fold -> licm -> bce -> ilv -> inline（唯一拼接来源；L5 splice 已含 opt_inline.py） |
 
