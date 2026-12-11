@@ -163,7 +163,7 @@ P1-B 的类型内核下沉到 `common/type.h` 后为 94/211；P1-C 让 lower 走
 | 方向 | 理由 |
 |---|---|
 | SSA / 槽位 SSA | vreg 已天然 SSA；改造成本不抵收益，已判负 |
-| pass 框架 / analysis 求解器（LLVM 式） | 31 个 pass、无 analysis 框架；收益是「优雅」不是数字，先用注释+周期体检 |
+| pass 框架 / analysis 求解器（LLVM 式） | 32 个 pass、无 analysis 框架；收益是「优雅」不是数字，先用注释+周期体检 |
 | 跨编译器版本的缓存复用 | 安全优先；salt 只解决目录卫生 |
 | 大重构（Lowerer 全拆 + TypeChecker 拆 + 目录重排） | 2.5–3.5 人月；当前收益无法用数字证明 |
 | 按行数继续切文件 | 只改路径不改耦合；应加结构预算 |
@@ -197,6 +197,7 @@ P1-B 的类型内核下沉到 `common/type.h` 后为 94/211；P1-C 让 lower 走
 | `docs/architecture.md:63` 「严格单向，没有环」 | 7 对双向边；`typecheck→driver` 14、`opt↔backend` 10/2、`ir→typecheck` 2 | 12 §1.2 |
 | `docs/ir.md:40-45` 用 `uses_of/def_of` 论证「不需要 SSA」 | 这三张索引 0.3xx 已删除（`src/ir/types.h:254`、`ir/ir.cpp:64`），文档仍在引用 | lead 复核；11 附录 |
 | `docs/modularization.md:7` 基线 124 cpp / 73.9k 行 | 现状 238 cpp / 102252 行（+92% cpp、+38% 行数） | 12 §1.1 |
+| `docs/modularization.md:7` 基线 124 cpp / 73.9k 行 | 现状 238 cpp / 102613 行（+91% cpp、+38% 行数） | 12 §1.1 |
 
 ---
 

@@ -125,6 +125,13 @@ struct Inst {
     //（PYADAMAS_LIST_PTR 开启时）会设置，之后没有别的遍读它。
     bool raw_data_base = false;
 
+    // R39（opt/itup_load.cpp 的 inline_tuple_load_function）：本指令的 a 操作数
+    // 是**可证内联**的元组对象指针（data 缓冲在对象内，元素从 a+48 起按 8 字节
+    // 连续排列）。只对 IndexLoadUnchecked 且常量下标有意义；后端据此跳过
+    // 「从 tuple 对象 +16 取 data 指针」一级，直接用 48+8*idx 定偏移寻址。
+    // 默认 false，只有该 pass（PYADAMAS_ITUP_LOAD 开启时）会设置。
+    bool inline_tuple_base = false;
+
     std::string text() const;
     // 直接写进调用方缓冲区（注释热路径复用同一块缓冲，避免临时串）。
     void text_into(std::string& buf) const;

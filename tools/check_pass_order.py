@@ -56,6 +56,7 @@ EXPECTED = [
     'rc_redundant_pairs',
     'rc_unknown_specialize',
     'rc_immortal_elide',
+    'inline_tuple_load',
     'list_data_ptr',
     'and_chain',
     'arg_hoist',
