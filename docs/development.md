@@ -198,8 +198,8 @@ python3 tests/diff/run_diff.py --only repr  # 只测浮点转字符串
 
 ### 性能 bench
 
-`bench/` 下是逐个内置函数的性能对比：同一份源码分别喂给 PyAdamas（编译成原生
-二进制）和 CPython（`PYTHON_BIN`，默认 `python3`；本机 3.14.4），比墙钟时间。标准库与 RC/GC 层面的对比在 `tests/bench/`
+`bench/` 下是逐个内置函数的性能基准：只测 PyAdamas（编译成原生二进制）的绝对
+耗时，R39 起不再与 CPython 对比（CPython 只保留为正确性 oracle，不参与计时）。标准库与 RC/GC 层面的对比在 `tests/bench/`
 （`python3 tests/bench/run_bench.py --pyadamas build/dev/pyadamas`，仓库根执行；`--repeat` 默认 3、`--filter` 按文件名过滤），两套基准口径不同、互不替代。RC 统计用
 `PYADAMAS_RC_STATS=1 ./prog`，退出时打印 inc/inc_unknown/dec/dec_unknown/
 temp/cleanup/free、GC 次数（`gc_runs` 以及 `gc_minor`/`gc_major`）与
@@ -211,12 +211,14 @@ python3 bench/run_bench.py 13_sum 32_sorted  # 只跑指定用例（文件名或
 python3 bench/run_bench.py --md bench/RESULTS.md --json bench/report.json
 ```
 
-驱动默认 `--repeat 3`（每例取最小）、`--target 0.35` 秒（CPython 侧校准目标）、16 路并行；`--jobs 1` 串行、`--no-linear` 跳过 2N 检查。
+驱动默认 `--repeat 3`（每例取最小）、16 路并行；`--jobs 1` 串行、`--no-linear`
+跳过 2N 检查。N 是脚本里的固定表 `N_TABLE`（按 PyAdamas 实测校准到约 0.25 秒）；
+新增/改动用例后跑 `python3 bench/run_bench.py --calibrate` 重新生成并粘回表里。
 
 单版本回归计时用 `tools/quickbench.sh`：对 `bench/realistic/` 下的用例重复 `REP=` 次取最好一次（默认 5 次，默认用例 `queue_sim` / `str_build`），`PYADAMAS_BIN=` 换构建目录（默认 `build/release/pyadamas`），`OUT=` 指定产物目录；参数可以换成 `bench/realistic` 里的其他用例名。两个版本对比用 `tools/abbench.sh`（独立 worktree + 交替测量 + 中位数）。
 
-用例在 `bench/builtins/<序号>_<内置名>.py`，第一行是 `N = <整数>`，驱动脚本
-按 CPython 的实测时间把它校准到 0.35 秒左右。三条规则让倍数有意义：
+用例在 `bench/builtins/<序号>_<内置名>.py`，第一行是 `N = <整数>`（驱动用
+`N_TABLE` 的固定值覆盖它）。三条规则让 ns/op 有意义：
 
 - **参数必须随循环变化**（`S[i % 64]` 或直接用循环变量）。写成 `len(S)` 的
   话，PyAdamas 的 LICM 会把整个调用提到循环外，测到的是优化器不是内置函数。
@@ -225,9 +227,9 @@ python3 bench/run_bench.py --md bench/RESULTS.md --json bench/report.json
 - **结果要打印出来**（末尾 `print(total)`），避免整段被当成死代码删掉。
 
 驱动还会用 `2N` 再跑一次 PyAdamas：耗时没有跟着翻倍，就说明循环体被优化掉了，
-表格里的「线性」列就是这个检查；此时倍数只能当「优化器收益」看，不能当
-「内置函数成本」看。跑完顺带比对两边的标准输出（行数 + 最后一行），确认
-跑的是同一件事。
+表格里的「线性」列就是这个检查；此时数字只能当「优化器收益」看，不能当
+「内置函数成本」看。输出不做跨语言比对：R39 起只跟踪 PyAdamas 自身的绝对耗时，
+跨版本对比用 `bench/cmp_bench.py` 按 ns/op 归一化。
 
 结果是机器相关的快照，别当基准线看：最新一次见 [bench/RESULTS.md](../bench/RESULTS.md)；
 0.470/0.480 时代的逐个内置函数对比已归档到

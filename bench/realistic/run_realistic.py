@@ -38,7 +38,7 @@ import pinbench  # noqa: E402
 
 WORK = Path(os.environ.get("REALISTIC_OUT", "/tmp/pyadamas-realistic"))
 LANGS = ["pyadamas", "go"]
-LABELS = {"pyadamas": "PyAdamas", "go": "Go", "cpython": "CPython"}
+LABELS = {"pyadamas": "PyAdamas", "go": "Go"}
 
 
 def find_pyadamas():
@@ -190,8 +190,6 @@ def main():
     ap.add_argument("--no-pin", action="store_true",
                     help="旧口径：不绑核、每种语言连跑 --repeat 次取最小")
     ap.add_argument("--repeat", type=int, default=5, help="--no-pin 时每语言运行次数")
-    ap.add_argument("--with-cpython", action="store_true",
-                    help="加测 CPython（很慢，默认不测）")
     ap.add_argument("--json", default="", help="结果写到 JSON")
     ap.add_argument("--md", default="", help="结果表写成 Markdown")
     args = ap.parse_args()
@@ -227,8 +225,6 @@ def main():
             print("%-16s 跳过：%s"
                   % (name, next(iter(errors.values())).splitlines()[0][:100]))
             continue
-        if args.with_cpython:
-            bins["cpython"] = [sys.executable or "python3", str(ROOT / (name + ".py"))]
         if args.no_pin:
             times, outs, errors = measure_legacy(bins, args.repeat)
             if times is None:

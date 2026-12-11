@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""经典基准四语言对比：pyadamas / CPython / Go / C++。
+"""经典基准三语言对比：PyAdamas / Go / C++。
 
 在开发容器里跑（仓库挂在 /w）：
 
@@ -11,7 +11,7 @@
     PYADAMAS_BIN=$PWD/build/lead/pyadamas python3 bench/compare/run_compare.py \
         --pin --pin-rounds 15 --json /tmp/pin.json --md /tmp/pin.md
 
-同一份算法分别用四种语言实现，循环次数 / 数据完全相同，比较墙钟时间与输出。
+同一份算法分别用三种语言实现，循环次数 / 数据完全相同，比较墙钟时间与输出。
 不传 --pin 时保持旧口径（每种语言连跑 --repeat 次取最小、不绑核）；
 --pin 的测量协议在 bench/pinbench.py，判读规则见 bench/README.md。
 """
@@ -35,7 +35,6 @@ import pinbench  # noqa: E402  # bench/pinbench.py：共享的 pin-min 测量口
 # --pin 是 opt-in 的 pin-min 口径，见 bench/README.md。
 WORK = Path("/tmp/pyadamas-compare")
 PYADAMAS_BIN = os.environ.get("PYADAMAS_BIN", "/w/build/dev/pyadamas")
-PYTHON_BIN = os.environ.get("PYTHON_BIN", "python3")
 def _find_go():
     """找 go 可执行文件：优先 $GO_BIN / PATH，其次 Debian 的 /usr/lib/go-*/bin/go。"""
     return pinbench.find_go()  # 与 bench/realistic 共用同一套发现逻辑
@@ -44,8 +43,8 @@ def _find_go():
 GO_BIN = _find_go()
 CXX_BIN = os.environ.get("CXX", "g++")
 
-LANGS = ["cpython", "pyadamas", "go", "cpp"]
-LABELS = {"cpython": "CPython", "pyadamas": "PyAdamas", "go": "Go", "cpp": "C++"}
+LANGS = ["pyadamas", "go", "cpp"]
+LABELS = {"pyadamas": "PyAdamas", "go": "Go", "cpp": "C++"}
 
 
 def sh(cmd, cwd=None):
@@ -88,7 +87,6 @@ def build_all(case_dir, name):
     else:
         bins["cpp"] = [str(cpp)]
 
-    bins["cpython"] = [PYTHON_BIN, str(case_dir / (name + ".py"))]
     return bins, errors
 
 
@@ -108,7 +106,7 @@ def measure(cmd, repeat):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="四语言经典基准对比")
+    ap = argparse.ArgumentParser(description="三语言经典基准对比（PyAdamas / Go / C++）")
     ap.add_argument("cases", nargs="*", help="只跑这些用例（默认全量）")
     ap.add_argument("--repeat", type=int, default=3,
                     help="每种语言跑几次取最小值（--pin 下忽略）")
@@ -152,7 +150,7 @@ def main():
     for name in cases:
         py, go, cpp = (ROOT / (name + ext) for ext in (".py", ".go", ".cpp"))
         if not (py.exists() and go.exists() and cpp.exists()):
-            print("%-16s 跳过：缺少四语言实现" % name)
+            print("%-16s 跳过：缺少三语言实现" % name)
             continue
         ns = {p.suffix: read_n(p) for p in (py, go, cpp)}
         if len(set(ns.values())) != 1:
@@ -169,7 +167,7 @@ def main():
         stats = None
         failed = False
         if args.pin:
-            # pin-min：四种语言在同一轮内交替跑，报 min/median/p10。
+            # pin-min：三种语言在同一轮内交替跑，报 min/median/p10。
             try:
                 res = pinbench.measure_case(name, bins, pin_cpu,
                                             rounds=args.pin_rounds,
@@ -199,9 +197,8 @@ def main():
             "name": name,
             "n": ns[".py"],
             "times": times,
-            "output": outs["cpython"],
+            "output": outs["pyadamas"],
             "output_same": same,
-            "speedup": {l: times["cpython"] / max(times[l], 1e-9) for l in LANGS},
         }
         if stats is not None:
             # 只加字段、不改既有 times 语义（= min），merge_json 仍可用。
@@ -218,27 +215,28 @@ def main():
         if stats is not None:
             print(
                 "%-16s N=%-8d PyAdamas %7.1f/%7.1f ms  Go %7.1f/%7.1f ms  "
-                "C++ %7.1f/%7.1f ms  CPython %9.1f/%9.1f ms  pa/Go %5.2f  %s"
+                "C++ %7.1f/%7.1f ms  pa/Go %5.2f  pa/C++ %5.2f  %s"
                 % (
                     name, row["n"],
                     times["pyadamas"] * 1e3, stats["pyadamas"]["median"] * 1e3,
                     times["go"] * 1e3, stats["go"]["median"] * 1e3,
                     times["cpp"] * 1e3, stats["cpp"]["median"] * 1e3,
-                    times["cpython"] * 1e3, stats["cpython"]["median"] * 1e3,
                     row["ratios"]["pa_go"],
+                    row["ratios"]["pa_cpp"],
                     "" if same else "输出不一致",
                 )
             )
         else:
             print(
-                "%-16s N=%-8d CPython %7.1f ms  PyAdamas %7.1f ms (%5.1fx)  "
-                "Go %7.1f ms (%5.1fx)  C++ %7.1f ms (%5.1fx)  %s"
+                "%-16s N=%-8d PyAdamas %7.1f ms  Go %7.1f ms (pa/Go %5.2f)  "
+                "C++ %7.1f ms (pa/C++ %5.2f)  %s"
                 % (
                     name, row["n"],
-                    times["cpython"] * 1e3,
-                    times["pyadamas"] * 1e3, row["speedup"]["pyadamas"],
-                    times["go"] * 1e3, row["speedup"]["go"],
-                    times["cpp"] * 1e3, row["speedup"]["cpp"],
+                    times["pyadamas"] * 1e3,
+                    times["go"] * 1e3,
+                    pinbench.ratio(times["pyadamas"], times["go"]),
+                    times["cpp"] * 1e3,
+                    pinbench.ratio(times["pyadamas"], times["cpp"]),
                     "" if same else "输出不一致",
                 )
             )
@@ -249,16 +247,18 @@ def main():
 
     print()
     if rows and any("times" in r for r in rows):
-        print("| 用例 | N | CPython | PyAdamas | Go | C++ | PyAdamas 相对 CPython |")
+        print("| 用例 | N | PyAdamas | Go | C++ | pa/Go | pa/C++ |")
         print("|---|---|---|---|---|---|---|")
         for r in rows:
             if "times" not in r:
                 continue
             t = r["times"]
             print(
-                "| `%s` | %d | %.1f ms | %.1f ms | %.1f ms | %.1f ms | %.2f× |"
-                % (r["name"], r["n"], t["cpython"] * 1e3, t["pyadamas"] * 1e3,
-                   t["go"] * 1e3, t["cpp"] * 1e3, r["speedup"]["pyadamas"])
+                "| `%s` | %d | %.1f ms | %.1f ms | %.1f ms | %.2f× | %.2f× |"
+                % (r["name"], r["n"], t["pyadamas"] * 1e3,
+                   t["go"] * 1e3, t["cpp"] * 1e3,
+                   pinbench.ratio(t["pyadamas"], t["go"]),
+                   pinbench.ratio(t["pyadamas"], t["cpp"]))
             )
 
     if args.json:
@@ -312,17 +312,22 @@ def merge_json(args):
             cur = merged.get(r["name"])
             if cur is None:
                 cur = {"name": r["name"], "n": r["n"],
-                       "times": dict(r["times"]),
+                       "times": {l: r["times"][l] for l in LANGS
+                                 if l in r["times"]},
                        "output_same": r.get("output_same", True),
                        "_samples": {}}
                 merged[r["name"]] = cur
             else:
-                for lang in r["times"]:
-                    cur["times"][lang] = min(cur["times"][lang], r["times"][lang])
+                for lang in LANGS:
+                    if lang in r["times"] and lang in cur["times"]:
+                        cur["times"][lang] = min(cur["times"][lang],
+                                                 r["times"][lang])
                 cur["output_same"] = bool(cur["output_same"] and r.get("output_same"))
             if "samples" in r:
                 cpus = r.get("cpu_samples") or {}
                 for lang, vals in r["samples"].items():
+                    if lang not in LANGS:
+                        continue
                     keep = vals
                     cs = cpus.get(lang) or []
                     if len(cs) == len(vals):
@@ -339,6 +344,7 @@ def merge_json(args):
         r = merged[name]
         pool = r.pop("_samples", {})
         if pinned and pool:
+            pool = {lang: pool[lang] for lang in LANGS if lang in pool}
             r["samples"] = pool
             r["stats"] = {lang: pinbench.stats(v) for lang, v in pool.items()}
             r["times"] = {lang: st["min"]
@@ -346,11 +352,7 @@ def merge_json(args):
             r["ratios"] = {
                 "pa_go": pinbench.ratio(r["times"]["pyadamas"], r["times"]["go"]),
                 "pa_cpp": pinbench.ratio(r["times"]["pyadamas"], r["times"]["cpp"]),
-                "pa_cpython": pinbench.ratio(r["times"]["pyadamas"],
-                                             r["times"]["cpython"]),
             }
-        r["speedup"] = {l: r["times"]["cpython"] / max(r["times"][l], 1e-9)
-                        for l in LANGS if l in r["times"]}
         rows.append(r)
     args.repeat = reps
     args.rounds = len(paths)
@@ -361,11 +363,11 @@ def merge_json(args):
                     "warmup": None, "loadavg_start": pin_load_start,
                     "loadavg_end": pin_load_end}
         args.pin_meta = pin_meta
-    print("%-16s %8s %11s %11s %11s %11s" % ("用例", "N", "CPython", "PyAdamas", "Go", "C++"))
+    print("%-16s %8s %11s %11s %11s" % ("用例", "N", "PyAdamas", "Go", "C++"))
     for r in rows:
         t = r["times"]
-        print("%-16s %8d %8.1f ms %8.1f ms %8.1f ms %8.1f ms"
-              % (r["name"], r["n"], t["cpython"] * 1e3, t["pyadamas"] * 1e3,
+        print("%-16s %8d %8.1f ms %8.1f ms %8.1f ms"
+              % (r["name"], r["n"], t["pyadamas"] * 1e3,
                  t["go"] * 1e3, t["cpp"] * 1e3))
     if args.json:
         payload = {"rows": rows, "rounds": len(paths)}
@@ -383,10 +385,6 @@ def write_markdown(path, rows, args):
     rounds = getattr(args, "rounds", 0)
     reps = getattr(args, "repeat", 0) or getattr(args, "rounds", 1)
     pin_meta = getattr(args, "pin_meta", None)
-    try:
-        cpy_ver = sh([PYTHON_BIN, "-V"]).stdout.strip()
-    except OSError:
-        cpy_ver = "unknown"
     go_ver = sh([GO_BIN, "version"]).stdout.strip()
     cxx_ver = sh([CXX_BIN, "--version"]).stdout.splitlines()[0] if rows else ""
     pin_text = None
@@ -400,7 +398,7 @@ def write_markdown(path, rows, args):
                            pinbench.fmt_loadavg(pin_meta.get("loadavg_start")),
                            pinbench.fmt_loadavg(pin_meta.get("loadavg_end"))))
         else:
-            pin_text = ("pin-min 口径：CPython/PyAdamas/Go/C++ 的 runner 全部经"
+            pin_text = ("pin-min 口径：PyAdamas/Go/C++ 的 runner 全部经"
                         " `taskset -c %d` 绑同一个核；%d 轮交替（每轮每种语言各"
                         "一次，顺序按轮打乱、奇数轮反转，ABBA 抵消漂移），取所有"
                         "采样的最小值；表里同时给中位数。起止 loadavg：`%s` →"
@@ -418,13 +416,13 @@ def write_markdown(path, rows, args):
                        if rounds else "跑 %d 次取最小值" % args.repeat,
                        PYADAMAS_BIN))
     lines = [
-        "# 四语言经典基准对比",
+        "# 三语言经典基准对比（PyAdamas / Go / C++）",
         "",
         "生成时间：%s" % datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
         "",
-        "环境：%s，%s；%s；%s；%s。" % (
+        "环境：%s，%s；%s；%s。" % (
             platform.platform(), platform.processor() or "CPU 未识别",
-            cpy_ver, go_ver, cxx_ver),
+            go_ver, cxx_ver),
         "",
         pin_text,
         "",
@@ -439,14 +437,13 @@ def write_markdown(path, rows, args):
     if pin_meta:
         lines += [
             "| 用例 | N | PyAdamas min | PyAdamas 中位 | Go min | Go 中位 |"
-            " C++ min | C++ 中位 | CPython min | CPython 中位 | pa/Go | pa/C++ | 输出一致 |",
-            "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+            " C++ min | C++ 中位 | pa/Go | pa/C++ | 输出一致 |",
+            "|---|---|---|---|---|---|---|---|---|---|---|",
         ]
     else:
         lines += [
-            "| 用例 | N | CPython | PyAdamas | Go | C++ | PyAdamas/CPython |"
-            " PyAdamas/最快编译实现 | 输出一致 |",
-            "|---|---|---|---|---|---|---|---|---|",
+            "| 用例 | N | PyAdamas | Go | C++ | pa/Go | pa/C++ | 输出一致 |",
+            "|---|---|---|---|---|---|---|---|",
         ]
     def ms(v):
         return "%.2f ms" % (v * 1e3)
@@ -454,7 +451,7 @@ def write_markdown(path, rows, args):
     for r in rows:
         if "times" not in r:
             err = next(iter(r.get("errors", {}).values()), "构建失败").splitlines()[0][:60]
-            nan = " | ".join(["-"] * (10 if pin_meta else 6))
+            nan = " | ".join(["-"] * (8 if pin_meta else 5))
             lines.append("| `%s` | %s | %s | %s |"
                          % (r["name"], r.get("n", "-"), nan, err))
             continue
@@ -468,21 +465,21 @@ def write_markdown(path, rows, args):
             pa_min, pa_med = cell("pyadamas")
             go_min, go_med = cell("go")
             cpp_min, cpp_med = cell("cpp")
-            cpy_min, cpy_med = cell("cpython")
             lines.append(
-                "| `%s` | %d | %s | %s | %s | %s | %s | %s | %s | %s | %.2f× | %.2f× | %s |"
+                "| `%s` | %d | %s | %s | %s | %s | %s | %s | %.2f× | %.2f× | %s |"
                 % (r["name"], r["n"], pa_min, pa_med, go_min, go_med, cpp_min,
-                   cpp_med, cpy_min, cpy_med,
+                   cpp_med,
                    pinbench.ratio(t["pyadamas"], t["go"]),
                    pinbench.ratio(t["pyadamas"], t["cpp"]),
                    "是" if r.get("output_same") else "**否**")
             )
         else:
             lines.append(
-                "| `%s` | %d | %.1f ms | %.1f ms | %.1f ms | %.1f ms | %.2f× | %.2f× | %s |"
-                % (r["name"], r["n"], t["cpython"] * 1e3, t["pyadamas"] * 1e3,
-                   t["go"] * 1e3, t["cpp"] * 1e3, r["speedup"]["pyadamas"],
-                   max(t["pyadamas"], 1e-9) / max(min(t["go"], t["cpp"]), 1e-9),
+                "| `%s` | %d | %.1f ms | %.1f ms | %.1f ms | %.2f× | %.2f× | %s |"
+                % (r["name"], r["n"], t["pyadamas"] * 1e3,
+                   t["go"] * 1e3, t["cpp"] * 1e3,
+                   pinbench.ratio(t["pyadamas"], t["go"]),
+                   pinbench.ratio(t["pyadamas"], t["cpp"]),
                    "是" if r.get("output_same") else "**否**")
             )
     timed = [r for r in rows if "times" in r]
@@ -536,8 +533,8 @@ def write_markdown(path, rows, args):
             elif q > 1.05:
                 slow.append(r["name"])
         lines.append("")
-        lines.append("共 %d 个用例。对比 CPython：全部更快；对比 Go/C++ 中的"
-                     "较快者：%d 个明显更快、%d 个明显更慢、%d 个落在 ±5%% 噪声内。"
+        lines.append("共 %d 个用例。对比 Go/C++ 中的较快者：%d 个明显更快、"
+                     "%d 个明显更慢、%d 个落在 ±5%% 噪声内。"
                      % (len(timed), len(fast), len(slow),
                         len(timed) - len(fast) - len(slow)))
         if slow:

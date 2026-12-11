@@ -1,5 +1,9 @@
 # cpy_ipc —— CPython 桥 IPC 延迟实测（先验原型，见 docs/cpybridge-design.md）
 #
+# 【历史原型，不属于 bench 对比体系】R39 起 benchmark 输出/表格已移除 CPython 对照；
+# 本文件保留为 CPython 桥（`from python import ...`）功能的 IPC 延迟历史证据，
+# 只用 `pyadamas run` 手工跑（见下一行），不参与任何 runner / 结果表。
+#
 # 用法：pyadamas run --rebuild -O2 -o /tmp/cpy_ipc bench/cpy_ipc.py && /tmp/cpy_ipc
 # 对比三类负载的单次调用成本：
 #   轻：os.getpid（worker 侧 ~0.1µs 的函数）
