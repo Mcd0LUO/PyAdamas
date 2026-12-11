@@ -64,6 +64,9 @@ IR_ALL_OPS: list[str] = [
     # "index.set.unchecked %base[%idx] = %value"，无 dst）。
     "index.set.unchecked",
     "field.get", "field.set",
+    # R49 P0：`mov` = 同一性比较前的机器字拷贝（C++ IrOp::Mov，lower_cmp_single
+    # 的 as_bits 发；canonical 路径此前没有该指令）。
+    "mov",
     "eh.begin", "eh.end", "eh.landing.pad",
 ]
 

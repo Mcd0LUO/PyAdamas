@@ -175,8 +175,10 @@ GENERIC_RTS: list[str] = ["pa_str_concat", "pa_list_append", "pa_str_method",
                         "pa_ord", "pa_chr", "pa_str_slice", "pa_sys_argv",
                         # R38 G1 值面：list 切片（普通 ABI 调用，返回 list*）。
                         "pa_list_slice",
+                        # R49 P0：append 填充惯用法批量版（4 个整型实参，void）。
+                        "pa_list_fill",
                         # R38 heapval：str 迭代游标取码点（普通 ABI 调用）。
-                        "pa_str_char_at_cursor",
+                         "pa_str_char_at_cursor",
                         # R38 heapval：dict 迭代（版本/按插入序取 key）与 RuntimeError 抛。
                         "pa_dict_version", "pa_dict_key_at", "pa_raise",
                         # R38 heapval：bytes 迭代先物化成 list[int]。

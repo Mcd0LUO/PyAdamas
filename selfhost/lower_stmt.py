@@ -293,6 +293,49 @@ def aug_bin_kind(op: str) -> str:
     return ""
 
 
+def del_target_name(m: IrMod, f: IrFn, nm: str) -> None:
+    # stage0 delete_target(Name)：先 load 旧值 → store 0 → 堆类型 rc_dec 旧值。
+    s: int = fn_slot_find(f, nm)
+    if s >= 0:
+        ty: str = f.slot_ty[s]
+        old: int = e_load_slot(m, f, s, ty)
+        z0: int = e_const_int(m, f, 0)
+        e_store_slot(m, f, s, z0)
+        if is_heap(ty) == True:
+            rc_dec(m, f, old)
+        return
+    gi: int = gfind(m, nm)
+    if gi < 0:
+        unsup("del of unknown name " + nm)
+    gty: str = m.globals_t[gi]
+    oldg: int = e_load_global(m, f, gi, gty)
+    zg: int = e_const_int(m, f, 0)
+    e_store_global_raw(m, f, gi, zg)
+    if is_heap(gty) == True:
+        rc_dec(m, f, oldg)
+
+
+def gen_delete(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
+    # del 目标：只建模名字（全局/局部槽）；下标/属性删除仍 fail-closed。
+    i: int = 0
+    while i < len(n.kids):
+        tg: Node = n.kids[i]
+        if tg.kind == "LEAF" and tg.head[0:5] == "Name(":
+            del_target_name(m, f, head_args(tg.head))
+        elif tg.kind == "SEQ" and (tg.head == "Tuple" or tg.head == "List"):
+            j: int = 0
+            while j < len(tg.kids):
+                kt: Node = tg.kids[j]
+                if kt.kind == "LEAF" and kt.head[0:5] == "Name(":
+                    del_target_name(m, f, head_args(kt.head))
+                else:
+                    unsup("del target")
+                j += 1
+        else:
+            unsup("del target")
+        i += 1
+
+
 def gen_augassign(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     # stage0 的 AugAssign 形态：先 load 目标，再求值 RHS，bin 运算，写回目标。
     h: str = n.head
@@ -468,6 +511,10 @@ def rc_mark_erase(f: IrFn, info: list[int]) -> None:
 
 
 def gen_while(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
+    # R49 P0：while i < N: xs.append(v); i += 1 的批量填充惯用法（stage0
+    # lower_append_fill_idiom 同口径）。匹配失败无副作用，退回通用 while 降级。
+    if lower_append_fill_idiom(m, f, env, n) == 1:
+        return
     cond: int = fn_new_block(f, "while.cond")
     body: int = fn_new_block(f, "while.body")
     end: int = fn_new_block(f, "while.end")
@@ -1111,4 +1158,3 @@ def store_exc_slot(m: IrMod, f: IrFn, s: int, v: int) -> None:
     old: int = e_load_slot(m, f, s, IR_EXC)
     e_store_slot(m, f, s, v)
     rc_dec(m, f, old)
-

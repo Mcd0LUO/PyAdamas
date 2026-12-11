@@ -440,6 +440,12 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     if fn0.kind != "LEAF" or fn0.head[0:5] != "Name(":
         unsup("indirect call")
     cnm: str = head_args(fn0.head)
+    # R49：模块类实例调用 r(...)（__call__）：vcall 槽 + 返回类型（推断后）口径。
+    if fn_slot_find(f, cnm) >= 0 or gfind(m, cnm) >= 0:
+        bty_call: str = expr_type(m, env, fn0)
+        pci_call: int = pymodcls_by_ty(bty_call)
+        if pci_call >= 0:
+            return pymodcls_instance_call(m, f, env, n, fn0, pci_call)
     # R45 网关：from <native> import <fn> 之后的名字调用。
     if mod_resolve_call_name(cnm) == 1:
         return mod_call(m, f, env, n, MOD_RES_M[0], MOD_RES_N[0])
@@ -967,4 +973,3 @@ def collect_global_names(stmts: list[Node], out: list[str]) -> None:
                 j += 1
             collect_global_names(st.elsebody, out)
         i += 1
-

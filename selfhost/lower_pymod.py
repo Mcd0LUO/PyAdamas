@@ -171,6 +171,17 @@ def pymod_ann_ty(n: Node, mod: str) -> str:
             return IR_NONE
         if h[0:5] == "Name(":
             nm: str = head_args(h)
+            # R49 P0：裸容器注解 → 元素域 unknown（stage0 typecheck 的 fresh_hole
+            # 在模块接口里的打印口径：list[unknown] / dict[unknown, unknown] / ...）。
+            # 此前一律当 unknown 会让 extern 全局类型文本与 stage0 不逐字节。
+            if nm == "list":
+                return "list[unknown]"
+            if nm == "dict":
+                return "dict[unknown, unknown]"
+            if nm == "tuple":
+                return "tuple[unknown]"
+            if nm == "set":
+                return "set[unknown]"
             key: str = mod + "." + nm
             i: int = 0
             while i < len(PY_CLS_KEY):

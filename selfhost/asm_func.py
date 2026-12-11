@@ -173,6 +173,9 @@ def gen_inst(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         gen_load_slot(st, m, f, ins)
     elif ins.op == "store.slot":
         gen_store_slot(st, m, f, ins)
+    elif ins.op == "mov":
+        # R49 P0：stage0 backend IrOp::Mov（Gpr→Gpr / 栈槽之间按位拷贝）。
+        move_to(st, dst_mop(f, st, ins.dst), src_mop(f, st, ins.uses[0]))
     elif ins.op == "slot.addr":
         gen_slot_addr(st, f, ins)
     elif bin_kind(ins.op) >= 0:

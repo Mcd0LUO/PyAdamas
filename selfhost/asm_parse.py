@@ -446,6 +446,9 @@ def parse_inst(raw: str, typ: str, line: int) -> Inst:
     elif op == "slot.addr":
         # '%N = slot.addr sK'（str 迭代游标槽取地址，R38 heapval）
         sidx = int(toks[1][1:])
+    elif op == "mov":
+        # R49 P0：'%d = mov %a'（同一性比较的机器字拷贝；stage0 IrOp::Mov）。
+        uses.append(parse_vreg(toks[1]))
     elif op == "convert":
         uses.append(parse_vreg(toks[1]))
     elif op == "bin.add" or op == "bin.sub" or op == "bin.mul":

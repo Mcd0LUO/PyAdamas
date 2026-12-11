@@ -729,6 +729,15 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                     return lt0
                 unsup("list(" + lt0 + ")")
             fi: int = fn_find(m, cnm)
+            # R49：模块类实例调用 r()（__call__）的静态结果类型 = 推断出的
+            # __call__ 返回类型（与 lower_call 的实例调用降级同口径）。
+            if env.find(cnm) >= 0 or gfind(m, cnm) >= 0:
+                pci_c: int = pymodcls_by_ty(expr_type(m, env, fn0))
+                if pci_c >= 0:
+                    row_c: int = pymodcls_method_row(pci_c, "__call__")
+                    if row_c >= 0:
+                        if PM_M_RET[row_c] != "":
+                            return PM_M_RET[row_c]
             if fi > 0:
                 return m.fn_rets[fi - 1]
             unsup("call to unknown function " + cnm)
