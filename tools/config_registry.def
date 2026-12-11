@@ -37,6 +37,7 @@ PYADAMAS_AFFINE_PTR | env | experimental | on | 1 | key | docs/arch/77-r32-nquee
 PYADAMAS_ALIGN_COND | env | stable | on | 1 | key | docs/experiment-switches.md | 循环头 32B 对齐只给以条件分支结尾的候选块；=0 回退到「回边目标一律对齐」（nqueens 热 continue 落点每轮 3 条 nop 被消掉，−7.6% Ir）
 PYADAMAS_ALIGN_HOTLOOP | env | experimental | on | 1 | key | - | 只在守卫链融合实际生效的函数里，把真自然循环头（支配分析回边目标）对齐到 64B 并在顺序落入时用显式 jmp 跨过填充，让热循环地址与前面代码尺寸解耦（nqueens 守卫链融合墙钟 90.9→77.3ms）；默认产物（融合关）逐字节不变，=0 时融合路径回到 R18
 PYADAMAS_ALIGN_LOOPBODY | env | experimental | on | 1 | key | docs/experiment-switches.md | R36：每个函数最热的那一层顶层自然循环的**体入口块**（header 后继里被 header 支配、静态频率最高者）对齐到 16B（queue_sim 该块落在 0x…7b 时墙钟慢 4.5%；手工探针 31 轮 pin-min 配对中位 0.950–0.955，Ir 不变）；只做一层，两层叠着对齐实测 +15%；=0 逐字节回退
+PYADAMAS_INNERLOOP_PAD | env | experimental | off | 1 | key | docs/arch/95-r42-qsim18.md | R42 qsim18（opt-in，默认关）：在「最热的一个 depth>=2 自然循环」第一个被发射块之前插入固定 δ 字节 0x90 死区填充（布局计划保证上一块以无条件跳转/返回结束、填充不在执行路径上，零指令成本），只改该循环及其后代码的绝对地址；δ 由 tools/innerloop_pad.py 两遍地址反馈选择；queue_sim 内层 while 平移族实测墙钟 0.988–1.316、δ=35–38 可复现 −1.1%（Ir/Bc/Bcm 不变）；未设/非法值 = 逐字节回退
 PYADAMAS_CHECK_NATIVE_SIGS | env | stable | on | 0 | n-a | docs/self-hosting.md | R16：check 模式对项目代码导入的原生模块按声明式签名表解析接口（与 build 同口径），让跨模块契约拿到真实类型；签名表缺成员/关键字时按 unknown 放行（前端宽、后端严）。=0 回退到原生模块一律 unknown（R15 行为）
 PYADAMAS_AS_EXECUTABLE | macro | stable | 空串（回退 cc -c） | 0 | n-a | - | configure 探测到的 as 路径；ELF 目标直调汇编省一次 gcc 驱动
 PYADAMAS_AUDIT_DICT_WRITES | env | diagnostic | off | 0 | n-a | docs/arch/16-parallel-design.md | needs_dict 写/读审计日志（P2-2 S0）：报告 lower 写是否已有 front 置位

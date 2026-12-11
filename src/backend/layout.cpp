@@ -752,6 +752,79 @@ BlockLayoutPlan compute_block_layout_plan(const IRFunction& f) {
             break;
         }
     if (identity) return plan;
+    // ── R42：depth>=2 热自然循环「死区 padding」提示（PYADAMAS_INNERLOOP_PAD）──
+    // opt-in + fail-closed：δ 非法/未给 → 不标记（产物与关闭逐字节相同）；
+    // 找不到「上一发射块以无条件跳转/返回结束」的死点 → 不标记（绝不把填充
+    // 放进执行路径）。选点：按「深度降序、静态频率降序、块号升序」遍历深度>=2
+    // 的自然回边目标（循环头），取第一个有死点锚点的循环。
+    if (innerloop_pad_delta() > 0) {
+        struct InnerLoop {
+            int depth;
+            int64_t freq;
+            int header;
+            int latch;
+        };
+        std::vector<InnerLoop> loops;
+        std::vector<char> seen_il(static_cast<size_t>(n), 0);
+        for (int u = 0; u < n; ++u) {
+            if (!g.live[static_cast<size_t>(u)]) continue;
+            const Block& blk = f.blocks[static_cast<size_t>(u)];
+            if (blk.insts.empty()) continue;
+            const Inst& t = blk.insts.back();
+            const int nt = (t.op == IrOp::Jump) ? 1 : (t.op == IrOp::Branch ? 2 : 0);
+            for (int k = 0; k < nt; ++k) {
+                const int v = (k == 0) ? t.target : t.target2;
+                if (v < 0 || v >= n || v == u || !g.live[static_cast<size_t>(v)]) continue;
+                if (!g.dom_test(v, u)) continue;                    // 非自然回边
+                if (g.depth[static_cast<size_t>(v)] < 2) continue;   // 只要 depth>=2
+                if (seen_il[static_cast<size_t>(v)]) continue;
+                seen_il[static_cast<size_t>(v)] = 1;
+                loops.push_back({g.depth[static_cast<size_t>(v)],
+                                 freq[static_cast<size_t>(v)], v, u});
+            }
+        }
+        std::sort(loops.begin(), loops.end(), [](const InnerLoop& a, const InnerLoop& b) {
+            if (a.depth != b.depth) return a.depth > b.depth;
+            if (a.freq != b.freq) return a.freq > b.freq;
+            return a.header < b.header;
+        });
+        for (const InnerLoop& lp : loops) {
+            // 自然循环 = header + 「不经过 header 能到达 latch」的块。
+            std::vector<char> in_loop(static_cast<size_t>(n), 0);
+            in_loop[static_cast<size_t>(lp.header)] = 1;
+            in_loop[static_cast<size_t>(lp.latch)] = 1;
+            std::vector<int> work{lp.latch};
+            while (!work.empty()) {
+                const int x = work.back();
+                work.pop_back();
+                for (int p : g.pred[static_cast<size_t>(x)]) {
+                    if (p < 0 || p >= n || p == lp.header) continue;
+                    if (!g.live[static_cast<size_t>(p)] ||
+                        in_loop[static_cast<size_t>(p)])
+                        continue;
+                    in_loop[static_cast<size_t>(p)] = 1;
+                    work.push_back(p);
+                }
+            }
+            int first = -1;
+            for (int i = 0; i < n; ++i)
+                if (in_loop[static_cast<size_t>(order[static_cast<size_t>(i)])]) {
+                    first = i;
+                    break;
+                }
+            if (first <= 0) continue;   // 循环从入口块开始：没有死点可插
+            const int pb = order[static_cast<size_t>(first - 1)];
+            const Block& pblk = f.blocks[static_cast<size_t>(pb)];
+            if (pblk.insts.empty()) continue;   // 隐式 fall-through，填充会执行
+            const Inst& pterm = pblk.insts.back();
+            if (pterm.op == IrOp::Branch) continue;  // 条件分支可能顺序落入
+            if (!is_terminator(pterm)) continue;     // 非终止指令 = 顺序落入
+            plan.innerloop_pad_before.assign(static_cast<size_t>(n), 0);
+            plan.innerloop_pad_before[static_cast<size_t>(order[static_cast<size_t>(first)])] = 1;
+            break;
+        }
+    }
+
     plan.order = std::move(order);
     return plan;
 }
@@ -790,5 +863,19 @@ bool align_loopbody_on() {
         return !(v && v[0] == '0' && v[1] == '\0');
     }();
     return on;
+}
+
+// R42：depth>=2 热自然循环「死区 padding」δ（PYADAMAS_INNERLOOP_PAD，opt-in）。
+// fail-closed：未设 / 非整数 / 越界一律返回 0（不发任何填充，产物逐字节不变）。
+int innerloop_pad_delta() {
+    static const int d = [] {
+        const char* e = std::getenv("PYADAMAS_INNERLOOP_PAD");
+        if (e == nullptr || e[0] == '\0') return 0;
+        char* end = nullptr;
+        const long v = std::strtol(e, &end, 10);
+        if (end == e || *end != '\0' || v < 1 || v > 4096) return 0;
+        return static_cast<int>(v);
+    }();
+    return d;
 }
 }  // namespace pyadamas
