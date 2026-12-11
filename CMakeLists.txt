@@ -325,6 +325,7 @@ src/opt/intloop.cpp
   src/ir/version.cpp
   src/cimport/cimport.cpp
             src/cimport/native_sigs.cpp
+            src/cimport/native_sigs_parse.cpp
   src/cimport/cdecl.cpp
   src/cimport/cdecl_parse.cpp
   src/cimport/cdecl_types.cpp
