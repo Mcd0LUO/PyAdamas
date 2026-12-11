@@ -483,11 +483,58 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if len(args4) != 1:
             unsup("len argument count")
         lty: str = expr_type(m, env, args4[0])
+        if ty_is_cls(lty) == 1 or pymodcls_is_ty(lty) == 1:
+            # R50：len(类实例) → dunder __len__ 的 vcall（stage0 builtin len 的
+            # 类分支；返回类型必须是数值域，堆返回未建模 → fail-closed）。
+            if iter_m_total(lty, "__len__", 0) == 0:
+                unsup("len on " + lty)
+            rty4: str = iter_m_ret(lty, "__len__")
+            if is_heap(rty4) == 1:
+                unsup("__len__ return type " + rty4)
+            rv4: int = gen_expr(m, f, env, args4[0])
+            return e_vcall(m, f, iter_m_slot(lty, "__len__"), rty4, [rv4])
         if (lty != IR_STR and container_elem_ty(lty) == "" and lty[0:5] != "dict[" and
                 lty != "bytes" and ty_is_tuple_ty(lty) == 0):
             unsup("len on " + lty)
         lv: int = gen_expr(m, f, env, args4[0])
         return e_len(m, f, lv)
+    if cnm == "iter":
+        # R50：iter(x)（stage0 builtin_seq.cpp）：类实例 → dunder __iter__ 的
+        # vcall（def_heap：堆返回进临时栈）；内建容器/unknown → 原值直通。
+        argsi: list[Node] = maybe_grp(n, "args:")
+        if len(argsi) != 1:
+            unsup("iter argument count")
+        itx: str = expr_type(m, env, argsi[0])
+        if ty_is_cls(itx) == 1 or pymodcls_is_ty(itx) == 1:
+            if iter_m_total(itx, "__iter__", 0) == 0:
+                unsup("iter() of " + itx + " (no usable __iter__)")
+            rix: str = iter_m_ret(itx, "__iter__")
+            seqi: int = gen_expr(m, f, env, argsi[0])
+            rvi: int = e_vcall(m, f, iter_m_slot(itx, "__iter__"), rix, [seqi])
+            if is_heap(rix) == 1:
+                rc_temp_push(m, f, rvi)
+            return rvi
+        if (itx == IR_STR or ty_is_list_ty(itx) == 1 or ty_is_tuple_ty(itx) == 1 or
+                ty_is_dict_ty(itx) == 1 or itx == "bytes" or itx == "unknown"):
+            return gen_expr(m, f, env, argsi[0])
+        unsup("iter() of " + itx)
+    if cnm == "next":
+        # R50：next(x)（stage0 builtin_seq.cpp 的类迭代器分支）：直接 vcall
+        # __next__，StopIteration 自然向外传播；堆返回进临时栈（push_temp）。
+        argsn: list[Node] = maybe_grp(n, "args:")
+        if len(argsn) != 1:
+            unsup("next argument count")
+        gtn: str = expr_type(m, env, argsn[0])
+        if ty_is_cls(gtn) == 1 or pymodcls_is_ty(gtn) == 1:
+            if iter_m_total(gtn, "__next__", 0) == 0:
+                unsup("next() on " + gtn + " (no usable __next__)")
+            etn: str = iter_m_ret(gtn, "__next__")
+            objn: int = gen_expr(m, f, env, argsn[0])
+            rvn: int = e_vcall(m, f, iter_m_slot(gtn, "__next__"), etn, [objn])
+            if is_heap(etn) == 1:
+                rc_temp_push_borrowed(m, f, rvn)
+            return rvn
+        unsup("next() on " + gtn)
     if cnm == "int":
         args9: list[Node] = maybe_grp(n, "args:")
         if len(args9) != 1:

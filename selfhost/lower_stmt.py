@@ -105,6 +105,27 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
                 is_rng2 = 1
         if is_rng2 == 0:
             ity2: str = expr_type(m, env, it2)
+            if ty_is_cls(ity2) == 1 or pymodcls_is_ty(ity2) == 1:
+                # R50：类实例迭代的循环变量类型（与 infer_module_globals 同口径：
+                # __iter__ 原始返回注解为 list[T] 时元素是 T，其余 unknown）。
+                fty2 = "unknown"
+                # 函数内局部变量走 typecheck 流敏感窄化：__iter__ 返回 self（或
+                # 含 __next__ 的类）且 __next__ 返回类型已建模时，循环变量就是该
+                # 元素类型；__iter__ 注解为 list[T] 时元素是 T；其余 unknown。
+                if iter_m_total(ity2, "__iter__", 0) == 1:
+                    rit2: str = iter_m_ret(ity2, "__iter__")
+                    if ty_is_list_ty(rit2) == 1:
+                        eit2: str = container_elem_ty(rit2)
+                        if eit2 != "":
+                            fty2 = eit2
+                    elif (ty_is_cls(rit2) == 1 or pymodcls_is_ty(rit2) == 1) and iter_m_total(rit2, "__next__", 0) == 1:
+                        fty2 = iter_m_ret(rit2, "__next__")
+                env.set(head_args(tg2.head), fty2)
+                infer_stmts(m, env, grp(st, "body:"))
+                og2b: list[Node] = maybe_grp(st, "orelse:")
+                if len(og2b) > 0:
+                    infer_stmts(m, env, og2b)
+                return
             # R38 heapval：循环变量类型 = 容器元素类型（list[类]/list[list]/…）；
             # str 迭代产出单码点 str。
             ety2: str = container_elem_ty(ity2)
@@ -802,7 +823,24 @@ def cls_method_ret_inferred(ci: Cls, mi: int) -> str:
     return ret
 
 
-def iter_m_total(ity: str, name: str) -> int:
+def iter_m_nparams(ity: str, name: str) -> int:
+    # 方法除 self 外的显式形参数（未建模返回 -1）。
+    if ty_is_cls(ity) == 1:
+        ci: int = cls_find(ity)
+        mi: int = cls_method_find(CLASSES[ci], name)
+        if mi < 0:
+            return -1
+        return len(CLASSES[ci].method_ptys[mi]) - 1
+    pci: int = pymodcls_by_ty(ity)
+    if pci < 0:
+        return -1
+    row: int = pymodcls_method_row(pci, name)
+    if row < 0:
+        return -1
+    return len(PM_M_PTYS[row])
+
+
+def iter_m_total(ity: str, name: str, nparams: int) -> int:
     # 方法可当迭代器协议用（stage0 dunder_call / lower_for_iter_class 判据）：
     # 普通方法、槽可用、返回类型已建模、除 self 外无位置形参。
     if ty_is_cls(ity) == 1:
@@ -812,7 +850,7 @@ def iter_m_total(ity: str, name: str) -> int:
         mi: int = cls_method_find(CLASSES[ci], name)
         if mi < 0:
             return 0
-        if len(CLASSES[ci].method_ptys[mi]) != 1:
+        if len(CLASSES[ci].method_ptys[mi]) != nparams + 1:
             return 0
         if cls_method_ret_inferred(CLASSES[ci], mi) == "":
             return 0
@@ -825,7 +863,7 @@ def iter_m_total(ity: str, name: str) -> int:
         return 0
     if PM_M_KIND[row] != 0:
         return 0
-    if len(PM_M_PTYS[row]) != 0:
+    if len(PM_M_PTYS[row]) != nparams:
         return 0
     if PM_M_RET[row] == "":
         return 0
@@ -878,6 +916,27 @@ def for_target_ty(m: IrMod, f: IrFn, env: Env, tg: Node) -> str:
     if vi >= 0:
         return env.tys[vi]
     return ""
+
+
+def iter_m_param_ty(ity: str, name: str, pos: int) -> str:
+    # 方法第 pos 个显式形参（不含 self）的静态类型；未注解/未建模返回 ""。
+    if ty_is_cls(ity) == 1:
+        ci: int = cls_find(ity)
+        mi: int = cls_method_find(CLASSES[ci], name)
+        if mi < 0:
+            return ""
+        if pos + 1 >= len(CLASSES[ci].method_ptys[mi]):
+            return ""
+        return CLASSES[ci].method_ptys[mi][pos + 1]
+    pci: int = pymodcls_by_ty(ity)
+    if pci < 0:
+        return ""
+    row: int = pymodcls_method_row(pci, name)
+    if row < 0:
+        return ""
+    if pos >= len(PM_M_PTYS[row]):
+        return ""
+    return PM_M_PTYS[row][pos]
 
 
 def gen_for_iter_class(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
@@ -950,7 +1009,7 @@ def gen_for_iter_proto(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
                        iter_n: Node, ity: str) -> None:
     # stage0 lower_for_seq 的 TyKind::Class 分支：序列求值 + 循环期持有引用 →
     # 调 __iter__（heap 返回进临时栈）→ 返回类型含 __next__ 时走经典协议。
-    if iter_m_total(ity, "__iter__") == 0:
+    if iter_m_total(ity, "__iter__", 0) == 0:
         unsup("for iterable type " + ity + " (no usable __iter__)")
     m.cur_line = n.line
     seq: int = gen_expr(m, f, env, iter_n)
@@ -963,7 +1022,7 @@ def gen_for_iter_proto(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
     if is_heap(it_ty) == 1:
         rc_temp_push(m, f, it)
     if ty_is_cls(it_ty) == 1 or pymodcls_is_ty(it_ty) == 1:
-        if iter_m_total(it_ty, "__next__") == 1:
+        if iter_m_total(it_ty, "__next__", 0) == 1:
             et: str = iter_m_ret(it_ty, "__next__")
             tt: str = for_target_ty(m, f, env, tg)
             if tt != "" and tt != "unknown":
