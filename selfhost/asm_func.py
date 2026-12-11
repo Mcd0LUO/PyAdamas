@@ -211,6 +211,8 @@ def gen_inst(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         gen_index_unchecked(st, f, ins)
     elif ins.op == "index.set":
         gen_index_set(st, f, ins)
+    elif ins.op == "index.set.unchecked":
+        gen_index_set_unchecked(st, f, ins)
     elif ins.op == "len":
         gen_len(st, f, ins)
     elif ins.op == "eh.begin":

@@ -60,6 +60,9 @@ IR_ALL_OPS: list[str] = [
     # fail-closed。补进全集后这些用例能正常走 opt 链路（parse->emit 逐字节不变）。
     "import.module",
     "list.new", "tuple.new", "index.get", "index.get.unchecked", "index.set",
+    # R49 ILV：守卫已证的 unchecked 存储（C++ IrOp::IndexStoreUnchecked；文本
+    # "index.set.unchecked %base[%idx] = %value"，无 dst）。
+    "index.set.unchecked",
     "field.get", "field.set",
     "eh.begin", "eh.end", "eh.landing.pad",
 ]
@@ -1115,6 +1118,8 @@ def ir_run_pass(m: IRModule, name: str) -> list[int]:
         return opt_pass_fold(m)
     if name == "licm":
         return opt_pass_licm(m)
+    if name == "ilv":
+        return opt_pass_ilv(m)
     if name == "bce":
         return opt_pass_bce(m)
     raise ValueError("ir_model: unknown IR pass: " + name)

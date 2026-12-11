@@ -394,10 +394,15 @@ def bce_shape_inert_inst(ins: IRInst, vt: list[str], inert: list[int],
         return 1
     if op == "store.global":
         return 1
-    if op == "index.set":
-        if len(ins.uses) < 1:
+    if op == "index.set" or op == "index.set.unchecked":
+        # R49 修正：C++ shape_inert.cpp 读的是 `in.c`（**写入值**），canonical IR 里
+        # `index.set %base[%idx] = %value` 的 uses 顺序是 [base, idx, value]，所以是
+        # uses[2] 而非 uses[0]。R47 误用 uses[0]（基址恒为堆 list ⇒ 把带 index.set 的
+        # 函数全判成非 inert），会让 ILV/BCE 的「形状不变直接调用」判据过度保守
+        # （nqueens 的 place_1 因此不命中 ILV）。修正后与 C++ 逐条一致。
+        if len(ins.uses) < 3:
             return 1
-        c: int = ins.uses[0]
+        c: int = ins.uses[2]
         ct: str = ""
         if c >= 0 and c < len(vt):
             ct = vt[c]
