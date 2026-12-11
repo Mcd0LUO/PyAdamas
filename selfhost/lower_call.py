@@ -336,6 +336,13 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         unsup("call func shape")
     fn0: Node = fk[0]
     if fn0.kind == "BIN" and fn0.head[0:11] == "Attribute(.":
+        # R45 网关：native 模块成员调用（math.sqrt/os.path.exists/net.bind/...）。
+        mv: int = mod_resolve_attr(fn0)
+        if mv == 1:
+            return mod_call(m, f, env, n, MOD_RES_M[0], MOD_RES_N[0])
+        if mv == 2:
+            unsup("import " + MOD_RES_M[0] + " member " + MOD_RES_N[0] +
+                  " (模块成员表未建模)")
         attr: str = fn0.head[11:len(fn0.head) - 1]
         if is_sys_mod(fn0.kids[0]) == 1:
             if attr == "exit":
@@ -415,6 +422,9 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     if fn0.kind != "LEAF" or fn0.head[0:5] != "Name(":
         unsup("indirect call")
     cnm: str = head_args(fn0.head)
+    # R45 网关：from <native> import <fn> 之后的名字调用。
+    if mod_resolve_call_name(cnm) == 1:
+        return mod_call(m, f, env, n, MOD_RES_M[0], MOD_RES_N[0])
     if cls_find(cnm) >= 0:
         return gen_construct(m, f, env, CLASSES[cls_find(cnm)], n)
     # R38 G8：open(...) 返回 file 对象（stage0 builtin open 的 IR 形态）。
