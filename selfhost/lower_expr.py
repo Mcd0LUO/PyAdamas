@@ -1395,6 +1395,12 @@ def gen_ifexp(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     orelse: Node = grp(n, "orelse:")[0]
     ty: str = ifexp_join(expr_type(m, env, body), expr_type(m, env, orelse))
     tmp: int = fn_slot_new(f, ty)
+    # R42：ifexp 的 join 槽是 new_borrow_slot（借用槽），不是 owned 局部槽。
+    # 必须登记到 f.borrow_slots，否则 release_heap_slots 会在函数出口对**借用值**
+    # 再发一次 load/dec -> 双重释放（stage2 自举时 SIGSEGV/refcount panic：
+    # 源码里 `x if cond else y` 的堆结果就是这个形态）。stage0 出口对借用槽
+    # 一条指令都不发（连 load/dec/清零都没有），这里与 stage0 对齐。
+    f.borrow_slots.append(tmp)
     c: int = gen_expr(m, f, env, test)
     c = truth_val(m, f, env, c, expr_type(m, env, test))
     then_b: int = fn_new_block(f, "ifexp.then")
