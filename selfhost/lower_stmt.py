@@ -714,6 +714,10 @@ def gen_for_seq(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, iter_n: Node,
         # stage0 str_char_at：def + push_temp（**不进 fresh_vregs**）→ 写槽走 retain。
         rc_temp_push_borrowed(m, f, ev)
     gen_assign_to(m, f, env, tg, ev, ety)
+    # 循环体里循环变量的静态类型 = 本轮迭代的元素类型（stage0 typecheck 的
+    # 流敏感窄化；同一变量在多个分支迭代不同容器时，属性偏移必须按当前容器）。
+    if tg.kind == "LEAF" and tg.head[0:5] == "Name(":
+        env.set(head_args(tg.head), ety)
     f.loops_end.append(end)
     f.loops_cont.append(incr)
     gen_stmts(m, f, env, grp(n, "body:"))
@@ -834,6 +838,8 @@ def gen_for_dict(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, iter_n: Node) -
     iv: int = e_load_slot(m, f, ctr, IR_INT)
     ev: int = e_call_rt(m, f, "pa_dict_key_at", kty, [it, iv])
     gen_assign_to(m, f, env, tg, ev, kty)
+    if tg.kind == "LEAF" and tg.head[0:5] == "Name(":
+        env.set(head_args(tg.head), kty)
     f.loops_end.append(end)
     f.loops_cont.append(incr)
     gen_stmts(m, f, env, grp(n, "body:"))
@@ -1253,6 +1259,19 @@ def is_int_const_leaf(n: Node) -> int:
     return 1
 
 
+def is_big_typed_lit(n: Node) -> int:
+    # stage0 accept_literal_into 目标 Big 的形态：普通整型字面量，或一元 +/- 的
+    # 整型字面量（一元节点被定型为 big、操作数仍是 int）。
+    if is_int_const_leaf(n) == 1:
+        return 1
+    if n.kind == "BIN" and n.head[0:8] == "UnaryOp(":
+        op: str = head_args(n.head)
+        if op == "-" or op == "+":
+            if len(n.kids) == 1 and is_int_const_leaf(n.kids[0]) == 1:
+                return 1
+    return 0
+
+
 def gen_empty_list_want(m: IrMod, f: IrFn, want: str) -> int:
     # stage0 typed_literal：空 list 字面量按标注构造（list.new{} ; list[T]）。
     v: int = e_list_new(m, f, [], want)
@@ -1310,6 +1329,11 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                 # stage0 typed literal：u64 标注下的整型常量直接以 u64 发射。
                 v = e_const_int_ty(m, f, int(const_inner(vals[0].head)), "u64")
                 vty0 = "u64"
+            elif ty == "big" and is_big_typed_lit(vals[0]) == 1:
+                # R39 G10：big 标注下的整型字面量 → const.big（stage0 desugar
+                # fold_big_ann 的折叠形态；负字面量是 const.big + pa_big_neg）。
+                v = gen_big_ann_value(m, f, env, vals[0])
+                vty0 = "big"
             else:
                 v = gen_expr(m, f, env, vals[0])
                 vty0 = expr_type(m, env, vals[0])
@@ -1339,9 +1363,17 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                     m.expect = expt
                 if want0 == "":
                     want0 = expt
+            is_attr_tg: int = 0
+            if ntgt == 1 and tg_first.kind == "BIN" and tg_first.head[0:11] == "Attribute(.":
+                is_attr_tg = 1
             if is_empty_list_lit(vals2[0]) == 1 and want0[0:5] == "list[":
                 v2 = gen_empty_list_want(m, f, want0)
                 vty2 = want0
+            elif expt == "big" and is_attr_tg == 1 and is_big_typed_lit(vals2[0]) == 1:
+                # R39 G10：stage0 对定宽/big 字段目标的字面量做 accept_literal_into；
+                # 属主字段目标的整型字面量直接以 const.big 发射。
+                v2 = gen_big_value(m, f, env, vals2[0])
+                vty2 = "big"
             else:
                 v2 = gen_expr(m, f, env, vals2[0])
                 vty2 = expr_type(m, env, vals2[0])
@@ -1385,6 +1417,10 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                 elif f.ret == "u64" and is_int_const_leaf(n.kids[0]) == 1:
                     rv2 = e_const_int_ty(m, f, int(const_inner(n.kids[0].head)), "u64")
                     rty2 = "u64"
+                elif f.ret == "big" and is_big_typed_lit(n.kids[0]) == 1:
+                    # R39 G10：返回类型 big 的字面量 → const.big（accept_literal_into）。
+                    rv2 = gen_big_value(m, f, env, n.kids[0])
+                    rty2 = "big"
                 else:
                     rv2 = gen_expr(m, f, env, n.kids[0])
                     rty2 = expr_type(m, env, n.kids[0])
@@ -2046,6 +2082,13 @@ def lower_module_ir(mod: Node, srcpath: str) -> str:
         r1.typ = IR_INT
         r1.line = 0
         f0.blocks[0].insts.insert(0, r1)
+    # R39 G10：big 字面量池（IR dump 不含）供 asm canonical 路径取用。
+    while len(BIG_POOL) > 0:
+        BIG_POOL.pop()
+    i = 0
+    while i < len(m.bigs):
+        BIG_POOL.append(m.bigs[i])
+        i += 1
     return dump_ir(m)
 
 

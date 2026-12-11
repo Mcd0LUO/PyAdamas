@@ -2465,6 +2465,8 @@ def compile_canonical(srcpath: str, outpath: str, stats: bool) -> int:
     fi.close()
     t2: float = time.perf_counter()
     m: Module = parse_ir(irpath)
+    # R39 G10：IR dump 不含 big 十进制池，由 lower 在进程内交出。
+    m.bigs = lower_big_pool()
     s: Src = parse_ir_source(srcpath)
     m.srcpath = srcpath
     m.defnames = s.names

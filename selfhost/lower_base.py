@@ -488,6 +488,11 @@ class IrMod:
         self.globals_n: list[str] = []
         self.globals_t: list[str] = []
         self.strings: list[str] = []
+        # R39 G10：big 字面量池（十进制串，含符号；按首次使用去重）。
+        # IR dump 不打印这个大数池（stage0 dump_ir 只打 string #N），asm 侧
+        # 需要十进制串来算 limb 表，所以由 lower 通过 lower_big_pool() 传给
+        # asm（canonical 路径进程内传递）。
+        self.bigs: list[str] = []
         self.funcs: list[IrFn] = []
         self.srcpath: str = srcpath
         self.cur_line: int = 0
@@ -529,6 +534,31 @@ def intern_str(m: IrMod, s: str) -> int:
         i += 1
     m.strings.append(s)
     return len(m.strings) - 1
+
+
+# R39 G10：big 字面量池。stage0 IR dump 不打印 bigs 表（只有 const.big #k），
+# asm 侧要按十进制串算 limb 表，所以 lower 在进程内通过 BIG_POOL/
+# lower_big_pool() 把池交给 asm（canonical 路径）。
+BIG_POOL: list[str] = []
+
+
+def intern_big(m: IrMod, dec: str) -> int:
+    i: int = 0
+    while i < len(m.bigs):
+        if m.bigs[i] == dec:
+            return i
+        i += 1
+    m.bigs.append(dec)
+    return len(m.bigs) - 1
+
+
+def lower_big_pool() -> list[str]:
+    out: list[str] = []
+    i: int = 0
+    while i < len(BIG_POOL):
+        out.append(BIG_POOL[i])
+        i += 1
+    return out
 
 
 def is_heap(ty: str) -> bool:
@@ -668,6 +698,10 @@ def arith_ty(lt: str, rt: str, op: str) -> str:
     # 结果是 float；真除 / 恒为 float。bool 与 float 混用 typecheck 已拒绝。
     if op == "/":
         return IR_FLOAT
+    # R39 G10（P3 big）：任一侧 big 的整数算术/位运算结果保持 big
+    # （stage0 typecheck promote：big 与任何数值合并 → big；SLASH 恒 float）。
+    if lt == "big" or rt == "big":
+        return "big"
     if is_fp_ty_l(lt) == 1 or is_fp_ty_l(rt) == 1:
         if lt == IR_BOOL or rt == IR_BOOL:
             unsup("bool/float arithmetic")
@@ -680,6 +714,45 @@ def arith_ty(lt: str, rt: str, op: str) -> str:
     return IR_INT
 
 
+def big_from_i64(m: IrMod, f: IrFn, v: int) -> int:
+    # stage0 convert_to：int/bool → big 走 pa_big_from_i64；新堆值进临时栈。
+    r: int = e_call_rt(m, f, "pa_big_from_i64", "big", [v])
+    rc_temp_push(m, f, r)
+    return r
+
+
+def big_from_u64(m: IrMod, f: IrFn, v: int) -> int:
+    r: int = e_call_rt(m, f, "pa_big_from_u64", "big", [v])
+    rc_temp_push(m, f, r)
+    return r
+
+
+def big_from_f64(m: IrMod, f: IrFn, v: int) -> int:
+    # stage0：float → big 按 int(float) 向零截断（pa_big_from_f64）。
+    r: int = e_call_rt(m, f, "pa_big_from_f64", "big", [v])
+    rc_temp_push(m, f, r)
+    return r
+
+
+def big_to(m: IrMod, f: IrFn, v: int, to_ty: str) -> int:
+    # stage0 convert_to 的 big 来源分支：出 big 不是机器字直通。
+    if to_ty == IR_INT or to_ty == IR_BOOL:
+        return e_call_rt(m, f, "pa_big_to_i64", IR_INT, [v])
+    if to_ty == "u64":
+        w: int = e_call_rt(m, f, "pa_big_to_i64", IR_INT, [v])
+        return fn_def(m, f, "u64", "convert " + vs(w))
+    if to_ty == IR_FLOAT:
+        return e_call_rt(m, f, "pa_big_to_f64", IR_FLOAT, [v])
+    if to_ty == IR_STR:
+        r: int = e_call_rt(m, f, "pa_big_str", IR_STR, [v])
+        rc_temp_push(m, f, r)
+        return r
+    if to_ty == "big":
+        return v
+    unsup("big -> " + to_ty + " conversion")
+    return v
+
+
 def coerce(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
     # stage0 Lowerer::coerce 在 int/float 标量域的 -O0 可见子集：只有
     # int→float 发 convert；bool→int 是空操作（bool 是 int 子类型）。
@@ -689,6 +762,22 @@ def coerce(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
         return v
     if from_ty == IR_INT and to_ty == IR_FLOAT:
         return fn_def(m, f, IR_FLOAT, "convert " + vs(v))
+    # R39 G10：类指针之间的赋值/传参是**无指令**的（ABI 都是 8 字节堆指针；
+    # stage0 typecheck 对未知联合槽按首个静态类型定型，lower 直接 store）。
+    # 典型来源：同一局部变量在两个分支里迭代 list[A] / list[B]。
+    if ty_is_cls(from_ty) == 1 and ty_is_cls(to_ty) == 1:
+        return v
+    # R39 G10（P3 big）：stage0 convert_to 的 big 目标/来源分支。
+    if to_ty == "big":
+        if from_ty == "u64":
+            return big_from_u64(m, f, v)
+        if from_ty == IR_FLOAT:
+            return big_from_f64(m, f, v)
+        if from_ty == IR_INT or from_ty == IR_BOOL:
+            return big_from_i64(m, f, v)
+        unsup("coerce " + from_ty + " -> big @line " + str(m.cur_line))
+    if from_ty == "big":
+        return big_to(m, f, v, to_ty)
     unsup("coerce " + from_ty + " -> " + to_ty + " @line " + str(m.cur_line))
     return v
 
@@ -845,6 +934,79 @@ def parse_u64_text(s: str) -> int:
     return cast_i64(mag)
 
 
+def dec_mul_add(s: str, mul: int, add: int) -> str:
+    # 非负十进制串 s → s*mul+add（小整数 mul/add；大数只做字符串长乘）。
+    digs: list[int] = []
+    i: int = len(s) - 1
+    carry: int = add
+    while i >= 0:
+        cur: int = (ord(s[i]) - 48) * mul + carry
+        digs.append(cur % 10)
+        carry = cur // 10
+        i -= 1
+    while carry > 0:
+        digs.append(carry % 10)
+        carry = carry // 10
+    out: str = ""
+    k: int = len(digs) - 1
+    while k >= 0:
+        out += chr(48 + digs[k])
+        k -= 1
+    if out == "":
+        return "0"
+    return out
+
+
+def big_norm_dec(txt: str) -> str:
+    # parser/desugar 产出的 big 字面量文本 → stage0 CK::Big 的十进制串：
+    # 允许前导 '-'、下划线、0x/0o/0b 进制前缀、尾部 'u64' 标记；
+    # 十进制去前导零（保留 "0" 与负号）。
+    t: str = ""
+    i: int = 0
+    while i < len(txt):
+        if txt[i] != "_":
+            t += txt[i]
+        i += 1
+    neg: int = 0
+    if len(t) > 0 and t[0] == "-":
+        neg = 1
+        t = t[1:]
+    if len(t) > 3 and t[len(t) - 3:] == "u64":
+        t = t[0:len(t) - 3]
+    base: int = 10
+    if len(t) > 2 and t[0] == "0" and (t[1] == "x" or t[1] == "X"):
+        base = 16
+        t = t[2:]
+    elif len(t) > 2 and t[0] == "0" and (t[1] == "o" or t[1] == "O"):
+        base = 8
+        t = t[2:]
+    elif len(t) > 2 and t[0] == "0" and (t[1] == "b" or t[1] == "B"):
+        base = 2
+        t = t[2:]
+    if t == "":
+        unsup("empty big literal")
+    dec: str = "0"
+    i = 0
+    while i < len(t):
+        c: str = t[i]
+        dv: int = 0
+        if c >= "0" and c <= "9":
+            dv = ord(c) - 48
+        elif c >= "a" and c <= "f":
+            dv = ord(c) - 87
+        elif c >= "A" and c <= "F":
+            dv = ord(c) - 55
+        else:
+            unsup("bad digit in big literal")
+        if dv >= base:
+            unsup("bad digit in big literal")
+        dec = dec_mul_add(dec, base, dv)
+        i += 1
+    if neg == 1 and dec != "0":
+        return "-" + dec
+    return dec
+
+
 def e_const_bool(m: IrMod, f: IrFn, v: int) -> int:
     return fn_def(m, f, IR_BOOL, "const.int " + str(v))
 
@@ -860,6 +1022,12 @@ def e_const_str(m: IrMod, f: IrFn, si: int) -> int:
 def e_const_str_ty(m: IrMod, f: IrFn, si: int, ty: str) -> int:
     # bytes 字面量：const.str #k ; bytes（stage0 的字符串常量池同表）。
     return fn_def(m, f, ty, "const.str #" + str(si))
+
+
+def e_const_big(m: IrMod, f: IrFn, dec: str) -> int:
+    # stage0 backend/big.cpp gen_const_big：const.big #k 指向 .Lbig<k> 静态对象；
+    # 借用语义（与 const.str 同），不 push_temp。
+    return fn_def(m, f, "big", "const.big #" + str(intern_big(m, dec)))
 
 
 def e_const_float(m: IrMod, f: IrFn, v: float) -> int:
@@ -2436,5 +2604,4 @@ def imp_infer_holes(body: list[Node], ext: list[str]) -> None:
         else:
             ci2.imp_hint[j2] = 1
         h += 1
-
 
