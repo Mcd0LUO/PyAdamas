@@ -77,6 +77,10 @@ class Node:
         # R36：float 字面量的全精度十进制文本（17 位有效数字，可精确回转）。
         # dump_node 不读，ast 输出不变；canonical lower 需要它生成 const.float。
         self.ftext = ''
+        # R38 G15：try 的每个 except 子句的异常类型表达式（Name / Tuple）。
+        # dump_node 不读（stage0 ast dump 也不显示 except 类型），ast 输出不变；
+        # canonical lower 需要它生成 pa_exc_matches 的类型名。
+        self.exc_types = []
 
 class ArgRec:
     name: str
@@ -1356,8 +1360,9 @@ class Parser:
         while self.at('except'):
             self.adv()
             ename: str = ''
+            etype: Node = Node()
             if not self.at(':'):
-                self.parse_namedexpr()
+                etype = self.parse_namedexpr()
                 while self.at(','):
                     self.adv()
                     self.parse_namedexpr()
@@ -1365,6 +1370,7 @@ class Parser:
                     self.adv()
                     ename = self.expect('NAME').text
             self.expect(':')
+            n.exc_types.append(etype)
             add_group(n, 'except ' + ename + ':', self.parse_suite())
         if self.at('else'):
             self.adv()
