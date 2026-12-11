@@ -177,6 +177,19 @@ class EmitState:
         self.out: list[str] = []
         self.lc: list[int] = [0]
         self.dbgseq: list[int] = [0]
+        # G15 零开销异常：当前函数的保护区标签（stage0 prepare_eh_plan 在
+        # 函数开头按块/指令顺序预分配 .LehB_/.LehE_/.LehLP_），以及模块级
+        # 每个函数一份 LSDA 计划（.cfi_lsda 的位置与表体都要按同一序号）。
+        self.ehb: list[str] = []
+        self.ehe: list[str] = []
+        self.ehlp: list[str] = []
+        self.ehb_seq: list[int] = [0]
+        self.ehe_seq: list[int] = [0]
+        self.ehlp_seq: list[int] = [0]
+        self.eh_plan_func: list[str] = []
+        self.eh_plan_beg: list[list[str]] = []
+        self.eh_plan_end: list[list[str]] = []
+        self.eh_plan_lp: list[list[str]] = []
         self.rec_fn: list[int] = []
         self.rec_label: list[str] = []
         self.rec_line: list[int] = []
@@ -749,6 +762,9 @@ def parse_inst(raw: str, typ: str, line: int) -> Inst:
         if i6 >= 0:
             argtxt6 = argtxt6[:i6]
         uses = parse_call_args(argtxt6)
+    elif op == "eh.begin" or op == "eh.end" or op == "eh.landing.pad":
+        # G15 零开销异常三个标记指令：无操作数；标签/调用在 gen_inst 发。
+        pass
     else:
         fail("unsupported IR op: " + rest)
     return Inst(s, op, dst, uses, gidx, sidx, ival, tgt, tgt2, rt, func, typ, line)
@@ -1863,6 +1879,25 @@ def is_str_ty(f: Func, v: int) -> int:
     return 0
 
 
+# G15：异常值在 IR 里是堆类型（类型名 = 异常类名；except 绑定槽是 Exception）。
+EXC_TYPE_NAMES: list[str] = ["Exception", "ValueError", "TypeError", "KeyError",
+                             "IndexError", "RuntimeError", "ZeroDivisionError",
+                             "StopIteration", "AttributeError", "NameError",
+                             "AssertionError", "OverflowError", "LookupError",
+                             "ArithmeticError", "NotImplementedError", "OSError",
+                             "FileNotFoundError", "UnicodeError", "SystemExit",
+                             "KeyboardInterrupt"]
+
+
+def is_exc_ty(t: str) -> int:
+    i: int = 0
+    while i < len(EXC_TYPE_NAMES):
+        if EXC_TYPE_NAMES[i] == t:
+            return 1
+        i += 1
+    return 0
+
+
 # ── 静态类型分类（帧记录/容器元素种类用；与 common/type.h 的 traits 对齐）──
 def ty_strip_optional(t: str) -> str:
     bar: int = find_sub(t, " | None")
@@ -1929,6 +1964,8 @@ def tuple_owner_kind(ty: str) -> int:
 def ty_is_heap(t: str) -> int:
     t2: str = ty_strip_optional(t)
     if t2 == "str" or t2 == "bytes" or t2 == "func" or t2 == "big" or t2 == "complex":
+        return 1
+    if is_exc_ty(t2) == 1:
         return 1
     if t2[0:5] == "type[":
         return 1
@@ -3125,6 +3162,31 @@ def gen_jump(st: EmitState, f: Func, ins: Inst) -> None:
     emit1(st, "jmp", block_label(f.idx, ins.tgt))
 
 
+def is_noreturn_rtname(nm: str) -> int:
+    # stage0 ir/types.h is_terminator 的 noreturn 运行时调用清单。
+    if nm == "pa_raise" or nm == "pa_raise_value" or nm == "pa_raise_value_from":
+        return 1
+    if nm == "pa_raise_instance":
+        return 1
+    if nm == "pa_reraise" or nm == "pa_exc_reraise":
+        return 1
+    if nm == "pa_eh_raise" or nm == "pa_eh_raise_value_from":
+        return 1
+    if nm == "pa_eh_reraise" or nm == "pa_eh_rethrow":
+        return 1
+    return 0
+
+
+def block_terminated(b: Block) -> int:
+    if len(b.insts) == 0:
+        return 0
+    last: Inst = b.insts[len(b.insts) - 1]
+    if last.op == "jump" or last.op == "branch" or last.op == "return":
+        return 1
+    if last.op == "call.rt" and is_noreturn_rtname(last.rt) == 1:
+        return 1
+    return 0
+
 def emit_epilogue(st: EmitState, f: Func) -> None:
     emit(st, "\t.cfi_remember_state")
     if f.rec_words > 0:
@@ -3238,7 +3300,12 @@ GENERIC_RTS: list[str] = ["pa_str_concat", "pa_list_append", "pa_str_method",
                         "pa_list_contains_f64", "pa_list_contains_str",
                         "pa_str_contains",
                         # R37 G15（部分）：raise 的异常值构造/抛出是普通 rt 调用。
-                        "pa_exc_value_new", "pa_raise_value_from"]
+                        "pa_exc_value_new", "pa_raise_value_from",
+                        # R38 G15：零开销异常（表驱动）的运行时调用全是普通 ABI；
+                        # landing pad 的 pa_eh_land 特例在 gen_call_rt 里单独处理。
+                        "pa_eh_raise_value_from", "pa_eh_raise", "pa_reraise",
+                        "pa_eh_reraise", "pa_eh_rethrow", "pa_eh_leave",
+                        "pa_exc_done", "pa_exc_matches", "pa_exc_accept_value"]
 
 
 def rt_tls(sym: str) -> str:
@@ -3393,6 +3460,12 @@ def gen_call_rt(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         emit1(st, "call", ins.rt)
         if ins.dst >= 0 and f.use_count[ins.dst] > 0:
             move_fp(st, dst_mop(f, st, ins.dst), "%xmm0")
+        return
+    if ins.rt == "pa_eh_land":
+        # stage0 backend/call_rt.cpp：landing pad 入口的展开包装指针由 personality
+        # 放进 %rax（GR0），不占普通实参位，直接搬到第一个整型实参寄存器。
+        emit2(st, "movq", "%rax", "%rdi")
+        emit1(st, "call", ins.rt)
         return
     if is_print_rt(ins.rt) == 1 or rt_is_generic(ins.rt) == 1:
         callee: str = ins.rt
@@ -3816,6 +3889,24 @@ def gen_inst(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         gen_index_set(st, f, ins)
     elif ins.op == "len":
         gen_len(st, f, ins)
+    elif ins.op == "eh.begin":
+        # stage0 gen_eh_begin：落保护区起点标签（紧随其后的第一条指令地址）
+        # 后进表驱动展开区。
+        if st.ehb_seq[0] < len(st.ehb):
+            emit(st, st.ehb[st.ehb_seq[0]] + ":")
+            st.ehb_seq[0] += 1
+        emit1(st, "call", "pa_eh_enter")
+    elif ins.op == "eh.end":
+        # stage0 gen_eh_end：先退标记再落终点标签（标签之后不在保护区里）。
+        emit1(st, "call", "pa_eh_leave")
+        if st.ehe_seq[0] < len(st.ehe):
+            emit(st, st.ehe[st.ehe_seq[0]] + ":")
+            st.ehe_seq[0] += 1
+    elif ins.op == "eh.landing.pad":
+        # stage0 gen_eh_landing_pad：%rax 是展开包装指针，紧随的 EhLand 用它。
+        if st.ehlp_seq[0] < len(st.ehlp):
+            emit(st, st.ehlp[st.ehlp_seq[0]] + ":")
+            st.ehlp_seq[0] += 1
     else:
         fail("unsupported IR op: " + ins.text)
 
@@ -3948,6 +4039,31 @@ def fn_name(m: Module, f: Func) -> str:
 
 
 def emit_func(st: EmitState, m: Module, f: Func) -> None:
+    # 零开销异常（Z2-b2）：预扫本函数的 EH 标记、按块/指令发射顺序分配标签
+    #（stage0 codegen_eh.cpp prepare_eh_plan），一个函数合成一份 LSDA 计划。
+    st.ehb = []
+    st.ehe = []
+    st.ehlp = []
+    st.ehb_seq[0] = 0
+    st.ehe_seq[0] = 0
+    st.ehlp_seq[0] = 0
+    for b in f.blocks:
+        for ins in b.insts:
+            if ins.op == "eh.begin":
+                st.ehb.append(fresh_label(st, "ehB"))
+            elif ins.op == "eh.end":
+                st.ehe.append(fresh_label(st, "ehE"))
+            elif ins.op == "eh.landing.pad":
+                st.ehlp.append(fresh_label(st, "ehLP"))
+    eh_idx: int = -1
+    if len(st.ehb) > 0:
+        if len(st.ehe) != len(st.ehb) or len(st.ehlp) != len(st.ehb):
+            fail("zero-cost EH: begin/end/landing-pad marker count mismatch")
+        eh_idx = len(st.eh_plan_func)
+        st.eh_plan_func.append(f_sym(f))
+        st.eh_plan_beg.append(st.ehb)
+        st.eh_plan_end.append(st.ehe)
+        st.eh_plan_lp.append(st.ehlp)
     emit(st, "")
     emit(st, "# ---- " + f.irname + " (" + f.ret + ") ----")
     emit(st, "\t.p2align 5")
@@ -3958,6 +4074,11 @@ def emit_func(st: EmitState, m: Module, f: Func) -> None:
     emit(st, sym + ":")
     emit(st, "\t.cfi_startproc")
     st.cur_loc = 0
+    if eh_idx >= 0:
+        # personality / LSDA 必须落在 .cfi_startproc 与 .cfi_endproc 之间；
+        # 空计划（老 setjmp 路径函数）一个字节不发。
+        emit(st, "\t.cfi_personality 0x9b, DW.ref.pa_personality")
+        emit(st, "\t.cfi_lsda 0x1b, .LLSDA" + str(eh_idx))
     cfa: int = 8
     i: int = 0
     while i < f.n_saved:
@@ -4057,6 +4178,12 @@ def emit_func(st: EmitState, m: Module, f: Func) -> None:
         emit(st, block_label(f.idx, bi) + ":")
         emit_block(st, m, f, b, bi)
         bi += 1
+    # 最后发射的块没有终止指令（lower 的死块占位/漏终止）：补兜底 epilogue。
+    # stage0 backend/block.cpp：empty_func || !terminated()。
+    last_b: Block = f.blocks[len(f.blocks) - 1]
+    if block_terminated(last_b) == 0:
+        emit1(st, "xorl", "%eax, %eax")
+        emit_epilogue(st, f)
     if f.self_rec == 1:
         emit(st, cold + ":")
         emit1(st, "call", "pa_recursion_guard")
@@ -4743,6 +4870,56 @@ def emit_closure_shim(st: EmitState, f: Func, fi: int) -> None:
     emit(st, "\t.cfi_endproc")
 
 
+def emit_eh_tables(st: EmitState) -> None:
+    # stage0 backend/eh_emit.cpp emit_eh_lsda / emit_eh_dwref：所有函数的
+    # .gcc_except_table + 每个 TU 一份 DW.ref 间接指针槽（text 发完之后）。
+    # 本子集只走「catch-all 形态」：ttype=0x9b + TType null 项 + filter=1。
+    n: int = 0
+    while n < len(st.eh_plan_func):
+        fsym: str = st.eh_plan_func[n]
+        nstr: str = str(n)
+        emit(st, "")
+        emit(st, "# ---- LSDA " + nstr + "：catch-all 形态（ttype=0x9b + TType null 项 + filter=1） ----")
+        emit(st, "\t.section .gcc_except_table,\"a\",@progbits")
+        emit(st, "\t.align 4")
+        emit(st, ".LLSDA" + nstr + ":")
+        emit(st, "\t.byte 0xff")
+        emit(st, "\t.byte 0x9b")
+        emit(st, "\t.uleb128 .LLSDATT" + nstr + "-.LLSDATTD" + nstr)
+        emit(st, ".LLSDATTD" + nstr + ":")
+        emit(st, "\t.byte 0x1")
+        emit(st, "\t.uleb128 .LLSDACSE" + nstr + "-.LLSDACSB" + nstr)
+        emit(st, ".LLSDACSB" + nstr + ":")
+        k: int = 0
+        beg: list[str] = st.eh_plan_beg[n]
+        end: list[str] = st.eh_plan_end[n]
+        lp: list[str] = st.eh_plan_lp[n]
+        while k < len(beg):
+            emit(st, "\t.uleb128 " + beg[k] + "-" + fsym)
+            emit(st, "\t.uleb128 " + end[k] + "-" + beg[k])
+            emit(st, "\t.uleb128 " + lp[k] + "-" + fsym)
+            # ABI：action 字段是 action 表内 1 起的字节偏移，不是记录序号；
+            # 每条记录 (filter=1,next=0) 固定 2 字节 ⇒ 第 k 条偏移 = 2k+1。
+            emit(st, "\t.uleb128 " + str(2 * k + 1))
+            k += 1
+        emit(st, ".LLSDACSE" + nstr + ":")
+        k = 0
+        while k < len(beg):
+            emit(st, "\t.byte 0x01")
+            emit(st, "\t.byte 0x00")
+            k += 1
+        emit(st, "\t.align 4")
+        emit(st, "\t.long 0")
+        emit(st, ".LLSDATT" + nstr + ":")
+        n += 1
+    if len(st.eh_plan_func) > 0:
+        emit(st, "")
+        emit(st, "# ---- personality 间接指针槽（0x9b 要求；每个 TU 只发一次）----")
+        emit(st, "\t.section .data.rel.local,\"aw\",@progbits")
+        emit(st, "\t.align 8")
+        emit(st, "DW.ref.pa_personality:")
+        emit(st, "\t.quad pa_personality")
+
 def emit_module(m: Module) -> list[str]:
     st: EmitState = EmitState(0)
     path: str = m.srcpath
@@ -4897,6 +5074,7 @@ def emit_module(m: Module) -> list[str]:
     emit(st, "\tret")
     emit(st, "\t.cfi_endproc")
     emit(st, "\t.size main, .-main")
+    emit_eh_tables(st)
     emit(st, "\t.section .note.GNU-stack,\"\",@progbits")
     return st.out
 

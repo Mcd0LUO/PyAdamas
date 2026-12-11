@@ -27,6 +27,26 @@ IR_STR: str = "str"
 IR_FLOAT: str = "float"
 IR_NONE: str = "None"
 IR_FILE: str = "file"
+IR_EXC: str = "Exception"   # G15：扁平异常值（except 绑定槽的 IR 类型名）
+
+# G15：内建异常族的 IR 类型名。pyadamas 的异常值在 IR 里是堆类型，类型名就是
+# 异常类名（stage0 def_heap(mk_exception(name))）；except 绑定槽统一是
+# "Exception"（扁平异常值）。这里只列本子集支持的、raise/except 会出现的名字。
+EXC_TYPE_NAMES: list[str] = ["Exception", "ValueError", "TypeError", "KeyError",
+                             "IndexError", "RuntimeError", "ZeroDivisionError",
+                             "StopIteration", "AttributeError", "NameError",
+                             "AssertionError", "OverflowError", "LookupError",
+                             "ArithmeticError", "NotImplementedError", "OSError",
+                             "FileNotFoundError", "UnicodeError", "SystemExit",
+                             "KeyboardInterrupt"]
+
+def is_exc_name(t: str) -> int:
+    i: int = 0
+    while i < len(EXC_TYPE_NAMES):
+        if EXC_TYPE_NAMES[i] == t:
+            return 1
+        i += 1
+    return 0
 
 # slice 缺省端点在 stage0 lower_subscript 里是 INT64_MIN 哨兵（与 CPython 的
 # None 语义由 runtime pa_str_slice 处理）。pa 的 i64 字面量不能直接写这个数
@@ -435,6 +455,16 @@ class IrFn:
         # borrow 槽（stage0 new_borrow_slot：BoolOp 的判真/结果槽）：退栈时
         # release_slots 跳过，帧记录也不登记 owned。
         self.borrow_slots: list[int] = []
+        # G15 异常处理（lower/exc.cpp 的 FuncCtx::Cleanup 编译期栈）：
+        # 每项 = [kind, mark_slot, body]；kind：
+        #   "zc"   零开销 try 的保护区清理（早退：EhLeave + RcCleanup + finalbody）
+        #   "done" except 体的 ExcDone（早退/raise 前收尾异常上下文）
+        #   "fin"  except 体里内联的 finally 体（早退/raise 时先跑它）
+        self.ck_kind: list[str] = []
+        self.ck_slot: list[int] = []
+        self.ck_body: list[list[Node]] = []
+        # 当前是否在零开销 try 保护区内：决定 raise 走 pa_eh_raise*（_Unwind 版）。
+        self.zc_depth: int = 0
 
 
 class IrMod:
@@ -501,6 +531,9 @@ def is_heap(ty: str) -> bool:
     if ty[0:5] == "dict[" or ty == "dict":
         return True
     if ty[0:4] == "set[" or ty == "set":
+        return True
+    if is_exc_name(ty) == 1:
+        # G15：异常值（stage0 ir_is_heap：TyKind::Exception / 富异常实例）。
         return True
     i: int = 0
     while i < len(CLASS_TYS):
@@ -667,7 +700,32 @@ def fn_term(f: IrFn) -> bool:
     last: Rec = b.insts[len(b.insts) - 1]
     if last.op == "jump" or last.op == "branch" or last.op == "return":
         return True
+    if last.op == "call.rt" and is_noreturn_rt(last.text) == 1:
+        # stage0 is_terminator：raise/reraise 等 noreturn 运行时调用也算终止。
+        return True
     return False
+
+
+def is_noreturn_rt(text: str) -> int:
+    # 从 "call.rt <name>(...)" 文本取 <name>，比对 stage0 的 noreturn 清单。
+    p: int = text.find("call.rt ")
+    if p < 0:
+        return 0
+    q: int = text.find("(")
+    if q < 0:
+        return 0
+    nm: str = text[p + 8:q]
+    if nm == "pa_raise" or nm == "pa_raise_value" or nm == "pa_raise_value_from":
+        return 1
+    if nm == "pa_raise_instance":
+        return 1
+    if nm == "pa_reraise" or nm == "pa_exc_reraise":
+        return 1
+    if nm == "pa_eh_raise" or nm == "pa_eh_raise_value_from":
+        return 1
+    if nm == "pa_eh_reraise" or nm == "pa_eh_rethrow":
+        return 1
+    return 0
 
 
 def fn_def(m: IrMod, f: IrFn, ty: str, body: str) -> int:
@@ -3285,6 +3343,16 @@ def hoist_collect(stmts: list[Node], out: list[str]) -> None:
                 hoist_collect(og2, out)
         elif k == "FUNCDEF":
             unsup("nested function definition")
+        elif k == "TRY":
+            hoist_collect(grp(st, "body:"), out)
+            j = 0
+            while j < len(st.groups):
+                if st.groups[j].label[0:7] == "except ":
+                    hoist_collect(st.groups[j].kids, out)
+                elif st.groups[j].label == "finally:":
+                    hoist_collect(st.groups[j].kids, out)
+                j += 1
+            hoist_collect(st.elsebody, out)
         i += 1
 
 
@@ -3324,6 +3392,16 @@ def collect_global_names(stmts: list[Node], out: list[str]) -> None:
             og2: list[Node] = maybe_grp(st, "orelse:")
             if len(og2) > 0:
                 collect_global_names(og2, out)
+        elif k == "TRY":
+            collect_global_names(grp(st, "body:"), out)
+            j = 0
+            while j < len(st.groups):
+                if st.groups[j].label[0:7] == "except ":
+                    collect_global_names(st.groups[j].kids, out)
+                elif st.groups[j].label == "finally:":
+                    collect_global_names(st.groups[j].kids, out)
+                j += 1
+            collect_global_names(st.elsebody, out)
         i += 1
 
 
@@ -3437,6 +3515,19 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
             infer_stmts(m, env, og2)
     elif k == "FUNCDEF":
         unsup("nested function definition")
+    elif k == "TRY":
+        infer_stmts(m, env, grp(st, "body:"))
+        gi: int = 0
+        while gi < len(st.groups):
+            lab: str = st.groups[gi].label
+            if lab[0:7] == "except ":
+                infer_stmts(m, env, st.groups[gi].kids)
+            elif lab == "finally:":
+                infer_stmts(m, env, st.groups[gi].kids)
+            gi += 1
+        infer_stmts(m, env, st.elsebody)
+    elif k == "BIN":
+        pass
 
 
 def infer_stmts(m: IrMod, env: Env, stmts: list[Node]) -> None:
@@ -3957,6 +4048,351 @@ def gen_for_list(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, iter_n: Node) -
     fn_switch(f, end)
 
 
+# ── G15：异常处理（raise / try-except-finally，零开销表驱动路径）───────────
+# 与 stage0 lower/exc.cpp 的 lower_try_zero_cost 逐句对齐：保护区标记
+# eh.begin/eh.end/eh.landing.pad、临时水位清理、异常分发链与 landing pad 里
+# 的 finally 内联，全部按同一顺序发 IR。
+
+
+def has_group(n: Node, label: str) -> int:
+    i: int = 0
+    while i < len(n.groups):
+        if n.groups[i].label == label:
+            return 1
+        i += 1
+    return 0
+
+
+def end_unreachable(f: IrFn) -> None:
+    # stage0 end_unreachable：noreturn 调用之后建一个死块占位（当前块已
+    # 终止，Jump 会被丢弃），后续 switch_to 用它当落点。
+    fn_new_block(f, "unreachable")
+
+
+def clean_push(f: IrFn, kind: str, slot: int, body: list[Node]) -> None:
+    f.ck_kind.append(kind)
+    f.ck_slot.append(slot)
+    f.ck_body.append(body)
+
+
+def clean_pop(f: IrFn) -> None:
+    f.ck_kind.pop()
+    f.ck_slot.pop()
+    f.ck_body.pop()
+
+
+def find_cleanup(f: IrFn, kind: str) -> int:
+    # 最内层指定 kind 的下标（stage0 的「从后往前找」）。
+    i: int = len(f.ck_kind) - 1
+    while i >= 0:
+        if f.ck_kind[i] == kind:
+            return i
+        i -= 1
+    return -1
+
+
+def emit_cleanup_exits(m: IrMod, f: IrFn, env: Env, down_to: int) -> None:
+    # stage0 stmt_with.cpp emit_cleanup_exits：内到外，只发射不改编译期栈。
+    i: int = len(f.ck_kind) - 1
+    while i >= down_to:
+        k: str = f.ck_kind[i]
+        if k == "done":
+            e_call_rt_void(m, f, "pa_exc_done", [])
+        elif k == "fin":
+            body: list[Node] = f.ck_body[i]
+            # stage0 跑内联 finally 体前把编译期栈截断到本项之前（避免重入）：
+            # 体内 return/raise 的清理只看到更外层的项，之后恢复原栈。
+            saved_k: list[str] = f.ck_kind
+            saved_s: list[int] = f.ck_slot
+            saved_b: list[list[Node]] = f.ck_body
+            f.ck_kind = []
+            f.ck_slot = []
+            f.ck_body = []
+            jj: int = 0
+            while jj < i:
+                f.ck_kind.append(saved_k[jj])
+                f.ck_slot.append(saved_s[jj])
+                f.ck_body.append(saved_b[jj])
+                jj += 1
+            j: int = 0
+            while j < len(body):
+                gen_stmt(m, f, env, body[j])
+                j += 1
+            f.ck_kind = saved_k
+            f.ck_slot = saved_s
+            f.ck_body = saved_b
+        elif k == "zc":
+            if len(f.ck_body[i]) > 0:
+                # stage0 把 finalbody 挪到函数末尾的独立块（fin.early）再跑；
+                # 块重排未建模 → fail-closed，绝不发错 IR。
+                unsup("early exit through finally")
+            e_call_rt_void(m, f, "pa_eh_leave", [])
+            mv: int = e_load_slot(m, f, f.ck_slot[i], IR_INT)
+            rc_cleanup(m, f, mv)
+        i -= 1
+
+
+def exc_match_one(m: IrMod, f: IrFn, e: Node) -> int:
+    if e.kind != "LEAF" or e.head[0:5] != "Name(":
+        unsup("except requires a built-in exception name")
+    nm: str = head_args(e.head)
+    if is_exc_name(nm) == 0:
+        unsup("except of non-builtin exception " + nm)
+    s: int = e_const_str(m, f, intern_str(m, nm))
+    return e_call_rt(m, f, "pa_exc_matches", IR_BOOL, [s])
+
+
+def gen_exc_match(m: IrMod, f: IrFn, e: Node) -> int:
+    # stage0 lower_exc_match：单类型一次 matches；tuple 逐项 matches 后 bin.or
+    #（首项之前的 acc 是 const bool False）。
+    if e.kind == "SEQ" and e.head == "Tuple":
+        acc: int = e_const_bool(m, f, 0)
+        i: int = 0
+        while i < len(e.kids):
+            m1: int = exc_match_one(m, f, e.kids[i])
+            acc = e_bin(m, f, "or", acc, m1)
+            i += 1
+        return acc
+    return exc_match_one(m, f, e)
+
+
+def raise_rt_name(f: IrFn) -> str:
+    # stage0 raise_rt：保护区里用 _Unwind 版（pa_eh_*），否则老 setjmp 版。
+    if f.zc_depth > 0:
+        return "pa_eh_raise_value_from"
+    return "pa_raise_value_from"
+
+
+def gen_raise_ctor(m: IrMod, f: IrFn, env: Env, call: Node, cname: str) -> None:
+    # stage0 lower/call.cpp 的扁平异常构造：
+    #   %t = const.str <type>; %z = const.int 0; %m = <msg expr>;
+    #   %v = call.rt pa_exc_value_new(%t, %m) ; rc_temp(%v);
+    #   %c = const.int 0; call.rt pa_[eh_]raise_value_from(%v, %c)
+    tv: int = e_const_str(m, f, intern_str(m, cname))
+    zero: int = e_const_int(m, f, 0)
+    args: list[Node] = maybe_grp(call, "args:")
+    if has_group(call, "keywords:") == 1:
+        unsup("raise does not accept keyword arguments")
+    if len(args) > 1:
+        unsup("multiple exception constructor arguments")
+    msg: int = zero
+    if len(args) == 1:
+        aty: str = expr_type(m, env, args[0])
+        if aty != IR_STR:
+            unsup("exception message type " + aty)
+        msg = gen_expr(m, f, env, args[0])
+    v: int = e_call_rt(m, f, "pa_exc_value_new", cname, [tv, msg])
+    rc_temp_push(m, f, v)
+    c0: int = e_const_int(m, f, 0)
+    e_call_rt_void(m, f, raise_rt_name(f), [v, c0])
+
+
+def gen_raise(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
+    kids: list[Node] = n.kids
+    # handler 体里登记的内联 finally 体：显式/裸 raise 前都要先跑一遍
+    #（CPython 语义；stage0 exc_raise.cpp）。
+    fi: int = find_cleanup(f, "fin")
+    if len(kids) == 0:
+        if len(n.kids) > 1:
+            unsup("raise from")
+        if fi >= 0:
+            emit_cleanup_exits(m, f, env, fi)
+        nm: str = "pa_reraise"
+        if f.zc_depth > 0:
+            nm = "pa_eh_reraise"
+        e_call_rt_void(m, f, nm, [])
+        return
+    if len(kids) > 1:
+        unsup("raise from")
+    if fi >= 0:
+        emit_cleanup_exits(m, f, env, fi)
+    exc: Node = kids[0]
+    if exc.kind == "CALL":
+        fk: list[Node] = maybe_grp(exc, "func:")
+        if len(fk) == 1 and fk[0].kind == "LEAF" and fk[0].head[0:5] == "Name(":
+            cname: str = head_args(fk[0].head)
+            if is_exc_name(cname) == 1:
+                gen_raise_ctor(m, f, env, exc, cname)
+                return
+    ty: str = expr_type(m, env, exc)
+    if ty != IR_EXC:
+        unsup("raise requires an exception instance (got " + ty + ")")
+    v: int = gen_expr(m, f, env, exc)
+    c0: int = e_const_int(m, f, 0)
+    e_call_rt_void(m, f, raise_rt_name(f), [v, c0])
+
+
+def store_exc_slot(m: IrMod, f: IrFn, s: int, v: int) -> None:
+    # stage0 store_slot（堆槽）：retain 一份 → 读旧值 → 写 → dec 旧值。
+    retain_elem(m, f, v)
+    old: int = e_load_slot(m, f, s, IR_EXC)
+    e_store_slot(m, f, s, v)
+    rc_dec(m, f, old)
+
+
+def gen_try(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
+    body: list[Node] = grp(n, "body:")
+    orelse: list[Node] = n.elsebody
+    fin: list[Node] = maybe_grp(n, "finally:")
+    has_fin: int = 0
+    if has_group(n, "finally:") == 1:
+        has_fin = 1
+    # handler 名单：组标签 'except <name>:'，类型在 n.exc_types 里按顺序。
+    hnames: list[str] = []
+    hbodies: list[list[Node]] = []
+    gi: int = 0
+    while gi < len(n.groups):
+        lab: str = n.groups[gi].label
+        if lab[0:7] == "except ":
+            hnames.append(strip_sp_l(lab[7:len(lab) - 1]))
+            hbodies.append(n.groups[gi].kids)
+        gi += 1
+    htypes: list[Node] = []
+    gi = 0
+    while gi < len(hnames):
+        if gi < len(n.exc_types):
+            htypes.append(n.exc_types[gi])
+        else:
+            htypes.append(Node())
+        gi += 1
+    # 块创建顺序 = stage0 lower_try_zero_cost：else → finally → body。
+    else_block: int = -1
+    if len(orelse) > 0:
+        else_block = fn_new_block(f, "try.else")
+    fin_block: int = -1
+    if has_fin == 1:
+        fin_block = fn_new_block(f, "try.finally")
+    body_b: int = fn_new_block(f, "try.body")
+    mark: int = e_call_rt(m, f, "pa_rc_mark", IR_INT, [])
+    mark_slot: int = fn_slot_new(f, IR_INT)
+    e_store_slot(m, f, mark_slot, mark)
+    e_jump(m, f, body_b)
+    fn_switch(f, body_b)
+    fn_emit(m, f, "eh.begin", "eh.begin")
+    clean_push(f, "zc", mark_slot, fin)
+    f.zc_depth += 1
+    gen_stmts(m, f, env, body)
+    f.zc_depth -= 1
+    clean_pop(f)
+    body_end: int = fn_new_block(f, "try.body.end")
+    land: int = fn_new_block(f, "try.land")
+    end: int = fn_new_block(f, "try.end")
+    if not fn_term(f):
+        e_jump(m, f, body_end)
+    fn_switch(f, body_end)
+    fn_emit(m, f, "eh.end", "eh.end")
+    mv: int = e_load_slot(m, f, mark_slot, IR_INT)
+    rc_cleanup(m, f, mv)
+    tgt: int = end
+    if len(orelse) > 0:
+        tgt = else_block
+    elif has_fin == 1:
+        tgt = fin_block
+    e_jump(m, f, tgt)
+    # landing pad：personality 把展开包装指针放进 %rax；pa_eh_land 取回。
+    fn_switch(f, land)
+    fn_emit(m, f, "eh.landing.pad", "eh.landing.pad")
+    e_call_rt_void(m, f, "pa_eh_land", [])
+    e_call_rt_void(m, f, "pa_eh_leave", [])
+    mv2: int = e_load_slot(m, f, mark_slot, IR_INT)
+    rc_cleanup(m, f, mv2)
+    # 异常分发链（与 lower_try_core 的 land 块逐句一致）。
+    hb_blocks: list[int] = []
+    bare: int = 0
+    hi: int = 0
+    while hi < len(hnames):
+        hb: int = fn_new_block(f, "except.body")
+        hb_blocks.append(hb)
+        if bare == 1:
+            hi += 1
+            continue
+        if htypes[hi].kind != "":
+            mres: int = gen_exc_match(m, f, htypes[hi])
+            nxt: int = fn_new_block(f, "except.next")
+            e_branch(m, f, mres, hb, nxt)
+            fn_switch(f, nxt)
+        else:
+            bare = 1
+            e_jump(m, f, hb)
+        hi += 1
+    if bare == 0:
+        if has_fin == 1:
+            gen_stmts(m, f, env, fin)
+        if not fn_term(f):
+            e_call_rt_void(m, f, "pa_eh_rethrow", [])
+            end_unreachable(f)
+    # handler 体。
+    hi = 0
+    while hi < len(hb_blocks):
+        fn_switch(f, hb_blocks[hi])
+        ev: int = e_call_rt(m, f, "pa_exc_accept_value", IR_EXC, [])
+        shadow: int = -1
+        saved_t: str = ""
+        has_saved: int = 0
+        vi0: int = -1
+        if hnames[hi] != "":
+            shadow = fn_slot_new(f, IR_EXC)
+            store_exc_slot(m, f, shadow, ev)
+            vi0 = env.find(hnames[hi])
+            if vi0 >= 0:
+                saved_t = env.tys[vi0]
+                has_saved = 1
+            env.set(hnames[hi], IR_EXC)
+            # 绑定名解析成 shadow 槽（stage0 comp_slots_ 同口径）。已被同名
+            # 局部/形参占用时 fail-closed（作用域遮蔽未建模）。
+            if fn_slot_find(f, hnames[hi]) >= 0:
+                unsup("except binding shadows an existing local: " + hnames[hi])
+            f.slot_names[shadow] = hnames[hi]
+        rc_dec(m, f, ev)
+        clean_push(f, "done", -1, [])
+        if has_fin == 1:
+            clean_push(f, "fin", -1, fin)
+        gen_stmts(m, f, env, hbodies[hi])
+        if has_fin == 1:
+            clean_pop(f)
+        clean_pop(f)
+        if shadow >= 0:
+            if has_saved == 1:
+                env.set(hnames[hi], saved_t)
+            else:
+                vi2: int = env.find(hnames[hi])
+                if vi2 >= 0:
+                    env.names.pop(vi2)
+                    env.tys.pop(vi2)
+            f.slot_names[shadow] = ""
+        if fn_term(f):
+            hi += 1
+            continue
+        e_call_rt_void(m, f, "pa_exc_done", [])
+        jt: int = end
+        if has_fin == 1:
+            jt = fin_block
+        e_jump(m, f, jt)
+        hi += 1
+    # try-else 体（保护区外）。
+    if else_block >= 0:
+        fn_switch(f, else_block)
+        if has_fin == 1:
+            clean_push(f, "fin", -1, fin)
+        gen_stmts(m, f, env, orelse)
+        if has_fin == 1:
+            clean_pop(f)
+        if not fn_term(f):
+            jt2: int = end
+            if has_fin == 1:
+                jt2 = fin_block
+            e_jump(m, f, jt2)
+    # finally 正常路径。
+    if has_fin == 1:
+        fn_switch(f, fin_block)
+        gen_stmts(m, f, env, fin)
+        if not fn_term(f):
+            e_jump(m, f, end)
+    fn_switch(f, end)
+
+
+
+
 def gen_stmt(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     # 语句级临时栈水位（stage0 lower/stmt.cpp）：先分配 mark vreg；语句结束
     # 若临时栈净 push 数变了，才真的发 %m = call.rt pa_rc_mark() + cleanup(m)，
@@ -4117,9 +4553,15 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     if k == "FOR":
         gen_for(m, f, env, n)
         return
+    if k == "TRY":
+        gen_try(m, f, env, n)
+        return
     if k == "BIN":
         if n.head == "ExprStmt":
             gen_expr(m, f, env, n.kids[0])
+            return
+        if n.head == "Raise":
+            gen_raise(m, f, env, n)
             return
         if n.head == "Return":
             rv2: int = -1
@@ -4143,6 +4585,7 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                         rc_temp_take(m, f, rv2)
                     else:
                         rc_inc(m, f, rv2)
+            emit_cleanup_exits(m, f, env, 0)
             if f.rc_pushes > 0 and f.fn_mark >= 0:
                 rc_cleanup(m, f, f.fn_mark)
                 f.fn_mark_used = 1
@@ -4168,11 +4611,15 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         if n.head == "Break":
             if len(f.loops_end) == 0:
                 unsup("break outside loop")
+            if len(f.ck_kind) > 0:
+                unsup("break crossing exception region")
             e_jump(m, f, f.loops_end[len(f.loops_end) - 1])
             return
         if n.head == "Continue":
             if len(f.loops_cont) == 0:
                 unsup("continue outside loop")
+            if len(f.ck_kind) > 0:
+                unsup("continue crossing exception region")
             e_jump(m, f, f.loops_cont[len(f.loops_cont) - 1])
             return
         unsup("statement leaf " + n.head)
@@ -4289,7 +4736,7 @@ def compile_fn(m: IrMod, n: Node, fi: int) -> None:
             f.fn_mark_used = 1
         release_heap_slots(m, f)
         e_return(m, f, -1)
-    if f.fn_mark_used == 1:
+    if f.fn_mark_used == 1 or (fn_term(f) == 1 and f.rc_pushes > 0):
         # 函数入口的水位 mark：rc_pushes>0 时保留（stage0 lower.cpp 同判据）。
         r0: Rec = Rec()
         r0.op = "call.rt"
