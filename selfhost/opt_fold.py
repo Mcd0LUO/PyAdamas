@@ -689,6 +689,13 @@ def opt_apply(text: str, name: str) -> str:
         return opt_rc_redundant_pairs_text(text)
     if name == "rc_immortal_elide":
         return opt_rc_immortal_elide_text(text)
+    # R59 T-OPT：晚序三连（C++ 槽 #32/#33/#34；单 pass oracle / A-B 用）。
+    if name == "list_data_ptr":
+        return opt_lptr_text(text)
+    if name == "and_chain":
+        return opt_and_text(text)
+    if name == "arg_hoist":
+        return opt_arg_text(text)
     if name == "all":
         return opt_pipeline_text(text)
     if name == "pipe":
@@ -768,6 +775,12 @@ def opt_report() -> str:
         return opt_rc_pair_report()
     if OPT_CFG[0] == "rc_immortal_elide":
         return opt_rc_immortal_report()
+    if OPT_CFG[0] == "list_data_ptr":
+        return opt_lptr_report()
+    if OPT_CFG[0] == "and_chain":
+        return opt_and_report()
+    if OPT_CFG[0] == "arg_hoist":
+        return opt_arg_report()
     if OPT_CFG[0] == "pipe":
         return opt_pipe_report()
     return ir_stats_text(OPT_CFG[0], OPT_STATS)

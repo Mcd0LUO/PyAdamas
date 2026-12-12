@@ -75,12 +75,9 @@ GROUPS = collections.OrderedDict([
     # opt_pipe.py（-O2 管线框架：PIPE 顺序表 + 驱动 + 报告；放在最后，只依赖注册表）。
     # R57c：追加 opt_rc.py（C++ src/opt/rc.cpp 的 rc_redundant_pairs/rc_immortal_elide；
     # 复用 opt_bce.py 的文本分析工具，放在 opt_pipe.py 之前）。
-    # R59：追加 opt_unroll.py（C++ unroll.cpp unroll_const_loops，#9）与
-    # opt_gpromote.py（C++ global_promote.cpp promote_globals_in_loops，#14）；纯结构性 pass。
-    ("opt", ["opt_fold.py", "opt_licm.py", "opt_bce.py", "opt_ilv.py",
              "opt_inline.py", "opt_selfun.py", "opt_ifconv.py", "opt_fwd.py", "opt_unroll.py",
              "opt_dict.py", "opt_rotate.py", "opt_rc.py", "opt_gpromote.py", "opt_vbounds.py",
-             "opt_pipe.py"]),
+             "opt_lptr.py", "opt_and.py", "opt_arg.py", "opt_pipe.py"]),
     ("pc", ["pc_base.py", "pc_native.py", "pa_compiler.py", "pc_tail.py"]),
 ])
 

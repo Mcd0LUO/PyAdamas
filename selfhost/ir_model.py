@@ -104,7 +104,7 @@ IR_OPT_META_READY: int = 0
 # R57c：新增 rotate_old/rotate_relaxed + rc_redundant_pairs/rc_immortal_elide
 # （selfhost/opt_rotate.py / opt_rc.py，C++ loop_rotate.cpp #18/#26 与 rc.cpp #27/#30）。
 # R58：新增 self_unroll（C++ #5，纯标量自递归单层展开；selfhost/opt_selfun.py）。
-# R59：新增 unroll_const_loops(#9)/gpromote(#14)/dict_bump(#11)/dict_tryget(#12/#15)/vbounds(#17)。
+# R59：新增 unroll(#9)/gpromote(#14)/dict(#11,#12,#15)/vbounds(#17)/lptr(#32)/and(#33)/arghoist(#34)。
 
 
 class IRGlobal:
@@ -1171,6 +1171,12 @@ IR_PASS_ORDER: list[str] = ["fold", "inline", "self_unroll", "licm", "forward_sl
         return opt_pass_rc_redundant_pairs(m)
     if name == "rc_immortal_elide":  # R57c：C++ 槽 #30（含 rc_mark_elide）
         return opt_pass_rc_immortal_elide(m)
+    if name == "list_data_ptr":  # R59：C++ 槽 #32（缓存槽模式；affine_ptr 收尾未移植）
+        return opt_pass_list_data_ptr(m)
+    if name == "and_chain":  # R59：C++ 槽 #33
+        return opt_pass_and_chain(m)
+    if name == "arg_hoist":  # R59：C++ 槽 #34（fold 之后最后一遍）
+        return opt_pass_arg_hoist(m)
     raise ValueError("ir_model: unknown IR pass: " + name)
 
 
