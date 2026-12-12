@@ -3,6 +3,27 @@
 # 顺序契约：asm_func.py → asm.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+        move_fp(st, d, "%xmm0")
+        return
+    emit1(st, "movq", "(%rdx,%rsi,8), %rax")
+    move_to(st, d, "%rax")
+
+def gen_index_get(st: EmitState, f: Func, ins: Inst) -> None:
+    # backend/call.cpp gen_index_load（opt<1）：pa_list_get(base, idx)。
+    # str 下标走 pa_str_char_at(base, idx)（返回单字符 str；负索引/越界语义
+    # 由 runtime 处理）。
+    base_ty: str = f.vtypes[ins.uses[0]]
+    if base_ty == "bytes":
+        fail("bytes subscript out of subset: " + ins.text)
+    if base_ty == "str":
+        emit2(st, "movq", src_mop(f, st, ins.uses[0]), ARG_REGS[0])
+        emit2(st, "movq", src_mop(f, st, ins.uses[1]), ARG_REGS[1])
+        emit1(st, "call", "pa_str_char_at")
+        d0: str = dst_mop(f, st, ins.dst)
+        if d0 != "%rax":
+            emit2(st, "movq", "%rax", d0)
+        return
+    emit2(st, "movq", src_mop(f, st, ins.uses[0]), ARG_REGS[0])
     emit2(st, "movq", src_mop(f, st, ins.uses[1]), ARG_REGS[1])
     emit1(st, "call", "pa_list_get")
     d: str = dst_mop(f, st, ins.dst)

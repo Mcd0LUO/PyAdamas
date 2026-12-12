@@ -269,26 +269,187 @@ def gen_range_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
 
 def dict_get_ty(m: IrMod, env: Env, n: Node, bty: str) -> str:
     # stage0 method_containers.cpp dict.get：两参形态直接返回 dict 值类型
-    # （DictGetOr）；单参返回可选 int | None，可选值类型下游未建模 → fail-closed。
+    # （DictGetOr）；单参返回可选值类型（DictGetOpt，stage0 的 mk_optional(vt)）。
     ad: list[Node] = maybe_grp(n, "args:")
+    if len(ad) == 1:
+        return dict_val_ty(bty) + " | None"
     if len(ad) != 2:
-        unsup("dict.get 单参（可选返回）未建模")
+        unsup("dict.get 参数个数")
     return dict_val_ty(bty)
 
 
 def gen_dict_get(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, bty: str) -> int:
     # stage0 method_containers.cpp：recv 先求值，key/default 依次 coerce 到
-    # dict 的键/值类型，pa_dict_get_or(recv, key, default)。
+    # dict 的键/值类型；单参 → pa_dict_get_opt(recv, key)，两参 →
+    # pa_dict_get_or(recv, key, default)。
     args: list[Node] = maybe_grp(n, "args:")
-    if len(args) != 2:
-        unsup("dict.get 单参（可选返回）未建模")
+    if len(args) != 1 and len(args) != 2:
+        unsup("dict.get 参数个数")
     kt: str = dict_key_ty(bty)
     vt: str = dict_val_ty(bty)
     base: int = gen_expr(m, f, env, fn0.kids[0])
     kty: str = expr_type(m, env, args[0])
     kv: int = gen_expr(m, f, env, args[0])
     kv = coerce(m, f, kv, kty, kt)
+    if len(args) == 1:
+        return e_call_rt(m, f, "pa_dict_get_opt", vt + " | None", [base, kv])
     dty: str = expr_type(m, env, args[1])
     dv: int = gen_expr(m, f, env, args[1])
     dv = coerce(m, f, dv, dty, vt)
     return e_call_rt(m, f, "pa_dict_get_or", vt, [base, kv, dv])
+
+
+def bytes_method_ret_ty(attr: str) -> str:
+    # R61 T-COV B14：stage0 lower/method/method_str.cpp lower_method_bytes 的
+    # 返回类型（bytes 方法在字节层面复用 str 的 StrOp 操作码，只有结果标 bytes）。
+    if attr == "hex" or attr == "decode":
+        return IR_STR
+    if (attr == "upper" or attr == "lower" or attr == "capitalize" or
+            attr == "title" or attr == "swapcase" or attr == "strip" or
+            attr == "lstrip" or attr == "rstrip" or attr == "replace" or
+            attr == "join"):
+        return "bytes"
+    if attr == "split":
+        return "list[bytes]"
+    if attr == "find" or attr == "rfind" or attr == "rindex" or attr == "count":
+        return IR_INT
+    if attr == "isascii" or attr == "startswith" or attr == "endswith":
+        return IR_BOOL
+    unsup("bytes method ." + attr)
+    return ""
+
+
+def bm_arity(attr: str, args: list[Node], lo: int, hi: int) -> None:
+    if len(args) < lo or len(args) > hi:
+        unsup("bytes." + attr + " arity")
+
+
+def bm_arg_bytes(m: IrMod, f: IrFn, env: Env, args: list[Node], i: int,
+                 attr: str) -> int:
+    if i >= len(args):
+        unsup("bytes." + attr + " missing bytes argument")
+    t: str = expr_type(m, env, args[i])
+    if t != IR_STR and t != "bytes":
+        unsup("bytes." + attr + " bytes argument type")
+    return gen_expr(m, f, env, args[i])
+
+
+def bm_arg_int(m: IrMod, f: IrFn, env: Env, args: list[Node], i: int,
+               dflt: int, attr: str) -> int:
+    if i >= len(args):
+        return e_const_int(m, f, dflt)
+    t: str = expr_type(m, env, args[i])
+    if t != IR_INT and t != IR_BOOL:
+        unsup("bytes." + attr + " int argument type")
+    return coerce(m, f, gen_expr(m, f, env, args[i]), t, IR_INT)
+
+
+def emit_bytes_method(m: IrMod, f: IrFn, recv: int, op: int, ret: str,
+                      a0: int, a1: int, a2: int) -> int:
+    # stage0 lower_method_bytes 的 emit lambda：与 emit_str_method 同形，
+    # 只是符号是 pa_bytes_method（实参里缺省位补 const 0）。
+    opv: int = e_const_int(m, f, op)
+    if a0 < 0:
+        a0 = e_const_int(m, f, 0)
+    if a1 < 0:
+        a1 = e_const_int(m, f, 0)
+    if a2 < 0:
+        a2 = e_const_int(m, f, 0)
+    v: int = e_call_rt(m, f, "pa_bytes_method", ret, [recv, opv, a0, a1, a2])
+    if is_heap(ret) == 1:
+        rc_temp_push_borrowed(m, f, v)
+    return v
+
+
+def gen_bytes_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
+                          attr: str) -> int:
+    # R61 T-COV B14：bytes 方法面（stage0 lower_method_bytes；op 码与 str 的
+    # StrOp 同值）。decode 由 lower_call.py 的既有分支先处理。
+    args: list[Node] = maybe_grp(n, "args:")
+    ret: str = bytes_method_ret_ty(attr)
+    if attr == "hex":
+        bm_arity(attr, args, 0, 0)
+        recvh: int = gen_expr(m, f, env, fn0.kids[0])
+        vh: int = e_call_rt(m, f, "pa_bytes_hex", IR_STR, [recvh])
+        rc_temp_push_borrowed(m, f, vh)
+        return vh
+    if (attr == "upper" or attr == "lower" or attr == "capitalize" or
+            attr == "title" or attr == "swapcase"):
+        bm_arity(attr, args, 0, 0)
+        op0: int = 0
+        if attr == "lower":
+            op0 = 1
+        elif attr == "capitalize":
+            op0 = 21
+        elif attr == "title":
+            op0 = 22
+        elif attr == "swapcase":
+            op0 = 36
+        recv0: int = gen_expr(m, f, env, fn0.kids[0])
+        return emit_bytes_method(m, f, recv0, op0, ret, -1, -1, -1)
+    if attr == "strip" or attr == "lstrip" or attr == "rstrip":
+        bm_arity(attr, args, 0, 1)
+        base: int = 2
+        if attr == "lstrip":
+            base = 3
+        elif attr == "rstrip":
+            base = 4
+        recv1: int = gen_expr(m, f, env, fn0.kids[0])
+        if len(args) == 0:
+            return emit_bytes_method(m, f, recv1, base, ret, -1, -1, -1)
+        chars: int = bm_arg_bytes(m, f, env, args, 0, attr)
+        return emit_bytes_method(m, f, recv1, base + 3, ret, chars, -1, -1)
+    if attr == "replace":
+        bm_arity(attr, args, 2, 3)
+        recv2: int = gen_expr(m, f, env, fn0.kids[0])
+        old: int = bm_arg_bytes(m, f, env, args, 0, attr)
+        nw: int = bm_arg_bytes(m, f, env, args, 1, attr)
+        cnt: int = bm_arg_int(m, f, env, args, 2, -1, attr)
+        return emit_bytes_method(m, f, recv2, 11, ret, old, nw, cnt)
+    if attr == "split":
+        bm_arity(attr, args, 0, 2)
+        recv3: int = gen_expr(m, f, env, fn0.kids[0])
+        if len(args) == 0:
+            return emit_bytes_method(m, f, recv3, 8, ret, -1, -1, -1)
+        sep: int = bm_arg_bytes(m, f, env, args, 0, attr)
+        mx: int = bm_arg_int(m, f, env, args, 1, -1, attr)
+        return emit_bytes_method(m, f, recv3, 9, ret, sep, mx, -1)
+    if attr == "find" or attr == "rfind" or attr == "rindex":
+        bm_arity(attr, args, 1, 3)
+        opf: int = 12
+        if attr == "rfind":
+            opf = 13
+        elif attr == "rindex":
+            opf = 35
+        recv4: int = gen_expr(m, f, env, fn0.kids[0])
+        sub: int = bm_arg_bytes(m, f, env, args, 0, attr)
+        st4: int = bm_arg_int(m, f, env, args, 1, 0, attr)
+        en4: int = bm_arg_int(m, f, env, args, 2, 9223372036854775807, attr)
+        return emit_bytes_method(m, f, recv4, opf, ret, sub, st4, en4)
+    if attr == "isascii":
+        bm_arity(attr, args, 0, 0)
+        recv5: int = gen_expr(m, f, env, fn0.kids[0])
+        return emit_bytes_method(m, f, recv5, 34, ret, -1, -1, -1)
+    if attr == "count":
+        bm_arity(attr, args, 1, 1)
+        recv6: int = gen_expr(m, f, env, fn0.kids[0])
+        sub6: int = bm_arg_bytes(m, f, env, args, 0, attr)
+        return emit_bytes_method(m, f, recv6, 16, ret, sub6, -1, -1)
+    if attr == "startswith" or attr == "endswith":
+        bm_arity(attr, args, 1, 1)
+        op7: int = 14
+        if attr == "endswith":
+            op7 = 15
+        recv7: int = gen_expr(m, f, env, fn0.kids[0])
+        pfx: int = bm_arg_bytes(m, f, env, args, 0, attr)
+        return emit_bytes_method(m, f, recv7, op7, ret, pfx, -1, -1)
+    if attr == "join":
+        bm_arity(attr, args, 1, 1)
+        oty_j: str = expr_type(m, env, args[0])
+        if ty_is_list_ty(oty_j) == 0 and ty_is_tuple_ty(oty_j) == 0:
+            unsup("bytes.join() argument type " + oty_j)
+        recv8: int = gen_expr(m, f, env, fn0.kids[0])
+        parts: int = gen_expr(m, f, env, args[0])
+        return emit_bytes_method(m, f, recv8, 10, ret, parts, -1, -1)
+    unsup("bytes method ." + attr)
+    return 0

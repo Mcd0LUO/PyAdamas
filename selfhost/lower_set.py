@@ -592,6 +592,28 @@ def dict_retain_val(m: IrMod, f: IrFn, v: int, vt: str, src_ty: str) -> None:
             rc_inc_unknown(m, f, v)
 
 
+def own_kind_ty(ty: str) -> int:
+    # stage0 own_kind：1 堆 / 2 unknown（保守 retain） / 0 非堆标量。
+    if is_heap(ty) == 1:
+        return 1
+    if ty == "unknown":
+        return 2
+    return 0
+
+
+def dict_retain_own(m: IrMod, f: IrFn, v: int, ty: str, own: int) -> None:
+    # stage0 retain_elem(v, own_kind(ty))：own=0 无操作；vreg 实际类型是堆
+    # → rc_inc；是 unknown → rc_inc_unknown（保守，整数安全）。
+    if own == 0:
+        return
+    vt: str = f.vtypes[v] if v < len(f.vtypes) else ""
+    if is_heap(vt) == 1:
+        rc_inc(m, f, v)
+        return
+    if vt == "unknown":
+        rc_inc_unknown(m, f, v)
+
+
 def gen_dict_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
                          attr: str, args: list[Node], rty: str) -> int:
     # stage0 lower/method/method_containers.cpp 的 lower_method_dict 余项
@@ -671,6 +693,38 @@ def gen_dict_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
                 e_call_rt_void(m, f, "pa_dict_set", [recv5, kc, vv])
             ig += 1
         return e_const_none(m, f)
+    if attr == "setdefault":
+        # R61 T-COV B14：stage0 method_containers.cpp 的 setdefault ——
+        # 一次 DictTryGet（值出口用指令 idx 帧槽，IR 文本不带 idx，由 asm 反推），
+        # 未命中才 pa_dict_set；两路径汇合后读值槽、清零、按新引用交出。
+        m_arity(attr, args, 2, 2)
+        recvsd: int = gen_expr(m, f, env, fn0.kids[0])
+        kty_sd: str = expr_type(m, env, args[0])
+        key_sd: int = gen_expr(m, f, env, args[0])
+        key_sd = coerce(m, f, key_sd, kty_sd, kt)
+        dty_sd: str = expr_type(m, env, args[1])
+        dflt_sd: int = gen_expr(m, f, env, args[1])
+        dflt_sd = coerce(m, f, dflt_sd, dty_sd, vt)
+        out_slot: int = fn_slot_new(f, vt)
+        hit_sd: int = e_call_rt(m, f, "pa_dict_try_get", IR_BOOL,
+                                [recvsd, key_sd])
+        add_b: int = fn_new_block(f, "dict.setdefault.add")
+        done_b: int = fn_new_block(f, "dict.setdefault.done")
+        e_branch(m, f, hit_sd, done_b, add_b)
+        fn_switch(f, add_b)
+        dict_retain_own(m, f, key_sd, kt, own_kind_ty(kt))
+        dict_retain_own(m, f, dflt_sd, vt, own_kind_ty(vt))
+        e_call_rt_void(m, f, "pa_dict_set", [recvsd, key_sd, dflt_sd])
+        e_store_slot(m, f, out_slot, dflt_sd)
+        e_jump(m, f, done_b)
+        fn_switch(f, done_b)
+        v_sd: int = e_load_slot(m, f, out_slot, vt)
+        e_store_slot(m, f, out_slot, e_const_int(m, f, 0))
+        if is_heap(vt) == 1:
+            # 交出「新引用」的惯用形态（stage0 rc_inc + push_temp + fresh）。
+            rc_inc(m, f, v_sd)
+            rc_temp_push(m, f, v_sd)
+        return v_sd
     unsup("dict method ." + attr)
     return 0
 
@@ -999,3 +1053,8 @@ def dict_fromkeys_ret_ty(m: IrMod, env: Env, n: Node) -> str:
     if len(dd0) >= 2:
         vtf = expr_type(m, env, dd0[1])
     return "dict[" + ktf + ", " + vtf + "]"
+
+
+def set_to_list_ty(ty: str) -> str:
+    # R61 T-COV B14：list(set) 的静态结果类型（stage0 typecheck：list[元素]）。
+    return "list[" + set_elem_ty(ty) + "]"

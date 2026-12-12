@@ -469,7 +469,8 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             rc_temp_push_borrowed(m, f, rvb)
             return rvb
         if bty4 == "bytes":
-            unsup("bytes method ." + attr)
+            # R61 T-COV B14：bytes 方法面（实现见 lower_call2.gen_bytes_method_call）。
+            return gen_bytes_method_call(m, f, env, n, fn0, attr)
         if bty4 == IR_STR and attr == "encode":
             # stage0：recv 先求值，encoding 实参求值后丢弃，pa_str_encode(recv)。
             recv1: int = gen_expr(m, f, env, fn0.kids[0])
@@ -769,6 +770,14 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if ty_is_range_ty(atl) == 1 or atl == "collections.deque":
             # stage0 builtin_seq list(range)/list(deque)：物化（+range 再拷贝）。
             return builtin_list_seq(m, f, env, argsl[0], atl)
+        if ty_is_set_ty(atl) == 1:
+            # R61 T-COV B14：list(set) —— stage0 value_as_list 的 Set 分支
+            # （pa_dict_keys 按插入序物化，新 list 进临时栈）。
+            avl3: int = gen_expr(m, f, env, argsl[0])
+            etl3: str = set_elem_ty(atl)
+            rvl3: int = e_call_rt(m, f, "pa_dict_keys", "list[" + etl3 + "]", [avl3])
+            rc_temp_push_borrowed(m, f, rvl3)
+            return rvl3
         # R52 cover1：list(类实例)（__iter__ 返回生成器）→ stage0
         # user_iter_to_list_v 的物化路径（pa_gen_next_opt 逐元素收进新列表）。
         ult: str = user_iter_list_ty(atl)
@@ -1174,4 +1183,3 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         rc_temp_push(m, f, res)
     elif rtyv == "unknown":
         # R59 T-COV cov-unk：unknown 返回的用户调用同样按 def_heap 的 user_call
-

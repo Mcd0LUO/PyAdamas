@@ -854,7 +854,7 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             if bty0 == "bytes" and attr0 == "decode":
                 return IR_STR
             if bty0 == "bytes":
-                unsup("bytes method ." + attr0)
+                return bytes_method_ret_ty(attr0)
             if bty0 == IR_STR and attr0 == "encode":
                 return "bytes"
             if dict_key_ty(bty0) != "" and attr0 == "get":
@@ -882,8 +882,7 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             if nret_m != "":
                 return nret_m
             if generator_elem_ty(bty0) != "":
-                if attr0 == "__next__" or attr0 == "send": return generator_elem_ty(bty0)
-                unsup("generator method ." + attr0)
+                return gen_method_ret_ty2(attr0, bty0)
             return method_ret_ty(m, env, attr0, expr_type(m, env, fn0.kids[0]))
         # R60 cov-class：类泛型下标构造 `C[int](...)` 的静态类型 = C（擦除）。
         if fn0.kind == "BIN" and fn0.head == "Subscript" and len(fn0.kids) == 2:
@@ -1031,6 +1030,7 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                     return lt0
                 if ty_is_range_ty(lt0) == 1:
                     return "list[int]"
+                if ty_is_set_ty(lt0) == 1: return set_to_list_ty(lt0)
                 if lt0 == "collections.deque":
                     # R60 B04：list(deque) 的 tc 类型是 list[unknown]（元素域未知；
                     # IR 侧 pa_deque_to_list 的 vreg 文本是 list[int]，同 stage0 的双口径）。

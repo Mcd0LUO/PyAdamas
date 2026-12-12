@@ -615,7 +615,84 @@ def dict_tryget_slot(f: Func, bi: int, ii: int) -> int:
             fail("DictTryGet: value slot ambiguous s" + str(cand) + "/s" + str(s))
         cand = s
     if cand < 0:
+        cand = dict_tryget_slot_o0(f, bi, ii, vty)
+    if cand < 0:
         fail("DictTryGet: value slot not derivable (IR text drops call.idx)")
+    return cand
+
+
+def dict_tryget_slot_o0(f: Func, bi: int, ii: int, vty: str) -> int:
+    # R61 T-COV B14：-O0 下 dict.setdefault 的 DictTryGet 形态（lower 直接发射的
+    # store_slot_raw 版本，非 opt dict_fuse 的融合形态）。IR 文本不带 call.idx，
+    # 按固定形状反推值出口槽 S：
+    #   %c = call.rt pa_dict_try_get(%d, %k)
+    #   branch %c, D, A
+    #   A: ... pa_dict_set(%d, %k, %def) ; store.slot S, %def ; jump D
+    #   D: %v = load.slot S ; store.slot S, const 0
+    # 追加条件（防误判）：S 类型 == dict 值类型；S 全函数 1 次 load / 2 次 store，
+    # 且两次 store 的源分别是 add 臂的默认值 %def 与常量 0。任何一步不唯一即 -1。
+    insts: list[Inst] = f.blocks[bi].insts
+    if ii < 0 or ii + 1 >= len(insts):
+        return -1
+    ins: Inst = insts[ii]
+    br: Inst = insts[ii + 1]
+    if br.op != "branch" or len(br.uses) != 1 or br.uses[0] != ins.dst:
+        return -1
+    ti: int = br.tgt
+    ai: int = br.tgt2
+    if ti < 0 or ti >= len(f.blocks) or ai < 0 or ai >= len(f.blocks):
+        return -1
+    nload: list[int] = zero_list(f.n_named)
+    nstore: list[int] = zero_list(f.n_named)
+    const0: list[int] = zero_list(f.nv)
+    bb0: int = 0
+    while bb0 < len(f.blocks):
+        for jn in f.blocks[bb0].insts:
+            if (jn.op == "load.slot" or jn.op == "store.slot") and jn.sidx >= 0 and jn.sidx < f.n_named:
+                if jn.op == "load.slot":
+                    nload[jn.sidx] += 1
+                else:
+                    nstore[jn.sidx] += 1
+            elif jn.op == "const.int" and jn.ival == 0 and jn.dst >= 0 and jn.dst < f.nv:
+                const0[jn.dst] = 1
+        bb0 += 1
+    # add 臂：pa_dict_set 的第三个实参 = 默认值 vreg。
+    dflt: int = -1
+    for jn in f.blocks[ai].insts:
+        if jn.op == "call.rt" and jn.rt == "pa_dict_set" and len(jn.uses) == 3:
+            dflt = jn.uses[2]
+    if dflt < 0:
+        return -1
+    cand: int = -1
+    for jn in f.blocks[ti].insts:
+        if jn.op != "load.slot":
+            continue
+        s: int = jn.sidx
+        if s < 0 or s >= f.n_named:
+            continue
+        if nload[s] != 1 or nstore[s] != 2:
+            continue
+        if f.slot_ty[s] != vty:
+            continue
+        st_add: int = 0
+        st_zero: int = 0
+        bb2: int = 0
+        while bb2 < len(f.blocks):
+            for j2 in f.blocks[bb2].insts:
+                if j2.op != "store.slot" or j2.sidx != s:
+                    continue
+                if len(j2.uses) != 1:
+                    continue
+                src: int = j2.uses[0]
+                if src == dflt:
+                    st_add = 1
+                elif src >= 0 and src < f.nv and const0[src] == 1:
+                    st_zero = 1
+            bb2 += 1
+        if st_add == 1 and st_zero == 1:
+            if cand >= 0:
+                return -1
+            cand = s
     return cand
 
 
