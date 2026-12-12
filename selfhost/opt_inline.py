@@ -1162,6 +1162,8 @@ def opt_pass_inline(m: IRModule) -> list[int]:
     while fi < nf:
         if inl_calls_in_function(m, fi, gfunc, rec) == 1:
             chg[fi] = 1
+        if INL_NV[fi] > m.funcs[fi].vreg_size:
+            m.funcs[fi].vreg_size = INL_NV[fi]
         fi += 1
     fi = 0
     while fi < nf:
@@ -1172,6 +1174,8 @@ def opt_pass_inline(m: IRModule) -> list[int]:
     while fi < nf:
         if inl_calls_in_function(m, fi, gfunc, rec) == 1:
             chg[fi] = 1
+        if INL_NV[fi] > m.funcs[fi].vreg_size:
+            m.funcs[fi].vreg_size = INL_NV[fi]
         fi += 1
     changed: int = 0
     fi = 0
