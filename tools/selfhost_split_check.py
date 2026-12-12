@@ -91,8 +91,14 @@ POST_SPLIT_EDITS = {
                "stage0 lower.cpp 同口径）；"
                "R52 cover1: 新增 lower_for_cls.py 段（for 迭代续接：类 __iter__ 返回 generator/list/str/bytes/tuple/unknown；"
                "unknown 可迭代 AnyIterList；list(类生成器) 物化；类 __getitem__/__setitem__ 下标；"
-               "unknown 槽 slot_owned 出口释放；模块接口前向引用字符串注解/跨模块类名/常量名默认值）",
-               "ebf92561f692ea00"),
+               "unknown 槽 slot_owned 出口释放；模块接口前向引用字符串注解/跨模块类名/常量名默认值）；"
+               "R56 covmod: 序列重复（Str/Bytes/ListRepeat）+ list/tuple 拼接（ListCopy+ListExtend）+ "
+               "dict |（DictCopy+DictUpdate）+ range 值域（RangeNew/Len/Get/First/Stop/Step/ToList）"
+               "+ str/bytes 增量赋值（+=/*=）+ list 原地 +=/*= + dict.get(k, default)（DictGetOr）"
+               "+ list[unknown] 洞细化（空 dict 全局）+ while copy-range 惯用法（R32 pa_list_copy_range）"
+               "接入 lower_op/lower_expr/lower_call/lower_stmt/lower_fill；list 形参原地 +=/*= "
+               "不计重绑定口径（param_stored 三模式 written_names）",
+               "a62b5cf192dc35eb"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -114,8 +120,12 @@ POST_SPLIT_EDITS = {
             "零开销 try 置 has_handlers、unknown 槽不提升/常量不折叠/不融合），"
             "tag 助手函数归入 asm_sort.py 段（保持每段 <=1200 行）；"
             "R52 cover1: pa_gen_next_opt/pa_any_iter_list 普通 ABI 调用注册；"
-            "NO_RA=1 频次路径下 unknown 槽参与提升（stage0 同口径）",
-            "7b67d8ad330c345e"),
+            "NO_RA=1 频次路径下 unknown 槽参与提升（stage0 同口径）；"
+            "R56 covmod: pa_str_repeat/pa_bytes_repeat/pa_bytes_concat/pa_list_repeat/"
+            "pa_list_extend/pa_list_inplace_repeat/pa_dict_copy/pa_dict_update/pa_dict_get_or/"
+            "pa_range_new/pa_range_len/pa_range_get/pa_range_first/pa_range_stop/pa_range_step/"
+            "pa_range_to_list/pa_list_copy_range 普通 ABI rt 注册 + pa_dict_get_or_str 快入口映射",
+            "4ba2fb1688395014"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

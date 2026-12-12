@@ -292,6 +292,7 @@ GENERIC_RTS.append("pa_range_step")
 GENERIC_RTS.append("pa_range_to_list")
 GENERIC_RTS.append("pa_dict_get_or")
 GENERIC_RTS.append("pa_list_inplace_repeat")
+GENERIC_RTS.append("pa_list_copy_range")
 
 
 def module_has_unknown_vreg(m: Module) -> int:

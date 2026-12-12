@@ -673,6 +673,10 @@ def gen_while(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     # lower_append_fill_idiom 同口径）。匹配失败无副作用，退回通用 while 降级。
     if lower_append_fill_idiom(m, f, env, n) == 1:
         return
+    # R56 covmod：while i<N: dst.append(src[i]); i+=1 → pa_list_copy_range
+    #（stage0 lower_copy_range_while_idiom；匹配失败退回通用 while）。
+    if lower_copy_range_while_idiom(m, f, env, n) == 1:
+        return
     cond: int = fn_new_block(f, "while.cond")
     body: int = fn_new_block(f, "while.body")
     end: int = fn_new_block(f, "while.end")

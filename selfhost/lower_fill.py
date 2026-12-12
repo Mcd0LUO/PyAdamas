@@ -197,16 +197,6 @@ def lower_append_fill_idiom(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     lt: str = expr_type(m, env, recv)
     if ty_is_list_ty(lt) != 1:
         return 0
-    # R56 covmod：while copy-range 惯用法（while i<N: dst.append(src[i]); i+=1）
-    # 的 stage0 降级（pa_list_copy_range / FRESH_SLICE 融合）未建模 → 必须
-    # fail-closed；否则通用 while 降级会产出与 stage0 不同的 IR（假 accepted）。
-    if value.kind == "BIN" and value.head == "Subscript":
-        sv0: Node = value.kids[0]
-        sx0: Node = value.kids[1]
-        if (ty_is_list_ty(expr_type(m, env, sv0)) == 1 and
-                sx0.kind == "LEAF" and sx0.head[0:5] == "Name(" and
-                head_args(sx0.head) == loop_var):
-            unsup("while copy-range 惯用法（pa_list_copy_range）未建模")
     et: str = container_elem_ty(lt)
     if et == "" or et == "unknown":
         return 0
@@ -264,5 +254,108 @@ def lower_append_fill_idiom(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     gen_stmts(m, f, env, grp(n, "body:"))
     if not fn_term(f):
         e_jump(m, f, scond)
+    fn_switch(f, end)
+    return 1
+
+
+def lower_copy_range_while_idiom(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    # R56 covmod：while 形态切片拷贝惯用法（stage0 lower/stmt.cpp
+    # lower_copy_range_while_idiom 的 -O0 形态）：
+    #     while i < N: dst.append(src[i]); i += 1
+    # → i0=load i; nv=load N; cmp.lt; branch fast/end; fast 块（行号 = append 行）：
+    #   dv=load dst; sv=load src; pa_list_copy_range(dv, sv, i0, nv, heap);
+    #   store i, nv; jump end。匹配失败返回 0（不发射 IR），退回通用 while 降级。
+    if len(f.ck_kind) != 0:
+        return 0
+    og: list[Node] = maybe_grp(n, "orelse:")
+    if len(og) != 0:
+        return 0
+    cond: Node = grp(n, "cond:")[0]
+    if cond.kind != "CMP" or len(cond.labels) != 1 or cond.labels[0] != "<":
+        return 0
+    if len(cond.kids) != 2:
+        return 0
+    left: Node = cond.kids[0]
+    if left.kind != "LEAF" or left.head[0:5] != "Name(":
+        return 0
+    loop_var: str = head_args(left.head)
+    bound: Node = cond.kids[1]
+    body: list[Node] = grp(n, "body:")
+    if len(body) != 2:
+        return 0
+    a0: Node = body[0]
+    if a0.kind != "BIN" or a0.head != "ExprStmt" or len(a0.kids) != 1:
+        return 0
+    app: Node = a0.kids[0]
+    if app.kind != "CALL":
+        return 0
+    if lower_fill_inc_name(body[1]) != loop_var:
+        return 0
+    fk: list[Node] = grp(app, "func:")
+    if len(fk) != 1:
+        return 0
+    fn0: Node = fk[0]
+    if fn0.kind != "BIN" or fn0.head[0:11] != "Attribute(.":
+        return 0
+    if fn0.head[11:len(fn0.head) - 1] != "append":
+        return 0
+    recv: Node = fn0.kids[0]
+    if recv.kind != "LEAF" or recv.head[0:5] != "Name(":
+        return 0
+    if head_args(recv.head) == loop_var:
+        return 0
+    args: list[Node] = maybe_grp(app, "args:")
+    if len(args) != 1:
+        return 0
+    value: Node = args[0]
+    if value.kind != "BIN" or value.head != "Subscript" or len(value.kids) != 2:
+        return 0
+    sv: Node = value.kids[0]
+    sx: Node = value.kids[1]
+    if sv.kind != "LEAF" or sv.head[0:5] != "Name(":
+        return 0
+    if sx.kind != "LEAF" or sx.head[0:5] != "Name(":
+        return 0
+    if head_args(sx.head) != loop_var or head_args(sv.head) == loop_var:
+        return 0
+    # 类型护栏（stage0 同口径）：i/N int，dst/src 都是 list 且元素种类相同、
+    # 非 unknown/Optional/None；N 是纯表达式且不引用 i；i 是局部槽。
+    if expr_type(m, env, left) != IR_INT or expr_type(m, env, bound) != IR_INT:
+        return 0
+    lt: str = expr_type(m, env, recv)
+    st: str = expr_type(m, env, sv)
+    if ty_is_list_ty(lt) != 1 or ty_is_list_ty(st) != 1:
+        return 0
+    dt: str = container_elem_ty(lt)
+    et: str = container_elem_ty(st)
+    if et == "" or dt == "" or et != dt:
+        return 0
+    if et == "unknown" or et == IR_NONE or et.find("| None") >= 0:
+        return 0
+    if lower_fill_pure(bound) != 1 or lower_fill_refs(bound, loop_var) == 1:
+        return 0
+    if fn_slot_find(f, loop_var) < 0:
+        return 0
+    heap: int = 0
+    if is_heap(et) == True:
+        heap = 1
+    elif et == IR_FLOAT:
+        heap = 4
+    # ── 发射（stage0 逐字节：块创建序 fast→end、行号 while/append）──
+    m.cur_line = n.line
+    i0: int = gen_expr(m, f, env, left)
+    nv: int = gen_expr(m, f, env, bound)
+    cc: int = e_cmp(m, f, "lt", i0, nv)
+    fast: int = fn_new_block(f, "copyrange.fast")
+    end: int = fn_new_block(f, "copyrange.end")
+    e_branch(m, f, cc, fast, end)
+    fn_switch(f, fast)
+    m.cur_line = a0.line
+    dv: int = gen_expr(m, f, env, recv)
+    svv: int = gen_expr(m, f, env, sv)
+    hv: int = e_const_int(m, f, heap)
+    e_call_rt_void(m, f, "pa_list_copy_range", [dv, svv, i0, nv, hv])
+    gen_assign_to(m, f, env, left, nv, IR_INT)
+    e_jump(m, f, end)
     fn_switch(f, end)
     return 1
