@@ -100,7 +100,11 @@ POST_SPLIT_EDITS = {
                      "lambda/genexp/装饰器面接入 canonical；未改 lower 语义）",
                      "R64 desugar 集成: compile_canonical 调 desugar_module(mod, 0)（只做语法级脱糖，dataclass 归 lower 类语义）",
                      "R65 T-SPEED: pa_compiler CLI 增 batch 子命令（single-process 多文件 canonical；canonical harness 预批处理用）",
-                     "6268303183bd5c22"),
+                     "R66 T-SPEED: pc_irfast.py IR 快加载热路径减切片/减调用（irf_inst 首字符单取 + "
+                     "list.new/tuple.new 改首字符判断后再切片、irf_inst_line note 两层快路径、"
+                     "块循环字符判据 + 当前块 insts 缓存 cur、call.rt 空实参/单实参快路径、"
+                     "irf_call_args 单实参快路径），产物逐字节不变",
+                     "6643adc9dd0519d9"),
     # R45 gateway：lower 组新增 lower_native.py 段（native 模块成员表 + import/
     # from-import 降级），并接入 lower_mod/lower_expr/lower_call。
     # R46 pymod：lower 组新增 lower_pymod.py 段（纯 Python stdlib 源模块编译管线：
