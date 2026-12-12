@@ -417,11 +417,7 @@ __asm__(
 
 /* 跳板外壳：给 _Unwind 一个 catch-all landing pad（零开销异常路径）。
    setjmp 路径在 pa_vt_invoke_inner 里兜。LSDA 形态与 eh_emit.cpp 一致：
-   LPStart omit / TType indirect|pcrel|sdata4 + null 项 / filter=1。
-   CIE 还必须按 eh_emit.cpp 的同一形态登记 personality（0x9b + DW.ref 指针槽）：
-   只发 .cfi_lsda 不发 .cfi_personality 时，libgcc 把本帧当「没有 personality」，
-   phase 1 根本不会在这里记录 handler —— body 里逃出的零开销异常会直接穿到
-   _URC_END_OF_STACK，被当成未捕获打印后 exit(1)，join 永远接不到。 */
+   LPStart omit / TType indirect|pcrel|sdata4 + null 项 / filter=1。 */
 __asm__(
     ".text\n"
     ".globl pa_vt_body_invoke\n"
@@ -430,7 +426,6 @@ __asm__(
     "\t.cfi_startproc\n"
     "\tsubq $8, %rsp\n"
     "\t.cfi_def_cfa_offset 16\n"
-    "\t.cfi_personality 0x9b, .Lvt_dwref\n"
     "\t.cfi_lsda 0x1b, .Lvt_lsda\n"
     ".Lvt_body_begin:\n"
     "\tcall pa_vt_invoke_inner\n"
@@ -463,13 +458,6 @@ __asm__(
     "\t.balign 4\n"
     "\t.long 0\n"
     ".Lvt_tt_end:\n"
-    /* personality 间接指针槽：0x9b（indirect|pcrel|sdata4）要求操作数是
-       存放函数地址的槽，不能直接写 pa_personality；与生成代码的
-       DW.ref.pa_personality 同形，这里用局部名避免和每个 TU 的自有槽重名。 */
-    ".section .data.rel.local,\"aw\",@progbits\n"
-    ".align 8\n"
-    ".Lvt_dwref:\n"
-    "\t.quad pa_personality\n"
     ".text\n");
 
 /* ── 小工具 ───────────────────────────────────────────────────────── */

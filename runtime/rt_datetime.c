@@ -147,8 +147,7 @@ PyAdamasStr* pa_datetime_strftime(PyAdamasDateTime* dt, PyAdamasStr* fmt) {
        哨兵字符，让 strftime 原样复制，最后统一剥掉。 */
     const char* src = fmt ? fmt->data : "";
     int64_t slen = fmt ? fmt->len : 0;
-    /* 每 2 字符的 "%f" 会展开成 6 个 0（3 倍），再给 %E/%O、%z 哨兵留余量。 */
-    char* f = (char*)malloc((size_t)slen * 8 + 1);
+    char* f = (char*)malloc((size_t)slen * 2 + 1);
     if (!f) panic_c("out of memory");
     int64_t fi = 0;
     for (int64_t i = 0; i < slen; ++i) {
@@ -159,16 +158,6 @@ PyAdamasStr* pa_datetime_strftime(PyAdamasDateTime* dt, PyAdamasStr* fmt) {
         if (i + 1 < slen && src[i + 1] == '%') {
             f[fi++] = '%';
             f[fi++] = '%';
-            ++i;
-            continue;
-        }
-        if (i + 1 < slen && src[i + 1] == 'f') {
-            /* CPython 的 datetime.strftime("%f") 是 6 位微秒。本项目 datetime 只有
-               整秒（没有微秒字段），所以固定 6 个 0；不再交给平台 C 库 —— glibc 会
-               原样留下 "%f"、MinGW 输出空串（P2 实测）。%Ef/%Of 在 CPython 里是未知
-               指令、原样输出，所以这里只认裸 %f。 */
-            memcpy(f + fi, "000000", 6);
-            fi += 6;
             ++i;
             continue;
         }

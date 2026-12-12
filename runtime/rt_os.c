@@ -11,9 +11,6 @@
 #include <sys/types.h>
 #include <sys/utsname.h>
 #include <unistd.h>
-#if defined(_WIN32)
-#include "win_shim/utf8.h"
-#endif
 
 static void os_raise(const char* what, int err) {
     const char* type = "OSError";
@@ -40,16 +37,7 @@ void pa_os_rmdir(PyAdamasStr* path) {
 }
 
 void pa_os_remove(PyAdamasStr* path) {
-#if defined(_WIN32)
-    wchar_t* w = pa_win_path(path->data);
-    if (!w) os_raise("remove", errno);
-    int rc = _wunlink(w);
-    int err = errno;
-    free(w);
-    if (rc) os_raise("remove", err);
-#else
     if (unlink(path->data) != 0) os_raise("remove", errno);
-#endif
 }
 
 int64_t pa_os_path_islink(PyAdamasStr* path) {
@@ -113,7 +101,7 @@ PyAdamasStr* pa_os_path_join(PyAdamasList* parts) {
 }
 
 int64_t pa_os_path_exists(PyAdamasStr* path) {
-    return pa_os_access(path, F_OK);
+    return access(path->data, F_OK) == 0 ? 1 : 0;
 }
 
 int64_t pa_os_path_isdir(PyAdamasStr* path) {
@@ -166,15 +154,11 @@ PyAdamasStr* pa_os_path_basename(PyAdamasStr* s) {
     return str_new(s->data + i + 1, s->len - i - 1);
 }
 
-/* posixpath：去掉 head 末尾的分隔符，但纯根目录原样保留。 */
-static int64_t path_head_len(const char* path, int64_t end) {
-    int64_t n = end;
-    while (n && path[n - 1] == '/') --n;
-    return n ? n : end;
-}
-
 PyAdamasStr* pa_os_path_dirname(PyAdamasStr* s) {
-    int64_t end = path_head_len(s->data, last_slash(s->data, s->len) + 1);
+    int64_t i = last_slash(s->data, s->len);
+    if (i < 0) return str_new("", 0);
+    int64_t end = i + 1;
+    while (end > 1 && s->data[end - 1] == '/') --end;
     return str_new(s->data, end);
 }
 
@@ -465,15 +449,7 @@ void pa_os_chmod(PyAdamasStr* path, int64_t mode) {
 }
 
 int64_t pa_os_access(PyAdamasStr* path, int64_t mode) {
-#if defined(_WIN32)
-    wchar_t* w = pa_win_path(path->data);
-    if (!w) return 0;
-    int rc = _waccess(w, (int)mode);
-    free(w);
-    return rc == 0;
-#else
     return access(path->data, (int)mode) == 0 ? 1 : 0;
-#endif
 }
 
 /* makedirs：逐级创建。中间层已存在直接跳过；最后一级已存在时，只有
@@ -511,18 +487,8 @@ PyAdamasStr* pa_os_path_realpath(PyAdamasStr* s) {
 }
 
 int64_t pa_os_path_getsize(PyAdamasStr* s) {
-#if defined(_WIN32)
-    struct _stat64 st;
-    wchar_t* w = pa_win_path(s->data);
-    if (!w) os_raise("getsize", errno);
-    int rc = _wstat64(w, &st);
-    int err = errno;
-    free(w);
-    if (rc) os_raise("getsize", err);
-#else
     struct stat st;
     if (stat(s->data, &st) != 0) os_raise("getsize", errno);
-#endif
     return (int64_t)st.st_size;
 }
 
@@ -535,8 +501,11 @@ double pa_os_path_getmtime(PyAdamasStr* s) {
 /* os.path.split：拆成 (head, tail)，规则与 posixpath 一致。 */
 PyAdamasList* pa_os_path_split(PyAdamasStr* s) {
     int64_t n = s->len;
-    int64_t i = last_slash(s->data, n) + 1;
-    int64_t head_len = path_head_len(s->data, i);
+    int64_t i = n;
+    while (i > 0 && s->data[i - 1] == '/') --i;
+    while (i > 0 && s->data[i - 1] != '/') --i;
+    int64_t head_len = i;
+    while (head_len > 1 && s->data[head_len - 1] == '/') --head_len;
     PyAdamasStr* head = str_new(s->data, head_len);
     pa_gc_pin(head);
     PyAdamasStr* tail = str_new(s->data + i, n - i);
@@ -661,7 +630,8 @@ _Static_assert(O_TRUNC == 512, "O_TRUNC");
 _Static_assert(O_APPEND == 1024, "O_APPEND");
 _Static_assert(O_NONBLOCK == 2048, "O_NONBLOCK");
 #else
-/* os.pysig 是跨目标共享的，只有访问模式能原样传给 CRT。 */
+/* Windows 的 O_* 数值与 POSIX 不同（pysig 里已按 Windows 换过一组）；这里只
+   保证头文件里确实有这些宏，数值语义由 pysig 与 C 宏同源保证。 */
 _Static_assert(O_RDONLY == 0 && O_WRONLY == 1 && O_RDWR == 2, "O_* 基础值");
 #endif
 
@@ -674,25 +644,8 @@ static void os_raise_path(const char* path, int e) {
 }
 
 int64_t pa_os_open(PyAdamasStr* path, int64_t flags, int64_t mode) {
-#if defined(_WIN32)
-    /* 未映射的位（含 O_NONBLOCK）不能静默解释为同值的 CRT 标志。 */
-    if ((flags & ~(3 | 64 | 128 | 512 | 1024)) || (flags & 3) == 3)
-        os_raise_path(path->data, EINVAL);
-    int native = (int)(flags & 3) | _O_BINARY;
-    if (flags & 64) native |= _O_CREAT;
-    if (flags & 128) native |= _O_EXCL;
-    if (flags & 512) native |= _O_TRUNC;
-    if (flags & 1024) native |= _O_APPEND;
-    wchar_t* w = pa_win_path(path->data);
-    if (!w) os_raise_path(path->data, errno);
-    int fd = _wopen(w, native, (int)mode & (_S_IREAD | _S_IWRITE));
-    int err = errno;
-    free(w);
-    if (fd < 0) os_raise_path(path->data, err);
-#else
     int fd = open(path->data, (int)flags, (mode_t)mode);
     if (fd < 0) os_raise_path(path->data, errno);
-#endif
     return (int64_t)fd;
 }
 
@@ -719,11 +672,7 @@ int64_t pa_os_write(int64_t fd, PyAdamasStr* data) {
 }
 
 int64_t pa_os_lseek(int64_t fd, int64_t pos, int64_t whence) {
-#if defined(_WIN32)
-    int64_t r = _lseeki64((int)fd, pos, (int)whence);
-#else
     off_t r = lseek((int)fd, (off_t)pos, (int)whence);
-#endif
     if (r < 0) os_raise("lseek", errno);
     return (int64_t)r;
 }

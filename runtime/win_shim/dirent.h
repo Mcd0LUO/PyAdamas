@@ -1,5 +1,5 @@
 // Win64 shim: POSIX <dirent.h>（rt_os.c 的 listdir/walk 用）。
-// 宽字符目录枚举，readdir 返回 UTF-8；额外返回 . 与 ..（POSIX 语义）。
+// 用 FindFirstFileA/FindNextFileA 实现；readdir 额外返回 . 与 ..（POSIX 语义）。
 #pragma once
 
 #include <windows.h>
@@ -7,7 +7,7 @@
 typedef struct DIR DIR;
 
 struct dirent {
-    char d_name[MAX_PATH * 3];  /* 每个 UTF-16 码元至多 3 个 UTF-8 字节 */
+    char d_name[MAX_PATH];
 };
 
 DIR* opendir(const char* path);

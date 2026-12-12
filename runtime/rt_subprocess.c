@@ -1338,8 +1338,7 @@ PyAdamasPopen* pa_popen_new(PyAdamasList* argv, int64_t shell, PyAdamasStr* cwd,
         child_out = devnull;
     }
     if (stderr_mode == PYADAMAS_SP_STDOUT) {
-        /* 并到 stdout：stdout 是管道/文件就用它，继承时与 run 一致回退到 fd 1。 */
-        child_err = child_out >= 0 ? child_out : 1;
+        child_err = child_out; /* 并到 stdout */
     } else if (stderr_mode == PYADAMAS_SP_PIPE) {
         if (pipe(ep) != 0) {
             free(cargv);

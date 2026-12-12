@@ -55,8 +55,8 @@ def system(command: str) -> int: pass
 # close(fd) —— 运行期符号 pa_os_close。
 def close(fd: int) -> None: pass
 
-# 文件描述符面（0.518）：O_* 为跨目标共享值，POSIX 由 rt_os.c 断言，
-# Win64 在 pa_os_open 边界翻译为 CRT 标志。
+# 文件描述符面（0.518）：符号按约定 pa_os_<name>。O_* 常量值与宿主 C 宏一致
+# （rt_os.c 里有 _Static_assert 在编译期校验）。
 O_RDONLY: int = 0
 O_WRONLY: int = 1
 O_RDWR: int = 2

@@ -1209,33 +1209,8 @@ void pa_list_set(PyAdamasList* l, int64_t i, int64_t v, int64_t heap) {
 void pa_list_set_len(PyAdamasList* l, int64_t n) {
     if (n < 0 || n > l->len) panic_c("invalid list length");
     int kind = l->elem_kind == 3 ? 2 : list_own_kind(l->elem_kind);
-    int64_t old = l->len;
-    int64_t drop = old - n;
-    if (drop <= 0) return;
-    /* R63：先摘后释放。被截掉的尾巴先复制到独立快照，再把新长度发布出去；
-       之后才逐个 dec。这样 __del__ 里 append/clear 改写的是 l->data，
-       不会覆盖还在待释放的元素（旧实现边读 l->len 边 dec，回调追加的元素
-       也被吞掉）。快照不是 GC 根，但本 M 的释放循环内不会清扫它：循环里
-       没有分配点；触发 __del__ 的 dec 全程处于 dtor 级联（rc_destroy_depth
-       != 0 时 gc_collect 直接返回），没有 dtor 的 dec 也不会推进增量 GC。
-       纯非堆标量列表（kind 0/4）没有回调，直接发布长度，热路径零分配。 */
-    if (kind == 0) {
-        l->len = n;
-        return;
-    }
-    int64_t stack_snap[PYADAMAS_LIST_INLINE_CAP];
-    int64_t* snap = stack_snap;
-    if (drop > PYADAMAS_LIST_INLINE_CAP) {
-        snap = (int64_t*)malloc(sizeof(int64_t) * (size_t)drop);
-        if (!snap) panic_c("out of memory");
-    }
-    memcpy(snap, l->data + n, sizeof(int64_t) * (size_t)drop);
+    for (int64_t i = n; i < l->len; ++i) pa_own_dec(kind, l->data[i]);
     l->len = n;
-    /* 此后只碰快照，不再访问 l：回调可能追加、清空甚至释放整个列表。
-       从尾部反向释放，与 CPython list_clear 的 dec 顺序一致（__del__ 的
-       打印顺序随之为倒序）。 */
-    for (int64_t i = drop - 1; i >= 0; --i) pa_own_dec(kind, snap[i]);
-    if (snap != stack_snap) free(snap);
 }
 
 /* 把 src 的元素接到 dst 末尾，供 *args 打包和切片拷贝使用。
@@ -2767,13 +2742,10 @@ void pa_list_del_index(PyAdamasList* l, int64_t i) {
     if (l->elem_kind == 2) pa_list_drop_bits(l);
     int kind = l->elem_kind == 3 ? 2 : list_own_kind(l->elem_kind);
     int64_t v = l->data[i];
-    /* R63：先发布删除后的状态（左移 + 缩长度），再释放被删元素。__del__
-       看到的是删除后的列表；回调里的 append 写 data[len]（连同后面残留的
-       重复槽）也不会影响已经取出的 v。发布与 dec 之间没有分配/GC 点。 */
+    pa_own_dec(kind, v);
     memmove(&l->data[i], &l->data[i + 1],
             sizeof(int64_t) * (size_t)(l->len - i - 1));
     l->len--;
-    pa_own_dec(kind, v);
 }
 
 /* 进程退出时还掉列表缓冲池。纯缓存：回收对象时不立刻 free 而是挂进池里，

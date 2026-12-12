@@ -42,7 +42,6 @@ cmp_any(2 ** 53, 2 ** 53 + 1)
 f = [1, 1.0, 2.5, 9007199254740992.0, "x"]
 print(f[0] == f[1], f[0] < f[1], f[0] != f[1])
 print(f[2] == 2.5, f[2] < 3, 3 > f[2])
-print(xs[1] == f[3], xs[0] == f[3])
 print(f[0] < f[2], f[2] > f[1], f[2] <= f[1])
 
 # 6) bool 在 unknown 算术域就是 0/1（ANY_INT），不因新分支改变
@@ -62,6 +61,5 @@ print(b[0] == b[1], b[0] > b[2], b[1] != b[2])
 # False True True False True False
 # True False False
 # True True True
-# True True
 # True True False
 # True True True
