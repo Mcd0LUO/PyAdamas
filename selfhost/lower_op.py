@@ -295,8 +295,24 @@ def gen_builtin_isinstance(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         # R60 cov-exc2：静态类型已定型（异常值/类实例/None/函数值/...）却不属于
         # 任何已建模的内建类型族 → stage0 的 kind_is 全不命中 → const false
         #（object 目标已在上面恒真返回；type 目标仍 fail-closed）。
-        if st == "" or st == "unknown":
+        if st == "":
             unsup("isinstance of " + st)
+        if ty_union_domain(st) == 1:
+            # R69 B02：unknown 值域（含显式联合）静态类型 —— stage0 builtin_reflect
+            # 在 TYPE_TAGS 关闭（canonical 口径）下的分支：可运行期探针的内建走
+            # pa_is_str/pa_is_seq/pa_is_dict/pa_is_complex/pa_any_is_float（求值实参）；
+            # 判不准的内建（int/bool/bytes/range/type/...）const false（不求值）。
+            if nm == "str":
+                return e_call_rt(m, f, "pa_is_str", IR_BOOL, [gen_expr(m, f, env, ia[0])])
+            if nm == "list" or nm == "tuple":
+                return e_call_rt(m, f, "pa_is_seq", IR_BOOL, [gen_expr(m, f, env, ia[0])])
+            if nm == "dict":
+                return e_call_rt(m, f, "pa_is_dict", IR_BOOL, [gen_expr(m, f, env, ia[0])])
+            if nm == "complex":
+                return e_call_rt(m, f, "pa_is_complex", IR_BOOL, [gen_expr(m, f, env, ia[0])])
+            if nm == "float":
+                return e_call_rt(m, f, "pa_any_is_float", IR_BOOL, [gen_expr(m, f, env, ia[0])])
+            return e_const_bool(m, f, 0)
         return e_const_bool(m, f, 0)
     return e_const_bool(m, f, hit)
 

@@ -22,6 +22,11 @@ def coerce(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
     # stage0 Lowerer::coerce 的逐分支移植（src/lower/expr_convert.cpp:273）。
     # 顺序与 stage0 一致：数值标量 → 类指针 → 容器洞 → unknown 域（float
     # 装箱/解盒）→ big → Optional 剥壳 → Path→str → 非数值直通。
+    # R69 B02：联合类型与 unknown 同值域（机器字直通 / float 装箱口径一致）。
+    if ty_union_domain(from_ty) == 1 and from_ty != "unknown":
+        from_ty = "unknown"
+    if ty_union_domain(to_ty) == 1 and to_ty != "unknown":
+        to_ty = "unknown"
     if from_ty == to_ty:
         return v
     # ── 数值域标量（stage0：定宽目标总发 Convert；float 目标从定宽发 Convert；

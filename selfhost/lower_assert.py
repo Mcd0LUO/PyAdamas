@@ -25,7 +25,20 @@ def narrow_optional_cmp(m: IrMod, env: Env, cond: Node) -> list[str]:
         nm = head_args(b.head)
         other = a
     else:
-        return []
+        # R69 B02：walrus 参与 is/is not None 判断时窄化被赋名的变量
+        # （stage0 narrow_name_of 的 NamedExpr 分支）。
+        a2: Node = a
+        b2: Node = b
+        if (a2.kind == "BIN" and a2.head == "NamedExpr" and len(a2.kids) > 0 and
+                a2.kids[0].kind == "LEAF" and a2.kids[0].head[0:5] == "Name("):
+            nm = head_args(a2.kids[0].head)
+            other = b2
+        elif (b2.kind == "BIN" and b2.head == "NamedExpr" and len(b2.kids) > 0 and
+                b2.kids[0].kind == "LEAF" and b2.kids[0].head[0:5] == "Name("):
+            nm = head_args(b2.kids[0].head)
+            other = a2
+        else:
+            return []
     if other.kind != "LEAF" or other.head != "Constant(None)":
         return []
     cur: str = ""
@@ -185,3 +198,306 @@ def gen_assert(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     e_call_rt_void(m, f, "pa_raise", [cls, mv])
     end_unreachable(f)
     fn_switch(f, ok)
+
+# ── R69 B02：联合类型（stage0 TyKind::Unknown + 成员表）签名面/值域助手 ──────
+# stage0 表示法：kind == Unknown、sub = 成员表；type_name 文本 "A | B"（空格
+# 口径），运行期机器字 = unknown 的 8 字节值，RC/分派与 unknown 同口径。
+# 本段放在 lower_assert.py（lower_ir.py 行限已满；函数运行时解析，拼接顺序无碍）。
+
+
+def ty_union_split(t: str) -> list[str]:
+    # R69 B02：顶层 " | " 切分（尊重 [] () {} 嵌套，与 ann_split_bar 同口径）。
+    out: list[str] = []
+    cur: str = ""
+    depth: int = 0
+    i: int = 0
+    n: int = len(t)
+    while i < n:
+        c: str = t[i]
+        if c == "[" or c == "(" or c == "{":
+            depth += 1
+        elif c == "]" or c == ")" or c == "}":
+            depth -= 1
+        if c == " " and depth == 0 and i + 2 < n and t[i + 1] == "|" and t[i + 2] == " ":
+            out.append(cur)
+            cur = ""
+            i += 3
+            continue
+        cur += c
+        i += 1
+    out.append(cur)
+    return out
+
+
+def ty_union_domain(t: str) -> int:
+    # 是否落在 unknown 值域（显式联合 = stage0 Unknown+成员表；"X | None" 是
+    # Optional，有独立分派，不算）。
+    if t == "unknown":
+        return 1
+    if t.find(" | None") >= 0:
+        return 0
+    if len(ty_union_split(t)) > 1:
+        return 1
+    return 0
+
+
+def ann_union_join(l: str, r: str) -> str:
+    # stage0 parse_annotation 的联合构造口径（typecheck/annotation.cpp VBAR +
+    # join.h）：数值塔 join（int|float→float、int|big→big、整型族→int）；同文本
+    # 折叠；合不了的保留联合（去重、声明序、"A | B" 空格口径）。
+    if l == r:
+        return l
+    lm: list[str] = ty_union_split(l)
+    rm: list[str] = ty_union_split(r)
+    if len(lm) == 1 and len(rm) == 1:
+        if l == "big" or r == "big":
+            return "big"
+        if l == "complex" or r == "complex":
+            return "complex"
+        if is_num_ty(l) == 1 and is_num_ty(r) == 1:
+            if l == "float" or r == "float":
+                return "float"
+            return "int"
+    out: list[str] = []
+    i: int = 0
+    while i < len(lm):
+        if lm[i] not in out:
+            out.append(lm[i])
+        i += 1
+    j: int = 0
+    while j < len(rm):
+        if rm[j] not in out:
+            out.append(rm[j])
+        j += 1
+    if len(out) == 1:
+        return out[0]
+    txt: str = out[0]
+    k: int = 1
+    while k < len(out):
+        txt += " | " + out[k]
+        k += 1
+    return txt
+
+
+def ann_text_join(txt: str) -> str:
+    # 前向引用字符串注解文本：名字 / 顶层 | 联合（stage0 实测 "Q | float"），
+    # 联合成员按 ann_union_join 折叠。
+    parts: list[str] = ann_split_bar(txt)
+    if len(parts) == 0:
+        return ""
+    first: str = ann_name_ty(parts[0])
+    if first == "":
+        return ""
+    if len(parts) == 1:
+        return first
+    out: str = first
+    i: int = 1
+    while i < len(parts):
+        t: str = ann_name_ty(parts[i])
+        if t == "":
+            return ""
+        out = ann_union_join(out, t)
+        i += 1
+    return out
+
+
+def ann_union_list_join(outer: list[Node]) -> str:
+    # Union[A, B, ...] 成员表按 stage0 join 口径折叠。
+    if len(outer) == 0:
+        return ""
+    out: str = ann_ty(outer[0])
+    i: int = 1
+    while i < len(outer):
+        out = ann_union_join(out, ann_ty(outer[i]))
+        i += 1
+    return out
+
+
+def sup_ty_union_ok(t: str) -> int:
+    # 签名面联合类型：成员逐个走 sup_ty 支持面（机器字 = unknown 8 字节值；
+    # 值面分派由 unknown 域路径处理）。"X | None" 是 Optional，不在此列。
+    if t.find(" | None") >= 0:
+        return 0
+    us: list[str] = ty_union_split(t)
+    if len(us) <= 1:
+        return 0
+    i: int = 0
+    while i < len(us):
+        if sup_ty(us[i]) == 0:
+            return 0
+        i += 1
+    return 1
+
+
+def cls_sub_of(ci: int, want: int) -> int:
+    # ci 是否 want 的子类（含自身；MRO 由 lower_inherit.cls_mro_build 构建）。
+    if ci < 0 or want < 0:
+        return 0
+    m: list[int] = CLASSES[ci].mro
+    i: int = 0
+    while i < len(m):
+        if m[i] == want:
+            return 1
+        i += 1
+    return 0
+
+
+def narrow_isinstance(m: IrMod, env: Env, cond: Node) -> list[str]:
+    # R69 B02：isinstance 条件的流敏感窄化（stage0 typecheck/narrow.cpp 的
+    # narrow_isinstance 子集）：返回 [name, then_ty, else_ty]；不适用返回空表。
+    # 内置目标按 TyKind 成员匹配（int/bool/定宽→int 等）；类目标真值分支窄化到
+    # 目标类、假值分支剔除「目标类及其子类」成员；unknown 接收者只在真值分支
+    # 窄化到类目标。判不准（无命中/剔空）不做窄化。
+    neg: int = 0
+    c: Node = cond
+    if c.kind == "BIN" and c.head == "UnaryOp(not)" and len(c.kids) == 1:
+        neg = 1
+        c = c.kids[0]
+    if c.kind != "CALL":
+        return []
+    fk: list[Node] = maybe_grp(c, "func:")
+    if len(fk) != 1 or fk[0].kind != "LEAF" or fk[0].head != "Name(isinstance)":
+        return []
+    args: list[Node] = maybe_grp(c, "args:")
+    if len(args) != 2:
+        return []
+    a0: Node = args[0]
+    tn: Node = args[1]
+    if a0.kind != "LEAF" or a0.head[0:5] != "Name(":
+        return []
+    if tn.kind != "LEAF" or tn.head[0:5] != "Name(":
+        return []
+    nm: str = head_args(a0.head)
+    tag: str = head_args(tn.head)
+    if nm == "isinstance":
+        return []
+    cur: str = ""
+    vi: int = env.find(nm)
+    if vi >= 0:
+        cur = env.tys[vi]
+    else:
+        gi: int = gfind(m, nm)
+        if gi < 0:
+            return []
+        cur = m.globals_t[gi]
+    if cur == "":
+        return []
+    want: int = cls_find(tag)
+    mem: list[str] = ty_union_split(cur)
+    if cur == "unknown":
+        # stage0：unknown 接收者在真值分支可安全收窄到类目标；内置目标不动。
+        if want < 0:
+            return []
+        out: list[str] = []
+        out.append(nm)
+        out.append(tag)
+        out.append(cur)
+        if neg == 1:
+            out[1] = cur
+            out[2] = tag
+        return out
+    keep: list[str] = []
+    drop: list[str] = []
+    compat: int = 0
+    i: int = 0
+    while i < len(mem):
+        mt: str = mem[i]
+        hit: int = 0
+        exact: int = 0
+        ci: int = -1
+        if want >= 0:
+            if ty_is_cls(mt) == 1:
+                ci = cls_find(mt)
+                if ci >= 0 and (mt == tag or cls_sub_of(ci, want) == 1):
+                    exact = 1
+                if ci >= 0 and (exact == 1 or cls_sub_of(want, ci) == 1):
+                    hit = 1
+        elif tag == "object":
+            hit = 1
+        elif tag == "int":
+            if mt == IR_INT or mt == IR_BOOL or mt == "big" or is_fixed_wide_ty(mt) == 1:
+                hit = 1
+        elif mt == tag:
+            hit = 1
+        elif tag == "list" and ty_is_list_ty(mt) == 1:
+            hit = 1
+        elif tag == "dict" and ty_is_dict_ty(mt) == 1:
+            hit = 1
+        elif tag == "tuple" and ty_is_tuple_ty(mt) == 1:
+            hit = 1
+        elif tag == "set" and ty_is_set_ty(mt) == 1:
+            hit = 1
+        elif tag == "range" and ty_is_range_ty(mt) == 1:
+            hit = 1
+        if hit == 1:
+            compat = 1
+            keep.append(mt)
+        if want >= 0:
+            # 假值分支保留：非「目标类及其子类」成员（stage0 exactly 判据）。
+            if exact == 0:
+                drop.append(mt)
+        elif hit == 0:
+            drop.append(mt)
+        i += 1
+    then_ty: str = ""
+    else_ty: str = ""
+    if want >= 0:
+        if compat == 0:
+            return []
+        then_ty = tag
+        if len(drop) == 0 or len(drop) == len(mem):
+            return []
+        else_ty = drop[0]
+        j: int = 1
+        while j < len(drop):
+            else_ty = ann_union_join(else_ty, drop[j])
+            j += 1
+    else:
+        if compat == 0:
+            return []
+        then_ty = keep[0]
+        j = 1
+        while j < len(keep):
+            then_ty = ann_union_join(then_ty, keep[j])
+            j += 1
+        # 假值分支：去掉命中成员（stage0：剔除后为空则不动）。
+        else_ty = ""
+        j = 0
+        while j < len(mem):
+            if mem[j] not in keep:
+                if else_ty == "":
+                    else_ty = mem[j]
+                else:
+                    else_ty = ann_union_join(else_ty, mem[j])
+            j += 1
+        if else_ty == "":
+            return []
+    out2: list[str] = []
+    out2.append(nm)
+    if neg == 1:
+        out2.append(else_ty)
+        out2.append(then_ty)
+    else:
+        out2.append(then_ty)
+        out2.append(else_ty)
+    return out2
+
+
+
+def gen_namedexpr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    # R69 B02：walrus (name := value)：先求值 value（stage0 语义），再按普通
+    # 赋值目标写名字；未提升的新绑定补局部槽（hoist_collect 只收集语句级目标）。
+    # 返回值 = value 的 vreg（表达式结果）。
+    tg: Node = n.kids[0]
+    vty: str = expr_type(m, env, n.kids[1])
+    v: int = gen_expr(m, f, env, n.kids[1])
+    if tg.kind != "LEAF" or tg.head[0:5] != "Name(":
+        unsup("NamedExpr target")
+    nm: str = head_args(tg.head)
+    if env.find(nm) < 0:
+        env.set(nm, vty)
+    if (fn_slot_find(f, nm) < 0 and gfind(m, nm) < 0 and
+            idx_in_list(nm, f.caps) < 0 and idx_in_list(nm, f.cell_names) < 0):
+        alloc_local_slot(env, f, nm)
+    gen_assign_to(m, f, env, tg, v, vty)
+    return v

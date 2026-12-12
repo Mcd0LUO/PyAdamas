@@ -207,6 +207,15 @@
             nci3: int = natcls_by_ty(natcls_strip_opt(bt3))
             if nci3 >= 0:
                 return natcls_attr_gen(m, f, env, n, nci3, attr)
+            # R69 B02：unknown 值域接收者的运行期属性读（stage0 expr_assign.cpp
+            # 的 pa_dyn_get_attr 分支）：接收者先求值，名字常量，结果 unknown
+            # 进临时栈（借用口径：调用结果 push_temp_unknown）。
+            if ty_union_domain(bt3) == 1:
+                rvu: int = gen_expr(m, f, env, n.kids[0])
+                nmu: int = e_const_str(m, f, intern_str(m, attr))
+                du: int = e_call_rt(m, f, "pa_dyn_get_attr", "unknown", [rvu, nmu])
+                rc_temp_push_unknown(m, f, du)
+                return du
             ci3: int = cls_find(bt3)
             if ci3 < 0:
                 # R48：模块类实例属性读（property→vcall；注解字段→field.get）。

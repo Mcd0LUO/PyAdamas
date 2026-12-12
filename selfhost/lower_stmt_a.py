@@ -3,6 +3,13 @@
 # 顺序契约：lower_stmt.py → lower_stmt_a.py → lower_stmt_z.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+    coro_loop_clean(m, f, loop_mark)
+    if len(og) > 0:
+        gen_stmts(m, f, env, og)
+        if not fn_term(f):
+            e_jump(m, f, end)
+    fn_switch(f, end)
+    coro_loop_done(m, f, loop_mark, pushes_before_cond)
 def const_int_node(n: Node) -> int:
     if n.kind == "LEAF" and n.head[0:9] == "Constant(":
         inner: str = const_inner(n.head)
