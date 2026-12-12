@@ -898,9 +898,7 @@ def indirect_call_ty(m: IrMod, env: Env, n: Node, fn0: Node) -> str:
 
 def gen_tuple_unpack(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> None:
     # 元组/列表解包赋值（stage0 expr_assign_target 的 Tuple 目标）：逐元素
-    # const.int(i) + index.get 后递归赋值（求值序 = 目标从左到右）。
-    # 元素静态类型取源序列里的类型（stage0：src tuple → sub[i]；src list →
-    # sub[0]；其余形态取 tc_.type_of(元素目标) = unknown）。
+    # const.int(i) + index.get 后递归赋值；元素静态类型按源序列 sub 取。
     k: int = len(tg.kids)
     tuple_src: int = ty_is_tuple_ty(vty)
     list_src: int = 0
@@ -1019,10 +1017,7 @@ def type_attr_target(fn0: Node) -> str:
 
 # ── R60 B13：bool()/hex()/oct()/bin() 内建调用（stage0 builtin_text.cpp）────
 def gen_to_bool(m: IrMod, f: IrFn, v: int, from_ty: str) -> int:
-    # stage0 convert_to(v, from, bool)：
-    #   bool → 恒等；big → pa_big_truth；complex → pa_complex_truth；
-    #   unknown → pa_truth_unknown；其余（int/float/str/bytes/list/dict/
-    #   tuple/set/None/range）→ 一条 convert（asm 侧 emit_truth 分派）。
+    # stage0 convert_to(v, from, bool)：bool 恒等/big/complex/unknown 走 rt，其余一条 convert。
     if from_ty == IR_BOOL:
         return v
     if from_ty == "big":
@@ -1048,10 +1043,7 @@ def gen_builtin_bool(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
 
 
 def gen_hex_oct_bin(m: IrMod, f: IrFn, env: Env, n: Node, base: int) -> int:
-    # stage0 builtin_text.cpp hex/bin/oct：
-    #   big → pa_big_to_base(big, base)；u64 → pa_uint_to_base(v, base)（无 convert）；
-    #   其余数值先 coerce 到 int（float 发 convert）→ pa_int_to_base(v, base)；
-    #   结果 str 是新堆值，push_temp 口径 = borrowed。
+    # stage0 builtin_text.cpp hex/bin/oct：big→big_to_base、u64→uint_to_base、其余 coerce int→int_to_base。
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) != 1:
         unsup("hex/oct/bin argument count")

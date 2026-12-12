@@ -270,7 +270,7 @@ POST_SPLIT_EDITS = {
                "lower_ir→lower_decl、lower_op→lower_op_eq、lower_mod→lower_mod_a；"
                "typed_container_want/own_ret_ty 落 lower_infer2）",
                "R63 B02: 定宽整数（i8/i16/i32/u8/u16/u32/u64）typed literal + 算术/移位/比较/打印归一化（sup_ty/coerce/arith_ty/int_promote_ty、cast_* 内建、定宽 dict/set 注解）；新增 lower_fixed.py 段（lower 组尾）",
-               "e726d2e6c0bd3384"),
+               "4177998288042e6b"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
