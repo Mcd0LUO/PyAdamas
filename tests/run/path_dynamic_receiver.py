@@ -19,7 +19,9 @@ from pathlib import Path
 
 
 def main(argv: list[str] | None = None) -> int:
-    base = tempfile.mkdtemp(prefix="r22_probe_")
+    # 用例里有硬编码 /tmp/./r22_probe/... 的对照路径（排序期望依赖同一 /tmp 前缀）；
+    # 显式 dir="/tmp" 避免外部 TMPDIR（如 CI/夜间的 build/tmp）改变排序期望。
+    base = tempfile.mkdtemp(prefix="r22_probe_", dir="/tmp")
     ap = ArgumentParser(prog="r22probe")
     ap.add_argument("--out", type=Path, default=None)
     args = ap.parse_args(argv if argv is not None else ["--out", base + "/a/b/c.txt"])
