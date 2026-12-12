@@ -316,6 +316,12 @@ GENERIC_RTS.append("pa_list_copy_range")
 # pa_list_sum_f64 返回 double 在 %xmm0）。
 GENERIC_RTS += ["pa_list_sum_f64", "pa_round_i64"]
 GENERIC_RTS.append("pa_big_round")
+# R61 M2：min/max(int/bool 列表) 的 -O2 SIMD 归约（stage0 RtFn::ListMinI64/
+# ListMaxI64，普通 ABI：list* 实参进 %rdi，int 返回在 %rax）。
+GENERIC_RTS += ["pa_list_min_i64", "pa_list_max_i64"]
+# R61 M2：str_iadd 原地追加（stage0 RtFn::StrAddSlot，普通 ABI：slot 地址 + str*
+# 两指针实参进 %rdi/%rsi，void）。
+GENERIC_RTS.append("pa_str_iadd_slot")
 # R56 covunk：三参 pow 的 big 模幂（3 个 big* 实参进 %rdi/%rsi/%rdx，%rax 返回）。
 GENERIC_RTS.append("pa_big_pow_mod")
 # R57 T-COV async：协程异常上下文挂载/摘下与 asyncio.run 驱动（stage0

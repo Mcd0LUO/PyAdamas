@@ -569,3 +569,172 @@ def dc_expand_repr_eq(st: Node, bs: list[Node]) -> None:
         bs.append(dc_repr_node(st, bs))
     if has_eq == 0:
         bs.append(dc_eq_node(st, bs))
+
+
+# ── R61 M2：-O2 lowering 后置精化 —— stage0 lower/str_iadd.cpp 的移植 ──
+# `s = s + t`（s = 唯一所有者的 str 局部槽）整形成
+#   slot.addr s ; <t 的 load 留在原位> ; call.rt pa_str_iadd_slot(%slotaddr, %t)
+# 原地追加（省每轮分配+拷贝）。窗口/判据逐条对齐 stage0 str_iadd_refine：
+#   load.slot s | load.slot t(≠s,str) 或 const.str | bin.add(str) | rc_temp |
+#   rc_temp_take | load.slot s | store.slot s | rc_dec(旧值)，
+# 且两处 load.slot s 的 vreg 各只用一次。改写：i 行改 slot.addr（复用其 dst；
+# stage0 未设 ty → 类型注释留空）、i+2 改 call.rt（dst 清 -1）、删 i+3..i+7；
+# i+1（t 的 load）必须留原位（stage0 注释：连删会让实参未定义）。vreg 编号
+# 不变（bin 结果成幽灵 vreg，stage0 vreg_ty 同样不缩）。全局版本（load/store.
+# global 窗口）尚未移植：当前语料 42 例 -O2 lowering 差中 0 例命中，属负结论。
+
+def rec_text_vreg(t: str) -> int:
+    # 行首 %N（def 行）。
+    if len(t) < 2 or t[0] != "%":
+        return -1
+    return ir_int_at(t, 1)
+
+def rec_text_slot(t: str, marker: str) -> int:
+    p: int = t.find(marker)
+    if p < 0:
+        return -1
+    return ir_int_at(t, p + len(marker))
+
+def rec_text_arg_vreg(t: str, i: int) -> int:
+    # i 指向实参 "%N" 的 % 号（不是数字直接 -1；ir_int_at 对非数字返回 0，
+    # 必须先确认，不能把 "%7" 的 % 当数字解析）。
+    if i < len(t) and t[i] == "%":
+        return ir_int_at(t, i + 1)
+    return -1
+
+def rec_text_call_arg(t: str, name: str) -> int:
+    # name 含左括号（如 "pa_rc_temp("）：返回第一个实参的 %N（无则 -1）。
+    p: int = t.find(name)
+    if p < 0:
+        return -1
+    return rec_text_arg_vreg(t, p + len(name))
+
+def rec_bin_add_args(t: str, out: list[int]) -> int:
+    p: int = t.find("bin.add ")
+    if p < 0:
+        return 0
+    a: int = rec_text_arg_vreg(t, p + 8)
+    c: int = t.find(", ", p + 8)
+    if c < 0 or a < 0:
+        return 0
+    b: int = rec_text_arg_vreg(t, c + 2)
+    if b < 0:
+        return 0
+    out.append(a)
+    out.append(b)
+    return 1
+
+def rec_store_slot_val(t: str, out: list[int]) -> int:
+    if t.find("store.slot s") < 0:
+        return 0
+    p: int = t.find(", ")
+    if p < 0:
+        return 0
+    v: int = rec_text_arg_vreg(t, p + 2)
+    if v < 0:
+        return 0
+    out.append(v)
+    return 1
+
+def rec_count_use(f: IrFn, v: int) -> int:
+    # vreg v 的**使用**次数（stage0 count_uses 口径：只数操作数，不数本行 dst）。
+    # 按 %N 边界匹配，避免 %1 命中 %12；q==0 且 r.dst==v 的是 def 行，跳过。
+    key: str = vs(v)
+    n: int = 0
+    bi: int = 0
+    while bi < len(f.blocks):
+        ins: list[Rec] = f.blocks[bi].insts
+        j: int = 0
+        while j < len(ins):
+            r: Rec = ins[j]
+            t: str = r.text
+            p: int = 0
+            while p < len(t):
+                q: int = t[p:].find(key)
+                if q < 0:
+                    break
+                q = q + p
+                e: int = q + len(key)
+                if (e >= len(t) or t[e] < "0" or t[e] > "9") and not (q == 0 and r.dst == v):
+                    n += 1
+                p = e
+            j += 1
+        bi += 1
+    return n
+
+# ── R61 M2：-O2 lowering 的「序列元素装载免边界检查」小助手 ──
+# stage0 aggregate.cpp/aggregate_reduce.cpp/print_call.cpp 的通用判据：
+# opt_level>=1 且（物化后的）序列是 list/tuple 时元素装载发 index.get.unchecked。
+# 这里按 pa 的「原始类型 + 物化后类型文本」两个入参判定：str/bytes 物化成 list 后
+# 同样命中（stage0 在转换后改写 seq_ty）；dict/set/range 物化成 list 但 stage0 不
+# 走下标装载，按原始类型排除。
+def opt_seq_unchk(orig_ty: str, conv_ty: str) -> int:
+    if lower_opt_level() < 1 or conv_ty[0:5] != "list[":
+        return 0
+    if ty_is_list_ty(orig_ty) == 1 or orig_ty == IR_STR or orig_ty == "bytes":
+        return 1
+    return 0
+
+def e_index_get_opt(m: IrMod, f: IrFn, base: int, idx: int, ty: str, unchk: int) -> int:
+    if unchk == 1:
+        return e_index_get_unchecked(m, f, base, idx, ty)
+    return e_index_get(m, f, base, idx, ty)
+
+def str_iadd_refine_fn(f: IrFn) -> None:
+    bi: int = 0
+    while bi < len(f.blocks):
+        ins: list[Rec] = f.blocks[bi].insts
+        i: int = 0
+        while i + 7 < len(ins):
+            l1: Rec = ins[i]
+            l2: Rec = ins[i + 1]
+            bn: Rec = ins[i + 2]
+            t1: Rec = ins[i + 3]
+            t2: Rec = ins[i + 4]
+            l3: Rec = ins[i + 5]
+            st: Rec = ins[i + 6]
+            dc: Rec = ins[i + 7]
+            ok: int = 0
+            s: int = -1
+            if bn.op == "bin.add" and bn.typ == IR_STR and l1.op == "load.slot" and l1.dst >= 0:
+                s = rec_text_slot(l1.text, "load.slot s")
+                if s >= 0 and s < len(f.slot_ty) and f.slot_ty[s] == IR_STR:
+                    b_ok: int = 0
+                    if l2.op == "const.str" and l2.dst >= 0:
+                        b_ok = 1
+                    elif l2.op == "load.slot" and l2.dst >= 0:
+                        s2: int = rec_text_slot(l2.text, "load.slot s")
+                        if s2 >= 0 and s2 != s and s2 < len(f.slot_ty) and f.slot_ty[s2] == IR_STR:
+                            b_ok = 1
+                    if b_ok == 1:
+                        ab: list[int] = []
+                        ra: int = rec_bin_add_args(bn.text, ab)
+                        if ra == 1:
+                            if ab[0] == l1.dst and ab[1] == l2.dst:
+                                ok = 1
+            if ok == 1:
+                if t1.op == "call.rt" and rec_text_call_arg(t1.text, "pa_rc_temp(") == bn.dst:
+                    if t2.op == "call.rt" and rec_text_call_arg(t2.text, "pa_rc_temp_take(") == bn.dst:
+                        s3: int = -1
+                        if l3.op == "load.slot":
+                            s3 = rec_text_slot(l3.text, "load.slot s")
+                        sv: list[int] = []
+                        rs: int = rec_store_slot_val(st.text, sv)
+                        if rs == 1:
+                            if (s3 == s and sv[0] == bn.dst and dc.op == "call.rt"
+                                    and rec_text_call_arg(dc.text, "pa_rc_dec(") == l3.dst
+                                    and rec_count_use(f, l1.dst) == 1
+                                    and rec_count_use(f, l3.dst) == 1):
+                                l1.op = "slot.addr"
+                                l1.text = vs(l1.dst) + " = slot.addr s" + str(s)
+                                l1.typ = ""
+                                bn.op = "call.rt"
+                                bn.text = "_ = call.rt pa_str_iadd_slot(" + vs(l1.dst) + ", " + vs(l2.dst) + ")"
+                                bn.typ = ""
+                                bn.dst = -1
+                                kd: int = 0
+                                while kd < 5:
+                                    ins.pop(i + 3)
+                                    kd += 1
+            i += 1
+        bi += 1

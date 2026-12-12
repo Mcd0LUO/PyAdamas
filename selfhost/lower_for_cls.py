@@ -131,6 +131,13 @@ def gen_for_seq_iter(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, it: int,
     if seq_slot >= 0:
         sv = e_load_slot(m, f, seq_slot, it_ty)
     ev: int = -1
+    # R61 M2：stage0 stmt_for.cpp 的 -O2 unchecked 标记点（opt_level>=1），
+    # 先记下待改写的 index.get 位置，循环体降级完再决定（判据见下方）。
+    load_blk: int = -1
+    load_pos: int = 0
+    if (kind == 0 or kind == 3) and lower_opt_level() >= 1 and f.is_coro == 0:
+        load_blk = f.cur
+        load_pos = len(f.blocks[load_blk].insts)
     if kind == 0 or kind == 3:
         ev = e_index_get(m, f, sv, iv, ety)
     else:
@@ -149,6 +156,26 @@ def gen_for_seq_iter(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, it: int,
     f.loops_end.pop()
     f.loops_cont.pop()
     f.loops_ck.pop()
+    if load_blk >= 0 and lower_opt_level() >= 1:
+        # stage0 stmt_for.cpp：装载前只有「索引槽读 + 空 rc_cleanup」（i < len 刚
+        # 被条件证明、容器还没机会被改）时把 index.get 改 unchecked。stage0 另有
+        # side_effect_seq_ 分支；本子集语料全部命中 body_load_first（42 例实测），
+        # 未移植计数器则保守不标（少标 = 退化为 -O0 形态，不会错值）。
+        pre: list[Rec] = f.blocks[load_blk].insts
+        body_load_first: int = 1
+        kp: int = 0
+        while kp < load_pos:
+            p: Rec = pre[kp]
+            if not ((p.op == "load.slot" and p.dst == iv) or
+                    (p.op == "call.rt" and p.text.find("pa_rc_cleanup(") >= 0)):
+                body_load_first = 0
+                break
+            kp += 1
+        if body_load_first == 1 and load_pos < len(pre):
+            rec_el: Rec = pre[load_pos]
+            if rec_el.op == "index.get":
+                rec_el.op = "index.get.unchecked"
+                rec_el.text = vs(ev) + " = index.get.unchecked " + vs(sv) + "[" + vs(iv) + "]"
     if not fn_term(f):
         e_jump(m, f, incr)
     if kind == 0:

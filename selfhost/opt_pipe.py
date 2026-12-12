@@ -223,6 +223,18 @@ def opt_pipe_text(text: str, strict: int, report: int) -> str:
     return ir_emit_text(m)
 
 
+# R61 M2：把 --opt* 解析出的 lowering 档位（OPT_CFG[3]）同步给 lower（LOWER_CFG）。
+# pa_compiler 在 lower_module_ir 之前调用；默认 "0" = stage0 `ir -O0` 口径（零回归）。
+def lower_sync_opt_level() -> None:
+    lv: int = 0
+    if OPT_CFG[3] == "2":
+        lv = 2
+    elif OPT_CFG[3] == "1":
+        lv = 1
+    elif OPT_CFG[3] == "3":
+        lv = 3
+    lower_set_opt_level(lv)
+
 # --opt / --opt-level / --opt-report / --opt-strict 的统一 CLI 解析（pa_compiler main 的
 # elif 链调用；返回 1 = 已识别并写入 OPT_CFG，0 = 不是 --opt* 选项）。未知 --opt=<名> 不
 # 在此 fail-closed：统一交给 opt_apply 的 pass 名校验（与旧行为一致，错误路径只有一条）。
@@ -249,7 +261,9 @@ def opt_cli_parse(arg: str) -> int:
         OPT_CFG[0] = "all"
         return 1
     if arg == "--opt=pipe":
+        # R61 M2：pipe = 完整 -O2 口径，lowering 同 stage0 -O2 分档（unchecked 标记等）。
         OPT_CFG[0] = "pipe"
+        OPT_CFG[3] = "2"
         return 1
     if arg == "--opt-level=1":
         # C++ optimize_ir 在 opt_level < 2 时直接返回（-O1 = 无优化遍），pa 同口径。
@@ -271,6 +285,10 @@ def opt_cli_parse(arg: str) -> int:
         OPT_CFG[1] = "0"
         OPT_CFG[2] = "0"
         OPT_CFG[3] = "0"
+        return 1
+    if arg == "--lower-opt=0" or arg == "--lower-opt=1" or arg == "--lower-opt=2" or arg == "--lower-opt=3":
+        # R61 M2 调试口：只切 lowering 档位、不动 pass 管线（纯 lowering 对拍用）。
+        OPT_CFG[3] = arg[12:13]
         return 1
     if len(arg) > 6 and arg[0:6] == "--opt=":
         # 逗号链（受控链 oracle/调试）：--opt=licm,ifconv；pass 名由 opt_apply 校验。
