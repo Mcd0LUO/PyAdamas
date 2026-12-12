@@ -197,6 +197,16 @@ def lower_append_fill_idiom(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     lt: str = expr_type(m, env, recv)
     if ty_is_list_ty(lt) != 1:
         return 0
+    # R56 covmod：while copy-range 惯用法（while i<N: dst.append(src[i]); i+=1）
+    # 的 stage0 降级（pa_list_copy_range / FRESH_SLICE 融合）未建模 → 必须
+    # fail-closed；否则通用 while 降级会产出与 stage0 不同的 IR（假 accepted）。
+    if value.kind == "BIN" and value.head == "Subscript":
+        sv0: Node = value.kids[0]
+        sx0: Node = value.kids[1]
+        if (ty_is_list_ty(expr_type(m, env, sv0)) == 1 and
+                sx0.kind == "LEAF" and sx0.head[0:5] == "Name(" and
+                head_args(sx0.head) == loop_var):
+            unsup("while copy-range 惯用法（pa_list_copy_range）未建模")
     et: str = container_elem_ty(lt)
     if et == "" or et == "unknown":
         return 0

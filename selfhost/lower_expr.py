@@ -657,6 +657,8 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 unsup("bytes method ." + attr0)
             if bty0 == IR_STR and attr0 == "encode":
                 return "bytes"
+            if dict_key_ty(bty0) != "" and attr0 == "get":
+                return dict_get_ty(m, env, n, bty0)
             ci0: int = cls_find(bty0)
             if ci0 >= 0:
                 mi0: int = cls_method_find(CLASSES[ci0], attr0)

@@ -311,6 +311,27 @@ def refine_gelem(m: IrMod, env: Env, gi: int, et: str) -> None:
         env.set(m.globals_n[gi], m.globals_t[gi])
 
 
+def refine_gdict(m: IrMod, env: Env, gi: int, kt: str, vt: str) -> None:
+    # 空 dict 全局的键/值类型洞回填（stage0 typecheck 按 d[k]=v 写回证据）。
+    # 无证据时保持 dict[unknown, unknown]（canonical dict_unknown_param 同口径）。
+    if gi < 0:
+        return
+    cur: str = m.globals_t[gi]
+    if cur[0:5] != "dict[":
+        return
+    ck: str = dict_key_ty(cur)
+    cv: str = dict_val_ty(cur)
+    nk: str = ck
+    nv: str = cv
+    if ck == "unknown" and kt != "" and kt != "unknown":
+        nk = kt
+    if cv == "unknown" and vt != "" and vt != "unknown":
+        nv = vt
+    if nk != ck or nv != cv:
+        m.globals_t[gi] = "dict[" + nk + ", " + nv + "]"
+        env.set(m.globals_n[gi], m.globals_t[gi])
+
+
 def refine_expr(m: IrMod, env: Env, n: Node) -> None:
     # 表达式侧的空 list 全局细化证据：
     #   * g.append(x) / g.insert(i, x) / g.extend(list[T])
@@ -393,7 +414,11 @@ def refine_stmts(m: IrMod, env: Env, stmts: list[Node]) -> None:
                         elif tg.kind == "BIN" and tg.head == "Subscript" and len(tg.kids) == 2:
                             base: Node = tg.kids[0]
                             if base.kind == "LEAF" and base.head[0:5] == "Name(":
-                                refine_gelem(m, env, gfind(m, head_args(base.head)), vt)
+                                gid: int = gfind(m, head_args(base.head))
+                                refine_gelem(m, env, gid, vt)
+                                if gid >= 0 and len(vt) > 0 and m.globals_t[gid][0:5] == "dict[":
+                                    ktd: str = expr_type(m, env, tg.kids[1])
+                                    refine_gdict(m, env, gid, ktd, vt)
                     refine_expr(m, env, st.groups[j].kids[0])
                     j += 1
             else:

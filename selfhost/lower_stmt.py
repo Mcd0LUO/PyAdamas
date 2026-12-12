@@ -440,6 +440,27 @@ def gen_augassign(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     tty: str = expr_type(m, env, tg)
     val: Node = grp(n, "value:")[0]
     vty: str = expr_type(m, env, val)
+    if ty_is_list_ty(tty) == 1:
+        # R56 covmod：list += / *= 是**原地**操作（stage0 stmt_assign.cpp：
+        # ListExtend / ListInplaceRepeat），不产生新值、不再赋值。
+        if tg.kind != "LEAF" or tg.head[0:5] != "Name(":
+            unsup("list augassign on non-name target")
+        if op == "+=":
+            if ty_is_list_ty(vty) == 0 and ty_is_tuple_ty(vty) == 0:
+                unsup("list augassign rhs " + vty)
+        elif op == "*=":
+            if vty != IR_INT and vty != IR_BOOL:
+                unsup("list augassign rhs " + vty)
+        else:
+            unsup("augassign on list: " + op)
+        cur0: int = gen_expr(m, f, env, tg)
+        rv0: int = gen_expr(m, f, env, val)
+        if op == "+=":
+            e_call_rt_void(m, f, "pa_list_extend", [cur0, rv0])
+        else:
+            rv0 = coerce(m, f, rv0, vty, IR_INT)
+            e_call_rt_void(m, f, "pa_list_inplace_repeat", [cur0, rv0])
+        return
     if tty == IR_STR:
         # R56 covmod：str += str / str *= int（stage0 stmt_assign.cpp 显式分派）。
         # 不可变，非原地；结果按「非 fresh」处理（rc_inc 后写回目标）。
