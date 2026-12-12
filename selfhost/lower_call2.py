@@ -3,6 +3,26 @@
 # 顺序契约：lower_call.py → lower_call2.py → lower_fill.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+
+def param_stored_list(pn: list[str], pt: list[str], body: list[Node]) -> list[int]:
+    # 被函数体写过的堆形参（形参序号）→ f.param_stored。
+    w: list[str] = []
+    written_names(body, w, 0)
+    wn: list[str] = []
+    written_names(body, wn, 1)
+    wa: list[str] = []
+    written_names(body, wa, 2)
+    out: list[int] = []
+    i: int = 0
+    while i < len(pn):
+        if is_heap(pt[i]) == 1:
+            stored: int = name_in_list(w, pn[i])
+            # list 形参只有「原地 +=/*=」时不算重绑定（stage0 不 retain）。
+            if (ty_is_list_ty(pt[i]) == 1 and name_in_list(wn, pn[i]) == 0 and
+                    name_in_list(wa, pn[i]) == 1):
+                stored = 0
+            if stored == 1:
+                out.append(i)
         i += 1
     return out
 

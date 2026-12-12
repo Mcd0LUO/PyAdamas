@@ -98,6 +98,127 @@ def gen_big_binop(m: IrMod, f: IrFn, env: Env, n: Node, op: str,
 
 
 # ── R56 covmod：序列重复/拼接、dict 合并、range 值域（stage0 expr_ops/builtin_seq）──
+def builtin_dict_ty(m: IrMod, env: Env, n: Node) -> str:
+    # R57 T-COV：内建 dict()/dict(d) 的静态结果类型（stage0 builtin dict）：
+    # 空实参在带注解期望时取注解类型，否则 dict[unknown, unknown]（同空 dict
+    # 字面量）；dict(d) 拷贝构造结果类型沿用实参 dict 类型。
+    db0: list[Node] = maybe_grp(n, "args:")
+    if len(db0) == 0:
+        if m.expect[0:5] == "dict[":
+            return m.expect
+        return "dict[unknown, unknown]"
+    if len(db0) != 1:
+        unsup("dict argument count")
+    dt0: str = expr_type(m, env, db0[0])
+    if ty_is_dict_ty(dt0) == 1:
+        return dt0
+    unsup("dict(" + dt0 + ")")
+    return ""
+
+
+def builtin_divmod_ty(m: IrMod, env: Env, n: Node) -> str:
+    # R57 T-COV：内建 divmod 的静态结果类型（任一实参 big → 两侧加宽到 big，
+    # 元组元素类型 big；否则 int/bool 域 → 同构 int 元组）。
+    dm0: list[Node] = maybe_grp(n, "args:")
+    if len(dm0) != 2:
+        unsup("divmod argument count")
+    dmt0: str = expr_type(m, env, dm0[0])
+    dmt1: str = expr_type(m, env, dm0[1])
+    if dmt0 == "big" or dmt1 == "big":
+        return "tuple[big, big]"
+    if (dmt0 == IR_INT or dmt0 == IR_BOOL) and (dmt1 == IR_INT or dmt1 == IR_BOOL):
+        return "tuple[int, int]"
+    unsup("divmod on " + dmt0 + "/" + dmt1)
+    return ""
+
+
+def gen_builtin_divmod(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    # R57 T-COV：内建 divmod(a, b)（stage0 builtin 的 -O0 形态）：两侧先求值、
+    # 再按 AST 类型加宽到 big（int 路径无 coerce），商/余各发一条 bin/pa_big_*，
+    # 结果 tuple.new 进临时栈（商/余本身不单独进临时栈，与 stage0 同）。
+    dd: list[Node] = maybe_grp(n, "args:")
+    if len(dd) != 2:
+        unsup("divmod argument count")
+    at: str = expr_type(m, env, dd[0])
+    bt: str = expr_type(m, env, dd[1])
+    if at == "big" or bt == "big":
+        # stage0 builtin divmod 的 -O0 序：每个操作数求值后**立即**加宽到 big
+        # （divmod(7, a) 的 const.int/pa_big_from_i64 在 load.global a 之前）。
+        a: int = gen_expr(m, f, env, dd[0])
+        a = coerce(m, f, a, at, "big")
+        b: int = gen_expr(m, f, env, dd[1])
+        b = coerce(m, f, b, bt, "big")
+        q: int = e_call_rt(m, f, "pa_big_floordiv", "big", [a, b])
+        r: int = e_call_rt(m, f, "pa_big_mod", "big", [a, b])
+        t: int = e_tuple_new(m, f, [q, r], "tuple[big, big]")
+        rc_temp_push(m, f, t)
+        return t
+    if (at != IR_INT and at != IR_BOOL) or (bt != IR_INT and bt != IR_BOOL):
+        unsup("divmod on " + at + "/" + bt)
+    a2: int = gen_expr(m, f, env, dd[0])
+    a2 = coerce(m, f, a2, at, IR_INT)
+    b2: int = gen_expr(m, f, env, dd[1])
+    b2 = coerce(m, f, b2, bt, IR_INT)
+    q2: int = e_bin(m, f, "floordiv", a2, b2)
+    r2: int = e_bin(m, f, "mod", a2, b2)
+    t2: int = e_tuple_new(m, f, [q2, r2], "tuple[int, int]")
+    rc_temp_push(m, f, t2)
+    return t2
+
+
+# R57 T-COV：内建类型对象的静态名字（type(x) 载荷 / isinstance 目标判定口径）。
+def ty_static_name(t: str) -> str:
+    if t == IR_INT:
+        return "int"
+    if t == IR_STR:
+        return "str"
+    if t == IR_FLOAT:
+        return "float"
+    if t == IR_BOOL:
+        return "bool"
+    if t == "bytes":
+        return "bytes"
+    if ty_is_list_ty(t) == 1:
+        return "list"
+    if ty_is_dict_ty(t) == 1:
+        return "dict"
+    if ty_is_tuple_ty(t) == 1:
+        return "tuple"
+    return ""
+
+
+def gen_builtin_isinstance(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    # R57 T-COV：内建 isinstance(x, T)（stage0 builtin_reflect 的 -O0 常量折叠）：
+    # 静态类型可判定时**不求值实参**，直接 const bool（与 stage0 -O0 逐字节同形）。
+    # 目标只认内建类型名；类目标走运行期 pa_is_instance_of，本子集未建模 → fail-closed。
+    ia: list[Node] = maybe_grp(n, "args:")
+    if len(ia) != 2:
+        unsup("isinstance argument count")
+    tn: Node = ia[1]
+    if tn.kind != "LEAF" or tn.head[0:5] != "Name(":
+        unsup("isinstance target shape")
+    nm: str = head_args(tn.head)
+    st: str = expr_type(m, env, ia[0])
+    tgt: str = ty_static_name(st)
+    hit: int = 0
+    if nm == "int":
+        if st == IR_BOOL:
+            hit = 1
+        elif tgt == "int":
+            hit = 1
+    elif nm == "bool" or nm == "str" or nm == "float" or nm == "bytes":
+        if tgt == nm:
+            hit = 1
+    elif nm == "list" or nm == "dict" or nm == "tuple":
+        if tgt == nm:
+            hit = 1
+    else:
+        unsup("isinstance target " + nm)
+    if tgt == "" and hit == 0:
+        unsup("isinstance of " + st)
+    return e_const_bool(m, f, hit)
+
+
 def ty_is_range_ty(t: str) -> int:
     if t == "range":
         return 1
@@ -436,6 +557,40 @@ def gen_compare(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     if len(n.labels) != 1 or len(n.kids) != 2:
         unsup("chained comparison")
     op: str = n.labels[0]
+    # R57 T-COV：type(expr) == T / != T 的常量折叠（stage0 -O0 实测形态）：
+    # 先求值 expr（值丢弃）→ const.str(expr 静态类型名) + mov ; type →
+    # const.str(目标类型名) + mov ; type → 比较结果按名字相等直接 const bool。
+    if op == "==" or op == "!=":
+        tc0: Node = n.kids[0]
+        tc1: Node = n.kids[1]
+        if tc0.kind != "CALL":
+            tc0 = n.kids[1]
+            tc1 = n.kids[0]
+        fkg: list[Node] = maybe_grp(tc0, "func:")
+        if (tc0.kind == "CALL" and len(fkg) == 1 and fkg[0].kind == "LEAF" and
+                fkg[0].head == "Name(type)" and tc1.kind == "LEAF" and
+                tc1.head[0:5] == "Name(" and head_args(tc1.head) != "type"):
+            targ: list[Node] = maybe_grp(tc0, "args:")
+            if len(targ) != 1:
+                unsup("type argument count")
+            gen_expr(m, f, env, targ[0])
+            stt: str = expr_type(m, env, targ[0])
+            snt: str = ty_static_name(stt)
+            if snt == "":
+                unsup("type() of " + stt)
+            nmt: str = head_args(tc1.head)
+            if nmt != "int" and nmt != "str" and nmt != "float" and nmt != "bool" and nmt != "bytes" and nmt != "list" and nmt != "dict" and nmt != "tuple":
+                unsup("type() comparison with " + nmt)
+            e1: int = e_const_str(m, f, intern_str(m, snt))
+            fn_def(m, f, "type", "mov " + vs(e1))
+            e2: int = e_const_str(m, f, intern_str(m, nmt))
+            fn_def(m, f, "type", "mov " + vs(e2))
+            eqv: int = 0
+            if snt == nmt:
+                eqv = 1
+            if op == "!=":
+                eqv = 1 - eqv
+            return e_const_bool(m, f, eqv)
     kind: str = ""
     if op == "<":
         kind = "lt"
@@ -465,6 +620,13 @@ def gen_compare(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         a0: int = gen_expr(m, f, env, n.kids[0])
         b0: int = gen_expr(m, f, env, n.kids[1])
         return e_cmp(m, f, kind, a0, b0)
+    # R57 T-COV：bytes 比较（stage0 IR 同为 cmp.*，后端走 pa_bytes_eq/cmp）。
+    if lt == "bytes" or rt == "bytes":
+        if lt != "bytes" or rt != "bytes":
+            unsup("comparison bytes with " + lt + "/" + rt)
+        ab0: int = gen_expr(m, f, env, n.kids[0])
+        bb0: int = gen_expr(m, f, env, n.kids[1])
+        return e_cmp(m, f, kind, ab0, bb0)
     if lt == "big" or rt == "big":
         return gen_big_compare(m, f, env, n, kind, lt, rt)
     if lt == "unknown" or rt == "unknown":

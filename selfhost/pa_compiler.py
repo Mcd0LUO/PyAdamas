@@ -1,11 +1,3 @@
-    # ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-    # 本文件：pa_compiler.py —— selfhost/pa_compiler.py 第 3/3 段（原行 1445-2592，按原行序纯文本切片，无逻辑改动）。
-    # 顺序契约：pc_base.py → pc_native.py → pa_compiler.py（编译器拼合层的驱动尾段）（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-    # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
-    # ── R43-SPLIT-HEADER 结束 ──
-    def gen_open(self, ctx: Ctx, args: list[Node], kws: list[str], kwv: list[Node]) -> str:
-        # open(path[, mode][, encoding=...][, newline=...][, errors=...])：
-        # mode 走 pa_file_open 的 str 参数；encoding 只接受 utf-8（runtime 默认）、
         # newline 映射成 runtime 的 0/1/2/3/4 枚举、errors 只接受 strict。
         if len(args) < 1 or len(args) > 2:
             unsup("open() takes 1..2 positional arguments")
