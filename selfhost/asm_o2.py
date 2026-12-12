@@ -689,6 +689,11 @@ def o2_assign_global_vregs(m: Module, f: Func) -> None:
                 rest.append(pool[k])
                 k += 1
             pool = rest
+    # ── caller-saved 变量池（stage0 PYADAMAS_RA_CALLER；默认关，见 asm_o2_ra.py）──
+    # callee-saved 池排满后，单定义 int/bool 跨块 vreg 若整条活跃区段的每条路径
+    # 都没有写 %r11 的指令，就放 %r11（caller-saved 变量池）而不落栈。
+    # 门控在 ra_caller_assign 内部（ra_caller_on 懒读 PYADAMAS_RA_CALLER；默认关）。
+    ra_caller_assign(f, cand_v, ci)
     f.o2_block_pool = pool
     if nxt != f.n_saved:
         f.n_saved = nxt

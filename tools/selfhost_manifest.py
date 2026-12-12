@@ -29,6 +29,9 @@ GROUPS = collections.OrderedDict([
     ("typecheck", ["typecheck.py", "tc_decl.py", "tc_stmt.py", "tc_expr.py", "tc_main.py"]),
     ("asm", ["asm_parse_meta.py", "asm_parse.py", "asm_sort.py", "asm_emit_fixed.py", "asm_analysis.py",
              "asm_o2a.py", "asm_o2.py",
+             # R64 M4 caller-saved 子轨：-O2 caller-saved 变量池（stage0 backend/regalloc_temp.cpp
+             # 的 must-clean 破坏分析 + %r11 分配；PYADAMAS_RA_CALLER 门控，默认关）。
+             "asm_o2_ra.py",
              # R62 M4 devirt 子轨：-O2 守卫直调/叶子内联（stage0 backend/vcall_inline.cpp）
              "asm_o2_devirt.py",
              # R62 M4 下标子轨：-O2 checked 下标 get/set + str 下标内联快路径
