@@ -82,7 +82,9 @@ POST_SPLIT_EDITS = {
                      "R59 T-SPEED: pc 组新增 pc_irfast.py（canonical 路径 IR 文本快加载 + 源文本快扫；compile_canonical 改调、保留 PC_IRFAST_ON=0 旧路径）",
                      "R59 m4-parity fix: irf_load_module 补 type_tags/ASM_TYPE_TAGS 进程内交接"
                      "（快加载路径绕过 asm.parse_ir 会让 lang_gaps 的 ptag 发射静默失效）",
-                     "ee14c5e900304080"),
+                     "R61 M2: compile_canonical 在 lower 前按 OPT_CFG[3] 设置 lowering 档位"
+                     "（--opt=pipe/--opt-level=N 隐含 -O2 lowering；--lower-opt=N 调试口）",
+                     "d9a2a44fb09d524a"),
     # R45 gateway：lower 组新增 lower_native.py 段（native 模块成员表 + import/
     # from-import 降级），并接入 lower_mod/lower_expr/lower_call。
     # R46 pymod：lower 组新增 lower_pymod.py 段（纯 Python stdlib 源模块编译管线：
@@ -191,7 +193,10 @@ POST_SPLIT_EDITS = {
                "物化与结果类型按 list[unknown] 定型（gen_enumerate_call/gen_reversed_call 用 "
                "zip_seq_lower 口径；builtin_misc_ty 的 enumerate/reversed 同上），修 "
                "builtin_enumerate canonical IR 差",
-               "c698a9440acf8961"),
+               "R61 M2: lowering -O 档位（LOWER_CFG + 三处 unchecked 标记/for 元素装载"
+               "body_load_first、min/max int 列表 AVX2 归约、str_iadd 后置精化；"
+               "对应 stage0 lower opt_level>=1/2 分支）",
+               "49a6b9ac33eda3b7"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -269,7 +274,9 @@ POST_SPLIT_EDITS = {
              "R60 cov-loop: pa_zipn_list/pa_list_reversed rt 注册 + unknown-index vreg 判据"
              "精确化（嵌套容器元素 unknown 不再误留索引；助手落 asm_sort.py，与 cov-set 的 "
              "gen_un_not_heap 同段）",
-             "0c60651b585b5e3b"),
+             "R61 M2: pa_list_min_i64/pa_list_max_i64（min/max AVX2 归约）与"
+             "pa_str_iadd_slot（str 原地追加）普通 ABI 注册",
+             "ef2135cfa4e2fcf3"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

@@ -535,6 +535,19 @@ def gen_minmax_single(m: IrMod, f: IrFn, env: Env, n: Node, is_min: int,
         conv_ty = seq_ty
     if conv_ty[0:5] != "list[":
         unsup("min/max iterable " + conv_ty)
+    # R61 M2：stage0 aggregate.cpp 的 -O2 SIMD 归约分支（opt_level>=2）：int/bool
+    # 列表的 min/max 直接调运行期 AVX2 归约（float/str 仍走标量以保 NaN/内容
+    # 比较语义；dict/set/range 在 stage0 不物化成 list、不走这条路）。位置与
+    # stage0 同：求值（bytes/str 物化）之后、标量循环的槽/块分配之前。
+    if (lower_opt_level() >= 2 and (ty_is_list_ty(seq_ty) == 1 or seq_ty == "bytes")
+            and (se[0] == IR_INT or se[0] == IR_BOOL)
+            and (acc_ty == IR_INT or acc_ty == IR_BOOL)):
+        sym_mm: str = "pa_list_min_i64"
+        if is_min == 0:
+            sym_mm = "pa_list_max_i64"
+        return e_call_rt(m, f, sym_mm, acc_ty, [seq])
+    # R61 M2：标量回路的元素装载在 -O2 免边界检查（stage0 aggregate.cpp elem_at）。
+    unchk: int = opt_seq_unchk(seq_ty, conv_ty)
     seq_slot: int = fn_slot_new(f, conv_ty)
     store_gen_slot(m, f, seq_slot, seq, conv_ty)
     nv: int = e_len(m, f, seq)
@@ -557,7 +570,7 @@ def gen_minmax_single(m: IrMod, f: IrFn, env: Env, n: Node, is_min: int,
     fn_switch(f, nonempty)
     z2: int = e_const_int(m, f, 0)
     sv1: int = e_load_slot(m, f, seq_slot, conv_ty)
-    first0: int = e_index_get(m, f, sv1, z2, elem_ty)
+    first0: int = e_index_get_opt(m, f, sv1, z2, elem_ty, unchk)
     first: int = coerce(m, f, first0, elem_ty, acc_ty)
     store_gen_slot(m, f, best, first, acc_ty)
     idx_slot: int = fn_slot_new(f, IR_INT)
@@ -576,7 +589,7 @@ def gen_minmax_single(m: IrMod, f: IrFn, env: Env, n: Node, is_min: int,
     fn_switch(f, body)
     iv: int = e_load_slot(m, f, idx_slot, IR_INT)
     sv2: int = e_load_slot(m, f, seq_slot, conv_ty)
-    ev: int = e_index_get(m, f, sv2, iv, elem_ty)
+    ev: int = e_index_get_opt(m, f, sv2, iv, elem_ty, unchk)
     evc: int = coerce(m, f, ev, elem_ty, acc_ty)
     cur: int = e_load_slot(m, f, best, acc_ty)
     take: int = minmax_cmp(m, f, is_min, evc, cur, acc_ty)

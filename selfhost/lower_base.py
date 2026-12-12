@@ -34,6 +34,21 @@ IR_NONE: str = "None"
 IR_FILE: str = "file"
 IR_EXC: str = "Exception"   # G15：扁平异常值（except 绑定槽的 IR 类型名）
 
+# ── R61 M2：lowering 的 -O 档位（stage0 LowerOptions.opt_level）──
+# stage0 lowering 按 opt_level 分档：>=1 有独立分支（for 元素/range(len(a)) 的
+# unchecked 下标标记、min/max/any/all/print 序列元素免边界检查出口），>=2 另有
+# 默认开启的 lower 期精化（borrow_opt 借用细化、str_iadd 原地追加、list 后缀…）。
+# pa canonical 路径默认 0（与 stage0 `ir -O0` 逐字节，零回归口径）；pa_compiler
+# 在 --opt=pipe / --opt-level=N / --lower-opt=N 时把档位写进 OPT_CFG[3]，
+# compile_canonical 在 lower 之前调用 lower_set_opt_level 生效。
+LOWER_CFG: list[int] = [0]   # [opt_level]
+
+def lower_set_opt_level(n: int) -> None:
+    LOWER_CFG[0] = n
+
+def lower_opt_level() -> int:
+    return LOWER_CFG[0]
+
 # G15：内建异常族的 IR 类型名。pyadamas 的异常值在 IR 里是堆类型，类型名就是
 # 异常类名（stage0 def_heap(mk_exception(name))）；except 绑定槽统一是
 # "Exception"（扁平异常值）。这里只列本子集支持的、raise/except 会出现的名字。

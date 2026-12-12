@@ -1097,6 +1097,16 @@ def lower_module_ir(mod: Node, srcpath: str) -> str:
         if grf + 1 >= 0 and grf + 1 < len(GEN_FUNC_POOL):
             GEN_FUNC_POOL[grf + 1] = 2
         i += 1
+    # R61 M2：-O2 lowering 后置精化（stage0 finalize_borrow_slots 的
+    # str_iadd_refine；borrow_opt/list_suffix/join_own 未移植，见 R61 负结论）。
+    # stage0 只对「可挂起函数之外」的函数跑该遍（gen.cpp 的 resume 体只做
+    # release_slots），这里按 is_coro==0 同口径；入口 __pa_main 也跑。
+    if lower_opt_level() >= 2:
+        i = 0
+        while i < len(m.funcs):
+            if m.funcs[i].is_coro == 0:
+                str_iadd_refine_fn(m.funcs[i])
+            i += 1
     # R55 cover2：零开销 finally 早退的 fin.early 块挪到函数末尾并重编块下标。
     # 注意：stage0 只在 compile_function_body 里重排，入口 __pa_main **不重排**
     # （lower.cpp run() 没有 relocate 调用）→ 模块级 try/finally 的块留在原位。
