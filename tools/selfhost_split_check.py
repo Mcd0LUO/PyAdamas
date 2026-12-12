@@ -317,7 +317,7 @@ POST_SPLIT_EDITS = {
              "普通 ABI 直调与 pa_float_is_integer/pa_float_hex/pa_float_as_integer_ratio 的 f1 编组；"
              "pa_dict_get_opt 的 strdict 快入口；DictTryGet 在 -O0 setdefault 形态下的值出口槽反推"
              "（asm_sort 段）",
-             "R61 M4（docs/arch/137-r61-m4-ra.md）：-O2 后端发射形态移植 —— 新增 asm_o2a.py/asm_o2.py 两段"
+             "R61 M4（docs/arch/140-r61-m4-ra.md）：-O2 后端发射形态移植 —— 新增 asm_o2a.py/asm_o2.py 两段"
              "（入口别名 entry_ref/序言清零消除 slots_needing_zero/块布局省跳 next_block_is/\n"
              "-O2 相邻融合 fuse_*/global_imm_/跨块 vreg 提升 assign_global_vreg_regs/块内临时寄存器"
              "assign_block_temp_regs）；asm_func/asm_emit/asm_emit_alu/asm/asm_analysis/asm_parse_meta "
