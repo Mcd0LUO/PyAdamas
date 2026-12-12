@@ -142,7 +142,7 @@ POST_SPLIT_EDITS = {
                "body 降级后帧槽二次校验",
                 "R59 B07 async: asyncio 模块成员表（call_asyncio 全表 + from-import 绑定类型）；async 方法（prescan 双函数槽/vtable 指向创建包装/compile_coro_pair 共用状态机）；await 放宽到 coroutine/task/future（gen.sent 堆结果进临时栈）；Task/Future done/cancel/cancelled 方法；is_heap 收 task[T]/future[T]/asyncio.*",
                "R59 T-COV cov-unk: unknown 值域（len→pa_any_len、未知函数值动态调用、混合字面量 list[unknown]、list[unknown] 下标/in、裸容器注解洞按调用点填、unknown 形参/返回推断）",
-               "10afd6ddcc5f1acf"),
+               "d84f46b640c17480"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -187,7 +187,7 @@ POST_SPLIT_EDITS = {
             "与 gen.await/gen.rethrow/gen.done 同口径）",
              "R59 B07 async: asyncio 模块成员表/Task·Future 方法集的 rt 注册（pa_asyncio_gather/create_task/wait_fd/pa_asyncio_task_done 等普通 ABI）+ pa_queue_new i1 实参截断 + pa_timeout_new(f1)/pa_asyncio_wait_for(i1f1) 浮点编组（gen_async_special_rt 移入 asm_func.py 尾，保持段 <=1200）",
             "R59 T-COV cov-unk: pa_any_len/pa_list_index/pa_list_contains/pa_any_contains rt 注册、pa_any_from_f64 的 GenRtF1 编组、IR 形参切分按括号深度（函数值形参）、rt_raw_ret 移入 asm_func 段",
-             "d84f46b640c17480"),
+             "10afd6ddcc5f1acf"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环
