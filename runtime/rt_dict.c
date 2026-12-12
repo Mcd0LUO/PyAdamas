@@ -580,17 +580,20 @@ void pa_dict_set(PyAdamasDict* d, int64_t key, int64_t val) {
         d->entries[e].val = val;
         return;
     }
-    // 索引按 2/3 装载（墓碑也计入），超了就重建；存活项本身超了才扩容。
+    // 索引按 2/3 装载（含墓碑）重建。活键过半时一并扩容，否则原地清墓碑。
+    // 否则活键贴近 2/3 的滑窗（如 5460/8192）每次插删都要重建整张表。
     if ((d->len + d->itomb + 1) * 3 >= d->icap * 2) {
+        int64_t nic = d->icap;
         if ((d->len + 1) * 3 >= d->icap * 2) {
             /* 小表一次跳到 64：16 项关键字字典（词频负载的稳态形状）的装载率
                从 0.5 降到 0.25 —— 词频负载实测探测次数均值 2.0 → 1.2（每次命中
                少走一遍 11 条指令的探测体）。池复用后稳态就是 64，索引表 256B。 */
-            int64_t nic = d->icap * 2 < 64 ? 64 : d->icap * 2;
-            dict_reindex(d, nic);
-        } else {
-            dict_reindex(d, d->icap);
+            nic = d->icap * 2 < 64 ? 64 : d->icap * 2;
+        } else if (d->len * 2 >= d->icap) {
+            /* 墓碑触发且存活项过半：原地清墓碑腾不出足够余量，一并翻倍。 */
+            nic = d->icap * 2;
         }
+        dict_reindex(d, nic);
         place = dict_place_slot(d, h);
     }
     d->version++;   /* 新键插入：键集合变了 */

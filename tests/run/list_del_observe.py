@@ -56,3 +56,24 @@ print("ints", len(ints), ints)
 floats: list[float] = [1.5, 2.5]
 floats.clear()
 print("floats", len(floats), floats)
+
+# --- expect ---
+# del 1 2
+# after del 2
+# del 3 0
+# del 2 0
+# after clear 0
+# app del 1 0
+# app after clear 1
+# app del 2 0
+# app final 0
+# grow del 3 0
+# grow del 2 1
+# grow del 1 2
+# grow after clear 3
+# grow del 11 0
+# grow del 12 0
+# grow del 13 0
+# grow final 0
+# ints 0 []
+# floats 0 []

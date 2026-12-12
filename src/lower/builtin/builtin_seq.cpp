@@ -262,6 +262,24 @@ VReg Lowerer::lower_builtin_seq(const std::string& name, Call& c) {
         Expr* key_expr = nullptr;
         for (auto& kw : c.keywords)
             if (kw.arg == "key") key_expr = kw.value.get();
+        bool reverse = false;
+        if (name == "sorted") {
+            for (auto& kw : c.keywords) {
+                if (kw.arg == "key") continue;
+                if (kw.arg != "reverse") {
+                    err(kw.value->line, kw.value->col,
+                        pa_format("sorted() does not support the '{}' argument", kw.arg));
+                    return const_none();
+                }
+                auto cv = as_const(kw.value.get());
+                if (!cv) {
+                    err(kw.value->line, kw.value->col,
+                        "sorted() 'reverse' must be a literal True/False");
+                    return const_none();
+                }
+                reverse = cv->i != 0;
+            }
+        }
 
         // big 元素已支持：排序描述符里用 'b'，运行时 pa_big_cmp 按值比。
         VReg l;
@@ -271,7 +289,9 @@ VReg Lowerer::lower_builtin_seq(const std::string& name, Call& c) {
             Inst in2;
             in2.op = IrOp::CallRt;
             in2.imm = static_cast<int64_t>(RtFn::ListSortedBy);
-            in2.args = {x, keys, const_int(sort_kind(kret)), const_str(sort_desc(kret))};
+            // 负数 ~kind 表示按键降序；相等键仍按原下标升序。
+            int kind = sort_kind(kret);
+            in2.args = {x, keys, const_int(reverse ? ~kind : kind), const_str(sort_desc(kret))};
             in2.ty = ty;
             l = def(ty, std::move(in2));
             push_temp(l);
@@ -289,25 +309,7 @@ VReg Lowerer::lower_builtin_seq(const std::string& name, Call& c) {
             l = def(ty, std::move(in));
             push_temp(l);
         }
-        // sorted(xs, reverse=True)：排完整体反转。reverse 只接受字面量，
-        // 运行时的 bool 要单独做分支，这里先不做。
-        if (name == "sorted") {
-            for (auto& kw : c.keywords) {
-                if (kw.arg == "key") continue;
-                if (kw.arg != "reverse") {
-                    err(kw.value->line, kw.value->col,
-                        pa_format("sorted() does not support the '{}' argument", kw.arg));
-                    return const_none();
-                }
-                auto cv = as_const(kw.value.get());
-                if (!cv) {
-                    err(kw.value->line, kw.value->col,
-                        "sorted() 'reverse' must be a literal True/False");
-                    return const_none();
-                }
-                if (cv->i != 0) call_void(RtFn::ListReverse, {l});
-            }
-        }
+        if (reverse && !key_expr) call_void(RtFn::ListReverse, {l});
         return l;
     }
 

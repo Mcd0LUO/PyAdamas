@@ -7,6 +7,11 @@
 # 列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+        return -1
+    av: int = gen_expr(m, f, env, an)
+    rv: int = e_call_rt(m, f, fn, IR_STR, [av])
+    rc_temp_push_borrowed(m, f, rv)
+    return rv
 # ── R60 T-COV B04：itertools 原生成员（stage0 src/lower/module/import_native_iter.cpp）──
 # stage0 口径：itertools 是 ModuleKind::NativePython（原生成员由 lower_itertools 直调
 # rt，扩展层 stdlib/itertools.py 的函数走模块编译管线）。本段：

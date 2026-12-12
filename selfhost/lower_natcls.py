@@ -583,7 +583,9 @@ def natcls_ctor_deque(m: IrMod, f: IrFn, env: Env, n: Node, sym: str, ret: str) 
     # stage0 import_stdlib_coll.cpp：maxlen const 0 先发；kwargs maxlen 覆盖；
     # 2 个位置实参时第 2 个是 maxlen；再求 iterable（str 先转字符 list）；
     # 有 iterable → pa_deque_from_list(items, maxlen)，否则 pa_deque_new(maxlen)。
-    maxlen: int = e_const_int(m, f, 0)
+    # R64 runtime 补丁：stage0 import_stdlib_coll.cpp 改用 INT64_MIN 表示「省略 maxlen」
+    #（显式 maxlen=0 是零容量，必须区分）；rt_deque.c 同口径。
+    maxlen: int = e_const_int(m, f, 0 - 9223372036854775807 - 1)
     ig: int = 0
     while ig < len(n.groups):
         gl: str = n.groups[ig].label
@@ -1193,8 +1195,3 @@ def natcls_str_conv_gen(m: IrMod, f: IrFn, env: Env, an: Node, ty: str) -> int:
     # pa_path_str；-1 = 不是原生类（回落既有分支）。
     fn: str = natcls_str_conv_fn(natcls_strip_opt(ty))
     if fn == "":
-        return -1
-    av: int = gen_expr(m, f, env, an)
-    rv: int = e_call_rt(m, f, fn, IR_STR, [av])
-    rc_temp_push_borrowed(m, f, rv)
-    return rv

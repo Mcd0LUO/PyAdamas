@@ -5,7 +5,7 @@
 #   1) asm --target=win64 经 mingw as 汇编成 COFF；
 #   2) build --target=win64 -c 产 COFF 对象；
 #   3) build --target=win64 链接出 PE32+ .exe（全运行期静态库；缺库时回退 rt_win_min）；
-#   4) 有 wine 时实际运行 12 个基础用例（含 dict/异常/f-string/JSON/bytes），stdout 与测试文件 `# --- expect ---` 逐字节比对；
+#   4) 有 wine 时运行基础用例及文本 I/O、日期与动态值回归，stdout 与 `# --- expect ---` 逐字节比对；
 #   5) 缺运行期对象时链接必须明确报错（不能静默产 ELF）。
 # 需要 x86_64-w64-mingw32-gcc/-as；缺失时 SKIP（exit 0，不阻塞本机闸门）。
 set -u
@@ -61,6 +61,7 @@ file "$TMP/hello.exe" | grep -q 'PE32+' || { echo "FAIL: 链接产物不是 PE32
 
 # 4) Wine 实跑：stdout 与 expect 段逐字节比对（无 wine 则跳过运行，只验证链接）
 RUN_CASES="01_basics.py 02_control.py 05_strings.py 07_coerce.py 10_rc.py 14_dict.py 22_exception.py 33_builtins.py 36_fstring.py 43_indexing.py 53_json.py 63_bytes.py"
+RUN_CASES+=" file_position_unicode.py time_parse_fields.py dynamic_print_values.py"
 run_n=0
 if command -v wine >/dev/null 2>&1; then
     for c in $RUN_CASES; do
@@ -70,7 +71,7 @@ if command -v wine >/dev/null 2>&1; then
             echo "FAIL: win64 构建 $c"; tail -5 "$TMP/r.err"; exit 1
         fi
         sed -n '/^# --- expect ---$/,$p' "$src" | tail -n +2 | sed 's/^# //' > "$TMP/${c%.py}.exp"
-        if ! WINEDEBUG=-all wine "$exe" > "$TMP/${c%.py}.out" 2>/dev/null; then
+        if ! (cd "$TMP" && WINEDEBUG=-all wine "$exe") > "$TMP/${c%.py}.out" 2>/dev/null; then
             echo "FAIL: wine 运行 $c 失败"; exit 1
         fi
         if ! diff -q "$TMP/${c%.py}.exp" "$TMP/${c%.py}.out" >/dev/null; then

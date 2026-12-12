@@ -1,4 +1,7 @@
 // rt_str.c —— 字符串与字符串方法
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE 1 /* memmem */
+#endif
 #include "rt_internal.h"
 
 /* ── 短串内联拷贝 / 比较 ────────────────────────────────────────
@@ -584,6 +587,10 @@ typedef struct {
     int64_t count;    /* entries[0..count) 有效：码点 [0,count) 的起始字节偏移 */
     int64_t hint_cp;  /* 上次线性扫描到达的码点（<0 = 无） */
     int64_t hint_off; /* 该码点的起始字节偏移 */
+    /* 索引推进（按 str_seq_len 走）与「pub = 非续字节数」的定义是否一致。
+       合法 UTF-8 恒为 0；含非法序列时置 1（只影响能否复用增量数前缀的快路，
+       见 cp_index_from；数值语义仍走原来的从头计数）。 */
+    int64_t irregular;
     int32_t entries[];
 } StrCpIndex;
 
@@ -634,6 +641,7 @@ static StrCpIndex* str_cp_index_ensure(PyAdamasStr* s, int64_t cp) {
         ix->count = 0;
         ix->hint_cp = -1;
         ix->hint_off = 0;
+        ix->irregular = 0;
         s->hash = (int64_t)(uintptr_t)ix;
     }
     if (cp < ix->count) return ix;
@@ -663,7 +671,20 @@ static StrCpIndex* str_cp_index_ensure(PyAdamasStr* s, int64_t cp) {
     }
     while (k <= cp) {
         ix->entries[k++] = (int32_t)off;
-        if (off < s->len) off += str_seq_len((unsigned char)s->data[off]);
+        if (off < s->len) {
+            unsigned char b = (unsigned char)s->data[off];
+            const int n = str_seq_len(b);
+            /* 每个条目必须正好是「第 k 个非续字节」：起点是续字节，或
+               seq_len 跨过了别的非续字节，都说明与 pub 的计数口径不一致。 */
+            if ((b & 0xC0) == 0x80) ix->irregular = 1;
+            for (int t = 1; t < n && off + t < s->len; ++t) {
+                if (((unsigned char)s->data[off + t] & 0xC0) != 0x80) {
+                    ix->irregular = 1;
+                    break;
+                }
+            }
+            off += n;
+        }
     }
     ix->count = k;
     return ix;
@@ -1709,6 +1730,17 @@ int64_t pa_find_bytes(const char* base, int64_t n, const char* pat, int64_t m,
     if (m <= 0) return from <= n ? from : -1;
     if (from < 0) from = 0;
     int64_t last = n - m;
+    if (from > last) return -1;
+#if defined(__linux__)
+    /* 长模式的重复前缀会让逐字节 memcmp 退化到 O(nm)。先保留首字节
+       快速排除，再用 libc 的长模式搜索（显式长度，支持内嵌 NUL）。 */
+    if (m >= 256) {
+        const char* first = memchr(base + from, pat[0], (size_t)(last - from + 1));
+        if (!first) return -1;
+        const char* hit = memmem(first, (size_t)(n - (first - base)), pat, (size_t)m);
+        return hit ? (int64_t)(hit - base) : -1;
+    }
+#endif
     int64_t i = from;
     while (i <= last) {
         const char* hit = (const char*)memchr(base + i, pat[0], (size_t)(last - i + 1));
@@ -1726,6 +1758,20 @@ static int64_t cp_index_of(const PyAdamasStr* s, int64_t off) {
     return str_count_cp(s->data, off);
 }
 
+/* 已知命中 off >= bstart，且 start 是 bstart 处的码点下标：只数 [bstart, off)
+   的非续字节，避免每次命中都从串首重数（P2 的 find_utf 二次退化）。
+   非法 UTF-8 下索引的推进与 pub 的计数口径可能不一致，这类串（irregular）
+   或索引未建到 start 时退回从头计数，数值语义与旧实现完全一致。 */
+static int64_t cp_index_from(PyAdamasStr* s, int64_t start, int64_t bstart,
+                             int64_t off) {
+    if (s->pub == s->len) return off;  /* 全 ASCII：码点下标 == 字节偏移 */
+    StrCpIndex* ix = str_cp_index_ensure(s, start);
+    if (ix && !ix->irregular && ix->count > start &&
+        (int64_t)ix->entries[start] == bstart)
+        return start + str_count_cp(s->data + bstart, off - bstart);
+    return str_count_cp(s->data, off);
+}
+
 /* find/rfind 的 start/end 按 CPython 是码点下标：先夹到 [0, pub]，再换算
    成字节偏移去匹配；匹配到的字节下标再换算回码点下标返回。 */
 static int64_t sm_find_from(PyAdamasStr* s, PyAdamasStr* sub, int64_t start, int64_t end) {
@@ -1740,7 +1786,7 @@ static int64_t sm_find_from(PyAdamasStr* s, PyAdamasStr* sub, int64_t start, int
     int64_t bend = str_cp_to_byte(s, end);
     int64_t hit = pa_find_bytes(s->data, bend, sub->data, sub->len, bstart);
     if (hit < 0) return -1;
-    return cp_index_of(s, hit);
+    return cp_index_from(s, start, bstart, hit);
 }
 
 /* 单遍 capwords：不建中间词表，直接写进一个输出字符串。
@@ -2151,7 +2197,11 @@ int64_t pa_str_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_
             }
             if (width <= s->pub) return (int64_t)str_new(s->data, s->len);
             int64_t pad = width - s->pub;
-            int64_t left = op == 18 ? 0 : op == 19 ? pad : pad / 2;
+            /* center：CPython 是 left = pad/2 + (pad & width & 1)，宽度与余量
+               都为奇数时多出的一个补在左侧（"中文".center(3,"·") == "·中文"）。 */
+            int64_t left = op == 18 ? 0
+                          : op == 19 ? pad
+                          : pad / 2 + (pad & width & 1);
             int64_t right = pad - left;
             PyAdamasStr* out = str_alloc_raw(s->len + (int64_t)(left + right) * flen);
             char* p = (char*)out->data;
@@ -2230,7 +2280,10 @@ int64_t pa_str_method(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1, int64_
                     }
                 } else {
                     buf[o++] = (char)ch;
-                    if ((ch & 0xC0) != 0x80) ++col;  /* 续字节不推进列 */
+                    if (ch == '\n' || ch == '\r')
+                        col = 0;  /* 换行后列号归零（与 CPython 一致） */
+                    else if ((ch & 0xC0) != 0x80)
+                        ++col;  /* 续字节不推进列 */
                 }
             }
             PyAdamasStr* out = str_alloc_raw(o);

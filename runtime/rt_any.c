@@ -798,6 +798,14 @@ int64_t pa_any_cmp(int64_t op, int64_t a, int64_t b, int64_t desc_a, int64_t des
         eq = c == 0;
         lt = c == -1;
         gt = c == 1;
+    } else if (x.kind == ANY_INT && y.kind == ANY_INT) {
+        /* 两个 int 必须按 int64 精确比较：原来统一升 double，2^53 以上的
+           低位会丢（9007199254740992 与 9007199254740993 被比成相等，
+           `==` 为真、`<` 为假，R63 审计 149 的 precision）。int/float
+           混比仍走下面的 double 提升（docs/language.md §比较）。 */
+        eq = x.i == y.i;
+        lt = x.i < y.i;
+        gt = x.i > y.i;
     } else if (x_num && y_num) {
         double da = x.kind == ANY_FLOAT ? x.f : (double)x.i;
         double db = y.kind == ANY_FLOAT ? y.f : (double)y.i;
@@ -1172,6 +1180,12 @@ int64_t pa_any_cmp_t(int64_t op, int64_t a, int64_t tag_a,
         eq = c == 0;
         lt = c == -1;
         gt = c == 1;
+    } else if (x.kind == ANY_INT && y.kind == ANY_INT) {
+        /* 与 pa_any_cmp 同口径：两个 int 精确比较，不经过 double，
+           int/float 混比保持 double 提升语义。 */
+        eq = x.i == y.i;
+        lt = x.i < y.i;
+        gt = x.i > y.i;
     } else if (x_num && y_num) {
         double da = x.kind == ANY_FLOAT ? x.f : (double)x.i;
         double db = y.kind == ANY_FLOAT ? y.f : (double)y.i;

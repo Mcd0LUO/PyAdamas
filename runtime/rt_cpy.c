@@ -27,7 +27,25 @@ int64_t pa_cpy_call(PyAdamasStr* module, PyAdamasStr* attr, PyAdamasList* args,
     pa_raise_c("OSError", "cpybridge: Windows support is not implemented yet");
     return 0;
 }
-void pa_print_cpy_value(int64_t v) { pa_print_i64(v); }
+/* Win64 没有 CPython 桥（pa_cpy_call 见上），但 unknown 域里的 float 盒、
+   列表、字典仍会由动态装箱 / JSON 产生，并经 pa_print_any /
+   pa_print_any_repr 走到这里。P2 审计 C 项：原来直接 pa_print_i64，会把
+   double 位模式或容器指针打成整数。这里复用现成的**非桥**格式化路径：
+   顶层 float 走 pa_print_f64（与 Linux 分支同一条 format_double），
+   容器走 rt_str.c 的 pa_repr_any（字符串带引号、嵌套递归，与 Linux
+   cpy_repr 同口径）。不移植桥，也不另写一套 repr。 */
+void pa_print_cpy_value(int64_t v) {
+    PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)((uint64_t)v - (uint64_t)PYADAMAS_RC_HDR);
+    if (h->kind == PYADAMAS_RC_CPYFLOAT) {
+        double d;
+        memcpy(&d, (void*)(uintptr_t)v, sizeof d);
+        pa_print_f64(d);
+        return;
+    }
+    PyAdamasStr* s = pa_repr_any(v);
+    pa_print_str(s);
+    pa_rc_dec(s);
+}
 
 #else
 

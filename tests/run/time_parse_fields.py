@@ -13,6 +13,7 @@ cases: list[tuple[str, str]] = [
     ("2024-12-31", "%Y-%m-%d"),
     ("1970-01-01", "%Y-%m-%d"),
     ("2020-01", "%Y-%m"),
+    ("07:09", "%H:%M"),
 ]
 for s, fmt in cases:
     t = time.strptime(s, fmt)
@@ -62,6 +63,7 @@ for fmt in fmts:
 # 2024 12 31 0 0 0 1 366 -1
 # 1970 1 1 0 0 0 3 1 -1
 # 2020 1 1 0 0 0 2 1 -1
+# 1900 1 1 7 9 0 0 1 -1
 # err unconverted data remains: x
 # err unconverted data remains: 5
 # err unconverted data remains: 0

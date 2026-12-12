@@ -1209,8 +1209,33 @@ void pa_list_set(PyAdamasList* l, int64_t i, int64_t v, int64_t heap) {
 void pa_list_set_len(PyAdamasList* l, int64_t n) {
     if (n < 0 || n > l->len) panic_c("invalid list length");
     int kind = l->elem_kind == 3 ? 2 : list_own_kind(l->elem_kind);
-    for (int64_t i = n; i < l->len; ++i) pa_own_dec(kind, l->data[i]);
+    int64_t old = l->len;
+    int64_t drop = old - n;
+    if (drop <= 0) return;
+    /* R63：先摘后释放。被截掉的尾巴先复制到独立快照，再把新长度发布出去；
+       之后才逐个 dec。这样 __del__ 里 append/clear 改写的是 l->data，
+       不会覆盖还在待释放的元素（旧实现边读 l->len 边 dec，回调追加的元素
+       也被吞掉）。快照不是 GC 根，但本 M 的释放循环内不会清扫它：循环里
+       没有分配点；触发 __del__ 的 dec 全程处于 dtor 级联（rc_destroy_depth
+       != 0 时 gc_collect 直接返回），没有 dtor 的 dec 也不会推进增量 GC。
+       纯非堆标量列表（kind 0/4）没有回调，直接发布长度，热路径零分配。 */
+    if (kind == 0) {
+        l->len = n;
+        return;
+    }
+    int64_t stack_snap[PYADAMAS_LIST_INLINE_CAP];
+    int64_t* snap = stack_snap;
+    if (drop > PYADAMAS_LIST_INLINE_CAP) {
+        snap = (int64_t*)malloc(sizeof(int64_t) * (size_t)drop);
+        if (!snap) panic_c("out of memory");
+    }
+    memcpy(snap, l->data + n, sizeof(int64_t) * (size_t)drop);
     l->len = n;
+    /* 此后只碰快照，不再访问 l：回调可能追加、清空甚至释放整个列表。
+       从尾部反向释放，与 CPython list_clear 的 dec 顺序一致（__del__ 的
+       打印顺序随之为倒序）。 */
+    for (int64_t i = drop - 1; i >= 0; --i) pa_own_dec(kind, snap[i]);
+    if (snap != stack_snap) free(snap);
 }
 
 /* 把 src 的元素接到 dst 末尾，供 *args 打包和切片拷贝使用。
@@ -2103,9 +2128,10 @@ static int cmp_obj_lt_keys(int64_t a, int64_t b) {
     return 0;
 }
 
-static int cmp_sort_by_idx(const void* pa, const void* pb) {
+/* 降序只交换键，不交换稳定性判据 ia/ib。两个 qsort 入口共用这一逻辑。 */
+static int cmp_sort_idx(const void* pa, const void* pb, int reverse) {
     int64_t ia = *(const int64_t*)pa, ib = *(const int64_t*)pb;
-    int64_t x = g_sort_keys[ia], y = g_sort_keys[ib];
+    int64_t x = g_sort_keys[reverse ? ib : ia], y = g_sort_keys[reverse ? ia : ib];
     if (g_sort_kind == 4 && g_sort_desc) {
         const uint8_t* p = g_sort_desc;
         int c = sort_desc_cmp(x, y, &p, 0);
@@ -2144,6 +2170,9 @@ static int cmp_sort_by_idx(const void* pa, const void* pb) {
     int c = sort_word_cmp(x, y);
     return c ? c : sort_word_cmp(ia, ib);
 }
+
+static int cmp_sort_by_idx(const void* a, const void* b) { return cmp_sort_idx(a, b, 0); }
+static int cmp_sort_by_idx_desc(const void* a, const void* b) { return cmp_sort_idx(a, b, 1); }
 
 /* 0.954：min/max(key=f) —— 复用 sorted_by 的比较器（键已由编译器物化），
    取排序后首/尾元素。O(n log n) 但正确性优先；比较语义（big/str/float/unknown/\
@@ -2198,6 +2227,8 @@ if (getenv("PA_MM_DBG")) {
 
 PyAdamasList* pa_list_sorted_by(PyAdamasList* src, PyAdamasList* keys, int64_t kind,
                                 PyAdamasStr* desc) {
+    int reverse = kind < 0;
+    if (reverse) kind = ~kind;
     int64_t n = src->len;
     /* 键对不上（不该发生）就退回普通排序，别给错结果 */
     if (n >= 2 && (!keys || keys->len != n)) {
@@ -2217,6 +2248,7 @@ PyAdamasList* pa_list_sorted_by(PyAdamasList* src, PyAdamasList* keys, int64_t k
     /* kind 3 的 OTHER 族要执行用户 __lt__：可能分配并触发主收集，而 l 只在
        C 局部变量里（不在任何根上），先 pin；异常路径由临时栈统一清理。 */
     PA_PIN_SCOPE(l);
+    if (l->elem_kind == 2) pa_list_drop_bits(l); /* 位图不能跟随下标重排 */
     int64_t* idx = (int64_t*)malloc(sizeof(int64_t) * (size_t)n);
     if (!idx) {
         pa_list_sort(l, kind, desc);
@@ -2227,7 +2259,7 @@ PyAdamasList* pa_list_sorted_by(PyAdamasList* src, PyAdamasList* keys, int64_t k
     g_sort_kind = kind;
     g_sort_family = fam;
     g_sort_desc = (kind == 4 && desc && desc->len > 0) ? (const uint8_t*)desc->data : 0;
-    qsort(idx, (size_t)n, sizeof(int64_t), cmp_sort_by_idx);
+    qsort(idx, (size_t)n, sizeof(int64_t), reverse ? cmp_sort_by_idx_desc : cmp_sort_by_idx);
     g_sort_keys = 0;
     g_sort_family = 0;
     g_sort_desc = 0;
@@ -2247,6 +2279,8 @@ PyAdamasList* pa_list_sorted_by(PyAdamasList* src, PyAdamasList* keys, int64_t k
    (elements are only reordered, so no refcount changes). */
 void pa_list_sort_by_inplace(PyAdamasList* dst, PyAdamasList* keys, int64_t kind,
                              PyAdamasStr* desc) {
+    int reverse = kind < 0;
+    if (reverse) kind = ~kind;
     int64_t n = dst->len;
     if (n < 2) return;
     /* kind2 位图无法跟随重排，保守丢弃（与 pa_list_sort 同口径）。 */
@@ -2270,7 +2304,7 @@ void pa_list_sort_by_inplace(PyAdamasList* dst, PyAdamasList* keys, int64_t kind
     g_sort_kind = kind;
     g_sort_family = fam;
     g_sort_desc = (kind == 4 && desc && desc->len > 0) ? (const uint8_t*)desc->data : 0;
-    qsort(idx, (size_t)n, sizeof(int64_t), cmp_sort_by_idx);
+    qsort(idx, (size_t)n, sizeof(int64_t), reverse ? cmp_sort_by_idx_desc : cmp_sort_by_idx);
     g_sort_keys = 0;
     g_sort_family = 0;
     g_sort_desc = 0;
@@ -2742,10 +2776,13 @@ void pa_list_del_index(PyAdamasList* l, int64_t i) {
     if (l->elem_kind == 2) pa_list_drop_bits(l);
     int kind = l->elem_kind == 3 ? 2 : list_own_kind(l->elem_kind);
     int64_t v = l->data[i];
-    pa_own_dec(kind, v);
+    /* R63：先发布删除后的状态（左移 + 缩长度），再释放被删元素。__del__
+       看到的是删除后的列表；回调里的 append 写 data[len]（连同后面残留的
+       重复槽）也不会影响已经取出的 v。发布与 dec 之间没有分配/GC 点。 */
     memmove(&l->data[i], &l->data[i + 1],
             sizeof(int64_t) * (size_t)(l->len - i - 1));
     l->len--;
+    pa_own_dec(kind, v);
 }
 
 /* 进程退出时还掉列表缓冲池。纯缓存：回收对象时不立刻 free 而是挂进池里，

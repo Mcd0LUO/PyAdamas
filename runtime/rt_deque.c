@@ -3,6 +3,16 @@
 
 #define PYADAMAS_DQ_MAGIC 0x4451455500000001LL /* "DQEU" */
 
+/* 未指定 maxlen 时的内部哨兵（编译器 lowering 传 INT64_MIN）。
+   构造期约定：
+     - PYADAMAS_DQ_UNLIMITED：省略 maxlen，无界（结构里记 -1）；
+     - 其它负数：显式负值，按 CPython 抛 ValueError；
+     - 0：显式零容量，任何写入都被立即丢弃，deque 恒空；
+     - >0：容量上限。
+   对外 .maxlen 无界仍返回 -1（CPython 是 None，见 docs/compatibility.md 的
+   既有约定）。 */
+#define PYADAMAS_DQ_UNLIMITED INT64_MIN
+
 struct PyAdamasDeque {
     int64_t magic;
     int64_t* data;
@@ -10,7 +20,7 @@ struct PyAdamasDeque {
     int64_t head;      /* 第一个元素在 data 里的下标 */
     int64_t len;
     int64_t elem_kind; /* 0 非堆、1 堆、2 保守（都按堆处理） */
-    int64_t maxlen;    /* 0 表示不限制 */
+    int64_t maxlen;    /* -1 无界；0 零容量；>0 上限（见上方构造约定） */
 };
 
 void dq_destroy(void* p) {
@@ -42,7 +52,8 @@ static void dq_grow(PyAdamasDeque* d) {
 }
 
 PyAdamasDeque* pa_deque_new(int64_t maxlen) {
-    if (maxlen < 0) pa_raise_c("ValueError", "maxlen must be non-negative");
+    if (maxlen != PYADAMAS_DQ_UNLIMITED && maxlen < 0)
+        pa_raise_c("ValueError", "maxlen must be non-negative");
     PyAdamasDeque* d =
         (PyAdamasDeque*)rc_alloc((int64_t)sizeof(PyAdamasDeque), dq_destroy, NULL, PYADAMAS_RC_OBJ_DEQUE);
     d->magic = PYADAMAS_DQ_MAGIC;
@@ -52,7 +63,7 @@ PyAdamasDeque* pa_deque_new(int64_t maxlen) {
     d->head = 0;
     d->len = 0;
     d->elem_kind = 0;
-    d->maxlen = maxlen;
+    d->maxlen = maxlen == PYADAMAS_DQ_UNLIMITED ? -1 : maxlen;
     return d;
 }
 
@@ -77,6 +88,11 @@ PyAdamasDeque* pa_deque_from_list(PyAdamasList* items, int64_t maxlen) {
 
 /* 追加：满了先丢最旧的（和 CPython 的 maxlen 语义一致）。 */
 void pa_deque_append(PyAdamasDeque* d, int64_t v) {
+    /* 零容量：不存任何元素；入参引用已由调用方 retain，这里立刻释放。 */
+    if (d->maxlen == 0) {
+        pa_own_dec(d->elem_kind, v);
+        return;
+    }
     /* 0.699：插入屏障（同 pa_list_append）。 */
     pa_gc_insert_barrier(v);
     if (d->maxlen > 0 && d->len == d->maxlen) {
@@ -91,6 +107,11 @@ void pa_deque_append(PyAdamasDeque* d, int64_t v) {
 }
 
 void pa_deque_appendleft(PyAdamasDeque* d, int64_t v) {
+    /* 零容量：同 append，立即丢弃（不移动 head）。 */
+    if (d->maxlen == 0) {
+        pa_own_dec(d->elem_kind, v);
+        return;
+    }
     /* 0.699：插入屏障。 */
     pa_gc_insert_barrier(v);
     if (d->maxlen > 0 && d->len == d->maxlen) {
@@ -122,7 +143,7 @@ int64_t pa_deque_popleft(PyAdamasDeque* d) {
 
 int64_t pa_deque_len(PyAdamasDeque* d) { return d->len; }
 
-int64_t pa_deque_maxlen(PyAdamasDeque* d) { return d->maxlen > 0 ? d->maxlen : -1; }
+int64_t pa_deque_maxlen(PyAdamasDeque* d) { return d->maxlen < 0 ? -1 : d->maxlen; }
 
 /* 下标读：返回借用引用（和 list 的 IndexLoad 一致）。 */
 int64_t pa_deque_get(PyAdamasDeque* d, int64_t i) {
@@ -139,18 +160,40 @@ void pa_deque_set(PyAdamasDeque* d, int64_t i, int64_t v) {
     pa_own_dec(d->elem_kind, old);
 }
 
-/* rotate(n)：正数右旋（尾部转到头部），负数左旋。 */
+/* rotate(n)：正数右旋（尾部转到头部），负数左旋。
+
+   按最短方向逐项搬移，代价 O(min(n, len-n))，不再为每次旋转分配临时区；
+   满环（len == cap）没有空槽，直接平移 head 即可 O(1) 完成。 */
 void pa_deque_rotate(PyAdamasDeque* d, int64_t n) {
     if (d->len < 2) return;
     n %= d->len;
     if (n < 0) n += d->len;
     if (n == 0) return;
-    int64_t* tmp = (int64_t*)malloc(sizeof(int64_t) * (size_t)d->len);
-    if (!tmp) panic_c("out of memory");
-    int64_t start = d->len - n;
-    for (int64_t i = 0; i < d->len; ++i) tmp[i] = dq_at(d, (start + i) % d->len);
-    for (int64_t i = 0; i < d->len; ++i) dq_set(d, i, tmp[i]);
-    free(tmp);
+    if (d->len == d->cap) {
+        /* 环满：所有槽都有值，右旋 n 等价于逻辑起点前移 n。 */
+        d->head = (d->head - n) & (d->cap - 1);
+        return;
+    }
+    int64_t left = d->len - n; /* 右旋 n == 左旋 len-n */
+    if (n <= left) {
+        /* 距离更短的一侧：把尾部 n 项依次搬到头部（等价 n 次右旋一格）。 */
+        for (int64_t i = 0; i < n; ++i) {
+            int64_t v = dq_at(d, d->len - 1);
+            --d->len;
+            d->head = (d->head - 1) & (d->cap - 1);
+            d->data[d->head] = v;
+            ++d->len;
+        }
+    } else {
+        /* 把头部 len-n 项依次搬到尾部（等价 left 次左旋一格）。 */
+        for (int64_t i = 0; i < left; ++i) {
+            int64_t v = dq_at(d, 0);
+            d->head = (d->head + 1) & (d->cap - 1);
+            --d->len;
+            dq_set(d, d->len, v);
+            ++d->len;
+        }
+    }
 }
 
 void pa_deque_clear(PyAdamasDeque* d) {
@@ -165,6 +208,8 @@ void pa_deque_clear(PyAdamasDeque* d) {
 /* extend：尾部逐个追加（保持顺序）。 */
 void pa_deque_extend(PyAdamasDeque* d, PyAdamasList* items) {
     if (!items) return;
+    /* 零容量：元素一个也存不下，不 retain（否则调用方的 +1 会悬空）。 */
+    if (d->maxlen == 0) return;
     int ik = list_own_kind(items->elem_kind);
     if (ik > d->elem_kind) d->elem_kind = ik;
     for (int64_t i = 0; i < items->len; ++i) {
@@ -177,6 +222,8 @@ void pa_deque_extend(PyAdamasDeque* d, PyAdamasList* items) {
 /* extendleft：逐个 appendleft，结果是逆序（和 CPython 一致）。 */
 void pa_deque_extendleft(PyAdamasDeque* d, PyAdamasList* items) {
     if (!items) return;
+    /* 零容量：同 extend。 */
+    if (d->maxlen == 0) return;
     int ik = list_own_kind(items->elem_kind);
     if (ik > d->elem_kind) d->elem_kind = ik;
     for (int64_t i = 0; i < items->len; ++i) {
@@ -223,7 +270,8 @@ void pa_deque_remove(PyAdamasDeque* d, int64_t v, int64_t kind) {
 }
 
 void pa_deque_insert(PyAdamasDeque* d, int64_t i, int64_t v) {
-    if (d->maxlen > 0 && d->len == d->maxlen)
+    /* maxlen >= 0 包含零容量：显式 0 时任何插入都无槽可放。 */
+    if (d->maxlen >= 0 && d->len == d->maxlen)
         pa_raise_c("IndexError", "deque already at its maximum size");
     if (i < 0) i += d->len;
     if (i < 0) i = 0;
@@ -244,7 +292,7 @@ void pa_deque_reverse(PyAdamasDeque* d) {
 }
 
 PyAdamasDeque* pa_deque_copy(PyAdamasDeque* d) {
-    PyAdamasDeque* out = pa_deque_new(d->maxlen);
+    PyAdamasDeque* out = pa_deque_new(d->maxlen < 0 ? PYADAMAS_DQ_UNLIMITED : d->maxlen);
     out->elem_kind = d->elem_kind;
     for (int64_t i = 0; i < d->len; ++i) {
         int64_t v = dq_at(d, i);

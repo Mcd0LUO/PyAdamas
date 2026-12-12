@@ -222,7 +222,9 @@ static PyAdamasList* vt_m_rq[8];
 static pthread_mutex_t vt_q_lock = PTHREAD_MUTEX_INITIALIZER;
 static void* vt_mn_roots[8];
 static int vt_trace;   /* PYADAMAS_VT_TRACE=1：每个 vthread 恢复时打印执行它的 M id */
-static volatile int vt_busy;   /* 正在执行用户代码的 M 数（drain 判定用） */
+static _Atomic int vt_busy;   /* 正在执行用户代码或做死亡收尾的 M 数 */
+/* 从登记 timer 到恢复执行，M0 不应直接读 worker 的私有链。 */
+static _Atomic int vt_sleeping;
 /* 0.899：已从队列弹出但尚未开始执行的 VT 数（drain 判定的窗口期保护）。 */
 static _Atomic int vt_inflight;
 /* 0.900：退出前静默握手（drain 后 worker 停到调度循环顶部，主 M 再拆堆）。 */
@@ -417,7 +419,11 @@ __asm__(
 
 /* 跳板外壳：给 _Unwind 一个 catch-all landing pad（零开销异常路径）。
    setjmp 路径在 pa_vt_invoke_inner 里兜。LSDA 形态与 eh_emit.cpp 一致：
-   LPStart omit / TType indirect|pcrel|sdata4 + null 项 / filter=1。 */
+   LPStart omit / TType indirect|pcrel|sdata4 + null 项 / filter=1。
+   CIE 还必须按 eh_emit.cpp 的同一形态登记 personality（0x9b + DW.ref 指针槽）：
+   只发 .cfi_lsda 不发 .cfi_personality 时，libgcc 把本帧当「没有 personality」，
+   phase 1 根本不会在这里记录 handler —— body 里逃出的零开销异常会直接穿到
+   _URC_END_OF_STACK，被当成未捕获打印后 exit(1)，join 永远接不到。 */
 __asm__(
     ".text\n"
     ".globl pa_vt_body_invoke\n"
@@ -426,6 +432,7 @@ __asm__(
     "\t.cfi_startproc\n"
     "\tsubq $8, %rsp\n"
     "\t.cfi_def_cfa_offset 16\n"
+    "\t.cfi_personality 0x9b, .Lvt_dwref\n"
     "\t.cfi_lsda 0x1b, .Lvt_lsda\n"
     ".Lvt_body_begin:\n"
     "\tcall pa_vt_invoke_inner\n"
@@ -458,6 +465,13 @@ __asm__(
     "\t.balign 4\n"
     "\t.long 0\n"
     ".Lvt_tt_end:\n"
+    /* personality 间接指针槽：0x9b（indirect|pcrel|sdata4）要求操作数是
+       存放函数地址的槽，不能直接写 pa_personality；与生成代码的
+       DW.ref.pa_personality 同形，这里用局部名避免和每个 TU 的自有槽重名。 */
+    ".section .data.rel.local,\"aw\",@progbits\n"
+    ".align 8\n"
+    ".Lvt_dwref:\n"
+    "\t.quad pa_personality\n"
     ".text\n");
 
 /* ── 小工具 ───────────────────────────────────────────────────────── */
@@ -1211,14 +1225,8 @@ static int vt_woken(PaVt* self, int reason) {
         case VT_WAIT_SEND:
         case VT_WAIT_RECV: return self->chan_done != 0;
         case VT_WAIT_SLEEP: return vt_now_ms() >= self->wake_ms;
-        case VT_WAIT_DRAIN: {
-            if (rq_len() > 0 || vt_busy != 0) return 0;
-            if (__atomic_load_n(&vt_inflight, __ATOMIC_ACQUIRE) != 0) return 0;
-            if (vt_timers) return 0;
-            for (int i = 0; i < vt_worker_n; ++i)
-                if (vt_worker_m[i].timers) return 0;
-            return 1;
-        }
+        case VT_WAIT_DRAIN:
+            return !rq_len() && !vt_inflight && !vt_busy && !vt_sleeping && !vt_timers;
         case VT_WAIT_FD: return self->fd_ready != 0;
         default: return 1;
     }
@@ -1320,7 +1328,7 @@ static void vt_sched_loop(void) {
                 if ((*pp)->wake_ms <= now) { PaVt* t = *pp; *pp = t->wait_next; t->wait_next = NULL; rq_push(t); }
                 else pp = &(*pp)->wait_next;
             }
-            if (VTM == &vt_m0 && vt_drain_vt && rq_len() == 0 && vt_busy == 0 && !vt_timers) {
+            if (VTM == &vt_m0 && vt_drain_vt && vt_woken(vt_drain_vt, VT_WAIT_DRAIN)) {
                 /* drain 完成：直接 resume 阻塞的 root（不入队），落到下方 resume 路径。 */
                 next = vt_drain_vt;
                 vt_drain_vt = NULL;
@@ -1389,10 +1397,11 @@ static void vt_sched_loop(void) {
         vt_current = next;
         vt_save_globals(vt_sched);
         vt_load_globals(next);
+        /* 先记 busy 后交还 inflight，避免 drain 穿过两个计数都为零的窗口。 */
+        int busy = vt_nm > 1 && next != vt_root_vt;
+        if (busy) __atomic_add_fetch(&vt_busy, 1, __ATOMIC_SEQ_CST);
         if (vt_nm > 1 && was_popped) __atomic_sub_fetch(&vt_inflight, 1, __ATOMIC_SEQ_CST);
-        if (vt_nm > 1 && next != vt_root_vt) __atomic_add_fetch(&vt_busy, 1, __ATOMIC_SEQ_CST);
         vt_do_swap(&vt_sched->ctx, &next->ctx, next);
-        if (vt_nm > 1 && next != vt_root_vt) __atomic_sub_fetch(&vt_busy, 1, __ATOMIC_SEQ_CST);
         if (vt_nm > 1) VTM->last_run_ns = vt_now_ns();   /* 空闲 spin 的「刚活动过」判定 */
         /* next 阻塞/死亡切回这里：全局水位已由切换方恢复成 sched 的。 */
         if (next->state == VT_DEAD) {
@@ -1414,6 +1423,7 @@ static void vt_sched_loop(void) {
             }
             pa_rc_dec(next);
         }
+        if (busy) __atomic_sub_fetch(&vt_busy, 1, __ATOMIC_SEQ_CST);
     }
 }
 
@@ -1489,6 +1499,7 @@ void pa_vt_invoke_inner(PaVt* vt) {
     PyAdamasHandler h;
     h.prev = handler_top;
     h.mark = pa_rc_mark();
+    h.eh_depth_at_push = 0;   /* 新栈不继承调度者的 EH 深度 */
     h.frame = pa_frame_top;
     h.suspend_owner = NULL;
     h.heap_alloc = 0;
@@ -1521,9 +1532,12 @@ void pa_vt_invoke_inner(PaVt* vt) {
    personality 的方案 G 钩子已在安装 LP 前释放 body 帧记录。 */
 void pa_vt_exc_landing(void* unwound) {
     PaVt* vt = vt_current;
+    /* _Unwind 已弹出 pa_vt_invoke_inner；其栈上兜底 h 已失效。新栈没有
+       外层 handler，不能再沿旧链 discard（栈空间已被 landing 复用）。 */
+    handler_top = NULL;
+    pa_eh_depth = 0;
     (void)pa_eh_landing(unwound);
     pa_eh_done();
-    vt_unwind_handlers(NULL);
     pa_rc_cleanup(0);
     pa_exc_unwind(0);
     if (current_exc_inst) { pa_rc_dec(current_exc_inst); current_exc_inst = NULL; }
@@ -1653,8 +1667,10 @@ void pa_vt_sleep(int64_t ms) {
     if (vt_mt_concurrent) pa_vt_gc_safepoint();
     PaVt* self = vt_current;
     self->wake_ms = vt_now_ms() + ms;
+    if (vt_nm > 1) __atomic_add_fetch(&vt_sleeping, 1, __ATOMIC_SEQ_CST);
     q_link(&vt_timers, self);
     vt_block(VT_WAIT_SLEEP);
+    if (vt_nm > 1) __atomic_sub_fetch(&vt_sleeping, 1, __ATOMIC_SEQ_CST);
 }
 
 /* ── channel ──────────────────────────────────────────────────────── */
@@ -1904,7 +1920,7 @@ static void vt_quiet_begin(void) {
 void pa_vt_shutdown(void) {
     if (!vt_current) return;
     PaVt* root = vt_current;
-    if (rq_len() > 0 || vt_busy != 0 || vt_timers) vt_block(VT_WAIT_DRAIN);
+    if (!vt_woken(root, VT_WAIT_DRAIN)) vt_block(VT_WAIT_DRAIN);
     fflush(NULL);
     /* 0.900：drain 后先静默 worker，再拆堆/索引/VT（修非隔离退出期竞态）。 */
     vt_quiet_begin();

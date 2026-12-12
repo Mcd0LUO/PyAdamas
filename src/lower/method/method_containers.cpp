@@ -603,12 +603,13 @@ VReg Lowerer::lower_method_seq(Attribute& at, Call& c, VReg recv, TypePtr recv_t
         if (key_expr) {
             TypePtr kret;
             VReg keys = build_sort_keys(c, recv, et, key_expr, kret);
+            int kind = sort_kind(kret);  // 与 sorted(key=...) 的 ~kind 约定一致
             call_void(RtFn::ListSortByInplace,
-                      {recv, keys, const_int(sort_kind(kret)), const_str(sort_desc(kret))});
+                      {recv, keys, const_int(reverse ? ~kind : kind), const_str(sort_desc(kret))});
         } else {
             call_void(RtFn::ListSort, {recv, const_int(sort_kind(et)), const_str(sort_desc(et))});
+            if (reverse) call_void(RtFn::ListReverse, {recv});
         }
-        if (reverse) call_void(RtFn::ListReverse, {recv});
         return const_none();
     }
     err(c.line, c.col, pa_format("method '{}' is not supported by the code generator yet",

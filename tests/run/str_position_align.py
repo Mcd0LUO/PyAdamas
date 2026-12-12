@@ -15,6 +15,11 @@ for i in range(200):
     v += t.find("中", i)
 print(v)
 
+# 长重复前缀：末字节不同、非零起点及内嵌 NUL。
+prefix = "a" * 512
+long_s = "x" + prefix + "a" + "\x00"
+print(long_s.find(prefix + "b"), long_s.find(prefix + "\x00", 1))
+
 u = "😀x😀"
 print(u.find("😀"), u.find("😀", 1), u.find("x"), u.find("😀", -1), u.find("z"))
 
@@ -47,6 +52,7 @@ print(repr("\n\t".expandtabs(-1)))
 # 0 3 -1 -1
 # 200 200 200 199 -1
 # 19900
+# -1 2
 # 0 2 1 2 -1
 # '·中文'
 # '·中文·'
