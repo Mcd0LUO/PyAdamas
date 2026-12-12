@@ -1019,18 +1019,29 @@ def natcls_pat_sub(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) -
     if len(args) < 2 or len(args) > 3:
         unsup("re.Pattern." + attr + "() 需要 2~3 个实参")
     recv: int = gen_expr(m, f, env, fn0.kids[0])
+    tv: int = -1
+    cnt: int = -1
+    if attr == "sub":
+        # stage0 method_misc.cpp Pattern.sub：求值序 text → count 默认 → repl
+        # （函数替换分支要晚到 repl 才知道类型），实参 IR 序仍是 recv/repl/text/count。
+        tty: str = expr_type(m, env, args[1])
+        tv = coerce(m, f, gen_expr(m, f, env, args[1]), tty, IR_STR)
+        cnt = e_const_int(m, f, 0)
+        if len(args) == 3:
+            cty: str = expr_type(m, env, args[2])
+            cnt = coerce(m, f, gen_expr(m, f, env, args[2]), cty, IR_INT)
     rty: str = expr_type(m, env, args[0])
     if rty != IR_STR:
         unsup("re.Pattern." + attr + "() repl 非 str（函数替换未建模）")
     rv: int = gen_expr(m, f, env, args[0])
-    tty: str = expr_type(m, env, args[1])
-    tv: int = gen_expr(m, f, env, args[1])
-    tv = coerce(m, f, tv, tty, IR_STR)
-    cnt: int = e_const_int(m, f, 0)
-    if len(args) == 3:
-        cty: str = expr_type(m, env, args[2])
-        cv: int = gen_expr(m, f, env, args[2])
-        cnt = coerce(m, f, cv, cty, IR_INT)
+    if attr != "sub":
+        # subn：repl → text → count（stage0 method_misc.cpp 同序）。
+        tty2: str = expr_type(m, env, args[1])
+        tv = coerce(m, f, gen_expr(m, f, env, args[1]), tty2, IR_STR)
+        cnt = e_const_int(m, f, 0)
+        if len(args) == 3:
+            cty2: str = expr_type(m, env, args[2])
+            cnt = coerce(m, f, gen_expr(m, f, env, args[2]), cty2, IR_INT)
     if attr == "subn":
         v2: int = e_call_rt(m, f, "pa_re_subn", "tuple[str, int]", [recv, rv, tv, cnt])
         rc_temp_push_borrowed(m, f, v2)
@@ -1183,4 +1194,3 @@ def natcls_str_conv_gen(m: IrMod, f: IrFn, env: Env, an: Node, ty: str) -> int:
     rv: int = e_call_rt(m, f, fn, IR_STR, [av])
     rc_temp_push_borrowed(m, f, rv)
     return rv
-

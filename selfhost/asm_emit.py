@@ -404,13 +404,13 @@ GENERIC_RTS.append("pa_dict_remove")
 GENERIC_RTS.append("pa_dict_pop")
 GENERIC_RTS.append("pa_dict_popitem")
 GENERIC_RTS.append("pa_dict_pop_last")
-# R61 T-COV B14：方法面扩批的普通 ABI 运行时入口（实参 %rdi.. 按序、
-# 返回值 %rax；stage0 backend/call_rt.cpp 的 gen_rt_iN 分组）。
+# R61 T-COV B14：方法面扩批的普通 ABI 运行时入口（实参 %rdi.. 按序、返回值 %rax；gen_rt_iN 分组）。
 GENERIC_RTS += ["pa_list_sort", "pa_list_count", "pa_str_partition"]
 GENERIC_RTS += ["pa_bytes_method", "pa_bytes_hex"]
 GENERIC_RTS += ["pa_int_as_integer_ratio", "pa_int_to_bytes"]
 GENERIC_RTS += ["pa_dict_get_opt"]
 GENERIC_RTS.append("pa_gen_close")
+GENERIC_RTS.append("pa_dyn_check")  # R62 qdebt P0：DynCheck (v,kind,cid) i3 普通 ABI、void
 
 def module_has_unknown_vreg(m: Module) -> int:
     # stage0 ir_module_needs_unknown_index：静态类型 unknown 的 vreg 只要不是
