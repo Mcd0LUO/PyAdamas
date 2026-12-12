@@ -116,8 +116,9 @@ def gen_class_addr(st: EmitState, f: Func, ins: Inst) -> None:
     emit2(st, "leaq", ".Lvt" + str(ins.ival) + "(%rip)", "%rax")
     move_to(st, dst_mop(f, st, ins.dst), "%rax")
 
-def gen_vcall(st: EmitState, f: Func, ins: Inst) -> None:
+def gen_vcall(st: EmitState, f: Func, ins: Inst, keep_int_result: int, direct_fn: int) -> None:
     # backend/vcall_inline.cpp gen_vcall：self 只装一次 arg0，vtable 经 %r11。
+    # direct_fn >= 0 = devirt 守卫直调版（入口标签）；keep_int_result == 1 = 结果留 %rax。
     types: list[str] = []
     types.append("unknown")
     k: int = 1
@@ -161,8 +162,8 @@ def gen_vcall(st: EmitState, f: Func, ins: Inst) -> None:
         # R61 M4：stage0 -O2 省掉虚调用前的 xorl %eax（backend/call_abi.cpp 的
         # opt_ < 2 门控；-O0 逐字节不变）。
         emit1(st, "xorl", "%eax, %eax")
-    emit1(st, "call", "*" + str(ins.ival * 8) + "(%r11)")
-    if ins.dst >= 0 and f.use_count[ins.dst] > 0:
+    emit1(st, "call", entry_ref(direct_fn) if direct_fn >= 0 else "*" + str(ins.ival * 8) + "(%r11)")
+    if keep_int_result == 0 and ins.dst >= 0 and f.use_count[ins.dst] > 0:
         dty: str = f.vtypes[ins.dst] if ins.dst < len(f.vtypes) else ""
         d: str = dst_mop(f, st, ins.dst)
         if is_fp_ty(dty) == 1:
@@ -343,7 +344,8 @@ def gen_inst(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     elif ins.op == "class.addr":
         gen_class_addr(st, f, ins)
     elif ins.op == "vcall":
-        gen_vcall(st, f, ins)
+        if o2_try_guarded_vcall(st, m, f, ins) == 0:
+            gen_vcall(st, f, ins, 0, -1)
     elif ins.op == "call.rt":
         gen_call_rt(st, m, f, ins)
     elif ins.op == "list.new":
