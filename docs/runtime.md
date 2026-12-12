@@ -6,6 +6,15 @@
 
 运行时按职责拆成 `runtime/rt_*.c`（引用计数与 GC `rt_core.c`；异常对象/handler 栈 `rt_exc.c`、零开销异常胶水 `rt_eh.c`、personality `rt_personality.c`；生成器 `rt_gen.c`、协程/事件循环 `rt_async.c` / `rt_task.c` / `rt_fd.c`、异步生成器 `rt_agen.c`、vthread `rt_vthread.c`；字符串/列表/字典/切片/大整数/缓冲/复数 `rt_str.c` / `rt_list.c` / `rt_dict.c` / `rt_slice.c` / `rt_big.c` / `rt_buffer.c` / `rt_complex.c`；类与 unknown 分派 `rt_class.c` / `rt_any.c` / `rt_del.c`；文件/time/random/os/subprocess；itertools/collections/json/re/format/functools/deque/datetime；CPython 桥与 C FFI `rt_cpy.c` / `rt_cffi.c`；P4 语言缺口 `rt_lang.c`；哈希/Base64 `rt_hash.c`；调试/traceback `rt_debug.c` / `rt_diag.c`；模板 `rt_templ.c`），共享接口在 `runtime/rt_internal.h`；各部分编成可重定位对象后用 `ld -r` 合成 `rt.o`，由 `pyadamas build` 链接进每个生成的程序，只依赖 libc 和 libm。**PyAdamas 编译器本身不链接它**（`PYADAMAS_RT_OBJ` 只是把路径编进二进制，供 `cc` 使用）。
 
+## 近期变更（R54–R62，审计先读）
+
+> 完整审计地图/不变量/已知债见 `docs/arch/149-runtime-audit-brief.md`；本文其余章节为 R52 前后的完整手册。
+
+- **R54 深链析构**：嵌套容器 drop 爆 C 递归 → dtor 深度闸 128 + 显式回收栈迭代回灌（`rc_release_zeroed`，延迟点在 `rc_unlink` 前）；1e6 层/10 万层 vthread OK；**>128 层分叉析构顺序与 CPython trashcan 有同类偏差已登记**（`docs/arch/118-r54-rcdestroy.md`）。
+- **R55 fresh-slice 复用**：`pa_list_slice_reuse_do`（默认开）单调用化 + `pa_list_slice_reuse`（R54 fresh-list 复用）；fannkuch Ir −16.4%、churn −53%。涉及 slice/list 别名语义，审计时确认无别名破坏。
+- **R62 动态分配检查**：`pa_dyn_check(v, kind, cid)`（`rt_class.c:42`）从 R62 起真实发射（Any→有标注 `list[类]` 的运行期检查；修前静默错值）。
+- **R62 运行时状态**：canonical 572/572（IR+asm 逐字节）、fixedpoint PASS、T5 全绿；本文对象布局/函数表章节末尾若与 R54/R55 描述冲突，以本节 + 149 简报为准。
+
 ## ABI 约定
 
 运行时函数不是给用户调的，是给生成代码调的。约定只有三条：

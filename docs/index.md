@@ -13,6 +13,7 @@
 | [ir.md](ir.md) | IR 长什么样？每条指令什么语义？AST 怎么降级成它？ | `ir/ir.h` `lower*.cpp` |
 | [codegen.md](codegen.md) | 汇编怎么生成？栈帧和调用约定怎么定的？ | `codegen*.cpp` |
 | [stack-alignment.md](stack-alignment.md) | 栈对齐违规查到了哪两处 ABI 根因？`-mstackrealign` 为什么能撤掉？ | `src/backend/block.cpp` `src/backend/codegen.cpp` |
+| [arch/149-runtime-audit-brief.md](arch/149-runtime-audit-brief.md) | **运行时审计简报（R63）**：44 个 .c 模块地图、RC/GC/异常/vthread/IO 不变量、11 项已知债、审计检查清单与命令 | `runtime/**` |
 | [runtime.md](runtime.md) | 编译产物运行时依赖什么？对象在内存里怎么摆？ | `runtime/rt_*.c` |
 | [unknown-convergence.md](unknown-convergence.md) | unknown 到底贵在哪？为什么「局部变量推不出来」不是主要矛盾？真正的杠杆（泛型 + 分别编译）被什么卡住？ | src/typecheck/ stdlib/heapq.py |
 | [unknown-semantics-audit.md](unknown-semantics-audit.md) | 「类型/种类未知」时运行时为什么容易退化成指针语义？今天修了哪 4 个 bug、还剩哪些缺口？ | `runtime/rt_dict.c` `runtime/rt_list.c` `runtime/rt_any.c` |
