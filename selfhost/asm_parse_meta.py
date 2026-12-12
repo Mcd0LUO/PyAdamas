@@ -125,6 +125,11 @@ class Func:
         # 非负打标（stage0 lower 的 vreg_nonneg 在 -O0 的可见子集）：常数除数
         # 的 mulhi 快路径只在被除数可证非负时启用，asm 必须逐位复刻这个判据。
         self.nn: list[int] = []
+        # R56 T-COV-2：堆闭包函数（被 func.code 引用）的隐藏 env 槽：入口由
+        # backend/block.cpp 从 %r10 写入。IR dump 不带 env_slot，由 mark_env_funcs
+        # 按「func.code 目标 = 该函数」推断（env 槽恒为最后一个槽，类型 unknown）。
+        self.has_env: int = 0
+        self.env_slot: int = -1
         # 帧记录（backend/block.cpp build_frame_scan_info + frame_.owned/scan）：
         # IR dump 不带 owned/unknown/scan_mask，asm.py 从槽类型 + store 点推导。
         # 记录头 6 字：prev/n/临时区起点/临时区字数/临时区位图/CFA。

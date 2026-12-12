@@ -947,6 +947,9 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     fi: int = fn_find(m, cnm)
     if fi <= 0:
         unsup("call to unknown function " + cnm)
+    ind_res: int = try_indirect_call(m, f, env, n, fn0, cnm, fi)
+    if ind_res != -2:
+        return ind_res
     args: list[Node] = maybe_grp(n, "args:")
     want: list[str] = m.fn_params[fi - 1]
     if len(args) != len(want):
@@ -1051,7 +1054,9 @@ def hoist_collect(stmts: list[Node], out: list[str]) -> None:
             if len(og2) > 0:
                 hoist_collect(og2, out)
         elif k == "FUNCDEF":
-            unsup("nested function definition")
+            # R56 T-COV-2：嵌套 def 在**外层**函数里是一个局部名绑定（func 类型
+            # 槽）；它的函数体属于被嵌套函数自己，不在外层 hoist。
+            hoist_add_name(head_args(st.head), out)
         elif k == "TRY":
             hoist_collect(grp(st, "body:"), out)
             j = 0

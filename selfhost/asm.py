@@ -904,6 +904,7 @@ def main() -> int:
         i += 1
     if len(m.funcs) == 0:
         fail("no functions in IR")
+    mark_env_funcs(m)
     for f in m.funcs:
         analyze_func(m, f)
     lines: list[str] = emit_module(m)

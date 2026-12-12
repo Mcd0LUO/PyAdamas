@@ -263,6 +263,9 @@ GENERIC_RTS.append("pa_repr_dict_any")
 GENERIC_RTS.append("pa_raise_args")
 # R50：老 setjmp 异常路径（for 类迭代协议 / legacy try）：HandlerPush/Leave/Discard、
 # ExcClear/ExcReraise 都是普通 ABI 运行时调用（-O0 无内联）。
+# R56 T-COV-2：堆闭包分配（stage0 RtFn::ClosureNew，(code*, ncap) -> func*；
+# 普通 ABI 两整型实参，返回堆指针在 %rax）。
+GENERIC_RTS.append("pa_closure_new")
 GENERIC_RTS.append("pa_handler_push")
 GENERIC_RTS.append("pa_handler_leave")
 GENERIC_RTS.append("pa_handler_discard")

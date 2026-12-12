@@ -1077,6 +1077,7 @@ def compile_canonical(srcpath: str, outpath: str, stats: bool) -> int:
         cim += 1
     if len(m.funcs) == 0:
         raise ValueError("canonical: no functions in IR")
+    mark_env_funcs(m)
     for f in m.funcs:
         analyze_func(m, f)
     txt: str = "\n".join(emit_module(m)) + "\n"

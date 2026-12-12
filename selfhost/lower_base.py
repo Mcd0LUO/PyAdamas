@@ -627,6 +627,35 @@ class IrFn:
         # （保护区内写过的槽不提升到 callee-saved 寄存器）；IR dump 不含该
         # 标志，canonical 路径由 lower 在进程内交给 asm。
         self.has_handlers: int = 0
+        # R56 T-COV-2：嵌套函数（闭包子集）。
+        #   self_name/self_idx/self_fty：本函数若是嵌套 def，其源码名/全局函数下标/
+        #     func(...) 类型文本；函数体内对自身的引用发 func.addr（stage0
+        #     st_->self_def 口径，不走槽/全局）。
+        #   is_method：由 compile_method 建的方法体（嵌套 def 在方法里本实现
+        #     fail-closed，错误信息用）。
+        self.self_name: str = ""
+        self.self_idx: int = -1
+        self.self_fty: str = ""
+        self.is_method: int = 0
+        # R56 T-COV-2 闭包：
+        #   pnames：形参名（cell 初值 / 形参判定用）。
+        #   cell_names/cell_tys/cell_slots：本函数被子孙捕获的局部名（字典序）、
+        #     原类型、cell 槽号（槽类型 = list[原类型]）。
+        #   caps/cap_tys：本函数从外层捕获的名字（env 顺序，字典序）、原类型。
+        #   env_slot：嵌套函数隐藏的闭包环境槽（unknown，最后分配；入口 %r10 写入）。
+        self.pnames: list[str] = []
+        self.cell_names: list[str] = []
+        self.cell_tys: list[str] = []
+        self.cell_slots: list[int] = []
+        self.caps: list[str] = []
+        self.cap_tys: list[str] = []
+        self.env_slot: int = -1
+        # 嵌套 def 的捕获分析结果：按语句遍历顺序与 emit_nested_bind 一一对应
+        # （Node 对象比较在 pa 子集里是类实例比较，不可用 → 用顺序游标）。
+        self.child_names: list[str] = []
+        self.child_cap_names: list[list[str]] = []
+        self.child_cap_tys: list[list[str]] = []
+        self.child_cap_cur: int = 0
 
 
 class IrMod:
@@ -656,6 +685,9 @@ class IrMod:
         # R37 G17/G11：空容器字面量的「期望类型」（stage0 从 typecheck 的
         # expected 上下文拿）；AnnAssign 在求值 RHS 前置入 annotation 类型。
         self.expect: str = ""
+        # R56 T-COV-2：precompute 的函数下标游标（precompute_stmts 递归用）。
+        self.fn_scan_count: int = 1
+
 
 
 def gfind(m: IrMod, name: str) -> int:

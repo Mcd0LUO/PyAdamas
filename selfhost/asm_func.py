@@ -79,6 +79,21 @@ def gen_vcall(st: EmitState, f: Func, ins: Inst) -> None:
             emit2(st, "movq", "%rax", d)
 
 
+def gen_func_code(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
+    # R56 T-COV-2：backend/ops.cpp IrOp::FuncCode —— dst = &funcs[imm]。
+    # 堆闭包的 +0 必须是 shim：间接调用统一约定从 %rax 取返回值，而函数本体
+    # 用真实 SysV ABI（浮点返回在 %xmm0）；浮点签名取 shim，其余取函数本体
+    # （stage0 closure_needs_shim 口径）。
+    t: int = ins.tgt
+    if t < 0 or t >= len(m.funcs):
+        fail("func.code target out of range: f" + str(t))
+    # stage0 closure_needs_shim：除生成器/协程外**所有**函数都需要 shim（统一
+    # 调用约定 vs 真实 SysV ABI 的浮点/栈实参差异），所以 FuncCode 恒取 shim。
+    sym: str = ".Lshim" + str(t)
+    emit2(st, "leaq", sym + "(%rip)", "%rax")
+    move_to(st, dst_mop(f, st, ins.dst), "%rax")
+
+
 def gen_import_module(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     # R46：stage0 backend/ops.cpp ImportModule：
     #   leaq <prefix>$ready(%rip), %rdi
@@ -195,6 +210,8 @@ def gen_inst(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     elif ins.op == "func.addr":
         emit2(st, "leaq", ".Lclos" + str(ins.tgt) + "(%rip)", "%rax")
         move_to(st, dst_mop(f, st, ins.dst), "%rax")
+    elif ins.op == "func.code":
+        gen_func_code(st, m, f, ins)
     elif ins.op == "load.slot":
         gen_load_slot(st, m, f, ins)
     elif ins.op == "setjmp":
@@ -498,6 +515,11 @@ def emit_func(st: EmitState, m: Module, f: Func) -> None:
         else:
             move_to(st, slot_mop(f, p.slot), ARG_REGS[reg])
         i += 1
+    if f.has_env == 1:
+        # R56 T-COV-2：有捕获的嵌套函数入口从 %r10 拿闭包环境（stage0
+        # backend/block.cpp：f.env_slot >= 0 → movq %r10, slot；位置在形参落位
+        # 之后、帧记录之前）。
+        emit2(st, "movq", "%r10", slot_mop(f, f.env_slot))
     if f.rec_words > 0:
         # 压帧记录（PyAdamasFrame）：prev/n/临时区起点/字数/位图/CFA/槽地址×n
         emit2(st, "movq", "%fs:pa_frame_top@tpoff", "%rax")
