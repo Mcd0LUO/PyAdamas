@@ -61,42 +61,26 @@ PIPE_CPP: list[str] = [
 # R59：unroll/gpromote/dict/vbounds/lptr/and/arghoist 全接通（槽位见 PIPE_CPP）。
 PIPE_PA: list[str] = [
     "inline", "~inline", "~inline", "", "self_unroll",
-    "", "licm", "forward_slot_loads", "unroll_const_loops",
+    "exc_direct", "licm", "forward_slot_loads", "unroll_const_loops",
     "forward_global_loads", "dict_bump", "dict_tryget",
     "ifconv", "gpromote", "dict_tryget",
-    "", "vbounds",
+    "ifconv", "vbounds",
     "rotate_old", "forward_slot_loads", "",
     "", "", "", "ilv",
     "bce", "rotate_relaxed", "rc_redundant_pairs",
-    "", "", "rc_immortal_elide",
-    "", "lptr", "and", "arghoist",
-]
-PIPE_PA: list[str] = [
-    "inline", "~inline", "~inline", "", "self_unroll",
-    "", "licm", "forward_slot_loads", "unroll_const_loops",
-    "forward_global_loads", "dict_bump", "dict_tryget",
-    "ifconv", "gpromote", "dict_tryget",
-    "", "vbounds",
-    "rotate_old", "forward_slot_loads", "",
-    "", "", "", "ilv",
-    "bce", "rotate_relaxed", "rc_redundant_pairs",
-    "", "", "rc_immortal_elide",
+    "parity_fuse", "rc_unknown_specialize", "rc_immortal_elide",
     "", "list_data_ptr", "and_chain", "arg_hoist",
 ]
 
 # 门控（默认关的槽在 pa 侧不需要实现才能对齐默认 -O2 产物）。
 PIPE_GATE: list[str] = [
     "", "", "", "default-off", "",
-    "", "", "", "",
-    "", "", "",
-    "", "", "",
-    "", "",
-    "", "", "",
-    "loop_opt&4", "loop_opt&4", "loop_opt&1", "loop_opt&2",
-    "loop_opt&2", "", "",
-    "", "", "",
-    "default-off",
-    "", "", "",
+    "default-off", "", "", "", "",
+    "", "", "", "", "",
+    "", "", "", "", "",
+    "loop_opt&4", "loop_opt&4", "loop_opt&1", "loop_opt&2", "loop_opt&2",
+    "", "", "", "", "",
+    "default-off", "", "", "",
 ]
 
 # fold_dce 不在 PASS-ORDER 表里（C++ 走 opt_stats_observe，首尾各一次，见 opt.cpp 注 1）：

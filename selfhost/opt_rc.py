@@ -1,10 +1,13 @@
 # ── R57c T-OPT：RC 冗余消除 / RC 惰性值消除（C++ src/opt/rc.cpp 移植）──
 #
-# 移植来源：`src/opt/rc.cpp` 的三个 pass（C++ PASS-ORDER 槽 #27/#29/#30 中的两个）：
+# 移植来源：`src/opt/rc.cpp` 的三个 pass（C++ PASS-ORDER 槽 #27/#29/#30）：
 #   rc_redundant_pairs   （#27）temp(v) … temp_take(v) 成对抵消（相邻 + 同块安全区间）
 #   rc_immortal_elide    （#30）恒 immortal / NULL 值上的 inc/dec/temp 是空操作 -> 删除；
 #                        尾部调 rc_mark_elide（R25 mark/cleanup 空区间消除，同文件）
-# rc_unknown_specialize（#29）不在本轮范围（另一槽位，需 vreg 静态类型判据）。
+#   rc_unknown_specialize（#29，R59 追加）unknown 版 dec 特化成普通 dec：唯一实参 vreg
+#                        的静态类型已知为堆类型（list/str/dict/tuple/class/…）时，
+#                        pa_rc_dec_unknown 的「小整数排除 + 堆注册表查询」全是冗余
+#                        （静态类型已保证是堆指针或 0，pa_rc_dec 对 NULL 安全）。
 #
 # 判据逐条对应（C++ 版本见 rc.cpp）：
 #   * rc_redundant_pairs：touches_temp_stack = RcTemp/RcTempTake/RcCleanup；
@@ -41,6 +44,7 @@
 # 统计：[deleted_insts, pairs_or_mark, 0, changed_funcs]（opt_pipe 只消费最后一元素）。
 RC_PAIR_STATS: list[int] = [0, 0, 0, 0]
 RC_IMM_STATS: list[int] = [0, 0, 0, 0]
+RC_UNK_STATS: list[int] = [0, 0, 0, 0]
 
 # C++ RtFn 名称（ir/rtfn_names.h）——canonical IR 文本的 call.rt 实参里是符号名。
 RC_RT_TEMP: str = "pa_rc_temp"
@@ -48,6 +52,8 @@ RC_RT_TEMP_UNKNOWN: str = "pa_rc_temp_unknown"
 RC_RT_TEMP_TAKE: str = "pa_rc_temp_take"
 RC_RT_MARK: str = "pa_rc_mark"
 RC_RT_CLEANUP: str = "pa_rc_cleanup"
+RC_RT_DEC: str = "pa_rc_dec"
+RC_RT_DEC_UNKNOWN: str = "pa_rc_dec_unknown"
 
 # C++ touches_temp_stack（RcTemp/RcTempTake/RcCleanup）。
 RC_TEMP_STACK_RT: list[str] = ["pa_rc_temp", "pa_rc_temp_take", "pa_rc_cleanup"]
@@ -529,6 +535,46 @@ def rc_immortal_elide_function(m: IRModule, f: IRFunc) -> int:
 
 
 # ── pass 入口（ir_run_pass dispatch）────────────────────────────────
+# rc_unknown_specialize（C++ #29）：CallRt RcDecUnknown 的唯一实参 vreg 静态类型
+# ir_is_heap 为真时把调用改成 RcDec（C++ 只改 Inst::imm，args 不动；文本面 = 换符号名）。
+# 与 inline.cpp 里同类重写同口径（那边按 unk_ty 判，这里按 vreg 类型）。
+def rc_unknown_specialize_function(f: IRFunc) -> int:
+    nv: int = ir_func_vreg_count(f)
+    vt: list[str] = bce_vreg_tys(f)
+    changed: int = 0
+    bi: int = 0
+    while bi < len(f.blocks):
+        insts: list[IRInst] = f.blocks[bi].insts
+        ii: int = 0
+        while ii < len(insts):
+            ins: IRInst = insts[ii]
+            if ins.op == "call.rt" and rc_arg_count(ins) == 1:
+                if rc_rt_name(ins) == RC_RT_DEC_UNKNOWN:
+                    v: int = ins.uses[0]
+                    if v >= 0 and v < nv and rc_ty_heap(vt[v]) == 1:
+                        ir_inst_set(ins, ins.dst, ins.dash, "call.rt",
+                                    RC_RT_DEC + "(%" + str(v) + ")")
+                        changed += 1
+            ii += 1
+        bi += 1
+    return changed
+
+
+def opt_pass_rc_unknown_specialize(m: IRModule) -> list[int]:
+    specialized: int = 0
+    changed_funcs: int = 0
+    fi: int = 0
+    while fi < len(m.funcs):
+        n: int = rc_unknown_specialize_function(m.funcs[fi])
+        if n > 0:
+            changed_funcs += 1
+        specialized += n
+        fi += 1
+    RC_UNK_STATS[0] += specialized
+    RC_UNK_STATS[3] += changed_funcs
+    return [specialized, 0, 0, changed_funcs]
+
+
 def opt_pass_rc_redundant_pairs(m: IRModule) -> list[int]:
     deleted: int = 0
     changed_funcs: int = 0
@@ -573,6 +619,13 @@ def opt_rc_immortal_elide_text(text: str) -> str:
     return ir_emit_text(m)
 
 
+# 文本级入口（rc_unknown_specialize 单 pass oracle / 受控链复用）。
+def opt_rc_unknown_specialize_text(text: str) -> str:
+    m: IRModule = ir_parse_text(text)
+    opt_pass_rc_unknown_specialize(m)
+    return ir_emit_text(m)
+
+
 # --opt-report 摘要。
 def opt_rc_pair_report() -> str:
     return ("opt=rc_redundant_pairs deleted=" + str(RC_PAIR_STATS[0]) +
@@ -583,3 +636,8 @@ def opt_rc_pair_report() -> str:
 def opt_rc_immortal_report() -> str:
     return ("opt=rc_immortal_elide deleted=" + str(RC_IMM_STATS[0]) +
             " changed_funcs=" + str(RC_IMM_STATS[3]) + " is_bytes=meta")
+
+
+def opt_rc_unknown_report() -> str:
+    return ("opt=rc_unknown_specialize specialized=" + str(RC_UNK_STATS[0]) +
+            " changed_funcs=" + str(RC_UNK_STATS[3]))

@@ -1133,6 +1133,9 @@ def ir_string_text(m: IRModule, idx: int) -> str:
 # ── pass 注册 / 驱动（R45 起；tier C/D pass 按此接入）────────────────────
 # 注册 = 在 IR_PASS_ORDER 追加名字 + 在 ir_run_pass 加 dispatch；pass 函数返回
 # [folded, branch_folded, deleted, changed_funcs] 增量（无对应概念填 0）。
+IR_PASS_ORDER: list[str] = ["fold", "inline", "self_unroll", "exc_direct", "licm", "forward_slot_loads", "unroll_const_loops", "forward_global_loads", "dict_bump", "dict_tryget", "ifconv", "gpromote", "vbounds", "rotate_old", "ilv", "bce", "rotate_relaxed", "rc_redundant_pairs", "parity_fuse", "rc_unknown_specialize", "rc_immortal_elide", "list_data_ptr", "and_chain", "arg_hoist"]
+
+
 def ir_pass_registered(name: str) -> int:
     return ir_op_in(IR_PASS_ORDER, name)
 
@@ -1142,13 +1145,15 @@ def ir_run_pass(m: IRModule, name: str) -> list[int]:
         return opt_pass_fold(m)
     if name == "inline":
         return opt_pass_inline(m)
-    if name == "self_unroll":  # R58：C++ 槽 #5（inline 链之后）
+    if name == "self_unroll":
         return opt_pass_self_unroll(m)
+    if name == "exc_direct":
+        return opt_pass_exc_direct(m)
     if name == "licm":
         return opt_pass_licm(m)
-    if name == "forward_slot_loads":  # R57：C++ 槽 #8/#19
+    if name == "forward_slot_loads":
         return opt_pass_forward_slot_loads(m)
-    if name == "unroll_const_loops":  # R59：C++ 槽 #9（forward_slot_loads#1 之后）
+    if name == "unroll_const_loops":
         return opt_pass_unroll_const_loops(m)
     if name == "forward_global_loads":
         return opt_pass_forward_global_loads(m)
@@ -1156,27 +1161,33 @@ def ir_run_pass(m: IRModule, name: str) -> list[int]:
         return opt_pass_dict_bump(m)
     if name == "dict_tryget":
         return opt_pass_dict_tryget(m)
-    if name == "rotate_old":  # R57c：C++ 槽 #18（旧形状）
-        return opt_pass_rotate_old(m)
-    if name == "rotate_relaxed":  # R57c：C++ 槽 #26（通用形状）
-        return opt_pass_rotate_relaxed(m)
     if name == "ifconv":
         return opt_pass_ifconv(m)
-IR_PASS_ORDER: list[str] = ["fold", "inline", "self_unroll", "licm", "forward_slot_loads", "unroll_const_loops", "forward_global_loads", "dict_bump", "dict_tryget", "ifconv", "gpromote", "vbounds", "rotate_old", "ilv", "bce", "rotate_relaxed", "rc_redundant_pairs", "rc_immortal_elide"]
+    if name == "gpromote":
+        return opt_pass_gpromote(m)
+    if name == "vbounds":
+        return opt_pass_vbounds(m)
+    if name == "rotate_old":
+        return opt_pass_rotate_old(m)
     if name == "ilv":
         return opt_pass_ilv(m)
     if name == "bce":
         return opt_pass_bce(m)
-    if name == "rc_redundant_pairs":  # R57c：C++ 槽 #27
+    if name == "rotate_relaxed":
+        return opt_pass_rotate_relaxed(m)
+    if name == "rc_redundant_pairs":
         return opt_pass_rc_redundant_pairs(m)
-    if name == "rc_immortal_elide":  # R57c：C++ 槽 #30（含 rc_mark_elide）
+    if name == "parity_fuse":
+        return opt_pass_parity_fuse(m)
+    if name == "rc_unknown_specialize":
+        return opt_pass_rc_unknown_specialize(m)
+    if name == "rc_immortal_elide":
         return opt_pass_rc_immortal_elide(m)
-    if name == "list_data_ptr":  # R59：C++ 槽 #32（缓存槽模式；affine_ptr 收尾未移植）
+    if name == "list_data_ptr":
         return opt_pass_list_data_ptr(m)
-    if name == "and_chain":  # R59：C++ 槽 #33
+    if name == "and_chain":
         return opt_pass_and_chain(m)
-    if name == "arg_hoist":  # R59：C++ 槽 #34（fold 之后最后一遍）
+    if name == "arg_hoist":
         return opt_pass_arg_hoist(m)
     raise ValueError("ir_model: unknown IR pass: " + name)
-
 

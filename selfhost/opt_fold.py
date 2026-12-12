@@ -662,6 +662,9 @@ def opt_apply(text: str, name: str) -> str:
         return opt_inline_text(text)
     if name == "self_unroll":
         return opt_selfun_text(text)
+    # R59 T-OPT：C++ exc_direct（槽 #6；只对带 land.direct 直跳结构的输入生效）。
+    if name == "exc_direct":
+        return opt_exc_direct_text(text)
     if name == "bce":
         return opt_bce_text(text)
     if name == "ifconv":
@@ -687,6 +690,11 @@ def opt_apply(text: str, name: str) -> str:
     # R57c T-OPT：C++ rc.cpp 的两个 pass（槽 #27/#30）。
     if name == "rc_redundant_pairs":
         return opt_rc_redundant_pairs_text(text)
+    # R59 T-OPT：C++ parity_fuse（#28）与 rc_unknown_specialize（#29）。
+    if name == "parity_fuse":
+        return opt_parity_fuse_text(text)
+    if name == "rc_unknown_specialize":
+        return opt_rc_unknown_specialize_text(text)
     if name == "rc_immortal_elide":
         return opt_rc_immortal_elide_text(text)
     # R59 T-OPT：晚序三连（C++ 槽 #32/#33/#34；单 pass oracle / A-B 用）。
@@ -753,6 +761,8 @@ def opt_report() -> str:
         return opt_inline_report()
     if OPT_CFG[0] == "self_unroll":
         return opt_selfun_report()
+    if OPT_CFG[0] == "exc_direct":
+        return opt_exc_report()
     if OPT_CFG[0] == "all":
         return (ir_stats_text("fold", OPT_STATS) + chr(10) + opt_inline_report() +
                 chr(10) + opt_licm_report() + chr(10) + opt_ilv_report() +
@@ -773,6 +783,10 @@ def opt_report() -> str:
         return opt_rotate_report()
     if OPT_CFG[0] == "rc_redundant_pairs":
         return opt_rc_pair_report()
+    if OPT_CFG[0] == "parity_fuse":
+        return opt_parity_report()
+    if OPT_CFG[0] == "rc_unknown_specialize":
+        return opt_rc_unknown_report()
     if OPT_CFG[0] == "rc_immortal_elide":
         return opt_rc_immortal_report()
     if OPT_CFG[0] == "list_data_ptr":
