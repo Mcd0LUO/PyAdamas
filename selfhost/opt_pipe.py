@@ -65,7 +65,7 @@ PIPE_PA: list[str] = [
     "forward_global_loads", "dict_bump", "dict_tryget",
     "ifconv", "gpromote", "dict_tryget",
     "ifconv", "vbounds",
-    "rotate_old", "forward_slot_loads", "",
+    "rotate_old", "forward_slot_loads", "cse",
     "", "", "", "ilv",
     "bce", "rotate_relaxed", "rc_redundant_pairs",
     "parity_fuse", "rc_unknown_specialize", "rc_immortal_elide",

@@ -104,7 +104,8 @@ IR_OPT_META_READY: int = 0
 # R57c：新增 rotate_old/rotate_relaxed + rc_redundant_pairs/rc_immortal_elide
 # （selfhost/opt_rotate.py / opt_rc.py，C++ loop_rotate.cpp #18/#26 与 rc.cpp #27/#30）。
 # R58：新增 self_unroll（C++ #5，纯标量自递归单层展开；selfhost/opt_selfun.py）。
-# R59：新增 unroll(#9)/gpromote(#14)/dict(#11,#12,#15)/vbounds(#17)/lptr(#32)/and(#33)/arghoist(#34)。
+# R59：新增 unroll(#9)/gpromote(#14)/dict(#11,#12,#15)/vbounds(#17)/cse(#20)/lptr(#32)/and(#33)/arghoist(#34)。
+IR_PASS_ORDER: list[str] = ["fold", "inline", "self_unroll", "exc_direct", "licm", "forward_slot_loads", "unroll_const_loops", "forward_global_loads", "cse", "dict_bump", "dict_tryget", "ifconv", "gpromote", "vbounds", "rotate_old", "ilv", "bce", "rotate_relaxed", "rc_redundant_pairs", "parity_fuse", "rc_unknown_specialize", "rc_immortal_elide", "list_data_ptr", "and_chain", "arg_hoist"]
 
 
 class IRGlobal:
@@ -1133,7 +1134,7 @@ def ir_string_text(m: IRModule, idx: int) -> str:
 # ── pass 注册 / 驱动（R45 起；tier C/D pass 按此接入）────────────────────
 # 注册 = 在 IR_PASS_ORDER 追加名字 + 在 ir_run_pass 加 dispatch；pass 函数返回
 # [folded, branch_folded, deleted, changed_funcs] 增量（无对应概念填 0）。
-IR_PASS_ORDER: list[str] = ["fold", "inline", "self_unroll", "exc_direct", "licm", "forward_slot_loads", "unroll_const_loops", "forward_global_loads", "dict_bump", "dict_tryget", "ifconv", "gpromote", "vbounds", "rotate_old", "ilv", "bce", "rotate_relaxed", "rc_redundant_pairs", "parity_fuse", "rc_unknown_specialize", "rc_immortal_elide", "list_data_ptr", "and_chain", "arg_hoist"]
+
 
 
 def ir_pass_registered(name: str) -> int:
@@ -1161,6 +1162,12 @@ def ir_run_pass(m: IRModule, name: str) -> list[int]:
         return opt_pass_dict_bump(m)
     if name == "dict_tryget":
         return opt_pass_dict_tryget(m)
+    if name == "cse":  # R59：C++ 槽 #20 cse#1（#22 cse#2 是 LOOP_OPT 门控）
+        return opt_pass_cse(m)
+    if name == "rotate_old":
+        return opt_pass_rotate_old(m)
+    if name == "rotate_relaxed":
+        return opt_pass_rotate_relaxed(m)
     if name == "ifconv":
         return opt_pass_ifconv(m)
     if name == "gpromote":
