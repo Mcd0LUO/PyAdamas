@@ -1191,15 +1191,3 @@ def gen_index_set_unchecked(st: EmitState, f: Func, ins: Inst) -> None:
             emit1(st, "movabsq", "$" + hex64(vi) + ", %rax")
         else:
             emit2(st, "movq", vop, "%rax")
-    else:
-        move_to(st, "%rax", vop)
-    emit1(st, "movq", "%rax, (%rdx,%rsi,8)")
-
-
-def gen_len(st: EmitState, f: Func, ins: Inst) -> None:
-    # backend/ops.cpp IrOp::Len（静态已知容器）：movq a,%rax; movq (%rax),%rax
-    emit2(st, "movq", src_mop(f, st, ins.uses[0]), "%rax")
-    emit2(st, "movq", "(%rax)", "%rax")
-    d: str = dst_mop(f, st, ins.dst)
-    if d != "%rax":
-        emit2(st, "movq", "%rax", d)

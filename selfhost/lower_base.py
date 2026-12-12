@@ -1188,21 +1188,3 @@ def fn_slot_new(f: IrFn, ty: str) -> int:
     f.slot_owned.append(0)
     f.slot_names.append("")
     f.slot_ids.append(len(f.slot_ty) - 1)
-    return len(f.slot_ty) - 1
-
-
-def fn_slot_find(f: IrFn, name: str) -> int:
-    i: int = 0
-    while i < len(f.slot_names):
-        if f.slot_names[i] == name:
-            return f.slot_ids[i]
-        i += 1
-    return -1
-
-def e_const_int(m: IrMod, f: IrFn, v: int) -> int:
-    return fn_def(m, f, IR_INT, "const.int " + str(v))
-
-
-def e_const_int_ty(m: IrMod, f: IrFn, v: int, ty: str) -> int:
-    # stage0：常量在标注/期望类型下直接以该类型发射（u64 字面量 2^64-1 → -1）。
-    return fn_def(m, f, ty, "const.int " + str(v))

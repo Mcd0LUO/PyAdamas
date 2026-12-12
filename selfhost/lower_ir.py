@@ -3,6 +3,24 @@
 # 顺序契约：lower_base.py → lower_ir.py → lower_import.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+    return len(f.slot_ty) - 1
+
+
+def fn_slot_find(f: IrFn, name: str) -> int:
+    i: int = 0
+    while i < len(f.slot_names):
+        if f.slot_names[i] == name:
+            return f.slot_ids[i]
+        i += 1
+    return -1
+
+def e_const_int(m: IrMod, f: IrFn, v: int) -> int:
+    return fn_def(m, f, IR_INT, "const.int " + str(v))
+
+
+def e_const_int_ty(m: IrMod, f: IrFn, v: int, ty: str) -> int:
+    # stage0：常量在标注/期望类型下直接以该类型发射（u64 字面量 2^64-1 → -1）。
+    return fn_def(m, f, ty, "const.int " + str(v))
 def parse_u64_text(s: str) -> int:
     # 无符号字面量文本（可带 0x/0o/0b 与前缀下划线）→ i64 补码位模式。
     t: str = ""

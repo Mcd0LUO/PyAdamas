@@ -3,6 +3,18 @@
 # 顺序契约：asm_func.py → asm.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+    else:
+        move_to(st, "%rax", vop)
+    emit1(st, "movq", "%rax, (%rdx,%rsi,8)")
+
+
+def gen_len(st: EmitState, f: Func, ins: Inst) -> None:
+    # backend/ops.cpp IrOp::Len（静态已知容器）：movq a,%rax; movq (%rax),%rax
+    emit2(st, "movq", src_mop(f, st, ins.uses[0]), "%rax")
+    emit2(st, "movq", "(%rax)", "%rax")
+    d: str = dst_mop(f, st, ins.dst)
+    if d != "%rax":
+        emit2(st, "movq", "%rax", d)
 # ── R34 classself：类指令发射（backend/ops.cpp + call.cpp + vcall_inline.cpp）──
 def gen_obj_new(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     nf: int = m.cls_nfields[ins.ival]
