@@ -157,26 +157,27 @@ JSON 新增 `pa_mode` / `pa_wall_ms`（`canonical`）与 `canonical_batch`（`sp
 （IR/asm/as/det 各 417）；P1==P2（2,745,549 行 / 57.2 MB）；stage2==stage3；行为等价 12/12；L5 自编译
 `pa_bin` 54.6 s vs `pa_bin_o0` 60.7 s vs `stage2` 68.2 s。**M3 仍未就绪**（pa 无 -O2 档，阻断点见文档 §4）。
 
-## bootstrap_o2_fixedpoint.py —— M3 -O2 fixed-point harness 草案（R60）
+## bootstrap_o2_fixedpoint.py —— M3 -O2 fixed-point harness（R61：生产入口 + full 链判据）
 
-口径/首测数据/阻断点见 `docs/arch/133-r60-m3-draft.md`。只新增 tools/ 与 docs/：**不改 selfhost / C++ /
-runtime**，stage0 只读使用；L5 由 `selfhost_splice.py gen` 生成，-O2 能力通过 harness 侧确定性文本 shim
-（L5o2_full / L5o2_safe，+560/+529 B，锚点校验 fail-closed）提供。
+口径/数据/阻断点见 `docs/arch/137-r61-m3-driver.md`（R60 草案见 `docs/arch/133-r60-m3-draft.md`）。
+R61 起 **-O2 入口由生产 L5 driver 提供**（`tools/selfhost_splice.py` full driver：`--opt-level=1|2`、
+`--opt-report`、`--opt-strict`；未知参数 rc=2、`--emit-level=o2` 仍按 R57 契约 rc=3 fail-closed），
+harness 不再做 driver 文本 shim；`L5_safe` 只清 PIPE #11/#12/#15 三槽（27 pass）作为 safe 控制链。
 
 ```bash
-python3 tools/bootstrap_o2_fixedpoint.py all --work /tmp/m3-o2-fixedpoint            # 全链 ~9-10 分钟
+python3 tools/bootstrap_o2_fixedpoint.py all --work /tmp/m3-o2-fixedpoint            # ~9–13 分钟
 python3 tools/bootstrap_o2_fixedpoint.py all --work /tmp/m3-o2-fixedpoint --det-full  # +全量 L5 双发射确定性
-python3 tools/bootstrap_o2_fixedpoint.py gen|build|caps|sample|emit-full|refs|parity|\
-                                        emit-safe|relink|det_full|equiv|summary --work DIR
+python3 tools/bootstrap_o2_fixedpoint.py gen|build|caps|sample|emit_full|refs|parity|\
+                                        emit_safe|relink|det_full|equiv|summary --work DIR
 ```
 
-链路：stage0 -O2 编 L5 → P1b（生产候选）；P1b_*`-O2 发射 L5o2_*` → A1；as+cc → P2b；P2b 再发射 → A2；
-as+cc → P3b。判据 G0–G11 打印在 `summary`（G7=A1==A2、G8=P2b==P3b 为 M3 主/次判据；G10 跨实现二进制
-为 M4 门）。当前实测：**G0/G4 阻断**（生产 L5 driver 无 -O2 入口；full 链 -O2 IR 含未建模的
-`pa_dict_try_get`），safe 链（26/29 pass）**G7/G8/G9 全 PASS**、G10 预期 FAIL；M2@L5 IR 函数级逐字节
-258 个（同名配对 258/782=33.0%；f 序号口径 258/2217=11.6%），canonical 语料 85.7% 不能外推到 L5。链接必须用固定 as/cc 中间路径（as 会把输入
-文件名写进 .o，路径不同 ⇒ 二进制不同）。大产物默认删除（`--keep-artifacts` 保留）；共享 /tmp 配额紧张时
-注意 `EDQUOT`。
+链路：stage0 -O2 编 L5 → P1b；P1b `-O2 发射 L5` → A1_full；as+cc → P2b_full；再发射 → A2_full；
+as+cc → P3b_full；safe 控制链同结构。判据 G0–G11（G0 生产 -O2 入口 + fail-closed、G3 全量双发射、
+G4 full 链可发射、G7=A1==A2、G8=P2b==P3b、G9 行为等价、G11 full 链 fixed point 汇总；G5 M2@L5 为
+参考、G10 跨实现二进制为 M4 门）。本树实测 **M3-VERIFIED**：full 30 pass A1==A2（94,048,153B）、
+P2b==P3b（28,080,344B）、行为等价 6/6+6/6；safe 27 pass 同绿；G10 预期 FAIL（+55.4%）。链接必须用固定
+as/cc 中间路径（as 会把输入文件名写进 .o，路径不同 ⇒ 二进制不同）。大产物默认删除
+（`--keep-artifacts` 保留）；共享 /tmp 配额紧张时注意 `EDQUOT`。
 
 ## selfhost_l5_parity.py / selfhost_o2_contract_check.py —— G8 跨实现 parity + pa -O2 CLI 契约（R57）
 
