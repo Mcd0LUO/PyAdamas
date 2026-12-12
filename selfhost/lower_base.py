@@ -630,6 +630,10 @@ def is_heap(ty: str) -> bool:
         return True
     if ty[0:4] == "set[" or ty == "set":
         return True
+    # R56 covmod：range 值对象（pa_range_new 产出的 RC 堆值，stage0
+    # traits_of(Range).heap = true）：槽/全局/临时栈按堆口径。
+    if ty == "range" or ty[0:6] == "range[":
+        return True
     # R52 cover1：生成器/异步生成器是 RC 堆值（stage0 common/type.h 的
     # traits_of(Generator).heap = true）：槽/临时栈/容器元素按堆口径。
     if ty == "generator" or ty[0:10] == "generator[":

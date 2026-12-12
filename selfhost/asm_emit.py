@@ -274,6 +274,22 @@ GENERIC_RTS.append("pa_any_cmp")
 # AnyIterList，普通 ABI：两实参/一实参进 %rdi/%rsi，返回值 %rax）。
 GENERIC_RTS.append("pa_gen_next_opt")
 GENERIC_RTS.append("pa_any_iter_list")
+# R56 covmod：序列重复/拼接、dict 合并、range 值域（stage0 RtFn 普通 ABI：
+# 整型/指针实参按序进 %rdi..，返回值 %rax；均为无内联的 -O0 直调）。
+GENERIC_RTS.append("pa_str_repeat")
+GENERIC_RTS.append("pa_bytes_repeat")
+GENERIC_RTS.append("pa_bytes_concat")
+GENERIC_RTS.append("pa_list_repeat")
+GENERIC_RTS.append("pa_list_extend")
+GENERIC_RTS.append("pa_dict_copy")
+GENERIC_RTS.append("pa_dict_update")
+GENERIC_RTS.append("pa_range_new")
+GENERIC_RTS.append("pa_range_len")
+GENERIC_RTS.append("pa_range_get")
+GENERIC_RTS.append("pa_range_first")
+GENERIC_RTS.append("pa_range_stop")
+GENERIC_RTS.append("pa_range_step")
+GENERIC_RTS.append("pa_range_to_list")
 
 
 def module_has_unknown_vreg(m: Module) -> int:

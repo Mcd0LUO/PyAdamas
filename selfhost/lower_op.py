@@ -97,6 +97,160 @@ def gen_big_binop(m: IrMod, f: IrFn, env: Env, n: Node, op: str,
     return r
 
 
+# ── R56 covmod：序列重复/拼接、dict 合并、range 值域（stage0 expr_ops/builtin_seq）──
+def ty_is_range_ty(t: str) -> int:
+    if t == "range":
+        return 1
+    if len(t) > 6 and t[0:6] == "range[" and t[len(t) - 1] == "]":
+        return 1
+    return 0
+
+
+def range_attr_ty(attr: str) -> str:
+    # range 的三个只读属性（stage0 RtFn::RangeFirst/Step/Stop）。
+    if attr == "start" or attr == "stop" or attr == "step":
+        return IR_INT
+    unsup("range attribute ." + attr)
+    return ""
+
+
+def range_call_ty(m: IrMod, env: Env, n: Node) -> str:
+    # stage0 typecheck：range(start,stop,step) 实参必须是数值域，结果 range[int]。
+    args: list[Node] = maybe_grp(n, "args:")
+    if len(args) < 1 or len(args) > 3:
+        unsup("range() 参数个数")
+    i: int = 0
+    while i < len(args):
+        at: str = expr_type(m, env, args[i])
+        if at != IR_INT and at != IR_BOOL:
+            unsup("range() 实参类型 " + at)
+        i += 1
+    return "range[int]"
+
+
+def seq_ty_ok(t: str) -> int:
+    if t == IR_STR or t == "bytes":
+        return 1
+    if ty_is_list_ty(t) == 1 or ty_is_tuple_ty(t) == 1:
+        return 1
+    return 0
+
+
+def seq_rep_ty(t: str) -> str:
+    # 重复结果类型（stage0 typecheck 口径）：str/bytes/list 原样；同构 tuple
+    # → tuple[E, ...]（变长）。
+    if t == IR_STR or t == "bytes":
+        return t
+    if ty_is_list_ty(t) == 1:
+        return t
+    ets: list[str] = tuple_elem_tys(t)
+    if len(ets) == 2 and ets[1] == "...":
+        return t
+    if len(ets) >= 1:
+        i: int = 1
+        while i < len(ets):
+            if ets[i] != ets[0]:
+                unsup("tuple repeat on heterogeneous " + t)
+            i += 1
+        return "tuple[" + ets[0] + ", ...]"
+    unsup("tuple repeat on " + t)
+    return ""
+
+
+def seq_concat_ty(lt: str, rt: str) -> str:
+    # list+list 同基因；tuple+tuple 逐元素拼接（stage0 typecheck 的定长展开）。
+    if ty_is_list_ty(lt) == 1 and ty_is_list_ty(rt) == 1:
+        if list_inner_ty(lt) != list_inner_ty(rt):
+            unsup("list concat elem mismatch: " + lt + " + " + rt)
+        return lt
+    if ty_is_tuple_ty(lt) == 1 and ty_is_tuple_ty(rt) == 1:
+        ea: list[str] = tuple_elem_tys(lt)
+        eb: list[str] = tuple_elem_tys(rt)
+        if (len(ea) == 2 and ea[1] == "...") or (len(eb) == 2 and eb[1] == "..."):
+            if len(ea) == 2 and len(eb) == 2 and ea[0] == eb[0]:
+                return "tuple[" + ea[0] + ", ...]"
+            unsup("tuple concat with variadic")
+        s: str = "tuple["
+        i: int = 0
+        while i < len(ea):
+            if i > 0:
+                s += ", "
+            s += ea[i]
+            i += 1
+        i = 0
+        while i < len(eb):
+            s += ", " + eb[i]
+            i += 1
+        return s + "]"
+    return ""
+
+
+def binop_seq_ty(op: str, lt: str, rt: str) -> str:
+    if op == "*":
+        if (rt == IR_INT or rt == IR_BOOL) and seq_ty_ok(lt) == 1:
+            return seq_rep_ty(lt)
+        if (lt == IR_INT or lt == IR_BOOL) and seq_ty_ok(rt) == 1:
+            return seq_rep_ty(rt)
+        return ""
+    if op == "+":
+        return seq_concat_ty(lt, rt)
+    if op == "|":
+        if dict_key_ty(lt) != "" and dict_key_ty(rt) != "":
+            return lt
+    return ""
+
+
+def gen_seq_repeat(m: IrMod, f: IrFn, env: Env, n: Node, lt: str, rt: str) -> int:
+    # stage0 expr_ops.cpp：两侧按序求值，再把次数 coerce 到 int，调
+    # Str/Bytes/List Repeat；结果 def_heap（push_temp + fresh）。
+    a: int = gen_expr(m, f, env, n.kids[0])
+    b: int = gen_expr(m, f, env, n.kids[1])
+    seq_ty: str = lt
+    seq_v: int = a
+    cnt_v: int = b
+    cnt_ty: str = rt
+    if seq_ty_ok(rt) == 1:
+        seq_ty = rt
+        seq_v = b
+        cnt_v = a
+        cnt_ty = lt
+    cnt_v = coerce(m, f, cnt_v, cnt_ty, IR_INT)
+    rty: str = seq_rep_ty(seq_ty)
+    fn: str = "pa_list_repeat"
+    if seq_ty == IR_STR:
+        fn = "pa_str_repeat"
+    elif seq_ty == "bytes":
+        fn = "pa_bytes_repeat"
+    v: int = e_call_rt(m, f, fn, rty, [seq_v, cnt_v])
+    rc_temp_push(m, f, v)
+    return v
+
+
+def gen_seq_concat(m: IrMod, f: IrFn, env: Env, n: Node, lt: str, rt: str) -> int:
+    # stage0 expr_ops.cpp：list/tuple 拼接 = ListCopy(左) → push_temp+fresh →
+    # ListExtend(拷贝, 右)。拷贝的 IR 类型标注为**结果类型**（stage0 同）。
+    a: int = gen_expr(m, f, env, n.kids[0])
+    b: int = gen_expr(m, f, env, n.kids[1])
+    rty: str = seq_concat_ty(lt, rt)
+    if rty == "":
+        unsup("seq concat " + lt + " + " + rt)
+    v: int = e_call_rt(m, f, "pa_list_copy", rty, [a])
+    rc_temp_push(m, f, v)
+    e_call_rt_void(m, f, "pa_list_extend", [v, b])
+    return v
+
+
+def gen_dict_union(m: IrMod, f: IrFn, env: Env, n: Node, lt: str) -> int:
+    # stage0 expr_ops.cpp：dict | dict = DictCopy(左) → push_temp+fresh →
+    # DictUpdate(拷贝, 右)。
+    a: int = gen_expr(m, f, env, n.kids[0])
+    b: int = gen_expr(m, f, env, n.kids[1])
+    v: int = e_call_rt(m, f, "pa_dict_copy", lt, [a])
+    rc_temp_push(m, f, v)
+    e_call_rt_void(m, f, "pa_dict_update", [v, b])
+    return v
+
+
 def gen_binop(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     op: str = head_args(n.head)
     kind: str = ""
@@ -134,6 +288,13 @@ def gen_binop(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         v1: int = e_bin_ty(m, f, "add", IR_STR, a1, b1)
         rc_temp_push(m, f, v1)
         return v1
+    sq: str = binop_seq_ty(op, lt, rt)
+    if sq != "":
+        if op == "*":
+            return gen_seq_repeat(m, f, env, n, lt, rt)
+        if op == "|":
+            return gen_dict_union(m, f, env, n, lt)
+        return gen_seq_concat(m, f, env, n, lt, rt)
     if lt == "big" or rt == "big":
         return gen_big_binop(m, f, env, n, op, lt, rt)
     if lt == "unknown" or rt == "unknown":

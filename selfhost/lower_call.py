@@ -477,6 +477,8 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         return gen_open(m, f, env, n)
     if cnm == "print":
         return gen_print(m, f, env, n)
+    if cnm == "range":
+        return gen_range_call(m, f, env, n)
     if cnm == "len_bytes":
         # R39：len_bytes(str/bytes) → pa_len_bytes（UTF-8 字节数，O(1)）。
         args4b: list[Node] = maybe_grp(n, "args:")
@@ -503,6 +505,9 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             rv4: int = gen_expr(m, f, env, args4[0])
             return e_vcall(m, f, iter_m_slot(lty, "__len__"), rty4, [rv4])
         # R52 cover1：list[unknown]（AnyIterList / 生成器物化）也有 len。
+        if ty_is_range_ty(lty) == 1:
+            lvr: int = gen_expr(m, f, env, args4[0])
+            return e_call_rt(m, f, "pa_range_len", IR_INT, [lvr])
         if (lty != IR_STR and ty_is_list_ty(lty) == 0 and lty[0:5] != "dict[" and
                 lty != "bytes" and ty_is_tuple_ty(lty) == 0):
             unsup("len on " + lty)
@@ -642,6 +647,14 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             rvl2: int = e_call_rt(m, f, "pa_list_copy", atl, [avl2])
             rc_temp_push_borrowed(m, f, rvl2)
             return rvl2
+        if ty_is_range_ty(atl) == 1:
+            # stage0 builtin_seq list(range)：先物化（SeqAsList）再 list() 拷贝。
+            avl3: int = gen_expr(m, f, env, argsl[0])
+            rvl3: int = e_call_rt(m, f, "pa_range_to_list", "list[int]", [avl3])
+            rc_temp_push_borrowed(m, f, rvl3)
+            cp3: int = e_call_rt(m, f, "pa_list_copy", "list[int]", [rvl3])
+            rc_temp_push_borrowed(m, f, cp3)
+            return cp3
         # R52 cover1：list(类实例)（__iter__ 返回生成器）→ stage0
         # user_iter_to_list_v 的物化路径（pa_gen_next_opt 逐元素收进新列表）。
         ult: str = user_iter_list_ty(atl)
@@ -1080,3 +1093,29 @@ def collect_global_names(stmts: list[Node], out: list[str]) -> None:
                 j += 1
             collect_global_names(st.elsebody, out)
         i += 1
+
+
+def gen_range_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    # stage0 lower/builtin/builtin_seq.cpp range() 的 -O0 指令序：
+    #   start=const0 → 求值 arg0 → step=const1 → (2+ 参时 start/stop 轮换) →
+    #   3 参时再求值 step；最后 pa_range_new(start, stop, step)（push_temp）。
+    args: list[Node] = maybe_grp(n, "args:")
+    if len(args) < 1 or len(args) > 3:
+        unsup("range() 参数个数")
+    start: int = e_const_int(m, f, 0)
+    stop: int = gen_expr(m, f, env, args[0])
+    at0: str = expr_type(m, env, args[0])
+    stop = coerce(m, f, stop, at0, IR_INT)
+    step: int = e_const_int(m, f, 1)
+    if len(args) >= 2:
+        start = stop
+        stop = gen_expr(m, f, env, args[1])
+        at1: str = expr_type(m, env, args[1])
+        stop = coerce(m, f, stop, at1, IR_INT)
+    if len(args) == 3:
+        step = gen_expr(m, f, env, args[2])
+        at2: str = expr_type(m, env, args[2])
+        step = coerce(m, f, step, at2, IR_INT)
+    v: int = e_call_rt(m, f, "pa_range_new", "range[int]", [start, stop, step])
+    rc_temp_push_borrowed(m, f, v)
+    return v
