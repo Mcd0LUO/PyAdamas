@@ -755,6 +755,10 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                     pass
                 elif mod0 == "os.path" and nm0 == "join":
                     pass
+                elif mod0 == "asyncio" and asyncio_imp_ty(nm0) != "":
+                    # R59 B07：asyncio 成员（run/sleep/gather/Future/...）的函数名
+                    # 绑定无 IR（stage0 编译期 native 别名同口径）。
+                    pass
                 elif mod_fn_row(mod0, nm0) == "":
                     if mod_const_row(mod0, nm0) == "":
                         unsup("from-import " + mod0 + " member " + nm0)
@@ -1099,12 +1103,19 @@ def gen_classdef(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     j: int = 0
     while j < ci.own_n:
         fi: int = len(m.funcs)
-        compile_method(m, ci, j, fi)
-        ci.method_fidx[j] = fi
-        ci.vtable[ci.method_slots[j]] = fi
-        if ci.methods[j] == "__init__":
-            ci.init_fidx = fi
-            ci.init_slot = ci.method_slots[j]
+        if method_is_async(ci, j) == 1:
+            # R59 B07：async 方法 = resume（fi）+ 创建包装（fi+1）；vtable 槽指向
+            # 包装（stage0 class_lower：compile_function_body 返回 cidx=包装下标）。
+            wfi: int = compile_async_method(m, ci, j, fi)
+            ci.method_fidx[j] = wfi
+            ci.vtable[ci.method_slots[j]] = wfi
+        else:
+            compile_method(m, ci, j, fi)
+            ci.method_fidx[j] = fi
+            ci.vtable[ci.method_slots[j]] = fi
+            if ci.methods[j] == "__init__":
+                ci.init_fidx = fi
+                ci.init_slot = ci.method_slots[j]
         j += 1
     if ci.rich == 1:
         # 富异常类没有 __pa_new 包装/类对象全局（raise 构造点直接 obj.new）。

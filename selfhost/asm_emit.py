@@ -806,6 +806,10 @@ def gen_call_rt(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
                 emit2(st, "movq", "%rax", dvs)
             emit_call_dst_tag(st, f, ins)
         return
+    # R59 B07：asyncio 浮点编组的 rt（pa_timeout_new=f1、pa_asyncio_wait_for=i1f1）
+    # 在 asm_func.py 尾的 gen_async_special_rt 发射（保持本段 <=1200 行）。
+    if gen_async_special_rt(st, f, ins) == 1:
+        return
     # R45 网关：math.sqrt 的 stage0 内联 fast path（backend/call_inst.cpp）：
     # 判负 → sqrtsd；负数落到真调用。标签分配顺序与 stage0 fresh_label 一致。
     if ins.rt == "pa_math_sqrt" and len(ins.uses) > 0:
@@ -866,9 +870,9 @@ def gen_call_rt(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         # R57 T-COV B04：rtfn 声明实参个数 < IR call.rt 实参个数时按 stage0
         # gen_rt_args_n 口径截断（min(uses, N)）。已知：pa_re_subn_str 的 i4
         # （IR 里第 5 个 flags 实参在 -O0 asm 里被丢弃，stage0 同口径）。
-        nuse: int = len(ins.uses)
-        if ins.rt == "pa_re_subn_str" and nuse > 4:
-            nuse = 4
+        # R59 B07：截断表在 asm_func.py 的 rt_use_count（pa_queue_new 的 i1 声明
+        # 同口径：IR 第二实参 result_kind 在 -O0 asm 里丢弃）。
+        nuse: int = rt_use_count(ins)
         i: int = 0
         while i < nuse:
             emit2(st, "movq", src_mop(f, st, ins.uses[i]), ARG_REGS[i])
@@ -1182,5 +1186,3 @@ def gen_index_get(st: EmitState, f: Func, ins: Inst) -> None:
     d: str = dst_mop(f, st, ins.dst)
     if d != "%rax":
         emit2(st, "movq", "%rax", d)
-
-

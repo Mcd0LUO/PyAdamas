@@ -388,6 +388,14 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 return gen_time_perf_counter(m, f, env, n)
             unsup("time." + attr + "()")
         bty4: str = expr_type(m, env, fn0.kids[0])
+        # R59 B07：Task/Future 的最小方法集（done/cancel/cancelled；stage0
+        # lower_method_task/future 的 call_runtime 形态）。其余属性保持 fail-closed。
+        attr_cf: str = fn0.head[11:len(fn0.head) - 1]
+        if (attr_cf == "done" or attr_cf == "cancel" or attr_cf == "cancelled"):
+            if ty_is_task_ty(bty4) == 1:
+                return gen_task_future_method(m, f, env, n, fn0, 1)
+            if ty_is_future_ty(bty4) == 1:
+                return gen_task_future_method(m, f, env, n, fn0, 0)
         if bty4 == IR_FILE:
             if attr == "write":
                 return gen_file_write(m, f, env, n, fn0)

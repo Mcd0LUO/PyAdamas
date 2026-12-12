@@ -511,6 +511,14 @@ def mod_fn_ret_ty(mod: str, member: str) -> str:
     return mod_ty_of(ps[4])
 
 
+def mod_res_call_ret(m: IrMod, env: Env, n: Node, mod: str, member: str) -> str:
+    # from-import 绑定名调用的结果类型：asyncio 成员按 asyncio_call 规则（R59），
+    # 其余走 native 成员表。
+    if mod == "asyncio":
+        return asyncio_call_ret(m, env, n, member)
+    return mod_fn_ret_ty(mod, member)
+
+
 def mod_node_module(n: Node) -> str:
     # 把 `os` / `os.path` 形态的模块引用解析成模块名（依赖 import 别名表）。
     if n.kind == "LEAF" and n.head[0:5] == "Name(":
@@ -543,7 +551,9 @@ def mod_resolve_attr(n: Node) -> int:
     MOD_RES_N.append(nm)
     # R57 T-COV async：asyncio.run/sleep 是 lower 专路径（不是普通 native 表成员），
     # 这里返回 1 让 gen_call 走 mod_call 的 asyncio 分派。
-    if mod == "asyncio" and (nm == "run" or nm == "sleep"):
+    # R59 B07：asyncio 模块成员表（typecheck/call_modules.cpp + call_asyncio.cpp）；
+    # 都是 lower 专路径（不是普通 native 表成员），返回 1 让 gen_call 走 asyncio 分派。
+    if mod == "asyncio" and asyncio_name_ok(nm) == 1:
         return 1
     if mod_fn_row(mod, nm) != "":
         return 1
@@ -638,6 +648,17 @@ def mod_scan_import_from(st: Node) -> None:
     while i < len(labels):
         nm: str = labels[i]
         if mod_member_special(mod, nm) == 1:
+            i += 1
+            continue
+        if mod == "asyncio":
+            # R59 B07：asyncio 成员的 from-import 绑定（全局类型文本见
+            # ASYNCIO_IMP_TYS）；未知成员留给 gen_stmt 按语句顺序 fail-closed。
+            asy_ity: str = asyncio_imp_ty(nm)
+            if asy_ity != "":
+                mod_glob_add(nm, asy_ity)
+                MOD_IMP_FN_N.append(nm)
+                MOD_IMP_FN_M.append(mod)
+                MOD_IMP_FN_F.append(nm)
             i += 1
             continue
         if mod == "os.path" and nm == "join":

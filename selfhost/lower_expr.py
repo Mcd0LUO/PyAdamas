@@ -196,8 +196,7 @@ def prescan_classes(body: list[Node]) -> None:
                 mn: str = head_args(b.head)
                 if len(b.defaults) > 0 or len(b.kw_defaults) > 0:
                     unsup("method default parameter value")
-                if b.head.find(" async") >= 0:
-                    unsup("async method")
+                asy_m: int = b.head.find(" async")
                 if len(b.dec_exprs) > 0:
                     unsup("method decorator")
                 pn: list[str] = arg_pos_params(b)
@@ -217,6 +216,7 @@ def prescan_classes(body: list[Node]) -> None:
                 rt: str = inf_ret_or_empty(b)
                 if rt != "" and sup_ty(rt) == 0:
                     unsup("method return type " + rt + " (" + ci.name + "." + mn + ")")
+                rt = async_method_ret(rt) if asy_m >= 0 else rt
                 ci.methods.append(mn)
                 ci.method_defs.append(b)
                 ci.method_pnames.append(pn)
@@ -840,7 +840,9 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 return cnm
             # R45 网关：from <native> import <fn> 之后的名字调用。
             if mod_resolve_call_name(cnm) == 1:
-                nrt: str = mod_fn_ret_ty(MOD_RES_M[0], MOD_RES_N[0])
+                # R59 B07：from-import 绑定名调用的结果类型（asyncio 成员走
+                # asyncio_call 规则，其余走 native 成员表）。
+                nrt: str = mod_res_call_ret(m, env, n, MOD_RES_M[0], MOD_RES_N[0])
                 if nrt == "":
                     if MOD_RES_M[0] == "os.path" and MOD_RES_N[0] == "join":
                         return IR_STR

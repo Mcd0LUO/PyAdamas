@@ -70,11 +70,11 @@ def precompute_stmts(m: IrMod, stmts: list[Node], top: int) -> None:
             # 函数下标不占位；普通类 = 自有方法 + ctor 包装（继承方法不重编）。
             # R56 T-COV-2：类方法整块占下标；方法体里的嵌套 def 未建模。
             if CLASSES[ci].is_exc == 0:
-                m.fn_scan_count += len(CLASSES[ci].methods) + 1
+                m.fn_scan_count += ci_fn_slots(CLASSES[ci]) + 1
             elif CLASSES[ci].rich == 1:
                 # R57 R-COV：富异常编方法但无 ctor 包装（stage0 class_lower 的
                 # rich 分支不 compile_ctor_wrapper）。
-                m.fn_scan_count += len(CLASSES[ci].methods)
+                m.fn_scan_count += ci_fn_slots(CLASSES[ci])
         elif k == "FUNCDEF":
             nm: str = head_args(st.head)
             names: list[str] = arg_pos_params(st)
