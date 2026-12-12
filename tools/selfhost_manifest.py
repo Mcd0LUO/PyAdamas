@@ -138,8 +138,13 @@ GROUPS = collections.OrderedDict([
     ("pc", ["pc_base.py", "pc_irfast.py", "pc_native.py", "pa_compiler.py", "pc_tail.py"]),
 ])
 
-# canonical 编译器拼接 = parser（段尾 main 裁掉）+ asm（段尾 main 裁掉）+ lower + opt + pc（含 main）。
-COMPILER_GROUPS = ("parser", "asm", "lower", "ir", "opt", "pc")
+# canonical 编译器拼接 = parser（段尾 main 裁掉）+ desugar + asm（段尾 main 裁掉）+ lower + ir + opt + pc（含 main）。
+# R64：前端 desugar（AST -> AST：lambda/genexp/推导式/装饰器/map-filter/slice/big 折叠）插在
+# parser 之后、lower 之前，与 stage0「desugar 在 typecheck/lower 之前」同序（对应 src/syntax/desugar*.cpp）。
+COMPILER_GROUPS = ("parser", "desugar", "asm", "lower", "ir", "opt", "pc")
+# 拼进单文件后不能保留「从组内拆分段导入」的模块级 import（parser 已在前文定义同符号）；
+# 组名 -> 需删除的行前缀。stdlib import（sys/dataclasses/os.path）保留。
+COMPILER_STRIP_IMPORTS = {"desugar": ("from parser import",)}
 MAIN_MARK = 'def main() -> int:'
 
 
@@ -192,6 +197,22 @@ def group_text(name, cut_main=False):
         parts.append(ensure_nl(text))
     return "".join(parts)
 
+def strip_import_lines(text, prefixes):
+    """删除行首（忽略缩进）命中 prefixes 的整行；用于 compiler 单文件拼接。"""
+    if not prefixes:
+        return text
+    out = []
+    for ln in text.split(NL):
+        s = ln.lstrip()
+        hit = False
+        for p in prefixes:
+            if s.startswith(p):
+                hit = True
+                break
+        if not hit:
+            out.append(ln)
+    return NL.join(out)
+
 
 def compiler_text(extra_srcs=None):
     parts = []
@@ -200,7 +221,8 @@ def compiler_text(extra_srcs=None):
             # --extra-src 契约（bootstrap_fixedpoint2）：插在 lower 与 pc 之间，裁尾 main。
             for p in extra_srcs:
                 parts.append(ensure_nl(cut_tail_main(read_text(p))))
-        parts.append(group_text(name, cut_main=(name in ("parser", "asm"))))
+        text = group_text(name, cut_main=(name in ("parser", "asm")))
+        parts.append(ensure_nl(strip_import_lines(text, COMPILER_STRIP_IMPORTS.get(name, ()))))
     return "".join(parts)
 
 
