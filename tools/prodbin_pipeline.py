@@ -296,7 +296,48 @@ def cmd_build(args):
     return doc
 
 
-def canon_one(i, src, pa, stage0, stage0_env, tmpdir, do_det):
+# R59 T-SPEED：L5 driver 的 batch 主路径（<pa> batch <src> <out> ...，单进程摊薄进程启动/
+# 运行期初始化）。逐文件仍走完整 canonical 管线，产物与逐文件调用逐字节一致（R58 实测
+# 455 例 1.83x / 748 例 1.42x，见 docs/arch/127-r58-tspeed-batch.md §2.3）。
+def batch_probe(pa, tmpdir, env, src):
+    """探测 pa 二进制是否支持 batch 模式。支持：对 1 对 (src,out) 返回 rc 0/1（0=接受，
+    1=含未支持例）；R58 前的旧 driver 会把 "batch" 当 src 路径 -> unknown option rc=2。"""
+    d = os.path.join(tmpdir, "batch_probe")
+    os.makedirs(d, exist_ok=True)
+    out = os.path.join(d, "probe.s")
+    rc, _, _, _ = run([pa, "batch", os.path.abspath(src), out], env=env, timeout=120)
+    if rc == 0:
+        return os.path.exists(out) and os.path.getsize(out) > 0
+    return rc == 1
+
+
+def batch_run(pa, pairs, env, timeout):
+    """单进程编译 pairs=[(src,out), ...]。返回 (rc, err_bytes, wall_ms, {idx: (rc, msg)})。"""
+    args = [pa, "batch"]
+    for src, out in pairs:
+        args.append(src)
+        args.append(out)
+    rc, _out, err, ms = run(args, env=env, timeout=timeout)
+    per = dict()
+    text = err.decode("utf-8", "replace")
+    for ln in text.splitlines():
+        if not ln.startswith("batch: idx="):
+            continue
+        parts = ln.split(" ", 3)
+        if len(parts) < 3:
+            continue
+        try:
+            idx = int(parts[1][len("idx="):])
+            rci = int(parts[2][len("rc="):])
+        except ValueError:
+            continue
+        msg = parts[3] if len(parts) > 3 else ""
+        per[idx] = (rci, msg)
+    return rc, err, ms, per
+
+
+def canon_ref(i, src, stage0, stage0_env, tmpdir):
+    """每例 ref = stage0 -O0 契约 env 的 ir/asm 产物（与 pa 无关，batch/逐文件共用）。"""
     d = os.path.join(tmpdir, "c%04d" % i)
     os.makedirs(d, exist_ok=True)
     src = os.path.abspath(src)
@@ -308,27 +349,46 @@ def canon_one(i, src, pa, stage0, stage0_env, tmpdir, do_det):
     if ref_ok:
         write_bytes(ref_ir, rout)
         write_bytes(ref_s, aout)
+    return dict(idx=i, src=src, dir=d, ref_ok=ref_ok)
+
+
+def canon_finish(ref, pa, tmpdir, do_det, pa_rc, pa_err, pa_ms):
+    """产物的对拍/汇编/确定性检查。pa_rc < 0 = 本函数自己 spawn（batch 不可用时的旧口径）；
+    否则用 batch 预先跑出的 per-case rc/err（batch 单进程一次算完）。"""
+    src = ref["src"]
+    d = ref["dir"]
     out = os.path.join(d, "out.s")
-    env_pa = clean_env()
-    prc, pout, perr, pms = run([pa, "canonical", src, out], env=env_pa)
+    if pa_rc < 0:
+        env_pa = clean_env()
+        prc, pout, perr, pms = run([pa, "canonical", src, out], env=env_pa)
+    else:
+        prc, perr, pms = pa_rc, pa_err, pa_ms
     accepted = (prc == 0) and os.path.exists(out) and os.path.getsize(out) > 0
-    row = dict(file=os.path.relpath(src, ROOT), ref_ok=ref_ok, rc=prc, ms=pms,
+    row = dict(file=os.path.relpath(src, ROOT), ref_ok=ref["ref_ok"], rc=prc, ms=pms,
                accepted=accepted, ir_ok=False, asm_ok=False, as_ok=False, det_ok=False, error="")
-    if accepted and ref_ok:
+    if accepted and ref["ref_ok"]:
         irop = out + ".ir"
-        row["ir_ok"] = os.path.exists(irop) and (read_bytes(irop) == rout)
-        row["asm_ok"] = read_bytes(out) == aout
+        row["ir_ok"] = os.path.exists(irop) and (read_bytes(irop) == read_bytes(os.path.join(d, "ref.ir")))
+        row["asm_ok"] = read_bytes(out) == read_bytes(os.path.join(d, "ref.s"))
     if accepted:
         if shutil.which("as"):
             rc2, _, _, _ = run(["as", "--64", "-o", os.path.join(d, "a.o"), out], timeout=300)
             row["as_ok"] = (rc2 == 0)
         if do_det:
             out2 = os.path.join(d, "out2.s")
-            run([pa, "canonical", src, out2], env=env_pa)
-            row["det_ok"] = files_equal(out, out2)
+            if pa_rc < 0:
+                # 逐文件口径：第二遍同输入再发射（batch 口径下由第二遍 batch 预先生成）
+                env_pa2 = clean_env()
+                run([pa, "canonical", src, out2], env=env_pa2)
+            row["det_ok"] = os.path.exists(out2) and files_equal(out, out2)
     else:
-        row["error"] = first_line(perr)
+        row["error"] = first_line(perr) if perr else ""
     return row
+
+
+def canon_one(i, src, pa, stage0, stage0_env, tmpdir, do_det, pa_rc, pa_err, pa_ms):
+    ref = canon_ref(i, src, stage0, stage0_env, tmpdir)
+    return canon_finish(ref, pa, tmpdir, do_det, pa_rc, pa_err, pa_ms)
 
 
 def cmd_canonical(args):
@@ -347,12 +407,61 @@ def cmd_canonical(args):
     env_ref = contract_env()
     env_ref["PYADAMAS_CACHE_DIR"] = os.path.join(wp["work"], "cache", "ref")
     os.makedirs(env_ref["PYADAMAS_CACHE_DIR"], exist_ok=True)
-    say("[canonical] " + str(len(files)) + " cases（ref = stage0 -O0 契约 env；pa = " + pa + "）")
     jobs = max(1, args.jobs)
+    # ── pa 侧：优先单进程 batch（R59 主路径）；探测失败/异常回退逐文件 spawn ──
+    pa_rcs = [(-1, b"", 0.0)] * len(files)
+    pa_mode = "single"
+    pa_wall = 0
+    if files and not args.no_batch:
+        env_batch = clean_env()
+        if batch_probe(pa, tmpdir, env_batch, files[0]):
+            pairs = []
+            i = 0
+            while i < len(files):
+                d = os.path.join(tmpdir, "c%04d" % i)
+                os.makedirs(d, exist_ok=True)
+                pairs.append((os.path.abspath(files[i]), os.path.join(d, "out.s")))
+                i += 1
+            rc_b, err_b, ms_b, per = batch_run(pa, pairs, env_batch, 1800)
+            # 有效性：rc==0（全接受）或 rc==1 且带 driver 的 "batch: failures=" 汇总行；
+            # 其它（如写盘失败 EDQUOT -> rc=2、中途未捕获异常 -> 无汇总行）一律回退逐文件。
+            ok_batch = (rc_b == 0) or (rc_b == 1 and b"batch: failures=" in err_b)
+            if ok_batch:
+                pa_mode = "batch"
+                pa_wall = int(ms_b)
+                per_ms = ms_b / float(len(files)) if files else 0.0
+                i = 0
+                while i < len(files):
+                    if i in per:
+                        pair = per[i]
+                        pa_rcs[i] = (pair[0], pair[1].encode("utf-8", "replace"), per_ms)
+                    else:
+                        pa_rcs[i] = (0, b"", per_ms)
+                    i += 1
+                say("[canonical] pa 侧 batch 单进程：rc=" + str(rc_b) + " wall=" + str(pa_wall) + "ms")
+                if not args.no_determinism:
+                    pairs2 = []
+                    i = 0
+                    while i < len(files):
+                        pairs2.append((os.path.abspath(files[i]),
+                                       os.path.join(tmpdir, "c%04d" % i, "out2.s")))
+                        i += 1
+                    rc_b2, err_b2, ms_b2, per2 = batch_run(pa, pairs2, env_batch, 1800)
+                    ok_batch2 = (rc_b2 == 0) or (rc_b2 == 1 and b"batch: failures=" in err_b2)
+                    if not ok_batch2:
+                        say("[warn] batch 第二遍异常 rc=" + str(rc_b2) + "：回退逐文件 spawn 口径")
+                        pa_mode = "single"
+                        pa_rcs = [(-1, b"", 0.0)] * len(files)
+            else:
+                say("[warn] batch 运行异常 rc=" + str(rc_b) + "：回退逐文件 spawn 口径")
+        else:
+            say("[canonical] pa 二进制不支持 batch（旧 driver）：逐文件 spawn")
+    say("[canonical] " + str(len(files)) + " cases（ref = stage0 -O0 契约 env；pa = " + pa + "；pa_mode=" + pa_mode + "）")
     t0 = now_ns()
     rows = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as ex:
-        futs = [ex.submit(canon_one, i, f, pa, stage0, env_ref, tmpdir, not args.no_determinism)
+        futs = [ex.submit(canon_one, i, f, pa, stage0, env_ref, tmpdir, not args.no_determinism,
+                          pa_rcs[i][0], pa_rcs[i][1], pa_rcs[i][2])
                 for i, f in enumerate(files)]
         for fu in concurrent.futures.as_completed(futs):
             rows.append(fu.result())
@@ -382,14 +491,16 @@ def cmd_canonical(args):
             fails.append(dict(file=r["file"], kind="broken", rc=r["rc"], error=r["error"]))
     meta = dict(schema="r56-prodbin-canonical/1", generated_at=iso_now(), root=ROOT,
                 stage0=stage0_meta(stage0), pa=file_meta(pa), corpus=os.path.relpath(ASM_CASES, ROOT),
-                jobs=jobs, wall_ms=wall_ms, counts=counts, fails=fails[:20])
+                jobs=jobs, wall_ms=wall_ms, counts=counts, fails=fails[:20],
+                pa_mode=pa_mode, pa_wall_ms=pa_wall)
     path = os.path.join(wp["results"], "canonical.json")
     write_json(path, meta)
     say("  files=" + str(counts["files"]) + " ref_ok=" + str(counts["ref_ok"])
         + " accepted=" + str(counts["accepted"]) + " ir_ok=" + str(counts["ir_ok"])
         + " asm_ok=" + str(counts["asm_ok"]) + " as_ok=" + str(counts["as_ok"])
         + " det_ok=" + str(counts["det_ok"]) + " rejected=" + str(counts["rejected"])
-        + " broken=" + str(counts["broken"]) + " wall=" + str(wall_ms) + "ms")
+        + " broken=" + str(counts["broken"]) + " wall=" + str(wall_ms) + "ms"
+        + " pa_mode=" + pa_mode)
     for f in fails[:8]:
         say("  FAIL " + str(f))
     say("[json] " + path)
@@ -590,6 +701,34 @@ def speed_compile_all(binp, tag, files, jobs, workdir, parallel):
                 jobs=(jobs if parallel else 1))
 
 
+def speed_batch_all(binp, tag, files, workdir):
+    """R59：单进程 batch 编译全语料的墙钟（与 speed_compile_all 的逐文件 spawn 口径对照）。"""
+    od = os.path.join(workdir, "speed", tag, "batch")
+    shutil.rmtree(od, ignore_errors=True)
+    os.makedirs(od, exist_ok=True)
+    env = clean_env()
+    pairs = []
+    i = 0
+    while i < len(files):
+        pairs.append((os.path.abspath(files[i]), os.path.join(od, "p%04d.s" % i)))
+        i += 1
+    args = [binp, "batch"]
+    for src, out in pairs:
+        args.append(src)
+        args.append(out)
+    t0 = now_ns()
+    rc, _, err, _ = run(args, env=env, timeout=3600)
+    wall_ms = (now_ns() - t0) // 1000000
+    oks = 0
+    i = 0
+    while i < len(pairs):
+        if os.path.exists(pairs[i][1]) and os.path.getsize(pairs[i][1]) > 0:
+            oks += 1
+        i += 1
+    return dict(cases=len(files), ok=oks, wall_ms=wall_ms, rc=rc,
+                error=first_line(err) if rc not in (0, 1) else "")
+
+
 def cmd_speed(args):
     wp = work_paths(args.work)
     ensure_dirs(wp)
@@ -607,12 +746,18 @@ def cmd_speed(args):
                canonical_cases=len(files), jobs=max(1, args.jobs))
     results = dict()
     for name, path in bins:
-        say("[speed] " + name + " canonical " + str(len(files)) + " cases（串行 + 并行）...")
+        say("[speed] " + name + " canonical " + str(len(files)) + " cases（串行 + 并行 + batch）...")
         seq = speed_compile_all(path, name, files, 1, wp["tmp"], False)
         par = speed_compile_all(path, name, files, max(1, args.jobs), wp["tmp"], True)
         results[name] = dict(binary=file_meta(path), canonical_seq=seq, canonical_par=par)
         say("      seq wall=" + str(seq["wall_ms"]) + "ms  par(" + str(max(1, args.jobs))
             + ") wall=" + str(par["wall_ms"]) + "ms  ok=" + str(seq["ok"]) + "/" + str(seq["cases"]))
+        # R59：batch 主路径对照（单进程；逐文件仍完整 canonical 管线）
+        if not args.no_batch and files and batch_probe(path, wp["tmp"], clean_env(), files[0]):
+            bat = speed_batch_all(path, name, files, wp["tmp"])
+            results[name]["canonical_batch"] = bat
+            say("      batch wall=" + str(bat["wall_ms"]) + "ms  ok=" + str(bat["ok"]) + "/"
+                + str(bat["cases"]) + "  rc=" + str(bat["rc"]))
     l5_times = dict()
     sjpath = os.path.join(wp["results"], "selfapply.json")
     sj = None
@@ -662,14 +807,18 @@ def cmd_speed(args):
         base_ms = results[base_name]["canonical_seq"]["wall_ms"]
     say("")
     say("  编译速度口径（同机同窗口；canonical = tests/selfhost/asm_cases）")
-    say("  binary      canonical_seq  canonical_par  L5_self")
+    say("  binary      canonical_seq  canonical_batch  canonical_par  L5_self")
     for name, _p in bins:
         r = results[name]
         l5ms = l5_times.get(name, dict()).get("l5_emit_ms")
+        bat = r.get("canonical_batch")
         line = "  " + name.ljust(11)
         line += (str(r["canonical_seq"]["wall_ms"]) + "ms").ljust(14)
+        line += (("-" if not bat else str(bat["wall_ms"]) + "ms")).ljust(17)
         line += (str(r["canonical_par"]["wall_ms"]) + "ms").ljust(14)
         line += ("-" if l5ms is None else str(l5ms) + "ms")
+        if bat and bat.get("wall_ms"):
+            line += "  seq/batch=" + "%.2f" % (r["canonical_seq"]["wall_ms"] / bat["wall_ms"])
         if base_ms and r["canonical_seq"]["wall_ms"]:
             line += "  seq/pa_bin=" + "%.2f" % (r["canonical_seq"]["wall_ms"] / base_ms)
         say(line)
@@ -709,6 +858,8 @@ def parse_args():
     ap.add_argument("--regen", action="store_true", help="强制重新 gen L5")
     ap.add_argument("--no-o0", action="store_true", help="不构建 pa_bin_o0 对照")
     ap.add_argument("--no-determinism", action="store_true", help="canonical 跳过同输入二次发射")
+    ap.add_argument("--no-batch", action="store_true",
+                    help="canonical/speed 不用 batch 单进程模式（A/B 对照；默认自动探测）")
     ap.add_argument("--equiv-limit", type=int, default=12, help="行为等价 e2e 用例数（0=全部）")
     ap.add_argument("--equiv-jobs", type=int, default=4, help="行为等价并行度")
     ap.add_argument("--no-equiv", action="store_true", help="跳过行为等价")
