@@ -1,3 +1,23 @@
+def ir_run_pipeline(m: IRModule) -> list[int]:
+    acc: list[int] = ir_zero_list(4)
+    i: int = 0
+    while i < len(IR_PASS_ORDER):
+        r: list[int] = ir_run_pass(m, IR_PASS_ORDER[i])
+        k: int = 0
+        while k < 4:
+            acc[k] += r[k]
+            k += 1
+        i += 1
+    return acc
+
+
+def ir_stats_text(name: str, st: list[int]) -> str:
+    return ("opt=" + name + " folded=" + str(st[0]) + " branch_folded=" + str(st[1]) +
+            " deleted=" + str(st[2]) + " changed_funcs=" + str(st[3]))
+
+
+# IR 字符串字面量用的反斜杠（避免在源码里写转义字面量，便于 pa 自编译）。
+BS: str = chr(92)
 # ── R57 T-OPT：lower -> IR 框架的进程内优化元信息交接（ir 组第二段，ir_model.py 之后）──
 #
 # C++ 优化 pass 读三个 IR dump 里**看不见**的字段，pa 侧必须从 lower 进程内交接：
