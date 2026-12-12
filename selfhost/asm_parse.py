@@ -826,7 +826,20 @@ def parse_ir(path: str) -> Module:
             if q1 < 0:
                 fail("bad func line: " + ln)
             irname: str = rest2[:q1]
-            q2: int = find_sub(rest2, ")")
+            # R62 T-COV B12：形参列表的闭合括号必须按嵌套深度配对（函数值
+            # 形参的类型文本 func(int, int) -> int 里自带括号，取第一个 ")"
+            # 会把形参列表截断成 s0:func(int, int）。
+            q2: int = q1 + 1
+            pd: int = 1
+            while q2 < len(rest2):
+                pc2: str = rest2[q2]
+                if pc2 == "(":
+                    pd += 1
+                elif pc2 == ")":
+                    pd -= 1
+                    if pd == 0:
+                        break
+                q2 += 1
             if q2 < 0:
                 fail("bad func line: " + ln)
             params: list[Param] = parse_params(rest2[q1 + 1:q2])

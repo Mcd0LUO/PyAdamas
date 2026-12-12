@@ -580,7 +580,7 @@ def infer_param_use_holes(m: IrMod, gty: Env) -> None:
     fi: int = 0
     while fi < len(m.fn_nodes):
         node: Node = m.fn_nodes[fi]
-        lh_param_run(m, gty, arg_pos_params(node), m.fn_params[fi],
+        lh_param_run(m, gty, abi_param_names(node), m.fn_params[fi],
                      grp(node, "body:"), m.fn_rets[fi], 0)
         fi += 1
     ci: int = 0
@@ -602,7 +602,7 @@ def infer_local_holes(m: IrMod, body: list[Node], gty: Env) -> None:
     fi: int = 0
     while fi < len(m.fn_nodes):
         node: Node = m.fn_nodes[fi]
-        lh_scope_run(m, gty, arg_pos_params(node), m.fn_params[fi],
+        lh_scope_run(m, gty, abi_param_names(node), m.fn_params[fi],
                      grp(node, "body:"), m.fn_rets[fi], "fn")
         fi += 1
     ci: int = 0

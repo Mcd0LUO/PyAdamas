@@ -166,7 +166,7 @@ def gen_finalize_y(m: IrMod) -> None:
             n: Node = m.fn_nodes[i]
             body: list[Node] = grp(n, "body:")
             env: Env = Env()
-            pn: list[str] = arg_pos_params(n)
+            pn: list[str] = abi_param_names(n)
             pt: list[str] = m.fn_params[i]
             k: int = 0
             while k < len(pn) and k < len(pt):

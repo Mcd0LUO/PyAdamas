@@ -381,7 +381,7 @@ def setup_globals(m: IrMod, body: list[Node]) -> Env:
             m.globals_t.append(nm)
         elif fi > 0:
             m.globals_n.append(nm)
-            m.globals_t.append(ty_func(m.fn_params[fi - 1], m.fn_rets[fi - 1]))
+            m.globals_t.append(fn_fty(m, fi))
         else:
             m.globals_n.append(nm)
             m.globals_t.append("")

@@ -90,7 +90,10 @@ POST_SPLIT_EDITS = {
                      "（--opt=pipe/--opt-level=N 隐含 -O2 lowering；--lower-opt=N 调试口）",
                      "R61 M2 envslot: --opt=* 把 lower 的每函数闭包形态（env_slot/cells 非空）"
                      "经 ir_set_opt_meta 第四/五参交给 IR 框架（ir_optmeta.closure_flag）",
-                     "4c4f462d5490ea37"),
+                     "7941e250df7ab8f1；R62 T-COV B12/B17: 调用点实参绑定"
+                     "（关键字/默认值/*args/**kwargs/Starred 展开）+ sorted(key=)/"
+                     "list.sort(key=) 键表（lower→IR 接线）",
+                     "7941e250df7ab8f1"),
     # R45 gateway：lower 组新增 lower_native.py 段（native 模块成员表 + import/
     # from-import 降级），并接入 lower_mod/lower_expr/lower_call。
     # R46 pymod：lower 组新增 lower_pymod.py 段（纯 Python stdlib 源模块编译管线：
@@ -255,7 +258,10 @@ POST_SPLIT_EDITS = {
                "readlines/写 unknown/open(fd)/unknown 路径 + list(bytes)；lower_expr/expr_a 的 "
                "list[bytes]/bytes 字面量 raw 接线；lower_op 的 f-string Convert 分派；"
                "lower_natcls 的 Path.mkdir 求值序；lower_op_method 的 int.to_bytes 缺省 const",
-               "8293db18617606ca"),
+               "f81308c7faf63a38；R62 T-COV B12/B17: 调用点实参绑定（关键字/默认值"
+               "/*args/**kwargs/Starred 展开）+ sorted(key=)/list.sort(key=) 键表 +"
+               " ABI 形参元信息（abi_param_names/types/meta/fn_fty）",
+               "97324e7f999951c8"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -375,7 +381,10 @@ POST_SPLIT_EDITS = {
              "R62 T-COV B05：asm_parse.parse_string_line/decode 按**字节**解析 IR string 池项"
              "（bytes 字面量原始字节非 UTF-8 时码点索引会错位）+ asm_func.u_utf8 改 "
              "s.encode() 字节口径；pa_file_readlines/pa_repr_set rt 注册",
-             "3925040bf4cf63e6"),
+             "ab99e077fd0692c9；R62 T-COV B12：func 行/形参列表闭合括号按嵌套深度配对"
+             "（函数值形参类型 func(int, int) -> int 自带括号）+ pa_list_sorted_by/"
+             "pa_list_sort_by_inplace 普通 ABI 注册",
+             "dbf3690e4a8c3017"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

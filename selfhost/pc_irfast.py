@@ -572,7 +572,19 @@ def irf_load_module(text: str) -> Module:
             if hq1 < 0:
                 fail("bad func line: " + ln)
             irname: str = hrest2[:hq1]
-            hq2: int = hrest2.find(")")
+            # R62 T-COV B12：形参列表闭合括号按嵌套深度配对（函数值形参的
+            # 类型文本 func(int, int) -> int 自带括号，取第一个 ")" 会截断）。
+            hq2: int = hq1 + 1
+            hpd: int = 1
+            while hq2 < len(hrest2):
+                hpc: str = hrest2[hq2]
+                if hpc == "(":
+                    hpd += 1
+                elif hpc == ")":
+                    hpd -= 1
+                    if hpd == 0:
+                        break
+                hq2 += 1
             if hq2 < 0:
                 fail("bad func line: " + ln)
             params: list[Param] = parse_params(hrest2[hq1 + 1:hq2])
@@ -687,5 +699,3 @@ def irf_scan_src(text: str) -> Src:
         cfieldtys.append([])
         i += 1
     return Src(names, nums, cnames, cfields, cmethods, cfieldtys)
-
-

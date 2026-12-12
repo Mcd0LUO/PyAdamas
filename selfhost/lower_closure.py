@@ -389,7 +389,7 @@ def closure_setup(m: IrMod, f: IrFn, n: Node, nested: int, fi: int,
     if nested == 1:
         f.self_name = nm
         f.self_idx = m.fn_expected[fi - 1]
-        f.self_fty = ty_func(m.fn_params[fi - 1], m.fn_rets[fi - 1])
+        f.self_fty = fn_fty(m, fi)
     f.caps = caps
     f.cap_tys = captys
     if len(f.caps) > 0:

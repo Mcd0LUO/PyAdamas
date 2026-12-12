@@ -330,7 +330,7 @@ def prescan_classes(m: IrMod, body: list[Node]) -> None:
         i += 1
     # R39 G21：空 list 隐式字段的类型洞使用点回填（单态；多态/无证据 fail-closed），
     # 回填完成后再按 stage0 定型序定稿布局。
-    imp_infer_holes(body, ext)
+    imp_infer_holes(m, body, ext)
     i = 0
     while i < len(CLASSES):
         ci = CLASSES[i]
@@ -1004,6 +1004,9 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 std0: str = sorted_input_ty(m, env, sd0[0])
                 # R56 covunk：sorted 的结果类型 = 实参列表类型（元素 kind 按
                 # sorted_kind_ty 补第 2 实参）。
+                # R62 T-COV B17：tuple 入参（运行期同表示）结果类型 list[元素]。
+                if ty_is_list_ty(std0) == 0:
+                    return sk_sort_seq_ret(std0)
                 if sorted_kind_ty(std0) < 0:
                     unsup("sorted on " + std0)
                 return std0
