@@ -54,6 +54,10 @@ def irf_call_args(txt: str) -> list[int]:
     res: list[int] = []
     if txt == "":
         return res
+    # R66：单实参（无空白/逗号）是最常见形态，直接 parse_vreg，省两次 split 的列表/串分配。
+    if txt.find(" ") < 0 and txt.find(",") < 0:
+        res.append(parse_vreg(txt))
+        return res
     segs: list[str] = txt.split(",")
     si: int = 0
     while si < len(segs):
@@ -136,19 +140,21 @@ def irf_field_set_store(raw: str, typ: str, line: int) -> Inst:
 
 
 def irf_inst(raw: str, typ: str, line: int) -> Inst:
-    if raw[0] == "i" and raw[0:10] == "index.set ":
-        return irf_index_set_store(raw, typ, line)
-    if raw[0] == "i" and raw[0:20] == "index.set.unchecked ":
-        return irf_index_set_store(raw, typ, line)
-    if raw[0] == "f" and raw[0:10] == "field.set ":
-        return irf_field_set_store(raw, typ, line)
+    # R66 T-SPEED：首字符只取一次（旧版每行取 2-3 次 raw[0]），稀有形态按首字符短路。
+    c0: str = raw[0]
+    if c0 == "i":
+        if raw[0:10] == "index.set " or raw[0:20] == "index.set.unchecked ":
+            return irf_index_set_store(raw, typ, line)
+    elif c0 == "f":
+        if raw[0:10] == "field.set ":
+            return irf_field_set_store(raw, typ, line)
     # 通用切分：首空格处看是否 "= "（def 前缀 "%N = " / "_ = "）；其余 = 无 def 指令。
     # 规范形下与旧实现（find(" = ") 后 split_ws）逐字段一致；非规范排版走 fail-closed。
     sp1: int = raw.find(" ")
     dst: int = -1
     body: str = raw
     if sp1 >= 0 and sp1 + 2 < len(raw) and raw[sp1 + 1] == "=" and raw[sp1 + 2] == " ":
-        if sp1 > 1 and raw[0] == "%":
+        if sp1 > 1 and c0 == "%":
             dst = int(raw[1:sp1])
         body = raw[sp1 + 3:]
     op: str = ""
@@ -169,22 +175,28 @@ def irf_inst(raw: str, typ: str, line: int) -> Inst:
     tgt2: int = -1
     rt: str = ""
     func: int = -1
-    if body[0:8] == "list.new" or body[0:9] == "tuple.new":
-        opn: str = "list.new"
-        if body[0:9] == "tuple.new":
+    # R66：list.new/tuple.new 是低占频形态；旧版对每条指令都切 body[0:8]/body[0:9]（~220ns），
+    # 这里先看首字符再切，正则/热路径（load.slot 等）零额外切片。
+    bc0: str = body[0]
+    if bc0 == "l" or bc0 == "t":
+        opn: str = ""
+        if bc0 == "l" and body[0:8] == "list.new":
+            opn = "list.new"
+        elif bc0 == "t" and body[0:9] == "tuple.new":
             opn = "tuple.new"
-        lb2: int = body.find("{")
-        rb2: int = body.find("}")
-        if lb2 < 0 or rb2 < 0:
-            fail("bad list.new: " + raw)
-        inner: str = irf_trim_ws(body[lb2 + 1:rb2])
-        if inner != "":
-            parts: list[str] = inner.split(",")
-            pi: int = 0
-            while pi < len(parts):
-                uses.append(parse_vreg(irf_trim_ws(parts[pi])))
-                pi += 1
-        return Inst(raw, opn, dst, uses, -1, -1, 0, -1, -1, "", -1, typ, line)
+        if opn != "":
+            lb2: int = body.find("{")
+            rb2: int = body.find("}")
+            if lb2 < 0 or rb2 < 0:
+                fail("bad list.new: " + raw)
+            inner: str = irf_trim_ws(body[lb2 + 1:rb2])
+            if inner != "":
+                parts: list[str] = inner.split(",")
+                pi: int = 0
+                while pi < len(parts):
+                    uses.append(parse_vreg(irf_trim_ws(parts[pi])))
+                    pi += 1
+            return Inst(raw, opn, dst, uses, -1, -1, 0, -1, -1, "", -1, typ, line)
     oc: str = op[0]
     if oc == "l":
         if op == "load.slot":
@@ -201,11 +213,15 @@ def irf_inst(raw: str, typ: str, line: int) -> Inst:
             if q < 0:
                 fail("bad call.rt: " + raw)
             rt = args[:q]
-            argtxt: str = args[q + 1:]
-            i2: int = argtxt.find(")")
-            if i2 >= 0:
-                argtxt = argtxt[:i2]
-            uses = irf_call_args(argtxt)
+            # R66：直接在原 args 上定位右括号（旧版先切 argtxt 后再切一次），
+            # 无实参（"f()"）走空表快路径，省 2 次切片 + irf_call_args 调用。
+            i2: int = args.find(")", q + 1)
+            if i2 == q + 1:
+                uses = []
+            elif i2 < 0:
+                uses = irf_call_args(args[q + 1:])
+            else:
+                uses = irf_call_args(args[q + 1:i2])
         elif op == "const.int":
             ival = int(args)
         elif op == "const.str":
@@ -477,19 +493,16 @@ def irf_inst_line(cl: str) -> Inst:
     tp: int = cl.find("  ; ")
     if tp < 0:
         return irf_inst(cl[2:], "", 0)
-    note: str = cl[tp + 4:]
-    typ: str = ""
-    line: int = 0
-    if len(note) > 1 and note[0] == "@":
-        line = int(note[1:])
-    else:
-        at: int = note.rfind(" @")
-        if at > 0:
-            line = int(note[at + 2:])
-            typ = note[:at]
-        else:
-            typ = note
-    return irf_inst(cl[2:tp], typ, line)
+    # R66：最常见两种 note（"@行号" 与 "类型 @行号"）各走一条不定中间 note 串的路径
+    # （旧版先切 note 再切 note[1:]，这里直接切原行，省 1 次切片）。
+    n0: int = tp + 4
+    if len(cl) > n0 + 1 and cl[n0] == "@":
+        return irf_inst(cl[2:tp], "", int(cl[n0 + 1:]))
+    note: str = cl[n0:]
+    at: int = note.rfind(" @")
+    if at > 0:
+        return irf_inst(cl[2:tp], note[:at], int(note[at + 2:]))
+    return irf_inst(cl[2:tp], note, 0)
 
 
 def irf_load_module(text: str) -> Module:
@@ -610,12 +623,16 @@ def irf_load_module(text: str) -> Module:
             slot_ty: list[str] = irf_slots(srest)
             i += 1
             blocks: list[Block] = []
+            # R66：cur 缓存当前块的指令表（旧版每条指令都做 blocks[len-1].insts 三连）；
+            # 空块状态由"指令先于 bb"的 fail-closed 检查兜底（cur 初始为上一函数遗留的
+            # 空列表引用也无副作用：只有真正 append 才可见——见下方 len(blocks)==0 判据）。
+            cur: list[Inst] = []
             while i < len(lines):
                 cl: str = lines[i]
                 if cl == "}":
                     i += 1
                     break
-                if len(cl) > 2 and cl[0:2] == "bb":
+                if len(cl) > 2 and cl[0] == "b" and cl[1] == "b":
                     colon: int = cl.find(":")
                     if colon < 0:
                         fail("bad block line: " + cl)
@@ -629,12 +646,13 @@ def irf_load_module(text: str) -> Module:
                     if p1 >= 0 and p2 > p1:
                         bname = cl[p1 + 1:p2]
                     blocks.append(Block(bnum, bname, []))
+                    cur = blocks[len(blocks) - 1].insts
                     i += 1
                     continue
-                if len(cl) > 3 and cl[0:2] == "  " and cl[2:3] != " ":
+                if len(cl) > 3 and cl[0] == " " and cl[1] == " " and cl[2] != " ":
                     if len(blocks) == 0:
                         fail("instruction outside block")
-                    blocks[len(blocks) - 1].insts.append(irf_inst_line(cl))
+                    cur.append(irf_inst_line(cl))
                     i += 1
                     continue
                 fail("unexpected IR line: " + cl)

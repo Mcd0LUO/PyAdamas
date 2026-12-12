@@ -140,6 +140,8 @@ GROUPS = collections.OrderedDict([
              "opt_arg.py", "opt_jump.py", "opt_pipe.py"]),
     # R59 T-SPEED：pc_irfast.py = canonical 路径的 IR 文本快加载 + 源文本快扫（新增段；
     # 必须在 pa_compiler 之前，供 compile_canonical 调用）。
+    # R66 T-SPEED：pc_irfast.py 热路径微优化（首字符/字符判据替代逐行切片、note 与
+    # call 实参快路径、块 insts 缓存）——只改本段实现，不增删段/不改顺序；产物逐字节不变。
     ("pc", ["pc_base.py", "pc_irfast.py", "pc_native.py", "pa_compiler.py", "pc_tail.py"]),
 ])
 
