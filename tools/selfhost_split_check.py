@@ -219,7 +219,10 @@ POST_SPLIT_EDITS = {
              "R60 covasync3: asyncio 原语实例方法 rt 注册（pa_event_set/is_set/wait、"
              "pa_lock_acquire/release/locked、pa_sem_acquire/release/locked、pa_queue_"
              "put/get/qsize/empty/full/join/task_done/put_nowait/get_nowait）",
-             "76ec857874a8a17c"),
+             "R60 P0 dictasm: DictTryGet asm 后端补全（值出口帧槽 idx 从 T 臂 load.slot 形状"
+             "反推；gen_dict_tryget/slot_home_mop/dict_tryget_slot 落在 asm_sort.py 段，"
+             "gen_call_rt 3 行特判），M2 pipe fail-closed 1->0",
+             "712e9c97d524686b"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

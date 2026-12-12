@@ -429,6 +429,7 @@ def emit_block(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> None:
         st.alias_gen.append(-1)
         st.cv_gen.append(-1)
         st.cv_str.append("")
+    EMIT_BLK[0] = bi
     i: int = 0
     while i < len(b.insts):
         ins: Inst = b.insts[i]

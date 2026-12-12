@@ -682,6 +682,9 @@ def emit_call_dst_tag(st: EmitState, f: Func, ins: Inst) -> None:
     emit_tag_imm(st, f, ins.dst, t)
 
 def gen_call_rt(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
+    if ins.rt == "pa_dict_try_get":
+        gen_dict_tryget(st, m, f, ins)
+        return
     if ins.rt == "pa_rc_inc":
         emit_inc(st, f, ins.uses[0])
         return
@@ -697,8 +700,7 @@ def gen_call_rt(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     if ins.rt == "pa_rc_mark":
         emit_rc_mark(st, f, ins)
         return
-    # R48 P0：unknown 域的 RC 三入口（stage0 backend/call_rt.cpp 的普通编组：
-    # 单实参进 %rdi，void 返回；-O0 tags 关闭时就是一条直调）。
+    # R48 P0：unknown 域 RC 三入口（call_rt.cpp 普通编组：单实参 %rdi，void）。
     if (ins.rt == "pa_rc_inc_unknown" or ins.rt == "pa_rc_dec_unknown" or
             ins.rt == "pa_rc_temp_unknown"):
         # R51 P3：tag 判别内联（stage0 backend/call_rc.cpp gen_rc_inline →
@@ -864,10 +866,8 @@ def gen_call_rt(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
                 else:
                     callee = "pa_dict_contains_str"
         # R57 T-COV B04：rtfn 声明实参个数 < IR call.rt 实参个数时按 stage0
-        # gen_rt_args_n 口径截断（min(uses, N)）。已知：pa_re_subn_str 的 i4
-        # （IR 里第 5 个 flags 实参在 -O0 asm 里被丢弃，stage0 同口径）。
-        # R59 B07：截断表在 asm_func.py 的 rt_use_count（pa_queue_new 的 i1 声明
-        # 同口径：IR 第二实参 result_kind 在 -O0 asm 里丢弃）。
+        # gen_rt_args_n 口径截断（min(uses, N)）；截断表在 asm_func.py 的
+        # rt_use_count（pa_re_subn_str i4 / pa_queue_new i1 同口径）。
         nuse: int = rt_use_count(ins)
         i: int = 0
         while i < nuse:

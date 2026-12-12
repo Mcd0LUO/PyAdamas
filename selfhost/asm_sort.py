@@ -515,3 +515,132 @@ def mark_env_funcs(m: Module) -> None:
                 ii += 1
             bi += 1
         i += 1
+
+
+# ── R60 P0：DictTryGet 值出口帧槽（stage0 CallRt 的 idx）反推 ─────────────
+# stage0 src/backend/call_inst.cpp:311-329 的 DictTryGet 特判要发
+# `leaq smem(idx), %rdx`（idx = 值出口帧槽），但 IR 文本不带 call.idx
+#（stage0 Inst::text() 只打印 call.rt 名字 + 实参；selfhost/opt_dict.py
+# §文本层口径 3 同源）。管线自产的形状唯一确定它（src/opt/dict_fuse.cpp
+# fuse_dict_tryget）：
+#   B: %c = call.rt pa_dict_try_get(%d, %k)   ; idx = S（fn.new_slot(get.ty)）
+#   B: branch %c, T, F
+#   T: ... %v = load.slot sS ...
+# S 是**新追加**的值出口槽：全函数没有 store.slot S（运行时直写），且全函数
+# 只有 T 臂这一条 load.slot S（C++ 守卫「值槽 S 不得在别处读写」）。反推再要求
+# 「槽静态类型 == dict 值类型」，任何一步不唯一即 fail-closed（不猜）。
+#
+# 段行数硬限：asm_emit.py 已满 1200、asm_analysis.py 只剩 18 行，故新助手落在
+# asm_sort.py 段（原有 tag 助手同处）；gen_call_rt 只加 3 行特判。
+# EMIT_BLK = emit_block 的当前块号（st.cur_pos 是块内指令下标）。
+
+# 当前发射块号（emit_block 每块开头写一次）。
+EMIT_BLK: list[int] = [0]
+
+
+def slot_home_mop(f: Func, s: int) -> str:
+    # stage0 backend/core.h smem()：槽的**内存家址**，忽略寄存器提升。
+    # 运行时直写槽（DictTryGet 值出口）必须按家址取地址 —— 提升的寄存器副本
+    # 不会随运行时写更新（stage0 默认线性扫描 RA 把它排除出候选；NO_RA=1 的
+    # 频次路径不排除，但 leaq 仍按 smem 取家址：两边逐字节同口径）。
+    if s < 0 or s >= f.n_named:
+        fail("slot home index out of range: " + str(s))
+    if f.is_gen == 1:
+        return str(8 * (10 + s)) + "(%r15)"
+    return str(f.out_bytes + 8 * s) + "(%rsp)"
+
+
+def dict_value_ty(ty: str) -> str:
+    # "dict[K, V]" -> V（顶层逗号切分；不是 dict 或无法解析返回 ""）。
+    if len(ty) < 8 or ty[0:5] != "dict[" or ty[len(ty) - 1] != "]":
+        return ""
+    depth: int = 0
+    i: int = 5
+    while i < len(ty) - 1:
+        c: str = ty[i]
+        if c == "[":
+            depth += 1
+        elif c == "]":
+            depth -= 1
+        elif c == "," and depth == 0:
+            return strip_ws(ty[i + 1:len(ty) - 1])
+        i += 1
+    return ""
+
+
+def dict_tryget_slot(f: Func, bi: int, ii: int) -> int:
+    # 见上方块注释：按 try_get + branch + T 臂 load.slot 形状反推值出口槽 S。
+    if bi < 0 or bi >= len(f.blocks):
+        fail("DictTryGet: block index out of range")
+    insts: list[Inst] = f.blocks[bi].insts
+    if ii < 0 or ii >= len(insts):
+        fail("DictTryGet: inst index out of range")
+    ins: Inst = insts[ii]
+    if len(ins.uses) != 2:
+        fail("DictTryGet expects 2 args: " + ins.text)
+    if ii + 1 >= len(insts):
+        fail("DictTryGet without trailing branch: " + ins.text)
+    br: Inst = insts[ii + 1]
+    if br.op != "branch" or len(br.uses) != 1 or br.uses[0] != ins.dst:
+        fail("DictTryGet not followed by its branch: " + ins.text)
+    ti: int = br.tgt
+    if ti < 0 or ti >= len(f.blocks):
+        fail("DictTryGet true target out of range: " + ins.text)
+    aty: str = f.vtypes[ins.uses[0]] if ins.uses[0] < len(f.vtypes) else ""
+    vty: str = dict_value_ty(aty)
+    if vty == "":
+        fail("DictTryGet: dict arg type not modeled: '" + aty + "'")
+    nload: list[int] = zero_list(f.n_named)
+    nstore: list[int] = zero_list(f.n_named)
+    for bb in f.blocks:
+        for jn in bb.insts:
+            if jn.op == "load.slot" or jn.op == "store.slot":
+                if jn.sidx >= 0 and jn.sidx < f.n_named:
+                    if jn.op == "load.slot":
+                        nload[jn.sidx] += 1
+                    else:
+                        nstore[jn.sidx] += 1
+    cand: int = -1
+    for jn in f.blocks[ti].insts:
+        if jn.op != "load.slot":
+            continue
+        s: int = jn.sidx
+        if s < 0 or s >= f.n_named:
+            continue
+        if nstore[s] != 0 or nload[s] != 1:
+            continue
+        if f.slot_ty[s] != vty:
+            continue
+        if cand >= 0:
+            fail("DictTryGet: value slot ambiguous s" + str(cand) + "/s" + str(s))
+        cand = s
+    if cand < 0:
+        fail("DictTryGet: value slot not derivable (IR text drops call.idx)")
+    return cand
+
+
+def gen_dict_tryget(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
+    # R60 P0：stage0 backend/call_inst.cpp:311-329 的 DictTryGet 发射。一次查找
+    # 两个结果：found 在 %rax（bool，落 dst）；值由运行时写进 idx 指定的帧槽
+    # （借用、无 RC），槽地址 leaq 作第三实参。strdict 快入口判据与 stage0 同
+    # （inline_strdict_ && strdict_fast_shape(ty_of(args[0]))）。
+    sidx: int = dict_tryget_slot(f, EMIT_BLK[0], st.cur_pos)
+    emit2(st, "movq", src_mop(f, st, ins.uses[0]), ARG_REGS[0])
+    emit2(st, "movq", src_mop(f, st, ins.uses[1]), ARG_REGS[1])
+    emit2(st, "leaq", slot_home_mop(f, sidx), ARG_REGS[2])
+    callee: str = "pa_dict_try_get"
+    aty: str = f.vtypes[ins.uses[0]] if ins.uses[0] < len(f.vtypes) else ""
+    if strdict_fast_shape(aty) == 1:
+        callee = "pa_dict_try_get_str"
+    emit1(st, "call", callee)
+    if ins.dst >= 0 and f.use_count[ins.dst] > 0:
+        d: str = dst_mop(f, st, ins.dst)
+        if d != "%rax":
+            emit2(st, "movq", "%rax", d)
+    # P3-1b：一次探针导槽 tag（miss 槽留旧值，探针与旧 payload 一致）。tags 关闭
+    # 时不发射（M2/canonical 口径）；C++ 的 spill/reload_fp 在 -O0/NO_RA=1 无 fp
+    # 提升，同为 no-op。
+    if slot_tagged(f, sidx) == 1:
+        emit2(st, "movq", slot_home_mop(f, sidx), ARG_REGS[0])
+        emit1(st, "call", "pa_any_load_tag")
+        emit2(st, "movq", "%rax", slot_tag_mem(f, sidx))
