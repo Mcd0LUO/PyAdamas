@@ -229,7 +229,10 @@ POST_SPLIT_EDITS = {
              "registry 白名单补 pa_is_exc（stage0 rtfn registry 口径）",
              "R60 T-COV B04 余项: deque/collections/dict_from_pairs/dict_set_default_factory "
              "rt 符号走普通 SysV 编组（NATIVE_RT_PREFIXES）",
-             "87a5ce45c9e7f78d"),
+             "R60 P0 dictasm: DictTryGet asm 后端补全（值出口帧槽 idx 从 T 臂 load.slot 形状"
+             "反推；gen_dict_tryget/slot_home_mop/dict_tryget_slot 落在 asm_sort.py 段，"
+             "gen_call_rt 3 行特判），M2 pipe fail-closed 1->0",
+             "eff017240535c688"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环
