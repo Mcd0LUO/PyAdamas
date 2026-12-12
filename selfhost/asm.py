@@ -3,6 +3,54 @@
 # 顺序契约：asm_func.py → asm.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+            dto: str = dst_mop(f, st, ins.dst)
+            if dto != "%rax":
+                emit2(st, "movq", "%rax", dto)
+        return 1
+    if ins.rt == "pa_asyncio_wait_for":
+        # stage0 GenRtI1F1：awaitable 指针 %rdi、double 秒数 %xmm0；协程指针 %rax。
+        emit2(st, "movq", src_mop(f, st, ins.uses[0]), ARG_REGS[0])
+        emit2(st, "movsd", src_mop(f, st, ins.uses[1]), "%xmm0")
+        emit1(st, "call", "pa_asyncio_wait_for")
+        if ins.dst >= 0 and f.use_count[ins.dst] > 0:
+            dwf: str = dst_mop(f, st, ins.dst)
+            if dwf != "%rax":
+                emit2(st, "movq", "%rax", dwf)
+        return 1
+    return 0
+
+def rt_raw_ret(rt: str) -> int:
+    # backend/call_inst.cpp 的 raw_ret 集合：这些运行期入口**总是返回机器字**
+    # （%rax），哪怕静态类型是 float —— 它们把 double 的位模式塞进 int64 返回
+    # （多态返回值、按位取元素等）。float dst 时要先把位模式从 %rax 搬到
+    # %xmm0（movq 的 GPR->XMM 形式），再按浮点落位；不能读调用后的 %xmm0。
+    #   * DictKeyAt：dict 的 key 一律机器字，float key 的位模式也从 rax 取；
+    #   * dict 取值全家（DictGet/GetOr/GetOpt/Pop/PopLast）：运行时签名统一
+    #     int64_t，float 值按位模式原样从 rax 返回；
+    #   * JsonLoads/JsonOp：运行时统一返回 int64 位模式；
+    #   * DynAttrGetF：float 域 __getattr__ 入口把 double 位模式塞进 %rax。
+    if rt == "pa_dict_key_at":
+        return 1
+    if rt == "pa_dict_get" or rt == "pa_dict_get_or" or rt == "pa_dict_get_opt":
+        return 1
+    if rt == "pa_dict_pop" or rt == "pa_dict_pop_last":
+        return 1
+    if rt == "pa_json_loads" or rt == "pa_json_op":
+        return 1
+    if rt == "pa_dyn_attr_get_f":
+        return 1
+    return 0
+
+# R60 cov-eq：容器/字符串相等与 % 格式化的 rt 注册（GENERIC_RTS 在此追加，
+# 与 asm_emit.py 的常规注册同效；asm_emit.py 已达 1200 行硬限）。
+# R60 cov-eq：集合/range 相等（pa_set_eq/pa_range_eq 都是 2 实参普通 ABI）与
+# Optional[str] 的 NULL 安全相等探针（pa_str_eq_unknown(obj, str)）。
+GENERIC_RTS.append("pa_set_eq")
+GENERIC_RTS.append("pa_range_eq")
+GENERIC_RTS.append("pa_str_eq_unknown")
+# R60 cov-eq：str/bytes 的 % 格式化（stage0 RtFn::StrPercentFormat，4 实参：
+# pat、实参 list/tuple、元素描述串、bytes 标志；返回新堆 str/bytes）。
+GENERIC_RTS.append("pa_percent_format")
 def build_class_meta(m: Module, src: Src) -> None:
     if len(m.cls_names) != len(src.cls_names):
         fail("class count mismatch: IR=" + str(len(m.cls_names)) + " src=" +

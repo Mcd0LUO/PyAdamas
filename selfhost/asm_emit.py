@@ -1195,25 +1195,3 @@ def gen_tuple_new_inline(st: EmitState, f: Func, ins: Inst, d: str, n: int) -> N
         emit2(st, "movq", "%rax", "%rdi")
         emit1(st, "call", "pa_tuple_inline_finish")
     else:
-        emit1(st, "leaq", "32(%rax), %rax")
-    emit1(st, "jmp", done)
-    emit(st, slow + ":")
-    emit2(st, "movq", "$" + str(n), ARG_REGS[0])
-    emit2(st, "movq", "$0", ARG_REGS[1])
-    ai = n
-    while ai < 4:
-        emit2(st, "movq", "$0", ARG_REGS[2 + ai])
-        ai += 1
-    emit1(st, "call", "pa_tuple_new_filled")
-    emit(st, done + ":")
-    emit2(st, "movq", "%rax", d)
-
-def gen_index_unchecked(st: EmitState, f: Func, ins: Inst) -> None:
-    # backend/call.cpp gen_index_unchecked_load（IDX_FAST=0 的通用路径）：
-    # pa_list 布局 +0 len / +16 data，直接 data[idx]（调用方已证 bounds）。
-    emit2(st, "movq", src_mop(f, st, ins.uses[0]), ARG_REGS[0])
-    emit2(st, "movq", src_mop(f, st, ins.uses[1]), ARG_REGS[1])
-    emit1(st, "movq", "16(%rdi), %rdx")
-    d: str = dst_mop(f, st, ins.dst)
-    if is_fp_ty(ins.typ) == 1:
-        emit1(st, "movsd", "(%rdx,%rsi,8), %xmm0")
