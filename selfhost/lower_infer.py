@@ -568,6 +568,7 @@ def infer_returns_mod(m: IrMod, gty: Env) -> int:
                 k += 1
             body: list[Node] = grp(node, "body:")
             inf_collect_locals(m, env, body)
+            refine_empty_locals(m, env, body, [])
             rt: str = inf_ret_of_stmts(m, env, body, 0)
             if rt != "":
                 m.fn_rets[fi] = rt
@@ -653,6 +654,7 @@ def infer_method_returns(m: IrMod, gty: Env) -> int:
                     k += 1
                 body: list[Node] = grp(node, "body:")
                 inf_collect_locals(m, env, body)
+                refine_empty_locals(m, env, body, [])
                 rt: str = inf_ret_of_stmts(m, env, body, 1)
                 if rt != "":
                     cl.method_rets[mj] = rt

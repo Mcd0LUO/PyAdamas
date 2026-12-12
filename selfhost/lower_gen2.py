@@ -437,6 +437,7 @@ def compile_gen_pair(m: IrMod, label: str, fidx: int, gty: str, body: list[Node]
                 hn2.append(hn[ig])
             ig += 1
         hn = hn2
+    refine_empty_locals(m, env, body, gnames)
     infer_stmts(m, env, body)
     order: list[str] = um_order(all_names(pn, hn))
     i = 0

@@ -22,6 +22,21 @@
                                          [base0, start0, stop0, step0])
                     rc_temp_push_borrowed(m, f, lv0)
                     return lv0
+                if bt == "bytes":
+                    # R61 T-COV B15：bytes 切片 → pa_bytes_slice（返回新 bytes）。
+                    bv0: int = e_call_rt(m, f, "pa_bytes_slice", "bytes",
+                                         [base0, start0, stop0, step0])
+                    rc_temp_push_borrowed(m, f, bv0)
+                    return bv0
+                if ty_is_tuple_ty(bt) == 1:
+                    # R61 T-COV B15：tuple 切片与 list 同用 pa_list_slice，结果
+                    # 类型是变长 tuple[E, ...]（stage0 实测 static tuple 切片的
+                    # typecheck 结果就是 tuple[E, ...]）。
+                    tts0: str = tuple_slice_ty(bt)
+                    tv0: int = e_call_rt(m, f, "pa_list_slice", tts0,
+                                         [base0, start0, stop0, step0])
+                    rc_temp_push_borrowed(m, f, tv0)
+                    return tv0
                 if bt != IR_STR:
                     unsup("slice of " + bt)
                 v0: int = e_call_rt(m, f, "pa_str_slice", IR_STR,
@@ -53,6 +68,9 @@
             it5: str = expr_type(m, env, n.kids[1])
             idx: int = gen_expr(m, f, env, n.kids[1])
             idx = coerce(m, f, idx, it5, IR_INT)
+            if bt == "bytes":
+                # R61 T-COV B15：bytes 下标 → pa_bytes_at（返回 int 码点）。
+                return e_call_rt(m, f, "pa_bytes_at", IR_INT, [base, idx])
             if bt == IR_STR:
                 # 字符串下标产生新串：stage0 def_heap → push_temp + fresh。
                 v1: int = e_index_get(m, f, base, idx, IR_STR)
@@ -62,13 +80,15 @@
                 # R37：tuple 下标（stage0 index.get.unchecked，元素借自元组）。
                 idxn2: Node = n.kids[1]
                 if idxn2.kind != "LEAF" or idxn2.head[0:9] != "Constant(":
+                    ets_v2: list[str] = tuple_elem_tys(bt)
+                    if len(ets_v2) > 0 and ets_v2[len(ets_v2) - 1] == "...":
+                        return e_index_get(m, f, base, idx, ets_v2[0])
                     return e_index_get(m, f, base, idx, "unknown")
                 iv2: int = int(const_inner(idxn2.head))
                 ets2: list[str] = tuple_elem_tys(bt)
                 # R60 T-COV B04：变长 tuple[E, ...]：任意非负下标元素类型都是 E。
                 if len(ets2) > 0 and ets2[len(ets2) - 1] == "...":
-                    if iv2 < 0:
-                        return e_index_get(m, f, base, idx, "unknown")
+                    # 变长 tuple[E, ...]：负下标在运行期归一，静态元素类型仍是 E。
                     return e_index_get(m, f, base, idx, ets2[0])
                 if iv2 < 0 or iv2 >= len(ets2):
                     # R57 R-COV：静态 tuple 类型越界下标（e.args[N]）→ stage0
@@ -381,6 +401,9 @@ def container_elem_ty_unk(ty: str) -> str:
     et: str = container_elem_ty(ty)
     if et == "" and ty[0:5] == "list[" and ty[5:len(ty) - 1] == "unknown":
         return "unknown"
+    # R61 T-COV B15：unknown 接收者的下标读/写结果域是 unknown（stage0 同口径）。
+    if et == "" and ty == "unknown":
+        return "unknown"
     return et
 
 
@@ -392,7 +415,11 @@ def list_elem_ty2(m: IrMod, env: Env, n: Node) -> str:
     et: str = IR_INT
     if len(n.kids) > 0:
         et = expr_type(m, env, n.kids[0])
-        if et != IR_INT and et != IR_STR and et != IR_BOOL and et != IR_FLOAT and et != "unknown":
+        if et == IR_NONE:
+            # stage0 typecheck：[None] 的元素 join 退化成 unknown。
+            et = "unknown"
+        if (et != IR_INT and et != IR_STR and et != IR_BOOL and et != IR_FLOAT and
+                et != "unknown" and et != "bytes" and ty_is_range_ty(et) != 1):
             # R37：list[类] / list[dict[...]] 字面量（前端 [kid] / [d]）。
             # R59 T-COV cov-unk：函数值（func(...) -> R）是堆元素，可入列表。
             if (ty_is_cls(et) != 1 and ty_is_list_ty(et) != 1 and ty_is_dict_ty(et) != 1 and
@@ -401,6 +428,8 @@ def list_elem_ty2(m: IrMod, env: Env, n: Node) -> str:
     i: int = 0
     while i < len(n.kids):
         ti: str = expr_type(m, env, n.kids[i])
+        if ti == IR_NONE:
+            ti = "unknown"
         if ti != et:
             if et == "unknown" or ti == "unknown":
                 et = "unknown"
@@ -569,3 +598,111 @@ def dc_expand_repr_eq(st: Node, bs: list[Node]) -> None:
         bs.append(dc_repr_node(st, bs))
     if has_eq == 0:
         bs.append(dc_eq_node(st, bs))
+
+# ── R61 T-COV B15：容器元素种类 / 切片类型 / 动态元素写入 ────────────────
+# 与 stage0 lower 的 list_kind/store_list_elem/heap_arg 同口径的辅助表。pa 此前
+# 的 append/下标写只认「容器元素类型已知且与值同型」；B15 容器族里大量
+# list[unknown]（裸 list 注解/混合字面量）写入需要按容器种类分派 pa_list_prep。
+def tuple_slice_ty(ty: str) -> str:
+    # 静态 tuple 切片的结果类型：变长 tuple[E, ...]（stage0 同口径）。
+    ets: list[str] = tuple_elem_tys(ty)
+    e0: str = ""
+    i: int = 0
+    while i < len(ets):
+        t: str = ets[i]
+        if t == "...":
+            i += 1
+            continue
+        if e0 == "":
+            e0 = t
+        elif e0 != t:
+            unsup("slice of " + ty)
+        i += 1
+    if e0 == "":
+        unsup("slice of " + ty)
+    return "tuple[" + e0 + ", ...]"
+
+
+def nonlist_slice_ty(bt: str) -> str:
+    # 非 str/list 的切片结果类型：bytes → bytes；同构 tuple → tuple[E, ...]。
+    if bt == "bytes":
+        return "bytes"
+    if ty_is_tuple_ty(bt) == 1:
+        return tuple_slice_ty(bt)
+    unsup("slice of " + bt)
+    return ""
+
+
+def write_kind_of(ty: str) -> int:
+    # 写入点的值种类：0 非堆标量 / 1 堆 / 2 unknown / 4 float（stage0 write_kind）。
+    if ty == IR_FLOAT:
+        return 4
+    return own_kind_of(ty)
+
+
+def heap_arg_of(ty: str) -> int:
+    # ListAppend/ListPrep 的 heap 实参（stage0 heap_arg）：0 / 1 / 2 / 4。
+    if ty == "" or ty == "unknown":
+        return 2
+    if ty == IR_FLOAT:
+        return 4
+    if is_heap(ty) == 1:
+        return 1
+    return 0
+
+
+def seq_list_kind(ty: str) -> int:
+    # stage0 list_kind：0 非堆 / 1 堆 / 2 unknown 或混合 / 3 未定（洞）/ 4 全 float。
+    if ty[0:5] != "list[":
+        return -1
+    inner: str = ty[5:len(ty) - 1]
+    if inner == "" or inner == "unknown":
+        return 3
+    if inner == IR_FLOAT:
+        return 4
+    return own_kind_of(inner)
+
+
+def take_owned_fresh(m: IrMod, f: IrFn, v: int, dst_ty: str, src_ty: str) -> int:
+    # stage0 move_fresh：fresh 且任一侧是堆 → rc_temp_take 转移所有权（净 push -1）。
+    if is_heap(dst_ty) == 0 and is_heap(src_ty) == 0:
+        return 0
+    if fresh_take(f, v) == 0:
+        return 0
+    rc_temp_take(m, f, v)
+    f.rc_pushes -= 1
+    return 1
+
+
+def store_list_elem_pa(m: IrMod, f: IrFn, recv: int, recv_ty: str, v: int,
+                       vty: str, owned: int) -> None:
+    # stage0 impl_rc.h store_list_elem：容器未定型（3）/种类冲突/值 unknown 时
+    # 交给运行时 pa_list_prep 定型并 retain；混合容器（2）只按堆性 retain。
+    lk: int = seq_list_kind(recv_ty)
+    if lk <= 0:
+        # 非堆元素容器（lk 0）：写入不涉及 retain/prep（stage0 retain_elem(0) 直返）。
+        return
+    vk: int = write_kind_of(vty)
+    if lk == 2:
+        if owned == 0:
+            retain_elem_kind(m, f, v, 2, vty)
+        return
+    if lk == 3 or lk != vk:
+        e_call_rt_void(m, f, "pa_list_prep",
+                       [recv, v, e_const_int(m, f, vk), e_const_int(m, f, owned)])
+        return
+    if owned == 0:
+        retain_elem_kind(m, f, v, lk, vty)
+
+
+def retain_elem_kind(m: IrMod, f: IrFn, v: int, kind: int, vty: str) -> None:
+    # stage0 retain_elem(v, kind)：kind 0 直返；堆源 rc_inc；unknown 源按注册表
+    # retain（float 的 kind 4 非堆 → 不 retain）。
+    if kind == 0:
+        return
+    if is_heap(vty) == 1:
+        rc_inc(m, f, v)
+        return
+    if vty == "unknown" or vty == "":
+        rc_inc_unknown(m, f, v)
+

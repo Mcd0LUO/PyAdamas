@@ -1127,6 +1127,18 @@ def is_heap_truth_ty(t: str) -> int:
     return 0
 
 
+def idx_store_val_kind(ty: str) -> int:
+    # R61 T-COV B15：pa_list_set 第 4 实参 = 新值静态写入种类（stage0
+    # backend/index.cpp idx_store_heap_kind 同口径：0/1/2/4；此前误用容器元素种类）。
+    if ty == IR_FLOAT:
+        return 4
+    if ty == "" or ty == "unknown":
+        return 2
+    if ty_is_heap(ty) == 1:
+        return 1
+    return 0
+
+
 def container_elem_kind(ty: str) -> int:
     # lower 的 list_kind：0 非堆 / 1 堆 / 2 mixed/unknown / 4 全 float。
     t: str = ty

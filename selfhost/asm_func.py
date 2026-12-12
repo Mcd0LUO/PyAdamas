@@ -5,8 +5,7 @@
 # ── R43-SPLIT-HEADER 结束 ──
 def gen_index_set(st: EmitState, f: Func, ins: Inst) -> None:
     # backend/index.cpp gen_index_store（opt<1）：4 实参 pa_list_set。
-    base_ty: str = f.vtypes[ins.uses[0]]
-    hk: int = container_elem_kind(base_ty)
+    hk: int = idx_store_val_kind(f.vtypes[ins.uses[2]])
     emit2(st, "movq", src_mop(f, st, ins.uses[0]), ARG_REGS[0])
     emit2(st, "movq", src_mop(f, st, ins.uses[1]), ARG_REGS[1])
     emit2(st, "movq", src_mop(f, st, ins.uses[2]), ARG_REGS[2])

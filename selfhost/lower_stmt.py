@@ -312,15 +312,48 @@ def gen_assign_to(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> No
                 retain_elem(m, f, v)
             e_call_rt_void(m, f, "pa_dict_set", [base_d0, idx_d0, v])
             return
-        et0: str = container_elem_ty(bt0)
+        if bt0 == "unknown":
+            # R61 T-COV B15：unknown 接收者的下标写走运行期 pa_any_setindex
+            # （stage0 expr_assign_target 的 !ot || Unknown 分支）：float 值先
+            # CPYFLOAT 装箱；新值所有权按 "容器持有一份引用" 交接。
+            base_u: int = gen_expr(m, f, env, tg.kids[0])
+            ktu: str = expr_type(m, env, tg.kids[1])
+            idx_u: int = gen_expr(m, f, env, tg.kids[1])
+            idx_u = coerce(m, f, idx_u, ktu, IR_INT)
+            if vty == IR_FLOAT:
+                v = e_call_rt(m, f, "pa_any_from_f64", "unknown", [v])
+                rc_temp_push_unknown(m, f, v)
+                vty = "unknown"
+            if take_owned_fresh(m, f, v, "unknown", vty) == 0:
+                if vty == "unknown":
+                    rc_inc_unknown(m, f, v)
+                elif is_heap(vty) == 1:
+                    rc_inc(m, f, v)
+            e_call_rt_void(m, f, "pa_any_setindex", [base_u, idx_u, v])
+            return
+        et0: str = container_elem_ty_unk(bt0)
         if et0 == "":
-            unsup("subscript base type (assignment)")
+            unsup("subscript base type (assignment) " + bt0)
+        lk0: int = seq_list_kind(bt0)
+        if lk0 < 0:
+            unsup("subscript base type (assignment) " + bt0)
         # stage0 的下标写入求值序：值（调用方已算）→ 基址 → 下标。
         base: int = gen_expr(m, f, env, tg.kids[0])
         idx: int = gen_expr(m, f, env, tg.kids[1])
-        v = coerce(m, f, v, vty, et0)
-        if is_heap(et0):
-            retain_elem(m, f, v)
+        vty0: str = vty
+        if et0 == "unknown" and vty == IR_FLOAT:
+            # 未知元素域写入：float 必须装箱（stage0 coerce(float, unknown)）。
+            v = e_call_rt(m, f, "pa_any_from_f64", "unknown", [v])
+            rc_temp_push_unknown(m, f, v)
+            fresh_add(f, v)
+            vty0 = "unknown"
+        else:
+            v = coerce(m, f, v, vty, et0)
+            vty0 = vty
+            if vty == IR_INT and et0 == IR_FLOAT:
+                vty0 = IR_FLOAT
+        owned0: int = take_owned_fresh(m, f, v, et0, vty0)
+        store_list_elem_pa(m, f, base, bt0, v, vty0, owned0)
         e_index_set(m, f, base, idx, v)
         return
     if tg.kind == "BIN" and tg.head[0:11] == "Attribute(.":

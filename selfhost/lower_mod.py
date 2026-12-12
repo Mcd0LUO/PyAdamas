@@ -8,8 +8,7 @@
 # with、没有多位置实参 raise、没有 * 实参 raise。其余（含可挂起函数整体排除，
 # 本子集无生成器）都走零开销表驱动路径。判据逐条对应 src/lower/exc.cpp。
 def zc_raise_rich(m: IrMod, env: Env, ex: Node) -> int:
-    # R57 R-COV：raise 目标是富异常实例（构造调用或实例值）时 stage0 没有
-    # _Unwind 版 → 该 try 逐条排除出零开销集合（exc.cpp collect_zero_cost_tries）。
+    # R57 R-COV：raise 目标是富异常实例时 stage0 没有 _Unwind 版 → 排除出零开销集合。
     if ex.kind == "CALL":
         rf: list[Node] = maybe_grp(ex, "func:")
         if len(rf) == 1 and rf[0].kind == "LEAF" and rf[0].head[0:5] == "Name(":
@@ -411,9 +410,8 @@ def gen_try_zc(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     fn_switch(f, end)
 
 def gen_stmt(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
-    # 语句级临时栈水位（stage0 lower/stmt.cpp）：先分配 mark vreg；语句结束
-    # 若临时栈净 push 数变了，才真的发 %m = call.rt pa_rc_mark() + cleanup(m)，
-    # 否则 mark 指令被删、只剩 vreg 空洞。
+    # 语句级临时栈水位（stage0 lower/stmt.cpp）：先分配 mark vreg；语句结束若
+    # 临时栈净 push 数变了才发 %m = call.rt pa_rc_mark() + cleanup(m)，否则删。
     m.cur_line = n.line
     m.expr_line = n.line
     if f.is_coro == 1:
@@ -913,6 +911,7 @@ def compile_fn(m: IrMod, n: Node, fi: int, nested: int, caps: list[str], captys:
                 hn2.append(hn[ig])
             ig += 1
         hn = hn2
+    refine_empty_locals(m, env, body, gnames)
     infer_stmts(m, env, body)
     # R56 T-COV-2：捕获分析（子函数 env + 本函数 cell 集合，字典序；lower_closure）。
     compute_child_caps(m, env, names_all_of(pn, hn), body, f)
@@ -1002,6 +1001,7 @@ def compile_method(m: IrMod, ci: Cls, j: int, fi: int) -> None:
                 hn2.append(hn[ig])
             ig += 1
         hn = hn2
+    refine_empty_locals(m, env, body, gnames)
     infer_stmts(m, env, body)
     allnames: list[str] = []
     i = 0

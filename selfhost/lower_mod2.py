@@ -169,14 +169,24 @@ def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
                     if gi >= 0 and m.globals_t[gi] == "":
                         m.globals_t[gi] = ty
                         env.set(nm, ty)
+                        # R61 T-COV B15：裸 list/dict 注解 + 空字面量 = 可填洞
+                        vs0: list[Node] = maybe_grp(st, "value:")
+                        if len(vs0) == 1 and ty == "list[unknown]" and is_empty_list_lit(vs0[0]) == 1:
+                            empty_glob_add(nm)
             elif h == "Assign":
                 vals: list[Node] = grp(st, "value:")
                 vty: str = expr_type(m, env, vals[0])
                 # R48 P0：模块级 `b = []` 的 stage0 类型是 list[unknown]（空
                 # 字面量 = 待填的洞），后续使用点可能把它细化成具体元素类型（见
                 # refine_empty_globals）。这里先按未细化口径记 unknown。
+                holeg: int = 0
                 if is_empty_list_lit(vals[0]) == 1:
                     vty = "list[unknown]"
+                    holeg = 1
+                elif vals[0].kind == "LABELED" and vals[0].head == "Dict":
+                    # 空 dict / 全 unknown 键的 dict 字面量才是洞（{**d} 从解包源定型）
+                    if dict_key_ty(vty) == "unknown":
+                        holeg = 1
                 # R56 covmod：模块级裸 `d = {}` 的键/值类型洞由 refine_empty_globals
                 # 按后续 d[k]=v 写回证据回填（stage0 typecheck 同口径）；无证据保持
                 # dict[unknown, unknown]（canonical dict_unknown_param 同口径）。
@@ -203,6 +213,8 @@ def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
                             if gi2 >= 0 and m.globals_t[gi2] == "":
                                 m.globals_t[gi2] = vty
                                 env.set(nm2, vty)
+                                if holeg == 1:
+                                    empty_glob_add(nm2)
                             elif gi2 >= 0:
                                 jt2: str = infer_join(m.globals_t[gi2], vty)
                                 m.globals_t[gi2] = jt2
@@ -988,6 +1000,7 @@ def lower_module_ir(mod: Node, srcpath: str) -> str:
     # import）与 mod_scan（绑定全局）之前。
     lg_setup(body, srcpath)
     cls_clear()
+    empty_glob_reset()
     mod_native_reset()
     pymod_reset()
     natcls_reset()

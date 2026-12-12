@@ -1057,7 +1057,7 @@ def container_elem_ty(ty: str) -> str:
         # R59 T-COV cov-unk：函数值是堆对象，可以作为 list 元素类型。
         if inner[0:5] == "func(":
             return inner
-        if ty_is_cls(inner) == 1 or ty_is_list_ty(inner) == 1 or ty_is_dict_ty(inner) == 1 or ty_is_tuple_ty(inner) == 1:
+        if ty_is_cls(inner) == 1 or ty_is_list_ty(inner) == 1 or ty_is_dict_ty(inner) == 1 or ty_is_tuple_ty(inner) == 1 or inner == "bytes":
             return inner
         # R52 cover1：list[模块类]（TarInfo 等）的元素面（类 __iter__ 返回
         # list[模块类] 的续接路径需要）。
