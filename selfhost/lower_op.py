@@ -15,7 +15,7 @@ def gen_dict_literal(m: IrMod, f: IrFn, env: Env, n: Node, want: str) -> int:
     vt: str = dict_val_ty(ty)
     if kt == "" or vt == "":
         unsup("dict literal type")
-    kk: int = e_const_int(m, f, key_kind_of(kt))
+    kk: int = e_const_int(m, f, hash_key_kind_of(kt))
     ko: int = e_const_int(m, f, own_kind_of(kt))
     vo: int = e_const_int(m, f, own_kind_of(vt))
     hs: int = e_const_int(m, f, -1)
@@ -1136,4 +1136,3 @@ def gen_ifexp(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     e_jump(m, f, end_b)
     fn_switch(f, end_b)
     return e_load_slot(m, f, tmp, ty)
-

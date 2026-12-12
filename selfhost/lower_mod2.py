@@ -1162,6 +1162,8 @@ def lower_module_ir(mod: Node, srcpath: str) -> str:
     while i < len(m.funcs):
         ir_relocate_early_fin(m.funcs[i])
         i += 1
+    # R69 qdebt：stage0 lower_module 收尾的无条件 devirt（call -> call.direct）。
+    devirt_irmod(m)
     # R63 M4 RA：采集每函数基础槽的 slot_owned 静态标记（见 lower_ir.lower_owned_pool_fill）。
     lower_owned_pool_fill(m)
     # R68 M4：采集每函数基础槽 slot_unknown 与基础 vreg maybe-pointer 历史位

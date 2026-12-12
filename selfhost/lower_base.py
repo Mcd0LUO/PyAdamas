@@ -42,6 +42,13 @@ IR_EXC: str = "Exception"   # G15：扁平异常值（except 绑定槽的 IR 类
 # 在 --opt=pipe / --opt-level=N / --lower-opt=N 时把档位写进 OPT_CFG[3]，
 # compile_canonical 在 lower 之前调用 lower_set_opt_level 生效。
 LOWER_CFG: list[int] = [0]   # [opt_level]
+# 全程序 lowering 模式位（stage0 Program::needs_dynamic_big 口径）：
+# [0] = 1 表示本模块语法上提到 big（big 字面量 / big 注解 / cast_big）。
+# 它决定 dict/set 的 unknown 键 hash kind 走 9（raw-or-big 值哈希分派）
+# 与 unknown 域动态算术探针；由 lower_module_ir 前的 dynbig_scan 置位
+#（canonical 单模块进程内编译，与 stage0「任一模块提到 big 即整程序置位」
+# 的单模块形态等价）。
+PROG_FLAGS: list[int] = [0]  # [needs_dynamic_big]
 
 def lower_set_opt_level(n: int) -> None:
     LOWER_CFG[0] = n
@@ -686,6 +693,8 @@ class IrFn:
         #   caps/cap_tys：本函数从外层捕获的名字（env 顺序，字典序）、原类型。
         #   env_slot：嵌套函数隐藏的闭包环境槽（unknown，最后分配；入口 %r10 写入）。
         self.pnames: list[str] = []
+        # R69 qdebt：*args 形参槽号（load.slot 的 vreg 类型文本用 tuple[T, ...]）。
+        self.vararg_slots: list[int] = []
         self.cell_names: list[str] = []
         self.cell_tys: list[str] = []
         self.cell_slots: list[int] = []

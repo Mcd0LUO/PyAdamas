@@ -64,6 +64,19 @@
                 idx_d: int = gen_expr(m, f, env, n.kids[1])
                 idx_d = coerce(m, f, idx_d, itd, ktyd)
                 return e_call_rt(m, f, "pa_dict_get", dict_val_ty(bt), [base_d, idx_d])
+            if bt == "unknown":
+                # R69 qdebt：stage0 expr_container 的 unknown 基座下标 —— 不许
+                # 静默按机器语义发 index.get（可能是 list/tuple/dict/str 指针）：
+                # 运行期 pa_any_index 按头 kind 分派，返回**拥有引用** →
+                # push_temp_unknown（list_sort_key 的 unknown 形参 p[0]）。
+                ob: int = gen_expr(m, f, env, n.kids[0])
+                oit: str = expr_type(m, env, n.kids[1])
+                oix: int = gen_expr(m, f, env, n.kids[1])
+                if oit == IR_INT or oit == IR_BOOL or is_fixed_wide_ty(oit) == 1:
+                    oix = coerce(m, f, oix, oit, IR_INT)
+                ov: int = e_call_rt(m, f, "pa_any_index", "unknown", [ob, oix])
+                rc_temp_push_unknown(m, f, ov)
+                return ov
             base: int = gen_expr(m, f, env, n.kids[0])
             it5: str = expr_type(m, env, n.kids[1])
             idx: int = gen_expr(m, f, env, n.kids[1])

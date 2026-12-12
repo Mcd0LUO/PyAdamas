@@ -23,10 +23,9 @@ def keyed_elem_ty(ty: str) -> str:
 
 
 def set_hash_key_kind(et: str) -> int:
-    # stage0 hash_key_kind：big 键走 9（raw-or-big 运行时分派）。
-    if et == "big":
-        return 9
-    return key_kind_of(et)
+    # stage0 hash_key_kind：静态 big 键与动态 big 模式下的 unknown 键走 9
+    #（raw-or-big 运行时分派；实现在 lower_expr.hash_key_kind_of）。
+    return hash_key_kind_of(et)
 
 
 def set_literal_elem_ty(m: IrMod, env: Env, n: Node) -> str:
