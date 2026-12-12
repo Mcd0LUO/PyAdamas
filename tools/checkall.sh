@@ -1425,6 +1425,8 @@ t5_lane_run() {
     local dir=$1; shift
     local spec fn nm log before after rc
     mkdir -p "$dir"
+    # 非 fixedpoint lane 降优先级（fixedpoint 是 T5 关键路径，避免被其他 lane 抢 CPU）。
+    case "$*" in *gate_fixedpoint*) : ;; *) renice -n 10 -p $$ >/dev/null 2>&1 || true ;; esac
     for spec in "$@"; do
         fn=${spec%%|*}; nm=${spec##*|}
         log="$dir/$nm.log"
