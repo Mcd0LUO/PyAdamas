@@ -331,10 +331,498 @@ def dump_ir(m: IrMod) -> str:
     return chr(10).join(lines) + chr(10)
 
 
+# R58 T-COV strict: canonical 路径 fail-closed 语义预扫（del 后读名字 / 漏 return）。
+# 背景：pa canonical 全链没有 typecheck 段，stage0 在 typecheck 期拒绝的这些语义
+# 错误在 pa 里会被静默降级（del 写 0 后读到 0、漏 return 返回 0）。本预扫按 stage0
+# 口径（typecheck/stmt.cpp 的 DelGuard、typecheck/func.cpp 的 block_terminates）
+# 在 lower 前拒绝，错误文本与 stage0 一致。
+
+def cov_in_list(x: str, xs: list[str]) -> int:
+    i: int = 0
+    while i < len(xs):
+        if xs[i] == x:
+            return i
+        i += 1
+    return -1
+
+
+def cov_undel(xs: list[str], nm: str) -> None:
+    i: int = 0
+    while i < len(xs):
+        if xs[i] == nm:
+            xs.pop(i)
+            return
+        i += 1
+
+
+def cov_copy_list(xs: list[str]) -> list[str]:
+    out: list[str] = []
+    i: int = 0
+    while i < len(xs):
+        out.append(xs[i])
+        i += 1
+    return out
+
+
+def cov_reads(n: Node, deleted: list[str]) -> None:
+    # 读位置的 Name：在 deleted 集合里 -> 按 stage0 同文报错（NameError 语义）。
+    if n.kind == 'LEAF':
+        if n.head[0:5] == 'Name(':
+            nm: str = head_args(n.head)
+            if cov_in_list(nm, deleted) >= 0:
+                raise ValueError("name '" + nm + "' is not defined (deleted above)")
+        return
+    if n.kind == 'LAMBDA' or n.kind == 'LC' or n.kind == 'DCMP' or n.kind == 'SCGE':
+        return
+    i: int = 0
+    while i < len(n.kids):
+        cov_reads(n.kids[i], deleted)
+        i += 1
+    i = 0
+    while i < len(n.groups):
+        j: int = 0
+        while j < len(n.groups[i].kids):
+            cov_reads(n.groups[i].kids[j], deleted)
+            j += 1
+        i += 1
+
+
+def cov_bind(n: Node, deleted: list[str]) -> None:
+    # 绑定目标（stage0 declare 语义）：重新赋值即复活 del 名字。
+    if n.kind == 'LEAF' and n.head[0:5] == 'Name(':
+        cov_undel(deleted, head_args(n.head))
+        return
+    if n.kind == 'SEQ' and (n.head == 'Tuple' or n.head == 'List'):
+        i: int = 0
+        while i < len(n.kids):
+            cov_bind(n.kids[i], deleted)
+            i += 1
+        return
+    if n.kind == 'BIN' and n.head == 'Starred':
+        i = 0
+        while i < len(n.kids):
+            cov_bind(n.kids[i], deleted)
+            i += 1
+
+
+def cov_reads_group(n: Node, label: str, deleted: list[str]) -> None:
+    i: int = 0
+    while i < len(n.groups):
+        if n.groups[i].label == label:
+            j: int = 0
+            while j < len(n.groups[i].kids):
+                cov_reads(n.groups[i].kids[j], deleted)
+                j += 1
+        i += 1
+
+
+def cov_bind_group(n: Node, label: str, deleted: list[str]) -> None:
+    i: int = 0
+    while i < len(n.groups):
+        if n.groups[i].label == label:
+            j: int = 0
+            while j < len(n.groups[i].kids):
+                cov_bind(n.groups[i].kids[j], deleted)
+                j += 1
+        i += 1
+
+
+def cov_del_target(t: Node, deleted: list[str]) -> None:
+    # stage0 stmt_delete：先 expr(target)（读检查），再只对 Name 目标登记 deleted。
+    if t.kind == 'LEAF' and t.head[0:5] == 'Name(':
+        nm: str = head_args(t.head)
+        if cov_in_list(nm, deleted) >= 0:
+            raise ValueError("name '" + nm + "' is not defined (deleted above)")
+        deleted.append(nm)
+        return
+    cov_reads(t, deleted)
+
+
+def cov_block(stmts: list[Node], deleted: list[str]) -> None:
+    # stage0 DelGuard(inherit=true)：嵌套块继承可见性；出块恢复快照，但
+    # **块内被重新赋值的名字（复活）要从恢复集合里去掉**（赋值可能没执行，
+    # 保守放过不误杀——见 tests/run/del_nested_block_scope.py 的前三例）。
+    d2: list[str] = cov_copy_list(deleted)
+    cov_stmts(stmts, d2)
+    i: int = 0
+    while i < len(deleted):
+        if cov_in_list(deleted[i], d2) < 0:
+            cov_undel(deleted, deleted[i])
+        else:
+            i += 1
+
+
+def cov_stmts(stmts: list[Node], deleted: list[str]) -> None:
+    i: int = 0
+    while i < len(stmts):
+        cov_stmt(stmts[i], deleted)
+        i += 1
+
+
+def cov_stmt(n: Node, deleted: list[str]) -> None:
+    k: str = n.kind
+    if k == 'LEAF':
+        if n.head[0:11] == 'ImportFrom(':
+            i: int = 0
+            while i < len(n.labels):
+                cov_undel(deleted, n.labels[i])
+                i += 1
+        return
+    if k == 'BIN':
+        h: str = n.head
+        if h == 'Delete':
+            i: int = 0
+            while i < len(n.kids):
+                cov_del_target(n.kids[i], deleted)
+                i += 1
+            return
+        i = 0
+        while i < len(n.kids):
+            cov_reads(n.kids[i], deleted)
+            i += 1
+        return
+    if k == 'LABELED':
+        h = n.head
+        if h == 'Assign':
+            cov_reads_group(n, 'value:', deleted)
+            cov_bind_group(n, 'target:', deleted)
+            return
+        if h == 'AnnAssign':
+            cov_reads_group(n, 'value:', deleted)
+            cov_bind_group(n, 'target:', deleted)
+            return
+        if h[0:9] == 'AugAssign':
+            cov_reads_group(n, 'target:', deleted)
+            cov_reads_group(n, 'value:', deleted)
+            cov_bind_group(n, 'target:', deleted)
+            return
+        i = 0
+        while i < len(n.kids):
+            cov_reads(n.kids[i], deleted)
+            i += 1
+        return
+    if k == 'IF' or k == 'WHILE':
+        j: int = 0
+        while j < len(n.groups):
+            lab: str = n.groups[j].label
+            if lab == 'branch(test):' or lab == 'cond:':
+                x: int = 0
+                while x < len(n.groups[j].kids):
+                    cov_reads(n.groups[j].kids[x], deleted)
+                    x += 1
+            elif lab == 'body:' or lab == 'orelse:':
+                cov_block(n.groups[j].kids, deleted)
+            j += 1
+        return
+    if k == 'FOR':
+        cov_reads_group(n, 'iter:', deleted)
+        cov_bind_group(n, 'target:', deleted)
+        j = 0
+        while j < len(n.groups):
+            if n.groups[j].label == 'body:' or n.groups[j].label == 'orelse:':
+                cov_block(n.groups[j].kids, deleted)
+            j += 1
+        return
+    if k == 'TRY':
+        cov_block(grp(n, 'body:'), deleted)
+        j = 0
+        while j < len(n.groups):
+            lab = n.groups[j].label
+            if lab[0:7] == 'except ' and lab != 'finally:':
+                # handler 体是同一函数的嵌套块（继承 + 出块恢复/复活传播）；
+                # `as e` 绑定只在 handler 体内可见（stage0 临时作用域）。
+                d2: list[str] = cov_copy_list(deleted)
+                hn: str = lab[7:len(lab) - 1]
+                if len(hn) > 0:
+                    cov_undel(d2, hn)
+                cov_stmts(n.groups[j].kids, d2)
+                i: int = 0
+                while i < len(deleted):
+                    if cov_in_list(deleted[i], d2) < 0:
+                        cov_undel(deleted, deleted[i])
+                    else:
+                        i += 1
+            elif lab == 'finally:':
+                cov_block(n.groups[j].kids, deleted)
+            j += 1
+        cov_block(n.elsebody, deleted)
+        return
+    if k == 'WITH':
+        j = 0
+        while j < len(n.kids):
+            cov_reads(n.kids[j], deleted)
+            j += 1
+        # stage0 stmt_with：先求每个 item 的 context，再 assign(as 目标) ——
+        # 赋值走 declare，在当前序列里复活名字（函数级作用域，出块不消失）。
+        i = 0
+        while i < len(n.labels):
+            cov_undel(deleted, n.labels[i])
+            i += 1
+        i = 0
+        while i < len(n.groups):
+            if n.groups[i].label == '':
+                cov_block(n.groups[i].kids, deleted)
+            i += 1
+        return
+    if k == 'FUNCDEF':
+        cov_undel(deleted, head_args(n.head))
+        cov_func(n)
+        return
+    if k == 'CLASSDEF':
+        cov_undel(deleted, head_args(n.head))
+        cov_stmts(grp(n, 'body:'), [])
+        return
+    if k == 'STRUCTDEF':
+        cov_undel(deleted, head_args(n.head))
+        return
+
+
+def cov_const_truthy(n: Node) -> int:
+    if n.kind != 'LEAF':
+        return 0
+    h: str = n.head
+    if h[0:9] != 'Constant(':
+        return 0
+    inner: str = const_inner(h)
+    if inner == 'True':
+        return 1
+    if inner == 'False' or inner == 'None' or len(inner) == 0:
+        return 0
+    c0: str = inner[0]
+    if c0 == chr(34) or c0 == chr(39) or c0 == 'b':
+        return 0
+    if inner.find('u64') >= 0 or inner[0:4] == 'big ':
+        return 0
+    if inner.find('.') >= 0 or inner.find('e') >= 0:
+        fv: float = float(inner)
+        if fv != 0.0:
+            return 1
+        return 0
+    iv: int = int(inner)
+    if iv != 0:
+        return 1
+    return 0
+
+
+def cov_break_node(n: Node) -> int:
+    if n.kind == 'LEAF':
+        if n.head == 'Break':
+            return 1
+        return 0
+    if n.kind == 'WHILE' or n.kind == 'FOR':
+        return 0
+    if n.kind == 'FUNCDEF' or n.kind == 'CLASSDEF' or n.kind == 'LAMBDA':
+        return 0
+    i: int = 0
+    while i < len(n.groups):
+        j: int = 0
+        while j < len(n.groups[i].kids):
+            if cov_break_node(n.groups[i].kids[j]) == 1:
+                return 1
+            j += 1
+        i += 1
+    return 0
+
+
+def cov_break_block(stmts: list[Node]) -> int:
+    i: int = 0
+    while i < len(stmts):
+        if cov_break_node(stmts[i]) == 1:
+            return 1
+        i += 1
+    return 0
+
+
+def cov_term_node(n: Node) -> int:
+    k: str = n.kind
+    if k == 'BIN':
+        if n.head == 'Return' or n.head == 'Raise':
+            return 1
+        return 0
+    if k == 'IF':
+        orelse: list[Node] = maybe_grp(n, 'orelse:')
+        if len(orelse) == 0:
+            return 0
+        j: int = 0
+        while j < len(n.groups):
+            if n.groups[j].label == 'body:':
+                if cov_term_block(n.groups[j].kids) == 0:
+                    return 0
+            j += 1
+        return cov_term_block(orelse)
+    if k == 'WHILE':
+        conds: list[Node] = grp(n, 'cond:')
+        if len(conds) != 1:
+            return 0
+        if cov_const_truthy(conds[0]) == 0:
+            return 0
+        if cov_break_block(grp(n, 'body:')) == 1:
+            return 0
+        return 1
+    if k == 'WITH':
+        j = 0
+        while j < len(n.groups):
+            if n.groups[j].label == '':
+                return cov_term_block(n.groups[j].kids)
+            j += 1
+        return 0
+    if k == 'TRY':
+        fb: list[Node] = maybe_grp(n, 'finally:')
+        if len(fb) > 0 and cov_term_block(fb) == 1:
+            return 1
+        bodies: list[Node] = grp(n, 'body:')
+        if cov_term_block(bodies) == 0:
+            return 0
+        nh: int = 0
+        j = 0
+        while j < len(n.groups):
+            lab: str = n.groups[j].label
+            if lab[0:7] == 'except ' and lab != 'finally:':
+                nh += 1
+                if cov_term_block(n.groups[j].kids) == 0:
+                    return 0
+            j += 1
+        if nh == 0:
+            return 0
+        return 1
+    return 0
+
+
+def cov_term_block(stmts: list[Node]) -> int:
+    i: int = 0
+    while i < len(stmts):
+        if cov_term_node(stmts[i]) == 1:
+            return 1
+        i += 1
+    return 0
+
+
+def cov_hard_node(n: Node) -> int:
+    if n.kind == 'TRY' or n.kind == 'MATCH' or n.kind == 'FOR':
+        return 1
+    if n.kind == 'FUNCDEF' or n.kind == 'CLASSDEF' or n.kind == 'LAMBDA':
+        return 0
+    i: int = 0
+    while i < len(n.groups):
+        j: int = 0
+        while j < len(n.groups[i].kids):
+            if cov_hard_node(n.groups[i].kids[j]) == 1:
+                return 1
+            j += 1
+        i += 1
+    return 0
+
+
+def cov_hard_block(stmts: list[Node]) -> int:
+    i: int = 0
+    while i < len(stmts):
+        if cov_hard_node(stmts[i]) == 1:
+            return 1
+        i += 1
+    return 0
+
+
+def cov_has_yield_node(n: Node) -> int:
+    if n.kind == 'BIN':
+        if n.head == 'Yield' or n.head == 'YieldFrom':
+            return 1
+    if n.kind == 'FUNCDEF' or n.kind == 'CLASSDEF' or n.kind == 'LAMBDA':
+        return 0
+    if n.kind == 'LC' or n.kind == 'DCMP' or n.kind == 'SCGE':
+        return 0
+    i: int = 0
+    while i < len(n.kids):
+        if cov_has_yield_node(n.kids[i]) == 1:
+            return 1
+        i += 1
+    i = 0
+    while i < len(n.groups):
+        j: int = 0
+        while j < len(n.groups[i].kids):
+            if cov_has_yield_node(n.groups[i].kids[j]) == 1:
+                return 1
+            j += 1
+        i += 1
+    return 0
+
+
+def cov_has_yield_block(stmts: list[Node]) -> int:
+    i: int = 0
+    while i < len(stmts):
+        if cov_has_yield_node(stmts[i]) == 1:
+            return 1
+        i += 1
+    return 0
+
+
+def cov_stub_block(stmts: list[Node]) -> int:
+    i: int = 0
+    while i < len(stmts):
+        s: Node = stmts[i]
+        if s.kind == 'LEAF' and s.head == 'Pass':
+            i += 1
+        elif s.kind == 'BIN' and s.head == 'ExprStmt' and len(s.kids) == 1 and s.kids[0].kind == 'LEAF' and s.kids[0].head[0:9] == 'Constant(':
+            i += 1
+        else:
+            return 0
+    return 1
+
+
+def cov_ret_skip(ann: Node) -> int:
+    # 1 = 不做漏 return 检查（返回 None / 无法证明非 None 的注解）。
+    if ann.kind == 'LEAF':
+        h: str = ann.head
+        if h[0:9] == 'Constant(':
+            return 1
+        if h[0:5] == 'Name(':
+            nm: str = head_args(h)
+            if nm == 'int' or nm == 'str' or nm == 'float' or nm == 'bool' or nm == 'big' or nm == 'u64' or nm == 'bytes':
+                return 0
+        return 1
+    if ann.kind == 'BIN' and ann.head == 'Subscript':
+        return 0
+    return 1
+
+
+def cov_missing_return(n: Node, body: list[Node]) -> None:
+    if n.head.find(' async') >= 0:
+        return
+    rets: list[Node] = maybe_grp(n, 'returns:')
+    if len(rets) != 1:
+        return
+    if cov_ret_skip(rets[0]) == 1:
+        return
+    if cov_has_yield_block(body) == 1:
+        return
+    if cov_hard_block(body) == 1:
+        return
+    if cov_stub_block(body) == 1:
+        return
+    if cov_term_block(body) == 1:
+        return
+    nm: str = head_args(n.head)
+    raise ValueError("'" + nm + "' may not return a value on all paths")
+
+
+def cov_func(n: Node) -> None:
+    body: list[Node] = grp(n, 'body:')
+    cov_stmts(body, [])
+    cov_missing_return(n, body)
+
+
+def cov_precheck_module(mod: Node) -> None:
+    # canonical 路径进入 lower 前调用：只做 fail-closed 语义检查，不改 IR 形态。
+    if mod.kind == 'SEQ' and mod.head == 'Module':
+        cov_stmts(mod.kids, [])
+
+
 # ── 入口 ───────────────────────────────────────────────────────────
 def lower_module_ir(mod: Node, srcpath: str) -> str:
     if mod.kind != "SEQ" or mod.head != "Module":
         unsup("module AST shape")
+    # R58 T-COV strict：stage0 typecheck 期拒绝的语义错误在 canonical 路径
+    # （无 typecheck 段）会静默降级；lower 前按 stage0 口径 fail-closed。
+    cov_precheck_module(mod)
     m: IrMod = IrMod(srcpath)
     body: list[Node] = mod.kids
     cls_clear()
