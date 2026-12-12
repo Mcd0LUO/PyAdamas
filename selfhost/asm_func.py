@@ -136,7 +136,10 @@ def gen_vcall(st: EmitState, f: Func, ins: Inst) -> None:
     if asm_type_tags() == 1:
         emit2(st, "movq", "$0", TLS_PTAG_IN)
         emit2(st, "movq", "$0", TLS_PTAG_LEN)
-    emit1(st, "xorl", "%eax, %eax")
+    if ASM_OPT2[0] == 0:
+        # R61 M4：stage0 -O2 省掉虚调用前的 xorl %eax（backend/call_abi.cpp 的
+        # opt_ < 2 门控；-O0 逐字节不变）。
+        emit1(st, "xorl", "%eax, %eax")
     emit1(st, "call", "*" + str(ins.ival * 8) + "(%r11)")
     if ins.dst >= 0 and f.use_count[ins.dst] > 0:
         dty: str = f.vtypes[ins.dst] if ins.dst < len(f.vtypes) else ""
@@ -157,6 +160,10 @@ def gen_func_code(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     # stage0 closure_needs_shim：除生成器/协程外**所有**函数都需要 shim（统一
     # 调用约定 vs 真实 SysV ABI 的浮点/栈实参差异），所以 FuncCode 恒取 shim。
     sym: str = ".Lshim" + str(t)
+    if ASM_OPT2[0] == 1 and m.funcs[t].is_gen == 1:
+        # stage0 ops.cpp FuncCode：closure_needs_shim 为假（生成器/协程 resume）
+        # 时直接取函数入口（-O2 下是 .LfNe 别名）。
+        sym = entry_ref(t)
     emit2(st, "leaq", sym + "(%rip)", "%rax")
     move_to(st, dst_mop(f, st, ins.dst), "%rax")
 
@@ -203,7 +210,9 @@ def gen_call_indirect(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         unk_ret = 1
         emit2(st, "movq", "$1", "%fs:pa_dyn_boxret@tpoff")
     emit2(st, "movq", "%r11", "%r10")
-    emit1(st, "xorl", "%eax, %eax")
+    if ASM_OPT2[0] == 0:
+        # R61 M4：stage0 -O2 省掉闭包间接调用前的 xorl %eax（backend/call_inst.cpp）。
+        emit1(st, "xorl", "%eax, %eax")
     emit1(st, "call", "*(%r11)")
     if unk_ret == 1:
         emit2(st, "movq", "$0", "%fs:pa_dyn_boxret@tpoff")
@@ -391,8 +400,11 @@ def can_fuse_store(f: Func, ins: Inst, nx: Inst) -> int:
     if s < 0 or s >= f.n_named:
         return 0
     # -O0 只融合到已提升到寄存器的槽（can_fuse 的 opt_<1 判据）。
+    # R61 M4：stage0 -O2 允许直接写变量栈槽（dst_loc = 槽内存），但 GC/异常
+    # 展开要按槽地址读值的槽不能融合（backend/fuse.cpp can_fuse）。
     if f.slot_reg[s] == "":
-        return 0
+        if o2_store_fuse_extra(f, ins, s) == 0:
+            return 0
     if f.use_count[ins.dst] != 1:
         return 0
     if f.cross_block[ins.dst] != 0:
@@ -476,9 +488,20 @@ def emit_block(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> None:
                     st.cv_gen[ins.dst] = st.gen
                     i += 1
                     continue
+            elif o2_imm_only(f, ins) == 1:
+                # R61 M4：整函数常量（多次使用）也一条指令不发，使用者从
+                # src_mop 直接拿立即数（stage0 -O2 global_imm_ 口径）。
+                i += 1
+                continue
+        # 4) R61 M4：单次使用生产者结果留在 %rax / %xmm1（stage0 -O2 的
+        # 相邻融合；判据见 asm_o2.py 的 fuse_* 与 backend/fuse.cpp）。
+        fuse_code: int = o2_fuse_plan(st, m, f, b, i, fused_slot)
         set_loc(st, f, ins.line)
         comment(st, ins.text)
         gen_inst(st, m, f, ins)
+        if o2_fuse_after(st, m, f, ins, fuse_code) == 1:
+            i += 2
+            continue
         if fused_slot >= 0:
             invalidate_slot(st, f, fused_slot)
             i += 2
@@ -529,6 +552,8 @@ def fn_name(m: Module, f: Func) -> str:
     return nm
 
 def emit_func(st: EmitState, m: Module, f: Func) -> None:
+    # R61 M4：-O2 后端形态的前置分析（常量折叠/寄存器分配）；-O0 零调用。
+    o2_analyze(m, f)
     # 零开销异常（Z2-b2）：预扫本函数的 EH 标记、按块/指令发射顺序分配标签
     #（stage0 codegen_eh.cpp prepare_eh_plan），一个函数合成一份 LSDA 计划。
     st.ehb = []
@@ -559,6 +584,9 @@ def emit_func(st: EmitState, m: Module, f: Func) -> None:
     emit(st, "\t.p2align 5")
     emit(st, ".Lf" + str(f.idx) + ":")
     emit(st, ".LdbgStart" + str(f.idx) + ":")
+    if ASM_OPT2[0] == 1:
+        # R61 M4：stage0 -O2 的入口别名标签（backend/block.cpp，INLINE_OPT 默认开）。
+        emit(st, ".Lf" + str(f.idx) + "e:")
     sym: str = f_sym(f)
     emit(st, "\t.type " + sym + ", @function")
     emit(st, sym + ":")
@@ -603,9 +631,11 @@ def emit_func(st: EmitState, m: Module, f: Func) -> None:
             if pp.slot >= 0 and pp.slot < f.n_named:
                 is_param[pp.slot] = 1
         s: int = 0
+        need_zero: list[int] = o2_need_zero(m, f)
         while s < f.n_named:
             if is_param[s] == 0:
-                emit2(st, "movq", "$0", slot_mop(f, s))
+                if len(need_zero) == 0 or need_zero[s] == 1:
+                    emit2(st, "movq", "$0", slot_mop(f, s))
             s += 1
         # R59 m4-parity：P2（type_tags）侧信道清零（stage0 backend/block.cpp：
         # 无带 tag 形参的函数每次进入都清一次 —— 被调若不读，调用点的 stale
@@ -983,7 +1013,7 @@ def gen_gen_new(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     if gi < 0 or gi >= len(m.gen_n_slots):
         fail("gen.new: generator metadata missing (canonical lower side channel required)")
     emit2(st, "movq", "$" + str(m.gen_n_slots[gi]), ARG_REGS[0])
-    emit2(st, "leaq", ".Lf" + str(m.gen_resume[gi]) + "(%rip)", ARG_REGS[1])
+    emit2(st, "leaq", entry_ref(m.gen_resume[gi]) + "(%rip)", ARG_REGS[1])
     emit2(st, "leaq", ".Lgengcrel" + str(gi) + "(%rip)", ARG_REGS[2])
     emit2(st, "movq", "$" + str(m.gen_fk[gi]), ARG_REGS[3])
     emit1(st, "call", "pa_gen_new")

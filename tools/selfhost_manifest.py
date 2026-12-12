@@ -28,6 +28,7 @@ GROUPS = collections.OrderedDict([
     ("desugar", ["desugar.py", "desugar_class.py"]),
     ("typecheck", ["typecheck.py", "tc_decl.py", "tc_stmt.py", "tc_expr.py", "tc_main.py"]),
     ("asm", ["asm_parse_meta.py", "asm_parse.py", "asm_sort.py", "asm_analysis.py",
+             "asm_o2a.py", "asm_o2.py",
              "asm_emit_alu.py", "asm_emit.py", "asm_func.py", "asm.py"]),
     ("lower", ["lower_base.py", "lower_base_a.py", "lower_ir.py", "lower_decl.py", "lower_import.py", "lower_native.py",
               # R61 T-COV B04：native 成员余项专路径（operator.index/length_hint、os.makedirs、

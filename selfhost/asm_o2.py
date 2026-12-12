@@ -1,0 +1,1034 @@
+# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
+# 本文件：asm_o2.py —— R61 M4 新增段（global_imm / 跨块 vreg 提升 / 块内临时寄存器 /
+# -O2 相邻融合判据）。
+# 顺序契约：asm_analysis.py → asm_o2a.py → asm_o2.py → asm_emit_alu.py。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
+# ── R43-SPLIT-HEADER 结束 ──
+
+def slots_needing_zero(f: Func) -> list[int]:
+    # stage0 backend/impl.cpp slots_needing_zero（opt_level>=2 且非 has_handlers 时
+    # 用来省掉「不可能读到未赋值值」的槽序言清零）。逐位复刻：
+    #   * 块级 must 数据流：in = 前驱 out 之交集，out = in ∪ 块内 StoreSlot；
+    #     入口块 in 固定 = 形参槽 ∪ env 槽，且回边不写入口块；
+    #   * 块内顺序扫描：SlotAddr 取地址 → 保守清零；LoadSlot 遇未赋值 → 清零；
+    #     StoreSlot 标记已赋值；
+    #   * 堆槽一律清零（RC 释放路径要求初值是安全空指针）。
+    need: list[int] = zero_list(f.n_named)
+    nb: int = len(f.blocks)
+    nsl: int = f.n_named
+    if nsl <= 0 or nb == 0:
+        return need
+    succ: list[list[int]] = []
+    b: int = 0
+    while b < nb:
+        lst: list[int] = []
+        insts: list[Inst] = f.blocks[b].insts
+        if len(insts) == 0:
+            if b + 1 < nb:
+                lst.append(b + 1)
+        else:
+            last: Inst = insts[len(insts) - 1]
+            if last.op == "jump":
+                if last.tgt >= 0 and last.tgt < nb:
+                    lst.append(last.tgt)
+            elif last.op == "branch":
+                if last.tgt >= 0 and last.tgt < nb:
+                    lst.append(last.tgt)
+                if last.tgt2 >= 0 and last.tgt2 < nb:
+                    lst.append(last.tgt2)
+            elif last.op == "return":
+                pass
+            elif last.op == "gen.yield" or last.op == "gen.await" or last.op == "gen.rethrow" or last.op == "gen.done":
+                pass
+            else:
+                if b + 1 < nb:
+                    lst.append(b + 1)
+        succ.append(lst)
+        b += 1
+    entry: int = 0
+    for pp in f.params:
+        if pp.slot >= 0 and pp.slot < nsl:
+            entry = entry | (1 << pp.slot)
+    if f.env_slot >= 0 and f.env_slot < nsl:
+        entry = entry | (1 << f.env_slot)
+    allbits: int = (1 << nsl) - 1
+    blk_store: list[int] = []
+    b = 0
+    while b < nb:
+        msk: int = 0
+        for ins in f.blocks[b].insts:
+            if ins.op == "store.slot" and ins.sidx >= 0 and ins.sidx < nsl:
+                msk = msk | (1 << ins.sidx)
+        blk_store.append(msk)
+        b += 1
+    bins: list[int] = []
+    bouts: list[int] = []
+    b = 0
+    while b < nb:
+        bins.append(allbits)
+        bouts.append(allbits)
+        b += 1
+    bins[0] = entry
+    bouts[0] = entry
+    changed: int = 1
+    while changed == 1:
+        changed = 0
+        b = 0
+        while b < nb:
+            o: int = bins[b] | blk_store[b]
+            bouts[b] = o
+            for s in succ[b]:
+                if s == 0 or s < 0 or s >= nb:
+                    continue
+                want: int = bins[s] & o
+                if want != bins[s]:
+                    bins[s] = want
+                    changed = 1
+            b += 1
+    b = 0
+    while b < nb:
+        assigned: int = bins[b]
+        for ins in f.blocks[b].insts:
+            if ins.op == "slot.addr":
+                if ins.sidx >= 0 and ins.sidx < nsl:
+                    need[ins.sidx] = 1
+            elif ins.op == "load.slot":
+                if ins.sidx >= 0 and ins.sidx < nsl:
+                    if (assigned & (1 << ins.sidx)) == 0:
+                        need[ins.sidx] = 1
+            elif ins.op == "store.slot":
+                if ins.sidx >= 0 and ins.sidx < nsl:
+                    assigned = assigned | (1 << ins.sidx)
+        b += 1
+    s = 0
+    while s < nsl:
+        if ty_is_heap(f.slot_ty[s]) == 1:
+            need[s] = 1
+        s += 1
+    return need
+
+# ── R61 M4：-O2 指令选择融合（stage0 backend/fuse.cpp + gen_block.cpp 的 opt_>=2 门控）──
+# 这些融合让「单次使用的生产者结果」留在 %rax / %xmm1，消费者直接从那里读，
+# 跳过「结果先落 vreg 栈槽、消费者再读回来」的往返。判据全部只看 IR 结构，
+# 与 canonical -O0 契约开关无关（不受 SIMPLIFY_ENV 影响）。
+
+
+
+def m4_is_cmp_op(op: str) -> int:
+    if len(op) >= 4 and op[0:4] == "cmp.":
+        return 1
+    if op == "cmp":
+        return 1
+    return 0
+
+
+def m4_ty_of(f: Func, v: int) -> str:
+    if v < 0 or v >= len(f.vtypes):
+        return ""
+    return f.vtypes[v]
+
+
+def m4_unk_tagged(f: Func, v: int) -> int:
+    # stage0 的 tag_.tags_enabled && is_unk_ty(ty_of(v))：unknown 值走 tag 搬运，
+    # 跳过 vreg 栈槽写入会漏 tag，保守拒绝。
+    if f.n_tag_words > 0 and m4_ty_of(f, v) == "unknown":
+        return 1
+    return 0
+
+
+def m4_is_binop(op: str) -> int:
+    if len(op) > 4 and op[0:4] == "bin.":
+        return 1
+    return 0
+
+
+def m4_flow_binop(op: str) -> int:
+    # can_fuse_bin_cmp_branch / can_fuse_global 放行的 BinKind 子集（pow 除外）。
+    if op == "bin.add" or op == "bin.sub" or op == "bin.mul":
+        return 1
+    if op == "bin.and" or op == "bin.or" or op == "bin.xor":
+        return 1
+    if op == "bin.shl" or op == "bin.shr":
+        return 1
+    if op == "bin.div" or op == "bin.mod" or op == "bin.floordiv":
+        return 1
+    return 0
+
+
+def m4_simple_fp_binop(op: str) -> int:
+    if op == "bin.add" or op == "bin.sub" or op == "bin.mul" or op == "bin.div":
+        return 1
+    return 0
+
+
+def fuse_int_bin_temp(f: Func, ins: Inst, nx: Inst) -> int:
+    if ASM_OPT2[0] == 0:
+        return 0
+    if m4_is_binop(ins.op) == 0 or ins.dst < 0:
+        return 0
+    if m4_is_binop(nx.op) == 0 or nx.dst < 0:
+        return 0
+    if ins.typ == "float" or ins.typ == "":
+        return 0
+    if nx.typ == "float" or nx.typ == "":
+        return 0
+    if len(nx.uses) < 1 or nx.uses[0] != ins.dst:
+        return 0
+    if f.use_count[ins.dst] != 1 or f.cross_block[ins.dst] != 0:
+        return 0
+    if m4_unk_tagged(f, ins.dst) == 1:
+        return 0
+    return 1
+
+
+def fuse_bin_value_use(f: Func, ins: Inst, nx: Inst) -> int:
+    if ASM_OPT2[0] == 0:
+        return 0
+    if m4_is_binop(ins.op) == 0 or ins.dst < 0:
+        return 0
+    t: str = ins.typ
+    if t != "int" and t != "bool":
+        return 0
+    if f.use_count[ins.dst] != 1 or f.cross_block[ins.dst] != 0:
+        return 0
+    if m4_unk_tagged(f, ins.dst) == 1:
+        return 0
+    if nx.op == "return":
+        if len(nx.uses) > 0 and nx.uses[0] == ins.dst:
+            return 1
+        return 0
+    if nx.op == "call.direct":
+        k: int = 0
+        while k < len(nx.uses):
+            if nx.uses[k] == ins.dst:
+                return 1
+            k += 1
+        return 0
+    if nx.op == "convert" and len(nx.uses) > 0 and nx.uses[0] == ins.dst:
+        # R15：整数 Bin 结果只被紧邻的 str(int) 消费（快/慢路径都先搬实参）。
+        if nx.typ == "str":
+            return 1
+        return 0
+    return 0
+
+
+def fuse_str_convert_arg(f: Func, ins: Inst, nx: Inst) -> int:
+    if ASM_OPT2[0] == 0:
+        return 0
+    if ins.op != "convert" or ins.dst < 0:
+        return 0
+    if ins.typ != "str":
+        return 0
+    if f.use_count[ins.dst] != 1 or f.cross_block[ins.dst] != 0:
+        return 0
+    if nx.op != "call.rt":
+        return 0
+    k: int = 0
+    while k < len(nx.uses):
+        if nx.uses[k] == ins.dst:
+            return 1
+        k += 1
+    return 0
+
+
+def fuse_call_result_bin(f: Func, b: Block, i: int) -> int:
+    if ASM_OPT2[0] == 0:
+        return 0
+    ins: Inst = b.insts[i]
+    if ins.op != "call.direct" or ins.dst < 0:
+        return 0
+    t: str = ins.typ
+    if t != "int" and t != "bool":
+        return 0
+    if f.use_count[ins.dst] != 1 or f.cross_block[ins.dst] != 0:
+        return 0
+    if m4_unk_tagged(f, ins.dst) == 1:
+        return 0
+    j: int = i + 1
+    skipped: int = 0
+    while j < len(b.insts) and skipped < 2:
+        if b.insts[j].op != "const.int":
+            break
+        j += 1
+        skipped += 1
+    if j >= len(b.insts):
+        return 0
+    nx: Inst = b.insts[j]
+    if m4_is_binop(nx.op) == 0 or nx.dst < 0:
+        return 0
+    nt: str = nx.typ
+    if nt != "int" and nt != "bool":
+        return 0
+    if len(nx.uses) < 1:
+        return 0
+    if nx.uses[0] == ins.dst:
+        return 1
+    if len(nx.uses) > 1 and nx.uses[1] == ins.dst:
+        if nx.op == "bin.add" or nx.op == "bin.mul" or nx.op == "bin.and":
+            return 1
+        if nx.op == "bin.or" or nx.op == "bin.xor":
+            return 1
+    return 0
+
+
+def fuse_bin_cmp_branch(f: Func, ins: Inst, nx: Inst, nx2: Inst) -> int:
+    if ASM_OPT2[0] == 0:
+        return 0
+    if m4_is_binop(ins.op) == 0 or ins.dst < 0:
+        return 0
+    if ins.typ == "float" or ins.typ == "":
+        return 0
+    if m4_flow_binop(ins.op) == 0:
+        return 0
+    if m4_is_cmp_op(nx.op) == 0 or len(nx.uses) < 1 or nx.uses[0] != ins.dst:
+        return 0
+    if nx2.op != "branch" or len(nx2.uses) < 1 or nx2.uses[0] != nx.dst:
+        return 0
+    if f.use_count[ins.dst] != 1 or f.cross_block[ins.dst] != 0:
+        return 0
+    if m4_unk_tagged(f, ins.dst) == 1:
+        return 0
+    return 1
+
+
+def fuse_global(m: Module, f: Func, ins: Inst, nx: Inst) -> int:
+    if ASM_OPT2[0] == 0:
+        return 0
+    if m4_is_binop(ins.op) == 0 or ins.dst < 0:
+        return 0
+    if ins.typ == "float":
+        return 0
+    if m4_flow_binop(ins.op) == 0:
+        return 0
+    if nx.op != "store.global":
+        return 0
+    if len(nx.uses) < 1 or nx.uses[0] != ins.dst:
+        return 0
+    if m.tags_on == 1 and nx.gidx >= 0 and nx.gidx < len(m.globals):
+        if ty_is_unknown(m.globals[nx.gidx]) == 1:
+            return 0
+    if f.use_count[ins.dst] != 1 or f.cross_block[ins.dst] != 0:
+        return 0
+    return 1
+
+
+def fuse_fp_temp(f: Func, ins: Inst, nx: Inst) -> int:
+    if ASM_OPT2[0] == 0:
+        return 0
+    if m4_is_binop(ins.op) == 0 or ins.typ != "float":
+        return 0
+    if m4_is_binop(nx.op) == 0 or nx.typ != "float":
+        return 0
+    if m4_simple_fp_binop(ins.op) == 0 or m4_simple_fp_binop(nx.op) == 0:
+        return 0
+    if ins.dst < 0:
+        return 0
+    if len(nx.uses) < 1:
+        return 0
+    if nx.uses[0] != ins.dst and (len(nx.uses) < 2 or nx.uses[1] != ins.dst):
+        return 0
+    if f.use_count[ins.dst] != 1 or f.cross_block[ins.dst] != 0:
+        return 0
+    return 1
+
+
+def o2_analyze(m: Module, f: Func) -> None:
+    # R61 M4：-O2 后端前置分析（-O0 路径零成本：直返，f.gimm_val 保持空）。
+    if ASM_OPT2[0] == 0:
+        return
+    gimm: list[int] = []
+    v: int = 0
+    while v < f.nv:
+        gimm.append(BIG)
+        v += 1
+    hf: int = 0
+    if f.idx >= 0 and f.idx < len(m.handler_flags):
+        hf = m.handler_flags[f.idx]
+    if ASM_OPT2[0] == 1 and f.is_gen == 0 and hf == 0:
+        for bb in f.blocks:
+            for ins in bb.insts:
+                if ins.op != "const.int":
+                    continue
+                if ins.dst < 0 or ins.dst >= f.nv:
+                    continue
+                if ins.ival < -2147483648 or ins.ival > 2147483647:
+                    continue
+                # P3：unknown dst 的常量不折叠（折叠会跳过 tag 字写入）。
+                if f.n_tag_words > 0 and m4_ty_of(f, ins.dst) == "unknown":
+                    continue
+                gimm[ins.dst] = ins.ival
+    f.gimm_val = gimm
+    if ASM_OPT2[0] == 1:
+        o2_assign_global_vregs(m, f)
+        o2_assign_block_temps(m, f)
+
+# ── R61 M4：跨块 vreg 提升（stage0 backend/regalloc_temp.cpp assign_global_vreg_regs）──
+# 与槽提升（-O0 频次路径）同一套 callee-saved 池：槽先占 kSlotRegs()[0..n_saved)，
+# 跨块 vreg 从 n_saved 起拿剩下的寄存器；无调用函数再从块内临时池借至多 2 个
+# （%r8/%r9）。GC 根由运行期 gc_scan_registers（callee-saved 快照）兜底。
+
+
+def m4_block_succ(f: Func) -> list[list[int]]:
+    nb: int = len(f.blocks)
+    succ: list[list[int]] = []
+    b: int = 0
+    while b < nb:
+        lst: list[int] = []
+        insts: list[Inst] = f.blocks[b].insts
+        if len(insts) == 0:
+            if b + 1 < nb:
+                lst.append(b + 1)
+        else:
+            last: Inst = insts[len(insts) - 1]
+            if last.op == "jump":
+                if last.tgt >= 0 and last.tgt < nb:
+                    lst.append(last.tgt)
+            elif last.op == "branch":
+                if last.tgt >= 0 and last.tgt < nb:
+                    lst.append(last.tgt)
+                if last.tgt2 >= 0 and last.tgt2 < nb:
+                    lst.append(last.tgt2)
+            elif last.op == "return" or last.op == "gen.yield" or last.op == "gen.await" or last.op == "gen.rethrow" or last.op == "gen.done":
+                pass
+            else:
+                if b + 1 < nb:
+                    lst.append(b + 1)
+        succ.append(lst)
+        b += 1
+    return succ
+
+
+def block_loop_depth(f: Func) -> list[int]:
+    # stage0 backend/regalloc_loop_depth.h block_loop_depth 逐位复刻。
+    nb: int = len(f.blocks)
+    depth: list[int] = zero_list(nb)
+    if nb == 0:
+        return depth
+    succ: list[list[int]] = m4_block_succ(f)
+    reach: list[list[int]] = []
+    b: int = 0
+    while b < nb:
+        row: list[int] = zero_list(nb)
+        work: list[int] = []
+        for s in succ[b]:
+            work.append(s)
+        while len(work) > 0:
+            c: int = work[len(work) - 1]
+            work.pop()
+            if row[c] == 1:
+                continue
+            row[c] = 1
+            for s in succ[c]:
+                if row[s] == 0:
+                    work.append(s)
+        reach.append(row)
+        b += 1
+    live: list[int] = zero_list(nb)
+    live[0] = 1
+    b = 1
+    while b < nb:
+        live[b] = reach[0][b]
+        b += 1
+    dom: list[list[int]] = []
+    b = 0
+    while b < nb:
+        row: list[int] = []
+        k: int = 0
+        while k < nb:
+            row.append(1)
+            k += 1
+        dom.append(row)
+        b += 1
+    dom[0] = zero_list(nb)
+    dom[0][0] = 1
+    pred: list[list[int]] = []
+    b = 0
+    while b < nb:
+        pred.append([])
+        b += 1
+    b = 0
+    while b < nb:
+        for s in succ[b]:
+            pred[s].append(b)
+        b += 1
+    changed: int = 1
+    while changed == 1:
+        changed = 0
+        b = 1
+        while b < nb:
+            skip: int = 0
+            if live[b] == 0 or len(pred[b]) == 0:
+                skip = 1
+            if skip == 0:
+                nd: list[int] = []
+                for p in pred[b]:
+                    if len(nd) == 0:
+                        k = 0
+                        while k < nb:
+                            nd.append(dom[p][k])
+                            k += 1
+                    else:
+                        k = 0
+                        while k < nb:
+                            nd[k] = nd[k] & dom[p][k]
+                            k += 1
+                nd[b] = 1
+                same: int = 1
+                k = 0
+                while k < nb:
+                    if nd[k] != dom[b][k]:
+                        same = 0
+                    k += 1
+                if same == 0:
+                    dom[b] = nd
+                    changed = 1
+            b += 1
+    header: list[int] = zero_list(nb)
+    u: int = 0
+    while u < nb:
+        if live[u] == 1:
+            for v in succ[u]:
+                if live[v] == 1 and dom[u][v] == 1:
+                    header[v] = 1
+        u += 1
+    v = 0
+    while v < nb:
+        if header[v] == 1:
+            b = 0
+            while b < nb:
+                if live[b] == 1:
+                    if b == v or (dom[b][v] == 1 and reach[b][v] == 1):
+                        depth[b] += 1
+                b += 1
+        v += 1
+    return depth
+
+
+def m4_temp_reg_op_ok(f: Func, ins: Inst) -> int:
+    # stage0 backend/regalloc_temp.cpp temp_reg_op_ok（GPR 池安全性白名单）。
+    op: str = ins.op
+    if op == "const.int" or op == "const.float" or op == "const.str":
+        return 1
+    if op == "const.none" or op == "const.big":
+        return 1
+    if op == "func.addr" or op == "func.code" or op == "mov":
+        return 1
+    if len(op) > 3 and op[0:3] == "un.":
+        return 1
+    if m4_is_cmp_op(op) == 1 or op == "load.slot" or op == "store.slot":
+        return 1
+    if op == "load.global" or op == "store.global":
+        return 1
+    if op == "len":
+        if len(ins.uses) > 0 and m4_ty_of(f, ins.uses[0]) == "unknown":
+            return 0
+        return 1
+    if op == "index.get.unchecked":
+        return 1
+    if op == "index.set.unchecked":
+        if ins.ival != 1:
+            return 0
+        if len(ins.uses) > 2:
+            ct: str = m4_ty_of(f, ins.uses[2])
+            if ct == "" or ct == "unknown":
+                return 0
+            if ty_is_heap(ct) == 1:
+                return 0
+        return 1
+    if op == "field.get" or op == "field.set":
+        return 1
+    if op == "slot.addr" or op == "jump" or op == "branch" or op == "return":
+        return 1
+    if op == "index.get":
+        if len(ins.uses) > 0 and m4_ty_of(f, ins.uses[0]) == "str":
+            return 0
+        return 1
+    if m4_is_binop(op) == 1:
+        if ins.typ == "str":
+            return 0
+        if op == "bin.add" or op == "bin.sub" or op == "bin.mul":
+            return 1
+        if op == "bin.and" or op == "bin.or" or op == "bin.xor":
+            return 1
+        if op == "bin.shl" or op == "bin.shr":
+            return 1
+        if op == "bin.div":
+            if ins.typ == "float":
+                return 1
+            return 0
+        return 0
+    if op == "convert":
+        if ins.typ == "bool" or ins.typ == "int" or ins.typ == "float":
+            return 1
+        return 0
+    return 0
+
+
+def m4_is_float_or_unk(f: Func, v: int) -> int:
+    t: str = m4_ty_of(f, v)
+    if t == "float" or t == "unknown":
+        return 1
+    if len(t) >= 8 and t[0:8] == "optional":
+        return 1
+    return 0
+
+
+def o2_assign_global_vregs(m: Module, f: Func) -> None:
+    nv: int = f.nv
+    if nv == 0:
+        return
+    if f.is_gen == 1:
+        return
+    m.handler_flags
+    hf: int = 0
+    if f.idx >= 0 and f.idx < len(m.handler_flags):
+        hf = m.handler_flags[f.idx]
+    if hf == 1:
+        return
+    vreg_reg: list[str] = []
+    v: int = 0
+    while v < nv:
+        vreg_reg.append("")
+        v += 1
+    f.o2_vreg_reg = vreg_reg
+    # RcMark 水位 vreg 必须留在栈槽（跨整个函数存活，寄存器会与槽复用冲突）。
+    rc_mark: list[int] = zero_list(nv)
+    for bb in f.blocks:
+        for ins in bb.insts:
+            if ins.op == "call.rt" and ins.rt == "pa_rc_mark" and ins.dst >= 0 and ins.dst < nv:
+                rc_mark[ins.dst] = 1
+    depth: list[int] = block_loop_depth(f)
+    weight: list[int] = zero_list(nv)
+    b: int = 0
+    while b < len(f.blocks):
+        d: int = depth[b]
+        w: int = 1
+        k: int = 0
+        while k < d and k < 4:
+            w = w * 10
+            k += 1
+        for ins in f.blocks[b].insts:
+            for r in ins.uses:
+                if r >= 0 and r < nv:
+                    weight[r] += w
+        b += 1
+    cand_v: list[int] = []
+    cand_w: list[int] = []
+    v = 0
+    while v < nv:
+        skip: int = 0
+        if f.cross_block[v] == 0:
+            skip = 1
+        if f.gimm_val[v] != BIG:
+            skip = 1
+        if m4_is_float_or_unk(f, v) == 1:
+            skip = 1
+        if f.use_count[v] == 0 or f.def_block[v] < 0:
+            skip = 1
+        if rc_mark[v] == 1:
+            skip = 1
+        if skip == 0:
+            cand_v.append(v)
+            cand_w.append(weight[v])
+        v += 1
+    # 按 (权重降序, vreg 升序) 排序（插入排序；候选数很小）。
+    i: int = 1
+    while i < len(cand_v):
+        j: int = i
+        while j > 0:
+            a3: int = j - 1
+            swap2: int = 0
+            if cand_w[j] > cand_w[a3]:
+                swap2 = 1
+            elif cand_w[j] == cand_w[a3] and cand_v[j] < cand_v[a3]:
+                swap2 = 1
+            if swap2 == 1:
+                tn: int = cand_w[j]
+                cand_w[j] = cand_w[a3]
+                cand_w[a3] = tn
+                tv: int = cand_v[j]
+                cand_v[j] = cand_v[a3]
+                cand_v[a3] = tv
+                j -= 1
+            else:
+                j = 0
+        i += 1
+    pool: list[str] = []
+    pool.append("%r8")
+    pool.append("%r9")
+    nxt: int = f.n_saved
+    ci: int = 0
+    while ci < len(cand_v) and nxt < MAX_SLOT_REGS:
+        f.o2_vreg_reg[cand_v[ci]] = SLOT_REGS[nxt]
+        nxt += 1
+        ci += 1
+    # 无调用函数：块内临时池再给至多 2 个跨块值（stage0 同判据）。
+    call_free: int = 1
+    for bb in f.blocks:
+        for ins in bb.insts:
+            if m4_temp_reg_op_ok(f, ins) == 0:
+                call_free = 0
+    if call_free == 1:
+        used: int = 0
+        while ci < len(cand_v) and used < 2 and used < len(pool):
+            f.o2_vreg_reg[cand_v[ci]] = pool[used]
+            ci += 1
+            used += 1
+        if used > 0:
+            rest: list[str] = []
+            k = used
+            while k < len(pool):
+                rest.append(pool[k])
+                k += 1
+            pool = rest
+    f.o2_block_pool = pool
+    if nxt != f.n_saved:
+        f.n_saved = nxt
+        regs: list[str] = []
+        k = 0
+        while k < nxt:
+            regs.append(SLOT_REGS[k])
+            k += 1
+        f.saved_regs = regs
+        # 帧布局随 n_saved 重算（stage0 Frame::layout 同口径）。
+        total: int = f.n_named + f.n_vreg_slots + f.n_tag_words + f.rec_words
+        fixed: int = 8 * nxt + f.out_bytes
+        p: int = 8 * total
+        while ((fixed + p) & 15) != 8:
+            p += 8
+        f.locals = p
+        f.pad = f.out_bytes + p
+        f.bytes = 8 * nxt + f.pad
+
+def m4_fp_temp_op_ok(f: Func, ins: Inst) -> int:
+    # stage0 backend/ops_cmp.cpp fp_temp_op_ok（xmm3-7 池安全性白名单）。
+    op: str = ins.op
+    if m4_is_binop(op) == 1:
+        if ins.typ == "str":
+            return 0
+        fp: int = 0
+        if ins.typ == "float":
+            fp = 1
+        if op == "bin.add" or op == "bin.sub" or op == "bin.mul":
+            return 1
+        if op == "bin.and" or op == "bin.or" or op == "bin.xor":
+            return 1
+        if op == "bin.shl" or op == "bin.shr":
+            return 1
+        if op == "bin.div":
+            return 1
+        if op == "bin.mod" or op == "bin.floordiv":
+            if fp == 1:
+                return 0
+            return 1
+        return 0
+    if op == "index.get":
+        if len(ins.uses) > 0 and m4_ty_of(f, ins.uses[0]) == "str":
+            return 0
+        return 1
+    if len(op) > 3 and op[0:3] == "un.":
+        return 1
+    if m4_is_cmp_op(op) == 1 or op == "convert":
+        return 1
+    return m4_temp_reg_op_ok(f, ins)
+
+
+def m4_gpr_inplace_ok(ins: Inst) -> int:
+    if m4_is_binop(ins.op) == 0:
+        return 0
+    if ins.op == "bin.add" or ins.op == "bin.sub" or ins.op == "bin.mul":
+        return 1
+    if ins.op == "bin.and" or ins.op == "bin.or" or ins.op == "bin.xor":
+        return 1
+    if ins.op == "bin.shl" or ins.op == "bin.shr":
+        return 1
+    return 0
+
+
+def m4_fp_inplace_ok(ins: Inst) -> int:
+    if ins.typ != "float":
+        return 0
+    if ins.op == "bin.add" or ins.op == "bin.sub" or ins.op == "bin.mul":
+        return 1
+    if ins.op == "bin.div":
+        return 1
+    return 0
+
+
+def m4_alloc_ranges(f: Func, vreg_reg: list[str], def_pos: list[int],
+                    def_inst: list[Inst], last_use: list[int],
+                    ranges: list[list[int]], pool: list[str], fp_mode: int) -> None:
+    # stage0 backend/regalloc_temp.cpp assign_block_temp_regs 的 allocate lambda：
+    # 区间按 (start, end) 排序（libstdc++ std::sort 语义，std_sort_ranges 复刻），
+    # 线性扫描池；带「拷贝合并」提示（左操作数最后使用就在本指令时沿用其寄存器）。
+    nv: int = f.nv
+    rs_s: list[int] = []
+    rs_e: list[int] = []
+    rs_v: list[int] = []
+    r: int = 0
+    while r < len(ranges):
+        rs_v.append(ranges[r][2])
+        rs_s.append(ranges[r][0])
+        rs_e.append(ranges[r][1])
+        r += 1
+    order: list[int] = []
+    k: int = 0
+    while k < len(rs_v):
+        order.append(k)
+        k += 1
+    std_sort_ranges(order, rs_s, rs_e)
+    until: list[int] = neg_list(len(pool))
+    k = 0
+    while k < len(order):
+        idx: int = order[k]
+        v: int = rs_v[idx]
+        start: int = rs_s[idx]
+        end: int = rs_e[idx]
+        pick: int = -1
+        di: Inst = def_inst[v]
+        ok_ip: int = 0
+        if fp_mode == 0:
+            ok_ip = m4_gpr_inplace_ok(di)
+        else:
+            ok_ip = m4_fp_inplace_ok(di)
+        if ok_ip == 1:
+            a: int = -1
+            if len(di.uses) > 0:
+                a = di.uses[0]
+            if a >= 0 and a < nv:
+                lu: int = last_use[a]
+                if lu == start and vreg_reg[a] != "" and f.cross_block[a] == 0:
+                    i2: int = 0
+                    while i2 < len(pool):
+                        if pool[i2] == vreg_reg[a] and until[i2] <= start:
+                            pick = i2
+                            break
+                        i2 += 1
+        if pick < 0:
+            i2 = 0
+            while i2 < len(pool):
+                if until[i2] < start:
+                    if pick < 0 or until[i2] >= until[pick]:
+                        pick = i2
+                i2 += 1
+        if pick < 0:
+            k += 1
+            continue
+        vreg_reg[v] = pool[pick]
+        if end > until[pick]:
+            until[pick] = end
+        k += 1
+
+
+def o2_assign_block_temps(m: Module, f: Func) -> None:
+    nv: int = f.nv
+    if nv == 0 or f.is_gen == 1:
+        return
+    hf: int = 0
+    if f.idx >= 0 and f.idx < len(m.handler_flags):
+        hf = m.handler_flags[f.idx]
+    if hf == 1:
+        return
+    vreg_reg: list[str] = f.o2_vreg_reg
+    pool: list[str] = f.o2_block_pool
+    fp_pool: list[str] = []
+    fp_pool.append("%xmm3")
+    fp_pool.append("%xmm4")
+    fp_pool.append("%xmm5")
+    fp_pool.append("%xmm6")
+    fp_pool.append("%xmm7")
+    bi: int = 0
+    while bi < len(f.blocks):
+        b: Block = f.blocks[bi]
+        safe: int = 1
+        fp_safe: int = 1
+        for ins in b.insts:
+            if m4_temp_reg_op_ok(f, ins) == 0:
+                safe = 0
+            if m4_fp_temp_op_ok(f, ins) == 0:
+                fp_safe = 0
+        if safe == 0 and fp_safe == 0:
+            bi += 1
+            continue
+        def_pos: list[int] = neg_list(nv)
+        last_use: list[int] = neg_list(nv)
+        def_inst: list[Inst] = []
+        k: int = 0
+        while k < nv:
+            def_inst.append(b.insts[0])
+            k += 1
+        pos: int = 0
+        for ins in b.insts:
+            for r in ins.uses:
+                if r < 0 or r >= nv:
+                    continue
+                last_use[r] = pos
+            if ins.dst >= 0 and ins.dst < nv:
+                def_pos[ins.dst] = pos
+                def_inst[ins.dst] = ins
+            pos += 1
+        if safe == 1:
+            ranges: list[list[int]] = []
+            v: int = 0
+            while v < nv:
+                skip: int = 0
+                if def_pos[v] < 0:
+                    skip = 1
+                if f.cross_block[v] == 1:
+                    skip = 1
+                if last_use[v] < 0:
+                    skip = 1
+                if m4_is_float_or_unk(f, v) == 1:
+                    skip = 1
+                di2: Inst = def_inst[v]
+                if di2.op == "const.int" or di2.op == "const.none":
+                    skip = 1
+                if di2.op == "load.slot":
+                    skip = 1
+                if skip == 0:
+                    rg: list[int] = []
+                    rg.append(def_pos[v])
+                    rg.append(last_use[v])
+                    rg.append(v)
+                    ranges.append(rg)
+                v += 1
+            if len(pool) > 0 and len(ranges) > 0:
+                m4_alloc_ranges(f, vreg_reg, def_pos, def_inst, last_use, ranges, pool, 0)
+        if fp_safe == 1:
+            fp_ranges: list[list[int]] = []
+            v = 0
+            while v < nv:
+                skip = 0
+                if def_pos[v] < 0:
+                    skip = 1
+                if f.cross_block[v] == 1:
+                    skip = 1
+                if last_use[v] < 0:
+                    skip = 1
+                if m4_ty_of(f, v) != "float":
+                    skip = 1
+                di2 = def_inst[v]
+                okop: int = 0
+                if m4_is_binop(di2.op) == 1:
+                    okop = 1
+                if len(di2.op) > 3 and di2.op[0:3] == "un.":
+                    okop = 1
+                if di2.op == "convert" or di2.op == "const.float" or di2.op == "mov":
+                    okop = 1
+                if okop == 0:
+                    skip = 1
+                if skip == 0:
+                    rg2: list[int] = []
+                    rg2.append(def_pos[v])
+                    rg2.append(last_use[v])
+                    rg2.append(v)
+                    fp_ranges.append(rg2)
+                v += 1
+            if len(fp_ranges) > 0:
+                m4_alloc_ranges(f, vreg_reg, def_pos, def_inst, last_use, fp_ranges, fp_pool, 1)
+        bi += 1
+    v = 0
+    while v < nv:
+        if vreg_reg[v] != "":
+            f.mop_vreg[v] = vreg_reg[v]
+        v += 1
+
+O2_FUSE_GIDX: list[int] = [-1]
+
+
+def o2_need_zero(m: Module, f: Func) -> list[int]:
+    # 序言清零过滤：-O2 且非 has_handlers 时用 stage0 slots_needing_zero。
+    if ASM_OPT2[0] == 0:
+        return []
+    hf: int = 0
+    if f.idx >= 0 and f.idx < len(m.handler_flags):
+        hf = m.handler_flags[f.idx]
+    if hf == 1:
+        return []
+    return slots_needing_zero(f)
+
+
+def o2_store_fuse_extra(f: Func, ins: Inst, s: int) -> int:
+    # can_fuse 的 O2 部分：非提升槽也允许直接写槽内存；GC/异常展开依赖的槽
+    # 与浮点类别不匹配的槽拒绝（backend/fuse.cpp can_fuse）。
+    if ASM_OPT2[0] == 0:
+        return 0
+    k: int = 0
+    while k < len(f.owned):
+        if f.owned[k] == s:
+            return 0
+        k += 1
+    k = 0
+    while k < len(f.scan):
+        if f.scan[k] == s:
+            return 0
+        k += 1
+    if is_fp_ty(f.vtypes[ins.dst]) != is_fp_ty(f.slot_ty[s]):
+        return 0
+    return 1
+
+
+def o2_imm_only(f: Func, ins: Inst) -> int:
+    # 多次使用的 int32 常量是否已进 global_imm（一条指令都不发）。
+    if ASM_OPT2[0] == 0:
+        return 0
+    if ins.op != "const.int" or ins.dst < 0:
+        return 0
+    if ins.dst < len(f.gimm_val) and f.gimm_val[ins.dst] != BIG:
+        return 1
+    return 0
+
+
+def o2_fuse_plan(st: EmitState, m: Module, f: Func, b: Block, i: int,
+                 fused_slot: int) -> int:
+    # 返回：0 无 / 1 结果留 %rax / 2 结果留 %xmm1 / 3 结果留 %rax 且融合
+    # store.global（gidx 存 O2_FUSE_GIDX）。判据见 backend/fuse.cpp。
+    if ASM_OPT2[0] == 0 or fused_slot >= 0:
+        return 0
+    ins: Inst = b.insts[i]
+    if i + 2 < len(b.insts):
+        if fuse_bin_cmp_branch(f, ins, b.insts[i + 1], b.insts[i + 2]) == 1:
+            st.dst_loc = "%rax"
+            return 1
+    if i + 1 < len(b.insts):
+        if fuse_int_bin_temp(f, ins, b.insts[i + 1]) == 1:
+            st.dst_loc = "%rax"
+            return 1
+        if fuse_bin_value_use(f, ins, b.insts[i + 1]) == 1:
+            st.dst_loc = "%rax"
+            return 1
+        if fuse_str_convert_arg(f, ins, b.insts[i + 1]) == 1:
+            st.dst_loc = "%rax"
+            return 1
+    if fuse_call_result_bin(f, b, i) == 1:
+        st.dst_loc = "%rax"
+        return 1
+    if i + 1 < len(b.insts):
+        if fuse_global(m, f, ins, b.insts[i + 1]) == 1:
+            st.dst_loc = "%rax"
+            O2_FUSE_GIDX[0] = b.insts[i + 1].gidx
+            return 3
+    if i + 2 < len(b.insts):
+        if fuse_fp_temp(f, ins, b.insts[i + 1]) == 1:
+            if fuse_fp_temp(f, b.insts[i + 1], b.insts[i + 2]) == 0:
+                st.dst_loc = "%xmm1"
+                return 2
+    return 0
+
+
+def o2_fuse_after(st: EmitState, m: Module, f: Func, ins: Inst, code: int) -> int:
+    # 融合结果落位：设置消费者可见的别名；返回 1 表示紧跟的 store.global
+    # 已被融合发射（调用方需 i += 2）。
+    if code == 1 or code == 3:
+        st.alias[ins.dst] = "%rax"
+        st.alias_gen[ins.dst] = st.gen
+        st.alias_set.append(ins.dst)
+    elif code == 2:
+        st.alias[ins.dst] = "%xmm1"
+        st.alias_gen[ins.dst] = st.gen
+        st.alias_set.append(ins.dst)
+    if code == 3:
+        emit2(st, "movq", "%rax", global_sym(m, O2_FUSE_GIDX[0]) + "(%rip)")
+        return 1
+    return 0
+

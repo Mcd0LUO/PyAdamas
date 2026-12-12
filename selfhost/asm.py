@@ -203,7 +203,7 @@ def emit_class_meta(m: Module, st: EmitState) -> None:
         k: int = 0
         while k < len(vt):
             if vt[k] >= 0:
-                emit(st, q(".Lf" + str(vt[k])))
+                emit(st, q(entry_ref(vt[k])))
             else:
                 emit(st, "\t.quad 0")
             k += 1
@@ -448,11 +448,11 @@ def emit_closure_shim(st: EmitState, f: Func, fi: int) -> None:
         emit(st, "\tmovq $0, %fs:pa_dyn_ret_f64@tpoff")
         emit(st, "\ttestq %rax, %rax")
         emit(st, "\tjne .Lshimfastf64" + str(fi))
-        emit(st, "\tjmp .Lf" + str(fi))
+        emit(st, "\tjmp " + entry_ref(fi))
         emit(st, "\t.Lshimfastf64" + str(fi) + ":")
         emit(st, "\tsubq $8, %rsp")
         emit(st, "\t.cfi_def_cfa_offset 16")
-        emit(st, "\tcall .Lf" + str(fi))
+        emit(st, "\tcall " + entry_ref(fi))
         emit(st, "\tmovq %rax, %rdi")
         emit(st, "\tcall pa_any_to_f64")
         emit(st, "\tmovq %xmm0, %rax")
@@ -542,7 +542,7 @@ def emit_closure_shim(st: EmitState, f: Func, fi: int) -> None:
     if spill > 0:
         emit(st, "\taddq $" + str(spill) + ", %rsp")
         emit(st, "\t.cfi_def_cfa_offset " + str(8 + tmp - spill))
-    emit(st, "\tcall .Lf" + str(fi))
+    emit(st, "\tcall " + entry_ref(fi))
     if spill > 0:
         emit(st, "\tsubq $" + str(spill) + ", %rsp")
         emit(st, "\t.cfi_def_cfa_offset " + str(8 + tmp))
@@ -787,7 +787,7 @@ def emit_module(m: Module) -> list[str]:
         # R57 T-COV async：resume 函数不是函数值参与者，闭包描述符直接指函数
         # 本体（stage0 closure_needs_shim 对可挂起函数返回 false）。
         if m.funcs[i].is_gen == 1:
-            emit(st, q(".Lf" + str(i)))
+            emit(st, q(entry_ref(i)))
         else:
             emit(st, q(".Lshim" + str(i)))
         emit(st, "\t.quad 0")
@@ -932,7 +932,7 @@ def emit_module(m: Module) -> list[str]:
     emit(st, "\tmovq 8(%rsp), %rsi")
     emit(st, "\tcall pa_sys_set_args")
     emit(st, "\taddq $16, %rsp")
-    emit(st, "\tcall .Lf0")
+    emit(st, "\tcall " + entry_ref(0))
     emit(st, "\tpopq %rbp")
     emit(st, "\t.cfi_def_cfa %rsp, 8")
     emit(st, "\tret")

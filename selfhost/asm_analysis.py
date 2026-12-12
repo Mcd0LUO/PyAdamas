@@ -674,6 +674,10 @@ def src_mop(f: Func, st: EmitState, v: int) -> str:
         return st.alias[v]
     if v >= f.nv:
         fail("vreg index out of range: " + str(v))
+    # R61 M4：stage0 -O2 的 global_imm_ —— 整函数范围的 int32 常量直接当立即数
+    # 使用（backend/regalloc_temp.cpp build_operand_caches 的 global_imm_）。
+    if v < len(f.gimm_val) and f.gimm_val[v] != BIG:
+        return "$" + str(f.gimm_val[v])
     return f.mop_vreg[v]
 
 

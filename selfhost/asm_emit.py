@@ -11,30 +11,50 @@ def gen_branch(st: EmitState, f: Func, ins: Inst) -> None:
         emit2(st, "movsd", sa, "%xmm0")
         emit1(st, "xorpd", "%xmm1, %xmm1")
         emit2(st, "ucomisd", "%xmm1", "%xmm0")
-        emit1(st, "jne", block_label(f.idx, ins.tgt))
-        emit1(st, "jp", block_label(f.idx, ins.tgt))
-        emit1(st, "jmp", block_label(f.idx, ins.tgt2))
+        if next_block_is(f, ins.tgt2) == 1:
+            # R61 M4：真块/假块之一是发射顺序下一块 → 省掉无条件跳（stage0 -O2）。
+            emit1(st, "jne", block_label(f.idx, ins.tgt))
+        elif next_block_is(f, ins.tgt) == 1:
+            emit1(st, "je", block_label(f.idx, ins.tgt2))
+        else:
+            emit1(st, "jne", block_label(f.idx, ins.tgt))
+            emit1(st, "jp", block_label(f.idx, ins.tgt))
+            emit1(st, "jmp", block_label(f.idx, ins.tgt2))
         return
     if is_heap_truth_ty(aty) == 1:
         # backend/call.cpp gen_branch：str/list/tuple/dict/set 的真值按 +0 的
         # len 判（空串/空容器为假）：movq src,%rax; cmpq $0,(%rax)。
         emit2(st, "movq", sa, "%rax")
         emit2(st, "cmpq", "$0", "(%rax)")
-        emit1(st, "jne", block_label(f.idx, ins.tgt))
-        emit1(st, "jmp", block_label(f.idx, ins.tgt2))
+        if next_block_is(f, ins.tgt2) == 1:
+            emit1(st, "jne", block_label(f.idx, ins.tgt))
+        elif next_block_is(f, ins.tgt) == 1:
+            emit1(st, "je", block_label(f.idx, ins.tgt2))
+        else:
+            emit1(st, "jne", block_label(f.idx, ins.tgt))
+            emit1(st, "jmp", block_label(f.idx, ins.tgt2))
         return
     if len(sa) > 0 and sa[0] == "$":
         v: int = int(sa[1:])
-        if v != 0:
-            emit1(st, "jmp", block_label(f.idx, ins.tgt))
-        else:
-            emit1(st, "jmp", block_label(f.idx, ins.tgt2))
+        tgt: int = ins.tgt
+        if v == 0:
+            tgt = ins.tgt2
+        if next_block_is(f, tgt) == 0:
+            emit1(st, "jmp", block_label(f.idx, tgt))
         return
     emit2(st, "cmpq", "$0", sa)
-    emit1(st, "jne", block_label(f.idx, ins.tgt))
-    emit1(st, "jmp", block_label(f.idx, ins.tgt2))
+    if next_block_is(f, ins.tgt2) == 1:
+        emit1(st, "jne", block_label(f.idx, ins.tgt))
+    elif next_block_is(f, ins.tgt) == 1:
+        emit1(st, "je", block_label(f.idx, ins.tgt2))
+    else:
+        emit1(st, "jne", block_label(f.idx, ins.tgt))
+        emit1(st, "jmp", block_label(f.idx, ins.tgt2))
 
 def gen_jump(st: EmitState, f: Func, ins: Inst) -> None:
+    if next_block_is(f, ins.tgt) == 1:
+        # R61 M4：目标块就是发射顺序下一块 → 整条 jmp 不发（stage0 -O2 布局省跳）。
+        return
     emit1(st, "jmp", block_label(f.idx, ins.tgt))
 
 def gen_setjmp(st: EmitState, f: Func, ins: Inst) -> None:
@@ -143,12 +163,14 @@ def gen_call_direct(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
             elif s != ARG_REGS[reg]:
                 emit2(st, "movq", s, ARG_REGS[reg])
         i += 1
-    emit1(st, "xorl", "%eax, %eax")
+    if ASM_OPT2[0] == 0:
+        # R61 M4：stage0 -O2 省掉直调前的 xorl %eax（backend/call.cpp opt_ < 2 门控）。
+        emit1(st, "xorl", "%eax, %eax")
     # R59 m4-parity：P2（type_tags）直调 tag ABI —— tag 数组 + ptag 侧信道装填
     # （stage0 call.cpp gen_call_direct；门控关时不发，asm 逐字节不变）。
     if asm_type_tags() == 1:
         emit_ptag_call_pre(st, m, f, ins, locs)
-    emit1(st, "call", ".Lf" + str(ins.func))
+    emit1(st, "call", entry_ref(ins.func))
     if asm_type_tags() == 1:
         emit_ptag_call_post(st)
     if ins.dst >= 0:
