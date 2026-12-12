@@ -624,6 +624,10 @@ class IrFn:
         # borrow 槽（stage0 new_borrow_slot：BoolOp 的判真/结果槽）：退栈时
         # release_slots 跳过，帧记录也不登记 owned。
         self.borrow_slots: list[int] = []
+        # R63 M4 RA：borrow.cpp 只读借用遍置 slot_owned=false 的槽（PARAM 根）。
+        # 与 borrow_slots 分开记：后者是 BoolOp 借用槽（-O0 就存在，release_heap_slots
+        # 按它跳发 load/dec 空洞）；本表只服务 -O2 帧记录的 owned 重建。
+        self.owned_false: list[int] = []
         # G15 异常处理（lower/exc.cpp 的 FuncCtx::Cleanup 编译期栈）：
         # 每项 = [kind, mark_slot, body]；kind：
         #   "zc"   零开销 try 的保护区清理（早退：EhLeave + RcCleanup + finalbody）
@@ -835,6 +839,25 @@ def lower_handler_flags() -> list[int]:
     i: int = 0
     while i < len(HANDLER_POOL):
         out.append(HANDLER_POOL[i])
+        i += 1
+    return out
+
+# R63 M4 RA：每函数**基础槽**的 slot_owned 静态标记（stage0 IRFunction::new_slot
+# 默认「堆类型 = owned」，finalize_param_borrows / borrow.cpp 再置 0；IR dump
+# 不含该 flag）。canonical -O2 的帧记录 owned 清单必须按它重建：-O2 优化会把
+# 槽的 RC 记账（load.slot + rc_dec）删掉，文本启发式无法再分辨 owned 与借用槽。
+# 与 HANDLER_POOL 同机制：lower 结束（含 borrow 遍）后按函数序填充，asm 侧按
+# f.idx 取用；内联追加的槽不在池里（asm 侧回退文本启发式）。
+OWNED_FLAT: list[int] = []
+OWNED_OFF: list[int] = []
+
+def lower_owned_flags(fi: int) -> list[int]:
+    out: list[int] = []
+    if fi < 0 or fi + 1 >= len(OWNED_OFF):
+        return out
+    i: int = OWNED_OFF[fi]
+    while i < OWNED_OFF[fi + 1]:
+        out.append(OWNED_FLAT[i])
         i += 1
     return out
 
@@ -1114,4 +1137,3 @@ def big_to(m: IrMod, f: IrFn, v: int, to_ty: str) -> int:
         return v
     unsup("big -> " + to_ty + " conversion")
     return v
-

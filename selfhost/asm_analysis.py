@@ -594,6 +594,10 @@ def analyze_func(m: Module, f: Func) -> None:
     owned: list[int] = []
     owned_unknown: list[int] = []
     scan: list[int] = []
+    # R63 M4 RA：-O2 用 lower 交出的精确 slot_owned 池重建基础槽的 owned 清单
+    # （见 asm_o2.o2_frame_owned_overrides；-O0 返回空 → 走原文本启发式，契约不变）。
+    base_owned: list[int] = o2_frame_owned_overrides(f)
+    n_base: int = len(base_owned)
     s: int = 0
     while s < f.n_named:
         t: str = f.slot_ty[s]
@@ -601,13 +605,24 @@ def analyze_func(m: Module, f: Func) -> None:
         if cls < 0:
             fail("unknown slot type in frame-record derivation: " + t)
         if cls == 1:
-            if (f.slot_reg[s] == "" and (param_slot[s] == 0 or has_store[s] == 1)
-                    and released[s] == 1):
+            if f.slot_reg[s] != "":
+                pass
+            elif s < n_base:
+                if base_owned[s] == 1:
+                    owned.append(s)
+                    owned_unknown.append(0)
+            elif ((param_slot[s] == 0 or has_store[s] == 1) and released[s] == 1):
                 owned.append(s)
                 owned_unknown.append(0)
         elif cls == 2:
             if f.slot_reg[s] != "":
                 pass
+            elif s < n_base:
+                if base_owned[s] == 1:
+                    owned.append(s)
+                    owned_unknown.append(1)
+                else:
+                    scan.append(s)
             elif has_store[s] == 1 and released[s] == 1:
                 owned.append(s)
                 owned_unknown.append(1)
