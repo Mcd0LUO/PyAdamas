@@ -141,6 +141,20 @@ def inf_collect_locals(m: IrMod, env: Env, stmts: list[Node]) -> None:
                 ety: str = inf_iter_elem_ty(ity)
                 if ety != "":
                     env.set(head_args(tg3[0].head), ety)
+            # R60 B13：for i, v in enumerate/zip(...)（2 名元组目标）的逐元素
+            # 类型（stage0 typecheck 的 tuple 目标定型；快路径元素类型按 lower
+            # 的 ety 口径，与 stage0 实测槽类型一致）。
+            if (len(tg3) == 1 and len(ig) == 1 and tg3[0].kind == "SEQ" and
+                    tg3[0].head == "Tuple" and len(tg3[0].kids) == 2):
+                pty: list[str] = for_pair_target_tys(m, env, ig[0],
+                                                     inf_ty_safe(m, env, ig[0]))
+                if len(pty) == 2:
+                    pj: int = 0
+                    while pj < 2:
+                        ck2: Node = tg3[0].kids[pj]
+                        if ck2.kind == "LEAF" and ck2.head[0:5] == "Name(":
+                            inf_env_set_opt(env, head_args(ck2.head), pty[pj])
+                        pj += 1
             inf_collect_locals(m, env, grp(st, "body:"))
             og: list[Node] = maybe_grp(st, "orelse:")
             if len(og) > 0:

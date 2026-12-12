@@ -98,9 +98,27 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
             infer_stmts(m, env, og)
     elif k == "FOR":
         tg2: Node = grp(st, "target:")[0]
+        it2: Node = grp(st, "iter:")[0]
+        # R60 B13：for i, v in enumerate/zip(...) 的元组目标逐元素定型
+        # （stage0 typecheck 的 tuple 目标口径；嵌套体照常递归推断）。
+        if tg2.kind == "SEQ" and tg2.head == "Tuple" and len(tg2.kids) == 2:
+            pty2: list[str] = for_pair_target_tys(m, env, it2, expr_type(m, env, it2))
+            if len(pty2) != 2:
+                unsup("for tuple target type")
+            pj2: int = 0
+            while pj2 < 2:
+                ck20: Node = tg2.kids[pj2]
+                if ck20.kind != "LEAF" or ck20.head[0:5] != "Name(":
+                    unsup("non-name for target")
+                env.set(head_args(ck20.head), pty2[pj2])
+                pj2 += 1
+            infer_stmts(m, env, grp(st, "body:"))
+            og2x: list[Node] = maybe_grp(st, "orelse:")
+            if len(og2x) > 0:
+                infer_stmts(m, env, og2x)
+            return
         if tg2.kind != "LEAF" or tg2.head[0:5] != "Name(":
             unsup("non-name for target")
-        it2: Node = grp(st, "iter:")[0]
         fty2: str = IR_INT
         is_rng2: int = 0
         if it2.kind == "CALL":
@@ -894,9 +912,15 @@ def range_call_args(n: Node) -> list[Node]:
 
 def gen_for(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     tg: Node = grp(n, "target:")[0]
+    iter_n: Node = grp(n, "iter:")[0]
+    # R60 B13：for i, v in enumerate(xs) / zip(xs, ys) 的元组目标特化
+    # （stage0 lower_for_enumerate/lower_for_zip 的直取快路径；2 参 enumerate
+    # 等不能快取的形态走通用物化循环 + tuple 解包）。
+    if tg.kind == "SEQ" and tg.head == "Tuple" and len(tg.kids) == 2:
+        if try_for_pair_special(m, f, env, n, tg, iter_n) == 1:
+            return
     if tg.kind != "LEAF" or tg.head[0:5] != "Name(":
         unsup("non-name for target")
-    iter_n: Node = grp(n, "iter:")[0]
     is_range: int = 0
     if iter_n.kind == "CALL":
         rfk: list[Node] = grp(iter_n, "func:")

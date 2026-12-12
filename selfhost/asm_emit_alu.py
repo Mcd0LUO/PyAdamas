@@ -66,7 +66,10 @@ def gen_convert_f(st: EmitState, f: Func, ins: Inst) -> None:
         emit2(st, "movq", src_mop(f, st, ins.uses[0]), "%rax")
         emit2(st, "movq", "%rax", d)
         return
-    if ins.typ == "int" or ins.typ == "bool":
+    if ins.typ == "bool":
+        gen_convert_bool(st, f, ins)
+        return
+    if ins.typ == "int":
         if is_fp_ty(from_ty) == 1:
             # float→int：cvttsd2siq 撞 INT64_MIN 哨兵才进慢路径（NaN/越界 raise）。
             sa2: str = src_mop(f, st, ins.uses[0])
@@ -138,6 +141,40 @@ def gen_convert_f(st: EmitState, f: Func, ins: Inst) -> None:
             return
         fail("unsupported convert to str: " + ins.text)
     fail("unsupported convert target: " + ins.text)
+
+
+def gen_convert_bool(st: EmitState, f: Func, ins: Inst) -> None:
+    # backend/ops_cmp.cpp gen_convert 的 Bool 目标分支：
+    #   emit_truth(in.a, "%al") → movzbq %al,%rax → movq %rax,dst。
+    # emit_truth 按源静态类型分派（float / 堆真值 / 其余机器字）。
+    from_ty: str = f.vtypes[ins.uses[0]] if ins.uses[0] < len(f.vtypes) else ""
+    d: str = dst_mop(f, st, ins.dst)
+    sa: str = src_mop(f, st, ins.uses[0])
+    if is_fp_ty(from_ty) == 1:
+        move_fp(st, "%xmm0", sa)
+        emit1(st, "xorpd", "%xmm1, %xmm1")
+        emit2(st, "ucomisd", "%xmm1", "%xmm0")
+        emit1(st, "setne", "%al")
+        emit1(st, "setp", "%cl")
+        emit2(st, "orb", "%cl", "%al")
+        emit2(st, "movzbq", "%al", "%rax")
+        emit2(st, "movq", "%rax", d)
+        return
+    if is_heap_truth_ty(from_ty) == 1:
+        emit2(st, "movq", sa, "%rax")
+        emit2(st, "cmpq", "$0", "(%rax)")
+        emit1(st, "setne", "%al")
+        emit2(st, "movzbq", "%al", "%rax")
+        emit2(st, "movq", "%rax", d)
+        return
+    src: str = sa
+    if len(src) > 0 and src[0] == "$":
+        emit2(st, "movq", sa, "%rax")
+        src = "%rax"
+    emit2(st, "cmpq", "$0", src)
+    emit1(st, "setne", "%al")
+    emit2(st, "movzbq", "%al", "%rax")
+    emit2(st, "movq", "%rax", d)
 
 
 def gen_un_fp(st: EmitState, f: Func, ins: Inst, sa: str, d: str) -> None:

@@ -236,6 +236,9 @@ GENERIC_RTS: list[str] = ["pa_str_concat", "pa_list_append", "pa_str_method",
                         # R39：len_bytes（str/bytes 的 UTF-8 字节长度）与
                         # int(str) 的字符串解析 pa_str_to_i64(s, base)。
                         "pa_len_bytes", "pa_str_to_i64", "pa_str_to_f64",
+                        # R60 B13 余项：hex/oct/bin 的整数基转换（普通 ABI：
+                        # (value, base) -> str*；u64/big 各自入口）。
+                        "pa_int_to_base", "pa_uint_to_base", "pa_big_to_base",
                         # R39 G10（P3 big）：指针/整数实参走整型寄存器，返回值
                         # 按 dst 静态类型落 %rax/%xmm0（与 stage0 call_rt.cpp
                         # 的 gen_rt_iN / gen_rt_i1f1 分组一致）。f64 实参的特例
@@ -370,7 +373,9 @@ GENERIC_RTS += [
 ]
 
 GENERIC_RTS += ["pa_zip2_list", "pa_zip_star", "pa_minmax_by_keys",
-                "pa_int_from_bytes", "pa_float_fromhex", "pa_bytes_fromhex"]
+                "pa_int_from_bytes", "pa_float_fromhex", "pa_bytes_fromhex",
+                # R60 B13：enumerate 物化（list[tuple[int,E]]，普通 ABI）。
+                "pa_enumerate_list", "pa_enumerate_list_start"]
 
 # R59 T-COV cov-unk：unknown 域的运行时入口（stage0 RtFn::AnyLen/ListIndex/
 # ListContains 普通 ABI：整型/指针实参按序进 %rdi..，返回值 %rax）。
