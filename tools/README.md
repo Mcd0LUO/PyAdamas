@@ -125,6 +125,32 @@ diff.patch，exit 1，失败 work 保留）；二进制注入 → `binary_mismat
 - 闸门冷跑 ~93s 是 T4 的净增量（同指纹重跑才 ~1s）。它换的是「自举源码改动静默破坏不动点」这类事故的
   拦截能力，因此 T4 只对**编译器源码/生成器/本脚本**触发，`tests/selfhost/**` 不触发。
 
+## prodbin_pipeline.py —— 生产二进制管线（T-PROD / 战役 M3 前哨，R56）
+
+口径与判据草案见 `docs/arch/122-selfhost-o2-bootstrap-draft.md`。只读使用 stage0（`build/lead/pyadamas`），
+不改 C++ / runtime / selfhost；产物全部落在 `--work` 下。
+
+```bash
+python3 tools/prodbin_pipeline.py all       --work /tmp/prodbin   # 全链：build + canonical + selfapply + speed
+python3 tools/prodbin_pipeline.py build     --work /tmp/prodbin
+python3 tools/prodbin_pipeline.py canonical --work /tmp/prodbin --jobs 16
+python3 tools/prodbin_pipeline.py selfapply --work /tmp/prodbin --equiv-limit 12
+python3 tools/prodbin_pipeline.py speed     --work /tmp/prodbin --jobs 16
+```
+
+子命令/产物（`--work` 必须是固定绝对路径——源路径进产物，P1/P2 判据依赖它）：
+
+| 子命令 | 做什么 | 结果 |
+|---|---|---|
+| `build` | splice gen L5 → stage0 `build -O2/-O0` → `pa_bin`/`pa_bin_o0` | `<work>/results/build.json` |
+| `canonical` | 417 asm_cases 对拍 stage0 -O0 ref（IR+asm+as 语法+双发射） | `canonical.json` |
+| `selfapply` | P1→stage2→P2→stage3 + P1==P2 / stage2==stage3 / 行为等价 | `selfapply.json` |
+| `speed` | canonical 串行/并行 + L5 自编译（pa_bin / pa_bin_o0 / stage2 对照） | `speed.json` |
+
+实测（2026-12-12，R56 树，48 核共享机 load≈8–11）：`pa_bin` 11.52 MB / 9.5 s 构建；canonical **417/417**
+（IR/asm/as/det 各 417）；P1==P2（2,745,549 行 / 57.2 MB）；stage2==stage3；行为等价 12/12；L5 自编译
+`pa_bin` 54.6 s vs `pa_bin_o0` 60.7 s vs `stage2` 68.2 s。**M3 仍未就绪**（pa 无 -O2 档，阻断点见文档 §4）。
+
 ## build_pch.sh —— PCH 冷构建 profile（低并行机 / CI）
 
 PCH（std 头 + 高扇入项目头）在 **J≤5** 的 clean build 上净赚（R11 J=5 −14.6%），
