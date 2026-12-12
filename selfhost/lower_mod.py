@@ -515,10 +515,13 @@ def gen_list_typed_literal(m: IrMod, f: IrFn, env: Env, n: Node, want: str) -> i
         ev: int = gen_expr(m, f, env, n.kids[i])
         rty: str = et
         if et == "unknown":
-            # stage0 coerce(x, unknown)：只有 float→unknown 要装盒（未建模，
-            # fail-closed）；其余是机器字直通，vreg 的静态类型保持元素原类型。
+            # stage0 coerce(x, unknown)：float→unknown 要 CPYFLOAT 装盒（push_temp
+            # any_heap = 保守 temp + fresh，容器构造 take 走这份引用）；其余是
+            # 机器字直通，vreg 的静态类型保持元素原类型。
             if ety == IR_FLOAT:
-                unsup("float element in a bare list typed literal")
+                ev = e_call_rt(m, f, "pa_any_from_f64", "unknown", [ev])
+                rc_temp_push_unknown(m, f, ev)
+                fresh_add(f, ev)
             rty = ety
         else:
             ev = coerce(m, f, ev, ety, et)
@@ -530,7 +533,10 @@ def gen_list_typed_literal(m: IrMod, f: IrFn, env: Env, n: Node, want: str) -> i
             else:
                 rc_inc(m, f, ev)
         elif rty == "unknown":
-            rc_inc_unknown(m, f, ev)
+            if fresh_take(f, ev) == 1:
+                fresh_vals.append(ev)
+            else:
+                rc_inc_unknown(m, f, ev)
         vals.append(ev)
         i += 1
     v: int = e_list_new(m, f, vals, want)

@@ -745,6 +745,10 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                     return IR_FLOAT
                 if is_fixed_wide_ty(ot) == 1:
                     return ot
+                # R67 B02：unknown 的一元负（stage0 expr_ops：结果 unknown，
+                # 运行期按标签分派 int / boxed float）。
+                if ot == "unknown":
+                    return "unknown"
                 if ot != IR_INT and ot != IR_BOOL:
                     unsup("unary - on non-int")
                 return IR_INT

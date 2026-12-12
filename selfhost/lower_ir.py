@@ -1013,6 +1013,8 @@ def ann_sub_ty(n: Node) -> str:
         return ann_tuple_ty(arg)
     if bn == "Future":
         return "unknown"
+    if ann_sub_extra(bn) != "":
+        return ann_sub_extra(bn)
     unsup("annotation " + bn + "[...]")
     return ""
 
@@ -1138,7 +1140,8 @@ def sup_ty(t: str) -> int:
         if sup_ty(oi) == 1:
             return 1
         return 0
-    if ty_is_cls(t) == 1:
+    # R67 B02：签名类型面扩展（unknown/range，口径见 lower_base_a.sup_ty_extra）。
+    if ty_is_cls(t) == 1 or sup_ty_extra(t) == 1:
         return 1
     # R49：纯 Python 模块类（io.StringIO / configparser.SectionProxy / 模块异常类）
     # 是合法注解类型文本（stage0 类型名 = 类名）。
