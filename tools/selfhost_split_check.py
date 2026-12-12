@@ -466,9 +466,10 @@ POST_SPLIT_EDITS = {
              "R64 T-COV: NATIVE_RT_PREFIXES 增补 pa_subprocess_/pa_popen_（混合"
              "整型/浮点实参编组走 native 路径，pa_subprocess_run 的 timeout 在 %xmm0）"
              "+ GENERIC_RTS 补 pa_str_wrap_list/pa_file_fileno（普通 ABI）",
-             "R65 p0exc: GENERIC_RTS 补 pa_exc_accept（with 异常路径的独立异常"
-             "作用域：无实参、返回 str*，普通 ABI）",
-             "843b704443ab293c"),
+            "R65 p0exc: GENERIC_RTS 补 pa_exc_accept（with 异常路径的独立异常"
+            "作用域：无实参、返回 str*，普通 ABI）",
+             "R66 M4 tan: 入口剥离 ENTRY_PEEL 移植（asm_o2a.o2_peel_plan/o2_peel_entry/o2_peel_body_entry/o2_peel_tail = stage0 backend/block.cpp 的序言前入口比较 + bb0 不发射 + 快速返回块 + 标签号/调试表/CFI 复刻；asm_func.emit_func 与 asm_o2_layout.lay_emit_func_blocks(skip0) 接线）；vreg 栈槽线性扫描补「跨块浮点 vreg 独占全函数区间」（src/backend/regalloc.cpp assign_vreg_slots 同口径）；asm_func 段尾 abel_gen_slots/abel_gen_frame_reset 挪入 asm.py 保持行限",
+             "98fcef30ad83f74a"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

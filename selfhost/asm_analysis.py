@@ -248,13 +248,11 @@ def analyze_func(m: Module, f: Func) -> None:
             dead.append(v)
             v += 1
             continue
-        if rc_marks[v] == 1:
-            rs_v.append(v)
-            rs_s.append(0)
-            rs_e.append(total_pos + 1)
-            v += 1
-            continue
-        if def_count[v] > 1:
+        # rc_mark 水位 / 多次定义 / 跨块浮点 vreg 独占全函数区间
+        #（src/backend/regalloc.cpp assign_vreg_slots 同口径；后两项的独占会
+        # 推高后续槽号，是逐字节契约的一部分）。
+        if (rc_marks[v] == 1 or def_count[v] > 1 or
+                (cross_block[v] == 1 and v < len(f.vtypes) and f.vtypes[v] == "float")):
             rs_v.append(v)
             rs_s.append(0)
             rs_e.append(total_pos + 1)
