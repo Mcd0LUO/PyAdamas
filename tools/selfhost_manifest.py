@@ -29,6 +29,12 @@ GROUPS = collections.OrderedDict([
     ("typecheck", ["typecheck.py", "tc_decl.py", "tc_stmt.py", "tc_expr.py", "tc_main.py"]),
     ("asm", ["asm_parse_meta.py", "asm_parse.py", "asm_sort.py", "asm_analysis.py",
              "asm_o2a.py", "asm_o2.py",
+             # R62 M4 layout：块发射顺序重排（stage0 backend/layout.cpp 逐位复刻；
+             # emit_func 运行时调用；依赖 asm_o2 的 ASM_OPT2 与 asm_emit 的 block_terminated）。
+             "asm_o2_layout.py",
+             # R62 M4 pin：形参入口 ABI 寄存器直通（stage0 backend/param_pin.cpp 复刻；
+             # analyze_func 在命名槽提升前调用）。
+             "asm_o2_pin.py",
              "asm_emit_alu.py", "asm_emit.py", "asm_func.py", "asm.py"]),
     ("lower", ["lower_base.py", "lower_base_a.py", "lower_ir.py", "lower_decl.py", "lower_import.py", "lower_native.py",
               # R61 T-COV B04：native 成员余项专路径（operator.index/length_hint、os.makedirs、

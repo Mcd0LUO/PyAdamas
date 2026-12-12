@@ -311,6 +311,9 @@ def gen_load_slot(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         else:
             emit_tag_imm(st, f, ins.dst, 0)
         return
+    # R62 M4 形参入口 ABI 寄存器直通（stage0 backend/ops.cpp gen_load_slot）。
+    if pin_load_slot(st, f, ins) == 1:
+        return
     sop: str = slot_mop(f, ins.sidx)
     if st.dst_loc == "" and ins.dst >= 0 and f.use_count[ins.dst] == 1 and f.cross_block[ins.dst] == 0:
         # -O0：只有提升到寄存器的槽才走「单次使用别名」；内存槽照常搬一次。

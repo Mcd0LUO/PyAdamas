@@ -217,6 +217,25 @@ python3 tools/pa_o2_e2e.py bench  --work /tmp/pa-o2-e2e --hybrid --no-callgrind
 - 已知口径：参考使用 `tools/selfhost_optpipe_check.py` 同集 contract env（canonical -O0 简化开关）；
   两侧必须传同一绝对路径（路径进 IR 字符串池）。
 
+## selfhost_o2_asm_match.py —— M4 口径 asm 逐字节率（R62）
+
+口径/数据见 `docs/arch/142-r62-m4-layout.md`。对 `tests/selfhost/asm_cases` 的每个用例，比较
+pa `--mode=canonical --opt-level=2` 的 .s 与 stage0 `asm -O2` 的 stdout（contract env + `PYADAMAS_STDLIB`，
+两侧同一绝对路径）；pa 由 `selfhost_manifest --emit compiler` 源经 stage0 `build -O1` 构建，stage0 参考
+产物缓存在 `--work/ref`（热态单轮 ~1.4s，16 路并行）。供 M4 各子轨（layout/RA/devirt/下标内联/浮点…）
+量进度与做轨验收。
+
+```bash
+python3 tools/selfhost_o2_asm_match.py                    # 301/572（52.6%，R62 末）
+python3 tools/selfhost_o2_asm_match.py --list             # 失配用例名
+python3 tools/selfhost_o2_asm_match.py --diff while_if.py # 单例 unified diff
+python3 tools/selfhost_o2_asm_match.py --as               # 逐例 GNU as --64 可汇编校验
+python3 tools/selfhost_o2_asm_match.py --require 301      # 低于阈值退出码 1（轨验收）
+```
+
+- 公共参数：`--stage0` / `--pa`（复用已构建二进制）/ `--work` / `--jobs` / `--cases` / `--refresh` / `--json`。
+- 退出码：0 = 测量完成；1 = `--require` 未达标或 `--as` 失败；2 = 环境/构建错误。
+
 ## pa_speed_profile.py —— 自举二进制编译吞吐剖析 + batch（T-SPEED，R58）
 
 口径/数据见 `docs/arch/127-r58-tspeed-batch.md`。只新增测量能力，不改 C++ / runtime / selfhost：

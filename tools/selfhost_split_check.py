@@ -48,6 +48,8 @@ GROUPS = [
      ["asm_parse.py", "asm_analysis.py", "asm_emit.py", "asm.py"],
      ["asm_parse_meta.py", "asm_parse.py", "asm_sort.py", "asm_analysis.py",
       "asm_o2a.py", "asm_o2.py",
+      "asm_o2_layout.py",
+      "asm_o2_pin.py",
       "asm_emit_alu.py", "asm_emit.py", "asm_func.py", "asm.py"]),
     ("lower", "72e5bb81", "lower.py",
      ["lower_base.py", "lower_expr.py", "lower_stmt.py"],
@@ -333,7 +335,13 @@ POST_SPLIT_EDITS = {
              "R61 T-COV B15: pa_list_prep / pa_bytes_at / pa_bytes_slice / pa_any_setindex rt 注册",
              "R61 T-COV B15 fix: index.set 的 pa_list_set 第 4 实参改用"
              "**新值**静态写入种类（idx_store_val_kind；此前误用容器元素种类）",
-             "ab99e077fd0692c9"),
+             # R62 M4：layout 轨（块发射顺序重排）+ pin 轨（形参入口寄存器直通）。
+             "R62 M4 layout（docs/arch/142-r62-m4-layout.md）：新增 asm_o2_layout.py 段"
+             "（stage0 backend/layout.cpp compute_block_layout_plan 复刻 + block.cpp 发射"
+             "顺序/对齐链）；asm_func/asm_o2a/asm_parse_meta/asm_o2 接线（-O0 零调用）",
+             "R62 M4 pin：新增 asm_o2_pin.py 段（stage0 backend/param_pin.cpp 形参入口"
+             "ABI 寄存器直通）；asm_analysis/asm_emit_alu/asm_func/asm_o2 接线",
+             "1f4ee3db8c49226c"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

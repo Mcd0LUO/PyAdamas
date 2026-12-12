@@ -136,6 +136,16 @@ class Func:
         self.o2_vreg_reg: list[str] = []
         self.slot_reg: list[str] = []
         self.n_saved: int = 0
+        # R62 M4 layout：块发射顺序（stage0 backend/layout.cpp 计划；空 = IR 序）。
+        # layout_next[b] = 发射顺序下 b 的下一块（-1 = 末块），供落点省跳判据。
+        self.layout_order: list[int] = []
+        self.layout_next: list[int] = []
+        self.layout_hot_body: list[int] = []
+        self.layout_backedge: list[int] = []
+        self.layout_raw_lh: list[int] = []
+        # R62 M4 pin：形参入口 ABI 寄存器直通表（槽 -> "%rdi"…；空 = 未直通）。
+        # 由 asm_o2_pin.o2_pin_analyze 在 analyze_func 里填（-O0 恒空）。
+        self.pin_entry: list[str] = []
         # R57 T-COV async：resume 函数（gen 帧 ABI：%r15 = 堆帧基址；槽在
         # 8*(10+s)(%r15)；callee-saved 只有 %r15）。saved_regs = pop/push 顺序表。
         self.is_gen: int = 0
