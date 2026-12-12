@@ -226,8 +226,7 @@
                 # R60 T-COV B04：Optional 真值（re.Match | None）走 pa_truth_unknown。
                 if len(ot3) > 7 and ot3[len(ot3) - 7:len(ot3)] == " | None":
                     return e_un_not(m, f, truth_val(m, f, env, v3, ot3))
-                if ot3 != IR_INT and ot3 != IR_BOOL:
-                                if (ot3 != IR_INT and ot3 != IR_BOOL and ot3 != IR_STR and
+                if (ot3 != IR_INT and ot3 != IR_BOOL and ot3 != IR_STR and
                         ot3 != "bytes" and ty_is_list_ty(ot3) == 0 and
                         ty_is_dict_ty(ot3) == 0 and ty_is_set_ty(ot3) == 0 and
                         ty_is_tuple_ty(ot3) == 0):

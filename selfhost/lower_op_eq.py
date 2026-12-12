@@ -13,14 +13,6 @@ def ty_is_set_ty(t: str) -> int:
     return 0
 
 
-def ty_is_range_ty(t: str) -> int:
-    if t == "range":
-        return 1
-    if len(t) > 6 and t[0:6] == "range[" and t[len(t) - 1] == "]":
-        return 1
-    return 0
-
-
 def ty_is_seq_ty(t: str) -> int:
     if ty_is_list_ty(t) == 1 or ty_is_tuple_ty(t) == 1:
         return 1
