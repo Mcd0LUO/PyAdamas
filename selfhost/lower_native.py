@@ -820,8 +820,6 @@ def mod_call(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str) -> int
         if is_heap(ret) == 1:
             rc_temp_push_borrowed(m, f, v)
     return v
-
-
 # ── R60 T-COV B04：collections 容器族（Counter/defaultdict/OrderedDict + deque 方法）──
 # stage0 对照：import_stdlib_coll.cpp 的三个构造器 + method_native.cpp 的 TyKind::Deque
 # 分支；表/生成器按 stage0 -O0 的 IR 形态逐字节发射，形态不匹配一律 fail-closed。

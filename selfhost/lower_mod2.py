@@ -319,6 +319,9 @@ def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
                         eit: str = container_elem_ty(rit)
                         if eit != "":
                             ftyf = eit
+                    elif generator_elem_ty(rit) != "":
+                        # R60：__iter__ 是生成器方法（返回 generator[Y]）。
+                        ftyf = generator_elem_ty(rit)
                     if gif >= 0 and m.globals_t[gif] == "":
                         m.globals_t[gif] = ftyf
                         env.set(nmf, ftyf)
@@ -1015,7 +1018,7 @@ def lower_module_ir(mod: Node, srcpath: str) -> str:
     natcls_reset()
     mod_scan_imports(body)
     pymod_scan_imports(body, srcpath)
-    prescan_classes(body)
+    prescan_classes(m, body)
     precompute_funcs(m, body)
     # R57 T-COV covinf：缺注解形参/返回的窄推断（调用点证据 + return 表达式）。
     # 放在 globals 定型前：函数签名先定稿，模块全局的调用返回类型才可见。
@@ -1023,6 +1026,9 @@ def lower_module_ir(mod: Node, srcpath: str) -> str:
     # R56 covunk：裸 list 注解的形参/返回洞按 stage0 fill_holes 口径填充
     # （无裸 list 注解的文件零成本直接返回）。
     fill_bare_list_holes(m, body)
+    # R60：调用点返回类型快照同步 + 生成器元素类型 refine（必须在所有形参/返回
+    # 洞填充之后、infer_validate 之前定稿）。
+    gen_finalize_y(m)
     # R57：推断收尾 fail-closed（仍缺注解/类型面不支持的函数在此拒绝）。
     infer_validate(m)
     env: Env = setup_globals(m, body)
@@ -1111,6 +1117,10 @@ def lower_module_ir(mod: Node, srcpath: str) -> str:
         grf: int = int(gparts[1])
         if grf >= 0 and grf < len(GEN_FUNC_POOL):
             GEN_FUNC_POOL[grf] = 1
+        # R60：创建包装（resume+1）的槽表是从 resume 抄来的但 slot_owned 为空
+        #（stage0 cw->slot_owned 未拷贝）→ GC 帧记录/槽扫描必须跳过。
+        if grf + 1 >= 0 and grf + 1 < len(GEN_FUNC_POOL):
+            GEN_FUNC_POOL[grf + 1] = 2
         i += 1
     # R55 cover2：零开销 finally 早退的 fin.early 块挪到函数末尾并重编块下标。
     # 注意：stage0 只在 compile_function_body 里重排，入口 __pa_main **不重排**

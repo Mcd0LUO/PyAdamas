@@ -91,7 +91,12 @@ def gen_classdef(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     j: int = 0
     while j < ci.own_n:
         fi: int = len(m.funcs)
-        if method_is_async(ci, j) == 1:
+        if ci.method_gen[j] == 1:
+            # R60：生成器方法 = resume（fi）+ 创建包装（fi+1）；vtable 槽指向包装。
+            wfi2: int = compile_gen_method(m, ci, j, fi)
+            ci.method_fidx[j] = wfi2
+            ci.vtable[ci.method_slots[j]] = wfi2
+        elif method_is_async(ci, j) == 1:
             # R59 B07：async 方法 = resume（fi）+ 创建包装（fi+1）；vtable 槽指向
             # 包装（stage0 class_lower：compile_function_body 返回 cidx=包装下标）。
             wfi: int = compile_async_method(m, ci, j, fi)

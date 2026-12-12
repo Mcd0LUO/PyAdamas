@@ -1,6 +1,6 @@
 # ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
 # 本文件：lower_closure.py —— R56 新增段（T-COV-2：嵌套函数/闭包子集）。
-# 顺序契约：lower_mod2.py → lower_closure.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
+# 顺序契约：lower_gen2.py → lower_closure.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
 # R56 T-COV-2：嵌套函数 + 堆闭包（cell）子集。

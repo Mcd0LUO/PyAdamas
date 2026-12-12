@@ -56,7 +56,7 @@ GROUPS = [
       "lower_op.py", "lower_op_eq.py", "lower_print.py", "lower_op_method.py", "lower_call.py", "lower_call_a.py", "lower_call2.py",
       "lower_fill.py", "lower_stmt.py", "lower_stmt_a.py", "lower_stmt_z.py", "lower_raise.py", "lower_stmt2.py", "lower_infer.py",
       "lower_for_cls.py", "lower_with.py", "lower_mod.py", "lower_mod_a.py", "lower_mod2.py", "lower_async.py",
-      "lower_async2.py", "lower_gen.py", "lower_closure.py", "lower_builtin2.py", "lower_builtin3.py"]),
+      "lower_async2.py", "lower_gen.py", "lower_gen2.py", "lower_closure.py", "lower_builtin2.py", "lower_builtin3.py"]),
     ("pa_compiler", "72e5bb81", "pa_compiler.py", None,
      ["pc_base.py", "pc_irfast.py", "pc_native.py", "pa_compiler.py", "pc_tail.py"]),
 ]
@@ -170,7 +170,12 @@ POST_SPLIT_EDITS = {
                "__eq__/__ne__/__lt__ 等 dunder、元素链描述符；str/bytes % 格式化、str.format 最小建模；"
                "自 lower_op.py 切出保持 <=1200 行）+ lower_expr 的 % 结果类型 + lower_op_method 的 "
                "str.format 分派/返回类型",
-               "R60 T-COV B13: dict((k, v) 对可迭代) 构造 pa_dict_from_pairs（builtin dict 的 DictFromPairs 形态 + 类型面 iter_elem 口径）；同时修复 R60 合并冲突残留：lower_stmt_a.py 尾段重复（for_target_ty 后半段整段重复，拼接后 undefined name）截断复位（last-good 结构 = lower_stmt.py → lower_stmt_a(3 函数) → lower_stmt_z 续体）", "1061f43b65e13049"),
+               "R60 cov-gen2: 生成器扩展（生成器体 while/for/for-gen 循环接线经 lower_stmt/"
+               "lower_for_cls；生成器方法 resume+包装双槽/vtable 指向包装；yield from 序列形态；"
+               "list(gen)/next(gen)/gen.send 调用面；生成器元素类型两阶段 fn_call_rets 快照 + "
+               "devirt 结果类型判据；生成器帧堆/unknown 槽释放与创建包装 is_gen_wrapper；"
+               "lower_gen 行限再切新增 lower_gen2.py 段）",
+               "81a7b1a18e29e16f"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -238,7 +243,9 @@ POST_SPLIT_EDITS = {
              "gen_call_rt 3 行特判），M2 pipe fail-closed 1->0",
              "R60 cov-eq: pa_set_eq/pa_range_eq/pa_str_eq_unknown/pa_percent_format rt 注册"
              "（追加在 asm_func.py 段尾，asm_emit.py 保持 1200 行硬限）",
-             "R60 T-COV B13: pa_dict_from_pairs 运行时入口注册（dict((k, v) 对可迭代) 构造；6 个整型/指针实参，普通 ABI）", "65dd4edfb32ad455"),
+            "R60 cov-gen2: pa_gen_next/pa_gen_send 普通 ABI 注册（next(生成器)/gen.send 调用面）；"
+            "创建包装函数 is_gen_wrapper 跳过 GC 帧记录/槽扫描（stage0 cw->slot_owned 为空口径）",
+             "800e394c3571eb3d"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

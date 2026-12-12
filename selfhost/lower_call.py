@@ -645,6 +645,7 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if len(argsn) != 1:
             unsup("next argument count")
         gtn: str = expr_type(m, env, argsn[0])
+        if generator_elem_ty(gtn) != "": return gen_next_v(m, f, env, argsn[0])
         if ty_is_cls(gtn) == 1 or pymodcls_is_ty(gtn) == 1:
             if iter_m_total(gtn, "__next__", 0) == 0:
                 unsup("next() on " + gtn + " (no usable __next__)")
@@ -760,6 +761,7 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         ult: str = user_iter_list_ty(atl)
         if ult != "":
             return user_iter_to_list(m, f, env, argsl[0], atl)
+        if generator_elem_ty(atl) != "": return gen_to_list_v(m, f, env, argsl[0])
         unsup("list(" + atl + ")")
     # R57 T-COV：dict()/dict(d)（stage0 builtin dict）。空实参 = 空 dict 字面量
     # 同形的 pa_dict_new（key_kind/own_kind 由类型定）；dict(d) = pa_dict_copy
@@ -1159,7 +1161,7 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     while i < len(args):
         argvs[i] = coerce(m, f, argvs[i], atys[i], want[i])
         i += 1
-    rtyv: str = m.fn_rets[fi - 1]
+    rtyv: str = m.fn_call_rets[fi - 1]
     # stage0 的 devirt pass（opt/devirt.cpp）只把「实参 ABI 类型与形参逐个相同」
     # 的 Call 改成 CallDirect；bool→int、Sub→Base、list[unknown]→list[T] 这类
     # 无指令 coerce 会保留间接调用形态（IR 逐字节判据要求同形）。
@@ -1173,7 +1175,7 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 abi_same = 0
         i += 1
     res: int = 0
-    if abi_same == 1 and f.is_coro == 0:
+    if abi_same == 1 and f.is_coro == 0 and rtyv == m.fn_rets[fi - 1]:
         res = e_call_direct(m, f, m.fn_expected[fi - 1] + m.fn_async[fi - 1], rtyv, argvs)
     else:
         res = e_call_ind(m, f, callee, rtyv, argvs)

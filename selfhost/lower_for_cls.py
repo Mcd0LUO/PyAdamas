@@ -58,6 +58,7 @@ def gen_for_seq_iter(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, it: int,
     # 直接可迭代源与「类 __iter__ 返回容器/AnyIterList」两条路径共用：后者
     # 的 __iter__ 返回值由 dunder_call 的 def_heap 进临时栈（fresh），不再补
     # 所有权。
+    it_ty: str = ity
     if kind == 2 or kind == 4:
         # stage0：bytes/deque 物化成 list[int] 后按普通 list 迭代（元素类型 int）。
         sym_x: str = "pa_bytes_to_list"
@@ -68,7 +69,17 @@ def gen_for_seq_iter(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, it: int,
         it = xs
         ety = IR_INT
         kind = 0
+        it_ty = "list[int]"
     nv: int = e_len(m, f, it)  # 死 vreg（list）；str 的 cond 拿它当上界
+    seq_slot: int = -1
+    n_slot: int = -1
+    if f.is_coro == 1:
+        # 生成器里 vreg 不跨 yield 存活：序列与长度必须落帧槽，每次重新读
+        #（stage0 lower_for_seq 的 is_generator 分支）。
+        seq_slot = fn_slot_new(f, it_ty)
+        store_tmp_slot(m, f, seq_slot, it, it_ty)
+        n_slot = fn_slot_new(f, IR_INT)
+        e_store_slot(m, f, n_slot, nv)
     ctr: int = fn_slot_new(f, IR_INT)
     e_store_slot(m, f, ctr, e_const_int(m, f, 0))
     cp: int = -1
@@ -90,11 +101,14 @@ def gen_for_seq_iter(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, it: int,
     if len(og) > 0:
         orelse = fn_new_block(f, "for.else")
     pushes_before_loop: int = f.rc_pushes
-    loop_mark: list[int] = rc_mark_emit(m, f)
+    loop_mark: list[int] = coro_loop_mark_emit(m, f)
     e_jump(m, f, cond)
     fn_switch(f, cond)
     m.cur_line = n.line
     cv: int = e_load_slot(m, f, ctr, IR_INT)
+    nval: int = nv
+    if n_slot >= 0:
+        nval = e_load_slot(m, f, n_slot, IR_INT)
     cc_rec: Rec = Rec()
     cc_rec.op = "cmp.lt"
     cc_rec.typ = IR_BOOL
@@ -107,18 +121,21 @@ def gen_for_seq_iter(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, it: int,
         cc_rec.text = vs(cc) + " = cmp.lt " + vs(cv) + ", PENDING"
     else:
         # str/tuple/dict/set 不补 len：cond 直接用入口缓存的 len vreg。
-        cc_rec.text = vs(cc) + " = cmp.lt " + vs(cv) + ", " + vs(nv)
+        cc_rec.text = vs(cc) + " = cmp.lt " + vs(cv) + ", " + vs(nval)
     f.blocks[cond].insts.append(cc_rec)
     e_branch(m, f, cc, body, orelse)
     fn_switch(f, body)
-    rc_cleanup(m, f, loop_mark[0])
+    coro_loop_clean(m, f, loop_mark)
     iv: int = e_load_slot(m, f, ctr, IR_INT)
+    sv: int = it
+    if seq_slot >= 0:
+        sv = e_load_slot(m, f, seq_slot, it_ty)
     ev: int = -1
     if kind == 0 or kind == 3:
-        ev = e_index_get(m, f, it, iv, ety)
+        ev = e_index_get(m, f, sv, iv, ety)
     else:
         curp: int = e_slot_addr(m, f, cp)
-        ev = e_call_rt(m, f, "pa_str_char_at_cursor", IR_STR, [it, iv, curp])
+        ev = e_call_rt(m, f, "pa_str_char_at_cursor", IR_STR, [sv, iv, curp])
         # stage0 str_char_at：def + push_temp（**不进 fresh_vregs**）→ 写槽走 retain。
         rc_temp_push_borrowed(m, f, ev)
     gen_assign_to(m, f, env, tg, ev, ety)
@@ -139,32 +156,52 @@ def gen_for_seq_iter(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, it: int,
         # 循环体可能有副作用（改列表长度）→ 条件里的 len 每轮重读：
         # patch_cond_reload_len 在 body 之后分配 len_now vreg（行号 0），
         # 插到 cond 的 cmp 之前并替换 cmp 的右操作数。
+        sv2: int = -1
+        if seq_slot >= 0:
+            # 生成器：seq 从帧槽取回（stage0 patch_cond_reload_len 的 seq_slot 分支）。
+            sv2 = fn_alloc(f)
         ln_now: int = fn_alloc(f)
+        if sv2 >= 0:
+            r_ld: Rec = Rec()
+            r_ld.op = "load.slot"
+            r_ld.text = vs(sv2) + " = load.slot s" + str(seq_slot)
+            r_ld.dst = sv2
+            r_ld.typ = it_ty
+            r_ld.line = 0
         r_ln: Rec = Rec()
         r_ln.op = "len"
-        r_ln.text = vs(ln_now) + " = len " + vs(it)
+        if sv2 >= 0:
+            r_ln.text = vs(ln_now) + " = len " + vs(sv2)
+        else:
+            r_ln.text = vs(ln_now) + " = len " + vs(it)
         r_ln.dst = ln_now
         r_ln.typ = IR_INT
         r_ln.line = 0
-        f.blocks[cond].insts.insert(len(f.blocks[cond].insts) - 2, r_ln)
+        if sv2 >= 0:
+            # stage0 patch_cond_reload_len：pre = [load.slot seq, len] 一起插到
+            # cond 的 cmp 之前（顺序固定；vreg 编号已是 seq_cond → len_now）。
+            pos_ins: int = len(f.blocks[cond].insts) - 2
+            f.blocks[cond].insts.insert(pos_ins, r_ln)
+            f.blocks[cond].insts.insert(pos_ins, r_ld)
+        else:
+            f.blocks[cond].insts.insert(len(f.blocks[cond].insts) - 2, r_ln)
         cc_rec.text = vs(cc) + " = cmp.lt " + vs(cv) + ", " + vs(ln_now)
     fn_switch(f, incr)
-    rc_cleanup(m, f, loop_mark[0])
+    coro_loop_clean(m, f, loop_mark)
     iv2: int = e_load_slot(m, f, ctr, IR_INT)
     one: int = e_const_int(m, f, 1)
     iv3: int = e_bin(m, f, "add", iv2, one)
     e_store_slot(m, f, ctr, iv3)
     e_jump(m, f, cond)
     fn_switch(f, orelse)
-    rc_cleanup(m, f, loop_mark[0])
+    coro_loop_clean(m, f, loop_mark)
     if len(og) > 0:
         gen_stmts(m, f, env, og)
         if not fn_term(f):
             e_jump(m, f, end)
     fn_switch(f, end)
-    rc_cleanup(m, f, loop_mark[0])
-    if f.rc_pushes == pushes_before_loop:
-        rc_mark_erase(f, loop_mark)
+    coro_loop_clean(m, f, loop_mark)
+    coro_loop_done(m, f, loop_mark, pushes_before_loop)
 
 
 def gen_for_any_iter(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node) -> None:
@@ -190,13 +227,14 @@ def generator_elem_ty(t: str) -> str:
 def gen_for_gen(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, seq: int,
                 seq_ty: str) -> None:
     # stage0 Lowerer::lower_for_gen 的逐句复刻（生成器流式迭代，pa_gen_next_opt）。
-    if f.is_coro == 1:
-        # 生成器/协程 resume 帧里再迭代生成器：seq 需落帧槽、循环水位走
-        # gen_mark 口径（stage0 st_->is_generator 分支）——下一波建模，先 fail-closed。
-        unsup("for over generator inside suspendable function")
     et: str = generator_elem_ty(seq_ty)
     if et == "":
         et = "unknown"
+    seq_slot: int = -1
+    if f.is_coro == 1:
+        # 生成器里 vreg 不跨 yield：序列落帧槽，每次重新读（stage0 同口径）。
+        seq_slot = fn_slot_new(f, seq_ty)
+        store_tmp_slot(m, f, seq_slot, seq, seq_ty)
     ok_slot: int = fn_slot_new(f, IR_INT)
     e_store_slot(m, f, ok_slot, e_const_int(m, f, 0))
     cond: int = fn_new_block(f, "for.gen.cond")
@@ -206,13 +244,16 @@ def gen_for_gen(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, seq: int,
     orelse: int = end
     if len(og) > 0:
         orelse = fn_new_block(f, "for.gen.else")
-    loop_mark: list[int] = rc_mark_emit(m, f)
+    loop_mark: list[int] = coro_loop_mark_emit(m, f)
     e_jump(m, f, cond)
     fn_switch(f, cond)
     # 先清上一轮（本轮的 ev 还没产生，清在这里才不会误释放）。
-    rc_cleanup(m, f, loop_mark[0])
+    coro_loop_clean(m, f, loop_mark)
     okp: int = e_slot_addr(m, f, ok_slot)
-    ev: int = e_call_rt(m, f, "pa_gen_next_opt", "unknown", [seq, okp])
+    sq: int = seq
+    if seq_slot >= 0:
+        sq = e_load_slot(m, f, seq_slot, seq_ty)
+    ev: int = e_call_rt(m, f, "pa_gen_next_opt", "unknown", [sq, okp])
     # stage0 lower_for_gen 的 retype：机器字返回补静态类型（mov），后面
     # store/retain 才能按元素静态类型走堆口径（et=unknown 时不发）。
     if et != "unknown":
@@ -239,7 +280,7 @@ def gen_for_gen(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, seq: int,
     if not fn_term(f):
         e_jump(m, f, cond)
     fn_switch(f, orelse)
-    rc_cleanup(m, f, loop_mark[0])
+    coro_loop_clean(m, f, loop_mark)
     if len(og) > 0:
         gen_stmts(m, f, env, og)
         if not fn_term(f):

@@ -1011,6 +1011,8 @@ def apply_gen_meta(m: Module) -> None:
     while i < len(m.gen_flags):
         if i < len(m.funcs) and m.gen_flags[i] == 1:
             m.funcs[i].is_gen = 1
+        elif i < len(m.funcs) and m.gen_flags[i] == 2:
+            m.funcs[i].is_gen_wrapper = 1
         i += 1
     # gen_meta："<n_slots>|<resume_fidx>|<frame_kind>|<slot>:<kind>,..."。
     i = 0
@@ -1074,7 +1076,7 @@ GENERIC_RTS += [
     "pa_sem_acquire", "pa_sem_release", "pa_sem_locked",
     "pa_queue_put", "pa_queue_get", "pa_queue_qsize", "pa_queue_empty",
     "pa_queue_full", "pa_queue_join", "pa_queue_task_done",
-    "pa_queue_put_nowait", "pa_queue_get_nowait",
+    "pa_queue_put_nowait", "pa_queue_get_nowait", "pa_gen_next", "pa_gen_send",
 ]
 
 def rt_use_count(ins: Inst) -> int:

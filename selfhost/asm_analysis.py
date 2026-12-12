@@ -637,6 +637,11 @@ def analyze_func(m: Module, f: Func) -> None:
     if f.is_gen == 1:
         abel_gen_frame_reset(f)
         rec_words = 0
+    if f.is_gen_wrapper == 1:
+        # R60：创建包装没有 owned 槽（stage0 cw->slot_owned 为空）→ 不登记
+        # GC 帧记录/扫描（槽本身仍按普通栈槽布局）。
+        abel_gen_frame_reset(f)
+        rec_words = 0
     total: int = f.n_named + f.n_vreg_slots + f.n_tag_words + rec_words
     fixed: int = 8 * f.n_saved + out_bytes
     p: int = 8 * total

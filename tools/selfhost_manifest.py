@@ -61,6 +61,9 @@ GROUPS = collections.OrderedDict([
               # 生成器迭代分支；顺序契约见文件头；依赖 lower_async 的 gen 状态机
               # 骨架与 gen 元数据侧通道）。
               "lower_gen.py",
+              # R60 cov-gen2：生成器扩展（元素类型两阶段/挂起原语/yield from 序列/
+              # list(gen)/next(gen)/send/生成器方法 compile 对；lower_gen 行限再切）。
+              "lower_gen2.py",
               # R56 T-COV-2：嵌套函数/闭包子集（新增段；顺序契约见文件头）。
               "lower_closure.py",
               # R58 T-COV（B13）：isinstance/type/zip/min/max/divmod + 类型名方法。
