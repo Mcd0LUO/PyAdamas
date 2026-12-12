@@ -56,6 +56,11 @@ PUSH_CMD=${NIGHTLY_PUSH_CMD:-}
 BIN=${PYADAMAS_BIN:-$ROOT/build/lead/pyadamas}
 SUITE_BUILD_DIR_REAL=${SUITE_BUILD_DIR:-$ROOT/build/gfix}
 STRICT_GIT=${CHECKALL_STRICT_GIT:-0}
+# R70：/tmp 常是 tmpfs（本机 36G），历史多轨临时件可累积写满（R69 曾 ENOSPC）；
+# nightly 默认把 TMPDIR 固定到磁盘卷 build/tmp（NIGHTLY_TMPDIR 可覆盖）。
+NIGHTLY_TMPDIR=${NIGHTLY_TMPDIR:-$ROOT/build/tmp}
+mkdir -p "$NIGHTLY_TMPDIR" 2>/dev/null || true
+if [ -d "$NIGHTLY_TMPDIR" ]; then export TMPDIR="$NIGHTLY_TMPDIR"; fi
 
 # ── 小工具 ──────────────────────────────────────────────────────
 iso_now() { date +%Y-%m-%dT%H:%M:%S%z; }
@@ -221,6 +226,7 @@ nightly_t5: DRY-RUN（只打印计划：不建目录、不取锁、不跑闸门�
   传输/推送     : $deliver_desc
   保留策略      : 清理 ${KEEP_DAYS} 天前的 run-*（0=不清理；成功/失败都按此保留）
   并行度        : jobs=$JOBS，build_jobs=$BUILD_JOBS
+  临时目录      : ${TMPDIR:-（未设置）}（避免 /tmp tmpfs 写满；NIGHTLY_TMPDIR 可覆盖）
   预计时长      : $MODE_EST
   判据          : checkall 退出码 0 → PASS；非 0 → FAIL/ERROR（SKIP 不算失败，见 result.json）
 （dry-run 结束：未创建目录、未获取锁、未运行任何闸门）

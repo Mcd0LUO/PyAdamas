@@ -6,6 +6,9 @@
 > 全部实跑结论来自本树 §8；T5 参考基线数字引用 [153-r65-results.md](153-r65-results.md)。
 > 相关：[tools/checkall.sh](../../tools/checkall.sh)、[docs/testing.md](../testing.md)、[AGENTS.md](../../AGENTS.md)。
 
+> **R70 防护**：`/tmp` 可能是 tmpfs（本机 36G），多轨临时件可累积写满（R69 曾因 ENOSPC 导致 T5 批量链接失败）。
+> nightly 默认 `TMPDIR=$ROOT/build/tmp`（磁盘卷，`NIGHTLY_TMPDIR` 可覆盖）；dry-run 会打印实际值。CI 同样建议固定 TMPDIR + 定期清理 /tmp。
+
 ## 0. 结论（先看这个）
 
 1. **一条命令可跑**：`bash tools/nightly_t5.sh` 就是一次完整 T5（`checkall.sh --merge --full`）的薄包装；
