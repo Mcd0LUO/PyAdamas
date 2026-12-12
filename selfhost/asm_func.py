@@ -577,6 +577,9 @@ def fn_name(m: Module, f: Func) -> str:
 def emit_func(st: EmitState, m: Module, f: Func) -> None:
     # R61 M4：-O2 后端形态的前置分析（常量折叠/寄存器分配）；-O0 零调用。
     o2_analyze(m, f)
+    # R62 M4：-O2 块发射顺序计划（stage0 backend/layout.cpp）；-O0 零成本（直返）。
+    o2_layout_plan(m, f)
+    EMIT_BLK[0] = -1
     # 零开销异常（Z2-b2）：预扫本函数的 EH 标记、按块/指令发射顺序分配标签
     #（stage0 codegen_eh.cpp prepare_eh_plan），一个函数合成一份 LSDA 计划。
     st.ehb = []
@@ -680,6 +683,10 @@ def emit_func(st: EmitState, m: Module, f: Func) -> None:
             fp: int = plocs[i][0]
             reg: int = plocs[i][1]
             off2: int = plocs[i][2]
+            # R62 M4：形参入口寄存器直通的槽不落实参（值一直在入口实参寄存器里）。
+            if pin_skip_param(f, p) == 1:
+                i += 1
+                continue
             if off2 >= 0:
                 emit2(st, "movq", str(f.bytes + 8 + off2) + "(%rsp)", "%rax")
                 move_to(st, slot_mop(f, p.slot), "%rax")
@@ -740,18 +747,12 @@ def emit_func(st: EmitState, m: Module, f: Func) -> None:
         emit1(st, "jae", "1f")
         emit1(st, "call", "pa_recursion_guard")
         emit(st, "\t1:")
-    bi: int = 0
-    for b in f.blocks:
-        if bi != b.blk:
-            fail("non-contiguous block labels in " + f.irname)
-        if f.loop_header[bi] == 1:
-            emit(st, "\t.p2align 5")
-        emit(st, block_label(f.idx, bi) + ":")
-        emit_block(st, m, f, b, bi)
-        bi += 1
+    # R62 M4：按布局计划的顺序发射块（未重排 = IR 序；对齐链与顺序落入判据
+    # 同口径，见 asm_o2_layout.lay_emit_func_blocks）。
+    last_bi = lay_emit_func_blocks(st, m, f)
     # backend/block.cpp 同口径：最后发射的块为空或无终结指令（lower 漏终止
     # 指令；dict 迭代的 end_unreachable 死块就是这种）→ 兜底尾声。
-    last_b: Block = f.blocks[len(f.blocks) - 1]
+    last_b: Block = f.blocks[last_bi]
     if len(last_b.insts) == 0 or block_terminated(last_b) == 0:
         emit(st, "\txorl %eax, %eax")
         emit_epilogue(st, f)

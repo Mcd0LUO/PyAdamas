@@ -654,8 +654,16 @@ def o2_assign_global_vregs(m: Module, f: Func) -> None:
                 j = 0
         i += 1
     pool: list[str] = []
-    pool.append("%r8")
-    pool.append("%r9")
+    # R62 M4：形参入口寄存器直通的实参寄存器必须从块内临时池摘掉（stage0
+    # regalloc_temp.cpp 的 erase_if）——否则临时值会覆盖形参原值。
+    block_pool: list[str] = ["%r8", "%r9"]
+    for rg in block_pool:
+        keep: int = 1
+        for pr in f.pin_entry:
+            if pr != "" and pr == rg:
+                keep = 0
+        if keep == 1:
+            pool.append(rg)
     nxt: int = f.n_saved
     ci: int = 0
     while ci < len(cand_v) and nxt < MAX_SLOT_REGS:

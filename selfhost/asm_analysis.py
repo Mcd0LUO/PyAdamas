@@ -404,6 +404,10 @@ def analyze_func(m: Module, f: Func) -> None:
             if ins.op == "call.direct" and ins.func == f.idx:
                 self_rec = 1
     f.self_rec = self_rec
+    # R62 M4：-O2 形参入口 ABI 寄存器直通判定（stage0 backend/param_pin.cpp）。
+    # 必须在命名槽提升之前：直通槽不参与提升（值一直在实参寄存器里）。
+    # -O0 零调用（o2_pin_analyze 内部 ASM_OPT2 门控，pin_entry 恒空）。
+    o2_pin_analyze(m, f)
     # 命名槽提升（-O0 / PYADAMAS_NO_RA=1 口径：按读写次数取最热的 N 个）
     slot_reg: list[str] = []
     i = 0
@@ -472,6 +476,11 @@ def analyze_func(m: Module, f: Func) -> None:
     while i < f.n_named:
         if score[i] > 0:
             if hz[i] == 1:
+                i += 1
+                continue
+            # R62 M4：形参入口寄存器直通的槽不参与提升（stage0 regalloc_scan 同口径；
+            # 提升只会多付 push/pop，且实参寄存器里的原值才是 load 的真相）。
+            if f.pin_entry[i] != "":
                 i += 1
                 continue
             t: str = f.slot_ty[i]

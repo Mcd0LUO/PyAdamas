@@ -47,7 +47,8 @@ GROUPS = [
     ("asm", "72e5bb81", "asm.py",
      ["asm_parse.py", "asm_analysis.py", "asm_emit.py", "asm.py"],
      ["asm_parse_meta.py", "asm_parse.py", "asm_sort.py", "asm_analysis.py",
-      "asm_o2a.py", "asm_o2.py", "asm_o2_devirt.py", "asm_o2_idx.py",
+      "asm_o2a.py", "asm_o2.py", "asm_o2_devirt.py", "asm_o2_layout.py",
+      "asm_o2_pin.py", "asm_o2_idx.py",
       "asm_emit_alu.py", "asm_emit.py", "asm_func.py", "asm.py"]),
     ("lower", "72e5bb81", "lower.py",
      ["lower_base.py", "lower_expr.py", "lower_stmt.py"],
@@ -357,7 +358,13 @@ POST_SPLIT_EDITS = {
              "叶子整数方法内联 int_leaf + INLINE_OPT P2 守卫直调）；asm_func.py 的 gen_vcall"
              "增加 keep_int_result/direct_fn 两参并由 gen_inst 先走 o2_try_guarded_vcall"
              "（-O0 路径零调用，产物逐字节不变）",
-             "1e9ed9756d81b722"),
+             # R62 M4：layout 轨（块发射顺序重排）+ pin 轨（形参入口寄存器直通）。
+             "R62 M4 layout（docs/arch/142-r62-m4-layout.md）：新增 asm_o2_layout.py 段"
+             "（stage0 backend/layout.cpp compute_block_layout_plan 复刻 + block.cpp 发射"
+             "顺序/对齐链）；asm_func/asm_o2a/asm_parse_meta/asm_o2 接线（-O0 零调用）",
+             "R62 M4 pin：新增 asm_o2_pin.py 段（stage0 backend/param_pin.cpp 形参入口"
+             "ABI 寄存器直通）；asm_analysis/asm_emit_alu/asm_func/asm_o2 接线",
+             "c2111c8a061f55d7"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

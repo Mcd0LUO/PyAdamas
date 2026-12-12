@@ -27,11 +27,17 @@ def entry_ref(fi: int) -> str:
 
 def next_block_is(f: Func, tgt: int) -> int:
     # stage0 backend/core.h layout_next_is：tgt 是否就是当前块在发射顺序里的下一块。
-    # R61 尚未移植 layout pass（降级器块序 + 布局），未重排时 layout_next[b] = b+1；
-    # 块序差异（157/572 例受影响）留作后续轨，见 docs/arch/137 §未做。
+    # R62 M4：layout_next 由 asm_o2_layout.o2_layout_plan 填入（未重排 = 恒等 b+1）。
     if ASM_OPT2[0] == 0:
         return 0
     if tgt < 0 or tgt >= len(f.blocks):
+        return 0
+    nxt: list[int] = f.layout_next
+    if len(nxt) == len(f.blocks):
+        cur: int = EMIT_BLK[0]
+        if cur >= 0 and cur < len(nxt):
+            if nxt[cur] == tgt:
+                return 1
         return 0
     if EMIT_BLK[0] + 1 == tgt:
         return 1
