@@ -305,14 +305,8 @@ def gen_assign_to(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> No
     if tg.kind != "LEAF" or tg.head[0:5] != "Name(":
         unsup("assignment target")
     nm: str = head_args(tg.head)
-    # R56 T-COV-2：cell 写（被捕获局部）/ env 写（嵌套函数的自由变量写）。
-    ci_cell: int = name_in_list(nm, f.cell_names)
-    if ci_cell >= 0:
-        cell_write(m, f, ci_cell, v, vty)
-        return
-    ci_env: int = name_in_list(nm, f.caps)
-    if ci_env >= 0:
-        env_write(m, f, ci_env, v, vty)
+    # R56 T-COV-2：cell/env 写（lower_closure.capture_assign）。
+    if capture_assign(m, f, nm, v, vty) == 1:
         return
     s: int = fn_slot_find(f, nm)
     if s >= 0:

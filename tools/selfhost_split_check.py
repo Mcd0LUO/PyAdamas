@@ -72,7 +72,7 @@ POST_SPLIT_EDITS = {
                      "R56 optpipe: --opt=ifconv|pipe、--opt-level=1|2、--opt-report|--opt-strict "
                      "（docs/arch/123-r56-optpipe.md）；"
                      "R56 T-COV-2: canonical 路径在 analyze_func 前调 mark_env_funcs（堆闭包 env 槽）",
-                     "f35ef9619c5e48a5"),
+                     "fdc7291dac8c1b9a"),
     # R45 gateway：lower 组新增 lower_native.py 段（native 模块成员表 + import/
     # from-import 降级），并接入 lower_mod/lower_expr/lower_call。
     # R46 pymod：lower 组新增 lower_pymod.py 段（纯 Python stdlib 源模块编译管线：
@@ -108,7 +108,7 @@ POST_SPLIT_EDITS = {
                "同名 def 跨作用域/分支的间接调用口径；cell 创建/读写、env 槽、func.code + "
                "pa_closure_new 闭包构造、捕获名字典序 env 顺序；Node 对象不比较，嵌套 def 捕获"
                "表按语句序游标对应——pa 子集不允许类实例比较，自举编译自身必须避开）",
-               "d2e79c0dfb3732ff"),
+               "6601f070de80466a"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -139,7 +139,7 @@ POST_SPLIT_EDITS = {
             "R56 T-COV-2: func.code 解析/发射（恒取 shim，stage0 closure_needs_shim）、"
             "堆闭包函数 env 槽推断（mark_env_funcs 移入 asm_sort.py）与入口 %r10 落槽、"
             "pa_closure_new 普通 ABI 注册",
-            "933b9675bee147e6"),
+            "2b0889d7bc1c95d6"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

@@ -18,7 +18,7 @@
 # 未建模（fail-closed）：跨两层捕获、有捕获且自递归的闭包、方法内嵌套 def。
 
 
-def name_in_list(nm: str, names: list[str]) -> int:
+def idx_in_list(nm: str, names: list[str]) -> int:
     i: int = 0
     while i < len(names):
         if names[i] == nm:
@@ -33,7 +33,7 @@ def sort_uniq(names: list[str]) -> list[str]:
     out: list[str] = []
     i: int = 0
     while i < len(names):
-        if name_in_list(names[i], out) < 0:
+        if idx_in_list(names[i], out) < 0:
             out.append(names[i])
         i += 1
     i = 1
@@ -142,9 +142,9 @@ def compute_child_caps(m: IrMod, env: Env, pnames: list[str], body: list[Node], 
             nm: str = refs[j]
             # stage0 compute_closure_meta：free_refs 排除函数自身（自引用走
             # env/静态闭包，不建 cell）。
-            if name_in_list(nm, gl) < 0 and name_in_list(nm, pnames) >= 0 and nm != gname:
+            if idx_in_list(nm, gl) < 0 and idx_in_list(nm, pnames) >= 0 and nm != gname:
                 caps.append(nm)
-            elif name_in_list(nm, gl) < 0 and name_in_list(nm, f.caps) >= 0:
+            elif idx_in_list(nm, gl) < 0 and idx_in_list(nm, f.caps) >= 0:
                 unsup("closure capture across two levels: " + nm)
             j += 1
         caps = sort_uniq(caps)
@@ -152,7 +152,7 @@ def compute_child_caps(m: IrMod, env: Env, pnames: list[str], body: list[Node], 
         j = 0
         while j < len(caps):
             tys.append(env.get(caps[j]))
-            if name_in_list(caps[j], cells) < 0:
+            if idx_in_list(caps[j], cells) < 0:
                 cells.append(caps[j])
             j += 1
         f.child_names.append(gname)
@@ -187,7 +187,7 @@ def emit_cells(m: IrMod, f: IrFn) -> None:
         init: int = 0
         from_param: int = 0
         ps: int = fn_slot_find(f, nm)
-        if name_in_list(nm, f.pnames) >= 0 and ps >= 0:
+        if idx_in_list(nm, f.pnames) >= 0 and ps >= 0:
             init = e_load_slot(m, f, ps, ty)
             from_param = 1
         else:
@@ -267,7 +267,7 @@ def emit_nested_bind(m: IrMod, f: IrFn, n: Node, fidx: int, fty: str) -> None:
     if len(caps) > 0 and f.env_slot >= 0:
         unsup("nested def inside closure function")
     compile_fn(m, n, fn_find_at(m, nm, fidx), 1, caps, captys)
-    cellpos: int = name_in_list(nm, f.cell_names)
+    cellpos: int = idx_in_list(nm, f.cell_names)
     if cellpos >= 0 and len(caps) == 0:
         # 被捕获的嵌套函数名本身是外层 cell：绑定写 cell（不是 locals 槽）。
         fv0: int = e_func_addr(m, f, fidx, fty)
@@ -300,7 +300,7 @@ def emit_nested_bind(m: IrMod, f: IrFn, n: Node, fidx: int, fty: str) -> None:
         rc_dec(m, f, old2)
     i: int = 0
     while i < len(caps):
-        ci: int = name_in_list(caps[i], f.cell_names)
+        ci: int = idx_in_list(caps[i], f.cell_names)
         if ci < 0:
             unsup("closure capture of non-cell: " + caps[i])
         cty: str = f.cell_tys[ci]
@@ -317,7 +317,7 @@ def names_all_of(pn: list[str], hn: list[str]) -> list[str]:
         i += 1
     i = 0
     while i < len(hn):
-        if name_in_list(hn[i], out) < 0:
+        if idx_in_list(hn[i], out) < 0:
             out.append(hn[i])
         i += 1
     return out
@@ -331,7 +331,7 @@ def prealloc_param_cells(f: IrFn, pn: list[str]) -> None:
     # 形参被捕获：cell 槽紧跟形参槽之后（stage0 add_param 的 cell slot）。
     i: int = 0
     while i < len(f.cell_names):
-        if name_in_list(f.cell_names[i], pn) >= 0:
+        if idx_in_list(f.cell_names[i], pn) >= 0:
             f.cell_slots.append(fn_slot_new(f, "list[" + f.cell_tys[i] + "]"))
         else:
             f.cell_slots.append(-1)
@@ -341,7 +341,7 @@ def prealloc_param_cells(f: IrFn, pn: list[str]) -> None:
 def alloc_local_slot(env: Env, f: IrFn, nm: str) -> None:
     # 局部槽分配：cell 名用 list[原类型] 槽（并回填 cell_slots）。
     ty: str = env.get(nm)
-    ci2: int = name_in_list(nm, f.cell_names)
+    ci2: int = idx_in_list(nm, f.cell_names)
     if ci2 >= 0:
         ty = "list[" + f.cell_tys[ci2] + "]"
     s2: int = fn_slot_new(f, ty)
@@ -356,3 +356,93 @@ def alloc_env_slot(f: IrFn) -> None:
         f.env_slot = fn_slot_new(f, "unknown")
         f.borrow_slots.append(f.env_slot)
 
+
+def capture_read(m: IrMod, f: IrFn, nm: str) -> int:
+    # 名字读取：cell（本函数被捕获局部）/ env（本函数从外层捕获）→ vreg；否则 -1。
+    ci: int = idx_in_list(nm, f.cell_names)
+    if ci >= 0:
+        return cell_read(m, f, ci)
+    ci = idx_in_list(nm, f.caps)
+    if ci >= 0:
+        return env_read(m, f, ci)
+    return -1
+
+
+def capture_assign(m: IrMod, f: IrFn, nm: str, v: int, vty: str) -> int:
+    # 名字写入：cell/env 命中返回 1（已发射）；否则 0。
+    ci: int = idx_in_list(nm, f.cell_names)
+    if ci >= 0:
+        cell_write(m, f, ci, v, vty)
+        return 1
+    ci = idx_in_list(nm, f.caps)
+    if ci >= 0:
+        env_write(m, f, ci, v, vty)
+        return 1
+    return 0
+
+
+def closure_setup(m: IrMod, f: IrFn, n: Node, nested: int, fi: int,
+                  caps: list[str], captys: list[str]) -> None:
+    # 嵌套 def 的自引用（stage0 st_->self_def 口径）+ 捕获 env 登记 +
+    # 有捕获自递归闭包（stage0 把 self 放进 env[0]）fail-closed。
+    nm: str = m.fn_names[fi - 1]
+    if nested == 1:
+        f.self_name = nm
+        f.self_idx = m.fn_expected[fi - 1]
+        f.self_fty = ty_func(m.fn_params[fi - 1], m.fn_rets[fi - 1])
+    f.caps = caps
+    f.cap_tys = captys
+    if len(f.caps) > 0:
+        refs0: list[str] = []
+        cap_stmt_names_list(grp(n, "body:"), refs0)
+        if idx_in_list(nm, refs0) >= 0:
+            unsup("self-recursive closure with captures")
+
+
+def try_indirect_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
+                      cnm: str, fi: int) -> int:
+    # 需要按函数值间接调用的三种情形：同名多 def（没有单一已知目标）、被捕获的
+    # 函数值（cell/env 里的闭包）、有捕获的嵌套 def（调用点必须传闭包环境 r10）。
+    ind: int = 0
+    if fn_name_count(m, cnm) > 1:
+        ind = 1
+    if idx_in_list(cnm, f.cell_names) >= 0 or idx_in_list(cnm, f.caps) >= 0:
+        ind = 1
+    if ind == 0:
+        i: int = 0
+        while i < len(f.child_names):
+            if f.child_names[i] == cnm and len(f.child_cap_names[i]) > 0:
+                ind = 1
+            i += 1
+    if ind == 0:
+        return -2
+    amb: list[Node] = maybe_grp(n, "args:")
+    wamb: list[str] = m.fn_params[fi - 1]
+    if len(amb) != len(wamb):
+        unsup("call argument count mismatch: " + cnm)
+    cale: int = gen_expr(m, f, env, fn0)
+    avamb: list[int] = []
+    atamb: list[str] = []
+    i = 0
+    while i < len(amb):
+        atamb.append(expr_type(m, env, amb[i]))
+        avamb.append(gen_expr(m, f, env, amb[i]))
+        i += 1
+    i = 0
+    while i < len(amb):
+        avamb[i] = coerce(m, f, avamb[i], atamb[i], wamb[i])
+        i += 1
+    rtya: str = m.fn_rets[fi - 1]
+    resa: int = pymod_call_value(m, f, cale, avamb, rtya)
+    if is_heap(rtya):
+        rc_temp_push(m, f, resa)
+    return resa
+
+
+def hoist_add_name(nm: str, out: list[str]) -> None:
+    i: int = 0
+    while i < len(out):
+        if out[i] == nm:
+            return
+        i += 1
+    out.append(nm)

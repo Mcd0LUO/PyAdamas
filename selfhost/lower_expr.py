@@ -1074,13 +1074,10 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             # （stage0 lower_expr 的 st_->self_def 分支；不走局部槽/全局）。
             if nm == f.self_name:
                 return e_func_addr(m, f, f.self_idx, f.self_fty)
-            # R56 T-COV-2：被子孙捕获的局部名读 cell；从外层捕获的名字读 env。
-            ci_cell: int = name_in_list(nm, f.cell_names)
-            if ci_cell >= 0:
-                return cell_read(m, f, ci_cell)
-            ci_env: int = name_in_list(nm, f.caps)
-            if ci_env >= 0:
-                return env_read(m, f, ci_env)
+            # R56 T-COV-2：cell/env 读（lower_closure.capture_read）。
+            capv: int = capture_read(m, f, nm)
+            if capv >= 0:
+                return capv
             s: int = fn_slot_find(f, nm)
             if s >= 0:
                 return e_load_slot(m, f, s, f.slot_ty[s])

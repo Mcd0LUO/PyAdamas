@@ -491,7 +491,7 @@ def target_want_ty(m: IrMod, env: Env, f: IrFn, tg: Node) -> str:
     if tg.kind == "LEAF" and tg.head[0:5] == "Name(":
         nm: str = head_args(tg.head)
         # R56：cell 名的存储槽类型是 list[T]，赋值目标类型仍是原类型 T。
-        ci_cap: int = name_in_list(nm, f.cell_names)
+        ci_cap: int = idx_in_list(nm, f.cell_names)
         if ci_cap >= 0:
             return f.cell_tys[ci_cap]
         s: int = fn_slot_find(f, nm)
@@ -793,20 +793,8 @@ def compile_fn(m: IrMod, n: Node, fi: int, nested: int, caps: list[str], captys:
     nm: str = m.fn_names[fi - 1]
     fidx: int = m.fn_expected[fi - 1]
     f: IrFn = IrFn(fidx, nm + "_" + str(fidx), m.fn_rets[fi - 1])
-    if nested == 1:
-        # 嵌套 def 的自引用：stage0 st_->self_def 口径（func.addr 本函数下标）。
-        f.self_name = nm
-        f.self_idx = fidx
-        f.self_fty = ty_func(m.fn_params[fi - 1], m.fn_rets[fi - 1])
-    # R56 T-COV-2：本函数从外层捕获的名字（env）；env 槽最后分配、类型 unknown。
-    f.caps = caps
-    f.cap_tys = captys
-    if len(f.caps) > 0:
-        # 有捕获的自递归闭包（stage0 把 self 放进 env[0]）未建模：fail-closed。
-        refs0: list[str] = []
-        cap_stmt_names_list(grp(n, "body:"), refs0)
-        if name_in_list(nm, refs0) >= 0:
-            unsup("self-recursive closure with captures")
+    # R56 T-COV-2：自引用 / 捕获 env 登记 / 有捕获自递归 fail-closed。
+    closure_setup(m, f, n, nested, fi, caps, captys)
     m.funcs.append(f)
     fn_new_block(f, "entry")
     fn_switch(f, 0)
@@ -856,7 +844,7 @@ def compile_fn(m: IrMod, n: Node, fi: int, nested: int, caps: list[str], captys:
     i = 0
     while i < len(order):
         nm2: str = order[i]
-        if name_in_list(nm2, pn) < 0:
+        if idx_in_list(nm2, pn) < 0:
             alloc_local_slot(env, f, nm2)
         i += 1
     alloc_env_slot(f)
