@@ -302,6 +302,28 @@ def assign_target_ty(m: IrMod, env: Env, tg: Node) -> str:
 def gen_assign_to(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> None:
     if tg.kind == "BIN" and tg.head == "Subscript":
         bt0: str = expr_type(m, env, tg.kids[0])
+        if len(tg.kids) == 2 and is_slice_node(tg.kids[1]) == 1:
+            # stage0 expr_assign_target.cpp 的切片赋值：目标 list/tuple/unknown；
+            # RHS list/tuple/str/unknown（str 先 pa_str_to_list 转 list[str]）。
+            # 求值序：值（调用方已算）→ 基址 → 切片端点 → RHS 转换。
+            if (ty_is_list_ty(bt0) == 0 and ty_is_tuple_ty(bt0) == 0 and
+                    bt0 != "unknown"):
+                unsup("slice assign base " + bt0)
+            if (ty_is_list_ty(vty) == 0 and ty_is_tuple_ty(vty) == 0 and
+                    vty != IR_STR and vty != "unknown"):
+                unsup("cannot assign " + vty + " to a slice")
+            obj0: int = gen_expr(m, f, env, tg.kids[0])
+            sl0: Node = tg.kids[1]
+            st1: int = slice_bound(m, f, env, sl0, "lower:")
+            en1: int = slice_bound(m, f, env, sl0, "upper:")
+            sp1: int = slice_bound(m, f, env, sl0, "step:")
+            src0: int = v
+            if vty == IR_STR:
+                src0 = e_call_rt(m, f, "pa_str_to_list", "list[str]", [v])
+                rc_temp_push(m, f, src0)
+            e_call_rt_void(m, f, "pa_list_slice_assign",
+                           [obj0, st1, en1, sp1, src0])
+            return
         if ty_is_cls(bt0) == 1 or pymodcls_is_ty(bt0) == 1:
             # R52 cover1：类实例下标写 → __setitem__ vcall（stage0
             # expr_assign_target.cpp 的 TyKind::Class 分支）。求值序：值（调用方
@@ -537,60 +559,6 @@ def aug_bin_kind(op: str) -> str:
         return "shr"
     unsup("augassign op " + op)
     return ""
-
-def del_target_name(m: IrMod, f: IrFn, nm: str) -> None:
-    # stage0 delete_target(Name)：先 load 旧值 → store 0 → 堆类型 rc_dec 旧值。
-    s: int = fn_slot_find(f, nm)
-    if s >= 0:
-        ty: str = f.slot_ty[s]
-        old: int = e_load_slot(m, f, s, ty)
-        z0: int = e_const_int(m, f, 0)
-        e_store_slot(m, f, s, z0)
-        if is_heap(ty) == True:
-            rc_dec(m, f, old)
-        return
-    gi: int = gfind(m, nm)
-    if gi < 0:
-        unsup("del of unknown name " + nm)
-    gty: str = m.globals_t[gi]
-    oldg: int = e_load_global(m, f, gi, gty)
-    zg: int = e_const_int(m, f, 0)
-    e_store_global_raw(m, f, gi, zg)
-    if is_heap(gty) == True:
-        rc_dec(m, f, oldg)
-
-def gen_delete(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
-    # del 目标：只建模名字（全局/局部槽）；下标/属性删除仍 fail-closed。
-    i: int = 0
-    while i < len(n.kids):
-        tg: Node = n.kids[i]
-        if tg.kind == "LEAF" and tg.head[0:5] == "Name(":
-            del_target_name(m, f, head_args(tg.head))
-        elif tg.kind == "BIN" and tg.head == "Subscript":
-            # R60：del d[k]（stage0 delete_target(Subscript) 的 dict 分支：
-            # 先求值基址、再求值键并按 dict 键类型 coerce，最后 pa_dict_remove）。
-            bt: str = expr_type(m, env, tg.kids[0])
-            if ty_is_dict_ty(bt) == 0:
-                unsup("del target")
-            kty: str = dict_key_ty(bt)
-            obj: int = gen_expr(m, f, env, tg.kids[0])
-            kt_s: str = expr_type(m, env, tg.kids[1])
-            idx: int = gen_expr(m, f, env, tg.kids[1])
-            idx = coerce(m, f, idx, kt_s, kty)
-            z0: int = e_const_int(m, f, 0)
-            e_call_rt_void(m, f, "pa_dict_remove", [obj, idx, z0])
-        elif tg.kind == "SEQ" and (tg.head == "Tuple" or tg.head == "List"):
-            j: int = 0
-            while j < len(tg.kids):
-                kt: Node = tg.kids[j]
-                if kt.kind == "LEAF" and kt.head[0:5] == "Name(":
-                    del_target_name(m, f, head_args(kt.head))
-                else:
-                    unsup("del target")
-                j += 1
-        else:
-            unsup("del target")
-        i += 1
 
 def aug_bin_sym(op: str) -> str:
     return op[0:len(op) - 1]

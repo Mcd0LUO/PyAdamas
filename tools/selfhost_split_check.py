@@ -367,7 +367,10 @@ POST_SPLIT_EDITS = {
                "（star_args_forward）",
                "R69 T-COV B02: unknown 值域值面 —— sup_ty 联合签名面 + ann_union_join（数值塔折叠）+ isinstance 静态折叠/类目标运行期探针 + isinstance 流敏感窄化（narrow_isinstance）+ walrus（NamedExpr/gen_namedexpr）+ unknown 接收者属性读（pa_dyn_get_attr）+ coerce/print/own_kind/store_global 的联合域归类 + dict[float] 键注解/字面量；入口签名面既有 IR 逐字节口径不变（canonical 572/572）",
                "R70 M4 vreg_nonneg 交接：IrFn.vnn（fn_def/alloc 维护）+ lower_base_a NN 池（lower_meta_pools_fill）+ lower_nn_of_body（stage0 nonneg_of 文本面复刻）；-O0 产物逐字节不变，M4 566->567",
-               "7bf3b0e8d3f51619"),
+               "R70 B22: del 下标/切片删除 + 切片赋值（lower_stmt.py 的 del_target_name/"
+               "gen_delete 移入 lower_stmt_z.py 保行限；del/gen_assign_to 新增 list 下标/"
+               "切片分支，pa_list_del_index/pa_list_slice_del/pa_list_slice_assign）",
+               "0094549d48a10d39"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -547,7 +550,10 @@ POST_SPLIT_EDITS = {
                "R69 M4 向量化最小子集：新增 asm_o2_vec.py 段（stage0 backend/vect 模板 A 的 SSE2/AVX2/AVX-512 三段发射复刻；asm_func.emit_block 块首分派 o2_vec_try；-O0 零调用）",
                "R69 T-COV B02: unknown 值域值面 —— 显式联合类型签名面（sup_ty/ann_union_join/type 文本）+ isinstance 窄化（narrow_isinstance/namedexpr）与 unknown 静态类型的 isinstance 运行期探针（pa_is_str/pa_is_seq/pa_is_dict/pa_is_complex/pa_any_is_float 注册为 GENERIC_RTS）+ unknown 接收者属性读 pa_dyn_get_attr（asm_analysis.ty_class/ty_maybe_pointer 把联合类型按 unknown 帧分类；corpus accepted 406->415，canonical 572/572 逐字节不变）",
                "R70 M4 vreg_nonneg 交接：新增 asm_nn.py 段（lower NN 池 + inline INL_NN 稀疏表 + -O2 div-const 判据覆盖；nn 文本重算从 asm_analysis 移入 asm_nn.py 保行限；-O0 零调用、canonical 产物逐字节不变），M4 566->567",
-               "1c5062924c0a0f27"),
+               "R70 B22: GENERIC_RTS 注册 pa_list_slice_del/pa_list_slice_assign"
+               "（stage0 RtFn::ListSliceDel/ListSliceAssign，普通 ABI；lower 侧 del 切片/"
+               "切片赋值发射，IR/asm 契约）",
+               "156df11e9719f3ef"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

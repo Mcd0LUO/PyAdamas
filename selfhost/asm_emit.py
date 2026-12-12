@@ -409,7 +409,7 @@ GENERIC_RTS += ["pa_zip2_list", "pa_zip_star", "pa_minmax_by_keys",
                 # R60 B13：enumerate 物化（list[tuple[int,E]]，普通 ABI）。
                 "pa_enumerate_list", "pa_enumerate_list_start",
                 # R60 cov-loop：3+ 参 zip / reversed / dict 下标 del 入口。
-                "pa_zipn_list", "pa_list_reversed", "pa_dict_remove"]
+                "pa_zipn_list", "pa_list_reversed", "pa_dict_remove", "pa_list_slice_del", "pa_list_slice_assign"]  # R70 B22：list 切片删/赋
 
 # R59 T-COV cov-unk：unknown 域的运行时入口（stage0 RtFn::AnyLen/ListIndex/
 # ListContains 普通 ABI：整型/指针实参按序进 %rdi..，返回值 %rax）。
