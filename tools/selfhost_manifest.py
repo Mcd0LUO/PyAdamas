@@ -35,6 +35,9 @@ GROUPS = collections.OrderedDict([
               "lower_op_method.py",
               "lower_call.py", "lower_call2.py", "lower_fill.py", "lower_stmt.py", "lower_raise.py",
               "lower_stmt2.py",
+              # R57 T-COV covinf：缺注解形参/返回的窄推断（调用点证据 + return 表达式，
+              # fail-closed；lower_module_ir 在 precompute 之后调用）。
+              "lower_infer.py",
               # R52 cover1：for 迭代续接面（类 __iter__ 返回 generator/list/unknown）、
               # unknown 可迭代 AnyIterList、list(类生成器) 物化、类 __getitem__ 下标、
               # 模块接口前向引用字符串注解。纯新增段，顺序无依赖。

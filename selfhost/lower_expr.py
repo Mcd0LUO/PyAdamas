@@ -219,8 +219,9 @@ def prescan_classes(body: list[Node]) -> None:
                         pt.append(cls_ann_ty(a.ann, "param " + ci.name + "." +
                                              mn + "." + pn[k]))
                     k += 1
-                rt: str = ret_ty(b)
-                if rt != IR_NONE and sup_ty(rt) == 0:
+                # R57 T-COV covinf：未注解方法返回留 ""（推断期回填）。
+                rt: str = inf_ret_or_empty(b)
+                if rt != "" and sup_ty(rt) == 0:
                     unsup("method return type " + rt + " (" + ci.name + "." + mn + ")")
                 ci.methods.append(mn)
                 ci.method_defs.append(b)

@@ -51,7 +51,7 @@ GROUPS = [
     ("lower", "72e5bb81", "lower.py",
      ["lower_base.py", "lower_expr.py", "lower_stmt.py"],
      [
-      "lower_base.py", "lower_ir.py", "lower_decl.py", "lower_import.py", "lower_native.py", "lower_pymod.py", "lower_pymodcls.py", "lower_expr.py", "lower_expr2.py", "lower_op.py", "lower_print.py", "lower_op_method.py", "lower_call.py", "lower_call2.py", "lower_fill.py", "lower_stmt.py", "lower_raise.py", "lower_stmt2.py", "lower_for_cls.py", "lower_with.py", "lower_mod.py", "lower_mod2.py", "lower_closure.py"]),
+      "lower_base.py", "lower_ir.py", "lower_decl.py", "lower_import.py", "lower_native.py", "lower_pymod.py", "lower_pymodcls.py", "lower_expr.py", "lower_expr2.py", "lower_op.py", "lower_print.py", "lower_op_method.py", "lower_call.py", "lower_call2.py", "lower_fill.py", "lower_stmt.py", "lower_raise.py", "lower_stmt2.py", "lower_infer.py", "lower_for_cls.py", "lower_with.py", "lower_mod.py", "lower_mod2.py", "lower_closure.py"]),
     ("pa_compiler", "72e5bb81", "pa_compiler.py", None,
      ["pc_base.py", "pc_native.py", "pa_compiler.py"]),
 ]
@@ -107,8 +107,11 @@ POST_SPLIT_EDITS = {
                "编译顺序 DFS 预计算、嵌套 def 局部 func 槽绑定、函数体内自引用 func.addr、"
                "同名 def 跨作用域/分支的间接调用口径；cell 创建/读写、env 槽、func.code + "
                "pa_closure_new 闭包构造、捕获名字典序 env 顺序；Node 对象不比较，嵌套 def 捕获"
-               "表按语句序游标对应——pa 子集不允许类实例比较，自举编译自身必须避开）",
-               "6601f070de80466a"),
+               "表按语句序游标对应——pa 子集不允许类实例比较，自举编译自身必须避开）；"
+               "R57 T-COV covinf: 新增 lower_infer.py 段（缺注解形参/返回的窄推断："
+               "调用点实参证据 + return 表达式 join + 方法未引用形参→unknown，"
+               "fail-closed；precompute 的缺注解类型检查推迟到推断收尾）",
+               "b27f857133c5581a"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module

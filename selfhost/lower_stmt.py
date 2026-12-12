@@ -164,7 +164,8 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
     elif k == "FUNCDEF":
         # R56 T-COV-2：嵌套 def 的局部类型 = func(形参) -> 返回；槽在 hoist 里
         # 已登记，这里补环境类型（stage0 typecheck 的 FuncInfo 全域）。
-        env.set(head_args(st.head), ty_func(arg_pos_types(st), ret_ty(st)))
+        # R57 T-COV covinf：形参/返回取 precompute 表（缺注解已由推断回填）。
+        env.set(head_args(st.head), nested_def_fty(m, st))
     elif k == "TRY":
         infer_stmts(m, env, grp(st, "body:"))
         gi: int = 0

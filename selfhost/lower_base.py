@@ -679,6 +679,13 @@ class IrMod:
         self.fn_params: list[list[str]] = []
         self.fn_rets: list[str] = []
         self.fn_expected: list[int] = []  # 顶层函数名 -> 预期函数下标（类插入方法后仍确定）
+        # R57 T-COV covinf：缺注解推断用的函数 AST 节点表（与 fn_names 同序）。
+        self.fn_nodes: list[Node] = []
+        # 推断阶段需要模块语句列表（调用点证据扫描的根作用域）。
+        self.mod_body: list[Node] = []
+        # 每个函数 def 的行号（与 fn_names 同序）：嵌套 def 的定位键（(名字, 行)
+        # 唯一，避免同作用域重名/推断顺序早于编译顺序时的下标错配）。
+        self.fn_lines: list[int] = []
         # 表达式行号口径（stage0 lower_expr 的 cur_line_ = e.line）：单行语句里
         # 外层表达式节点行号恒为语句行；f-string 内嵌表达式在子解析器里从 1 起。
         self.expr_line: int = 0

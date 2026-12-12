@@ -1103,11 +1103,13 @@ def arg_pos_params(n: Node) -> list[str]:
 
 
 def arg_pos_types(n: Node) -> list[str]:
+    # R57 T-COV covinf：缺注解记 ""（推断期回填；旧路径收到 "" 时由调用方
+    # fail-closed）。已注解形态照旧 ann_ty（未建模形态抛错）。
     tys: list[str] = []
     i: int = 0
     while i < len(n.args_info):
         a: ArgRec = n.args_info[i]
         if a.kind == "posonly" or a.kind == "arg":
-            tys.append(ann_ty(a.ann))
+            tys.append(inf_ann_safe(a.ann))
         i += 1
     return tys

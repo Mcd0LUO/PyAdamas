@@ -66,12 +66,17 @@ def precompute_stmts(m: IrMod, stmts: list[Node], top: int) -> None:
             ptypes: list[str] = arg_pos_types(st)
             if len(names) != len(ptypes):
                 unsup("parameter annotation count mismatch: " + nm)
-            _check_func_body(st)
+            # R57 T-COV covinf：缺注解留 ""（由 infer_missing_annot 回填，
+            # infer_validate fail-closed）；结构检查（默认值/async/装饰器）仍在此
+            # 立即执行，类型面检查推迟到推断收尾。
+            _check_func_stream(st)
             m.fn_names.append(nm)
             m.fn_params.append(ptypes)
-            m.fn_rets.append(ret_ty(st))
+            m.fn_rets.append(inf_ret_or_empty(st))
             m.fn_expected.append(m.fn_scan_count)
             m.fn_scan_count += 1
+            m.fn_nodes.append(st)
+            m.fn_lines.append(st.line)
             # 嵌套 def：先序递归（stage0 在函数体里降级到 def 时编译它）。
             precompute_stmts(m, grp(st, "body:"), 0)
         elif k == "IF":
@@ -355,24 +360,30 @@ def fill_bare_list_holes(m: IrMod, body: list[Node]) -> None:
         rnd += 1
 
 
-def _check_func_body(n: Node) -> None:
-    # 只接受「形参全 int/bool、返回 int/None、无装饰器、非 async、无默认值」的函数。
+def _check_func_stream(n: Node) -> None:
+    # R57 T-COV covinf：precompute 期的结构检查（默认值/async/装饰器）保留；
+    # 形参/返回的类型支持面检查推迟到 infer_validate（缺注解要等推断回填）。
     if len(n.defaults) > 0 or len(n.kw_defaults) > 0:
         unsup("default parameter value")
     if n.head.find(" async") >= 0:
         unsup("async function")
     if len(n.dec_exprs) > 0:
         unsup("decorator")
+
+
+def _check_func_body(n: Node) -> None:
+    # 兼容旧调用点：结构 + 已注解部分的类型面（缺注解跳过，交给 infer_validate）。
+    _check_func_stream(n)
     i: int = 0
     while i < len(n.args_info):
         a: ArgRec = n.args_info[i]
         if a.kind == "posonly" or a.kind == "arg":
-            t: str = ann_ty(a.ann)
-            if sup_ty(t) == 0:
+            t: str = inf_ann_safe(a.ann)
+            if t != "" and sup_ty(t) == 0:
                 unsup("non-int parameter type " + t)
         i += 1
-    r: str = ret_ty(n)
-    if sup_ty(r) == 0:
+    r: str = inf_ret_or_empty(n)
+    if r != "" and sup_ty(r) == 0:
         unsup("non-int return type " + r)
 
 
@@ -425,6 +436,9 @@ def cls_used_as_base(ns: list[Node], cname: str) -> int:
 
 
 def cls_ann_ty(n: Node, ctx: str) -> str:
+    # R57 T-COV covinf：缺注解记 ""（方法形参推断期回填，infer_validate 兜底）。
+    if n.kind == "":
+        return ""
     t: str = ann_ty(n)
     if sup_ty(t) == 0:
         # R46 b02ann：错误文本保持 "annotation " 前缀（桶归因与 ann_ty 同口径），
