@@ -553,6 +553,11 @@ def emit_block(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> None:
         # 4) R61 M4：单次使用生产者结果留在 %rax / %xmm1（stage0 -O2 的
         # 相邻融合；判据见 asm_o2.py 的 fuse_* 与 backend/fuse.cpp）。
         fuse_code: int = o2_fuse_plan(st, m, f, b, i, fused_slot)
+        # R64 M4：ord(s[i]) 融合（stage0 backend/inline_containers.cpp
+        # try_fuse_ord_index；两条 IR 指令 → 一条快路径，i += 2）。
+        if fuse_code == 0 and o2_ord_fuse(st, f, b, i) == 1:
+            i += 2
+            continue
         set_loc(st, f, ins.line)
         comment(st, ins.text)
         o_start: int = len(st.out)

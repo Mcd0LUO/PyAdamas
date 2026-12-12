@@ -433,7 +433,9 @@ POST_SPLIT_EDITS = {
              "asm_emit_alu 的 convert/un/bin 分派接线",
              "R63 B02: Optional[T] 槽/字段堆位按内层 T（asm_analysis.ty_class、"
              "asm_func.field_heap_of 剥 Optional）+ typing 注解别名类型文本按堆值口径",
-             "48cc3cc2a9288443"),
+             "R64 M4: ord(s[i]) 融合（asm_o2_idx.o2_ord_fuse = stage0 "
+             "inline_containers.cpp try_fuse_ord_index；-O2 门控，-O0 零调用）",
+             "8790ad00bcd585d5"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环
