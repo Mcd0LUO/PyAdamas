@@ -574,6 +574,16 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             rt: str = expr_type(m, env, n.kids[1])
             if op == "+" and lt == IR_STR and rt == IR_STR:
                 return IR_STR
+            # R60 cov-eq：str/bytes 的 % 格式化（stage0 lower_percent_format）
+            # 结果类型 = 左侧字符串类型。
+            # 但右侧是 unknown/None/Optional 时 stage0 typecheck 在更早的
+            # 「未知域」分支就返回 t_unknown（operators.cpp 早退），此处同口径。
+            if op == "%" and (lt == IR_STR or lt == "bytes"):
+                if rt == "unknown" or rt == IR_NONE or rt == "":
+                    return "unknown"
+                if len(rt) > 7 and rt[len(rt) - 7:len(rt)] == " | None":
+                    return "unknown"
+                return lt
             nbp: str = natcls_binop_ret(op, lt, rt)
             if nbp != "":
                 return nbp

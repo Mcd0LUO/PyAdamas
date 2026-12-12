@@ -1,0 +1,701 @@
+# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
+# 本文件：lower_op_eq.py —— R60 cov-eq：容器/dunder 相等（list/dict/tuple/set/range 的 ==/!=、
+#   __eq__/__ne__/__lt__ 等 dunder、元素链描述符）与 str/bytes % 格式化、str.format 最小建模
+#   （R60 从 lower_op.py 切出，保持每段 <=1200 行）。
+# 顺序契约：lower_expr.py → lower_op.py → lower_op_eq.py → lower_print.py → lower_op_method.py → lower_call.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
+# ── R43-SPLIT-HEADER 结束 ──
+def ty_is_set_ty(t: str) -> int:
+    if t == "set":
+        return 1
+    if len(t) > 4 and t[0:4] == "set[" and t[len(t) - 1] == "]":
+        return 1
+    return 0
+
+
+def ty_is_range_ty(t: str) -> int:
+    if t == "range":
+        return 1
+    if len(t) > 6 and t[0:6] == "range[" and t[len(t) - 1] == "]":
+        return 1
+    return 0
+
+
+def ty_is_seq_ty(t: str) -> int:
+    if ty_is_list_ty(t) == 1 or ty_is_tuple_ty(t) == 1:
+        return 1
+    return 0
+
+
+def fixed_int_ty(t: str) -> int:
+    # stage0 is_int_kind：定宽整数（i8..u32）与 int 同链（'i'）。
+    if t == "i8" or t == "i16" or t == "i32" or t == "u8":
+        return 1
+    if t == "u16" or t == "u32" or t == "u64":
+        return 1
+    return 0
+
+
+def chain_key_kind(t: str) -> int:
+    # stage0 Lowerer::key_kind：0 int/bool/None/定宽整数；1 str；2 float；
+    # 4 big；3 其它（按机器字比较）。
+    if t == IR_INT or t == IR_BOOL or t == IR_NONE:
+        return 0
+    if fixed_int_ty(t) == 1:
+        return 0
+    if t == IR_STR:
+        return 1
+    if t == IR_FLOAT:
+        return 2
+    if t == "big":
+        return 4
+    return 3
+
+
+def tuple_is_variadic(t: str) -> int:
+    es: list[str] = tuple_elem_tys(t)
+    if len(es) > 0 and es[len(es) - 1] == "...":
+        return 1
+    return 0
+
+
+def elem_chain(t: str) -> str:
+    # stage0 expr_ops_eq 的 append_elem_chain：容器元素链（每层一个字符）。
+    #   i=int/bool/None/定宽整数；s=str；f=float；b=big；l=子 list/tuple；
+    #   d=子 dict；t=子 set；x=unknown/其它。
+    et: str = "unknown"
+    if ty_is_list_ty(t) == 1:
+        et = list_inner_ty(t)
+    elif ty_is_tuple_ty(t) == 1:
+        es: list[str] = tuple_elem_tys(t)
+        if len(es) > 0:
+            et = es[0]
+        # stage0：定长异构元组（!variadic 且 >1 元素）各元素 key_kind 不一致
+        # 时没法用一种方式比，元素类型退 unknown（'x'）。
+        if len(es) > 1 and tuple_is_variadic(t) == 0:
+            k0: int = chain_key_kind(es[0])
+            j: int = 1
+            while j < len(es):
+                if chain_key_kind(es[j]) != k0:
+                    et = "unknown"
+                    break
+                j += 1
+    elif ty_is_dict_ty(t) == 1:
+        et = dict_val_ty(t)
+    if ty_is_list_ty(et) == 1 or ty_is_tuple_ty(et) == 1:
+        return "l" + elem_chain(et)
+    if ty_is_dict_ty(et) == 1:
+        return "d" + elem_chain(et)
+    if ty_is_set_ty(et) == 1:
+        return "t" + elem_chain(et)
+    kk: int = chain_key_kind(et)
+    if kk == 0:
+        return "i"
+    if kk == 1:
+        return "s"
+    if kk == 2:
+        return "f"
+    if kk == 4:
+        return "b"
+    return "x"
+
+def chain_all_x(c: str) -> int:
+    if len(c) == 0:
+        return 0
+    i: int = 0
+    while i < len(c):
+        if c[i] != "x":
+            return 0
+        i += 1
+    return 1
+
+
+def container_eq_chain(lt: str, rt: str) -> str:
+    # stage0 lower_container_eq 的元素链合并：链相同直接用；不同时一侧全 x
+    # （信息缺失）→ 两边都降级成 x；真冲突 → 返回空串（调用方退回通用 Cmp）。
+    lc: str = elem_chain(lt)
+    rc: str = elem_chain(rt)
+    if lc == rc:
+        return lc
+    if chain_all_x(lc) == 1 and chain_all_x(rc) == 1:
+        return ""
+    if chain_all_x(lc) == 1 or chain_all_x(rc) == 1:
+        return "x"
+    return ""
+
+
+
+def cls_assignable_ty(pt: str, at: str) -> int:
+    # stage0 assignable(pt, at)：同类或子类（at 的基类链上能找到 pt）。
+    if pt == at:
+        return 1
+    ci: int = cls_find(at)
+    if ci < 0:
+        return 0
+    k: int = CLASSES[ci].base_cid
+    while k >= 0:
+        if CLASSES[k].name == pt:
+            return 1
+        k = CLASSES[k].base_cid
+    return 0
+
+
+def dunder_ok(ci: Cls, mi: int, aty: str) -> int:
+    # stage0 dunder_call 的可用性判据：实参恰好 1 个（+self）、返回类型精确
+    # bool、形参是具体类时实参必须可赋值（unknown 放行，由用户保证）。
+    if len(ci.lk_ptys[mi]) != 2:
+        return 0
+    if ci.lk_rets[mi] != IR_BOOL:
+        return 0
+    pt: str = ci.lk_ptys[mi][1]
+    if cls_find(pt) < 0:
+        return 1
+    if aty == "unknown" or aty == "":
+        return 1
+    return cls_assignable_ty(pt, aty)
+
+
+def emit_dunder_vcall(m: IrMod, f: IrFn, ci: Cls, mi: int, recv: int,
+                      other: int, aty: str) -> int:
+    # stage0 dunder_call 的 -O0 形态：实参按形参类型 coerce 后发 vcall
+    # （dunder 不做静态去虚化）。
+    av: int = coerce(m, f, other, aty, ci.lk_ptys[mi][1])
+    return e_vcall(m, f, ci.lk_slots[mi], ci.lk_rets[mi], [recv, av])
+
+
+def dunder_eq_step(m: IrMod, f: IrFn, ci: Cls, recv: int, other: int,
+                   aty: str, ne: int) -> int:
+    # stage0 lower_dunder_eq 的 one()：!= 先试 __ne__，退 __eq__ + un.not。
+    # 返回 -1 = 该类没有可用的 dunder。
+    if ne == 1:
+        mn: int = cls_lk_find(ci, "__ne__")
+        if mn >= 0 and dunder_ok(ci, mn, aty) == 1:
+            return emit_dunder_vcall(m, f, ci, mn, recv, other, aty)
+    me: int = cls_lk_find(ci, "__eq__")
+    if me < 0 or dunder_ok(ci, me, aty) == 0:
+        return -1
+    r: int = emit_dunder_vcall(m, f, ci, me, recv, other, aty)
+    if ne == 1:
+        return e_un_not(m, f, r)
+    return r
+
+
+def gen_dunder_eq_v(m: IrMod, f: IrFn, lt: str, rt: str, va: int, vb: int,
+                    ne: int) -> int:
+    # stage0：先左后右（左边类没有可用 __eq__ 时右边的实现仍可接收它）。
+    lci: int = cls_find(lt)
+    rci: int = cls_find(rt)
+    if lci >= 0 and CLASSES[lci].is_exc == 0:
+        r1: int = dunder_eq_step(m, f, CLASSES[lci], va, vb, rt, ne)
+        if r1 >= 0:
+            return r1
+    if rci >= 0 and CLASSES[rci].is_exc == 0:
+        r2: int = dunder_eq_step(m, f, CLASSES[rci], vb, va, lt, ne)
+        if r2 >= 0:
+            return r2
+    return -1
+
+
+def gen_dunder_cmp(m: IrMod, f: IrFn, env: Env, n: Node, kind: str) -> int:
+    # stage0 lower_dunder_cmp：__lt__/__le__/__gt__/__ge__（含右操作数镜像）。
+    lt: str = expr_type(m, env, n.kids[0])
+    rt: str = expr_type(m, env, n.kids[1])
+    lci: int = cls_find(lt)
+    rci: int = cls_find(rt)
+    if lci < 0 and rci < 0:
+        return -1
+    fwd: str = ""
+    rev: str = ""
+    if kind == "lt":
+        fwd = "__lt__"
+        rev = "__gt__"
+    elif kind == "le":
+        fwd = "__le__"
+        rev = "__ge__"
+    elif kind == "gt":
+        fwd = "__gt__"
+        rev = "__lt__"
+    else:
+        fwd = "__ge__"
+        rev = "__le__"
+    if lci >= 0 and CLASSES[lci].is_exc == 0:
+        mi: int = cls_lk_find(CLASSES[lci], fwd)
+        if mi >= 0 and dunder_ok(CLASSES[lci], mi, rt) == 1:
+            va: int = gen_expr(m, f, env, n.kids[0])
+            vb: int = gen_expr(m, f, env, n.kids[1])
+            return emit_dunder_vcall(m, f, CLASSES[lci], mi, va, vb, rt)
+    if rci >= 0 and CLASSES[rci].is_exc == 0:
+        mi2: int = cls_lk_find(CLASSES[rci], rev)
+        if mi2 >= 0 and dunder_ok(CLASSES[rci], mi2, lt) == 1:
+            va2: int = gen_expr(m, f, env, n.kids[0])
+            vb2: int = gen_expr(m, f, env, n.kids[1])
+            return emit_dunder_vcall(m, f, CLASSES[rci], mi2, vb2, va2, lt)
+    return -1
+
+
+def gen_container_eq_v(m: IrMod, f: IrFn, lt: str, rt: str, va: int, vb: int,
+                      ne: int) -> int:
+    # stage0 lower_container_eq：两 list/tuple（跨类恒不等）、两 dict、两 set、
+    # 两 range。返回 -1 = 该分支不适用（调用方继续按 stage0 顺序往下走）。
+    ls: int = ty_is_seq_ty(lt)
+    rs: int = ty_is_seq_ty(rt)
+    if ls == 1 and rs == 1:
+        l_list: int = ty_is_list_ty(lt)
+        r_list: int = ty_is_list_ty(rt)
+        if l_list != r_list:
+            # CPython：list 与 tuple 永不相等；静态类型已确定，给常量。
+            c0: int = e_const_bool(m, f, 0)
+            if ne == 1:
+                return e_un_not(m, f, c0)
+            return c0
+        ch: str = container_eq_chain(lt, rt)
+        if ch == "":
+            return -1
+        cs: int = e_const_str(m, f, intern_str(m, ch))
+        rv: int = e_call_rt(m, f, "pa_list_eq", IR_BOOL, [va, vb, cs])
+        if ne == 1:
+            return e_un_not(m, f, rv)
+        return rv
+    if ty_is_dict_ty(lt) == 1 and ty_is_dict_ty(rt) == 1:
+        ch2: str = container_eq_chain(lt, rt)
+        if ch2 == "":
+            return -1
+        cs2: int = e_const_str(m, f, intern_str(m, ch2))
+        rv2: int = e_call_rt(m, f, "pa_dict_eq", IR_BOOL, [va, vb, cs2])
+        if ne == 1:
+            return e_un_not(m, f, rv2)
+        return rv2
+    if ty_is_set_ty(lt) == 1 and ty_is_set_ty(rt) == 1:
+        rv3: int = e_call_rt(m, f, "pa_set_eq", IR_BOOL, [va, vb])
+        if ne == 1:
+            return e_un_not(m, f, rv3)
+        return rv3
+    if ty_is_range_ty(lt) == 1 and ty_is_range_ty(rt) == 1:
+        rv4: int = e_call_rt(m, f, "pa_range_eq", IR_BOOL, [va, vb])
+        if ne == 1:
+            return e_un_not(m, f, rv4)
+        return rv4
+    return -1
+
+
+def opt_str_ty(t: str) -> int:
+    # Optional[str]/Optional[bytes]（selfhost 的类型文本 "T | None"）。
+    if len(t) > 7 and t[len(t) - 7:len(t)] == " | None":
+        b: str = t[0:len(t) - 7]
+        if b == IR_STR or b == "bytes":
+            return 1
+    return 0
+
+
+def gen_str_cross_eq_v(m: IrMod, f: IrFn, lt: str, rt: str, va: int, vb: int,
+                       kind: str, ne: int) -> int:
+    # stage0 的 str/bytes 与其它类型 ==/!= 规则（CPython 口径）：
+    #   str vs bytes 恒不等；str/bytes vs 非字符串域恒不等；
+    #   Optional[str] 与 str 走 pa_str_eq_unknown（NULL/非串安全）。
+    l_str: int = 0
+    l_bytes: int = 0
+    r_str: int = 0
+    r_bytes: int = 0
+    if lt == IR_STR:
+        l_str = 1
+    if lt == "bytes":
+        l_bytes = 1
+    if rt == IR_STR:
+        r_str = 1
+    if rt == "bytes":
+        r_bytes = 1
+    if (l_str == 1 and r_bytes == 1) or (l_bytes == 1 and r_str == 1):
+        return e_const_bool(m, f, ne)
+    l_like: int = 0
+    r_like: int = 0
+    if l_str == 1 or l_bytes == 1:
+        l_like = 1
+    if r_str == 1 or r_bytes == 1:
+        r_like = 1
+    l_opt: int = opt_str_ty(lt)
+    r_opt: int = opt_str_ty(rt)
+    if l_like == 1 and r_opt == 1:
+        rv: int = e_call_rt(m, f, "pa_str_eq_unknown", IR_BOOL, [vb, va])
+        if ne == 1:
+            return e_un_not(m, f, rv)
+        return rv
+    if l_opt == 1 and r_like == 1:
+        rv2: int = e_call_rt(m, f, "pa_str_eq_unknown", IR_BOOL, [va, vb])
+        if ne == 1:
+            return e_un_not(m, f, rv2)
+        return rv2
+    maybe_l: int = 0
+    maybe_r: int = 0
+    if lt == "" or lt == "unknown" or l_like == 1 or l_opt == 1:
+        maybe_l = 1
+    if rt == "" or rt == "unknown" or r_like == 1 or r_opt == 1:
+        maybe_r = 1
+    if (l_like == 1 and maybe_r == 0) or (r_like == 1 and maybe_l == 0):
+        return e_const_bool(m, f, ne)
+    if l_like == 1 and r_like == 1:
+        # 两侧都是同类字符串：落到 stage0 最后的通用 Cmp（后端按 str/bytes
+        # 静态类型发 pa_str_eq/pa_bytes_eq）。
+        return e_cmp(m, f, kind, va, vb)
+    return -1
+
+
+def gen_eq_ne(m: IrMod, f: IrFn, env: Env, n: Node, kind: str) -> int:
+    # stage0 compare_ops lower_cmp_single 的 ==/!= 分派序：
+    #   big →（先左后右求值）→ dunder __eq__/__ne__ → 容器逐元素 →
+    #   str/bytes 跨类型规则 → unknown 域 → 数值域 → 通用 Cmp。
+    lt: str = expr_type(m, env, n.kids[0])
+    rt: str = expr_type(m, env, n.kids[1])
+    ne: int = 0
+    if kind == "ne":
+        ne = 1
+    if lt == "big" or rt == "big":
+        return gen_big_compare(m, f, env, n, kind, lt, rt)
+    va: int = gen_expr(m, f, env, n.kids[0])
+    vb: int = gen_expr(m, f, env, n.kids[1])
+    dv: int = gen_dunder_eq_v(m, f, lt, rt, va, vb, ne)
+    if dv >= 0:
+        return dv
+    cv: int = gen_container_eq_v(m, f, lt, rt, va, vb, ne)
+    if cv >= 0:
+        return cv
+    sv: int = gen_str_cross_eq_v(m, f, lt, rt, va, vb, kind, ne)
+    if sv >= 0:
+        return sv
+    if lt == "unknown" or rt == "unknown":
+        cop: int = any_cmp_code(kind)
+        c1: int = e_const_int(m, f, cop)
+        cdl: int = e_const_int(m, f, any_desc_of(lt))
+        cdr: int = e_const_int(m, f, any_desc_of(rt))
+        return e_call_rt(m, f, "pa_any_cmp", IR_BOOL, [c1, va, vb, cdl, cdr])
+    if is_num_ty(lt) == 1 and is_num_ty(rt) == 1:
+        cty: str = IR_INT
+        if is_fp_ty_l(lt) == 1 or is_fp_ty_l(rt) == 1:
+            cty = IR_FLOAT
+        if lt == "u64" or rt == "u64":
+            if lt != "u64" or rt != "u64":
+                unsup("mixed u64/int comparison")
+            cty = "u64"
+        a: int = coerce(m, f, va, lt, cty)
+        b: int = coerce(m, f, vb, rt, cty)
+        return e_cmp(m, f, kind, a, b)
+    # stage0 兜底：非数值域（类实例/None/容器链冲突/函数值…）走通用 Cmp，
+    # 由后端按操作数静态类型选指令。
+    return e_cmp(m, f, kind, va, vb)
+
+
+def percent_desc_char(t: str) -> str:
+    # stage0 lower_percent_format 的元素描述符：u64→'u'；定宽/int→'i'；
+    # bool→'b'；float→'f'；str/bytes→'s'；None→'n'；big→'B'；其它→'x'。
+    if t == "u64":
+        return "u"
+    if t == IR_INT or fixed_int_ty(t) == 1:
+        return "i"
+    if t == IR_BOOL:
+        return "b"
+    if t == IR_FLOAT:
+        return "f"
+    if t == IR_STR or t == "bytes":
+        return "s"
+    if t == IR_NONE:
+        return "n"
+    if t == "big":
+        return "B"
+    return "x"
+
+
+def percent_list_kind(vt: str) -> int:
+    # stage0 list_kind_filled(mk_list(vt))：0 非堆 / 1 堆 / 2 mixed·unknown /
+    # 4 全 float。
+    if vt == "unknown" or vt == "":
+        return 2
+    if vt == IR_FLOAT:
+        return 4
+    if is_heap(vt) == 1:
+        return 1
+    return 0
+
+
+def percent_retain(m: IrMod, f: IrFn, v: int, vt: str, kind: int) -> None:
+    # stage0 retain_elem(v, kind)：0 机器字不 retain；堆值 rc_inc；unknown 域
+    # rc_inc_unknown（容器未定型时保守补一份引用）。
+    if kind == 0:
+        return
+    if is_heap(vt) == 1:
+        rc_inc(m, f, v)
+        return
+    if vt == "unknown" or vt == "":
+        rc_inc_unknown(m, f, v)
+
+
+def gen_percent_format(m: IrMod, f: IrFn, env: Env, n: Node, lt: str) -> int:
+    # stage0 expr_ops.cpp lower_percent_format：str/bytes 的 % 格式化。
+    # 右侧是 tuple → 直接当实参列表（CPython 口径）；否则单值装箱成
+    # list[vt]（元素按静态类型 retain）。描述串逐字节复刻 stage0 口径。
+    rt: str = expr_type(m, env, n.kids[1])
+    tuple_args: int = ty_is_tuple_ty(rt)
+    argtys: list[str] = []
+    if tuple_args == 1:
+        argtys = tuple_elem_tys(rt)
+        # 变长 tuple（tuple[T, ...]）：stage0 的 sub 只保存元素类型一次。
+        if tuple_is_variadic(rt) == 1 and len(argtys) > 0:
+            argtys = [argtys[0]]
+    else:
+        argtys.append(rt)
+    desc: str = ""
+    i: int = 0
+    while i < len(argtys):
+        desc += percent_desc_char(argtys[i])
+        i += 1
+    pat: int = gen_expr(m, f, env, n.kids[0])
+    args: int = -1
+    if tuple_args == 1:
+        args = gen_expr(m, f, env, n.kids[1])
+    else:
+        vt: str = rt
+        if vt == "":
+            vt = "unknown"
+        v: int = gen_expr(m, f, env, n.kids[1])
+        kind: int = percent_list_kind(vt)
+        percent_retain(m, f, v, vt, kind)
+        lty: str = "list[" + vt + "]"
+        args = e_list_new(m, f, [v], lty)
+        rc_temp_push(m, f, args)
+    out_ty: str = IR_STR
+    ty: str = expr_type(m, env, n)
+    if ty == IR_STR or ty == "bytes":
+        out_ty = ty
+    dvs: int = e_const_str(m, f, intern_str(m, desc))
+    bflag: int = 0
+    if lt == "bytes":
+        bflag = 1
+    bv: int = e_const_int(m, f, bflag)
+    r: int = e_call_rt(m, f, "pa_percent_format", out_ty, [pat, args, dvs, bv])
+    rc_temp_push_borrowed(m, f, r)
+    return r
+
+
+def fmt_fn_for_ty(t: str) -> str:
+    # stage0 str.format 的按类型 Fmt* 分派（最小建模：数值/str/bool）。
+    if t == IR_BOOL:
+        return "pa_fmt_bool"
+    if t == IR_INT or fixed_int_ty(t) == 1:
+        return "pa_fmt_i64"
+    if t == IR_FLOAT:
+        return "pa_fmt_f64"
+    if t == IR_STR:
+        return "pa_fmt_str"
+    return ""
+
+
+def gen_str_format(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
+    # stage0 method_str.cpp lower_str_format 的最小建模：格式串必须是编译期
+    # 字面量；字段支持 {} 自动编号 / {0} 显式下标 / {name} 关键字 / {{ }} 转义 /
+    # 静态说明符 {:spec} / 转换 {!s}/{!r}。逐段 Fmt* → StrConcat，acc 从空串起
+    # （与 stage0 的零运行期新代码口径一致）。属性/下标字段与非字面量格式串
+    # fail-closed。
+    base: Node = fn0.kids[0]
+    if base.kind != "LEAF" or base.head[0:9] != "Constant(":
+        unsup("str.format() non-literal format string")
+    inner: str = const_inner(base.head)
+    if len(inner) == 0 or (inner[0] != chr(34) and inner[0] != chr(39)):
+        unsup("str.format() non-str literal")
+    pat: str = decode_str_inner(inner[1:len(inner) - 1])
+    # stage0 的方法调用先求值接收者（str 字面量 → const_str → 字符串池），
+    # .format 的接收者虽在编译期消耗掉，池序号仍按「接收者先于实参」登记。
+    e_const_str(m, f, intern_str(m, pat))
+    # 编译期解析：piece = (字段种类 0 字面量/1 位置/2 关键字, 文本/名字, 下标,
+    # 说明符, 转换)。
+    p_field: list[int] = []
+    p_text: list[str] = []
+    p_idx: list[int] = []
+    p_spec: list[str] = []
+    p_conv: list[str] = []
+    buf: str = ""
+    auto_idx: int = 0
+    used_auto: int = 0
+    used_manual: int = 0
+    i: int = 0
+    while i < len(pat):
+        ch: str = pat[i]
+        if ch == "{":
+            if i + 1 < len(pat) and pat[i + 1] == "{":
+                buf += "{"
+                i += 2
+                continue
+            if len(buf) > 0:
+                p_field.append(0)
+                p_text.append(buf)
+                p_idx.append(-1)
+                p_spec.append("")
+                p_conv.append("")
+                buf = ""
+            j: int = i + 1
+            num: str = ""
+            while j < len(pat) and pat[j] >= "0" and pat[j] <= "9":
+                num += pat[j]
+                j += 1
+            kw_nm: str = ""
+            if num == "" and j < len(pat):
+                # 关键字字段 {name}（stage0 文法：标识符起始的字段名）。
+                if ((pat[j] >= "a" and pat[j] <= "z") or
+                        (pat[j] >= "A" and pat[j] <= "Z") or pat[j] == "_"):
+                    while j < len(pat) and ((pat[j] >= "a" and pat[j] <= "z") or
+                            (pat[j] >= "A" and pat[j] <= "Z") or
+                            (pat[j] >= "0" and pat[j] <= "9") or pat[j] == "_"):
+                        kw_nm += pat[j]
+                        j += 1
+            conv: str = ""
+            if j < len(pat) and pat[j] == "!":
+                if j + 1 >= len(pat):
+                    unsup("str.format() truncated conversion")
+                conv = pat[j + 1]
+                if conv != "s" and conv != "r":
+                    unsup("str.format() conversion")
+                j += 2
+            spec: str = ""
+            if j < len(pat) and pat[j] == ":":
+                j += 1
+                while j < len(pat) and pat[j] != "}":
+                    if pat[j] == "{":
+                        unsup("str.format() nested format spec")
+                    spec += pat[j]
+                    j += 1
+            if j < len(pat) and (pat[j] == "." or pat[j] == "["):
+                unsup("str.format() attribute/index field")
+            if j >= len(pat) or pat[j] != "}":
+                unsup("str.format() unmatched brace")
+            if kw_nm != "":
+                p_field.append(2)
+                p_text.append(kw_nm)
+                p_idx.append(-1)
+            elif num == "":
+                if used_manual == 1:
+                    unsup("str.format() auto/manual field mix")
+                used_auto = 1
+                p_field.append(1)
+                p_text.append("")
+                p_idx.append(auto_idx)
+                auto_idx += 1
+            else:
+                if used_auto == 1:
+                    unsup("str.format() auto/manual field mix")
+                used_manual = 1
+                idx: int = 0
+                k: int = 0
+                while k < len(num):
+                    idx = idx * 10 + (ord(num[k]) - 48)
+                    k += 1
+                p_field.append(1)
+                p_text.append("")
+                p_idx.append(idx)
+            p_spec.append(spec)
+            p_conv.append(conv)
+            i = j + 1
+            continue
+        if ch == "}":
+            if i + 1 < len(pat) and pat[i + 1] == "}":
+                buf += "}"
+                i += 2
+                continue
+            unsup("str.format() single closing brace")
+        buf += ch
+        i += 1
+    if len(buf) > 0:
+        p_field.append(0)
+        p_text.append(buf)
+        p_idx.append(-1)
+        p_spec.append("")
+        p_conv.append("")
+    # 位置实参先行求值，再按源码顺序求值关键字实参（stage0 口径）。
+    args: list[Node] = maybe_grp(n, "args:")
+    argt: list[str] = []
+    argv: list[int] = []
+    ia: int = 0
+    while ia < len(args):
+        argt.append(expr_type(m, env, args[ia]))
+        argv.append(gen_expr(m, f, env, args[ia]))
+        ia += 1
+    kw_names: list[str] = []
+    kw_tys: list[str] = []
+    kw_vals: list[int] = []
+    ig: int = 0
+    while ig < len(n.groups):
+        gl: str = n.groups[ig].label
+        if gl[0:8] == "keyword " and gl != "args:":
+            if len(n.groups[ig].kids) != 1:
+                unsup("str.format() keyword shape")
+            kw_names.append(gl[8:len(gl) - 1])
+            kw_tys.append(expr_type(m, env, n.groups[ig].kids[0]))
+            kw_vals.append(gen_expr(m, f, env, n.groups[ig].kids[0]))
+        ig += 1
+    acc: int = e_const_str(m, f, intern_str(m, ""))
+    ip: int = 0
+    while ip < len(p_field):
+        s: int = -1
+        if p_field[ip] == 0:
+            s = e_const_str(m, f, intern_str(m, p_text[ip]))
+        else:
+            t: str = ""
+            v: int = -1
+            if p_field[ip] == 2:
+                kwi: int = -1
+                j2: int = 0
+                while j2 < len(kw_names):
+                    if kw_names[j2] == p_text[ip]:
+                        kwi = j2
+                    j2 += 1
+                if kwi < 0:
+                    unsup("str.format() keyword field not found: " + p_text[ip])
+                t = kw_tys[kwi]
+                v = kw_vals[kwi]
+            else:
+                idx2: int = p_idx[ip]
+                if idx2 < 0 or idx2 >= len(argv):
+                    unsup("str.format() field index out of range")
+                t = argt[idx2]
+                v = argv[idx2]
+            conv2: str = p_conv[ip]
+            if conv2 == "r":
+                # 数值的 repr 与 str 输出相同：stage0 对数值把 conv 清掉、
+                # 落回常规 Fmt* 路径；其余（容器/类/None）不建模。
+                fnr: str = fmt_fn_for_ty(t)
+                if t == IR_STR:
+                    rv: int = e_call_rt(m, f, "pa_repr_str", IR_STR, [v])
+                    rc_temp_push_borrowed(m, f, rv)
+                    spec0: int = e_const_str(m, f, intern_str(m, p_spec[ip]))
+                    s = e_call_rt(m, f, "pa_fmt_str", IR_STR, [rv, spec0])
+                    rc_temp_push_borrowed(m, f, s)
+                elif fnr != "":
+                    spec3: int = e_const_str(m, f, intern_str(m, p_spec[ip]))
+                    s = e_call_rt(m, f, fnr, IR_STR, [v, spec3])
+                    rc_temp_push_borrowed(m, f, s)
+                else:
+                    unsup("str.format() !r conversion of " + t)
+            else:
+                fn: str = fmt_fn_for_ty(t)
+                if fn != "":
+                    spec1: int = e_const_str(m, f, intern_str(m, p_spec[ip]))
+                    s = e_call_rt(m, f, fn, IR_STR, [v, spec1])
+                    rc_temp_push_borrowed(m, f, s)
+                else:
+                    # stage0 默认分支：convert_to(v, t, str) 先按源类型产新串
+                    # （def_heap：push_temp + fresh），再 push_temp 一次（分支内），
+                    # 最后按 FmtStr 处理 spec。None→"None"，unknown→pa_str_any。
+                    cs: int = -1
+                    if t == IR_NONE:
+                        cs = fn_def(m, f, IR_STR, "convert " + vs(v))
+                        rc_temp_push(m, f, cs)
+                    elif t == "unknown" or t == "":
+                        cs = e_call_rt(m, f, "pa_str_any", IR_STR, [v])
+                        rc_temp_push(m, f, cs)
+                    else:
+                        unsup("str.format() field of " + t)
+                    rc_temp_push_borrowed(m, f, cs)
+                    spec2: int = e_const_str(m, f, intern_str(m, p_spec[ip]))
+                    s = e_call_rt(m, f, "pa_fmt_str", IR_STR, [cs, spec2])
+                    rc_temp_push_borrowed(m, f, s)
+        nv: int = e_call_rt(m, f, "pa_str_concat", IR_STR, [acc, s])
+        rc_temp_push_borrowed(m, f, nv)
+        acc = nv
+        ip += 1
+    return acc

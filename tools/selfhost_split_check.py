@@ -53,7 +53,7 @@ GROUPS = [
      [
       "lower_base.py", "lower_base_a.py", "lower_ir.py", "lower_decl.py", "lower_import.py", "lower_native.py",
       "lower_pymod.py", "lower_pymodcls.py", "lower_natcls.py", "lower_expr.py", "lower_expr_a.py", "lower_expr2.py",
-      "lower_op.py", "lower_print.py", "lower_op_method.py", "lower_call.py", "lower_call_a.py", "lower_call2.py",
+      "lower_op.py", "lower_op_eq.py", "lower_print.py", "lower_op_method.py", "lower_call.py", "lower_call_a.py", "lower_call2.py",
       "lower_fill.py", "lower_stmt.py", "lower_stmt_a.py", "lower_stmt_z.py", "lower_raise.py", "lower_stmt2.py", "lower_infer.py",
       "lower_for_cls.py", "lower_with.py", "lower_mod.py", "lower_mod_a.py", "lower_mod2.py", "lower_async.py",
       "lower_async2.py", "lower_gen.py", "lower_closure.py", "lower_builtin2.py", "lower_builtin3.py"]),
@@ -166,7 +166,11 @@ POST_SPLIT_EDITS = {
                "dict.most_common）+ deque 全方法/下标/迭代/list()/len/maxlen + 函数内 import 原生模块"
                "别名与 from-import 绑定（lower_native 表 + lower_natcls 接线 + lower_mod/expr/expr2/"
                "stmt/for_cls/infer/mod2/call 接入；dict unknown 洞 coerce）；canonical +5 用例",
-               "20fc498d962531bf"),
+               "R60 cov-eq: 新增 lower_op_eq.py 段（容器/dunder 相等 list/dict/tuple/set/range 的 ==/!=、"
+               "__eq__/__ne__/__lt__ 等 dunder、元素链描述符；str/bytes % 格式化、str.format 最小建模；"
+               "自 lower_op.py 切出保持 <=1200 行）+ lower_expr 的 % 结果类型 + lower_op_method 的 "
+               "str.format 分派/返回类型",
+               "8472c574b97b0eb5"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -232,7 +236,9 @@ POST_SPLIT_EDITS = {
              "R60 P0 dictasm: DictTryGet asm 后端补全（值出口帧槽 idx 从 T 臂 load.slot 形状"
              "反推；gen_dict_tryget/slot_home_mop/dict_tryget_slot 落在 asm_sort.py 段，"
              "gen_call_rt 3 行特判），M2 pipe fail-closed 1->0",
-             "eff017240535c688"),
+             "R60 cov-eq: pa_set_eq/pa_range_eq/pa_str_eq_unknown/pa_percent_format rt 注册"
+             "（追加在 asm_func.py 段尾，asm_emit.py 保持 1200 行硬限）",
+             "76aa21ec12496744"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环
