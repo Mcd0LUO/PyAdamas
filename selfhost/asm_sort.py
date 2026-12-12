@@ -400,8 +400,8 @@ def emit_ptag_call_pre(st: EmitState, m: Module, f: Func, ins: Inst,
     # 调用点的栈实参之后（out_base=shadow_space=0），长度 = 形参个数。
     ptw: int = call_ptag_words_direct(m, ins)
     if ptw == 0:
-        emit2(st, "movq", "$0", rt_tls("pa_ptag_in"))
-        emit2(st, "movq", "$0", rt_tls("pa_ptag_len"))
+        emit2(st, "movq", "$0", TLS_PTAG_IN)
+        emit2(st, "movq", "$0", TLS_PTAG_LEN)
         return
     nstack: int = 0
     i: int = 0
@@ -421,14 +421,14 @@ def emit_ptag_call_pre(st: EmitState, m: Module, f: Func, ins: Inst,
             emit2(st, "movq", "%rax", mo)
         i += 1
     emit2(st, "leaq", str(base) + "(%rsp)", "%r10")
-    emit2(st, "movq", "%r10", rt_tls("pa_ptag_in"))
-    emit2(st, "movq", "$" + str(ptw), rt_tls("pa_ptag_len"))
+    emit2(st, "movq", "%r10", TLS_PTAG_IN)
+    emit2(st, "movq", "$" + str(ptw), TLS_PTAG_LEN)
 
 
 def emit_ptag_call_post(st: EmitState) -> None:
     # 调用返回后清侧信道（stage0 call.cpp：call 之后无条件清一对）。
-    emit2(st, "movq", "$0", rt_tls("pa_ptag_in"))
-    emit2(st, "movq", "$0", rt_tls("pa_ptag_len"))
+    emit2(st, "movq", "$0", TLS_PTAG_IN)
+    emit2(st, "movq", "$0", TLS_PTAG_LEN)
 
 
 def tag_src(f: Func, v: int) -> str:

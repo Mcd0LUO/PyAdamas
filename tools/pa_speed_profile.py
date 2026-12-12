@@ -8,7 +8,8 @@
   build    拼合 L5（tools/selfhost_splice.py gen）→ stage0 构建 pa_bin 与插桩版 pa_bin_prof，
            并校验插桩透明（同输入 asm/.ir 逐字节相同）
   profile  逐例相分布：进程开销（启动+退出）/ 读源 / 前端(lex+parse) / IR 生成 / IR 写盘 /
-           IR 文本重解析 / asm 生成 / join / asm 写盘；同窗口对照 stage0 `asm -O0/-O2`
+           IR 文本重解析 / asm 元数据 / analyze / emit_module / join / asm 写盘；
+           同窗口对照 stage0 `asm -O0/-O2`
   batch    单进程批量模式（pa_bin batch <src> <out> ...）vs 逐文件 CLI 的吞吐 A/B + 逐字节校验
   all      build + profile + batch
 
@@ -70,10 +71,27 @@ INSTR_PATCHES = [
         "    t2c: float = time.perf_counter()",
     ),
     (
+        # R60 T-SPEED：把 R58 的 asmgen（t2d−t2c）拆成「类/闭包元数据」与「analyze_func」
+        # 两相（L5 实测 analyze 占 emit 相 50%+，是 R60 首要优化目标）。
+        "    mark_env_funcs(m)\n"
+        "    apply_gen_meta(m)\n"
+        "    for f in m.funcs:\n"
+        "        analyze_func(m, f)\n",
+        "    mark_env_funcs(m)\n"
+        "    apply_gen_meta(m)\n"
+        "    t2b: float = time.perf_counter()\n"
+        "    for f in m.funcs:\n"
+        "        analyze_func(m, f)\n"
+        "    t2bb: float = time.perf_counter()\n",
+    ),
+    (
+        # R60 T-SPEED：emit 相内部再拆 emit_module（积极）与 join（拼接）。
         "    txt: str = \"\\n\".join(emit_module(m)) + \"\\n\"\n"
         "    fo = open(outpath, \"w\")",
         "    t2d: float = time.perf_counter()\n"
-        "    txt: str = \"\\n\".join(emit_module(m)) + \"\\n\"\n"
+        "    eml: list[str] = emit_module(m)\n"
+        "    t2f: float = time.perf_counter()\n"
+        "    txt: str = \"\\n\".join(eml) + \"\\n\"\n"
         "    t2e: float = time.perf_counter()\n"
         "    fo = open(outpath, \"w\")",
     ),
@@ -96,12 +114,16 @@ INSTR_PATCHES = [
         "        plu: int = int((t2a - t1) * 1000000.0 + 0.5)\n"
         "        piwu: int = int((t2 - t2a) * 1000000.0 + 0.5)\n"
         "        piru: int = int((t2c - t2) * 1000000.0 + 0.5)\n"
-        "        pagu: int = int((t2d - t2c) * 1000000.0 + 0.5)\n"
-        "        paju: int = int((t2e - t2d) * 1000000.0 + 0.5)\n"
+        "        pmetu: int = int((t2b - t2c) * 1000000.0 + 0.5)\n"
+        "        panlu: int = int((t2bb - t2b) * 1000000.0 + 0.5)\n"
+        "        pemu: int = int((t2f - t2d) * 1000000.0 + 0.5)\n"
+        "        pjcu: int = int((t2e - t2f) * 1000000.0 + 0.5)\n"
         "        pawu: int = int((t3 - t2e) * 1000000.0 + 0.5)\n"
         "        sys.stderr.write(\"prof read_us=\" + str(pru) + \" frontend_us=\" + str(pfu)"
         " + \" lower_us=\" + str(plu) + \" irwrite_us=\" + str(piwu) + \" irparse_us=\" + str(piru)"
-        " + \" asmgen_us=\" + str(pagu) + \" asmjoin_us=\" + str(paju) + \" asmwrite_us=\" + str(pawu)"
+        " + \" asmmeta_us=\" + str(pmetu) + \" asmanalyze_us=\" + str(panlu)"
+        " + \" emitmod_us=\" + str(pemu) + \" joincat_us=\" + str(pjcu)"
+        " + \" asmwrite_us=\" + str(pawu)"
         " + chr(10))\n"
         "    return 0\n\n\ndef parse_source_to_ast",
     ),
@@ -109,7 +131,7 @@ INSTR_PATCHES = [
 
 # 插桩版输出行（用户态各相，单位 us；read_us 之外都在 t0..t3 区间内）
 PROF_KEYS = ("read_us", "frontend_us", "lower_us", "irwrite_us", "irparse_us",
-             "asmgen_us", "asmjoin_us", "asmwrite_us")
+             "asmmeta_us", "asmanalyze_us", "emitmod_us", "joincat_us", "asmwrite_us")
 PROF_RE = re.compile(r"prof ((?:[a-z_]+_us=\d+ ?)+)")
 STATS_RE = re.compile(r"stats parse_us=(\d+) lower_us=(\d+) emit_us=(\d+) total_us=(\d+)")
 
@@ -404,10 +426,11 @@ def print_profile_md(rows, by_label, startup_ms):
     pp.say("")
     pp.say("## 相分布（语料级，各例 min 口径；单位 ms，括号内 = 内部时间占比）")
     pp.say("")
-    pp.say("| 语料 | 例数 | wall | 进程开销* | 读源 | 前端 | IR 生成 | IR 写 | IR 重解析 | asm 生成 | join | asm 写 |")
-    pp.say("|---|---|---|---|---|---|---|---|---|---|---|---|")
+    pp.say("| 语料 | 例数 | wall | 进程开销* | 读源 | 前端 | IR 生成 | IR 写 | IR 重解析 | "
+           "asm 元数据 | analyze | emit_module | join | asm 写 |")
+    pp.say("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     keys = ("read_us", "frontend_us", "lower_us", "irwrite_us", "irparse_us",
-            "asmgen_us", "asmjoin_us", "asmwrite_us")
+            "asmmeta_us", "asmanalyze_us", "emitmod_us", "joincat_us", "asmwrite_us")
     for lab, s in by_label.items():
         cells = []
         for k in keys:

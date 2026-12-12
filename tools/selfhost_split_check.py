@@ -203,7 +203,12 @@ POST_SPLIT_EDITS = {
              "释放，RC 槽 1/2 仅在 status!=1 时释放；stage0 codegen.cpp 口径）+ gen_list_new "
              "的 MakeList imm 还原（IR 不打印 imm；list[unknown] 全堆同型元素还原 1，"
              "asyncio.gather 实参列表 stage0 显式置 imm=1）",
-             "b38bf6e6b4074949"),
+             "R60 T-SPEED（emit 相优化，行为/产物逐字节不变）：活跃性分析 32 位字位图"
+             "（asm_analysis analyze_func）+ 逐函数 mop 文本缓存（build_mop_cache）；"
+             "块内 alias/cv 状态改世代戳惰性失效（asm_func emit_block、asm_parse_meta "
+             "EmitState）、块内首用/槽 store 点按需扫描（slot_alias_ok）；%fs TLS 符号"
+             "常量（rt_tls → TLS_*）；产物对 canonical 513 + L5 自编译逐字节一致",
+             "7c2fa1fc2e3093b3"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

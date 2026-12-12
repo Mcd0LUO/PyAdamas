@@ -505,12 +505,12 @@ def emit_rc_temp(st: EmitState, f: Func, v: int) -> None:
     emit1(st, "jne", ".Ltmpslow_" + str(slow))
     emit2(st, "cmpl", "$0", "pa_diag_rc_on(%rip)")
     emit1(st, "jg", ".Ltmpslow_" + str(slow))
-    emit2(st, "movq", rt_tls("temp_len"), "%rax")
-    emit2(st, "cmpq", rt_tls("temp_cap"), "%rax")
+    emit2(st, "movq", TLS_TEMP_LEN, "%rax")
+    emit2(st, "cmpq", TLS_TEMP_CAP, "%rax")
     emit1(st, "jge", ".Ltmpslow_" + str(slow))
-    emit2(st, "movq", rt_tls("temp_stack"), "%r11")
+    emit2(st, "movq", TLS_TEMP_STACK, "%r11")
     emit2(st, "movq", "%rdi", "(%r11,%rax,8)")
-    emit1(st, "incq", rt_tls("temp_len"))
+    emit1(st, "incq", TLS_TEMP_LEN)
     emit1(st, "jmp", ".Ltmpdone_" + str(done))
     emit(st, ".Ltmpslow_" + str(slow) + ":")
     emit1(st, "call", "pa_rc_temp")
@@ -537,13 +537,13 @@ def emit_rc_temp_take(st: EmitState, f: Func, v: int) -> None:
     emit1(st, "je", ".Ltkdone_" + str(done))
     emit2(st, "cmpl", "$0", "pa_rc_stats_on_fast(%rip)")
     emit1(st, "jne", ".Ltkslow_" + str(slow))
-    emit2(st, "movq", rt_tls("temp_len"), "%rax")
+    emit2(st, "movq", TLS_TEMP_LEN, "%rax")
     emit1(st, "testq", "%rax, %rax")
     emit1(st, "jle", ".Ltkdone_" + str(done))
-    emit2(st, "movq", rt_tls("temp_stack"), "%r11")
+    emit2(st, "movq", TLS_TEMP_STACK, "%r11")
     emit2(st, "cmpq", "%rdi", "-8(%r11,%rax,8)")
     emit1(st, "jne", ".Ltkscan_" + str(scan_l))
-    emit1(st, "decq", rt_tls("temp_len"))
+    emit1(st, "decq", TLS_TEMP_LEN)
     emit1(st, "jmp", ".Ltkdone_" + str(done))
     emit(st, ".Ltkscan_" + str(scan_l) + ":")
     emit2(st, "subq", "$2", "%rax")
@@ -555,9 +555,9 @@ def emit_rc_temp_take(st: EmitState, f: Func, v: int) -> None:
     emit1(st, "decq", "%rax")
     emit1(st, "jmp", ".Ltkloop_" + str(loop_l))
     emit(st, ".Ltkfound_" + str(found) + ":")
-    emit2(st, "movq", rt_tls("temp_len"), "%rdx")
+    emit2(st, "movq", TLS_TEMP_LEN, "%rdx")
     emit1(st, "decq", "%rdx")
-    emit1(st, "movq", "%rdx, " + rt_tls("temp_len"))
+    emit1(st, "movq", "%rdx, " + TLS_TEMP_LEN)
     emit2(st, "movq", "(%r11,%rdx,8)", "%rdx")
     emit2(st, "movq", "%rdx", "(%r11,%rax,8)")
     emit1(st, "jmp", ".Ltkdone_" + str(done))
@@ -568,7 +568,7 @@ def emit_rc_temp_take(st: EmitState, f: Func, v: int) -> None:
 
 def emit_rc_mark(st: EmitState, f: Func, ins: Inst) -> None:
     # backend/call_rc.cpp：RcMark = return temp_len（一条 load）。
-    emit2(st, "movq", rt_tls("temp_len"), "%rax")
+    emit2(st, "movq", TLS_TEMP_LEN, "%rax")
     if ins.dst >= 0 and f.use_count[ins.dst] > 0:
         d: str = dst_mop(f, st, ins.dst)
         if d != "%rax":
@@ -580,7 +580,7 @@ def emit_rc_cleanup(st: EmitState, f: Func, ins: Inst) -> None:
     skip: int = st.lc[0]
     st.lc[0] += 1
     emit2(st, "movq", src_mop(f, st, ins.uses[0]), "%rdi")
-    emit2(st, "cmpq", rt_tls("temp_len"), "%rdi")
+    emit2(st, "cmpq", TLS_TEMP_LEN, "%rdi")
     emit1(st, "je", ".Lcln_" + str(skip))
     emit1(st, "call", "pa_rc_cleanup")
     emit(st, ".Lcln_" + str(skip) + ":")
