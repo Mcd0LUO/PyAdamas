@@ -731,13 +731,19 @@ def builtin_misc_ty(m: IrMod, env: Env, n: Node, cnm: str) -> str:
         ea: list[Node] = maybe_grp(n, "args:")
         if len(ea) < 1 or len(ea) > 2:
             unsup("enumerate argument count")
-        ee: str = seq_elem_ty_l(expr_type(m, env, ea[0]))
+        # 空 list 字面量实参的元素洞类型 = unknown（stage0 typecheck 不给空
+        # 字面量补 pending 类型；与 zip_arg_elem_ty 同口径）。
+        ee: str = "unknown"
+        if len(ea[0].kids) > 0 or ea[0].kind != "SEQ" or ea[0].head != "List":
+            ee = seq_elem_ty_l(expr_type(m, env, ea[0]))
         return "list[tuple[int, " + ee + "]]"
     if cnm == "reversed":
         ra: list[Node] = maybe_grp(n, "args:")
         if len(ra) != 1:
             unsup("reversed argument count")
-        re2: str = seq_elem_ty_l(expr_type(m, env, ra[0]))
+        re2: str = "unknown"
+        if len(ra[0].kids) > 0 or ra[0].kind != "SEQ" or ra[0].head != "List":
+            re2 = seq_elem_ty_l(expr_type(m, env, ra[0]))
         return "list[" + re2 + "]"
     if cnm == "min" or cnm == "max":
         return minmax_ret_ty(m, env, n)
@@ -1138,7 +1144,17 @@ def gen_enumerate_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         sv: int = gen_expr(m, f, env, args[1])
         estart = coerce(m, f, sv, st, IR_INT)
     se: list[str] = [""]
-    x: int = seq_as_list_lower(m, f, env, args[0], se)
+    # 空 list 字面量作 enumerate 实参时 stage0 保持元素洞 list[unknown]（typed
+    # literal；与 zip 的 zip_seq_lower 同口径），否则会按外层 expect 定型成
+    # list[int]，导致 enumerate/list() 结果元素类型与 print 路径全段 IR 漂移。
+    x: int = 0
+    if args[0].kind == "SEQ" and args[0].head == "List" and len(args[0].kids) == 0:
+        ex0: str = m.expect
+        m.expect = "list[unknown]"
+        x = seq_as_list_lower(m, f, env, args[0], se)
+        m.expect = ex0
+    else:
+        x = seq_as_list_lower(m, f, env, args[0], se)
     ty: str = "list[tuple[int, " + se[0] + "]]"
     v: int = -1
     if len(args) == 2:
@@ -1155,9 +1171,9 @@ def gen_reversed_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     if len(args) != 1:
         unsup("reversed() takes exactly one argument")
     se: list[str] = [""]
-    x: int = seq_as_list_lower(m, f, env, args[0], se)
+    # 空 list 字面量实参保持元素洞 list[unknown]（与 enumerate/zip 同口径）。
+    x: int = zip_seq_lower(m, f, env, args[0], se)
     ty: str = "list[" + se[0] + "]"
     v: int = e_call_rt(m, f, "pa_list_reversed", ty, [x])
     rc_temp_push_borrowed(m, f, v)
     return v
-

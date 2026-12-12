@@ -187,7 +187,11 @@ POST_SPLIT_EDITS = {
                "（协程帧 stop/step 槽）；enumerate/reversed 物化；dict 下标 del）；与 master "
                "B13 重叠面用本轨一般化实现（lower_builtin3 只留打字助手），lower_stmt_a 去 "
                "master 重复尾段（manifest 拼接残留修复），gen_for_range_call 移入 lower_with（行限）",
-               "fee828feb84ab654"),
+               "R60 cov-loop fix: enumerate/reversed 的空 list 字面量实参（typed literal 洞）"
+               "物化与结果类型按 list[unknown] 定型（gen_enumerate_call/gen_reversed_call 用 "
+               "zip_seq_lower 口径；builtin_misc_ty 的 enumerate/reversed 同上），修 "
+               "builtin_enumerate canonical IR 差",
+               "c698a9440acf8961"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
