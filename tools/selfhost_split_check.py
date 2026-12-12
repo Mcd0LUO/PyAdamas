@@ -74,7 +74,7 @@ POST_SPLIT_EDITS = {
                      "R56 T-COV-2: canonical 路径在 analyze_func 前调 mark_env_funcs（堆闭包 env 槽）；"
                      "R57 T-OPT: --opt=* 前把每函数真实 vreg 尺寸（含幽灵 vreg）与 has_handlers "
                      "交给 IR 框架（ir_set_opt_meta，定义在 ir_optmeta.py）",
-                     "d4a5983b8362bcbd"),
+                     "6b6fabe6ce63e6f1"),
     # R45 gateway：lower 组新增 lower_native.py 段（native 模块成员表 + import/
     # from-import 降级），并接入 lower_mod/lower_expr/lower_call。
     # R46 pymod：lower 组新增 lower_pymod.py 段（纯 Python stdlib 源模块编译管线：
@@ -122,7 +122,7 @@ POST_SPLIT_EDITS = {
                "lower_call2.py/lower_expr2.py；R57 补: big 标注 u64 字面量 typed literal"
                "（is_big_typed_lit）与 tuple[float,...] 元素 kind 保持 0/1（list_kind 只给"
                "TyKind::List 打 4）",
-               "fa72087dc90ffc03"),
+               "8aa3d643a23a9187"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
