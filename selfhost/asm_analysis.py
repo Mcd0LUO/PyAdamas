@@ -1003,32 +1003,35 @@ def tuple_owner_kind(ty: str) -> int:
     # 3 空(未定) / 4 全 float。IR dump 不带 imm，asm 侧按类型重建。
     if ty == "tuple":
         return 3
-    if len(ty) <= 7 or ty[0:6] != "tuple[" or ty[len(ty) - 1] != "]":
+    if len(ty) < 7 or ty[0:6] != "tuple[" or ty[len(ty) - 1] != "]":
         fail("bad tuple type: " + ty)
     es: list[str] = ty_split_top_l(ty[6:len(ty) - 1])
     if len(es) == 1 and es[0] == "":
         return 3
+    # R60 cov-set：变长 tuple[T, ...] 的 stage0 sub 只有 [T]（list_kind 按它判）。
+    if len(es) == 2 and es[1] == "...":
+        es = [es[0]]
     nh: int = 0
     nn: int = 0
-    nf: int = 0
+    n3: int = 0
     i: int = 0
     while i < len(es):
         e: str = ty_strip_optional(es[i])
         if e == "" or e == "unknown":
-            return 2
-        if e == "float":
-            nf += 1
+            n3 += 1
         elif ty_is_heap(e) == 1:
             nh += 1
         else:
             nn += 1
         i += 1
+    if n3 == len(es):
+        return 3
     # R57 T-COV：stage0 Lowerer::list_kind 只给 TyKind::List 打 4（全 float）；
     # Tuple 保持 0/1（float 元素非堆 → one()=0），否则 tuple[float, float] 的
     # pa_list_new/append 元素 kind 会多发 4（asm 不逐字节）。
     if nh == len(es):
         return 1
-    if nn + nf == len(es):
+    if nn == len(es):
         return 0
     return 2
 

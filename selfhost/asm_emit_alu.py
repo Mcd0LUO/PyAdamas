@@ -907,6 +907,9 @@ def gen_un(st: EmitState, f: Func, ins: Inst) -> None:
         gen_un_fp(st, f, ins, sa, d)
         return
     if uop == UN_NOT:
+        if is_heap_truth_ty(oty) == 1:
+            gen_un_not_heap(st, f, ins)
+            return
         # backend/ops_cmp.cpp gen_un：emit_truth 后 setne/xorb/movzbq。int/bool 的
         # 真值 = 值本身：cmpq $0, src; setne %al（立即数先落 %rax）。
         src: str = sa

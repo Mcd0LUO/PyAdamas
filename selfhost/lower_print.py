@@ -67,6 +67,8 @@ def gen_print(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             gen_print_seq(m, f, v, aty, ty_is_tuple_ty(aty))
         elif ty_is_dict_ty(aty) == 1:
             gen_print_dict(m, f, v, aty)
+        elif ty_is_set_ty(aty) == 1:
+            gen_print_set(m, f, v, aty)
         elif aty == "bytes":
             # stage0 print_value：bytes → pa_print_bytes(v)。
             e_call_rt_void(m, f, "pa_print_bytes", [v])
@@ -172,6 +174,9 @@ def gen_print_elem(m: IrMod, f: IrFn, ev: int, ety: str) -> None:
             return
         if ty_is_dict_ty(ety) == 1:
             gen_print_dict(m, f, ev, ety)
+            return
+        if ty_is_set_ty(ety) == 1:
+            gen_print_set(m, f, ev, ety)
             return
         if ety == IR_NONE:
             e_call_rt_void(m, f, "pa_print_none", [])
@@ -281,6 +286,16 @@ def gen_print_seq(m: IrMod, f: IrFn, v: int, aty: str, is_tuple: int) -> None:
         ets = tuple_elem_tys(aty)
     else:
         ets = [list_inner_ty(aty)]
+    variadic: int = 0
+    empty_tuple: int = 0
+    if is_tuple == 1 and len(ets) == 2 and ets[1] == "...":
+        # stage0：变长 tuple[T, ...] 的打印按同构元素循环（不是定长展开）。
+        variadic = 1
+        ets = [ets[0]]
+    if is_tuple == 1 and len(ets) == 0:
+        # stage0：静态空 tuple 按 unknown 元素循环（0 次）+ 无单元素逗号。
+        empty_tuple = 1
+        ets = ["unknown"]
     if len(ets) == 0:
         unsup("print(" + aty + ")")
     ety: str = ets[0]
@@ -356,7 +371,23 @@ def gen_print_seq(m: IrMod, f: IrFn, v: int, aty: str, is_tuple: int) -> None:
     e_store_slot(m, f, idx, inc)
     e_jump(m, f, cond)
     fn_switch(f, end)
-    if is_tuple == 1 and len(ets) == 1:
+    if is_tuple == 1 and variadic == 1:
+        # stage0：变长 tuple 的运行时单元素逗号检查（len == 1 时补 ","）。
+        lv: int = e_len(m, f, v)
+        one: int = e_const_int(m, f, 1)
+        eqv: int = e_cmp(m, f, "eq", lv, one)
+        t1: int = fn_new_block(f, "print.tuple1")
+        tend: int = fn_new_block(f, "print.tuple.end")
+        e_branch(m, f, eqv, t1, tend)
+        fn_switch(f, t1)
+        e_call_rt_void(m, f, "pa_print_str",
+                       [e_const_str(m, f, intern_str(m, ","))])
+        e_jump(m, f, tend)
+        fn_switch(f, tend)
+        e_call_rt_void(m, f, "pa_print_str",
+                       [e_const_str(m, f, intern_str(m, ")"))])
+        return
+    if is_tuple == 1 and len(ets) == 1 and empty_tuple == 0:
         e_call_rt_void(m, f, "pa_print_str",
                        [e_const_str(m, f, intern_str(m, ","))])
     if is_tuple == 1:

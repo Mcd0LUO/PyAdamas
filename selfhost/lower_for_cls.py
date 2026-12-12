@@ -570,6 +570,9 @@ def ty_sort_desc(t: str) -> str:
         return "s"
     if t == "big":
         return "b"
+    if t == "unknown":
+        # stage0 sort_desc：unknown 元素编码 x（tuple 描述串 "txx" 实测）。
+        return "x"
     if ty_is_tuple_ty(t) == 1:
         ets: list[str] = tuple_elem_tys(t)
         if len(ets) == 0:

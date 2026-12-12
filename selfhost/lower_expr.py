@@ -457,28 +457,8 @@ def own_kind_of(t: str) -> int:
     return 0
 
 def dict_literal_ty(m: IrMod, env: Env, n: Node) -> str:
-    # dict 字面量的静态类型：空 dict 取期望类型（注解），非空按首元素推断。
-    ks: list[Node] = grp_all(n, "key:")
-    vs: list[Node] = grp_all(n, "value:")
-    if len(ks) == 0:
-        if m.expect[0:5] == "dict[":
-            return m.expect
-        # R47：无上下文的空 dict 字面量，stage0 推导类型是
-        # dict[unknown, unknown]（pa_dict_new(3, 2, 2, -1, -1) 同形）。
-        return "dict[unknown, unknown]"
-    kt: str = expr_type(m, env, ks[0])
-    vt: str = expr_type(m, env, vs[0])
-    if kt == IR_BOOL:
-        kt = IR_INT
-    if vt == IR_BOOL:
-        vt = IR_INT
-    if kt != IR_STR and kt != IR_INT:
-        unsup("dict key type " + kt)
-    # R38 heapval：值面放宽到堆类型（dict[str, 类] / list[...] / dict[...]）。
-    # 元素表达式本身仍由 gen_expr fail-closed。
-    if vt != IR_INT and vt != IR_STR and vt != IR_FLOAT and is_heap(vt) == 0:
-        unsup("dict value type " + vt)
-    return "dict[" + kt + ", " + vt + "]"
+    # R60 cov-set：dict 字面量静态类型（实现见 lower_set.dict_literal_ty_full）。
+    return dict_literal_ty_full(m, env, n)
 
 def is_sys_mod(n: Node) -> int:
     # `import sys` 只是名字声明；`sys.xxx` 在 AST 里是 Attribute(.xxx) + Name(sys)。
@@ -580,6 +560,10 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             sq: str = binop_seq_ty(op, lt, rt)
             if sq != "":
                 return sq
+            if ty_is_set_ty(lt) == 1 and ty_is_set_ty(rt) == 1:
+                # R60 cov-set：集合运算 | & - ^ 的结果类型 = 左操作数。
+                if op == "|" or op == "&" or op == "-" or op == "^":
+                    return lt
             if lt == "big" or rt == "big":
                 if op == "&" or op == "|" or op == "^" or op == "<<" or op == ">>":
                     if is_fp_ty_l(lt) == 1 or is_fp_ty_l(rt) == 1:
@@ -866,6 +850,12 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 return "bytes"
             if dict_key_ty(bty0) != "" and attr0 == "get":
                 return dict_get_ty(m, env, n, bty0)
+            if ty_is_set_ty(bty0) == 1 and (attr0 == "union" or attr0 == "intersection" or
+                    attr0 == "difference" or attr0 == "symmetric_difference"):
+                sd1: list[Node] = maybe_grp(n, "args:")
+                if len(sd1) != 1:
+                    unsup("set method " + attr0 + " argument count")
+                return set_expr_join_ty(bty0, expr_type(m, env, sd1[0]))
             ci0: int = cls_find(bty0)
             if ci0 >= 0:
                 mi0: int = cls_lk_find(CLASSES[ci0], attr0)
@@ -942,6 +932,9 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 return IR_INT
             if cnm == "float":
                 return IR_FLOAT
+            if cnm == "bool":
+                # R60 cov-set：bool(x) 的静态结果类型（实现见 lower_builtin2）。
+                return IR_BOOL
             if cnm == "cast_u64":
                 return "u64"
             # R39 G1：cast_i64 是 cast_u64 的符号版（同宽重解释/截断），结果 IR 类型恒 int。
@@ -992,7 +985,7 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 sd0: list[Node] = maybe_grp(n, "args:")
                 if len(sd0) != 1:
                     unsup("sorted argument count")
-                std0: str = expr_type(m, env, sd0[0])
+                std0: str = sorted_input_ty(m, env, sd0[0])
                 # R56 covunk：sorted 的结果类型 = 实参列表类型（元素 kind 按
                 # sorted_kind_ty 补第 2 实参）。
                 if sorted_kind_ty(std0) < 0:
@@ -1113,7 +1106,9 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
     if k == "SEQ" and n.head == "Tuple":
         # R37：tuple 字面量的推导类型（前端 ("文本", 下标) 返回）。
         if len(n.kids) == 0:
-            unsup("empty tuple literal")
+            # R60 cov-set：空 tuple 字面量的 typecheck 类型恒为 tuple[]（注解
+            # want 由 AnnAssign 的 typed-literal 路径按目标类型构造，见 lower_mod）。
+            return "tuple[]"
         txt: str = "tuple["
         i5: int = 0
         while i5 < len(n.kids):
@@ -1124,6 +1119,9 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
         return txt + "]"
     if k == "SEQ" and n.head == "JoinedStr":
         return IR_STR
+    if k == "SEQ" and n.head == "Set":
+        # R60 cov-set：set 字面量静态类型（元素 join；实现见 lower_set.py）。
+        return set_literal_ty(m, env, n)
     if k == "LABELED" and n.head == "IfExp":
         return ifexp_join(expr_type(m, env, grp(n, "body:")[0]),
                           expr_type(m, env, grp(n, "orelse:")[0]))

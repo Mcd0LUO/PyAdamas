@@ -166,8 +166,8 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
                     if ets2[ei2] != fty2:
                         unsup("for iterable type " + ity2)
                     ei2 += 1
-            elif ty_is_dict_ty(ity2) == 1:
-                fty2 = dict_key_ty(ity2)
+            elif ty_is_dict_ty(ity2) == 1 or ty_is_set_ty(ity2) == 1:
+                fty2 = keyed_elem_ty(ity2)
             elif ty_is_list_ty(ity2) == 1 and list_inner_ty(ity2) == "unknown":
                 # R56 covunk：list[unknown] 迭代 → 循环变量 unknown。
                 fty2 = "unknown"
@@ -520,6 +520,9 @@ def gen_augassign(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     tty: str = expr_type(m, env, tg)
     val: Node = grp(n, "value:")[0]
     vty: str = expr_type(m, env, val)
+    if ty_is_set_ty(tty) == 1 or ty_is_dict_ty(tty) == 1:
+        gen_augassign_keyed(m, f, env, n, tg, tty)
+        return
     if ty_is_list_ty(tty) == 1:
         # R56 covmod：list += / *= 是**原地**操作（stage0 stmt_assign.cpp：
         # ListExtend / ListInplaceRepeat），不产生新值、不再赋值。
@@ -954,6 +957,9 @@ def gen_for(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             return
         if ty_is_dict_ty(ity) == 1:
             gen_for_dict(m, f, env, n, tg, iter_n)
+            return
+        if ty_is_set_ty(ity) == 1:
+            gen_for_set(m, f, env, n, tg, iter_n)
             return
         if ity == "bytes":
             # stage0：bytes 迭代先物化成 list[int]（BytesToList）再走 list 路径。
