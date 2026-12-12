@@ -427,7 +427,11 @@ def is_int_const_leaf(n: Node) -> int:
 def is_big_typed_lit(n: Node) -> int:
     # stage0 accept_literal_into 目标 Big 的形态：普通整型字面量，或一元 +/- 的
     # 整型字面量（一元节点被定型为 big、操作数仍是 int）。
+    # R57 T-COV：u64 大字面量（如 2**63）在 big 标注下也是 typed literal
+    # （stage0 按无符号值改写为 CK::Big → const.big）。
     if is_int_const_leaf(n) == 1:
+        return 1
+    if is_u64_const_leaf(n) == 1:
         return 1
     if n.kind == "BIN" and n.head[0:8] == "UnaryOp(":
         op: str = head_args(n.head)

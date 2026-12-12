@@ -142,9 +142,11 @@ def gen_builtin_divmod(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     at: str = expr_type(m, env, dd[0])
     bt: str = expr_type(m, env, dd[1])
     if at == "big" or bt == "big":
+        # stage0 builtin divmod 的 -O0 序：每个操作数求值后**立即**加宽到 big
+        # （divmod(7, a) 的 const.int/pa_big_from_i64 在 load.global a 之前）。
         a: int = gen_expr(m, f, env, dd[0])
-        b: int = gen_expr(m, f, env, dd[1])
         a = coerce(m, f, a, at, "big")
+        b: int = gen_expr(m, f, env, dd[1])
         b = coerce(m, f, b, bt, "big")
         q: int = e_call_rt(m, f, "pa_big_floordiv", "big", [a, b])
         r: int = e_call_rt(m, f, "pa_big_mod", "big", [a, b])
@@ -154,8 +156,8 @@ def gen_builtin_divmod(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     if (at != IR_INT and at != IR_BOOL) or (bt != IR_INT and bt != IR_BOOL):
         unsup("divmod on " + at + "/" + bt)
     a2: int = gen_expr(m, f, env, dd[0])
-    b2: int = gen_expr(m, f, env, dd[1])
     a2 = coerce(m, f, a2, at, IR_INT)
+    b2: int = gen_expr(m, f, env, dd[1])
     b2 = coerce(m, f, b2, bt, IR_INT)
     q2: int = e_bin(m, f, "floordiv", a2, b2)
     r2: int = e_bin(m, f, "mod", a2, b2)

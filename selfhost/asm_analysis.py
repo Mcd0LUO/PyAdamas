@@ -980,11 +980,12 @@ def tuple_owner_kind(ty: str) -> int:
         else:
             nn += 1
         i += 1
-    if nf == len(es):
-        return 4
+    # R57 T-COV：stage0 Lowerer::list_kind 只给 TyKind::List 打 4（全 float）；
+    # Tuple 保持 0/1（float 元素非堆 → one()=0），否则 tuple[float, float] 的
+    # pa_list_new/append 元素 kind 会多发 4（asm 不逐字节）。
     if nh == len(es):
         return 1
-    if nn == len(es):
+    if nn + nf == len(es):
         return 0
     return 2
 

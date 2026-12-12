@@ -114,8 +114,10 @@ POST_SPLIT_EDITS = {
                "bytes 比较、sorted(list[tuple]) 描述串（t+元素个数+元素描述）、空 list 字面量作"
                "unknown 形参实参保持 list[unknown]、裸 list 返回洞按被调函数返回类型定型"
                "（vect_stride_scatter 旧账）；lower_call.py/lower_expr.py 超行限尾段挪入"
-               "lower_call2.py/lower_expr2.py",
-               "ad9ee68a4e1f12aa"),
+               "lower_call2.py/lower_expr2.py；R57 补: big 标注 u64 字面量 typed literal"
+               "（is_big_typed_lit）与 tuple[float,...] 元素 kind 保持 0/1（list_kind 只给"
+               "TyKind::List 打 4）",
+               "fa72087dc90ffc03"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -146,8 +148,9 @@ POST_SPLIT_EDITS = {
             "R56 T-COV-2: func.code 解析/发射（恒取 shim，stage0 closure_needs_shim）、"
             "堆闭包函数 env 槽推断（mark_env_funcs 移入 asm_sort.py）与入口 %r10 落槽、"
             "pa_closure_new 普通 ABI 注册；"
-            "R57 T-COV: pa_dict_items 普通 ABI 注册（dict.items() 物化）",
-            "f12a5d08ffaf957b"),
+            "R57 T-COV: pa_dict_items 普通 ABI 注册（dict.items() 物化）；tuple_owner_kind"
+            "对 tuple[float,...] 保持 0（stage0 list_kind 只给 List 打 4）",
+            "12f21930fdeb932c"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环
