@@ -98,6 +98,9 @@ bash tools/checkall.sh --net
 
 ## 7. 最近变更（必须知道的）
 
+> **R64（2026-12-13）已合入独立运行时修复补丁**（vthread EH personality/CFA、drain 原子判定、time.strptime 公历口径、file/os 位置与 Unicode、deque 无界哨兵、list/dict/str、win_shim），并修复 7 个运行期用例；suite 828/0。细节见 `docs/arch/152-r64-results.md` §1，审计时以该节列出的行为变化为准。
+
+
 1. **R54（2026-12-12）**：`rc_release_zeroed` + dtor 深度闸 128 + 显式回收栈迭代回灌；`__del__` 级联中途 major GC 的既有 UAF 修复；延迟点在 `rc_unlink` 前。
 2. **R55（2026-12-12）**：`pa_list_slice_reuse_do` fresh-slice 融合（默认开）；`pa_list_slice_reuse`（R54 fresh-list 复用）——两者都与 slice/list 别名语义相关，审计优先确认。
 3. **R62（2026-12-12）**：`pa_dyn_check` 开始发射（Any→有标注容器）；`rt_class.c:42` 实现，之前是静默错值。
