@@ -6,6 +6,11 @@
 def gen_construct(m: IrMod, f: IrFn, env: Env, ci: Cls, n: Node) -> int:
     if call_has_keywords(n) == 1:
         unsup("constructor keyword argument")
+    # R58 T-COV strict：没有 __init__ 的类带实参实例化 —— stage0 typecheck
+    # 报 "'C' takes no arguments (no __init__)"；canonical 路径以前静默丢参。
+    # CPython 是 TypeError，静默丢参会算出错值（tests/strict/s04_no_init_args.py）。
+    if ci.init_slot < 0 and len(maybe_grp(n, "args:")) > 0:
+        raise ValueError("'" + ci.name + "' takes no arguments (no __init__)")
     obj: int = e_obj_new(m, f, ci)  # stage0：先 obj.new，再求实参
     if ci.init_slot >= 0:
         mi: int = cls_lk_find(ci, "__init__")

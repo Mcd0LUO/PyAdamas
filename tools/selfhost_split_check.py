@@ -125,7 +125,10 @@ POST_SPLIT_EDITS = {
                "R57 T-COV covinf: 新增 lower_infer.py 段（缺注解形参/返回的窄推断："
                "调用点实参证据 + return 表达式 join + 方法未引用形参→unknown，"
                "fail-closed；precompute 的缺注解类型检查推迟到推断收尾）",
-               "02aebc7e2eca54e2"),
+               "R58 T-COV strict: canonical 路径 fail-closed 语义预扫（cov_precheck_module："
+               "del 后读名字 / 漏 return；消息文本与 stage0 typecheck 一致）接入 lower_module_ir；"
+               "gen_construct 无 __init__ 类带实参构造拒绝",
+               "8d02310210fa0ae9"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
