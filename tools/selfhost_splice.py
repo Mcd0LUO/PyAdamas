@@ -152,6 +152,7 @@ MODULES = collections.OrderedDict([
                              selfhost_manifest.group_files("opt") +
                              selfhost_manifest.group_files("pc")),
                       cut_main=["asm.py", "pa_compiler.py"],
+                      drop_tail=["pc_tail.py"],
                       dedupe_shadowed=True,
                       tag="cmp",
                       desc="lower/asm/pc 段 + pa_compiler 驱动（R39/R43 拆分顺序契约，单拼合单元；"
@@ -1564,6 +1565,10 @@ def module_source(meta, mains):
         cuts = []
         total = 0
         for f in meta["files"]:
+            if f in meta.get("drop_tail", []) and mains != "keep":
+                # R58：入口 main 体横跨多文件（pa_compiler.py → pc_tail.py 切段）：
+                # drop 模式下续尾文件整段丢弃（keep 模式保留，供改名验证器使用）。
+                continue
             t = read_text(os.path.join(SELFHOST, f))
             total += len(t.split(NL))
             if f in meta.get("cut_main", []):
