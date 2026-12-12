@@ -59,8 +59,10 @@ GROUPS = [
       "lower_op.py", "lower_op_eq.py", "lower_print.py", "lower_op_method.py", "lower_call.py", "lower_call_a.py", "lower_call2.py",
       "lower_fill.py", "lower_stmt.py", "lower_stmt_a.py", "lower_stmt_z.py", "lower_raise.py", "lower_assert.py", "lower_stmt2.py", "lower_infer.py",
       "lower_infer2.py", "lower_for_cls.py", "lower_with.py", "lower_mod.py", "lower_mod_a.py", "lower_mod2.py", "lower_async.py",
-      "lower_async2.py", "lower_gen.py", "lower_gen2.py", "lower_closure.py", "lower_builtin2.py", "lower_builtin3.py", "lower_set.py",
-      "lower_borrow.py", "lower_io.py", "lower_fixed.py", "lower_subprocess.py"]),
+     "lower_async2.py", "lower_gen.py", "lower_gen2.py", "lower_closure.py", "lower_builtin2.py", "lower_builtin3.py", "lower_set.py",
+     "lower_borrow.py", "lower_io.py", "lower_fixed.py", "lower_subprocess.py",
+     # R66 B10：推导式表达式级降级（新增尾段）。
+     "lower_comp.py"]),
     ("pa_compiler", "72e5bb81", "pa_compiler.py", None,
      ["pc_base.py", "pc_irfast.py", "pc_native.py", "pa_compiler.py", "pc_tail.py"]),
 ]
@@ -318,7 +320,8 @@ POST_SPLIT_EDITS = {
                "!r/!s/!a 转换 + 纯 Python 模块 *args（heapq.merge）与函数内 from-import "
                "局部槽绑定；lower_pymod 尾段切出 lower_pymodimp.py 保 <=1200 行；"
                "*args 打包 retain 口径 = stage0 retain_elem（恒 rc_inc，非 fresh take）",
-               "34e72aaf45305a08"),
+               "R66 B10: 新增 lower_comp.py 段（推导式 LC/SetComp/DictComp 表达式级降级：stage0 lower/comp.cpp 同步最小分支复刻 —— 迭代源/list/tuple/str/dict/set/range/unknown、多层 for+if、comp_slots 作用域、rc 水位/len 重读补丁；lower_expr/lower_expr_a 的 LC/SCGE/DCMP 分派与 desugar 合成 Call 放行；列表字面量 * 展开；for 目标槽 store_slot 所有权）",
+               "d98b798e3f58e94e"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module

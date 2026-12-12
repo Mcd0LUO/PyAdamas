@@ -115,7 +115,11 @@ GROUPS = collections.OrderedDict([
               "lower_io.py", "lower_fixed.py",
               # R64 T-COV：subprocess 模块（run 常用关键字 + CompletedProcess
               # 属性面）的降级表/手工实参装配；lower 组尾（表对象已定义）。
-              "lower_subprocess.py"]),
+              "lower_subprocess.py",
+              # R66 B10：推导式（LC/SetComp/DictComp）表达式级降级（stage0
+              # lower/comp.cpp 同步最小分支复刻）；lower 组尾（依赖前面各段的
+              # expr_type/gen_expr/容器/RC 助手，函数调用在模块加载后）。
+              "lower_comp.py"]),
     # R45 irframe：结构化 IR 框架（IR 文本 <-> Module/Func/Block/Inst 对象模型 +
     # pass 注册/遍历/CFG/use-def/字符串池）。opt_fold 迁移到该框架之上；默认路径
     # （不加 --opt）零调用。顺序 = lower -> ir -> opt -> pc。
