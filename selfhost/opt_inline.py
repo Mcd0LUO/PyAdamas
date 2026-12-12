@@ -235,6 +235,8 @@ def inl_can_inline(f: IRFunc) -> int:
     # 修前被多内联进 __pa_main。
     if f.closure_flag >= 1:
         return 0
+    if ir_func_has_handlers(f) == 1:
+        return 0
     if inl_has_eh(f) == 1:
         return 0
     if inl_label_synthetic(f.label) == 1:

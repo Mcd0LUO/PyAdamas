@@ -58,7 +58,8 @@ GROUPS = [
       "lower_op.py", "lower_op_eq.py", "lower_print.py", "lower_op_method.py", "lower_call.py", "lower_call_a.py", "lower_call2.py",
       "lower_fill.py", "lower_stmt.py", "lower_stmt_a.py", "lower_stmt_z.py", "lower_raise.py", "lower_stmt2.py", "lower_infer.py",
       "lower_infer2.py", "lower_for_cls.py", "lower_with.py", "lower_mod.py", "lower_mod_a.py", "lower_mod2.py", "lower_async.py",
-      "lower_async2.py", "lower_gen.py", "lower_gen2.py", "lower_closure.py", "lower_builtin2.py", "lower_builtin3.py", "lower_set.py"]),
+      "lower_async2.py", "lower_gen.py", "lower_gen2.py", "lower_closure.py", "lower_builtin2.py", "lower_builtin3.py", "lower_set.py",
+      "lower_borrow.py"]),
     ("pa_compiler", "72e5bb81", "pa_compiler.py", None,
      ["pc_base.py", "pc_irfast.py", "pc_native.py", "pa_compiler.py", "pc_tail.py"]),
 ]
@@ -241,7 +242,11 @@ POST_SPLIT_EDITS = {
                "list[unknown]（lower_expr2）+ pymod unknown 形参 float 装箱（lower_call2 "
                "pymod_box_unknown_float_args + lower_pymod 接线）+ re.Pattern.sub 实参求值序 "
                "text→count→repl（lower_natcls）",
-               "9712738cefa00cb3"),
+               "R62 M2: 新增 lower_borrow.py 段（stage0 lower/borrow.cpp 的只读借用槽"
+               "细化移植：PARAM 根候选/retain store 形状/出口 release 形状逐条对齐；"
+               "FRESHLOCAL/PRIVATE_GLOBAL/GLOBAL 根未移植 fail-closed）+ lower_mod2 的"
+               "-O2 lowering 后置精化段调用（canonical -O0 零调用、产物逐字节不变）",
+               "6ada6b09a3b8f46b"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
