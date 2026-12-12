@@ -366,7 +366,12 @@ POST_SPLIT_EDITS = {
                "zip_star_unpack）+ *args load.slot 表达式类型 tuple[T, ...]"
                "（star_args_forward）",
                "R69 T-COV B02: unknown 值域值面 —— sup_ty 联合签名面 + ann_union_join（数值塔折叠）+ isinstance 静态折叠/类目标运行期探针 + isinstance 流敏感窄化（narrow_isinstance）+ walrus（NamedExpr/gen_namedexpr）+ unknown 接收者属性读（pa_dyn_get_attr）+ coerce/print/own_kind/store_global 的联合域归类 + dict[float] 键注解/字面量；入口签名面既有 IR 逐字节口径不变（canonical 572/572）",
-               "f9a746d03d1fc740"),
+               "R70 qdebt 262: 拆 ABI-ret/call-ret 两表 —— 未注解且函数体无 return 语句时"
+               "FuncInfo.ret=null：IRFunction.ret（ABI）=unknown、类型文本/调用点类型=None"
+               "（IrMod.fn_ret_null 标记 + infer_returns_mod/gen_finalize_y/fn_fty 三处口径）；"
+               "另：inc_params 的 unknown 域判定纳入显式联合（TyKind::Unknown）；"
+               "262 IR+asm 逐字节、corpus IR 341->342",
+               "00e6dd64374353eb"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
