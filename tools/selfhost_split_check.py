@@ -121,7 +121,7 @@ POST_SPLIT_EDITS = {
                      "R69 IRHANDOFF 翻默认（A1 生产路径）：IRHANDOFF_ON 默认 0->1，"
                      "PYADAMAS_IR_HANDOFF=0 回退旧文本路径；CANON_IR_TEXT 保持默认 1（.ir 仍落盘）；"
                      "CANON_IR_TEXT=0 为生产形态 A2。默认路径产物与回退路径逐字节相同",
-                     "57d38fdc4892d03f"),
+                     "00d08fd07e489099"),
     # R45 gateway：lower 组新增 lower_native.py 段（native 模块成员表 + import/
     # from-import 降级），并接入 lower_mod/lower_expr/lower_call。
     # R46 pymod：lower 组新增 lower_pymod.py 段（纯 Python stdlib 源模块编译管线：

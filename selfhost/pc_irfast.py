@@ -31,11 +31,12 @@ IRF_TAB: str = chr(9)
 # R69 起默认开（A1 生产路径）：canonical 路径用 lower 的进程内 IrMod 直构 asm Module
 # （irf_from_lower；跳过 IR 文本解析层），产物逐字节不变；PYADAMAS_IR_HANDOFF=0 回退
 # 旧文本路径（irf_load_module）。
-# CANON_IR_TEXT=0：canonical 不写 <out>.ir（默认 1 保 canonical harness 契约）。
+# R70：生产默认 A2 —— CANON_IR_TEXT 默认 0（不写 <out>.ir）；需要 .ir 判据的
+# harness/工具显式 CANON_IR_TEXT=1（见 tools/* 的 R70 改动）。
 # HANDOFF_MODE 每次 compile_canonical 开头由 ir_handoff_begin 重设（batch 不泄漏）。
 IRHANDOFF_ON: list[int] = [1]
 IRHANDOFF_ENV_READ: list[int] = [0]
-CANON_IR_TEXT_ON: list[int] = [1]
+CANON_IR_TEXT_ON: list[int] = [0]
 CANON_IR_TEXT_ENV_READ: list[int] = [0]
 HANDOFF_MODE: list[int] = [0]
 
@@ -53,7 +54,8 @@ def ir_handoff_on() -> int:
 
 
 def canon_ir_text_on() -> int:
-    # .ir 落盘契约开关（CANON_IR_TEXT，默认 1 = 与今天逐字节相同）。
+    # .ir 落盘契约开关（CANON_IR_TEXT）：R70 生产默认 0（不写 .ir）；
+    # 需要 .ir 判据的 harness/工具显式 CANON_IR_TEXT=1（两向都认）。
     if CANON_IR_TEXT_ENV_READ[0] == 1:
         return CANON_IR_TEXT_ON[0]
     CANON_IR_TEXT_ENV_READ[0] = 1
@@ -61,6 +63,8 @@ def canon_ir_text_on() -> int:
     if v != None:
         if v == "0":
             CANON_IR_TEXT_ON[0] = 0
+        elif v == "1":
+            CANON_IR_TEXT_ON[0] = 1
     return CANON_IR_TEXT_ON[0]
 
 

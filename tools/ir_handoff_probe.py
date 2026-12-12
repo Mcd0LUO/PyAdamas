@@ -183,13 +183,14 @@ def measure_dump_variant(wp, stage0, l5, env):
 
 
 # ── R68/R69 IR 内存交接 A/B（docs/arch/156 §4.2/§4.4/§6.6）────────────────────
-# R69 默认口径：A1 = 不设环境变量 = 生产默认（内存交接 + .ir 仍落盘，canonical 契约）；
+# R70 默认口径（A2 已翻默认）：
 # A0 = 回退（PYADAMAS_IR_HANDOFF=0：文本路径 + .ir 落盘）；
-# A2 = 生产形态（交接 + CANON_IR_TEXT=0 不落 .ir：省 dump_ir 文本装配 + .ir 写盘 + 文本层）。
+# A1 = 交接 + .ir 落盘（CANON_IR_TEXT=1，旧默认形态）；
+# A2 = 不设环境变量 = 生产默认（交接 + 不落 .ir：省 dump_ir 文本装配 + .ir 写盘 + 文本层）。
 HANDOFF_VARIANTS = (
-    ("A0", {"PYADAMAS_IR_HANDOFF": "0"}),
-    ("A1", {}),  # 默认路径：不得显式设开关（clean_env 已清 PYADAMAS_*，此处是空覆盖）
-    ("A2", {"CANON_IR_TEXT": "0"}),
+    ("A0", {"PYADAMAS_IR_HANDOFF": "0", "CANON_IR_TEXT": "1"}),
+    ("A1", {"CANON_IR_TEXT": "1"}),
+    ("A2", {}),  # 默认路径：不得显式设开关（clean_env 已清 PYADAMAS_*，此处是空覆盖）
 )
 
 
