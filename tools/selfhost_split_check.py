@@ -272,7 +272,7 @@ POST_SPLIT_EDITS = {
                "R63 M4 RA: OWNED_FLAT/OWNED_OFF/lower_owned_flags（每函数基础槽的"
                "stage0 slot_owned 静态标记进程内交接）+ lower_borrow 记录借用槽，"
                "供 asm 的 -O2 帧记录 owned 清单重建",
-               "373b9cbdd6274c20"),
+               "2d91f09532f9461d"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -402,7 +402,7 @@ POST_SPLIT_EDITS = {
              "（asm_o2.o2_frame_owned_overrides + asm_analysis 基础槽覆盖）；"
              "int 2 的幂除数/取模在目标寄存器时就地算 + 右操作数已在 %rax 的交换律"
              "Bin 换序就地算（asm_emit_alu，-O2 门控）",
-             "88fb332b02d75321"),
+             "af2efd02c65baa1e"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

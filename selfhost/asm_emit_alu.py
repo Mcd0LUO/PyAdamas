@@ -731,8 +731,7 @@ def gen_udiv64(st: EmitState, f: Func, ins: Inst) -> None:
     emit1(st, "divq", "%rcx")
 
 def gen_bin_u64(st: EmitState, f: Func, ins: Inst, bop: int) -> None:
-    # backend/int_fixed.cpp gen_bin_int_fixed 的 u64 路径（宽度 64 不归一化）：
-    #   先 movq 左操作数到 %rax（没有 int 路径的 in-place 优化）；
+    # backend/int_fixed.cpp gen_bin_int_fixed 的 u64 路径（宽度 64 不归一化；无 int 路径 in-place 优化）：
     #   2 的幂常数除数走 shrq/andq 快路径；
     #   Div/FloorDiv 用 divq（u64 下 // 与截断除法同语义），Mod 取 %rdx。
     sa: str = src_mop(f, st, ins.uses[0])
@@ -807,8 +806,7 @@ def gen_bin(st: EmitState, f: Func, ins: Inst) -> None:
                 mn = "mulsd"
             elif bop == BIN_DIV:
                 mn = "divsd"
-            # R61 M4：目标位置是 xmm 寄存器时把左操作数装进去就地算
-            # （backend/ops.cpp gen_bin_fp 的 opt_ >= 1 快路径）。
+            # R61 M4：目标位置是 xmm 寄存器时把左操作数装进去就地算（gen_bin_fp opt_>=1 快路径）。
             if o2_fp_bin_inplace(st, d, sa, sb, mn) == 1:
                 return
             move_fp(st, "%xmm0", sa)
@@ -869,21 +867,8 @@ def gen_bin(st: EmitState, f: Func, ins: Inst) -> None:
         gen_bin_u64(st, f, ins, bop)
         return
     if bop == BIN_FLOORDIV or bop == BIN_MOD:
-        # R63 M4 RA：目标位置就是左操作数寄存器时，正 2 的幂除数/取模就地算
-        # （stage0 backend/ops.cpp gen_bin 的 opt_>=2 && INT_INPLACE_DIV 段）：
-        # `n = n // 2` 从 mov/sar/mov 三条变一条 sarq。只接 >1 的正 2 的幂；
-        # 上限与 DIVPOW2WIDE 同口径（2^31）。
-        if ASM_OPT2[0] == 1 and len(d) > 0 and d[0] == "%" and sa == d:
-            sv0: list[int] = imm_parse(sb)
-            if sv0[0] == 1:
-                cdiv0: int = sv0[1]
-                if (cdiv0 > 1 and cdiv0 <= 2147483648 and
-                        (cdiv0 & (cdiv0 - 1)) == 0):
-                    if bop == BIN_MOD:
-                        emit_imm_i(st, "andq", cdiv0 - 1, d)
-                    else:
-                        emit_imm_i(st, "sarq", pow2_log2_i(cdiv0), d)
-                    return
+        if o2_int_inplace_div(st, d, sa, sb, bop) == 1:
+            return
         mode: int = DIV_MODE_FLOOR
         if bop == BIN_MOD:
             mode = DIV_MODE_MOD
@@ -915,14 +900,7 @@ def gen_bin(st: EmitState, f: Func, ins: Inst) -> None:
     if len(d) > 0 and d[0] == "%" and sa == d:
         emit2(st, mn, sb, d)
         return
-    # R63 M4 RA：右操作数已经在 %rax（紧邻 CallDirect 返回值经 alias 传进来）时，
-    # 交换律 Bin 把两个操作数换过来就地算（stage0 backend/ops.cpp gen_bin 同段）：
-    # `mov 槽,%rax; imul %rax,%rax`（语义错）→ `imul 槽,%rax`，且省一条 mov。
-    if (ASM_OPT2[0] == 1 and sb == "%rax" and sa != "%rax" and
-            (bop == BIN_ADD or bop == BIN_MUL or bop == BIN_BITAND or
-             bop == BIN_BITOR or bop == BIN_BITXOR)):
-        emit2(st, mn, sa, "%rax")
-        move_to(st, d, "%rax")
+    if o2_commutative_swap(st, d, sa, sb, bop, mn) == 1:
         return
     if sa != "%rax":
         emit2(st, "movq", sa, "%rax")
