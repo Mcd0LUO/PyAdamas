@@ -1058,6 +1058,9 @@ def container_elem_ty(ty: str) -> str:
         return IR_STR
     if ty == "list[float]":
         return IR_FLOAT
+    # R63 B02：list[定宽整数]（i8..u64）的元素面（append/insert/sort/下标读）。
+    if ty_is_list_ty(ty) == 1 and is_fixed_wide_ty(list_inner_ty(ty)) == 1:
+        return list_inner_ty(ty)
     # R37：list[类] / list[dict[...]] / list[list[...]]（前端节点表）。
     if ty_is_list_ty(ty) == 1 and len(ty) > 6:
         inner: str = list_inner_ty(ty)

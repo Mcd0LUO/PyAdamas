@@ -489,6 +489,11 @@ def minmax_cmp(m: IrMod, f: IrFn, is_min: int, ev: int, cur: int, ty: str) -> in
         if is_min == 1:
             return e_cmp(m, f, "lt", ev, cur)
         return e_cmp(m, f, "gt", ev, cur)
+    # R63 B02：定宽整数元素（u64 走无符号比较，由 IR 操作数类型决定条件码）。
+    if is_fixed_wide_ty(ty) == 1:
+        if is_min == 1:
+            return e_cmp(m, f, "lt", ev, cur)
+        return e_cmp(m, f, "gt", ev, cur)
     if ty == IR_FLOAT:
         if is_min == 1:
             return e_cmp(m, f, "lt", ev, cur)
@@ -1057,6 +1062,11 @@ def gen_hex_oct_bin(m: IrMod, f: IrFn, env: Env, n: Node, base: int) -> int:
         fn = "pa_big_to_base"
     elif at == "u64":
         fn = "pa_uint_to_base"
+    elif is_fixed_wide_ty(at) == 1:
+        # R63 B02：窄定宽 → coerce 到 int（槽内已是规范值，无指令）→ 有符号版
+        # （stage0 builtin_text.cpp：uns 只有 U64 是 true）。
+        av = coerce(m, f, av, at, IR_INT)
+        fn = "pa_int_to_base"
     elif at == IR_INT or at == IR_BOOL:
         fn = "pa_int_to_base"
     elif at == IR_FLOAT:

@@ -270,7 +270,7 @@ POST_SPLIT_EDITS = {
                "lower_ir→lower_decl、lower_op→lower_op_eq、lower_mod→lower_mod_a；"
                "typed_container_want/own_ret_ty 落 lower_infer2）",
                "R63 B02: 定宽整数（i8/i16/i32/u8/u16/u32/u64）typed literal + 算术/移位/比较/打印归一化（sup_ty/coerce/arith_ty/int_promote_ty、cast_* 内建、定宽 dict/set 注解）；新增 lower_fixed.py 段（lower 组尾）",
-               "2612fb1a8fbeca09"),
+               "e726d2e6c0bd3384"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -398,7 +398,7 @@ POST_SPLIT_EDITS = {
              "判据（release 序列认 pa_rc_dec_unknown；无入口释放的 unknown 槽进 scan" "清单 orq $2）",
              "R63 B02: 新增 asm_emit_fixed.py 段（norm_fixed_rax/gen_convert_fixed/gen_bin_fixed/gen_div_fixed = backend/int_fixed.cpp 的 -O0 复刻）；asm_emit_alu 的 convert/un/bin 分派接线",
              "asm_emit_alu 的 convert/un/bin 分派接线",
-             "d478ef39fba650e9"),
+             "1291c2680a26f908"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

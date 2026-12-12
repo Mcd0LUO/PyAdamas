@@ -59,7 +59,7 @@ def gen_convert_f(st: EmitState, f: Func, ins: Inst) -> None:
         emit2(st, "cvtsi2sdq", sa, "%xmm0")
         move_fp(st, d, "%xmm0")
         return
-    if ins.typ == "u64" or ins.typ == "i64" or ins.typ == "i32" or ins.typ == "i8" or ins.typ == "i16":
+    if is_fixed_ty_a(ins.typ) == 1:
         # R63 B02：定宽整数目标 = 截断 + 符号/零扩展（backend/ops_cmp.cpp）。
         gen_convert_fixed(st, f, ins)
         return
