@@ -29,6 +29,14 @@ MAX_SLOT_REGS: int = 6
 # SysV 整型实参寄存器（common/target_abi.h 的 kSysVArgInt）。
 ARG_REGS: list[str] = ["%rdi", "%rsi", "%rdx", "%rcx", "%r8", "%r9"]
 BIG: int = 1 << 60
+# R60 T-SPEED：32 位字位图的字掩码（活跃性位图 OR/AND/NOT 用，避免 1<<63 溢出）。
+FULL32: int = 0xFFFFFFFF
+# R60 T-SPEED：%fs 线程局部符号文本常量（原 rt_tls() 每次两段拼接；emit 热路径常驻）。
+TLS_TEMP_LEN: str = "%fs:temp_len@tpoff"
+TLS_TEMP_CAP: str = "%fs:temp_cap@tpoff"
+TLS_TEMP_STACK: str = "%fs:temp_stack@tpoff"
+TLS_PTAG_IN: str = "%fs:pa_ptag_in@tpoff"
+TLS_PTAG_LEN: str = "%fs:pa_ptag_len@tpoff"
 
 # bin 算子编号（与 src/ir/ops.h 的 BinKind 顺序一致；parse_inst 把算子名映射成这个）。
 BIN_ADD: int = 0
@@ -115,6 +123,10 @@ class Func:
         self.last_use: list[int] = []
         self.vreg_slot: list[int] = []
         self.n_vreg_slots: int = 0
+        # R60 T-SPEED：逐函数 vreg/命名槽 mop 文本缓存（analyze 末尾由
+        # build_mop_cache 填；emit 热路径直接取值，免 i2s/拼接分配）。
+        self.mop_vreg: list[str] = []
+        self.mop_slot: list[str] = []
         self.slot_reg: list[str] = []
         self.n_saved: int = 0
         # R57 T-COV async：resume 函数（gen 帧 ABI：%r15 = 堆帧基址；槽在
@@ -262,17 +274,23 @@ class EmitState:
         self.rec_line: list[int] = []
         self.cur_loc: int = 0
         self.dst_loc: str = ""
-        self.first_use_block: list[int] = []
-        self.stores_block: list[list[int]] = []
         self.cur_pos: int = 0
+        # R60 T-SPEED：块内 vreg 状态改「世代戳」惰性失效——emit_block 每块只
+        # gen+1，不再按 nv 重建 alias/cv 列表（原 O(Σ nb*nv) 分配是 emit 主成本之一）。
+        self.gen: int = 1
+        self.cur_insts: list[Inst] = []
         self.alias: list[str] = []
-        self.cv_has: list[int] = []
-        self.cv_val: list[int] = []
+        self.alias_gen: list[int] = []
+        self.alias_set: list[int] = []
+        self.cv_gen: list[int] = []
+        # 可延迟常量的前格式化立即数文本（"$N"），使用者直接当立即数。
+        self.cv_str: list[str] = []
         i: int = 0
         while i < nv:
             self.alias.append("")
-            self.cv_has.append(0)
-            self.cv_val.append(0)
+            self.alias_gen.append(-1)
+            self.cv_gen.append(-1)
+            self.cv_str.append("")
             i += 1
 
 
@@ -848,3 +866,54 @@ def imp_src_sort(ns: list[str]) -> list[str]:
         out[j] = ns[i]
         i += 1
     return out
+
+
+def word_copy(src: list[int]) -> list[int]:
+    # R60 T-SPEED：位图字列表拷贝（live interval 的 cur 用）。
+    out: list[int] = []
+    i: int = 0
+    while i < len(src):
+        out.append(src[i])
+        i += 1
+    return out
+
+
+def mark_live_bits(curw: list[int], live_first: list[int], live_last: list[int], p: int) -> None:
+    # R60 T-SPEED：位图里置位的 vreg 逐个更新 live interval（与逐 vreg 扫描同值）。
+    w: int = 0
+    while w < len(curw):
+        cw: int = curw[w]
+        if cw != 0:
+            base: int = w << 5
+            bit: int = 0
+            while bit < 32:
+                if (cw & (1 << bit)) != 0:
+                    vv: int = base + bit
+                    if p < live_first[vv]:
+                        live_first[vv] = p
+                    if p > live_last[vv]:
+                        live_last[vv] = p
+                bit += 1
+        w += 1
+
+
+def build_mop_cache(f: Func) -> None:
+    # R60 T-SPEED：analyze 末尾一次性生成全部 vreg/命名槽的 mop 文本。
+    # 口径与 slot_mop/vreg_mop 的原公式逐字节一致（gen 函数命名槽在 %r15 堆帧）。
+    mv: list[str] = []
+    v: int = 0
+    while v < f.nv:
+        mv.append(str(f.out_bytes + 8 * (f.n_named + f.vreg_slot[v])) + "(%rsp)")
+        v += 1
+    f.mop_vreg = mv
+    ms: list[str] = []
+    s: int = 0
+    while s < f.n_named:
+        if f.is_gen == 1:
+            ms.append(str(8 * (10 + s)) + "(%r15)")
+        elif f.slot_reg[s] != "":
+            ms.append(f.slot_reg[s])
+        else:
+            ms.append(str(f.out_bytes + 8 * s) + "(%rsp)")
+        s += 1
+    f.mop_slot = ms

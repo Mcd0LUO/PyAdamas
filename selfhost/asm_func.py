@@ -114,8 +114,8 @@ def gen_vcall(st: EmitState, f: Func, ins: Inst) -> None:
     # R59 m4-parity：P2（type_tags）虚调用点清 ptag 侧信道（stage0
     # call_abi.cpp 的三个虚/裸地址调用发射器同形：只清一对，不传 tag 数组）。
     if asm_type_tags() == 1:
-        emit2(st, "movq", "$0", rt_tls("pa_ptag_in"))
-        emit2(st, "movq", "$0", rt_tls("pa_ptag_len"))
+        emit2(st, "movq", "$0", TLS_PTAG_IN)
+        emit2(st, "movq", "$0", TLS_PTAG_LEN)
     emit1(st, "xorl", "%eax, %eax")
     emit1(st, "call", "*" + str(ins.ival * 8) + "(%r11)")
     if ins.dst >= 0 and f.use_count[ins.dst] > 0:
@@ -386,41 +386,49 @@ def can_fuse_store(f: Func, ins: Inst, nx: Inst) -> int:
 
 
 def invalidate_slot(st: EmitState, f: Func, slot: int) -> None:
+    # R60 T-SPEED：只扫本块产生过的别名（alias_set），不再全 vreg 扫。
     r: str = f.slot_reg[slot]
     if r == "":
         return
-    v: int = 0
-    while v < f.nv:
-        if st.alias[v] == r:
-            st.alias[v] = ""
-        v += 1
+    j: int = 0
+    while j < len(st.alias_set):
+        v: int = st.alias_set[j]
+        if st.alias_gen[v] == st.gen and st.alias[v] == r:
+            st.alias_gen[v] = -1
+        j += 1
+
+
+def slot_alias_ok(st: EmitState, f: Func, ins: Inst) -> int:
+    # R60 T-SPEED：块内首用位置/槽 store 点的按需扫描（等价于原 first_use_block +
+    # stores_block 逐块表判据；只在「提升槽单次使用别名」分支调用，稀热路径）。
+    bl: list[Inst] = st.cur_insts
+    us: int = BIG
+    kk: int = 0
+    while kk < len(bl):
+        for u in bl[kk].uses:
+            if u == ins.dst and kk < us:
+                us = kk
+        kk += 1
+    kk = st.cur_pos + 1
+    while kk < len(bl) and kk < us:
+        iu: Inst = bl[kk]
+        if iu.op == "store.slot" and iu.sidx == ins.sidx:
+            return 0
+        kk += 1
+    return 1
 
 
 def emit_block(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> None:
     nv: int = f.nv
-    st.alias = []
-    st.cv_has = []
-    st.cv_val = []
-    v: int = 0
-    while v < nv:
+    # R60 T-SPEED：块内状态用世代戳惰性失效（gen+1），列表只在 nv 增长时扩容。
+    st.gen += 1
+    st.cur_insts = b.insts
+    st.alias_set = []
+    while len(st.alias) < nv:
         st.alias.append("")
-        st.cv_has.append(0)
-        st.cv_val.append(0)
-        v += 1
-    st.first_use_block = big_list(nv)
-    st.stores_block = []
-    s: int = 0
-    while s < f.n_named:
-        st.stores_block.append([])
-        s += 1
-    k: int = 0
-    for ins in b.insts:
-        for u in ins.uses:
-            if k < st.first_use_block[u]:
-                st.first_use_block[u] = k
-        if ins.op == "store.slot":
-            st.stores_block[ins.sidx].append(k)
-        k += 1
+        st.alias_gen.append(-1)
+        st.cv_gen.append(-1)
+        st.cv_str.append("")
     i: int = 0
     while i < len(b.insts):
         ins: Inst = b.insts[i]
@@ -451,8 +459,8 @@ def emit_block(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> None:
             elif single_use_in_block(f, ins.dst) == 1:
                 v2: int = ins.ival
                 if v2 >= -2147483648 and v2 <= 2147483647:
-                    st.cv_has[ins.dst] = 1
-                    st.cv_val[ins.dst] = v2
+                    st.cv_str[ins.dst] = "$" + str(v2)
+                    st.cv_gen[ins.dst] = st.gen
                     i += 1
                     continue
         set_loc(st, f, ins.line)
@@ -594,8 +602,8 @@ def emit_func(st: EmitState, m: Module, f: Func) -> None:
         # 无带 tag 形参的函数每次进入都清一次 —— 被调若不读，调用点的 stale
         # 值可能被之后的运行时回调误读）。
         if asm_type_tags() == 1 and fn_ptag_words(f) == 0:
-            emit2(st, "movq", "$0", rt_tls("pa_ptag_in"))
-            emit2(st, "movq", "$0", rt_tls("pa_ptag_len"))
+            emit2(st, "movq", "$0", TLS_PTAG_IN)
+            emit2(st, "movq", "$0", TLS_PTAG_LEN)
         # 形参落位（backend/block.cpp emit_function）：SysV 整型/浮点各自计数；
         # 栈实参在返回地址上面：rsp + 帧长 + 8 + stack_off（movq 原样搬）。
         ptypes: list[str] = []

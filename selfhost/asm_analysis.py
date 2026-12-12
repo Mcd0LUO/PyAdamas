@@ -76,30 +76,38 @@ def analyze_func(m: Module, f: Func) -> None:
     f.nn = nn
     nb: int = len(f.blocks)
     block_start: list[int] = zero_list(nb)
+    # R60 T-SPEED：块级活跃性用 32 位字位图（每字 32 个 vreg）——不动点与
+    # live interval 由 O(nb*nv) 元素运算降到 O(nb*nv/32)；逐位语义与原实现等价。
+    nw: int = (nv + 31) >> 5
     blk_use: list[list[int]] = []
     blk_def: list[list[int]] = []
     b: int = 0
     while b < nb:
-        blk_use.append(zero_list(nv))
-        blk_def.append(zero_list(nv))
+        blk_use.append(zero_list(nw))
+        blk_def.append(zero_list(nw))
         b += 1
     pos: int = 0
     b = 0
     while b < nb:
         block_start[b] = pos
+        db: list[int] = blk_def[b]
+        ub: list[int] = blk_use[b]
         for ins in f.blocks[b].insts:
             for u in ins.uses:
                 use_count[u] += 1
                 if pos < first_use[u]:
                     first_use[u] = pos
                 last_use[u] = pos
-                if blk_def[b][u] == 0:
-                    blk_use[b][u] = 1
+                uw: int = u >> 5
+                um: int = 1 << (u & 31)
+                if (db[uw] & um) == 0:
+                    ub[uw] = ub[uw] | um
             if ins.dst >= 0:
                 def_pos[ins.dst] = pos
                 def_block[ins.dst] = b
                 def_count[ins.dst] += 1
-                blk_def[b][ins.dst] = 1
+                dw: int = ins.dst >> 5
+                db[dw] = db[dw] | (1 << (ins.dst & 31))
             pos += 1
         b += 1
     total_pos: int = pos
@@ -151,86 +159,77 @@ def analyze_func(m: Module, f: Func) -> None:
                     lst.append(b + 1)
         succ.append(lst)
         b += 1
-    # 块级活跃性不动点
+    # 块级活跃性不动点（位图；逐块原地更新，未变化的块不重写）
     live_in: list[list[int]] = []
     live_out: list[list[int]] = []
     b = 0
     while b < nb:
-        live_in.append(zero_list(nv))
-        live_out.append(zero_list(nv))
+        live_in.append(zero_list(nw))
+        live_out.append(zero_list(nw))
         b += 1
     chg: int = 1
     guard: int = 0
+    outw: list[int] = zero_list(nw)
+    innw: list[int] = zero_list(nw)
     while chg == 1 and guard < 4000:
         guard += 1
         chg = 0
         b = nb - 1
         while b >= 0:
-            out: list[int] = zero_list(nv)
-            for sc in succ[b]:
-                w: int = 0
-                while w < nv:
-                    out[w] = out[w] | live_in[sc][w]
-                    w += 1
-            inn: list[int] = zero_list(nv)
-            w = 0
-            while w < nv:
-                inn[w] = blk_use[b][w] | (out[w] & (1 - blk_def[b][w]) & 1)
+            w: int = 0
+            while w < nw:
+                outw[w] = 0
                 w += 1
+            for sc in succ[b]:
+                sl: list[int] = live_in[sc]
+                w = 0
+                while w < nw:
+                    outw[w] = outw[w] | sl[w]
+                    w += 1
             same: int = 1
+            ub2: list[int] = blk_use[b]
+            db2: list[int] = blk_def[b]
+            lin: list[int] = live_in[b]
+            lout: list[int] = live_out[b]
             w = 0
-            while w < nv:
-                if out[w] != live_out[b][w] or inn[w] != live_in[b][w]:
+            while w < nw:
+                iw: int = ub2[w] | (outw[w] & (FULL32 ^ db2[w]))
+                innw[w] = iw
+                if outw[w] != lout[w] or iw != lin[w]:
                     same = 0
                 w += 1
             if same == 0:
-                live_out[b] = out
-                live_in[b] = inn
+                w = 0
+                while w < nw:
+                    lin[w] = innw[w]
+                    lout[w] = outw[w]
+                    w += 1
                 chg = 1
             b -= 1
-    # 精确 live interval
+    # 精确 live interval（位图按位扫；mark_live_bits 与逐 vreg 扫描同值）
     live_first: list[int] = big_list(nv)
     live_last: list[int] = neg_list(nv)
     b = 0
     while b < nb:
-        cur: list[int] = []
-        w = 0
-        while w < nv:
-            cur.append(live_out[b][w])
-            w += 1
+        curw: list[int] = word_copy(live_out[b])
         insts2: list[Inst] = f.blocks[b].insts
         bstart: int = block_start[b]
         blen: int = len(insts2)
-        w = 0
-        while w < nv:
-            if cur[w] == 1:
-                p2: int = bstart + blen - 1
-                if p2 < live_first[w]:
-                    live_first[w] = p2
-                if p2 > live_last[w]:
-                    live_last[w] = p2
-            w += 1
+        mark_live_bits(curw, live_first, live_last, bstart + blen - 1)
         k: int = blen - 1
         while k >= 0:
             ins: Inst = insts2[k]
             p: int = bstart + k
             if ins.dst >= 0:
-                cur[ins.dst] = 0
+                curw[ins.dst >> 5] = curw[ins.dst >> 5] & (FULL32 ^ (1 << (ins.dst & 31)))
             for u in ins.uses:
-                cur[u] = 1
+                curw[u >> 5] = curw[u >> 5] | (1 << (u & 31))
                 if p < live_first[u]:
                     live_first[u] = p
                 if p > live_last[u]:
                     live_last[u] = p
             k -= 1
-        w = 0
-        while w < nv:
-            if cur[w] == 1:
-                if bstart < live_first[w]:
-                    live_first[w] = bstart
-                if bstart > live_last[w]:
-                    live_last[w] = bstart
-            w += 1
+        mark_live_bits(curw, live_first, live_last, bstart)
         b += 1
     # 线性扫描分配 vreg 栈槽
     # RcMark 水位 vreg（dst 是 call.rt pa_rc_mark）独占全函数区间：backend
@@ -646,35 +645,31 @@ def analyze_func(m: Module, f: Func) -> None:
     f.locals = p
     f.pad = out_bytes + p
     f.bytes = 8 * f.n_saved + f.pad
+    build_mop_cache(f)
 
 
 def slot_mop(f: Func, s: int) -> str:
     if s < 0 or s >= f.n_named:
         fail("slot index out of range: " + str(s))
-    if f.is_gen == 1:
-        # R57 T-COV async：resume 的命名槽在堆帧里（%r15 基址，8*(10+s)）。
-        return str(8 * (10 + s)) + "(%r15)"
-    r: str = f.slot_reg[s]
-    if r != "":
-        return r
-    return str(f.out_bytes + 8 * s) + "(%rsp)"
+    return f.mop_slot[s]
 
 
 def vreg_mop(f: Func, v: int) -> str:
     if v < 0 or v >= f.nv:
         fail("vreg index out of range: " + str(v))
-    return str(f.out_bytes + 8 * (f.n_named + f.vreg_slot[v])) + "(%rsp)"
+    return f.mop_vreg[v]
 
 
 def src_mop(f: Func, st: EmitState, v: int) -> str:
     if v < 0:
         return "$0"
-    if st.cv_has[v] == 1:
-        return "$" + str(st.cv_val[v])
-    a: str = st.alias[v]
-    if a != "":
-        return a
-    return vreg_mop(f, v)
+    if st.cv_gen[v] == st.gen:
+        return st.cv_str[v]
+    if st.alias_gen[v] == st.gen:
+        return st.alias[v]
+    if v >= f.nv:
+        fail("vreg index out of range: " + str(v))
+    return f.mop_vreg[v]
 
 
 def dst_mop(f: Func, st: EmitState, v: int) -> str:
