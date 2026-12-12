@@ -42,6 +42,254 @@ def precompute_funcs(m: IrMod, body: list[Node]) -> None:
         i += 1
 
 
+# ── R56 covunk：裸 list 注解的洞填充（stage0 typecheck fill_holes_recursive 窄子集）──
+# 语料里的「def f(xs: list)」/「def f() -> list」在 stage0 是「洞」：形参洞由
+# 调用点实参类型单类型收敛（多类型退化成 list[unknown]，保住容器外壳），返回洞
+# 由函数体 return 表达式定型。lower 是注解驱动的，此前一律停在 list[unknown]，
+# IR 因此与 stage0 不逐字节。这里只建模可证明的窄子集，任何不确定形态保持
+# list[unknown]（fail-closed，不猜类型）。
+def hole_ann_safe(n: Node) -> str:
+    # 只做「已建模注解」的安全解码：未建模形态返回 ""（不抛异常）。
+    try:
+        return ann_ty(n)
+    except ValueError:
+        return ""
+
+
+def hole_is_bare_list(n: Node) -> int:
+    if n.kind == "LEAF" and (n.head == "Name(list)" or n.head == "Name(List)"):
+        return 1
+    return 0
+
+
+def hole_expr_ty(m: IrMod, env: Env, e: Node) -> str:
+    # 洞填充用的极窄表达式定型：Name（窄环境里）/ 同构 list 字面量 / sorted(list)。
+    if e.kind == "LEAF" and e.head[0:5] == "Name(":
+        nm: str = head_args(e.head)
+        if env.find(nm) >= 0:
+            return env.get(nm)
+        return ""
+    if e.kind == "SEQ" and e.head == "List":
+        if len(e.kids) == 0:
+            return ""
+        et0: str = hole_expr_ty(m, env, e.kids[0])
+        if et0 == "" or ty_is_list_ty(et0) == 1:
+            return ""
+        i: int = 1
+        while i < len(e.kids):
+            if hole_expr_ty(m, env, e.kids[i]) != et0:
+                return ""
+            i += 1
+        return "list[" + et0 + "]"
+    if e.kind == "CALL":
+        fk: list[Node] = maybe_grp(e, "func:")
+        args: list[Node] = maybe_grp(e, "args:")
+        if len(fk) == 1 and fk[0].kind == "LEAF" and fk[0].head[0:5] == "Name(":
+            cn: str = head_args(fk[0].head)
+            if cn == "sorted" and len(args) == 1:
+                at: str = hole_expr_ty(m, env, args[0])
+                if ty_is_list_ty(at) == 1:
+                    return at
+    return ""
+
+
+def hole_infer_locals(m: IrMod, env: Env, stmts: list[Node]) -> None:
+    # 线性收集显式注解绑定的局部类型（覆盖「xs: list[int] = []」形态）。
+    i: int = 0
+    while i < len(stmts):
+        st: Node = stmts[i]
+        k: str = st.kind
+        if k == "LABELED" and st.head == "AnnAssign":
+            tg: list[Node] = maybe_grp(st, "target:")
+            if len(tg) == 1 and tg[0].kind == "LEAF" and tg[0].head[0:5] == "Name(":
+                at: str = hole_ann_safe(grp(st, "annotation:")[0])
+                if at != "":
+                    env.set(head_args(tg[0].head), at)
+        elif k == "IF" or k == "WHILE" or k == "FOR" or k == "TRY" or k == "WITH":
+            j: int = 0
+            while j < len(st.groups):
+                lab: str = st.groups[j].label
+                if lab == "body:" or lab == "orelse:" or lab[0:7] == "except " or lab == "finally:":
+                    hole_infer_locals(m, env, st.groups[j].kids)
+                j += 1
+            if k == "TRY":
+                hole_infer_locals(m, env, st.elsebody)
+        i += 1
+
+
+def hole_scan_returns(m: IrMod, env: Env, stmts: list[Node], out: list[str]) -> None:
+    # 收集函数体里所有 return 表达式的窄类型（递归进入嵌套块，跳过嵌套函数/类）。
+    i: int = 0
+    while i < len(stmts):
+        st: Node = stmts[i]
+        k: str = st.kind
+        if k == "FUNCDEF" or k == "CLASSDEF":
+            i += 1
+            continue
+        if k == "BIN" and st.head == "Return":
+            if len(st.kids) == 1:
+                out.append(hole_expr_ty(m, env, st.kids[0]))
+            else:
+                out.append("")
+        elif k == "IF" or k == "WHILE" or k == "FOR" or k == "TRY" or k == "WITH":
+            j: int = 0
+            while j < len(st.groups):
+                lab: str = st.groups[j].label
+                if lab == "body:" or lab == "orelse:" or lab[0:7] == "except " or lab == "finally:":
+                    hole_scan_returns(m, env, st.groups[j].kids, out)
+                j += 1
+            if k == "TRY":
+                hole_scan_returns(m, env, st.elsebody, out)
+        i += 1
+
+
+def hole_walk_calls_coll(m: IrMod, env: Env, n: Node, fidx: list[int],
+                         hpos: list[int], hty: list[str]) -> None:
+    # 在模块级语句树里收集「裸 list 形参洞」的调用点实参窄类型。
+    if n.kind == "CALL":
+        fk: list[Node] = maybe_grp(n, "func:")
+        args: list[Node] = maybe_grp(n, "args:")
+        if len(fk) == 1 and fk[0].kind == "LEAF" and fk[0].head[0:5] == "Name(":
+            fi: int = fn_find(m, head_args(fk[0].head))
+            if fi > 0:
+                ai: int = 0
+                while ai < len(args):
+                    fidx.append(fi - 1)
+                    hpos.append(ai)
+                    hty.append(hole_expr_ty(m, env, args[ai]))
+                    ai += 1
+    i: int = 0
+    while i < len(n.kids):
+        hole_walk_calls_coll(m, env, n.kids[i], fidx, hpos, hty)
+        i += 1
+    j: int = 0
+    while j < len(n.groups):
+        gk: list[Node] = n.groups[j].kids
+        ii: int = 0
+        while ii < len(gk):
+            hole_walk_calls_coll(m, env, gk[ii], fidx, hpos, hty)
+            ii += 1
+        j += 1
+
+
+def hole_list_replace(xs: list[str], pos: int, val: str) -> list[str]:
+    out: list[str] = []
+    i: int = 0
+    while i < len(xs):
+        if i == pos:
+            out.append(val)
+        else:
+            out.append(xs[i])
+        i += 1
+    return out
+
+
+def fill_bare_list_holes(m: IrMod, body: list[Node]) -> None:
+    fns: list[Node] = []
+    bare_p: list[list[int]] = []
+    bare_r: list[int] = []
+    anymark: int = 0
+    i: int = 0
+    while i < len(body):
+        st: Node = body[i]
+        if st.kind == "FUNCDEF":
+            fns.append(st)
+            fi: int = fn_find(m, head_args(st.head))
+            while len(bare_p) < fi:
+                bare_p.append([])
+                bare_r.append(0)
+            if fi > 0:
+                pos: int = 0
+                ai: int = 0
+                while ai < len(st.args_info):
+                    a: ArgRec = st.args_info[ai]
+                    if a.kind == "posonly" or a.kind == "arg":
+                        while len(bare_p[fi - 1]) <= pos:
+                            bare_p[fi - 1].append(0)
+                        if hole_is_bare_list(a.ann) == 1:
+                            bare_p[fi - 1][pos] = 1
+                            anymark = 1
+                        pos += 1
+                    ai += 1
+                rg: list[Node] = maybe_grp(st, "returns:")
+                if len(rg) > 0 and hole_is_bare_list(rg[0]) == 1:
+                    bare_r[fi - 1] = 1
+                    anymark = 1
+        i += 1
+    if anymark == 0:
+        return
+    gty: Env = Env()
+    i = 0
+    while i < len(body):
+        st = body[i]
+        if st.kind == "LABELED" and st.head == "AnnAssign":
+            tg: list[Node] = maybe_grp(st, "target:")
+            if len(tg) == 1 and tg[0].kind == "LEAF" and tg[0].head[0:5] == "Name(":
+                at: str = hole_ann_safe(grp(st, "annotation:")[0])
+                if at != "":
+                    gty.set(head_args(tg[0].head), at)
+        i += 1
+    rnd: int = 0
+    while rnd < 2:
+        cfi: list[int] = []
+        cpos: list[int] = []
+        cty: list[str] = []
+        i = 0
+        while i < len(body):
+            hole_walk_calls_coll(m, gty, body[i], cfi, cpos, cty)
+            i += 1
+        i = 0
+        while i < len(cfi):
+            fi = cfi[i]
+            pos = cpos[i]
+            t: str = cty[i]
+            if fi < len(bare_p) and pos < len(bare_p[fi]) and bare_p[fi][pos] == 1:
+                # 单类型收敛：该洞的**所有**调用点证据必须同类且都是 list[T]；
+                # 多类型/证据不可定时保持 list[unknown]（stage0 same_degradable_shell）。
+                agree: int = 1
+                if t == "" or ty_is_list_ty(t) == 0:
+                    agree = 0
+                j: int = 0
+                while j < len(cfi):
+                    if cfi[j] == fi and cpos[j] == pos:
+                        if cty[j] != t:
+                            agree = 0
+                    j += 1
+                if agree == 1 and m.fn_params[fi][pos] == "list[unknown]":
+                    m.fn_params[fi] = hole_list_replace(m.fn_params[fi], pos, t)
+            i += 1
+        i = 0
+        while i < len(fns):
+            st: Node = fns[i]
+            fi: int = fn_find(m, head_args(st.head))
+            if fi > 0 and bare_r[fi - 1] == 1:
+                env: Env = Env()
+                pn: list[str] = arg_pos_params(st)
+                pt: list[str] = m.fn_params[fi - 1]
+                ai: int = 0
+                while ai < len(pn) and ai < len(pt):
+                    env.set(pn[ai], pt[ai])
+                    ai += 1
+                bstmts: list[Node] = grp(st, "body:")
+                hole_infer_locals(m, env, bstmts)
+                rets: list[str] = []
+                hole_scan_returns(m, env, bstmts, rets)
+                if len(rets) > 0:
+                    t0: str = rets[0]
+                    ok: int = 0
+                    if t0 != "" and ty_is_list_ty(t0) == 1:
+                        ok = 1
+                        ri: int = 1
+                        while ri < len(rets):
+                            if rets[ri] != t0:
+                                ok = 0
+                            ri += 1
+                    if ok == 1:
+                        m.fn_rets[fi - 1] = t0
+            i += 1
+        rnd += 1
+
+
 def _check_func_body(n: Node) -> None:
     # 只接受「形参全 int/bool、返回 int/None、无装饰器、非 async、无默认值」的函数。
     if len(n.defaults) > 0 or len(n.kw_defaults) > 0:

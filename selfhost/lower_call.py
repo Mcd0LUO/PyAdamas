@@ -706,6 +706,67 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         r11: int = explicit_convert(m, f, av11, at11, IR_STR)
         rc_temp_push(m, f, r11)
         return r11
+    if cnm == "pow":
+        # R56 covunk：内建 pow。stage0 -O0 口径：
+        #   * 2 参标量：int/bool → bin.pow(int)；含 float → 两侧 coerce float + bin.pow(float)；
+        #   * 任一实参 big：全部加宽到 big → pa_big_pow / pa_big_pow_mod（big 形参原位，
+        #     int 形参求值后立即 coerce；三参全 int 时结果 pa_big_to_i64 回 int）。
+        argsp: list[Node] = maybe_grp(n, "args:")
+        if len(argsp) != 2 and len(argsp) != 3:
+            unsup("pow argument count")
+        atsp: list[str] = []
+        i = 0
+        while i < len(argsp):
+            atsp.append(expr_type(m, env, argsp[i]))
+            i += 1
+        anybig: int = 0
+        i = 0
+        while i < len(atsp):
+            if atsp[i] == "big":
+                anybig = 1
+            i += 1
+        avsp: list[int] = []
+        if len(argsp) == 2 and anybig == 0:
+            rtyp: str = IR_INT
+            i = 0
+            while i < len(atsp):
+                if atsp[i] == IR_FLOAT:
+                    rtyp = IR_FLOAT
+                i += 1
+            # stage0 逐参「求值后立即 coerce」（pow(2, 3.5) 的 convert 行序钉住）。
+            i = 0
+            while i < len(argsp):
+                avsp.append(gen_expr(m, f, env, argsp[i]))
+                avsp[i] = coerce(m, f, avsp[i], atsp[i], rtyp)
+                i += 1
+            return e_bin_ty(m, f, "pow", rtyp, avsp[0], avsp[1])
+        if anybig == 1:
+            # 逐参「求值后立即 coerce」（stage0 的 big 域调用序）。
+            i = 0
+            while i < len(argsp):
+                avsp.append(gen_expr(m, f, env, argsp[i]))
+                if atsp[i] != "big":
+                    avsp[i] = coerce(m, f, avsp[i], atsp[i], "big")
+                i += 1
+        else:
+            # 三参全 int/bool：先全部求值，再按序加宽到 big。
+            i = 0
+            while i < len(argsp):
+                avsp.append(gen_expr(m, f, env, argsp[i]))
+                i += 1
+            i = 0
+            while i < len(avsp):
+                avsp[i] = coerce(m, f, avsp[i], atsp[i], "big")
+                i += 1
+        if len(argsp) == 2:
+            rp2: int = e_call_rt(m, f, "pa_big_pow", "big", [avsp[0], avsp[1]])
+            rc_temp_push(m, f, rp2)
+            return rp2
+        rp3: int = e_call_rt(m, f, "pa_big_pow_mod", "big", [avsp[0], avsp[1], avsp[2]])
+        rc_temp_push(m, f, rp3)
+        if anybig == 0:
+            return e_call_rt(m, f, "pa_big_to_i64", IR_INT, [rp3])
+        return rp3
     if cnm == "abs":
         args5: list[Node] = maybe_grp(n, "args:")
         if len(args5) != 1:
@@ -722,6 +783,30 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if len(argsr) == 0 or len(argsr) > 2:
             unsup("round argument count")
         atr: str = expr_type(m, env, argsr[0])
+        if atr == "big":
+            # R56 covunk：stage0 round(big, n) = pa_big_round(big, int) → big。
+            avrb: int = gen_expr(m, f, env, argsr[0])
+            nrb: int = 0
+            if len(argsr) == 2:
+                ntyb: str = expr_type(m, env, argsr[1])
+                nrb = gen_expr(m, f, env, argsr[1])
+                nrb = coerce(m, f, nrb, ntyb, IR_INT)
+            else:
+                nrb = e_const_int(m, f, 0)
+            rvb: int = e_call_rt(m, f, "pa_big_round", "big", [avrb, nrb])
+            rc_temp_push(m, f, rvb)
+            return rvb
+        if atr == IR_INT or atr == IR_BOOL:
+            # R56 covunk：round(int, n) = pa_round_i64(int, int) → int；
+            # round(int) 1 参 = identity（stage0 无调用）。
+            avri: int = gen_expr(m, f, env, argsr[0])
+            if len(argsr) == 1:
+                return coerce(m, f, avri, atr, IR_INT)
+            ntyi: str = expr_type(m, env, argsr[1])
+            nri: int = gen_expr(m, f, env, argsr[1])
+            avri = coerce(m, f, avri, atr, IR_INT)
+            nri = coerce(m, f, nri, ntyi, IR_INT)
+            return e_call_rt(m, f, "pa_round_i64", IR_INT, [avri, nri])
         if atr != IR_FLOAT:
             unsup("round on " + atr)
         avr: int = gen_expr(m, f, env, argsr[0])
@@ -742,11 +827,16 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if len(args6) != 1:
             unsup("sum argument count")
         st6: str = expr_type(m, env, args6[0])
-        if st6 != "list[int]":
-            unsup("sum on " + st6)
-        sv6: int = gen_expr(m, f, env, args6[0])
-        zero6: int = e_const_int(m, f, 0)
-        return e_call_rt(m, f, "pa_list_sum_i64", IR_INT, [sv6, zero6])
+        if st6 == "list[int]":
+            sv6: int = gen_expr(m, f, env, args6[0])
+            zero6: int = e_const_int(m, f, 0)
+            return e_call_rt(m, f, "pa_list_sum_i64", IR_INT, [sv6, zero6])
+        if st6 == "list[float]":
+            # R56 covunk：stage0 sum(list[float]) → pa_list_sum_f64(list, 0.0)。
+            sv6f: int = gen_expr(m, f, env, args6[0])
+            zero6f: int = e_const_float(m, f, 0.0)
+            return e_call_rt(m, f, "pa_list_sum_f64", IR_FLOAT, [sv6f, zero6f])
+        unsup("sum on " + st6)
     if cnm == "repr":
         args7: list[Node] = maybe_grp(n, "args:")
         if len(args7) != 1:
@@ -761,6 +851,18 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             r7u: int = e_call_rt(m, f, "pa_repr_any", IR_STR, [rv7u])
             rc_temp_push_borrowed(m, f, r7u)
             return r7u
+        if rt7 == "big":
+            # R56 covunk：stage0 repr(big) = pa_big_str + push_temp（与 str 同形）。
+            rv7b: int = gen_expr(m, f, env, args7[0])
+            r7b: int = e_call_rt(m, f, "pa_big_str", IR_STR, [rv7b])
+            rc_temp_push(m, f, r7b)
+            return r7b
+        if rt7 == IR_INT or rt7 == IR_BOOL or rt7 == "u64" or rt7 == IR_FLOAT:
+            # R56 covunk：stage0 convert_to(标量→Str) = convert %v ; str + push_temp。
+            rv7n: int = gen_expr(m, f, env, args7[0])
+            r7n: int = explicit_convert(m, f, rv7n, rt7, IR_STR)
+            rc_temp_push(m, f, r7n)
+            return r7n
         if rt7 != IR_STR:
             unsup("repr on " + rt7)
         rv7: int = gen_expr(m, f, env, args7[0])
@@ -810,7 +912,8 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if len(args8) != 1:
             unsup("sorted argument count")
         st8: str = expr_type(m, env, args8[0])
-        if st8 != "list[int]":
+        kind8: int = sorted_kind_ty(st8)
+        if kind8 < 0:
             unsup("sorted on " + st8)
         rev8: int = 0
         ig8: int = 0
@@ -831,11 +934,12 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                     unsup("sorted reverse value")
             ig8 += 1
         sv8: int = gen_expr(m, f, env, args8[0])
-        # stage0 的 pa_sorted_list 第 2 实参恒为 0；reverse=True 是排序后
-        # 再发 pa_list_reverse（见 backend 的 sorted 调用序列）。
-        zero8: int = e_const_int(m, f, 0)
-        key8: int = e_const_str(m, f, intern_str(m, ""))
-        r8: int = e_call_rt(m, f, "pa_sorted_list", "list[int]", [sv8, zero8, key8])
+        # stage0 的 pa_sorted_list 第 2 实参 = 元素 kind（见 sorted_kind_ty）；
+        # reverse=True 是排序后再发 pa_list_reverse（见 backend 的 sorted 调用序列）。
+        kindv8: int = e_const_int(m, f, kind8)
+        keytxt8: str = sorted_key_text(st8)
+        key8: int = e_const_str(m, f, intern_str(m, keytxt8))
+        r8: int = e_call_rt(m, f, "pa_sorted_list", st8, [sv8, kindv8, key8])
         rc_temp_push_borrowed(m, f, r8)
         if rev8 == 1:
             e_call_rt_void(m, f, "pa_list_reverse", [r8])

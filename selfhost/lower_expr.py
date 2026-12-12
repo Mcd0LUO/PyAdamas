@@ -842,6 +842,9 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 return IR_INT
             if cnm == "bytes":
                 return "bytes"
+            if cnm == "pow":
+                # R56 covunk：内建 pow 的静态结果类型（实现见 lower_for_cls）。
+                return builtin_pow_ret_ty(m, env, n)
             if cnm == "abs":
                 ab0: list[Node] = maybe_grp(n, "args:")
                 if len(ab0) != 1:
@@ -853,7 +856,14 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 rb0: list[Node] = maybe_grp(n, "args:")
                 if len(rb0) == 0 or len(rb0) > 2:
                     unsup("round argument count")
-                if expr_type(m, env, rb0[0]) != IR_FLOAT:
+                rt0: str = expr_type(m, env, rb0[0])
+                if rt0 == "big":
+                    # R56 covunk：round(big, n) → big（pa_big_round）。
+                    return "big"
+                if rt0 == IR_INT or rt0 == IR_BOOL:
+                    # R56 covunk：round(int[, n]) → int（pa_round_i64 / 1 参恒等）。
+                    return IR_INT
+                if rt0 != IR_FLOAT:
                     unsup("round on non-float")
                 if len(rb0) == 1:
                     return IR_INT
@@ -861,9 +871,26 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             if cnm == "str":
                 return IR_STR
             if cnm == "sum":
+                sm0: list[Node] = maybe_grp(n, "args:")
+                if len(sm0) != 1:
+                    unsup("sum argument count")
+                stm0: str = expr_type(m, env, sm0[0])
+                if stm0 == "list[float]":
+                    # R56 covunk：sum(list[float]) → float（pa_list_sum_f64）。
+                    return IR_FLOAT
+                if stm0 != "list[int]":
+                    unsup("sum on " + stm0)
                 return IR_INT
             if cnm == "sorted":
-                return "list[int]"
+                sd0: list[Node] = maybe_grp(n, "args:")
+                if len(sd0) != 1:
+                    unsup("sorted argument count")
+                std0: str = expr_type(m, env, sd0[0])
+                # R56 covunk：sorted 的结果类型 = 实参列表类型（元素 kind 按
+                # sorted_kind_ty 补第 2 实参）。
+                if sorted_kind_ty(std0) < 0:
+                    unsup("sorted on " + std0)
+                return std0
             if cnm == "repr":
                 return IR_STR
             if cnm == "format":

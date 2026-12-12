@@ -921,12 +921,16 @@ def pymod_call(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str,
         npos += 1
     vals: list[int] = []
     hasv: list[int] = []
+    atys: list[str] = []
     i = 0
     while i < len(params):
         vals.append(-1)
         hasv.append(0)
+        atys.append("")
         i += 1
-    # Pass A1：位置实参按顺序求值。
+    # Pass A1：位置实参按顺序求值（R56 covunk：coerce 延迟到全部实参求值之后，
+    # 与 stage0 bind_args 的「先求值、再按形参序转换」两遍序一致——此前逐参
+    # 求值后立即 coerce 会让后续常量实参的 const 行序提前）。
     pos: int = 0
     while pos < len(args):
         if pos >= npos:
@@ -937,10 +941,9 @@ def pymod_call(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str,
         aty0: str = expr_type(m, env, args[pos])
         av0: int = gen_expr(m, f, env, args[pos])
         m.expect = exp_p0
-        if aty0 != pty0 and pty0 != "unknown":
-            av0 = coerce(m, f, av0, aty0, pty0)
         vals[pos] = av0
         hasv[pos] = 1
+        atys[pos] = aty0
         pos += 1
     # Pass A2：关键字实参按书写顺序求值。
     j: int = 0
@@ -962,11 +965,16 @@ def pymod_call(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str,
         aty1: str = expr_type(m, env, kw_node[j])
         av1: int = gen_expr(m, f, env, kw_node[j])
         m.expect = exp_p1
-        if aty1 != pty1 and pty1 != "unknown":
-            av1 = coerce(m, f, av1, aty1, pty1)
         vals[pi] = av1
         hasv[pi] = 1
+        atys[pi] = aty1
         j += 1
+    # Pass A3：全部实参求值后，按形参序统一 coerce（stage0 bind_args 两遍序）。
+    i = 0
+    while i < len(params):
+        if hasv[i] == 1 and atys[i] != params[i] and params[i] != "unknown":
+            vals[i] = coerce(m, f, vals[i], atys[i], params[i])
+        i += 1
     # Pass B：缺省的按形参序补 const（stage0 bind_args 的第二遍）。
     argv: list[int] = []
     i = 0

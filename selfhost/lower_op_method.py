@@ -459,6 +459,25 @@ def refine_stmts(m: IrMod, env: Env, stmts: list[Node]) -> None:
         elif k == "FOR":
             refine_expr(m, env, grp(st, "target:")[0])
             refine_expr(m, env, grp(st, "iter:")[0])
+            # R56 covunk：模块级 for 的循环变量全局在 infer 期按**未细化**的
+            # list[unknown] 记成 unknown；此处洞证据细化后再按迭代源元素类型回填
+            # （stage0 typecheck 的模块循环变量类型口径）。
+            tgf0: Node = grp(st, "target:")[0]
+            if tgf0.kind == "LEAF" and tgf0.head[0:5] == "Name(":
+                gif0: int = gfind(m, head_args(tgf0.head))
+                if gif0 >= 0 and m.globals_t[gif0] == "unknown":
+                    ityf0: str = expr_type(m, env, grp(st, "iter:")[0])
+                    etyf0: str = ""
+                    if ty_is_list_ty(ityf0) == 1:
+                        if list_inner_ty(ityf0) != "unknown":
+                            etyf0 = list_inner_ty(ityf0)
+                    elif ityf0 == IR_STR:
+                        etyf0 = IR_STR
+                    elif ityf0 == "bytes":
+                        etyf0 = IR_INT
+                    if etyf0 != "":
+                        m.globals_t[gif0] = etyf0
+                        env.set(head_args(tgf0.head), etyf0)
             refine_stmts(m, env, grp(st, "body:"))
             og4: list[Node] = maybe_grp(st, "orelse:")
             if len(og4) > 0:

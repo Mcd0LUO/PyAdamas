@@ -673,20 +673,24 @@ def mod_scan_imports(stmts: list[Node]) -> None:
         i += 1
 
 
-def mod_arg(m: IrMod, f: IrFn, env: Env, an: Node, want: str) -> int:
-    # 实参按签名 coerce：stage0 bind_args 同口径（int→float 发 convert；
+def mod_coerce_raw(m: IrMod, f: IrFn, av: int, aty: str, want: str) -> int:
+    # 已求值实参按签名 coerce：stage0 bind_args 同口径（int→float 发 convert；
     # bool 是 int 子类型，不发指令；其余类型不匹配 fail-closed）。
-    aty: str = expr_type(m, env, an)
     if aty == want:
-        return gen_expr(m, f, env, an)
+        return av
     if want == IR_FLOAT:
         if aty == IR_INT or aty == IR_BOOL:
-            av: int = gen_expr(m, f, env, an)
             return fn_def(m, f, IR_FLOAT, "convert " + vs(av))
     if want == IR_INT and aty == IR_BOOL:
-        return gen_expr(m, f, env, an)
+        return av
     unsup("native 调用实参类型 " + aty + " -> " + want)
     return -1
+
+
+def mod_arg(m: IrMod, f: IrFn, env: Env, an: Node, want: str) -> int:
+    aty: str = expr_type(m, env, an)
+    av: int = gen_expr(m, f, env, an)
+    return mod_coerce_raw(m, f, av, aty, want)
 
 
 def mod_join_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
@@ -733,6 +737,26 @@ def mod_call(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str) -> int
     if len(args) > len(params):
         unsup("import " + mod + " member " + member + " (实参过多)")
     argv: list[int] = []
+    if len(args) == len(params) and len(args) > 0:
+        # R56 covunk：全部实参都给定时，先按顺序求值、再按形参序 coerce
+        # （stage0 bind_args 两遍序；逐参求值后立即 coerce 会让后续常量实参
+        # 的 const 行序提前）。缺省参数补全仍走下方逐参路径。
+        rawv: list[int] = []
+        rawt: list[str] = []
+        i = 0
+        while i < len(args):
+            rawt.append(expr_type(m, env, args[i]))
+            rawv.append(gen_expr(m, f, env, args[i]))
+            i += 1
+        i = 0
+        while i < len(params):
+            argv.append(mod_coerce_raw(m, f, rawv[i], rawt[i], mod_ty_of(params[i])))
+            i += 1
+        v = e_call_rt(m, f, sym, ret, argv)
+        if ret != IR_NONE:
+            if is_heap(ret) == 1:
+                rc_temp_push_borrowed(m, f, v)
+        return v
     i: int = 0
     while i < len(params):
         want: str = mod_ty_of(params[i])

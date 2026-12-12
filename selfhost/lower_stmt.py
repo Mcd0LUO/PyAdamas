@@ -147,6 +147,9 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
                     ei2 += 1
             elif ty_is_dict_ty(ity2) == 1:
                 fty2 = dict_key_ty(ity2)
+            elif ty_is_list_ty(ity2) == 1 and list_inner_ty(ity2) == "unknown":
+                # R56 covunk：list[unknown] 迭代 → 循环变量 unknown。
+                fty2 = "unknown"
             elif ity2 == "unknown":
                 # R52 cover1：unknown 可迭代源（for m in <any>）→ 循环变量 unknown
                 # （stage0 typecheck 对 pa_any_iter_list 的元素域就是 unknown）。
@@ -764,6 +767,10 @@ def gen_for(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         # 循环变量按借用 rc_inc 一次再覆盖旧值 —— 与 list[str] 同口径。
         if ty_is_list_ty(ity) == 1:
             if container_elem_ty(ity) == "":
+                # R56 covunk：list[unknown] 迭代（元素域是洞，stage0 循环变量 unknown）。
+                if list_inner_ty(ity) == "unknown":
+                    gen_for_seq(m, f, env, n, tg, iter_n, 0)
+                    return
                 unsup("for element type " + ity)
             gen_for_seq(m, f, env, n, tg, iter_n, 0)
             return

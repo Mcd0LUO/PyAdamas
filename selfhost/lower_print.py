@@ -81,6 +81,16 @@ def gen_print(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             es: int = e_call_rt(m, f, "pa_exc_value_str", IR_STR, [v])
             rc_temp_push(m, f, es)
             e_call_rt_void(m, f, "pa_print_str", [es])
+        elif pymodcls_by_ty(aty) >= 0:
+            # R56 covunk：stage0 print_value 的类分支：vcall __str__ + push_temp。
+            # 类未显式定义 __str__ 时沿继承链取 __repr__（CPython object.__str__
+            # 即 repr 口径；stage0 的槽来自基类方法表）。
+            pci_p: int = pymodcls_by_ty(aty)
+            dunder_p: str = "__str__"
+            if pymodcls_method_row(pci_p, "__str__") < 0:
+                dunder_p = "__repr__"
+            psv: int = pymodcls_dunder_str_v(m, f, v, aty, dunder_p)
+            e_call_rt_void(m, f, "pa_print_str", [psv])
         else:
             unsup("print(" + aty + ")")
         e_store_slot(m, f, first, e_const_int(m, f, 0))
