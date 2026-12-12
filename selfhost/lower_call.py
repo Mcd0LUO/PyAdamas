@@ -994,6 +994,17 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             r7c: int = e_call_rt(m, f, fn7, IR_STR, [rv7c])
             rc_temp_push(m, f, r7c)
             return r7c
+        lci7: int = cls_find(rt7)
+        if lg_on() == 1 and lci7 >= 0:
+            # R59 fix：repr(用户类实例) = vcall __repr__（stage0 expr_dunder.cpp；
+            # dataclass 合成使该槽必然存在；无 __repr__ 仍 fail-closed）。
+            mi7: int = cls_method_find(CLASSES[lci7], "__repr__")
+            if mi7 < 0:
+                unsup("repr on " + rt7 + " without __repr__")
+            rv7r: int = gen_expr(m, f, env, args7[0])
+            r7r: int = e_vcall(m, f, CLASSES[lci7].method_slots[mi7], IR_STR, [rv7r])
+            rc_temp_push(m, f, r7r)
+            return r7r
         if rt7 != IR_STR:
             unsup("repr on " + rt7)
         rv7: int = gen_expr(m, f, env, args7[0])

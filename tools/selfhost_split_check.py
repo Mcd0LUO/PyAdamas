@@ -80,7 +80,9 @@ POST_SPLIT_EDITS = {
                      "R56 T-COV-2: canonical 路径在 analyze_func 前调 mark_env_funcs（堆闭包 env 槽）",
                      "R57 T-COV covasync2: canonical 传入 lower_gen_meta()/lower_gen_func_flags()" "并在 analyze 前 apply_gen_meta（gen 帧元数据）",
                      "R59 T-SPEED: pc 组新增 pc_irfast.py（canonical 路径 IR 文本快加载 + 源文本快扫；compile_canonical 改调、保留 PC_IRFAST_ON=0 旧路径）",
-                     "e43fb2ad5e7f2b53"),
+                     "R59 m4-parity fix: irf_load_module 补 type_tags/ASM_TYPE_TAGS 进程内交接"
+                     "（快加载路径绕过 asm.parse_ir 会让 lang_gaps 的 ptag 发射静默失效）",
+                     "ee14c5e900304080"),
     # R45 gateway：lower 组新增 lower_native.py 段（native 模块成员表 + import/
     # from-import 降级），并接入 lower_mod/lower_expr/lower_call。
     # R46 pymod：lower 组新增 lower_pymod.py 段（纯 Python stdlib 源模块编译管线：
@@ -147,7 +149,10 @@ POST_SPLIT_EDITS = {
                "R59 B07 fix: 协程形参与 async 方法形参允许 RC 堆类型（类实例/容器：创建包装"
                "入口 retain 写帧槽、resume 出口 release_slots 释放，stage0 compile_suspendable_"
                "function 同口径；此前只收标量域把 async 方法的 Worker 形参 fail-closed）",
-               "4bee69f757b1448b"),
+               "R59 m4-parity fix: lang_gaps 下 repr(用户类实例) → vcall __repr__、类实例 ==/!= "
+               "→ vcall __eq__/__ne__（stage0 expr_dunder/compare_ops 口径；dataclass 合成的"
+               "嵌套字段/类用法，l5_accept 5/5）",
+               "16594268ebd74f41"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
