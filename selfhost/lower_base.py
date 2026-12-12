@@ -1053,6 +1053,9 @@ def float_ir_text(v: float) -> str:
 def is_num_ty(t: str) -> int:
     if t == IR_INT or t == IR_BOOL or t == IR_FLOAT or t == "u64":
         return 1
+    # R63 B02：定宽整数（i8..u32/u64）是数值标量（stage0 is_int_kind）。
+    if is_fixed_wide_ty(t) == 1:
+        return 1
     return 0
 
 def is_fp_ty_l(t: str) -> int:
@@ -1073,12 +1076,15 @@ def arith_ty(lt: str, rt: str, op: str) -> str:
         if lt == IR_BOOL or rt == IR_BOOL:
             unsup("bool/float arithmetic")
         return IR_FLOAT
-    if lt == "u64" or rt == "u64":
-        # G9：u64 算术结果保持 u64（回绕）；u64/int 混用在 typecheck 已拒。
-        if lt != "u64" or rt != "u64":
-            unsup("mixed u64/int arithmetic")
-        return "u64"
-    return IR_INT
+    # R63 B02：位运算/移位按 stage0 int_promote/int_shift_result 的整数提升；
+    # & | ^ 取提升后的宽度类型，<< >> 结果跟随左操作数类型（C 口径）。
+    if op == "&" or op == "|" or op == "^":
+        return int_promote_ty(lt, rt)
+    if op == "<<" or op == ">>":
+        if fixed_width_of(lt) > 0:
+            return lt
+        return IR_INT
+    return int_promote_ty(lt, rt)
 
 def big_from_i64(m: IrMod, f: IrFn, v: int) -> int:
     # stage0 convert_to：int/bool → big 走 pa_big_from_i64；新堆值进临时栈。
@@ -1114,4 +1120,3 @@ def big_to(m: IrMod, f: IrFn, v: int, to_ty: str) -> int:
         return v
     unsup("big -> " + to_ty + " conversion")
     return v
-

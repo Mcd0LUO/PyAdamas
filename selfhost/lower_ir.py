@@ -284,8 +284,8 @@ def e_un_neg(m: IrMod, f: IrFn, a: int, ty: str) -> int:
     return fn_def(m, f, ty, "un.neg " + vs(a))
 
 
-def e_un_bitnot(m: IrMod, f: IrFn, a: int) -> int:
-    return fn_def(m, f, IR_INT, "un.bitnot " + vs(a))
+def e_un_bitnot(m: IrMod, f: IrFn, a: int, ty: str) -> int:
+    return fn_def(m, f, ty, "un.bitnot " + vs(a))
 
 
 def e_un_not(m: IrMod, f: IrFn, a: int) -> int:
@@ -1079,6 +1079,9 @@ def sup_ty(t: str) -> int:
         return 1
     if t == "bytes" or t == "u64" or t == "big":
         return 1
+    # R63 B02：定宽整数（i8..u32/u64）是标量类型（stage0 is_int_kind）。
+    if is_fixed_wide_ty(t) == 1:
+        return 1
     # R46 b02ann：complex 是 RC 堆类型（stage0 is_heap 口径），值面操作未建模，
     # 但「只声明/传递」的签名可逐字节；用到值面时由 expr_type 分支 fail-closed。
     if t == "complex":
@@ -1107,9 +1110,11 @@ def sup_ty(t: str) -> int:
         # R46 b02ann：键放宽到 str/int/bool（stage0 实测 dict[int, int] 合法），
         # 值按递归 sup_ty（容器值、float/big/bytes 等）；unknown 仍 fail-closed。
         if len(ps) == 2 and sup_ty(ps[1]) == 1:
-            if ps[0] == IR_STR or ps[0] == IR_INT or ps[0] == IR_BOOL:
+            # R63 B02：定宽整数键合法（stage0 dict[i8, str] 口径）。
+            if ps[0] == IR_STR or ps[0] == IR_INT or ps[0] == IR_BOOL or is_fixed_wide_ty(ps[0]) == 1:
                 return 1
-        if len(ps) == 2 and (ps[0] == "unknown" or ps[0] == IR_STR or ps[0] == IR_INT or ps[0] == IR_BOOL):
+        if len(ps) == 2 and (ps[0] == "unknown" or ps[0] == IR_STR or ps[0] == IR_INT or
+                           ps[0] == IR_BOOL or is_fixed_wide_ty(ps[0]) == 1):
             if ps[1] == "unknown" or sup_ty(ps[1]) == 1:
                 return 1
         return 0
@@ -1153,5 +1158,3 @@ def decode_str_inner(inner: str) -> str:
             out += c
             i += 1
     return out
-
-

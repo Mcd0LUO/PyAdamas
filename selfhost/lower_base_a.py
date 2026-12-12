@@ -20,6 +20,12 @@ def coerce(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
     if is_num_ty(from_ty) == 1 and is_num_ty(to_ty) == 1:
         if to_ty == "u64":
             return fn_def(m, f, "u64", "convert " + vs(v))
+        # R63 B02：定宽整数（含 u64）目标总发 Convert（按宽度截断 + 扩展）——
+        # 这是「宽→窄」的唯一落地点（stage0 coerce 的 is_fixed_int(to) 分支）。
+        if is_fixed_wide_ty(to_ty) == 1:
+            return fn_def(m, f, to_ty, "convert " + vs(v))
+        if to_ty == IR_FLOAT and is_fixed_wide_ty(from_ty) == 1:
+            return fn_def(m, f, to_ty, "convert " + vs(v))
         fi: int = 1
         if from_ty == IR_FLOAT:
             fi = 0
@@ -27,7 +33,7 @@ def coerce(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
         if to_ty == IR_FLOAT:
             ti = 0
         if fi == ti:
-            # bool/int（含 u64→int、int→bool）位模式已是规范值：无指令。
+            # int/bool（含定宽→int、int→bool）位模式已是规范值：无指令。
             return v
         return fn_def(m, f, to_ty, "convert " + vs(v))
     # R39 G10：类指针之间的赋值/传参是**无指令**的（ABI 都是 8 字节堆指针；

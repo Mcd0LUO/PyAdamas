@@ -49,7 +49,7 @@ GROUPS = [
      ["asm_parse_meta.py", "asm_parse.py", "asm_sort.py", "asm_analysis.py",
       "asm_o2a.py", "asm_o2.py", "asm_o2_devirt.py", "asm_o2_layout.py",
       "asm_o2_pin.py", "asm_o2_idx.py",
-      "asm_emit_alu.py", "asm_emit.py", "asm_func.py", "asm.py"]),
+      "asm_emit_alu.py", "asm_emit_fixed.py", "asm_emit.py", "asm_func.py", "asm.py"]),
     ("lower", "72e5bb81", "lower.py",
      ["lower_base.py", "lower_expr.py", "lower_stmt.py"],
      [
@@ -60,7 +60,7 @@ GROUPS = [
       "lower_fill.py", "lower_stmt.py", "lower_stmt_a.py", "lower_stmt_z.py", "lower_raise.py", "lower_stmt2.py", "lower_infer.py",
       "lower_infer2.py", "lower_for_cls.py", "lower_with.py", "lower_mod.py", "lower_mod_a.py", "lower_mod2.py", "lower_async.py",
       "lower_async2.py", "lower_gen.py", "lower_gen2.py", "lower_closure.py", "lower_builtin2.py", "lower_builtin3.py", "lower_set.py",
-      "lower_borrow.py", "lower_io.py"]),
+      "lower_borrow.py", "lower_io.py", "lower_fixed.py"]),
     ("pa_compiler", "72e5bb81", "pa_compiler.py", None,
      ["pc_base.py", "pc_irfast.py", "pc_native.py", "pa_compiler.py", "pc_tail.py"]),
 ]
@@ -269,7 +269,8 @@ POST_SPLIT_EDITS = {
                "字段预扫 + typed literal 容器构造）+ 行限重切片（lower_stmt→lower_stmt_a、"
                "lower_ir→lower_decl、lower_op→lower_op_eq、lower_mod→lower_mod_a；"
                "typed_container_want/own_ret_ty 落 lower_infer2）",
-               "4cb4ba82125cc2bf"),
+               "R63 B02: 定宽整数（i8/i16/i32/u8/u16/u32/u64）typed literal + 算术/移位/比较/打印归一化（sup_ty/coerce/arith_ty/int_promote_ty、cast_* 内建、定宽 dict/set 注解）；新增 lower_fixed.py 段（lower 组尾）",
+               "2612fb1a8fbeca09"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -395,7 +396,9 @@ POST_SPLIT_EDITS = {
              "R62 T-COV B18: pa_any_to_f64/pa_any_to_i64 进 GENERIC_RTS（unknown 域"
              "数值解盒普通 ABI：%rdi 实参、%xmm0/%rax 返回）+ 帧记录 unknown 借用槽"
              "判据（release 序列认 pa_rc_dec_unknown；无入口释放的 unknown 槽进 scan" "清单 orq $2）",
-             "a748cff0d0c140b6"),
+             "R63 B02: 新增 asm_emit_fixed.py 段（norm_fixed_rax/gen_convert_fixed/gen_bin_fixed/gen_div_fixed = backend/int_fixed.cpp 的 -O0 复刻）；asm_emit_alu 的 convert/un/bin 分派接线",
+             "asm_emit_alu 的 convert/un/bin 分派接线",
+             "d478ef39fba650e9"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

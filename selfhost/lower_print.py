@@ -52,6 +52,9 @@ def gen_print(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             e_call_rt_void(m, f, "pa_print_str", [v])
         elif aty == IR_INT:
             e_call_rt_void(m, f, "pa_print_i64", [v])
+        elif is_fixed_wide_ty(aty) == 1 and aty != "u64":
+            # R63 B02：宽度 <64 的定宽整数按有符号 64 位打印（槽内恒为规范值）。
+            e_call_rt_void(m, f, "pa_print_i64", [v])
         elif aty == IR_BOOL:
             e_call_rt_void(m, f, "pa_print_bool", [v])
         elif aty == IR_FLOAT:
@@ -160,6 +163,8 @@ def print_elem_op(ety: str) -> str:
     if ety == IR_STR:
         return "repr"
     if ety == IR_INT:
+        return "i64"
+    if is_fixed_wide_ty(ety) == 1 and ety != "u64":
         return "i64"
     if ety == IR_BOOL:
         return "bool"
@@ -273,6 +278,9 @@ def gen_print_val(m: IrMod, f: IrFn, v: int, aty: str) -> None:
         e_call_rt_void(m, f, "pa_print_str", [v])
         return
     if aty == IR_INT:
+        e_call_rt_void(m, f, "pa_print_i64", [v])
+        return
+    if is_fixed_wide_ty(aty) == 1 and aty != "u64":
         e_call_rt_void(m, f, "pa_print_i64", [v])
         return
     if aty == IR_BOOL:

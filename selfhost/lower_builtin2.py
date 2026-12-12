@@ -775,6 +775,9 @@ def builtin_misc_ty(m: IrMod, env: Env, n: Node, cnm: str) -> str:
         return IR_STR
     if cnm == "set" or cnm == "frozenset":
         return builtin_set_ty(m, env, n)
+    # R63 B02：定宽整数显式转换 cast_i8/…/cast_u64（stage0 builtin cast_*）。
+    if cnm[0:4] == "cast":
+        return cast_ir_ty(cnm)
     unsup("call to unknown function " + cnm)
     return ""
 
@@ -806,6 +809,8 @@ def gen_builtin_misc(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str) -> int:
         return gen_builtin_set(m, f, env, n)
     if cnm == "reversed":
         return gen_reversed_call(m, f, env, n)
+    if cnm[0:4] == "cast":
+        return gen_cast_call(m, f, env, n, cnm)
     unsup("call to unknown function " + cnm)
     return 0
 

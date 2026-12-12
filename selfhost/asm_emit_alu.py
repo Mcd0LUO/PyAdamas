@@ -60,9 +60,8 @@ def gen_convert_f(st: EmitState, f: Func, ins: Inst) -> None:
         move_fp(st, d, "%xmm0")
         return
     if ins.typ == "u64" or ins.typ == "i64" or ins.typ == "i32" or ins.typ == "i8" or ins.typ == "i16":
-        # G9：整型域 convert（u64 与 i64 同机器字直通）。
-        emit2(st, "movq", src_mop(f, st, ins.uses[0]), "%rax")
-        emit2(st, "movq", "%rax", d)
+        # R63 B02：定宽整数目标 = 截断 + 符号/零扩展（backend/ops_cmp.cpp）。
+        gen_convert_fixed(st, f, ins)
         return
     if ins.typ == "bool":
         gen_convert_bool(st, f, ins)
@@ -294,16 +293,14 @@ def gen_const(st: EmitState, f: Func, ins: Inst) -> None:
         move_to(st, d, "%rax")
 
 def gen_const_big(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
-    # backend/big.cpp gen_const_big：leaq .Lbig<k>(%rip) → dst；静态永生对象
-    # 借用语义（与 const.str 同），不 push_temp。tags 门控在含 big 的模块关闭。
+    # backend/big.cpp gen_const_big：leaq .Lbig<k>(%rip) → dst；静态永生对象（借用语义同 const.str）。
     if ins.sidx >= len(m.bigs):
         fail("const.big without big literal pool (asm IR mode; use --canonical)")
     emit2(st, "leaq", ".Lbig" + str(ins.sidx) + "(%rip)", "%rax")
     move_to(st, dst_mop(f, st, ins.dst), "%rax")
 
 def gen_load_slot(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
-    # R51 P3：unknown 槽不走别名优化（别名只搬 payload 会丢 tag），
-    # 老老实实搬 payload + tag 两个字（stage0 ops.cpp gen_load_slot）。
+    # R51 P3：unknown 槽不走别名优化（别名只搬 payload 会丢 tag），搬 payload + tag 两个字。
     if slot_tagged(f, ins.sidx) == 1:
         move_to(st, dst_mop(f, st, ins.dst), slot_mop(f, ins.sidx))
         if vreg_tagged(f, ins.dst) == 1:
@@ -339,8 +336,7 @@ def gen_store_slot(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         move_to(st, slot_tag_mem(f, ins.sidx), tag_src(f, ins.uses[0]))
 
 def gen_slot_addr(st: EmitState, f: Func, ins: Inst) -> None:
-    # backend/ops.cpp IrOp::SlotAddr（-O0）：leaq 栈槽地址 -> dst。
-    # 取过地址的槽不参与寄存器提升（见 analyze_func 的 addr_taken 口径）。
+    # backend/ops.cpp IrOp::SlotAddr（-O0）：leaq 栈槽地址 -> dst；取址槽不参与寄存器提升。
     emit2(st, "leaq", slot_mop(f, ins.sidx), "%rax")
     move_to(st, dst_mop(f, st, ins.dst), "%rax")
 
@@ -430,7 +426,7 @@ def mulh64(a: int, b: int) -> int:
     return r[4] | (r[5] << 16) | (r[6] << 32) | (r[7] << 48)
 
 def udiv128_small(hi: int, lo: int, d: int) -> list[int]:
-    # 128 位无符号 / 小除数（d < 2^31）：逐位长除法。返回 [q_hi, q_lo, rem]。
+    # 128 位无符号 / 小除数（d < 2^31）：逐位长除法，返回 [q_hi, q_lo, rem]。
     q_hi: int = 0
     q_lo: int = 0
     rem: int = 0
@@ -466,8 +462,7 @@ def udiv_magic(d: int) -> list[int]:
     return [1, m_lo, L]
 
 def udiv_magic_mulhi(d: int) -> list[int]:
-    # 单次 mulhi 魔数（div.h udiv_magic_mulhi）：返回 [ok, m, s]，
-    # 使 mulhi(x,m)>>s == x/d 对 x ∈ [0, 2^63) 成立。
+    # 单次 mulhi 魔数（div.h udiv_magic_mulhi）：返回 [ok, m, s]，使 mulhi(x,m)>>s == x/d（x<2^63）。
     L: int = 0
     while L < 64:
         p_hi: int = 1 << L
@@ -868,6 +863,10 @@ def gen_bin(st: EmitState, f: Func, ins: Inst) -> None:
     if ins.typ == "u64":
         gen_bin_u64(st, f, ins, bop)
         return
+    if is_fixed_ty_a(ins.typ) == 1:
+        # R63 B02：宽度 <64 的定宽整数走 int_fixed 路径（norm 收尾）。
+        gen_bin_fixed(st, f, ins, bop)
+        return
     if bop == BIN_FLOORDIV or bop == BIN_MOD:
         mode: int = DIV_MODE_FLOOR
         if bop == BIN_MOD:
@@ -935,6 +934,9 @@ def gen_un(st: EmitState, f: Func, ins: Inst) -> None:
         emit1(st, "negq", "%rax")
     elif uop == UN_BITNOT:
         emit1(st, "notq", "%rax")
+    # R63 B02：定宽整数的 -/~ 结果按宽度回绕（stage0 gen_un 的 norm_int_rax）。
+    if is_fixed_ty_a(ins.typ) == 1 and (uop == UN_NEG or uop == UN_BITNOT):
+        norm_fixed_rax(st, ins.typ)
     move_to(st, d, "%rax")
 
 def cmp_compare(st: EmitState, f: Func, ins: Inst) -> None:

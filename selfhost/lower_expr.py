@@ -577,14 +577,9 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             if op == "&" or op == "|" or op == "^" or op == "<<" or op == ">>":
                 if is_fp_ty_l(lt) == 1 or is_fp_ty_l(rt) == 1:
                     unsup("bitwise op on float")
-                # G9：位运算的 u64 语义（stage0 int_fixed）：& | ^ 任一侧 u64 则
-                # 结果 u64（int 侧隐式 convert）；<< >> 结果跟随左操作数类型。
-                if op == "&" or op == "|" or op == "^":
-                    if lt == "u64" or rt == "u64":
-                        return "u64"
-                elif lt == "u64":
-                    return "u64"
-                return IR_INT
+                # R63 B02：位运算走整数提升（stage0 int_promote/int_shift_result）：
+                # & | ^ 取提升后的宽度类型；<< >> 结果跟随左操作数类型（C 口径）。
+                return arith_ty(lt, rt, op)
             # bool 是 int 的子类型：stage0 的 bin.add 直接吃 bool vreg。
             return arith_ty(lt, rt, op)
         if h == "Subscript":
@@ -750,6 +745,8 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                     return "big"
                 if ot == IR_FLOAT:
                     return IR_FLOAT
+                if is_fixed_wide_ty(ot) == 1:
+                    return ot
                 if ot != IR_INT and ot != IR_BOOL:
                     unsup("unary - on non-int")
                 return IR_INT
@@ -758,6 +755,8 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             if op == "~":
                 if ot == "big":
                     return "big"
+                if is_fixed_wide_ty(ot) == 1:
+                    return ot
                 if ot != IR_INT and ot != IR_BOOL:
                     unsup("unary ~ on non-int")
                 return IR_INT

@@ -235,7 +235,12 @@
                 v: int = gen_expr(m, f, env, n.kids[0])
                 if ot0 == IR_FLOAT:
                     return e_un_neg(m, f, v, IR_FLOAT)
-                return e_un_neg(m, f, v, IR_INT)
+                # R63 B02：定宽操作数的 -/~ 结果保持宽度（stage0 unary 结果类型 =
+                # 操作数类型）；标注/赋值期望下的「-整型字面量」用期望宽度发射。
+                uty: str = expr_type(m, env, n)
+                if uty == IR_INT and ot0 == IR_INT and is_fixed_wide_ty(m.expect) == 1:
+                    uty = m.expect
+                return e_un_neg(m, f, v, uty)
             if op == "~":
                 ot2: str = expr_type(m, env, n.kids[0])
                 if ot2 == "big":
@@ -244,9 +249,12 @@
                     rc_temp_push(m, f, r2b)
                     return r2b
                 v2: int = gen_expr(m, f, env, n.kids[0])
-                if ot2 != IR_INT and ot2 != IR_BOOL:
+                if ot2 != IR_INT and ot2 != IR_BOOL and is_fixed_wide_ty(ot2) == 0:
                     unsup("unary ~ on non-int")
-                return e_un_bitnot(m, f, v2)
+                uty2: str = expr_type(m, env, n)
+                if uty2 == IR_INT and ot2 == IR_INT and is_fixed_wide_ty(m.expect) == 1:
+                    uty2 = m.expect
+                return e_un_bitnot(m, f, v2, uty2)
             if op == "not":
                 ot3: str = expr_type(m, env, n.kids[0])
                 v3: int = gen_expr(m, f, env, n.kids[0])
