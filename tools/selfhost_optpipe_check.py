@@ -23,12 +23,18 @@
 #  [7] M2 进度（--no-m2 跳过）：pa --opt=pipe 与 stage0 ir -O2 逐字节相同例数；
 #      --opt=pipe --opt-report 的 M2 缺口槽清单；--opt-level=2 --opt-strict 必须
 #      fail-closed（当前 M2 未达成时严格模式拒绝假装 -O2）。
+#  [8] R60 M2 差归因（--m2-attr）：对 [7] 中不相等的例按 IR 行差形态分族
+#      （F-ir-model/F-asm-rt/L-unchecked/L-builtin-reduce/L-str-iadd-slot/L-rc-elide/
+#      P-inline-envslot/P-renumber/P-structural），输出每族例数与逐例清单；
+#      口径/根因见 docs/arch/133-r60-m2-attribution.md。
 #
 # 用法：
 #   python3 tools/selfhost_optpipe_check.py                  # [1][2][3][5][6][7]（无 oracle）
 #   python3 tools/selfhost_optpipe_check.py --build-oracle   # 再加 [4]（临时 worktree 构建）
 #   python3 tools/selfhost_optpipe_check.py --oracle PATH    # 用已构建 oracle
 #   python3 tools/selfhost_optpipe_check.py --no-run --no-m2 # 快速（只 IR 口径）
+#   python3 tools/selfhost_optpipe_check.py --no-run --m2-attr --m2-attr-json /tmp/m2.json
+#                                                          # R60：M2 差归因（[8]）
 # 退出码：0 全绿；1 有差异/失败；2 环境/构建错误。产物写临时目录（--keep 保留）。
 import argparse
 import concurrent.futures
@@ -48,6 +54,127 @@ Q = chr(39)
 # 的第三个进程内交接项（env_slot），见 docs/arch/127-r58-optsmall.md §风险。
 KNOWN_NS_DIFF = ('capture_float', 'capture_func_value', 'capture_param',
                  'capture_shadow_param', 'capture_str')
+
+# ── R60 [8]：M2 逐字节差归因（--m2-attr；无 oracle 可复现）──
+# 每个「pa --opt=pipe != stage0 ir -O2」用例按 IR 行差形态归一族；族名/根因与
+# docs/arch/133-r60-m2-attribution.md 的归因矩阵一一对应。
+M2_ID_RE = None
+def m2_attr_idscan(line):
+    global M2_ID_RE
+    import re as _re
+    if M2_ID_RE is None:
+        M2_ID_RE = _re.compile(r'%(\d+)|\bbb(\d+)\b|\bs(\d+)\b')
+    ids = []
+    out = []
+    last = 0
+    for m in M2_ID_RE.finditer(line):
+        out.append(line[last:m.start()])
+        if m.group(1) is not None:
+            ids.append(('v', int(m.group(1))))
+        elif m.group(2) is not None:
+            ids.append(('b', int(m.group(2))))
+        else:
+            ids.append(('s', int(m.group(3))))
+        out.append(chr(0))
+        last = m.end()
+    out.append(line[last:])
+    return ids, ''.join(out)
+
+
+def m2_attr_text(v):
+    if isinstance(v, bytes):
+        return v.decode('utf-8', 'replace')
+    return v or ''
+
+
+# 逐行比对：行数相同、占位骨架相同、且 %v/bb/slot 三类编号存在一致双射 -> 仅编号差。
+def m2_attr_renumber_only(pa_text, st_text):
+    la = m2_attr_text(pa_text).split(NL)
+    lb = m2_attr_text(st_text).split(NL)
+    while la and la[-1] == '':
+        la.pop()
+    while lb and lb[-1] == '':
+        lb.pop()
+    if len(la) != len(lb):
+        return 0
+    fwd = [{}, {}, {}]
+    inv = [{}, {}, {}]
+    kk = {'v': 0, 'b': 1, 's': 2}
+    i = 0
+    while i < len(la):
+        ia, sa = m2_attr_idscan(la[i])
+        ib, sb = m2_attr_idscan(lb[i])
+        if sa != sb or len(ia) != len(ib):
+            return 0
+        j = 0
+        while j < len(ia):
+            ka, va = ia[j]
+            kb, vb = ib[j]
+            if ka != kb:
+                return 0
+            k = kk[ka]
+            if va in fwd[k] and fwd[k][va] != vb:
+                return 0
+            if vb in inv[k] and inv[k][vb] != va:
+                return 0
+            fwd[k][va] = vb
+            inv[k][vb] = va
+            j += 1
+        i += 1
+    return 1
+
+
+def m2_attr_count(text, sub):
+    n = 0
+    at = 0
+    while True:
+        p = text.find(sub, at)
+        if p < 0:
+            return n
+        n += 1
+        at = p + len(sub)
+
+
+def m2_attr_hint(pa_text, st_text):
+    """按「C++ -O2 lowering 期差异」特征判定（这些在 pass 链之前就不同）。"""
+    if m2_attr_count(st_text, 'pa_list_min_i64') > m2_attr_count(pa_text, 'pa_list_min_i64'):
+        return 'L-builtin-reduce'
+    if m2_attr_count(st_text, 'pa_list_max_i64') > m2_attr_count(pa_text, 'pa_list_max_i64'):
+        return 'L-builtin-reduce'
+    if m2_attr_count(st_text, 'pa_str_iadd_slot') > m2_attr_count(pa_text, 'pa_str_iadd_slot'):
+        return 'L-str-iadd-slot'
+    rc_pa = (m2_attr_count(pa_text, 'pa_rc_inc(') + m2_attr_count(pa_text, 'pa_rc_dec('))
+    rc_st = (m2_attr_count(st_text, 'pa_rc_inc(') + m2_attr_count(st_text, 'pa_rc_dec('))
+    if rc_pa > rc_st:
+        return 'L-rc-elide'
+    if (m2_attr_count(st_text, 'index.get.unchecked') !=
+            m2_attr_count(pa_text, 'index.get.unchecked')):
+        return 'L-unchecked'
+    return ''
+
+
+def m2_attr_classify(name, pipe_ir, st0_ir, pipe_err):
+    """返回 (族名, 细节)。pipe_ir 为 None = pipe fail-closed。"""
+    if pipe_ir is None:
+        e = m2_attr_text(pipe_err).strip()
+        if 'unsupported call.rt' in e:
+            return 'F-asm-rt', e[:100]
+        if 'unknown IR op' in e:
+            return 'F-ir-model', e[:100]
+        return 'F-other', e[:100]
+    pa_text = m2_attr_text(pipe_ir)
+    st_text = m2_attr_text(st0_ir)
+    if pa_text == st_text:
+        return 'EQUAL', ''
+    if name in KNOWN_NS_DIFF:
+        return 'P-inline-envslot', 'inline env_slot 文本不可见（已知）'
+    hint = m2_attr_hint(pa_text, st_text)
+    if hint != '':
+        return hint, ''
+    if m2_attr_renumber_only(pa_text, st_text):
+        return 'P-renumber', ''
+    return 'P-structural', ''
+
 
 # 与 canonical 对拍同一组简化开关（selfhost_asm_diff.sh / selfhost_bce_check.py 同集）。
 SIMPLIFY_ENV = {
@@ -465,6 +592,10 @@ def main():
     ap.add_argument('--keep', action='store_true', help='保留 work 目录')
     ap.add_argument('--oracle-out', default='',
                     help='R57：把 C++ 单 pass oracle 构建产物复制到该路径后退出（供多 harness 复用）')
+    ap.add_argument('--m2-attr', action='store_true',
+                    help='R60：M2 逐字节差归因报告（[8]；无 oracle 可跑）')
+    ap.add_argument('--m2-attr-json', default='',
+                    help='R60：把 [8] 归因逐例结果写 JSON 到该路径')
     a = ap.parse_args()
     stage0 = resolve_stage0(a.stage0)
     if not stage0:
@@ -681,6 +812,30 @@ def main():
             % ('OK' if strict_ok else 'FAIL', q.returncode))
         if not strict_ok:
             ok_all = False
+    # [8] R60：M2 差归因（--m2-attr）
+    if a.m2_attr:
+        attr = []
+        for r in sorted(res, key=lambda x: x['name']):
+            if 'pipe_ir' not in r and 'pipe_fail' not in r:
+                continue
+            cls, detail = m2_attr_classify(r['name'], r.get('pipe_ir'),
+                                           r.get('st0_o2'), r.get('pipe_fail', ''))
+            attr.append({'name': r['name'], 'class': cls, 'detail': detail})
+        counts = {}
+        for it in attr:
+            counts[it['class']] = counts.get(it['class'], 0) + 1
+        say('[8] M2 差归因（%d 例；stage0 ir -O2 vs pa --opt=pipe；口径见 docs/arch/133）'
+            % len(attr))
+        for cls in sorted(counts):
+            say('    %-16s %d' % (cls, counts[cls]))
+        for it in attr:
+            if it['class'] != 'EQUAL':
+                say('    %-24s %-16s %s' % (it['name'], it['class'], it['detail']))
+        if a.m2_attr_json:
+            import json as _json
+            with open(a.m2_attr_json, 'w') as fj:
+                _json.dump(attr, fj, indent=1, ensure_ascii=False)
+            say('    JSON: ' + a.m2_attr_json)
     say('')
     say('selfhost_optpipe_check: %s' % ('PASS' if ok_all else 'FAIL'))
     if not a.keep and not a.work:
