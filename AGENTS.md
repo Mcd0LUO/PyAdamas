@@ -29,6 +29,7 @@
 > bash tools/checkall.sh --merge --smoke  # 冒烟（~50s）：79 测试 + 12 个 canonical 用例
 > bash tools/checkall.sh --merge --light  # 高频轻量（R60+）：T0 + 命中 T1/T2/T4，跳过
 >                                         #   stage2 fixed-point / netbench / bench-12x4；~1-4 分钟
+> bash tools/checkall.sh --merge --no-fixedpoint  # 中间合并跳过 fixedpoint（轮末 T5 统一跑）
 > bash tools/checkall.sh --merge --plan   # 只看分层计划（不跑）
 > bash tools/checkall.sh --merge --full   # T5：full + net + 全套自举 + fixed-point + pin/realistic
 > ```

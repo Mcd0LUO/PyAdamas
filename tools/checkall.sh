@@ -73,6 +73,7 @@ PERF_SEEN=0
 BASE_ARG=      # --merge 的 diff 基线
 PLAN_ONLY=0    # --merge --plan：只打印计划
 LIGHT=0        # --merge --light：轻量模式（跳过 fixed-point/netbench/bench-modes）
+NO_FP=0        # --no-fixedpoint：中间合并跳过 stage2 fixed-point（轮末 T5 再跑）
 SMOKE=0        # --merge --smoke：秒级冒烟（~10 语义 + ~12 canonical 用例；不跑 fixed-point）
 MICRO=0        # --merge --micro：~5s 微闸门（4 语义 + 5 canonical，pa_compiler 缓存 + quick）
 FP_SEEN=0      # --fixedpoint：只跑 stage2 fixed-point 闸门（R43）
@@ -101,6 +102,8 @@ usage() {
                    跳过 as/链接/运行），用于最高频改动后的快速冒烟。
   --merge --smoke  秒级冒烟（~10-20s）：smoke 套件 + 12 个 canonical 用例；不改 src/runtime 时使用；
                    完整验证仍用 --merge / --merge --full。
+  --no-fixedpoint  中间合并跳过 T4 自动追加的 stage2 fixed-point（轮末 --merge --full 统一验证；
+                  只允许与 --merge 同用）。
   --merge --light  轻量模式：T0 + 命中的 T1/T2/T4（跳过 fixed-point 自举、netbench、
                   bench-12x4 性能回归；~1-3 分钟，日常高频合并用；轮末仍跑 --merge --full）。
   --merge --plan   只打印上述计划，不跑闸门（用于评审/排障）。
@@ -134,6 +137,7 @@ while [ $# -gt 0 ]; do
         --perf) MODE=perf; PERF_SEEN=1 ;;
         --merge) MERGE=1 ;;
         --light) LIGHT=1 ;;
+        --no-fixedpoint) NO_FP=1 ;;
         --smoke) SMOKE=1 ;;
         --micro) MICRO=1 ;;
         --fixedpoint) FP_SEEN=1 ;;
@@ -182,6 +186,9 @@ else
 fi
 if [ "$SMOKE" -eq 1 ] && [ "$MERGE" -ne 1 ]; then
     echo "checkall: --smoke 只能与 --merge 一起用" >&2; exit 2
+fi
+if [ "$NO_FP" -eq 1 ] && [ "$MERGE" -ne 1 ]; then
+    echo "checkall: --no-fixedpoint 只能与 --merge 一起用" >&2; exit 2
 fi
 if [ "$LIGHT" -eq 1 ] && [ "$MERGE" -ne 1 ]; then
     echo "checkall: --light 只能与 --merge 一起用" >&2; exit 2
@@ -1338,6 +1345,10 @@ merge_run() {
             SUITE_LIST_FILE=$ROOT/tests/gate/quick.list
         fi
         [ "$TIER2" -eq 1 ] && ASAN=1
+    fi
+    if [ "$NO_FP" -eq 1 ] && [ "$TIER4_FIXEDPOINT" -eq 1 ]; then
+        echo "[no-fixedpoint] 跳过 stage2 fixed-point（轮末用 --merge --full 验证）"
+        TIER4_FIXEDPOINT=0
     fi
     if [ "$LIGHT" -eq 1 ]; then
         if [ "$TIER4_FIXEDPOINT" -eq 1 ]; then
