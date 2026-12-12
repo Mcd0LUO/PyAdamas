@@ -73,8 +73,10 @@ POST_SPLIT_EDITS = {
                      "（docs/arch/123-r56-optpipe.md）；"
                      "R56 T-COV-2: canonical 路径在 analyze_func 前调 mark_env_funcs（堆闭包 env 槽）；"
                      "R57 T-OPT: --opt=* 前把每函数真实 vreg 尺寸（含幽灵 vreg）与 has_handlers "
-                     "交给 IR 框架（ir_set_opt_meta，定义在 ir_optmeta.py）",
-                     "d4a5983b8362bcbd"),
+                     "交给 IR 框架（ir_set_opt_meta，定义在 ir_optmeta.py）；"
+                     "R57c T-OPT rc：同一次交接追加字符串池 is_bytes 列表（lower_str_bytes 第三参；"
+                     "rc_immortal_elide 的 char_tab_const 判据）",
+                     "993b53c5ea59655a"),
     # R45 gateway：lower 组新增 lower_native.py 段（native 模块成员表 + import/
     # from-import 降级），并接入 lower_mod/lower_expr/lower_call。
     # R46 pymod：lower 组新增 lower_pymod.py 段（纯 Python stdlib 源模块编译管线：
@@ -111,8 +113,10 @@ POST_SPLIT_EDITS = {
                "pa_closure_new 闭包构造、捕获名字典序 env 顺序；Node 对象不比较，嵌套 def 捕获"
                "表按语句序游标对应——pa 子集不允许类实例比较，自举编译自身必须避开）；"
                "R57 T-OPT: VREG_POOL/lower_vreg_sizes（每函数真实 vreg_ty.size() 口径，"
-               "含 lower 期 erase 指令后的幽灵 vreg）与 has_handlers 池同机制进程内交接",
-               "fd82fc922a15d666"),
+               "含 lower 期 erase 指令后的幽灵 vreg）与 has_handlers 池同机制进程内交接；"
+               "R57c T-OPT rc: STRBYTES_POOL/lower_str_bytes（字符串池 is_bytes 标志进程内"
+               "交接；canonical IR dump 不打印，rc_immortal_elide 的 char_tab_const 需要）",
+               "b2169d3c33d46e7a"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module

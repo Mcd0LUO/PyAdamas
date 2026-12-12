@@ -52,6 +52,7 @@ PIPE_CPP: list[str] = [
 #       （dual_iv/shift 变体未移植）；ilv 对应 C++ #24 version_bounds_affine
 #       （canonical 语料命中 0，但顺序位保留）。
 # R57 T-OPT：新增 forward_slot_loads（#8/#19 两次调度）与 forward_global_loads（#10）。
+# R57c T-OPT：新增 rc_redundant_pairs（#27）与 rc_immortal_elide（#30，含 rc_mark_elide）。
 # 默认 -O2 产物口径（C++ 默认：SLOT_COPY/WIDE 开、SLOT_XBLOCK 关）。
 PIPE_PA: list[str] = [
     "inline", "~inline", "~inline", "", "",
@@ -61,8 +62,8 @@ PIPE_PA: list[str] = [
     "ifconv", "",
     "", "forward_slot_loads", "",
     "", "", "", "ilv",
-    "bce", "", "",
-    "", "", "",
+    "bce", "", "rc_redundant_pairs",
+    "", "", "rc_immortal_elide",
     "", "", "", "",
 ]
 
@@ -263,4 +264,3 @@ def opt_pipe_report() -> str:
             s += " #" + miss[k] + "=" + miss[k + 1]
             k += 2
     return s
-

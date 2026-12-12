@@ -101,11 +101,13 @@ IR_OPT_META_READY: int = 0
 # R49：新增 ILV（selfhost/opt_ilv.py，C++ version_bounds_affine 移植）。
 # R50：新增 inline（selfhost/opt_inline.py，C++ inline#1/rewrite_direct_calls/inline#2 链）。
 # R56：新增 ifconv（selfhost/opt_ifconv.py，C++ if_convert_accumulators 移植）。
+# R57c：新增 rc_redundant_pairs / rc_immortal_elide（selfhost/opt_rc.py，C++ src/opt/rc.cpp）。
 # 顺序 = 已实现 pass 的 C++ 固定 pass 相对顺序（opt/opt.cpp PASS-ORDER）：
 #   fold(首尾) → inline#1-3 → licm → if_convert_accumulators#1/#2 → version_bounds_affine
-#   → loop_bound_bce。完整 -O2 管线（含未移植槽位）见 selfhost/opt_pipe.py 的
+#   → loop_bound_bce → rc_redundant_pairs → rc_immortal_elide。完整 -O2 管线（含未移植槽位）见 selfhost/opt_pipe.py 的
 # PIPE_CPP/PIPE_PA 表；本列表只负责注册/dispatch 与 ir_run_pipeline 的已实现子集顺序。
-IR_PASS_ORDER: list[str] = ["fold", "inline", "licm", "forward_slot_loads", "forward_global_loads", "ifconv", "ilv", "bce"]
+IR_PASS_ORDER: list[str] = ["fold", "inline", "licm", "forward_slot_loads", "forward_global_loads", "ifconv", "ilv", "bce",
+                           "rc_redundant_pairs", "rc_immortal_elide"]
 
 
 class IRGlobal:
@@ -1155,6 +1157,10 @@ def ir_run_pass(m: IRModule, name: str) -> list[int]:
         return opt_pass_ilv(m)
     if name == "bce":
         return opt_pass_bce(m)
+    if name == "rc_redundant_pairs":  # R57c：C++ 槽 #27
+        return opt_pass_rc_redundant_pairs(m)
+    if name == "rc_immortal_elide":  # R57c：C++ 槽 #30（含 rc_mark_elide）
+        return opt_pass_rc_immortal_elide(m)
     raise ValueError("ir_model: unknown IR pass: " + name)
 
 

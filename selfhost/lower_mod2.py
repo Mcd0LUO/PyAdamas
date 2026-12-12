@@ -402,6 +402,14 @@ def lower_module_ir(mod: Node, srcpath: str) -> str:
     while i < len(m.funcs):
         VREG_POOL.append(m.funcs[i].nv)
         i += 1
+    # R57c T-OPT：字符串池 is_bytes 标志（IR dump 不打印；rc_immortal 的
+    # char_tab_const 判据要；与 VREG_POOL 同机制进程内交接）。
+    while len(STRBYTES_POOL) > 0:
+        STRBYTES_POOL.pop()
+    i = 0
+    while i < len(m.str_bytes):
+        STRBYTES_POOL.append(m.str_bytes[i])
+        i += 1
     # R55 cover2：零开销 finally 早退的 fin.early 块挪到函数末尾并重编块下标。
     # 注意：stage0 只在 compile_function_body 里重排，入口 __pa_main **不重排**
     # （lower.cpp run() 没有 relocate 调用）→ 模块级 try/finally 的块留在原位。
