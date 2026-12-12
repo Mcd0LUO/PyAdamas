@@ -288,7 +288,7 @@ POST_SPLIT_EDITS = {
                "Optional 值面分派：attribute/subscript/method 接收者/len 按内层类型 + "
                "asm 槽/字段堆位按内层类型 + typing 合成接口表（lower_assert.typing_seed；"
                "lower_pymod 的 pymod_ensure 单点挂钩保持 <=1200 行））",
-               "ca234fa8b5ad568a"),
+               "5216812a275d9dca"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module

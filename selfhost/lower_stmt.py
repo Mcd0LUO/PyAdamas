@@ -421,6 +421,24 @@ def gen_assign_to(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> No
         ty2: str = f.slot_ty[s]
         dyn_assign_check(m, f, v, vty, ty2)
         v = coerce(m, f, v, vty, ty2)
+        # stage0 impl_slots.cpp P3-1b：unknown/堆值流入「已升级的非堆槽」→
+        # 特化失效回退 unknown（槽声明类型随之改动，记 slot_unknown）。之后
+        # 本条 store 与所有后续写点都按 unknown 槽口径记账（retain/旧值释放/
+        # 出口释放全走注册表 dec）。
+        if ty2 != "unknown" and is_heap(ty2) == 0 and \
+                (vty == "unknown" or vty == "" or is_heap(vty) == 1):
+            f.slot_ty[s] = "unknown"
+            ty2 = "unknown"
+            f.slot_unknown[s] = 1
+        # stage0 impl_slots.cpp 的 unknown→已知非堆升级（同一槽的写点状态机）：
+        # 之前被 P3-1b 降级成 unknown 的槽，收到确定标量值后补回类型；旧值
+        # 可能是 retained 过的堆指针（upgraded && slot_owned）→ 补 dec_unknown。
+        upgraded: int = 0
+        if ty2 == "unknown" and f.slot_unknown[s] == 1 and is_heap(vty) == 0 and \
+                vty != "unknown" and vty != "":
+            f.slot_ty[s] = vty
+            ty2 = vty
+            upgraded = 1
         if ty2 == "unknown":
             # R52 cover1：stage0 store_slot 的 unknown 槽分支（impl_slots.cpp）：
             # 槽持有一份引用（fresh 堆值 take；unknown 源 rc_inc_unknown；堆源
@@ -462,6 +480,9 @@ def gen_assign_to(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> No
             else:
                 rc_dec(m, f, old2)
             return
+        if upgraded == 1 and f.slot_owned[s] == 1:
+            oldu3: int = e_load_slot(m, f, s, ty2)
+            rc_dec_unknown(m, f, oldu3)
         e_store_slot(m, f, s, v)
         return
     gi: int = gfind(m, nm)
@@ -1154,4 +1175,3 @@ def gen_while(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             e_jump(m, f, end)
     fn_switch(f, end)
     coro_loop_done(m, f, loop_mark, pushes_before_cond)
-

@@ -1039,6 +1039,7 @@ def lower_module_ir(mod: Node, srcpath: str) -> str:
             f0.fn_mark_used = 1
         # stage0 emit_return（is_entry 分支）：先 release_slots（模块级 except-as
         # 的 shadow 槽是堆类型，出口要 load/dec/清零），再 vt_shutdown/全局释放。
+        record_early_site(m, f0)
         release_heap_slots(m, f0)
         e_call_rt_void(m, f0, "pa_vt_shutdown", [])
         release_globals(m, f0)
@@ -1145,6 +1146,9 @@ def lower_module_ir(mod: Node, srcpath: str) -> str:
     # R55 cover2：零开销 finally 早退的 fin.early 块挪到函数末尾并重编块下标。
     # 注意：stage0 只在 compile_function_body 里重排，入口 __pa_main **不重排**
     # （lower.cpp run() 没有 relocate 调用）→ 模块级 try/finally 的块留在原位。
+    # stage0 fixup_early_releases：在 borrow 遍之后、块重排之前给早退出口补齐
+    # 槽释放（compile_function_body 的收尾顺序同口径）。
+    fixup_early_releases(m)
     i = 1
     while i < len(m.funcs):
         ir_relocate_early_fin(m.funcs[i])

@@ -98,6 +98,7 @@ def compile_method(m: IrMod, ci: Cls, j: int, fi: int) -> None:
         if f.rc_pushes > 0 and f.fn_mark >= 0:
             rc_cleanup(m, f, f.fn_mark)
             f.fn_mark_used = 1
+        record_early_site(m, f)
         release_heap_slots(m, f)
         e_return(m, f, -1)
     # stage0 的判据：函数结束时 rc_pushes>0 就保留入口 mark（erase_mark 只在
@@ -300,6 +301,7 @@ def compile_ctor(m: IrMod, fmain: IrFn, ci: Cls) -> None:
     if f.rc_pushes > 0 and f.fn_mark >= 0:
         rc_cleanup(m, f, f.fn_mark)
         f.fn_mark_used = 1
+    record_early_site(m, f)
     release_heap_slots(m, f)
     e_return(m, f, obj)
     if f.fn_mark_used == 1:
