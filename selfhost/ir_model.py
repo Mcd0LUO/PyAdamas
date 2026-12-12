@@ -88,11 +88,16 @@ IR_BIN_INT_OPS: list[str] = ["bin.add", "bin.sub", "bin.mul", "bin.and",
 IR_UN_INT_OPS: list[str] = ["un.neg", "un.bitnot"]
 
 # pass 注册表（顺序 = 执行顺序；新 pass 在此追加 + ir_run_pass 加 dispatch 分支）。
-# R46：新增 stdout 侧 LICM（selfhost/opt_licm.py）。顺序 fold→licm 与 C++ 固定 pass
-# 顺序一致（C++ 是 fold → inline → licm，pa 侧暂无 inline 移植；LICM 看到的是 fold 后 IR）。
-# R47：新增 BCE（selfhost/opt_bce.py，C++ intloop_bce.cpp 的 R22 while-BCE 移植）；
-# fold → licm → bce 与 C++ 固定 pass 的相对顺序一致（BCE 在 LICM 之后）。
-IR_PASS_ORDER: list[str] = ["fold", "licm", "bce"]
+# R46：新增 stdout 侧 LICM（selfhost/opt_licm.py）。
+# R47：新增 BCE（selfhost/opt_bce.py，C++ intloop_bce.cpp 的 R22 while-BCE 移植）。
+# R49：新增 ILV（selfhost/opt_ilv.py，C++ version_bounds_affine 移植）。
+# R50：新增 inline（selfhost/opt_inline.py，C++ inline#1/rewrite_direct_calls/inline#2 链）。
+# R56：新增 ifconv（selfhost/opt_ifconv.py，C++ if_convert_accumulators 移植）。
+# 顺序 = 已实现 pass 的 C++ 固定 pass 相对顺序（opt/opt.cpp PASS-ORDER）：
+#   fold(首尾) → inline#1-3 → licm → if_convert_accumulators#1/#2 → version_bounds_affine
+#   → loop_bound_bce。完整 -O2 管线（含未移植槽位）见 selfhost/opt_pipe.py 的
+# PIPE_CPP/PIPE_PA 表；本列表只负责注册/dispatch 与 ir_run_pipeline 的已实现子集顺序。
+IR_PASS_ORDER: list[str] = ["fold", "inline", "licm", "ifconv", "ilv", "bce"]
 
 
 class IRGlobal:
@@ -1119,8 +1124,12 @@ def ir_pass_registered(name: str) -> int:
 def ir_run_pass(m: IRModule, name: str) -> list[int]:
     if name == "fold":
         return opt_pass_fold(m)
+    if name == "inline":
+        return opt_pass_inline(m)
     if name == "licm":
         return opt_pass_licm(m)
+    if name == "ifconv":
+        return opt_pass_ifconv(m)
     if name == "ilv":
         return opt_pass_ilv(m)
     if name == "bce":

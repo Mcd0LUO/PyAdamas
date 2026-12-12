@@ -28,7 +28,7 @@
 OPT_STATS: list[int] = [0, 0, 0, 0]
 
 # 门控："" = 关；"fold" = 开。由 pa_compiler.main 的 --opt= 选项写入。
-OPT_CFG: list[str] = [""]
+OPT_CFG: list[str] = ["", "0", "0", "0"]  # [pass 名, --opt-report, --opt-strict, --opt-level]
 
 
 # R44 迁移口径：R44 的 nv 只由「使用」决定（不数 def），所以「def 号 > 最大使用号」
@@ -233,6 +233,8 @@ def opt_fold_text(text: str) -> str:
 # R46：新增 "licm"（单一 LICM）与 "all"（fold → licm，与 C++ 固定 pass 顺序的
 # fold → licm 相对次序一致；C++ 中间还有 inline 等尚未移植的 pass）。
 def opt_apply(text: str, name: str) -> str:
+    if ir_find_char(name, ",", 0) >= 0:
+        return opt_chain_text(text, name)
     if name == "fold":
         return opt_fold_text(text)
     if name == "licm":
@@ -243,9 +245,38 @@ def opt_apply(text: str, name: str) -> str:
         return opt_inline_text(text)
     if name == "bce":
         return opt_bce_text(text)
+    if name == "ifconv":
+        return opt_ifconv_text(text)
     if name == "all":
         return opt_pipeline_text(text)
+    if name == "pipe":
+        # R56 optpipe：可扩展 -O2 管线（selfhost/opt_pipe.py 的 PIPE 顺序表；只跑已移植
+        # 的 C++ 槽位，未移植槽跳过并在报告里记账；OPT_CFG[2]=1 = --opt-strict 逐槽拒绝）。
+        strict: int = 0
+        if len(OPT_CFG) > 2 and OPT_CFG[2] == "1":
+            strict = 1
+        report: int = 0
+        if len(OPT_CFG) > 1 and OPT_CFG[1] == "1":
+            report = 1
+        return opt_pipe_text(text, strict, report)
     raise ValueError("unknown pa opt pass: " + name)
+
+
+# R56：逗号链（受控链 oracle / 调试用）：--opt=licm,ifconv 按给定顺序跑已注册 pass，
+# 一次 parse、一次 emit。用于「licm → ifconv」这类 C++ 相对顺序子链与 C++ 单 pass/链
+# oracle 逐字节对拍（与 R48 ILV 的 'li' 受控链同口径）；未知 pass 名 fail-closed。
+def opt_chain_text(text: str, spec: str) -> str:
+    m: IRModule = ir_parse_text(text)
+    parts: list[str] = ir_split_top_commas(spec)
+    i: int = 0
+    while i < len(parts):
+        p: str = ir_strip(parts[i])
+        if p != "":
+            if ir_pass_registered(p) == 0:
+                raise ValueError("unknown pa opt pass in chain: " + p)
+            ir_run_pass(m, p)
+        i += 1
+    return ir_emit_text(m)
 
 
 # 组合管线：一次 parse，fold -> licm -> ilv -> bce（与 C++ 固定 pass 相对顺序一致；
@@ -261,6 +292,8 @@ def opt_pipeline_text(text: str) -> str:
 
 
 def opt_report() -> str:
+    if ir_find_char(OPT_CFG[0], ",", 0) >= 0:
+        return "opt=chain " + OPT_CFG[0]
     if OPT_CFG[0] == "licm":
         return opt_licm_report()
     if OPT_CFG[0] == "ilv":
@@ -273,4 +306,8 @@ def opt_report() -> str:
         return (ir_stats_text("fold", OPT_STATS) + chr(10) + opt_inline_report() +
                 chr(10) + opt_licm_report() + chr(10) + opt_ilv_report() +
                 chr(10) + opt_bce_report())
+    if OPT_CFG[0] == "ifconv":
+        return opt_ifconv_report()
+    if OPT_CFG[0] == "pipe":
+        return opt_pipe_report()
     return ir_stats_text(OPT_CFG[0], OPT_STATS)
