@@ -309,6 +309,333 @@ def hole_list_replace(xs: list[str], pos: int, val: str) -> list[str]:
     return out
 
 
+# ── R61 T-COV B15：局部空容器字面量的类型洞回填（stage0 fill_hole 窄子集）──
+# stage0 typecheck 里 "x = []" 的类型是 list[洞]（不是 list[int]）：洞由后续
+# 使用点证据（x.append/extend/insert 的元素类型）按 merge_elem/fill_hole 填上，
+# 函数返回的裸 list 注解洞也随之定型。此前局部空 list 一律按 list[int] 降级，
+# 于是 "xs = []; xs.append('s')" 在 append 处报 "append value type"（B15 容器族
+# 最大子族）。这里只建模可证明的窄子集：该名字的**所有**绑定都是空 list 字面量、
+# 且 append 证据单类型收敛；证据缺失/冲突/unknown 时保持原默认（fail-closed）。
+def loc_hole_is_empty_list(lit: Node) -> int:
+    if lit.kind == "SEQ" and lit.head == "List" and len(lit.kids) == 0:
+        return 1
+    return 0
+
+
+def loc_hole_mark_targets(tg: Node, dirty: list[str]) -> None:
+    # 绑定目标：Name / 解包元组里的名字 → dirty；下标/属性目标只是写元素，
+    # 不重绑基名（元素写另行当证据，见 loc_hole_sub_evidence）。
+    if tg.kind == "LEAF" and tg.head[0:5] == "Name(":
+        nm: str = head_args(tg.head)
+        if idx_in_list(nm, dirty) < 0:
+            dirty.append(nm)
+        return
+    if tg.kind == "SEQ" and (tg.head == "Tuple" or tg.head == "List"):
+        i: int = 0
+        while i < len(tg.kids):
+            loc_hole_mark_targets(tg.kids[i], dirty)
+            i += 1
+
+
+def loc_hole_sub_evidence(m: IrMod, env: Env, st: Node, cand: list[str],
+                          evs: list[str]) -> None:
+    # 下标写证据 x[i] = <expr>：元素类型由值定型（stage0 merge_elem 同口径）。
+    vals: list[Node] = maybe_grp(st, "value:")
+    if len(vals) != 1:
+        return
+    vt: str = inf_ty_safe(m, env, vals[0])
+    if vt == "" or vt == "unknown":
+        return
+    j: int = 0
+    while j < len(st.groups):
+        if st.groups[j].label == "target:":
+            tg: Node = st.groups[j].kids[0]
+            if tg.kind == "BIN" and tg.head == "Subscript" and len(tg.kids) == 2:
+                base: Node = tg.kids[0]
+                if base.kind == "LEAF" and base.head[0:5] == "Name(":
+                    ci: int = idx_in_list(head_args(base.head), cand)
+                    if ci >= 0:
+                        loc_hole_join_ev(evs, ci, vt)
+        j += 1
+
+
+def loc_hole_mark(stmts: list[Node], cand: list[str], dirty: list[str]) -> None:
+    # 收集「只被空 list 字面量赋值」的局部名字；其它任何绑定（含解包目标/
+    # 下标/属性写/for 目标/注解绑定）都记 dirty 排除。
+    i: int = 0
+    while i < len(stmts):
+        st: Node = stmts[i]
+        k: str = st.kind
+        if k == "LABELED":
+            h: str = st.head
+            if h == "Assign" or h[0:10] == "AugAssign(":
+                vals: list[Node] = maybe_grp(st, "value:")
+                ntg: int = 0
+                j: int = 0
+                while j < len(st.groups):
+                    if st.groups[j].label == "target:":
+                        ntg += 1
+                    j += 1
+                j = 0
+                while j < len(st.groups):
+                    if st.groups[j].label == "target:":
+                        tg: Node = st.groups[j].kids[0]
+                        if (h == "Assign" and len(vals) == 1 and ntg == 1 and
+                                tg.kind == "LEAF" and tg.head[0:5] == "Name(" and
+                                loc_hole_is_empty_list(vals[0]) == 1):
+                            nm: str = head_args(tg.head)
+                            if idx_in_list(nm, dirty) < 0 and idx_in_list(nm, cand) < 0:
+                                cand.append(nm)
+                        else:
+                            if (tg.kind == "LEAF" and tg.head[0:5] == "Name(" and
+                                    idx_in_list(head_args(tg.head), cand) >= 0):
+                                j += 1
+                                continue
+                            loc_hole_mark_targets(tg, dirty)
+                    j += 1
+            else:
+                j = 0
+                while j < len(st.groups):
+                    if st.groups[j].label == "target:":
+                        loc_hole_mark_targets(st.groups[j].kids[0], dirty)
+                    j += 1
+        elif k == "FOR":
+            loc_hole_mark_targets(grp(st, "target:")[0], dirty)
+            loc_hole_mark(grp(st, "body:"), cand, dirty)
+            og: list[Node] = maybe_grp(st, "orelse:")
+            if len(og) > 0:
+                loc_hole_mark(og, cand, dirty)
+        elif k == "IF" or k == "WHILE" or k == "TRY" or k == "WITH":
+            j2: int = 0
+            while j2 < len(st.groups):
+                lab: str = st.groups[j2].label
+                if (lab == "body:" or lab == "orelse:" or lab[0:7] == "except " or
+                        lab == "finally:"):
+                    loc_hole_mark(st.groups[j2].kids, cand, dirty)
+                j2 += 1
+            if k == "TRY":
+                loc_hole_mark(st.elsebody, cand, dirty)
+        i += 1
+
+
+def loc_hole_assign_ty(m: IrMod, env: Env, st: Node) -> None:
+    # 证据扫描的顺序前置绑定：简单赋值 x = <expr> 的名字类型（不覆盖已有）。
+    vals: list[Node] = maybe_grp(st, "value:")
+    if len(vals) != 1:
+        return
+    j: int = 0
+    while j < len(st.groups):
+        if st.groups[j].label == "target:":
+            tg: Node = st.groups[j].kids[0]
+            if tg.kind == "LEAF" and tg.head[0:5] == "Name(":
+                nm: str = head_args(tg.head)
+                if env.find(nm) < 0:
+                    if loc_hole_is_empty_list(vals[0]) == 1:
+                        env.set(nm, "list[unknown]")
+                    else:
+                        vt: str = inf_ty_safe(m, env, vals[0])
+                        if vt != "":
+                            env.set(nm, vt)
+        j += 1
+
+
+def loc_hole_join_ev(evs: list[str], ci: int, et: str) -> None:
+    # 证据 join：类型冲突时 stage0 的 open 容器会扩宽成 unknown（merge_elem
+    # 的 widen_slot），这里同口径记为 unknown（list[unknown]）；未知证据忽略。
+    if et == "" or et == "unknown":
+        return
+    if evs[ci] == "unknown":
+        return
+    jt: str = inf_join(evs[ci], et)
+    if jt == "":
+        evs[ci] = "unknown"
+        return
+    evs[ci] = jt
+
+
+def loc_hole_apply(env: Env, cand: list[str], evs: list[str]) -> None:
+    # 逐步把已收敛的证据写回证据环境（stage0 typecheck 是原地填洞，后续
+    # 语句能看见已填好的元素类型）。
+    i: int = 0
+    while i < len(cand):
+        et: str = evs[i]
+        if et != "":
+            env.set(cand[i], "list[" + et + "]")
+        i += 1
+
+
+def loc_hole_evidence(m: IrMod, env: Env, n: Node, cand: list[str],
+                      evs: list[str]) -> None:
+    # 容器洞的使用点证据：recv.append(x) / recv.insert(i, x) / recv.extend(list[T])。
+    if n.kind == "FUNCDEF" or n.kind == "CLASSDEF":
+        return
+    if n.kind == "CALL":
+        fk: list[Node] = maybe_grp(n, "func:")
+        args: list[Node] = maybe_grp(n, "args:")
+        if len(fk) == 1 and fk[0].kind == "BIN" and fk[0].head[0:11] == "Attribute(.":
+            recv: Node = fk[0].kids[0]
+            if recv.kind == "LEAF" and recv.head[0:5] == "Name(":
+                ci: int = idx_in_list(head_args(recv.head), cand)
+                if ci >= 0:
+                    attr: str = method_attr_name(fk[0])
+                    et: str = ""
+                    if attr == "append" and len(args) == 1:
+                        et = inf_ty_safe(m, env, args[0])
+                    elif attr == "insert" and len(args) == 2:
+                        et = inf_ty_safe(m, env, args[1])
+                    elif attr == "extend" and len(args) == 1:
+                        at: str = inf_ty_safe(m, env, args[0])
+                        if at[0:5] == "list[" and at[5:len(at) - 1] != "unknown":
+                            et = at[5:len(at) - 1]
+                    loc_hole_join_ev(evs, ci, et)
+    i: int = 0
+    while i < len(n.kids):
+        loc_hole_evidence(m, env, n.kids[i], cand, evs)
+        i += 1
+    j: int = 0
+    while j < len(n.groups):
+        gk: list[Node] = n.groups[j].kids
+        ii: int = 0
+        while ii < len(gk):
+            loc_hole_evidence(m, env, gk[ii], cand, evs)
+            ii += 1
+        j += 1
+
+
+def loc_hole_for_bind(m: IrMod, env: Env, st: Node) -> None:
+    # for 目标（单名）的元素类型，供证据表达式里的循环变量定型。
+    tg: list[Node] = maybe_grp(st, "target:")
+    ig: list[Node] = maybe_grp(st, "iter:")
+    if len(tg) != 1 or len(ig) != 1:
+        return
+    if tg[0].kind != "LEAF" or tg[0].head[0:5] != "Name(":
+        return
+    nm: str = head_args(tg[0].head)
+    if env.find(nm) >= 0:
+        return
+    isr: int = 0
+    if ig[0].kind == "CALL":
+        rf: list[Node] = maybe_grp(ig[0], "func:")
+        if len(rf) == 1 and rf[0].kind == "LEAF" and rf[0].head == "Name(range)":
+            isr = 1
+    if isr == 1:
+        env.set(nm, IR_INT)
+        return
+    ety: str = inf_iter_elem_ty(inf_ty_safe(m, env, ig[0]))
+    if ety != "" and ety != "unknown":
+        env.set(nm, ety)
+
+
+def loc_hole_rebind(m: IrMod, env: Env, st: Node, cand: list[str],
+                    evs: list[str], bad: list[int]) -> None:
+    # 候选名的非空字面量重绑定：RHS 是 list[T] 时把 T 当证据；否则记 bad
+    # （stage0 的赋值/调用点洞填充只在我们能证明的单类型情形建模）。
+    vals: list[Node] = maybe_grp(st, "value:")
+    if len(vals) != 1:
+        return
+    tg: list[Node] = maybe_grp(st, "target:")
+    if len(tg) != 1:
+        return
+    t0: Node = tg[0]
+    if t0.kind != "LEAF" or t0.head[0:5] != "Name(":
+        return
+    ci: int = idx_in_list(head_args(t0.head), cand)
+    if ci < 0:
+        return
+    if loc_hole_is_empty_list(vals[0]) == 1:
+        return
+    vt: str = inf_ty_safe(m, env, vals[0])
+    if vt[0:5] != "list[" or vt[5:len(vt) - 1] == "unknown" or vt == "":
+        # 非 list 重绑定（如 junk = None）：stage0 局部槽类型保持首次绑定，
+        # 不改变洞的元素类型，也不是负面证据。
+        return
+    loc_hole_join_ev(evs, ci, vt[5:len(vt) - 1])
+    if evs[ci] == "unknown":
+        bad[ci] = 1
+
+
+def loc_hole_ev_stmts(m: IrMod, env: Env, stmts: list[Node], cand: list[str],
+                      evs: list[str], bad: list[int]) -> None:
+    # 按语句顺序：先绑定简单赋值/for 目标的窄类型，再收集本语句的 append 证据，
+    # 最后递归进嵌套块（跳过嵌套 def/class 的作用域）。
+    i: int = 0
+    while i < len(stmts):
+        st: Node = stmts[i]
+        k: str = st.kind
+        if k == "FUNCDEF" or k == "CLASSDEF":
+            i += 1
+            continue
+        if k == "LABELED":
+            if st.head == "Assign":
+                loc_hole_rebind(m, env, st, cand, evs, bad)
+                loc_hole_assign_ty(m, env, st)
+                loc_hole_sub_evidence(m, env, st, cand, evs)
+            loc_hole_evidence(m, env, st, cand, evs)
+        elif k == "FOR":
+            loc_hole_for_bind(m, env, st)
+            loc_hole_evidence(m, env, grp(st, "target:")[0], cand, evs)
+            loc_hole_evidence(m, env, grp(st, "iter:")[0], cand, evs)
+            loc_hole_ev_stmts(m, env, grp(st, "body:"), cand, evs, bad)
+            og: list[Node] = maybe_grp(st, "orelse:")
+            if len(og) > 0:
+                loc_hole_ev_stmts(m, env, og, cand, evs, bad)
+        elif k == "IF" or k == "WHILE" or k == "TRY" or k == "WITH":
+            j: int = 0
+            while j < len(st.groups):
+                lab: str = st.groups[j].label
+                if (lab == "body:" or lab == "orelse:" or lab[0:7] == "except " or
+                        lab == "finally:"):
+                    loc_hole_ev_stmts(m, env, st.groups[j].kids, cand, evs, bad)
+                else:
+                    loc_hole_evidence(m, env, st.groups[j].kids[0], cand, evs)
+                j += 1
+            if k == "TRY":
+                loc_hole_ev_stmts(m, env, st.elsebody, cand, evs, bad)
+        else:
+            loc_hole_evidence(m, env, st, cand, evs)
+        loc_hole_apply(env, cand, evs)
+        i += 1
+
+
+def refine_empty_locals(m: IrMod, env: Env, stmts: list[Node], skip: list[str]) -> None:
+    # 局部空 list 洞按 append 证据回填（无证据/冲突/unknown 保持原默认）。
+    cand: list[str] = []
+    dirty: list[str] = []
+    loc_hole_mark(stmts, cand, dirty)
+    if len(cand) == 0:
+        return
+    keep: list[str] = []
+    i: int = 0
+    while i < len(cand):
+        nm: str = cand[i]
+        ok: int = 1
+        if idx_in_list(nm, dirty) >= 0 or idx_in_list(nm, skip) >= 0:
+            ok = 0
+        vi: int = env.find(nm)
+        if vi >= 0 and env.get(nm) != "list[unknown]":
+            ok = 0
+        if ok == 1:
+            keep.append(nm)
+        i += 1
+    if len(keep) == 0:
+        return
+    evs: list[str] = []
+    bad: list[int] = []
+    i = 0
+    while i < len(keep):
+        evs.append("")
+        bad.append(0)
+        i += 1
+    ev_env: Env = inf_env_copy(env)
+    loc_hole_ev_stmts(m, ev_env, stmts, keep, evs, bad)
+    i = 0
+    while i < len(keep):
+        et: str = evs[i]
+        if bad[i] == 0 and et != "":
+            env.set(keep[i], "list[" + et + "]")
+        i += 1
+
+
 def fill_bare_list_holes(m: IrMod, body: list[Node]) -> None:
     fns: list[Node] = []
     bare_p: list[list[int]] = []
@@ -353,6 +680,18 @@ def fill_bare_list_holes(m: IrMod, body: list[Node]) -> None:
                 at: str = hole_ann_safe(grp(st, "annotation:")[0])
                 if at != "":
                     gty.set(head_args(tg[0].head), at)
+        elif st.kind == "LABELED" and st.head == "Assign":
+            # R61 T-COV B15：模块级简单赋值的窄类型也是裸 list 形参洞的调用点
+            # 证据来源（stage0 typecheck 全程序遍历，如 cols = [0] * N）。
+            tg2: list[Node] = maybe_grp(st, "target:")
+            vg2: list[Node] = maybe_grp(st, "value:")
+            if (len(tg2) == 1 and len(vg2) == 1 and tg2[0].kind == "LEAF" and
+                    tg2[0].head[0:5] == "Name("):
+                nm2: str = head_args(tg2[0].head)
+                if gty.find(nm2) < 0:
+                    vt2: str = inf_ty_safe(m, gty, vg2[0])
+                    if vt2 != "":
+                        gty.set(nm2, vt2)
         i += 1
     rnd: int = 0
     while rnd < 2:
@@ -363,21 +702,48 @@ def fill_bare_list_holes(m: IrMod, body: list[Node]) -> None:
         while i < len(body):
             hole_walk_calls_coll(m, gty, body[i], cfi, cpos, cty)
             i += 1
+        # R61 T-COV B15：函数体内的调用点证据（局部实参类型由窄推断给出，
+        # 如 295 的 place 只在 count 里被调用）。证据不可定的函数跳过。
+        i = 0
+        while i < len(fns):
+            stf: Node = fns[i]
+            fif: int = fn_find(m, head_args(stf.head))
+            if fif > 0:
+                try:
+                    envf: Env = Env()
+                    pnf: list[str] = arg_pos_params(stf)
+                    ptf: list[str] = m.fn_params[fif - 1]
+                    kf: int = 0
+                    while kf < len(pnf) and kf < len(ptf):
+                        envf.set(pnf[kf], ptf[kf])
+                        kf += 1
+                    bf: list[Node] = grp(stf, "body:")
+                    inf_collect_locals(m, envf, bf)
+                    refine_empty_locals(m, envf, bf, [])
+                    kf = 0
+                    while kf < len(bf):
+                        hole_walk_calls_coll(m, envf, bf[kf], cfi, cpos, cty)
+                        kf += 1
+                except ValueError:
+                    pass
+            i += 1
         i = 0
         while i < len(cfi):
             fi = cfi[i]
             pos = cpos[i]
             t: str = cty[i]
-            if fi < len(bare_p) and pos < len(bare_p[fi]) and bare_p[fi][pos] == 1:
-                # 单类型收敛：该洞的**所有**调用点证据必须同类且都是 list[T]；
-                # 多类型/证据不可定时保持 list[unknown]（stage0 same_degradable_shell）。
+            if (fi < len(bare_p) and pos < len(bare_p[fi]) and bare_p[fi][pos] == 1 and
+                    t != "" and t != "list[unknown]"):
+                # 单类型收敛：该洞的**已知**调用点证据必须同类且都是 list[T]；
+                # 证据不可定的调用点（函数体局部实参）不参与否决，"" 不 poison
+                # （R61 T-COV B15：513 的模块级访问与 run_case 内调用混合形态）。
                 agree: int = 1
-                if t == "" or ty_is_list_ty(t) == 0:
+                if ty_is_list_ty(t) == 0:
                     agree = 0
                 j: int = 0
                 while j < len(cfi):
                     if cfi[j] == fi and cpos[j] == pos:
-                        if cty[j] != t:
+                        if cty[j] != "" and cty[j] != "list[unknown]" and cty[j] != t:
                             agree = 0
                     j += 1
                 if agree == 1 and m.fn_params[fi][pos] == "list[unknown]":
@@ -397,6 +763,7 @@ def fill_bare_list_holes(m: IrMod, body: list[Node]) -> None:
                     ai += 1
                 bstmts: list[Node] = grp(st, "body:")
                 hole_infer_locals(m, env, bstmts)
+                refine_empty_locals(m, env, bstmts, [])
                 rets: list[str] = []
                 hole_scan_returns(m, env, bstmts, rets)
                 if len(rets) > 0:

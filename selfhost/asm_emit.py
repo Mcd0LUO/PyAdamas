@@ -337,6 +337,9 @@ GENERIC_RTS += ["pa_range_first", "pa_range_stop"]
 GENERIC_RTS += ["pa_range_step", "pa_range_to_list"]
 GENERIC_RTS += ["pa_dict_get_or", "pa_list_inplace_repeat"]
 GENERIC_RTS.append("pa_list_copy_range")
+# R61 T-COV B15：动态元素写入（pa_list_prep 定型）/ bytes 下标与切片（普通 ABI）。
+GENERIC_RTS += ["pa_list_prep", "pa_bytes_at", "pa_bytes_slice"]
+GENERIC_RTS.append("pa_any_setindex")
 # R56 covunk：B17 数值内建面（sum(float 列表)/round(int 与 big)；普通 ABI，
 # pa_list_sum_f64 返回 double 在 %xmm0）。
 GENERIC_RTS += ["pa_list_sum_f64", "pa_round_i64"]

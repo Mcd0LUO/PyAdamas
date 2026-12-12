@@ -226,7 +226,15 @@ POST_SPLIT_EDITS = {
                "R61 T-COV B14 fix: float.hex/int.to_bytes 的 tc 类型按 stage0 unknown 口径"
                "（print 走 pa_print_any、float.hex 不 push_temp）+ 空 list 字面量作 str.join 实参"
                "（list.new{} 标 list[unknown]）",
-               "7963390303236501"),
+               "R61 T-COV B15: 局部空 list 洞按 append 证据回填（lower_decl.refine_empty_locals + "
+               "infer/compile 接线）+ 容器元素写入种类（pa_list_prep/append/下标写）+ bytes "
+               "下标/切片/拼接 + tuple 切片 + list 字面量 bytes/None/range[int] + 裸 list "
+               "形参洞的函数体调用点证据（module/函数两层扫描）；新增 lower_expr2 尾段助手",
+               "R61 T-COV B15 fix: 变长 tuple 动态下标元素类型 + 空容器洞全局"
+               "（空字面量来源）才可按证据细化（narrow_none_placeholder）",
+               "R61 T-COV B15 fix2: 写入种类按 coerce 后 vreg 类型（int→float 例外）；"
+               "dict 洞按解包源排除 + 裸 list 注解空字面量全局也计入洞",
+               "f81308c7faf63a38"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -322,7 +330,10 @@ POST_SPLIT_EDITS = {
              "-O2 相邻融合 fuse_*/global_imm_/跨块 vreg 提升 assign_global_vreg_regs/块内临时寄存器"
              "assign_block_temp_regs）；asm_func/asm_emit/asm_emit_alu/asm/asm_analysis/asm_parse_meta "
              "接线（-O0 路径零调用，产物逐字节不变）",
-             "b2d1673f075f5995"),
+             "R61 T-COV B15: pa_list_prep / pa_bytes_at / pa_bytes_slice / pa_any_setindex rt 注册",
+             "R61 T-COV B15 fix: index.set 的 pa_list_set 第 4 实参改用"
+             "**新值**静态写入种类（idx_store_val_kind；此前误用容器元素种类）",
+             "ab99e077fd0692c9"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

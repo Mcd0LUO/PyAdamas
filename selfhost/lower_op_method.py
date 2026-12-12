@@ -791,10 +791,32 @@ def call_has_keywords(n: Node) -> int:
     return 0
 
 
+# R61 T-COV B15：只有「空容器字面量洞」（b = [] / d = {}）的全局可按使用点
+# 证据细化；[None] * n / 调用结果等停在 list[unknown] 的**非洞**类型不能被
+# 细化（stage0 的 fill_hole 只填 fresh hole，narrow_none_placeholder 实测）。
+EMPTY_GLOB_NAMES: list[str] = []
+
+
+def empty_glob_reset() -> None:
+    while len(EMPTY_GLOB_NAMES) > 0:
+        EMPTY_GLOB_NAMES.pop()
+
+
+def empty_glob_add(nm: str) -> None:
+    i: int = 0
+    while i < len(EMPTY_GLOB_NAMES):
+        if EMPTY_GLOB_NAMES[i] == nm:
+            return
+        i += 1
+    EMPTY_GLOB_NAMES.append(nm)
+
+
 def refine_gelem(m: IrMod, env: Env, gi: int, et: str) -> None:
     # 把一个 `list[unknown]` 全局的元素类型按使用证据细化（stage0 typecheck 的
     # 洞回填在 -O0 canonical 子集里的可见形态）。证据未知/空串时不动。
     if et == "" or et == "unknown":
+        return
+    if idx_in_list(m.globals_n[gi], EMPTY_GLOB_NAMES) < 0:
         return
     cur: str = m.globals_t[gi]
     if cur[0:5] != "list[":
@@ -814,6 +836,8 @@ def refine_gdict(m: IrMod, env: Env, gi: int, kt: str, vt: str) -> None:
     # 空 dict 全局的键/值类型洞回填（stage0 typecheck 按 d[k]=v 写回证据）。
     # 无证据时保持 dict[unknown, unknown]（canonical dict_unknown_param 同口径）。
     if gi < 0:
+        return
+    if idx_in_list(m.globals_n[gi], EMPTY_GLOB_NAMES) < 0:
         return
     cur: str = m.globals_t[gi]
     if cur[0:5] != "dict[":

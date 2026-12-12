@@ -496,8 +496,11 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             return natcls_meth_gen(m, f, env, n, fn0, bty4, attr)
         if attr == "append":
             bty2: str = expr_type(m, env, fn0.kids[0])
-            et2: str = container_elem_ty(bty2)
+            et2: str = container_elem_ty_unk(bty2)
             if et2 == "":
+                unsup("append on " + bty2)
+            lk2: int = seq_list_kind(bty2)
+            if lk2 < 0:
                 unsup("append on " + bty2)
             base2: int = gen_expr(m, f, env, fn0.kids[0])
             args3: list[Node] = maybe_grp(n, "args:")
@@ -510,18 +513,24 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             av2: int = gen_expr(m, f, env, args3[0])
             at2: str = expr_type(m, env, args3[0])
             m.expect = exp2
-            if at2 != et2:
-                if not (at2 == IR_BOOL and et2 == IR_INT):
-                    unsup("append value type")
-            flag2: int = 0
-            if is_heap(et2):
-                retain_elem(m, f, av2)
-                flag2 = 1
-            elif et2 == IR_FLOAT:
-                # 堆标记 4 = 全 float 容器的 double 元素（与 list.new 同口径）。
-                flag2 = 4
-            zero2: int = e_const_int(m, f, flag2)
-            e_call_rt_void(m, f, "pa_list_append", [base2, av2, zero2])
+            at2e: str = at2
+            if et2 == "unknown" and at2 == IR_FLOAT:
+                # stage0 coerce(float, unknown)：CPYFLOAT 装箱（临时栈 unknown 口径）。
+                av2 = e_call_rt(m, f, "pa_any_from_f64", "unknown", [av2])
+                rc_temp_push_unknown(m, f, av2)
+                fresh_add(f, av2)
+                at2e = "unknown"
+            else:
+                av2 = coerce(m, f, av2, at2, et2)
+                # 写入种类按 stage0 coerce 后的 vreg 类型：int→float 变 float，
+                # 其余（含 int/heap→unknown）保持源类型（unknown 只对 float 装箱）。
+                at2e = at2
+                if at2 == IR_INT and et2 == IR_FLOAT:
+                    at2e = IR_FLOAT
+            owned2: int = take_owned_fresh(m, f, av2, et2, at2e)
+            store_list_elem_pa(m, f, base2, bty2, av2, at2e, owned2)
+            e_call_rt_void(m, f, "pa_list_append",
+                           [base2, av2, e_const_int(m, f, heap_arg_of(et2))])
             return e_const_none(m, f)
         return gen_method_call(m, f, env, n, fn0, attr)
     if fn0.kind != "LEAF" or fn0.head[0:5] != "Name(":

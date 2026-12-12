@@ -497,6 +497,12 @@ def gen_binop(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         v1: int = e_bin_ty(m, f, "add", IR_STR, a1, b1)
         rc_temp_push(m, f, v1)
         return v1
+    if op == "+" and lt == "bytes" and rt == "bytes":
+        ab1: int = gen_expr(m, f, env, n.kids[0])
+        bb1: int = gen_expr(m, f, env, n.kids[1])
+        vb1: int = e_call_rt(m, f, "pa_bytes_concat", "bytes", [ab1, bb1])
+        rc_temp_push(m, f, vb1)
+        return vb1
     sq: str = binop_seq_ty(op, lt, rt)
     if sq != "":
         if op == "*":

@@ -652,18 +652,15 @@ def analyze_func(m: Module, f: Func) -> None:
     f.bytes = 8 * f.n_saved + f.pad
     build_mop_cache(f)
 
-
 def slot_mop(f: Func, s: int) -> str:
     if s < 0 or s >= f.n_named:
         fail("slot index out of range: " + str(s))
     return f.mop_slot[s]
 
-
 def vreg_mop(f: Func, v: int) -> str:
     if v < 0 or v >= f.nv:
         fail("vreg index out of range: " + str(v))
     return f.mop_vreg[v]
-
 
 def src_mop(f: Func, st: EmitState, v: int) -> str:
     if v < 0:
@@ -680,14 +677,12 @@ def src_mop(f: Func, st: EmitState, v: int) -> str:
         return "$" + str(f.gimm_val[v])
     return f.mop_vreg[v]
 
-
 def dst_mop(f: Func, st: EmitState, v: int) -> str:
     if st.dst_loc != "":
         return st.dst_loc
     if v < 0:
         return "%rax"
     return vreg_mop(f, v)
-
 
 def is_mem(opnd: str) -> int:
     if opnd == "":
@@ -697,18 +692,14 @@ def is_mem(opnd: str) -> int:
         return 0
     return 1
 
-
 def emit(st: EmitState, s: str) -> None:
     st.out.append(s)
-
 
 def emit2(st: EmitState, mn: str, a: str, b: str) -> None:
     st.out.append("\t" + mn + " " + a + ", " + b)
 
-
 def emit1(st: EmitState, mn: str, a: str) -> None:
     st.out.append("\t" + mn + " " + a)
-
 
 def move_to(st: EmitState, dst: str, src: str) -> None:
     if dst == src:
@@ -719,10 +710,8 @@ def move_to(st: EmitState, dst: str, src: str) -> None:
         return
     emit2(st, "movq", src, dst)
 
-
 def comment(st: EmitState, s: str) -> None:
     emit(st, "\t# " + s)
-
 
 def set_loc(st: EmitState, f: Func, line: int) -> None:
     if line <= 0 or line == st.cur_loc:
@@ -736,7 +725,6 @@ def set_loc(st: EmitState, f: Func, line: int) -> None:
     st.rec_label.append(lab)
     st.rec_line.append(line)
 
-
 def emit_dbg_line(st: EmitState, fnidx: int, line: int) -> None:
     lab: str = ".Ldbg" + str(st.dbgseq[0])
     st.dbgseq[0] += 1
@@ -746,14 +734,12 @@ def emit_dbg_line(st: EmitState, fnidx: int, line: int) -> None:
     st.rec_label.append(lab)
     st.rec_line.append(line)
 
-
 def single_use_in_block(f: Func, v: int) -> int:
     if v < 0 or v >= f.nv:
         return 0
     if f.use_count[v] == 1 and f.cross_block[v] == 0:
         return 1
     return 0
-
 
 def f_sym(f: Func) -> str:
     # R57 T-COV async：resume 的 IR 名含 '$'（stage0 符号只允许 [A-Za-z0-9_.]），
@@ -772,7 +758,6 @@ def f_sym(f: Func) -> str:
 def block_label(fi: int, bi: int) -> str:
     return ".Lf" + str(fi) + "_b" + str(bi)
 
-
 def extern_global_name(nm: str) -> int:
     # 跨模块 extern 全局（stage0 IRGlobal.external）在 selfhost IR 文本里的两种
     # debug 名：纯 Python 模块成员 `mod.member`（R46）；模块类 ctor 符号
@@ -783,7 +768,6 @@ def extern_global_name(nm: str) -> int:
     if nm.find(".") >= 0:
         return 1
     return 0
-
 
 def global_sym(m: Module, idx: int) -> str:
     nm: str = m.globals[idx]
@@ -799,7 +783,6 @@ def global_sym(m: Module, idx: int) -> str:
     if dot >= 0:
         return "pyadamas$" + mangle_component(nm[0:dot]) + "$v$0$g$" + nm[dot + 1:]
     return ENTRY_SYM + "$g$" + nm
-
 
 def mangle_component(s: str) -> str:
     # ir/module_symbols.cpp mangle_component 的复刻（单射编码；符号名口径）。
@@ -834,18 +817,15 @@ def mangle_component(s: str) -> str:
         i += 1
     return out
 
-
 def module_prefix(mod: str) -> str:
     # pyadamas$<enc(module)>$v$<enc(version)>；version 默认 "0"
     #（PYADAMAS_MODULE_VERSION 未设时 stage0 module_version() == "0"）。
     return "pyadamas$" + mangle_component(mod) + "$v$0"
 
-
 def is_fp_ty(t: str) -> int:
     if t == "float":
         return 1
     return 0
-
 
 def f64_bits(txt: str) -> int:
     # IR 的 const.float 文本是 stage0 to_chars 的最短往返十进制；这里还原
@@ -896,7 +876,6 @@ def f64_bits(txt: str) -> int:
     lo: int = mant & 4294967295
     return hi * 4294967296 + lo
 
-
 def move_fp(st: EmitState, dst: str, src: str) -> None:
     # backend/impl.cpp move_fp：mem→mem 必须经 %xmm0；xmm↔xmm 用 movapd。
     if dst == src:
@@ -911,7 +890,6 @@ def move_fp(st: EmitState, dst: str, src: str) -> None:
         emit2(st, "movapd", src, dst)
     else:
         emit2(st, "movsd", src, dst)
-
 
 def classify_args(types: list[str]) -> list[list[int]]:
     # SysV：整型/浮点各自计数（kMaxIntArgs=6 / kMaxFpArgs=8），其余走栈。
@@ -935,13 +913,11 @@ def classify_args(types: list[str]) -> list[list[int]]:
         i += 1
     return res
 
-
 def is_str_ty(f: Func, v: int) -> int:
     t: str = f.vtypes[v]
     if t == "str" or t == "bytes":
         return 1
     return 0
-
 
 # G15：异常值在 IR 里是堆类型（类型名 = 异常类名；except 绑定槽是 Exception）。
 EXC_TYPE_NAMES: list[str] = ["Exception", "ValueError", "TypeError", "KeyError", "IndexError", "RuntimeError",
@@ -963,7 +939,6 @@ EXC_TYPE_NAMES: list[str] = ["Exception", "ValueError", "TypeError", "KeyError",
                              "UnicodeTranslateError", "WindowsError", "SubprocessError", "TimeoutExpired",
                              "CalledProcessError"]
 
-
 def is_exc_ty(t: str) -> int:
     i: int = 0
     while i < len(EXC_TYPE_NAMES):
@@ -972,14 +947,12 @@ def is_exc_ty(t: str) -> int:
         i += 1
     return 0
 
-
 # ── 静态类型分类（帧记录/容器元素种类用；与 common/type.h 的 traits 对齐）──
 def ty_strip_optional(t: str) -> str:
     bar: int = find_sub(t, " | None")
     if bar >= 0:
         return t[:bar]
     return t
-
 
 def ty_split_top_l(inner: str) -> list[str]:
     out: list[str] = []
@@ -1000,7 +973,6 @@ def ty_split_top_l(inner: str) -> list[str]:
         i += 1
     out.append(strip_ws(cur))
     return out
-
 
 def tuple_owner_kind(ty: str) -> int:
     # lower 的 list_kind(tuple[...])：0 全非堆 / 1 全堆 / 2 混合(含 unknown) /
@@ -1038,7 +1010,6 @@ def tuple_owner_kind(ty: str) -> int:
     if nn == len(es):
         return 0
     return 2
-
 
 def ty_is_heap(t: str) -> int:
     t2: str = ty_strip_optional(t)
@@ -1085,7 +1056,6 @@ def ty_is_heap(t: str) -> int:
         return 1
     return 0
 
-
 def ty_class(t: str) -> int:
     # 0 = 非堆标量；1 = 堆；2 = unknown；-1 = 无法分类（fail-closed）。
     if t == "" or t == "int" or t == "bool" or t == "float" or t == "None":
@@ -1097,7 +1067,6 @@ def ty_class(t: str) -> int:
     if ty_is_heap(t) == 1:
         return 1
     return -1
-
 
 def ty_maybe_pointer(t: str) -> int:
     # backend/block.cpp build_frame_scan_info 的 maybe_pointer：未知类型的机器
@@ -1112,7 +1081,6 @@ def ty_maybe_pointer(t: str) -> int:
     if t2[0:7] == "method ":
         return 1
     return 0
-
 
 def is_heap_truth_ty(t: str) -> int:
     # backend/call.cpp gen_branch 的堆真值分支（TyKind::Str/List/Tuple/Dict/Set
@@ -1133,6 +1101,16 @@ def is_heap_truth_ty(t: str) -> int:
         return 1
     return 0
 
+def idx_store_val_kind(ty: str) -> int:
+    # R61 T-COV B15：pa_list_set 第 4 实参 = 新值静态写入种类（stage0
+    # backend/index.cpp idx_store_heap_kind 同口径：0/1/2/4；此前误用容器元素种类）。
+    if ty == IR_FLOAT:
+        return 4
+    if ty == "" or ty == "unknown":
+        return 2
+    if ty_is_heap(ty) == 1:
+        return 1
+    return 0
 
 def container_elem_kind(ty: str) -> int:
     # lower 的 list_kind：0 非堆 / 1 堆 / 2 mixed/unknown / 4 全 float。
@@ -1156,11 +1134,9 @@ def container_elem_kind(ty: str) -> int:
         return 2
     return 2
 
-
 def rec_off(f: Func, i: int) -> str:
     words: int = f.rec_words
     return str(f.pad - 8 * (words - i)) + "(%rsp)"
-
 
 def emit_inc(st: EmitState, f: Func, v: int) -> None:
     nonpos: int = st.lc[0]

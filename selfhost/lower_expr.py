@@ -537,8 +537,8 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             op: str = head_args(h)
             lt: str = expr_type(m, env, n.kids[0])
             rt: str = expr_type(m, env, n.kids[1])
-            if op == "+" and lt == IR_STR and rt == IR_STR:
-                return IR_STR
+            if op == "+" and ((lt == IR_STR and rt == IR_STR) or (lt == "bytes" and rt == "bytes")):
+                return lt
             # R60 cov-eq：str/bytes 的 % 格式化（stage0 lower_percent_format）
             # 结果类型 = 左侧字符串类型。
             # 但右侧是 unknown/None/Optional 时 stage0 typecheck 在更早的
@@ -594,6 +594,7 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 # 下标取值类型 unknown（index.get 的 unknown 值面已建模）。
                 return "unknown"
             bt: str = expr_type(m, env, n.kids[0])
+            if bt == "unknown": return "unknown"
             if is_slice_node(n.kids[1]) == 1:
                 # str 切片返回 str；list 切片返回同类型 list（stage0 对
                 # List 类型发 pa_list_slice，返回类型就是容器基因类型）。
@@ -601,8 +602,8 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                     return IR_STR
                 if ty_is_list_ty(bt) == 1:
                     return bt
-                unsup("slice of " + bt)
-            if ty_is_range_ty(bt) == 1:
+                return nonlist_slice_ty(bt)
+            if ty_is_range_ty(bt) == 1 or bt == "bytes":
                 return IR_INT
             # R60 T-COV B04：deque 下标（stage0 expr_container.cpp 的 Deque 分支：
             # 元素类型未知 → tc 类型仍是 unknown，print 等消费点走 unknown 面）。
@@ -618,15 +619,15 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 # tuple 下标：元素类型取注解序号（stage0 index.get.unchecked）。
                 idxn: Node = n.kids[1]
                 if idxn.kind != "LEAF" or idxn.head[0:9] != "Constant(":
-                    # R57 R-COV：动态下标 tuple → stage0 通用 index.get（unknown）。
+                    # R57 R-COV 动态下标 tuple → index.get（unknown）；B15：变长 tuple[E, ...] 是 E。
+                    ets_v: list[str] = tuple_elem_tys(bt)
+                    if len(ets_v) > 0 and ets_v[len(ets_v) - 1] == "...":
+                        return ets_v[0]
                     return "unknown"
                 iv: int = int(const_inner(idxn.head))
                 ets0: list[str] = tuple_elem_tys(bt)
                 # R60 T-COV B04：变长 tuple[E, ...] 的下标元素类型统一是 E。
                 if len(ets0) > 0 and ets0[len(ets0) - 1] == "...":
-                    ets0 = [ets0[0]]
-                    if iv < 0:
-                        return "unknown"
                     return ets0[0]
                 if iv < 0 or iv >= len(ets0):
                     # R57 R-COV：静态 tuple 类型越界下标（e.args[N]）→ stage0
@@ -1194,7 +1195,3 @@ def gen_big_value(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 rc_temp_push(m, f, r)
                 return r
             return bv
-    return gen_expr(m, f, env, n)
-def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # stage0 Lowerer::expr 入口：`if (e.line > 0) cur_line_ = e.line;`。
-    # 单行语句里各节点行 == 语句行（无变化）；多行表达式（跨行 list 字面量等）

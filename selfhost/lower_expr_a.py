@@ -3,6 +3,10 @@
 # 顺序契约：lower_expr.py → lower_expr_a.py → lower_expr2.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+    return gen_expr(m, f, env, n)
+def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    # stage0 Lowerer::expr 入口：`if (e.line > 0) cur_line_ = e.line;`。
+    # 单行语句里各节点行 == 语句行（无变化）；多行表达式（跨行 list 字面量等）
     # 每个元素按自己 token 所在行标注。行号为 0 的合成节点回退语句行口径。
     if n.line > 0:
         m.cur_line = n.line
