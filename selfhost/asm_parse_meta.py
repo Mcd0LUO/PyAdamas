@@ -127,6 +127,13 @@ class Func:
         # build_mop_cache 填；emit 热路径直接取值，免 i2s/拼接分配）。
         self.mop_vreg: list[str] = []
         self.mop_slot: list[str] = []
+        # R61 M4：stage0 -O2 的 global_imm_（整函数范围内的 int32 常量当立即数；
+        # BIG = 不是可折叠常量）。由 asm_o2.o2_analyze 在 emit_func 入口填。
+        self.gimm_val: list[int] = []
+        # R61 M4：跨块 vreg 提升后剩余的块内临时寄存器池（%r8/%r9 子集）。
+        self.o2_block_pool: list[str] = []
+        # R61 M4：-O2 寄存器提升结果（vreg -> 寄存器名；空 = 住栈槽）。
+        self.o2_vreg_reg: list[str] = []
         self.slot_reg: list[str] = []
         self.n_saved: int = 0
         # R57 T-COV async：resume 函数（gen 帧 ABI：%r15 = 堆帧基址；槽在

@@ -273,15 +273,8 @@ def gen_cmp_branch_fp(st: EmitState, f: Func, ins: Inst, br: Inst) -> None:
     else:
         move_fp(st, "%xmm0", sa)
         emit2(st, "ucomisd", sb, "%xmm0")
-    if kind == 5:
-        emit1(st, "jp", block_label(f.idx, br.tgt))
-        emit1(st, "jne", block_label(f.idx, br.tgt))
-        emit1(st, "jmp", block_label(f.idx, br.tgt2))
-        return
-    if ordered == 1:
-        emit1(st, "jp", block_label(f.idx, br.tgt2))
-    emit1(st, jcc, block_label(f.idx, br.tgt))
-    emit1(st, "jmp", block_label(f.idx, br.tgt2))
+    # R61 M4：stage0 -O2 的落点省跳（backend/fuse.cpp gen_cmp_branch_fp）。
+    o2_emit_cmp_branch_fp_tail(st, f, br, kind, jcc, inv, ordered)
 
 def gen_const(st: EmitState, f: Func, ins: Inst) -> None:
     d: str = dst_mop(f, st, ins.dst)
@@ -321,7 +314,14 @@ def gen_load_slot(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     sop: str = slot_mop(f, ins.sidx)
     if st.dst_loc == "" and ins.dst >= 0 and f.use_count[ins.dst] == 1 and f.cross_block[ins.dst] == 0:
         # -O0：只有提升到寄存器的槽才走「单次使用别名」；内存槽照常搬一次。
+        # R61 M4：stage0 -O2 放宽到内存槽（backend/ops.cpp 的 opt_ >= 1 || sop 是寄存器），
+        # 使用点直接吃槽内存操作数，省掉「搬一次再读」。
+        ok_alias: int = 0
         if f.slot_reg[ins.sidx] != "":
+            ok_alias = 1
+        elif ASM_OPT2[0] == 1:
+            ok_alias = 1
+        if ok_alias == 1:
             if slot_alias_ok(st, f, ins) == 1:
                 st.alias[ins.dst] = sop
                 st.alias_gen[ins.dst] = st.gen
@@ -804,6 +804,10 @@ def gen_bin(st: EmitState, f: Func, ins: Inst) -> None:
                 mn = "mulsd"
             elif bop == BIN_DIV:
                 mn = "divsd"
+            # R61 M4：目标位置是 xmm 寄存器时把左操作数装进去就地算
+            # （backend/ops.cpp gen_bin_fp 的 opt_ >= 1 快路径）。
+            if o2_fp_bin_inplace(st, d, sa, sb, mn) == 1:
+                return
             move_fp(st, "%xmm0", sa)
             emit2(st, mn, sb, "%xmm0")
             move_fp(st, d, "%xmm0")
@@ -1131,8 +1135,8 @@ def gen_cmp_branch_str(st: EmitState, f: Func, ins: Inst, br: Inst) -> None:
     emit2(st, "movq", src_mop(f, st, sc[1]), "%rsi")
     emit1(st, "call", "pa_str_eq")
     emit2(st, "testq", "%rax", "%rax")
-    emit1(st, "jne" if eq == 1 else "je", tgt_t)
-    emit1(st, "jmp", tgt_f)
+    # R61 M4：stage0 -O2 慢路落点省跳（backend/ops_cmp.cpp gen_cmp_strconst_branch）。
+    o2_emit_str_slow_branch(st, f, br, eq)
 
 def gen_cmp_branch_strorder(st: EmitState, f: Func, ins: Inst, br: Inst) -> None:
     # 顺序比较兜底（can_fuse_branch 不放行，正常到不了）：pa_str_cmp + setcc。
@@ -1184,8 +1188,8 @@ def gen_cmp_branch(st: EmitState, f: Func, ins: Inst, br: Inst) -> None:
         return
     comment(st, ins.text + " -> " + br.text)
     cmp_compare(st, f, ins)
+    # R61 M4：stage0 -O2 的落点省跳（backend/fuse.cpp gen_cmp_branch）。
+    is_u64: int = 0
     if aty == "u64":
-        emit1(st, CMP_JCC_U[ins.ival], block_label(f.idx, br.tgt))
-    else:
-        emit1(st, CMP_JCC[ins.ival], block_label(f.idx, br.tgt))
-    emit1(st, "jmp", block_label(f.idx, br.tgt2))
+        is_u64 = 1
+    o2_emit_cmp_branch_int(st, f, br, is_u64, ins.ival)

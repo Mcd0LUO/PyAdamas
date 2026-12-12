@@ -47,6 +47,7 @@ GROUPS = [
     ("asm", "72e5bb81", "asm.py",
      ["asm_parse.py", "asm_analysis.py", "asm_emit.py", "asm.py"],
      ["asm_parse_meta.py", "asm_parse.py", "asm_sort.py", "asm_analysis.py",
+      "asm_o2a.py", "asm_o2.py",
       "asm_emit_alu.py", "asm_emit.py", "asm_func.py", "asm.py"]),
     ("lower", "72e5bb81", "lower.py",
      ["lower_base.py", "lower_expr.py", "lower_stmt.py"],
@@ -269,7 +270,12 @@ POST_SPLIT_EDITS = {
              "R60 cov-loop: pa_zipn_list/pa_list_reversed rt 注册 + unknown-index vreg 判据"
              "精确化（嵌套容器元素 unknown 不再误留索引；助手落 asm_sort.py，与 cov-set 的 "
              "gen_un_not_heap 同段）",
-             "0c60651b585b5e3b"),
+             "R61 M4（docs/arch/137-r61-m4-ra.md）：-O2 后端发射形态移植 —— 新增 asm_o2a.py/asm_o2.py 两段"
+             "（入口别名 entry_ref/序言清零消除 slots_needing_zero/块布局省跳 next_block_is/\n"
+             "-O2 相邻融合 fuse_*/global_imm_/跨块 vreg 提升 assign_global_vreg_regs/块内临时寄存器"
+             "assign_block_temp_regs）；asm_func/asm_emit/asm_emit_alu/asm/asm_analysis/asm_parse_meta "
+             "接线（-O0 路径零调用，产物逐字节不变）",
+             "5775732da2791256"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

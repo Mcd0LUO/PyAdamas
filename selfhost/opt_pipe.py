@@ -255,10 +255,13 @@ def opt_cli_parse(arg: str) -> int:
         # C++ optimize_ir 在 opt_level < 2 时直接返回（-O1 = 无优化遍），pa 同口径。
         OPT_CFG[3] = "1"
         OPT_CFG[0] = ""
+        ASM_OPT2[0] = 0
         return 1
     if arg == "--opt-level=2":
         OPT_CFG[3] = "2"
         OPT_CFG[0] = "pipe"
+        # R61 M4：asm 发射器切到 stage0 -O2 发射形态（入口别名/清零消除/落点省跳等）。
+        ASM_OPT2[0] = 1
         return 1
     if arg == "--opt-report":
         OPT_CFG[1] = "1"
@@ -271,6 +274,7 @@ def opt_cli_parse(arg: str) -> int:
         OPT_CFG[1] = "0"
         OPT_CFG[2] = "0"
         OPT_CFG[3] = "0"
+        ASM_OPT2[0] = 0
         return 1
     if len(arg) > 6 and arg[0:6] == "--opt=":
         # 逗号链（受控链 oracle/调试）：--opt=licm,ifconv；pass 名由 opt_apply 校验。
