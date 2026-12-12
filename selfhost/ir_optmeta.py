@@ -74,6 +74,8 @@ def ir_str_is_bytes(idx: int) -> int:
 # 文本启发式 = eh.* => 1；setjmp 且 block 名 try.*/with.* => 1（for 迭代老路径
 # gen_for.cpp 直接 call_runtime(HandlerPush) 不置 has_handlers、块名 for.iter.*）。
 def ir_func_has_handlers(f: IRFunc) -> int:
+    if ir_func_is_generator(f) == 1:
+        return 1
     if f.handler_flag >= 0:
         return f.handler_flag
     has_eh: int = 0
@@ -98,6 +100,23 @@ def ir_func_has_handlers(f: IRFunc) -> int:
         bi += 1
     if has_eh == 1 or (has_sj == 1 and named == 1):
         return 1
+    return 0
+
+
+# R60 M2 收尾：C++ fn.is_generator（resume 函数；lower/gen_suspend.cpp:27 置位）的文本面。
+# resume 函数的 gen.state/gen.yield/gen.await/gen.done/... 只在可挂起函数里出现；
+# 包装函数只有 gen.new/gen.set（C++ can_inline=false，见 opt_inline 的判据），不算。
+def ir_func_is_generator(f: IRFunc) -> int:
+    bi: int = 0
+    while bi < len(f.blocks):
+        insts: list[IRInst] = f.blocks[bi].insts
+        ii: int = 0
+        while ii < len(insts):
+            op: str = insts[ii].op
+            if len(op) > 4 and op[0:4] == "gen." and op != "gen.new" and op != "gen.set":
+                return 1
+            ii += 1
+        bi += 1
     return 0
 
 
