@@ -39,8 +39,9 @@ NL: str = chr(10)
 # IR dump 头部注释前缀（模块级 globals 计数）。
 IR_HDR: str = "; globals: "
 
-# 终止指令（块后继由它们决定；其余指令按 fallthrough 取下一块）。
-IR_TERMINATORS: list[str] = ["jump", "branch", "return"]
+# 终止指令（块后继由它们决定；其余指令按 fallthrough 取下一块）。R60：gen.* 的
+# yield/await/rethrow/done 也是终止指令（C++ loopcfg::is_terminator 的 Gen* 分支）。
+IR_TERMINATORS: list[str] = ["jump", "branch", "return", "gen.yield", "gen.await", "gen.rethrow", "gen.done"]
 
 # canonical IR 指令全集（lower_mod.dump_ir 的发射面；parse 对未知 op fail-closed）。
 IR_ALL_OPS: list[str] = [
@@ -68,9 +69,12 @@ IR_ALL_OPS: list[str] = [
     # 的 as_bits 发；canonical 路径此前没有该指令）。
     "mov",
     "eh.begin", "eh.end", "eh.landing.pad",
-    # R57：setjmp（老异常路径 9 例）与 func.code（闭包构造 8 例）——此前缺模型，
-    # --opt=* 对 17 例整体 fail-closed。
+    # R57：setjmp/func.code（17 例 --opt=* fail-closed）；R60：gen.* 状态机 op 同因缺模型
+    # 使 24 例 async/生成器 fail-closed（C++ IrOp::Gen* 的 dump 面，src/ir/ir.cpp）。
     "setjmp", "func.code",
+    # gen.new/set = 包装构造；gen.state/closing/exc/sent/take.exc = resume 读帧状态；gen.yield/await/done/rethrow = 终止面。
+    "gen.new", "gen.set", "gen.state", "gen.closing", "gen.sent", "gen.yield",
+    "gen.await", "gen.exc", "gen.take.exc", "gen.rethrow", "gen.done",
 ]
 
 # DCE 纯指令白名单（R44 opt_fold.OPT_PURE 迁入：C++ optdetail::inst_is_pure 的
@@ -367,7 +371,6 @@ def ir_unescape(raw: str) -> str:
             out += c
             i += 1
     return out
-
 
 
 # ── 指令解析 / 发射（dump_ir 的逐字节逆变换）────────────────────────────
@@ -840,7 +843,6 @@ def ir_roundtrip_ok(text: str) -> int:
     return 0
 
 
-
 # ── 发射（dump_ir 的正变换；parse->emit 对 canonical IR 逐字节相同）──────────
 # 结构行顺序与 dump_ir 一致：头注释 -> globals -> strings -> classes -> 空行 ->
 # 每个 func（header/slots/bb*/"}"/空行）；函数/块号一律用**列表下标**重编号
@@ -1136,7 +1138,6 @@ def ir_string_text(m: IRModule, idx: int) -> str:
 # [folded, branch_folded, deleted, changed_funcs] 增量（无对应概念填 0）。
 
 
-
 def ir_pass_registered(name: str) -> int:
     return ir_op_in(IR_PASS_ORDER, name)
 
@@ -1197,4 +1198,3 @@ def ir_run_pass(m: IRModule, name: str) -> list[int]:
     if name == "arg_hoist":
         return opt_pass_arg_hoist(m)
     raise ValueError("ir_model: unknown IR pass: " + name)
-
