@@ -145,7 +145,13 @@ python3 tools/prodbin_pipeline.py speed     --work /tmp/prodbin --jobs 16
 | `build` | splice gen L5 → stage0 `build -O2/-O0` → `pa_bin`/`pa_bin_o0` | `<work>/results/build.json` |
 | `canonical` | 417 asm_cases 对拍 stage0 -O0 ref（IR+asm+as 语法+双发射） | `canonical.json` |
 | `selfapply` | P1→stage2→P2→stage3 + P1==P2 / stage2==stage3 / 行为等价 | `selfapply.json` |
-| `speed` | canonical 串行/并行 + L5 自编译（pa_bin / pa_bin_o0 / stage2 对照） | `speed.json` |
+| `speed` | canonical 串行/并行 + batch + L5 自编译（pa_bin / pa_bin_o0 / stage2 对照） | `speed.json` |
+
+R59 起 `canonical` 的 **pa 侧主路径改走 L5 driver 的 batch 单进程模式**（`pa_bin batch <src> <out> …`，
+逐文件仍走完整 canonical 管线）：一次 spawn 编完全部语料，逐文件 rc/错误从 driver 的
+`batch: idx=… rc=…` 行还原，产物对拍/确定性检查不变；batch 不可用（旧 driver）或运行异常
+（无 `batch: failures=` 汇总 / rc≠0,1）自动回退逐文件 spawn。`--no-batch` 强制旧口径做 A/B。
+JSON 新增 `pa_mode` / `pa_wall_ms`（`canonical`）与 `canonical_batch`（`speed`）。
 
 实测（2026-12-12，R56 树，48 核共享机 load≈8–11）：`pa_bin` 11.52 MB / 9.5 s 构建；canonical **417/417**
 （IR/asm/as/det 各 417）；P1==P2（2,745,549 行 / 57.2 MB）；stage2==stage3；行为等价 12/12；L5 自编译
@@ -186,6 +192,28 @@ python3 tools/pa_speed_profile.py batch   --work /tmp/paspeed --corpus all --rou
   并按 accepted 例做 asm/.ir 逐字节校验（不一致直接非零退出）。
 - 测量口径：子进程 spawn 用 `stdout/stderr=DEVNULL`，每项 `--reps` 次取最小；batch 逐语料独立跑、交替顺序；
   共享机绝对值只做同窗口比值（`loadavg` 记进 JSON）。
+- R59：`compile_canonical` 改走 `pc_irfast.py` 快加载/快扫后，插桩锚点已同步（`irparse` = 快加载 +
+  源文本快扫，与 R58 的 `parse_ir`+`parse_ir_source` 同语义）；锚点数量/唯一性由脚本 fail-closed 自检。
+
+## pc_irfast_check.py —— IR 文本快加载/源文本快扫的等价性静态校验（T-SPEED，R59）
+
+判据见 `docs/arch/127-r58-tspeed-batch.md` 的 IR 重解析热点与 `selfhost/pc_irfast.py` 头注释。
+不构建、不调 stage0，纯 Python：把 asm 组前两段 + `asm_analysis`（`f64_bits`）+ `pc_irfast` 按拼接
+顺序 exec 进同一命名空间，然后逐字段比对旧/新解析器。
+
+```bash
+python3 tools/pc_irfast_check.py                                   # 合成 all-op 语料 + selfhost 全量源快扫
+python3 tools/pc_irfast_check.py --ir /tmp/paspeed/gen/L5_stats.s.ir --reps 3   # 真实 IR：逐字段 + 墙钟
+python3 tools/pc_irfast_check.py --src tests/selfhost/asm_cases/*.py           # 指定源文件快扫
+```
+
+- `--ir`：旧 `asm.parse_ir` vs `irf_load_module` 的 Module/Func/Block/Inst **全部字段**逐一相等（比对前把
+  旧 parser 也喂同一份内存文本，避免 I/O 影响判定），并给两边墙钟（方向性参考；pa_bin 上以
+  `pa_speed_profile.py profile` 为准）。
+- `--src`：旧 `asm.parse_ir_source` vs `irf_scan_src` 的 canonical 路径活字段（`names/lines/cls_names`）相等；
+  缺省跑 `selfhost/*.py` 全量（L5 级源文本上旧路径是 O(类×行) 外扫，快扫只做两遍行扫描）。
+- 合成语料覆盖 `parse_inst` 的全部分派分支（含 gen.* / eh.* / index.set.unchecked / func.code / vcall /
+  import.module / call / list.new / tuple.new / field.set 等 L5 IR 里低频形态）。
 
 ## build_pch.sh —— PCH 冷构建 profile（低并行机 / CI）
 

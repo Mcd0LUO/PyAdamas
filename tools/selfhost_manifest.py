@@ -84,8 +84,9 @@ GROUPS = collections.OrderedDict([
              "opt_dict.py", "opt_rotate.py", "opt_rc.py", "opt_parity.py", "opt_exc.py",
              "opt_gpromote.py", "opt_vbounds.py", "opt_cse.py", "opt_lptr.py", "opt_and.py",
              "opt_arg.py", "opt_pipe.py"]),
-             "opt_pipe.py"]),
-    ("pc", ["pc_base.py", "pc_native.py", "pa_compiler.py", "pc_tail.py"]),
+    # R59 T-SPEED：pc_irfast.py = canonical 路径的 IR 文本快加载 + 源文本快扫（新增段；
+    # 必须在 pa_compiler 之前，供 compile_canonical 调用）。
+    ("pc", ["pc_base.py", "pc_irfast.py", "pc_native.py", "pa_compiler.py", "pc_tail.py"]),
 ])
 
 # canonical 编译器拼接 = parser（段尾 main 裁掉）+ asm（段尾 main 裁掉）+ lower + opt + pc（含 main）。

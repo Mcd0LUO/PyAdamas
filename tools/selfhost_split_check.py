@@ -58,7 +58,7 @@ GROUPS = [
       "lower_for_cls.py", "lower_with.py", "lower_mod.py", "lower_mod2.py", "lower_async.py",
       "lower_gen.py", "lower_closure.py", "lower_builtin2.py"]),
     ("pa_compiler", "72e5bb81", "pa_compiler.py", None,
-     ["pc_base.py", "pc_native.py", "pa_compiler.py", "pc_tail.py"]),
+     ["pc_base.py", "pc_irfast.py", "pc_native.py", "pa_compiler.py", "pc_tail.py"]),
 ]
 
 # R43 拆分迁移审计的**已知后置改动**白名单：组名 -> (原因, 重建内容 sha256[:16])。
@@ -78,7 +78,9 @@ POST_SPLIT_EDITS = {
                      "（docs/arch/123-r56-optpipe.md）；"
 
                      "R56 T-COV-2: canonical 路径在 analyze_func 前调 mark_env_funcs（堆闭包 env 槽）",
-                     "R57 T-COV covasync2: canonical 传入 lower_gen_meta()/lower_gen_func_flags()" "并在 analyze 前 apply_gen_meta（gen 帧元数据）", "e2f9cb4eefaaa830"),
+                     "R57 T-COV covasync2: canonical 传入 lower_gen_meta()/lower_gen_func_flags()" "并在 analyze 前 apply_gen_meta（gen 帧元数据）",
+                     "R59 T-SPEED: pc 组新增 pc_irfast.py（canonical 路径 IR 文本快加载 + 源文本快扫；compile_canonical 改调、保留 PC_IRFAST_ON=0 旧路径）",
+                     "e43fb2ad5e7f2b53"),
     # R45 gateway：lower 组新增 lower_native.py 段（native 模块成员表 + import/
     # from-import 降级），并接入 lower_mod/lower_expr/lower_call。
     # R46 pymod：lower 组新增 lower_pymod.py 段（纯 Python stdlib 源模块编译管线：
