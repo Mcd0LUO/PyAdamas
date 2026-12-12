@@ -1001,6 +1001,16 @@ def lower_module_ir(mod: Node, srcpath: str) -> str:
     # R56 covunk：裸 list 注解的形参/返回洞按 stage0 fill_holes 口径填充
     # （无裸 list 注解的文件零成本直接返回）。
     fill_bare_list_holes(m, body)
+    # R61 B01：容器类型洞的使用点回填（形参先于局部：局部填充分支要用被调函数
+    # 定稿后的形参类型做「调用点期望类型」证据）。
+    gty_lh: Env = Env()
+    inf_globals_narrow(m, body, gty_lh)
+    infer_param_use_holes(m, gty_lh)
+    infer_local_holes(m, body, gty_lh)
+    while len(m.globals_n) > 0:
+        m.globals_n.pop()
+    while len(m.globals_t) > 0:
+        m.globals_t.pop()
     # R60：调用点返回类型快照同步 + 生成器元素类型 refine（必须在所有形参/返回
     # 洞填充之后、infer_validate 之前定稿）。
     gen_finalize_y(m)

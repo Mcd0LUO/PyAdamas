@@ -938,6 +938,10 @@ def field_heap_of(m: Module, t: str) -> int:
         return 1
     if tt[0:5] == "list[" or tt[0:5] == "dict[" or tt[0:5] == "type[":
         return 1
+    # R61 B01：unknown 域字段（object/Any 注解，或 None join 的隐式字段）：
+    # stage0 field_heap=2 —— 析构/GC 释放都走注册表 pa_rc_dec_unknown。
+    if tt == "unknown":
+        return 2
     i: int = 0
     while i < len(m.cls_names):
         if m.cls_names[i] == tt:

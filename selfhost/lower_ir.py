@@ -410,9 +410,10 @@ def retain_elem(m: IrMod, f: IrFn, v: int) -> None:
         rc_inc(m, f, v)
 
 
-def store_field(m: IrMod, f: IrFn, fty: str, obj: int, off: int, v: int) -> None:
-    # stage0 lower/impl_slots.cpp store_field：move_fresh/retain → 读旧值 →
-    # 写 → dec 旧值（堆字段）；非堆字段只写。
+def store_field(m: IrMod, f: IrFn, fty: str, obj: int, off: int, v: int, vty: str) -> None:
+    # stage0 store_field：retain/旧值释放；unknown 域字段按注册表（R61 B01）。
+    if fty == "unknown":
+        return store_field_unknown(m, f, obj, off, v, vty)
     if is_heap(fty):
         retain_elem(m, f, v)
         old: int = e_field_get(m, f, obj, off, fty)
@@ -420,7 +421,6 @@ def store_field(m: IrMod, f: IrFn, fty: str, obj: int, off: int, v: int) -> None
         rc_dec(m, f, old)
         return
     e_field_set(m, f, obj, off, v)
-
 
 def rc_inc(m: IrMod, f: IrFn, v: int) -> None:
     e_call_rt_void(m, f, "pa_rc_inc", [v])

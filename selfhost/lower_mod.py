@@ -1103,7 +1103,7 @@ def gen_field_defaults(m: IrMod, f: IrFn, ci: Cls, obj: int, env: Env) -> None:
                     if gi < 0:
                         unsup("field default global missing: " + kc.name + "." + fname)
                     v = e_load_global(m, f, gi, fty)
-                store_field(m, f, fty, obj, 8 * (1 + fi), v)
+                store_field(m, f, fty, obj, 8 * (1 + fi), v, fty)
             j += 1
         i -= 1
 
@@ -1128,7 +1128,7 @@ def gen_shadow_fields(m: IrMod, f: IrFn, ci: Cls, obj: int) -> None:
                 cty: str = cls_cattr_ty(ci, fname)
                 cv: int = cls_cattr_load(m, f, ci, fname)
                 cv = coerce(m, f, cv, cty, fty)
-                store_field(m, f, fty, obj, 8 * (1 + fi), cv)
+                store_field(m, f, fty, obj, 8 * (1 + fi), cv, cty)
             q += 1
         i -= 1
 
