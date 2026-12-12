@@ -664,7 +664,7 @@ def desugar_call_ok(n: Node) -> int:
         # 生成器表达式合成函数 + desugar 内建的 list/set/dict/range 合成调用：
         # 后者只在生成器表达式/含 lambda 推导式脱糖里出现（gen 面未建模，会在
         # 生成器降级处 fail-closed），不构成静默错误代码风险。
-    if f.head[0:21] == "Name(__pyadamas$gen_":
+    if f.head[0:20] == "Name(__pyadamas$gen_":
         return 1
     if (f.head == "Name(range)" or f.head == "Name(list)" or
             f.head == "Name(set)" or f.head == "Name(dict)"):
