@@ -803,12 +803,17 @@ def main():
                 break
         if gap:
             say('    ' + gap)
-        # --opt-strict 必须 fail-closed（M2 未达成）
+        # --opt-strict：M2 未达成（还有默认开缺口）时必须 fail-closed；
+        # R60：默认开槽已全部实现后（gap 为空）strict 应正常返回 rc=0。
         q = run([pa, cases[0], os.path.join(work, 'strict.s'), '--mode=canonical',
                  '--opt-level=2', '--opt-strict'])
-        strict_ok = (q.returncode == 2 and
-                     '缺 C++ 槽'.encode() in q.stderr)
-        say('    --opt-level=2 --opt-strict fail-closed: %s（rc=%d）'
+        if gap:
+            strict_ok = (q.returncode == 2 and '缺 C++ 槽'.encode() in q.stderr)
+            strict_disp = 'fail-closed'
+        else:
+            strict_ok = (q.returncode == 0)
+            strict_disp = '无默认开缺口 -> rc=0'
+        say('    --opt-level=2 --opt-strict: %s（rc=%d）'
             % ('OK' if strict_ok else 'FAIL', q.returncode))
         if not strict_ok:
             ok_all = False
