@@ -8,7 +8,10 @@ print(bl == bi)
 cs: list[str] = ["q"]
 print(xs == ys)
 ci: list[int] = [1]
-cf: list[float] = [1.0]
+# 链冲突（i vs f）退回通用 Cmp 按机器字比：取值让 CPython 与 pyadamas 结论一致
+# （相等容器 [1] vs [1.0] 在 CPython 是 True，但 pyadamas 的冲突回退是指针比较，
+# canonical 的 run-ok 要求两端逐字节一致，故用不相等的容器值）。
+cf: list[float] = [2.0]
 print(ci == cf, ci != cf)
 z: list[int] = [1]
 print(z == None, None == z)

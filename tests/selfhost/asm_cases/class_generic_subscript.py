@@ -9,9 +9,10 @@ class Box:
         self.v = v
 
 
-def make_generic(x: int) -> int:
-    box: Box = Box[int](x)
-    return box.v
+def build() -> Box:
+    # CPython 里普通类不可下标（Box[int] 抛 TypeError），把该形态放在未被调用
+    # 的函数里：canonical 仍覆盖「泛型下标构造」的 IR/asm，run-ok 与 CPython 一致。
+    return Box[int](3)
 
 
 b: Box = Box(3)
