@@ -655,6 +655,7 @@ def compile_coro_pair(m: IrMod, label: str, fidx: int, cty: str, body: list[Node
     wrapper: IrFn = IrFn(fidx + 1, label, cty)
     m.funcs.append(wrapper)
     resume.is_coro = 1
+    resume.gen_kind = 2
     resume.gen_async_result = art
     # stage0 的 state id 从 1 起（0 保留给「未启动」的隐式状态）。
     resume.gen_state_next = 1
@@ -857,6 +858,9 @@ def ci_fn_slots(ci: Cls) -> int:
     i: int = 0
     while i < len(ci.methods):
         if method_is_async(ci, i) == 1:
+            n += 2
+        elif ci.method_gen[i] == 1:
+            # R60：生成器方法同样 = resume + 创建包装。
             n += 2
         else:
             n += 1

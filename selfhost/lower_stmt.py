@@ -138,6 +138,8 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
                         eit2: str = container_elem_ty(rit2)
                         if eit2 != "":
                             fty2 = eit2
+                    elif generator_elem_ty(rit2) != "":
+                        fty2 = generator_elem_ty(rit2)
                     elif (ty_is_cls(rit2) == 1 or pymodcls_is_ty(rit2) == 1) and iter_m_total(rit2, "__next__", 0) == 1:
                         fty2 = iter_m_ret(rit2, "__next__")
                 env.set(head_args(tg2.head), fty2)
@@ -926,7 +928,7 @@ def gen_for(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         rfk: list[Node] = grp(iter_n, "func:")
         if len(rfk) == 1 and rfk[0].kind == "LEAF" and rfk[0].head == "Name(range)":
             is_range = 1
-    if is_range == 0 and f.is_coro == 1:
+    if is_range == 0 and f.gen_kind == 2:
         unsup("coroutine for over sequence")
     if is_range == 0:
         ity: str = expr_type(m, env, iter_n)

@@ -127,7 +127,7 @@ def dc_expand_module(body: list[Node]) -> None:
             dc_expand_class(st)
         i += 1
 
-def prescan_classes(body: list[Node]) -> None:
+def prescan_classes(m: IrMod, body: list[Node]) -> None:
     dc_expand_module(body)
     # 第一遍：类名（字段/返回注解可能引用另一个类，先有全表）。
     i: int = 0
@@ -256,15 +256,16 @@ def prescan_classes(body: list[Node]) -> None:
                                              mn + "." + pn[k]))
                     k += 1
                 # R57 T-COV covinf：未注解方法返回留 ""（推断期回填）。
-                rt: str = inf_ret_or_empty(b)
-                if rt != "" and sup_ty(rt) == 0:
-                    unsup("method return type " + rt + " (" + ci.name + "." + mn + ")")
-                rt = async_method_ret(rt) if asy_m >= 0 else rt
+                rtgm: list[str] = gen_method_rt(m, ci.name + "." + mn, b,
+                                                inf_ret_or_empty(b), asy_m)
+                rt: str = rtgm[0]
+                gm: str = rtgm[1]
                 ci.methods.append(mn)
                 ci.method_defs.append(b)
                 ci.method_pnames.append(pn)
                 ci.method_ptys.append(pt)
                 ci.method_rets.append(rt)
+                ci.method_gen.append(1 if gm != "" else 0)
                 ci.method_slots.append(slot_for(mn))
                 ci.method_fidx.append(-1)
                 if mn == "__init__":
@@ -554,6 +555,9 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
         h = n.head
         if h == "Await":
             return await_result_ty(expr_type(m, env, n.kids[0]))
+        # R60：yield 表达式的静态类型 = send 值类型（本子集恒 unknown）。
+        if h == "Yield" or h == "YieldFrom":
+            return "unknown"
         if h[0:6] == "BinOp(":
             op: str = head_args(h)
             lt: str = expr_type(m, env, n.kids[0])
@@ -878,6 +882,9 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             nret_m: str = natcls_meth_ret_ty(bty0, attr0)
             if nret_m != "":
                 return nret_m
+            if generator_elem_ty(bty0) != "":
+                if attr0 == "__next__" or attr0 == "send": return generator_elem_ty(bty0)
+                unsup("generator method ." + attr0)
             return method_ret_ty(m, env, attr0, expr_type(m, env, fn0.kids[0]))
         # R60 cov-class：类泛型下标构造 `C[int](...)` 的静态类型 = C（擦除）。
         if fn0.kind == "BIN" and fn0.head == "Subscript" and len(fn0.kids) == 2:
@@ -1026,6 +1033,7 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 uct0: str = user_iter_list_ty(lt0)
                 if uct0 != "":
                     return uct0
+                if generator_elem_ty(lt0) != "": return "list[" + generator_elem_ty(lt0) + "]"
                 unsup("list(" + lt0 + ")")
             # R57 T-COV：dict()/dict(d) 与 divmod 的静态结果类型（实现见 lower_op）。
             if cnm == "dict":
@@ -1054,6 +1062,7 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 if len(ai2) != 1:
                     unsup("next argument count")
                 it1: str = expr_type(m, env, ai2[0])
+                if generator_elem_ty(it1) != "": return generator_elem_ty(it1)
                 if ty_is_cls(it1) == 1 or pymodcls_is_ty(it1) == 1:
                     if iter_m_total(it1, "__next__", 0) == 0:
                         unsup("next() on " + it1)
@@ -1062,7 +1071,11 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                     # 返回类型 int 发射）。
                     return "unknown"
                 unsup("next() on " + it1)
-            # R57 R-COV：函数值（局部/全局 func(...) 变量）间接调用的结果类型。
+            # R57 R-COV：函数值间接调用的结果类型。R60：生成器函数名直接调用
+            # 用第一阶段返回类型快照（stage0 typecheck 两阶段口径）。
+            fi_g: int = fn_find(m, cnm)
+            if fi_g > 0 and m.fn_gen[fi_g - 1] == 1 and env.find(cnm) < 0:
+                return m.fn_call_rets[fi_g - 1]
             vfty: str = value_func_ty(m, env, cnm)
             if vfty != "":
                 fparts: list[str] = ty_func_parts(vfty)
@@ -1080,7 +1093,8 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                         if PM_M_RET[row_c] != "":
                             return PM_M_RET[row_c]
             if fi > 0:
-                return m.fn_rets[fi - 1]
+                # R60：调用点类型用第一阶段快照（stage0 typecheck 口径）。
+                return m.fn_call_rets[fi - 1]
             # R59 T-COV cov-unk：静态类型 unknown 的函数值（回调/装饰器形参）
             # 动态调用，结果类型 unknown（stage0 lower_call 的 !info 通用路径）。
             if name_val_ty(m, env, cnm) == "unknown":
@@ -1176,14 +1190,3 @@ def gen_big_value(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
 def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     # stage0 Lowerer::expr 入口：`if (e.line > 0) cur_line_ = e.line;`。
     # 单行语句里各节点行 == 语句行（无变化）；多行表达式（跨行 list 字面量等）
-    # 每个元素按自己 token 所在行标注。行号为 0 的合成节点回退语句行口径。
-    if n.line > 0:
-        m.cur_line = n.line
-    elif m.expr_line > 0:
-        m.cur_line = m.expr_line
-    k: str = n.kind
-    if k == "LEAF":
-        h: str = n.head
-        if h[0:5] == "Name(":
-            nm: str = head_args(h)
-            if nm == "True":

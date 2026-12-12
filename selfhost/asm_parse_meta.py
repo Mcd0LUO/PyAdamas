@@ -132,6 +132,9 @@ class Func:
         # R57 T-COV async：resume 函数（gen 帧 ABI：%r15 = 堆帧基址；槽在
         # 8*(10+s)(%r15)；callee-saved 只有 %r15）。saved_regs = pop/push 顺序表。
         self.is_gen: int = 0
+        # R60：生成器/协程创建包装（槽表抄自 resume，slot_owned 为空 → 无
+        # GC 帧记录/槽扫描；stage0 cw->slot_owned 同口径）。
+        self.is_gen_wrapper: int = 0
         self.saved_regs: list[str] = []
         self.loop_header: list[int] = []
         self.self_rec: int = 0

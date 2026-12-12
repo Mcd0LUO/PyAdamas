@@ -3,6 +3,18 @@
 # 顺序契约：lower_expr.py → lower_expr_a.py → lower_expr2.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+    # 每个元素按自己 token 所在行标注。行号为 0 的合成节点回退语句行口径。
+    if n.line > 0:
+        m.cur_line = n.line
+    elif m.expr_line > 0:
+        m.cur_line = m.expr_line
+    k: str = n.kind
+    if k == "LEAF":
+        h: str = n.head
+        if h[0:5] == "Name(":
+            nm: str = head_args(h)
+            if nm == "True":
+
                 return e_const_bool(m, f, 1)
             if nm == "False":
                 return e_const_bool(m, f, 0)

@@ -100,18 +100,22 @@ def precompute_stmts(m: IrMod, stmts: list[Node], top: int) -> None:
             # Generator[Y, ...] 的 Y）；未命中生成器子集时保持普通函数路径，
             # 由 yield 降级处按既有文本 fail-closed（corpus B08 归桶不变）。
             gen0: int = 0
+            genp0: int = 0
             if asy0 == 0:
-                gr0: str = gen_detect(st, top, rtx0)
-                if gr0 != "":
+                gd0: list[str] = gen_detect(m, st, top, rtx0)
+                if len(gd0) > 0:
                     gen0 = 1
-                    rtx0 = gr0
+                    rtx0 = gd0[0]
+                    genp0 = int(gd0[1])
             m.fn_names.append(nm)
             m.fn_params.append(ptypes)
             m.fn_rets.append(rtx0)
+            m.fn_call_rets.append(rtx0)
             m.fn_expected.append(m.fn_scan_count)
             # fn_async = 双函数槽偏移（协程/生成器都为 1）；fn_gen = 种类标记。
             m.fn_async.append(asy0 + gen0)
             m.fn_gen.append(gen0)
+            m.fn_gen_pending.append(genp0)
             m.fn_nodes.append(st)
             m.fn_lines.append(st.line)
             if asy0 == 1 or gen0 == 1:

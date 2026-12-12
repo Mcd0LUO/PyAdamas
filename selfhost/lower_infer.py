@@ -867,6 +867,15 @@ def infer_validate(m: IrMod) -> None:
                 k2 += 1
             if cl.method_rets[mj] == "":
                 unsup("cannot infer return type of " + cl.name + "." + mn)
+            # R60：生成器方法返回 generator[Y]（双函数槽；与模块级生成器同口径）。
+            if cl.method_gen[mj] == 1:
+                gie_m: str = gen_decl_elem_ty(cl.method_rets[mj])
+                if gie_m == "":
+                    gen_unsup("generator element type")
+                if sup_ty_final(gie_m) == 0:
+                    gen_unsup("generator element type " + gie_m)
+                mj += 1
+                continue
             # R59 B07：async 方法的返回类型文本是 coroutine[元素类型]；只校验
             # 元素类型面（fail-closed 文本沿用 async function 归桶）。
             if method_is_async(cl, mj) == 1:

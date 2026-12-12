@@ -120,6 +120,30 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
     # rt 直调表（stage0 lower_method_native）。接收者/实参求值序由 gen 函数保证。
     if asyncio_prim_base(rty) != "":
         return gen_asyncio_prim_method(m, f, env, n, fn0, attr)
+    # R60：生成器对象方法（stage0 lower/method/method_native.cpp 的
+    # lower_method_generator）：__next__ → pa_gen_next；send → pa_gen_send。
+    # 接收者先求值，再求实参；结果机器字按生成器元素类型 retype 并进临时栈。
+    if generator_elem_ty(rty) != "":
+        et2: str = generator_elem_ty(rty)
+        recv2: int = gen_expr(m, f, env, fn0.kids[0])
+        if attr == "__next__":
+            m_arity(attr, args, 0, 0)
+            rv2: int = e_call_rt(m, f, "pa_gen_next", "unknown", [recv2])
+        elif attr == "send":
+            m_arity(attr, args, 1, 1)
+            sv2: int = gen_expr(m, f, env, args[0])
+            sv2 = coerce(m, f, sv2, expr_type(m, env, args[0]), "unknown")
+            rv2 = e_call_rt(m, f, "pa_gen_send", "unknown", [recv2, sv2])
+        else:
+            unsup("method ." + attr + " on generator")
+            return -1
+        if et2 != "unknown":
+            rv2 = e_mov(m, f, rv2, et2)
+        if is_heap(et2) == 1:
+            rc_temp_push_borrowed(m, f, rv2)
+        elif et2 == "unknown":
+            rc_temp_push_unknown(m, f, rv2)
+        return rv2
     if rty == IR_STR:
         ret: str = method_ret_ty(m, env, attr, rty)
         # 无参方法：stage0 在 emit_op 内先造 op 常量、再补 3 个 0 实参。

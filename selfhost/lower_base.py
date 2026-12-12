@@ -117,6 +117,8 @@ class Cls:
         self.method_pnames: list[list[str]] = []
         self.method_ptys: list[list[str]] = []
         self.method_rets: list[str] = []
+        # R60：每方法一标志（生成器方法 = 1；占两个函数槽 resume+包装）。
+        self.method_gen: list[int] = []
         self.method_slots: list[int] = []
         self.method_fidx: list[int] = []
         self.init_slot: int = -1
@@ -696,6 +698,10 @@ class IrFn:
         self.child_cap_cur: int = 0
         # R57 T-COV async：协程 resume 状态机字段。
         self.is_coro: int = 0
+        # R60 cov-gen2：可挂起帧种类（0=普通函数；1=生成器 resume；2=协程/
+        # 异步生成器 resume）。is_coro 对两者都为 1（stage0 is_generator 口径），
+        # 需要区分的子集判定（如「协程 for over sequence 未建模」）用本字段。
+        self.gen_kind: int = 0
         self.gen_mark_slot: int = -1
         self.gen_exc_cur: int = -1
         self.gen_exc_top: int = -1
@@ -726,6 +732,9 @@ class IrMod:
         self.fn_names: list[str] = []     # 顶层函数名（按 fidx-1 索引）
         self.fn_params: list[list[str]] = []
         self.fn_rets: list[str] = []
+        # R60：调用点静态返回类型快照（stage0 typecheck 第一阶段口径；生成器
+        # 元素类型在其后按回填形参 refine，但调用点仍看到旧类型）。
+        self.fn_call_rets: list[str] = []
         self.fn_expected: list[int] = []  # 顶层函数名 -> 预期函数下标（类插入方法后仍确定）
         # R57 T-COV covinf：缺注解推断用的函数 AST 节点表（与 fn_names 同序）。
         self.fn_nodes: list[Node] = []
@@ -745,6 +754,8 @@ class IrMod:
         # R57 T-COV async：与 fn_names 同下标的 async 标记（1=协程；双函数槽）。
         self.fn_async: list[int] = []
         self.fn_gen: list[int] = []  # R59 T-COV B08：生成器标记（1=生成器；双函数槽）
+        # R60：生成器元素类型待补标记（形参缺注解 → infer 之后补算 Y）。
+        self.fn_gen_pending: list[int] = []
         self.gen_count: int = 0  # 生成器表下标（gen.new gN 的 N）
         self.gen_meta: list[str] = []  # 生成器元数据行（asm 侧通道）
         # R60 cov-class：类体求值命名空间（stage0 st_->class_body_vals /
