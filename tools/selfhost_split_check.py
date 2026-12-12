@@ -47,7 +47,7 @@ GROUPS = [
     ("asm", "72e5bb81", "asm.py",
      ["asm_parse.py", "asm_analysis.py", "asm_emit.py", "asm.py"],
      ["asm_parse_meta.py", "asm_parse.py", "asm_sort.py", "asm_analysis.py",
-      "asm_o2a.py", "asm_o2.py", "asm_o2_devirt.py", "asm_o2_layout.py",
+      "asm_o2a.py", "asm_o2.py", "asm_o2_ra.py", "asm_o2_devirt.py", "asm_o2_layout.py",
       "asm_o2_pin.py", "asm_o2_fpslot.py", "asm_o2_idx.py", "asm_o2_append.py",
       "asm_emit_alu.py", "asm_emit.py", "asm_func.py", "asm.py"]),
     ("lower", "72e5bb81", "lower.py",
@@ -433,7 +433,11 @@ POST_SPLIT_EDITS = {
              "asm_emit_alu 的 convert/un/bin 分派接线",
              "R63 B02: Optional[T] 槽/字段堆位按内层 T（asm_analysis.ty_class、"
              "asm_func.field_heap_of 剥 Optional）+ typing 注解别名类型文本按堆值口径",
-             "48cc3cc2a9288443"),
+             "R64 M4 caller-saved 子轨：新增 asm_o2_ra.py 段（stage0 backend/regalloc_temp.cpp\n"
+             " assign_global_vreg_regs 的 caller-saved 变量池：块级 must-clean 破坏分析 + %r11\n"
+             " 分配；PYADAMAS_RA_CALLER 门控默认关，-O0/-O1 产物逐字节不变）；asm_o2.py\n"
+             " o2_assign_global_vregs 单点接线",
+             "98c65673f2816cc4"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

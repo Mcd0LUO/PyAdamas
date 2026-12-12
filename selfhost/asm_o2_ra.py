@@ -1,0 +1,263 @@
+# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
+# 本文件：asm_o2_ra.py —— R64 M4 新增段：-O2 caller-saved 变量池。
+# stage0 src/backend/regalloc_temp.cpp assign_global_vreg_regs 的 caller 池段逐位复刻：
+# callee-saved 池排满后，单定义、非拷贝定义、int/bool 的跨块 vreg 若「定义块到每个
+# 使用块的每条路径」都没有写 caller 池寄存器的指令（块级 must-clean 数据流），
+# 就放进 caller-saved 变量池（SysV 只有 %r11，见 target_abi.cpp kSysVVarCaller）。
+# 破坏指令 = 不满足 temp_reg_op_ok 的指令（调用/整数除模/容器分配/虚拟调用…）与
+# 泛型 Cmp 的非数值操作数（str/unknown 比较快路径借 %r10/%r11）。
+# 门控：stage0 由 PYADAMAS_RA_CALLER=1 显式开启（默认关）；pa 侧读同一个环境变量，
+# 因此默认 -O2 / -O0 产物逐字节不变（-O0 路径零调用：ASM_OPT2 门控内才会走到）。
+# 帧布局/cfi 不受影响：%r11 是 caller-saved，不需要进 saved_regs/序言保存。
+# 顺序契约：asm_o2.py → asm_o2_ra.py（o2_assign_global_vregs 运行时调 ra_caller_assign）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
+# ── R43-SPLIT-HEADER 结束 ──
+
+import os
+
+# stage0 common/target_abi.cpp kSysVVarCaller（Win64 池为空；pa 只发 SysV）。
+RA_VAR_CALLER: list[str] = ["%r11"]
+RA_N_VAR_CALLER: int = 1
+# PYADAMAS_RA_CALLER 门控（默认关，与 stage0 regalloc_temp.cpp ra_caller_on 同口径）。
+RA_CALLER_ON: list[int] = [0]
+RA_CALLER_ENV_READ: list[int] = [0]
+
+
+def ra_caller_on() -> int:
+    # 懒读环境变量一次：只有 -O2 分析期才会调到，-O0 路径零成本（不触发 getenv）。
+    if RA_CALLER_ENV_READ[0] == 1:
+        return RA_CALLER_ON[0]
+    RA_CALLER_ENV_READ[0] = 1
+    v = os.getenv("PYADAMAS_RA_CALLER")
+    if v != None:
+        if v == "1":
+            RA_CALLER_ON[0] = 1
+    return RA_CALLER_ON[0]
+
+
+def ra_ty_num(t: str) -> int:
+    # stage0 TyKind::Int/Bool/Float：整型（含 i8..u64 定宽）、bool、float 都算数值。
+    if t == "int" or t == "bool" or t == "float":
+        return 1
+    if t == "i8" or t == "i16" or t == "i32" or t == "u8" or t == "u16" or t == "u32" or t == "u64":
+        return 1
+    return 0
+
+
+def ra_cmp_nonnum(f: Func, ins: Inst) -> int:
+    # stage0：Cmp 的操作数不是 Int/Bool/Float 时为非数值比较（str/unknown 快路径
+    # 把 data 指针装进 %r10/%r11 逐字节比较，会破坏 caller 池）。kNoReg 忽略。
+    for r in ins.uses:
+        if r < 0 or r >= f.nv:
+            continue
+        if ra_ty_num(m4_ty_of(f, r)) == 0:
+            return 1
+    return 0
+
+
+def ra_block_clob(f: Func, b: int) -> int:
+    # 块级「会写 caller 池寄存器」标记（stage0 regalloc_temp.cpp clob lambda）。
+    for ins in f.blocks[b].insts:
+        if m4_temp_reg_op_ok(f, ins) == 0:
+            return 1
+        if ins.op == "cmp":
+            if ra_cmp_nonnum(f, ins) == 1:
+                return 1
+    return 0
+
+
+def ra_block_preds(f: Func) -> list[list[int]]:
+    # CFG 前驱（与 assign_vreg_slots 同口径；后继用 asm_o2 的 m4_block_succ）。
+    nb: int = len(f.blocks)
+    succ: list[list[int]] = m4_block_succ(f)
+    preds: list[list[int]] = []
+    b: int = 0
+    while b < nb:
+        preds.append([])
+        b += 1
+    b = 0
+    while b < nb:
+        for s in succ[b]:
+            preds[s].append(b)
+        b += 1
+    return preds
+
+
+def ra_copy_def(f: Func, v: int, db: int) -> int:
+    # LoadSlot/常量定义的值放栈上本来就能被使用点直接当内存操作数，放寄存器不省
+    # 指令（stage0 copy_def 判据）。
+    for ins in f.blocks[db].insts:
+        if ins.dst == v:
+            if ins.op == "load.slot" or ins.op == "const.int" or ins.op == "const.none":
+                return 1
+    return 0
+
+
+def ra_region(f: Func, d: int, succ: list[list[int]], preds: list[list[int]],
+              block_clob: list[int], seen_def: list[int],
+              reg_reach: list[list[int]], reg_out: list[list[int]]) -> int:
+    # 从定义块 d 出发的 must-clean 块状态（stage0 region lambda 逐位复刻）：
+    # out[b] = 从 d 入口到 b 出口的**每条**路径都无破坏指令；回到 d 的路径按
+    # 「def 会重新定义」处理（out[d] 只由 d 块自身是否干净决定，单定义 SSA 性质）。
+    i: int = 0
+    while i < len(seen_def):
+        if seen_def[i] == d:
+            return i
+        i += 1
+    nb: int = len(f.blocks)
+    reach: list[int] = zero_list(nb)
+    work: list[int] = [d]
+    reach[d] = 1
+    while len(work) > 0:
+        b: int = work[len(work) - 1]
+        work.pop()
+        for s in succ[b]:
+            if reach[s] == 0:
+                reach[s] = 1
+                work.append(s)
+    out: list[int] = []
+    b = 0
+    while b < nb:
+        out.append(reach[b])
+        b += 1
+    if block_clob[d] == 1:
+        out[d] = 0
+    else:
+        out[d] = 1
+    chg: int = 1
+    while chg == 1:
+        chg = 0
+        b = 0
+        while b < nb:
+            if reach[b] == 0 or b == d:
+                b += 1
+                continue
+            anyp: int = 0
+            must: int = 1
+            for p in preds[b]:
+                if reach[p] == 1:
+                    anyp = 1
+                    if out[p] == 0:
+                        must = 0
+                        break
+            v2: int = 0
+            if anyp == 1 and must == 1 and block_clob[b] == 0:
+                v2 = 1
+            if v2 != out[b]:
+                out[b] = v2
+                chg = 1
+            b += 1
+    seen_def.append(d)
+    reg_reach.append(reach)
+    reg_out.append(out)
+    return len(seen_def) - 1
+
+
+def ra_caller_assign(f: Func, cand_v: list[int], ci: int) -> None:
+    # stage0 regalloc_temp.cpp:560-767 的 caller-saved 池分配（一值一寄存器）。
+    # cand_v = 按（权重降序, vreg 升序）排好的跨块候选；ci = callee-saved 池 +
+    # 无调用块内池用剩的起点，本段只从 ci 起挑「排满后剩下的最热」候选。
+    if ra_caller_on() == 0:
+        return
+    nv: int = f.nv
+    nb: int = len(f.blocks)
+    if nv == 0 or nb == 0:
+        return
+    # 1) 块级破坏标记。
+    block_clob: list[int] = zero_list(nb)
+    b: int = 0
+    while b < nb:
+        block_clob[b] = ra_block_clob(f, b)
+        b += 1
+    # 2) CFG 后继/前驱（与 assign_vreg_slots 同口径）。
+    succ: list[list[int]] = m4_block_succ(f)
+    preds: list[list[int]] = ra_block_preds(f)
+    # 3) 剩余候选里挑 int/bool、还没分配位置的（stage0 rem/rem_idx）。
+    rem: list[int] = []
+    rem_idx: list[int] = []
+    v: int = 0
+    while v < nv:
+        rem_idx.append(-1)
+        v += 1
+    k: int = ci
+    while k < len(cand_v):
+        v = cand_v[k]
+        k += 1
+        if v < 0 or v >= nv:
+            continue
+        if f.o2_vreg_reg[v] != "":
+            continue
+        if f.gimm_val[v] != BIG:
+            continue
+        vt: str = m4_ty_of(f, v)
+        if vt != "int" and vt != "bool":
+            continue
+        db: int = f.def_block[v]
+        if db < 0:
+            continue
+        if ra_copy_def(f, v, db) == 1:
+            continue
+        rem_idx[v] = len(rem)
+        rem.append(v)
+    if len(rem) == 0:
+        return
+    # 4) 一次扫描：每个候选的定义块/定义次数/使用块。
+    nr: int = len(rem)
+    dcount: list[int] = zero_list(nr)
+    dblk: list[int] = []
+    ublk: list[list[int]] = []
+    stamp: list[int] = []
+    i: int = 0
+    while i < nr:
+        dblk.append(-1)
+        ublk.append([])
+        stamp.append(-1)
+        i += 1
+    b = 0
+    while b < nb:
+        for ins in f.blocks[b].insts:
+            for r in ins.uses:
+                if r < 0 or r >= nv:
+                    continue
+                ri: int = rem_idx[r]
+                if ri < 0:
+                    continue
+                if stamp[ri] == b:
+                    continue
+                stamp[ri] = b
+                ublk[ri].append(b)
+            if ins.dst >= 0 and ins.dst < nv:
+                ri2: int = rem_idx[ins.dst]
+                if ri2 >= 0:
+                    dcount[ri2] += 1
+                    dblk[ri2] = b
+        b += 1
+    # 5) 每个不同定义块算一次 must-clean 块状态（region memo）。
+    seen_def: list[int] = []
+    reg_reach: list[list[int]] = []
+    reg_out: list[list[int]] = []
+    # 6) 按 weight 顺序（cand_v 已排序）分配 caller 池，一值一寄存器。
+    nc_used: int = 0
+    k = ci
+    while k < len(cand_v) and nc_used < RA_N_VAR_CALLER:
+        v = cand_v[k]
+        k += 1
+        if v < 0 or v >= nv:
+            continue
+        ri3: int = rem_idx[v]
+        if ri3 < 0:
+            continue
+        if dcount[ri3] != 1 or dblk[ri3] < 0:
+            continue
+        if len(ublk[ri3]) == 0:
+            continue
+        gi: int = ra_region(f, dblk[ri3], succ, preds, block_clob, seen_def, reg_reach, reg_out)
+        ok: int = 1
+        for ub in ublk[ri3]:
+            if reg_out[gi][ub] == 0:
+                ok = 0
+                break
+        if ok == 0:
+            continue
+        f.o2_vreg_reg[v] = RA_VAR_CALLER[nc_used]
+        nc_used += 1
