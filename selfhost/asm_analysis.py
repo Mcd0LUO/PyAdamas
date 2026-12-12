@@ -121,6 +121,50 @@ def analyze_func(m: Module, f: Func) -> None:
             if ins.op == "const.int" and ins.dst >= 0 and ins.dst < nv and def_count[ins.dst] == 1:
                 cdef[ins.dst] = ins.ival
     f.cdef_val = cdef
+    # R66 M4：复刻 stage0 lower 期 nonneg_slots 窗口（src/lower/idiom.cpp
+    # enter_nonneg_window）：for-range（起始值可证非负 + 常量步长 1）的计数
+    # 器槽在条件/循环体内 load 到非负值。IR 文本无窗口元数据，按确定性形状
+    # 还原：入口 store.slot C,<非负常量>；for.cond 块里 load.slot C 参与
+    # cmp.lt；for.incr 块里 const 1 与 load.slot C 相加（增量）。块名是 lower
+    # 保留的（while/其它循环没有 for.* 名），据此排除 while 计数器。
+    d_op: list[str] = [""] * nv
+    d_si: list[int] = neg_list(nv)
+    for bb in f.blocks:
+        for ins in bb.insts:
+            if ins.dst >= 0 and ins.dst < nv:
+                d_op[ins.dst] = ins.op
+                d_si[ins.dst] = ins.sidx
+    ctr: list[int] = zero_list(f.n_named)
+    for bb in f.blocks:
+        for ins in bb.insts:
+            if (ins.op != "store.slot" or ins.sidx < 0 or ins.sidx >= f.n_named or
+                    len(ins.uses) == 0 or f.cdef_val[ins.uses[0]] < 0):
+                continue
+            c: int = ins.sidx
+            inc: int = 0
+            cond: int = 0
+            for b2 in f.blocks:
+                nm2: str = b2.name
+                if find_sub(nm2, "for.") < 0:
+                    continue
+                for in2 in b2.insts:
+                    if in2.op == "bin.add" and len(in2.uses) > 1:
+                        u_a: int = in2.uses[0]
+                        u_b: int = in2.uses[1]
+                        if f.cdef_val[u_a] == 1 and u_b < nv and d_op[u_b] == "load.slot" and d_si[u_b] == c:
+                            inc = 1
+                        elif f.cdef_val[u_b] == 1 and u_a < nv and d_op[u_a] == "load.slot" and d_si[u_a] == c:
+                            inc = 1
+                    if (in2.op == "cmp.lt" and len(in2.uses) > 0 and in2.uses[0] < nv and
+                            d_op[in2.uses[0]] == "load.slot" and d_si[in2.uses[0]] == c):
+                        cond = 1
+            if inc == 1 and cond == 1:
+                ctr[c] = 1
+    for bb in f.blocks:
+        for ins in bb.insts:
+            if (ins.op == "load.slot" and ins.dst >= 0 and ins.dst < nv and
+                    ins.sidx >= 0 and ins.sidx < f.n_named and ctr[ins.sidx] == 1):
+                nn[ins.dst] = 1
     f.first_use = first_use
     f.last_use = last_use
     cross_block: list[int] = zero_list(nv)
@@ -1145,54 +1189,3 @@ def idx_store_val_kind(ty: str) -> int:
     if ty_is_heap(ty) == 1:
         return 1
     return 0
-
-def container_elem_kind(ty: str) -> int:
-    # lower 的 list_kind：0 非堆 / 1 堆 / 2 mixed/unknown / 4 全 float。
-    t: str = ty
-    if t[0:5] == "list[":
-        inner: str = t[5:len(t) - 1]
-        if inner == "float":
-            return 4
-        if inner == "unknown":
-            # stage0 list_kind：元素类型 unknown（空 list 的洞，未细化时）→ 3。
-            return 3
-        if ty_is_heap(inner) == 1:
-            return 1
-        if ty_class(inner) == 0:
-            return 0
-        return 2
-    if t == "list":
-        # 裸 list（无元素类型）→ stage0 list_kind 的 unknown 口径 3。
-        return 3
-    if t[0:5] == "dict[":
-        return 2
-    return 2
-
-def rec_off(f: Func, i: int) -> str:
-    words: int = f.rec_words
-    return str(f.pad - 8 * (words - i)) + "(%rsp)"
-
-def emit_inc(st: EmitState, f: Func, v: int) -> None:
-    nonpos: int = st.lc[0]
-    st.lc[0] += 1
-    slow: int = st.lc[0]
-    st.lc[0] += 1
-    done: int = st.lc[0]
-    st.lc[0] += 1
-    check: int = is_str_ty(f, v)
-    emit2(st, "movq", src_mop(f, st, v), "%rdi")
-    emit1(st, "testq", "%rdi, %rdi")
-    emit1(st, "je", ".Lincslow_" + str(slow))
-    emit2(st, "movl", "-16(%rdi)", "%eax")
-    emit2(st, "cmpl", "$0x80000000", "%eax")
-    emit1(st, "je", ".Lincdone_" + str(done))
-    emit1(st, "testl", "%eax, %eax")
-    if check == 1:
-        emit1(st, "jle", ".Lincslow_" + str(slow))
-        emit2(st, "addl", "$1", "%eax")
-        emit2(st, "movl", "%eax", "-16(%rdi)")
-        emit1(st, "jmp", ".Lincdone_" + str(done))
-    else:
-        emit1(st, "jle", ".Lincnonpos_" + str(nonpos))
-        emit2(st, "addl", "$1", "%eax")
-        emit2(st, "movl", "%eax", "-16(%rdi)")

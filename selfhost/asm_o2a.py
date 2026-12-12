@@ -4,6 +4,56 @@
 # 顺序契约：asm_analysis.py → asm_o2a.py → asm_o2.py → asm_emit_alu.py（助手在前）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+def container_elem_kind(ty: str) -> int:
+    # lower 的 list_kind：0 非堆 / 1 堆 / 2 mixed/unknown / 4 全 float。
+    t: str = ty
+    if t[0:5] == "list[":
+        inner: str = t[5:len(t) - 1]
+        if inner == "float":
+            return 4
+        if inner == "unknown":
+            # stage0 list_kind：元素类型 unknown（空 list 的洞，未细化时）→ 3。
+            return 3
+        if ty_is_heap(inner) == 1:
+            return 1
+        if ty_class(inner) == 0:
+            return 0
+        return 2
+    if t == "list":
+        # 裸 list（无元素类型）→ stage0 list_kind 的 unknown 口径 3。
+        return 3
+    if t[0:5] == "dict[":
+        return 2
+    return 2
+
+def rec_off(f: Func, i: int) -> str:
+    words: int = f.rec_words
+    return str(f.pad - 8 * (words - i)) + "(%rsp)"
+
+def emit_inc(st: EmitState, f: Func, v: int) -> None:
+    nonpos: int = st.lc[0]
+    st.lc[0] += 1
+    slow: int = st.lc[0]
+    st.lc[0] += 1
+    done: int = st.lc[0]
+    st.lc[0] += 1
+    check: int = is_str_ty(f, v)
+    emit2(st, "movq", src_mop(f, st, v), "%rdi")
+    emit1(st, "testq", "%rdi, %rdi")
+    emit1(st, "je", ".Lincslow_" + str(slow))
+    emit2(st, "movl", "-16(%rdi)", "%eax")
+    emit2(st, "cmpl", "$0x80000000", "%eax")
+    emit1(st, "je", ".Lincdone_" + str(done))
+    emit1(st, "testl", "%eax, %eax")
+    if check == 1:
+        emit1(st, "jle", ".Lincslow_" + str(slow))
+        emit2(st, "addl", "$1", "%eax")
+        emit2(st, "movl", "%eax", "-16(%rdi)")
+        emit1(st, "jmp", ".Lincdone_" + str(done))
+    else:
+        emit1(st, "jle", ".Lincnonpos_" + str(nonpos))
+        emit2(st, "addl", "$1", "%eax")
+        emit2(st, "movl", "%eax", "-16(%rdi)")
         emit1(st, "jmp", ".Lincdone_" + str(done))
         emit(st, ".Lincnonpos_" + str(nonpos) + ":")
         emit1(st, "jmp", ".Lincslow_" + str(slow))
