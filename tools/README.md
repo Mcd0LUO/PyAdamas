@@ -64,6 +64,17 @@ e2e 18.6s、io e2e 11.5s、check 对拍冷启动 ≈79s；golden/中间产物缓
 2026-12-11 / 私有 build / 共享机负载随行）、L5 已缓存时 **81.7–86.4s**、**同指纹缓存命中 0.76–0.83s**；
 T5 的 `--no-cache --full-equiv` 口径 **101.5s**。
 
+## nightly_t5.sh —— 夜间 T5 草案（R66）
+
+把 `checkall.sh --merge --full` 包成可无人值守的一跑：flock 互斥、日志/结果 JSON/失败证据落在
+`build/nightly/`，默认不传输、不推送；`--quick` 只跑 `--merge --smoke` 冒烟。本轮**不创建定时任务**，
+启用方式（cron/systemd 示例）与判据见 [docs/arch/154-r66-nightly-draft.md](../docs/arch/154-r66-nightly-draft.md)。
+
+```bash
+bash tools/nightly_t5.sh --dry-run   # 先看计划（不建目录、不取锁、不跑闸门）
+bash tools/nightly_t5.sh             # 完整 T5；--quick 冒烟；退出码 0/1/2/4/75 见文档
+```
+
 ## bootstrap_fixedpoint2.sh —— stage2 fixed-point 闸门（R43）
 
 R42 达成 stage2 fixed-point（P1==P2 逐字节）后，R43 把它纳入常规闸门：**自举编译器源码（L5 拼合输入）
