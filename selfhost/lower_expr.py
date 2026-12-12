@@ -1192,33 +1192,3 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 if ufi < 0:
                     unsup("posix.uname_result has no attribute " + attr)
                 gen_expr(m, f, env, n.kids[0])
-                uidx: int = e_const_int(m, f, ufi)
-                uv2: int = e_call_rt(m, f, "pa_os_uname_field", IR_STR, [uidx])
-                rc_temp_push(m, f, uv2)
-                return uv2
-            if ty_is_range_ty(bt3) == 1:
-                rv3: int = gen_expr(m, f, env, n.kids[0])
-                rfn3: str = "pa_range_first"
-                if attr == "stop":
-                    rfn3 = "pa_range_stop"
-                elif attr == "step":
-                    rfn3 = "pa_range_step"
-                return e_call_rt(m, f, rfn3, IR_INT, [rv3])
-            ci3: int = cls_find(bt3)
-            if ci3 < 0:
-                # R48：模块类实例属性读（property→vcall；注解字段→field.get）。
-                pci3: int = pymodcls_by_ty(bt3)
-                if pci3 >= 0:
-                    prow: int = pymodcls_method_row(pci3, attr)
-                    if prow >= 0 and PM_M_KIND[prow] == 3:
-                        return pymodcls_prop_get(m, f, env, n, pci3, attr)
-                    return pymodcls_field_get(m, f, env, n, pci3, attr)
-                unsup("attribute on " + bt3)
-            fi3: int = cls_field_find(CLASSES[ci3], attr)
-            if fi3 < 0:
-                unsup("attribute ." + attr + " is not a field")
-            base3: int = gen_expr(m, f, env, n.kids[0])
-            return e_field_get(m, f, base3, 8 * (1 + fi3), CLASSES[ci3].field_tys[fi3])
-        if h[0:8] == "UnaryOp(":
-            op: str = head_args(h)
-            if op == "-":
