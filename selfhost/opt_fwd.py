@@ -646,7 +646,9 @@ def fwd_slot_copies(f: IRFunc) -> int:
                 return 0
             ii += 1
         last: IRInst = insts[len(insts) - 1]
-        if last.op != "jump" and last.op != "branch" and last.op != "return":
+        # R61：C++ 门禁用 is_terminator(const Inst&)（noreturn 运行时调用也算终止，
+        # src/ir/types.h:144）—— bce_terminator 同口径（生成器已被上方 has_handlers 排除）。
+        if bce_terminator(last) == 0:
             return 0
         bi += 1
     preds: list[list[int]] = []

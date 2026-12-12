@@ -15,9 +15,11 @@
 #     反推 —— owned = 「该槽存在 load.slot 且其 dst 被 pa_rc_dec/pa_rc_dec_unknown/
 #     pa_rc_dec_exit 消费」（lower 的 exit release/覆盖释放同形）；unknown = 槽静态类型
 #     为 `unknown`。canonical 404 语料上与 oracle 内部 flag 逐槽一致（见 check 工具）。
-#  3) can_inline（C++ 内部 flag）文本不可见：可观测判据 = 无 eh.* op（has_handlers）、
-#     非 `__pa_new_*` 合成构造包装、非含 gen.* op 的 suspendable 包装/resume（R60：
-#     C++ gen_suspend.cpp 的包装不置 can_inline，resume 置 is_generator）。
+#  3) can_inline（C++ 内部 flag）：C++ = simple_closure（env/cells 均空）&& !has_handlers
+#     && 无装饰器/varargs；R61 起 env_slot/cells 由 lower 进程内交接（IRFunc.closure_flag，
+#     见 ir_optmeta.py），文本层兜底判据 = 无 eh.* op（has_handlers）、非 `__pa_new_*`
+#     合成构造包装、非含 gen.* op 的 suspendable 包装/resume（R60：C++ gen_suspend.cpp
+#     的包装不置 can_inline，resume 置 is_generator）。
 #  4) vreg_nonneg（R15 非负标记）文本不可见：内联克隆体的 asm 侧常数取模可能回退有符号
 #     路径；与 oracle 的 IR 逐字节不受影响，asm 性能可能略低于 C++（记录，不静默）。
 #
@@ -228,6 +230,11 @@ def inl_label_synthetic(label: str) -> int:
 
 # can_inline 的文本层判据（见头注释 §文本层口径 3）。
 def inl_can_inline(f: IRFunc) -> int:
+    # R61：C++ simple_closure = closure_meta_.env.empty() && cells.empty()；closure_flag
+    # 由 lower 交接（-1 = 未交接，退文本启发式）。capture_* 5 例的父函数有 cells（无 env），
+    # 修前被多内联进 __pa_main。
+    if f.closure_flag >= 1:
+        return 0
     if inl_has_eh(f) == 1:
         return 0
     if inl_label_synthetic(f.label) == 1:
@@ -993,8 +1000,15 @@ def inl_at_nv(f: IRFunc, fi: int, bi: int, ii: int, callee: IRFunc, cidx: int,
     f.blocks = fresh
     inl_release_at_returns(f, fi, ctx.new_owned)
 
+# C++ fn.env_slot >= 0（闭包要 %r10 传环境）：closure_flag bit0；-1（未交接）按无 env 退回。
+def inl_has_env(f: IRFunc) -> int:
+    if f.closure_flag == 1 or f.closure_flag == 3:
+        return 1
+    return 0
+
 # 静态函数值调用 -> call.direct（C++ rewrite_direct_calls 逐条对应）：函数值静态可解析
-# （func.addr / 静态函数值 global）、callee 非入口、实参个数一致时改写；env_slot>=0 文本不可见。
+# （func.addr / 静态函数值 global）、callee 非入口、实参个数一致时改写；
+# env_slot>=0（R61 closure_flag bit0 交接；-1 未交接退文本口径 = 允许改写）。
 def inl_rewrite_direct_calls(m: IRModule, fi: int, gfunc: list[int]) -> int:
     f: IRFunc = m.funcs[fi]
     nv: int = INL_NV[fi]
@@ -1021,7 +1035,7 @@ def inl_rewrite_direct_calls(m: IRModule, fi: int, gfunc: list[int]) -> int:
                             c = gfunc[gi]
                 if c >= 0 and c != INL_ENTRY[0] and c < len(m.funcs):
                     callee: IRFunc = m.funcs[c]
-                    if len(callee.params) == len(inl_call_args(ins)):
+                    if inl_has_env(callee) == 0 and len(callee.params) == len(inl_call_args(ins)):
                         p: int = ir_find_char(ins.args, "(", 1)
                         newargs: str = "f" + str(c) + ins.args[p:]
                         ir_inst_set(ins, ins.dst, ins.dash, "call.direct", newargs)

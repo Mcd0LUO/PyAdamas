@@ -1073,6 +1073,23 @@ def lower_module_ir(mod: Node, srcpath: str) -> str:
     while i < len(m.str_bytes):
         STRBYTES_POOL.append(m.str_bytes[i])
         i += 1
+    # R61 M2：每函数闭包形态（C++ env_slot / cells 非空；IR dump 不含），供 --opt=* 的
+    # inline can_inline 与 rewrite_direct_calls 判据取用（与 VREG_POOL 同机制交接）。
+    while len(ENV_SLOT_POOL) > 0:
+        ENV_SLOT_POOL.pop()
+    i = 0
+    while i < len(m.funcs):
+        ENV_SLOT_POOL.append(m.funcs[i].env_slot)
+        i += 1
+    while len(CELL_FLAG_POOL) > 0:
+        CELL_FLAG_POOL.pop()
+    i = 0
+    while i < len(m.funcs):
+        cf: int = 0
+        if len(m.funcs[i].cell_names) > 0:
+            cf = 1
+        CELL_FLAG_POOL.append(cf)
+        i += 1
     # R57 T-COV async：生成器/协程元数据（IR dump 不含）供 asm 的 gen 帧发射取用。
     while len(GEN_META_POOL) > 0:
         GEN_META_POOL.pop()

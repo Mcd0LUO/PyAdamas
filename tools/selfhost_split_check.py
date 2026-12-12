@@ -82,7 +82,9 @@ POST_SPLIT_EDITS = {
                      "R59 T-SPEED: pc 组新增 pc_irfast.py（canonical 路径 IR 文本快加载 + 源文本快扫；compile_canonical 改调、保留 PC_IRFAST_ON=0 旧路径）",
                      "R59 m4-parity fix: irf_load_module 补 type_tags/ASM_TYPE_TAGS 进程内交接"
                      "（快加载路径绕过 asm.parse_ir 会让 lang_gaps 的 ptag 发射静默失效）",
-                     "ee14c5e900304080"),
+                     "R61 M2 envslot: --opt=* 把 lower 的每函数闭包形态（env_slot/cells 非空）"
+                     "经 ir_set_opt_meta 第四/五参交给 IR 框架（ir_optmeta.closure_flag）",
+                     "4245af34e08ba580"),
     # R45 gateway：lower 组新增 lower_native.py 段（native 模块成员表 + import/
     # from-import 降级），并接入 lower_mod/lower_expr/lower_call。
     # R46 pymod：lower 组新增 lower_pymod.py 段（纯 Python stdlib 源模块编译管线：
@@ -191,7 +193,11 @@ POST_SPLIT_EDITS = {
                "物化与结果类型按 list[unknown] 定型（gen_enumerate_call/gen_reversed_call 用 "
                "zip_seq_lower 口径；builtin_misc_ty 的 enumerate/reversed 同上），修 "
                "builtin_enumerate canonical IR 差",
-               "c698a9440acf8961"),
+               "R61 M2 envslot: lower_base 新增 ENV_SLOT_POOL/CELL_FLAG_POOL（ClosureMeta "
+               "env/cells 口径），lower_mod2 每函数回填，经 ir_set_opt_meta 第四/五参交给 "
+               "IR 框架（inline can_inline / rewrite_direct_calls 判据）",
+               "R61 M2 文本口径: float_ir_text 负零（-0.0 -> \"-0\"，与 opt_float_text 同步）",
+               "fd1dbf2ea685873c"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module

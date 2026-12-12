@@ -172,9 +172,10 @@ class IRFunc:
         self.params: list[IRParam] = params
         self.slot_tys: list[str] = slot_tys
         self.blocks: list[IRBlock] = blocks
-        # R57：lower 进程内交接（-1/0 = 未知，退文本口径）；见 ir_optmeta.py。
+        # R57/R61：lower 进程内交接（-1/0 = 未知，退文本口径）；见 ir_optmeta.py。
         self.vreg_size: int = 0
         self.handler_flag: int = -1
+        self.closure_flag: int = -1  # R61 闭包形态：-1 未交接；0 无；1 env_slot>=0；2 cells；3 两者
 
 
 class IRModule:
