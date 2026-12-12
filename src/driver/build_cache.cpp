@@ -437,6 +437,30 @@ bool path_scoped_module_cache() {
     return on;
 }
 
+// R67（T5 flake 根因修复）：模块缓存目录键是否带**目标 ABI**。默认开，=0 回退旧键。
+//
+// 动机（R66 完整 T5 实跑唯一失败项，已稳定复现）：win64 交叉构建与宿主构建
+// 共享同一个模块缓存目录 —— 旧键只含「模块名 + 版本 + 源码哈希 + 工具链 +
+// 源路径」，不含 target。两个 ABI 的 mod.o 字节根本不同：
+//   * 宿主（x86_64-sysv）：ELF，`temp_stack` 等运行时全局按 %fs TLS 访问；
+//   * win64：COFF，运行时全局按普通全局 `(%rip)` 非 TLS 访问（见
+//     backend/call_rc.cpp::tls_sym）。
+// manifest 里虽有 target 字段，但它是**事后**校验：读者 try_cache 时清单还是
+// 宿主的（校验通过），随后另一 target 的写者把 mod.o 覆盖成另一 ABI 的对象，
+// 读者到链接期才读到它 -> `ld: temp_stack: TLS definition in rt.o ...
+// mismatches non-TLS reference in .../mod.o`（R66 完整 T5 实跑即此报错）。
+// 修法：target 折进目录键，两个 ABI 的产物**共存**、互不覆盖（语义同工具链
+// 分桶）。manifest 的 target 校验保留作双保险（旧键/回退路径仍正确判失效）。
+// 回退：PYADAMAS_INC_TARGET=0（键形状回到旧版，会带回上面这个跨 ABI 覆盖）。
+bool target_scoped_module_cache() {
+    static const bool on = [] {
+        const char* v = std::getenv("PYADAMAS_INC_TARGET");
+        if (v != nullptr && v[0] == '0' && v[1] == '\0') return false;
+        return true;
+    }();
+    return on;
+}
+
 void set_cache_paths(ModuleUnit& u) {
     // 键 = 逻辑名 + 模块版本 + **源码内容**哈希 [+ 工具链][+ 源路径]。
     //
@@ -462,6 +486,11 @@ void set_cache_paths(ModuleUnit& u) {
     // 相对路径/软链访问时仍命中同一份（路径已规范化），不同文件则分开。
     if (path_scoped_module_cache())
         key += "-p" + pyadamas::hex64(pyadamas::fnv1a64(u.path));
+    // R67：目标 ABI 进键（默认开，=0 回退旧键）。同一份源码在 host/win64 下
+    // 各有自己的产物目录，避免并发时另一 ABI 的 mod.o 覆盖本 ABI 的条目
+    // （见 target_scoped_module_cache 的注释）。
+    if (target_scoped_module_cache())
+        key += "-T" + pyadamas::hex64(pyadamas::fnv1a64(target_abi().name));
     u.cache_dir = cache_root() + "/" + key;
     u.asm_path = u.cache_dir + "/mod.s";
     u.obj_path = u.cache_dir + "/mod.o";
