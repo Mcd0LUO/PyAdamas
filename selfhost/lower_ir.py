@@ -1118,6 +1118,14 @@ def sup_ty(t: str) -> int:
         if sup_ty(si) == 1 or si == "unknown":
             return 1
         return 0
+    # R63 B02：Optional[T]（stage0 TyKind::Optional，文本 "T | None"）——
+    # 机器字表示与内层 T 相同（None 是同形哨兵）；只声明/传递的签名可逐字节，
+    # 值面由 coerce/is_heap/expr_type 的 Optional 分支处理，未建模用法仍 fail-closed。
+    oi: str = ty_opt_inner(t)
+    if oi != "" and oi.find(" | ") < 0:
+        if sup_ty(oi) == 1:
+            return 1
+        return 0
     if ty_is_cls(t) == 1:
         return 1
     # R49：纯 Python 模块类（io.StringIO / configparser.SectionProxy / 模块异常类）

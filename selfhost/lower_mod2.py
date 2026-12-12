@@ -153,6 +153,11 @@ def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
     while i < len(stmts):
         st: Node = stmts[i]
         k: str = st.kind
+        if k == "BIN" and st.head == "Assert" and len(st.kids) > 0:
+            # R63 B02：模块级 assert 的流敏感窄化会影响全局表类型（stage0
+            # hoist_globals 取检查收尾时的符号类型：`v = d.get(k)` 后
+            # `assert v is not None` → 全局 v 类型 int 而非 int | None）。
+            infer_assert_narrow_glob(m, st.kids[0], env)
         if k == "LABELED":
             h: str = st.head
             if h == "AnnAssign":

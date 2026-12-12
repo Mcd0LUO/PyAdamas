@@ -552,21 +552,23 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             nbp: str = natcls_binop_ret(op, lt, rt)
             if nbp != "":
                 return nbp
-            sq: str = binop_seq_ty(op, lt, rt)
+            lts: str = ty_opt_strip(lt)  # R63 B02：Optional 按内层类型分派
+            rts: str = ty_opt_strip(rt)
+            sq: str = binop_seq_ty(op, lts, rts)
             if sq != "":
                 return sq
-            if ty_is_set_ty(lt) == 1 and ty_is_set_ty(rt) == 1:
+            if ty_is_set_ty(lts) == 1 and ty_is_set_ty(rts) == 1:
                 # R60 cov-set：集合运算 | & - ^ 的结果类型 = 左操作数。
                 if op == "|" or op == "&" or op == "-" or op == "^":
-                    return lt
-            if lt == "big" or rt == "big":
+                    return lts
+            if lts == "big" or rts == "big":
                 if op == "&" or op == "|" or op == "^" or op == "<<" or op == ">>":
-                    if is_fp_ty_l(lt) == 1 or is_fp_ty_l(rt) == 1:
+                    if is_fp_ty_l(lts) == 1 or is_fp_ty_l(rts) == 1:
                         unsup("bitwise op on float")
                     return "big"
-                return arith_ty(lt, rt, op)
-            if is_num_ty(lt) == 0 or is_num_ty(rt) == 0:
-                if lt == "unknown" or rt == "unknown":
+                return arith_ty(lts, rts, op)
+            if is_num_ty(lts) == 0 or is_num_ty(rts) == 0:
+                if lts == "unknown" or rts == "unknown":
                     # R50：unknown 域的动态算术（stage0 expr_ops：结果类型 unknown
                     # 且任一侧 unknown → pa_any_arith），只建模 + - * / // %。
                     if (op == "+" or op == "-" or op == "*" or op == "/" or
@@ -575,18 +577,18 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                     unsup("binary op " + op + " on unknown")
                 unsup("binary op " + op + " on non-int")
             if op == "&" or op == "|" or op == "^" or op == "<<" or op == ">>":
-                if is_fp_ty_l(lt) == 1 or is_fp_ty_l(rt) == 1:
+                if is_fp_ty_l(lts) == 1 or is_fp_ty_l(rts) == 1:
                     unsup("bitwise op on float")
                 # G9：位运算的 u64 语义（stage0 int_fixed）：& | ^ 任一侧 u64 则
                 # 结果 u64（int 侧隐式 convert）；<< >> 结果跟随左操作数类型。
                 if op == "&" or op == "|" or op == "^":
-                    if lt == "u64" or rt == "u64":
+                    if lts == "u64" or rts == "u64":
                         return "u64"
-                elif lt == "u64":
+                elif lts == "u64":
                     return "u64"
                 return IR_INT
             # bool 是 int 的子类型：stage0 的 bin.add 直接吃 bool vreg。
-            return arith_ty(lt, rt, op)
+            return arith_ty(lts, rts, op)
         if h == "Subscript":
             if (len(n.kids) >= 1 and n.kids[0].kind == "SEQ" and
                     n.kids[0].head == "List" and len(n.kids[0].kids) == 0):

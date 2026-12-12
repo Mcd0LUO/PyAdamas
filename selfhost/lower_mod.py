@@ -685,6 +685,9 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         if n.head == "Raise":
             gen_raise(m, f, env, n)
             return
+        if n.head == "Assert":
+            gen_assert(m, f, env, n)
+            return
         if n.head == "Delete":
             gen_delete(m, f, env, n)
             return

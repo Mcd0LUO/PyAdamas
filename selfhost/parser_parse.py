@@ -611,7 +611,9 @@ class Parser:
             n2: Node = new_node('BIN', 'Assert')
             n2.kids.append(self.parse_namedexpr())
             if self.eat(','):
-                self.parse_namedexpr()
+                # R63 B02：msg 存 group（AST dump 只打 test，与 stage0 ast_dump 同形；
+                # 降级期 stage0 lower_assert 会求值 msg 并转 str）。
+                one_group(n2, 'msg:', self.parse_namedexpr())
             return n2
         if k == 'global' or k == 'nonlocal':
             self.adv()

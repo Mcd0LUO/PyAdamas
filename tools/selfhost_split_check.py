@@ -57,7 +57,7 @@ GROUPS = [
       "lower_native2.py",
       "lower_pymod.py", "lower_pymodcls.py", "lower_natcls.py", "lower_itertools.py", "lower_expr.py", "lower_expr_a.py", "lower_expr2.py",
       "lower_op.py", "lower_op_eq.py", "lower_print.py", "lower_op_method.py", "lower_call.py", "lower_call_a.py", "lower_call2.py",
-      "lower_fill.py", "lower_stmt.py", "lower_stmt_a.py", "lower_stmt_z.py", "lower_raise.py", "lower_stmt2.py", "lower_infer.py",
+      "lower_fill.py", "lower_stmt.py", "lower_stmt_a.py", "lower_stmt_z.py", "lower_raise.py", "lower_assert.py", "lower_stmt2.py", "lower_infer.py",
       "lower_infer2.py", "lower_for_cls.py", "lower_with.py", "lower_mod.py", "lower_mod_a.py", "lower_mod2.py", "lower_async.py",
       "lower_async2.py", "lower_gen.py", "lower_gen2.py", "lower_closure.py", "lower_builtin2.py", "lower_builtin3.py", "lower_set.py",
       "lower_borrow.py", "lower_io.py"]),
@@ -269,7 +269,13 @@ POST_SPLIT_EDITS = {
                "字段预扫 + typed literal 容器构造）+ 行限重切片（lower_stmt→lower_stmt_a、"
                "lower_ir→lower_decl、lower_op→lower_op_eq、lower_mod→lower_mod_a；"
                "typed_container_want/own_ret_ty 落 lower_infer2）",
-               "4cb4ba82125cc2bf"),
+               "R63 B02: Optional[T] 值面分派（sup_ty/coerce/expr_type/gen_binop 的"
+               " Optional 剥壳）+ `x is None`/真值窄化（narrow_optional_cmp/truth）"
+               " + 模块级 assert 的全局声明类型窄化（infer_assert_narrow_glob）+ 新增"
+               " lower_assert.py 段（assert 语句降级：test 判真分支 + pa_raise，"
+               "parser 把 msg 存 group（AST dump 只打 test，与 stage0 ast_dump 同形）；"
+               "narrow 助手与 infer_assert_narrow_glob 挪入 lower_assert.py 保持段 <=1200 行）",
+               "7db4536cd6024e9d"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -405,7 +411,9 @@ POST_SPLIT_EDITS = {
                 "保持 <=1200 行）",
                 "R59 m4-parity: Node.dc_synth（dataclass 合成方法标记，prescan 把 __eq__ "
                 "第二参钉成 unknown）",
-                "b344d030a913d08a"),
+                "R63 B02: assert 的 msg 存 group `msg:`（AST dump 只打 test，与 stage0 "
+                "ast_dump 同形；降级期 lower_assert 求值 msg 转 str）",
+                "7a86651d49b9255e"),
 }
 
 

@@ -98,6 +98,13 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
             if env.find(head_args(tg3.head)) < 0 and gfind(m, head_args(tg3.head)) < 0:
                 unsup("augassign to unknown name " + head_args(tg3.head))
             return
+        if h == "Assert":
+            # R63 B02：assert 语句（test 判真；msg 在降级期求值转 str）。
+            expr_type(m, env, st.kids[0])
+            mg: list[Node] = maybe_grp(st, "msg:")
+            if len(mg) > 0:
+                expr_type(m, env, mg[0])
+            return
         unsup("statement " + h)
     elif k == "IF":
         j: int = 0
@@ -1003,6 +1010,10 @@ def gen_if(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             cty: str = expr_type(m, env, g.kids[0])
             c = truth_val(m, f, env, c, cty)
             nv: list[str] = narrow_opt_exc(m, env, g.kids[0])
+            if len(nv) != 3:
+                nv = narrow_optional_cmp(m, env, g.kids[0])
+            if len(nv) != 3:
+                nv = narrow_optional_truth(m, env, g.kids[0])
             then_n: str = ""
             then_t: str = ""
             next_n: str = ""
