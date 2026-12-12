@@ -54,6 +54,10 @@ GROUPS = collections.OrderedDict([
               # R57 T-COV async/await 最小协程子集（新增段：gen.* 状态机/asyncio
               # run+sleep/gen 元数据侧通道；顺序契约见文件头）。
               "lower_async.py",
+              # R59 T-COV B08：生成器最小子集（yield 状态机/生成器堆帧/for-gen
+              # 生成器迭代分支；顺序契约见文件头；依赖 lower_async 的 gen 状态机
+              # 骨架与 gen 元数据侧通道）。
+              "lower_gen.py",
               # R56 T-COV-2：嵌套函数/闭包子集（新增段；顺序契约见文件头）。
               "lower_closure.py",
               # R58 T-COV（B13）：isinstance/type/zip/min/max/divmod + 类型名方法。

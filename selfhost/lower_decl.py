@@ -94,14 +94,27 @@ def precompute_stmts(m: IrMod, stmts: list[Node], top: int) -> None:
                 if rtx0 == "":
                     async_unsup()
                 rtx0 = "coroutine[" + rtx0 + "]"
+            # R59 T-COV B08：生成器与协程一样占两个函数槽（stage0
+            # compile_suspendable_function 先 add_func(label+"$resume")、再
+            # add_func(label)）。fn_rets 存 generator[Y]（Y = 返回注解里
+            # Generator[Y, ...] 的 Y）；未命中生成器子集时保持普通函数路径，
+            # 由 yield 降级处按既有文本 fail-closed（corpus B08 归桶不变）。
+            gen0: int = 0
+            if asy0 == 0:
+                gr0: str = gen_detect(st, top, rtx0)
+                if gr0 != "":
+                    gen0 = 1
+                    rtx0 = gr0
             m.fn_names.append(nm)
             m.fn_params.append(ptypes)
             m.fn_rets.append(rtx0)
             m.fn_expected.append(m.fn_scan_count)
-            m.fn_async.append(asy0)
+            # fn_async = 双函数槽偏移（协程/生成器都为 1）；fn_gen = 种类标记。
+            m.fn_async.append(asy0 + gen0)
+            m.fn_gen.append(gen0)
             m.fn_nodes.append(st)
             m.fn_lines.append(st.line)
-            if asy0 == 1:
+            if asy0 == 1 or gen0 == 1:
                 m.fn_scan_count += 2
             else:
                 m.fn_scan_count += 1

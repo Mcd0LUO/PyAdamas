@@ -323,6 +323,9 @@ def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
                 elif ty_is_list_ty(ityf) == 1 and list_inner_ty(ityf) == "unknown":
                     # R56 covunk：list[unknown] 迭代 → 循环变量 unknown（模块级同口径）。
                     ftyf = "unknown"
+                elif generator_elem_ty(ityf) != "":
+                    # R59 T-COV B08：模块级 for-gen 的循环变量 = generator[Y] 的 Y。
+                    ftyf = generator_elem_ty(ityf)
                 elif ityf == "unknown":
                     # R52 cover1：unknown 可迭代源 → 循环变量 unknown（模块级同口径）。
                     ftyf = "unknown"

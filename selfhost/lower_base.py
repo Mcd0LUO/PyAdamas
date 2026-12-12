@@ -729,6 +729,7 @@ class IrMod:
         self.fn_scan_count: int = 1
         # R57 T-COV async：与 fn_names 同下标的 async 标记（1=协程；双函数槽）。
         self.fn_async: list[int] = []
+        self.fn_gen: list[int] = []  # R59 T-COV B08：生成器标记（1=生成器；双函数槽）
         self.gen_count: int = 0  # 生成器表下标（gen.new gN 的 N）
         self.gen_meta: list[str] = []  # 生成器元数据行（asm 侧通道）
 
@@ -1187,12 +1188,10 @@ def fn_term(f: IrFn) -> bool:
     last: Rec = b.insts[len(b.insts) - 1]
     if last.op == "jump" or last.op == "branch" or last.op == "return":
         return True
-    # R57 T-COV async：gen.await / gen.rethrow / gen.done 是 stage0 口径的终止指令。
-    if last.op == "gen.await" or last.op == "gen.rethrow" or last.op == "gen.done":
+    # R57/R59：gen.await/gen.rethrow/gen.done/gen.yield 是 stage0 终止指令。
+    if last.op == "gen.await" or last.op == "gen.rethrow" or last.op == "gen.done" or last.op == "gen.yield":
         return True
     if last.op == "call.rt" and is_noreturn_rt(last.text) == 1:
         # stage0 is_terminator：raise/reraise 等 noreturn 运行时调用也算终止。
         return True
     return False
-
-

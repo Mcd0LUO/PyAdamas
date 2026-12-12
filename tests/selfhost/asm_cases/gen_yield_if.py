@@ -1,0 +1,20 @@
+# R59 T-COV B08：生成器 body 里的 if 分支挂起点（分支内 yield）。
+
+
+def pick(n: int) -> Generator[int, None, None]:
+    if n > 10:
+        yield n
+    else:
+        yield n * 2
+    yield 0
+
+
+def main() -> int:
+    for v in pick(3):
+        print(v)
+    for v in pick(20):
+        print(v)
+    return 0
+
+
+print(main())

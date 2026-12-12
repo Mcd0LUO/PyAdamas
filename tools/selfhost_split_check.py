@@ -56,7 +56,7 @@ GROUPS = [
       "lower_op.py", "lower_print.py", "lower_op_method.py", "lower_call.py", "lower_call2.py",
       "lower_fill.py", "lower_stmt.py", "lower_raise.py", "lower_stmt2.py", "lower_infer.py",
       "lower_for_cls.py", "lower_with.py", "lower_mod.py", "lower_mod2.py", "lower_async.py",
-      "lower_closure.py", "lower_builtin2.py"]),
+      "lower_gen.py", "lower_closure.py", "lower_builtin2.py"]),
     ("pa_compiler", "72e5bb81", "pa_compiler.py", None,
      ["pc_base.py", "pc_native.py", "pa_compiler.py", "pc_tail.py"]),
 ]
@@ -131,7 +131,14 @@ POST_SPLIT_EDITS = {
                "多实参·key=len、类型名 from_bytes·fromhex、类实例 __call__；元组解包赋值 + 元组"
                "目标的作用域/全局扫描；divmod/isinstance/type 与 master R57 实现并存，分派以 master 优先）",
                "R58 covexcept: 富异常语义（raise from/__cause__/e.args/type(e).__name__/富异常类/多参 raise 余项）+ 5 canonical 用例；lower 尾段跨段挪移（行限）",
-                "182a0ee4250e194f"),
+               "R59 T-COV B08: 新增 lower_gen.py 段（module 级生成器 def 的 yield 状态机/"
+               "生成器堆帧/for-gen 生成器迭代分支：lower_yield+emit_yield、"
+               "compile_suspendable_function(frame_kind=0) 复刻；与协程同占双函数槽，"
+               "fn_gen 区分种类）+ for-gen retype/所有权口径修复 + gen.yield 终止指令 + "
+               "infer_stmt/infer_module_globals 的 for-gen 循环变量元素类型 + "
+               "yield 值 await/嵌套 yield/同块 return 死代码的 fail-closed 判定 + "
+               "body 降级后帧槽二次校验",
+                "c6f4be72a910721f"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -172,7 +179,9 @@ POST_SPLIT_EDITS = {
             "pa_float_fromhex/pa_bytes_fromhex rt 注册、bytes 字面量不参与 cmp_strconst 立即数"
             "特化、内联元组快路径在存活堆索引模式下走 pa_tuple_inline_finish 补登记",
             "R58 covexcept: pa_exc_value_args/cause/type_name、pa_raise_instance/pa_exc_accept_instance、pa_exc_value_new_args rt 注册；unknown-index registry 判据；asm 尾段挪移（行限）",
-             "b331ae94c1ff781b"),
+            "R59 T-COV B08: asm_emit.block_terminated 增补 gen.yield（resume 挂起终止指令，"
+            "与 gen.await/gen.rethrow/gen.done 同口径）",
+             "a0b9efbe3038c396"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

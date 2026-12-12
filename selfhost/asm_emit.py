@@ -72,8 +72,10 @@ def block_terminated(b: Block) -> int:
     if last.op == "jump" or last.op == "branch" or last.op == "return":
         return 1
     # R57 T-COV async：gen.await/gen.rethrow/gen.done 是 resume 函数的终止指令
-    # （stage0 impl.cpp 的 is_terminator 同口径）。
+    # （stage0 impl.cpp 的 is_terminator 同口径）；R59 T-COV B08：gen.yield 同。
     if last.op == "gen.await" or last.op == "gen.rethrow" or last.op == "gen.done":
+        return 1
+    if last.op == "gen.yield":
         return 1
     if last.op == "call.rt" and is_noreturn_rtname(last.rt) == 1:
         return 1
@@ -1182,5 +1184,4 @@ def gen_index_get(st: EmitState, f: Func, ins: Inst) -> None:
     d: str = dst_mop(f, st, ins.dst)
     if d != "%rax":
         emit2(st, "movq", "%rax", d)
-
 

@@ -700,6 +700,16 @@ def infer_validate(m: IrMod) -> None:
             k += 1
         if m.fn_rets[fi] == "":
             unsup("cannot infer return type of " + nm)
+        # R59 T-COV B08：生成器函数 fn_rets 是 generator[元素类型]（与协程同占
+        # 双函数槽，fn_async 也置 1；先按 fn_gen 分流校验）。
+        if fi < len(m.fn_gen) and m.fn_gen[fi] == 1:
+            gie: str = gen_decl_elem_ty(m.fn_rets[fi])
+            if gie == "":
+                gen_unsup("generator element type")
+            if sup_ty_final(gie) == 0:
+                gen_unsup("generator element type " + gie)
+            fi += 1
+            continue
         # R57 T-COV async：协程函数的 fn_rets 是 coroutine[元素类型]；校验元素
         # 类型面（fail-closed 文本沿用 async function 归桶）。
         if fi < len(m.fn_async) and m.fn_async[fi] == 1:
