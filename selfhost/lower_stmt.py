@@ -442,7 +442,12 @@ def gen_assign_to(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> No
             f.slot_ty[s] = vty
             ty2 = vty
             upgraded = 1
+            # R68 M4：stage0 impl_slots.cpp store_slot 的升级分支置 slot_unknown
+            #（「该槽曾经是 unknown」历史位；帧记录 scan 清单用，IR 文本不变）。
+            f.slot_unknown[s] = 1
         if ty2 == "unknown":
+            # R68 M4：stage0 store_slot 的 unknown 槽分支同样置 slot_unknown。
+            f.slot_unknown[s] = 1
             # R52 cover1：stage0 store_slot 的 unknown 槽分支（impl_slots.cpp）：
             # 槽持有一份引用（fresh 堆值 take；unknown 源 rc_inc_unknown；堆源
             # rc_inc；标量源不 retain），覆盖旧值前按注册表释放。

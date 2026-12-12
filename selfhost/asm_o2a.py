@@ -98,6 +98,161 @@ def inl_ext_owned(fi: int) -> list[int]:
         i += 1
     return out
 
+
+def inl_ext_unk(fi: int) -> list[int]:
+    out: list[int] = []
+    if fi < 0 or fi >= len(INL_EXT_UNK):
+        return out
+    i: int = 0
+    while i < len(INL_EXT_UNK[fi]):
+        out.append(INL_EXT_UNK[fi][i])
+        i += 1
+    return out
+
+
+# ── R68 M4：帧记录 scan 清单 / 临时区扫描位图的进程内元数据交接 ──────────────
+# stage0 build_frame_scan_info 用 fn.slot_unknown（scan 清单）与 fn.vreg_ty
+# （maybe_pointer → scan_mask）两个 IR dump 不可见的进程状态。lower 侧由
+# lower_meta_pools_fill 交出基础槽/基础 vreg 的位（见 lower_base_a）；inline 追加
+# 的 vreg 按 C++ inline.cpp inline_at「拷贝 callee.vreg_ty」的口径逐 vreg 登记
+#（稀疏对，vreg 号绝对编号，-O0 零调用）。
+INL_VMP_V: list[list[int]] = []
+INL_VMP_F: list[list[int]] = []
+
+
+def inl_vmp_reset(nf: int) -> None:
+    while len(INL_VMP_V) > 0:
+        INL_VMP_V.pop()
+    while len(INL_VMP_F) > 0:
+        INL_VMP_F.pop()
+    i: int = 0
+    while i < nf:
+        INL_VMP_V.append([])
+        INL_VMP_F.append([])
+        i += 1
+
+
+def inl_vmp_add(fi: int, v: int, fl: int) -> None:
+    INL_VMP_V[fi].append(v)
+    INL_VMP_F[fi].append(fl)
+
+
+def inl_vmp_callee_flag(fi: int, v: int) -> int:
+    # C++ inline_at 拷贝的 callee.vreg_ty[v] 的 maybe-pointer 位：基础 vreg 取
+    # lower 交出的池；inline 期追加的 vreg 取本表（晚于池的绝对编号）。
+    if fi < 0 or fi >= len(INL_VMP_V):
+        return lower_vreg_mp_flag(fi, v)
+    i: int = 0
+    while i < len(INL_VMP_V[fi]):
+        if INL_VMP_V[fi][i] == v:
+            return INL_VMP_F[fi][i]
+        i += 1
+    return lower_vreg_mp_flag(fi, v)
+
+
+def o2_frame_unknown_overrides(f: Func) -> list[int]:
+    # -O2 帧记录 scan 清单的精确 slot_unknown 池（-O0 返回空 → 文本启发式，契约不变）。
+    out: list[int] = []
+    if ASM_OPT2[0] != 1 or f is None:
+        return out
+    ov: list[int] = lower_slot_unknown_flags(f.idx)
+    n: int = len(ov)
+    if n > f.n_named:
+        n = f.n_named
+    i: int = 0
+    while i < n:
+        out.append(ov[i])
+        i += 1
+    eo: list[int] = inl_ext_unk(f.idx)
+    i = 0
+    while i < len(eo):
+        out.append(eo[i])
+        i += 1
+    return out
+
+
+def inl_unk_fix(fi: int, unk: list[int]) -> None:
+    # R68 M4：inline 的 callee.slot_unknown 取 lower 交出的精确池（stage0
+    # inline_at 把 callee.slot_unknown 随槽拷进调用方；文本启发式看不出
+    # 「曾 unknown 后升级」的历史位）。只覆盖 lower 期基础槽前缀。
+    ov: list[int] = lower_slot_unknown_flags(fi)
+    i: int = 0
+    while i < len(ov) and i < len(unk):
+        unk[i] = ov[i]
+        i += 1
+
+
+def o2_base_frame_entries(f: Func, base_owned: list[int],
+                          base_unk: list[int]) -> list[list[int]]:
+    # stage0 backend/block.cpp build_frame_scan_info 基础槽段逐条复刻：
+    #   owned = slot_owned && (堆类型 || unknown 类型)
+    #   owned_unknown = unknown 类型 || slot_unknown
+    #   scan = !owned && (slot_unknown || unknown 类型)
+    # 返回 [owned_flags, owned_unknown_flags, scan_flags]（按槽号索引）。
+    nb: int = len(base_owned)
+    own: list[int] = zero_list(nb)
+    ou: list[int] = zero_list(nb)
+    sc: list[int] = zero_list(nb)
+    nk: int = len(base_unk)
+    s: int = 0
+    while s < nb:
+        cls: int = -1
+        if s < len(f.slot_ty):
+            cls = ty_class(f.slot_ty[s])
+        uf: int = 0
+        if s < nk and base_unk[s] == 1:
+            uf = 1
+        if base_owned[s] == 1 and (cls == 1 or cls == 2):
+            own[s] = 1
+            if cls == 2 or uf == 1:
+                ou[s] = 1
+        elif uf == 1 or cls == 2:
+            sc[s] = 1
+        s += 1
+    res: list[list[int]] = []
+    res.append(own)
+    res.append(ou)
+    res.append(sc)
+    return res
+
+
+def o2_mask_set(f: Func, mask: list[int], v: int, nbits: int) -> int:
+    if v < 0 or v >= len(f.vreg_slot):
+        return nbits
+    slot: int = f.vreg_slot[v]
+    if slot < 0 or slot >= f.n_vreg_slots:
+        return nbits
+    idx: int = slot >> 6
+    bit: int = 1 << (slot & 63)
+    if (mask[idx] & bit) == 0:
+        mask[idx] = mask[idx] | bit
+        return nbits + 1
+    return nbits
+
+
+def o2_scan_mask_mp(f: Func, mask: list[int], nbits: int) -> int:
+    # -O2 临时区扫描位图：补 lower 交出的基础 vreg maybe-pointer 位（含定义指令
+    # 已被删掉的幽灵 vreg）与 inline 追加 vreg 的位（IR 文本不可见）。-O0 零调用。
+    if ASM_OPT2[0] != 1:
+        return nbits
+    flags: list[int] = lower_vreg_mp_flags(f.idx)
+    n: int = len(flags)
+    if n > f.nv:
+        n = f.nv
+    v: int = 0
+    while v < n:
+        if flags[v] == 1:
+            nbits = o2_mask_set(f, mask, v, nbits)
+        v += 1
+    if f.idx >= 0 and f.idx < len(INL_VMP_V):
+        i: int = 0
+        while i < len(INL_VMP_V[f.idx]):
+            vv: int = INL_VMP_V[f.idx][i]
+            if INL_VMP_F[f.idx][i] == 1 and vv >= n and vv < f.nv:
+                nbits = o2_mask_set(f, mask, vv, nbits)
+            i += 1
+    return nbits
+
 # stage0 backend/core.h CMP 算子反条件表（CmpKind 顺序 Lt/Le/Gt/Ge/Eq/Ne，
 # 与 asm_emit_alu.py 的 CMP_JCC/CMP_JCC_U 同序）。
 CMP_JCC_INV: list[str] = ["jge", "jg", "jle", "jl", "jne", "je"]

@@ -1164,6 +1164,9 @@ def lower_module_ir(mod: Node, srcpath: str) -> str:
         i += 1
     # R63 M4 RA：采集每函数基础槽的 slot_owned 静态标记（见 lower_ir.lower_owned_pool_fill）。
     lower_owned_pool_fill(m)
+    # R68 M4：采集每函数基础槽 slot_unknown 与基础 vreg maybe-pointer 历史位
+    #（帧记录 scan 清单 / 临时区扫描位图的 stage0 进程内元数据，见 lower_base_a）。
+    lower_meta_pools_fill(m)
     return dump_ir(m)
 
 def lower_source_text(src: str, srcpath: str) -> str:

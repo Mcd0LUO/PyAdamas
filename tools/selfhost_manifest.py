@@ -28,7 +28,9 @@ GROUPS = collections.OrderedDict([
     ("desugar", ["desugar.py", "desugar_class.py"]),
     ("typecheck", ["typecheck.py", "tc_decl.py", "tc_stmt.py", "tc_expr.py", "tc_main.py"]),
     ("asm", ["asm_parse_meta.py", "asm_parse.py", "asm_sort.py", "asm_emit_fixed.py", "asm_analysis.py",
-             "asm_o2a.py", "asm_o2.py",
+            "asm_o2a.py", "asm_o2.py",
+             # R68 M4：asm_o2a 追加帧记录 scan 清单/temp 区扫描位图的进程内元数据
+             # 交接（lower slot_unknown 池 + vreg maybe-pointer 池；-O0 零调用）。
              # R64 M4 caller-saved 子轨：-O2 caller-saved 变量池（stage0 backend/regalloc_temp.cpp
              # 的 must-clean 破坏分析 + %r11 分配；PYADAMAS_RA_CALLER 门控，默认关）。
              "asm_o2_ra.py",
@@ -108,6 +110,9 @@ GROUPS = collections.OrderedDict([
               # R62 M2：stage0 lower/borrow.cpp 的只读借用槽细化移植（-O2 lowering
               # 后置精化；被 lower_mod2 的 finalize 段调用；顺序契约见文件头）。
               "lower_borrow.py",
+              # R68 M4：lower_base_a 追加 lower_meta_pools_fill（每函数 slot_unknown
+              # 历史位 + 基础 vreg maybe-pointer 位池；IR 文本不变，-O0 产物不变），
+              # lower_mod2 尾调；lower_stmt 的 store_slot 补 stage0 slot_unknown 置位。
               # R62 T-COV B05：bytes 字面量非 ASCII 原始字节（IR 池 pub/quote 口径）、
               # for 文件对象迭代、pathlib 元素迭代/变长 tuple、f-string 的 Path/容器
               # 格式化转换。依赖 lower_for_cls/lower_stmt/lower_mod2/lower_async2 的
