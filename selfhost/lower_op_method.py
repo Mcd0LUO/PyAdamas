@@ -278,6 +278,21 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
             kd12: int = e_const_int(m, f, own_kind_of(ety14))
             e_call_rt_void(m, f, "pa_list_insert", [recv12, idx12, vv12, kd12])
             return e_const_none(m, f)
+    # R55 cover2：list.clear() / dict.clear()（stage0 method_containers.cpp）：
+    # list → pa_list_set_len(recv, 0)；dict → pa_dict_clear(recv)。
+    if attr == "clear":
+        bt0: str = expr_type(m, env, fn0.kids[0])
+        if ty_is_list_ty(bt0) == 1:
+            m_arity(attr, args, 0, 0)
+            recv13: int = gen_expr(m, f, env, fn0.kids[0])
+            z13: int = e_const_int(m, f, 0)
+            e_call_rt_void(m, f, "pa_list_set_len", [recv13, z13])
+            return e_const_none(m, f)
+        if ty_is_dict_ty(bt0) == 1:
+            m_arity(attr, args, 0, 0)
+            recv14: int = gen_expr(m, f, env, fn0.kids[0])
+            e_call_rt_void(m, f, "pa_dict_clear", [recv14])
+            return e_const_none(m, f)
     unsup("method call ." + attr)
     return 0
 

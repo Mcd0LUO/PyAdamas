@@ -622,9 +622,11 @@ def gen_while(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     rc_cleanup(m, f, loop_mark[0])
     f.loops_end.append(end)
     f.loops_cont.append(cond)
+    f.loops_ck.append(len(f.ck_kind))
     gen_stmts(m, f, env, grp(n, "body:"))
     f.loops_end.pop()
     f.loops_cont.pop()
+    f.loops_ck.pop()
     if not fn_term(f):
         e_jump(m, f, cond)
     fn_switch(f, orelse)
@@ -765,9 +767,11 @@ def gen_for(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     gen_assign_to(m, f, env, tg, iv, IR_INT)
     f.loops_end.append(end)
     f.loops_cont.append(incr)
+    f.loops_ck.append(len(f.ck_kind))
     gen_stmts(m, f, env, grp(n, "body:"))
     f.loops_end.pop()
     f.loops_cont.pop()
+    f.loops_ck.pop()
     if not fn_term(f):
         e_jump(m, f, incr)
     fn_switch(f, incr)

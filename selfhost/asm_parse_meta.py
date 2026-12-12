@@ -174,9 +174,14 @@ class Module:
         self.cls_quals: list[str] = []
         self.cls_ids: list[int] = []
         self.cls_own: list[list[int]] = []
+        # R55 cover2：单继承的 MRO 链（self + 基类链；扁平类 = [self]）。
+        self.cls_mro: list[list[int]] = []
         self.cls_named: list[int] = []
         self.ns_names: list[list[str]] = []
         self.ns_slots: list[list[int]] = []
+        # R55 cover2：named 槽的 flags（bit0 float 形参 / bit1 float 返回 /
+        # bit5 不可动态调用）与逐形参 float 掩码（dyn 包装器解盒用）。
+        self.ns_flags: list[list[int]] = []
         self.ns_min: list[list[int]] = []
         self.ns_max: list[list[int]] = []
         self.nf_names: list[list[str]] = []

@@ -91,9 +91,11 @@ def gen_for_dict(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, iter_n: Node) -
         env.set(head_args(tg.head), kty)
     f.loops_end.append(end)
     f.loops_cont.append(incr)
+    f.loops_ck.append(len(f.ck_kind))
     gen_stmts(m, f, env, grp(n, "body:"))
     f.loops_end.pop()
     f.loops_cont.pop()
+    f.loops_ck.pop()
     if not fn_term(f):
         e_jump(m, f, incr)
     fn_switch(f, incr)
@@ -198,13 +200,63 @@ def emit_cleanup_exits(m: IrMod, f: IrFn, env: Env, down_to: int) -> None:
             f.ck_slot = saved_s
             f.ck_body = saved_b
         elif k == "zc":
-            if len(f.ck_body[i]) > 0:
-                # stage0 把 finalbody 挪到函数末尾的独立块（fin.early）再跑；
-                # 块重排未建模 → fail-closed，绝不发错 IR。
-                unsup("early exit through finally")
             e_call_rt_void(m, f, "pa_eh_leave", [])
             mv: int = e_load_slot(m, f, f.ck_slot[i], IR_INT)
             rc_cleanup(m, f, mv)
+            if len(f.ck_body[i]) > 0:
+                # stage0 零开销 finally 早退：先 EhLeave + 水位清理，再把
+                # finalbody 放进独立块 fin.early（函数末尾重排，见
+                # ir_relocate_early_fin），之后 caller 在 fin.early 里接着发
+                # return/raise。
+                body3: list[Node] = f.ck_body[i]
+                saved_k: list[str] = f.ck_kind
+                saved_s: list[int] = f.ck_slot
+                saved_b: list[list[Node]] = f.ck_body
+                saved_m: list[int] = f.ck_mgr
+                saved_e: list[int] = f.ck_exit
+                saved_r: list[str] = f.ck_ret
+                saved_n: list[int] = f.ck_nargs
+                saved_z: int = f.zc_depth
+                f.ck_kind = []
+                f.ck_slot = []
+                f.ck_body = []
+                f.ck_mgr = []
+                f.ck_exit = []
+                f.ck_ret = []
+                f.ck_nargs = []
+                jj: int = 0
+                while jj < i:
+                    f.ck_kind.append(saved_k[jj])
+                    f.ck_slot.append(saved_s[jj])
+                    f.ck_body.append(saved_b[jj])
+                    f.ck_mgr.append(saved_m[jj])
+                    f.ck_exit.append(saved_e[jj])
+                    f.ck_ret.append(saved_r[jj])
+                    f.ck_nargs.append(saved_n[jj])
+                    jj += 1
+                f.zc_depth = 0
+                if not fn_term(f):
+                    fin: int = fn_new_block(f, "fin.early")
+                    f.early_fin_blocks.append(fin)
+                    e_jump(m, f, fin)
+                    fn_switch(f, fin)
+                    j = 0
+                    while j < len(body3):
+                        gen_stmt(m, f, env, body3[j])
+                        j += 1
+                else:
+                    j = 0
+                    while j < len(body3):
+                        gen_stmt(m, f, env, body3[j])
+                        j += 1
+                f.zc_depth = saved_z
+                f.ck_kind = saved_k
+                f.ck_slot = saved_s
+                f.ck_body = saved_b
+                f.ck_mgr = saved_m
+                f.ck_exit = saved_e
+                f.ck_ret = saved_r
+                f.ck_nargs = saved_n
         elif k == "handler":
             # stage0 emit_cleanup_exits 的 Handler 项：早退（return/break/continue
             # 穿出老 setjmp 保护区）先 HandlerDiscard（不 leave，异常路径由 land
@@ -235,7 +287,11 @@ def exc_match_one(m: IrMod, f: IrFn, e: Node) -> int:
         unsup("except requires a built-in exception name")
     nm: str = head_args(e.head)
     if is_exc_name(nm) == 0:
-        unsup("except of non-builtin exception " + nm)
+        # R55 cover2：平自定义异常类按类名匹配（运行期 pa_exc_register 登记了
+        # 父子名，pa_exc_matches 走名字链）。
+        cix: int = cls_find(nm)
+        if cix < 0 or CLASSES[cix].is_exc == 0:
+            unsup("except of non-builtin exception " + nm)
     s: int = e_const_str(m, f, intern_str(m, nm))
     return e_call_rt(m, f, "pa_exc_matches", IR_BOOL, [s])
 

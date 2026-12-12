@@ -8,7 +8,7 @@ def gen_construct(m: IrMod, f: IrFn, env: Env, ci: Cls, n: Node) -> int:
         unsup("constructor keyword argument")
     obj: int = e_obj_new(m, f, ci)  # stage0：先 obj.new，再求实参
     if ci.init_slot >= 0:
-        mi: int = cls_method_find(ci, "__init__")
+        mi: int = cls_lk_find(ci, "__init__")
         args: list[Node] = maybe_grp(n, "args:")
         if len(args) != len(ci.init_ptys):
             unsup("constructor argument count mismatch: " + ci.name)
@@ -33,9 +33,9 @@ def gen_construct(m: IrMod, f: IrFn, env: Env, ci: Cls, n: Node) -> int:
             argv.append(av4)
             i += 1
         if ci.init_fidx >= 0:
-            e_call_direct(m, f, ci.init_fidx, ci.method_rets[mi], argv)
+            e_call_direct(m, f, ci.init_fidx, ci.lk_rets[mi], argv)
         else:
-            e_vcall(m, f, ci.init_slot, ci.method_rets[mi], argv)
+            e_vcall(m, f, ci.init_slot, ci.lk_rets[mi], argv)
     return obj
 
 
@@ -43,10 +43,10 @@ def gen_cls_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
                         ci: Cls, attr: str) -> int:
     if call_has_keywords(n) == 1:
         unsup("class method keyword argument")
-    mi: int = cls_method_find(ci, attr)
+    mi: int = cls_lk_find(ci, attr)
     if mi < 0:
         unsup("class " + ci.name + " has no method " + attr)
-    want: list[str] = ci.method_ptys[mi]
+    want: list[str] = ci.lk_ptys[mi]
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) != len(want) - 1:
         unsup("method argument count mismatch: " + ci.name + "." + attr)
@@ -72,11 +72,18 @@ def gen_cls_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
                 unsup("method argument type mismatch: " + attr)
         argv.append(av)
         i += 1
-    rty: str = ci.method_rets[mi]
-    if ci.method_fidx[mi] >= 0:
-        res: int = e_call_direct(m, f, ci.method_fidx[mi], rty, argv)
+    rty: str = ci.lk_rets[mi]
+    slot: int = ci.lk_slots[mi]
+    fidx: int = -1
+    # stage0 method.cpp：接收者静态类「本模块没有子类」（sealed）时，vtable 槽在
+    # 编译期已解析成具体实现 → call.direct；否则 vcall（槽可能被子类覆盖）。
+    if cls_sealed(ci) == 1 and slot >= 0 and slot < len(ci.vtable):
+        fidx = ci.vtable[slot]
+    res: int = -1
+    if fidx >= 0:
+        res = e_call_direct(m, f, fidx, rty, argv)
     else:
-        res = e_vcall(m, f, ci.method_slots[mi], rty, argv)
+        res = e_vcall(m, f, slot, rty, argv)
     if is_heap(rty):
         rc_temp_push(m, f, res)
     return res
@@ -847,7 +854,23 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         argvs[i] = coerce(m, f, argvs[i], atys[i], want[i])
         i += 1
     rtyv: str = m.fn_rets[fi - 1]
-    res: int = e_call_direct(m, f, m.fn_expected[fi - 1], rtyv, argvs)
+    # stage0 的 devirt pass（opt/devirt.cpp）只把「实参 ABI 类型与形参逐个相同」
+    # 的 Call 改成 CallDirect；bool→int、Sub→Base、list[unknown]→list[T] 这类
+    # 无指令 coerce 会保留间接调用形态（IR 逐字节判据要求同形）。
+    abi_same: int = 1
+    i = 0
+    while i < len(args):
+        ft: str = atys[i]
+        tt: str = want[i]
+        if ft != tt:
+            if not (ft == IR_INT and tt == IR_FLOAT):
+                abi_same = 0
+        i += 1
+    res: int = 0
+    if abi_same == 1:
+        res = e_call_direct(m, f, m.fn_expected[fi - 1], rtyv, argvs)
+    else:
+        res = e_call_ind(m, f, callee, rtyv, argvs)
     if is_heap(rtyv):
         # 调用的堆返回值带一份临时栈引用（语句边界 cleanup 兜底）。
         rc_temp_push(m, f, res)

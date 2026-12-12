@@ -1053,8 +1053,10 @@ def compile_canonical(srcpath: str, outpath: str, stats: bool) -> int:
         if CLASSES[ci0].name != s.cls_names[ci0]:
             raise ValueError("canonical: class order mismatch: " +
                              s.cls_names[ci0] + " vs " + CLASSES[ci0].name)
-        s.cls_fields[ci0] = CLASSES[ci0].fields
-        s.cls_field_tys[ci0] = CLASSES[ci0].field_tys
+        # R55 cover2：asm 类元数据的字段名表只列**本类自有**字段（继承前缀的
+        # 名字/偏移由运行期按 MRO 走基类元数据）；布局偏移仍按含前缀的下标算。
+        s.cls_fields[ci0] = CLASSES[ci0].own_fields
+        s.cls_field_tys[ci0] = CLASSES[ci0].own_field_tys
         s.cls_methods[ci0] = CLASSES[ci0].methods
         ci0 += 1
     m.srcpath = srcpath

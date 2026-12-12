@@ -3,6 +3,121 @@
 # 顺序契约：lower_stmt.py → lower_stmt2.py → lower_mod.py → lower_mod2.py（显式文件列表按序 cat，禁止 glob）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+def ir_int_at(s: str, i: int) -> int:
+    v: int = 0
+    while i < len(s):
+        c: str = s[i]
+        if c < "0" or c > "9":
+            break
+        v = v * 10 + (ord(c) - 48)
+        i += 1
+    return v
+
+
+def ir_blk_term(b: BBlk) -> int:
+    if len(b.insts) == 0:
+        return 0
+    last: Rec = b.insts[len(b.insts) - 1]
+    if last.op == "jump" or last.op == "branch" or last.op == "return":
+        return 1
+    if last.op == "call.rt" and is_noreturn_rt(last.text) == 1:
+        return 1
+    return 0
+
+
+def ir_remap_bb_text(text: str, to_new: list[int]) -> str:
+    # IR 文本里的块下标（jump bbN / branch %v, bbA, bbB）按新块序重编。
+    if text[0:7] == "jump bb":
+        old: int = ir_int_at(text, 7)
+        if old + 1 <= len(to_new):
+            return "jump bb" + str(to_new[old])
+        return text
+    if text[0:7] == "branch ":
+        p1: int = text.find(", bb")
+        if p1 < 0:
+            return text
+        b1: int = ir_int_at(text, p1 + 4)
+        p2: int = text.find(", bb", p1 + 2)
+        if p2 < 0:
+            return text
+        b2: int = ir_int_at(text, p2 + 4)
+        return (text[0:p1] + ", bb" + str(to_new[b1]) + ", bb" +
+                str(to_new[b2]))
+    return text
+
+
+def ir_relocate_early_fin(f: IrFn) -> None:
+    # stage0 lower.cpp relocate_early_fin_blocks：把 fin.early 块挪到函数末尾
+    # （所有 EH 区间之外），重编块下标；无终结符的旧块按原 fallthrough 补 jump。
+    moves: list[int] = f.early_fin_blocks
+    if len(moves) == 0:
+        return
+    n: int = len(f.blocks)
+    moved: list[int] = []
+    i: int = 0
+    while i < n:
+        moved.append(0)
+        i += 1
+    i = 0
+    while i < len(moves):
+        b: int = moves[i]
+        if b >= 0 and b < n:
+            moved[b] = 1
+        i += 1
+    order: list[int] = []
+    i = 0
+    while i < n:
+        if moved[i] == 0:
+            order.append(i)
+        i += 1
+    i = 0
+    while i < len(moves):
+        b = moves[i]
+        if b >= 0 and b < n:
+            order.append(b)
+        i += 1
+    if len(order) != n or len(order) == 0 or order[0] != 0:
+        while len(f.early_fin_blocks) > 0:
+            f.early_fin_blocks.pop()
+        return
+    to_new: list[int] = []
+    i = 0
+    while i < n:
+        to_new.append(-1)
+        i += 1
+    i = 0
+    while i < n:
+        to_new[order[i]] = i
+        i += 1
+    nb: list[BBlk] = []
+    i = 0
+    while i < n:
+        nb.append(f.blocks[order[i]])
+        i += 1
+    f.blocks = nb
+    i = 0
+    while i < n:
+        b2: BBlk = f.blocks[i]
+        j: int = 0
+        while j < len(b2.insts):
+            r2: Rec = b2.insts[j]
+            if r2.op == "jump" or r2.op == "branch":
+                r2.text = ir_remap_bb_text(r2.text, to_new)
+            j += 1
+        if ir_blk_term(b2) == 0:
+            oldi: int = order[i]
+            if oldi + 1 < n:
+                want: int = to_new[oldi + 1]
+                if want != i + 1:
+                    jr: Rec = Rec()
+                    jr.op = "jump"
+                    jr.text = "jump bb" + str(want)
+                    b2.insts.append(jr)
+        i += 1
+    while len(f.early_fin_blocks) > 0:
+        f.early_fin_blocks.pop()
+
+
 def gen_raise(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     kids: list[Node] = n.kids
     # handler 体里登记的内联 finally 体：显式/裸 raise 前都要先跑一遍
@@ -30,6 +145,14 @@ def gen_raise(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             if is_exc_name(cname) == 1:
                 gen_raise_ctor(m, f, env, exc, cname)
                 return
+            cix: int = cls_find(cname)
+            if cix >= 0:
+                if CLASSES[cix].is_exc == 1:
+                    # R55 cover2：平自定义异常类按名抛出（stage0 exc_raise.cpp
+                    # 的模块异常类分支：msg 先求值，再发 type 常量）。
+                    gen_raise_exc_mod(m, f, env, exc, cname)
+                    return
+                unsup("raise of non-exception class " + cname)
         if len(fk) == 1:
             # R48：raise queue.Full("msg") —— 模块扁平异常按异常名 + 消息抛
             #（stage0 exc_raise.cpp：msg 先求值，type 后发，pa_[eh_]raise(type,msg)）。

@@ -103,9 +103,11 @@ def gen_for_seq_iter(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, it: int,
         env.set(head_args(tg.head), ety)
     f.loops_end.append(end)
     f.loops_cont.append(incr)
+    f.loops_ck.append(len(f.ck_kind))
     gen_stmts(m, f, env, grp(n, "body:"))
     f.loops_end.pop()
     f.loops_cont.pop()
+    f.loops_ck.pop()
     if not fn_term(f):
         e_jump(m, f, incr)
     if kind == 0:
@@ -196,9 +198,11 @@ def gen_for_gen(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, seq: int,
         env.set(head_args(tg.head), et)
     f.loops_end.append(end)
     f.loops_cont.append(cond)
+    f.loops_ck.append(len(f.ck_kind))
     gen_stmts(m, f, env, grp(n, "body:"))
     f.loops_end.pop()
     f.loops_cont.pop()
+    f.loops_ck.pop()
     if not fn_term(f):
         e_jump(m, f, cond)
     fn_switch(f, orelse)
@@ -418,4 +422,3 @@ def pymod_ann_const(h: str, mod: str) -> str:
             return nm
         i += 1
     return "unknown"
-

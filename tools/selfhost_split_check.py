@@ -51,7 +51,7 @@ GROUPS = [
     ("lower", "72e5bb81", "lower.py",
      ["lower_base.py", "lower_expr.py", "lower_stmt.py"],
      [
-      "lower_base.py", "lower_ir.py", "lower_decl.py", "lower_import.py", "lower_native.py", "lower_pymod.py", "lower_pymodcls.py", "lower_expr.py", "lower_op.py", "lower_print.py", "lower_op_method.py", "lower_call.py", "lower_fill.py", "lower_stmt.py", "lower_raise.py", "lower_stmt2.py", "lower_for_cls.py", "lower_with.py", "lower_mod.py", "lower_mod2.py"]),
+      "lower_base.py", "lower_ir.py", "lower_decl.py", "lower_import.py", "lower_native.py", "lower_pymod.py", "lower_pymodcls.py", "lower_expr.py", "lower_expr2.py", "lower_op.py", "lower_print.py", "lower_op_method.py", "lower_call.py", "lower_fill.py", "lower_stmt.py", "lower_raise.py", "lower_stmt2.py", "lower_for_cls.py", "lower_with.py", "lower_mod.py", "lower_mod2.py"]),
     ("pa_compiler", "72e5bb81", "pa_compiler.py", None,
      ["pc_base.py", "pc_native.py", "pa_compiler.py"]),
 ]
@@ -68,7 +68,8 @@ POST_SPLIT_EDITS = {
                      "（docs/arch/101-r47-bce.md）；R49 ilv: --opt=ilv 门控；"
                      "R49 modclass3: canonical 注册模块类名进 CLASS_TYPE_NAMES（asm 帧记录/槽按堆对象分类）；"
                      "R50 inline: --opt=inline 门控（docs/arch/103-r50-inline.md）",
-                     "cee1a806cc649b75"),
+                     "cee1a806cc649b75；R55 cover2: asm 类元数据自有字段口径（CLASSES.own_fields）",
+                     "ad38effc15204bfa"),
     # R45 gateway：lower 组新增 lower_native.py 段（native 模块成员表 + import/
     # from-import 降级），并接入 lower_mod/lower_expr/lower_call。
     # R46 pymod：lower 组新增 lower_pymod.py 段（纯 Python stdlib 源模块编译管线：
@@ -92,7 +93,10 @@ POST_SPLIT_EDITS = {
                "R52 cover1: 新增 lower_for_cls.py 段（for 迭代续接：类 __iter__ 返回 generator/list/str/bytes/tuple/unknown；"
                "unknown 可迭代 AnyIterList；list(类生成器) 物化；类 __getitem__/__setitem__ 下标；"
                "unknown 槽 slot_owned 出口释放；模块接口前向引用字符串注解/跨模块类名/常量名默认值）",
-               "ebf92561f692ea00"),
+               "R55 cover2: 单继承（字段拼接/方法覆盖/vtable 继承/sealed 直调）+ 平自定义异常类"
+               "（pa_exc_register/按名 raise/except 匹配）+ 零开销 finally 早退（fin.early 重排）"
+               "+ break/continue 穿保护区的 cleanup；新增 lower_expr2.py 段（lower_expr.py 超行限切尾）",
+               "4c496eb129ae6199"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -115,7 +119,9 @@ POST_SPLIT_EDITS = {
             "tag 助手函数归入 asm_sort.py 段（保持每段 <=1200 行）；"
             "R52 cover1: pa_gen_next_opt/pa_any_iter_list 普通 ABI 调用注册；"
             "NO_RA=1 频次路径下 unknown 槽参与提升（stage0 同口径）",
-            "7b67d8ad330c345e"),
+            "R55 cover2: 类继承 MRO 链发射/自有字段名表偏移基/named 槽 flags 与 float dyn 入口包装器"
+            "（pa_any_to_f64/pa_any_from_f64）/pa_exc_register rt 注册",
+            "03710b2611c4d287"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环
@@ -251,7 +257,8 @@ def main():
         exact = rebuilt == expected
         same = exact
         override = POST_SPLIT_EDITS.get(group)
-        if not same and override is not None and sha256(rebuilt)[:16] == override[1]:
+        # 白名单值 = (原因, sha256[:16])；原因允许按 R55 追加多段描述字符串。
+        if not same and override is not None and sha256(rebuilt)[:16] == override[-1]:
             # split 之后登记过的合法代表性改动：仍要求「当前内容指纹 == 登记值」，
             # 任何新的改动都会重新变成 MISMATCH（强制同步白名单）。
             same = True

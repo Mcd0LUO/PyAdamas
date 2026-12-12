@@ -23,7 +23,10 @@ def precompute_funcs(m: IrMod, body: list[Node]) -> None:
             ci: int = cls_find(head_args(st.head))
             if ci < 0:
                 unsup("class not prescanned: " + head_args(st.head))
-            fn_count += len(CLASSES[ci].methods) + 1
+            # R55 cover2：平自定义异常类不生成方法/ctor 包装（stage0 早退分支），
+            # 函数下标不占位；普通类 = 自有方法 + ctor 包装（继承方法不重编）。
+            if CLASSES[ci].is_exc == 0:
+                fn_count += len(CLASSES[ci].methods) + 1
         elif st.kind == "FUNCDEF":
             nm: str = head_args(st.head)
             names: list[str] = arg_pos_params(st)
@@ -87,6 +90,23 @@ def cls_node_used_list(ns: list[Node], cname: str) -> int:
     while i < len(ns):
         if cls_node_used(ns[i], cname) == 1:
             return 1
+        i += 1
+    return 0
+
+
+def cls_used_as_base(ns: list[Node], cname: str) -> int:
+    # R55 cover2：作为别的类的基类出现 = stage0 侧「类对象/方法都被降级」的
+    # 使用形态（即便本类从没被构造）。只扫模块级 class 行的 bases。
+    i: int = 0
+    while i < len(ns):
+        st: Node = ns[i]
+        if st.kind == "CLASSDEF":
+            k: int = 0
+            while k < len(st.kids):
+                b: Node = st.kids[k]
+                if b.kind == "LEAF" and b.head == "Name(" + cname + ")":
+                    return 1
+                k += 1
         i += 1
     return 0
 

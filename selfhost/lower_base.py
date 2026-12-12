@@ -95,12 +95,43 @@ class Cls:
         self.imp_tys: list[str] = []
         self.imp_hint: list[int] = []
         self.imp_seq: list[int] = []
+        # R55 cover2：单继承与自定义异常类。
+        # base_cid = 单继承基类在 CLASSES 里的下标（-1 = 无基类）；
+        # is_exc = 自定义异常类（基类是内建异常名或另一个平异常类）；
+        # rich = 带自有字段/方法的异常类（stage0 is_rich_exception，本轮 fail-closed）；
+        # own_n = 本类自有方法数（methods[0:own_n] 都是自有方法）。
+        self.base_cid: int = -1
+        self.base_name: str = ""
+        self.is_exc: int = 0
+        self.rich: int = 0
+        self.exc_parent: str = ""
+        self.own_n: int = 0
+        # 自有显式字段数：隐式字段扫描前记录，布局定稿时用来剥掉已拼好的
+        # 基类显式前缀、换成定稿后的完整基类布局。
+        self.own_field_n: int = 0
+        # 隐式字段扫描前拼进来的基类显式字段数（布局定稿时一并剥掉）。
+        self.pre_field_n: int = 0
+        # 布局定稿后的自有字段（不含继承前缀；asm 类元数据的字段名表口径）。
+        self.own_fields: list[str] = []
+        self.own_field_tys: list[str] = []
+        # 继承后的方法查找表：base 的已解析项 + 本类覆盖项。lk_own 指向声明类
+        # methods 里的下标，lk_owner 是声明类在 CLASSES 里的下标（直接调用用）。
+        self.lk_names: list[str] = []
+        self.lk_slots: list[int] = []
+        self.lk_rets: list[str] = []
+        self.lk_ptys: list[list[str]] = []
+        self.lk_pnames: list[list[str]] = []
+        self.lk_own: list[int] = []
+        self.lk_owner: list[int] = []
 
 
 CLASSES: list[Cls] = []
 CLASS_TYS: list[str] = []
 SLOT_NAMES: list[str] = []
 SLOT_VALS: list[int] = []
+# 本模块里「没有任何子类」的类（stage0 sealed_classes_）：接收者静态类是它时
+# 方法调用在编译期解析成 vtable 槽里的具体实现（call.direct）。
+SEALED_CIDS: list[int] = []
 
 
 def cls_find(name: str) -> int:
@@ -142,11 +173,106 @@ def cls_method_find(ci: Cls, name: str) -> int:
     return -1
 
 
+def cls_lk_find(ci: Cls, name: str) -> int:
+    # 继承展开后的方法查找（自有 + 祖先；本类覆盖项已就位）。
+    i: int = 0
+    while i < len(ci.lk_names):
+        if ci.lk_names[i] == name:
+            return i
+        i += 1
+    return -1
+
+
+def cls_lk_ret(ci: Cls, name: str) -> str:
+    i: int = cls_lk_find(ci, name)
+    if i < 0:
+        return ""
+    return ci.lk_rets[i]
+
+
+def cls_lk_ptys(ci: Cls, name: str) -> list[str]:
+    i: int = cls_lk_find(ci, name)
+    if i < 0:
+        return []
+    return ci.lk_ptys[i]
+
+
+def cls_lk_pnames(ci: Cls, name: str) -> list[str]:
+    i: int = cls_lk_find(ci, name)
+    if i < 0:
+        return []
+    return ci.lk_pnames[i]
+
+
+def cls_lk_slot(ci: Cls, name: str) -> int:
+    i: int = cls_lk_find(ci, name)
+    if i < 0:
+        return -1
+    return ci.lk_slots[i]
+
+
+def cls_sealed(ci: Cls) -> int:
+    i: int = 0
+    while i < len(SEALED_CIDS):
+        if SEALED_CIDS[i] == ci.cid:
+            return 1
+        i += 1
+    return 0
+
+
+def cls_build_lk(ci: Cls) -> None:
+    # 继承展开的方法查找表（基类在 CLASSES 序里已展开完）。
+    if ci.base_cid >= 0:
+        b: Cls = CLASSES[ci.base_cid]
+        i: int = 0
+        while i < len(b.lk_names):
+            ci.lk_names.append(b.lk_names[i])
+            ci.lk_slots.append(b.lk_slots[i])
+            ci.lk_rets.append(b.lk_rets[i])
+            ps: list[str] = []
+            k: int = 0
+            while k < len(b.lk_ptys[i]):
+                ps.append(b.lk_ptys[i][k])
+                k += 1
+            ci.lk_ptys.append(ps)
+            ns: list[str] = []
+            k = 0
+            while k < len(b.lk_pnames[i]):
+                ns.append(b.lk_pnames[i][k])
+                k += 1
+            ci.lk_pnames.append(ns)
+            ci.lk_own.append(b.lk_own[i])
+            ci.lk_owner.append(b.lk_owner[i])
+            i += 1
+    j: int = 0
+    while j < ci.own_n:
+        nm: str = ci.methods[j]
+        pos: int = cls_lk_find(ci, nm)
+        if pos >= 0:
+            ci.lk_slots[pos] = ci.method_slots[j]
+            ci.lk_rets[pos] = ci.method_rets[j]
+            ci.lk_ptys[pos] = ci.method_ptys[j]
+            ci.lk_pnames[pos] = ci.method_pnames[j]
+            ci.lk_own[pos] = j
+            ci.lk_owner[pos] = ci.cid
+        else:
+            ci.lk_names.append(nm)
+            ci.lk_slots.append(ci.method_slots[j])
+            ci.lk_rets.append(ci.method_rets[j])
+            ci.lk_ptys.append(ci.method_ptys[j])
+            ci.lk_pnames.append(ci.method_pnames[j])
+            ci.lk_own.append(j)
+            ci.lk_owner.append(ci.cid)
+        j += 1
+
+
 def cls_clear() -> None:
     while len(CLASSES) > 0:
         CLASSES.pop()
     while len(CLASS_TYS) > 0:
         CLASS_TYS.pop()
+    while len(SEALED_CIDS) > 0:
+        SEALED_CIDS.pop()
     while len(SLOT_NAMES) > 0:
         SLOT_NAMES.pop()
     while len(SLOT_VALS) > 0:
@@ -458,6 +584,9 @@ class IrFn:
         self.vtypes: list[str] = []
         self.loops_end: list[int] = []
         self.loops_cont: list[int] = []
+        # R55 cover2：每个循环进入点的 cleanup 栈深度（break/continue 穿出
+        # 异常保护区时要 emit_cleanup_exits 到这一层）。
+        self.loops_ck: list[int] = []
         # RC 记账（复刻 stage0 lower 的语句水位/fresh_vregs）：
         # rc_pushes 是临时栈净 push 数（只有 move_fresh/take 减），决定 mark/
         # cleanup 指令是否真发；fresh 记录「刚产生、带临时栈引用」的堆 vreg。
@@ -490,6 +619,9 @@ class IrFn:
         self.ck_nargs: list[int] = []
         # 当前是否在零开销 try 保护区内：决定 raise 走 pa_eh_raise*（_Unwind 版）。
         self.zc_depth: int = 0
+        # R55 cover2：零开销 finally 早退路径的独立块（stage0 early_fin_blocks）：
+        # 函数体降级结束后整体挪到函数末尾（EH 区间之外），再重编块下标。
+        self.early_fin_blocks: list[int] = []
         # R50 legacy setjmp：函数里出现过 HandlerPush（老 try 路径/with）。
         # stage0 backend 在 -O0 只把它用于 regalloc 的 handler-hazard 判据
         # （保护区内写过的槽不提升到 callee-saved 寄存器）；IR dump 不含该
