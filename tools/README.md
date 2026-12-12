@@ -272,13 +272,17 @@ python3 tools/pa_speed_profile.py batch   --work /tmp/paspeed --corpus all --rou
 ## pc_irfast_check.py —— IR 文本快加载/源文本快扫的等价性静态校验（T-SPEED，R59）
 
 判据见 `docs/arch/127-r58-tspeed-batch.md` 的 IR 重解析热点与 `selfhost/pc_irfast.py` 头注释。
-不构建、不调 stage0，纯 Python：把 asm 组前两段 + `asm_analysis`（`f64_bits`）+ `pc_irfast` 按拼接
-顺序 exec 进同一命名空间，然后逐字段比对旧/新解析器。
+不构建、不调 stage0，纯 Python：按 `selfhost_manifest.py` 的 `COMPILER_GROUPS`（唯一拼接事实来源）把
+canonical 编译器整体 exec 进同一命名空间（R68 起；`--from-lower` 需要真实 lower），然后逐字段比对
+旧/新解析器。CPython 语义差异处补 `len_bytes`/`cast_*` 等价实现；lower 在 CPython 下拒绝的用例单列
+`CPY-DIFF`（`--strict-cpy` 判负），不静默通过。
 
 ```bash
 python3 tools/pc_irfast_check.py                                   # 合成 all-op 语料 + selfhost 全量源快扫
 python3 tools/pc_irfast_check.py --ir /tmp/paspeed/gen/L5_stats.s.ir --reps 3   # 真实 IR：逐字段 + 墙钟
 python3 tools/pc_irfast_check.py --src tests/selfhost/asm_cases/*.py           # 指定源文件快扫
+python3 tools/pc_irfast_check.py --from-lower    # R68：同源两路 Module 全字段比对（572 asm_cases + 20 tests/run）
+python3 tools/pc_irfast_check.py --from-lower --l5 /tmp/r68ih/amal/L5_full.py  # 追加 L5 拼合件
 ```
 
 - `--ir`：旧 `asm.parse_ir` vs `irf_load_module` 的 Module/Func/Block/Inst **全部字段**逐一相等（比对前把
@@ -289,6 +293,11 @@ python3 tools/pc_irfast_check.py --src tests/selfhost/asm_cases/*.py           #
 - 合成语料覆盖 `parse_inst` 的全部分派分支（含 gen.* / eh.* / index.set.unchecked / func.code / vcall /
   import.module / call / list.new / tuple.new / field.set 等 L5 IR 里低频形态）。
 
+## R68 路线 B 的 --from-lower（同一段落内）
+
+`--from-lower`：跑**真实 lower**（read_source→parse→desugar→lower_module_ir）拿进程内 `IrMod` 池，
+比对 `irf_from_lower(池)` 与 `irf_load_module(dump_ir 文本)` 的 Module 全字段（globals/strings/pubs/
+global_tys/type_tags/类表/params/slot_ty/blocks/Inst 13 字段）；逐例 fail-closed。
 ## ir_handoff_probe.py —— IR 内存交接可行性测量（T-SPEED，R67）
 
 口径/结论见 `docs/arch/156-r67-ir-handoff.md`。只读测量（不改 src/runtime/selfhost）：
@@ -299,6 +308,9 @@ dump/逐指令解析计时变体（插桩只作用于 `--work` 下生成的 L5 �
 python3 tools/pa_speed_profile.py build --work /tmp/paspeed-r67 --regen
 python3 tools/ir_handoff_probe.py l5     --work /tmp/paspeed-r67 --rounds 2 --dump
 python3 tools/ir_handoff_probe.py corpus --work /tmp/paspeed-r67 --reps 2
+# R68 交接 A/B（A0 文本路径+.ir / A1 交接+.ir / A2 交接+不落 .ir；同窗口 min 轮 + 产物 md5）
+python3 tools/ir_handoff_probe.py l5     --handoff --work /tmp/r68ih --rounds 2
+python3 tools/ir_handoff_probe.py corpus --handoff --work /tmp/r68ih --reps 2
 ```
 
 - `l5`：`canonical L5_full.py` 的 plain 墙钟与 10 相插桩分布（plain/prof 交错 N 轮取 min）；
