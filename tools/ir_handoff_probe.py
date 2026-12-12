@@ -22,6 +22,7 @@
 退出码：0 = 测量完成且产物一致；1 = 产物不一致/插桩锚点失配；2 = 环境/参数错误。
 """
 import argparse
+import glob
 import hashlib
 import json
 import os
@@ -32,6 +33,7 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TOOLS = os.path.join(ROOT, "tools")
+ASM_CASES = os.path.join(ROOT, "tests", "selfhost", "asm_cases")
 if TOOLS not in sys.path:
     sys.path.insert(0, TOOLS)
 import prodbin_pipeline as pp  # noqa: E402
@@ -506,19 +508,30 @@ def parse_args(argv):
         p.add_argument("--dump", action="store_true", help="l5：追加 dump/逐指令解析计时变体")
         p.add_argument("--dump-only", dest="dump_only", action="store_true",
                        help="l5：只用已有 l5_handoff.json 重测 dump 变体")
+        p.add_argument("--handoff", action="store_true",
+                       help="l5/corpus：R68 IR 内存交接 A/B（A0 文本路径 / A1 交接+.ir / "
+                            "A2 交接+.ir 不落盘；同窗口 min 轮 + 产物 md5 逐字节判据）")
     return ap.parse_args(argv)
 
 
 def main(argv):
     args = parse_args(argv)
+    rc = 0
     if args.cmd in ("l5", "all"):
-        if args.dump_only:
+        if args.handoff:
+            rc = cmd_l5_handoff(args)
+        elif args.dump_only:
             cmd_dump_only(args)
         else:
             cmd_l5(args)
     if args.cmd in ("corpus", "all"):
-        cmd_corpus(args)
-    return 0
+        if args.handoff:
+            r2 = cmd_corpus_handoff(args)
+            if r2 != 0:
+                rc = r2
+        else:
+            cmd_corpus(args)
+    return rc
 
 
 if __name__ == "__main__":
