@@ -489,10 +489,10 @@ def fmt_fn_for_ty(t: str) -> str:
 
 def gen_str_format(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
     # stage0 method_str.cpp lower_str_format 的最小建模：格式串必须是编译期
-    # 字面量；字段支持 {} 自动编号 / {0} 显式下标 / {{ }} 转义 / 静态说明符
-    # {:spec} / 转换 {!s}/{!r}（仅 str 值）。逐段 Fmt* → StrConcat，acc 从空串
-    # 起（与 stage0 的零运行期新代码口径一致）。关键字字段/属性下标字段/非
-    # 字面量格式串 fail-closed。
+    # 字面量；字段支持 {} 自动编号 / {0} 显式下标 / {name} 关键字 / {{ }} 转义 /
+    # 静态说明符 {:spec} / 转换 {!s}/{!r}。逐段 Fmt* → StrConcat，acc 从空串起
+    # （与 stage0 的零运行期新代码口径一致）。属性/下标字段与非字面量格式串
+    # fail-closed。
     base: Node = fn0.kids[0]
     if base.kind != "LEAF" or base.head[0:9] != "Constant(":
         unsup("str.format() non-literal format string")
@@ -503,7 +503,8 @@ def gen_str_format(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
     # stage0 的方法调用先求值接收者（str 字面量 → const_str → 字符串池），
     # .format 的接收者虽在编译期消耗掉，池序号仍按「接收者先于实参」登记。
     e_const_str(m, f, intern_str(m, pat))
-    # 编译期解析：piece 是 (field标志, 文本/下标, 说明符, 转换)。
+    # 编译期解析：piece = (字段种类 0 字面量/1 位置/2 关键字, 文本/名字, 下标,
+    # 说明符, 转换)。
     p_field: list[int] = []
     p_text: list[str] = []
     p_idx: list[int] = []
@@ -533,9 +534,16 @@ def gen_str_format(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
             while j < len(pat) and pat[j] >= "0" and pat[j] <= "9":
                 num += pat[j]
                 j += 1
-            if num == "":
-                if j < len(pat) and pat[j] != "}" and pat[j] != "!" and pat[j] != ":":
-                    unsup("str.format() keyword/attribute field")
+            kw_nm: str = ""
+            if num == "" and j < len(pat):
+                # 关键字字段 {name}（stage0 文法：标识符起始的字段名）。
+                if ((pat[j] >= "a" and pat[j] <= "z") or
+                        (pat[j] >= "A" and pat[j] <= "Z") or pat[j] == "_"):
+                    while j < len(pat) and ((pat[j] >= "a" and pat[j] <= "z") or
+                            (pat[j] >= "A" and pat[j] <= "Z") or
+                            (pat[j] >= "0" and pat[j] <= "9") or pat[j] == "_"):
+                        kw_nm += pat[j]
+                        j += 1
             conv: str = ""
             if j < len(pat) and pat[j] == "!":
                 if j + 1 >= len(pat):
@@ -552,27 +560,34 @@ def gen_str_format(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
                         unsup("str.format() nested format spec")
                     spec += pat[j]
                     j += 1
+            if j < len(pat) and (pat[j] == "." or pat[j] == "["):
+                unsup("str.format() attribute/index field")
             if j >= len(pat) or pat[j] != "}":
                 unsup("str.format() unmatched brace")
-            idx: int = -1
-            if num == "":
+            if kw_nm != "":
+                p_field.append(2)
+                p_text.append(kw_nm)
+                p_idx.append(-1)
+            elif num == "":
                 if used_manual == 1:
                     unsup("str.format() auto/manual field mix")
                 used_auto = 1
-                idx = auto_idx
+                p_field.append(1)
+                p_text.append("")
+                p_idx.append(auto_idx)
                 auto_idx += 1
             else:
                 if used_auto == 1:
                     unsup("str.format() auto/manual field mix")
                 used_manual = 1
-                idx = 0
+                idx: int = 0
                 k: int = 0
                 while k < len(num):
                     idx = idx * 10 + (ord(num[k]) - 48)
                     k += 1
-            p_field.append(1)
-            p_text.append("")
-            p_idx.append(idx)
+                p_field.append(1)
+                p_text.append("")
+                p_idx.append(idx)
             p_spec.append(spec)
             p_conv.append(conv)
             i = j + 1
@@ -591,14 +606,7 @@ def gen_str_format(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
         p_idx.append(-1)
         p_spec.append("")
         p_conv.append("")
-    # 关键字实参不建模（高频形态是位置字段）。
-    ig: int = 0
-    while ig < len(n.groups):
-        gl: str = n.groups[ig].label
-        if gl[0:8] == "keyword " and gl != "args:":
-            unsup("str.format() keyword argument")
-        ig += 1
-    # 实参按源码顺序各求值一次。
+    # 位置实参先行求值，再按源码顺序求值关键字实参（stage0 口径）。
     args: list[Node] = maybe_grp(n, "args:")
     argt: list[str] = []
     argv: list[int] = []
@@ -607,6 +615,19 @@ def gen_str_format(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
         argt.append(expr_type(m, env, args[ia]))
         argv.append(gen_expr(m, f, env, args[ia]))
         ia += 1
+    kw_names: list[str] = []
+    kw_tys: list[str] = []
+    kw_vals: list[int] = []
+    ig: int = 0
+    while ig < len(n.groups):
+        gl: str = n.groups[ig].label
+        if gl[0:8] == "keyword " and gl != "args:":
+            if len(n.groups[ig].kids) != 1:
+                unsup("str.format() keyword shape")
+            kw_names.append(gl[8:len(gl) - 1])
+            kw_tys.append(expr_type(m, env, n.groups[ig].kids[0]))
+            kw_vals.append(gen_expr(m, f, env, n.groups[ig].kids[0]))
+        ig += 1
     acc: int = e_const_str(m, f, intern_str(m, ""))
     ip: int = 0
     while ip < len(p_field):
@@ -614,11 +635,25 @@ def gen_str_format(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
         if p_field[ip] == 0:
             s = e_const_str(m, f, intern_str(m, p_text[ip]))
         else:
-            idx2: int = p_idx[ip]
-            if idx2 < 0 or idx2 >= len(argv):
-                unsup("str.format() field index out of range")
-            t: str = argt[idx2]
-            v: int = argv[idx2]
+            t: str = ""
+            v: int = -1
+            if p_field[ip] == 2:
+                kwi: int = -1
+                j2: int = 0
+                while j2 < len(kw_names):
+                    if kw_names[j2] == p_text[ip]:
+                        kwi = j2
+                    j2 += 1
+                if kwi < 0:
+                    unsup("str.format() keyword field not found: " + p_text[ip])
+                t = kw_tys[kwi]
+                v = kw_vals[kwi]
+            else:
+                idx2: int = p_idx[ip]
+                if idx2 < 0 or idx2 >= len(argv):
+                    unsup("str.format() field index out of range")
+                t = argt[idx2]
+                v = argv[idx2]
             conv2: str = p_conv[ip]
             if conv2 == "r":
                 # 数值的 repr 与 str 输出相同：stage0 对数值把 conv 清掉、
@@ -638,15 +673,29 @@ def gen_str_format(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
                     unsup("str.format() !r conversion of " + t)
             else:
                 fn: str = fmt_fn_for_ty(t)
-                if fn == "":
-                    unsup("str.format() field of " + t)
-                spec1: int = e_const_str(m, f, intern_str(m, p_spec[ip]))
-                s = e_call_rt(m, f, fn, IR_STR, [v, spec1])
-                rc_temp_push_borrowed(m, f, s)
+                if fn != "":
+                    spec1: int = e_const_str(m, f, intern_str(m, p_spec[ip]))
+                    s = e_call_rt(m, f, fn, IR_STR, [v, spec1])
+                    rc_temp_push_borrowed(m, f, s)
+                else:
+                    # stage0 默认分支：convert_to(v, t, str) 先按源类型产新串
+                    # （def_heap：push_temp + fresh），再 push_temp 一次（分支内），
+                    # 最后按 FmtStr 处理 spec。None→"None"，unknown→pa_str_any。
+                    cs: int = -1
+                    if t == IR_NONE:
+                        cs = fn_def(m, f, IR_STR, "convert " + vs(v))
+                        rc_temp_push(m, f, cs)
+                    elif t == "unknown" or t == "":
+                        cs = e_call_rt(m, f, "pa_str_any", IR_STR, [v])
+                        rc_temp_push(m, f, cs)
+                    else:
+                        unsup("str.format() field of " + t)
+                    rc_temp_push_borrowed(m, f, cs)
+                    spec2: int = e_const_str(m, f, intern_str(m, p_spec[ip]))
+                    s = e_call_rt(m, f, "pa_fmt_str", IR_STR, [cs, spec2])
+                    rc_temp_push_borrowed(m, f, s)
         nv: int = e_call_rt(m, f, "pa_str_concat", IR_STR, [acc, s])
         rc_temp_push_borrowed(m, f, nv)
         acc = nv
         ip += 1
     return acc
-
-

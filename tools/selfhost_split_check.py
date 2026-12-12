@@ -156,7 +156,7 @@ POST_SPLIT_EDITS = {
                "__eq__/__ne__/__lt__ 等 dunder、元素链描述符；str/bytes % 格式化、str.format 最小建模；"
                "自 lower_op.py 切出保持 <=1200 行）+ lower_expr 的 % 结果类型 + lower_op_method 的 "
                "str.format 分派/返回类型",
-               "c63dc24278a008a4"),
+               "65055b321faf7187"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
