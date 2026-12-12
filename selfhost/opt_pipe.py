@@ -58,16 +58,22 @@ PIPE_CPP: list[str] = [
 # BCE/ILV 之后、PYADAMAS_LOOP_ROTATE 默认开）两槽接通。
 # R58：self_unroll（槽 #5）移植（opt_selfun.py；受控链 oracle ns=fold->inline->self_unroll 450/455，
 # 5 例为 inline env_slot 文本不可见既有差）。
+# R59：exc_direct（槽 #6，opt_exc.py）、parity_fuse（槽 #28，opt_parity.py）、
+# rc_unknown_specialize（槽 #29，opt_rc.py 增量）三槽接通。注意 #6 的 C++ 侧是
+# PYADAMAS_EXC_DIRECT **门控默认关**（src/opt/exc_direct.cpp 的 env 判断 + lower 只在
+# 门控开时建 try.land.direct 第二条入口），pa 侧无 env 读数接口：pass 只对「输入 IR
+# 带直跳结构」生效，在默认（门控关）IR 上恒 no-op —— 与 stage0 -O2 默认产物逐字节
+# 对齐；真 gate-on 的 A/B 需 pa lower 也补第二条入口（本轮范围外）。
 PIPE_PA: list[str] = [
     "inline", "~inline", "~inline", "", "self_unroll",
-    "", "licm", "forward_slot_loads", "",
+    "exc_direct", "licm", "forward_slot_loads", "",
     "forward_global_loads", "", "",
     "ifconv", "", "",
     "ifconv", "",
     "rotate_old", "forward_slot_loads", "",
     "", "", "", "ilv",
     "bce", "rotate_relaxed", "rc_redundant_pairs",
-    "", "", "rc_immortal_elide",
+    "parity_fuse", "rc_unknown_specialize", "rc_immortal_elide",
     "", "", "", "",
 ]
 
