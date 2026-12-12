@@ -1409,6 +1409,40 @@ merge_run() {
 }
 
 # T5：显式完整验证 = 现有 --full 全套 + net + 全套自举 + pin/realistic
+# ── T5 并行编排（R60+）──────────────────────────────────────────
+# 各 gate 相互独立（工作目录/临时文件各自隔离），按 lane 并发执行；lazy 串行
+# 时代 T5 ≈ 640s，5 lane 后预计 ≈ 3.5-4min（fixedpoint 156s 为关键路径）。
+# CHECKALL_T5_SEQ=1 回退到旧串行行为（排障/对照）。
+T5_LANES=(
+  "gate_suite|suite gate_difftest|difftest"
+  "gate_selfhost_ast|selfhost-ast gate_selfhost_check|selfhost-check gate_selfhost_canonical|selfhost-canonical gate_selfhost_e2e|selfhost-e2e gate_selfhost_io|selfhost-io"
+  "gate_fixedpoint|fixedpoint"
+  "gate_net|netbench gate_cache_key|cache_key gate_bench_modes|bench-12x4 gate_vect|vect-variants"
+  "gate_size|check_size gate_binary_size|binary_size gate_win64|win64_target gate_avx512|avx512_vect gate_mn|mn_skeleton gate_git|git-status compare_perf|perf-baseline gate_pin_realistic|pin-realistic"
+)
+T5_ORDER=("suite" "difftest" "check_size" "binary_size" "win64_target" "avx512_vect" "mn_skeleton" "netbench" "selfhost-ast" "selfhost-check" "selfhost-canonical" "selfhost-e2e" "selfhost-io" "fixedpoint" "cache_key" "bench-12x4" "vect-variants" "git-status" "perf-baseline" "pin-realistic")
+t5_lane_run() {
+    local dir=$1; shift
+    local spec fn nm log before after rc
+    mkdir -p "$dir"
+    for spec in "$@"; do
+        fn=${spec%%|*}; nm=${spec##*|}
+        log="$dir/$nm.log"
+        before=$(date +%s.%N)
+        "$fn" > "$log" 2>&1
+        rc=$?
+        after=$(date +%s.%N)
+        printf '%s\n' "$rc" > "$dir/$nm.rc"
+        printf '%s %s\n' "$before" "$after" > "$dir/$nm.time"
+    done
+}
+t5_detail() {
+    local nm=$1 log=$2 d=""
+    # 优先取 gate 内部 record 行（格式 `[PASS] name 1.23s  <detail>`）里的 detail
+    d=$(sed -n 's/^\[[A-Z][A-Z]*\][[:space:]]*[^[:space:]]*[[:space:]]*[0-9.]*s[[:space:]]*//p' "$log" 2>/dev/null | tail -1)
+    if [ -z "$d" ]; then d=$(tail -n1 "$log" 2>/dev/null); fi
+    printf '%s' "$(printf '%s' "$d" | cut -c1-170)"
+}
 merge_run_t5() {
     merge_resolve_base
     merge_classify
@@ -1440,27 +1474,57 @@ merge_run_t5() {
     fi
     SUITE_LIST_FILE=""; DIFF_LIST_FILE=""
     gate_build
-    gate_suite
-    gate_difftest
-    gate_size
-    gate_binary_size
-    gate_win64
-    gate_avx512
-    gate_mn
-    gate_net
-    gate_selfhost_ast
-    gate_selfhost_check
-    gate_selfhost_canonical
-    gate_selfhost_e2e
-    gate_selfhost_io
-    # fixed-point：发布闸门固定「新鲜 + 全量行为等价」（不吃缓存，避免旧证据）
-    CHECKALL_FIXEDPOINT_FRESH=1 CHECKALL_FIXEDPOINT_FULL_EQUIV=1 gate_fixedpoint
-    gate_cache_key
-    gate_bench_modes
-    gate_vect
-    gate_git
-    compare_perf
-    gate_pin_realistic
+    if [ "${CHECKALL_T5_SEQ:-0}" = "1" ]; then
+        gate_suite
+        gate_difftest
+        gate_size
+        gate_binary_size
+        gate_win64
+        gate_avx512
+        gate_mn
+        gate_net
+        gate_selfhost_ast
+        gate_selfhost_check
+        gate_selfhost_canonical
+        gate_selfhost_e2e
+        gate_selfhost_io
+        CHECKALL_FIXEDPOINT_FRESH=1 CHECKALL_FIXEDPOINT_FULL_EQUIV=1 gate_fixedpoint
+        gate_cache_key
+        gate_bench_modes
+        gate_vect
+        gate_git
+        compare_perf
+        gate_pin_realistic
+        return 0
+    fi
+    local T5W="$ROOT/build/checkall/t5"
+    rm -rf "$T5W"; mkdir -p "$T5W"
+    echo "[T5] 并行 ${#T5_LANES[@]} lane（CHECKALL_T5_SEQ=1 可回退串行）"
+    export CHECKALL_FIXEDPOINT_FRESH=1 CHECKALL_FIXEDPOINT_FULL_EQUIV=1
+    local li=0 lane
+    for lane in "${T5_LANES[@]}"; do
+        li=$((li + 1))
+        # shellcheck disable=SC2086
+        ( t5_lane_run "$T5W/L$li" $lane ) &
+    done
+    wait
+    unset CHECKALL_FIXEDPOINT_FRESH CHECKALL_FIXEDPOINT_FULL_EQUIV
+    echo "[T5] 并行 lane 完成（总墙钟见外层；各 gate 耗时=并发下的实际占用）"
+    local nm rc secs b a
+    for nm in "${T5_ORDER[@]}"; do
+        local lane_dir= log=
+        for li in "${!T5_LANES[@]}"; do
+            if [ -f "$T5W/L$((li + 1))/$nm.rc" ]; then lane_dir="$T5W/L$((li + 1))/"; break; fi
+        done
+        if [ -z "$lane_dir" ]; then continue; fi
+        log="$lane_dir$nm.log"
+        rc=$(cat "$lane_dir$nm.rc" 2>/dev/null || echo 1)
+        read -r b a < "$lane_dir$nm.time" 2>/dev/null || { b=0; a=0; }
+        secs=$(awk -v x="$b" -v y="$a" 'BEGIN{printf "%.2f", y-x}')
+        record "$nm" "$secs" "$rc" "$(t5_detail "$nm" "$log")"
+        if [ "$rc" -ne 0 ] && [ "$rc" -ne 2 ]; then echo "  ── $nm 日志（末 20 行）──"; tail -n 20 "$log" | sed 's/^/    /'; fi
+        [ "$rc" -eq 2 ] && echo "  （$nm 跳过；日志：$log）"
+    done
     return 0
 }
 

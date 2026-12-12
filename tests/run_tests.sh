@@ -204,14 +204,17 @@ fail_case() {
         { echo ok; echo "rejected ($want)"; } > "$res"
     fi
 }
+running=0
 for f in tests/fail/*.py; do
     match "$f" || continue
     ( fail_case "$f" ) &
-    while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do wait -n || true; done
+    running=$((running + 1))
+    if [ "$running" -ge "$JOBS" ]; then wait -n || true; running=$((running - 1)); fi
 done
 tick fail-done
 
 wait
+running=0
 for f in tests/fail/*.py; do
     match "$f" || continue
     name=$(basename "$f")
@@ -262,6 +265,7 @@ trap cleanup_logs EXIT INT TERM
 
 tick run-compile
 RUN_FILES=()
+running=0
 for f in tests/run/*.py; do
     match_quick "$f" || continue
     need_blas "$f" || continue
@@ -270,9 +274,8 @@ done
 tick run-prefilter
 for f in "${RUN_FILES[@]}"; do
     ( run_test "$f" ) &
-    while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do
-        wait -n || true
-    done
+    running=$((running + 1))
+    if [ "$running" -ge "$JOBS" ]; then wait -n || true; running=$((running - 1)); fi
 done
 wait
 
@@ -282,10 +285,10 @@ for f in "${RUN_FILES[@]}"; do
     printf '  %-28s ' "$name"
     res="$logdir/$name.res"
     if [ -f "$res" ]; then
-        first=$(head -1 "$res")
-        printf '%s\n' "$first"
-        tail -n +2 "$res"
-        [ "$first" = "ran ok" ] || fail=1
+        mapfile -t rl < "$res"
+        printf '%s\n' "${rl[0]:-}"
+        if [ "${#rl[@]}" -gt 1 ]; then printf '%s\n' "${rl[@]:1}"; fi
+        [ "${rl[0]:-}" = "ran ok" ] || fail=1
     else
         printf 'MISSING RESULT\n'
         fail=1
@@ -306,12 +309,15 @@ unsup_case() {
     fi
 }
 tick unsup
+running=0
 for f in tests/unsupported/*.py; do
     match "$f" || continue
     ( unsup_case "$f" ) &
-    while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do wait -n || true; done
+    running=$((running + 1))
+    if [ "$running" -ge "$JOBS" ]; then wait -n || true; running=$((running - 1)); fi
 done
 wait
+running=0
 for f in tests/unsupported/*.py; do
     match "$f" || continue
     name=$(basename "$f")
@@ -341,14 +347,17 @@ strict_case() {
         { echo ok; echo "rejected ($want)"; } > "$res"
     fi
 }
+running=0
 for f in tests/strict/*.py; do
     [ -e "$f" ] || continue
     match "$f" || continue
     name=$(basename "$f")
     ( strict_case "$f" ) &
-    while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do wait -n || true; done
+    running=$((running + 1))
+    if [ "$running" -ge "$JOBS" ]; then wait -n || true; running=$((running - 1)); fi
 done
 wait
+running=0
 for f in tests/strict/*.py; do
     [ -e "$f" ] || continue
     match "$f" || continue

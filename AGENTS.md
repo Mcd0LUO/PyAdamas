@@ -60,7 +60,7 @@ ctest --test-dir build/lead                    # 9 项（含 import 检查、tra
   | T2 runtime | `runtime/**`（`*net*`/`rt_vthread*` 再加 T3） | **全量套件开 ASan**（构建补 `pyadamas_rt_asan`），替代 T0 的 quick 套件 |
   | T3 net | `runtime/*net*`、`runtime/rt_vthread*`、`src/*net*`、`tools/netbench/**` | netbench 门禁（A/B×7 + M=1/4/8 缩放 + 稳定性×10） |
   | T4 selfhost | `selfhost/**`、`tests/selfhost/**`、selfhost harness 脚本 | 按文件映射**单 harness**：parser/lexer/desugar/frontend→AST 对拍；typecheck→check 对拍；lower/asm→canonical（**R60+ 用例级 16 路并行 + pa_compiler 构建缓存：572 例 ~22s**，run-ok 每 5 例抽 1 例）；pa_compiler→canonical+e2e+io；未知 selfhost 文件→四组全跑。**自举编译器源码（L5 输入）再追加 stage2 fixed-point 闸门**（见下） |
-  | T5 | 仅 `--merge --full` | 现有 full 全套 + net + 全套自举 5 项 + **stage2 fixed-point（强制新鲜 + 全量行为等价）** + pin/realistic（pa/Go pin-min 15 轮） |
+  | T5 | 仅 `--merge --full` | 现有 full 全套 + net + 全套自举 5 项 + **stage2 fixed-point（强制新鲜 + 全量行为等价）** + pin/realistic（pa/Go pin-min 15 轮）。**R60+ 五 lane 并发编排（实测 10:40 → 3:05；fixedpoint 为关键路径）；`CHECKALL_T5_SEQ=1` 回退串行** |
 
 - **stage2 fixed-point（R43 起进闸门）**：自举编译器源码（L5 拼合输入：lexer/parser/desugar/typecheck +
   lower/asm 段 + pa_compiler）改动的合并必须保持不动点。判据 = **P1==P2 asm 逐字节相同**
@@ -74,6 +74,8 @@ ctest --test-dir build/lead                    # 9 项（含 import 检查、tra
 - **base 与回退**：默认 `origin/master`；可用 `--base REV` / `PYADAMAS_DIFF_BASE` 覆盖（R38/R39 未合并期间必须显式给 base）。
   取不到 git/diff 时回退 T0（= `--quick`）并在开头打印原因；未知路径保守升 T1，**不允许静默跳过**。
 - **解释与失败**：`--plan` 打印命中/跳过的 tier 与触发文件；失败时汇总表后打印「失败项：…」清单。
+- **R60+ 速度**（同机器实测）：`--merge --micro` **~1.5s**；`--merge --smoke` **~20s**；`--merge` 日常 **~40-60s**；`--merge --full`（T5）**~3:05**。主要手段：pa_compiler 构建缓存、canonical 用例级 16 路并行、suite 段并行/计数器限流、check_size 结果缓存、T5 五 lane 并发。
+
 - **实测对照**（2026-12-11，R38 树，私有 build，`--jobs 16` + `BUILD_JOBS=8`，loadavg 随行记录；本机 perf 不可用→avx512/vect/perf 记 SKIP）：
 
   | 模拟改动面 | `--merge` 墙钟 | 命中 tier（附加项耗时） | `--full` 墙钟 |
