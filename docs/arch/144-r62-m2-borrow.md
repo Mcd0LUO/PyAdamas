@@ -133,7 +133,7 @@ bash tools/selfhost_split_check.py --quiet   # OK（lower 组新增段 + 指纹�
 | `selfhost/opt_inline.py` | `inl_can_inline` 补 `ir_func_has_handlers` 门禁（+2 行） |
 | `tools/selfhost_manifest.py` | lower 组追加 `lower_borrow.py`（拼接顺序唯一来源） |
 | `tools/selfhost_split_check.py` | lower 组拆分段列表 + 后置改动指纹（`be1bd99bee6fcc67`） |
-| `docs/arch/142-r62-m2-borrow.md` | 本文档 |
+| `docs/arch/144-r62-m2-borrow.md` | 本文档 |
 
 ## 7. 复现（worktree）
 
