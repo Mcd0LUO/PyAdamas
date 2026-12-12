@@ -52,10 +52,12 @@ GROUPS = collections.OrderedDict([
     # opt_bce.py 是 R22 while-BCE，opt_ilv.py 是 R49 仿射 IV 版本化，opt_inline.py 是
     # R50 静态小函数内联；都只被 pa_compiler.py 的 --opt= 调用；放在 pc 组之前 =
     # 拼接顺序 lower -> ir -> opt -> pc）。
-    # opt 组内顺序 = C++ pass 顺序：fold -> inline -> licm -> ilv -> bce；opt_inline.py
-    # 依赖 opt_bce.py 的 bce_ty_heap/bce_rt_name 等文本分析（函数调用在模块加载后）。
+    # opt 组内顺序 = C++ pass 顺序：fold -> inline -> licm -> ifconv -> ilv -> bce；
+    # opt_inline.py 依赖 opt_bce.py 的 bce_ty_heap/bce_rt_name 等文本分析（函数调用在
+    # 模块加载后）。R56：追加 opt_ifconv.py（C++ if_convert_accumulators 移植）与
+    # opt_pipe.py（-O2 管线框架：PIPE 顺序表 + 驱动 + 报告；放在最后，只依赖注册表）。
     ("opt", ["opt_fold.py", "opt_licm.py", "opt_bce.py", "opt_ilv.py",
-             "opt_inline.py"]),
+             "opt_inline.py", "opt_ifconv.py", "opt_pipe.py"]),
     ("pc", ["pc_base.py", "pc_native.py", "pa_compiler.py"]),
 ])
 

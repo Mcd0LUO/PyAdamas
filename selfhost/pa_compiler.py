@@ -1143,7 +1143,9 @@ def main() -> int:
     args: list[str] = sys.argv
     if len(args) < 3:
         sys.stderr.write("usage: pa_compiler <src.py> <out.s> [--stats] " +
-                         "[--mode=native|canonical|auto] [--opt=fold|inline|licm|ilv|bce|all|none]\n")
+                         "[--mode=native|canonical|auto] " +
+                         "[--opt=fold|inline|licm|ifconv|ilv|bce|all|pipe|none] " +
+                         "[--opt-level=1|2] [--opt-report] [--opt-strict]\n")
         return 2
     srcpath: str = args[1]
     outpath: str = args[2]
@@ -1159,20 +1161,10 @@ def main() -> int:
             mode = "canonical"
         elif args[i] == "--mode=auto":
             mode = "auto"
-        elif args[i] == "--opt=fold":
-            OPT_CFG[0] = "fold"
-        elif args[i] == "--opt=inline":
-            OPT_CFG[0] = "inline"
-        elif args[i] == "--opt=licm":
-            OPT_CFG[0] = "licm"
-        elif args[i] == "--opt=ilv":
-            OPT_CFG[0] = "ilv"
-        elif args[i] == "--opt=bce":
-            OPT_CFG[0] = "bce"
-        elif args[i] == "--opt=all":
-            OPT_CFG[0] = "all"
-        elif args[i] == "--opt=none":
-            OPT_CFG[0] = ""
+        elif opt_cli_parse(args[i]) == 1:
+            # R56：--opt / --opt-level / --opt-report / --opt-strict 的解析在 opt_pipe.py
+            # （opt_cli_parse；含逗号链 --opt=licm,ifconv），本文件只做分派。
+            pass
         else:
             sys.stderr.write("unknown option: " + args[i] + chr(10))
             return 2

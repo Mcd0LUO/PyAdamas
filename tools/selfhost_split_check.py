@@ -68,8 +68,10 @@ POST_SPLIT_EDITS = {
                      "（docs/arch/101-r47-bce.md）；R49 ilv: --opt=ilv 门控；"
                      "R49 modclass3: canonical 注册模块类名进 CLASS_TYPE_NAMES（asm 帧记录/槽按堆对象分类）；"
                      "R50 inline: --opt=inline 门控（docs/arch/103-r50-inline.md）",
-                     "cee1a806cc649b75；R55 cover2: asm 类元数据自有字段口径（CLASSES.own_fields）",
-                     "ad38effc15204bfa"),
+                     "cee1a806cc649b75；R55 cover2: asm 类元数据自有字段口径（CLASSES.own_fields）；"
+                     "R56 optpipe: --opt=ifconv|pipe、--opt-level=1|2、--opt-report|--opt-strict "
+                     "（docs/arch/123-r56-optpipe.md）",
+                     "f35ef9619c5e48a5"),
     # R45 gateway：lower 组新增 lower_native.py 段（native 模块成员表 + import/
     # from-import 降级），并接入 lower_mod/lower_expr/lower_call。
     # R46 pymod：lower 组新增 lower_pymod.py 段（纯 Python stdlib 源模块编译管线：
