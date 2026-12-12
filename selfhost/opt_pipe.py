@@ -53,15 +53,17 @@ PIPE_CPP: list[str] = [
 #       （canonical 语料命中 0，但顺序位保留）。
 # R57 T-OPT：新增 forward_slot_loads（#8/#19 两次调度）与 forward_global_loads（#10）。
 # 默认 -O2 产物口径（C++ 默认：SLOT_COPY/WIDE 开、SLOT_XBLOCK 关）。
+# R57c T-OPT：rotate_loops_function #1（旧形状，BCE/ILV 之前）与 #2（通用形状，
+# BCE/ILV 之后、PYADAMAS_LOOP_ROTATE 默认开）两槽接通。
 PIPE_PA: list[str] = [
     "inline", "~inline", "~inline", "", "",
     "", "licm", "forward_slot_loads", "",
     "forward_global_loads", "", "",
     "ifconv", "", "",
     "ifconv", "",
-    "", "forward_slot_loads", "",
+    "rotate_old", "forward_slot_loads", "",
     "", "", "", "ilv",
-    "bce", "", "",
+    "bce", "rotate_relaxed", "",
     "", "", "",
     "", "", "", "",
 ]
@@ -263,4 +265,3 @@ def opt_pipe_report() -> str:
             s += " #" + miss[k] + "=" + miss[k + 1]
             k += 2
     return s
-

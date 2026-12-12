@@ -64,7 +64,8 @@ GROUPS = collections.OrderedDict([
     # 模块加载后）。R56：追加 opt_ifconv.py（C++ if_convert_accumulators 移植）与
     # opt_pipe.py（-O2 管线框架：PIPE 顺序表 + 驱动 + 报告；放在最后，只依赖注册表）。
     ("opt", ["opt_fold.py", "opt_licm.py", "opt_bce.py", "opt_ilv.py",
-             "opt_inline.py", "opt_ifconv.py", "opt_fwd.py", "opt_pipe.py"]),
+             "opt_inline.py", "opt_ifconv.py", "opt_fwd.py", "opt_rotate.py",
+             "opt_pipe.py"]),
     ("pc", ["pc_base.py", "pc_native.py", "pa_compiler.py", "pc_tail.py"]),
 ])
 

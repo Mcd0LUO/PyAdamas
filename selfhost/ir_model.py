@@ -101,11 +101,14 @@ IR_OPT_META_READY: int = 0
 # R49：新增 ILV（selfhost/opt_ilv.py，C++ version_bounds_affine 移植）。
 # R50：新增 inline（selfhost/opt_inline.py，C++ inline#1/rewrite_direct_calls/inline#2 链）。
 # R56：新增 ifconv（selfhost/opt_ifconv.py，C++ if_convert_accumulators 移植）。
+# R57c：新增 rotate_old/rotate_relaxed（selfhost/opt_rotate.py，C++ loop_rotate.cpp
+#   的 rotate_loops_function #18 / rotate_loops_relaxed_function #26 移植）。
 # 顺序 = 已实现 pass 的 C++ 固定 pass 相对顺序（opt/opt.cpp PASS-ORDER）：
 #   fold(首尾) → inline#1-3 → licm → if_convert_accumulators#1/#2 → version_bounds_affine
-#   → loop_bound_bce。完整 -O2 管线（含未移植槽位）见 selfhost/opt_pipe.py 的
+#   → rotate_loops_function#1 → loop_bound_bce → rotate_loops_function#2。
+#   完整 -O2 管线（含未移植槽位）见 selfhost/opt_pipe.py 的
 # PIPE_CPP/PIPE_PA 表；本列表只负责注册/dispatch 与 ir_run_pipeline 的已实现子集顺序。
-IR_PASS_ORDER: list[str] = ["fold", "inline", "licm", "forward_slot_loads", "forward_global_loads", "ifconv", "ilv", "bce"]
+IR_PASS_ORDER: list[str] = ["fold", "inline", "licm", "forward_slot_loads", "forward_global_loads", "ifconv", "rotate_old", "ilv", "bce", "rotate_relaxed"]
 
 
 class IRGlobal:
@@ -1149,6 +1152,10 @@ def ir_run_pass(m: IRModule, name: str) -> list[int]:
         return opt_pass_forward_slot_loads(m)
     if name == "forward_global_loads":
         return opt_pass_forward_global_loads(m)
+    if name == "rotate_old":  # R57c：C++ 槽 #18（旧形状）
+        return opt_pass_rotate_old(m)
+    if name == "rotate_relaxed":  # R57c：C++ 槽 #26（通用形状）
+        return opt_pass_rotate_relaxed(m)
     if name == "ifconv":
         return opt_pass_ifconv(m)
     if name == "ilv":

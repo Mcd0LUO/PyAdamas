@@ -252,6 +252,11 @@ def opt_apply(text: str, name: str) -> str:
         return opt_fwd_text(text)
     if name == "forward_global_loads":
         return opt_fwg_text(text)
+    # R57c T-OPT：C++ loop_rotate.cpp 的两个调度点（槽 #18 旧形状 / #26 通用形状）。
+    if name == "rotate_old":
+        return opt_rotate_old_text(text)
+    if name == "rotate_relaxed":
+        return opt_rotate_relaxed_text(text)
     if name == "all":
         return opt_pipeline_text(text)
     if name == "pipe":
@@ -317,6 +322,8 @@ def opt_report() -> str:
         return opt_fwd_report()
     if OPT_CFG[0] == "forward_global_loads":
         return opt_fwg_report()
+    if OPT_CFG[0] == "rotate_old" or OPT_CFG[0] == "rotate_relaxed":
+        return opt_rotate_report()
     if OPT_CFG[0] == "pipe":
         return opt_pipe_report()
     return ir_stats_text(OPT_CFG[0], OPT_STATS)
