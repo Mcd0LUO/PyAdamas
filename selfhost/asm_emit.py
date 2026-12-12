@@ -236,6 +236,9 @@ GENERIC_RTS: list[str] = ["pa_str_concat", "pa_list_append", "pa_str_method",
                         # R39：len_bytes（str/bytes 的 UTF-8 字节长度）与
                         # int(str) 的字符串解析 pa_str_to_i64(s, base)。
                         "pa_len_bytes", "pa_str_to_i64", "pa_str_to_f64",
+                        # R60 B13 余项：hex/oct/bin 的整数基转换（普通 ABI：
+                        # (value, base) -> str*；u64/big 各自入口）。
+                        "pa_int_to_base", "pa_uint_to_base", "pa_big_to_base",
                         # R39 G10（P3 big）：指针/整数实参走整型寄存器，返回值
                         # 按 dst 静态类型落 %rax/%xmm0（与 stage0 call_rt.cpp
                         # 的 gen_rt_iN / gen_rt_i1f1 分组一致）。f64 实参的特例

@@ -666,6 +666,17 @@ def builtin_misc_ty(m: IrMod, env: Env, n: Node, cnm: str) -> str:
         return minmax_ret_ty(m, env, n)
     if cnm == "divmod":
         return divmod_ret_ty(m, env, n)
+    # R60 B13 余项：bool()/hex()/oct()/bin()（stage0 builtin_text.cpp）。
+    if cnm == "bool":
+        argsb: list[Node] = maybe_grp(n, "args:")
+        if len(argsb) > 1:
+            unsup("bool argument count")
+        return IR_BOOL
+    if cnm == "hex" or cnm == "oct" or cnm == "bin":
+        argsh: list[Node] = maybe_grp(n, "args:")
+        if len(argsh) != 1:
+            unsup(cnm + " argument count")
+        return IR_STR
     unsup("call to unknown function " + cnm)
     return ""
 
@@ -683,6 +694,14 @@ def gen_builtin_misc(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str) -> int:
         return gen_minmax_call(m, f, env, n, 0)
     if cnm == "divmod":
         return gen_divmod_call(m, f, env, n)
+    if cnm == "bool":
+        return gen_builtin_bool(m, f, env, n)
+    if cnm == "hex":
+        return gen_hex_oct_bin(m, f, env, n, 16)
+    if cnm == "oct":
+        return gen_hex_oct_bin(m, f, env, n, 8)
+    if cnm == "bin":
+        return gen_hex_oct_bin(m, f, env, n, 2)
     unsup("call to unknown function " + cnm)
     return 0
 
@@ -857,3 +876,63 @@ def type_attr_target(fn0: Node) -> str:
     if tb0.kind == "LEAF" and tb0.head[0:5] == "Name(":
         return type_value_name(head_args(tb0.head))
     return ""
+
+
+# ── R60 B13：bool()/hex()/oct()/bin() 内建调用（stage0 builtin_text.cpp）────
+def gen_to_bool(m: IrMod, f: IrFn, v: int, from_ty: str) -> int:
+    # stage0 convert_to(v, from, bool)：
+    #   bool → 恒等；big → pa_big_truth；complex → pa_complex_truth；
+    #   unknown → pa_truth_unknown；其余（int/float/str/bytes/list/dict/
+    #   tuple/set/None/range）→ 一条 convert（asm 侧 emit_truth 分派）。
+    if from_ty == IR_BOOL:
+        return v
+    if from_ty == "big":
+        return e_call_rt(m, f, "pa_big_truth", IR_BOOL, [v])
+    if from_ty == "complex":
+        return e_call_rt(m, f, "pa_complex_truth", IR_BOOL, [v])
+    if from_ty == "unknown":
+        return e_call_rt(m, f, "pa_truth_unknown", IR_BOOL, [v])
+    if ty_is_cls(from_ty) == 1 or pymodcls_is_ty(from_ty) == 1 or natcls_is_ty(from_ty) == 1:
+        unsup("bool() of class instance")
+    return fn_def(m, f, IR_BOOL, "convert " + vs(v))
+
+
+def gen_builtin_bool(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    args: list[Node] = maybe_grp(n, "args:")
+    if len(args) > 1:
+        unsup("bool argument count")
+    if len(args) == 0:
+        return e_const_int_ty(m, f, 0, IR_BOOL)
+    at: str = expr_type(m, env, args[0])
+    av: int = gen_expr(m, f, env, args[0])
+    return gen_to_bool(m, f, av, at)
+
+
+def gen_hex_oct_bin(m: IrMod, f: IrFn, env: Env, n: Node, base: int) -> int:
+    # stage0 builtin_text.cpp hex/bin/oct：
+    #   big → pa_big_to_base(big, base)；u64 → pa_uint_to_base(v, base)（无 convert）；
+    #   其余数值先 coerce 到 int（float 发 convert）→ pa_int_to_base(v, base)；
+    #   结果 str 是新堆值，push_temp 口径 = borrowed。
+    args: list[Node] = maybe_grp(n, "args:")
+    if len(args) != 1:
+        unsup("hex/oct/bin argument count")
+    at: str = expr_type(m, env, args[0])
+    av: int = gen_expr(m, f, env, args[0])
+    fn: str = ""
+    if at == "big":
+        fn = "pa_big_to_base"
+    elif at == "u64":
+        fn = "pa_uint_to_base"
+    elif at == IR_INT or at == IR_BOOL:
+        fn = "pa_int_to_base"
+    elif at == IR_FLOAT:
+        # stage0：先 coerce（float→int 一条 convert）再发 const base
+        # （IR 指令序 expr → convert → const.int base → call）。
+        av = explicit_convert(m, f, av, at, IR_INT)
+        fn = "pa_int_to_base"
+    else:
+        unsup("hex/oct/bin of " + at)
+    bv: int = e_const_int(m, f, base)
+    rv: int = e_call_rt(m, f, fn, IR_STR, [av, bv])
+    rc_temp_push_borrowed(m, f, rv)
+    return rv
