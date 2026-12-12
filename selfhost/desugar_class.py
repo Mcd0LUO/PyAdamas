@@ -919,9 +919,40 @@ def dc_return(value: Node) -> Node:
     n.kids = [value]
     return n
 
+def dc_args_info(params: str) -> list[ArgRec]:
+    # R64 修复：合成 FUNCDEF 必须带完整形参结构（stage0 parser 的 ArgRec 面），
+    # 否则 lower 的方法 ABI 绑定（abi_param_names 读 args_info）会误判「无 self」。
+    out: list[ArgRec] = []
+    i: int = 0
+    toks: list[str] = params.split()
+    while i < len(toks):
+        t: str = toks[i]
+        i += 1
+        if t == '/' or t == '*':
+            continue
+        kind: str = 'arg'
+        nm: str = t
+        while len(nm) > 0 and nm.find(':') >= 0:
+            nm = nm[:nm.find(':')]
+        if nm[0:2] == '**':
+            kind = 'kwarg'
+            nm = nm[2:]
+        elif nm[0:1] == '*':
+            kind = 'vararg'
+            nm = nm[1:]
+        if len(nm) == 0:
+            continue
+        a: ArgRec = ArgRec()
+        a.name = nm
+        a.kind = kind
+        out.append(a)
+    return out
+
+
 def dc_funcdef(name: str, params: str, ret: Node, body: list[Node], defaults: list[Node], anns: list[Node]) -> Node:
     n: Node = mk_group_node('FUNCDEF', 'FunctionDef(' + name + ')')
     n.params = params
+    n.args_info = dc_args_info(params)
     n.pannot = anns
     n.defaults = defaults
     n.groups.append(mk_group('returns:', [ret]))
@@ -1127,7 +1158,11 @@ def expand_dc_stmt(st: Node, cur_fn: str) -> None:
     for g2 in st.groups:
         expand_dc_list(g2.kids, cur_fn)
 
-def desugar_module(m: Node) -> None:
+def desugar_module(m: Node, dc: int = 1) -> None:
+    # dc=1：完整脱糖（AST 对拍口径，含 dataclass 展开，与 stage0 dump 前一致）。
+    # dc=0：canonical lower 口径 —— dataclass 由 lower 的类语义直接消费，
+    # 合成 __init__/__repr__/__eq__ 的 FUNCDEF 不是 lower 的输入形态（R64 集成）。
     d: Desugarer = Desugarer()
     d.run(m)
-    expand_dc_list(m.kids, '')
+    if dc == 1:
+        expand_dc_list(m.kids, '')

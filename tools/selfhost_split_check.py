@@ -70,6 +70,8 @@ GROUPS = [
 # 这样本工具仍能在「拆分未被重排」上给出信号，而不是因正常开发永久失败。
 # 当前仅 R44 optspike 对 pa_compiler.py 追加了 --opt=fold 门控（+12 行）。
 POST_SPLIT_EDITS = {
+    "desugar": ("R64 desugar 集成：desugar_module(dc=0) 只做语法级脱糖（lambda/推导式/装饰器；dataclass 展开归 lower），合成 FUNCDEF 补完整 args_info（否则方法 ABI 误判无 self）",
+                  "db9c16c85fd1988b"),
     "pa_compiler": ("R44 optspike: --opt=fold 门控 + opt_apply/opt_report 调用"
                      "（docs/arch/97-r44-optspike.md）；R46 licm: --opt=licm|all 门控"
                      "（docs/arch/99-r46-licm.md）；R46 pymod: canonical 契约开关/模块接入"
@@ -96,7 +98,8 @@ POST_SPLIT_EDITS = {
                      "R64 canonical desugar 拼接: compile_canonical 在 parse_source 后调 desugar_module"
                      "（manifest COMPILER_GROUPS 新插 desugar 组，序 parser→desugar→asm→lower；"
                      "lambda/genexp/装饰器面接入 canonical；未改 lower 语义）",
-                     "351384a6d1d27121"),
+                     "R64 desugar 集成: compile_canonical 调 desugar_module(mod, 0)（只做语法级脱糖，dataclass 归 lower 类语义）",
+                     "295080ba82e11bbd"),
     # R45 gateway：lower 组新增 lower_native.py 段（native 模块成员表 + import/
     # from-import 降级），并接入 lower_mod/lower_expr/lower_call。
     # R46 pymod：lower 组新增 lower_pymod.py 段（纯 Python stdlib 源模块编译管线：
@@ -301,7 +304,8 @@ POST_SPLIT_EDITS = {
                "for 迭代接线，gen_for_file 此前未挂钩）",
                "a3ff7dbb6131fa82",
                "R64 qdebt-rc: 402 早退出口 RC 记账（slot_owned 快照 + 出口补 load+dec_unknown）+ str_concat SSO set.add retain 口径 + 495 槽写点 store_slot unknown 状态机",
-               "15b643d4bb543e83"),
+               "R64 runtime 补丁: deque 缺省 maxlen 0 -> INT64_MIN（stage0 import_stdlib_coll 同口径；显式 0=零容量）",
+               "4e5bbf3238201a9e"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module

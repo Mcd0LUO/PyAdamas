@@ -485,7 +485,6 @@ def dump_ir(m: IrMod) -> str:
             stxt += " s" + str(i) + "=" + f.slot_ty[i]
             i += 1
         lines.append(stxt)
-        sys.stderr.write("DUMP f" + str(fi) + " lbl=" + f.label + " nst=" + str(len(f.slot_ty)) + chr(10))
         bi: int = 0
         while bi < len(f.blocks):
             b: BBlk = f.blocks[bi]

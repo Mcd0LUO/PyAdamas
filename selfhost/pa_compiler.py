@@ -1019,7 +1019,7 @@ def compile_canonical(srcpath: str, outpath: str, stats: bool) -> int:
     mod: Node = parse_source(src)
     # R64：与 stage0 同序做语法层脱糖（AST -> AST：lambda/genexp/推导式/装饰器/
     # map-filter/slice/big 折叠；desugar 组已并入 manifest 的 compiler 拼接）。
-    desugar_module(mod)
+    desugar_module(mod, 0)  # R64：只做语法级脱糖；dataclass 归 lower 的类语义
     t1: float = time.perf_counter()
     lower_sync_opt_level()  # R61 M2：OPT_CFG[3] → lowering 档位（--opt=pipe 等，须在 lower 前）
     irtxt: str = lower_module_ir(mod, srcpath)
