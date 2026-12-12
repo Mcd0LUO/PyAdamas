@@ -223,6 +223,9 @@
                 if ot3 == "big":
                     # stage0 truth_bool(big) → pa_big_truth 再接 un.not。
                     return e_un_not(m, f, truth_val(m, f, env, v3, ot3))
+                # R60 T-COV B04：Optional 真值（re.Match | None）走 pa_truth_unknown。
+                if len(ot3) > 7 and ot3[len(ot3) - 7:len(ot3)] == " | None":
+                    return e_un_not(m, f, truth_val(m, f, env, v3, ot3))
                 if ot3 != IR_INT and ot3 != IR_BOOL:
                     unsup("unary not on " + ot3)
                 return e_un_not(m, f, v3)

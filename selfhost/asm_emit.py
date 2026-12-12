@@ -332,16 +332,16 @@ GENERIC_RTS.append("pa_range_to_list")
 GENERIC_RTS.append("pa_dict_get_or")
 GENERIC_RTS.append("pa_list_inplace_repeat")
 GENERIC_RTS.append("pa_list_copy_range")
-# R56 covunk：B17 数值内建面（sum(float 列表)/round(int 与 big)；普通 ABI，
-# pa_list_sum_f64 返回 double 在 %xmm0）。
+# R56 covunk：B17 数值内建面（pa_list_sum_f64 返回 double 在 %xmm0）。
 GENERIC_RTS.append("pa_list_sum_f64")
 GENERIC_RTS.append("pa_round_i64")
 GENERIC_RTS.append("pa_big_round")
 # R56 covunk：三参 pow 的 big 模幂（3 个 big* 实参进 %rdi/%rsi/%rdx，%rax 返回）。
 GENERIC_RTS.append("pa_big_pow_mod")
-# R57 T-COV async：协程异常上下文挂载/摘下与 asyncio.run 驱动（stage0
-# RtFn::ExcEnter/ExcLeave/AsyncioRun，普通 ABI：整型/指针实参按序进 %rdi..，
-# int/void 返回在 %rax）。pa_asyncio_sleep 走浮点编组，单独分支。
+# R60 T-COV B04：Optional 真值（re.Match | None 等 → pa_truth_unknown）。
+GENERIC_RTS.append("pa_truth_unknown")
+# R57 T-COV async：协程异常上下文挂载/摘下与 asyncio.run 驱动（普通 ABI：
+# ExcEnter/ExcLeave/AsyncioRun 整型指针实参按序进 %rdi..；sleep 走浮点编组）。
 GENERIC_RTS.append("pa_exc_enter")
 GENERIC_RTS.append("pa_exc_leave")
 GENERIC_RTS.append("pa_asyncio_run")
@@ -426,7 +426,9 @@ def module_has_unknown_vreg(m: Module) -> int:
                        # 平异常/富异常类不发 → 可以关索引（stage0 同口径）。
                        "pa_class_new", "pa_class_name", "pa_class_name_any",
                        "pa_class_repr", "pa_is_named_class",
-                       "pa_exc_type_name", "pa_is_exc"]
+                       "pa_exc_type_name", "pa_is_exc",
+                       # R60 T-COV B04：Optional/unknown 真值探针也要活索引。
+                       "pa_truth_unknown"]
     for f in m.funcs:
         for bb in f.blocks:
             for ins in bb.insts:

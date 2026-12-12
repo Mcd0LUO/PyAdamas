@@ -861,6 +861,10 @@ def truth_val(m: IrMod, f: IrFn, env: Env, v: int, ty: str) -> int:
     if ty == "big":
         # stage0 truth_bool：big → pa_big_truth（零为假）。
         return e_call_rt(m, f, "pa_big_truth", IR_BOOL, [v])
+    # R60 T-COV B04：Optional 真值（re.Match | None 等）→ 运行期 pa_truth_unknown
+    #（stage0 truth_bool 的 Optional 分支）。
+    if len(ty) > 7 and ty[len(ty) - 7:len(ty)] == " | None":
+        return e_call_rt(m, f, "pa_truth_unknown", IR_BOOL, [v])
     unsup("truth value of " + ty)
     return v
 
