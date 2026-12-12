@@ -870,3 +870,48 @@ def vreg_unknown_index_need(t: str) -> int:
             i += 1
         return 0
     return 0
+
+
+def emit_ptag_prologue(st: EmitState, m: Module, f: Func) -> None:
+    # stage0 backend/block.cpp emit_body_prologue 的 ptag 段：type_tags 无 tag
+    # 形参时清侧信道（防 stale 被运行时回调误读）；有 tag 形参时装载形参 tag。
+    if ASM_TYPE_TAGS[0] == 1 and fn_ptag_words(m, f) == 0:
+        emit2(st, "movq", "$0", TLS_PTAG_IN)
+        emit2(st, "movq", "$0", TLS_PTAG_LEN)
+    if fn_ptag_words(m, f) > 0:
+        emit_ptag_param_load(st, f)
+
+
+def emit_ptag_array_direct(st: EmitState, m: Module, f: Func, ins: Inst,
+                           locs: list[list[int]]) -> int:
+    # 直调 tag 数组（无 tag 字返回 -1）：调用方只在 >0 时发 %r11/侧信道装填。
+    ptw: int = call_ptag_words_direct(m, ins)
+    if ptw == 0:
+        return -1
+    return emit_ptag_array(st, m, f, ins, locs)
+
+
+def emit_call_direct_abi(st: EmitState, m: Module, f: Func, ins: Inst,
+                         base: int) -> None:
+    # 直调点的 tag ABI 形态（stage0 call.cpp gen_call_direct 尾段）：type_tags
+    # 走 pa_ptag_in 侧信道；非 type_tags 走 %r11 数组 + $pt 入口。
+    ptw: int = call_ptag_words_direct(m, ins)
+    if ASM_TYPE_TAGS[0] == 1:
+        emit_ptag_call_pre(st, ptw, base)
+        emit1(st, "call", entry_ref(ins.func))
+        emit_ptag_call_post(st)
+    elif ptw > 0:
+        emit2(st, "leaq", str(base) + "(%rsp)", "%r11")
+        emit1(st, "call", ".Lf" + str(ins.func) + "$pt")
+    else:
+        emit1(st, "call", entry_ref(ins.func))
+
+
+def emit_call_dst_tag_direct(st: EmitState, m: Module, f: Func, ins: Inst,
+                             dty: str) -> None:
+    # P3-1b：unknown 返回的 tag 在 %rdx（被调 gen_return 发射；旧入口调用也发，
+    # 读到的是有效 tag 或 UNK）。
+    if (vreg_tagged(f, ins.dst) == 1 and ty_is_unknown(dty) == 1 and
+            ins.func >= 0 and ins.func < len(m.funcs) and
+            func_ret_tag(m, m.funcs[ins.func]) == 1):
+        emit2(st, "movq", "%rdx", tag_mem(f, ins.dst))

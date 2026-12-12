@@ -550,7 +550,7 @@ POST_SPLIT_EDITS = {
                "直调 tag 数组写栈实参之后 + leaq %r11/call \$pt 入口、unknown 返回 %rdx 带 tag"
                "并在直调点读回（门控 tags_on(m)；type_tags 口径同形保留）。corpus asm 逐字节"
                "330->335（list_sort_key/stable_reverse_keys/sort_key_str_method/163/402）",
-               "45dbae00b23a5035"),
+               "149b9bf0af9997cd"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

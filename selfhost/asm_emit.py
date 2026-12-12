@@ -180,12 +180,8 @@ def gen_call_direct(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
                 emit2(st, "movq", s2, "%r10")
             emit2(st, "movq", "%r10", str(off) + "(%rsp)")
         i += 1
-    # P3-1b：直调 tag 数组在寄存器实参装填**之前**写（stage0 call.cpp 的
-    # emit_ptag_array 位置）；非 type_tags 口径下它是 %r11 ABI 的数组。
-    ptw: int = call_ptag_words_direct(m, ins)
-    base: int = -1
-    if ptw > 0:
-        base = emit_ptag_array(st, m, f, ins, locs)
+    # P3-1b：tag 数组在寄存器实参装填之前写（stage0 emit_ptag_array 位置）。
+    base: int = emit_ptag_array_direct(st, m, f, ins, locs)
     i = 0
     while i < len(ins.uses):
         fp: int = locs[i][0]
@@ -200,18 +196,7 @@ def gen_call_direct(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     if ASM_OPT2[0] == 0:
         # R61 M4：stage0 -O2 省掉直调前的 xorl %eax（backend/call.cpp opt_ < 2 门控）。
         emit1(st, "xorl", "%eax, %eax")
-    if asm_type_tags() == 1:
-        # R59 m4-parity：P2（type_tags）直调 tag ABI —— 数组走 pa_ptag_in 侧信道，
-        # %r11 不占用（stage0 call.cpp gen_call_direct；门控关时不发）。
-        emit_ptag_call_pre(st, ptw, base)
-        emit1(st, "call", entry_ref(ins.func))
-        emit_ptag_call_post(st)
-    elif ptw > 0:
-        # P3-1b（0.328，非 type_tags）：%r11 = tag 数组指针，call 被调 $pt 入口。
-        emit2(st, "leaq", str(base) + "(%rsp)", "%r11")
-        emit1(st, "call", ".Lf" + str(ins.func) + "$pt")
-    else:
-        emit1(st, "call", entry_ref(ins.func))
+    emit_call_direct_abi(st, m, f, ins, base)
     if ins.dst >= 0:
         # backend/impl.cpp dst_unused：结果无人使用时 stage0 不发写回（顶层
         # `main()` 这类丢弃返回值的调用就是这种形态）。
@@ -222,12 +207,7 @@ def gen_call_direct(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
                 move_fp(st, d, "%xmm0")
             elif d != "%rax":
                 emit2(st, "movq", "%rax", d)
-            # P3-1b：unknown 返回的 tag 在 %rdx（被调 gen_return 发射；旧入口
-            # 调用也发，读到的是有效 tag 或 UNK）。
-            if (vreg_tagged(f, ins.dst) == 1 and ty_is_unknown(dty) == 1 and
-                    ins.func >= 0 and ins.func < len(m.funcs) and
-                    func_ret_tag(m, m.funcs[ins.func]) == 1):
-                emit2(st, "movq", "%rdx", tag_mem(f, ins.dst))
+            emit_call_dst_tag_direct(st, m, f, ins, dty)
 
 def is_print_rt(name: str) -> int:
     if name == "pa_print_lock" or name == "pa_print_sep" or name == "pa_print_end":
