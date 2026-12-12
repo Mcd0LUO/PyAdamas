@@ -201,7 +201,6 @@
         self.emit(ctx, "\tcall printf@PLT")
         self.emit(ctx, ld + ":")
 
-
     # ---- 条件跳转：truthy -> tl，falsy -> fl ----
     def gen_cond(self, ctx: Ctx, n: Node, tl: str, fl: str) -> None:
         if n.kind == "BIN":
@@ -1006,11 +1005,9 @@
             i += 1
         self.text.append("\t.section .note.GNU-stack,\"\",@progbits")
 
-
 def stats_out(pu: int, lu: int, eu: int, tu: int) -> None:
     sys.stderr.write("stats parse_us=" + str(pu) + " lower_us=" + str(lu) +
                      " emit_us=" + str(eu) + " total_us=" + str(tu) + chr(10))
-
 
 # canonical 路径：AST -> lower 三段（忠实 stage0 IR 文本）-> asm 四段（IR -> x86-64）。
 # 与 stage0 `asm -O0` 逐字节一致（int 子集）；IR 同时落盘到 <outpath>.ir 便于对拍诊断。
@@ -1107,7 +1104,6 @@ def compile_canonical(srcpath: str, outpath: str, stats: bool) -> int:
         stats_out(pu, lu, eu, tu)
     return 0
 
-
 def parse_source_to_ast(srcpath: str) -> tuple[Node, list[Tok]]:
     f = open(srcpath, "r")
     src: str = f.read()
@@ -1116,7 +1112,6 @@ def parse_source_to_ast(srcpath: str) -> tuple[Node, list[Tok]]:
         src = src[1:]
     toks: list[Tok] = Lexer(src).run()
     return (Parser(toks).parse(), toks)
-
 
 def compile_file(srcpath: str, outpath: str, stats: bool) -> int:
     t0: float = time.perf_counter()
@@ -1140,7 +1135,6 @@ def compile_file(srcpath: str, outpath: str, stats: bool) -> int:
         stats_out(pu, lu, eu, tu)
     return 0
 
-
 # R57：--emit-level 档位契约（M3 前置）：o0 显式恒等；o2 fail-closed rc=3；未知取值 rc=2。
 def emit_level_gate(args: list[str], start: int) -> int:
     i: int = start
@@ -1154,7 +1148,6 @@ def emit_level_gate(args: list[str], start: int) -> int:
         i += 1
     return 0
 
-
 def compile_dispatch(srcpath: str, outpath: str, stats: bool, mode: str) -> int:
     if mode == "canonical":
         return compile_canonical(srcpath, outpath, stats)
@@ -1164,7 +1157,6 @@ def compile_dispatch(srcpath: str, outpath: str, stats: bool, mode: str) -> int:
         except ValueError:
             pass  # lower 不支持该结构：回退 R29 native 后端（它可能也拒绝 -> exit 2）
     return compile_file(srcpath, outpath, stats)
-
 
 def main() -> int:
     args: list[str] = sys.argv

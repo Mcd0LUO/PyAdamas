@@ -857,7 +857,6 @@ def lower_str_bytes() -> list[int]:
         i += 1
     return out
 
-
 # R61 M2：每函数闭包形态（IR dump 不含；C++ IRFunction::env_slot / ClosureMeta.cells 口径）。
 # inline 的 can_inline = simple_closure（env/cells 均空）&& !has_handlers && ...
 # （src/lower/lower.cpp:711-716）；rewrite_direct_calls 另需 callee.env_slot < 0
@@ -1197,9 +1196,3 @@ def coerce(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
 
 def explicit_convert(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
     # int(x)/float(x) 的显式转换：IR 类型不同就发 convert（bool→int 也发），
-    # 相同的（int(int)、float(float)）不发指令（stage0 同）。
-    if from_ty == to_ty:
-        return v
-    return fn_def(m, f, to_ty, "convert " + vs(v))
-
-def vs(v: int) -> str:

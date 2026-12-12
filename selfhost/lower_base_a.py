@@ -3,6 +3,12 @@
 # 顺序契约：lower_base.py → lower_base_a.py → lower_ir.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+    # 相同的（int(int)、float(float)）不发指令（stage0 同）。
+    if from_ty == to_ty:
+        return v
+    return fn_def(m, f, to_ty, "convert " + vs(v))
+
+def vs(v: int) -> str:
     return "%" + str(v)
 
 
