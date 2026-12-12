@@ -27,7 +27,6 @@ def zc_raise_rich(m: IrMod, env: Env, ex: Node) -> int:
             return 1
     return 0
 
-
 def zc_bad_list(m: IrMod, env: Env, stmts: list[Node]) -> int:
     i: int = 0
     while i < len(stmts):
@@ -440,12 +439,10 @@ def gen_stmt(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         return
     rc_cleanup(m, f, mark_v)
 
-
 def is_empty_list_lit(n: Node) -> int:
     if n.kind == "SEQ" and n.head == "List" and len(n.kids) == 0:
         return 1
     return 0
-
 
 def is_int_const_leaf(n: Node) -> int:
     if n.kind != "LEAF" or n.head[0:9] != "Constant(":
@@ -460,7 +457,6 @@ def is_int_const_leaf(n: Node) -> int:
     if inner.find(".") >= 0 or inner.find("e") >= 0:
         return 0
     return 1
-
 
 def is_big_typed_lit(n: Node) -> int:
     # stage0 accept_literal_into 目标 Big 的形态：普通整型字面量，或一元 +/- 的
@@ -478,13 +474,11 @@ def is_big_typed_lit(n: Node) -> int:
                 return 1
     return 0
 
-
 def gen_empty_list_want(m: IrMod, f: IrFn, want: str) -> int:
     # stage0 typed_literal：空 list 字面量按标注构造（list.new{} ; list[T]）。
     v: int = e_list_new(m, f, [], want)
     rc_temp_push(m, f, v)
     return v
-
 
 def gen_list_typed_literal(m: IrMod, f: IrFn, env: Env, n: Node, want: str) -> int:
     # R50：stage0 AnnAssign 的 typed literal（stmt.cpp lower_list_like(want)）——
@@ -527,7 +521,6 @@ def gen_list_typed_literal(m: IrMod, f: IrFn, env: Env, n: Node, want: str) -> i
         i += 1
     return v
 
-
 def target_want_ty(m: IrMod, env: Env, f: IrFn, tg: Node) -> str:
     # 赋值/标注目标的静态类型（空 list 字面量的期望类型来源）。
     if tg.kind == "LEAF" and tg.head[0:5] == "Name(":
@@ -560,8 +553,6 @@ def target_want_ty(m: IrMod, env: Env, f: IrFn, tg: Node) -> str:
         bt2: str = expr_type(m, env, tg.kids[0])
         return container_elem_ty(bt2)
     return ""
-
-
 
 def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     k: str = n.kind
@@ -837,7 +828,6 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         return
     unsup("statement kind " + k)
 
-
 def gen_funcdef(m: IrMod, f: IrFn, n: Node) -> None:
     nm: str = head_args(n.head)
     fi: int = fn_find(m, nm)
@@ -869,7 +859,6 @@ def gen_funcdef(m: IrMod, f: IrFn, n: Node) -> None:
         return
     # 嵌套 def：函数编译 + 局部槽绑定（R56 段 lower_closure.py）。
     emit_nested_bind(m, f, n, fidx, fty)
-
 
 def compile_fn(m: IrMod, n: Node, fi: int, nested: int, caps: list[str], captys: list[str]) -> None:
     nm: str = m.fn_names[fi - 1]
@@ -961,7 +950,6 @@ def insert_fn_mark(f: IrFn, line: int) -> None:
     r0.typ = IR_INT
     r0.line = line
     f.blocks[0].insts.insert(0, r0)
-
 
 def compile_method(m: IrMod, ci: Cls, j: int, fi: int) -> None:
     # 方法体：self 是第一个形参（类型=类名，借用），其余与顶层函数同口径。
@@ -1056,7 +1044,6 @@ def compile_method(m: IrMod, ci: Cls, j: int, fi: int) -> None:
     if f.fn_mark_used == 1 or (fn_term(f) == 1 and f.rc_pushes > 0):
         insert_fn_mark(f, entry_line)
 
-
 # ── R60 cov-class：字段默认值 / 隐式字段遮蔽类属性 / 类体求值 ─────────────
 def e_field_default_lit(m: IrMod, f: IrFn, node: Node) -> int:
     # 字面量默认值直接发射（stage0 const_literal：**不改 cur_line**，构造点/
@@ -1077,7 +1064,6 @@ def e_field_default_lit(m: IrMod, f: IrFn, node: Node) -> int:
     if len(inner) > 3 and inner[len(inner) - 3:] == "u64":
         return e_const_int_ty(m, f, parse_u64_text(inner[0:len(inner) - 3]), "u64")
     return e_const_int(m, f, int(inner))
-
 
 def gen_field_defaults(m: IrMod, f: IrFn, ci: Cls, obj: int, env: Env) -> None:
     # stage0 lower_construct / compile_ctor_wrapper：基类链 root→derived，按每个
@@ -1115,7 +1101,6 @@ def gen_field_defaults(m: IrMod, f: IrFn, ci: Cls, obj: int, env: Env) -> None:
             j += 1
         i -= 1
 
-
 def gen_shadow_fields(m: IrMod, f: IrFn, ci: Cls, obj: int) -> None:
     # 隐式字段遮蔽了同名类属性（方法里写 self.x = ...，x 是类属性）：构造时先
     # 把类属性当前值拷进字段（stage0 lower_construct 同口径；只在本模块构造点）。
@@ -1140,7 +1125,6 @@ def gen_shadow_fields(m: IrMod, f: IrFn, ci: Cls, obj: int) -> None:
                 store_field(m, f, fty, obj, 8 * (1 + fi), cv)
             q += 1
         i -= 1
-
 
 def gen_class_body(m: IrMod, f: IrFn, env: Env, ci: Cls, n: Node) -> None:
     # 类体语句在类定义点求值（stage0 class_lower 的 class_body_vals/attrs 设计）：

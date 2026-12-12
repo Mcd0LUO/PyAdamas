@@ -166,7 +166,7 @@ POST_SPLIT_EDITS = {
                "dict.most_common）+ deque 全方法/下标/迭代/list()/len/maxlen + 函数内 import 原生模块"
                "别名与 from-import 绑定（lower_native 表 + lower_natcls 接线 + lower_mod/expr/expr2/"
                "stmt/for_cls/infer/mod2/call 接入；dict unknown 洞 coerce）；canonical +5 用例",
-               "76135bd1fe614bee"),
+               "20fc498d962531bf"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
