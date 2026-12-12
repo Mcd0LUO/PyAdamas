@@ -116,6 +116,49 @@ def infer_assert_narrow_glob(m: IrMod, cond: Node, env: Env) -> None:
         return
     m.globals_t[gi] = IR_NONE
 
+
+# ── R63 B02：typing 模块成员的合成接口表（stage0 的 typing.py 纯 Python 模块
+# 接口提取口径；只登记 corpus 实际用到的名字，其余仍 fail-closed）──
+TYPING_SEEDED: list[int] = []
+TYPING_ALIASES: list[str] = [
+    "Any", "Dict", "Iterable", "List", "Optional", "Tuple", "Union",
+    "Callable", "Set", "FrozenSet", "Iterator", "Sequence", "Mapping",
+    "Generator", "Deque", "Type", "Text", "Pattern", "Match", "IO",
+    "TextIO", "BinaryIO", "MutableSequence", "MutableMapping", "Collection",
+    "Container", "Reversible", "AsyncGenerator", "AsyncIterable",
+    "AsyncIterator", "Awaitable", "Coroutine", "Counter", "DefaultDict",
+    "OrderedDict", "ChainMap", "KeysView", "ItemsView", "ValuesView",
+]
+
+def typing_seed() -> None:
+    # stage0 对 typing.py 的模块接口：注解别名（`List = _SpecialForm()`）是
+    # 编译期别名（from-import 无初始化 IR；全局槽类型文本 = 别名本身），
+    # cast 是 func(unknown, unknown) -> unknown，TYPE_CHECKING 是 bool 常量。
+    if len(TYPING_SEEDED) > 0:
+        return
+    TYPING_SEEDED.append(1)
+    i: int = 0
+    while i < len(TYPING_ALIASES):
+        nm: str = TYPING_ALIASES[i]
+        pymod_from_add(nm, "typing", nm, 3, nm)
+        i += 1
+    pymod_add_fn("typing", "cast", ["unknown", "unknown"], ["", ""],
+                 ["typ", "val"], "unknown")
+    pymod_from_add("cast", "typing", "cast", 1,
+                   "func(unknown, unknown) -> unknown")
+    pymod_add_const("typing", "TYPE_CHECKING", "bool")
+    pymod_from_add("TYPE_CHECKING", "typing", "TYPE_CHECKING", 2, "bool")
+
+
+def typing_alias_heap(t: str) -> int:
+    # typing 注解别名的类型文本（stage0 全局槽类型 = 别名本身；堆值口径）。
+    i: int = 0
+    while i < len(TYPING_ALIASES):
+        if TYPING_ALIASES[i] == t:
+            return 1
+        i += 1
+    return 0
+
 def gen_assert(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     # stage0 lower_assert：expr(test) → truth_bool → branch(ok, fail)；fail 块
     # 发 msg（缺省 "assertion failed"）与 "AssertionError" 后 call.rt pa_raise，

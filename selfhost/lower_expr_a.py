@@ -114,7 +114,7 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if h[0:6] == "BinOp(":
             return gen_binop(m, f, env, n)
         if h == "Subscript":
-            bt: str = expr_type(m, env, n.kids[0])
+            bt: str = ty_opt_strip(expr_type(m, env, n.kids[0]))  # R63 B02
             if (len(n.kids) >= 1 and n.kids[0].kind == "SEQ" and
                     n.kids[0].head == "List" and len(n.kids[0].kids) == 0):
                 # R57 R-COV：stage0 空 list 字面量下标：list.new{} (list[unknown])

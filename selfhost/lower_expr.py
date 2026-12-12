@@ -595,7 +595,7 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 # R57 R-COV：stage0 的空 list 字面量是元素洞 list[unknown]，
                 # 下标取值类型 unknown（index.get 的 unknown 值面已建模）。
                 return "unknown"
-            bt: str = expr_type(m, env, n.kids[0])
+            bt: str = ty_opt_strip(expr_type(m, env, n.kids[0]))  # R63 B02
             if bt == "unknown": return "unknown"
             if is_slice_node(n.kids[1]) == 1:
                 # str 切片返回 str；list 切片返回同类型 list（stage0 对
@@ -701,7 +701,7 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                     if cls_cattr_owner(CLASSES[cci0], attr) < 0:
                         unsup("attribute ." + attr + " is not a field")
                     return cls_cattr_ty(CLASSES[cci0], attr)
-            bt2: str = expr_type(m, env, n.kids[0])
+            bt2: str = ty_opt_strip(expr_type(m, env, n.kids[0]))  # R63 B02
             # R47 B04：os.uname() 结果对象属性（posix.uname_result；5 个 str 字段）。
             if bt2 == "posix.uname_result":
                 if uname_field_idx(attr) < 0:
@@ -867,7 +867,7 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 if attr0 == "perf_counter":
                     return IR_FLOAT
                 unsup("time." + attr0 + "()")
-            bty0: str = expr_type(m, env, fn0.kids[0])
+            bty0: str = ty_opt_strip(expr_type(m, env, fn0.kids[0]))  # R63 B02
             if bty0 == IR_FILE:
                 if attr0 == "write":
                     return IR_INT
@@ -912,7 +912,7 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 return nret_m
             if generator_elem_ty(bty0) != "":
                 return gen_method_ret_ty2(attr0, bty0)
-            return method_ret_ty(m, env, attr0, expr_type(m, env, fn0.kids[0]))
+            return method_ret_ty(m, env, attr0, bty0)
         # R60 cov-class：类泛型下标构造 `C[int](...)` 的静态类型 = C（擦除）。
         if fn0.kind == "BIN" and fn0.head == "Subscript" and len(fn0.kids) == 2:
             if fn0.kids[0].kind == "LEAF" and fn0.kids[0].head[0:5] == "Name(":

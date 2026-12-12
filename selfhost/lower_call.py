@@ -438,7 +438,8 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             if attr == "perf_counter":
                 return gen_time_perf_counter(m, f, env, n)
             unsup("time." + attr + "()")
-        bty4: str = expr_type(m, env, fn0.kids[0])
+        # R63 B02：Optional[T] 接收者的方法分派按内层 T（值面窄化口径）。
+        bty4: str = ty_opt_strip(expr_type(m, env, fn0.kids[0]))
         # R59 B07：Task/Future 的最小方法集（done/cancel/cancelled；stage0
         # lower_method_task/future 的 call_runtime 形态）。其余属性保持 fail-closed。
         attr_cf: str = fn0.head[11:len(fn0.head) - 1]
@@ -614,7 +615,7 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         args4: list[Node] = maybe_grp(n, "args:")
         if len(args4) != 1:
             unsup("len argument count")
-        lty: str = expr_type(m, env, args4[0])
+        lty: str = ty_opt_strip(expr_type(m, env, args4[0]))  # R63 B02
         if ty_is_cls(lty) == 1 or pymodcls_is_ty(lty) == 1:
             # R50：len(类实例) → dunder __len__ 的 vcall（stage0 builtin len 的
             # 类分支；返回类型必须是数值域，堆返回未建模 → fail-closed）。
