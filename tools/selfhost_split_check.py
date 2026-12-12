@@ -144,7 +144,10 @@ POST_SPLIT_EDITS = {
                "R59 T-COV cov-unk: unknown 值域（len→pa_any_len、未知函数值动态调用、混合字面量 list[unknown]、list[unknown] 下标/in、裸容器注解洞按调用点填、unknown 形参/返回推断）",
                 "R59 m4-parity: lang_gaps（dataclass 触发/入口 enable/类方法登记/dataclasses import 全局/"
                 "_repr__/_eq__ 合成）+ 堆槽 unknown 源 retain/释放口径（slot_unknown）",
-               "a381c563a8bff4a6"),
+               "R59 B07 fix: 协程形参与 async 方法形参允许 RC 堆类型（类实例/容器：创建包装"
+               "入口 retain 写帧槽、resume 出口 release_slots 释放，stage0 compile_suspendable_"
+               "function 同口径；此前只收标量域把 async 方法的 Worker 形参 fail-closed）",
+               "3f4b693fb8b1a680"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -191,7 +194,11 @@ POST_SPLIT_EDITS = {
             "R59 T-COV cov-unk: pa_any_len/pa_list_index/pa_list_contains/pa_any_contains rt 注册、pa_any_from_f64 的 GenRtF1 编组、IR 形参切分按括号深度（函数值形参）、rt_raw_ret 移入 asm_func 段",
              "R59 m4-parity: P2（type_tags）发射（序言 ptag 侧信道清零、直调 tag 数组、"
              "lang_gaps debug_name 重建、dataclass 合成方法进类元数据）",
-             "a09a157e468e304a"),
+             "R59 B07 fix: gcrel 两阶段释放（异常上下文槽种类 3/4 在 status 检查前无条件"
+             "释放，RC 槽 1/2 仅在 status!=1 时释放；stage0 codegen.cpp 口径）+ gen_list_new "
+             "的 MakeList imm 还原（IR 不打印 imm；list[unknown] 全堆同型元素还原 1，"
+             "asyncio.gather 实参列表 stage0 显式置 imm=1）",
+             "b38bf6e6b4074949"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

@@ -815,16 +815,30 @@ def emit_module(m: Module) -> list[str]:
         emit(st, "\t.cfi_def_cfa_offset 16")
         emit(st, "\t.cfi_offset %rbx, -16")
         emit(st, "\tmovq %rdi, %rbx")
+        # stage0 codegen.cpp 两阶段：异常上下文槽（种类 3/4）在 status 检查**之前**
+        # 无条件释放（正常终止时 gen_finish 的 exc_leave 才写回槽，release_slots 已跑
+        # 完）；其余 RC 槽（1 堆 / 2 unknown owned）只在 status != 1（异常逃出/GC）时
+        # 释放，正常终止 status==1 直接跳过。
         kk3: int = 0
         while kk3 + 1 < len(m.gen_kinds[gi3]):
             slot3: int = m.gen_kinds[gi3][kk3]
             kind3: int = m.gen_kinds[gi3][kk3 + 1]
-            emit(st, "\tleaq " + str(8 * (10 + slot3)) + "(%rbx), %rdi")
-            emit(st, "\tmovq $" + str(kind3) + ", %rsi")
-            emit(st, "\tcall pa_gen_slot_release")
+            if kind3 >= 3:
+                emit(st, "\tleaq " + str(8 * (10 + slot3)) + "(%rbx), %rdi")
+                emit(st, "\tmovq $" + str(kind3) + ", %rsi")
+                emit(st, "\tcall pa_gen_slot_release")
             kk3 += 2
         emit(st, "\tcmpq $1, 8(%rbx)")
         emit(st, "\tje .Lgengcreldone" + str(gi3))
+        kk3 = 0
+        while kk3 + 1 < len(m.gen_kinds[gi3]):
+            slot3 = m.gen_kinds[gi3][kk3]
+            kind3 = m.gen_kinds[gi3][kk3 + 1]
+            if kind3 == 1 or kind3 == 2:
+                emit(st, "\tleaq " + str(8 * (10 + slot3)) + "(%rbx), %rdi")
+                emit(st, "\tmovq $" + str(kind3) + ", %rsi")
+                emit(st, "\tcall pa_gen_slot_release")
+            kk3 += 2
         emit(st, ".Lgengcreldone" + str(gi3) + ":")
         emit(st, "\tpopq %rbx")
         emit(st, "\t.cfi_def_cfa_offset 8")

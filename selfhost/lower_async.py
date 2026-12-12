@@ -355,7 +355,9 @@ def async_body_ok(n: Node) -> None:
         a: ArgRec = n.args_info[i]
         if a.kind == "posonly" or a.kind == "arg":
             t: str = ann_ty(a.ann)
-            if async_scalar_ty(t) == 0:
+            # R59 B07 修复：协程形参允许 RC 堆类型（类实例/容器）：创建包装对堆形参
+            # 入口 retain 写进帧槽、resume 出口 release_slots 释放（stage0 同口径）。
+            if async_scalar_ty(t) == 0 and is_heap(t) == 0:
                 async_unsup()
         i += 1
     body: list[Node] = grp(n, "body:")
@@ -1015,7 +1017,7 @@ def async_method_body_ok(ci: Cls, j: int) -> None:
         async_unsup()
     i: int = 1
     while i < len(ci.method_ptys[j]):
-        if async_scalar_ty(ci.method_ptys[j][i]) == 0:
+        if async_scalar_ty(ci.method_ptys[j][i]) == 0 and is_heap(ci.method_ptys[j][i]) == 0:
             async_unsup()
         i += 1
     i = 0
