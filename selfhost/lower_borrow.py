@@ -871,3 +871,93 @@ def borrow_readonly_slots_fn(f: IrFn) -> None:
         return
     p.run()
     return
+
+# ── stage0 fixup_early_releases（0.358）的出口记账 ────────────────────
+# 单遍降级在发射 return 出口的释放时还看不到「源码序在 return 之后才写」的
+# 槽的最终 slot_owned；C++ 在 emit_return 里记 EarlyReleaseSite{块, 当时
+# owned 快照}，函数体降级完再由 fixup_early_releases 给这些出口补
+# load.slot + pa_rc_dec_unknown（只补 unknown 槽、跳过 borrow 槽）。这里用
+# 进程内全局表复刻（lower 段按函数顺序顺序降级，记完统一在模块管线尾部修）。
+EARLY_BLOCKS: list[int] = []
+EARLY_FNS: list[int] = []
+EARLY_OWNED: list[str] = []
+
+
+def record_early_site(m: IrMod, f: IrFn) -> None:
+    if f.is_coro != 0:
+        return
+    EARLY_BLOCKS.append(f.cur)
+    EARLY_FNS.append(f.idx)
+    snap: str = ""
+    i: int = 0
+    while i < len(f.slot_owned):
+        if f.slot_owned[i] == 1:
+            snap += "1"
+        else:
+            snap += "0"
+        i += 1
+    EARLY_OWNED.append(snap)
+
+
+def fixup_early_releases(m: IrMod) -> None:
+    i: int = 0
+    while i < len(EARLY_BLOCKS):
+        fi: int = EARLY_FNS[i]
+        b: int = EARLY_BLOCKS[i]
+        snap: str = EARLY_OWNED[i]
+        i += 1
+        if fi < 0 or fi >= len(m.funcs):
+            continue
+        f: IrFn = m.funcs[fi]
+        if b < 0 or b >= len(f.blocks):
+            continue
+        insts: list[Rec] = f.blocks[b].insts
+        if len(insts) == 0 or insts[len(insts) - 1].op != "return":
+            continue
+        line: int = insts[len(insts) - 1].line
+        extra: list[Rec] = []
+        s: int = 0
+        while s < len(f.slot_ty):
+            skip: int = 0
+            if f.slot_ty[s] != "unknown":
+                skip = 1
+            if s >= len(f.slot_owned) or f.slot_owned[s] != 1:
+                skip = 1
+            if s < len(snap) and snap[s] == "1":
+                skip = 1
+            k: int = 0
+            while k < len(f.borrow_slots):
+                if f.borrow_slots[k] == s:
+                    skip = 1
+                k += 1
+            if skip == 0:
+                v: int = fn_alloc(f)
+                f.vtypes[v] = "unknown"
+                ld: Rec = Rec()
+                ld.op = "load.slot"
+                ld.text = vs(v) + " = load.slot s" + str(s)
+                ld.dst = v
+                ld.typ = "unknown"
+                ld.line = line
+                extra.append(ld)
+                dc: Rec = Rec()
+                dc.op = "call.rt"
+                dc.text = "_ = call.rt pa_rc_dec_unknown(" + vs(v) + ")"
+                dc.dst = -1
+                dc.typ = ""
+                dc.line = line
+                extra.append(dc)
+            s += 1
+        if len(extra) > 0:
+            ret: Rec = insts.pop()
+            j: int = 0
+            while j < len(extra):
+                insts.append(extra[j])
+                j += 1
+            insts.append(ret)
+    while len(EARLY_BLOCKS) > 0:
+        EARLY_BLOCKS.pop()
+    while len(EARLY_FNS) > 0:
+        EARLY_FNS.pop()
+    while len(EARLY_OWNED) > 0:
+        EARLY_OWNED.pop()

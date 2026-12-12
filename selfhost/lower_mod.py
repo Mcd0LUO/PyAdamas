@@ -747,6 +747,7 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             if f.rc_pushes > 0 and f.fn_mark >= 0:
                 rc_cleanup(m, f, f.fn_mark)
                 f.fn_mark_used = 1
+            record_early_site(m, f)
             release_heap_slots(m, f)
             e_return(m, f, rv2)
             return
@@ -959,6 +960,7 @@ def compile_fn(m: IrMod, n: Node, fi: int, nested: int, caps: list[str], captys:
         if f.rc_pushes > 0 and f.fn_mark >= 0:
             rc_cleanup(m, f, f.fn_mark)
             f.fn_mark_used = 1
+        record_early_site(m, f)
         release_heap_slots(m, f)
         e_return(m, f, -1)
     if f.fn_mark_used == 1 or (fn_term(f) == 1 and f.rc_pushes > 0):

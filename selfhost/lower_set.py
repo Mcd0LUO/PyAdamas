@@ -175,7 +175,16 @@ def gen_set_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
         aty: str = expr_type(m, env, args[0])
         v: int = gen_expr(m, f, env, args[0])
         v = coerce(m, f, v, aty, et)
-        set_retain_elem(m, f, v, et, aty)
+        # stage0 lower_method_set 的 add 分支只调 retain_elem（**不做**
+        # move_fresh）：实参临时栈那份引用必须靠 rc_inc 补，fresh 值也不能
+        # take（caller 的临时栈还要 cleanup 自己那份，净 +1）。
+        vty: str = et
+        if v < len(f.vtypes):
+            vty = f.vtypes[v]
+        if is_heap(vty) == 1:
+            rc_inc(m, f, v)
+        elif vty == "unknown":
+            rc_inc_unknown(m, f, v)
         z: int = e_const_int(m, f, 0)
         e_call_rt_void(m, f, "pa_dict_set", [recv, v, z])
         return e_const_none(m, f)

@@ -299,7 +299,9 @@ POST_SPLIT_EDITS = {
                "（构造/pid/returncode/stdout/stderr/stdin 属性 + wait/communicate/"
                "kill/terminate/send_signal 方法；lower_stmt/lower_stmt_a 补文件对象"
                "for 迭代接线，gen_for_file 此前未挂钩）",
-               "a3ff7dbb6131fa82"),
+               "a3ff7dbb6131fa82",
+               "R64 qdebt-rc: 402 早退出口 RC 记账（slot_owned 快照 + 出口补 load+dec_unknown）+ str_concat SSO set.add retain 口径 + 495 槽写点 store_slot unknown 状态机",
+               "15b643d4bb543e83"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
