@@ -12,7 +12,7 @@
    - **① 构建链切换（hybrid bootstrap）**：发布/CI 用 C++ stage0 把 L5（pa 写的整个编译器源码）编成自举二进制，C++ 只当种子。**本树已可复现**（seed 21,343,760B；P1==P2 5,475,319 行；stage2==stage3）。
    - **② 用户默认编译器切换**：用户拿到的 `pyadamas` 就是自举二进制、并承担 `build/run/check/deps` 全部语义。**当前不可切**（覆盖/CLI/性能三面都不够）。
 3. **就绪度快照（本树实跑）**：M4 **567/572=99.1%**（5 例 VECT 模板 B–F，与 R70 一致）；M2 **可测 560/560=100%**（全集 560/572，12 例不可测，口径见 §2 C4）；fixedpoint **PASS**（P1==P2 5,475,319 行、stage2==stage3、行为等价 16/16）；覆盖 **423/767=55.1%**（IR 346 / asm 340，本树复测一致）。
-4. **性能：语料级已接近，基准级未达成。** M4 canonical 99.1% 说明大量小程序 pa -O2 的 asm 与 stage0 -O2 **逐字节相同**；但 `bench/compare` 12 基准中 pa canonical 只接受 10 个（-O0）/9 个（-O2），其中 asm 逐字节相同仅 **3 个**（collatz/fib/mandelbrot），4 个直接拒绝——「12 基准性能不退化」的 M4 门**未过**（§5）。
+4. **性能：语料级已接近，基准级未达成。** M4 canonical 99.1% 说明大量小程序 pa -O2 的 asm 与 stage0 -O2 **逐字节相同**；但 `bench/compare` 12 基准中 pa canonical 只接受 10 个（-O0）/9 个（-O2），其中 asm 逐字节相同仅 **3 个**（collatz/fib/mandelbrot），另有 3 个直接拒绝（binary_trees/fannkuch/wordfreq）——「12 基准性能不退化」的 M4 门**未过**（§5）。
 5. **验收判据（§4）当前 0/5 个用户面判据达成，1/1 构建面判据达成。** 最小下一步不是「翻默认」，而是把 seed 接进 nightly/CI 并让「seed 作为被测编译器」跑通现有闸门子集（Phase 1）。
 
 ## 1. 口径与环境
@@ -42,7 +42,7 @@
 | C4 | M2（pa -O2 IR == stage0 -O2 IR） | **560/560=100%**（可测子集）；canonical 零回归 572/572、default fail 0 | 100% | **PASS（带口径）** | 12 例不可测：6 例 stage0 `ir -O2` 拒绝（u64_const/u64_divmod/u64_shift_pow2/unary_neg/unary_not_bool/unk_dyn_call），6 例 pa `--opt` 不可解析（unk_len_any/unk_list_literal/while_divmod/while_nested/while_nested_div/while_sum）。**R70 表的「572/572」在全集口径下不成立**；建议把 M2 做成显式闸门并登记分母（不可测例单列） |
 | C5 | M3 fixedpoint | **PASS**：P1==P2 5,475,319 行 / 115,713,147B、stage2==stage3 28,722,760B、行为等价 16/16（e2e 12 + bench 4） | 两代自洽 | **PASS** | 冷跑本树（高负载窗口，未记录总墙钟作结论）；harness 命令见 §7。注意这是 **-O0 canonical 链**；-O2 链是 `bootstrap_o2_fixedpoint.py` 的 M3-VERIFIED（R61，引用于 122/137） |
 | C6 | M4（pa -O2 asm == stage0 -O2 asm，canonical 572） | **567/572=99.1%**；失配 5 例全为 VECT 模板 B–F | 572/572 或明确冻结阈值 | **GAP（小）** | 5 例：augassign_subscript_nested/for_enumerate/for_range_expr/for_zip/list_nested_len。R70 估 8–12h 单列或冻结；for_zip 还有 caller-saved RA 2 处。**注意参考侧是 contract env 的 stage0 -O2**（见 §5），不等于生产 -O2 |
-| C7 | 12 基准性能与基线一致（M4 生产门） | asm 逐字节：接受 9/12 中 **3/12 全集中 3 个**（collatz/fib/mandelbrot）；4 例拒绝（binary_trees/fannkuch/wordfreq、nqueens -O2 IR 差）；6 例接受但失配 | 12 基准不退化 | **GAP（关键）** | 3 例同码可直接宣称等价；其余需 M4 补向量化/RA/布局后重测（§5）。建议把「12 基准 asm parity」固化为 M4 验收表，而不是只看 canonical 572 |
+| C7 | 12 基准性能与基线一致（M4 生产门） | asm 逐字节 **3/12**（collatz/fib/mandelbrot）；3 例拒绝（binary_trees/fannkuch/wordfreq）；nqueens 接受但 IR/asm 均失配；其余 5 例接受但 asm 失配 | 12 基准不退化 | **GAP（关键）** | 3 例同码可直接宣称等价；其余需 M4 补向量化/RA/布局后重测（§5）。建议把「12 基准 asm parity」固化为 M4 验收表，而不是只看 canonical 572 |
 | C8 | 编译器自身编译速度 | seed 构建 23.5s；L5 自编译 pa 52.8s vs C++ -O2 5.45s（R58 引用，9.7×） | 开发/CI 可接受 | **PASS（可接受）** | 只影响构建/开发循环与 CI 时长，不影响用户程序产物；建议 CI 只跑 seed 构建 + 抽样，不做全量 L5 自编译 |
 | C9 | CLI/驱动面 | seed 的 `stage1full` 仅 **tokens/ast/check/ir/canonical/native/batch** 7 模式；无 `build/run/asm/deps/types/cdecl/resolve`、`--json/-diagnostics`、`--asan`、模块缓存、`-O0/-O1/-O3` 档 | 与 C++ CLI 等价 | **GAP（大）** | 两条落地路径：a) 薄 wrapper（`pyadamas selfhost <src>`→canonical 发射+外部 as+cc；`run/build/deps` 用 stage0 语义实现）；b) 驱动内实现子集。发布脚本 `make_release.sh` 依赖 `deps --json` 取版本，当前 seed 不支持 |
 | C10 | 双工具链共存/开关 | 无标准选择开关；checkall/nightly 硬编码 `build/lead/pyadamas` | 环境变量切换 + 双二进制 | **GAP（工程）** | 建议 `PYADAMAS_BIN=build/seed/seed`（harness 大多已支持）+ 显式 `PYADAMAS_SELFHOST=1`；默认仍 C++，回退零成本 |
@@ -122,13 +122,13 @@
 | wordfreq | - | - | pa -O0 可编译，-O2 asm fail-closed（`pa_dict_bump` 不在 rt 表） |
 | binary_trees | - | - | pa canonical 拒绝：`annotation Constant("Optional[Node]")` |
 | fannkuch | - | - | pa canonical 拒绝：`unsupported: print(...)` |
-| nqueens | - | - | pa -O2 失败（lower IR 差异） |
+| nqueens | -（pin 计时缺失） | 否 | pa -O2 可编译但 IR/asm 均失配（1838 vs 2749 行） |
 
 读法：
 
 - **同码案例（3/12）可直接宣称与 C++ 编译器**（contract env 参考）**产物指令等价**；但生产 C++ -O2 另开后端开关，故墙钟仍可能不同。
 - **中位 1.45×（pa -O2 / C++ -O2，8 个可测案例）**，方向与 R60（[135](135-r60-pa-o2-e2e.md)：M2 90.6%/asm 0 时中位 2.90×）一致但不可直接比较（口径/树/负载不同）。按案例看，向量化重的 matmul/nbody/spectral_norm 仍 2.65–3.69×，是 M4 剩余缺口的直接代价。
-- **8 个可测案例的 stage0 -O2/C++ -O2 中位约 0.90×**（生产 C++ 编译器本身在该窗口是好于 g++ -O2 的，如 R70 bench-12x4 所验）；pa -O2 相对生产 C++ 的差距主要来自**后端开关未移植**，不是 IR pass。
+- **8 个可测案例的 stage0 -O2/C++ -O2 中位约 0.91×**（生产 C++ 编译器本身在该窗口是好于 g++ -O2 的，如 R70 bench-12x4 所验）；pa -O2 相对生产 C++ 的差距主要来自**后端开关未移植**，不是 IR pass。
 
 ### 5.4 编译器自身性能（seed / 自举二进制）
 
