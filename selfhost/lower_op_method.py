@@ -555,14 +555,16 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
             nty: str = expr_type(m, env, args[0])
             nv: int = gen_expr(m, f, env, args[0])
             nv = coerce(m, f, nv, nty, IR_INT)
-            little: int = 0
+            # stage0 恒先发一个 const.int 0（little 缺省），2 实参时再覆盖。
+            lv: int = e_const_int(m, f, 0)
             if len(args) == 2:
                 od: str = to_bytes_order(args[1])
                 if od != "big" and od != "little":
                     unsup("to_bytes() byteorder must be a literal 'big' or 'little'")
+                lvs: int = 0
                 if od == "little":
-                    little = 1
-            lv: int = e_const_int(m, f, little)
+                    lvs = 1
+                lv = e_const_int(m, f, lvs)
             return e_call_rt(m, f, "pa_int_to_bytes", IR_STR, [recv13, nv, lv])
     if rty == IR_FLOAT:
         # R61 T-COV B14：float 方法面（stage0 method.cpp 0.952 分支）。

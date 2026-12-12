@@ -316,7 +316,7 @@ def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
                     continue
                 # R49：与 infer_stmt 的 FOR 同口径（容器元素类型/str/bytes/
                 # 同构 tuple/dict 键；模块级 for 此前只认 4 种 list[T]）。
-                etyf: str = container_elem_ty(ityf)
+                etyf: str = container_elem_ty2(ityf)
                 if etyf != "":
                     ftyf = etyf
                 elif ityf == IR_STR:
@@ -324,15 +324,11 @@ def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
                 elif ityf == "bytes":
                     ftyf = IR_INT
                 elif ty_is_tuple_ty(ityf) == 1:
-                    etsf: list[str] = tuple_elem_tys(ityf)
-                    if len(etsf) == 0:
+                    # R62 T-COV B05：tuple[T, ...] 变长形态按元素 T 迭代。
+                    tvalf: str = tuple_iter_elem_ty(ityf)
+                    if tvalf == "":
                         unsup("for iterable type " + ityf)
-                    ftyf = etsf[0]
-                    eif: int = 1
-                    while eif < len(etsf):
-                        if etsf[eif] != ftyf:
-                            unsup("for iterable type " + ityf)
-                        eif += 1
+                    ftyf = tvalf
                 elif ty_is_dict_ty(ityf) == 1 or ty_is_set_ty(ityf) == 1:
                     ftyf = keyed_elem_ty(ityf)
                 elif ty_is_list_ty(ityf) == 1 and list_inner_ty(ityf) == "unknown":
@@ -349,6 +345,9 @@ def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
                     ftyf = "unknown"
                 elif ityf == "collections.deque":
                     ftyf = IR_INT  # R60 B04：deque 物化 list[int] 后迭代
+                elif ityf == IR_FILE:
+                    # R62 T-COV B05：for 文件对象（stage0 lower_for_file）行值 str。
+                    ftyf = IR_STR
                 else:
                     unsup("for iterable type " + ityf)
             for_target_infer_globals(m, env, tgf, ftyf)
@@ -443,8 +442,10 @@ def dump_ir(m: IrMod) -> str:
         i += 1
     i = 0
     while i < len(m.strings):
-        lines.append("string #" + str(i) + " = " + quote_ir(m.strings[i]) + " (pub " +
-                     str(len(m.strings[i])) + ")")
+        # R62 T-COV B05：池项按字节口径 quote（bytes 项是原始字节；str 项 UTF-8
+        # 字节原样）；pub = bytes 项的字节数 / str 项的码点数（stage0 IRStringLit）。
+        lines.append("string #" + str(i) + " = " + quote_pool_str(m.strings[i]) + " (pub " +
+                     str(pool_pub_len(m, i)) + ")")
         i += 1
     i = 0
     while i < len(CLASSES):

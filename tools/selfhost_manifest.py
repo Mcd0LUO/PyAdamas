@@ -76,7 +76,12 @@ GROUPS = collections.OrderedDict([
               # R60 cov-set：set/frozenset 容器面 + dict 方法余项（新增尾段；
               # 被 lower_expr/lower_op/lower_builtin2/lower_op_method/lower_print/
               # lower_stmt 调用，须排在它们之后）。
-              "lower_set.py"]),
+              "lower_set.py",
+              # R62 T-COV B05：bytes 字面量非 ASCII 原始字节（IR 池 pub/quote 口径）、
+              # for 文件对象迭代、pathlib 元素迭代/变长 tuple、f-string 的 Path/容器
+              # 格式化转换。依赖 lower_for_cls/lower_stmt/lower_mod2/lower_async2 的
+              # 原语（函数调用在模块加载后），放在 lower 组末尾。
+              "lower_io.py"]),
     # R45 irframe：结构化 IR 框架（IR 文本 <-> Module/Func/Block/Inst 对象模型 +
     # pass 注册/遍历/CFG/use-def/字符串池）。opt_fold 迁移到该框架之上；默认路径
     # （不加 --opt）零调用。顺序 = lower -> ir -> opt -> pc。

@@ -829,24 +829,14 @@ def str_hash(s: str) -> int:
     return h
 
 def u_utf8(s: str) -> list[int]:
+    # R62 T-COV B05：按**字节**取串（s.encode()）：正常 UTF-8 串与 bytes 字面量的
+    # 非 UTF-8 原始字节都得到精确字节内容；stage0 侧常量池/哈希全是 std::string
+    # 字节口径（含 len/asm_escape/str_literal_hash）。
     out: list[int] = []
+    bv: bytes = s.encode()
     i: int = 0
-    while i < len(s):
-        cp: int = ord(s[i])
-        if cp < 0x80:
-            out.append(cp)
-        elif cp < 0x800:
-            out.append(0xC0 | (cp >> 6))
-            out.append(0x80 | (cp & 0x3F))
-        elif cp < 0x10000:
-            out.append(0xE0 | (cp >> 12))
-            out.append(0x80 | ((cp >> 6) & 0x3F))
-            out.append(0x80 | (cp & 0x3F))
-        else:
-            out.append(0xF0 | (cp >> 18))
-            out.append(0x80 | ((cp >> 12) & 0x3F))
-            out.append(0x80 | ((cp >> 6) & 0x3F))
-            out.append(0x80 | (cp & 0x3F))
+    while i < len(bv):
+        out.append(bv[i])
         i += 1
     return out
 

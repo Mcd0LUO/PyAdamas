@@ -47,7 +47,6 @@ def gen_construct(m: IrMod, f: IrFn, env: Env, ci: Cls, n: Node) -> int:
             e_vcall(m, f, ci.init_slot, ci.lk_rets[mi], argv)
     return obj
 
-
 def gen_cls_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
                         ci: Cls, attr: str) -> int:
     if call_has_keywords(n) == 1:
@@ -97,11 +96,8 @@ def gen_cls_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
         rc_temp_push(m, f, res)
     return res
 
-
 def gen_sys_exit(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # stage0 import_native.cpp：sys.exit(int) 先把实参 coerce 到 int 再
-    # call.rt pa_sys_exit；str 实参走 pa_sys_exit_str；None 实参按实参顺序
-    # 求值后等价 exit(0)；无实参等价 exit(0)。返回 const.none。
+    # stage0 import_native.cpp：sys.exit(int|str|None|无参) → pa_sys_exit[_str]。
     ig: int = 0
     while ig < len(n.groups):
         lab: str = n.groups[ig].label
@@ -132,7 +128,6 @@ def gen_sys_exit(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     e_call_rt_void(m, f, "pa_sys_exit", [av])
     return e_const_none(m, f)
 
-
 def gen_time_perf_counter(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     # stage0 import_native.cpp：time.perf_counter() 是无参 double 返回的 native
     # 调用（R41 L5 缺口）→ call.rt pa_time_perf_counter()（float，%xmm0 返回）。
@@ -147,10 +142,8 @@ def gen_time_perf_counter(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         unsup("time.perf_counter argument count")
     return e_call_rt(m, f, "pa_time_perf_counter", IR_FLOAT, [])
 
-
 def gen_file_write(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
-    # stage0 method_misc.cpp：file.write(str) → recv 先求值，再求值实参，
-    # call.rt pa_file_write(file, str) -> int（返回值可丢弃）。
+    # stage0 method_misc.cpp：file.write(str|unknown) → recv → 实参 → pa_file_write。
     ig: int = 0
     while ig < len(n.groups):
         lab: str = n.groups[ig].label
@@ -161,17 +154,15 @@ def gen_file_write(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
     if len(args) != 1:
         unsup("file.write argument count")
     at: str = expr_type(m, env, args[0])
-    if at != IR_STR:
+    if at != IR_STR and at != "unknown":
         unsup("file.write(" + at + ")")
     recv: int = gen_expr(m, f, env, fn0.kids[0])
     av: int = gen_expr(m, f, env, args[0])
     return e_call_rt(m, f, "pa_file_write", IR_INT, [recv, av])
 
-
 def gen_file_read(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) -> int:
-    # stage0 method_misc.cpp::lower_method_file：接收者先求值；read(size)/
-    # readline(size) 的 size 缺省 -1（实参 coerce 到 int）；返回值是新串，
-    # 由 call_runtime 进临时栈（push_temp，非 fresh）。
+    # stage0 method_misc.cpp::lower_method_file：read/readline/readlines(size)，
+    # size 缺省 -1；返回值进临时栈（push_temp，非 fresh）。
     if call_has_keywords(n) == 1:
         unsup("file method keyword argument")
     args: list[Node] = maybe_grp(n, "args:")
@@ -185,13 +176,17 @@ def gen_file_read(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) ->
         at: str = expr_type(m, env, args[0])
         av: int = gen_expr(m, f, env, args[0])
         nv = coerce(m, f, av, at, IR_INT)
+    # R62 T-COV B05：readlines(hint) → pa_file_readlines（list[str]）。
+    if attr == "readlines":
+        rvl: int = e_call_rt(m, f, "pa_file_readlines", "list[str]", [recv, nv])
+        rc_temp_push_borrowed(m, f, rvl)
+        return rvl
     fn: str = "pa_file_read"
     if attr == "readline":
         fn = "pa_file_readline"
     rv: int = e_call_rt(m, f, fn, IR_STR, [recv, nv])
     rc_temp_push_borrowed(m, f, rv)
     return rv
-
 
 def gen_file_close(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) -> int:
     # stage0：close/flush 无实参，接收者先求值；call.rt 返回 void，
@@ -212,7 +207,6 @@ def gen_file_close(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) -
 OPEN_PARAMS: list[str] = ["file", "mode", "buffering", "encoding", "errors",
                           "newline", "closefd", "opener"]
 
-
 def open_param_index(nm: str) -> int:
     i: int = 0
     while i < len(OPEN_PARAMS):
@@ -221,10 +215,8 @@ def open_param_index(nm: str) -> int:
         i += 1
     return -1
 
-
 def open_newline_const(n: Node) -> int:
-    # stage0 builtin_misc.cpp：newline 必须是字面量（None/空串/LF/CR/CRLF）→ 0..4；
-    # 其它形态由 typecheck/降级报错。
+    # stage0 builtin_misc.cpp：newline 必须是字面量（None/空串/LF/CR/CRLF）→ 0..4。
     if n.kind != "LEAF" or n.head[0:9] != "Constant(":
         unsup("open newline must be a literal")
     inner: str = const_inner(n.head)
@@ -247,13 +239,10 @@ def open_newline_const(n: Node) -> int:
     unsup("open newline value")
     return 0
 
-
 def gen_open(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # stage0 builtin_misc.cpp::lower_builtin_misc(open)：
-    #   1) 位置实参按序求值，然后关键字按出现顺序求值（全部求值，含被丢弃的
-    #      newline 值）；
-    #   4) def(t_file) + push_temp；encoding/errors 任一给出时再发
-    #      pa_file_config(f, enc|0, err|0)。
+    # stage0 builtin_misc.cpp::lower_builtin_misc(open)：位置实参按序求值，关键字按
+    # 出现顺序求值（含被丢弃的 newline 值）；def(t_file)+push_temp；encoding/errors
+    # 任一给出时再发 pa_file_config(f, enc|0, err|0)。
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) > 8:
         unsup("open argument count")
@@ -297,13 +286,17 @@ def gen_open(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         unsup("open missing file argument")
     if bound[7] >= 0:
         unsup("open opener argument")
-    # R61 T-COV B04：path-like 协议（0.951）—— open(Path) 走 pa_path_str 转 str；
-    # unknown 路径走 pa_any_path_str 运行期探针（stage0 builtin_misc 同口径）。
+    # R61 T-COV B04：path-like 协议 —— open(Path) → pa_path_str；unknown → 运行期探针。
     if bty[0] == "pathlib.Path":
         pv0: int = e_call_rt(m, f, "pa_path_str", IR_STR, [bound[0]])
         rc_temp_push(m, f, pv0)
         bound[0] = pv0
-    elif bty[0] != IR_STR:
+    elif bty[0] == "unknown":
+        # R62 T-COV B05：unknown 域路径 → pa_any_path_str 运行期 str/Path 探针。
+        pv0u: int = e_call_rt(m, f, "pa_any_path_str", IR_STR, [bound[0]])
+        rc_temp_push(m, f, pv0u)
+        bound[0] = pv0u
+    elif bty[0] != IR_STR and bty[0] != IR_INT:
         unsup("open path type " + bty[0])
     mode: int = 0
     if bound[1] < 0:
@@ -325,10 +318,17 @@ def gen_open(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         closefd = e_const_int(m, f, 1)
     else:
         closefd = coerce(m, f, bound[6], bty[6], IR_INT)
-    fdv: int = e_const_int(m, f, -1)
+    pathv: int = bound[0]
+    fdv: int = 0
+    if bty[0] == IR_INT:
+        # R62 T-COV B05：open(fd) —— path 常量 0 在 closefd 之后发射，fd 作第 2 实参。
+        fdv = bound[0]
+        pathv = e_const_int(m, f, 0)
+    else:
+        fdv = e_const_int(m, f, -1)
     nlv: int = e_const_int(m, f, nl)
     v: int = e_call_rt(m, f, "pa_file_open", IR_FILE,
-                       [bound[0], fdv, mode, buffering, nlv, closefd])
+                       [pathv, fdv, mode, buffering, nlv, closefd])
     rc_temp_push_borrowed(m, f, v)
     if bound[3] >= 0 or bound[4] >= 0:
         encv: int = 0
@@ -347,7 +347,6 @@ def gen_open(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             errv = bound[4]
         e_call_rt_void(m, f, "pa_file_config", [v, encv, errv])
     return v
-
 
 def name_val_ty(m: IrMod, env: Env, nm: str) -> str:
     # 名字的静态类型文本：先局部槽表、再模块全局表；都没登记返回 ""。
@@ -451,7 +450,7 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if bty4 == IR_FILE:
             if attr == "write":
                 return gen_file_write(m, f, env, n, fn0)
-            if attr == "read" or attr == "readline":
+            if attr == "read" or attr == "readline" or attr == "readlines":
                 return gen_file_read(m, f, env, n, fn0, attr)
             if attr == "close" or attr == "flush":
                 return gen_file_close(m, f, env, n, fn0, attr)
@@ -793,6 +792,12 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if ult != "":
             return user_iter_to_list(m, f, env, argsl[0], atl)
         if generator_elem_ty(atl) != "": return gen_to_list_v(m, f, env, argsl[0])
+        if atl == "bytes":
+            # R62 T-COV B05：list(bytes) → pa_bytes_to_list 物化 list[int]。
+            avlb: int = gen_expr(m, f, env, argsl[0])
+            rvlb: int = e_call_rt(m, f, "pa_bytes_to_list", "list[int]", [avlb])
+            rc_temp_push_borrowed(m, f, rvlb)
+            return rvlb
         unsup("list(" + atl + ")")
     # R57 T-COV：dict()/dict(d)（stage0 builtin dict）。空实参 = 空 dict 字面量
     # 同形的 pa_dict_new（key_kind/own_kind 由类型定）；dict(d) = pa_dict_copy

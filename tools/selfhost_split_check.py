@@ -58,7 +58,8 @@ GROUPS = [
       "lower_op.py", "lower_op_eq.py", "lower_print.py", "lower_op_method.py", "lower_call.py", "lower_call_a.py", "lower_call2.py",
       "lower_fill.py", "lower_stmt.py", "lower_stmt_a.py", "lower_stmt_z.py", "lower_raise.py", "lower_stmt2.py", "lower_infer.py",
       "lower_infer2.py", "lower_for_cls.py", "lower_with.py", "lower_mod.py", "lower_mod_a.py", "lower_mod2.py", "lower_async.py",
-      "lower_async2.py", "lower_gen.py", "lower_gen2.py", "lower_closure.py", "lower_builtin2.py", "lower_builtin3.py", "lower_set.py"]),
+      "lower_async2.py", "lower_gen.py", "lower_gen2.py", "lower_closure.py", "lower_builtin2.py", "lower_builtin3.py", "lower_set.py",
+      "lower_io.py"]),
     ("pa_compiler", "72e5bb81", "pa_compiler.py", None,
      ["pc_base.py", "pc_irfast.py", "pc_native.py", "pa_compiler.py", "pc_tail.py"]),
 ]
@@ -234,7 +235,15 @@ POST_SPLIT_EDITS = {
                "（空字面量来源）才可按证据细化（narrow_none_placeholder）",
                "R61 T-COV B15 fix2: 写入种类按 coerce 后 vreg 类型（int→float 例外）；"
                "dict 洞按解包源排除 + 裸 list 注解空字面量全局也计入洞",
-               "f81308c7faf63a38"),
+               "R62 T-COV B05（标准库/file-io 面）：新增 lower_io.py 段（bytes 字面量非 ASCII "
+               "原始字节 IR 池口径 + for 文件对象迭代 + pathlib 元素迭代/变长 tuple + f-string "
+               "Path/容器格式化）；lower_mod2 的 dump_ir 池项按字节 quote、pub=字节数/码点数 + "
+               "模块级 for 推断（pathlib/file/变长 tuple）；lower_for_cls/lower_stmt 的 for 元素/"
+               "文件对象分派；lower_base/asm_func 的 u_utf8 改 encode 字节口径；lower_call 文件"
+               "readlines/写 unknown/open(fd)/unknown 路径 + list(bytes)；lower_expr/expr_a 的 "
+               "list[bytes]/bytes 字面量 raw 接线；lower_op 的 f-string Convert 分派；"
+               "lower_natcls 的 Path.mkdir 求值序；lower_op_method 的 int.to_bytes 缺省 const",
+               "5c638fa91340a0ae"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -333,7 +342,10 @@ POST_SPLIT_EDITS = {
              "R61 T-COV B15: pa_list_prep / pa_bytes_at / pa_bytes_slice / pa_any_setindex rt 注册",
              "R61 T-COV B15 fix: index.set 的 pa_list_set 第 4 实参改用"
              "**新值**静态写入种类（idx_store_val_kind；此前误用容器元素种类）",
-             "ab99e077fd0692c9"),
+             "R62 T-COV B05：asm_parse.parse_string_line/decode 按**字节**解析 IR string 池项"
+             "（bytes 字面量原始字节非 UTF-8 时码点索引会错位）+ asm_func.u_utf8 改 "
+             "s.encode() 字节口径；pa_file_readlines/pa_repr_set rt 注册",
+             "a8b3e8e1ea310a0e"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

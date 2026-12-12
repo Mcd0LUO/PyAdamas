@@ -849,6 +849,9 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 # R38 G8：read/readline 返回新串；close/flush 返回 None。
                 if attr0 == "read" or attr0 == "readline":
                     return IR_STR
+                # R62 T-COV B05：file.readlines(hint) → list[str]。
+                if attr0 == "readlines":
+                    return "list[str]"
                 if attr0 == "close" or attr0 == "flush":
                     return IR_NONE
                 unsup("file method ." + attr0)
@@ -1015,9 +1018,7 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             # R38 G8：open() 返回 file 堆对象（stage0 t_file()）。
             if cnm == "open":
                 return IR_FILE
-            # R39：list(x)：stage0 builtin list 的静态结果类型。
-            # 空实参 list() 的 stage0 类型是 list[unknown]（typecheck 不给它
-            # pending 标注类型，kind=3），本子集没有 unknown 类型 → fail-closed。
+            # R39：list(x) 静态结果类型（空表 = list[unknown] → fail-closed）。
             if cnm == "list":
                 lb0: list[Node] = maybe_grp(n, "args:")
                 if len(lb0) == 0:
@@ -1031,10 +1032,12 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                     return lt0
                 if ty_is_range_ty(lt0) == 1:
                     return "list[int]"
+                # R62 T-COV B05：list(bytes) → list[int]（pa_bytes_to_list）。
+                if lt0 == "bytes":
+                    return "list[int]"
                 if ty_is_set_ty(lt0) == 1: return set_to_list_ty(lt0)
                 if lt0 == "collections.deque":
-                    # R60 B04：list(deque) 的 tc 类型是 list[unknown]（元素域未知；
-                    # IR 侧 pa_deque_to_list 的 vreg 文本是 list[int]，同 stage0 的双口径）。
+                # R60 B04：list(deque) 的 tc 类型是 list[unknown]（IR 侧 vreg 文本 list[int]）。
                     return "list[unknown]"
                 # R52 cover1：list(类实例) 且 __iter__ 返回生成器 → list[元素]。
                 uct0: str = user_iter_list_ty(lt0)

@@ -934,6 +934,8 @@ def natcls_path_mkdir(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) != 0:
         unsup("Path.mkdir() 只收关键字实参")
+    # R62 T-COV B05：stage0 求值序 = 接收者 → 常量缺省（param 序）→ 关键字实参。
+    recv: int = gen_expr(m, f, env, fn0.kids[0])
     mode: int = e_const_int(m, f, 511)
     parents: int = e_const_int(m, f, 0)
     exist_ok: int = e_const_int(m, f, 0)
@@ -956,7 +958,6 @@ def natcls_path_mkdir(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
             else:
                 unsup("Path.mkdir() 关键字 " + kn)
         ig += 1
-    recv: int = gen_expr(m, f, env, fn0.kids[0])
     e_call_rt_void(m, f, "pa_path_mkdir", [recv, mode, parents, exist_ok])
     return e_const_none(m, f)
 
@@ -1183,4 +1184,3 @@ def natcls_str_conv_gen(m: IrMod, f: IrFn, env: Env, an: Node, ty: str) -> int:
     rv: int = e_call_rt(m, f, fn, IR_STR, [av])
     rc_temp_push_borrowed(m, f, rv)
     return rv
-
