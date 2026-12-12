@@ -93,7 +93,10 @@ POST_SPLIT_EDITS = {
                      "7941e250df7ab8f1；R62 T-COV B12/B17: 调用点实参绑定"
                      "（关键字/默认值/*args/**kwargs/Starred 展开）+ sorted(key=)/"
                      "list.sort(key=) 键表（lower→IR 接线）",
-                     "7941e250df7ab8f1"),
+                     "R64 canonical desugar 拼接: compile_canonical 在 parse_source 后调 desugar_module"
+                     "（manifest COMPILER_GROUPS 新插 desugar 组，序 parser→desugar→asm→lower；"
+                     "lambda/genexp/装饰器面接入 canonical；未改 lower 语义）",
+                     "351384a6d1d27121"),
     # R45 gateway：lower 组新增 lower_native.py 段（native 模块成员表 + import/
     # from-import 降级），并接入 lower_mod/lower_expr/lower_call。
     # R46 pymod：lower 组新增 lower_pymod.py 段（纯 Python stdlib 源模块编译管线：
