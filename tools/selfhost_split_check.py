@@ -354,7 +354,13 @@ POST_SPLIT_EDITS = {
                "（幽灵 vreg 的临时区扫描位图）；lower_stmt store_slot 补 stage0 的"
                "slot_unknown 置位（升级/unknown 槽分支）；lower_mod2 尾调"
                "lower_meta_pools_fill（-O0 产物逐字节不变，M4 559->563）",
-               "1873c61ff1e96a33"),
+               "R69 qdebt: IR 逐字节 332->339（+7）/asm +3 —— 401 needs_dynamic_big"
+               "模块级标志（dynbig_scan）+ dict 未知键写 retain_elem 注册表口径 +"
+               " devirt_module 移植（Global/FuncAddr：329/dynamic_print_values/"
+               "stable_reverse_keys）+ unknown 基座下标 pa_any_index（list_sort_key/"
+               "zip_star_unpack）+ *args load.slot 表达式类型 tuple[T, ...]"
+               "（star_args_forward）",
+               "ae850d9c6bf0cb29"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -529,7 +535,9 @@ POST_SPLIT_EDITS = {
              "追加 vreg 的 maybe-pointer 位（o2_scan_mask_mp）；opt_inline 追加"
              "vreg 位稀疏交接（inl_vmp_*）与 callee slot_unknown 精确池覆盖"
              "（inl_unk_fix）；-O0 零调用、canonical 产物逐字节不变",
-               "d426fb53ccdd7a78"),
+               "R69 qdebt: GENERIC_RTS 注册 pa_any_index（stage0 RtFn::AnyIndex，"
+               "普通 ABI；lower 侧 unknown 基座下标发射，IR/asm 契约）",
+               "9ad76be2885eb0c6"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环
