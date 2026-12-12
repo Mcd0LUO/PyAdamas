@@ -1,50 +1,47 @@
 #!/usr/bin/env python3
-"""tools/bootstrap_o2_fixedpoint.py —— M3 -O2 fixed-point harness 草案（R60 / 战役 M3）
+"""tools/bootstrap_o2_fixedpoint.py —— M3 -O2 fixed-point harness（R60 建 / R61 打通生产入口）
 
 背景：R59 后 M2（pa -O2 管线 vs stage0 -O2）在 canonical 语料上 85.7%，M3（-O2 fixed-point）
-的 harness 尚不存在；本脚本只新增 tools/ 与 docs/，**不改 selfhost / C++ / runtime**，
-stage0（C++ 编译器）只读使用。口径与阻断点设计见 docs/arch/133-r60-m3-draft.md。
+的 harness 在 R60 建立（docs/arch/133-r60-m3-draft.md）。R61 打通 **B1**（生产 L5 driver 的
+-O2 入口：tools/selfhost_splice.py 的 full driver 解析 --opt-level=1|2 / --opt-report /
+--opt-strict）后，full -O2 链可直接用**生产入口**发射（不再需要 R60 的 harness 文本 shim；
+B2 的 asm pa_dict_try_get 已由 R60 m2-dictasm 修复）。本脚本只改 tools/，不改 selfhost/C++/runtime。
 
 命名（P1b/P2b 与 bfp2 的 P1/P2 区分开）：
   stage0     C++ -O2 编译器（默认 build/lead/pyadamas，只读）
-  L5         tools/selfhost_splice.py gen 生成的自举编译器拼合件（生产 shape）
-  L5o2_full  harness 侧「driver shim」：L5 + --opt-level=2/--opt-report/--opt-strict
-             解析（纯文本确定性替换，只动 driver 与 PIPE_PA，selfhost/ 不变）
-  L5o2_safe  同 L5o2_full，另把 PIPE_PA 的 #11 dict_bump / #12+#15 dict_tryget 三槽置空：
-             当前 selfhost asm 发射器未建模 pa_dict_try_get（见 §阻断点），这三槽的
-             -O2 产物无法发射；safe 链 = 26/29 pass 的可发射 -O2 链（判据口径见文档 §3）
+  L5         tools/selfhost_splice.py gen 生成的自举编译器拼合件（生产 shape，含 -O2 driver 入口）
+  L5_safe    同 L5，另把 PIPE_PA 的 #11 dict_bump / #12+#15 dict_tryget 三槽置空
+             （27 pass 可发射控制链；只作 safe 链回归对照，不是 full 口径）
   P1b        stage0 build -O2 L5            —— 生产二进制候选（= prodbin 的 pa_bin）
-  P1b_full   stage0 build -O2 L5o2_full     —— full -O2 链的 P1b 参考
-  P1b_safe   stage0 build -O2 L5o2_safe     —— safe -O2 链的 P1b 参考
-  A1          P1b_* 以 -O2 发射 L5o2_* 的 asm（pa -O2 产物；.s + .s.ir）
-  P2b        as+cc(A1 + rt.o)               —— pa -O2 造出的编译器（= M3 的 P2b）
-  A2         P2b 以 -O2 发射同一 L5o2_* 的 asm
-  P3b        as+cc(A2 + rt.o)
-  R2         stage0 asm/ir -O2 同一 L5o2_*（契约 env）—— 跨实现对拍参考（G7/G8）
+  P1b_safe   stage0 build -O2 L5_safe       —— safe 控制链的 P1b 参考
+  A1_full    P1b 以 -O2 发射 L5             —— full -O2 链（30 pass）产物（.s + .s.ir）
+  P2b_full   as+cc(A1_full + rt.o)          —— pa -O2 造出的编译器（M3 的 P2b）
+  A2_full    P2b_full 以 -O2 发射同一 L5
+  P3b_full   as+cc(A2_full + rt.o)
+  A1_safe / A2_safe / P2b_safe / P3b_safe   —— safe 控制链（27 pass）同结构对照
+  R2         stage0 ir -O2 同一 L5           —— 跨实现对拍参考（G5）
 
-判据（详见文档 §2；criterion id 与 summary 输出一致）：
-  G0  生产 CLI 的 -O2 入口（P1b --opt-level=2）可用且产物可用            [当前阻断]
-  G1  harness shim 能力（L5o2_full / L5o2_safe 以 -O2 发射小用例）
+判据（G0–G11；口径与实测见 docs/arch/137-r61-m3-driver.md）：
+  G0  生产 CLI 的 -O2 入口（P1b --opt-level=2 rc=0 且产物可用；未知参数/未就绪档位 fail-closed）
+  G1  生产 driver -O2 能力（L5 / L5_safe 小用例 -O2 发射成功）
   G2  stage1 构建可复现（同路径、独立 cache 重建 sha 相同）
-  G3  -O2 发射可复现（同一输入两次发射逐字节相同；小用例口径）
-  G4  full -O2 链可发射 L5（asm 发射成功；当前被 pa_dict_try_get 阻断）
+  G3  -O2 发射可复现（全量 L5 双发射逐字节相同；未跑 --det-full 时用小用例口径）
+  G4  full -O2 链（30 pass）可发射 L5
   G5  M2@L5：full 链 IR 与 stage0 -O2 IR 的函数级逐字节一致率（参考指标，非 fixed-point 判据）
-  G6  safe 链 A1 发射成功
-  G7  A1 == A2（asm 逐字节；M3 主判据，safe 链口径）
-  G8  P2b == P3b（二进制逐字节）
-  G9  行为等价：P2b 与 P1b_safe 对 e2e/tests-run 语料的产物一致
-  G10 强判据：P1b_safe == P2b（跨实现二进制相等；= 文档 122 的 G8/M4 门，预期 FAIL）
-  G11 full -O2 链 fixed point（G4 未过前的占位判据）
-
-注意：本 harness 的 -O2 链依赖两处 **harness 侧文本 shim**（L5o2_*），它们只用于量测
-M3 判据结构与阻断点，不是生产实现；生产化需要 selfhost 侧改动（driver CLI + asm 发射器
-rt-op 建模 + IR 文本携带 DictTryGet 的 out-slot idx），见文档 §4。
+  G6  safe 控制链（27 pass，关 3 个 dict 融合槽）可发射且 fixed point
+  G7  **A1_full == A2_full**（asm 逐字节；M3 主判据）
+  G8  **P2b_full == P3b_full**（二进制逐字节）
+  G9  行为等价：P2b_full 与 P1b 对 e2e/tests-run 语料的产物一致
+  G10 强判据：P1b == P2b_full（跨实现二进制相等；= 文档 122 的 G8/M4 门，预期 FAIL）
+  G11 full -O2 链 fixed point 汇总（G4+G7+G8+G9；G3 全量口径时追加）
 
 用法：
   python3 tools/bootstrap_o2_fixedpoint.py all --work /tmp/m3-o2-fixedpoint
-  python3 tools/bootstrap_o2_fixedpoint.py gen|build|caps|sample|emit-full|refs|parity|
-                                          emit-safe|equiv|summary [--work DIR]
-  all 全链约 10-15 分钟（两次 L5 -O2 发射占大头；共享机 load 影响大，只使用同窗口比值）。
+  python3 tools/bootstrap_o2_fixedpoint.py gen|build|caps|sample|emit_full|refs|parity|
+                                          emit_safe|relink|det_full|equiv|summary [--work DIR]
+  all 全链约 10–15 分钟（4 次 L5 全量 -O2 发射占大头；2026-12-12 本机 L5 67.7k 行，单次
+  120–160s、RSS 12–14 GiB；共享机 load 影响大，只使用同窗口比值）。
+  快速回归：--no-build-det（省 1 次构建）或不带 --det-full（G3 用小用例口径）。
 """
 import argparse
 import glob
@@ -61,7 +58,7 @@ import prodbin_pipeline as pb  # noqa: E402  只复用 run/clean_env/file_meta/l
 
 NL = chr(10)
 TAB = chr(9)
-SCHEMA = "r60-m3-o2-fixedpoint/1"
+SCHEMA = "r61-m3-o2-fixedpoint/2"
 ASM_CASES = os.path.join(ROOT, "tests", "selfhost", "asm_cases")
 E2E_CASES = os.path.join(ROOT, "tests", "selfhost", "e2e_cases")
 RUN_CASES = os.path.join(ROOT, "tests", "run")
@@ -69,26 +66,14 @@ SMALL_CASE = os.path.join(ASM_CASES, "while_sum.py")
 DEFAULT_WORK = os.environ.get("PYADAMAS_M3_WORK", "/tmp/m3-o2-fixedpoint")
 TIME_BIN = "/usr/bin/time"
 
-SHIM_ANCHOR_FT = '        elif args[i] == "--emit-level=o2":'
-SHIM_ANCHOR_GATE = '        if args[i] == "--emit-level=o2":'
+# R61 B1：生产 driver 的 -O2 入口（splice full driver 的 scan_emit_flags + opt_cli_parse）。
+O2_FLAG = "--opt-level=2"
+O2_EXTRA = "--opt-report"
+# safe 控制链只关 3 个 dict 融合槽（#11/#12/#15）的 PIPE 文本锚点（生产 L5 上的确定性替换）。
 PIPE_ANCHOR1 = '    "forward_global_loads", "dict_bump", "dict_tryget",'
 PIPE_REPL1 = '    "forward_global_loads", "", "",'
 PIPE_ANCHOR2 = '    "ifconv", "gpromote", "dict_tryget",'
 PIPE_REPL2 = '    "ifconv", "gpromote", "",'
-
-SHIM_BLOCK_LINES = [
-    '        {KW} args[i] == "--opt-level=2":',
-    '            OPT_CFG[0] = "pipe"',
-    '        elif args[i] == "--opt-level=1":',
-    '            OPT_CFG[0] = ""',
-    '        elif args[i] == "--opt-strict":',
-    '            OPT_CFG[2] = "1"',
-    '        elif args[i] == "--opt-report":',
-    '            OPT_CFG[1] = "1"',
-    '        elif args[i] == "--emit-level=o2":',
-]
-SHIM_BLOCK_FT = NL.join([ln.replace("{KW}", "elif") for ln in SHIM_BLOCK_LINES])
-SHIM_BLOCK_GATE = NL.join([ln.replace("{KW}", "if") for ln in SHIM_BLOCK_LINES])
 
 
 def say(msg=""):
@@ -113,7 +98,6 @@ def work_paths(work):
         work=work,
         amal=os.path.join(work, "amal"),
         l5=os.path.join(work, "amal", "L5_full.py"),
-        l5full=os.path.join(work, "amal", "L5_optcap_full.py"),
         l5safe=os.path.join(work, "amal", "L5_optcap_safe.py"),
         bin=os.path.join(work, "bin"),
         gen=os.path.join(work, "gen"),
@@ -151,7 +135,7 @@ def save_state(wp, st):
 
 def drop_caches(wp):
     # stage0 构建 cache 只在构建期需要；删掉避免 /tmp 被多轮大缓存挤爆（EDQUOT）。
-    for sub in ("build-P1b", "build-P1b_full", "build-P1b_safe", "build-P1b_safe_re", "ref"):
+    for sub in ("build-P1b", "build-P1b_safe", "build-P1b_re", "ref"):
         shutil.rmtree(os.path.join(wp["cache"], sub), ignore_errors=True)
 
 
@@ -240,7 +224,7 @@ def parse_opt_report(text):
 
 def gen_l5(wp, force):
     if force:
-        for p in (wp["l5"], wp["l5full"], wp["l5safe"]):
+        for p in (wp["l5"], wp["l5safe"]):
             if os.path.exists(p):
                 os.remove(p)
     if os.path.exists(wp["l5"]) and os.path.getsize(wp["l5"]) > 0:
@@ -257,35 +241,35 @@ def gen_l5(wp, force):
     return meta
 
 
-def make_shims(wp):
+def make_safe_cap(wp):
+    # R61 B1：生产 L5 必须自带 -O2 driver 入口（splice full driver 的 scan_emit_flags +
+    # opt_cli_parse 分派）；缺失即 fail-closed，防止 harness 在旧 L5 上假绿。
     data = pb.read_bytes(wp["l5"])
-    for tag, anchor in (("ft", SHIM_ANCHOR_FT), ("gate", SHIM_ANCHOR_GATE)):
-        n = data.count(anchor.encode("utf-8"))
+    for anchor, what in ((b"def scan_emit_flags(", "scan_emit_flags"),
+                         (b"elif opt_cli_parse(a) == 1:", "opt_cli_parse 分派")):
+        n = data.count(anchor)
         if n != 1:
-            raise SystemExit("shim anchor " + tag + " count=" + str(n) + "（selfhost driver 变更？）")
-    full = data.replace(SHIM_ANCHOR_FT.encode("utf-8"), SHIM_BLOCK_FT.encode("utf-8"))
-    full = full.replace(SHIM_ANCHOR_GATE.encode("utf-8"), SHIM_BLOCK_GATE.encode("utf-8"))
-    n1 = full.count(PIPE_ANCHOR1.encode("utf-8"))
-    n2 = full.count(PIPE_ANCHOR2.encode("utf-8"))
+            raise SystemExit("[gen] L5 缺生产 -O2 driver 入口（R61 B1）：" + what
+                             + " count=" + str(n) + "（tools/selfhost_splice.py full driver 变更？）")
+    n1 = data.count(PIPE_ANCHOR1.encode("utf-8"))
+    n2 = data.count(PIPE_ANCHOR2.encode("utf-8"))
     if n1 != 1 or n2 != 1:
-        raise SystemExit("safe shim PIPE anchor count=" + str(n1) + "/" + str(n2))
-    safe = full.replace(PIPE_ANCHOR1.encode("utf-8"), PIPE_REPL1.encode("utf-8"))
+        raise SystemExit("safe-cap PIPE anchor count=" + str(n1) + "/" + str(n2))
+    safe = data.replace(PIPE_ANCHOR1.encode("utf-8"), PIPE_REPL1.encode("utf-8"))
     safe = safe.replace(PIPE_ANCHOR2.encode("utf-8"), PIPE_REPL2.encode("utf-8"))
-    pb.write_bytes(wp["l5full"], full)
     pb.write_bytes(wp["l5safe"], safe)
     meta = dict(
         source=pb.file_meta(wp["l5"]),
-        full=pb.file_meta(wp["l5full"]),
         safe=pb.file_meta(wp["l5safe"]),
-        delta_full=len(full) - len(data),
         delta_safe=len(safe) - len(data),
-        patch=dict(driver_lines=8, pipe_slots_cleared=3,
+        production_driver=dict(scan_emit_flags=data.count(b"def scan_emit_flags("),
+                               opt_cli_parse=data.count(b"elif opt_cli_parse(a) == 1:")),
+        patch=dict(pipe_slots_cleared=3,
                    pipe_anchor1=PIPE_ANCHOR1.strip(), pipe_anchor2=PIPE_ANCHOR2.strip()),
     )
-    say("[shim] L5o2_full: " + str(meta["full"]["bytes"]) + "B (+" + str(meta["delta_full"])
-        + "B) sha256=" + meta["full"]["sha256"][:16])
-    say("[shim] L5o2_safe: " + str(meta["safe"]["bytes"]) + "B (+" + str(meta["delta_safe"])
-        + "B) sha256=" + meta["safe"]["sha256"][:16])
+    say("[gen] L5（生产入口）: " + str(meta["source"]["bytes"]) + "B sha256="
+        + meta["source"]["sha256"][:16] + "；safe 控制链: " + str(meta["safe"]["bytes"]) + "B (+"
+        + str(meta["delta_safe"]) + "B) sha256=" + meta["safe"]["sha256"][:16])
     return meta
 
 
@@ -335,10 +319,10 @@ def emit(pa, src, out, chain, wp, tag, timeout):
             os.remove(p)
     args = [pa, "canonical", src, out]
     if chain in ("full", "safe"):
-        args.append("--opt-level=2")
-    args.append("--opt-report")
+        args.append(O2_FLAG)
+    args.append(O2_EXTRA)
     say("[emit] " + tag + ": " + os.path.basename(pa) + " canonical "
-        + os.path.basename(src) + " --opt-level=2 --opt-report")
+        + os.path.basename(src) + " " + O2_FLAG + " " + O2_EXTRA)
     r = timed_run(args, pb.clean_env(), timeout)
     text = r["stderr_text"]
     pb.write_bytes(os.path.join(wp["logs"], "emit-" + tag + ".stderr"),
@@ -458,7 +442,7 @@ def ir_parity(path_a, path_b):
         first_diff_line=first_diff_line, first_neq_funcs=neq[:10], sample=sample)
 
 
-def caps_small(wp, stage0, prod, full, safe):
+def caps_small(wp, stage0, prod, safe):
     d = os.path.join(wp["tmp"], "caps")
     shutil.rmtree(d, ignore_errors=True)
     os.makedirs(d)
@@ -473,28 +457,29 @@ def caps_small(wp, stage0, prod, full, safe):
                    artifact=art, artifact_ir=artir,
                    error=fline(compiler_err_lines(r["stderr_text"])),
                    report=parse_opt_report(r["stderr_text"]))
-        say("      " + pid.ljust(20) + " rc=" + str(r["rc"]).ljust(3)
+        say("      " + pid.ljust(24) + " rc=" + str(r["rc"]).ljust(3)
             + " asm=" + str(art["bytes"] if art else 0).rjust(10)
             + " err=" + str(row["error"])[:70])
         return row
 
+    # G0/G1：生产 CLI（P1b，= stage0 -O2 编 L5）的 -O2 入口 = --opt-level=2。
     probes = []
     probes.append(probe("prod.opt_level", prod,
-                        ["canonical", SMALL_CASE, "{out}", "--opt-level=2"]))
+                        ["canonical", SMALL_CASE, "{out}", O2_FLAG]))
+    probes.append(probe("prod.opt_level_report", prod,
+                        ["canonical", SMALL_CASE, "{out}", O2_FLAG, O2_EXTRA]))
     probes.append(probe("prod.oldstyle", prod,
-                        [SMALL_CASE, "{out}", "--mode=canonical", "--opt-level=2"]))
+                        [SMALL_CASE, "{out}", "--mode=canonical", O2_FLAG]))
     probes.append(probe("prod.O2_short", prod, ["canonical", SMALL_CASE, "{out}", "-O2"]))
     probes.append(probe("prod.emit_o2", prod,
                         ["canonical", SMALL_CASE, "{out}", "--emit-level=o2"]))
     probes.append(probe("prod.emit_o0", prod,
                         ["canonical", SMALL_CASE, "{out}", "--emit-level=o0"]))
-    probes.append(probe("full.opt_level", full,
-                        ["canonical", SMALL_CASE, "{out}", "--opt-level=2", "--opt-report"]))
-    probes.append(probe("full.opt_level_2", full,
-                        ["canonical", SMALL_CASE, "{out}", "--opt-level=2"]))
-    probes.append(probe("full.emit_o0", full, ["canonical", SMALL_CASE, "{out}"]))
+    probes.append(probe("prod.unknown_flag", prod,
+                        ["canonical", SMALL_CASE, "{out}", "--frobnicate"]))
+    probes.append(probe("prod.no_flags_base", prod, ["canonical", SMALL_CASE, "{out}"]))
     probes.append(probe("safe.opt_level", safe,
-                        ["canonical", SMALL_CASE, "{out}", "--opt-level=2", "--opt-report"]))
+                        ["canonical", SMALL_CASE, "{out}", O2_FLAG, O2_EXTRA]))
     probes.append(probe("safe.emit_o0", safe, ["canonical", SMALL_CASE, "{out}"]))
     by_id = dict()
     for p in probes:
@@ -504,50 +489,59 @@ def caps_small(wp, stage0, prod, full, safe):
                          os.path.join(wp["refs"], "small_o2.s"), wp, "small_asm_o2")
     ref_ir = stage0_ref(stage0, "ir", "-O2", SMALL_CASE,
                         os.path.join(wp["refs"], "small_o2.ir"), wp, "small_ir_o2")
-    pa_asm = by_id["full.opt_level"].get("artifact")
-    pa_ir = by_id["full.opt_level"].get("artifact_ir")
+    pa_asm = by_id["prod.opt_level"].get("artifact")
+    pa_ir = by_id["prod.opt_level"].get("artifact_ir")
     ref_asm_meta = ref_asm.get("out")
     ref_ir_meta = ref_ir.get("out")
     asm_eq = bool(pa_asm and ref_asm_meta and pa_asm.get("sha256") == ref_asm_meta.get("sha256"))
     ir_eq = bool(pa_ir and ref_ir_meta and pa_ir.get("sha256") == ref_ir_meta.get("sha256"))
-    det_eq = bool(by_id["full.opt_level"].get("artifact")
-                  and by_id["full.opt_level_2"].get("artifact")
-                  and by_id["full.opt_level"]["artifact"]["sha256"]
-                  == by_id["full.opt_level_2"]["artifact"]["sha256"])
-    o0 = by_id["full.emit_o0"].get("artifact")
-    o2 = by_id["full.opt_level"].get("artifact")
+    det_eq = bool(by_id["prod.opt_level"].get("artifact")
+                  and by_id["prod.opt_level_report"].get("artifact")
+                  and by_id["prod.opt_level"]["artifact"]["sha256"]
+                  == by_id["prod.opt_level_report"]["artifact"]["sha256"])
+    o0 = by_id["prod.emit_o0"].get("artifact")
+    o0_base = by_id["prod.no_flags_base"].get("artifact")
+    o0_equal = bool(o0 and o0_base and o0["sha256"] == o0_base["sha256"])
+    o2 = by_id["prod.opt_level"].get("artifact")
     o2_differs_o0 = bool(o0 and o2 and o0.get("sha256") != o2.get("sha256"))
-    prod = by_id["prod.opt_level"]
+    prod_row = by_id["prod.opt_level"]
+    prod_rep = by_id["prod.opt_level_report"]
     prod_old = by_id["prod.oldstyle"]
+    prod_short = by_id["prod.O2_short"]
     prod_emit2 = by_id["prod.emit_o2"]
-    prod_blocked = (prod["rc"] != 0 and prod["artifact"] is None
-                    and prod_old["rc"] != 0 and prod_emit2["rc"] != 0)
+    prod_unknown = by_id["prod.unknown_flag"]
+    # fail-closed：未就绪档位 rc=3 + not ready，未知参数 rc=2 + unknown option，且无产物。
+    fail_closed = bool(
+        prod_short["rc"] != 0
+        and prod_emit2["rc"] == 3 and "not ready" in str(prod_emit2.get("error", ""))
+        and prod_emit2.get("artifact") is None
+        and prod_unknown["rc"] == 2 and "unknown option" in str(prod_unknown.get("error", "")))
     caps = dict(
         small_case=os.path.relpath(SMALL_CASE, ROOT),
         probes=probes,
-        production=dict(o2_entry_ok=(prod["rc"] == 0 and bool(prod["artifact"])),
-                        rc=prod["rc"], oldstyle_rc=prod_old["rc"],
-                        emit_o2_rc=prod_emit2["rc"],
-                        fail_closed=bool(prod_blocked),
-                        error=prod["error"]),
-        shim_full=dict(o2_ok=(by_id["full.opt_level"]["rc"] == 0
-                              and bool(by_id["full.opt_level"].get("artifact"))),
-                       passes=by_id["full.opt_level"]["report"].get("passes")),
-        shim_safe=dict(o2_ok=(by_id["safe.opt_level"]["rc"] == 0
-                              and bool(by_id["safe.opt_level"].get("artifact"))),
-                       passes=by_id["safe.opt_level"]["report"].get("passes")),
+        production=dict(o2_entry_ok=(prod_row["rc"] == 0 and bool(prod_row["artifact"])),
+                        rc=prod_row["rc"], oldstyle_rc=prod_old["rc"],
+                        o2_short_rc=prod_short["rc"], emit_o2_rc=prod_emit2["rc"],
+                        unknown_flag_rc=prod_unknown["rc"],
+                        passes=(prod_rep["report"] or {}).get("passes"),
+                        fail_closed=fail_closed,
+                        error=prod_row["error"]),
+        driver_safe=dict(o2_ok=(by_id["safe.opt_level"]["rc"] == 0
+                                and bool(by_id["safe.opt_level"].get("artifact"))),
+                         passes=(by_id["safe.opt_level"]["report"] or {}).get("passes")),
         small_parity=dict(pa_asm=pa_asm, st0_asm=ref_asm_meta, asm_equal=asm_eq,
                           pa_ir=pa_ir, st0_ir=ref_ir_meta, ir_equal=ir_eq,
                           o2_differs_o0=o2_differs_o0),
         small_det=dict(equal=det_eq),
+        emit_o0_equal=o0_equal,
         refs=dict(asm=ref_asm, ir=ref_ir),
     )
     say("  caps: production -O2 entry ok=" + str(caps["production"]["o2_entry_ok"])
+        + " passes=" + str(caps["production"]["passes"])
         + " fail_closed=" + str(caps["production"]["fail_closed"])
-        + "；shim full/safe ok=" + str(caps["shim_full"]["o2_ok"]) + "/"
-        + str(caps["shim_safe"]["o2_ok"]))
+        + "；safe driver ok=" + str(caps["driver_safe"]["o2_ok"]))
     say("  small-case parity: asm_equal=" + str(asm_eq) + " ir_equal=" + str(ir_eq)
-        + " det_equal=" + str(det_eq))
+        + " det_equal=" + str(det_eq) + " emit_o0_equal=" + str(o0_equal))
     return caps
 
 
@@ -592,62 +586,92 @@ def m2_sample(wp, stage0, full, n):
 
 def phase_gen(wp, st, args, stage0, rt_o):
     st["l5"] = gen_l5(wp, args.force)
-    st["shim"] = make_shims(wp)
+    st["caps_patch"] = make_safe_cap(wp)
 
 
 def phase_build(wp, st, args, stage0, rt_o):
-    if "l5" not in st or "shim" not in st:
+    if "l5" not in st or "caps_patch" not in st:
         raise SystemExit("run gen first")
     st["bin"] = dict()
     st["bin"]["P1b"] = build_bin(stage0, wp["l5"], os.path.join(wp["bin"], "P1b"), wp, "P1b")
-    st["bin"]["P1b_full"] = build_bin(stage0, wp["l5full"], os.path.join(wp["bin"], "P1b_full"),
-                                      wp, "P1b_full")
     st["bin"]["P1b_safe"] = build_bin(stage0, wp["l5safe"], os.path.join(wp["bin"], "P1b_safe"),
                                       wp, "P1b_safe")
     if not args.no_build_det:
-        reb = build_bin(stage0, wp["l5safe"], os.path.join(wp["bin"], "P1b_safe_re"),
-                        wp, "P1b_safe_re")
-        a = st["bin"]["P1b_safe"].get("binary")
+        reb = build_bin(stage0, wp["l5"], os.path.join(wp["bin"], "P1b_re"), wp, "P1b_re")
+        a = st["bin"]["P1b"].get("binary")
         b = reb.get("binary")
         st["build_det"] = dict(equal=bool(a and b and a.get("sha256") == b.get("sha256")),
                                first=a, second=b)
-        st["bin"]["P1b_safe_re"] = reb
+        st["bin"]["P1b_re"] = reb
         say("  build determinism: sha_equal=" + str(st["build_det"]["equal"]))
     drop_caches(wp)
 
 
 def phase_caps(wp, st, args, stage0, rt_o):
     sizes = []
-    for key in ("P1b", "P1b_full", "P1b_safe"):
+    for key in ("P1b", "P1b_safe"):
         b = st.get("bin", {}).get(key, {}).get("binary")
         if b:
             sizes.append(key + "=" + str(b["bytes"]))
     say("  binaries: " + ", ".join(sizes))
     st["caps"] = caps_small(wp, stage0,
                             os.path.join(wp["bin"], "P1b"),
-                            os.path.join(wp["bin"], "P1b_full"),
                             os.path.join(wp["bin"], "P1b_safe"))
 
 
 def phase_sample(wp, st, args, stage0, rt_o):
-    full = os.path.join(wp["bin"], "P1b_full")
-    if not os.path.exists(full):
+    prod = os.path.join(wp["bin"], "P1b")
+    if not os.path.exists(prod):
         raise SystemExit("build first")
-    st["m2_sample"] = m2_sample(wp, stage0, full, args.sample)
+    st["m2_sample"] = m2_sample(wp, stage0, prod, args.sample)
 
 
 def phase_emit_full(wp, st, args, stage0, rt_o):
-    full = os.path.join(wp["bin"], "P1b_full")
-    if not os.path.exists(full):
+    p1 = os.path.join(wp["bin"], "P1b")
+    if not os.path.exists(p1):
         raise SystemExit("build first")
-    st["full_chain"] = dict(
-        emit=emit(full, wp["l5full"], os.path.join(wp["gen"], "A1_full.s"), "full",
-                  wp, "A1_full", args.emit_timeout))
+    # R61：full -O2 链（30 pass，生产入口）完整 fixed-point：A1 -> P2b -> A2 -> P3b。
+    fc = dict()
+    st["full_chain"] = fc
+    fc["a1"] = emit(p1, wp["l5"], os.path.join(wp["gen"], "A1_full.s"), "full",
+                    wp, "A1_full", args.emit_timeout)
+    if not fc["a1"]["ok"]:
+        return
+    fc["p2b"] = link_fixed(os.path.join(wp["gen"], "A1_full.s"),
+                           os.path.join(wp["bin"], "P2b_full"), rt_o, wp, "p2b_full")
+    if not fc["p2b"]["ok"]:
+        return
+    fc["a2"] = emit(os.path.join(wp["bin"], "P2b_full"), wp["l5"],
+                    os.path.join(wp["gen"], "A2_full.s"), "full", wp, "A2_full",
+                    args.emit_timeout)
+    if fc["a2"]["ok"]:
+        fc["p3b"] = link_fixed(os.path.join(wp["gen"], "A2_full.s"),
+                               os.path.join(wp["bin"], "P3b_full"), rt_o, wp, "p3b_full")
+    a1 = fc["a1"].get("asm")
+    a2 = fc["a2"].get("asm") if fc.get("a2") else None
+    fc["fixedpoint_asm"] = cmp_meta(a1, a2, "A1_full==A2_full")
+    p2 = fc.get("p2b", {}).get("binary")
+    p3 = fc.get("p3b", {}).get("binary")
+    fc["fixedpoint_bin"] = cmp_meta(p2, p3, "P2b_full==P3b_full")
+    fc["strong_bin"] = cmp_meta(st["bin"]["P1b"].get("binary"), p2, "P1b==P2b_full")
+    say("  full chain: A1==A2=" + str(fc["fixedpoint_asm"]["equal"])
+        + " P2b==P3b=" + str(fc["fixedpoint_bin"]["equal"])
+        + " P1b==P2b=" + str(fc["strong_bin"]["equal"])
+        + " passes=" + str((fc["a1"].get("report") or {}).get("passes"))
+        + " asm=" + str(a1["bytes"] if a1 else 0) + "B")
+    if not fc["fixedpoint_asm"]["equal"] and fc["fixedpoint_asm"].get("diff"):
+        say("      A1/A2 first_diff: " + str(fc["fixedpoint_asm"]["diff"]))
+    if not args.keep_artifacts:
+        # A1_full.s.ir 留给 parity 阶段；A1 的 asm 与 A2 全部删掉省盘。
+        drop_files([os.path.join(wp["gen"], "A1_full.s"),
+                    os.path.join(wp["gen"], "A2_full.s"),
+                    os.path.join(wp["gen"], "A2_full.s.ir")])
+        shutil.rmtree(os.path.join(wp["gen"], "link_fixed"), ignore_errors=True)
 
 
 def phase_refs(wp, st, args, stage0, rt_o):
     st.setdefault("refs", dict())
-    st["refs"]["ir_full"] = stage0_ref(stage0, "ir", "-O2", wp["l5full"],
+    st["refs"]["ir_full"] = stage0_ref(stage0, "ir", "-O2", wp["l5"],
                                        os.path.join(wp["refs"], "R2_full.ir"),
                                        wp, "R2_full_ir")
 
@@ -736,26 +760,27 @@ def phase_relink(wp, st, args, stage0, rt_o):
 
 
 def phase_det_full(wp, st, args, stage0, rt_o):
-    p1 = os.path.join(wp["bin"], "P1b_safe")
+    p1 = os.path.join(wp["bin"], "P1b")
     if not os.path.exists(p1):
         raise SystemExit("build first")
-    re = emit(p1, wp["l5safe"], os.path.join(wp["gen"], "A1_safe_re.s"), "safe",
-              wp, "A1_safe_re", args.emit_timeout)
-    a = (st.get("safe_chain") or {}).get("a1", {}).get("asm")
-    st["det_full_emit"] = cmp_meta(a, re.get("asm"), "A1_safe==A1_safe_re")
+    re = emit(p1, wp["l5"], os.path.join(wp["gen"], "A1_full_re.s"), "full",
+              wp, "A1_full_re", args.emit_timeout)
+    a = ((st.get("full_chain") or {}).get("a1") or {}).get("asm")
+    st["det_full_emit"] = cmp_meta(a, re.get("asm"), "A1_full==A1_full_re")
     st["det_full_emit"]["re_emit"] = re
     say("  full-L5 -O2 emission determinism: sha_equal="
         + str(st["det_full_emit"]["equal"]))
     if not args.keep_artifacts:
-        drop_files([os.path.join(wp["gen"], "A1_safe_re.s"),
-                    os.path.join(wp["gen"], "A1_safe_re.s.ir")])
+        drop_files([os.path.join(wp["gen"], "A1_full_re.s"),
+                    os.path.join(wp["gen"], "A1_full_re.s.ir")])
 
 
 def phase_equiv(wp, st, args, stage0, rt_o):
-    p1 = os.path.join(wp["bin"], "P1b_safe")
-    p2 = os.path.join(wp["bin"], "P2b_safe")
+    # full -O2 链的两代编译器：P1b（stage0 -O2 编 L5）vs P2b_full（pa -O2 自举产物）。
+    p1 = os.path.join(wp["bin"], "P1b")
+    p2 = os.path.join(wp["bin"], "P2b_full")
     if not (os.path.exists(p1) and os.path.exists(p2)):
-        raise SystemExit("need P1b_safe + P2b_safe（先 emit-safe）")
+        raise SystemExit("need P1b + P2b_full（先 emit_full）")
     d = os.path.join(wp["tmp"], "equiv")
     shutil.rmtree(d, ignore_errors=True)
     os.makedirs(d)
@@ -815,25 +840,32 @@ def build_criteria(st):
 
     caps = st.get("caps") or dict()
     prod = caps.get("production") or dict()
-    shim_full = caps.get("shim_full") or dict()
-    shim_safe = caps.get("shim_safe") or dict()
+    drv_safe = caps.get("driver_safe") or dict()
 
     if not caps:
         add("G0", "生产 CLI -O2 入口", "NOT-RUN", "caps 未跑")
-    elif prod.get("o2_entry_ok"):
+    elif prod.get("o2_entry_ok") and prod.get("fail_closed"):
         add("G0", "生产 CLI -O2 入口", "PASS",
-            "--opt-level=2 rc=0；旧式/生产链路可用")
+            "P1b canonical --opt-level=2 rc=0 passes=" + str(prod.get("passes"))
+            + "；未就绪档位（--emit-level=o2 rc=" + str(prod.get("emit_o2_rc"))
+            + "）与未知参数（rc=" + str(prod.get("unknown_flag_rc")) + "）仍 fail-closed")
+    elif prod.get("o2_entry_ok"):
+        add("G0", "生产 CLI -O2 入口", "FAIL",
+            "入口可用但 fail-closed 契约破坏：unknown_flag_rc="
+            + str(prod.get("unknown_flag_rc")) + " emit_o2_rc="
+            + str(prod.get("emit_o2_rc")))
     else:
         add("G0", "生产 CLI -O2 入口", "BLOCKED",
-            "P1b rc=" + str(prod.get("rc")) + " fail_closed="
-            + str(prod.get("fail_closed")) + "；需 selfhost driver 增加 -O2 入口")
+            "P1b rc=" + str(prod.get("rc")) + " err=" + str(prod.get("error"))[:80]
+            + "；需 tools/selfhost_splice.py full driver 的 -O2 入口")
     if caps:
-        ok = bool(shim_full.get("o2_ok")) and bool(shim_safe.get("o2_ok"))
-        add("G1", "harness driver shim 能力", "PASS" if ok else "FAIL",
-            "full/safe 小用例 -O2 发射 ok=" + str(shim_full.get("o2_ok")) + "/"
-            + str(shim_safe.get("o2_ok")))
+        ok = bool(prod.get("o2_entry_ok")) and bool(drv_safe.get("o2_ok"))
+        add("G1", "生产 driver -O2 能力（L5/L5_safe 小用例）", "PASS" if ok else "FAIL",
+            "full/safe -O2 发射 rc=0=" + str(prod.get("o2_entry_ok")) + "/"
+            + str(drv_safe.get("o2_ok")) + "；passes=" + str(prod.get("passes")) + "/"
+            + str(drv_safe.get("passes")))
     else:
-        add("G1", "harness driver shim 能力", "NOT-RUN", "")
+        add("G1", "生产 driver -O2 能力（L5/L5_safe 小用例）", "NOT-RUN", "")
     bd = st.get("build_det") or dict()
     if bd:
         add("G2", "stage1 构建可复现", "PASS" if bd.get("equal") else "FAIL",
@@ -852,10 +884,14 @@ def build_criteria(st):
             + ("未跑" if not detf else "fail"))
     else:
         add("G3", "L5 -O2 发射可复现", "NOT-RUN", "")
-    full = (st.get("full_chain") or dict()).get("emit") or dict()
+    full = (st.get("full_chain") or dict()).get("a1") or dict()
     if full:
-        add("G4", "full -O2 链可发射 L5", "PASS" if full.get("ok") else "BLOCKED",
-            "rc=" + str(full.get("rc")) + " err=" + str(full.get("error"))[:160])
+        add("G4", "full -O2 链可发射 L5", "PASS" if full.get("ok") else "FAIL",
+            "rc=" + str(full.get("rc")) + " passes="
+            + str((full.get("report") or {}).get("passes")) + " asm="
+            + str((full.get("asm") or {}).get("bytes", 0)) + "B wall_s="
+            + str(full.get("wall_s"))
+            + ("" if not full.get("error") else " err=" + str(full.get("error"))[:140]))
     else:
         add("G4", "full -O2 链可发射 L5", "NOT-RUN", "")
     par = st.get("parity_full") or dict()
@@ -869,24 +905,33 @@ def build_criteria(st):
     sc = st.get("safe_chain") or dict()
     a1 = sc.get("a1") or dict()
     if a1:
-        add("G6", "safe 链 A1 发射成功", "PASS" if a1.get("ok") else "FAIL",
-            "rc=" + str(a1.get("rc")) + " err=" + str(a1.get("error"))[:120])
+        fp_a = sc.get("fixedpoint_asm") or dict()
+        fp_b = sc.get("fixedpoint_bin") or dict()
+        ok = (bool(a1.get("ok")) and bool(fp_a.get("equal")) and bool(fp_b.get("equal")))
+        add("G6", "safe 控制链（27 pass）可发射且 fixed point",
+            "PASS" if ok else "FAIL",
+            "A1 rc=" + str(a1.get("rc")) + " A1==A2=" + str(fp_a.get("equal"))
+            + " P2b==P3b=" + str(fp_b.get("equal"))
+            + ("" if not a1.get("error") else " err=" + str(a1.get("error"))[:120]))
     else:
-        add("G6", "safe 链 A1 发射成功", "NOT-RUN", "")
-    fp_asm = sc.get("fixedpoint_asm") or dict()
+        add("G6", "safe 控制链（27 pass）可发射且 fixed point", "NOT-RUN", "")
+    fc = st.get("full_chain") or dict()
+    fp_asm = fc.get("fixedpoint_asm") or dict()
     if fp_asm:
-        add("G7", "A1==A2（asm 逐字节，M3 主判据/safe 链）",
+        add("G7", "A1_full==A2_full（asm 逐字节，M3 主判据/full 链）",
             "PASS" if fp_asm.get("equal") else "FAIL",
-            "equal=" + str(fp_asm.get("equal")) + " diff=" + str(fp_asm.get("diff")))
+            "equal=" + str(fp_asm.get("equal")) + " diff=" + str(fp_asm.get("diff"))
+            + " asm=" + str((fp_asm.get("a") or {}).get("bytes", 0)) + "B")
     else:
-        add("G7", "A1==A2（asm 逐字节，M3 主判据/safe 链）", "NOT-RUN", "")
-    fp_bin = sc.get("fixedpoint_bin") or dict()
+        add("G7", "A1_full==A2_full（asm 逐字节，M3 主判据/full 链）", "NOT-RUN", "")
+    fp_bin = fc.get("fixedpoint_bin") or dict()
     if fp_bin:
-        add("G8", "P2b==P3b（二进制逐字节）",
+        add("G8", "P2b_full==P3b_full（二进制逐字节）",
             "PASS" if fp_bin.get("equal") else "FAIL",
-            "equal=" + str(fp_bin.get("equal")) + " diff=" + str(fp_bin.get("diff")))
+            "equal=" + str(fp_bin.get("equal")) + " diff=" + str(fp_bin.get("diff"))
+            + " bin=" + str((fp_bin.get("a") or {}).get("bytes", 0)) + "B")
     else:
-        add("G8", "P2b==P3b（二进制逐字节）", "NOT-RUN", "")
+        add("G8", "P2b_full==P3b_full（二进制逐字节）", "NOT-RUN", "")
     eq = st.get("equiv") or dict()
     if eq:
         e = eq.get("e2e") or dict()
@@ -896,22 +941,33 @@ def build_criteria(st):
         eq_ok = (compared > 0 and e.get("equal") == compared
                  and e.get("asm_diff", 0) == 0 and e.get("accept_diff", 0) == 0)
         cok = (c.get("equal") == len(c.get("rows") or []))
-        add("G9", "行为等价（P2b vs P1b_safe）", "PASS" if (eq_ok or cok) else "FAIL",
+        add("G9", "行为等价（P2b_full vs P1b）", "PASS" if (eq_ok or cok) else "FAIL",
             "e2e asm_equal=" + str(e.get("equal")) + "/" + str(compared)
             + " check_equal=" + str(c.get("equal")) + "/" + str(len(c.get("rows") or [])))
     else:
-        add("G9", "行为等价（P2b vs P1b_safe）", "NOT-RUN", "")
-    strong = sc.get("strong_bin") or dict()
+        add("G9", "行为等价（P2b_full vs P1b）", "NOT-RUN", "")
+    strong = fc.get("strong_bin") or dict()
     if strong:
-        add("G10", "强判据 P1b_safe==P2b（跨实现二进制）",
+        add("G10", "强判据 P1b==P2b_full（跨实现二进制）",
             "PASS" if strong.get("equal") else "FAIL",
             "equal=" + str(strong.get("equal")) + "（= 文档 122 G8 / M4 门，预期 FAIL）")
     else:
-        add("G10", "强判据 P1b_safe==P2b（跨实现二进制）", "NOT-RUN", "")
-    if not full.get("ok"):
-        add("G11", "full -O2 链 fixed point", "BLOCKED", "被 G4 阻断，未进入 A1/A2 发射")
+        add("G10", "强判据 P1b==P2b_full（跨实现二进制）", "NOT-RUN", "")
+    g = dict((c["id"], c) for c in cr)
+    fp_ok = (g["G4"]["status"] == "PASS" and g["G7"]["status"] == "PASS"
+             and g["G8"]["status"] == "PASS" and g["G9"]["status"] == "PASS"
+             and (g["G3"]["status"] == "PASS"))
+    if not full:
+        add("G11", "full -O2 链 fixed point", "NOT-RUN", "未进入 full 链发射")
+    elif fp_ok:
+        add("G11", "full -O2 链 fixed point", "PASS",
+            "full 30 pass：A1==A2、P2b==P3b、行为等价；G3="
+            + ("全量 L5 双发射" if detf else "小用例口径（未跑 --det-full）"))
     else:
-        add("G11", "full -O2 链 fixed point", "INFO", "见 safe 链口径")
+        add("G11", "full -O2 链 fixed point", "FAIL",
+            "G4=" + g["G4"]["status"] + " G7=" + g["G7"]["status"]
+            + " G8=" + g["G8"]["status"] + " G9=" + g["G9"]["status"]
+            + " G3=" + g["G3"]["status"])
     return cr
 
 
@@ -919,16 +975,24 @@ def phase_summary(wp, st, args, stage0, rt_o):
     cr = build_criteria(st)
     st["criteria"] = cr
     g = dict((c["id"], c) for c in cr)
-    verified = (g["G1"]["status"] == "PASS" and g["G3"]["status"] == "PASS"
-                and g["G6"]["status"] == "PASS" and g["G7"]["status"] == "PASS"
-                and g["G8"]["status"] == "PASS" and g["G9"]["status"] == "PASS")
-    safe_word = "PASS" if verified else "FAIL"
-    if g["G4"]["status"] == "PASS":
-        verdict = "M3-VERIFIED" if verified else "M3-NOT-VERIFIED"
+    core = ("G0", "G1", "G2", "G3", "G4", "G7", "G8", "G9")
+    verified = all(g[k]["status"] == "PASS" for k in core)
+    safe_ok = g["G6"]["status"] == "PASS"
+    detf = st.get("det_full_emit") or dict()
+    if verified:
+        verdict = ("M3-VERIFIED（full -O2 链（30 pass，生产入口）fixed point PASS："
+                   "A1==A2、P2b==P3b、行为等价；G3="
+                   + ("全量 L5 双发射" if detf else "小用例口径")
+                   + "；G10 强判据 " + g["G10"]["status"] + " 属 M4 门）")
+    elif g["G4"]["status"] != "PASS":
+        verdict = ("DRAFT-PARTIAL（safe 控制链（27 pass）fixed point "
+                   + ("PASS" if safe_ok else "FAIL") + "；full -O2 链发射失败："
+                   + str(g["G4"]["detail"])[:90] + "）")
     else:
-        verdict = ("DRAFT-PARTIAL（safe 链（26/29 pass）fixed point " + safe_word
-                   + "；full -O2 链阻断："
-                   + str(g["G4"]["detail"]).replace("err=", "")[:70] + "）")
+        verdict = ("M3-NOT-VERIFIED（full -O2 链已发射但 fixed point/行为不等价："
+                   + "A1==A2=" + g["G7"]["status"] + " P2b==P3b=" + g["G8"]["status"]
+                   + " 行为等价=" + g["G9"]["status"] + "；safe 控制链 "
+                   + ("PASS" if safe_ok else "FAIL") + "）")
     st["verdict"] = verdict
     say("")
     say("== M3 -O2 fixed-point 判据（" + SCHEMA + "）==")
@@ -972,18 +1036,18 @@ def run_phase(name, wp, st, args, stage0, rt_o):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(
-        description="M3 -O2 fixed-point harness 草案（R60；详见 docs/arch/133-r60-m3-draft.md）")
+        description="M3 -O2 fixed-point harness（R61 生产入口；详见 docs/arch/137-r61-m3-driver.md）")
     ap.add_argument("cmd", choices=("all",) + tuple(PHASES))
     ap.add_argument("--work", default=DEFAULT_WORK, help="工作目录（默认 " + DEFAULT_WORK + "）")
     ap.add_argument("--stage0", default="", help="stage0 编译器（默认 build/lead/pyadamas）")
     ap.add_argument("--rt-o", default="", help="rt.o（默认 stage0 同目录）")
-    ap.add_argument("--force", action="store_true", help="重新生成 L5/shim")
+    ap.add_argument("--force", action="store_true", help="重新生成 L5/safe 控制链拼合件")
     ap.add_argument("--no-build-det", action="store_true", help="跳过 stage1 重建确定性")
     ap.add_argument("--sample", type=int, default=24, help="M2 抽样例数（0=跳过，默认 24）")
     ap.add_argument("--equiv", type=int, default=6, help="行为等价 e2e/check 例数（默认 6）")
     ap.add_argument("--emit-timeout", type=int, default=3600, help="单次 L5 发射超时秒数")
     ap.add_argument("--det-full", action="store_true",
-                    help="追加全量 L5 -O2 双发射确定性（约 +1 次发射耗时）")
+                    help="追加全量 L5 -O2 双发射确定性（full 链，约 +1 次发射耗时）")
     ap.add_argument("--keep-artifacts", action="store_true",
                     help="保留大产物（A1/A2 asm、IR、中间 .o；默认删以省 /tmp 配额）")
     args = ap.parse_args(argv)
