@@ -47,7 +47,7 @@ GROUPS = [
     ("asm", "72e5bb81", "asm.py",
      ["asm_parse.py", "asm_analysis.py", "asm_emit.py", "asm.py"],
      ["asm_parse_meta.py", "asm_parse.py", "asm_sort.py", "asm_analysis.py",
-      "asm_o2a.py", "asm_o2.py", "asm_o2_idx.py",
+      "asm_o2a.py", "asm_o2.py", "asm_o2_devirt.py", "asm_o2_idx.py",
       "asm_emit_alu.py", "asm_emit.py", "asm_func.py", "asm.py"]),
     ("lower", "72e5bb81", "lower.py",
      ["lower_base.py", "lower_expr.py", "lower_stmt.py"],
@@ -347,7 +347,12 @@ POST_SPLIT_EDITS = {
              " kind/位图/旧值释放快路径、gen_str_index_inline 的 pa_char_tab 直查；"
              "canonical -O0 路径零调用、产物逐字节不变）；asm_func.gen_inst 的两处"
              " 下标分派改调本段 gen_index_*_dispatch（前向引用 gen_index_get/set）",
-             "2881a7c9b49254a7"),
+             "R62 M4 devirt（docs/arch/143-r62-m4-devirt.md）：-O2 虚调用去虚拟化 ——"
+             "新增 asm_o2_devirt.py 段（stage0 backend/vcall_inline.cpp gen_guarded_vcall："
+             "叶子整数方法内联 int_leaf + INLINE_OPT P2 守卫直调）；asm_func.py 的 gen_vcall"
+             "增加 keep_int_result/direct_fn 两参并由 gen_inst 先走 o2_try_guarded_vcall"
+             "（-O0 路径零调用，产物逐字节不变）",
+             "1e9ed9756d81b722"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环
