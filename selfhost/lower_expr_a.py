@@ -3,6 +3,12 @@
 # 顺序契约：lower_expr.py → lower_expr_a.py → lower_expr2.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+            bv: int = big_from_i64(m, f, v)
+            if op == '-':
+                r: int = e_call_rt(m, f, 'pa_big_neg', 'big', [bv])
+                rc_temp_push(m, f, r)
+                return r
+            return bv
     return gen_expr(m, f, env, n)
 def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     # stage0 Lowerer::expr 入口：`if (e.line > 0) cur_line_ = e.line;`。

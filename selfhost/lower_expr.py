@@ -1195,9 +1195,3 @@ def gen_big_value(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         op: str = head_args(n.head)
         if (op == '-' or op == '+') and len(n.kids) == 1 and is_int_const_leaf(n.kids[0]) == 1:
             v: int = e_const_int(m, f, int(const_inner(n.kids[0].head)))
-            bv: int = big_from_i64(m, f, v)
-            if op == '-':
-                r: int = e_call_rt(m, f, 'pa_big_neg', 'big', [bv])
-                rc_temp_push(m, f, r)
-                return r
-            return bv
