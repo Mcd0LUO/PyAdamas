@@ -62,7 +62,7 @@ GROUPS = collections.OrderedDict([
     # opt_pipe.py（-O2 管线框架：PIPE 顺序表 + 驱动 + 报告；放在最后，只依赖注册表）。
     ("opt", ["opt_fold.py", "opt_licm.py", "opt_bce.py", "opt_ilv.py",
              "opt_inline.py", "opt_ifconv.py", "opt_fwd.py", "opt_pipe.py"]),
-    ("pc", ["pc_base.py", "pc_native.py", "pa_compiler.py"]),
+    ("pc", ["pc_base.py", "pc_native.py", "pa_compiler.py", "pc_tail.py"]),
 ])
 
 # canonical 编译器拼接 = parser（段尾 main 裁掉）+ asm（段尾 main 裁掉）+ lower + opt + pc（含 main）。

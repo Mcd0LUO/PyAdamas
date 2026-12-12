@@ -53,7 +53,7 @@ GROUPS = [
      [
       "lower_base.py", "lower_ir.py", "lower_decl.py", "lower_import.py", "lower_native.py", "lower_pymod.py", "lower_pymodcls.py", "lower_expr.py", "lower_expr2.py", "lower_op.py", "lower_print.py", "lower_op_method.py", "lower_call.py", "lower_call2.py", "lower_fill.py", "lower_stmt.py", "lower_raise.py", "lower_stmt2.py", "lower_for_cls.py", "lower_with.py", "lower_mod.py", "lower_mod2.py", "lower_closure.py"]),
     ("pa_compiler", "72e5bb81", "pa_compiler.py", None,
-     ["pc_base.py", "pc_native.py", "pa_compiler.py"]),
+     ["pc_base.py", "pc_native.py", "pa_compiler.py", "pc_tail.py"]),
 ]
 
 # R43 拆分迁移审计的**已知后置改动**白名单：组名 -> (原因, 重建内容 sha256[:16])。
