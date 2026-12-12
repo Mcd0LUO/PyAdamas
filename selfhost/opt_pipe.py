@@ -58,12 +58,14 @@ PIPE_CPP: list[str] = [
 # BCE/ILV 之后、PYADAMAS_LOOP_ROTATE 默认开）两槽接通。
 # R58：self_unroll（槽 #5）移植（opt_selfun.py；受控链 oracle ns=fold->inline->self_unroll 450/455，
 # 5 例为 inline env_slot 文本不可见既有差）。
+# R59：vbounds（槽 #17，C++ version_bounds_function，默认开）移植（opt_vbounds.py）：
+# 循环内不变量检查型下标 -> 入口 0<=idx<len 守卫 + unchecked 克隆循环体。
 PIPE_PA: list[str] = [
     "inline", "~inline", "~inline", "", "self_unroll",
     "", "licm", "forward_slot_loads", "",
     "forward_global_loads", "", "",
     "ifconv", "", "",
-    "ifconv", "",
+    "ifconv", "vbounds",
     "rotate_old", "forward_slot_loads", "",
     "", "", "", "ilv",
     "bce", "rotate_relaxed", "rc_redundant_pairs",

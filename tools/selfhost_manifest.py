@@ -77,7 +77,7 @@ GROUPS = collections.OrderedDict([
     # 复用 opt_bce.py 的文本分析工具，放在 opt_pipe.py 之前）。
     ("opt", ["opt_fold.py", "opt_licm.py", "opt_bce.py", "opt_ilv.py",
              "opt_inline.py", "opt_selfun.py", "opt_ifconv.py", "opt_fwd.py", "opt_rotate.py",
-             "opt_rc.py", "opt_pipe.py"]),
+             "opt_rc.py", "opt_vbounds.py", "opt_pipe.py"]),
     ("pc", ["pc_base.py", "pc_native.py", "pa_compiler.py", "pc_tail.py"]),
 ])
 
