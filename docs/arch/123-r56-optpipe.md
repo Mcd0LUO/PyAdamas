@@ -9,7 +9,7 @@
 > `selfhost/opt_ifconv.py`（C++ `src/opt/ifconv.cpp` 的 pa 移植）、`pa_compiler` 的
 > `--opt=ifconv|pipe|licm,ifconv` / `--opt-level=1|2` / `--opt-report` / `--opt-strict` 门控、
 > `tools/selfhost_optpipe_check.py`（一键验证：零回归 / 双实现 / C++ 差分 oracle / A/B / M2 进度）、本文件。
-> 对应战役计划（[120-selfhost-replace-cpp-plan.md](120-selfhost-replace-cpp-plan.md)）的 **T-OPT 轨 / M2 主线**。
+> 对应战役计划（[124-selfhost-replace-cpp-plan.md](120-selfhost-replace-cpp-plan.md)）的 **T-OPT 轨 / M2 主线**。
 
 ## 0. 结论摘要（本机实跑，2026-12-12，stage0 = 本分支私有构建 `build/stage0/pyadamas`）
 

@@ -1,6 +1,6 @@
 # 122 — 生产二进制管线（T-PROD）与 -O2 fixed-point 判据草案（R56 / 战役 M3 前哨）
 
-> 轨道：T-PROD（战役计划 [120-selfhost-replace-cpp-plan.md](120-selfhost-replace-cpp-plan.md) 中 M3/M4 的工程化前置）。
+> 轨道：T-PROD（战役计划 [124-selfhost-replace-cpp-plan.md](120-selfhost-replace-cpp-plan.md) 中 M3/M4 的工程化前置）。
 > 基线：master `676cda66`（R54 + 战役计划；R55 collatz3 合并前），工作树 `.wt/p426-prodbin`。
 > 本轨只新增 `tools/` 与 `docs/`；**不改 C++ / runtime / selfhost**；stage0（`build/lead/pyadamas`）只读使用。
 > 全部数字可由 §6 的命令在本树复现；结果 JSON 在 `<work>/results/`。
