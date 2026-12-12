@@ -700,6 +700,16 @@ def infer_validate(m: IrMod) -> None:
             k += 1
         if m.fn_rets[fi] == "":
             unsup("cannot infer return type of " + nm)
+        # R57 T-COV async：协程函数的 fn_rets 是 coroutine[元素类型]；校验元素
+        # 类型面（fail-closed 文本沿用 async function 归桶）。
+        if fi < len(m.fn_async) and m.fn_async[fi] == 1:
+            inner: str = coroutine_inner(m.fn_rets[fi])
+            if inner == "":
+                async_unsup()
+            if sup_ty_final(inner) == 0:
+                async_unsup()
+            fi += 1
+            continue
         if sup_ty(m.fn_rets[fi]) == 0:
             unsup("non-int return type " + m.fn_rets[fi])
         fi += 1

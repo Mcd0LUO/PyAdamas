@@ -66,19 +66,32 @@ def precompute_stmts(m: IrMod, stmts: list[Node], top: int) -> None:
             ptypes: list[str] = arg_pos_types(st)
             if len(names) != len(ptypes):
                 unsup("parameter annotation count mismatch: " + nm)
-            # R57 T-COV covinf：缺注解留 ""（由 infer_missing_annot 回填，
-            # infer_validate fail-closed）；结构检查（默认值/async/装饰器）仍在此
-            # 立即执行，类型面检查推迟到推断收尾。
             _check_func_stream(st)
+            # R57 T-COV async：协程占两个函数槽（stage0 compile_suspendable_function
+            # 先 add_func(label+"$resume")、再 add_func(label)）。协程返回类型在
+            # fn_rets 里存 coroutine[元素类型]；函数体里的嵌套 def 由 async_body_ok
+            # 拒绝，不递归。
+            asy0: int = 0
+            if st.head.find(" async") >= 0:
+                asy0 = 1
+            rtx0: str = inf_ret_or_empty(st)
+            if asy0 == 1:
+                if rtx0 == "":
+                    async_unsup()
+                rtx0 = "coroutine[" + rtx0 + "]"
             m.fn_names.append(nm)
             m.fn_params.append(ptypes)
-            m.fn_rets.append(inf_ret_or_empty(st))
+            m.fn_rets.append(rtx0)
             m.fn_expected.append(m.fn_scan_count)
-            m.fn_scan_count += 1
+            m.fn_async.append(asy0)
             m.fn_nodes.append(st)
             m.fn_lines.append(st.line)
-            # 嵌套 def：先序递归（stage0 在函数体里降级到 def 时编译它）。
-            precompute_stmts(m, grp(st, "body:"), 0)
+            if asy0 == 1:
+                m.fn_scan_count += 2
+            else:
+                m.fn_scan_count += 1
+                # 嵌套 def：先序递归（stage0 在函数体里降级到 def 时编译它）。
+                precompute_stmts(m, grp(st, "body:"), 0)
         elif k == "IF":
             j: int = 0
             while j < len(st.groups):
@@ -376,7 +389,7 @@ def _check_func_stream(n: Node) -> None:
     if len(n.defaults) > 0 or len(n.kw_defaults) > 0:
         unsup("default parameter value")
     if n.head.find(" async") >= 0:
-        unsup("async function")
+        async_body_ok(n)
     if len(n.dec_exprs) > 0:
         unsup("decorator")
 

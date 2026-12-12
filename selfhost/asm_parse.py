@@ -431,6 +431,28 @@ def parse_inst(raw: str, typ: str, line: int) -> Inst:
         ival = int(toks[1])
     elif op == "const.none":
         ival = 0
+    elif op == "gen.new":
+        # R57 T-COV async：'%d = gen.new gK'（生成器帧构造；K = 生成器表下标）。
+        ival = int(toks[1][1:])
+    elif op == "gen.state" or op == "gen.closing" or op == "gen.exc" or op == "gen.sent" or op == "gen.take.exc":
+        pass
+    elif op == "gen.set":
+        # 'gen.set %g, sK, %v'：帧基址在 uses[0]，值为 uses[1]，槽号在 sidx。
+        uses.append(parse_vreg(strip_comma(toks[1])))
+        sidx = int(strip_comma(toks[2])[1:])
+        uses.append(parse_vreg(toks[3]))
+    elif op == "gen.await" or op == "gen.yield":
+        # 'gen.await %v, state=K' / 'gen.yield %v, state=K'。
+        uses.append(parse_vreg(strip_comma(toks[1])))
+        st2: str = toks[2]
+        eq2g: int = find_sub(st2, "=")
+        if eq2g >= 0:
+            ival = int(st2[eq2g + 1:])
+    elif op == "gen.rethrow":
+        pass
+    elif op == "gen.done":
+        if len(toks) > 1:
+            uses.append(parse_vreg(toks[1]))
     elif op == "load.global":
         gidx = int(toks[1][1:])
     elif op == "store.global":

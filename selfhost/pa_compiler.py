@@ -1042,6 +1042,10 @@ def compile_canonical(srcpath: str, outpath: str, stats: bool) -> int:
     # R50：IR dump 不含每函数 has_handlers（老 setjmp 函数），由 lower 在进程内
     # 交出——asm 的槽提升 hazard 判据靠它（与 stage0 regalloc 同口径）。
     m.handler_flags = lower_handler_flags()
+    # R57 T-COV async：生成器/协程元数据（IR dump 不含）交给 asm：gen.new 的
+    # n_slots/resume/frame_kind、gcrel 的槽种类、resume 函数的 gen 帧 ABI 标志。
+    m.gen_meta = lower_gen_meta()
+    m.gen_flags = lower_gen_func_flags()
     s: Src = parse_ir_source(srcpath)
     # R42：类布局以 lower 的 CLASSES 为准（与 IR 的 field 偏移同一口径）。
     # parse_ir_source 的类字段/类型是对源码文本的重扫近似：R41 引入隐式字段
@@ -1082,6 +1086,7 @@ def compile_canonical(srcpath: str, outpath: str, stats: bool) -> int:
     if len(m.funcs) == 0:
         raise ValueError("canonical: no functions in IR")
     mark_env_funcs(m)
+    apply_gen_meta(m)
     for f in m.funcs:
         analyze_func(m, f)
     txt: str = "\n".join(emit_module(m)) + "\n"

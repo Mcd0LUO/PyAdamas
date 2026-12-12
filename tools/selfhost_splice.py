@@ -151,8 +151,10 @@ MODULES = collections.OrderedDict([
                              selfhost_manifest.group_files("ir") +
                              selfhost_manifest.group_files("opt") +
                              selfhost_manifest.group_files("pc")),
-                      cut_main=["asm.py", "pa_compiler.py"],
-                      drop_tail=["pc_tail.py"],
+                      cut_main=["asm.py"],
+                      # R57 prodspeed：pa_compiler.py 的 def main 跨到 pc_tail.py
+                      # 继续（纯文本切片），必须先把 pc 组剩余文件拼上再整段裁尾。
+                      cut_main_join=["pa_compiler.py"],
                       dedupe_shadowed=True,
                       tag="cmp",
                       desc="lower/asm/pc 段 + pa_compiler 驱动（R39/R43 拆分顺序契约，单拼合单元；"
@@ -1564,11 +1566,28 @@ def module_source(meta, mains):
         parts = []
         cuts = []
         total = 0
-        for f in meta["files"]:
-            if f in meta.get("drop_tail", []) and mains != "keep":
-                # R58：入口 main 体横跨多文件（pa_compiler.py → pc_tail.py 切段）：
-                # drop 模式下续尾文件整段丢弃（keep 模式保留，供改名验证器使用）。
-                continue
+        join_cut = meta.get("cut_main_join") or []
+        fi = 0
+        while fi < len(meta["files"]):
+            f = meta["files"][fi]
+            if f in join_cut:
+                # R57 prodspeed 拆分边界：入口 main 的剩余部分在后续文件里，
+                # 把本文件与后续同组文件先拼成整段再裁尾（与 manifest 口径一致）。
+                joined = ""
+                while fi < len(meta["files"]):
+                    tf = meta["files"][fi]
+                    t = read_text(os.path.join(SELFHOST, tf))
+                    total += len(t.split(NL))
+                    joined += t
+                    fi += 1
+                t2 = selfhost_manifest.cut_tail_main(joined)
+                if t2 != joined:
+                    cuts.append(dict(file=f, trim=dict(dropped="def main", file=f,
+                                                   kept_lines=len(t2.split(NL)),
+                                                   total_lines=len(joined.split(NL)),
+                                                   mode="drop-entry-join")))
+                parts.append(t2)
+                break
             t = read_text(os.path.join(SELFHOST, f))
             total += len(t.split(NL))
             if f in meta.get("cut_main", []):
@@ -1589,6 +1608,7 @@ def module_source(meta, mains):
                     cuts.append(dict(file=f, trim=info))
                 t = t2
             parts.append(t)
+            fi += 1
         text = "".join(parts)
         dedupe = []
         if meta.get("dedupe_shadowed"):

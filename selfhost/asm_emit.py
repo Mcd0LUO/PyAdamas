@@ -71,6 +71,10 @@ def block_terminated(b: Block) -> int:
     last: Inst = b.insts[len(b.insts) - 1]
     if last.op == "jump" or last.op == "branch" or last.op == "return":
         return 1
+    # R57 T-COV async：gen.await/gen.rethrow/gen.done 是 resume 函数的终止指令
+    # （stage0 impl.cpp 的 is_terminator 同口径）。
+    if last.op == "gen.await" or last.op == "gen.rethrow" or last.op == "gen.done":
+        return 1
     if last.op == "call.rt" and is_noreturn_rtname(last.rt) == 1:
         return 1
     return 0
@@ -88,8 +92,11 @@ def emit_epilogue(st: EmitState, f: Func) -> None:
         emit(st, "\t.cfi_def_cfa_offset " + str(cfa))
     i: int = f.n_saved - 1
     while i >= 0:
-        emit1(st, "popq", SLOT_REGS[i])
-        emit(st, "\t.cfi_restore " + SLOT_REGS[i])
+        rg: str = SLOT_REGS[i]
+        if i < len(f.saved_regs):
+            rg = f.saved_regs[i]
+        emit1(st, "popq", rg)
+        emit(st, "\t.cfi_restore " + rg)
         cfa -= 8
         emit(st, "\t.cfi_def_cfa_offset " + str(cfa))
         i -= 1
@@ -308,6 +315,12 @@ GENERIC_RTS.append("pa_round_i64")
 GENERIC_RTS.append("pa_big_round")
 # R56 covunk：三参 pow 的 big 模幂（3 个 big* 实参进 %rdi/%rsi/%rdx，%rax 返回）。
 GENERIC_RTS.append("pa_big_pow_mod")
+# R57 T-COV async：协程异常上下文挂载/摘下与 asyncio.run 驱动（stage0
+# RtFn::ExcEnter/ExcLeave/AsyncioRun，普通 ABI：整型/指针实参按序进 %rdi..，
+# int/void 返回在 %rax）。pa_asyncio_sleep 走浮点编组，单独分支。
+GENERIC_RTS.append("pa_exc_enter")
+GENERIC_RTS.append("pa_exc_leave")
+GENERIC_RTS.append("pa_asyncio_run")
 
 
 def module_has_unknown_vreg(m: Module) -> int:
@@ -742,6 +755,16 @@ def gen_call_rt(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
             dbc: str = dst_mop(f, st, ins.dst)
             if dbc != "%rax":
                 emit2(st, "movq", "%rax", dbc)
+        return
+    if ins.rt == "pa_asyncio_sleep":
+        # R57 T-COV async：stage0 GenRtF1（double 实参进 %xmm0；协程指针在 %rax）。
+        emit2(st, "movsd", src_mop(f, st, ins.uses[0]), "%xmm0")
+        emit1(st, "call", "pa_asyncio_sleep")
+        if ins.dst >= 0 and f.use_count[ins.dst] > 0:
+            dvs: str = dst_mop(f, st, ins.dst)
+            if dvs != "%rax":
+                emit2(st, "movq", "%rax", dvs)
+            emit_call_dst_tag(st, f, ins)
         return
     # R45 网关：math.sqrt 的 stage0 内联 fast path（backend/call_inst.cpp）：
     # 判负 → sqrtsd；负数落到真调用。标签分配顺序与 stage0 fresh_label 一致。

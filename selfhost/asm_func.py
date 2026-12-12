@@ -266,6 +266,28 @@ def gen_inst(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         gen_index_set_unchecked(st, f, ins)
     elif ins.op == "len":
         gen_len(st, f, ins)
+    elif ins.op == "gen.new":
+        gen_gen_new(st, m, f, ins)
+    elif ins.op == "gen.set":
+        gen_gen_set(st, m, f, ins)
+    elif ins.op == "gen.state":
+        gen_gen_frame_field(st, m, f, ins, 0)
+    elif ins.op == "gen.closing":
+        gen_gen_frame_field(st, m, f, ins, 40)
+    elif ins.op == "gen.exc":
+        gen_gen_frame_field(st, m, f, ins, 64)
+    elif ins.op == "gen.take.exc":
+        gen_gen_take_exc(st, m, f, ins)
+    elif ins.op == "gen.sent":
+        gen_gen_sent(st, m, f, ins)
+    elif ins.op == "gen.await":
+        gen_gen_suspend(st, m, f, ins, 1)
+    elif ins.op == "gen.yield":
+        gen_gen_suspend(st, m, f, ins, 0)
+    elif ins.op == "gen.rethrow":
+        gen_gen_rethrow(st, m, f, ins)
+    elif ins.op == "gen.done":
+        gen_gen_done(st, m, f, ins)
     elif ins.op == "eh.begin":
         # stage0 gen_eh_begin：落保护区起点标签（紧随其后的第一条指令地址）
         # 后进表驱动展开区。
@@ -467,93 +489,104 @@ def emit_func(st: EmitState, m: Module, f: Func) -> None:
         emit(st, "\t.cfi_personality 0x9b, DW.ref.pa_personality")
         emit(st, "\t.cfi_lsda 0x1b, .LLSDA" + str(eh_idx))
     cfa: int = 8
-    i: int = 0
-    while i < f.n_saved:
-        emit1(st, "pushq", SLOT_REGS[i])
-        cfa += 8
-        emit(st, "\t.cfi_def_cfa_offset " + str(cfa))
-        emit(st, "\t.cfi_offset " + SLOT_REGS[i] + ", -" + str(cfa))
-        i += 1
-    if f.pad > 0:
-        emit2(st, "subq", "$" + str(f.pad), "%rsp")
-        cfa = 8 + 8 * f.n_saved + f.pad
-        emit(st, "\t.cfi_def_cfa_offset " + str(cfa))
-    # R51 P3：tag 区清零（UNK=0 探针回退），在帧分配之后、槽清零之前
-    # （stage0 backend/block.cpp emit_body_prologue 的同一位置）。
-    w: int = 0
-    while w < f.n_tag_words:
-        emit2(st, "movq", "$0", tag_off_str(f, w))
-        w += 1
-    is_param: list[int] = zero_list(f.n_named)
-    for pp in f.params:
-        if pp.slot >= 0 and pp.slot < f.n_named:
-            is_param[pp.slot] = 1
-    s: int = 0
-    while s < f.n_named:
-        if is_param[s] == 0:
-            emit2(st, "movq", "$0", slot_mop(f, s))
-        s += 1
-    # 形参落位（backend/block.cpp emit_function）：SysV 整型/浮点各自计数；
-    # 栈实参在返回地址上面：rsp + 帧长 + 8 + stack_off（movq 原样搬）。
-    ptypes: list[str] = []
-    ip: int = 0
-    while ip < len(f.params):
-        ptypes.append(f.params[ip].ty)
-        ip += 1
-    plocs: list[list[int]] = classify_args(ptypes)
-    i = 0
-    while i < len(f.params):
-        p: Param = f.params[i]
-        fp: int = plocs[i][0]
-        reg: int = plocs[i][1]
-        off2: int = plocs[i][2]
-        if off2 >= 0:
-            emit2(st, "movq", str(f.bytes + 8 + off2) + "(%rsp)", "%rax")
-            move_to(st, slot_mop(f, p.slot), "%rax")
-        elif fp == 1:
-            emit2(st, "movsd", "%xmm" + str(reg), slot_mop(f, p.slot))
-        else:
-            move_to(st, slot_mop(f, p.slot), ARG_REGS[reg])
-        i += 1
-    if f.has_env == 1:
-        # R56 T-COV-2：有捕获的嵌套函数入口从 %r10 拿闭包环境（stage0
-        # backend/block.cpp：f.env_slot >= 0 → movq %r10, slot；位置在形参落位
-        # 之后、帧记录之前）。
-        emit2(st, "movq", "%r10", slot_mop(f, f.env_slot))
-    if f.rec_words > 0:
-        # 压帧记录（PyAdamasFrame）：prev/n/临时区起点/字数/位图/CFA/槽地址×n
-        emit2(st, "movq", "%fs:pa_frame_top@tpoff", "%rax")
-        emit2(st, "movq", "%rax", rec_off(f, 0))
-        emit2(st, "movq", "$" + str(f.rec_entries), rec_off(f, 1))
-        if f.scan_words > 0:
-            emit2(st, "leaq", str(f.out_bytes + 8 * f.n_named) + "(%rsp)", "%rax")
-            emit2(st, "movq", "%rax", rec_off(f, 2))
-        else:
-            emit2(st, "movq", "$0", rec_off(f, 2))
-        emit2(st, "movq", "$" + str(f.scan_words), rec_off(f, 3))
-        if len(f.scan_mask) > 0:
-            emit2(st, "leaq", ".Lscanmask" + str(f.idx) + "(%rip)", "%rax")
-            emit2(st, "movq", "%rax", rec_off(f, 4))
-        else:
-            emit2(st, "movq", "$0", rec_off(f, 4))
-        ri: int = 6
-        k2: int = 0
-        while k2 < len(f.owned):
-            emit2(st, "leaq", slot_mop(f, f.owned[k2]), "%rax")
-            if f.owned_unknown[k2] == 1:
-                emit1(st, "orq", "$1, %rax")
-            emit2(st, "movq", "%rax", rec_off(f, ri))
-            ri += 1
-            k2 += 1
-        for sc in f.scan:
-            emit2(st, "leaq", slot_mop(f, sc), "%rax")
-            emit1(st, "orq", "$2, %rax")
-            emit2(st, "movq", "%rax", rec_off(f, ri))
-            ri += 1
-        emit2(st, "leaq", str(f.bytes + 8) + "(%rsp)", "%rax")
-        emit2(st, "movq", "%rax", rec_off(f, 5))
-        emit2(st, "leaq", rec_off(f, 0), "%rax")
-        emit1(st, "movq", "%rax, %fs:pa_frame_top@tpoff")
+    if f.is_gen == 1:
+        # R57 T-COV async：resume 序言 —— %rdi = pa_gen_new 分配的堆帧，先保住
+        # %r15（callee-saved）再接管为帧基址；槽/参数/帧记录都不在 C 栈上。
+        emit1(st, "pushq", "%r15")
+        emit(st, "\t.cfi_def_cfa_offset 16")
+        emit(st, "\t.cfi_offset %r15, -16")
+        emit2(st, "movq", "%rdi", "%r15")
+        if f.pad > 0:
+            emit2(st, "subq", "$" + str(f.pad), "%rsp")
+            emit(st, "\t.cfi_def_cfa_offset " + str(16 + f.pad))
+    else:
+        i = 0
+        while i < f.n_saved:
+            emit1(st, "pushq", f.saved_regs[i])
+            cfa += 8
+            emit(st, "\t.cfi_def_cfa_offset " + str(cfa))
+            emit(st, "\t.cfi_offset " + f.saved_regs[i] + ", -" + str(cfa))
+            i += 1
+        if f.pad > 0:
+            emit2(st, "subq", "$" + str(f.pad), "%rsp")
+            cfa = 8 + 8 * f.n_saved + f.pad
+            emit(st, "\t.cfi_def_cfa_offset " + str(cfa))
+        # R51 P3：tag 区清零（UNK=0 探针回退），在帧分配之后、槽清零之前
+        # （stage0 backend/block.cpp emit_body_prologue 的同一位置）。
+        w: int = 0
+        while w < f.n_tag_words:
+            emit2(st, "movq", "$0", tag_off_str(f, w))
+            w += 1
+        is_param: list[int] = zero_list(f.n_named)
+        for pp in f.params:
+            if pp.slot >= 0 and pp.slot < f.n_named:
+                is_param[pp.slot] = 1
+        s: int = 0
+        while s < f.n_named:
+            if is_param[s] == 0:
+                emit2(st, "movq", "$0", slot_mop(f, s))
+            s += 1
+        # 形参落位（backend/block.cpp emit_function）：SysV 整型/浮点各自计数；
+        # 栈实参在返回地址上面：rsp + 帧长 + 8 + stack_off（movq 原样搬）。
+        ptypes: list[str] = []
+        ip: int = 0
+        while ip < len(f.params):
+            ptypes.append(f.params[ip].ty)
+            ip += 1
+        plocs: list[list[int]] = classify_args(ptypes)
+        i = 0
+        while i < len(f.params):
+            p: Param = f.params[i]
+            fp: int = plocs[i][0]
+            reg: int = plocs[i][1]
+            off2: int = plocs[i][2]
+            if off2 >= 0:
+                emit2(st, "movq", str(f.bytes + 8 + off2) + "(%rsp)", "%rax")
+                move_to(st, slot_mop(f, p.slot), "%rax")
+            elif fp == 1:
+                emit2(st, "movsd", "%xmm" + str(reg), slot_mop(f, p.slot))
+            else:
+                move_to(st, slot_mop(f, p.slot), ARG_REGS[reg])
+            i += 1
+        if f.has_env == 1:
+            # R56 T-COV-2：有捕获的嵌套函数入口从 %r10 拿闭包环境（stage0
+            # backend/block.cpp：f.env_slot >= 0 → movq %r10, slot；位置在形参落位
+            # 之后、帧记录之前）。
+            emit2(st, "movq", "%r10", slot_mop(f, f.env_slot))
+        if f.rec_words > 0:
+            # 压帧记录（PyAdamasFrame）：prev/n/临时区起点/字数/位图/CFA/槽地址×n
+            emit2(st, "movq", "%fs:pa_frame_top@tpoff", "%rax")
+            emit2(st, "movq", "%rax", rec_off(f, 0))
+            emit2(st, "movq", "$" + str(f.rec_entries), rec_off(f, 1))
+            if f.scan_words > 0:
+                emit2(st, "leaq", str(f.out_bytes + 8 * f.n_named) + "(%rsp)", "%rax")
+                emit2(st, "movq", "%rax", rec_off(f, 2))
+            else:
+                emit2(st, "movq", "$0", rec_off(f, 2))
+            emit2(st, "movq", "$" + str(f.scan_words), rec_off(f, 3))
+            if len(f.scan_mask) > 0:
+                emit2(st, "leaq", ".Lscanmask" + str(f.idx) + "(%rip)", "%rax")
+                emit2(st, "movq", "%rax", rec_off(f, 4))
+            else:
+                emit2(st, "movq", "$0", rec_off(f, 4))
+            ri: int = 6
+            k2: int = 0
+            while k2 < len(f.owned):
+                emit2(st, "leaq", slot_mop(f, f.owned[k2]), "%rax")
+                if f.owned_unknown[k2] == 1:
+                    emit1(st, "orq", "$1, %rax")
+                emit2(st, "movq", "%rax", rec_off(f, ri))
+                ri += 1
+                k2 += 1
+            for sc in f.scan:
+                emit2(st, "leaq", slot_mop(f, sc), "%rax")
+                emit1(st, "orq", "$2, %rax")
+                emit2(st, "movq", "%rax", rec_off(f, ri))
+                ri += 1
+            emit2(st, "leaq", str(f.bytes + 8) + "(%rsp)", "%rax")
+            emit2(st, "movq", "%rax", rec_off(f, 5))
+            emit2(st, "leaq", rec_off(f, 0), "%rax")
+            emit1(st, "movq", "%rax, %fs:pa_frame_top@tpoff")
     cold: str = ""
     ok: str = ""
     if f.self_rec == 1:
@@ -868,3 +901,121 @@ def field_heap_of(m: Module, t: str) -> int:
         i += 1
     fail("class field type not modeled: " + t)
     return 0
+
+
+# ── R57 T-COV async：gen.* 指令发射（stage0 backend/ops.cpp Gen* 分支）────────
+def gen_gen_new(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
+    # backend/ops.cpp IrOp::GenNew：n_slots / resume / gcrel / frame_kind 四实参。
+    gi: int = ins.ival
+    if gi < 0 or gi >= len(m.gen_n_slots):
+        fail("gen.new: generator metadata missing (canonical lower side channel required)")
+    emit2(st, "movq", "$" + str(m.gen_n_slots[gi]), ARG_REGS[0])
+    emit2(st, "leaq", ".Lf" + str(m.gen_resume[gi]) + "(%rip)", ARG_REGS[1])
+    emit2(st, "leaq", ".Lgengcrel" + str(gi) + "(%rip)", ARG_REGS[2])
+    emit2(st, "movq", "$" + str(m.gen_fk[gi]), ARG_REGS[3])
+    emit1(st, "call", "pa_gen_new")
+    move_to(st, dst_mop(f, st, ins.dst), "%rax")
+
+
+def gen_gen_set(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
+    # backend/ops.cpp IrOp::GenSetSlot：基址 %rax + 值暂存 %rcx -> 8*(10+slot)。
+    emit2(st, "movq", src_mop(f, st, ins.uses[0]), "%rax")
+    emit2(st, "movq", src_mop(f, st, ins.uses[1]), "%rcx")
+    emit2(st, "movq", "%rcx", str(8 * (10 + ins.sidx)) + "(%rax)")
+
+
+def gen_gen_frame_field(st: EmitState, m: Module, f: Func, ins: Inst, off: int) -> None:
+    emit2(st, "movq", str(off) + "(%r15)", "%rax")
+    move_to(st, dst_mop(f, st, ins.dst), "%rax")
+
+
+def gen_gen_take_exc(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
+    emit2(st, "movq", "64(%r15)", "%rax")
+    emit2(st, "movq", "$0", "64(%r15)")
+    move_to(st, dst_mop(f, st, ins.dst), "%rax")
+
+
+def gen_gen_sent(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
+    emit2(st, "movq", "16(%r15)", "%rax")
+    move_to(st, dst_mop(f, st, ins.dst), "%rax")
+
+
+def gen_gen_suspend(st: EmitState, m: Module, f: Func, ins: Inst, is_await: int) -> None:
+    # backend/ops.cpp GenYield/GenAwait：值 -> 24(%r15)，state -> 0(%r15)，
+    # 返回 0 前走尾声；await 额外置 status=3（运行时区分 yield/await）。
+    if len(ins.uses) > 0 and ins.uses[0] >= 0:
+        emit2(st, "movq", src_mop(f, st, ins.uses[0]), "%rax")
+    else:
+        emit2(st, "xorl", "%eax", "%eax")
+    emit2(st, "movq", "%rax", "24(%r15)")
+    emit2(st, "movq", "$" + str(ins.ival), "0(%r15)")
+    if is_await == 1:
+        emit2(st, "movq", "$3", "8(%r15)")
+    emit2(st, "xorl", "%eax", "%eax")
+    emit_epilogue(st, f)
+
+
+def gen_gen_rethrow(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
+    emit2(st, "movq", "%r15", ARG_REGS[0])
+    emit1(st, "call", "pa_coro_rethrow")
+    emit(st, "\tud2")
+
+
+def gen_gen_done(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
+    if len(ins.uses) > 0 and ins.uses[0] >= 0:
+        emit2(st, "movq", src_mop(f, st, ins.uses[0]), "%rax")
+        emit2(st, "movq", "%rax", "24(%r15)")
+    emit2(st, "movq", "$1", "8(%r15)")
+    emit2(st, "xorl", "%eax", "%eax")
+    emit_epilogue(st, f)
+
+def apply_gen_meta(m: Module) -> None:
+    # gen_flags：每函数 1 = resume（gen 帧 ABI）。
+    i: int = 0
+    while i < len(m.gen_flags):
+        if i < len(m.funcs) and m.gen_flags[i] == 1:
+            m.funcs[i].is_gen = 1
+        i += 1
+    # gen_meta："<n_slots>|<resume_fidx>|<frame_kind>|<slot>:<kind>,..."。
+    i = 0
+    while i < len(m.gen_meta):
+        parts: list[str] = m.gen_meta[i].split("|")
+        if len(parts) != 4:
+            fail("bad gen meta row: " + m.gen_meta[i])
+        m.gen_n_slots.append(int(parts[0]))
+        m.gen_resume.append(int(parts[1]))
+        m.gen_fk.append(int(parts[2]))
+        ks: list[int] = []
+        if parts[3] != "":
+            pairs: list[str] = parts[3].split(",")
+            k: int = 0
+            while k < len(pairs):
+                pb: list[str] = pairs[k].split(":")
+                ks.append(int(pb[0]))
+                ks.append(int(pb[1]))
+                k += 1
+        m.gen_kinds.append(ks)
+        i += 1
+
+
+# ── R57 T-COV async：resume 的 gen 帧分析（提取到段尾保持 asm_analysis <=1200）──
+def abel_gen_slots(f: Func) -> None:
+    # resume：命名槽在堆帧里（%r15 基址），不参与命名槽提升；
+    # 唯一 push 的 callee-saved 是 %r15（帧基址）。
+    i: int = 0
+    while i < f.n_named:
+        f.slot_reg[i] = ""
+        i += 1
+    f.n_saved = 1
+    f.saved_regs = ["%r15"]
+
+
+def abel_gen_frame_reset(f: Func) -> None:
+    # resume 帧不压 PyAdamasFrame（槽所有权走 gcrel，不入帧记录）。
+    f.owned = []
+    f.owned_unknown = []
+    f.scan = []
+    f.scan_words = 0
+    f.scan_mask = []
+    f.rec_entries = 0
+    f.rec_words = 0
