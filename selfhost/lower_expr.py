@@ -923,6 +923,13 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 if uct0 != "":
                     return uct0
                 unsup("list(" + lt0 + ")")
+            # R57 T-COV：dict()/dict(d) 与 divmod 的静态结果类型（实现见 lower_op）。
+            if cnm == "dict":
+                return builtin_dict_ty(m, env, n)
+            if cnm == "isinstance":
+                return IR_BOOL
+            if cnm == "divmod":
+                return builtin_divmod_ty(m, env, n)
             # R50：iter(x)/next(x) 的静态结果类型（类实例走 __iter__/__next__）。
             if cnm == "iter":
                 ai: list[Node] = maybe_grp(n, "args:")
@@ -1185,15 +1192,3 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             if mv == 1:
                 if mod_const_row(MOD_RES_M[0], MOD_RES_N[0]) == "":
                     unsup("import " + MOD_RES_M[0] + " member " +
-                          MOD_RES_N[0] + " must be called (函数值未建模)")
-                return mod_const_emit(m, f, MOD_RES_M[0], MOD_RES_N[0])
-            if mv == 2:
-                unsup("import " + MOD_RES_M[0] + " member " + MOD_RES_N[0] +
-                      " (模块成员表未建模)")
-            # R46：纯 Python stdlib 源模块常量（extern 全局 load.global）。
-            pv3: int = pymod_attr_resolve(n)
-            if pv3 == 1:
-                unsup("import " + PY_RES_M[0] + " member " + PY_RES_N[0] +
-                      " must be called (函数值未建模)")
-            if pv3 == 2:
-                return pymod_gen_const(m, f, PY_RES_M[0], PY_RES_N[0])

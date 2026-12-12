@@ -475,13 +475,46 @@ def e_call_value(m: IrMod, f: IrFn, callee: int, ty: str, args: list[int]) -> in
 
 def sorted_key_text(ty: str) -> str:
     # R56 covunk：pa_sorted_list 第 3 实参 = 元素类型的运行期比较描述串。
-    # stage0 实测：标量/类/unknown → ""；big → "b"；tuple/list 递归编码
-    # （"tii"/"ls" 等）本子集未建模 → fail-closed，避免静默产出错 IR。
+    # stage0 实测：标量/类/unknown → ""；big → "b"；tuple 递归编码
+    # （R57 T-COV 补："tii"/"tsi"/"tff"/"tis"/"tbi"；元素 int/bool→i、
+    # float→f、str→s、big→b）。list 元素描述串仍未建模（fail-closed）。
     et: str = list_inner_ty(ty)
     if et == "big":
         return "b"
-    if ty_is_tuple_ty(et) == 1 or ty_is_list_ty(et) == 1:
+    if ty_is_tuple_ty(et) == 1:
+        td: str = ty_sort_desc(et)
+        if td == "":
+            unsup("sorted on " + ty + " (element type descriptor)")
+        return td
+    if ty_is_list_ty(et) == 1:
         unsup("sorted on " + ty + " (element type descriptor)")
+    return ""
+
+
+def ty_sort_desc(t: str) -> str:
+    # pa_sorted_list 描述串的单类型编码（stage0 backend 实测口径）。"" = 未建模。
+    if t == IR_INT or t == IR_BOOL:
+        return "i"
+    if t == IR_FLOAT:
+        return "f"
+    if t == IR_STR:
+        return "s"
+    if t == "big":
+        return "b"
+    if ty_is_tuple_ty(t) == 1:
+        ets: list[str] = tuple_elem_tys(t)
+        if len(ets) == 0:
+            return ""
+        # stage0 backend：tuple 描述串 = "t" + 元素个数（1 字节原始值）+ 各元素描述。
+        s: str = "t" + chr(len(ets))
+        i: int = 0
+        while i < len(ets):
+            d: str = ty_sort_desc(ets[i])
+            if d == "":
+                return ""
+            s += d
+            i += 1
+        return s
     return ""
 
 def builtin_pow_ret_ty(m: IrMod, env: Env, n: Node) -> str:
@@ -505,5 +538,4 @@ def builtin_pow_ret_ty(m: IrMod, env: Env, n: Node) -> str:
     if len(pw0) == 2 and anyf == 1:
         return IR_FLOAT
     return IR_INT
-
 

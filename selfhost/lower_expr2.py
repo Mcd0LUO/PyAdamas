@@ -4,6 +4,18 @@
 # 顺序契约：lower_expr.py → lower_expr2.py → lower_op.py → lower_call.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+                          MOD_RES_N[0] + " must be called (函数值未建模)")
+                return mod_const_emit(m, f, MOD_RES_M[0], MOD_RES_N[0])
+            if mv == 2:
+                unsup("import " + MOD_RES_M[0] + " member " + MOD_RES_N[0] +
+                      " (模块成员表未建模)")
+            # R46：纯 Python stdlib 源模块常量（extern 全局 load.global）。
+            pv3: int = pymod_attr_resolve(n)
+            if pv3 == 1:
+                unsup("import " + PY_RES_M[0] + " member " + PY_RES_N[0] +
+                      " must be called (函数值未建模)")
+            if pv3 == 2:
+                return pymod_gen_const(m, f, PY_RES_M[0], PY_RES_N[0])
             if pv3 == 3:
                 unsup("import " + PY_RES_M[0] + " member " + PY_RES_N[0] +
                       " (模块成员表未建模)")
@@ -106,6 +118,11 @@
         et: str = list_elem_ty(m, env, n)
         if len(n.kids) == 0 and m.expect[0:5] == "list[":
             et = m.expect[5:len(m.expect) - 1]
+        if len(n.kids) == 0 and m.expect == "unknown":
+            # R57 T-COV：空 list 字面量作为未注解（unknown）形参的实参时，
+            # stage0 的元素洞保持 list[unknown]（secrets.choice([]) 实测：
+            # pa_list_new(0, 3)）。
+            et = "unknown"
         vals: list[int] = []
         fresh_vals: list[int] = []
         i4: int = 0

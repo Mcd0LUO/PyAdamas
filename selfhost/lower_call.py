@@ -670,6 +670,37 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if ult != "":
             return user_iter_to_list(m, f, env, argsl[0], atl)
         unsup("list(" + atl + ")")
+    # R57 T-COV：dict()/dict(d)（stage0 builtin dict）。空实参 = 空 dict 字面量
+    # 同形的 pa_dict_new（key_kind/own_kind 由类型定）；dict(d) = pa_dict_copy
+    # （结果类型沿用实参；堆值进临时栈，写槽时 retain，与 dict 字面量同口径）。
+    if cnm == "dict":
+        argsd: list[Node] = maybe_grp(n, "args:")
+        tyd: str = expr_type(m, env, n)
+        if len(argsd) == 0:
+            ktd: str = dict_key_ty(tyd)
+            vtd: str = dict_val_ty(tyd)
+            if ktd == "" or vtd == "":
+                unsup("dict literal type")
+            kkd: int = e_const_int(m, f, key_kind_of(ktd))
+            kod: int = e_const_int(m, f, own_kind_of(ktd))
+            vod: int = e_const_int(m, f, own_kind_of(vtd))
+            hsd: int = e_const_int(m, f, -1)
+            esd: int = e_const_int(m, f, -1)
+            dd: int = e_call_rt(m, f, "pa_dict_new", tyd, [kkd, kod, vod, hsd, esd])
+            rc_temp_push_borrowed(m, f, dd)
+            return dd
+        if len(argsd) != 1:
+            unsup("dict argument count")
+        avd: int = gen_expr(m, f, env, argsd[0])
+        rvd: int = e_call_rt(m, f, "pa_dict_copy", tyd, [avd])
+        rc_temp_push_borrowed(m, f, rvd)
+        return rvd
+    # R57 T-COV：内建 divmod(a, b)（int/bool 域与 big 域；见 lower_op）。
+    if cnm == "divmod":
+        return gen_builtin_divmod(m, f, env, n)
+    # R57 T-COV：内建 isinstance（静态类型可判定 → const bool；见 lower_op）。
+    if cnm == "isinstance":
+        return gen_builtin_isinstance(m, f, env, n)
     if cnm == "str":
         args11: list[Node] = maybe_grp(n, "args:")
         if len(args11) != 1:
@@ -1161,23 +1192,3 @@ def name_in_list(xs: list[str], nm: str) -> int:
         i += 1
     return 0
 
-
-def param_stored_list(pn: list[str], pt: list[str], body: list[Node]) -> list[int]:
-    # 被函数体写过的堆形参（形参序号）→ f.param_stored。
-    w: list[str] = []
-    written_names(body, w, 0)
-    wn: list[str] = []
-    written_names(body, wn, 1)
-    wa: list[str] = []
-    written_names(body, wa, 2)
-    out: list[int] = []
-    i: int = 0
-    while i < len(pn):
-        if is_heap(pt[i]) == 1:
-            stored: int = name_in_list(w, pn[i])
-            # list 形参只有「原地 +=/*=」时不算重绑定（stage0 不 retain）。
-            if (ty_is_list_ty(pt[i]) == 1 and name_in_list(wn, pn[i]) == 0 and
-                    name_in_list(wa, pn[i]) == 1):
-                stored = 0
-            if stored == 1:
-                out.append(i)

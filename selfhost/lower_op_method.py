@@ -44,6 +44,15 @@ def method_ret_ty(m: IrMod, env: Env, attr: str, rty: str) -> str:
             return container_elem_ty(rty)
         if attr == "insert":
             return IR_NONE
+    # R57 T-COV：dict.items()/keys()/values()（stage0 method_containers 物化为
+    # 新 list：items = list[tuple[K, V]]，keys/values = 同序 list[K]/list[V]）。
+    if ty_is_dict_ty(rty) == 1:
+        if attr == "items":
+            return "list[tuple[" + dict_key_ty(rty) + ", " + dict_val_ty(rty) + "]]"
+        if attr == "keys":
+            return "list[" + dict_key_ty(rty) + "]"
+        if attr == "values":
+            return "list[" + dict_val_ty(rty) + "]"
     unsup("method call ." + attr)
     return IR_INT
 
@@ -293,6 +302,20 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
             recv14: int = gen_expr(m, f, env, fn0.kids[0])
             e_call_rt_void(m, f, "pa_dict_clear", [recv14])
             return e_const_none(m, f)
+    # R57 T-COV：dict.items()/keys()/values() → pa_dict_items/keys/values 物化
+    # 新 list（堆值进临时栈；借用口径与 stage0 -O0 同）。
+    if ty_is_dict_ty(rty) == 1 and (attr == "items" or attr == "keys" or attr == "values"):
+        m_arity(attr, args, 0, 0)
+        rtd: str = method_ret_ty(m, env, attr, rty)
+        symd: str = "pa_dict_keys"
+        if attr == "items":
+            symd = "pa_dict_items"
+        elif attr == "values":
+            symd = "pa_dict_values"
+        recvd: int = gen_expr(m, f, env, fn0.kids[0])
+        vd: int = e_call_rt(m, f, symd, rtd, [recvd])
+        rc_temp_push_borrowed(m, f, vd)
+        return vd
     unsup("method call ." + attr)
     return 0
 

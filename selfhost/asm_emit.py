@@ -257,6 +257,7 @@ GENERIC_RTS.append("pa_repr_any")
 # R49：dict 打印（键/值列表物化 + 异构 dict 的运行期 repr）。
 GENERIC_RTS.append("pa_dict_keys")
 GENERIC_RTS.append("pa_dict_values")
+GENERIC_RTS.append("pa_dict_items")
 GENERIC_RTS.append("pa_repr_dict_any")
 # R50：多位置实参 raise（stage0 RtFn::RaiseArgs，(str* type, list* args) -> void，
 # noreturn；普通 ABI 两实参 %rdi/%rsi）。
