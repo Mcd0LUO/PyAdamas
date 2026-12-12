@@ -2596,15 +2596,47 @@ int64_t pa_list_max_i64(PyAdamasList* l) {
     return m;
 }
 
+/* unknown 域元素里的数值分类：raw/tagged int -> 1（写 *i），CPYFLOAT 盒 -> 2
+   （写 *d），其它 -> 0。容器元素不带逐字 tag，浮点盒必须解出 double 按值比，
+   不能按对象地址比（R63 审计 149 的 boxed/mix：同一字面量的两次装箱可能因
+   缓存槽冲突拿到不同地址）。 */
+static int unknown_kind_numeric(int64_t v, int64_t* i, double* d) {
+    if (pa_nanbox_is_int(v)) { *i = pa_nanbox_untag_int(v); return 1; }
+    if (!pa_unknown_is_heap(v)) { *i = v; return 1; }
+    if (pa_nanbox_is_ptr(v)) v = pa_nanbox_untag_ptr(v);
+    PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)((uint64_t)v - (uint64_t)PYADAMAS_RC_HDR);
+    if (h->kind != PYADAMAS_RC_CPYFLOAT) return 0;
+    memcpy(d, (void*)(uintptr_t)v, sizeof *d);
+    return 2;
+}
+
 /* 未知/其它种类元素（静态类型推断不出，如混合容器 list[unknown]）的相等判定：
    运行时认出堆对象后按内容比 —— 与 0.422 的 dict key_kind=3 修复同一思路。
-   只覆盖 str（按字节）与 big（按数值）；容器/类实例仍按同一性（与项目既有容器
+   覆盖数值（int 精确、int/float 混比按 double 提升，与 pa_any_cmp 同口径）、
+   str（按字节）与 big（按数值）；容器/类实例仍按同一性（与项目既有容器
    比较口径一致，也避免把 list == tuple 的跨类型语义误判成相等）。 */
 static int unknown_kind_value_eq(int64_t a, int64_t b, int depth) {
     if (a == b) return 1;
     if (depth > 32) return 0;  /* 自引用/深层容器防御（同 rt_any.c:732 的 any_unknown_eq） */
+    /* 数值先归一：两个 int 精确比；任一侧是浮点盒就按 double 提升比。
+       同一对象（含同一 float 盒）的快捷路径已在上面返回。 */
+    {
+        int64_t ai = 0, bi = 0;
+        double ad = 0.0, bd = 0.0;
+        const int ka = unknown_kind_numeric(a, &ai, &ad);
+        const int kb = unknown_kind_numeric(b, &bi, &bd);
+        if (ka && kb) {
+            if (ka == 2 || kb == 2) {
+                const double da = ka == 2 ? ad : (double)ai;
+                const double db = kb == 2 ? bd : (double)bi;
+                return da == db;
+            }
+            return ai == bi;
+        }
+    }
     /* 0.932：int-tag 模式下 unknown 字可能是 tagged int，而静态容器里的元素是
-       裸 int（反之亦然）：非堆标量先归一成数值再比。 */
+       裸 int（反之亦然）：这里保留 tagged int 与非数值堆对象的边界处理
+       （数值对已在上面比过）。 */
     {
         const int ta = pa_nanbox_is_int(a);
         const int tb = pa_nanbox_is_int(b);

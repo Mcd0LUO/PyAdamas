@@ -670,6 +670,11 @@ typedef struct PyAdamasException {
 typedef struct PyAdamasExcSave {
     PyAdamasException* prev;
     struct PyAdamasExcSave* up;
+    PyAdamasHandler* handler;  /* 进入作用域时仍保护外层的 handler（仅作标识） */
+    int eh_depth;
+    void* inst;
+    PyAdamasList* args;
+    struct PyAdamasExcSave* root_next;
 } PyAdamasExcSave;
 
 /* 异常值对象：`raise ValueError("x")` 里的实例、`except as e` 绑定的 e。
@@ -1418,6 +1423,9 @@ PyAdamasList* pa_exc_value_args(PyAdamasExcValue* v);
 PyAdamasStr* pa_exc_value_str(PyAdamasExcValue* v);
 PyAdamasStr* pa_exc_value_type_name(PyAdamasExcValue* v);
 void pa_exc_done(void);
+void pa_exc_unwind_handled(void);
+void pa_exc_prepare_reraise(void);
+void pa_exc_mark_saved(void);
 // 生成器/协程 resume 的异常上下文切换：进入时把调用方的 current_exc /
 // exc_save_top 压栈并装上本帧保存的；挂起/退出时反过来。token 是进入时
 // 的栈深度，leave 只弹到它（没压过就什么也不弹）。
@@ -1915,6 +1923,8 @@ void* pa_instance_dunder_fn(void* obj, int64_t which);
    __repr__，0 先 __str__ 再 __repr__；没有实现返回 NULL。返回新串（owned）。 */
 PyAdamasStr* pa_instance_str(void* obj, int64_t prefer_repr);
 PyAdamasStr* pa_instance_default_str(void* obj);
+/* unknown 域实例真值：__bool__ → __len__ → 默认真（见 rt_class.c）。 */
+int64_t pa_instance_truth(void* obj);
 /* 0.539：RC 归零释放实例前调用 __del__（异常打一行吞掉）。 */
 void pa_instance_call_del(void* p);
 /* 0.951：正在执行用户 __del__（见 rt_del.c）。exc_longjmp 看到它在展开前 abort。 */

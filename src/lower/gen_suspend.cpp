@@ -141,12 +141,54 @@ int Lowerer::compile_suspendable_function(FunctionDef& f, FuncInfoPtr info,
     for (auto& gs : st_->gen_states) {
         // 只要挂起点有 handler 记录，就要一条 close 块：即使没有 with/finally
         // 动作，也必须把摘下来的记录 free 掉。
-        bool has_action = false;
+        // 委托中的挂起点还必须先关掉子生成器（yield from 的清理由内到外），
+        // 即使本帧自己没有 finally/with，也要生成这条 close 块。
+        bool has_action = gs.delegate_gen_slot >= 0;
         for (auto& c : gs.cleanups)
             if (has_runtime_handler(c)) has_action = true;
         if (!has_action) continue;
         int cb = new_block("g.close");
         switch_to(cb);
+        // 先显式 close 委托的子生成器。子生成器 finally 抛出的异常不能吞掉，
+        // 也不能因此跳过本帧的清理：先捕获成异常值，按由内到外跑完本帧的
+        // finally/with 之后再重抛（CPython 的 close 也是这个展开顺序）。
+        int pend_slot = -1;
+        TypePtr pend_ty;
+        if (gs.delegate_gen_slot >= 0) {
+            pend_ty = mk_exception("Exception");
+            pend_slot = new_temp_slot(pend_ty);
+            int hs = push_handler();
+            VReg sj = setjmp_handler(hs);
+            int child_ok = new_block("g.close.child");
+            int child_land = new_block("g.close.child.land");
+            int replay = new_block("g.close.replay");
+            Inst br;
+            br.op = IrOp::Branch;
+            br.a = sj;
+            br.target = child_land;
+            br.target2 = child_ok;
+            emit(std::move(br));
+
+            switch_to(child_ok);
+            call_void(RtFn::GenClose, {load_slot(gs.delegate_gen_slot, t_unknown())});
+            call_void(RtFn::HandlerLeave, {load_slot(hs, t_int())});
+            store_slot(pend_slot, const_int(0));
+            Inst j;
+            j.op = IrOp::Jump;
+            j.target = replay;
+            emit(std::move(j));
+
+            switch_to(child_land);
+            call_void(RtFn::HandlerLeave, {load_slot(hs, t_int())});
+            VReg pv = call_runtime(RtFn::ExcTakeValue, pend_ty, {});
+            push_temp(pv);
+            store_slot(pend_slot, pv);
+            Inst j2;
+            j2.op = IrOp::Jump;
+            j2.target = replay;
+            emit(std::move(j2));
+            switch_to(replay);
+        }
         for (size_t i = gs.cleanups.size(); i > 0; --i) {
             const auto& c = gs.cleanups[i - 1];
             if (c.kind == FuncCtx::Cleanup::Kind::With) {
@@ -181,6 +223,9 @@ int Lowerer::compile_suspendable_function(FunctionDef& f, FuncInfoPtr info,
         for (auto& c : gs.cleanups)
             if (has_runtime_handler(c))
                 call_void(RtFn::HandlerFree, {load_slot(c.handler_slot, t_int())});
+        // 子生成器 close 期间的异常在本帧清理完成后才向外交付。
+        if (pend_slot >= 0)
+            call_void(RtFn::ExcReraiseValueIf, {load_slot(pend_slot, pend_ty)});
         cleanup_gen_mark();
         release_slots();
         exc_leave();

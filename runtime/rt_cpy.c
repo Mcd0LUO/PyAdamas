@@ -5,9 +5,13 @@
 //     args, descs)。首次调用懒拉起 python3 -u -c <worker>，全进程复用。
 //   - 帧 = 一行 JSON：请求 {"id","m","f","a":[带标签值]}，应答
 //     {"id","ok":true,"v":带标签值} 或 {"id","ok":false,"e":[MRO名],"msg"}。
+//     请求走 worker stdin，应答走 worker fd 3；worker 的 stdout 保持继承
+//     父进程 stdout，桥内用户代码的 print 不再被当成应答帧。
 //   - 值标签：null=None / true,false=bool / {"i"}=int / {"f"}=float /
 //     {"s"}=str / {"y"}=bytes(base64) / {"l"}=list / {"t"}=tuple /
 //     {"d"}=dict([[k,v]...])。int/float、tuple/list、str/bytes 全部显式区分。
+//     非有限 float 按 Python json 扩展写 Infinity/-Infinity/NaN
+//     （format_double 的 inf/nan 不是 JSON token，双向都过不了 json.loads）。
 //   - 参数 marshalling 按编译期描述符（rt_json 同款自定界语法，扩展
 //     y=bytes、?=unknown 动态探针、(d<k><v>) 双描述符 dict）。
 //   - 结果是 unknown 机器字：float 装 CPYFLOAT 盒，容器是真 list/dict。
@@ -58,8 +62,13 @@ void pa_print_cpy_value(int64_t v) {
 /* ── worker 脚本（嵌入运行时的 Python 字符串）───────────────────── */
 
 static const char CPY_WORKER[] =
-    "import sys, json, base64, importlib\n"
+    "import sys, os, json, base64, importlib\n"
     "mods = {}\n"
+    /* 应答帧专用 fd 3；stdout(1) 留给用户代码，桥内 print 不会串进协议。
+       fd 3 必须存在（缺了就报错，不回落到 stdout），并设成不可继承，
+       用户代码派生的子进程不会长期握着协议端。 */
+    "proto = os.fdopen(3, 'w', buffering=1)\n"
+    "os.set_inheritable(3, False)\n"
     "def dec(v):\n"
     "    if v is None or v is True or v is False:\n"
     "        return v\n"
@@ -106,8 +115,8 @@ static const char CPY_WORKER[] =
     "        resp = {'id': rid, 'ok': False,\n"
     "                'e': [c.__name__ for c in type(e).__mro__],\n"
     "                'msg': str(e)}\n"
-    "    sys.stdout.write(json.dumps(resp) + '\\n')\n"
-    "    sys.stdout.flush()\n";
+    "    proto.write(json.dumps(resp) + '\\n')\n"
+    "    proto.flush()\n";
 
 /* ── 输出缓冲 / JSON 字符串 / base64 ───────────────────────────── */
 
@@ -271,6 +280,17 @@ static size_t cpy_desc_len(const char* d) {
 
 static void cpy_marshal(CpyBuf* b, int64_t v, const char* d, size_t n);
 
+/* {"f":<JSON 数字>} 的数字部分。非有限值必须写 Python json 扩展
+   Infinity/-Infinity/NaN：format_double 给出的 inf/nan 不是 JSON token，
+   worker 的 json.loads 会整帧拒绝（反向由 cj_parse 的 NaN/Infinity 分支接）。 */
+static void cb_json_float(CpyBuf* b, double d) {
+    if (isnan(d)) { cb_cstr(b, "NaN"); return; }
+    if (isinf(d)) { cb_cstr(b, d > 0 ? "Infinity" : "-Infinity"); return; }
+    char tmp[64];
+    format_double(tmp, sizeof tmp, d);
+    cb_cstr(b, tmp);
+}
+
 /* unknown 实参的动态探针：堆按 kind 分派，标量按 int。
    固有歧义（设计文档有载）：int/bool/None 在 unknown 里都是裸字
    （0 按 None 发）；str/bytes 运行期同构（按 str 发）；tuple/list 同构
@@ -303,10 +323,8 @@ static void cpy_marshal_dyn(CpyBuf* b, int64_t v) {
     if (h->kind == PYADAMAS_RC_CPYFLOAT) {
         double d;
         memcpy(&d, (void*)(uintptr_t)v, sizeof d);
-        char tmp[64];
-        format_double(tmp, sizeof tmp, d);
         cb_cstr(b, "{\"f\":");
-        cb_cstr(b, tmp);
+        cb_json_float(b, d);
         cb_ch(b, '}');
         return;
     }
@@ -321,10 +339,8 @@ static void cpy_marshal_dyn(CpyBuf* b, int64_t v) {
                 if (i) cb_ch(b, ',');
                 double d;
                 memcpy(&d, &l->data[i], sizeof d);
-                char tmp[64];
-                format_double(tmp, sizeof tmp, d);
                 cb_cstr(b, "{\"f\":");
-                cb_cstr(b, tmp);
+                cb_json_float(b, d);
                 cb_ch(b, '}');
             }
         } else {
@@ -434,10 +450,8 @@ static void cpy_marshal(CpyBuf* b, int64_t v, const char* d, size_t n) {
     if (t == 'f') {
         double dv;
         memcpy(&dv, &v, sizeof dv);
-        char tmp[64];
-        format_double(tmp, sizeof tmp, dv);
         cb_cstr(b, "{\"f\":");
-        cb_cstr(b, tmp);
+        cb_json_float(b, dv);
         cb_ch(b, '}');
         return;
     }
@@ -522,12 +536,17 @@ static void cpy_spawn(void) {
         pa_raise_c("OSError", "cpybridge: fork failed");
     }
     if (pid == 0) {
-        dup2(ip[0], 0);
-        dup2(op[1], 1);
-        dup2(ep[1], 2);
-        close(ip[0]); close(ip[1]);
-        close(op[0]); close(op[1]);
-        close(ep[0]); close(ep[1]);
+        /* fd 0=请求帧，2=诊断，3=应答帧；stdout(1) 保持继承父进程，
+           用户代码的 print 直接落到程序 stdout，不混入协议。
+           先 dup2 再统一关原始 fd，且只跳过 0/2/3：原始 fd 本身可能
+           是 3（被 dup2 换成协议端），盲目 close 会关掉协议。 */
+        int child_fds[6] = {ip[0], ip[1], op[0], op[1], ep[0], ep[1]};
+        if (dup2(ip[0], 0) < 0 || dup2(ep[1], 2) < 0 || dup2(op[1], 3) < 0)
+            _exit(127);
+        for (int i = 0; i < 6; ++i) {
+            int fd = child_fds[i];
+            if (fd != 0 && fd != 2 && fd != 3) close(fd);
+        }
         execlp("python3", "python3", "-u", "-c", CPY_WORKER, (char*)NULL);
         _exit(127);
     }
@@ -1050,6 +1069,10 @@ static void cpy_exc_pick(CJ* resp, char* type, size_t tn, char* msg, size_t mn) 
 
 int64_t pa_cpy_call(PyAdamasStr* module, PyAdamasStr* attr, PyAdamasList* args,
                     PyAdamasStr* descs) {
+    /* worker 的用户输出直接写父进程 stdout（继承 fd 1），而本进程的
+       print 走 stdio 缓冲：先把已有输出冲出去，使「先 print 后桥调用」
+       的先后顺序与 CPython 一致。 */
+    fflush(stdout);
     if (w_pid <= 0) cpy_spawn();
     cpy_drain_stderr();
 

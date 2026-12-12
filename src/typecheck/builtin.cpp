@@ -598,6 +598,14 @@ TypePtr TypeChecker::builtin_call(const std::string& n, Call& c) {
         }
         if (n == "pow") {
             // 0.495: big 的三参 pow 已落地（运行时 pa_big_pow_mod）。
+            // 三参结果类型必须与降级口径一致：任一参数为 big 时结果是 big，
+            // 否则是 int（int 三参也经 big 模幂再转回）。只看前两参会把
+            // pow(2, 3, m_big) 标成 int，让降级返回的 big 指针被当成机器整数。
+            if (a.size() >= 3) {
+                for (size_t i = 0; i < 3; ++i)
+                    if (a[i] && a[i]->kind == TyKind::Big) return t_big();
+                return t_int();
+            }
             return a.size() >= 2 ? promote(a[0], a[1]) : t_unknown();
         }
         if (n == "input") return t_str();

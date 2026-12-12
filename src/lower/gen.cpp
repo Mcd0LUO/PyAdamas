@@ -125,7 +125,7 @@ VReg Lowerer::emit_yield(VReg v, TypePtr vt) {
 }
 
 // yield from：把子迭代器的值逐个转 yield 出去；子生成器额外支持
-// send 转发。close 时外层帧释放槽位会把子生成器 finalize。
+// send 转发。close 时先显式关闭委托的子生成器，再跑本帧清理。
 VReg Lowerer::lower_yield_from(YieldFrom& y) {
     if (!st_->is_generator) {
         err(y.line, y.col, "'yield from' outside generator");
@@ -231,9 +231,10 @@ VReg Lowerer::lower_yield_from(YieldFrom& y) {
         switch_to(body);
         emit_yield(load_slot(ev_slot, et), et);
         // 这个挂起点处于委托中：调用方 throw() 时异常要转给子生成器，
-        // 而不是在本帧重新抛出。
+        // 而不是在本帧重新抛出；close() 时要先关闭子生成器。
         st_->gen_states.back().delegate_cond = cond;
         st_->gen_states.back().delegate_exc_slot = exc_slot;
+        st_->gen_states.back().delegate_gen_slot = sub_slot;
         Inst jb;
         jb.op = IrOp::Jump;
         jb.target = cond;

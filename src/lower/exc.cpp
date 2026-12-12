@@ -294,6 +294,21 @@ void Lowerer::lower_try_core(Try& t) {
     switch_to(end);
 }
 
+// 清理代码能再进入 try/except，不能把待重抛异常留在共享 pending 槽。
+// 临时建立和 except 相同的活动异常；正常落下就裸重抛，提前退出则 ExcDone。
+void Lowerer::lower_exceptional_finally(Try& t) {
+    rc_dec(call_runtime(RtFn::ExcAccept, t_str(), {}));
+    FuncCtx::Cleanup done;
+    done.kind = FuncCtx::Cleanup::Kind::ExcDone;
+    st_->cleanups.push_back(done);
+    stmts(t.finalbody);
+    st_->cleanups.pop_back();
+    if (!terminated()) {
+        call_void(RtFn::Reraise, {});
+        end_unreachable();
+    }
+}
+
 void Lowerer::lower_finally(Try& t) {
     int hs = push_handler();
     VReg sj = setjmp_handler(hs);
@@ -334,18 +349,7 @@ void Lowerer::lower_finally(Try& t) {
 
         switch_to(land);
         call_void(RtFn::HandlerLeave, {load_slot(hs, t_int())});
-        // 待重抛异常先转成异常值存槽：finally 里的 return/break/continue
-        // 终止控制流时异常被吞掉，全局 pending_exc 也不会残留。
-        TypePtr exc_ty = mk_exception("Exception");
-        int pend_slot = new_temp_slot(exc_ty);
-        VReg pv = call_runtime(RtFn::ExcTakeValue, exc_ty, {});
-        push_temp(pv);
-        store_slot(pend_slot, pv);
-        stmts(t.finalbody);
-        if (!terminated()) {
-            call_void(RtFn::ExcReraiseValueIf, {load_slot(pend_slot, exc_ty)});
-            end_unreachable();
-        }
+        lower_exceptional_finally(t);
         switch_to(end);
         return;
     }
@@ -709,13 +713,9 @@ void Lowerer::lower_try_zero_cost(Try& t) {
         // with 在 try 体内已被形状判定排除（见 collect_zero_cost_tries 的说明：
         // with 用 setjmp 的 HandlerPush 保护 __exit__，与 _Unwind 混用不可靠）。
         // 所以这里没有 with 清理项要跑。
-        // 有 finally 时先跑 finalbody 再重抛。
         if (has_fin) {
-            stmts(t.finalbody);
-            // finalbody 里若 return/break/continue 终止了控制流，异常就被吞掉，
-            // 这与 CPython 的语义一致（finally 里的 return 会丢弃异常）。
-        }
-        if (!terminated()) {
+            lower_exceptional_finally(t);
+        } else {
             call_void(RtFn::EhRethrow, {});
             end_unreachable();
         }

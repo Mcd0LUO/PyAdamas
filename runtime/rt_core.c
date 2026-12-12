@@ -5369,6 +5369,7 @@ static void gc_collect_body(int major) {
         // 增量状态；剩下的标记/清扫由每次 rc_alloc 推进 GC_MARK_BUDGET 步。
         for (int64_t i = 0; i < gc_n_globals; ++i)
             gc_mark((uintptr_t)*(void**)gc_globals[i]);
+        pa_exc_mark_saved();
         for (int64_t i = 0; i < temp_len; ++i) gc_mark((uintptr_t)temp_stack[i]);
         if (gc_stats_on) {
             gc_stats_roots(1);

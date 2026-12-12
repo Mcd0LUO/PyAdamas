@@ -433,7 +433,10 @@ if(PYADAMAS_WIN64_CC)
   # runtime/*.c 用 mingw 交叉编译成静态库；链接时优先于 rt_win_min.o。
   set(PYADAMAS_RT_WIN64_FULL_OBJ "${CMAKE_BINARY_DIR}/rt_win64_full.a")
   file(GLOB _pa_rt_win_srcs CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/runtime/*.c")
-  file(GLOB _pa_rt_win_shim_srcs CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/runtime/win_shim/*.c" "${CMAKE_SOURCE_DIR}/runtime/win_shim/*/*.h")
+  file(GLOB _pa_rt_win_shim_srcs CONFIGURE_DEPENDS
+       "${CMAKE_SOURCE_DIR}/runtime/win_shim/*.c"
+       "${CMAKE_SOURCE_DIR}/runtime/win_shim/*.h"
+       "${CMAKE_SOURCE_DIR}/runtime/win_shim/*/*.h")
   # 并行构建（tools/build_win64_rt.sh）：单文件 mingw 编译 + 时间戳跳过 + xargs -P；
   # 串行 execute_process 曾让 clean build 多花 ~50s。
   # R38b：交叉编译经 ccache（与 Linux 构建同一套 tools/ccache_wrapper.sh），新 build
