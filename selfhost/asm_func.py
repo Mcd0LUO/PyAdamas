@@ -1040,7 +1040,7 @@ def ty_norm_asm(t: str) -> str:
 def field_heap_of(m: Module, t: str) -> int:
     # 字段类型 -> ir_is_heap 位（1 = 已知堆指针）。canonical 子集外的类型
     # 一律 fail-closed（float/bytes/unknown 字段的 dtor 口径未建模）。
-    tt: str = ty_norm_asm(t)
+    tt: str = ty_norm_asm(ty_strip_optional(t))  # R63 B02：Optional[T] 按 T 定堆位
     if tt == "int" or tt == "bool" or tt == "float":
         # R39：float 字段在 -O0 里就是 8 字节原始字（field.get/set 都 movq，
         # double 位模式直接搬），dtor/gcrel 口径与 int 相同（非堆）。

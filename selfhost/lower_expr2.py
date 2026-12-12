@@ -154,7 +154,7 @@
                     if cls_cattr_owner(CLASSES[cci3], attr) < 0:
                         unsup("attribute ." + attr + " is not a field")
                     return cls_cattr_load(m, f, CLASSES[cci3], attr)
-            bt3: str = expr_type(m, env, n.kids[0])
+            bt3: str = ty_opt_strip(expr_type(m, env, n.kids[0]))  # R63 B02
             # R47 B04：os.uname() 结果对象属性 —— stage0 lower/expr_assign.cpp：
             # 先求值接收者（值本身不进调用，属性由全局 uname 表读），再
             # pa_os_uname_field(which) 取 str（新堆串 → 进临时栈）。

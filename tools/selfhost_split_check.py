@@ -49,7 +49,7 @@ GROUPS = [
      ["asm_parse_meta.py", "asm_parse.py", "asm_sort.py", "asm_analysis.py",
       "asm_o2a.py", "asm_o2.py", "asm_o2_devirt.py", "asm_o2_layout.py",
       "asm_o2_pin.py", "asm_o2_fpslot.py", "asm_o2_idx.py", "asm_o2_append.py",
-      "asm_emit_alu.py", "asm_emit_fixed.py", "asm_emit.py", "asm_func.py", "asm.py"]),
+      "asm_emit_alu.py", "asm_emit.py", "asm_func.py", "asm.py"]),
     ("lower", "72e5bb81", "lower.py",
      ["lower_base.py", "lower_expr.py", "lower_stmt.py"],
      [
@@ -57,7 +57,7 @@ GROUPS = [
       "lower_native2.py",
       "lower_pymod.py", "lower_pymodcls.py", "lower_natcls.py", "lower_itertools.py", "lower_methodargs.py", "lower_expr.py", "lower_expr_a.py", "lower_expr2.py",
       "lower_op.py", "lower_op_eq.py", "lower_print.py", "lower_op_method.py", "lower_call.py", "lower_call_a.py", "lower_call2.py",
-      "lower_fill.py", "lower_stmt.py", "lower_stmt_a.py", "lower_stmt_z.py", "lower_raise.py", "lower_stmt2.py", "lower_infer.py",
+      "lower_fill.py", "lower_stmt.py", "lower_stmt_a.py", "lower_stmt_z.py", "lower_raise.py", "lower_assert.py", "lower_stmt2.py", "lower_infer.py",
       "lower_infer2.py", "lower_for_cls.py", "lower_with.py", "lower_mod.py", "lower_mod_a.py", "lower_mod2.py", "lower_async.py",
       "lower_async2.py", "lower_gen.py", "lower_gen2.py", "lower_closure.py", "lower_builtin2.py", "lower_builtin3.py", "lower_set.py",
       "lower_borrow.py", "lower_io.py", "lower_fixed.py"]),
@@ -279,7 +279,16 @@ POST_SPLIT_EDITS = {
                "完整形参面 + 推断回灌继承查找表（lower_infer lk_* 同步/默认值形参定型/"
                "关键字与定长 tuple 展开的调用点证据）；lower_call 构造/方法调用点接"
                "meth_ctor_abi/meth_call_abi",
-               "b735392489beb36a"),
+               "R63 B02: Optional[T] 值面分派（sup_ty/coerce/expr_type/gen_binop 的"
+               " Optional 剥壳）+ `x is None`/真值窄化（narrow_optional_cmp/truth）"
+               " + 模块级 assert 的全局声明类型窄化（infer_assert_narrow_glob）+ 新增"
+               " lower_assert.py 段（assert 语句降级：test 判真分支 + pa_raise，"
+               "parser 把 msg 存 group（AST dump 只打 test，与 stage0 ast_dump 同形）；"
+               "narrow 助手与 infer_assert_narrow_glob 挪入 lower_assert.py 保持段 <=1200 行；"
+               "Optional 值面分派：attribute/subscript/method 接收者/len 按内层类型 + "
+               "asm 槽/字段堆位按内层类型 + typing 合成接口表（lower_assert.typing_seed；"
+               "lower_pymod 的 pymod_ensure 单点挂钩保持 <=1200 行））",
+               "ca234fa8b5ad568a"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -422,8 +431,9 @@ POST_SPLIT_EDITS = {
              "Bin 换序就地算（asm_emit_alu，-O2 门控）",
              "R63 B02: 新增 asm_emit_fixed.py 段（norm_fixed_rax/gen_convert_fixed/gen_bin_fixed/gen_div_fixed = backend/int_fixed.cpp 的 -O0 复刻）；asm_emit_alu 的 convert/un/bin 分派接线",
              "asm_emit_alu 的 convert/un/bin 分派接线",
-
-             "7e544ad875e7d806"),
+             "R63 B02: Optional[T] 槽/字段堆位按内层 T（asm_analysis.ty_class、"
+             "asm_func.field_heap_of 剥 Optional）+ typing 注解别名类型文本按堆值口径",
+             "48cc3cc2a9288443"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环
@@ -433,7 +443,9 @@ POST_SPLIT_EDITS = {
                 "保持 <=1200 行）",
                 "R59 m4-parity: Node.dc_synth（dataclass 合成方法标记，prescan 把 __eq__ "
                 "第二参钉成 unknown）",
-                "b344d030a913d08a"),
+                "R63 B02: assert 的 msg 存 group `msg:`（AST dump 只打 test，与 stage0 "
+                "ast_dump 同形；降级期 lower_assert 求值 msg 转 str）",
+                "7a86651d49b9255e"),
 }
 
 

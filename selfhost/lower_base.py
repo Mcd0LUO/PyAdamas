@@ -898,6 +898,10 @@ def lower_cell_flags() -> list[int]:
     return out
 
 def is_heap(ty: str) -> bool:
+    # R63 B02：typing 注解别名（Any/Dict/List/... 的全局槽类型文本就是别名
+    # 本身）在 stage0 是堆值（release_globals 发 pa_rc_dec）。
+    if typing_alias_heap(ty) == 1:
+        return True
     # R57 R-COV：可选异常（e.__cause__ 的 "Exception | None"）按内层类型判堆。
     p0: int = ty.find(" | None")
     t0: str = ty

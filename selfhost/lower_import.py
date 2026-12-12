@@ -3,6 +3,18 @@
 # 顺序契约：lower_base.py → lower_ir.py → lower_import.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+    gi: int = cls_cattr_global(m, ci, name)
+    store_global(m, f, gi, v)
+
+
+def cb_reset(m: IrMod) -> None:
+    while len(m.cb_names) > 0:
+        m.cb_names.pop()
+    while len(m.cb_vals) > 0:
+        m.cb_vals.pop()
+    while len(m.cb_tys) > 0:
+        m.cb_tys.pop()
+    while len(m.cb_attr_names) > 0:
         m.cb_attr_names.pop()
     while len(m.cb_attr_gis) > 0:
         m.cb_attr_gis.pop()

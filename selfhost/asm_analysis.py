@@ -1091,6 +1091,9 @@ def ty_is_heap(t: str) -> int:
 
 def ty_class(t: str) -> int:
     # 0 = 非堆标量；1 = 堆；2 = unknown；-1 = 无法分类（fail-closed）。
+    # R63 B02：Optional[T]（"T | None"）按内层 T 分类（机器字表示同 T；
+    # stage0 traits 对 Optional 的 heap 判定 = 内层 heap）。
+    t = ty_strip_optional(t)
     if t == "" or t == "int" or t == "bool" or t == "float" or t == "None":
         return 0
     if t == "i8" or t == "i16" or t == "i32" or t == "u8" or t == "u16" or t == "u32" or t == "u64":

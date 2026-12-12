@@ -485,6 +485,10 @@ def gen_binop(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         unsup("binary op " + op + " (IR 形态超出 asm.py 子集)")
     lt: str = expr_type(m, env, n.kids[0])
     rt: str = expr_type(m, env, n.kids[1])
+    # R63 B02：Optional 操作数的值面分派按内层类型（stage0 窄化后的 expr
+    # 静态类型）；IR 类型文本/coerce 仍用原 Optional 形态（槽类型不变）。
+    lts: str = ty_opt_strip(lt)
+    rts: str = ty_opt_strip(rt)
     # stage0 expr_ops lower_binop：str/bytes 的 % 先于 Path/序列分支处理。
     if op == "%" and (lt == IR_STR or lt == "bytes"):
         return gen_percent_format(m, f, env, n, lt)
@@ -510,19 +514,19 @@ def gen_binop(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         vb1: int = e_call_rt(m, f, "pa_bytes_concat", "bytes", [ab1, bb1])
         rc_temp_push(m, f, vb1)
         return vb1
-    sq: str = binop_seq_ty(op, lt, rt)
+    sq: str = binop_seq_ty(op, lts, rts)
     if sq != "":
         if op == "*":
-            return gen_seq_repeat(m, f, env, n, lt, rt)
+            return gen_seq_repeat(m, f, env, n, lts, rts)
         if op == "|":
-            return gen_dict_union(m, f, env, n, lt)
-        return gen_seq_concat(m, f, env, n, lt, rt)
-    if ty_is_set_ty(lt) == 1 and ty_is_set_ty(rt) == 1:
+            return gen_dict_union(m, f, env, n, lts)
+        return gen_seq_concat(m, f, env, n, lts, rts)
+    if ty_is_set_ty(lts) == 1 and ty_is_set_ty(rts) == 1:
         if op == "|" or op == "&" or op == "-" or op == "^":
-            return gen_set_binop(m, f, env, n, op, lt, rt)
+            return gen_set_binop(m, f, env, n, op, lts, rts)
         unsup("binary op " + op + " on sets")
-    if lt == "big" or rt == "big":
-        return gen_big_binop(m, f, env, n, op, lt, rt)
+    if lts == "big" or rts == "big":
+        return gen_big_binop(m, f, env, n, op, lts, rts)
     if lt == "unknown" or rt == "unknown":
         # stage0 expr_ops lower_binop 的 unknown 域分支：任一侧 unknown 且结果
         # 类型 unknown → pa_any_arith(aop, l, r, any_desc(l), any_desc(r))，
@@ -536,9 +540,9 @@ def gen_binop(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         uv: int = e_call_rt(m, f, "pa_any_arith", "unknown", [opv, ua, ub, dl, dr])
         rc_temp_push_unknown(m, f, uv)
         return uv
-    if is_num_ty(lt) == 0 or is_num_ty(rt) == 0:
+    if is_num_ty(lts) == 0 or is_num_ty(rts) == 0:
         unsup("binary op " + op + " on non-int")
-    rty: str = arith_ty(lt, rt, op)
+    rty: str = arith_ty(lts, rts, op)
     # stage0：两侧先求值，再按 AST 类型逐个 coerce 到结果类型（-O0 口径）。
     a: int = gen_expr(m, f, env, n.kids[0])
     b: int = gen_expr(m, f, env, n.kids[1])
@@ -1130,5 +1134,4 @@ def gen_ifexp(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     e_jump(m, f, end_b)
     fn_switch(f, end_b)
     return e_load_slot(m, f, tmp, ty)
-
 

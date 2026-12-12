@@ -540,6 +540,7 @@ def pymod_extract(mod: str, stmts: list[Node]) -> None:
 
 
 def pymod_ensure(srcpath: str, mod: str) -> int:
+    if mod == "typing": typing_seed()  # R63 B02：typing 合成接口表
     i: int = 0
     while i < len(PY_LOADED):
         if PY_LOADED[i] == mod:
@@ -770,7 +771,6 @@ def pymod_from_row(nm: str) -> int:
             return i
         i += 1
     return -1
-
 
 def pymod_from_ty(nm: str) -> str:
     r: int = pymod_from_row(nm)

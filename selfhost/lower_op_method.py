@@ -124,7 +124,7 @@ def method_ret_ty(m: IrMod, env: Env, attr: str, rty: str) -> str:
     if ty_is_tuple_ty(rty) == 1:
         if attr == "index" or attr == "count":
             return IR_INT
-    unsup("method call ." + attr)
+    unsup("method call ." + attr + " rty=" + rty)
     return IR_INT
 
 
@@ -278,7 +278,9 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
         if expr_type(m, env, fn0.kids[0]) == IR_STR:
             return gen_str_format(m, f, env, n, fn0)
     args: list[Node] = maybe_grp(n, "args:")
-    rty: str = expr_type(m, env, fn0.kids[0])
+    # R63 B02：Optional[T] 接收者的方法分派按内层 T（机器字表示同 T；stage0
+    # 的表达式静态类型在窄化后是 T，IR 接收者 vreg 类型仍是 "T | None"）。
+    rty: str = ty_opt_strip(expr_type(m, env, fn0.kids[0]))
     ig: int = 0
     while ig < len(n.groups):
         lab: str = n.groups[ig].label
@@ -810,7 +812,7 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
         vcp: int = e_call_rt(m, f, "pa_list_copy", rty, [recvcp])
         rc_temp_push_borrowed(m, f, vcp)
         return vcp
-    unsup("method call ." + attr)
+    unsup("method call ." + attr + " rty=" + rty)
     return 0
 
 

@@ -9,6 +9,15 @@ def ty_opt_inner(ty: str) -> str:
         return ty[0:len(ty) - 7]
     return ""
 
+def ty_opt_strip(ty: str) -> str:
+    # R63 B02：值面分派用的「Optional 内层类型」（stage0 的 expr 静态类型在
+    # 窄化后是内层 T，但 IR vreg/槽类型仍是 "T | None"）——只影响分派判据，
+    # 不影响 IR 类型文本（类型文本继续用原 Optional 形态）。
+    oi: str = ty_opt_inner(ty)
+    if oi != "":
+        return oi
+    return ty
+
 def coerce(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
     # stage0 Lowerer::coerce 的逐分支移植（src/lower/expr_convert.cpp:273）。
     # 顺序与 stage0 一致：数值标量 → 类指针 → 容器洞 → unknown 域（float

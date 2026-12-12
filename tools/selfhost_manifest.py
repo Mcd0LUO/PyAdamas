@@ -27,7 +27,7 @@ GROUPS = collections.OrderedDict([
     ("parser", ["parser.py", "parser_parse.py", "parser_atom.py"]),
     ("desugar", ["desugar.py", "desugar_class.py"]),
     ("typecheck", ["typecheck.py", "tc_decl.py", "tc_stmt.py", "tc_expr.py", "tc_main.py"]),
-    ("asm", ["asm_parse_meta.py", "asm_parse.py", "asm_sort.py", "asm_analysis.py",
+    ("asm", ["asm_parse_meta.py", "asm_parse.py", "asm_sort.py", "asm_emit_fixed.py", "asm_analysis.py",
              "asm_o2a.py", "asm_o2.py",
              # R62 M4 devirt 子轨：-O2 守卫直调/叶子内联（stage0 backend/vcall_inline.cpp）
              "asm_o2_devirt.py",
@@ -46,7 +46,7 @@ GROUPS = collections.OrderedDict([
              # （stage0 backend/regalloc_scan.cpp hot_fp / regalloc.cpp fp 掩码复刻）。
              "asm_o2_fpslot.py",
              # R63 B02：定宽整数（i8..u64）的 asm 发射（int_fixed.cpp 复刻；被 asm_emit_alu 调用）。
-             "asm_emit_alu.py", "asm_emit_fixed.py", "asm_emit.py", "asm_func.py", "asm.py"]),
+             "asm_emit_alu.py", "asm_emit.py", "asm_func.py", "asm.py"]),
     ("lower", ["lower_base.py", "lower_base_a.py", "lower_ir.py", "lower_decl.py", "lower_import.py", "lower_native.py",
               # R61 T-COV B04：native 成员余项专路径（operator.index/length_hint、os.makedirs、
               # native 表统一实参绑定）；依赖 lower_native 的 mod_* 表与 lower_ir 发射原语。
@@ -64,6 +64,8 @@ GROUPS = collections.OrderedDict([
               "lower_expr.py", "lower_expr_a.py", "lower_expr2.py", "lower_op.py", "lower_op_eq.py", "lower_print.py",
               "lower_op_method.py",
               "lower_call.py", "lower_call_a.py", "lower_call2.py", "lower_fill.py", "lower_stmt.py", "lower_stmt_a.py", "lower_stmt_z.py", "lower_raise.py",
+              # R63 B02：assert 语句降级（stage0 lower/exc.cpp lower_assert）。
+              "lower_assert.py",
               "lower_stmt2.py",
               # R57 T-COV covinf：缺注解形参/返回的窄推断（调用点证据 + return 表达式，
               # fail-closed；lower_module_ir 在 precompute 之后调用）。

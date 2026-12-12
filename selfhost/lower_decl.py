@@ -4,6 +4,18 @@
 # 顺序契约：lower_ir.py → lower_decl.py → lower_import.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+                own = 1
+            if s < len(of.slot_owned) and of.slot_owned[s] == 1:
+                own = 1
+            k: int = 0
+            while k < len(of.borrow_slots):
+                if of.borrow_slots[k] == s:
+                    own = 0
+                k += 1
+            k = 0
+            while k < len(of.params):
+                if of.params[k] == s and param_slot_stored(of, s) == 0:
+                    own = 0
                 k += 1
             k = 0
             while k < len(of.owned_false):
@@ -1183,15 +1195,3 @@ def cls_cattr_store(m: IrMod, f: IrFn, ci: Cls, name: str, v: int, vty: str) -> 
         ci.class_attr_tys[di] = vty
         ty = vty
     v = coerce(m, f, v, vty, ty)
-    gi: int = cls_cattr_global(m, ci, name)
-    store_global(m, f, gi, v)
-
-
-def cb_reset(m: IrMod) -> None:
-    while len(m.cb_names) > 0:
-        m.cb_names.pop()
-    while len(m.cb_vals) > 0:
-        m.cb_vals.pop()
-    while len(m.cb_tys) > 0:
-        m.cb_tys.pop()
-    while len(m.cb_attr_names) > 0:

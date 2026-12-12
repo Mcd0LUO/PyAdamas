@@ -1089,6 +1089,10 @@ def sup_ty(t: str) -> int:
     # 但「只声明/传递」的签名可逐字节；用到值面时由 expr_type 分支 fail-closed。
     if t == "complex":
         return 1
+    # R63 B02：函数值类型 func(P...) -> R（Callable 注解解码的结果；槽/全局/
+    # 字段都是 8 字节堆指针，间接调用路径已建模）。
+    if t[0:5] == "func(":
+        return 1
     if ty_is_list_ty(t) == 1:
         li: str = list_inner_ty(t)
         if sup_ty(li) == 1 or li == "unknown":
@@ -1124,6 +1128,14 @@ def sup_ty(t: str) -> int:
     if ty_is_set_ty(t) == 1:
         si: str = set_elem_ty(t)
         if sup_ty(si) == 1 or si == "unknown":
+            return 1
+        return 0
+    # R63 B02：Optional[T]（stage0 TyKind::Optional，文本 "T | None"）——
+    # 机器字表示与内层 T 相同（None 是同形哨兵）；只声明/传递的签名可逐字节，
+    # 值面由 coerce/is_heap/expr_type 的 Optional 分支处理，未建模用法仍 fail-closed。
+    oi: str = ty_opt_inner(t)
+    if oi != "" and oi.find(" | ") < 0:
+        if sup_ty(oi) == 1:
             return 1
         return 0
     if ty_is_cls(t) == 1:
@@ -1183,15 +1195,3 @@ def lower_owned_pool_fill(m: IrMod) -> None:
         while s < len(of.slot_ty):
             own: int = 0
             if is_heap(of.slot_ty[s]) == 1:
-                own = 1
-            if s < len(of.slot_owned) and of.slot_owned[s] == 1:
-                own = 1
-            k: int = 0
-            while k < len(of.borrow_slots):
-                if of.borrow_slots[k] == s:
-                    own = 0
-                k += 1
-            k = 0
-            while k < len(of.params):
-                if of.params[k] == s and param_slot_stored(of, s) == 0:
-                    own = 0
