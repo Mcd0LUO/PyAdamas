@@ -297,7 +297,13 @@ def gen_open(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         unsup("open missing file argument")
     if bound[7] >= 0:
         unsup("open opener argument")
-    if bty[0] != IR_STR:
+    # R61 T-COV B04：path-like 协议（0.951）—— open(Path) 走 pa_path_str 转 str；
+    # unknown 路径走 pa_any_path_str 运行期探针（stage0 builtin_misc 同口径）。
+    if bty[0] == "pathlib.Path":
+        pv0: int = e_call_rt(m, f, "pa_path_str", IR_STR, [bound[0]])
+        rc_temp_push(m, f, pv0)
+        bound[0] = pv0
+    elif bty[0] != IR_STR:
         unsup("open path type " + bty[0])
     mode: int = 0
     if bound[1] < 0:

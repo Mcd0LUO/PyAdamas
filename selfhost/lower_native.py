@@ -182,6 +182,13 @@ MOD_FUNCS: list[str] = [
     "os|write|pa_os_write|int,bytes|int|,",
     "os|lseek|pa_os_lseek|int,int,int|int|,,",
     "os|dup|pa_os_dup|int|int|",
+    # R61 T-COV B04：os 成员表余项（标量表外成员：容器/union/file 返回 + 专路径）。
+    # 类型 token：optstr = "str | None"（os.getenv 的 Optional[str]）；file = IR file 类型。
+    "os|listdir|pa_os_listdir|str|list[str]|",
+    "os|walk|pa_os_walk|str|list[tuple[str, list[str], list[str]]]|",
+    "os|fdopen|pa_os_fdopen|int,str|file|,sr",
+    "os|getenv|pa_os_getenv|str,optstr|optstr|,n",
+    "os|makedirs|pa_os_makedirs|str,bool|None|,b0",
     "os|urandom|pa_os_urandom|int|bytes|",
     # R47 B04：os.uname()（属性走 pa_os_uname_field(which)，见 uname_field_idx）。
     "os|uname|pa_os_uname||posix.uname_result|",
@@ -369,6 +376,11 @@ def mod_ty_of(s: str) -> str:
     # R47 B04：native 特殊结果对象（os.uname 的 posix.uname_result）。
     if s == "posix.uname_result":
         return s
+    # R61 T-COV B04：Optional[str]（os.getenv 的 str | None）与 file（os.fdopen）。
+    if s == "optstr":
+        return "str | None"
+    if s == "file":
+        return IR_FILE
     return IR_NONE
 
 
@@ -561,6 +573,12 @@ def mod_resolve_attr(n: Node) -> int:
         return 1
     if mod == "os.path" and nm == "join":
         return 1
+    # R61 T-COV B04：operator 的调用点特化成员（不是表成员：结果类型按实参）。
+    if mod == "operator":
+        if nm == "index" or nm == "length_hint":
+            return 1
+        if nm == "setitem" or nm == "delitem":
+            return 1
     return 2
 
 
@@ -720,6 +738,16 @@ def mod_coerce_raw(m: IrMod, f: IrFn, av: int, aty: str, want: str) -> int:
     # bool 是 int 子类型，不发指令；其余类型不匹配 fail-closed）。
     if aty == want:
         return av
+    # R61 T-COV B04：str/None -> Optional[str]（os.getenv 的形参/默认值口径）。
+    if want == "str | None":
+        if aty == IR_STR or aty == IR_NONE:
+            return av
+    # R61 T-COV B04：path-like 协议（0.951）—— Path -> str 走 pa_path_str
+    # 实际转换（只放宽 assignable 不转换会把 Path 指针当字符串读）。
+    if want == IR_STR and aty == "pathlib.Path":
+        pv: int = e_call_rt(m, f, "pa_path_str", IR_STR, [av])
+        rc_temp_push(m, f, pv)
+        return pv
     if want == IR_FLOAT:
         if aty == IR_INT or aty == IR_BOOL:
             return fn_def(m, f, IR_FLOAT, "convert " + vs(av))
@@ -745,9 +773,10 @@ def mod_join_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     i: int = 0
     while i < len(args):
         aty: str = expr_type(m, env, args[i])
-        if aty != IR_STR:
-            unsup("os.path.join 实参类型 " + aty)
         av: int = gen_expr(m, f, env, args[i])
+        # R61 T-COV B04：Path 实参按 path-like 协议转 str（stage0 bind_args 的
+        # coerce 口径），其余类型不匹配 fail-closed。
+        av = mod_coerce_raw(m, f, av, aty, IR_STR)
         rc_inc(m, f, av)
         if lv < 0:
             z0: int = e_const_int(m, f, 0)
@@ -768,53 +797,20 @@ def mod_call(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str) -> int
         return gen_asyncio_call(m, f, env, n, member)
     if mod == "os.path" and member == "join":
         return mod_join_call(m, f, env, n)
+    # R61 T-COV B04：operator.index/length_hint 与 os.makedirs 的调用点特化
+    # （实参绑定/发射形态在 lower_native2.py；-1 = 不命中回落通用表路径）。
+    sp: int = mod_call_special(m, f, env, n, mod, member)
+    if sp >= 0:
+        return sp
     row: str = mod_fn_row(mod, member)
     if row == "":
         unsup("import " + mod + " member " + member + " (模块成员表未建模)")
     ps: list[str] = mod_row_parts(row)
     sym: str = ps[2]
-    params: list[str] = mod_csv(ps[3])
-    defs: list[str] = mod_csv(ps[5])
     ret: str = mod_ty_of(ps[4])
-    args: list[Node] = maybe_grp(n, "args:")
-    if call_has_keywords(n) == 1:
-        unsup("import " + mod + " member " + member + " (关键字实参未建模)")
-    if len(args) > len(params):
-        unsup("import " + mod + " member " + member + " (实参过多)")
-    argv: list[int] = []
-    if len(args) == len(params) and len(args) > 0:
-        # R56 covunk：全部实参都给定时，先按顺序求值、再按形参序 coerce
-        # （stage0 bind_args 两遍序；逐参求值后立即 coerce 会让后续常量实参
-        # 的 const 行序提前）。缺省参数补全仍走下方逐参路径。
-        rawv: list[int] = []
-        rawt: list[str] = []
-        i = 0
-        while i < len(args):
-            rawt.append(expr_type(m, env, args[i]))
-            rawv.append(gen_expr(m, f, env, args[i]))
-            i += 1
-        i = 0
-        while i < len(params):
-            argv.append(mod_coerce_raw(m, f, rawv[i], rawt[i], mod_ty_of(params[i])))
-            i += 1
-        v = e_call_rt(m, f, sym, ret, argv)
-        if ret != IR_NONE:
-            if is_heap(ret) == 1:
-                rc_temp_push_borrowed(m, f, v)
-        return v
-    i: int = 0
-    while i < len(params):
-        want: str = mod_ty_of(params[i])
-        if i < len(args):
-            argv.append(mod_arg(m, f, env, args[i], want))
-        elif i < len(defs):
-            denc: str = defs[i]
-            if denc == "":
-                unsup("import " + mod + " member " + member + " (实参不足)")
-            argv.append(mod_default_emit(m, f, want, denc))
-        else:
-            unsup("import " + mod + " member " + member + " (实参不足)")
-        i += 1
+    # R61 T-COV B04：通用实参绑定（关键字实参 + 缺省值 + coerce 两遍序，
+    # 与 stage0 Lowerer::bind_args 同口径；见 lower_native2.mod_bind_args）。
+    argv: list[int] = mod_bind_args(m, f, env, n, mod, member)
     v: int = e_call_rt(m, f, sym, ret, argv)
     if ret != IR_NONE:
         if is_heap(ret) == 1:

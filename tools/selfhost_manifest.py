@@ -30,6 +30,9 @@ GROUPS = collections.OrderedDict([
     ("asm", ["asm_parse_meta.py", "asm_parse.py", "asm_sort.py", "asm_analysis.py",
              "asm_emit_alu.py", "asm_emit.py", "asm_func.py", "asm.py"]),
     ("lower", ["lower_base.py", "lower_base_a.py", "lower_ir.py", "lower_decl.py", "lower_import.py", "lower_native.py",
+              # R61 T-COV B04：native 成员余项专路径（operator.index/length_hint、os.makedirs、
+              # native 表统一实参绑定）；依赖 lower_native 的 mod_* 表与 lower_ir 发射原语。
+              "lower_native2.py",
               "lower_pymod.py", "lower_pymodcls.py",
               # R57 T-COV covmisc1：原生模块类（datetime/pathlib/re/collections.deque）
               # 构造/方法/属性/模块函数的 rt 直调表（stage0 lower/module + lower/method 口径）；
