@@ -15,6 +15,32 @@ cd "$(dirname "$0")/.." || exit 2
 FILE_LIMIT=1200
 FUNC_LIMIT=300
 
+# R60+：结果缓存（key = 全部被检查文件的 path+size+mtime 集合指纹）。
+# 命中时直接回放上次输出/退出码（~0.1s）；CHECK_SIZE_NO_CACHE=1 强制重跑。
+CACHE_DIR=${CHECK_SIZE_CACHE_DIR:-build/checkall/size-cache}
+if [ "${CHECK_SIZE_INNER:-0}" != "1" ] && [ "${CHECK_SIZE_NO_CACHE:-0}" != "1" ]; then
+    key=$({ find src selfhost include tools docs -type f \
+              \( -name '*.cpp' -o -name '*.h' -o -name '*.py' -o -name '*.def' -o -name '*.md' \) \
+              -printf '%p %s %T@\n' 2>/dev/null | sort; } | sha256sum | cut -d' ' -f1)
+    cf="$CACHE_DIR/$key"
+    if [ -f "$cf.out" ]; then
+        cat "$cf.out"
+        exit "$(cat "$cf.rc")"
+    fi
+    if mkdir -p "$CACHE_DIR" 2>/dev/null; then
+        tmp=$(mktemp "$CACHE_DIR/tmp.XXXXXX")
+        set +e
+        CHECK_SIZE_INNER=1 bash "${BASH_SOURCE[0]}" > "$tmp" 2>&1
+        rc=$?
+        set -e
+        cat "$tmp"
+        cp "$tmp" "$cf.out" 2>/dev/null || true
+        printf '%s\n' "$rc" > "$cf.rc" 2>/dev/null || true
+        rm -f "$tmp"
+        exit "$rc"
+    fi
+fi
+
 # 仍待拆分的大文件。当前为空：所有源文件都已拆到 1200 行以内。
 # 这个清单只能删不能加；新增文件超过上限时必须拆分，不要登记进来。
 ALLOW_FILES=""

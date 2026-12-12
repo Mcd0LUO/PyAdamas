@@ -102,7 +102,7 @@ match_quick() {
     match "$1" || return 1
     [ -z "$TEST_LIST" ] && return 0
     local base hit=1 pat
-    base=$(basename "$1")
+    base=${1##*/}
     while IFS= read -r pat; do
         case "$pat" in ''|'#'*) continue ;; esac
         case "$base" in $pat) hit=0; break ;; esac
@@ -123,10 +123,13 @@ need_blas() {
 }
 
 fail=0
+tick(){ [ "${RT_DEBUG_TIME:-0}" = 1 ] && echo "[t] $(date +%s.%N) $*" >&2 || true; }
+tick start
 prog="$BUILD/prog.tmp"
 out="$BUILD/out.txt"
 exp="$BUILD/exp.txt"
 
+tick check-prelude
 for f in tests/*.py; do
     match "$f" || continue
     name=$(basename "$f")
@@ -140,101 +143,92 @@ for f in tests/*.py; do
     fi
 done
 
-# 用例级编译开关（与 run_test 同口径）：fail/strict/unsupported 循环也认
-# 文件头的 type-tags / lang-gaps / loop-opt 指令（门控负面用例需要）。
-test_extra_env() {
-    local extra=""
-    if sed -n '1,8p' "$1" | grep -q '^# pyadamas: type-tags'; then
-        extra="PYADAMAS_TYPE_TAGS=1"
-    fi
-    if sed -n '1,8p' "$1" | grep -q '^# pyadamas: lang-gaps'; then
-        extra="PYADAMAS_LANG_GAPS=1"
-    fi
-    # 显式关门控（0.555：lang_gaps 现在按需自动开，要测「关掉时」的行为必须显式关）。
-    if sed -n '1,8p' "$1" | grep -q '^# pyadamas: no-lang-gaps'; then
-        extra="$extra PYADAMAS_LANG_GAPS=0"
-    fi
-    # 整数循环优化（仿射 BCE / 跳转线程化，默认关）：带这个指令的用例
-    # 必须打开门控编译，否则门控里的错代码一次都跑不到。
-    if sed -n '1,8p' "$1" | grep -q '^# pyadamas: loop-opt'; then
-        extra="$extra PYADAMAS_LOOP_OPT=1"
-    fi
-    # R2b 边界消除扩展（默认关）：任意系数仿射下标 / float kind4 守卫合并的
-    # 语义用例必须带门控编译，否则跑的是旧路径，克隆循环一次都覆盖不到。
-    if sed -n '1,8p' "$1" | grep -q '^# pyadamas: bce'; then
-        extra="$extra PYADAMAS_BCE=1"
-    fi
-    # 特化 SIMD（0.384 起默认关，只作对照）：守向量化路径的用例必须显式开，
-    # 否则测的是标量 fallback，路径里的错代码一次都跑不到。
-    if sed -n '1,8p' "$1" | grep -q '^# pyadamas: simd'; then
-        extra="$extra PYADAMAS_SIMD=1"
-    fi
-    # 通用向量化（0.384 起默认开）：负例/边界用例显式开，别让默认值变化把
-    # 它们悄悄降级成标量测试。
-    if sed -n '1,8p' "$1" | grep -q '^# pyadamas: vect'; then
-        extra="$extra PYADAMAS_VECT=1"
-    fi
-    # 方案 A 第二步（raise 直接跳 LP，默认关）：语义对拍用例必须开这个门控，
-    # 否则跑的是老路径，直接跳分支一次都覆盖不到。
-    if sed -n '1,8p' "$1" | grep -q '^# pyadamas: exc-direct'; then
-        extra="$extra PYADAMAS_EXC_DIRECT=1"
-    fi
-    # 虚调用去虚拟化（默认关）：语义钉子/跨模块护栏用例必须带门控编译，
-    # 否则测的是老路径，pass 里改坏 IR 一次都跑不到。
-    if sed -n '1,8p' "$1" | grep -q '^# pyadamas: vdevirt'; then
-        extra="$extra PYADAMAS_DEVIRT_VCALL=1"
-    fi
-    # 多实现 VCall 的 2 路守卫直调（默认关，P8）：语义钉子必须带门控编译，
-    # 否则跑的是原 vcall，守卫命中/回退两条路径一次都覆盖不到。
-    if sed -n '1,8p' "$1" | grep -q '^# pyadamas: devirt-guard'; then
-        extra="$extra PYADAMAS_DEVIRT_GUARD=1"
-    fi
-    # 容器访问全内联（R2，默认关）：call.rt pa_list_get/set 内联路径的语义
-    # 用例必须带门控编译，否则跑的是运行时调用，内联序列一次都覆盖不到。
-    if sed -n '1,8p' "$1" | grep -q '^# pyadamas: inline-list'; then
-        extra="$extra PYADAMAS_INLINE_LIST=1"
-    fi
-    # B2 list 后缀原地收缩（0.846，-O3 默认开）：形态用例必须带门控编译。
-    if sed -n '1,8p' "$1" | grep -q '^# pyadamas: list-suffix'; then
-        extra="$extra PYADAMAS_LIST_SUFFIX=1"
-    fi
-    # 只读借用细化（PYADAMAS_BORROW_OPT，默认 0 关 / -O3 开）：借用语义用例
-    # 必须显式开门控（套件默认 -O2），否则跑的是未优化的旧路径。
-    if sed -n '1,8p' "$1" | grep -q '^# pyadamas: borrow'; then
-        extra="$extra PYADAMAS_BORROW_OPT=1"
-    fi
-    # P2 隔离模式（0.860）：跨 M 只允许标量/int channel 的语义用例。
-    if sed -n '1,8p' "$1" | grep -q '^# pyadamas: vt-isolate'; then
-        extra="$extra PYADAMAS_VT_ISOLATE=1"
-    fi
-    if sed -n '1,8p' "$1" | grep -q '^# pyadamas: strict-contract'; then
-        extra="$extra PYADAMAS_STRICT_CONTRACT=1 PYADAMAS_STRICT_CONTRACT_ENTRY=1"
-    fi
+# 用例级编译开关（与 run_test 同口径）：只读一次文件头，字符串匹配（R60+ 提速：
+# 原来每个用例要 15+ 次 sed/grep 子进程，全套件 3000+ 次 fork → 一次 head）。
+# run 用例的编译开关（口径 = 旧 run_test inline 块：type-tags/lang-gaps 覆盖式，
+# 其余追加；**不含** simd/vect/exc-direct——这些门控只用于 fail/strict 检查）。
+run_test_extra_env() {
+    local f=$1 head8 extra=""
+    head8=$(sed -n '1,8p' "$f")
+    case "$head8" in *'# pyadamas: type-tags'*) extra="PYADAMAS_TYPE_TAGS=1" ;; esac
+    case "$head8" in *'# pyadamas: lang-gaps'*) extra="PYADAMAS_LANG_GAPS=1" ;; esac
+    case "$head8" in *'# pyadamas: loop-opt'*) extra="$extra PYADAMAS_LOOP_OPT=1" ;; esac
+    case "$head8" in *'# pyadamas: bce'*) extra="$extra PYADAMAS_BCE=1" ;; esac
+    case "$head8" in *'# pyadamas: vdevirt'*) extra="$extra PYADAMAS_DEVIRT_VCALL=1" ;; esac
+    case "$head8" in *'# pyadamas: devirt-guard'*) extra="$extra PYADAMAS_DEVIRT_GUARD=1" ;; esac
+    case "$head8" in *'# pyadamas: inline-list'*) extra="$extra PYADAMAS_INLINE_LIST=1" ;; esac
+    case "$head8" in *'# pyadamas: list-suffix'*) extra="$extra PYADAMAS_LIST_SUFFIX=1" ;; esac
+    case "$head8" in *'# pyadamas: borrow'*) extra="$extra PYADAMAS_BORROW_OPT=1" ;; esac
+    case "$head8" in *'# pyadamas: vt-isolate'*) extra="$extra PYADAMAS_VT_ISOLATE=1" ;; esac
+    case "$head8" in *'# pyadamas: strict-contract'*) extra="$extra PYADAMAS_STRICT_CONTRACT=1" ;; esac
     printf '%s' "$extra"
 }
 
-for f in tests/fail/*.py; do
-    match "$f" || continue
-    name=$(basename "$f")
-    want=$(head -1 "$f" | sed -n 's/^# expect: //p')
-    got=$(env $(test_extra_env "$f") "$PYADAMAS" check "$f" 2>&1 >/dev/null | head -1)
-    printf '  %-28s ' "$name"
-    if [ -z "$got" ]; then
-        printf 'MISSED (expected: %s)\n' "$want"
-        fail=1
-    elif ! printf '%s' "$got" | grep -qF "$want"; then
-        printf 'WRONG: %s\n' "$got"
-        fail=1
-    else
-        printf 'rejected (%s)\n' "$want"
-    fi
-done
+test_extra_env() {
+    local f=$1 head8 extra=""
+    head8=$(sed -n '1,8p' "$f")
+    case "$head8" in *'# pyadamas: type-tags'*) extra="PYADAMAS_TYPE_TAGS=1" ;; esac
+    case "$head8" in *'# pyadamas: lang-gaps'*) extra="PYADAMAS_LANG_GAPS=1" ;; esac
+    case "$head8" in *'# pyadamas: no-lang-gaps'*) extra="$extra PYADAMAS_LANG_GAPS=0" ;; esac
+    case "$head8" in *'# pyadamas: loop-opt'*) extra="$extra PYADAMAS_LOOP_OPT=1" ;; esac
+    case "$head8" in *'# pyadamas: bce'*) extra="$extra PYADAMAS_BCE=1" ;; esac
+    case "$head8" in *'# pyadamas: simd'*) extra="$extra PYADAMAS_SIMD=1" ;; esac
+    case "$head8" in *'# pyadamas: vect'*) extra="$extra PYADAMAS_VECT=1" ;; esac
+    case "$head8" in *'# pyadamas: exc-direct'*) extra="$extra PYADAMAS_EXC_DIRECT=1" ;; esac
+    case "$head8" in *'# pyadamas: vdevirt'*) extra="$extra PYADAMAS_DEVIRT_VCALL=1" ;; esac
+    case "$head8" in *'# pyadamas: devirt-guard'*) extra="$extra PYADAMAS_DEVIRT_GUARD=1" ;; esac
+    case "$head8" in *'# pyadamas: inline-list'*) extra="$extra PYADAMAS_INLINE_LIST=1" ;; esac
+    case "$head8" in *'# pyadamas: list-suffix'*) extra="$extra PYADAMAS_LIST_SUFFIX=1" ;; esac
+    case "$head8" in *'# pyadamas: borrow'*) extra="$extra PYADAMAS_BORROW_OPT=1" ;; esac
+    case "$head8" in *'# pyadamas: vt-isolate'*) extra="$extra PYADAMAS_VT_ISOLATE=1" ;; esac
+    case "$head8" in *'# pyadamas: strict-contract'*) extra="$extra PYADAMAS_STRICT_CONTRACT=1 PYADAMAS_STRICT_CONTRACT_ENTRY=1" ;; esac
+    printf '%s' "$extra"
+}
 
-# ── 运行用例：并行编译 + 运行，结果按文件名顺序汇总 ──────────────
+tick fail-start
 logdir="$BUILD/testlogs.$$"
 rm -rf "$logdir"
 mkdir -p "$logdir"
 
+fail_case() {
+    local f=$1 name want got res
+    name=$(basename "$f")
+    res="$logdir/fail_$name.res"
+    want=$(head -1 "$f" | sed -n 's/^# expect: //p')
+    got=$(env $(test_extra_env "$f") "$PYADAMAS" check "$f" 2>&1 >/dev/null | head -1)
+    if [ -z "$got" ]; then
+        { echo bad; echo "MISSED (expected: $want)"; } > "$res"
+    elif ! printf '%s' "$got" | grep -qF "$want"; then
+        { echo bad; echo "WRONG: $got"; } > "$res"
+    else
+        { echo ok; echo "rejected ($want)"; } > "$res"
+    fi
+}
+for f in tests/fail/*.py; do
+    match "$f" || continue
+    ( fail_case "$f" ) &
+    while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do wait -n || true; done
+done
+tick fail-done
+
+wait
+for f in tests/fail/*.py; do
+    match "$f" || continue
+    name=$(basename "$f")
+    printf '  %-28s ' "$name"
+    res="$logdir/fail_$name.res"
+    if [ -f "$res" ]; then
+        first=$(head -1 "$res")
+        sed -n '2p' "$res"
+        [ "$first" = "ok" ] || fail=1
+    else
+        printf 'MISSING RESULT\n'
+        fail=1
+    fi
+done
+
+# ── 运行用例：并行编译 + 运行，结果按文件名顺序汇总 ──────────────
+tick run-defs
 run_test() {
     local f=$1 name res extra
     name=$(basename "$f")
@@ -243,49 +237,7 @@ run_test() {
     # 用例级编译开关：文件头出现「# pyadamas: type-tags」时以
     # PYADAMAS_TYPE_TAGS=1 编译运行（P2 运行期类型标签，默认关；这些用例
     # 的正确输出依赖标签，关着跑必然 OUTPUT DIFF）。
-    extra=""
-    if sed -n '1,8p' "$f" | grep -q '^# pyadamas: type-tags'; then
-        extra="PYADAMAS_TYPE_TAGS=1"
-    fi
-    # P4 语言缺口（lang-gaps）：异常类当值/file 协议/traceback/dataclass。
-    # 驱动侧 LANG_GAPS=1 会强制带上 TYPE_TAGS（CLASS tag 是表示基础）。
-    if sed -n '1,8p' "$f" | grep -q '^# pyadamas: lang-gaps'; then
-        extra="PYADAMAS_LANG_GAPS=1"
-    fi
-    # 整数循环优化（loop-opt，默认关）：仿射 BCE 的回归用例必须带门控编译。
-    if sed -n '1,8p' "$f" | grep -q '^# pyadamas: loop-opt'; then
-        extra="$extra PYADAMAS_LOOP_OPT=1"
-    fi
-    # R2b 边界消除扩展（默认关）：语义用例带门控编译。
-    if sed -n '1,8p' "$f" | grep -q '^# pyadamas: bce'; then
-        extra="$extra PYADAMAS_BCE=1"
-    fi
-    # 虚调用去虚拟化（默认关，vdevirt.py 等语义钉子必须开）。
-    if sed -n '1,8p' "$f" | grep -q '^# pyadamas: vdevirt'; then
-        extra="$extra PYADAMAS_DEVIRT_VCALL=1"
-    fi
-    # 多实现 VCall 的 2 路守卫直调（默认关，P8）。
-    if sed -n '1,8p' "$f" | grep -q '^# pyadamas: devirt-guard'; then
-        extra="$extra PYADAMAS_DEVIRT_GUARD=1"
-    fi
-    # 容器访问全内联（R2，默认关，inline_list_smoke.py 必须开）。
-    if sed -n '1,8p' "$f" | grep -q '^# pyadamas: inline-list'; then
-        extra="$extra PYADAMAS_INLINE_LIST=1"
-    fi
-    # 0.846/0.860：门控用例（list 后缀收缩 / P2 隔离模式）。
-    if sed -n '1,8p' "$f" | grep -q '^# pyadamas: list-suffix'; then
-        extra="$extra PYADAMAS_LIST_SUFFIX=1"
-    fi
-    # 只读借用细化（默认 0 关 / -O3 开）：借用语义用例显式开门控。
-    if sed -n '1,8p' "$f" | grep -q '^# pyadamas: borrow'; then
-        extra="$extra PYADAMAS_BORROW_OPT=1"
-    fi
-    if sed -n '1,8p' "$f" | grep -q '^# pyadamas: vt-isolate'; then
-        extra="$extra PYADAMAS_VT_ISOLATE=1"
-    fi
-    if sed -n '1,8p' "$f" | grep -q '^# pyadamas: strict-contract'; then
-        extra="$extra PYADAMAS_STRICT_CONTRACT=1"
-    fi
+    extra=$(run_test_extra_env "$f")
     # 输出加大小上限：用例卡进死循环时它会一直写，曾经留下 19G 的单个
     # 日志文件（78_enumerate_zip.py.out），把 build 目录撑到 32G。
     # 截断后 diff 必然不等，用例照样报 OUTPUT DIFF，不影响判定。
@@ -308,9 +260,15 @@ run_test() {
 cleanup_logs() { rm -rf "$logdir"; }
 trap cleanup_logs EXIT INT TERM
 
+tick run-compile
+RUN_FILES=()
 for f in tests/run/*.py; do
     match_quick "$f" || continue
     need_blas "$f" || continue
+    RUN_FILES+=("$f")
+done
+tick run-prefilter
+for f in "${RUN_FILES[@]}"; do
     ( run_test "$f" ) &
     while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do
         wait -n || true
@@ -318,14 +276,10 @@ for f in tests/run/*.py; do
 done
 wait
 
-for f in tests/run/*.py; do
-    match_quick "$f" || continue
-    name=$(basename "$f")
+tick run-print
+for f in "${RUN_FILES[@]}"; do
+    name=${f##*/}
     printf '  %-28s ' "$name"
-    if ! need_blas "$f"; then
-        printf 'skipped (no OpenBLAS)\n'
-        continue
-    fi
     res="$logdir/$name.res"
     if [ -f "$res" ]; then
         first=$(head -1 "$res")
@@ -338,53 +292,76 @@ for f in tests/run/*.py; do
     fi
 done
 
+unsup_case() {
+    local f=$1 name want got res
+    name=$(basename "$f"); res="$logdir/unsup_$name.res"
+    want=$(head -1 "$f" | sed -n 's/^# unsupported: //p')
+    got=$(env $(test_extra_env "$f") "$PYADAMAS" check -v "$f" 2>&1 >/dev/null | head -1)
+    if ! printf '%s' "$got" | grep -qF "$want"; then
+        { echo bad; echo "NOT MARKED (expected: $want)"; } > "$res"
+    elif env $(test_extra_env "$f") "$PYADAMAS" build -o "$logdir/unsup_$name.prog" "$f" > /dev/null 2>&1; then
+        { echo bad; echo "COMPILED ANYWAY"; } > "$res"
+    else
+        { echo ok; echo "parsed, refused by backend"; } > "$res"
+    fi
+}
+tick unsup
+for f in tests/unsupported/*.py; do
+    match "$f" || continue
+    ( unsup_case "$f" ) &
+    while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do wait -n || true; done
+done
+wait
 for f in tests/unsupported/*.py; do
     match "$f" || continue
     name=$(basename "$f")
-    want=$(head -1 "$f" | sed -n 's/^# unsupported: //p')
-    got=$(env $(test_extra_env "$f") "$PYADAMAS" check -v "$f" 2>&1 >/dev/null | head -1)
     printf '  %-28s ' "$name"
-    if ! printf '%s' "$got" | grep -qF "$want"; then
-        printf 'NOT MARKED (expected: %s)\n' "$want"
-        fail=1
-    elif env $(test_extra_env "$f") "$PYADAMAS" build -o "$prog" "$f" > /dev/null 2>&1; then
-        printf 'COMPILED ANYWAY\n'
-        fail=1
-    else
-        printf 'parsed, refused by backend\n'
-    fi
+    res="$logdir/unsup_$name.res"
+    if [ -f "$res" ]; then
+        first=$(head -1 "$res"); sed -n '2p' "$res"
+        [ "$first" = "ok" ] || fail=1
+    else printf 'MISSING RESULT\n'; fail=1; fi
 done
 
 # ── 必须拒绝（错误在降级/构建期才出现，check 看不到）────────────
+tick strict-start
+strict_case() {
+    local f=$1 name want got res
+    name=$(basename "$f"); res="$logdir/strict_$name.res"
+    want=$(head -1 "$f" | sed -n 's/^# expect: //p')
+    if [ -z "$want" ]; then
+        { echo bad; echo "NO-EXPECT"; } > "$res"; return
+    fi
+    got=$(env $(test_extra_env "$f") "$PYADAMAS" build -o "$logdir/strict_$name.prog" "$f" 2>&1 >/dev/null | head -1)
+    if [ -z "$got" ]; then
+        { echo bad; echo "COMPILED (expected refusal: $want)"; } > "$res"
+    elif ! printf '%s' "$got" | grep -qF "$want"; then
+        { echo bad; echo "WRONG: $got"; } > "$res"
+    else
+        { echo ok; echo "rejected ($want)"; } > "$res"
+    fi
+}
 for f in tests/strict/*.py; do
     [ -e "$f" ] || continue
     match "$f" || continue
     name=$(basename "$f")
-    want=$(head -1 "$f" | sed -n 's/^# expect: //p')
-    # 0.951（评估 P0）：**空 expect 必须判失败**。
-    #
-    # 原来取不到 `# expect:` 就是空串，而 `grep -qF ""` 恒真 ⇒ 只要编译器
-    # 报**任何**错误就 PASS。实测 tests/strict 里有 6 个反例首行是普通注释
-    # 而不是 `# expect:`，于是「类实例→float 必须报错」这类 P0 反例，
-    # 改成静默接受也会绿 —— 闸门在说谎。
-    if [ -z "$want" ]; then
-        printf '  %-28s NO-EXPECT\n' "$name"
-        fail=1
-        continue
-    fi
+    ( strict_case "$f" ) &
+    while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do wait -n || true; done
+done
+wait
+for f in tests/strict/*.py; do
+    [ -e "$f" ] || continue
+    match "$f" || continue
+    name=$(basename "$f")
     printf '  %-28s ' "$name"
-    got=$(env $(test_extra_env "$f") "$PYADAMAS" build -o "$prog" "$f" 2>&1 >/dev/null | head -1)
-    if [ -z "$got" ]; then
-        printf 'COMPILED (expected refusal: %s)\n' "$want"
-        fail=1
-    elif ! printf '%s' "$got" | grep -qF "$want"; then
-        printf 'WRONG: %s\n' "$got"
-        fail=1
-    else
-        printf 'rejected (%s)\n' "$want"
-    fi
+    res="$logdir/strict_$name.res"
+    if [ -f "$res" ]; then
+        first=$(head -1 "$res"); sed -n '2p' "$res"
+        [ "$first" = "ok" ] || fail=1
+    else printf 'MISSING RESULT\n'; fail=1; fi
 done
 
+tick modules
 # ── 多模块：并行（各自独立目录，缓存互不影响）──────────────────
 modlog="$BUILD/modlogs.$$"
 rm -rf "$modlog"
