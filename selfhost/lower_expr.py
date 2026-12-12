@@ -381,30 +381,10 @@ def node_has_label(n: Node, lab: str) -> int:
     return 0
 
 
+
 def list_elem_ty(m: IrMod, env: Env, n: Node) -> str:
-    # list 字面量的元素类型：int/bool 归一为 int，出现 float 则整体 float
-    # （stage0 的 usual arithmetic conversions）；str 与数值混用 typecheck 已拒。
-    et: str = IR_INT
-    if len(n.kids) > 0:
-        et = expr_type(m, env, n.kids[0])
-        if et != IR_INT and et != IR_STR and et != IR_BOOL and et != IR_FLOAT:
-            # R37：list[类] / list[dict[...]] 字面量（前端 [kid] / [d]）。
-            if ty_is_cls(et) != 1 and ty_is_list_ty(et) != 1 and ty_is_dict_ty(et) != 1 and ty_is_tuple_ty(et) != 1:
-                unsup("list literal element type " + et)
-    i: int = 0
-    while i < len(n.kids):
-        ti: str = expr_type(m, env, n.kids[i])
-        if ti != et:
-            if et == IR_FLOAT or ti == IR_FLOAT:
-                if et == IR_BOOL or ti == IR_BOOL:
-                    unsup("list literal bool/float mix")
-                et = IR_FLOAT
-            elif (et == IR_INT and ti == IR_BOOL) or (et == IR_BOOL and ti == IR_INT):
-                et = IR_INT
-            else:
-                unsup("list literal element type mismatch")
-        i += 1
-    return et
+    # R59 T-COV cov-unk：实现在 lower_expr2.list_elem_ty2（保持顶层名字序契约）。
+    return list_elem_ty2(m, env, n)
 
 
 def dict_val_ty(ty: str) -> str:
@@ -627,7 +607,7 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             it: str = expr_type(m, env, n.kids[1])
             if it != IR_INT:
                 unsup("subscript index type " + it)
-            et: str = container_elem_ty(bt)
+            et: str = container_elem_ty_unk(bt)
             if et == "":
                 unsup("subscript base type " + bt)
             return et
@@ -1024,6 +1004,10 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                             return PM_M_RET[row_c]
             if fi > 0:
                 return m.fn_rets[fi - 1]
+            # R59 T-COV cov-unk：静态类型 unknown 的函数值（回调/装饰器形参）
+            # 动态调用，结果类型 unknown（stage0 lower_call 的 !info 通用路径）。
+            if name_val_ty(m, env, cnm) == "unknown":
+                return "unknown"
             return builtin_misc_ty(m, env, n, cnm)
         return indirect_call_ty(m, env, n, fn0)
     if k == "SEQ" and n.head == "List":

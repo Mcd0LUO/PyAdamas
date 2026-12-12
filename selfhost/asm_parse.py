@@ -72,7 +72,6 @@ def parse_ir_source(path: str) -> Src:
             nums.append(i + 1)
         i += 1
     # 类体：字段名（声明序）与方法名（声明序）。IR dump 只有类名/字段数/
-
     # vtable，named 表需要源代码里的名字，所以这里补一份。
 
     cnames: list[str] = []
@@ -276,9 +275,11 @@ def parse_params(txt: str) -> list[Param]:
     depth: int = 0
     while i < len(txt):
         c: str = txt[i]
-        if c == "[":
+        # R59 T-COV cov-unk：func 类型文本带括号（func(int, int) -> int），
+        # 形参切分必须把 () 也计入嵌套深度，否则函数值形参被逗号切断。
+        if c == "[" or c == "(":
             depth += 1
-        elif c == "]":
+        elif c == "]" or c == ")":
             depth -= 1
         if c == "," and depth == 0:
             parts.append(cur)

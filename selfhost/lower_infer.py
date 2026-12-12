@@ -114,6 +114,25 @@ def inf_collect_locals(m: IrMod, env: Env, stmts: list[Node]) -> None:
                 else:
                     vt: str = inf_ty_safe(m, env, vg[0])
                     inf_env_set_opt(env, head_args(tg2[0].head), vt)
+        elif k == "FUNCDEF":
+            # R59 T-COV cov-unk：嵌套 def 是局部函数值（stage0 typecheck 给
+            # 它 func(形参...) -> 返回 的类型文本）；登记到局部窄环境，返回
+            # 推断/函数值调用点才能拿到返回类型。同名 def 不唯一时不登记。
+            nmf: str = head_args(st.head)
+            ff: int = fn_find(m, nmf)
+            if ff > 0 and fn_name_count(m, nmf) == 1:
+                pf: list[str] = m.fn_params[ff - 1]
+                rf: str = m.fn_rets[ff - 1]
+                okf: int = 1
+                kf: int = 0
+                while kf < len(pf):
+                    if pf[kf] == "":
+                        okf = 0
+                    kf += 1
+                if rf == "":
+                    okf = 0
+                if okf == 1:
+                    env.set(nmf, ty_func(pf, rf))
         elif k == "FOR":
             tg3: list[Node] = maybe_grp(st, "target:")
             ig: list[Node] = maybe_grp(st, "iter:")
@@ -521,6 +540,30 @@ def infer_returns_mod(m: IrMod, gty: Env) -> int:
     return ch
 
 
+def inf_is_hole_ty(t: str) -> int:
+    # R59 T-COV cov-unk：裸容器注解（list/dict/tuple/set 的裸名 => 元素洞）
+    # 在 stage0 typecheck 里是「待填洞」，由调用点实参类型单类型收敛填充。
+    if t == "":
+        return 1
+    if t == "list[unknown]" or t == "dict[unknown, unknown]":
+        return 1
+    return 0
+
+
+def inf_hole_fill_ok(hole: str, ty: str) -> int:
+    # 洞填充的外壳一致性：list 洞只能收敛成 list[...]，dict 洞只能收敛成 dict[...]
+    # （stage0 fill_holes_recursive 同口径；外壳不同不猜，保持 fail-closed）。
+    if hole == "list[unknown]":
+        if ty[0:5] == "list[":
+            return 1
+        return 0
+    if hole == "dict[unknown, unknown]":
+        if ty[0:5] == "dict[":
+            return 1
+        return 0
+    return 1
+
+
 def infer_params_mod(m: IrMod, gty: Env) -> int:
     infer_ev_reset()
     infer_params_scope(m, gty, m.mod_body)
@@ -537,7 +580,7 @@ def infer_params_mod(m: IrMod, gty: Env) -> int:
             j += 1
         if bad == 0 and fi > 0 and fi <= len(m.fn_params):
             pt: list[str] = m.fn_params[fi - 1]
-            if pos < len(pt) and pt[pos] == "":
+            if pos < len(pt) and inf_is_hole_ty(pt[pos]) == 1:
                 ty: str = EV_TY[i]
                 agree: int = 1
                 j = 0
@@ -545,7 +588,7 @@ def infer_params_mod(m: IrMod, gty: Env) -> int:
                     if EV_FI[j] == fi and EV_POS[j] == pos and EV_TY[j] != ty:
                         agree = 0
                     j += 1
-                if agree == 1 and ty != "":
+                if agree == 1 and ty != "" and inf_hole_fill_ok(pt[pos], ty) == 1:
                     pt[pos] = ty
                     ch += 1
         i += 1
@@ -653,6 +696,40 @@ def infer_sync_class_tables(m: IrMod) -> None:
         ci += 1
 
 
+def inf_fill_unknown(m: IrMod) -> None:
+    # R59 T-COV cov-unk：推断后仍为 "" 的缺注解形参/返回按 stage0 口径记
+    # unknown —— stage0 typecheck 的未标注形参默认就是 unknown，返回值在
+    # join 不收敛/无证据时也保持 unknown。真实值面由 lower 的 unknown 域路径
+    # 处理（处理不了的形态在 lower 内部 fail-closed，不会静默出 IR）。
+
+    fi: int = 0
+    while fi < len(m.fn_nodes):
+        pt: list[str] = m.fn_params[fi]
+        k: int = 0
+        while k < len(pt):
+            if pt[k] == "":
+                pt[k] = "unknown"
+            k += 1
+        if m.fn_rets[fi] == "":
+            m.fn_rets[fi] = "unknown"
+        fi += 1
+    ci: int = 0
+    while ci < len(CLASSES):
+        cl: Cls = CLASSES[ci]
+        mj: int = 0
+        while mj < len(cl.methods):
+            pt2: list[str] = cl.method_ptys[mj]
+            k2: int = 0
+            while k2 < len(pt2):
+                if pt2[k2] == "":
+                    pt2[k2] = "unknown"
+                k2 += 1
+            if cl.method_rets[mj] == "":
+                cl.method_rets[mj] = "unknown"
+            mj += 1
+        ci += 1
+
+
 def infer_missing_annot(m: IrMod, body: list[Node]) -> None:
     m.mod_body = body
     gty: Env = Env()
@@ -667,6 +744,7 @@ def infer_missing_annot(m: IrMod, body: list[Node]) -> None:
             break
         rounds += 1
     infer_unknown_unused_methods(m)
+    inf_fill_unknown(m)
     infer_sync_class_tables(m)
     # 清空推断期临时全局表：setup_globals 会按 stage0 口径重建。
     while len(m.globals_n) > 0:
@@ -676,7 +754,13 @@ def infer_missing_annot(m: IrMod, body: list[Node]) -> None:
 
 
 def sup_ty_final(t: str) -> int:
+    # R59 T-COV cov-unk：推断出的 unknown / 函数值类型允许进入 lower（stage0
+    # 未标注形参/返回默认 unknown；嵌套 def 的值类型是 func(...) -> R）。值面
+    # 由降级器的 unknown 域/函数值路径处理，处理不了时 lower 内部 fail-closed。
+
     if t == "unknown":
+        return 1
+    if t[0:5] == "func(":
         return 1
     return sup_ty(t)
 
@@ -694,8 +778,10 @@ def infer_validate(m: IrMod) -> None:
         while k < len(pn) and k < len(pt):
             if pt[k] == "":
                 unsup("cannot infer parameter type of " + nm + "." + pn[k])
-            # 顶层函数不接受推断出的 unknown（语义面未建模；fail-closed）。
-            if sup_ty(pt[k]) == 0:
+            # R59 T-COV cov-unk：推断出的 unknown / func(...) 允许进入 lower；
+            # 其余不可支持类型仍 fail-closed。
+
+            if sup_ty_final(pt[k]) == 0:
                 unsup("non-int parameter type " + pt[k])
             k += 1
         if m.fn_rets[fi] == "":
@@ -710,7 +796,7 @@ def infer_validate(m: IrMod) -> None:
                 async_unsup()
             fi += 1
             continue
-        if sup_ty(m.fn_rets[fi]) == 0:
+        if sup_ty_final(m.fn_rets[fi]) == 0:
             unsup("non-int return type " + m.fn_rets[fi])
         fi += 1
     ci: int = 0

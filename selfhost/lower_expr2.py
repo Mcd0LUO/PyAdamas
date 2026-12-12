@@ -55,7 +55,7 @@
                     # 走通用 index.get，结果 unknown。
                     return e_index_get(m, f, base, idx, "unknown")
                 return e_index_get_unchecked(m, f, base, idx, ets2[iv2])
-            et: str = container_elem_ty(bt)
+            et: str = container_elem_ty_unk(bt)
             if et == "":
                 unsup("subscript base type " + bt)
             return e_index_get(m, f, base, idx, et)
@@ -210,8 +210,27 @@
         while i4 < len(n.kids):
             ety4: str = expr_type(m, env, n.kids[i4])
             ev: int = gen_expr(m, f, env, n.kids[i4])
-            ev = coerce(m, f, ev, ety4, et)
-            if is_heap(et):
+            if et == "unknown" and ety4 == IR_FLOAT:
+                # stage0 coerce(float, unknown)：CPYFLOAT 装箱 + 临时栈（fresh 口径
+                # 与 push_temp_any_heap 同：容器构造成功后 take 走这份引用）。
+                ev = e_call_rt(m, f, "pa_any_from_f64", "unknown", [ev])
+                rc_temp_push_unknown(m, f, ev)
+                fresh_add(f, ev)
+            else:
+                ev = coerce(m, f, ev, ety4, et)
+            if et == "unknown":
+                # R59 T-COV cov-unk：混合元素字面量 = list[unknown]（stage0
+                # typecheck join 退化 + list_kind 2）。fresh 值（含刚装箱的
+                # float 盒）先记下、容器构造完再 take；否则元素所有权按各自
+                # 静态类型 retain：堆 → rc_inc、unknown 源 → rc_inc_unknown、
+                # 标量不 retain（stage0 retain_elem(kind=2) 同口径）。
+                if fresh_take(f, ev) == 1:
+                    fresh_vals.append(ev)
+                elif is_heap(ety4):
+                    rc_inc(m, f, ev)
+                elif ety4 == "unknown":
+                    rc_inc_unknown(m, f, ev)
+            elif is_heap(et):
                 # stage0 lower_list_like：fresh 元素先记下，容器构造完再 take
                 # （直接 rc_temp_take，不调整 rc_pushes —— 语句水位保留）。
                 if fresh_take(f, ev) == 1:
@@ -262,3 +281,77 @@
         return gen_dict_literal(m, f, env, n)
     unsup("expression kind " + k)
     return 0
+
+
+def ty_func_parts2(ty: str) -> list[str]:
+    # R57 R-COV：func(int, str) -> R 文本拆成 [形参..., 返回]；非函数值返回空表。
+    # R59 T-COV cov-unk：形参本身可能是函数值类型（如嵌套 def 推断出的
+    # func(func(int) -> int) -> int），闭合括号必须按括号深度配对，不能取文本里
+    # 第一个右括号；本层返回分隔符必须是紧跟闭合括号的 " -> "。
+    if ty[0:5] != "func(":
+        return []
+    depth: int = 0
+    close: int = -1
+    i: int = 4
+    while i < len(ty):
+        c: str = ty[i]
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                close = i
+                break
+        i += 1
+    if close < 0 or ty[close + 1:close + 5] != " -> ":
+        return []
+    inner: str = ty[5:close]
+    out: list[str] = []
+    if inner != "":
+        out = ty_split_top(inner)
+    out.append(ty[close + 5:])
+    return out
+
+
+def container_elem_ty_unk(ty: str) -> str:
+    # R59 T-COV cov-unk：list 下标/迭代专用的元素类型查询。元素是 typecheck
+    # 的洞（list[unknown]：裸 list 注解或混合字面量）时返回 unknown —— stage0
+    # 的下标读出静态类型就是 unknown（index.get 的 unknown 值面已建模），不是
+    # 未建模形态；容器构造/写入面的未知元素仍走原 container_elem_ty 的
+    # fail-closed（void 路径不能静默按机器字推断元素所有权）。
+    et: str = container_elem_ty(ty)
+    if et == "" and ty[0:5] == "list[" and ty[5:len(ty) - 1] == "unknown":
+        return "unknown"
+    return et
+
+
+def list_elem_ty2(m: IrMod, env: Env, n: Node) -> str:
+    # list 字面量的元素类型：int/bool 归一为 int，出现 float 则整体 float
+    # （stage0 的 usual arithmetic conversions）。R59 T-COV cov-unk：其余
+    # 不同元素类型的 join 按 stage0 typecheck 退化成 unknown（混合字面量 =
+    # list[unknown]；元素可能是标量/堆指针，所有权按元素静态类型分别算）。
+    et: str = IR_INT
+    if len(n.kids) > 0:
+        et = expr_type(m, env, n.kids[0])
+        if et != IR_INT and et != IR_STR and et != IR_BOOL and et != IR_FLOAT and et != "unknown":
+            # R37：list[类] / list[dict[...]] 字面量（前端 [kid] / [d]）。
+            # R59 T-COV cov-unk：函数值（func(...) -> R）是堆元素，可入列表。
+            if (ty_is_cls(et) != 1 and ty_is_list_ty(et) != 1 and ty_is_dict_ty(et) != 1 and
+                    ty_is_tuple_ty(et) != 1 and et[0:5] != "func("):
+                unsup("list literal element type " + et)
+    i: int = 0
+    while i < len(n.kids):
+        ti: str = expr_type(m, env, n.kids[i])
+        if ti != et:
+            if et == "unknown" or ti == "unknown":
+                et = "unknown"
+            elif et == IR_FLOAT or ti == IR_FLOAT:
+                if et == IR_BOOL or ti == IR_BOOL:
+                    unsup("list literal bool/float mix")
+                et = IR_FLOAT
+            elif (et == IR_INT and ti == IR_BOOL) or (et == IR_BOOL and ti == IR_INT):
+                et = IR_INT
+            else:
+                et = "unknown"
+        i += 1
+    return et
