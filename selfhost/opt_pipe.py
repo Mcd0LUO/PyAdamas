@@ -61,13 +61,16 @@ PIPE_CPP: list[str] = [
 # R59：unroll_const_loops（槽 #9）移植（opt_unroll.py；C++ PYADAMAS_UNROLL_CONST 默认开）。
 # R59：gpromote（槽 #14 promote_globals_in_loops）移植（opt_gpromote.py；默认开；
 # 循环内模块私有标量全局 -> 前置块装载/槽寄存器化/出口写回）。
+# R59：cse#1（槽 #20，默认开）移植（opt_cse.py；跨块纯表达式复用）。#21 dedup_block_loads /
+# #22 cse#2 / #23 thread_jump_blocks / #24 version_bounds_affine 是 LOOP_OPT 门控（C++ 默认
+# loop_opt=0 全关），pa 侧 PIPE_PA 留空 -> 默认 -O2 产物不含它们。
 PIPE_PA: list[str] = [
     "inline", "~inline", "~inline", "", "self_unroll",
     "", "licm", "forward_slot_loads", "unroll_const_loops",
     "forward_global_loads", "", "",
     "ifconv", "gpromote", "",
     "ifconv", "",
-    "rotate_old", "forward_slot_loads", "",
+    "rotate_old", "forward_slot_loads", "cse",
     "", "", "", "ilv",
     "bce", "rotate_relaxed", "rc_redundant_pairs",
     "", "", "rc_immortal_elide",

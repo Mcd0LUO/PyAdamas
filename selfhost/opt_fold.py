@@ -684,6 +684,9 @@ def opt_apply(text: str, name: str) -> str:
         return opt_rc_redundant_pairs_text(text)
     if name == "rc_immortal_elide":
         return opt_rc_immortal_elide_text(text)
+    # R59：C++ cse.cpp 的 cse_function（槽 #20 cse#1，默认开；#22 cse#2 门控不开）。
+    if name == "cse":
+        return opt_cse_text(text)
     if name == "all":
         return opt_pipeline_text(text)
     if name == "pipe":
@@ -759,6 +762,8 @@ def opt_report() -> str:
         return opt_rc_pair_report()
     if OPT_CFG[0] == "rc_immortal_elide":
         return opt_rc_immortal_report()
+    if OPT_CFG[0] == "cse":
+        return opt_cse_report()
     if OPT_CFG[0] == "pipe":
         return opt_pipe_report()
     return ir_stats_text(OPT_CFG[0], OPT_STATS)

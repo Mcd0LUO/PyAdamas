@@ -77,9 +77,11 @@ GROUPS = collections.OrderedDict([
     # 复用 opt_bce.py 的文本分析工具，放在 opt_pipe.py 之前）。
     # R59：追加 opt_unroll.py（C++ unroll.cpp unroll_const_loops，#9）与
     # opt_gpromote.py（C++ global_promote.cpp promote_globals_in_loops，#14）；纯结构性 pass。
+    # R59：追加 opt_cse.py（C++ cse.cpp cse_function，#20 cse#1 默认开）。
     ("opt", ["opt_fold.py", "opt_licm.py", "opt_bce.py", "opt_ilv.py",
              "opt_inline.py", "opt_selfun.py", "opt_ifconv.py", "opt_fwd.py", "opt_unroll.py",
-             "opt_rotate.py", "opt_rc.py", "opt_gpromote.py", "opt_pipe.py"]),
+             "opt_rotate.py", "opt_rc.py", "opt_gpromote.py", "opt_cse.py",
+             "opt_pipe.py"]),
     ("pc", ["pc_base.py", "pc_native.py", "pa_compiler.py", "pc_tail.py"]),
 ])
 
