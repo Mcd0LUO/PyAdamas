@@ -182,7 +182,7 @@ POST_SPLIT_EDITS = {
                "（print_value 口径）+ 变长 tuple 下标 + seq_as_list 收 range；canonical +5 用例"
                "；R60 B04 余项: re.Match | None 的 Optional 真值（truth_val/not → pa_truth_unknown）"
                "+ 空索引判据补 pa_truth_unknown；canonical +1 用例",
-               "59ba2aa48d6b3ea1"),
+               "0f7155be4a6da321"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module

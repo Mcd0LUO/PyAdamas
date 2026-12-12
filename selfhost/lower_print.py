@@ -355,20 +355,8 @@ def gen_print_seq(m: IrMod, f: IrFn, v: int, aty: str, is_tuple: int) -> None:
     # 只建模**元素同构**的 list/tuple（异构定长 tuple 的按常量下标展开路径
     # 未建模，fail-closed）。
     ets: list[str] = []
-    empty_t: int = 0
-    varargs_t: int = 0
     if is_tuple == 1:
         ets = tuple_elem_tys(aty)
-        if aty == "tuple[]":
-            # R60 T-COV B04：空 tuple 的 stage0 print_seq 仍发循环骨架，元素域
-            # 走 unknown（index.get ; unknown + pa_print_any_repr，dead 路径）。
-            ets = ["unknown"]
-            empty_t = 1
-        elif len(ets) > 0 and ets[len(ets) - 1] == "...":
-            # R60 T-COV B04：变长 tuple[E, ...]：元素域是 E；收尾的「单元素
-            # 补逗号」按 len 运行期判（stage0 同形）。
-            ets.pop()
-            varargs_t = 1
     else:
         ets = [list_inner_ty(aty)]
     variadic: int = 0
