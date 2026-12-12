@@ -1,4 +1,4 @@
-# 142 — R62 T-COV B18：运算/转换族（coerce/BoolOp/AugAssign 槽加宽）
+# 146 — R62 T-COV B18：运算/转换族（coerce/BoolOp/AugAssign 槽加宽）
 
 > 轨：r62-cov-b18（R62 覆盖波）。基线 master `fb3a9daf`（R61 末：corpus accepted 315、
 > IR 逐字节 279、asm 逐字节 275、canonical 572/572）。分支 `r62-cov-b18`。
