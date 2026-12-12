@@ -940,21 +940,24 @@ def is_str_ty(f: Func, v: int) -> int:
 
 
 # G15：异常值在 IR 里是堆类型（类型名 = 异常类名；except 绑定槽是 Exception）。
-EXC_TYPE_NAMES: list[str] = ["Exception", "ValueError", "TypeError", "KeyError",
-                             "IndexError", "RuntimeError", "ZeroDivisionError",
-                             "StopIteration", "AttributeError", "NameError",
-                             "AssertionError", "OverflowError", "LookupError",
-                             "ArithmeticError", "NotImplementedError", "OSError",
-                             "FileNotFoundError", "UnicodeError", "SystemExit",
-                             "KeyboardInterrupt", "BaseException", "MemoryError",
-                             "RecursionError", "SyntaxError", "ImportError",
-                             "ModuleNotFoundError", "EnvironmentError",
-                             "ConnectionError", "EOFError", "UnicodeDecodeError",
-                             "UnicodeEncodeError", "TimeoutError",
-                             "FileExistsError", "PermissionError",
-                             "IsADirectoryError", "NotADirectoryError",
-                             "StopAsyncIteration", "GeneratorExit",
-                             "CancelledError"]
+EXC_TYPE_NAMES: list[str] = ["Exception", "ValueError", "TypeError", "KeyError", "IndexError", "RuntimeError",
+                             "ZeroDivisionError", "StopIteration", "AttributeError", "NameError", "AssertionError",
+                             "OverflowError", "LookupError", "ArithmeticError", "NotImplementedError", "OSError",
+                             "FileNotFoundError", "UnicodeError", "SystemExit", "KeyboardInterrupt",
+                             "BaseException", "MemoryError", "RecursionError", "SyntaxError", "ImportError",
+                             "ModuleNotFoundError", "EnvironmentError", "ConnectionError", "EOFError",
+                             "UnicodeDecodeError", "UnicodeEncodeError", "TimeoutError", "FileExistsError",
+                             "PermissionError", "IsADirectoryError", "NotADirectoryError", "StopAsyncIteration",
+                             "GeneratorExit", "CancelledError", "UnboundLocalError", "IOError", "QueueEmpty",
+                             "QueueFull", "Warning", "DeprecationWarning", "UserWarning", "RuntimeWarning",
+                             "FutureWarning", "PendingDeprecationWarning", "ResourceWarning", "SyntaxWarning",
+                             "BytesWarning", "ImportWarning", "UnicodeWarning", "EncodingWarning", "ExceptionGroup",
+                             "BaseExceptionGroup", "BrokenPipeError", "ReferenceError", "BufferError",
+                             "IndentationError", "TabError", "SystemError", "FloatingPointError", "BlockingIOError",
+                             "ChildProcessError", "ConnectionAbortedError", "ConnectionRefusedError",
+                             "ConnectionResetError", "InterruptedError", "ProcessLookupError",
+                             "UnicodeTranslateError", "WindowsError", "SubprocessError", "TimeoutExpired",
+                             "CalledProcessError"]
 
 
 def is_exc_ty(t: str) -> int:
@@ -1179,4 +1182,3 @@ def emit_inc(st: EmitState, f: Func, v: int) -> None:
     emit(st, ".Lincslow_" + str(slow) + ":")
     emit1(st, "call", "pa_rc_inc_slow")
     emit(st, ".Lincdone_" + str(done) + ":")
-

@@ -1014,6 +1014,10 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             # 动态调用，结果类型 unknown（stage0 lower_call 的 !info 通用路径）。
             if name_val_ty(m, env, cnm) == "unknown":
                 return "unknown"
+            # R60 cov-exc2：内建异常值构造表达式的静态类型 = 异常名
+            #（stage0 typecheck 的 mk_exception(name)）。
+            if is_exc_name(cnm) == 1:
+                return cnm
             return builtin_misc_ty(m, env, n, cnm)
         return indirect_call_ty(m, env, n, fn0)
     if k == "SEQ" and n.head == "List":

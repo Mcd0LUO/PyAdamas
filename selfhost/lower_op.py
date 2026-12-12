@@ -187,6 +187,34 @@ def ty_static_name(t: str) -> str:
     return ""
 
 
+def exc_isinstance_builtin_name(tn: Node) -> str:
+    # R60 cov-exc2：isinstance 目标为**内建异常名**（stage0 builtin_reflect 的
+    # 0.954 分支；含 BaseException/OSError/... 全表）→ 返回异常名串。
+    if tn.kind != "LEAF" or tn.head[0:5] != "Name(":
+        return ""
+    nm: str = head_args(tn.head)
+    if is_exc_name(nm) == 1:
+        return nm
+    return ""
+
+
+def exc_isinstance_class_name(tn: Node) -> str:
+    # R60 cov-exc2：isinstance 目标为**自定义/模块异常类**（stage0
+    # target->is_exception_class 分支）：返回类原名串（不含模块限定）。
+    if tn.kind == "LEAF" and tn.head[0:5] == "Name(":
+        nm2: str = head_args(tn.head)
+        cix2: int = cls_find(nm2)
+        if cix2 >= 0 and CLASSES[cix2].is_exc == 1:
+            return nm2
+        fr: int = pymod_from_row(nm2)
+        if fr >= 0 and PY_FROM_KIND[fr] == 3:
+            ci2: int = pymodcls_exc_lookup(PY_FROM_MOD[fr], PY_FROM_MEM[fr])
+            if ci2 >= 0:
+                return PM_C_NAME[ci2]
+        return ""
+    return pymodcls_exc_of_node(tn)
+
+
 def gen_builtin_isinstance(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     # R57 T-COV：内建 isinstance(x, T)（stage0 builtin_reflect 的 -O0 常量折叠）：
     # 静态类型可判定时**不求值实参**，直接 const bool（与 stage0 -O0 逐字节同形）。
@@ -195,16 +223,40 @@ def gen_builtin_isinstance(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     if len(ia) != 2:
         unsup("isinstance argument count")
     tn: Node = ia[1]
+    st: str = expr_type(m, env, ia[0])
+    # R60 cov-exc2：isinstance 的异常类目标（stage0 builtin_reflect 的三个异常
+    # 分支：内建异常名 / 自定义异常类 / 模块异常类）→ 运行期 pa_is_exc(值, 类名串)。
+    # 静态已知非异常类型 → const false（**不求值**实参，stage0 同口径）。
+    eb: str = exc_isinstance_builtin_name(tn)
+    ec: str = ""
+    if eb == "":
+        ec = exc_isinstance_class_name(tn)
+    if eb != "" or ec != "":
+        okx: int = 0
+        if st == "unknown" or st == IR_EXC or is_exc_name(st) == 1:
+            okx = 1
+        elif eb != "":
+            # 内建异常名目标：stage0 的 0.954 分支还接受 Class 静态类型（富异常
+            # 实例/普通类实例/模块类实例）→ 运行期判（运行期给 false）。
+            if ty_is_cls(st) == 1 or pymodcls_is_ty(st) == 1 or pymodcls_is_exc_ty(st) == 1:
+                okx = 1
+            elif natcls_is_ty(st) == 1:
+                okx = 1
+        nmx: str = eb
+        if nmx == "":
+            nmx = ec
+        if okx == 0:
+            return e_const_bool(m, f, 0)
+        vx: int = gen_expr(m, f, env, ia[0])
+        sx: int = e_const_str(m, f, intern_str(m, nmx))
+        return e_call_rt(m, f, "pa_is_exc", IR_BOOL, [vx, sx])
     if tn.kind != "LEAF" or tn.head[0:5] != "Name(":
         unsup("isinstance target shape")
     nm: str = head_args(tn.head)
-    st: str = expr_type(m, env, ia[0])
     tgt: str = ty_static_name(st)
     hit: int = 0
     if nm == "object":
         # R58 B13：object 目标恒真（stage0 静态折叠口径）。
-        if tgt == "":
-            unsup("isinstance of " + st)
         return e_const_bool(m, f, 1)
     if nm == "int":
         if st == IR_BOOL:
@@ -227,7 +279,12 @@ def gen_builtin_isinstance(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     else:
         unsup("isinstance target " + nm)
     if tgt == "" and hit == 0:
-        unsup("isinstance of " + st)
+        # R60 cov-exc2：静态类型已定型（异常值/类实例/None/函数值/...）却不属于
+        # 任何已建模的内建类型族 → stage0 的 kind_is 全不命中 → const false
+        #（object 目标已在上面恒真返回；type 目标仍 fail-closed）。
+        if st == "" or st == "unknown":
+            unsup("isinstance of " + st)
+        return e_const_bool(m, f, 0)
     return e_const_bool(m, f, hit)
 
 

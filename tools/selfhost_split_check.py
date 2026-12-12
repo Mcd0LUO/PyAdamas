@@ -152,7 +152,9 @@ POST_SPLIT_EDITS = {
                "R59 m4-parity fix: lang_gaps 下 repr(用户类实例) → vcall __repr__、类实例 ==/!= "
                "→ vcall __eq__/__ne__（stage0 expr_dunder/compare_ops 口径；dataclass 合成的"
                "嵌套字段/类用法，l5_accept 5/5）",
-               "16594268ebd74f41"),
+               "R60 cov-exc2: 异常覆盖（isinstance 异常类目标 pa_is_exc、内建异常值构造、"
+               "EXC_TYPE_NAMES 全表对齐 stage0 is_exception_name）",
+               "6cf2bc9865479edb"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -203,7 +205,9 @@ POST_SPLIT_EDITS = {
              "释放，RC 槽 1/2 仅在 status!=1 时释放；stage0 codegen.cpp 口径）+ gen_list_new "
              "的 MakeList imm 还原（IR 不打印 imm；list[unknown] 全堆同型元素还原 1，"
              "asyncio.gather 实参列表 stage0 显式置 imm=1）",
-             "b38bf6e6b4074949"),
+             "R60 cov-exc2: pa_is_exc rt 注册（异常类 isinstance 目标）+ unknown-index "
+             "registry 白名单补 pa_is_exc（stage0 rtfn registry 口径）",
+             "3886b4a95c207797"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

@@ -37,21 +37,24 @@ IR_EXC: str = "Exception"   # G15：扁平异常值（except 绑定槽的 IR 类
 # G15：内建异常族的 IR 类型名。pyadamas 的异常值在 IR 里是堆类型，类型名就是
 # 异常类名（stage0 def_heap(mk_exception(name))）；except 绑定槽统一是
 # "Exception"（扁平异常值）。这里只列本子集支持的、raise/except 会出现的名字。
-EXC_TYPE_NAMES: list[str] = ["Exception", "ValueError", "TypeError", "KeyError",
-                             "IndexError", "RuntimeError", "ZeroDivisionError",
-                             "StopIteration", "AttributeError", "NameError",
-                             "AssertionError", "OverflowError", "LookupError",
-                             "ArithmeticError", "NotImplementedError", "OSError",
-                             "FileNotFoundError", "UnicodeError", "SystemExit",
-                             "KeyboardInterrupt", "BaseException", "MemoryError",
-                             "RecursionError", "SyntaxError", "ImportError",
-                             "ModuleNotFoundError", "EnvironmentError",
-                             "ConnectionError", "EOFError", "UnicodeDecodeError",
-                             "UnicodeEncodeError", "TimeoutError",
-                             "FileExistsError", "PermissionError",
-                             "IsADirectoryError", "NotADirectoryError",
-                             "StopAsyncIteration", "GeneratorExit",
-                             "CancelledError"]
+EXC_TYPE_NAMES: list[str] = ["Exception", "ValueError", "TypeError", "KeyError", "IndexError", "RuntimeError",
+                             "ZeroDivisionError", "StopIteration", "AttributeError", "NameError", "AssertionError",
+                             "OverflowError", "LookupError", "ArithmeticError", "NotImplementedError", "OSError",
+                             "FileNotFoundError", "UnicodeError", "SystemExit", "KeyboardInterrupt",
+                             "BaseException", "MemoryError", "RecursionError", "SyntaxError", "ImportError",
+                             "ModuleNotFoundError", "EnvironmentError", "ConnectionError", "EOFError",
+                             "UnicodeDecodeError", "UnicodeEncodeError", "TimeoutError", "FileExistsError",
+                             "PermissionError", "IsADirectoryError", "NotADirectoryError", "StopAsyncIteration",
+                             "GeneratorExit", "CancelledError", "UnboundLocalError", "IOError", "QueueEmpty",
+                             "QueueFull", "Warning", "DeprecationWarning", "UserWarning", "RuntimeWarning",
+                             "FutureWarning", "PendingDeprecationWarning", "ResourceWarning", "SyntaxWarning",
+                             "BytesWarning", "ImportWarning", "UnicodeWarning", "EncodingWarning", "ExceptionGroup",
+                             "BaseExceptionGroup", "BrokenPipeError", "ReferenceError", "BufferError",
+                             "IndentationError", "TabError", "SystemError", "FloatingPointError", "BlockingIOError",
+                             "ChildProcessError", "ConnectionAbortedError", "ConnectionRefusedError",
+                             "ConnectionResetError", "InterruptedError", "ProcessLookupError",
+                             "UnicodeTranslateError", "WindowsError", "SubprocessError", "TimeoutExpired",
+                             "CalledProcessError"]
 
 def is_exc_name(t: str) -> int:
     i: int = 0
