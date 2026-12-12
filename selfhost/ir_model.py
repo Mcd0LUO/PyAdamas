@@ -104,11 +104,15 @@ IR_OPT_META_READY: int = 0
 # R57c：新增 rotate_old/rotate_relaxed + rc_redundant_pairs/rc_immortal_elide
 # （selfhost/opt_rotate.py / opt_rc.py，C++ loop_rotate.cpp #18/#26 与 rc.cpp #27/#30）。
 # R58：新增 self_unroll（C++ #5，纯标量自递归单层展开；selfhost/opt_selfun.py）。
+# R59：新增 list_data_ptr/and_chain/arg_hoist（C++ #32/#33/#34；晚序三连，
+# selfhost/opt_lptr.py / opt_and.py / opt_arg.py；C++ fold 的第二次在 and_chain 与
+# arg_hoist 之间，由 opt_pipe.py 的 PIPE_FOLD_TAIL_AFTER 插入）。
 # 顺序 = 已实现 pass 的 C++ 固定相对顺序（opt/opt.cpp PASS-ORDER）：
 #   fold(首尾) -> inline#1-3 -> self_unroll -> licm -> forward_* -> ifconv -> rotate_old
-#   -> ilv -> bce -> rotate_relaxed -> rc_redundant_pairs -> rc_immortal_elide。
+#   -> ilv -> bce -> rotate_relaxed -> rc_redundant_pairs -> rc_immortal_elide
+#   -> list_data_ptr -> and_chain -> fold <- arg_hoist。
 # 完整 -O2 管线（含未移植槽位）见 selfhost/opt_pipe.py 的 PIPE_CPP/PIPE_PA 表。
-IR_PASS_ORDER: list[str] = ["fold", "inline", "self_unroll", "licm", "forward_slot_loads", "forward_global_loads", "ifconv", "rotate_old", "ilv", "bce", "rotate_relaxed", "rc_redundant_pairs", "rc_immortal_elide"]
+IR_PASS_ORDER: list[str] = ["fold", "inline", "self_unroll", "licm", "forward_slot_loads", "forward_global_loads", "ifconv", "rotate_old", "ilv", "bce", "rotate_relaxed", "rc_redundant_pairs", "rc_immortal_elide", "list_data_ptr", "and_chain", "arg_hoist"]
 
 
 class IRGlobal:
@@ -1168,6 +1172,12 @@ def ir_run_pass(m: IRModule, name: str) -> list[int]:
         return opt_pass_rc_redundant_pairs(m)
     if name == "rc_immortal_elide":  # R57c：C++ 槽 #30（含 rc_mark_elide）
         return opt_pass_rc_immortal_elide(m)
+    if name == "list_data_ptr":  # R59：C++ 槽 #32（缓存槽模式；affine_ptr 收尾未移植）
+        return opt_pass_list_data_ptr(m)
+    if name == "and_chain":  # R59：C++ 槽 #33
+        return opt_pass_and_chain(m)
+    if name == "arg_hoist":  # R59：C++ 槽 #34（fold 之后最后一遍）
+        return opt_pass_arg_hoist(m)
     raise ValueError("ir_model: unknown IR pass: " + name)
 
 

@@ -75,9 +75,12 @@ GROUPS = collections.OrderedDict([
     # opt_pipe.py（-O2 管线框架：PIPE 顺序表 + 驱动 + 报告；放在最后，只依赖注册表）。
     # R57c：追加 opt_rc.py（C++ src/opt/rc.cpp 的 rc_redundant_pairs/rc_immortal_elide；
     # 复用 opt_bce.py 的文本分析工具，放在 opt_pipe.py 之前）。
+    # R59：追加 opt_lptr.py（#32 list_data_ptr）/ opt_and.py（#33 and_chain）/
+    # opt_arg.py（#34 arg_hoist）——都是晚序 pass，按 C++ PASS-ORDER 相对顺序排在
+    # opt_rc.py 之后、opt_pipe.py 之前（opt_pipe.py 只引用 pass 名，必须最后）。
     ("opt", ["opt_fold.py", "opt_licm.py", "opt_bce.py", "opt_ilv.py",
              "opt_inline.py", "opt_selfun.py", "opt_ifconv.py", "opt_fwd.py", "opt_rotate.py",
-             "opt_rc.py", "opt_pipe.py"]),
+             "opt_rc.py", "opt_lptr.py", "opt_and.py", "opt_arg.py", "opt_pipe.py"]),
     ("pc", ["pc_base.py", "pc_native.py", "pa_compiler.py", "pc_tail.py"]),
 ])
 

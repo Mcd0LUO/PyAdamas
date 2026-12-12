@@ -58,6 +58,8 @@ PIPE_CPP: list[str] = [
 # BCE/ILV 之后、PYADAMAS_LOOP_ROTATE 默认开）两槽接通。
 # R58：self_unroll（槽 #5）移植（opt_selfun.py；受控链 oracle ns=fold->inline->self_unroll 450/455，
 # 5 例为 inline env_slot 文本不可见既有差）。
+# R59：晚序三连 #32/#33/#34 接通（opt_lptr.py / opt_and.py / opt_arg.py）；C++ 里
+# and_chain 与 arg_hoist 之间还有一次 fold_stats()，由下面的 PIPE_FOLD_TAIL_AFTER 插入。
 PIPE_PA: list[str] = [
     "inline", "~inline", "~inline", "", "self_unroll",
     "", "licm", "forward_slot_loads", "",
@@ -68,7 +70,7 @@ PIPE_PA: list[str] = [
     "", "", "", "ilv",
     "bce", "rotate_relaxed", "rc_redundant_pairs",
     "", "", "rc_immortal_elide",
-    "", "", "", "",
+    "", "list_data_ptr", "and_chain", "arg_hoist",
 ]
 
 # 门控（默认关的槽在 pa 侧不需要实现才能对齐默认 -O2 产物）。
@@ -87,8 +89,9 @@ PIPE_GATE: list[str] = [
 ]
 
 # fold_dce 不在 PASS-ORDER 表里（C++ 走 opt_stats_observe，首尾各一次，见 opt.cpp 注 1）：
-# pa 管线把「开头 fold」表示成 slot 0，「结尾 fold」表示成 slot 100（排在 arg_hoist 前，
-# 与 C++ 的第二次 fold 位置一致）。
+# pa 管线把「开头 fold」表示成 slot 0，「结尾 fold」表示成 slot 100。C++ 的第二次 fold
+# 位于 and_chain 之后、arg_hoist 之前（opt.cpp: and_chain 循环 → fold_stats() → arg_hoist
+# 循环），所以按 PIPE_FOLD_TAIL_AFTER 指定的 C++ 槽名把它插在该槽之后。
 PIPE_FOLD_HEAD: int = 0
 PIPE_FOLD_TAIL: int = 100
 PIPE_FOLD_TAIL_AFTER: str = "and_chain"
@@ -122,6 +125,7 @@ def opt_pipe_has(pa: str) -> int:
 def opt_pipe_plan(strict: int) -> list[str]:
     plan: list[str] = []
     plan.append("fold")
+    tail_done: int = 0
     i: int = 0
     while i < len(PIPE_CPP):
         pa: str = PIPE_PA[i]
@@ -130,8 +134,13 @@ def opt_pipe_plan(strict: int) -> list[str]:
         elif strict == 1 and PIPE_GATE[i] != "default-off" and pa == "":
             raise ValueError("pa -O2 管线缺 C++ 槽 #" + str(i + 1) + " " +
                              PIPE_CPP[i] + "（--opt-strict 拒绝假装 -O2）")
+        # C++ 第二次 fold_stats() 的位置：and_chain 槽之后、arg_hoist 之前。
+        if PIPE_CPP[i] == PIPE_FOLD_TAIL_AFTER:
+            plan.append("fold")
+            tail_done = 1
         i += 1
-    plan.append("fold")
+    if tail_done == 0:
+        plan.append("fold")
     return plan
 
 
