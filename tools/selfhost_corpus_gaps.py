@@ -37,6 +37,7 @@ import concurrent.futures
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -1452,6 +1453,169 @@ def run_repros(pc, args):
     return 0 if okn == len(rows) else 1
 
 
+# ---------------------------------------------------------------- R61 qdebt：accepted 但 IR 不逐字节
+# 只读报告：对「canonical 接受、但与 stage0 `ir -O0` 不逐字节」的用例逐例汇总差异形态
+# （hunk 数 / 增删行 / 首个 hunk / 形态计数），供 docs/arch/138-r61-qdebt-attribution.md
+# 的逐例归因复现。依赖一次全量扫描留在 work/out 下的 <name>.ref.ir 与 <name>.s.ir
+# （--rescan 后即存在；--classify-only 复用缓存时要求这两个文件仍在）。
+QDEBT_TOKEN_RE = re.compile(r'(%\d+|#\d+|s\d+|g\d+|f\d+)')
+QDEBT_TYPE_RE = re.compile(r'  ; .*$')
+
+
+def qdebt_norm_numbers(text):
+    # 只规范化「引用编号」（vreg/字符串池/槽/全局/函数下标），保留字面量数值：
+    # `const.int 3` vs `const.int 1` 是语义差，不能被编号归一吞掉。
+    return QDEBT_TOKEN_RE.sub('N', text)
+
+
+def qdebt_strip_type(text):
+    return QDEBT_TYPE_RE.sub('', text)
+
+
+def qdebt_pair_kind(a, b):
+    if a == b:
+        return 'equal'
+    if qdebt_strip_type(a) == qdebt_strip_type(b):
+        return 'type'
+    if qdebt_norm_numbers(a) == qdebt_norm_numbers(b):
+        return 'number'
+    ra = re.sub(r'pa_rc_[a-z_]+', 'RC', a)
+    rb = re.sub(r'pa_rc_[a-z_]+', 'RC', b)
+    if qdebt_norm_numbers(ra) == qdebt_norm_numbers(rb):
+        return 'rc'
+    return 'structural'
+
+
+def qdebt_ir_diff(ref_path, mine_path):
+    # 逐例 IR 文本差：hunk 数、增删行、首个 hunk 原文、形态计数。
+    import difflib
+    ref = read_text(ref_path).split(NL)
+    mine = read_text(mine_path).split(NL)
+    sm = difflib.SequenceMatcher(None, ref, mine)
+    cats = {}
+    hunks = []
+    nadd = 0
+    ndel = 0
+    for tag, i1, i2, j1, j2 in sm.get_opcodes():
+        if tag == 'equal':
+            continue
+        hunks.append(dict(tag=tag, ref_first=i1 + 1, mine_first=j1 + 1,
+                          ref_count=i2 - i1, mine_count=j2 - j1,
+                          ref_lines=ref[i1:i2][:8], mine_lines=mine[j1:j2][:8]))
+        if tag == 'replace':
+            ndel += i2 - i1
+            nadd += j2 - j1
+            n = max(i2 - i1, j2 - j1)
+            k = 0
+            while k < n:
+                a = ref[i1 + k] if i1 + k < i2 else ''
+                b = mine[j1 + k] if j1 + k < j2 else ''
+                c = qdebt_pair_kind(a, b) if a and b else ('del' if a else 'add')
+                cats[c] = cats.get(c, 0) + 1
+                k += 1
+        elif tag == 'delete':
+            ndel += i2 - i1
+            for a in ref[i1:i2]:
+                c = 'rc-del' if 'pa_rc_' in a else 'del'
+                cats[c] = cats.get(c, 0) + 1
+        else:
+            nadd += j2 - j1
+            for b in mine[j1:j2]:
+                c = 'rc-add' if 'pa_rc_' in b else 'add'
+                cats[c] = cats.get(c, 0) + 1
+    return dict(hunks=len(hunks), add=nadd, delete=ndel, cats=cats,
+                first=(hunks[0] if hunks else None))
+
+
+def qdebt_first_snippet(item):
+    # 首个 hunk 的「首条 ref 行 → 首条 mine 行」摘要（无则退化为增/删行）。
+    f = item.get('first')
+    if not f:
+        return ''
+    a = f['ref_lines'][0].strip() if f['ref_lines'] else '(inserted)'
+    b = f['mine_lines'][0].strip() if f['mine_lines'] else '(deleted)'
+    if len(a) > 88:
+        a = a[:85] + '...'
+    if len(b) > 88:
+        b = b[:85] + '...'
+    return 'ref: ' + a + ' ⟶ mine: ' + b
+
+
+def run_qdebt(args):
+    # 入口：复用最近一次全量扫描（scan.json + work/out/*.ref.ir/*.s.ir）。
+    work = args.work
+    cache = os.path.join(work, 'scan.json')
+    outdir = os.path.join(work, 'out')
+    if not os.path.isfile(cache):
+        sys.stderr.write('没有扫描缓存（先跑一次全量扫描）: ' + cache + NL)
+        return 2
+    scan = json.loads(read_text(cache))
+    rows = scan.get('rows', [])
+    if not rows:
+        sys.stderr.write('扫描缓存没有 rows: ' + cache + NL)
+        return 2
+    targets = [r for r in rows if r.get('status') == 'accepted' and not r.get('ir_ok')]
+    targets.sort(key=lambda r: r['file'])
+    miss = []
+    details = []
+    for r in targets:
+        name = r['file']
+        ref_ir = os.path.join(outdir, name + '.ref.ir')
+        mine_ir = os.path.join(outdir, name + '.s.ir')
+        if not (os.path.isfile(ref_ir) and os.path.isfile(mine_ir)):
+            miss.append(name)
+            continue
+        d = qdebt_ir_diff(ref_ir, mine_ir)
+        d['file'] = name
+        details.append(d)
+    if miss:
+        sys.stderr.write('缺中间 IR（重跑全量扫描后重试）: ' + ', '.join(miss) + NL)
+        return 2
+    accepted = sum(1 for r in rows if r.get('status') == 'accepted')
+    ir_ok = sum(1 for r in rows if r.get('status') == 'accepted' and r.get('ir_ok'))
+    say('[qdebt] accepted=' + str(accepted) + ' ir_identical=' + str(ir_ok) +
+        ' ir_diff=' + str(len(details)))
+    say('%5s %-34s %5s %9s %8s  %s' % ('#', 'file', 'hunks', '+/-', 'cats', '首个 hunk 摘要'))
+    i = 0
+    for d in details:
+        i += 1
+        cats = ','.join(k + '=' + str(v) for k, v in sorted(d['cats'].items(), key=lambda kv: -kv[1]))
+        say('%5d %-34s %5d %9s %8s  %s' % (i, d['file'], d['hunks'],
+                                            '+' + str(d['add']) + '/-' + str(d['delete']),
+                                            '', qdebt_first_snippet(d)))
+        say('      cats: ' + cats)
+    if args.qdebt_json:
+        write_text(args.qdebt_json, json.dumps(dict(accepted=accepted, ir_identical=ir_ok,
+                                                ir_diff=len(details), cases=details),
+                                                ensure_ascii=False, indent=1))
+        say('[out   ] qdebt json -> ' + args.qdebt_json)
+    if args.qdebt_md:
+        L = ['# R61 qdebt：accepted 但 IR 不逐字节（自动生成）', '']
+        L.append('- 生成时间：' + time.strftime('%Y-%m-%dT%H:%M:%S'))
+        L.append('- work：' + work + '（scan.json + out/*.ref.ir/*.s.ir）')
+        L.append('- accepted=' + str(accepted) + '，IR 逐字节=' + str(ir_ok) +
+                 '，IR 不逐字节=' + str(len(details)))
+        L.append('')
+        L.append('| # | file | hunks | +add/-del | 首个 hunk（ref 行号 / mine 行号） | 首差摘要 | 形态计数 |')
+        L.append('|---|---|---|---|---|---|---|')
+        i = 0
+        for d in details:
+            i += 1
+            f = d.get('first') or {}
+            where = str(f.get('ref_first', '?')) + ' / ' + str(f.get('mine_first', '?'))
+            cats = ', '.join(k + '=' + str(v) for k, v in sorted(d['cats'].items(), key=lambda kv: -kv[1]))
+            snip = qdebt_first_snippet(d).replace('|', '\\|')
+            L.append('| %d | %s | %d | +%d/-%d | %s | %s | %s |'
+                     % (i, d['file'], d['hunks'], d['add'], d['delete'], where, snip, cats))
+        L.append('')
+        L.append('口径：canonical 接受后，与 stage0 `ir -O0` 逐字节比较；形态计数按 hunk 内')
+        L.append('replace/insert/delete 行对归类（type=仅类型注释差 / number=仅引用编号差 /')
+        L.append('rc=仅 pa_rc_* 名差 / structural=指令或操作数语义差 / rc-add|del=rc 行增删 / add|del=其他增删）。')
+        write_text(args.qdebt_md, NL.join(L) + NL)
+        say('[out   ] qdebt md -> ' + args.qdebt_md)
+    return 0
+
+
 # ---------------------------------------------------------------- main
 def main(argv):
     ap = argparse.ArgumentParser(
@@ -1473,10 +1637,17 @@ def main(argv):
     ap.add_argument('--explain', default='', help='单文件：打印首错/归桶/证据/候选行')
     ap.add_argument('--repro', action='store_true', help='生成并验证每桶最小 repro')
     ap.add_argument('--repro-out', default='', help='repro 输出目录（默认 work/repro）')
+    ap.add_argument('--qdebt', action='store_true',
+                    help='R61：只读报告 accepted 但 IR 不逐字节的用例（复用 scan.json + work/out）')
+    ap.add_argument('--qdebt-json', default='', help='qdebt 报告 JSON 输出路径')
+    ap.add_argument('--qdebt-md', default='', help='qdebt 报告 Markdown 输出路径')
     args = ap.parse_args(argv)
     args.stage0 = os.path.abspath(args.stage0)
     args.corpus = os.path.abspath(args.corpus)
     args.work = os.path.abspath(args.work)
+    if args.qdebt:
+        # R61 只读报告：复用最近一次全量扫描，不要求 stage0/语料仍在场。
+        return run_qdebt(args)
     if not os.path.isfile(args.stage0):
         sys.stderr.write('stage0 不存在: ' + args.stage0 + NL)
         return 2
