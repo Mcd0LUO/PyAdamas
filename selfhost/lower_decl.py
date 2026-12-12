@@ -15,6 +15,89 @@ def arg_pos_types(n: Node) -> list[str]:
             tys.append(inf_ann_safe(a.ann))
         i += 1
     return tys
+
+
+def abi_param_names(n: Node) -> list[str]:
+    # R62 T-COV B12：完整 ABI 形参名序列 = posonly/arg、kwonly、*args、**kwargs
+    #（stage0 lower.cpp add_param 顺序；函数体里它们都是普通槽）。
+    names: list[str] = []
+    i: int = 0
+    while i < len(n.args_info):
+        a: ArgRec = n.args_info[i]
+        if (a.kind == "posonly" or a.kind == "arg" or a.kind == "kwonly" or
+                a.kind == "vararg" or a.kind == "kwarg"):
+            names.append(a.name)
+        i += 1
+    return names
+
+
+def abi_param_types(n: Node, nm: str) -> list[str]:
+    # R62 T-COV B12：ABI 形参类型（缺注解记 ""，推断期回填）：*args 的槽是
+    # list[T]、**kwargs 的槽是 dict[str, T]（stage0 lower.cpp add_param 口径）。
+    tys: list[str] = []
+    i: int = 0
+    while i < len(n.args_info):
+        a: ArgRec = n.args_info[i]
+        if a.kind == "posonly" or a.kind == "arg" or a.kind == "kwonly":
+            tys.append(inf_ann_safe(a.ann))
+        elif a.kind == "vararg":
+            t: str = inf_ann_safe(a.ann)
+            if t == "":
+                t = "unknown"
+            tys.append("list[" + t + "]")
+        elif a.kind == "kwarg":
+            t = inf_ann_safe(a.ann)
+            if t == "":
+                t = "unknown"
+            tys.append("dict[str, " + t + "]")
+        i += 1
+    return tys
+
+
+def abi_param_meta(n: Node) -> list[int]:
+    # R62 T-COV B12：[npos, nkwonly, has_vararg, has_kwarg, 每个 pos/kwonly
+    # 形参的默认值标记 0/1 ...]。默认值标记顺序与 fn_pnames 的前 npos+nkw 项一致。
+    npos: int = 0
+    nkw: int = 0
+    hv: int = 0
+    hk: int = 0
+    i: int = 0
+    while i < len(n.args_info):
+        a: ArgRec = n.args_info[i]
+        if a.kind == "posonly" or a.kind == "arg":
+            npos += 1
+        elif a.kind == "kwonly":
+            nkw += 1
+        elif a.kind == "vararg":
+            hv = 1
+        elif a.kind == "kwarg":
+            hk = 1
+        i += 1
+    out: list[int] = [npos, nkw, hv, hk]
+    # labels 与 args_info 同序（'posd'/'kwd' 表默认值）。
+    i = 0
+    while i < len(n.args_info):
+        a = n.args_info[i]
+        kind: str = ""
+        if i < len(n.labels):
+            kind = n.labels[i]
+        if a.kind == "posonly" or a.kind == "arg":
+            out.append(1 if kind == "posd" else 0)
+        elif a.kind == "kwonly":
+            out.append(1 if kind == "kwd" else 0)
+        i += 1
+    return out
+
+
+def fn_meta(m: IrMod, fi: int) -> list[int]:
+    # R62 T-COV B12：函数 ABI 形参边界元信息（[npos, nkw, has_vararg, has_kwarg,
+    # 默认值标记...]），按 fn_nodes 现算（不占 IrMod 字段）。
+    return abi_param_meta(m.fn_nodes[fi - 1])
+
+
+def fn_pnames_of(m: IrMod, fi: int) -> list[str]:
+    # R62 T-COV B12：函数 ABI 形参名（按 fn_nodes 现算，不占 IrMod 字段）。
+    return abi_param_names(m.fn_nodes[fi - 1])
 # ── 顶层函数表 ──────────────────────────────────────────────────────
 def fn_find(m: IrMod, name: str) -> int:
     i: int = 0
@@ -77,10 +160,12 @@ def precompute_stmts(m: IrMod, stmts: list[Node], top: int) -> None:
                 m.fn_scan_count += ci_fn_slots(CLASSES[ci])
         elif k == "FUNCDEF":
             nm: str = head_args(st.head)
-            names: list[str] = arg_pos_params(st)
-            ptypes: list[str] = arg_pos_types(st)
+            # R62 T-COV B12：完整 ABI 形参面（pos/kwonly/*args/**kwargs）。
+            names: list[str] = abi_param_names(st)
+            ptypes: list[str] = abi_param_types(st, nm)
             if len(names) != len(ptypes):
                 unsup("parameter annotation count mismatch: " + nm)
+            pmeta: list[int] = abi_param_meta(st)
             _check_func_stream(st)
             # R57 T-COV async：协程占两个函数槽（stage0 compile_suspendable_function
             # 先 add_func(label+"$resume")、再 add_func(label)）。协程返回类型在
@@ -711,7 +796,7 @@ def fill_bare_list_holes(m: IrMod, body: list[Node]) -> None:
             if fif > 0:
                 try:
                     envf: Env = Env()
-                    pnf: list[str] = arg_pos_params(stf)
+                    pnf: list[str] = abi_param_names(stf)
                     ptf: list[str] = m.fn_params[fif - 1]
                     kf: int = 0
                     while kf < len(pnf) and kf < len(ptf):
@@ -755,7 +840,7 @@ def fill_bare_list_holes(m: IrMod, body: list[Node]) -> None:
             fi: int = fn_find(m, head_args(st.head))
             if fi > 0 and bare_r[fi - 1] == 1:
                 env: Env = Env()
-                pn: list[str] = arg_pos_params(st)
+                pn: list[str] = abi_param_names(st)
                 pt: list[str] = m.fn_params[fi - 1]
                 ai: int = 0
                 while ai < len(pn) and ai < len(pt):
@@ -797,8 +882,8 @@ def async_prim_heap(t: str) -> int:
 def _check_func_stream(n: Node) -> None:
     # R57 T-COV covinf：precompute 期的结构检查（默认值/async/装饰器）保留；
     # 形参/返回的类型支持面检查推迟到 infer_validate（缺注解要等推断回填）。
-    if len(n.defaults) > 0 or len(n.kw_defaults) > 0:
-        unsup("default parameter value")
+    # R62 T-COV B12：默认参数值在调用点补（stage0 bind_args 的 default_of 口径）；
+    # 这里不再整函数拒绝，只要求默认值形态可发射（字面量或模块级全局名）。
     if n.head.find(" async") >= 0:
         async_body_ok(n)
     if len(n.dec_exprs) > 0:

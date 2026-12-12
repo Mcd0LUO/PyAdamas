@@ -587,7 +587,7 @@ def gen_funcdef_gen_hook(m: IrMod, f: IrFn, n: Node, nm: str, fi: int,
     if f.idx != 0:
         gen_unsup("nested generator function")
     compile_gen_fn(m, n, fi)
-    gfty: str = ty_func(m.fn_params[fi - 1], m.fn_rets[fi - 1])
+    gfty: str = fn_fty(m, fi)
     gfv: int = e_func_addr(m, f, fidx + 1, gfty)
     gi: int = gfind(m, nm)
     if gi < 0:

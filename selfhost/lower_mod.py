@@ -850,7 +850,7 @@ def gen_funcdef(m: IrMod, f: IrFn, n: Node) -> None:
     if m.fn_async[fi - 1] == 1:
         gen_funcdef_async_hook(m, f, n, nm, fi, fidx)
         return
-    fty: str = ty_func(m.fn_params[fi - 1], m.fn_rets[fi - 1])
+    fty: str = fn_fty(m, fi)
     if f.idx == 0:
         # 模块级 def：绑定到同名全局（stage0 lower_funcdef 的无捕获分支：
         # func.addr 静态闭包 + store_global 的 RC 口径）。
@@ -873,7 +873,7 @@ def compile_fn(m: IrMod, n: Node, fi: int, nested: int, caps: list[str], captys:
     m.funcs.append(f)
     fn_new_block(f, "entry")
     fn_switch(f, 0)
-    pn: list[str] = arg_pos_params(n)
+    pn: list[str] = abi_param_names(n)
     # R56 covunk：形参类型取预计算表（裸 list 洞已按调用点证据填充）；
     # 不能重解码注解，否则函数体仍按未填充的 list[unknown] 降级。
     pt: list[str] = m.fn_params[fi - 1]

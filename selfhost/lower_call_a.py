@@ -3,10 +3,6 @@
 # 顺序契约：lower_call.py → lower_call_a.py → lower_call2.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
-        # 口径进临时栈（stage0 push_temp_unknown；整数安全、堆盒由注册表识别）。
-        rc_temp_push_unknown(m, f, res)
-    return res
-
 # ── 局部名收集（复刻 typecheck hoist_scope_bindings 的遍历顺序）────────────
 def hoist_add_target(tg: Node, out: list[str]) -> None:
     hoist_add_target2(tg, out)

@@ -898,7 +898,7 @@ def gen_funcdef_async_hook(m: IrMod, f: IrFn, n: Node, nm: str,
     if f.idx != 0:
         unsup("nested async function")
     compile_async_fn(m, n, fi)
-    afty: str = ty_func(m.fn_params[fi - 1], m.fn_rets[fi - 1])
+    afty: str = fn_fty(m, fi)
     afv: int = e_func_addr(m, f, fidx + 1, afty)
     agi: int = gfind(m, nm)
     if agi < 0:

@@ -11,7 +11,7 @@ def nested_def_fty(m: IrMod, st: Node) -> str:
     i: int = 0
     while i < len(m.fn_names):
         if m.fn_names[i] == nm and m.fn_lines[i] == st.line:
-            return ty_func(m.fn_params[i], m.fn_rets[i])
+            return fn_fty(m, i + 1)
         i += 1
     unsup("nested function not precomputed: " + nm)
     return ""

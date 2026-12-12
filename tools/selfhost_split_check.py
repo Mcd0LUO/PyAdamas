@@ -88,7 +88,10 @@ POST_SPLIT_EDITS = {
                      "（--opt=pipe/--opt-level=N 隐含 -O2 lowering；--lower-opt=N 调试口）",
                      "R61 M2 envslot: --opt=* 把 lower 的每函数闭包形态（env_slot/cells 非空）"
                      "经 ir_set_opt_meta 第四/五参交给 IR 框架（ir_optmeta.closure_flag）",
-                     "4c4f462d5490ea37"),
+                     "4c4f462d5490ea37；R62 T-COV B12/B17: 调用点实参绑定"
+                     "（关键字/默认值/*args/**kwargs/Starred 展开）+ sorted(key=)/"
+                     "list.sort(key=) 键表（lower→IR 接线）",
+                     "7941e250df7ab8f1"),
     # R45 gateway：lower 组新增 lower_native.py 段（native 模块成员表 + import/
     # from-import 降级），并接入 lower_mod/lower_expr/lower_call。
     # R46 pymod：lower 组新增 lower_pymod.py 段（纯 Python stdlib 源模块编译管线：
@@ -234,7 +237,10 @@ POST_SPLIT_EDITS = {
                "（空字面量来源）才可按证据细化（narrow_none_placeholder）",
                "R61 T-COV B15 fix2: 写入种类按 coerce 后 vreg 类型（int→float 例外）；"
                "dict 洞按解包源排除 + 裸 list 注解空字面量全局也计入洞",
-               "f81308c7faf63a38"),
+               "f81308c7faf63a38；R62 T-COV B12/B17: 调用点实参绑定（关键字/默认值"
+               "/*args/**kwargs/Starred 展开）+ sorted(key=)/list.sort(key=) 键表 +"
+               " ABI 形参元信息（abi_param_names/types/meta/fn_fty）",
+               "75662b6de5eba1ac"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -333,7 +339,10 @@ POST_SPLIT_EDITS = {
              "R61 T-COV B15: pa_list_prep / pa_bytes_at / pa_bytes_slice / pa_any_setindex rt 注册",
              "R61 T-COV B15 fix: index.set 的 pa_list_set 第 4 实参改用"
              "**新值**静态写入种类（idx_store_val_kind；此前误用容器元素种类）",
-             "ab99e077fd0692c9"),
+             "ab99e077fd0692c9；R62 T-COV B12：func 行/形参列表闭合括号按嵌套深度配对"
+             "（函数值形参类型 func(int, int) -> int 自带括号）+ pa_list_sorted_by/"
+             "pa_list_sort_by_inplace 普通 ABI 注册",
+             "682fa79bf6de29e3"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

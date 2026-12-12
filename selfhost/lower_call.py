@@ -1073,14 +1073,21 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if len(args8) != 1:
             unsup("sorted argument count")
         st8: str = sorted_input_ty(m, env, args8[0])
-        kind8: int = sorted_kind_ty(st8)
-        if kind8 < 0:
-            unsup("sorted on " + st8)
         rev8: int = 0
+        keyn8: Node = Node()
+        hask8: int = 0
         ig8: int = 0
         while ig8 < len(n.groups):
             gl: str = n.groups[ig8].label
             if gl[0:8] == "keyword " and gl != "args:":
+                if gl == "keyword key:":
+                    kws8: list[Node] = n.groups[ig8].kids
+                    if len(kws8) != 1:
+                        unsup("sorted key shape")
+                    keyn8 = kws8[0]
+                    hask8 = 1
+                    ig8 += 1
+                    continue
                 if gl != "keyword reverse:":
                     unsup("sorted keyword")
                 kv: list[Node] = n.groups[ig8].kids
@@ -1095,12 +1102,53 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                     unsup("sorted reverse value")
             ig8 += 1
         sv8: int = sorted_input_val(m, f, env, args8[0])
+        if hask8 == 1:
+            # R62 T-COV B17：sorted(key=) —— 先按 key 建键表，再 pa_list_sorted_by。
+            et8: str = sk_seq_elem_ty(st8)
+            if et8 == "":
+                unsup("sorted on " + st8)
+            out8: str = st8
+            if ty_is_list_ty(st8) == 0:
+                out8 = "list[" + et8 + "]"
+            kinfo8: list[str] = ["unknown", "unknown", "-1", "0"]
+            sk_key_info(m, env, keyn8, et8, kinfo8)
+            sop8: int = -1
+            if kinfo8[2] != "-1":
+                sop8 = int(kinfo8[2])
+            keys8: int = sk_build_keys(m, f, env, sv8, et8, keyn8, kinfo8[0],
+                                       kinfo8[1], sop8, int(kinfo8[3]))
+            kdv8: int = e_const_int(m, f, seq_sort_kind(kinfo8[0]))
+            dcs8: int = e_const_str(m, f, intern_str(m, seq_sort_desc(kinfo8[0])))
+            r8k: int = e_call_rt(m, f, "pa_list_sorted_by", out8,
+                                 [sv8, keys8, kdv8, dcs8])
+            rc_temp_push_borrowed(m, f, r8k)
+            if rev8 == 1:
+                e_call_rt_void(m, f, "pa_list_reverse", [r8k])
+            return r8k
+        kind8: int = 0
+        keytxt8: str = ""
+        out8b: str = st8
+        if ty_is_list_ty(st8) == 1:
+            kind8 = sorted_kind_ty(st8)
+            keytxt8 = sorted_key_text(st8)
+        elif ty_is_tuple_ty(st8) == 1:
+            # R62 T-COV B17：sorted(tuple) —— stage0 seq_as_list 直接把 tuple
+            # 交给 pa_sorted_list（运行期 tuple/list 同表示），结果 list[元素]。
+            et8t: str = sk_seq_elem_ty(st8)
+            if et8t == "":
+                unsup("sorted on " + st8)
+            kind8 = seq_sort_kind(et8t)
+            keytxt8 = seq_sort_desc(et8t)
+            out8b = "list[" + et8t + "]"
+        else:
+            unsup("sorted on " + st8)
+        if kind8 < 0:
+            unsup("sorted on " + st8)
         # stage0 的 pa_sorted_list 第 2 实参 = 元素 kind（见 sorted_kind_ty）；
         # reverse=True 是排序后再发 pa_list_reverse（见 backend 的 sorted 调用序列）。
         kindv8: int = e_const_int(m, f, kind8)
-        keytxt8: str = sorted_key_text(st8)
         key8: int = e_const_str(m, f, intern_str(m, keytxt8))
-        r8: int = e_call_rt(m, f, "pa_sorted_list", st8, [sv8, kindv8, key8])
+        r8: int = e_call_rt(m, f, "pa_sorted_list", out8b, [sv8, kindv8, key8])
         rc_temp_push_borrowed(m, f, r8)
         if rev8 == 1:
             e_call_rt_void(m, f, "pa_list_reverse", [r8])
@@ -1116,26 +1164,7 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 unsup("call of non-function value " + cnm)
             wantf: list[str] = fparts2[0:len(fparts2) - 1]
             retf: str = fparts2[len(fparts2) - 1]
-            argsf: list[Node] = maybe_grp(n, "args:")
-            if len(argsf) != len(wantf):
-                unsup("call argument count mismatch: " + cnm)
-            caleef: int = gen_expr(m, f, env, fn0)
-            avf: list[int] = []
-            i5f: int = 0
-            while i5f < len(argsf):
-                atf: str = expr_type(m, env, argsf[i5f])
-                avv: int = gen_expr(m, f, env, argsf[i5f])
-                avv = coerce(m, f, avv, atf, wantf[i5f])
-                avf.append(avv)
-                i5f += 1
-            rvf: int = e_call_ind(m, f, caleef, retf, avf)
-            if is_heap(retf):
-                rc_temp_push(m, f, rvf)
-            elif retf == "unknown":
-                # stage0 def_heap 的 user_call 分支：unknown 返回值可能是堆盒，
-                # 调用方所有的那份引用走保守 RcTempUnknown（整数安全）。
-                rc_temp_push_unknown(m, f, rvf)
-            return rvf
+            return gen_indirect_value_call(m, f, env, n, fn0, cnm, wantf, retf)
         # R59 T-COV cov-unk：未知签名的函数值（形参退化成 unknown 的回调/
         # 装饰器链）→ 动态调用（stage0 lower_call 的 !info 通用路径）。
         if name_val_ty(m, env, cnm) == "unknown":
@@ -1144,51 +1173,7 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     ind_res: int = try_indirect_call(m, f, env, n, fn0, cnm, fi)
     if ind_res != -2:
         return ind_res
-    args: list[Node] = maybe_grp(n, "args:")
-    want: list[str] = m.fn_params[fi - 1]
-    if len(args) != len(want):
-        unsup("call argument count mismatch: " + cnm)
-    callee: int = gen_expr(m, f, env, fn0)
-    argvs: list[int] = []
-    atys: list[str] = []
-    i: int = 0
-    while i < len(args):
-        # R39：空 list 字面量实参按形参类型定型（stage0 typed_literal 口径）。
-        expw3: str = m.expect
-        m.expect = want[i]
-        if want[i] == "big":
-            atys.append("big")
-            argvs.append(gen_big_value(m, f, env, args[i]))
-        else:
-            atys.append(expr_type(m, env, args[i]))
-            argvs.append(gen_expr(m, f, env, args[i]))
-        m.expect = expw3
-        i += 1
-    # stage0：实参全部求值后再按位置 coerce 到形参类型（-O0 指令序）。
-    i = 0
-    while i < len(args):
-        argvs[i] = coerce(m, f, argvs[i], atys[i], want[i])
-        i += 1
-    rtyv: str = m.fn_call_rets[fi - 1]
-    # stage0 的 devirt pass（opt/devirt.cpp）只把「实参 ABI 类型与形参逐个相同」
-    # 的 Call 改成 CallDirect；bool→int、Sub→Base、list[unknown]→list[T] 这类
-    # 无指令 coerce 会保留间接调用形态（IR 逐字节判据要求同形）。
-    abi_same: int = 1
-    i = 0
-    while i < len(args):
-        ft: str = atys[i]
-        tt: str = want[i]
-        if ft != tt:
-            if not (ft == IR_INT and tt == IR_FLOAT):
-                abi_same = 0
-        i += 1
-    res: int = 0
-    if abi_same == 1 and f.is_coro == 0 and rtyv == m.fn_rets[fi - 1]:
-        res = e_call_direct(m, f, m.fn_expected[fi - 1] + m.fn_async[fi - 1], rtyv, argvs)
-    else:
-        res = e_call_ind(m, f, callee, rtyv, argvs)
-    if is_heap(rtyv):
-        # 调用的堆返回值带一份临时栈引用（语句边界 cleanup 兜底）。
-        rc_temp_push(m, f, res)
-    elif rtyv == "unknown":
-        # R59 T-COV cov-unk：unknown 返回的用户调用同样按 def_heap 的 user_call
+    # R62 T-COV B12/B13：完整实参绑定（关键字/默认值/*args/**kwargs 打包；
+    # 实现见 lower_call2.gen_call_bind，与 stage0 src/lower/call.cpp 同口径）。
+    return gen_call_bind(m, f, env, n, fn0, fi, cnm)
+

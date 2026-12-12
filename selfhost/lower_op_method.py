@@ -284,8 +284,10 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
         lab: str = n.groups[ig].label
         if lab[0:8] == "keyword " and lab != "args:":
             # R60 cov-set：dict.update(**kwargs) 是唯一接受关键字的 set/dict 方法；
-            # R61 T-COV B14：list.sort(reverse=) 接受字面量 reverse 关键字。
-            if attr == "sort" and ty_is_list_ty(rty) == 1 and lab == "keyword reverse:":
+            # R61 T-COV B14：list.sort(reverse=) 接受字面量 reverse 关键字；
+            # R62 T-COV B17：list.sort(key=) 的键表机制（sk_build_keys）。
+            if (attr == "sort" and ty_is_list_ty(rty) == 1 and
+                    (lab == "keyword reverse:" or lab == "keyword key:")):
                 pass
             elif attr != "update" or ty_is_dict_ty(rty) == 0:
                 unsup("method keyword argument")
@@ -711,17 +713,27 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
             return e_const_none(m, f)
         if attr == "sort" and seq_is_list == 1:
             # stage0：pa_list_sort(recv, kind, desc)；reverse= 只接受字面量
-            # True/False（排完再 pa_list_reverse）；key= 仍 fail-closed。
+            # True/False（排完再 pa_list_reverse）；key= 走键表 + by_inplace。
             m_arity(attr, args, 0, 0)
             recvsort: int = gen_expr(m, f, env, fn0.kids[0])
             revs: int = 0
+            keysort: Node = Node()
+            hask: int = 0
             igs: int = 0
             while igs < len(n.groups):
                 labs: str = n.groups[igs].label
                 if labs[0:8] == "keyword " and labs != "args:":
                     kns: str = labs[8:len(labs) - 1]
+                    if kns == "key":
+                        kws: list[Node] = n.groups[igs].kids
+                        if len(kws) != 1:
+                            unsup("list.sort key shape")
+                        keysort = kws[0]
+                        hask = 1
+                        igs += 1
+                        continue
                     if kns != "reverse":
-                        unsup("list.sort key= 未建模")
+                        unsup("list.sort keyword " + kns)
                     kvs: list[Node] = n.groups[igs].kids
                     if len(kvs) != 1:
                         unsup("list.sort reverse shape")
@@ -732,6 +744,25 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
                     else:
                         unsup("list.sort(reverse=) requires a literal True/False")
                 igs += 1
+            if hask == 1:
+                # R62 T-COV B17：list.sort(key=) —— 键表 + pa_list_sort_by_inplace。
+                ets: str = list_inner_ty(rty)
+                if ets == "":
+                    unsup("list.sort on " + rty)
+                kinf: list[str] = ["unknown", "unknown", "-1", "0"]
+                sk_key_info(m, env, keysort, ets, kinf)
+                sopk: int = -1
+                if kinf[2] != "-1":
+                    sopk = int(kinf[2])
+                keysv: int = sk_build_keys(m, f, env, recvsort, ets, keysort, kinf[0],
+                                           kinf[1], sopk, int(kinf[3]))
+                kdsk: int = e_const_int(m, f, seq_sort_kind(kinf[0]))
+                dcsk: int = e_const_str(m, f, intern_str(m, seq_sort_desc(kinf[0])))
+                e_call_rt_void(m, f, "pa_list_sort_by_inplace",
+                               [recvsort, keysv, kdsk, dcsk])
+                if revs == 1:
+                    e_call_rt_void(m, f, "pa_list_reverse", [recvsort])
+                return e_const_none(m, f)
             kds: int = e_const_int(m, f, seq_sort_kind(seq_et))
             dcs: int = e_const_str(m, f, intern_str(m, seq_sort_desc(seq_et)))
             e_call_rt_void(m, f, "pa_list_sort", [recvsort, kds, dcs])

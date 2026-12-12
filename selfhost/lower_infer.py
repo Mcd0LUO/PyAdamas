@@ -154,7 +154,7 @@ def inf_collect_locals(m: IrMod, env: Env, stmts: list[Node]) -> None:
                 if rf == "":
                     okf = 0
                 if okf == 1:
-                    env.set(nmf, ty_func(pf, rf))
+                    env.set(nmf, fn_fty(m, ff))
         elif k == "FOR":
             tg3: list[Node] = maybe_grp(st, "target:")
             ig: list[Node] = maybe_grp(st, "iter:")
@@ -292,7 +292,7 @@ def inf_globals_narrow(m: IrMod, body: list[Node], gty: Env) -> None:
             fi: int = fn_find(m, nm)
             if fi > 0 and gfind(m, nm) < 0:
                 m.globals_n.append(nm)
-                m.globals_t.append(ty_func(m.fn_params[fi - 1], m.fn_rets[fi - 1]))
+                m.globals_t.append(fn_fty(m, fi))
         elif st.kind == "CLASSDEF":
             nm2: str = head_args(st.head)
             if gfind(m, nm2) < 0:
@@ -480,7 +480,7 @@ def infer_params_scope(m: IrMod, parent_env: Env, stmts: list[Node]) -> None:
             fi2: int = fn_find(m, nm2)
             if fi2 > 0:
                 cenv: Env = inf_env_copy(env)
-                pn: list[str] = arg_pos_params(st)
+                pn: list[str] = abi_param_names(st)
                 pt: list[str] = m.fn_params[fi2 - 1]
                 k: int = 0
                 while k < len(pn) and k < len(pt):
@@ -560,7 +560,7 @@ def infer_returns_mod(m: IrMod, gty: Env) -> int:
         if m.fn_rets[fi] == "":
             node: Node = m.fn_nodes[fi]
             env: Env = inf_env_copy(gty)
-            pn: list[str] = arg_pos_params(node)
+            pn: list[str] = abi_param_names(node)
             pt: list[str] = m.fn_params[fi]
             k: int = 0
             while k < len(pn) and k < len(pt):
@@ -814,7 +814,7 @@ def infer_validate(m: IrMod) -> None:
     while fi < len(m.fn_nodes):
         node: Node = m.fn_nodes[fi]
         nm: str = m.fn_names[fi]
-        pn: list[str] = arg_pos_params(node)
+        pn: list[str] = abi_param_names(node)
         pt: list[str] = m.fn_params[fi]
         k: int = 0
         while k < len(pn) and k < len(pt):

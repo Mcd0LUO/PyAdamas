@@ -903,7 +903,7 @@ def imp_hole_scan_stmts(stmts: list[Node], pn: list[str], pt: list[str],
         i += 1
 
 
-def imp_infer_holes(body: list[Node], ext: list[str]) -> None:
+def imp_infer_holes(m: IrMod, body: list[Node], ext: list[str]) -> None:
     # 空 list 隐式字段的类型洞回填：扫全模块使用点，单态证据唯一才回填。
     hci: list[int] = []
     hfi: list[int] = []
@@ -953,9 +953,11 @@ def imp_infer_holes(body: list[Node], ext: list[str]) -> None:
         if st.kind == "FUNCDEF":
             ns2 = []
             ts2 = []
-            imp_hole_scan_stmts(grp(st, "body:"), arg_pos_params(st),
-                                arg_pos_types(st), ns2, ts2, hci, hfi,
-                                cand, multi, 0)
+            fim: int = fn_find(m, head_args(st.head))
+            if fim > 0:
+                imp_hole_scan_stmts(grp(st, "body:"), abi_param_names(st),
+                                    m.fn_params[fim - 1], ns2, ts2, hci, hfi,
+                                    cand, multi, 0)
         i += 1
     ns3: list[str] = []
     ts3: list[str] = []
