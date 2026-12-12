@@ -347,7 +347,13 @@ def gen_inst(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         if o2_try_guarded_vcall(st, m, f, ins) == 0:
             gen_vcall(st, f, ins, 0, -1)
     elif ins.op == "call.rt":
-        gen_call_rt(st, m, f, ins)
+        # R63 M4 append：-O2 的 list.append 内联快路径（stage0 call_inst.cpp 的
+        # ListAppend → backend/inline_containers.cpp gen_append_inline）；-O0 保持
+        # 通用 pa_list_append 调用路径。
+        if opt2_on() == 1 and ins.rt == "pa_list_append" and len(ins.uses) == 3:
+            gen_append_o2(st, f, ins)
+        else:
+            gen_call_rt(st, m, f, ins)
     elif ins.op == "list.new":
         gen_list_new(st, f, ins)
     elif ins.op == "tuple.new":

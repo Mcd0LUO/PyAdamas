@@ -33,6 +33,9 @@ GROUPS = collections.OrderedDict([
              "asm_o2_devirt.py",
              # R62 M4 下标子轨：-O2 checked 下标 get/set + str 下标内联快路径
              "asm_o2_idx.py",
+             # R63 M4 append 子轨：-O2 list.append 内联快路径（stage0 backend/inline_containers.cpp
+             # gen_append_inline 的 ListAppend 分支；被 asm_emit 的 gen_call_rt 分派调用）。
+             "asm_o2_append.py",
              # R62 M4 layout：块发射顺序重排（stage0 backend/layout.cpp 逐位复刻；
              # emit_func 运行时调用；依赖 asm_o2 的 ASM_OPT2 与 asm_emit 的 block_terminated）。
              "asm_o2_layout.py",
