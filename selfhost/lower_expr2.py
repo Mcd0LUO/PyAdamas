@@ -1,0 +1,106 @@
+# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
+# 本文件：lower_expr2.py —— R55 cover2：lower_expr.py 尾段按原行序切出（类继承/异常类接入后
+# lower_expr.py 超 1200 行硬限；纯文本切片，无逻辑改动）。
+# 顺序契约：lower_expr.py → lower_expr2.py → lower_op.py → lower_call.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
+# ── R43-SPLIT-HEADER 结束 ──
+                ot0: str = expr_type(m, env, n.kids[0])
+                if ot0 == "big":
+                    vb: int = gen_expr(m, f, env, n.kids[0])
+                    rb: int = e_call_rt(m, f, "pa_big_neg", "big", [vb])
+                    rc_temp_push(m, f, rb)
+                    return rb
+                v: int = gen_expr(m, f, env, n.kids[0])
+                if ot0 == IR_FLOAT:
+                    return e_un_neg(m, f, v, IR_FLOAT)
+                return e_un_neg(m, f, v, IR_INT)
+            if op == "~":
+                ot2: str = expr_type(m, env, n.kids[0])
+                if ot2 == "big":
+                    v2b: int = gen_expr(m, f, env, n.kids[0])
+                    r2b: int = e_call_rt(m, f, "pa_big_not", "big", [v2b])
+                    rc_temp_push(m, f, r2b)
+                    return r2b
+                v2: int = gen_expr(m, f, env, n.kids[0])
+                if ot2 != IR_INT and ot2 != IR_BOOL:
+                    unsup("unary ~ on non-int")
+                return e_un_bitnot(m, f, v2)
+            if op == "not":
+                ot3: str = expr_type(m, env, n.kids[0])
+                v3: int = gen_expr(m, f, env, n.kids[0])
+                if ot3 == "big":
+                    # stage0 truth_bool(big) → pa_big_truth 再接 un.not。
+                    return e_un_not(m, f, truth_val(m, f, env, v3, ot3))
+                if ot3 != IR_INT and ot3 != IR_BOOL:
+                    unsup("unary not on " + ot3)
+                return e_un_not(m, f, v3)
+            unsup("unary op " + op)
+        if h[0:7] == "BoolOp(":
+            return gen_boolop(m, f, env, n)
+        unsup("expr bin " + h)
+    if k == "CMP":
+        return gen_compare(m, f, env, n)
+    if k == "CALL":
+        return gen_call(m, f, env, n)
+    if k == "SEQ" and n.head == "List":
+        et: str = list_elem_ty(m, env, n)
+        if len(n.kids) == 0 and m.expect[0:5] == "list[":
+            et = m.expect[5:len(m.expect) - 1]
+        vals: list[int] = []
+        fresh_vals: list[int] = []
+        i4: int = 0
+        while i4 < len(n.kids):
+            ety4: str = expr_type(m, env, n.kids[i4])
+            ev: int = gen_expr(m, f, env, n.kids[i4])
+            ev = coerce(m, f, ev, ety4, et)
+            if is_heap(et):
+                # stage0 lower_list_like：fresh 元素先记下，容器构造完再 take
+                # （直接 rc_temp_take，不调整 rc_pushes —— 语句水位保留）。
+                if fresh_take(f, ev) == 1:
+                    fresh_vals.append(ev)
+                else:
+                    rc_inc(m, f, ev)
+            vals.append(ev)
+            i4 += 1
+        v: int = e_list_new(m, f, vals, "list[" + et + "]")
+        rc_temp_push(m, f, v)
+        i4 = 0
+        while i4 < len(fresh_vals):
+            rc_temp_take(m, f, fresh_vals[i4])
+            i4 += 1
+        return v
+    if k == "SEQ" and n.head == "Tuple":
+        # R37：tuple 字面量（元素先逐个求值；堆元素 retain，整体进临时栈）。
+        if len(n.kids) == 0:
+            unsup("empty tuple literal")
+        tt: str = expr_type(m, env, n)
+        ets3: list[str] = tuple_elem_tys(tt)
+        tvals: list[int] = []
+        tfresh: list[int] = []
+        i6: int = 0
+        while i6 < len(n.kids):
+            ety6: str = expr_type(m, env, n.kids[i6])
+            ev6: int = gen_expr(m, f, env, n.kids[i6])
+            ev6 = coerce(m, f, ev6, ety6, ets3[i6])
+            if is_heap(ets3[i6]):
+                if fresh_take(f, ev6) == 1:
+                    tfresh.append(ev6)
+                else:
+                    rc_inc(m, f, ev6)
+            tvals.append(ev6)
+            i6 += 1
+        tv: int = e_tuple_new(m, f, tvals, tt)
+        rc_temp_push(m, f, tv)
+        i6 = 0
+        while i6 < len(tfresh):
+            rc_temp_take(m, f, tfresh[i6])
+            i6 += 1
+        return tv
+    if k == "SEQ" and n.head == "JoinedStr":
+        return gen_joined(m, f, env, n)
+    if k == "LABELED" and n.head == "IfExp":
+        return gen_ifexp(m, f, env, n)
+    if k == "LABELED" and n.head == "Dict":
+        return gen_dict_literal(m, f, env, n)
+    unsup("expression kind " + k)
+    return 0

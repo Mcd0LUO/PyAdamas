@@ -734,15 +734,19 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         if n.head == "Break":
             if len(f.loops_end) == 0:
                 unsup("break outside loop")
-            if len(f.ck_kind) > 0:
-                unsup("break crossing exception region")
+            # stage0 stmt.cpp Break：先跑到本循环进入点的 cleanup（含零开销
+            # try 的 eh_leave + finalbody 早退块），再跳循环出口。
+            if len(f.loops_ck) > 0:
+                emit_cleanup_exits(m, f, env,
+                                   f.loops_ck[len(f.loops_ck) - 1])
             e_jump(m, f, f.loops_end[len(f.loops_end) - 1])
             return
         if n.head == "Continue":
             if len(f.loops_cont) == 0:
                 unsup("continue outside loop")
-            if len(f.ck_kind) > 0:
-                unsup("continue crossing exception region")
+            if len(f.loops_ck) > 0:
+                emit_cleanup_exits(m, f, env,
+                                   f.loops_ck[len(f.loops_ck) - 1])
             e_jump(m, f, f.loops_cont[len(f.loops_cont) - 1])
             return
         unsup("statement leaf " + n.head)
@@ -960,7 +964,10 @@ def compile_method(m: IrMod, ci: Cls, j: int, fi: int) -> None:
             f.fn_mark_used = 1
         release_heap_slots(m, f)
         e_return(m, f, -1)
-    if f.fn_mark_used == 1:
+    # stage0 的判据：函数结束时 rc_pushes>0 就保留入口 mark（erase_mark 只在
+    # rc_pushes==0 时删）；提前 raise 的方法没有 fall-through cleanup，但 push
+    # 过的临时值仍需要入口水位 mark。
+    if f.fn_mark_used == 1 or (fn_term(f) == 1 and f.rc_pushes > 0):
         insert_fn_mark(f, entry_line)
 
 
@@ -989,9 +996,9 @@ def compile_ctor(m: IrMod, fmain: IrFn, ci: Cls) -> None:
     while i < len(f.params):
         args.append(e_load_slot(m, f, f.params[i], f.param_ty[i]))
         i += 1
-    mi: int = cls_method_find(ci, "__init__")
+    mi: int = cls_lk_find(ci, "__init__")
     if mi >= 0 and ci.init_slot >= 0:
-        e_vcall(m, f, ci.init_slot, ci.method_rets[mi], args)
+        e_vcall(m, f, ci.init_slot, ci.lk_rets[mi], args)
     rc_temp_take(m, f, obj)
     if f.rc_pushes > 0 and f.fn_mark >= 0:
         rc_cleanup(m, f, f.fn_mark)
@@ -1016,9 +1023,29 @@ def gen_classdef(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     ci: Cls = CLASSES[ci0]
     if ci.ctor_fidx >= 0:
         unsup("duplicate class definition: " + nm)
+    if ci.is_exc == 1:
+        # R55 cover2：平自定义异常类 = 只登记父子名（stage0 class_lower.cpp
+        # 早退分支：无 vtable 实例布局、无类对象、无 ctor 包装）。
+        ns: int = e_const_str(m, f, intern_str(m, ci.name))
+        ps: int = e_const_str(m, f, intern_str(m, ci.exc_parent))
+        e_call_rt_void(m, f, "pa_exc_register", [ns, ps])
+        return
+    # R55 cover2：单继承——vtable 先继承基类（基类 classdef 已先降级完），
+    # 继承来的 __init__ 直接调用目标 = 声明类的实现。
+    if ci.base_cid >= 0:
+        b: Cls = CLASSES[ci.base_cid]
+        jb: int = 0
+        while jb < len(b.vtable):
+            ci.vtable[jb] = b.vtable[jb]
+            jb += 1
+    mi0: int = cls_lk_find(ci, "__init__")
+    if mi0 >= 0:
+        oi0: int = ci.lk_owner[mi0]
+        if oi0 != ci.cid:
+            ci.init_fidx = CLASSES[oi0].method_fidx[ci.lk_own[mi0]]
     # 1) 方法体（声明序编译；vtable 槽在编译时填充 → 决定后续 devirt 形态）。
     j: int = 0
-    while j < len(ci.methods):
+    while j < ci.own_n:
         fi: int = len(m.funcs)
         compile_method(m, ci, j, fi)
         ci.method_fidx[j] = fi
@@ -1163,13 +1190,3 @@ def scan_globals(stmts: list[Node], out: list[str], hout: list[str]) -> None:
             # 在语句顺序处 fail-closed（保持首错口径）。
             labs: list[str] = st.labels
             j: int = 0
-            while j < len(labs):
-                # R49：native 成员表优先；纯 Python 模块 from-import 绑定按
-                # 模块接口类型占全局槽（stage0 hoist_globals 同口径）。
-                gty_f: str = mod_glob_ty(labs[j])
-                if gty_f == "":
-                    gty_f = pymod_from_ty(labs[j])
-                if gty_f != "":
-                    scan_add_str(out, labs[j])
-                j += 1
-        i += 1

@@ -3,6 +3,16 @@
 # 顺序契约：lower_stmt.py → lower_mod.py → lower_mod2.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+            while j < len(labs):
+                # R49：native 成员表优先；纯 Python 模块 from-import 绑定按
+                # 模块接口类型占全局槽（stage0 hoist_globals 同口径）。
+                gty_f: str = mod_glob_ty(labs[j])
+                if gty_f == "":
+                    gty_f = pymod_from_ty(labs[j])
+                if gty_f != "":
+                    scan_add_str(out, labs[j])
+                j += 1
+        i += 1
 def find_module_ann(stmts: list[Node], name: str) -> Node:
     i: int = 0
     while i < len(stmts):
@@ -367,6 +377,13 @@ def lower_module_ir(mod: Node, srcpath: str) -> str:
     i = 0
     while i < len(m.funcs):
         HANDLER_POOL.append(m.funcs[i].has_handlers)
+        i += 1
+    # R55 cover2：零开销 finally 早退的 fin.early 块挪到函数末尾并重编块下标。
+    # 注意：stage0 只在 compile_function_body 里重排，入口 __pa_main **不重排**
+    # （lower.cpp run() 没有 relocate 调用）→ 模块级 try/finally 的块留在原位。
+    i = 1
+    while i < len(m.funcs):
+        ir_relocate_early_fin(m.funcs[i])
         i += 1
     return dump_ir(m)
 

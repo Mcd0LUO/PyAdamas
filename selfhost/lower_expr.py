@@ -1,6 +1,6 @@
 # ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_expr.py —— selfhost/lower_expr.py 第 1/3 段（原行 1-976，按原行序纯文本切片，无逻辑改动）。
-# 顺序契约：lower_expr.py → lower_op.py → lower_call.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
+# 本文件：lower_expr.py —— selfhost/lower_expr.py 第 1/2 段（按原行序纯文本切片，无逻辑改动）。
+# 顺序契约：lower_expr.py → lower_expr2.py → lower_op.py → lower_call.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
 # ── R41 G21：@dataclass 编译期展开（canonical 输入是裸 AST，无 desugar 遍）──────
@@ -158,7 +158,29 @@ def prescan_classes(body: list[Node]) -> None:
             continue
         ci: Cls = Cls(len(CLASSES), head_args(st.head))
         if len(st.kids) > 0:
-            unsup("class inheritance")
+            # R55 cover2：单继承 + 自定义异常类（多继承仍未建模，fail-closed）。
+            if len(st.kids) > 1:
+                unsup("multiple inheritance")
+            bn0: Node = st.kids[0]
+            if bn0.kind != "LEAF" or bn0.head[0:5] != "Name(":
+                unsup("class base expression")
+            bnm: str = head_args(bn0.head)
+            bidx: int = cls_find(bnm)
+            if bidx >= 0:
+                bci: Cls = CLASSES[bidx]
+                if bci.is_exc == 1:
+                    if bci.rich == 1:
+                        unsup("rich exception base " + bnm)
+                    ci.is_exc = 1
+                    ci.exc_parent = bci.name
+                else:
+                    ci.base_cid = bidx
+                    ci.base_name = bnm
+            elif is_exc_name(bnm) == 1:
+                ci.is_exc = 1
+                ci.exc_parent = bnm
+            else:
+                unsup("class base " + bnm + " is not a supported class")
         if len(st.dec_exprs) > 0:
             unsup("class decorator")
         bs: list[Node] = grp(st, "body:")
@@ -221,23 +243,121 @@ def prescan_classes(body: list[Node]) -> None:
             else:
                 unsup("class body statement")
             j += 1
-        if cls_node_used_list(body, ci.name) == 0:
+        ci.own_n = len(ci.methods)
+        if ci.is_exc == 1 and (len(ci.fields) > 0 or len(ci.methods) > 0):
+            unsup("rich exception class " + ci.name)
+        if (cls_node_used_list(body, ci.name) == 0 and
+                cls_used_as_base(body, ci.name) == 0):
             unsup("class " + ci.name + " is never constructed (need_class_obj 未建模)")
         CLASSES.append(ci)
         i += 1
     # R38 G21：隐式字段补齐（显式字段/方法签名已就绪，按 stage0 定型序布局）。
+    # R55 cover2：单继承先把基类显式字段前缀拼进来（隐式字段扫描要看得到继承
+    # 字段，否则子类方法里写 self.<基类字段> 会被当成新隐式字段）。
     ext: list[str] = []
     imp_collect_ext(body, ext)
     i = 0
     while i < len(CLASSES):
-        imp_scan_class(CLASSES[i], ext)
+        ci = CLASSES[i]
+        ci.own_field_n = len(ci.fields)
+        if ci.base_cid >= 0:
+            bcl: Cls = CLASSES[ci.base_cid]
+            ci.pre_field_n = len(bcl.fields) + len(bcl.imp_names)
+            nf: list[str] = []
+            nft: list[str] = []
+            k: int = 0
+            while k < len(bcl.fields):
+                nf.append(bcl.fields[k])
+                nft.append(bcl.field_tys[k])
+                k += 1
+            # 基类的隐式字段在这一轮还没发到 fields 里（imp_layout 在 infer_holes
+            # 之后）；先把名字拼进子类，让子类方法里写 self.<继承隐式字段> 不被
+            # 误判成新字段。布局定稿时会整体换成基类定稿布局。
+            k = 0
+            while k < len(bcl.imp_names):
+                nf.append(bcl.imp_names[k])
+                nft.append(bcl.imp_tys[k])
+                k += 1
+            k = 0
+            while k < len(ci.fields):
+                nf.append(ci.fields[k])
+                nft.append(ci.field_tys[k])
+                k += 1
+            ci.fields = nf
+            ci.field_tys = nft
+        imp_scan_class(ci, ext)
         i += 1
     # R39 G21：空 list 隐式字段的类型洞使用点回填（单态；多态/无证据 fail-closed），
     # 回填完成后再按 stage0 定型序定稿布局。
     imp_infer_holes(body, ext)
     i = 0
     while i < len(CLASSES):
-        imp_layout_class(CLASSES[i])
+        ci = CLASSES[i]
+        imp_layout_class(ci)
+        if ci.base_cid >= 0:
+            # 基类已定稿（定稿序 = 类定义序）：完整基类布局（显式+隐式）作前缀，
+            # 接本类「显式字段 + 隐式字段」（剥掉扫描期拼的显式前缀）。
+            bcl2: Cls = CLASSES[ci.base_cid]
+            nf: list[str] = []
+            nft: list[str] = []
+            k: int = 0
+            while k < len(bcl2.fields):
+                nf.append(bcl2.fields[k])
+                nft.append(bcl2.field_tys[k])
+                k += 1
+            k = ci.pre_field_n
+            while k < len(ci.fields):
+                nf.append(ci.fields[k])
+                nft.append(ci.field_tys[k])
+                k += 1
+            ci.fields = nf
+            ci.field_tys = nft
+        ci.own_fields = []
+        ci.own_field_tys = []
+        k = ci.pre_field_n
+        while k < len(ci.fields):
+            ci.own_fields.append(ci.fields[k])
+            ci.own_field_tys.append(ci.field_tys[k])
+            k += 1
+        i += 1
+    # R55 cover2：继承方法查找表（基类已展开）、继承 __init__ 的形参签名、
+    # sealed 类集合（本模块没有任何子类的类）。
+    i = 0
+    while i < len(CLASSES):
+        cls_build_lk(CLASSES[i])
+        i += 1
+    i = 0
+    while i < len(CLASSES):
+        ci = CLASSES[i]
+        mi0: int = cls_lk_find(ci, "__init__")
+        if mi0 >= 0:
+            ci.init_slot = ci.lk_slots[mi0]
+            ci.init_pnames = []
+            ci.init_ptys = []
+            pn0: list[str] = ci.lk_pnames[mi0]
+            pt0: list[str] = ci.lk_ptys[mi0]
+            k = 1
+            while k < len(pt0):
+                ci.init_pnames.append(pn0[k])
+                ci.init_ptys.append(pt0[k])
+                k += 1
+        i += 1
+    i = 0
+    while i < len(CLASSES):
+        if CLASSES[i].is_exc == 0:
+            SEALED_CIDS.append(CLASSES[i].cid)
+        i += 1
+    i = 0
+    while i < len(CLASSES):
+        k = CLASSES[i].base_cid
+        while k >= 0:
+            j = 0
+            while j < len(SEALED_CIDS):
+                if SEALED_CIDS[j] == k:
+                    SEALED_CIDS.pop(j)
+                    break
+                j += 1
+            k = CLASSES[k].base_cid
         i += 1
     # 第三遍：vtable 尺寸 = 模块内方法名（首现）总数；空槽 -1。
     i = 0
@@ -451,6 +571,12 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             # bool 是 int 的子类型：stage0 的 bin.add 直接吃 bool vreg。
             return arith_ty(lt, rt, op)
         if h == "Subscript":
+            if (len(n.kids) >= 1 and n.kids[0].kind == "SEQ" and
+                    n.kids[0].head == "List" and len(n.kids[0].kids) == 0):
+                # R55 cover2：stage0 的空 list 字面量是元素洞 list[unknown]
+                # （无绑定/无预期类型时没有使用点可回填）；unknown 元素下标
+                # 值面未建模 → fail-closed，不发猜类型的 IR。
+                unsup("subscript of empty list literal (element hole)")
             bt: str = expr_type(m, env, n.kids[0])
             if is_slice_node(n.kids[1]) == 1:
                 # str 切片返回 str；list 切片返回同类型 list（stage0 对
@@ -652,10 +778,10 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 return "bytes"
             ci0: int = cls_find(bty0)
             if ci0 >= 0:
-                mi0: int = cls_method_find(CLASSES[ci0], attr0)
+                mi0: int = cls_lk_find(CLASSES[ci0], attr0)
                 if mi0 < 0:
                     unsup("class method ." + attr0)
-                return CLASSES[ci0].method_rets[mi0]
+                return CLASSES[ci0].lk_rets[mi0]
             pci0: int = pymodcls_by_ty(bty0)
             if pci0 >= 0:
                 prt: str = pymodcls_method_ret(pci0, attr0)
@@ -1069,103 +1195,3 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if h[0:8] == "UnaryOp(":
             op: str = head_args(h)
             if op == "-":
-                ot0: str = expr_type(m, env, n.kids[0])
-                if ot0 == "big":
-                    vb: int = gen_expr(m, f, env, n.kids[0])
-                    rb: int = e_call_rt(m, f, "pa_big_neg", "big", [vb])
-                    rc_temp_push(m, f, rb)
-                    return rb
-                v: int = gen_expr(m, f, env, n.kids[0])
-                if ot0 == IR_FLOAT:
-                    return e_un_neg(m, f, v, IR_FLOAT)
-                return e_un_neg(m, f, v, IR_INT)
-            if op == "~":
-                ot2: str = expr_type(m, env, n.kids[0])
-                if ot2 == "big":
-                    v2b: int = gen_expr(m, f, env, n.kids[0])
-                    r2b: int = e_call_rt(m, f, "pa_big_not", "big", [v2b])
-                    rc_temp_push(m, f, r2b)
-                    return r2b
-                v2: int = gen_expr(m, f, env, n.kids[0])
-                if ot2 != IR_INT and ot2 != IR_BOOL:
-                    unsup("unary ~ on non-int")
-                return e_un_bitnot(m, f, v2)
-            if op == "not":
-                ot3: str = expr_type(m, env, n.kids[0])
-                v3: int = gen_expr(m, f, env, n.kids[0])
-                if ot3 == "big":
-                    # stage0 truth_bool(big) → pa_big_truth 再接 un.not。
-                    return e_un_not(m, f, truth_val(m, f, env, v3, ot3))
-                if ot3 != IR_INT and ot3 != IR_BOOL:
-                    unsup("unary not on " + ot3)
-                return e_un_not(m, f, v3)
-            unsup("unary op " + op)
-        if h[0:7] == "BoolOp(":
-            return gen_boolop(m, f, env, n)
-        unsup("expr bin " + h)
-    if k == "CMP":
-        return gen_compare(m, f, env, n)
-    if k == "CALL":
-        return gen_call(m, f, env, n)
-    if k == "SEQ" and n.head == "List":
-        et: str = list_elem_ty(m, env, n)
-        if len(n.kids) == 0 and m.expect[0:5] == "list[":
-            et = m.expect[5:len(m.expect) - 1]
-        vals: list[int] = []
-        fresh_vals: list[int] = []
-        i4: int = 0
-        while i4 < len(n.kids):
-            ety4: str = expr_type(m, env, n.kids[i4])
-            ev: int = gen_expr(m, f, env, n.kids[i4])
-            ev = coerce(m, f, ev, ety4, et)
-            if is_heap(et):
-                # stage0 lower_list_like：fresh 元素先记下，容器构造完再 take
-                # （直接 rc_temp_take，不调整 rc_pushes —— 语句水位保留）。
-                if fresh_take(f, ev) == 1:
-                    fresh_vals.append(ev)
-                else:
-                    rc_inc(m, f, ev)
-            vals.append(ev)
-            i4 += 1
-        v: int = e_list_new(m, f, vals, "list[" + et + "]")
-        rc_temp_push(m, f, v)
-        i4 = 0
-        while i4 < len(fresh_vals):
-            rc_temp_take(m, f, fresh_vals[i4])
-            i4 += 1
-        return v
-    if k == "SEQ" and n.head == "Tuple":
-        # R37：tuple 字面量（元素先逐个求值；堆元素 retain，整体进临时栈）。
-        if len(n.kids) == 0:
-            unsup("empty tuple literal")
-        tt: str = expr_type(m, env, n)
-        ets3: list[str] = tuple_elem_tys(tt)
-        tvals: list[int] = []
-        tfresh: list[int] = []
-        i6: int = 0
-        while i6 < len(n.kids):
-            ety6: str = expr_type(m, env, n.kids[i6])
-            ev6: int = gen_expr(m, f, env, n.kids[i6])
-            ev6 = coerce(m, f, ev6, ety6, ets3[i6])
-            if is_heap(ets3[i6]):
-                if fresh_take(f, ev6) == 1:
-                    tfresh.append(ev6)
-                else:
-                    rc_inc(m, f, ev6)
-            tvals.append(ev6)
-            i6 += 1
-        tv: int = e_tuple_new(m, f, tvals, tt)
-        rc_temp_push(m, f, tv)
-        i6 = 0
-        while i6 < len(tfresh):
-            rc_temp_take(m, f, tfresh[i6])
-            i6 += 1
-        return tv
-    if k == "SEQ" and n.head == "JoinedStr":
-        return gen_joined(m, f, env, n)
-    if k == "LABELED" and n.head == "IfExp":
-        return gen_ifexp(m, f, env, n)
-    if k == "LABELED" and n.head == "Dict":
-        return gen_dict_literal(m, f, env, n)
-    unsup("expression kind " + k)
-    return 0

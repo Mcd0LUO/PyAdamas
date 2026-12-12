@@ -208,6 +208,8 @@ GENERIC_RTS: list[str] = ["pa_str_concat", "pa_list_append", "pa_str_method",
                         "pa_print_u64",
                         # R37 G14：list.pop / list.insert（普通 ABI 调用）。
                         "pa_list_del_index", "pa_list_insert",
+                        # R55 cover2：list.clear / dict.clear（普通 ABI 调用）。
+                        "pa_list_set_len", "pa_dict_clear",
                         # R37 G11：dict 数据面（普通 ABI 调用）。
                         "pa_dict_new", "pa_dict_set", "pa_dict_get",
                         "pa_dict_contains", "pa_list_contains_i64",
@@ -233,6 +235,8 @@ GENERIC_RTS: list[str] = ["pa_str_concat", "pa_list_append", "pa_str_method",
                         "pa_big_rshift",
                         # R37 G15（部分）：raise 的异常值构造/抛出是普通 rt 调用。
                         "pa_exc_value_new", "pa_raise_value_from",
+                        # R55 cover2：自定义异常类的父子名登记（普通 ABI）。
+                        "pa_exc_register",
                         # R38 G15：零开销异常（表驱动）的运行时调用全是普通 ABI；
                         # landing pad 的 pa_eh_land 特例在 gen_call_rt 里单独处理。
                         "pa_eh_raise_value_from", "pa_eh_raise", "pa_reraise",

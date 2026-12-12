@@ -297,6 +297,12 @@ def e_call_direct(m: IrMod, f: IrFn, fidx: int, ty: str, args: list[int]) -> int
     return fn_def(m, f, ty, "call.direct f" + str(fidx) + "(" + rt_args(args) + ")")
 
 
+def e_call_ind(m: IrMod, f: IrFn, callee: int, ty: str, args: list[int]) -> int:
+    # stage0 的间接调用（devirt 没改成 CallDirect 时的保留形态）：
+    # `%dst = call %callee(args)`。
+    return fn_def(m, f, ty, "call %" + str(callee) + "(" + rt_args(args) + ")")
+
+
 def e_obj_new(m: IrMod, f: IrFn, ci: Cls) -> int:
     # stage0 def_heap(ObjNew)：新类实例进临时栈并登记 fresh（take 快路径）。
     v: int = fn_def(m, f, ci.name, "obj.new c" + str(ci.cid))

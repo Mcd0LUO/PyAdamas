@@ -781,6 +781,37 @@ def ir_method_name(irname: str, cname: str) -> str:
     return rest[:r]
 
 
+def ir_method_name_opt(irname: str, cname: str) -> str:
+    # R55 cover2：ir_method_name 的非致命版本——函数名不属于 cname 时返回 ""
+    #（继承来的 vtable 槽指向基类实现，不是本类方法）。
+    pre: str = cname + "_"
+    if len(irname) <= len(pre) or irname[0:len(pre)] != pre:
+        return ""
+    rest: str = irname[len(pre):]
+    r: int = rest.rfind("_")
+    if r <= 0 or r + 1 >= len(rest):
+        return ""
+    i: int = r + 1
+    while i < len(rest):
+        c: str = rest[i]
+        if c < "0" or c > "9":
+            return ""
+        i += 1
+    return rest[:r]
+
+
+def ir_name_owned_by_ancestor(irname: str, cid: int) -> int:
+    # 继承 vtable 槽里的实现必须属于某个祖先类（单继承链）。
+    if cid < 0 or cid >= len(CLASSES):
+        return 0
+    k: int = CLASSES[cid].base_cid
+    while k >= 0:
+        if ir_method_name_opt(irname, CLASSES[k].name) != "":
+            return 1
+        k = CLASSES[k].base_cid
+    return 0
+
+
 def ty_norm_asm(t: str) -> str:
     # 去掉注解文本里的空白（dict[str, str] 与 dict[str,str] 同口径）。
     out: str = ""

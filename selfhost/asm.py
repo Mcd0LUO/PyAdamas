@@ -14,7 +14,10 @@ def build_class_meta(m: Module, src: Src) -> None:
             fail("class order mismatch: " + cname + " vs " + src.cls_names[i])
         fields: list[str] = src.cls_fields[i]
         methods: list[str] = src.cls_methods[i]
-        if len(fields) != m.cls_nfields[i]:
+        pre_n: int = 0
+        if i < len(CLASSES):
+            pre_n = CLASSES[i].pre_field_n
+        if len(fields) + pre_n != m.cls_nfields[i]:
             fail("class field count mismatch: " + cname)
         vt: list[int] = m.cls_vtables[i]
         meth_of_slot: list[str] = []
@@ -28,16 +31,40 @@ def build_class_meta(m: Module, src: Src) -> None:
             if vt[k] >= 0:
                 if vt[k] >= len(m.funcs):
                     fail("vtable entry out of range: " + cname)
-                meth_of_slot[k] = ir_method_name(m.funcs[vt[k]].irname, cname)
                 nfilled += 1
+                mn0: str = ir_method_name_opt(m.funcs[vt[k]].irname, cname)
+                if mn0 != "":
+                    meth_of_slot[k] = mn0
             k += 1
-        if nfilled != len(methods):
+        own_filled: int = 0
+        k = 0
+        while k < len(vt):
+            if meth_of_slot[k] != "":
+                own_filled += 1
+            k += 1
+        # 继承槽：vtable 里指向祖先类实现的槽（named 表只列本类方法）。
+        k = 0
+        while k < len(vt):
+            if vt[k] >= 0 and meth_of_slot[k] == "":
+                if ir_name_owned_by_ancestor(m.funcs[vt[k]].irname, i) == 0:
+                    fail("vtable inherited slot not owned by an ancestor: " + cname)
+            k += 1
+        if own_filled != len(methods) or nfilled < own_filled:
             fail("class " + cname + " vtable/method count mismatch (继承未建模)")
+        mro: list[int] = [i]
+        kb: int = -1
+        if i < len(CLASSES):
+            kb = CLASSES[i].base_cid
+        while kb >= 0:
+            mro.append(kb)
+            kb = CLASSES[kb].base_cid
+        m.cls_mro.append(mro)
         own: list[int] = []
         ns_names: list[str] = []
         ns_slots: list[int] = []
         ns_min: list[int] = []
         ns_max: list[int] = []
+        ns_flags: list[int] = []
         mi: int = 0
         while mi < len(methods):
             mn: str = methods[mi]
@@ -50,14 +77,6 @@ def build_class_meta(m: Module, src: Src) -> None:
             if slot < 0:
                 fail("method not in vtable: " + cname + "." + mn)
             f: Func = m.funcs[vt[slot]]
-            fi2: int = 0
-            while fi2 < len(f.params):
-                pt: str = f.params[fi2].ty
-                if find_sub(pt, "float") >= 0 or find_sub(pt, "f32") >= 0 or find_sub(pt, "f64") >= 0:
-                    fail("float method param metadata not modeled: " + cname + "." + mn)
-                fi2 += 1
-            if find_sub(f.ret, "float") >= 0:
-                fail("float method return metadata not modeled: " + cname + "." + mn)
             if len(f.params) < 1:
                 fail("method without self param: " + cname + "." + mn)
             own.append(slot)
@@ -65,6 +84,20 @@ def build_class_meta(m: Module, src: Src) -> None:
             ns_slots.append(slot)
             ns_min.append(len(f.params) - 1)
             ns_max.append(len(f.params) - 1)
+            # R55 cover2：动态调用元信息（stage0 lower.cpp 的 IRNamedMethod）：
+            # bit0 有 float 形参；bit1 float 返回；bit5 形参超过 5 个（不可动态
+            # 调用）。float 形参/返回需要 dyn 入口包装器（解盒/装箱）。
+            fl: int = 0
+            ai: int = 1
+            while ai < len(f.params):
+                if is_fp_ty(f.params[ai].ty) == 1:
+                    fl = fl | 1
+                ai += 1
+            if is_fp_ty(f.ret) == 1:
+                fl = fl | 2
+            if len(f.params) - 1 > 5:
+                fl = fl | 32
+            ns_flags.append(fl)
             mi += 1
         # own_slots 的顺序来自 class_lower.cpp 的 std::map<string, SlotPlan>
         # （按方法名字典序），不是声明序；named_slots 才是声明序。
@@ -106,12 +139,13 @@ def build_class_meta(m: Module, src: Src) -> None:
         m.ns_slots.append(ns_slots)
         m.ns_min.append(ns_min)
         m.ns_max.append(ns_max)
+        m.ns_flags.append(ns_flags)
         nf_names: list[str] = []
         nf_offs: list[int] = []
         fi3: int = 0
         while fi3 < len(fields):
             nf_names.append(fields[fi3])
-            nf_offs.append(8 * (1 + fi3))
+            nf_offs.append(8 * (1 + pre_n + fi3))
             fi3 += 1
         m.nf_names.append(nf_names)
         m.nf_offs.append(nf_offs)
@@ -174,8 +208,12 @@ def emit_class_meta(m: Module, st: EmitState) -> None:
                 emit(st, "\t.quad 0")
             k += 1
         emit(st, ".Lvtmro" + str(i) + ":")
-        emit(st, "\t.quad 1")
-        emit(st, q(".Lvtmeta" + str(i)))
+        mro: list[int] = m.cls_mro[i]
+        emit(st, q(str(len(mro))))
+        k = 0
+        while k < len(mro):
+            emit(st, q(".Lvtmeta" + str(mro[k])))
+            k += 1
         emit(st, ".Lvtown" + str(i) + ":")
         own: list[int] = m.cls_own[i]
         emit(st, q(str(len(own))))
@@ -205,10 +243,14 @@ def emit_class_meta(m: Module, st: EmitState) -> None:
             while k < len(ns):
                 emit(st, q(".Lvtnm" + str(i) + "_" + str(k)))
                 emit(st, q(str(m.ns_slots[i][k])))
-                emit(st, "\t.quad 0")
+                nmf: int = m.ns_flags[i][k]
+                emit(st, q(str(nmf)))
                 emit(st, q(str(m.ns_min[i][k])))
                 emit(st, q(str(m.ns_max[i][k])))
-                emit(st, "\t.quad 0")
+                if (nmf & 3) != 0 and (nmf & 32) == 0:
+                    emit(st, q(".Ldynw" + str(i) + "_" + str(k)))
+                else:
+                    emit(st, "\t.quad 0")
                 k += 1
         nf: list[str] = m.nf_names[i]
         if len(nf) > 0:
@@ -250,6 +292,79 @@ def emit_class_meta(m: Module, st: EmitState) -> None:
             i += 1
 
 
+def emit_class_dynwrappers(m: Module, st: EmitState) -> None:
+    # R55 cover2：动态入口包装器（stage0 backend/codegen.cpp 0.878/M3）。
+    # 真实方法体按静态签名排 ABI（float 走 %xmm）；动态调用点按统一约定传字，
+    # 包装器负责解盒（pa_any_to_f64）→ 以真实 ABI 调 vtable 槽 → 装箱返回值。
+    i: int = 0
+    while i < len(m.cls_names):
+        k: int = 0
+        while k < len(m.ns_names[i]):
+            fl: int = m.ns_flags[i][k]
+            if (fl & 3) != 0 and (fl & 32) == 0:
+                emit(st, ".Ldynw" + str(i) + "_" + str(k) + ":")
+                emit(st, "\t.cfi_startproc")
+                emit(st, "\tpushq %rbp")
+                emit(st, "\t.cfi_def_cfa_offset 16")
+                emit(st, "\t.cfi_offset %rbp, -16")
+                emit(st, "\tmovq %rsp, %rbp")
+                emit(st, "\t.cfi_def_cfa_register %rbp")
+                emit(st, "\tsubq $96, %rsp")
+                emit(st, "\tmovq %rdi, -8(%rbp)")
+                vt2: list[int] = m.cls_vtables[i]
+                slot2: int = m.ns_slots[i][k]
+                f2: Func = m.funcs[vt2[slot2]]
+                aks: list[int] = []
+                ai2: int = 1
+                while ai2 < len(f2.params):
+                    if is_fp_ty(f2.params[ai2].ty) == 1:
+                        aks.append(1)
+                    else:
+                        aks.append(0)
+                    ai2 += 1
+                j: int = 0
+                while j < len(aks) and j < 5:
+                    emit(st, "\tmovq " + ARG_REGS[j + 1] + ", -" +
+                         str(16 + 8 * j) + "(%rbp)")
+                    j += 1
+                fi: int = 0
+                j = 0
+                while j < len(aks) and j < 5:
+                    if aks[j] == 1:
+                        emit(st, "\tmovq -" + str(16 + 8 * j) + "(%rbp), %rdi")
+                        emit(st, "\tcall pa_any_to_f64")
+                        emit(st, "\tmovsd %xmm0, -" + str(56 + 8 * fi) + "(%rbp)")
+                        fi += 1
+                    j += 1
+                ii: int = 1
+                j = 0
+                while j < len(aks) and j < 5:
+                    if aks[j] != 1:
+                        emit(st, "\tmovq -" + str(16 + 8 * j) + "(%rbp), " +
+                             ARG_REGS[ii])
+                        ii += 1
+                    j += 1
+                emit(st, "\tmovq -8(%rbp), %rdi")
+                fi = 0
+                j = 0
+                while j < len(aks) and j < 5:
+                    if aks[j] == 1:
+                        emit(st, "\tmovsd -" + str(56 + 8 * fi) + "(%rbp), %xmm" +
+                             str(fi))
+                        fi += 1
+                    j += 1
+                emit(st, "\tmovq (%rdi), %rax")
+                emit(st, "\tcall *" + str(8 * m.ns_slots[i][k]) + "(%rax)")
+                if (fl & 2) != 0:
+                    emit(st, "\tcall pa_any_from_f64")
+                emit(st, "\tleave")
+                emit(st, "\t.cfi_def_cfa %rsp, 8")
+                emit(st, "\tret")
+                emit(st, "\t.cfi_endproc")
+            k += 1
+        i += 1
+
+
 def emit_class_dtors(m: Module, st: EmitState) -> None:
     # 每个有堆字段的类生成析构器/GC 释放函数（backend/codegen.cpp 同文本）。
     i: int = 0
@@ -258,6 +373,10 @@ def emit_class_dtors(m: Module, st: EmitState) -> None:
             i += 1
             continue
         fh: list[int] = m.cls_field_heap[i]
+        # R55 cover2：自有字段的布局偏移要加上继承前缀（pre_field_n）；无继承类 = 0。
+        pre: int = 0
+        if i < len(CLASSES):
+            pre = CLASSES[i].pre_field_n
         emit(st, "")
         emit(st, "# ---- dtor class " + m.cls_names[i] + " ----")
         emit(st, "\t.align 8")
@@ -270,7 +389,7 @@ def emit_class_dtors(m: Module, st: EmitState) -> None:
         f: int = 0
         while f < len(fh):
             if fh[f] != 0:
-                emit(st, "\tmovq " + str(8 * (f + 1)) + "(%rbx), %rdi")
+                emit(st, "\tmovq " + str(8 * (pre + f + 1)) + "(%rbx), %rdi")
                 emit(st, "\tcall pa_rc_dec")
             f += 1
         emit(st, "\tpopq %rbx")
@@ -290,7 +409,7 @@ def emit_class_dtors(m: Module, st: EmitState) -> None:
         f = 0
         while f < len(fh):
             if fh[f] != 0:
-                emit(st, "\tmovq " + str(8 * (f + 1)) + "(%rbx), %rdi")
+                emit(st, "\tmovq " + str(8 * (pre + f + 1)) + "(%rbx), %rdi")
                 emit(st, "\tcall pa_gc_unref_child")
             f += 1
         emit(st, "\tpopq %rbx")
@@ -675,6 +794,8 @@ def emit_module(m: Module) -> list[str]:
         i += 1
     emit(st, "\t.text")
     emit(st, "\t.file 1 \"" + asm_escape(path) + "\"")
+    if len(m.cls_names) > 0:
+        emit_class_dynwrappers(m, st)
     if len(m.cls_names) > 0:
         emit_class_dtors(m, st)
     for f in m.funcs:
