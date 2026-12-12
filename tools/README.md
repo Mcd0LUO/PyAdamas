@@ -167,6 +167,25 @@ python3 tools/selfhost_o2_contract_check.py --pa /tmp/prodbin/bin/pa_bin
 
 G8 判据（M4 门）：G8.1 globals 集合+类型 / G8.2 字符串池多重集 / G8.3 函数集合+签名 / G8.4 IR 文本 /
 G8.5 asm 文本 / G8.6 类表字段；全 PASS 才算跨实现 parity。两侧必须传**同一绝对路径**（路径进产物）。
+## pa_speed_profile.py —— 自举二进制编译吞吐剖析 + batch（T-SPEED，R58）
+
+口径/数据见 `docs/arch/127-r58-tspeed-batch.md`。只新增测量能力，不改 C++ / runtime / selfhost：
+插桩作用于 `--work` 下生成的 L5 副本（锚点 fail-closed，锚点消失即报错，不做静默降级）。
+
+```bash
+python3 tools/pa_speed_profile.py all     --work /tmp/paspeed        # build + profile + batch
+python3 tools/pa_speed_profile.py build   --work /tmp/paspeed        # pa_bin + 插桩版 pa_bin_prof（透明性校验）
+python3 tools/pa_speed_profile.py profile --work /tmp/paspeed --corpus bench --reps 7
+python3 tools/pa_speed_profile.py batch   --work /tmp/paspeed --corpus all --rounds 3
+```
+
+- `profile`：把 `compile_canonical` 插桩成 8 相（读源 / 前端 / IR 生成 / IR 写 / IR 重解析 / asm 生成 /
+  join / asm 写），再与 stage0 `asm -O0/-O2` 同窗口对照；`--corpus bench|run|asm|all`，run 语料按
+  `--run-sample` 抽 accepted 例。
+- `batch`：用 L5 driver 的 `batch <src> <out> ...` 单进程多文件模式，与逐文件 CLI 交替 A/B 取 min，
+  并按 accepted 例做 asm/.ir 逐字节校验（不一致直接非零退出）。
+- 测量口径：子进程 spawn 用 `stdout/stderr=DEVNULL`，每项 `--reps` 次取最小；batch 逐语料独立跑、交替顺序；
+  共享机绝对值只做同窗口比值（`loadavg` 记进 JSON）。
 
 ## build_pch.sh —— PCH 冷构建 profile（低并行机 / CI）
 
