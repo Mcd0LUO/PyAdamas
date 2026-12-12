@@ -470,7 +470,10 @@ if match "cache:key"; then
     #    清单代数随格式改动递增：v2 = 上一版（target 有、modulever 无）。
     if [ "$ck_fail" = 0 ]; then
         ck_run build -o "$ck/p1" "$ck/proj/main.py" > /dev/null 2>&1 || true
-        oldm=$(find "$cstore" -name manifest | head -1)
+        # R67：模块缓存目录键带 target 后，cstore 里同时有宿主与 win64 两个
+        # 分桶；本步验的是宿主清单判失效，必须显式挑 target=sysv 的那份
+        # （否则可能改到 win64 条目、宿主构建照常命中，误报失败）。
+        oldm=$(find "$cstore" -name manifest -exec grep -l '^target x86_64-sysv' {} + 2>/dev/null | head -1)
         if [ -n "$oldm" ]; then
             sed -i 's/^pyadamasmanifest 3$/pyadamasmanifest 2/' "$oldm"
             ck_run build -v -o "$ck/p1" "$ck/proj/main.py" 2> "$ck/b4.err" || true
@@ -525,6 +528,25 @@ if match "cache:key"; then
     fi
     rm -rf "$ck"
     [ "$ck_fail" = 0 ] && echo "ran ok" || fail=1
+fi
+
+# ── 模块缓存目标 ABI 分桶（R67）：跨 target 并发构建不得互相覆盖 mod.o ──
+#
+# R66 T5 偶发（可稳定复现）：旧模块缓存目录键不含 target ABI，win64 闸门的
+# `build --target=win64 -c` 与 suite 的宿主构建写同一个条目目录；读者
+# try_cache 校验后、链接前被另一 ABI 的 mod.o 覆盖 ->
+# `ld: temp_stack: TLS definition ... mismatches non-TLS reference`。
+# 回归写在 tests/modcache_target.sh（确定性 + --stress 并发压力两份断言）；
+# 无 win64 交叉工具链时 SKIP。
+if match "cache:target"; then
+    printf '  %-28s ' "cache:target"
+    if bash tests/modcache_target.sh "$PYADAMAS" > "$BUILD/cachetarget.log" 2>&1; then
+        echo "ran ok"
+    else
+        echo "FAILED"
+        sed -n '1,8p' "$BUILD/cachetarget.log"
+        fail=1
+    fi
 fi
 
 # ── 数据平面：deps --json 模块图（构建系统/PM/IDE 的稳定接口）──────
