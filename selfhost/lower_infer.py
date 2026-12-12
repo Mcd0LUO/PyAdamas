@@ -741,6 +741,14 @@ def infer_validate(m: IrMod) -> None:
                 k2 += 1
             if cl.method_rets[mj] == "":
                 unsup("cannot infer return type of " + cl.name + "." + mn)
+            # R59 B07：async 方法的返回类型文本是 coroutine[元素类型]；只校验
+            # 元素类型面（fail-closed 文本沿用 async function 归桶）。
+            if method_is_async(cl, mj) == 1:
+                inner_m: str = coroutine_inner(cl.method_rets[mj])
+                if inner_m == "" or async_scalar_ty(inner_m) == 0:
+                    async_unsup()
+                mj += 1
+                continue
             if sup_ty_final(cl.method_rets[mj]) == 0:
                 unsup("method return type " + cl.method_rets[mj] + " (" + cl.name + "." + mn + ")")
             mj += 1

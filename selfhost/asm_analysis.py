@@ -1054,6 +1054,12 @@ def ty_is_heap(t: str) -> int:
         return 1
     if t2 == "future" or t2 == "task" or t2[0:5] == "chan[":
         return 1
+    # R59 B07：future[T]/task[T] 与 asyncio 原语（Event/Lock/Queue[...]/
+    # Semaphore/Timeout/TaskGroup，stage0 类型文本前缀 asyncio.）都是 RC 堆指针。
+    if t2[0:7] == "future[" or t2[0:5] == "task[":
+        return 1
+    if t2[0:8] == "asyncio.":
+        return 1
     i: int = 0
     while i < len(CLASS_TYPE_NAMES):
         if t2 == CLASS_TYPE_NAMES[i]:
@@ -1169,5 +1175,4 @@ def emit_inc(st: EmitState, f: Func, v: int) -> None:
     emit(st, ".Lincslow_" + str(slow) + ":")
     emit1(st, "call", "pa_rc_inc_slow")
     emit(st, ".Lincdone_" + str(done) + ":")
-
 

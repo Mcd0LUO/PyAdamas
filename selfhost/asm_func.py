@@ -1062,3 +1062,51 @@ def abel_gen_frame_reset(f: Func) -> None:
     f.scan_mask = []
     f.rec_entries = 0
     f.rec_words = 0
+
+
+# ── R59 B07：asyncio 模块成员表 / Task·Future 方法集的 asm 侧（段尾，避开
+# canonical splice 的 asm.py 裁尾）──────────────────────────────────────
+# stage0 ir/rtfn.def 的分组：i1/i2/none 走普通 ABI（GENERIC_RTS）。pa_queue_new 在
+# stage0 声明成 i1（IR 的第二实参 result_kind 按 gen_rt_args_n 截断丢弃）；f1 的
+# pa_timeout_new 与 i1f1 的 pa_asyncio_wait_for 走浮点编组，单独发射。
+GENERIC_RTS += [
+    "pa_asyncio_future_new", "pa_event_new", "pa_lock_new", "pa_sem_new",
+    "pa_taskgroup_new", "pa_asyncio_gather", "pa_asyncio_create_task",
+    "pa_asyncio_wait_fd", "pa_asyncio_task_done", "pa_asyncio_task_cancel",
+    "pa_asyncio_task_cancelled", "pa_future_done", "pa_future_cancel",
+    "pa_future_cancelled", "pa_queue_new",
+]
+
+
+def rt_use_count(ins: Inst) -> int:
+    # stage0 gen_rt_args_n 的截断口径：rtfn.def 声明实参数 < IR 实参数时取声明值。
+    n: int = len(ins.uses)
+    if ins.rt == "pa_re_subn_str" and n > 4:
+        n = 4
+    if ins.rt == "pa_queue_new" and n > 1:
+        n = 1
+    return n
+
+
+def gen_async_special_rt(st: EmitState, f: Func, ins: Inst) -> int:
+    # 返回 1 = 已发射；0 = 不属于本分支。
+    if ins.rt == "pa_timeout_new":
+        # stage0 GenRtF1：double 秒数进 %xmm0；Timeout 指针在 %rax。
+        emit2(st, "movsd", src_mop(f, st, ins.uses[0]), "%xmm0")
+        emit1(st, "call", "pa_timeout_new")
+        if ins.dst >= 0 and f.use_count[ins.dst] > 0:
+            dto: str = dst_mop(f, st, ins.dst)
+            if dto != "%rax":
+                emit2(st, "movq", "%rax", dto)
+        return 1
+    if ins.rt == "pa_asyncio_wait_for":
+        # stage0 GenRtI1F1：awaitable 指针 %rdi、double 秒数 %xmm0；协程指针 %rax。
+        emit2(st, "movq", src_mop(f, st, ins.uses[0]), ARG_REGS[0])
+        emit2(st, "movsd", src_mop(f, st, ins.uses[1]), "%xmm0")
+        emit1(st, "call", "pa_asyncio_wait_for")
+        if ins.dst >= 0 and f.use_count[ins.dst] > 0:
+            dwf: str = dst_mop(f, st, ins.dst)
+            if dwf != "%rax":
+                emit2(st, "movq", "%rax", dwf)
+        return 1
+    return 0

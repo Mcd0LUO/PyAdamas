@@ -138,7 +138,8 @@ POST_SPLIT_EDITS = {
                "infer_stmt/infer_module_globals 的 for-gen 循环变量元素类型 + "
                "yield 值 await/嵌套 yield/同块 return 死代码的 fail-closed 判定 + "
                "body 降级后帧槽二次校验",
-                "c6f4be72a910721f"),
+                "R59 B07 async: asyncio 模块成员表（call_asyncio 全表 + from-import 绑定类型）；async 方法（prescan 双函数槽/vtable 指向创建包装/compile_coro_pair 共用状态机）；await 放宽到 coroutine/task/future（gen.sent 堆结果进临时栈）；Task/Future done/cancel/cancelled 方法；is_heap 收 task[T]/future[T]/asyncio.*",
+               "0f1bbbae60ea7d96"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -181,7 +182,8 @@ POST_SPLIT_EDITS = {
             "R58 covexcept: pa_exc_value_args/cause/type_name、pa_raise_instance/pa_exc_accept_instance、pa_exc_value_new_args rt 注册；unknown-index registry 判据；asm 尾段挪移（行限）",
             "R59 T-COV B08: asm_emit.block_terminated 增补 gen.yield（resume 挂起终止指令，"
             "与 gen.await/gen.rethrow/gen.done 同口径）",
-             "a0b9efbe3038c396"),
+             "R59 B07 async: asyncio 模块成员表/Task·Future 方法集的 rt 注册（pa_asyncio_gather/create_task/wait_fd/pa_asyncio_task_done 等普通 ABI）+ pa_queue_new i1 实参截断 + pa_timeout_new(f1)/pa_asyncio_wait_for(i1f1) 浮点编组（gen_async_special_rt 移入 asm_func.py 尾，保持段 <=1200）",
+             "893d1b5dffbe109e"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

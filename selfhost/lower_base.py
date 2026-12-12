@@ -890,6 +890,9 @@ def is_heap(ty: str) -> bool:
     # R57 T-COV async：协程是 RC 堆值（stage0 traits_of(Coroutine).heap = true）。
     if t0 == "coroutine" or t0[0:10] == "coroutine[":
         return True
+    # R59 B07：任务/Future/asyncio 原语都是 RC 堆值（判定在 lower_async 段）。
+    if async_prim_heap(t0) == 1:
+        return True
     if is_exc_name(t0) == 1:
         # G15：异常值（stage0 ir_is_heap：TyKind::Exception / 富异常实例）。
         return True
