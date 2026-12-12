@@ -55,7 +55,7 @@ GROUPS = [
      [
       "lower_base.py", "lower_base_a.py", "lower_ir.py", "lower_decl.py", "lower_import.py", "lower_native.py",
       "lower_native2.py",
-      "lower_pymod.py", "lower_pymodcls.py", "lower_natcls.py", "lower_itertools.py", "lower_expr.py", "lower_expr_a.py", "lower_expr2.py",
+      "lower_pymod.py", "lower_pymodcls.py", "lower_natcls.py", "lower_itertools.py", "lower_methodargs.py", "lower_expr.py", "lower_expr_a.py", "lower_expr2.py",
       "lower_op.py", "lower_op_eq.py", "lower_print.py", "lower_op_method.py", "lower_call.py", "lower_call_a.py", "lower_call2.py",
       "lower_fill.py", "lower_stmt.py", "lower_stmt_a.py", "lower_stmt_z.py", "lower_raise.py", "lower_stmt2.py", "lower_infer.py",
       "lower_infer2.py", "lower_for_cls.py", "lower_with.py", "lower_mod.py", "lower_mod_a.py", "lower_mod2.py", "lower_async.py",
@@ -269,7 +269,13 @@ POST_SPLIT_EDITS = {
                "字段预扫 + typed literal 容器构造）+ 行限重切片（lower_stmt→lower_stmt_a、"
                "lower_ir→lower_decl、lower_op→lower_op_eq、lower_mod→lower_mod_a；"
                "typed_container_want/own_ret_ty 落 lower_infer2）",
-               "4cb4ba82125cc2bf"),
+               "R63 T-COV B12: 新增 lower_methodargs.py 段（类方法/构造 ABI 实参绑定："
+               "默认值/仅关键字/*args/**kwargs、显式未绑定 C.m(obj,...) 直调、构造包装"
+               "函数类型文本 =?/*/** 标记；方法完整 ABI 形参表）；lower_expr 类预扫描接"
+               "完整形参面 + 推断回灌继承查找表（lower_infer lk_* 同步/默认值形参定型/"
+               "关键字与定长 tuple 展开的调用点证据）；lower_call 构造/方法调用点接"
+               "meth_ctor_abi/meth_call_abi",
+               "69f79abb1eaf8522"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module

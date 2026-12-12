@@ -810,6 +810,7 @@ def gen_call_bind(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, fi: int,
             kwty = "unknown"
         kown = own_kind_of(kwty)
     args: list[Node] = maybe_grp(n, "args:")
+    np_sk: int = meth_nposonly(m.fn_nodes[fi - 1], 0)
     pos_i: int = 0
     i = 0
     while i < len(args):
@@ -941,7 +942,7 @@ def gen_call_bind(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, fi: int,
         knm: str = lab[8:len(lab) - 1]
         kval: Node = g.kids[0]
         ki: int = -1
-        j: int = 0
+        j: int = np_sk
         while j < nb:
             if pn[j] == knm:
                 ki = j
