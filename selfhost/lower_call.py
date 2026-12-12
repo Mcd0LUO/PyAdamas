@@ -353,7 +353,6 @@ def name_val_ty(m: IrMod, env: Env, nm: str) -> str:
         return m.globals_t[gi]
     return ""
 
-
 def gen_dyn_unknown_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
     # R59 T-COV cov-unk：被调者静态类型 unknown（回调/装饰器形参/从容器取出的
     # 函数值）→ stage0 lower_call 的通用路径：先求值被调者，实参按位置求值，
@@ -380,7 +379,6 @@ def gen_dyn_unknown_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int
     rc_temp_push_unknown(m, f, res)
     return res
 
-
 def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     fk: list[Node] = grp(n, "func:")
     if len(fk) != 1:
@@ -391,6 +389,9 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     if bty_ic != "":
         return gen_instance_call_lower(m, f, env, n, fn0, CLASSES[cls_find(bty_ic)])
     if fn0.kind == "BIN" and fn0.head[0:11] == "Attribute(.":
+        # R60 T-COV B04：itertools.chain.from_iterable（语法形态特判）。
+        if it_is_fromiter(fn0) == 1:
+            return it_fromiter_gen(m, f, env, n)
         ncg: int = natcls_callee_gen(m, f, env, n, fn0)
         if ncg >= 0:
             return ncg
@@ -420,6 +421,9 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if pv == 4:
             # R48：模块类构造（extern ctor 全局 + 间接 call + def_heap 口径）。
             return pymodcls_construct(m, f, env, n, PY_RES_M[0], PY_RES_N[0])
+        if pv == 5:
+            # R60 T-COV B04：itertools 原生成员（rt 直调，lower_itertools）。
+            return it_gen(m, f, env, n, PY_RES_N[0])
         attr: str = fn0.head[11:len(fn0.head) - 1]
         if is_sys_mod(fn0.kids[0]) == 1:
             if attr == "exit":
@@ -537,6 +541,9 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                     is_cls_bind = 1
             if is_cls_bind == 0:
                 return pymodcls_instance_call(m, f, env, n, fn0, pci_call)
+    # R60 T-COV B04：from itertools import <原生成员> 之后的名字调用。
+    if it_imp_find(cnm) >= 0:
+        return it_gen(m, f, env, n, it_imp_member(cnm))
     ngi: int = natcls_imp_gen(m, f, env, n, cnm)
     if ngi >= 0:
         return ngi
@@ -1161,3 +1168,4 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         rc_temp_push(m, f, res)
     elif rtyv == "unknown":
         # R59 T-COV cov-unk：unknown 返回的用户调用同样按 def_heap 的 user_call
+

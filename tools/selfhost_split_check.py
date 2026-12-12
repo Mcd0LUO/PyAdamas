@@ -52,7 +52,7 @@ GROUPS = [
      ["lower_base.py", "lower_expr.py", "lower_stmt.py"],
      [
       "lower_base.py", "lower_base_a.py", "lower_ir.py", "lower_decl.py", "lower_import.py", "lower_native.py",
-      "lower_pymod.py", "lower_pymodcls.py", "lower_natcls.py", "lower_expr.py", "lower_expr_a.py", "lower_expr2.py",
+      "lower_pymod.py", "lower_pymodcls.py", "lower_natcls.py", "lower_itertools.py", "lower_expr.py", "lower_expr_a.py", "lower_expr2.py",
       "lower_op.py", "lower_op_eq.py", "lower_print.py", "lower_op_method.py", "lower_call.py", "lower_call_a.py", "lower_call2.py",
       "lower_fill.py", "lower_stmt.py", "lower_stmt_a.py", "lower_stmt_z.py", "lower_raise.py", "lower_stmt2.py", "lower_infer.py",
       "lower_for_cls.py", "lower_with.py", "lower_mod.py", "lower_mod_a.py", "lower_mod2.py", "lower_async.py",
@@ -176,7 +176,13 @@ POST_SPLIT_EDITS = {
                "devirt 结果类型判据；生成器帧堆/unknown 槽释放与创建包装 is_gen_wrapper；"
                "lower_gen 行限再切新增 lower_gen2.py 段）",
                "R60 cov-set: 新增 lower_set.py 尾段（set/frozenset 容器面 + dict 方法余项：字面量/构造/注解/运算符/比较/子集谓词/迭代/print、dict copy/update/pop/popitem/fromkeys/dict(d)/dict(**kwargs)/dict(pairs)/{**a} 解包、bool()/容器真值/空 tuple 与变长 tuple 打印）；lower_expr/expr2/op/op_method/print/stmt/mod/mod2/builtin2/ir/base 接线（行限内挪移 dict_literal_ty 实现到 lower_set）",
-               "8086da89feaef13e"),
+               "R60 itertools: 新增 lower_itertools.py 段（chain/islice/repeat/product/permutations/"
+               "combinations/wr/zip_longest/accumulate 的 rt 直调 + itertools.chain.from_iterable 语法"
+               "特判 + NativePython 模块接线）+ print 的 Optional/空 tuple/变长 tuple/异构 tuple 字段"
+               "（print_value 口径）+ 变长 tuple 下标 + seq_as_list 收 range；canonical +5 用例"
+               "；R60 B04 余项: re.Match | None 的 Optional 真值（truth_val/not → pa_truth_unknown）"
+               "+ 空索引判据补 pa_truth_unknown；canonical +1 用例",
+               "acd9ec68378e59fd"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -247,7 +253,11 @@ POST_SPLIT_EDITS = {
              "R60 cov-gen2: pa_gen_next/pa_gen_send 普通 ABI 注册（next(生成器)/gen.send 调用面）；"
              "创建包装函数 is_gen_wrapper 跳过 GC 帧记录/槽扫描（stage0 cw->slot_owned 为空口径）",
              "R60 cov-set: pa_set_from_list/union/intersection/difference/symdiff(+update)/eq/cmp 与 pa_dict_remove/pop/popitem/pop_last rt 普通 ABI 注册（14 个；pa_dict_from_pairs 已由 B13 注册）；strdict_fast_shape 增补 set[str]（stage0 call_inst.cpp 同判据）；tuple 空/变长 owner kind 与 un.not 堆真值 asm 发射",
-             "2bf60c8372cf0838"),
+            "R60 cov-gen2: pa_gen_next/pa_gen_send 普通 ABI 注册（next(生成器)/gen.send 调用面）；"
+            "创建包装函数 is_gen_wrapper 跳过 GC 帧记录/槽扫描（stage0 cw->slot_owned 为空口径）",
+             "R60 itertools: pa_itertools_* rt 符号同一普通 ABI 注册；pa_truth_unknown "
+             "注册 + GENERIC_RTS",
+             "9ff50c2e4d0da002"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

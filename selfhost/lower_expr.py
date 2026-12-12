@@ -455,7 +455,6 @@ def own_kind_of(t: str) -> int:
     if t == "unknown":
         return 2
     return 0
-
 def dict_literal_ty(m: IrMod, env: Env, n: Node) -> str:
     # R60 cov-set：dict 字面量静态类型（实现见 lower_set.dict_literal_ty_full）。
     return dict_literal_ty_full(m, env, n)
@@ -465,20 +464,17 @@ def is_sys_mod(n: Node) -> int:
     if n.kind == "LEAF" and n.head == "Name(sys)":
         return 1
     return 0
-
 def is_time_mod(n: Node) -> int:
     # `import time` 同 sys：只是名字声明；`time.xxx` 是 Attribute(.xxx) + Name(time)。
     # R41 L5 缺口：pa_compiler.py 的计时统计用 time.perf_counter（8 处）。
     if n.kind == "LEAF" and n.head == "Name(time)":
         return 1
     return 0
-
 def is_slice_node(n: Node) -> int:
     # parser.parse_subscript_slice 产出的切片节点：LABELED/Slice + lower:/upper:/step: 组。
     if n.kind == "LABELED" and n.head == "Slice":
         return 1
     return 0
-
 def slice_bound(m: IrMod, f: IrFn, env: Env, sl: Node, lab: str) -> int:
     # stage0 lower_subscript 的 bound()：缺省端点发 const.int INT64_MIN 哨兵，
     # 显式端点先求值再 coerce 到 int。
@@ -487,7 +483,6 @@ def slice_bound(m: IrMod, f: IrFn, env: Env, sl: Node, lab: str) -> int:
         return e_const_int(m, f, INT64_MIN_V)
     v: int = gen_expr(m, f, env, ns[0])
     return coerce(m, f, v, expr_type(m, env, ns[0]), IR_INT)
-
 def expr_type(m: IrMod, env: Env, n: Node) -> str:
     k: str = n.kind
     if k == "LEAF":
@@ -627,6 +622,12 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                     return "unknown"
                 iv: int = int(const_inner(idxn.head))
                 ets0: list[str] = tuple_elem_tys(bt)
+                # R60 T-COV B04：变长 tuple[E, ...] 的下标元素类型统一是 E。
+                if len(ets0) > 0 and ets0[len(ets0) - 1] == "...":
+                    ets0 = [ets0[0]]
+                    if iv < 0:
+                        return "unknown"
+                    return ets0[0]
                 if iv < 0 or iv >= len(ets0):
                     # R57 R-COV：静态 tuple 类型越界下标（e.args[N]）→ stage0
                     # 走通用 index.get，结果 unknown；e.args 的静态类型是
@@ -787,6 +788,10 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             unsup("call func shape")
         fn0: Node = fk[0]
         if fn0.kind == "BIN" and fn0.head[0:11] == "Attribute(.":
+            # R60 T-COV B04：itertools.chain.from_iterable（语法形态特判；先于
+            # asyncio/natcls 的成员解析，避免对中间 Attribute 求类型）。
+            if it_is_fromiter(fn0) == 1:
+                return it_fromiter_ret(m, env, n)
             asyrt: str = asyncio_attr_ret(m, env, n)
             if asyrt != "":
                 return asyrt
@@ -823,6 +828,9 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             if pv2 == 4:
                 # R48：模块类构造表达式静态类型 = 类名（stage0 mk_class）。
                 return PY_RES_N[0]
+            if pv2 == 5:
+                # R60 T-COV B04：itertools 原生成员（结果类型按实参特化）。
+                return it_call_ret(m, env, n, PY_RES_N[0])
             attr0: str = method_attr_name(fn0)
             if is_sys_mod(fn0.kids[0]) == 1:
                 if attr0 == "exit":
@@ -900,6 +908,10 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             nimp: str = natcls_imp_call_ty(m, env, n, cnm)
             if nimp != "":
                 return nimp
+            # R60 T-COV B04：from itertools import <原生成员> 之后的名字调用。
+            itr0: str = it_imp_call_ret(m, env, n, cnm)
+            if itr0 != "":
+                return itr0
             # R49：from <纯 Python 模块> import 成员之后的名字调用。
             frt_i: int = pymod_from_row(cnm)
             if frt_i >= 0:
@@ -1140,7 +1152,6 @@ def is_u64_const_leaf(n: Node) -> int:
     if len(inner) > 3 and inner[len(inner) - 3:] == "u64":
         return 1
     return 0
-
 def gen_big_ann_value(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     # AnnAssign 的 big 标注走 stage0 语法层脱糖（desugar fold_big_ann）：
     #   * 整型字面量 → Constant(big <正十进制>)；
@@ -1162,7 +1173,6 @@ def gen_big_ann_value(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if op == '+':
             return e_const_big(m, f, big_norm_dec(lit))
     return gen_expr(m, f, env, n)
-
 def gen_big_value(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     # stage0 typed literal（accept_literal_into 目标 Big）的直接值：
     #   * 普通整型字面量 → const.big #十进制（lower_constant 的 ct->Big 分支）；
@@ -1184,7 +1194,6 @@ def gen_big_value(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 return r
             return bv
     return gen_expr(m, f, env, n)
-
 def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     # stage0 Lowerer::expr 入口：`if (e.line > 0) cur_line_ = e.line;`。
     # 单行语句里各节点行 == 语句行（无变化）；多行表达式（跨行 list 字面量等）

@@ -322,6 +322,7 @@ GENERIC_RTS.append("pa_big_pow_mod")
 # RtFn::ExcEnter/ExcLeave/AsyncioRun，普通 ABI：整型/指针实参按序进 %rdi..，
 # int/void 返回在 %rax）。pa_asyncio_sleep 走浮点编组，单独分支。
 GENERIC_RTS += ["pa_exc_enter", "pa_exc_leave"]
+GENERIC_RTS.append("pa_truth_unknown")
 GENERIC_RTS.append("pa_asyncio_run")
 
 # R57 T-COV B04：原生模块类（datetime/pathlib/re/collections.deque）的 rt 入口 ——
@@ -417,7 +418,9 @@ def module_has_unknown_vreg(m: Module) -> int:
                        # 平异常/富异常类不发 → 可以关索引（stage0 同口径）。
                        "pa_class_new", "pa_class_name", "pa_class_name_any",
                        "pa_class_repr", "pa_is_named_class",
-                       "pa_exc_type_name", "pa_is_exc"]
+                       "pa_exc_type_name", "pa_is_exc",
+                       # R60 T-COV B04：Optional/unknown 真值探针也要活索引。
+                       "pa_truth_unknown"]
     for f in m.funcs:
         for bb in f.blocks:
             for ins in bb.insts:
@@ -954,7 +957,7 @@ def rt_is_generic(name: str) -> int:
 # SysV 调用，编组由实参静态类型决定（见 gen_call_rt 的 native 分支）。
 NATIVE_RT_PREFIXES: list[str] = ["pa_math_", "pa_os_", "pa_time_", "pa_random_",
                                  "pa_net_", "pa_sys_", "pa_re_", "pa_deque_", "pa_collections_",
-                                 "pa_dict_from_", "pa_dict_set_default_"]
+                                 "pa_dict_from_", "pa_dict_set_default_", "pa_itertools_"]
 
 def is_native_mod_rt(name: str) -> int:
     i: int = 0
