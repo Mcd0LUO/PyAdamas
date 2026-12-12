@@ -73,6 +73,7 @@ PERF_SEEN=0
 BASE_ARG=      # --merge 的 diff 基线
 PLAN_ONLY=0    # --merge --plan：只打印计划
 LIGHT=0        # --merge --light：轻量模式（跳过 fixed-point/netbench/bench-modes）
+SMOKE=0        # --merge --smoke：秒级冒烟（~10 语义 + ~12 canonical 用例；不跑 fixed-point）
 FP_SEEN=0      # --fixedpoint：只跑 stage2 fixed-point 闸门（R43）
 # --merge：T0 之外的 tier 标志与触发文件（由 merge_classify 填）
 TIER1=0; TIER2=0; TIER3=0
@@ -95,6 +96,8 @@ usage() {
   --merge       R39：改动面驱动的分层闸门（T0 总是；T1 codegen / T2 runtime ASan /
                 T3 net / T4 selfhost 由 git diff 的文件路径决定；未知路径保守升 T1）。
                 先打印「命中了哪些 tier、为什么、触发了哪些文件」，再执行；失败打印失败项清单。
+  --merge --smoke  秒级冒烟（~10-20s）：smoke 套件 + 12 个 canonical 用例；不改 src/runtime 时使用；
+                   完整验证仍用 --merge / --merge --full。
   --merge --light  轻量模式：T0 + 命中的 T1/T2/T4（跳过 fixed-point 自举、netbench、
                   bench-12x4 性能回归；~1-3 分钟，日常高频合并用；轮末仍跑 --merge --full）。
   --merge --plan   只打印上述计划，不跑闸门（用于评审/排障）。
@@ -128,6 +131,7 @@ while [ $# -gt 0 ]; do
         --perf) MODE=perf; PERF_SEEN=1 ;;
         --merge) MERGE=1 ;;
         --light) LIGHT=1 ;;
+        --smoke) SMOKE=1 ;;
         --fixedpoint) FP_SEEN=1 ;;
         --base) shift; BASE_ARG=${1:?--base 需要一个 git 版本} ;;
         --base=*) BASE_ARG=${1#*=} ;;
@@ -169,7 +173,10 @@ if [ "$MERGE" -eq 1 ]; then
     MODE=merge
     [ "$FULL_SEEN" -eq 1 ] && FORCE_FULL=1
 else
-    if [ "$LIGHT" -eq 1 ] && [ "$MERGE" -ne 1 ]; then
+    if [ "$SMOKE" -eq 1 ] && [ "$MERGE" -ne 1 ]; then
+    echo "checkall: --smoke 只能与 --merge 一起用" >&2; exit 2
+fi
+if [ "$LIGHT" -eq 1 ] && [ "$MERGE" -ne 1 ]; then
     echo "checkall: --light 只能与 --merge 一起用" >&2; exit 2
 fi
 if [ "$LIGHT" -eq 1 ] && [ "$FORCE_FULL" -eq 1 ]; then
@@ -883,7 +890,7 @@ gate_selfhost_canonical() {
     t0=$(timer_start)
     echo "──── [T4-CANON] 自举 canonical IR/asm 对拍（run-ok 每 $SELFHOST_RUN_SAMPLE 例 1 例）────"
     mkdir -p "$SH_WORK"
-    bash "$ROOT/tools/selfhost_asm_diff.sh" "$BIN" --canonical \
+    bash "$ROOT/tools/selfhost_asm_diff.sh" "$BIN" ${CHECKALL_CANON_CASE_DIR:-} --canonical \
         --run-sample "$SELFHOST_RUN_SAMPLE" > "$log" 2>&1
     rc=$?
     selfhost_record "selfhost-canonical" "$t0" "$rc" "$log" 'selfhost lower canonical:' \
@@ -1315,6 +1322,21 @@ merge_run() {
         fi
         LIGHT_SKIP_BENCH=1
         echo "[light] 跳过 bench-12x4 性能回归（只验功能与产物字节）"
+    fi
+    if [ "$SMOKE" -eq 1 ]; then
+        echo "[smoke] 秒级冒烟：$(wc -l < "$ROOT/tests/gate/smoke.list") 行测试名单 + 12 个 canonical 用例"
+        echo "[smoke] 完整验证请用 --merge（日常）或 --merge --full（轮末）"
+        local sd="$ROOT/build/checkall/smoke-cases"
+        rm -rf "$sd"; mkdir -p "$sd"
+        while IFS= read -r c; do
+            case "$c" in ''|'#'*) continue ;; esac
+            cp "$ROOT/tests/selfhost/asm_cases/$c" "$sd/" 2>/dev/null || echo "[smoke] 缺用例 $c" >&2
+        done < "$ROOT/tests/gate/smoke_cases.txt"
+        SUITE_LIST_FILE="$ROOT/tests/gate/smoke.list"
+        DIFF_LIST_FILE="$ROOT/tests/gate/smoke.list"
+        gate_suite
+        CHECKALL_CANON_CASE_DIR="$sd" gate_selfhost_canonical
+        return 0
     fi
     echo
     echo "================ 执行（T0 基线 + 命中 tier 的并集）================"

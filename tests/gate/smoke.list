@@ -1,0 +1,12 @@
+# smoke 闸门用例集（R60+）：秒级冒烟，只验「最常用路径没坏」。
+# 规则：这里列 tests/run 下的文件名（支持 shell glob）；完整验证用 --merge / --merge --full。
+01_basics.py
+02_control.py
+04_containers.py
+09_class.py
+dict_count_fuse.py
+exc_direct_shapes.py
+list_index_start.py
+asyncio_run_repeat.py
+class_body_annassign.py
+except_binds_exception.py

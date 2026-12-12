@@ -1,0 +1,13 @@
+# smoke canonical 用例（tests/selfhost/asm_cases 下文件名，每行一个）。
+while_sum.py
+for_enumerate.py
+for_dict_int.py
+cov_eq_container.py
+set_ops.py
+dict_union.py
+class_inherit_ctor_chain.py
+exc_direct_shapes.py
+gen_yield_seq.py
+async_noop_return.py
+async_await_chain.py
+while_nested_div.py
