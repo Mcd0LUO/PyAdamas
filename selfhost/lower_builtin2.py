@@ -195,6 +195,13 @@ def seq_elem_ty_l(ty: str) -> str:
                     return "unknown"
                 i += 1
             return ets[0]
+    g: str = generator_elem_ty(ty)
+    if g != "":
+        return g
+    if ty == "unknown":
+        return "unknown"
+    unsup("iterable type " + ty)
+    return ""
     if ty == "unknown":
         return "unknown"
     unsup("iterable type " + ty)
@@ -228,6 +235,13 @@ def seq_as_list_lower(m: IrMod, f: IrFn, env: Env, arg: Node, out: list[str]) ->
         r = e_call_rt(m, f, "pa_dict_keys", "list[" + et + "]", [v])
         rc_temp_push(m, f, r)
         return r
+    if len(ty) > 4 and ty[0:4] == "set[":
+        # stage0 value_as_list：Set 与 Dict 共用 pa_dict_keys 物化。
+        et2: str = ty[4:len(ty) - 1]
+        out[0] = et2
+        r2: int = e_call_rt(m, f, "pa_dict_keys", "list[" + et2 + "]", [v])
+        rc_temp_push(m, f, r2)
+        return r2
     if ty_is_range_ty(ty) == 1:
         # stage0 value_as_list 的 Range 分支：pa_range_to_list。
         out[0] = IR_INT
@@ -282,6 +296,36 @@ def gen_zip_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         out: int = e_call_rt(m, f, "pa_zip_star", "list[unknown]", [outer])
         rc_temp_push_borrowed(m, f, out)
         return out
+    if len(args) > 2:
+        # stage0 0.952：3+ 参形式先逐参物化成 list 组成 rows，再 pa_zipn_list。
+        rows_ty: str = "list[list[unknown]]"
+        n_v: int = e_const_int(m, f, len(args))
+        k_v: int = e_const_int(m, f, 1)
+        rows: int = e_call_rt(m, f, "pa_list_new", rows_ty, [n_v, k_v])
+        rc_temp_push_borrowed(m, f, rows)
+        elems: list[str] = []
+        i1: int = 0
+        while i1 < len(args):
+            se9: list[str] = [""]
+            col: int = zip_seq_lower(m, f, env, args[i1], se9)
+            elems.append(se9[0])
+            # stage0 retain_elem(col, 1)：按 col 的 vreg 类型（容器/新 list 恒堆）
+            # rc_inc；每参都重新发 const.int 1（-O0 不 CSE）。
+            rc_inc(m, f, col)
+            one9: int = e_const_int(m, f, 1)
+            e_call_rt_void(m, f, "pa_list_append", [rows, col, one9])
+            i1 += 1
+        vt: str = "list[tuple["
+        i2: int = 0
+        while i2 < len(elems):
+            if i2 > 0:
+                vt += ", "
+            vt += elems[i2]
+            i2 += 1
+        vt += "]]"
+        # stage0 直接返回 call_runtime（**不** push_temp）：for 源的两件套由
+        # lower_for_seq 的「借用序列补引用」补齐。
+        return e_call_rt(m, f, "pa_zipn_list", vt, [rows])
     if len(args) != 2:
         unsup("zip argument count")
     se1: list[str] = [""]
@@ -673,11 +717,28 @@ def builtin_misc_ty(m: IrMod, env: Env, n: Node, cnm: str) -> str:
         args: list[Node] = maybe_grp(n, "args:")
         if len(args) == 1 and args[0].kind == "BIN" and args[0].head == "Starred":
             return "list[unknown]"
-        if len(args) != 2:
-            unsup("zip argument count")
-        e1: str = zip_arg_elem_ty(m, env, args[0])
-        e2: str = zip_arg_elem_ty(m, env, args[1])
-        return "list[tuple[" + e1 + ", " + e2 + "]]"
+        if len(args) < 2:
+            unsup("zip expects at least two iterables")
+        zty: str = "list[tuple["
+        iz: int = 0
+        while iz < len(args):
+            if iz > 0:
+                zty += ", "
+            zty += zip_arg_elem_ty(m, env, args[iz])
+            iz += 1
+        return zty + "]]"
+    if cnm == "enumerate":
+        ea: list[Node] = maybe_grp(n, "args:")
+        if len(ea) < 1 or len(ea) > 2:
+            unsup("enumerate argument count")
+        ee: str = seq_elem_ty_l(expr_type(m, env, ea[0]))
+        return "list[tuple[int, " + ee + "]]"
+    if cnm == "reversed":
+        ra: list[Node] = maybe_grp(n, "args:")
+        if len(ra) != 1:
+            unsup("reversed argument count")
+        re2: str = seq_elem_ty_l(expr_type(m, env, ra[0]))
+        return "list[" + re2 + "]"
     if cnm == "min" or cnm == "max":
         return minmax_ret_ty(m, env, n)
     if cnm == "divmod":
@@ -693,8 +754,6 @@ def builtin_misc_ty(m: IrMod, env: Env, n: Node, cnm: str) -> str:
         if len(argsh) != 1:
             unsup(cnm + " argument count")
         return IR_STR
-    if cnm == "enumerate":
-        return enumerate_ret_ty(m, env, n)
     if cnm == "set" or cnm == "frozenset":
         return builtin_set_ty(m, env, n)
     unsup("call to unknown function " + cnm)
@@ -726,6 +785,8 @@ def gen_builtin_misc(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str) -> int:
         return gen_enumerate_call(m, f, env, n)
     if cnm == "set" or cnm == "frozenset":
         return gen_builtin_set(m, f, env, n)
+    if cnm == "reversed":
+        return gen_reversed_call(m, f, env, n)
     unsup("call to unknown function " + cnm)
     return 0
 
@@ -809,16 +870,37 @@ def indirect_call_ty(m: IrMod, env: Env, n: Node, fn0: Node) -> str:
 def gen_tuple_unpack(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> None:
     # 元组/列表解包赋值（stage0 expr_assign_target 的 Tuple 目标）：逐元素
     # const.int(i) + index.get 后递归赋值（求值序 = 目标从左到右）。
-    ttys: list[str] = tuple_elem_tys(vty)
-    if len(ttys) != len(tg.kids):
-        unsup("tuple unpack arity mismatch")
+    # 元素静态类型取源序列里的类型（stage0：src tuple → sub[i]；src list →
+    # sub[0]；其余形态取 tc_.type_of(元素目标) = unknown）。
+    k: int = len(tg.kids)
+    tuple_src: int = ty_is_tuple_ty(vty)
+    list_src: int = 0
+    ets: list[str] = []
+    le: str = ""
+    if tuple_src == 1:
+        ets = tuple_elem_tys(vty)
+    elif ty_is_list_ty(vty) == 1:
+        list_src = 1
+        le = list_inner_ty(vty)
+        if le == "":
+            le = "unknown"
+    variadic: int = 0
+    if tuple_src == 1 and len(ets) > 0 and ets[len(ets) - 1] == "...":
+        variadic = 1
     i: int = 0
-    while i < len(tg.kids):
+    while i < k:
+        et: str = "unknown"
+        if tuple_src == 1:
+            if variadic == 1:
+                et = ets[0]
+            elif i < len(ets):
+                et = ets[i]
+        elif list_src == 1:
+            et = le
         iv: int = e_const_int(m, f, i)
-        ev: int = e_index_get(m, f, v, iv, ttys[i])
-        gen_assign_to(m, f, env, tg.kids[i], ev, ttys[i])
+        ev: int = e_index_get(m, f, v, iv, et)
+        gen_assign_to(m, f, env, tg.kids[i], ev, et)
         i += 1
-
 
 def scan_add_target(tg: Node, out: list[str]) -> None:
     # stage0 hoist_globals 的目标扫描（含元组解包递归）。
@@ -1042,159 +1124,40 @@ def builtin_name_free(m: IrMod, f: IrFn, nm: str) -> int:
     return 1
 
 
-def enumerate_ret_ty(m: IrMod, env: Env, n: Node) -> str:
+def gen_enumerate_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    # stage0 builtin_seq.cpp enumerate：start 先求值，再物化源为 list，最后
+    # pa_enumerate_list[_start]（结果 list[tuple[int, elem]]）。
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) < 1 or len(args) > 2:
-        unsup("enumerate argument count")
+        unsup("enumerate() takes 1 or 2 arguments")
+    estart: int = e_const_int(m, f, 0)
     if len(args) == 2:
         st: str = expr_type(m, env, args[1])
         if st != IR_INT and st != IR_BOOL:
-            unsup("enumerate start type " + st)
-    ety: str = "unknown"
-    if not (args[0].kind == "SEQ" and args[0].head == "List" and len(args[0].kids) == 0):
-        ety = enum_expr_elem_ty(expr_type(m, env, args[0]))
-    return "list[tuple[int, " + ety + "]]"
-
-
-def gen_enumerate_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # stage0 builtin_seq enumerate：
-    #   const_int(0)（1 参时是死 vreg，2 参时被 start 覆盖）→ [start 求值 +
-    #   coerce] → seq_as_list(实参) → pa_enumerate_list[_start](seq[, start])。
-    args: list[Node] = maybe_grp(n, "args:")
-    if len(args) < 1 or len(args) > 2:
-        unsup("enumerate argument count")
-    estart: int = e_const_int(m, f, 0)
-    if len(args) == 2:
-        at2: str = expr_type(m, env, args[1])
-        if at2 != IR_INT and at2 != IR_BOOL:
-            unsup("enumerate start type " + at2)
+            unsup("enumerate() start must be an int")
         sv: int = gen_expr(m, f, env, args[1])
-        estart = coerce(m, f, sv, at2, IR_INT)
+        estart = coerce(m, f, sv, st, IR_INT)
     se: list[str] = [""]
-    # 空 list 字面量作 enumerate 实参时 stage0 保持元素洞 list[unknown]
-    # （typed literal；与 zip 的 zip_seq_lower 同口径）。
-    x: int = 0
-    if args[0].kind == "SEQ" and args[0].head == "List" and len(args[0].kids) == 0:
-        ex0: str = m.expect
-        m.expect = "list[unknown]"
-        x = seq_as_list_lower(m, f, env, args[0], se)
-        m.expect = ex0
-    else:
-        x = seq_as_list_lower(m, f, env, args[0], se)
-    rty: str = "list[tuple[int, " + se[0] + "]]"
+    x: int = seq_as_list_lower(m, f, env, args[0], se)
+    ty: str = "list[tuple[int, " + se[0] + "]]"
+    v: int = -1
     if len(args) == 2:
-        rv: int = e_call_rt(m, f, "pa_enumerate_list_start", rty, [x, estart])
+        v = e_call_rt(m, f, "pa_enumerate_list_start", ty, [x, estart])
     else:
-        rv = e_call_rt(m, f, "pa_enumerate_list", rty, [x])
-    rc_temp_push_borrowed(m, f, rv)
-    return rv
+        v = e_call_rt(m, f, "pa_enumerate_list", ty, [x])
+    rc_temp_push_borrowed(m, f, v)
+    return v
 
+def gen_reversed_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    # stage0 builtin_seq.cpp reversed：源物化成 list 后 pa_list_reversed
+    # （类 __reversed__ / deque 分支未建模 → fail-closed）。
+    args: list[Node] = maybe_grp(n, "args:")
+    if len(args) != 1:
+        unsup("reversed() takes exactly one argument")
+    se: list[str] = [""]
+    x: int = seq_as_list_lower(m, f, env, args[0], se)
+    ty: str = "list[" + se[0] + "]"
+    v: int = e_call_rt(m, f, "pa_list_reversed", ty, [x])
+    rc_temp_push_borrowed(m, f, v)
+    return v
 
-def gen_for_enum(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, iter_n: Node) -> None:
-    # stage0 lower_for_enumerate 的直取快路径（不物化 [下标,值] 元组表）：
-    #   seq = expr(arg) → n=len(seq) 落槽 → idx=0 落槽 → [str 双游标槽] →
-    #   水位 mark → for.enum.cond/body/incr/end（body 里 i=idx、v=元素）。
-    # 循环净 push 为 0 时整条 mark 脚手架删除（只留 vreg 空洞）。
-    arg: Node = maybe_grp(iter_n, "args:")[0]
-    sty: str = expr_type(m, env, arg)
-    ety: str = enum_for_elem_ty(sty)
-    # 快路径的 lower 元素类型（index.get 的静态类型）必须与 typecheck 窄化型
-    # 一致：异构定长 tuple 源会让 stage0 先建 unknown 槽再被 store 升级成
-    # int（slot_unknown 标记只存在于 stage0 进程内，IR 文本不携带）——pa 的
-    # asm 帧记录无法复刻 → fail-closed（canonical 不接受，而非静默错产物）。
-    if enum_expr_elem_ty(sty) != ety:
-        unsup("for-enumerate over heterogeneous tuple source")
-    m.cur_line = n.line
-    seq: int = gen_expr(m, f, env, arg)
-    nv: int = e_len(m, f, seq)
-    n_slot: int = fn_slot_new(f, IR_INT)
-    e_store_slot(m, f, n_slot, nv)
-    idx: int = fn_slot_new(f, IR_INT)
-    e_store_slot(m, f, idx, e_const_int(m, f, 0))
-    cp: int = -1
-    if sty == IR_STR:
-        # stage0 new_str_cursor：两个 int 槽（码点游标/字节偏移），先发两条
-        # dead slot.addr 再存 -1/0。
-        cp = fn_slot_new(f, IR_INT)
-        coff: int = fn_slot_new(f, IR_INT)
-        e_slot_addr(m, f, cp)
-        e_slot_addr(m, f, coff)
-        e_store_slot(m, f, cp, e_const_int(m, f, -1))
-        e_store_slot(m, f, coff, e_const_int(m, f, 0))
-    cond: int = fn_new_block(f, "for.enum.cond")
-    body: int = fn_new_block(f, "for.enum.body")
-    incr: int = fn_new_block(f, "for.enum.incr")
-    end: int = fn_new_block(f, "for.enum.end")
-    og: list[Node] = maybe_grp(n, "orelse:")
-    orelse: int = end
-    if len(og) > 0:
-        orelse = fn_new_block(f, "for.enum.else")
-    pushes_before_loop: int = f.rc_pushes
-    loop_mark: list[int] = rc_mark_emit(m, f)
-    e_jump(m, f, cond)
-    fn_switch(f, cond)
-    m.cur_line = n.line
-    cv: int = e_load_slot(m, f, idx, IR_INT)
-    limit: int = e_load_slot(m, f, n_slot, IR_INT)
-    cc: int = e_cmp(m, f, "lt", cv, limit)
-    e_branch(m, f, cc, body, orelse)
-    fn_switch(f, body)
-    rc_cleanup(m, f, loop_mark[0])
-    iv: int = e_load_slot(m, f, idx, IR_INT)
-    ev: int = 0
-    if sty == IR_STR:
-        curp: int = e_slot_addr(m, f, cp)
-        ev = e_call_rt(m, f, "pa_str_char_at_cursor", IR_STR, [seq, iv, curp])
-        rc_temp_push_borrowed(m, f, ev)
-    else:
-        ev = e_index_get(m, f, seq, iv, ety)
-    # stage0 bind_iter_pair：元组目标逐元素 assign_to（先 i 后 v）。
-    gen_assign_to(m, f, env, tg.kids[0], iv, IR_INT)
-    gen_assign_to(m, f, env, tg.kids[1], ev, ety)
-    # 流敏感窄化用 **typecheck** 的元素类型（快路径下可能与 lower 的
-    # index.get 静态类型不同：异构 tuple 源 → typecheck 退 unknown，lower
-    # 取 sub[0]；print/属性分派按 typecheck 口径走 pa_print_any）。
-    ety_tc: str = enum_expr_elem_ty(sty)
-    if tg.kids[0].kind == "LEAF" and tg.kids[0].head[0:5] == "Name(":
-        env.set(head_args(tg.kids[0].head), IR_INT)
-    if tg.kids[1].kind == "LEAF" and tg.kids[1].head[0:5] == "Name(":
-        env.set(head_args(tg.kids[1].head), ety_tc)
-    f.loops_end.append(end)
-    f.loops_cont.append(incr)
-    f.loops_ck.append(len(f.ck_kind))
-    gen_stmts(m, f, env, grp(n, "body:"))
-    f.loops_end.pop()
-    f.loops_cont.pop()
-    f.loops_ck.pop()
-    if not fn_term(f):
-        e_jump(m, f, incr)
-    fn_switch(f, incr)
-    rc_cleanup(m, f, loop_mark[0])
-    iv2: int = e_load_slot(m, f, idx, IR_INT)
-    one: int = e_const_int(m, f, 1)
-    iv3: int = e_bin(m, f, "add", iv2, one)
-    e_store_slot(m, f, idx, iv3)
-    e_jump(m, f, cond)
-    fn_switch(f, orelse)
-    if len(og) > 0:
-        gen_stmts(m, f, env, og)
-        if not fn_term(f):
-            e_jump(m, f, end)
-    fn_switch(f, end)
-    rc_cleanup(m, f, loop_mark[0])
-    if f.rc_pushes == pushes_before_loop:
-        rc_mark_erase(f, loop_mark)
-
-
-def gen_for_zip(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, iter_n: Node) -> None:
-    # stage0 lower_for_zip 的直取快路径（双游标，不建元组表）：
-    #   a/b 求值 → na=len(a)、nb=len(b) → n=min(na,nb)（分支选择）→ idx=0
-    #   → [str 各自游标槽] → 水位 mark → for.zip.cond/body/incr/end。
-    args: list[Node] = maybe_grp(iter_n, "args:")
-    aty: str = expr_type(m, env, args[0])
-    bty: str = expr_type(m, env, args[1])
-    ea: str = enum_for_elem_ty(aty)
-    eb: str = enum_for_elem_ty(bty)
-    if enum_expr_elem_ty(aty) != ea or enum_expr_elem_ty(bty) != eb:
-        unsup("for-zip over heterogeneous tuple source")
-    m.cur_line = n.line

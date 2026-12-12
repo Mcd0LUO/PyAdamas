@@ -4,6 +4,95 @@
 # 顺序契约：lower_stmt.py → lower_with.py → lower_mod.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+
+def gen_for_range_call(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
+                       iter_n: Node) -> None:
+    # stage0 lower_for_range：range(...) 作迭代源。常量步长走方向已知的计数
+    # 循环；动态步长走 lower_for_range_core(dyn_step=true)（运行期定方向）。
+    # 协程/生成器帧里 vreg 不跨挂起存活：上界/步长落帧槽（coro_* 口径）。
+    args: list[Node] = range_call_args(iter_n)
+    if tg.kind != "LEAF" or tg.head[0:5] != "Name(":
+        # stage0 lower_for_range/range_obj：range 循环变量必须是名字。
+        unsup("for-loop variable must be a name for range()")
+    step: int = 1
+    neg: int = 0
+    dyn: int = 0
+    if len(args) == 3:
+        sn: Node = args[2]
+        if is_const_int_node(sn) == 0:
+            dyn = 1
+        else:
+            step = const_int_node(sn)
+            if step == 0:
+                unsup("range step zero")
+            if step < 0:
+                neg = 1
+    start: int = 0
+    if len(args) == 1:
+        start = e_const_int(m, f, 0)
+    else:
+        start = gen_expr(m, f, env, args[0])
+    stop_arg: Node = args[0]
+    if len(args) > 1:
+        stop_arg = args[1]
+    stop: int = gen_expr(m, f, env, stop_arg)
+    if dyn == 1:
+        step_v: int = gen_expr(m, f, env, args[2])
+        gen_for_range_dyn(m, f, env, n, tg, start, stop, step_v)
+        return
+    ctr: int = fn_slot_new(f, IR_INT)
+    e_store_slot(m, f, ctr, start)
+    stop_slot: int = coro_stop_slot(m, f, stop)
+    cond: int = fn_new_block(f, "for.cond")
+    body: int = fn_new_block(f, "for.body")
+    incr: int = fn_new_block(f, "for.incr")
+    end: int = fn_new_block(f, "for.end")
+    og: list[Node] = maybe_grp(n, "orelse:")
+    orelse: int = end
+    if len(og) > 0:
+        orelse = fn_new_block(f, "for.else")
+    # 循环水位 mark（stage0 lower_for）：body 入口 + incr/orelse/end 各一次
+    # cleanup；循环净 push 为 0 时整条脚手架删除（只留 vreg 空洞）。
+    pushes_before_loop: int = f.rc_pushes
+    loop_mark: list[int] = coro_loop_mark_emit(m, f)
+    e_jump(m, f, cond)
+    fn_switch(f, cond)
+    cv: int = e_load_slot(m, f, ctr, IR_INT)
+    cmp_kind: str = "lt"
+    if neg == 1:
+        cmp_kind = "gt"
+    cc: int = e_cmp(m, f, cmp_kind, cv, coro_stop_load(m, f, stop, stop_slot))
+    e_branch(m, f, cc, body, orelse)
+    fn_switch(f, body)
+    coro_loop_clean(m, f, loop_mark)
+    iv: int = e_load_slot(m, f, ctr, IR_INT)
+    gen_assign_to(m, f, env, tg, iv, IR_INT)
+    f.loops_end.append(end)
+    f.loops_cont.append(incr)
+    f.loops_ck.append(len(f.ck_kind))
+    gen_stmts(m, f, env, grp(n, "body:"))
+    f.loops_end.pop()
+    f.loops_cont.pop()
+    f.loops_ck.pop()
+    if not fn_term(f):
+        e_jump(m, f, incr)
+    fn_switch(f, incr)
+    coro_loop_clean(m, f, loop_mark)
+    iv2: int = e_load_slot(m, f, ctr, IR_INT)
+    step_c: int = e_const_int(m, f, step)
+    iv3: int = e_bin(m, f, "add", iv2, step_c)
+    e_store_slot(m, f, ctr, iv3)
+    e_jump(m, f, cond)
+    fn_switch(f, orelse)
+    coro_loop_clean(m, f, loop_mark)
+    if len(og) > 0:
+        gen_stmts(m, f, env, og)
+        if not fn_term(f):
+            e_jump(m, f, end)
+    fn_switch(f, end)
+    coro_loop_clean(m, f, loop_mark)
+    coro_loop_done(m, f, loop_mark, pushes_before_loop)
+
 # ── R50：With 语句降级（stage0 lower/stmt_with.cpp 逐句对齐）────────────────
 #
 # IR 形态（stage0 -O0 + 简化开关，见 tools/selfhost_asm_diff.sh 的固定 env）：

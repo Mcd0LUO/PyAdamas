@@ -182,7 +182,12 @@ POST_SPLIT_EDITS = {
                "（print_value 口径）+ 变长 tuple 下标 + seq_as_list 收 range；canonical +5 用例"
                "；R60 B04 余项: re.Match | None 的 Optional 真值（truth_val/not → pa_truth_unknown）"
                "+ 空索引判据补 pa_truth_unknown；canonical +1 用例",
-               "59ba2aa48d6b3ea1"),
+               "R60 cov-loop（再 rebase fc547f73）: for 迭代源分派余项（元组目标解包 infer/gen/"
+               "模块级；enumerate/zip 快路径含 dict/set 守卫与 Name 目标；range 对象/动态步长"
+               "（协程帧 stop/step 槽）；enumerate/reversed 物化；dict 下标 del）；与 master "
+               "B13 重叠面用本轨一般化实现（lower_builtin3 只留打字助手），lower_stmt_a 去 "
+               "master 重复尾段（manifest 拼接残留修复），gen_for_range_call 移入 lower_with（行限）",
+               "9fdf5efdf22a3799"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -257,7 +262,10 @@ POST_SPLIT_EDITS = {
             "创建包装函数 is_gen_wrapper 跳过 GC 帧记录/槽扫描（stage0 cw->slot_owned 为空口径）",
              "R60 itertools: pa_itertools_* rt 符号同一普通 ABI 注册；pa_truth_unknown "
              "注册 + GENERIC_RTS",
-             "9ff50c2e4d0da002"),
+             "R60 cov-loop: pa_zipn_list/pa_list_reversed rt 注册 + unknown-index vreg 判据"
+             "精确化（嵌套容器元素 unknown 不再误留索引；助手落 asm_sort.py，与 cov-set 的 "
+             "gen_un_not_heap 同段）",
+             "0c60651b585b5e3b"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

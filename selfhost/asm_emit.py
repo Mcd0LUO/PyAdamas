@@ -347,7 +347,9 @@ GENERIC_RTS += [
 GENERIC_RTS += ["pa_zip2_list", "pa_zip_star", "pa_minmax_by_keys",
                 "pa_int_from_bytes", "pa_float_fromhex", "pa_bytes_fromhex",
                 # R60 B13：enumerate 物化（list[tuple[int,E]]，普通 ABI）。
-                "pa_enumerate_list", "pa_enumerate_list_start"]
+                "pa_enumerate_list", "pa_enumerate_list_start",
+                # R60 cov-loop：3+ 参 zip / reversed / dict 下标 del 入口。
+                "pa_zipn_list", "pa_list_reversed", "pa_dict_remove"]
 
 # R59 T-COV cov-unk：unknown 域的运行时入口（stage0 RtFn::AnyLen/ListIndex/
 # ListContains 普通 ABI：整型/指针实参按序进 %rdi..，返回值 %rax）。
@@ -403,7 +405,7 @@ def module_has_unknown_vreg(m: Module) -> int:
                 return 1
             si0 += 1
         for t in f.vtypes:
-            if t.find("unknown") >= 0:
+            if vreg_unknown_index_need(t) == 1:
                 return 1
     # R49：依赖存活堆索引的 runtime 入口（stage0 ir_module_needs_unknown_index
     # 的 registry_rtfn 白名单子集）：dict keys/values 的混合种类探针、unknown

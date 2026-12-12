@@ -141,8 +141,7 @@ def gen_for_seq_iter(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, it: int,
     gen_assign_to(m, f, env, tg, ev, ety)
     # 循环体里循环变量的静态类型 = 本轮迭代的元素类型（stage0 typecheck 的
     # 流敏感窄化；同一变量在多个分支迭代不同容器时，属性偏移必须按当前容器）。
-    if tg.kind == "LEAF" and tg.head[0:5] == "Name(":
-        env.set(head_args(tg.head), ety)
+    for_target_set_env(m, f, env, tg, ety, 0)
     f.loops_end.append(end)
     f.loops_cont.append(incr)
     f.loops_ck.append(len(f.ck_kind))
@@ -268,8 +267,7 @@ def gen_for_gen(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, seq: int,
     e_branch(m, f, okv, body, orelse)
     fn_switch(f, body)
     gen_assign_to(m, f, env, tg, ev, et)
-    if tg.kind == "LEAF" and tg.head[0:5] == "Name(":
-        env.set(head_args(tg.head), et)
+    for_target_set_env(m, f, env, tg, et, 0)
     f.loops_end.append(end)
     f.loops_cont.append(cond)
     f.loops_ck.append(len(f.ck_kind))
@@ -610,3 +608,565 @@ def builtin_pow_ret_ty(m: IrMod, env: Env, n: Node) -> str:
     if len(pw0) == 2 and anyf == 1:
         return IR_FLOAT
     return IR_INT
+
+# ── R60：for 迭代源分派余项（enumerate/zip 快路径、range 对象、元组目标）──
+def is_countable_ty(ty: str) -> int:
+    # stage0 stmt_for.cpp is_countable：序列快路径只认 list/tuple/str/dict/set
+    # （bytes/generator/range/file/deque 走物化路径）。
+    if ty_is_list_ty(ty) == 1:
+        return 1
+    if ty_is_tuple_ty(ty) == 1:
+        return 1
+    if ty == IR_STR:
+        return 1
+    if ty_is_dict_ty(ty) == 1:
+        return 1
+    if len(ty) > 4 and ty[0:4] == "set[":
+        return 1
+    return 0
+
+
+def count_elem_ty(ty: str) -> str:
+    # stage0 lower_for_enumerate/zip 的 ety：str → str；其余容器取 sub[0]
+    # （list 元素 / tuple 首个元素 / dict 键 / set 元素）。
+    if ty == IR_STR:
+        return IR_STR
+    if ty_is_list_ty(ty) == 1:
+        e: str = list_inner_ty(ty)
+        if e == "":
+            e = "unknown"
+        return e
+    if ty_is_tuple_ty(ty) == 1:
+        ets: list[str] = tuple_elem_tys(ty)
+        if len(ets) == 0:
+            return "unknown"
+        return ets[0]
+    if ty_is_dict_ty(ty) == 1:
+        return dict_key_ty(ty)
+    if len(ty) > 4 and ty[0:4] == "set[":
+        return ty[4:len(ty) - 1]
+    return "unknown"
+
+
+def pair_target_ok(tg: Node) -> int:
+    # stage0 can_destructure(t, 2) || 目标是单个名字（bind_iter_pair 把两个值
+    # 构成元组再赋值）。
+    if tg.kind == "LEAF" and tg.head[0:5] == "Name(":
+        return 1
+    if tg.kind == "SEQ" and tg.head == "Tuple" and len(tg.kids) == 2:
+        i: int = 0
+        while i < 2:
+            k: Node = tg.kids[i]
+            if k.kind != "LEAF" or k.head[0:5] != "Name(":
+                return 0
+            i += 1
+        return 1
+    return 0
+
+
+def call_no_keywords(n: Node) -> int:
+    # stage0 快路径要求 c.keywords.empty()。
+    ig: int = 0
+    while ig < len(n.groups):
+        lab: str = n.groups[ig].label
+        if lab[0:8] == "keyword ":
+            return 0
+        ig += 1
+    return 1
+
+
+def countable_call_src(m: IrMod, env: Env, n: Node) -> int:
+    # 快路径源检查：单个实参且静态类型是可数内建容器。
+    args: list[Node] = maybe_grp(n, "args:")
+    if len(args) != 1:
+        return 0
+    return is_countable_ty(expr_type(m, env, args[0]))
+
+
+def pair_tuple_kind(aty: str, bty: str) -> int:
+    # stage0 list_kind(tuple[a, b])：one(x)=unknown→3/heap→1/其余 0；两元素
+    # 同类 → 该类；不同类 → 2。build_seq_vregs 再把 3 归并成 2。
+    k1: int = 3
+    if aty != "unknown" and aty != "":
+        if is_heap(aty):
+            k1 = 1
+        else:
+            k1 = 0
+    k2: int = 3
+    if bty != "unknown" and bty != "":
+        if is_heap(bty):
+            k2 = 1
+        else:
+            k2 = 0
+    if k1 != k2:
+        return 2
+    return k1
+
+
+def retain_pair_elem(m: IrMod, f: IrFn, v: int, ty: str) -> None:
+    # stage0 retain_elem(v, kind!=0)：按值自身静态类型 retain（堆 rc_inc、
+    # unknown rc_inc_unknown、标量不插桩）。
+    if is_heap(ty):
+        rc_inc(m, f, v)
+        return
+    if ty == "unknown" or ty == "":
+        rc_inc_unknown(m, f, v)
+
+
+def bind_iter_pair(m: IrMod, f: IrFn, env: Env, tg: Node, a: int, aty: str,
+                   b: int, bty: str) -> None:
+    # stage0 for_pairs.cpp bind_iter_pair：单名目标把两个值构成元组再赋值；
+    # 二元名字目标直接逐个赋值（不建元组）。
+    if tg.kind == "LEAF" and tg.head[0:5] == "Name(":
+        tt: str = "tuple[" + aty + ", " + bty + "]"
+        kind: int = pair_tuple_kind(aty, bty)
+        if kind == 3:
+            kind = 2
+        vals: list[int] = [a, b]
+        tys: list[str] = [aty, bty]
+        fresh_vals: list[int] = []
+        if kind != 0:
+            i: int = 0
+            while i < 2:
+                v: int = vals[i]
+                if fresh_take(f, v) == 1:
+                    fresh_vals.append(v)
+                else:
+                    retain_pair_elem(m, f, v, tys[i])
+                i += 1
+        tup: int = e_tuple_new(m, f, vals, tt)
+        rc_temp_push(m, f, tup)
+        i = 0
+        while i < len(fresh_vals):
+            rc_temp_take(m, f, fresh_vals[i])
+            i += 1
+        gen_assign_to(m, f, env, tg, tup, tt)
+        return
+    kids: list[Node] = tg.kids
+    gen_assign_to(m, f, env, kids[0], a, aty)
+    gen_assign_to(m, f, env, kids[1], b, bty)
+
+
+def gen_for_enumerate(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
+                      call_n: Node) -> None:
+    # stage0 Lowerer::lower_for_enumerate 的逐句复刻（for_pairs.cpp）：直接计数
+    # 循环，不物化 [下标, 值] 元组表；dict/set 源带长度+版本双守卫。
+    if f.is_coro == 1:
+        unsup("enumerate loop inside suspendable function")
+    args: list[Node] = maybe_grp(call_n, "args:")
+    sty: str = expr_type(m, env, args[0])
+    ety: str = count_elem_ty(sty)
+    m.cur_line = n.line
+    seq: int = gen_expr(m, f, env, args[0])
+    n_slot: int = fn_slot_new(f, IR_INT)
+    nv: int = e_len(m, f, seq)
+    e_store_slot(m, f, n_slot, nv)
+    idx: int = fn_slot_new(f, IR_INT)
+    e_store_slot(m, f, idx, e_const_int(m, f, 0))
+    cp: int = -1
+    if sty == IR_STR:
+        cp = fn_slot_new(f, IR_INT)
+        coff: int = fn_slot_new(f, IR_INT)
+        e_slot_addr(m, f, cp)
+        e_slot_addr(m, f, coff)
+        e_store_slot(m, f, cp, e_const_int(m, f, -1))
+        e_store_slot(m, f, coff, e_const_int(m, f, 0))
+    cond: int = fn_new_block(f, "for.enum.cond")
+    body: int = fn_new_block(f, "for.enum.body")
+    incr: int = fn_new_block(f, "for.enum.incr")
+    end: int = fn_new_block(f, "for.enum.end")
+    og: list[Node] = maybe_grp(n, "orelse:")
+    orelse: int = end
+    if len(og) > 0:
+        orelse = fn_new_block(f, "for.enum.else")
+    loop_mark: list[int] = rc_mark_emit(m, f)
+    pushes_before: int = f.rc_pushes
+    ver: int = -1
+    if ty_is_dict_ty(sty) == 1:
+        ver = fn_slot_new(f, IR_INT)
+        dv: int = e_call_rt(m, f, "pa_dict_version", IR_INT, [seq])
+        e_store_slot(m, f, ver, dv)
+    e_jump(m, f, cond)
+    fn_switch(f, cond)
+    if ty_is_dict_ty(sty) == 1 or (len(sty) > 4 and sty[0:4] == "set["):
+        cur_n: int = e_len(m, f, seq)
+        nv2: int = e_load_slot(m, f, n_slot, IR_INT)
+        ne: int = e_cmp(m, f, "ne", cur_n, nv2)
+        changed: int = fn_new_block(f, "for.iter.changed")
+        okb: int = fn_new_block(f, "for.iter.ok")
+        e_branch(m, f, ne, changed, okb)
+        fn_switch(f, changed)
+        if ty_is_dict_ty(sty) == 1:
+            e_raise_runtime(m, f, "dictionary changed size during iteration")
+        else:
+            e_raise_runtime(m, f, "Set changed size during iteration")
+        fn_switch(f, okb)
+        if ty_is_dict_ty(sty) == 1:
+            curv: int = e_call_rt(m, f, "pa_dict_version", IR_INT, [seq])
+            oldv: int = e_load_slot(m, f, ver, IR_INT)
+            ve: int = e_cmp(m, f, "ne", curv, oldv)
+            kch: int = fn_new_block(f, "for.iter.keys")
+            kok: int = fn_new_block(f, "for.iter.keys_ok")
+            e_branch(m, f, ve, kch, kok)
+            fn_switch(f, kch)
+            e_raise_runtime(m, f, "dictionary keys changed during iteration")
+            fn_switch(f, kok)
+    cv: int = e_load_slot(m, f, idx, IR_INT)
+    nv3: int = e_load_slot(m, f, n_slot, IR_INT)
+    cc: int = e_cmp(m, f, "lt", cv, nv3)
+    e_branch(m, f, cc, body, orelse)
+    fn_switch(f, body)
+    rc_cleanup(m, f, loop_mark[0])
+    iv: int = e_load_slot(m, f, idx, IR_INT)
+    ev: int = -1
+    if ty_is_dict_ty(sty) == 1 or (len(sty) > 4 and sty[0:4] == "set["):
+        ev = e_call_rt(m, f, "pa_dict_key_at", ety, [seq, iv])
+    elif sty == IR_STR:
+        curp: int = e_slot_addr(m, f, cp)
+        ev = e_call_rt(m, f, "pa_str_char_at_cursor", IR_STR, [seq, iv, curp])
+        rc_temp_push_borrowed(m, f, ev)
+    else:
+        ev = e_index_get(m, f, seq, iv, ety)
+    bind_iter_pair(m, f, env, tg, iv, IR_INT, ev, ety)
+    for_target_set_env(m, f, env, tg, "tuple[" + IR_INT + ", " + ety + "]", 0)
+    f.loops_end.append(end)
+    f.loops_cont.append(incr)
+    f.loops_ck.append(len(f.ck_kind))
+    gen_stmts(m, f, env, grp(n, "body:"))
+    f.loops_end.pop()
+    f.loops_cont.pop()
+    f.loops_ck.pop()
+    if not fn_term(f):
+        e_jump(m, f, incr)
+    fn_switch(f, incr)
+    rc_cleanup(m, f, loop_mark[0])
+    iv2: int = e_load_slot(m, f, idx, IR_INT)
+    one: int = e_const_int(m, f, 1)
+    iv3: int = e_bin(m, f, "add", iv2, one)
+    e_store_slot(m, f, idx, iv3)
+    e_jump(m, f, cond)
+    fn_switch(f, orelse)
+    if len(og) > 0:
+        gen_stmts(m, f, env, og)
+        if not fn_term(f):
+            e_jump(m, f, end)
+    fn_switch(f, end)
+    rc_cleanup(m, f, loop_mark[0])
+    if f.rc_pushes == pushes_before:
+        rc_mark_erase(f, loop_mark)
+
+
+def zip_guard(m: IrMod, f: IrFn, sty: str, val: int, entry_slot: int,
+              ver_slot: int) -> None:
+    # stage0 lower_for_zip 的嵌套 guard：先比长度（changed size），dict 再比
+    # 版本（keys changed）；同一 guard 的块名在两个源上会重复出现（stage0 同）。
+    changed: int = fn_new_block(f, "for.zip.changed")
+    after_size: int = fn_new_block(f, "for.zip.after_size")
+    cur: int = e_len(m, f, val)
+    old: int = e_load_slot(m, f, entry_slot, IR_INT)
+    ne: int = e_cmp(m, f, "ne", cur, old)
+    e_branch(m, f, ne, changed, after_size)
+    fn_switch(f, changed)
+    if ty_is_dict_ty(sty) == 1:
+        e_raise_runtime(m, f, "dictionary changed size during iteration")
+    else:
+        e_raise_runtime(m, f, "Set changed size during iteration")
+    fn_switch(f, after_size)
+    if ty_is_dict_ty(sty) == 1 and ver_slot >= 0:
+        curv: int = e_call_rt(m, f, "pa_dict_version", IR_INT, [val])
+        oldv: int = e_load_slot(m, f, ver_slot, IR_INT)
+        ve: int = e_cmp(m, f, "ne", curv, oldv)
+        kch: int = fn_new_block(f, "for.zip.keys_changed")
+        kok: int = fn_new_block(f, "for.zip.keys_ok")
+        e_branch(m, f, ve, kch, kok)
+        fn_switch(f, kch)
+        e_raise_runtime(m, f, "dictionary keys changed during iteration")
+        fn_switch(f, kok)
+
+
+def gen_for_zip(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
+                call_n: Node) -> None:
+    # stage0 Lowerer::lower_for_zip 的逐句复刻：双游标 + min(len) 上界；
+    # dict/set 源带「先 a 后 b」的迭代守卫（a 已耗尽时不碰 b）。
+    if f.is_coro == 1:
+        unsup("zip loop inside suspendable function")
+    args: list[Node] = maybe_grp(call_n, "args:")
+    aty_s: str = expr_type(m, env, args[0])
+    bty_s: str = expr_type(m, env, args[1])
+    ea: str = count_elem_ty(aty_s)
+    eb: str = count_elem_ty(bty_s)
+    m.cur_line = n.line
+    a: int = gen_expr(m, f, env, args[0])
+    b: int = gen_expr(m, f, env, args[1])
+    la: int = e_len(m, f, a)
+    lb: int = e_len(m, f, b)
+    n_slot: int = fn_slot_new(f, IR_INT)
+    na_slot: int = fn_slot_new(f, IR_INT)
+    nb_slot: int = fn_slot_new(f, IR_INT)
+    e_store_slot(m, f, na_slot, la)
+    e_store_slot(m, f, nb_slot, lb)
+    va: int = -1
+    vb: int = -1
+    if ty_is_dict_ty(aty_s) == 1:
+        va = fn_slot_new(f, IR_INT)
+        dva: int = e_call_rt(m, f, "pa_dict_version", IR_INT, [a])
+        e_store_slot(m, f, va, dva)
+    if ty_is_dict_ty(bty_s) == 1:
+        vb = fn_slot_new(f, IR_INT)
+        dvb: int = e_call_rt(m, f, "pa_dict_version", IR_INT, [b])
+        e_store_slot(m, f, vb, dvb)
+    pick_a: int = fn_new_block(f, "for.zip.a")
+    pick_b: int = fn_new_block(f, "for.zip.b")
+    after: int = fn_new_block(f, "for.zip.min")
+    lt: int = e_cmp(m, f, "lt", la, lb)
+    e_branch(m, f, lt, pick_a, pick_b)
+    fn_switch(f, pick_a)
+    e_store_slot(m, f, n_slot, la)
+    e_jump(m, f, after)
+    fn_switch(f, pick_b)
+    e_store_slot(m, f, n_slot, lb)
+    e_jump(m, f, after)
+    fn_switch(f, after)
+    idx: int = fn_slot_new(f, IR_INT)
+    e_store_slot(m, f, idx, e_const_int(m, f, 0))
+    acur: int = -1
+    bcur: int = -1
+    if aty_s == IR_STR:
+        acur = fn_slot_new(f, IR_INT)
+        acoff: int = fn_slot_new(f, IR_INT)
+        e_slot_addr(m, f, acur)
+        e_slot_addr(m, f, acoff)
+        e_store_slot(m, f, acur, e_const_int(m, f, -1))
+        e_store_slot(m, f, acoff, e_const_int(m, f, 0))
+    if bty_s == IR_STR:
+        bcur = fn_slot_new(f, IR_INT)
+        bcoff: int = fn_slot_new(f, IR_INT)
+        e_slot_addr(m, f, bcur)
+        e_slot_addr(m, f, bcoff)
+        e_store_slot(m, f, bcur, e_const_int(m, f, -1))
+        e_store_slot(m, f, bcoff, e_const_int(m, f, 0))
+    cond: int = fn_new_block(f, "for.zip.cond")
+    body: int = fn_new_block(f, "for.zip.body")
+    incr: int = fn_new_block(f, "for.zip.incr")
+    end: int = fn_new_block(f, "for.zip.end")
+    og: list[Node] = maybe_grp(n, "orelse:")
+    orelse: int = end
+    if len(og) > 0:
+        orelse = fn_new_block(f, "for.zip.else")
+    loop_mark: list[int] = rc_mark_emit(m, f)
+    pushes_before: int = f.rc_pushes
+    e_jump(m, f, cond)
+    fn_switch(f, cond)
+    if (ty_is_dict_ty(aty_s) == 1 or (len(aty_s) > 4 and aty_s[0:4] == "set[")
+            or ty_is_dict_ty(bty_s) == 1 or (len(bty_s) > 4 and bty_s[0:4] == "set[")):
+        if ty_is_dict_ty(aty_s) == 1 or (len(aty_s) > 4 and aty_s[0:4] == "set["):
+            zip_guard(m, f, aty_s, a, na_slot, va)
+            next_ab: int = fn_new_block(f, "for.zip.chk_b")
+            iv_a: int = e_load_slot(m, f, idx, IR_INT)
+            na_v: int = e_load_slot(m, f, na_slot, IR_INT)
+            c1: int = e_cmp(m, f, "lt", iv_a, na_v)
+            e_branch(m, f, c1, next_ab, orelse)
+            fn_switch(f, next_ab)
+        if ty_is_dict_ty(bty_s) == 1 or (len(bty_s) > 4 and bty_s[0:4] == "set["):
+            zip_guard(m, f, bty_s, b, nb_slot, vb)
+            body_ab: int = fn_new_block(f, "for.zip.chk_ok")
+            iv_b: int = e_load_slot(m, f, idx, IR_INT)
+            nb_v: int = e_load_slot(m, f, nb_slot, IR_INT)
+            c2: int = e_cmp(m, f, "lt", iv_b, nb_v)
+            e_branch(m, f, c2, body_ab, orelse)
+            fn_switch(f, body_ab)
+    iv0: int = e_load_slot(m, f, idx, IR_INT)
+    n_v: int = e_load_slot(m, f, n_slot, IR_INT)
+    cc: int = e_cmp(m, f, "lt", iv0, n_v)
+    e_branch(m, f, cc, body, orelse)
+    fn_switch(f, body)
+    rc_cleanup(m, f, loop_mark[0])
+    iv: int = e_load_slot(m, f, idx, IR_INT)
+    eva: int = -1
+    if ty_is_dict_ty(aty_s) == 1 or (len(aty_s) > 4 and aty_s[0:4] == "set["):
+        eva = e_call_rt(m, f, "pa_dict_key_at", ea, [a, iv])
+    elif aty_s == IR_STR:
+        acurp: int = e_slot_addr(m, f, acur)
+        eva = e_call_rt(m, f, "pa_str_char_at_cursor", IR_STR, [a, iv, acurp])
+        rc_temp_push_borrowed(m, f, eva)
+    else:
+        eva = e_index_get(m, f, a, iv, ea)
+    evb: int = -1
+    if ty_is_dict_ty(bty_s) == 1 or (len(bty_s) > 4 and bty_s[0:4] == "set["):
+        evb = e_call_rt(m, f, "pa_dict_key_at", eb, [b, iv])
+    elif bty_s == IR_STR:
+        bcurp: int = e_slot_addr(m, f, bcur)
+        evb = e_call_rt(m, f, "pa_str_char_at_cursor", IR_STR, [b, iv, bcurp])
+        rc_temp_push_borrowed(m, f, evb)
+    else:
+        evb = e_index_get(m, f, b, iv, eb)
+    bind_iter_pair(m, f, env, tg, eva, ea, evb, eb)
+    for_target_set_env(m, f, env, tg, "tuple[" + ea + ", " + eb + "]", 0)
+    f.loops_end.append(end)
+    f.loops_cont.append(incr)
+    f.loops_ck.append(len(f.ck_kind))
+    gen_stmts(m, f, env, grp(n, "body:"))
+    f.loops_end.pop()
+    f.loops_cont.pop()
+    f.loops_ck.pop()
+    if not fn_term(f):
+        e_jump(m, f, incr)
+    fn_switch(f, incr)
+    rc_cleanup(m, f, loop_mark[0])
+    iv2: int = e_load_slot(m, f, idx, IR_INT)
+    one: int = e_const_int(m, f, 1)
+    iv3: int = e_bin(m, f, "add", iv2, one)
+    e_store_slot(m, f, idx, iv3)
+    e_jump(m, f, cond)
+    fn_switch(f, orelse)
+    if len(og) > 0:
+        gen_stmts(m, f, env, og)
+        if not fn_term(f):
+            e_jump(m, f, end)
+    fn_switch(f, end)
+    rc_cleanup(m, f, loop_mark[0])
+    if f.rc_pushes == pushes_before:
+        rc_mark_erase(f, loop_mark)
+
+
+def gen_for_range_dyn(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
+                      start: int, stop: int, step: int) -> None:
+    # stage0 lower_for_range_core(dyn_step=true)：方向在运行期定（循环里多一个
+    # 分支）；步长 0 是 ValueError（range() 求值时抛）。协程帧里上界/步长落槽。
+    ctr: int = fn_slot_new(f, IR_INT)
+    e_store_slot(m, f, ctr, start)
+    stop_slot: int = coro_stop_slot(m, f, stop)
+    step_slot: int = -1
+    if f.is_coro == 1:
+        step_slot = fn_slot_new(f, IR_INT)
+        e_store_slot(m, f, step_slot, step)
+    sv0: int = step
+    if step_slot >= 0:
+        sv0 = e_load_slot(m, f, step_slot, IR_INT)
+    zc: int = e_cmp(m, f, "eq", sv0, e_const_int(m, f, 0))
+    zero_b: int = fn_new_block(f, "range.step.zero")
+    ok_b: int = fn_new_block(f, "range.step.ok")
+    e_branch(m, f, zc, zero_b, ok_b)
+    fn_switch(f, zero_b)
+    tv: int = e_const_str(m, f, intern_str(m, "ValueError"))
+    mv: int = e_const_str(m, f, intern_str(m, "range() arg 3 must not be zero"))
+    e_call_rt_void(m, f, "pa_raise", [tv, mv])
+    e_jump(m, f, ok_b)
+    fn_switch(f, ok_b)
+    cond: int = fn_new_block(f, "for.cond")
+    body: int = fn_new_block(f, "for.body")
+    incr: int = fn_new_block(f, "for.incr")
+    end: int = fn_new_block(f, "for.end")
+    og: list[Node] = maybe_grp(n, "orelse:")
+    orelse: int = end
+    if len(og) > 0:
+        orelse = fn_new_block(f, "for.else")
+    loop_mark: list[int] = coro_loop_mark_emit(m, f)
+    pushes_before: int = f.rc_pushes
+    e_jump(m, f, cond)
+    fn_switch(f, cond)
+    cv: int = e_load_slot(m, f, ctr, IR_INT)
+    stop_v: int = coro_stop_load(m, f, stop, stop_slot)
+    sv: int = step
+    if step_slot >= 0:
+        sv = e_load_slot(m, f, step_slot, IR_INT)
+    sp: int = e_cmp(m, f, "gt", sv, e_const_int(m, f, 0))
+    cpos: int = fn_new_block(f, "for.cond.lt")
+    cneg: int = fn_new_block(f, "for.cond.gt")
+    e_branch(m, f, sp, cpos, cneg)
+    fn_switch(f, cpos)
+    cc1: int = e_cmp(m, f, "lt", cv, stop_v)
+    e_branch(m, f, cc1, body, orelse)
+    fn_switch(f, cneg)
+    cc2: int = e_cmp(m, f, "gt", cv, stop_v)
+    e_branch(m, f, cc2, body, orelse)
+    fn_switch(f, body)
+    coro_loop_clean(m, f, loop_mark)
+    iv: int = e_load_slot(m, f, ctr, IR_INT)
+    gen_assign_to(m, f, env, tg, iv, IR_INT)
+    f.loops_end.append(end)
+    f.loops_cont.append(incr)
+    f.loops_ck.append(len(f.ck_kind))
+    gen_stmts(m, f, env, grp(n, "body:"))
+    f.loops_end.pop()
+    f.loops_cont.pop()
+    f.loops_ck.pop()
+    if not fn_term(f):
+        e_jump(m, f, incr)
+    fn_switch(f, incr)
+    coro_loop_clean(m, f, loop_mark)
+    iv2: int = e_load_slot(m, f, ctr, IR_INT)
+    stv: int = step
+    if step_slot >= 0:
+        stv = e_load_slot(m, f, step_slot, IR_INT)
+    iv3: int = e_bin(m, f, "add", iv2, stv)
+    e_store_slot(m, f, ctr, iv3)
+    e_jump(m, f, cond)
+    fn_switch(f, orelse)
+    coro_loop_clean(m, f, loop_mark)
+    if len(og) > 0:
+        gen_stmts(m, f, env, og)
+        if not fn_term(f):
+            e_jump(m, f, end)
+    fn_switch(f, end)
+    coro_loop_clean(m, f, loop_mark)
+    coro_loop_done(m, f, loop_mark, pushes_before)
+
+def gen_for_range_obj(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
+                      iter_n: Node) -> None:
+    # stage0 lower_for_range_obj：边界从 range 对象里读，逐个产出，不物化。
+    if tg.kind != "LEAF" or tg.head[0:5] != "Name(":
+        unsup("for-loop variable must be a name for range()")
+    m.cur_line = n.line
+    r: int = gen_expr(m, f, env, iter_n)
+    start: int = e_call_rt(m, f, "pa_range_first", IR_INT, [r])
+    stop: int = e_call_rt(m, f, "pa_range_stop", IR_INT, [r])
+    step: int = e_call_rt(m, f, "pa_range_step", IR_INT, [r])
+    gen_for_range_dyn(m, f, env, n, tg, start, stop, step)
+
+
+def for_pair_fast(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
+                  iter_n: Node) -> int:
+    # for 源的 enumerate/zip 快路径分派（stage0 stmt_for.cpp lower_for_seq 的
+    # 前两条特例）。返回 1 = 已降级。
+    if iter_n.kind != "CALL":
+        return 0
+    if pair_target_ok(tg) == 0:
+        return 0
+    if call_no_keywords(iter_n) == 0:
+        return 0
+    fk: list[Node] = grp(iter_n, "func:")
+    if len(fk) != 1 or fk[0].kind != "LEAF":
+        return 0
+    hd: str = fk[0].head
+    if hd == "Name(enumerate)" and fn_find(m, "enumerate") <= 0:
+        if countable_call_src(m, env, iter_n) == 1:
+            gen_for_enumerate(m, f, env, n, tg, iter_n)
+            return 1
+        return 0
+    if hd == "Name(zip)" and fn_find(m, "zip") <= 0:
+        za: list[Node] = maybe_grp(iter_n, "args:")
+        if len(za) == 2:
+            if (is_countable_ty(expr_type(m, env, za[0])) == 1
+                    and is_countable_ty(expr_type(m, env, za[1])) == 1):
+                gen_for_zip(m, f, env, n, tg, iter_n)
+                return 1
+    return 0
+
+
+def is_const_int_node(n: Node) -> int:
+    # stage0 as_const 的窄子集：int/bool 字面量（含一元负号），无浮点/u64/big。
+    if n.kind == "LEAF" and n.head[0:9] == "Constant(":
+        inner: str = const_inner(n.head)
+        if len(inner) == 0:
+            return 0
+        if inner[0] == chr(34) or inner[0] == chr(39):
+            return 0
+        if inner.find(".") >= 0 or inner.find("big") >= 0 or inner.find("u64") >= 0:
+            return 0
+        if inner.find("e") >= 0:
+            return 0
+        return 1
+    if n.kind == "BIN" and n.head == "UnaryOp(-)":
+        return is_const_int_node(n.kids[0])
+    return 0
