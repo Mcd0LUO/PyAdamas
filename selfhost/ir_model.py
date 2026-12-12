@@ -103,11 +103,12 @@ IR_OPT_META_READY: int = 0
 # R56：新增 ifconv（selfhost/opt_ifconv.py，C++ if_convert_accumulators 移植）。
 # R57c：新增 rotate_old/rotate_relaxed + rc_redundant_pairs/rc_immortal_elide
 # （selfhost/opt_rotate.py / opt_rc.py，C++ loop_rotate.cpp #18/#26 与 rc.cpp #27/#30）。
+# R58：新增 self_unroll（C++ #5，纯标量自递归单层展开；selfhost/opt_selfun.py）。
 # 顺序 = 已实现 pass 的 C++ 固定相对顺序（opt/opt.cpp PASS-ORDER）：
-#   fold(首尾) → inline#1-3 → licm → forward_* → ifconv → rotate_old → ilv → bce
-#   → rotate_relaxed → rc_redundant_pairs → rc_immortal_elide。
+#   fold(首尾) -> inline#1-3 -> self_unroll -> licm -> forward_* -> ifconv -> rotate_old
+#   -> ilv -> bce -> rotate_relaxed -> rc_redundant_pairs -> rc_immortal_elide。
 # 完整 -O2 管线（含未移植槽位）见 selfhost/opt_pipe.py 的 PIPE_CPP/PIPE_PA 表。
-IR_PASS_ORDER: list[str] = ["fold", "inline", "licm", "forward_slot_loads", "forward_global_loads", "ifconv", "rotate_old", "ilv", "bce", "rotate_relaxed", "rc_redundant_pairs", "rc_immortal_elide"]
+IR_PASS_ORDER: list[str] = ["fold", "inline", "self_unroll", "licm", "forward_slot_loads", "forward_global_loads", "ifconv", "rotate_old", "ilv", "bce", "rotate_relaxed", "rc_redundant_pairs", "rc_immortal_elide"]
 
 
 class IRGlobal:
@@ -1145,6 +1146,8 @@ def ir_run_pass(m: IRModule, name: str) -> list[int]:
         return opt_pass_fold(m)
     if name == "inline":
         return opt_pass_inline(m)
+    if name == "self_unroll":  # R58：C++ 槽 #5（inline 链之后）
+        return opt_pass_self_unroll(m)
     if name == "licm":
         return opt_pass_licm(m)
     if name == "forward_slot_loads":  # R57：C++ 槽 #8/#19
