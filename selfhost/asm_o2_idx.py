@@ -229,3 +229,58 @@ def gen_index_set_dispatch(st: EmitState, f: Func, ins: Inst) -> None:
         gen_index_set_o2(st, f, ins)
     else:
         gen_index_set(st, f, ins)
+
+# ── PYADAMAS_ORD_INDEX ──────────────────────────────────────────────
+# backend/inline_containers.cpp try_fuse_ord_index（opt_>=2）的逐位复刻：
+# `ord(s[i])` 的两条 IR 指令（index.get(str) + call.rt pa_ord）融合成
+# 「ASCII 快路径直接取字节」，慢路径仍按原序 call pa_str_char_at + pa_ord。
+# 判据全是 IR 结构（基址静态类型 str、结果单次使用且不跨块、唯一使用者是
+# 紧邻的 pa_ord），另要求本函数无浮点提升槽（调用点 spill 掩码按指令位置
+# 算，跨两条合并会错位）。标签个数/顺序与 stage0 一致（slow, done）。
+def o2_ord_fuse(st: EmitState, f: Func, b: Block, i: int) -> int:
+    if ASM_OPT2[0] == 0:
+        return 0
+    if len(f.fp_slots) > 0:
+        return 0
+    if i + 1 >= len(b.insts):
+        return 0
+    ins: Inst = b.insts[i]
+    if ins.op != "index.get" or ins.dst < 0:
+        return 0
+    if len(ins.uses) < 2 or ins.uses[0] < 0 or ins.uses[0] >= len(f.vtypes):
+        return 0
+    if f.vtypes[ins.uses[0]] != "str":
+        return 0
+    if ins.dst >= len(f.use_count) or f.use_count[ins.dst] != 1:
+        return 0
+    if ins.dst < len(f.cross_block) and f.cross_block[ins.dst] != 0:
+        return 0
+    call: Inst = b.insts[i + 1]
+    if call.op != "call.rt" or call.rt != "pa_ord" or call.dst < 0:
+        return 0
+    if len(call.uses) != 1 or call.uses[0] != ins.dst:
+        return 0
+    slow: str = fresh_label(st, "idxordslow")
+    done: str = fresh_label(st, "idxorddone")
+    set_loc(st, f, ins.line)
+    comment(st, ins.text)
+    comment(st, "ord(str[i]) -> fused char load")
+    emit2(st, "movq", src_mop(f, st, ins.uses[0]), "%rdi")
+    emit2(st, "movq", src_mop(f, st, ins.uses[1]), "%rsi")
+    # 一次无符号比较同时挡负下标与越界（与 gen_str_index_o2 同口径）。
+    emit2(st, "movq", o2i_mem0("%rdi"), "%rax")
+    emit2(st, "cmpq", "%rax", "%rsi")
+    emit1(st, "jae", slow)
+    emit2(st, "cmpq", o2i_mem_off("%rdi", 8), "%rax")
+    emit1(st, "jne", slow)
+    emit2(st, "movq", o2i_mem_off("%rdi", 24), "%r10")
+    emit2(st, "movzbq", "(%r10,%rsi)", "%rax")
+    emit1(st, "jmp", done)
+    emit(st, slow + ":")
+    # 语义等价的原序列：s[i]（含负下标/越界/非 ASCII）→ ord(...)。
+    emit1(st, "call", "pa_str_char_at")
+    emit2(st, "movq", "%rax", "%rdi")
+    emit1(st, "call", "pa_ord")
+    emit(st, done + ":")
+    move_to(st, dst_mop(f, st, call.dst), "%rax")
+    return 1

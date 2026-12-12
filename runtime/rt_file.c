@@ -3,14 +3,14 @@
 
 #include <errno.h>
 #if defined(_WIN32)
-/* Windows 没有 iconv。非 UTF-8 编码在 Windows 上不支持，用恒等桩顶住：
-   文件内容按原始字节处理，不做编码转换。 */
-typedef void* iconv_t;
-#define iconv_open(t, f) ((iconv_t)0)
-#define iconv_close(c) (0)
-#define iconv(c, i, il, o, ol) ((size_t)-1)
+#include "win_shim/utf8.h"
+#include "win_shim/utf8_codec.h"
+#define file_seek64 _fseeki64
+#define file_tell64 _ftelli64
 #else
 #include <iconv.h>
+#define file_seek64 fseeko
+#define file_tell64 ftello
 #endif
 #include <unistd.h>
 #if !defined(_WIN32)
@@ -163,9 +163,15 @@ PyAdamasFile* pa_file_open(PyAdamasStr* path, int64_t fd, PyAdamasStr* mode, int
 
     char cmode[8];
     int cn = 0;
-    cmode[cn++] = base;
+    cmode[cn++] = base == 'x' ? 'w' : base;
+    if (base == 'x') cmode[cn++] = 'x';
     if (plus) cmode[cn++] = '+';
+#if defined(_WIN32)
+    /* 换行由 file_translate_write/file_fill 统一处理，不能让 CRT 再翻译一次。 */
+    cmode[cn++] = 'b';
+#else
     if (bin) cmode[cn++] = 'b';
+#endif
     cmode[cn] = 0;
 
     FILE* fp = NULL;
@@ -178,23 +184,24 @@ PyAdamasFile* pa_file_open(PyAdamasStr* path, int64_t fd, PyAdamasStr* mode, int
         }
         fdnum = fdc;
         fp = fdopen(fdc, cmode);
-        if (!fp) pa_raise_c("OSError", "cannot open file descriptor");
-    } else {
-        char* p = file_cstr(path);
-        if (base == 'x') {
-            char xmode[10];
-            int xn = 0;
-            xmode[xn++] = 'w';
-            xmode[xn++] = 'x';
-            if (plus) xmode[xn++] = '+';
-            if (bin) xmode[xn++] = 'b';
-            xmode[xn] = 0;
-            fp = fopen(p, xmode);
-        } else {
-            fp = fopen(p, cmode);
+        if (!fp) {
+            if (!closefd) close(fdc);
+            pa_raise_c("OSError", "cannot open file descriptor");
         }
+    } else {
+#if defined(_WIN32)
+        wchar_t* p = pa_win_path(path->data);
+        if (!p) file_open_raise(path, errno);
+        wchar_t wm[8];
+        for (int i = 0; i <= cn; ++i) wm[i] = cmode[i];
+        fp = _wfopen(p, wm);
+#else
+        char* p = file_cstr(path);
+        fp = fopen(p, cmode);
+#endif
+        int err = errno;
         free(p);
-        if (!fp) file_open_raise(path, errno);
+        if (!fp) file_open_raise(path, err);
         fdnum = fileno(fp);
     }
 
@@ -353,9 +360,10 @@ static FILE* file_check(PyAdamasFile* f) {
 
 static void file_dbuf_append(PyAdamasFile* f, const char* p, int64_t n, int translate) {
     if (n <= 0) return;
-    if (f->dlen + n > f->dcap) {
+    int64_t need = f->dlen + n + (translate && f->pending_cr);
+    if (need > f->dcap) {
         int64_t ncap = f->dcap ? f->dcap : 8192;
-        while (ncap < f->dlen + n) ncap *= 2;
+        while (ncap < need) ncap *= 2;
         char* nb = (char*)realloc(f->dbuf, (size_t)ncap);
         if (!nb) panic_c("out of memory");
         f->dbuf = nb;
@@ -412,7 +420,7 @@ static int file_fill(PyAdamasFile* f) {
         got = fread(raw + rn, 1, want, f->fp);
     }
     int64_t total = rn + (int64_t)got;
-    f->raw_base = (int64_t)ftell(f->fp) - total;
+    f->raw_base = (int64_t)file_tell64(f->fp) - total;
     if (total == 0) {
         if (f->pending_cr) {
             f->pending_cr = 0;
@@ -490,8 +498,8 @@ static int file_fill(PyAdamasFile* f) {
         if (f->rawleft_len > 0) {
             if (file_str_is(f->errors, "strict"))
                 pa_raise_c("UnicodeDecodeError", "unexpected end of data");
-            /* replace/ignore：丢弃残留字节（replace 的补 U+FFFD 在解码缓冲
-               路径上与 str 的码点/字节计数不一致，保守先丢弃；见报告偏差） */
+            if (file_str_is(f->errors, "replace"))
+                file_dbuf_append(f, "\xEF\xBF\xBD", 3, 0);
             f->rawleft_len = 0;
         }
     }
@@ -721,7 +729,7 @@ static void file_sync_raw(PyAdamasFile* f) {
     if (f->binary) return;
     if (!(f->dpos < f->dlen || f->rawleft_len || f->pending_cr)) return;
     int64_t raw_target = f->raw_base + f->dpos + f->rawleft_len;
-    if (fseek(f->fp, (long)raw_target, SEEK_SET) != 0)
+    if (file_seek64(f->fp, raw_target, SEEK_SET) != 0)
         pa_raise_c("OSError", "seek failed");
     f->dlen = f->dpos = 0;
     f->rawleft_len = 0;
@@ -786,13 +794,20 @@ static int64_t file_text_skip(PyAdamasFile* f, int64_t target) {
     return f->text_off;
 }
 
+static int64_t file_raw_position(FILE* fp) {
+    int64_t pos = file_tell64(fp);
+    if (pos < 0) pa_raise_c("OSError", "tell failed");
+    return pos;
+}
+
 int64_t pa_file_seek(PyAdamasFile* f, int64_t off, int64_t whence) {
     /* P4（lang_gaps）file 协议泛化：非 file 值（FileLike 类实例，
      io.StringIO 等）委托实例侧分派（rt_lang.c 方法名→槽登记表）。
      门控关时 file 槽只可能是真 file，此分支永不命中。 */
     if (f && !pa_is_file(f)) return pa_fileinst_seek(f, off, whence);
     FILE* fp = file_check(f);
-    if (!f->binary) {
+    /* 只写文本流不能回读定位，tell/seek 直接配对使用编码后的底层位置。 */
+    if (!f->binary && f->readable) {
         int64_t target;
         if (whence == 2) {
             file_text_reset(f);
@@ -813,7 +828,7 @@ int64_t pa_file_seek(PyAdamasFile* f, int64_t off, int64_t whence) {
         return f->text_off;
     }
     int w = whence == 1 ? SEEK_CUR : whence == 2 ? SEEK_END : SEEK_SET;
-    if (fseek(fp, (long)off, w) != 0) pa_raise_c("OSError", "seek failed");
+    if (file_seek64(fp, off, w) != 0) pa_raise_c("OSError", "seek failed");
     f->dlen = f->dpos = 0;
     f->rawleft_len = 0;
     f->pending_cr = 0;
@@ -821,7 +836,7 @@ int64_t pa_file_seek(PyAdamasFile* f, int64_t off, int64_t whence) {
     f->text_off = 0;
     if (f->dec_cd) iconv(f->dec_cd, NULL, NULL, NULL, NULL);
     if (f->enc_cd) iconv(f->enc_cd, NULL, NULL, NULL, NULL);
-    return (int64_t)ftell(fp);
+    return file_raw_position(fp);
 }
 
 int64_t pa_file_tell(PyAdamasFile* f) {
@@ -830,7 +845,7 @@ int64_t pa_file_tell(PyAdamasFile* f) {
      门控关时 file 槽只可能是真 file，此分支永不命中。 */
     if (f && !pa_is_file(f)) return pa_fileinst_tell(f);
     FILE* fp = file_check(f);
-    if (f->binary) return (int64_t)ftell(fp);
+    if (f->binary || !f->readable) return file_raw_position(fp);
     return f->text_off;
 }
 
@@ -843,12 +858,16 @@ int64_t pa_file_truncate(PyAdamasFile* f, int64_t size) {
     /* CPython 无参 truncate 用底层缓冲位置（文本预读后是原始偏移）；
        显式 size 按字节截断，先把逻辑位置对齐到底层句柄。 */
     if (size < 0) {
-        size = (int64_t)ftell(fp);
+        size = file_raw_position(fp);
     } else {
         file_sync_raw(f);
     }
     fflush(fp);
+#if defined(_WIN32)
+    if (_chsize_s(fileno(fp), size) != 0)
+#else
     if (ftruncate(fileno(fp), (off_t)size) != 0)
+#endif
         pa_raise_c("OSError", "truncate failed");
     return size;
 }

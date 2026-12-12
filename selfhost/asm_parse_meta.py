@@ -154,6 +154,10 @@ class Func:
         # R57 T-COV async：resume 函数（gen 帧 ABI：%r15 = 堆帧基址；槽在
         # 8*(10+s)(%r15)；callee-saved 只有 %r15）。saved_regs = pop/push 顺序表。
         self.is_gen: int = 0
+        # R64 M4：stage0 can_fuse 的 gc_scan_slot_ 残留集合（C++ 的生成器分支
+        # 不重置这个 per-module 数组，生成器函数沿用上一个非生成器函数的
+        # owned+scan 槽集合）——用于复刻「生成器不融合写变量槽」的发射形态。
+        self.gc_scan_slots: list[int] = []
         # R60：生成器/协程创建包装（槽表抄自 resume，slot_owned 为空 → 无
         # GC 帧记录/槽扫描；stage0 cw->slot_owned 同口径）。
         self.is_gen_wrapper: int = 0
@@ -208,6 +212,8 @@ class Module:
         # lower_handler_flags() 在进程内传入，下标 = IR 函数下标）。缺省空 = 全 0
         #（asm_ir 纯 IR 模式）：老 setjmp 函数在该模式下不做 hazard 判据。
         self.handler_flags: list[int] = []
+        # R64 M4：stage0 AsmGen::gc_scan_slot_ 的跨函数残留（见 Func.gc_scan_slots）。
+        self.gc_scan_slots: list[int] = []
         # R57 T-COV async：生成器元数据（IR dump 不含；canonical 路径由 lower 的
         # lower_gen_meta()/lower_gen_func_flags() 在进程内传入）。gen_meta 每行 =
         # "<n_slots>|<resume_fidx>|<frame_kind>|<slot>:<kind>,..."；gen_flags 每

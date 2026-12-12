@@ -1,6 +1,7 @@
 // lower/import_stdlib.cpp —— operator 与 collections 的降级
 #include "lower/impl.h"
 #include "common/pa_format.h"
+#include <cstdint>
 #include <unordered_map>
 #include "typecheck/tc_query.h"
 
@@ -104,7 +105,10 @@ VReg Lowerer::lower_collections(const std::string& member, Call& c) {
     if (member == "deque") {
         TypePtr rt = tc_.type_of(&c);
         if (!rt || rt->kind != TyKind::Deque) rt = new_ty(TyKind::Deque);
-        VReg maxlen = const_int(0);
+        /* 省略 maxlen 时传内部哨兵 INT64_MIN（无界，见 runtime/rt_deque.c 的
+           PYADAMAS_DQ_UNLIMITED）。不能再用 0 表示缺省：显式 maxlen=0 是零容量，
+           必须与省略区分；显式负数仍由运行期抛 ValueError。 */
+        VReg maxlen = const_int(INT64_MIN);
         for (auto& kw : c.keywords) {
             if (kw.arg == "maxlen") {
                 maxlen = coerce(expr(*kw.value), tc_.type_of(kw.value.get()), t_int());
