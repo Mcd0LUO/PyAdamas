@@ -117,7 +117,11 @@ POST_SPLIT_EDITS = {
                      "ir_handoff_take()（交接开时 irf_from_lower(lower 池) 直构 Module，否则等价旧路径）；"
                      ".ir 落盘改由 canon_ir_text_on() 门控（默认 1 逐字节不变）；同轮 pc_irfast.py "
                      "增 irf_from_lower/ir_handoff_* 开关与适配器（产物逐字节不变）",
-                     "917c152e9149cce7"),
+                     "917c152e9149cce7",
+                     "R69 IRHANDOFF 翻默认（A1 生产路径）：IRHANDOFF_ON 默认 0->1，"
+                     "PYADAMAS_IR_HANDOFF=0 回退旧文本路径；CANON_IR_TEXT 保持默认 1（.ir 仍落盘）；"
+                     "CANON_IR_TEXT=0 为生产形态 A2。默认路径产物与回退路径逐字节相同",
+                     "57d38fdc4892d03f"),
     # R45 gateway：lower 组新增 lower_native.py 段（native 模块成员表 + import/
     # from-import 降级），并接入 lower_mod/lower_expr/lower_call。
     # R46 pymod：lower 组新增 lower_pymod.py 段（纯 Python stdlib 源模块编译管线：

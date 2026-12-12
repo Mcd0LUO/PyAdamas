@@ -1011,6 +1011,7 @@ def stats_out(pu: int, lu: int, eu: int, tu: int) -> None:
 
 # canonical 路径：AST -> lower 三段（忠实 stage0 IR 文本）-> asm 四段（IR -> x86-64）。
 # 与 stage0 `asm -O0` 逐字节一致（int 子集）；IR 同时落盘到 <outpath>.ir 便于对拍诊断。
+# R69 默认 A1：lower 的 IrMod 进程内交接 + .ir 仍落盘（CANON_IR_TEXT 默认 1，保契约）；=0 回退。
 # R44 optspike：--opt=fold 时在 lower 之后、asm 解析之前插一个 IR 文本 -> IR 文本的
 # fold+DCE pass（selfhost/opt_fold.py）。默认关：OPT_CFG[0] == "" 时零调用、产物逐字节不变。
 def compile_canonical(srcpath: str, outpath: str, stats: bool) -> int:
@@ -1022,7 +1023,7 @@ def compile_canonical(srcpath: str, outpath: str, stats: bool) -> int:
     desugar_module(mod, 0)  # R64：只做语法级脱糖；dataclass 归 lower 的类语义
     t1: float = time.perf_counter()
     lower_sync_opt_level()  # R61 M2：OPT_CFG[3] → lowering 档位（--opt=pipe 等，须在 lower 前）
-    ir_handoff_begin()  # R68：PYADAMAS_IR_HANDOFF/CANON_IR_TEXT → 交接与 .ir 落盘决策（每次重设）
+    ir_handoff_begin()  # R68/R69：PYADAMAS_IR_HANDOFF/CANON_IR_TEXT → 交接与 .ir 落盘决策（每次重设；默认交接开）
     irtxt: str = lower_module_ir(mod, srcpath)
     if OPT_CFG[0] != "":
         # R57 T-OPT：把 lower 的每函数真实 vreg 尺寸（含幽灵 vreg）与 has_handlers
