@@ -194,6 +194,28 @@ python3 tools/selfhost_o2_contract_check.py --pa /tmp/prodbin/bin/pa_bin
 
 G8 判据（M4 门）：G8.1 globals 集合+类型 / G8.2 字符串池多重集 / G8.3 函数集合+签名 / G8.4 IR 文本 /
 G8.5 asm 文本 / G8.6 类表字段；全 PASS 才算跨实现 parity。两侧必须传**同一绝对路径**（路径进产物）。
+## pa_o2_e2e.py —— pa `--opt-level=2` 端到端产物/性能审计（T-PERF-O2，R60）
+
+口径/数据见 `docs/arch/135-r60-pa-o2-e2e.md`。只读 stage0，不改 C++ / runtime / selfhost：
+用 `selfhost_manifest --emit compiler` 构建 manifest pa，逐例跑 `pa <src> <out.s> --mode=canonical`
+（-O0 / `--opt-level=2`），验证「是否真的产出优化 asm」并与 stage0 `ir/asm -O0/-O2` 逐字节对拍；
+bench 子命令对 12 基准做 pa -O0/-O2 产物 + stage0 -O0/-O2 + g++ -O2 对照（pin-min 墙钟 + callgrind
+Ir + 正确性），`--hybrid` 再拆「C++ 后端开关」与「pa asm 发射质量」两段差距。
+
+```bash
+python3 tools/pa_o2_e2e.py all    --work /tmp/pa-o2-e2e --hybrid --rounds 15
+python3 tools/pa_o2_e2e.py corpus --work /tmp/pa-o2-e2e --prod-env-ref
+python3 tools/pa_o2_e2e.py bench  --work /tmp/pa-o2-e2e --hybrid --no-callgrind
+```
+
+- corpus 约 20s：513 canonical 例 → -O2 端到端 accepted / fail-closed 归因、M2 IR 逐字节、
+  asm 逐字节、生产默认 env 下 IR 逐字节（`--prod-env-ref`）。
+- bench 约 2–3min：pa canonical 可编译子集（当前 7/12）+ stage0 -O0/-O2 + C++ -O2；pin-min 最小值、
+  callgrind Ir、stdout 正确性（相对 stage0 -O2）、pa -O2 的 IR/asm parity 与编译耗时。
+- 产物：`<work>/results/{corpus,bench}.json` + `.md`；`<work>/{bin,corpus,bench,cg}`。
+- 已知口径：参考使用 `tools/selfhost_optpipe_check.py` 同集 contract env（canonical -O0 简化开关）；
+  两侧必须传同一绝对路径（路径进 IR 字符串池）。
+
 ## pa_speed_profile.py —— 自举二进制编译吞吐剖析 + batch（T-SPEED，R58）
 
 口径/数据见 `docs/arch/127-r58-tspeed-batch.md`。只新增测量能力，不改 C++ / runtime / selfhost：
