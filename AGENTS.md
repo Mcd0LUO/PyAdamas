@@ -59,7 +59,7 @@ ctest --test-dir build/lead                    # 9 项（含 import 检查、tra
   | T1 codegen | `src/**`（`src/*net*` 再加 T3）、`CMakeLists.txt`/`cmake/**`/`include/**`、**未命中规则的未知路径** | difftest **全量** + bench-12x4（win64 已在 T0） |
   | T2 runtime | `runtime/**`（`*net*`/`rt_vthread*` 再加 T3） | **全量套件开 ASan**（构建补 `pyadamas_rt_asan`），替代 T0 的 quick 套件 |
   | T3 net | `runtime/*net*`、`runtime/rt_vthread*`、`src/*net*`、`tools/netbench/**` | netbench 门禁（A/B×7 + M=1/4/8 缩放 + 稳定性×10） |
-  | T4 selfhost | `selfhost/**`、`tests/selfhost/**`、selfhost harness 脚本 | 按文件映射**单 harness**：parser/lexer/desugar/frontend→AST 对拍；typecheck→check 对拍；lower/asm→canonical（run-ok 每 5 例抽 1 例）；pa_compiler→canonical+e2e+io；未知 selfhost 文件→四组全跑。**自举编译器源码（L5 输入）再追加 stage2 fixed-point 闸门**（见下） |
+  | T4 selfhost | `selfhost/**`、`tests/selfhost/**`、selfhost harness 脚本 | 按文件映射**单 harness**：parser/lexer/desugar/frontend→AST 对拍；typecheck→check 对拍；lower/asm→canonical（**R60+ 用例级 16 路并行 + pa_compiler 构建缓存：572 例 ~22s**，run-ok 每 5 例抽 1 例）；pa_compiler→canonical+e2e+io；未知 selfhost 文件→四组全跑。**自举编译器源码（L5 输入）再追加 stage2 fixed-point 闸门**（见下） |
   | T5 | 仅 `--merge --full` | 现有 full 全套 + net + 全套自举 5 项 + **stage2 fixed-point（强制新鲜 + 全量行为等价）** + pin/realistic（pa/Go pin-min 15 轮） |
 
 - **stage2 fixed-point（R43 起进闸门）**：自举编译器源码（L5 拼合输入：lexer/parser/desugar/typecheck +

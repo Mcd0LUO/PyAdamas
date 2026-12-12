@@ -41,6 +41,7 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 MODE=ir
 POS=()
 RUN_SAMPLE=1
+JOBS=${SELFHOST_ASM_JOBS:-16}
 while [ $# -gt 0 ]; do
   case "$1" in
     --canonical) MODE=canonical; shift ;;
@@ -48,6 +49,8 @@ while [ $# -gt 0 ]; do
     --corpus) MODE=corpus; shift ;;
     --run-sample) RUN_SAMPLE=${2:-}; shift 2 ;;
     --run-sample=*) RUN_SAMPLE=${1#*=}; shift ;;
+    --jobs) JOBS=${2:-16}; shift 2 ;;
+    --jobs=*) JOBS=${1#*=}; shift ;;
     *) POS+=("$1"); shift ;;
   esac
 done
@@ -90,8 +93,12 @@ export PYADAMAS_I2S_RANGE=0
 export PYADAMAS_TYPE_TAGS=0
 
 # ── 契约自检：stage0 的 IR dump 必须带源行号 ──
-PROBE=$CASE_DIR/params_add.py
-if [ ! -f "$PROBE" ]; then PROBE=$(ls "$CASE_DIR"/*.py 2>/dev/null | head -1); fi
+if [ -n "${SELFHOST_ASM_PROBE:-}" ] && [ -f "$SELFHOST_ASM_PROBE" ]; then
+  PROBE=$SELFHOST_ASM_PROBE
+else
+  PROBE=$CASE_DIR/params_add.py
+  if [ ! -f "$PROBE" ]; then PROBE=$(ls "$CASE_DIR"/*.py 2>/dev/null | head -1); fi
+fi
 if [ -z "${PROBE:-}" ] || [ ! -f "$PROBE" ]; then
   echo "selfhost_asm_diff: no probe case under $CASE_DIR" >&2
   exit 2
@@ -103,7 +110,11 @@ if ! "$PYADAMAS" ir -O0 "$PROBE" 2>/dev/null | grep -q '  ; @'; then
   exit 2
 fi
 
-if [ "$MODE" = "canonical" ] || [ "$MODE" = "corpus" ]; then
+if [ "${SELFHOST_CANON_SINGLE:-0}" = "1" ] && [ -x "${SELFHOST_PA_REUSE:-/nonexistent}" ]; then
+  # 并行 canonical 子进程：复用父进程已构建/缓存的 pa_compiler（R60）。
+  cp "$SELFHOST_PA_REUSE" "$TMP/pa_compiler"
+  echo "[build] pa compiler: reuse"
+elif [ "$MODE" = "canonical" ] || [ "$MODE" = "corpus" ]; then
   # R43：拼接顺序的唯一来源 = tools/selfhost_manifest.py（显式文件列表，禁止 glob）。
   echo "[build] pa compiler canonical = selfhost_manifest --emit compiler（parser+asm+lower+pc）"
   python3 "$ROOT/tools/selfhost_manifest.py" --emit compiler > "$TMP/pa_compiler_src.py" || exit 2
@@ -111,7 +122,7 @@ if [ "$MODE" = "canonical" ] || [ "$MODE" = "corpus" ]; then
   # 每次 canonical/micro 闸门的主要固定开销）。
   PC_CACHE=${SELFHOST_PA_CACHE_DIR:-$ROOT/build/selfhost/pa-cache}
   mkdir -p "$PC_CACHE" 2>/dev/null || true
-  PC_KEY=$( (cat "$TMP/pa_compiler_src.py"; sha256sum "$PYADAMAS" 2>/dev/null) | sha256sum | cut -d' ' -f1)
+  PC_KEY=$( (cat "$TMP/pa_compiler_src.py"; sha256sum "$PYADAMAS" 2>/dev/null | cut -d' ' -f1) | sha256sum | cut -d' ' -f1)
   PC_CACHED="$PC_CACHE/pa_compiler_$PC_KEY"
   if [ -x "$PC_CACHED" ]; then
     cp "$PC_CACHED" "$TMP/pa_compiler"
@@ -131,6 +142,47 @@ else
     echo "selfhost_asm_diff: pa emitter build failed" >&2
     exit 1
   }
+fi
+
+if [ "$MODE" = "canonical" ] && [ "${SELFHOST_CANON_SINGLE:-0}" != "1" ] &&
+   [ "${SELFHOST_CANON_SEQ:-0}" != "1" ] && [ "$JOBS" -gt 1 ]; then
+  # R60：canonical 用例级并行（每个用例独立临时目录 + 复用 pa_compiler）。
+  # 串联 572 例 ~120s；16 路并行后主要剩进程启动与逐例编译。
+  echo "[parallel] canonical: $(ls "$CASE_DIR"/*.py | wc -l) 例 × jobs=$JOBS（复用 pa_compiler）"
+  PARDIR="$TMP/par"; mkdir -p "$PARDIR"
+  i=0
+  for f in "$CASE_DIR"/*.py; do
+    d="$PARDIR/$i"; mkdir -p "$d"; cp "$f" "$d/" 2>/dev/null || ln -s "$(cd "$(dirname "$f")" && pwd)/$(basename "$f")" "$d/$(basename "$f")"
+    i=$((i + 1))
+  done
+  export SELFHOST_CANON_SINGLE=1
+  export SELFHOST_PA_REUSE="$TMP/pa_compiler"
+  if [ -f "$CASE_DIR/params_add.py" ]; then
+    export SELFHOST_ASM_PROBE="$(cd "$CASE_DIR" && pwd)/params_add.py"
+  fi
+  find "$PARDIR" -mindepth 1 -maxdepth 1 -type d -print0 |
+    xargs -0 -P "$JOBS" -I{} bash -c 'bash "$1" "$2" "$3" --canonical --run-sample "$4" > "$3.log" 2>&1' _ \
+      "$0" "$PYADAMAS" {} "$RUN_SAMPLE"
+  unset SELFHOST_CANON_SINGLE SELFHOST_PA_REUSE SELFHOST_ASM_PROBE
+  cat "$PARDIR"/*.log > "$TMP/par.log" 2>/dev/null || true
+  [ -n "${SELFHOST_ASM_KEEP:-}" ] && cp "$TMP/par.log" "$SELFHOST_ASM_KEEP" 2>/dev/null || true
+  pass=$(grep -c '^  OK ' "$TMP/par.log" || true)
+  fail=$(grep -c '^  FAIL ' "$TMP/par.log" || true)
+  irpass=$(grep -o 'ir_ok=[0-9]*' "$TMP/par.log" | cut -d= -f2 | awk '{s+=$1} END{print s+0}')
+  rpass=$(grep -o 'runtime_ok=[0-9]*' "$TMP/par.log" | cut -d= -f2 | awk '{s+=$1} END{print s+0}')
+  rskip=$(grep -o 'runtime_skip=[0-9]*' "$TMP/par.log" | cut -d= -f2 | awk '{s+=$1} END{print s+0}')
+  rsample=$(grep -o 'runtime_sampled=[0-9]*' "$TMP/par.log" | cut -d= -f2 | awk '{s+=$1} END{print s+0}')
+  total_lines=$(grep '^  OK ' "$TMP/par.log" | sed -n 's/.*(\([0-9]*\) asm lines.*/\1/p' | awk '{s+=$1} END{print s+0}')
+  nskip=$(grep -c '^  SKIP ' "$TMP/par.log" || true)
+  failed_cases=$(grep '^  FAIL ' "$TMP/par.log" | awk '{print $2}' | tr '\n' ' ')
+  echo
+  echo "selfhost lower canonical: pass=$pass fail=$fail skip=$nskip ir_ok=$irpass runtime_ok=$rpass runtime_skip=$rskip runtime_sampled=$rsample total_asm_lines=$total_lines"
+  if [ "$fail" != "0" ]; then
+    grep '^  FAIL ' "$TMP/par.log" | head -20 >&2
+    echo "failed cases:$failed_cases" >&2
+    exit 1
+  fi
+  exit 0
 fi
 
 if [ "$MODE" = "corpus" ]; then
