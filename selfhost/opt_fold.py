@@ -257,6 +257,11 @@ def opt_apply(text: str, name: str) -> str:
         return opt_rotate_old_text(text)
     if name == "rotate_relaxed":
         return opt_rotate_relaxed_text(text)
+    # R57c T-OPT：C++ rc.cpp 的两个 pass（槽 #27/#30）。
+    if name == "rc_redundant_pairs":
+        return opt_rc_redundant_pairs_text(text)
+    if name == "rc_immortal_elide":
+        return opt_rc_immortal_elide_text(text)
     if name == "all":
         return opt_pipeline_text(text)
     if name == "pipe":
@@ -324,6 +329,10 @@ def opt_report() -> str:
         return opt_fwg_report()
     if OPT_CFG[0] == "rotate_old" or OPT_CFG[0] == "rotate_relaxed":
         return opt_rotate_report()
+    if OPT_CFG[0] == "rc_redundant_pairs":
+        return opt_rc_pair_report()
+    if OPT_CFG[0] == "rc_immortal_elide":
+        return opt_rc_immortal_report()
     if OPT_CFG[0] == "pipe":
         return opt_pipe_report()
     return ir_stats_text(OPT_CFG[0], OPT_STATS)

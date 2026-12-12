@@ -1,0 +1,585 @@
+# ── R57c T-OPT：RC 冗余消除 / RC 惰性值消除（C++ src/opt/rc.cpp 移植）──
+#
+# 移植来源：`src/opt/rc.cpp` 的三个 pass（C++ PASS-ORDER 槽 #27/#29/#30 中的两个）：
+#   rc_redundant_pairs   （#27）temp(v) … temp_take(v) 成对抵消（相邻 + 同块安全区间）
+#   rc_immortal_elide    （#30）恒 immortal / NULL 值上的 inc/dec/temp 是空操作 -> 删除；
+#                        尾部调 rc_mark_elide（R25 mark/cleanup 空区间消除，同文件）
+# rc_unknown_specialize（#29）不在本轮范围（另一槽位，需 vreg 静态类型判据）。
+#
+# 判据逐条对应（C++ 版本见 rc.cpp）：
+#   * rc_redundant_pairs：touches_temp_stack = RcTemp/RcTempTake/RcCleanup；
+#     safe_between_temp_and_take = 纯内存写白名单 + optdetail::inst_is_pure；
+#   * rc_immortal_elide：has_handlers / is_generator / alt_entry_block 门禁，
+#     Setjmp / EhLandingPad 直接放弃，cand 槽 = ir_is_heap(slot_ty) 且非形参/
+#     非 env 槽/不取址，stat vreg = 单字节 ASCII str 字面量 / int 0 / str[str]
+#     下标结果 + Mov 常量传播到不动点，块级 must 数据流（入口 cand、其余前驱交），
+#     重写按收敛后的块入口状态删 RC 调用；最后 rc_mark_elide。
+#
+# 文本不可见信息的交接（与 ir_optmeta.py 的 vreg_size/handler_flags 同机制）：
+#   1) 字符串池 is_bytes：C++ char_tab_const 要求 `!lit.is_bytes`；canonical IR dump
+#      **不打印** is_bytes，单字节 ASCII bytes 字面量与 str 字面量文本相同。
+#      -> lower 在进程内交来每串 bytes 标志（IR_STR_BYTES / ir_str_is_bytes）；
+#         无交接（plain Python 参考实现）按 is_bytes=0 退回文本口径。
+#   2) env_slot：C++ 在 cand 里显式排除 fn.env_slot；本实现不需要——lower 分配 env
+#      槽类型固定为 unknown，ir_is_heap(unknown)=false 已排除（文本口径等价）。
+#   3) is_generator / alt_entry_block：canonical 455 语料实测无生成器（pa canonical
+#      路径也不支持 yield）；version_bounds_affine 在语料命中 0（R57 实测），
+#      alt_entry_block 恒 0。两个门禁在 --opt=pipe 默认语料上不改变结果；
+#      非语料输入若出现生成器/ILV 第二入口，需补 lower/ilv 交接（风险已记报告）。
+#   4) CallRt 的 idx（DictTryGet 运行时直写帧槽）：text() 不打印 idx；DictTryGet
+#      只由 fuse_dict_tryget（#12/#15，pa 未移植）产生，canonical -O0 与单 pass
+#      oracle 输入都不含它。移植 dict_fuse 时必须给该指令补文本可表示形式，
+#      否则 rc_immortal 的数据流会漏掉「运行时写槽」清惰性那一步。
+#
+# 验证：tools/selfhost_rc_check.py 的 C++ 单 pass oracle（PYADAMAS_OPT_ORACLE=r/m）
+# 455/455 逐字节；opt_pipe 的 #27/#30 槽接上后 M2 逐字节进度 +2 槽。
+#
+# 拼接顺序（tools/selfhost_manifest.py opt 组）：opt_fwd.py 之后、opt_pipe.py 之前
+# （复用 opt_bce.py 的 bce_rt_name/bce_slot_index/bce_vreg_tys 文本分析；调用发生在
+# 模块加载完成之后，opt_pipe 的顺序表只引用 pass 名）。
+
+# 统计：[deleted_insts, pairs_or_mark, 0, changed_funcs]（opt_pipe 只消费最后一元素）。
+RC_PAIR_STATS: list[int] = [0, 0, 0, 0]
+RC_IMM_STATS: list[int] = [0, 0, 0, 0]
+
+# C++ RtFn 名称（ir/rtfn_names.h）——canonical IR 文本的 call.rt 实参里是符号名。
+RC_RT_TEMP: str = "pa_rc_temp"
+RC_RT_TEMP_UNKNOWN: str = "pa_rc_temp_unknown"
+RC_RT_TEMP_TAKE: str = "pa_rc_temp_take"
+RC_RT_MARK: str = "pa_rc_mark"
+RC_RT_CLEANUP: str = "pa_rc_cleanup"
+
+# C++ touches_temp_stack（RcTemp/RcTempTake/RcCleanup）。
+RC_TEMP_STACK_RT: list[str] = ["pa_rc_temp", "pa_rc_temp_take", "pa_rc_cleanup"]
+
+# rc_immortal_elide 的「本函数有 RC 调用」扫描集（C++ switch 七项）。
+RC_ANY_RT: list[str] = [
+    "pa_rc_inc", "pa_rc_dec", "pa_rc_inc_unknown", "pa_rc_dec_unknown",
+    "pa_rc_temp", "pa_rc_temp_unknown", "pa_rc_temp_take",
+]
+
+# safe_between_temp_and_take 的显式放行集（纯内存写；写不分配/不减引用）。
+RC_SAFE_WRITE_OPS: list[str] = [
+    "store.slot", "store.global", "store.extern", "field.set", "ptr.store",
+    "index.set.unchecked",
+]
+
+# optdetail::inst_is_pure 的 op 白名单（Bin/Convert 另按类型判）。
+RC_PURE_OPS: list[str] = [
+    "const.int", "const.float", "const.str", "const.none", "const.big",
+    "func.addr", "func.code", "mov", "load.slot", "load.global",
+    "load.extern", "un.neg", "un.pos", "un.bitnot", "un.not",
+    "cmp.eq", "cmp.ne", "cmp.lt", "cmp.le", "cmp.gt", "cmp.ge",
+    "len", "index.get.unchecked", "field.get", "ptr.load",
+]
+RC_SAFE_INT_BINS: list[str] = ["bin.add", "bin.sub", "bin.mul", "bin.and",
+                               "bin.or", "bin.xor"]
+RC_SAFE_FLOAT_BINS: list[str] = ["bin.add", "bin.sub", "bin.mul"]
+RC_BIN_OPS: list[str] = [
+    "bin.add", "bin.sub", "bin.mul", "bin.div", "bin.floordiv", "bin.mod",
+    "bin.pow", "bin.and", "bin.or", "bin.xor", "bin.shl", "bin.shr",
+]
+
+# C++ ir_is_heap 的非堆 kind 显示名（common/type.h 的 ty_kind_traits + Optional 递归）：
+# unknown/None/bool/int/定宽整数/float/method/ptr/dylib/Template 之外一律按堆。
+RC_NONHEAP_TYS: list[str] = [
+    "unknown", "None", "bool", "int", "i8", "i16", "i32", "u8", "u16",
+    "u32", "u64", "float", "dylib", "Template",
+]
+RC_FIXED_INTS: list[str] = ["i8", "i16", "i32", "u8", "u16", "u32", "u64"]
+
+
+# ── 文本分析小工具 ────────────────────────────────────────────────
+# call.rt 的运行时符号名（args 形如 "pa_rc_inc(%6)"；复用 opt_bce 的同口径解析）。
+def rc_rt_name(ins: IRInst) -> str:
+    return bce_rt_name(ins)
+
+
+# C++ in.args.size()（canonical IR 的 call.rt 实参全是 vreg；文本按 % 扫描即个数）。
+def rc_arg_count(ins: IRInst) -> int:
+    return len(ins.uses)
+
+
+# 单 vreg 实参（C++ args.size()==1 后取 args[0]）。
+def rc_single_arg(ins: IRInst) -> int:
+    if len(ins.uses) != 1:
+        return -1
+    return ins.uses[0]
+
+
+# C++ ir_is_heap 的 pa 文本面：Optional（"X | None"）递归判 sub[0]；Union（Unknown
+# kind，"A | B"）非堆；其余非堆白名单之外按堆（类名/容器/func/异常/模块对象…）。
+def rc_ty_heap(t: str) -> int:
+    if t == "":
+        return 0
+    p: int = ir_find_sub(t, " | ")
+    if p >= 0:
+        if len(t) >= 7 and t[len(t) - 7:] == " | None":
+            return rc_ty_heap(t[:p])
+        return 0
+    if ir_op_in(RC_NONHEAP_TYS, t) == 1:
+        return 0
+    if len(t) >= 7 and t[:7] == "method ":
+        return 0
+    if t == "ptr" or t[:4] == "ptr[":
+        return 0
+    return 1
+
+
+# optdetail::inst_is_pure 的逐条移植（text 口径：null 类型 = 无 " ; typ" 注解）。
+def rc_inst_is_pure(ins: IRInst) -> int:
+    op: str = ins.op
+    if ir_op_in(RC_PURE_OPS, op) == 1:
+        return 1
+    if ir_op_in(RC_BIN_OPS, op) == 1:
+        t: str = ins.typ
+        if t == "str" or t == "complex":
+            return 0
+        if t == "float":
+            return ir_op_in(RC_SAFE_FLOAT_BINS, op)
+        return ir_op_in(RC_SAFE_INT_BINS, op)
+    if op == "convert":
+        t = ins.typ
+        if t == "":
+            return 0
+        if t == "str" or t == "int":
+            return 0
+        if t == "bool" or t == "float":
+            return 1
+        return ir_op_in(RC_FIXED_INTS, t)
+    return 0
+
+
+# C++ touches_temp_stack。
+def rc_touches_temp_stack(ins: IRInst) -> int:
+    if ins.op != "call.rt":
+        return 0
+    return ir_op_in(RC_TEMP_STACK_RT, rc_rt_name(ins))
+
+
+# C++ safe_between_temp_and_take。
+def rc_safe_between(ins: IRInst) -> int:
+    if ir_op_in(RC_SAFE_WRITE_OPS, ins.op) == 1:
+        return 1
+    return rc_inst_is_pure(ins)
+
+
+# const.str 的字符串池下标（args "#N"）。
+def rc_str_index(ins: IRInst) -> int:
+    a: str = ins.args
+    if len(a) < 2 or a[0] != "#":
+        return -1
+    return ir_parse_int_text(a[1:], "rc const.str index")
+
+
+# char_tab_const：单字节 ASCII 的 **str** 字面量（bytes 不算；见文件头 1）。
+def rc_char_tab_const(m: IRModule, idx: int) -> int:
+    if idx < 0 or idx >= len(m.strings):
+        return 0
+    if ir_str_is_bytes(idx) == 1:
+        return 0
+    t: str = m.strings[idx].text
+    if len(t) != 1:
+        return 0
+    if ord(t[0]) < 128:
+        return 1
+    return 0
+
+
+# ── rc_redundant_pairs（C++ #27）────────────────────────────────────
+# 形态 1b（0.532）：同块 temp(v) … take(v)，中间只允许不碰临时栈、不分配/不抛的
+# 指令；形态 1：严格相邻的两条。两轮循环与 C++ 的 for/erase/--i 语义逐字对应
+# （第一轮在「temp 之后全是安全指令」时 break 出外层的边界行为也一致）。
+def rc_redundant_pairs_function(f: IRFunc) -> int:
+    deleted: int = 0
+    bi: int = 0
+    while bi < len(f.blocks):
+        ins: list[IRInst] = f.blocks[bi].insts
+        i: int = 0
+        while i + 1 < len(ins):
+            a: IRInst = ins[i]
+            if a.op == "call.rt" and rc_rt_name(a) == RC_RT_TEMP and rc_arg_count(a) == 1:
+                j: int = i + 1
+                while j < len(ins):
+                    if rc_touches_temp_stack(ins[j]) == 1:
+                        break
+                    if rc_safe_between(ins[j]) == 0:
+                        break
+                    j += 1
+                if j >= len(ins):
+                    break
+                c: IRInst = ins[j]
+                if (c.op == "call.rt" and rc_rt_name(c) == RC_RT_TEMP_TAKE and
+                        rc_arg_count(c) == 1 and rc_single_arg(c) == rc_single_arg(a)):
+                    ins.pop(j)
+                    ins.pop(i)
+                    deleted += 1
+                    if i > 0:
+                        i -= 1
+                    i += 1
+                    continue
+            i += 1
+        # 严格相邻形态（C++ 第二轮；第一轮已覆盖绝大多数，保留逐字对应）。
+        i = 0
+        while i + 1 < len(ins):
+            a = ins[i]
+            c = ins[i + 1]
+            if a.op == "call.rt" and c.op == "call.rt":
+                if (rc_rt_name(a) == RC_RT_TEMP and rc_rt_name(c) == RC_RT_TEMP_TAKE and
+                        rc_arg_count(a) == 1 and rc_arg_count(c) == 1 and
+                        rc_single_arg(a) == rc_single_arg(c)):
+                    ins.pop(i + 1)
+                    ins.pop(i)
+                    deleted += 1
+                    if i > 0:
+                        i -= 1
+                    i += 1
+                    continue
+            i += 1
+        bi += 1
+    return deleted
+
+
+# ── rc_mark_elide（R25，rc_immortal_elide 尾部调用）─────────────────
+# mark/cleanup 之间没有任何临时栈压/弹 -> 两条都是空操作（运行期 mark==temp_len 立即
+# 返回）。全函数使用计数（mark 结果可能被别块 cleanup 用）；只认同块、唯一使用者
+# 是本对 cleanup、区间内无 RcTemp/RcTempUnknown/RcTempTake 的形态。
+def rc_mark_elide_function(f: IRFunc) -> int:
+    nv: int = ir_func_vreg_count(f)
+    if nv == 0:
+        return 0
+    uses: list[int] = []
+    i: int = 0
+    while i < nv:
+        uses.append(0)
+        i += 1
+    bi: int = 0
+    while bi < len(f.blocks):
+        insts: list[IRInst] = f.blocks[bi].insts
+        ii: int = 0
+        while ii < len(insts):
+            k: int = 0
+            while k < len(insts[ii].uses):
+                v: int = insts[ii].uses[k]
+                if v >= 0 and v < nv:
+                    uses[v] += 1
+                k += 1
+            ii += 1
+        bi += 1
+    deleted: int = 0
+    bi = 0
+    while bi < len(f.blocks):
+        ins: list[IRInst] = f.blocks[bi].insts
+        if len(ins) < 3:
+            bi += 1
+            continue
+        i = 0
+        while i + 2 < len(ins):
+            a: IRInst = ins[i]
+            if (a.op == "call.rt" and rc_rt_name(a) == RC_RT_MARK and a.dst >= 0 and
+                    a.dst < nv and uses[a.dst] == 1):
+                j: int = i + 1
+                ok: int = 1
+                while j < len(ins):
+                    c: IRInst = ins[j]
+                    if c.op == "call.rt":
+                        nm: str = rc_rt_name(c)
+                        if nm == RC_RT_CLEANUP:
+                            if rc_arg_count(c) == 1 and rc_single_arg(c) == a.dst:
+                                ins.pop(j)
+                                ins.pop(i)
+                                deleted += 1
+                                if i > 0:
+                                    i -= 1
+                            else:
+                                ok = 0
+                            break
+                        if (nm == RC_RT_TEMP or nm == RC_RT_TEMP_UNKNOWN or
+                                nm == RC_RT_TEMP_TAKE):
+                            ok = 0
+                            break
+                    j += 1
+                if ok == 1 and j < len(ins):
+                    i += 1
+                    continue
+            i += 1
+        bi += 1
+    return deleted
+
+
+# ── rc_immortal_elide（C++ #30）──────────────────────────────────────
+# 返回删除的 RC 调用条数（含末尾 rc_mark_elide 的 mark/cleanup 对）。
+def rc_immortal_elide_function(m: IRModule, f: IRFunc) -> int:
+    nb: int = len(f.blocks)
+    nv: int = ir_func_vreg_count(f)
+    ns: int = len(f.slot_tys)
+    if nb == 0 or nv == 0:
+        return 0
+    # C++ 同门禁：带 handler 的函数直接放弃（is_generator/alt_entry_block 见文件头 3）。
+    if ir_func_has_handlers(f) == 1:
+        return 0
+    # 门禁与「有 RC 调用」快速扫描（C++ 同一遍）。
+    any_rc: int = 0
+    bi: int = 0
+    while bi < nb:
+        insts: list[IRInst] = f.blocks[bi].insts
+        ii: int = 0
+        while ii < len(insts):
+            if insts[ii].op == "setjmp" or insts[ii].op == "eh.landing.pad":
+                return 0
+            if insts[ii].op == "call.rt":
+                if ir_op_in(RC_ANY_RT, rc_rt_name(insts[ii])) == 1:
+                    any_rc = 1
+            ii += 1
+        bi += 1
+    if any_rc == 0:
+        return 0
+    # 候选槽：堆类型、非形参、非 env 槽（lower 的 env 槽类型恒 unknown，heap=0 已排除）、
+    # 不取址。
+    cand: list[int] = []
+    s: int = 0
+    while s < ns:
+        cand.append(rc_ty_heap(f.slot_tys[s]))
+        s += 1
+    pi: int = 0
+    while pi < len(f.params):
+        sl: int = f.params[pi].slot
+        if sl >= 0 and sl < ns:
+            cand[sl] = 0
+        pi += 1
+    bi = 0
+    while bi < nb:
+        insts = f.blocks[bi].insts
+        ii = 0
+        while ii < len(insts):
+            if insts[ii].op == "slot.addr":
+                sl = bce_slot_index(insts[ii])
+                if sl >= 0 and sl < ns:
+                    cand[sl] = 0
+            ii += 1
+        bi += 1
+    # 静态惰性 vreg（与程序点无关）：单字节 ASCII str 字面量 / int 0 / str[str] 下标结果。
+    vt: list[str] = bce_vreg_tys(f)
+    stat: list[int] = []
+    i = 0
+    while i < nv:
+        stat.append(0)
+        i += 1
+    bi = 0
+    while bi < nb:
+        insts = f.blocks[bi].insts
+        ii = 0
+        while ii < len(insts):
+            ins: IRInst = insts[ii]
+            if ins.dst >= 0 and ins.dst < nv:
+                if ins.op == "const.str":
+                    stat[ins.dst] = rc_char_tab_const(m, rc_str_index(ins))
+                elif ins.op == "const.int":
+                    if ir_parse_int_text(ins.args, "rc const.int") == 0:
+                        stat[ins.dst] = 1
+                    else:
+                        stat[ins.dst] = 0
+                elif ins.op == "index.get":
+                    rt: str = vt[ins.dst]
+                    ot: str = ""
+                    if len(ins.uses) == 2 and ins.uses[0] < nv:
+                        ot = vt[ins.uses[0]]
+                    if rt == "str" and ot == "str":
+                        stat[ins.dst] = 1
+                    else:
+                        stat[ins.dst] = 0
+            ii += 1
+        bi += 1
+    # Mov 常量传播到不动点（stat 只增）。
+    ch: int = 1
+    while ch == 1:
+        ch = 0
+        bi = 0
+        while bi < nb:
+            insts = f.blocks[bi].insts
+            ii = 0
+            while ii < len(insts):
+                ins = insts[ii]
+                if ins.op == "mov" and ins.dst >= 0 and ins.dst < nv and stat[ins.dst] == 0:
+                    if rc_arg_count(ins) == 1:
+                        a: int = ins.uses[0]
+                        if a >= 0 and a < nv and stat[a] == 1:
+                            stat[ins.dst] = 1
+                            ch = 1
+                ii += 1
+            bi += 1
+    # CFG 后继（与 C++ rc.cpp 的 succ 同口径；pa canonical op 子集下等价 ir_func_succs）。
+    succ: list[list[int]] = ir_func_succs(f)
+    # 槽 must 数据流：in = 所有前驱 out 的交集；入口块固定 cand（堆槽初始 0）。
+    bin: list[list[int]] = []
+    bout: list[list[int]] = []
+    b: int = 0
+    while b < nb:
+        bin.append([])
+        bout.append([])
+        s = 0
+        while s < ns:
+            bin[b].append(cand[s])
+            bout[b].append(cand[s])
+            s += 1
+        b += 1
+    rnd: int = 0
+    while 1:
+        if rnd > nb * 2 + 8:
+            return 0
+        changed: int = 0
+        b = 0
+        while b < nb:
+            cur: list[int] = []
+            s = 0
+            while s < ns:
+                cur.append(bin[b][s])
+                s += 1
+            insts = f.blocks[b].insts
+            ii = 0
+            while ii < len(insts):
+                ins = insts[ii]
+                if ins.op == "store.slot":
+                    sl = bce_slot_index(ins)
+                    if sl >= 0 and sl < ns:
+                        inert: int = 0
+                        if rc_arg_count(ins) == 1:
+                            a = ins.uses[0]
+                            if a >= 0 and a < nv and stat[a] == 1:
+                                inert = 1
+                        cur[sl] = inert
+                    ii += 1
+                    continue
+                # 运行时直写帧槽的调用（DictTryGet，C++ CallRt idx>=0）在 canonical
+                # 文本里不可见且只由未移植的 fuse_dict_tryget 产生（文件头 4）。
+                ii += 1
+            s = 0
+            while s < ns:
+                if cur[s] != bout[b][s]:
+                    bout[b][s] = cur[s]
+                    changed = 1
+                s += 1
+            k: int = 0
+            while k < len(succ[b]):
+                t: int = succ[b][k]
+                if t > 0 and t < nb:
+                    s = 0
+                    while s < ns:
+                        if bin[t][s] == 1 and bout[b][s] == 0:
+                            bin[t][s] = 0
+                            changed = 1
+                        s += 1
+                k += 1
+            b += 1
+        if changed == 0:
+            break
+        rnd += 1
+    # 重写：按收敛后的块入口状态重走一遍，删掉惰性值上的 RC 调用。
+    deleted: int = 0
+    vinert: list[int] = []
+    i = 0
+    while i < nv:
+        vinert.append(0)
+        i += 1
+    b = 0
+    while b < nb:
+        cur = []
+        s = 0
+        while s < ns:
+            cur.append(bin[b][s])
+            s += 1
+        ilist: list[IRInst] = f.blocks[b].insts
+        ii = 0
+        while ii < len(ilist):
+            x: IRInst = ilist[ii]
+            if x.dst >= 0 and x.dst < nv:
+                if x.op == "load.slot":
+                    sl = bce_slot_index(x)
+                    if sl >= 0 and sl < ns:
+                        vinert[x.dst] = cur[sl]
+                    else:
+                        vinert[x.dst] = 0
+                else:
+                    vinert[x.dst] = stat[x.dst]
+            if x.op == "store.slot":
+                sl = bce_slot_index(x)
+                if sl >= 0 and sl < ns:
+                    if rc_arg_count(x) == 1:
+                        a = x.uses[0]
+                        if a >= 0 and a < nv and vinert[a] == 1:
+                            cur[sl] = 1
+                        else:
+                            cur[sl] = 0
+                    else:
+                        cur[sl] = 0
+                    ii += 1
+                    continue
+            if x.op == "call.rt" and rc_arg_count(x) == 1:
+                if ir_op_in(RC_ANY_RT, rc_rt_name(x)) == 1:
+                    v: int = x.uses[0]
+                    if v >= 0 and v < nv and vinert[v] == 1:
+                        ilist.pop(ii)
+                        deleted += 1
+                        continue
+            ii += 1
+        b += 1
+    # R25：RC temp 删干净后 mark/cleanup 对可能成为空操作（C++ 同为尾部调用）。
+    deleted += rc_mark_elide_function(f)
+    return deleted
+
+
+# ── pass 入口（ir_run_pass dispatch）────────────────────────────────
+def opt_pass_rc_redundant_pairs(m: IRModule) -> list[int]:
+    deleted: int = 0
+    changed_funcs: int = 0
+    fi: int = 0
+    while fi < len(m.funcs):
+        n: int = rc_redundant_pairs_function(m.funcs[fi])
+        if n > 0:
+            changed_funcs += 1
+        deleted += n
+        fi += 1
+    RC_PAIR_STATS[0] += deleted
+    RC_PAIR_STATS[1] += deleted // 2
+    RC_PAIR_STATS[3] += changed_funcs
+    return [deleted, 0, 0, changed_funcs]
+
+
+def opt_pass_rc_immortal_elide(m: IRModule) -> list[int]:
+    deleted: int = 0
+    changed_funcs: int = 0
+    fi: int = 0
+    while fi < len(m.funcs):
+        n: int = rc_immortal_elide_function(m, m.funcs[fi])
+        if n > 0:
+            changed_funcs += 1
+        deleted += n
+        fi += 1
+    RC_IMM_STATS[0] += deleted
+    RC_IMM_STATS[3] += changed_funcs
+    return [deleted, 0, 0, changed_funcs]
+
+
+# 文本级入口（harness / plain Python 参考实现复用；一次 parse -> pass -> emit）。
+def opt_rc_redundant_pairs_text(text: str) -> str:
+    m: IRModule = ir_parse_text(text)
+    opt_pass_rc_redundant_pairs(m)
+    return ir_emit_text(m)
+
+
+def opt_rc_immortal_elide_text(text: str) -> str:
+    m: IRModule = ir_parse_text(text)
+    opt_pass_rc_immortal_elide(m)
+    return ir_emit_text(m)
+
+
+# --opt-report 摘要。
+def opt_rc_pair_report() -> str:
+    return ("opt=rc_redundant_pairs deleted=" + str(RC_PAIR_STATS[0]) +
+            " pairs=" + str(RC_PAIR_STATS[1]) + " changed_funcs=" +
+            str(RC_PAIR_STATS[3]))
+
+
+def opt_rc_immortal_report() -> str:
+    return ("opt=rc_immortal_elide deleted=" + str(RC_IMM_STATS[0]) +
+            " changed_funcs=" + str(RC_IMM_STATS[3]) + " is_bytes=meta")

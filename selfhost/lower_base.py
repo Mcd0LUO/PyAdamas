@@ -772,6 +772,12 @@ HANDLER_POOL: list[int] = []
 # 编号会跳过它们。canonical --opt=* 路径在进程内交给 IR 框架（ir_set_vreg_sizes）。
 VREG_POOL: list[int] = []
 
+# R57c T-OPT：字符串池 is_bytes 标志（IR dump 不打印；C++ IRStringLit::is_bytes）。
+# rc_immortal_elide 的 char_tab_const 要求 !is_bytes（单字节 ASCII *str* 字面量），
+# 文本里单字节 ASCII bytes 字面量与 str 字面量不可区分 -> canonical --opt=* 路径
+# 在进程内交给 IR 框架（ir_set_opt_meta 第三参）。
+STRBYTES_POOL: list[int] = []
+
 
 def lower_vreg_sizes() -> list[int]:
     out: list[int] = []
@@ -787,6 +793,15 @@ def lower_handler_flags() -> list[int]:
     i: int = 0
     while i < len(HANDLER_POOL):
         out.append(HANDLER_POOL[i])
+        i += 1
+    return out
+
+
+def lower_str_bytes() -> list[int]:
+    out: list[int] = []
+    i: int = 0
+    while i < len(STRBYTES_POOL):
+        out.append(STRBYTES_POOL[i])
         i += 1
     return out
 

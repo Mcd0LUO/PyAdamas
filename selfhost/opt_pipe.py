@@ -52,6 +52,7 @@ PIPE_CPP: list[str] = [
 #       （dual_iv/shift 变体未移植）；ilv 对应 C++ #24 version_bounds_affine
 #       （canonical 语料命中 0，但顺序位保留）。
 # R57 T-OPT：新增 forward_slot_loads（#8/#19 两次调度）与 forward_global_loads（#10）。
+# R57c T-OPT：新增 rc_redundant_pairs（#27）与 rc_immortal_elide（#30，含 rc_mark_elide）。
 # 默认 -O2 产物口径（C++ 默认：SLOT_COPY/WIDE 开、SLOT_XBLOCK 关）。
 # R57c T-OPT：rotate_loops_function #1（旧形状，BCE/ILV 之前）与 #2（通用形状，
 # BCE/ILV 之后、PYADAMAS_LOOP_ROTATE 默认开）两槽接通。
@@ -63,8 +64,8 @@ PIPE_PA: list[str] = [
     "ifconv", "",
     "rotate_old", "forward_slot_loads", "",
     "", "", "", "ilv",
-    "bce", "rotate_relaxed", "",
-    "", "", "",
+    "bce", "rotate_relaxed", "rc_redundant_pairs",
+    "", "", "rc_immortal_elide",
     "", "", "", "",
 ]
 

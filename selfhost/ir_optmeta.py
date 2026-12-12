@@ -5,23 +5,29 @@
 #      新 vreg 编号从它起（否则 str_cmp_all_ops 类用例差 1 号）；
 #   2) fn.has_handlers：**不等于**有 setjmp —— for 迭代老路径（gen_for.cpp）直接
 #      call_runtime(HandlerPush) 不置位（块名 for.iter.*），try/with 的 push_handler 置位；
-#   3) pa 侧新 vreg 的类型/门控判据（后续 rc 类 pass 的 immortal 知识）也走同一机制。
+#   3) R57c rc_immortal_elide 的字符串池 is_bytes 标志（canonical IR dump 不打印，
+#      但 C++ char_tab_const 要求 !is_bytes：单字节 ASCII bytes 字面量与 str 字面量
+#      文本相同，判据必须用 lower 的真实标志）。
 #
-# 交接路径：lower_mod2 写 VREG_POOL / R50 HANDLER_POOL -> pa_compiler 在 --opt=* 前
-# 调 ir_set_opt_meta(lower_vreg_sizes(), lower_handler_flags()) -> ir_parse_text 末尾
+# 交接路径：lower_mod2 写 VREG_POOL / R50 HANDLER_POOL / R57c STRBYTES_POOL ->
+# pa_compiler 在 --opt=* 前调 ir_set_opt_meta(lower_vreg_sizes(), lower_handler_flags(),
+# lower_str_bytes()) -> ir_parse_text 末尾
 # 调 ir_apply_opt_meta 按函数下标填 IRFunc.vreg_size / handler_flag。
 # 不在拼接编译器里的 plain Python 参考实现（tools/selfhost_*_check.py exec 本模块）
 # 不调用 setter，池为空 -> apply 为空操作 -> 退回文本口径。
 IR_OPT_META_READY: int = 1
 IR_VREG_SIZES: list[int] = []
 IR_HANDLER_FLAGS: list[int] = []
+IR_STR_BYTES: list[int] = []
 
 
-def ir_set_opt_meta(sizes: list[int], flags: list[int]) -> None:
+def ir_set_opt_meta(sizes: list[int], flags: list[int], str_bytes: list[int]) -> None:
     while len(IR_VREG_SIZES) > 0:
         IR_VREG_SIZES.pop()
     while len(IR_HANDLER_FLAGS) > 0:
         IR_HANDLER_FLAGS.pop()
+    while len(IR_STR_BYTES) > 0:
+        IR_STR_BYTES.pop()
     i: int = 0
     while i < len(sizes):
         IR_VREG_SIZES.append(sizes[i])
@@ -30,6 +36,18 @@ def ir_set_opt_meta(sizes: list[int], flags: list[int]) -> None:
     while i < len(flags):
         IR_HANDLER_FLAGS.append(flags[i])
         i += 1
+    i = 0
+    while i < len(str_bytes):
+        IR_STR_BYTES.append(str_bytes[i])
+        i += 1
+
+
+# R57c：字符串池第 idx 项是否 bytes 字面量（C++ IRStringLit::is_bytes；无 lower
+# 交接时按 str 退回文本口径）。
+def ir_str_is_bytes(idx: int) -> int:
+    if idx >= 0 and idx < len(IR_STR_BYTES):
+        return IR_STR_BYTES[idx]
+    return 0
 
 
 # R57：C++ fn.has_handlers 判据（ifconv/forward 等 pass 门禁）。真实值优先；
@@ -74,4 +92,3 @@ def ir_apply_opt_meta(m: IRModule) -> None:
         if fi < len(IR_HANDLER_FLAGS):
             m.funcs[fi].handler_flag = IR_HANDLER_FLAGS[fi]
         fi += 1
-
