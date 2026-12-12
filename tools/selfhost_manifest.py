@@ -31,6 +31,9 @@ GROUPS = collections.OrderedDict([
             "asm_o2a.py", "asm_o2.py",
              # R68 M4：asm_o2a 追加帧记录 scan 清单/temp 区扫描位图的进程内元数据
              # 交接（lower slot_unknown 池 + vreg maybe-pointer 池；-O0 零调用）。
+             # R70 M4：asm_nn.py 追加 vreg_nonneg 进程内交接（lower NN 池 + inline
+             # INL_NN 稀疏表 + -O2 div-const 判据消费；-O0 零调用）。
+             "asm_nn.py",
              # R64 M4 caller-saved 子轨：-O2 caller-saved 变量池（stage0 backend/regalloc_temp.cpp
              # 的 must-clean 破坏分析 + %r11 分配；PYADAMAS_RA_CALLER 门控，默认关）。
              "asm_o2_ra.py",

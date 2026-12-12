@@ -125,6 +125,7 @@ def inl_vmp_reset(nf: int) -> None:
         INL_VMP_V.pop()
     while len(INL_VMP_F) > 0:
         INL_VMP_F.pop()
+    inl_nn_reset(nf)
     i: int = 0
     while i < nf:
         INL_VMP_V.append([])
