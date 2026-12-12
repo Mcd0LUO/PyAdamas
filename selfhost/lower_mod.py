@@ -937,6 +937,17 @@ def compile_fn(m: IrMod, n: Node, fi: int, nested: int, caps: list[str], captys:
         f.param_ty.append(pt[i])
         env.set(pn[i], pt[i])
         i += 1
+    # R69 qdebt：*args 形参槽的 **load.slot 表达式类型**是 tuple[T, ...]（stage0
+    # load_slot(slot, expr_type)：typecheck 的 vararg 类型；槽本身仍按 list[T]
+    # 存储，slots 行不变）。记槽号供 Name 读取点换类型文本。
+    i = 0
+    while i < len(n.args_info):
+        a: ArgRec = n.args_info[i]
+        if a.kind == "vararg":
+            sv: int = fn_slot_find(f, a.name)
+            if sv >= 0:
+                f.vararg_slots.append(sv)
+        i += 1
     # 捕获名字按原类型进环境（读取点按 env 索引解码）。
     i = 0
     while i < len(f.caps):

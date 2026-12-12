@@ -328,7 +328,7 @@ GENERIC_RTS += ["pa_str_any", "pa_repr_any", "pa_repr_set"]
 GENERIC_RTS += ["pa_lang_gaps_enable", "pa_method_register"]
 GENERIC_RTS += ["pa_is_instance_of", "pa_repr_bytes"]
 # R59 m4-parity：容器相等（dataclass __eq__ 的字段比较）普通 ABI 直调。
-GENERIC_RTS += ["pa_list_eq", "pa_dict_eq"]
+GENERIC_RTS += ["pa_list_eq", "pa_dict_eq", "pa_any_index"]  # R69 qdebt: unknown 基座下标（stage0 RtFn::AnyIndex，普通 ABI）
 # R49：dict 打印（键/值列表物化 + 异构 dict 的运行期 repr）。
 GENERIC_RTS += ["pa_dict_keys", "pa_dict_values"]
 GENERIC_RTS += ["pa_dict_items", "pa_repr_dict_any"]

@@ -693,6 +693,8 @@ class IrFn:
         #   caps/cap_tys：本函数从外层捕获的名字（env 顺序，字典序）、原类型。
         #   env_slot：嵌套函数隐藏的闭包环境槽（unknown，最后分配；入口 %r10 写入）。
         self.pnames: list[str] = []
+        # R69 qdebt：*args 形参槽号（load.slot 的 vreg 类型文本用 tuple[T, ...]）。
+        self.vararg_slots: list[int] = []
         self.cell_names: list[str] = []
         self.cell_tys: list[str] = []
         self.cell_slots: list[int] = []

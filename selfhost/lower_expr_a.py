@@ -78,7 +78,18 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 return capv
             s: int = fn_slot_find(f, nm)
             if s >= 0:
-                return e_load_slot(m, f, s, f.slot_ty[s])
+                st_ld: str = f.slot_ty[s]
+                va_hit: int = 0
+                va_i: int = 0
+                while va_i < len(f.vararg_slots):
+                    if f.vararg_slots[va_i] == s:
+                        va_hit = 1
+                    va_i += 1
+                if va_hit == 1 and st_ld[0:5] == "list[":
+                    # R69 qdebt：*args 的 load.slot 表达式类型是 tuple[T, ...]（stage0
+                    # load_slot(slot, expr_type)；槽存储类型仍是 list[T]）。
+                    return e_load_slot(m, f, s, "tuple[" + st_ld[5:len(st_ld) - 1] + ", ...]")
+                return e_load_slot(m, f, s, st_ld)
             # R60 cov-class：类体命名空间里前面几行定义的类属性。
             cai2: int = cb_attr_find(m, nm)
             if cai2 >= 0:
