@@ -111,7 +111,7 @@ if [ "$MODE" = "canonical" ] || [ "$MODE" = "corpus" ]; then
   # 每次 canonical/micro 闸门的主要固定开销）。
   PC_CACHE=${SELFHOST_PA_CACHE_DIR:-$ROOT/build/selfhost/pa-cache}
   mkdir -p "$PC_CACHE" 2>/dev/null || true
-  PC_KEY=$( (cat "$TMP/pa_compiler_src.py"; ls -l "$PYADAMAS" 2>/dev/null | awk '{print $5}') | sha256sum | cut -d' ' -f1)
+  PC_KEY=$( (cat "$TMP/pa_compiler_src.py"; sha256sum "$PYADAMAS" 2>/dev/null) | sha256sum | cut -d' ' -f1)
   PC_CACHED="$PC_CACHE/pa_compiler_$PC_KEY"
   if [ -x "$PC_CACHED" ]; then
     cp "$PC_CACHED" "$TMP/pa_compiler"
