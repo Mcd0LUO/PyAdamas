@@ -4,8 +4,6 @@
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
 def gen_construct(m: IrMod, f: IrFn, env: Env, ci: Cls, n: Node) -> int:
-    if call_has_keywords(n) == 1:
-        unsup("constructor keyword argument")
     # R58 T-COV strict：没有 __init__ 的类带实参实例化 —— stage0 typecheck
     # 报 "'C' takes no arguments (no __init__)"；canonical 路径以前静默丢参。
     # CPython 是 TypeError，静默丢参会算出错值（tests/strict/s04_no_init_args.py）。
@@ -18,6 +16,11 @@ def gen_construct(m: IrMod, f: IrFn, env: Env, ci: Cls, n: Node) -> int:
     gen_shadow_fields(m, f, ci, obj)
     if ci.init_slot >= 0:
         mi: int = cls_lk_find(ci, "__init__")
+        if meth_simple(ci.init_meta) == 0:
+            meth_ctor_abi(m, f, env, n, ci, mi, obj)
+            return obj
+        if call_has_keywords(n) == 1:
+            unsup("constructor keyword argument")
         args: list[Node] = maybe_grp(n, "args:")
         if len(args) != len(ci.init_ptys):
             unsup("constructor argument count mismatch: " + ci.name)
@@ -49,11 +52,15 @@ def gen_construct(m: IrMod, f: IrFn, env: Env, ci: Cls, n: Node) -> int:
 
 def gen_cls_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
                         ci: Cls, attr: str) -> int:
-    if call_has_keywords(n) == 1:
-        unsup("class method keyword argument")
     mi: int = cls_lk_find(ci, attr)
     if mi < 0:
         unsup("class " + ci.name + " has no method " + attr)
+    own_c: int = ci.lk_owner[mi]
+    own_j: int = ci.lk_own[mi]
+    if meth_simple(CLASSES[own_c].method_meta[own_j]) == 0:
+        return meth_call_abi(m, f, env, n, fn0, ci, mi)
+    if call_has_keywords(n) == 1:
+        unsup("class method keyword argument")
     want: list[str] = ci.lk_ptys[mi]
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) != len(want) - 1:
@@ -1184,4 +1191,3 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     # R62 T-COV B12/B13：完整实参绑定（关键字/默认值/*args/**kwargs 打包；
     # 实现见 lower_call2.gen_call_bind，与 stage0 src/lower/call.cpp 同口径）。
     return gen_call_bind(m, f, env, n, fn0, fi, cnm)
-

@@ -433,25 +433,62 @@ def inf_scan_one_call(m: IrMod, env: Env, n: Node,
         fi = fn_find(m, cnm)
     if fi <= 0:
         return
+    # R63 T-COV B12：关键字实参按形参名记证据（此前任何关键字都把整个调用点
+    # 判为坏证据，suffix("hi") 的位置证据会被 render(..., tag="?") 一起废掉）。
+    pn_t: list[str] = []
+    if fi > 0 and fi <= len(m.fn_nodes):
+        pn_t = abi_param_names(m.fn_nodes[fi - 1])
     j: int = 0
     while j < len(n.groups):
         lab: str = n.groups[j].label
         if lab[0:8] == "keyword ":
-            infer_ev_bad(fi)
-            return
+            if lab == "keyword **:":
+                infer_ev_bad(fi)
+                return
+            knm: str = lab[8:len(lab) - 1]
+            ki: int = -1
+            kk: int = meth_nposonly(m.fn_nodes[fi - 1], 0)
+            while kk < len(pn_t):
+                if pn_t[kk] == knm:
+                    ki = kk
+                kk += 1
+            kv: list[Node] = n.groups[j].kids
+            if ki < 0 or len(kv) != 1:
+                infer_ev_bad(fi)
+                return
+            kt: str = inf_ty_safe(m, env, kv[0])
+            if kt == "":
+                infer_ev_bad(fi)
+                return
+            infer_ev_add(fi, ki, kt)
         j += 1
     args: list[Node] = maybe_grp(n, "args:")
     k: int = 0
+    pi: int = 0
     while k < len(args):
         an: Node = args[k]
         if an.kind == "BIN" and an.head == "Starred":
+            # 定长 tuple 的 *展开：逐元素记位置证据（render(*pair())）；
+            # 空 tuple 展开 0 项、不算坏证据（stage0 bind_args 允许）。
+            inner: Node = an.kids[0]
+            stt: str = inf_ty_safe(m, env, inner)
+            if ty_is_tuple_ty(stt) == 1 and stt.find("...") < 0:
+                ets: list[str] = tuple_elem_tys(stt)
+                jj: int = 0
+                while jj < len(ets):
+                    infer_ev_add(fi, pi + jj, ets[jj])
+                    jj += 1
+                pi += len(ets)
+                k += 1
+                continue
             infer_ev_bad(fi)
             return
         at: str = inf_ty_safe(m, env, an)
         if at == "":
             infer_ev_bad(fi)
             return
-        infer_ev_add(fi, k, at)
+        infer_ev_add(fi, pi, at)
+        pi += 1
         k += 1
 
 
@@ -731,6 +768,17 @@ def infer_sync_class_tables(m: IrMod) -> None:
                     cl.init_ptys.append(cl.method_ptys[mj][k])
                     k += 1
             mj += 1
+        # R63 T-COV B12：方法形参/返回推断结果回灌继承查找表（prescan 建的
+        # lk_* 是推断前的快照；调用点的实参绑定与返回类型要用定稿值）。
+        mj = 0
+        while mj < cl.own_n:
+            nm: str = cl.methods[mj]
+            pos: int = cls_lk_find(cl, nm)
+            if pos >= 0:
+                cl.lk_rets[pos] = cl.method_rets[mj]
+                cl.lk_ptys[pos] = cl.method_ptys[mj]
+                cl.lk_pnames[pos] = cl.method_pnames[mj]
+            mj += 1
         ci += 1
 
 
@@ -768,6 +816,61 @@ def inf_fill_unknown(m: IrMod) -> None:
         ci += 1
 
 
+def infer_defaults_fn(m: IrMod, st: Node) -> None:
+    fi: int = fn_find(m, head_args(st.head))
+    if fi <= 0:
+        return
+    pt: list[str] = m.fn_params[fi - 1]
+    meta: list[int] = abi_param_meta(st)
+    npos: int = meta[0]
+    nd: int = len(st.defaults)
+    pi: int = 0
+    kwc: int = 0
+    k: int = 0
+    while k < len(st.args_info) and k < len(pt):
+        a: ArgRec = st.args_info[k]
+        dn: Node = Node()
+        if a.kind == "posonly" or a.kind == "arg":
+            if meta[4 + pi] == 1:
+                di: int = pi - (npos - nd)
+                if di >= 0 and di < nd:
+                    dn = st.defaults[di]
+            pi += 1
+        elif a.kind == "kwonly":
+            if meta[4 + npos + kwc] == 1:
+                if kwc < len(st.kw_defaults):
+                    dn = st.kw_defaults[kwc]
+                kwc += 1
+        if pt[k] == "" and dn.kind != "":
+            et: str = inf_ty_safe(m, Env(), dn)
+            if et != "":
+                pt[k] = et
+        k += 1
+
+
+def infer_defaults_stmts(m: IrMod, stmts: list[Node]) -> None:
+    i: int = 0
+    while i < len(stmts):
+        st: Node = stmts[i]
+        if st.kind == "FUNCDEF":
+            infer_defaults_fn(m, st)
+            infer_defaults_stmts(m, grp(st, "body:"))
+        elif st.kind == "IF" or st.kind == "WHILE" or st.kind == "FOR" or st.kind == "TRY" or st.kind == "WITH":
+            j: int = 0
+            while j < len(st.groups):
+                lab: str = st.groups[j].label
+                if lab == "body:" or lab == "orelse:" or lab[0:7] == "except " or lab == "finally:":
+                    infer_defaults_stmts(m, st.groups[j].kids)
+                j += 1
+            if st.kind == "TRY":
+                infer_defaults_stmts(m, st.elsebody)
+        i += 1
+
+
+def infer_defaults_mod(m: IrMod, body: list[Node]) -> None:
+    infer_defaults_stmts(m, body)
+
+
 def infer_missing_annot(m: IrMod, body: list[Node]) -> None:
     m.mod_body = body
     gty: Env = Env()
@@ -781,6 +884,10 @@ def infer_missing_annot(m: IrMod, body: list[Node]) -> None:
         if ch == 0:
             break
         rounds += 1
+    # R63 T-COV B12：调用点证据/return 推断之后，仍缺注解的形参若带字面量
+    # 默认值 → 取默认值类型（suffix 的 tag="ok" 是 str；有调用证据的形参
+    # 已定稿，不会被默认值覆盖，保证 override(3) 这类 int 证据优先）。
+    infer_defaults_mod(m, body)
     infer_unknown_unused_methods(m)
     inf_fill_unknown(m)
     infer_sync_class_tables(m)

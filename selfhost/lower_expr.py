@@ -233,28 +233,16 @@ def prescan_classes(m: IrMod, body: list[Node]) -> None:
                 ci.class_attr_gis.append(-1)
             elif b.kind == "FUNCDEF":
                 mn: str = head_args(b.head)
-                if len(b.defaults) > 0 or len(b.kw_defaults) > 0:
-                    unsup("method default parameter value")
+                # R63 T-COV B12：方法形参面扩到完整 ABI（默认值/仅关键字/*args/
+                # **kwargs；stage0 method.cpp 的 call_sig 不含 self，绑定在调用点
+                # 由 lower_methodargs.meth_bind_args 完成）。
                 asy_m: int = b.head.find(" async")
                 if len(b.dec_exprs) > 0:
                     unsup("method decorator")
-                pn: list[str] = arg_pos_params(b)
+                pn: list[str] = abi_param_names(b)
                 if len(pn) < 1:
                     unsup("method without self")
-                pt: list[str] = []
-                k: int = 0
-                while k < len(b.args_info):
-                    a: ArgRec = b.args_info[k]
-                    if k == 0:
-                        pt.append(ci.name)
-                    elif b.dc_synth == 1:
-                        # R59 m4-parity：合成的 __eq__ 第二参在 stage0 typecheck 里
-                        # 是无注解的 unknown 域（isinstance 运行期探针）。
-                        pt.append("unknown")
-                    else:
-                        pt.append(cls_ann_ty(a.ann, "param " + ci.name + "." +
-                                             mn + "." + pn[k]))
-                    k += 1
+                pt: list[str] = meth_ptlist(ci.name, mn, b, pn, b.dc_synth)
                 # R57 T-COV covinf：未注解方法返回留 ""（推断期回填）。
                 rtgm: list[str] = gen_method_rt(m, ci.name + "." + mn, b,
                                                 inf_ret_or_empty(b), asy_m)
@@ -268,6 +256,7 @@ def prescan_classes(m: IrMod, body: list[Node]) -> None:
                 ci.method_gen.append(1 if gm != "" else 0)
                 ci.method_slots.append(slot_for(mn))
                 ci.method_fidx.append(-1)
+                ci.method_meta.append(meth_meta(b))
                 if mn == "__init__":
                     ci.init_slot = ci.method_slots[len(ci.method_slots) - 1]
                     ci.init_pnames = []
@@ -375,6 +364,8 @@ def prescan_classes(m: IrMod, body: list[Node]) -> None:
             ci.init_slot = ci.lk_slots[mi0]
             ci.init_pnames = []
             ci.init_ptys = []
+            # R63 T-COV B12：构造绑定用的 ABI 元信息（声明类自有方法的 meta）。
+            ci.init_meta = CLASSES[ci.lk_owner[mi0]].method_meta[ci.lk_own[mi0]]
             pn0: list[str] = ci.lk_pnames[mi0]
             pt0: list[str] = ci.lk_ptys[mi0]
             k = 1

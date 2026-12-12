@@ -55,7 +55,7 @@ GROUPS = [
      [
       "lower_base.py", "lower_base_a.py", "lower_ir.py", "lower_decl.py", "lower_import.py", "lower_native.py",
       "lower_native2.py",
-      "lower_pymod.py", "lower_pymodcls.py", "lower_natcls.py", "lower_itertools.py", "lower_expr.py", "lower_expr_a.py", "lower_expr2.py",
+      "lower_pymod.py", "lower_pymodcls.py", "lower_natcls.py", "lower_itertools.py", "lower_methodargs.py", "lower_expr.py", "lower_expr_a.py", "lower_expr2.py",
       "lower_op.py", "lower_op_eq.py", "lower_print.py", "lower_op_method.py", "lower_call.py", "lower_call_a.py", "lower_call2.py",
       "lower_fill.py", "lower_stmt.py", "lower_stmt_a.py", "lower_stmt_z.py", "lower_raise.py", "lower_stmt2.py", "lower_infer.py",
       "lower_infer2.py", "lower_for_cls.py", "lower_with.py", "lower_mod.py", "lower_mod_a.py", "lower_mod2.py", "lower_async.py",
@@ -273,8 +273,13 @@ POST_SPLIT_EDITS = {
                "stage0 slot_owned 静态标记进程内交接）+ lower_borrow 记录借用槽，"
                "供 asm 的 -O2 帧记录 owned 清单重建",
                "R63 B02: 定宽整数（i8/i16/i32/u8/u16/u32/u64）typed literal + 算术/移位/比较/打印归一化（sup_ty/coerce/arith_ty/int_promote_ty、cast_* 内建、定宽 dict/set 注解）；新增 lower_fixed.py 段（lower 组尾）",
-
-               "30fb5b50c53d22fa"),
+               "R63 T-COV B12: 新增 lower_methodargs.py 段（类方法/构造 ABI 实参绑定："
+               "默认值/仅关键字/*args/**kwargs、显式未绑定 C.m(obj,...) 直调、构造包装"
+               "函数类型文本 =?/*/** 标记；方法完整 ABI 形参表）；lower_expr 类预扫描接"
+               "完整形参面 + 推断回灌继承查找表（lower_infer lk_* 同步/默认值形参定型/"
+               "关键字与定长 tuple 展开的调用点证据）；lower_call 构造/方法调用点接"
+               "meth_ctor_abi/meth_call_abi",
+               "b735392489beb36a"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module

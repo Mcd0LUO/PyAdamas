@@ -133,11 +133,15 @@ class Cls:
         self.method_gen: list[int] = []
         self.method_slots: list[int] = []
         self.method_fidx: list[int] = []
+        # R63 T-COV B12：每自有方法一跳过 self 的 ABI 形参元信息
+        # [npos,nkw,hv,hk,默认值标记...]（meth_meta；方法 call_sig 不含 self）。
+        self.method_meta: list[list[int]] = []
         self.init_slot: int = -1
         self.init_fidx: int = -1
         self.ctor_fidx: int = -1
         self.init_pnames: list[str] = []
         self.init_ptys: list[str] = []
+        self.init_meta: list[int] = []
         self.vtable: list[int] = []
         # R39 G21：隐式字段的两阶段扫描中间态（写点证据 → 空 list 类型洞
         # 使用点回填 → 布局定稿）。imp_tys 里的 "" 表示「元素类型洞待回填」。

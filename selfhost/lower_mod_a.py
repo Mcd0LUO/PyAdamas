@@ -262,7 +262,13 @@ def gen_class_body(m: IrMod, f: IrFn, env: Env, ci: Cls, n: Node) -> None:
 def compile_ctor(m: IrMod, fmain: IrFn, ci: Cls) -> None:
     # __pa_new_<C>：obj.new → 字段默认值 → vcall __init__ → 返回实例。
     fidx: int = len(m.funcs)
-    fty: str = ty_func(ci.init_ptys, IR_NONE)
+    fty: str = ""
+    if len(ci.init_meta) > 0:
+        # R63 T-COV B12：带默认值/仅关键字/*args/**kwargs 的 __init__ →
+        # 全局类型文本带 =?/*/** 标记（stage0 call_sig 的 type_name 口径）。
+        fty = meth_fty(ci.init_ptys, ci.init_meta, IR_NONE)
+    else:
+        fty = ty_func(ci.init_ptys, IR_NONE)
     f: IrFn = IrFn(fidx, "__pa_new_" + ci.name + "_" + str(fidx), ci.name)
     m.funcs.append(f)
     fn_new_block(f, "entry")
@@ -404,7 +410,11 @@ def gen_classdef(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     # 2.5) 类体语句求值（stage0：ctor 之后、类对象创建之前）。
     gen_class_body(m, f, env, ci, n)
     # 3) 类对象注册（stage0 lower_classdef 尾段）。
-    fty: str = ty_func(ci.init_ptys, IR_NONE)
+    fty: str = ""
+    if len(ci.init_meta) > 0:
+        fty = meth_fty(ci.init_ptys, ci.init_meta, IR_NONE)
+    else:
+        fty = ty_func(ci.init_ptys, IR_NONE)
     ngi: int = gfind(m, "__pyadamas$new$" + ci.name)
     if ngi < 0:
         unsup("ctor global missing: " + ci.name)
