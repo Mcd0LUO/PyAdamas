@@ -650,13 +650,6 @@ def natcls_modfn_gen(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str
     return v
 
 
-def natcls_ret_text(t: str) -> str:
-    # 表内返回类型别名（'|' 是行分隔符，Optional 文本用占位符表示）。
-    if t == "opt_match":
-        return "re.Match | None"
-    return t
-
-
 def natcls_modfn_ret_ty(mod: str, member: str) -> str:
     row: str = natcls_modfn_row(mod, member)
     if row == "":
@@ -672,6 +665,9 @@ def natcls_modfn_from_attr(fn0: Node) -> int:
     if mod == "":
         return 0
     nm: str = fn0.head[11:len(fn0.head) - 1]
+    # R64 T-COV：subprocess.run 专路径（手工实参装配，lower_subprocess.py）。
+    if sp_is_member(mod, nm) == 1:
+        return 4
     if natcls_ctor_row(mod, nm) != "":
         return 1
     if natcls_modfn_row(mod, nm) != "":
@@ -688,12 +684,13 @@ def natcls_meth_gen(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, recv_ty: st
     if ci < 0:
         unsup("原生模块类方法 " + attr + " 未建模")
         return -1
+    # R64 T-COV：Popen 方法面（wait/communicate/kill/terminate/send_signal）。
+    if base == SP_POPEN_TY:
+        return sp_popen_meth(m, f, env, n, fn0, attr)
     cls: str = natcls_row_parts(NAT_CLS[ci])[1]
-    # R60 T-COV B04：deque 全部方法（stage0 method_native.cpp 的 Deque 分支）。
-    if base == "collections.deque":
+    if base == "collections.deque":  # R60 T-COV B04：stage0 method_native.cpp Deque 分支
         return dq_meth_gen(m, f, env, n, fn0, attr)
-    # 特殊形态先处理（kwargs / 变长 / 归一化 / 二分派），其余走数据表。
-    if base == "datetime" and attr == "replace":
+    if base == "datetime" and attr == "replace":  # 特殊形态先处理，其余走数据表
         return natcls_meth_dt_replace(m, f, env, n, fn0)
     if cls == "Path":
         if attr == "read_text":
@@ -768,6 +765,8 @@ def natcls_meth_ret_ty(recv_ty: str, attr: str) -> str:
     ci: int = natcls_by_ty(base)
     if ci < 0:
         return ""
+    if base == SP_POPEN_TY:
+        return sp_popen_meth_ret(attr)
     cls: str = natcls_row_parts(NAT_CLS[ci])[1]
     # R60 T-COV B04：deque 方法返回类型。
     if base == "collections.deque":
@@ -1138,6 +1137,8 @@ def natcls_callee_ret(m: IrMod, env: Env, n: Node, fn0: Node) -> str:
                                    fn0.head[11:len(fn0.head) - 1])
     if k == 3:
         return coll_ret_ty(m, env, n, fn0.head[11:len(fn0.head) - 1])
+    if k == 4:
+        return sp_call_ret(m, env, n, fn0)
     return ""
 
 
@@ -1168,6 +1169,8 @@ def natcls_callee_gen(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
         return natcls_ctor_gen(m, f, env, n, mod, nm)
     if k == 3:
         return coll_gen(m, f, env, n, nm)
+    if k == 4:
+        return sp_call_gen(m, f, env, n, fn0)
     return natcls_modfn_gen(m, f, env, n, mod, nm)
 
 

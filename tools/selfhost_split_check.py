@@ -60,7 +60,7 @@ GROUPS = [
       "lower_fill.py", "lower_stmt.py", "lower_stmt_a.py", "lower_stmt_z.py", "lower_raise.py", "lower_assert.py", "lower_stmt2.py", "lower_infer.py",
       "lower_infer2.py", "lower_for_cls.py", "lower_with.py", "lower_mod.py", "lower_mod_a.py", "lower_mod2.py", "lower_async.py",
       "lower_async2.py", "lower_gen.py", "lower_gen2.py", "lower_closure.py", "lower_builtin2.py", "lower_builtin3.py", "lower_set.py",
-      "lower_borrow.py", "lower_io.py", "lower_fixed.py"]),
+      "lower_borrow.py", "lower_io.py", "lower_fixed.py", "lower_subprocess.py"]),
     ("pa_compiler", "72e5bb81", "pa_compiler.py", None,
      ["pc_base.py", "pc_irfast.py", "pc_native.py", "pa_compiler.py", "pc_tail.py"]),
 ]
@@ -291,7 +291,15 @@ POST_SPLIT_EDITS = {
                "Optional 值面分派：attribute/subscript/method 接收者/len 按内层类型 + "
                "asm 槽/字段堆位按内层类型 + typing 合成接口表（lower_assert.typing_seed；"
                "lower_pymod 的 pymod_ensure 单点挂钩保持 <=1200 行））",
-               "ca234fa8b5ad568a"),
+               "R64 T-COV: 新增 lower_subprocess.py 段（subprocess.run 高频关键字 + "
+               "CompletedProcess 属性面：PIPE/STDOUT/DEVNULL 常量表、str argv 归一化 "
+               "pa_str_wrap_list、flags/modes 位打包的 call.rt pa_subprocess_run、"
+               "returncode/stdout/stderr getter；lower_natcls 的 callee/attr 助手接线，"
+               "natcls_ret_text 移至新段保持每段 <=1200 行）；R64 Popen 最小面"
+               "（构造/pid/returncode/stdout/stderr/stdin 属性 + wait/communicate/"
+               "kill/terminate/send_signal 方法；lower_stmt/lower_stmt_a 补文件对象"
+               "for 迭代接线，gen_for_file 此前未挂钩）",
+               "a3ff7dbb6131fa82"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -445,7 +453,10 @@ POST_SPLIT_EDITS = {
              "native rt 浮点实参编组按 stage0 emit_arg 用 movsd（非 movapd）；"
              "can_fuse 的 gc_scan_slot_ 跨函数残留语义（生成器分支不重置，"
              "asm_analysis 复刻 = 生成器沿用上一个非生成器函数的 owned+scan 槽集）",
-             "2daa56122823f5d7"),
+             "R64 T-COV: NATIVE_RT_PREFIXES 增补 pa_subprocess_/pa_popen_（混合"
+             "整型/浮点实参编组走 native 路径，pa_subprocess_run 的 timeout 在 %xmm0）"
+             "+ GENERIC_RTS 补 pa_str_wrap_list/pa_file_fileno（普通 ABI）",
+             "caf19bcac60c4cba"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环
