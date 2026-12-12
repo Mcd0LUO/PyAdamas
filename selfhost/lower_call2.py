@@ -182,10 +182,12 @@ def emit_param_prolog(m: IrMod, f: IrFn) -> None:
                 rc_inc(m, f, lv)
             else:
                 fn_alloc(f)
-        elif f.param_ty[i] == "unknown":
+        elif ty_union_domain(f.param_ty[i]) == 1:
             # R57 T-COV covinf：unknown 形参归形参槽所有（stage0 inc_params 的
             # unknown 分支）：入口永远 retain（finalize_param_borrows 只删堆形态），
             # 出口 release_slots 按 owned 发 dec_unknown + 清零。
+            # R70 qdebt：显式联合类型（stage0 TyKind::Unknown + 成员表）同属
+            # unknown 域，走同一分支（narrow_walrus_isinstance 等）。
             lvu: int = e_load_slot(m, f, f.params[i], "unknown")
             rc_inc_unknown(m, f, lvu)
             f.slot_owned[f.params[i]] = 1
