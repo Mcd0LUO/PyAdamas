@@ -1032,7 +1032,7 @@ def lg_binding_of(nm: str, mod: str) -> str:
     # lang_gaps 的 `from dataclasses import dataclass` 绑定（stage0 native
     # import 成员类型：func(unknown=?, **unknown) -> unknown）。
     if LANG_GAPS[0] == 1 and mod == "dataclasses" and nm == LG_DC_NAME:
-        return LG_FUNC_TY
+        return ""  # R59 修：compile-time 消解，无运行期绑定
     return ""
 
 def lg_is_dc_import(n: Node) -> int:
@@ -1045,10 +1045,15 @@ def lg_is_dc_import(n: Node) -> int:
     return 1
 
 def lg_emit_dc_import(m: IrMod, f: IrFn, n: Node) -> int:
-    # stage0 对 native import 的 -O0 形态：import.module + 模块成员 extern
-    # 全局装载 + 绑定全局写入（函数成员 = inc + raw store + dec 旧值）。
+    # R59 修（fixedpoint）：stage0 对 `from dataclasses import dataclass` 在
+    # -O0 产物里**不发射任何运行期符号**（compile-time 装饰器消解；实测 stage0
+    # asm 无 pyadamas$dataclasses 引用）。此前按 lang_gaps 无条件发射
+    # import.module + extern 绑定，导致自举 stage2（pa 编 L5，L5 自身含
+    # `from dataclasses import dataclass`）链接期缺 `pyadamas$dataclasses$v$0$init`
+    # 定义而失败。这里保持 stage0 口径：该 import 编译期消解、不发射。
     if lg_is_dc_import(n) == 0:
         return 0
+    return 0
     if f.label != "__pa_main":
         unsup("dataclasses import inside function")
     pymod_emit_import(m, f, "dataclasses")

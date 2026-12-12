@@ -118,9 +118,10 @@ def dc_expand_module(body: list[Node]) -> None:
     while i < len(body):
         st: Node = body[i]
         if dc_is_dc_import(st) == 1:
-            # R59 m4-parity：lang_gaps 下这条 import 有运行期 IR（stage0 native
-            # import 形态），保留给 lower 的 lg_emit_dc_import 发射。
-            i += 1
+            # R59 修（fixedpoint）：stage0 对 `from dataclasses import dataclass`
+            # 在 -O0 产物里无运行期符号（实测 asm 无 pyadamas$dataclasses 引用），
+            # 编译期消解后直接移除该语句，避免自举 stage2 链接缺符号。
+            body.pop(i)
             continue
         if st.kind == "CLASSDEF" and len(st.dec_exprs) == 1 and dc_is_dataclass_dec(st.dec_exprs[0]) == 1:
             dc_expand_class(st)
