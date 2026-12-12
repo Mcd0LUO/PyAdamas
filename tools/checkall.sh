@@ -1430,7 +1430,7 @@ T5_LANES=(
   "gate_suite|suite gate_difftest|difftest"
   "gate_selfhost_ast|selfhost-ast gate_selfhost_check|selfhost-check gate_selfhost_canonical|selfhost-canonical gate_selfhost_e2e|selfhost-e2e gate_selfhost_io|selfhost-io"
   "gate_fixedpoint|fixedpoint"
-  "gate_net|netbench gate_cache_key|cache_key gate_bench_modes|bench-12x4 gate_vect|vect-variants"
+  "gate_cache_key|cache_key gate_bench_modes|bench-12x4 gate_vect|vect-variants"
   "gate_size|check_size gate_binary_size|binary_size gate_win64|win64_target gate_avx512|avx512_vect gate_mn|mn_skeleton gate_git|git-status compare_perf|perf-baseline gate_pin_realistic|pin-realistic"
 )
 T5_ORDER=("suite" "difftest" "check_size" "binary_size" "win64_target" "avx512_vect" "mn_skeleton" "netbench" "selfhost-ast" "selfhost-check" "selfhost-canonical" "selfhost-e2e" "selfhost-io" "fixedpoint" "cache_key" "bench-12x4" "vect-variants" "git-status" "perf-baseline" "pin-realistic")
@@ -1528,6 +1528,10 @@ merge_run_t5() {
     done
     wait
     unset CHECKALL_FIXEDPOINT_FRESH CHECKALL_FIXEDPOINT_FULL_EQUIV
+    # netbench 对 CPU 争用极敏感（并行 lane 会把 stream-8B 等小包用例压出假回退）：
+    # 串行独占运行，其余 lane 全部结束后再跑（时长 ~60-90s，不进入并行关键路径）。
+    mkdir -p "$T5W/Lnet"
+    t5_lane_run "$T5W/Lnet" "gate_net|netbench"
     echo "[T5] 并行 lane 完成（总墙钟见外层；各 gate 耗时=并发下的实际占用）"
     local nm rc secs b a
     for nm in "${T5_ORDER[@]}"; do
