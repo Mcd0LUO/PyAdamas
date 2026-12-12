@@ -112,6 +112,21 @@ def builtin_dict_ty(m: IrMod, env: Env, n: Node) -> str:
     dt0: str = expr_type(m, env, db0[0])
     if ty_is_dict_ty(dt0) == 1:
         return dt0
+    # R60 B13：dict(可迭代的 (k, v) 对) —— stage0 typecheck 的 iter_elem 口径：
+    # 元素是 2 元 tuple/list → dict[K, V]；str 元素（str 源的码点串）→ dict[str, str]。
+    if dt0 == IR_STR:
+        return "dict[str, str]"
+    ety0: str = ""
+    if ty_is_list_ty(dt0) == 1 or ty_is_tuple_ty(dt0) == 1 or ty_is_dict_ty(dt0) == 1:
+        ety0 = seq_elem_ty_l(dt0)
+    elif dt0[0:4] == "set[" and dt0[len(dt0) - 1] == "]":
+        ety0 = seq_elem_ty_l(dt0)
+    elif ty_is_range_ty(dt0) == 1:
+        ety0 = IR_INT
+    if ety0 != "" and (ty_is_tuple_ty(ety0) == 1 or ty_is_list_ty(ety0) == 1):
+        ets0: list[str] = tuple_elem_tys(ety0)
+        if len(ets0) == 2:
+            return "dict[" + ets0[0] + ", " + ets0[1] + "]"
     unsup("dict(" + dt0 + ")")
     return ""
 

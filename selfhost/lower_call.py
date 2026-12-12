@@ -782,10 +782,14 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             return dd
         if len(argsd) != 1:
             unsup("dict argument count")
-        avd: int = gen_expr(m, f, env, argsd[0])
-        rvd: int = e_call_rt(m, f, "pa_dict_copy", tyd, [avd])
-        rc_temp_push_borrowed(m, f, rvd)
-        return rvd
+        atd: str = expr_type(m, env, argsd[0])
+        if ty_is_dict_ty(atd) == 1:
+            avd: int = gen_expr(m, f, env, argsd[0])
+            rvd: int = e_call_rt(m, f, "pa_dict_copy", tyd, [avd])
+            rc_temp_push_borrowed(m, f, rvd)
+            return rvd
+        # R60 B13：dict(可迭代的 (k, v) 对) → pa_dict_from_pairs（见 lower_builtin3）。
+        return gen_dict_pairs_call(m, f, env, n, argsd, tyd)
     # R57 T-COV：内建 divmod(a, b)（int/bool 域与 big 域；见 lower_op）。
     if cnm == "divmod":
         return gen_builtin_divmod(m, f, env, n)

@@ -203,3 +203,28 @@ def for_pair_target_tys(m: IrMod, env: Env, iter_n: Node, ity: str) -> list[str]
             out.append(ets[0])
             out.append(ets[1])
     return out
+
+
+def gen_dict_pairs_call(m: IrMod, f: IrFn, env: Env, n: Node,
+                        argsd: list[Node], tyd: str) -> int:
+    # R60 B13：dict(可迭代的 (k, v) 对)：stage0 builtin dict 的 DictFromPairs 形态
+    # (seq, hash_key_kind, own_key, own_val, hslot, eslot)；类键的
+    # __hash__/__eq__ vcall 槽未建模 → fail-closed。
+    ktd2: str = dict_key_ty(tyd)
+    vtd2: str = dict_val_ty(tyd)
+    if ktd2 == "" or vtd2 == "":
+        unsup("dict() pair element type")
+    if ty_is_cls(ktd2) == 1 or pymodcls_is_ty(ktd2) == 1:
+        unsup("dict() from pairs with class key (__hash__ 槽未建模)")
+    sed: list[str] = [""]
+    xsd: int = seq_as_list_lower(m, f, env, argsd[0], sed)
+    kkd2: int = 9 if ktd2 == "big" else key_kind_of(ktd2)
+    ad1: int = e_const_int(m, f, kkd2)
+    ad2: int = e_const_int(m, f, own_kind_of(ktd2))
+    ad3: int = e_const_int(m, f, own_kind_of(vtd2))
+    ad4: int = e_const_int(m, f, -1)
+    ad5: int = e_const_int(m, f, -1)
+    dpd: int = e_call_rt(m, f, "pa_dict_from_pairs", tyd,
+                         [xsd, ad1, ad2, ad3, ad4, ad5])
+    rc_temp_push_borrowed(m, f, dpd)
+    return dpd
