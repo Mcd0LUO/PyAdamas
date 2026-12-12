@@ -1128,6 +1128,14 @@ def o2_frame_owned_overrides(f: Func) -> list[int]:
     while i < n:
         out.append(ov[i])
         i += 1
+    # R67 M4：内联追加槽的 owned 清单（opt_inline 交接；C++ inline_at 把
+    # callee.slot_owned 随槽拷进调用方）。池只覆盖 inline 追加段（含
+    # self_unroll 的标量槽），之后的其它 pass 追加槽仍走文本启发式。
+    eo: list[int] = inl_ext_owned(f.idx)
+    i = 0
+    while i < len(eo):
+        out.append(eo[i])
+        i += 1
     return out
 
 def o2_int_inplace_div(st: EmitState, d: str, sa: str, sb: str, bop: int) -> int:

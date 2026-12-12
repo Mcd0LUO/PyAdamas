@@ -63,6 +63,41 @@ def emit_inc(st: EmitState, f: Func, v: int) -> None:
 
 ASM_OPT2: list[int] = [0]
 
+# R67 M4：inline 追加槽的 owned/unknown 标记交接池（C++ opt/inline.cpp inline_at
+# 把 callee.slot_owned/slot_unknown 随槽拷进调用方；IR 文本不可见）。由
+# opt_inline.opt_pass_inline 在每模块初始化时 reset、inl_at 映射槽时逐槽 add；
+# asm_o2.o2_frame_owned_overrides 尾接读回（行下标 i = 基础槽数 + i）。
+INL_EXT_OWNED: list[list[int]] = []
+INL_EXT_UNK: list[list[int]] = []
+
+
+def inl_ext_reset(nf: int) -> None:
+    while len(INL_EXT_OWNED) > 0:
+        INL_EXT_OWNED.pop()
+    while len(INL_EXT_UNK) > 0:
+        INL_EXT_UNK.pop()
+    i: int = 0
+    while i < nf:
+        INL_EXT_OWNED.append([])
+        INL_EXT_UNK.append([])
+        i += 1
+
+
+def inl_ext_add(fi: int, ow: int, uk: int) -> None:
+    INL_EXT_OWNED[fi].append(ow)
+    INL_EXT_UNK[fi].append(uk)
+
+
+def inl_ext_owned(fi: int) -> list[int]:
+    out: list[int] = []
+    if fi < 0 or fi >= len(INL_EXT_OWNED):
+        return out
+    i: int = 0
+    while i < len(INL_EXT_OWNED[fi]):
+        out.append(INL_EXT_OWNED[fi][i])
+        i += 1
+    return out
+
 # stage0 backend/core.h CMP 算子反条件表（CmpKind 顺序 Lt/Le/Gt/Ge/Eq/Ne，
 # 与 asm_emit_alu.py 的 CMP_JCC/CMP_JCC_U 同序）。
 CMP_JCC_INV: list[str] = ["jge", "jg", "jle", "jl", "jne", "je"]
