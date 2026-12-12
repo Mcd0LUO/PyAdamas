@@ -43,6 +43,9 @@ def infer_join(a: str, b: str) -> str:
 
 def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
     k: str = st.kind
+    if k == "LEAF" and (st.head[0:11] == "ImportFrom(" or st.head[0:7] == "Import "):
+        inf_coll_bind(env, st)  # R60 B04：函数体内原生 import 绑定在推断期可见
+        return
     if k == "LABELED":
         h: str = st.head
         if h == "AnnAssign":
@@ -157,6 +160,8 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
                 # R52 cover1：unknown 可迭代源（for m in <any>）→ 循环变量 unknown
                 # （stage0 typecheck 对 pa_any_iter_list 的元素域就是 unknown）。
                 fty2 = "unknown"
+            elif ity2 == "collections.deque":
+                fty2 = IR_INT  # R60 B04：deque 物化 list[int] 后迭代
             else:
                 unsup("for iterable type " + ity2)
         env.set(head_args(tg2.head), fty2)
@@ -931,6 +936,10 @@ def gen_for(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             # stage0：bytes 迭代先物化成 list[int]（BytesToList）再走 list 路径。
             gen_for_seq(m, f, env, n, tg, iter_n, 2)
             return
+        if ity == "collections.deque":
+            # R60 B04：deque 迭代先 pa_deque_to_list 物化（stage0 lower_for_seq）。
+            gen_for_seq(m, f, env, n, tg, iter_n, 4)
+            return
         if ty_is_tuple_ty(ity) == 1:
             # stage0：定长 tuple 迭代按下标取；元素类型不同时 stage0 推 unknown
             # （本子集不建模 unknown 循环变量）→ 只支持同构 tuple，异构 fail-closed。
@@ -1175,7 +1184,6 @@ def iter_ann_ret(ity: str, name: str) -> str:
     row: int = pymodcls_method_row(pci, name)
     return PM_M_RET_ANN[row]
 
-
 def iter_m_slot(ity: str, name: str) -> int:
     if ty_is_cls(ity) == 1:
         ci: int = cls_find(ity)
@@ -1184,7 +1192,6 @@ def iter_m_slot(ity: str, name: str) -> int:
     pci: int = pymodcls_by_ty(ity)
     row: int = pymodcls_method_row(pci, name)
     return PM_M_SLOT[row]
-
 
 def for_target_ty(m: IrMod, f: IrFn, env: Env, tg: Node) -> str:
     # 循环目标的声明类型（stage0 tc_.type_of(f.target)；unknown 表示无标注）。

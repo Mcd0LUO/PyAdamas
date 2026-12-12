@@ -1120,6 +1120,11 @@ def coerce(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
     if from_ty[0:5] == "list[" and to_ty[0:5] == "list[":
         if from_ty[5:len(from_ty) - 1] == "unknown":
             return v
+    # R60 T-COV B04：dict 的 unknown 洞（defaultdict(int) 的 dict[unknown,int]）
+    # 赋给具体键/值类型是**无指令**的（同一堆指针；stage0 assignable 同口径）。
+    if from_ty[0:5] == "dict[" and to_ty[0:5] == "dict[":
+        if dict_key_ty(from_ty) == "unknown" or dict_val_ty(from_ty) == "unknown":
+            return v
     # R49 P0（取反方向）：具体元素类型的容器传给「裸 list 注解」的形参
     # （模块接口里是 list[unknown]，stage0 typecheck 的洞）同样是无指令的。
     # 典型：stdlib/csv 的 writerow(row: list[object])（object 在 IR 里是 unknown

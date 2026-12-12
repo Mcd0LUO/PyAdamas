@@ -39,6 +39,18 @@
                     hoist_collect(st.groups[j].kids, out)
                 j += 1
             hoist_collect(st.elsebody, out)
+        elif k == "LEAF" and st.head[0:11] == "ImportFrom(":
+            # R60 T-COV B04：函数体内 from-import collections 构造型成员在 stage0
+            # 是局部 func 绑定槽（无 IR）；名字参与 um_order 槽序。
+            md1: str = st.head[11:len(st.head) - 1]
+            j1: int = 0
+            while j1 < len(st.labels):
+                if coll_is_member(md1, st.labels[j1]) == 1:
+                    nm1: str = st.labels[j1]
+                    if j1 < len(st.imp_names):
+                        nm1 = st.imp_names[j1]
+                    hoist_add_name(nm1, out)
+                j1 += 1
         elif k == "WITH":
             # R50：stage0 typecheck hoist_for_locals 的 With：先 as 目标名，
             # 再 with.body。

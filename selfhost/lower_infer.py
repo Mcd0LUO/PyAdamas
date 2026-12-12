@@ -91,6 +91,25 @@ def inf_iter_elem_ty(ity: str) -> str:
     return ""
 
 
+def inf_coll_bind(env: Env, st: Node) -> None:
+    # R60 T-COV B04：函数体内 from-import collections 构造型成员（Counter/
+    # defaultdict/OrderedDict）→ 局部 func 绑定（stage0 槽类型 = 全局 func 文本，
+    # 无 IR 指令）。名字/类型进窄局部环境，供槽分配与调用点解析。
+    if st.head[0:7] == "Import ":
+        # 函数体内 import 原生模块：只登记别名（惰性、不报错；校验留给 gen）。
+        mod_scan_import_lazy(st.head)
+        return
+    md0: str = st.head[11:len(st.head) - 1]
+    j0: int = 0
+    while j0 < len(st.labels):
+        if coll_is_member(md0, st.labels[j0]) == 1:
+            nm0: str = st.labels[j0]
+            if j0 < len(st.imp_names):
+                nm0 = st.imp_names[j0]
+            inf_env_set_opt(env, nm0, coll_glob_ty(st.labels[j0]))
+        j0 += 1
+
+
 def inf_collect_locals(m: IrMod, env: Env, stmts: list[Node]) -> None:
     # 窄局部环境：注解绑定 / 简单赋值 / for 目标。跳过嵌套 def/class 的函数体。
     i: int = 0
@@ -114,6 +133,9 @@ def inf_collect_locals(m: IrMod, env: Env, stmts: list[Node]) -> None:
                 else:
                     vt: str = inf_ty_safe(m, env, vg[0])
                     inf_env_set_opt(env, head_args(tg2[0].head), vt)
+        elif k == "LEAF" and st.head[0:11] == "ImportFrom(":
+            # R60 T-COV B04：函数体内 from-import collections 构造型成员。
+            inf_coll_bind(env, st)
         elif k == "FUNCDEF":
             # R59 T-COV cov-unk：嵌套 def 是局部函数值（stage0 typecheck 给
             # 它 func(形参...) -> 返回 的类型文本）；登记到局部窄环境，返回

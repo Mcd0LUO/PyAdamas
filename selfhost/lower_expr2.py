@@ -70,6 +70,10 @@
                     # 走通用 index.get，结果 unknown。
                     return e_index_get(m, f, base, idx, "unknown")
                 return e_index_get_unchecked(m, f, base, idx, ets2[iv2])
+            # R60 T-COV B04：deque 下标 → pa_deque_get(recv, idx)（借用引用，
+            # 不 push_temp；stage0 expr_container.cpp 的 Deque 分支）。
+            if bt == "collections.deque":
+                return e_call_rt(m, f, "pa_deque_get", IR_INT, [base, idx])
             et: str = container_elem_ty_unk(bt)
             if et == "":
                 unsup("subscript base type " + bt)

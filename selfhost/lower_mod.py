@@ -736,6 +736,12 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             if pymod_gen_import(m, f, n) == 1:
                 return
             nimp: int = mod_import_items(n.head)
+            # R60 T-COV B04：函数体内 import 原生模块（不走模块级预扫描）也要
+            # 登记别名，否则函数内的 collections.Counter(...) 解析不到模块。
+            ia0: int = 0
+            while ia0 < nimp:
+                mod_alias_add(MOD_ITEM_N[ia0], MOD_ITEM_M[ia0])
+                ia0 += 1
             return
         if n.head[0:11] == "ImportFrom(":
             # R45 网关：native from-import。函数名绑定无 IR（stage0 同口径）；
@@ -759,6 +765,15 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                 nm0: str = labs0[j0]
                 if natcls_ctor_row(mod0, nm0) != "" or natcls_modfn_row(mod0, nm0) != "":
                     # R57 T-COV B04：原生类构造器 / 原生模块函数：编译期别名，无 IR。
+                    pass
+                elif coll_is_member(mod0, nm0) == 1:
+                    # R60 T-COV B04：collections 构造型成员（Counter/defaultdict/
+                    # OrderedDict）：编译期别名，无 IR（stage0 from-import 同口径）。
+                    # 函数体内 from-import 不走模块级预扫描，这里补登记绑定名。
+                    bnm: str = nm0
+                    if j0 < len(n.imp_names):
+                        bnm = n.imp_names[j0]
+                    coll_imp_add(bnm, nm0)
                     pass
                 elif mod0 == "os.path" and nm0 == "join":
                     pass

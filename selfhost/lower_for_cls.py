@@ -22,6 +22,8 @@ def for_seq_elem_ty(ity: str, kind: int) -> str:
             return "unknown"
     if kind == 1:
         return IR_STR
+    if kind == 4:
+        return IR_INT  # R60 B04：deque 物化成 list[int] 后迭代
     if kind == 3:
         ets3: list[str] = tuple_elem_tys(ity)
         if len(ets3) == 0:
@@ -35,15 +37,33 @@ def for_seq_elem_ty(ity: str, kind: int) -> str:
     return ety
 
 
+def builtin_list_seq(m: IrMod, f: IrFn, env: Env, an: Node, ty: str) -> int:
+    # stage0 builtin_seq 的 list(range)/list(deque)：先物化成 list；range 再
+    # pa_list_copy 一份（copy 是 fresh，直接返回），deque 的 to_list 已是新 list。
+    v: int = gen_expr(m, f, env, an)
+    if ty == "collections.deque":
+        rv0: int = e_call_rt(m, f, "pa_deque_to_list", "list[int]", [v])
+        rc_temp_push_borrowed(m, f, rv0)
+        return rv0
+    rv1: int = e_call_rt(m, f, "pa_range_to_list", "list[int]", [v])
+    rc_temp_push_borrowed(m, f, rv1)
+    cp: int = e_call_rt(m, f, "pa_list_copy", "list[int]", [rv1])
+    rc_temp_push_borrowed(m, f, cp)
+    return cp
+
+
 def gen_for_seq_iter(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, it: int,
                      ity: str, kind: int, ety: str) -> None:
     # stage0 lower_for_seq 在序列已求值（且已持有循环期引用）之后的公共后缀。
     # 直接可迭代源与「类 __iter__ 返回容器/AnyIterList」两条路径共用：后者
     # 的 __iter__ 返回值由 dunder_call 的 def_heap 进临时栈（fresh），不再补
     # 所有权。
-    if kind == 2:
-        # stage0：bytes 物化成 list[int] 后按普通 list 迭代（元素类型 int）。
-        xs: int = e_call_rt(m, f, "pa_bytes_to_list", "list[int]", [it])
+    if kind == 2 or kind == 4:
+        # stage0：bytes/deque 物化成 list[int] 后按普通 list 迭代（元素类型 int）。
+        sym_x: str = "pa_bytes_to_list"
+        if kind == 4:
+            sym_x = "pa_deque_to_list"
+        xs: int = e_call_rt(m, f, sym_x, "list[int]", [it])
         rc_temp_push_borrowed(m, f, xs)
         it = xs
         ety = IR_INT
