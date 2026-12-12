@@ -369,9 +369,18 @@ int64_t pa_any_from_f64(double v) {
     if (pa_any_stats_on) ++pa_stat_any_from_f64;
     uint64_t bits;
     memcpy(&bits, &v, sizeof bits);
-    uint64_t h = bits * 0x9e3779b97f4a7c15ull;
-    h ^= h >> 29;
-    const size_t slot = (size_t)h & (ANY_FLOAT_CACHE_SLOTS - 1);
+    /* 槽号取乘法散列后的**高** 8 位，且先把高 32 位折进低 32 位。
+       旧实现取低 8 位：常见浮点常量（1.0/2.5/…/nan）的尾数低位全是 0，
+       bits 的低 52 位为 0，乘以奇数常数后低 8 位仍是 0，再 h ^= h>>29
+       也补不上 —— 所有「整齐」的 float 全落到 0 号槽，256 槽缓存退化成
+       单槽：第二个不同常量起就每次重新装箱。后果之一是**同一个 float
+       值两次装箱拿到不同盒**（CPYFLOAT 指针不等），容器里 x in [x]
+       的同一性快捷路径失效（NaN 尤其明显：NaN != NaN，只剩同一性可依）。
+       乘法后的高位对尾数低位零的分布才是均匀的（实测 256 桶 max/expected
+       ≈ 1.14）。 */
+    uint64_t h = bits ^ (bits >> 32);
+    h *= 0x9e3779b97f4a7c15ull;
+    const size_t slot = (size_t)(h >> 56) & (ANY_FLOAT_CACHE_SLOTS - 1);
     if (any_fcache[slot]) {
         if (any_fcache_bits[slot] == bits) {
             if (pa_any_stats_on) ++pa_stat_any_from_f64_hit;
