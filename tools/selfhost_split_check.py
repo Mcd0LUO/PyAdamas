@@ -273,7 +273,8 @@ POST_SPLIT_EDITS = {
                "stage0 slot_owned 静态标记进程内交接）+ lower_borrow 记录借用槽，"
                "供 asm 的 -O2 帧记录 owned 清单重建",
                "R63 B02: 定宽整数（i8/i16/i32/u8/u16/u32/u64）typed literal + 算术/移位/比较/打印归一化（sup_ty/coerce/arith_ty/int_promote_ty、cast_* 内建、定宽 dict/set 注解）；新增 lower_fixed.py 段（lower 组尾）",
-               "add3fe20b4388ef6"),
+
+               "30fb5b50c53d22fa"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -416,7 +417,8 @@ POST_SPLIT_EDITS = {
              "Bin 换序就地算（asm_emit_alu，-O2 门控）",
              "R63 B02: 新增 asm_emit_fixed.py 段（norm_fixed_rax/gen_convert_fixed/gen_bin_fixed/gen_div_fixed = backend/int_fixed.cpp 的 -O0 复刻）；asm_emit_alu 的 convert/un/bin 分派接线",
              "asm_emit_alu 的 convert/un/bin 分派接线",
-             "7cfb01397746635b"),
+
+             "7e544ad875e7d806"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

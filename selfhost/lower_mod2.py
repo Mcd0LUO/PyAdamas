@@ -1144,46 +1144,8 @@ def lower_module_ir(mod: Node, srcpath: str) -> str:
     while i < len(m.funcs):
         ir_relocate_early_fin(m.funcs[i])
         i += 1
-    # R63 M4 RA：每函数基础槽的 slot_owned（stage0 backend 帧记录 owned 清单的
-    # 直接输入；IR dump 不含）。口径 = IRFunction::new_slot 的「堆即 owned」默认，
-    # 再按 finalize_param_borrows（只读堆形参）与 borrow.cpp（借用槽）置 0；
-    # unknown 槽沿用 lowering 记账的 store 标记（stage0 同口径）。必须在 borrow 遍
-    # 之后采集（owner=false 的覆盖来自那一遍）。asm 侧按 f.idx 取用，内联追加的
-    # 槽超出池长时回退文本启发式（见 asm_o2.o2_frame_owned_overrides）。
-    while len(OWNED_FLAT) > 0:
-        OWNED_FLAT.pop()
-    while len(OWNED_OFF) > 0:
-        OWNED_OFF.pop()
-    i = 0
-    while i < len(m.funcs):
-        OWNED_OFF.append(len(OWNED_FLAT))
-        of: IrFn = m.funcs[i]
-        s = 0
-        while s < len(of.slot_ty):
-            own: int = 0
-            if is_heap(of.slot_ty[s]) == 1:
-                own = 1
-            if s < len(of.slot_owned) and of.slot_owned[s] == 1:
-                own = 1
-            k = 0
-            while k < len(of.borrow_slots):
-                if of.borrow_slots[k] == s:
-                    own = 0
-                k += 1
-            k = 0
-            while k < len(of.params):
-                if of.params[k] == s and param_slot_stored(of, s) == 0:
-                    own = 0
-                k += 1
-            k = 0
-            while k < len(of.owned_false):
-                if of.owned_false[k] == s:
-                    own = 0
-                k += 1
-            OWNED_FLAT.append(own)
-            s += 1
-        i += 1
-    OWNED_OFF.append(len(OWNED_FLAT))
+    # R63 M4 RA：采集每函数基础槽的 slot_owned 静态标记（见 lower_ir.lower_owned_pool_fill）。
+    lower_owned_pool_fill(m)
     return dump_ir(m)
 
 def lower_source_text(src: str, srcpath: str) -> str:

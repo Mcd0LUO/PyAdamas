@@ -1059,3 +1059,36 @@ def o2_frame_owned_overrides(f: Func) -> list[int]:
         out.append(ov[i])
         i += 1
     return out
+
+def o2_int_inplace_div(st: EmitState, d: str, sa: str, sb: str, bop: int) -> int:
+    # R63 M4 RA：目标位置就是左操作数寄存器时，正 2 的幂除数/取模就地算
+    # （stage0 backend/ops.cpp gen_bin 的 opt_>=2 && INT_INPLACE_DIV 段）：
+    # `n = n // 2` 从 mov/sar/mov 三条变一条 sarq。只接 >1 的正 2 的幂；
+    # 上限与 DIVPOW2WIDE 同口径（2^31）。返回 1 = 已发射。
+    if ASM_OPT2[0] != 1 or len(d) == 0 or d[0] != "%" or sa != d:
+        return 0
+    sv: list[int] = imm_parse(sb)
+    if sv[0] != 1:
+        return 0
+    cdiv: int = sv[1]
+    if cdiv <= 1 or cdiv > 2147483648 or (cdiv & (cdiv - 1)) != 0:
+        return 0
+    if bop == BIN_MOD:
+        emit_imm_i(st, "andq", cdiv - 1, d)
+    else:
+        emit_imm_i(st, "sarq", pow2_log2_i(cdiv), d)
+    return 1
+
+def o2_commutative_swap(st: EmitState, d: str, sa: str, sb: str, bop: int,
+                        mn: str) -> int:
+    # R63 M4 RA：右操作数已经在 %rax（紧邻 CallDirect 返回值经 alias 传进来）时，
+    # 交换律 Bin 把两个操作数换过来就地算（stage0 backend/ops.cpp gen_bin 同段）：
+    # `mov 槽,%rax; imul %rax,%rax`（语义错）→ `imul 槽,%rax`，且省一条 mov。
+    if ASM_OPT2[0] != 1 or sb != "%rax" or sa == "%rax":
+        return 0
+    if (bop != BIN_ADD and bop != BIN_MUL and bop != BIN_BITAND and
+            bop != BIN_BITOR and bop != BIN_BITXOR):
+        return 0
+    emit2(st, mn, sa, "%rax")
+    move_to(st, d, "%rax")
+    return 1
