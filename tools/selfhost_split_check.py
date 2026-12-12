@@ -147,7 +147,7 @@ POST_SPLIT_EDITS = {
                "R59 B07 fix: 协程形参与 async 方法形参允许 RC 堆类型（类实例/容器：创建包装"
                "入口 retain 写帧槽、resume 出口 release_slots 释放，stage0 compile_suspendable_"
                "function 同口径；此前只收标量域把 async 方法的 Worker 形参 fail-closed）",
-               "3f4b693fb8b1a680"),
+               "4bee69f757b1448b"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
