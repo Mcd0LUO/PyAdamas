@@ -269,7 +269,10 @@ POST_SPLIT_EDITS = {
                "字段预扫 + typed literal 容器构造）+ 行限重切片（lower_stmt→lower_stmt_a、"
                "lower_ir→lower_decl、lower_op→lower_op_eq、lower_mod→lower_mod_a；"
                "typed_container_want/own_ret_ty 落 lower_infer2）",
-               "4cb4ba82125cc2bf"),
+               "R63 M4 RA: OWNED_FLAT/OWNED_OFF/lower_owned_flags（每函数基础槽的"
+               "stage0 slot_owned 静态标记进程内交接）+ lower_borrow 记录借用槽，"
+               "供 asm 的 -O2 帧记录 owned 清单重建",
+               "373b9cbdd6274c20"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -395,7 +398,10 @@ POST_SPLIT_EDITS = {
              "R62 T-COV B18: pa_any_to_f64/pa_any_to_i64 进 GENERIC_RTS（unknown 域"
              "数值解盒普通 ABI：%rdi 实参、%xmm0/%rax 返回）+ 帧记录 unknown 借用槽"
              "判据（release 序列认 pa_rc_dec_unknown；无入口释放的 unknown 槽进 scan" "清单 orq $2）",
-             "a748cff0d0c140b6"),
+             "R63 M4 RA: 帧记录 owned 清单按 lower 的 slot_owned 池重建"
+             "（asm_o2.o2_frame_owned_overrides + asm_analysis 基础槽覆盖）；"
+             "int 2 的幂除数/取模在目标寄存器时就地算（asm_emit_alu，-O2 门控）",
+             "8295ed8ad194974f"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环
