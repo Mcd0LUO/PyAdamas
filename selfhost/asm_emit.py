@@ -373,7 +373,9 @@ GENERIC_RTS += [
 ]
 
 GENERIC_RTS += ["pa_zip2_list", "pa_zip_star", "pa_minmax_by_keys",
-                "pa_int_from_bytes", "pa_float_fromhex", "pa_bytes_fromhex"]
+                "pa_int_from_bytes", "pa_float_fromhex", "pa_bytes_fromhex",
+                # R60 B13：enumerate 物化（list[tuple[int,E]]，普通 ABI）。
+                "pa_enumerate_list", "pa_enumerate_list_start"]
 
 # R59 T-COV cov-unk：unknown 域的运行时入口（stage0 RtFn::AnyLen/ListIndex/
 # ListContains 普通 ABI：整型/指针实参按序进 %rdi..，返回值 %rax）。

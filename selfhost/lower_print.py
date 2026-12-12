@@ -304,7 +304,12 @@ def gen_print_seq(m: IrMod, f: IrFn, v: int, aty: str, is_tuple: int) -> None:
             if print_elem_ok(ety1) == 0:
                 unsup("print sequence element " + ety1)
             ev1: int = e_index_get(m, f, v, e_const_int(m, f, j1), ety1)
-            gen_print_elem(m, f, ev1, ety1)
+            if ety1 == "unknown":
+                # stage0 异构定长 tuple 的展开走 print_value（不是容器元素的
+                # print_elem）：unknown → pa_print_any（原样输出，不带 repr 引号）。
+                e_call_rt_void(m, f, "pa_print_any", [ev1])
+            else:
+                gen_print_elem(m, f, ev1, ety1)
             j1 += 1
         if len(ets) == 1:
             e_call_rt_void(m, f, "pa_print_str",

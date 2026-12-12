@@ -273,6 +273,28 @@ def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
                 jw += 1
         elif k == "FOR":
             tgf: Node = grp(st, "target:")[0]
+            itf0: Node = grp(st, "iter:")[0]
+            # R60 B13：模块级 for i, v in enumerate/zip(...) 的元组目标：
+            # 逐元素定型（stage0 hoist_globals 的 tuple 目标口径）。
+            if tgf.kind == "SEQ" and tgf.head == "Tuple" and len(tgf.kids) == 2:
+                ptyf: list[str] = for_pair_target_tys(m, env, itf0,
+                                                      expr_type(m, env, itf0))
+                if len(ptyf) != 2:
+                    unsup("for tuple target type")
+                pjf: int = 0
+                while pjf < 2:
+                    ckf: Node = tgf.kids[pjf]
+                    if ckf.kind != "LEAF" or ckf.head[0:5] != "Name(":
+                        unsup("non-name for target")
+                    nmf2: str = head_args(ckf.head)
+                    gif2: int = gfind(m, nmf2)
+                    if gif2 >= 0 and m.globals_t[gif2] == "":
+                        m.globals_t[gif2] = ptyf[pjf]
+                        env.set(nmf2, ptyf[pjf])
+                    pjf += 1
+                infer_module_globals(m, grp(st, "body:"), env)
+                i += 1
+                continue
             if tgf.kind != "LEAF" or tgf.head[0:5] != "Name(":
                 unsup("non-name for target")
             nmf: str = head_args(tgf.head)
