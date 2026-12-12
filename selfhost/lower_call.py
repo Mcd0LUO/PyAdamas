@@ -947,6 +947,44 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     fi: int = fn_find(m, cnm)
     if fi <= 0:
         unsup("call to unknown function " + cnm)
+    indirect: int = 0
+    if fn_name_count(m, cnm) > 1:
+        # R56 T-COV-2：同名 def 出现在不同作用域/分支（if/else 各一个 def）：
+        # stage0 typecheck 的绑定不是单一已知目标 → 按函数值间接调用
+        # （load 局部槽 + call %v，统一调用约定）。
+        indirect = 1
+    if name_in_list(cnm, f.cell_names) >= 0 or name_in_list(cnm, f.caps) >= 0:
+        # 被捕获的函数值（cell/env 里的闭包）：只能按函数值间接调用。
+        indirect = 1
+    if indirect == 0:
+        i = 0
+        while i < len(f.child_names):
+            if f.child_names[i] == cnm and len(f.child_cap_names[i]) > 0:
+                # 有捕获的嵌套函数：调用点必须传闭包环境（r10），走间接调用。
+                indirect = 1
+            i += 1
+    if indirect == 1:
+        amb: list[Node] = maybe_grp(n, "args:")
+        wamb: list[str] = m.fn_params[fi - 1]
+        if len(amb) != len(wamb):
+            unsup("call argument count mismatch: " + cnm)
+        cale: int = gen_expr(m, f, env, fn0)
+        avamb: list[int] = []
+        atamb: list[str] = []
+        i: int = 0
+        while i < len(amb):
+            atamb.append(expr_type(m, env, amb[i]))
+            avamb.append(gen_expr(m, f, env, amb[i]))
+            i += 1
+        i = 0
+        while i < len(amb):
+            avamb[i] = coerce(m, f, avamb[i], atamb[i], wamb[i])
+            i += 1
+        rtya: str = m.fn_rets[fi - 1]
+        resa: int = pymod_call_value(m, f, cale, avamb, rtya)
+        if is_heap(rtya):
+            rc_temp_push(m, f, resa)
+        return resa
     args: list[Node] = maybe_grp(n, "args:")
     want: list[str] = m.fn_params[fi - 1]
     if len(args) != len(want):
@@ -1012,6 +1050,15 @@ def hoist_add_target(tg: Node, out: list[str]) -> None:
     out.append(nm)
 
 
+def hoist_add_name(nm: str, out: list[str]) -> None:
+    i: int = 0
+    while i < len(out):
+        if out[i] == nm:
+            return
+        i += 1
+    out.append(nm)
+
+
 def hoist_collect(stmts: list[Node], out: list[str]) -> None:
     i: int = 0
     while i < len(stmts):
@@ -1051,7 +1098,9 @@ def hoist_collect(stmts: list[Node], out: list[str]) -> None:
             if len(og2) > 0:
                 hoist_collect(og2, out)
         elif k == "FUNCDEF":
-            unsup("nested function definition")
+            # R56 T-COV-2：嵌套 def 在**外层**函数里是一个局部名绑定（func 类型
+            # 槽）；它的函数体属于被嵌套函数自己，不在外层 hoist。
+            hoist_add_name(head_args(st.head), out)
         elif k == "TRY":
             hoist_collect(grp(st, "body:"), out)
             j = 0

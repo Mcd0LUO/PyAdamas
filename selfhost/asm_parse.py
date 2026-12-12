@@ -438,6 +438,9 @@ def parse_inst(raw: str, typ: str, line: int) -> Inst:
         uses.append(parse_vreg(toks[2]))
     elif op == "func.addr":
         tgt = int(toks[1][1:])
+    elif op == "func.code":
+        # R56：'%d = func.code fK'（堆闭包的裸代码地址；stage0 IrOp::FuncCode）。
+        tgt = int(toks[1][1:])
     elif op == "load.slot":
         sidx = int(toks[1][1:])
     elif op == "setjmp":

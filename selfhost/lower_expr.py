@@ -1070,6 +1070,17 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 return e_const_bool(m, f, 1)
             if nm == "False":
                 return e_const_bool(m, f, 0)
+            # R56 T-COV-2：嵌套 def 的函数体内对自身名字的引用 = func.addr
+            # （stage0 lower_expr 的 st_->self_def 分支；不走局部槽/全局）。
+            if nm == f.self_name:
+                return e_func_addr(m, f, f.self_idx, f.self_fty)
+            # R56 T-COV-2：被子孙捕获的局部名读 cell；从外层捕获的名字读 env。
+            ci_cell: int = name_in_list(nm, f.cell_names)
+            if ci_cell >= 0:
+                return cell_read(m, f, ci_cell)
+            ci_env: int = name_in_list(nm, f.caps)
+            if ci_env >= 0:
+                return env_read(m, f, ci_env)
             s: int = fn_slot_find(f, nm)
             if s >= 0:
                 return e_load_slot(m, f, s, f.slot_ty[s])

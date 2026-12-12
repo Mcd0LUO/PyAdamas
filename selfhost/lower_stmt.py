@@ -162,7 +162,9 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
         if len(og2) > 0:
             infer_stmts(m, env, og2)
     elif k == "FUNCDEF":
-        unsup("nested function definition")
+        # R56 T-COV-2：嵌套 def 的局部类型 = func(形参) -> 返回；槽在 hoist 里
+        # 已登记，这里补环境类型（stage0 typecheck 的 FuncInfo 全域）。
+        env.set(head_args(st.head), ty_func(arg_pos_types(st), ret_ty(st)))
     elif k == "TRY":
         infer_stmts(m, env, grp(st, "body:"))
         gi: int = 0
@@ -303,6 +305,15 @@ def gen_assign_to(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> No
     if tg.kind != "LEAF" or tg.head[0:5] != "Name(":
         unsup("assignment target")
     nm: str = head_args(tg.head)
+    # R56 T-COV-2：cell 写（被捕获局部）/ env 写（嵌套函数的自由变量写）。
+    ci_cell: int = name_in_list(nm, f.cell_names)
+    if ci_cell >= 0:
+        cell_write(m, f, ci_cell, v, vty)
+        return
+    ci_env: int = name_in_list(nm, f.caps)
+    if ci_env >= 0:
+        env_write(m, f, ci_env, v, vty)
+        return
     s: int = fn_slot_find(f, nm)
     if s >= 0:
         ty2: str = f.slot_ty[s]

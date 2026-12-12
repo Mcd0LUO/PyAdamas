@@ -347,3 +347,54 @@ def global_tag_sym(m: Module, gi: int) -> str:
     return global_sym(m, gi) + "$t"
 
 
+
+# R56 T-COV-2：func.code → 堆闭包函数的 env 槽推断（从 asm_analysis 移入，保持
+# 每段 <=1200 行；调用点在 asm.py main / pa_compiler canonical 路径）。
+def mark_env_funcs(m: Module) -> None:
+    # R56 T-COV-2：func.code fK 的目标函数 = 堆闭包函数，入口必须把 %r10（闭包
+    # 环境）写入最后一个槽（stage0 backend/block.cpp 464；IR dump 不带 env_slot）。
+    i: int = 0
+    while i < len(m.funcs):
+        f: Func = m.funcs[i]
+        bi: int = 0
+        while bi < len(f.blocks):
+            ii: int = 0
+            while ii < len(f.blocks[bi].insts):
+                ins: Inst = f.blocks[bi].insts[ii]
+                if ins.op == "func.code":
+                    t: int = ins.tgt
+                    if t < 0 or t >= len(m.funcs):
+                        fail("func.code target out of range: f" + str(t))
+                    tf: Func = m.funcs[t]
+                    # env 槽不一定是最后一个槽：stage0 compile_function_body 先分配
+                    # scope vars + env，函数体降级期间还可能 new_temp_slot 追加槽
+                    # （如 453 的 g：s3=unknown env、s4=int 在体里才建）。IR dump
+                    # 不带 env_slot，用「unknown 类型 + 从不 store.slot」唯一候选推断
+                    # （env 槽是借用，函数体只 load.slot / 取字段）。
+                    cand: int = -1
+                    ncand: int = 0
+                    si: int = 0
+                    while si < tf.n_named:
+                        if tf.slot_ty[si] == "unknown":
+                            stored: int = 0
+                            bj: int = 0
+                            while bj < len(tf.blocks):
+                                ij: int = 0
+                                while ij < len(tf.blocks[bj].insts):
+                                    if (tf.blocks[bj].insts[ij].op == "store.slot" and
+                                            tf.blocks[bj].insts[ij].sidx == si):
+                                        stored = 1
+                                    ij += 1
+                                bj += 1
+                            if stored == 0:
+                                cand = si
+                                ncand += 1
+                        si += 1
+                    if ncand != 1:
+                        fail("func.code target env slot ambiguous: f" + str(t) +
+                             " ncand=" + str(ncand))
+                    tf.has_env = 1
+                    tf.env_slot = cand
+                ii += 1
+            bi += 1
+        i += 1

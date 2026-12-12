@@ -14,20 +14,53 @@ def fn_find(m: IrMod, name: str) -> int:
     return -1
 
 
-def precompute_funcs(m: IrMod, body: list[Node]) -> None:
-    fn_count: int = 1  # f0 = __pa_main
+def fn_name_count(m: IrMod, name: str) -> int:
+    # 同名 def 的个数（不同作用域/分支允许重名；>1 时绑定不是单一已知目标）。
+    n: int = 0
     i: int = 0
-    while i < len(body):
-        st: Node = body[i]
-        if st.kind == "CLASSDEF":
+    while i < len(m.fn_names):
+        if m.fn_names[i] == name:
+            n += 1
+        i += 1
+    return n
+
+
+def fn_find_at(m: IrMod, name: str, idx: int) -> int:
+    # R56 T-COV-2：按「名字 + 预期函数下标」找函数表项。嵌套 def 允许不同作用域
+    # 重名（pick_2/pick_3），编译顺序（= m.funcs 当前长度）唯一确定是哪一项。
+    i: int = 0
+    while i < len(m.fn_names):
+        if m.fn_names[i] == name and m.fn_expected[i] == idx:
+            return i + 1
+        i += 1
+    return -1
+
+
+def precompute_funcs(m: IrMod, body: list[Node]) -> None:
+    # R56 T-COV-2：函数下标按 stage0 lower 的**编译顺序**分配（def 语句出现序 +
+    # 函数体 DFS 先序）。嵌套 def 也要登记（stage0 在函数体降级到该语句时
+    # 编译并 append mod_.funcs），否则 f2 起的下标全部错位。
+    m.fn_scan_count = 1  # f0 = __pa_main
+    precompute_stmts(m, body, 1)
+
+
+def precompute_stmts(m: IrMod, stmts: list[Node], top: int) -> None:
+    i: int = 0
+    while i < len(stmts):
+        st: Node = stmts[i]
+        k: str = st.kind
+        if k == "CLASSDEF":
+            if top == 0:
+                unsup("class definition inside function")
             ci: int = cls_find(head_args(st.head))
             if ci < 0:
                 unsup("class not prescanned: " + head_args(st.head))
             # R55 cover2：平自定义异常类不生成方法/ctor 包装（stage0 早退分支），
             # 函数下标不占位；普通类 = 自有方法 + ctor 包装（继承方法不重编）。
+            # R56 T-COV-2：类方法整块占下标；方法体里的嵌套 def 未建模。
             if CLASSES[ci].is_exc == 0:
-                fn_count += len(CLASSES[ci].methods) + 1
-        elif st.kind == "FUNCDEF":
+                m.fn_scan_count += len(CLASSES[ci].methods) + 1
+        elif k == "FUNCDEF":
             nm: str = head_args(st.head)
             names: list[str] = arg_pos_params(st)
             ptypes: list[str] = arg_pos_types(st)
@@ -37,8 +70,40 @@ def precompute_funcs(m: IrMod, body: list[Node]) -> None:
             m.fn_names.append(nm)
             m.fn_params.append(ptypes)
             m.fn_rets.append(ret_ty(st))
-            m.fn_expected.append(fn_count)
-            fn_count += 1
+            m.fn_expected.append(m.fn_scan_count)
+            m.fn_scan_count += 1
+            # 嵌套 def：先序递归（stage0 在函数体里降级到 def 时编译它）。
+            precompute_stmts(m, grp(st, "body:"), 0)
+        elif k == "IF":
+            j: int = 0
+            while j < len(st.groups):
+                if st.groups[j].label == "body:" or st.groups[j].label == "orelse:":
+                    precompute_stmts(m, st.groups[j].kids, top)
+                j += 1
+        elif k == "WHILE":
+            precompute_stmts(m, grp(st, "body:"), top)
+            og: list[Node] = maybe_grp(st, "orelse:")
+            if len(og) > 0:
+                precompute_stmts(m, og, top)
+        elif k == "FOR":
+            precompute_stmts(m, grp(st, "body:"), top)
+            og2: list[Node] = maybe_grp(st, "orelse:")
+            if len(og2) > 0:
+                precompute_stmts(m, og2, top)
+        elif k == "TRY":
+            precompute_stmts(m, grp(st, "body:"), top)
+            j = 0
+            while j < len(st.groups):
+                lab: str = st.groups[j].label
+                if lab[0:7] == "except " or lab == "finally:":
+                    precompute_stmts(m, st.groups[j].kids, top)
+                j += 1
+            precompute_stmts(m, st.elsebody, top)
+        elif k == "WITH":
+            j = 0
+            while j < len(st.groups):
+                precompute_stmts(m, st.groups[j].kids, top)
+                j += 1
         i += 1
 
 

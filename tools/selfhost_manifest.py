@@ -42,7 +42,9 @@ GROUPS = collections.OrderedDict([
               # R50 with1：With 语句降级（__enter__/__exit__ 正常 + setjmp 异常路径；
               # 早退清理）。放在 lower_stmt2 之后、lower_mod 之前。
               "lower_with.py",
-              "lower_mod.py", "lower_mod2.py"]),
+              "lower_mod.py", "lower_mod2.py",
+              # R56 T-COV-2：嵌套函数/闭包子集（新增段；顺序契约见文件头）。
+              "lower_closure.py"]),
     # R45 irframe：结构化 IR 框架（IR 文本 <-> Module/Func/Block/Inst 对象模型 +
     # pass 注册/遍历/CFG/use-def/字符串池）。opt_fold 迁移到该框架之上；默认路径
     # （不加 --opt）零调用。顺序 = lower -> ir -> opt -> pc。

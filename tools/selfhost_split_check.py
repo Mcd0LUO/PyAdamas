@@ -51,7 +51,7 @@ GROUPS = [
     ("lower", "72e5bb81", "lower.py",
      ["lower_base.py", "lower_expr.py", "lower_stmt.py"],
      [
-      "lower_base.py", "lower_ir.py", "lower_decl.py", "lower_import.py", "lower_native.py", "lower_pymod.py", "lower_pymodcls.py", "lower_expr.py", "lower_expr2.py", "lower_op.py", "lower_print.py", "lower_op_method.py", "lower_call.py", "lower_call2.py", "lower_fill.py", "lower_stmt.py", "lower_raise.py", "lower_stmt2.py", "lower_for_cls.py", "lower_with.py", "lower_mod.py", "lower_mod2.py"]),
+      "lower_base.py", "lower_ir.py", "lower_decl.py", "lower_import.py", "lower_native.py", "lower_pymod.py", "lower_pymodcls.py", "lower_expr.py", "lower_expr2.py", "lower_op.py", "lower_print.py", "lower_op_method.py", "lower_call.py", "lower_call2.py", "lower_fill.py", "lower_stmt.py", "lower_raise.py", "lower_stmt2.py", "lower_for_cls.py", "lower_with.py", "lower_mod.py", "lower_mod2.py", "lower_closure.py"]),
     ("pa_compiler", "72e5bb81", "pa_compiler.py", None,
      ["pc_base.py", "pc_native.py", "pa_compiler.py"]),
 ]
@@ -70,7 +70,8 @@ POST_SPLIT_EDITS = {
                      "R50 inline: --opt=inline 门控（docs/arch/103-r50-inline.md）",
                      "cee1a806cc649b75；R55 cover2: asm 类元数据自有字段口径（CLASSES.own_fields）；"
                      "R56 optpipe: --opt=ifconv|pipe、--opt-level=1|2、--opt-report|--opt-strict "
-                     "（docs/arch/123-r56-optpipe.md）",
+                     "（docs/arch/123-r56-optpipe.md）；"
+                     "R56 T-COV-2: canonical 路径在 analyze_func 前调 mark_env_funcs（堆闭包 env 槽）",
                      "f35ef9619c5e48a5"),
     # R45 gateway：lower 组新增 lower_native.py 段（native 模块成员表 + import/
     # from-import 降级），并接入 lower_mod/lower_expr/lower_call。
@@ -101,7 +102,12 @@ POST_SPLIT_EDITS = {
                "R56 covmod: 序列重复/拼接、dict |、range 值域、str/bytes/list 增量赋值、"
                "dict.get(k,default)、list[unknown] 洞细化、while copy-range 惯用法（pa_list_copy_range）；"
                "R56 covunk: 裸 list 注解洞填充/list[unknown] 迭代/B17 数值内建（sum f64/round/big pow_mod）"
-               "+ devirt 窄子集；lower_call 尾段切出 lower_call2.py（<=1200 行硬限）",
+               "+ devirt 窄子集；lower_call 尾段切出 lower_call2.py（<=1200 行硬限）；"
+               "R56 T-COV-2: 新增 lower_closure.py 段（嵌套函数 + 堆闭包子集：函数下标按 stage0"
+               "编译顺序 DFS 预计算、嵌套 def 局部 func 槽绑定、函数体内自引用 func.addr、"
+               "同名 def 跨作用域/分支的间接调用口径；cell 创建/读写、env 槽、func.code + "
+               "pa_closure_new 闭包构造、捕获名字典序 env 顺序；Node 对象不比较，嵌套 def 捕获"
+               "表按语句序游标对应——pa 子集不允许类实例比较，自举编译自身必须避开）",
                "d2e79c0dfb3732ff"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
@@ -129,7 +135,10 @@ POST_SPLIT_EDITS = {
             "（pa_any_to_f64/pa_any_from_f64）/pa_exc_register rt 注册；"
             "R56 covmod: pa_str_repeat/pa_bytes_repeat/pa_bytes_concat/pa_list_repeat/pa_list_extend/"
             "pa_list_inplace_repeat/pa_dict_copy/pa_dict_update/pa_dict_get_or/pa_range_* 等 rt 注册；"
-            "R56 covunk: pa_list_sum_f64/pa_round_i64/pa_big_round/pa_big_pow_mod 等 rt 注册",
+            "R56 covunk: pa_list_sum_f64/pa_round_i64/pa_big_round/pa_big_pow_mod 等 rt 注册；"
+            "R56 T-COV-2: func.code 解析/发射（恒取 shim，stage0 closure_needs_shim）、"
+            "堆闭包函数 env 槽推断（mark_env_funcs 移入 asm_sort.py）与入口 %r10 落槽、"
+            "pa_closure_new 普通 ABI 注册",
             "933b9675bee147e6"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与

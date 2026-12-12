@@ -490,6 +490,10 @@ def target_want_ty(m: IrMod, env: Env, f: IrFn, tg: Node) -> str:
     # 赋值/标注目标的静态类型（空 list 字面量的期望类型来源）。
     if tg.kind == "LEAF" and tg.head[0:5] == "Name(":
         nm: str = head_args(tg.head)
+        # R56：cell 名的存储槽类型是 list[T]，赋值目标类型仍是原类型 T。
+        ci_cap: int = name_in_list(nm, f.cell_names)
+        if ci_cap >= 0:
+            return f.cell_tys[ci_cap]
         s: int = fn_slot_find(f, nm)
         if s >= 0:
             return f.slot_ty[s]
@@ -760,28 +764,49 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
 
 
 def gen_funcdef(m: IrMod, f: IrFn, n: Node) -> None:
-    if f.idx != 0:
-        unsup("nested function definition")
     nm: str = head_args(n.head)
     fi: int = fn_find(m, nm)
+    if f.idx != 0:
+        # 嵌套 def 允许跨作用域重名：用「名字 + 当前编译下标」唯一确定表项。
+        fi = fn_find_at(m, nm, len(m.funcs))
     if fi <= 0:
         unsup("function not precomputed: " + nm)
     fidx: int = m.fn_expected[fi - 1]
     if len(m.funcs) != fidx:
         unsup("function index order mismatch: " + nm)
-    compile_fn(m, n, fi)
     fty: str = ty_func(m.fn_params[fi - 1], m.fn_rets[fi - 1])
-    fv: int = e_func_addr(m, f, fidx, fty)
-    gi: int = gfind(m, nm)
-    if gi < 0:
-        unsup("function global not found: " + nm)
-    store_global(m, f, gi, fv)
+    if f.idx == 0:
+        # 模块级 def：绑定到同名全局（stage0 lower_funcdef 的无捕获分支：
+        # func.addr 静态闭包 + store_global 的 RC 口径）。
+        compile_fn(m, n, fi, 0, [], [])
+        fv: int = e_func_addr(m, f, fidx, fty)
+        gi: int = gfind(m, nm)
+        if gi < 0:
+            unsup("function global not found: " + nm)
+        store_global(m, f, gi, fv)
+        return
+    # 嵌套 def：函数编译 + 局部槽绑定（R56 段 lower_closure.py）。
+    emit_nested_bind(m, f, n, fidx, fty)
 
 
-def compile_fn(m: IrMod, n: Node, fi: int) -> None:
+def compile_fn(m: IrMod, n: Node, fi: int, nested: int, caps: list[str], captys: list[str]) -> None:
     nm: str = m.fn_names[fi - 1]
     fidx: int = m.fn_expected[fi - 1]
     f: IrFn = IrFn(fidx, nm + "_" + str(fidx), m.fn_rets[fi - 1])
+    if nested == 1:
+        # 嵌套 def 的自引用：stage0 st_->self_def 口径（func.addr 本函数下标）。
+        f.self_name = nm
+        f.self_idx = fidx
+        f.self_fty = ty_func(m.fn_params[fi - 1], m.fn_rets[fi - 1])
+    # R56 T-COV-2：本函数从外层捕获的名字（env）；env 槽最后分配、类型 unknown。
+    f.caps = caps
+    f.cap_tys = captys
+    if len(f.caps) > 0:
+        # 有捕获的自递归闭包（stage0 把 self 放进 env[0]）未建模：fail-closed。
+        refs0: list[str] = []
+        cap_stmt_names_list(grp(n, "body:"), refs0)
+        if name_in_list(nm, refs0) >= 0:
+            unsup("self-recursive closure with captures")
     m.funcs.append(f)
     fn_new_block(f, "entry")
     fn_switch(f, 0)
@@ -789,6 +814,7 @@ def compile_fn(m: IrMod, n: Node, fi: int) -> None:
     # R56 covunk：形参类型取预计算表（裸 list 洞已按调用点证据填充）；
     # 不能重解码注解，否则函数体仍按未填充的 list[unknown] 降级。
     pt: list[str] = m.fn_params[fi - 1]
+    f.pnames = pn
     env: Env = Env()
     i: int = 0
     while i < len(pn):
@@ -797,6 +823,11 @@ def compile_fn(m: IrMod, n: Node, fi: int) -> None:
         f.params.append(s)
         f.param_ty.append(pt[i])
         env.set(pn[i], pt[i])
+        i += 1
+    # 捕获名字按原类型进环境（读取点按 env 索引解码）。
+    i = 0
+    while i < len(f.caps):
+        env.set(f.caps[i], f.cap_tys[i])
         i += 1
     body: list[Node] = grp(n, "body:")
     hn: list[str] = []
@@ -818,41 +849,23 @@ def compile_fn(m: IrMod, n: Node, fi: int) -> None:
             ig += 1
         hn = hn2
     infer_stmts(m, env, body)
-    allnames: list[str] = []
-    i = 0
-    while i < len(pn):
-        allnames.append(pn[i])
-        i += 1
-    i = 0
-    while i < len(hn):
-        j: int = 0
-        found: int = 0
-        while j < len(allnames):
-            if allnames[j] == hn[i]:
-                found = 1
-            j += 1
-        if found == 0:
-            allnames.append(hn[i])
-        i += 1
-    order: list[str] = um_order(allnames)
+    # R56 T-COV-2：捕获分析（子函数 env + 本函数 cell 集合，字典序；lower_closure）。
+    compute_child_caps(m, env, names_all_of(pn, hn), body, f)
+    prealloc_param_cells(f, pn)
+    order: list[str] = um_order(all_names(pn, hn))
     i = 0
     while i < len(order):
         nm2: str = order[i]
-        is_param: int = 0
-        j = 0
-        while j < len(pn):
-            if pn[j] == nm2:
-                is_param = 1
-            j += 1
-        if is_param == 0:
-            ty: str = env.get(nm2)
-            s2: int = fn_slot_new(f, ty)
-            f.slot_names[s2] = nm2
+        if name_in_list(nm2, pn) < 0:
+            alloc_local_slot(env, f, nm2)
         i += 1
+    alloc_env_slot(f)
     f.fn_mark = fn_alloc(f)  # fn_mark（不产生临时值时只剩 vreg 空洞 %0）
     # 堆形参入口 retain/release 的最终形态由「函数体是否写过」决定。
     f.param_stored = param_stored_list(pn, pt, body)
     emit_param_prolog(m, f)
+    # R56：cell 创建（stage0 create_cells，位置在形参序言之后、函数体之前）。
+    emit_cells(m, f)
     gen_stmts(m, f, env, body)
     if not fn_term(f):
         if f.rc_pushes > 0 and f.fn_mark >= 0:
@@ -890,6 +903,7 @@ def compile_method(m: IrMod, ci: Cls, j: int, fi: int) -> None:
         # 协议方法体 `return self` ⇒ 返回类自身；IR 的函数返回类型要一致。
         mret = cls_method_ret_inferred(ci, j)
     f: IrFn = IrFn(fi, label, mret)
+    f.is_method = 1
     m.funcs.append(f)
     fn_new_block(f, "entry")
     fn_switch(f, 0)
