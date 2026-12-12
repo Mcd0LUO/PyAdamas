@@ -895,7 +895,7 @@ def emit_module(m: Module) -> list[str]:
     emit(st, "\tmovq %rbp, %rdx")
     emit(st, "\tcall pa_gc_init")
     emit(st, "\tcall pa_rc_stats_init")
-    if len(m.cls_names) == 0 and module_has_unknown_vreg(m) == 0 and module_has_big(m) == 0:
+    if module_has_unknown_vreg(m) == 0 and module_has_big(m) == 0:
         # stage0：big 模块令 needs_dynamic_big=true → needs_unknown_index=true，
         # 入口不发 pa_disable_unknown_index（未知域探针要查存活堆索引）。
         emit(st, "\tcall pa_disable_unknown_index")

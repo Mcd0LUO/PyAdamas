@@ -942,7 +942,15 @@ EXC_TYPE_NAMES: list[str] = ["Exception", "ValueError", "TypeError", "KeyError",
                              "AssertionError", "OverflowError", "LookupError",
                              "ArithmeticError", "NotImplementedError", "OSError",
                              "FileNotFoundError", "UnicodeError", "SystemExit",
-                             "KeyboardInterrupt"]
+                             "KeyboardInterrupt", "BaseException", "MemoryError",
+                             "RecursionError", "SyntaxError", "ImportError",
+                             "ModuleNotFoundError", "EnvironmentError",
+                             "ConnectionError", "EOFError", "UnicodeDecodeError",
+                             "UnicodeEncodeError", "TimeoutError",
+                             "FileExistsError", "PermissionError",
+                             "IsADirectoryError", "NotADirectoryError",
+                             "StopAsyncIteration", "GeneratorExit",
+                             "CancelledError"]
 
 
 def is_exc_ty(t: str) -> int:
@@ -1163,38 +1171,3 @@ def emit_inc(st: EmitState, f: Func, v: int) -> None:
     emit(st, ".Lincdone_" + str(done) + ":")
 
 
-def emit_dec(st: EmitState, f: Func, v: int) -> None:
-    decle1: int = st.lc[0]
-    st.lc[0] += 1
-    slow: int = st.lc[0]
-    st.lc[0] += 1
-    done: int = st.lc[0]
-    st.lc[0] += 1
-    check: int = is_str_ty(f, v)
-    emit2(st, "movq", src_mop(f, st, v), "%rdi")
-    emit1(st, "testq", "%rdi, %rdi")
-    emit1(st, "je", ".Ldecslow_" + str(slow))
-    emit2(st, "cmpl", "$0", "pa_gc_phase_fast(%rip)")
-    emit1(st, "jne", ".Ldecslow_" + str(slow))
-    emit2(st, "movl", "-16(%rdi)", "%eax")
-    if check == 1:
-        emit2(st, "cmpl", "$0x80000000", "%eax")
-        emit1(st, "je", ".Ldecdone_" + str(done))
-        emit2(st, "cmpl", "$1", "%eax")
-        emit1(st, "jle", ".Ldecslow_" + str(slow))
-        emit2(st, "subl", "$1", "%eax")
-        emit2(st, "movl", "%eax", "-16(%rdi)")
-        emit1(st, "jmp", ".Ldecdone_" + str(done))
-    else:
-        emit2(st, "subl", "$1", "%eax")
-        emit1(st, "jle", ".Ldecle1_" + str(decle1))
-        emit2(st, "movl", "%eax", "-16(%rdi)")
-        emit1(st, "jmp", ".Ldecdone_" + str(done))
-        emit(st, ".Ldecle1_" + str(decle1) + ":")
-        emit(st, "jo .Ldecdone_" + str(done))
-    emit(st, ".Ldecslow_" + str(slow) + ":")
-    emit1(st, "call", "pa_rc_dec_slow")
-    emit(st, ".Ldecdone_" + str(done) + ":")
-
-
-# ── R57 T-COV async：生成器/协程元数据装配（canonical 侧通道）────────────

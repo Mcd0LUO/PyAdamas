@@ -4,6 +4,17 @@
 # 顺序契约：lower_ir.py → lower_decl.py → lower_import.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+def arg_pos_types(n: Node) -> list[str]:
+    # R57 T-COV covinf：缺注解记 ""（推断期回填；旧路径收到 "" 时由调用方
+    # fail-closed）。已注解形态照旧 ann_ty（未建模形态抛错）。
+    tys: list[str] = []
+    i: int = 0
+    while i < len(n.args_info):
+        a: ArgRec = n.args_info[i]
+        if a.kind == "posonly" or a.kind == "arg":
+            tys.append(inf_ann_safe(a.ann))
+        i += 1
+    return tys
 # ── 顶层函数表 ──────────────────────────────────────────────────────
 def fn_find(m: IrMod, name: str) -> int:
     i: int = 0
@@ -60,6 +71,10 @@ def precompute_stmts(m: IrMod, stmts: list[Node], top: int) -> None:
             # R56 T-COV-2：类方法整块占下标；方法体里的嵌套 def 未建模。
             if CLASSES[ci].is_exc == 0:
                 m.fn_scan_count += len(CLASSES[ci].methods) + 1
+            elif CLASSES[ci].rich == 1:
+                # R57 R-COV：富异常编方法但无 ctor 包装（stage0 class_lower 的
+                # rich 分支不 compile_ctor_wrapper）。
+                m.fn_scan_count += len(CLASSES[ci].methods)
         elif k == "FUNCDEF":
             nm: str = head_args(st.head)
             names: list[str] = arg_pos_params(st)
@@ -423,6 +438,11 @@ def cls_node_used(n: Node, cname: str) -> int:
     if n.kind == "CALL":
         fk: list[Node] = maybe_grp(n, "func:")
         if len(fk) == 1 and fk[0].kind == "LEAF" and fk[0].head == "Name(" + cname + ")":
+            return 1
+    if n.kind == "BIN" and n.head == "Raise" and len(n.kids) >= 1:
+        # R57 R-COV：裸类名 raise（raise MyError / raise MyError from None）也算
+        # 类被使用（否则平异常类会被「never constructed」fail-closed 误杀）。
+        if n.kids[0].kind == "LEAF" and n.kids[0].head == "Name(" + cname + ")":
             return 1
     i: int = 0
     while i < len(n.groups):

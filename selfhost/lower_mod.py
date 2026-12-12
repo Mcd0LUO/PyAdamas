@@ -7,20 +7,45 @@
 # 老 setjmp 路径（lower_try_core）的可用形状：try 体/各 except 体子树里没有
 # with、没有多位置实参 raise、没有 * 实参 raise。其余（含可挂起函数整体排除，
 # 本子集无生成器）都走零开销表驱动路径。判据逐条对应 src/lower/exc.cpp。
-def zc_bad_list(stmts: list[Node]) -> int:
+def zc_raise_rich(m: IrMod, env: Env, ex: Node) -> int:
+    # R57 R-COV：raise 目标是富异常实例（构造调用或实例值）时 stage0 没有
+    # _Unwind 版 → 该 try 逐条排除出零开销集合（exc.cpp collect_zero_cost_tries）。
+    if ex.kind == "CALL":
+        rf: list[Node] = maybe_grp(ex, "func:")
+        if len(rf) == 1 and rf[0].kind == "LEAF" and rf[0].head[0:5] == "Name(":
+            rci: int = cls_find(head_args(rf[0].head))
+            if rci >= 0 and CLASSES[rci].is_exc == 1 and CLASSES[rci].rich == 1:
+                return 1
+        return 0
+    if ex.kind == "LEAF" and ex.head[0:5] == "Name(":
+        vi: int = env.find(head_args(ex.head))
+        if vi < 0:
+            return 0
+        ty: str = env.tys[vi]
+        rci2: int = cls_find(ty)
+        if rci2 >= 0 and CLASSES[rci2].is_exc == 1 and CLASSES[rci2].rich == 1:
+            return 1
+    return 0
+
+
+def zc_bad_list(m: IrMod, env: Env, stmts: list[Node]) -> int:
     i: int = 0
     while i < len(stmts):
-        if zc_bad_one(stmts[i]) == 1:
+        if zc_bad_one(m, env, stmts[i]) == 1:
             return 1
         i += 1
     return 0
 
-def zc_bad_one(n: Node) -> int:
+def zc_bad_one(m: IrMod, env: Env, n: Node) -> int:
     k: str = n.kind
     if k == "WITH":
         return 1
     if k == "BIN" and n.head == "Raise":
-        if len(n.kids) == 1 and n.kids[0].kind == "CALL":
+        if len(n.kids) >= 1:
+            # R57 R-COV：富异常 raise（含 from 形态）→ 老 setjmp 路径。
+            if zc_raise_rich(m, env, n.kids[0]) == 1:
+                return 1
+        if len(n.kids) >= 1 and n.kids[0].kind == "CALL":
             args: list[Node] = maybe_grp(n.kids[0], "args:")
             if len(args) > 1:
                 return 1
@@ -33,47 +58,47 @@ def zc_bad_one(n: Node) -> int:
                     return 1
                 j += 1
     if k == "TRY":
-        if zc_bad_list(grp(n, "body:")) == 1:
+        if zc_bad_list(m, env, grp(n, "body:")) == 1:
             return 1
         j2: int = 0
         while j2 < len(n.groups):
             lab: str = n.groups[j2].label
             if lab[0:7] == "except " or lab == "finally:":
-                if zc_bad_list(n.groups[j2].kids) == 1:
+                if zc_bad_list(m, env, n.groups[j2].kids) == 1:
                     return 1
             j2 += 1
-        return zc_bad_list(n.elsebody)
+        return zc_bad_list(m, env, n.elsebody)
     if k == "IF":
         j3: int = 0
         while j3 < len(n.groups):
             if n.groups[j3].label != "branch(test):":
-                if zc_bad_list(n.groups[j3].kids) == 1:
+                if zc_bad_list(m, env, n.groups[j3].kids) == 1:
                     return 1
             j3 += 1
         return 0
     if k == "WHILE" or k == "FOR":
-        if zc_bad_list(maybe_grp(n, "body:")) == 1:
+        if zc_bad_list(m, env, maybe_grp(n, "body:")) == 1:
             return 1
-        return zc_bad_list(maybe_grp(n, "orelse:"))
+        return zc_bad_list(m, env, maybe_grp(n, "orelse:"))
     if k == "MATCH":
         j4: int = 0
         while j4 < len(n.groups):
-            if zc_bad_list(n.groups[j4].kids) == 1:
+            if zc_bad_list(m, env, n.groups[j4].kids) == 1:
                 return 1
             j4 += 1
         return 0
     if k == "CLASSDEF":
-        return zc_bad_list(maybe_grp(n, "body:"))
+        return zc_bad_list(m, env, maybe_grp(n, "body:"))
     return 0
 
-def try_is_zero_cost(n: Node) -> int:
-    if zc_bad_list(grp(n, "body:")) == 1:
+def try_is_zero_cost(m: IrMod, env: Env, n: Node) -> int:
+    if zc_bad_list(m, env, grp(n, "body:")) == 1:
         return 0
     i: int = 0
     while i < len(n.groups):
         lab: str = n.groups[i].label
         if lab[0:7] == "except ":
-            if zc_bad_list(n.groups[i].kids) == 1:
+            if zc_bad_list(m, env, n.groups[i].kids) == 1:
                 return 0
         i += 1
     return 1
@@ -81,7 +106,7 @@ def try_is_zero_cost(n: Node) -> int:
 def gen_try(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     # stage0 lower_try 的分派：finally 存在且不走零开销路径时逐句移植的
     # 老路径 finally 未建模（fail-closed）；其余按零开销/老 setjmp 二选一。
-    if try_is_zero_cost(n) == 1:
+    if try_is_zero_cost(m, env, n) == 1:
         gen_try_zc(m, f, env, n)
         return
     if len(maybe_grp(n, "finally:")) > 0:
@@ -162,19 +187,25 @@ def gen_try_legacy(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     hi = 0
     while hi < len(hb_blocks):
         fn_switch(f, hb_blocks[hi])
-        ev: int = e_call_rt(m, f, "pa_exc_accept_value", IR_EXC, [])
+        bty0: str = exc_handler_bind_ty(htypes[hi])
+        ev: int = 0
+        if bty0 != IR_EXC:
+            # R57 R-COV：富异常绑定取真实例（stage0 pa_exc_accept_instance）。
+            ev = e_call_rt(m, f, "pa_exc_accept_instance", bty0, [])
+        else:
+            ev = e_call_rt(m, f, "pa_exc_accept_value", IR_EXC, [])
         shadow: int = -1
         saved_t: str = ""
         has_saved: int = 0
         vi0: int = -1
         if hnames[hi] != "":
-            shadow = fn_slot_new(f, IR_EXC)
-            store_exc_slot(m, f, shadow, ev)
+            shadow = fn_slot_new(f, bty0)
+            store_exc_slot(m, f, shadow, ev, bty0)
             vi0 = env.find(hnames[hi])
             if vi0 >= 0:
                 saved_t = env.tys[vi0]
                 has_saved = 1
-            env.set(hnames[hi], IR_EXC)
+            env.set(hnames[hi], bty0)
             if fn_slot_find(f, hnames[hi]) >= 0:
                 unsup("except binding shadows an existing local: " + hnames[hi])
             f.slot_names[shadow] = hnames[hi]
@@ -303,19 +334,24 @@ def gen_try_zc(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     hi = 0
     while hi < len(hb_blocks):
         fn_switch(f, hb_blocks[hi])
-        ev: int = e_call_rt(m, f, "pa_exc_accept_value", IR_EXC, [])
+        bty0: str = exc_handler_bind_ty(htypes[hi])
+        ev: int = 0
+        if bty0 != IR_EXC:
+            ev = e_call_rt(m, f, "pa_exc_accept_instance", bty0, [])
+        else:
+            ev = e_call_rt(m, f, "pa_exc_accept_value", IR_EXC, [])
         shadow: int = -1
         saved_t: str = ""
         has_saved: int = 0
         vi0: int = -1
         if hnames[hi] != "":
-            shadow = fn_slot_new(f, IR_EXC)
-            store_exc_slot(m, f, shadow, ev)
+            shadow = fn_slot_new(f, bty0)
+            store_exc_slot(m, f, shadow, ev, bty0)
             vi0 = env.find(hnames[hi])
             if vi0 >= 0:
                 saved_t = env.tys[vi0]
                 has_saved = 1
-            env.set(hnames[hi], IR_EXC)
+            env.set(hnames[hi], bty0)
             # 绑定名解析成 shadow 槽（stage0 comp_slots_ 同口径）。已被同名
             # 局部/形参占用时 fail-closed（作用域遮蔽未建模）。
             if fn_slot_find(f, hnames[hi]) >= 0:
@@ -517,6 +553,7 @@ def target_want_ty(m: IrMod, env: Env, f: IrFn, tg: Node) -> str:
         bt2: str = expr_type(m, env, tg.kids[0])
         return container_elem_ty(bt2)
     return ""
+
 
 
 def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
@@ -1041,7 +1078,10 @@ def gen_classdef(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         ns: int = e_const_str(m, f, intern_str(m, ci.name))
         ps: int = e_const_str(m, f, intern_str(m, ci.exc_parent))
         e_call_rt_void(m, f, "pa_exc_register", [ns, ps])
-        return
+        if ci.rich == 0:
+            return
+        # R57 R-COV：富异常继续走普通类布局（方法/vtable/类元数据）；不建 ctor
+        # 包装与类对象单例（stage0 entry 模块且类值未使用时的形态）。
     # R55 cover2：单继承——vtable 先继承基类（基类 classdef 已先降级完），
     # 继承来的 __init__ 直接调用目标 = 声明类的实现。
     if ci.base_cid >= 0:
@@ -1066,6 +1106,9 @@ def gen_classdef(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             ci.init_fidx = fi
             ci.init_slot = ci.method_slots[j]
         j += 1
+    if ci.rich == 1:
+        # 富异常类没有 __pa_new 包装/类对象全局（raise 构造点直接 obj.new）。
+        return
     # 2) ctor 包装（同时把 __new 函数值写进主函数当前帧）。
     compile_ctor(m, f, ci)
     # 3) 类对象注册（stage0 lower_classdef 尾段）。

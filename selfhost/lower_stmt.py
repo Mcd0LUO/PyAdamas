@@ -171,10 +171,34 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
     elif k == "TRY":
         infer_stmts(m, env, grp(st, "body:"))
         gi: int = 0
+        ec: int = 0
         while gi < len(st.groups):
             lab: str = st.groups[gi].label
             if lab[0:7] == "except ":
-                infer_stmts(m, env, st.groups[gi].kids)
+                # R57 R-COV：handler 绑定名在 infer 阶段也要有类型，否则
+                # e.args/e.__cause__ 在 handler 赋值语句的 infer 里解析不到。
+                hn: str = strip_sp_l(lab[7:len(lab) - 1])
+                hty: Node = Node()
+                if ec < len(st.exc_types):
+                    hty = st.exc_types[ec]
+                ec += 1
+                if hn != "":
+                    bty: str = exc_handler_bind_ty(hty)
+                    vi_h: int = env.find(hn)
+                    if vi_h >= 0:
+                        saved_h: str = env.tys[vi_h]
+                        env.set(hn, bty)
+                        infer_stmts(m, env, st.groups[gi].kids)
+                        env.set(hn, saved_h)
+                    else:
+                        env.set(hn, bty)
+                        infer_stmts(m, env, st.groups[gi].kids)
+                        vix: int = env.find(hn)
+                        if vix >= 0:
+                            env.names.pop(vix)
+                            env.tys.pop(vix)
+                else:
+                    infer_stmts(m, env, st.groups[gi].kids)
             elif lab == "finally:":
                 infer_stmts(m, env, st.groups[gi].kids)
             gi += 1
@@ -348,7 +372,12 @@ def gen_assign_to(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> No
                 rc_inc(m, f, v)
             old2: int = e_load_slot(m, f, s, ty2)
             e_store_slot(m, f, s, v)
-            rc_dec(m, f, old2)
+            # R57 R-COV：可选异常槽（Exception | None）按 stage0 的槽口径用
+            # 注册表 dec（slot 可能存标量 0/None）。
+            if ty2 == IR_EXC_OPT:
+                rc_dec_unknown(m, f, old2)
+            else:
+                rc_dec(m, f, old2)
             return
         e_store_slot(m, f, s, v)
         return
@@ -591,9 +620,80 @@ def gen_stmts(m: IrMod, f: IrFn, env: Env, stmts: list[Node]) -> None:
         i += 1
 
 
+def narrow_opt_exc(m: IrMod, env: Env, cond: Node) -> list[str]:
+    # R57 R-COV：x is None / x is not None 对可选异常变量（Exception | None）的
+    # 窄化（stage0 typecheck 的流敏感窄化子集）：then/else 各给一个类型。
+    # 返回 [name, ty_then, ty_else]；不适用返回空表。
+    if cond.kind != "CMP" or len(cond.labels) != 1 or len(cond.kids) != 2:
+        return []
+    op: str = cond.labels[0]
+    if op != "is" and op != "is not":
+        return []
+    a: Node = cond.kids[0]
+    b: Node = cond.kids[1]
+    nm: str = ""
+    other: Node = Node()
+    if a.kind == "LEAF" and a.head[0:5] == "Name(":
+        nm = head_args(a.head)
+        other = b
+    elif b.kind == "LEAF" and b.head[0:5] == "Name(":
+        nm = head_args(b.head)
+        other = a
+    else:
+        return []
+    if other.kind != "LEAF" or other.head[0:9] != "Constant(":
+        return []
+    if const_inner(other.head) != "None":
+        return []
+    vi: int = env.find(nm)
+    if vi >= 0:
+        if env.tys[vi] != IR_EXC_OPT:
+            return []
+    else:
+        gi: int = gfind(m, nm)
+        if gi < 0 or m.globals_t[gi] != IR_EXC_OPT:
+            return []
+    out: list[str] = []
+    out.append(nm)
+    if op == "is":
+        out.append(IR_NONE)
+        out.append(IR_EXC)
+    else:
+        out.append(IR_EXC)
+        out.append(IR_NONE)
+    return out
+
+
+
+def narrow_push(env: Env, nm: str, ty: str) -> list[str]:
+    # 进入窄化区间：返回 [was_local, saved_ty]（was_local=0 表示新增 env 项）。
+    vi: int = env.find(nm)
+    if vi >= 0:
+        out: list[str] = ["1"]
+        out.append(env.tys[vi])
+        env.set(nm, ty)
+        return out
+    env.set(nm, ty)
+    out2: list[str] = ["0", ""]
+    return out2
+
+
+def narrow_pop(env: Env, nm: str, st: list[str]) -> None:
+    if st[0] == "1":
+        env.set(nm, st[1])
+        return
+    vi: int = env.find(nm)
+    if vi >= 0:
+        env.names.pop(vi)
+        env.tys.pop(vi)
+
+
 def gen_if(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     end: int = fn_new_block(f, "if.end")
     i: int = 0
+    # 上一分支条件的 else 侧窄化（elif 链/else 落在同一路径上）。
+    pend_n: str = ""
+    pend_t: str = ""
     while i < len(n.groups):
         g: Group = n.groups[i]
         if g.label == "branch(test):":
@@ -611,6 +711,16 @@ def gen_if(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             c: int = gen_expr(m, f, env, g.kids[0])
             cty: str = expr_type(m, env, g.kids[0])
             c = truth_val(m, f, env, c, cty)
+            nv: list[str] = narrow_opt_exc(m, env, g.kids[0])
+            then_n: str = ""
+            then_t: str = ""
+            next_n: str = ""
+            next_t: str = ""
+            if len(nv) == 3:
+                then_n = nv[0]
+                then_t = nv[1]
+                next_n = nv[0]
+                next_t = nv[2]
             then_b: int = fn_new_block(f, "if.then")
             has_more: int = 0
             has_else: int = 0
@@ -626,13 +736,32 @@ def gen_if(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                 next_b = fn_new_block(f, "if.else")
             e_branch(m, f, c, then_b, next_b)
             fn_switch(f, then_b)
+            sp_st: list[str] = []
+            if pend_n != "":
+                sp_st = narrow_push(env, pend_n, pend_t)
+            st_st: list[str] = []
+            if then_n != "":
+                st_st = narrow_push(env, then_n, then_t)
             gen_stmts(m, f, env, n.groups[i + 1].kids)
+            if then_n != "":
+                narrow_pop(env, then_n, st_st)
+            if pend_n != "":
+                narrow_pop(env, pend_n, sp_st)
             if not fn_term(f):
                 e_jump(m, f, end)
             fn_switch(f, next_b)
+            pend_n = next_n
+            pend_t = next_t
             i += 2
         elif g.label == "orelse:":
+            sp_st2: list[str] = []
+            if pend_n != "":
+                sp_st2 = narrow_push(env, pend_n, pend_t)
             gen_stmts(m, f, env, g.kids)
+            if pend_n != "":
+                narrow_pop(env, pend_n, sp_st2)
+            pend_n = ""
+            pend_t = ""
             if not fn_term(f):
                 e_jump(m, f, end)
             i += 1
@@ -1065,136 +1194,3 @@ def for_target_ty(m: IrMod, f: IrFn, env: Env, tg: Node) -> str:
     return ""
 
 
-def iter_m_param_ty(ity: str, name: str, pos: int) -> str:
-    # 方法第 pos 个显式形参（不含 self）的静态类型；未注解/未建模返回 ""。
-    if ty_is_cls(ity) == 1:
-        ci: int = cls_find(ity)
-        mi: int = cls_method_find(CLASSES[ci], name)
-        if mi < 0:
-            return ""
-        if pos + 1 >= len(CLASSES[ci].method_ptys[mi]):
-            return ""
-        return CLASSES[ci].method_ptys[mi][pos + 1]
-    pci: int = pymodcls_by_ty(ity)
-    if pci < 0:
-        return ""
-    row: int = pymodcls_method_row(pci, name)
-    if row < 0:
-        return ""
-    if pos >= len(PM_M_PTYS[row]):
-        return ""
-    return PM_M_PTYS[row][pos]
-
-
-def gen_for_iter_class(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
-                       it: int, it_ty: str, et: str) -> None:
-    # stage0 Lowerer::lower_for_iter_class 的逐句复刻。注意 handler push 这里
-    # **不走** e_push_handler（stage0 直接 call_runtime(HandlerPush) 不置
-    # has_handlers → asm 的 regalloc hazard 判据不生效，逐字节契约要求一致）。
-    next_try: int = fn_new_block(f, "for.iter.next")
-    fetch: int = fn_new_block(f, "for.iter.fetch")
-    land: int = fn_new_block(f, "for.iter.land")
-    reraise_b: int = fn_new_block(f, "for.iter.reraise")
-    body: int = fn_new_block(f, "for.iter.body")
-    end: int = fn_new_block(f, "for.iter.end")
-    og: list[Node] = maybe_grp(n, "orelse:")
-    orelse: int = end
-    if len(og) > 0:
-        orelse = fn_new_block(f, "for.iter.else")
-    hs_slot: int = fn_slot_new(f, IR_INT)
-    e_jump(m, f, next_try)
-    fn_switch(f, next_try)
-    h: int = e_call_rt(m, f, "pa_handler_push", IR_INT, [])
-    e_store_slot(m, f, hs_slot, h)
-    sj: int = e_setjmp_handler(m, f, hs_slot)
-    e_branch(m, f, sj, land, fetch)
-    fn_switch(f, fetch)
-    slot: int = iter_m_slot(it_ty, "__next__")
-    ev: int = e_vcall(m, f, slot, et, [it])
-    e_call_rt_void(m, f, "pa_handler_leave", [e_load_slot(m, f, hs_slot, IR_INT)])
-    if is_heap(et) == 1:
-        # stage0 push_temp（不是 def_heap）：进临时栈但不进 fresh —— 随后
-        # store_global 的 move_fresh 不命中，走 retain（rc_inc）。
-        rc_temp_push_borrowed(m, f, ev)
-    gen_assign_to(m, f, env, tg, ev, et)
-    if tg.kind == "LEAF" and tg.head[0:5] == "Name(":
-        # 局部循环变量按元素类型流敏感窄化；全局保持声明的静态类型（stage0
-        # 的全局类型不随循环变量回写：print(全局) 按 unknown 走 pa_print_any）。
-        nmt: str = head_args(tg.head)
-        if fn_slot_find(f, nmt) >= 0:
-            env.set(nmt, et)
-    e_jump(m, f, body)
-    fn_switch(f, land)
-    e_call_rt_void(m, f, "pa_handler_leave", [e_load_slot(m, f, hs_slot, IR_INT)])
-    stop_s: int = e_const_str(m, f, intern_str(m, "StopIteration"))
-    mm: int = e_call_rt(m, f, "pa_exc_matches", IR_BOOL, [stop_s])
-    stop_ok: int = fn_new_block(f, "for.iter.stop")
-    e_branch(m, f, mm, stop_ok, reraise_b)
-    fn_switch(f, reraise_b)
-    e_call_rt_void(m, f, "pa_exc_reraise", [])
-    e_end_unreachable(m, f)
-    fn_switch(f, stop_ok)
-    e_call_rt_void(m, f, "pa_exc_clear", [])
-    e_jump(m, f, orelse)
-    fn_switch(f, body)
-    f.loops_end.append(end)
-    f.loops_cont.append(next_try)
-    gen_stmts(m, f, env, grp(n, "body:"))
-    f.loops_end.pop()
-    f.loops_cont.pop()
-    if not fn_term(f):
-        e_jump(m, f, next_try)
-    fn_switch(f, orelse)
-    if len(og) > 0:
-        gen_stmts(m, f, env, og)
-        if not fn_term(f):
-            e_jump(m, f, end)
-    fn_switch(f, end)
-
-
-def gen_for_iter_proto(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
-                       iter_n: Node, ity: str) -> None:
-    # stage0 lower_for_seq 的 TyKind::Class 分支：序列求值 + 循环期持有引用 →
-    # 调 __iter__（heap 返回进临时栈）→ 返回类型含 __next__ 时走经典协议。
-    if iter_m_total(ity, "__iter__", 0) == 0:
-        unsup("for iterable type " + ity + " (no usable __iter__)")
-    m.cur_line = n.line
-    seq: int = gen_expr(m, f, env, iter_n)
-    if is_heap(ity) == 1 and fresh_take(f, seq) == 0:
-        rc_inc(m, f, seq)
-        e_call_rt_void(m, f, "pa_rc_temp", [seq])
-        f.rc_pushes += 1
-    it_ty: str = iter_m_ret(ity, "__iter__")
-    it: int = e_vcall(m, f, iter_m_slot(ity, "__iter__"), it_ty, [seq])
-    if is_heap(it_ty) == 1:
-        rc_temp_push(m, f, it)
-    elif it_ty == "unknown":
-        # stage0 dunder_call 的 def_heap：unknown 返回走保守 RcTempUnknown。
-        rc_temp_push_unknown(m, f, it)
-    if ty_is_cls(it_ty) == 1 or pymodcls_is_ty(it_ty) == 1:
-        if iter_m_total(it_ty, "__next__", 0) == 1:
-            et: str = iter_m_ret(it_ty, "__next__")
-            tt: str = for_target_ty(m, f, env, tg)
-            if tt != "" and tt != "unknown":
-                et = tt
-            gen_for_iter_class(m, f, env, n, tg, it, it_ty, et)
-            return
-    # R52 cover1：__iter__ 返回 generator/list/str/bytes/tuple/unknown 的续接
-    # 路径（stage0 lower_for_seq 在 dunder 之后按返回类型继续；dict/set 仍未建模）。
-    gen_for_iter_cont(m, f, env, n, tg, it, it_ty)
-def gen_for_seq(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, iter_n: Node,
-                kind: int) -> None:
-    # R38 heapval：stage0 lower_for_seq 的逐字节复刻（序列求值 + 循环期持有一份
-    # 引用）。循环体公共后缀见 lower_for_cls.gen_for_seq_iter（R52 cover1 抽出，
-    # 供「类 __iter__ 返回内建容器」的续接路径共用；两条路径的后缀 IR 完全同形）。
-    ity: str = expr_type(m, env, iter_n)
-    ety: str = for_seq_elem_ty(ity, kind)
-    m.cur_line = n.line
-    it: int = gen_expr(m, f, env, iter_n)
-    if fresh_take(f, it) == 0:
-        # 借用序列补一份引用交给临时栈（循环期间持有，语句边界 cleanup 释放）；
-        # 新分配的值已经在临时栈上，无需再补。
-        rc_inc(m, f, it)
-        e_call_rt_void(m, f, "pa_rc_temp", [it])
-        f.rc_pushes += 1
-    gen_for_seq_iter(m, f, env, n, tg, it, ity, kind, ety)

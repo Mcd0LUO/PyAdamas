@@ -47,11 +47,13 @@
                 # R37：tuple 下标（stage0 index.get.unchecked，元素借自元组）。
                 idxn2: Node = n.kids[1]
                 if idxn2.kind != "LEAF" or idxn2.head[0:9] != "Constant(":
-                    unsup("tuple index must be constant")
+                    return e_index_get(m, f, base, idx, "unknown")
                 iv2: int = int(const_inner(idxn2.head))
                 ets2: list[str] = tuple_elem_tys(bt)
                 if iv2 < 0 or iv2 >= len(ets2):
-                    unsup("tuple index out of range")
+                    # R57 R-COV：静态 tuple 类型越界下标（e.args[N]）→ stage0
+                    # 走通用 index.get，结果 unknown。
+                    return e_index_get(m, f, base, idx, "unknown")
                 return e_index_get_unchecked(m, f, base, idx, ets2[iv2])
             et: str = container_elem_ty(bt)
             if et == "":
@@ -118,6 +120,22 @@
                 elif attr == "step":
                     rfn3 = "pa_range_step"
                 return e_call_rt(m, f, rfn3, IR_INT, [rv3])
+            # R57 R-COV：异常值内置属性（stage0 expr_assign.cpp Exception 分支）。
+            if is_exc_value_ty(bt3) == 1:
+                if attr == "args":
+                    # ExcValueArgs 返回借用元组（stage0 call_runtime 不进临时栈）。
+                    rva: int = gen_expr(m, f, env, n.kids[0])
+                    return e_call_rt(m, f, "pa_exc_value_args", "tuple[str]", [rva])
+                if attr == "__cause__":
+                    rvc: int = gen_expr(m, f, env, n.kids[0])
+                    return e_call_rt(m, f, "pa_exc_value_cause", IR_EXC_OPT, [rvc])
+                unsup("exception attribute ." + attr)
+            # R57 R-COV：type(e).__name__（stage0 TypeObj 分支：retype 成 str）。
+            if bt3 == "type":
+                if attr != "__name__":
+                    unsup("type attribute ." + attr)
+                rvt: int = gen_expr(m, f, env, n.kids[0])
+                return e_mov(m, f, rvt, IR_STR)
             nci3: int = natcls_by_ty(natcls_strip_opt(bt3))
             if nci3 >= 0:
                 return natcls_attr_gen(m, f, env, n, nci3, attr)

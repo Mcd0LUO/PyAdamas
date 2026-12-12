@@ -251,6 +251,16 @@ GENERIC_RTS: list[str] = ["pa_str_concat", "pa_list_append", "pa_str_method",
                         "pa_exc_done", "pa_exc_matches", "pa_exc_accept_value",
                         # R40 L4：str(异常值) → pa_exc_value_str(v) 返回新堆串。
                         "pa_exc_value_str",
+                        # R57 R-COV：异常值属性/类型名（普通 ABI：单指针实参 %rdi，
+                        # 返回 %rax；args 借用一个 tuple/list，cause 借用指针）。
+                        "pa_exc_value_args", "pa_exc_value_cause",
+                        "pa_exc_value_type_name",
+                        # R57 R-COV：富异常抛实例/接受实例（普通 ABI：两指针实参
+                        # 进 %rdi/%rsi；accept 无实参、返回实例指针 %rax）。
+                        "pa_raise_instance", "pa_exc_accept_instance",
+                        # R57 R-COV：多位置实参异常构造（stage0 ExcValueNewArgs，
+                        # (str* type, list* args) -> exc_value*）。
+                        "pa_exc_value_new_args",
                         # R41 L5：time.perf_counter() → 无参 double 返回（%xmm0），
                         # 普通 ABI 调用（stage0 import_native.cpp）。
                         "pa_time_perf_counter",
@@ -388,7 +398,14 @@ def module_has_unknown_vreg(m: Module) -> int:
     # pa_disable_unknown_index，asm 不逐字节）。
     regs: list[str] = ["pa_dict_keys", "pa_dict_values", "pa_dict_items",
                        "pa_print_any", "pa_print_any_repr", "pa_repr_any",
-                       "pa_rc_temp_unknown"]
+                       "pa_rc_temp_unknown",
+                       # R57 R-COV：类对象/运行期类型检查族（stage0
+                       # ir_module_needs_unknown_index 的 registry_rtfn 子集）：
+                       # 出现即需要存活堆索引。普通类构造会发 pa_class_new；
+                       # 平异常/富异常类不发 → 可以关索引（stage0 同口径）。
+                       "pa_class_new", "pa_class_name", "pa_class_name_any",
+                       "pa_class_repr", "pa_is_named_class",
+                       "pa_exc_type_name"]
     for f in m.funcs:
         for bb in f.blocks:
             for ins in bb.insts:
@@ -1167,34 +1184,3 @@ def gen_index_get(st: EmitState, f: Func, ins: Inst) -> None:
         emit2(st, "movq", "%rax", d)
 
 
-def gen_index_set(st: EmitState, f: Func, ins: Inst) -> None:
-    # backend/index.cpp gen_index_store（opt<1）：4 实参 pa_list_set。
-    base_ty: str = f.vtypes[ins.uses[0]]
-    hk: int = container_elem_kind(base_ty)
-    emit2(st, "movq", src_mop(f, st, ins.uses[0]), ARG_REGS[0])
-    emit2(st, "movq", src_mop(f, st, ins.uses[1]), ARG_REGS[1])
-    emit2(st, "movq", src_mop(f, st, ins.uses[2]), ARG_REGS[2])
-    emit2(st, "movq", "$" + str(hk), ARG_REGS[3])
-    emit1(st, "call", "pa_list_set")
-
-
-# R49 ILV：守卫已证的 unchecked 存储（C++ backend/index.cpp gen_index_store_unchecked
-# 的 imm==1 kind0 快路径；ILV 克隆专用）。调用方（opt_ilv 入口守卫）已证
-# 0 <= idx < len 且 elem_kind==0、写入值是非堆标量 ⇒ 无需边界/种类检查，也无旧值 RC。
-# pa_list 布局：+0 len / +16 data；按值的静态类型选 movq/movsd 裸写。
-def gen_index_set_unchecked(st: EmitState, f: Func, ins: Inst) -> None:
-    emit2(st, "movq", src_mop(f, st, ins.uses[0]), ARG_REGS[0])
-    emit2(st, "movq", src_mop(f, st, ins.uses[1]), ARG_REGS[1])
-    emit1(st, "movq", "16(%rdi), %rdx")
-    vop: str = src_mop(f, st, ins.uses[2])
-    if is_fp_ty(f.vtypes[ins.uses[2]]) == 1:
-        move_fp(st, "%xmm0", vop)
-        emit1(st, "movsd", "%xmm0, (%rdx,%rsi,8)")
-        return
-    # 大整数立即数（> 32 位）需要 movabsq；其余操作数经 %rax 统一落位。
-    if vop != "" and vop[0] == "$":
-        vi: int = int(vop[1:])
-        if vi < -2147483648 or vi > 2147483647:
-            emit1(st, "movabsq", "$" + hex64(vi) + ", %rax")
-        else:
-            emit2(st, "movq", vop, "%rax")
