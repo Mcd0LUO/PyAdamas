@@ -1195,8 +1195,3 @@ def gen_index_get(st: EmitState, f: Func, ins: Inst) -> None:
             emit2(st, "movq", "%rax", d0)
         return
     emit2(st, "movq", src_mop(f, st, ins.uses[0]), ARG_REGS[0])
-    emit2(st, "movq", src_mop(f, st, ins.uses[1]), ARG_REGS[1])
-    emit1(st, "call", "pa_list_get")
-    d: str = dst_mop(f, st, ins.dst)
-    if d != "%rax":
-        emit2(st, "movq", "%rax", d)
