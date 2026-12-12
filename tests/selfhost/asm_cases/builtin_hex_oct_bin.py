@@ -6,4 +6,4 @@ def f(x: int, b: bool, u: u64, bg: big) -> None:
     print(hex(u), oct(u), bin(u))
     print(hex(bg), oct(bg), bin(bg))
 
-f(255, True, cast_u64(1), 3)
+f(255, True, 18446744073709551615, 3)
