@@ -61,7 +61,9 @@ def gen_for(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         # （stage0 lower_for_seq）。元素是堆值（str/类/list/dict/tuple）时
         # 循环变量按借用 rc_inc 一次再覆盖旧值 —— 与 list[str] 同口径。
         if ty_is_list_ty(ity) == 1:
-            if container_elem_ty(ity) == "":
+            # R62 T-COV B05：container_elem_ty2 增补原生类元素（list[pathlib.Path]；
+            # R62 B18 邻段迁移时退回旧 helper，本轨恢复）。
+            if container_elem_ty2(ity) == "":
                 # R56 covunk：list[unknown] 迭代（元素域是洞，stage0 循环变量 unknown）。
                 if list_inner_ty(ity) == "unknown":
                     gen_for_seq(m, f, env, n, tg, iter_n, 0)

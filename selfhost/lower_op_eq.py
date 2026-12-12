@@ -50,21 +50,46 @@ def gen_joined_parts(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             if eq < 0:
                 unsup("f-string conversion shape")
             conv: int = int(ch[eq + 1:])
-            if conv != -1:
-                unsup("f-string conversion")
+            if conv != -1 and conv != 115 and conv != 114 and conv != 97:
+                unsup("f-string conversion shape")
             val: Node = grp(part, "value:")[0]
             vty: str = expr_type(m, env, val)
-            fn: str = fmt_fn_for(vty)
+            # R62 T-COV B05 的 Path/容器 Convert 分派（R62 B18 切分时丢失，本轨恢复）：
+            # conv == -1 时 stage0 在 spec 之后再做 convert，故只预取函数名。
+            cvt: str = ""
+            if conv == -1:
+                cvt = fmt_conv_fn(vty)
+            fn: str = "pa_fmt_str"
+            if cvt == "":
+                fn = fmt_fn_for(vty)
             prev: int = m.expr_line
             m.expr_line = 1
             m.cur_line = 1
             rawv: int = gen_expr(m, f, env, val)
+            # stage0 lower_joined 的 Convert 分支（!s/!r/!a）：先转 str 再走
+            # pa_fmt_str；转换在 spec 之前（IR 相对序逐字节复刻）。
+            if conv == 115:
+                if vty != IR_STR:
+                    rawv = convert_to_str(m, f, rawv, vty)
+                fn = "pa_fmt_str"
+            elif conv == 114 or conv == 97:
+                if vty == IR_STR:
+                    rawv = e_call_rt(m, f, "pa_repr_str", IR_STR, [rawv])
+                    rc_temp_push(m, f, rawv)
+                elif cls_find(vty) >= 0:
+                    unsup("f-string conversion on class " + vty)
+                else:
+                    rawv = convert_to_str(m, f, rawv, vty)
+                fn = "pa_fmt_str"
             # stage0：spec 先默认 const.str("")，有格式说明时再按 JoinedStr
             # 递归 lower（空串 seed 也要发；常量序号/指令序逐字节复刻）。
             spec: int = e_const_str(m, f, intern_str(m, ""))
             fsv: list[Node] = maybe_grp(part, "format_spec:")
             if len(fsv) > 0:
                 spec = gen_joined_parts(m, f, env, fsv[0])
+            if cvt != "":
+                rawv = e_call_rt(m, f, cvt, IR_STR, [rawv])
+                rc_temp_push(m, f, rawv)
             piece = e_call_rt(m, f, fn, IR_STR, [rawv, spec])
             rc_temp_push(m, f, piece)
             m.expr_line = prev

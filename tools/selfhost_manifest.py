@@ -54,7 +54,9 @@ GROUPS = collections.OrderedDict([
               # R61 T-COV B04：native 成员余项专路径（operator.index/length_hint、os.makedirs、
               # native 表统一实参绑定）；依赖 lower_native 的 mod_* 表与 lower_ir 发射原语。
               "lower_native2.py",
-              "lower_pymod.py", "lower_pymodcls.py",
+              # R66 B03：纯 Python 模块 from-import 收尾段（函数内绑定局部槽 + *args
+              # 变长模块函数接口/调用点打包；从 lower_pymod 尾段切出保 <=1200 行）。
+              "lower_pymod.py", "lower_pymodimp.py", "lower_pymodcls.py",
               # R57 T-COV covmisc1：原生模块类（datetime/pathlib/re/collections.deque）
               # 构造/方法/属性/模块函数的 rt 直调表（stage0 lower/module + lower/method 口径）；
               # 依赖 lower_native（mod_* 表）与 lower_ir/lower_base 发射原语，被 lower_expr/
