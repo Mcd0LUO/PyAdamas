@@ -138,10 +138,12 @@ elif [ "$MODE" = "canonical" ] || [ "$MODE" = "corpus" ]; then
 else
   echo "[build] pa asm emitter = selfhost_manifest --emit asm_ir（asm 8 段显式顺序）"
   python3 "$ROOT/tools/selfhost_manifest.py" --emit asm_ir > "$TMP/pa_asm_src.py" || exit 2
-  "$PYADAMAS" build -O1 -o "$TMP/pa_asm" "$TMP/pa_asm_src.py" || {
+  if ! "$PYADAMAS" build -O1 -o "$TMP/pa_asm" "$TMP/pa_asm_src.py"; then
     echo "selfhost_asm_diff: pa emitter build failed" >&2
+    echo "  注：IR 模式（无 --canonical）自 R62+ 起已知不可用（asm 段引用 lower 侧类型助手，见" >&2
+    echo "  docs/arch/150-r63-results.md 已知问题）；自举对拍请用 --canonical（闸门使用的口径）。" >&2
     exit 1
-  }
+  fi
 fi
 
 if [ "$MODE" = "canonical" ] && [ "${SELFHOST_CANON_SINGLE:-0}" != "1" ] &&
