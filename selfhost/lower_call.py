@@ -802,7 +802,7 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if len(args11) != 1:
             unsup("str argument count")
         at11: str = expr_type(m, env, args11[0])
-        if at11 == IR_EXC:
+        if at11 == IR_EXC or is_exc_name(at11) == 1:
             # R40：str(异常值) → pa_exc_value_str（stage0 convert_to
             # Exception→Str 的分支）。call.rt 新堆串 + 临时栈（借用口径：
             # 写槽时 stage0 走 rc_inc，不是 take）。

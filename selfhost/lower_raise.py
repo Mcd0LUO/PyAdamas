@@ -522,6 +522,42 @@ def gen_raise_ctor(m: IrMod, f: IrFn, env: Env, call: Node, cname: str,
     e_call_rt_void(m, f, raise_rt_name(f), [v, cv])
 
 
+def gen_exc_value(m: IrMod, f: IrFn, env: Env, n: Node, cname: str) -> int:
+    # R60 cov-exc2：内建异常值构造（非 raise 的表达式位置），复刻 stage0
+    # lower/call.cpp 的扁平异常构造口径：
+    #   0 参 → %t = const.str <type>; %z = const.int 0; %v = pa_exc_value_new(t, z)
+    #   1 参 → 实参求值 + convert_to(str) 当 message
+    #   多参 → list[str] 收集（retain_elem kind=1）后 pa_exc_value_new_args
+    # 构造结果是 def_heap（rc_temp + fresh，写槽时 move_fresh take）。
+    tv: int = e_const_str(m, f, intern_str(m, cname))
+    if has_group(n, "keywords:") == 1:
+        unsup("exception value does not accept keyword arguments")
+    args: list[Node] = maybe_grp(n, "args:")
+    if len(args) > 1:
+        avail: int = e_call_rt(m, f, "pa_list_new", "list[str]",
+                              [e_const_int(m, f, len(args)), e_const_int(m, f, 1)])
+        rc_temp_push(m, f, avail)
+        i: int = 0
+        while i < len(args):
+            aty0: str = expr_type(m, env, args[i])
+            av0: int = gen_expr(m, f, env, args[i])
+            sm0: int = convert_to_str(m, f, av0, aty0)
+            rc_inc(m, f, sm0)
+            k1: int = e_const_int(m, f, 1)
+            e_call_rt_void(m, f, "pa_list_append", [avail, sm0, k1])
+            i += 1
+        v0: int = e_call_rt(m, f, "pa_exc_value_new_args", cname, [tv, avail])
+        rc_temp_push(m, f, v0)
+        return v0
+    msg: int = e_const_int(m, f, 0)
+    if len(args) == 1:
+        aty: str = expr_type(m, env, args[0])
+        msg = convert_to_str(m, f, gen_expr(m, f, env, args[0]), aty)
+    v: int = e_call_rt(m, f, "pa_exc_value_new", cname, [tv, msg])
+    rc_temp_push(m, f, v)
+    return v
+
+
 def gen_raise_exc_mod(m: IrMod, f: IrFn, env: Env, exc: Node, en: str,
                       has_cause: int, cause: int) -> None:
     # stage0 exc_raise.cpp 的「按名抛出」分支（模块/自定义平异常类、裸类名）：
@@ -569,7 +605,7 @@ def convert_to_str(m: IrMod, f: IrFn, v: int, from_ty: str) -> int:
     # def_heap：push_temp + fresh）。
     if from_ty == IR_STR:
         return v
-    if from_ty == IR_EXC:
+    if from_ty == IR_EXC or is_exc_name(from_ty) == 1:
         r: int = e_call_rt(m, f, "pa_exc_value_str", IR_STR, [v])
         rc_temp_push_borrowed(m, f, r)
         return r

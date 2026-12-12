@@ -224,6 +224,15 @@
     if k == "CMP":
         return gen_compare(m, f, env, n)
     if k == "CALL":
+        # R60 cov-exc2：内建异常值构造（表达式位置；stage0 lower/call.cpp 的
+        # 扁平异常构造口径，实现见 lower_raise.gen_exc_value）。局部/全局同名
+        # 绑定存在时按原有调用路径（遮蔽口径与 stage0 一致）。
+        fk_e: list[Node] = grp(n, "func:")
+        if len(fk_e) == 1 and fk_e[0].kind == "LEAF" and fk_e[0].head[0:5] == "Name(":
+            cn_e: str = head_args(fk_e[0].head)
+            if (is_exc_name(cn_e) == 1 and fn_slot_find(f, cn_e) < 0 and
+                    gfind(m, cn_e) < 0):
+                return gen_exc_value(m, f, env, n, cn_e)
         return gen_call(m, f, env, n)
     if k == "SEQ" and n.head == "List":
         et: str = list_elem_ty(m, env, n)

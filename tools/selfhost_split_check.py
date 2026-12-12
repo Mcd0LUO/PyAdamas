@@ -160,7 +160,9 @@ POST_SPLIT_EDITS = {
                "协程 statement 子集扩到 while/for-range/raise/try(无 await)/with(无 await)；"
                "新增 lower_async2.py 段（asyncio 原语 Event/Lock/Queue/Semaphore 注解/类型/"
                "rt 直调表 + 协程循环水位助手；从 lower_async 中段切出保 <=1200）",
-               "6a79a9c79514c7fa"),
+               "R60 cov-exc2: 异常覆盖（isinstance 异常类目标 pa_is_exc、内建异常值构造、"
+               "EXC_TYPE_NAMES 全表对齐 stage0 is_exception_name）",
+               "9b69979d28748ee0"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -219,7 +221,9 @@ POST_SPLIT_EDITS = {
              "R60 covasync3: asyncio 原语实例方法 rt 注册（pa_event_set/is_set/wait、"
              "pa_lock_acquire/release/locked、pa_sem_acquire/release/locked、pa_queue_"
              "put/get/qsize/empty/full/join/task_done/put_nowait/get_nowait）",
-             "76ec857874a8a17c"),
+             "R60 cov-exc2: pa_is_exc rt 注册（异常类 isinstance 目标）+ unknown-index "
+             "registry 白名单补 pa_is_exc（stage0 rtfn registry 口径）",
+             "6f0f9b1bb5cdd743"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

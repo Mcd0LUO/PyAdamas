@@ -257,7 +257,7 @@ GENERIC_RTS: list[str] = ["pa_str_concat", "pa_list_append", "pa_str_method",
                         # R57 R-COV：异常值属性/类型名（普通 ABI：单指针实参 %rdi，
                         # 返回 %rax；args 借用一个 tuple/list，cause 借用指针）。
                         "pa_exc_value_args", "pa_exc_value_cause",
-                        "pa_exc_value_type_name",
+                        "pa_exc_value_type_name", "pa_is_exc",
                         # R57 R-COV：富异常抛实例/接受实例（普通 ABI：两指针实参
                         # 进 %rdi/%rsi；accept 无实参、返回实例指针 %rax）。
                         "pa_raise_instance", "pa_exc_accept_instance",
@@ -424,7 +424,7 @@ def module_has_unknown_vreg(m: Module) -> int:
                        # 平异常/富异常类不发 → 可以关索引（stage0 同口径）。
                        "pa_class_new", "pa_class_name", "pa_class_name_any",
                        "pa_class_repr", "pa_is_named_class",
-                       "pa_exc_type_name"]
+                       "pa_exc_type_name", "pa_is_exc"]
     for f in m.funcs:
         for bb in f.blocks:
             for ins in bb.insts:
