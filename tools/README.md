@@ -151,6 +151,23 @@ python3 tools/prodbin_pipeline.py speed     --work /tmp/prodbin --jobs 16
 （IR/asm/as/det 各 417）；P1==P2（2,745,549 行 / 57.2 MB）；stage2==stage3；行为等价 12/12；L5 自编译
 `pa_bin` 54.6 s vs `pa_bin_o0` 60.7 s vs `stage2` 68.2 s。**M3 仍未就绪**（pa 无 -O2 档，阻断点见文档 §4）。
 
+## selfhost_l5_parity.py / selfhost_o2_contract_check.py —— G8 跨实现 parity + pa -O2 CLI 契约（R57）
+
+口径与数据见 `docs/arch/126-r57-l5-parity-cli.md`。只读使用 stage0 / pa_bin，产物全部落在 `--work` 下。
+
+```bash
+# G8：pa_bin canonical(L5) vs stage0 ir/asm -O0(L5) 的 IR/asm 差异分类报告（JSON+人读）
+python3 tools/selfhost_l5_parity.py report --work /tmp/prodbin
+python3 tools/selfhost_l5_parity.py report --work /tmp/prodbin --reuse   # 复用已有发射产物
+# 编译吞吐 A/B：pa 产线（canonical+as+cc）vs C++ -O2 产线（build -O2）；12 基准 + tests/run 抽样
+python3 tools/selfhost_l5_parity.py speed  --work /tmp/prodbin --rounds 3 --cases 12
+# pa --emit-level CLI 契约（o0 恒等 / o2 fail-closed / 未知参数 rc=2；13 项）
+python3 tools/selfhost_o2_contract_check.py --pa /tmp/prodbin/bin/pa_bin
+```
+
+G8 判据（M4 门）：G8.1 globals 集合+类型 / G8.2 字符串池多重集 / G8.3 函数集合+签名 / G8.4 IR 文本 /
+G8.5 asm 文本 / G8.6 类表字段；全 PASS 才算跨实现 parity。两侧必须传**同一绝对路径**（路径进产物）。
+
 ## build_pch.sh —— PCH 冷构建 profile（低并行机 / CI）
 
 PCH（std 头 + 高扇入项目头）在 **J≤5** 的 clean build 上净赚（R11 J=5 −14.6%），

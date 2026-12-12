@@ -1133,6 +1133,20 @@ def compile_file(srcpath: str, outpath: str, stats: bool) -> int:
     return 0
 
 
+# R57：--emit-level 档位契约（M3 前置）：o0 显式恒等；o2 fail-closed rc=3；未知取值 rc=2。
+def emit_level_gate(args: list[str], start: int) -> int:
+    i: int = start
+    while i < len(args):
+        if args[i] == "--emit-level=o2":
+            sys.stderr.write("pa: --emit-level=o2 not ready (M2: pa -O2 pipeline absent; see docs/arch/122 §4 B1)" + chr(10))
+            return 3
+        elif args[i] != "--emit-level=o0":
+            sys.stderr.write("unknown option: " + args[i] + chr(10))
+            return 2
+        i += 1
+    return 0
+
+
 def compile_dispatch(srcpath: str, outpath: str, stats: bool, mode: str) -> int:
     if mode == "canonical":
         return compile_canonical(srcpath, outpath, stats)
@@ -1150,7 +1164,7 @@ def main() -> int:
         sys.stderr.write("usage: pa_compiler <src.py> <out.s> [--stats] " +
                          "[--mode=native|canonical|auto] " +
                          "[--opt=fold|inline|licm|ifconv|ilv|bce|all|pipe|none] " +
-                         "[--opt-level=1|2] [--opt-report] [--opt-strict]\n")
+                         "[--opt-level=1|2] [--opt-report] [--opt-strict] [--emit-level=o0|o2]\n")
         return 2
     srcpath: str = args[1]
     outpath: str = args[2]
@@ -1166,6 +1180,11 @@ def main() -> int:
             mode = "canonical"
         elif args[i] == "--mode=auto":
             mode = "auto"
+        elif args[i] == "--emit-level=o0":
+            pass
+        elif args[i] == "--emit-level=o2":
+            sys.stderr.write("pa: --emit-level=o2 not ready (M2: pa -O2 pipeline absent; see docs/arch/122 §4 B1)" + chr(10))
+            return 3
         elif opt_cli_parse(args[i]) == 1:
             # R56：--opt / --opt-level / --opt-report / --opt-strict 的解析在 opt_pipe.py
             # （opt_cli_parse；含逗号链 --opt=licm,ifconv），本文件只做分派。
