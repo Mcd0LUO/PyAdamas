@@ -629,7 +629,12 @@ def fn_fty(m: IrMod, fi: int) -> str:
             s += "unknown"
         first = 0
     s += ") -> "
-    s += m.fn_rets[fi - 1]
+    # R70 qdebt 262：typecheck 的 FuncInfo.ret 为 null（未注解且无 return）时
+    # 类型文本按 None（ABI 侧 m.fn_rets 是 unknown）。
+    if fi - 1 < len(m.fn_ret_null) and m.fn_ret_null[fi - 1] == 1:
+        s += IR_NONE
+    else:
+        s += m.fn_rets[fi - 1]
     return s
 
 
