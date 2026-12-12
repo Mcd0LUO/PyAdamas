@@ -915,6 +915,15 @@ def gen_bin(st: EmitState, f: Func, ins: Inst) -> None:
     if len(d) > 0 and d[0] == "%" and sa == d:
         emit2(st, mn, sb, d)
         return
+    # R63 M4 RA：右操作数已经在 %rax（紧邻 CallDirect 返回值经 alias 传进来）时，
+    # 交换律 Bin 把两个操作数换过来就地算（stage0 backend/ops.cpp gen_bin 同段）：
+    # `mov 槽,%rax; imul %rax,%rax`（语义错）→ `imul 槽,%rax`，且省一条 mov。
+    if (ASM_OPT2[0] == 1 and sb == "%rax" and sa != "%rax" and
+            (bop == BIN_ADD or bop == BIN_MUL or bop == BIN_BITAND or
+             bop == BIN_BITOR or bop == BIN_BITXOR)):
+        emit2(st, mn, sa, "%rax")
+        move_to(st, d, "%rax")
+        return
     if sa != "%rax":
         emit2(st, "movq", sa, "%rax")
     emit2(st, mn, sb, "%rax")
