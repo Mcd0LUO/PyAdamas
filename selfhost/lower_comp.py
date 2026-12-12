@@ -784,3 +784,246 @@ def retain_dict_elem(m: IrMod, f: IrFn, v: int, elem_ty: str) -> None:
         return
     if vt == "unknown" or vt == "":
         rc_inc_unknown(m, f, v)
+
+# ── R69 qdebt devirt：stage0 opt/devirt.cpp 的 devirt_module 移植 ────────────
+# stage0 lower_module 在 lowering 完成后**无条件**跑 devirt_module（与优化等级
+# 无关，-O0 也跑）：经全局/槽函数变量 + mov 别名链的间接 call 在「全局整模块
+# 只写一次且值可解析成 func.addr、从未取地址、被调函数 ABI 与实参/返回类型
+# 逐项一致」时改写成 call.direct。canonical 路径此前没移植该遍，导致
+# 329_type_tags_repr / dynamic_print_values 等例的 IR 停在 `call %g(...)`。
+# 本移植只做 Global / FuncAddr 两条证明路径（slot 路径需要 CFG 支配分析，
+# 未移植 = 少直调，方向安全：under-trigger 不会误直调）。
+def devirt_num(text: str, pos: int) -> int:
+    # 从 pos 起解析十进制数字串；空串返回 -1。
+    i: int = pos
+    d: int = 0
+    n: int = 0
+    while i < len(text):
+        c: str = text[i]
+        if c < "0" or c > "9":
+            break
+        d = d * 10 + (ord(c) - 48)
+        n += 1
+        i += 1
+    if n == 0:
+        return -1
+    return d
+
+
+def devirt_after(text: str, prefix: str) -> int:
+    # "<prefix><十进制>" 的数值（prefix 首次出现处）。
+    p: int = text.find(prefix)
+    if p < 0:
+        return -1
+    return devirt_num(text, p + len(prefix))
+
+
+def devirt_last_vreg(text: str) -> int:
+    # 文本里最后一个 %<n>（mov "mov %a"；store.global "store.global g0, %v"）。
+    p: int = text.rfind("%")
+    if p < 0:
+        return -1
+    return devirt_num(text, p + 1)
+
+
+def devirt_call_callee(text: str) -> int:
+    # "call %<n>(...)" 的被调值 vreg（call.direct/call.rt 不匹配）。
+    p: int = text.find("call %")
+    if p < 0:
+        return -1
+    return devirt_num(text, p + 6)
+
+
+def devirt_call_args(text: str, lp: int) -> list[int]:
+    # 调用实参 vreg 列表（lp = 实参左括号下标）。
+    out: list[int] = []
+    i: int = lp + 1
+    while i < len(text):
+        c: str = text[i]
+        if c == "%":
+            v: int = devirt_num(text, i + 1)
+            if v < 0:
+                return out
+            out.append(v)
+            i += 1
+            while i < len(text) and text[i] >= "0" and text[i] <= "9":
+                i += 1
+            continue
+        if c == ")":
+            return out
+        i += 1
+    return out
+
+
+def devirt_defs(f: IrFn) -> tuple[list[Rec], list[int]]:
+    # 每函数定义表：flat = 有 dst 的指令（按块/序展开），didx = vreg -> flat 下标
+    #（stage0 FuncFacts::defs 的「最后一次定义生效」口径）。
+    flat: list[Rec] = []
+    didx: list[int] = []
+    i: int = 0
+    while i < f.nv:
+        didx.append(-1)
+        i += 1
+    bi: int = 0
+    while bi < len(f.blocks):
+        insts: list[Rec] = f.blocks[bi].insts
+        ii: int = 0
+        while ii < len(insts):
+            r: Rec = insts[ii]
+            if r.dst >= 0 and r.dst < len(didx):
+                didx[r.dst] = len(flat)
+                flat.append(r)
+            ii += 1
+        bi += 1
+    return (flat, didx)
+
+
+def devirt_resolve(f: IrFn, flat: list[Rec], didx: list[int],
+                   gf: list[list[int]], m: IrMod, v: int, allow_global: int) -> int:
+    # 把 vreg 解析成已知函数下标（stage0 resolve_value：FuncAddr / Mov 别名链 /
+    # LoadGlobal 冻结全局；深度上限 8、失败 -1）。
+    depth: int = 0
+    while v >= 0 and depth <= 8:
+        if v >= len(didx):
+            return -1
+        di: int = didx[v]
+        if di < 0:
+            return -1
+        r: Rec = flat[di]
+        op: str = r.op
+        if op == "func.addr":
+            return devirt_after(r.text, "func.addr f")
+        if op == "mov":
+            v = devirt_last_vreg(r.text)
+            depth += 1
+            continue
+        if op == "load.global":
+            if allow_global == 0:
+                return -1
+            gi: int = devirt_after(r.text, "load.global g")
+            if gi < 0 or gi >= len(gf):
+                return -1
+            if m.globals_t[gi][0:5] != "func(":
+                return -1
+            if extern_global_name(m.globals_n[gi]) == 1:
+                return -1
+            g: list[int] = gf[gi]
+            if g[0] != 1 or g[1] != 1 or g[2] != 0 or g[3] < 0:
+                return -1
+            return g[3]
+        return -1
+    return -1
+
+
+def devirt_globals(m: IrMod) -> list[list[int]]:
+    # 全局写入事实（stage0 GlobalFact）：[stores, value_ok, addr_taken, fidx]。
+    gf: list[list[int]] = []
+    i: int = 0
+    while i < len(m.globals_t):
+        row: list[int] = [0, 1, 0, -1]
+        gf.append(row)
+        i += 1
+    fi: int = 0
+    while fi < len(m.funcs):
+        f: IrFn = m.funcs[fi]
+        (flat, didx) = devirt_defs(f)
+        bi: int = 0
+        while bi < len(f.blocks):
+            insts: list[Rec] = f.blocks[bi].insts
+            ii: int = 0
+            while ii < len(insts):
+                r: Rec = insts[ii]
+                if r.op == "store.global":
+                    gi: int = devirt_after(r.text, "store.global g")
+                    if gi >= 0 and gi < len(gf):
+                        row = gf[gi]
+                        row[0] = row[0] + 1
+                        v: int = devirt_last_vreg(r.text)
+                        fidx: int = devirt_resolve(f, flat, didx, gf, m, v, 0)
+                        if fidx < 0:
+                            row[1] = 0
+                        elif row[3] < 0:
+                            row[3] = fidx
+                        elif row[3] != fidx:
+                            row[1] = 0
+                elif r.op == "global.addr":
+                    gi2: int = devirt_after(r.text, "global.addr g")
+                    if gi2 >= 0 and gi2 < len(gf):
+                        gf[gi2][2] = 1
+                ii += 1
+            bi += 1
+        fi += 1
+    return gf
+
+
+def devirt_gen_callee(m: IrMod, cidx: int) -> int:
+    # 生成器/协程的 resume 与创建包装双函数槽都跳过（stage0 callee.is_generator
+    # 的保守口径；gen_meta 行 "gN|resume|..."）。
+    i: int = 0
+    while i < len(m.gen_meta):
+        gparts: list[str] = m.gen_meta[i].split("|")
+        if len(gparts) > 1:
+            grf: int = int(gparts[1])
+            if cidx == grf or cidx == grf + 1:
+                return 1
+        i += 1
+    return 0
+
+
+def devirt_callee_ok(m: IrMod, f: IrFn, r: Rec, cidx: int, args: list[int]) -> int:
+    # stage0 callee_matches：入口/生成器/闭包环境/形参个数/实参逐项类型/结果类型。
+    if cidx <= 0 or cidx >= len(m.funcs):
+        return 0
+    c: IrFn = m.funcs[cidx]
+    if c.is_coro != 0 or c.gen_kind != 0:
+        return 0
+    if c.env_slot >= 0:
+        return 0
+    if devirt_gen_callee(m, cidx) == 1:
+        return 0
+    if len(args) != len(c.params):
+        return 0
+    i: int = 0
+    while i < len(args):
+        if i >= len(c.param_ty):
+            return 0
+        if dict_vty(f, args[i]) != c.param_ty[i]:
+            return 0
+        i += 1
+    if r.dst >= 0 and dict_vty(f, r.dst) != c.ret:
+        return 0
+    return 1
+
+
+def devirt_irmod(m: IrMod) -> None:
+    # 模块级 devirt（stage0 devirt_module 的 Global/FuncAddr 子集）。
+    gf: list[list[int]] = devirt_globals(m)
+    fi: int = 0
+    while fi < len(m.funcs):
+        f: IrFn = m.funcs[fi]
+        if f.is_coro == 0 and f.gen_kind == 0:
+            (flat, didx) = devirt_defs(f)
+            bi: int = 0
+            while bi < len(f.blocks):
+                insts: list[Rec] = f.blocks[bi].insts
+                ii: int = 0
+                while ii < len(insts):
+                    r: Rec = insts[ii]
+                    if r.op == "call":
+                        cv: int = devirt_call_callee(r.text)
+                        if cv >= 0:
+                            cidx: int = devirt_resolve(f, flat, didx, gf, m, cv, 1)
+                            if cidx >= 0:
+                                cp: int = r.text.find("call %")
+                                lp: int = r.text.find("(", cp)
+                                args: list[int] = []
+                                if lp >= 0:
+                                    args = devirt_call_args(r.text, lp)
+                                if (devirt_callee_ok(m, f, r, cidx, args) == 1 and
+                                        r.dst >= 0 and lp >= 0):
+                                    r.op = "call.direct"
+                                    r.text = ("%" + str(r.dst) + " = call.direct f" +
+                                              str(cidx) + r.text[lp:len(r.text)])
+                    ii += 1
+                bi += 1
+        fi += 1
