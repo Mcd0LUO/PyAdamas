@@ -1171,6 +1171,9 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         h = n.head
         if h == "Await":
             return gen_await(m, f, env, n)
+        # R59 T-COV B08：生成器挂起点（stage0 lower_yield → gen.yield）。
+        if h == "Yield" or h == "YieldFrom":
+            return gen_yield_dispatch(m, f, env, n)
         if h[0:6] == "BinOp(":
             return gen_binop(m, f, env, n)
         if h == "Subscript":

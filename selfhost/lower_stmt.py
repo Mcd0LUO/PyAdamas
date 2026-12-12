@@ -110,11 +110,9 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
         if is_rng2 == 0:
             ity2: str = expr_type(m, env, it2)
             if ty_is_cls(ity2) == 1 or pymodcls_is_ty(ity2) == 1:
-                # R50：类实例迭代的循环变量类型（与 infer_module_globals 同口径：
-                # __iter__ 原始返回注解为 list[T] 时元素是 T，其余 unknown）。
+                # R50：类实例迭代循环变量类型（infer_module_globals 同口径：__iter__
+                # 原始注解 list[T] 时元素 T，其余 unknown）；局部走流敏感窄化。
                 fty2 = "unknown"
-                # 函数内局部变量走 typecheck 流敏感窄化：__iter__ 返回 self（或
-                # 元素类型；__iter__ 注解为 list[T] 时元素是 T；其余 unknown。
                 if iter_m_total(ity2, "__iter__", 0) == 1:
                     rit2: str = iter_m_ret(ity2, "__iter__")
                     if ty_is_list_ty(rit2) == 1:
@@ -129,8 +127,7 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
                 if len(og2b) > 0:
                     infer_stmts(m, env, og2b)
                 return
-            # R38 heapval：循环变量类型 = 容器元素类型（list[类]/list[list]/…）；
-            # str 迭代产出单码点 str。
+            # R38 heapval：循环变量类型 = 容器元素类型（list[类]/list[list]/…）；str 产单码点 str。
             ety2: str = container_elem_ty(ity2)
             if ety2 != "":
                 fty2 = ety2
@@ -153,6 +150,9 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
             elif ty_is_list_ty(ity2) == 1 and list_inner_ty(ity2) == "unknown":
                 # R56 covunk：list[unknown] 迭代 → 循环变量 unknown。
                 fty2 = "unknown"
+            elif generator_elem_ty(ity2) != "":
+                # R59 T-COV B08：生成器迭代的循环变量 = generator[Y] 的 Y。
+                fty2 = generator_elem_ty(ity2)
             elif ity2 == "unknown":
                 # R52 cover1：unknown 可迭代源（for m in <any>）→ 循环变量 unknown
                 # （stage0 typecheck 对 pa_any_iter_list 的元素域就是 unknown）。
@@ -900,6 +900,11 @@ def gen_for(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             is_range = 1
     if is_range == 0:
         ity: str = expr_type(m, env, iter_n)
+        # R59 T-COV B08：生成器迭代（stage0 lower_for_seq 的 Generator 分支：
+        # 迭代源求值 + 循环期持有一份引用后走 lower_for_gen 的流式取值）。
+        if generator_elem_ty(ity) != "":
+            gen_for_generator(m, f, env, n, tg, iter_n, ity)
+            return
         # R38 heapval：序列迭代（list[...] / str）统一走 index 循环
         # （stage0 lower_for_seq）。元素是堆值（str/类/list/dict/tuple）时
         # 循环变量按借用 rc_inc 一次再覆盖旧值 —— 与 list[str] 同口径。
@@ -1192,5 +1197,3 @@ def for_target_ty(m: IrMod, f: IrFn, env: Env, tg: Node) -> str:
     if vi >= 0:
         return env.tys[vi]
     return ""
-
-

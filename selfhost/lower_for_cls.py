@@ -170,6 +170,10 @@ def generator_elem_ty(t: str) -> str:
 def gen_for_gen(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, seq: int,
                 seq_ty: str) -> None:
     # stage0 Lowerer::lower_for_gen 的逐句复刻（生成器流式迭代，pa_gen_next_opt）。
+    if f.is_coro == 1:
+        # 生成器/协程 resume 帧里再迭代生成器：seq 需落帧槽、循环水位走
+        # gen_mark 口径（stage0 st_->is_generator 分支）——下一波建模，先 fail-closed。
+        unsup("for over generator inside suspendable function")
     et: str = generator_elem_ty(seq_ty)
     if et == "":
         et = "unknown"
@@ -189,10 +193,14 @@ def gen_for_gen(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, seq: int,
     rc_cleanup(m, f, loop_mark[0])
     okp: int = e_slot_addr(m, f, ok_slot)
     ev: int = e_call_rt(m, f, "pa_gen_next_opt", "unknown", [seq, okp])
+    # stage0 lower_for_gen 的 retype：机器字返回补静态类型（mov），后面
+    # store/retain 才能按元素静态类型走堆口径（et=unknown 时不发）。
+    if et != "unknown":
+        ev = e_mov(m, f, ev, et)
     # 生成器 next：机器字返回，静态类型只能 unknown；堆元素 push_temp（不进
     # fresh），unknown 元素走保守 RcTempUnknown。
     if is_heap(et) == 1:
-        rc_temp_push(m, f, ev)
+        rc_temp_push_borrowed(m, f, ev)
     elif et == "unknown":
         rc_temp_push_unknown(m, f, ev)
     okv: int = e_load_slot(m, f, ok_slot, IR_INT)
@@ -538,4 +546,3 @@ def builtin_pow_ret_ty(m: IrMod, env: Env, n: Node) -> str:
     if len(pw0) == 2 and anyf == 1:
         return IR_FLOAT
     return IR_INT
-
