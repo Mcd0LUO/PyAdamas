@@ -383,6 +383,8 @@ else
   # 与 selfhost_asm_diff.sh 同口径固定关掉。
   export PYADAMAS_EXIT_DEC_ELIDE=0
   export PYADAMAS_STR_INT_INLINE=1 PYADAMAS_I2S_RANGE=0
+  # R70：生产默认 A2（CANON_IR_TEXT=0）不落 .ir；本步 canonical 判据要读 <out>.ir。
+  export CANON_IR_TEXT=1
   c_ir_ok=0; c_asm_ok=0; c_fail=0; c_lines=0
   for f in "$CANON_DIR"/*.py; do
     name=$(basename "$f" .py)

@@ -61,6 +61,8 @@ ENV.update({
     # R46：P2 运行期类型标签（tag ABI）尚未在 canonical 发射器建模；固定关掉让
     # ref 走同一确定性形态（与 EXIT_DEC_ELIDE=0 同类的简化开关口径）。
     'PYADAMAS_TYPE_TAGS': '0',
+    # R70：生产默认 A2（CANON_IR_TEXT=0）不落 .ir；本工具对拍 <out>.ir，显式开契约模式。
+    'CANON_IR_TEXT': '1',
 })
 
 # 拼接顺序的唯一来源 = tools/selfhost_manifest.py（R43 splitall 后 selfhost 全量拆段，

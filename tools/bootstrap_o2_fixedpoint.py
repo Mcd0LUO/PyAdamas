@@ -273,6 +273,13 @@ def make_safe_cap(wp):
     return meta
 
 
+def ir_env():
+    """R70：生产默认 A2（CANON_IR_TEXT=0）不落 .ir；本 harness 的 IR 对照管线显式开契约模式。"""
+    env = pb.clean_env()
+    env["CANON_IR_TEXT"] = "1"
+    return env
+
+
 def build_bin(stage0, src, out, wp, tag, level="-O2"):
     cache = os.path.join(wp["cache"], "build-" + tag)
     shutil.rmtree(cache, ignore_errors=True)
@@ -323,7 +330,7 @@ def emit(pa, src, out, chain, wp, tag, timeout):
     args.append(O2_EXTRA)
     say("[emit] " + tag + ": " + os.path.basename(pa) + " canonical "
         + os.path.basename(src) + " " + O2_FLAG + " " + O2_EXTRA)
-    r = timed_run(args, pb.clean_env(), timeout)
+    r = timed_run(args, ir_env(), timeout)
     text = r["stderr_text"]
     pb.write_bytes(os.path.join(wp["logs"], "emit-" + tag + ".stderr"),
                    text.encode("utf-8", "replace"))
@@ -450,7 +457,7 @@ def caps_small(wp, stage0, prod, safe):
     def probe(pid, binary, argv, timeout=300):
         out = os.path.join(d, pid.replace(".", "_") + ".s")
         av = [x.replace("{out}", out) for x in argv]
-        r = timed_run([binary] + av, pb.clean_env(), timeout)
+        r = timed_run([binary] + av, ir_env(), timeout)
         art = pb.file_meta(out)
         artir = pb.file_meta(out + ".ir")
         row = dict(id=pid, rc=r["rc"], ms=r["ms"], wall_s=r["wall_s"],
@@ -562,7 +569,7 @@ def m2_sample(wp, stage0, full, n):
         if rir[0] != 0 or rasm[0] != 0:
             continue
         pr = pb.run([full, "canonical", src, out, "--opt-level=2"],
-                    env=pb.clean_env(), timeout=300)
+                    env=ir_env(), timeout=300)
         ir_eq = False
         asm_eq = False
         if pr[0] == 0 and os.path.exists(out + ".ir"):
@@ -792,8 +799,8 @@ def phase_equiv(wp, st, args, stage0, rt_o):
         a2 = os.path.join(o2, "out.s")
         os.makedirs(o1, exist_ok=True)
         os.makedirs(o2, exist_ok=True)
-        r1 = pb.run([p1, "canonical", src, a1], env=pb.clean_env(), timeout=600)
-        r2 = pb.run([p2, "canonical", src, a2], env=pb.clean_env(), timeout=600)
+        r1 = pb.run([p1, "canonical", src, a1], env=ir_env(), timeout=600)
+        r2 = pb.run([p2, "canonical", src, a2], env=ir_env(), timeout=600)
         row = dict(file=os.path.relpath(src, ROOT), rc=[r1[0], r2[0]],
                    accepted=[r1[0] == 0 and os.path.exists(a1),
                              r2[0] == 0 and os.path.exists(a2)],

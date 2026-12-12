@@ -49,6 +49,8 @@ SIMPLIFY_ENV = {
     'PYADAMAS_STR_INT_INLINE': '1', 'PYADAMAS_I2S_RANGE': '0',
     # R46 pymod：canonical 发射器未建模运行期类型标签，与其它 tier C harness 同口径关掉。
     'PYADAMAS_TYPE_TAGS': '0',
+    # R70：生产默认 A2（CANON_IR_TEXT=0）不落 .ir；ILV/INLINE harness 对拍 .ir，显式开契约模式。
+    'CANON_IR_TEXT': '1',
 }
 # 临时 C++ 补丁（仅存在于临时 worktree；锚点替换 + 唯一性断言，源码漂移时显式 FAIL）。
 ORACLE_EDITS = [

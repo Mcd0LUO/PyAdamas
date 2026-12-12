@@ -92,6 +92,10 @@ export PYADAMAS_I2S_RANGE=0
 # 走同一确定性形态（与 EXIT_DEC_ELIDE=0 同类的简化开关口径）。
 export PYADAMAS_TYPE_TAGS=0
 
+# R70：生产默认 A2（CANON_IR_TEXT=0）不落 .ir；canonical/corpus 判据要读 <out>.ir，
+# harness 显式开契约模式（A1；产物与生产默认逐字节相同）。
+export CANON_IR_TEXT=1
+
 # ── 契约自检：stage0 的 IR dump 必须带源行号 ──
 if [ -n "${SELFHOST_ASM_PROBE:-}" ] && [ -f "$SELFHOST_ASM_PROBE" ]; then
   PROBE=$SELFHOST_ASM_PROBE

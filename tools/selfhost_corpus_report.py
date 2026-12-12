@@ -36,6 +36,8 @@ ENV.update({
     'PYADAMAS_STR_INT_INLINE': '1',
     'PYADAMAS_I2S_RANGE': '0',
     'PYADAMAS_TYPE_TAGS': '0',
+    # R70：生产默认 A2（CANON_IR_TEXT=0）不落 .ir；本工具对拍 <out>.ir，显式开契约模式。
+    'CANON_IR_TEXT': '1',
 })
 
 

@@ -2305,6 +2305,8 @@ def l5_canonical_baseline(stage0, l5_exe, work, limit, jobs):
     cdir = os.path.join(work, "l5canon")
     os.makedirs(cdir, exist_ok=True)
     env = stage0_contract_env()
+    # R70：生产默认 A2（CANON_IR_TEXT=0）不落 .ir；L5 基线要对拍 <out>.ir。
+    env["CANON_IR_TEXT"] = "1"
 
     def one(item):
         i, path = item
@@ -2317,7 +2319,7 @@ def l5_canonical_baseline(stage0, l5_exe, work, limit, jobs):
         for p in (s, s + ".ir"):
             if os.path.exists(p):
                 os.remove(p)
-        crc, cout, cerr = run_bytes([l5_exe, "canonical", path, s], timeout=180)
+        crc, cout, cerr = run_bytes([l5_exe, "canonical", path, s], timeout=180, env=env)
         row = dict(file=rel, ref_ok=(rrc == 0 and arc == 0), rc=crc,
                    accepted=(crc == 0), ir_ok=False, asm_ok=False,
                    error=first_err(cerr))
