@@ -15,7 +15,6 @@ def zc_bad_list(stmts: list[Node]) -> int:
         i += 1
     return 0
 
-
 def zc_bad_one(n: Node) -> int:
     k: str = n.kind
     if k == "WITH":
@@ -67,7 +66,6 @@ def zc_bad_one(n: Node) -> int:
         return zc_bad_list(maybe_grp(n, "body:"))
     return 0
 
-
 def try_is_zero_cost(n: Node) -> int:
     if zc_bad_list(grp(n, "body:")) == 1:
         return 0
@@ -80,7 +78,6 @@ def try_is_zero_cost(n: Node) -> int:
         i += 1
     return 1
 
-
 def gen_try(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     # stage0 lower_try 的分派：finally 存在且不走零开销路径时逐句移植的
     # 老路径 finally 未建模（fail-closed）；其余按零开销/老 setjmp 二选一。
@@ -92,7 +89,6 @@ def gen_try(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         # 本轮未建模：fail-closed，绝不发错 IR。
         unsup("legacy try/finally")
     gen_try_legacy(m, f, env, n)
-
 
 def gen_try_legacy(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     # stage0 exc.cpp lower_try_core（老 setjmp 路径）逐句复刻：
@@ -205,7 +201,6 @@ def gen_try_legacy(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         if not fn_term(f):
             e_jump(m, f, end)
     fn_switch(f, end)
-
 
 def gen_try_zc(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     # R51：零开销 try 也置 has_handlers（stage0 src/lower/lower.cpp 的
@@ -373,15 +368,15 @@ def gen_try_zc(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             e_jump(m, f, end)
     fn_switch(f, end)
 
-
-
-
 def gen_stmt(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     # 语句级临时栈水位（stage0 lower/stmt.cpp）：先分配 mark vreg；语句结束
     # 若临时栈净 push 数变了，才真的发 %m = call.rt pa_rc_mark() + cleanup(m)，
     # 否则 mark 指令被删、只剩 vreg 空洞。
     m.cur_line = n.line
     m.expr_line = n.line
+    if f.is_coro == 1:
+        gen_stmt_coro_hook(m, f, env, n)
+        return
     mark_v: int = fn_alloc(f)
     blk0: int = f.cur
     pos0: int = len(f.blocks[blk0].insts)
@@ -652,6 +647,9 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             gen_delete(m, f, env, n)
             return
         if n.head == "Return":
+            if f.is_coro == 1:
+                gen_return_coro_hook(m, f, env, n)
+                return
             rv2: int = -1
             rty2: str = IR_NONE
             if len(n.kids) > 0:
@@ -778,6 +776,9 @@ def gen_funcdef(m: IrMod, f: IrFn, n: Node) -> None:
     fidx: int = m.fn_expected[fi - 1]
     if len(m.funcs) != fidx:
         unsup("function index order mismatch: " + nm)
+    if m.fn_async[fi - 1] == 1:
+        gen_funcdef_async_hook(m, f, n, nm, fi, fidx)
+        return
     fty: str = ty_func(m.fn_params[fi - 1], m.fn_rets[fi - 1])
     if f.idx == 0:
         # 模块级 def：绑定到同名全局（stage0 lower_funcdef 的无捕获分支：
@@ -1103,7 +1104,6 @@ def scan_add_str(out: list[str], nm: str) -> None:
             return
         i += 1
     out.append(nm)
-
 
 def scan_globals(stmts: list[Node], out: list[str], hout: list[str]) -> None:
     i: int = 0

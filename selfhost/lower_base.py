@@ -124,7 +124,6 @@ class Cls:
         self.lk_own: list[int] = []
         self.lk_owner: list[int] = []
 
-
 CLASSES: list[Cls] = []
 CLASS_TYS: list[str] = []
 SLOT_NAMES: list[str] = []
@@ -133,7 +132,6 @@ SLOT_VALS: list[int] = []
 # 方法调用在编译期解析成 vtable 槽里的具体实现（call.direct）。
 SEALED_CIDS: list[int] = []
 
-
 def cls_find(name: str) -> int:
     i: int = 0
     while i < len(CLASSES):
@@ -141,7 +139,6 @@ def cls_find(name: str) -> int:
             return i
         i += 1
     return -1
-
 
 def slot_for(name: str) -> int:
     i: int = 0
@@ -154,7 +151,6 @@ def slot_for(name: str) -> int:
     SLOT_VALS.append(v)
     return v
 
-
 def cls_field_find(ci: Cls, name: str) -> int:
     i: int = 0
     while i < len(ci.fields):
@@ -163,7 +159,6 @@ def cls_field_find(ci: Cls, name: str) -> int:
         i += 1
     return -1
 
-
 def cls_method_find(ci: Cls, name: str) -> int:
     i: int = 0
     while i < len(ci.methods):
@@ -171,7 +166,6 @@ def cls_method_find(ci: Cls, name: str) -> int:
             return i
         i += 1
     return -1
-
 
 def cls_lk_find(ci: Cls, name: str) -> int:
     # 继承展开后的方法查找（自有 + 祖先；本类覆盖项已就位）。
@@ -182,13 +176,11 @@ def cls_lk_find(ci: Cls, name: str) -> int:
         i += 1
     return -1
 
-
 def cls_lk_ret(ci: Cls, name: str) -> str:
     i: int = cls_lk_find(ci, name)
     if i < 0:
         return ""
     return ci.lk_rets[i]
-
 
 def cls_lk_ptys(ci: Cls, name: str) -> list[str]:
     i: int = cls_lk_find(ci, name)
@@ -196,13 +188,11 @@ def cls_lk_ptys(ci: Cls, name: str) -> list[str]:
         return []
     return ci.lk_ptys[i]
 
-
 def cls_lk_pnames(ci: Cls, name: str) -> list[str]:
     i: int = cls_lk_find(ci, name)
     if i < 0:
         return []
     return ci.lk_pnames[i]
-
 
 def cls_lk_slot(ci: Cls, name: str) -> int:
     i: int = cls_lk_find(ci, name)
@@ -656,6 +646,16 @@ class IrFn:
         self.child_cap_names: list[list[str]] = []
         self.child_cap_tys: list[list[str]] = []
         self.child_cap_cur: int = 0
+        # R57 T-COV async：协程 resume 状态机字段。
+        self.is_coro: int = 0
+        self.gen_mark_slot: int = -1
+        self.gen_exc_cur: int = -1
+        self.gen_exc_top: int = -1
+        self.gen_exc_tok: int = -1
+        self.gen_async_result: str = ""
+        self.gen_states: list[int] = []
+        self.gen_cont: list[int] = []
+        self.gen_state_next: int = 0
 
 
 class IrMod:
@@ -694,6 +694,10 @@ class IrMod:
         self.expect: str = ""
         # R56 T-COV-2：precompute 的函数下标游标（precompute_stmts 递归用）。
         self.fn_scan_count: int = 1
+        # R57 T-COV async：与 fn_names 同下标的 async 标记（1=协程；双函数槽）。
+        self.fn_async: list[int] = []
+        self.gen_count: int = 0  # 生成器表下标（gen.new gN 的 N）
+        self.gen_meta: list[str] = []  # 生成器元数据行（asm 侧通道）
 
 
 
@@ -840,6 +844,9 @@ def is_heap(ty: str) -> bool:
     if ty == "generator" or ty[0:10] == "generator[":
         return True
     if ty == "asyncgen" or ty[0:11] == "asyncgen[":
+        return True
+    # R57 T-COV async：协程是 RC 堆值（stage0 traits_of(Coroutine).heap = true）。
+    if ty == "coroutine" or ty[0:10] == "coroutine[":
         return True
     if is_exc_name(ty) == 1:
         # G15：异常值（stage0 ir_is_heap：TyKind::Exception / 富异常实例）。
@@ -1098,6 +1105,9 @@ def fn_term(f: IrFn) -> bool:
         return False
     last: Rec = b.insts[len(b.insts) - 1]
     if last.op == "jump" or last.op == "branch" or last.op == "return":
+        return True
+    # R57 T-COV async：gen.await / gen.rethrow / gen.done 是 stage0 口径的终止指令。
+    if last.op == "gen.await" or last.op == "gen.rethrow" or last.op == "gen.done":
         return True
     if last.op == "call.rt" and is_noreturn_rt(last.text) == 1:
         # stage0 is_terminator：raise/reraise 等 noreturn 运行时调用也算终止。

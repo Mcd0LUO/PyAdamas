@@ -903,6 +903,26 @@ def lower_module_ir(mod: Node, srcpath: str) -> str:
     while i < len(m.str_bytes):
         STRBYTES_POOL.append(m.str_bytes[i])
         i += 1
+    # R57 T-COV async：生成器/协程元数据（IR dump 不含）供 asm 的 gen 帧发射取用。
+    while len(GEN_META_POOL) > 0:
+        GEN_META_POOL.pop()
+    i = 0
+    while i < len(m.gen_meta):
+        GEN_META_POOL.append(m.gen_meta[i])
+        i += 1
+    while len(GEN_FUNC_POOL) > 0:
+        GEN_FUNC_POOL.pop()
+    i = 0
+    while i < len(m.funcs):
+        GEN_FUNC_POOL.append(0)
+        i += 1
+    i = 0
+    while i < len(m.gen_meta):
+        gparts: list[str] = m.gen_meta[i].split("|")
+        grf: int = int(gparts[1])
+        if grf >= 0 and grf < len(GEN_FUNC_POOL):
+            GEN_FUNC_POOL[grf] = 1
+        i += 1
     # R55 cover2：零开销 finally 早退的 fin.early 块挪到函数末尾并重编块下标。
     # 注意：stage0 只在 compile_function_body 里重排，入口 __pa_main **不重排**
     # （lower.cpp run() 没有 relocate 调用）→ 模块级 try/finally 的块留在原位。

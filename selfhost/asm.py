@@ -775,7 +775,12 @@ def emit_module(m: Module) -> list[str]:
         emit(st, "\t.long 0")
         emit(st, "\t.long 0")
         emit(st, ".Lclos" + str(i) + ":")
-        emit(st, q(".Lshim" + str(i)))
+        # R57 T-COV async：resume 函数不是函数值参与者，闭包描述符直接指函数
+        # 本体（stage0 closure_needs_shim 对可挂起函数返回 false）。
+        if m.funcs[i].is_gen == 1:
+            emit(st, q(".Lf" + str(i)))
+        else:
+            emit(st, q(".Lshim" + str(i)))
         emit(st, "\t.quad 0")
         i += 1
     # R48 P0：程序里有类实现 __del__ → 给运行期一个强符号覆盖 rt_del.c 的弱定义
@@ -794,6 +799,36 @@ def emit_module(m: Module) -> list[str]:
         i += 1
     emit(st, "\t.text")
     emit(st, "\t.file 1 \"" + asm_escape(path) + "\"")
+    # R57 T-COV async：生成器帧释放函数（gcrel）在函数之前发射（stage0
+    # backend/codegen.cpp 同一位置；槽种类/顺序来自 lower 的 gen_meta 侧通道）。
+    gi3: int = 0
+    while gi3 < len(m.gen_n_slots):
+        emit(st, "")
+        emit(st, "# ---- gcrel gen g" + str(gi3) + " ----")
+        emit(st, "\t.align 8")
+        emit(st, ".Lgengcrel" + str(gi3) + ":")
+        emit(st, "\t.cfi_startproc")
+        emit(st, "\tpushq %rbx")
+        emit(st, "\t.cfi_def_cfa_offset 16")
+        emit(st, "\t.cfi_offset %rbx, -16")
+        emit(st, "\tmovq %rdi, %rbx")
+        kk3: int = 0
+        while kk3 + 1 < len(m.gen_kinds[gi3]):
+            slot3: int = m.gen_kinds[gi3][kk3]
+            kind3: int = m.gen_kinds[gi3][kk3 + 1]
+            emit(st, "\tleaq " + str(8 * (10 + slot3)) + "(%rbx), %rdi")
+            emit(st, "\tmovq $" + str(kind3) + ", %rsi")
+            emit(st, "\tcall pa_gen_slot_release")
+            kk3 += 2
+        emit(st, "\tcmpq $1, 8(%rbx)")
+        emit(st, "\tje .Lgengcreldone" + str(gi3))
+        emit(st, ".Lgengcreldone" + str(gi3) + ":")
+        emit(st, "\tpopq %rbx")
+        emit(st, "\t.cfi_def_cfa_offset 8")
+        emit(st, "\t.cfi_restore %rbx")
+        emit(st, "\tret")
+        emit(st, "\t.cfi_endproc")
+        gi3 += 1
     if len(m.cls_names) > 0:
         emit_class_dynwrappers(m, st)
     if len(m.cls_names) > 0:
@@ -802,7 +837,9 @@ def emit_module(m: Module) -> list[str]:
         emit_func(st, m, f)
     i = 0
     while i < len(m.funcs):
-        emit_closure_shim(st, m.funcs[i], i)
+        # R57 T-COV async：resume 函数没有闭包 shim（不可作为函数值调用）。
+        if m.funcs[i].is_gen == 0:
+            emit_closure_shim(st, m.funcs[i], i)
         i += 1
     emit(st, "\t.section .data.rel.ro,\"aw\",@progbits")
     emit(st, "\t.align 8")

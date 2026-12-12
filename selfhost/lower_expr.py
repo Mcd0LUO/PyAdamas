@@ -21,13 +21,11 @@ def dc_dec_head(d: Node) -> str:
             return head_args(b.head) + "." + h[11:len(h) - 1]
     return ""
 
-
 def dc_is_dataclass_dec(d: Node) -> int:
     n: str = dc_dec_head(d)
     if n == "dataclass" or n == "dataclasses.dataclass":
         return 1
     return 0
-
 
 def dc_is_dc_import(n: Node) -> int:
     # `from dataclasses import dataclass`（仅裸名）：编译期展开后无运行期含义。
@@ -38,7 +36,6 @@ def dc_is_dc_import(n: Node) -> int:
     if n.labels[0] != "dataclass":
         return 0
     return 1
-
 
 def dc_module_has_dataclass(body: list[Node]) -> int:
     i: int = 0
@@ -52,7 +49,6 @@ def dc_module_has_dataclass(body: list[Node]) -> int:
                 j += 1
         i += 1
     return 0
-
 
 def dc_init_node(st: Node, bs: list[Node]) -> Node:
     # 合成 __init__(self, f1: T1, ...) 体 = self.f1 = f1 ...（字段声明序）。
@@ -99,7 +95,6 @@ def dc_init_node(st: Node, bs: list[Node]) -> Node:
     add_group(fn, "body:", body2)
     return fn
 
-
 def dc_expand_class(st: Node) -> None:
     if len(st.kids) > 0:
         unsup("dataclass inheritance")
@@ -116,7 +111,6 @@ def dc_expand_class(st: Node) -> None:
     # 装饰器已消解：prescan 的「class decorator」fail-closed 只保留给其它装饰器。
     st.dec_exprs = []
     st.decorators = []
-
 
 def dc_expand_module(body: list[Node]) -> None:
     # 只在模块确有 @dataclass 时消解 dataclasses from-import（避免把普通
@@ -537,6 +531,8 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
         unsup("expr leaf " + h)
     if k == "BIN":
         h = n.head
+        if h == "Await":
+            return await_result_ty(expr_type(m, env, n.kids[0]))
         if h[0:6] == "BinOp(":
             op: str = head_args(h)
             lt: str = expr_type(m, env, n.kids[0])
@@ -733,6 +729,9 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             unsup("call func shape")
         fn0: Node = fk[0]
         if fn0.kind == "BIN" and fn0.head[0:11] == "Attribute(.":
+            asyrt: str = asyncio_attr_ret(m, env, n)
+            if asyrt != "":
+                return asyrt
             # R45 网关：native 模块成员调用（math.sqrt/os.path.exists/...）。
             mv: int = mod_resolve_attr(fn0)
             if mv == 1:
@@ -1060,7 +1059,6 @@ def gen_big_value(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             return bv
     return gen_expr(m, f, env, n)
 
-
 def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     # stage0 Lowerer::expr 入口：`if (e.line > 0) cur_line_ = e.line;`。
     # 单行语句里各节点行 == 语句行（无变化）；多行表达式（跨行 list 字面量等）
@@ -1119,6 +1117,8 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         unsup("expr leaf " + h)
     if k == "BIN":
         h = n.head
+        if h == "Await":
+            return gen_await(m, f, env, n)
         if h[0:6] == "BinOp(":
             return gen_binop(m, f, env, n)
         if h == "Subscript":

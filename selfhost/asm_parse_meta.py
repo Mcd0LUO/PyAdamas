@@ -117,6 +117,10 @@ class Func:
         self.n_vreg_slots: int = 0
         self.slot_reg: list[str] = []
         self.n_saved: int = 0
+        # R57 T-COV async：resume 函数（gen 帧 ABI：%r15 = 堆帧基址；槽在
+        # 8*(10+s)(%r15)；callee-saved 只有 %r15）。saved_regs = pop/push 顺序表。
+        self.is_gen: int = 0
+        self.saved_regs: list[str] = []
         self.loop_header: list[int] = []
         self.self_rec: int = 0
         self.out_bytes: int = 0
@@ -167,6 +171,19 @@ class Module:
         # lower_handler_flags() 在进程内传入，下标 = IR 函数下标）。缺省空 = 全 0
         #（asm_ir 纯 IR 模式）：老 setjmp 函数在该模式下不做 hazard 判据。
         self.handler_flags: list[int] = []
+        # R57 T-COV async：生成器元数据（IR dump 不含；canonical 路径由 lower 的
+        # lower_gen_meta()/lower_gen_func_flags() 在进程内传入）。gen_meta 每行 =
+        # "<n_slots>|<resume_fidx>|<frame_kind>|<slot>:<kind>,..."；gen_flags 每
+        # 函数一标志（1 = resume，gen 帧 ABI）。纯 IR 模式两个池都为空 → gen.*
+        # op fail-closed（不允许静默产出错 asm）。
+        self.gen_meta: list[str] = []
+        self.gen_flags: list[int] = []
+        # 解析后的生成器表（下标 = gen.new 的 gidx）。gen_kinds 每项是扁平
+        # [slot0, kind0, slot1, kind1, ...]（gcrel 释放顺序按槽号升序 = 本序）。
+        self.gen_n_slots: list[int] = []
+        self.gen_resume: list[int] = []
+        self.gen_fk: list[int] = []
+        self.gen_kinds: list[list[int]] = []
         self.funcs: list[Func] = funcs
         self.srcpath: str = ""
         self.defnames: list[str] = []

@@ -532,6 +532,10 @@ def mod_resolve_attr(n: Node) -> int:
         MOD_RES_N.pop()
     MOD_RES_M.append(mod)
     MOD_RES_N.append(nm)
+    # R57 T-COV async：asyncio.run/sleep 是 lower 专路径（不是普通 native 表成员），
+    # 这里返回 1 让 gen_call 走 mod_call 的 asyncio 分派。
+    if mod == "asyncio" and (nm == "run" or nm == "sleep"):
+        return 1
     if mod_fn_row(mod, nm) != "":
         return 1
     if mod_const_row(mod, nm) != "":
@@ -721,6 +725,9 @@ def mod_join_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
 
 
 def mod_call(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str) -> int:
+    # R57 T-COV async：asyncio 专路径（run -> pa_asyncio_run，sleep -> pa_asyncio_sleep）。
+    if mod == "asyncio":
+        return gen_asyncio_call(m, f, env, n, member)
     if mod == "os.path" and member == "join":
         return mod_join_call(m, f, env, n)
     row: str = mod_fn_row(mod, member)

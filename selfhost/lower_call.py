@@ -1025,8 +1025,8 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 abi_same = 0
         i += 1
     res: int = 0
-    if abi_same == 1:
-        res = e_call_direct(m, f, m.fn_expected[fi - 1], rtyv, argvs)
+    if abi_same == 1 and f.is_coro == 0:
+        res = e_call_direct(m, f, m.fn_expected[fi - 1] + m.fn_async[fi - 1], rtyv, argvs)
     else:
         res = e_call_ind(m, f, callee, rtyv, argvs)
     if is_heap(rtyv):

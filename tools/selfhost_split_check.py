@@ -51,7 +51,7 @@ GROUPS = [
     ("lower", "72e5bb81", "lower.py",
      ["lower_base.py", "lower_expr.py", "lower_stmt.py"],
      [
-      "lower_base.py", "lower_ir.py", "lower_decl.py", "lower_import.py", "lower_native.py", "lower_pymod.py", "lower_pymodcls.py", "lower_expr.py", "lower_expr2.py", "lower_op.py", "lower_print.py", "lower_op_method.py", "lower_call.py", "lower_call2.py", "lower_fill.py", "lower_stmt.py", "lower_raise.py", "lower_stmt2.py", "lower_infer.py", "lower_for_cls.py", "lower_with.py", "lower_mod.py", "lower_mod2.py", "lower_closure.py"]),
+      "lower_base.py", "lower_ir.py", "lower_decl.py", "lower_import.py", "lower_native.py", "lower_pymod.py", "lower_pymodcls.py", "lower_expr.py", "lower_expr2.py", "lower_op.py", "lower_print.py", "lower_op_method.py", "lower_call.py", "lower_call2.py", "lower_fill.py", "lower_stmt.py", "lower_raise.py", "lower_stmt2.py", "lower_infer.py", "lower_for_cls.py", "lower_with.py", "lower_mod.py", "lower_mod2.py", "lower_async.py", "lower_closure.py"]),
     ("pa_compiler", "72e5bb81", "pa_compiler.py", None,
      ["pc_base.py", "pc_native.py", "pa_compiler.py", "pc_tail.py"]),
 ]
@@ -71,12 +71,9 @@ POST_SPLIT_EDITS = {
                      "6b6fabe6ce63e6f1；R55 cover2: asm 类元数据自有字段口径（CLASSES.own_fields）；"
                      "R56 optpipe: --opt=ifconv|pipe、--opt-level=1|2、--opt-report|--opt-strict "
                      "（docs/arch/123-r56-optpipe.md）；"
-                     "R56 T-COV-2: canonical 路径在 analyze_func 前调 mark_env_funcs（堆闭包 env 槽）；"
-                     "R57 T-OPT: --opt=* 前把每函数真实 vreg 尺寸（含幽灵 vreg）与 has_handlers "
-                     "交给 IR 框架（ir_set_opt_meta，定义在 ir_optmeta.py）；"
-                     "R57c T-OPT rc：同一次交接追加字符串池 is_bytes 列表（lower_str_bytes 第三参；"
-                     "rc_immortal_elide 的 char_tab_const 判据）",
-                     "7b6a280ed1dbaed0"),
+
+                     "R56 T-COV-2: canonical 路径在 analyze_func 前调 mark_env_funcs（堆闭包 env 槽）",
+                     "R57 T-COV covasync2: canonical 传入 lower_gen_meta()/lower_gen_func_flags()" "并在 analyze 前 apply_gen_meta（gen 帧元数据）", "e2f9cb4eefaaa830"),
     # R45 gateway：lower 组新增 lower_native.py 段（native 模块成员表 + import/
     # from-import 降级），并接入 lower_mod/lower_expr/lower_call。
     # R46 pymod：lower 组新增 lower_pymod.py 段（纯 Python stdlib 源模块编译管线：
@@ -111,16 +108,9 @@ POST_SPLIT_EDITS = {
                "编译顺序 DFS 预计算、嵌套 def 局部 func 槽绑定、函数体内自引用 func.addr、"
                "同名 def 跨作用域/分支的间接调用口径；cell 创建/读写、env 槽、func.code + "
                "pa_closure_new 闭包构造、捕获名字典序 env 顺序；Node 对象不比较，嵌套 def 捕获"
-               "表按语句序游标对应——pa 子集不允许类实例比较，自举编译自身必须避开）；"
-               "R57 T-OPT: VREG_POOL/lower_vreg_sizes（每函数真实 vreg_ty.size() 口径，"
-               "含 lower 期 erase 指令后的幽灵 vreg）与 has_handlers 池同机制进程内交接；"
-               "R57c T-OPT rc: STRBYTES_POOL/lower_str_bytes（字符串池 is_bytes 标志进程内"
-               "交接；canonical IR dump 不打印，rc_immortal_elide 的 char_tab_const 需要）；"
-               "R57 T-COV: 内建 dict()/dict(d)、dict.items/keys/values、divmod、isinstance/type 折叠、"
-               "bytes 比较、sorted(list[tuple])、裸 list 返回洞定型（vect_stride_scatter 旧账）、"
-               "lower_call/lower_expr 尾段切出 lower_call2/lower_expr2；covinf: lower_infer.py 窄推断；"
-               "strict: cov_precheck_module fail-closed 预扫 + 无 __init__ 构造拒绝",
-               "656bd5ed3a772de1"),
+
+               "表按语句序游标对应——pa 子集不允许类实例比较，自举编译自身必须避开）",
+               "R57 T-COV covasync2: async/await 最小子集（async def 双函数槽/coroutine 类型/" "await 挂起点/gen.* IR 发射/asyncio run+sleep 表/协程内间接 call），" "新增 lower_async.py 段（async/await 最小协程子集从 lower_mod2/lower_base 尾部切出；25 段组）", "8b0d1767b46900aa"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -150,10 +140,9 @@ POST_SPLIT_EDITS = {
             "R56 covunk: pa_list_sum_f64/pa_round_i64/pa_big_round/pa_big_pow_mod 等 rt 注册；"
             "R56 T-COV-2: func.code 解析/发射（恒取 shim，stage0 closure_needs_shim）、"
             "堆闭包函数 env 槽推断（mark_env_funcs 移入 asm_sort.py）与入口 %r10 落槽、"
-            "pa_closure_new 普通 ABI 注册；"
-            "R57 T-COV: pa_dict_items 普通 ABI 注册（dict.items() 物化）；tuple_owner_kind"
-            "对 tuple[float,...] 保持 0（stage0 list_kind 只给 List 打 4）",
-            "12f21930fdeb932c"),
+
+            "pa_closure_new 普通 ABI 注册",
+            "R57 T-COV covasync2: gen.* IR op 解析/发射、resume 的 %r15 堆帧 ABI" "（序言/槽寻址/尾声/CFI）、gcrel 帧释放函数、resume 无 shim/闭包描述符" "直指函数体、coroutine+asyncio rt 注册、gen meta 侧通道", "098d08a87a8abcf3"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

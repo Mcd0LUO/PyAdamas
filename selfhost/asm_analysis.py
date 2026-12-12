@@ -4,8 +4,12 @@
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
 def analyze_func(m: Module, f: Func) -> None:
+    # R57 T-COV async：resume 函数的 gen 帧元数据已由 apply_gen_meta 填好；
+    # 这里只按普通函数分析（vreg/帧布局/循环头），槽提升与帧记录在后面跳过。
     # R51：P3 shadow tag 门控（模块级，首次调用时算一次）。
     tags_on(m)
+    if f.is_gen == 1 and m.tags_on == 1:
+        fail("generator/async with P3 tag ABI not modeled: " + f.irname)
     nv: int = 0
     for bb in f.blocks:
         for ins in bb.insts:
@@ -512,6 +516,13 @@ def analyze_func(m: Module, f: Func) -> None:
         i += 1
     f.slot_reg = slot_reg
     f.n_saved = k
+    if f.is_gen == 1:
+        abel_gen_slots(f)
+    else:
+        i = 0
+        while i < f.n_saved:
+            f.saved_regs.append(SLOT_REGS[i])
+            i += 1
     # 出参区 + 帧布局（frame.h 的 Frame::layout）
     worst: int = 16
     for bb in f.blocks:
@@ -619,6 +630,9 @@ def analyze_func(m: Module, f: Func) -> None:
         rec_words = 6 + rec_entries
     f.rec_entries = rec_entries
     f.rec_words = rec_words
+    if f.is_gen == 1:
+        abel_gen_frame_reset(f)
+        rec_words = 0
     total: int = f.n_named + f.n_vreg_slots + f.n_tag_words + rec_words
     fixed: int = 8 * f.n_saved + out_bytes
     p: int = 8 * total
@@ -632,6 +646,9 @@ def analyze_func(m: Module, f: Func) -> None:
 def slot_mop(f: Func, s: int) -> str:
     if s < 0 or s >= f.n_named:
         fail("slot index out of range: " + str(s))
+    if f.is_gen == 1:
+        # R57 T-COV async：resume 的命名槽在堆帧里（%r15 基址，8*(10+s)）。
+        return str(8 * (10 + s)) + "(%r15)"
     r: str = f.slot_reg[s]
     if r != "":
         return r
@@ -730,8 +747,18 @@ def single_use_in_block(f: Func, v: int) -> int:
 
 
 def f_sym(f: Func) -> str:
-    return "pyadamas_fn_" + str(f.idx) + f.irname
-
+    # R57 T-COV async：resume 的 IR 名含 '$'（stage0 符号只允许 [A-Za-z0-9_.]），
+    # stage0 codegen 的 sanitize 把它替换成 '_'（pyadamas_fn_1f_1_resume）。
+    nm: str = ""
+    i: int = 0
+    while i < len(f.irname):
+        c: str = f.irname[i]
+        if c == "$":
+            nm += "_"
+        else:
+            nm += c
+        i += 1
+    return "pyadamas_fn_" + str(f.idx) + nm
 
 def block_label(fi: int, bi: int) -> str:
     return ".Lf" + str(fi) + "_b" + str(bi)
@@ -1163,3 +1190,6 @@ def emit_dec(st: EmitState, f: Func, v: int) -> None:
     emit(st, ".Ldecslow_" + str(slow) + ":")
     emit1(st, "call", "pa_rc_dec_slow")
     emit(st, ".Ldecdone_" + str(done) + ":")
+
+
+# ── R57 T-COV async：生成器/协程元数据装配（canonical 侧通道）────────────
