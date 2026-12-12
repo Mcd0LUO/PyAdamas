@@ -719,6 +719,32 @@ def gen_compare(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         return r1
     if lt == "big" or rt == "big":
         return gen_big_compare(m, f, env, n, kind, lt, rt)
+    if lg_on() == 1 and (op == "==" or op == "!="):
+        # R59 fix：类实例 ==/!= 优先走 __eq__/__ne__（stage0 compare_ops.cpp 的
+        # lower_dunder_eq：左类优先、无则右镜像；dataclass 合成 __eq__）。
+        lci7: int = cls_find(lt)
+        rci7: int = cls_find(rt)
+        if lci7 >= 0 or rci7 >= 0:
+            ci7: int = lci7
+            swapped: int = 0
+            if ci7 < 0:
+                ci7 = rci7
+                swapped = 1
+            mi7: int = cls_method_find(CLASSES[ci7], "__eq__")
+            if mi7 < 0:
+                unsup("class comparison without __eq__: " + lt + "/" + rt)
+            a7: int = 0
+            b7: int = 0
+            if swapped == 1:
+                a7 = gen_expr(m, f, env, n.kids[1])
+                b7 = gen_expr(m, f, env, n.kids[0])
+            else:
+                a7 = gen_expr(m, f, env, n.kids[0])
+                b7 = gen_expr(m, f, env, n.kids[1])
+            r7c: int = e_vcall(m, f, CLASSES[ci7].method_slots[mi7], IR_BOOL, [a7, b7])
+            if op == "!=":
+                return e_un_not(m, f, r7c)
+            return r7c
     if lt == "unknown" or rt == "unknown":
         # stage0 compare_ops：任一侧 unknown → pa_any_cmp(cop, l, r, desc(l), desc(r))
         # （按运行期标签分派 int/boxed float/str 混比）。

@@ -150,3 +150,33 @@ python3 tools/selfhost_split_check.py && bash tests/check_size.sh
 #   ref: stage0 按 tools/selfhost_splice.STAGE0_CONTRACT_ENV 跑 ir/asm -O0
 #   pa : python3 L5_full.py canonical <probe.py> <out.s>（+ len_bytes/cast_* shim）
 ```
+
+## 10. 合并后回归修复（fixedpoint stage2 link，2026-12-12）
+
+本轨合入 master（`acc83220`）后 `--fixedpoint` 闸门 FAIL：`stage2 = as+cc(P1 + rt.o)` 链接报
+`pyadamas$dataclasses$v$0$init/$ready/$g$dataclass` 未定义。两个独立根因：
+
+1. **运行期 import 发射是单 TU 无法链接的（lead 已修，`213f5266`）**：lower 的
+   `import.module dataclasses`（C 族）引用的模块对象属于外部构建产物（stage0 `build` 才编链），
+   而 stage2/l5_accept 只链接 `rt.o`。master 的修法是**恢复 `from dataclasses import dataclass`
+   的编译期消解**（装饰器在展开时消费，运行期绑定在 pa 子集里不可用）→ 不再有 import 引用，
+   链接自然通过。本轮不去重开运行期发射：pa 的 dataclass 支持就是编译期语义。
+2. **R59 T-SPEED 的 IR 快加载路径绕过了 P2 交接（本轮修）**：合并进来的
+   `selfhost/pc_irfast.py`（`PC_IRFAST_ON=1` 默认）用 `irf_load_module` 取代 `asm.parse_ir`，
+   而 R59 的 `m.type_tags = lower_lang_gaps()` + `ASM_TYPE_TAGS[0]` 交接只写在 `parse_ir` 里 →
+   lang_gaps 构建下 asm 侧 ptag 发射**整体静默失效**（G8.5 的 ptag 族回退且无闸门报警）。
+   修法：`irf_load_module` 末尾补同一交接。
+3. **lang_gaps 用户类用法缺口（本轮修，l5_accept 回归暴露）**：dataclass 合成 `__repr__`/`__eq__`
+   使「类实例作为字段」的用法进入 lower：`repr(类实例)` → vcall `__repr__`（stage0
+   `expr_dunder.cpp dunder_str(prefer_repr=true)`）、类实例 `==`/`!=` → vcall `__eq__`
+   （stage0 `compare_ops.cpp lower_dunder_eq`，左类优先/右镜像）。两者都只在 `lg_on()` 门控内
+   启用，非 dataclass 程序不变。
+
+实测（worktree 分支 `p459-m4-parity2`，base=`843a3c9e`，stage0=`build/lead/pyadamas`）：
+
+- `CHECKALL_FIXEDPOINT_FRESH=1 bash tools/checkall.sh --fixedpoint`：**PASS（162.8s）** ——
+  stage2 链接/构建通过、**P1==P2 4,141,304 行 asm 逐字节**、stage2==stage3、行为等价 16/16；
+- `bash tools/selfhost_asm_diff.sh … --canonical --run-sample 5`：**513/513 pass**，IR+asm
+  逐字节（run-ok 抽样）；
+- `bash tools/selfhost_l5_accept.sh`：**5/5**（全部 dataclass 用例 canonical 接受 + 链接 + 运行
+  与 CPython 逐字节一致；修复前 `dc_two_classes` 因 `repr(Point)`/`Point == Point` 缺口被拒）。
