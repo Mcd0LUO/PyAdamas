@@ -64,10 +64,8 @@ def is_exc_name(t: str) -> int:
         i += 1
     return 0
 
-
 # R57 R-COV 富异常：e.__cause__ 的静态类型（stage0 mk_optional(mk_exception)）。
 IR_EXC_OPT: str = "Exception | None"
-
 
 def is_exc_ty_text(t: str) -> int:
     # 异常值的静态类型：扁平 Exception / 内建异常名 / 自定义异常类名。
@@ -77,7 +75,6 @@ def is_exc_ty_text(t: str) -> int:
     if cix >= 0 and CLASSES[cix].is_exc == 1:
         return 1
     return 0
-
 
 def is_exc_value_ty(t: str) -> int:
     # 扁平异常值（Exception / 内建异常名 / 平自定义异常类名）；富异常类是真实例，
@@ -247,7 +244,6 @@ def cls_lk_slot(ci: Cls, name: str) -> int:
         return -1
     return ci.lk_slots[i]
 
-
 def cls_sealed(ci: Cls) -> int:
     i: int = 0
     while i < len(SEALED_CIDS):
@@ -255,7 +251,6 @@ def cls_sealed(ci: Cls) -> int:
             return 1
         i += 1
     return 0
-
 
 def cls_build_lk(ci: Cls) -> None:
     # 继承展开的方法查找表（基类在 CLASSES 序里已展开完）。
@@ -302,7 +297,6 @@ def cls_build_lk(ci: Cls) -> None:
             ci.lk_owner.append(ci.cid)
         j += 1
 
-
 def cls_clear() -> None:
     while len(CLASSES) > 0:
         CLASSES.pop()
@@ -315,10 +309,8 @@ def cls_clear() -> None:
     while len(SLOT_VALS) > 0:
         SLOT_VALS.pop()
 
-
 def unsup(msg: str) -> None:
     raise ValueError("lower unsupported: " + msg)
-
 
 def head_args(h: str) -> str:
     i: int = h.find('(')
@@ -329,7 +321,6 @@ def head_args(h: str) -> str:
         return ""
     return h[i + 1:j]
 
-
 def grp(n: Node, label: str) -> list[Node]:
     i: int = 0
     while i < len(n.groups):
@@ -339,7 +330,6 @@ def grp(n: Node, label: str) -> list[Node]:
     unsup("missing group " + label + " in " + n.head)
     return []
 
-
 def maybe_grp(n: Node, label: str) -> list[Node]:
     i: int = 0
     while i < len(n.groups):
@@ -347,7 +337,6 @@ def maybe_grp(n: Node, label: str) -> list[Node]:
             return n.groups[i].kids
         i += 1
     return []
-
 
 def grp_all(n: Node, label: str) -> list[Node]:
     # 同一标签重复出现的组（dict 字面量的 key:/value: 对）：按出现序拼接。
@@ -361,7 +350,6 @@ def grp_all(n: Node, label: str) -> list[Node]:
                 j += 1
         i += 1
     return out
-
 
 # ── 64 位无符号辅助（pa 的 int 是 i64；用 16 位分肢避免有符号溢出）──────────
 def u_mul64(a: int, b: int) -> int:
@@ -384,10 +372,8 @@ def u_mul64(a: int, b: int) -> int:
         i += 1
     return r[0] | (r[1] << 16) | (r[2] << 32) | (r[3] << 48)
 
-
 def u_lshr(h: int, k: int) -> int:
     return (h >> k) & ((1 << (64 - k)) - 1)
-
 
 def u_utf8(s: str) -> list[int]:
     out: list[int] = []
@@ -410,7 +396,6 @@ def u_utf8(s: str) -> list[int]:
             out.append(0x80 | (c & 0x3F))
         i += 1
     return out
-
 
 def u_hash(s: str) -> int:
     # std::hash<std::string> = libstdc++ _Hash_bytes(data, len, 0xc70f6907)
@@ -443,7 +428,6 @@ def u_hash(s: str) -> int:
     h = h ^ u_lshr(h, 47)
     return h
 
-
 def u_pow2_mod(m: int) -> int:
     # 2^64 mod m：pa 的 int 是 i64，u_hash 可能为负（bit pattern 即无符号值），
     # 桶下标必须按无符号取模才能复刻 libstdc++ size_t 语义。
@@ -454,7 +438,6 @@ def u_pow2_mod(m: int) -> int:
         i += 1
     return r
 
-
 def u_mod(h: int, m: int) -> int:
     # pa/Python 的 % 对负数给非负余数（floor 语义），但值是无符号 U = h + 2^64；
     # U % m = (h % m + 2^64 % m) % m。
@@ -462,7 +445,6 @@ def u_mod(h: int, m: int) -> int:
     if h < 0:
         r = (r + u_pow2_mod(m)) % m
     return r
-
 
 def u_next_bkt(n: int) -> int:
     i: int = 0
@@ -472,7 +454,6 @@ def u_next_bkt(n: int) -> int:
         i += 1
     unsup("unordered_map bucket count too large (>" + str(n) + ")")
     return 0
-
 
 # ── libstdc++ unordered_map<string,Symbol> 迭代顺序模拟 ──────────────────────
 # 节点用平行数组表示：um_names[i] / um_next[i]；桶存「桶首节点的前驱」：
@@ -577,7 +558,6 @@ class UMap:
             p = self.nexts[p]
         return out
 
-
 def um_order(names: list[str]) -> list[str]:
     m: UMap = UMap()
     i: int = 0
@@ -595,12 +575,10 @@ class Rec:
         self.typ: str = ""
         self.line: int = 0
 
-
 class BBlk:
     def __init__(self, name: str) -> None:
         self.name: str = name
         self.insts: list[Rec] = []
-
 
 class IrFn:
     def __init__(self, idx: int, label: str, ret: str) -> None:
@@ -711,7 +689,6 @@ class IrFn:
         self.gen_cont: list[int] = []
         self.gen_state_next: int = 0
 
-
 class IrMod:
     def __init__(self, srcpath: str) -> None:
         self.globals_n: list[str] = []
@@ -767,8 +744,6 @@ class IrMod:
         self.cb_attr_gis: list[int] = []
         self.cb_attr_tys: list[str] = []
 
-
-
 def gfind(m: IrMod, name: str) -> int:
     i: int = 0
     while i < len(m.globals_n):
@@ -777,7 +752,6 @@ def gfind(m: IrMod, name: str) -> int:
         i += 1
     return -1
 
-
 def gadd(m: IrMod, name: str, ty: str) -> int:
     gi: int = gfind(m, name)
     if gi >= 0:
@@ -785,7 +759,6 @@ def gadd(m: IrMod, name: str, ty: str) -> int:
     m.globals_n.append(name)
     m.globals_t.append(ty)
     return len(m.globals_n) - 1
-
 
 def intern_str(m: IrMod, s: str) -> int:
     i: int = 0
@@ -796,7 +769,6 @@ def intern_str(m: IrMod, s: str) -> int:
     m.strings.append(s)
     m.str_bytes.append(0)
     return len(m.strings) - 1
-
 
 def intern_bytes(m: IrMod, s: str) -> int:
     # stage0 const_bytes / intern_lit(s, is_bytes=true)：与 str 池项互不去重。
@@ -809,12 +781,10 @@ def intern_bytes(m: IrMod, s: str) -> int:
     m.str_bytes.append(1)
     return len(m.strings) - 1
 
-
 # R39 G10：big 字面量池。stage0 IR dump 不打印 bigs 表（只有 const.big #k），
 # asm 侧要按十进制串算 limb 表，所以 lower 在进程内通过 BIG_POOL/
 # lower_big_pool() 把池交给 asm（canonical 路径）。
 BIG_POOL: list[str] = []
-
 
 def intern_big(m: IrMod, dec: str) -> int:
     i: int = 0
@@ -825,7 +795,6 @@ def intern_big(m: IrMod, dec: str) -> int:
     m.bigs.append(dec)
     return len(m.bigs) - 1
 
-
 def lower_big_pool() -> list[str]:
     out: list[str] = []
     i: int = 0
@@ -833,7 +802,6 @@ def lower_big_pool() -> list[str]:
         out.append(BIG_POOL[i])
         i += 1
     return out
-
 
 # R50：每函数的 has_handlers 标志（IR dump 不含；canonical 路径进程内交给 asm）。
 HANDLER_POOL: list[int] = []
@@ -850,7 +818,6 @@ VREG_POOL: list[int] = []
 # 在进程内交给 IR 框架（ir_set_opt_meta 第三参）。
 STRBYTES_POOL: list[int] = []
 
-
 def lower_vreg_sizes() -> list[int]:
     out: list[int] = []
     i: int = 0
@@ -858,7 +825,6 @@ def lower_vreg_sizes() -> list[int]:
         out.append(VREG_POOL[i])
         i += 1
     return out
-
 
 def lower_handler_flags() -> list[int]:
     out: list[int] = []
@@ -868,7 +834,6 @@ def lower_handler_flags() -> list[int]:
         i += 1
     return out
 
-
 def lower_str_bytes() -> list[int]:
     out: list[int] = []
     i: int = 0
@@ -876,7 +841,6 @@ def lower_str_bytes() -> list[int]:
         out.append(STRBYTES_POOL[i])
         i += 1
     return out
-
 
 def is_heap(ty: str) -> bool:
     # R57 R-COV：可选异常（e.__cause__ 的 "Exception | None"）按内层类型判堆。
@@ -946,7 +910,6 @@ def is_heap(ty: str) -> bool:
         return True
     return False
 
-
 def ty_func(params: list[str], ret: str) -> str:
     s: str = "func("
     i: int = 0
@@ -959,11 +922,9 @@ def ty_func(params: list[str], ret: str) -> str:
     s += ret
     return s
 
-
 def ty_func_parts(ty: str) -> list[str]:
     # R59 T-COV cov-unk：实现在 lower_expr2.ty_func_parts2（括号深度配对版）。
     return ty_func_parts2(ty)
-
 
 def value_func_ty(m: IrMod, env: Env, nm: str) -> str:
     # 局部/全局函数值变量的静态类型（func(...) -> R 文本）；其余返回 ""。
@@ -978,7 +939,6 @@ def value_func_ty(m: IrMod, env: Env, nm: str) -> str:
     if t[0:5] == "func(":
         return t
     return ""
-
 
 def float_ir_text(v: float) -> str:
     # const.float 文本 = stage0 IR dump 的 std::format("{}", double)：最短往返
@@ -1058,18 +1018,15 @@ def float_ir_text(v: float) -> str:
         return "-" + out
     return out
 
-
 def is_num_ty(t: str) -> int:
     if t == IR_INT or t == IR_BOOL or t == IR_FLOAT or t == "u64":
         return 1
     return 0
 
-
 def is_fp_ty_l(t: str) -> int:
     if t == IR_FLOAT:
         return 1
     return 0
-
 
 def arith_ty(lt: str, rt: str, op: str) -> str:
     # stage0 的 usual arithmetic conversions：+ - * // % ** 在任一侧是 float 时
@@ -1091,26 +1048,22 @@ def arith_ty(lt: str, rt: str, op: str) -> str:
         return "u64"
     return IR_INT
 
-
 def big_from_i64(m: IrMod, f: IrFn, v: int) -> int:
     # stage0 convert_to：int/bool → big 走 pa_big_from_i64；新堆值进临时栈。
     r: int = e_call_rt(m, f, "pa_big_from_i64", "big", [v])
     rc_temp_push(m, f, r)
     return r
 
-
 def big_from_u64(m: IrMod, f: IrFn, v: int) -> int:
     r: int = e_call_rt(m, f, "pa_big_from_u64", "big", [v])
     rc_temp_push(m, f, r)
     return r
-
 
 def big_from_f64(m: IrMod, f: IrFn, v: int) -> int:
     # stage0：float → big 按 int(float) 向零截断（pa_big_from_f64）。
     r: int = e_call_rt(m, f, "pa_big_from_f64", "big", [v])
     rc_temp_push(m, f, r)
     return r
-
 
 def big_to(m: IrMod, f: IrFn, v: int, to_ty: str) -> int:
     # stage0 convert_to 的 big 来源分支：出 big 不是机器字直通。
@@ -1129,7 +1082,6 @@ def big_to(m: IrMod, f: IrFn, v: int, to_ty: str) -> int:
         return v
     unsup("big -> " + to_ty + " conversion")
     return v
-
 
 def coerce(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
     # stage0 Lowerer::coerce 在 int/float 标量域的 -O0 可见子集：只有
@@ -1192,13 +1144,11 @@ def coerce(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
     unsup("coerce " + from_ty + " -> " + to_ty + " @line " + str(m.cur_line))
     return v
 
-
 def explicit_convert(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
     # int(x)/float(x) 的显式转换：IR 类型不同就发 convert（bool→int 也发），
     # 相同的（int(int)、float(float)）不发指令（stage0 同）。
     if from_ty == to_ty:
         return v
     return fn_def(m, f, to_ty, "convert " + vs(v))
-
 
 def vs(v: int) -> str:

@@ -175,7 +175,7 @@ POST_SPLIT_EDITS = {
                "list(gen)/next(gen)/gen.send 调用面；生成器元素类型两阶段 fn_call_rets 快照 + "
                "devirt 结果类型判据；生成器帧堆/unknown 槽释放与创建包装 is_gen_wrapper；"
                "lower_gen 行限再切新增 lower_gen2.py 段）",
-               "81a7b1a18e29e16f"),
+               "9d092feaaab9ff5d"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
