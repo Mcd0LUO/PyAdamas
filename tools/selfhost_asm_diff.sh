@@ -159,6 +159,27 @@ if [ "$MODE" = "canonical" ] && [ "${SELFHOST_CANON_SINGLE:-0}" != "1" ] &&
   done
   export SELFHOST_CANON_SINGLE=1
   export SELFHOST_PA_REUSE="$TMP/pa_compiler"
+  # R65 T-SPEED：pa_compiler 有 batch（单进程多文件）模式；逐例模式下每个用例要跑
+  # 2 次 pa（主产物 + 确定性复跑），预批处理把 2×N 次进程启动压成 2 次，逐例只读
+  # 预生成产物（batch 与单文件 CLI 产物已实测逐字节一致，见 docs/arch/127）。
+  # SELFHOST_CANON_PREBATCH=0：回退逐例 pa 进程（A/B 对照用）。
+  if [ "${SELFHOST_CANON_PREBATCH:-1}" = "1" ]; then
+    PRE="$TMP/pre"; mkdir -p "$PRE/mine" "$PRE/mine2"
+    BATCH_ARGS=()
+    BATCH_ARGS2=()
+    for d in "$PARDIR"/*/; do
+      bf=$(ls "$d"*.py 2>/dev/null | head -1)
+      [ -n "$bf" ] || continue
+      bn=$(basename "$bf" .py)
+      BATCH_ARGS+=("$bf" "$PRE/mine/$bn.s")
+      BATCH_ARGS2+=("$bf" "$PRE/mine2/$bn.s")
+    done
+    if [ ${#BATCH_ARGS[@]} -gt 0 ]; then
+      "$TMP/pa_compiler" batch "${BATCH_ARGS[@]}" > "$PRE/batch1.log" 2>&1 || true
+      "$TMP/pa_compiler" batch "${BATCH_ARGS2[@]}" > "$PRE/batch2.log" 2>&1 || true
+    fi
+    export SELFHOST_PRE_DIR="$PRE"
+  fi
   if [ -f "$CASE_DIR/params_add.py" ]; then
     export SELFHOST_ASM_PROBE="$(cd "$CASE_DIR" && pwd)/params_add.py"
   fi
@@ -166,6 +187,7 @@ if [ "$MODE" = "canonical" ] && [ "${SELFHOST_CANON_SINGLE:-0}" != "1" ] &&
     xargs -0 -P "$JOBS" -I{} bash -c 'bash "$1" "$2" "$3" --canonical --run-sample "$4" > "$3.log" 2>&1' _ \
       "$0" "$PYADAMAS" {} "$RUN_SAMPLE"
   unset SELFHOST_CANON_SINGLE SELFHOST_PA_REUSE SELFHOST_ASM_PROBE
+  unset SELFHOST_PRE_DIR
   cat "$PARDIR"/*.log > "$TMP/par.log" 2>/dev/null || true
   [ -n "${SELFHOST_ASM_KEEP:-}" ] && cp "$TMP/par.log" "$SELFHOST_ASM_KEEP" 2>/dev/null || true
   pass=$(grep -c '^  OK ' "$TMP/par.log" || true)
@@ -235,7 +257,16 @@ for f in "$CASE_DIR"/*.py; do
   fi
   if [ "$MODE" = "canonical" ]; then
     # 全链：源码 -> (lower -> IR) -> asm.py；中间 IR 落在 <out>.ir
-    if ! "$TMP/pa_compiler" "$src" "$TMP/case.mine" --mode=canonical 2> "$TMP/emit.err"; then
+    if [ -n "${SELFHOST_PRE_DIR:-}" ]; then
+      # 预批处理产物（同 batch 模式产物；缺 = 该例被 pa 拒绝）
+      if [ -f "$SELFHOST_PRE_DIR/mine/$name.s" ] && [ -f "$SELFHOST_PRE_DIR/mine/$name.s.ir" ]; then
+        cp "$SELFHOST_PRE_DIR/mine/$name.s" "$TMP/case.mine"
+        cp "$SELFHOST_PRE_DIR/mine/$name.s.ir" "$TMP/case.mine.ir"
+      else
+        echo "  FAIL $name (canonical compiler: rejected in batch pre-pass)"
+        fail=$((fail + 1)); failed_cases="$failed_cases $name"; continue
+      fi
+    elif ! "$TMP/pa_compiler" "$src" "$TMP/case.mine" --mode=canonical 2> "$TMP/emit.err"; then
       echo "  FAIL $name (canonical compiler: $(head -1 "$TMP/emit.err"))"
       fail=$((fail + 1)); failed_cases="$failed_cases $name"; continue
     fi
@@ -273,7 +304,11 @@ for f in "$CASE_DIR"/*.py; do
   if [ "${SELFHOST_ASM_QL:-0}" = "1" ]; then
     :
   elif [ "$MODE" = "canonical" ]; then
-    "$TMP/pa_compiler" "$src" "$TMP/case.mine2" --mode=canonical 2>/dev/null
+    if [ -n "${SELFHOST_PRE_DIR:-}" ] && [ -f "$SELFHOST_PRE_DIR/mine2/$name.s" ]; then
+      cp "$SELFHOST_PRE_DIR/mine2/$name.s" "$TMP/case.mine2"
+    else
+      "$TMP/pa_compiler" "$src" "$TMP/case.mine2" --mode=canonical 2>/dev/null
+    fi
   else
     "$TMP/pa_asm" "$TMP/case.ir" "$src" > "$TMP/case.mine2" 2>/dev/null
   fi

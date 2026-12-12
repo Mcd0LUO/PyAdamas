@@ -99,7 +99,8 @@ POST_SPLIT_EDITS = {
                      "（manifest COMPILER_GROUPS 新插 desugar 组，序 parser→desugar→asm→lower；"
                      "lambda/genexp/装饰器面接入 canonical；未改 lower 语义）",
                      "R64 desugar 集成: compile_canonical 调 desugar_module(mod, 0)（只做语法级脱糖，dataclass 归 lower 类语义）",
-                     "295080ba82e11bbd"),
+                     "R65 T-SPEED: pa_compiler CLI 增 batch 子命令（single-process 多文件 canonical；canonical harness 预批处理用）",
+                     "6268303183bd5c22"),
     # R45 gateway：lower 组新增 lower_native.py 段（native 模块成员表 + import/
     # from-import 降级），并接入 lower_mod/lower_expr/lower_call。
     # R46 pymod：lower 组新增 lower_pymod.py 段（纯 Python stdlib 源模块编译管线：

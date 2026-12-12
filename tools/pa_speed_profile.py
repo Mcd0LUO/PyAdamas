@@ -48,15 +48,13 @@ BENCH_NAMES = ("binary_trees collatz fannkuch fasta fib mandelbrot matmul nbody 
 # 每项 (old, new) 必须恰好命中 1 次（fail-closed）；锚点消失 = selfhost 源已变，需更新本工具。
 INSTR_PATCHES = [
     (
-        "    t0: float = time.perf_counter()\n"
+        # R64/R65：compile_canonical 在 parse 与 lower 之间插入 desugar_module；
+        # anchor 只依赖稳定行（read_source/parse_source 相邻），t0a 标 parse 起点。
         "    src: str = read_source(srcpath)\n"
-        "    mod: Node = parse_source(src)\n"
-        "    t1: float = time.perf_counter()",
-        "    t0: float = time.perf_counter()\n"
+        "    mod: Node = parse_source(src)",
         "    src: str = read_source(srcpath)\n"
         "    t0a: float = time.perf_counter()\n"
-        "    mod: Node = parse_source(src)\n"
-        "    t1: float = time.perf_counter()",
+        "    mod: Node = parse_source(src)",
     ),
     (
         "    irpath: str = outpath + \".ir\"",
@@ -102,7 +100,7 @@ INSTR_PATCHES = [
         "        eu: int = int((t3 - t2) * 1000000.0 + 0.5)\n"
         "        tu: int = int((t3 - t0) * 1000000.0 + 0.5)\n"
         "        stats_out(pu, lu, eu, tu)\n"
-        "    return 0\n\n\ndef parse_source_to_ast",
+        "    return 0\n\ndef parse_source_to_ast",
         "    if stats:\n"
         "        pu: int = int((t1 - t0) * 1000000.0 + 0.5)\n"
         "        lu: int = int((t2 - t1) * 1000000.0 + 0.5)\n"
@@ -125,7 +123,7 @@ INSTR_PATCHES = [
         " + \" emitmod_us=\" + str(pemu) + \" joincat_us=\" + str(pjcu)"
         " + \" asmwrite_us=\" + str(pawu)"
         " + chr(10))\n"
-        "    return 0\n\n\ndef parse_source_to_ast",
+        "    return 0\n\ndef parse_source_to_ast",
     ),
 ]
 
