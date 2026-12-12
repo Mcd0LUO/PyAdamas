@@ -164,6 +164,58 @@ instparse 1,740.7 ms（占 irparse 64.7%）/ irparse 2,689.8 ms**，与上表差
 - 语料级文本往返全量 = irparse 525.6 + irwrite 44.3 + dump 47.4（按 L5 的 dump/lower 比例估）= **617.3 ms** = 内部 12.6% / wall 5.3%；但 B 档适配器仍付逐指令解析（约 64% irparse），实际可省 **167–279 ms = 内部 3.4–5.7% / wall 1.4–2.4%**。**收益太小**：语料 harness 的正确结论是不做（负结论 §7）。
 - M4/canonical 的进程级并行（16 路）已把 wall 摊薄到 startup 主导；handoff 对 M4 门禁耗时无可测价值。
 
+### 4.4 R68 实测回填（路线 B 落地后，2026-12-13；施工分支 r68-irhandoff-b @ f9d9f2f8/d7dfa36f，基于 61a4b677）
+
+> 口径：worktree 私有 stage0 `build/r68-irhandoff-b/pyadamas` + `tools/pa_speed_profile.py build --work /tmp/r68ih`
+> 的 pa_bin（L5 拼合件 3,106,632 B）；`tools/ir_handoff_probe.py l5 --handoff`（A0 文本路径+.ir / A1 交接+.ir /
+> A2 交接+不落 .ir）与 `corpus --handoff`。共享机 loadavg **5.8–12.6**（远大于收益本体，见噪声结论）；
+> 产物：`/tmp/r68ih/results/handoff_ab_l5.json`、`handoff_ab_corpus.json`。
+
+**L5 自编译（同窗口 min 轮）**：
+
+| 变体 | min wall ms | Δ vs A0 | 逐字节证据 |
+|---|---|---|---|
+| A0（基线：文本解析 + .ir 落盘） | **62,201.7** | — | `.s` md5 `762693472c64`；`.ir` md5 `d91f39c4829b` |
+| A1（交接，.ir 仍落盘 = 契约模式） | **57,993.0** | **-4,208.7 ms（-6.77%）** | `.s`/`.ir` 与 A0 全等 |
+| A2（交接，不落 .ir = 生产形态） | **58,586.1** | **-3,615.6 ms（-5.81%）** | `.s` 与 A0 全等；无 `.ir`（预期） |
+
+顺序平衡复测（A0/A2 成对相邻 ×3 轮取 min）：A0 57,551 / A2 55,729 → **-1,822 ms**；三对差 7,894 / -72 /
+5,383 ms → **单轮墙钟噪声 ±1–8 s，绝对值受共享机负载主导**（同窗口 loadavg 波动 5.8→12.6）。
+
+**相级插桩（pa_bin_prof，同窗口顺序 A0→A1→A2，单位 us）**：
+
+| 相 | A0 | A1 | A2 | 解读 |
+|---|---|---|---|---|
+| lower | 30,562,018 | 29,589,040 | 28,453,270 | A1→A2 -1.14 s = 省 dump_ir 文本装配（含顺序漂移） |
+| irwrite | 33,491 | 26,456 | 2 | A2 不落 .ir（实测 ~0） |
+| irparse | 2,252,609 | **1,533,864** | 1,481,100 | A0→A1 **-0.72 s = 省文本层**；余下 = 逐指令解析照付 |
+| frontend/analyze/emit/join | 8.44/9.76/5.06/0.52 s | 7.35/9.92/5.08/0.51 s | 7.15/9.66/5.05/0.45 s | 顺序漂移量级 ~1 s，说明单轮 wall 差含系统漂移 |
+
+- **结论**：B 路线实测与 §4.2 区间（1.2–1.7 s）一致 —— 文本层 0.72 s + dump ~0.7–1.0 s + 写盘 0.03 s ≈
+  **1.5–1.75 s**；同窗口 min 轮差（1.8–4.2 s）均 > 1.2 s 目标，但绝对值不可跨窗口比（只可比比值）。
+  A1 与 A2 的 min 轮差（0.59 s，A2 反而略慢）在噪声内：**本窗口无法分辨 CANON_IR_TEXT=0 的增量**，
+  但相级 lower/irwrite 已证 dump 与写盘确实被省掉，生产形态仍建议 `CANON_IR_TEXT=0`。
+- 语料级（572 asm_cases，`pa_bin batch` 单进程，2 轮 min）：A0 2,277.5 / A1 2,297.0 / A2 **2,157.2 ms**
+  （A2 **-120.3 ms / -5.3%**）；三变体 572 例 `.s` 聚合 md5 `8967af3a29f6` 全等 → **batch 单进程连续编译
+  IrMod 池无状态泄漏**；与 §4.3 判断一致：进程开销主导，harness 不做交接。
+
+**正确性回归（R68 施工验收）**：
+
+1. canonical 572/572：`PYADAMAS_IR_HANDOFF=0/1` 各跑一次 `tools/selfhost_asm_diff.sh --canonical`：
+   `pass=572 fail=0 skip=0 ir_ok=572`（交接开时 IR+asm 仍逐字节相同）。
+2. fixedpoint：官方 `bootstrap_fixedpoint2.sh --fixedpoint`（默认关）**PASS**：P1==P2（5,354,632 行 asm）、
+   stage2==stage3、行为等价 16/16；**交接开**（handoff=1 + CANON_IR_TEXT=0）手工复现：P1==P2
+   （asm md5 `762693472c64`）+ stage2==stage3 + 行为等价 8/8（stage1 vs stage2，canonical，stdout+rc+asm）。
+3. `--opt=*` 路径交接**不生效**（`opt_apply` 在 IR 文本域）：`--opt=fold` 时 handoff=0/1 的 `.s`/`.ir` md5 全等。
+4. 静态判据：`tools/pc_irfast_check.py --from-lower` = 585 例同源两路 Module 全字段相等（572 asm_cases
+   全过 + 13/20 tests/run）；7 例 tests/run 在 CPython 下 lower 行为与 pa 不同（结构体/cimport/注解类
+   用例），单列 CPY-DIFF（非交接差异；真实 pa 端到端已由 1/2 覆盖）。L5 的静态 from-lower 未跑：
+   CPython 解释执行 L5 的 lower 需 >15 min（且需补 pa 内建），L5 由端到端逐字节（上述 1/2）覆盖。
+
+**开关语义**：`PYADAMAS_IR_HANDOFF=0/1`（默认 0）控制 Module 来源；`CANON_IR_TEXT`（默认 1）控制 `.ir`
+落盘；交接生效条件 = 快路径开 + 交接开 + 无 `--opt` 文本优化管线；每次 `compile_canonical` 开头重设
+（batch 不泄漏）。默认关时 dump_ir/返回值/`.ir`/产物逐字节不变。
+
 ## 5. 两条路线设计
 
 ### 5.1 路线 B —— 保留文本契约，默认内存交接（推荐 R68 先做）
