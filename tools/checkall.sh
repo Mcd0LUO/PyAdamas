@@ -72,6 +72,7 @@ QUICK_SEEN=0
 PERF_SEEN=0
 BASE_ARG=      # --merge 的 diff 基线
 PLAN_ONLY=0    # --merge --plan：只打印计划
+LIGHT=0        # --merge --light：轻量模式（跳过 fixed-point/netbench/bench-modes）
 FP_SEEN=0      # --fixedpoint：只跑 stage2 fixed-point 闸门（R43）
 # --merge：T0 之外的 tier 标志与触发文件（由 merge_classify 填）
 TIER1=0; TIER2=0; TIER3=0
@@ -94,6 +95,8 @@ usage() {
   --merge       R39：改动面驱动的分层闸门（T0 总是；T1 codegen / T2 runtime ASan /
                 T3 net / T4 selfhost 由 git diff 的文件路径决定；未知路径保守升 T1）。
                 先打印「命中了哪些 tier、为什么、触发了哪些文件」，再执行；失败打印失败项清单。
+  --merge --light  轻量模式：T0 + 命中的 T1/T2/T4（跳过 fixed-point 自举、netbench、
+                  bench-12x4 性能回归；~1-3 分钟，日常高频合并用；轮末仍跑 --merge --full）。
   --merge --plan   只打印上述计划，不跑闸门（用于评审/排障）。
   --merge --full   T5：显式完整验证 = 现有 --full 全套 + net + 全套自举 + stage2 fixed-point
                   （强制新鲜 + 全量行为等价）+ pin/realistic。
@@ -124,6 +127,7 @@ while [ $# -gt 0 ]; do
         --quick) MODE=quick; QUICK_SEEN=1 ;;
         --perf) MODE=perf; PERF_SEEN=1 ;;
         --merge) MERGE=1 ;;
+        --light) LIGHT=1 ;;
         --fixedpoint) FP_SEEN=1 ;;
         --base) shift; BASE_ARG=${1:?--base 需要一个 git 版本} ;;
         --base=*) BASE_ARG=${1#*=} ;;
@@ -165,7 +169,13 @@ if [ "$MERGE" -eq 1 ]; then
     MODE=merge
     [ "$FULL_SEEN" -eq 1 ] && FORCE_FULL=1
 else
-    if [ "$PLAN_ONLY" -eq 1 ]; then
+    if [ "$LIGHT" -eq 1 ] && [ "$MERGE" -ne 1 ]; then
+    echo "checkall: --light 只能与 --merge 一起用" >&2; exit 2
+fi
+if [ "$LIGHT" -eq 1 ] && [ "$FORCE_FULL" -eq 1 ]; then
+    echo "checkall: --light 与 --merge --full 互斥" >&2; exit 2
+fi
+if [ "$PLAN_ONLY" -eq 1 ]; then
         echo "checkall: --plan 只能与 --merge 一起用" >&2; exit 2
     fi
     if [ -n "$BASE_ARG" ]; then
@@ -1294,6 +1304,18 @@ merge_run() {
         fi
         [ "$TIER2" -eq 1 ] && ASAN=1
     fi
+    if [ "$LIGHT" -eq 1 ]; then
+        if [ "$TIER4_FIXEDPOINT" -eq 1 ]; then
+            echo "[light] 跳过 stage2 fixed-point（轮末用 --merge --full / --fixedpoint 验证）"
+            TIER4_FIXEDPOINT=0
+        fi
+        if [ "$TIER3" -eq 1 ]; then
+            echo "[light] 跳过 netbench（net 改动请用 --merge 或 --merge --full）"
+            TIER3=0
+        fi
+        LIGHT_SKIP_BENCH=1
+        echo "[light] 跳过 bench-12x4 性能回归（只验功能与产物字节）"
+    fi
     echo
     echo "================ 执行（T0 基线 + 命中 tier 的并集）================"
     # T0：与 --quick 相同的闸门（build/suite/difftest/size/binary_size/win64/avx512/mn）
@@ -1306,7 +1328,7 @@ merge_run() {
     gate_avx512
     gate_mn
     # T1：codegen（diff 全量 + 12 基准 × 4 档；win64 已在 T0）
-    [ "$TIER1" -eq 1 ] && gate_bench_modes
+    [ "$TIER1" -eq 1 ] && [ "${LIGHT_SKIP_BENCH:-0}" -eq 0 ] && gate_bench_modes
     # T2：runtime ASan 已在 gate_build/gate_suite 里生效（全量套件 + rt_asan）
     # T3：net
     [ "$TIER3" -eq 1 ] && gate_net

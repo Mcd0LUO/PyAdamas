@@ -25,8 +25,10 @@
 > **R39 起日常合并优先用 `--merge`（改动面驱动分层闸门）；`--full` 只留给轮末/发版。**
 > ```bash
 > bash tools/checkall.sh --merge          # 日常：T0 总是 + 按 diff 命中 T1/T2/T3/T4
+> bash tools/checkall.sh --merge --light  # 高频轻量（R60+）：T0 + 命中 T1/T2/T4，跳过
+>                                         #   stage2 fixed-point / netbench / bench-12x4；~1-4 分钟
 > bash tools/checkall.sh --merge --plan   # 只看分层计划（不跑）
-> bash tools/checkall.sh --merge --full   # T5：full + net + 全套自举 + pin/realistic
+> bash tools/checkall.sh --merge --full   # T5：full + net + 全套自举 + fixed-point + pin/realistic
 > ```
 > 分层：T0 quick（~60s，改文档/tools/bench 即只跑这层）；T1 codegen（src/、CMake；+difftest/bench-12x4）；
 > T2 runtime（runtime/；+ASan 全量）；T3 net（rt_net/vthread；+net 门禁）；T4 selfhost（按文件映射单 harness；
