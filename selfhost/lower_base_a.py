@@ -143,8 +143,20 @@ def explicit_convert(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int
         return v
     return fn_def(m, f, to_ty, "convert " + vs(v))
 
+VS_CACHE: list[str] = []
 def vs(v: int) -> str:
-    return "%" + str(v)
+    n: int = len(VS_CACHE)
+    if v >= 0 and v < n:
+        s: str = VS_CACHE[v]
+        if s != "":
+            return s
+    else:
+        while len(VS_CACHE) <= v:
+            VS_CACHE.append("")
+    w: str = "%" + str(v)
+    if v >= 0:
+        VS_CACHE[v] = w
+    return w
 
 
 # ── IR 发射原语 ──────────────────────────────────────────────────────

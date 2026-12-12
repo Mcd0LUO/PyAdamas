@@ -78,12 +78,13 @@ EXC_TYPE_NAMES: list[str] = ["Exception", "ValueError", "TypeError", "KeyError",
                              "UnicodeTranslateError", "WindowsError", "SubprocessError", "TimeoutExpired",
                              "CalledProcessError"]
 
+EXC_NAME_MAP: dict[str, int] = {}
+for _exn in EXC_TYPE_NAMES:
+    EXC_NAME_MAP[_exn] = 1
+
 def is_exc_name(t: str) -> int:
-    i: int = 0
-    while i < len(EXC_TYPE_NAMES):
-        if EXC_TYPE_NAMES[i] == t:
-            return 1
-        i += 1
+    if t in EXC_NAME_MAP:
+        return 1
     return 0
 
 # R57 R-COV 富异常：e.__cause__ 的静态类型（stage0 mk_optional(mk_exception)）。
@@ -209,11 +210,16 @@ SLOT_VALS: list[int] = []
 # 本模块里「没有任何子类」的类（stage0 sealed_classes_）：接收者静态类是它时
 # 方法调用在编译期解析成 vtable 槽里的具体实现（call.direct）。
 SEALED_CIDS: list[int] = []
+CLASS_MAP: dict[str, int] = {}
 
 def cls_find(name: str) -> int:
+    ci: int = CLASS_MAP.get(name, -1)
+    if ci >= 0 and ci < len(CLASSES) and CLASSES[ci].name == name:
+        return ci
     i: int = 0
     while i < len(CLASSES):
         if CLASSES[i].name == name:
+            CLASS_MAP[name] = i
             return i
         i += 1
     return -1
@@ -784,11 +790,17 @@ class IrMod:
         self.cb_attr_names: list[str] = []
         self.cb_attr_gis: list[int] = []
         self.cb_attr_tys: list[str] = []
+        self.gmap: dict[str, int] = {}
+        self.smap: dict[str, int] = {}
 
 def gfind(m: IrMod, name: str) -> int:
+    gi: int = m.gmap.get(name, -1)
+    if gi >= 0 and gi < len(m.globals_n) and m.globals_n[gi] == name:
+        return gi
     i: int = 0
     while i < len(m.globals_n):
         if m.globals_n[i] == name:
+            m.gmap[name] = i
             return i
         i += 1
     return -1
@@ -799,16 +811,22 @@ def gadd(m: IrMod, name: str, ty: str) -> int:
         return gi
     m.globals_n.append(name)
     m.globals_t.append(ty)
+    m.gmap[name] = len(m.globals_n) - 1
     return len(m.globals_n) - 1
 
 def intern_str(m: IrMod, s: str) -> int:
+    si: int = m.smap.get(s, -1)
+    if si >= 0 and si < len(m.strings) and m.str_bytes[si] == 0 and m.strings[si] == s:
+        return si
     i: int = 0
     while i < len(m.strings):
         if m.str_bytes[i] == 0 and m.strings[i] == s:
+            m.smap[s] = i
             return i
         i += 1
     m.strings.append(s)
     m.str_bytes.append(0)
+    m.smap[s] = len(m.strings) - 1
     return len(m.strings) - 1
 
 def intern_bytes(m: IrMod, s: str) -> int:

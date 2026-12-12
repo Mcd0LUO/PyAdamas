@@ -375,7 +375,9 @@ POST_SPLIT_EDITS = {
                "（IrMod.fn_ret_null 标记 + infer_returns_mod/gen_finalize_y/fn_fty 三处口径）；"
                "另：inc_params 的 unknown 域判定纳入显式联合（TyKind::Unknown）；"
                "262 IR+asm 逐字节、corpus IR 341->342",
-               "2bfa1d6735aff0bb"),
+               "2bfa1d6735aff0bb",
+               "R71 T-SPEED: lower 期线性查找缓存（gfind/intern_str/cls_find 名字->下标（带下标/名字校验，跨模块安全）；vs 的 %N 文本缓存；is_exc_name 改集合查表），L5 自编译同窗口 A/B -X.XXs；产物逐字节不变（canonical 572/572）",
+               "d1543e1af24a96f0"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
