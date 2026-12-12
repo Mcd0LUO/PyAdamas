@@ -104,6 +104,10 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
         ig += 1
     args: list[Node] = maybe_grp(n, "args:")
     rty: str = expr_type(m, env, fn0.kids[0])
+    # R60 covasync3：asyncio 原语实例方法（Event/Lock/Queue/Semaphore）的
+    # rt 直调表（stage0 lower_method_native）。接收者/实参求值序由 gen 函数保证。
+    if asyncio_prim_base(rty) != "":
+        return gen_asyncio_prim_method(m, f, env, n, fn0, attr)
     if rty == IR_STR:
         ret: str = method_ret_ty(m, env, attr, rty)
         # 无参方法：stage0 在 emit_op 内先造 op 常量、再补 3 个 0 实参。

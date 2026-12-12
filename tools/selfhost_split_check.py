@@ -56,7 +56,7 @@ GROUPS = [
       "lower_op.py", "lower_print.py", "lower_op_method.py", "lower_call.py", "lower_call2.py",
       "lower_fill.py", "lower_stmt.py", "lower_stmt_z.py", "lower_raise.py", "lower_stmt2.py", "lower_infer.py",
       "lower_for_cls.py", "lower_with.py", "lower_mod.py", "lower_mod2.py", "lower_async.py",
-      "lower_gen.py", "lower_closure.py", "lower_builtin2.py"]),
+      "lower_async2.py", "lower_gen.py", "lower_closure.py", "lower_builtin2.py"]),
     ("pa_compiler", "72e5bb81", "pa_compiler.py", None,
      ["pc_base.py", "pc_irfast.py", "pc_native.py", "pa_compiler.py", "pc_tail.py"]),
 ]
@@ -152,7 +152,12 @@ POST_SPLIT_EDITS = {
                "R59 m4-parity fix: lang_gaps 下 repr(用户类实例) → vcall __repr__、类实例 ==/!= "
                "→ vcall __eq__/__ne__（stage0 expr_dunder/compare_ops 口径；dataclass 合成的"
                "嵌套字段/类用法，l5_accept 5/5）",
-               "16594268ebd74f41"),
+               "R60 covasync3: 协程跨挂起 spill（spill_across_suspends 移植：dominance/"
+               "liveness + 帧槽落/取 + rc_inc/rc_temp 所有权）；await 放宽到任意表达式位置；"
+               "协程 statement 子集扩到 while/for-range/raise/try(无 await)/with(无 await)；"
+               "新增 lower_async2.py 段（asyncio 原语 Event/Lock/Queue/Semaphore 注解/类型/"
+               "rt 直调表 + 协程循环水位助手；从 lower_async 中段切出保 <=1200）",
+               "9bbf75d0a6e1aa17"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -203,7 +208,10 @@ POST_SPLIT_EDITS = {
              "释放，RC 槽 1/2 仅在 status!=1 时释放；stage0 codegen.cpp 口径）+ gen_list_new "
              "的 MakeList imm 还原（IR 不打印 imm；list[unknown] 全堆同型元素还原 1，"
              "asyncio.gather 实参列表 stage0 显式置 imm=1）",
-             "b38bf6e6b4074949"),
+             "R60 covasync3: asyncio 原语实例方法 rt 注册（pa_event_set/is_set/wait、"
+             "pa_lock_acquire/release/locked、pa_sem_acquire/release/locked、pa_queue_"
+             "put/get/qsize/empty/full/join/task_done/put_nowait/get_nowait）",
+             "734fbf406325626b"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

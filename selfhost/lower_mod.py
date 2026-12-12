@@ -106,6 +106,13 @@ def try_is_zero_cost(m: IrMod, env: Env, n: Node) -> int:
 def gen_try(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     # stage0 lower_try 的分派：finally 存在且不走零开销路径时逐句移植的
     # 老路径 finally 未建模（fail-closed）；其余按零开销/老 setjmp 二选一。
+    # R60 covasync3：可挂起函数整体排除零开销 try（stage0 collect_zero_cost_tries
+    # 对 is_generator/is_coroutine 直接 return），固定走老 setjmp 路径。
+    if f.is_coro == 1:
+        if len(maybe_grp(n, "finally:")) > 0:
+            unsup("coroutine try/finally")
+        gen_try_legacy(m, f, env, n)
+        return
     if try_is_zero_cost(m, env, n) == 1:
         gen_try_zc(m, f, env, n)
         return

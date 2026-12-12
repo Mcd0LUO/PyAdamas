@@ -1,0 +1,485 @@
+# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
+# 本文件：lower_async2.py —— R60 T-COV covasync3 段：asyncio 原语实例方法表
+# （Event/Lock/Queue/Semaphore 的注解/类型/rt 直调降级；Task/Future 方法沿用 R59，
+# 模块成员调用 gen_asyncio_call 同段；从 lower_async 中段切出保 <=1200 行）。
+# 顺序契约：lower_async.py → lower_async2.py → lower_gen.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
+# ── R43-SPLIT-HEADER 结束 ──
+# ── R60 T-COV covasync3：asyncio 原语实例方法表（stage0 lower/method/ ──
+# method_native.cpp 的 AsyncEvent/AsyncLock/AsyncQueue/AsyncSemaphore 分支；
+# 类型文本 = typecheck 的 coroutine/task/future/[None] 口径）。
+def ann_async_attr_ty(mod: str, nm: str) -> str:
+    # 模块限定 asyncio 原语注解（stage0 type_name_impl 文本）；非原语返回 ""。
+    if mod != "asyncio":
+        return ""
+    if nm == "Event":
+        return "asyncio.Event"
+    if nm == "Lock":
+        return "asyncio.Lock"
+    if nm == "Queue":
+        return "asyncio.Queue[unknown]"
+    if nm == "Semaphore":
+        return "asyncio.Semaphore"
+    if nm == "Timeout":
+        return "asyncio.Timeout"
+    if nm == "TaskGroup":
+        return "asyncio.TaskGroup"
+    return ""
+
+
+def ann_async_sub_ty(base: Node, arg: Node) -> str:
+    # 协程/任务/Future/异步生成器与 asyncio.Queue[T] 的下标注解：
+    #   Coroutine[A, B, R] -> coroutine[R]；Task[T] -> task[T]；
+    #   Future[T] -> future[T]；AsyncGenerator[Y, S] -> asyncgen[Y]；
+    #   asyncio.Queue[T] -> asyncio.Queue[T]（stage0 type_name_impl 文本）。
+    if base.kind == "BIN" and base.head[0:11] == "Attribute(.":
+        mod: str = mod_node_module(base.kids[0])
+        nm0: str = base.head[11:len(base.head) - 1]
+        if mod == "asyncio" and nm0 == "Queue":
+            return "asyncio.Queue[" + ann_ty(arg) + "]"
+        return ""
+    if base.kind != "LEAF" or base.head[0:5] != "Name(":
+        return ""
+    bn: str = head_args(base.head)
+    if bn == "Coroutine":
+        if arg.kind != "SEQ" or arg.head != "Tuple" or len(arg.kids) != 3:
+            unsup("annotation Coroutine shape")
+        return mk_coro_ty(ann_ty(arg.kids[2]))
+    if bn == "Task":
+        return mk_task_ty(ann_ty(arg))
+    if bn == "Future":
+        return mk_future_ty(ann_ty(arg))
+    if bn == "AsyncGenerator":
+        if arg.kind == "SEQ" and arg.head == "Tuple" and len(arg.kids) > 0:
+            return "asyncgen[" + ann_ty(arg.kids[0]) + "]"
+        return "asyncgen[" + ann_ty(arg) + "]"
+    return ""
+
+
+def asyncio_prim_base(t: str) -> str:
+    # 原语接收者族名（asyncio.Queue[...] -> asyncio.Queue）；非原语返回 ""。
+    if t == "asyncio.Event" or t == "asyncio.Lock" or t == "asyncio.Semaphore":
+        return t
+    if t == "asyncio.Queue":
+        return "asyncio.Queue"
+    if t[0:14] == "asyncio.Queue[" and t[len(t) - 1:len(t)] == "]":
+        return "asyncio.Queue"
+    return ""
+
+
+def asyncio_queue_elem(t: str) -> str:
+    # asyncio.Queue[T] 的元素类型；裸 Queue 返回 unknown（stage0 mk_async_queue）。
+    if t[0:14] == "asyncio.Queue[" and t[len(t) - 1:len(t)] == "]":
+        return t[14:len(t) - 1]
+    return "unknown"
+
+
+def asyncio_prim_meth_ret(rt: str, attr: str) -> str:
+    # 原语方法的结果类型（stage0 typecheck call_method_async_）。
+    b: str = asyncio_prim_base(rt)
+    if b == "":
+        return ""
+    if b == "asyncio.Event":
+        if attr == "wait":
+            return mk_future_ty(IR_BOOL)
+        if attr == "set":
+            return IR_NONE
+        if attr == "is_set":
+            return IR_BOOL
+        unsup("'asyncio.Event' has no method '" + attr + "'")
+    if b == "asyncio.Lock" or b == "asyncio.Semaphore":
+        if attr == "acquire":
+            return mk_future_ty(IR_BOOL)
+        if attr == "release":
+            return IR_NONE
+        if attr == "locked":
+            return IR_BOOL
+        unsup("'" + b + "' has no method '" + attr + "'")
+    if attr == "put":
+        return mk_future_ty(IR_NONE)
+    if attr == "get":
+        return mk_future_ty(asyncio_queue_elem(rt))
+    if attr == "qsize":
+        return IR_INT
+    if attr == "empty" or attr == "full":
+        return IR_BOOL
+    if attr == "join":
+        return mk_future_ty(IR_NONE)
+    if attr == "task_done" or attr == "put_nowait":
+        return IR_NONE
+    if attr == "get_nowait":
+        return asyncio_queue_elem(rt)
+    unsup("'asyncio.Queue' has no method '" + attr + "'")
+    return ""
+
+
+def asyncio_prim_receiver_meth_ret(m: IrMod, env: Env, n: Node) -> str:
+    # `recv.attr(...)` 里 recv 是 asyncio 原语时的结果类型；否则 ""。
+    fk: list[Node] = maybe_grp(n, "func:")
+    if len(fk) != 1:
+        return ""
+    fn0: Node = fk[0]
+    if fn0.kind != "BIN" or fn0.head[0:11] != "Attribute(.":
+        return ""
+    rt: str = ""
+    try:
+        rt = expr_type(m, env, fn0.kids[0])
+    except ValueError:
+        return ""
+    return asyncio_prim_meth_ret(rt, fn0.head[11:len(fn0.head) - 1])
+
+
+def asyncio_prim_arg1(m: IrMod, f: IrFn, env: Env, n: Node, et: str) -> int:
+    # Queue.put/put_nowait 的实参：按元素类型 coerce（stage0 coerce(...)）。
+    args: list[Node] = maybe_grp(n, "args:")
+    if len(args) != 1:
+        unsup("asyncio.Queue method takes exactly one argument")
+    aty: str = expr_type(m, env, args[0])
+    av: int = gen_expr(m, f, env, args[0])
+    return coerce(m, f, av, aty, et)
+
+
+def gen_asyncio_prim_method(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
+                            attr: str) -> int:
+    # stage0 lower_method_native 的原语分支：接收者先求值（调用点已含），再实参。
+    if call_has_keywords(n) == 1:
+        unsup("asyncio primitive method does not take keyword arguments")
+    recv_ty: str = expr_type(m, env, fn0.kids[0])
+    b: str = asyncio_prim_base(recv_ty)
+    if b == "":
+        unsup("asyncio primitive method receiver " + recv_ty)
+    et: str = asyncio_queue_elem(recv_ty)
+    args: list[Node] = maybe_grp(n, "args:")
+    recv: int = gen_expr(m, f, env, fn0.kids[0])
+    if b == "asyncio.Event":
+        if attr == "wait":
+            if len(args) != 0:
+                unsup("asyncio.Event.wait() takes no arguments")
+            v0: int = e_call_rt(m, f, "pa_event_wait", mk_future_ty(IR_BOOL), [recv])
+            rc_temp_push_borrowed(m, f, v0)
+            return v0
+        if attr == "set":
+            if len(args) != 0:
+                unsup("asyncio.Event.set() takes no arguments")
+            e_call_rt_void(m, f, "pa_event_set", [recv])
+            return e_const_none(m, f)
+        if attr == "is_set":
+            if len(args) != 0:
+                unsup("asyncio.Event.is_set() takes no arguments")
+            return e_call_rt(m, f, "pa_event_is_set", IR_BOOL, [recv])
+        unsup("'asyncio.Event' has no method '" + attr + "'")
+    if b == "asyncio.Lock" or b == "asyncio.Semaphore":
+        pre: str = "pa_lock_"
+        if b == "asyncio.Semaphore":
+            pre = "pa_sem_"
+        if attr == "acquire":
+            if len(args) != 0:
+                unsup(b + ".acquire() takes no arguments")
+            v1: int = e_call_rt(m, f, pre + "acquire", mk_future_ty(IR_BOOL), [recv])
+            rc_temp_push_borrowed(m, f, v1)
+            return v1
+        if attr == "release":
+            if len(args) != 0:
+                unsup(b + ".release() takes no arguments")
+            e_call_rt_void(m, f, pre + "release", [recv])
+            return e_const_none(m, f)
+        if attr == "locked":
+            if len(args) != 0:
+                unsup(b + ".locked() takes no arguments")
+            return e_call_rt(m, f, pre + "locked", IR_BOOL, [recv])
+        unsup("'" + b + "' has no method '" + attr + "'")
+    if attr == "put":
+        av0: int = asyncio_prim_arg1(m, f, env, n, et)
+        v2: int = e_call_rt(m, f, "pa_queue_put", mk_future_ty(IR_NONE), [recv, av0])
+        rc_temp_push_borrowed(m, f, v2)
+        return v2
+    if attr == "get":
+        if len(args) != 0:
+            unsup("asyncio.Queue.get() takes no arguments")
+        v3: int = e_call_rt(m, f, "pa_queue_get", mk_future_ty(et), [recv])
+        rc_temp_push_borrowed(m, f, v3)
+        return v3
+    if attr == "qsize":
+        if len(args) != 0:
+            unsup("asyncio.Queue.qsize() takes no arguments")
+        return e_call_rt(m, f, "pa_queue_qsize", IR_INT, [recv])
+    if attr == "empty" or attr == "full":
+        if len(args) != 0:
+            unsup("asyncio.Queue." + attr + "() takes no arguments")
+        return e_call_rt(m, f, "pa_queue_" + attr, IR_BOOL, [recv])
+    if attr == "join":
+        if len(args) != 0:
+            unsup("asyncio.Queue.join() takes no arguments")
+        v4: int = e_call_rt(m, f, "pa_queue_join", mk_future_ty(IR_NONE), [recv])
+        rc_temp_push_borrowed(m, f, v4)
+        return v4
+    if attr == "task_done":
+        if len(args) != 0:
+            unsup("asyncio.Queue.task_done() takes no arguments")
+        e_call_rt_void(m, f, "pa_queue_task_done", [recv])
+        return e_const_none(m, f)
+    if attr == "put_nowait":
+        av1: int = asyncio_prim_arg1(m, f, env, n, et)
+        e_call_rt_void(m, f, "pa_queue_put_nowait", [recv, av1])
+        return e_const_none(m, f)
+    if attr == "get_nowait":
+        if len(args) != 0:
+            unsup("asyncio.Queue.get_nowait() takes no arguments")
+        v5: int = e_call_rt(m, f, "pa_queue_get_nowait", "unknown", [recv])
+        # stage0 lower_method_native：运行时按机器字返回，retype 补静态类型
+        # （mov %v；unknown 元素域不需要 mov）。
+        if et != "unknown":
+            return e_mov(m, f, v5, et)
+        return v5
+    unsup("'asyncio.Queue' has no method '" + attr + "'")
+    return -1
+
+
+# stage0 builtin_sigs.cpp 的 asyncio 成员签名：from-import 绑定名的全局类型文本
+# （与 IR dump 的 global 行逐字一致；gather 变长实参、Queue/Semaphore 默认值带 =?）。
+ASYNCIO_IMP_TYS: list[str] = [
+    "run|func(coroutine[unknown]) -> unknown",
+    "sleep|func(float) -> coroutine[None]",
+    "create_task|func(coroutine[unknown]) -> task[unknown]",
+    "Future|func() -> future[unknown]",
+    "Event|func() -> asyncio.Event",
+    "Lock|func() -> asyncio.Lock",
+    "Queue|func(int=?) -> asyncio.Queue[unknown]",
+    "Semaphore|func(int=?) -> asyncio.Semaphore",
+    "TaskGroup|func() -> asyncio.TaskGroup",
+    "timeout|func(float) -> asyncio.Timeout",
+    "wait_for|func(unknown, float) -> coroutine[unknown]",
+    "wait_readable|func(int) -> coroutine[None]",
+    "wait_writable|func(int) -> coroutine[None]",
+    "gather|func(*unknown) -> coroutine[list[unknown]]",
+]
+
+
+def asyncio_imp_ty(nm: str) -> str:
+    i: int = 0
+    while i < len(ASYNCIO_IMP_TYS):
+        row: str = ASYNCIO_IMP_TYS[i]
+        p: int = row.find("|")
+        if p >= 0 and row[:p] == nm:
+            return row[p + 1:]
+        i += 1
+    return ""
+def gen_asyncio_call(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
+    # stage0 call_asyncio.cpp 的 asyncio 成员专路径（逐指令同形；call_runtime +
+    # push_temp = e_call_rt + rc_temp_push_borrowed）。
+    if call_has_keywords(n) == 1:
+        unsup("asyncio." + member + "() does not take keyword arguments")
+    args: list[Node] = maybe_grp(n, "args:")
+    if member == "run":
+        if len(args) != 1:
+            unsup("asyncio.run() takes exactly one coroutine")
+        cty: str = expr_type(m, env, args[0])
+        if ty_is_coroutine(cty) == 0 and cty != "unknown":
+            unsup("asyncio.run() expects a coroutine")
+        rty: str = asyncio_run_ret_ty(cty)
+        v: int = gen_expr(m, f, env, args[0])
+        r: int = e_call_rt(m, f, "pa_asyncio_run", rty, [v])
+        if is_heap(rty):
+            rc_temp_push_borrowed(m, f, r)
+        return r
+    if member == "sleep":
+        if len(args) != 1:
+            unsup("asyncio.sleep() takes exactly one argument")
+        sty: str = expr_type(m, env, args[0])
+        sv: int = gen_expr(m, f, env, args[0])
+        sv = coerce(m, f, sv, sty, IR_FLOAT)
+        r2: int = e_call_rt(m, f, "pa_asyncio_sleep", mk_coro_ty(IR_NONE), [sv])
+        rc_temp_push_borrowed(m, f, r2)
+        return r2
+    if member == "Future":
+        if len(args) != 0:
+            unsup("asyncio.Future() takes no arguments")
+        r3: int = e_call_rt(m, f, "pa_asyncio_future_new", mk_future_ty("unknown"), [])
+        rc_temp_push_borrowed(m, f, r3)
+        return r3
+    if member == "Event":
+        if len(args) != 0:
+            unsup("asyncio.Event() takes no arguments")
+        r4: int = e_call_rt(m, f, "pa_event_new", "asyncio.Event", [])
+        rc_temp_push_borrowed(m, f, r4)
+        return r4
+    if member == "Lock":
+        if len(args) != 0:
+            unsup("asyncio.Lock() takes no arguments")
+        r5: int = e_call_rt(m, f, "pa_lock_new", "asyncio.Lock", [])
+        rc_temp_push_borrowed(m, f, r5)
+        return r5
+    if member == "Queue":
+        if len(args) > 1:
+            unsup("asyncio.Queue() takes at most one argument")
+        maxsize: int = e_const_int(m, f, 0)
+        if len(args) == 1:
+            mqty: str = expr_type(m, env, args[0])
+            mqv: int = gen_expr(m, f, env, args[0])
+            maxsize = coerce(m, f, mqv, mqty, IR_INT)
+        qt: str = mk_queue_ty("unknown")
+        if m.expect[0:14] == "asyncio.Queue[" and m.expect[len(m.expect) - 1:len(m.expect)] == "]":
+            qt = m.expect
+        r6: int = e_call_rt(m, f, "pa_queue_new", qt,
+                            [maxsize, e_const_int(m, f, queue_kind_of_ty(qt))])
+        rc_temp_push_borrowed(m, f, r6)
+        return r6
+    if member == "Semaphore":
+        if len(args) > 1:
+            unsup("asyncio.Semaphore() takes at most one argument")
+        value: int = e_const_int(m, f, 1)
+        if len(args) == 1:
+            svty: str = expr_type(m, env, args[0])
+            svv: int = gen_expr(m, f, env, args[0])
+            value = coerce(m, f, svv, svty, IR_INT)
+        r7: int = e_call_rt(m, f, "pa_sem_new", "asyncio.Semaphore", [value])
+        rc_temp_push_borrowed(m, f, r7)
+        return r7
+    if member == "TaskGroup":
+        if len(args) != 0:
+            unsup("asyncio.TaskGroup() takes no arguments")
+        r8: int = e_call_rt(m, f, "pa_taskgroup_new", "asyncio.TaskGroup", [])
+        rc_temp_push_borrowed(m, f, r8)
+        return r8
+    if member == "timeout":
+        if len(args) != 1:
+            unsup("asyncio.timeout() takes exactly one argument")
+        toty: str = expr_type(m, env, args[0])
+        tov: int = gen_expr(m, f, env, args[0])
+        tov = coerce(m, f, tov, toty, IR_FLOAT)
+        r9: int = e_call_rt(m, f, "pa_timeout_new", "asyncio.Timeout", [tov])
+        rc_temp_push_borrowed(m, f, r9)
+        return r9
+    if member == "wait_for":
+        if len(args) != 2:
+            unsup("asyncio.wait_for() takes exactly two arguments")
+        wfty: str = asyncio_attr_ret(m, env, n)
+        awv: int = gen_expr(m, f, env, args[0])
+        wsty: str = expr_type(m, env, args[1])
+        wsv: int = gen_expr(m, f, env, args[1])
+        wsv = coerce(m, f, wsv, wsty, IR_FLOAT)
+        r10: int = e_call_rt(m, f, "pa_asyncio_wait_for", wfty, [awv, wsv])
+        rc_temp_push_borrowed(m, f, r10)
+        return r10
+    if member == "wait_readable" or member == "wait_writable":
+        if len(args) != 1:
+            unsup("asyncio." + member + "() takes exactly one fd")
+        fdt: str = expr_type(m, env, args[0])
+        fdv: int = gen_expr(m, f, env, args[0])
+        fdv = coerce(m, f, fdv, fdt, IR_INT)
+        mode: int = 0
+        if member == "wait_writable":
+            mode = 1
+        r11: int = e_call_rt(m, f, "pa_asyncio_wait_fd", mk_coro_ty(IR_NONE),
+                             [fdv, e_const_int(m, f, mode)])
+        rc_temp_push_borrowed(m, f, r11)
+        return r11
+    if member == "create_task":
+        if len(args) != 1:
+            unsup("asyncio.create_task() takes exactly one coroutine")
+        ckty: str = asyncio_attr_ret(m, env, n)
+        if ckty == "":
+            unsup("asyncio.create_task() expects a coroutine")
+        ckv: int = gen_expr(m, f, env, args[0])
+        ckel: str = ty_awaitable_elem(ckty)
+        ckok: int = 2
+        if ckel != "":
+            ckok = own_kind_of(ckel)
+        r12: int = e_call_rt(m, f, "pa_asyncio_create_task", ckty,
+                             [ckv, e_const_int(m, f, ckok)])
+        rc_temp_push_borrowed(m, f, r12)
+        return r12
+    if member == "gather":
+        gty: str = asyncio_gather_ret_ty(m, env, args)
+        vals: list[int] = []
+        i: int = 0
+        while i < len(args):
+            gv0: int = gen_expr(m, f, env, args[i])
+            gvt: str = f.vtypes[gv0]
+            if is_heap(gvt):
+                rc_inc(m, f, gv0)
+            elif gvt == "unknown":
+                rc_inc_unknown(m, f, gv0)
+            vals.append(gv0)
+            i += 1
+        L: int = e_list_new(m, f, vals, "list[unknown]")
+        rc_temp_push_borrowed(m, f, L)
+        rl: str = coroutine_inner(gty)
+        gkind: int = e_const_int(m, f, list_kind_filled_ty(rl))
+        r13: int = e_call_rt(m, f, "pa_asyncio_gather", gty, [L, gkind])
+        rc_temp_push_borrowed(m, f, r13)
+        return r13
+    unsup("asyncio." + member + " is not supported by the code generator yet")
+    return -1
+
+
+def ty_is_task_ty(t: str) -> int:
+    if t == "task" or t[0:5] == "task[":
+        return 1
+    return 0
+
+
+def ty_is_future_ty(t: str) -> int:
+    if t == "future" or t[0:7] == "future[":
+        return 1
+    return 0
+
+
+def task_future_method_ret_ty(attr: str) -> str:
+    # stage0 lower/method/method_native.cpp：Task/Future 的 done/cancel/cancelled
+    # 都是 call_runtime(fn, bool, {recv})（本子集只建模这三个方法，其余 fail-closed）。
+    if attr == "done" or attr == "cancel" or attr == "cancelled":
+        return IR_BOOL
+    unsup("task/future object has no method '" + attr + "'")
+    return ""
+
+
+def gen_task_future_method(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
+                           is_task: int) -> int:
+    # stage0 method.cpp：接收者先求值，再按 attr 走 lower_method_task/future。
+    attr: str = fn0.head[11:len(fn0.head) - 1]
+    recv: int = gen_expr(m, f, env, fn0.kids[0])
+    args: list[Node] = maybe_grp(n, "args:")
+    if len(args) != 0:
+        unsup("task." + attr + "() takes no arguments")
+    sym: str = "pa_asyncio_task_" + attr
+    if is_task == 0:
+        sym = "pa_future_" + attr
+    return e_call_rt(m, f, sym, IR_BOOL, [recv])
+
+# ── R60 covasync3：协程帧里的循环水位（stage0 lower_while/lower_for_range_core ──
+# 的 is_generator 分支：不建 rc_mark 水位，改用 cleanup_gen_mark；循环内临时堆值
+# 的清理点因此与普通函数不同）。
+def coro_loop_mark_emit(m: IrMod, f: IrFn) -> list[int]:
+    if f.is_coro == 1:
+        return [0, 0, 0]
+    return rc_mark_emit(m, f)
+
+
+def coro_loop_clean(m: IrMod, f: IrFn, mark: list[int]) -> None:
+    if f.is_coro == 1:
+        cleanup_gen_mark(m, f)
+        return
+    rc_cleanup(m, f, mark[0])
+
+
+def coro_loop_done(m: IrMod, f: IrFn, mark: list[int], pushes_before: int) -> None:
+    if f.is_coro == 1:
+        return
+    if f.rc_pushes == pushes_before:
+        rc_mark_erase(f, mark)
+
+
+def coro_stop_slot(m: IrMod, f: IrFn, stop: int) -> int:
+    # 生成器/协程里 vreg 不跨挂起存活：range 上界必须落槽（stage0 同口径）。
+    if f.is_coro == 1:
+        s: int = fn_slot_new(f, IR_INT)
+        e_store_slot(m, f, s, stop)
+        return s
+    return -1
+
+
+def coro_stop_load(m: IrMod, f: IrFn, stop: int, slot: int) -> int:
+    if slot < 0:
+        return stop
+    return e_load_slot(m, f, slot, IR_INT)

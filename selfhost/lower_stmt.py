@@ -831,7 +831,7 @@ def gen_while(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         orelse = fn_new_block(f, "while.else")
     # 循环水位 mark（stage0 lower_while）：body 入口 + orelse/end 各一次 cleanup；
     # 条件与循环体都不产生临时堆值时整条脚手架删除（只留 vreg 空洞）。
-    loop_mark: list[int] = rc_mark_emit(m, f)
+    loop_mark: list[int] = coro_loop_mark_emit(m, f)
     e_jump(m, f, cond)
     fn_switch(f, cond)
     m.cur_line = n.line
@@ -841,7 +841,7 @@ def gen_while(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     c = truth_val(m, f, env, c, cty)
     e_branch(m, f, c, body, orelse)
     fn_switch(f, body)
-    rc_cleanup(m, f, loop_mark[0])
+    coro_loop_clean(m, f, loop_mark)
     f.loops_end.append(end)
     f.loops_cont.append(cond)
     f.loops_ck.append(len(f.ck_kind))
@@ -852,14 +852,13 @@ def gen_while(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     if not fn_term(f):
         e_jump(m, f, cond)
     fn_switch(f, orelse)
-    rc_cleanup(m, f, loop_mark[0])
+    coro_loop_clean(m, f, loop_mark)
     if len(og) > 0:
         gen_stmts(m, f, env, og)
         if not fn_term(f):
             e_jump(m, f, end)
     fn_switch(f, end)
-    if f.rc_pushes == pushes_before_cond:
-        rc_mark_erase(f, loop_mark)
+    coro_loop_done(m, f, loop_mark, pushes_before_cond)
 
 
 def const_int_node(n: Node) -> int:
@@ -902,6 +901,8 @@ def gen_for(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         rfk: list[Node] = grp(iter_n, "func:")
         if len(rfk) == 1 and rfk[0].kind == "LEAF" and rfk[0].head == "Name(range)":
             is_range = 1
+    if is_range == 0 and f.is_coro == 1:
+        unsup("coroutine for over sequence")
     if is_range == 0:
         ity: str = expr_type(m, env, iter_n)
         # R59 T-COV B08：生成器迭代（stage0 lower_for_seq 的 Generator 分支：
@@ -970,6 +971,7 @@ def gen_for(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     stop: int = gen_expr(m, f, env, stop_arg)
     ctr: int = fn_slot_new(f, IR_INT)
     e_store_slot(m, f, ctr, start)
+    stop_slot: int = coro_stop_slot(m, f, stop)
     cond: int = fn_new_block(f, "for.cond")
     body: int = fn_new_block(f, "for.body")
     incr: int = fn_new_block(f, "for.incr")
@@ -983,17 +985,17 @@ def gen_for(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     # 循环体里产生临时堆值（try/except、str 转换等）时 stage0 保留水位，
     # 此前 pa 恒删 → IR 不逐字节。
     pushes_before_loop: int = f.rc_pushes
-    loop_mark: list[int] = rc_mark_emit(m, f)
+    loop_mark: list[int] = coro_loop_mark_emit(m, f)
     e_jump(m, f, cond)
     fn_switch(f, cond)
     cv: int = e_load_slot(m, f, ctr, IR_INT)
     cmp_kind: str = "lt"
     if neg == 1:
         cmp_kind = "gt"
-    cc: int = e_cmp(m, f, cmp_kind, cv, stop)
+    cc: int = e_cmp(m, f, cmp_kind, cv, coro_stop_load(m, f, stop, stop_slot))
     e_branch(m, f, cc, body, orelse)
     fn_switch(f, body)
-    rc_cleanup(m, f, loop_mark[0])
+    coro_loop_clean(m, f, loop_mark)
     iv: int = e_load_slot(m, f, ctr, IR_INT)
     gen_assign_to(m, f, env, tg, iv, IR_INT)
     f.loops_end.append(end)
@@ -1006,22 +1008,21 @@ def gen_for(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     if not fn_term(f):
         e_jump(m, f, incr)
     fn_switch(f, incr)
-    rc_cleanup(m, f, loop_mark[0])
+    coro_loop_clean(m, f, loop_mark)
     iv2: int = e_load_slot(m, f, ctr, IR_INT)
     step_v: int = e_const_int(m, f, step)
     iv3: int = e_bin(m, f, "add", iv2, step_v)
     e_store_slot(m, f, ctr, iv3)
     e_jump(m, f, cond)
     fn_switch(f, orelse)
-    rc_cleanup(m, f, loop_mark[0])
+    coro_loop_clean(m, f, loop_mark)
     if len(og) > 0:
         gen_stmts(m, f, env, og)
         if not fn_term(f):
             e_jump(m, f, end)
     fn_switch(f, end)
-    rc_cleanup(m, f, loop_mark[0])
-    if f.rc_pushes == pushes_before_loop:
-        rc_mark_erase(f, loop_mark)
+    coro_loop_clean(m, f, loop_mark)
+    coro_loop_done(m, f, loop_mark, pushes_before_loop)
 
 
 # ── R50：用户类/模块类经典迭代器协议（stage0 gen_for.cpp lower_for_iter_class）──

@@ -2,7 +2,7 @@
 # 本文件：lower_gen.py —— R59 新增段：B08 生成器最小子集（module 级 def + yield 的
 # resume 状态机 / 生成器堆帧 / for-gen 生成器迭代分支）。参考 stage0 src/lower/gen.cpp
 # 的 lower_yield/emit_yield 与 gen_suspend.cpp 的 compile_suspendable_function(frame_kind=0)。
-# 顺序契约：lower_async.py → lower_gen.py → lower_closure.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
+# 顺序契约：lower_async2.py → lower_gen.py → lower_closure.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
 # ── R59 T-COV B08：生成器（yield）最小子集 ──────────────────────────────
@@ -650,3 +650,389 @@ def gen_funcdef_gen_hook(m: IrMod, f: IrFn, n: Node, nm: str, fi: int,
     if gi < 0:
         unsup("function global not found: " + nm)
     store_global(m, f, gi, gfv)
+
+
+# ── R60 T-COV covasync3：跨挂起 vreg 溢出（stage0 lower/gen_spill.cpp 移植）──
+# resume 每次被调用都重建 C 栈帧：await/yield 之后栈上的 vreg 值就没了。续跑块的
+# live-in 就是「挂起期间必须继续活着」的值——挂起前 retain 一份写进堆帧槽，恢复后
+# 装回 vreg 并交给临时栈。槽在帧体降级之后分配（stage0 同序：形参槽/命名局部槽/
+# mark/exc 固定槽/体内临时槽之后），因此槽号与 stage0 逐字节一致。
+# 失效分析口径同 C++：块内 use/def + 挂起块的后继记为续跑块 + 支配集过滤（只溢出
+# 「定义块支配挂起点」的 vreg；降低期 vreg 不是 SSA，后置块可能复用编号）。
+def spill_vregs_of(text: str) -> list[int]:
+    out: list[int] = []
+    i: int = 0
+    while i < len(text):
+        if text[i] == "%":
+            j: int = i + 1
+            num: int = 0
+            got: int = 0
+            while j < len(text) and text[j] >= "0" and text[j] <= "9":
+                num = num * 10 + ord(text[j]) - 48
+                got = 1
+                j += 1
+            if got == 1:
+                out.append(num)
+                i = j
+                continue
+        i += 1
+    return out
+
+
+def spill_reads(r: Rec) -> list[int]:
+    # 指令读的 vreg：有 dst 时只看 `=` 右侧（左侧是定义）；无 dst 的全算读。
+    text: str = r.text
+    if r.dst >= 0:
+        p: int = text.find("=")
+        if p >= 0:
+            text = text[p + 1:]
+    return spill_vregs_of(text)
+
+
+def spill_bbs(text: str) -> list[int]:
+    # 文本里的全部 `bbN` 块引用（jump/branch 目标）。
+    out: list[int] = []
+    i: int = 0
+    while i + 1 < len(text):
+        if text[i] == "b" and text[i + 1] == "b":
+            j: int = i + 2
+            num: int = 0
+            got: int = 0
+            while j < len(text) and text[j] >= "0" and text[j] <= "9":
+                num = num * 10 + ord(text[j]) - 48
+                got = 1
+                j += 1
+            if got == 1:
+                out.append(num)
+            i = j
+            continue
+        i += 1
+    return out
+
+
+def spill_state_of(text: str) -> int:
+    # `gen.await %v, state=K` / `gen.yield %v, state=K` 的状态号。
+    p: int = text.find("state=")
+    if p < 0:
+        return -1
+    i: int = p + 6
+    num: int = 0
+    got: int = 0
+    while i < len(text) and text[i] >= "0" and text[i] <= "9":
+        num = num * 10 + ord(text[i]) - 48
+        got = 1
+        i += 1
+    if got == 0:
+        return -1
+    return num
+
+
+def spill_rec(op: str, text: str, dst: int, typ: str) -> Rec:
+    r: Rec = Rec()
+    r.op = op
+    r.text = text
+    r.dst = dst
+    r.typ = typ
+    r.line = 0
+    return r
+
+
+def spill_slot_index(vs: list[int], sls: list[int], v: int) -> int:
+    i: int = 0
+    while i < len(vs):
+        if vs[i] == v:
+            return sls[i]
+        i += 1
+    return -1
+
+
+def spill_across_suspends(m: IrMod, f: IrFn) -> None:
+    nb: int = len(f.blocks)
+    nv: int = f.nv
+    if nb == 0 or nv == 0 or len(f.gen_states) == 0:
+        return
+    use: list[list[int]] = []
+    defd: list[list[int]] = []
+    b: int = 0
+    while b < nb:
+        u: list[int] = []
+        d: list[int] = []
+        k: int = 0
+        while k < nv:
+            u.append(0)
+            d.append(0)
+            k += 1
+        insts: list[Rec] = f.blocks[b].insts
+        ii: int = 0
+        while ii < len(insts):
+            r: Rec = insts[ii]
+            reads: list[int] = spill_reads(r)
+            j: int = 0
+            while j < len(reads):
+                v0: int = reads[j]
+                if v0 < nv and d[v0] == 0:
+                    u[v0] = 1
+                j += 1
+            if r.dst >= 0 and r.dst < nv:
+                d[r.dst] = 1
+            ii += 1
+        use.append(u)
+        defd.append(d)
+        b += 1
+    succ: list[list[int]] = []
+    b = 0
+    while b < nb:
+        ss: list[int] = []
+        insts = f.blocks[b].insts
+        if len(insts) == 0:
+            if b + 1 < nb:
+                ss.append(b + 1)
+            succ.append(ss)
+            b += 1
+            continue
+        last: Rec = insts[len(insts) - 1]
+        if last.op == "jump":
+            tg: list[int] = spill_bbs(last.text)
+            if len(tg) > 0:
+                ss.append(tg[0])
+        elif last.op == "branch":
+            tg2: list[int] = spill_bbs(last.text)
+            if len(tg2) > 0:
+                ss.append(tg2[0])
+            if len(tg2) > 1:
+                ss.append(tg2[1])
+        elif last.op == "gen.yield" or last.op == "gen.await":
+            sid: int = spill_state_of(last.text)
+            k2: int = 0
+            while k2 < len(f.gen_states):
+                if f.gen_states[k2] == sid:
+                    ss.append(f.gen_cont[k2])
+                k2 += 1
+        elif last.op == "return" or last.op == "gen.rethrow" or last.op == "gen.done":
+            pass
+        else:
+            if b + 1 < nb:
+                ss.append(b + 1)
+        succ.append(ss)
+        b += 1
+    pred: list[list[int]] = []
+    b = 0
+    while b < nb:
+        ps: list[int] = []
+        s: int = 0
+        while s < nb:
+            k3: int = 0
+            while k3 < len(succ[s]):
+                if succ[s][k3] == b:
+                    ps.append(s)
+                k3 += 1
+            s += 1
+        pred.append(ps)
+        b += 1
+    dom: list[list[int]] = []
+    b = 0
+    while b < nb:
+        row: list[int] = []
+        d2: int = 0
+        while d2 < nb:
+            if b == 0 and d2 != 0:
+                row.append(0)
+            elif b != 0:
+                row.append(1)
+            else:
+                row.append(1)
+            d2 += 1
+        dom.append(row)
+        b += 1
+    changed: int = 1
+    while changed == 1:
+        changed = 0
+        b = 1
+        while b < nb:
+            nd: list[int] = []
+            d3: int = 0
+            while d3 < nb:
+                nd.append(1)
+                d3 += 1
+            if len(pred[b]) > 0:
+                p: int = 0
+                while p < len(pred[b]):
+                    pp: int = pred[b][p]
+                    d3 = 0
+                    while d3 < nb:
+                        if dom[pp][d3] == 0:
+                            nd[d3] = 0
+                        d3 += 1
+                    p += 1
+            nd[b] = 1
+            if nd != dom[b]:
+                dom[b] = nd
+                changed = 1
+            b += 1
+    live_in: list[list[int]] = []
+    live_out: list[list[int]] = []
+    b = 0
+    while b < nb:
+        li: list[int] = []
+        lo: list[int] = []
+        v: int = 0
+        while v < nv:
+            li.append(0)
+            lo.append(0)
+            v += 1
+        live_in.append(li)
+        live_out.append(lo)
+        b += 1
+    changed = 1
+    while changed == 1:
+        changed = 0
+        b = nb - 1
+        while b >= 0:
+            out: list[int] = []
+            v = 0
+            while v < nv:
+                out.append(0)
+                v += 1
+            s2: int = 0
+            while s2 < len(succ[b]):
+                ss2: int = succ[b][s2]
+                v = 0
+                while v < nv:
+                    if live_in[ss2][v] == 1:
+                        out[v] = 1
+                    v += 1
+                s2 += 1
+            inn: list[int] = []
+            v = 0
+            while v < nv:
+                val: int = use[b][v]
+                if out[v] == 1 and defd[b][v] == 0:
+                    val = 1
+                inn.append(val)
+                v += 1
+            if out != live_out[b] or inn != live_in[b]:
+                live_out[b] = out
+                live_in[b] = inn
+                changed = 1
+            b -= 1
+    spill_vs: list[int] = []
+    spill_sl: list[int] = []
+    b = 0
+    while b < nb:
+        insts = f.blocks[b].insts
+        if len(insts) == 0:
+            b += 1
+            continue
+        last = insts[len(insts) - 1]
+        if last.op != "gen.yield" and last.op != "gen.await":
+            b += 1
+            continue
+        sid = spill_state_of(last.text)
+        c: int = -1
+        k4: int = 0
+        while k4 < len(f.gen_states):
+            if f.gen_states[k4] == sid:
+                c = f.gen_cont[k4]
+            k4 += 1
+        if c < 0 or c >= nb:
+            b += 1
+            continue
+        live: list[int] = []
+        v = 0
+        while v < nv:
+            if live_in[c][v] == 1:
+                defined: int = 0
+                d4: int = 0
+                while d4 < nb and defined == 0:
+                    if dom[b][d4] == 1:
+                        dins: list[Rec] = f.blocks[d4].insts
+                        kk: int = 0
+                        while kk < len(dins):
+                            if dins[kk].dst == v:
+                                defined = 1
+                                break
+                            kk += 1
+                    d4 += 1
+                if defined == 1:
+                    live.append(v)
+            v += 1
+        post: list[Rec] = []
+        j2: int = 0
+        while j2 < len(live):
+            v2: int = live[j2]
+            ty: str = f.vtypes[v2]
+            slot: int = spill_slot_index(spill_vs, spill_sl, v2)
+            if slot < 0:
+                slot = fn_slot_new(f, ty)
+                spill_vs.append(v2)
+                spill_sl.append(slot)
+            ld: Rec = spill_rec("load.slot", vs(v2) + " = load.slot s" + str(slot), v2, ty)
+            post.append(ld)
+            if is_heap(ty) == 1:
+                post.append(spill_rec("call.rt",
+                                      "_ = call.rt pa_rc_temp(" + vs(v2) + ")", -1, ""))
+                z: int = f.nv
+                f.nv += 1
+                f.vtypes.append(IR_INT)
+                post.append(spill_rec("const.int", vs(z) + " = const.int 0", z, IR_INT))
+                post.append(spill_rec("store.slot", "store.slot s" + str(slot) +
+                                      ", " + vs(z), -1, ""))
+            elif ty == "unknown":
+                post.append(spill_rec("call.rt", "_ = call.rt pa_rc_temp_unknown(" +
+                                      vs(v2) + ")", -1, ""))
+            j2 += 1
+        if len(post) > 0:
+            old: list[Rec] = f.blocks[c].insts
+            merged: list[Rec] = []
+            k5: int = 0
+            while k5 < len(post):
+                merged.append(post[k5])
+                k5 += 1
+            k5 = 0
+            while k5 < len(old):
+                merged.append(old[k5])
+                k5 += 1
+            f.blocks[c].insts = merged
+        if len(live) == 0:
+            b += 1
+            continue
+        cleanup_pos: int = -1
+        i2: int = len(insts) - 2
+        while i2 >= 0:
+            r2: Rec = insts[i2]
+            if r2.op == "call.rt" and r2.text.find("pa_rc_cleanup") >= 0:
+                cleanup_pos = i2
+                break
+            i2 -= 1
+        at: int = cleanup_pos
+        if at < 0:
+            at = len(insts) - 1
+        pre: list[Rec] = []
+        j3: int = 0
+        while j3 < len(live):
+            v3: int = live[j3]
+            ty2: str = f.vtypes[v3]
+            slot2: int = spill_slot_index(spill_vs, spill_sl, v3)
+            if is_heap(ty2) == 1:
+                pre.append(spill_rec("call.rt", "_ = call.rt pa_rc_inc(" + vs(v3) + ")",
+                                     -1, ""))
+            elif ty2 == "unknown":
+                pre.append(spill_rec("call.rt", "_ = call.rt pa_rc_inc_unknown(" +
+                                     vs(v3) + ")", -1, ""))
+            pre.append(spill_rec("store.slot", "store.slot s" + str(slot2) + ", " +
+                                 vs(v3), -1, ""))
+            j3 += 1
+        merged2: list[Rec] = []
+        k6: int = 0
+        while k6 < at:
+            merged2.append(insts[k6])
+            k6 += 1
+        k6 = 0
+        while k6 < len(pre):
+            merged2.append(pre[k6])
+            k6 += 1
+        while at < len(insts):
+            merged2.append(insts[at])
+            at += 1
+        f.blocks[b].insts = merged2
+        b += 1
