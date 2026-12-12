@@ -76,7 +76,11 @@ GROUPS = collections.OrderedDict([
     # R57c：追加 opt_rc.py（C++ src/opt/rc.cpp 的 rc_redundant_pairs/rc_immortal_elide；
     # 复用 opt_bce.py 的文本分析工具，放在 opt_pipe.py 之前）。
     ("opt", ["opt_fold.py", "opt_licm.py", "opt_bce.py", "opt_ilv.py",
-             "opt_inline.py", "opt_selfun.py", "opt_ifconv.py", "opt_fwd.py", "opt_rotate.py",
+             "opt_inline.py", "opt_selfun.py", "opt_ifconv.py", "opt_fwd.py",
+             # R59 T-OPT：C++ src/opt/dict_bump.cpp / dict_fuse.cpp 的 pa 移植
+             # （fuse_dict_bump #11 与 fuse_dict_tryget #12/#15）。放在 C++ 相对顺序
+             # 对应位置（forward_* 之后、rotate/rc 之前）；只依赖 ir_model/ir_optmeta。
+             "opt_dict.py", "opt_rotate.py",
              "opt_rc.py", "opt_pipe.py"]),
     ("pc", ["pc_base.py", "pc_native.py", "pa_compiler.py", "pc_tail.py"]),
 ])

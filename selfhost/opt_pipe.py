@@ -58,11 +58,13 @@ PIPE_CPP: list[str] = [
 # BCE/ILV 之后、PYADAMAS_LOOP_ROTATE 默认开）两槽接通。
 # R58：self_unroll（槽 #5）移植（opt_selfun.py；受控链 oracle ns=fold->inline->self_unroll 450/455，
 # 5 例为 inline env_slot 文本不可见既有差）。
+# R59 T-OPT：dict_bump（#11）与 dict_tryget（#12/#15 两次调度；C++ 两个槽是同一个
+# fuse_dict_tryget，含尾部 fuse_dict_count）接通（opt_dict.py）。
 PIPE_PA: list[str] = [
     "inline", "~inline", "~inline", "", "self_unroll",
     "", "licm", "forward_slot_loads", "",
-    "forward_global_loads", "", "",
-    "ifconv", "", "",
+    "forward_global_loads", "dict_bump", "dict_tryget",
+    "ifconv", "", "dict_tryget",
     "ifconv", "",
     "rotate_old", "forward_slot_loads", "",
     "", "", "", "ilv",
