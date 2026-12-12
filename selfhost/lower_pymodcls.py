@@ -1,6 +1,6 @@
 # ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
 # 本文件：lower_pymodcls.py —— R48 新增段（纯 Python stdlib 模块类：布局/方法表/降级）。
-# 顺序契约：lower_pymod.py → lower_pymodcls.py → lower_expr.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
+# 顺序契约：lower_pymod.py → lower_pymodcls.py → lower_natcls.py → lower_expr.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
 # ── R48 纯 Python stdlib 源模块的**类**（B04 模块类，XL）──────────────────

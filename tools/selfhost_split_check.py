@@ -51,7 +51,7 @@ GROUPS = [
     ("lower", "72e5bb81", "lower.py",
      ["lower_base.py", "lower_expr.py", "lower_stmt.py"],
      [
-      "lower_base.py", "lower_ir.py", "lower_decl.py", "lower_import.py", "lower_native.py", "lower_pymod.py", "lower_pymodcls.py", "lower_expr.py", "lower_expr2.py", "lower_op.py", "lower_print.py", "lower_op_method.py", "lower_call.py", "lower_call2.py", "lower_fill.py", "lower_stmt.py", "lower_raise.py", "lower_stmt2.py", "lower_infer.py", "lower_for_cls.py", "lower_with.py", "lower_mod.py", "lower_mod2.py", "lower_closure.py"]),
+      "lower_base.py", "lower_ir.py", "lower_decl.py", "lower_import.py", "lower_native.py", "lower_pymod.py", "lower_pymodcls.py", "lower_natcls.py", "lower_expr.py", "lower_expr2.py", "lower_op.py", "lower_print.py", "lower_op_method.py", "lower_call.py", "lower_call2.py", "lower_fill.py", "lower_stmt.py", "lower_raise.py", "lower_stmt2.py", "lower_infer.py", "lower_for_cls.py", "lower_with.py", "lower_mod.py", "lower_mod2.py", "lower_closure.py"]),
     ("pa_compiler", "72e5bb81", "pa_compiler.py", None,
      ["pc_base.py", "pc_native.py", "pa_compiler.py", "pc_tail.py"]),
 ]
@@ -119,8 +119,11 @@ POST_SPLIT_EDITS = {
                "R57 T-COV: 内建 dict()/dict(d)、dict.items/keys/values、divmod、isinstance/type 折叠、"
                "bytes 比较、sorted(list[tuple])、裸 list 返回洞定型（vect_stride_scatter 旧账）、"
                "lower_call/lower_expr 尾段切出 lower_call2/lower_expr2；covinf: lower_infer.py 窄推断；"
-               "strict: cov_precheck_module fail-closed 预扫 + 无 __init__ 构造拒绝",
-               "656bd5ed3a772de1"),
+               "strict: cov_precheck_module fail-closed 预扫 + 无 __init__ 构造拒绝；"
+               "covmisc1: 新增 lower_natcls.py 段（原生模块类 datetime/pathlib/re/deque 的构造/"
+               "方法/属性/模块函数 rt 直调表）+ is_heap/sup_ty/coerce/print/str/Path-division/"
+               "from-import 接线；lower_mod/lower_expr/lower_call 尾段再切（保持每段 <=1200 行）",
+               "8409428bb12a8f84"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -152,8 +155,10 @@ POST_SPLIT_EDITS = {
             "堆闭包函数 env 槽推断（mark_env_funcs 移入 asm_sort.py）与入口 %r10 落槽、"
             "pa_closure_new 普通 ABI 注册；"
             "R57 T-COV: pa_dict_items 普通 ABI 注册（dict.items() 物化）；tuple_owner_kind"
-            "对 tuple[float,...] 保持 0（stage0 list_kind 只给 List 打 4）",
-            "12f21930fdeb932c"),
+            "对 tuple[float,...] 保持 0（stage0 list_kind 只给 List 打 4）；"
+            "covmisc1: 原生模块类 rt 入口（pa_date_new/pa_datetime_*/pa_timedelta_*/pa_path_*/"
+            "pa_re_*）普通 ABI 注册 + pa_re_subn_str 的 i4 实参截断（stage0 gen_rt_args_n 口径）",
+            "e2cade6e1419ce74"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

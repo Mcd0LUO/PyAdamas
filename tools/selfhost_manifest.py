@@ -31,6 +31,11 @@ GROUPS = collections.OrderedDict([
              "asm_emit_alu.py", "asm_emit.py", "asm_func.py", "asm.py"]),
     ("lower", ["lower_base.py", "lower_ir.py", "lower_decl.py", "lower_import.py", "lower_native.py",
               "lower_pymod.py", "lower_pymodcls.py",
+              # R57 T-COV covmisc1：原生模块类（datetime/pathlib/re/collections.deque）
+              # 构造/方法/属性/模块函数的 rt 直调表（stage0 lower/module + lower/method 口径）；
+              # 依赖 lower_native（mod_* 表）与 lower_ir/lower_base 发射原语，被 lower_expr/
+              # lower_call/lower_op 调用 —— 放在模块类层之后、lower_expr 之前。
+              "lower_natcls.py",
               "lower_expr.py", "lower_expr2.py", "lower_op.py", "lower_print.py",
               "lower_op_method.py",
               "lower_call.py", "lower_call2.py", "lower_fill.py", "lower_stmt.py", "lower_raise.py",

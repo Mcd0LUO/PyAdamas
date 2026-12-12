@@ -403,6 +403,16 @@ def gen_binop(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         unsup("binary op " + op + " (IR 形态超出 asm.py 子集)")
     lt: str = expr_type(m, env, n.kids[0])
     rt: str = expr_type(m, env, n.kids[1])
+    # R57 T-COV B04：Path / str → pa_path_join（stage0 expr_ops.cpp 的 Path
+    # __truediv__ 分支；结果 push_temp + fresh，写槽走 take）。
+    if op == "/" and lt == "pathlib.Path":
+        if rt != IR_STR:
+            unsup("Path / " + rt)
+        pv0: int = gen_expr(m, f, env, n.kids[0])
+        sv0: int = gen_expr(m, f, env, n.kids[1])
+        pj: int = e_call_rt(m, f, "pa_path_join", "pathlib.Path", [pv0, sv0])
+        rc_temp_push(m, f, pj)
+        return pj
     if op == "+" and lt == IR_STR and rt == IR_STR:
         a1: int = gen_expr(m, f, env, n.kids[0])
         b1: int = gen_expr(m, f, env, n.kids[1])

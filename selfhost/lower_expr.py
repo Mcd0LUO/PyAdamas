@@ -543,6 +543,9 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             rt: str = expr_type(m, env, n.kids[1])
             if op == "+" and lt == IR_STR and rt == IR_STR:
                 return IR_STR
+            nbp: str = natcls_binop_ret(op, lt, rt)
+            if nbp != "":
+                return nbp
             sq: str = binop_seq_ty(op, lt, rt)
             if sq != "":
                 return sq
@@ -669,6 +672,9 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 return IR_STR
             if ty_is_range_ty(bt2) == 1:
                 return range_attr_ty(attr)
+            nat_attr: str = natcls_attr_ty(bt2, attr)
+            if nat_attr != "":
+                return nat_attr
             ci2: int = cls_find(bt2)
             if ci2 < 0:
                 # R48：模块类实例属性（property getter 走 vcall；注解字段走布局）。
@@ -733,6 +739,9 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             unsup("call func shape")
         fn0: Node = fk[0]
         if fn0.kind == "BIN" and fn0.head[0:11] == "Attribute(.":
+            nck2: str = natcls_callee_ret(fn0)
+            if nck2 != "":
+                return nck2
             # R45 网关：native 模块成员调用（math.sqrt/os.path.exists/...）。
             mv: int = mod_resolve_attr(fn0)
             if mv == 1:
@@ -799,6 +808,9 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                     unsup("module class " + bty0 + "." + attr0 +
                           " return type not annotated (inference not modeled)")
                 return prt
+            nret_m: str = natcls_meth_ret_ty(bty0, attr0)
+            if nret_m != "":
+                return nret_m
             return method_ret_ty(m, env, attr0, expr_type(m, env, fn0.kids[0]))
         if fn0.kind == "LEAF" and fn0.head[0:5] == "Name(":
             cnm: str = head_args(fn0.head)
@@ -813,6 +825,9 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                     unsup("import " + MOD_RES_M[0] + " member " +
                           MOD_RES_N[0] + " 不可调用")
                 return nrt
+            nimp: str = natcls_imp_call_ty(cnm)
+            if nimp != "":
+                return nimp
             # R49：from <纯 Python 模块> import 成员之后的名字调用。
             frt_i: int = pymod_from_row(cnm)
             if frt_i >= 0:
@@ -1133,63 +1148,3 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                     # R38 G1 值面：list 切片 → pa_list_slice，返回同基因 list；
                     # 与 stage0 同口径只 push_temp（不登记 fresh）。
                     lv0: int = e_call_rt(m, f, "pa_list_slice", bt,
-                                         [base0, start0, stop0, step0])
-                    rc_temp_push_borrowed(m, f, lv0)
-                    return lv0
-                if bt != IR_STR:
-                    unsup("slice of " + bt)
-                v0: int = e_call_rt(m, f, "pa_str_slice", IR_STR,
-                                    [base0, start0, stop0, step0])
-                # stage0 对 StrSlice 只 push_temp（不登记 fresh）：写槽走 retain。
-                rc_temp_push_borrowed(m, f, v0)
-                return v0
-            if ty_is_range_ty(bt) == 1:
-                rbase: int = gen_expr(m, f, env, n.kids[0])
-                rity: str = expr_type(m, env, n.kids[1])
-                ridx: int = gen_expr(m, f, env, n.kids[1])
-                ridx = coerce(m, f, ridx, rity, IR_INT)
-                return e_call_rt(m, f, "pa_range_get", IR_INT, [rbase, ridx])
-            if ty_is_cls(bt) == 1 or pymodcls_is_ty(bt) == 1:
-                # R52 cover1：类实例下标 → __getitem__ vcall（stage0
-                # expr_container.cpp 的 TyKind::Class 分支；实参 coerce 到形参）。
-                return gen_class_getitem(m, f, env, n, bt)
-            if dict_key_ty(bt) != "":
-                # R37 G11：dict 下标读 → pa_dict_get(base, key)，返回值是容器
-                # 内借用（stage0 call_runtime DictGet 不 push_temp）；写槽/返回
-                # 时按所有权补 rc_inc。
-                ktyd: str = dict_key_ty(bt)
-                base_d: int = gen_expr(m, f, env, n.kids[0])
-                itd: str = expr_type(m, env, n.kids[1])
-                idx_d: int = gen_expr(m, f, env, n.kids[1])
-                idx_d = coerce(m, f, idx_d, itd, ktyd)
-                return e_call_rt(m, f, "pa_dict_get", dict_val_ty(bt), [base_d, idx_d])
-            base: int = gen_expr(m, f, env, n.kids[0])
-            it5: str = expr_type(m, env, n.kids[1])
-            idx: int = gen_expr(m, f, env, n.kids[1])
-            idx = coerce(m, f, idx, it5, IR_INT)
-            if bt == IR_STR:
-                # 字符串下标产生新串：stage0 def_heap → push_temp + fresh。
-                v1: int = e_index_get(m, f, base, idx, IR_STR)
-                rc_temp_push(m, f, v1)
-                return v1
-            if ty_is_tuple_ty(bt) == 1:
-                # R37：tuple 下标（stage0 index.get.unchecked，元素借自元组）。
-                idxn2: Node = n.kids[1]
-                if idxn2.kind != "LEAF" or idxn2.head[0:9] != "Constant(":
-                    unsup("tuple index must be constant")
-                iv2: int = int(const_inner(idxn2.head))
-                ets2: list[str] = tuple_elem_tys(bt)
-                if iv2 < 0 or iv2 >= len(ets2):
-                    unsup("tuple index out of range")
-                return e_index_get_unchecked(m, f, base, idx, ets2[iv2])
-            et: str = container_elem_ty(bt)
-            if et == "":
-                unsup("subscript base type " + bt)
-            return e_index_get(m, f, base, idx, et)
-        if h[0:11] == "Attribute(.":
-            attr: str = h[11:len(h) - 1]
-            # R45 网关：native 模块常量折叠（math.pi/os.sep/sys.maxsize/...）。
-            mv: int = mod_resolve_attr(n)
-            if mv == 1:
-                if mod_const_row(MOD_RES_M[0], MOD_RES_N[0]) == "":
-                    unsup("import " + MOD_RES_M[0] + " member " +

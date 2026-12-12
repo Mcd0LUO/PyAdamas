@@ -1023,6 +1023,10 @@ def ty_is_heap(t: str) -> int:
         if t2 == CLASS_TYPE_NAMES[i]:
             return 1
         i += 1
+    # R57 T-COV B04：原生模块类（datetime/timedelta/pathlib.Path/re.Pattern/
+    # re.Match/collections.deque）是 RC 堆对象（stage0 ty_kind_traits.heap）。
+    if natcls_is_ty(t2) == 1:
+        return 1
     return 0
 
 

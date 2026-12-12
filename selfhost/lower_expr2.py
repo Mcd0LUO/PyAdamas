@@ -4,6 +4,66 @@
 # 顺序契约：lower_expr.py → lower_expr2.py → lower_op.py → lower_call.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+                                         [base0, start0, stop0, step0])
+                    rc_temp_push_borrowed(m, f, lv0)
+                    return lv0
+                if bt != IR_STR:
+                    unsup("slice of " + bt)
+                v0: int = e_call_rt(m, f, "pa_str_slice", IR_STR,
+                                    [base0, start0, stop0, step0])
+                # stage0 对 StrSlice 只 push_temp（不登记 fresh）：写槽走 retain。
+                rc_temp_push_borrowed(m, f, v0)
+                return v0
+            if ty_is_range_ty(bt) == 1:
+                rbase: int = gen_expr(m, f, env, n.kids[0])
+                rity: str = expr_type(m, env, n.kids[1])
+                ridx: int = gen_expr(m, f, env, n.kids[1])
+                ridx = coerce(m, f, ridx, rity, IR_INT)
+                return e_call_rt(m, f, "pa_range_get", IR_INT, [rbase, ridx])
+            if ty_is_cls(bt) == 1 or pymodcls_is_ty(bt) == 1:
+                # R52 cover1：类实例下标 → __getitem__ vcall（stage0
+                # expr_container.cpp 的 TyKind::Class 分支；实参 coerce 到形参）。
+                return gen_class_getitem(m, f, env, n, bt)
+            if dict_key_ty(bt) != "":
+                # R37 G11：dict 下标读 → pa_dict_get(base, key)，返回值是容器
+                # 内借用（stage0 call_runtime DictGet 不 push_temp）；写槽/返回
+                # 时按所有权补 rc_inc。
+                ktyd: str = dict_key_ty(bt)
+                base_d: int = gen_expr(m, f, env, n.kids[0])
+                itd: str = expr_type(m, env, n.kids[1])
+                idx_d: int = gen_expr(m, f, env, n.kids[1])
+                idx_d = coerce(m, f, idx_d, itd, ktyd)
+                return e_call_rt(m, f, "pa_dict_get", dict_val_ty(bt), [base_d, idx_d])
+            base: int = gen_expr(m, f, env, n.kids[0])
+            it5: str = expr_type(m, env, n.kids[1])
+            idx: int = gen_expr(m, f, env, n.kids[1])
+            idx = coerce(m, f, idx, it5, IR_INT)
+            if bt == IR_STR:
+                # 字符串下标产生新串：stage0 def_heap → push_temp + fresh。
+                v1: int = e_index_get(m, f, base, idx, IR_STR)
+                rc_temp_push(m, f, v1)
+                return v1
+            if ty_is_tuple_ty(bt) == 1:
+                # R37：tuple 下标（stage0 index.get.unchecked，元素借自元组）。
+                idxn2: Node = n.kids[1]
+                if idxn2.kind != "LEAF" or idxn2.head[0:9] != "Constant(":
+                    unsup("tuple index must be constant")
+                iv2: int = int(const_inner(idxn2.head))
+                ets2: list[str] = tuple_elem_tys(bt)
+                if iv2 < 0 or iv2 >= len(ets2):
+                    unsup("tuple index out of range")
+                return e_index_get_unchecked(m, f, base, idx, ets2[iv2])
+            et: str = container_elem_ty(bt)
+            if et == "":
+                unsup("subscript base type " + bt)
+            return e_index_get(m, f, base, idx, et)
+        if h[0:11] == "Attribute(.":
+            attr: str = h[11:len(h) - 1]
+            # R45 网关：native 模块常量折叠（math.pi/os.sep/sys.maxsize/...）。
+            mv: int = mod_resolve_attr(n)
+            if mv == 1:
+                if mod_const_row(MOD_RES_M[0], MOD_RES_N[0]) == "":
+                    unsup("import " + MOD_RES_M[0] + " member " +
                           MOD_RES_N[0] + " must be called (函数值未建模)")
                 return mod_const_emit(m, f, MOD_RES_M[0], MOD_RES_N[0])
             if mv == 2:
@@ -58,6 +118,9 @@
                 elif attr == "step":
                     rfn3 = "pa_range_step"
                 return e_call_rt(m, f, rfn3, IR_INT, [rv3])
+            nci3: int = natcls_by_ty(natcls_strip_opt(bt3))
+            if nci3 >= 0:
+                return natcls_attr_gen(m, f, env, n, nci3, attr)
             ci3: int = cls_find(bt3)
             if ci3 < 0:
                 # R48：模块类实例属性读（property→vcall；注解字段→field.get）。
