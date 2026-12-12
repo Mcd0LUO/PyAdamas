@@ -274,6 +274,13 @@ GENERIC_RTS.append("pa_any_cmp")
 # AnyIterList，普通 ABI：两实参/一实参进 %rdi/%rsi，返回值 %rax）。
 GENERIC_RTS.append("pa_gen_next_opt")
 GENERIC_RTS.append("pa_any_iter_list")
+# R56 covunk：B17 数值内建面（sum(float 列表)/round(int 与 big)；普通 ABI，
+# pa_list_sum_f64 返回 double 在 %xmm0）。
+GENERIC_RTS.append("pa_list_sum_f64")
+GENERIC_RTS.append("pa_round_i64")
+GENERIC_RTS.append("pa_big_round")
+# R56 covunk：三参 pow 的 big 模幂（3 个 big* 实参进 %rdi/%rsi/%rdx，%rax 返回）。
+GENERIC_RTS.append("pa_big_pow_mod")
 
 
 def module_has_unknown_vreg(m: Module) -> int:
@@ -679,6 +686,15 @@ def gen_call_rt(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         # 放进 %rax（GR0），不占普通实参位，直接搬到第一个整型实参寄存器。
         emit2(st, "movq", "%rax", "%rdi")
         emit1(st, "call", ins.rt)
+        return
+    if ins.rt == "pa_list_sum_f64":
+        # R56 covunk：backend GenRtI1F1 —— 实参 0 list* 走 %rdi，实参 1 double
+        # 走 %xmm0；返回值 double 在 %xmm0。
+        emit2(st, "movq", src_mop(f, st, ins.uses[0]), ARG_REGS[0])
+        emit2(st, "movsd", src_mop(f, st, ins.uses[1]), "%xmm0")
+        emit1(st, "call", ins.rt)
+        if ins.dst >= 0 and f.use_count[ins.dst] > 0:
+            move_fp(st, dst_mop(f, st, ins.dst), "%xmm0")
         return
     if ins.rt == "pa_big_from_f64":
         # backend GenRtF1：double 实参在 %xmm0；返回 big* 在 %rax。

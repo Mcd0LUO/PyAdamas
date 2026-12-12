@@ -1045,10 +1045,11 @@ def pymodcls_attr_ty(ci: int, attr: str) -> str:
     return ""
 
 
-def pymodcls_dunder_str(m: IrMod, f: IrFn, env: Env, arg: Node, ty: str,
-                        dunder: str) -> int:
-    # stage0 convert_to(Class→Str)：vcall __str__/__repr__（槽来自模块方法表），
-    # 返回新堆串 → rc_temp（fresh 口径，写槽 take）。
+def pymodcls_dunder_str_v(m: IrMod, f: IrFn, recv: int, ty: str,
+                          dunder: str) -> int:
+    # stage0 convert_to(Class→Str)/print_value(Class)：vcall __str__/__repr__
+    # （槽来自模块方法表），返回新堆串 → rc_temp（fresh 口径，写槽 take）。
+    # R56 covunk：接收已求值的 recv（print 参数先求值再按类型分派）。
     ci: int = pymodcls_by_ty(ty)
     row: int = pymodcls_method_row(ci, dunder)
     if row < 0:
@@ -1057,10 +1058,15 @@ def pymodcls_dunder_str(m: IrMod, f: IrFn, env: Env, arg: Node, ty: str,
         unsup("module class " + ty + "." + dunder + " kind not modeled")
     if PM_M_RET[row] != IR_STR:
         unsup("module class " + ty + "." + dunder + " return type not str")
-    recv: int = gen_expr(m, f, env, arg)
     res: int = e_vcall(m, f, PM_M_SLOT[row], IR_STR, [recv])
     rc_temp_push(m, f, res)
     return res
+
+
+def pymodcls_dunder_str(m: IrMod, f: IrFn, env: Env, arg: Node, ty: str,
+                        dunder: str) -> int:
+    recv: int = gen_expr(m, f, env, arg)
+    return pymodcls_dunder_str_v(m, f, recv, ty, dunder)
 
 
 def pymodcls_exc_of_node(e: Node) -> str:

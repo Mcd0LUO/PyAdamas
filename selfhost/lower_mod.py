@@ -782,7 +782,9 @@ def compile_fn(m: IrMod, n: Node, fi: int) -> None:
     fn_new_block(f, "entry")
     fn_switch(f, 0)
     pn: list[str] = arg_pos_params(n)
-    pt: list[str] = arg_pos_types(n)
+    # R56 covunk：形参类型取预计算表（裸 list 洞已按调用点证据填充）；
+    # 不能重解码注解，否则函数体仍按未填充的 list[unknown] 降级。
+    pt: list[str] = m.fn_params[fi - 1]
     env: Env = Env()
     i: int = 0
     while i < len(pn):

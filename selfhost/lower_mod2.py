@@ -153,6 +153,9 @@ def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
                         eif += 1
                 elif ty_is_dict_ty(ityf) == 1:
                     ftyf = dict_key_ty(ityf)
+                elif ty_is_list_ty(ityf) == 1 and list_inner_ty(ityf) == "unknown":
+                    # R56 covunk：list[unknown] 迭代 → 循环变量 unknown（模块级同口径）。
+                    ftyf = "unknown"
                 elif ityf == "unknown":
                     # R52 cover1：unknown 可迭代源 → 循环变量 unknown（模块级同口径）。
                     ftyf = "unknown"
@@ -321,6 +324,9 @@ def lower_module_ir(mod: Node, srcpath: str) -> str:
     pymod_scan_imports(body, srcpath)
     prescan_classes(body)
     precompute_funcs(m, body)
+    # R56 covunk：裸 list 注解的形参/返回洞按 stage0 fill_holes 口径填充
+    # （无裸 list 注解的文件零成本直接返回）。
+    fill_bare_list_holes(m, body)
     env: Env = setup_globals(m, body)
     f0: IrFn = IrFn(0, "__pa_main", IR_INT)
     m.funcs.append(f0)

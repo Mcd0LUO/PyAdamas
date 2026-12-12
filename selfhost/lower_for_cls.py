@@ -15,6 +15,11 @@ def for_seq_elem_ty(ity: str, kind: int) -> str:
     # stage0 lower_for_seq 的元素类型判定（在序列求值之前；失败即 fail-closed，
     # 不发射 IR）。kind：0 list/AnyIterList，1 str，2 bytes（先物化），3 同构 tuple。
     ety: str = container_elem_ty(ity)
+    if kind == 0 and ety == "":
+        # R56 covunk：list[unknown]（空 list 的洞未细化）可迭代，元素类型 unknown
+        # （stage0 lower_for_seq 的 list 分支：index.get ; unknown）。
+        if ty_is_list_ty(ity) == 1 and list_inner_ty(ity) == "unknown":
+            return "unknown"
     if kind == 1:
         return IR_STR
     if kind == 3:
@@ -226,7 +231,9 @@ def gen_for_iter_cont(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, it: int,
         return
     if ty_is_list_ty(it_ty) == 1:
         if container_elem_ty(it_ty) == "":
-            unsup("for element type " + it_ty)
+            # R56 covunk：__iter__ 返回 list[unknown] 时循环变量 unknown（同直接源口径）。
+            if list_inner_ty(it_ty) != "unknown":
+                unsup("for element type " + it_ty)
         gen_for_seq_iter(m, f, env, n, tg, it, it_ty, 0, for_seq_elem_ty(it_ty, 0))
         return
     if it_ty == IR_STR:
@@ -418,4 +425,81 @@ def pymod_ann_const(h: str, mod: str) -> str:
             return nm
         i += 1
     return "unknown"
+
+
+def sorted_kind_ty(ty: str) -> int:
+    # R56 covunk：stage0 backend sorted 调用的元素 kind（pa_sorted_list 第 2 实参）。
+    # stage0 实测：int/bool=0、float=1、str=2、类/unknown/bytes/dict=3、
+    # big/tuple/list=4、u64=5；非 list 类型/未建模元素返回 -1（调用方 fail-closed）。
+    if ty_is_list_ty(ty) == 0:
+        return -1
+    et: str = list_inner_ty(ty)
+    if et == "":
+        return -1
+    if et == IR_INT or et == IR_BOOL:
+        return 0
+    if et == IR_FLOAT:
+        return 1
+    if et == IR_STR:
+        return 2
+    if et == "u64":
+        return 5
+    if et == "big" or ty_is_tuple_ty(et) == 1 or ty_is_list_ty(et) == 1:
+        return 4
+    if ty_is_cls(et) == 1 or pymodcls_is_ty(et) == 1 or et == "bytes" or ty_is_dict_ty(et) == 1 or et == "unknown":
+        return 3
+    return -1
+
+
+def e_call_value(m: IrMod, f: IrFn, callee: int, ty: str, args: list[int]) -> int:
+    # stage0 的间接调用 IR：`%d = call %f(%a, %b)`（devirt 未直调化的形态）。
+    body: str = "call " + vs(callee) + "("
+    i: int = 0
+    while i < len(args):
+        if i > 0:
+            body += ", "
+        body += vs(args[i])
+        i += 1
+    body += ")"
+    v: int = fn_def(m, f, ty, body)
+    if ty == "unknown":
+        rc_temp_push_unknown(m, f, v)
+    elif is_heap(ty) == 1:
+        rc_temp_push(m, f, v)
+    return v
+
+
+def sorted_key_text(ty: str) -> str:
+    # R56 covunk：pa_sorted_list 第 3 实参 = 元素类型的运行期比较描述串。
+    # stage0 实测：标量/类/unknown → ""；big → "b"；tuple/list 递归编码
+    # （"tii"/"ls" 等）本子集未建模 → fail-closed，避免静默产出错 IR。
+    et: str = list_inner_ty(ty)
+    if et == "big":
+        return "b"
+    if ty_is_tuple_ty(et) == 1 or ty_is_list_ty(et) == 1:
+        unsup("sorted on " + ty + " (element type descriptor)")
+    return ""
+
+def builtin_pow_ret_ty(m: IrMod, env: Env, n: Node) -> str:
+    # R56 covunk：内建 pow 的静态结果类型（stage0 typecheck 口径）：
+    # 任一实参 big → big；2 参含 float → float；其余 int。
+    pw0: list[Node] = maybe_grp(n, "args:")
+    if len(pw0) != 2 and len(pw0) != 3:
+        unsup("pow argument count")
+    anyb: int = 0
+    anyf: int = 0
+    i: int = 0
+    while i < len(pw0):
+        pt0: str = expr_type(m, env, pw0[i])
+        if pt0 == "big":
+            anyb = 1
+        if pt0 == IR_FLOAT:
+            anyf = 1
+        i += 1
+    if anyb == 1:
+        return "big"
+    if len(pw0) == 2 and anyf == 1:
+        return IR_FLOAT
+    return IR_INT
+
 
