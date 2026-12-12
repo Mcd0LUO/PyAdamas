@@ -31,8 +31,9 @@ def analyze_func(m: Module, f: Func) -> None:
         for ins in bb.insts:
             if ins.op == "const.str" and ins.dst >= 0 and ins.dst < nv:
                 lit: str = m.strings[ins.sidx]
-                ctxt[ins.dst] = lit
-                clen[ins.dst] = len(u_utf8(lit))
+                if ins.typ != "bytes":
+                    ctxt[ins.dst] = lit
+                    clen[ins.dst] = len(u_utf8(lit))
     f.cstr_txt = ctxt
     f.cstr_len = clen
     vt: list[str] = []

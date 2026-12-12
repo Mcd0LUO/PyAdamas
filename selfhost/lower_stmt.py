@@ -15,6 +15,10 @@ def infer_targets(m: IrMod, env: Env, st: Node, ty: str) -> None:
             if tg.kind == "BIN" and tg.head == "Subscript":
                 j += 1
                 continue
+            if tg.kind == "SEQ" and tg.head == "Tuple":
+                infer_tuple_targets(m, env, tg, ty)
+                j += 1
+                continue
             if tg.kind != "LEAF" or tg.head[0:5] != "Name(":
                 unsup("non-name assignment target")
             nm0: str = head_args(tg.head)
@@ -110,7 +114,6 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
                 # __iter__ 原始返回注解为 list[T] 时元素是 T，其余 unknown）。
                 fty2 = "unknown"
                 # 函数内局部变量走 typecheck 流敏感窄化：__iter__ 返回 self（或
-                # 含 __next__ 的类）且 __next__ 返回类型已建模时，循环变量就是该
                 # 元素类型；__iter__ 注解为 list[T] 时元素是 T；其余 unknown。
                 if iter_m_total(ity2, "__iter__", 0) == 1:
                     rit2: str = iter_m_ret(ity2, "__iter__")
@@ -163,7 +166,6 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
             infer_stmts(m, env, og2)
     elif k == "FUNCDEF":
         # R56 T-COV-2：嵌套 def 的局部类型 = func(形参) -> 返回；槽在 hoist 里
-        # 已登记，这里补环境类型（stage0 typecheck 的 FuncInfo 全域）。
         # R57 T-COV covinf：形参/返回取 precompute 表（缺注解已由推断回填）。
         env.set(head_args(st.head), nested_def_fty(m, st))
     elif k == "TRY":
@@ -302,6 +304,9 @@ def gen_assign_to(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> No
         base2: int = gen_expr(m, f, env, tg.kids[0])
         v = coerce(m, f, v, vty, fty)
         store_field(m, f, fty, base2, 8 * (1 + fi2), v)
+        return
+    if tg.kind == "SEQ" and tg.head == "Tuple":
+        gen_tuple_unpack(m, f, env, tg, v, vty)
         return
     if tg.kind != "LEAF" or tg.head[0:5] != "Name(":
         unsup("assignment target")
@@ -595,9 +600,7 @@ def gen_if(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             if i + 1 >= len(n.groups):
                 unsup("malformed if")
             # 分支条件按「分支自身」的行号发射：stage0 对 elif 展开成嵌套 If，
-            # 其 lineno 是 elif 关键字行（不是外层 if 行，也不是上一条语句行）。
-            # 自举 AST 把一个 If 的多个分支存在同一节点里，行号由 parser 记在
-            # branch_lines（第 i//2 个分支）。
+            # 自举 AST 每个分支的行号记在 branch_lines（第 i//2 个分支）。
             bi_line: int = i // 2
             if bi_line < len(n.branch_lines):
                 m.cur_line = n.branch_lines[bi_line]

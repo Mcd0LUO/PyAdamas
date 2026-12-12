@@ -236,6 +236,9 @@ class Src:
 class EmitState:
     def __init__(self, nv: int) -> None:
         self.out: list[str] = []
+        # R58 B13：模块是否维护存活堆索引（stage0 !disable_unknown_index_）——
+        # 内联元组快路径据此决定 pa_tuple_inline_finish 补登记还是裸 leaq。
+        self.unknown_index_on: int = 0
         self.lc: list[int] = [0]
         self.dbgseq: list[int] = [0]
         # G15 零开销异常：当前函数的保护区标签（stage0 prepare_eh_plan 在
