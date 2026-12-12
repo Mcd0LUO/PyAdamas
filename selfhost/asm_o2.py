@@ -1100,3 +1100,22 @@ def o2_commutative_swap(st: EmitState, d: str, sa: str, sb: str, bop: int,
     emit2(st, mn, sa, "%rax")
     move_to(st, d, "%rax")
     return 1
+
+def gsl_carry(m: Module, f: Func, owned: list[int], scan: list[int]) -> None:
+    # R64 M4：复刻 stage0 can_fuse 的 gc_scan_slot_ 跨函数残留语义
+    # （backend/block.cpp 的生成器分支 assign 空 slot_reg 但**不重置**
+    # gc_scan_slot_；非生成器函数该数组最终 = frame_.owned + frame_.scan，
+    # 即 owned/scan 并集；生成器沿用上一个非生成器函数的值）。
+    if f.is_gen == 1:
+        f.gc_scan_slots = m.gc_scan_slots
+        return
+    gsl: list[int] = []
+    gsi: int = 0
+    while gsi < len(owned):
+        gsl.append(owned[gsi])
+        gsi += 1
+    gsi = 0
+    while gsi < len(scan):
+        gsl.append(scan[gsi])
+        gsi += 1
+    m.gc_scan_slots = gsl

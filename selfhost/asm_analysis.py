@@ -4,8 +4,7 @@
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
 def analyze_func(m: Module, f: Func) -> None:
-    # R57 T-COV async：resume 函数的 gen 帧元数据已由 apply_gen_meta 填好；
-    # 这里只按普通函数分析（vreg/帧布局/循环头），槽提升与帧记录在后面跳过。
+    # R57 T-COV async：resume 函数的 gen 帧元数据已由 apply_gen_meta 填好；这里只按普通函数分析（vreg/帧布局/循环头），槽提升与帧记录在后面跳过。
     # R51：P3 shadow tag 门控（模块级，首次调用时算一次）。
     tags_on(m)
     if f.is_gen == 1 and m.tags_on == 1:
@@ -667,24 +666,7 @@ def analyze_func(m: Module, f: Func) -> None:
         rec_words = 6 + rec_entries
     f.rec_entries = rec_entries
     f.rec_words = rec_words
-    # R64 M4：复刻 stage0 can_fuse 的 gc_scan_slot_ 跨函数残留语义
-    # （backend/block.cpp：生成器分支 assign 空 slot_reg 但**不重置**
-    # gc_scan_slot_；非生成器函数的 gc_scan_slot_ 最终值 = frame_.owned +
-    # frame_.scan，即下面的 owned/scan 并集）。生成器沿用上一个非生成器
-    # 函数的值（模块内分析顺序 = 发射顺序）。
-    if f.is_gen == 1:
-        f.gc_scan_slots = m.gc_scan_slots
-    else:
-        gsl: list[int] = []
-        gsi: int = 0
-        while gsi < len(owned):
-            gsl.append(owned[gsi])
-            gsi += 1
-        gsi = 0
-        while gsi < len(scan):
-            gsl.append(scan[gsi])
-            gsi += 1
-        m.gc_scan_slots = gsl
+    gsl_carry(m, f, owned, scan)
     if f.is_gen == 1:
         abel_gen_frame_reset(f)
         rec_words = 0
