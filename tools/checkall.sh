@@ -508,6 +508,8 @@ gate_suite() {
     local passed failed
     passed=$(grep -c 'ran ok' "$logfile" || true)
     failed=$(grep -cE 'FAILED|OUTPUT DIFF|MISSING RESULT|WRONG:|MISSED|COMPILED|NOT MARKED|CACHE MISS|SECOND RUN' "$logfile" || true)
+    # T5 lane 只认函数 rc；套件失败但 rc=0（run_tests 可能吞 rc）时也必须记失败。
+    [ "$failed" -gt 0 ] && [ "$rc" -eq 0 ] && rc=1
     record "suite" "$(timer_end "$t0")" "$rc" "$passed ran ok / $failed 失败" "PYADAMAS_TEST_JOBS=$JOBS $asan_env $list_env bash tests/run_tests.sh $BUILD_DIR $BIN"
     # 失败时**直接把用例名打出来**：summary 只有总数，翻几百行 "ran ok" 找那一行太费劲。
     if [ "$rc" -ne 0 ] || [ "$failed" -gt 0 ]; then
@@ -1444,6 +1446,10 @@ t5_lane_run() {
         before=$(date +%s.%N)
         "$fn" > "$log" 2>&1
         rc=$?
+        # T5 lane 判定以 gate 内部 record 行为准：部分 gate 为串行编排兼容失败时仍
+        # return 0（由 record 记账），并行 lane 必须把 [FAIL]/[SKIP] 还原成 rc。
+        if grep -qE '^\[FAIL\]' "$log"; then rc=1; fi
+        if grep -qE '^\[SKIP\]' "$log"; then rc=2; fi
         after=$(date +%s.%N)
         printf '%s\n' "$rc" > "$dir/$nm.rc"
         printf '%s %s\n' "$before" "$after" > "$dir/$nm.time"
