@@ -869,6 +869,21 @@ def gen_bin(st: EmitState, f: Func, ins: Inst) -> None:
         gen_bin_u64(st, f, ins, bop)
         return
     if bop == BIN_FLOORDIV or bop == BIN_MOD:
+        # R63 M4 RA：目标位置就是左操作数寄存器时，正 2 的幂除数/取模就地算
+        # （stage0 backend/ops.cpp gen_bin 的 opt_>=2 && INT_INPLACE_DIV 段）：
+        # `n = n // 2` 从 mov/sar/mov 三条变一条 sarq。只接 >1 的正 2 的幂；
+        # 上限与 DIVPOW2WIDE 同口径（2^31）。
+        if ASM_OPT2[0] == 1 and len(d) > 0 and d[0] == "%" and sa == d:
+            sv0: list[int] = imm_parse(sb)
+            if sv0[0] == 1:
+                cdiv0: int = sv0[1]
+                if (cdiv0 > 1 and cdiv0 <= 2147483648 and
+                        (cdiv0 & (cdiv0 - 1)) == 0):
+                    if bop == BIN_MOD:
+                        emit_imm_i(st, "andq", cdiv0 - 1, d)
+                    else:
+                        emit_imm_i(st, "sarq", pow2_log2_i(cdiv0), d)
+                    return
         mode: int = DIV_MODE_FLOOR
         if bop == BIN_MOD:
             mode = DIV_MODE_MOD
