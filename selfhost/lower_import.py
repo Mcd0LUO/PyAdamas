@@ -3,6 +3,41 @@
 # 顺序契约：lower_base.py → lower_ir.py → lower_import.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+        if m.cb_names[i] == name:
+            return i
+        i += 1
+    return -1
+
+
+def cb_attr_find(m: IrMod, name: str) -> int:
+    i: int = 0
+    while i < len(m.cb_attr_names):
+        if m.cb_attr_names[i] == name:
+            return i
+        i += 1
+    return -1
+
+
+def cb_note_val(m: IrMod, name: str, v: int, ty: str) -> None:
+    i: int = cb_val_find(m, name)
+    if i >= 0:
+        m.cb_vals[i] = v
+        m.cb_tys[i] = ty
+        return
+    m.cb_names.append(name)
+    m.cb_vals.append(v)
+    m.cb_tys.append(ty)
+
+
+def cb_note_attr(m: IrMod, name: str, gi: int, ty: str) -> None:
+    i: int = cb_attr_find(m, name)
+    if i >= 0:
+        m.cb_attr_gis[i] = gi
+        m.cb_attr_tys[i] = ty
+        return
+    m.cb_attr_names.append(name)
+    m.cb_attr_gis.append(gi)
+    m.cb_attr_tys.append(ty)
 def imp_ty_ok(ty: str) -> int:
     # hint_type_supported 的本子集镜像：标量/容器/local class 可跨轮定型。
     if ty == IR_INT or ty == IR_BOOL or ty == IR_STR or ty == IR_FLOAT:

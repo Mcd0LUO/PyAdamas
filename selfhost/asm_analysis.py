@@ -583,7 +583,10 @@ def analyze_func(m: Module, f: Func) -> None:
         while jr + 1 < len(insl):
             a0: Inst = insl[jr]
             a1: Inst = insl[jr + 1]
-            if a0.op == "load.slot" and a1.op == "call.rt" and a1.rt == "pa_rc_dec":
+            # R62 T-COV B18：unknown 槽的出口释放走 pa_rc_dec_unknown（堆槽是
+            # pa_rc_dec）——两者都要认，否则 unknown owned 槽会被误判成 scan。
+            if (a0.op == "load.slot" and a1.op == "call.rt" and
+                    (a1.rt == "pa_rc_dec" or a1.rt == "pa_rc_dec_unknown")):
                 if a0.sidx >= 0 and a0.sidx < f.n_named and len(a1.uses) > 0:
                     if a1.uses[0] == a0.dst:
                         released[a0.sidx] = 1
@@ -605,10 +608,12 @@ def analyze_func(m: Module, f: Func) -> None:
         elif cls == 2:
             if f.slot_reg[s] != "":
                 pass
-            elif has_store[s] == 1:
+            elif has_store[s] == 1 and released[s] == 1:
                 owned.append(s)
                 owned_unknown.append(1)
             else:
+                # 借用 unknown 槽（BoolOp/IfExp 的 new_borrow_slot）只进扫描清单：
+                # stage0 slot_owned=false → frame_.scan（orq $2），异常展开不释放。
                 scan.append(s)
         s += 1
     nwords: int = f.n_vreg_slots

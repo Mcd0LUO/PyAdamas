@@ -3,11 +3,14 @@
 # 顺序契约：lower_expr.py → lower_op.py → lower_print.py → lower_op_method.py → lower_call.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
-def gen_dict_literal(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+def gen_dict_literal(m: IrMod, f: IrFn, env: Env, n: Node, want: str) -> int:
     # stage0 lower_dict：pa_dict_new(hash_kind, key_own, val_own, hslot, eslot)
     # 后按源码顺序逐个 pa_dict_set / pa_dict_update（`**` 解包）；堆键/堆值先
-    # retain_elem 一份引用。
-    ty: str = expr_type(m, env, n)
+    # retain_elem 一份引用。want 非空时按目标存储类型构造（stage0 typed literal：
+    # `d = {1:1}` 的 d 槽被 AugAssign 加宽成 dict[int,float] 后值要 convert）。
+    ty: str = want
+    if ty == "":
+        ty = expr_type(m, env, n)
     kt: str = dict_key_ty(ty)
     vt: str = dict_val_ty(ty)
     if kt == "" or vt == "":
@@ -884,14 +887,92 @@ def truth_val(m: IrMod, f: IrFn, env: Env, v: int, ty: str) -> int:
     #（stage0 truth_bool 的 Optional 分支）。
     if len(ty) > 7 and ty[len(ty) - 7:len(ty)] == " | None":
         return e_call_rt(m, f, "pa_truth_unknown", IR_BOOL, [v])
+    # R62 T-COV B18：unknown/未定型值的真值 → 运行期按标签判（stage0 truth_bool
+    # 的 Unknown 分支 → TruthAny：机器字可能是 int/空串/空容器/None）。
+    if ty == "unknown" or ty == "":
+        return e_call_rt(m, f, "pa_truth_unknown", IR_BOOL, [v])
     unsup("truth value of " + ty)
     return v
 
 
+def boolop_join_ty(a: str, b: str) -> str:
+    # stage0 typecheck join_into 的本子集移植（BoolOp 逐对 join 用）。
+    if a == b:
+        return a
+    if a == "unknown" or b == "unknown":
+        return "unknown"
+    an: int = 0
+    if a == IR_INT or a == IR_BOOL or a == IR_FLOAT or a == "big":
+        an = 1
+    bn: int = 0
+    if b == IR_INT or b == IR_BOOL or b == IR_FLOAT or b == "big":
+        bn = 1
+    if an == 1 and bn == 1:
+        if a == "big" or b == "big":
+            return "big"
+        if a == IR_FLOAT or b == IR_FLOAT:
+            return IR_FLOAT
+        return IR_INT
+    if ty_is_list_ty(a) == 1 and ty_is_list_ty(b) == 1:
+        ae: str = list_inner_ty(a)
+        be: str = list_inner_ty(b)
+        # 空 list 字面量的元素洞（unknown）与具体元素 join → 具体（fill_hole 口径）。
+        if ae == "unknown":
+            return b
+        if be == "unknown":
+            return a
+        return "list[" + boolop_join_ty(ae, be) + "]"
+    if ty_is_dict_ty(a) == 1 and ty_is_dict_ty(b) == 1:
+        ak: str = dict_key_ty(a)
+        bk: str = dict_key_ty(b)
+        av: str = dict_val_ty(a)
+        bv: str = dict_val_ty(b)
+        if ak == "unknown":
+            ak = bk
+        if bk == "unknown":
+            bk = ak
+        if av == "unknown":
+            av = bv
+        if bv == "unknown":
+            bv = av
+        return "dict[" + boolop_join_ty(ak, bk) + ", " + boolop_join_ty(av, bv) + "]"
+    if ty_is_set_ty(a) == 1 and ty_is_set_ty(b) == 1:
+        ae2: str = a[4:len(a) - 1]
+        be2: str = b[4:len(b) - 1]
+        if ae2 == "unknown":
+            return b
+        if be2 == "unknown":
+            return a
+        return "set[" + boolop_join_ty(ae2, be2) + "]"
+    if ty_is_tuple_ty(a) == 1 and ty_is_tuple_ty(b) == 1:
+        ea: list[str] = tuple_elem_tys(a)
+        eb: list[str] = tuple_elem_tys(b)
+        if len(ea) != len(eb):
+            return "unknown"
+        out: str = "tuple["
+        ei: int = 0
+        while ei < len(ea):
+            if ei > 0:
+                out += ", "
+            out += boolop_join_ty(ea[ei], eb[ei])
+            ei += 1
+        return out + "]"
+    # join(T, None) = Optional[T]（stage0 join.h）。
+    if a == IR_NONE or b == IR_NONE:
+        o: str = a
+        if b != IR_NONE:
+            o = b
+        if ty_opt_inner(o) != "":
+            return o
+        return o + " | None"
+    return "unknown"
+
+
 def gen_boolop(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    # stage0 lower_boolop 的逐块移植（src/lower/expr_ops.cpp:525）：join 类型是
+    # int/bool 时单槽；其余双槽（tmp 存操作数原值判真，tmp_out 存结果值）；
+    # 任一侧 big 时走单槽 + 逐操作数 coerce 的独立分支。
     ty: str = expr_type(m, env, n)
-    if ty != IR_INT and ty != IR_BOOL and ty != IR_STR and ty != IR_FLOAT:
-        unsup("boolop on " + ty)
     op: str = head_args(n.head)
     is_and: int = 0
     if op == "and":
@@ -900,9 +981,6 @@ def gen_boolop(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         is_and = 0
     else:
         unsup("boolop " + op)
-    # stage0 lower_boolop：结果 join 类型是 int/bool 时只需 1 个槽（判真与结果同槽）；
-    # 其余（str/float）需要 2 个 borrow 槽——tmp 存操作数原值（判真用），tmp_out
-    # 存结果值。两个槽都是 new_borrow_slot：退栈不释放、帧记录不登记 owned。
     two_slots: int = 1
     if ty == IR_INT or ty == IR_BOOL:
         two_slots = 0
@@ -917,14 +995,44 @@ def gen_boolop(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     if is_and == 0:
         tag = "or"
     end: int = fn_new_block(f, tag + ".end")
+    has_big: int = 0
+    hbi: int = 0
+    while hbi < len(n.kids):
+        if expr_type(m, env, n.kids[hbi]) == "big":
+            has_big = 1
+        hbi += 1
+    if has_big == 1:
+        i0: int = 0
+        while i0 < len(n.kids):
+            vt0: str = expr_type(m, env, n.kids[i0])
+            v0: int = gen_expr(m, f, env, n.kids[i0])
+            e_store_slot(m, f, tmp, coerce(m, f, v0, vt0, ty))
+            if i0 + 1 == len(n.kids):
+                e_jump(m, f, end)
+            else:
+                rhs0: int = fn_new_block(f, tag + ".rhs")
+                bv0: int = truth_val(m, f, env, v0, vt0)
+                if is_and == 1:
+                    e_branch(m, f, bv0, rhs0, end)
+                else:
+                    e_branch(m, f, bv0, end, rhs0)
+                fn_switch(f, rhs0)
+            i0 += 1
+        fn_switch(f, end)
+        return e_load_slot(m, f, tmp, ty)
     acc_ty: str = expr_type(m, env, n.kids[0])
     acc: int = gen_expr(m, f, env, n.kids[0])
     e_store_slot(m, f, tmp, acc)
     if two_slots == 1:
-        # float join 时结果槽存 coerce 到 join 类型的值；同类型 str/float 无 op。
-        if ty == IR_FLOAT and acc_ty == IR_INT:
-            unsup("boolop int|float join (unknown 槽/装箱未建模)")
-        e_store_slot(m, f, tmp_out, acc)
+        if ty == IR_FLOAT:
+            e_store_slot(m, f, tmp_out, coerce(m, f, acc, acc_ty, ty))
+        elif acc_ty == IR_FLOAT and ty == "unknown":
+            # float 进 unknown 结果槽要装箱（CPYFLOAT），否则真值/重载按裸位模式。
+            bx: int = e_call_rt(m, f, "pa_any_from_f64", "unknown", [acc])
+            rc_temp_push_unknown(m, f, bx)
+            e_store_slot(m, f, tmp_out, bx)
+        else:
+            e_store_slot(m, f, tmp_out, acc)
     i: int = 1
     while i < len(n.kids):
         load_ty: str = acc_ty
@@ -945,9 +1053,14 @@ def gen_boolop(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         acc_ty = expr_type(m, env, n.kids[i])
         e_store_slot(m, f, tmp, v)
         if two_slots == 1:
-            if ty == IR_FLOAT and acc_ty == IR_INT:
-                unsup("boolop int|float join (unknown 槽/装箱未建模)")
-            e_store_slot(m, f, tmp_out, v)
+            if ty == IR_FLOAT:
+                e_store_slot(m, f, tmp_out, coerce(m, f, v, acc_ty, ty))
+            elif acc_ty == IR_FLOAT and ty == "unknown":
+                bx2: int = e_call_rt(m, f, "pa_any_from_f64", "unknown", [v])
+                rc_temp_push_unknown(m, f, bx2)
+                e_store_slot(m, f, tmp_out, bx2)
+            else:
+                e_store_slot(m, f, tmp_out, v)
         e_jump(m, f, nxt)
         if nxt == end:
             i += 1
@@ -1019,81 +1132,3 @@ def gen_ifexp(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     return e_load_slot(m, f, tmp, ty)
 
 
-def fmt_fn_for(ty: str) -> str:
-    if ty == IR_INT:
-        return "pa_fmt_i64"
-    if ty == IR_BOOL:
-        return "pa_fmt_bool"
-    if ty == IR_STR:
-        return "pa_fmt_str"
-    if ty == IR_FLOAT:
-        return "pa_fmt_f64"
-    unsup("f-string format of " + ty)
-    return ""
-
-
-def gen_joined(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # stage0 lower/expr_convert.cpp lower_joined（f-string）：先发空串 seed →
-    # 逐段 piece（常量 const.str；FormattedValue 走 pa_fmt_*）→ 段间
-    # pa_str_concat。行号口径：内嵌表达式在 f-string 子解析器里从 1 起，
-    # stage0 的 cur_line 被改写后**不恢复**（后续指令沿用，直到下个语句/目标
-    # 复位）。
-    return gen_joined_parts(m, f, env, n)
-
-
-def gen_joined_parts(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    acc: int = e_const_str(m, f, intern_str(m, ""))
-    first: int = 1
-    i: int = 0
-    while i < len(n.kids):
-        part: Node = n.kids[i]
-        piece: int = -1
-        if part.kind == "LEAF" and part.head[0:9] == "Constant(":
-            inner: str = const_inner(part.head)
-            if len(inner) == 0 or (inner[0] != chr(34) and inner[0] != chr(39)):
-                unsup("non-string literal in f-string")
-            txt: str = decode_str_inner(inner[1:len(inner) - 1])
-            if len(txt) > 0:
-                piece = e_const_str(m, f, intern_str(m, txt))
-        elif part.kind == "FMT":
-            ch: str = head_args(part.head)
-            eq: int = ch.find("=")
-            if eq < 0:
-                unsup("f-string conversion shape")
-            conv: int = int(ch[eq + 1:])
-            if conv != -1:
-                unsup("f-string conversion")
-            val: Node = grp(part, "value:")[0]
-            vty: str = expr_type(m, env, val)
-            # R62 T-COV B05：Path/容器/bytes 先按 stage0 Convert 口径转 str
-            # （pa_path_str / pa_repr_any / pa_repr_set / pa_repr_bytes），再 pa_fmt_str。
-            cvt: str = fmt_conv_fn(vty)
-            fn: str = "pa_fmt_str"
-            if cvt == "":
-                fn = fmt_fn_for(vty)
-            prev: int = m.expr_line
-            m.expr_line = 1
-            m.cur_line = 1
-            rawv: int = gen_expr(m, f, env, val)
-            # stage0：spec 先默认 const.str("")，有格式说明时再按 JoinedStr
-            # 递归 lower（空串 seed 也要发；常量序号/指令序逐字节复刻）。
-            spec: int = e_const_str(m, f, intern_str(m, ""))
-            fsv: list[Node] = maybe_grp(part, "format_spec:")
-            if len(fsv) > 0:
-                spec = gen_joined_parts(m, f, env, fsv[0])
-            if cvt != "":
-                rawv = e_call_rt(m, f, cvt, IR_STR, [rawv])
-                rc_temp_push(m, f, rawv)
-            piece = e_call_rt(m, f, fn, IR_STR, [rawv, spec])
-            rc_temp_push(m, f, piece)
-            m.expr_line = prev
-        else:
-            unsup("f-string part")
-        if first == 1:
-            acc = piece
-            first = 0
-        else:
-            acc = e_call_rt(m, f, "pa_str_concat", IR_STR, [acc, piece])
-            rc_temp_push_borrowed(m, f, acc)
-        i += 1
-    return acc

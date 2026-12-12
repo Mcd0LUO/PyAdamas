@@ -3,6 +3,29 @@
 # 顺序契约：lower_expr.py → lower_expr_a.py → lower_expr2.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+        lit: str = const_inner(n.kids[0].head)
+        if op == '-':
+            vb: int = e_const_big(m, f, big_norm_dec(lit))
+            rb: int = e_call_rt(m, f, 'pa_big_neg', 'big', [vb])
+            rc_temp_push(m, f, rb)
+            return rb
+        if op == '+':
+            return e_const_big(m, f, big_norm_dec(lit))
+    return gen_expr(m, f, env, n)
+def gen_big_value(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    # stage0 typed literal（accept_literal_into 目标 Big）的直接值：
+    #   * 普通整型字面量 → const.big #十进制（lower_constant 的 ct->Big 分支）；
+    #   * 一元 +/- 的整型字面量：accept_literal_into 只给一元节点定型，操作数
+    #     仍是 int → const.int 后按 pa_big_from_i64 加宽，取负走 pa_big_neg；
+    #   * 其余表达式 → 正常 gen_expr（调用方按需 coerce）。
+    if is_int_const_leaf(n) == 1:
+        return e_const_big(m, f, big_norm_dec(const_inner(n.head)))
+    if is_u64_const_leaf(n) == 1:
+        return e_const_big(m, f, big_norm_dec(const_inner(n.head)))
+    if n.kind == 'BIN' and n.head[0:8] == 'UnaryOp(':
+        op: str = head_args(n.head)
+        if (op == '-' or op == '+') and len(n.kids) == 1 and is_int_const_leaf(n.kids[0]) == 1:
+            v: int = e_const_int(m, f, int(const_inner(n.kids[0].head)))
             bv: int = big_from_i64(m, f, v)
             if op == '-':
                 r: int = e_call_rt(m, f, 'pa_big_neg', 'big', [bv])

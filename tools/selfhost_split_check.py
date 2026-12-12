@@ -261,7 +261,15 @@ POST_SPLIT_EDITS = {
                "f81308c7faf63a38；R62 T-COV B12/B17: 调用点实参绑定（关键字/默认值"
                "/*args/**kwargs/Starred 展开）+ sorted(key=)/list.sort(key=) 键表 +"
                " ABI 形参元信息（abi_param_names/types/meta/fn_fty）",
-               "97324e7f999951c8"),
+               "R62 T-COV B18: coerce 全量对齐 stage0 Lowerer::coerce（数值域 Convert/"
+               "unknown↔float 装箱解盒/Optional 剥壳/Path→str/非数值直通）+ lower_base "
+               "尾段挪入 lower_base_a（行限）；BoolOp 全 join/装箱实现（boolop_join_ty + "
+               "gen_boolop 双槽/big 分支/unknown 真值）+ lower_expr 尾段挪入 lower_expr_a；"
+               "AugAssign 槽加宽（int += float → 目标槽/容器元素/类字段/全局加宽 + 全局/"
+               "字段预扫 + typed literal 容器构造）+ 行限重切片（lower_stmt→lower_stmt_a、"
+               "lower_ir→lower_decl、lower_op→lower_op_eq、lower_mod→lower_mod_a；"
+               "typed_container_want/own_ret_ty 落 lower_infer2）",
+               "4cb4ba82125cc2bf"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -384,7 +392,10 @@ POST_SPLIT_EDITS = {
              "ab99e077fd0692c9；R62 T-COV B12：func 行/形参列表闭合括号按嵌套深度配对"
              "（函数值形参类型 func(int, int) -> int 自带括号）+ pa_list_sorted_by/"
              "pa_list_sort_by_inplace 普通 ABI 注册",
-             "dbf3690e4a8c3017"),
+             "R62 T-COV B18: pa_any_to_f64/pa_any_to_i64 进 GENERIC_RTS（unknown 域"
+             "数值解盒普通 ABI：%rdi 实参、%xmm0/%rax 返回）+ 帧记录 unknown 借用槽"
+             "判据（release 序列认 pa_rc_dec_unknown；无入口释放的 unknown 槽进 scan" "清单 orq $2）",
+             "a748cff0d0c140b6"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

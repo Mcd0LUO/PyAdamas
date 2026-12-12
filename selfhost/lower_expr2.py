@@ -216,6 +216,15 @@
             return e_field_get(m, f, base3, 8 * (1 + fi3), CLASSES[ci3].field_tys[fi3])
         if h[0:8] == "UnaryOp(":
             op: str = head_args(h)
+            if op == "+":
+                # R62 T-COV B18：一元 +（stage0 lower_unary 的 Un.Pos 形态）：
+                # 结果 IR 类型 = typecheck 类型（bool 操作数 → int），big 恒等。
+                otp: str = expr_type(m, env, n.kids[0])
+                if otp == "big":
+                    return gen_expr(m, f, env, n.kids[0])
+                vp: int = gen_expr(m, f, env, n.kids[0])
+                typ: str = expr_type(m, env, n)
+                return fn_def(m, f, typ, "un.pos " + vs(vp))
             if op == "-":
                 ot0: str = expr_type(m, env, n.kids[0])
                 if ot0 == "big":
@@ -358,7 +367,7 @@
     if k == "LABELED" and n.head == "IfExp":
         return gen_ifexp(m, f, env, n)
     if k == "LABELED" and n.head == "Dict":
-        return gen_dict_literal(m, f, env, n)
+        return gen_dict_literal(m, f, env, n, "")
     unsup("expression kind " + k)
     return 0
 

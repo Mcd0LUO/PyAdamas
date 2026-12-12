@@ -84,6 +84,11 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
             # augassign 不引入新名字：目标必须已在 env（局部）或全局表里。
             # R37 G20：属性/下标目标不绑定名字（与 Assign 的 infer_targets 同口径）。
             tg3: Node = grp(st, "target:")[0]
+            vn3: Node = grp(st, "value:")[0]
+            # R62 T-COV B18：stage0 typecheck stmt_aug_assign 的槽加宽 ——
+            # rt = binop_type(cur, vt) 后 assign(target, rt) 会把变量/元素/字段
+            # 的槽加宽成结果类型（int += float → float）。infer 阶段同步。
+            aug_widen_target(m, env, tg3, expr_type(m, env, vn3), h[10:len(h) - 1])
             if tg3.kind == "BIN" and tg3.head[0:11] == "Attribute(.":
                 return
             if tg3.kind == "BIN" and tg3.head == "Subscript":
@@ -545,6 +550,189 @@ def gen_delete(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             unsup("del target")
         i += 1
 
+def aug_bin_sym(op: str) -> str:
+    return op[0:len(op) - 1]
+
+def aug_result_ty(op: str, cur: str, vt: str) -> str:
+    # stage0 binop_type 的数值域子集（AugAssign 的 rt；用于目标槽加宽）。
+    sym: str = aug_bin_sym(op)
+    if sym == "/":
+        return IR_FLOAT
+    if cur == "big" or vt == "big":
+        return "big"
+    if cur == IR_FLOAT or vt == IR_FLOAT:
+        return IR_FLOAT
+    return IR_INT
+
+def aug_widen_one(op: str, cur: str, vt: str) -> str:
+    # 只沿加宽方向更新：int/bool → float/big、int → big（stage0 widen_slot 口径）。
+    if cur == "" or cur == "unknown" or vt == "" or vt == "unknown":
+        return cur
+    nw: str = aug_result_ty(op, cur, vt)
+    if nw == cur:
+        return cur
+    if (cur == IR_INT or cur == IR_BOOL) and (nw == IR_FLOAT or nw == "big"):
+        return nw
+    return cur
+
+def aug_widen_target(m: IrMod, env: Env, tg: Node, vt: str, op: str) -> None:
+    # stage0 typecheck stmt_aug_assign：assign(target, binop_type(cur, vt)) 把
+    # 变量槽/容器元素/类字段的类型加宽（int += float → float）。
+    if vt == "" or vt == "unknown":
+        return
+    if tg.kind == "LEAF" and tg.head[0:5] == "Name(":
+        nm: str = head_args(tg.head)
+        vi: int = env.find(nm)
+        if vi >= 0:
+            nw0: str = aug_widen_one(op, env.tys[vi], vt)
+            if nw0 != env.tys[vi]:
+                env.set(nm, nw0)
+            return
+        gi: int = gfind(m, nm)
+        if gi >= 0:
+            nw1: str = aug_widen_one(op, m.globals_t[gi], vt)
+            if nw1 != m.globals_t[gi]:
+                m.globals_t[gi] = nw1
+        return
+    if tg.kind == "BIN" and tg.head[0:11] == "Attribute(.":
+        attr: str = tg.head[11:len(tg.head) - 1]
+        bt: str = expr_type(m, env, tg.kids[0])
+        ci: int = cls_find(bt)
+        if ci < 0:
+            return
+        fi: int = cls_field_find(CLASSES[ci], attr)
+        if fi < 0:
+            return
+        nwf: str = aug_widen_one(op, CLASSES[ci].field_tys[fi], vt)
+        if nwf != CLASSES[ci].field_tys[fi]:
+            CLASSES[ci].field_tys[fi] = nwf
+        return
+    if tg.kind == "BIN" and tg.head == "Subscript" and len(tg.kids) == 2:
+        base: Node = tg.kids[0]
+        if base.kind != "LEAF" or base.head[0:5] != "Name(":
+            return
+        nm2: str = head_args(base.head)
+        bt2: str = expr_type(m, env, base)
+        vi2: int = env.find(nm2)
+        if vi2 < 0:
+            return
+        nw2: str = aug_widen_container(bt2, vt)
+        if nw2 != "" and nw2 != bt2:
+            env.set(nm2, nw2)
+        return
+
+def aug_widen_container(cty: str, vt: str) -> str:
+    # list[T] / dict[K,V] 的元素加宽（返回新容器类型文本；不改返回空串）。
+    if ty_is_list_ty(cty) == 1:
+        et: str = list_inner_ty(cty)
+        nwe: str = aug_widen_one("+=", et, vt)
+        if nwe != et and nwe != "":
+            return "list[" + nwe + "]"
+        return ""
+    if ty_is_dict_ty(cty) == 1:
+        kt: str = dict_key_ty(cty)
+        vte: str = dict_val_ty(cty)
+        nwv: str = aug_widen_one("+=", vte, vt)
+        if nwv != vte and nwv != "":
+            return "dict[" + kt + ", " + nwv + "]"
+        return ""
+    return ""
+
+def aug_widen_global(m: IrMod, env: Env, tg: Node, vt: str, op: str) -> None:
+    # 模块级 AugAssign 的全局槽加宽（env 与 m.globals_t 同步）。
+    if vt == "" or vt == "unknown":
+        return
+    if tg.kind == "LEAF" and tg.head[0:5] == "Name(":
+        nm: str = head_args(tg.head)
+        gi: int = gfind(m, nm)
+        if gi >= 0:
+            nw: str = aug_widen_one(op, m.globals_t[gi], vt)
+            if nw != m.globals_t[gi]:
+                m.globals_t[gi] = nw
+                env.set(nm, nw)
+        return
+    if tg.kind == "BIN" and tg.head == "Subscript" and len(tg.kids) == 2:
+        base: Node = tg.kids[0]
+        if base.kind == "LEAF" and base.head[0:5] == "Name(":
+            nm2: str = head_args(base.head)
+            gi2: int = gfind(m, nm2)
+            if gi2 >= 0:
+                bt2: str = m.globals_t[gi2]
+                nw2: str = aug_widen_container(bt2, vt)
+                if nw2 != "" and nw2 != bt2:
+                    m.globals_t[gi2] = nw2
+                    env.set(nm2, nw2)
+        return
+    aug_widen_target(m, env, tg, vt, op)
+
+def aug_prescan_stmts(m: IrMod, env: Env, stmts: list[Node]) -> None:
+    # R62 T-COV B18：stage0 typecheck 的 AugAssign 槽加宽在全量 lowering 之前生效，
+    # 所以模块全局/类字段的加宽要在模块体/函数体降级之前先扫一遍（best-effort）。
+    i: int = 0
+    while i < len(stmts):
+        st: Node = stmts[i]
+        k: str = st.kind
+        if k == "LABELED":
+            h: str = st.head
+            if h[0:10] == "AugAssign(":
+                tg: Node = grp(st, "target:")[0]
+                val: Node = grp(st, "value:")[0]
+                vt: str = expr_type(m, env, val)
+                aug_widen_target(m, env, tg, vt, h[10:len(h) - 1])
+        elif k == "FUNCDEF":
+            pn: list[str] = arg_pos_params(st)
+            fi: int = fn_find(m, head_args(st.head))
+            env2: Env = Env()
+            if fi > 0:
+                pt: list[str] = m.fn_params[fi - 1]
+                ai: int = 0
+                while ai < len(pn) and ai < len(pt):
+                    env2.set(pn[ai], pt[ai])
+                    ai += 1
+            try:
+                aug_prescan_stmts(m, env2, grp(st, "body:"))
+            except ValueError:
+                pass
+        elif k == "CLASSDEF":
+            # 类方法：形参表不在 m.fn_params（方法名不唯一）——按 self=类名、
+            # 其余 unknown 建环境，足够给字段加宽用。
+            cnm: str = head_args(st.head)
+            bs: list[Node] = grp(st, "body:")
+            bi: int = 0
+            while bi < len(bs):
+                mth: Node = bs[bi]
+                if mth.kind == "FUNCDEF":
+                    envm: Env = Env()
+                    pnm: list[str] = arg_pos_params(mth)
+                    pi: int = 0
+                    while pi < len(pnm):
+                        envm.set(pnm[pi], "unknown")
+                        pi += 1
+                    if len(pnm) > 0:
+                        envm.set(pnm[0], cnm)
+                    try:
+                        aug_prescan_stmts(m, envm, grp(mth, "body:"))
+                    except ValueError:
+                        pass
+                bi += 1
+        elif k == "IF" or k == "WHILE" or k == "FOR" or k == "TRY" or k == "WITH":
+            gi: int = 0
+            while gi < len(st.groups):
+                lab: str = st.groups[gi].label
+                if (lab == "body:" or lab == "orelse:" or lab[0:7] == "except " or
+                        lab == "finally:"):
+                    aug_prescan_stmts(m, env, st.groups[gi].kids)
+                gi += 1
+            if k == "TRY":
+                aug_prescan_stmts(m, env, st.elsebody)
+        i += 1
+
+def aug_prescan_module(m: IrMod, body: list[Node]) -> None:
+    try:
+        aug_prescan_stmts(m, Env(), body)
+    except ValueError:
+        pass
+
 def gen_augassign(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     # stage0 的 AugAssign 形态：先 load 目标，再求值 RHS，bin 运算，写回目标。
     h: str = n.head
@@ -672,27 +860,52 @@ def gen_augassign(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         rc_dec(m, f, oldg)
         return
     if tty == IR_FLOAT:
-        # stage0 lower_aug_assign：先按目标类型 coerce RHS，再走 binop 的
-        # 「按 AST 类型 coerce 两侧」——int 常量因此出现两次 convert（逐字节契约）。
-        if vty != IR_INT and vty != IR_FLOAT:
-            unsup("augassign rhs type " + vty)
+        # stage0 lower_aug_assign 的 float 分支：先 convert_to 两侧到 float，
+        # 末尾数值域 tail 再按 **AST 类型** coerce 一次 —— int 常量因此出现两次
+        # convert（逐字节契约）；unknown RHS 是两次 pa_any_to_f64 解盒。
         bop0: str = aug_bin_kind(op)
         if bop0 != "add" and bop0 != "sub" and bop0 != "mul" and bop0 != "div" and bop0 != "floordiv" and bop0 != "mod" and bop0 != "pow":
             unsup("float augassign op " + op)
         cur0: int = gen_expr(m, f, env, tg)
         rv0: int = gen_expr(m, f, env, val)
-        rv0 = coerce(m, f, rv0, vty, tty)
+        if vty == "unknown":
+            rv0 = e_call_rt(m, f, "pa_any_to_f64", IR_FLOAT, [rv0])
+        elif vty == IR_INT or vty == IR_BOOL:
+            rv0 = coerce(m, f, rv0, vty, tty)
+        elif vty != IR_FLOAT:
+            unsup("augassign rhs type " + vty)
         cur0 = coerce(m, f, cur0, tty, IR_FLOAT)
         rv0 = coerce(m, f, rv0, vty, IR_FLOAT)
         r1: int = e_bin_ty(m, f, bop0, IR_FLOAT, cur0, rv0)
         gen_assign_to(m, f, env, tg, r1, IR_FLOAT)
         return
+    if tty == "big":
+        # R62 T-COV B18：big 目标的增量赋值 = lower_big_binary + assign_to
+        # （stage0 stmt_assign.cpp 的 ty->kind == Big 分支）。
+        sym: str = op[0:len(op) - 1]
+        rfn: str = big_bin_rt(sym)
+        cur1: int = gen_expr(m, f, env, tg)
+        rv1: int = gen_expr(m, f, env, val)
+        cur1 = coerce(m, f, cur1, "big", "big")
+        rv1 = coerce(m, f, rv1, vty, "big")
+        rty1: str = "big"
+        if sym == "/":
+            rty1 = IR_FLOAT
+        rbig: int = e_call_rt(m, f, rfn, rty1, [cur1, rv1])
+        if rty1 == "big":
+            rc_temp_push(m, f, rbig)
+        gen_assign_to(m, f, env, tg, rbig, rty1)
+        return
     if tty != IR_INT:
         unsup("augassign on " + tty)
-    if vty != IR_INT and vty != IR_BOOL:
+    if vty != IR_INT and vty != IR_BOOL and vty != "unknown":
         unsup("augassign rhs type " + vty)
     cur: int = gen_expr(m, f, env, tg)
     rv: int = gen_expr(m, f, env, val)
+    # stage0 数值域 tail：两侧按目标类型 coerce（unknown 直通、float→int 发
+    # convert），再发 bin（结果类型 = 目标类型）。
+    cur = coerce(m, f, cur, tty, IR_INT)
+    rv = coerce(m, f, rv, vty, IR_INT)
     r: int = e_bin(m, f, aug_bin_kind(op), cur, rv)
     gen_assign_to(m, f, env, tg, r, IR_INT)
 
@@ -931,245 +1144,3 @@ def gen_while(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     fn_switch(f, end)
     coro_loop_done(m, f, loop_mark, pushes_before_cond)
 
-def const_int_node(n: Node) -> int:
-    if n.kind == "LEAF" and n.head[0:9] == "Constant(":
-        inner: str = const_inner(n.head)
-        if len(inner) > 0 and (inner[0] == chr(34) or inner[0] == chr(39)):
-            unsup("expected int constant")
-        if inner.find(".") >= 0 or inner.find("big") >= 0 or inner.find("u64") >= 0 or inner.find("e") >= 0:
-            unsup("expected int constant")
-        return int(inner)
-    if n.kind == "BIN" and n.head == "UnaryOp(-)":
-        return -const_int_node(n.kids[0])
-    unsup("expected int constant")
-    return 0
-
-def range_call_args(n: Node) -> list[Node]:
-    if n.kind != "CALL":
-        unsup("for 迭代源（只支持 range）")
-    fk: list[Node] = grp(n, "func:")
-    if len(fk) != 1:
-        unsup("range call shape")
-    if fk[0].kind != "LEAF" or fk[0].head != "Name(range)":
-        unsup("for 迭代源（只支持 range）")
-    args: list[Node] = maybe_grp(n, "args:")
-    if len(args) < 1 or len(args) > 3:
-        unsup("range() 参数个数（只支持 1~3）")
-    if len(n.groups) > 2:
-        unsup("range() keyword 参数")
-    return args
-
-def gen_for(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
-    tg: Node = grp(n, "target:")[0]
-    iter_n: Node = grp(n, "iter:")[0]
-    if for_target_ok(tg) == 0:
-        unsup("non-name for target")
-    is_range: int = 0
-    if iter_n.kind == "CALL":
-        rfk: list[Node] = grp(iter_n, "func:")
-        if len(rfk) == 1 and rfk[0].kind == "LEAF" and rfk[0].head == "Name(range)":
-            is_range = 1
-    if is_range == 0 and f.gen_kind == 2:
-        unsup("coroutine for over sequence")
-    if is_range == 0:
-        # R60：enumerate/zip 快路径（stage0 for 源特例：计数循环不物化）。
-        if for_pair_fast(m, f, env, n, tg, iter_n) == 1:
-            return
-        ity: str = expr_type(m, env, iter_n)
-        # R59 T-COV B08：生成器迭代（stage0 lower_for_seq 的 Generator 分支：
-        # 迭代源求值 + 循环期持有一份引用后走 lower_for_gen 的流式取值）。
-        if generator_elem_ty(ity) != "":
-            gen_for_generator(m, f, env, n, tg, iter_n, ity)
-            return
-        if ty_is_range_ty(ity) == 1:
-            # R60：range 对象作迭代源（stage0 lower_for_range_obj，动态步长）。
-            gen_for_range_obj(m, f, env, n, tg, iter_n)
-            return
-        # R38 heapval：序列迭代（list[...] / str）统一走 index 循环
-        # （stage0 lower_for_seq）。元素是堆值（str/类/list/dict/tuple）时
-        # 循环变量按借用 rc_inc 一次再覆盖旧值 —— 与 list[str] 同口径。
-        if ty_is_list_ty(ity) == 1:
-            if container_elem_ty2(ity) == "":
-                # R56 covunk：list[unknown] 迭代（元素域是洞，stage0 循环变量 unknown）。
-                if list_inner_ty(ity) == "unknown":
-                    gen_for_seq(m, f, env, n, tg, iter_n, 0)
-                    return
-                unsup("for element type " + ity)
-            gen_for_seq(m, f, env, n, tg, iter_n, 0)
-            return
-        if ity == IR_STR:
-            gen_for_seq(m, f, env, n, tg, iter_n, 1)
-            return
-        if ty_is_dict_ty(ity) == 1:
-            gen_for_dict(m, f, env, n, tg, iter_n)
-            return
-        if ty_is_set_ty(ity) == 1:
-            gen_for_set(m, f, env, n, tg, iter_n)
-            return
-        if ity == "bytes":
-            # stage0：bytes 迭代先物化成 list[int]（BytesToList）再走 list 路径。
-            gen_for_seq(m, f, env, n, tg, iter_n, 2)
-            return
-        if ity == "collections.deque":
-            # R60 B04：deque 迭代先 pa_deque_to_list 物化（stage0 lower_for_seq）。
-            gen_for_seq(m, f, env, n, tg, iter_n, 4)
-            return
-        if ty_is_tuple_ty(ity) == 1:
-            # stage0：定长 tuple 迭代按下标取；元素类型不同时 stage0 推 unknown
-            # （本子集不建模 unknown 循环变量）→ 只支持同构 tuple，异构 fail-closed。
-            gen_for_seq(m, f, env, n, tg, iter_n, 3)
-            return
-        if ty_is_cls(ity) == 1 or pymodcls_is_ty(ity) == 1:
-            # R50：用户类/模块类的经典迭代器协议（stage0 lower_for_seq 的
-            # TyKind::Class 分支）：先调 __iter__，返回含 __next__ 的类实例时
-            # 每轮在 handler 保护区里调 __next__（老 setjmp 路径）。
-            gen_for_iter_proto(m, f, env, n, tg, iter_n, ity)
-            return
-        if ity == "unknown":
-            # R52 cover1：unknown 可迭代源 → AnyIterList 物化 + list[unknown]
-            # index 循环（stage0 lower_for_seq 的 Unknown 分支）。
-            gen_for_any_iter(m, f, env, n, tg)
-            return
-        if ity == IR_FILE:
-            # R62 T-COV B05：文件对象迭代（stage0 lower/stmt_with.cpp::lower_for_file，
-            # 实现见 lower_io.py）。
-            gen_for_file(m, f, env, n, tg, iter_n)
-            return
-        unsup("for iterable type " + ity)
-    # R60：range 源分派（常量步长/动态步长/range 对象；体见 lower_for_cls）。
-    gen_for_range_call(m, f, env, n, tg, iter_n)
-# ── R50：用户类/模块类经典迭代器协议（stage0 gen_for.cpp lower_for_iter_class）──
-def cls_ret_scan(stmts: list[Node], self_nm: str) -> int:
-    # -1 = 出现非 self 的 return（不可推断）；0 = 没有任何 return；1 = 全部 return self。
-    res: int = 0
-    i: int = 0
-    while i < len(stmts):
-        sn: Node = stmts[i]
-        k: str = sn.kind
-        r2: int = 0
-        if k == "BIN" and sn.head == "Return":
-            if len(sn.kids) != 1:
-                return -1
-            e0: Node = sn.kids[0]
-            if e0.kind != "LEAF" or e0.head != "Name(" + self_nm + ")":
-                return -1
-            res = 1
-        elif k == "IF":
-            j: int = 0
-            while j < len(sn.groups):
-                if sn.groups[j].label != "branch(test):":
-                    r2 = cls_ret_scan(sn.groups[j].kids, self_nm)
-                    if r2 < 0:
-                        return -1
-                    if r2 == 1:
-                        res = 1
-                j += 1
-        elif k == "WHILE" or k == "FOR":
-            r2 = cls_ret_scan(maybe_grp(sn, "body:"), self_nm)
-            if r2 < 0:
-                return -1
-            if r2 == 1:
-                res = 1
-            r2 = cls_ret_scan(maybe_grp(sn, "orelse:"), self_nm)
-            if r2 < 0:
-                return -1
-            if r2 == 1:
-                res = 1
-        elif k == "TRY":
-            r2 = cls_ret_scan(grp(sn, "body:"), self_nm)
-            if r2 < 0:
-                return -1
-            if r2 == 1:
-                res = 1
-            j = 0
-            while j < len(sn.groups):
-                labw: str = sn.groups[j].label
-                if labw[0:7] == "except " or labw == "finally:":
-                    r2 = cls_ret_scan(sn.groups[j].kids, self_nm)
-                    if r2 < 0:
-                        return -1
-                    if r2 == 1:
-                        res = 1
-                j += 1
-            r2 = cls_ret_scan(sn.elsebody, self_nm)
-            if r2 < 0:
-                return -1
-            if r2 == 1:
-                res = 1
-        elif k == "WITH":
-            r2 = cls_ret_scan(maybe_grp(sn, "body:"), self_nm)
-            if r2 < 0:
-                return -1
-            if r2 == 1:
-                res = 1
-        i += 1
-    return res
-
-def cls_method_ret_inferred(ci: Cls, mi: int) -> str:
-    # 未注解方法的返回类型推断（stage0 typecheck join(rets) 的最小子集）：
-    # 只认「方法体所有 return 都是 self」→ 类自身；其余 fail-closed（返回 ""）。
-    ret: str = ci.method_rets[mi]
-    # 用户类方法的无注解返回在 ret_ty 里是 None（不是 ""）：先按 None 走推断；
-    # 真返回 None 的方法扫描不到 self return，原样返回 None。
-    if ret != "" and ret != IR_NONE:
-        return ret
-    self_nm: str = "self"
-    if len(ci.method_pnames[mi]) > 0:
-        self_nm = ci.method_pnames[mi][0]
-    if cls_ret_scan(grp(ci.method_defs[mi], "body:"), self_nm) == 1:
-        return ci.name
-    return ret
-
-def iter_m_nparams(ity: str, name: str) -> int:
-    # 方法除 self 外的显式形参数（未建模返回 -1）。
-    if ty_is_cls(ity) == 1:
-        ci: int = cls_find(ity)
-        mi: int = cls_method_find(CLASSES[ci], name)
-        if mi < 0:
-            return -1
-        return len(CLASSES[ci].method_ptys[mi]) - 1
-    pci: int = pymodcls_by_ty(ity)
-    if pci < 0:
-        return -1
-    row: int = pymodcls_method_row(pci, name)
-    if row < 0:
-        return -1
-    return len(PM_M_PTYS[row])
-
-def iter_m_total(ity: str, name: str, nparams: int) -> int:
-    # 方法可当迭代器协议用（stage0 dunder_call / lower_for_iter_class 判据）：
-    # 普通方法、槽可用、返回类型已建模、除 self 外无位置形参。
-    if ty_is_cls(ity) == 1:
-        ci: int = cls_find(ity)
-        if ci < 0:
-            return 0
-        mi: int = cls_method_find(CLASSES[ci], name)
-        if mi < 0:
-            return 0
-        if len(CLASSES[ci].method_ptys[mi]) != nparams + 1:
-            return 0
-        if cls_method_ret_inferred(CLASSES[ci], mi) == "":
-            return 0
-        return 1
-    pci: int = pymodcls_by_ty(ity)
-    if pci < 0:
-        return 0
-    row: int = pymodcls_method_row(pci, name)
-    if row < 0:
-        return 0
-    if PM_M_KIND[row] != 0:
-        return 0
-    if len(PM_M_PTYS[row]) != nparams:
-        return 0
-    if PM_M_RET[row] == "":
-        return 0
-    return 1
-
-def iter_m_ret(ity: str, name: str) -> str:
-    if ty_is_cls(ity) == 1:
-        ci: int = cls_find(ity)
-        mi: int = cls_method_find(CLASSES[ci], name)
-        return cls_method_ret_inferred(CLASSES[ci], mi)
-    pci: int = pymodcls_by_ty(ity)
-    row: int = pymodcls_method_row(pci, name)
-    return PM_M_RET[row]
