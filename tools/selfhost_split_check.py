@@ -48,7 +48,7 @@ GROUPS = [
      ["asm_parse.py", "asm_analysis.py", "asm_emit.py", "asm.py"],
      ["asm_parse_meta.py", "asm_parse.py", "asm_sort.py", "asm_analysis.py",
       "asm_o2a.py", "asm_o2.py", "asm_o2_devirt.py", "asm_o2_layout.py",
-      "asm_o2_pin.py", "asm_o2_idx.py",
+      "asm_o2_pin.py", "asm_o2_idx.py", "asm_o2_append.py",
       "asm_emit_alu.py", "asm_emit.py", "asm_func.py", "asm.py"]),
     ("lower", "72e5bb81", "lower.py",
      ["lower_base.py", "lower_expr.py", "lower_stmt.py"],
@@ -395,7 +395,11 @@ POST_SPLIT_EDITS = {
              "R62 T-COV B18: pa_any_to_f64/pa_any_to_i64 进 GENERIC_RTS（unknown 域"
              "数值解盒普通 ABI：%rdi 实参、%xmm0/%rax 返回）+ 帧记录 unknown 借用槽"
              "判据（release 序列认 pa_rc_dec_unknown；无入口释放的 unknown 槽进 scan" "清单 orq $2）",
-             "a748cff0d0c140b6"),
+             "R63 M4 append 子轨：新增 asm_o2_append.py 段（-O2 list.append 内联快路径 ——"
+             "stage0 backend/inline_containers.cpp gen_append_inline 的 ListAppend 分支："
+             "容量/增量标记/kind 守卫 + data[len++]=v + 慢路径回落；asm_emit.gen_call_rt"
+             "单点分派）；canonical -O0 路径零调用、产物逐字节不变",
+             "1e245bb3ad8fe4f2"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环
