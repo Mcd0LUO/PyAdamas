@@ -187,7 +187,7 @@ POST_SPLIT_EDITS = {
                "（协程帧 stop/step 槽）；enumerate/reversed 物化；dict 下标 del）；与 master "
                "B13 重叠面用本轨一般化实现（lower_builtin3 只留打字助手），lower_stmt_a 去 "
                "master 重复尾段（manifest 拼接残留修复），gen_for_range_call 移入 lower_with（行限）",
-               "9fdf5efdf22a3799"),
+               "fee828feb84ab654"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
