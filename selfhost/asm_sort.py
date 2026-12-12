@@ -365,24 +365,53 @@ def static_tag_of_ty_tt(t: str) -> int:
     return 0
 
 
-def fn_ptag_words(f: Func) -> int:
-    # stage0 tag.cpp func_ptag_words（type_tags 口径）：任一形参槽带 tag 字 →
-    # tag 数组长度 = 形参个数（序言整组读，槽升级的形参读出来丢弃）。
-    if ASM_TYPE_TAGS[0] == 0 or f.is_gen == 1:
+def ptag_param(f: Func, p: Param) -> int:
+    # stage0 tag.cpp ptag_param（非 type_tags 分支）：按**槽类型**算（0.328
+    # 口径）—— 形参槽是 unknown 才在 tag 数组里占一个字。
+    s: int = p.slot
+    if s < 0 or s >= len(f.slot_ty):
+        return 0
+    if f.slot_ty[s] == "unknown":
+        return 1
+    return 0
+
+
+def fn_ptag_words(m: Module, f: Func) -> int:
+    # stage0 tag.cpp func_ptag_words：门控关/生成器恒 0。type_tags 口径：任一
+    # 形参槽带 tag 字 → 数组长度 = 形参个数（序言整组读，槽升级的形参丢弃）；
+    # 非 type_tags 口径：unknown 槽形参个数（0.328 %r11/$pt 双入口 ABI）。
+    if f.is_gen == 1 or tags_on(m) == 0:
         return 0
     i: int = 0
+    if ASM_TYPE_TAGS[0] == 1:
+        while i < len(f.params):
+            s: int = f.params[i].slot
+            if s >= 0 and s < len(f.slot_ty) and f.slot_ty[s] == "unknown":
+                return len(f.params)
+            i += 1
+        return 0
+    n: int = 0
     while i < len(f.params):
-        s: int = f.params[i].slot
-        if s >= 0 and s < len(f.slot_ty) and f.slot_ty[s] == "unknown":
-            return len(f.params)
+        if ptag_param(f, f.params[i]) == 1:
+            n += 1
         i += 1
+    return n
+
+
+def func_ret_tag(m: Module, f: Func) -> int:
+    # stage0 tag.cpp func_ret_tag：unknown 返回经 %rdx 带 tag（门控关/生成器不进）。
+    if f.is_gen == 1 or tags_on(m) == 0:
+        return 0
+    if ty_is_unknown(f.ret) == 1:
+        return 1
     return 0
 
 
 def call_ptag_words_direct(m: Module, ins: Inst) -> int:
-    # stage0 tag.cpp call_ptag_words（CallDirect + type_tags 口径）：门控关 /
-    # 生成器 / 实参与形参个数不一致 → 0；否则每形参一字。
-    if ASM_TYPE_TAGS[0] == 0:
+    # stage0 tag.cpp call_ptag_words（CallDirect）：门控关 / 生成器 / 实参与
+    # 形参个数不一致 → 0。type_tags：每形参一字；非 type_tags：callee 的
+    # unknown 槽形参个数（0.328 %r11 tag 数组长度）。
+    if tags_on(m) == 0:
         return 0
     if ins.func < 0 or ins.func >= len(m.funcs):
         return 0
@@ -391,18 +420,64 @@ def call_ptag_words_direct(m: Module, ins: Inst) -> int:
         return 0
     if len(ins.uses) != len(c.params):
         return 0
-    return len(c.params)
+    if ASM_TYPE_TAGS[0] == 1:
+        return len(c.params)
+    n: int = 0
+    i: int = 0
+    while i < len(c.params):
+        if ptag_param(c, c.params[i]) == 1:
+            n += 1
+        i += 1
+    return n
 
 
-def emit_ptag_call_pre(st: EmitState, m: Module, f: Func, ins: Inst,
-                       locs: list[list[int]]) -> None:
-    # stage0 tag.cpp emit_ptag_array + call.cpp 的侧信道装填：tag 数组紧跟本
-    # 调用点的栈实参之后（out_base=shadow_space=0），长度 = 形参个数。
-    ptw: int = call_ptag_words_direct(m, ins)
-    if ptw == 0:
+def emit_ptag_entry(st: EmitState, f: Func) -> None:
+    # stage0 tag.cpp emit_ptag_entry：旧入口清 %r11 跳函数体，$pt 入口直通。
+    # 逐字节口径：xorl/call 带 tab，jmp 目标含 '$' 走 Raw 列 0（stage0 的
+    # emit_jmp 文本 fallback），三个标签单独成行列 0。
+    emit1(st, "xorl", "%r11d, %r11d")
+    emit(st, "jmp .Lf" + str(f.idx) + "$pb")
+    emit(st, ".Lf" + str(f.idx) + "$pt:")
+    emit(st, ".Lf" + str(f.idx) + "$pb:")
+
+
+def emit_ptag_param_load(st: EmitState, f: Func) -> None:
+    # stage0 tag.cpp emit_ptag_param_load：%r11==0（旧入口）保持 UNK 回退；
+    # type_tags 口径从 pa_ptag_in 侧信道读整组（长度 ≠ 形参个数整体忽略），
+    # 非 type_tags 口径直接从 %r11 数组按 unknown 形参序装载。
+    skip: str = fresh_label(st, "ptp_skip")
+    if ASM_TYPE_TAGS[0] == 1:
+        emit2(st, "movq", TLS_PTAG_IN, "%r11")
         emit2(st, "movq", "$0", TLS_PTAG_IN)
+        emit2(st, "movq", TLS_PTAG_LEN, "%rax")
         emit2(st, "movq", "$0", TLS_PTAG_LEN)
-        return
+        emit1(st, "cmpq", "$" + str(len(f.params)) + ", %rax")
+        emit1(st, "jne", skip)
+    emit1(st, "testq", "%r11, %r11")
+    emit1(st, "je", skip)
+    k: int = 0
+    i: int = 0
+    while i < len(f.params):
+        p: Param = f.params[i]
+        if ASM_TYPE_TAGS[0] == 1:
+            if slot_tagged(f, p.slot) == 1:
+                emit2(st, "movq", str(8 * k) + "(%r11)", "%rax")
+                emit2(st, "movq", "%rax", slot_tag_mem(f, p.slot))
+            k += 1
+        else:
+            if ptag_param(f, p) == 1:
+                emit2(st, "movq", str(8 * k) + "(%r11)", "%rax")
+                emit2(st, "movq", "%rax", slot_tag_mem(f, p.slot))
+                k += 1
+        i += 1
+    emit(st, skip + ":")
+
+
+def emit_ptag_array(st: EmitState, m: Module, f: Func, ins: Inst,
+                    locs: list[list[int]]) -> int:
+    # stage0 tag.cpp emit_ptag_array：tag 数组紧跟本调用点的栈实参之后
+    # （out_base = shadow_space = 0；base = 8*栈实参个数）。type_tags：每形参
+    # 一字（占位对齐）；非 type_tags：仅 unknown 槽形参各一字（%r11 ABI）。
     nstack: int = 0
     i: int = 0
     while i < len(locs):
@@ -410,16 +485,35 @@ def emit_ptag_call_pre(st: EmitState, m: Module, f: Func, ins: Inst,
             nstack += 1
         i += 1
     base: int = 8 * nstack
+    c: Func = m.funcs[ins.func]
+    k: int = 0
     i = 0
-    while i < ptw:
-        ts: str = tag_src(f, ins.uses[i])
-        mo: str = str(base + 8 * i) + "(%rsp)"
-        if ts[0:1] == "$":
-            emit2(st, "movq", ts, mo)
-        else:
-            emit2(st, "movq", ts, "%rax")
-            emit2(st, "movq", "%rax", mo)
+    while i < len(c.params):
+        write: int = 0
+        if ASM_TYPE_TAGS[0] == 1:
+            write = 1
+        elif ptag_param(c, c.params[i]) == 1:
+            write = 1
+        if write == 1:
+            ts: str = tag_src(f, ins.uses[i])
+            mo: str = str(base + 8 * k) + "(%rsp)"
+            if ts[0:1] == "$":
+                emit2(st, "movq", ts, mo)
+            else:
+                emit2(st, "movq", ts, "%rax")
+                emit2(st, "movq", "%rax", mo)
+            k += 1
         i += 1
+    return base
+
+
+def emit_ptag_call_pre(st: EmitState, ptw: int, base: int) -> None:
+    # 仅 type_tags：tag 数组走 pa_ptag_in 侧信道（stage0 call.cpp：数组指针
+    # 放 %r10、长度放 pa_ptag_len；无 tag 时清一对）。
+    if ptw == 0:
+        emit2(st, "movq", "$0", TLS_PTAG_IN)
+        emit2(st, "movq", "$0", TLS_PTAG_LEN)
+        return
     emit2(st, "leaq", str(base) + "(%rsp)", "%r10")
     emit2(st, "movq", "%r10", TLS_PTAG_IN)
     emit2(st, "movq", "$" + str(ptw), TLS_PTAG_LEN)
@@ -429,6 +523,21 @@ def emit_ptag_call_post(st: EmitState) -> None:
     # 调用返回后清侧信道（stage0 call.cpp：call 之后无条件清一对）。
     emit2(st, "movq", "$0", TLS_PTAG_IN)
     emit2(st, "movq", "$0", TLS_PTAG_LEN)
+
+
+def emit_ret_tag(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
+    # stage0 tag.cpp emit_ret_tag：unknown 返回的 tag 经 %rdx 带出（调用方
+    # 直调点读走；旧调用方忽略）。无值/浮点返回保守全 0（UNK）。
+    if func_ret_tag(m, f) == 0:
+        return
+    if len(ins.uses) == 0 or ins.uses[0] < 0:
+        emit1(st, "xorl", "%edx, %edx")
+        return
+    v: int = ins.uses[0]
+    if v < len(f.vtypes) and is_fp_ty(f.vtypes[v]) == 1:
+        emit1(st, "xorl", "%edx, %edx")
+        return
+    emit2(st, "movq", tag_src(f, v), "%rdx")
 
 
 def tag_src(f: Func, v: int) -> str:
