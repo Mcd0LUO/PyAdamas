@@ -47,7 +47,7 @@ GROUPS = [
     ("asm", "72e5bb81", "asm.py",
      ["asm_parse.py", "asm_analysis.py", "asm_emit.py", "asm.py"],
      ["asm_parse_meta.py", "asm_parse.py", "asm_sort.py", "asm_analysis.py",
-      "asm_o2a.py", "asm_o2.py",
+      "asm_o2a.py", "asm_o2.py", "asm_o2_idx.py",
       "asm_emit_alu.py", "asm_emit.py", "asm_func.py", "asm.py"]),
     ("lower", "72e5bb81", "lower.py",
      ["lower_base.py", "lower_expr.py", "lower_stmt.py"],
@@ -333,7 +333,12 @@ POST_SPLIT_EDITS = {
              "R61 T-COV B15: pa_list_prep / pa_bytes_at / pa_bytes_slice / pa_any_setindex rt 注册",
              "R61 T-COV B15 fix: index.set 的 pa_list_set 第 4 实参改用"
              "**新值**静态写入种类（idx_store_val_kind；此前误用容器元素种类）",
-             "ab99e077fd0692c9"),
+             "R62 M4 下标子轨：新增 asm_o2_idx.py 段（-O2 发射档的 checked 下标内联"
+             "快路径 —— gen_index_load opt>=1 边界检查+data 直取、gen_index_store opt>=1"
+             " kind/位图/旧值释放快路径、gen_str_index_inline 的 pa_char_tab 直查；"
+             "canonical -O0 路径零调用、产物逐字节不变）；asm_func.gen_inst 的两处"
+             " 下标分派改调本段 gen_index_*_dispatch（前向引用 gen_index_get/set）",
+             "24a0b9e81b853b4a"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环
