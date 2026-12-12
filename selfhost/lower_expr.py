@@ -1185,18 +1185,3 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 # R57 R-COV：stage0 空 list 字面量下标：list.new{} (list[unknown])
                 # → index.get 出 unknown 值（借自容器）。
                 eb0: int = e_list_new(m, f, [], "list[unknown]")
-                rc_temp_push(m, f, eb0)
-                ei0: str = expr_type(m, env, n.kids[1])
-                ix0: int = gen_expr(m, f, env, n.kids[1])
-                ix0 = coerce(m, f, ix0, ei0, IR_INT)
-                return e_index_get(m, f, eb0, ix0, "unknown")
-            if is_slice_node(n.kids[1]) == 1:
-                base0: int = gen_expr(m, f, env, n.kids[0])
-                sl0: Node = n.kids[1]
-                start0: int = slice_bound(m, f, env, sl0, "lower:")
-                stop0: int = slice_bound(m, f, env, sl0, "upper:")
-                step0: int = slice_bound(m, f, env, sl0, "step:")
-                if bt != IR_STR and ty_is_list_ty(bt) == 1:
-                    # R38 G1 值面：list 切片 → pa_list_slice，返回同基因 list；
-                    # 与 stage0 同口径只 push_temp（不登记 fresh）。
-                    lv0: int = e_call_rt(m, f, "pa_list_slice", bt,

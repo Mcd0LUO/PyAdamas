@@ -4,6 +4,21 @@
 # 顺序契约：lower_expr.py → lower_expr2.py → lower_op.py → lower_call.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+                rc_temp_push(m, f, eb0)
+                ei0: str = expr_type(m, env, n.kids[1])
+                ix0: int = gen_expr(m, f, env, n.kids[1])
+                ix0 = coerce(m, f, ix0, ei0, IR_INT)
+                return e_index_get(m, f, eb0, ix0, "unknown")
+            if is_slice_node(n.kids[1]) == 1:
+                base0: int = gen_expr(m, f, env, n.kids[0])
+                sl0: Node = n.kids[1]
+                start0: int = slice_bound(m, f, env, sl0, "lower:")
+                stop0: int = slice_bound(m, f, env, sl0, "upper:")
+                step0: int = slice_bound(m, f, env, sl0, "step:")
+                if bt != IR_STR and ty_is_list_ty(bt) == 1:
+                    # R38 G1 值面：list 切片 → pa_list_slice，返回同基因 list；
+                    # 与 stage0 同口径只 push_temp（不登记 fresh）。
+                    lv0: int = e_call_rt(m, f, "pa_list_slice", bt,
                                          [base0, start0, stop0, step0])
                     rc_temp_push_borrowed(m, f, lv0)
                     return lv0
