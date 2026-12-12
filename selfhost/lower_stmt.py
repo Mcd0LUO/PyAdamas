@@ -302,6 +302,28 @@ def assign_target_ty(m: IrMod, env: Env, tg: Node) -> str:
 def gen_assign_to(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> None:
     if tg.kind == "BIN" and tg.head == "Subscript":
         bt0: str = expr_type(m, env, tg.kids[0])
+        if len(tg.kids) == 2 and is_slice_node(tg.kids[1]) == 1:
+            # stage0 expr_assign_target.cpp 的切片赋值：目标 list/tuple/unknown；
+            # RHS list/tuple/str/unknown（str 先 pa_str_to_list 转 list[str]）。
+            # 求值序：值（调用方已算）→ 基址 → 切片端点 → RHS 转换。
+            if (ty_is_list_ty(bt0) == 0 and ty_is_tuple_ty(bt0) == 0 and
+                    bt0 != "unknown"):
+                unsup("slice assign base " + bt0)
+            if (ty_is_list_ty(vty) == 0 and ty_is_tuple_ty(vty) == 0 and
+                    vty != IR_STR and vty != "unknown"):
+                unsup("cannot assign " + vty + " to a slice")
+            obj0: int = gen_expr(m, f, env, tg.kids[0])
+            sl0: Node = tg.kids[1]
+            st1: int = slice_bound(m, f, env, sl0, "lower:")
+            en1: int = slice_bound(m, f, env, sl0, "upper:")
+            sp1: int = slice_bound(m, f, env, sl0, "step:")
+            src0: int = v
+            if vty == IR_STR:
+                src0 = e_call_rt(m, f, "pa_str_to_list", "list[str]", [v])
+                rc_temp_push(m, f, src0)
+            e_call_rt_void(m, f, "pa_list_slice_assign",
+                           [obj0, st1, en1, sp1, src0])
+            return
         if ty_is_cls(bt0) == 1 or pymodcls_is_ty(bt0) == 1:
             # R52 cover1：类实例下标写 → __setitem__ vcall（stage0
             # expr_assign_target.cpp 的 TyKind::Class 分支）。求值序：值（调用方
