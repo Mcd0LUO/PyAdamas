@@ -146,16 +146,10 @@ def ifc_new_inst(op: str, dst: int, args: str, typ: str) -> IRInst:
 def ifc_function(f: IRFunc) -> list[int]:
     converted: int = 0
     merged_n: int = 0
-    # C++: fn.has_handlers || fn.is_generator -> 跳过；文本口径 = 出现 eh.* op。
-    bi: int = 0
-    while bi < len(f.blocks):
-        ii: int = 0
-        while ii < len(f.blocks[bi].insts):
-            op: str = f.blocks[bi].insts[ii].op
-            if op == "eh.begin" or op == "eh.end" or op == "eh.landing.pad":
-                return [0, 0, 0]
-            ii += 1
-        bi += 1
+    # C++: fn.has_handlers || fn.is_generator -> 跳过。R57：setjmp op 模型补齐后，
+    # 文本口径 = ir_func_has_handlers（eh.* 或 setjmp）；canonical 语料无生成器。
+    if ir_func_has_handlers(f) == 1:
+        return [0, 0, 0]
     nv: int = ir_func_vreg_count(f)
     vt: list[str] = bce_vreg_tys(f)
     cv: tuple[list[int], list[int]] = ifc_collect_consts(f, nv)

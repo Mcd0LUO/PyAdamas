@@ -394,6 +394,14 @@ def lower_module_ir(mod: Node, srcpath: str) -> str:
     while i < len(m.funcs):
         HANDLER_POOL.append(m.funcs[i].has_handlers)
         i += 1
+    # R57 T-OPT：每函数真实 vreg 尺寸（IR dump 不含；C++ vreg_ty.size() 口径）
+    # 供 --opt=* 的新 vreg 编号取用。
+    while len(VREG_POOL) > 0:
+        VREG_POOL.pop()
+    i = 0
+    while i < len(m.funcs):
+        VREG_POOL.append(m.funcs[i].nv)
+        i += 1
     # R55 cover2：零开销 finally 早退的 fin.early 块挪到函数末尾并重编块下标。
     # 注意：stage0 只在 compile_function_body 里重排，入口 __pa_main **不重排**
     # （lower.cpp run() 没有 relocate 调用）→ 模块级 try/finally 的块留在原位。

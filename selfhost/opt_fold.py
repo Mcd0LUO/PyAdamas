@@ -247,6 +247,11 @@ def opt_apply(text: str, name: str) -> str:
         return opt_bce_text(text)
     if name == "ifconv":
         return opt_ifconv_text(text)
+    # R57 T-OPT：C++ forward.cpp 的两个 pass（槽 #8/#19 槽位转发、#10 全局转发）。
+    if name == "forward_slot_loads":
+        return opt_fwd_text(text)
+    if name == "forward_global_loads":
+        return opt_fwg_text(text)
     if name == "all":
         return opt_pipeline_text(text)
     if name == "pipe":
@@ -308,6 +313,10 @@ def opt_report() -> str:
                 chr(10) + opt_bce_report())
     if OPT_CFG[0] == "ifconv":
         return opt_ifconv_report()
+    if OPT_CFG[0] == "forward_slot_loads":
+        return opt_fwd_report()
+    if OPT_CFG[0] == "forward_global_loads":
+        return opt_fwg_report()
     if OPT_CFG[0] == "pipe":
         return opt_pipe_report()
     return ir_stats_text(OPT_CFG[0], OPT_STATS)

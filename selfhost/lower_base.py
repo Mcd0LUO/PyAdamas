@@ -759,6 +759,21 @@ def lower_big_pool() -> list[str]:
 # R50：每函数的 has_handlers 标志（IR dump 不含；canonical 路径进程内交给 asm）。
 HANDLER_POOL: list[int] = []
 
+# R57 T-OPT：每函数真实 vreg 尺寸（C++ IRFunction::vreg_ty.size() 口径）。IR dump
+# 只发「被引用的 vreg 号」；lower 期 alloc 过又被 fixup 删掉指令的尾部 vreg 是
+# 「幽灵 vreg」——文本看不见，但 C++ 优化 pass 用 vreg_ty.size() 分配新 vreg，
+# 编号会跳过它们。canonical --opt=* 路径在进程内交给 IR 框架（ir_set_vreg_sizes）。
+VREG_POOL: list[int] = []
+
+
+def lower_vreg_sizes() -> list[int]:
+    out: list[int] = []
+    i: int = 0
+    while i < len(VREG_POOL):
+        out.append(VREG_POOL[i])
+        i += 1
+    return out
+
 
 def lower_handler_flags() -> list[int]:
     out: list[int] = []
