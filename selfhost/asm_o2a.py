@@ -194,7 +194,8 @@ def o2_fp_bin_inplace(st: EmitState, d: str, sa: str, sb: str, mn: str) -> int:
 # branch，一支只有 load.slot 同一形参槽 + return，且形参/返回类型都是 int。
 # 序言之前用原始实参寄存器复刻比较，命中直接 mov arg,%rax; ret（不建帧、不压
 # callee-saved、不查栈守卫）；bb0 不再发射，序言后落入 body 块。
-# 返回 [ok, body_bi, fast_label, arg_reg, K]。
+# 返回块可在真分支（tgt）或假分支（tgt2）：前者发 jl（n < K 返回），后者发
+# jge（n >= K 返回）。返回 [ok, body_bi, fast_label, arg_reg, K, jcc]。
 def o2_peel_plan(st: EmitState, m: Module, f: Func) -> list[object]:
     no: list[object] = [0]
     if ASM_OPT2[0] != 1 or f.is_gen == 1 or f.rec_words != 0:
@@ -269,15 +270,17 @@ def o2_peel_plan(st: EmitState, m: Module, f: Func) -> list[object]:
         return no
     if locs[0][0] == 1 or locs[0][2] >= 0 or locs[0][1] < 0:
         return no
-    # stage0 的快速块取「真实分支目标」还是 fall-through 侧都发 jl
-    #（block.cpp emit_function 固定发 jl）；这里按同形态逐字节复刻。
-    return [1, body, fresh_label(st, "fr"), ARG_REGS[locs[0][1]], i1.ival]
+    # stage0 按返回块所在后继选条件跳：真分支 jl，假分支（fall-through）jge。
+    jcc: str = "jl"
+    if rb2 != tgt:
+        jcc = "jge"
+    return [1, body, fresh_label(st, "fr"), ARG_REGS[locs[0][1]], i1.ival, jcc]
 
 
 def o2_peel_entry(st: EmitState, peel: list[object]) -> None:
     # 序言之前的入口比较（用目标 ABI 原始实参寄存器）。
     emit2(st, "cmpq", "$" + str(peel[4]), str(peel[3]))
-    emit1(st, "jl", str(peel[2]))
+    emit1(st, str(peel[5]), str(peel[2]))
 
 
 def o2_peel_tail(st: EmitState, f: Func, peel: list[object]) -> None:

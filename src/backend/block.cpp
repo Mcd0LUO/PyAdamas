@@ -24,6 +24,8 @@ namespace {
 //   bb0(entry): %a = load.slot <形参槽>; %b = const.int K;
 //               %c = cmp.lt %a, %b; branch %c, bbRet, bbBody
 //   bbRet:      %v = load.slot <同一形参槽>; return %v
+// bbRet 可以落在真分支（target）或假分支（target2）——两种极性都要按 IR
+// 语义发条件跳：真分支发 jl（a < K 返回），假分支发 jge（a >= K 返回）。
 // 且形参/返回类型都是 int（纯机器整数，无 RC/GC/浮点语义），函数没有
 // handler / tag ABI / 生成器 / MIR 计划 / 帧记录 / 第二入口。
 //
@@ -52,6 +54,7 @@ struct EntryPeelPlan {
     std::string fast_label; // 快速返回块标签
     std::string arg_reg;    // 形参 0 的目标 ABI 实参寄存器（SysV 下如 %rdi）
     int64_t cmp_const = 0;  // cmp.lt 的右操作数（整型常量）
+    const char* jcc = "jl"; // 快速返回的条件跳：返回块在真分支 = jl，在假分支 = jge
 };
 
 }  // namespace
@@ -563,6 +566,9 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
                         peel.fast_label = fresh_label("fr");
                         peel.arg_reg = arg_reg_i(locs[0].reg);
                         peel.cmp_const = i1.imm;
+                        // cmp.lt 为真 → 真分支：rb==tgt 时「n < K」直接返回，发 jl；
+                        // rb==tgt2 时返回块在假分支，条件是「n >= K」，发反向的 jge。
+                        peel.jcc = (rb == tgt) ? "jl" : "jge";
                     }
                 }
             }
@@ -570,7 +576,7 @@ void AsmGen::emit_function(const IRFunction& f, int fi) {
         if (peel.ok) {
             // 用原始实参寄存器复刻入口比较；命中直接返回形参值。
             line("cmpq $" + std::to_string(peel.cmp_const) + ", " + peel.arg_reg);
-            emit_jmp("jl", peel.fast_label);
+            emit_jmp(peel.jcc, peel.fast_label);
         }
         emit_body_prologue();
 
