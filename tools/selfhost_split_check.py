@@ -400,8 +400,9 @@ POST_SPLIT_EDITS = {
              "判据（release 序列认 pa_rc_dec_unknown；无入口释放的 unknown 槽进 scan" "清单 orq $2）",
              "R63 M4 RA: 帧记录 owned 清单按 lower 的 slot_owned 池重建"
              "（asm_o2.o2_frame_owned_overrides + asm_analysis 基础槽覆盖）；"
-             "int 2 的幂除数/取模在目标寄存器时就地算（asm_emit_alu，-O2 门控）",
-             "8295ed8ad194974f"),
+             "int 2 的幂除数/取模在目标寄存器时就地算 + 右操作数已在 %rax 的交换律"
+             "Bin 换序就地算（asm_emit_alu，-O2 门控）",
+             "88fb332b02d75321"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环
