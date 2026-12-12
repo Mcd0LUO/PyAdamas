@@ -59,6 +59,8 @@ PIPE_CPP: list[str] = [
 # R58：self_unroll（槽 #5）移植（opt_selfun.py；受控链 oracle ns=fold->inline->self_unroll 450/455，
 # 5 例为 inline env_slot 文本不可见既有差）。
 # R59：unroll/gpromote/dict/vbounds/lptr/and/arghoist 全接通（槽位见 PIPE_CPP）。
+# R60 P0：thread_jump_blocks（槽 #23）移植（opt_jump.py）；loop_opt 门控口径按
+#         src/main.cpp:493 的 -O2 默认 loop_opt=3 修正（&1/&2 默认开、&4 默认关，见 §门控）。
 PIPE_PA: list[str] = [
     "inline", "~inline", "~inline", "", "self_unroll",
     "exc_direct", "licm", "forward_slot_loads", "unroll_const_loops",
@@ -66,19 +68,23 @@ PIPE_PA: list[str] = [
     "ifconv", "gpromote", "dict_tryget",
     "ifconv", "vbounds",
     "rotate_old", "forward_slot_loads", "cse",
-    "", "", "", "ilv",
+    "", "", "thread_jump_blocks", "ilv",
     "bce", "rotate_relaxed", "rc_redundant_pairs",
     "parity_fuse", "rc_unknown_specialize", "rc_immortal_elide",
     "", "list_data_ptr", "and_chain", "arg_hoist",
 ]
 
 # 门控（默认关的槽在 pa 侧不需要实现才能对齐默认 -O2 产物）。
+# R60 口径修正：C++ -O2 默认 loop_opt = 3（src/main.cpp:493），所以 "loop_opt&1"
+# （thread_jump_blocks）与 "loop_opt&2"（version_bounds_affine / loop_bound_bce）
+# **默认开**，"loop_opt&4"（dedup_block_loads / cse#2）默认关 —— R59 文档/工具把
+# 3 个 loop_opt 槽一律当默认关是误判（docs/arch/133 §5）。
 PIPE_GATE: list[str] = [
     "", "", "", "default-off", "",
     "default-off", "", "", "", "",
     "", "", "", "", "",
     "", "", "", "", "",
-    "loop_opt&4", "loop_opt&4", "loop_opt&1", "loop_opt&2", "loop_opt&2",
+    "loop_opt&4", "loop_opt&4", "", "loop_opt&2", "loop_opt&2",
     "", "", "", "", "",
     "default-off", "", "", "",
 ]
@@ -117,6 +123,22 @@ def opt_pipe_has(pa: str) -> int:
     return 1
 
 
+# 槽的 C++ 默认 -O2 门控是否**开**（pipe_gap / --opt-strict 的默认开口径）：
+#   ""            = 无条件跑          -> 开
+#   "default-off" = C++ opt-in 默认关 -> 关
+#   "loop_opt&4"  = loop_opt=3 的 bit2 未置 -> 关（R60 修正）
+#   "loop_opt&1"/"loop_opt&2" = loop_opt=3 的低两位，默认开
+#   其它未知门控保守按开（不允许静默跳过默认开槽）。
+def opt_pipe_gate_default_on(gate: str) -> int:
+    if gate == "":
+        return 1
+    if gate == "default-off":
+        return 0
+    if gate == "loop_opt&4":
+        return 0
+    return 1
+
+
 def opt_pipe_plan(strict: int) -> list[str]:
     plan: list[str] = []
     plan.append("fold")
@@ -126,7 +148,7 @@ def opt_pipe_plan(strict: int) -> list[str]:
         pa: str = PIPE_PA[i]
         if pa != "" and opt_pipe_covered(pa) == 0:
             plan.append(pa)
-        elif strict == 1 and PIPE_GATE[i] != "default-off" and pa == "":
+        elif strict == 1 and opt_pipe_gate_default_on(PIPE_GATE[i]) == 1 and pa == "":
             raise ValueError("pa -O2 管线缺 C++ 槽 #" + str(i + 1) + " " +
                              PIPE_CPP[i] + "（--opt-strict 拒绝假装 -O2）")
         # C++ 第二次 fold_stats() 的位置：and_chain 槽之后、arg_hoist 之前。
@@ -145,7 +167,7 @@ def opt_pipe_missing() -> list[str]:
     out: list[str] = []
     i: int = 0
     while i < len(PIPE_CPP):
-        if PIPE_PA[i] == "" and PIPE_GATE[i] != "default-off":
+        if PIPE_PA[i] == "" and opt_pipe_gate_default_on(PIPE_GATE[i]) == 1:
             out.append(str(i + 1))
             out.append(PIPE_CPP[i])
         i += 1

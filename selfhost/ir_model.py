@@ -109,7 +109,8 @@ IR_OPT_META_READY: int = 0
 # （selfhost/opt_rotate.py / opt_rc.py，C++ loop_rotate.cpp #18/#26 与 rc.cpp #27/#30）。
 # R58：新增 self_unroll（C++ #5，纯标量自递归单层展开；selfhost/opt_selfun.py）。
 # R59：新增 unroll(#9)/gpromote(#14)/dict(#11,#12,#15)/vbounds(#17)/cse(#20)/lptr(#32)/and(#33)/arghoist(#34)。
-IR_PASS_ORDER: list[str] = ["fold", "inline", "self_unroll", "exc_direct", "licm", "forward_slot_loads", "unroll_const_loops", "forward_global_loads", "cse", "dict_bump", "dict_tryget", "ifconv", "gpromote", "vbounds", "rotate_old", "ilv", "bce", "rotate_relaxed", "rc_redundant_pairs", "parity_fuse", "rc_unknown_specialize", "rc_immortal_elide", "list_data_ptr", "and_chain", "arg_hoist"]
+# R60 P0：新增 thread_jump_blocks（C++ intloop.cpp #23，loop_opt&1 默认开；opt_jump.py）。
+IR_PASS_ORDER: list[str] = ["fold", "inline", "self_unroll", "exc_direct", "licm", "forward_slot_loads", "unroll_const_loops", "forward_global_loads", "cse", "dict_bump", "dict_tryget", "ifconv", "gpromote", "vbounds", "rotate_old", "ilv", "bce", "rotate_relaxed", "rc_redundant_pairs", "parity_fuse", "rc_unknown_specialize", "rc_immortal_elide", "list_data_ptr", "and_chain", "arg_hoist", "thread_jump_blocks"]
 
 
 class IRGlobal:
@@ -1165,6 +1166,8 @@ def ir_run_pass(m: IRModule, name: str) -> list[int]:
         return opt_pass_dict_tryget(m)
     if name == "cse":  # R59：C++ 槽 #20 cse#1（#22 cse#2 是 LOOP_OPT 门控）
         return opt_pass_cse(m)
+    if name == "thread_jump_blocks":  # R60 P0：C++ 槽 #23（loop_opt&1 默认开）
+        return opt_pass_thread_jump_blocks(m)
     if name == "rotate_old":
         return opt_pass_rotate_old(m)
     if name == "rotate_relaxed":
@@ -1175,14 +1178,10 @@ def ir_run_pass(m: IRModule, name: str) -> list[int]:
         return opt_pass_gpromote(m)
     if name == "vbounds":
         return opt_pass_vbounds(m)
-    if name == "rotate_old":
-        return opt_pass_rotate_old(m)
     if name == "ilv":
         return opt_pass_ilv(m)
     if name == "bce":
         return opt_pass_bce(m)
-    if name == "rotate_relaxed":
-        return opt_pass_rotate_relaxed(m)
     if name == "rc_redundant_pairs":
         return opt_pass_rc_redundant_pairs(m)
     if name == "parity_fuse":
