@@ -666,6 +666,9 @@ def opt_apply(text: str, name: str) -> str:
         return opt_bce_text(text)
     if name == "ifconv":
         return opt_ifconv_text(text)
+    # R59：C++ global_promote.cpp 的 promote_globals_in_loops（槽 #14，默认开）。
+    if name == "gpromote":
+        return opt_gpromote_text(text)
     # R57 T-OPT：C++ forward.cpp 的两个 pass（槽 #8/#19 槽位转发、#10 全局转发）。
     if name == "forward_slot_loads":
         return opt_fwd_text(text)
@@ -744,6 +747,8 @@ def opt_report() -> str:
                 chr(10) + opt_bce_report())
     if OPT_CFG[0] == "ifconv":
         return opt_ifconv_report()
+    if OPT_CFG[0] == "gpromote":
+        return opt_gpromote_report()
     if OPT_CFG[0] == "forward_slot_loads":
         return opt_fwd_report()
     if OPT_CFG[0] == "forward_global_loads":
