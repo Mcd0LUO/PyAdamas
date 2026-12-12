@@ -606,10 +606,21 @@ def infer_returns_mod(m: IrMod, gty: Env) -> int:
             body: list[Node] = grp(node, "body:")
             inf_collect_locals(m, env, body)
             refine_empty_locals(m, env, body, [])
-            rt: str = inf_ret_of_stmts(m, env, body, 0)
-            if rt != "":
-                m.fn_rets[fi] = rt
+            rets0: list[Node] = []
+            inf_collect_rets(m, body, rets0)
+            if len(rets0) == 0 and m.fn_async[fi] == 0 and m.fn_gen[fi] == 0:
+                # stage0 typecheck：未注解且无 return 语句 → FuncInfo.ret 保持
+                # null → IRFunction.ret（ABI）是 unknown，而类型文本/调用点类型
+                # 按 None（stage0 lower 的 info->ret 空分支 + type_name 的
+                # "ret ? ... : None" 口径 = 262 的 ABI-ret/call-ret 两表）。
+                m.fn_rets[fi] = "unknown"
+                m.fn_ret_null[fi] = 1
                 ch += 1
+            else:
+                rt: str = inf_ret_of_stmts(m, env, body, 0)
+                if rt != "":
+                    m.fn_rets[fi] = rt
+                    ch += 1
         fi += 1
     return ch
 

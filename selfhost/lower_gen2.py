@@ -178,9 +178,13 @@ def gen_finalize_y(m: IrMod) -> None:
                 m.fn_rets[i] = "generator[" + y + "]"
             m.fn_gen_pending[i] = 0
         else:
-            # 非「两阶段生成器」：调用点类型与最终返回类型一致。
+            # 非「两阶段生成器」：调用点类型 = typecheck 侧返回类型。ret 为 null
+            # 的未注解无 return 函数按 None（ABI 侧仍是 unknown，262 两表口径）。
             if i < len(m.fn_call_rets):
-                m.fn_call_rets[i] = m.fn_rets[i]
+                if i < len(m.fn_ret_null) and m.fn_ret_null[i] == 1:
+                    m.fn_call_rets[i] = "None"
+                else:
+                    m.fn_call_rets[i] = m.fn_rets[i]
         i += 1
     i = 0
     while i < len(m.fn_names):

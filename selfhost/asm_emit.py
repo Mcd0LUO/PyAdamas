@@ -156,6 +156,9 @@ def gen_return(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
             emit2(st, "movq", s, "%rax")
     else:
         emit1(st, "xorl", "%eax, %eax")
+    # stage0 call.cpp gen_return：unknown 返回的 tag 经 %rdx 带出（P3-1b；
+    # 门控关/非 unknown 返回空操作）。
+    emit_ret_tag(st, m, f, ins)
     emit_epilogue(st, f)
 
 def gen_call_direct(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
@@ -177,6 +180,8 @@ def gen_call_direct(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
                 emit2(st, "movq", s2, "%r10")
             emit2(st, "movq", "%r10", str(off) + "(%rsp)")
         i += 1
+    # P3-1b：tag 数组在寄存器实参装填之前写（stage0 emit_ptag_array 位置）。
+    base: int = emit_ptag_array_direct(st, m, f, ins, locs)
     i = 0
     while i < len(ins.uses):
         fp: int = locs[i][0]
@@ -191,13 +196,7 @@ def gen_call_direct(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     if ASM_OPT2[0] == 0:
         # R61 M4：stage0 -O2 省掉直调前的 xorl %eax（backend/call.cpp opt_ < 2 门控）。
         emit1(st, "xorl", "%eax, %eax")
-    # R59 m4-parity：P2（type_tags）直调 tag ABI —— tag 数组 + ptag 侧信道装填
-    # （stage0 call.cpp gen_call_direct；门控关时不发，asm 逐字节不变）。
-    if asm_type_tags() == 1:
-        emit_ptag_call_pre(st, m, f, ins, locs)
-    emit1(st, "call", entry_ref(ins.func))
-    if asm_type_tags() == 1:
-        emit_ptag_call_post(st)
+    emit_call_direct_abi(st, m, f, ins, base)
     if ins.dst >= 0:
         # backend/impl.cpp dst_unused：结果无人使用时 stage0 不发写回（顶层
         # `main()` 这类丢弃返回值的调用就是这种形态）。
@@ -208,6 +207,7 @@ def gen_call_direct(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
                 move_fp(st, d, "%xmm0")
             elif d != "%rax":
                 emit2(st, "movq", "%rax", d)
+            emit_call_dst_tag_direct(st, m, f, ins, dty)
 
 def is_print_rt(name: str) -> int:
     if name == "pa_print_lock" or name == "pa_print_sep" or name == "pa_print_end":

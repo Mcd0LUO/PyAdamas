@@ -669,6 +669,10 @@ def emit_func(st: EmitState, m: Module, f: Func) -> None:
         # 空计划（老 setjmp 路径函数）一个字节不发。
         emit(st, "\t.cfi_personality 0x9b, DW.ref.pa_personality")
         emit(st, "\t.cfi_lsda 0x1b, .LLSDA" + str(eh_idx))
+    if fn_ptag_words(m, f) > 0:
+        # P3-1b：直调 tag ABI 双入口 gadget（stage0 backend/block.cpp：
+        # emit_ptag_entry 在 cfi/EH 之后、帧序言之前）。
+        emit_ptag_entry(st, f)
     if peel[0] == 1:
         # 序言之前用原始实参寄存器复刻入口比较；命中直接返回形参值。
         o2_peel_entry(st, peel)
@@ -718,12 +722,8 @@ def emit_func(st: EmitState, m: Module, f: Func) -> None:
                     else:
                         emit2(st, "movq", "$0", loc0)
             s += 1
-        # R59 m4-parity：P2（type_tags）侧信道清零（stage0 backend/block.cpp：
-        # 无带 tag 形参的函数每次进入都清一次 —— 被调若不读，调用点的 stale
-        # 值可能被之后的运行时回调误读）。
-        if asm_type_tags() == 1 and fn_ptag_words(f) == 0:
-            emit2(st, "movq", "$0", TLS_PTAG_IN)
-            emit2(st, "movq", "$0", TLS_PTAG_LEN)
+        # R59 m4-parity + P3-1b：ptag 侧信道清零 / 形参 tag 装载（block.cpp）。
+        emit_ptag_prologue(st, m, f)
         # 形参落位（backend/block.cpp emit_function）：SysV 整型/浮点各自计数；
         # 栈实参在返回地址上面：rsp + 帧长 + 8 + stack_off（movq 原样搬）。
         ptypes: list[str] = []

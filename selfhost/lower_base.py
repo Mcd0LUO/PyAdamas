@@ -749,6 +749,10 @@ class IrMod:
         # R60：调用点静态返回类型快照（stage0 typecheck 第一阶段口径；生成器
         # 元素类型在其后按回填形参 refine，但调用点仍看到旧类型）。
         self.fn_call_rets: list[str] = []
+        # R70 qdebt 262：stage0 typecheck 的 FuncInfo.ret 为 null（未注解且函数
+        # 体无 return 语句）时，IRFunction.ret（ABI）= unknown、类型文本/调用点
+        # 类型 = None —— 「拆 ABI-ret / call-ret 两表」的标记（1 = 该函数）。
+        self.fn_ret_null: list[int] = []
         self.fn_expected: list[int] = []  # 顶层函数名 -> 预期函数下标（类插入方法后仍确定）
         # R57 T-COV covinf：缺注解推断用的函数 AST 节点表（与 fn_names 同序）。
         self.fn_nodes: list[Node] = []

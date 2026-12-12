@@ -370,7 +370,12 @@ POST_SPLIT_EDITS = {
                "R70 B22: del 下标/切片删除 + 切片赋值（lower_stmt.py 的 del_target_name/"
                "gen_delete 移入 lower_stmt_z.py 保行限；del/gen_assign_to 新增 list 下标/"
                "切片分支，pa_list_del_index/pa_list_slice_del/pa_list_slice_assign）",
-               "0094549d48a10d39"),
+               "R70 qdebt 262: 拆 ABI-ret/call-ret 两表 —— 未注解且函数体无 return 语句时"
+               "FuncInfo.ret=null：IRFunction.ret（ABI）=unknown、类型文本/调用点类型=None"
+               "（IrMod.fn_ret_null 标记 + infer_returns_mod/gen_finalize_y/fn_fty 三处口径）；"
+               "另：inc_params 的 unknown 域判定纳入显式联合（TyKind::Unknown）；"
+               "262 IR+asm 逐字节、corpus IR 341->342",
+               "2bfa1d6735aff0bb"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -553,7 +558,12 @@ POST_SPLIT_EDITS = {
                "R70 B22: GENERIC_RTS 注册 pa_list_slice_del/pa_list_slice_assign"
                "（stage0 RtFn::ListSliceDel/ListSliceAssign，普通 ABI；lower 侧 del 切片/"
                "切片赋值发射，IR/asm 契约）",
-               "156df11e9719f3ef"),
+               "R70 qdebt ptag: P3-1b 非 type_tags tag ABI 建模 —— unknown 槽形参函数双入口"
+               "gadget（xorl %r11d/jmp \$pb/\$pt 标签）+ 序言 emit_ptag_param_load 装载形参 tag、"
+               "直调 tag 数组写栈实参之后 + leaq %r11/call \$pt 入口、unknown 返回 %rdx 带 tag"
+               "并在直调点读回（门控 tags_on(m)；type_tags 口径同形保留）。corpus asm 逐字节"
+               "330->335（list_sort_key/stable_reverse_keys/sort_key_str_method/163/402）",
+               "31e8c7fd714135b0"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

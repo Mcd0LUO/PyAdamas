@@ -268,6 +268,7 @@ def precompute_stmts(m: IrMod, stmts: list[Node], top: int) -> None:
             m.fn_params.append(ptypes)
             m.fn_rets.append(rtx0)
             m.fn_call_rets.append(rtx0)
+            m.fn_ret_null.append(0)
             m.fn_expected.append(m.fn_scan_count)
             # fn_async = 双函数槽偏移（协程/生成器都为 1）；fn_gen = 种类标记。
             m.fn_async.append(asy0 + gen0)
