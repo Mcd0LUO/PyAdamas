@@ -292,7 +292,8 @@ def own_kind_of(t: str) -> int:
     # stage0 impl_rc.h own_kind：unknown 是 2（保守 retain、注册表释放），
     # 不是 0；空 dict[unknown, unknown] 字面量的 pa_dict_new(key_own,val_own)
     # 实参逐字节依赖这一条。
-    if t == "unknown":
+    # R69 B02：显式联合类型与 unknown 同 kind。
+    if t == "unknown" or ty_union_domain(t) == 1:
         return 2
     return 0
 def dict_literal_ty(m: IrMod, env: Env, n: Node) -> str:
@@ -373,6 +374,9 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
         unsup("expr leaf " + h)
     if k == "BIN":
         h = n.head
+        # R69 B02：walrus 表达式的静态类型 = 被赋值 value 的类型。
+        if h == "NamedExpr":
+            return expr_type(m, env, n.kids[1])
         if h == "Await":
             return await_result_ty(expr_type(m, env, n.kids[0]))
         # R60：yield 表达式的静态类型 = send 值类型（本子集恒 unknown）。
@@ -565,6 +569,10 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 if attr == "__name__":
                     return IR_STR
                 unsup("type attribute ." + attr)
+            # R69 B02：unknown 值域（含显式联合）接收者的运行期属性读
+            # （stage0 的 pa_dyn_get_attr 路径，结果静态类型 unknown）。
+            if ty_union_domain(bt2) == 1:
+                return "unknown"
             ci2: int = cls_find(bt2)
             if ci2 < 0:
                 # R48：模块类实例属性（property getter 走 vcall；注解字段走布局）。

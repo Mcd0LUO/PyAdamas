@@ -1143,6 +1143,10 @@ def ty_class(t: str) -> int:
         return 0
     if t == "unknown":
         return 2
+    # R69 B02：显式联合类型（stage0 TyKind::Unknown + 成员表）与 unknown 同帧
+    # 分类（机器字 = unknown 的 8 字节值，scan/owned 口径一致）。
+    if ty_union_domain(t) == 1:
+        return 2
     if ty_is_heap(t) == 1:
         return 1
     return -1
@@ -1154,6 +1158,9 @@ def ty_maybe_pointer(t: str) -> int:
         return 0
     t2: str = ty_strip_optional(t)
     if t2 == "unknown":
+        return 1
+    # R69 B02：显式联合类型与 unknown 同 maybe-pointer 口径。
+    if ty_union_domain(t2) == 1:
         return 1
     if t2[0:4] == "ptr[" or t2 == "ptr":
         return 1

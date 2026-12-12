@@ -1021,7 +1021,8 @@ def dict_literal_ty_full(m: IrMod, env: Env, n: Node) -> str:
             ekt = IR_INT
         if evt == IR_BOOL:
             evt = IR_INT
-        if ekt != IR_STR and ekt != IR_INT:
+        # R69 B02：float 键合法（stage0 dict[float, T] 字面量；key_kind=2）。
+        if ekt != IR_STR and ekt != IR_INT and ekt != IR_FLOAT:
             unsup("dict key type " + ekt)
         # R38 heapval：值面放宽到堆类型（dict[str, 类] / list[...] / dict[...]）。
         if evt != IR_INT and evt != IR_STR and evt != IR_FLOAT and is_heap(evt) == 0:

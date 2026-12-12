@@ -498,7 +498,9 @@ def gen_assign_to(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> No
         unsup("assignment to unknown global " + nm)
     dyn_assign_check(m, f, v, vty, m.globals_t[gi])
     v = coerce(m, f, v, vty, m.globals_t[gi])
-    if m.globals_t[gi] == "unknown":
+    # R69 B02：联合类型全局（stage0 文本 "A | B"，全局表在本轮按 unknown 口径
+    # 存储/释放）与 unknown 全局走同一 store 路径。
+    if m.globals_t[gi] == "unknown" or ty_union_domain(m.globals_t[gi]) == 1:
         # R50：unknown 全局按源类型决定 retain 口径（stage0 store_global）。
         store_global_src(m, f, gi, v, vty)
     else:
@@ -1021,9 +1023,13 @@ def gen_if(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     # 上一分支条件的 else 侧窄化（elif 链/else 落在同一路径上）。
     pend_n: str = ""
     pend_t: str = ""
+    # R69 B02：then 终止且无 else 时，else 侧窄化延续到 if 之后（stage0 流敏感窄化）。
+    then_term: int = 0
+    last_else: int = 0
     while i < len(n.groups):
         g: Group = n.groups[i]
         if g.label == "branch(test):":
+            then_term = 0
             if i + 1 >= len(n.groups):
                 unsup("malformed if")
             # 分支条件按「分支自身」的行号发射：stage0 对 elif 展开成嵌套 If，
@@ -1043,6 +1049,9 @@ def gen_if(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                 nv = narrow_optional_cmp(m, env, g.kids[0])
             if len(nv) != 3:
                 nv = narrow_optional_truth(m, env, g.kids[0])
+            if len(nv) != 3:
+                # R69 B02：isinstance(x, T) 的 then/else 成员窄化。
+                nv = narrow_isinstance(m, env, g.kids[0])
             then_n: str = ""
             then_t: str = ""
             next_n: str = ""
@@ -1078,11 +1087,14 @@ def gen_if(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                 narrow_pop(env, then_n, st_st)
             if pend_n != "":
                 narrow_pop(env, pend_n, sp_st)
+            if fn_term(f):
+                then_term = 1
             if not fn_term(f):
                 e_jump(m, f, end)
             fn_switch(f, next_b)
             pend_n = next_n
             pend_t = next_t
+            last_else = 0
             i += 2
         elif g.label == "orelse:":
             sp_st2: list[str] = []
@@ -1093,11 +1105,14 @@ def gen_if(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                 narrow_pop(env, pend_n, sp_st2)
             pend_n = ""
             pend_t = ""
+            last_else = 1
             if not fn_term(f):
                 e_jump(m, f, end)
             i += 1
         else:
             unsup("if group " + g.label)
+    if pend_n != "" and last_else == 0 and then_term == 1:
+        narrow_push(env, pend_n, pend_t)
     fn_switch(f, end)
 
 def rc_mark_emit(m: IrMod, f: IrFn) -> list[int]:

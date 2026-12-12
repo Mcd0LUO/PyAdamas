@@ -805,7 +805,7 @@ def tuple_elem_tys(t: str) -> list[str]:
 #   导入类型名（deque/Path/datetime/StringIO/Pattern/Match/Lock/Queue）与
 #   模块限定（re.Pattern / io.BytesIO / threading.Lock ...）-> 类型文本。
 ANN_BARE_TYS: list[str] = [
-    "object|unknown", "Any|unknown", "complex|complex",
+    "object|unknown", "Any|unknown", "unknown|unknown", "complex|complex",
     "range|range[int]", "bytearray|bytes", "i64|int",
     "bytes|bytes", "u64|u64", "big|big",
     "u8|u8", "i8|i8", "u16|u16", "i16|i16", "u32|u32", "i32|i32",
@@ -894,20 +894,8 @@ def ann_name_ty(nm: str) -> str:
 
 def ann_text_ty(txt: str) -> str:
     # 前向引用字符串注解内文本：名字 / 顶层 | 联合（stage0 实测 "Q | float"）。
-    parts: list[str] = ann_split_bar(txt)
-    if len(parts) == 1:
-        return ann_name_ty(parts[0])
-    out: str = ""
-    i: int = 0
-    while i < len(parts):
-        t: str = ann_name_ty(parts[i])
-        if t == "":
-            return ""
-        if i > 0:
-            out += " | "
-        out += t
-        i += 1
-    return out
+    # R69 B02：联合成员按 stage0 join 口径折叠（int|float→float 等数值塔）。
+    return ann_text_join(txt)
 
 
 def ann_attr_ty(n: Node) -> str:
@@ -972,14 +960,8 @@ def ann_sub_ty(n: Node) -> str:
             outer = arg.kids
         else:
             outer.append(arg)
-        txt2: str = ""
-        i2: int = 0
-        while i2 < len(outer):
-            if i2 > 0:
-                txt2 += " | "
-            txt2 += ann_ty(outer[i2])
-            i2 += 1
-        return txt2
+        # R69 B02：成员按 stage0 join 口径折叠。
+        return ann_union_list_join(outer)
     if bn == "Callable":
         if arg.kind != "SEQ" or arg.head != "Tuple" or len(arg.kids) != 2:
             unsup("annotation Callable shape")
@@ -1042,7 +1024,7 @@ def ann_ty(n: Node) -> str:
         if h2 == "Subscript":
             return ann_sub_ty(n)
         if h2 == "BinOp(|)":
-            return ann_ty(n.kids[0]) + " | " + ann_ty(n.kids[1])
+            return ann_union_join(ann_ty(n.kids[0]), ann_ty(n.kids[1]))
         if h2[0:11] == "Attribute(.":
             return ann_attr_ty(n)
         unsup("annotation " + h2)
@@ -1082,6 +1064,9 @@ def sup_ty(t: str) -> int:
     # R35：类成员（字段/方法签名）允许的类型集合（与顶层函数口径一致）。
     if t == IR_INT or t == IR_BOOL or t == IR_STR or t == IR_NONE or t == IR_FLOAT:
         return 1
+    # R69 B02：显式联合类型签名面（stage0 Unknown+成员表；值面走 unknown 域）。
+    if sup_ty_union_ok(t) == 1:
+        return 1
     if t == "bytes" or t == "u64" or t == "big":
         return 1
     # R63 B02：定宽整数（i8..u32/u64）是标量类型（stage0 is_int_kind）。
@@ -1120,10 +1105,12 @@ def sup_ty(t: str) -> int:
         # 值按递归 sup_ty（容器值、float/big/bytes 等）；unknown 仍 fail-closed。
         if len(ps) == 2 and sup_ty(ps[1]) == 1:
             # R63 B02：定宽整数键合法（stage0 dict[i8, str] 口径）。
-            if ps[0] == IR_STR or ps[0] == IR_INT or ps[0] == IR_BOOL or is_fixed_wide_ty(ps[0]) == 1:
+            # R69 B02：float 键合法（stage0 dict[float, T]；运行期 key_kind=2）。
+            if (ps[0] == IR_STR or ps[0] == IR_INT or ps[0] == IR_BOOL or
+                    ps[0] == IR_FLOAT or is_fixed_wide_ty(ps[0]) == 1):
                 return 1
         if len(ps) == 2 and (ps[0] == "unknown" or ps[0] == IR_STR or ps[0] == IR_INT or
-                           ps[0] == IR_BOOL or is_fixed_wide_ty(ps[0]) == 1):
+                           ps[0] == IR_BOOL or ps[0] == IR_FLOAT or is_fixed_wide_ty(ps[0]) == 1):
             if ps[1] == "unknown" or sup_ty(ps[1]) == 1:
                 return 1
         return 0

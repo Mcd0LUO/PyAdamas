@@ -117,6 +117,10 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         h = n.head
         if h == "Await":
             return gen_await(m, f, env, n)
+        # R69 B02：walrus 表达式 (name := value)：先求值 value，再按普通赋值
+        # 目标写名字（未提升的新绑定按 env 类型补局部槽），返回 value。
+        if h == "NamedExpr":
+            return gen_namedexpr(m, f, env, n)
         # R59 T-COV B08：生成器挂起点（stage0 lower_yield → gen.yield）。
         if h == "Yield" or h == "YieldFrom":
             return gen_yield_dispatch(m, f, env, n)
