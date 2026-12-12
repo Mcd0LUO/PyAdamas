@@ -1127,11 +1127,18 @@ def gen_cmp_branch_str(st: EmitState, f: Func, ins: Inst, br: Inst) -> None:
     eq_tgt: str = tgt_t
     if eq == 0:
         eq_tgt = tgt_f
-    emit2(st, "movq", src_mop(f, st, sc[0]), "%rdi")
-    emit2(st, "cmpq", "$" + str(n), "8(%rdi)")
+    # R66 M4：x 已经在寄存器里（典型：str 下标取值留在 %rax）时直接拿它当基址，
+    # 省掉搬进 %rdi 的那条；慢路再按原约定搬回 da（stage0 ops_cmp.cpp 同口径）。
+    xm: str = src_mop(f, st, sc[0])
+    xb: str = "%rdi"
+    if len(xm) > 1 and xm[0] == "%" and xm[0:4] != "%xmm":
+        xb = xm
+    else:
+        emit2(st, "movq", xm, "%rdi")
+    emit2(st, "cmpq", "$" + str(n), "8(" + xb + ")")
     emit1(st, "jne", slow)
     if n > 0:
-        emit2(st, "movq", "24(%rdi)", "%r10")
+        emit2(st, "movq", "24(" + xb + ")", "%r10")
         k: int = 0
         while k < n:
             emit2(st, "cmpb", "$" + str(data[k]), str(k) + "(%r10)")
@@ -1139,6 +1146,8 @@ def gen_cmp_branch_str(st: EmitState, f: Func, ins: Inst, br: Inst) -> None:
             k += 1
     emit1(st, "jmp", eq_tgt)
     emit(st, slow + ":")
+    if xb != "%rdi":
+        emit2(st, "movq", xb, "%rdi")
     emit2(st, "movq", src_mop(f, st, sc[1]), "%rsi")
     emit1(st, "call", "pa_str_eq")
     emit2(st, "testq", "%rax", "%rax")
