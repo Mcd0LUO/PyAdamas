@@ -99,27 +99,9 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
             infer_stmts(m, env, og)
     elif k == "FOR":
         tg2: Node = grp(st, "target:")[0]
-        it2: Node = grp(st, "iter:")[0]
-        # R60 B13：for i, v in enumerate/zip(...) 的元组目标逐元素定型
-        # （stage0 typecheck 的 tuple 目标口径；嵌套体照常递归推断）。
-        if tg2.kind == "SEQ" and tg2.head == "Tuple" and len(tg2.kids) == 2:
-            pty2: list[str] = for_pair_target_tys(m, env, it2, expr_type(m, env, it2))
-            if len(pty2) != 2:
-                unsup("for tuple target type")
-            pj2: int = 0
-            while pj2 < 2:
-                ck20: Node = tg2.kids[pj2]
-                if ck20.kind != "LEAF" or ck20.head[0:5] != "Name(":
-                    unsup("non-name for target")
-                env.set(head_args(ck20.head), pty2[pj2])
-                pj2 += 1
-            infer_stmts(m, env, grp(st, "body:"))
-            og2x: list[Node] = maybe_grp(st, "orelse:")
-            if len(og2x) > 0:
-                infer_stmts(m, env, og2x)
-            return
-        if tg2.kind != "LEAF" or tg2.head[0:5] != "Name(":
+        if for_target_ok(tg2) == 0:
             unsup("non-name for target")
+        it2: Node = grp(st, "iter:")[0]
         fty2: str = IR_INT
         is_rng2: int = 0
         if it2.kind == "CALL":
@@ -142,7 +124,7 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
                         fty2 = generator_elem_ty(rit2)
                     elif (ty_is_cls(rit2) == 1 or pymodcls_is_ty(rit2) == 1) and iter_m_total(rit2, "__next__", 0) == 1:
                         fty2 = iter_m_ret(rit2, "__next__")
-                env.set(head_args(tg2.head), fty2)
+                for_target_infer(m, env, tg2, fty2)
                 infer_stmts(m, env, grp(st, "body:"))
                 og2b: list[Node] = maybe_grp(st, "orelse:")
                 if len(og2b) > 0:
@@ -174,6 +156,9 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
             elif generator_elem_ty(ity2) != "":
                 # R59 T-COV B08：生成器迭代的循环变量 = generator[Y] 的 Y。
                 fty2 = generator_elem_ty(ity2)
+            elif ty_is_range_ty(ity2) == 1:
+                # R60：range 对象作迭代源（stage0 iter_elem(Range) = int）。
+                fty2 = IR_INT
             elif ity2 == "unknown":
                 # R52 cover1：unknown 可迭代源（for m in <any>）→ 循环变量 unknown
                 # （stage0 typecheck 对 pa_any_iter_list 的元素域就是 unknown）。
@@ -182,7 +167,7 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
                 fty2 = IR_INT  # R60 B04：deque 物化 list[int] 后迭代
             else:
                 unsup("for iterable type " + ity2)
-        env.set(head_args(tg2.head), fty2)
+        for_target_infer(m, env, tg2, fty2)
         infer_stmts(m, env, grp(st, "body:"))
         og2: list[Node] = maybe_grp(st, "orelse:")
         if len(og2) > 0:
@@ -488,6 +473,19 @@ def gen_delete(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         tg: Node = n.kids[i]
         if tg.kind == "LEAF" and tg.head[0:5] == "Name(":
             del_target_name(m, f, head_args(tg.head))
+        elif tg.kind == "BIN" and tg.head == "Subscript":
+            # R60：del d[k]（stage0 delete_target(Subscript) 的 dict 分支：
+            # 先求值基址、再求值键并按 dict 键类型 coerce，最后 pa_dict_remove）。
+            bt: str = expr_type(m, env, tg.kids[0])
+            if ty_is_dict_ty(bt) == 0:
+                unsup("del target")
+            kty: str = dict_key_ty(bt)
+            obj: int = gen_expr(m, f, env, tg.kids[0])
+            kt_s: str = expr_type(m, env, tg.kids[1])
+            idx: int = gen_expr(m, f, env, tg.kids[1])
+            idx = coerce(m, f, idx, kt_s, kty)
+            z0: int = e_const_int(m, f, 0)
+            e_call_rt_void(m, f, "pa_dict_remove", [obj, idx, z0])
         elif tg.kind == "SEQ" and (tg.head == "Tuple" or tg.head == "List"):
             j: int = 0
             while j < len(tg.kids):
@@ -918,13 +916,7 @@ def range_call_args(n: Node) -> list[Node]:
 def gen_for(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     tg: Node = grp(n, "target:")[0]
     iter_n: Node = grp(n, "iter:")[0]
-    # R60 B13：for i, v in enumerate(xs) / zip(xs, ys) 的元组目标特化
-    # （stage0 lower_for_enumerate/lower_for_zip 的直取快路径；2 参 enumerate
-    # 等不能快取的形态走通用物化循环 + tuple 解包）。
-    if tg.kind == "SEQ" and tg.head == "Tuple" and len(tg.kids) == 2:
-        if try_for_pair_special(m, f, env, n, tg, iter_n) == 1:
-            return
-    if tg.kind != "LEAF" or tg.head[0:5] != "Name(":
+    if for_target_ok(tg) == 0:
         unsup("non-name for target")
     is_range: int = 0
     if iter_n.kind == "CALL":
@@ -934,11 +926,18 @@ def gen_for(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     if is_range == 0 and f.gen_kind == 2:
         unsup("coroutine for over sequence")
     if is_range == 0:
+        # R60：enumerate/zip 快路径（stage0 for 源特例：计数循环不物化）。
+        if for_pair_fast(m, f, env, n, tg, iter_n) == 1:
+            return
         ity: str = expr_type(m, env, iter_n)
         # R59 T-COV B08：生成器迭代（stage0 lower_for_seq 的 Generator 分支：
         # 迭代源求值 + 循环期持有一份引用后走 lower_for_gen 的流式取值）。
         if generator_elem_ty(ity) != "":
             gen_for_generator(m, f, env, n, tg, iter_n, ity)
+            return
+        if ty_is_range_ty(ity) == 1:
+            # R60：range 对象作迭代源（stage0 lower_for_range_obj，动态步长）。
+            gen_for_range_obj(m, f, env, n, tg, iter_n)
             return
         # R38 heapval：序列迭代（list[...] / str）统一走 index 循环
         # （stage0 lower_for_seq）。元素是堆值（str/类/list/dict/tuple）时
@@ -986,81 +985,8 @@ def gen_for(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             gen_for_any_iter(m, f, env, n, tg)
             return
         unsup("for iterable type " + ity)
-    args: list[Node] = range_call_args(iter_n)
-    step: int = 1
-    neg: int = 0
-    if len(args) == 3:
-        # 3 参 range：步长必须是整型常量（IR 的 cmp 方向/增量都按常量步长生成）。
-        sn: Node = args[2]
-        step = const_int_node(sn)
-        if step == 0:
-            unsup("range step zero")
-        if step < 0:
-            neg = 1
-    start: int = 0
-    if len(args) == 1:
-        start = e_const_int(m, f, 0)
-    else:
-        start = gen_expr(m, f, env, args[0])
-    stop_arg: Node = args[0]
-    if len(args) > 1:
-        stop_arg = args[1]
-    stop: int = gen_expr(m, f, env, stop_arg)
-    ctr: int = fn_slot_new(f, IR_INT)
-    e_store_slot(m, f, ctr, start)
-    stop_slot: int = coro_stop_slot(m, f, stop)
-    cond: int = fn_new_block(f, "for.cond")
-    body: int = fn_new_block(f, "for.body")
-    incr: int = fn_new_block(f, "for.incr")
-    end: int = fn_new_block(f, "for.end")
-    og: list[Node] = maybe_grp(n, "orelse:")
-    orelse: int = end
-    if len(og) > 0:
-        orelse = fn_new_block(f, "for.else")
-    # 循环水位 mark（stage0 lower_for）：body 入口 + incr/orelse/end 各一次
-    # cleanup；循环净 push 为 0 时整条脚手架删除（只留 vreg 空洞）。R48 P0：
-    # 循环体里产生临时堆值（try/except、str 转换等）时 stage0 保留水位，
-    # 此前 pa 恒删 → IR 不逐字节。
-    pushes_before_loop: int = f.rc_pushes
-    loop_mark: list[int] = coro_loop_mark_emit(m, f)
-    e_jump(m, f, cond)
-    fn_switch(f, cond)
-    cv: int = e_load_slot(m, f, ctr, IR_INT)
-    cmp_kind: str = "lt"
-    if neg == 1:
-        cmp_kind = "gt"
-    cc: int = e_cmp(m, f, cmp_kind, cv, coro_stop_load(m, f, stop, stop_slot))
-    e_branch(m, f, cc, body, orelse)
-    fn_switch(f, body)
-    coro_loop_clean(m, f, loop_mark)
-    iv: int = e_load_slot(m, f, ctr, IR_INT)
-    gen_assign_to(m, f, env, tg, iv, IR_INT)
-    f.loops_end.append(end)
-    f.loops_cont.append(incr)
-    f.loops_ck.append(len(f.ck_kind))
-    gen_stmts(m, f, env, grp(n, "body:"))
-    f.loops_end.pop()
-    f.loops_cont.pop()
-    f.loops_ck.pop()
-    if not fn_term(f):
-        e_jump(m, f, incr)
-    fn_switch(f, incr)
-    coro_loop_clean(m, f, loop_mark)
-    iv2: int = e_load_slot(m, f, ctr, IR_INT)
-    step_v: int = e_const_int(m, f, step)
-    iv3: int = e_bin(m, f, "add", iv2, step_v)
-    e_store_slot(m, f, ctr, iv3)
-    e_jump(m, f, cond)
-    fn_switch(f, orelse)
-    coro_loop_clean(m, f, loop_mark)
-    if len(og) > 0:
-        gen_stmts(m, f, env, og)
-        if not fn_term(f):
-            e_jump(m, f, end)
-    fn_switch(f, end)
-    coro_loop_clean(m, f, loop_mark)
-    coro_loop_done(m, f, loop_mark, pushes_before_loop)
-
+    # R60：range 源分派（常量步长/动态步长/range 对象；体见 lower_for_cls）。
+    gen_for_range_call(m, f, env, n, tg, iter_n)
 # ── R50：用户类/模块类经典迭代器协议（stage0 gen_for.cpp lower_for_iter_class）──
 def cls_ret_scan(stmts: list[Node], self_nm: str) -> int:
     # -1 = 出现非 self 的 return（不可推断）；0 = 没有任何 return；1 = 全部 return self。

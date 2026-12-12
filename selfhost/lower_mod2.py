@@ -273,32 +273,8 @@ def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
                 jw += 1
         elif k == "FOR":
             tgf: Node = grp(st, "target:")[0]
-            itf0: Node = grp(st, "iter:")[0]
-            # R60 B13：模块级 for i, v in enumerate/zip(...) 的元组目标：
-            # 逐元素定型（stage0 hoist_globals 的 tuple 目标口径）。
-            if tgf.kind == "SEQ" and tgf.head == "Tuple" and len(tgf.kids) == 2:
-                ptyf: list[str] = for_pair_target_tys(m, env, itf0,
-                                                      expr_type(m, env, itf0))
-                if len(ptyf) != 2:
-                    unsup("for tuple target type")
-                pjf: int = 0
-                while pjf < 2:
-                    ckf: Node = tgf.kids[pjf]
-                    if ckf.kind != "LEAF" or ckf.head[0:5] != "Name(":
-                        unsup("non-name for target")
-                    nmf2: str = head_args(ckf.head)
-                    gif2: int = gfind(m, nmf2)
-                    if gif2 >= 0 and m.globals_t[gif2] == "":
-                        m.globals_t[gif2] = ptyf[pjf]
-                        env.set(nmf2, ptyf[pjf])
-                    pjf += 1
-                infer_module_globals(m, grp(st, "body:"), env)
-                i += 1
-                continue
-            if tgf.kind != "LEAF" or tgf.head[0:5] != "Name(":
+            if for_target_ok(tgf) == 0:
                 unsup("non-name for target")
-            nmf: str = head_args(tgf.head)
-            gif: int = gfind(m, nmf)
             ftyf: str = IR_INT
             itf: Node = grp(st, "iter:")[0]
             is_rngf: int = 0
@@ -322,9 +298,7 @@ def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
                     elif generator_elem_ty(rit) != "":
                         # R60：__iter__ 是生成器方法（返回 generator[Y]）。
                         ftyf = generator_elem_ty(rit)
-                    if gif >= 0 and m.globals_t[gif] == "":
-                        m.globals_t[gif] = ftyf
-                        env.set(nmf, ftyf)
+                    for_target_infer_globals(m, env, tgf, ftyf)
                     infer_module_globals(m, grp(st, "body:"), env)
                     i += 1
                     continue
@@ -355,6 +329,9 @@ def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
                 elif generator_elem_ty(ityf) != "":
                     # R59 T-COV B08：模块级 for-gen 的循环变量 = generator[Y] 的 Y。
                     ftyf = generator_elem_ty(ityf)
+                elif ty_is_range_ty(ityf) == 1:
+                    # R60：range 对象作迭代源（stage0 iter_elem(Range) = int）。
+                    ftyf = IR_INT
                 elif ityf == "unknown":
                     # R52 cover1：unknown 可迭代源 → 循环变量 unknown（模块级同口径）。
                     ftyf = "unknown"
@@ -362,9 +339,7 @@ def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
                     ftyf = IR_INT  # R60 B04：deque 物化 list[int] 后迭代
                 else:
                     unsup("for iterable type " + ityf)
-            if gif >= 0 and m.globals_t[gif] == "":
-                m.globals_t[gif] = ftyf
-                env.set(nmf, ftyf)
+            for_target_infer_globals(m, env, tgf, ftyf)
             infer_module_globals(m, grp(st, "body:"), env)
         i += 1
 

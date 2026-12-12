@@ -57,12 +57,9 @@ def gen_for_iter_class(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
         # store_global 的 move_fresh 不命中，走 retain（rc_inc）。
         rc_temp_push_borrowed(m, f, ev)
     gen_assign_to(m, f, env, tg, ev, et)
-    if tg.kind == "LEAF" and tg.head[0:5] == "Name(":
-        # 局部循环变量按元素类型流敏感窄化；全局保持声明的静态类型（stage0
-        # 的全局类型不随循环变量回写：print(全局) 按 unknown 走 pa_print_any）。
-        nmt: str = head_args(tg.head)
-        if fn_slot_find(f, nmt) >= 0:
-            env.set(nmt, et)
+    # 局部循环变量按元素类型流敏感窄化；全局保持声明的静态类型（stage0
+    # 的全局类型不随循环变量回写：print(全局) 按 unknown 走 pa_print_any）。
+    for_target_set_env(m, f, env, tg, et, 1)
     e_jump(m, f, body)
     fn_switch(f, land)
     e_call_rt_void(m, f, "pa_handler_leave", [e_load_slot(m, f, hs_slot, IR_INT)])
@@ -114,9 +111,10 @@ def gen_for_iter_proto(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
     if ty_is_cls(it_ty) == 1 or pymodcls_is_ty(it_ty) == 1:
         if iter_m_total(it_ty, "__next__", 0) == 1:
             et: str = iter_m_ret(it_ty, "__next__")
-            tt: str = for_target_ty(m, f, env, tg)
-            if tt != "" and tt != "unknown":
-                et = tt
+            if tg.kind == "LEAF" and tg.head[0:5] == "Name(":
+                tt: str = for_target_ty(m, f, env, tg)
+                if tt != "" and tt != "unknown":
+                    et = tt
             gen_for_iter_class(m, f, env, n, tg, it, it_ty, et)
             return
     # R52 cover1：__iter__ 返回 generator/list/str/bytes/tuple/unknown 的续接
@@ -145,9 +143,13 @@ def e_end_unreachable(m: IrMod, f: IrFn) -> None:
 
 
 def e_raise_runtime(m: IrMod, f: IrFn, msg: str) -> None:
-    # stage0 raise_rt(Raise)：pa_raise(const str "RuntimeError", const str msg)。
+    # stage0 raise_rt(Raise)：pa_raise(const str "RuntimeError", const str msg)；
+    # 零开销 try 保护区内映射成 _Unwind 版 pa_eh_raise（raise_rt 的 zc 口径）。
     t: int = e_const_str(m, f, intern_str(m, "RuntimeError"))
     mv: int = e_const_str(m, f, intern_str(m, msg))
+    if f.zc_depth > 0:
+        e_call_rt_void(m, f, "pa_eh_raise", [t, mv])
+        return
     e_call_rt_void(m, f, "pa_raise", [t, mv])
 
 
@@ -220,8 +222,7 @@ def gen_for_dict(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, iter_n: Node) -
     iv: int = e_load_slot(m, f, ctr, IR_INT)
     ev: int = e_call_rt(m, f, "pa_dict_key_at", kty, [it, iv])
     gen_assign_to(m, f, env, tg, ev, kty)
-    if tg.kind == "LEAF" and tg.head[0:5] == "Name(":
-        env.set(head_args(tg.head), kty)
+    for_target_set_env(m, f, env, tg, kty, 0)
     f.loops_end.append(end)
     f.loops_cont.append(incr)
     f.loops_ck.append(len(f.ck_kind))

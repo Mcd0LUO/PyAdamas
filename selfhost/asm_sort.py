@@ -659,3 +659,28 @@ def gen_un_not_heap(st: EmitState, f: Func, ins: Inst) -> None:
     emit2(st, "movzbq", "%al", "%rax")
     if d != "%rax":
         emit2(st, "movq", "%rax", d)
+
+
+def vreg_unknown_index_need(t: str) -> int:
+    # stage0 ir_module_needs_unknown_index 的 vreg 判据：只有「容器元素域**直接**
+    # 是 unknown」（list[unknown]/set[unknown]/dict[unknown,*]）才需要存活堆索引；
+    # 嵌套更深（list[list[unknown]]）不算。裸 unknown vreg 保守保留。
+    if t == "unknown":
+        return 1
+    if t[0:5] == "list[" and t[len(t) - 1] == "]":
+        if t[5:len(t) - 1] == "unknown":
+            return 1
+        return 0
+    if t[0:4] == "set[" and t[len(t) - 1] == "]":
+        if t[4:len(t) - 1] == "unknown":
+            return 1
+        return 0
+    if t[0:5] == "dict[" and t[len(t) - 1] == "]":
+        ks: list[str] = ty_split_top_l(t[5:len(t) - 1])
+        i: int = 0
+        while i < len(ks):
+            if ks[i] == "unknown":
+                return 1
+            i += 1
+        return 0
+    return 0
