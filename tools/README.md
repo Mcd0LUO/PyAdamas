@@ -151,6 +151,26 @@ python3 tools/prodbin_pipeline.py speed     --work /tmp/prodbin --jobs 16
 （IR/asm/as/det 各 417）；P1==P2（2,745,549 行 / 57.2 MB）；stage2==stage3；行为等价 12/12；L5 自编译
 `pa_bin` 54.6 s vs `pa_bin_o0` 60.7 s vs `stage2` 68.2 s。**M3 仍未就绪**（pa 无 -O2 档，阻断点见文档 §4）。
 
+## pa_speed_profile.py —— 自举二进制编译吞吐剖析 + batch（T-SPEED，R58）
+
+口径/数据见 `docs/arch/127-r58-tspeed-batch.md`。只新增测量能力，不改 C++ / runtime / selfhost：
+插桩作用于 `--work` 下生成的 L5 副本（锚点 fail-closed，锚点消失即报错，不做静默降级）。
+
+```bash
+python3 tools/pa_speed_profile.py all     --work /tmp/paspeed        # build + profile + batch
+python3 tools/pa_speed_profile.py build   --work /tmp/paspeed        # pa_bin + 插桩版 pa_bin_prof（透明性校验）
+python3 tools/pa_speed_profile.py profile --work /tmp/paspeed --corpus bench --reps 7
+python3 tools/pa_speed_profile.py batch   --work /tmp/paspeed --corpus all --rounds 3
+```
+
+- `profile`：把 `compile_canonical` 插桩成 8 相（读源 / 前端 / IR 生成 / IR 写 / IR 重解析 / asm 生成 /
+  join / asm 写），再与 stage0 `asm -O0/-O2` 同窗口对照；`--corpus bench|run|asm|all`，run 语料按
+  `--run-sample` 抽 accepted 例。
+- `batch`：用 L5 driver 的 `batch <src> <out> ...` 单进程多文件模式，与逐文件 CLI 交替 A/B 取 min，
+  并按 accepted 例做 asm/.ir 逐字节校验（不一致直接非零退出）。
+- 测量口径：子进程 spawn 用 `stdout/stderr=DEVNULL`，每项 `--reps` 次取最小；batch 逐语料独立跑、交替顺序；
+  共享机绝对值只做同窗口比值（`loadavg` 记进 JSON）。
+
 ## build_pch.sh —— PCH 冷构建 profile（低并行机 / CI）
 
 PCH（std 头 + 高扇入项目头）在 **J≤5** 的 clean build 上净赚（R11 J=5 −14.6%），
