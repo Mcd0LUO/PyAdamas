@@ -46,6 +46,7 @@ GROUPS = collections.OrderedDict([
               # R57 T-COV covinf：缺注解形参/返回的窄推断（调用点证据 + return 表达式，
               # fail-closed；lower_module_ir 在 precompute 之后调用）。
               "lower_infer.py",
+              "lower_infer2.py",
               # R52 cover1：for 迭代续接面（类 __iter__ 返回 generator/list/unknown）、
               # unknown 可迭代 AnyIterList、list(类生成器) 物化、类 __getitem__ 下标、
               # 模块接口前向引用字符串注解。纯新增段，顺序无依赖。

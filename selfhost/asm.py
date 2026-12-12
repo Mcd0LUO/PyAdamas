@@ -390,7 +390,10 @@ def emit_class_dtors(m: Module, st: EmitState) -> None:
         while f < len(fh):
             if fh[f] != 0:
                 emit(st, "\tmovq " + str(8 * (pre + f + 1)) + "(%rbx), %rdi")
-                emit(st, "\tcall pa_rc_dec")
+                if fh[f] == 2:
+                    emit(st, "\tcall pa_rc_dec_unknown")
+                else:
+                    emit(st, "\tcall pa_rc_dec")
             f += 1
         emit(st, "\tpopq %rbx")
         emit(st, "\t.cfi_def_cfa_offset 8")
@@ -410,7 +413,10 @@ def emit_class_dtors(m: Module, st: EmitState) -> None:
         while f < len(fh):
             if fh[f] != 0:
                 emit(st, "\tmovq " + str(8 * (pre + f + 1)) + "(%rbx), %rdi")
-                emit(st, "\tcall pa_gc_unref_child")
+                if fh[f] == 2:
+                    emit(st, "\tcall pa_rc_dec_unknown")
+                else:
+                    emit(st, "\tcall pa_gc_unref_child")
             f += 1
         emit(st, "\tpopq %rbx")
         emit(st, "\t.cfi_def_cfa_offset 8")

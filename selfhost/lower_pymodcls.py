@@ -1027,7 +1027,7 @@ def pymodcls_field_set(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str,
         unsup("module class " + PM_C_NAME[ci] + " field " + attr + " layout not modeled")
     base: int = gen_expr(m, f, env, tg.kids[0])
     v2: int = coerce(m, f, v, vty, fty)
-    store_field(m, f, fty, base, off, v2)
+    store_field(m, f, fty, base, off, v2, fty)
 
 
 def pymodcls_attr_ty(ci: int, attr: str) -> str:

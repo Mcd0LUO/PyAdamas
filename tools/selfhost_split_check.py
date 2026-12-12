@@ -56,7 +56,7 @@ GROUPS = [
       "lower_pymod.py", "lower_pymodcls.py", "lower_natcls.py", "lower_itertools.py", "lower_expr.py", "lower_expr_a.py", "lower_expr2.py",
       "lower_op.py", "lower_op_eq.py", "lower_print.py", "lower_op_method.py", "lower_call.py", "lower_call_a.py", "lower_call2.py",
       "lower_fill.py", "lower_stmt.py", "lower_stmt_a.py", "lower_stmt_z.py", "lower_raise.py", "lower_stmt2.py", "lower_infer.py",
-      "lower_for_cls.py", "lower_with.py", "lower_mod.py", "lower_mod_a.py", "lower_mod2.py", "lower_async.py",
+      "lower_infer2.py", "lower_for_cls.py", "lower_with.py", "lower_mod.py", "lower_mod_a.py", "lower_mod2.py", "lower_async.py",
       "lower_async2.py", "lower_gen.py", "lower_gen2.py", "lower_closure.py", "lower_builtin2.py", "lower_builtin3.py", "lower_set.py"]),
     ("pa_compiler", "72e5bb81", "pa_compiler.py", None,
      ["pc_base.py", "pc_irfast.py", "pc_native.py", "pa_compiler.py", "pc_tail.py"]),
@@ -208,7 +208,11 @@ POST_SPLIT_EDITS = {
                 "统一实参绑定 mod_bind_args 的 stage0 bind_args 两遍序）；os 成员表余项"
                 "（listdir/walk/fdopen/getenv/makedirs，optstr/file 类型 token）；pymod 模块"
                 "函数作值；Path→str / open(Path) / AnyPathStr 的 path-like 接线",
-               "24d014640dd9dec7"),
+               "R61 B01: 新增 lower_infer2.py 段（局部空容器/裸容器形参的类型洞使用点回填："
+               "append/insert/extend/下标写/调用点期望/返回注解/字面量元素证据 + 多轮收敛；"
+               "infer_stmt/gen_stmt 按行号回填）+ unknown 字段（object/Any 注解与 None join "
+               "隐式字段，field_heap=2 注册表释放）+ store_field unknown 源类型口径",
+               "c15016dcac19efca"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -292,7 +296,9 @@ POST_SPLIT_EDITS = {
              "emit_truth 按原始 TyKind 判，Optional 走指针非零测试）；"
              "module_has_unknown_vreg 的 registry_rtfn 白名单补全（pa_str_eq_unknown/"
              "pa_any_* 等）；pa_any_setindex/pa_any_delindex 普通 ABI 注册（GENERIC_RTS）",
-             "8629030d2803065d"),
+             "R61 B01: 类字段 field_heap=2（unknown 域字段：object/Any 注解与 None join "
+             "隐式字段）的析构/GC 释放走 pa_rc_dec_unknown（stage0 codegen.cpp 口径）",
+             "68923bbfa0e53998"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

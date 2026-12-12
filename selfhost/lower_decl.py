@@ -522,6 +522,10 @@ def cls_ann_ty(n: Node, ctx: str) -> str:
     if n.kind == "":
         return ""
     t: str = ann_ty(n)
+    # R61 B01：object/Any 注解 → stage0 unknown 域字段（field_heap=2，按注册表
+    # 保守释放；值面由 lower 的 unknown 路径处理）。
+    if t == "unknown":
+        return t
     if sup_ty(t) == 0:
         # R46 b02ann：错误文本保持 "annotation " 前缀（桶归因与 ann_ty 同口径），
         # 但明确区分「注解形状已解码、下游类型面未建模」的 fail-closed 边界。

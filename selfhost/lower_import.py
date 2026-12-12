@@ -46,7 +46,9 @@ def imp_rhs_ty(n: Node, pn: list[str], pt: list[str], ns: list[str],
             while i < len(pn):
                 if pn[i] == nm:
                     if pt[i] == IR_NONE:
-                        unsup("implicit field " + ctx + " = None (未知类型 join)")
+                        # R61 B01：None join 按 stage0 add_implicit_field 口径退化
+                        # 为 unknown（字段按注册表保守释放）。
+                        return "unknown"
                     return pt[i]
                 i += 1
             # R41 G21：局部名按顺序静态类型表定型（未知/多态 → fail-closed）。
@@ -63,7 +65,7 @@ def imp_rhs_ty(n: Node, pn: list[str], pt: list[str], ns: list[str],
             if inner == "True" or inner == "False":
                 return IR_BOOL
             if inner == "None":
-                unsup("implicit field " + ctx + " = None (未知类型 join)")
+                return "unknown"
             if node_has_label(n, "float") == 1:
                 return IR_FLOAT
             if len(inner) > 0:
@@ -161,7 +163,7 @@ def imp_add_write(ci: Cls, names: list[str], tys: list[str], hint: list[int],
     if cls_method_find(ci, nm) >= 0:
         unsup("assignment to method " + ci.name + "." + nm)
     if ty == IR_NONE:
-        unsup("implicit field " + ctx + " 写点类型为 None (未知 join)")
+        ty = "unknown"
     i: int = 0
     while i < len(names):
         if names[i] == nm:
@@ -169,6 +171,12 @@ def imp_add_write(ci: Cls, names: list[str], tys: list[str], hint: list[int],
             # 口径 list[hole] ∪ list[T] = list[T]）；两个洞仍待使用点回填。
             if tys[i] == "" and ty != "":
                 tys[i] = ty
+                return
+            # R61 B01：unknown 写点吸收（None join / object 域）；两侧都安全。
+            if ty == "unknown":
+                tys[i] = "unknown"
+                return
+            if tys[i] == "unknown":
                 return
             if ty != "" and tys[i] != ty:
                 unsup("implicit field " + ctx + " 写点类型不一致: " + tys[i] +

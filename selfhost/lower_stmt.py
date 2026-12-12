@@ -55,6 +55,10 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
                 return
             if tg.kind != "LEAF" or tg.head[0:5] != "Name(":
                 unsup("non-name annotated target")
+            # R61 B01：裸容器注解洞的局部回填（使用点证据，见 lower_infer2.py）。
+            lhv: str = lh_get(st.line, head_args(tg.head))
+            if lhv != "" and lh_shell_ok(ty, lhv) == 1:
+                ty = lhv
             env.set(head_args(tg.head), ty)
             return
         if h == "Assign":
@@ -67,6 +71,13 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
                 m.expect = exptx
             ty2: str = expr_type(m, env, vals[0])
             m.expect = expi
+            # R61 B01：空容器字面量的局部元素洞回填（仅新绑定名；lower_infer2）。
+            if tgx.kind == "LEAF" and tgx.head[0:5] == "Name(" and lh_lit_kind(vals[0]) != "":
+                nmx: str = head_args(tgx.head)
+                if env.find(nmx) < 0:
+                    lhv2: str = lh_get(st.line, nmx)
+                    if lhv2 != "" and lh_lit_ok(lh_lit_kind(vals[0]), ty2, lhv2) == 1:
+                        ty2 = lhv2
             infer_targets(m, env, st, ty2)
             return
         if h[0:10] == "AugAssign(":
@@ -349,7 +360,7 @@ def gen_assign_to(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> No
         fty: str = CLASSES[ci].field_tys[fi2]
         base2: int = gen_expr(m, f, env, tg.kids[0])
         v = coerce(m, f, v, vty, fty)
-        store_field(m, f, fty, base2, 8 * (1 + fi2), v)
+        store_field(m, f, fty, base2, 8 * (1 + fi2), v, vty)
         return
     if tg.kind == "SEQ" and tg.head == "Tuple":
         gen_tuple_unpack(m, f, env, tg, v, vty)
