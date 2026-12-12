@@ -12,3 +12,18 @@ cf: list[float] = [1.0]
 print(ci == cf, ci != cf)
 z: list[int] = [1]
 print(z == None, None == z)
+
+def eqd(a: dict, b: dict) -> bool:
+    return a == b
+
+
+def eql(a: list, b: list) -> bool:
+    return a == b
+
+
+m1: dict[str, int] = {"a": 1}
+m2: dict[str, int] = {"a": 1}
+print(eqd(m1, m2))
+xs2: list[str] = ["q"]
+ys2: list[str] = ["q"]
+print(eql(xs2, ys2))

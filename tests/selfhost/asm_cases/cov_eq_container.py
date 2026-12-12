@@ -26,3 +26,15 @@ print(ds1 == ds2)
 r1 = range(1, 5)
 r2 = range(1, 5)
 print(r1 == r2, r1 != r2)
+nd1: dict[str, list[int]] = {"a": [1]}
+nd2: dict[str, list[int]] = {"a": [1]}
+print(nd1 == nd2, nd1 != nd2)
+nn1: list[list[str]] = [["x"]]
+nn2: list[list[str]] = [["x"]]
+print(nn1 == nn2)
+tt1 = (1, 2)
+tt2 = (1, 2)
+print(tt1 == tt2)
+bb1: list[bool] = [True]
+bb2: list[bool] = [False]
+print(bb1 == bb2, bb1 != bb2)
