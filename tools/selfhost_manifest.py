@@ -67,7 +67,11 @@ GROUPS = collections.OrderedDict([
               # R56 T-COV-2：嵌套函数/闭包子集（新增段；顺序契约见文件头）。
               "lower_closure.py",
               # R58 T-COV（B13）：isinstance/type/zip/min/max/divmod + 类型名方法。
-              "lower_builtin2.py", "lower_builtin3.py"]),
+              "lower_builtin2.py", "lower_builtin3.py",
+              # R60 cov-set：set/frozenset 容器面 + dict 方法余项（新增尾段；
+              # 被 lower_expr/lower_op/lower_builtin2/lower_op_method/lower_print/
+              # lower_stmt 调用，须排在它们之后）。
+              "lower_set.py"]),
     # R45 irframe：结构化 IR 框架（IR 文本 <-> Module/Func/Block/Inst 对象模型 +
     # pass 注册/遍历/CFG/use-def/字符串池）。opt_fold 迁移到该框架之上；默认路径
     # （不加 --opt）零调用。顺序 = lower -> ir -> opt -> pc。

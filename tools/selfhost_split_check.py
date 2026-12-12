@@ -56,7 +56,7 @@ GROUPS = [
       "lower_op.py", "lower_op_eq.py", "lower_print.py", "lower_op_method.py", "lower_call.py", "lower_call_a.py", "lower_call2.py",
       "lower_fill.py", "lower_stmt.py", "lower_stmt_a.py", "lower_stmt_z.py", "lower_raise.py", "lower_stmt2.py", "lower_infer.py",
       "lower_for_cls.py", "lower_with.py", "lower_mod.py", "lower_mod_a.py", "lower_mod2.py", "lower_async.py",
-      "lower_async2.py", "lower_gen.py", "lower_gen2.py", "lower_closure.py", "lower_builtin2.py", "lower_builtin3.py"]),
+      "lower_async2.py", "lower_gen.py", "lower_gen2.py", "lower_closure.py", "lower_builtin2.py", "lower_builtin3.py", "lower_set.py"]),
     ("pa_compiler", "72e5bb81", "pa_compiler.py", None,
      ["pc_base.py", "pc_irfast.py", "pc_native.py", "pa_compiler.py", "pc_tail.py"]),
 ]

@@ -8,7 +8,6 @@
 TYPE_VALUE_NAMES: list[str] = ["int", "bool", "float", "str", "bytes", "object",
                                "list", "dict", "tuple"]
 
-
 def type_value_name(nm: str) -> str:
     i: int = 0
     while i < len(TYPE_VALUE_NAMES):
@@ -16,7 +15,6 @@ def type_value_name(nm: str) -> str:
             return nm
         i += 1
     return ""
-
 
 def ty_tag_name(ty: str) -> str:
     # IR 静态类型 -> 运行期 type 对象的名字串（stage0 TyKind -> RTTI 名）。
@@ -42,12 +40,10 @@ def ty_tag_name(ty: str) -> str:
         return "tuple"
     return ""
 
-
 def gen_type_value(m: IrMod, f: IrFn, nm: str) -> int:
     # 类型名当值：stage0 发 const.str(名字) + mov -> type（与 type(x) 同形）。
     v: int = e_const_str(m, f, intern_str(m, nm))
     return e_mov(m, f, v, "type")
-
 
 def unresolved_name_ty(m: IrMod, env: Env, nm: str) -> str:
     if type_value_name(nm) != "":
@@ -624,6 +620,9 @@ def gen_type_attr_call(m: IrMod, f: IrFn, env: Env, n: Node, tname: str,
             unsup("bytes.fromhex argument count")
         sv2: int = gen_expr(m, f, env, args[0])
         return e_call_rt(m, f, "pa_bytes_fromhex", "bytes", [sv2])
+    if tname == "dict" and attr == "fromkeys":
+        # R60 cov-set：dict.fromkeys(iterable[, value])（stage0 lower/call.cpp）。
+        return gen_dict_fromkeys(m, f, env, n, dict_fromkeys_args(n))
     unsup("unbound method '" + tname + "." + attr + "()'")
     return 0
 
@@ -643,6 +642,8 @@ def type_attr_call_ty(m: IrMod, env: Env, fn0: Node, n: Node) -> str:
         return IR_FLOAT
     if tname == "bytes" and attr == "fromhex":
         return "bytes"
+    if tname == "dict" and attr == "fromkeys":
+        return dict_fromkeys_ret_ty(m, env, n)
     unsup("unbound method '" + tname + "." + attr + "()'")
     return ""
 
@@ -694,6 +695,8 @@ def builtin_misc_ty(m: IrMod, env: Env, n: Node, cnm: str) -> str:
         return IR_STR
     if cnm == "enumerate":
         return enumerate_ret_ty(m, env, n)
+    if cnm == "set" or cnm == "frozenset":
+        return builtin_set_ty(m, env, n)
     unsup("call to unknown function " + cnm)
     return ""
 
@@ -721,6 +724,8 @@ def gen_builtin_misc(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str) -> int:
         return gen_hex_oct_bin(m, f, env, n, 2)
     if cnm == "enumerate":
         return gen_enumerate_call(m, f, env, n)
+    if cnm == "set" or cnm == "frozenset":
+        return gen_builtin_set(m, f, env, n)
     unsup("call to unknown function " + cnm)
     return 0
 

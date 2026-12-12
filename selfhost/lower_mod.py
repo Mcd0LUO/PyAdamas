@@ -590,6 +590,12 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             if is_empty_list_lit(vals[0]) == 1 and ty[0:5] == "list[":
                 v = gen_empty_list_want(m, f, ty)
                 vty0 = ty
+            elif (vals[0].kind == "SEQ" and vals[0].head == "Tuple" and
+                    len(vals[0].kids) == 0 and ty_is_tuple_ty(ty) == 1):
+                # R60 cov-set：空 tuple 字面量的 typed literal（目标存储类型 want）。
+                v = e_tuple_new(m, f, [], ty)
+                rc_temp_push(m, f, v)
+                vty0 = ty
             elif typed_lit == 1:
                 v = gen_list_typed_literal(m, f, env, vals[0], want_lit)
                 vty0 = want_lit

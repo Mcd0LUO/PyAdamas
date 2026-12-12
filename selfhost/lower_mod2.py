@@ -347,8 +347,8 @@ def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
                         if etsf[eif] != ftyf:
                             unsup("for iterable type " + ityf)
                         eif += 1
-                elif ty_is_dict_ty(ityf) == 1:
-                    ftyf = dict_key_ty(ityf)
+                elif ty_is_dict_ty(ityf) == 1 or ty_is_set_ty(ityf) == 1:
+                    ftyf = keyed_elem_ty(ityf)
                 elif ty_is_list_ty(ityf) == 1 and list_inner_ty(ityf) == "unknown":
                     # R56 covunk：list[unknown] 迭代 → 循环变量 unknown（模块级同口径）。
                     ftyf = "unknown"

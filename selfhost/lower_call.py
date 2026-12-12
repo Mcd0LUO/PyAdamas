@@ -614,7 +614,7 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             lvu0: int = gen_expr(m, f, env, args4[0])
             return e_call_rt(m, f, "pa_any_len", IR_INT, [lvu0])
         if (lty != IR_STR and ty_is_list_ty(lty) == 0 and lty[0:5] != "dict[" and
-                lty != "bytes" and ty_is_tuple_ty(lty) == 0):
+                lty != "bytes" and ty_is_tuple_ty(lty) == 0 and ty_is_set_ty(lty) == 0):
             unsup("len on " + lty)
         lv: int = gen_expr(m, f, env, args4[0])
         return e_len(m, f, lv)
@@ -767,31 +767,8 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     # 同形的 pa_dict_new（key_kind/own_kind 由类型定）；dict(d) = pa_dict_copy
     # （结果类型沿用实参；堆值进临时栈，写槽时 retain，与 dict 字面量同口径）。
     if cnm == "dict":
-        argsd: list[Node] = maybe_grp(n, "args:")
-        tyd: str = expr_type(m, env, n)
-        if len(argsd) == 0:
-            ktd: str = dict_key_ty(tyd)
-            vtd: str = dict_val_ty(tyd)
-            if ktd == "" or vtd == "":
-                unsup("dict literal type")
-            kkd: int = e_const_int(m, f, key_kind_of(ktd))
-            kod: int = e_const_int(m, f, own_kind_of(ktd))
-            vod: int = e_const_int(m, f, own_kind_of(vtd))
-            hsd: int = e_const_int(m, f, -1)
-            esd: int = e_const_int(m, f, -1)
-            dd: int = e_call_rt(m, f, "pa_dict_new", tyd, [kkd, kod, vod, hsd, esd])
-            rc_temp_push_borrowed(m, f, dd)
-            return dd
-        if len(argsd) != 1:
-            unsup("dict argument count")
-        atd: str = expr_type(m, env, argsd[0])
-        if ty_is_dict_ty(atd) == 1:
-            avd: int = gen_expr(m, f, env, argsd[0])
-            rvd: int = e_call_rt(m, f, "pa_dict_copy", tyd, [avd])
-            rc_temp_push_borrowed(m, f, rvd)
-            return rvd
-        # R60 B13：dict(可迭代的 (k, v) 对) → pa_dict_from_pairs（见 lower_builtin3）。
-        return gen_dict_pairs_call(m, f, env, n, argsd, tyd)
+        # R60 cov-set：dict()/dict(d)/dict(pairs)/dict(**kwargs)（实现见 lower_set.py）。
+        return gen_builtin_dict_call(m, f, env, n)
     # R57 T-COV：内建 divmod(a, b)（int/bool 域与 big 域；见 lower_op）。
     if cnm == "divmod":
         return gen_builtin_divmod(m, f, env, n)
@@ -1064,7 +1041,7 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         args8: list[Node] = maybe_grp(n, "args:")
         if len(args8) != 1:
             unsup("sorted argument count")
-        st8: str = expr_type(m, env, args8[0])
+        st8: str = sorted_input_ty(m, env, args8[0])
         kind8: int = sorted_kind_ty(st8)
         if kind8 < 0:
             unsup("sorted on " + st8)
@@ -1086,7 +1063,7 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 else:
                     unsup("sorted reverse value")
             ig8 += 1
-        sv8: int = gen_expr(m, f, env, args8[0])
+        sv8: int = sorted_input_val(m, f, env, args8[0])
         # stage0 的 pa_sorted_list 第 2 实参 = 元素 kind（见 sorted_kind_ty）；
         # reverse=True 是排序后再发 pa_list_reverse（见 backend 的 sorted 调用序列）。
         kindv8: int = e_const_int(m, f, kind8)

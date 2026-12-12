@@ -60,6 +60,26 @@ def method_ret_ty(m: IrMod, env: Env, attr: str, rty: str) -> str:
         # pyadamas 扩展，Counter 返回普通 dict，most_common 是 dict 方法）。
         if attr == "most_common":
             return "list[tuple[" + dict_key_ty(rty) + ", " + IR_INT + "]]"
+    # R60 cov-set：set / dict / list.copy 方法返回类型（实现在 lower_set.py）。
+    if ty_is_set_ty(rty) == 1:
+        setet: str = set_elem_ty(rty)
+        if attr == "pop":
+            return setet
+        if (attr == "copy" or attr == "union" or attr == "intersection" or
+                attr == "difference" or attr == "symmetric_difference"):
+            return rty
+        if attr == "issubset" or attr == "issuperset" or attr == "isdisjoint":
+            return IR_BOOL
+        if (attr == "add" or attr == "remove" or attr == "discard" or
+                attr == "clear" or attr == "update" or attr == "difference_update" or
+                attr == "intersection_update" or attr == "symmetric_difference_update"):
+            return IR_NONE
+    if ty_is_dict_ty(rty) == 1:
+        drt: str = dict_method_ret_ty(attr, rty)
+        if drt != "":
+            return drt
+    if ty_is_list_ty(rty) == 1 and attr == "copy":
+        return rty
     unsup("method call ." + attr)
     return IR_INT
 
@@ -112,7 +132,9 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
     while ig < len(n.groups):
         lab: str = n.groups[ig].label
         if lab[0:8] == "keyword " and lab != "args:":
-            unsup("method keyword argument")
+            # R60 cov-set：dict.update(**kwargs) 是唯一接受关键字的 set/dict 方法。
+            if attr != "update" or ty_is_dict_ty(expr_type(m, env, fn0.kids[0])) == 0:
+                unsup("method keyword argument")
         ig += 1
     args: list[Node] = maybe_grp(n, "args:")
     rty: str = expr_type(m, env, fn0.kids[0])
@@ -370,6 +392,17 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
         vm: int = e_call_rt(m, f, "pa_collections_most_common", rtm, [recvm, nmc])
         rc_temp_push_borrowed(m, f, vm)
         return vm
+    # R60 cov-set：set / dict / list.copy 的方法面（实现见 lower_set.py）。
+    if ty_is_set_ty(rty) == 1:
+        return gen_set_method_call(m, f, env, n, fn0, attr, args, rty)
+    if ty_is_dict_ty(rty) == 1:
+        return gen_dict_method_call(m, f, env, n, fn0, attr, args, rty)
+    if ty_is_list_ty(rty) == 1 and attr == "copy":
+        m_arity(attr, args, 0, 0)
+        recvcp: int = gen_expr(m, f, env, fn0.kids[0])
+        vcp: int = e_call_rt(m, f, "pa_list_copy", rty, [recvcp])
+        rc_temp_push_borrowed(m, f, vcp)
+        return vcp
     unsup("method call ." + attr)
     return 0
 

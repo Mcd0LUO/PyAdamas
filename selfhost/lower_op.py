@@ -5,7 +5,8 @@
 # ── R43-SPLIT-HEADER 结束 ──
 def gen_dict_literal(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     # stage0 lower_dict：pa_dict_new(hash_kind, key_own, val_own, hslot, eslot)
-    # 后逐个 pa_dict_set；堆键/堆值先 retain_elem 一份引用。
+    # 后按源码顺序逐个 pa_dict_set / pa_dict_update（`**` 解包）；堆键/堆值先
+    # retain_elem 一份引用。
     ty: str = expr_type(m, env, n)
     kt: str = dict_key_ty(ty)
     vt: str = dict_val_ty(ty)
@@ -19,20 +20,34 @@ def gen_dict_literal(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     d: int = e_call_rt(m, f, "pa_dict_new", ty, [kk, ko, vo, hs, es])
     # stage0 lower_dict 用 push_temp（不是 def_heap）：写槽走 retain 而非 take。
     rc_temp_push_borrowed(m, f, d)
-    ks: list[Node] = grp_all(n, "key:")
-    vs: list[Node] = grp_all(n, "value:")
-    i: int = 0
-    while i < len(ks):
-        k: int = gen_expr(m, f, env, ks[i])
-        k = coerce(m, f, k, expr_type(m, env, ks[i]), kt)
+    gi: int = 0
+    while gi < len(n.groups):
+        lab: str = n.groups[gi].label
+        if lab == "unpack:":
+            gi += 1
+            uvn: Node = n.groups[gi].kids[0]
+            if ty_is_dict_ty(expr_type(m, env, uvn)) == 0:
+                unsup("dict unpack non-dict")
+            uv: int = gen_expr(m, f, env, uvn)
+            e_call_rt_void(m, f, "pa_dict_update", [d, uv])
+            gi += 1
+            continue
+        if lab != "key:":
+            gi += 1
+            continue
+        kn: Node = n.groups[gi].kids[0]
+        gi += 1
+        vn: Node = n.groups[gi].kids[0]
+        gi += 1
+        k: int = gen_expr(m, f, env, kn)
+        k = coerce(m, f, k, expr_type(m, env, kn), kt)
         if is_heap(kt) == 1:
             retain_elem(m, f, k)
-        v: int = gen_expr(m, f, env, vs[i])
-        v = coerce(m, f, v, expr_type(m, env, vs[i]), vt)
+        v: int = gen_expr(m, f, env, vn)
+        v = coerce(m, f, v, expr_type(m, env, vn), vt)
         if is_heap(vt) == 1:
             retain_elem(m, f, v)
         e_call_rt_void(m, f, "pa_dict_set", [d, k, v])
-        i += 1
     return d
 
 
@@ -99,36 +114,12 @@ def gen_big_binop(m: IrMod, f: IrFn, env: Env, n: Node, op: str,
 
 # ── R56 covmod：序列重复/拼接、dict 合并、range 值域（stage0 expr_ops/builtin_seq）──
 def builtin_dict_ty(m: IrMod, env: Env, n: Node) -> str:
-    # R57 T-COV：内建 dict()/dict(d) 的静态结果类型（stage0 builtin dict）：
-    # 空实参在带注解期望时取注解类型，否则 dict[unknown, unknown]（同空 dict
-    # 字面量）；dict(d) 拷贝构造结果类型沿用实参 dict 类型。
+    # R60 cov-set：内建 dict()/dict(d)/dict(pairs)/dict(**kwargs) 的静态结果类型
+    # （stage0 typecheck 口径；空实参在带注解期望时取注解类型，见实现）。
     db0: list[Node] = maybe_grp(n, "args:")
-    if len(db0) == 0:
-        if m.expect[0:5] == "dict[":
-            return m.expect
-        return "dict[unknown, unknown]"
-    if len(db0) != 1:
-        unsup("dict argument count")
-    dt0: str = expr_type(m, env, db0[0])
-    if ty_is_dict_ty(dt0) == 1:
-        return dt0
-    # R60 B13：dict(可迭代的 (k, v) 对) —— stage0 typecheck 的 iter_elem 口径：
-    # 元素是 2 元 tuple/list → dict[K, V]；str 元素（str 源的码点串）→ dict[str, str]。
-    if dt0 == IR_STR:
-        return "dict[str, str]"
-    ety0: str = ""
-    if ty_is_list_ty(dt0) == 1 or ty_is_tuple_ty(dt0) == 1 or ty_is_dict_ty(dt0) == 1:
-        ety0 = seq_elem_ty_l(dt0)
-    elif dt0[0:4] == "set[" and dt0[len(dt0) - 1] == "]":
-        ety0 = seq_elem_ty_l(dt0)
-    elif ty_is_range_ty(dt0) == 1:
-        ety0 = IR_INT
-    if ety0 != "" and (ty_is_tuple_ty(ety0) == 1 or ty_is_list_ty(ety0) == 1):
-        ets0: list[str] = tuple_elem_tys(ety0)
-        if len(ets0) == 2:
-            return "dict[" + ets0[0] + ", " + ets0[1] + "]"
-    unsup("dict(" + dt0 + ")")
-    return ""
+    if len(db0) == 0 and m.expect[0:5] == "dict[":
+        return m.expect
+    return builtin_dict_call_ty(m, env, n)
 
 
 def builtin_divmod_ty(m: IrMod, env: Env, n: Node) -> str:
@@ -513,6 +504,10 @@ def gen_binop(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if op == "|":
             return gen_dict_union(m, f, env, n, lt)
         return gen_seq_concat(m, f, env, n, lt, rt)
+    if ty_is_set_ty(lt) == 1 and ty_is_set_ty(rt) == 1:
+        if op == "|" or op == "&" or op == "-" or op == "^":
+            return gen_set_binop(m, f, env, n, op, lt, rt)
+        unsup("binary op " + op + " on sets")
     if lt == "big" or rt == "big":
         return gen_big_binop(m, f, env, n, op, lt, rt)
     if lt == "unknown" or rt == "unknown":
@@ -747,7 +742,10 @@ def gen_compare(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     if ty_is_dict_ty(lt) == 1 or ty_is_dict_ty(rt) == 1:
         unsup("dict ordering comparison")
     if ty_is_set_ty(lt) == 1 or ty_is_set_ty(rt) == 1:
-        unsup("set ordering comparison")
+        # R60 cov-set：set 的 </<=/>/>=（stage0 pa_set_cmp，mode Le/Lt/Ge/Gt）。
+        if ty_is_set_ty(lt) == 0 or ty_is_set_ty(rt) == 0:
+            unsup("comparison set with " + lt + "/" + rt)
+        return gen_set_compare(m, f, env, n, op, lt, rt)
     if lt == "big" or rt == "big":
         return gen_big_compare(m, f, env, n, kind, lt, rt)
     if lt == "unknown" or rt == "unknown":
@@ -805,6 +803,12 @@ def gen_contains(m: IrMod, f: IrFn, env: Env, n: Node, op: str) -> int:
     if kty != "":
         v = coerce(m, f, v, lt, kty)
         flag = e_call_rt(m, f, "pa_dict_contains", IR_BOOL, [r, v])
+    elif ty_is_set_ty(rt) == 1:
+        # R60 cov-set：`x in <set>` 走 pa_dict_contains（键按元素类型 coerce）。
+        setet: str = set_elem_ty(rt)
+        if setet != "unknown":
+            v = coerce(m, f, v, lt, setet)
+        flag = e_call_rt(m, f, "pa_dict_contains", IR_BOOL, [r, v])
     elif ety != "":
         v = coerce(m, f, v, lt, ety)
         if ety == IR_INT or ety == IR_BOOL:
@@ -857,6 +861,11 @@ def truth_val(m: IrMod, f: IrFn, env: Env, v: int, ty: str) -> int:
     # str 真值：stage0 truth_bool 对 str 不加 IR，branch 直接吃 str vreg；
     # 后端对堆类型发 `cmpq $0, (%rax)`（测 +0 的 len），空串为假。
     if ty == IR_STR:
+        return v
+    if (ty_is_list_ty(ty) == 1 or ty_is_dict_ty(ty) == 1 or
+            ty_is_tuple_ty(ty) == 1 or ty_is_set_ty(ty) == 1):
+        # R60 cov-set：list/tuple/dict/set 的静态真值 = 容器指针本身（后端按
+        # +0 的 len 探针判空；与 str 的 branch 直接吃 vreg 同口径）。
         return v
     if ty == "big":
         # stage0 truth_bool：big → pa_big_truth（零为假）。

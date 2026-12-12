@@ -755,7 +755,7 @@ def ty_is_list_ty(t: str) -> int:
 def ty_is_tuple_ty(t: str) -> int:
     if t == "tuple":
         return 1
-    if len(t) > 7 and t[0:6] == "tuple[" and t[len(t) - 1] == "]":
+    if len(t) > 6 and t[0:6] == "tuple[" and t[len(t) - 1] == "]":
         return 1
     return 0
 
@@ -781,7 +781,7 @@ def dict_inner_ty(t: str) -> str:
 
 
 def tuple_elem_tys(t: str) -> list[str]:
-    if t == "tuple":
+    if t == "tuple" or len(t) == 7:
         return []
     return ty_split_top(t[6:len(t) - 1])
 
@@ -1109,6 +1109,11 @@ def sup_ty(t: str) -> int:
         if len(ps) == 2 and (ps[0] == "unknown" or ps[0] == IR_STR or ps[0] == IR_INT or ps[0] == IR_BOOL):
             if ps[1] == "unknown" or sup_ty(ps[1]) == 1:
                 return 1
+        return 0
+    if ty_is_set_ty(t) == 1:
+        si: str = set_elem_ty(t)
+        if sup_ty(si) == 1 or si == "unknown":
+            return 1
         return 0
     if ty_is_cls(t) == 1:
         return 1

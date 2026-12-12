@@ -274,22 +274,16 @@ GENERIC_RTS: list[str] = ["pa_str_concat", "pa_list_append", "pa_str_method",
                        "pa_rc_temp_unknown", "pa_rc_inc_unknown", "pa_rc_dec_unknown"]
 
 # R49：unknown 域的 str()/repr()（普通 ABI：一个指针实参，返回新堆串）。
-GENERIC_RTS.append("pa_str_any")
-GENERIC_RTS.append("pa_repr_any")
+GENERIC_RTS += ["pa_str_any", "pa_repr_any"]
 # R59 m4-parity：lang_gaps 运行期入口（stage0 RtFn -O0 普通 ABI 直调）：入口
 # 门控置位、类方法名→槽登记、运行期 isinstance 探针、bytes 的 lang_gaps repr。
-GENERIC_RTS.append("pa_lang_gaps_enable")
-GENERIC_RTS.append("pa_method_register")
-GENERIC_RTS.append("pa_is_instance_of")
-GENERIC_RTS.append("pa_repr_bytes")
+GENERIC_RTS += ["pa_lang_gaps_enable", "pa_method_register"]
+GENERIC_RTS += ["pa_is_instance_of", "pa_repr_bytes"]
 # R59 m4-parity：容器相等（dataclass __eq__ 的字段比较）普通 ABI 直调。
-GENERIC_RTS.append("pa_list_eq")
-GENERIC_RTS.append("pa_dict_eq")
+GENERIC_RTS += ["pa_list_eq", "pa_dict_eq"]
 # R49：dict 打印（键/值列表物化 + 异构 dict 的运行期 repr）。
-GENERIC_RTS.append("pa_dict_keys")
-GENERIC_RTS.append("pa_dict_values")
-GENERIC_RTS.append("pa_dict_items")
-GENERIC_RTS.append("pa_repr_dict_any")
+GENERIC_RTS += ["pa_dict_keys", "pa_dict_values"]
+GENERIC_RTS += ["pa_dict_items", "pa_repr_dict_any"]
 # R50：多位置实参 raise（stage0 RtFn::RaiseArgs，(str* type, list* args) -> void，
 # noreturn；普通 ABI 两实参 %rdi/%rsi）。
 GENERIC_RTS.append("pa_raise_args")
@@ -297,53 +291,37 @@ GENERIC_RTS.append("pa_raise_args")
 # ExcClear/ExcReraise 都是普通 ABI 运行时调用（-O0 无内联）。
 # R56 T-COV-2：堆闭包分配（stage0 RtFn::ClosureNew，(code*, ncap) -> func*；
 # 普通 ABI 两整型实参，返回堆指针在 %rax）。
-GENERIC_RTS.append("pa_closure_new")
-GENERIC_RTS.append("pa_handler_push")
-GENERIC_RTS.append("pa_handler_leave")
-GENERIC_RTS.append("pa_handler_discard")
-GENERIC_RTS.append("pa_exc_clear")
-GENERIC_RTS.append("pa_exc_reraise")
+GENERIC_RTS += ["pa_closure_new", "pa_handler_push"]
+GENERIC_RTS += ["pa_handler_leave", "pa_handler_discard"]
+GENERIC_RTS += ["pa_exc_clear", "pa_exc_reraise"]
 # R50 With：landing pad 里 __exit__ 的异常上下文实参（() -> str*，普通 ABI）。
-GENERIC_RTS.append("pa_exc_type_name")
-GENERIC_RTS.append("pa_exc_message")
+GENERIC_RTS += ["pa_exc_type_name", "pa_exc_message"]
 # R50：unknown 域动态算术/比较（i5：op/desc 常量 + 两个操作数；结果 %rax）。
-GENERIC_RTS.append("pa_any_arith")
-GENERIC_RTS.append("pa_any_cmp")
+GENERIC_RTS += ["pa_any_arith", "pa_any_cmp"]
 # R52 cover1：生成器流式迭代与 unknown 可迭代物化（stage0 RtFn::GenNextOpt /
 # AnyIterList，普通 ABI：两实参/一实参进 %rdi/%rsi，返回值 %rax）。
-GENERIC_RTS.append("pa_gen_next_opt")
-GENERIC_RTS.append("pa_any_iter_list")
+GENERIC_RTS += ["pa_gen_next_opt", "pa_any_iter_list"]
 # R56 covmod：序列重复/拼接、dict 合并、range 值域（stage0 RtFn 普通 ABI：
 # 整型/指针实参按序进 %rdi..，返回值 %rax；均为无内联的 -O0 直调）。
-GENERIC_RTS.append("pa_str_repeat")
-GENERIC_RTS.append("pa_bytes_repeat")
-GENERIC_RTS.append("pa_bytes_concat")
-GENERIC_RTS.append("pa_list_repeat")
-GENERIC_RTS.append("pa_list_extend")
-GENERIC_RTS.append("pa_dict_copy")
-GENERIC_RTS.append("pa_dict_update")
-GENERIC_RTS.append("pa_range_new")
-GENERIC_RTS.append("pa_range_len")
-GENERIC_RTS.append("pa_range_get")
-GENERIC_RTS.append("pa_range_first")
-GENERIC_RTS.append("pa_range_stop")
-GENERIC_RTS.append("pa_range_step")
-GENERIC_RTS.append("pa_range_to_list")
-GENERIC_RTS.append("pa_dict_get_or")
-GENERIC_RTS.append("pa_list_inplace_repeat")
+GENERIC_RTS += ["pa_str_repeat", "pa_bytes_repeat"]
+GENERIC_RTS += ["pa_bytes_concat", "pa_list_repeat"]
+GENERIC_RTS += ["pa_list_extend", "pa_dict_copy"]
+GENERIC_RTS += ["pa_dict_update", "pa_range_new"]
+GENERIC_RTS += ["pa_range_len", "pa_range_get"]
+GENERIC_RTS += ["pa_range_first", "pa_range_stop"]
+GENERIC_RTS += ["pa_range_step", "pa_range_to_list"]
+GENERIC_RTS += ["pa_dict_get_or", "pa_list_inplace_repeat"]
 GENERIC_RTS.append("pa_list_copy_range")
 # R56 covunk：B17 数值内建面（sum(float 列表)/round(int 与 big)；普通 ABI，
 # pa_list_sum_f64 返回 double 在 %xmm0）。
-GENERIC_RTS.append("pa_list_sum_f64")
-GENERIC_RTS.append("pa_round_i64")
+GENERIC_RTS += ["pa_list_sum_f64", "pa_round_i64"]
 GENERIC_RTS.append("pa_big_round")
 # R56 covunk：三参 pow 的 big 模幂（3 个 big* 实参进 %rdi/%rsi/%rdx，%rax 返回）。
 GENERIC_RTS.append("pa_big_pow_mod")
 # R57 T-COV async：协程异常上下文挂载/摘下与 asyncio.run 驱动（stage0
 # RtFn::ExcEnter/ExcLeave/AsyncioRun，普通 ABI：整型/指针实参按序进 %rdi..，
 # int/void 返回在 %rax）。pa_asyncio_sleep 走浮点编组，单独分支。
-GENERIC_RTS.append("pa_exc_enter")
-GENERIC_RTS.append("pa_exc_leave")
+GENERIC_RTS += ["pa_exc_enter", "pa_exc_leave"]
 GENERIC_RTS.append("pa_asyncio_run")
 
 # R57 T-COV B04：原生模块类（datetime/pathlib/re/collections.deque）的 rt 入口 ——
@@ -372,10 +350,23 @@ GENERIC_RTS += ["pa_zip2_list", "pa_zip_star", "pa_minmax_by_keys",
 
 # R59 T-COV cov-unk：unknown 域的运行时入口（stage0 RtFn::AnyLen/ListIndex/
 # ListContains 普通 ABI：整型/指针实参按序进 %rdi..，返回值 %rax）。
-GENERIC_RTS.append("pa_any_len")
-GENERIC_RTS.append("pa_list_index")
-GENERIC_RTS.append("pa_any_contains")
-GENERIC_RTS.append("pa_list_contains")
+GENERIC_RTS += ["pa_any_len", "pa_list_index"]
+GENERIC_RTS += ["pa_any_contains", "pa_list_contains"]
+# R60 cov-set：set/frozenset 数据面 + dict 方法余项（stage0 RtFn 普通 ABI：
+# 整型/指针实参按序进 %rdi..，返回值 %rax；pa_dict_pop/pop_last 的 float 值
+# 按位模式返回，已在 asm_func.rt_raw_ret 登记）。
+GENERIC_RTS += ["pa_set_from_list", "pa_set_union"]
+GENERIC_RTS += ["pa_set_intersection", "pa_set_difference"]
+GENERIC_RTS.append("pa_set_symdiff")
+GENERIC_RTS.append("pa_set_intersect_update")
+GENERIC_RTS.append("pa_set_difference_update")
+GENERIC_RTS.append("pa_set_symdiff_update")
+GENERIC_RTS.append("pa_set_eq")
+GENERIC_RTS.append("pa_set_cmp")
+GENERIC_RTS.append("pa_dict_remove")
+GENERIC_RTS.append("pa_dict_pop")
+GENERIC_RTS.append("pa_dict_popitem")
+GENERIC_RTS.append("pa_dict_pop_last")
 
 def module_has_unknown_vreg(m: Module) -> int:
     # stage0 ir_module_needs_unknown_index：静态类型 unknown 的 vreg 只要不是
@@ -936,6 +927,9 @@ def gen_call_rt(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
 # R37 G11：backend/call_inst.cpp strdict_fast_shape —— dict[str, 标量] / set[str]
 # 的取/写/存在性调用换运行期快入口（符号替换，实参编组不变）。
 def strdict_fast_shape(ty: str) -> int:
+    # R60 cov-set：set[str] 走 _str 快入口（stage0 call_inst.cpp 同判据）。
+    if ty_is_set_ty(ty) == 1:
+        return 1 if set_elem_ty(ty) == "str" else 0
     if ty[0:5] != "dict[":
         return 0
     cpos: int = ty.find(",")
@@ -1017,7 +1011,9 @@ def gen_tuple_new(st: EmitState, f: Func, ins: Inst) -> None:
     n: int = len(ins.uses)
     d: str = dst_mop(f, st, ins.dst)
     kind: int = tuple_owner_kind(ins.typ)
-    if kind == 3:
+    # R60 cov-set：空 tuple 的 owner kind 是 3（stage0 list_kind(tuple[]) 口径；
+    # 非空时才按混合域 2 兜底）。
+    if kind == 3 and n != 0:
         kind = 2
     all_word: int = 1
     i: int = 0

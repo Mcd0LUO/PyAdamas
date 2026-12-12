@@ -218,7 +218,10 @@
                 if ot3 == "big":
                     # stage0 truth_bool(big) → pa_big_truth 再接 un.not。
                     return e_un_not(m, f, truth_val(m, f, env, v3, ot3))
-                if ot3 != IR_INT and ot3 != IR_BOOL:
+                if (ot3 != IR_INT and ot3 != IR_BOOL and ot3 != IR_STR and
+                        ot3 != "bytes" and ty_is_list_ty(ot3) == 0 and
+                        ty_is_dict_ty(ot3) == 0 and ty_is_set_ty(ot3) == 0 and
+                        ty_is_tuple_ty(ot3) == 0):
                     unsup("unary not on " + ot3)
                 return e_un_not(m, f, v3)
             unsup("unary op " + op)
@@ -292,7 +295,10 @@
     if k == "SEQ" and n.head == "Tuple":
         # R37：tuple 字面量（元素先逐个求值；堆元素 retain，整体进临时栈）。
         if len(n.kids) == 0:
-            unsup("empty tuple literal")
+            tt_e: str = expr_type(m, env, n)
+            tv_e: int = e_tuple_new(m, f, [], tt_e)
+            rc_temp_push(m, f, tv_e)
+            return tv_e
         tt: str = expr_type(m, env, n)
         ets3: list[str] = tuple_elem_tys(tt)
         tvals: list[int] = []
@@ -318,6 +324,8 @@
         return tv
     if k == "SEQ" and n.head == "JoinedStr":
         return gen_joined(m, f, env, n)
+    if k == "SEQ" and n.head == "Set":
+        return gen_set_literal(m, f, env, n)
     if k == "LABELED" and n.head == "IfExp":
         return gen_ifexp(m, f, env, n)
     if k == "LABELED" and n.head == "Dict":
