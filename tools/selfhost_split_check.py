@@ -54,7 +54,7 @@ GROUPS = [
       "lower_base.py", "lower_ir.py", "lower_decl.py", "lower_import.py", "lower_native.py",
       "lower_pymod.py", "lower_pymodcls.py", "lower_natcls.py", "lower_expr.py", "lower_expr2.py",
       "lower_op.py", "lower_print.py", "lower_op_method.py", "lower_call.py", "lower_call2.py",
-      "lower_fill.py", "lower_stmt.py", "lower_raise.py", "lower_stmt2.py", "lower_infer.py",
+      "lower_fill.py", "lower_stmt.py", "lower_stmt_z.py", "lower_raise.py", "lower_stmt2.py", "lower_infer.py",
       "lower_for_cls.py", "lower_with.py", "lower_mod.py", "lower_mod2.py", "lower_async.py",
       "lower_gen.py", "lower_closure.py", "lower_builtin2.py"]),
     ("pa_compiler", "72e5bb81", "pa_compiler.py", None,
@@ -144,7 +144,7 @@ POST_SPLIT_EDITS = {
                "R59 T-COV cov-unk: unknown 值域（len→pa_any_len、未知函数值动态调用、混合字面量 list[unknown]、list[unknown] 下标/in、裸容器注解洞按调用点填、unknown 形参/返回推断）",
                 "R59 m4-parity: lang_gaps（dataclass 触发/入口 enable/类方法登记/dataclasses import 全局/"
                 "_repr__/_eq__ 合成）+ 堆槽 unknown 源 retain/释放口径（slot_unknown）",
-               "a09a157e468e304a"),
+               "a381c563a8bff4a6"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -191,7 +191,7 @@ POST_SPLIT_EDITS = {
             "R59 T-COV cov-unk: pa_any_len/pa_list_index/pa_list_contains/pa_any_contains rt 注册、pa_any_from_f64 的 GenRtF1 编组、IR 形参切分按括号深度（函数值形参）、rt_raw_ret 移入 asm_func 段",
              "R59 m4-parity: P2（type_tags）发射（序言 ptag 侧信道清零、直调 tag 数组、"
              "lang_gaps debug_name 重建、dataclass 合成方法进类元数据）",
-             "a381c563a8bff4a6"),
+             "a09a157e468e304a"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

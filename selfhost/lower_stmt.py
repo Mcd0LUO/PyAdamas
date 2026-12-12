@@ -1191,13 +1191,3 @@ def for_target_ty(m: IrMod, f: IrFn, env: Env, tg: Node) -> str:
     if tg.kind != "LEAF" or tg.head[0:5] != "Name(":
         return ""
     nm: str = head_args(tg.head)
-    s: int = fn_slot_find(f, nm)
-    if s >= 0:
-        return f.slot_ty[s]
-    gi: int = gfind(m, nm)
-    if gi >= 0:
-        return m.globals_t[gi]
-    vi: int = env.find(nm)
-    if vi >= 0:
-        return env.tys[vi]
-    return ""

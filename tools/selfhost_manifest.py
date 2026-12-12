@@ -38,7 +38,7 @@ GROUPS = collections.OrderedDict([
               "lower_natcls.py",
               "lower_expr.py", "lower_expr2.py", "lower_op.py", "lower_print.py",
               "lower_op_method.py",
-              "lower_call.py", "lower_call2.py", "lower_fill.py", "lower_stmt.py", "lower_raise.py",
+              "lower_call.py", "lower_call2.py", "lower_fill.py", "lower_stmt.py", "lower_stmt_z.py", "lower_raise.py",
               "lower_stmt2.py",
               # R57 T-COV covinf：缺注解形参/返回的窄推断（调用点证据 + return 表达式，
               # fail-closed；lower_module_ir 在 precompute 之后调用）。
