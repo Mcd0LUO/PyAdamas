@@ -1065,7 +1065,12 @@ def gen_joined_parts(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 unsup("f-string conversion")
             val: Node = grp(part, "value:")[0]
             vty: str = expr_type(m, env, val)
-            fn: str = fmt_fn_for(vty)
+            # R62 T-COV B05：Path/容器/bytes 先按 stage0 Convert 口径转 str
+            # （pa_path_str / pa_repr_any / pa_repr_set / pa_repr_bytes），再 pa_fmt_str。
+            cvt: str = fmt_conv_fn(vty)
+            fn: str = "pa_fmt_str"
+            if cvt == "":
+                fn = fmt_fn_for(vty)
             prev: int = m.expr_line
             m.expr_line = 1
             m.cur_line = 1
@@ -1076,6 +1081,9 @@ def gen_joined_parts(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             fsv: list[Node] = maybe_grp(part, "format_spec:")
             if len(fsv) > 0:
                 spec = gen_joined_parts(m, f, env, fsv[0])
+            if cvt != "":
+                rawv = e_call_rt(m, f, cvt, IR_STR, [rawv])
+                rc_temp_push(m, f, rawv)
             piece = e_call_rt(m, f, fn, IR_STR, [rawv, spec])
             rc_temp_push(m, f, piece)
             m.expr_line = prev

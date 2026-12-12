@@ -989,7 +989,7 @@ def gen_for(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         # （stage0 lower_for_seq）。元素是堆值（str/类/list/dict/tuple）时
         # 循环变量按借用 rc_inc 一次再覆盖旧值 —— 与 list[str] 同口径。
         if ty_is_list_ty(ity) == 1:
-            if container_elem_ty(ity) == "":
+            if container_elem_ty2(ity) == "":
                 # R56 covunk：list[unknown] 迭代（元素域是洞，stage0 循环变量 unknown）。
                 if list_inner_ty(ity) == "unknown":
                     gen_for_seq(m, f, env, n, tg, iter_n, 0)
@@ -1029,6 +1029,11 @@ def gen_for(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             # R52 cover1：unknown 可迭代源 → AnyIterList 物化 + list[unknown]
             # index 循环（stage0 lower_for_seq 的 Unknown 分支）。
             gen_for_any_iter(m, f, env, n, tg)
+            return
+        if ity == IR_FILE:
+            # R62 T-COV B05：文件对象迭代（stage0 lower/stmt_with.cpp::lower_for_file，
+            # 实现见 lower_io.py）。
+            gen_for_file(m, f, env, n, tg, iter_n)
             return
         unsup("for iterable type " + ity)
     # R60：range 源分派（常量步长/动态步长/range 对象；体见 lower_for_cls）。

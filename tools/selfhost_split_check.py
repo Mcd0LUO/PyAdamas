@@ -60,7 +60,7 @@ GROUPS = [
       "lower_fill.py", "lower_stmt.py", "lower_stmt_a.py", "lower_stmt_z.py", "lower_raise.py", "lower_stmt2.py", "lower_infer.py",
       "lower_infer2.py", "lower_for_cls.py", "lower_with.py", "lower_mod.py", "lower_mod_a.py", "lower_mod2.py", "lower_async.py",
       "lower_async2.py", "lower_gen.py", "lower_gen2.py", "lower_closure.py", "lower_builtin2.py", "lower_builtin3.py", "lower_set.py",
-      "lower_borrow.py"]),
+      "lower_borrow.py", "lower_io.py"]),
     ("pa_compiler", "72e5bb81", "pa_compiler.py", None,
      ["pc_base.py", "pc_irfast.py", "pc_native.py", "pa_compiler.py", "pc_tail.py"]),
 ]
@@ -247,7 +247,15 @@ POST_SPLIT_EDITS = {
                "细化移植：PARAM 根候选/retain store 形状/出口 release 形状逐条对齐；"
                "FRESHLOCAL/PRIVATE_GLOBAL/GLOBAL 根未移植 fail-closed）+ lower_mod2 的"
                "-O2 lowering 后置精化段调用（canonical -O0 零调用、产物逐字节不变）",
-               "6ada6b09a3b8f46b"),
+               "R62 T-COV B05（标准库/file-io 面）：新增 lower_io.py 段（bytes 字面量非 ASCII "
+               "原始字节 IR 池口径 + for 文件对象迭代 + pathlib 元素迭代/变长 tuple + f-string "
+               "Path/容器格式化）；lower_mod2 的 dump_ir 池项按字节 quote、pub=字节数/码点数 + "
+               "模块级 for 推断（pathlib/file/变长 tuple）；lower_for_cls/lower_stmt 的 for 元素/"
+               "文件对象分派；lower_base/asm_func 的 u_utf8 改 encode 字节口径；lower_call 文件"
+               "readlines/写 unknown/open(fd)/unknown 路径 + list(bytes)；lower_expr/expr_a 的 "
+               "list[bytes]/bytes 字面量 raw 接线；lower_op 的 f-string Convert 分派；"
+               "lower_natcls 的 Path.mkdir 求值序；lower_op_method 的 int.to_bytes 缺省 const",
+               "8293db18617606ca"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -364,7 +372,10 @@ POST_SPLIT_EDITS = {
              "顺序/对齐链）；asm_func/asm_o2a/asm_parse_meta/asm_o2 接线（-O0 零调用）",
              "R62 M4 pin：新增 asm_o2_pin.py 段（stage0 backend/param_pin.cpp 形参入口"
              "ABI 寄存器直通）；asm_analysis/asm_emit_alu/asm_func/asm_o2 接线",
-             "c2111c8a061f55d7"),
+             "R62 T-COV B05：asm_parse.parse_string_line/decode 按**字节**解析 IR string 池项"
+             "（bytes 字面量原始字节非 UTF-8 时码点索引会错位）+ asm_func.u_utf8 改 "
+             "s.encode() 字节口径；pa_file_readlines/pa_repr_set rt 注册",
+             "3925040bf4cf63e6"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

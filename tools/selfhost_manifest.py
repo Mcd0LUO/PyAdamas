@@ -90,6 +90,11 @@ GROUPS = collections.OrderedDict([
               # R62 M2：stage0 lower/borrow.cpp 的只读借用槽细化移植（-O2 lowering
               # 后置精化；被 lower_mod2 的 finalize 段调用；顺序契约见文件头）。
               "lower_borrow.py"]),
+              # R62 T-COV B05：bytes 字面量非 ASCII 原始字节（IR 池 pub/quote 口径）、
+              # for 文件对象迭代、pathlib 元素迭代/变长 tuple、f-string 的 Path/容器
+              # 格式化转换。依赖 lower_for_cls/lower_stmt/lower_mod2/lower_async2 的
+              # 原语（函数调用在模块加载后），放在 lower 组末尾。
+              "lower_io.py"]),
     # R45 irframe：结构化 IR 框架（IR 文本 <-> Module/Func/Block/Inst 对象模型 +
     # pass 注册/遍历/CFG/use-def/字符串池）。opt_fold 迁移到该框架之上；默认路径
     # （不加 --opt）零调用。顺序 = lower -> ir -> opt -> pc。

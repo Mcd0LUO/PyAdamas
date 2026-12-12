@@ -213,35 +213,102 @@ def find_sub_from(s: str, sub: str, start: int) -> int:
     return -1
 
 
+def b05_asm_raw_str(vals: list[int]) -> str:
+    # R62 T-COV B05：字节列表 -> 字节直通串（bytes.decode 不校验 UTF-8）。
+    bv: bytes = bytes(vals)
+    return bv.decode()
+
+
 def parse_string_line(s: str) -> list[str]:
-    h: int = find_sub(s, "#")
+    # R62 T-COV B05：按**字节**解析 IR string 池项 —— bytes 字面量的非 ASCII 字节
+    # 是原始字节（池行可能不是合法 UTF-8），码点索引/切片会错位；encode() 取回
+    # 精确字节序列后整段按字节下标处理（正常 UTF-8 str 项同一路径，结果不变）。
+    bv: bytes = s.encode()
+    n: int = len(bv)
+    h: int = -1
+    i: int = 0
+    while i < n:
+        if bv[i] == 35:
+            h = i
+            break
+        i += 1
     if h < 0:
         fail("bad string line: " + s)
-    q1: int = find_sub(s, "\"")
+    q1: int = -1
+    i = 0
+    while i < n:
+        if bv[i] == 34:
+            q1 = i
+            break
+        i += 1
     if q1 < 0:
         fail("bad string line: " + s)
     # 字面量内容的转义引号 \" 不算结束；从 q1 向后再扫，跳过转义对。
     j: int = q1 + 1
     q2: int = -1
-    while j < len(s):
-        if s[j] == chr(92):
+    while j < n:
+        if bv[j] == 92:
             j += 2
             continue
-        if s[j] == "\"":
+        if bv[j] == 34:
             q2 = j
             break
         j += 1
     if q2 < 0:
         fail("bad string line: " + s)
-    text: str = decode_ir_escapes(s[q1 + 1:q2])
+    vals: list[int] = []
+    k: int = q1 + 1
+    while k < q2:
+        c: int = bv[k]
+        if c == 92 and k + 1 < q2:
+            nx: int = bv[k + 1]
+            if nx == 92:
+                vals.append(92)
+            elif nx == 34:
+                vals.append(34)
+            elif nx == 110:
+                vals.append(10)
+            elif nx == 116:
+                vals.append(9)
+            elif nx == 114:
+                vals.append(13)
+            else:
+                fail("unsupported escape in IR string literal")
+            k += 2
+            continue
+        vals.append(c)
+        k += 1
+    text: str = b05_asm_raw_str(vals)
     # (pub N) 必须在字符串字面量之后找，否则内容里的 ')' 会截错（例如 "x (y)"）。
-    pp: int = find_sub_from(s, "(pub ", q2 + 1)
-    if pp < 0:
+    p0: int = -1
+    i2: int = q2 + 1
+    m0: int = 40
+    m1: int = 112
+    m2: int = 117
+    m3: int = 98
+    m4: int = 32
+    while i2 + 5 <= n:
+        if (bv[i2] == m0 and bv[i2 + 1] == m1 and bv[i2 + 2] == m2 and
+                bv[i2 + 3] == m3 and bv[i2 + 4] == m4):
+            p0 = i2
+            break
+        i2 += 1
+    if p0 < 0:
         fail("bad pub: " + s)
-    pe: int = find_sub_from(s, ")", pp + 5)
+    pe: int = -1
+    i3: int = p0 + 5
+    while i3 < n:
+        if bv[i3] == 41:
+            pe = i3
+            break
+        i3 += 1
     if pe < 0:
         fail("bad pub: " + s)
-    pub: int = int(s[pp + 5:pe])
+    pub: int = 0
+    i4: int = p0 + 5
+    while i4 < pe:
+        pub = pub * 10 + (bv[i4] - 48)
+        i4 += 1
     return [text, str(pub)]
 
 

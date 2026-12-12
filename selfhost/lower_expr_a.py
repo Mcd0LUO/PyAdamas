@@ -63,7 +63,9 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 txt: str = decode_str_inner(inner[1:len(inner) - 1])
                 return e_const_str(m, f, intern_str(m, txt))
             if len(inner) > 1 and inner[0] == "b" and (inner[1] == chr(34) or inner[1] == chr(39)):
-                return e_const_str_ty(m, f, intern_bytes(m, decode_bytes_inner(inner[2:len(inner) - 1])), "bytes")
+                # R62 T-COV B05：bytes 字面量按**原始字节**入池（含非 ASCII 字节；
+                # bytes_inner_raw 见 lower_io.py）。
+                return e_const_str_ty(m, f, intern_bytes(m, bytes_inner_raw(inner[2:len(inner) - 1])), "bytes")
             if inner[0:4] == "big ":
                 # R39 G10（P3）：parser/desugar 产出的超 u64 字面量。
                 return e_const_big(m, f, big_norm_dec(inner[4:len(inner)]))

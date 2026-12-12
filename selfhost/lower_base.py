@@ -391,24 +391,13 @@ def u_lshr(h: int, k: int) -> int:
     return (h >> k) & ((1 << (64 - k)) - 1)
 
 def u_utf8(s: str) -> list[int]:
+    # R62 T-COV B05：按**字节**取串（s.encode()）—— 与 asm_func.u_utf8 同口径
+    # （正常 UTF-8 串/名字结果不变；bytes 字面量的非 UTF-8 原始字节也精确）。
     out: list[int] = []
+    bv: bytes = s.encode()
     i: int = 0
-    while i < len(s):
-        c: int = ord(s[i])
-        if c < 0x80:
-            out.append(c)
-        elif c < 0x800:
-            out.append(0xC0 | (c >> 6))
-            out.append(0x80 | (c & 0x3F))
-        elif c < 0x10000:
-            out.append(0xE0 | (c >> 12))
-            out.append(0x80 | ((c >> 6) & 0x3F))
-            out.append(0x80 | (c & 0x3F))
-        else:
-            out.append(0xF0 | (c >> 18))
-            out.append(0x80 | ((c >> 12) & 0x3F))
-            out.append(0x80 | ((c >> 6) & 0x3F))
-            out.append(0x80 | (c & 0x3F))
+    while i < len(bv):
+        out.append(bv[i])
         i += 1
     return out
 

@@ -14,7 +14,8 @@
 def for_seq_elem_ty(ity: str, kind: int) -> str:
     # stage0 lower_for_seq 的元素类型判定（在序列求值之前；失败即 fail-closed，
     # 不发射 IR）。kind：0 list/AnyIterList，1 str，2 bytes（先物化），3 同构 tuple。
-    ety: str = container_elem_ty(ity)
+    # R62 T-COV B05：container_elem_ty2 增补原生类元素（list[pathlib.Path]）。
+    ety: str = container_elem_ty2(ity)
     if kind == 0 and ety == "":
         # R56 covunk：list[unknown]（空 list 的洞未细化）可迭代，元素类型 unknown
         # （stage0 lower_for_seq 的 list 分支：index.get ; unknown）。
@@ -25,15 +26,10 @@ def for_seq_elem_ty(ity: str, kind: int) -> str:
     if kind == 4:
         return IR_INT  # R60 B04：deque 物化成 list[int] 后迭代
     if kind == 3:
-        ets3: list[str] = tuple_elem_tys(ity)
-        if len(ets3) == 0:
+        # R62 T-COV B05：tuple[T, ...] 变长形态按 T 迭代（helper 见 lower_io.py）。
+        ety = tuple_iter_elem_ty(ity)
+        if ety == "":
             unsup("for iterable type " + ity)
-        ety = ets3[0]
-        ei3: int = 1
-        while ei3 < len(ets3):
-            if ets3[ei3] != ety:
-                unsup("for iterable type " + ity)
-            ei3 += 1
     return ety
 
 
