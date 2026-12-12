@@ -790,7 +790,7 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             # R49：纯 Python 模块 from-import（成员绑定全局 + 初始化 IR）。
             if lg_emit_dc_import(m, f, n) == 1:
                 return
-            if pymod_fromimport(m, f, n) == 1:
+            if pymod_fromimport(m, f, n, env) == 1:
                 return
             mod0: str = n.head[11:len(n.head) - 1]
             if mod0 == "":

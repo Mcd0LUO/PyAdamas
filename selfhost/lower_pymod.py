@@ -376,6 +376,9 @@ def pymod_ftype(params: list[str], defs: list[str], ret: str) -> str:
             s += ", "
         if params[i] == "*":
             s += "*"
+        elif params[i][0:1] == "*":
+            # R66 B03：*args 形参（接口表项编码 "*<元素类型>"）→ "*<ty>"。
+            s += params[i]
         else:
             s += params[i]
             if i < len(defs):
@@ -420,17 +423,27 @@ def pymod_scan_fn(mod: str, n: Node, ret: str) -> None:
         i += 1
     kidx: int = 0
     started_kw: int = 0
+    has_va: int = 0
     i = 0
     while i < len(n.args_info):
         a: ArgRec = n.args_info[i]
         k: str = a.kind
-        if k == "vararg" or k == "kwarg":
+        if k == "kwarg":
             return
         pty: str = "unknown"
         if a.ann.kind != "":
             pty = pymod_ann_ty(a.ann, mod)
+        if k == "vararg":
+            # R66 B03（heapq.merge）：*args 建模为形参表项 "*<元素类型>"；
+            # 调用点把它打包成 list[<元素类型>]（stage0 bind_args 口径）。
+            params.append("*" + pty)
+            defs.append("")
+            pnames.append(a.name)
+            has_va = 1
+            i += 1
+            continue
         if k == "kwonly":
-            if started_kw == 0:
+            if started_kw == 0 and has_va == 0:
                 params.append("*")
                 defs.append("")
                 pnames.append("")
@@ -903,11 +916,16 @@ def pymod_call(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str,
     ret: str = PY_FN_RET[fi]
     fty: str = pymod_ftype(params, defs, ret)
     gi: int = gi_bind
-    if gi < 0:
-        # gi_bind < 0：普通 import 成员调用（extern 全局）；>= 0 是 from-import
-        # 函数绑定（调用点 load 绑定槽，值在 import 语句处初始化为 extern 函数）。
-        gi = pymod_extern_global(m, mod, member, fty)
-    callee: int = e_load_global(m, f, gi, fty)
+    callee: int = -1
+    if gi_bind <= -2:
+        # R66 B03：函数内 from-import 的绑定是**局部槽**（slot = -gi_bind - 2）。
+        callee = e_load_slot(m, f, -gi_bind - 2, fty)
+    else:
+        if gi < 0:
+            # gi_bind < 0：普通 import 成员调用（extern 全局）；>= 0 是 from-import
+            # 函数绑定（调用点 load 绑定槽，值在 import 语句处初始化为 extern 函数）。
+            gi = pymod_extern_global(m, mod, member, fty)
+        callee = e_load_global(m, f, gi, fty)
     args: list[Node] = maybe_grp(n, "args:")
     # 关键字实参（stage0 bind_args 同口径：IR 实参按**形参序**，但实参求值顺序
     # 是「先全部给定实参（位置序 + 关键字书写序），再按形参序补默认值」）。
@@ -923,7 +941,7 @@ def pymod_call(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str,
     # 位置形参个数（kwonly 前有 "*" 标记）。
     npos: int = 0
     while npos < len(params):
-        if params[npos] == "*":
+        if params[npos][0:1] == "*":
             break
         npos += 1
     vals: list[int] = []
@@ -939,9 +957,24 @@ def pymod_call(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str,
     # 与 stage0 bind_args 的「先求值、再按形参序转换」两遍序一致——此前逐参
     # 求值后立即 coerce 会让后续常量实参的 const 行序提前）。
     pos: int = 0
+    vlist: int = -1
+    vty: str = ""
+    if npos < len(params):
+        if params[npos][0:1] == "*":
+            vty = params[npos][1:]
     while pos < len(args):
         if pos >= npos:
-            unsup("import " + mod + " member " + member + " (位置实参过多)")
+            # R66 B03：*args 实参打包（stage0 bind_args 的 vararg_list；见 lower_pymodimp）。
+            if vty == "":
+                unsup("import " + mod + " member " + member + " (位置实参过多)")
+            exp_v: str = m.expect
+            m.expect = vty
+            aty_v: str = expr_type(m, env, args[pos])
+            av_v: int = gen_expr(m, f, env, args[pos])
+            m.expect = exp_v
+            vlist = pymod_va_arg(m, f, vlist, av_v, aty_v, vty)
+            pos += 1
+            continue
         pty0: str = params[pos]
         exp_p0: str = m.expect
         m.expect = pty0
@@ -990,6 +1023,13 @@ def pymod_call(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str,
         if pty == "*":
             i += 1
             continue
+        if pty[0:1] == "*":
+            # *args 形参：没收到实参也要传空容器（callee 形参槽必须有值）。
+            if vlist < 0:
+                vlist = pymod_va_empty(m, f, pty[1:])
+            argv.append(vlist)
+            i += 1
+            continue
         if hasv[i] == 0:
             if i < len(defs) and defs[i] != "":
                 if defs[i] == "x":
@@ -1011,7 +1051,11 @@ def pymod_call_bound(m: IrMod, f: IrFn, env: Env, n: Node, fr: int) -> int:
     nm: str = PY_FROM_N[fr]
     gi: int = gfind(m, nm)
     if gi < 0:
-        unsup("from-import " + nm + " (绑定全局缺失)")
+        # R66 B03：函数内 from-import 绑定在局部槽（-slot-2 编码交给 pymod_call）。
+        si: int = fn_slot_find(f, nm)
+        if si < 0:
+            unsup("from-import " + nm + " (绑定全局缺失)")
+        return pymod_call(m, f, env, n, PY_FROM_MOD[fr], PY_FROM_MEM[fr], -si - 2)
     return pymod_call(m, f, env, n, PY_FROM_MOD[fr], PY_FROM_MEM[fr], gi)
 
 
@@ -1154,47 +1198,3 @@ PY_FROM_MOD: list[str] = []
 PY_FROM_MEM: list[str] = []
 PY_FROM_KIND: list[int] = []
 PY_FROM_TY: list[str] = []
-def pymod_fromimport(m: IrMod, f: IrFn, n: Node) -> int:
-    # from <纯 Python 模块> import a, b：import.module + 绑定初始化 IR。
-    # 返回 0 = 不是纯 Python 模块（交回 R45 native 路径）。
-    mod0: str = n.head[11:len(n.head) - 1]
-    if pymod_is_module(mod0) == 0:
-        return 0
-    if pymod_ensure(m.srcpath, mod0) == 0:
-        unsup("from-import " + mod0 + " (模块源未找到/接口提取失败)")
-    labs: list[str] = n.labels
-    j: int = 0
-    while j < len(labs):
-        if labs[j] == "*":
-            unsup("from-import " + mod0 + " *")
-        j += 1
-    pymod_emit_import(m, f, mod0)
-    j = 0
-    while j < len(labs):
-        nm: str = labs[j]
-        r: int = pymod_from_row(nm)
-        if r < 0:
-            unsup("from-import " + mod0 + " member " + nm + " (模块成员表未建模)")
-        if f.label != "__pa_main":
-            # 函数内 from-import：stage0 是编译期别名，import 语句处无 IR。
-            j += 1
-            continue
-        gi: int = gfind(m, nm)
-        if gi < 0:
-            unsup("from-import " + mod0 + " member " + nm + " (绑定全局缺失)")
-        kind: int = PY_FROM_KIND[r]
-        mem: str = PY_FROM_MEM[r]
-        ty: str = PY_FROM_TY[r]
-        if kind == 1:
-            ge: int = pymod_extern_global(m, mod0, mem, ty)
-            v: int = e_load_global(m, f, ge, ty)
-            rc_inc(m, f, v)
-            old: int = e_load_global(m, f, gi, ty)
-            e_store_global_raw(m, f, gi, v)
-            rc_dec(m, f, old)
-        elif kind == 2:
-            ge2: int = pymod_extern_global(m, mod0, mem, ty)
-            v2: int = e_load_global(m, f, ge2, ty)
-            e_store_global_raw(m, f, gi, v2)
-        j += 1
-    return 1
