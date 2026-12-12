@@ -63,8 +63,10 @@ INSTR_PATCHES = [
         "    irpath: str = outpath + \".ir\"",
     ),
     (
-        "    s: Src = parse_ir_source(srcpath)",
-        "    s: Src = parse_ir_source(srcpath)\n"
+        # R59 T-SPEED：canonical 改走 pc_irfast 快加载/快扫；anchor 跟着实现行更新
+        # （irparse_us = 快加载 + 源文本快扫，与 R58 的 parse_ir+parse_ir_source 同语义）。
+        "    s: Src = irf_scan_src(read_text(srcpath)) if PC_IRFAST_ON == 1 else parse_ir_source(srcpath)",
+        "    s: Src = irf_scan_src(read_text(srcpath)) if PC_IRFAST_ON == 1 else parse_ir_source(srcpath)\n"
         "    t2c: float = time.perf_counter()",
     ),
     (

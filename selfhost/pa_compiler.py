@@ -1033,7 +1033,8 @@ def compile_canonical(srcpath: str, outpath: str, stats: bool) -> int:
     fi.write(irtxt)
     fi.close()
     t2: float = time.perf_counter()
-    m: Module = parse_ir(irpath)
+    # R59 T-SPEED：IR 文本快加载/源文本快扫在 pc_irfast.py（PC_IRFAST_ON=0 回退旧路径；.ir 仍照写）
+    m: Module = irf_load_module(irtxt) if PC_IRFAST_ON == 1 else parse_ir(irpath)
     # R39 G10：IR dump 不含 big 十进制池，由 lower 在进程内交出。
     m.bigs = lower_big_pool()
     # R46：IR dump 不含 imports 表，由 lower 的 pymod 管线在进程内交出
@@ -1046,7 +1047,7 @@ def compile_canonical(srcpath: str, outpath: str, stats: bool) -> int:
     # n_slots/resume/frame_kind、gcrel 的槽种类、resume 函数的 gen 帧 ABI 标志。
     m.gen_meta = lower_gen_meta()
     m.gen_flags = lower_gen_func_flags()
-    s: Src = parse_ir_source(srcpath)
+    s: Src = irf_scan_src(read_text(srcpath)) if PC_IRFAST_ON == 1 else parse_ir_source(srcpath)
     # R42：类布局以 lower 的 CLASSES 为准（与 IR 的 field 偏移同一口径）。
     # parse_ir_source 的类字段/类型是对源码文本的重扫近似：R41 引入隐式字段
     # （__init__ 内 `self.x: T = v`）后，它的 external 启发式会把只在类里出现的
