@@ -221,6 +221,11 @@ def with_emit_exit_call(m: IrMod, f: IrFn, mgr_slot: int, exit_slot: int,
         else:
             args.append(e_const_none(m, f))
         i += 1
+    if exceptional == 1:
+        # stage0 emit_exit_call：__exit__ 可以自行抛出并捕获异常。先提取参数，
+        # 再让原异常进入独立作用域（返回的 str 是新建堆串，直接释放）。
+        ev0: int = e_call_rt(m, f, "pa_exc_accept", IR_STR, [])
+        rc_dec(m, f, ev0)
     argv: list[int] = []
     argv.append(e_load_slot(m, f, mgr_slot, f.slot_ty[mgr_slot]))
     i = 0
@@ -315,8 +320,17 @@ def gen_with_item(m: IrMod, f: IrFn, env: Env, n: Node, idx: int,
     fn_switch(f, land)
     e_call_rt_void(m, f, "pa_handler_leave", [e_load_slot(m, f, hs, IR_INT)])
     if kind == "file":
-        with_emit_file_close(m, f, ms)
-        e_call_rt_void(m, f, "pa_exc_reraise", [])
+        # stage0 的 landing pad 对 FileClose 同样发 const.bool(false) + branch
+        #（抑制分支是死代码但指令照发），rethrow 走新的裸重抛 pa_reraise。
+        keepf: int = with_emit_file_close(m, f, ms)
+        suppress_f: int = fn_new_block(f, "with.suppress")
+        rethrow_f: int = fn_new_block(f, "with.rethrow")
+        e_branch(m, f, keepf, suppress_f, rethrow_f)
+        fn_switch(f, suppress_f)
+        e_call_rt_void(m, f, "pa_exc_done", [])
+        e_jump(m, f, endb)
+        fn_switch(f, rethrow_f)
+        e_call_rt_void(m, f, "pa_reraise", [])
         end_unreachable(f)
     else:
         keep: int = with_emit_exit_call(m, f, ms, int(info[3]), info[4], int(info[5]), 1)
@@ -324,9 +338,9 @@ def gen_with_item(m: IrMod, f: IrFn, env: Env, n: Node, idx: int,
         rethrow: int = fn_new_block(f, "with.rethrow")
         e_branch(m, f, keep, suppress, rethrow)
         fn_switch(f, suppress)
-        e_call_rt_void(m, f, "pa_exc_clear", [])
+        e_call_rt_void(m, f, "pa_exc_done", [])
         e_jump(m, f, endb)
         fn_switch(f, rethrow)
-        e_call_rt_void(m, f, "pa_exc_reraise", [])
+        e_call_rt_void(m, f, "pa_reraise", [])
         end_unreachable(f)
     fn_switch(f, endb)

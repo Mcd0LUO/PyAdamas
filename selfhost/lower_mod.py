@@ -238,6 +238,20 @@ def gen_try_legacy(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             e_jump(m, f, end)
     fn_switch(f, end)
 
+def gen_exceptional_finally(m: IrMod, f: IrFn, env: Env,
+                            fin: list[Node]) -> None:
+    # stage0 lower_exceptional_finally：清理代码能再进入 try/except，不能把
+    # 待重抛异常留在共享 pending 槽。临时建立和 except 相同的活动异常；正常
+    # 落下就裸重抛（pa_reraise），finalbody 提前退出则靠 ExcDone 清理项收尾。
+    ev: int = e_call_rt(m, f, "pa_exc_accept", IR_STR, [])
+    rc_dec(m, f, ev)
+    clean_push(f, "done", -1, [])
+    gen_stmts(m, f, env, fin)
+    clean_pop(f)
+    if not fn_term(f):
+        e_call_rt_void(m, f, "pa_reraise", [])
+        end_unreachable(f)
+
 def gen_try_zc(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     # R51：零开销 try 也置 has_handlers（stage0 src/lower/lower.cpp 的
     # 「与老路径的 has_handlers 语义保持一致」：函数里不再有 HandlerPush，
@@ -331,8 +345,8 @@ def gen_try_zc(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         hi += 1
     if bare == 0:
         if has_fin == 1:
-            gen_stmts(m, f, env, fin)
-        if not fn_term(f):
+            gen_exceptional_finally(m, f, env, fin)
+        else:
             e_call_rt_void(m, f, "pa_eh_rethrow", [])
             end_unreachable(f)
     # handler 体。
