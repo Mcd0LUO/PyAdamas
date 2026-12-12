@@ -649,3 +649,24 @@ def gen_star_list_lit(m: IrMod, f: IrFn, env: Env, n: Node, ty: str) -> int:
         e_call_rt_void(m, f, "pa_list_append", [acc, v, kb])
         i += 1
     return acc
+
+
+def desugar_call_ok(n: Node) -> int:
+    # R66：desugar 合成的 Call 只有生成器表达式（__pyadamas$gen_N）可以进 lower；
+    # 装饰器应用（`f = deco(f)`）面未建模（闭包/函数值 ABI 不完整，实测错误 asm），
+    # 维持 R64 前的 fail-closed 口径，绝不静默产出错误代码。
+    ks: list[Node] = maybe_grp(n, "func:")
+    if len(ks) != 1:
+        return 0
+    f: Node = ks[0]
+    if f.kind != "LEAF" or f.head[0:5] != "Name(":
+        return 0
+        # 生成器表达式合成函数 + desugar 内建的 list/set/dict/range 合成调用：
+        # 后者只在生成器表达式/含 lambda 推导式脱糖里出现（gen 面未建模，会在
+        # 生成器降级处 fail-closed），不构成静默错误代码风险。
+    if f.head[0:21] == "Name(__pyadamas$gen_":
+        return 1
+    if (f.head == "Name(range)" or f.head == "Name(list)" or
+            f.head == "Name(set)" or f.head == "Name(dict)"):
+        return 1
+    return 0

@@ -476,8 +476,8 @@ def slice_bound(m: IrMod, f: IrFn, env: Env, sl: Node, lab: str) -> int:
     return coerce(m, f, v, expr_type(m, env, ns[0]), IR_INT)
 def expr_type(m: IrMod, env: Env, n: Node) -> str:
     k: str = n.kind
-    if k == "LABELED" and n.head == "Call":
-        k = "CALL"  # R66 B10：desugar 合成调用（genexp/装饰器应用）与 parser 的 CALL 同形
+    if k == "LABELED" and n.head == "Call" and desugar_call_ok(n) == 1:
+        k = "CALL"  # R66 B10：仅生成器表达式合成调用与 parser 的 CALL 同形
     if k == "LEAF":
         h: str = n.head
         if h[0:5] == "Name(":

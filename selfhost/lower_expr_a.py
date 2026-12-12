@@ -43,7 +43,9 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         m.cur_line = m.expr_line
     k: str = n.kind
     if k == "LABELED" and n.head == "Call":
-        k = "CALL"  # R66 B10：desugar 合成调用（genexp/装饰器应用）降级同 CALL
+        if desugar_call_ok(n) == 0:
+            unsup("decorator application (desugar-synthesized call)")
+        k = "CALL"  # R66 B10：仅生成器表达式合成调用降级同 CALL
     if k == "LC" or k == "SCGE" or k == "DCMP":
         return gen_comp(m, f, env, n)
     if k == "LEAF":
