@@ -294,21 +294,6 @@ void Lowerer::lower_try_core(Try& t) {
     switch_to(end);
 }
 
-// 清理代码能再进入 try/except，不能把待重抛异常留在共享 pending 槽。
-// 临时建立和 except 相同的活动异常；正常落下就裸重抛，提前退出则 ExcDone。
-void Lowerer::lower_exceptional_finally(Try& t) {
-    rc_dec(call_runtime(RtFn::ExcAccept, t_str(), {}));
-    FuncCtx::Cleanup done;
-    done.kind = FuncCtx::Cleanup::Kind::ExcDone;
-    st_->cleanups.push_back(done);
-    stmts(t.finalbody);
-    st_->cleanups.pop_back();
-    if (!terminated()) {
-        call_void(RtFn::Reraise, {});
-        end_unreachable();
-    }
-}
-
 void Lowerer::lower_finally(Try& t) {
     int hs = push_handler();
     VReg sj = setjmp_handler(hs);
@@ -349,7 +334,20 @@ void Lowerer::lower_finally(Try& t) {
 
         switch_to(land);
         call_void(RtFn::HandlerLeave, {load_slot(hs, t_int())});
-        lower_exceptional_finally(t);
+        // 清理代码能再进入 try/except，不能把待重抛异常留在共享 pending 槽。
+        // 临时建立和 except 相同的活动异常（返回值直接释放）；正常落下就裸
+        // 重抛，提前退出则靠 ExcDone 清理项收尾。结构预算：本段与
+        // lower_try_zero_cost 的同一段内联并列（不再单列一个成员函数）。
+        rc_dec(call_runtime(RtFn::ExcAccept, t_str(), {}));
+        FuncCtx::Cleanup done;
+        done.kind = FuncCtx::Cleanup::Kind::ExcDone;
+        st_->cleanups.push_back(done);
+        stmts(t.finalbody);
+        st_->cleanups.pop_back();
+        if (!terminated()) {
+            call_void(RtFn::Reraise, {});
+            end_unreachable();
+        }
         switch_to(end);
         return;
     }
@@ -714,7 +712,17 @@ void Lowerer::lower_try_zero_cost(Try& t) {
         // with 用 setjmp 的 HandlerPush 保护 __exit__，与 _Unwind 混用不可靠）。
         // 所以这里没有 with 清理项要跑。
         if (has_fin) {
-            lower_exceptional_finally(t);
+            // 与 lower_finally 的异常 finally 段同口径（内联并列，见该处注释）。
+            rc_dec(call_runtime(RtFn::ExcAccept, t_str(), {}));
+            FuncCtx::Cleanup done;
+            done.kind = FuncCtx::Cleanup::Kind::ExcDone;
+            st_->cleanups.push_back(done);
+            stmts(t.finalbody);
+            st_->cleanups.pop_back();
+            if (!terminated()) {
+                call_void(RtFn::Reraise, {});
+                end_unreachable();
+            }
         } else {
             call_void(RtFn::EhRethrow, {});
             end_unreachable();

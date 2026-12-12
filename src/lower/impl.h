@@ -282,7 +282,6 @@ void emit_rethrow_from_slots(int ts, int msgs);
     VReg setjmp_handler(int slot);
     VReg emit_exit_call(const FuncCtx::Cleanup& c, bool exceptional);
     void lower_try_core(Try& t);
-    void lower_exceptional_finally(Try& t);
     void lower_finally(Try& t);
     VReg lower_exc_match(Expr& type);
     // except / raise 名字位置的异常类解析：内置异常名或本模块/导入的自定义
