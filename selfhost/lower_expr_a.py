@@ -42,6 +42,10 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     elif m.expr_line > 0:
         m.cur_line = m.expr_line
     k: str = n.kind
+    if k == "LABELED" and n.head == "Call":
+        k = "CALL"  # R66 B10：desugar 合成调用（genexp/装饰器应用）降级同 CALL
+    if k == "LC" or k == "SCGE" or k == "DCMP":
+        return gen_comp(m, f, env, n)
     if k == "LEAF":
         h: str = n.head
         if h[0:5] == "Name(":
@@ -59,6 +63,9 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 if is_heap(m.cb_tys[cbi2]) == 1:
                     rc_inc(m, f, vcb)
                 return vcb
+            csv: int = comp_slot_find(nm)
+            if csv >= 0:
+                return e_load_slot(m, f, csv, f.slot_ty[csv])
             # R56 T-COV-2：嵌套 def 的函数体内对自身名字的引用 = func.addr
             # （stage0 lower_expr 的 st_->self_def 分支；不走局部槽/全局）。
             if nm == f.self_name:

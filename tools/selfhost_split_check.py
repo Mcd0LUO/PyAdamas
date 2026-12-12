@@ -59,8 +59,10 @@ GROUPS = [
       "lower_op.py", "lower_op_eq.py", "lower_print.py", "lower_op_method.py", "lower_call.py", "lower_call_a.py", "lower_call2.py",
       "lower_fill.py", "lower_stmt.py", "lower_stmt_a.py", "lower_stmt_z.py", "lower_raise.py", "lower_assert.py", "lower_stmt2.py", "lower_infer.py",
       "lower_infer2.py", "lower_for_cls.py", "lower_with.py", "lower_mod.py", "lower_mod_a.py", "lower_mod2.py", "lower_async.py",
-      "lower_async2.py", "lower_gen.py", "lower_gen2.py", "lower_closure.py", "lower_builtin2.py", "lower_builtin3.py", "lower_set.py",
-      "lower_borrow.py", "lower_io.py", "lower_fixed.py", "lower_subprocess.py"]),
+     "lower_async2.py", "lower_gen.py", "lower_gen2.py", "lower_closure.py", "lower_builtin2.py", "lower_builtin3.py", "lower_set.py",
+     "lower_borrow.py", "lower_io.py", "lower_fixed.py", "lower_subprocess.py",
+     # R66 B10：推导式表达式级降级（新增尾段）。
+     "lower_comp.py"]),
     ("pa_compiler", "72e5bb81", "pa_compiler.py", None,
      ["pc_base.py", "pc_irfast.py", "pc_native.py", "pa_compiler.py", "pc_tail.py"]),
 ]
@@ -307,9 +309,15 @@ POST_SPLIT_EDITS = {
                "R64 qdebt-rc: 402 早退出口 RC 记账（slot_owned 快照 + 出口补 load+dec_unknown）+ str_concat SSO set.add retain 口径 + 495 槽写点 store_slot unknown 状态机",
                "R64 runtime 补丁: deque 缺省 maxlen 0 -> INT64_MIN（stage0 import_stdlib_coll 同口径；显式 0=零容量）",
                "R65 p0exc: 异常降级对拍新运行期模型（with 异常路径 pa_exc_accept/pa_exc_done/pa_reraise；"
-               "零开销 try 的 finally 走 gen_exceptional_finally 复刻：ExcAccept + rc_dec + "
-               "ExcDone 清理项 + 裸重抛）",
-               "fbf9813d3bbb4769"),
+              "零开销 try 的 finally 走 gen_exceptional_finally 复刻：ExcAccept + rc_dec + "
+              "ExcDone 清理项 + 裸重抛）",
+               "fbf9813d3bbb4769",
+               "R66 B10: 新增 lower_comp.py 段（推导式 LC/SetComp/DictComp 表达式级降级："
+               "stage0 lower/comp.cpp 同步最小分支复刻 —— list/tuple/str/dict/set/range/unknown"
+               "迭代源、多层 for + if、comp_slots 作用域、rc 水位/len 重读补丁；lower_expr/"
+               "lower_expr_a 名字读点与 LC/SCGE/DCMP 分派接入；desugar 合成的 LABELED Call 与 "
+               "parser CALL 同形）",
+               "15b2c16953ceacd7"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module

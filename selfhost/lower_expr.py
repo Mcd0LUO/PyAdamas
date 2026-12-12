@@ -476,6 +476,8 @@ def slice_bound(m: IrMod, f: IrFn, env: Env, sl: Node, lab: str) -> int:
     return coerce(m, f, v, expr_type(m, env, ns[0]), IR_INT)
 def expr_type(m: IrMod, env: Env, n: Node) -> str:
     k: str = n.kind
+    if k == "LABELED" and n.head == "Call":
+        k = "CALL"  # R66 B10：desugar 合成调用（genexp/装饰器应用）与 parser 的 CALL 同形
     if k == "LEAF":
         h: str = n.head
         if h[0:5] == "Name(":
@@ -487,6 +489,9 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             cbi: int = cb_val_find(m, nm)
             if cbi >= 0:
                 return m.cb_tys[cbi]
+            cst: str = comp_slot_ty_find(nm)
+            if cst != "":
+                return cst
             vi: int = env.find(nm)
             if vi >= 0:
                 return env.tys[vi]
@@ -1162,6 +1167,8 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                           expr_type(m, env, grp(n, "orelse:")[0]))
     if k == "LABELED" and n.head == "Dict":
         return dict_literal_ty(m, env, n)
+    if k == "LC" or k == "SCGE" or k == "DCMP":
+        return comp_expr_ty(m, env, n)
     unsup("expression kind " + k)
     return ""
 
