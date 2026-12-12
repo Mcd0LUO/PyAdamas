@@ -1007,7 +1007,9 @@ def gen_call_rt(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
             nreg: int = nlocs[ni][1]
             ns: str = src_mop(f, st, ins.uses[ni])
             if nfp == 1:
-                move_fp(st, "%xmm" + str(nreg), ns)
+                # stage0 emit_arg 对浮点实参一律 kMovsd（reg→reg 也是 movsd，
+                # 不是 move_fp 的 movapd）——backend/call_rt_helpers.cpp emit_arg。
+                emit2(st, "movsd", ns, "%xmm" + str(nreg))
             elif ns != ARG_REGS[nreg]:
                 emit2(st, "movq", ns, ARG_REGS[nreg])
             ni += 1

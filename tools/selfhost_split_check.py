@@ -434,8 +434,11 @@ POST_SPLIT_EDITS = {
              "R63 B02: Optional[T] 槽/字段堆位按内层 T（asm_analysis.ty_class、"
              "asm_func.field_heap_of 剥 Optional）+ typing 注解别名类型文本按堆值口径",
              "R64 M4: ord(s[i]) 融合（asm_o2_idx.o2_ord_fuse = stage0 "
-             "inline_containers.cpp try_fuse_ord_index；-O2 门控，-O0 零调用）",
-             "8790ad00bcd585d5"),
+             "inline_containers.cpp try_fuse_ord_index；-O2 门控，-O0 零调用）；"
+             "native rt 浮点实参编组按 stage0 emit_arg 用 movsd（非 movapd）；"
+             "can_fuse 的 gc_scan_slot_ 跨函数残留语义（生成器分支不重置，"
+             "asm_analysis 复刻 = 生成器沿用上一个非生成器函数的 owned+scan 槽集）",
+             "d0aa5bbc47306d3b"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环
