@@ -84,7 +84,9 @@ POST_SPLIT_EDITS = {
                      "（快加载路径绕过 asm.parse_ir 会让 lang_gaps 的 ptag 发射静默失效）",
                      "R61 M2: compile_canonical 在 lower 前按 OPT_CFG[3] 设置 lowering 档位"
                      "（--opt=pipe/--opt-level=N 隐含 -O2 lowering；--lower-opt=N 调试口）",
-                     "d9a2a44fb09d524a"),
+                     "R61 M2 envslot: --opt=* 把 lower 的每函数闭包形态（env_slot/cells 非空）"
+                     "经 ir_set_opt_meta 第四/五参交给 IR 框架（ir_optmeta.closure_flag）",
+                     "3c1f88a2e956b22c"),
     # R45 gateway：lower 组新增 lower_native.py 段（native 模块成员表 + import/
     # from-import 降级），并接入 lower_mod/lower_expr/lower_call。
     # R46 pymod：lower 组新增 lower_pymod.py 段（纯 Python stdlib 源模块编译管线：
@@ -196,7 +198,11 @@ POST_SPLIT_EDITS = {
                "R61 M2: lowering -O 档位（LOWER_CFG + 三处 unchecked 标记/for 元素装载"
                "body_load_first、min/max int 列表 AVX2 归约、str_iadd 后置精化；"
                "对应 stage0 lower opt_level>=1/2 分支）",
-               "49a6b9ac33eda3b7"),
+               "R61 M2 envslot: lower_base 新增 ENV_SLOT_POOL/CELL_FLAG_POOL（ClosureMeta "
+               "env/cells 口径），lower_mod2 每函数回填，经 ir_set_opt_meta 第四/五参交给 "
+               "IR 框架（inline can_inline / rewrite_direct_calls 判据）",
+               "R61 M2 文本口径: float_ir_text 负零（-0.0 -> \"-0\"，与 opt_float_text 同步）",
+               "7e43ead80b35495b"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module

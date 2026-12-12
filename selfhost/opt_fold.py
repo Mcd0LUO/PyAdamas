@@ -120,6 +120,10 @@ def opt_float_text(v: float) -> str:
         neg = 1
         x = 0.0 - v
     if x == 0.0:
+        # R61：负零（-0.0 < 0.0 为 False）—— std::format("{}", -0.0) = "-0"。
+        s0: str = str(v)
+        if len(s0) > 0 and s0[0] == "-":
+            return "-0"
         return "0"
     s: str = str(x)
     epos: int = s.find("e")
@@ -352,7 +356,9 @@ def opt_fold_inst(ins: IRInst, isc: list[int], cv: list[int], isf: list[int],
         if t == "float":
             if op != "un.neg":
                 return 0
-            vf = 0.0 - opt_val_f(cv, cf, isf, a)
+            # R61：必须用一元负号（C++ set_const_float(in, -x)）而不是 0.0-x ——
+            # 后者对 +0.0 得 +0.0，丢负零（-0.0 的 const.float 文本是 "-0"）。
+            vf = -opt_val_f(cv, cf, isf, a)
             ir_inst_set(ins, dst, 0, "const.float", opt_float_text(vf))
             isc[dst] = 0
             isf[dst] = 1

@@ -857,6 +857,31 @@ def lower_str_bytes() -> list[int]:
         i += 1
     return out
 
+
+# R61 M2：每函数闭包形态（IR dump 不含；C++ IRFunction::env_slot / ClosureMeta.cells 口径）。
+# inline 的 can_inline = simple_closure（env/cells 均空）&& !has_handlers && ...
+# （src/lower/lower.cpp:711-716）；rewrite_direct_calls 另需 callee.env_slot < 0
+# （src/opt/inline.cpp:755）。env 槽只表现为一个 unknown 槽、cell 槽与普通 list 槽同形 ——
+# 文本层不可见，与 VREG_POOL 同机制进程内交接（ir_set_opt_meta 第四/五参）。
+ENV_SLOT_POOL: list[int] = []
+CELL_FLAG_POOL: list[int] = []
+
+def lower_env_slots() -> list[int]:
+    out: list[int] = []
+    i: int = 0
+    while i < len(ENV_SLOT_POOL):
+        out.append(ENV_SLOT_POOL[i])
+        i += 1
+    return out
+
+def lower_cell_flags() -> list[int]:
+    out: list[int] = []
+    i: int = 0
+    while i < len(CELL_FLAG_POOL):
+        out.append(CELL_FLAG_POOL[i])
+        i += 1
+    return out
+
 def is_heap(ty: str) -> bool:
     # R57 R-COV：可选异常（e.__cause__ 的 "Exception | None"）按内层类型判堆。
     p0: int = ty.find(" | None")
@@ -974,6 +999,10 @@ def float_ir_text(v: float) -> str:
         neg = 1
         x = 0.0 - v
     if x == 0.0:
+        # R61：负零（-0.0 < 0.0 为 False）—— std::format("{}", -0.0) = "-0"。
+        s0: str = str(v)
+        if len(s0) > 0 and s0[0] == "-":
+            return "-0"
         return "0"
     s: str = str(x)
     epos: int = s.find("e")

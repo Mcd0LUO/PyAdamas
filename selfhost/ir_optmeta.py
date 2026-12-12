@@ -28,20 +28,30 @@ BS: str = chr(92)
 #   3) R57c rc_immortal_elide 的字符串池 is_bytes 标志（canonical IR dump 不打印，
 #      但 C++ char_tab_const 要求 !is_bytes：单字节 ASCII bytes 字面量与 str 字面量
 #      文本相同，判据必须用 lower 的真实标志）。
+#   4) R61：fn.env_slot（有捕获的嵌套函数 >= 0）与 ClosureMeta.cells 是否非空 ——
+#      C++ can_inline = simple_closure && !has_handlers && ...（src/lower/lower.cpp:711），
+#      其中 simple_closure = env.empty() && cells.empty()；rewrite_direct_calls 另需
+#      callee.env_slot < 0（src/opt/inline.cpp:755）。env 槽只表现为一个 unknown 槽、
+#      cell 槽与普通 list 槽同形 —— IR 文本完全不可见，只能由 lower 交接。
 #
-# 交接路径：lower_mod2 写 VREG_POOL / R50 HANDLER_POOL / R57c STRBYTES_POOL ->
+# 交接路径：lower_mod2 写 VREG_POOL / R50 HANDLER_POOL / R57c STRBYTES_POOL /
+# R61 ENV_SLOT_POOL+CELL_FLAG_POOL ->
 # pa_compiler 在 --opt=* 前调 ir_set_opt_meta(lower_vreg_sizes(), lower_handler_flags(),
-# lower_str_bytes()) -> ir_parse_text 末尾
-# 调 ir_apply_opt_meta 按函数下标填 IRFunc.vreg_size / handler_flag。
+# lower_str_bytes(), lower_env_slots(), lower_cell_flags()) -> ir_parse_text 末尾
+# 调 ir_apply_opt_meta 按函数下标填 IRFunc.vreg_size / handler_flag / closure_flag。
 # 不在拼接编译器里的 plain Python 参考实现（tools/selfhost_*_check.py exec 本模块）
 # 不调用 setter，池为空 -> apply 为空操作 -> 退回文本口径。
 IR_OPT_META_READY: int = 1
 IR_VREG_SIZES: list[int] = []
 IR_HANDLER_FLAGS: list[int] = []
 IR_STR_BYTES: list[int] = []
+# R61：每函数闭包形态（C++ fn.env_slot 原值 / cells 非空 0|1）。
+IR_ENV_SLOTS: list[int] = []
+IR_CELL_FLAGS: list[int] = []
 
 
-def ir_set_opt_meta(sizes: list[int], flags: list[int], str_bytes: list[int]) -> None:
+def ir_set_opt_meta(sizes: list[int], flags: list[int], str_bytes: list[int],
+                    env_slots: list[int], cell_flags: list[int]) -> None:
     while len(IR_VREG_SIZES) > 0:
         IR_VREG_SIZES.pop()
     while len(IR_HANDLER_FLAGS) > 0:
@@ -59,6 +69,18 @@ def ir_set_opt_meta(sizes: list[int], flags: list[int], str_bytes: list[int]) ->
     i = 0
     while i < len(str_bytes):
         IR_STR_BYTES.append(str_bytes[i])
+        i += 1
+    while len(IR_ENV_SLOTS) > 0:
+        IR_ENV_SLOTS.pop()
+    while len(IR_CELL_FLAGS) > 0:
+        IR_CELL_FLAGS.pop()
+    i = 0
+    while i < len(env_slots):
+        IR_ENV_SLOTS.append(env_slots[i])
+        i += 1
+    i = 0
+    while i < len(cell_flags):
+        IR_CELL_FLAGS.append(cell_flags[i])
         i += 1
 
 
@@ -122,7 +144,8 @@ def ir_func_is_generator(f: IRFunc) -> int:
 
 # ir_parse_text 末尾调用：按函数下标装 meta（IRModule/IRFunc 由 ir_model.py 定义）。
 def ir_apply_opt_meta(m: IRModule) -> None:
-    if len(IR_VREG_SIZES) == 0 and len(IR_HANDLER_FLAGS) == 0:
+    if (len(IR_VREG_SIZES) == 0 and len(IR_HANDLER_FLAGS) == 0 and
+            len(IR_ENV_SLOTS) == 0 and len(IR_CELL_FLAGS) == 0):
         return
     fi: int = 0
     while fi < len(m.funcs):
@@ -130,4 +153,12 @@ def ir_apply_opt_meta(m: IRModule) -> None:
             m.funcs[fi].vreg_size = IR_VREG_SIZES[fi]
         if fi < len(IR_HANDLER_FLAGS):
             m.funcs[fi].handler_flag = IR_HANDLER_FLAGS[fi]
+        # R61：closure_flag = env_slot>=0 + 2*cells非空（-1 = 未交接，退文本口径）。
+        if fi < len(IR_ENV_SLOTS) and fi < len(IR_CELL_FLAGS):
+            cf: int = 0
+            if IR_ENV_SLOTS[fi] >= 0:
+                cf += 1
+            if IR_CELL_FLAGS[fi] == 1:
+                cf += 2
+            m.funcs[fi].closure_flag = cf
         fi += 1

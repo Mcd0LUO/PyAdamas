@@ -57,7 +57,7 @@ PIPE_CPP: list[str] = [
 # R57c T-OPT：rotate_loops_function #1（旧形状，BCE/ILV 之前）与 #2（通用形状，
 # BCE/ILV 之后、PYADAMAS_LOOP_ROTATE 默认开）两槽接通。
 # R58：self_unroll（槽 #5）移植（opt_selfun.py；受控链 oracle ns=fold->inline->self_unroll 450/455，
-# 5 例为 inline env_slot 文本不可见既有差）。
+# 5 例为 inline env_slot 文本不可见既有差，R61 lower->IR 闭包形态交接后该族已消除）。
 # R59：unroll/gpromote/dict/vbounds/lptr/and/arghoist 全接通（槽位见 PIPE_CPP）。
 # R60 P0：thread_jump_blocks（槽 #23）移植（opt_jump.py）；loop_opt 门控口径按
 #         src/main.cpp:493 的 -O2 默认 loop_opt=3 修正（&1/&2 默认开、&4 默认关，见 §门控）。

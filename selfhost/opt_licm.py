@@ -17,8 +17,8 @@
 #      - 外面前驱改跳新前置块 p；p 里放 hoisted 指令 + jump h；p 追加到块表尾部；
 #      - 更新支配集（C++ extend_dom_for_preheader 的等价实现：直接重算）与循环体
 #        （p ∈ loop i ⇔ i != h 且 h ∈ loop i）；
-#   3) has_handlers / is_generator 函数跳过（pa canonical IR 以 eh.* 指令判 handler；
-#      generator 的 gen.* op 不在 IR_ALL_OPS，parse 已 fail-closed）。
+#   3) has_handlers / is_generator 函数跳过（has_handlers 以 eh.* 指令判；is_generator
+#      R61 起用 gen.* op 文本口径 —— R60 ir-ops 把 gen.* 纳入 IR_ALL_OPS 后可解析）。
 #
 # 外提点语义：p 只在真正进入循环时执行一次，所以即使循环零次执行也不会提前执行
 # hoisted 指令（异常/副作用面不变）；hoistable 判据本身也排除所有可能抛异常的指令。
@@ -98,6 +98,23 @@ def licm_heap_ty(t: str) -> int:
 def licm_terminator(op: str) -> int:
     if op == "jump" or op == "branch" or op == "return":
         return 1
+    return 0
+
+
+# R61：C++ fn.is_generator（resume 函数）的文本口径 = 含 gen.* op；gen.new/gen.set 是
+# 创建包装（C++ gen_suspend.cpp 不置 is_generator），不算。与 ir_optmeta.ir_func_is_generator
+# 同口径；plain Python harness 只 exec ir/opt 组，故本段保留自包含拷贝。
+def licm_is_generator(f: IRFunc) -> int:
+    bi: int = 0
+    while bi < len(f.blocks):
+        insts: list[IRInst] = f.blocks[bi].insts
+        ii: int = 0
+        while ii < len(insts):
+            op: str = insts[ii].op
+            if len(op) > 4 and op[0:4] == "gen." and op != "gen.new" and op != "gen.set":
+                return 1
+            ii += 1
+        bi += 1
     return 0
 
 
@@ -608,6 +625,9 @@ def licm_hoist_loop(f: IRFunc, h: int, body: list[int], dom: list[list[int]],
 
 # 单函数 LICM（C++ licm_function 逐条对应）。返回 [changed, hoisted, preheaders, loops]。
 def licm_function(f: IRFunc, n_globals: int) -> list[int]:
+    # R61：C++ licm_function 对生成器函数整函数跳过（fn.is_generator）。
+    if licm_is_generator(f) == 1:
+        return [0, 0, 0, 0]
     # has_handlers：canonical IR 里出现 eh.* 即含保护区（C++ 直接跳过整函数）。
     b: int = 0
     while b < len(f.blocks):
@@ -733,4 +753,3 @@ def ir_lists_eq(a: list[int], b: list[int]) -> int:
             return 0
         i += 1
     return 1
-

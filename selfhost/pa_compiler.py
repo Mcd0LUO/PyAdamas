@@ -1027,7 +1027,8 @@ def compile_canonical(srcpath: str, outpath: str, stats: bool) -> int:
         # R57 T-OPT：把 lower 的每函数真实 vreg 尺寸（含幽灵 vreg）与 has_handlers
         # 交给 IR 框架（ir_optmeta.py）：新 vreg 编号从 C++ fn.vreg_ty.size() 起；
         # pass 的 handler 门禁与 C++ 逐函数一致（for 迭代老 setjmp 路径不置位）。
-        ir_set_opt_meta(lower_vreg_sizes(), lower_handler_flags(), lower_str_bytes())
+        # R61：env_slot/cells（闭包形态，can_inline/rewrite_direct_calls 判据）同机制交接。
+        ir_set_opt_meta(lower_vreg_sizes(), lower_handler_flags(), lower_str_bytes(), lower_env_slots(), lower_cell_flags())
         irtxt = opt_apply(irtxt, OPT_CFG[0])
     irpath: str = outpath + ".ir"
     fi = open(irpath, "w")
