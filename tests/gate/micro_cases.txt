@@ -1,0 +1,6 @@
+# micro 闸门 canonical 用例（tests/selfhost/asm_cases，每行一个；目标 <5s）。
+while_sum.py
+for_enumerate.py
+cov_eq_container.py
+class_inherit_ctor_chain.py
+async_noop_return.py

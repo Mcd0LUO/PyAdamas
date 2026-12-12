@@ -107,10 +107,22 @@ if [ "$MODE" = "canonical" ] || [ "$MODE" = "corpus" ]; then
   # R43：拼接顺序的唯一来源 = tools/selfhost_manifest.py（显式文件列表，禁止 glob）。
   echo "[build] pa compiler canonical = selfhost_manifest --emit compiler（parser+asm+lower+pc）"
   python3 "$ROOT/tools/selfhost_manifest.py" --emit compiler > "$TMP/pa_compiler_src.py" || exit 2
-  if ! "$PYADAMAS" build -O1 -o "$TMP/pa_compiler" "$TMP/pa_compiler_src.py" 2> "$TMP/build.err"; then
-    echo "selfhost_asm_diff: canonical pa_compiler build failed" >&2
-    head -10 "$TMP/build.err" >&2
-    exit 1
+  # R60：pa_compiler 构建缓存（源码/pyadamas 指纹命中直接复用；冷构 12-15s 是
+  # 每次 canonical/micro 闸门的主要固定开销）。
+  PC_CACHE=${SELFHOST_PA_CACHE_DIR:-$ROOT/build/selfhost/pa-cache}
+  mkdir -p "$PC_CACHE" 2>/dev/null || true
+  PC_KEY=$( (cat "$TMP/pa_compiler_src.py"; ls -l "$PYADAMAS" 2>/dev/null | awk '{print $5}') | sha256sum | cut -d' ' -f1)
+  PC_CACHED="$PC_CACHE/pa_compiler_$PC_KEY"
+  if [ -x "$PC_CACHED" ]; then
+    cp "$PC_CACHED" "$TMP/pa_compiler"
+    echo "[build] pa compiler: cache hit ($PC_KEY)"
+  else
+    if ! "$PYADAMAS" build -O1 -o "$TMP/pa_compiler" "$TMP/pa_compiler_src.py" 2> "$TMP/build.err"; then
+      echo "selfhost_asm_diff: canonical pa_compiler build failed" >&2
+      head -10 "$TMP/build.err" >&2
+      exit 1
+    fi
+    cp "$TMP/pa_compiler" "$PC_CACHED" 2>/dev/null || true
   fi
 else
   echo "[build] pa asm emitter = selfhost_manifest --emit asm_ir（asm 8 段显式顺序）"
@@ -195,19 +207,23 @@ for f in "$CASE_DIR"/*.py; do
     fail=$((fail + 1)); failed_cases="$failed_cases $name"; continue
   fi
   # 独立语法校验：发射的 asm 必须能被 GNU as 汇编
-  if command -v as > /dev/null 2>&1; then
+  if [ "${SELFHOST_ASM_QL:-0}" = "1" ]; then
+    :
+  elif command -v as > /dev/null 2>&1; then
     if ! as --64 -o "$TMP/case.o" "$TMP/case.mine" 2> "$TMP/as.err"; then
       echo "  FAIL $name (gnu as rejects emitted asm: $(head -1 "$TMP/as.err"))"
       fail=$((fail + 1)); failed_cases="$failed_cases $name"; continue
     fi
   fi
   # 确定性：同一输入发射两次必须逐字节相同
-  if [ "$MODE" = "canonical" ]; then
+  if [ "${SELFHOST_ASM_QL:-0}" = "1" ]; then
+    :
+  elif [ "$MODE" = "canonical" ]; then
     "$TMP/pa_compiler" "$src" "$TMP/case.mine2" --mode=canonical 2>/dev/null
   else
     "$TMP/pa_asm" "$TMP/case.ir" "$src" > "$TMP/case.mine2" 2>/dev/null
   fi
-  if ! cmp -s "$TMP/case.mine" "$TMP/case.mine2"; then
+  if [ "${SELFHOST_ASM_QL:-0}" != "1" ] && ! cmp -s "$TMP/case.mine" "$TMP/case.mine2"; then
     echo "  FAIL $name (emitter not deterministic)"
     fail=$((fail + 1)); failed_cases="$failed_cases $name"; continue
   fi
@@ -215,7 +231,10 @@ for f in "$CASE_DIR"/*.py; do
   total_lines=$((total_lines + nl))
   # 运行等价：stage0 build -O0 的 stdout 必须与 CPython 逐字节一致
   run_ok="-"
-  if [ "$RUN_SAMPLE" -gt 1 ] && [ $(( (cases_seen - 1) % RUN_SAMPLE )) -ne 0 ]; then
+  if [ "${SELFHOST_ASM_QL:-0}" = "1" ]; then
+    run_ok="quick"
+    rskip=$((rskip + 1))
+  elif [ "$RUN_SAMPLE" -gt 1 ] && [ $(( (cases_seen - 1) % RUN_SAMPLE )) -ne 0 ]; then
     # R39 抽样：只跳过「stage0 产物 vs CPython」的语料自检；IR/asm 逐字节、
     # GNU as、发射确定性仍然全量检查，失败判据不变。
     run_ok="run-sampled"; rsample=$((rsample + 1))

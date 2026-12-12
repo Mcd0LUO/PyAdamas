@@ -74,6 +74,7 @@ BASE_ARG=      # --merge 的 diff 基线
 PLAN_ONLY=0    # --merge --plan：只打印计划
 LIGHT=0        # --merge --light：轻量模式（跳过 fixed-point/netbench/bench-modes）
 SMOKE=0        # --merge --smoke：秒级冒烟（~10 语义 + ~12 canonical 用例；不跑 fixed-point）
+MICRO=0        # --merge --micro：~5s 微闸门（4 语义 + 5 canonical，pa_compiler 缓存 + quick）
 FP_SEEN=0      # --fixedpoint：只跑 stage2 fixed-point 闸门（R43）
 # --merge：T0 之外的 tier 标志与触发文件（由 merge_classify 填）
 TIER1=0; TIER2=0; TIER3=0
@@ -96,6 +97,8 @@ usage() {
   --merge       R39：改动面驱动的分层闸门（T0 总是；T1 codegen / T2 runtime ASan /
                 T3 net / T4 selfhost 由 git diff 的文件路径决定；未知路径保守升 T1）。
                 先打印「命中了哪些 tier、为什么、触发了哪些文件」，再执行；失败打印失败项清单。
+  --merge --micro  ~5s 微闸门：4 个语义用例 + 5 个 canonical 用例（pa_compiler 构建缓存 +
+                   跳过 as/链接/运行），用于最高频改动后的快速冒烟。
   --merge --smoke  秒级冒烟（~10-20s）：smoke 套件 + 12 个 canonical 用例；不改 src/runtime 时使用；
                    完整验证仍用 --merge / --merge --full。
   --merge --light  轻量模式：T0 + 命中的 T1/T2/T4（跳过 fixed-point 自举、netbench、
@@ -132,6 +135,7 @@ while [ $# -gt 0 ]; do
         --merge) MERGE=1 ;;
         --light) LIGHT=1 ;;
         --smoke) SMOKE=1 ;;
+        --micro) MICRO=1 ;;
         --fixedpoint) FP_SEEN=1 ;;
         --base) shift; BASE_ARG=${1:?--base 需要一个 git 版本} ;;
         --base=*) BASE_ARG=${1#*=} ;;
@@ -173,7 +177,10 @@ if [ "$MERGE" -eq 1 ]; then
     MODE=merge
     [ "$FULL_SEEN" -eq 1 ] && FORCE_FULL=1
 else
-    if [ "$SMOKE" -eq 1 ] && [ "$MERGE" -ne 1 ]; then
+    if [ "$MICRO" -eq 1 ] && [ "$MERGE" -ne 1 ]; then
+    echo "checkall: --micro 只能与 --merge 一起用" >&2; exit 2
+fi
+if [ "$SMOKE" -eq 1 ] && [ "$MERGE" -ne 1 ]; then
     echo "checkall: --smoke 只能与 --merge 一起用" >&2; exit 2
 fi
 if [ "$LIGHT" -eq 1 ] && [ "$MERGE" -ne 1 ]; then
@@ -450,6 +457,27 @@ gate_build() {
     [ "$ASAN" -eq 1 ] && [ "$rc" -eq 0 ] && detail="$detail +rt_asan"
     record "build" "$(timer_end "$t0")" "$rc" "$detail" "cmake --build build/lead -j$BUILD_JOBS"
     return 0
+}
+
+# micro：3 个代表用例直接 build+run+比对 # --- expect --- 块（跳过 run_tests.sh
+# 的全语料扫描开销：那部分 ~14s 是脚本逐文件遍历，micro 目标 ~3s）。
+micro_suite() {
+    local t0 rc=0 out exp p n=0 name src
+    t0=$(timer_start)
+    mkdir -p "$BUILD_DIR"
+    out="$BUILD_DIR/micro_out.txt"; exp="$BUILD_DIR/micro_exp.txt"; p="$BUILD_DIR/micro_prog"
+    for name in 01_basics.py 02_control.py 04_containers.py 09_class.py; do
+        src="$ROOT/tests/run/$name"
+        n=$((n + 1))
+        if ! "$BIN" run --rebuild -o "$p" "$src" > "$out" 2>&1; then
+            echo "  FAIL micro:$name（编译/运行失败）"; sed -n '1,5p' "$out"; rc=1; continue
+        fi
+        sed -n '/^# --- expect ---$/,$p' "$src" | tail -n +2 | sed -E 's/^# ?//' > "$exp"
+        if ! diff -q "$exp" "$out" >/dev/null 2>&1; then
+            echo "  FAIL micro:$name（stdout != expect）"; diff "$exp" "$out" | head -6; rc=1
+        fi
+    done
+    record "micro-suite" "$(timer_end "$t0")" "$rc" "$n micro 用例" "bash tools/checkall.sh --merge --micro"
 }
 
 gate_suite() {
@@ -1322,6 +1350,21 @@ merge_run() {
         fi
         LIGHT_SKIP_BENCH=1
         echo "[light] 跳过 bench-12x4 性能回归（只验功能与产物字节）"
+    fi
+    if [ "$MICRO" -eq 1 ]; then
+        echo "[micro] 秒级微闸门：4 语义 + 5 canonical（pa_compiler 缓存、跳过 as/链接/运行）"
+        local md="$ROOT/build/checkall/micro-cases"
+        rm -rf "$md"; mkdir -p "$md"
+        while IFS= read -r c; do
+            case "$c" in ''|'#'*) continue ;; esac
+            cp "$ROOT/tests/selfhost/asm_cases/$c" "$md/" 2>/dev/null || echo "[micro] 缺用例 $c" >&2
+        done < "$ROOT/tests/gate/micro_cases.txt"
+        micro_suite
+        export SELFHOST_ASM_QL=1
+        export CHECKALL_CANON_CASE_DIR="$md"
+        gate_selfhost_canonical
+        unset SELFHOST_ASM_QL CHECKALL_CANON_CASE_DIR
+        return 0
     fi
     if [ "$SMOKE" -eq 1 ]; then
         echo "[smoke] 秒级冒烟：$(wc -l < "$ROOT/tests/gate/smoke.list") 行测试名单 + 12 个 canonical 用例"

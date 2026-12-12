@@ -25,7 +25,8 @@
 > **R39 起日常合并优先用 `--merge`（改动面驱动分层闸门）；`--full` 只留给轮末/发版。**
 > ```bash
 > bash tools/checkall.sh --merge          # 日常：T0 总是 + 按 diff 命中 T1/T2/T3/T4
-> bash tools/checkall.sh --merge --smoke  # 秒级冒烟（~50s）：smoke 套件 + 12 个 canonical 用例
+> bash tools/checkall.sh --merge --micro  # ★ 秒级微闸门（~1.6s）：4 语义 + 5 canonical（pa_compiler 缓存 + 跳过 as/链接/运行）
+> bash tools/checkall.sh --merge --smoke  # 冒烟（~50s）：79 测试 + 12 个 canonical 用例
 > bash tools/checkall.sh --merge --light  # 高频轻量（R60+）：T0 + 命中 T1/T2/T4，跳过
 >                                         #   stage2 fixed-point / netbench / bench-12x4；~1-4 分钟
 > bash tools/checkall.sh --merge --plan   # 只看分层计划（不跑）
