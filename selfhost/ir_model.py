@@ -104,13 +104,7 @@ IR_OPT_META_READY: int = 0
 # R57c：新增 rotate_old/rotate_relaxed + rc_redundant_pairs/rc_immortal_elide
 # （selfhost/opt_rotate.py / opt_rc.py，C++ loop_rotate.cpp #18/#26 与 rc.cpp #27/#30）。
 # R58：新增 self_unroll（C++ #5，纯标量自递归单层展开；selfhost/opt_selfun.py）。
-# R59：新增 unroll_const_loops（#9）、gpromote（#14）、dict_bump（#11）/dict_tryget（#12/#15）。
-# 顺序 = 已实现 pass 的 C++ 固定相对顺序（opt/opt.cpp PASS-ORDER）：
-#   fold(首尾) -> inline#1-3 -> self_unroll -> licm -> forward_slot_loads#1 ->
-#   unroll_const_loops -> forward_global_loads -> ifconv -> gpromote -> rotate_old ->
-#   ilv -> bce -> rotate_relaxed -> rc_redundant_pairs -> rc_immortal_elide。
-# 完整 -O2 管线（含未移植槽位）见 selfhost/opt_pipe.py 的 PIPE_CPP/PIPE_PA 表。
-IR_PASS_ORDER: list[str] = ["fold", "inline", "self_unroll", "licm", "forward_slot_loads", "unroll_const_loops", "forward_global_loads", "dict_bump", "dict_tryget", "ifconv", "gpromote", "rotate_old", "ilv", "bce", "rotate_relaxed", "rc_redundant_pairs", "rc_immortal_elide"]
+# R59：新增 unroll_const_loops(#9)/gpromote(#14)/dict_bump(#11)/dict_tryget(#12/#15)/vbounds(#17)。
 
 
 class IRGlobal:
@@ -1168,8 +1162,7 @@ def ir_run_pass(m: IRModule, name: str) -> list[int]:
         return opt_pass_rotate_relaxed(m)
     if name == "ifconv":
         return opt_pass_ifconv(m)
-    if name == "gpromote":  # R59：C++ 槽 #14 promote_globals_in_loops
-        return opt_pass_gpromote(m)
+IR_PASS_ORDER: list[str] = ["fold", "inline", "self_unroll", "licm", "forward_slot_loads", "unroll_const_loops", "forward_global_loads", "dict_bump", "dict_tryget", "ifconv", "gpromote", "vbounds", "rotate_old", "ilv", "bce", "rotate_relaxed", "rc_redundant_pairs", "rc_immortal_elide"]
     if name == "ilv":
         return opt_pass_ilv(m)
     if name == "bce":
