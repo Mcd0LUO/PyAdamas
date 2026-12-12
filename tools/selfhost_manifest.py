@@ -107,7 +107,10 @@ GROUPS = collections.OrderedDict([
               # for 文件对象迭代、pathlib 元素迭代/变长 tuple、f-string 的 Path/容器
               # 格式化转换。依赖 lower_for_cls/lower_stmt/lower_mod2/lower_async2 的
               # 原语（函数调用在模块加载后），放在 lower 组末尾。
-              "lower_io.py", "lower_fixed.py"]),
+              "lower_io.py", "lower_fixed.py",
+              # R64 T-COV：subprocess 模块（run 常用关键字 + CompletedProcess
+              # 属性面）的降级表/手工实参装配；lower 组尾（表对象已定义）。
+              "lower_subprocess.py"]),
     # R45 irframe：结构化 IR 框架（IR 文本 <-> Module/Func/Block/Inst 对象模型 +
     # pass 注册/遍历/CFG/use-def/字符串池）。opt_fold 迁移到该框架之上；默认路径
     # （不加 --opt）零调用。顺序 = lower -> ir -> opt -> pc。

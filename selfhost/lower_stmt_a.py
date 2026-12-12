@@ -72,6 +72,9 @@ def gen_for(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         if ity == IR_STR:
             gen_for_seq(m, f, env, n, tg, iter_n, 1)
             return
+        if ity == IR_FILE:
+            gen_for_file(m, f, env, n, tg, iter_n)
+            return
         if ty_is_dict_ty(ity) == 1:
             gen_for_dict(m, f, env, n, tg, iter_n)
             return

@@ -1027,6 +1027,14 @@ def emit_module(m: Module) -> list[str]:
     return st.out
 
 
+# R64 T-COV：subprocess 模块 rt 入口。pa_subprocess_run 是混合整型/浮点实参的
+# 手写编组（stage0 backend/call_rt.cpp gen_rt_subprocess_run：argv/flags/cwd/modes
+# 走 %rdi/%rsi/%rdx/%rcx，timeout 走 %xmm0）；属性 getter 与 pa_str_wrap_list /
+# pa_file_fileno 是普通 ABI（%rdi.. 实参，返回值 %rax/%xmm0）。
+NATIVE_RT_PREFIXES += ["pa_subprocess_", "pa_popen_"]
+GENERIC_RTS += ["pa_str_wrap_list", "pa_file_fileno"]
+
+
 def main() -> int:
     args: list[str] = sys.argv
     if len(args) < 3:

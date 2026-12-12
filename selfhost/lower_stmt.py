@@ -161,6 +161,9 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
                 fty2 = IR_STR
             elif ity2 == "bytes":
                 fty2 = IR_INT
+            elif ity2 == IR_FILE:
+                # R64：文件对象迭代行值 str（stage0 lower_for_file 口径）。
+                fty2 = IR_STR
             elif ty_is_tuple_ty(ity2) == 1:
                 ets2: list[str] = tuple_elem_tys(ity2)
                 if len(ets2) == 0:
@@ -1154,4 +1157,3 @@ def gen_while(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             e_jump(m, f, end)
     fn_switch(f, end)
     coro_loop_done(m, f, loop_mark, pushes_before_cond)
-
