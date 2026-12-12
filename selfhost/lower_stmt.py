@@ -260,6 +260,15 @@ def assign_target_ty(m: IrMod, env: Env, tg: Node) -> str:
         return ""
     if tg.kind == "BIN" and tg.head[0:11] == "Attribute(.":
         attr: str = tg.head[11:len(tg.head) - 1]
+        # R60 cov-class：类名接收者的类属性写（`C.x = v`；类名不是可求值的值）。
+        rcn: Node = tg.kids[0]
+        if rcn.kind == "LEAF" and rcn.head[0:5] == "Name(":
+            ccn: str = head_args(rcn.head)
+            ccin: int = cls_find(ccn)
+            if ccin >= 0:
+                if cls_cattr_owner(CLASSES[ccin], attr) >= 0:
+                    return cls_cattr_ty(CLASSES[ccin], attr)
+                return ""
         bty: str = expr_type(m, env, tg.kids[0])
         ci: int = cls_find(bty)
         if ci < 0:
@@ -329,6 +338,14 @@ def gen_assign_to(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> No
         return
     if tg.kind == "BIN" and tg.head[0:11] == "Attribute(.":
         attr: str = tg.head[11:len(tg.head) - 1]
+        # R60 cov-class：类名接收者的类属性写（stage0 class_attr_store 口径）。
+        rc5: Node = tg.kids[0]
+        if rc5.kind == "LEAF" and rc5.head[0:5] == "Name(":
+            cn5: str = head_args(rc5.head)
+            cci5: int = cls_find(cn5)
+            if cci5 >= 0:
+                cls_cattr_store(m, f, CLASSES[cci5], attr, v, vty)
+                return
         bt: str = expr_type(m, env, tg.kids[0])
         ci: int = cls_find(bt)
         if ci < 0:
@@ -1190,28 +1207,3 @@ def iter_m_ret(ity: str, name: str) -> str:
 
 
 def iter_ann_ret(ity: str, name: str) -> str:
-    # __iter__ 的**原始注解**返回类型（hoist 全局推断口径；不做推断）。
-    if ty_is_cls(ity) == 1:
-        ci: int = cls_find(ity)
-        mi: int = cls_method_find(CLASSES[ci], name)
-        return CLASSES[ci].method_rets[mi]
-    pci: int = pymodcls_by_ty(ity)
-    row: int = pymodcls_method_row(pci, name)
-    return PM_M_RET_ANN[row]
-
-
-def iter_m_slot(ity: str, name: str) -> int:
-    if ty_is_cls(ity) == 1:
-        ci: int = cls_find(ity)
-        mi: int = cls_method_find(CLASSES[ci], name)
-        return CLASSES[ci].method_slots[mi]
-    pci: int = pymodcls_by_ty(ity)
-    row: int = pymodcls_method_row(pci, name)
-    return PM_M_SLOT[row]
-
-
-def for_target_ty(m: IrMod, f: IrFn, env: Env, tg: Node) -> str:
-    # 循环目标的声明类型（stage0 tc_.type_of(f.target)；unknown 表示无标注）。
-    if tg.kind != "LEAF" or tg.head[0:5] != "Name(":
-        return ""
-    nm: str = head_args(tg.head)

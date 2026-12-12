@@ -883,6 +883,10 @@ def instance_call_type(m: IrMod, env: Env, f: IrFn, fn0: Node) -> str:
                 return bty_ic
         return ""
     if fn0.kind == "BIN" and fn0.head == "Subscript":
+        # R60 cov-class：类泛型下标 `C[int](...)` 是构造，不是实例 __call__。
+        if len(fn0.kids) == 2 and fn0.kids[0].kind == "LEAF" and fn0.kids[0].head[0:5] == "Name(":
+            if cls_find(head_args(fn0.kids[0].head)) >= 0:
+                return ""
         bty_i2: str = expr_type(m, env, fn0)
         if cls_find(bty_i2) >= 0:
             return bty_i2

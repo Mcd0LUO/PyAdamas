@@ -115,6 +115,9 @@ def imp_rhs_ty(n: Node, pn: list[str], pt: list[str], ns: list[str],
                 if cn[i3] == at:
                     return cty[i3]
                 i3 += 1
+            # R60 cov-class：类属性遮蔽出的隐式字段，初值类型 = 类属性类型。
+            if cls_cattr_owner(ci, at) >= 0:
+                return cls_cattr_ty(ci, at)
         unsup("implicit field " + ctx + " initializer attribute (非已知 self 字段)")
     if k == "BIN" and n.head[0:8] == "UnaryOp(":
         # R41 G21：一元表达式（UMap.before = -1 等）；按操作数静态类型定型

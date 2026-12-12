@@ -114,6 +114,16 @@
                 unsup("sys." + attr)
             if is_time_mod(n.kids[0]) == 1:
                 unsup("time." + attr)
+            # R60 cov-class：类名接收者（`C.x`）在降级期分流（stage0
+            # is_class_receiver 同口径：类名不是可求值的值）。
+            rc3: Node = n.kids[0]
+            if rc3.kind == "LEAF" and rc3.head[0:5] == "Name(":
+                cn3: str = head_args(rc3.head)
+                cci3: int = cls_find(cn3)
+                if cci3 >= 0:
+                    if cls_cattr_owner(CLASSES[cci3], attr) < 0:
+                        unsup("attribute ." + attr + " is not a field")
+                    return cls_cattr_load(m, f, CLASSES[cci3], attr)
             bt3: str = expr_type(m, env, n.kids[0])
             # R47 B04：os.uname() 结果对象属性 —— stage0 lower/expr_assign.cpp：
             # 先求值接收者（值本身不进调用，属性由全局 uname 表读），再
@@ -166,6 +176,11 @@
                 unsup("attribute on " + bt3)
             fi3: int = cls_field_find(CLASSES[ci3], attr)
             if fi3 < 0:
+                # R60 cov-class：实例读类属性。stage0 先求值接收者再读全局
+                # （窄子集：无派生覆盖/无 COW，dyn 派发由 cls_cattr_load 拒绝）。
+                if cls_cattr_owner(CLASSES[ci3], attr) >= 0:
+                    gen_expr(m, f, env, n.kids[0])
+                    return cls_cattr_load(m, f, CLASSES[ci3], attr)
                 unsup("attribute ." + attr + " is not a field")
             base3: int = gen_expr(m, f, env, n.kids[0])
             return e_field_get(m, f, base3, 8 * (1 + fi3), CLASSES[ci3].field_tys[fi3])

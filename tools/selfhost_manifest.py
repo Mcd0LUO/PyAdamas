@@ -29,16 +29,16 @@ GROUPS = collections.OrderedDict([
     ("typecheck", ["typecheck.py", "tc_decl.py", "tc_stmt.py", "tc_expr.py", "tc_main.py"]),
     ("asm", ["asm_parse_meta.py", "asm_parse.py", "asm_sort.py", "asm_analysis.py",
              "asm_emit_alu.py", "asm_emit.py", "asm_func.py", "asm.py"]),
-    ("lower", ["lower_base.py", "lower_ir.py", "lower_decl.py", "lower_import.py", "lower_native.py",
+    ("lower", ["lower_base.py", "lower_base_a.py", "lower_ir.py", "lower_decl.py", "lower_import.py", "lower_native.py",
               "lower_pymod.py", "lower_pymodcls.py",
               # R57 T-COV covmisc1：原生模块类（datetime/pathlib/re/collections.deque）
               # 构造/方法/属性/模块函数的 rt 直调表（stage0 lower/module + lower/method 口径）；
               # 依赖 lower_native（mod_* 表）与 lower_ir/lower_base 发射原语，被 lower_expr/
               # lower_call/lower_op 调用 —— 放在模块类层之后、lower_expr 之前。
               "lower_natcls.py",
-              "lower_expr.py", "lower_expr2.py", "lower_op.py", "lower_print.py",
+              "lower_expr.py", "lower_expr_a.py", "lower_expr2.py", "lower_op.py", "lower_print.py",
               "lower_op_method.py",
-              "lower_call.py", "lower_call2.py", "lower_fill.py", "lower_stmt.py", "lower_stmt_z.py", "lower_raise.py",
+              "lower_call.py", "lower_call_a.py", "lower_call2.py", "lower_fill.py", "lower_stmt.py", "lower_stmt_a.py", "lower_stmt_z.py", "lower_raise.py",
               "lower_stmt2.py",
               # R57 T-COV covinf：缺注解形参/返回的窄推断（调用点证据 + return 表达式，
               # fail-closed；lower_module_ir 在 precompute 之后调用）。
@@ -50,7 +50,7 @@ GROUPS = collections.OrderedDict([
               # R50 with1：With 语句降级（__enter__/__exit__ 正常 + setjmp 异常路径；
               # 早退清理）。放在 lower_stmt2 之后、lower_mod 之前。
               "lower_with.py",
-              "lower_mod.py", "lower_mod2.py",
+              "lower_mod.py", "lower_mod_a.py", "lower_mod2.py",
               # R57 T-COV async/await 最小协程子集（新增段：gen.* 状态机/asyncio
               # run+sleep/gen 元数据侧通道；顺序契约见文件头）。
               "lower_async.py",

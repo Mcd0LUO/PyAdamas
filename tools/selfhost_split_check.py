@@ -51,11 +51,11 @@ GROUPS = [
     ("lower", "72e5bb81", "lower.py",
      ["lower_base.py", "lower_expr.py", "lower_stmt.py"],
      [
-      "lower_base.py", "lower_ir.py", "lower_decl.py", "lower_import.py", "lower_native.py",
-      "lower_pymod.py", "lower_pymodcls.py", "lower_natcls.py", "lower_expr.py", "lower_expr2.py",
-      "lower_op.py", "lower_print.py", "lower_op_method.py", "lower_call.py", "lower_call2.py",
-      "lower_fill.py", "lower_stmt.py", "lower_stmt_z.py", "lower_raise.py", "lower_stmt2.py", "lower_infer.py",
-      "lower_for_cls.py", "lower_with.py", "lower_mod.py", "lower_mod2.py", "lower_async.py",
+      "lower_base.py", "lower_base_a.py", "lower_ir.py", "lower_decl.py", "lower_import.py", "lower_native.py",
+      "lower_pymod.py", "lower_pymodcls.py", "lower_natcls.py", "lower_expr.py", "lower_expr_a.py", "lower_expr2.py",
+      "lower_op.py", "lower_print.py", "lower_op_method.py", "lower_call.py", "lower_call_a.py", "lower_call2.py",
+      "lower_fill.py", "lower_stmt.py", "lower_stmt_a.py", "lower_stmt_z.py", "lower_raise.py", "lower_stmt2.py", "lower_infer.py",
+      "lower_for_cls.py", "lower_with.py", "lower_mod.py", "lower_mod_a.py", "lower_mod2.py", "lower_async.py",
       "lower_gen.py", "lower_closure.py", "lower_builtin2.py"]),
     ("pa_compiler", "72e5bb81", "pa_compiler.py", None,
      ["pc_base.py", "pc_irfast.py", "pc_native.py", "pa_compiler.py", "pc_tail.py"]),
@@ -152,7 +152,10 @@ POST_SPLIT_EDITS = {
                "R59 m4-parity fix: lang_gaps 下 repr(用户类实例) → vcall __repr__、类实例 ==/!= "
                "→ vcall __eq__/__ne__（stage0 expr_dunder/compare_ops 口径；dataclass 合成的"
                "嵌套字段/类用法，l5_accept 5/5）",
-               "16594268ebd74f41"),
+               "R60 cov-class: 类体求值（类属性隐藏全局/字段默认值）+ 类泛型下标构造 + "
+               "__slots__ 模块级语句降级；lower 组行限再切（新增 lower_base_a/lower_expr_a/"
+               "lower_call_a/lower_stmt_a/lower_mod_a 尾段，保持每段 <=1200 行）",
+               "a4eb004e70cb43c5"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module

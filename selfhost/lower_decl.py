@@ -452,6 +452,16 @@ def cls_node_used(n: Node, cname: str) -> int:
         fk: list[Node] = maybe_grp(n, "func:")
         if len(fk) == 1 and fk[0].kind == "LEAF" and fk[0].head == "Name(" + cname + ")":
             return 1
+        # R60 cov-class：类泛型下标构造 `C[int](...)`（类型参数擦除后仍构造）。
+        if len(fk) == 1 and fk[0].kind == "BIN" and fk[0].head == "Subscript":
+            if (len(fk[0].kids) > 0 and fk[0].kids[0].kind == "LEAF" and
+                    fk[0].kids[0].head == "Name(" + cname + ")"):
+                return 1
+    if n.kind == "BIN" and n.head[0:11] == "Attribute(.":
+        # R60 cov-class：类名当属性接收者（`C.x` 读类属性）也算类被使用
+        #（stage0 need_class_obj 会为它建类对象单例）。
+        if len(n.kids) == 1 and n.kids[0].kind == "LEAF" and n.kids[0].head == "Name(" + cname + ")":
+            return 1
     if n.kind == "BIN" and n.head == "Raise" and len(n.kids) >= 1:
         # R57 R-COV：裸类名 raise（raise MyError / raise MyError from None）也算
         # 类被使用（否则平异常类会被「never constructed」fail-closed 误杀）。
@@ -524,3 +534,177 @@ def attr_self_name(tg: Node) -> str:
     if b.kind == "LEAF" and b.head == "Name(self)":
         return tg.head[11:len(tg.head) - 1]
     return ""
+
+
+# ── R60 cov-class：类属性 / 字段默认值 / 类体求值命名空间 ──────────────
+# stage0 口径（src/lower/class_lower.cpp）：类体里无标注的赋值是类属性，存
+# 隐藏全局 __pa_cattr_<Cls>_<name>（方法体/实例读到的也是这一份）；带标注的
+# 赋值是字段，类体求值结果存 __pyadamas$cbv$<Cls>$<field> 供构造点直接读。
+# 本轮只建模「声明类自己那份 + 无派生覆盖」的窄子集：派生类覆盖同名类属性
+# （运行期按类号派发 class_attr_load_dyn）与继承属性的 COW 写（子类第一次写
+# 时建自己那份 + flag）一律 fail-closed。
+def cls_lit_ty(n: Node) -> str:
+    # 常量字面量的 stage0 类型文本；非字面量返回 ""（调用方 fail-closed）。
+    if n.kind != "LEAF" or n.head[0:9] != "Constant(":
+        return ""
+    inner: str = const_inner(n.head)
+    if inner == "None":
+        return IR_NONE
+    if inner == "True" or inner == "False":
+        return IR_BOOL
+    if len(inner) > 0 and (inner[0] == chr(34) or inner[0] == chr(39)):
+        return IR_STR
+    if len(inner) > 1 and inner[0] == "b" and (inner[1] == chr(34) or inner[1] == chr(39)):
+        return "bytes"
+    if node_has_label(n, "float") == 1:
+        return IR_FLOAT
+    if inner[0:4] == "big ":
+        return "big"
+    if len(inner) > 3 and inner[len(inner) - 3:] == "u64":
+        return "u64"
+    if inner.find(".") >= 0 or inner.find("e") >= 0:
+        return ""
+    return IR_INT
+
+
+def cls_cattr_decl(ci: Cls, name: str) -> int:
+    # 本类自己声明的类属性下标；-1 = 本类没声明（可能继承）。
+    i: int = 0
+    while i < len(ci.class_attrs):
+        if ci.class_attrs[i] == name:
+            return i
+        i += 1
+    return -1
+
+
+def cls_cattr_owner(ci: Cls, name: str) -> int:
+    # 沿 base 链找声明该属性的类下标；-1 = 整条链都没声明。
+    k: int = ci.cid
+    while k >= 0:
+        if cls_cattr_decl(CLASSES[k], name) >= 0:
+            return k
+        k = CLASSES[k].base_cid
+    return -1
+
+
+def cls_cattr_ty(ci: Cls, name: str) -> str:
+    oi: int = cls_cattr_owner(ci, name)
+    if oi < 0:
+        return ""
+    return CLASSES[oi].class_attr_tys[cls_cattr_decl(CLASSES[oi], name)]
+
+
+def cls_cattr_global(m: IrMod, owner: Cls, name: str) -> int:
+    di: int = cls_cattr_decl(owner, name)
+    if di < 0:
+        unsup("class attribute not declared: " + owner.name + "." + name)
+    gi: int = owner.class_attr_gis[di]
+    if gi < 0:
+        gi = gadd(m, "__pa_cattr_" + owner.name + "_" + name,
+                  owner.class_attr_tys[di])
+        owner.class_attr_gis[di] = gi
+    return gi
+
+
+def cls_cattr_dyn_ok(ci: Cls, name: str) -> int:
+    # 实例读类属性时 stage0 按运行期类号派发（class_attr_load_dyn）：只要某个
+    # 本地派生类重新声明了同名属性，静态读就不等价。窄子集遇到即 fail-closed。
+    i: int = 0
+    while i < len(CLASSES):
+        k: Cls = CLASSES[i]
+        if k.cid != ci.cid and cls_cattr_decl(k, name) >= 0:
+            q: int = k.base_cid
+            while q >= 0:
+                if q == ci.cid:
+                    return 0
+                q = CLASSES[q].base_cid
+        i += 1
+    return 1
+
+
+def cls_cattr_load(m: IrMod, f: IrFn, ci: Cls, name: str) -> int:
+    if cls_cattr_dyn_ok(ci, name) == 0:
+        unsup("class attribute dynamic dispatch " + ci.name + "." + name)
+    oi: int = cls_cattr_owner(ci, name)
+    if oi < 0:
+        unsup("class attribute not declared: " + ci.name + "." + name)
+    owner: Cls = CLASSES[oi]
+    di: int = cls_cattr_decl(owner, name)
+    ty: str = owner.class_attr_tys[di]
+    if ty == "":
+        # 非字面量类属性值延迟到类体求值点定型：方法体（先于类体求值编译）
+        # 引用它时类型还不知道 -> fail-closed。
+        unsup("class attribute type not inferred: " + owner.name + "." + name)
+    gi: int = cls_cattr_global(m, owner, name)
+    return e_load_global(m, f, gi, ty)
+
+
+def cls_cattr_store(m: IrMod, f: IrFn, ci: Cls, name: str, v: int, vty: str) -> None:
+    # 只建模「声明类自己写自己那份」。继承属性的 COW 写（子类建自己那份 +
+    # __pa_cattr_own_<Cls>_<name> 标志）未建模 -> fail-closed。
+    di: int = cls_cattr_decl(ci, name)
+    if di < 0:
+        unsup("class attribute assignment to inherited " + ci.name + "." + name)
+    ty: str = ci.class_attr_tys[di]
+    if ty == "":
+        # 首次（类体）求值：值静态类型即类属性类型（stage0 typecheck 同口径）。
+        ci.class_attr_tys[di] = vty
+        ty = vty
+    v = coerce(m, f, v, vty, ty)
+    gi: int = cls_cattr_global(m, ci, name)
+    store_global(m, f, gi, v)
+
+
+def cb_reset(m: IrMod) -> None:
+    while len(m.cb_names) > 0:
+        m.cb_names.pop()
+    while len(m.cb_vals) > 0:
+        m.cb_vals.pop()
+    while len(m.cb_tys) > 0:
+        m.cb_tys.pop()
+    while len(m.cb_attr_names) > 0:
+        m.cb_attr_names.pop()
+    while len(m.cb_attr_gis) > 0:
+        m.cb_attr_gis.pop()
+    while len(m.cb_attr_tys) > 0:
+        m.cb_attr_tys.pop()
+
+
+def cb_val_find(m: IrMod, name: str) -> int:
+    i: int = 0
+    while i < len(m.cb_names):
+        if m.cb_names[i] == name:
+            return i
+        i += 1
+    return -1
+
+
+def cb_attr_find(m: IrMod, name: str) -> int:
+    i: int = 0
+    while i < len(m.cb_attr_names):
+        if m.cb_attr_names[i] == name:
+            return i
+        i += 1
+    return -1
+
+
+def cb_note_val(m: IrMod, name: str, v: int, ty: str) -> None:
+    i: int = cb_val_find(m, name)
+    if i >= 0:
+        m.cb_vals[i] = v
+        m.cb_tys[i] = ty
+        return
+    m.cb_names.append(name)
+    m.cb_vals.append(v)
+    m.cb_tys.append(ty)
+
+
+def cb_note_attr(m: IrMod, name: str, gi: int, ty: str) -> None:
+    i: int = cb_attr_find(m, name)
+    if i >= 0:
+        m.cb_attr_gis[i] = gi
+        m.cb_attr_tys[i] = ty
+        return
+    m.cb_attr_names.append(name)
+    m.cb_attr_gis.append(gi)
+    m.cb_attr_tys.append(ty)
