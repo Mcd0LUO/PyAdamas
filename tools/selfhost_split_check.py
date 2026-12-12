@@ -188,10 +188,20 @@ POST_SPLIT_EDITS = {
                "B13 重叠面用本轨一般化实现（lower_builtin3 只留打字助手），lower_stmt_a 去 "
                "master 重复尾段（manifest 拼接残留修复），gen_for_range_call 移入 lower_with（行限）",
                "R60 cov-loop fix: enumerate/reversed 的空 list 字面量实参（typed literal 洞）"
-               "物化与结果类型按 list[unknown] 定型（gen_enumerate_call/gen_reversed_call 用 "
-               "zip_seq_lower 口径；builtin_misc_ty 的 enumerate/reversed 同上），修 "
-               "builtin_enumerate canonical IR 差",
-               "c698a9440acf8961"),
+              "物化与结果类型按 list[unknown] 定型（gen_enumerate_call/gen_reversed_call 用 "
+              "zip_seq_lower 口径；builtin_misc_ty 的 enumerate/reversed 同上），修 "
+              "builtin_enumerate canonical IR 差",
+               "R61 T-COV B14: 方法面扩批 —— str partition/rpartition/rindex/rsplit/splitlines/"
+               "translate、bytes 方法面（upper/lower/strip/replace/split/find/count/startswith/"
+               "join/hex/isascii 等，新增 lower_call2 的 bytes_method_ret_ty/gen_bytes_method_call）、"
+               "list/tuple index/count/remove/extend/sort/reverse（含 sort(reverse=)）、int/float "
+               "is_integer/hex/as_integer_ratio/conjugate/to_bytes、生成器 close()、dict.get 单参"
+               "（pa_dict_get_opt 可选返回）+ dict.setdefault（pa_dict_try_get 帧槽口）+ list(set)"
+               "物化 + 空 dict 全局按 update 字面量填洞",
+               "R61 T-COV B14 fix: float.hex/int.to_bytes 的 tc 类型按 stage0 unknown 口径"
+               "（print 走 pa_print_any、float.hex 不 push_temp）+ 空 list 字面量作 str.join 实参"
+               "（list.new{} 标 list[unknown]）",
+               "34b74f49f03b6cb9"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -269,7 +279,12 @@ POST_SPLIT_EDITS = {
              "R60 cov-loop: pa_zipn_list/pa_list_reversed rt 注册 + unknown-index vreg 判据"
              "精确化（嵌套容器元素 unknown 不再误留索引；助手落 asm_sort.py，与 cov-set 的 "
              "gen_un_not_heap 同段）",
-             "0c60651b585b5e3b"),
+             "R61 T-COV B14: asm 侧补 pa_str_partition/pa_bytes_method/pa_bytes_hex/pa_list_sort/"
+             "pa_list_count/pa_int_as_integer_ratio/pa_int_to_bytes/pa_dict_get_opt/pa_gen_close 的"
+             "普通 ABI 直调与 pa_float_is_integer/pa_float_hex/pa_float_as_integer_ratio 的 f1 编组；"
+             "pa_dict_get_opt 的 strdict 快入口；DictTryGet 在 -O0 setdefault 形态下的值出口槽反推"
+             "（asm_sort 段）",
+             "375f982a8851f90a"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

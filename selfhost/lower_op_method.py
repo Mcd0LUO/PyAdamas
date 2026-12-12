@@ -38,9 +38,43 @@ def method_ret_ty(m: IrMod, env: Env, attr: str, rty: str) -> str:
         # R60 cov-eq：str.format() 的静态结果类型 = str（stage0 method.cpp）。
         if attr == "format":
             return IR_STR
+        # R61 T-COV B14：str 方法面余项（stage0 lower/method/method_str.cpp）。
+        if attr == "partition" or attr == "rpartition":
+            return "tuple[" + IR_STR + ", " + IR_STR + ", " + IR_STR + "]"
+        if attr == "rindex" or attr == "index":
+            return IR_INT
+        if attr == "rsplit":
+            return "list[str]"
+        if attr == "splitlines":
+            return "list[str]"
+        if attr == "translate":
+            return IR_STR
     if rty == IR_INT or rty == IR_BOOL:
         if attr == "bit_count" or attr == "bit_length":
             return IR_INT
+        # R61 T-COV B14：int 方法面（stage0 lower/method/method.cpp）。
+        if attr == "as_integer_ratio":
+            return "tuple[" + IR_INT + ", " + IR_INT + "]"
+        if attr == "to_bytes":
+            # stage0 typecheck 没给 to_bytes 结果定 str（tc 类型 unknown，
+            # IR 调用另标 str）→ print 走 pa_print_any。
+            return "unknown"
+        if attr == "is_integer":
+            return IR_BOOL
+        if attr == "conjugate":
+            return rty
+    if rty == IR_FLOAT:
+        # R61 T-COV B14：float 方法面（is_integer/hex/as_integer_ratio/conjugate）。
+        if attr == "is_integer":
+            return IR_BOOL
+        if attr == "as_integer_ratio":
+            return "tuple[" + IR_INT + ", " + IR_INT + "]"
+        if attr == "hex":
+            # stage0 tc 类型 unknown（lower 的 IR 调用另标 str）→ print 走
+            # pa_print_any（tests/run/vect_tail_scalar.py 实测口径）。
+            return "unknown"
+        if attr == "conjugate":
+            return IR_FLOAT
     # R37 G14：list.pop / list.insert。
     if container_elem_ty(rty) != "":
         if attr == "pop":
@@ -80,6 +114,16 @@ def method_ret_ty(m: IrMod, env: Env, attr: str, rty: str) -> str:
             return drt
     if ty_is_list_ty(rty) == 1 and attr == "copy":
         return rty
+    # R61 T-COV B14：list/tuple 的 index/count → int；list 的
+    # remove/extend/sort/reverse → None（tuple 没有这些方法）。
+    if ty_is_list_ty(rty) == 1:
+        if attr == "index" or attr == "count":
+            return IR_INT
+        if attr == "remove" or attr == "extend" or attr == "sort" or attr == "reverse":
+            return IR_NONE
+    if ty_is_tuple_ty(rty) == 1:
+        if attr == "index" or attr == "count":
+            return IR_INT
     unsup("method call ." + attr)
     return IR_INT
 
@@ -107,6 +151,111 @@ def m_arity(attr: str, args: list[Node], lo: int, hi: int) -> None:
         unsup("method ." + attr + " arity")
 
 
+def seq_cmp_kind(et: str) -> int:
+    # R61 T-COV B14：stage0 Lowerer::key_kind —— in/index/count/remove 的元素
+    # 比较种类（0 int/bool/None、1 str、2 float、4 big、3 其它按机器字）。
+    if et == IR_INT or et == IR_BOOL or et == IR_NONE:
+        return 0
+    if et == IR_STR:
+        return 1
+    if et == IR_FLOAT:
+        return 2
+    if et == "big":
+        return 4
+    return 3
+
+
+def seq_sort_kind(et: str) -> int:
+    # R61 T-COV B14：stage0 Lowerer::sort_kind —— list.sort 的元素比较种类。
+    if et == "u64":
+        return 5
+    if (et == IR_INT or et == IR_BOOL or et == "i8" or et == "i16" or
+            et == "i32" or et == "i64" or et == "u8" or et == "u16" or
+            et == "u32"):
+        return 0
+    if et == IR_FLOAT:
+        return 1
+    if et == IR_STR:
+        return 2
+    if et == "big" or ty_is_tuple_ty(et) == 1 or ty_is_list_ty(et) == 1:
+        return 4
+    # 0.951+：Optional[T]/None 走 kind 6（未知域的严格口径）。
+    if et == IR_NONE or (len(et) > 7 and et[len(et) - 7:len(et)] == " | None"):
+        return 6
+    return 3
+
+
+def seq_sort_desc_ty(t: str, depth: int) -> str:
+    # R61 T-COV B14：stage0 Lowerer::append_sort_desc 的单类型编码
+    # （i/f/s/u = int/float/str/u64，b = big，l+子 = list/变长 tuple，
+    #  t+arity+逐位置 = 定长 tuple，x = 机器字/未建模）；"" = 预算超限。
+    if depth > 12:
+        return ""
+    if t == IR_INT or t == IR_BOOL or t == IR_NONE:
+        return "i"
+    if t == "u64":
+        return "u"
+    if t == IR_FLOAT:
+        return "f"
+    if t == IR_STR:
+        return "s"
+    if t == "big":
+        return "b"
+    if ty_is_list_ty(t) == 1:
+        inner: str = list_inner_ty(t)
+        if inner == "":
+            inner = "unknown"
+        sub: str = seq_sort_desc_ty(inner, depth + 1)
+        if sub == "":
+            return ""
+        return "l" + sub
+    if ty_is_tuple_ty(t) == 1:
+        ets: list[str] = tuple_elem_tys(t)
+        if len(ets) == 2 and ets[1] == "...":
+            sub2: str = seq_sort_desc_ty(ets[0], depth + 1)
+            if sub2 == "":
+                return ""
+            return "l" + sub2
+        if len(ets) == 0:
+            # 裸/空 tuple：stage0 按变长形态（'l' + unknown 的 'x'）。
+            return "lx"
+        if len(ets) > 255:
+            return ""
+        s: str = "t" + chr(len(ets))
+        i: int = 0
+        while i < len(ets):
+            d: str = seq_sort_desc_ty(ets[i], depth + 1)
+            if d == "":
+                return ""
+            s += d
+            i += 1
+        return s
+    return "x"
+
+
+def seq_sort_desc(et: str) -> str:
+    # stage0 Lowerer::sort_desc：只有 kind 4 有描述串；产不出退 "x"。
+    if seq_sort_kind(et) != 4:
+        return ""
+    d: str = seq_sort_desc_ty(et, 0)
+    if d == "":
+        return "x"
+    return d
+
+
+def to_bytes_order(n: Node) -> str:
+    # stage0 method.cpp 的 to_bytes byteorder：字符串字面量或裸名（big/little）。
+    if n.kind != "LEAF":
+        unsup("to_bytes() byteorder must be a literal 'big' or 'little'")
+    h: str = n.head
+    if h[0:9] == "Constant(":
+        return str_const_value(n)
+    if h[0:5] == "Name(":
+        return head_args(h)
+    unsup("to_bytes() byteorder must be a literal 'big' or 'little'")
+    return ""
+
+
 def emit_str_method(m: IrMod, f: IrFn, recv: int, op: int, ret: str,
                     a0: int, a1: int, a2: int) -> int:
     opv: int = e_const_int(m, f, op)
@@ -128,16 +277,19 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
     if attr == "format":
         if expr_type(m, env, fn0.kids[0]) == IR_STR:
             return gen_str_format(m, f, env, n, fn0)
+    args: list[Node] = maybe_grp(n, "args:")
+    rty: str = expr_type(m, env, fn0.kids[0])
     ig: int = 0
     while ig < len(n.groups):
         lab: str = n.groups[ig].label
         if lab[0:8] == "keyword " and lab != "args:":
-            # R60 cov-set：dict.update(**kwargs) 是唯一接受关键字的 set/dict 方法。
-            if attr != "update" or ty_is_dict_ty(expr_type(m, env, fn0.kids[0])) == 0:
+            # R60 cov-set：dict.update(**kwargs) 是唯一接受关键字的 set/dict 方法；
+            # R61 T-COV B14：list.sort(reverse=) 接受字面量 reverse 关键字。
+            if attr == "sort" and ty_is_list_ty(rty) == 1 and lab == "keyword reverse:":
+                pass
+            elif attr != "update" or ty_is_dict_ty(rty) == 0:
                 unsup("method keyword argument")
         ig += 1
-    args: list[Node] = maybe_grp(n, "args:")
-    rty: str = expr_type(m, env, fn0.kids[0])
     # R60 covasync3：asyncio 原语实例方法（Event/Lock/Queue/Semaphore）的
     # rt 直调表（stage0 lower_method_native）。接收者/实参求值序由 gen 函数保证。
     if asyncio_prim_base(rty) != "":
@@ -156,6 +308,12 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
             sv2: int = gen_expr(m, f, env, args[0])
             sv2 = coerce(m, f, sv2, expr_type(m, env, args[0]), "unknown")
             rv2 = e_call_rt(m, f, "pa_gen_send", "unknown", [recv2, sv2])
+        elif attr == "close":
+            # R61 T-COV B14：stage0 lower_method_generator 的 close() ——
+            # call_void(GenClose, {recv}) + const.none 返回。
+            m_arity(attr, args, 0, 0)
+            e_call_rt_void(m, f, "pa_gen_close", [recv2])
+            return e_const_none(m, f)
         else:
             unsup("method ." + attr + " on generator")
             return -1
@@ -228,16 +386,34 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
             recv4: int = gen_expr(m, f, env, fn0.kids[0])
             aff: int = m_arg_str(m, f, env, args, 0, attr)
             return emit_str_method(m, f, recv4, op2, ret, aff, -1, -1)
-        if attr == "find" or attr == "rfind":
+        if attr == "find" or attr == "rfind" or attr == "rindex" or attr == "index":
             m_arity(attr, args, 1, 3)
             op3: int = 12
             if attr == "rfind":
                 op3 = 13
+            elif attr == "rindex":
+                op3 = 35
             recv5: int = gen_expr(m, f, env, fn0.kids[0])
             sub: int = m_arg_str(m, f, env, args, 0, attr)
             start: int = m_arg_int(m, f, env, args, 1, 0, attr)
             endv: int = m_arg_int(m, f, env, args, 2, 9223372036854775807, attr)
-            return emit_str_method(m, f, recv5, op3, ret, sub, start, endv)
+            pos: int = emit_str_method(m, f, recv5, op3, ret, sub, start, endv)
+            if attr == "index":
+                # stage0 method_str.cpp：pos < 0 → raise ValueError("substring not found")。
+                okb: int = fn_new_block(f, "str.index.ok")
+                badb: int = fn_new_block(f, "str.index.bad")
+                zc0: int = e_const_int(m, f, 0)
+                okv: int = e_cmp(m, f, "ge", pos, zc0)
+                e_branch(m, f, okv, okb, badb)
+                fn_switch(f, badb)
+                tv: int = e_const_str(m, f, intern_str(m, "ValueError"))
+                mv: int = e_const_str(m, f, intern_str(m, "substring not found"))
+                if f.zc_depth > 0:
+                    e_call_rt_void(m, f, "pa_eh_raise", [tv, mv])
+                else:
+                    e_call_rt_void(m, f, "pa_raise", [tv, mv])
+                fn_switch(f, okb)
+            return pos
         if attr == "count":
             m_arity(attr, args, 1, 3)
             recv6: int = gen_expr(m, f, env, fn0.kids[0])
@@ -278,6 +454,12 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
             m_arity(attr, args, 1, 1)
             aty_j: str = expr_type(m, env, args[0])
             if aty_j != "list[str]":
+                if is_empty_list_lit(args[0]) == 1:
+                    # R61 T-COV B14：stage0 tc 给空 list 字面量 list[unknown]
+                    # （0 元素 join 合法）；IR 侧 list.new{} 标 list[unknown]。
+                    recvj0: int = gen_expr(m, f, env, fn0.kids[0])
+                    listj0: int = gen_empty_list_want(m, f, "list[unknown]")
+                    return emit_str_method(m, f, recvj0, 10, ret, listj0, -1, -1)
                 unsup("join argument type " + aty_j)
             recvj: int = gen_expr(m, f, env, fn0.kids[0])
             listj: int = gen_expr(m, f, env, args[0])
@@ -300,6 +482,45 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
             seps: int = m_arg_str(m, f, env, args, 0, attr)
             mxs2: int = m_arg_int(m, f, env, args, 1, -1, attr)
             return emit_str_method(m, f, recvs, 9, ret, seps, mxs2, -1)
+        if attr == "rsplit":
+            # R61 T-COV B14：stage0 的 rsplit 分支（op 与 split 同形，语义从右往左）：
+            #   rsplit()          → SplitWs=8
+            #   rsplit(sep[, n])  → RSplit=39, a0=sep, a1=maxsplit（默认 -1）
+            #   rsplit(None[, n]) → RSplitWsMax=41, a0=maxsplit（默认 -1）
+            m_arity(attr, args, 0, 2)
+            recvr: int = gen_expr(m, f, env, fn0.kids[0])
+            if len(args) == 0:
+                return emit_str_method(m, f, recvr, 8, ret, -1, -1, -1)
+            t_rs: str = expr_type(m, env, args[0])
+            if t_rs == IR_NONE:
+                mxr: int = m_arg_int(m, f, env, args, 1, -1, attr)
+                return emit_str_method(m, f, recvr, 41, ret, mxr, -1, -1)
+            sepr: int = m_arg_str(m, f, env, args, 0, attr)
+            mxr2: int = m_arg_int(m, f, env, args, 1, -1, attr)
+            return emit_str_method(m, f, recvr, 39, ret, sepr, mxr2, -1)
+        if attr == "splitlines":
+            # R61 T-COV B14：str.splitlines()（op 31，无实参）→ list[str]。
+            m_arity(attr, args, 0, 0)
+            recvl: int = gen_expr(m, f, env, fn0.kids[0])
+            return emit_str_method(m, f, recvl, 31, ret, -1, -1, -1)
+        if attr == "partition" or attr == "rpartition":
+            # R61 T-COV B14：stage0 method_str.cpp ——
+            # %t = call.rt pa_str_partition(recv, sep, const_int(from_right))；
+            # 返回值 (before, sep, after) 三元组（stage0 不 push_temp）。
+            m_arity(attr, args, 1, 1)
+            recvp: int = gen_expr(m, f, env, fn0.kids[0])
+            sepp: int = m_arg_str(m, f, env, args, 0, attr)
+            reflag: int = 0
+            if attr == "rpartition":
+                reflag = 1
+            flg: int = e_const_int(m, f, reflag)
+            return e_call_rt(m, f, "pa_str_partition", ret, [recvp, sepp, flg])
+        if attr == "translate":
+            # R61 T-COV B14：str.translate(dict[int, str|None|int])（op 38，a0=表）。
+            m_arity(attr, args, 1, 1)
+            recvt: int = gen_expr(m, f, env, fn0.kids[0])
+            tbl: int = gen_expr(m, f, env, args[0])
+            return emit_str_method(m, f, recvt, 38, ret, tbl, -1, -1)
     if rty == IR_INT or rty == IR_BOOL:
         if attr == "bit_count" or attr == "bit_length":
             m_arity(attr, args, 0, 0)
@@ -308,6 +529,60 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
             if attr == "bit_length":
                 nm = "pa_int_bit_length"
             return e_call_rt(m, f, nm, IR_INT, [recv10])
+        # R61 T-COV B14：int 方法面（stage0 lower/method/method.cpp 0.952 分支）。
+        if attr == "as_integer_ratio":
+            m_arity(attr, args, 0, 0)
+            recv11: int = gen_expr(m, f, env, fn0.kids[0])
+            return e_call_rt(m, f, "pa_int_as_integer_ratio",
+                             "tuple[" + IR_INT + ", " + IR_INT + "]", [recv11])
+        if attr == "conjugate":
+            m_arity(attr, args, 0, 0)
+            return gen_expr(m, f, env, fn0.kids[0])
+        if attr == "is_integer":
+            # stage0：整数/布尔的 is_integer() 恒 True（实参照常求值后丢弃）。
+            recv12: int = gen_expr(m, f, env, fn0.kids[0])
+            ia: int = 0
+            while ia < len(args):
+                gen_expr(m, f, env, args[ia])
+                ia += 1
+            return e_const_bool(m, f, 1)
+        if attr == "to_bytes":
+            # stage0：(v, n, little) → pa_int_to_bytes；byteorder 必须是字面量
+            # 'big'/'little'（Name 形态同 stage0）。
+            if len(args) < 1 or len(args) > 2:
+                unsup("to_bytes() argument count")
+            recv13: int = gen_expr(m, f, env, fn0.kids[0])
+            nty: str = expr_type(m, env, args[0])
+            nv: int = gen_expr(m, f, env, args[0])
+            nv = coerce(m, f, nv, nty, IR_INT)
+            little: int = 0
+            if len(args) == 2:
+                od: str = to_bytes_order(args[1])
+                if od != "big" and od != "little":
+                    unsup("to_bytes() byteorder must be a literal 'big' or 'little'")
+                if od == "little":
+                    little = 1
+            lv: int = e_const_int(m, f, little)
+            return e_call_rt(m, f, "pa_int_to_bytes", IR_STR, [recv13, nv, lv])
+    if rty == IR_FLOAT:
+        # R61 T-COV B14：float 方法面（stage0 method.cpp 0.952 分支）。
+        if attr == "is_integer":
+            m_arity(attr, args, 0, 0)
+            recv14: int = gen_expr(m, f, env, fn0.kids[0])
+            return e_call_rt(m, f, "pa_float_is_integer", IR_BOOL, [recv14])
+        if attr == "as_integer_ratio":
+            m_arity(attr, args, 0, 0)
+            recv15: int = gen_expr(m, f, env, fn0.kids[0])
+            return e_call_rt(m, f, "pa_float_as_integer_ratio",
+                             "tuple[" + IR_INT + ", " + IR_INT + "]", [recv15])
+        if attr == "hex":
+            m_arity(attr, args, 0, 0)
+            recv16: int = gen_expr(m, f, env, fn0.kids[0])
+            # stage0 只 call_runtime（不 push_temp；tc 类型 unknown）。
+            return e_call_rt(m, f, "pa_float_hex", IR_STR, [recv16])
+        if attr == "conjugate":
+            m_arity(attr, args, 0, 0)
+            return gen_expr(m, f, env, fn0.kids[0])
     # R37 G14：list.pop([idx]) / list.insert(idx, value)。pop 先取元素（借用），
     # 堆元素补 rc_inc + 登记临时栈（del 会释放容器那份引用），再删；insert 对
     # 堆值先 retain 再带元素种类调 pa_list_insert。
@@ -363,6 +638,105 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
             m_arity(attr, args, 0, 0)
             recv14: int = gen_expr(m, f, env, fn0.kids[0])
             e_call_rt_void(m, f, "pa_dict_clear", [recv14])
+            return e_const_none(m, f)
+    # R61 T-COV B14：list/tuple 的 index/count 与 list 的 remove/extend/sort/reverse
+    # （stage0 lower/method/method_containers.cpp）。元素比较种类/排序描述符见
+    # seq_cmp_kind / seq_sort_kind / seq_sort_desc。
+    seq_et: str = container_elem_ty(rty)
+    seq_is_list: int = 0
+    if ty_is_list_ty(rty) == 1:
+        seq_is_list = 1
+        if seq_et == "" and list_inner_ty(rty) == "unknown":
+            seq_et = "unknown"
+    if seq_et == "" and ty_is_tuple_ty(rty) == 1:
+        tes_l: list[str] = tuple_elem_tys(rty)
+        if len(tes_l) > 0 and tes_l[0] != "...":
+            seq_et = tes_l[0]
+    if seq_et != "":
+        if attr == "index":
+            m_arity(attr, args, 1, 3)
+            recvq: int = gen_expr(m, f, env, fn0.kids[0])
+            vty_q: str = expr_type(m, env, args[0])
+            vq: int = gen_expr(m, f, env, args[0])
+            vq = coerce(m, f, vq, vty_q, seq_et)
+            stq: int = 0
+            spq: int = 0
+            if len(args) >= 2:
+                sty_q: str = expr_type(m, env, args[1])
+                stq = coerce(m, f, gen_expr(m, f, env, args[1]), sty_q, IR_INT)
+            else:
+                stq = e_const_int(m, f, 0)
+            if len(args) >= 3:
+                spy_q: str = expr_type(m, env, args[2])
+                spq = coerce(m, f, gen_expr(m, f, env, args[2]), spy_q, IR_INT)
+            else:
+                spq = e_const_int(m, f, 9223372036854775807)
+            ekq: int = e_const_int(m, f, seq_cmp_kind(seq_et))
+            return e_call_rt(m, f, "pa_list_index", IR_INT,
+                             [recvq, vq, ekq, stq, spq])
+        if attr == "count":
+            m_arity(attr, args, 1, 1)
+            recvc: int = gen_expr(m, f, env, fn0.kids[0])
+            vty_c: str = expr_type(m, env, args[0])
+            vc: int = gen_expr(m, f, env, args[0])
+            vc = coerce(m, f, vc, vty_c, seq_et)
+            ekc: int = e_const_int(m, f, seq_cmp_kind(seq_et))
+            return e_call_rt(m, f, "pa_list_count", IR_INT, [recvc, vc, ekc])
+        if attr == "remove" and seq_is_list == 1:
+            m_arity(attr, args, 1, 1)
+            recvrm: int = gen_expr(m, f, env, fn0.kids[0])
+            vty_rm: str = expr_type(m, env, args[0])
+            vrm: int = gen_expr(m, f, env, args[0])
+            vrm = coerce(m, f, vrm, vty_rm, seq_et)
+            ekrm: int = e_const_int(m, f, seq_cmp_kind(seq_et))
+            zrm: int = e_const_int(m, f, 0)
+            mxrm: int = e_const_int(m, f, 9223372036854775807)
+            idxrm: int = e_call_rt(m, f, "pa_list_index", IR_INT,
+                                   [recvrm, vrm, ekrm, zrm, mxrm])
+            e_call_rt_void(m, f, "pa_list_del_index", [recvrm, idxrm])
+            return e_const_none(m, f)
+        if attr == "extend" and seq_is_list == 1:
+            m_arity(attr, args, 1, 1)
+            recve: int = gen_expr(m, f, env, fn0.kids[0])
+            oty_e: str = expr_type(m, env, args[0])
+            other_e: int = gen_expr(m, f, env, args[0])
+            if ty_is_list_ty(oty_e) == 1 or ty_is_tuple_ty(oty_e) == 1:
+                e_call_rt_void(m, f, "pa_list_extend", [recve, other_e])
+                return e_const_none(m, f)
+            unsup("list.extend() argument type " + oty_e)
+        if attr == "reverse" and seq_is_list == 1:
+            m_arity(attr, args, 0, 0)
+            recvv: int = gen_expr(m, f, env, fn0.kids[0])
+            e_call_rt_void(m, f, "pa_list_reverse", [recvv])
+            return e_const_none(m, f)
+        if attr == "sort" and seq_is_list == 1:
+            # stage0：pa_list_sort(recv, kind, desc)；reverse= 只接受字面量
+            # True/False（排完再 pa_list_reverse）；key= 仍 fail-closed。
+            m_arity(attr, args, 0, 0)
+            recvsort: int = gen_expr(m, f, env, fn0.kids[0])
+            revs: int = 0
+            igs: int = 0
+            while igs < len(n.groups):
+                labs: str = n.groups[igs].label
+                if labs[0:8] == "keyword " and labs != "args:":
+                    kns: str = labs[8:len(labs) - 1]
+                    if kns != "reverse":
+                        unsup("list.sort key= 未建模")
+                    kvs: list[Node] = n.groups[igs].kids
+                    if len(kvs) != 1:
+                        unsup("list.sort reverse shape")
+                    if kvs[0].head == "Constant(True)":
+                        revs = 1
+                    elif kvs[0].head == "Constant(False)":
+                        revs = 0
+                    else:
+                        unsup("list.sort(reverse=) requires a literal True/False")
+                igs += 1
+            kds: int = e_const_int(m, f, seq_sort_kind(seq_et))
+            dcs: int = e_const_str(m, f, intern_str(m, seq_sort_desc(seq_et)))
+            e_call_rt_void(m, f, "pa_list_sort", [recvsort, kds, dcs])
+            if revs == 1:
+                e_call_rt_void(m, f, "pa_list_reverse", [recvsort])
             return e_const_none(m, f)
     # R57 T-COV：dict.items()/keys()/values() → pa_dict_items/keys/values 物化
     # 新 list（堆值进临时栈；借用口径与 stage0 -O0 同）。
@@ -484,6 +858,13 @@ def refine_expr(m: IrMod, env: Env, n: Node) -> None:
                             if at[0:5] == "list[":
                                 et = at[5:len(at) - 1]
                         refine_gelem(m, env, gi, et)
+                    elif (gi >= 0 and m.globals_t[gi][0:5] == "dict[" and
+                          method_attr_name(fn0) == "update" and len(args) >= 1):
+                        # R61 T-COV B14：空 dict 全局经 g.update({...}) 细化键/值
+                        # 类型（stage0 typecheck 按 update 字面量实参填洞）。
+                        au: str = dict_literal_ty(m, env, args[0])
+                        if au[0:5] == "dict[":
+                            refine_gdict(m, env, gi, dict_key_ty(au), dict_val_ty(au))
             elif fn0.kind == "LEAF" and fn0.head[0:5] == "Name(":
                 cnf: str = head_args(fn0.head)
                 fi: int = fn_find(m, cnf)

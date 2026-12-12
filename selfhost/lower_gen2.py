@@ -604,3 +604,14 @@ def gen_method_rt(m: IrMod, label: str, b: Node, rt: str, asy_m: int) -> list[st
         rt = gm
     out: list[str] = [rt, gm]
     return out
+
+
+def gen_method_ret_ty2(attr: str, bty: str) -> str:
+    # R61 T-COV B14：生成器对象方法调用的静态结果类型（stage0 lower_method_generator）：
+    # __next__/send → 元素类型；close → None；其余 fail-closed。
+    if attr == "__next__" or attr == "send":
+        return generator_elem_ty(bty)
+    if attr == "close":
+        return IR_NONE
+    unsup("generator method ." + attr)
+    return ""

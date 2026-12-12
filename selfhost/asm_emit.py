@@ -370,6 +370,13 @@ GENERIC_RTS.append("pa_dict_remove")
 GENERIC_RTS.append("pa_dict_pop")
 GENERIC_RTS.append("pa_dict_popitem")
 GENERIC_RTS.append("pa_dict_pop_last")
+# R61 T-COV B14：方法面扩批的普通 ABI 运行时入口（实参 %rdi.. 按序、
+# 返回值 %rax；stage0 backend/call_rt.cpp 的 gen_rt_iN 分组）。
+GENERIC_RTS += ["pa_list_sort", "pa_list_count", "pa_str_partition"]
+GENERIC_RTS += ["pa_bytes_method", "pa_bytes_hex"]
+GENERIC_RTS += ["pa_int_as_integer_ratio", "pa_int_to_bytes"]
+GENERIC_RTS += ["pa_dict_get_opt"]
+GENERIC_RTS.append("pa_gen_close")
 
 def module_has_unknown_vreg(m: Module) -> int:
     # stage0 ir_module_needs_unknown_index：静态类型 unknown 的 vreg 只要不是
@@ -749,6 +756,17 @@ def gen_call_rt(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         if ins.dst >= 0 and f.use_count[ins.dst] > 0:
             move_fp(st, dst_mop(f, st, ins.dst), "%xmm0")
         return
+    if (ins.rt == "pa_float_is_integer" or ins.rt == "pa_float_hex" or
+            ins.rt == "pa_float_as_integer_ratio"):
+        # R61 T-COV B14：stage0 GenRtF1 —— 单 double 实参进 %xmm0；返回值
+        # （bool/str*/tuple*）在 %rax（dst 类型不是浮点）。
+        emit2(st, "movsd", src_mop(f, st, ins.uses[0]), "%xmm0")
+        emit1(st, "call", ins.rt)
+        if ins.dst >= 0 and f.use_count[ins.dst] > 0:
+            df1: str = dst_mop(f, st, ins.dst)
+            if df1 != "%rax":
+                emit2(st, "movq", "%rax", df1)
+        return
     if ins.rt == "pa_round_f64":
         # backend GenRtF1I1：实参 0 是 double（xmm0），实参 1 是 ndigits（%rdi）。
         emit2(st, "movsd", src_mop(f, st, ins.uses[0]), "%xmm0")
@@ -852,7 +870,8 @@ def gen_call_rt(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         callee: str = ins.rt
         # R37 G11：dict[str, 标量] 的取/写/存在性走 _str 快入口。
         if (ins.rt == "pa_dict_get" or ins.rt == "pa_dict_set" or
-                ins.rt == "pa_dict_contains" or ins.rt == "pa_dict_get_or") and len(ins.uses) > 0:
+                ins.rt == "pa_dict_contains" or ins.rt == "pa_dict_get_or" or
+                ins.rt == "pa_dict_get_opt") and len(ins.uses) > 0:
             aty0: str = f.vtypes[ins.uses[0]] if ins.uses[0] < len(f.vtypes) else ""
             if strdict_fast_shape(aty0) == 1:
                 if ins.rt == "pa_dict_get":
@@ -861,6 +880,8 @@ def gen_call_rt(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
                     callee = "pa_dict_set_str"
                 elif ins.rt == "pa_dict_get_or":
                     callee = "pa_dict_get_or_str"
+                elif ins.rt == "pa_dict_get_opt":
+                    callee = "pa_dict_get_opt_str"
                 else:
                     callee = "pa_dict_contains_str"
         # R57 T-COV B04：rtfn 声明实参个数 < IR call.rt 实参个数时按 stage0
