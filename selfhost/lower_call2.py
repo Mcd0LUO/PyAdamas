@@ -453,3 +453,21 @@ def gen_bytes_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
         return emit_bytes_method(m, f, recv8, 10, ret, parts, -1, -1)
     unsup("bytes method ." + attr)
     return 0
+
+
+def pymod_box_unknown_float_args(m: IrMod, f: IrFn, params: list[str],
+                                 hasv: list[int], atys: list[str],
+                                 argv: list[int]) -> None:
+    # stage0 bind_args 的最后一转（默认值补全之后）：unknown 形参的 float 实参
+    # 按 unknown 域装箱（CPYFLOAT 盒 + RcTempUnknown，语句水位负责 cleanup）。
+    i: int = 0
+    j: int = 0
+    while i < len(params):
+        if params[i] != "*":
+            if hasv[i] == 1 and params[i] == "unknown" and atys[i] == IR_FLOAT:
+                v: int = e_call_rt(m, f, "pa_any_from_f64", "unknown", [argv[j]])
+                rc_temp_push_unknown(m, f, v)
+                fresh_add(f, v)
+                argv[j] = v
+            j += 1
+        i += 1

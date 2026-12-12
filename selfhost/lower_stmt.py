@@ -407,6 +407,7 @@ def gen_assign_to(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> No
     s: int = fn_slot_find(f, nm)
     if s >= 0:
         ty2: str = f.slot_ty[s]
+        dyn_assign_check(m, f, v, vty, ty2)
         v = coerce(m, f, v, vty, ty2)
         if ty2 == "unknown":
             # R52 cover1：stage0 store_slot 的 unknown 槽分支（impl_slots.cpp）：
@@ -454,6 +455,7 @@ def gen_assign_to(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> No
     gi: int = gfind(m, nm)
     if gi < 0:
         unsup("assignment to unknown global " + nm)
+    dyn_assign_check(m, f, v, vty, m.globals_t[gi])
     v = coerce(m, f, v, vty, m.globals_t[gi])
     if m.globals_t[gi] == "unknown":
         # R50：unknown 全局按源类型决定 retain 口径（stage0 store_global）。

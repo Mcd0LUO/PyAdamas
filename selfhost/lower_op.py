@@ -39,14 +39,18 @@ def gen_dict_literal(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         gi += 1
         vn: Node = n.groups[gi].kids[0]
         gi += 1
+        kty: str = expr_type(m, env, kn)
         k: int = gen_expr(m, f, env, kn)
-        k = coerce(m, f, k, expr_type(m, env, kn), kt)
-        if is_heap(kt) == 1:
-            retain_elem(m, f, k)
+        k = coerce(m, f, k, kty, kt)
+        # stage0 lower_dict：move_fresh 失败才 retain_elem（unknown 域按注册表
+        # 保守 retain；fresh 堆值被容器 take 走，标量域不 retain）。
+        if take_owned_fresh(m, f, k, kt, kty) == 0:
+            retain_elem_kind(m, f, k, own_kind_of(kt), kty)
+        vty: str = expr_type(m, env, vn)
         v: int = gen_expr(m, f, env, vn)
-        v = coerce(m, f, v, expr_type(m, env, vn), vt)
-        if is_heap(vt) == 1:
-            retain_elem(m, f, v)
+        v = coerce(m, f, v, vty, vt)
+        if take_owned_fresh(m, f, v, vt, vty) == 0:
+            retain_elem_kind(m, f, v, own_kind_of(vt), vty)
         e_call_rt_void(m, f, "pa_dict_set", [d, k, v])
     return d
 

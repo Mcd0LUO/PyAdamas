@@ -887,8 +887,7 @@ def pymod_call_value(m: IrMod, f: IrFn, callee: int, argv: list[int], ty: str) -
         i += 1
     body += ")"
     v: int = fn_def(m, f, ty, body)
-    # R50 setjmp1：用户间接调用（stage0 def_heap）unknown 返回 → push_temp_unknown
-    # （调用方所有的引用经临时栈释放；551_secrets 的 secrets.choice 返回值形态）。
+    # R50 setjmp1：用户间接调用 unknown 返回 → push_temp_unknown（临时栈释放；551_secrets 的 secrets.choice）。
     if ty == "unknown":
         rc_temp_push_unknown(m, f, v)
     return v
@@ -1000,6 +999,7 @@ def pymod_call(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str,
                 unsup("import " + mod + " member " + member + " (实参不足)")
         argv.append(vals[i])
         i += 1
+    pymod_box_unknown_float_args(m, f, params, hasv, atys, argv)
     v: int = pymod_call_value(m, f, callee, argv, ret)
     if ret != IR_NONE and is_heap(ret) == 1:
         rc_temp_push(m, f, v)

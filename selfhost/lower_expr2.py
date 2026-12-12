@@ -272,13 +272,13 @@
         return gen_call(m, f, env, n)
     if k == "SEQ" and n.head == "List":
         et: str = list_elem_ty(m, env, n)
-        if len(n.kids) == 0 and m.expect[0:5] == "list[":
-            et = m.expect[5:len(m.expect) - 1]
-        if len(n.kids) == 0 and m.expect == "unknown":
-            # R57 T-COV：空 list 字面量作为未注解（unknown）形参的实参时，
-            # stage0 的元素洞保持 list[unknown]（secrets.choice([]) 实测：
-            # pa_list_new(0, 3)）。
+        if len(n.kids) == 0:
+            # stage0 typecheck：空 list 字面量的元素域是洞（list[unknown]），
+            # 只有 typed-literal 目标（m.expect=list[...]）才按目标定型
+            # （secrets.choice([]) 与 dict 字面量值位置的 [] 实测 list[unknown]）。
             et = "unknown"
+            if m.expect[0:5] == "list[":
+                et = m.expect[5:len(m.expect) - 1]
         vals: list[int] = []
         fresh_vals: list[int] = []
         i4: int = 0
@@ -444,6 +444,44 @@ def list_elem_ty2(m: IrMod, env: Env, n: Node) -> str:
                 et = "unknown"
         i += 1
     return et
+
+
+# ── 0.904 B1 运行期健全性检查（stage0 lower/expr_assign_target emit_dyn_assign_check）──
+def dyn_heap_elem(et: str) -> int:
+    # stage0 只对「堆元素列表」做运行期检查：class/str/bytes/list/dict/set/
+    # tuple/Exception/file/generator/coroutine/func/type 对象（标量列表不拦）。
+    if ty_is_cls(et) == 1 or is_exc_name(et) == 1:
+        return 1
+    if et == IR_STR or et == "bytes" or et == IR_FILE:
+        return 1
+    if (ty_is_list_ty(et) == 1 or ty_is_dict_ty(et) == 1 or
+            ty_is_set_ty(et) == 1 or ty_is_tuple_ty(et) == 1):
+        return 1
+    if et[0:10] == "generator" or et[0:10] == "coroutine":
+        return 1
+    if et[0:5] == "func(" or et[0:5] == "type[" or et == "type":
+        return 1
+    return 0
+
+
+def dyn_assign_check(m: IrMod, f: IrFn, v: int, src_ty: str, want: str) -> None:
+    # Any/unknown 值写入有标注目标时的运行期检查：list[类] 逐元素按类 id
+    # isinstance（kind=2/cid），其他堆元素列表按 elem_kind==1（kind=4）。
+    # 类实例本身不检查（cast/isinstance 动态写法不误伤，stage0 同口径）。
+    if src_ty != "unknown" or want[0:5] != "list[" or len(want) <= 6:
+        return
+    et: str = want[5:len(want) - 1]
+    if dyn_heap_elem(et) == 0:
+        return
+    if ty_is_cls(et) == 1:
+        ci: int = cls_find(et)
+        if ci >= 0:
+            e_call_rt_void(m, f, "pa_dyn_check",
+                           [v, e_const_int(m, f, 2), e_const_int(m, f, CLASSES[ci].cid)])
+            return
+    e_call_rt_void(m, f, "pa_dyn_check", [v, e_const_int(m, f, 4), e_const_int(m, f, 0)])
+
+
 # ── R59 m4-parity：@dataclass 合成 __repr__/__eq__（stage0 typecheck/dataclass.cpp）──
 # canonical 输入是裸 AST（无 desugar 遍），stage0 在 typecheck 期把合成方法注入
 # 类体。这里按 C++ 的合成 AST 形态逐节点复刻（字符串片段/操作数次序/行号一致）：
@@ -875,4 +913,3 @@ def retain_elem_kind(m: IrMod, f: IrFn, v: int, kind: int, vty: str) -> None:
         return
     if vty == "unknown" or vty == "":
         rc_inc_unknown(m, f, v)
-
