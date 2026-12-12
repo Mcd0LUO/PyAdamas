@@ -525,6 +525,11 @@ def gen_list_typed_literal(m: IrMod, f: IrFn, env: Env, n: Node, want: str) -> i
             rty = ety
         else:
             ev = coerce(m, f, ev, ety, et)
+            if ety == "unknown":
+                # stage0 retain_elem 的判据是 coerce 后 vreg 的静态类型：unknown →
+                # 带标注元素类型（如 list[Reading] 里塞 Any 值）时 coerce 无指令，
+                # vreg 仍按 unknown 记账，retain 走注册表（pa_rc_inc_unknown）。
+                rty = "unknown"
         # 所有权类别与 stage0 retain_elem(v, list_kind(want)) 同口径：按 coerce
         # 后 vreg 的静态类型（heap / unknown / 标量）决定 retain。
         if is_heap(rty):
@@ -969,6 +974,9 @@ def compile_fn(m: IrMod, n: Node, fi: int, nested: int, caps: list[str], captys:
             alloc_local_slot(env, f, nm2)
         i += 1
     alloc_env_slot(f)
+    # stage0 形参序言/入口 mark 的行注记 = 函数定义行（lambda 合成函数取其
+    # 表达式行；普通 def 与父语句行一致，不改变既有形态）。
+    m.cur_line = n.line
     f.fn_mark = fn_alloc(f)  # fn_mark（不产生临时值时只剩 vreg 空洞 %0）
     # 堆形参入口 retain/release 的最终形态由「函数体是否写过」决定。
     f.param_stored = param_stored_list(pn, pt, body)

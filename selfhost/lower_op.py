@@ -509,9 +509,11 @@ def gen_binop(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         rc_temp_push(m, f, v1)
         return v1
     if op == "+" and lt == "bytes" and rt == "bytes":
+        # stage0 expr_ops.cpp：bytes + bytes 与 str + str 同走通用 Bin（bin.add，
+        # 结果类型 bytes），不是 pa_bytes_concat（那是 += 的 stmt_assign 形态）。
         ab1: int = gen_expr(m, f, env, n.kids[0])
         bb1: int = gen_expr(m, f, env, n.kids[1])
-        vb1: int = e_call_rt(m, f, "pa_bytes_concat", "bytes", [ab1, bb1])
+        vb1: int = e_bin_ty(m, f, "add", "bytes", ab1, bb1)
         rc_temp_push(m, f, vb1)
         return vb1
     sq: str = binop_seq_ty(op, lts, rts)
