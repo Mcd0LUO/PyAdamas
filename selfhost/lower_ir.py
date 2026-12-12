@@ -921,6 +921,9 @@ def ann_attr_ty(n: Node) -> str:
             return nmp
     if mod != "":
         nm: str = n.head[11:len(n.head) - 1]
+        at1: str = ann_async_attr_ty(mod, nm)
+        if at1 != "":
+            return at1
         t: str = ann_tbl_find(ANN_ATTR_TYS, mod + "." + nm)
         if t != "":
             return t
@@ -952,6 +955,9 @@ def ann_sub_ty(n: Node) -> str:
         unsup("annotation Subscript")
     base: Node = n.kids[0]
     arg: Node = n.kids[1]
+    asub: str = ann_async_sub_ty(base, arg)
+    if asub != "":
+        return asub
     if base.kind != "LEAF" or base.head[0:5] != "Name(":
         unsup("annotation " + base.head)
     bn: str = head_args(base.head)

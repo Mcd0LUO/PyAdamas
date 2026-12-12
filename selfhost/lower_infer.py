@@ -776,6 +776,10 @@ def sup_ty_final(t: str) -> int:
         return 1
     if t[0:5] == "func(":
         return 1
+    # R60 covasync3：asyncio 原语（Event/Lock/Queue/Semaphore/Timeout/TaskGroup）
+    # 与 task/future 是 RC 堆签名类型（stage0 traits heap）。
+    if async_prim_heap(t) == 1:
+        return 1
     return sup_ty(t)
 
 

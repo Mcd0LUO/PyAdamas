@@ -411,6 +411,18 @@ def fill_bare_list_holes(m: IrMod, body: list[Node]) -> None:
         rnd += 1
 
 
+def async_prim_heap(t: str) -> int:
+    # R59 B07：任务/Future/asyncio 原语都是 RC 堆值（stage0 traits heap 口径）；
+    # 文本 = typecheck/query.h 的 type_name_impl（task[T]/future[T]/asyncio.*）。
+    if t == "task" or t[0:5] == "task[" or t == "future" or t[0:7] == "future[":
+        return 1
+    if (t == "asyncio.Event" or t == "asyncio.Lock" or t == "asyncio.Semaphore" or
+            t == "asyncio.Timeout" or t == "asyncio.TaskGroup" or
+            t == "asyncio.Queue" or t[0:14] == "asyncio.Queue["):
+        return 1
+    return 0
+
+
 def _check_func_stream(n: Node) -> None:
     # R57 T-COV covinf：precompute 期的结构检查（默认值/async/装饰器）保留；
     # 形参/返回的类型支持面检查推迟到 infer_validate（缺注解要等推断回填）。

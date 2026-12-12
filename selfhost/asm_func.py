@@ -1111,6 +1111,16 @@ GENERIC_RTS += [
     "pa_asyncio_task_cancelled", "pa_future_done", "pa_future_cancel",
     "pa_future_cancelled", "pa_queue_new",
 ]
+# R60 covasync3：asyncio 原语实例方法（Event/Lock/Semaphore/Queue）的 rt 入口
+# （stage0 ir/rtfn.def：i1/i2/none 全走普通 ABI；float 编组只用于 timeout 类）。
+GENERIC_RTS += [
+    "pa_event_set", "pa_event_is_set", "pa_event_wait",
+    "pa_lock_acquire", "pa_lock_release", "pa_lock_locked",
+    "pa_sem_acquire", "pa_sem_release", "pa_sem_locked",
+    "pa_queue_put", "pa_queue_get", "pa_queue_qsize", "pa_queue_empty",
+    "pa_queue_full", "pa_queue_join", "pa_queue_task_done",
+    "pa_queue_put_nowait", "pa_queue_get_nowait",
+]
 
 
 def rt_use_count(ins: Inst) -> int:
