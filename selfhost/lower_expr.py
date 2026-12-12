@@ -1,134 +1,14 @@
 # ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
 # 本文件：lower_expr.py —— selfhost/lower_expr.py 第 1/2 段（按原行序纯文本切片，无逻辑改动）。
-# 顺序契约：lower_expr.py → lower_expr2.py → lower_op.py → lower_call.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
+# R68：@dataclass 展开段切到 lower_inherit.py（行限），多继承预扫描逻辑在本段。
+# 顺序契约：lower_methodargs.py → lower_inherit.py → lower_expr.py → lower_expr2.py → lower_op.py → lower_call.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
-# ── R41 G21/R59：@dataclass 编译期展开（canonical 裸 AST；stage0 dataclass.cpp 同口径）──
-# 合成 __init__（本文件 dc_init_node）与 __repr__/__eq__（lower_expr2.py 的 dc_*_node）；
-# 字段默认值/field()/frozen/继承/多装饰器/带参装饰器 → fail-closed（prescan 既有报错路径）。
-def dc_dec_head(d: Node) -> str:
-    # 装饰器表达式 -> 被装饰对象名（仅裸名与点号形态；其它返回 ""）。
-    h: str = d.head
-    if d.kind == "LEAF" and h[0:5] == "Name(":
-        return head_args(h)
-    if d.kind == "BIN" and h[0:11] == "Attribute(.":
-        b: Node = d.kids[0]
-        if b.kind == "LEAF" and b.head[0:5] == "Name(":
-            return head_args(b.head) + "." + h[11:len(h) - 1]
-    return ""
-
-def dc_is_dataclass_dec(d: Node) -> int:
-    n: str = dc_dec_head(d)
-    if n == "dataclass" or n == "dataclasses.dataclass":
-        return 1
-    return 0
-
-def dc_is_dc_import(n: Node) -> int:
-    # `from dataclasses import dataclass`（仅裸名）：编译期展开后无运行期含义。
-    if n.kind != "LEAF" or n.head != "ImportFrom(dataclasses)":
-        return 0
-    if len(n.labels) != 1:
-        return 0
-    if n.labels[0] != "dataclass":
-        return 0
-    return 1
-
-def dc_module_has_dataclass(body: list[Node]) -> int:
-    i: int = 0
-    while i < len(body):
-        st: Node = body[i]
-        if st.kind == "CLASSDEF":
-            j: int = 0
-            while j < len(st.dec_exprs):
-                if dc_is_dataclass_dec(st.dec_exprs[j]) == 1:
-                    return 1
-                j += 1
-        i += 1
-    return 0
-
-def dc_init_node(st: Node, bs: list[Node]) -> Node:
-    # 合成 __init__(self, f1: T1, ...) 体 = self.f1 = f1 ...（字段声明序）。
-    fn: Node = new_node("FUNCDEF", "FunctionDef(__init__)")
-    fn.line = st.line
-    fn.args_info.append(make_arg("self", "arg"))
-    fn.pannot.append(Node())
-    fnames: list[str] = []
-    anns: list[Node] = []
-    j: int = 0
-    while j < len(bs):
-        b: Node = bs[j]
-        if b.kind == "LABELED" and b.head == "AnnAssign":
-            tg: Node = grp(b, "target:")[0]
-            if tg.kind != "LEAF" or tg.head[0:5] != "Name(":
-                unsup("dataclass field target")
-            fnames.append(head_args(tg.head))
-            anns.append(grp(b, "annotation:")[0])
-        j += 1
-    k: int = 0
-    while k < len(fnames):
-        a: ArgRec = make_arg(fnames[k], "arg")
-        a.ann = anns[k]
-        fn.args_info.append(a)
-        fn.pannot.append(anns[k])
-        k += 1
-    fn.params = format_params(fn.args_info)
-    one_group(fn, "returns:", new_node("LEAF", "Constant(None)"))
-    body2: list[Node] = []
-    k = 0
-    while k < len(fnames):
-        an: Node = new_node("LABELED", "Assign")
-        an.line = st.line
-        tg2: Node = new_node("BIN", "Attribute(." + fnames[k] + ")")
-        tg2.kids.append(new_node("LEAF", "Name(self)"))
-        one_group(an, "target:", tg2)
-        one_group(an, "value:", new_node("LEAF", "Name(" + fnames[k] + ")"))
-        body2.append(an)
-        k += 1
-    if len(body2) == 0:
-        ps: Node = new_node("LEAF", "Pass")
-        ps.line = st.line
-        body2.append(ps)
-    add_group(fn, "body:", body2)
-    return fn
-
-def dc_expand_class(st: Node) -> None:
-    if len(st.kids) > 0:
-        unsup("dataclass inheritance")
-    bs: list[Node] = grp(st, "body:")
-    has_init: int = 0
-    j: int = 0
-    while j < len(bs):
-        b: Node = bs[j]
-        if b.kind == "FUNCDEF" and head_args(b.head) == "__init__":
-            has_init = 1
-        j += 1
-    if has_init == 0:
-        bs.append(dc_init_node(st, bs))
-    dc_expand_repr_eq(st, bs)
-    # 装饰器已消解：prescan 的「class decorator」fail-closed 只保留给其它装饰器。
-    st.dec_exprs = []
-    st.decorators = []
-
-def dc_expand_module(body: list[Node]) -> None:
-    # 只在模块确有 @dataclass 时消解 dataclasses from-import（避免把普通
-    # from-import 的 fail-closed 放宽）；随后按声明序展开每个 @dataclass 类。
-    if dc_module_has_dataclass(body) == 0:
-        return
-    i: int = 0
-    while i < len(body):
-        st: Node = body[i]
-        if dc_is_dc_import(st) == 1:
-            # R59 修（fixedpoint）：stage0 对 `from dataclasses import dataclass`
-            # 在 -O0 产物里无运行期符号（实测 asm 无 pyadamas$dataclasses 引用），
-            # 编译期消解后直接移除该语句，避免自举 stage2 链接缺符号。
-            body.pop(i)
-            continue
-        if st.kind == "CLASSDEF" and len(st.dec_exprs) == 1 and dc_is_dataclass_dec(st.dec_exprs[0]) == 1:
-            dc_expand_class(st)
-        i += 1
 
 def prescan_classes(m: IrMod, body: list[Node]) -> None:
     dc_expand_module(body)
+    # R68 T-COV B05：类体非标准语句按 stage0 口径落到类定义点之后的模块级。
+    mi_flatten_class_bodies(body)
     # 第一遍：类名（字段/返回注解可能引用另一个类，先有全表）。
     i: int = 0
     while i < len(body):
@@ -151,29 +31,34 @@ def prescan_classes(m: IrMod, body: list[Node]) -> None:
             continue
         ci: Cls = Cls(len(CLASSES), head_args(st.head))
         if len(st.kids) > 0:
-            # R55 cover2：单继承 + 自定义异常类（多继承仍未建模，fail-closed）。
-            if len(st.kids) > 1:
-                unsup("multiple inheritance")
-            bn0: Node = st.kids[0]
-            if bn0.kind != "LEAF" or bn0.head[0:5] != "Name(":
-                unsup("class base expression")
-            bnm: str = head_args(bn0.head)
-            bidx: int = cls_find(bnm)
-            if bidx >= 0:
-                bci: Cls = CLASSES[bidx]
-                if bci.is_exc == 1:
-                    if bci.rich == 1:
-                        unsup("rich exception base " + bnm)
+            # R55 cover2：单继承 + 自定义异常类；R68 T-COV B05：多继承基类表
+            #（布局基类/MRO/vtable 合并见 lower_inherit.py；super() 仍未建模）。
+            kb0: int = 0
+            while kb0 < len(st.kids):
+                bn0: Node = st.kids[kb0]
+                if bn0.kind != "LEAF" or bn0.head[0:5] != "Name(":
+                    unsup("class base expression")
+                bnm: str = head_args(bn0.head)
+                bidx: int = cls_find(bnm)
+                if bidx >= 0:
+                    bci: Cls = CLASSES[bidx]
+                    if bci.is_exc == 1:
+                        if bci.rich == 1:
+                            unsup("rich exception base " + bnm)
+                        ci.is_exc = 1
+                        ci.exc_parent = bci.name
+                    else:
+                        ci.bases.append(bidx)
+                elif is_exc_name(bnm) == 1:
                     ci.is_exc = 1
-                    ci.exc_parent = bci.name
+                    ci.exc_parent = bnm
                 else:
-                    ci.base_cid = bidx
-                    ci.base_name = bnm
-            elif is_exc_name(bnm) == 1:
-                ci.is_exc = 1
-                ci.exc_parent = bnm
-            else:
-                unsup("class base " + bnm + " is not a supported class")
+                    unsup("class base " + bnm + " is not a supported class")
+                kb0 += 1
+            if len(ci.bases) > 0:
+                # base_cid 保持「首个普通基类」的旧口径（初始化链/默认值链用）。
+                ci.base_cid = ci.bases[0]
+                ci.base_name = CLASSES[ci.base_cid].name
         if len(st.dec_exprs) > 0:
             unsup("class decorator")
         bs: list[Node] = grp(st, "body:")
@@ -281,6 +166,11 @@ def prescan_classes(m: IrMod, body: list[Node]) -> None:
             unsup("class " + ci.name + " is never constructed (need_class_obj 未建模)")
         CLASSES.append(ci)
         i += 1
+    # R68 T-COV B05：MRO（基类在定义序，mro 已就绪）+ 布局基类定稿用的顺序。
+    i = 0
+    while i < len(CLASSES):
+        cls_mro_build(CLASSES[i])
+        i += 1
     # R38 G21：隐式字段补齐（显式字段/方法签名已就绪，按 stage0 定型序布局）。
     # R55 cover2：单继承先把基类显式字段前缀拼进来（隐式字段扫描要看得到继承
     # 字段，否则子类方法里写 self.<基类字段> 会被当成新隐式字段）。
@@ -290,31 +180,10 @@ def prescan_classes(m: IrMod, body: list[Node]) -> None:
     while i < len(CLASSES):
         ci = CLASSES[i]
         ci.own_field_n = len(ci.fields)
-        if ci.base_cid >= 0:
-            bcl: Cls = CLASSES[ci.base_cid]
-            ci.pre_field_n = len(bcl.fields) + len(bcl.imp_names)
-            nf: list[str] = []
-            nft: list[str] = []
-            k: int = 0
-            while k < len(bcl.fields):
-                nf.append(bcl.fields[k])
-                nft.append(bcl.field_tys[k])
-                k += 1
-            # 基类的隐式字段在这一轮还没发到 fields 里（imp_layout 在 infer_holes
-            # 之后）；先把名字拼进子类，让子类方法里写 self.<继承隐式字段> 不被
-            # 误判成新字段。布局定稿时会整体换成基类定稿布局。
-            k = 0
-            while k < len(bcl.imp_names):
-                nf.append(bcl.imp_names[k])
-                nft.append(bcl.imp_tys[k])
-                k += 1
-            k = 0
-            while k < len(ci.fields):
-                nf.append(ci.fields[k])
-                nft.append(ci.field_tys[k])
-                k += 1
-            ci.fields = nf
-            ci.field_tys = nft
+        if len(ci.mro) > 1:
+            # R68：MRO 全部基类的显式+隐式字段名先拼进子类（隐式字段扫描要看
+            # 得到继承字段；布局定稿时整体换成基类定稿布局）。
+            mi_scan_prefix(ci)
         imp_scan_class(ci, ext)
         i += 1
     # R39 G21：空 list 隐式字段的类型洞使用点回填（单态；多态/无证据 fail-closed），
@@ -324,24 +193,12 @@ def prescan_classes(m: IrMod, body: list[Node]) -> None:
     while i < len(CLASSES):
         ci = CLASSES[i]
         imp_layout_class(ci)
-        if ci.base_cid >= 0:
-            # 基类已定稿（定稿序 = 类定义序）：完整基类布局（显式+隐式）作前缀，
-            # 接本类「显式字段 + 隐式字段」（剥掉扫描期拼的显式前缀）。
-            bcl2: Cls = CLASSES[ci.base_cid]
-            nf: list[str] = []
-            nft: list[str] = []
-            k: int = 0
-            while k < len(bcl2.fields):
-                nf.append(bcl2.fields[k])
-                nft.append(bcl2.field_tys[k])
-                k += 1
-            k = ci.pre_field_n
-            while k < len(ci.fields):
-                nf.append(ci.fields[k])
-                nft.append(ci.field_tys[k])
-                k += 1
-            ci.fields = nf
-            ci.field_tys = nft
+        if len(ci.mro) > 1:
+            # R68：基类已定稿（定稿序 = 类定义序）：布局基类整块前缀 + 其它
+            # 非前缀基类自有字段块 + 本类「显式+隐式」；非布局基类字段移位
+            #（需要 adjustor thunk）→ fail-closed。
+            mi_finalize_layout(ci)
+            mi_check_layout(ci)
         ci.own_fields = []
         ci.own_field_tys = []
         k = ci.pre_field_n
@@ -381,15 +238,7 @@ def prescan_classes(m: IrMod, body: list[Node]) -> None:
         i += 1
     i = 0
     while i < len(CLASSES):
-        k = CLASSES[i].base_cid
-        while k >= 0:
-            j = 0
-            while j < len(SEALED_CIDS):
-                if SEALED_CIDS[j] == k:
-                    SEALED_CIDS.pop(j)
-                    break
-                j += 1
-            k = CLASSES[k].base_cid
+        mi_sealed_remove(CLASSES[i])
         i += 1
     # 第三遍：vtable 尺寸 = 模块内方法名（首现）总数；空槽 -1。
     i = 0

@@ -157,13 +157,20 @@ def build_class_meta(m: Module, src: Src) -> None:
             k += 1
         if own_filled != len(methods) or nfilled < own_filled:
             fail("class " + cname + " vtable/method count mismatch (继承未建模)")
+        # R68 T-COV B05：多继承 MRO（lower 已按布局口径算好；单继承链同旧值）。
         mro: list[int] = [i]
-        kb: int = -1
-        if i < len(CLASSES):
-            kb = CLASSES[i].base_cid
-        while kb >= 0:
-            mro.append(kb)
-            kb = CLASSES[kb].base_cid
+        if i < len(CLASSES) and len(CLASSES[i].mro) > 1:
+            kb2: int = 1
+            while kb2 < len(CLASSES[i].mro):
+                mro.append(CLASSES[i].mro[kb2])
+                kb2 += 1
+        else:
+            kb: int = -1
+            if i < len(CLASSES):
+                kb = CLASSES[i].base_cid
+            while kb >= 0:
+                mro.append(kb)
+                kb = CLASSES[kb].base_cid
         m.cls_mro.append(mro)
         own: list[int] = []
         ns_names: list[str] = []
