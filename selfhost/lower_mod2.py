@@ -6,11 +6,9 @@
         unsup("class global missing: " + ci.name)
     store_global(m, f, gci, obj)
 
-
 # ── 模块级全局扫描（复刻 lower hoist_globals / scan_globals）──────────────
 def scan_add_name(tg: Node, out: list[str]) -> None:
     scan_add_target(tg, out)
-
 
 def scan_add_str(out: list[str], nm: str) -> None:
     # R45 网关：from-import 绑定名占模块级全局槽（stage0 hoist_globals 同口径）。
@@ -20,7 +18,6 @@ def scan_add_str(out: list[str], nm: str) -> None:
             return
         i += 1
     out.append(nm)
-
 
 def scan_globals(stmts: list[Node], out: list[str], hout: list[str]) -> None:
     i: int = 0
@@ -140,13 +137,11 @@ def find_module_ann(stmts: list[Node], name: str) -> Node:
         i += 1
     return Node()
 
-
 def is_empty_dict_lit(n: Node) -> int:
     if n.kind == "LABELED" and n.head == "Dict":
         if len(grp_all(n, "key:")) == 0:
             return 1
     return 0
-
 
 def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
     i: int = 0
@@ -423,7 +418,6 @@ def setup_globals(m: IrMod, body: list[Node]) -> Env:
         i += 1
     return env
 
-
 # ── dump ───────────────────────────────────────────────────────────
 def quote_ir(s: str) -> str:
     out: str = chr(34)
@@ -442,7 +436,6 @@ def quote_ir(s: str) -> str:
             out += c
         i += 1
     return out + chr(34)
-
 
 def dump_ir(m: IrMod) -> str:
     lines: list[str] = []
@@ -487,6 +480,7 @@ def dump_ir(m: IrMod) -> str:
             stxt += " s" + str(i) + "=" + f.slot_ty[i]
             i += 1
         lines.append(stxt)
+        sys.stderr.write("DUMP f" + str(fi) + " lbl=" + f.label + " nst=" + str(len(f.slot_ty)) + chr(10))
         bi: int = 0
         while bi < len(f.blocks):
             b: BBlk = f.blocks[bi]
@@ -513,7 +507,6 @@ def dump_ir(m: IrMod) -> str:
         fi += 1
     return chr(10).join(lines) + chr(10)
 
-
 # R58 T-COV strict: canonical 路径 fail-closed 语义预扫（del 后读名字 / 漏 return）。
 # 背景：pa canonical 全链没有 typecheck 段，stage0 在 typecheck 期拒绝的这些语义
 # 错误在 pa 里会被静默降级（del 写 0 后读到 0、漏 return 返回 0）。本预扫按 stage0
@@ -528,7 +521,6 @@ def cov_in_list(x: str, xs: list[str]) -> int:
         i += 1
     return -1
 
-
 def cov_undel(xs: list[str], nm: str) -> None:
     i: int = 0
     while i < len(xs):
@@ -537,7 +529,6 @@ def cov_undel(xs: list[str], nm: str) -> None:
             return
         i += 1
 
-
 def cov_copy_list(xs: list[str]) -> list[str]:
     out: list[str] = []
     i: int = 0
@@ -545,7 +536,6 @@ def cov_copy_list(xs: list[str]) -> list[str]:
         out.append(xs[i])
         i += 1
     return out
-
 
 def cov_reads(n: Node, deleted: list[str]) -> None:
     # 读位置的 Name：在 deleted 集合里 -> 按 stage0 同文报错（NameError 语义）。
@@ -569,7 +559,6 @@ def cov_reads(n: Node, deleted: list[str]) -> None:
             j += 1
         i += 1
 
-
 def cov_bind(n: Node, deleted: list[str]) -> None:
     # 绑定目标（stage0 declare 语义）：重新赋值即复活 del 名字。
     if n.kind == 'LEAF' and n.head[0:5] == 'Name(':
@@ -587,7 +576,6 @@ def cov_bind(n: Node, deleted: list[str]) -> None:
             cov_bind(n.kids[i], deleted)
             i += 1
 
-
 def cov_reads_group(n: Node, label: str, deleted: list[str]) -> None:
     i: int = 0
     while i < len(n.groups):
@@ -597,7 +585,6 @@ def cov_reads_group(n: Node, label: str, deleted: list[str]) -> None:
                 cov_reads(n.groups[i].kids[j], deleted)
                 j += 1
         i += 1
-
 
 def cov_bind_group(n: Node, label: str, deleted: list[str]) -> None:
     i: int = 0
@@ -609,7 +596,6 @@ def cov_bind_group(n: Node, label: str, deleted: list[str]) -> None:
                 j += 1
         i += 1
 
-
 def cov_del_target(t: Node, deleted: list[str]) -> None:
     # stage0 stmt_delete：先 expr(target)（读检查），再只对 Name 目标登记 deleted。
     if t.kind == 'LEAF' and t.head[0:5] == 'Name(':
@@ -619,7 +605,6 @@ def cov_del_target(t: Node, deleted: list[str]) -> None:
         deleted.append(nm)
         return
     cov_reads(t, deleted)
-
 
 def cov_block(stmts: list[Node], deleted: list[str]) -> None:
     # stage0 DelGuard(inherit=true)：嵌套块继承可见性；出块恢复快照，但
@@ -634,13 +619,11 @@ def cov_block(stmts: list[Node], deleted: list[str]) -> None:
         else:
             i += 1
 
-
 def cov_stmts(stmts: list[Node], deleted: list[str]) -> None:
     i: int = 0
     while i < len(stmts):
         cov_stmt(stmts[i], deleted)
         i += 1
-
 
 def cov_stmt(n: Node, deleted: list[str]) -> None:
     k: str = n.kind
@@ -759,7 +742,6 @@ def cov_stmt(n: Node, deleted: list[str]) -> None:
         cov_undel(deleted, head_args(n.head))
         return
 
-
 def cov_const_truthy(n: Node) -> int:
     if n.kind != 'LEAF':
         return 0
@@ -786,7 +768,6 @@ def cov_const_truthy(n: Node) -> int:
         return 1
     return 0
 
-
 def cov_break_node(n: Node) -> int:
     if n.kind == 'LEAF':
         if n.head == 'Break':
@@ -806,7 +787,6 @@ def cov_break_node(n: Node) -> int:
         i += 1
     return 0
 
-
 def cov_break_block(stmts: list[Node]) -> int:
     i: int = 0
     while i < len(stmts):
@@ -814,7 +794,6 @@ def cov_break_block(stmts: list[Node]) -> int:
             return 1
         i += 1
     return 0
-
 
 def cov_term_node(n: Node) -> int:
     k: str = n.kind
@@ -870,7 +849,6 @@ def cov_term_node(n: Node) -> int:
         return 1
     return 0
 
-
 def cov_term_block(stmts: list[Node]) -> int:
     i: int = 0
     while i < len(stmts):
@@ -878,7 +856,6 @@ def cov_term_block(stmts: list[Node]) -> int:
             return 1
         i += 1
     return 0
-
 
 def cov_hard_node(n: Node) -> int:
     if n.kind == 'TRY' or n.kind == 'MATCH' or n.kind == 'FOR':
@@ -895,7 +872,6 @@ def cov_hard_node(n: Node) -> int:
         i += 1
     return 0
 
-
 def cov_hard_block(stmts: list[Node]) -> int:
     i: int = 0
     while i < len(stmts):
@@ -903,7 +879,6 @@ def cov_hard_block(stmts: list[Node]) -> int:
             return 1
         i += 1
     return 0
-
 
 def cov_has_yield_node(n: Node) -> int:
     if n.kind == 'BIN':
@@ -928,7 +903,6 @@ def cov_has_yield_node(n: Node) -> int:
         i += 1
     return 0
 
-
 def cov_has_yield_block(stmts: list[Node]) -> int:
     i: int = 0
     while i < len(stmts):
@@ -936,7 +910,6 @@ def cov_has_yield_block(stmts: list[Node]) -> int:
             return 1
         i += 1
     return 0
-
 
 def cov_stub_block(stmts: list[Node]) -> int:
     i: int = 0
@@ -949,7 +922,6 @@ def cov_stub_block(stmts: list[Node]) -> int:
         else:
             return 0
     return 1
-
 
 def cov_ret_skip(ann: Node) -> int:
     # 1 = 不做漏 return 检查（返回 None / 无法证明非 None 的注解）。
@@ -965,7 +937,6 @@ def cov_ret_skip(ann: Node) -> int:
     if ann.kind == 'BIN' and ann.head == 'Subscript':
         return 0
     return 1
-
 
 def cov_missing_return(n: Node, body: list[Node]) -> None:
     if n.head.find(' async') >= 0:
@@ -986,18 +957,15 @@ def cov_missing_return(n: Node, body: list[Node]) -> None:
     nm: str = head_args(n.head)
     raise ValueError("'" + nm + "' may not return a value on all paths")
 
-
 def cov_func(n: Node) -> None:
     body: list[Node] = grp(n, 'body:')
     cov_stmts(body, [])
     cov_missing_return(n, body)
 
-
 def cov_precheck_module(mod: Node) -> None:
     # canonical 路径进入 lower 前调用：只做 fail-closed 语义检查，不改 IR 形态。
     if mod.kind == 'SEQ' and mod.head == 'Module':
         cov_stmts(mod.kids, [])
-
 
 # ── 入口 ───────────────────────────────────────────────────────────
 def lower_module_ir(mod: Node, srcpath: str) -> str:
@@ -1176,13 +1144,51 @@ def lower_module_ir(mod: Node, srcpath: str) -> str:
     while i < len(m.funcs):
         ir_relocate_early_fin(m.funcs[i])
         i += 1
+    # R63 M4 RA：每函数基础槽的 slot_owned（stage0 backend 帧记录 owned 清单的
+    # 直接输入；IR dump 不含）。口径 = IRFunction::new_slot 的「堆即 owned」默认，
+    # 再按 finalize_param_borrows（只读堆形参）与 borrow.cpp（借用槽）置 0；
+    # unknown 槽沿用 lowering 记账的 store 标记（stage0 同口径）。必须在 borrow 遍
+    # 之后采集（owner=false 的覆盖来自那一遍）。asm 侧按 f.idx 取用，内联追加的
+    # 槽超出池长时回退文本启发式（见 asm_o2.o2_frame_owned_overrides）。
+    while len(OWNED_FLAT) > 0:
+        OWNED_FLAT.pop()
+    while len(OWNED_OFF) > 0:
+        OWNED_OFF.pop()
+    i = 0
+    while i < len(m.funcs):
+        OWNED_OFF.append(len(OWNED_FLAT))
+        of: IrFn = m.funcs[i]
+        s = 0
+        while s < len(of.slot_ty):
+            own: int = 0
+            if is_heap(of.slot_ty[s]) == 1:
+                own = 1
+            if s < len(of.slot_owned) and of.slot_owned[s] == 1:
+                own = 1
+            k = 0
+            while k < len(of.borrow_slots):
+                if of.borrow_slots[k] == s:
+                    own = 0
+                k += 1
+            k = 0
+            while k < len(of.params):
+                if of.params[k] == s and param_slot_stored(of, s) == 0:
+                    own = 0
+                k += 1
+            k = 0
+            while k < len(of.owned_false):
+                if of.owned_false[k] == s:
+                    own = 0
+                k += 1
+            OWNED_FLAT.append(own)
+            s += 1
+        i += 1
+    OWNED_OFF.append(len(OWNED_FLAT))
     return dump_ir(m)
-
 
 def lower_source_text(src: str, srcpath: str) -> str:
     mod: Node = parse_source(src)
     return lower_module_ir(mod, srcpath)
-
 
 def lower_file_ir(path: str) -> str:
     return lower_source_text(read_source(path), path)

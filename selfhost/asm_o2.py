@@ -1040,3 +1040,22 @@ def o2_fuse_after(st: EmitState, m: Module, f: Func, ins: Inst, code: int) -> in
         return 1
     return 0
 
+def o2_frame_owned_overrides(f: Func) -> list[int]:
+    # R63 M4 RA：-O2 帧记录 owned 清单按 lower 进程内交出的 slot_owned 静态标记
+    # 重建（stage0 IRFunction::new_slot 默认「堆即 owned」，只读堆形参/借用槽
+    # 置 0；IR dump 不含该 flag）。-O2 优化会把槽的 RC 记账删除，文本启发式
+    # （load.slot + rc_dec 相邻对）无法再分辨 owned 与借用槽，故用精确池。
+    # 返回 [] = 无覆盖（-O0 契约路径），调用方回退原启发式。内联追加的槽超出
+    # 池长时也回退启发式（池只含 lower 期基础槽）。
+    out: list[int] = []
+    if ASM_OPT2[0] != 1:
+        return out
+    ov: list[int] = lower_owned_flags(f.idx)
+    n: int = len(ov)
+    if n > f.n_named:
+        n = f.n_named
+    i: int = 0
+    while i < n:
+        out.append(ov[i])
+        i += 1
+    return out

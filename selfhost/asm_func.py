@@ -3,6 +3,34 @@
 # 顺序契约：asm_func.py → asm.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+    emit1(st, "movq", "%fs:pa_list_inline_pool@tpoff, %rax")
+    emit1(st, "testq", "%rax, %rax")
+    emit(st, "jz " + slow)
+    emit1(st, "movq", "(%rax), %r10")
+    emit1(st, "movq", "%r10, %fs:pa_list_inline_pool@tpoff")
+    emit1(st, "decl", "%fs:pa_list_inline_pool_count@tpoff")
+    emit1(st, "movq", "$0, (%rax)")
+    emit1(st, "movq", "$0, 8(%rax)")
+    emit1(st, "movl", "$1, 16(%rax)")
+    emit1(st, "movl", "$112, 20(%rax)")
+    emit1(st, "movb", "$1, 24(%rax)")
+    emit1(st, "movb", "$66, 25(%rax)")
+    emit2(st, "movq", "$" + str(n), "32(%rax)")
+    emit1(st, "movq", "$8, 40(%rax)")
+    emit1(st, "leaq", "80(%rax), %r10")
+    emit1(st, "movq", "%r10, 48(%rax)")
+    emit1(st, "movq", "$0, 56(%rax)")
+    emit1(st, "movq", "$0, 64(%rax)")
+    emit1(st, "movq", "$0, 72(%rax)")
+    ai = 0
+    while ai < n:
+        emit2(st, "movq", ARG_REGS[2 + ai], str(80 + 8 * ai) + "(%rax)")
+        ai += 1
+    emit(st, finish + ":")
+    if st.unknown_index_on == 1:
+        emit2(st, "movq", "%rax", "%rdi")
+        emit1(st, "call", "pa_tuple_inline_finish")
+    else:
         emit1(st, "leaq", "32(%rax), %rax")
     emit1(st, "jmp", done)
     emit(st, slow + ":")
@@ -1167,31 +1195,3 @@ GENERIC_RTS += [
     "pa_queue_put", "pa_queue_get", "pa_queue_qsize", "pa_queue_empty",
     "pa_queue_full", "pa_queue_join", "pa_queue_task_done",
     "pa_queue_put_nowait", "pa_queue_get_nowait", "pa_gen_next", "pa_gen_send",
-]
-
-def rt_use_count(ins: Inst) -> int:
-    # stage0 gen_rt_args_n 的截断口径：rtfn.def 声明实参数 < IR 实参数时取声明值。
-    n: int = len(ins.uses)
-    if ins.rt == "pa_re_subn_str" and n > 4:
-        n = 4
-    if ins.rt == "pa_queue_new" and n > 1:
-        n = 1
-    return n
-
-def make_list_kind(f: Func, ins: Inst) -> int:
-    # stage0 gen_make_list 的 MakeList.imm：IR dump 不打印，未定型 3（list[unknown]）
-    # 时从元素静态类别还原——字面量由 lower 的 list_kind_filled 退化到 2，但合成
-    # MakeList（asyncio.gather 的实参列表，lower_asyncio.cpp 置 imm=1）不是。
-    # 判据保守：仅「全部元素 vreg 类型相同且为堆」才认 1，其余 2（不猜混合）。
-    if len(ins.uses) == 0:
-        return 3
-    vt0: str = f.vtypes[ins.uses[0]] if ins.uses[0] < len(f.vtypes) else ""
-    if ty_class(vt0) != 1:
-        return 2
-    i: int = 1
-    while i < len(ins.uses):
-        vt1: str = f.vtypes[ins.uses[i]] if ins.uses[i] < len(f.vtypes) else ""
-        if vt1 != vt0:
-            return 2
-        i += 1
-    return 1

@@ -869,6 +869,21 @@ def gen_bin(st: EmitState, f: Func, ins: Inst) -> None:
         gen_bin_u64(st, f, ins, bop)
         return
     if bop == BIN_FLOORDIV or bop == BIN_MOD:
+        # R63 M4 RA：目标位置就是左操作数寄存器时，正 2 的幂除数/取模就地算
+        # （stage0 backend/ops.cpp gen_bin 的 opt_>=2 && INT_INPLACE_DIV 段）：
+        # `n = n // 2` 从 mov/sar/mov 三条变一条 sarq。只接 >1 的正 2 的幂；
+        # 上限与 DIVPOW2WIDE 同口径（2^31）。
+        if ASM_OPT2[0] == 1 and len(d) > 0 and d[0] == "%" and sa == d:
+            sv0: list[int] = imm_parse(sb)
+            if sv0[0] == 1:
+                cdiv0: int = sv0[1]
+                if (cdiv0 > 1 and cdiv0 <= 2147483648 and
+                        (cdiv0 & (cdiv0 - 1)) == 0):
+                    if bop == BIN_MOD:
+                        emit_imm_i(st, "andq", cdiv0 - 1, d)
+                    else:
+                        emit_imm_i(st, "sarq", pow2_log2_i(cdiv0), d)
+                    return
         mode: int = DIV_MODE_FLOOR
         if bop == BIN_MOD:
             mode = DIV_MODE_MOD
@@ -899,6 +914,15 @@ def gen_bin(st: EmitState, f: Func, ins: Inst) -> None:
     mn: str = bin_mnem(bop)
     if len(d) > 0 and d[0] == "%" and sa == d:
         emit2(st, mn, sb, d)
+        return
+    # R63 M4 RA：右操作数已经在 %rax（紧邻 CallDirect 返回值经 alias 传进来）时，
+    # 交换律 Bin 把两个操作数换过来就地算（stage0 backend/ops.cpp gen_bin 同段）：
+    # `mov 槽,%rax; imul %rax,%rax`（语义错）→ `imul 槽,%rax`，且省一条 mov。
+    if (ASM_OPT2[0] == 1 and sb == "%rax" and sa != "%rax" and
+            (bop == BIN_ADD or bop == BIN_MUL or bop == BIN_BITAND or
+             bop == BIN_BITOR or bop == BIN_BITXOR)):
+        emit2(st, mn, sa, "%rax")
+        move_to(st, d, "%rax")
         return
     if sa != "%rax":
         emit2(st, "movq", sa, "%rax")
@@ -1171,28 +1195,3 @@ def gen_cmp(st: EmitState, f: Func, ins: Inst) -> None:
         return
     cmp_compare(st, f, ins)
     d: str = dst_mop(f, st, ins.dst)
-    if aty == "u64":
-        emit1(st, CMP_SETCC_U[ins.ival], "%al")
-    else:
-        emit1(st, CMP_SETCC[ins.ival], "%al")
-    emit2(st, "movzbq", "%al", "%rax")
-    move_to(st, d, "%rax")
-
-def gen_cmp_branch(st: EmitState, f: Func, ins: Inst, br: Inst) -> None:
-    aty: str = f.vtypes[ins.uses[0]] if ins.uses[0] < len(f.vtypes) else ""
-    if aty == "str" or aty == "bytes":
-        if ins.ival == 4 or ins.ival == 5:
-            gen_cmp_branch_str(st, f, ins, br)
-        else:
-            gen_cmp_branch_strorder(st, f, ins, br)
-        return
-    if is_fp_ty(aty) == 1:
-        gen_cmp_branch_fp(st, f, ins, br)
-        return
-    comment(st, ins.text + " -> " + br.text)
-    cmp_compare(st, f, ins)
-    # R61 M4：stage0 -O2 的落点省跳（backend/fuse.cpp gen_cmp_branch）。
-    is_u64: int = 0
-    if aty == "u64":
-        is_u64 = 1
-    o2_emit_cmp_branch_int(st, f, br, is_u64, ins.ival)

@@ -3,6 +3,34 @@
 # 顺序契约：asm_func.py → asm.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+]
+
+def rt_use_count(ins: Inst) -> int:
+    # stage0 gen_rt_args_n 的截断口径：rtfn.def 声明实参数 < IR 实参数时取声明值。
+    n: int = len(ins.uses)
+    if ins.rt == "pa_re_subn_str" and n > 4:
+        n = 4
+    if ins.rt == "pa_queue_new" and n > 1:
+        n = 1
+    return n
+
+def make_list_kind(f: Func, ins: Inst) -> int:
+    # stage0 gen_make_list 的 MakeList.imm：IR dump 不打印，未定型 3（list[unknown]）
+    # 时从元素静态类别还原——字面量由 lower 的 list_kind_filled 退化到 2，但合成
+    # MakeList（asyncio.gather 的实参列表，lower_asyncio.cpp 置 imm=1）不是。
+    # 判据保守：仅「全部元素 vreg 类型相同且为堆」才认 1，其余 2（不猜混合）。
+    if len(ins.uses) == 0:
+        return 3
+    vt0: str = f.vtypes[ins.uses[0]] if ins.uses[0] < len(f.vtypes) else ""
+    if ty_class(vt0) != 1:
+        return 2
+    i: int = 1
+    while i < len(ins.uses):
+        vt1: str = f.vtypes[ins.uses[i]] if ins.uses[i] < len(f.vtypes) else ""
+        if vt1 != vt0:
+            return 2
+        i += 1
+    return 1
 
 def gen_async_special_rt(st: EmitState, f: Func, ins: Inst) -> int:
     # 返回 1 = 已发射；0 = 不属于本分支。

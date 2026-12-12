@@ -849,6 +849,7 @@ class BorrowPass:
             q: int = borrowed[s]
             if q >= 0 and q < len(self.f.slot_owned):
                 self.f.slot_owned[q] = 0
+                self.f.owned_false.append(q)
             s += 1
         self.sort_and_apply()
         return

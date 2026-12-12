@@ -3,6 +3,31 @@
 # 顺序契约：asm_emit_alu.py → asm_emit.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+    if aty == "u64":
+        emit1(st, CMP_SETCC_U[ins.ival], "%al")
+    else:
+        emit1(st, CMP_SETCC[ins.ival], "%al")
+    emit2(st, "movzbq", "%al", "%rax")
+    move_to(st, d, "%rax")
+
+def gen_cmp_branch(st: EmitState, f: Func, ins: Inst, br: Inst) -> None:
+    aty: str = f.vtypes[ins.uses[0]] if ins.uses[0] < len(f.vtypes) else ""
+    if aty == "str" or aty == "bytes":
+        if ins.ival == 4 or ins.ival == 5:
+            gen_cmp_branch_str(st, f, ins, br)
+        else:
+            gen_cmp_branch_strorder(st, f, ins, br)
+        return
+    if is_fp_ty(aty) == 1:
+        gen_cmp_branch_fp(st, f, ins, br)
+        return
+    comment(st, ins.text + " -> " + br.text)
+    cmp_compare(st, f, ins)
+    # R61 M4：stage0 -O2 的落点省跳（backend/fuse.cpp gen_cmp_branch）。
+    is_u64: int = 0
+    if aty == "u64":
+        is_u64 = 1
+    o2_emit_cmp_branch_int(st, f, br, is_u64, ins.ival)
 def gen_branch(st: EmitState, f: Func, ins: Inst) -> None:
     sa: str = src_mop(f, st, ins.uses[0])
     aty: str = f.vtypes[ins.uses[0]] if ins.uses[0] < len(f.vtypes) else ""
@@ -1170,31 +1195,3 @@ def gen_tuple_new_inline(st: EmitState, f: Func, ins: Inst, d: str, n: int) -> N
         ai += 1
     emit1(st, "jmp", finish)
     emit(st, full + ":")
-    emit1(st, "movq", "%fs:pa_list_inline_pool@tpoff, %rax")
-    emit1(st, "testq", "%rax, %rax")
-    emit(st, "jz " + slow)
-    emit1(st, "movq", "(%rax), %r10")
-    emit1(st, "movq", "%r10, %fs:pa_list_inline_pool@tpoff")
-    emit1(st, "decl", "%fs:pa_list_inline_pool_count@tpoff")
-    emit1(st, "movq", "$0, (%rax)")
-    emit1(st, "movq", "$0, 8(%rax)")
-    emit1(st, "movl", "$1, 16(%rax)")
-    emit1(st, "movl", "$112, 20(%rax)")
-    emit1(st, "movb", "$1, 24(%rax)")
-    emit1(st, "movb", "$66, 25(%rax)")
-    emit2(st, "movq", "$" + str(n), "32(%rax)")
-    emit1(st, "movq", "$8, 40(%rax)")
-    emit1(st, "leaq", "80(%rax), %r10")
-    emit1(st, "movq", "%r10, 48(%rax)")
-    emit1(st, "movq", "$0, 56(%rax)")
-    emit1(st, "movq", "$0, 64(%rax)")
-    emit1(st, "movq", "$0, 72(%rax)")
-    ai = 0
-    while ai < n:
-        emit2(st, "movq", ARG_REGS[2 + ai], str(80 + 8 * ai) + "(%rax)")
-        ai += 1
-    emit(st, finish + ":")
-    if st.unknown_index_on == 1:
-        emit2(st, "movq", "%rax", "%rdi")
-        emit1(st, "call", "pa_tuple_inline_finish")
-    else:

@@ -4,6 +4,12 @@
 # 顺序契约：asm_analysis.py → asm_o2a.py → asm_o2.py → asm_emit_alu.py（助手在前）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+        emit1(st, "jmp", ".Lincdone_" + str(done))
+        emit(st, ".Lincnonpos_" + str(nonpos) + ":")
+        emit1(st, "jmp", ".Lincslow_" + str(slow))
+    emit(st, ".Lincslow_" + str(slow) + ":")
+    emit1(st, "call", "pa_rc_inc_slow")
+    emit(st, ".Lincdone_" + str(done) + ":")
 
 ASM_OPT2: list[int] = [0]
 
