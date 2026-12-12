@@ -56,7 +56,7 @@ GROUPS = [
       "lower_op.py", "lower_print.py", "lower_op_method.py", "lower_call.py", "lower_call2.py",
       "lower_fill.py", "lower_stmt.py", "lower_raise.py", "lower_stmt2.py", "lower_infer.py",
       "lower_for_cls.py", "lower_with.py", "lower_mod.py", "lower_mod2.py", "lower_async.py",
-      "lower_closure.py"]),
+      "lower_closure.py", "lower_builtin2.py"]),
     ("pa_compiler", "72e5bb81", "pa_compiler.py", None,
      ["pc_base.py", "pc_native.py", "pa_compiler.py", "pc_tail.py"]),
 ]
@@ -126,8 +126,11 @@ POST_SPLIT_EDITS = {
                "strict: cov_precheck_module fail-closed 预扫 + 无 __init__ 构造拒绝；"
                "covmisc1: 新增 lower_natcls.py 段（原生模块类 datetime/pathlib/re/deque 的构造/"
                "方法/属性/模块函数 rt 直调表）+ is_heap/sup_ty/coerce/print/str/Path-division/"
-               "from-import 接线；lower_mod/lower_expr/lower_call 尾段再切（保持每段 <=1200 行）",
-               "2881d7fca6a40c14"),
+               "from-import 接线；lower_mod/lower_expr/lower_call 尾段再切（保持每段 <=1200 行）；"
+               "R58 T-COV（B13）: 新增 lower_builtin2.py 段（zip 值形态/星号、min/max 单 iterable·"
+               "多实参·key=len、类型名 from_bytes·fromhex、类实例 __call__；元组解包赋值 + 元组"
+               "目标的作用域/全局扫描；divmod/isinstance/type 与 master R57 实现并存，分派以 master 优先）",
+               "ccaf277134def6c5"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -163,8 +166,11 @@ POST_SPLIT_EDITS = {
             "R57 T-COV: pa_dict_items 普通 ABI 注册（dict.items() 物化）；tuple_owner_kind"
             "对 tuple[float,...] 保持 0（stage0 list_kind 只给 List 打 4）；"
             "covmisc1: 原生模块类 rt 入口（pa_date_new/pa_datetime_*/pa_timedelta_*/pa_path_*/"
-            "pa_re_*）普通 ABI 注册 + pa_re_subn_str 的 i4 实参截断（stage0 gen_rt_args_n 口径）",
-            "a0a91035eb8eb698"),
+            "pa_re_*）普通 ABI 注册 + pa_re_subn_str 的 i4 实参截断（stage0 gen_rt_args_n 口径）；"
+            "R58 T-COV（B13）: pa_zip2_list/pa_zip_star/pa_minmax_by_keys/pa_int_from_bytes/"
+            "pa_float_fromhex/pa_bytes_fromhex rt 注册、bytes 字面量不参与 cmp_strconst 立即数"
+            "特化、内联元组快路径在存活堆索引模式下走 pa_tuple_inline_finish 补登记",
+            "ecf02b191180ec6f"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

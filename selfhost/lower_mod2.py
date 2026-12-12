@@ -9,15 +9,7 @@
 
 # ── 模块级全局扫描（复刻 lower hoist_globals / scan_globals）──────────────
 def scan_add_name(tg: Node, out: list[str]) -> None:
-    if tg.kind != "LEAF" or tg.head[0:5] != "Name(":
-        return
-    nm: str = head_args(tg.head)
-    i: int = 0
-    while i < len(out):
-        if out[i] == nm:
-            return
-        i += 1
-    out.append(nm)
+    scan_add_target(tg, out)
 
 
 def scan_add_str(out: list[str], nm: str) -> None:
@@ -188,6 +180,19 @@ def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
                 while j < len(st.groups):
                     if st.groups[j].label == "target:":
                         tg2: Node = st.groups[j].kids[0]
+                        if tg2.kind == "SEQ" and tg2.head == "Tuple":
+                            tt2: list[str] = tuple_elem_tys(vty)
+                            tk2: int = 0
+                            while tk2 < len(tg2.kids) and tk2 < len(tt2):
+                                ck2: Node = tg2.kids[tk2]
+                                if ck2.kind == "LEAF" and ck2.head[0:5] == "Name(":
+                                    gk2: int = gfind(m, head_args(ck2.head))
+                                    if gk2 >= 0 and m.globals_t[gk2] == "":
+                                        m.globals_t[gk2] = tt2[tk2]
+                                        env.set(head_args(ck2.head), tt2[tk2])
+                                tk2 += 1
+                            j += 1
+                            continue
                         if tg2.kind == "LEAF" and tg2.head[0:5] == "Name(":
                             nm2: str = head_args(tg2.head)
                             gi2: int = gfind(m, nm2)

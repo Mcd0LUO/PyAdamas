@@ -201,6 +201,11 @@ def gen_builtin_isinstance(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     st: str = expr_type(m, env, ia[0])
     tgt: str = ty_static_name(st)
     hit: int = 0
+    if nm == "object":
+        # R58 B13：object 目标恒真（stage0 静态折叠口径）。
+        if tgt == "":
+            unsup("isinstance of " + st)
+        return e_const_bool(m, f, 1)
     if nm == "int":
         if st == IR_BOOL:
             hit = 1
@@ -622,6 +627,11 @@ def gen_compare(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         unsup("comparison op " + op)
     lt: str = expr_type(m, env, n.kids[0])
     rt: str = expr_type(m, env, n.kids[1])
+    # R58 B13：type 对象比较（type(x) == int 等）按静态类型名常量折叠。
+    if lt == "type" or rt == "type":
+        if lt != "type" or rt != "type":
+            unsup("type comparison with " + lt + "/" + rt)
+        return gen_type_compare(m, f, env, n, kind)
     # R37 G12：str 比较（==/!=/< /<=/>/>=）在 IR 里仍是 cmp.*（操作数是 str），
     # 内容比较由后端（pa_str_eq / pa_str_cmp）完成；这里只放行类型。
     if lt == IR_STR or rt == IR_STR:

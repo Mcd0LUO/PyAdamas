@@ -342,6 +342,9 @@ GENERIC_RTS += [
     "pa_re_pattern_flags", "pa_re_pattern_groups", "pa_re_lastindex", "pa_re_lastgroup",
 ]
 
+GENERIC_RTS += ["pa_zip2_list", "pa_zip_star", "pa_minmax_by_keys",
+                "pa_int_from_bytes", "pa_float_fromhex", "pa_bytes_fromhex"]
+
 
 def module_has_unknown_vreg(m: Module) -> int:
     # stage0 ir_module_needs_unknown_index：静态类型 unknown 的 vreg 只要不是
@@ -1108,7 +1111,11 @@ def gen_tuple_new_inline(st: EmitState, f: Func, ins: Inst, d: str, n: int) -> N
         emit2(st, "movq", ARG_REGS[2 + ai], str(80 + 8 * ai) + "(%rax)")
         ai += 1
     emit(st, finish + ":")
-    emit1(st, "leaq", "32(%rax), %rax")
+    if st.unknown_index_on == 1:
+        emit2(st, "movq", "%rax", "%rdi")
+        emit1(st, "call", "pa_tuple_inline_finish")
+    else:
+        emit1(st, "leaq", "32(%rax), %rax")
     emit1(st, "jmp", done)
     emit(st, slow + ":")
     emit2(st, "movq", "$" + str(n), ARG_REGS[0])

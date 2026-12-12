@@ -508,7 +508,7 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             gi: int = gfind(m, nm)
             if gi >= 0:
                 return m.globals_t[gi]
-            unsup("unknown name " + nm)
+            return unresolved_name_ty(m, env, nm)
         if h[0:9] == "Constant(":
             inner: str = const_inner(h)
             if inner == "True" or inner == "False":
@@ -742,6 +742,10 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             if nck2 != "":
                 return nck2
             # R45 网关：native 模块成员调用（math.sqrt/os.path.exists/...）。
+
+            tcall: str = type_attr_call_ty(m, env, fn0, n)
+            if tcall != "":
+                return tcall
             mv: int = mod_resolve_attr(fn0)
             if mv == 1:
                 rty: str = mod_fn_ret_ty(MOD_RES_M[0], MOD_RES_N[0])
@@ -985,8 +989,8 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                             return PM_M_RET[row_c]
             if fi > 0:
                 return m.fn_rets[fi - 1]
-            unsup("call to unknown function " + cnm)
-        unsup("indirect call")
+            return builtin_misc_ty(m, env, n, cnm)
+        return indirect_call_ty(m, env, n, fn0)
     if k == "SEQ" and n.head == "List":
         # R37 G17：空 list 字面量的元素类型取注解（期望类型），否则默认 int。
         if len(n.kids) == 0 and m.expect[0:5] == "list[":
@@ -1032,8 +1036,6 @@ def gen_big_ann_value(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     #   * 整型字面量 → Constant(big <正十进制>)；
     #   * 负字面量 → UnaryOp(- Constant(big <绝对值>))（再走 pa_big_neg）；
     #   * 正号字面量 → Constant(big <正十进制>)（折叠后无 UnaryOp）。
-    # 这与「调用实参/字段赋值/return」的 typed literal 不同（那边一元节点定型
-    # 后操作数仍是 int，要 const.int + pa_big_from_i64），所以单独一份。
     if is_int_const_leaf(n) == 1:
         return e_const_big(m, f, big_norm_dec(const_inner(n.head)))
     if is_u64_const_leaf(n) == 1:
@@ -1105,7 +1107,7 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             gi: int = gfind(m, nm)
             if gi >= 0:
                 return e_load_global(m, f, gi, m.globals_t[gi])
-            unsup("unknown name " + nm)
+            return gen_unresolved_name(m, f, nm)
         if h[0:9] == "Constant(":
             inner: str = const_inner(h)
             if inner == "True":

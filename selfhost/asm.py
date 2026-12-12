@@ -670,6 +670,9 @@ def big_limbs(dec: str) -> list[int]:
 
 def emit_module(m: Module) -> list[str]:
     st: EmitState = EmitState(0)
+    # R58 B13：与入口 pa_disable_unknown_index 判据同口径。
+    if len(m.cls_names) != 0 or module_has_unknown_vreg(m) != 0 or module_has_big(m) != 0:
+        st.unknown_index_on = 1
     path: str = m.srcpath
     emit(st, "\t.section .data.rel.ro,\"aw\",@progbits")
     i: int = 0

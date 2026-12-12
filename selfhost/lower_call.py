@@ -248,9 +248,6 @@ def gen_open(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     # stage0 builtin_misc.cpp::lower_builtin_misc(open)：
     #   1) 位置实参按序求值，然后关键字按出现顺序求值（全部求值，含被丢弃的
     #      newline 值）；
-    #   2) mode 缺省 const.int 0（运行期哨兵），buffering 缺省 -1，
-    #      closefd 缺省 1（缺失的 const 在 args 之前发射）；
-    #   3) in.args = {path, fd=-1, mode, buffering, nl, closefd}；
     #   4) def(t_file) + push_temp；encoding/errors 任一给出时再发
     #      pa_file_config(f, enc|0, err|0)。
     args: list[Node] = maybe_grp(n, "args:")
@@ -347,10 +344,19 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     if len(fk) != 1:
         unsup("call func shape")
     fn0: Node = fk[0]
+    # R58 B13：类实例调用（r() / a[0]()）→ __call__ vcall（类名本身仍走构造）。
+    bty_ic: str = instance_call_type(m, env, f, fn0)
+    if bty_ic != "":
+        return gen_instance_call_lower(m, f, env, n, fn0, CLASSES[cls_find(bty_ic)])
     if fn0.kind == "BIN" and fn0.head[0:11] == "Attribute(.":
         ncg: int = natcls_callee_gen(m, f, env, n, fn0)
         if ncg >= 0:
             return ncg
+
+        # R58 B13：类型名上的未绑定方法（int.from_bytes/float.fromhex/...）。
+        tv0: str = type_attr_target(fn0)
+        if tv0 != "":
+            return gen_type_attr_call(m, f, env, n, tv0, fn0.head[11:len(fn0.head) - 1])
         # R45 网关：native 模块成员调用（math.sqrt/os.path.exists/net.bind/...）。
         mv: int = mod_resolve_attr(fn0)
         if mv == 1:
@@ -757,7 +763,6 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     if cnm == "pow":
         # R56 covunk：内建 pow。stage0 -O0 口径：
         #   * 2 参标量：int/bool → bin.pow(int)；含 float → 两侧 coerce float + bin.pow(float)；
-        #   * 任一实参 big：全部加宽到 big → pa_big_pow / pa_big_pow_mod（big 形参原位，
         #     int 形参求值后立即 coerce；三参全 int 时结果 pa_big_to_i64 回 int）。
         argsp: list[Node] = maybe_grp(n, "args:")
         if len(argsp) != 2 and len(argsp) != 3:
@@ -994,7 +999,7 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         return r8
     fi: int = fn_find(m, cnm)
     if fi <= 0:
-        unsup("call to unknown function " + cnm)
+        return gen_builtin_misc(m, f, env, n, cnm)
     ind_res: int = try_indirect_call(m, f, env, n, fn0, cnm, fi)
     if ind_res != -2:
         return ind_res
@@ -1048,19 +1053,7 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
 
 # ── 局部名收集（复刻 typecheck hoist_scope_bindings 的遍历顺序）────────────
 def hoist_add_target(tg: Node, out: list[str]) -> None:
-    if tg.kind == "BIN" and tg.head[0:11] == "Attribute(.":
-        return  # 属性赋值不是局部名绑定（R34 类字段）
-    if tg.kind == "BIN" and tg.head == "Subscript":
-        return  # 下标赋值不引入名字（R35 list[str]/list[int] 元素写）
-    if tg.kind != "LEAF" or tg.head[0:5] != "Name(":
-        unsup("destructuring / non-name assignment target")
-    nm: str = head_args(tg.head)
-    i: int = 0
-    while i < len(out):
-        if out[i] == nm:
-            return
-        i += 1
-    out.append(nm)
+    hoist_add_target2(tg, out)
 
 
 def hoist_collect(stmts: list[Node], out: list[str]) -> None:
