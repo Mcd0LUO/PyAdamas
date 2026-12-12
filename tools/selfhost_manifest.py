@@ -41,6 +41,9 @@ GROUPS = collections.OrderedDict([
              # R63 M4 append 子轨：-O2 list.append 内联快路径（stage0 backend/inline_containers.cpp
              # gen_append_inline 的 ListAppend 分支；被 asm_emit 的 gen_call_rt 分派调用）。
              "asm_o2_append.py",
+             # R69 M4 向量化最小子集：-O2 归约循环模板 A（stage0 backend/vect 的 SSE2/AVX2/AVX-512
+             # 三段发射；asm_func.emit_block 块首分派；-O0 零调用）。
+             "asm_o2_vec.py",
              # R62 M4 layout：块发射顺序重排（stage0 backend/layout.cpp 逐位复刻；
              # emit_func 运行时调用；依赖 asm_o2 的 ASM_OPT2 与 asm_emit 的 block_terminated）。
              "asm_o2_layout.py",

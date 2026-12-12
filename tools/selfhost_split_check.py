@@ -49,6 +49,7 @@ GROUPS = [
      ["asm_parse_meta.py", "asm_parse.py", "asm_sort.py", "asm_analysis.py",
       "asm_o2a.py", "asm_o2.py", "asm_o2_ra.py", "asm_o2_devirt.py", "asm_o2_layout.py",
       "asm_o2_pin.py", "asm_o2_fpslot.py", "asm_o2_idx.py", "asm_o2_append.py",
+      "asm_o2_vec.py",
       "asm_emit_alu.py", "asm_emit.py", "asm_func.py", "asm.py"]),
     ("lower", "72e5bb81", "lower.py",
      ["lower_base.py", "lower_expr.py", "lower_stmt.py"],
@@ -529,7 +530,8 @@ POST_SPLIT_EDITS = {
              "追加 vreg 的 maybe-pointer 位（o2_scan_mask_mp）；opt_inline 追加"
              "vreg 位稀疏交接（inl_vmp_*）与 callee slot_unknown 精确池覆盖"
              "（inl_unk_fix）；-O0 零调用、canonical 产物逐字节不变",
-               "d426fb53ccdd7a78"),
+               "R69 M4 向量化最小子集：新增 asm_o2_vec.py 段（stage0 backend/vect 模板 A 的 SSE2/AVX2/AVX-512 三段发射复刻；asm_func.emit_block 块首分派 o2_vec_try；-O0 零调用）",
+               "eb1a15957fea6171"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环
