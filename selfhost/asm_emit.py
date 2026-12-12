@@ -34,10 +34,8 @@ def gen_branch(st: EmitState, f: Func, ins: Inst) -> None:
     emit1(st, "jne", block_label(f.idx, ins.tgt))
     emit1(st, "jmp", block_label(f.idx, ins.tgt2))
 
-
 def gen_jump(st: EmitState, f: Func, ins: Inst) -> None:
     emit1(st, "jmp", block_label(f.idx, ins.tgt))
-
 
 def gen_setjmp(st: EmitState, f: Func, ins: Inst) -> None:
     # stage0 backend/call_inst.cpp gen_setjmp（-O0，TYPE_TAGS=0）：
@@ -48,7 +46,6 @@ def gen_setjmp(st: EmitState, f: Func, ins: Inst) -> None:
     emit1(st, "call", "_setjmp")
     emit1(st, "movslq", "%eax, %rax")
     emit2(st, "movq", "%rax", dst_mop(f, st, ins.dst))
-
 
 def is_noreturn_rtname(nm: str) -> int:
     # stage0 ir/types.h is_terminator 的 noreturn 运行时调用清单。
@@ -63,7 +60,6 @@ def is_noreturn_rtname(nm: str) -> int:
     if nm == "pa_eh_reraise" or nm == "pa_eh_rethrow":
         return 1
     return 0
-
 
 def block_terminated(b: Block) -> int:
     if len(b.insts) == 0:
@@ -105,7 +101,6 @@ def emit_epilogue(st: EmitState, f: Func) -> None:
     emit(st, "\tret")
     emit(st, "\t.cfi_restore_state")
 
-
 def gen_return(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     if len(ins.uses) > 0 and ins.uses[0] >= 0:
         rty: str = f.vtypes[ins.uses[0]] if ins.uses[0] < len(f.vtypes) else ""
@@ -117,7 +112,6 @@ def gen_return(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     else:
         emit1(st, "xorl", "%eax, %eax")
     emit_epilogue(st, f)
-
 
 def gen_call_direct(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     # backend/call.cpp gen_call_direct：按 SysV 分类（整型/浮点各自计数）。
@@ -168,7 +162,6 @@ def gen_call_direct(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
             elif d != "%rax":
                 emit2(st, "movq", "%rax", d)
 
-
 def is_print_rt(name: str) -> int:
     if name == "pa_print_lock" or name == "pa_print_sep" or name == "pa_print_end":
         return 1
@@ -189,7 +182,6 @@ def is_print_rt(name: str) -> int:
     if name == "pa_print_any_repr":
         return 1
     return 0
-
 
 # call.rt 里「普通运行时调用」白名单（实参按 ABI 寄存器装填、%rax 写回）。
 GENERIC_RTS: list[str] = ["pa_str_concat", "pa_list_append", "pa_str_method",
@@ -352,7 +344,6 @@ GENERIC_RTS.append("pa_exc_enter")
 GENERIC_RTS.append("pa_exc_leave")
 GENERIC_RTS.append("pa_asyncio_run")
 
-
 # R57 T-COV B04：原生模块类（datetime/pathlib/re/collections.deque）的 rt 入口 ——
 # 普通 ABI 调用（实参 %rdi..，返回值按 dst 静态类型落 %rax/%xmm0；tuple/堆返回在 %rax）。
 GENERIC_RTS += [
@@ -383,7 +374,6 @@ GENERIC_RTS.append("pa_any_len")
 GENERIC_RTS.append("pa_list_index")
 GENERIC_RTS.append("pa_any_contains")
 GENERIC_RTS.append("pa_list_contains")
-
 
 def module_has_unknown_vreg(m: Module) -> int:
     # stage0 ir_module_needs_unknown_index：静态类型 unknown 的 vreg 只要不是
@@ -446,7 +436,6 @@ def module_has_unknown_vreg(m: Module) -> int:
                         ri += 1
     return 0
 
-
 def module_has_big(m: Module) -> int:
     # stage0 load_program：mentions_big = 源码里出现 big（任一模块命中 →
     # 整程序 needs_dynamic_big → needs_unknown_index，入口不再发
@@ -489,10 +478,8 @@ def module_has_big(m: Module) -> int:
         fi += 1
     return 0
 
-
 def rt_tls(sym: str) -> str:
     return "%fs:" + sym + "@tpoff"
-
 
 def emit_rc_temp(st: EmitState, f: Func, v: int) -> None:
     # backend/call_rc.cpp gen_rc_inline：RcTemp 内联快路径。
@@ -520,7 +507,6 @@ def emit_rc_temp(st: EmitState, f: Func, v: int) -> None:
     emit(st, ".Ltmpslow_" + str(slow) + ":")
     emit1(st, "call", "pa_rc_temp")
     emit(st, ".Ltmpdone_" + str(done) + ":")
-
 
 def emit_rc_temp_take(st: EmitState, f: Func, v: int) -> None:
     # backend/call_rc.cpp：RcTempTake 内联（栈顶命中/回扫/挤出）。
@@ -570,7 +556,6 @@ def emit_rc_temp_take(st: EmitState, f: Func, v: int) -> None:
     emit1(st, "call", "pa_rc_temp_take")
     emit(st, ".Ltkdone_" + str(done) + ":")
 
-
 def emit_rc_mark(st: EmitState, f: Func, ins: Inst) -> None:
     # backend/call_rc.cpp：RcMark = return temp_len（一条 load）。
     emit2(st, "movq", TLS_TEMP_LEN, "%rax")
@@ -578,7 +563,6 @@ def emit_rc_mark(st: EmitState, f: Func, ins: Inst) -> None:
         d: str = dst_mop(f, st, ins.dst)
         if d != "%rax":
             emit2(st, "movq", "%rax", d)
-
 
 def emit_rc_cleanup(st: EmitState, f: Func, ins: Inst) -> None:
     # backend/call_rc.cpp：只内联「水位没变直接返回」这一条出口。
@@ -590,7 +574,6 @@ def emit_rc_cleanup(st: EmitState, f: Func, ins: Inst) -> None:
     emit1(st, "call", "pa_rc_cleanup")
     emit(st, ".Lcln_" + str(skip) + ":")
 
-
 def any_tag_arg(f: Func, rt: str, v: int) -> str:
     # backend/tag.cpp gen_any_tagged 的 arg_tag：AnyBigBinary 的 u64 操作数用
     # -1、其余定宽整数用 1（大数运算法用定宽 tag 区分），其余按 tag_src。
@@ -601,7 +584,6 @@ def any_tag_arg(f: Func, rt: str, v: int) -> str:
         if t == "i8" or t == "i16" or t == "i32" or t == "u8" or t == "u16" or t == "u32":
             return "$1"
     return tag_src(f, v)
-
 
 def gen_any_tagged(st: EmitState, f: Func, ins: Inst) -> None:
     # backend/tag.cpp gen_any_tagged（type_tags=0 口径，SysV）：
@@ -658,7 +640,6 @@ def gen_any_tagged(st: EmitState, f: Func, ins: Inst) -> None:
         else:
             emit2(st, "movq", "%rax", d3)
 
-
 def gen_rc_unknown_tagged(st: EmitState, f: Func, ins: Inst) -> None:
     # backend/tag.cpp gen_rc_unknown_tagged（type_tags=0 口径）：
     #   tag==0(UNK) -> 旧 pa_rc_*_unknown（探针）；tag<3 -> 非堆标量跳过；
@@ -684,7 +665,6 @@ def gen_rc_unknown_tagged(st: EmitState, f: Func, ins: Inst) -> None:
     emit1(st, "call", ins.rt)
     emit(st, done + ":")
 
-
 def emit_call_dst_tag(st: EmitState, f: Func, ins: Inst) -> None:
     # backend/tag.cpp emit_call_dst_tag：调用返回的 unknown dst 落 tag
     # （AnyFromF64 -> FBOX(3)、StrAny -> STR(4)，其余 UNK 探针回退）。
@@ -700,7 +680,6 @@ def emit_call_dst_tag(st: EmitState, f: Func, ins: Inst) -> None:
     elif ins.rt == "pa_str_any":
         t = 4
     emit_tag_imm(st, f, ins.dst, t)
-
 
 def gen_call_rt(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     if ins.rt == "pa_rc_inc":
@@ -952,7 +931,6 @@ def gen_call_rt(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         return
     fail("unsupported call.rt: " + ins.rt)
 
-
 # R37 G11：backend/call_inst.cpp strdict_fast_shape —— dict[str, 标量] / set[str]
 # 的取/写/存在性调用换运行期快入口（符号替换，实参编组不变）。
 def strdict_fast_shape(ty: str) -> int:
@@ -969,13 +947,11 @@ def strdict_fast_shape(ty: str) -> int:
         return 1
     return 0
 
-
 def rt_is_generic(name: str) -> int:
     for nm in GENERIC_RTS:
         if nm == name:
             return 1
     return 0
-
 
 # R45 网关：native 模块成员调用的运行期符号前缀（stdlib/sigs/*.pysig 约定
 # pa_<module>_<member>；模块名里的 '.' 换成 '_'）。这些符号在 -O0 下都是普通
@@ -983,7 +959,6 @@ def rt_is_generic(name: str) -> int:
 NATIVE_RT_PREFIXES: list[str] = ["pa_math_", "pa_os_", "pa_time_",
                                  "pa_random_", "pa_net_", "pa_sys_",
                                  "pa_re_"]
-
 
 def is_native_mod_rt(name: str) -> int:
     i: int = 0
@@ -998,7 +973,6 @@ def is_native_mod_rt(name: str) -> int:
             return 1
         i += 1
     return 0
-
 
 def gen_list_new(st: EmitState, f: Func, ins: Inst) -> None:
     # backend/call.cpp gen_make_list（-O0 路径）：pa_list_new(n, kind) + 逐元素
@@ -1032,7 +1006,6 @@ def gen_list_new(st: EmitState, f: Func, ins: Inst) -> None:
         emit2(st, "movq", "$" + str(hk), ARG_REGS[2])
         emit1(st, "call", "pa_list_append")
         i += 1
-
 
 def gen_tuple_new(st: EmitState, f: Func, ins: Inst) -> None:
     # backend/call.cpp gen_make_list（IrOp::MakeTuple，-O0 口径）三条路径：
@@ -1090,7 +1063,6 @@ def gen_tuple_new(st: EmitState, f: Func, ins: Inst) -> None:
         emit2(st, "movq", "$" + str(hk), ARG_REGS[2])
         emit1(st, "call", "pa_list_append")
         i += 1
-
 
 def gen_tuple_new_inline(st: EmitState, f: Func, ins: Inst, d: str, n: int) -> None:
     # backend/inline_containers.cpp gen_tuple_inline：ITUPLE 默认开时 imm==0 的
@@ -1166,7 +1138,6 @@ def gen_tuple_new_inline(st: EmitState, f: Func, ins: Inst, d: str, n: int) -> N
     emit(st, done + ":")
     emit2(st, "movq", "%rax", d)
 
-
 def gen_index_unchecked(st: EmitState, f: Func, ins: Inst) -> None:
     # backend/call.cpp gen_index_unchecked_load（IDX_FAST=0 的通用路径）：
     # pa_list 布局 +0 len / +16 data，直接 data[idx]（调用方已证 bounds）。
@@ -1180,7 +1151,6 @@ def gen_index_unchecked(st: EmitState, f: Func, ins: Inst) -> None:
         return
     emit1(st, "movq", "(%rdx,%rsi,8), %rax")
     move_to(st, d, "%rax")
-
 
 def gen_index_get(st: EmitState, f: Func, ins: Inst) -> None:
     # backend/call.cpp gen_index_load（opt<1）：pa_list_get(base, idx)。

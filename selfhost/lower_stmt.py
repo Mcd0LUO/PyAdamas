@@ -28,7 +28,6 @@ def infer_targets(m: IrMod, env: Env, st: Node, ty: str) -> None:
                 env.set(nm0, infer_join(env.get(nm0), ty))
         j += 1
 
-
 def infer_join(a: str, b: str) -> str:
     # typecheck 的变量类型在一次绑定后固定（int→float 重绑定被 typecheck 拒绝）；
     # bool→int 合法，槽类型归一为 int。
@@ -39,7 +38,6 @@ def infer_join(a: str, b: str) -> str:
     # 其余保持已绑定类型：float 变量赋 int 字面量需要 coerce（annotated 场景）；
     # int 变量赋 float 值在 stage0 typecheck 已拒绝，这里后续 coerce fail-closed。
     return a
-
 
 def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
     k: str = st.kind
@@ -239,13 +237,11 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
     elif k == "BIN":
         pass
 
-
 def infer_stmts(m: IrMod, env: Env, stmts: list[Node]) -> None:
     i: int = 0
     while i < len(stmts):
         infer_stmt(m, env, stmts[i])
         i += 1
-
 
 def assign_target_ty(m: IrMod, env: Env, tg: Node) -> str:
     # 赋值目标的静态类型（空容器字面量的期望类型来源）。推不出返回空串。
@@ -283,7 +279,6 @@ def assign_target_ty(m: IrMod, env: Env, tg: Node) -> str:
             return dict_val_ty(bt)
         return container_elem_ty(bt)
     return ""
-
 
 # ── 语句降级 ────────────────────────────────────────────────────────
 def gen_assign_to(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> None:
@@ -430,7 +425,6 @@ def gen_assign_to(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> No
     else:
         store_global(m, f, gi, v)
 
-
 def aug_bin_kind(op: str) -> str:
     if op == "+=":
         return "add"
@@ -459,7 +453,6 @@ def aug_bin_kind(op: str) -> str:
     unsup("augassign op " + op)
     return ""
 
-
 def del_target_name(m: IrMod, f: IrFn, nm: str) -> None:
     # stage0 delete_target(Name)：先 load 旧值 → store 0 → 堆类型 rc_dec 旧值。
     s: int = fn_slot_find(f, nm)
@@ -481,7 +474,6 @@ def del_target_name(m: IrMod, f: IrFn, nm: str) -> None:
     if is_heap(gty) == True:
         rc_dec(m, f, oldg)
 
-
 def gen_delete(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     # del 目标：只建模名字（全局/局部槽）；下标/属性删除仍 fail-closed。
     i: int = 0
@@ -501,7 +493,6 @@ def gen_delete(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         else:
             unsup("del target")
         i += 1
-
 
 def gen_augassign(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     # stage0 的 AugAssign 形态：先 load 目标，再求值 RHS，bin 运算，写回目标。
@@ -651,13 +642,11 @@ def gen_augassign(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     r: int = e_bin(m, f, aug_bin_kind(op), cur, rv)
     gen_assign_to(m, f, env, tg, r, IR_INT)
 
-
 def gen_stmts(m: IrMod, f: IrFn, env: Env, stmts: list[Node]) -> None:
     i: int = 0
     while i < len(stmts):
         gen_stmt(m, f, env, stmts[i])
         i += 1
-
 
 def narrow_opt_exc(m: IrMod, env: Env, cond: Node) -> list[str]:
     # R57 R-COV：x is None / x is not None 对可选异常变量（Exception | None）的
@@ -702,8 +691,6 @@ def narrow_opt_exc(m: IrMod, env: Env, cond: Node) -> list[str]:
         out.append(IR_NONE)
     return out
 
-
-
 def narrow_push(env: Env, nm: str, ty: str) -> list[str]:
     # 进入窄化区间：返回 [was_local, saved_ty]（was_local=0 表示新增 env 项）。
     vi: int = env.find(nm)
@@ -716,7 +703,6 @@ def narrow_push(env: Env, nm: str, ty: str) -> list[str]:
     out2: list[str] = ["0", ""]
     return out2
 
-
 def narrow_pop(env: Env, nm: str, st: list[str]) -> None:
     if st[0] == "1":
         env.set(nm, st[1])
@@ -725,7 +711,6 @@ def narrow_pop(env: Env, nm: str, st: list[str]) -> None:
     if vi >= 0:
         env.names.pop(vi)
         env.tys.pop(vi)
-
 
 def gen_if(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     end: int = fn_new_block(f, "if.end")
@@ -808,7 +793,6 @@ def gen_if(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             unsup("if group " + g.label)
     fn_switch(f, end)
 
-
 def rc_mark_emit(m: IrMod, f: IrFn) -> list[int]:
     # rc_mark_at：在当前块尾发 `%m = call.rt pa_rc_mark()`，记下 (vreg, block, pos)
     # 供循环水位「完全无临时堆值时整条删除」用（vreg 编号空洞保留）。
@@ -822,7 +806,6 @@ def rc_mark_emit(m: IrMod, f: IrFn) -> list[int]:
     r.line = m.cur_line
     f.blocks[b].insts.append(r)
     return [v, b, len(f.blocks[b].insts) - 1]
-
 
 def rc_mark_erase(f: IrFn, info: list[int]) -> None:
     v: int = info[0]
@@ -846,7 +829,6 @@ def rc_mark_erase(f: IrFn, info: list[int]) -> None:
             ii += 1
         f.blocks[bi].insts = dst
         bi += 1
-
 
 def gen_while(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     # R49 P0：while i < N: xs.append(v); i += 1 的批量填充惯用法（stage0
@@ -896,7 +878,6 @@ def gen_while(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     if f.rc_pushes == pushes_before_cond:
         rc_mark_erase(f, loop_mark)
 
-
 def const_int_node(n: Node) -> int:
     if n.kind == "LEAF" and n.head[0:9] == "Constant(":
         inner: str = const_inner(n.head)
@@ -909,7 +890,6 @@ def const_int_node(n: Node) -> int:
         return -const_int_node(n.kids[0])
     unsup("expected int constant")
     return 0
-
 
 def range_call_args(n: Node) -> list[Node]:
     if n.kind != "CALL":
@@ -925,7 +905,6 @@ def range_call_args(n: Node) -> list[Node]:
     if len(n.groups) > 2:
         unsup("range() keyword 参数")
     return args
-
 
 def gen_for(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     tg: Node = grp(n, "target:")[0]
@@ -1064,7 +1043,6 @@ def gen_for(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     if f.rc_pushes == pushes_before_loop:
         rc_mark_erase(f, loop_mark)
 
-
 # ── R50：用户类/模块类经典迭代器协议（stage0 gen_for.cpp lower_for_iter_class）──
 def cls_ret_scan(stmts: list[Node], self_nm: str) -> int:
     # -1 = 出现非 self 的 return（不可推断）；0 = 没有任何 return；1 = 全部 return self。
@@ -1132,7 +1110,6 @@ def cls_ret_scan(stmts: list[Node], self_nm: str) -> int:
         i += 1
     return res
 
-
 def cls_method_ret_inferred(ci: Cls, mi: int) -> str:
     # 未注解方法的返回类型推断（stage0 typecheck join(rets) 的最小子集）：
     # 只认「方法体所有 return 都是 self」→ 类自身；其余 fail-closed（返回 ""）。
@@ -1147,7 +1124,6 @@ def cls_method_ret_inferred(ci: Cls, mi: int) -> str:
     if cls_ret_scan(grp(ci.method_defs[mi], "body:"), self_nm) == 1:
         return ci.name
     return ret
-
 
 def iter_m_nparams(ity: str, name: str) -> int:
     # 方法除 self 外的显式形参数（未建模返回 -1）。
@@ -1164,7 +1140,6 @@ def iter_m_nparams(ity: str, name: str) -> int:
     if row < 0:
         return -1
     return len(PM_M_PTYS[row])
-
 
 def iter_m_total(ity: str, name: str, nparams: int) -> int:
     # 方法可当迭代器协议用（stage0 dunder_call / lower_for_iter_class 判据）：
@@ -1195,7 +1170,6 @@ def iter_m_total(ity: str, name: str, nparams: int) -> int:
         return 0
     return 1
 
-
 def iter_m_ret(ity: str, name: str) -> str:
     if ty_is_cls(ity) == 1:
         ci: int = cls_find(ity)
@@ -1204,6 +1178,5 @@ def iter_m_ret(ity: str, name: str) -> str:
     pci: int = pymodcls_by_ty(ity)
     row: int = pymodcls_method_row(pci, name)
     return PM_M_RET[row]
-
 
 def iter_ann_ret(ity: str, name: str) -> str:

@@ -36,7 +36,6 @@ def emit_dec(st: EmitState, f: Func, v: int) -> None:
     emit1(st, "call", "pa_rc_dec_slow")
     emit(st, ".Ldecdone_" + str(done) + ":")
 
-
 # ── R57 T-COV async：生成器/协程元数据装配（canonical 侧通道）────────────
 # ── 指令发射 ─────────────────────────────────────────────────
 def gen_const_float(st: EmitState, f: Func, ins: Inst) -> None:
@@ -44,7 +43,6 @@ def gen_const_float(st: EmitState, f: Func, ins: Inst) -> None:
     emit1(st, "movabsq", "$" + hex64(ins.ival) + ", %rax")
     emit2(st, "movq", "%rax", "%xmm0")
     move_fp(st, dst_mop(f, st, ins.dst), "%xmm0")
-
 
 def gen_convert_f(st: EmitState, f: Func, ins: Inst) -> None:
     # backend/ops_cmp.cpp gen_convert：按目标类型分派（-O0 口径）。
@@ -142,7 +140,6 @@ def gen_convert_f(st: EmitState, f: Func, ins: Inst) -> None:
         fail("unsupported convert to str: " + ins.text)
     fail("unsupported convert target: " + ins.text)
 
-
 def gen_convert_bool(st: EmitState, f: Func, ins: Inst) -> None:
     # backend/ops_cmp.cpp gen_convert 的 Bool 目标分支：
     #   emit_truth(in.a, "%al") → movzbq %al,%rax → movq %rax,dst。
@@ -176,7 +173,6 @@ def gen_convert_bool(st: EmitState, f: Func, ins: Inst) -> None:
     emit2(st, "movzbq", "%al", "%rax")
     emit2(st, "movq", "%rax", d)
 
-
 def gen_un_fp(st: EmitState, f: Func, ins: Inst, sa: str, d: str) -> None:
     # backend/ops_cmp.cpp gen_un 的 float 路径。
     uop: int = ins.ival
@@ -200,7 +196,6 @@ def gen_un_fp(st: EmitState, f: Func, ins: Inst, sa: str, d: str) -> None:
         emit2(st, "movq", "%rax", d)
         return
     fail("unsupported float unop: " + ins.text)
-
 
 def gen_cmp_fp(st: EmitState, f: Func, ins: Inst) -> None:
     # backend/ops_cmp.cpp gen_cmp_fp：ucomisd + setcc(+setnp 排除 NaN)。
@@ -232,7 +227,6 @@ def gen_cmp_fp(st: EmitState, f: Func, ins: Inst) -> None:
         emit2(st, "orb", "%cl", "%al")
     emit2(st, "movzbq", "%al", "%rax")
     emit2(st, "movq", "%rax", d)
-
 
 def gen_cmp_branch_fp(st: EmitState, f: Func, ins: Inst, br: Inst) -> None:
     # backend/fuse.cpp gen_cmp_branch_fp（-O0：不做落点优化）。
@@ -289,7 +283,6 @@ def gen_cmp_branch_fp(st: EmitState, f: Func, ins: Inst, br: Inst) -> None:
     emit1(st, jcc, block_label(f.idx, br.tgt))
     emit1(st, "jmp", block_label(f.idx, br.tgt2))
 
-
 def gen_const(st: EmitState, f: Func, ins: Inst) -> None:
     d: str = dst_mop(f, st, ins.dst)
     if ins.op == "const.none":
@@ -307,7 +300,6 @@ def gen_const(st: EmitState, f: Func, ins: Inst) -> None:
         emit1(st, "movabsq", "$" + hex64(v) + ", %rax")
         move_to(st, d, "%rax")
 
-
 def gen_const_big(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     # backend/big.cpp gen_const_big：leaq .Lbig<k>(%rip) → dst；静态永生对象
     # 借用语义（与 const.str 同），不 push_temp。tags 门控在含 big 的模块关闭。
@@ -315,7 +307,6 @@ def gen_const_big(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         fail("const.big without big literal pool (asm IR mode; use --canonical)")
     emit2(st, "leaq", ".Lbig" + str(ins.sidx) + "(%rip)", "%rax")
     move_to(st, dst_mop(f, st, ins.dst), "%rax")
-
 
 def gen_load_slot(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     # R51 P3：unknown 槽不走别名优化（别名只搬 payload 会丢 tag），
@@ -338,20 +329,17 @@ def gen_load_slot(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
                 return
     move_to(st, dst_mop(f, st, ins.dst), sop)
 
-
 def gen_store_slot(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     move_to(st, slot_mop(f, ins.sidx), src_mop(f, st, ins.uses[0]))
     # R51 P3：unknown 槽写入同时写 tag 字。
     if slot_tagged(f, ins.sidx) == 1:
         move_to(st, slot_tag_mem(f, ins.sidx), tag_src(f, ins.uses[0]))
 
-
 def gen_slot_addr(st: EmitState, f: Func, ins: Inst) -> None:
     # backend/ops.cpp IrOp::SlotAddr（-O0）：leaq 栈槽地址 -> dst。
     # 取过地址的槽不参与寄存器提升（见 analyze_func 的 addr_taken 口径）。
     emit2(st, "leaq", slot_mop(f, ins.sidx), "%rax")
     move_to(st, dst_mop(f, st, ins.dst), "%rax")
-
 
 # ── 常数除数强度削减（复刻 backend/div_const.cpp；-O0 也生效）────────────
 #
@@ -364,7 +352,6 @@ def hex64_16(v: int) -> str:
     while len(s) < 16:
         s = "0" + s
     return "0x" + s
-
 
 def imm_parse(s: str) -> list[int]:
     # 返回 [ok, value]：asm.py 只把 int32 常量做成立即数（与 stage0 cv 口径一致）。
@@ -386,7 +373,6 @@ def imm_parse(s: str) -> list[int]:
         v = 0 - v
     return [1, v]
 
-
 def pow2_log2_i(k: int) -> int:
     if k < 2:
         return -1
@@ -399,10 +385,8 @@ def pow2_log2_i(k: int) -> int:
         return n
     return -1
 
-
 def emit_imm_i(st: EmitState, mn: str, v: int, reg: str) -> None:
     emit2(st, mn, "$" + str(v), reg)
-
 
 def u64_lt(a: int, b: int) -> int:
     # 无符号比较（i64 的补码位模式）。
@@ -418,10 +402,8 @@ def u64_lt(a: int, b: int) -> int:
         return 1
     return 0
 
-
 def u64_ge(a: int, b: int) -> int:
     return 1 - u64_lt(a, b)
-
 
 def mulh64(a: int, b: int) -> int:
     # 64x64 -> 高 64 位（无符号）。16 位分肢，逐肢进位。
@@ -444,7 +426,6 @@ def mulh64(a: int, b: int) -> int:
         i += 1
     return r[4] | (r[5] << 16) | (r[6] << 32) | (r[7] << 48)
 
-
 def udiv128_small(hi: int, lo: int, d: int) -> list[int]:
     # 128 位无符号 / 小除数（d < 2^31）：逐位长除法。返回 [q_hi, q_lo, rem]。
     q_hi: int = 0
@@ -466,7 +447,6 @@ def udiv128_small(hi: int, lo: int, d: int) -> list[int]:
         bit -= 1
     return [q_hi, q_lo, rem]
 
-
 def udiv_magic(d: int) -> list[int]:
     # 65 位魔数（div.h udiv_magic）：返回 [ok, m', L]，使 (mulhu(x,m')+x)>>L == x/d。
     L: int = 0
@@ -481,7 +461,6 @@ def udiv_magic(d: int) -> list[int]:
     if m_hi != 1 or m_lo == 0:
         return [0, 0, 0]
     return [1, m_lo, L]
-
 
 def udiv_magic_mulhi(d: int) -> list[int]:
     # 单次 mulhi 魔数（div.h udiv_magic_mulhi）：返回 [ok, m, s]，
@@ -523,7 +502,6 @@ def udiv_magic_mulhi(d: int) -> list[int]:
         return [1, m_lo, L]
     return [0, 0, 0]
 
-
 def emit_ro_const64(st: EmitState, v: int) -> str:
     # backend/impl.cpp emit_ro_const64：标签号与 fresh_label 共用一个计数器。
     lab: str = ".Ldivm_" + str(st.lc[0])
@@ -534,7 +512,6 @@ def emit_ro_const64(st: EmitState, v: int) -> str:
     emit(st, "\t.quad " + hex64_16(v))
     emit(st, "\t.popsection")
     return lab
-
 
 def gen_div_const_emit(st: EmitState, d: int, mode: int, a_nn: int) -> None:
     ad: int = d
@@ -620,7 +597,6 @@ def gen_div_const_emit(st: EmitState, d: int, mode: int, a_nn: int) -> None:
     emit(st, done + ":")
     emit2(st, "movq", "%rdx", "%rax")
 
-
 def gen_div_const(st: EmitState, f: Func, ins: Inst, mode: int, sa: str, sb: str) -> int:
     # 返回 1 = 已发射（结果在 %rax）；0 = 走通用 idivq 路径。
     sv: list[int] = imm_parse(sb)
@@ -678,7 +654,6 @@ def gen_div_const(st: EmitState, f: Func, ins: Inst, mode: int, sa: str, sb: str
     gen_div_const_emit(st, d, mode, a_nn)
     return 1
 
-
 def gen_div(st: EmitState, f: Func, ins: Inst, mode: int) -> None:
     # backend/ops.cpp gen_bin_int -> gen_floordiv/gen_mod 的完整序列。
     sa: str = src_mop(f, st, ins.uses[0])
@@ -724,7 +699,6 @@ def gen_div(st: EmitState, f: Func, ins: Inst, mode: int) -> None:
         emit2(st, "movq", "%rdx", "%rax")
     move_to(st, d, "%rax")
 
-
 def bin_mnem(bop: int) -> str:
     if bop == 1:
         return "subq"
@@ -737,7 +711,6 @@ def bin_mnem(bop: int) -> str:
     if bop == BIN_BITXOR:
         return "xorq"
     return "addq"
-
 
 def gen_udiv64(st: EmitState, f: Func, ins: Inst) -> None:
     # backend/int_fixed.cpp gen_udiv64：divq 的语义正好是 C 的截断除法，
@@ -753,7 +726,6 @@ def gen_udiv64(st: EmitState, f: Func, ins: Inst) -> None:
     emit(st, ok + ":")
     emit1(st, "xorq", "%rdx, %rdx")
     emit1(st, "divq", "%rcx")
-
 
 def gen_bin_u64(st: EmitState, f: Func, ins: Inst, bop: int) -> None:
     # backend/int_fixed.cpp gen_bin_int_fixed 的 u64 路径（宽度 64 不归一化）：
@@ -813,7 +785,6 @@ def gen_bin_u64(st: EmitState, f: Func, ins: Inst, bop: int) -> None:
     else:
         fail("unsupported u64 binop: " + ins.text)
     move_to(st, d, "%rax")
-
 
 def gen_bin(st: EmitState, f: Func, ins: Inst) -> None:
     bop: int = ins.ival
@@ -927,7 +898,6 @@ def gen_bin(st: EmitState, f: Func, ins: Inst) -> None:
     emit2(st, mn, sb, "%rax")
     move_to(st, d, "%rax")
 
-
 def gen_un(st: EmitState, f: Func, ins: Inst) -> None:
     uop: int = ins.ival
     sa: str = src_mop(f, st, ins.uses[0])
@@ -957,7 +927,6 @@ def gen_un(st: EmitState, f: Func, ins: Inst) -> None:
         emit1(st, "notq", "%rax")
     move_to(st, d, "%rax")
 
-
 def cmp_compare(st: EmitState, f: Func, ins: Inst) -> None:
     sa: str = src_mop(f, st, ins.uses[0])
     sb: str = src_mop(f, st, ins.uses[1])
@@ -969,7 +938,6 @@ def cmp_compare(st: EmitState, f: Func, ins: Inst) -> None:
     else:
         emit2(st, "movq", sa, "%rax")
         emit2(st, "cmpq", sb, "%rax")
-
 
 # ── R37 G12：str 比较（backend/ops_cmp.cpp gen_cmp 的 str/bytes 路径）──
 def cmp_strconst_operand(f: Func, ins: Inst) -> list[int]:
@@ -1004,7 +972,6 @@ def cmp_strconst_operand(f: Func, ins: Inst) -> list[int]:
     r.append(c)
     r.append(n)
     return r
-
 
 def gen_cmp_str(st: EmitState, f: Func, ins: Inst) -> None:
     # str/bytes 的 Eq/Ne：同对象指针快路径 + 单字节内容快路径 + pa_str_eq 慢路；
@@ -1107,7 +1074,6 @@ def gen_cmp_str(st: EmitState, f: Func, ins: Inst) -> None:
     emit2(st, "movzbq", "%al", "%rax")
     emit2(st, "movq", "%rax", d)
 
-
 def can_fuse_branch_f(f: Func, ins: Inst) -> int:
     # backend/fuse.cpp can_fuse_branch 的 str 判据：只有「一侧 <=8 字节字面量的
     # Eq/Ne」才允许融合；顺序比较绝不能融合（内容顺序 != 指针顺序）。
@@ -1119,7 +1085,6 @@ def can_fuse_branch_f(f: Func, ins: Inst) -> int:
             return 1
         return 0
     return 1
-
 
 def gen_cmp_branch_str(st: EmitState, f: Func, ins: Inst, br: Inst) -> None:
     # backend/ops_cmp.cpp gen_cmp_strconst_branch：长度立即数 + 逐字节立即数直接
@@ -1166,7 +1131,6 @@ def gen_cmp_branch_str(st: EmitState, f: Func, ins: Inst, br: Inst) -> None:
     emit1(st, "jne" if eq == 1 else "je", tgt_t)
     emit1(st, "jmp", tgt_f)
 
-
 def gen_cmp_branch_strorder(st: EmitState, f: Func, ins: Inst, br: Inst) -> None:
     # 顺序比较兜底（can_fuse_branch 不放行，正常到不了）：pa_str_cmp + setcc。
     comment(st, ins.text + " -> " + br.text + " (str order)")
@@ -1187,7 +1151,6 @@ def gen_cmp_branch_strorder(st: EmitState, f: Func, ins: Inst, br: Inst) -> None
     emit1(st, "jne", block_label(f.idx, br.tgt))
     emit1(st, "jmp", block_label(f.idx, br.tgt2))
 
-
 def gen_cmp(st: EmitState, f: Func, ins: Inst) -> None:
     aty: str = f.vtypes[ins.uses[0]] if ins.uses[0] < len(f.vtypes) else ""
     if aty == "str" or aty == "bytes":
@@ -1204,7 +1167,6 @@ def gen_cmp(st: EmitState, f: Func, ins: Inst) -> None:
         emit1(st, CMP_SETCC[ins.ival], "%al")
     emit2(st, "movzbq", "%al", "%rax")
     move_to(st, d, "%rax")
-
 
 def gen_cmp_branch(st: EmitState, f: Func, ins: Inst, br: Inst) -> None:
     aty: str = f.vtypes[ins.uses[0]] if ins.uses[0] < len(f.vtypes) else ""
