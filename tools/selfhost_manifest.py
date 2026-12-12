@@ -79,7 +79,7 @@ GROUPS = collections.OrderedDict([
     # opt_gpromote.py（C++ global_promote.cpp promote_globals_in_loops，#14）；纯结构性 pass。
     ("opt", ["opt_fold.py", "opt_licm.py", "opt_bce.py", "opt_ilv.py",
              "opt_inline.py", "opt_selfun.py", "opt_ifconv.py", "opt_fwd.py", "opt_unroll.py",
-             "opt_rotate.py", "opt_rc.py", "opt_gpromote.py", "opt_pipe.py"]),
+             "opt_dict.py", "opt_rotate.py", "opt_rc.py", "opt_gpromote.py", "opt_pipe.py"]),
     ("pc", ["pc_base.py", "pc_native.py", "pa_compiler.py", "pc_tail.py"]),
 ])
 

@@ -58,14 +58,12 @@ PIPE_CPP: list[str] = [
 # BCE/ILV 之后、PYADAMAS_LOOP_ROTATE 默认开）两槽接通。
 # R58：self_unroll（槽 #5）移植（opt_selfun.py；受控链 oracle ns=fold->inline->self_unroll 450/455，
 # 5 例为 inline env_slot 文本不可见既有差）。
-# R59：unroll_const_loops（槽 #9）移植（opt_unroll.py；C++ PYADAMAS_UNROLL_CONST 默认开）。
-# R59：gpromote（槽 #14 promote_globals_in_loops）移植（opt_gpromote.py；默认开；
-# 循环内模块私有标量全局 -> 前置块装载/槽寄存器化/出口写回）。
+# R59：unroll_const_loops（#9）、gpromote（#14）、dict_bump（#11）、dict_tryget（#12/#15）接通。
 PIPE_PA: list[str] = [
     "inline", "~inline", "~inline", "", "self_unroll",
     "", "licm", "forward_slot_loads", "unroll_const_loops",
-    "forward_global_loads", "", "",
-    "ifconv", "gpromote", "",
+    "forward_global_loads", "dict_bump", "dict_tryget",
+    "ifconv", "gpromote", "dict_tryget",
     "ifconv", "",
     "rotate_old", "forward_slot_loads", "",
     "", "", "", "ilv",
