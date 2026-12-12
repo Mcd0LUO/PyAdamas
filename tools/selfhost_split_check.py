@@ -106,7 +106,13 @@ POST_SPLIT_EDITS = {
                      "list.new/tuple.new 改首字符判断后再切片、irf_inst_line note 两层快路径、"
                      "块循环字符判据 + 当前块 insts 缓存 cur、call.rt 空实参/单实参快路径、"
                      "irf_call_args 单实参快路径），产物逐字节不变",
-                     "6643adc9dd0519d9"),
+                     "6643adc9dd0519d9",
+                     "R68 IRHANDOFF（路线 B）: compile_canonical 交接点 —— lower 后 "
+                     "ir_handoff_begin() 决策（PYADAMAS_IR_HANDOFF / CANON_IR_TEXT，默认关 / 落盘）→ "
+                     "ir_handoff_take()（交接开时 irf_from_lower(lower 池) 直构 Module，否则等价旧路径）；"
+                     ".ir 落盘改由 canon_ir_text_on() 门控（默认 1 逐字节不变）；同轮 pc_irfast.py "
+                     "增 irf_from_lower/ir_handoff_* 开关与适配器（产物逐字节不变）",
+                     "917c152e9149cce7"),
     # R45 gateway：lower 组新增 lower_native.py 段（native 模块成员表 + import/
     # from-import 降级），并接入 lower_mod/lower_expr/lower_call。
     # R46 pymod：lower 组新增 lower_pymod.py 段（纯 Python stdlib 源模块编译管线：
@@ -326,7 +332,12 @@ POST_SPLIT_EDITS = {
                "（pa_any_neg）+ 裸 list[unknown] typed literal 的 float 装盒"
                "（pa_any_from_f64）+ 显式 list[object] 的空字面量洞不细化"
                "（corpus accepted 394->404）",
-               "7c26ea6f234dfbe3"),
+               "7c26ea6f234dfbe3",
+               "R68 IRHANDOFF（路线 B）: lower_mod2 尾把本次 IrMod 存入 LOWER_IRMOD_POOL"
+               "（替旧值，batch 不泄漏）+ lower_irmod_pool()/lower_handoff_set()；"
+               "交接且 .ir 不落盘时跳过 dump_ir 文本装配（返回空串）。"
+               "默认路径 dump_ir/返回值逐字节不变",
+               "3613f10a5b4d086d"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module

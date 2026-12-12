@@ -27,6 +27,54 @@ PC_IRFAST_ON: int = 1
 IRF_NL: str = chr(10)
 IRF_TAB: str = chr(9)
 
+# ── R68 IR 内存交接（路线 B，docs/arch/156-r67-ir-handoff.md §5.1）────────────
+# PYADAMAS_IR_HANDOFF=1：canonical 路径用 lower 的进程内 IrMod 直构 asm Module
+# （irf_from_lower；跳过 IR 文本解析层）。默认 0 = 旧文本路径，产物逐字节不变。
+# CANON_IR_TEXT=0：canonical 不写 <out>.ir（默认 1 保 canonical harness 契约）。
+# HANDOFF_MODE 每次 compile_canonical 开头由 ir_handoff_begin 重设（batch 不泄漏）。
+IRHANDOFF_ON: list[int] = [0]
+IRHANDOFF_ENV_READ: list[int] = [0]
+CANON_IR_TEXT_ON: list[int] = [1]
+CANON_IR_TEXT_ENV_READ: list[int] = [0]
+HANDOFF_MODE: list[int] = [0]
+
+
+def ir_handoff_on() -> int:
+    # 懒读一次环境变量（与 asm_o2_ra 的 RA_CALLER 同机制；默认关）。
+    if IRHANDOFF_ENV_READ[0] == 1:
+        return IRHANDOFF_ON[0]
+    IRHANDOFF_ENV_READ[0] = 1
+    v = os.getenv("PYADAMAS_IR_HANDOFF")
+    if v != None:
+        if v == "1":
+            IRHANDOFF_ON[0] = 1
+    return IRHANDOFF_ON[0]
+
+
+def canon_ir_text_on() -> int:
+    # .ir 落盘契约开关（CANON_IR_TEXT，默认 1 = 与今天逐字节相同）。
+    if CANON_IR_TEXT_ENV_READ[0] == 1:
+        return CANON_IR_TEXT_ON[0]
+    CANON_IR_TEXT_ENV_READ[0] = 1
+    v = os.getenv("CANON_IR_TEXT")
+    if v != None:
+        if v == "0":
+            CANON_IR_TEXT_ON[0] = 0
+    return CANON_IR_TEXT_ON[0]
+
+
+def ir_handoff_begin() -> None:
+    # compile_canonical 的交接决策（每次 compile 重设，batch 不泄漏）：
+    # 生效条件 = 快路径开 + 交接开关开 + 无 IR 文本优化管线（--opt=* 在文本域，需要文本）。
+    h: int = 0
+    if PC_IRFAST_ON == 1 and ir_handoff_on() == 1 and OPT_CFG[0] == "":
+        h = 1
+    HANDOFF_MODE[0] = h
+    if h == 1 and canon_ir_text_on() == 0:
+        lower_handoff_set(1)
+    else:
+        lower_handoff_set(0)
+
 
 # ── 小工具（C 级原语；与 asm_parse_meta 的 find_sub/split_ws 语义对齐）──────────
 def irf_skip_ws(s: str, i: int) -> int:
@@ -47,6 +95,13 @@ def irf_trim_ws(s: str) -> str:
     while j > i and (s[j - 1] == " " or s[j - 1] == IRF_TAB):
         j -= 1
     return s[i:j]
+
+
+def irf_join_toks(s: str) -> str:
+    # IR 文本行的空白折叠口径：文本路径的 global 类型 = " ".join(行 split()[4:])，
+    # lower 的 globals_t 是原始类型文本 → 这里按同一口径折叠才逐字段等价。
+    toks: list[str] = s.split()
+    return " ".join(toks)
 
 
 def irf_call_args(txt: str) -> list[int]:
@@ -670,6 +725,104 @@ def irf_load_module(text: str) -> Module:
     m.cls_nfields = cls_nfields
     m.cls_vtables = cls_vtables
     return m
+
+
+
+# ── R68 路线 B：lower 的进程内 IrMod → asm Module（irf_load_module 的等价直构）──────
+# 判据：tools/pc_irfast_check.py --from-lower（同源 lower 两路 Module 全字段相等）+ canonical
+# 572 asm_cases 的 IR/asm 逐字节 + L5 自编译 .s/.ir 逐字节（A/B md5）。字段映射与
+# irf_load_module(IR 文本) 逐项对应（docs/arch/156 §5.1）：
+#   globals/global_tys ← globals_n/globals_t（类型按 dump 行的空白口径折叠）；
+#   strings/pubs ← strings + pool_pub_len（与 dump_ir 的 quote/(pub N) 同源）；
+#   funcs/params/slot_ty/blocks ← IrFn/BBlk（下标/名字按 dump 的行序口径，f.idx 不用）；
+#   Inst ← 逐条 irf_inst(Rec.text, note_typ, note_line)：dump_ir 的 note 只在
+#     dst>=0 且 typ 非空时输出类型、line>0 时输出 @行号 —— 这里复刻同一判据
+#     （文本路径的唯一信息来源），逐指令解析照付（路线 B 的已知成本，见 156 §4.2）；
+#   type_tags/ASM_TYPE_TAGS ← lower_lang_gaps()（irf_load_module 的隐藏副作用）；
+#   cls_names/nfields/vtables ← CLASSES（dump_ir 的 class 行同源）。
+def irf_from_lower(im: IrMod) -> Module:
+    globals_: list[str] = []
+    globals_tys: list[str] = []
+    i: int = 0
+    while i < len(im.globals_n):
+        globals_.append(im.globals_n[i])
+        globals_tys.append(irf_join_toks(im.globals_t[i]))
+        i += 1
+    strings: list[str] = []
+    pubs: list[int] = []
+    i = 0
+    while i < len(im.strings):
+        strings.append(im.strings[i])
+        pubs.append(pool_pub_len(im, i))
+        i += 1
+    funcs: list[Func] = []
+    fi: int = 0
+    while fi < len(im.funcs):
+        f: IrFn = im.funcs[fi]
+        params: list[Param] = []
+        pi: int = 0
+        while pi < len(f.params):
+            params.append(Param(f.params[pi], f.param_ty[pi]))
+            pi += 1
+        slot_ty: list[str] = []
+        si: int = 0
+        while si < len(f.slot_ty):
+            slot_ty.append(f.slot_ty[si])
+            si += 1
+        blocks: list[Block] = []
+        bi: int = 0
+        while bi < len(f.blocks):
+            b: BBlk = f.blocks[bi]
+            insts: list[Inst] = []
+            ii: int = 0
+            while ii < len(b.insts):
+                r: Rec = b.insts[ii]
+                # dump_ir 的 note 判据（= 文本路径解析出的 typ/line）。
+                ntyp: str = ""
+                if r.dst >= 0 and r.typ != "":
+                    ntyp = r.typ
+                nline: int = 0
+                if r.line > 0:
+                    nline = r.line
+                insts.append(irf_inst(r.text, ntyp, nline))
+                ii += 1
+            blocks.append(Block(bi, b.name, insts))
+            bi += 1
+        funcs.append(Func(fi, f.label, f.ret, params, slot_ty, blocks))
+        fi += 1
+    m: Module = Module(globals_, strings, pubs, funcs)
+    # 与 irf_load_module 同源的隐藏副作用（漏做 → lang_gaps 的 ptag 发射静默失效）。
+    m.type_tags = lower_lang_gaps()
+    ASM_TYPE_TAGS[0] = m.type_tags
+    m.global_tys = globals_tys
+    cls_names: list[str] = []
+    cls_nfields: list[int] = []
+    cls_vtables: list[list[int]] = []
+    ci: int = 0
+    while ci < len(CLASSES):
+        cl: Cls = CLASSES[ci]
+        cls_names.append(cl.name)
+        cls_nfields.append(len(cl.fields))
+        vt: list[int] = []
+        vi: int = 0
+        while vi < len(cl.vtable):
+            vt.append(cl.vtable[vi])
+            vi += 1
+        cls_vtables.append(vt)
+        ci += 1
+    m.cls_names = cls_names
+    m.cls_nfields = cls_nfields
+    m.cls_vtables = cls_vtables
+    return m
+
+
+def ir_handoff_take(irtxt: str, irpath: str) -> Module:
+    # canonical 的 IR 交接点：1 = 从 lower 池直构 Module；0 = 文本快加载（旧路径回退旧解析）。
+    if HANDOFF_MODE[0] == 1:
+        return irf_from_lower(lower_irmod_pool())
+    if PC_IRFAST_ON == 1:
+        return irf_load_module(irtxt)
+    return parse_ir(irpath)
 
 
 # ── 源文本快扫（asm.parse_ir_source 的 canonical 路径等价快版）────────────────
