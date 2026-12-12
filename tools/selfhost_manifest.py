@@ -33,7 +33,7 @@ GROUPS = collections.OrderedDict([
               "lower_pymod.py", "lower_pymodcls.py",
               "lower_expr.py", "lower_expr2.py", "lower_op.py", "lower_print.py",
               "lower_op_method.py",
-              "lower_call.py", "lower_fill.py", "lower_stmt.py", "lower_raise.py",
+              "lower_call.py", "lower_call2.py", "lower_fill.py", "lower_stmt.py", "lower_raise.py",
               "lower_stmt2.py",
               # R52 cover1：for 迭代续接面（类 __iter__ 返回 generator/list/unknown）、
               # unknown 可迭代 AnyIterList、list(类生成器) 物化、类 __getitem__ 下标、

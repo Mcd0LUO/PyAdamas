@@ -1189,33 +1189,3 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                       " must be called (函数值未建模)")
             if pv3 == 2:
                 return pymod_gen_const(m, f, PY_RES_M[0], PY_RES_N[0])
-            if pv3 == 3:
-                unsup("import " + PY_RES_M[0] + " member " + PY_RES_N[0] +
-                      " (模块成员表未建模)")
-            if pv3 == 4:
-                unsup("import " + PY_RES_M[0] + " class " + PY_RES_N[0] +
-                      " as value (模块类值未建模)")
-            if is_sys_mod(n.kids[0]) == 1:
-                if attr == "argv":
-                    # 借用全局 argv 列表（不进临时栈）。
-                    return e_call_rt(m, f, "pa_sys_argv", "list[str]", [])
-                if attr == "stdout" or attr == "stderr" or attr == "stdin":
-                    which: int = 1
-                    if attr == "stderr":
-                        which = 2
-                    if attr == "stdin":
-                        which = 0
-                    wv: int = e_const_int(m, f, which)
-                    return e_call_rt(m, f, "pa_sys_stream", IR_FILE, [wv])
-                unsup("sys." + attr)
-            if is_time_mod(n.kids[0]) == 1:
-                unsup("time." + attr)
-            bt3: str = expr_type(m, env, n.kids[0])
-            # R47 B04：os.uname() 结果对象属性 —— stage0 lower/expr_assign.cpp：
-            # 先求值接收者（值本身不进调用，属性由全局 uname 表读），再
-            # pa_os_uname_field(which) 取 str（新堆串 → 进临时栈）。
-            if bt3 == "posix.uname_result":
-                ufi: int = uname_field_idx(attr)
-                if ufi < 0:
-                    unsup("posix.uname_result has no attribute " + attr)
-                gen_expr(m, f, env, n.kids[0])

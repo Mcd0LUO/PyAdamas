@@ -51,7 +51,7 @@ GROUPS = [
     ("lower", "72e5bb81", "lower.py",
      ["lower_base.py", "lower_expr.py", "lower_stmt.py"],
      [
-      "lower_base.py", "lower_ir.py", "lower_decl.py", "lower_import.py", "lower_native.py", "lower_pymod.py", "lower_pymodcls.py", "lower_expr.py", "lower_expr2.py", "lower_op.py", "lower_print.py", "lower_op_method.py", "lower_call.py", "lower_fill.py", "lower_stmt.py", "lower_raise.py", "lower_stmt2.py", "lower_for_cls.py", "lower_with.py", "lower_mod.py", "lower_mod2.py"]),
+      "lower_base.py", "lower_ir.py", "lower_decl.py", "lower_import.py", "lower_native.py", "lower_pymod.py", "lower_pymodcls.py", "lower_expr.py", "lower_expr2.py", "lower_op.py", "lower_print.py", "lower_op_method.py", "lower_call.py", "lower_call2.py", "lower_fill.py", "lower_stmt.py", "lower_raise.py", "lower_stmt2.py", "lower_for_cls.py", "lower_with.py", "lower_mod.py", "lower_mod2.py"]),
     ("pa_compiler", "72e5bb81", "pa_compiler.py", None,
      ["pc_base.py", "pc_native.py", "pa_compiler.py"]),
 ]
@@ -99,8 +99,10 @@ POST_SPLIT_EDITS = {
                "（pa_exc_register/按名 raise/except 匹配）+ 零开销 finally 早退（fin.early 重排）"
                "+ break/continue 穿保护区的 cleanup；新增 lower_expr2.py 段（lower_expr.py 超行限切尾）；"
                "R56 covmod: 序列重复/拼接、dict |、range 值域、str/bytes/list 增量赋值、"
-               "dict.get(k,default)、list[unknown] 洞细化、while copy-range 惯用法（pa_list_copy_range）",
-               "4d8cf74303bc7a0b"),
+               "dict.get(k,default)、list[unknown] 洞细化、while copy-range 惯用法（pa_list_copy_range）；"
+               "R56 covunk: 裸 list 注解洞填充/list[unknown] 迭代/B17 数值内建（sum f64/round/big pow_mod）"
+               "+ devirt 窄子集；lower_call 尾段切出 lower_call2.py（<=1200 行硬限）",
+               "d2e79c0dfb3732ff"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -126,8 +128,9 @@ POST_SPLIT_EDITS = {
             "R55 cover2: 类继承 MRO 链发射/自有字段名表偏移基/named 槽 flags 与 float dyn 入口包装器"
             "（pa_any_to_f64/pa_any_from_f64）/pa_exc_register rt 注册；"
             "R56 covmod: pa_str_repeat/pa_bytes_repeat/pa_bytes_concat/pa_list_repeat/pa_list_extend/"
-            "pa_list_inplace_repeat/pa_dict_copy/pa_dict_update/pa_dict_get_or/pa_range_* 等 rt 注册",
-            "c0a816bc476d5d0b"),
+            "pa_list_inplace_repeat/pa_dict_copy/pa_dict_update/pa_dict_get_or/pa_range_* 等 rt 注册；"
+            "R56 covunk: pa_list_sum_f64/pa_round_i64/pa_big_round/pa_big_pow_mod 等 rt 注册",
+            "933b9675bee147e6"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

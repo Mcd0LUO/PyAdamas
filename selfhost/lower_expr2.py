@@ -4,6 +4,36 @@
 # 顺序契约：lower_expr.py → lower_expr2.py → lower_op.py → lower_call.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+            if pv3 == 3:
+                unsup("import " + PY_RES_M[0] + " member " + PY_RES_N[0] +
+                      " (模块成员表未建模)")
+            if pv3 == 4:
+                unsup("import " + PY_RES_M[0] + " class " + PY_RES_N[0] +
+                      " as value (模块类值未建模)")
+            if is_sys_mod(n.kids[0]) == 1:
+                if attr == "argv":
+                    # 借用全局 argv 列表（不进临时栈）。
+                    return e_call_rt(m, f, "pa_sys_argv", "list[str]", [])
+                if attr == "stdout" or attr == "stderr" or attr == "stdin":
+                    which: int = 1
+                    if attr == "stderr":
+                        which = 2
+                    if attr == "stdin":
+                        which = 0
+                    wv: int = e_const_int(m, f, which)
+                    return e_call_rt(m, f, "pa_sys_stream", IR_FILE, [wv])
+                unsup("sys." + attr)
+            if is_time_mod(n.kids[0]) == 1:
+                unsup("time." + attr)
+            bt3: str = expr_type(m, env, n.kids[0])
+            # R47 B04：os.uname() 结果对象属性 —— stage0 lower/expr_assign.cpp：
+            # 先求值接收者（值本身不进调用，属性由全局 uname 表读），再
+            # pa_os_uname_field(which) 取 str（新堆串 → 进临时栈）。
+            if bt3 == "posix.uname_result":
+                ufi: int = uname_field_idx(attr)
+                if ufi < 0:
+                    unsup("posix.uname_result has no attribute " + attr)
+                gen_expr(m, f, env, n.kids[0])
                 uidx: int = e_const_int(m, f, ufi)
                 uv2: int = e_call_rt(m, f, "pa_os_uname_field", IR_STR, [uidx])
                 rc_temp_push(m, f, uv2)
