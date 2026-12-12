@@ -357,6 +357,13 @@ GENERIC_RTS += [
 GENERIC_RTS += ["pa_zip2_list", "pa_zip_star", "pa_minmax_by_keys",
                 "pa_int_from_bytes", "pa_float_fromhex", "pa_bytes_fromhex"]
 
+# R59 T-COV cov-unk：unknown 域的运行时入口（stage0 RtFn::AnyLen/ListIndex/
+# ListContains 普通 ABI：整型/指针实参按序进 %rdi..，返回值 %rax）。
+GENERIC_RTS.append("pa_any_len")
+GENERIC_RTS.append("pa_list_index")
+GENERIC_RTS.append("pa_any_contains")
+GENERIC_RTS.append("pa_list_contains")
+
 
 def module_has_unknown_vreg(m: Module) -> int:
     # stage0 ir_module_needs_unknown_index：静态类型 unknown 的 vreg 只要不是
@@ -564,29 +571,6 @@ def emit_rc_cleanup(st: EmitState, f: Func, ins: Inst) -> None:
     emit(st, ".Lcln_" + str(skip) + ":")
 
 
-def rt_raw_ret(rt: str) -> int:
-    # backend/call_inst.cpp 的 raw_ret 集合：这些运行期入口**总是返回机器字**
-    # （%rax），哪怕静态类型是 float —— 它们把 double 的位模式塞进 int64 返回
-    # （多态返回值、按位取元素等）。float dst 时要先把位模式从 %rax 搬到
-    # %xmm0（movq 的 GPR->XMM 形式），再按浮点落位；不能读调用后的 %xmm0。
-    #   * DictKeyAt：dict 的 key 一律机器字，float key 的位模式也从 rax 取；
-    #   * dict 取值全家（DictGet/GetOr/GetOpt/Pop/PopLast）：运行时签名统一
-    #     int64_t，float 值按位模式原样从 rax 返回；
-    #   * JsonLoads/JsonOp：运行时统一返回 int64 位模式；
-    #   * DynAttrGetF：float 域 __getattr__ 入口把 double 位模式塞进 %rax。
-    if rt == "pa_dict_key_at":
-        return 1
-    if rt == "pa_dict_get" or rt == "pa_dict_get_or" or rt == "pa_dict_get_opt":
-        return 1
-    if rt == "pa_dict_pop" or rt == "pa_dict_pop_last":
-        return 1
-    if rt == "pa_json_loads" or rt == "pa_json_op":
-        return 1
-    if rt == "pa_dyn_attr_get_f":
-        return 1
-    return 0
-
-
 def any_tag_arg(f: Func, rt: str, v: int) -> str:
     # backend/tag.cpp gen_any_tagged 的 arg_tag：AnyBigBinary 的 u64 操作数用
     # -1、其余定宽整数用 1（大数运算法用定宽 tag 区分），其余按 tag_src。
@@ -732,6 +716,17 @@ def gen_call_rt(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         return
     if ins.rt == "pa_vt_shutdown" or ins.rt == "pa_gc_shutdown" or ins.rt == "pa_rc_shutdown":
         emit1(st, "call", ins.rt)
+        return
+    if ins.rt == "pa_any_from_f64":
+        # stage0 backend GenRtF1：double 实参进 %xmm0，返回 int64 机器字在 %rax
+        # （unknown dst：装箱后的 CPYFLOAT 盒指针）。
+        emit2(st, "movsd", src_mop(f, st, ins.uses[0]), "%xmm0")
+        emit1(st, "call", ins.rt)
+        if ins.dst >= 0 and f.use_count[ins.dst] > 0:
+            d: str = dst_mop(f, st, ins.dst)
+            if d != "%rax":
+                emit2(st, "movq", "%rax", d)
+            emit_call_dst_tag(st, f, ins)
         return
     if ins.rt == "pa_print_f64":
         # backend/call_rt.cpp PrintF64：单个浮点实参走 %xmm0。

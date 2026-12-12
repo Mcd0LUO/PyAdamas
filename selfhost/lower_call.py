@@ -339,6 +339,44 @@ def gen_open(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     return v
 
 
+def name_val_ty(m: IrMod, env: Env, nm: str) -> str:
+    # 名字的静态类型文本：先局部槽表、再模块全局表；都没登记返回 ""。
+    vi: int = env.find(nm)
+    if vi >= 0:
+        return env.tys[vi]
+    gi: int = gfind(m, nm)
+    if gi >= 0:
+        return m.globals_t[gi]
+    return ""
+
+
+def gen_dyn_unknown_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
+    # R59 T-COV cov-unk：被调者静态类型 unknown（回调/装饰器形参/从容器取出的
+    # 函数值）→ stage0 lower_call 的通用路径：先求值被调者，实参按位置求值，
+    # float 实参按 unknown 域装箱（coerce(float, unknown) = pa_any_from_f64），
+    # IR 形态 = call %callee(args)，结果类型 unknown（def_heap 的 user_call
+    # 分支 → RcTempUnknown 接管返回值）。
+    if call_has_keywords(n) == 1:
+        unsup("dynamic call keyword argument")
+    args: list[Node] = maybe_grp(n, "args:")
+    callee: int = gen_expr(m, f, env, fn0)
+    argvs: list[int] = []
+    i: int = 0
+    while i < len(args):
+        if args[i].kind == "BIN" and args[i].head == "Starred":
+            unsup("dynamic call *args")
+        aty: str = expr_type(m, env, args[i])
+        av: int = gen_expr(m, f, env, args[i])
+        if aty == IR_FLOAT:
+            av = e_call_rt(m, f, "pa_any_from_f64", "unknown", [av])
+            rc_temp_push_unknown(m, f, av)
+        argvs.append(av)
+        i += 1
+    res: int = e_call_ind(m, f, callee, "unknown", argvs)
+    rc_temp_push_unknown(m, f, res)
+    return res
+
+
 def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     fk: list[Node] = grp(n, "func:")
     if len(fk) != 1:
@@ -559,6 +597,12 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if ty_is_range_ty(lty) == 1:
             lvr: int = gen_expr(m, f, env, args4[0])
             return e_call_rt(m, f, "pa_range_len", IR_INT, [lvr])
+        # R59 T-COV cov-unk：unknown 上的 len 不许按 list 布局硬解引用
+        # （stage0 builtin_seq.cpp 的 AnyLen 分支：运行期探堆标记 + kind 分派，
+        # 非容器抛 TypeError）。
+        if lty == "unknown":
+            lvu0: int = gen_expr(m, f, env, args4[0])
+            return e_call_rt(m, f, "pa_any_len", IR_INT, [lvu0])
         if (lty != IR_STR and ty_is_list_ty(lty) == 0 and lty[0:5] != "dict[" and
                 lty != "bytes" and ty_is_tuple_ty(lty) == 0):
             unsup("len on " + lty)
@@ -1045,7 +1089,15 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             rvf: int = e_call_ind(m, f, caleef, retf, avf)
             if is_heap(retf):
                 rc_temp_push(m, f, rvf)
+            elif retf == "unknown":
+                # stage0 def_heap 的 user_call 分支：unknown 返回值可能是堆盒，
+                # 调用方所有的那份引用走保守 RcTempUnknown（整数安全）。
+                rc_temp_push_unknown(m, f, rvf)
             return rvf
+        # R59 T-COV cov-unk：未知签名的函数值（形参退化成 unknown 的回调/
+        # 装饰器链）→ 动态调用（stage0 lower_call 的 !info 通用路径）。
+        if name_val_ty(m, env, cnm) == "unknown":
+            return gen_dyn_unknown_call(m, f, env, n, fn0)
         return gen_builtin_misc(m, f, env, n, cnm)
     ind_res: int = try_indirect_call(m, f, env, n, fn0, cnm, fi)
     if ind_res != -2:
@@ -1096,6 +1148,10 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     if is_heap(rtyv):
         # 调用的堆返回值带一份临时栈引用（语句边界 cleanup 兜底）。
         rc_temp_push(m, f, res)
+    elif rtyv == "unknown":
+        # R59 T-COV cov-unk：unknown 返回的用户调用同样按 def_heap 的 user_call
+        # 口径进临时栈（stage0 push_temp_unknown；整数安全、堆盒由注册表识别）。
+        rc_temp_push_unknown(m, f, res)
     return res
 
 # ── 局部名收集（复刻 typecheck hoist_scope_bindings 的遍历顺序）────────────

@@ -712,6 +712,14 @@ def gen_contains(m: IrMod, f: IrFn, env: Env, n: Node, op: str) -> int:
             flag = e_call_rt(m, f, "pa_list_contains_f64", IR_BOOL, [r, v])
         elif ety == IR_STR:
             flag = e_call_rt(m, f, "pa_list_contains_str", IR_BOOL, [r, v])
+        elif ety == "unknown":
+            # R59 T-COV cov-unk：list[unknown] 的 in —— stage0 compare_ops
+            # 通用入口 ListContains(recv, value, key_kind=3)，运行期按元素
+            # 实际种类做内容比较（未知种类不再退化成指针比较）。
+
+            v = coerce(m, f, v, lt, "unknown")
+            flag = e_call_rt(m, f, "pa_list_contains", IR_BOOL,
+                             [r, v, e_const_int(m, f, 3)])
         else:
             unsup("in list[" + ety + "]")
     elif rt == IR_STR:
@@ -726,6 +734,11 @@ def gen_contains(m: IrMod, f: IrFn, env: Env, n: Node, op: str) -> int:
         if wty != "" and wty != "unknown":
             v = coerce(m, f, v, lt, wty)
         flag = e_vcall(m, f, iter_m_slot(rt, "__contains__"), IR_BOOL, [r, v])
+    elif rt == "unknown":
+        # R59 T-COV cov-unk：容器静态类型 unknown（多态退化的裸 unknown）→
+        # stage0 compare_ops 的 AnyContains 运行期分派（str/dict/set/list/
+        # tuple/range 都支持，非容器抛 TypeError）。
+        flag = e_call_rt(m, f, "pa_any_contains", IR_BOOL, [r, v])
     else:
         unsup("in " + rt)
     if op == "not in":

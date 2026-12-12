@@ -927,18 +927,8 @@ def ty_func(params: list[str], ret: str) -> str:
 
 
 def ty_func_parts(ty: str) -> list[str]:
-    # R57 R-COV：func(int, str) -> R 文本拆成 [形参..., 返回]；非函数值返回空表。
-    if ty[0:5] != "func(":
-        return []
-    close: int = ty.find(") -> ")
-    if close < 0:
-        return []
-    inner: str = ty[5:close]
-    out: list[str] = []
-    if inner != "":
-        out = ty_split_top(inner)
-    out.append(ty[close + 5:])
-    return out
+    # R59 T-COV cov-unk：实现在 lower_expr2.ty_func_parts2（括号深度配对版）。
+    return ty_func_parts2(ty)
 
 
 def value_func_ty(m: IrMod, env: Env, nm: str) -> str:

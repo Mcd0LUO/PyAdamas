@@ -705,7 +705,12 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                     rty2 = expr_type(m, env, n.kids[0])
                 if f.ret != IR_NONE:
                     rv2 = coerce(m, f, rv2, rty2, f.ret)
-                if is_heap(rty2):
+                # R59 T-COV cov-unk：返回类型 unknown 的源值也是 unknown 时按
+                # stage0 own_return_value 发 RcIncUnknown（整数安全、堆指针 +1）。
+
+                if rty2 == "unknown":
+                    rc_inc_unknown(m, f, rv2)
+                elif is_heap(rty2):
                     # own_return_value：fresh 值 take 转移（净 push 不减，与
                     # stage0 的直接 rc_temp_take 同口径），其余 retain 一份。
                     if fresh_take(f, rv2) == 1:
