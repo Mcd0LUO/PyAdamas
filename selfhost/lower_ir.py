@@ -28,6 +28,7 @@ def fn_def(m: IrMod, f: IrFn, ty: str, body: str) -> int:
     v: int = f.nv
     f.nv += 1
     f.vtypes.append(ty)
+    f.vnn.append(lower_nn_of_body(f, body))
     r: Rec = Rec()
     r.op = body[0:body.find(' ') if body.find(' ') >= 0 else len(body)]
     r.text = vs(v) + " = " + body

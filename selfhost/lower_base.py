@@ -627,6 +627,10 @@ class IrFn:
         self.cur: int = 0
         self.nv: int = 0
         self.vtypes: list[str] = []
+        # R70 M4：每 vreg 非负打标（stage0 IRFunction::vreg_nonneg 的 lower 期口径；
+        # fn_def 按 nonneg_of 规则逐条填，fn_alloc 补 0）。div-const 判据经进程内
+        # 池交给 asm（lower_base_a 的 NN 池；IR 文本不变）。
+        self.vnn: list[int] = []
         self.loops_end: list[int] = []
         self.loops_cont: list[int] = []
         # R55 cover2：每个循环进入点的 cleanup 栈深度（break/continue 穿出

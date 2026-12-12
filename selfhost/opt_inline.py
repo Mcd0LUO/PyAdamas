@@ -702,6 +702,10 @@ class InlCtx:
         while v < self.nvcallee:
             inl_vmp_add(fi, base + v, inl_vmp_callee_flag(cidx, v))
             v += 1
+        v = 0
+        while v < self.nvcallee:
+            inl_nn_add(fi, base + v, inl_nn_callee_flag(cidx, v))
+            v += 1
         self.vmap = vmap
         rsub: list[int] = inl_minus_list(self.nvcallee)
         bi2: int = 0

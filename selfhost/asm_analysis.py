@@ -52,27 +52,8 @@ def analyze_func(m: Module, f: Func) -> None:
             if ins.dst >= 0:
                 vt[ins.dst] = ins.typ
     f.vtypes = vt
-    # 非负打标（复刻 stage0 lower 在 -O0 的 nonneg_of 子集，见 src/lower/idiom.cpp）：
-    # 常数除数走 mulhi 快路径的判据就是它。add/mul/sub 不在内（i64 加法会回绕）；
-    # load.slot 在 -O0 恒 0（nonneg_slots 只在 opt>=1 的 for-range 上打标）。
-    nn: list[int] = zero_list(nv)
-    for bb in f.blocks:
-        for ins in bb.insts:
-            if ins.dst < 0 or ins.dst >= nv:
-                continue
-            if ins.op == "const.int":
-                if ins.ival >= 0:
-                    nn[ins.dst] = 1
-            elif ins.op == "bin.mod":
-                if len(ins.uses) > 1 and nn[ins.uses[1]] == 1:
-                    nn[ins.dst] = 1
-            elif ins.op == "bin.and":
-                if len(ins.uses) > 1 and (nn[ins.uses[0]] == 1 or nn[ins.uses[1]] == 1):
-                    nn[ins.dst] = 1
-            elif ins.op == "bin.shr":
-                if len(ins.uses) > 0 and nn[ins.uses[0]] == 1:
-                    nn[ins.dst] = 1
-    f.nn = nn
+    # R70 M4：非负打标（-O0 文本重算；-O2 由 asm_nn 用 lower/inline 交接池覆盖）。
+    nn: list[int] = asm_nn_text(f, nv)
     nb: int = len(f.blocks)
     block_start: list[int] = zero_list(nb)
     # R60 T-SPEED：块级活跃性用 32 位字位图（每字 32 个 vreg）——不动点与
@@ -121,50 +102,9 @@ def analyze_func(m: Module, f: Func) -> None:
             if ins.op == "const.int" and ins.dst >= 0 and ins.dst < nv and def_count[ins.dst] == 1:
                 cdef[ins.dst] = ins.ival
     f.cdef_val = cdef
-    # R66 M4：复刻 stage0 lower 期 nonneg_slots 窗口（src/lower/idiom.cpp
-    # enter_nonneg_window）：for-range（起始值可证非负 + 常量步长 1）的计数
-    # 器槽在条件/循环体内 load 到非负值。IR 文本无窗口元数据，按确定性形状
-    # 还原：入口 store.slot C,<非负常量>；for.cond 块里 load.slot C 参与
-    # cmp.lt；for.incr 块里 const 1 与 load.slot C 相加（增量）。块名是 lower
-    # 保留的（while/其它循环没有 for.* 名），据此排除 while 计数器。
-    d_op: list[str] = [""] * nv
-    d_si: list[int] = neg_list(nv)
-    for bb in f.blocks:
-        for ins in bb.insts:
-            if ins.dst >= 0 and ins.dst < nv:
-                d_op[ins.dst] = ins.op
-                d_si[ins.dst] = ins.sidx
-    ctr: list[int] = zero_list(f.n_named)
-    for bb in f.blocks:
-        for ins in bb.insts:
-            if (ins.op != "store.slot" or ins.sidx < 0 or ins.sidx >= f.n_named or
-                    len(ins.uses) == 0 or f.cdef_val[ins.uses[0]] < 0):
-                continue
-            c: int = ins.sidx
-            inc: int = 0
-            cond: int = 0
-            for b2 in f.blocks:
-                nm2: str = b2.name
-                if find_sub(nm2, "for.") < 0:
-                    continue
-                for in2 in b2.insts:
-                    if in2.op == "bin.add" and len(in2.uses) > 1:
-                        u_a: int = in2.uses[0]
-                        u_b: int = in2.uses[1]
-                        if f.cdef_val[u_a] == 1 and u_b < nv and d_op[u_b] == "load.slot" and d_si[u_b] == c:
-                            inc = 1
-                        elif f.cdef_val[u_b] == 1 and u_a < nv and d_op[u_a] == "load.slot" and d_si[u_a] == c:
-                            inc = 1
-                    if (in2.op == "cmp.lt" and len(in2.uses) > 0 and in2.uses[0] < nv and
-                            d_op[in2.uses[0]] == "load.slot" and d_si[in2.uses[0]] == c):
-                        cond = 1
-            if inc == 1 and cond == 1:
-                ctr[c] = 1
-    for bb in f.blocks:
-        for ins in bb.insts:
-            if (ins.op == "load.slot" and ins.dst >= 0 and ins.dst < nv and
-                    ins.sidx >= 0 and ins.sidx < f.n_named and ctr[ins.sidx] == 1):
-                nn[ins.dst] = 1
+    # R66/R70 M4：for-range 非负窗口位 + -O2 lower/inline nn 交接池消费（asm_nn）。
+    asm_nn_window(f, nn)
+    f.nn = nn
     f.first_use = first_use
     f.last_use = last_use
     cross_block: list[int] = zero_list(nv)

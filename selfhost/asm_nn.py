@@ -1,0 +1,201 @@
+# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
+# 本文件：asm_nn.py —— R70 M4 新增段（-O2 vreg_nonneg 进程内交接：lower 期位 +
+# inline 拷贝 + asm 侧消费；div-const 判据与 stage0 一致）。
+# 顺序契约：asm_o2.py → asm_nn.py → asm_o2_ra.py（依赖 asm_o2a 的 ASM_OPT2 与 lower
+# 组的 NN 池/opt_inline 的 inl_nn_add；函数调用在模块加载后，-O0 零调用）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
+# ── R43-SPLIT-HEADER 结束 ──
+# ── R70 M4：vreg_nonneg（非负打标）进程内交接 ───────────────────────────────
+# stage0 的 IRFunction::vreg_nonneg 由 lower 期 nonneg_of 决定（const.int>=0 / len /
+# for-range 非负窗口的 load.slot / bin.and（任一侧非负）/ bin.shr（被移位数非负）/
+# bin.mod（除数非负）），inline 期随 vmap 拷贝 callee 的位（src/opt/inline.cpp:276），
+# 其余 -O2 优化遍只 resize/pad 0。IR 文本看不到这些位：pa 从**最终** IR 文本重算会
+# 在「内联/折叠把 call 改写成非负 const.int」等形态上过度打标，div-const 判据就走
+# mulhi 无符号快路径而 stage0 走有符号路径（M4 calls_div_args）。
+# 交接（仿 R68 SLUNK/VMP）：lower_base_a 的 NN 池给每函数基础 vreg 位；inline 追加
+# vreg 走本文件的 INL_NN 稀疏表；asm 侧 -O2 覆盖文本重算值，-O0 不消费（契约产物
+# 逐字节不变）。for-range 窗口位区间由本文件按确定性形状还原（R66 既有），-O2 时
+# 仅作「升级位」（池=0 时保留窗口派生的 1），不覆盖池的降级。
+
+
+# inline 追加 vreg 的 nn 稀疏表（与 asm_o2a 的 INL_VMP_V/INL_VMP_F 同型；
+# 每 (vreg, flag) 对，vreg 号为绝对编号）。由 opt_inline 在 vmap 建立时登记、
+# asm 侧 o2_nn_apply 按 f.idx 取用；inl_vmp_reset 顺带重置（同一生命期）。
+INL_NN_V: list[list[int]] = []
+INL_NN_F: list[list[int]] = []
+
+
+def inl_nn_reset(nf: int) -> None:
+    while len(INL_NN_V) > 0:
+        INL_NN_V.pop()
+    while len(INL_NN_F) > 0:
+        INL_NN_F.pop()
+    i: int = 0
+    while i < nf:
+        INL_NN_V.append([])
+        INL_NN_F.append([])
+        i += 1
+
+
+def inl_nn_add(fi: int, v: int, fl: int) -> None:
+    INL_NN_V[fi].append(v)
+    INL_NN_F[fi].append(fl)
+
+
+def inl_nn_flag(fi: int, v: int) -> int:
+    # 调用方 inline 追加 vreg 的位（无登记 = 0，与 C++ 优化遍新建 vreg 补 0 同口径）。
+    if fi < 0 or fi >= len(INL_NN_V):
+        return 0
+    i: int = 0
+    while i < len(INL_NN_V[fi]):
+        if INL_NN_V[fi][i] == v:
+            return INL_NN_F[fi][i]
+        i += 1
+    return 0
+
+
+def inl_nn_callee_flag(fi: int, v: int) -> int:
+    # inline 前 callee 的终态位：基础 vreg 取 lower 池（含 early-release 追加），
+    # 之前 inline 追加的 vreg 取本表（C++ inline_at 读的是 callee.vreg_nonneg）。
+    fl: int = inl_nn_flag(fi, v)
+    if fl == 1:
+        return 1
+    return lower_vreg_nn_flag(fi, v)
+
+
+def asm_nn_text(f: Func, nv: int) -> list[int]:
+    # 非负打标（复刻 stage0 lower 在 -O0 的 nonneg_of 子集，见 src/lower/idiom.cpp）：
+    # 常数除数走 mulhi 快路径的判据就是它。add/mul/sub 不在内（i64 加法会回绕）；
+    # load.slot 在 -O0 恒 0（nonneg_slots 只在 opt>=1 的 for-range 上打标）。
+    # -O2 时这里的文本值只是「窗口/无池兜底」基底，主值由 o2_nn_apply 覆盖。
+    nn: list[int] = zero_list(nv)
+    for bb in f.blocks:
+        for ins in bb.insts:
+            if ins.dst < 0 or ins.dst >= nv:
+                continue
+            if ins.op == "const.int":
+                if ins.ival >= 0:
+                    nn[ins.dst] = 1
+            elif ins.op == "bin.mod":
+                if len(ins.uses) > 1 and nn[ins.uses[1]] == 1:
+                    nn[ins.dst] = 1
+            elif ins.op == "bin.and":
+                if len(ins.uses) > 1 and (nn[ins.uses[0]] == 1 or nn[ins.uses[1]] == 1):
+                    nn[ins.dst] = 1
+            elif ins.op == "bin.shr":
+                if len(ins.uses) > 0 and nn[ins.uses[0]] == 1:
+                    nn[ins.dst] = 1
+    return nn
+
+
+def asm_nn_window_bits(f: Func, nv: int) -> list[int]:
+    # R66 M4：复刻 stage0 lower 期 nonneg_slots 窗口（src/lower/idiom.cpp
+    # enter_nonneg_window）：for-range（起始值可证非负 + 常量步长 1）的计数
+    # 器槽在条件/循环体内 load 到非负值。IR 文本无窗口元数据，按确定性形状
+    # 还原：入口 store.slot C,<非负常量>；for.cond 块里 load.slot C 参与
+    # cmp.lt；for.incr 块里 const 1 与 load.slot C 相加（增量）。块名是 lower
+    # 保留的（while/其它循环没有 for.* 名），据此排除 while 计数器。
+    seed: list[int] = zero_list(nv)
+    d_op: list[str] = [""] * nv
+    d_si: list[int] = neg_list(nv)
+    for bb in f.blocks:
+        for ins in bb.insts:
+            if ins.dst >= 0 and ins.dst < nv:
+                d_op[ins.dst] = ins.op
+                d_si[ins.dst] = ins.sidx
+    ctr: list[int] = zero_list(f.n_named)
+    for bb in f.blocks:
+        for ins in bb.insts:
+            if (ins.op != "store.slot" or ins.sidx < 0 or ins.sidx >= f.n_named or
+                    len(ins.uses) == 0 or f.cdef_val[ins.uses[0]] < 0):
+                continue
+            c: int = ins.sidx
+            inc: int = 0
+            cond: int = 0
+            for b2 in f.blocks:
+                nm2: str = b2.name
+                if find_sub(nm2, "for.") < 0:
+                    continue
+                for in2 in b2.insts:
+                    if in2.op == "bin.add" and len(in2.uses) > 1:
+                        u_a: int = in2.uses[0]
+                        u_b: int = in2.uses[1]
+                        if f.cdef_val[u_a] == 1 and u_b < nv and d_op[u_b] == "load.slot" and d_si[u_b] == c:
+                            inc = 1
+                        elif f.cdef_val[u_b] == 1 and u_a < nv and d_op[u_a] == "load.slot" and d_si[u_a] == c:
+                            inc = 1
+                    if (in2.op == "cmp.lt" and len(in2.uses) > 0 and in2.uses[0] < nv and
+                            d_op[in2.uses[0]] == "load.slot" and d_si[in2.uses[0]] == c):
+                        cond = 1
+            if inc == 1 and cond == 1:
+                ctr[c] = 1
+    for bb in f.blocks:
+        for ins in bb.insts:
+            if (ins.op == "load.slot" and ins.dst >= 0 and ins.dst < nv and
+                    ins.sidx >= 0 and ins.sidx < f.n_named and ctr[ins.sidx] == 1):
+                seed[ins.dst] = 1
+    return seed
+
+
+def o2_nn_apply(f: Func, nn: list[int], seed: list[int]) -> None:
+    # -O2：用 lower/inline 交出的位覆盖文本重算；for-range 窗口位只做升级
+    # （池/拷贝=0 时保留窗口派生的 1；import 形成的派生 mod/and/shr 由 seed
+    # 传递两遍得到）。无 lower 池（纯 IR 模式）→ 退回文本重算 + 窗口位。
+    nv: int = f.nv
+    flags: list[int] = lower_vreg_nn_flags(f.idx)
+    n: int = len(flags)
+    if n > nv:
+        n = nv
+    v: int = 0
+    while v < nv:
+        if seed[v] == 1:
+            nn[v] = 1
+        v += 1
+    if ASM_OPT2[0] != 1 or n == 0:
+        return
+    win: list[int] = zero_list(nv)
+    v = 0
+    while v < nv:
+        win[v] = seed[v]
+        v += 1
+    p: int = 0
+    while p < 2:
+        for bb in f.blocks:
+            for ins in bb.insts:
+                if ins.dst < 0 or ins.dst >= nv:
+                    continue
+                if ins.op == "bin.mod":
+                    if len(ins.uses) > 1 and win[ins.uses[1]] == 1:
+                        win[ins.dst] = 1
+                elif ins.op == "bin.and":
+                    if len(ins.uses) > 1 and (win[ins.uses[0]] == 1 or win[ins.uses[1]] == 1):
+                        win[ins.dst] = 1
+                elif ins.op == "bin.shr":
+                    if len(ins.uses) > 0 and win[ins.uses[0]] == 1:
+                        win[ins.dst] = 1
+        p += 1
+    v = 0
+    while v < n:
+        fl: int = flags[v]
+        if win[v] == 1:
+            fl = 1
+        nn[v] = fl
+        v += 1
+    while v < nv:
+        fl = inl_nn_flag(f.idx, v)
+        if win[v] == 1:
+            fl = 1
+        nn[v] = fl
+        v += 1
+
+
+def asm_nn_window(f: Func, nn: list[int]) -> None:
+    # R66/R70 M4：窗口位先按原语义并进文本重算值（-O0 契约：只看 load.slot
+    # 种子，不传递——stage0 -O0 的窗口关闭），再走 -O2 交接覆盖。
+    seed: list[int] = asm_nn_window_bits(f, f.nv)
+    v: int = 0
+    while v < f.nv:
+        if seed[v] == 1:
+            nn[v] = 1
+        v += 1
+    o2_nn_apply(f, nn, seed)

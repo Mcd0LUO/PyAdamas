@@ -152,6 +152,7 @@ def fn_alloc(f: IrFn) -> int:
     v: int = f.nv
     f.nv += 1
     f.vtypes.append("")
+    f.vnn.append(0)
     return v
 
 
@@ -207,6 +208,13 @@ SLUNK_FLAT: list[int] = []
 SLUNK_OFF: list[int] = []
 VMP_FLAT: list[int] = []
 VMP_OFF: list[int] = []
+# ③ NN（R70 M4）：每函数基础 vreg 的非负打标位（stage0 IRFunction::vreg_nonneg
+#    的 lower 期口径）。-O2 优化遍把 call 折叠成非负 const.int 后，IR 文本看不出
+#    「该位来自 lower 期 call = 0」；asm 若从最终文本重算会过度打标，div-const 判据
+#    就与 stage0 不一致（走 mulhi 无符号速判 vs stage0 有符号路径）。inline 追加
+#    vreg 走 asm_nn 的 INL_NN 稀疏表（同 R68 VMP 模式）；-O0 不消费。
+NN_FLAT: list[int] = []
+NN_OFF: list[int] = []
 
 
 def lower_ty_maybe_pointer(t: str) -> int:
@@ -255,6 +263,10 @@ def lower_meta_pools_fill(m: IrMod) -> None:
         VMP_FLAT.pop()
     while len(VMP_OFF) > 0:
         VMP_OFF.pop()
+    while len(NN_FLAT) > 0:
+        NN_FLAT.pop()
+    while len(NN_OFF) > 0:
+        NN_OFF.pop()
     i: int = 0
     while i < len(m.funcs):
         of: IrFn = m.funcs[i]
@@ -312,9 +324,18 @@ def lower_meta_pools_fill(m: IrMod) -> None:
         while v < len(of.vtypes):
             VMP_FLAT.append(lower_ty_maybe_pointer(of.vtypes[v]))
             v += 1
+        NN_OFF.append(len(NN_FLAT))
+        v = 0
+        while v < of.nv:
+            nn2: int = 0
+            if v < len(of.vnn):
+                nn2 = of.vnn[v]
+            NN_FLAT.append(nn2)
+            v += 1
         i += 1
     SLUNK_OFF.append(len(SLUNK_FLAT))
     VMP_OFF.append(len(VMP_FLAT))
+    NN_OFF.append(len(NN_FLAT))
 
 
 def lower_slot_unknown_flags(fi: int) -> list[int]:
@@ -343,5 +364,98 @@ def lower_vreg_mp_flags(fi: int) -> list[int]:
     i: int = VMP_OFF[fi]
     while i < VMP_OFF[fi + 1]:
         out.append(VMP_FLAT[i])
+        i += 1
+    return out
+
+
+def lower_nn_vreg_text(t: str) -> int:
+    # IR 文本操作数 "%<digits>" -> vreg 号；其它形态返回 -1。
+    if len(t) < 2 or t[0] != "%":
+        return -1
+    v: int = 0
+    i: int = 1
+    while i < len(t):
+        c: str = t[i]
+        if c < "0" or c > "9":
+            return -1
+        v = v * 10 + (ord(c) - 48)
+        i += 1
+    return v
+
+
+def lower_nn_int_text(t: str) -> int:
+    # const.int 的十进制文本（可带负号）-> int64 值（只用于判 >=0）。
+    neg: int = 0
+    i: int = 0
+    if len(t) > 0 and t[0] == "-":
+        neg = 1
+        i = 1
+    val: int = 0
+    while i < len(t):
+        c: str = t[i]
+        if c < "0" or c > "9":
+            break
+        val = val * 10 + (ord(c) - 48)
+        i += 1
+    if neg == 1:
+        val = 0 - val
+    return val
+
+
+def lower_nn_of_body(f: IrFn, body: str) -> int:
+    # stage0 Lowerer::nonneg_of（src/lower/idiom.cpp）的 lower 期文本面复刻：
+    #   const.int>=0 / len / LoadSlot 非负窗口 / bin.and(任一侧) / bin.shr(被移位数)
+    #   / bin.mod(除数非负 -> 结果与除数同号)。
+    # fn_def 在**定义时刻**调用（此时 f.vnn 已有全部前序定义），与 C++ def() 等价；
+    # load.slot 的窗口位（-O1+ 的 for-range）由 asm 侧按形状还原（见 asm_nn），
+    # 这里给 0。
+    sp: int = body.find(" ")
+    op: str = body
+    args: str = ""
+    if sp >= 0:
+        op = body[0:sp]
+        args = body[sp + 1:]
+    if op == "const.int":
+        if lower_nn_int_text(args) >= 0:
+            return 1
+        return 0
+    if op == "len":
+        return 1
+    if op == "bin.and" or op == "bin.shr" or op == "bin.mod":
+        c: int = args.find(", ")
+        if c < 0:
+            return 0
+        a: int = lower_nn_vreg_text(args[0:c])
+        b: int = lower_nn_vreg_text(args[c + 2:])
+        n: int = len(f.vnn)
+        if op == "bin.mod":
+            if b >= 0 and b < n and f.vnn[b] == 1:
+                return 1
+            return 0
+        if a >= 0 and a < n and f.vnn[a] == 1:
+            return 1
+        if op == "bin.shr":
+            return 0
+        if b >= 0 and b < n and f.vnn[b] == 1:
+            return 1
+        return 0
+    return 0
+
+
+def lower_vreg_nn_flag(fi: int, v: int) -> int:
+    if fi < 0 or fi + 1 >= len(NN_OFF) or v < 0:
+        return 0
+    if v >= NN_OFF[fi + 1] - NN_OFF[fi]:
+        return 0
+    return NN_FLAT[NN_OFF[fi] + v]
+
+
+def lower_vreg_nn_flags(fi: int) -> list[int]:
+    out: list[int] = []
+    if fi < 0 or fi + 1 >= len(NN_OFF):
+        return out
+    i: int = NN_OFF[fi]
+    while i < NN_OFF[fi + 1]:
+        out.append(NN_FLAT[i])
         i += 1
     return out
