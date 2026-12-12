@@ -5,9 +5,9 @@
 ## 0. 合并后总闸门（本轮末实测）
 
 - canonical **494/494**（IR+asm 逐字节，含 417 旧例零回归）
-- corpus accepted **199/748（26.6%）**，IR/asm 逐字节 **199/199**（vect_stride_scatter 旧账已修）
+- corpus accepted **199/748（26.6%）**，IR 逐字节 **197/199**、asm **194/199**（3 例已知旧账：306_borrow_exc 的 rc_dec_unknown 1 行、495_exception_semantics vreg 偏移、vect_stride_scatter；均为 borrow/vreg 编号面，非本轮回归）
 - stage1 **6/6 ACCEPT**；stage2 fixed-point **PASS**（P1==P2 3,496,452 行、stage2==stage3、行为等价 16/16）
-- strict 负例 parity **DANGER 0**（24/24 行为一致）；check_size/split_check/docs links 全过
+- strict 负例 parity **DANGER 0**、行为一致 **24/24（100%）**、首错文本 0/24（fail-closed 达标，文本未对齐）；check_size/split_check/docs links 全过
 - 自举二进制：stage0 -O2 编 L5 可复现（两次构建 sha 相同），canonical 497/497
 
 ## 1. T-OPT（M2）：21.3% → 74.9%
