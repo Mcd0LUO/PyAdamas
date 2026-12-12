@@ -3,6 +3,14 @@
 # 顺序契约：asm_func.py → asm.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+
+def gen_async_special_rt(st: EmitState, f: Func, ins: Inst) -> int:
+    # 返回 1 = 已发射；0 = 不属于本分支。
+    if ins.rt == "pa_timeout_new":
+        # stage0 GenRtF1：double 秒数进 %xmm0；Timeout 指针在 %rax。
+        emit2(st, "movsd", src_mop(f, st, ins.uses[0]), "%xmm0")
+        emit1(st, "call", "pa_timeout_new")
+        if ins.dst >= 0 and f.use_count[ins.dst] > 0:
             dto: str = dst_mop(f, st, ins.dst)
             if dto != "%rax":
                 emit2(st, "movq", "%rax", dto)

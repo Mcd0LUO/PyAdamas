@@ -532,6 +532,10 @@ def analyze_func(m: Module, f: Func) -> None:
         while i < f.n_saved:
             f.saved_regs.append(SLOT_REGS[i])
             i += 1
+    # R63 M4：-O2 浮点命名槽提升（stage0 assign_slot_regs 的 hot_fp 频次路径）
+    # + 调用点 spill/reload 的逐指令掩码。必须在 build_mop_cache 之前。
+    # -O0 零调用（o2_fpslot_analyze 内部 ASM_OPT2 门控，fp_slots 恒空）。
+    o2_fpslot_analyze(m, f)
     # 出参区 + 帧布局（frame.h 的 Frame::layout）
     worst: int = 16
     for bb in f.blocks:
