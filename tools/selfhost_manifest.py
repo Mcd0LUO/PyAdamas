@@ -66,6 +66,9 @@ GROUPS = collections.OrderedDict([
               # **kwargs；stage0 bind_args 口径），被 lower_expr 的类预扫描与
               # lower_call 的构造/方法调用点调用 —— 放在 lower_expr 之前。
               "lower_methodargs.py",
+              # R68 T-COV B05：多继承基类解析/MRO/布局基类/字段前缀/vtable 合并
+              #（自 lower_expr 切出 dataclass 展开段保行限；放在 lower_expr 之前）。
+              "lower_inherit.py",
               "lower_expr.py", "lower_expr_a.py", "lower_expr2.py", "lower_op.py", "lower_op_eq.py", "lower_print.py",
               "lower_op_method.py",
               "lower_call.py", "lower_call_a.py", "lower_call2.py", "lower_fill.py", "lower_stmt.py", "lower_stmt_a.py", "lower_stmt_z.py", "lower_raise.py",

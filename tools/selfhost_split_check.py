@@ -55,7 +55,9 @@ GROUPS = [
      [
       "lower_base.py", "lower_base_a.py", "lower_ir.py", "lower_decl.py", "lower_import.py", "lower_native.py",
       "lower_native2.py",
-      "lower_pymod.py", "lower_pymodimp.py", "lower_pymodcls.py", "lower_natcls.py", "lower_itertools.py", "lower_methodargs.py", "lower_expr.py", "lower_expr_a.py", "lower_expr2.py",
+      "lower_pymod.py", "lower_pymodimp.py", "lower_pymodcls.py", "lower_natcls.py", "lower_itertools.py", "lower_methodargs.py",
+      # R68 T-COV B05：多继承段（自 lower_expr 切出 dataclass 展开段保行限）。
+      "lower_inherit.py", "lower_expr.py", "lower_expr_a.py", "lower_expr2.py",
       "lower_op.py", "lower_op_eq.py", "lower_print.py", "lower_op_method.py", "lower_call.py", "lower_call_a.py", "lower_call2.py",
       "lower_fill.py", "lower_stmt.py", "lower_stmt_a.py", "lower_stmt_z.py", "lower_raise.py", "lower_assert.py", "lower_stmt2.py", "lower_infer.py",
       "lower_infer2.py", "lower_for_cls.py", "lower_with.py", "lower_mod.py", "lower_mod_a.py", "lower_mod2.py", "lower_async.py",
@@ -326,7 +328,11 @@ POST_SPLIT_EDITS = {
                "（pa_any_neg）+ 裸 list[unknown] typed literal 的 float 装盒"
                "（pa_any_from_f64）+ 显式 list[object] 的空字面量洞不细化"
                "（corpus accepted 394->404）",
-               "7c26ea6f234dfbe3"),
+               "R68 T-COV B05: 多继承段（新增 lower_inherit.py：自 lower_expr.py 切出"
+               " dataclass 展开段 + 多基类解析/MRO/布局基类/字段前缀/vtable 合并；"
+               "lower_base 的 Cls 多继承字段与 cls_build_lk MRO 合并；lower_mod_a 的"
+               "MRO vtable 合并；asm/asm_func 的 MRO 祖先判据）",
+               "13da49060f8fbcf4"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -493,7 +499,10 @@ POST_SPLIT_EDITS = {
              "o2_frame_owned_overrides 尾接读取；修 param_reassign_swap/str_cmp_lt_basic 帧记录）；"
              "index.get list 慢路径 call pa_list_get 不插 fpslot spill/reload"
              "（asm_o2_fpslot.fpslot_patch_skip；修 capture_float）",
-             "448f59d8b9ed3582"),
+             "R68 T-COV B05: 多继承 MRO —— asm 类元数据 mro 取 lower 的 CLASSES[i].mro"
+             "（asm.py build_class_meta）；继承 vtable 槽祖先判据按 MRO 表"
+             "（asm_func.ir_name_owned_by_ancestor）",
+             "e303b44efc9a42ba"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

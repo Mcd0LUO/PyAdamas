@@ -156,6 +156,14 @@ class Cls:
         # own_n = 本类自有方法数（methods[0:own_n] 都是自有方法）。
         self.base_cid: int = -1
         self.base_name: str = ""
+        # R68 T-COV B05：多继承 —— 直接基类 cid（声明序）、完整 MRO（[self,...]）、
+        # 布局基类 cid（MRO 里第一个有字段的基类；-1 = 无前缀），以及非布局基类
+        # 的字段块起点（blk_cids[k] 的 own_fields 从字段下标 blk_starts[k] 起）。
+        self.bases: list[int] = []
+        self.mro: list[int] = []
+        self.layout_base_cid: int = -1
+        self.blk_cids: list[int] = []
+        self.blk_starts: list[int] = []
         self.is_exc: int = 0
         self.rich: int = 0
         self.exc_parent: str = ""
@@ -273,28 +281,32 @@ def cls_sealed(ci: Cls) -> int:
 
 def cls_build_lk(ci: Cls) -> None:
     # 继承展开的方法查找表（基类在 CLASSES 序里已展开完）。
-    if ci.base_cid >= 0:
-        b: Cls = CLASSES[ci.base_cid]
+    # R68 T-COV B05：多继承按 MRO 序合并（MRO 前者胜；基类已含其祖先项）。
+    km: int = 1
+    while km < len(ci.mro):
+        b: Cls = CLASSES[ci.mro[km]]
         i: int = 0
         while i < len(b.lk_names):
-            ci.lk_names.append(b.lk_names[i])
-            ci.lk_slots.append(b.lk_slots[i])
-            ci.lk_rets.append(b.lk_rets[i])
-            ps: list[str] = []
-            k: int = 0
-            while k < len(b.lk_ptys[i]):
-                ps.append(b.lk_ptys[i][k])
-                k += 1
-            ci.lk_ptys.append(ps)
-            ns: list[str] = []
-            k = 0
-            while k < len(b.lk_pnames[i]):
-                ns.append(b.lk_pnames[i][k])
-                k += 1
-            ci.lk_pnames.append(ns)
-            ci.lk_own.append(b.lk_own[i])
-            ci.lk_owner.append(b.lk_owner[i])
+            if cls_lk_find(ci, b.lk_names[i]) < 0:
+                ci.lk_names.append(b.lk_names[i])
+                ci.lk_slots.append(b.lk_slots[i])
+                ci.lk_rets.append(b.lk_rets[i])
+                ps: list[str] = []
+                k: int = 0
+                while k < len(b.lk_ptys[i]):
+                    ps.append(b.lk_ptys[i][k])
+                    k += 1
+                ci.lk_ptys.append(ps)
+                ns: list[str] = []
+                k = 0
+                while k < len(b.lk_pnames[i]):
+                    ns.append(b.lk_pnames[i][k])
+                    k += 1
+                ci.lk_pnames.append(ns)
+                ci.lk_own.append(b.lk_own[i])
+                ci.lk_owner.append(b.lk_owner[i])
             i += 1
+        km += 1
     j: int = 0
     while j < ci.own_n:
         nm: str = ci.methods[j]

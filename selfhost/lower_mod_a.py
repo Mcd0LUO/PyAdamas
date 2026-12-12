@@ -335,7 +335,11 @@ def gen_classdef(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         # 包装与类对象单例（stage0 entry 模块且类值未使用时的形态）。
     # R55 cover2：单继承——vtable 先继承基类（基类 classdef 已先降级完），
     # 继承来的 __init__ 直接调用目标 = 声明类的实现。
-    if ci.base_cid >= 0:
+    # R68 T-COV B05：多继承按 MRO 序合并各基类 vtable（槽按方法名全局分配，
+    # MRO 前者胜；无 adjustor thunk —— 需要移位的形态在 prescan 已拒绝）。
+    if len(ci.mro) > 1:
+        mi_merge_vtable(ci)
+    elif ci.base_cid >= 0:
         b: Cls = CLASSES[ci.base_cid]
         jb: int = 0
         while jb < len(b.vtable):

@@ -1030,10 +1030,18 @@ def ir_method_name_opt(irname: str, cname: str) -> str:
     return rest[:r]
 
 def ir_name_owned_by_ancestor(irname: str, cid: int) -> int:
-    # 继承 vtable 槽里的实现必须属于某个祖先类（单继承链）。
+    # 继承 vtable 槽里的实现必须属于某个祖先类（R68：多继承按 MRO 表检查）。
     if cid < 0 or cid >= len(CLASSES):
         return 0
-    k: int = CLASSES[cid].base_cid
+    ms: list[int] = CLASSES[cid].mro
+    if len(ms) > 1:
+        k: int = 1
+        while k < len(ms):
+            if ir_method_name_opt(irname, CLASSES[ms[k]].name) != "":
+                return 1
+            k += 1
+        return 0
+    k = CLASSES[cid].base_cid
     while k >= 0:
         if ir_method_name_opt(irname, CLASSES[k].name) != "":
             return 1
