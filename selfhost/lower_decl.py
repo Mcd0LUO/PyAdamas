@@ -155,6 +155,16 @@ def hole_expr_ty(m: IrMod, env: Env, e: Node) -> str:
                 at: str = hole_expr_ty(m, env, args[0])
                 if ty_is_list_ty(at) == 1:
                     return at
+            # R57 T-COV：返回表达式是「唯一同名、已注解函数的直接调用」时，洞由
+            # 被调函数的返回类型定型（stage0 fill_holes_recursive 取 call 结果类型；
+            # tests/run/vect_stride_scatter.py 的 `-> list` 返回 stride_const 的 list[int]）。
+            # 被调返回含 unknown / 非 list 时不猜（保持 fail-closed）。
+            if fn_name_count(m, cn) == 1:
+                fi: int = fn_find(m, cn)
+                if fi > 0 and len(args) == len(m.fn_params[fi - 1]):
+                    rt: str = m.fn_rets[fi - 1]
+                    if ty_is_list_ty(rt) == 1 and rt.find("unknown") < 0:
+                        return rt
     return ""
 
 
