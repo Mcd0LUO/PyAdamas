@@ -503,6 +503,7 @@ def emit_block(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> None:
     nv: int = f.nv
     # R60 T-SPEED：块内状态用世代戳惰性失效（gen+1），列表只在 nv 增长时扩容。
     st.gen += 1
+    if ASM_OPT2[0] == 1: o2_vec_try(st, m, f, b, bi)  # R69 M4：-O2 向量化最小子集（-O0 零调用）
     st.cur_insts = b.insts
     st.alias_set = []
     while len(st.alias) < nv:
