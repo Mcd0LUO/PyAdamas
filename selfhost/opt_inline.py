@@ -675,6 +675,7 @@ class InlCtx:
             uk: int = INL_UNK[cidx][s]
             INL_OWNED[fi].append(ow)
             INL_UNK[fi].append(uk)
+            inl_ext_add(fi, ow, uk)
             if ow == 1 and (inl_ty_heap(sty) == 1 or inl_ty_unk(sty) == 1):
                 new_owned.append(dst_slot)
             s += 1
@@ -686,6 +687,7 @@ class InlCtx:
             f.slot_tys.append(self.cty)
             INL_OWNED[fi].append(0)
             INL_UNK[fi].append(0)
+            inl_ext_add(fi, 0, 0)
         base: int = INL_NV[fi]
         vmap: list[int] = []
         v: int = 0
@@ -1121,6 +1123,7 @@ def opt_pass_inline(m: IRModule) -> list[int]:
     while len(INL_NV) > 0:
         INL_NV.pop()
     INL_ENTRY[0] = -1
+    inl_ext_reset(len(m.funcs))
     sites0: int = INL_STATS[0]
     rew0: int = INL_STATS[1]
     nf: int = len(m.funcs)

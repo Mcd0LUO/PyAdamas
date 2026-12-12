@@ -283,6 +283,11 @@ def fpslot_patch_calls(st: EmitState, f: Func, bi: int, i: int, start: int) -> N
     mask: int = f.fp_masks[bi][i]
     if mask == 0:
         return
+    # R67 M4：stage0 call.cpp gen_index_load 的 list/tuple 慢路径 `call pa_list_get`
+    # 不在 IR 级 spill 点（该分支不发 spill_fp_slots）→ 内联展开出的这条 call
+    # 也不能插 spill/reload。str 下标慢路径（inline_containers.cpp）有 spill，保留。
+    if fpslot_patch_skip(f, bi, i) == 1:
+        return
     calls: list[int] = []
     p: int = start
     while p < len(st.out):
@@ -318,3 +323,16 @@ def fpslot_patch_calls(st: EmitState, f: Func, bi: int, i: int, start: int) -> N
             p2 += 1
             j += 1
         q -= 1
+
+
+def fpslot_patch_skip(f: Func, bi: int, i: int) -> int:
+    b: Block = f.blocks[bi]
+    if i < 0 or i >= len(b.insts):
+        return 0
+    ins: Inst = b.insts[i]
+    if ins.op != "index.get":
+        return 0
+    if len(ins.uses) > 0 and ins.uses[0] >= 0 and ins.uses[0] < len(f.vtypes):
+        if f.vtypes[ins.uses[0]] == "str":
+            return 0
+    return 1
