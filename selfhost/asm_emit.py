@@ -323,6 +323,26 @@ GENERIC_RTS.append("pa_exc_leave")
 GENERIC_RTS.append("pa_asyncio_run")
 
 
+# R57 T-COV B04：原生模块类（datetime/pathlib/re/collections.deque）的 rt 入口 ——
+# 普通 ABI 调用（实参 %rdi..，返回值按 dst 静态类型落 %rax/%xmm0；tuple/堆返回在 %rax）。
+GENERIC_RTS += [
+    "pa_date_new", "pa_datetime_new", "pa_datetime_now", "pa_timedelta_new", "pa_datetime_isoformat",
+    "pa_datetime_strftime", "pa_datetime_field", "pa_datetime_str", "pa_datetime_replace", "pa_timedelta_field",
+    "pa_timedelta_total_seconds", "pa_timedelta_str", "pa_path_new", "pa_path_str", "pa_path_name",
+    "pa_path_stem", "pa_path_suffix", "pa_path_parent", "pa_path_parts", "pa_path_exists",
+    "pa_path_is_file", "pa_path_is_dir", "pa_path_is_absolute", "pa_path_read_text", "pa_path_write_text",
+    "pa_path_read_bytes", "pa_path_write_bytes", "pa_path_iterdir", "pa_path_glob", "pa_path_rglob",
+    "pa_path_join", "pa_path_relative_to", "pa_path_resolve", "pa_path_absolute", "pa_path_with_suffix",
+    "pa_path_with_name", "pa_path_touch", "pa_path_mkdir", "pa_os_remove", "pa_os_rmdir",
+    "pa_any_path_str", "pa_re_compile", "pa_re_search_str", "pa_re_findall_str", "pa_re_finditer_str",
+    "pa_re_sub_str", "pa_re_subn_str", "pa_re_split_str", "pa_re_escape", "pa_re_purge",
+    "pa_re_search", "pa_re_findall", "pa_re_finditer", "pa_re_sub", "pa_re_subn",
+    "pa_re_split", "pa_re_group", "pa_re_group_str", "pa_re_groups", "pa_re_groupdict",
+    "pa_re_start", "pa_re_end", "pa_re_span", "pa_re_expand", "pa_re_pattern_str",
+    "pa_re_pattern_flags", "pa_re_pattern_groups", "pa_re_lastindex", "pa_re_lastgroup",
+]
+
+
 def module_has_unknown_vreg(m: Module) -> int:
     # stage0 ir_module_needs_unknown_index：静态类型 unknown 的 vreg 只要不是
     # 只喂给 rc_*_unknown / 容器接收者，就必须保留存活堆索引（关索引后运行期
@@ -823,8 +843,14 @@ def gen_call_rt(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
                     callee = "pa_dict_get_or_str"
                 else:
                     callee = "pa_dict_contains_str"
+        # R57 T-COV B04：rtfn 声明实参个数 < IR call.rt 实参个数时按 stage0
+        # gen_rt_args_n 口径截断（min(uses, N)）。已知：pa_re_subn_str 的 i4
+        # （IR 里第 5 个 flags 实参在 -O0 asm 里被丢弃，stage0 同口径）。
+        nuse: int = len(ins.uses)
+        if ins.rt == "pa_re_subn_str" and nuse > 4:
+            nuse = 4
         i: int = 0
-        while i < len(ins.uses):
+        while i < nuse:
             emit2(st, "movq", src_mop(f, st, ins.uses[i]), ARG_REGS[i])
             i += 1
         emit1(st, "call", callee)

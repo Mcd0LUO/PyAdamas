@@ -860,6 +860,11 @@ def is_heap(ty: str) -> bool:
     # 都是 RC 堆对象（槽/临时栈/全局按堆口径处理）。
     if pymodcls_is_ty(ty) == 1 or pymodcls_is_exc_ty(ty) == 1:
         return True
+    # R57 T-COV B04：原生模块类（datetime/timedelta/pathlib.Path/re.Pattern/
+    # re.Match/collections.deque；stage0 ty_kind_traits.heap = true，含 Optional
+    # 的 re.Match | None 形态）。
+    if natcls_is_heap_ty(ty) == 1:
+        return True
     return False
 
 
@@ -1075,6 +1080,11 @@ def coerce(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
         unsup("coerce " + from_ty + " -> big @line " + str(m.cur_line))
     if from_ty == "big":
         return big_to(m, f, v, to_ty)
+    # R57 T-COV B04：原生类 Optional 与内层类之间是无指令的（同一堆指针）。
+    if natcls_is_ty(from_ty) == 1 and natcls_strip_opt(from_ty) == to_ty:
+        return v
+    if natcls_is_ty(to_ty) == 1 and natcls_strip_opt(to_ty) == from_ty:
+        return v
     unsup("coerce " + from_ty + " -> " + to_ty + " @line " + str(m.cur_line))
     return v
 

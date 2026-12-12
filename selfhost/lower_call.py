@@ -348,6 +348,9 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         unsup("call func shape")
     fn0: Node = fk[0]
     if fn0.kind == "BIN" and fn0.head[0:11] == "Attribute(.":
+        ncg: int = natcls_callee_gen(m, f, env, n, fn0)
+        if ncg >= 0:
+            return ncg
         # R45 网关：native 模块成员调用（math.sqrt/os.path.exists/net.bind/...）。
         mv: int = mod_resolve_attr(fn0)
         if mv == 1:
@@ -421,6 +424,9 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if pci4 >= 0:
             # R48：模块类实例方法（vcall 槽来自模块方法表）。
             return pymodcls_method_call(m, f, env, n, fn0, pci4, attr)
+        # R57 T-COV B04：原生模块类实例方法（rt 直调 + 数据表签名）。
+        if natcls_by_ty(natcls_strip_opt(bty4)) >= 0:
+            return natcls_meth_gen(m, f, env, n, fn0, bty4, attr)
         if attr == "append":
             bty2: str = expr_type(m, env, fn0.kids[0])
             et2: str = container_elem_ty(bty2)
@@ -469,6 +475,9 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                     is_cls_bind = 1
             if is_cls_bind == 0:
                 return pymodcls_instance_call(m, f, env, n, fn0, pci_call)
+    ngi: int = natcls_imp_gen(m, f, env, n, cnm)
+    if ngi >= 0:
+        return ngi
     # R45 网关：from <native> import <fn> 之后的名字调用。
     if mod_resolve_call_name(cnm) == 1:
         return mod_call(m, f, env, n, MOD_RES_M[0], MOD_RES_N[0])
@@ -728,6 +737,9 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if pymodcls_by_ty(at11) >= 0:
             # R48：str(模块类实例) → vcall __str__（stage0 convert_to 的类分支）。
             return pymodcls_dunder_str(m, f, env, args11[0], at11, "__str__")
+        nscg: int = natcls_str_conv_gen(m, f, env, args11[0], at11)
+        if nscg >= 0:
+            return nscg
         if at11 == "unknown":
             # R49：str(unknown) → pa_str_any（stage0 convert_to 的 unknown 分支）。
             avu: int = gen_expr(m, f, env, args11[0])
@@ -1067,133 +1079,3 @@ def hoist_collect(stmts: list[Node], out: list[str]) -> None:
             elif h == "AnnAssign" or h[0:10] == "AugAssign(":
                 hoist_add_target(grp(st, "target:")[0], out)
             else:
-                unsup("statement " + h)
-        elif k == "IF":
-            j = 0
-            while j < len(st.groups):
-                if st.groups[j].label == "body:":
-                    hoist_collect(st.groups[j].kids, out)
-                elif st.groups[j].label == "orelse:":
-                    # stage0 typecheck 的 hoist 走 if/else 两个体：else 里
-                    # 首次绑定的局部名也必须进槽集合（否则赋值落到全局表）。
-                    hoist_collect(st.groups[j].kids, out)
-                j += 1
-        elif k == "WHILE":
-            hoist_collect(grp(st, "body:"), out)
-            og: list[Node] = maybe_grp(st, "orelse:")
-            if len(og) > 0:
-                hoist_collect(og, out)
-        elif k == "FOR":
-            hoist_add_target(grp(st, "target:")[0], out)
-            hoist_collect(grp(st, "body:"), out)
-            og2: list[Node] = maybe_grp(st, "orelse:")
-            if len(og2) > 0:
-                hoist_collect(og2, out)
-        elif k == "FUNCDEF":
-            # R56 T-COV-2：嵌套 def 在**外层**函数里是一个局部名绑定（func 类型
-            # 槽）；它的函数体属于被嵌套函数自己，不在外层 hoist。
-            hoist_add_name(head_args(st.head), out)
-        elif k == "TRY":
-            hoist_collect(grp(st, "body:"), out)
-            j = 0
-            while j < len(st.groups):
-                if st.groups[j].label[0:7] == "except ":
-                    hoist_collect(st.groups[j].kids, out)
-                elif st.groups[j].label == "finally:":
-                    hoist_collect(st.groups[j].kids, out)
-                j += 1
-            hoist_collect(st.elsebody, out)
-        elif k == "WITH":
-            # R50：stage0 typecheck hoist_for_locals 的 With：先 as 目标名，
-            # 再 with.body。
-            j = 0
-            while j < len(st.labels):
-                hoist_add_target(with_name_node(st.labels[j]), out)
-                j += 1
-            j = 0
-            while j < len(st.groups):
-                hoist_collect(st.groups[j].kids, out)
-                j += 1
-        i += 1
-
-
-def written_names_add(tg: Node, out: list[str]) -> None:
-    # 函数体内的 StoreSlot 目标名（属性/下标目标不是槽写）。
-    if tg.kind == "BIN":
-        return
-    if tg.kind != "LEAF" or tg.head[0:5] != "Name(":
-        return
-    nm: str = head_args(tg.head)
-    i: int = 0
-    while i < len(out):
-        if out[i] == nm:
-            return
-        i += 1
-    out.append(nm)
-
-
-def written_names(stmts: list[Node], out: list[str], mode: int) -> None:
-    # 本子集可能写槽的名字来源：Assign/AnnAssign/AugAssign 目标、for 目标，
-    # 以及 if/while/for 的各分支体。mode：0=全部、1=只算重绑定写（排除
-    # AugAssign）、2=只算 AugAssign 写。R56 covmod：list 的 +=/*= 是原地
-    # 操作（stage0 不把它当堆形参重绑定），str/bytes 的增量赋值仍是重绑定。
-    i: int = 0
-    while i < len(stmts):
-        st: Node = stmts[i]
-        k: str = st.kind
-        if k == "LABELED":
-            h: str = st.head
-            if h == "Assign":
-                if mode != 2:
-                    j: int = 0
-                    while j < len(st.groups):
-                        if st.groups[j].label == "target:":
-                            written_names_add(st.groups[j].kids[0], out)
-                        j += 1
-            elif h == "AnnAssign":
-                if mode != 2:
-                    written_names_add(grp(st, "target:")[0], out)
-            elif h[0:10] == "AugAssign(":
-                if mode != 1:
-                    written_names_add(grp(st, "target:")[0], out)
-        elif k == "IF":
-            j = 0
-            while j < len(st.groups):
-                gl: str = st.groups[j].label
-                if gl == "body:" or gl == "orelse:":
-                    written_names(st.groups[j].kids, out, mode)
-                j += 1
-        elif k == "WHILE":
-            written_names(grp(st, "body:"), out, mode)
-            og: list[Node] = maybe_grp(st, "orelse:")
-            if len(og) > 0:
-                written_names(og, out, mode)
-        elif k == "FOR":
-            if mode != 2:
-                written_names_add(grp(st, "target:")[0], out)
-            written_names(grp(st, "body:"), out, mode)
-            og2: list[Node] = maybe_grp(st, "orelse:")
-            if len(og2) > 0:
-                written_names(og2, out, mode)
-        elif k == "WITH":
-            # R50：with ... as x 写 x（同 hoist 顺序：as 名 → body）。
-            if mode != 2:
-                j = 0
-                while j < len(st.labels):
-                    written_names_add(with_name_node(st.labels[j]), out)
-                    j += 1
-            j = 0
-            while j < len(st.groups):
-                written_names(st.groups[j].kids, out, mode)
-                j += 1
-        i += 1
-
-
-def name_in_list(xs: list[str], nm: str) -> int:
-    i: int = 0
-    while i < len(xs):
-        if xs[i] == nm:
-            return 1
-        i += 1
-    return 0
-

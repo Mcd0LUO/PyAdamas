@@ -52,8 +52,7 @@ R43 把 `selfhost/` 全部 `.py` 纳入与 `src/` 相同的**单文件 <=1200 �
 | 脱糖 | 1-2 | `desugar.py` 670 -> `desugar_class.py` 1133 |
 | 类型检查 | 1-5 | `typecheck.py` 1075 -> `tc_decl.py` 1176 -> `tc_stmt.py` 1173 -> `tc_expr.py` 975 -> `tc_main.py` 812 |
 | asm（IR->asm） | 1-8 | `asm_parse_meta.py` 817 -> `asm_parse.py` 833 -> `asm_sort.py` 349 -> `asm_analysis.py` 1165 -> `asm_emit_alu.py` 1160 -> `asm_emit.py` 1106 -> `asm_func.py` 817 -> `asm.py` 793 |
-| lower（AST->IR） | 1-19 | `lower_base.py` -> `lower_ir.py` -> `lower_decl.py`（R50 setjmp1：lower_ir 尾段）-> `lower_import.py` -> `lower_native.py`（R45 网关：native 模块成员表）-> `lower_pymod.py`（R46：纯 Python stdlib 模块管线）-> `lower_pymodcls.py`（R48：模块类）-> `lower_expr.py` -> `lower_op.py` -> `lower_print.py` / `lower_op_method.py`（R49 拆分）-> `lower_call.py` -> `lower_fill.py`（while append 填充惯用法）-> `lower_stmt.py` -> `lower_raise.py` / `lower_stmt2.py`（R50 拆分）-> `lower_with.py`（R50：With 语句降级）-> `lower_mod.py` -> `lower_mod2.py` -> `lower_async.py`（R57：async/await 最小协程子集） |
-| 结构化 IR 框架（R45） | 1 | `ir_model.py` 1115（IR 文本 <-> Module/Func/Block/Inst 对象模型 + pass 注册/遍历/CFG/use-def/字符串池） |
+| lower（AST->IR） | 1-19 | `lower_base.py` -> `lower_ir.py` -> `lower_decl.py` -> `lower_import.py` -> `lower_native.py`（R45 网关）-> `lower_pymod.py`（R46）-> `lower_pymodcls.py`（R48 模块类）-> `lower_natcls.py`（R57 covmisc1：原生模块类 datetime/pathlib/re）-> `lower_expr.py` -> `lower_op.py` -> `lower_print.py` / `lower_op_method.py`（R49 拆分）-> `lower_call.py` -> `lower_fill.py` -> `lower_stmt.py` -> `lower_raise.py` / `lower_stmt2.py`（R50 拆分）-> `lower_with.py`（R50）-> `lower_mod.py` -> `lower_mod2.py` -> `lower_async.py`（R57 async/await 最小协程子集） || 结构化 IR 框架（R45） | 1 | `ir_model.py` 1115（IR 文本 <-> Module/Func/Block/Inst 对象模型 + pass 注册/遍历/CFG/use-def/字符串池） |
 | 优化 pass（R44/R45/R46/R47，opt-in） | 1-3 | `opt_fold.py` 262（fold+DCE，已迁移到 irframe 的 IRInst 级）+ `opt_licm.py` 736（R46 tier C：循环不变量外提，C++ `licm_function` 移植）+ `opt_bce.py` 812（R47 tier C：while-BCE，C++ `loop_bound_bce_function` 移植）；`pa_compiler --opt=fold|licm|bce|all`，默认关 |
 | 驱动 | 1-3 | `pc_base.py` 377 -> `pc_native.py` 1077 -> `pa_compiler.py` 1153 |
 
@@ -95,6 +94,17 @@ parser 3 段（裁尾 main）
   property 用 @get:/@set:/@del: 键）；属性 = 注解字段 field.get/set；pass-only 异常类按
   异常名与 `pa_[eh_]raise` / `pa_exc_matches` 走扁平异常。类型/默认值由模块源码 AST
   机械提取（未注解返回类型不猜：调用即 fail-closed）。
+- R57 T-COV covmisc1 在 `lower` 组追加 `lower_natcls.py`：**原生模块类**（datetime/date/
+  timedelta、pathlib.Path、re.Pattern/re.Match、collections.deque）的构造/方法/属性/模块函数
+  降级。stage0 口径（src/lower/module/import*.cpp + src/lower/method/method_native.cpp +
+  method_misc.cpp 的 lower_method_regex/lower_method_match）：构造与方法都是**直调 rt 符号**
+  （`pa_date_new`/`pa_datetime_field`/`pa_path_*`/`pa_re_*`），静态类型文本 = stage0 type_name
+  （`datetime`/`timedelta`/`pathlib.Path`/`re.Pattern`/`re.Match`/`collections.deque`）。
+  覆盖：构造（timedelta 单位归一化、datetime 6 参 const 缺省死指令、Path `/` 运算符）、
+  方法/属性（堆返回 push_temp 非 fresh）、模块级 re 函数与 datetime.now/today、from-import
+  原生类绑定（全局类型文本 = ctor 签名）。段序 = lower_pymodcls.py 之后、lower_expr.py 之前
+  （依赖 lower_native 的 mod_* 表与 lower_ir/lower_base 发射原语，被 lower_expr/lower_call/
+  lower_op/lower_print 调用）。
 - R47 在 `opt` 组追加 `opt_bce.py`（**BCE 边界检查消除**，`--opt=bce|all`；`all` =
    fold -> licm -> bce，与 C++ 固定 pass 相对顺序一致）：C++ `src/opt/intloop_bce.cpp`
    的 R22 while-BCE（`loop_bound_bce_function`）逐判据移植 —— while 头块 `iv < bound`

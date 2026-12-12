@@ -1022,6 +1022,9 @@ def sup_ty(t: str) -> int:
     # 是合法注解类型文本（stage0 类型名 = 类名）。
     if pymodcls_is_ty(t) == 1:
         return 1
+    # R57 T-COV B04：原生模块类注解（datetime/pathlib.Path/re.Pattern/...）。
+    if natcls_is_ty(t) == 1:
+        return 1
     return 0
 
 

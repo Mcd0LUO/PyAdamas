@@ -81,6 +81,13 @@ def gen_print(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             es: int = e_call_rt(m, f, "pa_exc_value_str", IR_STR, [v])
             rc_temp_push(m, f, es)
             e_call_rt_void(m, f, "pa_print_str", [es])
+        elif natcls_str_conv_fn(natcls_strip_opt(aty)) != "":
+            # R57 T-COV B04：原生类打印（datetime/timedelta 走 pa_*_str；Path 走
+            # pa_path_str，stage0 print_value 的 convert_to 分支）。
+            nps: int = e_call_rt(m, f, natcls_str_conv_fn(natcls_strip_opt(aty)),
+                                IR_STR, [v])
+            rc_temp_push_borrowed(m, f, nps)
+            e_call_rt_void(m, f, "pa_print_str", [nps])
         elif pymodcls_by_ty(aty) >= 0:
             # R56 covunk：stage0 print_value 的类分支：vcall __str__ + push_temp。
             # 类未显式定义 __str__ 时沿继承链取 __repr__（CPython object.__str__

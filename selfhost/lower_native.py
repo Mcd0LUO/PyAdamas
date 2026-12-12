@@ -90,6 +90,15 @@ MOD_CONSTS: list[str] = [
     "re|U|int|i32",
     "re|UNICODE|int|i32",
     "re|NOFLAG|int|i0",
+    # R57 T-COV B04：re 标志位（CPython 3.14 数值；builtin_sigs.cpp 的 re 常量）。
+    "re|I|int|i2",
+    "re|IGNORECASE|int|i2",
+    "re|M|int|i8",
+    "re|MULTILINE|int|i8",
+    "re|S|int|i16",
+    "re|DOTALL|int|i16",
+    "re|X|int|i64",
+    "re|VERBOSE|int|i64",
 ]
 
 MOD_FUNCS: list[str] = [
@@ -637,6 +646,14 @@ def mod_scan_import_from(st: Node) -> None:
             MOD_IMP_FN_N.append(nm)
             MOD_IMP_FN_M.append(mod)
             MOD_IMP_FN_F.append(nm)
+            i += 1
+            continue
+        # R57 T-COV B04：原生类构造器（from pathlib import Path）与原生模块函数
+        # （from re import compile）：绑定名按 imp_names（as 别名后的名字）登记。
+        bind_nm: str = nm
+        if i < len(st.imp_names):
+            bind_nm = st.imp_names[i]
+        if natcls_scan_from(mod, nm, bind_nm) == 1:
             i += 1
             continue
         row: str = mod_fn_row(mod, nm)
