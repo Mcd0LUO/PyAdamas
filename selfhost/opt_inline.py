@@ -653,10 +653,14 @@ class InlCtx:
     entry_insts: list[IRInst]
 
     def __init__(self, f: IRFunc, fi: int, bi: int, ii: int, callee: IRFunc, cidx: int,
-                 call: IRInst, facts: tuple[list[int], list[int], list[int], int]) -> None:
+                 call: IRInst, facts: tuple[list[int], list[int], list[int], int],
+                 nv_callee: int) -> None:
         self.ns = len(callee.slot_tys)
         self.nb = len(callee.blocks)
-        self.nvcallee = INL_NV[cidx]
+        # R58 self_unroll：自内联时 callee=函数快照（vreg 数固定），而调用方 INL_NV[fi]
+        # 会随前一个调用点增长 —— nvcallee 必须由调用方显式给（C++ inline_at 里 callee 的
+        # vreg_ty.size() 与 fn.vreg_ty.size() 本来就是两个数）。inl_at 默认传 INL_NV[cidx]。
+        self.nvcallee = nv_callee
         self.args = inl_call_args(call)
         self.dst = call.dst
         self.cty = call.typ
@@ -803,7 +807,10 @@ def inl_emit_return(ctx: InlCtx, out: list[IRInst], src: IRInst) -> None:
             if u >= 0 and u < len(ctx.uses) and ctx.uses[u] == 1:
                 last: IRInst = out[len(out) - 1]
                 if last.dst == rv and last.typ == ctx.cty and ctx.cty != "":
-                    if ir_op_in(IR_PURE_OPS, last.op) == 1:
+                    # R58：C++ emit_return 用完整 inst_is_pure（含 index.get.unchecked/field.get/
+                    # const.str 等）；R44 的窄 IR_PURE_OPS 会漏融合 -> 多一条 mov。复用
+                    # opt_fold.py 的 opt_inst_pure（opt 组第一段，先于本文件定义）。
+                    if opt_inst_pure(last) == 1:
                         last.dst = ctx.dst
                         fused = 1
                         ir_inst_refresh(last)
@@ -905,7 +912,15 @@ def inl_remap_old_block(b: IRBlock, insert_at: int, shift: int) -> None:
 def inl_at(f: IRFunc, fi: int, bi: int, ii: int, callee: IRFunc, cidx: int,
            call: IRInst,
            facts: tuple[list[int], list[int], list[int], int]) -> None:
-    ctx: InlCtx = InlCtx(f, fi, bi, ii, callee, cidx, call, facts)
+    inl_at_nv(f, fi, bi, ii, callee, cidx, call, facts, INL_NV[cidx])
+
+
+# R58：显式 nvcallee 版本（self_unroll 自内联；对应 C++ inline_at 的 callee.vreg_ty.size() 面）。
+def inl_at_nv(f: IRFunc, fi: int, bi: int, ii: int, callee: IRFunc, cidx: int,
+              call: IRInst,
+              facts: tuple[list[int], list[int], list[int], int],
+              nv_callee: int) -> None:
+    ctx: InlCtx = InlCtx(f, fi, bi, ii, callee, cidx, call, facts, nv_callee)
     one_block: int = 0
     if ctx.nb == 1:
         b0: list[IRInst] = callee.blocks[0].insts

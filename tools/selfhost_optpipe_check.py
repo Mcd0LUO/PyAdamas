@@ -10,6 +10,8 @@
 #      opt_ifconv_text(opt_licm_text(输入)) == pa --opt=licm,ifconv；ifconv 二次应用 ==
 #      一次；输出 parse + ir_func_check 全零（dup_def/undef_use/bad_target）。
 #  [4] C++ 差分 oracle（--oracle PATH 或 --build-oracle，临时 worktree + 内联 env 门控）：
+#      R58 追加：mode d = C++ 只跑 fold_all（PYADAMAS_OPT_ORACLE_D=1；fold 子变换全口径）；
+#      mode ns = fold -> inline 链 -> self_unroll（PYADAMAS_OPT_ORACLE_PIPE=ns）。
 #      mode tn  = C++ 只跑 if_convert_accumulators（vreg_ty/vreg_nonneg 截到文本口径）
 #      mode tln = C++ 先 licm_function 再 ifconv（相对顺序 licm#7 -> ifconv#13 受控链）
 #      mode n   = 同 tn 但不截 vreg_ty（量化「幽灵 vreg」对编号的影响 = M2 已知风险）
@@ -39,6 +41,13 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NL = chr(10)
 Q = chr(39)
+
+# R58 fold,inline,self_unroll 受控链的**已知差**（不是 self_unroll 的差）：C++ inline 跳过
+# env_slot>=0 的 callee（闭包要 %r10 传环境），pa 的 inline 文本层看不到 env_slot（R50
+# opt_inline.py §文本层口径 3）-> 会内联这些闭包函数。5 例 capture_*；修法是 lower->IR
+# 的第三个进程内交接项（env_slot），见 docs/arch/127-r58-optsmall.md §风险。
+KNOWN_NS_DIFF = ('capture_float', 'capture_func_value', 'capture_param',
+                 'capture_shadow_param', 'capture_str')
 
 # 与 canonical 对拍同一组简化开关（selfhost_asm_diff.sh / selfhost_bce_check.py 同集）。
 SIMPLIFY_ENV = {
@@ -176,6 +185,29 @@ def oracle_edits():
         '            if (mode.find(' + Q + 'g' + Q + ') != std::string::npos) {',
         '                for (auto& fptr : m.funcs) forward_global_loads(*fptr);',
         '            }',
+        '            // R58：n = inline#1 -> rewrite_direct_calls -> inline#2（受控链）。',
+        '            if (mode.find(' + Q + 'n' + Q + ') != std::string::npos) {',
+        '                auto gfunc_o = collect_static_func_globals(m);',
+        '                auto recursive_o = recursive_functions(m, gfunc_o);',
+        '                for (size_t i = 0; i < m.funcs.size(); ++i)',
+        '                    inline_calls_in_function(m, *m.funcs[i], static_cast<int>(i), gfunc_o,',
+        '                                             recursive_o, false);',
+        '                for (auto& fptr : m.funcs)',
+        '                    rewrite_direct_calls(m, *fptr, gfunc_o);',
+        '                for (size_t i = 0; i < m.funcs.size(); ++i)',
+        '                    inline_calls_in_function(m, *m.funcs[i], static_cast<int>(i), gfunc_o,',
+        '                                             recursive_o, false);',
+        '            }',
+        '            // R58：s = self_unroll（layer 1 命中后按默认 2 层继续）。',
+        '            if (mode.find(' + Q + 's' + Q + ') != std::string::npos) {',
+        '                const int layers_o = self_unroll_layers();',
+        '                for (size_t i = 0; i < m.funcs.size(); ++i) {',
+        '                    if (!self_unroll_function(m, *m.funcs[i], static_cast<int>(i), 1)) continue;',
+        '                    for (int layer = 2; layer <= layers_o; ++layer)',
+        '                        if (!self_unroll_function(m, *m.funcs[i], static_cast<int>(i), layer))',
+        '                            break;',
+        '                }',
+        '            }',
         '            return;',
         '        }',
         '    }',
@@ -184,17 +216,59 @@ def oracle_edits():
     old2 = ('void optimize_ir(IRModule& m, int opt_level, int loop_opt, bool inline_opt) {' +
             NL + '    if (opt_level < 2) return;' + NL)
     o3 = '    if (res.errors.empty() && options.opt_level >= 2) {'
-    n3 = ('    // TEMP ORACLE（optpipe R56/R57 验证用；验证后还原、不提交）：-O0 也走 optimize_ir。' + NL +
+    n3 = ('    // TEMP ORACLE（optpipe R56/R57/R58 验证用；验证后还原、不提交）：-O0 也走 optimize_ir。' + NL +
           '    const char* opt_oracle_env = std::getenv("PYADAMAS_OPT_ORACLE");' + NL +
-          '    const bool opt_force = opt_oracle_env != nullptr && opt_oracle_env[0] != ' + Q + '0' + Q + ';' + NL +
+          '    // R58：PYADAMAS_OPT_ORACLE_D（fold/链 oracle）也要能从 -O0 进入 optimize_ir。' + NL +
+          '    const char* opt_oracle_d = std::getenv("PYADAMAS_OPT_ORACLE_D");' + NL +
+          '    const bool opt_force = (opt_oracle_env != nullptr && opt_oracle_env[0] != ' + Q + '0' + Q + ') ||' + NL +
+          '                           opt_oracle_d != nullptr;' + NL +
           '    if (res.errors.empty() && (options.opt_level >= 2 || opt_force)) {')
     o4 = '        optimize_ir(res.mod, options.opt_level, options.loop_opt, options.inline_opt);'
     n4 = ('        optimize_ir(res.mod, options.opt_level >= 2 ? options.opt_level : 2,' + NL +
           '                    options.loop_opt, options.inline_opt);')
+    # R58 fold / 链 oracle：fold_stats() 之后的第二个 env 口（PYADAMAS_OPT_ORACLE_D/PIPE）。
+    hook2 = [
+        '    // TEMP ORACLE part2（R58 fold/self_unroll 验证用；验证后还原、不提交）：',
+        '    //   PYADAMAS_OPT_ORACLE_D=1 -> fold 后返回；PYADAMAS_OPT_ORACLE_PIPE=n/s -> 折后跑链返回。',
+        '    {',
+        '        const char* opt_oracle_d = std::getenv("PYADAMAS_OPT_ORACLE_D");',
+        '        if (opt_oracle_d != nullptr && opt_oracle_d[0] == ' + Q + '1' + Q + ') return;',
+        '        const char* op2 = std::getenv("PYADAMAS_OPT_ORACLE_PIPE");',
+        '        if (op2 != nullptr && op2[0] != ' + Q + '0' + Q + ') {',
+        '            const std::string m2(op2);',
+        '            if (m2.find(' + Q + 'n' + Q + ') != std::string::npos) {',
+        '                auto gf2 = collect_static_func_globals(m);',
+        '                auto rc2 = recursive_functions(m, gf2);',
+        '                for (size_t i = 0; i < m.funcs.size(); ++i)',
+        '                    inline_calls_in_function(m, *m.funcs[i], static_cast<int>(i), gf2, rc2,',
+        '                                             false);',
+        '                for (auto& fptr : m.funcs) rewrite_direct_calls(m, *fptr, gf2);',
+        '                for (size_t i = 0; i < m.funcs.size(); ++i)',
+        '                    inline_calls_in_function(m, *m.funcs[i], static_cast<int>(i), gf2, rc2,',
+        '                                             false);',
+        '            }',
+        '            if (m2.find(' + Q + 's' + Q + ') != std::string::npos) {',
+        '                const int layers2 = self_unroll_layers();',
+        '                for (size_t i = 0; i < m.funcs.size(); ++i) {',
+        '                    if (!self_unroll_function(m, *m.funcs[i], static_cast<int>(i), 1)) continue;',
+        '                    for (int layer = 2; layer <= layers2; ++layer)',
+        '                        if (!self_unroll_function(m, *m.funcs[i], static_cast<int>(i), layer))',
+        '                            break;',
+        '                }',
+        '            }',
+        '            return;',
+        '        }',
+        '    }',
+        '',
+        '',
+    ]
     return [
         ('src/opt/opt.cpp', '#include "opt/stats.h"' + NL + '#include <cstdlib>' + NL,
          '#include "opt/stats.h"' + NL + '#include <cstdlib>' + NL + '#include <string>' + NL),
         ('src/opt/opt.cpp', old2, NL.join(tmpl)),
+        ('src/opt/opt.cpp',
+         '    fold_stats();' + NL + NL + '    // 再内联静态小函数，然后把剩余静态调用改成直接调用。',
+         '    fold_stats();' + NL + NL + '    // 再内联静态小函数，然后把剩余静态调用改成直接调用。' + NL + NL.join(hook2)),
         ('src/lower/lower.cpp', o3, n3),
         ('src/lower/lower.cpp', o4, n4),
     ]
@@ -299,6 +373,21 @@ def one_case(args):
     if q.returncode == 0:
         r['fg_ir'] = read_raw(os.path.join(d, 'fg.s.ir'))
         r['fg_rep'] = q.stderr.decode('utf-8', 'replace')
+    # R58：fold 口径（C++ fold_all 全子变换）与 fold->inline->self_unroll 受控链
+    q = run([pa, src, os.path.join(d, 'fold.s'), '--mode=canonical', '--opt=fold',
+             '--opt-report'])
+    if q.returncode == 0:
+        r['fold_ir'] = read_raw(os.path.join(d, 'fold.s.ir'))
+        r['fold_rep'] = q.stderr.decode('utf-8', 'replace')
+    else:
+        r['fold_fail'] = q.stderr.decode('utf-8', 'replace')[:120]
+    q = run([pa, src, os.path.join(d, 'sup.s'), '--mode=canonical',
+             '--opt=fold,inline,self_unroll', '--opt-report'])
+    if q.returncode == 0:
+        r['sup_ir'] = read_raw(os.path.join(d, 'sup.s.ir'))
+        r['sup_rep'] = q.stderr.decode('utf-8', 'replace')
+    else:
+        r['sup_fail'] = q.stderr.decode('utf-8', 'replace')[:120]
     # oracle 差分 IR（R57：t 截断 + l/i/f/g 单 pass 组合；全走 PYADAMAS_OPT_ORACLE）
     if oracle:
         for tag, mode in [('i', 'i'), ('ti', 'ti'), ('li', 'li'), ('tli', 'tli'),
@@ -307,6 +396,16 @@ def one_case(args):
             o = run([oracle, 'ir', '-O0', src], env_extra=e)
             if o.returncode == 0:
                 r['or_' + tag] = o.stdout
+        # R58：d = fold 后返回（-O0 入口由 lower.cpp 的 ORACLE_D 打开）；ns = fold->inline->self_unroll
+        e = {'PYADAMAS_OPT_ORACLE': '0', 'PYADAMAS_OPT_ORACLE_D': '1'}
+        o = run([oracle, 'ir', '-O0', src], env_extra=e)
+        if o.returncode == 0:
+            r['or_d'] = o.stdout
+        e = {'PYADAMAS_OPT_ORACLE': '0', 'PYADAMAS_OPT_ORACLE_D': '0',
+             'PYADAMAS_OPT_ORACLE_PIPE': 'ns'}
+        o = run([oracle, 'ir', '-O0', src], env_extra=e)
+        if o.returncode == 0:
+            r['or_ns'] = o.stdout
     # M2 进度：pa --opt=pipe vs stage0 ir -O2
     if do_m2:
         o2 = run([stage0, 'ir', '-O2', src])
@@ -493,6 +592,33 @@ def main():
                100.0 * (fa - fb) / fb if fb else 0.0))
         fg_changed = [r for r in opt_ok if r.get('fg_ir', r['base_ir']) != r['base_ir']]
         say('    forward_global_loads changed cases %d/%d' % (len(fg_changed), len(opt_ok)))
+        # R58：fold 口径（C++ fold_all 全子变换）逐字节 + fold,inline,self_unroll 受控链
+        fold_ok = [r for r in opt_ok if 'or_d' in r and 'fold_ir' in r]
+        fold_bad = [r['name'] for r in fold_ok if r['or_d'] != r['fold_ir']]
+        say('[4] oracle d : pa fold == C++ fold_all %d/%d 逐字节'
+            % (len(fold_ok) - len(fold_bad), len(fold_ok)))
+        if fold_bad:
+            ok_all = False
+            for n in fold_bad[:6]:
+                say('    FAIL ' + n)
+        sup_ok = [r for r in opt_ok if 'or_ns' in r and 'sup_ir' in r]
+        ns_known = [r['name'] for r in sup_ok
+                    if r['or_ns'] != r['sup_ir'] and r['name'] in KNOWN_NS_DIFF]
+        sup_bad = [r['name'] for r in sup_ok
+                   if r['or_ns'] != r['sup_ir'] and r['name'] not in KNOWN_NS_DIFF]
+        say('[4] oracle ns: pa fold,inline,self_unroll == C++ %d/%d 逐字节'
+            '（已知差 %d：inline env_slot 文本不可见 %s）'
+            % (len(sup_ok) - len(ns_known) - len(sup_bad), len(sup_ok),
+               len(ns_known), ','.join(ns_known)))
+        if sup_bad:
+            ok_all = False
+            for n in sup_bad[:6]:
+                say('    FAIL ' + n)
+        fold_changed = [r for r in opt_ok if r.get('fold_ir', r['base_ir']) != r['base_ir']]
+        say('    fold changed cases %d/%d' % (len(fold_changed), len(opt_ok)))
+        su_changed = [r for r in opt_ok
+                      if r.get('sup_ir', r['base_ir']) != r.get('fold_ir', r['base_ir'])]
+        say('    self_unroll+inline changed cases %d/%d' % (len(su_changed), len(opt_ok)))
     # [5] A/B
     ab_cases = 0
     ab_bad = []
