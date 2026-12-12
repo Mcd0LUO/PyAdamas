@@ -298,6 +298,9 @@ GENERIC_RTS += ["pa_exc_clear", "pa_exc_reraise"]
 GENERIC_RTS += ["pa_exc_type_name", "pa_exc_message"]
 # R50：unknown 域动态算术/比较（i5：op/desc 常量 + 两个操作数；结果 %rax）。
 GENERIC_RTS += ["pa_any_arith", "pa_any_cmp"]
+# R61 T-COV B04：operator.setitem/delitem 的 unknown 兜底（普通 ABI：3/2 个
+# 机器字实参；stage0 gen_rt_i3 按 args.size() 截断）。
+GENERIC_RTS += ["pa_any_setindex", "pa_any_delindex"]
 # R52 cover1：生成器流式迭代与 unknown 可迭代物化（stage0 RtFn::GenNextOpt /
 # AnyIterList，普通 ABI：两实参/一实参进 %rdi/%rsi，返回值 %rax）。
 GENERIC_RTS += ["pa_gen_next_opt", "pa_any_iter_list"]
@@ -414,6 +417,21 @@ def module_has_unknown_vreg(m: Module) -> int:
     regs: list[str] = ["pa_dict_keys", "pa_dict_values", "pa_dict_items",
                        "pa_print_any", "pa_print_any_repr", "pa_repr_any",
                        "pa_rc_temp_unknown",
+                       # R61 T-COV B04：与 stage0 ir_module_needs_unknown_index
+                       # 的 registry_rtfn 全表对齐（此前只收了子集：Optional 的
+                       # pa_str_eq_unknown / unknown 域算术、比较、反射族漏收，
+                       # 导致 530_os_pysig 等「IR 逐字节、asm 多发 disable」）。
+                       "pa_str_eq_unknown", "pa_complex_eq_unknown",
+                       "pa_isinstance", "pa_isinstance_class", "pa_is_seq",
+                       "pa_is_dict", "pa_is_str", "pa_is_complex",
+                       "pa_cpy_call", "pa_any_from_f64", "pa_any_to_f64",
+                       "pa_any_to_i64", "pa_any_arith", "pa_any_cmp",
+                       "pa_any_neg", "pa_any_big_binary", "pa_any_invert",
+                       "pa_any_is_float", "pa_any_iter_list",
+                       "pa_any_arith_t", "pa_any_cmp_t", "pa_any_neg_t",
+                       "pa_any_is_float_t", "pa_any_to_f64_t", "pa_any_to_i64_t",
+                       "pa_any_load_tag", "pa_any_type_is", "pa_any_dict_items",
+                       "pa_json_parse", "pa_json_op",
                        # R57 R-COV：类对象/运行期类型检查族（stage0
                        # ir_module_needs_unknown_index 的 registry_rtfn 子集）：
                        # 出现即需要存活堆索引。普通类构造会发 pa_class_new；

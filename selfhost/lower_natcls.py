@@ -442,12 +442,12 @@ def natcls_path_arg_v(m: IrMod, f: IrFn, av: int, aty: str) -> int:
         s: int = e_call_rt(m, f, "pa_path_str", IR_STR, [av])
         rc_temp_push_borrowed(m, f, s)
         return s
-    if aty == "unknown":
-        s2: int = e_call_rt(m, f, "pa_any_path_str", IR_STR, [av])
-        rc_temp_push_borrowed(m, f, s2)
-        return s2
-    unsup("Path 实参类型 " + aty)
-    return -1
+    # R61 T-COV B04：其余静态类型（int 等）同样走运行期探针 —— stage0 path_arg
+    # 的 else 分支就是 AnyPathStr（运行期抛可捕获的 TypeError，非编译期拒绝）；
+    # 此前这里 fail-closed，pathlike_protocol 的 q.joinpath(123) 被误拒。
+    s2: int = e_call_rt(m, f, "pa_any_path_str", IR_STR, [av])
+    rc_temp_push_borrowed(m, f, s2)
+    return s2
 
 
 def natcls_gen_path_arg(m: IrMod, f: IrFn, env: Env, an: Node) -> int:

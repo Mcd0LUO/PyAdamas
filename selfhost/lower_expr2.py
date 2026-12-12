@@ -98,8 +98,9 @@
             # R46：纯 Python stdlib 源模块常量（extern 全局 load.global）。
             pv3: int = pymod_attr_resolve(n)
             if pv3 == 1:
-                unsup("import " + PY_RES_M[0] + " member " + PY_RES_N[0] +
-                      " must be called (函数值未建模)")
+                # R61 T-COV B04：模块函数作值（typing.overload 等）：extern 全局
+                # load，类型文本 = stage0 的同名 extern 全局 func(...) 声明。
+                return pymod_fn_value(m, f, PY_RES_M[0], PY_RES_N[0])
             if pv3 == 2:
                 return pymod_gen_const(m, f, PY_RES_M[0], PY_RES_N[0])
             if pv3 == 3:

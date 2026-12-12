@@ -667,8 +667,7 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             # R46：纯 Python stdlib 源模块成员（模块编译管线，pymod_attr_resolve）。
             pv: int = pymod_attr_resolve(n)
             if pv == 1:
-                unsup("import " + PY_RES_M[0] + " member " + PY_RES_N[0] +
-                      " must be called (函数值未建模)")
+                return pymod_member_ty_text(PY_RES_M[0], PY_RES_N[0])
             if pv == 2:
                 return pymod_member_ty_text(PY_RES_M[0], PY_RES_N[0])
             if pv == 3:
@@ -809,6 +808,8 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 if rty == "":
                     if MOD_RES_M[0] == "os.path" and MOD_RES_N[0] == "join":
                         return IR_STR
+                    srty: str = mod_special_ret_ty(m, env, n, MOD_RES_M[0], MOD_RES_N[0])
+                    if srty != "": return srty
                     unsup("import " + MOD_RES_M[0] + " member " +
                           MOD_RES_N[0] + " 不可调用")
                 return rty

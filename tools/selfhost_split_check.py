@@ -52,6 +52,7 @@ GROUPS = [
      ["lower_base.py", "lower_expr.py", "lower_stmt.py"],
      [
       "lower_base.py", "lower_base_a.py", "lower_ir.py", "lower_decl.py", "lower_import.py", "lower_native.py",
+      "lower_native2.py",
       "lower_pymod.py", "lower_pymodcls.py", "lower_natcls.py", "lower_itertools.py", "lower_expr.py", "lower_expr_a.py", "lower_expr2.py",
       "lower_op.py", "lower_op_eq.py", "lower_print.py", "lower_op_method.py", "lower_call.py", "lower_call_a.py", "lower_call2.py",
       "lower_fill.py", "lower_stmt.py", "lower_stmt_a.py", "lower_stmt_z.py", "lower_raise.py", "lower_stmt2.py", "lower_infer.py",
@@ -191,7 +192,12 @@ POST_SPLIT_EDITS = {
                "物化与结果类型按 list[unknown] 定型（gen_enumerate_call/gen_reversed_call 用 "
                "zip_seq_lower 口径；builtin_misc_ty 的 enumerate/reversed 同上），修 "
                "builtin_enumerate canonical IR 差",
-               "c698a9440acf8961"),
+                "R61 T-COV B04: 新增 lower_native2.py 段（operator.index/length_hint/"
+                "setitem/delitem 调用点特化 + os.makedirs 手工实参装配 + native 表成员"
+                "统一实参绑定 mod_bind_args 的 stage0 bind_args 两遍序）；os 成员表余项"
+                "（listdir/walk/fdopen/getenv/makedirs，optstr/file 类型 token）；pymod 模块"
+                "函数作值；Path→str / open(Path) / AnyPathStr 的 path-like 接线",
+                "1c330be90ccb5dff"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -269,7 +275,11 @@ POST_SPLIT_EDITS = {
              "R60 cov-loop: pa_zipn_list/pa_list_reversed rt 注册 + unknown-index vreg 判据"
              "精确化（嵌套容器元素 unknown 不再误留索引；助手落 asm_sort.py，与 cov-set 的 "
              "gen_un_not_heap 同段）",
-             "0c60651b585b5e3b"),
+             "R61 T-COV B04: is_heap_truth_ty 不再剥 Optional（stage0 gen_branch/"
+             "emit_truth 按原始 TyKind 判，Optional 走指针非零测试）；"
+             "module_has_unknown_vreg 的 registry_rtfn 白名单补全（pa_str_eq_unknown/"
+             "pa_any_* 等）；pa_any_setindex/pa_any_delindex 普通 ABI 注册（GENERIC_RTS）",
+             "2934f796bc514107"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环
