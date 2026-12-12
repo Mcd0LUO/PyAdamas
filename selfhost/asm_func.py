@@ -521,10 +521,14 @@ def emit_block(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> None:
         fuse_code: int = o2_fuse_plan(st, m, f, b, i, fused_slot)
         set_loc(st, f, ins.line)
         comment(st, ins.text)
+        o_start: int = len(st.out)
         gen_inst(st, m, f, ins)
         if o2_fuse_after(st, m, f, ins, fuse_code) == 1:
+            # R63 M4 fpslot：本指令发射出的 call 行前后插浮点提升槽 spill/reload。
+            fpslot_patch_calls(st, f, bi, i, o_start)
             i += 2
             continue
+        fpslot_patch_calls(st, f, bi, i, o_start)
         if fused_slot >= 0:
             invalidate_slot(st, f, fused_slot)
             i += 2
@@ -661,7 +665,13 @@ def emit_func(st: EmitState, m: Module, f: Func) -> None:
         while s < f.n_named:
             if is_param[s] == 0:
                 if len(need_zero) == 0 or need_zero[s] == 1:
-                    emit2(st, "movq", "$0", slot_mop(f, s))
+                    loc0: str = slot_mop(f, s)
+                    # R63 M4 fpslot：提升到 xmm 的浮点槽用 xorpd 清零
+                    # （stage0 backend/block.cpp：Reg 且 xmm → kXorpd；movq $0 非法）。
+                    if fpslot_is_xmm(loc0) == 1:
+                        emit2(st, "xorpd", loc0, loc0)
+                    else:
+                        emit2(st, "movq", "$0", loc0)
             s += 1
         # R59 m4-parity：P2（type_tags）侧信道清零（stage0 backend/block.cpp：
         # 无带 tag 形参的函数每次进入都清一次 —— 被调若不读，调用点的 stale

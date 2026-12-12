@@ -146,6 +146,11 @@ class Func:
         # R62 M4 pin：形参入口 ABI 寄存器直通表（槽 -> "%rdi"…；空 = 未直通）。
         # 由 asm_o2_pin.o2_pin_analyze 在 analyze_func 里填（-O0 恒空）。
         self.pin_entry: list[str] = []
+        # R63 M4 fpslot：-O2 浮点命名槽提升结果（槽号，按 score 降序）。
+        # fp_masks[b][i] = 指令 i 执行后仍存活的提升槽位掩码（bit j = fp_slots[j]）。
+        # 由 asm_o2_fpslot.o2_fpslot_analyze 在 analyze_func 里填（-O0 恒空）。
+        self.fp_slots: list[int] = []
+        self.fp_masks: list[list[int]] = []
         # R57 T-COV async：resume 函数（gen 帧 ABI：%r15 = 堆帧基址；槽在
         # 8*(10+s)(%r15)；callee-saved 只有 %r15）。saved_regs = pop/push 顺序表。
         self.is_gen: int = 0

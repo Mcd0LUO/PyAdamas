@@ -48,7 +48,7 @@ GROUPS = [
      ["asm_parse.py", "asm_analysis.py", "asm_emit.py", "asm.py"],
      ["asm_parse_meta.py", "asm_parse.py", "asm_sort.py", "asm_analysis.py",
       "asm_o2a.py", "asm_o2.py", "asm_o2_devirt.py", "asm_o2_layout.py",
-      "asm_o2_pin.py", "asm_o2_idx.py",
+      "asm_o2_pin.py", "asm_o2_fpslot.py", "asm_o2_idx.py",
       "asm_emit_alu.py", "asm_emit.py", "asm_func.py", "asm.py"]),
     ("lower", "72e5bb81", "lower.py",
      ["lower_base.py", "lower_expr.py", "lower_stmt.py"],
@@ -395,7 +395,14 @@ POST_SPLIT_EDITS = {
              "R62 T-COV B18: pa_any_to_f64/pa_any_to_i64 进 GENERIC_RTS（unknown 域"
              "数值解盒普通 ABI：%rdi 实参、%xmm0/%rax 返回）+ 帧记录 unknown 借用槽"
              "判据（release 序列认 pa_rc_dec_unknown；无入口释放的 unknown 槽进 scan" "清单 orq $2）",
-             "a748cff0d0c140b6"),
+             "R63 M4 fpslot：新增 asm_o2_fpslot.py 段（stage0 backend/regalloc_scan.cpp"
+             " assign_slot_regs 的 hot_fp 频次路径 + regalloc.cpp fp_promoted_slots/"
+             "slot_fpidx/build_fp_liveness/spill_fp_slots/reload_fp_slots + gen_block.cpp"
+             " 逐指令 live-after 掩码（含别名 load 的 use 点修正）逐位复刻）；"
+             "asm_parse_meta Func.fp_slots/fp_masks 字段、asm_analysis analyze_func 末尾"
+             "调用 o2_fpslot_analyze、asm_func.emit_block 的 fpslot_patch_calls 单点接线"
+             "（-O0 零调用，产物逐字节不变）",
+             "5240a8912fa39efe"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

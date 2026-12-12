@@ -39,6 +39,9 @@ GROUPS = collections.OrderedDict([
              # R62 M4 pin：形参入口 ABI 寄存器直通（stage0 backend/param_pin.cpp 复刻；
              # analyze_func 在命名槽提升前调用）。
              "asm_o2_pin.py",
+             # R63 M4 fpslot：-O2 浮点命名槽提升到 xmm8-15 + 调用点 spill/reload
+             # （stage0 backend/regalloc_scan.cpp hot_fp / regalloc.cpp fp 掩码复刻）。
+             "asm_o2_fpslot.py",
              "asm_emit_alu.py", "asm_emit.py", "asm_func.py", "asm.py"]),
     ("lower", ["lower_base.py", "lower_base_a.py", "lower_ir.py", "lower_decl.py", "lower_import.py", "lower_native.py",
               # R61 T-COV B04：native 成员余项专路径（operator.index/length_hint、os.makedirs、
