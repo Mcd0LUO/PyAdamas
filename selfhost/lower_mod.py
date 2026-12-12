@@ -921,6 +921,9 @@ def compile_fn(m: IrMod, n: Node, fi: int, nested: int, caps: list[str], captys:
     # R56 T-COV-2：自引用 / 捕获 env 登记 / 有捕获自递归 fail-closed。
     closure_setup(m, f, n, nested, fi, caps, captys)
     m.funcs.append(f)
+    # R71 qdebt：stage0 合成 ctor 泄漏的 EarlyReleaseSite 由下一个
+    # compile_function_body 消费（见 lower_borrow.leak_early_site）。
+    consume_leaks(m, f)
     fn_new_block(f, "entry")
     fn_switch(f, 0)
     pn: list[str] = abi_param_names(n)

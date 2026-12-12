@@ -24,6 +24,8 @@ def compile_method(m: IrMod, ci: Cls, j: int, fi: int) -> None:
     f: IrFn = IrFn(fi, label, mret)
     f.is_method = 1
     m.funcs.append(f)
+    # R71 qdebt：同 compile_fn，接管 ctor 泄漏的 release 站点。
+    consume_leaks(m, f)
     fn_new_block(f, "entry")
     fn_switch(f, 0)
     entry_line: int = m.cur_line
@@ -301,7 +303,8 @@ def compile_ctor(m: IrMod, fmain: IrFn, ci: Cls) -> None:
     if f.rc_pushes > 0 and f.fn_mark >= 0:
         rc_cleanup(m, f, f.fn_mark)
         f.fn_mark_used = 1
-    record_early_site(m, f)
+    # R71 qdebt：stage0 compile_ctor_wrapper 不 fixup → 站点泄漏给下一个函数。
+    leak_early_site(f)
     release_heap_slots(m, f)
     e_return(m, f, obj)
     if f.fn_mark_used == 1:

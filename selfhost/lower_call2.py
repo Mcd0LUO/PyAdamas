@@ -188,7 +188,9 @@ def emit_param_prolog(m: IrMod, f: IrFn) -> None:
             # 出口 release_slots 按 owned 发 dec_unknown + 清零。
             # R70 qdebt：显式联合类型（stage0 TyKind::Unknown + 成员表）同属
             # unknown 域，走同一分支（narrow_walrus_isinstance 等）。
-            lvu: int = e_load_slot(m, f, f.params[i], "unknown")
+            # R71 qdebt：load.slot 的 IR 类型取形参自身文本（联合形参 stage0
+            # 发射 "A | B"，普通 unknown 形参仍是 "unknown"）。
+            lvu: int = e_load_slot(m, f, f.params[i], f.param_ty[i])
             rc_inc_unknown(m, f, lvu)
             f.slot_owned[f.params[i]] = 1
         i += 1
