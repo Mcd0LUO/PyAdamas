@@ -1,0 +1,9 @@
+# R60 B13 canonical：hex()/oct()/bin() 内建（int/bool/float/u64/big 的
+# 基转换 pa_int_to_base/pa_uint_to_base/pa_big_to_base）。
+def f(x: int, b: bool, u: u64, bg: big) -> None:
+    print(hex(x), oct(x), bin(x))
+    print(hex(b), oct(b), bin(b))
+    print(hex(u), oct(u), bin(u))
+    print(hex(bg), oct(bg), bin(bg))
+
+f(255, True, cast_u64(1), 3)
