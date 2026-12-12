@@ -35,6 +35,9 @@ def method_ret_ty(m: IrMod, env: Env, attr: str, rty: str) -> str:
         # R40 L4：str.split 返回 list[str]（RC 堆对象，元素 str）。
         if attr == "split":
             return "list[str]"
+        # R60 cov-eq：str.format() 的静态结果类型 = str（stage0 method.cpp）。
+        if attr == "format":
+            return IR_STR
     if rty == IR_INT or rty == IR_BOOL:
         if attr == "bit_count" or attr == "bit_length":
             return IR_INT
@@ -96,6 +99,11 @@ def emit_str_method(m: IrMod, f: IrFn, recv: int, op: int, ret: str,
 
 
 def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) -> int:
+    # R60 cov-eq：str.format() 最小建模（在下面的关键字通用拒绝之前分派；
+    # 实现见 lower_op_eq.py 的 gen_str_format）。
+    if attr == "format":
+        if expr_type(m, env, fn0.kids[0]) == IR_STR:
+            return gen_str_format(m, f, env, n, fn0)
     ig: int = 0
     while ig < len(n.groups):
         lab: str = n.groups[ig].label

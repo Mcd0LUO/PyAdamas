@@ -53,7 +53,7 @@ GROUPS = [
      [
       "lower_base.py", "lower_ir.py", "lower_decl.py", "lower_import.py", "lower_native.py",
       "lower_pymod.py", "lower_pymodcls.py", "lower_natcls.py", "lower_expr.py", "lower_expr2.py",
-      "lower_op.py", "lower_print.py", "lower_op_method.py", "lower_call.py", "lower_call2.py",
+      "lower_op.py", "lower_op_eq.py", "lower_print.py", "lower_op_method.py", "lower_call.py", "lower_call2.py",
       "lower_fill.py", "lower_stmt.py", "lower_stmt_z.py", "lower_raise.py", "lower_stmt2.py", "lower_infer.py",
       "lower_for_cls.py", "lower_with.py", "lower_mod.py", "lower_mod2.py", "lower_async.py",
       "lower_gen.py", "lower_closure.py", "lower_builtin2.py"]),
@@ -152,7 +152,11 @@ POST_SPLIT_EDITS = {
                "R59 m4-parity fix: lang_gaps 下 repr(用户类实例) → vcall __repr__、类实例 ==/!= "
                "→ vcall __eq__/__ne__（stage0 expr_dunder/compare_ops 口径；dataclass 合成的"
                "嵌套字段/类用法，l5_accept 5/5）",
-               "16594268ebd74f41"),
+               "R60 cov-eq: 新增 lower_op_eq.py 段（容器/dunder 相等 list/dict/tuple/set/range 的 ==/!=、"
+               "__eq__/__ne__/__lt__ 等 dunder、元素链描述符；str/bytes % 格式化、str.format 最小建模；"
+               "自 lower_op.py 切出保持 <=1200 行）+ lower_expr 的 % 结果类型 + lower_op_method 的 "
+               "str.format 分派/返回类型",
+               "c63dc24278a008a4"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -203,7 +207,9 @@ POST_SPLIT_EDITS = {
              "释放，RC 槽 1/2 仅在 status!=1 时释放；stage0 codegen.cpp 口径）+ gen_list_new "
              "的 MakeList imm 还原（IR 不打印 imm；list[unknown] 全堆同型元素还原 1，"
              "asyncio.gather 实参列表 stage0 显式置 imm=1）",
-             "b38bf6e6b4074949"),
+             "R60 cov-eq: pa_set_eq/pa_range_eq/pa_str_eq_unknown/pa_percent_format rt 注册"
+             "（追加在 asm_func.py 段尾，asm_emit.py 保持 1200 行硬限）",
+             "2a0e7b6b439cbfd0"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

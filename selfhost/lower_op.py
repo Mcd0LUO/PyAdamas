@@ -415,6 +415,9 @@ def gen_binop(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         unsup("binary op " + op + " (IR 形态超出 asm.py 子集)")
     lt: str = expr_type(m, env, n.kids[0])
     rt: str = expr_type(m, env, n.kids[1])
+    # stage0 expr_ops lower_binop：str/bytes 的 % 先于 Path/序列分支处理。
+    if op == "%" and (lt == IR_STR or lt == "bytes"):
+        return gen_percent_format(m, f, env, n, lt)
     # R57 T-COV B04：Path / str → pa_path_join（stage0 expr_ops.cpp 的 Path
     # __truediv__ 分支；结果 push_temp + fresh，写槽走 take）。
     if op == "/" and lt == "pathlib.Path":
@@ -575,44 +578,6 @@ def any_desc_of(t: str) -> int:
     if is_heap(t) == 1:
         return 111
     return 105
-def elem_chain(t: str) -> str:
-    # stage0 expr_ops_eq 的 append_elem_chain：容器元素链（每层一个字符）。
-    #   i=int/bool/None；s=str；f=float；b=big；l=子 list/tuple；d=子 dict；x=unknown。
-    et: str = "unknown"
-    if ty_is_list_ty(t) == 1:
-        et = list_inner_ty(t)
-    elif ty_is_tuple_ty(t) == 1:
-        es: list[str] = tuple_elem_tys(t)
-        if len(es) > 0:
-            et = es[0]
-    elif ty_is_dict_ty(t) == 1:
-        et = dict_val_ty(t)
-    if ty_is_list_ty(et) == 1 or ty_is_tuple_ty(et) == 1:
-        return "l" + elem_chain(et)
-    if ty_is_dict_ty(et) == 1:
-        return "d" + elem_chain(et)
-    if et == "big":
-        return "b"
-    kk: int = key_kind_of(et)
-    if kk == 0:
-        return "i"
-    if kk == 1:
-        return "s"
-    if kk == 2:
-        return "f"
-    return "x"
-
-def chain_all_x(c: str) -> int:
-    if len(c) == 0:
-        return 0
-    i: int = 0
-    while i < len(c):
-        if c[i] != "x":
-            return 0
-        i += 1
-    return 1
-
-
 def gen_compare(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     if len(n.labels) != 1 or len(n.kids) != 2:
         unsup("chained comparison")
@@ -677,74 +642,42 @@ def gen_compare(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if lt != "type" or rt != "type":
             unsup("type comparison with " + lt + "/" + rt)
         return gen_type_compare(m, f, env, n, kind)
-    # R37 G12：str 比较（==/!=/< /<=/>/>=）在 IR 里仍是 cmp.*（操作数是 str），
-    # 内容比较由后端（pa_str_eq / pa_str_cmp）完成；这里只放行类型。
+    if op == "==" or op == "!=":
+        return gen_eq_ne(m, f, env, n, kind)
+    # 以下只剩大小比较（< <= > >=）。stage0 lower_cmp_single 的顺序：
+    # dunder __lt__/__le__/__gt__/__ge__ → 容器编译期报错 → str/bytes →
+    # big → unknown 域 → 数值域。
+    dcv: int = gen_dunder_cmp(m, f, env, n, kind)
+    if dcv >= 0:
+        return dcv
+    # R37 G12：str 比较（< <= > >=）在 IR 里仍是 cmp.*（操作数是 str），
+    # 内容比较由后端（pa_str_cmp）完成；这里只放行类型。
     if lt == IR_STR or rt == IR_STR:
         if lt != IR_STR or rt != IR_STR:
             unsup("comparison str with " + lt + "/" + rt)
         a0: int = gen_expr(m, f, env, n.kids[0])
         b0: int = gen_expr(m, f, env, n.kids[1])
         return e_cmp(m, f, kind, a0, b0)
-    # R57 T-COV：bytes 比较（stage0 IR 同为 cmp.*，后端走 pa_bytes_eq/cmp）。
+    # R57 T-COV：bytes 比较（stage0 IR 同为 cmp.*，后端走 pa_bytes_cmp）。
     if lt == "bytes" or rt == "bytes":
         if lt != "bytes" or rt != "bytes":
             unsup("comparison bytes with " + lt + "/" + rt)
         ab0: int = gen_expr(m, f, env, n.kids[0])
         bb0: int = gen_expr(m, f, env, n.kids[1])
         return e_cmp(m, f, kind, ab0, bb0)
-    # R59 m4-parity：容器相等（stage0 expr_ops_eq 的 lower_container_eq）——
-    # list/dict 逐元素比较走 pa_list_eq/pa_dict_eq(左, 右, 元素链串)。元素链
-    # 不同按 stage0 的「未知降级」规则：一侧全 x（信息缺失）→ 两边降级成 x；
-    # 真冲突 → fail-closed。
+    # 容器的大小比较：stage0 在 lower 期报 "ordering comparison on ... is not
+    # supported by the code generator yet" 并给常量；canonical 语料不会出现
+    # （stage0 自己就拒绝），这里 fail-closed。
     if ty_is_list_ty(lt) == 1 or ty_is_list_ty(rt) == 1:
-        if ty_is_list_ty(lt) == 0 or ty_is_list_ty(rt) == 0:
-            unsup("comparison list with " + lt + "/" + rt)
-        if op != "==" and op != "!=":
-            unsup("list ordering comparison")
-        lc: str = elem_chain(lt)
-        rc2: str = elem_chain(rt)
-        if lc != rc2:
-            if chain_all_x(lc) == 1 and chain_all_x(rc2) == 1:
-                unsup("comparison list[unknown] with list[unknown]")
-            if chain_all_x(lc) == 1 or chain_all_x(rc2) == 1:
-                lc = "x"
-            else:
-                unsup("comparison list elem chain " + lc + " vs " + rc2)
-        a1: int = gen_expr(m, f, env, n.kids[0])
-        b1: int = gen_expr(m, f, env, n.kids[1])
-        c1: int = e_const_str(m, f, intern_str(m, lc))
-        r1: int = e_call_rt(m, f, "pa_list_eq", IR_BOOL, [a1, b1, c1])
-        if op == "!=":
-            return e_un_not(m, f, r1)
-        return r1
+        unsup("comparison list with " + lt + "/" + rt)
+    if ty_is_seq_ty(lt) == 1 or ty_is_seq_ty(rt) == 1:
+        unsup("tuple ordering comparison")
+    if ty_is_dict_ty(lt) == 1 or ty_is_dict_ty(rt) == 1:
+        unsup("dict ordering comparison")
+    if ty_is_set_ty(lt) == 1 or ty_is_set_ty(rt) == 1:
+        unsup("set ordering comparison")
     if lt == "big" or rt == "big":
         return gen_big_compare(m, f, env, n, kind, lt, rt)
-    if lg_on() == 1 and (op == "==" or op == "!="):
-        # R59 fix：类实例 ==/!= 优先走 __eq__/__ne__（stage0 compare_ops.cpp 的
-        # lower_dunder_eq：左类优先、无则右镜像；dataclass 合成 __eq__）。
-        lci7: int = cls_find(lt)
-        rci7: int = cls_find(rt)
-        if lci7 >= 0 or rci7 >= 0:
-            ci7: int = lci7
-            swapped: int = 0
-            if ci7 < 0:
-                ci7 = rci7
-                swapped = 1
-            mi7: int = cls_method_find(CLASSES[ci7], "__eq__")
-            if mi7 < 0:
-                unsup("class comparison without __eq__: " + lt + "/" + rt)
-            a7: int = 0
-            b7: int = 0
-            if swapped == 1:
-                a7 = gen_expr(m, f, env, n.kids[1])
-                b7 = gen_expr(m, f, env, n.kids[0])
-            else:
-                a7 = gen_expr(m, f, env, n.kids[0])
-                b7 = gen_expr(m, f, env, n.kids[1])
-            r7c: int = e_vcall(m, f, CLASSES[ci7].method_slots[mi7], IR_BOOL, [a7, b7])
-            if op == "!=":
-                return e_un_not(m, f, r7c)
-            return r7c
     if lt == "unknown" or rt == "unknown":
         # stage0 compare_ops：任一侧 unknown → pa_any_cmp(cop, l, r, desc(l), desc(r))
         # （按运行期标签分派 int/boxed float/str 混比）。

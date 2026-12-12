@@ -1179,3 +1179,14 @@ def rt_raw_ret(rt: str) -> int:
     if rt == "pa_dyn_attr_get_f":
         return 1
     return 0
+
+# R60 cov-eq：容器/字符串相等与 % 格式化的 rt 注册（GENERIC_RTS 在此追加，
+# 与 asm_emit.py 的常规注册同效；asm_emit.py 已达 1200 行硬限）。
+# R60 cov-eq：集合/range 相等（pa_set_eq/pa_range_eq 都是 2 实参普通 ABI）与
+# Optional[str] 的 NULL 安全相等探针（pa_str_eq_unknown(obj, str)）。
+GENERIC_RTS.append("pa_set_eq")
+GENERIC_RTS.append("pa_range_eq")
+GENERIC_RTS.append("pa_str_eq_unknown")
+# R60 cov-eq：str/bytes 的 % 格式化（stage0 RtFn::StrPercentFormat，4 实参：
+# pat、实参 list/tuple、元素描述串、bytes 标志；返回新堆 str/bytes）。
+GENERIC_RTS.append("pa_percent_format")
