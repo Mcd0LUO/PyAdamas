@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """tools/selfhost_o2_asm_match.py —— M4 口径：pa -O2 asm 与 stage0 -O2 asm 逐字节匹配率（R62）。
 
-判据（docs/arch/140-r61-m4-ra.md / 142-r62-m4-layout.md 的测量口径）：
+判据（docs/arch/140-r61-m4-ra.md / 145-r62-m4-layout.md 的测量口径）：
   对 tests/selfhost/asm_cases 的每个用例，
     stage0: <stage0> asm -O2 <abs case>  → 参考 .s
     pa:     <pa> <abs case> <out.s> --mode=canonical --opt-level=2

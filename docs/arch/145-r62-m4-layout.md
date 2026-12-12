@@ -1,4 +1,4 @@
-# 142 — R62 M4 子轨：布局 pass（layout）+ 形参入口寄存器直通（param pin）移植（2026-12-12）
+# 145 — R62 M4 子轨：布局 pass（layout）+ 形参入口寄存器直通（param pin）移植（2026-12-12）
 
 > 基线 master `fb3a9daf`（R61 末）。worktree 分支 `r62-m4-layout`。本轨只做 stage0 后端在
 > opt_level>=2 下的**块发射顺序**与**形参入口寄存器**两项发射形态，不改 C++、不改 runtime、

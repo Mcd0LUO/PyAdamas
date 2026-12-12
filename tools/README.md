@@ -219,7 +219,7 @@ python3 tools/pa_o2_e2e.py bench  --work /tmp/pa-o2-e2e --hybrid --no-callgrind
 
 ## selfhost_o2_asm_match.py —— M4 口径 asm 逐字节率（R62）
 
-口径/数据见 `docs/arch/142-r62-m4-layout.md`。对 `tests/selfhost/asm_cases` 的每个用例，比较
+口径/数据见 `docs/arch/145-r62-m4-layout.md`。对 `tests/selfhost/asm_cases` 的每个用例，比较
 pa `--mode=canonical --opt-level=2` 的 .s 与 stage0 `asm -O2` 的 stdout（contract env + `PYADAMAS_STDLIB`，
 两侧同一绝对路径）；pa 由 `selfhost_manifest --emit compiler` 源经 stage0 `build -O1` 构建，stage0 参考
 产物缓存在 `--work/ref`（热态单轮 ~1.4s，16 路并行）。供 M4 各子轨（layout/RA/devirt/下标内联/浮点…）

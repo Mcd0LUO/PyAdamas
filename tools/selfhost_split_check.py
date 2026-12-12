@@ -359,7 +359,7 @@ POST_SPLIT_EDITS = {
              "增加 keep_int_result/direct_fn 两参并由 gen_inst 先走 o2_try_guarded_vcall"
              "（-O0 路径零调用，产物逐字节不变）",
              # R62 M4：layout 轨（块发射顺序重排）+ pin 轨（形参入口寄存器直通）。
-             "R62 M4 layout（docs/arch/142-r62-m4-layout.md）：新增 asm_o2_layout.py 段"
+             "R62 M4 layout（docs/arch/145-r62-m4-layout.md）：新增 asm_o2_layout.py 段"
              "（stage0 backend/layout.cpp compute_block_layout_plan 复刻 + block.cpp 发射"
              "顺序/对齐链）；asm_func/asm_o2a/asm_parse_meta/asm_o2 接线（-O0 零调用）",
              "R62 M4 pin：新增 asm_o2_pin.py 段（stage0 backend/param_pin.cpp 形参入口"
