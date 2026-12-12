@@ -529,8 +529,12 @@ def analyze_func(m: Module, f: Func) -> None:
     for bb in f.blocks:
         for ins in bb.insts:
             need: int = 0
-            if ins.op == "call.rt" or ins.op == "call.direct":
+            if ins.op == "call.rt":
                 need = 8 * (len(ins.uses) + 2)
+            if ins.op == "call.direct":
+                # R59 m4-parity：P2 直调点 tag 数组紧跟栈实参之后（stage0
+                # outgoing_bytes 的 CallDirect 分支 + 8*ptag_words）。
+                need = 8 * (len(ins.uses) + 2) + 8 * call_ptag_words_direct(m, ins)
             if ins.op == "call":
                 # R46：函数值间接调用（调用点 uses[0]=callee，其余是实参）；
                 # stage0 outgoing_bytes 的 Call 分支 = 8 * (args + 2)。
@@ -1169,5 +1173,4 @@ def emit_inc(st: EmitState, f: Func, v: int) -> None:
     emit(st, ".Lincslow_" + str(slow) + ":")
     emit1(st, "call", "pa_rc_inc_slow")
     emit(st, ".Lincdone_" + str(done) + ":")
-
 

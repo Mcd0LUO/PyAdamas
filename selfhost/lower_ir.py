@@ -64,6 +64,7 @@ def fn_switch(f: IrFn, b: int) -> None:
 def fn_slot_new(f: IrFn, ty: str) -> int:
     f.slot_ty.append(ty)
     f.slot_owned.append(0)
+    f.slot_unknown.append(0)
     f.slot_names.append("")
     f.slot_ids.append(len(f.slot_ty) - 1)
     return len(f.slot_ty) - 1
@@ -672,7 +673,7 @@ def release_heap_slots(m: IrMod, f: IrFn) -> None:
                     zero = e_const_int(m, f, 0)
             else:
                 v: int = e_load_slot(m, f, s, ty)
-                if ty == IR_EXC_OPT:
+                if ty == IR_EXC_OPT or (s < len(f.slot_unknown) and f.slot_unknown[s] == 1):
                     rc_dec_unknown(m, f, v)
                 else:
                     rc_dec(m, f, v)
@@ -1187,5 +1188,3 @@ def arg_pos_params(n: Node) -> list[str]:
             unsup("*args/**kwargs parameter" + a.name)
         i += 1
     return names
-
-

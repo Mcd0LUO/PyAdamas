@@ -736,6 +736,8 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             # R45 网关：native from-import。函数名绑定无 IR（stage0 同口径）；
             # 常量在 import 语句处初始化模块级全局（const + store.global）。
             # R49：纯 Python 模块 from-import（成员绑定全局 + 初始化 IR）。
+            if lg_emit_dc_import(m, f, n) == 1:
+                return
             if pymod_fromimport(m, f, n) == 1:
                 return
             mod0: str = n.head[11:len(n.head) - 1]
@@ -1106,6 +1108,32 @@ def gen_classdef(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             ci.init_fidx = fi
             ci.init_slot = ci.method_slots[j]
         j += 1
+    # R59 m4-parity：类方法运行期登记（stage0 lower/class_lower.cpp 0.951）：把本类
+    # 声明的普通方法按「限定名.方法名 → 槽」写进运行期动态分派表；FileLike 类
+    # （同时有 read+write 方法面）无条件登记，其余类在 lang_gaps 门控开时登记
+    # （门控关时 asm 逐字节不变）。位置：方法体编译之后、ctor 包装之前。
+    has_read: int = 0
+    has_write: int = 0
+    jr: int = 0
+    while jr < ci.own_n:
+        if ci.methods[jr] == "read":
+            has_read = 1
+        elif ci.methods[jr] == "write":
+            has_write = 1
+        jr += 1
+    reg_lg: int = lg_on()
+    if reg_lg == 0 and has_read == 1 and has_write == 1:
+        reg_lg = 1
+    if reg_lg == 1:
+        jr = 0
+        while jr < ci.own_n:
+            ms: int = ci.method_slots[jr]
+            if ms >= 0:
+                qv: int = e_const_str(m, f, intern_str(m, ci.qual))
+                mv: int = e_const_str(m, f, intern_str(m, ci.methods[jr]))
+                sv: int = e_const_int(m, f, ms)
+                e_call_rt_void(m, f, "pa_method_register", [qv, mv, sv])
+            jr += 1
     if ci.rich == 1:
         # 富异常类没有 __pa_new 包装/类对象全局（raise 构造点直接 obj.new）。
         return

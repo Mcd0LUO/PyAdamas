@@ -241,6 +241,11 @@ def inst_uses(ins: Inst) -> list[int]:
 # 门控 = 模块含 AnyArith/AnyCmp/AnyNeg（+ gnu_cfi 的 AnyBigBinary/AnyInvert）：
 # stage0 backend/codegen.cpp gen() 扫全部函数指令后置 tag_.tags_enabled。
 def tags_on(m: Module) -> int:
+    # R59 m4-parity：type_tags 构建恒开（stage0 codegen.cpp：门控并上
+    # tag_.type_tags；tag 通道必须跨调用边界全局生效）。
+    if m.type_tags == 1:
+        m.tags_on = 1
+        return 1
     if m.tags_on < 0:
         on: int = 0
         for f2 in m.funcs:
@@ -316,11 +321,123 @@ def static_tag_of_ty(t: str) -> int:
     return 0
 
 
+# ── R59 m4-parity：P2（type_tags）发射支持 ─────────────────────────────
+# canonical 路径由 lower 的 lang_gaps 判定置位（parse_ir 时同步）；纯 IR 模式
+# 恒 0，既有 asm 逐字节不变。type_tags 构建下 stage0 在每个函数序言清/读一次
+# ptag 侧信道，并在每个直调点写「每形参一字」的 tag 数组（tag.cpp）。
+ASM_TYPE_TAGS: list[int] = [0]
+
+def asm_type_tags() -> int:
+    return ASM_TYPE_TAGS[0]
+
+def static_tag_of_ty_tt(t: str) -> int:
+    # stage0 common/tag_defs.h static_tag_of(t, type_tags=true)：
+    #   None=6 bool=7 int=1 float=2 str=4 bytes=10 tuple=8 set=9 type/ClassObj=11
+    #   big=12；其余堆 → HEAP(5)；unknown/Optional/定宽整数/BoundMethod → UNK(0)。
+    if t == "None":
+        return 6
+    if t == "bool":
+        return 7
+    if t == "int":
+        return 1
+    if t == "float":
+        return 2
+    if t == "str":
+        return 4
+    if t == "bytes":
+        return 10
+    if t == "big":
+        return 12
+    if t == "i8" or t == "i16" or t == "i32" or t == "u8" or t == "u16" or t == "u32" or t == "u64":
+        return 0
+    if len(t) > 7 and t[0:7] == "method ":
+        return 0
+    if ty_strip_optional(t) != t:
+        return 0
+    if ty_is_tuple_ty(t) == 1:
+        return 8
+    if t == "set" or t[0:4] == "set[":
+        return 9
+    if t == "type" or t[0:5] == "type[":
+        return 11
+    if ty_is_heap(t) == 1:
+        return 5
+    return 0
+
+
+def fn_ptag_words(f: Func) -> int:
+    # stage0 tag.cpp func_ptag_words（type_tags 口径）：任一形参槽带 tag 字 →
+    # tag 数组长度 = 形参个数（序言整组读，槽升级的形参读出来丢弃）。
+    if ASM_TYPE_TAGS[0] == 0 or f.is_gen == 1:
+        return 0
+    i: int = 0
+    while i < len(f.params):
+        s: int = f.params[i].slot
+        if s >= 0 and s < len(f.slot_ty) and f.slot_ty[s] == "unknown":
+            return len(f.params)
+        i += 1
+    return 0
+
+
+def call_ptag_words_direct(m: Module, ins: Inst) -> int:
+    # stage0 tag.cpp call_ptag_words（CallDirect + type_tags 口径）：门控关 /
+    # 生成器 / 实参与形参个数不一致 → 0；否则每形参一字。
+    if ASM_TYPE_TAGS[0] == 0:
+        return 0
+    if ins.func < 0 or ins.func >= len(m.funcs):
+        return 0
+    c: Func = m.funcs[ins.func]
+    if c.is_gen == 1:
+        return 0
+    if len(ins.uses) != len(c.params):
+        return 0
+    return len(c.params)
+
+
+def emit_ptag_call_pre(st: EmitState, m: Module, f: Func, ins: Inst,
+                       locs: list[list[int]]) -> None:
+    # stage0 tag.cpp emit_ptag_array + call.cpp 的侧信道装填：tag 数组紧跟本
+    # 调用点的栈实参之后（out_base=shadow_space=0），长度 = 形参个数。
+    ptw: int = call_ptag_words_direct(m, ins)
+    if ptw == 0:
+        emit2(st, "movq", "$0", rt_tls("pa_ptag_in"))
+        emit2(st, "movq", "$0", rt_tls("pa_ptag_len"))
+        return
+    nstack: int = 0
+    i: int = 0
+    while i < len(locs):
+        if locs[i][2] >= 0:
+            nstack += 1
+        i += 1
+    base: int = 8 * nstack
+    i = 0
+    while i < ptw:
+        ts: str = tag_src(f, ins.uses[i])
+        mo: str = str(base + 8 * i) + "(%rsp)"
+        if ts[0:1] == "$":
+            emit2(st, "movq", ts, mo)
+        else:
+            emit2(st, "movq", ts, "%rax")
+            emit2(st, "movq", "%rax", mo)
+        i += 1
+    emit2(st, "leaq", str(base) + "(%rsp)", "%r10")
+    emit2(st, "movq", "%r10", rt_tls("pa_ptag_in"))
+    emit2(st, "movq", "$" + str(ptw), rt_tls("pa_ptag_len"))
+
+
+def emit_ptag_call_post(st: EmitState) -> None:
+    # 调用返回后清侧信道（stage0 call.cpp：call 之后无条件清一对）。
+    emit2(st, "movq", "$0", rt_tls("pa_ptag_in"))
+    emit2(st, "movq", "$0", rt_tls("pa_ptag_len"))
+
+
 def tag_src(f: Func, v: int) -> str:
     # backend/impl.cpp tag_src：有 tag 字读字；否则按静态类型导常量。
     if vreg_tagged(f, v) == 1:
         return tag_mem(f, v)
     t: str = f.vtypes[v] if v >= 0 and v < len(f.vtypes) else ""
+    if ASM_TYPE_TAGS[0] == 1:
+        return "$" + str(static_tag_of_ty_tt(t))
     return "$" + str(static_tag_of_ty(t))
 
 

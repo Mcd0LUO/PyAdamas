@@ -930,6 +930,18 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             r7n: int = explicit_convert(m, f, rv7n, rt7, IR_STR)
             rc_temp_push(m, f, r7n)
             return r7n
+        if lg_on() == 1 and (ty_is_list_ty(rt7) == 1 or ty_is_dict_ty(rt7) == 1 or
+                             rt7 == "bytes"):
+            # R59 m4-parity：lang_gaps 下静态容器/bytes 的 repr 走运行期探针
+            # （stage0 builtin_text.cpp 的 lang_gaps 分支；dataclass 合成 __repr__
+            # 的字段 repr 用）：list/dict → pa_repr_any，bytes → pa_repr_bytes。
+            rv7c: int = gen_expr(m, f, env, args7[0])
+            fn7: str = "pa_repr_any"
+            if rt7 == "bytes":
+                fn7 = "pa_repr_bytes"
+            r7c: int = e_call_rt(m, f, fn7, IR_STR, [rv7c])
+            rc_temp_push(m, f, r7c)
+            return r7c
         if rt7 != IR_STR:
             unsup("repr on " + rt7)
         rv7: int = gen_expr(m, f, env, args7[0])

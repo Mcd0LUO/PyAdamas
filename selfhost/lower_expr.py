@@ -3,13 +3,9 @@
 # 顺序契约：lower_expr.py → lower_expr2.py → lower_op.py → lower_call.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
-# ── R41 G21：@dataclass 编译期展开（canonical 输入是裸 AST，无 desugar 遍）──────
-# stage0 在 typecheck 阶段（src/typecheck/dataclass.cpp expand_dataclass）按字段注解
-# 合成 __init__/__repr__/__eq__ 注入类体。本 lowering 只合成 __init__（构造语义）：
-#   * __repr__/__eq__ 依赖 repr(int)/isinstance（本子集未建模，不合成；编译器段的两个
-#     @dataclass 从不 repr/== 比较 → 语义不受影响；负结论：不是完整 dataclass 语义）；
-#   * 字段默认值 / field(...) / frozen 等选项 / 继承 / 多装饰器 / 带参装饰器
-#     → fail-closed（prescan 的既有报错路径）。
+# ── R41 G21/R59：@dataclass 编译期展开（canonical 裸 AST；stage0 dataclass.cpp 同口径）──
+# 合成 __init__（本文件 dc_init_node）与 __repr__/__eq__（lower_expr2.py 的 dc_*_node）；
+# 字段默认值/field()/frozen/继承/多装饰器/带参装饰器 → fail-closed（prescan 既有报错路径）。
 def dc_dec_head(d: Node) -> str:
     # 装饰器表达式 -> 被装饰对象名（仅裸名与点号形态；其它返回 ""）。
     h: str = d.head
@@ -108,6 +104,7 @@ def dc_expand_class(st: Node) -> None:
         j += 1
     if has_init == 0:
         bs.append(dc_init_node(st, bs))
+    dc_expand_repr_eq(st, bs)
     # 装饰器已消解：prescan 的「class decorator」fail-closed 只保留给其它装饰器。
     st.dec_exprs = []
     st.decorators = []
@@ -121,7 +118,9 @@ def dc_expand_module(body: list[Node]) -> None:
     while i < len(body):
         st: Node = body[i]
         if dc_is_dc_import(st) == 1:
-            body.pop(i)
+            # R59 m4-parity：lang_gaps 下这条 import 有运行期 IR（stage0 native
+            # import 形态），保留给 lower 的 lg_emit_dc_import 发射。
+            i += 1
             continue
         if st.kind == "CLASSDEF" and len(st.dec_exprs) == 1 and dc_is_dataclass_dec(st.dec_exprs[0]) == 1:
             dc_expand_class(st)
@@ -209,6 +208,10 @@ def prescan_classes(body: list[Node]) -> None:
                     a: ArgRec = b.args_info[k]
                     if k == 0:
                         pt.append(ci.name)
+                    elif b.dc_synth == 1:
+                        # R59 m4-parity：合成的 __eq__ 第二参在 stage0 typecheck 里
+                        # 是无注解的 unknown 域（isinstance 运行期探针）。
+                        pt.append("unknown")
                     else:
                         pt.append(cls_ann_ty(a.ann, "param " + ci.name + "." +
                                              mn + "." + pn[k]))

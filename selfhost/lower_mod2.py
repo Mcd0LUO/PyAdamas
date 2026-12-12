@@ -121,6 +121,10 @@ def scan_globals(stmts: list[Node], out: list[str], hout: list[str]) -> None:
                 gty_f: str = mod_glob_ty(labs[j])
                 if gty_f == "":
                     gty_f = pymod_from_ty(labs[j])
+                if gty_f == "":
+                    # R59 m4-parity：lang_gaps 的 `from dataclasses import
+                    # dataclass` 绑定占模块级全局槽（stage0 native import）。
+                    gty_f = lg_binding_of(labs[j], st.head[11:len(st.head) - 1])
                 if gty_f != "":
                     scan_add_str(out, labs[j])
                 j += 1
@@ -345,6 +349,9 @@ def setup_globals(m: IrMod, body: list[Node]) -> Env:
         if pty == "":
             # R49：纯 Python 模块 from-import 绑定（函数/常量/类）。
             pty = pymod_from_ty(nm)
+        if pty == "" and lg_on() == 1 and nm == "dataclass":
+            # R59 m4-parity：lang_gaps 的 dataclasses.dataclass 绑定类型。
+            pty = lg_func_ty()
         if pty != "":
             # R45 网关：from-import native 成员的全局类型来自成员表
             #（函数 = func(...) 文本，含默认参数 `=?` 标记）。
@@ -972,6 +979,9 @@ def lower_module_ir(mod: Node, srcpath: str) -> str:
     cov_precheck_module(mod)
     m: IrMod = IrMod(srcpath)
     body: list[Node] = mod.kids
+    # R59 m4-parity：lang_gaps 触发判定必须在 prescan（dc_expand 消解 dataclasses
+    # import）与 mod_scan（绑定全局）之前。
+    lg_setup(body, srcpath)
     cls_clear()
     mod_native_reset()
     pymod_reset()
@@ -994,6 +1004,10 @@ def lower_module_ir(mod: Node, srcpath: str) -> str:
     fn_new_block(f0, "entry")
     fn_switch(f0, 0)
     f0.fn_mark = fn_alloc(f0)  # fn_mark（入口水位 mark 的 vreg %0）
+    # R59 m4-parity：lang_gaps 运行期门控（stage0 lower.cpp：入口模块体首发，
+    # 早于 __name__/__file__ 与任何用户代码/import）。
+    if lg_on() == 1:
+        e_call_rt_void(m, f0, "pa_lang_gaps_enable", [])
     gi_name: int = gadd(m, "__name__", IR_STR)
     store_global(m, f0, gi_name, e_const_str(m, f0, intern_str(m, "__main__")))
     gi_file: int = gadd(m, "__file__", IR_STR)
