@@ -1,0 +1,20 @@
+# SysV 混合标量回调 ABI 回归：每个签名都让整数与浮点实参交错出现。
+cmodule("callback_mixed_regs")
+link("tests/run/callback_mixed_regs.c")
+
+def cbm_mix_direct(a: int, b: float, c: int, d: float) -> float: pass
+
+# 第二轮 cb_mix：int, float, int, float。
+def cbm_mix(f: Callable[[int, float, int, float], float]) -> float: pass
+
+# 浮点在前，整数源在 %rdi，统一目标 %rdi 会先写。
+def cbm_float_first(f: Callable[[float, int], float]) -> float: pass
+
+# 两个浮点后跟整数。
+def cbm_two_floats(f: Callable[[float, float, int], float]) -> float: pass
+
+# 整数、浮点、浮点、整数。
+def cbm_int_float_float_int(f: Callable[[int, float, float, int], float]) -> float: pass
+
+# 整数返回值 + 混合实参。
+def cbm_int_ret(f: Callable[[int, float, int], int]) -> int: pass

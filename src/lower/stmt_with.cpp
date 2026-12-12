@@ -55,6 +55,9 @@ VReg Lowerer::emit_exit_call(const FuncCtx::Cleanup& c, bool exceptional) {
             args.push_back(const_none());
         }
     }
+    // __exit__ 可以自行抛出并捕获异常。先提取参数，再让原异常进入独立作用域。
+    if (exceptional && c.kind == FuncCtx::Cleanup::Kind::With)
+        rc_dec(call_runtime(RtFn::ExcAccept, t_str(), {}));
     VReg mgr = load_slot(c.mgr_slot, t_unknown());
     TypePtr rt = c.ret ? c.ret : t_none();
     if (c.exit_cls) {
@@ -445,13 +448,13 @@ void Lowerer::lower_with_item(With& w, size_t idx) {
     cb.target2 = rethrow;
     emit(std::move(cb));
     switch_to(suppress);
-    call_void(RtFn::ExcClear, {});
+    call_void(RtFn::ExcDone, {});
     Inst j2;
     j2.op = IrOp::Jump;
     j2.target = end;
     emit(std::move(j2));
     switch_to(rethrow);
-    call_void(RtFn::ExcReraise, {});
+    call_void(RtFn::Reraise, {});
     end_unreachable();
     switch_to(end);
 }

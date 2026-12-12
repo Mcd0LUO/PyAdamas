@@ -31,7 +31,6 @@
 #include "rt_internal.h"
 
 
-void pa_exc_drop_save(void);
 void pa_exc_trace_alloc(PyAdamasException* e);
 #include <stddef.h>
 #include <unwind.h>
@@ -114,6 +113,7 @@ static void pa_eh_exception_cleanup(_Unwind_Reason_Code reason,
 /* ── 抛出 ───────────────────────────────────────────────────────── */
 
 int pa_eh_throw(PyAdamasException* e) {
+    pa_exc_unwind_handled();
     _Unwind_Reason_Code rc;
     PaEhExc* w;
 
@@ -383,11 +383,6 @@ static _Noreturn void pa_eh_throw_or_exit(PyAdamasException* e) {
  * 跨帧（不同函数）的 raise 仍走 pa_eh_raise 的展开路径。 */
 PyAdamasException* pa_eh_raise_prep(PyAdamasStr* type, PyAdamasStr* msg,
                                     PyAdamasException** out_slot) {
-    pa_exc_drop_save();
-    /* 与 pa_eh_raise_value_from 对齐：drop_save 只还 save 节点，被接管的
-       current_exc 仍要释放，否则 except 体里 raise Type(msg) 泄漏捕获异常。 */
-    exc_free(current_exc);
-    current_exc = NULL;
     char tn[128];
     int64_t tn_len = type->len;
     PyAdamasException* e;
@@ -452,17 +447,7 @@ PyAdamasException* pa_eh_raise_prep_instance(void* inst, PyAdamasStr* type,
 
 /* 裸 raise：与 rt_exc.c 的 pa_reraise 逐句对应。 */
 _Noreturn void pa_eh_reraise(void) {
-    pa_exc_drop_save();
-    if (current_exc) {
-        exc_free(pending_exc);
-        pending_exc = current_exc;
-        current_exc = NULL;
-        pa_trace_capture(pending_exc, PA_CAP_RERAISE);
-    } else {
-        exc_free(pending_exc);
-        pending_exc = exc_new("RuntimeError", "No active exception to reraise");
-        pa_trace_capture(pending_exc, PA_CAP_NEW);
-    }
+    pa_exc_prepare_reraise();
     pa_eh_throw_or_exit(pending_exc);
 }
 
@@ -470,16 +455,6 @@ _Noreturn void pa_eh_reraise(void) {
    pending_exc 的同一个异常重新交给展开器，phase 1 会继续往外找 handler。 */
 _Noreturn void pa_eh_rethrow(void) {
     if (!pending_exc) panic_c("pa_eh_rethrow: 没有待重抛的异常");
-    /* 零开销路径的裸 `raise` 同样会跳过 except 块的正常收尾（pa_exc_done），
-     * 而 pa_exc_accept_value 在进 except 体时压了一个 PyAdamasExcSave。
-     * 不还掉就是每执行一次 `except ...: raise` 泄漏 16 字节。
-     *
-     * 与 pa_exc_reraise（setjmp 路径）保持一致：恢复 current_exc 到外层值，
-     * 把 save 节点还回去，然后再抛。
-     *
-     * ASan 实测 32_exception_value：协程 except 体里的 `raise` 走这条路径，
-     * 泄漏 sizeof(PyAdamasExcSave)。 */
-    pa_exc_drop_save();
     pa_eh_throw_or_exit(pending_exc);
 }
 

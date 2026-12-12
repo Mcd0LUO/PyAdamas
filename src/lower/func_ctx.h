@@ -168,6 +168,8 @@ struct FuncCtx {
         // 待转发的 PyAdamasException*（非堆对象）。
         int delegate_cond = -1;
         int delegate_exc_slot = -1;
+        // 委托中的子生成器所在的帧槽：close() 要先关闭它，再跑本帧清理。
+        int delegate_gen_slot = -1;
     };
     std::vector<GenState> gen_states;
 };

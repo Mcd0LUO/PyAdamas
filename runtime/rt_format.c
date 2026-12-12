@@ -889,6 +889,8 @@ int64_t pa_truth_unknown(int64_t v) {
         /* 动态 JSON 的 null/bool 盒：None 假、bool 按 payload。 */
         case PYADAMAS_RC_JSONNULL: return 0;
         case PYADAMAS_RC_JSONBOOL: return *(int64_t*)(uintptr_t)v != 0;
+        /* 实例按 __bool__/__len__ 协议（原来落 default 恒真）。 */
+        case PYADAMAS_RC_INSTANCE: return pa_instance_truth((void*)(uintptr_t)v);
         default: return 1;
     }
 }

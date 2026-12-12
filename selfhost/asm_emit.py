@@ -300,7 +300,8 @@ GENERIC_RTS: list[str] = ["pa_str_concat", "pa_list_append", "pa_str_method",
                         # landing pad 的 pa_eh_land 特例在 gen_call_rt 里单独处理。
                         "pa_eh_raise_value_from", "pa_eh_raise", "pa_reraise",
                         "pa_eh_reraise", "pa_eh_rethrow", "pa_eh_leave",
-                        "pa_exc_done", "pa_exc_matches", "pa_exc_accept_value",
+                        "pa_exc_accept", "pa_exc_done", "pa_exc_matches",
+                        "pa_exc_accept_value",
                         # R40 L4：str(异常值) → pa_exc_value_str(v) 返回新堆串。
                         "pa_exc_value_str",
                         # R57 R-COV：异常值属性/类型名（普通 ABI：单指针实参 %rdi，

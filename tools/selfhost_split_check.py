@@ -306,7 +306,10 @@ POST_SPLIT_EDITS = {
                "a3ff7dbb6131fa82",
                "R64 qdebt-rc: 402 早退出口 RC 记账（slot_owned 快照 + 出口补 load+dec_unknown）+ str_concat SSO set.add retain 口径 + 495 槽写点 store_slot unknown 状态机",
                "R64 runtime 补丁: deque 缺省 maxlen 0 -> INT64_MIN（stage0 import_stdlib_coll 同口径；显式 0=零容量）",
-               "4e5bbf3238201a9e"),
+               "R65 p0exc: 异常降级对拍新运行期模型（with 异常路径 pa_exc_accept/pa_exc_done/pa_reraise；"
+               "零开销 try 的 finally 走 gen_exceptional_finally 复刻：ExcAccept + rc_dec + "
+               "ExcDone 清理项 + 裸重抛）",
+               "fbf9813d3bbb4769"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -463,7 +466,9 @@ POST_SPLIT_EDITS = {
              "R64 T-COV: NATIVE_RT_PREFIXES 增补 pa_subprocess_/pa_popen_（混合"
              "整型/浮点实参编组走 native 路径，pa_subprocess_run 的 timeout 在 %xmm0）"
              "+ GENERIC_RTS 补 pa_str_wrap_list/pa_file_fileno（普通 ABI）",
-             "caf19bcac60c4cba"),
+             "R65 p0exc: GENERIC_RTS 补 pa_exc_accept（with 异常路径的独立异常"
+             "作用域：无实参、返回 str*，普通 ABI）",
+             "843b704443ab293c"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

@@ -117,6 +117,18 @@ PyAdamasStr* pa_instance_str(void* obj, int64_t prefer_repr) {
     return NULL;
 }
 
+/* unknown 域实例真值（CPython 协议）：先 __bool__，没有再看 __len__ 是否
+   非零，都没有才是对象默认真。静态类型已知时降级层直接发 dunder 调用；
+   这条供 if/bool()/not 的 unknown 路径（pa_truth_unknown）使用。
+   pa_dyn_lookup 沿 MRO 名字表取零参方法，未命中返回 NULL（不抛）。 */
+int64_t pa_instance_truth(void* obj) {
+    void* fn = pa_dyn_lookup(obj, "__bool__");
+    if (fn) return ((int64_t (*)(void*))fn)(obj) != 0;
+    fn = pa_dyn_lookup(obj, "__len__");
+    if (fn) return ((int64_t (*)(void*))fn)(obj) > 0;  /* 与静态路径 Cmp Gt 0 同口径 */
+    return 1;
+}
+
 /* 没有 __str__/__repr__ 时的缺省文本：<Name object>。名字取元数据里的
    限定名最后一段（与 pa_class_repr 的 __name__ 口径一致）。 */
 PyAdamasStr* pa_instance_default_str(void* obj) {
