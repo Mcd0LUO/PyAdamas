@@ -5,6 +5,28 @@
 # ── R43-SPLIT-HEADER 结束 ──
 ]
 
+# ── R57 T-COV async：resume 的 gen 帧分析（段尾挪入 asm.py 保持 asm_func <=1200 行）──
+def abel_gen_slots(f: Func) -> None:
+    # resume：命名槽在堆帧里（%r15 基址），不参与命名槽提升；
+    # 唯一 push 的 callee-saved 是 %r15（帧基址）。
+    i: int = 0
+    while i < f.n_named:
+        f.slot_reg[i] = ""
+        i += 1
+    f.n_saved = 1
+    f.saved_regs = ["%r15"]
+
+def abel_gen_frame_reset(f: Func) -> None:
+    # resume 帧不压 PyAdamasFrame（槽所有权走 gcrel，不入帧记录）。
+    f.owned = []
+    f.owned_unknown = []
+    f.scan = []
+    f.scan_words = 0
+    f.scan_mask = []
+    f.rec_entries = 0
+    f.rec_words = 0
+
+
 def rt_use_count(ins: Inst) -> int:
     # stage0 gen_rt_args_n 的截断口径：rtfn.def 声明实参数 < IR 实参数时取声明值。
     n: int = len(ins.uses)

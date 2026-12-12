@@ -618,8 +618,12 @@ def fn_name(m: Module, f: Func) -> str:
 def emit_func(st: EmitState, m: Module, f: Func) -> None:
     # R61 M4：-O2 后端形态的前置分析（常量折叠/寄存器分配）；-O0 零调用。
     o2_analyze(m, f)
+    # R66 M4：入口剥离计划（stage0 backend/block.cpp PYADAMAS_ENTRY_PEEL）。
+    peel: list[object] = o2_peel_plan(st, m, f)
     # R62 M4：-O2 块发射顺序计划（stage0 backend/layout.cpp）；-O0 零成本（直返）。
-    o2_layout_plan(m, f)
+    # 剥离 bb0 时保持 IR 原序（stage0 同口径：peel.ok 不计算布局计划）。
+    if peel[0] == 0:
+        o2_layout_plan(m, f)
     EMIT_BLK[0] = -1
     # 零开销异常（Z2-b2）：预扫本函数的 EH 标记、按块/指令发射顺序分配标签
     #（stage0 codegen_eh.cpp prepare_eh_plan），一个函数合成一份 LSDA 计划。
@@ -664,6 +668,9 @@ def emit_func(st: EmitState, m: Module, f: Func) -> None:
         # 空计划（老 setjmp 路径函数）一个字节不发。
         emit(st, "\t.cfi_personality 0x9b, DW.ref.pa_personality")
         emit(st, "\t.cfi_lsda 0x1b, .LLSDA" + str(eh_idx))
+    if peel[0] == 1:
+        # 序言之前用原始实参寄存器复刻入口比较；命中直接返回形参值。
+        o2_peel_entry(st, peel)
     cfa: int = 8
     if f.is_gen == 1:
         # R57 T-COV async：resume 序言 —— %rdi = pa_gen_new 分配的堆帧，先保住
@@ -794,9 +801,11 @@ def emit_func(st: EmitState, m: Module, f: Func) -> None:
         emit1(st, "jae", "1f")
         emit1(st, "call", "pa_recursion_guard")
         emit(st, "\t1:")
+    if peel[0] == 1:
+        o2_peel_body_entry(st, f, peel)
     # R62 M4：按布局计划的顺序发射块（未重排 = IR 序；对齐链与顺序落入判据
     # 同口径，见 asm_o2_layout.lay_emit_func_blocks）。
-    last_bi = lay_emit_func_blocks(st, m, f)
+    last_bi = lay_emit_func_blocks(st, m, f, peel[0])
     # backend/block.cpp 同口径：最后发射的块为空或无终结指令（lower 漏终止
     # 指令；dict 迭代的 end_unreachable 死块就是这种）→ 兜底尾声。
     last_b: Block = f.blocks[last_bi]
@@ -807,6 +816,8 @@ def emit_func(st: EmitState, m: Module, f: Func) -> None:
         emit(st, cold + ":")
         emit1(st, "call", "pa_recursion_guard")
         emit1(st, "jmp", ok)
+    if peel[0] == 1:
+        o2_peel_tail(st, f, peel)
     emit(st, ".LdbgEnd" + str(f.idx) + ":")
     emit(st, "\t.cfi_endproc")
     emit(st, "\t.size " + sym + ", .-" + sym)
@@ -1155,27 +1166,6 @@ def apply_gen_meta(m: Module) -> None:
                 k += 1
         m.gen_kinds.append(ks)
         i += 1
-
-# ── R57 T-COV async：resume 的 gen 帧分析（提取到段尾保持 asm_analysis <=1200）──
-def abel_gen_slots(f: Func) -> None:
-    # resume：命名槽在堆帧里（%r15 基址），不参与命名槽提升；
-    # 唯一 push 的 callee-saved 是 %r15（帧基址）。
-    i: int = 0
-    while i < f.n_named:
-        f.slot_reg[i] = ""
-        i += 1
-    f.n_saved = 1
-    f.saved_regs = ["%r15"]
-
-def abel_gen_frame_reset(f: Func) -> None:
-    # resume 帧不压 PyAdamasFrame（槽所有权走 gcrel，不入帧记录）。
-    f.owned = []
-    f.owned_unknown = []
-    f.scan = []
-    f.scan_words = 0
-    f.scan_mask = []
-    f.rec_entries = 0
-    f.rec_words = 0
 
 # ── R59 B07：asyncio 模块成员表 / Task·Future 方法集的 asm 侧（段尾，避开
 # canonical splice 的 asm.py 裁尾）──────────────────────────────────────

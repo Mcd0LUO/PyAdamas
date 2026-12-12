@@ -927,16 +927,20 @@ def o2_layout_plan(m: Module, f: Func) -> None:
     f.layout_next = nxt
 
 
-def lay_emit_func_blocks(st: EmitState, m: Module, f: Func) -> int:
+def lay_emit_func_blocks(st: EmitState, m: Module, f: Func, skip0: int) -> int:
     # 发射全部块并返回最后发射块号（stage0 backend/block.cpp 的 emit_order 循环）。
     # 重排时：对齐链 .p2align 4（hot_loop_body）优先于 .p2align 5（ALIGN_COND 过滤前
     # 的廉价循环头，且上一发射块顺序落入时不对齐）。未重排走 IR 序 + 过滤后的循环头。
+    # skip0 = 1：ENTRY_PEEL 剥离入口块，bb0 的标签/指令不再发射（stage0 同口径）。
     order: list[int] = f.layout_order
     if len(order) != len(f.blocks):
         bi: int = 0
         for b in f.blocks:
             if bi != b.blk:
                 fail("non-contiguous block labels in " + f.irname)
+            if skip0 == 1 and bi == 0:
+                bi += 1
+                continue
             if f.loop_header[bi] == 1:
                 emit(st, "\t.p2align 5")
             emit(st, block_label(f.idx, bi) + ":")

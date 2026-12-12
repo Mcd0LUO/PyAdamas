@@ -4,6 +4,56 @@
 # 顺序契约：asm_analysis.py → asm_o2a.py → asm_o2.py → asm_emit_alu.py（助手在前）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+def container_elem_kind(ty: str) -> int:
+    # lower 的 list_kind：0 非堆 / 1 堆 / 2 mixed/unknown / 4 全 float。
+    t: str = ty
+    if t[0:5] == "list[":
+        inner: str = t[5:len(t) - 1]
+        if inner == "float":
+            return 4
+        if inner == "unknown":
+            # stage0 list_kind：元素类型 unknown（空 list 的洞，未细化时）→ 3。
+            return 3
+        if ty_is_heap(inner) == 1:
+            return 1
+        if ty_class(inner) == 0:
+            return 0
+        return 2
+    if t == "list":
+        # 裸 list（无元素类型）→ stage0 list_kind 的 unknown 口径 3。
+        return 3
+    if t[0:5] == "dict[":
+        return 2
+    return 2
+
+def rec_off(f: Func, i: int) -> str:
+    words: int = f.rec_words
+    return str(f.pad - 8 * (words - i)) + "(%rsp)"
+
+def emit_inc(st: EmitState, f: Func, v: int) -> None:
+    nonpos: int = st.lc[0]
+    st.lc[0] += 1
+    slow: int = st.lc[0]
+    st.lc[0] += 1
+    done: int = st.lc[0]
+    st.lc[0] += 1
+    check: int = is_str_ty(f, v)
+    emit2(st, "movq", src_mop(f, st, v), "%rdi")
+    emit1(st, "testq", "%rdi, %rdi")
+    emit1(st, "je", ".Lincslow_" + str(slow))
+    emit2(st, "movl", "-16(%rdi)", "%eax")
+    emit2(st, "cmpl", "$0x80000000", "%eax")
+    emit1(st, "je", ".Lincdone_" + str(done))
+    emit1(st, "testl", "%eax, %eax")
+    if check == 1:
+        emit1(st, "jle", ".Lincslow_" + str(slow))
+        emit2(st, "addl", "$1", "%eax")
+        emit2(st, "movl", "%eax", "-16(%rdi)")
+        emit1(st, "jmp", ".Lincdone_" + str(done))
+    else:
+        emit1(st, "jle", ".Lincnonpos_" + str(nonpos))
+        emit2(st, "addl", "$1", "%eax")
+        emit2(st, "movl", "%eax", "-16(%rdi)")
         emit1(st, "jmp", ".Lincdone_" + str(done))
         emit(st, ".Lincnonpos_" + str(nonpos) + ":")
         emit1(st, "jmp", ".Lincslow_" + str(slow))
@@ -138,3 +188,118 @@ def o2_fp_bin_inplace(st: EmitState, d: str, sa: str, sb: str, mn: str) -> int:
         move_fp(st, d, sa)
     emit2(st, mn, sb, d)
     return 1
+
+# ── R66 M4：入口剥离（stage0 backend/block.cpp PYADAMAS_ENTRY_PEEL）──
+# 形态（纯 IR 结构判据）：bb0 = load.slot <形参槽> -> const.int K -> cmp.lt ->
+# branch，一支只有 load.slot 同一形参槽 + return，且形参/返回类型都是 int。
+# 序言之前用原始实参寄存器复刻比较，命中直接 mov arg,%rax; ret（不建帧、不压
+# callee-saved、不查栈守卫）；bb0 不再发射，序言后落入 body 块。
+# 返回 [ok, body_bi, fast_label, arg_reg, K]。
+def o2_peel_plan(st: EmitState, m: Module, f: Func) -> list[object]:
+    no: list[object] = [0]
+    if ASM_OPT2[0] != 1 or f.is_gen == 1 or f.rec_words != 0:
+        return no
+    if m.tags_on == 1 or asm_type_tags() == 1:
+        return no
+    if f.idx >= 0 and f.idx < len(m.handler_flags) and m.handler_flags[f.idx] != 0:
+        return no
+    if len(f.blocks) < 2 or len(f.params) == 0:
+        return no
+    for bb0 in f.blocks:
+        for ins0 in bb0.insts:
+            if ins0.op[0:3] == "eh.":
+                return no
+    ps: int = f.params[0].slot
+    if ps < 0 or f.params[0].ty != "int" or f.ret != "int":
+        return no
+    b0: Block = f.blocks[0]
+    if len(b0.insts) != 4:
+        return no
+    i0: Inst = b0.insts[0]
+    i1: Inst = b0.insts[1]
+    i2: Inst = b0.insts[2]
+    i3: Inst = b0.insts[3]
+    if i0.op != "load.slot" or i0.sidx != ps or i0.dst < 0:
+        return no
+    if i1.op != "const.int" or i1.ival < -2147483648 or i1.ival > 2147483647:
+        return no
+    if i2.op != "cmp.lt" or len(i2.uses) < 2:
+        return no
+    if i2.uses[0] != i0.dst or i2.uses[1] != i1.dst:
+        return no
+    if i3.op != "branch" or len(i3.uses) < 1 or i3.uses[0] != i2.dst:
+        return no
+
+    def ret_block_ok(bi: int) -> int:
+        if bi <= 0 or bi >= len(f.blocks):
+            return 0
+        rb: Block = f.blocks[bi]
+        if len(rb.insts) != 2:
+            return 0
+        l: Inst = rb.insts[0]
+        r: Inst = rb.insts[1]
+        if l.op != "load.slot" or l.sidx != ps or l.dst < 0:
+            return 0
+        if r.op != "return" or len(r.uses) != 1 or r.uses[0] != l.dst:
+            return 0
+        return 1
+
+    tgt: int = i3.tgt
+    tgt2: int = i3.tgt2
+    rb2: int = tgt if ret_block_ok(tgt) == 1 else (tgt2 if ret_block_ok(tgt2) == 1 else -1)
+    if rb2 < 0:
+        return no
+    body: int = tgt2 if rb2 == tgt else tgt
+    if body < 1:
+        return no
+    # 剥离后 bb0 的标签不再发射：入口块不能被任何跳转命中。
+    for ob in f.blocks:
+        if len(ob.insts) == 0:
+            continue
+        t: Inst = ob.insts[len(ob.insts) - 1]
+        if t.op == "jump" and t.tgt == 0:
+            return no
+        if t.op == "branch" and (t.tgt == 0 or t.tgt2 == 0):
+            return no
+    ptypes: list[str] = []
+    for p in f.params:
+        ptypes.append(p.ty)
+    locs: list[list[int]] = classify_args(ptypes)
+    if len(locs) == 0:
+        return no
+    if locs[0][0] == 1 or locs[0][2] >= 0 or locs[0][1] < 0:
+        return no
+    # stage0 的快速块取「真实分支目标」还是 fall-through 侧都发 jl
+    #（block.cpp emit_function 固定发 jl）；这里按同形态逐字节复刻。
+    return [1, body, fresh_label(st, "fr"), ARG_REGS[locs[0][1]], i1.ival]
+
+
+def o2_peel_entry(st: EmitState, peel: list[object]) -> None:
+    # 序言之前的入口比较（用目标 ABI 原始实参寄存器）。
+    emit2(st, "cmpq", "$" + str(peel[4]), str(peel[3]))
+    emit1(st, "jl", str(peel[2]))
+
+
+def o2_peel_tail(st: EmitState, f: Func, peel: list[object]) -> None:
+    # 快速返回块：发在所有正常代码之后（不占热路径取指窗口）。CFI 把展开
+    # 规则从「函数体」状态拉回「函数入口」状态（快速路径没压栈、没建帧）。
+    emit(st, str(peel[2]) + ":")
+    emit(st, "\t.cfi_remember_state")
+    emit(st, "\t.cfi_def_cfa_offset 8")
+    i: int = 0
+    while i < f.n_saved:
+        emit(st, "\t.cfi_restore " + f.saved_regs[i])
+        i += 1
+    emit2(st, "movq", str(peel[3]), "%rax")
+    emit(st, "\tret")
+    emit(st, "\t.cfi_restore_state")
+
+
+def o2_peel_body_entry(st: EmitState, f: Func, peel: list[object]) -> None:
+    # 剥离 bb0 后，序言/守卫的落点必须是 body 块（否则补一条 jmp；stage0 同口径：
+    # first_emitted != body_bi 或 body 是廉价循环头时补跳）。
+    hdr_align: int = 0
+    if peel[1] >= 0 and peel[1] < len(f.loop_header):
+        hdr_align = f.loop_header[peel[1]]
+    if 1 != peel[1] or hdr_align == 1:
+        emit1(st, "jmp", block_label(f.idx, peel[1]))

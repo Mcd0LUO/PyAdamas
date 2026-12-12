@@ -689,6 +689,54 @@ def o2_assign_global_vregs(m: Module, f: Func) -> None:
                 rest.append(pool[k])
                 k += 1
             pool = rest
+    # ── 跨块浮点 vreg 提升（stage0 regalloc_temp.cpp assign_global_vreg_regs：
+    # 只在无调用函数里做。xmm8-15 是 caller-saved，有调用就要每点 spill/reload，
+    # 实测负收益，故门禁 call_free）。池起点接在已提升的浮点命名槽之后。
+    if call_free == 1:
+        fp_base: int = len(f.fp_slots)
+        if fp_base < len(FP_SLOT_REGS):
+            fc_v: list[int] = []
+            fc_w: list[int] = []
+            v2: int = 0
+            while v2 < nv:
+                skip2: int = 0
+                if f.cross_block[v2] == 0 or f.o2_vreg_reg[v2] != "":
+                    skip2 = 1
+                if m4_ty_of(f, v2) != "float":
+                    skip2 = 1
+                if f.use_count[v2] == 0 or f.def_block[v2] < 0:
+                    skip2 = 1
+                if skip2 == 0:
+                    fc_v.append(v2)
+                    fc_w.append(weight[v2])
+                v2 += 1
+            i2b: int = 1
+            while i2b < len(fc_v):
+                j2b: int = i2b
+                while j2b > 0:
+                    a4: int = j2b - 1
+                    sw: int = 0
+                    if fc_w[j2b] > fc_w[a4]:
+                        sw = 1
+                    elif fc_w[j2b] == fc_w[a4] and fc_v[j2b] < fc_v[a4]:
+                        sw = 1
+                    if sw == 1:
+                        tn2: int = fc_w[j2b]
+                        fc_w[j2b] = fc_w[a4]
+                        fc_w[a4] = tn2
+                        tv2: int = fc_v[j2b]
+                        fc_v[j2b] = fc_v[a4]
+                        fc_v[a4] = tv2
+                        j2b -= 1
+                    else:
+                        j2b = 0
+                i2b += 1
+            used_fp: int = 0
+            k9: int = 0
+            while k9 < len(fc_v) and fp_base + used_fp < len(FP_SLOT_REGS):
+                f.o2_vreg_reg[fc_v[k9]] = FP_SLOT_REGS[fp_base + used_fp]
+                used_fp += 1
+                k9 += 1
     # ── caller-saved 变量池（stage0 PYADAMAS_RA_CALLER；默认关，见 asm_o2_ra.py）──
     # callee-saved 池排满后，单定义 int/bool 跨块 vreg 若整条活跃区段的每条路径
     # 都没有写 %r11 的指令，就放 %r11（caller-saved 变量池）而不落栈。
@@ -1032,8 +1080,17 @@ def o2_fuse_plan(st: EmitState, m: Module, f: Func, b: Block, i: int,
     if i + 2 < len(b.insts):
         if fuse_fp_temp(f, ins, b.insts[i + 1]) == 1:
             if fuse_fp_temp(f, b.insts[i + 1], b.insts[i + 2]) == 0:
-                st.dst_loc = "%xmm1"
-                return 2
+                # stage0 gen_block.cpp 的 dst_coalesced 门禁：目标寄存器已与左操作
+                # 数合并（块内临时池拷贝合并）时就地算，不借 %xmm1 中转。
+                clsd: int = 0
+                if ins.dst >= 0 and ins.dst < len(f.o2_vreg_reg) and len(ins.uses) > 0:
+                    a0: int = ins.uses[0]
+                    if (a0 >= 0 and a0 < len(f.o2_vreg_reg) and f.o2_vreg_reg[ins.dst] != "" and
+                            f.o2_vreg_reg[ins.dst] == f.o2_vreg_reg[a0]):
+                        clsd = 1
+                if clsd == 0:
+                    st.dst_loc = "%xmm1"
+                    return 2
     return 0
 
 
