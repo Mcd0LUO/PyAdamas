@@ -25,6 +25,13 @@ def find_module_ann(stmts: list[Node], name: str) -> Node:
     return Node()
 
 
+def is_empty_dict_lit(n: Node) -> int:
+    if n.kind == "LABELED" and n.head == "Dict":
+        if len(grp_all(n, "key:")) == 0:
+            return 1
+    return 0
+
+
 def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
     i: int = 0
     while i < len(stmts):
@@ -54,6 +61,9 @@ def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
                 # refine_empty_globals）。这里先按未细化口径记 unknown。
                 if is_empty_list_lit(vals[0]) == 1:
                     vty = "list[unknown]"
+                # R56 covmod：模块级裸 `d = {}` 的键/值类型洞由 refine_empty_globals
+                # 按后续 d[k]=v 写回证据回填（stage0 typecheck 同口径）；无证据保持
+                # dict[unknown, unknown]（canonical dict_unknown_param 同口径）。
                 j: int = 0
                 while j < len(st.groups):
                     if st.groups[j].label == "target:":

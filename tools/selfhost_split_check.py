@@ -97,8 +97,10 @@ POST_SPLIT_EDITS = {
                "unknown 槽 slot_owned 出口释放；模块接口前向引用字符串注解/跨模块类名/常量名默认值）",
                "R55 cover2: 单继承（字段拼接/方法覆盖/vtable 继承/sealed 直调）+ 平自定义异常类"
                "（pa_exc_register/按名 raise/except 匹配）+ 零开销 finally 早退（fin.early 重排）"
-               "+ break/continue 穿保护区的 cleanup；新增 lower_expr2.py 段（lower_expr.py 超行限切尾）",
-               "4c496eb129ae6199"),
+               "+ break/continue 穿保护区的 cleanup；新增 lower_expr2.py 段（lower_expr.py 超行限切尾）；"
+               "R56 covmod: 序列重复/拼接、dict |、range 值域、str/bytes/list 增量赋值、"
+               "dict.get(k,default)、list[unknown] 洞细化、while copy-range 惯用法（pa_list_copy_range）",
+               "4d8cf74303bc7a0b"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -122,8 +124,10 @@ POST_SPLIT_EDITS = {
             "R52 cover1: pa_gen_next_opt/pa_any_iter_list 普通 ABI 调用注册；"
             "NO_RA=1 频次路径下 unknown 槽参与提升（stage0 同口径）",
             "R55 cover2: 类继承 MRO 链发射/自有字段名表偏移基/named 槽 flags 与 float dyn 入口包装器"
-            "（pa_any_to_f64/pa_any_from_f64）/pa_exc_register rt 注册",
-            "03710b2611c4d287"),
+            "（pa_any_to_f64/pa_any_from_f64）/pa_exc_register rt 注册；"
+            "R56 covmod: pa_str_repeat/pa_bytes_repeat/pa_bytes_concat/pa_list_repeat/pa_list_extend/"
+            "pa_list_inplace_repeat/pa_dict_copy/pa_dict_update/pa_dict_get_or/pa_range_* 等 rt 注册",
+            "c0a816bc476d5d0b"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

@@ -410,6 +410,8 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         ci4: int = cls_find(bty4)
         if ci4 >= 0:
             return gen_cls_method_call(m, f, env, n, fn0, CLASSES[ci4], attr)
+        if dict_key_ty(bty4) != "" and attr == "get":
+            return gen_dict_get(m, f, env, n, fn0, bty4)
         pci4: int = pymodcls_by_ty(bty4)
         if pci4 >= 0:
             # R48：模块类实例方法（vcall 槽来自模块方法表）。
@@ -484,6 +486,8 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         return gen_open(m, f, env, n)
     if cnm == "print":
         return gen_print(m, f, env, n)
+    if cnm == "range":
+        return gen_range_call(m, f, env, n)
     if cnm == "len_bytes":
         # R39：len_bytes(str/bytes) → pa_len_bytes（UTF-8 字节数，O(1)）。
         args4b: list[Node] = maybe_grp(n, "args:")
@@ -510,6 +514,9 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             rv4: int = gen_expr(m, f, env, args4[0])
             return e_vcall(m, f, iter_m_slot(lty, "__len__"), rty4, [rv4])
         # R52 cover1：list[unknown]（AnyIterList / 生成器物化）也有 len。
+        if ty_is_range_ty(lty) == 1:
+            lvr: int = gen_expr(m, f, env, args4[0])
+            return e_call_rt(m, f, "pa_range_len", IR_INT, [lvr])
         if (lty != IR_STR and ty_is_list_ty(lty) == 0 and lty[0:5] != "dict[" and
                 lty != "bytes" and ty_is_tuple_ty(lty) == 0):
             unsup("len on " + lty)
@@ -649,6 +656,14 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             rvl2: int = e_call_rt(m, f, "pa_list_copy", atl, [avl2])
             rc_temp_push_borrowed(m, f, rvl2)
             return rvl2
+        if ty_is_range_ty(atl) == 1:
+            # stage0 builtin_seq list(range)：先物化（SeqAsList）再 list() 拷贝。
+            avl3: int = gen_expr(m, f, env, argsl[0])
+            rvl3: int = e_call_rt(m, f, "pa_range_to_list", "list[int]", [avl3])
+            rc_temp_push_borrowed(m, f, rvl3)
+            cp3: int = e_call_rt(m, f, "pa_list_copy", "list[int]", [rvl3])
+            rc_temp_push_borrowed(m, f, cp3)
+            return cp3
         # R52 cover1：list(类实例)（__iter__ 返回生成器）→ stage0
         # user_iter_to_list_v 的物化路径（pa_gen_next_opt 逐元素收进新列表）。
         ult: str = user_iter_list_ty(atl)
@@ -972,10 +987,11 @@ def written_names_add(tg: Node, out: list[str]) -> None:
     out.append(nm)
 
 
-def written_names(stmts: list[Node], out: list[str]) -> None:
-    # 本子集全部可能写槽的名字来源：Assign/AnnAssign/AugAssign 目标、for 目标，
-    # 以及 if/while/for 的各分支体。用途：判定哪些堆形参要走「入口 retain +
-    # 出口 release」（stage0 finalize_param_borrows 只删只读形参那对指令）。
+def written_names(stmts: list[Node], out: list[str], mode: int) -> None:
+    # 本子集可能写槽的名字来源：Assign/AnnAssign/AugAssign 目标、for 目标，
+    # 以及 if/while/for 的各分支体。mode：0=全部、1=只算重绑定写（排除
+    # AugAssign）、2=只算 AugAssign 写。R56 covmod：list 的 +=/*= 是原地
+    # 操作（stage0 不把它当堆形参重绑定），str/bytes 的增量赋值仍是重绑定。
     i: int = 0
     while i < len(stmts):
         st: Node = stmts[i]
@@ -983,59 +999,79 @@ def written_names(stmts: list[Node], out: list[str]) -> None:
         if k == "LABELED":
             h: str = st.head
             if h == "Assign":
-                j: int = 0
-                while j < len(st.groups):
-                    if st.groups[j].label == "target:":
-                        written_names_add(st.groups[j].kids[0], out)
-                    j += 1
-            elif h == "AnnAssign" or h[0:10] == "AugAssign(":
-                written_names_add(grp(st, "target:")[0], out)
+                if mode != 2:
+                    j: int = 0
+                    while j < len(st.groups):
+                        if st.groups[j].label == "target:":
+                            written_names_add(st.groups[j].kids[0], out)
+                        j += 1
+            elif h == "AnnAssign":
+                if mode != 2:
+                    written_names_add(grp(st, "target:")[0], out)
+            elif h[0:10] == "AugAssign(":
+                if mode != 1:
+                    written_names_add(grp(st, "target:")[0], out)
         elif k == "IF":
             j = 0
             while j < len(st.groups):
                 gl: str = st.groups[j].label
                 if gl == "body:" or gl == "orelse:":
-                    written_names(st.groups[j].kids, out)
+                    written_names(st.groups[j].kids, out, mode)
                 j += 1
         elif k == "WHILE":
-            written_names(grp(st, "body:"), out)
+            written_names(grp(st, "body:"), out, mode)
             og: list[Node] = maybe_grp(st, "orelse:")
             if len(og) > 0:
-                written_names(og, out)
+                written_names(og, out, mode)
         elif k == "FOR":
-            written_names_add(grp(st, "target:")[0], out)
-            written_names(grp(st, "body:"), out)
+            if mode != 2:
+                written_names_add(grp(st, "target:")[0], out)
+            written_names(grp(st, "body:"), out, mode)
             og2: list[Node] = maybe_grp(st, "orelse:")
             if len(og2) > 0:
-                written_names(og2, out)
+                written_names(og2, out, mode)
         elif k == "WITH":
             # R50：with ... as x 写 x（同 hoist 顺序：as 名 → body）。
-            j = 0
-            while j < len(st.labels):
-                written_names_add(with_name_node(st.labels[j]), out)
-                j += 1
+            if mode != 2:
+                j = 0
+                while j < len(st.labels):
+                    written_names_add(with_name_node(st.labels[j]), out)
+                    j += 1
             j = 0
             while j < len(st.groups):
-                written_names(st.groups[j].kids, out)
+                written_names(st.groups[j].kids, out, mode)
                 j += 1
         i += 1
+
+
+def name_in_list(xs: list[str], nm: str) -> int:
+    i: int = 0
+    while i < len(xs):
+        if xs[i] == nm:
+            return 1
+        i += 1
+    return 0
 
 
 def param_stored_list(pn: list[str], pt: list[str], body: list[Node]) -> list[int]:
     # 被函数体写过的堆形参（形参序号）→ f.param_stored。
     w: list[str] = []
-    written_names(body, w)
+    written_names(body, w, 0)
+    wn: list[str] = []
+    written_names(body, wn, 1)
+    wa: list[str] = []
+    written_names(body, wa, 2)
     out: list[int] = []
     i: int = 0
     while i < len(pn):
         if is_heap(pt[i]) == 1:
-            j: int = 0
-            while j < len(w):
-                if w[j] == pn[i]:
-                    out.append(i)
-                    j = len(w)
-                else:
-                    j += 1
+            stored: int = name_in_list(w, pn[i])
+            # list 形参只有「原地 +=/*=」时不算重绑定（stage0 不 retain）。
+            if (ty_is_list_ty(pt[i]) == 1 and name_in_list(wn, pn[i]) == 0 and
+                    name_in_list(wa, pn[i]) == 1):
+                stored = 0
+            if stored == 1:
+                out.append(i)
         i += 1
     return out
 
@@ -1103,3 +1139,56 @@ def collect_global_names(stmts: list[Node], out: list[str]) -> None:
                 j += 1
             collect_global_names(st.elsebody, out)
         i += 1
+
+
+def gen_range_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    # stage0 lower/builtin/builtin_seq.cpp range() 的 -O0 指令序：
+    #   start=const0 → 求值 arg0 → step=const1 → (2+ 参时 start/stop 轮换) →
+    #   3 参时再求值 step；最后 pa_range_new(start, stop, step)（push_temp）。
+    args: list[Node] = maybe_grp(n, "args:")
+    if len(args) < 1 or len(args) > 3:
+        unsup("range() 参数个数")
+    start: int = e_const_int(m, f, 0)
+    stop: int = gen_expr(m, f, env, args[0])
+    at0: str = expr_type(m, env, args[0])
+    stop = coerce(m, f, stop, at0, IR_INT)
+    step: int = e_const_int(m, f, 1)
+    if len(args) >= 2:
+        start = stop
+        stop = gen_expr(m, f, env, args[1])
+        at1: str = expr_type(m, env, args[1])
+        stop = coerce(m, f, stop, at1, IR_INT)
+    if len(args) == 3:
+        step = gen_expr(m, f, env, args[2])
+        at2: str = expr_type(m, env, args[2])
+        step = coerce(m, f, step, at2, IR_INT)
+    v: int = e_call_rt(m, f, "pa_range_new", "range[int]", [start, stop, step])
+    rc_temp_push_borrowed(m, f, v)
+    return v
+
+
+def dict_get_ty(m: IrMod, env: Env, n: Node, bty: str) -> str:
+    # stage0 method_containers.cpp dict.get：两参形态直接返回 dict 值类型
+    # （DictGetOr）；单参返回可选 int | None，可选值类型下游未建模 → fail-closed。
+    ad: list[Node] = maybe_grp(n, "args:")
+    if len(ad) != 2:
+        unsup("dict.get 单参（可选返回）未建模")
+    return dict_val_ty(bty)
+
+
+def gen_dict_get(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, bty: str) -> int:
+    # stage0 method_containers.cpp：recv 先求值，key/default 依次 coerce 到
+    # dict 的键/值类型，pa_dict_get_or(recv, key, default)。
+    args: list[Node] = maybe_grp(n, "args:")
+    if len(args) != 2:
+        unsup("dict.get 单参（可选返回）未建模")
+    kt: str = dict_key_ty(bty)
+    vt: str = dict_val_ty(bty)
+    base: int = gen_expr(m, f, env, fn0.kids[0])
+    kty: str = expr_type(m, env, args[0])
+    kv: int = gen_expr(m, f, env, args[0])
+    kv = coerce(m, f, kv, kty, kt)
+    dty: str = expr_type(m, env, args[1])
+    dv: int = gen_expr(m, f, env, args[1])
+    dv = coerce(m, f, dv, dty, vt)
+    return e_call_rt(m, f, "pa_dict_get_or", vt, [base, kv, dv])

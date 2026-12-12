@@ -542,6 +542,9 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             rt: str = expr_type(m, env, n.kids[1])
             if op == "+" and lt == IR_STR and rt == IR_STR:
                 return IR_STR
+            sq: str = binop_seq_ty(op, lt, rt)
+            if sq != "":
+                return sq
             if lt == "big" or rt == "big":
                 if op == "&" or op == "|" or op == "^" or op == "<<" or op == ">>":
                     if is_fp_ty_l(lt) == 1 or is_fp_ty_l(rt) == 1:
@@ -586,6 +589,8 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 if ty_is_list_ty(bt) == 1:
                     return bt
                 unsup("slice of " + bt)
+            if ty_is_range_ty(bt) == 1:
+                return IR_INT
             if bt == IR_STR:
                 # str 下标返回单字符 str（新的堆串）。
                 it0: str = expr_type(m, env, n.kids[1])
@@ -661,6 +666,8 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 if uname_field_idx(attr) < 0:
                     unsup("posix.uname_result has no attribute " + attr)
                 return IR_STR
+            if ty_is_range_ty(bt2) == 1:
+                return range_attr_ty(attr)
             ci2: int = cls_find(bt2)
             if ci2 < 0:
                 # R48：模块类实例属性（property getter 走 vcall；注解字段走布局）。
@@ -776,6 +783,8 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 unsup("bytes method ." + attr0)
             if bty0 == IR_STR and attr0 == "encode":
                 return "bytes"
+            if dict_key_ty(bty0) != "" and attr0 == "get":
+                return dict_get_ty(m, env, n, bty0)
             ci0: int = cls_find(bty0)
             if ci0 >= 0:
                 mi0: int = cls_lk_find(CLASSES[ci0], attr0)
@@ -813,6 +822,8 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             # R49：issubclass 常量折叠 → bool。
             if cnm == "issubclass":
                 return IR_BOOL
+            if cnm == "range":
+                return range_call_ty(m, env, n)
             if cnm == "print":
                 return IR_NONE
             if cnm == "len" or cnm == "len_bytes":
@@ -878,6 +889,8 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                     return "list[str]"
                 if ty_is_list_ty(lt0) == 1:
                     return lt0
+                if ty_is_range_ty(lt0) == 1:
+                    return "list[int]"
                 # R52 cover1：list(类实例) 且 __iter__ 返回生成器 → list[元素]。
                 uct0: str = user_iter_list_ty(lt0)
                 if uct0 != "":
@@ -1087,6 +1100,12 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 # stage0 对 StrSlice 只 push_temp（不登记 fresh）：写槽走 retain。
                 rc_temp_push_borrowed(m, f, v0)
                 return v0
+            if ty_is_range_ty(bt) == 1:
+                rbase: int = gen_expr(m, f, env, n.kids[0])
+                rity: str = expr_type(m, env, n.kids[1])
+                ridx: int = gen_expr(m, f, env, n.kids[1])
+                ridx = coerce(m, f, ridx, rity, IR_INT)
+                return e_call_rt(m, f, "pa_range_get", IR_INT, [rbase, ridx])
             if ty_is_cls(bt) == 1 or pymodcls_is_ty(bt) == 1:
                 # R52 cover1：类实例下标 → __getitem__ vcall（stage0
                 # expr_container.cpp 的 TyKind::Class 分支；实参 coerce 到形参）。
@@ -1177,6 +1196,14 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 uv2: int = e_call_rt(m, f, "pa_os_uname_field", IR_STR, [uidx])
                 rc_temp_push(m, f, uv2)
                 return uv2
+            if ty_is_range_ty(bt3) == 1:
+                rv3: int = gen_expr(m, f, env, n.kids[0])
+                rfn3: str = "pa_range_first"
+                if attr == "stop":
+                    rfn3 = "pa_range_stop"
+                elif attr == "step":
+                    rfn3 = "pa_range_step"
+                return e_call_rt(m, f, rfn3, IR_INT, [rv3])
             ci3: int = cls_find(bt3)
             if ci3 < 0:
                 # R48：模块类实例属性读（property→vcall；注解字段→field.get）。

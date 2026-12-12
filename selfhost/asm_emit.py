@@ -278,6 +278,25 @@ GENERIC_RTS.append("pa_any_cmp")
 # AnyIterList，普通 ABI：两实参/一实参进 %rdi/%rsi，返回值 %rax）。
 GENERIC_RTS.append("pa_gen_next_opt")
 GENERIC_RTS.append("pa_any_iter_list")
+# R56 covmod：序列重复/拼接、dict 合并、range 值域（stage0 RtFn 普通 ABI：
+# 整型/指针实参按序进 %rdi..，返回值 %rax；均为无内联的 -O0 直调）。
+GENERIC_RTS.append("pa_str_repeat")
+GENERIC_RTS.append("pa_bytes_repeat")
+GENERIC_RTS.append("pa_bytes_concat")
+GENERIC_RTS.append("pa_list_repeat")
+GENERIC_RTS.append("pa_list_extend")
+GENERIC_RTS.append("pa_dict_copy")
+GENERIC_RTS.append("pa_dict_update")
+GENERIC_RTS.append("pa_range_new")
+GENERIC_RTS.append("pa_range_len")
+GENERIC_RTS.append("pa_range_get")
+GENERIC_RTS.append("pa_range_first")
+GENERIC_RTS.append("pa_range_stop")
+GENERIC_RTS.append("pa_range_step")
+GENERIC_RTS.append("pa_range_to_list")
+GENERIC_RTS.append("pa_dict_get_or")
+GENERIC_RTS.append("pa_list_inplace_repeat")
+GENERIC_RTS.append("pa_list_copy_range")
 
 
 def module_has_unknown_vreg(m: Module) -> int:
@@ -749,13 +768,16 @@ def gen_call_rt(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     if is_print_rt(ins.rt) == 1 or rt_is_generic(ins.rt) == 1:
         callee: str = ins.rt
         # R37 G11：dict[str, 标量] 的取/写/存在性走 _str 快入口。
-        if (ins.rt == "pa_dict_get" or ins.rt == "pa_dict_set" or ins.rt == "pa_dict_contains") and len(ins.uses) > 0:
+        if (ins.rt == "pa_dict_get" or ins.rt == "pa_dict_set" or
+                ins.rt == "pa_dict_contains" or ins.rt == "pa_dict_get_or") and len(ins.uses) > 0:
             aty0: str = f.vtypes[ins.uses[0]] if ins.uses[0] < len(f.vtypes) else ""
             if strdict_fast_shape(aty0) == 1:
                 if ins.rt == "pa_dict_get":
                     callee = "pa_dict_get_str"
                 elif ins.rt == "pa_dict_set":
                     callee = "pa_dict_set_str"
+                elif ins.rt == "pa_dict_get_or":
+                    callee = "pa_dict_get_or_str"
                 else:
                     callee = "pa_dict_contains_str"
         i: int = 0

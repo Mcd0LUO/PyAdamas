@@ -440,21 +440,49 @@ def gen_augassign(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     tty: str = expr_type(m, env, tg)
     val: Node = grp(n, "value:")[0]
     vty: str = expr_type(m, env, val)
+    if ty_is_list_ty(tty) == 1:
+        # R56 covmod：list += / *= 是**原地**操作（stage0 stmt_assign.cpp：
+        # ListExtend / ListInplaceRepeat），不产生新值、不再赋值。
+        if tg.kind != "LEAF" or tg.head[0:5] != "Name(":
+            unsup("list augassign on non-name target")
+        if op == "+=":
+            if ty_is_list_ty(vty) == 0 and ty_is_tuple_ty(vty) == 0:
+                unsup("list augassign rhs " + vty)
+        elif op == "*=":
+            if vty != IR_INT and vty != IR_BOOL:
+                unsup("list augassign rhs " + vty)
+        else:
+            unsup("augassign on list: " + op)
+        cur0: int = gen_expr(m, f, env, tg)
+        rv0: int = gen_expr(m, f, env, val)
+        if op == "+=":
+            e_call_rt_void(m, f, "pa_list_extend", [cur0, rv0])
+        else:
+            rv0 = coerce(m, f, rv0, vty, IR_INT)
+            e_call_rt_void(m, f, "pa_list_inplace_repeat", [cur0, rv0])
+        return
     if tty == IR_STR:
-        # str += str：stage0 走 pa_str_concat 运行时调用（str_iadd 专用路径），
-        # 结果按「非 fresh」处理（rc_inc 后写回全局）。
-        if op != "+=":
+        # R56 covmod：str += str / str *= int（stage0 stmt_assign.cpp 显式分派）。
+        # 不可变，非原地；结果按「非 fresh」处理（rc_inc 后写回目标）。
+        if op != "+=" and op != "*=":
             unsup("augassign on str: " + op)
         if tg.kind != "LEAF":
             unsup("str augassign on non-name target")
-        if vty != IR_STR:
-            unsup("augassign str rhs " + vty)
         nm: str = head_args(tg.head)
+        if op == "+=":
+            if vty != IR_STR:
+                unsup("augassign str rhs " + vty)
+        elif vty != IR_INT and vty != IR_BOOL:
+            unsup("augassign str rhs " + vty)
         sl: int = fn_slot_find(f, nm)
         if sl >= 0:
             a1: int = gen_expr(m, f, env, tg)
             b1: int = gen_expr(m, f, env, val)
-            v1: int = e_call_rt(m, f, "pa_str_concat", IR_STR, [a1, b1])
+            if op == "*=":
+                b1 = coerce(m, f, b1, vty, IR_INT)
+                v1: int = e_call_rt(m, f, "pa_str_repeat", IR_STR, [a1, b1])
+            else:
+                v1 = e_call_rt(m, f, "pa_str_concat", IR_STR, [a1, b1])
             rc_inc(m, f, v1)
             old1: int = e_load_slot(m, f, sl, IR_STR)
             e_store_slot(m, f, sl, v1)
@@ -465,11 +493,56 @@ def gen_augassign(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             unsup("augassign to unknown global " + nm)
         a: int = gen_expr(m, f, env, tg)
         b: int = gen_expr(m, f, env, val)
-        v0: int = e_call_rt(m, f, "pa_str_concat", IR_STR, [a, b])
+        if op == "*=":
+            b = coerce(m, f, b, vty, IR_INT)
+            v0: int = e_call_rt(m, f, "pa_str_repeat", IR_STR, [a, b])
+        else:
+            v0 = e_call_rt(m, f, "pa_str_concat", IR_STR, [a, b])
         rc_inc(m, f, v0)
         old: int = e_load_global(m, f, gi, IR_STR)
         e_store_global_raw(m, f, gi, v0)
         rc_dec(m, f, old)
+        return
+    if tty == "bytes":
+        # R56 covmod：bytes += bytes / bytes *= int（stage0 同 str 口径）。
+        if op != "+=" and op != "*=":
+            unsup("augassign on bytes: " + op)
+        if tg.kind != "LEAF":
+            unsup("bytes augassign on non-name target")
+        nmb: str = head_args(tg.head)
+        if op == "+=":
+            if vty != "bytes":
+                unsup("augassign bytes rhs " + vty)
+        elif vty != IR_INT and vty != IR_BOOL:
+            unsup("augassign bytes rhs " + vty)
+        slb: int = fn_slot_find(f, nmb)
+        if slb >= 0:
+            ab: int = gen_expr(m, f, env, tg)
+            bb: int = gen_expr(m, f, env, val)
+            if op == "*=":
+                bb = coerce(m, f, bb, vty, IR_INT)
+                vb: int = e_call_rt(m, f, "pa_bytes_repeat", "bytes", [ab, bb])
+            else:
+                vb = e_call_rt(m, f, "pa_bytes_concat", "bytes", [ab, bb])
+            rc_inc(m, f, vb)
+            oldb: int = e_load_slot(m, f, slb, "bytes")
+            e_store_slot(m, f, slb, vb)
+            rc_dec(m, f, oldb)
+            return
+        gib: int = gfind(m, nmb)
+        if gib < 0:
+            unsup("augassign to unknown global " + nmb)
+        ag: int = gen_expr(m, f, env, tg)
+        bg: int = gen_expr(m, f, env, val)
+        if op == "*=":
+            bg = coerce(m, f, bg, vty, IR_INT)
+            vg: int = e_call_rt(m, f, "pa_bytes_repeat", "bytes", [ag, bg])
+        else:
+            vg = e_call_rt(m, f, "pa_bytes_concat", "bytes", [ag, bg])
+        rc_inc(m, f, vg)
+        oldg: int = e_load_global(m, f, gib, "bytes")
+        e_store_global_raw(m, f, gib, vg)
+        rc_dec(m, f, oldg)
         return
     if tty == IR_FLOAT:
         # stage0 lower_aug_assign：先按目标类型 coerce RHS，再走 binop 的
@@ -599,6 +672,10 @@ def gen_while(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     # R49 P0：while i < N: xs.append(v); i += 1 的批量填充惯用法（stage0
     # lower_append_fill_idiom 同口径）。匹配失败无副作用，退回通用 while 降级。
     if lower_append_fill_idiom(m, f, env, n) == 1:
+        return
+    # R56 covmod：while i<N: dst.append(src[i]); i+=1 → pa_list_copy_range
+    #（stage0 lower_copy_range_while_idiom；匹配失败退回通用 while）。
+    if lower_copy_range_while_idiom(m, f, env, n) == 1:
         return
     cond: int = fn_new_block(f, "while.cond")
     body: int = fn_new_block(f, "while.body")
