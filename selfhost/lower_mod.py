@@ -456,6 +456,14 @@ def is_int_const_leaf(n: Node) -> int:
         return 0
     return 1
 
+def is_neg_int_const_leaf(n: Node) -> int:
+    # R63 B02：-整型字面量（stage0 的 UnaryOp(USub) 形态）：期望定宽时 un.neg
+    # 取期望宽度发射（456 的 `d: i16 = -12345` 口径）。
+    if n.kind == "BIN" and n.head[0:8] == "UnaryOp(" and len(n.kids) == 1:
+        if head_args(n.head) == "-" and is_int_const_leaf(n.kids[0]) == 1:
+            return 1
+    return 0
+
 def is_big_typed_lit(n: Node) -> int:
     # stage0 accept_literal_into 目标 Big 的形态：普通整型字面量，或一元 +/- 的
     # 整型字面量（一元节点被定型为 big、操作数仍是 int）。
@@ -597,10 +605,11 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             elif typed_lit == 1:
                 v = gen_list_typed_literal(m, f, env, vals[0], want_lit)
                 vty0 = want_lit
-            elif ty == "u64" and is_int_const_leaf(vals[0]) == 1:
-                # stage0 typed literal：u64 标注下的整型常量直接以 u64 发射。
-                v = e_const_int_ty(m, f, int(const_inner(vals[0].head)), "u64")
-                vty0 = "u64"
+            elif is_fixed_wide_ty(ty) == 1 and is_int_const_leaf(vals[0]) == 1:
+                # stage0 typed literal：定宽标注下的整型常量直接以该宽度发射
+                # （accept_literal_into；u64 大字面量走 gen_expr 的 u64 后缀路径）。
+                v = e_const_int_ty(m, f, int(const_inner(vals[0].head)), ty)
+                vty0 = ty
             elif ty == "big" and is_big_typed_lit(vals[0]) == 1:
                 # R39 G10：big 标注下的整型字面量 → const.big（stage0 desugar
                 # fold_big_ann 的折叠形态；负字面量是 const.big + pa_big_neg）。
@@ -609,6 +618,10 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             else:
                 v = gen_expr(m, f, env, vals[0])
                 vty0 = expr_type(m, env, vals[0])
+                # R63 B02：期望定宽的「-整型字面量」由 UnaryOp 发射成定宽 un.neg，
+                # 这里把静态类型同步成目标宽度（否则会多发一条恒等 convert）。
+                if vty0 == IR_INT and is_fixed_wide_ty(ty) == 1 and is_neg_int_const_leaf(vals[0]) == 1:
+                    vty0 = ty
             m.expect = exp0
             gen_assign_to(m, f, env, grp(n, "target:")[0], v, vty0)
             return
@@ -640,6 +653,10 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                 is_attr_tg = 1
             if is_empty_list_lit(vals2[0]) == 1 and want0[0:5] == "list[":
                 v2 = gen_empty_list_want(m, f, want0)
+                vty2 = want0
+            elif is_fixed_wide_ty(want0) == 1 and is_int_const_leaf(vals2[0]) == 1:
+                # R63 B02：已有定宽目标的赋值 = typed literal（stage0 accept_literal_into）。
+                v2 = e_const_int_ty(m, f, int(const_inner(vals2[0].head)), want0)
                 vty2 = want0
             elif typed_container_want(m, f, env, vals2[0], ntgt, want0) == 1:
                 v2 = TW_V[len(TW_V) - 1]
@@ -698,9 +715,10 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                 if is_empty_list_lit(n.kids[0]) == 1 and f.ret[0:5] == "list[":
                     rv2 = gen_empty_list_want(m, f, f.ret)
                     rty2 = f.ret
-                elif f.ret == "u64" and is_int_const_leaf(n.kids[0]) == 1:
-                    rv2 = e_const_int_ty(m, f, int(const_inner(n.kids[0].head)), "u64")
-                    rty2 = "u64"
+                elif is_fixed_wide_ty(f.ret) == 1 and is_int_const_leaf(n.kids[0]) == 1:
+                    # R63 B02：定宽返回类型的整型字面量直接以该宽度发射。
+                    rv2 = e_const_int_ty(m, f, int(const_inner(n.kids[0].head)), f.ret)
+                    rty2 = f.ret
                 elif f.ret == "big" and is_big_typed_lit(n.kids[0]) == 1:
                     # R39 G10：返回类型 big 的字面量 → const.big（accept_literal_into）。
                     rv2 = gen_big_value(m, f, env, n.kids[0])
@@ -949,4 +967,3 @@ def compile_fn(m: IrMod, n: Node, fi: int, nested: int, caps: list[str], captys:
         r0.typ = IR_INT
         r0.line = n.line
         f.blocks[0].insts.insert(0, r0)
-

@@ -45,7 +45,8 @@ GROUPS = collections.OrderedDict([
              # R63 M4 fpslot：-O2 浮点命名槽提升到 xmm8-15 + 调用点 spill/reload
              # （stage0 backend/regalloc_scan.cpp hot_fp / regalloc.cpp fp 掩码复刻）。
              "asm_o2_fpslot.py",
-             "asm_emit_alu.py", "asm_emit.py", "asm_func.py", "asm.py"]),
+             # R63 B02：定宽整数（i8..u64）的 asm 发射（int_fixed.cpp 复刻；被 asm_emit_alu 调用）。
+             "asm_emit_alu.py", "asm_emit_fixed.py", "asm_emit.py", "asm_func.py", "asm.py"]),
     ("lower", ["lower_base.py", "lower_base_a.py", "lower_ir.py", "lower_decl.py", "lower_import.py", "lower_native.py",
               # R61 T-COV B04：native 成员余项专路径（operator.index/length_hint、os.makedirs、
               # native 表统一实参绑定）；依赖 lower_native 的 mod_* 表与 lower_ir 发射原语。
@@ -100,7 +101,7 @@ GROUPS = collections.OrderedDict([
               # for 文件对象迭代、pathlib 元素迭代/变长 tuple、f-string 的 Path/容器
               # 格式化转换。依赖 lower_for_cls/lower_stmt/lower_mod2/lower_async2 的
               # 原语（函数调用在模块加载后），放在 lower 组末尾。
-              "lower_io.py"]),
+              "lower_io.py", "lower_fixed.py"]),
     # R45 irframe：结构化 IR 框架（IR 文本 <-> Module/Func/Block/Inst 对象模型 +
     # pass 注册/遍历/CFG/use-def/字符串池）。opt_fold 迁移到该框架之上；默认路径
     # （不加 --opt）零调用。顺序 = lower -> ir -> opt -> pc。
