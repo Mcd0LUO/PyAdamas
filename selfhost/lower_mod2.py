@@ -344,9 +344,14 @@ def lower_module_ir(mod: Node, srcpath: str) -> str:
     pymod_scan_imports(body, srcpath)
     prescan_classes(body)
     precompute_funcs(m, body)
+    # R57 T-COV covinf：缺注解形参/返回的窄推断（调用点证据 + return 表达式）。
+    # 放在 globals 定型前：函数签名先定稿，模块全局的调用返回类型才可见。
+    infer_missing_annot(m, body)
     # R56 covunk：裸 list 注解的形参/返回洞按 stage0 fill_holes 口径填充
     # （无裸 list 注解的文件零成本直接返回）。
     fill_bare_list_holes(m, body)
+    # R57：推断收尾 fail-closed（仍缺注解/类型面不支持的函数在此拒绝）。
+    infer_validate(m)
     env: Env = setup_globals(m, body)
     f0: IrFn = IrFn(0, "__pa_main", IR_INT)
     m.funcs.append(f0)
