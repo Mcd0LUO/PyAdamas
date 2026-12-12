@@ -344,7 +344,9 @@ def emit_pa(pa, l5, out, reuse):
         say("  [pa] 复用 " + out)
         return dict(rc=0, ms=None, reused=True)
     say("  [pa] pa_bin canonical L5 -> " + out)
-    rc, _o, err, ms = run([pa, "canonical", l5, out], env=clean_env(), timeout=3600)
+    env = clean_env()
+    env["CANON_IR_TEXT"] = "1"  # R70：报告相位要读 <out>.ir（生产默认 A2 不落盘）
+    rc, _o, err, ms = run([pa, "canonical", l5, out], env=env, timeout=3600)
     if rc != 0 or not os.path.exists(out) or os.path.getsize(out) == 0:
         die("pa canonical emit failed rc=" + str(rc) + " " + first_line(err))
     return dict(rc=rc, ms=ms, reused=False)

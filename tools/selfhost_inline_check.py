@@ -33,6 +33,7 @@ import threading
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'tools'))
 import selfhost_manifest  # noqa: E402  （拼接顺序唯一来源）
+# R70：CANON_IR_TEXT=1 随 pre.SIMPLIFY_ENV 传给 pa（生产默认 A2 不落 .ir；本 harness 对拍 .ir）。
 import selfhost_ilv_presstudy as pre  # noqa: E402  （SIMPLIFY_ENV / oracle 构建同源）
 
 NL = chr(10)

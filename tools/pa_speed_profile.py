@@ -136,6 +136,9 @@ STATS_RE = re.compile(r"stats parse_us=(\d+) lower_us=(\d+) emit_us=(\d+) total_
 
 def clean_env(extra=None):
     env = pp.clean_env()
+    # R70：生产默认 A2（CANON_IR_TEXT=0）不落 .ir；本工具的插桩透明/相级（irwrite）/
+    # 批处理判据都要读 .ir，显式开契约模式（A/B 用 ir_handoff_probe 的变体 env）。
+    env["CANON_IR_TEXT"] = "1"
     if extra:
         env.update(extra)
     return env

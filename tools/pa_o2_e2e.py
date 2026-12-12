@@ -69,6 +69,8 @@ def clean_env():
         if k.startswith('PYADAMAS_'):
             del env[k]
     env['PYADAMAS_STDLIB'] = os.path.join(ROOT, 'stdlib')
+    # R70：生产默认 A2（CANON_IR_TEXT=0）不落 .ir；M2 的 IR 对拍显式开契约模式。
+    env['CANON_IR_TEXT'] = '1'
     return env
 
 

@@ -51,6 +51,8 @@ SIMPLIFY_ENV = {
     'PYADAMAS_RA_SLOTALIAS': '0', 'PYADAMAS_EXIT_DEC_ELIDE': '0',
     'PYADAMAS_STR_INT_INLINE': '1', 'PYADAMAS_I2S_RANGE': '0',
     'PYADAMAS_TYPE_TAGS': '0',
+    # R70：生产默认 A2（CANON_IR_TEXT=0）不落 .ir；本 harness 对拍 .ir，显式开契约模式。
+    'CANON_IR_TEXT': '1',
 }
 
 

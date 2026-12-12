@@ -51,6 +51,8 @@ SIMPLIFY_ENV = {
     'PYADAMAS_STR_INT_INLINE': '1', 'PYADAMAS_I2S_RANGE': '0',
     # R46 pymod：P2 tag ABI 未建模；模块源码 isinstance 会触发 stage0 自动开
     'PYADAMAS_TYPE_TAGS': '0',
+    # R70：生产默认 A2（CANON_IR_TEXT=0）不落 .ir；本 harness 对拍 .ir，显式开契约模式。
+    'CANON_IR_TEXT': '1',
 }
 
 # C++ LICM 差分 oracle 的临时源码改动（只改 2 个 TU；验证后随临时 worktree 一起丢弃，

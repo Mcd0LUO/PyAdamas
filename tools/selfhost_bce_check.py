@@ -51,6 +51,8 @@ SIMPLIFY_ENV = {
     # R46 pymod：P2 运行期类型标签（tag ABI）尚未在 canonical 发射器建模；与
     # tools/selfhost_asm_diff.sh 同口径固定关掉（否则 stdlib_pymod_* 的 ref 形态漂移）。
     'PYADAMAS_TYPE_TAGS': '0',
+    # R70：生产默认 A2（CANON_IR_TEXT=0）不落 .ir；本 harness 对拍 .ir，显式开契约模式。
+    'CANON_IR_TEXT': '1',
 }
 
 # C++ R22 while-BCE 差分 oracle 的临时源码改动（只改 2 个 TU；验证后随临时 worktree 一起丢弃，

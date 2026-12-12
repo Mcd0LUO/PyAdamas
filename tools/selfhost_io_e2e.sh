@@ -53,6 +53,8 @@ SELFHOST_IR_ENV="$SELFHOST_IR_ENV PYADAMAS_CALL_LEA=0 PYADAMAS_INT_TESTFUSE=0 PY
 SELFHOST_IR_ENV="$SELFHOST_IR_ENV PYADAMAS_LEN_CMP=0 PYADAMAS_IDX_FAST=0 PYADAMAS_RA_SLOTALIAS=0"
 SELFHOST_IR_ENV="$SELFHOST_IR_ENV PYADAMAS_EXIT_DEC_ELIDE=0"
 SELFHOST_IR_ENV="$SELFHOST_IR_ENV PYADAMAS_STR_INT_INLINE=1 PYADAMAS_I2S_RANGE=0"
+# R70：生产默认 A2（CANON_IR_TEXT=0）不落 .ir；canonical 对拍读 <out>.s.ir，显式开契约模式。
+export CANON_IR_TEXT=1
 # R43：拼接顺序的唯一来源 = tools/selfhost_manifest.py（显式文件列表，禁止 glob）。
 echo "[build] pa_compiler = selfhost_manifest --emit compiler (amalgamation)"
 python3 "$ROOT/tools/selfhost_manifest.py" --emit compiler > "$TMP/pa_compiler_src.py" || exit 2

@@ -42,6 +42,8 @@ SIMPLIFY_ENV = {
     "PYADAMAS_STG_FWD": "0", "PYADAMAS_LEN_CMP": "0", "PYADAMAS_IDX_FAST": "0",
     "PYADAMAS_RA_SLOTALIAS": "0", "PYADAMAS_EXIT_DEC_ELIDE": "0",
     "PYADAMAS_STR_INT_INLINE": "1", "PYADAMAS_I2S_RANGE": "0",
+    # R70：生产默认 A2（CANON_IR_TEXT=0）不落 .ir；本 harness 对拍 .ir，显式开契约模式。
+    "CANON_IR_TEXT": "1",
 }
 
 # 编译版 irframe 的 driver：拼在 manifest "ir" 组源码之后，由 stage0 编成独立二进制。

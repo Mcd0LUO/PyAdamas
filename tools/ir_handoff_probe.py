@@ -84,6 +84,9 @@ def md5_file(path):
 
 def clean_env(extra=None):
     env = pp.clean_env()
+    # R70：本探针的逐相/产物测量需要 .ir（A1 契约形态）；交接 A/B 用下面的
+    # handoff_env()（不带本默认，按变体显式设置）。
+    env["CANON_IR_TEXT"] = "1"
     if extra:
         env.update(extra)
     return env

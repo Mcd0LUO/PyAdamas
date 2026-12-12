@@ -164,6 +164,13 @@ def contract_env():
     return env
 
 
+def canon_ir_env(env=None):
+    """R70：生产默认 A2（CANON_IR_TEXT=0）不落 .ir；需要 <out>.ir 判据的 pa 调用显式开契约模式。"""
+    e = dict(env) if env is not None else clean_env()
+    e["CANON_IR_TEXT"] = "1"
+    return e
+
+
 def run(cmd, env=None, cwd=None, timeout=600):
     """返回 (rc, stdout_bytes, stderr_bytes, wall_ms)；超时 rc=124。"""
     cwd = cwd or ROOT
@@ -359,7 +366,7 @@ def canon_finish(ref, pa, tmpdir, do_det, pa_rc, pa_err, pa_ms):
     d = ref["dir"]
     out = os.path.join(d, "out.s")
     if pa_rc < 0:
-        env_pa = clean_env()
+        env_pa = canon_ir_env()
         prc, pout, perr, pms = run([pa, "canonical", src, out], env=env_pa)
     else:
         prc, perr, pms = pa_rc, pa_err, pa_ms
@@ -378,7 +385,7 @@ def canon_finish(ref, pa, tmpdir, do_det, pa_rc, pa_err, pa_ms):
             out2 = os.path.join(d, "out2.s")
             if pa_rc < 0:
                 # 逐文件口径：第二遍同输入再发射（batch 口径下由第二遍 batch 预先生成）
-                env_pa2 = clean_env()
+                env_pa2 = canon_ir_env()
                 run([pa, "canonical", src, out2], env=env_pa2)
             row["det_ok"] = os.path.exists(out2) and files_equal(out, out2)
     else:
@@ -413,7 +420,7 @@ def cmd_canonical(args):
     pa_mode = "single"
     pa_wall = 0
     if files and not args.no_batch:
-        env_batch = clean_env()
+        env_batch = canon_ir_env()
         if batch_probe(pa, tmpdir, env_batch, files[0]):
             pairs = []
             i = 0
