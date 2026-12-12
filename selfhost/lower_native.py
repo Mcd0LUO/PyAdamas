@@ -820,3 +820,381 @@ def mod_call(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str) -> int
         if is_heap(ret) == 1:
             rc_temp_push_borrowed(m, f, v)
     return v
+
+
+# ── R60 T-COV B04：collections 容器族（Counter/defaultdict/OrderedDict + deque 方法）──
+# stage0 对照：import_stdlib_coll.cpp 的三个构造器 + method_native.cpp 的 TyKind::Deque
+# 分支；表/生成器按 stage0 -O0 的 IR 形态逐字节发射，形态不匹配一律 fail-closed。
+
+# from-import 绑定表（Counter/defaultdict/OrderedDict → 成员名）。
+COLL_IMP_N: list[str] = []
+COLL_IMP_M: list[str] = []
+
+def coll_is_member(mod: str, member: str) -> int:
+    if mod != "collections":
+        return 0
+    if member == "Counter" or member == "defaultdict" or member == "OrderedDict":
+        return 1
+    return 0
+
+def coll_glob_ty(member: str) -> str:
+    # from-import 全局类型文本 = stage0 hoist_globals 的 func 文本（实测）。
+    if member == "Counter":
+        return "func(list[unknown]) -> dict[unknown, int]"
+    if member == "defaultdict":
+        return "func(*unknown) -> dict[unknown, unknown]"
+    return "func(unknown=?) -> dict[str, unknown]"
+
+def coll_imp_add(bind: str, member: str) -> None:
+    i: int = 0
+    while i < len(COLL_IMP_N):
+        if COLL_IMP_N[i] == bind:
+            COLL_IMP_M[i] = member
+            return
+        i += 1
+    COLL_IMP_N.append(bind)
+    COLL_IMP_M.append(member)
+
+def coll_imp_member(bind: str) -> str:
+    i: int = 0
+    while i < len(COLL_IMP_N):
+        if COLL_IMP_N[i] == bind:
+            return COLL_IMP_M[i]
+        i += 1
+    return ""
+
+# defaultdict 工厂表：名字|factory 常量码|值类型文本（stage0 import_stdlib_coll.cpp
+# 的常量码 + typecheck/call_modules.cpp 的值类型；0 = 非内置工厂）。
+COLL_FACT: list[str] = [
+    "int|1|int", "float|2|float", "bool|3|bool", "str|4|str",
+    "list|5|list[unknown]", "dict|6|dict[unknown, unknown]",
+    "set|7|set[unknown]", "tuple|8|tuple[unknown, ...]",
+]
+
+def coll_fact_row(nm: str) -> str:
+    i: int = 0
+    while i < len(COLL_FACT):
+        p: list[str] = mod_row_parts(COLL_FACT[i])
+        if p[0] == nm:
+            return COLL_FACT[i]
+        i += 1
+    return ""
+
+def coll_factory_code(nm: str) -> int:
+    row: str = coll_fact_row(nm)
+    if row == "":
+        return 0
+    return int(mod_row_parts(row)[1])
+
+def coll_factory_ty(nm: str) -> str:
+    row: str = coll_fact_row(nm)
+    if row == "":
+        return ""
+    return mod_row_parts(row)[2]
+
+def coll_name_arg(an: Node) -> str:
+    # 实参是未遮蔽的内置名（defaultdict(int) 的工厂判定）→ 名字；否则空串。
+    if an.kind != "LEAF" or an.head[0:5] != "Name(":
+        return ""
+    nm: str = head_args(an.head)
+    if coll_factory_code(nm) == 0:
+        return ""
+    return nm
+
+def coll_iter_elem_ty(ty: str) -> str:
+    # Counter/OrderedDict 可迭代实参的元素类型：list[T] → T；tuple 各元素 join。
+    if ty_is_list_ty(ty) == 1:
+        return list_inner_ty(ty)
+    if ty_is_tuple_ty(ty) == 1:
+        ets: list[str] = tuple_elem_tys(ty)
+        if len(ets) == 0:
+            return "unknown"
+        et: str = ets[0]
+        i: int = 1
+        while i < len(ets):
+            et = infer_join(et, ets[i])
+            i += 1
+        return et
+    return ""
+
+def coll_tuple2_tys(ty: str) -> list[str]:
+    # tuple[K, V] → [K, V]；非二元 tuple 返回空列表。
+    if ty_is_tuple_ty(ty) != 1:
+        return []
+    ets: list[str] = tuple_elem_tys(ty)
+    if len(ets) != 2:
+        return []
+    return ets
+
+def coll_expect_off(m: IrMod) -> str:
+    # collections 构造器的可迭代实参没有形参类型可回填：stage0 的空 list 字面量
+    # 在这里停在 list[unknown]（期望类型置空后的默认），不是 list[int]。
+    ex: str = m.expect
+    m.expect = "list[unknown]"
+    return ex
+
+def coll_ret_ty(m: IrMod, env: Env, n: Node, member: str) -> str:
+    # 构造表达式静态类型（stage0 typecheck/call_modules.cpp 的 collections_call）。
+    args: list[Node] = maybe_grp(n, "args:")
+    if member == "Counter":
+        et: str = "unknown"
+        if len(args) > 0:
+            ex0: str = coll_expect_off(m)
+            at: str = expr_type(m, env, args[0])
+            m.expect = ex0
+            if at == IR_STR:
+                et = IR_STR
+            else:
+                ie: str = coll_iter_elem_ty(at)
+                if ie != "":
+                    et = ie
+        return "dict[" + et + ", " + IR_INT + "]"
+    if member == "defaultdict":
+        kt: str = "unknown"
+        vt: str = "unknown"
+        if len(args) > 0:
+            fnm: str = coll_name_arg(args[0])
+            if fnm != "":
+                vt = coll_factory_ty(fnm)
+        if len(args) == 2:
+            it: str = expr_type(m, env, args[1])
+            if ty_is_dict_ty(it) == 1:
+                kt = dict_key_ty(it)
+                vt = dict_val_ty(it)
+        return "dict[" + kt + ", " + vt + "]"
+    # OrderedDict
+    if len(args) == 0:
+        return "dict[" + IR_STR + ", unknown]"
+    exo: str = coll_expect_off(m)
+    xt: str = expr_type(m, env, args[0])
+    m.expect = exo
+    if ty_is_dict_ty(xt) == 1:
+        return xt
+    ie2: str = coll_iter_elem_ty(xt)
+    if ie2 != "":
+        if ty_is_tuple_ty(ie2) == 1 or ty_is_list_ty(ie2) == 1:
+            p: list[str] = []
+            if ty_is_tuple_ty(ie2) == 1:
+                p = coll_tuple2_tys(ie2)
+            else:
+                p = [list_inner_ty(ie2)]
+            if len(p) == 2:
+                return "dict[" + p[0] + ", " + p[1] + "]"
+        if ie2 == IR_STR:
+            return "dict[" + IR_STR + ", " + IR_STR + "]"
+    return "dict[unknown, unknown]"
+def coll_dict_new(m: IrMod, f: IrFn, ty: str) -> int:
+    # stage0 lower_dict 的空表形态：pa_dict_new(hash_kind, key_own, val_own, hslot, eslot)。
+    kt: str = dict_key_ty(ty)
+    vt: str = dict_val_ty(ty)
+    if kt == "" or vt == "":
+        unsup("collections 容器类型 " + ty)
+    kk: int = e_const_int(m, f, key_kind_of(kt))
+    ko: int = e_const_int(m, f, own_kind_of(kt))
+    vo: int = e_const_int(m, f, own_kind_of(vt))
+    hs: int = e_const_int(m, f, -1)
+    es: int = e_const_int(m, f, -1)
+    d: int = e_call_rt(m, f, "pa_dict_new", ty, [kk, ko, vo, hs, es])
+    rc_temp_push_borrowed(m, f, d)
+    return d
+def coll_gen(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
+    if call_has_keywords(n) == 1:
+        unsup("collections." + member + "() 不收关键字实参")
+    args: list[Node] = maybe_grp(n, "args:")
+    ret: str = coll_ret_ty(m, env, n, member)
+    if member == "Counter":
+        if len(args) != 1:
+            unsup("collections.Counter() 实参数")
+        ex1: str = coll_expect_off(m)
+        at: str = expr_type(m, env, args[0])
+        av: int = gen_expr(m, f, env, args[0])
+        m.expect = ex1
+        et: str = "unknown"
+        if at == IR_STR:
+            # Counter('abc')：str 先转字符 list（stage0 StrToList + push_temp）。
+            av = e_call_rt(m, f, "pa_str_to_list", "list[str]", [av])
+            rc_temp_push_borrowed(m, f, av)
+            et = IR_STR
+        elif ty_is_list_ty(at) == 1:
+            # stage0 lower 的 kind 常量只对 List/Str 取元素类型；tuple 实参的
+            # 静态类型虽是 dict[join,int]，kind 仍按 unknown（3/2）发。
+            et = list_inner_ty(at)
+        kk2: int = e_const_int(m, f, key_kind_of(et))
+        ko2: int = e_const_int(m, f, own_kind_of(et))
+        v: int = e_call_rt(m, f, "pa_collections_counter", ret, [av, kk2, ko2])
+        rc_temp_push_borrowed(m, f, v)
+        return v
+    if member == "defaultdict":
+        if len(args) > 2:
+            unsup("collections.defaultdict() 实参过多")
+        code: int = 0
+        if len(args) > 0:
+            fnm: str = coll_name_arg(args[0])
+            if fnm == "":
+                unsup("collections.defaultdict() 工厂实参")
+            code = coll_factory_code(fnm)
+        d2: int = coll_dict_new(m, f, ret)
+        if code > 0:
+            cv: int = e_const_int(m, f, code)
+            e_call_rt_void(m, f, "pa_dict_set_default_factory", [d2, cv])
+        if len(args) == 2:
+            init: int = gen_expr(m, f, env, args[1])
+            e_call_rt_void(m, f, "pa_dict_update", [d2, init])
+        return d2
+    # OrderedDict
+    if len(args) > 1:
+        unsup("collections.OrderedDict() 实参过多")
+    if len(args) == 0:
+        return coll_dict_new(m, f, ret)
+    exo2: str = coll_expect_off(m)
+    at2: str = expr_type(m, env, args[0])
+    if ty_is_dict_ty(at2) == 1:
+        # stage0 委托 builtin dict(x)：dict 实参 → pa_dict_copy。
+        src: int = gen_expr(m, f, env, args[0])
+        m.expect = exo2
+        cp: int = e_call_rt(m, f, "pa_dict_copy", ret, [src])
+        rc_temp_push_borrowed(m, f, cp)
+        return cp
+    m.expect = exo2
+    if ty_is_list_ty(at2) != 1:
+        unsup("collections.OrderedDict() 实参类型 " + at2)
+    kt3: str = dict_key_ty(ret)
+    vt3: str = dict_val_ty(ret)
+    if kt3 == "" or vt3 == "":
+        unsup("collections.OrderedDict() 结果类型 " + ret)
+    exo3: str = coll_expect_off(m)
+    xs: int = gen_expr(m, f, env, args[0])
+    m.expect = exo3
+    kk3: int = e_const_int(m, f, key_kind_of(kt3))
+    ko3: int = e_const_int(m, f, own_kind_of(kt3))
+    vo3: int = e_const_int(m, f, own_kind_of(vt3))
+    hs3: int = e_const_int(m, f, -1)
+    es3: int = e_const_int(m, f, -1)
+    d3: int = e_call_rt(m, f, "pa_dict_from_pairs", ret, [xs, kk3, ko3, vo3, hs3, es3])
+    rc_temp_push_borrowed(m, f, d3)
+    return d3
+
+# ── deque 方法（stage0 method_native.cpp 的 TyKind::Deque 分支）──────────
+def dq_elem_ty(recv_ty: str) -> str:
+    # 未标注 deque 的元素类型是 unknown（annotated deque[T] 未建模）。
+    return "unknown"
+def dq_retain(m: IrMod, f: IrFn, v: int) -> None:
+    # stage0 retain_elem(v, ko)：静态堆类型 rc_inc；unknown 走 rc_inc_unknown。
+    # （不做 fresh_take——deque 写入点 stage0 直接 retain。）
+    vt: str = f.vtypes[v]
+    if is_heap(vt) == 1:
+        rc_inc(m, f, v)
+        return
+    if vt == "unknown":
+        rc_inc_unknown(m, f, v)
+def dq_arg_int(m: IrMod, f: IrFn, env: Env, an: Node) -> int:
+    v: int = gen_expr(m, f, env, an)
+    return coerce(m, f, v, expr_type(m, env, an), IR_INT)
+def dq_meth_ret(attr: str) -> str:
+    if attr == "pop" or attr == "popleft":
+        return "unknown"
+    if attr == "count" or attr == "index" or attr == "maxlen":
+        return IR_INT
+    if attr == "copy":
+        return "collections.deque"
+    if attr == "append" or attr == "appendleft" or attr == "extend":
+        return IR_NONE
+    if attr == "extendleft" or attr == "insert" or attr == "remove":
+        return IR_NONE
+    if attr == "rotate" or attr == "clear" or attr == "reverse":
+        return IR_NONE
+    return ""
+def dq_meth_gen(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) -> int:
+    if call_has_keywords(n) == 1:
+        unsup("deque." + attr + "() 关键字实参未建模")
+    args: list[Node] = maybe_grp(n, "args:")
+    et: str = dq_elem_ty("collections.deque")
+    ko: int = own_kind_of(et)
+    if attr == "append" or attr == "appendleft":
+        if len(args) != 1:
+            unsup("deque." + attr + " 实参数")
+        recv: int = gen_expr(m, f, env, fn0.kids[0])
+        v: int = gen_expr(m, f, env, args[0])
+        dq_retain(m, f, v)
+        sym: str = "pa_deque_append"
+        if attr == "appendleft":
+            sym = "pa_deque_appendleft"
+        e_call_rt_void(m, f, sym, [recv, v])
+        return e_const_none(m, f)
+    if attr == "pop" or attr == "popleft":
+        if len(args) != 0:
+            unsup("deque." + attr + " 实参数")
+        recv2: int = gen_expr(m, f, env, fn0.kids[0])
+        sym2: str = "pa_deque_pop"
+        if attr == "popleft":
+            sym2 = "pa_deque_popleft"
+        v2: int = e_call_rt(m, f, sym2, "unknown", [recv2])
+        rc_temp_push_unknown(m, f, v2)
+        return v2
+    if attr == "rotate":
+        if len(args) != 1:
+            unsup("deque.rotate 实参数")
+        recv3: int = gen_expr(m, f, env, fn0.kids[0])
+        dv: int = dq_arg_int(m, f, env, args[0])
+        e_call_rt_void(m, f, "pa_deque_rotate", [recv3, dv])
+        return e_const_none(m, f)
+    if attr == "clear" or attr == "reverse":
+        if len(args) != 0:
+            unsup("deque." + attr + " 实参数")
+        recv4: int = gen_expr(m, f, env, fn0.kids[0])
+        sym4: str = "pa_deque_clear"
+        if attr == "reverse":
+            sym4 = "pa_deque_reverse"
+        e_call_rt_void(m, f, sym4, [recv4])
+        return e_const_none(m, f)
+    if attr == "extend" or attr == "extendleft":
+        if len(args) != 1:
+            unsup("deque." + attr + " 实参数")
+        recv5: int = gen_expr(m, f, env, fn0.kids[0])
+        xs: int = gen_expr(m, f, env, args[0])
+        sym5: str = "pa_deque_extend"
+        if attr == "extendleft":
+            sym5 = "pa_deque_extendleft"
+        e_call_rt_void(m, f, sym5, [recv5, xs])
+        return e_const_none(m, f)
+    if attr == "insert":
+        if len(args) != 2:
+            unsup("deque.insert 实参数")
+        recv6: int = gen_expr(m, f, env, fn0.kids[0])
+        iv: int = dq_arg_int(m, f, env, args[0])
+        vv: int = gen_expr(m, f, env, args[1])
+        dq_retain(m, f, vv)
+        e_call_rt_void(m, f, "pa_deque_insert", [recv6, iv, vv])
+        return e_const_none(m, f)
+    if attr == "remove" or attr == "count" or attr == "index":
+        if len(args) != 1:
+            unsup("deque." + attr + " 实参数")
+        recv7: int = gen_expr(m, f, env, fn0.kids[0])
+        xv: int = gen_expr(m, f, env, args[0])
+        kv: int = e_const_int(m, f, key_kind_of("unknown"))  # 第 3 实参=key_kind(et)
+        sym7: str = "pa_deque_remove"
+        if attr == "count":
+            sym7 = "pa_deque_count"
+        if attr == "index":
+            sym7 = "pa_deque_index"
+        if attr == "remove":
+            # stage0：remove 的 call_runtime 带 dst（None），随后单独发 const.none。
+            e_call_rt(m, f, sym7, IR_NONE, [recv7, xv, kv])
+            return e_const_none(m, f)
+        v7: int = e_call_rt(m, f, sym7, IR_INT, [recv7, xv, kv])
+        return v7
+    if attr == "copy":
+        if len(args) != 0:
+            unsup("deque.copy 实参数")
+        recv8: int = gen_expr(m, f, env, fn0.kids[0])
+        v8: int = e_call_rt(m, f, "pa_deque_copy", "collections.deque", [recv8])
+        rc_temp_push_borrowed(m, f, v8)
+        return v8
+    unsup("原生模块类 collections.deque 没有方法 " + attr)
+    return -1
+def seq_len_gen(m: IrMod, f: IrFn, env: Env, an: Node, ty: str) -> int:
+    # len(range)/len(deque) 的 rt 直调（stage0 builtin_seq）。
+    v: int = gen_expr(m, f, env, an)
+    if ty == "collections.deque":
+        return e_call_rt(m, f, "pa_deque_len", IR_INT, [v])
+    return e_call_rt(m, f, "pa_range_len", IR_INT, [v])

@@ -162,7 +162,11 @@ POST_SPLIT_EDITS = {
                "rt 直调表 + 协程循环水位助手；从 lower_async 中段切出保 <=1200）",
                "R60 cov-exc2: 异常覆盖（isinstance 异常类目标 pa_is_exc、内建异常值构造、"
                "EXC_TYPE_NAMES 全表对齐 stage0 is_exception_name）",
-               "9b69979d28748ee0"),
+               "R60 T-COV B04 余项: collections 容器族（Counter/defaultdict/OrderedDict 构造 + "
+               "dict.most_common）+ deque 全方法/下标/迭代/list()/len/maxlen + 函数内 import 原生模块"
+               "别名与 from-import 绑定（lower_native 表 + lower_natcls 接线 + lower_mod/expr/expr2/"
+               "stmt/for_cls/infer/mod2/call 接入；dict unknown 洞 coerce）；canonical +5 用例",
+               "76135bd1fe614bee"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -223,7 +227,9 @@ POST_SPLIT_EDITS = {
              "put/get/qsize/empty/full/join/task_done/put_nowait/get_nowait）",
              "R60 cov-exc2: pa_is_exc rt 注册（异常类 isinstance 目标）+ unknown-index "
              "registry 白名单补 pa_is_exc（stage0 rtfn registry 口径）",
-             "6f0f9b1bb5cdd743"),
+             "R60 T-COV B04 余项: deque/collections/dict_from_pairs/dict_set_default_factory "
+             "rt 符号走普通 SysV 编组（NATIVE_RT_PREFIXES）",
+             "87a5ce45c9e7f78d"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

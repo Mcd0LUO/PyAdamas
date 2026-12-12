@@ -103,6 +103,8 @@ NAT_ATTR: list[str] = [
     "re|Pattern|groups|pa_re_pattern_groups|int|0|",
     "re|Match|lastindex|pa_re_lastindex|int|0|",
     "re|Match|lastgroup|pa_re_lastgroup|str|1|",
+    # R60 T-COV B04：deque.maxlen（stage0 method_native.cpp 的 DequeMaxlen）。
+    "collections|deque|maxlen|pa_deque_maxlen|int|0|",
 ]
 
 # 模块级函数行：mod|成员|rt 符号|形参类型(逗号；见上；支持 i0=可选 int 缺省 0)|返回类型|常量尾参
@@ -139,6 +141,10 @@ NAT_IMP_FN_F: list[str] = []
 
 
 def natcls_reset() -> None:
+    # R60 T-COV B04：collections from-import 绑定表同生命周期（每次 lower 重置）。
+    while len(COLL_IMP_N) > 0:
+        COLL_IMP_N.pop()
+        COLL_IMP_M.pop()
     while len(NAT_IMP_N) > 0:
         NAT_IMP_N.pop()
         NAT_IMP_M.pop()
@@ -324,6 +330,11 @@ def natcls_imp_fn_find(bind: str) -> int:
 def natcls_scan_from(mod: str, member: str, bind: str) -> int:
     # mod_scan_import_from 的扩展钩子：识别原生类构造器/原生模块函数并登记
     # 绑定名（全局类型文本 = stage0 hoist_globals 口径）。1 = 已识别。
+    # R60 T-COV B04：collections 三个构造型成员（Counter/defaultdict/OrderedDict）。
+    if coll_is_member(mod, member) == 1:
+        mod_glob_add(bind, coll_glob_ty(member))
+        coll_imp_add(bind, member)
+        return 1
     row: str = natcls_ctor_row(mod, member)
     if row != "":
         p: list[str] = natcls_row_parts(row)
@@ -664,6 +675,9 @@ def natcls_modfn_from_attr(fn0: Node) -> int:
         return 1
     if natcls_modfn_row(mod, nm) != "":
         return 2
+    # R60 T-COV B04：collections 构造型成员（返回 dict，不是原生类）。
+    if coll_is_member(mod, nm) == 1:
+        return 3
     return 0
 
 
@@ -674,6 +688,9 @@ def natcls_meth_gen(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, recv_ty: st
         unsup("原生模块类方法 " + attr + " 未建模")
         return -1
     cls: str = natcls_row_parts(NAT_CLS[ci])[1]
+    # R60 T-COV B04：deque 全部方法（stage0 method_native.cpp 的 Deque 分支）。
+    if base == "collections.deque":
+        return dq_meth_gen(m, f, env, n, fn0, attr)
     # 特殊形态先处理（kwargs / 变长 / 归一化 / 二分派），其余走数据表。
     if base == "datetime" and attr == "replace":
         return natcls_meth_dt_replace(m, f, env, n, fn0)
@@ -751,6 +768,9 @@ def natcls_meth_ret_ty(recv_ty: str, attr: str) -> str:
     if ci < 0:
         return ""
     cls: str = natcls_row_parts(NAT_CLS[ci])[1]
+    # R60 T-COV B04：deque 方法返回类型。
+    if base == "collections.deque":
+        return dq_meth_ret(attr)
     if base == "datetime" and attr == "replace":
         return "datetime"
     if cls == "Path":
@@ -1093,9 +1113,9 @@ def natcls_binop_ret(op: str, lt: str, rt: str) -> str:
     return ""
 
 
-def natcls_callee_ret(fn0: Node) -> str:
+def natcls_callee_ret(m: IrMod, env: Env, n: Node, fn0: Node) -> str:
     # callee 是 `mod.Cls(...)`（构造）或 `mod.fn(...)`（原生模块函数）时的静态结果
-    # 类型；都不是返回 ""。
+    # 类型；都不是返回 ""。R60：k==3 是 collections 构造型成员（结果类型看实参）。
     k: int = natcls_modfn_from_attr(fn0)
     if k == 1:
         return natcls_ir_ty(mod_node_module(fn0.kids[0]),
@@ -1103,11 +1123,17 @@ def natcls_callee_ret(fn0: Node) -> str:
     if k == 2:
         return natcls_modfn_ret_ty(mod_node_module(fn0.kids[0]),
                                    fn0.head[11:len(fn0.head) - 1])
+    if k == 3:
+        return coll_ret_ty(m, env, n, fn0.head[11:len(fn0.head) - 1])
     return ""
 
 
-def natcls_imp_call_ty(cnm: str) -> str:
+def natcls_imp_call_ty(m: IrMod, env: Env, n: Node, cnm: str) -> str:
     # from-import 绑定名调用：原生类构造 → 类类型；原生模块函数 → 返回类型。
+    # R60：collections 构造型成员的结果类型看实参。
+    cm: str = coll_imp_member(cnm)
+    if cm != "":
+        return coll_ret_ty(m, env, n, cm)
     ci: int = natcls_imp_cls_find(cnm)
     if ci >= 0:
         return natcls_ir_ty(NAT_IMP_M[ci], NAT_IMP_C[ci])
@@ -1127,11 +1153,16 @@ def natcls_callee_gen(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
     nm: str = fn0.head[11:len(fn0.head) - 1]
     if k == 1:
         return natcls_ctor_gen(m, f, env, n, mod, nm)
+    if k == 3:
+        return coll_gen(m, f, env, n, nm)
     return natcls_modfn_gen(m, f, env, n, mod, nm)
 
 
 def natcls_imp_gen(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str) -> int:
     # from-import 绑定名调用（原生类构造 / 原生模块函数）；-1 = 不归本段管。
+    cm: str = coll_imp_member(cnm)
+    if cm != "":
+        return coll_gen(m, f, env, n, cm)
     ci: int = natcls_imp_cls_find(cnm)
     if ci >= 0:
         return natcls_ctor_gen(m, f, env, n, NAT_IMP_M[ci], NAT_IMP_C[ci])

@@ -355,6 +355,8 @@ def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
                 elif ityf == "unknown":
                     # R52 cover1：unknown 可迭代源 → 循环变量 unknown（模块级同口径）。
                     ftyf = "unknown"
+                elif ityf == "collections.deque":
+                    ftyf = IR_INT  # R60 B04：deque 物化 list[int] 后迭代
                 else:
                     unsup("for iterable type " + ityf)
             if gif >= 0 and m.globals_t[gif] == "":

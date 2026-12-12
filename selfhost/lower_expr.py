@@ -625,6 +625,10 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 unsup("slice of " + bt)
             if ty_is_range_ty(bt) == 1:
                 return IR_INT
+            # R60 T-COV B04：deque 下标（stage0 expr_container.cpp 的 Deque 分支：
+            # 元素类型未知 → tc 类型仍是 unknown，print 等消费点走 unknown 面）。
+            if bt == "collections.deque":
+                return "unknown"
             if bt == IR_STR:
                 # str 下标返回单字符 str（新的堆串）。
                 it0: str = expr_type(m, env, n.kids[1])
@@ -802,7 +806,7 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             asyrt: str = asyncio_attr_ret(m, env, n)
             if asyrt != "":
                 return asyrt
-            nck2: str = natcls_callee_ret(fn0)
+            nck2: str = natcls_callee_ret(m, env, n, fn0)
             if nck2 != "":
                 return nck2
             # R45 网关：native 模块成员调用（math.sqrt/os.path.exists/...）。
@@ -900,7 +904,7 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                     unsup("import " + MOD_RES_M[0] + " member " +
                           MOD_RES_N[0] + " 不可调用")
                 return nrt
-            nimp: str = natcls_imp_call_ty(cnm)
+            nimp: str = natcls_imp_call_ty(m, env, n, cnm)
             if nimp != "":
                 return nimp
             # R49：from <纯 Python 模块> import 成员之后的名字调用。
@@ -1018,6 +1022,10 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                     return lt0
                 if ty_is_range_ty(lt0) == 1:
                     return "list[int]"
+                if lt0 == "collections.deque":
+                    # R60 B04：list(deque) 的 tc 类型是 list[unknown]（元素域未知；
+                    # IR 侧 pa_deque_to_list 的 vreg 文本是 list[int]，同 stage0 的双口径）。
+                    return "list[unknown]"
                 # R52 cover1：list(类实例) 且 __iter__ 返回生成器 → list[元素]。
                 uct0: str = user_iter_list_ty(lt0)
                 if uct0 != "":

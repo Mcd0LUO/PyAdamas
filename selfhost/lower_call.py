@@ -604,9 +604,9 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             rv4: int = gen_expr(m, f, env, args4[0])
             return e_vcall(m, f, iter_m_slot(lty, "__len__"), rty4, [rv4])
         # R52 cover1：list[unknown]（AnyIterList / 生成器物化）也有 len。
-        if ty_is_range_ty(lty) == 1:
-            lvr: int = gen_expr(m, f, env, args4[0])
-            return e_call_rt(m, f, "pa_range_len", IR_INT, [lvr])
+        # R60 T-COV B04：range/deque 的 len 走 rt 直调（pa_range_len/pa_deque_len）。
+        if ty_is_range_ty(lty) == 1 or lty == "collections.deque":
+            return seq_len_gen(m, f, env, args4[0], lty)
         # R59 T-COV cov-unk：unknown 上的 len 不许按 list 布局硬解引用
         # （stage0 builtin_seq.cpp 的 AnyLen 分支：运行期探堆标记 + kind 分派，
         # 非容器抛 TypeError）。
@@ -752,14 +752,9 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             rvl2: int = e_call_rt(m, f, "pa_list_copy", atl, [avl2])
             rc_temp_push_borrowed(m, f, rvl2)
             return rvl2
-        if ty_is_range_ty(atl) == 1:
-            # stage0 builtin_seq list(range)：先物化（SeqAsList）再 list() 拷贝。
-            avl3: int = gen_expr(m, f, env, argsl[0])
-            rvl3: int = e_call_rt(m, f, "pa_range_to_list", "list[int]", [avl3])
-            rc_temp_push_borrowed(m, f, rvl3)
-            cp3: int = e_call_rt(m, f, "pa_list_copy", "list[int]", [rvl3])
-            rc_temp_push_borrowed(m, f, cp3)
-            return cp3
+        if ty_is_range_ty(atl) == 1 or atl == "collections.deque":
+            # stage0 builtin_seq list(range)/list(deque)：物化（+range 再拷贝）。
+            return builtin_list_seq(m, f, env, argsl[0], atl)
         # R52 cover1：list(类实例)（__iter__ 返回生成器）→ stage0
         # user_iter_to_list_v 的物化路径（pa_gen_next_opt 逐元素收进新列表）。
         ult: str = user_iter_list_ty(atl)

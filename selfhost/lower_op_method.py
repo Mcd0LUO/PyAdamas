@@ -53,6 +53,10 @@ def method_ret_ty(m: IrMod, env: Env, attr: str, rty: str) -> str:
             return "list[" + dict_key_ty(rty) + "]"
         if attr == "values":
             return "list[" + dict_val_ty(rty) + "]"
+        # R60 T-COV B04：Counter 计数排序（stage0 method_containers.cpp：
+        # pyadamas 扩展，Counter 返回普通 dict，most_common 是 dict 方法）。
+        if attr == "most_common":
+            return "list[tuple[" + dict_key_ty(rty) + ", " + IR_INT + "]]"
     unsup("method call ." + attr)
     return IR_INT
 
@@ -320,6 +324,20 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
         vd: int = e_call_rt(m, f, symd, rtd, [recvd])
         rc_temp_push_borrowed(m, f, vd)
         return vd
+    # R60 T-COV B04：dict.most_common([n])（stage0 method_containers.cpp）：
+    # recv 先求值，再发缺省 n=-1 的 const（实参给定时是死指令，保持逐字节），
+    # 实参给定时覆盖 n；结果 list[tuple[K,int]] 进临时栈。
+    if ty_is_dict_ty(rty) == 1 and attr == "most_common":
+        m_arity(attr, args, 0, 1)
+        recvm: int = gen_expr(m, f, env, fn0.kids[0])
+        nmc: int = e_const_int(m, f, -1)
+        if len(args) == 1:
+            nmc = coerce(m, f, gen_expr(m, f, env, args[0]),
+                         expr_type(m, env, args[0]), IR_INT)
+        rtm: str = method_ret_ty(m, env, attr, rty)
+        vm: int = e_call_rt(m, f, "pa_collections_most_common", rtm, [recvm, nmc])
+        rc_temp_push_borrowed(m, f, vm)
+        return vm
     unsup("method call ." + attr)
     return 0
 
