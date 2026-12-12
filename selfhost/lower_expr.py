@@ -127,7 +127,6 @@ def dc_expand_module(body: list[Node]) -> None:
             dc_expand_class(st)
         i += 1
 
-
 def prescan_classes(body: list[Node]) -> None:
     dc_expand_module(body)
     # 第一遍：类名（字段/返回注解可能引用另一个类，先有全表）。
@@ -414,7 +413,6 @@ def prescan_classes(body: list[Node]) -> None:
 def const_inner(h: str) -> str:
     return h[9:len(h) - 1]
 
-
 def node_has_label(n: Node, lab: str) -> int:
     # parser.py 用 labels 给 float 字面量打标记（dump 不读 labels，ast 不变）。
     i: int = 0
@@ -424,12 +422,9 @@ def node_has_label(n: Node, lab: str) -> int:
         i += 1
     return 0
 
-
-
 def list_elem_ty(m: IrMod, env: Env, n: Node) -> str:
     # R59 T-COV cov-unk：实现在 lower_expr2.list_elem_ty2（保持顶层名字序契约）。
     return list_elem_ty2(m, env, n)
-
 
 def dict_val_ty(ty: str) -> str:
     # "dict[str, int]" -> "int"（value 类型）；非 dict 返回空串。
@@ -439,7 +434,6 @@ def dict_val_ty(ty: str) -> str:
     if cpos < 0:
         return ""
     return ty[cpos + 2:len(ty) - 1]
-
 
 def key_kind_of(t: str) -> int:
     # 哈希/比较类别：0 int/bool，1 str，2 float，3 其他（按机器字）。
@@ -451,7 +445,6 @@ def key_kind_of(t: str) -> int:
         return 2
     return 3
 
-
 def own_kind_of(t: str) -> int:
     if is_heap(t) == 1:
         return 1
@@ -461,7 +454,6 @@ def own_kind_of(t: str) -> int:
     if t == "unknown":
         return 2
     return 0
-
 
 def dict_literal_ty(m: IrMod, env: Env, n: Node) -> str:
     # dict 字面量的静态类型：空 dict 取期望类型（注解），非空按首元素推断。
@@ -487,13 +479,11 @@ def dict_literal_ty(m: IrMod, env: Env, n: Node) -> str:
         unsup("dict value type " + vt)
     return "dict[" + kt + ", " + vt + "]"
 
-
 def is_sys_mod(n: Node) -> int:
     # `import sys` 只是名字声明；`sys.xxx` 在 AST 里是 Attribute(.xxx) + Name(sys)。
     if n.kind == "LEAF" and n.head == "Name(sys)":
         return 1
     return 0
-
 
 def is_time_mod(n: Node) -> int:
     # `import time` 同 sys：只是名字声明；`time.xxx` 是 Attribute(.xxx) + Name(time)。
@@ -502,13 +492,11 @@ def is_time_mod(n: Node) -> int:
         return 1
     return 0
 
-
 def is_slice_node(n: Node) -> int:
     # parser.parse_subscript_slice 产出的切片节点：LABELED/Slice + lower:/upper:/step: 组。
     if n.kind == "LABELED" and n.head == "Slice":
         return 1
     return 0
-
 
 def slice_bound(m: IrMod, f: IrFn, env: Env, sl: Node, lab: str) -> int:
     # stage0 lower_subscript 的 bound()：缺省端点发 const.int INT64_MIN 哨兵，
@@ -518,8 +506,6 @@ def slice_bound(m: IrMod, f: IrFn, env: Env, sl: Node, lab: str) -> int:
         return e_const_int(m, f, INT64_MIN_V)
     v: int = gen_expr(m, f, env, ns[0])
     return coerce(m, f, v, expr_type(m, env, ns[0]), IR_INT)
-
-
 
 def expr_type(m: IrMod, env: Env, n: Node) -> str:
     k: str = n.kind
@@ -1132,7 +1118,6 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
     unsup("expression kind " + k)
     return ""
 
-
 # ── 表达式降级（返回 vreg）────────────────────────────────────────────
 def is_u64_const_leaf(n: Node) -> int:
     # stage0 typecheck 把「big 上下文里的 u64 大字面量」改写成 CK::Big
@@ -1143,7 +1128,6 @@ def is_u64_const_leaf(n: Node) -> int:
     if len(inner) > 3 and inner[len(inner) - 3:] == "u64":
         return 1
     return 0
-
 
 def gen_big_ann_value(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     # AnnAssign 的 big 标注走 stage0 语法层脱糖（desugar fold_big_ann）：
@@ -1166,7 +1150,6 @@ def gen_big_ann_value(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if op == '+':
             return e_const_big(m, f, big_norm_dec(lit))
     return gen_expr(m, f, env, n)
-
 
 def gen_big_value(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     # stage0 typed literal（accept_literal_into 目标 Big）的直接值：

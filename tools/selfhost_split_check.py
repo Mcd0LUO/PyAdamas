@@ -170,7 +170,7 @@ POST_SPLIT_EDITS = {
                "__eq__/__ne__/__lt__ 等 dunder、元素链描述符；str/bytes % 格式化、str.format 最小建模；"
                "自 lower_op.py 切出保持 <=1200 行）+ lower_expr 的 % 结果类型 + lower_op_method 的 "
                "str.format 分派/返回类型",
-               "8472c574b97b0eb5"),
+               "d4ca59964582e0cc"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -238,7 +238,7 @@ POST_SPLIT_EDITS = {
              "gen_call_rt 3 行特判），M2 pipe fail-closed 1->0",
              "R60 cov-eq: pa_set_eq/pa_range_eq/pa_str_eq_unknown/pa_percent_format rt 注册"
              "（追加在 asm_func.py 段尾，asm_emit.py 保持 1200 行硬限）",
-             "76aa21ec12496744"),
+             "f7011ae9ab231b34"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

@@ -13,7 +13,6 @@ def gen_index_set(st: EmitState, f: Func, ins: Inst) -> None:
     emit2(st, "movq", "$" + str(hk), ARG_REGS[3])
     emit1(st, "call", "pa_list_set")
 
-
 # R49 ILV：守卫已证的 unchecked 存储（C++ backend/index.cpp gen_index_store_unchecked
 # 的 imm==1 kind0 快路径；ILV 克隆专用）。调用方（opt_ilv 入口守卫）已证
 # 0 <= idx < len 且 elem_kind==0、写入值是非堆标量 ⇒ 无需边界/种类检查，也无旧值 RC。
@@ -38,7 +37,6 @@ def gen_index_set_unchecked(st: EmitState, f: Func, ins: Inst) -> None:
         move_to(st, "%rax", vop)
     emit1(st, "movq", "%rax, (%rdx,%rsi,8)")
 
-
 def gen_len(st: EmitState, f: Func, ins: Inst) -> None:
     # backend/ops.cpp IrOp::Len（静态已知容器）：movq a,%rax; movq (%rax),%rax
     emit2(st, "movq", src_mop(f, st, ins.uses[0]), "%rax")
@@ -57,23 +55,19 @@ def gen_obj_new(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     emit2(st, "movq", "%rcx", "(%rax)")
     move_to(st, dst_mop(f, st, ins.dst), "%rax")
 
-
 def gen_field_get(st: EmitState, f: Func, ins: Inst) -> None:
     emit2(st, "movq", src_mop(f, st, ins.uses[0]), "%rax")
     emit2(st, "movq", str(ins.ival) + "(%rax)", "%rax")
     move_to(st, dst_mop(f, st, ins.dst), "%rax")
-
 
 def gen_field_set(st: EmitState, f: Func, ins: Inst) -> None:
     emit2(st, "movq", src_mop(f, st, ins.uses[0]), "%rax")
     emit2(st, "movq", src_mop(f, st, ins.uses[1]), "%rcx")
     emit2(st, "movq", "%rcx", str(ins.ival) + "(%rax)")
 
-
 def gen_class_addr(st: EmitState, f: Func, ins: Inst) -> None:
     emit2(st, "leaq", ".Lvt" + str(ins.ival) + "(%rip)", "%rax")
     move_to(st, dst_mop(f, st, ins.dst), "%rax")
-
 
 def gen_vcall(st: EmitState, f: Func, ins: Inst) -> None:
     # backend/vcall_inline.cpp gen_vcall：self 只装一次 arg0，vtable 经 %r11。
@@ -126,7 +120,6 @@ def gen_vcall(st: EmitState, f: Func, ins: Inst) -> None:
         elif d != "%rax":
             emit2(st, "movq", "%rax", d)
 
-
 def gen_func_code(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     # R56 T-COV-2：backend/ops.cpp IrOp::FuncCode —— dst = &funcs[imm]。
     # 堆闭包的 +0 必须是 shim：间接调用统一约定从 %rax 取返回值，而函数本体
@@ -141,7 +134,6 @@ def gen_func_code(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     emit2(st, "leaq", sym + "(%rip)", "%rax")
     move_to(st, dst_mop(f, st, ins.dst), "%rax")
 
-
 def gen_import_module(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     # R46：stage0 backend/ops.cpp ImportModule：
     #   leaq <prefix>$ready(%rip), %rdi
@@ -154,7 +146,6 @@ def gen_import_module(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     emit2(st, "leaq", pre + "$ready(%rip)", "%rdi")
     emit2(st, "leaq", pre + "$init(%rip)", "%rsi")
     emit1(st, "call", "pa_import_module")
-
 
 def gen_call_indirect(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     # R46：stage0 backend/call_inst.cpp gen_call（统一调用约定）：
@@ -200,7 +191,6 @@ def gen_call_indirect(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
             move_fp(st, d, "%xmm0")
         else:
             move_to(st, d, "%rax")
-
 
 def gen_inst(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     if ins.op == "const.int" or ins.op == "const.none":
@@ -357,7 +347,6 @@ def gen_inst(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     else:
         fail("unsupported IR op: " + ins.text)
 
-
 def can_fuse_store(f: Func, ins: Inst, nx: Inst) -> int:
     if ins.dst < 0:
         return 0
@@ -384,7 +373,6 @@ def can_fuse_store(f: Func, ins: Inst, nx: Inst) -> int:
         return 0
     return 1
 
-
 def invalidate_slot(st: EmitState, f: Func, slot: int) -> None:
     # R60 T-SPEED：只扫本块产生过的别名（alias_set），不再全 vreg 扫。
     r: str = f.slot_reg[slot]
@@ -396,7 +384,6 @@ def invalidate_slot(st: EmitState, f: Func, slot: int) -> None:
         if st.alias_gen[v] == st.gen and st.alias[v] == r:
             st.alias_gen[v] = -1
         j += 1
-
 
 def slot_alias_ok(st: EmitState, f: Func, ins: Inst) -> int:
     # R60 T-SPEED：块内首用位置/槽 store 点的按需扫描（等价于原 first_use_block +
@@ -416,7 +403,6 @@ def slot_alias_ok(st: EmitState, f: Func, ins: Inst) -> int:
             return 0
         kk += 1
     return 1
-
 
 def emit_block(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> None:
     nv: int = f.nv
@@ -473,12 +459,10 @@ def emit_block(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> None:
         else:
             i += 1
 
-
 def def_line(m: Module, fidx: int) -> int:
     if fidx <= 0 or fidx - 1 >= len(m.deflines):
         fail("no source line for function " + str(fidx))
     return m.deflines[fidx - 1]
-
 
 def fn_name(m: Module, f: Func) -> str:
     # R59 m4-parity：lang_gaps 下 stage0 lower 给 IRFunction 填 debug_name（入口
@@ -517,8 +501,6 @@ def fn_name(m: Module, f: Func) -> str:
         if digs == 1:
             return nm[:pos]
     return nm
-
-
 
 def emit_func(st: EmitState, m: Module, f: Func) -> None:
     # 零开销异常（Z2-b2）：预扫本函数的 EH 标记、按块/指令发射顺序分配标签
@@ -710,7 +692,6 @@ def emit_func(st: EmitState, m: Module, f: Func) -> None:
             emit(st, "\t.quad 0x" + hexpad16(w))
         emit(st, "\t.popsection")
 
-
 def asm_escape(s: str) -> str:
     r: str = ""
     i: int = 0
@@ -728,7 +709,6 @@ def asm_escape(s: str) -> str:
             r += c
         i += 1
     return r
-
 
 def mul64(a: int, b: int) -> int:
     al: list[int] = [a & 0xFFFF, (a >> 16) & 0xFFFF, (a >> 32) & 0xFFFF, (a >> 48) & 0xFFFF]
@@ -750,10 +730,8 @@ def mul64(a: int, b: int) -> int:
         i += 1
     return r[0] | (r[1] << 16) | (r[2] << 32) | (r[3] << 48)
 
-
 def lshr(h: int, k: int) -> int:
     return (h >> k) & ((1 << (64 - k)) - 1)
-
 
 def str_hash(s: str) -> int:
     h: int = 1469598103934665603
@@ -772,7 +750,6 @@ def str_hash(s: str) -> int:
     if h == 0:
         h = 1
     return h
-
 
 def u_utf8(s: str) -> list[int]:
     out: list[int] = []
@@ -795,7 +772,6 @@ def u_utf8(s: str) -> list[int]:
             out.append(0x80 | (cp & 0x3F))
         i += 1
     return out
-
 
 def asm_escape_bytes(s: str) -> str:
     data: list[int] = u_utf8(s)
@@ -820,7 +796,6 @@ def asm_escape_bytes(s: str) -> str:
         i += 1
     return out
 
-
 def octal3(c: int) -> str:
     out: str = ""
     x: int = c
@@ -830,7 +805,6 @@ def octal3(c: int) -> str:
         x = x >> 3
         i += 1
     return out
-
 
 def hex64(v: int) -> str:
     digits: str = "0123456789abcdef"
@@ -847,7 +821,6 @@ def hex64(v: int) -> str:
         j += 1
     return "0x" + out[j:]
 
-
 def hexpad16(v: int) -> str:
     digits: str = "0123456789abcdef"
     x: int = v
@@ -859,10 +832,8 @@ def hexpad16(v: int) -> str:
         i += 1
     return out
 
-
 def q(s: str) -> str:
     return "\t.quad " + s
-
 
 # ── R34 classself：类元数据（vtable / named slots / named fields / 稳定类 id）──
 def u_mul64_asm(a: int, b: int) -> int:
@@ -886,7 +857,6 @@ def u_mul64_asm(a: int, b: int) -> int:
         i += 1
     return r[0] | (r[1] << 16) | (r[2] << 32) | (r[3] << 48)
 
-
 def fnv1a64_str(s: str) -> int:
     # src/ir/module_symbols.cpp 的 fnv1a64：offset basis 1469598103934665603。
     data: list[int] = u_utf8(s)
@@ -896,7 +866,6 @@ def fnv1a64_str(s: str) -> int:
         h = u_mul64_asm(h ^ data[i], 1099511628211)
         i += 1
     return h
-
 
 def ir_method_name(irname: str, cname: str) -> str:
     pre: str = cname + "_"
@@ -913,7 +882,6 @@ def ir_method_name(irname: str, cname: str) -> str:
             fail("bad method func suffix: " + irname)
         i += 1
     return rest[:r]
-
 
 def ir_method_name_opt(irname: str, cname: str) -> str:
     # R55 cover2：ir_method_name 的非致命版本——函数名不属于 cname 时返回 ""
@@ -933,7 +901,6 @@ def ir_method_name_opt(irname: str, cname: str) -> str:
         i += 1
     return rest[:r]
 
-
 def ir_name_owned_by_ancestor(irname: str, cid: int) -> int:
     # 继承 vtable 槽里的实现必须属于某个祖先类（单继承链）。
     if cid < 0 or cid >= len(CLASSES):
@@ -945,7 +912,6 @@ def ir_name_owned_by_ancestor(irname: str, cid: int) -> int:
         k = CLASSES[k].base_cid
     return 0
 
-
 def ty_norm_asm(t: str) -> str:
     # 去掉注解文本里的空白（dict[str, str] 与 dict[str,str] 同口径）。
     out: str = ""
@@ -956,7 +922,6 @@ def ty_norm_asm(t: str) -> str:
             out += c
         i += 1
     return out
-
 
 def field_heap_of(m: Module, t: str) -> int:
     # 字段类型 -> ir_is_heap 位（1 = 已知堆指针）。canonical 子集外的类型
@@ -981,7 +946,6 @@ def field_heap_of(m: Module, t: str) -> int:
     fail("class field type not modeled: " + t)
     return 0
 
-
 # ── R57 T-COV async：gen.* 指令发射（stage0 backend/ops.cpp Gen* 分支）────────
 def gen_gen_new(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     # backend/ops.cpp IrOp::GenNew：n_slots / resume / gcrel / frame_kind 四实参。
@@ -995,29 +959,24 @@ def gen_gen_new(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     emit1(st, "call", "pa_gen_new")
     move_to(st, dst_mop(f, st, ins.dst), "%rax")
 
-
 def gen_gen_set(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     # backend/ops.cpp IrOp::GenSetSlot：基址 %rax + 值暂存 %rcx -> 8*(10+slot)。
     emit2(st, "movq", src_mop(f, st, ins.uses[0]), "%rax")
     emit2(st, "movq", src_mop(f, st, ins.uses[1]), "%rcx")
     emit2(st, "movq", "%rcx", str(8 * (10 + ins.sidx)) + "(%rax)")
 
-
 def gen_gen_frame_field(st: EmitState, m: Module, f: Func, ins: Inst, off: int) -> None:
     emit2(st, "movq", str(off) + "(%r15)", "%rax")
     move_to(st, dst_mop(f, st, ins.dst), "%rax")
-
 
 def gen_gen_take_exc(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     emit2(st, "movq", "64(%r15)", "%rax")
     emit2(st, "movq", "$0", "64(%r15)")
     move_to(st, dst_mop(f, st, ins.dst), "%rax")
 
-
 def gen_gen_sent(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     emit2(st, "movq", "16(%r15)", "%rax")
     move_to(st, dst_mop(f, st, ins.dst), "%rax")
-
 
 def gen_gen_suspend(st: EmitState, m: Module, f: Func, ins: Inst, is_await: int) -> None:
     # backend/ops.cpp GenYield/GenAwait：值 -> 24(%r15)，state -> 0(%r15)，
@@ -1033,12 +992,10 @@ def gen_gen_suspend(st: EmitState, m: Module, f: Func, ins: Inst, is_await: int)
     emit2(st, "xorl", "%eax", "%eax")
     emit_epilogue(st, f)
 
-
 def gen_gen_rethrow(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     emit2(st, "movq", "%r15", ARG_REGS[0])
     emit1(st, "call", "pa_coro_rethrow")
     emit(st, "\tud2")
-
 
 def gen_gen_done(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     if len(ins.uses) > 0 and ins.uses[0] >= 0:
@@ -1076,7 +1033,6 @@ def apply_gen_meta(m: Module) -> None:
         m.gen_kinds.append(ks)
         i += 1
 
-
 # ── R57 T-COV async：resume 的 gen 帧分析（提取到段尾保持 asm_analysis <=1200）──
 def abel_gen_slots(f: Func) -> None:
     # resume：命名槽在堆帧里（%r15 基址），不参与命名槽提升；
@@ -1088,7 +1044,6 @@ def abel_gen_slots(f: Func) -> None:
     f.n_saved = 1
     f.saved_regs = ["%r15"]
 
-
 def abel_gen_frame_reset(f: Func) -> None:
     # resume 帧不压 PyAdamasFrame（槽所有权走 gcrel，不入帧记录）。
     f.owned = []
@@ -1098,7 +1053,6 @@ def abel_gen_frame_reset(f: Func) -> None:
     f.scan_mask = []
     f.rec_entries = 0
     f.rec_words = 0
-
 
 # ── R59 B07：asyncio 模块成员表 / Task·Future 方法集的 asm 侧（段尾，避开
 # canonical splice 的 asm.py 裁尾）──────────────────────────────────────
@@ -1123,7 +1077,6 @@ GENERIC_RTS += [
     "pa_queue_put_nowait", "pa_queue_get_nowait",
 ]
 
-
 def rt_use_count(ins: Inst) -> int:
     # stage0 gen_rt_args_n 的截断口径：rtfn.def 声明实参数 < IR 实参数时取声明值。
     n: int = len(ins.uses)
@@ -1132,7 +1085,6 @@ def rt_use_count(ins: Inst) -> int:
     if ins.rt == "pa_queue_new" and n > 1:
         n = 1
     return n
-
 
 def make_list_kind(f: Func, ins: Inst) -> int:
     # stage0 gen_make_list 的 MakeList.imm：IR dump 不打印，未定型 3（list[unknown]）
@@ -1151,7 +1103,6 @@ def make_list_kind(f: Func, ins: Inst) -> int:
             return 2
         i += 1
     return 1
-
 
 def gen_async_special_rt(st: EmitState, f: Func, ins: Inst) -> int:
     # 返回 1 = 已发射；0 = 不属于本分支。
@@ -1175,7 +1126,6 @@ def gen_async_special_rt(st: EmitState, f: Func, ins: Inst) -> int:
                 emit2(st, "movq", "%rax", dwf)
         return 1
     return 0
-
 
 def rt_raw_ret(rt: str) -> int:
     # backend/call_inst.cpp 的 raw_ret 集合：这些运行期入口**总是返回机器字**
