@@ -301,8 +301,11 @@ def o2_peel_tail(st: EmitState, f: Func, peel: list[object]) -> None:
 def o2_peel_body_entry(st: EmitState, f: Func, peel: list[object]) -> None:
     # 剥离 bb0 后，序言/守卫的落点必须是 body 块（否则补一条 jmp；stage0 同口径：
     # first_emitted != body_bi 或 body 是廉价循环头时补跳）。
+    # R66：peel 是 list[object]，canonical lowerer 对 unknown 下标 fail-closed；
+    # 先落成 int（元素就是 int 块号），否则 stage1 自编译会报 subscript index type unknown。
+    bodyi: int = peel[1]
     hdr_align: int = 0
-    if peel[1] >= 0 and peel[1] < len(f.loop_header):
-        hdr_align = f.loop_header[peel[1]]
-    if 1 != peel[1] or hdr_align == 1:
-        emit1(st, "jmp", block_label(f.idx, peel[1]))
+    if bodyi >= 0 and bodyi < len(f.loop_header):
+        hdr_align = f.loop_header[bodyi]
+    if 1 != bodyi or hdr_align == 1:
+        emit1(st, "jmp", block_label(f.idx, bodyi))

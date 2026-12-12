@@ -483,7 +483,7 @@ POST_SPLIT_EDITS = {
              "R66 M4 tan: 入口剥离 ENTRY_PEEL 移植（asm_o2a.o2_peel_plan/o2_peel_entry/o2_peel_body_entry/o2_peel_tail = stage0 backend/block.cpp 的序言前入口比较 + bb0 不发射 + 快速返回块 + 标签号/调试表/CFI 复刻；asm_func.emit_func 与 asm_o2_layout.lay_emit_func_blocks(skip0) 接线）；vreg 栈槽线性扫描补「跨块浮点 vreg 独占全函数区间」（src/backend/regalloc.cpp assign_vreg_slots 同口径）；asm_func 段尾 abel_gen_slots/abel_gen_frame_reset 挪入 asm.py 保持行限",
              "R66 M4 tan2: nonneg_slots 窗口复刻（for.cond/for.incr 形状识别 → 计数器槽 load.slot 打 nn，修 for_nested_if）；块内浮点临时池拷贝合并时的 dst_coalesced 门禁（backend/gen_block.cpp，修 fp_loop_sum 的 xmm1 中转）；无调用函数的跨块浮点 vreg 提升到 xmm8-15（regalloc_temp.cpp fp_promoted_vregs，修 fp_loop_sum 的 const 浮点跨块值）；行限：container_elem_kind/rec_off/emit_inc 从 asm_analysis 挪入 asm_o2a.py（顺序契约不变）",
              "R66 M4 tan3: str 常量比较快路径的基址复用（x 已在寄存器时直接作长度/data 基址、慢路再搬 %rdi；stage0 ops_cmp.cpp gen_cmp_strconst_branch，修 tuple_class_mixed）",
-             "6a03c60334b9c389"),
+             "8208c2184b4a5ea2"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环
