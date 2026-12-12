@@ -867,13 +867,41 @@ std::string AsmGen::gen(const IRModule& m) {
                             emit_.out += pa_format("\tmovzwq {}, {}\n", kCbReg16[gi], kCbReg64[gi]);
                         ++gi;
                     }
-                    int ci = 0;
-                    for (CKind k : m.cb_sigs[i].params) {
-                        if (k == CKind::Float)
-                            emit_.out += pa_format("\tmovq %xmm{}, {}\n", ci, kCbArgReg[ci]);
+                    // 按位置重排到统一约定。C 侧两套寄存器独立计数：第 p 个
+                    // 实参的整型源是第 gi(p) 个整型寄存器、浮点源是第 fi(p)
+                    // 个 xmm 寄存器（gi/fi 各自只数本类别的实参）。目标恒为
+                    // 第 p 个整型实参寄存器。
+                    //
+                    // **必须逆序搬移**：目标寄存器与整型源寄存器是同一组
+                    // （%rdi/%rsi/...）。正序时先写的目标会覆盖后面还要用的
+                    // 整型源，例如 (float, int)：写 %rdi←%xmm0 后，整数源
+                    // %rdi 已经没了，%rsi 只能拿到垃圾。逆序时未处理位置
+                    // q < p 的整型源下标 gi(q) <= q < p，而已写过的目标只有
+                    // 下标 >= p 的寄存器，不会碰到它。
+                    const std::vector<CKind>& ps = m.cb_sigs[i].params;
+                    const int np = static_cast<int>(ps.size());
+                    std::vector<int> isrc(static_cast<size_t>(np), -1);
+                    std::vector<int> fsrc(static_cast<size_t>(np), -1);
+                    gi = 0;
+                    int fi = 0;
+                    for (int p = 0; p < np; ++p) {
+                        if (ps[static_cast<size_t>(p)] == CKind::Float)
+                            fsrc[static_cast<size_t>(p)] = fi++;
                         else
-                            emit_.out += pa_format("\tmovq {}, {}\n", kCbReg64[ci], kCbArgReg[ci]);
-                        ++ci;
+                            isrc[static_cast<size_t>(p)] = gi++;
+                    }
+                    for (int p = np - 1; p >= 0; --p) {
+                        if (p >= static_cast<int>(sizeof(kCbArgReg) / sizeof(kCbArgReg[0])))
+                            continue;  // 超过 6 个实参的栈上部分，既有实现不支持
+                        const int s = (fsrc[static_cast<size_t>(p)] >= 0)
+                                          ? fsrc[static_cast<size_t>(p)]
+                                          : isrc[static_cast<size_t>(p)];
+                        if (fsrc[static_cast<size_t>(p)] >= 0)
+                            emit_.out += pa_format("\tmovq %xmm{}, {}\n", s,
+                                                   kCbArgReg[p]);
+                        else
+                            emit_.out += pa_format("\tmovq {}, {}\n", kCbReg64[s],
+                                                   kCbArgReg[p]);
                     }
                 }
                 emit_.out += "\txorl %eax, %eax\n";
