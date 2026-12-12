@@ -647,7 +647,9 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             if dict_key_ty(bt) != "":
                 return dict_val_ty(bt)
             it: str = expr_type(m, env, n.kids[1])
-            if it != IR_INT:
+            # R62 T-COV B18：bool 下标是 int 子类型（stage0 index.get 的 coerce
+            # bool→int 无指令），与 stage0 同口径放行。
+            if it != IR_INT and it != IR_BOOL:
                 unsup("subscript index type " + it)
             et: str = container_elem_ty_unk(bt)
             if et == "":
@@ -738,6 +740,11 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
         if h[0:8] == "UnaryOp(":
             op = head_args(h)
             ot: str = expr_type(m, env, n.kids[0])
+            if op == "+":
+                # stage0 typecheck：一元 + 的结果类型 = 操作数类型（bool→int）。
+                if ot == IR_BOOL:
+                    return IR_INT
+                return ot
             if op == "-":
                 if ot == "big":
                     return "big"
@@ -756,26 +763,42 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 return IR_INT
             unsup("unary op " + op)
         if h[0:7] == "BoolOp(":
+            # 值语义 BoolOp：结果类型 = 各操作数的 join（stage0 typecheck
+            # expr.cpp 的 BoolOp 分支）：
+            #   * 任一侧 big + 其它域 → unknown；float 与 int/bool 混 → unknown
+            #     （运行期按选中的值动态分派）；
+            #   * 其余逐对 join（int/bool→int、容器同壳逐元素 join、不同域→unknown）。
             t0: str = expr_type(m, env, n.kids[0])
-            # 值语义 BoolOp：结果类型是各操作数的 join。int/bool 混用 → int；
-            # 同类型 str/float 原样；其它混用（int|float 的 unknown 槽 + 浮点
-            # 装箱、str|int 等）不在本子集 —— fail-closed。
-            if t0 != IR_INT and t0 != IR_BOOL and t0 != IR_STR and t0 != IR_FLOAT:
-                unsup("boolop on " + t0)
             joined: str = t0
+            has_big: int = 0
+            has_other: int = 0
+            has_float: int = 0
+            has_int: int = 0
+            if t0 == "big":
+                has_big = 1
+            else:
+                has_other = 1
+            if t0 == IR_FLOAT:
+                has_float = 1
+            if t0 == IR_INT or t0 == IR_BOOL:
+                has_int = 1
             i: int = 1
             while i < len(n.kids):
                 ti: str = expr_type(m, env, n.kids[i])
-                if ti != IR_INT and ti != IR_BOOL and ti != IR_STR and ti != IR_FLOAT:
-                    unsup("boolop on " + ti)
-                if ti == t0:
-                    i += 1
-                    continue
-                if (ti == IR_INT or ti == IR_BOOL) and (t0 == IR_INT or t0 == IR_BOOL):
-                    joined = IR_INT
+                if ti == "big":
+                    has_big = 1
                 else:
-                    unsup("boolop operand types differ")
+                    has_other = 1
+                if ti == IR_FLOAT:
+                    has_float = 1
+                if ti == IR_INT or ti == IR_BOOL:
+                    has_int = 1
+                joined = boolop_join_ty(joined, ti)
                 i += 1
+            if has_big == 1 and has_other == 1:
+                return "unknown"
+            if has_float == 1 and has_int == 1:
+                return "unknown"
             return joined
         unsup("expr bin " + h)
     if k == "CMP":
@@ -1175,23 +1198,3 @@ def gen_big_ann_value(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if op == '+':
             return e_const_big(m, f, big_norm_dec(lit))
     return gen_expr(m, f, env, n)
-def gen_big_value(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # stage0 typed literal（accept_literal_into 目标 Big）的直接值：
-    #   * 普通整型字面量 → const.big #十进制（lower_constant 的 ct->Big 分支）；
-    #   * 一元 +/- 的整型字面量：accept_literal_into 只给一元节点定型，操作数
-    #     仍是 int → const.int 后按 pa_big_from_i64 加宽，取负走 pa_big_neg；
-    #   * 其余表达式 → 正常 gen_expr（调用方按需 coerce）。
-    if is_int_const_leaf(n) == 1:
-        return e_const_big(m, f, big_norm_dec(const_inner(n.head)))
-    if is_u64_const_leaf(n) == 1:
-        return e_const_big(m, f, big_norm_dec(const_inner(n.head)))
-    if n.kind == 'BIN' and n.head[0:8] == 'UnaryOp(':
-        op: str = head_args(n.head)
-        if (op == '-' or op == '+') and len(n.kids) == 1 and is_int_const_leaf(n.kids[0]) == 1:
-            v: int = e_const_int(m, f, int(const_inner(n.kids[0].head)))
-            bv: int = big_from_i64(m, f, v)
-            if op == '-':
-                r: int = e_call_rt(m, f, 'pa_big_neg', 'big', [bv])
-                rc_temp_push(m, f, r)
-                return r
-            return bv

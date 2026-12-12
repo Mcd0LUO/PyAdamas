@@ -4,6 +4,56 @@
 # 顺序契约：lower_ir.py → lower_decl.py → lower_import.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+def decode_bytes_inner(inner: str) -> str:
+    # bytes 字面量的 AST 内容：ASCII 原样；字节值 128..255 被 parser 编码成
+    # chr(57344+o)（quote_bytes）。IR string 表存原始字节，但 pa 的 str 是
+    # UTF-8 —— 高位字节无法无损表示，先 fail-closed（前端 bytes 字面量全 ASCII）。
+    out: str = ""
+    i: int = 0
+    while i < len(inner):
+        c: str = inner[i]
+        o: int = ord(c)
+        if o >= 128:
+            unsup("non-ascii bytes literal")
+        if c == chr(92) and i + 1 < len(inner):
+            nx: str = inner[i + 1]
+            if nx == chr(92):
+                out += chr(92)
+            elif nx == chr(34):
+                out += chr(34)
+            elif nx == "n":
+                out += chr(10)
+            elif nx == "t":
+                out += chr(9)
+            else:
+                unsup("unsupported escape in bytes literal")
+            i += 2
+        else:
+            out += c
+            i += 1
+    return out
+
+
+def ret_ty(n: Node) -> str:
+    rg: list[Node] = maybe_grp(n, "returns:")
+    if len(rg) == 0:
+        return IR_NONE
+    return ann_ty(rg[0])
+
+
+def arg_pos_params(n: Node) -> list[str]:
+    names: list[str] = []
+    i: int = 0
+    while i < len(n.args_info):
+        a: ArgRec = n.args_info[i]
+        if a.kind == "posonly" or a.kind == "arg":
+            names.append(a.name)
+        elif a.kind == "kwonly":
+            unsup("keyword-only parameter" + a.name)
+        else:
+            unsup("*args/**kwargs parameter" + a.name)
+        i += 1
+    return names
 def arg_pos_types(n: Node) -> list[str]:
     # R57 T-COV covinf：缺注解记 ""（推断期回填；旧路径收到 "" 时由调用方
     # fail-closed）。已注解形态照旧 ann_ty（未建模形态抛错）。

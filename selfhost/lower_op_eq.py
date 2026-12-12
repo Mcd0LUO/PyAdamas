@@ -5,6 +5,79 @@
 # 顺序契约：lower_expr.py → lower_op.py → lower_op_eq.py → lower_print.py → lower_op_method.py → lower_call.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+def fmt_fn_for(ty: str) -> str:
+    if ty == IR_INT:
+        return "pa_fmt_i64"
+    if ty == IR_BOOL:
+        return "pa_fmt_bool"
+    if ty == IR_STR:
+        return "pa_fmt_str"
+    if ty == IR_FLOAT:
+        return "pa_fmt_f64"
+    if ty == "u64":
+        # R62 T-COV B18：定宽 u64 的 f-string 格式化（stage0 FmtU64，无符号）。
+        return "pa_fmt_u64"
+    unsup("f-string format of " + ty)
+    return ""
+
+
+def gen_joined(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    # stage0 lower/expr_convert.cpp lower_joined（f-string）：先发空串 seed →
+    # 逐段 piece（常量 const.str；FormattedValue 走 pa_fmt_*）→ 段间
+    # pa_str_concat。行号口径：内嵌表达式在 f-string 子解析器里从 1 起，
+    # stage0 的 cur_line 被改写后**不恢复**（后续指令沿用，直到下个语句/目标
+    # 复位）。
+    return gen_joined_parts(m, f, env, n)
+
+
+def gen_joined_parts(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    acc: int = e_const_str(m, f, intern_str(m, ""))
+    first: int = 1
+    i: int = 0
+    while i < len(n.kids):
+        part: Node = n.kids[i]
+        piece: int = -1
+        if part.kind == "LEAF" and part.head[0:9] == "Constant(":
+            inner: str = const_inner(part.head)
+            if len(inner) == 0 or (inner[0] != chr(34) and inner[0] != chr(39)):
+                unsup("non-string literal in f-string")
+            txt: str = decode_str_inner(inner[1:len(inner) - 1])
+            if len(txt) > 0:
+                piece = e_const_str(m, f, intern_str(m, txt))
+        elif part.kind == "FMT":
+            ch: str = head_args(part.head)
+            eq: int = ch.find("=")
+            if eq < 0:
+                unsup("f-string conversion shape")
+            conv: int = int(ch[eq + 1:])
+            if conv != -1:
+                unsup("f-string conversion")
+            val: Node = grp(part, "value:")[0]
+            vty: str = expr_type(m, env, val)
+            fn: str = fmt_fn_for(vty)
+            prev: int = m.expr_line
+            m.expr_line = 1
+            m.cur_line = 1
+            rawv: int = gen_expr(m, f, env, val)
+            # stage0：spec 先默认 const.str("")，有格式说明时再按 JoinedStr
+            # 递归 lower（空串 seed 也要发；常量序号/指令序逐字节复刻）。
+            spec: int = e_const_str(m, f, intern_str(m, ""))
+            fsv: list[Node] = maybe_grp(part, "format_spec:")
+            if len(fsv) > 0:
+                spec = gen_joined_parts(m, f, env, fsv[0])
+            piece = e_call_rt(m, f, fn, IR_STR, [rawv, spec])
+            rc_temp_push(m, f, piece)
+            m.expr_line = prev
+        else:
+            unsup("f-string part")
+        if first == 1:
+            acc = piece
+            first = 0
+        else:
+            acc = e_call_rt(m, f, "pa_str_concat", IR_STR, [acc, piece])
+            rc_temp_push_borrowed(m, f, acc)
+        i += 1
+    return acc
 def ty_is_set_ty(t: str) -> int:
     if t == "set":
         return 1

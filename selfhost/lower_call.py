@@ -837,7 +837,10 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             rvu: int = e_call_rt(m, f, "pa_str_any", IR_STR, [avu])
             rc_temp_push_borrowed(m, f, rvu)
             return rvu
-        if at11 != IR_STR and at11 != IR_FLOAT and at11 != IR_INT and at11 != IR_BOOL:
+        # R62 T-COV B18：定宽 u64 的 str()（stage0 convert_to U64→Str：IR 是
+        # convert 到 str，asm 侧 gen_convert 走 pa_str_from_u64）。
+        if (at11 != IR_STR and at11 != IR_FLOAT and at11 != IR_INT and
+                at11 != IR_BOOL and at11 != "u64"):
             unsup("str() on " + at11)
         av11: int = gen_expr(m, f, env, args11[0])
         if at11 == IR_STR:

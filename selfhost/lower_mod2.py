@@ -220,6 +220,17 @@ def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
                                 m.globals_t[gi2] = jt2
                                 env.set(nm2, jt2)
                     j += 1
+            elif h[0:10] == "AugAssign(":
+                # R62 T-COV B18：模块级 AugAssign 的全局槽加宽（stage0 typecheck
+                # 在全量 lowering 前把 x += 0.5 的 x 槽加宽成 float）。RHS 类型求值
+                # 失败时跳过（此处求值比正文 lowering 更早，可能还没有局部类型）。
+                try:
+                    tgm: Node = grp(st, "target:")[0]
+                    vnm: Node = grp(st, "value:")[0]
+                    aug_widen_global(m, env, tgm, expr_type(m, env, vnm),
+                                     h[10:len(h) - 1])
+                except ValueError:
+                    pass
         elif k == "IF":
             j = 0
             while j < len(st.groups):
@@ -1030,6 +1041,9 @@ def lower_module_ir(mod: Node, srcpath: str) -> str:
     # R57：推断收尾 fail-closed（仍缺注解/类型面不支持的函数在此拒绝）。
     infer_validate(m)
     env: Env = setup_globals(m, body)
+    # R62 T-COV B18：全局/类字段的 AugAssign 槽加宽先于任何 lowering（stage0 的
+    # typecheck 在全量 lower 之前把槽定稿）。
+    aug_prescan_module(m, body)
     f0: IrFn = IrFn(0, "__pa_main", IR_INT)
     m.funcs.append(f0)
     fn_new_block(f0, "entry")

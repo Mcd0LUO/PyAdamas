@@ -234,7 +234,15 @@ POST_SPLIT_EDITS = {
                "（空字面量来源）才可按证据细化（narrow_none_placeholder）",
                "R61 T-COV B15 fix2: 写入种类按 coerce 后 vreg 类型（int→float 例外）；"
                "dict 洞按解包源排除 + 裸 list 注解空字面量全局也计入洞",
-               "f81308c7faf63a38"),
+               "R62 T-COV B18: coerce 全量对齐 stage0 Lowerer::coerce（数值域 Convert/"
+               "unknown↔float 装箱解盒/Optional 剥壳/Path→str/非数值直通）+ lower_base "
+               "尾段挪入 lower_base_a（行限）；BoolOp 全 join/装箱实现（boolop_join_ty + "
+               "gen_boolop 双槽/big 分支/unknown 真值）+ lower_expr 尾段挪入 lower_expr_a；"
+               "AugAssign 槽加宽（int += float → 目标槽/容器元素/类字段/全局加宽 + 全局/"
+               "字段预扫 + typed literal 容器构造）+ 行限重切片（lower_stmt→lower_stmt_a、"
+               "lower_ir→lower_decl、lower_op→lower_op_eq、lower_mod→lower_mod_a；"
+               "typed_container_want/own_ret_ty 落 lower_infer2）",
+               "3773a71503c0d459"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -333,7 +341,10 @@ POST_SPLIT_EDITS = {
              "R61 T-COV B15: pa_list_prep / pa_bytes_at / pa_bytes_slice / pa_any_setindex rt 注册",
              "R61 T-COV B15 fix: index.set 的 pa_list_set 第 4 实参改用"
              "**新值**静态写入种类（idx_store_val_kind；此前误用容器元素种类）",
-             "ab99e077fd0692c9"),
+             "R62 T-COV B18: pa_any_to_f64/pa_any_to_i64 进 GENERIC_RTS（unknown 域"
+             "数值解盒普通 ABI：%rdi 实参、%xmm0/%rax 返回）+ 帧记录 unknown 借用槽"
+             "判据（release 序列认 pa_rc_dec_unknown；无入口释放的 unknown 槽进 scan" "清单 orq $2）",
+             "3fdd9cb2252a2e54"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

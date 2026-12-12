@@ -371,6 +371,13 @@ def e_call_rt(m: IrMod, f: IrFn, name: str, ty: str, args: list[int]) -> int:
     return fn_def(m, f, ty, "call.rt " + name + "(" + rt_args(args) + ")")
 
 
+def fn_vty(f: IrFn, v: int) -> str:
+    # vreg 的静态类型（stage0 vreg_ty(v) 口径）：coerce 后可能已换域（unknown→float）。
+    if v >= 0 and v < len(f.vtypes):
+        return f.vtypes[v]
+    return ""
+
+
 def e_call_direct(m: IrMod, f: IrFn, fidx: int, ty: str, args: list[int]) -> int:
     return fn_def(m, f, ty, "call.direct f" + str(fidx) + "(" + rt_args(args) + ")")
 
@@ -1148,53 +1155,3 @@ def decode_str_inner(inner: str) -> str:
     return out
 
 
-def decode_bytes_inner(inner: str) -> str:
-    # bytes 字面量的 AST 内容：ASCII 原样；字节值 128..255 被 parser 编码成
-    # chr(57344+o)（quote_bytes）。IR string 表存原始字节，但 pa 的 str 是
-    # UTF-8 —— 高位字节无法无损表示，先 fail-closed（前端 bytes 字面量全 ASCII）。
-    out: str = ""
-    i: int = 0
-    while i < len(inner):
-        c: str = inner[i]
-        o: int = ord(c)
-        if o >= 128:
-            unsup("non-ascii bytes literal")
-        if c == chr(92) and i + 1 < len(inner):
-            nx: str = inner[i + 1]
-            if nx == chr(92):
-                out += chr(92)
-            elif nx == chr(34):
-                out += chr(34)
-            elif nx == "n":
-                out += chr(10)
-            elif nx == "t":
-                out += chr(9)
-            else:
-                unsup("unsupported escape in bytes literal")
-            i += 2
-        else:
-            out += c
-            i += 1
-    return out
-
-
-def ret_ty(n: Node) -> str:
-    rg: list[Node] = maybe_grp(n, "returns:")
-    if len(rg) == 0:
-        return IR_NONE
-    return ann_ty(rg[0])
-
-
-def arg_pos_params(n: Node) -> list[str]:
-    names: list[str] = []
-    i: int = 0
-    while i < len(n.args_info):
-        a: ArgRec = n.args_info[i]
-        if a.kind == "posonly" or a.kind == "arg":
-            names.append(a.name)
-        elif a.kind == "kwonly":
-            unsup("keyword-only parameter" + a.name)
-        else:
-            unsup("*args/**kwargs parameter" + a.name)
-        i += 1
-    return names

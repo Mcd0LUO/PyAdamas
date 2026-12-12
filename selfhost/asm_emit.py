@@ -323,9 +323,9 @@ GENERIC_RTS += ["pa_any_arith", "pa_any_cmp"]
 # R61 T-COV B04：operator.setitem/delitem 的 unknown 兜底（普通 ABI：3/2 个
 # 机器字实参；stage0 gen_rt_i3 按 args.size() 截断）。
 GENERIC_RTS += ["pa_any_setindex", "pa_any_delindex"]
-# R52 cover1：生成器流式迭代与 unknown 可迭代物化（stage0 RtFn::GenNextOpt /
-# AnyIterList，普通 ABI：两实参/一实参进 %rdi/%rsi，返回值 %rax）。
-GENERIC_RTS += ["pa_gen_next_opt", "pa_any_iter_list"]
+# R52 cover1：生成器流式迭代与 unknown 可迭代物化（GenNextOpt/AnyIterList，%rdi/%rsi）。
+# R62 T-COV B18：unknown 域数值解盒（AnyToF64/AnyToI64，gen_rt_i1：%rdi → %xmm0/%rax）。
+GENERIC_RTS += ["pa_gen_next_opt", "pa_any_iter_list", "pa_any_to_f64", "pa_any_to_i64"]
 # R56 covmod：序列重复/拼接、dict 合并、range 值域（stage0 RtFn 普通 ABI：
 # 整型/指针实参按序进 %rdi..，返回值 %rax；均为无内联的 -O0 直调）。
 GENERIC_RTS += ["pa_str_repeat", "pa_bytes_repeat"]

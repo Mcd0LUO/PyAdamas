@@ -615,3 +615,35 @@ def infer_local_holes(m: IrMod, body: list[Node], gty: Env) -> None:
                          cl.method_rets[mj], "method")
             mj += 1
         ci += 1
+
+# R62 T-COV B18：Assign 的容器 typed literal 决策（stage0 stmt.cpp：want =
+# storage_ty(target)，与字面量同容器种类 → lower_list_like / lower_dict(want)）。
+# 由 lower_mod 的 Assign 分支调用（本段在 lower_mod 之前，运行时解析后段符号）。
+TW_V: list[int] = []
+TW_T: list[str] = []
+
+def typed_container_want(m: IrMod, f: IrFn, env: Env, v0: Node, ntgt: int,
+                         want0: str) -> int:
+    if ntgt != 1:
+        return 0
+    if v0.kind == "LABELED" and v0.head == "Dict" and want0[0:5] == "dict[":
+        if dict_val_ty(want0) != dict_val_ty(dict_literal_ty(m, env, v0)):
+            TW_V.append(gen_dict_literal(m, f, env, v0, want0))
+            TW_T.append(want0)
+            return 1
+        return 0
+    if (v0.kind == "SEQ" and v0.head == "List" and len(v0.kids) > 0 and
+            want0[0:5] == "list[" and
+            want0[5:len(want0) - 1] != list_elem_ty(m, env, v0)):
+        TW_V.append(gen_list_typed_literal(m, f, env, v0, want0))
+        TW_T.append(want0)
+        return 1
+    return 0
+
+def own_ret_ty(f: IrFn, v: int, ast_ty: str) -> str:
+    # own_return_value 的判据类型 = coerce 后 vreg 的静态类型（stage0 vreg_ty）。
+    t: str = fn_vty(f, v)
+    if t == "":
+        t = ast_ty
+    return t
+
