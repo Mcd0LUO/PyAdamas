@@ -217,10 +217,32 @@ def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
             # body -> 各 except -> else -> finally）。
             infer_module_globals(m, grp(st, "body:"), env)
             jt: int = 0
+            ecm: int = 0
             while jt < len(st.groups):
                 labt: str = st.groups[jt].label
                 if labt[0:7] == "except ":
-                    infer_module_globals(m, st.groups[jt].kids, env)
+                    # R57 R-COV：模块级 handler 绑定名同样要入 env（e.args 等
+                    # 在 handler 内赋值语句的推断里要用到类型）。
+                    hnm: str = strip_sp_l(labt[7:len(labt) - 1])
+                    htm: Node = Node()
+                    if ecm < len(st.exc_types):
+                        htm = st.exc_types[ecm]
+                    ecm += 1
+                    if hnm != "":
+                        btm: str = exc_handler_bind_ty(htm)
+                        vim: int = env.find(hnm)
+                        if vim >= 0:
+                            savedm: str = env.tys[vim]
+                            env.set(hnm, btm)
+                            infer_module_globals(m, st.groups[jt].kids, env)
+                            env.set(hnm, savedm)
+                        else:
+                            env.set(hnm, btm)
+                            infer_module_globals(m, st.groups[jt].kids, env)
+                            env.names.pop(len(env.names) - 1)
+                            env.tys.pop(len(env.tys) - 1)
+                    else:
+                        infer_module_globals(m, st.groups[jt].kids, env)
                 elif labt == "finally:":
                     infer_module_globals(m, st.groups[jt].kids, env)
                 jt += 1

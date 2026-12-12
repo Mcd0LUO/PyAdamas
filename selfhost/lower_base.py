@@ -43,7 +43,15 @@ EXC_TYPE_NAMES: list[str] = ["Exception", "ValueError", "TypeError", "KeyError",
                              "AssertionError", "OverflowError", "LookupError",
                              "ArithmeticError", "NotImplementedError", "OSError",
                              "FileNotFoundError", "UnicodeError", "SystemExit",
-                             "KeyboardInterrupt"]
+                             "KeyboardInterrupt", "BaseException", "MemoryError",
+                             "RecursionError", "SyntaxError", "ImportError",
+                             "ModuleNotFoundError", "EnvironmentError",
+                             "ConnectionError", "EOFError", "UnicodeDecodeError",
+                             "UnicodeEncodeError", "TimeoutError",
+                             "FileExistsError", "PermissionError",
+                             "IsADirectoryError", "NotADirectoryError",
+                             "StopAsyncIteration", "GeneratorExit",
+                             "CancelledError"]
 
 def is_exc_name(t: str) -> int:
     i: int = 0
@@ -51,6 +59,31 @@ def is_exc_name(t: str) -> int:
         if EXC_TYPE_NAMES[i] == t:
             return 1
         i += 1
+    return 0
+
+
+# R57 R-COV 富异常：e.__cause__ 的静态类型（stage0 mk_optional(mk_exception)）。
+IR_EXC_OPT: str = "Exception | None"
+
+
+def is_exc_ty_text(t: str) -> int:
+    # 异常值的静态类型：扁平 Exception / 内建异常名 / 自定义异常类名。
+    if t == IR_EXC or is_exc_name(t) == 1:
+        return 1
+    cix: int = cls_find(t)
+    if cix >= 0 and CLASSES[cix].is_exc == 1:
+        return 1
+    return 0
+
+
+def is_exc_value_ty(t: str) -> int:
+    # 扁平异常值（Exception / 内建异常名 / 平自定义异常类名）；富异常类是真实例，
+    # 走普通类字段/方法访问，不算扁平值。
+    if t == IR_EXC or is_exc_name(t) == 1:
+        return 1
+    cix: int = cls_find(t)
+    if cix >= 0 and CLASSES[cix].is_exc == 1 and CLASSES[cix].rich == 0:
+        return 1
     return 0
 
 # slice 缺省端点在 stage0 lower_subscript 里是 INT64_MIN 哨兵（与 CPython 的
@@ -811,59 +844,67 @@ def lower_str_bytes() -> list[int]:
 
 
 def is_heap(ty: str) -> bool:
-    if ty == IR_STR:
+    # R57 R-COV：可选异常（e.__cause__ 的 "Exception | None"）按内层类型判堆。
+    p0: int = ty.find(" | None")
+    t0: str = ty
+    if p0 >= 0:
+        t0 = ty[:p0]
+    if t0 == IR_STR:
         return True
     # R38 G8：file 是 RC 堆对象（runtime PYADAMAS_RC_OBJ_FILE），槽类型/临时栈
     # 与 str/list 同口径；它不是容器元素值类型（typed literal 里不出现）。
-    if ty == IR_FILE:
+    if t0 == IR_FILE:
         return True
-    if ty[0:5] == "func(":
+    if t0[0:5] == "func(":
         return True
-    if ty[0:5] == "type[":
+    if t0[0:5] == "type[":
         return True
-    if ty == "bytes" or ty == "big" or ty == "complex":
+    if t0 == "type":
+        # stage0 traits_of(TypeObj).heap = true（type(x) 结果是 RC 堆值）。
+        return True
+    if t0 == "bytes" or t0 == "big" or t0 == "complex":
         return True
     # R47 B04：native 模块类/特殊结果对象（如 os.uname() 的 posix.uname_result）
     # 是 RC 堆对象，槽/临时栈/全局按堆口径处理。
-    if ty == "posix.uname_result":
+    if t0 == "posix.uname_result":
         return True
-    if ty[0:5] == "list[" or ty == "list":
+    if t0[0:5] == "list[" or t0 == "list":
         return True
-    if ty[0:6] == "tuple[" or ty == "tuple":
+    if t0[0:6] == "tuple[" or t0 == "tuple":
         return True
-    if ty[0:5] == "dict[" or ty == "dict":
+    if t0[0:5] == "dict[" or t0 == "dict":
         return True
-    if ty[0:4] == "set[" or ty == "set":
+    if t0[0:4] == "set[" or t0 == "set":
         return True
     # R56 covmod：range 值对象（pa_range_new 产出的 RC 堆值，stage0
     # traits_of(Range).heap = true）：槽/全局/临时栈按堆口径。
-    if ty == "range" or ty[0:6] == "range[":
+    if t0 == "range" or t0[0:6] == "range[":
         return True
     # R52 cover1：生成器/异步生成器是 RC 堆值（stage0 common/type.h 的
     # traits_of(Generator).heap = true）：槽/临时栈/容器元素按堆口径。
-    if ty == "generator" or ty[0:10] == "generator[":
+    if t0 == "generator" or t0[0:10] == "generator[":
         return True
-    if ty == "asyncgen" or ty[0:11] == "asyncgen[":
+    if t0 == "asyncgen" or t0[0:11] == "asyncgen[":
         return True
     # R57 T-COV async：协程是 RC 堆值（stage0 traits_of(Coroutine).heap = true）。
-    if ty == "coroutine" or ty[0:10] == "coroutine[":
+    if t0 == "coroutine" or t0[0:10] == "coroutine[":
         return True
-    if is_exc_name(ty) == 1:
+    if is_exc_name(t0) == 1:
         # G15：异常值（stage0 ir_is_heap：TyKind::Exception / 富异常实例）。
         return True
     i: int = 0
     while i < len(CLASS_TYS):
-        if ty == CLASS_TYS[i]:
+        if t0 == CLASS_TYS[i]:
             return True
         i += 1
     # R48：纯 Python stdlib 模块类（queue.Queue/io.StringIO/...）与模块异常类
     # 都是 RC 堆对象（槽/临时栈/全局按堆口径处理）。
-    if pymodcls_is_ty(ty) == 1 or pymodcls_is_exc_ty(ty) == 1:
+    if pymodcls_is_ty(t0) == 1 or pymodcls_is_exc_ty(t0) == 1:
         return True
     # R57 T-COV B04：原生模块类（datetime/timedelta/pathlib.Path/re.Pattern/
     # re.Match/collections.deque；stage0 ty_kind_traits.heap = true，含 Optional
     # 的 re.Match | None 形态）。
-    if natcls_is_heap_ty(ty) == 1:
+    if natcls_is_heap_ty(t0) == 1:
         return True
     return False
 
@@ -879,6 +920,36 @@ def ty_func(params: list[str], ret: str) -> str:
     s += ") -> "
     s += ret
     return s
+
+
+def ty_func_parts(ty: str) -> list[str]:
+    # R57 R-COV：func(int, str) -> R 文本拆成 [形参..., 返回]；非函数值返回空表。
+    if ty[0:5] != "func(":
+        return []
+    close: int = ty.find(") -> ")
+    if close < 0:
+        return []
+    inner: str = ty[5:close]
+    out: list[str] = []
+    if inner != "":
+        out = ty_split_top(inner)
+    out.append(ty[close + 5:])
+    return out
+
+
+def value_func_ty(m: IrMod, env: Env, nm: str) -> str:
+    # 局部/全局函数值变量的静态类型（func(...) -> R 文本）；其余返回 ""。
+    t: str = ""
+    vi: int = env.find(nm)
+    if vi >= 0:
+        t = env.tys[vi]
+    else:
+        gi: int = gfind(m, nm)
+        if gi >= 0:
+            t = m.globals_t[gi]
+    if t[0:5] == "func(":
+        return t
+    return ""
 
 
 def float_ir_text(v: float) -> str:
@@ -1125,66 +1196,3 @@ def fn_term(f: IrFn) -> bool:
     return False
 
 
-def is_noreturn_rt(text: str) -> int:
-    # 从 "call.rt <name>(...)" 文本取 <name>，比对 stage0 的 noreturn 清单。
-    p: int = text.find("call.rt ")
-    if p < 0:
-        return 0
-    q: int = text.find("(")
-    if q < 0:
-        return 0
-    nm: str = text[p + 8:q]
-    if nm == "pa_raise" or nm == "pa_raise_value" or nm == "pa_raise_value_from":
-        return 1
-    if nm == "pa_raise_instance":
-        return 1
-    if nm == "pa_reraise" or nm == "pa_exc_reraise":
-        return 1
-    if nm == "pa_eh_raise" or nm == "pa_eh_raise_value_from":
-        return 1
-    if nm == "pa_eh_reraise" or nm == "pa_eh_rethrow":
-        return 1
-    return 0
-
-
-def fn_def(m: IrMod, f: IrFn, ty: str, body: str) -> int:
-    v: int = f.nv
-    f.nv += 1
-    f.vtypes.append(ty)
-    r: Rec = Rec()
-    r.op = body[0:body.find(' ') if body.find(' ') >= 0 else len(body)]
-    r.text = vs(v) + " = " + body
-    r.dst = v
-    r.typ = ty
-    r.line = m.cur_line
-    if not fn_term(f):
-        f.blocks[f.cur].insts.append(r)
-    return v
-
-
-def fn_emit(m: IrMod, f: IrFn, op: str, body: str) -> None:
-    r: Rec = Rec()
-    r.op = op
-    r.text = body
-    r.dst = -1
-    r.typ = ""
-    r.line = m.cur_line
-    if not fn_term(f):
-        f.blocks[f.cur].insts.append(r)
-
-
-def fn_new_block(f: IrFn, name: str) -> int:
-    b: BBlk = BBlk(name)
-    f.blocks.append(b)
-    return len(f.blocks) - 1
-
-
-def fn_switch(f: IrFn, b: int) -> None:
-    f.cur = b
-
-
-def fn_slot_new(f: IrFn, ty: str) -> int:
-    f.slot_ty.append(ty)
-    f.slot_owned.append(0)
-    f.slot_names.append("")
-    f.slot_ids.append(len(f.slot_ty) - 1)

@@ -3,6 +3,69 @@
 # 顺序契约：lower_base.py → lower_ir.py → lower_import.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+def is_noreturn_rt(text: str) -> int:
+    # 从 "call.rt <name>(...)" 文本取 <name>，比对 stage0 的 noreturn 清单。
+    p: int = text.find("call.rt ")
+    if p < 0:
+        return 0
+    q: int = text.find("(")
+    if q < 0:
+        return 0
+    nm: str = text[p + 8:q]
+    if nm == "pa_raise" or nm == "pa_raise_value" or nm == "pa_raise_value_from":
+        return 1
+    if nm == "pa_raise_instance":
+        return 1
+    if nm == "pa_reraise" or nm == "pa_exc_reraise":
+        return 1
+    if nm == "pa_eh_raise" or nm == "pa_eh_raise_value_from":
+        return 1
+    if nm == "pa_eh_reraise" or nm == "pa_eh_rethrow":
+        return 1
+    return 0
+
+
+def fn_def(m: IrMod, f: IrFn, ty: str, body: str) -> int:
+    v: int = f.nv
+    f.nv += 1
+    f.vtypes.append(ty)
+    r: Rec = Rec()
+    r.op = body[0:body.find(' ') if body.find(' ') >= 0 else len(body)]
+    r.text = vs(v) + " = " + body
+    r.dst = v
+    r.typ = ty
+    r.line = m.cur_line
+    if not fn_term(f):
+        f.blocks[f.cur].insts.append(r)
+    return v
+
+
+def fn_emit(m: IrMod, f: IrFn, op: str, body: str) -> None:
+    r: Rec = Rec()
+    r.op = op
+    r.text = body
+    r.dst = -1
+    r.typ = ""
+    r.line = m.cur_line
+    if not fn_term(f):
+        f.blocks[f.cur].insts.append(r)
+
+
+def fn_new_block(f: IrFn, name: str) -> int:
+    b: BBlk = BBlk(name)
+    f.blocks.append(b)
+    return len(f.blocks) - 1
+
+
+def fn_switch(f: IrFn, b: int) -> None:
+    f.cur = b
+
+
+def fn_slot_new(f: IrFn, ty: str) -> int:
+    f.slot_ty.append(ty)
+    f.slot_owned.append(0)
+    f.slot_names.append("")
+    f.slot_ids.append(len(f.slot_ty) - 1)
     return len(f.slot_ty) - 1
 
 
@@ -609,7 +672,10 @@ def release_heap_slots(m: IrMod, f: IrFn) -> None:
                     zero = e_const_int(m, f, 0)
             else:
                 v: int = e_load_slot(m, f, s, ty)
-                rc_dec(m, f, v)
+                if ty == IR_EXC_OPT:
+                    rc_dec_unknown(m, f, v)
+                else:
+                    rc_dec(m, f, v)
                 if zero < 0:
                     zero = e_const_int(m, f, 0)
                 e_store_slot(m, f, s, zero)
@@ -1123,14 +1189,3 @@ def arg_pos_params(n: Node) -> list[str]:
     return names
 
 
-def arg_pos_types(n: Node) -> list[str]:
-    # R57 T-COV covinf：缺注解记 ""（推断期回填；旧路径收到 "" 时由调用方
-    # fail-closed）。已注解形态照旧 ann_ty（未建模形态抛错）。
-    tys: list[str] = []
-    i: int = 0
-    while i < len(n.args_info):
-        a: ArgRec = n.args_info[i]
-        if a.kind == "posonly" or a.kind == "arg":
-            tys.append(inf_ann_safe(a.ann))
-        i += 1
-    return tys

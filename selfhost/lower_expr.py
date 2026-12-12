@@ -240,7 +240,9 @@ def prescan_classes(body: list[Node]) -> None:
             j += 1
         ci.own_n = len(ci.methods)
         if ci.is_exc == 1 and (len(ci.fields) > 0 or len(ci.methods) > 0):
-            unsup("rich exception class " + ci.name)
+            # R57 R-COV：富异常（有自有字段/方法）→ 真实例类（stage0
+            # is_rich_exception）：走普通类布局 + RaiseInstance/接受实例。
+            ci.rich = 1
         if (cls_node_used_list(body, ci.name) == 0 and
                 cls_used_as_base(body, ci.name) == 0):
             unsup("class " + ci.name + " is never constructed (need_class_obj 未建模)")
@@ -494,6 +496,7 @@ def slice_bound(m: IrMod, f: IrFn, env: Env, sl: Node, lab: str) -> int:
     return coerce(m, f, v, expr_type(m, env, ns[0]), IR_INT)
 
 
+
 def expr_type(m: IrMod, env: Env, n: Node) -> str:
     k: str = n.kind
     if k == "LEAF":
@@ -576,10 +579,9 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
         if h == "Subscript":
             if (len(n.kids) >= 1 and n.kids[0].kind == "SEQ" and
                     n.kids[0].head == "List" and len(n.kids[0].kids) == 0):
-                # R55 cover2：stage0 的空 list 字面量是元素洞 list[unknown]
-                # （无绑定/无预期类型时没有使用点可回填）；unknown 元素下标
-                # 值面未建模 → fail-closed，不发猜类型的 IR。
-                unsup("subscript of empty list literal (element hole)")
+                # R57 R-COV：stage0 的空 list 字面量是元素洞 list[unknown]，
+                # 下标取值类型 unknown（index.get 的 unknown 值面已建模）。
+                return "unknown"
             bt: str = expr_type(m, env, n.kids[0])
             if is_slice_node(n.kids[1]) == 1:
                 # str 切片返回 str；list 切片返回同类型 list（stage0 对
@@ -601,11 +603,15 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 # tuple 下标：元素类型取注解序号（stage0 index.get.unchecked）。
                 idxn: Node = n.kids[1]
                 if idxn.kind != "LEAF" or idxn.head[0:9] != "Constant(":
-                    unsup("tuple index must be constant")
+                    # R57 R-COV：动态下标 tuple → stage0 通用 index.get（unknown）。
+                    return "unknown"
                 iv: int = int(const_inner(idxn.head))
                 ets0: list[str] = tuple_elem_tys(bt)
                 if iv < 0 or iv >= len(ets0):
-                    unsup("tuple index out of range")
+                    # R57 R-COV：静态 tuple 类型越界下标（e.args[N]）→ stage0
+                    # 走通用 index.get，结果 unknown；e.args 的静态类型是
+                    # tuple[str]（单元素，与运行期实参个数无关）。
+                    return "unknown"
                 return ets0[iv]
             # R52 cover1：类实例下标的结果类型 = __getitem__ 返回注解。
             if ty_is_cls(bt) == 1 or pymodcls_is_ty(bt) == 1:
@@ -671,6 +677,19 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             nat_attr: str = natcls_attr_ty(bt2, attr)
             if nat_attr != "":
                 return nat_attr
+            # R57 R-COV：异常值的内置属性（stage0 lower/expr_assign.cpp）：
+            # args → tuple[str]，__cause__ → Exception | None。
+            if is_exc_value_ty(bt2) == 1:
+                if attr == "args":
+                    return "tuple[str]"
+                if attr == "__cause__":
+                    return IR_EXC_OPT
+                unsup("exception attribute ." + attr)
+            # R57 R-COV：type(e) 结果的 __name__（stage0 retype(tv, t_str())）。
+            if bt2 == "type":
+                if attr == "__name__":
+                    return IR_STR
+                unsup("type attribute ." + attr)
             ci2: int = cls_find(bt2)
             if ci2 < 0:
                 # R48：模块类实例属性（property getter 走 vcall；注解字段走布局）。
@@ -843,6 +862,15 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 return IR_BOOL
             if cnm == "range":
                 return range_call_ty(m, env, n)
+            if cnm == "type":
+                # R57 R-COV：type(e) → type（TyKind::TypeObj；当前只建模异常值）。
+                tb0: list[Node] = maybe_grp(n, "args:")
+                if len(tb0) != 1:
+                    unsup("type argument count")
+                tt0: str = expr_type(m, env, tb0[0])
+                if is_exc_value_ty(tt0) == 1:
+                    return "type"
+                unsup("type() on " + tt0)
             if cnm == "print":
                 return IR_NONE
             if cnm == "len" or cnm == "len_bytes":
@@ -977,6 +1005,13 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                     # 返回类型 int 发射）。
                     return "unknown"
                 unsup("next() on " + it1)
+            # R57 R-COV：函数值（局部/全局 func(...) 变量）间接调用的结果类型。
+            vfty: str = value_func_ty(m, env, cnm)
+            if vfty != "":
+                fparts: list[str] = ty_func_parts(vfty)
+                if len(fparts) < 1:
+                    unsup("call of non-function value " + cnm)
+                return fparts[len(fparts) - 1]
             fi: int = fn_find(m, cnm)
             # R49：模块类实例调用 r()（__call__）的静态结果类型 = 推断出的
             # __call__ 返回类型（与 lower_call 的实例调用降级同口径）。
@@ -1140,6 +1175,16 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             return gen_binop(m, f, env, n)
         if h == "Subscript":
             bt: str = expr_type(m, env, n.kids[0])
+            if (len(n.kids) >= 1 and n.kids[0].kind == "SEQ" and
+                    n.kids[0].head == "List" and len(n.kids[0].kids) == 0):
+                # R57 R-COV：stage0 空 list 字面量下标：list.new{} (list[unknown])
+                # → index.get 出 unknown 值（借自容器）。
+                eb0: int = e_list_new(m, f, [], "list[unknown]")
+                rc_temp_push(m, f, eb0)
+                ei0: str = expr_type(m, env, n.kids[1])
+                ix0: int = gen_expr(m, f, env, n.kids[1])
+                ix0 = coerce(m, f, ix0, ei0, IR_INT)
+                return e_index_get(m, f, eb0, ix0, "unknown")
             if is_slice_node(n.kids[1]) == 1:
                 base0: int = gen_expr(m, f, env, n.kids[0])
                 sl0: Node = n.kids[1]

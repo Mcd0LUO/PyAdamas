@@ -81,6 +81,23 @@ def gen_print(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             es: int = e_call_rt(m, f, "pa_exc_value_str", IR_STR, [v])
             rc_temp_push(m, f, es)
             e_call_rt_void(m, f, "pa_print_str", [es])
+        elif aty == IR_EXC_OPT:
+            # R57 R-COV：stage0 print_value 的 Optional 分支（可选异常）：
+            # branch v, some, none；some → ExcValueStr+push_temp+print_str，
+            # none → pa_print_none；汇合块继续（first 标志复位在汇合后）。
+            some: int = fn_new_block(f, "print.opt.some")
+            none: int = fn_new_block(f, "print.opt.none")
+            oend: int = fn_new_block(f, "print.opt.end")
+            e_branch(m, f, v, some, none)
+            fn_switch(f, some)
+            os_: int = e_call_rt(m, f, "pa_exc_value_str", IR_STR, [v])
+            rc_temp_push(m, f, os_)
+            e_call_rt_void(m, f, "pa_print_str", [os_])
+            e_jump(m, f, oend)
+            fn_switch(f, none)
+            e_call_rt_void(m, f, "pa_print_none", [])
+            e_jump(m, f, oend)
+            fn_switch(f, oend)
         elif natcls_str_conv_fn(natcls_strip_opt(aty)) != "":
             # R57 T-COV B04：原生类打印（datetime/timedelta 走 pa_*_str；Path 走
             # pa_path_str，stage0 print_value 的 convert_to 分支）。

@@ -132,14 +132,22 @@ def ir_relocate_early_fin(f: IrFn) -> None:
         f.early_fin_blocks.pop()
 
 
+def raise_cause_v(m: IrMod, f: IrFn, env: Env, c: Node) -> int:
+    # stage0 lower_raise：cause 先求值（None → const.int 0；其余必须是异常值）。
+    cty: str = expr_type(m, env, c)
+    if cty == IR_NONE:
+        return e_const_int(m, f, 0)
+    if is_exc_value_ty(cty) != 1:
+        unsup("raise from requires an exception or None")
+    return gen_expr(m, f, env, c)
+
+
 def gen_raise(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     kids: list[Node] = n.kids
     # handler 体里登记的内联 finally 体：显式/裸 raise 前都要先跑一遍
     #（CPython 语义；stage0 exc_raise.cpp）。
     fi: int = find_cleanup(f, "fin")
     if len(kids) == 0:
-        if len(n.kids) > 1:
-            unsup("raise from")
         if fi >= 0:
             emit_cleanup_exits(m, f, env, fi)
         nm: str = "pa_reraise"
@@ -147,24 +155,39 @@ def gen_raise(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             nm = "pa_eh_reraise"
         e_call_rt_void(m, f, nm, [])
         return
-    if len(kids) > 1:
-        unsup("raise from")
     if fi >= 0:
         emit_cleanup_exits(m, f, env, fi)
     exc: Node = kids[0]
+    # R57 R-COV：raise ... from ...（stage0 先求 cause，再按 exc 类型分派；
+    # 富异常/多参分支里 cause 求值后丢弃 —— 逐字复刻 stage0 行为）。
+    has_cause: int = 0
+    cause: int = 0
+    if len(kids) > 1:
+        has_cause = 1
+        cause = raise_cause_v(m, f, env, kids[1])
+    # stage0 的 expr(*r.exc) 会把 cur_line 设成异常表达式节点行（finally 体内联
+    # 会改掉 cur_line，这里复位）。
+    m.cur_line = exc.line
+    m.expr_line = exc.line
     if exc.kind == "CALL":
         fk: list[Node] = maybe_grp(exc, "func:")
         if len(fk) == 1 and fk[0].kind == "LEAF" and fk[0].head[0:5] == "Name(":
             cname: str = head_args(fk[0].head)
-            if is_exc_name(cname) == 1:
-                gen_raise_ctor(m, f, env, exc, cname)
-                return
             cix: int = cls_find(cname)
+            if cix >= 0 and CLASSES[cix].is_exc == 1 and CLASSES[cix].rich == 1:
+                # 富异常：构造真实例后抛实例（stage0 RaiseInstance）。
+                inst: int = gen_construct(m, f, env, CLASSES[cix], exc)
+                nv: int = e_const_str(m, f, intern_str(m, cname))
+                e_call_rt_void(m, f, "pa_raise_instance", [inst, nv])
+                return
+            if is_exc_name(cname) == 1:
+                gen_raise_ctor(m, f, env, exc, cname, has_cause, cause)
+                return
             if cix >= 0:
                 if CLASSES[cix].is_exc == 1:
                     # R55 cover2：平自定义异常类按名抛出（stage0 exc_raise.cpp
                     # 的模块异常类分支：msg 先求值，再发 type 常量）。
-                    gen_raise_exc_mod(m, f, env, exc, cname)
+                    gen_raise_exc_mod(m, f, env, exc, cname, has_cause, cause)
                     return
                 unsup("raise of non-exception class " + cname)
         if len(fk) == 1:
@@ -172,24 +195,47 @@ def gen_raise(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             #（stage0 exc_raise.cpp：msg 先求值，type 后发，pa_[eh_]raise(type,msg)）。
             en0: str = pymodcls_exc_of_node(fk[0])
             if en0 != "":
-                gen_raise_exc_mod(m, f, env, exc, en0)
+                gen_raise_exc_mod(m, f, env, exc, en0, has_cause, cause)
                 return
     if exc.kind == "BIN" and exc.head[0:11] == "Attribute(.":
         en1: str = pymodcls_exc_of_node(exc)
         if en1 != "":
-            gen_raise_exc_mod(m, f, env, exc, en1)
+            gen_raise_exc_mod(m, f, env, exc, en1, has_cause, cause)
+            return
+    # 裸异常类名（无调用）：raise MyError / raise ValueError from None —— stage0
+    # 的 name 分支：msg 缺省 const.str ""，按名抛；带 cause 时构造异常值再抛。
+    if exc.kind == "LEAF" and exc.head[0:5] == "Name(":
+        nm2: str = head_args(exc.head)
+        if is_exc_name(nm2) == 1:
+            gen_raise_exc_mod(m, f, env, exc, nm2, has_cause, cause)
+            return
+        cix2: int = cls_find(nm2)
+        if cix2 >= 0 and CLASSES[cix2].is_exc == 1:
+            if CLASSES[cix2].rich == 1:
+                unsup("raise of a rich exception class name")
+            gen_raise_exc_mod(m, f, env, exc, nm2, has_cause, cause)
             return
     ty: str = expr_type(m, env, exc)
-    if ty != IR_EXC:
-        unsup("raise requires an exception instance (got " + ty + ")")
-    v: int = gen_expr(m, f, env, exc)
-    c0: int = e_const_int(m, f, 0)
-    e_call_rt_void(m, f, raise_rt_name(f), [v, c0])
+    if is_exc_value_ty(ty) == 1:
+        v: int = gen_expr(m, f, env, exc)
+        cv: int = cause
+        if has_cause == 0:
+            cv = e_const_int(m, f, 0)
+        e_call_rt_void(m, f, raise_rt_name(f), [v, cv])
+        return
+    cix3: int = cls_find(ty)
+    if cix3 >= 0 and CLASSES[cix3].is_exc == 1 and CLASSES[cix3].rich == 1:
+        # 富异常实例值：raise e（静态类型 = 富异常类）。
+        v2: int = gen_expr(m, f, env, exc)
+        nv2: int = e_const_str(m, f, intern_str(m, ty))
+        e_call_rt_void(m, f, "pa_raise_instance", [v2, nv2])
+        return
+    unsup("raise requires an exception instance (got " + ty + ")")
 
 
-def store_exc_slot(m: IrMod, f: IrFn, s: int, v: int) -> None:
+def store_exc_slot(m: IrMod, f: IrFn, s: int, v: int, ty: str) -> None:
     # stage0 store_slot（堆槽）：retain 一份 → 读旧值 → 写 → dec 旧值。
     retain_elem(m, f, v)
-    old: int = e_load_slot(m, f, s, IR_EXC)
+    old: int = e_load_slot(m, f, s, ty)
     e_store_slot(m, f, s, v)
     rc_dec(m, f, old)

@@ -508,6 +508,20 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         return gen_print(m, f, env, n)
     if cnm == "range":
         return gen_range_call(m, f, env, n)
+    if cnm == "type":
+        # R57 R-COV：type(e)（stage0 builtin_reflect.cpp 的异常分支）：
+        # ev = expr(e); s = call.rt pa_exc_value_type_name(ev); rc_temp(s);
+        # 返回 mov s → "type"（retype 到 TypeObj）。
+        argst: list[Node] = maybe_grp(n, "args:")
+        if len(argst) != 1:
+            unsup("type argument count")
+        tty: str = expr_type(m, env, argst[0])
+        if is_exc_value_ty(tty) != 1:
+            unsup("type() on " + tty)
+        evt: int = gen_expr(m, f, env, argst[0])
+        stv: int = e_call_rt(m, f, "pa_exc_value_type_name", IR_STR, [evt])
+        rc_temp_push(m, f, stv)
+        return e_mov(m, f, stv, "type")
     if cnm == "len_bytes":
         # R39：len_bytes(str/bytes) → pa_len_bytes（UTF-8 字节数，O(1)）。
         args4b: list[Node] = maybe_grp(n, "args:")
@@ -999,6 +1013,31 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         return r8
     fi: int = fn_find(m, cnm)
     if fi <= 0:
+        # R57 R-COV：函数值间接调用（局部/全局变量持有 func(...) -> R；
+        # stage0 的 IR 形态 = %r = call %callee(args)）。按名直调优先（fn_find）。
+        vfty2: str = value_func_ty(m, env, cnm)
+        if vfty2 != "":
+            fparts2: list[str] = ty_func_parts(vfty2)
+            if len(fparts2) < 1:
+                unsup("call of non-function value " + cnm)
+            wantf: list[str] = fparts2[0:len(fparts2) - 1]
+            retf: str = fparts2[len(fparts2) - 1]
+            argsf: list[Node] = maybe_grp(n, "args:")
+            if len(argsf) != len(wantf):
+                unsup("call argument count mismatch: " + cnm)
+            caleef: int = gen_expr(m, f, env, fn0)
+            avf: list[int] = []
+            i5f: int = 0
+            while i5f < len(argsf):
+                atf: str = expr_type(m, env, argsf[i5f])
+                avv: int = gen_expr(m, f, env, argsf[i5f])
+                avv = coerce(m, f, avv, atf, wantf[i5f])
+                avf.append(avv)
+                i5f += 1
+            rvf: int = e_call_ind(m, f, caleef, retf, avf)
+            if is_heap(retf):
+                rc_temp_push(m, f, rvf)
+            return rvf
         return gen_builtin_misc(m, f, env, n, cnm)
     ind_res: int = try_indirect_call(m, f, env, n, fn0, cnm, fi)
     if ind_res != -2:

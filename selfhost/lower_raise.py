@@ -5,6 +5,139 @@
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
 
+def iter_m_param_ty(ity: str, name: str, pos: int) -> str:
+    # 方法第 pos 个显式形参（不含 self）的静态类型；未注解/未建模返回 ""。
+    if ty_is_cls(ity) == 1:
+        ci: int = cls_find(ity)
+        mi: int = cls_method_find(CLASSES[ci], name)
+        if mi < 0:
+            return ""
+        if pos + 1 >= len(CLASSES[ci].method_ptys[mi]):
+            return ""
+        return CLASSES[ci].method_ptys[mi][pos + 1]
+    pci: int = pymodcls_by_ty(ity)
+    if pci < 0:
+        return ""
+    row: int = pymodcls_method_row(pci, name)
+    if row < 0:
+        return ""
+    if pos >= len(PM_M_PTYS[row]):
+        return ""
+    return PM_M_PTYS[row][pos]
+
+
+def gen_for_iter_class(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
+                       it: int, it_ty: str, et: str) -> None:
+    # stage0 Lowerer::lower_for_iter_class 的逐句复刻。注意 handler push 这里
+    # **不走** e_push_handler（stage0 直接 call_runtime(HandlerPush) 不置
+    # has_handlers → asm 的 regalloc hazard 判据不生效，逐字节契约要求一致）。
+    next_try: int = fn_new_block(f, "for.iter.next")
+    fetch: int = fn_new_block(f, "for.iter.fetch")
+    land: int = fn_new_block(f, "for.iter.land")
+    reraise_b: int = fn_new_block(f, "for.iter.reraise")
+    body: int = fn_new_block(f, "for.iter.body")
+    end: int = fn_new_block(f, "for.iter.end")
+    og: list[Node] = maybe_grp(n, "orelse:")
+    orelse: int = end
+    if len(og) > 0:
+        orelse = fn_new_block(f, "for.iter.else")
+    hs_slot: int = fn_slot_new(f, IR_INT)
+    e_jump(m, f, next_try)
+    fn_switch(f, next_try)
+    h: int = e_call_rt(m, f, "pa_handler_push", IR_INT, [])
+    e_store_slot(m, f, hs_slot, h)
+    sj: int = e_setjmp_handler(m, f, hs_slot)
+    e_branch(m, f, sj, land, fetch)
+    fn_switch(f, fetch)
+    slot: int = iter_m_slot(it_ty, "__next__")
+    ev: int = e_vcall(m, f, slot, et, [it])
+    e_call_rt_void(m, f, "pa_handler_leave", [e_load_slot(m, f, hs_slot, IR_INT)])
+    if is_heap(et) == 1:
+        # stage0 push_temp（不是 def_heap）：进临时栈但不进 fresh —— 随后
+        # store_global 的 move_fresh 不命中，走 retain（rc_inc）。
+        rc_temp_push_borrowed(m, f, ev)
+    gen_assign_to(m, f, env, tg, ev, et)
+    if tg.kind == "LEAF" and tg.head[0:5] == "Name(":
+        # 局部循环变量按元素类型流敏感窄化；全局保持声明的静态类型（stage0
+        # 的全局类型不随循环变量回写：print(全局) 按 unknown 走 pa_print_any）。
+        nmt: str = head_args(tg.head)
+        if fn_slot_find(f, nmt) >= 0:
+            env.set(nmt, et)
+    e_jump(m, f, body)
+    fn_switch(f, land)
+    e_call_rt_void(m, f, "pa_handler_leave", [e_load_slot(m, f, hs_slot, IR_INT)])
+    stop_s: int = e_const_str(m, f, intern_str(m, "StopIteration"))
+    mm: int = e_call_rt(m, f, "pa_exc_matches", IR_BOOL, [stop_s])
+    stop_ok: int = fn_new_block(f, "for.iter.stop")
+    e_branch(m, f, mm, stop_ok, reraise_b)
+    fn_switch(f, reraise_b)
+    e_call_rt_void(m, f, "pa_exc_reraise", [])
+    e_end_unreachable(m, f)
+    fn_switch(f, stop_ok)
+    e_call_rt_void(m, f, "pa_exc_clear", [])
+    e_jump(m, f, orelse)
+    fn_switch(f, body)
+    f.loops_end.append(end)
+    f.loops_cont.append(next_try)
+    gen_stmts(m, f, env, grp(n, "body:"))
+    f.loops_end.pop()
+    f.loops_cont.pop()
+    if not fn_term(f):
+        e_jump(m, f, next_try)
+    fn_switch(f, orelse)
+    if len(og) > 0:
+        gen_stmts(m, f, env, og)
+        if not fn_term(f):
+            e_jump(m, f, end)
+    fn_switch(f, end)
+
+
+def gen_for_iter_proto(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
+                       iter_n: Node, ity: str) -> None:
+    # stage0 lower_for_seq 的 TyKind::Class 分支：序列求值 + 循环期持有引用 →
+    # 调 __iter__（heap 返回进临时栈）→ 返回类型含 __next__ 时走经典协议。
+    if iter_m_total(ity, "__iter__", 0) == 0:
+        unsup("for iterable type " + ity + " (no usable __iter__)")
+    m.cur_line = n.line
+    seq: int = gen_expr(m, f, env, iter_n)
+    if is_heap(ity) == 1 and fresh_take(f, seq) == 0:
+        rc_inc(m, f, seq)
+        e_call_rt_void(m, f, "pa_rc_temp", [seq])
+        f.rc_pushes += 1
+    it_ty: str = iter_m_ret(ity, "__iter__")
+    it: int = e_vcall(m, f, iter_m_slot(ity, "__iter__"), it_ty, [seq])
+    if is_heap(it_ty) == 1:
+        rc_temp_push(m, f, it)
+    elif it_ty == "unknown":
+        # stage0 dunder_call 的 def_heap：unknown 返回走保守 RcTempUnknown。
+        rc_temp_push_unknown(m, f, it)
+    if ty_is_cls(it_ty) == 1 or pymodcls_is_ty(it_ty) == 1:
+        if iter_m_total(it_ty, "__next__", 0) == 1:
+            et: str = iter_m_ret(it_ty, "__next__")
+            tt: str = for_target_ty(m, f, env, tg)
+            if tt != "" and tt != "unknown":
+                et = tt
+            gen_for_iter_class(m, f, env, n, tg, it, it_ty, et)
+            return
+    # R52 cover1：__iter__ 返回 generator/list/str/bytes/tuple/unknown 的续接
+    # 路径（stage0 lower_for_seq 在 dunder 之后按返回类型继续；dict/set 仍未建模）。
+    gen_for_iter_cont(m, f, env, n, tg, it, it_ty)
+def gen_for_seq(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, iter_n: Node,
+                kind: int) -> None:
+    # R38 heapval：stage0 lower_for_seq 的逐字节复刻（序列求值 + 循环期持有一份
+    # 引用）。循环体公共后缀见 lower_for_cls.gen_for_seq_iter（R52 cover1 抽出，
+    # 供「类 __iter__ 返回内建容器」的续接路径共用；两条路径的后缀 IR 完全同形）。
+    ity: str = expr_type(m, env, iter_n)
+    ety: str = for_seq_elem_ty(ity, kind)
+    m.cur_line = n.line
+    it: int = gen_expr(m, f, env, iter_n)
+    if fresh_take(f, it) == 0:
+        # 借用序列补一份引用交给临时栈（循环期间持有，语句边界 cleanup 释放）；
+        # 新分配的值已经在临时栈上，无需再补。
+        rc_inc(m, f, it)
+        e_call_rt_void(m, f, "pa_rc_temp", [it])
+        f.rc_pushes += 1
+    gen_for_seq_iter(m, f, env, n, tg, it, ity, kind, ety)
 
 def e_end_unreachable(m: IrMod, f: IrFn) -> None:
     # stage0 end_unreachable：raise 之后开一个无终结指令的死块（块名 unreachable）。
@@ -310,6 +443,34 @@ def gen_exc_match(m: IrMod, f: IrFn, e: Node) -> int:
     return exc_match_one(m, f, e)
 
 
+def exc_handler_bind_ty(ht: Node) -> str:
+    # R57 R-COV：except [as e] 的绑定类型（stage0 typecheck stmt_try.cpp 的
+    # resolve_exc）：富异常类 → 类实例类型；其余（内建/平异常类）→ Exception。
+    # 元组 handler：逐项解析，全部是同一个富异常类时才用它，否则 Exception。
+    if ht.kind == "LEAF" and ht.head[0:5] == "Name(":
+        nm: str = head_args(ht.head)
+        if is_exc_name(nm) == 1:
+            return IR_EXC
+        cix: int = cls_find(nm)
+        if cix >= 0 and CLASSES[cix].is_exc == 1 and CLASSES[cix].rich == 1:
+            return CLASSES[cix].name
+        return IR_EXC
+    if ht.kind == "SEQ" and ht.head == "Tuple":
+        same: str = ""
+        i: int = 0
+        while i < len(ht.kids):
+            one: str = exc_handler_bind_ty(ht.kids[i])
+            if one == IR_EXC:
+                return IR_EXC
+            if same == "":
+                same = one
+            elif same != one:
+                return IR_EXC
+            i += 1
+        return same
+    return IR_EXC
+
+
 def raise_rt_name(f: IrFn) -> str:
     # stage0 raise_rt：保护区里用 _Unwind 版（pa_eh_*），否则老 setjmp 版。
     if f.zc_depth > 0:
@@ -317,33 +478,56 @@ def raise_rt_name(f: IrFn) -> str:
     return "pa_raise_value_from"
 
 
-def gen_raise_ctor(m: IrMod, f: IrFn, env: Env, call: Node, cname: str) -> None:
-    # stage0 lower/call.cpp 的扁平异常构造：
-    #   %t = const.str <type>; %z = const.int 0; %m = <msg expr>;
+def gen_raise_ctor(m: IrMod, f: IrFn, env: Env, call: Node, cname: str,
+                   has_cause: int, cause: int) -> None:
+    # stage0 lower/call.cpp 的扁平异常构造 + lower_raise 的 Exception 分支：
+    #   cause 已先求值；%t = const.str <type>; %z = const.int 0; %m = <msg expr>;
     #   %v = call.rt pa_exc_value_new(%t, %m) ; rc_temp(%v);
-    #   %c = const.int 0; call.rt pa_[eh_]raise_value_from(%v, %c)
+    #   call.rt pa_[eh_]raise_value_from(%v, cause 或 const.int 0)
+    # 多位置实参（R57 余项）：stage0 的 ExcValueNewArgs 分支 —— list[str] 收集。
     tv: int = e_const_str(m, f, intern_str(m, cname))
-    zero: int = e_const_int(m, f, 0)
     args: list[Node] = maybe_grp(call, "args:")
     if has_group(call, "keywords:") == 1:
         unsup("raise does not accept keyword arguments")
     if len(args) > 1:
-        unsup("multiple exception constructor arguments")
+        avail: int = e_call_rt(m, f, "pa_list_new", "list[str]",
+                              [e_const_int(m, f, len(args)), e_const_int(m, f, 1)])
+        rc_temp_push(m, f, avail)
+        i: int = 0
+        while i < len(args):
+            aty0: str = expr_type(m, env, args[i])
+            av0: int = gen_expr(m, f, env, args[i])
+            sm0: int = convert_to_str(m, f, av0, aty0)
+            rc_inc(m, f, sm0)
+            k1: int = e_const_int(m, f, 1)
+            e_call_rt_void(m, f, "pa_list_append", [avail, sm0, k1])
+            i += 1
+        v0: int = e_call_rt(m, f, "pa_exc_value_new_args", cname, [tv, avail])
+        rc_temp_push(m, f, v0)
+        cv0: int = cause
+        if has_cause == 0:
+            cv0 = e_const_int(m, f, 0)
+        e_call_rt_void(m, f, raise_rt_name(f), [v0, cv0])
+        return
+    zero: int = e_const_int(m, f, 0)
     msg: int = zero
     if len(args) == 1:
         aty: str = expr_type(m, env, args[0])
-        if aty != IR_STR:
-            unsup("exception message type " + aty)
-        msg = gen_expr(m, f, env, args[0])
+        msg = convert_to_str(m, f, gen_expr(m, f, env, args[0]), aty)
     v: int = e_call_rt(m, f, "pa_exc_value_new", cname, [tv, msg])
     rc_temp_push(m, f, v)
-    c0: int = e_const_int(m, f, 0)
-    e_call_rt_void(m, f, raise_rt_name(f), [v, c0])
+    cv: int = cause
+    if has_cause == 0:
+        cv = e_const_int(m, f, 0)
+    e_call_rt_void(m, f, raise_rt_name(f), [v, cv])
 
 
-def gen_raise_exc_mod(m: IrMod, f: IrFn, env: Env, exc: Node, en: str) -> None:
-    # stage0 exc_raise.cpp 的模块异常类分支：msg = 唯一位置实参（转 str），
-    # 缺省 const.str ""；随后发 type 常量；最后 pa_[eh_]raise(type, msg)。
+def gen_raise_exc_mod(m: IrMod, f: IrFn, env: Env, exc: Node, en: str,
+                      has_cause: int, cause: int) -> None:
+    # stage0 exc_raise.cpp 的「按名抛出」分支（模块/自定义平异常类、裸类名）：
+    # msg = 唯一位置实参（转 str），缺省 const.str ""；随后发 type 常量，最后
+    # pa_[eh_]raise(type, msg)。带 cause 时按 stage0 构造扁平异常值再
+    # raise_value_from(v, cause)（此时 msg 值被丢弃）。
     msg: int = -1
     if exc.kind == "CALL":
         if has_group(exc, "keywords:") == 1:
@@ -352,6 +536,7 @@ def gen_raise_exc_mod(m: IrMod, f: IrFn, env: Env, exc: Node, en: str) -> None:
         if len(args) > 1:
             # R50：多位置实参（stage0 exc_raise.cpp 的 RaiseArgs 分支）：
             # 逐个 convert_to(str) 收集成 list[str]，最后 pa_raise_args(type, list)。
+            # stage0 在该分支提前 return，cause 求值后被丢弃。
             gen_raise_args_multi(m, f, env, args, en)
             return
         if len(args) == 1:
@@ -361,6 +546,13 @@ def gen_raise_exc_mod(m: IrMod, f: IrFn, env: Env, exc: Node, en: str) -> None:
             msg = gen_expr(m, f, env, args[0])
     if msg < 0:
         msg = e_const_str(m, f, intern_str(m, ""))
+    if has_cause == 1:
+        tv0: int = e_const_str(m, f, intern_str(m, en))
+        zero0: int = e_const_int(m, f, 0)
+        v0: int = e_call_rt(m, f, "pa_exc_value_new", en, [tv0, zero0])
+        rc_temp_push(m, f, v0)
+        e_call_rt_void(m, f, raise_rt_name(f), [v0, cause])
+        return
     tv: int = e_const_str(m, f, intern_str(m, en))
     # 按名抛出（stage0 exc_raise.cpp 的 Raise 分支）：保护区里用 pa_eh_raise，
     # 否则 pa_raise —— 不是 ValueFrom 变体。

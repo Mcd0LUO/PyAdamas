@@ -130,7 +130,8 @@ POST_SPLIT_EDITS = {
                "R58 T-COV（B13）: 新增 lower_builtin2.py 段（zip 值形态/星号、min/max 单 iterable·"
                "多实参·key=len、类型名 from_bytes·fromhex、类实例 __call__；元组解包赋值 + 元组"
                "目标的作用域/全局扫描；divmod/isinstance/type 与 master R57 实现并存，分派以 master 优先）",
-               "ccaf277134def6c5"),
+               "R58 covexcept: 富异常语义（raise from/__cause__/e.args/type(e).__name__/富异常类/多参 raise 余项）+ 5 canonical 用例；lower 尾段跨段挪移（行限）",
+                "182a0ee4250e194f"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -170,7 +171,8 @@ POST_SPLIT_EDITS = {
             "R58 T-COV（B13）: pa_zip2_list/pa_zip_star/pa_minmax_by_keys/pa_int_from_bytes/"
             "pa_float_fromhex/pa_bytes_fromhex rt 注册、bytes 字面量不参与 cmp_strconst 立即数"
             "特化、内联元组快路径在存活堆索引模式下走 pa_tuple_inline_finish 补登记",
-            "ecf02b191180ec6f"),
+            "R58 covexcept: pa_exc_value_args/cause/type_name、pa_raise_instance/pa_exc_accept_instance、pa_exc_value_new_args rt 注册；unknown-index registry 判据；asm 尾段挪移（行限）",
+             "b331ae94c1ff781b"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环
