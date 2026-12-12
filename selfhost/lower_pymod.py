@@ -727,6 +727,9 @@ def pymod_attr_resolve(n: Node) -> int:
     member: str = n.head[11:len(n.head) - 1]
     PY_RES_M.append(mod)
     PY_RES_N.append(member)
+    # R60 T-COV B04：itertools 原生成员（rt 直调，lower_itertools）。
+    if mod == "itertools" and it_native_member(member) == 1:
+        return 5
     if pymod_fn_row(mod, member) >= 0:
         return 1
     if pymod_const_idx(mod, member) >= 0:
@@ -810,6 +813,11 @@ def pymod_from_add(nm: str, mod: str, member: str, kind: int, ty: str) -> None:
 def pymod_from_register(mod: str, nm: str) -> None:
     # 成员类型：函数（已建模签名/返回）> 常量 > 类（含异常类）。未建模成员
     # 不登记，由 gen_stmt 在语句顺序处 fail-closed（保持首错口径）。
+    # R60 T-COV B04：itertools 原生成员从-导入（kind 4 = 无 import 语句 IR）。
+    if mod == "itertools" and it_native_member(nm) == 1:
+        pymod_from_add(nm, mod, nm, 4, it_glob_ty(nm))
+        it_imp_add(nm, nm)
+        return
     fi: int = pymod_fn_row(mod, nm)
     if fi >= 0:
         pymod_from_add(nm, mod, nm, 1,
@@ -997,7 +1005,6 @@ def pymod_call(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str,
         rc_temp_push(m, f, v)
     return v
 
-
 def pymod_call_bound(m: IrMod, f: IrFn, env: Env, n: Node, fr: int) -> int:
     # from-import 函数绑定调用：callee = 模块级绑定槽（import 语句处已初始化为
     # 模块函数的 extern 全局值），其余实参绑定/默认值补全与 pymod_call 同口径。
@@ -1065,6 +1072,8 @@ PYMOD_N: list[str] = [
     "urllib.request",
     "collections.abc",
     "io",
+    # R60 T-COV B04：itertools 是 NativePython（原生成员见 lower_itertools.py）。
+    "itertools",
 ]
 PYMOD_S: list[str] = [
     "__future__.py",
@@ -1121,6 +1130,7 @@ PYMOD_S: list[str] = [
     "urllib/request.py",
     "collections/abc.py",
     "io.py",
+    "itertools.py",
 ]
 PY_ALIAS_N: list[str] = []
 PY_ALIAS_M: list[str] = []
@@ -1144,8 +1154,6 @@ PY_FROM_MOD: list[str] = []
 PY_FROM_MEM: list[str] = []
 PY_FROM_KIND: list[int] = []
 PY_FROM_TY: list[str] = []
-
-
 def pymod_fromimport(m: IrMod, f: IrFn, n: Node) -> int:
     # from <纯 Python 模块> import a, b：import.module + 绑定初始化 IR。
     # 返回 0 = 不是纯 Python 模块（交回 R45 native 路径）。

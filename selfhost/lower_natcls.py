@@ -141,7 +141,8 @@ NAT_IMP_FN_F: list[str] = []
 
 
 def natcls_reset() -> None:
-    # R60 T-COV B04：collections from-import 绑定表同生命周期（每次 lower 重置）。
+    # R60 T-COV B04：collections/itertools from-import 绑定表同生命周期。
+    it_reset()
     while len(COLL_IMP_N) > 0:
         COLL_IMP_N.pop()
         COLL_IMP_M.pop()

@@ -81,6 +81,21 @@ def gen_print(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             es: int = e_call_rt(m, f, "pa_exc_value_str", IR_STR, [v])
             rc_temp_push(m, f, es)
             e_call_rt_void(m, f, "pa_print_str", [es])
+        elif len(aty) > 7 and aty[len(aty) - 7:len(aty)] == " | None" and is_exc_name(aty[0:len(aty) - 7]) == 0:
+            # R60 T-COV B04：stage0 print_value 的通用 Optional 分支（itertools
+            # zip_longest 的下标取值列）：有值按内层类型打印 / None 打 none。
+            in_ty0: str = aty[0:len(aty) - 7]
+            some0: int = fn_new_block(f, "print.opt.some")
+            none0: int = fn_new_block(f, "print.opt.none")
+            oend0: int = fn_new_block(f, "print.opt.end")
+            e_branch(m, f, v, some0, none0)
+            fn_switch(f, some0)
+            gen_print_val(m, f, v, in_ty0)
+            e_jump(m, f, oend0)
+            fn_switch(f, none0)
+            e_call_rt_void(m, f, "pa_print_none", [])
+            e_jump(m, f, oend0)
+            fn_switch(f, oend0)
         elif aty == IR_EXC_OPT:
             # R57 R-COV：stage0 print_value 的 Optional 分支（可选异常）：
             # branch v, some, none；some → ExcValueStr+push_temp+print_str，
@@ -160,6 +175,26 @@ def print_elem_op(ety: str) -> str:
 
 
 def gen_print_elem(m: IrMod, f: IrFn, ev: int, ety: str) -> None:
+    # R60 T-COV B04：空 tuple 元素（itertools.product() → list[tuple[]]）。
+    if ety == "tuple[]":
+        gen_print_seq(m, f, ev, "tuple[]", 1)
+        return
+    # R60 T-COV B04：Optional 元素（zip_longest 的 "T | None"）：stage0
+    # print_elem 的 Optional 分支（branch 值：有值按内层类型打印 / None 打 none）。
+    if len(ety) > 7 and ety[len(ety) - 7:len(ety)] == " | None":
+        in_ty: str = ety[0:len(ety) - 7]
+        some: int = fn_new_block(f, "print.opt.some")
+        none: int = fn_new_block(f, "print.opt.none")
+        oend: int = fn_new_block(f, "print.opt.end")
+        e_branch(m, f, ev, some, none)
+        fn_switch(f, some)
+        gen_print_elem(m, f, ev, in_ty)
+        e_jump(m, f, oend)
+        fn_switch(f, none)
+        e_call_rt_void(m, f, "pa_print_none", [])
+        e_jump(m, f, oend)
+        fn_switch(f, oend)
+        return
     mode: str = print_elem_op(ety)
     if mode == "":
         # R49：容器元素的递归 print_value（stage0 print_elem 的 else 分支：
@@ -210,6 +245,11 @@ def gen_print_elem(m: IrMod, f: IrFn, ev: int, ety: str) -> None:
 
 def print_elem_ok(ety: str) -> int:
     # 容器元素是否可打印：标量（print_elem_op）+ 嵌套容器 / None / bytes。
+    # R60 T-COV B04：itertools 产出的 Optional 列（"T | None"）与空 tuple（tuple[]）。
+    if len(ety) > 7 and ety[len(ety) - 7:len(ety)] == " | None":
+        return print_elem_ok(ety[0:len(ety) - 7])
+    if ety == "tuple[]":
+        return 1
     if print_elem_op(ety) != "":
         return 1
     if ty_is_list_ty(ety) == 1 or ty_is_tuple_ty(ety) == 1:
@@ -219,6 +259,39 @@ def print_elem_ok(ety: str) -> int:
     if ety == IR_NONE or ety == "bytes":
         return 1
     return 0
+
+
+def gen_print_val(m: IrMod, f: IrFn, v: int, aty: str) -> None:
+    # R60 T-COV B04：print_value 的单值打印分派（Optional 内层复用；与 gen_print
+    # 的标量/容器口径一致：str 顶层不加引号、容器走 print_seq/print_dict）。
+    if aty == IR_STR:
+        e_call_rt_void(m, f, "pa_print_str", [v])
+        return
+    if aty == IR_INT:
+        e_call_rt_void(m, f, "pa_print_i64", [v])
+        return
+    if aty == IR_BOOL:
+        e_call_rt_void(m, f, "pa_print_bool", [v])
+        return
+    if aty == IR_FLOAT:
+        e_call_rt_void(m, f, "pa_print_f64", [v])
+        return
+    if aty == "unknown":
+        e_call_rt_void(m, f, "pa_print_any", [v])
+        return
+    if aty == IR_NONE:
+        e_call_rt_void(m, f, "pa_print_none", [])
+        return
+    if aty == "bytes":
+        e_call_rt_void(m, f, "pa_print_bytes", [v])
+        return
+    if ty_is_tuple_ty(aty) == 1 or ty_is_list_ty(aty) == 1:
+        gen_print_seq(m, f, v, aty, ty_is_tuple_ty(aty))
+        return
+    if ty_is_dict_ty(aty) == 1:
+        gen_print_dict(m, f, v, aty)
+        return
+    unsup("print(" + aty + ")")
 
 
 def gen_print_dict(m: IrMod, f: IrFn, v: int, aty: str) -> None:
@@ -277,8 +350,20 @@ def gen_print_seq(m: IrMod, f: IrFn, v: int, aty: str, is_tuple: int) -> None:
     # 只建模**元素同构**的 list/tuple（异构定长 tuple 的按常量下标展开路径
     # 未建模，fail-closed）。
     ets: list[str] = []
+    empty_t: int = 0
+    varargs_t: int = 0
     if is_tuple == 1:
         ets = tuple_elem_tys(aty)
+        if aty == "tuple[]":
+            # R60 T-COV B04：空 tuple 的 stage0 print_seq 仍发循环骨架，元素域
+            # 走 unknown（index.get ; unknown + pa_print_any_repr，dead 路径）。
+            ets = ["unknown"]
+            empty_t = 1
+        elif len(ets) > 0 and ets[len(ets) - 1] == "...":
+            # R60 T-COV B04：变长 tuple[E, ...]：元素域是 E；收尾的「单元素
+            # 补逗号」按 len 运行期判（stage0 同形）。
+            ets.pop()
+            varargs_t = 1
     else:
         ets = [list_inner_ty(aty)]
     if len(ets) == 0:
@@ -356,7 +441,19 @@ def gen_print_seq(m: IrMod, f: IrFn, v: int, aty: str, is_tuple: int) -> None:
     e_store_slot(m, f, idx, inc)
     e_jump(m, f, cond)
     fn_switch(f, end)
-    if is_tuple == 1 and len(ets) == 1:
+    if is_tuple == 1 and len(ets) == 1 and empty_t == 0 and varargs_t == 1:
+        # stage0：变长 tuple 的单元素逗号在运行期判（len == 1 → 补 ","）。
+        nv2: int = e_len(m, f, v)
+        eqv: int = e_cmp(m, f, "eq", nv2, e_const_int(m, f, 1))
+        cb: int = fn_new_block(f, "print.tuple1")
+        cont: int = fn_new_block(f, "print.tuple.end")
+        e_branch(m, f, eqv, cb, cont)
+        fn_switch(f, cb)
+        e_call_rt_void(m, f, "pa_print_str",
+                       [e_const_str(m, f, intern_str(m, ","))])
+        e_jump(m, f, cont)
+        fn_switch(f, cont)
+    elif is_tuple == 1 and len(ets) == 1 and empty_t == 0:
         e_call_rt_void(m, f, "pa_print_str",
                        [e_const_str(m, f, intern_str(m, ","))])
     if is_tuple == 1:

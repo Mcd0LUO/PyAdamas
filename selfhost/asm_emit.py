@@ -960,7 +960,7 @@ def rt_is_generic(name: str) -> int:
 # SysV 调用，编组由实参静态类型决定（见 gen_call_rt 的 native 分支）。
 NATIVE_RT_PREFIXES: list[str] = ["pa_math_", "pa_os_", "pa_time_", "pa_random_",
                                  "pa_net_", "pa_sys_", "pa_re_", "pa_deque_", "pa_collections_",
-                                 "pa_dict_from_", "pa_dict_set_default_"]
+                                 "pa_dict_from_", "pa_dict_set_default_", "pa_itertools_"]
 
 def is_native_mod_rt(name: str) -> int:
     i: int = 0
