@@ -106,7 +106,7 @@ def build_pa(stage0, work):
 
 def exec_ref_modules():
     ns = {}
-    for f in ['ir_model.py', 'opt_licm.py', 'opt_bce.py', 'opt_ifconv.py']:
+    for f in ['ir_model.py', 'ir_optmeta.py', 'opt_licm.py', 'opt_bce.py', 'opt_ifconv.py']:
         path = os.path.join(ROOT, 'selfhost', f)
         with open(path, 'r', encoding='utf-8') as fh:
             src = fh.read()
@@ -131,14 +131,16 @@ def oracle_edits():
         'void optimize_ir(IRModule& m, int opt_level, int loop_opt, bool inline_opt) {',
         '    if (opt_level < 2) return;',
         '',
-        '    // TEMP ORACLE（ifconv/optpipe R56 验证用；验证后还原、不提交）：',
-        '    // PYADAMAS_IFCONV_ORACLE=<mode> 时只跑 ifconv（可带 licm 前缀）+ 文本 vreg 截断。',
+        '    // TEMP ORACLE（optpipe R56/R57 验证用；验证后还原、不提交）：',
+        '    // PYADAMAS_OPT_ORACLE=<mode> 时只跑指定 pass（可组合）+ 可选文本 vreg 截断。',
         '    //   t = vreg_ty/vreg_nonneg 截到文本口径（与 inline oracle 同约定）',
-        '    //   l = 先跑 licm_function（C++ 相对顺序 licm#7 -> ifconv#13 的受控链）',
+        '    //   l = licm_function（相对顺序 licm#7）',
+        '    //   i = if_convert_accumulators（#13/#16）；f = forward_slot_loads（#8/#19）；',
+        '    //   g = forward_global_loads（#10）',
         '    {',
-        '        const char* ifc_oracle = std::getenv("PYADAMAS_IFCONV_ORACLE");',
-        '        if (ifc_oracle != nullptr && ifc_oracle[0] != ' + Q + '0' + Q + ') {',
-        '            const std::string mode(ifc_oracle);',
+        '        const char* opt_oracle = std::getenv("PYADAMAS_OPT_ORACLE");',
+        '        if (opt_oracle != nullptr && opt_oracle[0] != ' + Q + '0' + Q + ') {',
+        '            const std::string mode(opt_oracle);',
         '            if (mode.find(' + Q + 't' + Q + ') != std::string::npos) {',
         '                for (auto& fp : m.funcs) {',
         '                    IRFunction& fn_t = *fp;',
@@ -165,7 +167,15 @@ def oracle_edits():
         '            if (mode.find(' + Q + 'l' + Q + ') != std::string::npos) {',
         '                for (auto& fptr : m.funcs) licm_function(*fptr, m.globals.size());',
         '            }',
-        '            for (auto& fptr : m.funcs) if_convert_accumulators(*fptr);',
+        '            if (mode.find(' + Q + 'i' + Q + ') != std::string::npos) {',
+        '                for (auto& fptr : m.funcs) if_convert_accumulators(*fptr);',
+        '            }',
+        '            if (mode.find(' + Q + 'f' + Q + ') != std::string::npos) {',
+        '                for (auto& fptr : m.funcs) forward_slot_loads(*fptr);',
+        '            }',
+        '            if (mode.find(' + Q + 'g' + Q + ') != std::string::npos) {',
+        '                for (auto& fptr : m.funcs) forward_global_loads(*fptr);',
+        '            }',
         '            return;',
         '        }',
         '    }',
@@ -174,10 +184,10 @@ def oracle_edits():
     old2 = ('void optimize_ir(IRModule& m, int opt_level, int loop_opt, bool inline_opt) {' +
             NL + '    if (opt_level < 2) return;' + NL)
     o3 = '    if (res.errors.empty() && options.opt_level >= 2) {'
-    n3 = ('    // TEMP ORACLE（ifconv R56 验证用；验证后还原、不提交）：-O0 也走 optimize_ir。' + NL +
-          '    const char* ifc_oracle_env = std::getenv("PYADAMAS_IFCONV_ORACLE");' + NL +
-          '    const bool ifc_force_opt = ifc_oracle_env != nullptr && ifc_oracle_env[0] != ' + Q + '0' + Q + ';' + NL +
-          '    if (res.errors.empty() && (options.opt_level >= 2 || ifc_force_opt)) {')
+    n3 = ('    // TEMP ORACLE（optpipe R56/R57 验证用；验证后还原、不提交）：-O0 也走 optimize_ir。' + NL +
+          '    const char* opt_oracle_env = std::getenv("PYADAMAS_OPT_ORACLE");' + NL +
+          '    const bool opt_force = opt_oracle_env != nullptr && opt_oracle_env[0] != ' + Q + '0' + Q + ';' + NL +
+          '    if (res.errors.empty() && (options.opt_level >= 2 || opt_force)) {')
     o4 = '        optimize_ir(res.mod, options.opt_level, options.loop_opt, options.inline_opt);'
     n4 = ('        optimize_ir(res.mod, options.opt_level >= 2 ? options.opt_level : 2,' + NL +
           '                    options.loop_opt, options.inline_opt);')
@@ -276,10 +286,24 @@ def one_case(args):
     if q.returncode == 0:
         r['li_ir'] = read_raw(os.path.join(d, 'li.s.ir'))
         r['li_asm'] = read_raw(os.path.join(d, 'li.s'))
-    # oracle 差分 IR
+    # R57：单 pass 槽位转发/全局转发口径（forward_slot_loads / forward_global_loads）
+    q = run([pa, src, os.path.join(d, 'fw.s'), '--mode=canonical',
+             '--opt=forward_slot_loads', '--opt-report'])
+    if q.returncode == 0:
+        r['fw_ir'] = read_raw(os.path.join(d, 'fw.s.ir'))
+        r['fw_rep'] = q.stderr.decode('utf-8', 'replace')
+    else:
+        r['fw_fail'] = q.stderr.decode('utf-8', 'replace')[:120]
+    q = run([pa, src, os.path.join(d, 'fg.s'), '--mode=canonical',
+             '--opt=forward_global_loads', '--opt-report'])
+    if q.returncode == 0:
+        r['fg_ir'] = read_raw(os.path.join(d, 'fg.s.ir'))
+        r['fg_rep'] = q.stderr.decode('utf-8', 'replace')
+    # oracle 差分 IR（R57：t 截断 + l/i/f/g 单 pass 组合；全走 PYADAMAS_OPT_ORACLE）
     if oracle:
-        for tag, mode in [('tn', 'tn'), ('n', 'n'), ('tln', 'tln')]:
-            e = {'PYADAMAS_IFCONV_ORACLE': mode}
+        for tag, mode in [('i', 'i'), ('ti', 'ti'), ('li', 'li'), ('tli', 'tli'),
+                          ('f', 'f'), ('g', 'g')]:
+            e = {'PYADAMAS_OPT_ORACLE': mode}
             o = run([oracle, 'ir', '-O0', src], env_extra=e)
             if o.returncode == 0:
                 r['or_' + tag] = o.stdout
@@ -340,6 +364,8 @@ def main():
     ap.add_argument('--no-run', action='store_true', help='跳过 as+cc+运行 A/B')
     ap.add_argument('--no-m2', action='store_true', help='跳过 M2 进度（pipe vs stage0 -O2）')
     ap.add_argument('--keep', action='store_true', help='保留 work 目录')
+    ap.add_argument('--oracle-out', default='',
+                    help='R57：把 C++ 单 pass oracle 构建产物复制到该路径后退出（供多 harness 复用）')
     a = ap.parse_args()
     stage0 = resolve_stage0(a.stage0)
     if not stage0:
@@ -369,6 +395,10 @@ def main():
         if not oracle:
             say('[4] oracle 构建失败')
             return 2
+    if oracle and a.oracle_out:
+        shutil.copy2(oracle, a.oracle_out)
+        say('[oracle] 复制到 %s（--oracle-out）' % a.oracle_out)
+        return 0
     if oracle and not os.access(oracle, os.X_OK):
         say('[4] oracle 不可执行：' + oracle)
         return 2
@@ -403,46 +433,66 @@ def main():
     chain_bad = []
     idem_bad = []
     struct_bad = []
+    # R57：pa 侧 --opt 现在带每函数真实 vreg_ty 尺寸（lower 进程内交接，含幽灵 vreg），
+    # plain Python 参考实现仍是「文本最大 vreg+1」口径；有 oracle 时双实现分别对
+    # C++ 截断（ti）/不截断（i）口径，无 oracle 时退化为两边直接对拍（幽灵例计 note）。
+    phantom_note = 0
     for r in opt_ok:
         try:
             ref = ns['opt_ifconv_text'](r['base_ir'].decode())
-            if ref.encode() != r['ifc_ir']:
-                dbl_bad.append(r['name'])
+            dbl_target = r.get('or_ti', b'') if oracle else r['ifc_ir']
+            if ref.encode() != dbl_target:
+                if oracle:
+                    dbl_bad.append(r['name'])
+                else:
+                    phantom_note += 1
             if ns['opt_ifconv_text'](ref) != ref:
                 idem_bad.append(r['name'])
             sb = structural_bad(ns, ref)
             if sb:
                 struct_bad.append((r['name'], sb))
             cref = ns['opt_ifconv_text'](ns['opt_licm_text'](r['base_ir'].decode()))
-            if 'li_ir' not in r or cref.encode() != r['li_ir']:
+            chain_target = r.get('or_tli', b'') if oracle else r.get('li_ir', b'')
+            if cref.encode() != chain_target:
                 chain_bad.append(r['name'])
         except ValueError as e:
             struct_bad.append((r['name'], str(e)[:80]))
-    say('[3] 双实现 ifconv %d/%d；licm,ifconv %d/%d；幂等 %d/%d；结构 0 违规 %d'
+    say('[3] 双实现 ifconv %d/%d；licm,ifconv %d/%d；幂等 %d/%d；结构 0 违规 %d%s'
         % (len(opt_ok) - len(dbl_bad), len(opt_ok), len(opt_ok) - len(chain_bad),
-           len(opt_ok), len(opt_ok) - len(idem_bad), len(opt_ok), len(struct_bad)))
+           len(opt_ok), len(opt_ok) - len(idem_bad), len(opt_ok), len(struct_bad),
+           ('（无 oracle 时幽灵 vreg 口径差 %d 例，仅参考）' % phantom_note) if phantom_note else ''))
     if dbl_bad or chain_bad or idem_bad or struct_bad:
         ok_all = False
         for n in (dbl_bad[:5] + chain_bad[:5] + idem_bad[:5]):
             say('    FAIL ' + n)
         for n, e in struct_bad[:5]:
             say('    FAIL %s (%s)' % (n, e))
-    # [4] oracle 差分
+    # [4] oracle 差分（单 pass / 受控链逐字节）
     if oracle:
-        for tag, key in [('tn', 'ifc_ir'), ('tln', 'li_ir'), ('n', 'ifc_ir')]:
+        fw_ok_cases = []
+        for tag, key, label in [('i', 'ifc_ir', 'ifconv'),
+                                ('li', 'li_ir', 'licm,ifconv'),
+                                ('f', 'fw_ir', 'forward_slot_loads'),
+                                ('g', 'fg_ir', 'forward_global_loads')]:
             cmp_ok = [r for r in opt_ok if 'or_' + tag in r]
-            bad = [r['name'] for r in cmp_ok if r['or_' + tag] != r[key]]
-            say('[4] oracle %-4s: pa %s == C++ %d/%d 逐字节%s'
-                % (tag, 'licm,ifconv' if tag == 'tln' else 'ifconv',
-                   len(cmp_ok) - len(bad), len(cmp_ok),
-                   '（不截幽灵 vreg 的对照组）' if tag == 'n' else ''))
-            if tag != 'n' and bad:
+            bad = [r['name'] for r in cmp_ok if r['or_' + tag] != r.get(key, b'')]
+            say('[4] oracle %-2s: pa %-22s == C++ %d/%d 逐字节'
+                % (tag, label, len(cmp_ok) - len(bad), len(cmp_ok)))
+            if bad:
                 ok_all = False
                 for n in bad[:6]:
                     say('    FAIL ' + n)
-            if tag == 'n' and bad:
-                say('    note: 幽灵 vreg 编号差异 %d 例：%s（M2 已知口径风险）'
-                    % (len(bad), ', '.join(bad[:6])))
+            if tag == 'f':
+                fw_ok_cases = [r for r in cmp_ok if 'or_f' in r]
+        # 单 pass 收益（forward_slot_loads）
+        fw_changed = [r for r in opt_ok if r.get('fw_ir', r['base_ir']) != r['base_ir']]
+        fb = sum(r['base_ir'].count(b'\n') for r in fw_changed)
+        fa = sum(r['fw_ir'].count(b'\n') for r in fw_changed)
+        say('[4] forward_slot_loads changed cases %d/%d；changed 例 IR 行 %d -> %d (%+.2f%%)'
+            % (len(fw_changed), len(opt_ok), fb, fa,
+               100.0 * (fa - fb) / fb if fb else 0.0))
+        fg_changed = [r for r in opt_ok if r.get('fg_ir', r['base_ir']) != r['base_ir']]
+        say('    forward_global_loads changed cases %d/%d' % (len(fg_changed), len(opt_ok)))
     # [5] A/B
     ab_cases = 0
     ab_bad = []

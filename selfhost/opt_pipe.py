@@ -51,13 +51,15 @@ PIPE_CPP: list[str] = [
 #       所以 #2/#3 标 ~inline）；bce 目前只覆盖 C++ #25 的 R22 while-BCE 子遍
 #       （dual_iv/shift 变体未移植）；ilv 对应 C++ #24 version_bounds_affine
 #       （canonical 语料命中 0，但顺序位保留）。
+# R57 T-OPT：新增 forward_slot_loads（#8/#19 两次调度）与 forward_global_loads（#10）。
+# 默认 -O2 产物口径（C++ 默认：SLOT_COPY/WIDE 开、SLOT_XBLOCK 关）。
 PIPE_PA: list[str] = [
     "inline", "~inline", "~inline", "", "",
-    "", "licm", "", "",
-    "", "", "",
+    "", "licm", "forward_slot_loads", "",
+    "forward_global_loads", "", "",
     "ifconv", "", "",
     "ifconv", "",
-    "", "", "",
+    "", "forward_slot_loads", "",
     "", "", "", "ilv",
     "bce", "", "",
     "", "", "",

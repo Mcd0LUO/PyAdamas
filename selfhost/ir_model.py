@@ -68,6 +68,9 @@ IR_ALL_OPS: list[str] = [
     # 的 as_bits 发；canonical 路径此前没有该指令）。
     "mov",
     "eh.begin", "eh.end", "eh.landing.pad",
+    # R57：setjmp（老异常路径 9 例）与 func.code（闭包构造 8 例）——此前缺模型，
+    # --opt=* 对 17 例整体 fail-closed。
+    "setjmp", "func.code",
 ]
 
 # DCE 纯指令白名单（R44 opt_fold.OPT_PURE 迁入：C++ optdetail::inst_is_pure 的
@@ -87,6 +90,11 @@ IR_BIN_INT_OPS: list[str] = ["bin.add", "bin.sub", "bin.mul", "bin.and",
 # int 一元折叠（un.pos 由 lower 理平、不在 IR；保留判据表供扩展）。
 IR_UN_INT_OPS: list[str] = ["un.neg", "un.bitnot"]
 
+# R57：优化元信息交接池在 ir_optmeta.py（ir 组第二段，拼接在 ir_model 之后并置
+# IR_OPT_META_READY=1）。本文件单独 exec 的工具里 ready=0 -> parse 跳过 apply。
+IR_OPT_META_READY: int = 0
+
+
 # pass 注册表（顺序 = 执行顺序；新 pass 在此追加 + ir_run_pass 加 dispatch 分支）。
 # R46：新增 stdout 侧 LICM（selfhost/opt_licm.py）。
 # R47：新增 BCE（selfhost/opt_bce.py，C++ intloop_bce.cpp 的 R22 while-BCE 移植）。
@@ -97,7 +105,7 @@ IR_UN_INT_OPS: list[str] = ["un.neg", "un.bitnot"]
 #   fold(首尾) → inline#1-3 → licm → if_convert_accumulators#1/#2 → version_bounds_affine
 #   → loop_bound_bce。完整 -O2 管线（含未移植槽位）见 selfhost/opt_pipe.py 的
 # PIPE_CPP/PIPE_PA 表；本列表只负责注册/dispatch 与 ir_run_pipeline 的已实现子集顺序。
-IR_PASS_ORDER: list[str] = ["fold", "inline", "licm", "ifconv", "ilv", "bce"]
+IR_PASS_ORDER: list[str] = ["fold", "inline", "licm", "forward_slot_loads", "forward_global_loads", "ifconv", "ilv", "bce"]
 
 
 class IRGlobal:
@@ -159,6 +167,9 @@ class IRFunc:
         self.params: list[IRParam] = params
         self.slot_tys: list[str] = slot_tys
         self.blocks: list[IRBlock] = blocks
+        # R57：lower 进程内交接（-1/0 = 未知，退文本口径）；见 ir_optmeta.py。
+        self.vreg_size: int = 0
+        self.handler_flag: int = -1
 
 
 class IRModule:
@@ -812,6 +823,9 @@ def ir_parse_text(text: str) -> IRModule:
     if m.hdr_globals != len(m.globals):
         raise ValueError("ir_model: header globals count mismatch: " + str(m.hdr_globals)
                          + " vs " + str(len(m.globals)))
+    # R57：装 lower 交来的每函数优化元信息（ir_optmeta.py；未拼接时跳过）。
+    if IR_OPT_META_READY == 1:
+        ir_apply_opt_meta(m)
     return m
 
 
@@ -995,6 +1009,7 @@ def ir_func_preds(f: IRFunc) -> list[list[int]]:
 
 
 # ── use-def（vreg 单赋值 + 使用计数；DCE/常量传播/LICM 的前置数据）──────
+# R57：max(文本最大 vreg+1, f.vreg_size)——有 lower 交接时 = C++ vreg_ty.size()。
 def ir_func_vreg_count(f: IRFunc) -> int:
     nv: int = 0
     bi: int = 0
@@ -1012,6 +1027,8 @@ def ir_func_vreg_count(f: IRFunc) -> int:
                 k += 1
             ii += 1
         bi += 1
+    if f.vreg_size > nv:
+        return f.vreg_size
     return nv
 
 
@@ -1128,6 +1145,10 @@ def ir_run_pass(m: IRModule, name: str) -> list[int]:
         return opt_pass_inline(m)
     if name == "licm":
         return opt_pass_licm(m)
+    if name == "forward_slot_loads":  # R57：C++ 槽 #8/#19
+        return opt_pass_forward_slot_loads(m)
+    if name == "forward_global_loads":
+        return opt_pass_forward_global_loads(m)
     if name == "ifconv":
         return opt_pass_ifconv(m)
     if name == "ilv":

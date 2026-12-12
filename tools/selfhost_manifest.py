@@ -48,7 +48,9 @@ GROUPS = collections.OrderedDict([
     # R45 irframe：结构化 IR 框架（IR 文本 <-> Module/Func/Block/Inst 对象模型 +
     # pass 注册/遍历/CFG/use-def/字符串池）。opt_fold 迁移到该框架之上；默认路径
     # （不加 --opt）零调用。顺序 = lower -> ir -> opt -> pc。
-    ("ir", ["ir_model.py"]),
+    # R57 T-OPT：ir_optmeta.py = lower -> IR 框架的进程内优化元信息交接（vreg 尺寸/
+    # has_handlers/后续 rc immortal 知识），拼接在 ir_model 之后并置 IR_OPT_META_READY。
+    ("ir", ["ir_model.py", "ir_optmeta.py"]),
     # R44 optspike + R45 irframe + R46 tier C + R47 BCE + R49 ILV + R50 inline：IR 文本 ->
     # IR 文本优化 pass（opt-in，默认关；opt_fold.py 是门控入口，opt_licm.py 是 LICM，
     # opt_bce.py 是 R22 while-BCE，opt_ilv.py 是 R49 仿射 IV 版本化，opt_inline.py 是
@@ -59,7 +61,7 @@ GROUPS = collections.OrderedDict([
     # 模块加载后）。R56：追加 opt_ifconv.py（C++ if_convert_accumulators 移植）与
     # opt_pipe.py（-O2 管线框架：PIPE 顺序表 + 驱动 + 报告；放在最后，只依赖注册表）。
     ("opt", ["opt_fold.py", "opt_licm.py", "opt_bce.py", "opt_ilv.py",
-             "opt_inline.py", "opt_ifconv.py", "opt_pipe.py"]),
+             "opt_inline.py", "opt_ifconv.py", "opt_fwd.py", "opt_pipe.py"]),
     ("pc", ["pc_base.py", "pc_native.py", "pa_compiler.py"]),
 ])
 

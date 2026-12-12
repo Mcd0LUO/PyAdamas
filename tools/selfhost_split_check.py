@@ -71,8 +71,10 @@ POST_SPLIT_EDITS = {
                      "cee1a806cc649b75；R55 cover2: asm 类元数据自有字段口径（CLASSES.own_fields）；"
                      "R56 optpipe: --opt=ifconv|pipe、--opt-level=1|2、--opt-report|--opt-strict "
                      "（docs/arch/123-r56-optpipe.md）；"
-                     "R56 T-COV-2: canonical 路径在 analyze_func 前调 mark_env_funcs（堆闭包 env 槽）",
-                     "fdc7291dac8c1b9a"),
+                     "R56 T-COV-2: canonical 路径在 analyze_func 前调 mark_env_funcs（堆闭包 env 槽）；"
+                     "R57 T-OPT: --opt=* 前把每函数真实 vreg 尺寸（含幽灵 vreg）与 has_handlers "
+                     "交给 IR 框架（ir_set_opt_meta，定义在 ir_optmeta.py）",
+                     "d4a5983b8362bcbd"),
     # R45 gateway：lower 组新增 lower_native.py 段（native 模块成员表 + import/
     # from-import 降级），并接入 lower_mod/lower_expr/lower_call。
     # R46 pymod：lower 组新增 lower_pymod.py 段（纯 Python stdlib 源模块编译管线：
@@ -107,8 +109,10 @@ POST_SPLIT_EDITS = {
                "编译顺序 DFS 预计算、嵌套 def 局部 func 槽绑定、函数体内自引用 func.addr、"
                "同名 def 跨作用域/分支的间接调用口径；cell 创建/读写、env 槽、func.code + "
                "pa_closure_new 闭包构造、捕获名字典序 env 顺序；Node 对象不比较，嵌套 def 捕获"
-               "表按语句序游标对应——pa 子集不允许类实例比较，自举编译自身必须避开）",
-               "6601f070de80466a"),
+               "表按语句序游标对应——pa 子集不允许类实例比较，自举编译自身必须避开）；"
+               "R57 T-OPT: VREG_POOL/lower_vreg_sizes（每函数真实 vreg_ty.size() 口径，"
+               "含 lower 期 erase 指令后的幽灵 vreg）与 has_handlers 池同机制进程内交接",
+               "fd82fc922a15d666"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
