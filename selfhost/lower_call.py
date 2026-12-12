@@ -1133,13 +1133,16 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 sop8 = int(kinfo8[2])
             keys8: int = sk_build_keys(m, f, env, sv8, et8, keyn8, kinfo8[0],
                                        kinfo8[1], sop8, int(kinfo8[3]))
-            kdv8: int = e_const_int(m, f, seq_sort_kind(kinfo8[0]))
+            # stage0 builtin_seq.cpp：key= 路径的 reverse 用 ~kind 编码（负数 =
+            # 按键降序，相等键仍按原下标升序），不再排完再 pa_list_reverse。
+            kav8: int = seq_sort_kind(kinfo8[0])
+            if rev8 == 1:
+                kav8 = -kav8 - 1
+            kdv8: int = e_const_int(m, f, kav8)
             dcs8: int = e_const_str(m, f, intern_str(m, seq_sort_desc(kinfo8[0])))
             r8k: int = e_call_rt(m, f, "pa_list_sorted_by", out8,
                                  [sv8, keys8, kdv8, dcs8])
             rc_temp_push_borrowed(m, f, r8k)
-            if rev8 == 1:
-                e_call_rt_void(m, f, "pa_list_reverse", [r8k])
             return r8k
         kind8: int = 0
         keytxt8: str = ""

@@ -75,7 +75,9 @@ GROUPS = [
 # 当前仅 R44 optspike 对 pa_compiler.py 追加了 --opt=fold 门控（+12 行）。
 POST_SPLIT_EDITS = {
     "desugar": ("R64 desugar 集成：desugar_module(dc=0) 只做语法级脱糖（lambda/推导式/装饰器；dataclass 展开归 lower），合成 FUNCDEF 补完整 args_info（否则方法 ABI 误判无 self）",
-                  "db9c16c85fd1988b"),
+                  "R68 qdebt: lambda 合成 FUNCDEF/Return 节点带源码行"
+                  "（lower 形参序言/语句 mark 的行注记）",
+                  "ac823086d7f5c03c"),
     "pa_compiler": ("R44 optspike: --opt=fold 门控 + opt_apply/opt_report 调用"
                      "（docs/arch/97-r44-optspike.md）；R46 licm: --opt=licm|all 门控"
                      "（docs/arch/99-r46-licm.md）；R46 pymod: canonical 契约开关/模块接入"
@@ -332,7 +334,12 @@ POST_SPLIT_EDITS = {
                " dataclass 展开段 + 多基类解析/MRO/布局基类/字段前缀/vtable 合并；"
                "lower_base 的 Cls 多继承字段与 cls_build_lk MRO 合并；lower_mod_a 的"
                "MRO vtable 合并；asm/asm_func 的 MRO 祖先判据）",
-               "13da49060f8fbcf4"),
+               "R68 qdebt: IR 逐字节 +5 —— typed list literal 的 unknown 源 retain 走"
+               "注册表（pa_rc_inc_unknown）+ 形参序言/入口 mark 行注记 = 函数定义行 +"
+               " bytes + bytes 走通用 Bin（bin.add；不是 pa_bytes_concat）+"
+               " sorted/list.sort(key=) 的 reverse 用 ~kind 编码（不再 pa_list_reverse；"
+               "lower_mod/lower_call/lower_op/lower_op_method）",
+               "3b3232cc953e27ec"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module

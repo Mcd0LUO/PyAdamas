@@ -534,10 +534,15 @@ class Desugarer:
         for d in l.kw_defaults:
             self.desugar_expr(d, pre)
         ret: Node = mk_bin('Return', [l.kids[0]])
+        # 合成 return 语句的行 = lambda 行（stage0 的语句级 mark/cleanup 行注记）。
+        ret.line = l.line
         self.lambda_id += 1
         fname: str = '__pyadamas$lambda_' + str(self.lambda_id)
         fn: Node = Node()
         fn.kind = 'FUNCDEF'
+        # 合成函数的源码行 = lambda 表达式行（stage0 lower 的形参序言/mark 行注记
+        # 取 def 行；不设则 lower 期沿用上一条语句的行号）。
+        fn.line = l.line
         fn.head = 'FunctionDef(' + fname + ')'
         fn.args_info = args_info
         fn.params = format_params(args_info)

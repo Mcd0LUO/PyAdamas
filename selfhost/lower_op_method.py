@@ -760,12 +760,15 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
                     sopk = int(kinf[2])
                 keysv: int = sk_build_keys(m, f, env, recvsort, ets, keysort, kinf[0],
                                            kinf[1], sopk, int(kinf[3]))
-                kdsk: int = e_const_int(m, f, seq_sort_kind(kinf[0]))
+                # stage0 method_containers.cpp：key= 路径的 reverse 用 ~kind 编码
+                # （负数 = 按键降序，相等键仍按原下标升序），不再排完再 reverse。
+                kas: int = seq_sort_kind(kinf[0])
+                if revs == 1:
+                    kas = -kas - 1
+                kdsk: int = e_const_int(m, f, kas)
                 dcsk: int = e_const_str(m, f, intern_str(m, seq_sort_desc(kinf[0])))
                 e_call_rt_void(m, f, "pa_list_sort_by_inplace",
                                [recvsort, keysv, kdsk, dcsk])
-                if revs == 1:
-                    e_call_rt_void(m, f, "pa_list_reverse", [recvsort])
                 return e_const_none(m, f)
             kds: int = e_const_int(m, f, seq_sort_kind(seq_et))
             dcs: int = e_const_str(m, f, intern_str(m, seq_sort_desc(seq_et)))
