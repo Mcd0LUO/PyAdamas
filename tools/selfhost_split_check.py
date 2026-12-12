@@ -545,7 +545,12 @@ POST_SPLIT_EDITS = {
                "普通 ABI；lower 侧 unknown 基座下标发射，IR/asm 契约）",
                "R69 M4 向量化最小子集：新增 asm_o2_vec.py 段（stage0 backend/vect 模板 A 的 SSE2/AVX2/AVX-512 三段发射复刻；asm_func.emit_block 块首分派 o2_vec_try；-O0 零调用）",
                "R69 T-COV B02: unknown 值域值面 —— 显式联合类型签名面（sup_ty/ann_union_join/type 文本）+ isinstance 窄化（narrow_isinstance/namedexpr）与 unknown 静态类型的 isinstance 运行期探针（pa_is_str/pa_is_seq/pa_is_dict/pa_is_complex/pa_any_is_float 注册为 GENERIC_RTS）+ unknown 接收者属性读 pa_dyn_get_attr（asm_analysis.ty_class/ty_maybe_pointer 把联合类型按 unknown 帧分类；corpus accepted 406->415，canonical 572/572 逐字节不变）",
-               "7d4a42b134c6563f"),
+               "R70 qdebt ptag: P3-1b 非 type_tags tag ABI 建模 —— unknown 槽形参函数双入口"
+               "gadget（xorl %r11d/jmp \$pb/\$pt 标签）+ 序言 emit_ptag_param_load 装载形参 tag、"
+               "直调 tag 数组写栈实参之后 + leaq %r11/call \$pt 入口、unknown 返回 %rdx 带 tag"
+               "并在直调点读回（门控 tags_on(m)；type_tags 口径同形保留）。corpus asm 逐字节"
+               "330->335（list_sort_key/stable_reverse_keys/sort_key_str_method/163/402）",
+               "45dbae00b23a5035"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环
