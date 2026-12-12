@@ -642,33 +642,31 @@ def analyze_func(m: Module, f: Func) -> None:
     # R63 M4 RA：-O2 用 lower 交出的精确 slot_owned 池重建基础槽的 owned 清单
     # （见 asm_o2.o2_frame_owned_overrides；-O0 返回空 → 走原文本启发式，契约不变）。
     base_owned: list[int] = o2_frame_owned_overrides(f)
+    # R68 M4：slot_unknown 池（帧记录 scan 清单）与基础槽位清单的 stage0 口径
+    # 重建（args: owned, owned_unknown, scan 三个按槽号索引的位表）。
+    base_unk: list[int] = o2_frame_unknown_overrides(f)
     n_base: int = len(base_owned)
+    bfe: list[list[int]] = o2_base_frame_entries(f, base_owned, base_unk)
     s: int = 0
     while s < f.n_named:
         t: str = f.slot_ty[s]
         cls: int = ty_class(t)
         if cls < 0:
             fail("unknown slot type in frame-record derivation: " + t)
-        if cls == 1:
-            if f.slot_reg[s] != "":
-                pass
-            elif s < n_base:
-                if base_owned[s] == 1:
-                    owned.append(s)
-                    owned_unknown.append(0)
-            elif ((param_slot[s] == 0 or has_store[s] == 1) and released[s] == 1):
+        if f.slot_reg[s] != "":
+            pass
+        elif s < n_base:
+            if bfe[0][s] == 1:
+                owned.append(s)
+                owned_unknown.append(bfe[1][s])
+            elif bfe[2][s] == 1:
+                scan.append(s)
+        elif cls == 1:
+            if ((param_slot[s] == 0 or has_store[s] == 1) and released[s] == 1):
                 owned.append(s)
                 owned_unknown.append(0)
         elif cls == 2:
-            if f.slot_reg[s] != "":
-                pass
-            elif s < n_base:
-                if base_owned[s] == 1:
-                    owned.append(s)
-                    owned_unknown.append(1)
-                else:
-                    scan.append(s)
-            elif has_store[s] == 1 and released[s] == 1:
+            if has_store[s] == 1 and released[s] == 1:
                 owned.append(s)
                 owned_unknown.append(1)
             else:
@@ -693,6 +691,9 @@ def analyze_func(m: Module, f: Func) -> None:
                         mask[idx] = mask[idx] | bit
                         nbits += 1
             v += 1
+        # R68 M4：-O2 补 lower/inline 交出的幽灵与追加 vreg 的 maybe-pointer 位
+        #（IR 文本不可见；-O0 零调用、scan_mask 契约不变）。
+        nbits = o2_scan_mask_mp(f, mask, nbits)
         if nbits > 0:
             scan_words = nwords
             if nbits * 2 <= nwords:

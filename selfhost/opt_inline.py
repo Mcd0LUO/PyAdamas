@@ -695,6 +695,13 @@ class InlCtx:
             vmap.append(base + v)
             v += 1
         INL_NV[fi] = base + self.nvcallee
+        # R68 M4：把 callee 的 maybe-pointer 位随 vreg 映射拷给调用方（C++
+        # inline_at 的 fn.vreg_ty.push_back(callee.vreg_ty[v]) 口径；帧记录临时区
+        # 扫描位图用，IR 文本不可见）。
+        v = 0
+        while v < self.nvcallee:
+            inl_vmp_add(fi, base + v, inl_vmp_callee_flag(cidx, v))
+            v += 1
         self.vmap = vmap
         rsub: list[int] = inl_minus_list(self.nvcallee)
         bi2: int = 0
@@ -1124,6 +1131,7 @@ def opt_pass_inline(m: IRModule) -> list[int]:
         INL_NV.pop()
     INL_ENTRY[0] = -1
     inl_ext_reset(len(m.funcs))
+    inl_vmp_reset(len(m.funcs))
     sites0: int = INL_STATS[0]
     rew0: int = INL_STATS[1]
     nf: int = len(m.funcs)
@@ -1135,6 +1143,7 @@ def opt_pass_inline(m: IRModule) -> list[int]:
         st: list[list[int]] = inl_predict_state(f, nv)
         INL_OWNED.append(st[0])
         INL_UNK.append(st[1])
+        inl_unk_fix(fi, INL_UNK[fi])
         if INL_ENTRY[0] < 0 and f.label == "__pa_main":
             INL_ENTRY[0] = fi
         fi += 1

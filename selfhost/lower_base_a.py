@@ -186,3 +186,157 @@ def ann_sub_extra(bn: str) -> str:
     if bn == "deque" or bn == "Deque":
         return "collections.deque"
     return ""
+
+
+# ── R68 M4：进程内元数据交接（IR dump 不可见的 stage0 进程状态）────────────
+# ① SLUNK：每函数基础槽的 slot_unknown（stage0 IRFunction::slot_unknown）。
+#    stage0 build_frame_scan_info 的帧记录 scan 清单判据是
+#    !owned && (slot_unknown || 类型是 unknown)；堆类型槽「曾收到非堆/unknown
+#    源」也置位。canonical -O2 要精确重建（文本启发式看不到这个历史位）。
+# ② VMP：每函数基础 vreg 的 maybe-pointer 位（stage0 build_frame_scan_info 的
+#    maybe_pointer(fn.vreg_ty[v])）。-O2 优化删掉定义指令后的幽灵 vreg 在 IR
+#    文本里不可见，但 C++ 的 vreg_ty 仍参与临时区扫描位图（scan_mask）的收窄。
+# 交接机制与 HANDLER_POOL/VREG_POOL/OWNED_FLAT 一致：lower 结束按函数序填充，
+# asm 侧按 f.idx 取用；-O0 不消费（契约产物逐字节不变）。
+SLUNK_FLAT: list[int] = []
+SLUNK_OFF: list[int] = []
+VMP_FLAT: list[int] = []
+VMP_OFF: list[int] = []
+
+
+def lower_ty_maybe_pointer(t: str) -> int:
+    # stage0 backend/block.cpp build_frame_scan_info 的 maybe_pointer 类型面
+    # （TyKind::Unknown/BoundMethod/StructPtr；Optional 递归到内层）。
+    t2: str = t
+    k: int = 0
+    while k + 7 <= len(t2):
+        if t2[k:k + 7] == " | None":
+            t2 = t2[0:k]
+            k = -1
+            break
+        k += 1
+    if t2 == "unknown":
+        return 1
+    if t2[0:4] == "ptr[" or t2 == "ptr":
+        return 1
+    if t2[0:7] == "method ":
+        return 1
+    return 0
+
+
+def lower_store_slot_idx(rec: Rec) -> int:
+    # Rec.text 形如 "store.slot s3, %15"（lower 期 store.slot 的槽号面）。
+    tx: str = rec.text
+    lead: str = "store.slot s"
+    i: int = 0
+    while i + 12 <= len(tx):
+        if tx[i:i + 12] == lead:
+            v: int = 0
+            i += 12
+            while i < len(tx) and tx[i] >= "0" and tx[i] <= "9":
+                v = v * 10 + (ord(tx[i]) - 48)
+                i += 1
+            return v
+        i += 1
+    return -1
+
+
+def lower_meta_pools_fill(m: IrMod) -> None:
+    while len(SLUNK_FLAT) > 0:
+        SLUNK_FLAT.pop()
+    while len(SLUNK_OFF) > 0:
+        SLUNK_OFF.pop()
+    while len(VMP_FLAT) > 0:
+        VMP_FLAT.pop()
+    while len(VMP_OFF) > 0:
+        VMP_OFF.pop()
+    i: int = 0
+    while i < len(m.funcs):
+        of: IrFn = m.funcs[i]
+        SLUNK_OFF.append(len(SLUNK_FLAT))
+        # R68 M4：C++ store_slot 的「unknown→已知类型升级」历史位（typecheck 把
+        # 循环目标声成 unknown、lower 首次写已知值时置 slot_unknown；IR 文本面
+        # 不可见）。可观测来源（C++ 全语料实测只有这两类）：
+        #   ① 函数内 for-gen 循环目标、槽类型 None：generator 元素类型 tc 未定；
+        #   ② 函数内用户类迭代目标（for.iter 老 setjmp 路径）：__next__ 动态派发。
+        # 模块级循环目标落在全局（无槽），入口 __pa_main 因此排除。
+        su: list[int] = []
+        s = 0
+        while s < len(of.slot_ty):
+            u: int = 0
+            if s < len(of.slot_unknown) and of.slot_unknown[s] == 1:
+                u = 1
+            su.append(u)
+            s += 1
+        b: int = 0
+        while b < len(of.blocks):
+            nm: str = of.blocks[b].name
+            gen_loop: int = find_sub(nm, "for.gen.body")
+            it_loop: int = find_sub(nm, "for.iter.fetch")
+            if gen_loop >= 0 or it_loop >= 0:
+                first_s: int = -1
+                last_s: int = -1
+                for in2 in of.blocks[b].insts:
+                    if in2.op == "store.slot":
+                        sidx: int = lower_store_slot_idx(in2)
+                    else:
+                        sidx = -1
+                    if sidx >= 0:
+                        if first_s < 0:
+                            first_s = sidx
+                        last_s = sidx
+                tgt: int = -1
+                if gen_loop >= 0:
+                    tgt = first_s
+                    if tgt >= 0 and tgt < len(of.slot_ty):
+                        if of.slot_ty[tgt] != "None" and of.slot_ty[tgt] != "unknown":
+                            tgt = -1
+                else:
+                    tgt = last_s
+                    if of.idx == 0:
+                        tgt = -1
+                if tgt >= 0 and tgt < len(su):
+                    su[tgt] = 1
+            b += 1
+        s: int = 0
+        while s < len(of.slot_ty):
+            SLUNK_FLAT.append(su[s])
+            s += 1
+        VMP_OFF.append(len(VMP_FLAT))
+        v: int = 0
+        while v < len(of.vtypes):
+            VMP_FLAT.append(lower_ty_maybe_pointer(of.vtypes[v]))
+            v += 1
+        i += 1
+    SLUNK_OFF.append(len(SLUNK_FLAT))
+    VMP_OFF.append(len(VMP_FLAT))
+
+
+def lower_slot_unknown_flags(fi: int) -> list[int]:
+    out: list[int] = []
+    if fi < 0 or fi + 1 >= len(SLUNK_OFF):
+        return out
+    i: int = SLUNK_OFF[fi]
+    while i < SLUNK_OFF[fi + 1]:
+        out.append(SLUNK_FLAT[i])
+        i += 1
+    return out
+
+
+def lower_vreg_mp_flag(fi: int, v: int) -> int:
+    if fi < 0 or fi + 1 >= len(VMP_OFF) or v < 0:
+        return 0
+    if v >= VMP_OFF[fi + 1] - VMP_OFF[fi]:
+        return 0
+    return VMP_FLAT[VMP_OFF[fi] + v]
+
+
+def lower_vreg_mp_flags(fi: int) -> list[int]:
+    out: list[int] = []
+    if fi < 0 or fi + 1 >= len(VMP_OFF):
+        return out
+    i: int = VMP_OFF[fi]
+    while i < VMP_OFF[fi + 1]:
+        out.append(VMP_FLAT[i])
+        i += 1
+    return out
