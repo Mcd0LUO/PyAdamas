@@ -459,7 +459,7 @@ def comp_gen_level(m: IrMod, f: IrFn, env: Env, gens: list[Node], gi: int,
     if tg.kind == "LEAF" and tg.head[0:5] == "Name(":
         nm: str = head_args(tg.head)
         cs: int = comp_slot_bind_or_set(f, nm, ety)
-        e_store_slot(m, f, cs, ev)
+        comp_store_target(m, f, cs, ev, ety)
     else:
         unsup("non-name for target in a comprehension")
     # if 过滤器：任一不成立跳自增块。
@@ -560,4 +560,92 @@ def gen_comp(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     comp_gen_level(m, f, env, gens, 0, ckind, rty, elem_ty, val_ty, acc,
                    elt_n, key_n, val_n)
     comp_scope_pop()
+    return acc
+
+
+def comp_store_target(m: IrMod, f: IrFn, slot: int, ev: int, ety: str) -> None:
+    # stage0 store_slot 的 comp 目标槽形态（impl_slots.cpp）：堆槽 retain 后覆盖旧值
+    # 并释放旧值；unknown 槽走注册表口径；标量槽裸存。
+    if is_heap(ety) == 1:
+        rc_inc(m, f, ev)
+        old: int = e_load_slot(m, f, slot, ety)
+        e_store_slot(m, f, slot, ev)
+        rc_dec(m, f, old)
+        f.slot_owned[slot] = 1
+        return
+    if ety == "unknown" or ety == "":
+        rc_inc_unknown(m, f, ev)
+        oldu: int = e_load_slot(m, f, slot, "unknown")
+        e_store_slot(m, f, slot, ev)
+        rc_dec_unknown(m, f, oldu)
+        f.slot_owned[slot] = 1
+        f.slot_unknown[slot] = 1
+        return
+    e_store_slot(m, f, slot, ev)
+
+
+# ── R66 B10：列表字面量里的 * 展开（stage0 lower_list_like 的 has_star 分支）──
+def star_elem_ty(m: IrMod, env: Env, n: Node) -> str:
+    # `[*x, ...]` 里 *x 对元素类型 join 的贡献：list[T] -> T；tuple 同构/变长 -> T，
+    # 异构 -> unknown；unknown -> unknown。
+    if len(n.kids) == 0:
+        return "unknown"
+    vt: str = expr_type(m, env, n.kids[0])
+    if ty_is_list_ty(vt) == 1:
+        it: str = list_inner_ty(vt)
+        if it == "":
+            return "unknown"
+        return it
+    if ty_is_tuple_ty(vt) == 1:
+        ets: list[str] = tuple_elem_tys(vt)
+        if len(ets) == 0:
+            return "unknown"
+        if len(ets) > 1 and ets[len(ets) - 1] == "...":
+            return ets[0]
+        homo: int = 1
+        i: int = 1
+        while i < len(ets):
+            if ets[i] != ets[0]:
+                homo = 0
+            i += 1
+        if homo == 1:
+            return ets[0]
+        return "unknown"
+    if vt == "unknown":
+        return "unknown"
+    unsup("'*' unpacking expects a list, got '" + vt + "'")
+    return ""
+
+
+def gen_star_list_lit(m: IrMod, f: IrFn, env: Env, n: Node, ty: str) -> int:
+    # stage0 expr_container.cpp lower_list_like 的 has_star 分支逐句复刻：
+    # pa_list_new(cap, ek) 后逐段 append/extend（元素所有权类别同普通字面量）。
+    ek: int = seq_list_kind(ty)
+    if ek == 3:
+        ek = 2
+    cap: int = e_const_int(m, f, len(n.kids))
+    kc: int = e_const_int(m, f, ek)
+    acc: int = e_call_rt(m, f, "pa_list_new", ty, [cap, kc])
+    inner: str = list_inner_ty(ty)
+    i: int = 0
+    while i < len(n.kids):
+        kid: Node = n.kids[i]
+        if kid.kind == "BIN" and kid.head == "Starred":
+            vnode: Node = kid.kids[0]
+            vt: str = expr_type(m, env, vnode)
+            if (ty_is_list_ty(vt) == 0 and ty_is_tuple_ty(vt) == 0 and
+                    vt != "unknown"):
+                unsup("'*' unpacking expects a list, got '" + vt + "'")
+            seg: int = gen_expr(m, f, env, vnode)
+            e_call_rt_void(m, f, "pa_list_extend", [acc, seg])
+            i += 1
+            continue
+        kty: str = expr_type(m, env, kid)
+        v: int = gen_expr(m, f, env, kid)
+        if inner != "":
+            v = coerce(m, f, v, kty, inner)
+        retain_elem_kind(m, f, v, ek, kty)
+        kb: int = e_const_int(m, f, ek)
+        e_call_rt_void(m, f, "pa_list_append", [acc, v, kb])
+        i += 1
     return acc

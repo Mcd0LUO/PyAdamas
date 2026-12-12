@@ -296,6 +296,14 @@
             et = "unknown"
             if m.expect[0:5] == "list[":
                 et = m.expect[5:len(m.expect) - 1]
+        hs_l: int = 0
+        ih: int = 0
+        while ih < len(n.kids):
+            if n.kids[ih].kind == "BIN" and n.kids[ih].head == "Starred":
+                hs_l = 1
+            ih += 1
+        if hs_l == 1:
+            return gen_star_list_lit(m, f, env, n, "list[" + et + "]")
         vals: list[int] = []
         fresh_vals: list[int] = []
         i4: int = 0
@@ -432,7 +440,10 @@ def list_elem_ty2(m: IrMod, env: Env, n: Node) -> str:
     # list[unknown]；元素可能是标量/堆指针，所有权按元素静态类型分别算）。
     et: str = IR_INT
     if len(n.kids) > 0:
-        et = expr_type(m, env, n.kids[0])
+        if n.kids[0].kind == "BIN" and n.kids[0].head == "Starred":
+            et = star_elem_ty(m, env, n.kids[0])
+        else:
+            et = expr_type(m, env, n.kids[0])
         if et == IR_NONE:
             # stage0 typecheck：[None] 的元素 join 退化成 unknown。
             et = "unknown"
@@ -445,7 +456,11 @@ def list_elem_ty2(m: IrMod, env: Env, n: Node) -> str:
                 unsup("list literal element type " + et)
     i: int = 0
     while i < len(n.kids):
-        ti: str = expr_type(m, env, n.kids[i])
+        ti: str = ""
+        if n.kids[i].kind == "BIN" and n.kids[i].head == "Starred":
+            ti = star_elem_ty(m, env, n.kids[i])
+        else:
+            ti = expr_type(m, env, n.kids[i])
         if ti == IR_NONE:
             ti = "unknown"
         if ti != et:

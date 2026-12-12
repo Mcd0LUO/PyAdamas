@@ -316,8 +316,9 @@ POST_SPLIT_EDITS = {
                "stage0 lower/comp.cpp 同步最小分支复刻 —— list/tuple/str/dict/set/range/unknown"
                "迭代源、多层 for + if、comp_slots 作用域、rc 水位/len 重读补丁；lower_expr/"
                "lower_expr_a 名字读点与 LC/SCGE/DCMP 分派接入；desugar 合成的 LABELED Call 与 "
-               "parser CALL 同形）",
-               "15b2c16953ceacd7"),
+               "parser CALL 同形；列表字面量 * 展开（lower_list_like has_star 分支）；"
+               "for 目标槽按 stage0 store_slot 口径 retain/释放旧值）",
+               "c457f0733f1d1162"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
