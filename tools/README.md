@@ -136,6 +136,24 @@ diff.patch，exit 1，失败 work 保留）；二进制注入 → `binary_mismat
 - 闸门冷跑 ~93s 是 T4 的净增量（同指纹重跑才 ~1s）。它换的是「自举源码改动静默破坏不动点」这类事故的
   拦截能力，因此 T4 只对**编译器源码/生成器/本脚本**触发，`tests/selfhost/**` 不触发。
 
+## selfhost_seed.sh —— 自举 seed 生成 + 固定点 sha 校验（R71 切换计划）
+
+口径/背景见 `docs/arch/162-r71-selfhost-switch-plan.md`。把「C++ stage0 -O2 编 L5 全量拼合源码 → 自举编译器
+二进制（seed）」固化成可复现件；只读 stage0/selfhost，只写 `--out`（默认 `build/seed/`），不改 src/runtime/selfhost。
+
+```bash
+bash tools/selfhost_seed.sh --dry-run              # 只打印计划（不写盘）
+bash tools/selfhost_seed.sh --verify               # 生成 seed + P1==P2 + stage2==stage3（~3–5 分钟）
+bash tools/selfhost_seed.sh --verify --no-rebuild  # 复用已有 L5/seed 直接校验
+```
+
+- 产物：`build/seed/{L5_full.py,seed,manifest.json}`；`--verify` 另加 `P1.s/P2.s/stage2/stage3`。
+- 判据：seed = stage0 -O2 编 L5（即 `bootstrap_fixedpoint2.sh` 的 stage1）；`--verify` 断言 P1==P2（asm 逐字节）
+  + stage2==stage3（二进制逐字节），与 bfp2 主/次判据同口径。
+- manifest 记录 stage0/rt.o/L5/seed/P1/P2/stage2/stage3 的 sha256、版本、host、命令；L5 绝对路径进产物
+  （跨机器复现需固定路径，见文档 §6）。
+- 退出码：0 成功/固定点成立；1 校验失败；2 环境/参数/构建错误。
+
 ## prodbin_pipeline.py —— 生产二进制管线（T-PROD / 战役 M3 前哨，R56）
 
 口径与判据草案见 `docs/arch/122-selfhost-o2-bootstrap-draft.md`。只读使用 stage0（`build/lead/pyadamas`），
