@@ -370,3 +370,158 @@ def list_elem_ty2(m: IrMod, env: Env, n: Node) -> str:
                 et = "unknown"
         i += 1
     return et
+# ── R59 m4-parity：@dataclass 合成 __repr__/__eq__（stage0 typecheck/dataclass.cpp）──
+# canonical 输入是裸 AST（无 desugar 遍），stage0 在 typecheck 期把合成方法注入
+# 类体。这里按 C++ 的合成 AST 形态逐节点复刻（字符串片段/操作数次序/行号一致）：
+#   __repr__: return "<Qual>(" + "f=" + repr(self.f) + ", " + ... + ")"
+#   __eq__  : if isinstance(other, <Qual>):
+#                 __pa_dc_o: <Qual> = other
+#                 return self.f == __pa_dc_o.f and ...
+#             return False
+# 合成节点行号统一 = 类定义行（stage0 同口径；IR 的 @行号契约）。
+def dc_str_leaf(s: str, line: int) -> Node:
+    n: Node = new_node("LEAF", "Constant(" + quote_str(s) + ")")
+    n.line = line
+    return n
+
+def dc_name_leaf(nm: str, line: int) -> Node:
+    n: Node = new_node("LEAF", "Name(" + nm + ")")
+    n.line = line
+    return n
+
+def dc_self_attr(field: str, line: int) -> Node:
+    n: Node = new_node("BIN", "Attribute(." + field + ")")
+    n.line = line
+    n.kids.append(dc_name_leaf("self", line))
+    return n
+
+def dc_bin_add(l: Node, r: Node, line: int) -> Node:
+    n: Node = new_node("BIN", "BinOp(+)")
+    n.line = line
+    n.kids.append(l)
+    n.kids.append(r)
+    return n
+
+def dc_call1(fname: str, arg: Node, line: int) -> Node:
+    n: Node = new_node("CALL", "Call")
+    n.line = line
+    n.kids.append(dc_name_leaf(fname, line))
+    add_group(n, "func:", n.kids)
+    n.kids = []
+    add_group(n, "args:", [arg])
+    return n
+
+def dc_fields_of(bs: list[Node]) -> list[str]:
+    out: list[str] = []
+    j: int = 0
+    while j < len(bs):
+        b: Node = bs[j]
+        if b.kind == "LABELED" and b.head == "AnnAssign":
+            tg: Node = grp(b, "target:")[0]
+            if tg.kind != "LEAF" or tg.head[0:5] != "Name(":
+                unsup("dataclass field target")
+            out.append(head_args(tg.head))
+        j += 1
+    return out
+
+def dc_repr_node(st: Node, bs: list[Node]) -> Node:
+    line: int = st.line
+    fn: Node = new_node("FUNCDEF", "FunctionDef(__repr__)")
+    fn.line = line
+    fn.dc_synth = 1
+    fn.args_info.append(make_arg("self", "arg"))
+    fn.pannot.append(Node())
+    fn.params = format_params(fn.args_info)
+    one_group(fn, "returns:", dc_name_leaf("str", line))
+    fnames: list[str] = dc_fields_of(bs)
+    acc: Node = dc_str_leaf(head_args(st.head) + "(", line)
+    j: int = 0
+    while j < len(fnames):
+        if j > 0:
+            acc = dc_bin_add(acc, dc_str_leaf(", ", line), line)
+        acc = dc_bin_add(acc, dc_str_leaf(fnames[j] + "=", line), line)
+        acc = dc_bin_add(acc, dc_call1("repr", dc_self_attr(fnames[j], line), line), line)
+        j += 1
+    acc = dc_bin_add(acc, dc_str_leaf(")", line), line)
+    ret: Node = new_node("BIN", "Return")
+    ret.line = line
+    ret.kids.append(acc)
+    add_group(fn, "body:", [ret])
+    return fn
+
+def dc_eq_node(st: Node, bs: list[Node]) -> Node:
+    line: int = st.line
+    cname: str = head_args(st.head)
+    fn: Node = new_node("FUNCDEF", "FunctionDef(__eq__)")
+    fn.line = line
+    fn.dc_synth = 1
+    fn.args_info.append(make_arg("self", "arg"))
+    fn.pannot.append(Node())
+    # stage0：other 无注解（typecheck 后是 unknown 域，isinstance 走运行期探针）。
+    fn.args_info.append(make_arg("other", "arg"))
+    fn.pannot.append(Node())
+    fn.params = format_params(fn.args_info)
+    one_group(fn, "returns:", dc_name_leaf("bool", line))
+    guard: Node = new_node("CALL", "Call")
+    guard.line = line
+    guard.kids.append(dc_name_leaf("isinstance", line))
+    add_group(guard, "func:", guard.kids)
+    guard.kids = []
+    add_group(guard, "args:", [dc_name_leaf("other", line), dc_name_leaf(cname, line)])
+    ifn: Node = new_node("IF", "If")
+    ifn.line = line
+    one_group(ifn, "branch(test):", guard)
+    bd: list[Node] = []
+    bind: Node = new_node("LABELED", "AnnAssign")
+    bind.line = line
+    one_group(bind, "target:", dc_name_leaf("__pa_dc_o", line))
+    one_group(bind, "annotation:", dc_name_leaf(cname, line))
+    one_group(bind, "value:", dc_name_leaf("other", line))
+    bd.append(bind)
+    ret: Node = new_node("BIN", "Return")
+    ret.line = line
+    fnames: list[str] = dc_fields_of(bs)
+    if len(fnames) == 0:
+        ret.kids.append(dc_name_leaf("True", line))
+    else:
+        conj: Node = new_node("BIN", "BoolOp(and)")
+        conj.line = line
+        j: int = 0
+        while j < len(fnames):
+            cmp: Node = new_node("CMP", "Compare")
+            cmp.line = line
+            cmp.labels.append("==")
+            cmp.kids.append(dc_self_attr(fnames[j], line))
+            rhs: Node = new_node("BIN", "Attribute(." + fnames[j] + ")")
+            rhs.line = line
+            rhs.kids.append(dc_name_leaf("__pa_dc_o", line))
+            cmp.kids.append(rhs)
+            conj.kids.append(cmp)
+            j += 1
+        ret.kids.append(conj)
+    bd.append(ret)
+    add_group(ifn, "body:", bd)
+    retf: Node = new_node("BIN", "Return")
+    retf.line = line
+    retf.kids.append(dc_name_leaf("False", line))
+    add_group(ifn, "orelse:", [retf])
+    add_group(fn, "body:", [ifn])
+    return fn
+
+def dc_expand_repr_eq(st: Node, bs: list[Node]) -> None:
+    has_repr: int = 0
+    has_eq: int = 0
+    j: int = 0
+    while j < len(bs):
+        b: Node = bs[j]
+        if b.kind == "FUNCDEF":
+            mn: str = head_args(b.head)
+            if mn == "__repr__":
+                has_repr = 1
+            elif mn == "__eq__":
+                has_eq = 1
+        j += 1
+    if has_repr == 0:
+        bs.append(dc_repr_node(st, bs))
+    if has_eq == 0:
+        bs.append(dc_eq_node(st, bs))

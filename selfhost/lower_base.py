@@ -599,6 +599,9 @@ class IrFn:
         # R52 cover1：unknown 槽的「持有引用」静态标记（stage0 slot_owned）。
         # 出口 release_slots 只释放写过的 unknown 槽（未写过的槽是 0，不能 dec）。
         self.slot_owned: list[int] = []
+        # R59 m4-parity：堆槽「曾收到非堆/unknown 源」标记（stage0 slot_unknown）：
+        # 覆盖释放与出口释放改用注册表 dec（rc_dec_unknown）。
+        self.slot_unknown: list[int] = []
         self.slot_names: list[str] = []  # 槽号 -> 名字（查表用）
         self.slot_ids: list[int] = []
         self.blocks: list[BBlk] = []

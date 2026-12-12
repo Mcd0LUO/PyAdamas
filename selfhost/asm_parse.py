@@ -181,14 +181,20 @@ def parse_ir_source(path: str) -> Src:
             imp_src_finish(lines, flds, ftys, mths, imp_names, imp_tys,
                            imp_hint, imp_seq)
             if is_dc == 1:
-                hdc: int = 0
-                mq: int = 0
-                while mq < len(mths):
-                    if mths[mq] == "__init__":
-                        hdc = 1
-                    mq += 1
-                if hdc == 0:
-                    mths.append("__init__")
+                # R59 m4-parity：stage0 dataclass 展开按 init/repr/eq 顺序合成，
+                # 源码文本里看不到——补进方法表（IR vtable/类元数据同口径）。
+                dn: list[str] = ["__init__", "__repr__", "__eq__"]
+                dq: int = 0
+                while dq < len(dn):
+                    hdc: int = 0
+                    mq: int = 0
+                    while mq < len(mths):
+                        if mths[mq] == dn[dq]:
+                            hdc = 1
+                        mq += 1
+                    if hdc == 0:
+                        mths.append(dn[dq])
+                    dq += 1
             cnames.append(cname)
             cfields.append(flds)
             cmethods.append(mths)
@@ -852,6 +858,10 @@ def parse_ir(path: str) -> Module:
             continue
         i += 1
     m: Module = Module(globals_, strings, pubs, funcs)
+    # R59 m4-parity：canonical 路径的下一次 parse 前 lower 已判定 lang_gaps；
+    # 同步 asm 侧的 P2（type_tags）构建标志（纯 IR 模式恒 0）。
+    m.type_tags = lower_lang_gaps()
+    ASM_TYPE_TAGS[0] = m.type_tags
     m.global_tys = globals_tys
     m.cls_names = cls_names
     m.cls_nfields = cls_nfields

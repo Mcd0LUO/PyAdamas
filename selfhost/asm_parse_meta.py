@@ -221,6 +221,9 @@ class Module:
         # R51 P3 shadow tag 门控（stage0 backend/codegen.cpp：模块含
         # AnyArith/AnyCmp/AnyNeg/AnyBigBinary/AnyInvert 即开）。-1 = 未分析。
         self.tags_on: int = -1
+        # R59 m4-parity：P2（type_tags）构建标志（stage0 prog.type_tags；lang_gaps
+        # 强制打开）。parse_ir 时同步 ASM_TYPE_TAGS；纯 IR 模式恒 0。
+        self.type_tags: int = 0
 
 
 @dataclass

@@ -217,6 +217,13 @@ def gen_builtin_isinstance(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     elif nm == "list" or nm == "dict" or nm == "tuple":
         if tgt == nm:
             hit = 1
+    elif cls_find(nm) >= 0:
+        # R59 m4-parity：类目标（stage0 builtin_reflect 的 Class 分支）——运行期
+        # pa_is_instance_of(值, 类 id)。类 id = fnv1a64("__main__." + 类名) 的
+        # 有符号 int64（stage0 module_symbols 的类 id 口径）。
+        v: int = gen_expr(m, f, env, ia[0])
+        cid: int = e_const_int(m, f, cls_id_hash("__main__." + nm))
+        return e_call_rt(m, f, "pa_is_instance_of", IR_BOOL, [v, cid])
     else:
         unsup("isinstance target " + nm)
     if tgt == "" and hit == 0:
@@ -568,6 +575,44 @@ def any_desc_of(t: str) -> int:
     if is_heap(t) == 1:
         return 111
     return 105
+def elem_chain(t: str) -> str:
+    # stage0 expr_ops_eq 的 append_elem_chain：容器元素链（每层一个字符）。
+    #   i=int/bool/None；s=str；f=float；b=big；l=子 list/tuple；d=子 dict；x=unknown。
+    et: str = "unknown"
+    if ty_is_list_ty(t) == 1:
+        et = list_inner_ty(t)
+    elif ty_is_tuple_ty(t) == 1:
+        es: list[str] = tuple_elem_tys(t)
+        if len(es) > 0:
+            et = es[0]
+    elif ty_is_dict_ty(t) == 1:
+        et = dict_val_ty(t)
+    if ty_is_list_ty(et) == 1 or ty_is_tuple_ty(et) == 1:
+        return "l" + elem_chain(et)
+    if ty_is_dict_ty(et) == 1:
+        return "d" + elem_chain(et)
+    if et == "big":
+        return "b"
+    kk: int = key_kind_of(et)
+    if kk == 0:
+        return "i"
+    if kk == 1:
+        return "s"
+    if kk == 2:
+        return "f"
+    return "x"
+
+def chain_all_x(c: str) -> int:
+    if len(c) == 0:
+        return 0
+    i: int = 0
+    while i < len(c):
+        if c[i] != "x":
+            return 0
+        i += 1
+    return 1
+
+
 def gen_compare(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     if len(n.labels) != 1 or len(n.kids) != 2:
         unsup("chained comparison")
@@ -647,6 +692,31 @@ def gen_compare(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         ab0: int = gen_expr(m, f, env, n.kids[0])
         bb0: int = gen_expr(m, f, env, n.kids[1])
         return e_cmp(m, f, kind, ab0, bb0)
+    # R59 m4-parity：容器相等（stage0 expr_ops_eq 的 lower_container_eq）——
+    # list/dict 逐元素比较走 pa_list_eq/pa_dict_eq(左, 右, 元素链串)。元素链
+    # 不同按 stage0 的「未知降级」规则：一侧全 x（信息缺失）→ 两边降级成 x；
+    # 真冲突 → fail-closed。
+    if ty_is_list_ty(lt) == 1 or ty_is_list_ty(rt) == 1:
+        if ty_is_list_ty(lt) == 0 or ty_is_list_ty(rt) == 0:
+            unsup("comparison list with " + lt + "/" + rt)
+        if op != "==" and op != "!=":
+            unsup("list ordering comparison")
+        lc: str = elem_chain(lt)
+        rc2: str = elem_chain(rt)
+        if lc != rc2:
+            if chain_all_x(lc) == 1 and chain_all_x(rc2) == 1:
+                unsup("comparison list[unknown] with list[unknown]")
+            if chain_all_x(lc) == 1 or chain_all_x(rc2) == 1:
+                lc = "x"
+            else:
+                unsup("comparison list elem chain " + lc + " vs " + rc2)
+        a1: int = gen_expr(m, f, env, n.kids[0])
+        b1: int = gen_expr(m, f, env, n.kids[1])
+        c1: int = e_const_str(m, f, intern_str(m, lc))
+        r1: int = e_call_rt(m, f, "pa_list_eq", IR_BOOL, [a1, b1, c1])
+        if op == "!=":
+            return e_un_not(m, f, r1)
+        return r1
     if lt == "big" or rt == "big":
         return gen_big_compare(m, f, env, n, kind, lt, rt)
     if lt == "unknown" or rt == "unknown":

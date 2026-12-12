@@ -968,3 +968,109 @@ def imp_infer_holes(body: list[Node], ext: list[str]) -> None:
             ci2.imp_hint[j2] = 1
         h += 1
 
+
+# ── R59 m4-parity：lang_gaps 模式（stage0 program_wants_lang_gaps 的 canonical 复刻）──
+# stage0 判据（src/main.cpp 0.951）：模块顶层某个 ClassDef 的**装饰器**是
+# dataclass 形态（Name(dataclass) / Attribute(.*.dataclass) / 这两种的 Call），
+# 且被编译文件是项目文件（非 stdlib //python3.x/ 路径）。canonical 输入都是显式
+# 项目文件，这里只复刻装饰器判据（stdlib 路径豁免不做）。命中后 stage0：
+#   * typecheck 全局放宽（P4 语言缺口：异常类当值 / file 协议 / traceback /
+#     精确 tag）→ 强制 type_tags；
+#   * lower 入口发 pa_lang_gaps_enable()、类定义处登记方法名→槽、dataclass
+#     合成 __init__/__repr__/__eq__；
+#   * asm 按 type_tags 形态发射（ptag 侧信道等）。
+# 本段只做 lower 侧可复刻的前三件事；asm 的 type_tags 发射见 R59 报告。
+LANG_GAPS: list[int] = [0]
+LG_FUNC_TY: str = "func(unknown=?, **unknown) -> unknown"
+LG_DC_NAME: str = "dataclass"
+
+def lg_on() -> int:
+    return LANG_GAPS[0]
+
+def lower_lang_gaps() -> int:
+    # asm 侧（parse_ir）取 lower 的 lang_gaps 判定（进程内交接；canonical 单模块）。
+    return LANG_GAPS[0]
+
+def lg_is_dc_dec(d: Node) -> int:
+    # 装饰器表达式 → 是否 dataclass（stage0 decorator_is_dataclass 同口径：
+    # 裸名、点号成员、以及这两种的调用形态）。
+    n: Node = d
+    if n.kind == "CALL":
+        fk: list[Node] = maybe_grp(n, "func:")
+        if len(fk) != 1:
+            return 0
+        n = fk[0]
+    if n.kind == "LEAF" and n.head[0:5] == "Name(":
+        if head_args(n.head) == LG_DC_NAME:
+            return 1
+        return 0
+    if n.kind == "BIN" and n.head[0:11] == "Attribute(.":
+        if n.head[11:len(n.head) - 1] == LG_DC_NAME:
+            return 1
+    return 0
+
+def lg_module_uses_dataclass(body: list[Node]) -> int:
+    i: int = 0
+    while i < len(body):
+        st: Node = body[i]
+        if st.kind == "CLASSDEF":
+            j: int = 0
+            while j < len(st.dec_exprs):
+                if lg_is_dc_dec(st.dec_exprs[j]) == 1:
+                    return 1
+                j += 1
+        i += 1
+    return 0
+
+def lg_setup(body: list[Node], srcpath: str) -> None:
+    LANG_GAPS[0] = lg_module_uses_dataclass(body)
+
+def lg_func_ty() -> str:
+    return LG_FUNC_TY
+
+def lg_binding_of(nm: str, mod: str) -> str:
+    # lang_gaps 的 `from dataclasses import dataclass` 绑定（stage0 native
+    # import 成员类型：func(unknown=?, **unknown) -> unknown）。
+    if LANG_GAPS[0] == 1 and mod == "dataclasses" and nm == LG_DC_NAME:
+        return LG_FUNC_TY
+    return ""
+
+def lg_is_dc_import(n: Node) -> int:
+    if LANG_GAPS[0] == 0:
+        return 0
+    if n.kind != "LEAF" or n.head != "ImportFrom(dataclasses)":
+        return 0
+    if len(n.labels) != 1 or n.labels[0] != LG_DC_NAME:
+        return 0
+    return 1
+
+def lg_emit_dc_import(m: IrMod, f: IrFn, n: Node) -> int:
+    # stage0 对 native import 的 -O0 形态：import.module + 模块成员 extern
+    # 全局装载 + 绑定全局写入（函数成员 = inc + raw store + dec 旧值）。
+    if lg_is_dc_import(n) == 0:
+        return 0
+    if f.label != "__pa_main":
+        unsup("dataclasses import inside function")
+    pymod_emit_import(m, f, "dataclasses")
+    ge: int = pymod_extern_global(m, "dataclasses", LG_DC_NAME, LG_FUNC_TY)
+    v: int = e_load_global(m, f, ge, LG_FUNC_TY)
+    rc_inc(m, f, v)
+    gi: int = gfind(m, LG_DC_NAME)
+    if gi < 0:
+        unsup("dataclass binding global missing")
+    old: int = e_load_global(m, f, gi, LG_FUNC_TY)
+    e_store_global_raw(m, f, gi, v)
+    rc_dec(m, f, old)
+    return 1
+
+def cls_id_hash(s: str) -> int:
+    # stage0 src/ir/module_symbols.cpp fnv1a64（类 id；有符号 int64 文本口径）。
+    # 末尾用 cast_u64→cast_i64 归一化符号（pyadamas 的 int 本就是 i64 位模式；
+    # CPython 侧 shim 用同两内建做补码回绕，两边一致）。
+    data: list[int] = u_utf8(s)
+    h: int = 1469598103934665603
+    i: int = 0
+    while i < len(data):
+        h = u_mul64(h ^ data[i], 1099511628211)
+        i += 1
+    return cast_i64(cast_u64(h))

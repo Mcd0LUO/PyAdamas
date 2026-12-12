@@ -91,6 +91,9 @@ class Node:
         # dump_node 不读（stage0 ast dump 也不显示 except 类型），ast 输出不变；
         # canonical lower 需要它生成 pa_exc_matches 的类型名。
         self.exc_types = []
+        # R59 m4-parity：dataclass 合成方法标记（prescan 用：合成的 __eq__ 第二
+        # 形参在 stage0 typecheck 里是 unknown 域）。dump_node 不读，ast 不变。
+        self.dc_synth = 0
 
 class ArgRec:
     name: str
@@ -1140,4 +1143,3 @@ class Lexer:
             self.scan_token()
         self.finish()
         return self.toks
-

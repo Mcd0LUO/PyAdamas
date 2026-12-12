@@ -111,6 +111,11 @@ def gen_vcall(st: EmitState, f: Func, ins: Inst) -> None:
                 emit2(st, "movq", s3, ARG_REGS[reg])
         k += 1
     emit1(st, "xorl", "%r10d, %r10d")
+    # R59 m4-parity：P2（type_tags）虚调用点清 ptag 侧信道（stage0
+    # call_abi.cpp 的三个虚/裸地址调用发射器同形：只清一对，不传 tag 数组）。
+    if asm_type_tags() == 1:
+        emit2(st, "movq", "$0", rt_tls("pa_ptag_in"))
+        emit2(st, "movq", "$0", rt_tls("pa_ptag_len"))
     emit1(st, "xorl", "%eax, %eax")
     emit1(st, "call", "*" + str(ins.ival * 8) + "(%r11)")
     if ins.dst >= 0 and f.use_count[ins.dst] > 0:
@@ -467,6 +472,22 @@ def def_line(m: Module, fidx: int) -> int:
 
 
 def fn_name(m: Module, f: Func) -> str:
+    # R59 m4-parity：lang_gaps 下 stage0 lower 给 IRFunction 填 debug_name（入口
+    # "<module>"、类方法 = 方法名）；IR dump 不带 debug_name，asm 侧按同一判据
+    # 重建（lower.cpp：is_entry → "<module>"；owner 存在 → f.name）。
+    if ASM_TYPE_TAGS[0] == 1:
+        if f.idx == 0:
+            return "<module>"
+        i0: int = 0
+        while i0 < len(m.cls_names):
+            pre: str = m.cls_names[i0] + "_"
+            if len(f.irname) > len(pre) and f.irname[0:len(pre)] == pre:
+                rest: str = f.irname[len(pre):]
+                pos9: int = rest.rfind("_")
+                if pos9 > 0:
+                    return rest[:pos9]
+                return rest
+            i0 += 1
     if f.idx == 0:
         return "__pa_main"
     # backend/codegen.cpp debug_display_name：IR 函数名在 '$' 处截断，再去掉
@@ -569,6 +590,12 @@ def emit_func(st: EmitState, m: Module, f: Func) -> None:
             if is_param[s] == 0:
                 emit2(st, "movq", "$0", slot_mop(f, s))
             s += 1
+        # R59 m4-parity：P2（type_tags）侧信道清零（stage0 backend/block.cpp：
+        # 无带 tag 形参的函数每次进入都清一次 —— 被调若不读，调用点的 stale
+        # 值可能被之后的运行时回调误读）。
+        if asm_type_tags() == 1 and fn_ptag_words(f) == 0:
+            emit2(st, "movq", "$0", rt_tls("pa_ptag_in"))
+            emit2(st, "movq", "$0", rt_tls("pa_ptag_len"))
         # 形参落位（backend/block.cpp emit_function）：SysV 整型/浮点各自计数；
         # 栈实参在返回地址上面：rsp + 帧长 + 8 + stack_off（movq 原样搬）。
         ptypes: list[str] = []

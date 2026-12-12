@@ -150,7 +150,13 @@ def gen_call_direct(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
                 emit2(st, "movq", s, ARG_REGS[reg])
         i += 1
     emit1(st, "xorl", "%eax, %eax")
+    # R59 m4-parity：P2（type_tags）直调 tag ABI —— tag 数组 + ptag 侧信道装填
+    # （stage0 call.cpp gen_call_direct；门控关时不发，asm 逐字节不变）。
+    if asm_type_tags() == 1:
+        emit_ptag_call_pre(st, m, f, ins, locs)
     emit1(st, "call", ".Lf" + str(ins.func))
+    if asm_type_tags() == 1:
+        emit_ptag_call_post(st)
     if ins.dst >= 0:
         # backend/impl.cpp dst_unused：结果无人使用时 stage0 不发写回（顶层
         # `main()` 这类丢弃返回值的调用就是这种形态）。
@@ -273,6 +279,15 @@ GENERIC_RTS: list[str] = ["pa_str_concat", "pa_list_append", "pa_str_method",
 # R49：unknown 域的 str()/repr()（普通 ABI：一个指针实参，返回新堆串）。
 GENERIC_RTS.append("pa_str_any")
 GENERIC_RTS.append("pa_repr_any")
+# R59 m4-parity：lang_gaps 运行期入口（stage0 RtFn -O0 普通 ABI 直调）：入口
+# 门控置位、类方法名→槽登记、运行期 isinstance 探针、bytes 的 lang_gaps repr。
+GENERIC_RTS.append("pa_lang_gaps_enable")
+GENERIC_RTS.append("pa_method_register")
+GENERIC_RTS.append("pa_is_instance_of")
+GENERIC_RTS.append("pa_repr_bytes")
+# R59 m4-parity：容器相等（dataclass __eq__ 的字段比较）普通 ABI 直调。
+GENERIC_RTS.append("pa_list_eq")
+GENERIC_RTS.append("pa_dict_eq")
 # R49：dict 打印（键/值列表物化 + 异构 dict 的运行期 repr）。
 GENERIC_RTS.append("pa_dict_keys")
 GENERIC_RTS.append("pa_dict_values")

@@ -368,13 +368,17 @@ def gen_assign_to(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> No
             if fresh_take(f, v) == 1:
                 rc_temp_take(m, f, v)
                 f.rc_pushes -= 1
+            elif vty == "unknown" or vty == "":
+                rc_inc_unknown(m, f, v)   # R59：stage0 retain_for_store 的 unknown 源分支
             else:
                 rc_inc(m, f, v)
+            if vty == "" or is_heap(vty) == 0:
+                f.slot_unknown[s] = 1   # R59：stage0 store_slot 的 !ir_is_heap(src) 口径
             old2: int = e_load_slot(m, f, s, ty2)
             e_store_slot(m, f, s, v)
             # R57 R-COV：可选异常槽（Exception | None）按 stage0 的槽口径用
             # 注册表 dec（slot 可能存标量 0/None）。
-            if ty2 == IR_EXC_OPT:
+            if ty2 == IR_EXC_OPT or f.slot_unknown[s] == 1:
                 rc_dec_unknown(m, f, old2)
             else:
                 rc_dec(m, f, old2)
