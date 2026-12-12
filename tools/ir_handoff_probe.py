@@ -19,6 +19,9 @@
   corpus  572 个 tests/selfhost/asm_cases 的语料级相分布（委托 pa_speed_profile.py）。
   all     l5 + corpus。
 
+R69 起 `--handoff` 的默认口径随生产开关翻转：A1 = 不设环境变量的生产默认（交接 + .ir
+落盘），A0 显式 PYADAMAS_IR_HANDOFF=0 回退文本路径，A2 = CANON_IR_TEXT=0 生产形态。
+
 退出码：0 = 测量完成且产物一致；1 = 产物不一致/插桩锚点失配；2 = 环境/参数错误。
 """
 import argparse
@@ -176,13 +179,14 @@ def measure_dump_variant(wp, stage0, l5, env):
     return dv
 
 
-# ── R68 IR 内存交接 A/B（docs/arch/156 §4.2/§6.6）──────────────────────────────
-# 三个变体：A0 = 基线（文本路径 + .ir 落盘）；A1 = 内存交接（.ir 仍落盘 = 契约模式）；
-# A2 = 生产形态（内存交接 + 不落 .ir：省 dump_ir 文本装配 + .ir 写盘 + 文本解析层）。
+# ── R68/R69 IR 内存交接 A/B（docs/arch/156 §4.2/§4.4/§6.6）────────────────────
+# R69 默认口径：A1 = 不设环境变量 = 生产默认（内存交接 + .ir 仍落盘，canonical 契约）；
+# A0 = 回退（PYADAMAS_IR_HANDOFF=0：文本路径 + .ir 落盘）；
+# A2 = 生产形态（交接 + CANON_IR_TEXT=0 不落 .ir：省 dump_ir 文本装配 + .ir 写盘 + 文本层）。
 HANDOFF_VARIANTS = (
     ("A0", {"PYADAMAS_IR_HANDOFF": "0"}),
-    ("A1", {"PYADAMAS_IR_HANDOFF": "1"}),
-    ("A2", {"PYADAMAS_IR_HANDOFF": "1", "CANON_IR_TEXT": "0"}),
+    ("A1", {}),  # 默认路径：不得显式设开关（clean_env 已清 PYADAMAS_*，此处是空覆盖）
+    ("A2", {"CANON_IR_TEXT": "0"}),
 )
 
 
@@ -254,9 +258,10 @@ def cmd_l5_handoff(args):
     for name, _e in HANDOFF_VARIANTS:
         vals = [r["wall_ms"] for r in rounds if r["variant"] == name]
         best[name] = round(min(vals), 3) if vals else 0.0
-    doc = dict(schema="r68-ir-handoff-ab/1", generated_at=pp.iso_now(), root=ROOT,
+    doc = dict(schema="r69-ir-handoff-ab/1", generated_at=pp.iso_now(), root=ROOT,
                work=os.path.abspath(args.work), l5=pp.file_meta(l5),
                binary=pp.file_meta(pa), loadavg=os.getloadavg(), rounds=rounds,
+               default_variant="A1",
                best_wall_ms=best,
                delta_a1_ms=round(best["A0"] - best["A1"], 3),
                delta_a2_ms=round(best["A0"] - best["A2"], 3),
@@ -265,8 +270,9 @@ def cmd_l5_handoff(args):
                s_all_equal=(len(sm) == 1), ir_equal=(len(irm) == 1),
                a2_no_ir=(not any(r["variant"] == "A2" and r["ir_exists"] for r in rounds)))
     pp.write_json(os.path.join(wp["results"], "handoff_ab_l5.json"), doc)
-    lab = {"A0": "文本路径 + .ir 落盘（基线）", "A1": "内存交接 + .ir 落盘（契约模式）",
-           "A2": "内存交接 + 不落 .ir（生产形态）"}
+    lab = {"A0": "PYADAMAS_IR_HANDOFF=0 回退：文本路径 + .ir 落盘（基线）",
+           "A1": "默认（生产路径）：内存交接 + .ir 落盘（A1 契约形态）",
+           "A2": "生产形态：内存交接 + 不落 .ir（CANON_IR_TEXT=0）"}
     pp.say("")
     pp.say("## L5 自编译 A/B（min 轮；同窗口）")
     pp.say("")
@@ -339,9 +345,10 @@ def cmd_corpus_handoff(args):
     for name, _e in HANDOFF_VARIANTS:
         vals = [r["wall_ms"] for r in rounds if r["variant"] == name]
         best[name] = round(min(vals), 3) if vals else 0.0
-    doc = dict(schema="r68-ir-handoff-ab-corpus/1", generated_at=pp.iso_now(), root=ROOT,
+    doc = dict(schema="r69-ir-handoff-ab-corpus/1", generated_at=pp.iso_now(), root=ROOT,
                work=os.path.abspath(args.work), binary=pp.file_meta(pa),
                loadavg=os.getloadavg(), rounds=rounds, best_wall_ms=best,
+               default_variant="A1",
                delta_a1_ms=round(best["A0"] - best["A1"], 3),
                delta_a2_ms=round(best["A0"] - best["A2"], 3),
                s_all_equal=(len(sm) == 1), cases=len(files))
@@ -496,7 +503,7 @@ def cmd_corpus(args):
 
 
 def parse_args(argv):
-    ap = argparse.ArgumentParser(description="R67 IR 内存交接可行性测量（只读）")
+    ap = argparse.ArgumentParser(description="R67/R68/R69 IR 内存交接可行性测量（只读）")
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in ("l5", "corpus", "all"):
         p = sub.add_parser(name)
@@ -509,8 +516,9 @@ def parse_args(argv):
         p.add_argument("--dump-only", dest="dump_only", action="store_true",
                        help="l5：只用已有 l5_handoff.json 重测 dump 变体")
         p.add_argument("--handoff", action="store_true",
-                       help="l5/corpus：R68 IR 内存交接 A/B（A0 文本路径 / A1 交接+.ir / "
-                            "A2 交接+.ir 不落盘；同窗口 min 轮 + 产物 md5 逐字节判据）")
+                       help="l5/corpus：IR 内存交接 A/B（A0=PYADAMAS_IR_HANDOFF=0 回退文本路径 / "
+                            "A1=默认（交接+.ir 落盘）/ A2=交接+CANON_IR_TEXT=0 不落 .ir；"
+                            "同窗口 min 轮 + 产物 md5 逐字节判据）")
     return ap.parse_args(argv)
 
 

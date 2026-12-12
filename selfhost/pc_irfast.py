@@ -28,11 +28,12 @@ IRF_NL: str = chr(10)
 IRF_TAB: str = chr(9)
 
 # ── R68 IR 内存交接（路线 B，docs/arch/156-r67-ir-handoff.md §5.1）────────────
-# PYADAMAS_IR_HANDOFF=1：canonical 路径用 lower 的进程内 IrMod 直构 asm Module
-# （irf_from_lower；跳过 IR 文本解析层）。默认 0 = 旧文本路径，产物逐字节不变。
+# R69 起默认开（A1 生产路径）：canonical 路径用 lower 的进程内 IrMod 直构 asm Module
+# （irf_from_lower；跳过 IR 文本解析层），产物逐字节不变；PYADAMAS_IR_HANDOFF=0 回退
+# 旧文本路径（irf_load_module）。
 # CANON_IR_TEXT=0：canonical 不写 <out>.ir（默认 1 保 canonical harness 契约）。
 # HANDOFF_MODE 每次 compile_canonical 开头由 ir_handoff_begin 重设（batch 不泄漏）。
-IRHANDOFF_ON: list[int] = [0]
+IRHANDOFF_ON: list[int] = [1]
 IRHANDOFF_ENV_READ: list[int] = [0]
 CANON_IR_TEXT_ON: list[int] = [1]
 CANON_IR_TEXT_ENV_READ: list[int] = [0]
@@ -40,14 +41,14 @@ HANDOFF_MODE: list[int] = [0]
 
 
 def ir_handoff_on() -> int:
-    # 懒读一次环境变量（与 asm_o2_ra 的 RA_CALLER 同机制；默认关）。
+    # 懒读一次环境变量（与 asm_o2_ra 的 RA_CALLER 同机制；默认开，=0 回退）。
     if IRHANDOFF_ENV_READ[0] == 1:
         return IRHANDOFF_ON[0]
     IRHANDOFF_ENV_READ[0] = 1
     v = os.getenv("PYADAMAS_IR_HANDOFF")
     if v != None:
-        if v == "1":
-            IRHANDOFF_ON[0] = 1
+        if v == "0":
+            IRHANDOFF_ON[0] = 0
     return IRHANDOFF_ON[0]
 
 
