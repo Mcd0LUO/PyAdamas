@@ -22,6 +22,14 @@
 #   python3 tools/selfhost_corpus_gaps.py --explain tests/run/01_basics.py
 #   python3 tools/selfhost_corpus_gaps.py --repro           # 生成并验证每桶最小 repro
 #
+# R60（cov-triage）：补 R56-R59 新增首错文本的桶映射——原先落 B99 的 68 例
+# （多继承/Enum 基类/del target/sorted keyword/模块类/file 方法/函数内类定义…）
+# 归入既有 B01..B28；B25（with）此前没有 RULE_ORDER 入口（死桶），一并补上。
+# 现状：535 rejected 全部可归因，B99=0；桶数 27。分桶口径/子族/依赖图见
+# docs/arch/134-r60-corpus-triage.md。
+# 注意：REPROS 列表仍是 R44 口径（未随 R56-R59 实现刷新，24 只现仅 10/24 命中，
+# 其余已能 ACCEPT）；R61 若要当回归基线需按新子族重造。
+#
 # 退出码：0=正常；1=--repro 有归因不符；2=环境问题（stage0/corpus 缺失、pa_compiler 构建失败）。
 import argparse
 import ast
@@ -421,27 +429,37 @@ RULE_ORDER = [
              ('prefix', 'statement leaf STRUCTDEF'), ('contains', 'cimport'),
              ('exact', 'unknown name c'), ('exact', 'unknown name cstdio'),
              ('exact', 'unknown name clib')]),
-    ('B01', [('exact', 'annotation')]),
+    # R60：R56-R59 新增首错文本的补映射（只影响原先落 B99 的用例；B90 序号不复用）。
+    ('B01', [('exact', 'annotation'), ('prefix', 'isinstance of '),
+             ('prefix', 'cannot infer type of global ')]),
     ('B02', [('prefix', 'annotation '), ('prefix', 'parameter annotation count mismatch'),
              ('prefix', 'non-int parameter type'), ('prefix', 'non-int return type'),
              ('prefix', 'method return type'), ('prefix', 'unsupported annotation')]),
     ('B03', [('prefix', 'from-import')]),
-    ('B04', [('prefix', 'import ')]),
+    ('B04', [('prefix', 'import '), ('prefix', 'module class '),
+             ('prefix', '原生模块类 '), ('prefix', 'native 调用实参类型 ')]),
     ('B29', [('prefix', 'sys.'), ('prefix', 'time.')]),
-    ('B05', [('prefix', 'class inheritance'), ('prefix', 'dataclass inheritance')]),
+    ('B05', [('prefix', 'class inheritance'), ('prefix', 'dataclass inheritance'),
+             ('exact', 'multiple inheritance'), ('prefix', 'class base expression'),
+             ('prefix', 'class base ')]),
     ('B07', [('exact', 'async function'), ('exact', 'async method')]),
     ('B08', [('prefix', 'expr bin Yield'), ('prefix', 'statement kind Yield'),
-             ('prefix', 'statement leaf Yield')]),
-    ('B09', [('prefix', 'nested function definition')]),
+             ('prefix', 'statement leaf Yield'), ('prefix', 'next() on ')]),
+    ('B09', [('prefix', 'nested function definition'),
+             ('exact', 'class definition inside function')]),
     ('B11', [('prefix', 'f-string')]),
     ('B12', [('exact', 'default parameter value'), ('exact', 'method default parameter value'),
              ('exact', 'keyword argument'), ('exact', 'method keyword argument'),
-             ('exact', 'print keyword argument'), ('prefix', 'keyword-only parameter'),
+             ('exact', 'print keyword argument'), ('prefix', 'print keyword argument '),
+             ('prefix', 'keyword-only parameter'),
              ('prefix', '*args'), ('prefix', '**kwargs')]),
     ('B13', [('prefix', 'call to unknown function '), ('exact', 'call func shape'),
-             ('exact', 'indirect call'), ('contains', 'callable value')]),
+             ('exact', 'indirect call'), ('contains', 'callable value'),
+             ('prefix', 'unbound method '), ('prefix', 'type() on ')]),
     ('B26', [('exact', 'expr bin Go'), ('exact', 'attribute on str')]),
-    ('B14', [('prefix', 'method call .'), ('prefix', 'bytes method .'), ('prefix', 'method ')]),
+    ('B14', [('prefix', 'method call .'), ('prefix', 'bytes method .'), ('prefix', 'method '),
+             ('prefix', 'dict.get '), ('prefix', 'file method .'), ('prefix', 'file.write('),
+             ('prefix', 'open path type ')]),
     ('B15', [('prefix', 'dict key/value type'), ('prefix', 'append value type'),
              ('prefix', 'list literal element type'), ('prefix', 'list element type '),
              ('prefix', 'empty dict without annotation'), ('prefix', 'empty tuple literal'),
@@ -449,10 +467,14 @@ RULE_ORDER = [
              ('prefix', 'slice of '), ('prefix', 'empty list'), ('prefix', 'append '),
              ('prefix', 'tuple index'), ('prefix', 'attribute on '),
              ('contains', 'type mismatch')]),
-    ('B16', [('prefix', 'for iterable type ')]),
+    ('B16', [('prefix', 'for iterable type '), ('prefix', 'iterable type ')]),
     ('B17', [('prefix', 'print('), ('prefix', 'sorted on '), ('prefix', 'sum on '),
-             ('prefix', 'round on '), ('prefix', 'repr on ')]),
+             ('prefix', 'round on '), ('prefix', 'repr on '),
+             ('prefix', 'sorted keyword'), ('exact', 'sum argument count'),
+             ('prefix', 'print sequence element ')]),
     ('B18', [('prefix', 'binary op '), ('prefix', 'comparison on non-int'),
+             ('prefix', 'comparison str with '), ('prefix', 'truth value of '),
+             ('prefix', 'ifexp branch types '), ('prefix', 'unary not '), ('prefix', 'str() on '),
              ('prefix', 'unary -'), ('prefix', 'unary op '), ('prefix', 'augassign '),
              ('prefix', 'boolop '), ('prefix', 'coerce '), ('prefix', 'str index type'),
              ('prefix', 'subscript index type'), ('prefix', 'bitwise op '),
@@ -460,11 +482,14 @@ RULE_ORDER = [
              ('prefix', 'slice index')]),
     ('B20', [('prefix', 'implicit field ')]),
     ('B22', [('prefix', 'statement kind '), ('prefix', 'statement leaf '),
-             ('exact', 'statement Delete'),
+             ('exact', 'statement Delete'), ('exact', 'del target'),
              ('exact', 'non-name for target'), ('exact', 'non-name augassign target'),
              ('exact', 'expression kind LABELED')]),
     ('B23', [('prefix', 'early exit through finally'), ('prefix', 'break crossing'),
-             ('prefix', 'continue crossing')]),
+             ('prefix', 'continue crossing'),
+             ('prefix', 'except of non-builtin exception '),
+             ('exact', 'legacy try/finally')]),
+    ('B25', [('prefix', 'with requires a class instance')]),
     ('B10', [('prefix', 'expression kind '), ('prefix', 'expr bin '), ('prefix', 'expr leaf ')]),
     ('B19', [('prefix', 'unknown name '), ('prefix', 'assignment to unknown global'),
              ('prefix', 'augassign to unknown global')]),
@@ -475,7 +500,7 @@ RULE_ORDER = [
              ('prefix', 'field target'), ('prefix', 'method without self'),
              ('contains', 'is never constructed'), ('contains', 'is not a field')]),
     ('B27', [('prefix', 'canonical: ')]),
-    ('B28', [('contains', 'invalid literal')]),
+    ('B28', [('contains', 'invalid literal'), ('exact', 'non-ascii bytes literal')]),
 ]
 
 BUILTIN_VALUE_NAMES = set('int float str bool bytes dict list set tuple object range type None'.split())
