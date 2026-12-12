@@ -6,14 +6,6 @@
 # ── R60 cov-set：set/frozenset 容器面（stage0 lower/expr_container.cpp lower_set、
 # lower/builtin/builtin_container.cpp 的 set/frozenset、lower/method/method_containers.cpp
 # 的 set/dict 方法、expr_ops/compare_ops 的集合运算与比较）──
-def ty_is_set_ty(t: str) -> int:
-    if t == "set":
-        return 1
-    if len(t) > 4 and t[0:4] == "set[" and t[len(t) - 1] == "]":
-        return 1
-    return 0
-
-
 def set_elem_ty(ty: str) -> str:
     # "set[int]" -> "int"；裸 set / 非 set 返回 unknown / 空串。
     if ty == "set":

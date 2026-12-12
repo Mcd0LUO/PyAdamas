@@ -173,19 +173,6 @@ def gen_convert_bool(st: EmitState, f: Func, ins: Inst) -> None:
     emit2(st, "movzbq", "%al", "%rax")
     emit2(st, "movq", "%rax", d)
 
-def gen_un_not_heap(st: EmitState, f: Func, ins: Inst) -> None:
-    # R60 cov-set：un.not 的容器/str 源（stage0 gen_un：emit_truth 后 xorb $1）。
-    sa: str = src_mop(f, st, ins.uses[0])
-    d: str = dst_mop(f, st, ins.dst)
-    if sa != "%rax":
-        emit2(st, "movq", sa, "%rax")
-    emit2(st, "cmpq", "$0", "(%rax)")
-    emit1(st, "setne", "%al")
-    emit2(st, "xorb", "$1", "%al")
-    emit2(st, "movzbq", "%al", "%rax")
-    if d != "%rax":
-        emit2(st, "movq", "%rax", d)
-
 def gen_un_fp(st: EmitState, f: Func, ins: Inst, sa: str, d: str) -> None:
     # backend/ops_cmp.cpp gen_un 的 float 路径。
     uop: int = ins.ival

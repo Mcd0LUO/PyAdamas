@@ -644,3 +644,18 @@ def gen_dict_tryget(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         emit2(st, "movq", slot_home_mop(f, sidx), ARG_REGS[0])
         emit1(st, "call", "pa_any_load_tag")
         emit2(st, "movq", "%rax", slot_tag_mem(f, sidx))
+
+
+# R60 cov-set：un.not 堆真值发射（asm_emit_alu 的 gen_un 调用；段行限内移入本段）。
+def gen_un_not_heap(st: EmitState, f: Func, ins: Inst) -> None:
+    # R60 cov-set：un.not 的容器/str 源（stage0 gen_un：emit_truth 后 xorb $1）。
+    sa: str = src_mop(f, st, ins.uses[0])
+    d: str = dst_mop(f, st, ins.dst)
+    if sa != "%rax":
+        emit2(st, "movq", sa, "%rax")
+    emit2(st, "cmpq", "$0", "(%rax)")
+    emit1(st, "setne", "%al")
+    emit2(st, "xorb", "$1", "%al")
+    emit2(st, "movzbq", "%al", "%rax")
+    if d != "%rax":
+        emit2(st, "movq", "%rax", d)

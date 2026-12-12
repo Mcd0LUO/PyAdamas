@@ -24,7 +24,6 @@ def is_noreturn_rt(text: str) -> int:
         return 1
     return 0
 
-
 def fn_def(m: IrMod, f: IrFn, ty: str, body: str) -> int:
     v: int = f.nv
     f.nv += 1
@@ -39,7 +38,6 @@ def fn_def(m: IrMod, f: IrFn, ty: str, body: str) -> int:
         f.blocks[f.cur].insts.append(r)
     return v
 
-
 def fn_emit(m: IrMod, f: IrFn, op: str, body: str) -> None:
     r: Rec = Rec()
     r.op = op
@@ -50,12 +48,10 @@ def fn_emit(m: IrMod, f: IrFn, op: str, body: str) -> None:
     if not fn_term(f):
         f.blocks[f.cur].insts.append(r)
 
-
 def fn_new_block(f: IrFn, name: str) -> int:
     b: BBlk = BBlk(name)
     f.blocks.append(b)
     return len(f.blocks) - 1
-
 
 def fn_switch(f: IrFn, b: int) -> None:
     f.cur = b
