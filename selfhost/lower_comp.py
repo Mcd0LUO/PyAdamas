@@ -670,3 +670,117 @@ def desugar_call_ok(n: Node) -> int:
             f.head == "Name(set)" or f.head == "Name(dict)"):
         return 1
     return 0
+
+
+def hash_key_kind_of(t: str) -> int:
+    # stage0 impl_rc.h hash_key_kind：静态 big 键 → 9；needs_dynamic_big
+    #（本模块语法上提到 big）下的 unknown 键 → 9 —— 运行期按值哈希 +
+    # pa_big_eq 的 raw-or-big 分派；其余按 key_kind（0 int/bool、1 str、
+    # 2 float、3 其它）。R69 qdebt：401 的 dict/set unknown 键。
+    if t == "big":
+        return 9
+    if PROG_FLAGS[0] == 1 and t == "unknown":
+        return 9
+    return key_kind_of(t)
+
+
+def ann_mentions_big(n: Node) -> int:
+    # stage0 syntax/func.cpp annotation_mentions_big：只跟类型位置 ——
+    # Name(big)；下标/列表元素/BinOp(|) 两侧由通用 kids 递归覆盖。
+    #（字符串前向注解的子解析未建模：少置位只会让该文件的 IR 停在旧形态，
+    # 不会产生误直调/误哈希。）
+    if n.kind == "LEAF":
+        if n.head == "Name(big)":
+            return 1
+        return 0
+    i: int = 0
+    while i < len(n.kids):
+        if ann_mentions_big(n.kids[i]) == 1:
+            return 1
+        i += 1
+    return 0
+
+
+def dynbig_scan(n: Node) -> None:
+    # stage0 Parser::mentions_big 的三处语法特征（parse 期置位）：
+    #   1) 超出 u64 的整数字面量（脱糖后是 Constant(big <dec>)）；
+    #   2) cast_big(...) 调用；
+    #   3) 注解里提到 big（AnnAssign annotation / 形参注解 / 返回注解）。
+    # Program::needs_dynamic_big = 任一模块提到 big；canonical 只编单模块，
+    # 因此本模块的语法特征就是整程序的标志（R69 qdebt：401 的键 kind 9）。
+    if PROG_FLAGS[0] == 1:
+        return
+    h: str = n.head
+    if n.kind == "LEAF":
+        if h[0:9] == "Constant(" and h[9:13] == "big ":
+            PROG_FLAGS[0] = 1
+        return
+    if n.kind == "LABELED" and h == "AnnAssign":
+        g: list[Node] = maybe_grp(n, "annotation:")
+        if len(g) > 0 and ann_mentions_big(g[0]) == 1:
+            PROG_FLAGS[0] = 1
+            return
+    if n.kind == "FUNCDEF":
+        i: int = 0
+        while i < len(n.pannot):
+            if n.pannot[i].kind != "" and ann_mentions_big(n.pannot[i]) == 1:
+                PROG_FLAGS[0] = 1
+                return
+            i += 1
+        rg: list[Node] = maybe_grp(n, "returns:")
+        if len(rg) > 0 and ann_mentions_big(rg[0]) == 1:
+            PROG_FLAGS[0] = 1
+            return
+    if n.kind == "CALL":
+        fk: list[Node] = maybe_grp(n, "func:")
+        if len(fk) == 1 and fk[0].kind == "LEAF" and fk[0].head == "Name(cast_big)":
+            PROG_FLAGS[0] = 1
+            return
+    i: int = 0
+    while i < len(n.kids):
+        dynbig_scan(n.kids[i])
+        if PROG_FLAGS[0] == 1:
+            return
+        i += 1
+    i = 0
+    while i < len(n.groups):
+        gk: list[Node] = n.groups[i].kids
+        j: int = 0
+        while j < len(gk):
+            dynbig_scan(gk[j])
+            if PROG_FLAGS[0] == 1:
+                return
+            j += 1
+        i += 1
+
+
+def dynbig_scan_stmts(body: list[Node]) -> None:
+    # 模块语句列表入口（lower_module_ir 前的 lg_setup 调用）。
+    i: int = 0
+    while i < len(body):
+        dynbig_scan(body[i])
+        if PROG_FLAGS[0] == 1:
+            return
+        i += 1
+
+
+def dict_vty(f: IrFn, v: int) -> str:
+    # vreg 的静态类型文本（stage0 vreg_ty 口径；越界按空串 = 未定）。
+    if v < 0 or v >= len(f.vtypes):
+        return ""
+    return f.vtypes[v]
+
+
+def retain_dict_elem(m: IrMod, f: IrFn, v: int, elem_ty: str) -> None:
+    # stage0 impl_rc.h retain_elem(v, own_kind(elem_ty)) 的逐分支口径：
+    # kind 0 直返；按 vreg 静态类型分派 —— 堆源 rc_inc、unknown 源注册表
+    # retain（pa_rc_inc_unknown）、标量/float 源无动作（401 dict 未知键）。
+    kind: int = own_kind_of(elem_ty)
+    if kind == 0:
+        return
+    vt: str = dict_vty(f, v)
+    if is_heap(vt) == 1:
+        rc_inc(m, f, v)
+        return
+    if vt == "unknown" or vt == "":
+        rc_inc_unknown(m, f, v)

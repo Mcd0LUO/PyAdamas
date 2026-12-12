@@ -1093,6 +1093,7 @@ def lg_module_uses_dataclass(body: list[Node]) -> int:
     return 0
 
 def lg_setup(body: list[Node], srcpath: str) -> None:
+    dynbig_scan_stmts(body)
     LANG_GAPS[0] = lg_module_uses_dataclass(body)
 
 def lg_func_ty() -> str:

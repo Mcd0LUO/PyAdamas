@@ -332,10 +332,14 @@ def gen_assign_to(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> No
             idx_d0: int = gen_expr(m, f, env, tg.kids[1])
             idx_d0 = coerce(m, f, idx_d0, kt0, kty0)
             v = coerce(m, f, v, vty, vty0d)
-            if is_heap(kty0) == 1:
-                retain_elem(m, f, idx_d0)
-            if is_heap(vty0d) == 1:
-                retain_elem(m, f, v)
+            # stage0 expr_assign_target 的 dict 写：move_fresh 成功则把临时栈
+            # 那份引用转给容器，否则 retain_elem(v, own_kind(元素类型)) —— 再按
+            # vreg 静态类型分派（堆 rc_inc / unknown 注册表 retain / 标量无动作）。
+            # 旧实现只覆盖 is_heap，漏了 unknown 键/值的注册表 retain（401）。
+            if take_owned_fresh(m, f, idx_d0, kty0, dict_vty(f, idx_d0)) == 0:
+                retain_dict_elem(m, f, idx_d0, kty0)
+            if take_owned_fresh(m, f, v, vty0d, dict_vty(f, v)) == 0:
+                retain_dict_elem(m, f, v, vty0d)
             e_call_rt_void(m, f, "pa_dict_set", [base_d0, idx_d0, v])
             return
         if bt0 == "unknown":
