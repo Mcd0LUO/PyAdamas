@@ -351,11 +351,11 @@ def gen_inst(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     elif ins.op == "tuple.new":
         gen_tuple_new(st, f, ins)
     elif ins.op == "index.get":
-        gen_index_get(st, f, ins)
+        gen_index_get_dispatch(st, f, ins)
     elif ins.op == "index.get.unchecked":
         gen_index_unchecked(st, f, ins)
     elif ins.op == "index.set":
-        gen_index_set(st, f, ins)
+        gen_index_set_dispatch(st, f, ins)
     elif ins.op == "index.set.unchecked":
         gen_index_set_unchecked(st, f, ins)
     elif ins.op == "len":
