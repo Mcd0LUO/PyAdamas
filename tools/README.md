@@ -289,6 +289,24 @@ python3 tools/pc_irfast_check.py --src tests/selfhost/asm_cases/*.py           #
 - 合成语料覆盖 `parse_inst` 的全部分派分支（含 gen.* / eh.* / index.set.unchecked / func.code / vcall /
   import.module / call / list.new / tuple.new / field.set 等 L5 IR 里低频形态）。
 
+## ir_handoff_probe.py —— IR 内存交接可行性测量（T-SPEED，R67）
+
+口径/结论见 `docs/arch/156-r67-ir-handoff.md`。只读测量（不改 src/runtime/selfhost）：
+先按 `pa_speed_profile.py build` 构建 L5 拼合件与 `pa_bin`/`pa_bin_prof`，再测 L5 自编译逐相与
+dump/逐指令解析计时变体（插桩只作用于 `--work` 下生成的 L5 副本，产物逐字节校验）。
+
+```bash
+python3 tools/pa_speed_profile.py build --work /tmp/paspeed-r67 --regen
+python3 tools/ir_handoff_probe.py l5     --work /tmp/paspeed-r67 --rounds 2 --dump
+python3 tools/ir_handoff_probe.py corpus --work /tmp/paspeed-r67 --reps 2
+```
+
+- `l5`：`canonical L5_full.py` 的 plain 墙钟与 10 相插桩分布（plain/prof 交错 N 轮取 min）；
+  `--dump` 追加「dump_ir 文本装配」与「irparse 中逐指令解析」计时变体（内存交接收益分解用）。
+  相口径与 `pa_speed_profile.py` 一致（read/frontend/lower/irwrite/irparse/asmmeta/analyze/emit/join/write）。
+- `corpus`：572 个 `tests/selfhost/asm_cases` 语料级相分布（委托 `pa_speed_profile.py profile`）。
+- 结果 JSON：`<work>/results/l5_handoff.json`、`<work>/results/profile_asm.json`；输出与 JSON 都记 loadavg。
+
 ## build_pch.sh —— PCH 冷构建 profile（低并行机 / CI）
 
 PCH（std 头 + 高扇入项目头）在 **J≤5** 的 clean build 上净赚（R11 J=5 −14.6%），
