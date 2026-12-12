@@ -12,6 +12,10 @@ def gen_construct(m: IrMod, f: IrFn, env: Env, ci: Cls, n: Node) -> int:
     if ci.init_slot < 0 and len(maybe_grp(n, "args:")) > 0:
         raise ValueError("'" + ci.name + "' takes no arguments (no __init__)")
     obj: int = e_obj_new(m, f, ci)  # stage0：先 obj.new，再求实参
+    # R60 cov-class：字段默认值 + 隐式字段遮蔽类属性（stage0 lower_construct
+    # 在 obj.new 之后、__init__ 之前求值；默认值顺序 = 基类链 root→derived）。
+    gen_field_defaults(m, f, ci, obj, env)
+    gen_shadow_fields(m, f, ci, obj)
     if ci.init_slot >= 0:
         mi: int = cls_lk_find(ci, "__init__")
         args: list[Node] = maybe_grp(n, "args:")
@@ -510,6 +514,12 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             return e_const_none(m, f)
         return gen_method_call(m, f, env, n, fn0, attr)
     if fn0.kind != "LEAF" or fn0.head[0:5] != "Name(":
+        # R60 cov-class：类泛型下标构造 `C[int](...)`（类型参数擦除后仍构造）。
+        if fn0.kind == "BIN" and fn0.head == "Subscript" and len(fn0.kids) == 2:
+            if fn0.kids[0].kind == "LEAF" and fn0.kids[0].head[0:5] == "Name(":
+                gcn: str = head_args(fn0.kids[0].head)
+                if cls_find(gcn) >= 0:
+                    return gen_construct(m, f, env, CLASSES[cls_find(gcn)], n)
         unsup("indirect call")
     cnm: str = head_args(fn0.head)
     # R49：模块类实例调用 r(...)（__call__）：vcall 槽 + 返回类型（推断后）口径。
@@ -1173,28 +1183,3 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         rc_temp_push(m, f, res)
     elif rtyv == "unknown":
         # R59 T-COV cov-unk：unknown 返回的用户调用同样按 def_heap 的 user_call
-        # 口径进临时栈（stage0 push_temp_unknown；整数安全、堆盒由注册表识别）。
-        rc_temp_push_unknown(m, f, res)
-    return res
-
-# ── 局部名收集（复刻 typecheck hoist_scope_bindings 的遍历顺序）────────────
-def hoist_add_target(tg: Node, out: list[str]) -> None:
-    hoist_add_target2(tg, out)
-
-
-def hoist_collect(stmts: list[Node], out: list[str]) -> None:
-    i: int = 0
-    while i < len(stmts):
-        st: Node = stmts[i]
-        k: str = st.kind
-        if k == "LABELED":
-            h: str = st.head
-            if h == "Assign":
-                j: int = 0
-                while j < len(st.groups):
-                    if st.groups[j].label == "target:":
-                        hoist_add_target(st.groups[j].kids[0], out)
-                    j += 1
-            elif h == "AnnAssign" or h[0:10] == "AugAssign(":
-                hoist_add_target(grp(st, "target:")[0], out)
-            else:

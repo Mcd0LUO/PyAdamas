@@ -147,6 +147,15 @@ class Cls:
         # 布局定稿后的自有字段（不含继承前缀；asm 类元数据的字段名表口径）。
         self.own_fields: list[str] = []
         self.own_field_tys: list[str] = []
+        # R60 cov-class：类体求值（类属性 + 字段默认值）。
+        # own_defaults/own_default_nodes 与**扫描期**自有显式字段同序
+        # （i ↔ ci.fields[ci.pre_field_n + i]，布局定稿后仍成立）。
+        self.own_defaults: list[int] = []
+        self.own_default_nodes: list[Node] = []
+        # 类属性（类体里无标注的赋值）：名字 / 值类型 / 隐藏全局下标（-1 未建）。
+        self.class_attrs: list[str] = []
+        self.class_attr_tys: list[str] = []
+        self.class_attr_gis: list[int] = []
         # 继承后的方法查找表：base 的已解析项 + 本类覆盖项。lk_own 指向声明类
         # methods 里的下标，lk_owner 是声明类在 CLASSES 里的下标（直接调用用）。
         self.lk_names: list[str] = []
@@ -735,6 +744,14 @@ class IrMod:
         self.fn_gen: list[int] = []  # R59 T-COV B08：生成器标记（1=生成器；双函数槽）
         self.gen_count: int = 0  # 生成器表下标（gen.new gN 的 N）
         self.gen_meta: list[str] = []  # 生成器元数据行（asm 侧通道）
+        # R60 cov-class：类体求值命名空间（stage0 st_->class_body_vals /
+        # class_body_attrs）。一次只求值一个类体（类内定义类未建模）。
+        self.cb_names: list[str] = []
+        self.cb_vals: list[int] = []
+        self.cb_tys: list[str] = []
+        self.cb_attr_names: list[str] = []
+        self.cb_attr_gis: list[int] = []
+        self.cb_attr_tys: list[str] = []
 
 
 
@@ -1166,28 +1183,3 @@ def explicit_convert(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int
 
 
 def vs(v: int) -> str:
-    return "%" + str(v)
-
-
-# ── IR 发射原语 ──────────────────────────────────────────────────────
-def fn_alloc(f: IrFn) -> int:
-    v: int = f.nv
-    f.nv += 1
-    f.vtypes.append("")
-    return v
-
-
-def fn_term(f: IrFn) -> bool:
-    b: BBlk = f.blocks[f.cur]
-    if len(b.insts) == 0:
-        return False
-    last: Rec = b.insts[len(b.insts) - 1]
-    if last.op == "jump" or last.op == "branch" or last.op == "return":
-        return True
-    # R57/R59：gen.await/gen.rethrow/gen.done/gen.yield 是 stage0 终止指令。
-    if last.op == "gen.await" or last.op == "gen.rethrow" or last.op == "gen.done" or last.op == "gen.yield":
-        return True
-    if last.op == "call.rt" and is_noreturn_rt(last.text) == 1:
-        # stage0 is_terminator：raise/reraise 等 noreturn 运行时调用也算终止。
-        return True
-    return False

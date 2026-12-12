@@ -182,16 +182,56 @@ def prescan_classes(body: list[Node]) -> None:
         while j < len(bs):
             b: Node = bs[j]
             if b.kind == "LABELED" and b.head == "AnnAssign":
-                if len(maybe_grp(b, "value:")) > 0:
-                    unsup("field default value")
                 tg: Node = grp(b, "target:")[0]
                 if tg.kind != "LEAF" or tg.head[0:5] != "Name(":
                     unsup("field target")
                 fname: str = head_args(tg.head)
                 fty: str = cls_ann_ty(grp(b, "annotation:")[0],
                                       "field " + ci.name + "." + fname)
+                # R60 cov-class：带标注的类体赋值 = 字段（可带默认值）。
+                # 默认值在类体求值点算一次存隐藏全局（__pyadamas$cbv$C$x）；
+                # 构造点/ctor 用字面量重算或读那份值（stage0 0.579 口径）。
+                vals_d: list[Node] = maybe_grp(b, "value:")
+                if len(vals_d) > 0:
+                    if vals_d[0].kind == "BIN" and vals_d[0].head[0:8] == "Lambda(":
+                        unsup("field default lambda")
+                    if cls_lit_ty(vals_d[0]) == "":
+                        # 非字面量默认值：stage0 ctor 包装体会在**新函数帧**里
+                        # 重算表达式（类体求值只服务构造点），那需要 class
+                        # 作用域名解析到 unknown 全局 + unknown 运算建模，
+                        # 本轮 fail-closed（构造点/类体路径已逐字节）。
+                        unsup("field default non-literal value " + ci.name + "." +
+                              head_args(tg.head))
+                    ci.own_defaults.append(1)
+                    ci.own_default_nodes.append(vals_d[0])
+                else:
+                    ci.own_defaults.append(0)
+                    ci.own_default_nodes.append(Node())
                 ci.fields.append(fname)
                 ci.field_tys.append(fty)
+            elif b.kind == "LABELED" and b.head == "Assign":
+                # R60 cov-class：类属性（无标注的类体赋值）。窄子集：单 Name
+                # 目标 + 常量字面量值（类型在方法体编译前必须已知）。
+                atgt: list[Node] = grp(b, "target:")
+                avals: list[Node] = grp(b, "value:")
+                if len(atgt) != 1 or len(avals) != 1:
+                    unsup("class body assignment target")
+                if atgt[0].kind != "LEAF" or atgt[0].head[0:5] != "Name(":
+                    unsup("class body assignment target")
+                anm: str = head_args(atgt[0].head)
+                # R60 cov-class：双下划线类变量（__slots__ 之类；stage0
+                # typecheck/classdef.cpp 同判据）不是类属性，按**模块级语句**
+                # 在类定义点求值（无布局语义，接受标记、不建模）。
+                if (anm[0:2] == "__" and len(anm) > 3 and
+                        anm[len(anm) - 2:len(anm)] == "__" and anm != "__match_args__"):
+                    j += 1
+                    continue
+                aty: str = cls_lit_ty(avals[0])
+                # R60 cov-class：非字面量类属性值延迟到类体求值点定型（方法体
+                # 先于类体求值编译，若被方法引用则 cls_cattr_load 处 fail-closed）。
+                ci.class_attrs.append(anm)
+                ci.class_attr_tys.append(aty)
+                ci.class_attr_gis.append(-1)
             elif b.kind == "FUNCDEF":
                 mn: str = head_args(b.head)
                 if len(b.defaults) > 0 or len(b.kw_defaults) > 0:
@@ -489,9 +529,17 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             nm: str = head_args(h)
             if nm == "True" or nm == "False":
                 return IR_BOOL
+            # R60 cov-class：类体求值命名空间（stage0 class_body_vals，先于
+            # 局部槽/全局；类属性在局部槽之后，见下）。
+            cbi: int = cb_val_find(m, nm)
+            if cbi >= 0:
+                return m.cb_tys[cbi]
             vi: int = env.find(nm)
             if vi >= 0:
                 return env.tys[vi]
+            cai: int = cb_attr_find(m, nm)
+            if cai >= 0:
+                return m.cb_attr_tys[cai]
             gi: int = gfind(m, nm)
             if gi >= 0:
                 return m.globals_t[gi]
@@ -650,6 +698,16 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 unsup("sys." + attr)
             if is_time_mod(n.kids[0]) == 1:
                 unsup("time." + attr)
+            # R60 cov-class：类名接收者（`C.x`）在降级期分流，类名不是可求值
+            # 的值（stage0 is_class_receiver 同口径）。
+            rc0: Node = n.kids[0]
+            if rc0.kind == "LEAF" and rc0.head[0:5] == "Name(":
+                cn0: str = head_args(rc0.head)
+                cci0: int = cls_find(cn0)
+                if cci0 >= 0:
+                    if cls_cattr_owner(CLASSES[cci0], attr) < 0:
+                        unsup("attribute ." + attr + " is not a field")
+                    return cls_cattr_ty(CLASSES[cci0], attr)
             bt2: str = expr_type(m, env, n.kids[0])
             # R47 B04：os.uname() 结果对象属性（posix.uname_result；5 个 str 字段）。
             if bt2 == "posix.uname_result":
@@ -683,6 +741,9 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 unsup("attribute on " + bt2)
             fi2: int = cls_field_find(CLASSES[ci2], attr)
             if fi2 < 0:
+                # R60 cov-class：实例读类属性（窄子集：无派生覆盖/无 COW）。
+                if cls_cattr_owner(CLASSES[ci2], attr) >= 0:
+                    return cls_cattr_ty(CLASSES[ci2], attr)
                 unsup("attribute ." + attr + " is not a field")
             return CLASSES[ci2].field_tys[fi2]
         if h[0:8] == "UnaryOp(":
@@ -818,6 +879,12 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             if nret_m != "":
                 return nret_m
             return method_ret_ty(m, env, attr0, expr_type(m, env, fn0.kids[0]))
+        # R60 cov-class：类泛型下标构造 `C[int](...)` 的静态类型 = C（擦除）。
+        if fn0.kind == "BIN" and fn0.head == "Subscript" and len(fn0.kids) == 2:
+            if fn0.kids[0].kind == "LEAF" and fn0.kids[0].head[0:5] == "Name(":
+                gcn0: str = head_args(fn0.kids[0].head)
+                if cls_find(gcn0) >= 0:
+                    return gcn0
         if fn0.kind == "LEAF" and fn0.head[0:5] == "Name(":
             cnm: str = head_args(fn0.head)
             if cls_find(cnm) >= 0:
@@ -1115,61 +1182,3 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if h[0:5] == "Name(":
             nm: str = head_args(h)
             if nm == "True":
-                return e_const_bool(m, f, 1)
-            if nm == "False":
-                return e_const_bool(m, f, 0)
-            # R56 T-COV-2：嵌套 def 的函数体内对自身名字的引用 = func.addr
-            # （stage0 lower_expr 的 st_->self_def 分支；不走局部槽/全局）。
-            if nm == f.self_name:
-                return e_func_addr(m, f, f.self_idx, f.self_fty)
-            # R56 T-COV-2：cell/env 读（lower_closure.capture_read）。
-            capv: int = capture_read(m, f, nm)
-            if capv >= 0:
-                return capv
-            s: int = fn_slot_find(f, nm)
-            if s >= 0:
-                return e_load_slot(m, f, s, f.slot_ty[s])
-            gi: int = gfind(m, nm)
-            if gi >= 0:
-                return e_load_global(m, f, gi, m.globals_t[gi])
-            return gen_unresolved_name(m, f, nm)
-        if h[0:9] == "Constant(":
-            inner: str = const_inner(h)
-            if inner == "True":
-                return e_const_bool(m, f, 1)
-            if inner == "False":
-                return e_const_bool(m, f, 0)
-            if inner == "None":
-                return e_const_none(m, f)
-            if node_has_label(n, "float") == 1:
-                return e_const_float(m, f, float(n.ftext))
-            if len(inner) > 0 and (inner[0] == chr(34) or inner[0] == chr(39)):
-                txt: str = decode_str_inner(inner[1:len(inner) - 1])
-                return e_const_str(m, f, intern_str(m, txt))
-            if len(inner) > 1 and inner[0] == "b" and (inner[1] == chr(34) or inner[1] == chr(39)):
-                return e_const_str_ty(m, f, intern_bytes(m, decode_bytes_inner(inner[2:len(inner) - 1])), "bytes")
-            if inner[0:4] == "big ":
-                # R39 G10（P3）：parser/desugar 产出的超 u64 字面量。
-                return e_const_big(m, f, big_norm_dec(inner[4:len(inner)]))
-            if len(inner) > 3 and inner[len(inner) - 3:] == "u64":
-                return e_const_int_ty(m, f, parse_u64_text(inner[0:len(inner) - 3]), "u64")
-            if inner.find(".") >= 0 or inner.find("e") >= 0:
-                unsup("float constant")
-            return e_const_int(m, f, int(inner))
-        unsup("expr leaf " + h)
-    if k == "BIN":
-        h = n.head
-        if h == "Await":
-            return gen_await(m, f, env, n)
-        # R59 T-COV B08：生成器挂起点（stage0 lower_yield → gen.yield）。
-        if h == "Yield" or h == "YieldFrom":
-            return gen_yield_dispatch(m, f, env, n)
-        if h[0:6] == "BinOp(":
-            return gen_binop(m, f, env, n)
-        if h == "Subscript":
-            bt: str = expr_type(m, env, n.kids[0])
-            if (len(n.kids) >= 1 and n.kids[0].kind == "SEQ" and
-                    n.kids[0].head == "List" and len(n.kids[0].kids) == 0):
-                # R57 R-COV：stage0 空 list 字面量下标：list.new{} (list[unknown])
-                # → index.get 出 unknown 值（借自容器）。
-                eb0: int = e_list_new(m, f, [], "list[unknown]")
