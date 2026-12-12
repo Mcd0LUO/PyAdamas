@@ -137,6 +137,15 @@ def find_module_ann(stmts: list[Node], name: str) -> Node:
         i += 1
     return Node()
 
+def ann_explicit_unknown_elem(n: Node) -> int:
+    # R67 B02：显式 `list[object]` / `list[Any]` / `list[unknown]` 的 unknown
+    # 元素是 stage0 typecheck 的**已定型**类型（不是待填洞）：空 list 字面量的
+    # append 证据不能再把它细化成 list[str]（240/246 的 IR 逐字节口径）。
+    if n.kind == "BIN" and n.head == "Subscript" and len(n.kids) == 2:
+        if ann_ty(n.kids[1]) == "unknown":
+            return 1
+    return 0
+
 def is_empty_dict_lit(n: Node) -> int:
     if n.kind == "LABELED" and n.head == "Dict":
         if len(grp_all(n, "key:")) == 0:
@@ -171,7 +180,8 @@ def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
                         env.set(nm, ty)
                         # R61 T-COV B15：裸 list/dict 注解 + 空字面量 = 可填洞
                         vs0: list[Node] = maybe_grp(st, "value:")
-                        if len(vs0) == 1 and ty == "list[unknown]" and is_empty_list_lit(vs0[0]) == 1:
+                        if (len(vs0) == 1 and ty == "list[unknown]" and is_empty_list_lit(vs0[0]) == 1 and
+                                ann_explicit_unknown_elem(grp(st, "annotation:")[0]) == 0):
                             empty_glob_add(nm)
             elif h == "Assign":
                 vals: list[Node] = grp(st, "value:")

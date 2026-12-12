@@ -233,6 +233,13 @@
                     rc_temp_push(m, f, rb)
                     return rb
                 v: int = gen_expr(m, f, env, n.kids[0])
+                if ot0 == "unknown":
+                    # R67 B02：stage0 lower_unary 的 AnyNeg 分支（标签分派，
+                    # 结果 unknown 走 push_temp_unknown；-O0 无 tag 变体）。
+                    ru: int = e_call_rt(m, f, "pa_any_neg", "unknown",
+                                        [v, e_const_int(m, f, any_desc_of(ot0))])
+                    rc_temp_push_unknown(m, f, ru)
+                    return ru
                 if ot0 == IR_FLOAT:
                     return e_un_neg(m, f, v, IR_FLOAT)
                 # R63 B02：定宽操作数的 -/~ 结果保持宽度（stage0 unary 结果类型 =

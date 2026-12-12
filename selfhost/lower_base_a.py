@@ -86,6 +86,9 @@ def coerce(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
         if from_ty == "unknown" and to_ty == IR_FLOAT:
             return e_call_rt(m, f, "pa_any_to_f64", IR_FLOAT, [v])
         if to_ty == "big":
+            # R67 B02 负结论：unknown → big 需要 stage0 的 pa_any_to_big（动态
+            # i64/f64/str 分派），但 selfhost asm 侧未注册该 rt 名（asm_* 属另一
+            # 轨），lower 侧单点发射会在 asm 阶段 fail —— 保持 fail-closed。
             unsup("coerce " + from_ty + " -> big")
         return v
     # R39 G10（P3 big）：stage0 convert_to 的 big 目标/来源分支。
@@ -96,6 +99,12 @@ def coerce(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
             return big_from_f64(m, f, v)
         if from_ty == IR_INT or from_ty == IR_BOOL:
             return big_from_i64(m, f, v)
+        if from_ty == IR_STR:
+            # R67 B02：str → big 按十进制解析（stage0：RtFn::BigFromStr(v, 10)，
+            # def_heap 产物 = 新堆值直接拥有，不进临时栈）。
+            bs: int = e_call_rt(m, f, "pa_big_from_str", "big", [v, e_const_int(m, f, 10)])
+            fresh_add(f, bs)
+            return bs
         unsup("coerce " + from_ty + " -> big @line " + str(m.cur_line))
     if from_ty == "big":
         return big_to(m, f, v, to_ty)
@@ -155,3 +164,25 @@ def fn_term(f: IrFn) -> bool:
         # stage0 is_terminator：raise/reraise 等 noreturn 运行时调用也算终止。
         return True
     return False
+
+
+def sup_ty_extra(t: str) -> int:
+    # R67 B02：签名类型面（形参/返回/类成员/模块全局）的两种 stage0 合法形态。
+    #   * unknown：显式 object/Any 注解的解码结果（stage0 TyKind::Unknown）。
+    #     签名面只决定机器字表示（8 字节、按 unknown 探针判堆）；值面未建模的
+    #     运算仍由 expr_type/coerce 逐点 fail-closed。
+    #   * range[T]：pa_range_new 产出的 RC 堆值（stage0 traits_of(Range).heap）。
+    #     len/下标/迭代值面已建模（is_heap 同口径）。
+    if t == "unknown":
+        return 1
+    if t == "range" or t[0:6] == "range[":
+        return 1
+    return 0
+
+
+def ann_sub_extra(bn: str) -> str:
+    # R67 B02：collections.deque 的元素类型在 stage0 IR 类型文本里被擦除
+    # （type_name = "collections.deque"），deque[int]/Deque[str] 解码成同一文本。
+    if bn == "deque" or bn == "Deque":
+        return "collections.deque"
+    return ""
