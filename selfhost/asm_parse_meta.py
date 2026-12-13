@@ -358,11 +358,30 @@ def split_ws(s: str) -> list[str]:
 
 
 def find_sub(s: str, sub: str) -> int:
+    # R73 T-SPEED：原实现每步切一片 s[i:i+n] 再整体比较（每次试探一次堆分配 +
+    # len/sub 前缀拷贝；-O0 canonical 的 analyze 相里 asm_nn 的块名扫描按
+    # (store.slot × 块) 反复调用 → 分配/GC 热点）。改成首字符命中后逐字符比较：
+    # 单字符比较走运行期单字符驻留表（无分配），语义与「切片整体比较」逐位相同。
     n: int = len(sub)
+    m: int = len(s)
+    if n == 0:
+        return 0
+    if n > m:
+        return -1
+    c0: str = sub[0]
     i: int = 0
-    while i + n <= len(s):
-        if s[i:i + n] == sub:
-            return i
+    while i + n <= m:
+        if s[i] == c0:
+            ok: int = 1
+            j: int = 1
+            while j < n:
+                if s[i + j] != sub[j]:
+                    ok = 0
+                    j = n
+                else:
+                    j += 1
+            if ok == 1:
+                return i
         i += 1
     return -1
 

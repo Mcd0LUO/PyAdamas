@@ -624,7 +624,12 @@ POST_SPLIT_EDITS = {
                "asm_func.gen_call_indirect）、type_tags 档 const.none/bool 落 NONE(6)/"
                "BOOL(7) tag 与 unknown RC 堆判定 3..5/>=8（asm_emit_alu.gen_const、"
                "asm_sort.gen_rc_unknown_tagged）；契约档（TYPE_TAGS=0）产物逐字节不变",
-               "552237bcf407e663"),
+               "R73 T-SPEED find_sub 去切片化：原实现每步切 s[i:i+n] 再整体比较"
+               "（每次试探一次堆分配；analyze 相 asm_nn 的块名扫描按 store.slot×块 反复调用，"
+               "L5 自编译 analyze 11.0s->3.5s）；改为首字符命中后逐字符比较（单字符比较走"
+               "运行期驻留表、零分配），语义与切片整体比较逐位相同；canonical 572 例 IR/asm"
+               "零 delta、L5 asm 逐字节不变",
+               "068bdc5f0d736e58"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环
