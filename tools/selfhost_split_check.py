@@ -597,7 +597,11 @@ POST_SPLIT_EDITS = {
                "表项 .Lfnname 引 origin（asm.py）；origin 为 dataclass 必需字段（自举 dataclass"
                "展开只收字面量默认值），Inst 构造点显式传 -1；canonical -O0 零调用产物逐字节不变；"
                "M4 278/572 -> 567/572（99.1%，零新增失配）",
-               "4017a255fe8c21d9"),
+               "R73 M4 向量化模板 B/C（asm_o2_vec.py 段内增补，无新段/无重排）：模板 B = list 原地 map"
+               "（kind/len/affine/别名守卫 + int 乘重建，SSE2/AVX2/AVX-512）→ list_nested_len；"
+               "模板 C = jvec 物化 + 2^m 除法移位 int 归约（SSE2/AVX2）→ for_range_expr；"
+               "逐字节复刻 stage0；-O0 零调用、canonical 674,953 行不变；M4 567->569（+2，零新增失配）",
+               "3b9424354b30bca6"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环
