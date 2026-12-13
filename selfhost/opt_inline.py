@@ -1,5 +1,4 @@
 # ── R50 inline：静态小函数内联 + 静态调用直调化（C++ src/opt/inline.cpp 的 pa 移植）──
-#
 # 移植来源：`src/opt/inline.cpp` 三个入口（C++ 固定 pass 顺序 #1/#2/#3）：
 #   inline_calls_in_function（含 analyze_callee / inline_at / release_inlined_slots_at_returns）、
 #   rewrite_direct_calls（静态函数值调用 → call.direct）；模块级分析
@@ -22,14 +21,10 @@
 #     的包装不置 can_inline，resume 置 is_generator）。
 #  4) vreg_nonneg（R15 非负标记）文本不可见：内联克隆体的 asm 侧常数取模可能回退有符号
 #     路径；与 oracle 的 IR 逐字节不受影响，asm 性能可能略低于 C++（记录，不静默）。
-#
-# 门控：pa_compiler --opt=inline（仅内联链，与 oracle 'n' 同口径）/ --opt=all（fold →
-# inline → licm → ilv → bce，与 C++ 固定 pass 相对顺序一致）；默认路径零调用。
-#
+# 门控：pa_compiler --opt=inline（仅内联链，与 oracle 'n' 同口径）/ --opt=all（fold → inline → licm → ilv → bce，与 C++ 固定 pass 相对顺序一致）；默认路径零调用。
 # 拼接顺序（tools/selfhost_manifest.py）：lower -> ir -> opt -> pc；opt 组内
 # opt_fold -> opt_licm -> opt_bce -> opt_ilv -> opt_inline（运行时函数均在全模块加载后
 # 才被调用；opt_inline 复用 opt_bce 的 bce_ty_heap/bce_rt_name 等分析）。
-#
 # 统计：[sites, rewrites, changed_funcs]（pa 无 global 语句，靠 list 原地改；与其它 opt 段同约定）。
 
 INL_MAX_INST: int = 48
@@ -140,7 +135,7 @@ def inl_remap_bb_values(a: str, base: int) -> str:
 # 克隆 callee 单条指令（C++ clone_into 的文本等价物）：vreg 全重映射、槽号重放、
 # base>=0 时块目标 +base。dst 在 reg_subst 里的只读形参 LoadSlot 由调用方跳过。
 def inl_clone_inst(src: IRInst, base: int, vmap: list[int], nv: int, rsub: list[int],
-                   slot_map: list[int], ns: int) -> IRInst:
+                   slot_map: list[int], ns: int, cidx: int) -> IRInst:
     dst: int = -1
     if src.dst >= 0:
         dst = vmap[src.dst]
@@ -149,7 +144,13 @@ def inl_clone_inst(src: IRInst, base: int, vmap: list[int], nv: int, rsub: list[
         a = inl_remap_slot_text(a, ns, slot_map)
     if base >= 0 and (src.op == "jump" or src.op == "branch"):
         a = inl_remap_bb_values(a, base)
-    return inl_inst(src.op, dst, src.dash, a, src.typ, src.line)
+    ins: IRInst = inl_inst(src.op, dst, src.dash, a, src.typ, src.line)
+    # R72 M4：C++ clone_into 的 debug_origin（嵌套内联保留最内层已有标记）。
+    if src.origin < 0:
+        ins.origin = cidx
+    else:
+        ins.origin = src.origin
+    return ins
 
 # 旧块（内联点之后搬走的块 / suffix）的块引用重编号：>= insert_at 的目标 += shift。
 def inl_remap_old_targets(ins: IRInst, insert_at: int, shift: int) -> None:
@@ -647,6 +648,7 @@ class InlCtx:
         # R58 self_unroll：callee=函数快照（vreg 数固定）而调用方 INL_NV[fi] 会随调用点
         # 增长 —— nvcallee 由调用方显式给（C++ inline_at 的 callee vs fn vreg_ty.size()）。
         self.nvcallee = nv_callee
+        self.cidx = cidx
         self.args = inl_call_args(call)
         self.dst = call.dst
         self.cty = call.typ
@@ -943,7 +945,7 @@ def inl_at_nv(f: IRFunc, fi: int, bi: int, ii: int, callee: IRFunc, cidx: int,
                 q += 1
                 continue
             out.append(inl_clone_inst(src, -1, ctx.vmap, ctx.nvcallee,
-                                      ctx.rsub, ctx.slot_map, ctx.ns))
+                                      ctx.rsub, ctx.slot_map, ctx.ns, ctx.cidx))
             q += 1
         q = 0
         while q < len(suffix):
@@ -993,7 +995,7 @@ def inl_at_nv(f: IRFunc, fi: int, bi: int, ii: int, callee: IRFunc, cidx: int,
                 q += 1
                 continue
             db.insts.append(inl_clone_inst(src, ctx.clone_start, ctx.vmap, ctx.nvcallee,
-                                           ctx.rsub, ctx.slot_map, ctx.ns))
+                                           ctx.rsub, ctx.slot_map, ctx.ns, ctx.cidx))
             q += 1
         fresh.append(db)
         cb += 1

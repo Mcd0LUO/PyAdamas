@@ -251,6 +251,7 @@ def rot_clone_inst(src: IRInst, sub: list[int], dst: int) -> IRInst:
     ins.dash = src.dash
     ins.typ = src.typ
     ins.line = src.line
+    ins.origin = src.origin
     ins.args = rot_map_vregs(src.args, sub)
     ins.uses = ir_vregs_in(ins.args)
     return ins

@@ -220,6 +220,8 @@ def opt_pipe_text(text: str, strict: int, report: int) -> str:
     m: IRModule = ir_parse_text(text)
     plan: list[str] = opt_pipe_plan(strict)
     opt_pipe_run(m, plan, report)
+    # R72 M4：把每指令 debug_origin 按发射顺序登记进进程内池（asm 侧消费）。
+    ir_dbg_origin_record(m)
     return ir_emit_text(m)
 
 

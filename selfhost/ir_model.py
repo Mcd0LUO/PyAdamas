@@ -143,9 +143,8 @@ class IRParam:
 
 class IRInst:
     # 一条指令的**结构化**字段：dst/dash 决定前缀，op + args 决定指令体，typ/line
-    # 是 dump 的 "  ; <typ> @<line>" 注解（line=0 不写 @N；typ="" 不写类型）。
-    # args 保存操作数原文（canonical render 的唯一依据）；uses 是派生的 vreg 读取表，
-    # 任何改 args 的写入都必须调 ir_inst_refresh(i)（ir_inst_set 已代劳）。
+    # 是 dump 的 "  ; <typ> @<line>" 注解（line=0 不写 @N；typ="" 不写类型）；args 是
+    # 操作数原文（canonical render 唯一依据）；uses 是派生 vreg 读表（改 args 须 refresh）。
     def __init__(self) -> None:
         self.dst: int = -1      # def 的 vreg 号；-1 = 无 def（"_ =" 或纯指令）
         self.dash: int = 0      # 1 = 文本有 "_ = " 前缀（有副作用的 void 调用/存储）
@@ -153,6 +152,9 @@ class IRInst:
         self.args: str = ""
         self.typ: str = ""      # 注解类型（仅 def 指令非空）
         self.line: int = 0      # 源行号（0 = dump 无 @N）
+        # R72 M4：内联后指令**原函数下标**（-1 = 本函数）。只用于 traceback 的 .Ldbg
+        # 表归因（stage0 Inst.debug_origin 同构）；IR dump 不打印 → 进程内池交接。
+        self.origin: int = -1
         self.uses: list[int] = []
 
 
@@ -521,11 +523,8 @@ def ir_inst_clone(ins: IRInst) -> IRInst:
     r.args = ins.args
     r.typ = ins.typ
     r.line = ins.line
-    r.uses = []
-    k: int = 0
-    while k < len(ins.uses):
-        r.uses.append(ins.uses[k])
-        k += 1
+    r.origin = ins.origin
+    r.uses = ins.uses[:]
     return r
 
 

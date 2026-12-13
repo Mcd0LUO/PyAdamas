@@ -262,7 +262,7 @@ def o2_ord_fuse(st: EmitState, f: Func, b: Block, i: int) -> int:
         return 0
     slow: str = fresh_label(st, "idxordslow")
     done: str = fresh_label(st, "idxorddone")
-    set_loc(st, f, ins.line)
+    set_loc(st, f, ins.line, ins.origin)
     comment(st, ins.text)
     comment(st, "ord(str[i]) -> fused char load")
     emit2(st, "movq", src_mop(f, st, ins.uses[0]), "%rdi")

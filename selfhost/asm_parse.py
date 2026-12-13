@@ -458,7 +458,7 @@ def parse_inst(raw: str, typ: str, line: int) -> Inst:
         uses2.append(parse_vreg(r2[:lb]))
         uses2.append(parse_vreg(r2[lb + 1:rb]))
         uses2.append(val)
-        return Inst(s, opn, -1, uses2, -1, -1, 0, -1, -1, "", -1, typ, line)
+        return Inst(s, opn, -1, uses2, -1, -1, 0, -1, -1, "", -1, typ, line, -1)
     if s[0:10] == "field.set ":
         # 'field.set %base+off = %v'：'=' 在中间，不能走通用 dst 解析。
         f2: str = s[10:]
@@ -473,7 +473,7 @@ def parse_inst(raw: str, typ: str, line: int) -> Inst:
         usesf.append(parse_vreg(lhs[:plf]))
         usesf.append(parse_vreg(f2[eqf + 3:]))
         return Inst(s, "field.set", -1, usesf, -1, -1, int(lhs[plf + 1:]), -1, -1,
-                    "", -1, typ, line)
+                    "", -1, typ, line, -1)
     dst: int = -1
     rest: str = s
     eq: int = find_sub(s, " = ")
@@ -706,7 +706,7 @@ def parse_inst(raw: str, typ: str, line: int) -> Inst:
         ival = callee
     else:
         fail("unsupported IR op: " + rest)
-    return Inst(s, op, dst, uses, gidx, sidx, ival, tgt, tgt2, rt, func, typ, line)
+    return Inst(s, op, dst, uses, gidx, sidx, ival, tgt, tgt2, rt, func, typ, line, -1)
 
 
 def split_note(raw: str) -> list[str]:

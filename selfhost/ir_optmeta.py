@@ -162,3 +162,32 @@ def ir_apply_opt_meta(m: IRModule) -> None:
                 cf += 2
             m.funcs[fi].closure_flag = cf
         fi += 1
+
+# ── R72 M4：debug_origin 进程内交接（IR dump 不可见）──────────────────────────
+# stage0 R71 起每条 Inst 带 debug_origin（内联后指令指向内联源函数，-1 = 本函数），
+# 只用于 traceback 的 .Ldbg 表归因；pa 的 IR 文本必须与 stage0 -O2 逐字节相同，
+# 所以与 bigs/imports 同机制走进程内池：--opt 管线末次 emit 前按发射顺序登记
+# （每函数一列表，元素 = 该指令 origin），asm 侧 analyze_func 按同序取用。
+DBG_ORIGIN_POOL: list[list[int]] = []
+DBG_ORIGIN_READY: list[int] = [0]
+
+def ir_dbg_origin_reset() -> None:
+    while len(DBG_ORIGIN_POOL) > 0:
+        DBG_ORIGIN_POOL.pop()
+    DBG_ORIGIN_READY[0] = 0
+
+def ir_dbg_origin_record(m: IRModule) -> None:
+    ir_dbg_origin_reset()
+    for f in m.funcs:
+        one: list[int] = []
+        for b in f.blocks:
+            for ins in b.insts:
+                one.append(ins.origin)
+        DBG_ORIGIN_POOL.append(one)
+    DBG_ORIGIN_READY[0] = 1
+
+def ir_dbg_origin_pool() -> list[list[int]]:
+    return DBG_ORIGIN_POOL
+
+def ir_dbg_origin_ready() -> int:
+    return DBG_ORIGIN_READY[0]
