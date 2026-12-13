@@ -438,8 +438,13 @@ def exc_leave_coro(m: IrMod, f: IrFn) -> None:
 def gen_finish(m: IrMod, f: IrFn, v: int, rty: str) -> None:
     # stage0 Lowerer::gen_finish：返回值交接 -> 清临时栈 -> 释放帧槽 -> 摘异常
     # 上下文 -> gen.done（无返回值时 gen.done 不带操作数）。
-    if v >= 0 and is_heap(rty):
-        rc_inc(m, f, v)
+    # R75：完成值的所有权先接管（堆值 rc_inc、unknown rc_inc_unknown），再做
+    # 清理——与 emit_yield 同口径，否则清理释放帧槽时可能是唯一强引用。
+    if v >= 0:
+        if is_heap(rty):
+            rc_inc(m, f, v)
+        elif rty == "unknown":
+            rc_inc_unknown(m, f, v)
     cleanup_gen_mark(m, f)
     release_heap_slots(m, f)
     exc_leave_coro(m, f)
