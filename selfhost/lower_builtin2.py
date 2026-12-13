@@ -943,6 +943,25 @@ def scan_add_target(tg: Node, out: list[str]) -> None:
 def infer_tuple_targets(m: IrMod, env: Env, tg: Node, ty: str) -> None:
     # 函数内元组解包目标的类型推断（stage0 typecheck 逐元素定型）。
     ttys: list[str] = tuple_elem_tys(ty)
+    # R74 模块链：list[str] 源解包（urllib.parse 的 `name, value =
+    # field.split("=", 1)`）—— 逐元素类型 = 列表元素类型（stage0 同口径；
+    # gen_tuple_unpack 的 list 分支已按元素类型取值，这里补齐推断侧）。
+    if ty_is_list_ty(ty) == 1:
+        le0: str = list_inner_ty(ty)
+        if le0 == "":
+            le0 = "unknown"
+        k0: int = 0
+        while k0 < len(tg.kids):
+            ck0: Node = tg.kids[k0]
+            if ck0.kind != "LEAF" or ck0.head[0:5] != "Name(":
+                unsup("non-name assignment target")
+            nm0: str = head_args(ck0.head)
+            if env.find(nm0) < 0:
+                env.set(nm0, le0)
+            else:
+                env.set(nm0, infer_join(env.get(nm0), le0))
+            k0 += 1
+        return
     if len(ttys) != len(tg.kids):
         unsup("tuple unpack arity mismatch: " + str(len(ttys)) + " vs " +
               str(len(tg.kids)) + " ty=" + ty)

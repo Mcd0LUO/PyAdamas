@@ -71,7 +71,10 @@ GROUPS = [
      # R66 B10：推导式表达式级降级（新增尾段）。
      "lower_comp.py",
      # R73 模块编译链：被导入模块的 lower 分支（lower 组尾）。
-     "lower_modmode.py"]),
+     # R74 模块链：容器元素域转换（bad_elem/promote_container）+ 实参绑定统一
+     # 入口 bind_coerce_ty；lower 组尾（纯新增段）。
+     "lower_modmode.py",
+     "lower_promote.py"]),
     ("pa_compiler", "72e5bb81", "pa_compiler.py", None,
      # R72：pc_cli.py = 自举编译器用户 CLI（build/run/asm/check/deps/--help）。
      # 必须排在 pc_native 之前（class Native 的类体跨 pc_native.py -> pa_compiler.py

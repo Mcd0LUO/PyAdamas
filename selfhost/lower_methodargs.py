@@ -304,7 +304,8 @@ def meth_bind_args(m: IrMod, f: IrFn, env: Env, n: Node, want: list[str],
     argvs: list[int] = []
     i = 0
     while i < nb:
-        bound[i] = coerce(m, f, bound[i], bty[i], want[i])
+        # R74 模块链：容器元素域不同的实参先 promote_container（stage0 同序）。
+        bound[i] = bind_coerce_ty(m, f, bound[i], bty[i], want[i])
         argvs.append(bound[i])
         i += 1
     if hv == 1:

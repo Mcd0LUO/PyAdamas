@@ -151,7 +151,10 @@ GROUPS = collections.OrderedDict([
               "lower_comp.py",
               # R73 模块编译链：被导入模块的 lower 分支（__pa_init/None/模块名/出口
               # 清理分派/顶层判定；lower 组尾，函数运行时解析）。
-              "lower_modmode.py"]),
+              "lower_modmode.py",
+              # R74 模块链：容器元素域转换（bad_elem/promote_container）与实参
+              # 绑定统一入口（bind_args 两遍序）——lower 组尾（纯新增段）。
+              "lower_promote.py"]),
     # R45 irframe：结构化 IR 框架（IR 文本 <-> Module/Func/Block/Inst 对象模型 +
     # pass 注册/遍历/CFG/use-def/字符串池）。opt_fold 迁移到该框架之上；默认路径
     # （不加 --opt）零调用。顺序 = lower -> ir -> opt -> pc。

@@ -35,9 +35,35 @@ def gen_cls_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
             aty = expr_type(m, env, args[i])
             av = gen_expr(m, f, env, args[i])
         m.expect = expw
-        if aty != want[i + 1]:
-            if not (aty == IR_BOOL and want[i + 1] == IR_INT):
-                unsup("method argument type mismatch: " + attr)
+        # R74 模块链：实参转换按 stage0 bind_args 口径 —— 容器元素域不同先
+        # promote_container（list[int] → list[float] / list[T] → list[unknown]
+        # 洞），标量交给 coerce；只有「既非数值、也非洞、也非可 promote」的
+        # 组合才是真不匹配（保持 fail-closed）。
+        wv0: str = want[i + 1]
+        if bad_elem_container(aty, wv0) == 1:
+            pcm: int = promote_container(m, f, av, aty, wv0)
+            if pcm < 0:
+                unsup("method argument type mismatch: " + attr +
+                      " want=" + wv0 + " got=" + aty)
+            av = pcm
+        elif aty != wv0:
+            hole: int = 0
+            if aty == "unknown" or wv0 == "unknown" or aty == "" or wv0 == "":
+                hole = 1
+            elif (is_num_ty(aty) == 1 and is_num_ty(wv0) == 1) or (aty == IR_BOOL and wv0 == IR_INT):
+                hole = 1
+            elif ty_is_list_ty(aty) == 1 and ty_is_list_ty(wv0) == 1:
+                hole = 1
+            elif ty_is_dict_ty(aty) == 1 and ty_is_dict_ty(wv0) == 1:
+                hole = 1
+            elif ty_is_set_ty(aty) == 1 and ty_is_set_ty(wv0) == 1:
+                hole = 1
+            elif ty_is_tuple_ty(aty) == 1 and ty_is_tuple_ty(wv0) == 1:
+                hole = 1
+            if hole == 0:
+                unsup("method argument type mismatch: " + attr +
+                      " want=" + wv0 + " got=" + aty)
+        av = coerce(m, f, av, aty, wv0)
         argv.append(av)
         i += 1
     rty: str = ci.lk_rets[mi]
@@ -770,6 +796,13 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if len(argsl) != 1:
             unsup("list argument count")
         atl: str = expr_type(m, env, argsl[0])
+        # R74 模块链：list(unknown) → 运行期按种类物化 pa_any_iter_list
+        #（stage0 builtin_container 的 AnyIterList 分支；stdlib/difflib.py）。
+        if atl == "unknown":
+            au0: int = gen_expr(m, f, env, argsl[0])
+            rl0: int = e_call_rt(m, f, "pa_any_iter_list", "list[unknown]", [au0])
+            rc_temp_push_borrowed(m, f, rl0)
+            return rl0
         if atl == IR_STR:
             avl: int = gen_expr(m, f, env, argsl[0])
             rvl: int = e_call_rt(m, f, "pa_str_to_list", "list[str]", [avl])

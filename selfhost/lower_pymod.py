@@ -1013,7 +1013,9 @@ def pymod_call(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str,
     i = 0
     while i < len(params):
         if hasv[i] == 1 and atys[i] != params[i] and params[i] != "unknown":
-            vals[i] = coerce(m, f, vals[i], atys[i], params[i])
+            # R74 模块链：容器元素域不同（list[int] → list[float]）走
+            # stage0 bind_args 的 promote_container 重建（statistics.quantiles）。
+            vals[i] = bind_coerce_ty(m, f, vals[i], atys[i], params[i])
         i += 1
     # Pass B：缺省的按形参序补 const（stage0 bind_args 的第二遍）。
     argv: list[int] = []

@@ -1066,6 +1066,10 @@ def field_heap_of(m: Module, t: str) -> int:
         return 0
     if tt == "str":
         return 1
+    # R74 模块链：bytes/file 字段是 RC 堆指针（io.BytesIO.data / 文件对象字段；
+    # dtor/gcrel 口径与 str 同）。
+    if tt == "bytes" or tt == "file":
+        return 1
     if tt == "big":
         # R39 G10：big 字段是 8 字节 RC 堆指针（dtor/gcrel 口径与 str 同）。
         return 1

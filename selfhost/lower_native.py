@@ -585,6 +585,10 @@ def mod_resolve_attr(n: Node) -> int:
             return 1
         if nm == "setitem" or nm == "delitem":
             return 1
+    # R74 模块链：random 的 rng 首参成员（stage0 import_native 手工装配；
+    # 实参在 mod_call_special 发射，返回类型 int/float）。
+    if mod == "random" and (nm == "getrandbits" or nm == "randrange"):
+        return 1
     return 2
 
 

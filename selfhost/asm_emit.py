@@ -332,6 +332,12 @@ GENERIC_RTS += ["pa_str_any", "pa_repr_any", "pa_repr_set", "pa_repr_tuple", "pa
 # 门控置位、类方法名→槽登记、运行期 isinstance 探针、bytes 的 lang_gaps repr。
 GENERIC_RTS += ["pa_lang_gaps_enable", "pa_method_register"]
 GENERIC_RTS += ["pa_is_instance_of", "pa_repr_bytes"]
+# R74 模块链：stdlib 内部 intrinsic 的 rt 入口（普通 ABI：整型寄存器实参、%rax
+# 返回；堆返回进临时栈 = 调用方压栈口径）——base64/hashlib/pprint/string/
+# traceback/contextlib 的 __pa_* 专用名。
+GENERIC_RTS += ["pa_b64encode", "pa_b64decode", "pa_sha256_digest",
+                "pa_sha256_hex", "pa_str_capwords", "pa_any_dict_items",
+                "pa_tb_frames", "pa_exc_class_is_a", "pa_method_call0"]
 # R59 m4-parity：容器相等（dataclass __eq__ 的字段比较）普通 ABI 直调。
 GENERIC_RTS += ["pa_list_eq", "pa_dict_eq", "pa_any_index"]  # R69 qdebt: unknown 基座下标（stage0 RtFn::AnyIndex，普通 ABI）
 # R49：dict 打印（键/值列表物化 + 异构 dict 的运行期 repr）。
