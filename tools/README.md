@@ -154,6 +154,62 @@ bash tools/selfhost_seed.sh --verify --no-rebuild  # 复用已有 L5/seed 直接
   （跨机器复现需固定路径，见文档 §6）。
 - 退出码：0 成功/固定点成立；1 校验失败；2 环境/参数/构建错误。
 
+## selfhost_switch.sh —— 自举切换开关（R72 Phase 1/2）
+
+口径/验收见 `docs/arch/164-r72-selfhost-switch.md`。把「C++ stage0 从 L5 拼合源构建自举二进制 →
+固定路径装配 → 开关 → 验收 → 发布布局 → 回退」固化成一条工程通道；**不改 selfhost 编译器行为**。
+状态目录默认 `build/selfhost-switch/`（`--root` 可换）；产物不进版本库。
+
+```bash
+bash tools/selfhost_switch.sh --build                  # 构建 seed + 装配 artifacts（seed 21.48MB，~48s）
+bash tools/selfhost_switch.sh --verify                 # canonical -O0 572 逐字节 + e2e/io + tests/run 抽样
+bash tools/selfhost_switch.sh --verify --quick         # 快速子集（canonical 48 例）
+bash tools/selfhost_switch.sh --enable                 # current -> artifacts；source build/selfhost-switch/env
+bash tools/selfhost_switch.sh --status                 # 模式/链接/sha/最近验收/回退开关
+bash tools/selfhost_switch.sh --disable                # 删 current/env，干净回退默认 C++ stage0
+bash tools/selfhost_switch.sh --install DIR            # 发布布局：bin/pyadamas(wrapper)+stage0+rt.o+manifest
+bash tools/selfhost_switch.sh --build --dry-run        # 只打印计划，不写盘
+```
+
+- `--build`：固定绝对路径、清空继承 `PYADAMAS_*`、冷 cache、probe sha 记录（复用 `selfhost_seed.sh`），
+  装配 `artifacts/{bin/pyadamas,bin/pyadamas-selfhost,bin/pyadamas-stage0,bin/rt.o,stdlib/,manifest.json}`
+  并做「自举 build+run == CPython、deps 回退 stage0」冒烟；同路径重建 seed sha 稳定。
+- `--verify`：canonical -O0 asm+IR 逐字节（默认全量 572；`--tests-run-target 0` 让 tests/run 两档全量），
+  结果写 `<root>/verify.json`；`--quick` 快速子集。
+- 退出码：0 成功；1 验收失败；2 环境/参数/构建错误。
+
+## pyadamas_selfhost.sh —— 自举优先薄驱动 + 自动回退 C++ stage0（R72）
+
+可安装为发布包的 `bin/pyadamas`。先走自举编译器（seed）；模式/选项不在子集、seed 拒绝/崩溃、链接失败
+或**等价性闸**不通过时，自动用 stage0 原 argv 重跑并在 stderr 打一行说明；`PYADAMAS_NO_FALLBACK=1` 关闭回退。
+
+| mode | 自举路径 | 说明 |
+|---|---|---|
+| `build` / `run` | `-O0`、`-O2`（默认档） | seed canonical 发 asm -> `as` + `cc`(rt.o) -> 运行/产物；其它档回退 |
+| `asm` | `-O0`、`-O2` | canonical asm 到 stdout（契约 env 形态） |
+| `check` | 单文件 | seed 规范化 check；拒绝时回退 stage0 定论 |
+| `deps`/`tokens`/`ast`/`types`/`ir`/`cdecl`/`resolve` | — | 一律回退 stage0 |
+
+等价性闸（默认开）：自举 asm 必须与 stage0 **同档** asm 在 canonical 契约 env 下逐字节一致才交付，
+否则回退（防「pa 接受但建模不完整」的静默错值；反例见 164 §6.8）。`PYADAMAS_SELFHOST_UNGATED=1` 关闸（不建议默认）。
+其它环境变量：`PYADAMAS_SELFHOST_BIN` / `PYADAMAS_STAGE0_BIN` / `PYADAMAS_RT_O` 覆盖二进制定位，
+`PYADAMAS_FORCE_STAGE0=1` 强制 stage0（A/B 对照）。
+
+## selfhost_switch_verify.py —— 切换产物验收（被 selfhost_switch.sh --verify 调用）
+
+`--artifacts DIR --json OUT [--quick] [--jobs N] [--no-tests-run] [--tests-run-target N]`：
+[1] canonical -O0 逐字节（seed canonical asm+IR vs stage0 -O0 契约 env）；
+[1b] M4 信息项（seed -O2 vs stage0 -O2 asm 逐字节率，不参与 PASS/FAIL）；
+[2] e2e/io（安装布局 wrapper build+run vs CPython3，统计走自举/走回退）；
+[3] tests/run build+run 抽样（wrapper vs 纯 stage0 同档，stdout+rc 必须一致；非确定性用例两侧重跑排除）。
+验收全量口径（本树 2026-12-13）：canonical 572/572、e2e/io 46/46、tests/run 767 例 -O0/-O2 各 764 PASS / 0 不一致。
+
+## make_release.sh --with-selfhost —— 双前端发布布局（R72）
+
+`bash tools/make_release.sh [构建目录] --with-selfhost[=DIR]`：发布包内 `bin/pyadamas` 是自举薄驱动，
+另带 `bin/pyadamas-selfhost`（seed）、`bin/pyadamas-stage0`（回退）、`bin/rt.o`、`manifest.json`；
+`DIR` 默认 `build/selfhost-switch/artifacts`。不带 flag 时行为与切换前完全一致（单 C++ 前端包）。
+
 ## prodbin_pipeline.py —— 生产二进制管线（T-PROD / 战役 M3 前哨，R56）
 
 口径与判据草案见 `docs/arch/122-selfhost-o2-bootstrap-draft.md`。只读使用 stage0（`build/lead/pyadamas`），
