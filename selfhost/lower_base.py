@@ -130,6 +130,8 @@ class Cls:
         self.cid: int = cid
         self.name: str = name
         self.qual: str = mod_runtime_name() + "." + name
+        self.dyn_meta: int = 0
+        self.needs_dict: int = 0
         self.fields: list[str] = []
         self.field_tys: list[str] = []
         self.methods: list[str] = []
@@ -780,6 +782,7 @@ class IrMod:
         self.expect: str = ""
         # R56 T-COV-2：precompute 的函数下标游标（precompute_stmts 递归用）。
         self.fn_scan_count: int = 1
+        self.vt_wrappers: list[IrFn] = []
         # R57 T-COV async：与 fn_names 同下标的 async 标记（1=协程；双函数槽）。
         self.fn_async: list[int] = []
         self.fn_gen: list[int] = []  # R59 T-COV B08：生成器标记（1=生成器；双函数槽）
@@ -959,6 +962,8 @@ def is_heap(ty: str) -> bool:
     t0: str = ty
     if p0 >= 0:
         t0 = ty[:p0]
+    if t0 == "vthread" or t0[0:5] == "chan[":
+        return True
     if t0 == IR_STR:
         return True
     # R38 G8：file 是 RC 堆对象（runtime PYADAMAS_RC_OBJ_FILE），槽类型/临时栈
@@ -994,7 +999,7 @@ def is_heap(ty: str) -> bool:
     # traits_of(Generator).heap = true）：槽/临时栈/容器元素按堆口径。
     if t0 == "generator" or t0[0:10] == "generator[":
         return True
-    if t0 == "asyncgen" or t0[0:11] == "asyncgen[":
+    if t0 == "asyncgen" or t0[0:9] == "asyncgen[":
         return True
     # R57 T-COV async：协程是 RC 堆值（stage0 traits_of(Coroutine).heap = true）。
     if t0 == "coroutine" or t0[0:10] == "coroutine[":

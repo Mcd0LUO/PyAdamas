@@ -1058,6 +1058,10 @@ def lower_module_ir(mod: Node, srcpath: str) -> str:
     gi_file: int = gadd(m, "__file__", IR_STR)
     store_global(m, f0, gi_file, e_const_str(m, f0, intern_str(m, srcpath)))
     gen_stmts(m, f0, env, body)
+    for wrapper in m.vt_wrappers:
+        if wrapper.idx != len(m.funcs):
+            unsup("go wrapper index mismatch")
+        m.funcs.append(wrapper)
     # stage0 emit_return：exit 清理（release_slots 恒做；shutdown/全局释放只在入口）。
     mod_entry_tail(m, f0)
     # R39 G10：big 字面量池（IR dump 不含）供 asm canonical 路径取用。

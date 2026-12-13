@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """R75: validate the actual no-stage0 distribution AND the native seed.
 
-Default: fixed P0 set; stdout/rc must match checked-in expectations. No C++.
+Default: fixed P0 set; combined output/rc must match checked-in expectations. No C++.
 --all: also compare tests/run with a separate stage0 oracle. Report unsupported
 cases separately; --require-all also fails on every coverage gap.
 """
@@ -28,7 +28,10 @@ REBIND = ROOT / "tests/selfhost/standalone_cases/object_rebind.py"
 DISPATCH = ROOT / "tests/selfhost/standalone_cases/module_tag_dispatch.py"
 BUFFERS = ROOT / "tests/selfhost/standalone_cases/cimport_buffers.py"
 FACTORY = ROOT / "tests/selfhost/standalone_cases/class_factory.py"
-EXTRA = (QUEENS, REBIND, DISPATCH, BUFFERS, FACTORY)
+THREAD = ROOT / "tests/selfhost/standalone_cases/thread_capture.py"
+REFLECT = ROOT / "tests/selfhost/standalone_cases/field_reflection.py"
+ADAPTER = ROOT / "tests/selfhost/standalone_cases/dynamic_adapter.py"
+EXTRA = (QUEENS, REBIND, DISPATCH, BUFFERS, FACTORY, THREAD, REFLECT, ADAPTER)
 REQUIRED = (
     "190_nonneg_divmod.py",
     "191_rem_strength.py",
@@ -82,6 +85,76 @@ REQUIRED = (
     "json_dumps_mixed.py",
     "print_file_repr.py",
     "unknown_subscript.py",
+    # R79: go bindings, closures, suspended generators, pattern captures and operators.
+    "38_match.py",
+    "169_stdlib_fractions.py",
+    "205_dict_scalar_destroy.py",
+    "220_vthread.py",
+    "228_vthread_drain.py",
+    "278_gc_incr_cycle_churn.py",
+    "282_gc_incr_vt_suspend.py",
+    "297_ra_opt.py",
+    "310_borrow_vthread.py",
+    "322_calendar.py",
+    "365_fixed_int_u64_literal.py",
+    "402_fraction_big.py",
+    "493_slice_semantics.py",
+    "552_calendar_accept.py",
+    "desugar_scope.py",
+    "fractions_unary.py",
+    "go_bind_args.py",
+    "match_capture.py",
+    "match_star.py",
+    "mn_container_workers.py",
+    "mn_isolate_chan.py",
+    "net_poll_stress.py",
+    "vt_isolate_runtime_guard.py",
+    "vect_slp_components.py",
+    # R80: suspended cleanup, tasks, dynamic lookup/dispatch, boxing and numeric edges.
+    "26_async_lang.py",
+    "31_asyncgen_proto.py",
+    "32_exception_value.py",
+    "124_asyncgen_await.py",
+    "130_throw_class.py",
+    "195_global_release_order.py",
+    "197_rc_reentrant_forward.py",
+    "245_regressions.py",
+    "247_unknown_float_tag.py",
+    "433_iter_mutation.py",
+    "23_generator.py",
+    "24_async.py",
+    "25_task.py",
+    "30_future_cb.py",
+    "94_suspend_positions.py",
+    "119_gen_except_suspend.py",
+    "128_send_type.py",
+    "154_nested_await.py",
+    "156_dynamic_attr.py",
+    "248_p3_shadow_tag.py",
+    "266_p3_gen_tag.py",
+    "302_inline_gen_frames.py",
+    "307_borrow_gen.py",
+    "334_fixed_int_io_unknown.py",
+    "400_big_dynamic_ops.py",
+    "435_async_with_exception.py",
+    "451_coroutine_cancel_gc_release.py",
+    "502_async_semantics.py",
+    "503_async_cancel.py",
+    "520_alloc_churn.py",
+    "async_with_annotated.py",
+    "dunder_arg_coerce.py",
+    "dyn_float_method.py",
+    "dyn_method_call.py",
+    "dyn_method_any_container.py",
+    "dynattr_dict_priority.py",
+    "dynattr_field_types.py",
+    "dynattr_getattr_builtin.py",
+    "dynattr_local.py",
+    "dynattr_unknown_receiver.py",
+    "exc_finally_suspend.py",
+    "list_float_any_boundary.py",
+    "union_dyn_missing.py",
+    "union_dyn_offset.py",
 )
 
 
@@ -164,9 +237,12 @@ def run_lane(lane, src, opt, package, directory, env, stage0=None):
     # The dylib tests compile tests/dylib/probe.c relative to their working directory.
     (work / "tests").symlink_to(ROOT / "tests", target_is_directory=True)
     (work / "README.md").symlink_to(ROOT / "README.md")
-    rc, out, err, _, truncated, timed = matrix.run_prog(str(exe), str(work), env, 20)
+    # The checked-in expect blocks follow run_tests.sh (2>&1), including shutdown errors.
+    fixed = src.name in REQUIRED or src in EXTRA
+    rc, out, err, _, truncated, timed = matrix.run_prog(
+        str(exe), str(work), env, 20, merge_stderr=fixed)
     if timed or truncated or rc:
-        return "runtime_error", rc, err[:300]
+        return "runtime_error", rc, (out.decode(errors="replace") if fixed else err)[:300]
     return "ok", rc, out
 
 

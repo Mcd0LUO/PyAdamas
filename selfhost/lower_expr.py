@@ -392,6 +392,8 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
     if k == "BIN":
         h = n.head
         # R69 B02：walrus 表达式的静态类型 = 被赋值 value 的类型。
+        if h == "Go":
+            return "vthread"
         if h == "NamedExpr":
             return expr_type(m, env, n.kids[1])
         if h == "Await":
@@ -435,12 +437,14 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 return arith_ty(lts, rts, op)
             if is_num_ty(lts) == 0 or is_num_ty(rts) == 0:
                 if lts == "unknown" or rts == "unknown":
-                    # R50：unknown 域的动态算术（stage0 expr_ops：结果类型 unknown
-                    # 且任一侧 unknown → pa_any_arith），只建模 + - * / // %。
+                    # 数值域不明；大整数位运算的实际可用性由 gen_binop 校验。
                     if (op == "+" or op == "-" or op == "*" or op == "/" or
-                            op == "//" or op == "%"):
+                            op == "//" or op == "%" or any_big_binary_code(op) >= 0):
                         return "unknown"
                     unsup("binary op " + op + " on unknown")
+                dr: str = dunder_binop_ret(op, lts, rts)
+                if dr != "":
+                    return dr
                 unsup("binary op " + op + " on non-int")
             if op == "&" or op == "|" or op == "^" or op == "<<" or op == ">>":
                 if is_fp_ty_l(lts) == 1 or is_fp_ty_l(rts) == 1:
@@ -452,7 +456,8 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             return arith_ty(lts, rts, op)
         if h == "Subscript":
             if (len(n.kids) >= 1 and n.kids[0].kind == "SEQ" and
-                    n.kids[0].head == "List" and len(n.kids[0].kids) == 0):
+                    n.kids[0].head == "List" and len(n.kids[0].kids) == 0 and
+                    is_slice_node(n.kids[1]) == 0):
                 # R57 R-COV：stage0 的空 list 字面量是元素洞 list[unknown]，
                 # 下标取值类型 unknown（index.get 的 unknown 值面已建模）。
                 return "unknown"
@@ -614,16 +619,26 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 if pci2 >= 0:
                     return pymodcls_attr_ty(pci2, attr)
                 unsup("attribute on " + bt2)
+            if cls_lk_find(CLASSES[ci2], "__getattribute__") >= 0:
+                override: str = cls_lk_ret(CLASSES[ci2], "__getattribute__")
+                return override if override != "" else "unknown"
             fi2: int = cls_field_find(CLASSES[ci2], attr)
             if fi2 < 0:
                 # R60 cov-class：实例读类属性（窄子集：无派生覆盖/无 COW）。
                 if cls_cattr_owner(CLASSES[ci2], attr) >= 0:
                     return cls_cattr_ty(CLASSES[ci2], attr)
-                unsup("attribute ." + attr + " is not a field")
+                if cls_lk_find(CLASSES[ci2], attr) >= 0:
+                    unsup("instance method as value: " + attr)
+                hook: str = cls_lk_ret(CLASSES[ci2], "__getattr__")
+                return hook if hook != "" else "unknown"
             return CLASSES[ci2].field_tys[fi2]
         if h[0:8] == "UnaryOp(":
             op = head_args(h)
             ot: str = expr_type(m, env, n.kids[0])
+            if is_num_ty(ot) == 0:
+                ur: str = dunder_unary_ret(dunder_unary_name(op), ot)
+                if ur != "":
+                    return ur
             if op == "+":
                 # stage0 typecheck：一元 + 的结果类型 = 操作数类型（bool→int）。
                 if ot == IR_BOOL:
@@ -649,6 +664,8 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 if ot == "big":
                     return "big"
                 if is_fixed_wide_ty(ot) == 1:
+                    return ot
+                if ot == "unknown":
                     return ot
                 if ot != IR_INT and ot != IR_BOOL:
                     unsup("unary ~ on non-int")
@@ -768,6 +785,12 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                     return IR_FLOAT
                 unsup("time." + attr0 + "()")
             bty0: str = ty_opt_strip(expr_type(m, env, fn0.kids[0]))  # R63 B02
+            if bty0[0:5] == "chan[":
+                if attr0 == "send":
+                    return IR_NONE
+                if attr0 == "recv":
+                    return bty0[5:len(bty0) - 1]
+                unsup("channel method " + attr0)
             # R71 B06：类对象值接收者（type[C]）按类接收者取方法返回类型。
             if bty0[0:5] == "type[" and len(bty0) > 6 and bty0[len(bty0) - 1] == "]":
                 bty0 = bty0[5:len(bty0) - 1]
@@ -869,7 +892,7 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             # R49：issubclass 常量折叠 → bool。
             if cnm == "issubclass":
                 return IR_BOOL
-            if cnm == "range":
+            if cnm == "range" and value_func_ty(m, env, cnm) == "":
                 return range_call_ty(m, env, n)
             if cnm == "type":
                 # R57 R-COV / R73 B13：type(x) → type（TyKind::TypeObj，IR 文本 "type"）。
@@ -878,6 +901,11 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 if len(tb0) != 1:
                     unsup("type argument count")
                 return "type"
+            if cnm == "make_chan" or cnm == "join" or cnm == "sleep":
+                if env.find(cnm) < 0 and gfind(m, cnm) < 0 and fn_find(m, cnm) <= 0:
+                    if cnm == "make_chan":
+                        return vt_chan_ty(n)
+                    return IR_NONE
             if cnm == "print":
                 return IR_NONE
             if cnm == "len" or cnm == "len_bytes":
@@ -906,8 +934,12 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 ab0: list[Node] = maybe_grp(n, "args:")
                 if len(ab0) != 1:
                     unsup("abs argument count")
-                if expr_type(m, env, ab0[0]) == IR_FLOAT:
-                    return IR_FLOAT
+                abs_ty: str = expr_type(m, env, ab0[0])
+                abs_ret: str = dunder_unary_ret("__abs__", abs_ty)
+                if abs_ret != "":
+                    return abs_ret
+                if abs_ty == IR_FLOAT or abs_ty == "big":
+                    return abs_ty
                 return IR_INT
             if cnm == "round":
                 rb0: list[Node] = maybe_grp(n, "args:")
@@ -1062,9 +1094,11 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             return builtin_misc_ty(m, env, n, cnm)
         return indirect_call_ty(m, env, n, fn0)
     if k == "SEQ" and n.head == "List":
-        # R37 G17：空 list 字面量的元素类型取注解（期望类型），否则默认 int。
-        if len(n.kids) == 0 and m.expect[0:5] == "list[":
-            return m.expect
+        # 与 gen_expr 保持一致；无上下文的 [] 不能给外层容器提供 int 证据。
+        if len(n.kids) == 0:
+            if m.expect[0:5] == "list[":
+                return m.expect
+            return "list[unknown]"
         return "list[" + list_elem_ty(m, env, n) + "]"
     if k == "SEQ" and n.head == "Tuple":
         # R37：tuple 字面量的推导类型（前端 ("文本", 下标) 返回）。

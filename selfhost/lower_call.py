@@ -500,14 +500,15 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             unsup("time." + attr + "()")
         # R63 B02：Optional[T] 接收者的方法分派按内层 T（值面窄化口径）。
         bty4: str = ty_opt_strip(expr_type(m, env, fn0.kids[0]))
+        if bty4[0:5] == "chan[":
+            return vt_method(m, f, env, n, fn0.kids[0], bty4, attr)
         # R71 B06：类对象值接收者（type[C]）按类接收者分派（stage0
         # expr_assign.cpp 的 ClassObj 分支：ot = ot->sub[0] 后走类方法路径）。
         if bty4[0:5] == "type[" and len(bty4) > 6 and bty4[len(bty4) - 1] == "]":
             bty4 = bty4[5:len(bty4) - 1]
-        # R59 B07：Task/Future 的最小方法集（done/cancel/cancelled；stage0
-        # lower_method_task/future 的 call_runtime 形态）。其余属性保持 fail-closed。
+        # 只接管已建模的 Task/Future 方法，不截获其它类的同名方法。
         attr_cf: str = fn0.head[11:len(fn0.head) - 1]
-        if (attr_cf == "done" or attr_cf == "cancel" or attr_cf == "cancelled"):
+        if tf_meth_attr(attr_cf) == 1:
             if ty_is_task_ty(bty4) == 1:
                 return gen_task_future_method(m, f, env, n, fn0, 1)
             if ty_is_future_ty(bty4) == 1:
@@ -661,9 +662,12 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     # R38 G8：open(...) 返回 file 对象（stage0 builtin open 的 IR 形态）。
     if cnm == "open":
         return gen_open(m, f, env, n)
+    if cnm == "make_chan" or cnm == "join" or cnm == "sleep":
+        if builtin_name_free(m, f, cnm) == 1:
+            return vt_builtin(m, f, env, n, cnm)
     if cnm == "print":
         return gen_print(m, f, env, n)
-    if cnm == "range":
+    if cnm == "range" and builtin_name_free(m, f, cnm) == 1:
         return gen_range_call(m, f, env, n)
     if cnm == "type":
         # R57 R-COV：type(e)（stage0 builtin_reflect.cpp 异常分支）：pa_exc_value_type_name + mov。
@@ -800,6 +804,8 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if len(args10) != 1:
             unsup("float argument count")
         at10: str = expr_type(m, env, args10[0])
+        if dunder_unary_ret("__float__", at10) == IR_FLOAT:
+            return gen_dunder_unary_named(m, f, env, args10[0], at10, "__float__")
         if at10 == IR_STR:
             # R39：float(str) → pa_str_to_f64(s)（返回值在 %xmm0）。
             av10s: int = gen_expr(m, f, env, args10[0])
@@ -812,18 +818,13 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             # is_fixed_int(from) 分支发 Convert）。
             av10w: int = gen_expr(m, f, env, args10[0])
             return explicit_convert(m, f, av10w, at10, IR_FLOAT)
-        # R74 模块链：float(unknown) → pa_any_to_f64（stage0 builtin_text 的
-        # AnyToF64 解盒；stdlib/statistics.py 的 float(mu)）。
-        if at10 == "unknown" or at10 == "":
-            av10u: int = gen_expr(m, f, env, args10[0])
-            return e_call_rt(m, f, "pa_any_to_f64", IR_FLOAT, [av10u])
-        if at10 != IR_INT and at10 != IR_BOOL and at10 != IR_FLOAT:
-            # R39 G2：str→float 在 stage0 是 pa_str_to_f64 运行时调用。
-            if at10 != IR_STR:
-                unsup("float() on " + at10)
-            avs10: int = gen_expr(m, f, env, args10[0])
-            return e_call_rt(m, f, "pa_str_to_f64", IR_FLOAT, [avs10])
+        if (at10 != IR_INT and at10 != IR_BOOL and at10 != IR_FLOAT and
+                at10 != "" and ty_union_domain(at10) == 0):
+            unsup("float() on " + at10)
         av10: int = gen_expr(m, f, env, args10[0])
+        # isinstance 可窄化流类型，但联合槽仍含动态装箱值。按实际表示解盒。
+        if ty_union_domain(fn_vty(f, av10)) == 1 or at10 == "":
+            return e_call_rt(m, f, "pa_any_to_f64", IR_FLOAT, [av10])
         if at10 == IR_FLOAT:
             return av10
         return explicit_convert(m, f, av10, at10, IR_FLOAT)
@@ -832,6 +833,8 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if len(argsc64) != 1:
             unsup("cast_u64 argument count")
         atc64: str = expr_type(m, env, argsc64[0])
+        if ty_union_domain(atc64) == 1:
+            return gen_cast_call(m, f, env, n, cnm)
         if atc64 != IR_INT and atc64 != IR_BOOL and atc64 != "u64":
             unsup("cast_u64(" + atc64 + ")")
         avc64: int = gen_expr(m, f, env, argsc64[0])
@@ -844,6 +847,8 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if len(argsi64) != 1:
             unsup("cast_i64 argument count")
         ati64: str = expr_type(m, env, argsi64[0])
+        if ty_union_domain(ati64) == 1:
+            return gen_cast_call(m, f, env, n, cnm)
         if ati64 == "big":
             # R73 B17：cast_i64(big) = stage0 convert_to big→int（pa_big_to_i64）。
             avi64b: int = gen_expr(m, f, env, argsi64[0])
@@ -1063,6 +1068,9 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if len(args5) != 1:
             unsup("abs argument count")
         at5: str = expr_type(m, env, args5[0])
+        abs_v: int = gen_dunder_unary_named(m, f, env, args5[0], at5, "__abs__")
+        if abs_v >= 0:
+            return abs_v
         av5: int = gen_expr(m, f, env, args5[0])
         if at5 == "big":
             # R73 B17：abs(big) = pa_big_abs（stage0 RtFn::BigAbs，新堆 big）。
@@ -1071,8 +1079,6 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             return r5b
         if at5 == IR_FLOAT:
             return e_call_rt(m, f, "pa_math_fabs", IR_FLOAT, [av5])
-        if at5 == "big":
-            return big_abs_call(m, f, av5)
         if at5 != IR_INT and at5 != IR_BOOL:
             unsup("abs on " + at5)
         return e_call_rt(m, f, "pa_abs_i64", IR_INT, [av5])

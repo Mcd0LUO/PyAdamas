@@ -281,6 +281,8 @@ def cli_mod_compile(name: str, srcpath: str) -> tuple[str, str, int]:
     f.close()
     # 源路径、编译档位、进程级标签决策与工具链配置都是缓存输入。
     settings: str = srcpath + chr(31) + OPT_CFG[3] + chr(31) + str(PROGRAM_TAGS[0])
+    # 线程隔离按环境变量是否存在判定，不能把显式空串与缺省共用缓存。
+    settings += chr(31) + str(vt_isolated())
     for opt in ["TYPE_TAGS", "LANG_GAPS", "NO_RA", "IDX_FAST", "FWD_TEMP", "SLOT_FWD",
                 "FWD_GLOBAL", "CALL_LEA", "INT_TESTFUSE", "STG_FWD", "LEN_CMP",
                 "RA_SLOTALIAS", "EXIT_DEC_ELIDE", "STR_INT_INLINE", "I2S_RANGE",

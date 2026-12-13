@@ -8,6 +8,29 @@ def method_attr_name(fn0: Node) -> str:
     return h[11:len(h) - 1]
 
 
+def join_check_strings(m: IrMod, f: IrFn, parts: int) -> None:
+    # join 在运行期直接读字符串布局。动态生成器先物化，再逐项验证。
+    index: int = fn_slot_new(f, IR_INT)
+    e_store_slot(m, f, index, e_const_int(m, f, 0))
+    count: int = e_len(m, f, parts)
+    cond: int = fn_new_block(f, "join.cond")
+    body: int = fn_new_block(f, "join.body")
+    bad: int = fn_new_block(f, "join.bad")
+    end: int = fn_new_block(f, "join.end")
+    e_jump(m, f, cond)
+    fn_switch(f, cond)
+    i: int = e_load_slot(m, f, index, IR_INT)
+    e_branch(m, f, e_cmp(m, f, "lt", i, count), body, end)
+    fn_switch(f, body)
+    item: int = e_index_get(m, f, parts, i, "unknown")
+    e_store_slot(m, f, index, e_bin(m, f, "add", i, e_const_int(m, f, 1)))
+    e_branch(m, f, e_call_rt(m, f, "pa_is_str", IR_BOOL, [item]), cond, bad)
+    fn_switch(f, bad)
+    mod_raise_type_msg(m, f, "TypeError", "join expects strings")
+    e_jump(m, f, end)
+    fn_switch(f, end)
+
+
 def method_ret_ty(m: IrMod, env: Env, attr: str, rty: str) -> str:
     if rty == IR_STR:
         if attr == "isascii" or attr == "isdigit" or attr == "isalpha" or attr == "isspace":
@@ -132,6 +155,10 @@ def method_ret_ty(m: IrMod, env: Env, attr: str, rty: str) -> str:
     if ty_is_tuple_ty(rty) == 1:
         if attr == "index" or attr == "count":
             return IR_INT
+    if asyncgen_inner(rty) != "":
+        return aiter_meth_ty(rty, attr)
+    if ty_union_domain(rty) == 1:
+        return "unknown"
     unsup("method call ." + attr + " rty=" + rty)
     return IR_INT
 
@@ -304,6 +331,10 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
         ig += 1
     # R60 covasync3：asyncio 原语实例方法（Event/Lock/Queue/Semaphore）的
     # rt 直调表（stage0 lower_method_native）。接收者/实参求值序由 gen 函数保证。
+    if asyncgen_inner(rty) != "":
+        return aiter_meth(m, f, env, n, fn0.kids[0], rty, attr)
+    if ty_union_domain(rty) == 1:
+        return dyn_method_call(m, f, env, n, fn0, attr)
     if asyncio_prim_base(rty) != "":
         return gen_asyncio_prim_method(m, f, env, n, fn0, attr)
     # R60：生成器对象方法（stage0 lower/method/method_native.cpp 的
@@ -496,6 +527,13 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
             # R37 G13：sep.join(list[str]) → pa_str_method(sep, op=10, list)。
             m_arity(attr, args, 1, 1)
             aty_j: str = expr_type(m, env, args[0])
+            gy: str = generator_elem_ty(aty_j)
+            if gy == IR_STR or gy == "unknown":
+                sep: int = gen_expr(m, f, env, fn0.kids[0])
+                parts: int = gen_to_list_v(m, f, env, args[0])
+                if gy == "unknown":
+                    join_check_strings(m, f, parts)
+                return emit_str_method(m, f, sep, 10, ret, parts, -1, -1)
             if aty_j != "list[str]":
                 if is_empty_list_lit(args[0]) == 1:
                     # R61 T-COV B14：stage0 tc 给空 list 字面量 list[unknown]
@@ -1079,7 +1117,11 @@ def refine_stmts(m: IrMod, env: Env, stmts: list[Node]) -> None:
                                 refine_gelem(m, env, gid, vt)
                                 if gid >= 0 and len(vt) > 0 and m.globals_t[gid][0:5] == "dict[":
                                     ktd: str = expr_type(m, env, tg.kids[1])
-                                    refine_gdict(m, env, gid, ktd, vt)
+                                    # d[key] = d 不是值域的新证据，只收集键类型。
+                                    if vals[0].kind == "LEAF" and vals[0].head == base.head:
+                                        refine_gdict(m, env, gid, ktd, "")
+                                    else:
+                                        refine_gdict(m, env, gid, ktd, vt)
                     refine_expr(m, env, st.groups[j].kids[0])
                     j += 1
             else:

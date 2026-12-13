@@ -135,6 +135,12 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
         if for_target_ok(tg2) == 0:
             unsup("non-name for target")
         it2: Node = grp(st, "iter:")[0]
+        if st.head == "For async":
+            aet: str = aiter_info(expr_type(m, env, it2))[1]
+            for_target_infer(m, env, tg2, aet)
+            infer_stmts(m, env, grp(st, "body:"))
+            infer_stmts(m, env, maybe_grp(st, "orelse:"))
+            return
         fty2: str = IR_INT
         is_rng2: int = 0
         if it2.kind == "CALL":
@@ -257,7 +263,11 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
         while gi < len(st.kids):
             tgl: str = with_item_target(st, gi)
             if tgl != "":
-                et_w: str = with_enter_ret_ty(m, env, st.kids[gi])
+                et_w: str = ""
+                if st.head == "With async":
+                    et_w = awith_info(m, env, st.kids[gi])[2]
+                else:
+                    et_w = with_enter_ret_ty(m, env, st.kids[gi])
                 if env.find(tgl) < 0:
                     env.set(tgl, et_w)
             gi += 1
@@ -436,10 +446,14 @@ def gen_assign_to(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> No
             if pci >= 0:
                 pymodcls_field_set(m, f, env, tg, v, vty, pci, attr)
                 return
+            if ty_union_domain(bt) == 1:
+                gen_dynattr_unknown_store(m, f, env, tg, v, vty, attr)
+                return
             unsup("attribute assignment base " + bt)
         fi2: int = cls_field_find(CLASSES[ci], attr)
         if fi2 < 0:
-            unsup("attribute ." + attr + " is not a field (class attribute assignment)")
+            gen_attr_dyn_store(m, f, env, tg, v, vty, ci, attr)
+            return
         # stage0 的字段写入求值序：值（调用方已算）→ 基址。
         fty: str = CLASSES[ci].field_tys[fi2]
         base2: int = gen_expr(m, f, env, tg.kids[0])
@@ -820,8 +834,11 @@ def gen_augassign(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     if ty_is_list_ty(tty) == 1:
         # R56 covmod：list += / *= 是**原地**操作（stage0 stmt_assign.cpp：
         # ListExtend / ListInplaceRepeat），不产生新值、不再赋值。
-        if tg.kind != "LEAF" or tg.head[0:5] != "Name(":
-            unsup("list augassign on non-name target")
+        if (tg.kind == "BIN" and tg.head == "Subscript" and len(tg.kids) == 2 and
+                is_slice_node(tg.kids[1]) == 1):
+            # 切片目标的 += 语义是「读切片副本 → 原地扩容 → 写回切片」；
+            # stage0 的 lower_aug_assign 只做前两步（写回丢失），不能照抄。
+            unsup("list augassign on slice target")
         if op == "+=":
             if ty_is_list_ty(vty) == 0 and ty_is_tuple_ty(vty) == 0:
                 unsup("list augassign rhs " + vty)
@@ -844,7 +861,27 @@ def gen_augassign(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         if op != "+=" and op != "*=":
             unsup("augassign on str: " + op)
         if tg.kind != "LEAF":
-            unsup("str augassign on non-name target")
+            # 写回会重新求值基址和下标，只接受没有副作用的简单形式。
+            if (tg.head != "Subscript" or len(tg.kids) != 2 or
+                    tg.kids[0].head[0:5] != "Name(" or tg.kids[1].kind != "LEAF" or
+                    val.kind != "LEAF"):
+                unsup("complex str augassign target or rhs")
+            if op == "+=":
+                if vty != IR_STR:
+                    unsup("augassign str rhs " + vty)
+            elif vty != IR_INT and vty != IR_BOOL:
+                unsup("augassign str rhs " + vty)
+            a2: int = gen_expr(m, f, env, tg)
+            b2: int = gen_expr(m, f, env, val)
+            v2: int = -1
+            if op == "*=":
+                b2 = coerce(m, f, b2, vty, IR_INT)
+                v2 = e_call_rt(m, f, "pa_str_repeat", IR_STR, [a2, b2])
+            else:
+                v2 = e_call_rt(m, f, "pa_str_concat", IR_STR, [a2, b2])
+            rc_temp_push(m, f, v2)
+            gen_assign_to(m, f, env, tg, v2, IR_STR)
+            return
         nm: str = head_args(tg.head)
         if op == "+=":
             if vty != IR_STR:
@@ -973,18 +1010,20 @@ def gen_augassign(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             rc_temp_push(m, f, rbig)
         gen_assign_to(m, f, env, tg, rbig, rty1)
         return
-    if tty != IR_INT:
+    if tty != IR_INT and is_fixed_wide_ty(tty) == 0:
         unsup("augassign on " + tty)
-    if vty != IR_INT and vty != IR_BOOL and vty != "unknown":
+    if vty != IR_INT and vty != IR_BOOL and vty != "unknown" and is_fixed_wide_ty(vty) == 0:
         unsup("augassign rhs type " + vty)
     cur: int = gen_expr(m, f, env, tg)
     rv: int = gen_expr(m, f, env, val)
     # stage0 数值域 tail：两侧按目标类型 coerce（unknown 直通、float→int 发
     # convert），再发 bin（结果类型 = 目标类型）。
-    cur = coerce(m, f, cur, tty, IR_INT)
-    rv = coerce(m, f, rv, vty, IR_INT)
-    r: int = e_bin(m, f, aug_bin_kind(op), cur, rv)
-    gen_assign_to(m, f, env, tg, r, IR_INT)
+    # 定宽整数（u64 等）目标按自身类型收发（stage0 is_int_kind 分支含 u64）。
+    nty: str = tty
+    cur = coerce(m, f, cur, tty, nty)
+    rv = coerce(m, f, rv, vty, nty)
+    r: int = e_bin_ty(m, f, aug_bin_kind(op), nty, cur, rv)
+    gen_assign_to(m, f, env, tg, r, nty)
 
 def gen_stmts(m: IrMod, f: IrFn, env: Env, stmts: list[Node]) -> None:
     i: int = 0
@@ -1153,47 +1192,3 @@ def gen_if(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     if pend_n != "" and last_else == 0 and then_term == 1:
         narrow_push(env, pend_n, pend_t)
     fn_switch(f, end)
-
-def rc_mark_emit(m: IrMod, f: IrFn) -> list[int]:
-    # rc_mark_at：在当前块尾发 `%m = call.rt pa_rc_mark()`，记下 (vreg, block, pos)
-    # 供循环水位「完全无临时堆值时整条删除」用（vreg 编号空洞保留）。
-    v: int = fn_alloc(f)
-    b: int = f.cur
-    r: Rec = Rec()
-    r.op = "call.rt"
-    r.text = vs(v) + " = call.rt pa_rc_mark()"
-    r.dst = v
-    r.typ = IR_INT
-    r.line = m.cur_line
-    f.blocks[b].insts.append(r)
-    return [v, b, len(f.blocks[b].insts) - 1]
-
-def rc_mark_erase(f: IrFn, info: list[int]) -> None:
-    v: int = info[0]
-    b: int = info[1]
-    p: int = info[2]
-    insts: list[Rec] = f.blocks[b].insts
-    if p >= 0 and p < len(insts):
-        if insts[p].op == "call.rt" and insts[p].dst == v:
-            insts.pop(p)
-    target: str = "_ = call.rt pa_rc_cleanup(" + vs(v) + ")"
-    bi: int = 0
-    while bi < len(f.blocks):
-        src: list[Rec] = f.blocks[bi].insts
-        dst: list[Rec] = []
-        ii: int = 0
-        while ii < len(src):
-            if src[ii].op == "call.rt" and src[ii].text == target:
-                ii += 1
-                continue
-            dst.append(src[ii])
-            ii += 1
-        f.blocks[bi].insts = dst
-        bi += 1
-
-def gen_while(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
-    # R49 P0：while i < N: xs.append(v); i += 1 的批量填充惯用法（stage0
-    # lower_append_fill_idiom 同口径）。匹配失败无副作用，退回通用 while 降级。
-    if lower_append_fill_idiom(m, f, env, n) == 1:
-        return
-    # R56 covmod：while i<N: dst.append(src[i]); i+=1 → pa_list_copy_range

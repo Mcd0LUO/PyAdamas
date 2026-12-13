@@ -267,6 +267,13 @@ def emit_nested_bind(m: IrMod, f: IrFn, n: Node, fidx: int, fty: str) -> None:
     if len(caps) > 0 and f.env_slot >= 0:
         unsup("nested def inside closure function")
     compile_fn(m, n, fn_find_at(m, nm, fidx), 1, caps, captys)
+    bind_nested_func(m, f, nm, fidx, fty, caps)
+
+
+def bind_nested_func(m: IrMod, f: IrFn, nm: str, fidx: int, fty: str,
+                     caps: list[str]) -> None:
+    # R79：嵌套 def 在调用方局部/外层 cell 里的绑定（emit_nested_bind 的后半段；
+    # 嵌套生成器编译完 resume+包装后走同一段）。
     cellpos: int = idx_in_list(nm, f.cell_names)
     if cellpos >= 0 and len(caps) == 0:
         # 被捕获的嵌套函数名本身是外层 cell：绑定写 cell（不是 locals 槽）。

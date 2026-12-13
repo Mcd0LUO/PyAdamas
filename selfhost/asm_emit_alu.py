@@ -56,7 +56,10 @@ def gen_convert_f(st: EmitState, f: Func, ins: Inst) -> None:
         if len(sa) > 0 and sa[0] == "$":
             emit2(st, "movq", sa, "%rax")
             sa = "%rax"
-        emit2(st, "cvtsi2sdq", sa, "%xmm0")
+        if from_ty == "u64":
+            emit_u64_to_f64(st, sa)
+        else:
+            emit2(st, "cvtsi2sdq", sa, "%xmm0")
         move_fp(st, d, "%xmm0")
         return
     if is_fixed_ty_a(ins.typ) == 1:

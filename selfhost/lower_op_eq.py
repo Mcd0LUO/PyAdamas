@@ -49,6 +49,14 @@ def fmt_fn_for(ty: str) -> str:
     if ty == "u64":
         # R62 T-COV B18：定宽 u64 的 f-string 格式化（stage0 FmtU64，无符号）。
         return "pa_fmt_u64"
+    # R80：stage0 lower_joined 的定宽整数分派 —— 8/16/32 位（有无符号）在槽内
+    # 恒是规范值，格式化走 i64 版；big 走 pa_big_fmt（BigFmt）。
+    if ty == "i8" or ty == "i16" or ty == "i32":
+        return "pa_fmt_i64"
+    if ty == "u8" or ty == "u16" or ty == "u32":
+        return "pa_fmt_i64"
+    if ty == "big":
+        return "pa_big_fmt"
     unsup("f-string format of " + ty)
     return ""
 
@@ -91,6 +99,11 @@ def gen_joined_parts(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             cvt: str = ""
             if conv == -1:
                 cvt = fmt_conv_fn(vty)
+                # R80：unknown / 显式联合（unknown 值域）的 f-string —— stage0 先
+                # convert_to(..., str)（StrAny：CPYFLOAT 按 double、容器按 repr、
+                # 其余按整数），再拿字符串按说明符走 pa_fmt_str。
+                if cvt == "" and ty_union_domain(vty) == 1:
+                    cvt = "pa_str_any"
             fn: str = "pa_fmt_str"
             if cvt == "":
                 fn = fmt_fn_for(vty)
@@ -283,6 +296,10 @@ def dunder_ok(ci: Cls, mi: int, aty: str) -> int:
     if ci.lk_rets[mi] != IR_BOOL:
         return 0
     pt: str = ci.lk_ptys[mi][1]
+    # R80：显式联合形参（unknown 值域）不比类，stage0 dunder_call 直接放行；
+    # 实参装箱由 emit_dunder_vcall 的 coerce(union → unknown) 负责。
+    if pt != "unknown" and ty_union_domain(pt) == 1:
+        return 1
     if cls_find(pt) < 0:
         return 1
     if aty == "unknown" or aty == "":
@@ -315,19 +332,90 @@ def dunder_eq_step(m: IrMod, f: IrFn, ci: Cls, recv: int, other: int,
     return r
 
 
+def pm_dunder_ok(row: int, ot: str) -> int:
+    # 模块类 dunder 的可用性判据（stage0 dunder_call + want_ret=bool）：
+    # 普通方法、除 self 外 1 个位置形参、返回类型恰为 bool、实参可赋值。
+    if PM_M_KIND[row] != 0:
+        return 0
+    if len(PM_M_PTYS[row]) != 1:
+        return 0
+    if PM_M_PTYS[row][0][0:1] == "*":
+        return 0
+    if PM_M_RET[row] != IR_BOOL:
+        return 0
+    return dunder_arg_ok(PM_M_PTYS[row][0], ot)
+
+
+def emit_pm_dunder1(m: IrMod, f: IrFn, ci: int, row: int, recv: int,
+                    other: int, aty: str) -> int:
+    # 模块类一元实参 dunder 的 vcall（返回 bool，无 RC 登记）。
+    pt: str = PM_M_PTYS[row][0]
+    if pt != "" and pt != "unknown" and pt != aty:
+        other = coerce(m, f, other, aty, pt)
+    return e_vcall(m, f, PM_M_SLOT[row], PM_M_RET[row], [recv, other])
+
+
+def pm_dunder_eq_step(m: IrMod, f: IrFn, ci: int, recv: int, other: int,
+                      aty: str, ne: int) -> int:
+    # stage0 lower_dunder_eq 的 one()（模块类版）：!= 先试 __ne__，退 __eq__ + not。
+    if ne == 1:
+        rn: int = pymodcls_method_row(ci, "__ne__")
+        if rn >= 0 and pm_dunder_ok(rn, aty) == 1:
+            return emit_pm_dunder1(m, f, ci, rn, recv, other, aty)
+    re: int = pymodcls_method_row(ci, "__eq__")
+    if re < 0 or pm_dunder_ok(re, aty) == 0:
+        return -1
+    rv: int = emit_pm_dunder1(m, f, ci, re, recv, other, aty)
+    if ne == 1:
+        return e_un_not(m, f, rv)
+    return rv
+
+
+def dunder_eq_side(m: IrMod, f: IrFn, st: str, ot: str, recv: int,
+                   other: int, ne: int) -> int:
+    # 一侧的 ==/!= dunder（普通类或模块类）；-1 = 该侧没有可用实现。
+    ci: int = cls_find(st)
+    if ci >= 0:
+        if CLASSES[ci].is_exc == 1:
+            return -1
+        return dunder_eq_step(m, f, CLASSES[ci], recv, other, ot, ne)
+    pci: int = pymodcls_by_ty(st)
+    if pci >= 0:
+        return pm_dunder_eq_step(m, f, pci, recv, other, ot, ne)
+    return -1
+
+
 def gen_dunder_eq_v(m: IrMod, f: IrFn, lt: str, rt: str, va: int, vb: int,
                     ne: int) -> int:
     # stage0：先左后右（左边类没有可用 __eq__ 时右边的实现仍可接收它）。
-    lci: int = cls_find(lt)
-    rci: int = cls_find(rt)
-    if lci >= 0 and CLASSES[lci].is_exc == 0:
-        r1: int = dunder_eq_step(m, f, CLASSES[lci], va, vb, rt, ne)
-        if r1 >= 0:
-            return r1
-    if rci >= 0 and CLASSES[rci].is_exc == 0:
-        r2: int = dunder_eq_step(m, f, CLASSES[rci], vb, va, lt, ne)
-        if r2 >= 0:
-            return r2
+    r1: int = dunder_eq_side(m, f, lt, rt, va, vb, ne)
+    if r1 >= 0:
+        return r1
+    return dunder_eq_side(m, f, rt, lt, vb, va, ne)
+
+
+def gen_dunder_cmp_side(m: IrMod, f: IrFn, env: Env, n: Node, st: str,
+                        ot: str, name: str, mirror: int) -> int:
+    # 一侧（mirror=0 左正向 / =1 右镜像）的大小比较 dunder。
+    ci: int = cls_find(st)
+    if ci >= 0 and CLASSES[ci].is_exc == 0:
+        mi: int = cls_lk_find(CLASSES[ci], name)
+        if mi >= 0 and dunder_ok(CLASSES[ci], mi, ot) == 1:
+            va: int = gen_expr(m, f, env, n.kids[0])
+            vb: int = gen_expr(m, f, env, n.kids[1])
+            if mirror == 1:
+                return emit_dunder_vcall(m, f, CLASSES[ci], mi, vb, va, ot)
+            return emit_dunder_vcall(m, f, CLASSES[ci], mi, va, vb, ot)
+        return -1
+    pci: int = pymodcls_by_ty(st)
+    if pci >= 0:
+        row: int = pymodcls_method_row(pci, name)
+        if row >= 0 and pm_dunder_ok(row, ot) == 1:
+            va2: int = gen_expr(m, f, env, n.kids[0])
+            vb2: int = gen_expr(m, f, env, n.kids[1])
+            if mirror == 1:
+                return emit_pm_dunder1(m, f, pci, row, vb2, va2, ot)
+            return emit_pm_dunder1(m, f, pci, row, va2, vb2, ot)
     return -1
 
 
@@ -337,7 +425,7 @@ def gen_dunder_cmp(m: IrMod, f: IrFn, env: Env, n: Node, kind: str) -> int:
     rt: str = expr_type(m, env, n.kids[1])
     lci: int = cls_find(lt)
     rci: int = cls_find(rt)
-    if lci < 0 and rci < 0:
+    if lci < 0 and rci < 0 and pymodcls_by_ty(lt) < 0 and pymodcls_by_ty(rt) < 0:
         return -1
     fwd: str = ""
     rev: str = ""
@@ -353,19 +441,10 @@ def gen_dunder_cmp(m: IrMod, f: IrFn, env: Env, n: Node, kind: str) -> int:
     else:
         fwd = "__ge__"
         rev = "__le__"
-    if lci >= 0 and CLASSES[lci].is_exc == 0:
-        mi: int = cls_lk_find(CLASSES[lci], fwd)
-        if mi >= 0 and dunder_ok(CLASSES[lci], mi, rt) == 1:
-            va: int = gen_expr(m, f, env, n.kids[0])
-            vb: int = gen_expr(m, f, env, n.kids[1])
-            return emit_dunder_vcall(m, f, CLASSES[lci], mi, va, vb, rt)
-    if rci >= 0 and CLASSES[rci].is_exc == 0:
-        mi2: int = cls_lk_find(CLASSES[rci], rev)
-        if mi2 >= 0 and dunder_ok(CLASSES[rci], mi2, lt) == 1:
-            va2: int = gen_expr(m, f, env, n.kids[0])
-            vb2: int = gen_expr(m, f, env, n.kids[1])
-            return emit_dunder_vcall(m, f, CLASSES[rci], mi2, vb2, va2, lt)
-    return -1
+    d1: int = gen_dunder_cmp_side(m, f, env, n, lt, rt, fwd, 0)
+    if d1 >= 0:
+        return d1
+    return gen_dunder_cmp_side(m, f, env, n, rt, lt, rev, 1)
 
 
 def gen_container_eq_v(m: IrMod, f: IrFn, lt: str, rt: str, va: int, vb: int,

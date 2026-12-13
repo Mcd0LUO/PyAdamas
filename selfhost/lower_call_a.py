@@ -93,7 +93,7 @@
         return ind_res
     # R62 T-COV B12/B13：完整实参绑定（关键字/默认值/*args/**kwargs 打包；
     # 实现见 lower_call2.gen_call_bind，与 stage0 src/lower/call.cpp 同口径）。
-    return gen_call_bind(m, f, env, n, fn0, fi, cnm)
+    return gen_call_bind(m, f, env, n, fn0, fi, cnm, 0)
 
 # ── 局部名收集（复刻 typecheck hoist_scope_bindings 的遍历顺序）────────────
 def hoist_add_target(tg: Node, out: list[str]) -> None:

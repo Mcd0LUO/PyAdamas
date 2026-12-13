@@ -592,6 +592,17 @@ def mark_env_funcs(m: Module) -> None:
                     if t < 0 or t >= len(m.funcs):
                         fail("func.code target out of range: f" + str(t))
                     tf: Func = m.funcs[t]
+                    # R79：lower 的 env_slot 显式通道优先（lower_env_slots() 按函数
+                    # 下标交接；生成器包装/嵌套生成器的形参常是 unknown，文本推断
+                    # 会与 unknown 形参槽歧义）。只有通道缺失（.ir 文本外部解析）
+                    # 时才退回唯一候选推断。
+                    if t < len(IR_ENV_SLOTS) and IR_ENV_SLOTS[t] >= 0:
+                        if IR_ENV_SLOTS[t] >= tf.n_named:
+                            fail("func.code target env slot out of range: f" + str(t))
+                        tf.has_env = 1
+                        tf.env_slot = IR_ENV_SLOTS[t]
+                        ii += 1
+                        continue
                     # env 槽不一定是最后一个槽：stage0 compile_function_body 先分配
                     # scope vars + env，函数体降级期间还可能 new_temp_slot 追加槽
                     # （如 453 的 g：s3=unknown env、s4=int 在体里才建）。IR dump
@@ -599,6 +610,7 @@ def mark_env_funcs(m: Module) -> None:
                     # （env 槽是借用，函数体只 load.slot / 取字段）。
                     cand: int = -1
                     ncand: int = 0
+                    cands: list[int] = []
                     si: int = 0
                     while si < tf.n_named:
                         if tf.slot_ty[si] == "unknown":
@@ -614,8 +626,42 @@ def mark_env_funcs(m: Module) -> None:
                                 bj += 1
                             if stored == 0:
                                 cand = si
+                                cands.append(si)
                                 ncand += 1
                         si += 1
+                    if ncand != 1:
+                        # R79：生成器包装的 env 槽在 IR 文本里的判据——它是 wrapper
+                        # 里唯一被 gen.set 引用、且不是形参的 unknown 槽（形参由入口
+                        # 实参落位、局部槽不会被 gen.set）。lower 的显式通道缺失时
+                        # （-O0 canonical 不交接 meta）按这条收窄；仍不唯一则 fail。
+                        pick: int = -1
+                        npick: int = 0
+                        ci: int = 0
+                        while ci < len(cands):
+                            isparam: int = 0
+                            ip: int = 0
+                            while ip < len(tf.params):
+                                if tf.params[ip].slot == cands[ci]:
+                                    isparam = 1
+                                ip += 1
+                            used: int = 0
+                            if isparam == 0:
+                                bj2: int = 0
+                                while bj2 < len(tf.blocks):
+                                    ij2: int = 0
+                                    while ij2 < len(tf.blocks[bj2].insts):
+                                        if (tf.blocks[bj2].insts[ij2].op == "gen.set" and
+                                                tf.blocks[bj2].insts[ij2].sidx == cands[ci]):
+                                            used = 1
+                                        ij2 += 1
+                                    bj2 += 1
+                            if used == 1:
+                                pick = cands[ci]
+                                npick += 1
+                            ci += 1
+                        if npick == 1:
+                            cand = pick
+                            ncand = 1
                     if ncand != 1:
                         fail("func.code target env slot ambiguous: f" + str(t) +
                              " ncand=" + str(ncand))

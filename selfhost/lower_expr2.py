@@ -242,11 +242,7 @@
             # 的 pa_dyn_get_attr 分支）：接收者先求值，名字常量，结果 unknown
             # 进临时栈（借用口径：调用结果 push_temp_unknown）。
             if ty_union_domain(bt3) == 1:
-                rvu: int = gen_expr(m, f, env, n.kids[0])
-                nmu: int = e_const_str(m, f, intern_str(m, attr))
-                du: int = e_call_rt(m, f, "pa_dyn_get_attr", "unknown", [rvu, nmu])
-                rc_temp_push_unknown(m, f, du)
-                return du
+                return gen_dynattr_unknown_get(m, f, env, n, attr)
             ci3: int = cls_find(bt3)
             if ci3 < 0:
                 # R48：模块类实例属性读（property→vcall；注解字段→field.get）。
@@ -257,6 +253,8 @@
                         return pymodcls_prop_get(m, f, env, n, pci3, attr)
                     return pymodcls_field_get(m, f, env, n, pci3, attr)
                 unsup("attribute on " + bt3)
+            if cls_lk_find(CLASSES[ci3], "__getattribute__") >= 0:
+                return gen_dynattr_class_get(m, f, env, n, ci3, attr)
             fi3: int = cls_field_find(CLASSES[ci3], attr)
             if fi3 < 0:
                 # R60 cov-class：实例读类属性。stage0 先求值接收者再读全局
@@ -264,11 +262,19 @@
                 if cls_cattr_owner(CLASSES[ci3], attr) >= 0:
                     gen_expr(m, f, env, n.kids[0])
                     return cls_cattr_load(m, f, CLASSES[ci3], attr)
-                unsup("attribute ." + attr + " is not a field")
+                if cls_lk_find(CLASSES[ci3], attr) >= 0:
+                    unsup("instance method as value: " + attr)
+                hook_val: int = gen_dynattr_class_get(m, f, env, n, ci3, attr)
+                if hook_val >= 0:
+                    return hook_val
+                return gen_attr_dyn_get(m, f, env, n, ci3, attr)
             base3: int = gen_expr(m, f, env, n.kids[0])
             return e_field_get(m, f, base3, 8 * (1 + fi3), CLASSES[ci3].field_tys[fi3])
         if h[0:8] == "UnaryOp(":
             op: str = head_args(h)
+            ud: int = gen_dunder_unary(m, f, env, n, op)
+            if ud >= 0:
+                return ud
             if op == "+":
                 # R62 T-COV B18：一元 +（stage0 lower_unary 的 Un.Pos 形态）：
                 # 结果 IR 类型 = typecheck 类型（bool 操作数 → int），big 恒等。
@@ -516,7 +522,8 @@ def list_elem_ty2(m: IrMod, env: Env, n: Node) -> str:
             # R37：list[类] / list[dict[...]] 字面量（前端 [kid] / [d]）。
             # R59 T-COV cov-unk：函数值（func(...) -> R）是堆元素，可入列表。
             if (ty_is_cls(et) != 1 and ty_is_list_ty(et) != 1 and ty_is_dict_ty(et) != 1 and
-                    ty_is_tuple_ty(et) != 1 and et[0:5] != "func("):
+                    ty_is_tuple_ty(et) != 1 and et[0:5] != "func(" and
+                    et != "vthread" and et[0:5] != "chan["):
                 unsup("list literal element type " + et)
     i: int = 0
     while i < len(n.kids):

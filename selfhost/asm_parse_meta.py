@@ -303,6 +303,7 @@ class Module:
         # 以及派生元数据（named slots/fields/own_slots/稳定类 id）。
         self.cls_names: list[str] = []
         self.cls_nfields: list[int] = []
+        self.cls_dict_off: list[int] = []
         self.cls_vtables: list[list[int]] = []
         self.cls_quals: list[str] = []
         self.cls_ids: list[int] = []

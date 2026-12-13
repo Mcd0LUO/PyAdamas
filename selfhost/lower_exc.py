@@ -271,9 +271,16 @@ def gen_except_dispatch(m: IrMod, f: IrFn, env: Env, n: Node, end: int,
             rc_dec(m, f, ev2)
         saved_t: str = ""
         has_saved: int = 0
+        hide_slot: int = -1
         if shadow >= 0:
-            if fn_slot_find(f, hnames[hi]) >= 0:
-                unsup("except binding shadows an existing local: " + hnames[hi])
+            # R80：绑定名与已有局部同名（先绑定再 except E as e）。stage0 用作用域
+            # 映射（comp_slots_）把绑定名指向新槽，处理体结束弹层后外层映射恢复。
+            # 自举侧按 slot_names 线性解析，故在处理体发射窗口内把旧槽临时改名，
+            # 处理体结束再改回：绑定期间的读写都落到新槽，恢复后同 stage0 的弹出。
+            prev_slot: int = fn_slot_find(f, hnames[hi])
+            if prev_slot >= 0:
+                hide_slot = prev_slot
+                f.slot_names[prev_slot] = hnames[hi] + "$shadowed"
             vi0: int = env.find(hnames[hi])
             if vi0 >= 0:
                 saved_t = env.tys[vi0]
@@ -314,6 +321,8 @@ def gen_except_dispatch(m: IrMod, f: IrFn, env: Env, n: Node, end: int,
                     env.names.pop(vi2)
                     env.tys.pop(vi2)
             f.slot_names[shadow] = ""
+            if hide_slot >= 0:
+                f.slot_names[hide_slot] = hnames[hi]
             if not fn_term(f):
                 e_call_rt_void(m, f, "pa_handler_leave",
                                [e_load_slot(m, f, hs, IR_INT)])

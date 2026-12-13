@@ -26,6 +26,14 @@ def gen_unsup(msg: str) -> None:
     unsup("expr bin Yield (generator subset: " + msg + ")")
 
 
+# R80：close 重放深度（0=正常降级；1=正在发射 g.close 的 finally 重放）。
+# close 通过重放 finally 体清理；体里还有挂起点时 CPython 报 RuntimeError
+# "generator ignored GeneratorExit"，而不是真的再挂起一次（stage0 gen.cpp
+# reject_suspend_in_close）。用全局计数而不是 IrFn 新字段：字段定义在
+# lower_base.py（本段不拥有），全局在单线程编译里等价。
+GEN_CLOSE_REPLAY: list[int] = [0]
+
+
 
 
 def gen_decl_elem_ty(rtx: str) -> str:
@@ -270,48 +278,33 @@ def gen_ann_collect(m: IrMod, env: Env, stmts: list[Node]) -> None:
 
 
 def gen_yields_collect(stmts: list[Node], out: list[Node]) -> None:
-    # 收集 body 里的 yield 表达式节点（body 白名单已把 yield 限制在 ExprStmt）。
+    # 收集 body 里的 yield 表达式节点：R80 起按表达式子树递归收集（yield 允许
+    # 出现在任意子表达式位置，如 three(1, (yield 1), 3)），嵌套函数/类/lambda/
+    # 推导式属于别的作用域，不下探。
     i: int = 0
     while i < len(stmts):
-        st: Node = stmts[i]
-        k: str = st.kind
-        if k == "BIN" and st.head == "ExprStmt":
-            v: Node = st.kids[0]
-            if v.kind == "BIN" and v.head == "Yield":
-                out.append(v)
-            elif v.kind == "BIN" and v.head == "YieldFrom":
-                out.append(v)
-        elif k == "IF":
-            j: int = 0
-            while j < len(st.groups):
-                if st.groups[j].label != "branch(test):":
-                    gen_yields_collect(st.groups[j].kids, out)
-                j += 1
-        elif k == "LABELED" and st.head == "Assign":
-            # send 接收：x = yield v（yield 值位置）。
-            vals: list[Node] = maybe_grp(st, "value:")
-            if len(vals) == 1 and vals[0].kind == "BIN" and vals[0].head == "Yield":
-                out.append(vals[0])
-            elif len(vals) == 1 and vals[0].kind == "BIN" and vals[0].head == "YieldFrom":
-                out.append(vals[0])
-        elif k == "WHILE":
-            gen_yields_collect(grp(st, "body:"), out)
-            og: list[Node] = maybe_grp(st, "orelse:")
-            if len(og) > 0:
-                gen_yields_collect(og, out)
-        elif k == "FOR":
-            gen_yields_collect(grp(st, "body:"), out)
-            og2: list[Node] = maybe_grp(st, "orelse:")
-            if len(og2) > 0:
-                gen_yields_collect(og2, out)
-        elif k == "TRY" or k == "WITH":
-            # R73：try/except 与 with 体内的 yield（跨挂起 handler 已建模；
-            # 元素类型 join 要包含处理体/else 里的 yield）。
-            j3: int = 0
-            while j3 < len(st.groups):
-                gen_yields_collect(st.groups[j3].kids, out)
-                j3 += 1
+        gen_yield_nodes(stmts[i], out)
         i += 1
+
+
+def gen_yield_nodes(n: Node, out: list[Node]) -> None:
+    if n.kind == "BIN" and (n.head == "Yield" or n.head == "YieldFrom"):
+        out.append(n)
+    if (n.kind == "FUNCDEF" or n.kind == "CLASSDEF" or n.kind == "LAMBDA" or
+            n.kind == "LC" or n.kind == "DCMP" or n.kind == "SCGE"):
+        return
+    i: int = 0
+    while i < len(n.kids):
+        gen_yield_nodes(n.kids[i], out)
+        i += 1
+    j: int = 0
+    while j < len(n.groups):
+        gk: list[Node] = n.groups[j].kids
+        ii: int = 0
+        while ii < len(gk):
+            gen_yield_nodes(gk[ii], out)
+            ii += 1
+        j += 1
 
 
 def gen_infer_elem_ty(m: IrMod, n: Node, body: list[Node]) -> str:
@@ -529,10 +522,10 @@ def gen_stmt_ok(st: Node) -> int:
             return 0
         return 1
     if k == "TRY":
-        # R73 T-COV B08：生成器体内的 try/except——finally 重放未建模（fail-closed）；
-        # 跨挂起的 handler 已由挂起点快照/suspend/rearm/close 建模（stage0 gen_suspend）。
-        if len(maybe_grp(st, "finally:")) > 0:
-            return 0
+        # R73 T-COV B08：生成器体内的 try/except——跨挂起的 handler 已由挂起点
+        # 快照/suspend/rearm/close 建模（stage0 gen_suspend）。
+        # R80：finally 体在挂起点按 cleanup 快照记录，close 路径逐层重放
+        #（stage0 gen_suspend.cpp close_targets），因此不再 fail-closed。
         i3: int = 0
         while i3 < len(st.groups):
             if gen_block_ok(st.groups[i3].kids) == 0:
@@ -554,6 +547,20 @@ def gen_stmt_ok(st: Node) -> int:
         if len(og2) > 0 and gen_block_ok(og2) == 0:
             return 0
         return 1
+    if k == "WITH":
+        # R80：with 体里可以有挂起点。管理器/目标/__exit__ 由 gen_with 在降级期
+        # 定型（定不出就在那里 fail-closed）；close 路径按 cleanup 快照重放
+        # __exit__（stage0 gen_suspend close 的 With 分支）。
+        if st.head != "With":
+            return 0
+        i4: int = 0
+        while i4 < len(st.kids):
+            if gen_expr_ok(st.kids[i4]) == 0:
+                return 0
+            i4 += 1
+        if gen_block_ok(grp(st, "")) == 0:
+            return 0
+        return 1
     return 0
 
 
@@ -566,8 +573,9 @@ def gen_detect(m: IrMod, n: Node, top: int, rtx: str) -> list[str]:
     # 函数路径，yield 处按既有文本 fail-closed）。必须无副作用：不抛异常。
     # pending=1 表示形参缺注解导致 Y 暂时推不出：先把函数槽位按生成器占位，
     # 等 infer_missing_annot 回填形参类型后由 gen_finalize_y 补算 Y。
-    if top != 1:
-        return []
+    # R79：嵌套 def 里的 yield 同样按生成器建模（生成器表达式由 desugar 合成为
+    # 嵌套 def）。嵌套形态的闭包环境由 compile_gen_pair 的 caps/env 槽承载，
+    # 绑定侧与普通嵌套 def 同一条闭包路径（bind_nested_func）。
     if gen_params_ok(n) == 0:
         return []
     body: list[Node] = grp(n, "body:")
@@ -602,6 +610,12 @@ def gen_yield_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     # 清临时栈 -> gen.yield -> 续跑块入口 gen.sent（send 值为 unknown 机器字）。
     if f.is_coro != 1:
         unsup("expr bin Yield outside generator")
+    if GEN_CLOSE_REPLAY[0] > 0:
+        # close 重放 finally 体时又遇到 yield：CPython 报 RuntimeError 而不是
+        # 真的挂起（stage0 gen.cpp reject_suspend_in_close）；Raise 是 noreturn。
+        e_raise_runtime(m, f, "generator ignored GeneratorExit")
+        e_end_unreachable(m, f)
+        return e_const_none(m, f)
     v: int = -1
     vt: str = IR_NONE
     if len(n.kids) > 0:
@@ -644,7 +658,7 @@ def compile_gen_fn(m: IrMod, n: Node, fi: int) -> None:
     if gen_decl_elem_ty(gty) == "":
         gen_unsup("generator element type " + gty)
     compile_gen_pair(m, nm + "_" + str(fidx), fidx, gty, grp(n, "body:"),
-                     arg_pos_params(n), m.fn_params[fi - 1])
+                     arg_pos_params(n), m.fn_params[fi - 1], [], [])
 
 
 
@@ -657,7 +671,31 @@ def gen_funcdef_gen_hook(m: IrMod, f: IrFn, n: Node, nm: str, fi: int,
                          fidx: int) -> None:
     # 模块级生成器 def：编译 resume+包装，函数值指向包装（stage0 同口径）。
     if f.idx != 0:
-        gen_unsup("nested generator function")
+        # R79：嵌套生成器（含生成器表达式合成的 __pyadamas$gen_N）。闭包捕获
+        # 与普通嵌套 def 同一口径：caps/captys 由外层 compute_child_caps 给出，
+        # 生成器帧里存一份 env 引用（wrapper gen.set env 槽，resume 从该槽读）。
+        if f.is_method == 1:
+            gen_unsup("nested generator function in method")
+        ck: int = f.child_cap_cur
+        f.child_cap_cur = ck + 1
+        caps: list[str] = []
+        captys: list[str] = []
+        if ck >= 0 and ck < len(f.child_cap_names):
+            caps = f.child_cap_names[ck]
+            captys = f.child_cap_tys[ck]
+        if len(caps) > 0 and f.env_slot >= 0:
+            gen_unsup("nested generator inside closure function")
+        refs: list[str] = []
+        cap_stmt_names_list(grp(n, "body:"), refs)
+        if idx_in_list(nm, refs) >= 0:
+            gen_unsup("nested generator self-reference")
+        gty2: str = m.fn_rets[fi - 1]
+        if gen_decl_elem_ty(gty2) == "":
+            gen_unsup("generator element type " + gty2)
+        compile_gen_pair(m, nm + "_" + str(fidx), fidx, gty2, grp(n, "body:"),
+                         arg_pos_params(n), m.fn_params[fi - 1], caps, captys)
+        bind_nested_func(m, f, nm, fidx + 1, fn_fty(m, fi), caps)
+        return
     compile_gen_fn(m, n, fi)
     gfty: str = fn_fty(m, fi)
     gfv: int = e_func_addr(m, f, fidx + 1, gfty)

@@ -276,7 +276,7 @@ def gen_asyncio_call(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
         cty: str = expr_type(m, env, args[0])
         if ty_is_coroutine(cty) == 0 and cty != "unknown":
             unsup("asyncio.run() expects a coroutine")
-        rty: str = asyncio_run_ret_ty(cty)
+        rty: str = asyncio_run_vreg_ty(cty)
         v: int = gen_expr(m, f, env, args[0])
         r: int = e_call_rt(m, f, "pa_asyncio_run", rty, [v])
         if is_heap(rty):
@@ -434,18 +434,149 @@ def task_future_method_ret_ty(attr: str) -> str:
     return ""
 
 
+# ── R80 T-COV 任务/Future 方法面：stage0 lower_method_task/lower_method_future ──
+# 口径（src/lower/method/method_native.cpp；阶段 0 实测 -O0）：
+#   * Task/Future 的 done/cancel/cancelled：call_runtime(fn, bool, {recv})；
+#   * task.result/future.result：CallRt 以 **unknown** 定义 vreg（stage0 def(t_unknown)），
+#     元素类型是堆 → push_temp（borrowed），unknown → push_temp_unknown，标量不压栈；
+#   * task.exception/future.exception：call_runtime(fn, "Exception | None", {recv})，
+#     结果恒为堆 → push_temp；
+#   * Future.set_result(v)：先求值 v（不 coerce），堆/unknown 值 rc_inc(-unknown)，
+#     再 call.void pa_future_set_result(recv, v)，返回 const.none；
+#   * Future.set_exception(v)：异常对象走 _value；消息串走字符串入口；
+#   * Future.add_done_callback(cb)：cb 先 rc_inc(-unknown)，再
+#     call.void pa_future_add_callback(recv, cb)，返回 const.none。
+TF_METHS: list[str] = [
+    "done", "cancel", "cancelled", "result", "exception",
+    "set_result", "set_exception", "add_done_callback",
+]
+
+def tf_attr_ok(attr: str, is_task: int) -> int:
+    # Task/Future 方法名集合（stage0 typecheck call_method_async_ 的两个分支）：
+    # set_result/set_exception/add_done_callback 只在 Future 上存在。
+    i: int = 0
+    while i < len(TF_METHS):
+        if TF_METHS[i] == attr:
+            if is_task == 1 and i >= 5:
+                return 0
+            return 1
+        i += 1
+    return 0
+
+def tf_meth_attr(attr: str) -> int:
+    # lower_call.py 分派闸门的判据（接收者族由调用点按静态类型判）。
+    return tf_attr_ok(attr, 0)
+
+def tf_exc_value_ty(t: str) -> int:
+    # 内建异常（ValueError 等）和用户异常实例均以异常对象传入。
+    if is_exc_name(t) == 1:
+        return 1
+    cix: int = cls_find(t)
+    if cix >= 0 and CLASSES[cix].is_exc == 1 and CLASSES[cix].rich == 1:
+        return 1
+    return 0
+
+def tf_attr_ret(m: IrMod, env: Env, n: Node) -> str:
+    # Task/Future 方法调用的静态结果类型（stage0 call_method_async_ 的 elem() 口径）：
+    # done/cancel/cancelled -> bool；result -> 接收者元素类型（裸 task/future → unknown）；
+    # exception -> "Exception | None"；Future 三个写入方法 -> None；非本族返回 ""。
+    fk: list[Node] = maybe_grp(n, "func:")
+    if len(fk) != 1:
+        return ""
+    fn0: Node = fk[0]
+    if fn0.kind != "BIN" or fn0.head[0:11] != "Attribute(.":
+        return ""
+    attr: str = fn0.head[11:len(fn0.head) - 1]
+    if tf_attr_ok(attr, 0) == 0:
+        return ""
+    try:
+        bt: str = expr_type(m, env, fn0.kids[0])
+    except ValueError:
+        return ""
+    is_task: int = ty_is_task_ty(bt)
+    if is_task == 0 and ty_is_future_ty(bt) == 0:
+        return ""
+    if tf_attr_ok(attr, is_task) == 0:
+        return ""
+    if attr == "done" or attr == "cancel" or attr == "cancelled":
+        return IR_BOOL
+    if attr == "result":
+        et: str = ty_awaitable_elem(bt)
+        if et == "":
+            return "unknown"
+        return et
+    if attr == "exception":
+        return IR_EXC_OPT
+    return IR_NONE
+
+def tf_rc_own(m: IrMod, f: IrFn, v: int) -> None:
+    # stage0 的「值面所有权交接」：堆值 rc_inc、unknown 域 rc_inc_unknown、标量不动。
+    vt: str = f.vtypes[v]
+    if is_heap(vt):
+        rc_inc(m, f, v)
+    elif vt == "unknown":
+        rc_inc_unknown(m, f, v)
+
 def gen_task_future_method(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
                            is_task: int) -> int:
     # stage0 method.cpp：接收者先求值，再按 attr 走 lower_method_task/future。
     attr: str = fn0.head[11:len(fn0.head) - 1]
+    recv_ty: str = expr_type(m, env, fn0.kids[0])
     recv: int = gen_expr(m, f, env, fn0.kids[0])
     args: list[Node] = maybe_grp(n, "args:")
-    if len(args) != 0:
-        unsup("task." + attr + "() takes no arguments")
-    sym: str = "pa_asyncio_task_" + attr
-    if is_task == 0:
-        sym = "pa_future_" + attr
-    return e_call_rt(m, f, sym, IR_BOOL, [recv])
+    if attr == "done" or attr == "cancel" or attr == "cancelled":
+        if len(args) != 0:
+            unsup("task." + attr + "() takes no arguments")
+        sym: str = "pa_asyncio_task_" + attr
+        if is_task == 0:
+            sym = "pa_future_" + attr
+        return e_call_rt(m, f, sym, IR_BOOL, [recv])
+    if attr == "result" or attr == "exception":
+        if len(args) != 0:
+            unsup("task." + attr + "() takes no arguments")
+        pre: str = "pa_asyncio_task_"
+        if is_task == 0:
+            pre = "pa_future_"
+        if attr == "exception":
+            rv: int = e_call_rt(m, f, pre + "exception", IR_EXC_OPT, [recv])
+            rc_temp_push_borrowed(m, f, rv)
+            return rv
+        # stage0：vreg 以 unknown 定义，再按元素类型选临时栈（堆/unknown 才压栈）。
+        v: int = e_call_rt(m, f, pre + "result", "unknown", [recv])
+        et: str = ty_awaitable_elem(recv_ty)
+        if is_heap(et):
+            rc_temp_push_borrowed(m, f, v)
+        elif et == "unknown" or et == "":
+            rc_temp_push_unknown(m, f, v)
+        return v
+    if is_task == 0 and attr == "set_result":
+        if len(args) != 1:
+            unsup("future.set_result() takes exactly one argument")
+        av: int = gen_expr(m, f, env, args[0])
+        tf_rc_own(m, f, av)
+        e_call_rt_void(m, f, "pa_future_set_result", [recv, av])
+        return e_const_none(m, f)
+    if is_task == 0 and attr == "set_exception":
+        if len(args) != 1:
+            unsup("future.set_exception() takes exactly one argument")
+        ev: int = gen_expr(m, f, env, args[0])
+        ety: str = f.vtypes[ev]
+        sym2: str = "pa_future_set_exception"
+        if tf_exc_value_ty(ety) == 1:
+            sym2 = "pa_future_set_exception_value"
+        elif ety != IR_STR:
+            unsup("future.set_exception value type " + ety)
+        e_call_rt_void(m, f, sym2, [recv, ev])
+        return e_const_none(m, f)
+    if is_task == 0 and attr == "add_done_callback":
+        if len(args) != 1:
+            unsup("future.add_done_callback() takes exactly one argument")
+        cb: int = gen_expr(m, f, env, args[0])
+        tf_rc_own(m, f, cb)
+        e_call_rt_void(m, f, "pa_future_add_callback", [recv, cb])
+        return e_const_none(m, f)
+    unsup("task/future object has no method '" + attr + "'")
+    return -1
 
 # ── R60 covasync3：协程帧里的循环水位（stage0 lower_while/lower_for_range_core ──
 # 的 is_generator 分支：不建 rc_mark 水位，改用 cleanup_gen_mark；循环内临时堆值

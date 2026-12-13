@@ -516,6 +516,132 @@ def gen_dict_union(m: IrMod, f: IrFn, env: Env, n: Node, lt: str) -> int:
     return v
 
 
+# ── R79：用户类/模块类的算术运算符（stage0 lower/expr_dunder.cpp 的
+# lower_dunder_binop + dunder_call 的 -O0 形态）────────────────────────────
+def emit_cls_dunder2(m: IrMod, f: IrFn, ci: Cls, mi: int, recv: int,
+                     other: int, aty: str) -> int:
+    # 二元 dunder：实参按形参类型 coerce 后 vcall；返回堆值走 def_heap 口径
+    # （rc_temp + fresh），标量域不登记。
+    av: int = coerce(m, f, other, aty, ci.lk_ptys[mi][1])
+    ret: str = ci.lk_rets[mi]
+    if ret == "":
+        unsup("class " + ci.name + "." + ci.lk_names[mi] + " return type not inferred")
+    res: int = e_vcall(m, f, ci.lk_slots[mi], ret, [recv, av])
+    rc_method_result(m, f, res, ret)
+    return res
+
+
+def emit_pm_dunder2(m: IrMod, f: IrFn, ci: int, row: int, recv: int,
+                    other: int, aty: str) -> int:
+    # 模块类二元 dunder（方法表 PM_*；槽 = 模块内方法名首现序）。
+    pt: str = PM_M_PTYS[row][0]
+    ret: str = PM_M_RET[row]
+    if ret == "":
+        unsup("module class " + PM_C_NAME[ci] + "." + PM_M_NAME[row] +
+              " return type not annotated")
+    if pt != "" and pt != "unknown" and pt != aty:
+        other = coerce(m, f, other, aty, pt)
+    res: int = e_vcall(m, f, PM_M_SLOT[row], ret, [recv, other])
+    rc_method_result(m, f, res, ret)
+    return res
+
+
+def gen_dunder_binop_side(m: IrMod, f: IrFn, env: Env, n: Node, st: str,
+                          ot: str, name: str, mirror: int) -> int:
+    # 一侧（mirror=0 左操作数正向 / =1 右操作数反射）的 dunder 分派；
+    # -1 = 没有可用实现（调用方继续 stage0 的后续分支）。
+    ci: int = cls_find(st)
+    if ci >= 0 and CLASSES[ci].is_exc == 0:
+        mi: int = cls_lk_find(CLASSES[ci], name)
+        if mi < 0 or dunder_lk_sig_ok(CLASSES[ci], mi, 1) == 0:
+            return -1
+        if dunder_arg_ok(CLASSES[ci].lk_ptys[mi][1], ot) == 0:
+            return -1
+        va: int = gen_expr(m, f, env, n.kids[0])
+        vb: int = gen_expr(m, f, env, n.kids[1])
+        if mirror == 1:
+            return emit_cls_dunder2(m, f, CLASSES[ci], mi, vb, va, ot)
+        return emit_cls_dunder2(m, f, CLASSES[ci], mi, va, vb, ot)
+    pci: int = pymodcls_by_ty(st)
+    if pci >= 0:
+        row: int = pymodcls_method_row(pci, name)
+        if row < 0 or PM_M_KIND[row] != 0 or len(PM_M_PTYS[row]) != 1:
+            return -1
+        if PM_M_PTYS[row][0][0:1] == "*":
+            return -1
+        if dunder_arg_ok(PM_M_PTYS[row][0], ot) == 0:
+            return -1
+        va2: int = gen_expr(m, f, env, n.kids[0])
+        vb2: int = gen_expr(m, f, env, n.kids[1])
+        if mirror == 1:
+            return emit_pm_dunder2(m, f, pci, row, vb2, va2, ot)
+        return emit_pm_dunder2(m, f, pci, row, va2, vb2, ot)
+    return -1
+
+
+def gen_dunder_binop(m: IrMod, f: IrFn, env: Env, n: Node, op: str,
+                     lt: str, rt: str) -> int:
+    # stage0 lower_dunder_binop：先左操作数的 __add__ 等，再右操作数的 __radd__
+    # 等；两侧先左后右求值（IR 顺序与 stage0 一致）。
+    nm: list[str] = dunder_binop_names(op)
+    if len(nm) == 0:
+        return -1
+    r: int = gen_dunder_binop_side(m, f, env, n, lt, rt, nm[0], 0)
+    if r >= 0:
+        return r
+    return gen_dunder_binop_side(m, f, env, n, rt, lt, nm[1], 1)
+
+
+def gen_dunder_unary_named(m: IrMod, f: IrFn, env: Env, arg: Node,
+                           oty: str, name: str) -> int:
+    # 一元 dunder（__neg__/__pos__/__invert__/__abs__）：先求值操作数再 vcall，
+    # 返回类型 = 方法声明返回类型（堆值 def_heap 口径）。
+    ci: int = cls_find(oty)
+    if ci >= 0 and CLASSES[ci].is_exc == 0:
+        mi: int = cls_lk_find(CLASSES[ci], name)
+        if mi < 0 or dunder_lk_sig_ok(CLASSES[ci], mi, 0) == 0:
+            return -1
+        ret: str = CLASSES[ci].lk_rets[mi]
+        if ret == "":
+            ret = "unknown"
+        v: int = gen_expr(m, f, env, arg)
+        res: int = e_vcall(m, f, CLASSES[ci].lk_slots[mi], ret, [v])
+        rc_method_result(m, f, res, ret)
+        return res
+    pci: int = pymodcls_by_ty(oty)
+    if pci >= 0:
+        row: int = pymodcls_method_row(pci, name)
+        if row < 0 or PM_M_KIND[row] != 0 or len(PM_M_PTYS[row]) != 0:
+            return -1
+        ret2: str = PM_M_RET[row]
+        if ret2 == "":
+            unsup("module class " + PM_C_NAME[pci] + "." + name +
+                  " return type not annotated")
+        v2: int = gen_expr(m, f, env, arg)
+        res2: int = e_vcall(m, f, PM_M_SLOT[row], ret2, [v2])
+        rc_method_result(m, f, res2, ret2)
+        return res2
+    return -1
+
+
+def gen_dunder_unary(m: IrMod, f: IrFn, env: Env, n: Node, op: str) -> int:
+    # stage0 lower_unary 的类实例分支；-1 = 非类/无实现（走原有数值路径）。
+    name: str = dunder_unary_name(op)
+    if name == "":
+        return -1
+    oty: str = expr_type(m, env, n.kids[0])
+    # R80：unknown 值域的一元 ~（stage0 lower_unary：needs_dynamic_big 时
+    # AnyInvert(v, any_desc)，运行期按标签分派 big/int；结果 push_temp_unknown，
+    # -O0 无 tag 变体，desc 常量只影响 IR 形态）。
+    if op == "~" and PROG_FLAGS[0] == 1 and ty_union_domain(oty) == 1:
+        vu: int = gen_expr(m, f, env, n.kids[0])
+        uv: int = e_call_rt(m, f, "pa_any_invert", "unknown",
+                            [vu, e_const_int(m, f, any_desc_of("unknown"))])
+        rc_temp_push_unknown(m, f, uv)
+        return uv
+    return gen_dunder_unary_named(m, f, env, n.kids[0], oty, name)
+
+
 def gen_binop(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     op: str = head_args(n.head)
     kind: str = ""
@@ -589,12 +715,34 @@ def gen_binop(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if op == "|" or op == "&" or op == "-" or op == "^":
             return gen_set_binop(m, f, env, n, op, lts, rts)
         unsup("binary op " + op + " on sets")
+    # 用户类/模块类实例的算术运算（stage0 expr_ops.cpp：list/dict 分支之后、
+    # complex/big/unknown/数值分支之前；先左操作数再右操作数反射版）。
+    if (ty_is_cls(lts) == 1 or ty_is_cls(rts) == 1 or
+            pymodcls_is_ty(lts) == 1 or pymodcls_is_ty(rts) == 1):
+        dbv: int = gen_dunder_binop(m, f, env, n, op, lts, rts)
+        if dbv >= 0:
+            return dbv
     if lts == "big" or rts == "big":
         return gen_big_binop(m, f, env, n, op, lts, rts)
     if lt == "unknown" or rt == "unknown":
         # stage0 expr_ops lower_binop 的 unknown 域分支：任一侧 unknown 且结果
         # 类型 unknown → pa_any_arith(aop, l, r, any_desc(l), any_desc(r))，
         # 结果 unknown 走 push_temp_unknown（静态类型可能是整数也可能是堆盒）。
+        # R80：needs_dynamic_big 时先试 lower_any_big_binary —— & | ^ ** << >>
+        # 走 pa_any_big_binary(code, l, r, desc(l), desc(r))，运行期按 big/int/u64
+        # 分派（400_big_dynamic_ops 的 object & object / object ** 2）。
+        if PROG_FLAGS[0] == 1:
+            bcode: int = any_big_binary_code(op)
+            if bcode >= 0:
+                ba: int = gen_expr(m, f, env, n.kids[0])
+                bb: int = gen_expr(m, f, env, n.kids[1])
+                bop: int = e_const_int(m, f, bcode)
+                bdl: int = e_const_int(m, f, any_big_desc(lts))
+                bdr: int = e_const_int(m, f, any_big_desc(rts))
+                bv: int = e_call_rt(m, f, "pa_any_big_binary", "unknown",
+                                    [bop, ba, bb, bdl, bdr])
+                rc_temp_push_unknown(m, f, bv)
+                return bv
         aop: int = any_arith_code(op)
         ua: int = gen_expr(m, f, env, n.kids[0])
         ub: int = gen_expr(m, f, env, n.kids[1])

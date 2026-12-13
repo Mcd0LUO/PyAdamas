@@ -411,7 +411,10 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         gen_while(m, f, env, n)
         return
     if k == "FOR":
-        gen_for(m, f, env, n)
+        if n.head == "For async":
+            gen_async_for(m, f, env, n)
+        else:
+            gen_for(m, f, env, n)
         return
     if k == "TRY":
         gen_try(m, f, env, n)
@@ -594,6 +597,9 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         gen_classdef(m, f, env, n)
         gen_class_decos(m, f, env, n)
         return
+    if k == "MATCH":
+        mt_gen_match(m, f, env, n)
+        return
     unsup("statement kind " + k)
 
 def gen_funcdef(m: IrMod, f: IrFn, n: Node) -> None:
@@ -676,6 +682,7 @@ def compile_fn(m: IrMod, n: Node, fi: int, nested: int, caps: list[str], captys:
     hoist_collect(body, hn)
     gnames: list[str] = []
     collect_global_names(body, gnames)
+    env.declared_globals = gnames
     if len(gnames) > 0:
         hn2: list[str] = []
         ig: int = 0

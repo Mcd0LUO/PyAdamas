@@ -241,7 +241,7 @@ GENERIC_RTS: list[str] = ["pa_str_concat", "pa_list_append", "pa_str_method",
                         "pa_list_sum_i64", "pa_sorted_list", "pa_list_sorted_by", "pa_list_sort_by_inplace", "pa_repr_str",
                         "pa_list_reverse", "pa_class_new",
                         # R35 f-string：pa_fmt_*(value, spec)。
-                        "pa_fmt_i64", "pa_fmt_bool", "pa_fmt_str",
+                        "pa_fmt_i64", "pa_fmt_u64", "pa_fmt_bool", "pa_fmt_str",
                         # R37 L1 批次 2：ord/chr、str 切片、sys 数据面（-O0 都是
                         # 普通 ABI 调用：实参 %rdi..，返回值 %rax）。
                         "pa_ord", "pa_chr", "pa_str_slice", "pa_sys_argv",
@@ -709,7 +709,7 @@ def gen_any_tagged(st: EmitState, f: Func, ins: Inst) -> None:
         emit2(st, "movq", any_tag_arg(f, rt, ins.uses[2]), ARG_REGS[4])
         if rt == "pa_any_arith":
             # any_reuse_ok：-O0（opt_<1）恒 0。
-            emit2(st, "movq", "$0", ARG_REGS[5])
+            emit2(st, "movq", "$" + str(any_reuse_arg(st, f, ins)), ARG_REGS[5])
         callee: str = "pa_any_arith_t"
         if rt == "pa_any_cmp":
             callee = "pa_any_cmp_t"
@@ -726,7 +726,7 @@ def gen_any_tagged(st: EmitState, f: Func, ins: Inst) -> None:
         emit2(st, "movq", src_mop(f, st, ins.uses[0]), ARG_REGS[0])
         emit2(st, "movq", tag_src(f, ins.uses[0]), ARG_REGS[1])
         if rt == "pa_any_neg":
-            emit2(st, "movq", "$0", ARG_REGS[2])
+            emit2(st, "movq", "$" + str(any_reuse_arg(st, f, ins)), ARG_REGS[2])
         emit1(st, "call", "pa_any_neg_t" if rt == "pa_any_neg" else "pa_any_invert_t")
         if ins.dst >= 0 and f.use_count[ins.dst] > 0:
             d2: str = dst_mop(f, st, ins.dst)

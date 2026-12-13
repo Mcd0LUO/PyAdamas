@@ -81,4 +81,16 @@ def gen_cast_call(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str) -> int:
         unsup("cast argument count")
     ft: str = expr_type(m, env, args[0])
     v: int = gen_expr(m, f, env, args[0])
+    # R80：unknown / 显式联合源 → 定宽整数目标不是机器字直通。stage0
+    # convert_to 对 Unknown→定宽 走到末尾的通用 Convert（按目标宽度截断 +
+    # 零/符号扩展），对 Unknown→int 走 AnyToI64。coerce 的 unknown 分支先返回
+    # 原值（它是为 int/bool 的无指令直通写的），这里按 stage0 口径补齐。
+    fu: str = ft
+    if ty_union_domain(fu) == 1:
+        fu = "unknown"
+    if fu == "unknown":
+        if is_fixed_wide_ty(to) == 1:
+            return fn_def(m, f, to, "convert " + vs(v))
+        if to == IR_INT:
+            return e_call_rt(m, f, "pa_any_to_i64", IR_INT, [v])
     return coerce(m, f, v, ft, to)

@@ -28,6 +28,15 @@ class IndependentTest(unittest.TestCase):
         self.assertNotEqual(rc, 0)
         self.assertIn("无 C++ stage0", err)
 
+    def test_fixed_output_preserves_interleaved_diagnostics(self):
+        prog = self.root / "mixed"
+        prog.write_text("#!/bin/sh\necho one\necho two >&2\necho three\n")
+        prog.chmod(0o700)
+        rc, out, err, _, truncated, timed = gate.matrix.run_prog(
+            str(prog), str(self.root), os.environ.copy(), 5, merge_stderr=True)
+        self.assertEqual((rc, out, err, truncated, timed),
+                         (0, b"one\ntwo\nthree\n", "", False, False))
+
     def test_checked_in_oracle_and_per_case_flags(self):
         def execute(lane, src, opt, pkg, temp, env, stage0=None):
             self.assertIn(lane, ("standalone", "native"))
@@ -75,7 +84,7 @@ class IndependentTest(unittest.TestCase):
         for name in ("stdlib/_shutilc.cpya", "stdlib/gzip_glue.c", "stdlib/zlib.cpya",
                      "stdlib/cblas.cpya", "tests/run/cblas.cpya"):
             self.assertIn(gate.ROOT / name, files)
-        for case in (gate.BUFFERS, gate.FACTORY):
+        for case in (gate.BUFFERS, gate.FACTORY, gate.THREAD, gate.REFLECT, gate.ADAPTER):
             self.assertIn(case, files)
             self.assertTrue(gate.matrix.expected_stdout(str(case)))
 

@@ -21,6 +21,19 @@
         return v
     unsup("big -> " + to_ty + " conversion")
     return v
+
+def dyn_meta_enable(ci: int, need_dict: int) -> None:
+    # 本次 lower 的类表随模块重置；字段编码为模块级开关，字典随实例布局继承。
+    for cl in CLASSES:
+        cl.dyn_meta = 1
+        if need_dict == 1:
+            if ci < 0 or cl.cid == ci:
+                cl.needs_dict = 1
+            for base in cl.mro:
+                if base == ci:
+                    cl.needs_dict = 1
+
+
 def ty_opt_inner(ty: str) -> str:
     # stage0 TypeKind::Optional 的文本形态 "X | None" → X；非 Optional 返回空串。
     if len(ty) > 7 and ty[len(ty) - 7:] == " | None":

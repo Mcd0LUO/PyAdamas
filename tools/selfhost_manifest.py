@@ -82,6 +82,8 @@ GROUPS = collections.OrderedDict([
               # native 表统一实参绑定）；依赖 lower_native 的 mod_* 表与 lower_ir 发射原语。
               "lower_native2.py",
               "lower_json.py",
+              "lower_vthread.py",
+              "lower_match.py",
               # R66 B03：纯 Python 模块 from-import 收尾段（函数内绑定局部槽 + *args
               # 变长模块函数接口/调用点打包；从 lower_pymod 尾段切出保 <=1200 行）。
               "lower_pymod.py", "lower_pymod_a.py", "lower_pymodimp.py", "lower_pymodcls.py",
@@ -117,8 +119,9 @@ GROUPS = collections.OrderedDict([
               # unknown 可迭代 AnyIterList、list(类生成器) 物化、类 __getitem__ 下标、
               # 模块接口前向引用字符串注解。纯新增段，顺序无依赖。
               "lower_for_cls.py",
-              # R50 with1：With 语句降级（__enter__/__exit__ 正常 + setjmp 异常路径；
-              # 早退清理）。放在 lower_stmt2 之后、lower_mod 之前。
+              # R80：协程返回类型、异步生成器元素及运行期表示。
+              "lower_coro.py",
+              # 上下文管理器（同步/异步）与异步迭代、异常及提前退出清理。
               "lower_with.py",
               # R75 realign-exc：stage0 lower/exc.cpp 异常展开重写的移植段（try/except/finally
               # 降级 + collect_zero_cost_tries 形状判定；selfhost_split_check 同步登记）。

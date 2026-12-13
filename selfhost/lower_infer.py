@@ -81,6 +81,8 @@ def inf_join(a: str, b: str) -> str:
 def inf_iter_elem_ty(ity: str) -> str:
     if ity == "":
         return ""
+    if ty_is_range_ty(ity) == 1:
+        return IR_INT
     ety: str = container_elem_ty(ity)
     if ety != "":
         return ety
@@ -412,7 +414,8 @@ def inf_scan_calls_node(m: IrMod, env: Env, n: Node,
                         local_fis: list[int], local_names: list[str]) -> None:
     if n.kind == "FUNCDEF" or n.kind == "CLASSDEF":
         return
-    if n.kind == "CALL":
+    # 生成器表达式的合成调用也是类型证据，特别是 list[float] 不能当 list[unknown] 读取。
+    if n.kind == "CALL" or (n.kind == "LABELED" and n.head == "Call" and desugar_call_ok(n) == 1):
         inf_scan_one_call(m, env, n, local_fis, local_names)
     i: int = 0
     while i < len(n.kids):
@@ -679,7 +682,13 @@ def infer_params_mod(m: IrMod, gty: Env) -> int:
             j += 1
         if bad == 0 and fi > 0 and fi <= len(m.fn_params):
             pt: list[str] = m.fn_params[fi - 1]
-            if pos < len(pt) and inf_is_hole_ty(pt[pos]) == 1:
+            # 内层 genexpr 首轮的 generator[unknown] 是占位符。只对合成函数
+            # 允许下一轮细化，显式声明的用户形参始终不改。
+            synthetic: int = 0
+            if m.fn_gen_pending[fi - 1] == 1 and m.fn_names[fi - 1][0:15] == "__pyadamas$gen_":
+                synthetic = 1
+            if pos < len(pt) and (inf_is_hole_ty(pt[pos]) == 1 or
+                                  (synthetic == 1 and pt[pos] == "generator[unknown]")):
                 ty: str = EV_TY[i]
                 agree: int = 1
                 j = 0
@@ -687,8 +696,10 @@ def infer_params_mod(m: IrMod, gty: Env) -> int:
                     if EV_FI[j] == fi and EV_POS[j] == pos and EV_TY[j] != ty:
                         agree = 0
                     j += 1
-                if agree == 1 and ty != "" and inf_hole_fill_ok(pt[pos], ty) == 1:
+                if agree == 1 and ty != "" and ty != pt[pos] and inf_hole_fill_ok(pt[pos], ty) == 1:
                     pt[pos] = ty
+                    if synthetic == 1:
+                        refine_genexpr_y(m, fi - 1)
                     ch += 1
         i += 1
     return ch
@@ -942,6 +953,8 @@ def sup_ty_final(t: str) -> int:
 def infer_validate(m: IrMod) -> None:
     # 推断收尾后的 fail-closed 检查：仍为 "" 的缺注解或不可支持类型一律拒绝
     # （错误文本沿用既有桶口径，便于 corpus 工具归因）。
+    # R80：洞填充可能覆盖 async 函数的返回外壳，先补回 coroutine[...]/asyncgen[...]。
+    async_retype_rets(m)
     fi: int = 0
     while fi < len(m.fn_nodes):
         node: Node = m.fn_nodes[fi]
@@ -973,6 +986,15 @@ def infer_validate(m: IrMod) -> None:
         # R57 T-COV async：协程函数的 fn_rets 是 coroutine[元素类型]；校验元素
         # 类型面（fail-closed 文本沿用 async function 归桶）。
         if fi < len(m.fn_async) and m.fn_async[fi] == 1:
+            # R80 asyncgen：fn_rets 是 asyncgen[Y]，校验元素类型面（unknown 放行）。
+            if ty_is_asyncgen(m.fn_rets[fi]) == 1:
+                agie: str = asyncgen_inner(m.fn_rets[fi])
+                if agie == "":
+                    async_unsup()
+                if agie != "unknown" and sup_ty_final(agie) == 0:
+                    async_unsup()
+                fi += 1
+                continue
             inner: str = coroutine_inner(m.fn_rets[fi])
             if inner == "":
                 async_unsup()

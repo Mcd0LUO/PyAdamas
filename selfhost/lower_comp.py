@@ -506,8 +506,20 @@ def comp_gen_level(m: IrMod, f: IrFn, env: Env, gens: list[Node], gi: int,
 
 def gen_comp(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     # 推导式表达式降级入口（gen_expr 的 LC/SCGE(SetComp)/DCMP 分派）。
+    # R80：协程/生成器帧里的**同步**推导式按 stage0 lower/comp.cpp 的 async_mode=false
+    # 口径降级——水位仍是本层的 rc_mark（循环体内没有挂起点/产出点，vreg 不跨挂起，
+    # 与 stage0 在协程里对普通推导式打局部水位同构）。
+    # 需要异步模式的形态保持 fail-closed：含 await 的元素/条件表达式、async for
+    #（stage0 的 async_mode：seq/n 落临时槽 + cleanup_gen_mark，本自举未建模）。
     if f.is_coro == 1:
-        unsup("comprehension inside a generator/coroutine")
+        if async_subtree_has_await(n) == 1:
+            unsup("await inside a comprehension in a coroutine")
+        gs0: list[Node] = comp_gens_of(n)
+        i0: int = 0
+        while i0 < len(gs0):
+            if gs0[i0].head == "Comprehension async":
+                unsup("async for in a comprehension")
+            i0 += 1
     ckind: int = 0
     if n.kind == "SCGE":
         if n.head != "SetComp":

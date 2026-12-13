@@ -3,6 +3,50 @@
 # 顺序契约：lower_stmt.py → lower_stmt_a.py → lower_stmt_z.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+
+def rc_mark_emit(m: IrMod, f: IrFn) -> list[int]:
+    # rc_mark_at：在当前块尾发 `%m = call.rt pa_rc_mark()`，记下 (vreg, block, pos)
+    # 供循环水位「完全无临时堆值时整条删除」用（vreg 编号空洞保留）。
+    v: int = fn_alloc(f)
+    b: int = f.cur
+    r: Rec = Rec()
+    r.op = "call.rt"
+    r.text = vs(v) + " = call.rt pa_rc_mark()"
+    r.dst = v
+    r.typ = IR_INT
+    r.line = m.cur_line
+    f.blocks[b].insts.append(r)
+    return [v, b, len(f.blocks[b].insts) - 1]
+
+def rc_mark_erase(f: IrFn, info: list[int]) -> None:
+    v: int = info[0]
+    b: int = info[1]
+    p: int = info[2]
+    insts: list[Rec] = f.blocks[b].insts
+    if p >= 0 and p < len(insts):
+        if insts[p].op == "call.rt" and insts[p].dst == v:
+            insts.pop(p)
+    target: str = "_ = call.rt pa_rc_cleanup(" + vs(v) + ")"
+    bi: int = 0
+    while bi < len(f.blocks):
+        src: list[Rec] = f.blocks[bi].insts
+        dst: list[Rec] = []
+        ii: int = 0
+        while ii < len(src):
+            if src[ii].op == "call.rt" and src[ii].text == target:
+                ii += 1
+                continue
+            dst.append(src[ii])
+            ii += 1
+        f.blocks[bi].insts = dst
+        bi += 1
+
+def gen_while(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
+    # R49 P0：while i < N: xs.append(v); i += 1 的批量填充惯用法（stage0
+    # lower_append_fill_idiom 同口径）。匹配失败无副作用，退回通用 while 降级。
+    if lower_append_fill_idiom(m, f, env, n) == 1:
+        return
+    # R56 covmod：while i<N: dst.append(src[i]); i+=1 → pa_list_copy_range
     #（stage0 lower_copy_range_while_idiom；匹配失败退回通用 while）。
     if lower_copy_range_while_idiom(m, f, env, n) == 1:
         return
@@ -80,9 +124,9 @@ def gen_for(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     if iter_n.kind == "CALL":
         rfk: list[Node] = grp(iter_n, "func:")
         if len(rfk) == 1 and rfk[0].kind == "LEAF" and rfk[0].head == "Name(range)":
-            is_range = 1
-    if is_range == 0 and f.gen_kind == 2:
-        unsup("coroutine for over sequence")
+            # 海象或局部赋值可以遮蔽 range；这时迭代实际调用结果。
+            if builtin_name_free(m, f, "range") == 1:
+                is_range = 1
     if is_range == 0:
         # R60：enumerate/zip 快路径（stage0 for 源特例：计数循环不物化）。
         if for_pair_fast(m, f, env, n, tg, iter_n) == 1:

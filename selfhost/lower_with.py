@@ -1,7 +1,7 @@
 # ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
 # 本文件：lower_with.py —— R50：With 语句降级（__enter__/__exit__ 正常路径 + setjmp
 # 异常路径；文件对象走 pa_file_close；早退（return/break/continue）走 handler_discard）。
-# 顺序契约：lower_stmt.py → lower_with.py → lower_mod.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
+# 顺序契约：lower_coro.py → lower_with.py → lower_exc.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
 
@@ -97,6 +97,143 @@ def gen_for_range_call(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
     coro_loop_clean(m, f, loop_mark)
     coro_loop_done(m, f, loop_mark, pushes_before_loop)
 
+# R80：async for 只在取下一项时捕获 StopAsyncIteration。循环体异常留给外层。
+def aiter_meth_ty(ty: str, attr: str) -> str:
+    if attr == "aclose":
+        return mk_coro_ty(IR_NONE)
+    if attr == "__anext__" or attr == "asend" or attr == "athrow":
+        return mk_coro_ty(asyncgen_inner(ty))
+    unsup("async generator method " + attr)
+    return ""
+
+
+def aiter_meth(m: IrMod, f: IrFn, env: Env, n: Node, recv: Node, ty: str, attr: str) -> int:
+    rt: str = aiter_meth_ty(ty, attr)
+    args: list[Node] = maybe_grp(n, "args:")
+    count: int = 1 if attr == "asend" or attr == "athrow" else 0
+    if len(args) != count or call_has_keywords(n) == 1:
+        unsup("async generator arguments: " + attr)
+    argv: list[int] = [gen_expr(m, f, env, recv)]
+    sym: str = "pa_asyncgen_anext"
+    if attr == "aclose":
+        sym = "pa_asyncgen_aclose"
+    elif attr == "asend":
+        sym = "pa_asyncgen_asend"
+        val: int = gen_expr(m, f, env, args[0])
+        vt: str = fn_vty(f, val)
+        if is_heap(vt):
+            rc_inc(m, f, val)
+        elif ty_union_domain(vt) == 1:
+            rc_inc_unknown(m, f, val)
+        argv.append(val)
+    elif attr == "athrow":
+        sym = "pa_asyncgen_athrow"
+        arg: Node = args[0]
+        if arg.head[0:5] == "Name(" and is_exc_name(head_args(arg.head)) == 1:
+            name: str = head_args(arg.head)
+            exc: int = e_call_rt(m, f, "pa_exc_value_new", name,
+                                 [e_const_str(m, f, intern_str(m, name)), e_const_int(m, f, 0)])
+            rc_temp_push(m, f, exc)
+            argv.append(exc)
+        else:
+            if is_exc_name(expr_type(m, env, arg)) == 0:
+                unsup("athrow expects an exception")
+            argv.append(gen_expr(m, f, env, arg))
+    result: int = e_call_rt(m, f, sym, rt, argv)
+    rc_temp_push(m, f, result)
+    return result
+
+
+def aiter_slot(ty: str, name: str) -> int:
+    ci: int = cls_find(ty)
+    if ci < 0:
+        return -1
+    mi: int = cls_lk_find(CLASSES[ci], name)
+    if mi < 0 or dunder_lk_sig_ok(CLASSES[ci], mi, 0) == 0:
+        return -1
+    return CLASSES[ci].lk_slots[mi]
+
+
+def aiter_info(ty: str) -> list[str]:
+    # [iterator type, element type]；__aiter__ 同步，__anext__ 返回协程。
+    seq: str = ty
+    if aiter_slot(ty, "__aiter__") >= 0:
+        seq = cls_lk_ret(CLASSES[cls_find(ty)], "__aiter__")
+    et: str = asyncgen_inner(seq)
+    if aiter_slot(seq, "__anext__") >= 0:
+        et = coroutine_inner(cls_lk_ret(CLASSES[cls_find(seq)], "__anext__"))
+    if et == "":
+        unsup("async for iterator " + ty)
+    return [seq, et]
+
+
+def gen_async_for(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
+    if f.gen_kind < 2:
+        unsup("async for outside coroutine")
+    it: Node = grp(n, "iter:")[0]
+    ty: str = expr_type(m, env, it)
+    info: list[str] = aiter_info(ty)
+    seq: int = gen_expr(m, f, env, it)
+    slot: int = aiter_slot(ty, "__aiter__")
+    if slot >= 0:
+        seq = e_vcall(m, f, slot, info[0], [seq])
+        rc_temp_push(m, f, seq)
+    ss: int = fn_slot_new(f, info[0])
+    store_tmp_slot(m, f, ss, seq, info[0])
+    et: str = info[1]
+    again: int = fn_new_block(f, "afor.next")
+    fetch: int = fn_new_block(f, "afor.fetch")
+    land: int = fn_new_block(f, "afor.land")
+    rethrow: int = fn_new_block(f, "afor.reraise")
+    body: int = fn_new_block(f, "afor.body")
+    endb: int = fn_new_block(f, "afor.end")
+    stop: int = fn_new_block(f, "afor.stop")
+    e_jump(m, f, again)
+    fn_switch(f, again)
+    hs: int = e_push_handler(m, f)
+    e_branch(m, f, e_setjmp_handler(m, f, hs), land, fetch)
+    clean_push(f, "handler", hs, [])
+    fn_switch(f, fetch)
+    obj: int = e_load_slot(m, f, ss, info[0])
+    co: int = -1
+    ns: int = aiter_slot(info[0], "__anext__")
+    if ns >= 0:
+        co = e_vcall(m, f, ns, mk_coro_ty(et), [obj])
+    else:
+        co = e_call_rt(m, f, "pa_asyncgen_anext", mk_coro_ty(et), [obj])
+    rc_temp_push(m, f, co)
+    val: int = async_suspend_value(m, f, co, et)
+    clean_pop(f)
+    e_call_rt_void(m, f, "pa_handler_leave", [e_load_slot(m, f, hs, IR_INT)])
+    target: Node = grp(n, "target:")[0]
+    gen_assign_to(m, f, env, target, val, et)
+    for_target_set_env(m, f, env, target, et, 0)
+    e_jump(m, f, body)
+    fn_switch(f, land)
+    e_call_rt_void(m, f, "pa_handler_leave", [e_load_slot(m, f, hs, IR_INT)])
+    nm: int = e_const_str(m, f, intern_str(m, "StopAsyncIteration"))
+    e_branch(m, f, e_call_rt(m, f, "pa_exc_matches", IR_BOOL, [nm]), stop, rethrow)
+    fn_switch(f, rethrow)
+    e_call_rt_void(m, f, "pa_exc_reraise", [])
+    end_unreachable(f)
+    fn_switch(f, body)
+    f.loops_end.append(endb)
+    f.loops_cont.append(again)
+    f.loops_ck.append(len(f.ck_kind))
+    gen_stmts(m, f, env, grp(n, "body:"))
+    f.loops_ck.pop()
+    f.loops_cont.pop()
+    f.loops_end.pop()
+    if not fn_term(f):
+        e_jump(m, f, again)
+    fn_switch(f, stop)
+    e_call_rt_void(m, f, "pa_exc_clear", [])
+    gen_stmts(m, f, env, maybe_grp(n, "orelse:"))
+    if not fn_term(f):
+        e_jump(m, f, endb)
+    fn_switch(f, endb)
+
+
 # ── R50：With 语句降级（stage0 lower/stmt_with.cpp 逐句对齐）────────────────
 #
 # IR 形态（stage0 -O0 + 简化开关，见 tools/selfhost_asm_diff.sh 的固定 env）：
@@ -108,7 +245,7 @@ def gen_for_range_call(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node,
 # 早退（return/break/continue 穿过 with）用 pa_handler_discard + __exit__(None×n)
 # （stage0 emit_cleanup_exits 的 With/FileClose 分支）。
 #
-# 未建模一律 fail-closed：async with、Optional 管理器（guard_not_none 的额外指令）、
+# 未建模一律 fail-closed：Optional 管理器（guard_not_none 的额外指令）、
 # 带参 __enter__、装饰后的 __enter__/__exit__（类装饰器本就不在 CLASSES 子集）、
 # 混合 as 目标（parser 只把 as 名平铺进 n.labels，混合形态无法按 item 对应）。
 
@@ -255,16 +392,143 @@ def with_save_info(f: IrFn, mgr_slot: int, exit_slot: int, exit_ret: str,
     f.ck_nargs[i] = exit_nargs
 
 
+def awith_info(m: IrMod, env: Env, ctx: Node) -> list[str]:
+    # [manager type, enter slot, inner enter result, exit slot, coroutine, nargs]
+    ty: str = with_mgr_ctx_ty(m, env, ctx)
+    if ty == "asyncio.Lock" or ty == "asyncio.Semaphore" or ty == "asyncio.Event":
+        return [ty, "-1", IR_BOOL, "-1", IR_NONE, "0"]
+    ci: int = cls_find(ty)
+    if ci < 0:
+        unsup("async with manager " + ty)
+    cl: Cls = CLASSES[ci]
+    en: int = cls_lk_find(cl, "__aenter__")
+    ex: int = cls_lk_find(cl, "__aexit__")
+    if en < 0 or ex < 0:
+        unsup("async with protocol: " + ty)
+    er: str = coroutine_inner(cl.lk_rets[en])
+    xr: str = coroutine_inner(cl.lk_rets[ex])
+    argc: int = len(cl.lk_ptys[ex]) - 1
+    if er == "" or (xr != IR_BOOL and xr != IR_NONE) or argc > 3:
+        unsup("async with method type: " + ty)
+    if dunder_lk_sig_ok(cl, en, 0) == 0 or dunder_lk_sig_ok(cl, ex, argc) == 0:
+        unsup("async with method parameters: " + ty)
+    return [ty, str(cl.lk_slots[en]), er, str(cl.lk_slots[ex]), cl.lk_rets[ex], str(argc)]
+
+
+def awith_exit(m: IrMod, f: IrFn, ms: int, slot: int, rt: str, argc: int,
+               ts: int, msgs: int) -> int:
+    ty: str = f.slot_ty[ms]
+    mgr: int = e_load_slot(m, f, ms, ty)
+    if slot < 0:
+        rel: str = "pa_lock_release" if ty == "asyncio.Lock" else "pa_sem_release"
+        e_call_rt_void(m, f, rel, [mgr])
+        return e_const_bool(m, f, 0)
+    args: list[int] = [mgr]
+    i: int = 0
+    while i < argc:
+        if ts >= 0 and i < 2:
+            args.append(e_load_slot(m, f, ts if i == 0 else msgs, IR_STR))
+        else:
+            args.append(e_const_none(m, f))
+        i += 1
+    co: int = e_vcall(m, f, slot, rt, args)
+    rc_temp_push(m, f, co)
+    return async_suspend_value(m, f, co, coroutine_inner(rt))
+
+
+def awith_exception_slot(m: IrMod, f: IrFn, sym: str) -> int:
+    v: int = e_call_rt(m, f, sym, IR_STR, [])
+    rc_temp_push_borrowed(m, f, v)
+    s: int = fn_slot_new(f, IR_STR)
+    store_tmp_slot(m, f, s, v, IR_STR)
+    return s
+
+
+def gen_awith_item(m: IrMod, f: IrFn, env: Env, n: Node, idx: int) -> None:
+    if idx >= len(n.kids):
+        gen_stmts(m, f, env, grp(n, ""))
+        return
+    ctx: Node = n.kids[idx]
+    info: list[str] = awith_info(m, env, ctx)
+    ty: str = info[0]
+    ms: int = fn_slot_new(f, ty)
+    store_tmp_slot(m, f, ms, gen_expr(m, f, env, ctx), ty)
+    mgr: int = e_load_slot(m, f, ms, ty)
+    aw: int = -1
+    if int(info[1]) < 0:
+        sym: str = "pa_lock_acquire"
+        if ty == "asyncio.Semaphore":
+            sym = "pa_sem_acquire"
+        elif ty == "asyncio.Event":
+            sym = "pa_event_wait"
+        aw = e_call_rt(m, f, sym, mk_future_ty(IR_BOOL), [mgr])
+    else:
+        aw = e_vcall(m, f, int(info[1]), mk_coro_ty(info[2]), [mgr])
+    rc_temp_push(m, f, aw)
+    entered: int = async_suspend_value(m, f, aw, info[2])
+    target: str = with_item_target(n, idx)
+    if target != "":
+        gen_assign_to(m, f, env, with_name_node(target), entered, info[2])
+    if ty == "asyncio.Event":
+        gen_awith_item(m, f, env, n, idx + 1)
+        return
+    hs: int = e_push_handler(m, f)
+    sj: int = e_setjmp_handler(m, f, hs)
+    body: int = fn_new_block(f, "awith.body")
+    land: int = fn_new_block(f, "awith.land")
+    endb: int = fn_new_block(f, "awith.end")
+    e_branch(m, f, sj, land, body)
+    fn_switch(f, body)
+    cleanup_gen_mark(m, f)
+    clean_push(f, "awith", hs, [])
+    slot: int = int(info[3])
+    argc: int = int(info[5])
+    with_save_info(f, ms, slot, info[4], argc)
+    gen_awith_item(m, f, env, n, idx + 1)
+    clean_pop(f)
+    if not fn_term(f):
+        e_call_rt_void(m, f, "pa_handler_leave", [e_load_slot(m, f, hs, IR_INT)])
+        awith_exit(m, f, ms, slot, info[4], argc, -1, -1)
+        e_jump(m, f, endb)
+    fn_switch(f, land)
+    e_call_rt_void(m, f, "pa_handler_leave", [e_load_slot(m, f, hs, IR_INT)])
+    # 异常状态不跨 await 借用。先存入持有引用的帧槽，清理后再运行 __aexit__。
+    ts: int = awith_exception_slot(m, f, "pa_exc_type_name")
+    msgs: int = awith_exception_slot(m, f, "pa_exc_message")
+    e_call_rt_void(m, f, "pa_exc_clear", [])
+    keep: int = awith_exit(m, f, ms, slot, info[4], argc, ts, msgs)
+    if slot >= 0 and coroutine_inner(info[4]) == IR_BOOL:
+        suppress: int = fn_new_block(f, "awith.suppress")
+        rethrow: int = fn_new_block(f, "awith.rethrow")
+        e_branch(m, f, keep, suppress, rethrow)
+        fn_switch(f, suppress)
+        rc_dec(m, f, e_load_slot(m, f, ts, IR_STR))
+        rc_dec(m, f, e_load_slot(m, f, msgs, IR_STR))
+        e_store_slot(m, f, ts, e_const_int(m, f, 0))
+        e_store_slot(m, f, msgs, e_const_int(m, f, 0))
+        e_jump(m, f, endb)
+        fn_switch(f, rethrow)
+    # RaiseOwn 消费两个字符串；必须先清槽，避免帧析构再次释放。
+    et: int = e_load_slot(m, f, ts, IR_STR)
+    em: int = e_load_slot(m, f, msgs, IR_STR)
+    e_store_slot(m, f, ts, e_const_int(m, f, 0))
+    e_store_slot(m, f, msgs, e_const_int(m, f, 0))
+    e_call_rt_void(m, f, "pa_raise_own", [et, em])
+    end_unreachable(f)
+    fn_switch(f, endb)
+
+
 def gen_with(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
-    if n.head != "With":
-        # async with：__aenter__/__aexit__ + 挂起快照（suspend_on_awaitable），
-        # 本段未建模。
-        unsup("async with")
     ni: int = len(n.kids)
     if ni == 0:
         unsup("with without items")
     if len(n.labels) != 0 and len(n.labels) != ni:
         unsup("with: mixed/tuple as targets")
+    if n.head == "With async":
+        if f.gen_kind < 2:
+            unsup("async with outside coroutine")
+        gen_awith_item(m, f, env, n, 0)
+        return
     wbody: list[Node] = grp(n, "")
     gen_with_item(m, f, env, n, 0, wbody)
 

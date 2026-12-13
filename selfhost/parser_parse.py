@@ -3,6 +3,17 @@
 # 顺序契约：parser.py → parser_parse.py → parser_atom.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+def pat_tok_text(t: Tok) -> str:
+    # 模式需要区分字符串与同名捕获；词法器给出的 text 已无引号。
+    if t.kind == "STRING":
+        return quote_str(t.text)
+    if t.kind == "BYTES":
+        return "b" + quote_bytes(t.text)
+    if t.kind == "FSTRING" or t.kind == "TSTRING":
+        return t.kind[0].lower() + quote_str(t.text)
+    return t.text
+
+
 class Parser:
     toks: list[Tok]
     pos: int
@@ -556,14 +567,14 @@ class Parser:
                     depth2 -= 1
                 elif kk == 'NEWLINE' or kk == 'END':
                     raise ValueError('unterminated case pattern')
-                pat_toks.append(self.cur().text)
+                pat_toks.append(pat_tok_text(self.cur()))
                 self.adv()
             n.patterns = push_str(n.patterns, ' '.join(pat_toks))
             n.pat_lines = push_int(n.pat_lines, case_line)
             guard: str = 'no'
             if self.at('if'):
                 self.adv()
-                self.parse_namedexpr()
+                n.kids.append(self.parse_namedexpr())
                 guard = 'yes'
             self.expect(':')
             n.labels.append(guard)

@@ -150,6 +150,8 @@ def gen_len(st: EmitState, f: Func, ins: Inst) -> None:
 # ── R34 classself：类指令发射（backend/ops.cpp + call.cpp + vcall_inline.cpp）──
 def gen_obj_new(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     nf: int = m.cls_nfields[ins.ival]
+    if m.cls_dict_off[ins.ival] != 0:
+        nf += 1
     emit2(st, "movq", "$" + str(8 * (nf + 1)), ARG_REGS[0])
     emit1(st, "xorl", "%esi, %esi")
     emit1(st, "xorl", "%edx, %edx")
@@ -399,6 +401,11 @@ def gen_call_indirect(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     if ins.dst >= 0 and ins.dst < len(f.vtypes) and f.vtypes[ins.dst] == "unknown":
         unk_ret = 1
         emit2(st, "movq", "$1", "%fs:pa_dyn_boxret@tpoff")
+    # 仅内部转发闭包接收已装箱的参数；目标 shim 消费 TLS，返回时清零。
+    boxed: int = 0
+    if f.irname[0:14] == "__pa$dynbound_":
+        boxed = 1
+        emit2(st, "movq", "$1", "%fs:pa_dyn_argbox@tpoff")
     emit2(st, "movq", "%r11", "%r10")
     if ASM_OPT2[0] == 0:
         # R61 M4：stage0 -O2 省掉闭包间接调用前的 xorl %eax（backend/call_inst.cpp）。
@@ -406,6 +413,8 @@ def gen_call_indirect(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     emit1(st, "call", "*(%r11)")
     if unk_ret == 1:
         emit2(st, "movq", "$0", "%fs:pa_dyn_boxret@tpoff")
+    if boxed == 1:
+        emit2(st, "movq", "$0", "%fs:pa_dyn_argbox@tpoff")
     if ASM_TYPE_TAGS[0] == 1:
         emit_ptag_call_post(st)
     if ins.dst >= 0 and f.use_count[ins.dst] > 0:
@@ -560,6 +569,11 @@ def gen_inst(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         gen_gen_take_exc(st, m, f, ins)
     elif ins.op == "gen.sent":
         gen_gen_sent(st, m, f, ins)
+        # R80 P3：send 边界无 tag 来源 → UNK(0) 探针回退。stage0 ops.cpp
+        # GenSent 在 move 之后立刻 emit_tag_imm；生成器槽无 tag 字，不写会
+        # 残留上一轮 resume 的陈旧 tag。
+        if vreg_tagged(f, ins.dst) == 1:
+            emit_tag_imm(st, f, ins.dst, 0)
     elif ins.op == "gen.await":
         gen_gen_suspend(st, m, f, ins, 1)
     elif ins.op == "gen.yield":
@@ -828,6 +842,13 @@ def emit_func(st: EmitState, m: Module, f: Func) -> None:
         if f.pad > 0:
             emit2(st, "subq", "$" + str(f.pad), "%rsp")
             emit(st, "\t.cfi_def_cfa_offset " + str(16 + f.pad))
+        # R80 P3：tag 区清零（stage0 block.cpp emit_body_prologue：生成器在
+        # g.entry 块头清，每次 resume 都走）。生成器命名槽在 %r15 堆帧、无
+        # slot tag；这里只有 vreg tag 字，与 stage0 的 n_tag_words 同口径。
+        w0: int = 0
+        while w0 < f.n_tag_words:
+            emit2(st, "movq", "$0", tag_off_str(f, w0))
+            w0 += 1
     else:
         i = 0
         while i < f.n_saved:
@@ -975,3 +996,81 @@ def emit_func(st: EmitState, m: Module, f: Func) -> None:
         for w in f.scan_mask:
             emit(st, "\t.quad 0x" + hexpad16(w))
         emit(st, "\t.popsection")
+
+# ── R80 P3：any 动态算子的复用提示（stage0 backend/tag.cpp any_reuse_ok）──
+# 结果 dst 在**同块**被存回 S，且某实参恰是同块对 S 的装载、单使用、装载到
+# 存储之间没有对 S 的其它写入 → 该实参是「即将被覆盖的槽值」，可作原位复用
+# 提示（运行时再验 tag==FBOX && rc==1）。-O0 恒 0；生成器同样适用（stage0
+# 只看块/位置，不看 is_generator）。
+def any_reuse_arg(st: EmitState, f: Func, ins: Inst) -> int:
+    if ASM_OPT2[0] != 1:
+        return 0
+    bi: int = EMIT_BLK[0]
+    if bi < 0 or bi >= len(f.blocks):
+        return 0
+    bl: list[Inst] = f.blocks[bi].insts
+    store_pos: int = -1
+    store_idx: int = -1
+    store_global: int = 0
+    j: int = st.cur_pos + 1
+    while j < len(bl):
+        nx: Inst = bl[j]
+        if (nx.op == "store.slot" or nx.op == "store.global") and len(nx.uses) > 0:
+            if nx.uses[0] == ins.dst:
+                store_pos = j
+                if nx.op == "store.slot":
+                    store_idx = nx.sidx
+                else:
+                    store_idx = nx.gidx
+                    store_global = 1
+                j = len(bl)
+                break
+        if (nx.op == "jump" or nx.op == "branch" or nx.op == "return" or
+                nx.op == "gen.yield" or nx.op == "gen.await" or nx.op == "gen.done"):
+            j = len(bl)
+            break
+        j += 1
+    if store_pos < 0:
+        return 0
+    v1: int = -1
+    v2: int = -1
+    if ins.rt == "pa_any_arith":
+        if len(ins.uses) > 2:
+            v1 = ins.uses[1]
+            v2 = ins.uses[2]
+    elif len(ins.uses) > 0:
+        v1 = ins.uses[0]
+    if v1 >= 0 and v1 < f.nv and f.use_count[v1] == 1 and reuse_match(st, f, bl, v1, store_pos, store_idx, store_global) == 1:
+        return 1
+    if v2 >= 0 and v2 < f.nv and f.use_count[v2] == 1 and reuse_match(st, f, bl, v2, store_pos, store_idx, store_global) == 1:
+        return 1
+    return 0
+
+def reuse_match(st: EmitState, f: Func, bl: list[Inst], v: int, store_pos: int, store_idx: int, store_global: int) -> int:
+    dp: int = st.cur_pos - 1
+    while dp >= 0:
+        if bl[dp].dst == v:
+            break
+        dp -= 1
+    if dp < 0:
+        return 0
+    defi: Inst = bl[dp]
+    ok: int = 0
+    if store_global == 1:
+        if defi.op == "load.global" and defi.gidx == store_idx:
+            ok = 1
+    elif defi.op == "load.slot" and defi.sidx == store_idx:
+        ok = 1
+    if ok == 0:
+        return 0
+    k: int = dp + 1
+    while k < store_pos:
+        mx: Inst = bl[k]
+        if mx.op == "store.slot" or mx.op == "store.global":
+            mi: int = mx.sidx
+            if mx.op == "store.global":
+                mi = mx.gidx
+            if mi == store_idx:
+                return 0
+        k += 1
+    return 1

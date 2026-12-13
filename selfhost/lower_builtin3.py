@@ -148,6 +148,44 @@ def sum_builtin_ret_ty(m: IrMod, env: Env, n: Node) -> str:
     return res
 
 
+def sum_generator(m: IrMod, f: IrFn, env: Env, args: list[Node], gt: str, acc: str) -> int:
+    # 先创建生成器并求值 start，再逐项消费；生成器没有可用的长度和下标。
+    et: str = generator_elem_ty(gt)
+    if (et != IR_INT and et != IR_BOOL and et != IR_FLOAT) or acc == "big":
+        unsup("sum generator element type " + et)
+    it: int = gen_expr(m, f, env, args[0])
+    src: int = fn_slot_new(f, gt)
+    store_gen_slot(m, f, src, it, gt)
+    init: int = -1
+    if len(args) == 2:
+        sty: str = expr_type(m, env, args[1])
+        if sty != IR_INT and sty != IR_BOOL and sty != IR_FLOAT:
+            unsup("sum generator start " + sty)
+        init = coerce(m, f, gen_expr(m, f, env, args[1]), sty, acc)
+    elif acc == IR_FLOAT:
+        init = e_const_float(m, f, 0.0)
+    else:
+        init = e_const_int(m, f, 0)
+    total: int = fn_slot_new(f, acc)
+    e_store_slot(m, f, total, init)
+    ok: int = fn_slot_new(f, IR_INT)
+    e_store_slot(m, f, ok, e_const_int(m, f, 0))
+    cond: int = fn_new_block(f, "sum.gen.next")
+    body: int = fn_new_block(f, "sum.gen.body")
+    done: int = fn_new_block(f, "sum.gen.end")
+    e_jump(m, f, cond)
+    fn_switch(f, cond)
+    v: int = e_call_rt(m, f, "pa_gen_next_opt", "unknown",
+                       [e_load_slot(m, f, src, gt), e_slot_addr(m, f, ok)])
+    e_branch(m, f, e_load_slot(m, f, ok, IR_INT), body, done)
+    fn_switch(f, body)
+    add: int = coerce(m, f, e_mov(m, f, v, et), et, acc)
+    e_store_slot(m, f, total, e_bin_ty(m, f, "add", acc, e_load_slot(m, f, total, acc), add))
+    e_jump(m, f, cond)
+    fn_switch(f, done)
+    return e_load_slot(m, f, total, acc)
+
+
 def gen_sum_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     # stage0 lower_sum：list/tuple 的同域 int/float 走运行时归约（pa_list_sum_*），
     # 其余（定宽/big/未知元素域）走通用标量回路（index.get + Bin add / BigAdd）。
@@ -156,6 +194,8 @@ def gen_sum_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         unsup("sum argument count")
     acc_ty: str = sum_builtin_ret_ty(m, env, n)
     seq_ty: str = agg_seq_ty(m, env, args[0])
+    if generator_elem_ty(seq_ty) != "":
+        return sum_generator(m, f, env, args, seq_ty, acc_ty)
     et: str = seq_elem_ty_l(seq_ty)
     ints: int = 0
     floats: int = 0
@@ -404,6 +444,10 @@ def builtin_misc_ty_ext(m: IrMod, env: Env, n: Node, cnm: str) -> str:
         return IR_BOOL
     if cnm == "hash":
         return IR_INT
+    if cnm == "getattr" or cnm == "setattr" or cnm == "hasattr":
+        return dynattr_reflect_builtin_ty(m, env, n, cnm)
+    if cnm == "vars":
+        return vars_ret_ty(m, env, n)
     return ""
 
 
@@ -427,6 +471,10 @@ def gen_builtin_misc_ext(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str) -> int:
         return gen_anyall_call(m, f, env, n, 0)
     if cnm == "hash":
         return gen_hash_call(m, f, env, n)
+    if cnm == "getattr" or cnm == "setattr" or cnm == "hasattr":
+        return gen_dynattr_reflect_builtin(m, f, env, n, cnm)
+    if cnm == "vars":
+        return gen_vars_call(m, f, env, n)
     return -1
 
 
@@ -473,6 +521,8 @@ def gen_hash_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     if len(args) != 1:
         unsup("hash argument count")
     at: str = expr_type(m, env, args[0])
+    if dunder_unary_ret("__hash__", at) == IR_INT:
+        return gen_dunder_unary_named(m, f, env, args[0], at, "__hash__")
     av: int = gen_expr(m, f, env, args[0])
     if at == IR_FLOAT:
         return e_call_rt(m, f, "pa_hash_f64", IR_INT, [av])
@@ -720,3 +770,304 @@ def gen_intrin_call(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str) -> int:
         return e_call_rt(m, f, "pa_weakref_get", "unknown", [r0])
     unsup("intrinsic " + cnm)
     return 0
+
+
+# 字面量属性名 + 本模块确定的静态字段。实例字典、类属性和动态钩子需要运行时分派。
+def reflect_attr_lit(n: Node) -> str:
+    # 第 2 实参是字符串字面量 → 解码后的属性名；否则 ""（stage0 走运行期链）。
+    args: list[Node] = maybe_grp(n, "args:")
+    if len(args) < 2:
+        return ""
+    if args[1].kind != "LEAF" or args[1].head[0:9] != "Constant(":
+        return ""
+    raw: str = const_inner(args[1].head)
+    if len(raw) < 2 or raw[0] != chr(34) or raw[len(raw) - 1] != chr(34):
+        return ""
+    return decode_str_inner(raw[1:len(raw) - 1])
+
+
+def reflect_name_const(m: IrMod, f: IrFn, name: str) -> int:
+    # 字面量属性名的 const.str（stage0 const_str 的内联口径）。
+    return e_const_str(m, f, intern_str(m, name))
+
+
+def reflect_receiver(m: IrMod, env: Env, n: Node, cnm: str) -> int:
+    # 参数个数/关键字（stage0 builtin_reflect.cpp：setattr 3、hasattr 2、
+    # getattr 2..3）+ 接收者静态类型（Optional 内层）的类下标（-1 = 非类）。
+    args: list[Node] = maybe_grp(n, "args:")
+    lo: int = 3 if cnm == "setattr" else 2
+    hi: int = 3 if cnm == "getattr" else lo
+    if len(args) < lo or len(args) > hi:
+        unsup(cnm + "() argument count")
+    if call_has_keywords(n) == 1:
+        unsup(cnm + " keyword arguments")
+    return cls_find(ty_opt_strip(expr_type(m, env, args[0])))
+
+
+def reflect_field(m: IrMod, env: Env, n: Node, cnm: str) -> list[int]:
+    # [接收者类下标, 静态字段下标, 非字段成员位]；字段下标 -1 = 动态路径
+    # （非字面量名 / 静态缺失字段）。静态命中仍按原先的封闭布局口径（产物
+    # 逐字节不变）；动态路径只依赖运行期字段表/实例 dict，不要求封闭布局。
+    ci: int = reflect_receiver(m, env, n, cnm)
+    name: str = reflect_attr_lit(n)
+    fi: int = -1
+    mem: int = 0
+    if ci >= 0 and name != "":
+        cl: Cls = CLASSES[ci]
+        fi2: int = cls_field_find(cl, name)
+        if fi2 >= 0:
+            if cls_sealed(cl) == 0 or len(cl.bases) > 1 or cl.is_exc == 1:
+                unsup(cnm + " requires a closed class layout")
+            fi = fi2
+        elif cls_lk_find(cl, name) >= 0 or cls_cattr_owner(cl, name) >= 0:
+            # 方法/property/类属性：hasattr 恒 True（stage0 f||prop||meth 静态判定）；
+            # getattr/setattr 不在动态 dict 语义里，保持 fail-closed。
+            mem = 1
+            if cnm != "hasattr":
+                unsup(cnm + " on a non-field class member")
+    return [ci, fi, mem]
+
+
+def dynattr_reflect_builtin_ty(m: IrMod, env: Env, n: Node, cnm: str) -> str:
+    pos: list[int] = reflect_field(m, env, n, cnm)
+    if cnm == "hasattr":
+        return IR_BOOL
+    if cnm == "setattr":
+        return IR_NONE
+    if pos[1] >= 0:
+        return CLASSES[pos[0]].field_tys[pos[1]]
+    if pos[0] < 0:
+        unsup(cnm + "() is only supported on class instances")
+    # 动态链（非字面量名 / 静态缺失字段）：stage0 DynGetAttrNeed/DynGetAttrOr
+    # 与 AttrGet 的结果都按 t_unknown 落地。
+    return "unknown"
+
+
+def gen_dynattr_reflect_builtin(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str) -> int:
+    pos: list[int] = reflect_field(m, env, n, cnm)
+    args: list[Node] = grp(n, "args:")
+    fi: int = pos[1]
+    name: str = reflect_attr_lit(n)
+    if fi >= 0:
+        # 静态字段：field.get / field.set（与原先逐字节一致，不触发动态元数据）。
+        obj0: int = gen_expr(m, f, env, args[0])
+        if cnm == "hasattr":
+            return e_const_bool(m, f, 1)
+        # 即使命中字段，缺省实参的副作用也必须保留。
+        value0: int = -1
+        if len(args) == 3:
+            value0 = gen_expr(m, f, env, args[2])
+        ty0: str = CLASSES[pos[0]].field_tys[fi]
+        if cnm == "setattr":
+            src0: str = expr_type(m, env, args[2])
+            if src0 != ty0 and not (src0 == IR_INT and ty0 == IR_FLOAT):
+                unsup("setattr field type mismatch: " + src0 + " vs " + ty0)
+            value0 = coerce(m, f, value0, src0, ty0)
+            store_field(m, f, ty0, obj0, 8 * (1 + fi), value0, ty0)
+            return e_const_none(m, f)
+        return e_field_get(m, f, obj0, 8 * (1 + fi), ty0)
+    if pos[0] < 0:
+        unsup(cnm + "() is only supported on class instances")
+    if pos[2] == 1:
+        # hasattr 命中方法/property/类属性：接收者求值副作用保留，结果恒 True。
+        gen_expr(m, f, env, args[0])
+        return e_const_bool(m, f, 1)
+    # 动态属性链：模块级动态元数据（字段类型位/方法 kind 位）+ 实例 dict 槽。
+    dyn_meta_enable(pos[0], 1)
+    obj: int = gen_expr(m, f, env, args[0])
+    if cnm == "hasattr":
+        if name == "":
+            nmh: int = gen_expr(m, f, env, args[1])
+            return e_call_rt(m, f, "pa_dyn_has_attr", IR_BOOL, [obj, nmh])
+        return e_call_rt(m, f, "pa_attr_has", IR_BOOL,
+                         [obj, reflect_name_const(m, f, name)])
+    if cnm == "setattr":
+        nms: int = -1
+        if name == "":
+            nms = gen_expr(m, f, env, args[1])
+        else:
+            nms = reflect_name_const(m, f, name)
+        vsrc: str = expr_type(m, env, args[2])
+        vv: int = coerce(m, f, gen_expr(m, f, env, args[2]), vsrc, "unknown")
+        e_call_rt_void(m, f, "pa_attr_set", [obj, nms, vv])
+        return e_const_none(m, f)
+    # getattr
+    if name == "":
+        nmg: int = gen_expr(m, f, env, args[1])
+        if len(args) == 2:
+            gv: int = e_call_rt(m, f, "pa_dyn_get_attr_need", "unknown", [obj, nmg])
+            rc_temp_push_unknown(m, f, gv)
+            return gv
+        dfg: int = gen_expr(m, f, env, args[2])
+        gv2: int = e_call_rt(m, f, "pa_dyn_get_attr_or", "unknown", [obj, nmg, dfg])
+        rc_temp_push_unknown(m, f, gv2)
+        return gv2
+    dfl: int = -1
+    if len(args) == 3:
+        dfl = gen_expr(m, f, env, args[2])
+    else:
+        dfl = e_const_int(m, f, 0)
+    return e_call_rt(m, f, "pa_attr_get", "unknown",
+                     [obj, reflect_name_const(m, f, name), dfl])
+
+
+# ── R80：动态属性读写入口（lower_expr / lower_stmt 调用；逐条对应 stage0
+#    expr_assign.cpp 的 expr()/lower_dynattr_get_attr 与 expr_assign_target.cpp）──
+def dyn_needs_dict(ci: int) -> int:
+    # stage0 lower_dynattr_get_attr 判的是类**自己**的 needs_dict 位（不是基类链）。
+    if ci < 0:
+        return 0
+    return CLASSES[ci].needs_dict
+
+
+def dynattr_hook_vcall(m: IrMod, f: IrFn, env: Env, n: Node, ci: int, slot: int,
+                       dunder: str, attr: str) -> int:
+    # obj.<dunder>(name) 的一次 VCall（stage0 dynattr_attr_call）：返回类型取声明
+    # 签名；堆结果按 def_heap 口径登记（unknown 走 RcTempUnknown）。
+    rt: str = cls_lk_ret(CLASSES[ci], dunder)
+    if rt == "":
+        rt = "unknown"
+    obj: int = gen_expr(m, f, env, n.kids[0])
+    nmc: int = reflect_name_const(m, f, attr)
+    v: int = e_vcall(m, f, slot, rt, [obj, nmc])
+    rc_method_result(m, f, v, rt)
+    return v
+
+
+def gen_dynattr_class_get(m: IrMod, f: IrFn, env: Env, n: Node, ci: int, attr: str) -> int:
+    # 类实例读「静态成员查不到」的属性（stage0 lower_dynattr_get_attr）：
+    # __getattribute__ 覆盖所有读；否则 __getattr__ 在开 dict 槽时走运行期链
+    # （实例 dict 优先），无 dict 槽时直调。返回 -1 = 该类没有可派发的钩子
+    # （调用方回落 gen_attr_dyn_get 的动态表读）。
+    cl: Cls = CLASSES[ci]
+    ga: int = cls_lk_slot(cl, "__getattribute__")
+    if ga >= 0:
+        return dynattr_hook_vcall(m, f, env, n, ci, ga, "__getattribute__", attr)
+    s: int = cls_lk_slot(cl, "__getattr__")
+    if s < 0:
+        return -1
+    if dyn_needs_dict(ci) == 0:
+        return dynattr_hook_vcall(m, f, env, n, ci, s, "__getattr__", attr)
+    rt: str = cls_lk_ret(cl, "__getattr__")
+    if rt == IR_FLOAT:
+        unsup("float-returning __getattr__ dynamic read")
+    if rt == "":
+        rt = "unknown"
+    obj: int = gen_expr(m, f, env, n.kids[0])
+    nmc: int = reflect_name_const(m, f, attr)
+    sl: int = e_const_int(m, f, s)
+    v: int = e_call_rt(m, f, "pa_dyn_attr_get", rt, [obj, nmc, sl])
+    if rt == "unknown":
+        rc_temp_push_unknown(m, f, v)
+    return v
+
+
+def gen_dynattr_getattribute(m: IrMod, f: IrFn, env: Env, n: Node, ci: int, attr: str) -> int:
+    # __getattribute__ 覆盖**所有**实例属性读（CPython 语义），必须在静态字段/
+    # 类属性/方法解析**之前**派发（stage0 expr_assign.cpp 的 expr() 顶部）。
+    # 返回 -1 = 该类没有 __getattribute__（调用方继续静态解析）。
+    if ci < 0:
+        return -1
+    ga: int = cls_lk_slot(CLASSES[ci], "__getattribute__")
+    if ga < 0:
+        return -1
+    return dynattr_hook_vcall(m, f, env, n, ci, ga, "__getattribute__", attr)
+
+
+def gen_attr_dyn_get(m: IrMod, f: IrFn, env: Env, n: Node, ci: int, attr: str) -> int:
+    # 类实例读静态缺失属性（无钩子）：运行期动态属性表（stage0 AttrGet：
+    # t_unknown + 缺省 0，借用返回，不登记临时栈）。
+    dyn_meta_enable(ci, 1)
+    obj: int = gen_expr(m, f, env, n.kids[0])
+    return e_call_rt(m, f, "pa_attr_get", "unknown",
+                     [obj, reflect_name_const(m, f, attr), e_const_int(m, f, 0)])
+
+
+def gen_attr_dyn_store(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str,
+                       ci: int, attr: str) -> None:
+    # 类实例写静态缺失属性：运行期动态属性表（stage0 AttrSet；float 装箱进
+    # unknown，dict 自己 retain 新值）。
+    dyn_meta_enable(ci, 1)
+    obj: int = gen_expr(m, f, env, tg.kids[0])
+    bv: int = coerce(m, f, v, vty, "unknown")
+    e_call_rt_void(m, f, "pa_attr_set", [obj, reflect_name_const(m, f, attr), bv])
+
+
+def gen_dynattr_unknown_get(m: IrMod, f: IrFn, env: Env, n: Node, attr: str) -> int:
+    # unknown/联合接收者的属性读（stage0 pa_dyn_get_attr）：结果拥有引用 →
+    # 登记临时栈；模块级动态元数据（字段类型位）必须开启。
+    dyn_meta_enable(-1, 0)
+    obj: int = gen_expr(m, f, env, n.kids[0])
+    v: int = e_call_rt(m, f, "pa_dyn_get_attr", "unknown",
+                       [obj, reflect_name_const(m, f, attr)])
+    rc_temp_push_unknown(m, f, v)
+    return v
+
+
+def gen_dynattr_unknown_store(m: IrMod, f: IrFn, env: Env, tg: Node, v: int,
+                              vty: str, attr: str) -> None:
+    # unknown/联合接收者的属性写（stage0 pa_dyn_set_attr）：运行期负责 inc 新值/
+    # dec 旧值/写屏障；float 先装箱进 unknown。
+    dyn_meta_enable(-1, 0)
+    obj: int = gen_expr(m, f, env, tg.kids[0])
+    bv: int = coerce(m, f, v, vty, "unknown")
+    e_call_rt_void(m, f, "pa_dyn_set_attr", [obj, reflect_name_const(m, f, attr), bv])
+
+
+# ── R80：vars(obj)（stage0 builtin_reflect.cpp 的 TyKind::Class 分支）──
+def vars_ret_ty(m: IrMod, env: Env, n: Node) -> str:
+    # 结果 dict[str, unknown]：字段类型各不相同，值统一放 unknown 域。
+    args: list[Node] = maybe_grp(n, "args:")
+    if len(args) != 1:
+        unsup("vars() takes exactly one argument")
+    if cls_find(ty_opt_strip(expr_type(m, env, args[0]))) < 0:
+        unsup("vars() argument must be a class instance")
+    return "dict[str, unknown]"
+
+
+def gen_vars_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    # stage0：先建 dict，再求值接收者；字段按布局序逐条 retype(unknown) +
+    # retain_elem(kind=2) + DictSet；类开了动态 dict 槽时最后合并运行期表
+    # （pa_attr_dict_view 借用，NULL 跳过，DictUpdate 自己 retain 元素）。
+    args: list[Node] = maybe_grp(n, "args:")
+    if len(args) != 1:
+        unsup("vars() takes exactly one argument")
+    ci: int = cls_find(ty_opt_strip(expr_type(m, env, args[0])))
+    if ci < 0:
+        unsup("vars() argument must be a class instance")
+    cl: Cls = CLASSES[ci]
+    ty: str = "dict[str, unknown]"
+    d: int = e_call_rt(m, f, "pa_dict_new", ty,
+                       [e_const_int(m, f, 1), e_const_int(m, f, 1),
+                        e_const_int(m, f, 2), e_const_int(m, f, -1),
+                        e_const_int(m, f, -1)])
+    rc_temp_push(m, f, d)
+    obj: int = gen_expr(m, f, env, args[0])
+    fi: int = 0
+    while fi < len(cl.fields):
+        fv: int = e_field_get(m, f, obj, 8 * (1 + fi), cl.field_tys[fi])
+        vu: int = e_mov(m, f, fv, "unknown")
+        rc_inc_unknown(m, f, vu)
+        e_call_rt_void(m, f, "pa_dict_set",
+                       [d, reflect_name_const(m, f, cl.fields[fi]), vu])
+        fi += 1
+    dyn: int = 0
+    if cl.needs_dict == 1:
+        dyn = 1
+    else:
+        bi: int = 0
+        while bi < len(cl.mro):
+            if CLASSES[cl.mro[bi]].needs_dict == 1:
+                dyn = 1
+            bi += 1
+    if dyn == 1:
+        ad: int = e_call_rt(m, f, "pa_attr_dict_view", ty, [obj])
+        nz: int = e_cmp(m, f, "ne", ad, e_const_int(m, f, 0))
+        merge: int = fn_new_block(f, "vars.dyn")
+        end: int = fn_new_block(f, "vars.dyn.end")
+        e_branch(m, f, nz, merge, end)
+        fn_switch(f, merge)
+        e_call_rt_void(m, f, "pa_dict_update", [d, ad])
+        e_jump(m, f, end)
+        fn_switch(f, end)
+    return d

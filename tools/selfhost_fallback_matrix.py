@@ -200,15 +200,16 @@ def run_cmd(argv, timeout, cwd, env, stdout_path=None):
     return rc, out, err, ms, timed
 
 
-def run_prog(binary, cwd, env, timeout, cap_mb=16):
-    '跑产物：stdout/stderr 各限 cap_mb（ulimit -f，超出 SIGXFSZ），timeout -k 兜底；返回 (rc,out,err,ms,truncated,timed)。'
+def run_prog(binary, cwd, env, timeout, cap_mb=16, *, merge_stderr=False):
+    '默认分流；固定期望测试可按 run_tests.sh 的 2>&1 顺序合流。'
     os.makedirs(cwd, exist_ok=True)
     tag = hashlib.sha256(binary.encode('utf-8', 'surrogateescape')).hexdigest()[:12] + '-' + str(os.getpid())
     outp = os.path.join(cwd, '.run-' + tag + '.out')
     errp = os.path.join(cwd, '.run-' + tag + '.err')
     rcp = os.path.join(cwd, '.run-' + tag + '.rc')
+    redirect = '2>&1' if merge_stderr else '2>"$3"'
     cmd = ('ulimit -f ' + str(int(cap_mb) * 1024) + ' 2>/dev/null; '
-           'timeout -k 2 ' + str(int(timeout)) + ' "$1" >"$2" 2>"$3"; '
+           'timeout -k 2 ' + str(int(timeout)) + ' "$1" >"$2" ' + redirect + '; '
            'printf "%s" "$?" > "$4"')
     t0 = time.perf_counter()
     timed = False

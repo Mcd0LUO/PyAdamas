@@ -7,9 +7,14 @@ def analyze_func(m: Module, f: Func) -> None:
     attach_dbg_origins(m, f)
     # R57 T-COV async：resume 函数的 gen 帧元数据已由 apply_gen_meta 填好；这里只按普通函数分析（vreg/帧布局/循环头），槽提升与帧记录在后面跳过。
     # R51：P3 shadow tag 门控（模块级，首次调用时算一次）。
+    # R80：生成器/async 的 P3 建模（stage0 backend/block.cpp）：
+    #   * resume 的命名槽在 %r15 堆帧里，**不分配 slot tag**（装载得 UNK，
+    #     回退探针；只有 vreg 在常规帧分配 tag 字）；
+    #   * tag 区在每个 resume 入口（g.entry）清零（asm_func.emit_func 序言）；
+    #   * gen.sent 的 send 边界无 tag 来源 → 写 UNK（asm_data.gen_gen_sent）；
+    #   * ptag 直调 ABI / unknown 返回 %rdx tag 对生成器恒关（asm_sort 已
+    #     `is_gen` 门控，与 stage0 tag.cpp 同口径）。
     tags_on(m)
-    if f.is_gen == 1 and m.tags_on == 1:
-        fail("generator/async with P3 tag ABI not modeled: " + f.irname)
     nv: int = 0
     for bb in f.blocks:
         for ins in bb.insts:
@@ -343,9 +348,10 @@ def analyze_func(m: Module, f: Func) -> None:
     f.slot_tag = neg_list(f.n_named)
     f.vreg_tag = neg_list(nv)
     f.n_tag_words = 0
+    # R80：生成器不分配命名槽 tag（stage0 block.cpp：`if (!gen_)` 才给槽）。
     if m.tags_on == 1:
         s = 0
-        while s < f.n_named:
+        while s < f.n_named and f.is_gen == 0:
             if ty_is_unknown(f.slot_ty[s]) == 1:
                 f.slot_tag[s] = f.n_tag_words
                 f.n_tag_words += 1
@@ -1083,6 +1089,8 @@ def tuple_owner_kind(ty: str) -> int:
 
 def ty_is_heap(t: str) -> int:
     t2: str = ty_strip_optional(t)
+    if t2 == "vthread" or t2[0:5] == "chan[":
+        return 1
     if t2 == "str" or t2 == "bytes" or t2 == "func" or t2 == "big" or t2 == "complex":
         return 1
     # R38 G8：file 是 RC 堆对象（runtime PYADAMAS_RC_OBJ_FILE）；槽释放/帧记录
@@ -1104,6 +1112,8 @@ def ty_is_heap(t: str) -> int:
     if t2 == "range" or t2[0:6] == "range[":
         return 1
     if t2 == "generator" or t2[0:10] == "generator[":
+        return 1
+    if t2 == "asyncgen" or t2[0:9] == "asyncgen[":
         return 1
     if t2 == "coroutine" or t2[0:10] == "coroutine[":
         return 1

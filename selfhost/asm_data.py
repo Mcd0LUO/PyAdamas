@@ -168,6 +168,89 @@ def fnv1a64_str(s: str) -> int:
         i += 1
     return h
 
+def emit_u64_to_f64(st: EmitState, src: str) -> None:
+    # cvtsi2sdq 按有符号数解释；对高半区先保留舍入粘滞位再折半。
+    small: str = fresh_label(st, "u2dsm")
+    done: str = fresh_label(st, "u2dend")
+    emit2(st, "movq", src, "%rax")
+    emit2(st, "testq", "%rax", "%rax")
+    emit1(st, "js", small)
+    emit2(st, "cvtsi2sdq", "%rax", "%xmm0")
+    emit1(st, "jmp", done)
+    emit(st, small + ":")
+    emit2(st, "movq", "%rax", "%rcx")
+    emit_imm_i(st, "shrq", 1, "%rax")
+    emit_imm_i(st, "andq", 1, "%rcx")
+    emit2(st, "orq", "%rcx", "%rax")
+    emit2(st, "cvtsi2sdq", "%rax", "%xmm0")
+    emit2(st, "addsd", "%xmm0", "%xmm0")
+    emit(st, done + ":")
+
+
+GENERIC_RTS.append("pa_re_findall_groups_str")
+GENERIC_RTS.append("pa_attr_dict_view")
+GENERIC_RTS += ["pa_asyncgen_anext", "pa_asyncgen_asend",
+                "pa_asyncgen_athrow", "pa_asyncgen_aclose"]
+
+# R80：动态名字表的低位字段偏移与高字节类型，见 rt_dyn.c。
+GENERIC_RTS += ["pa_attr_get", "pa_attr_set", "pa_attr_has",
+                "pa_future_set_result", "pa_future_set_exception",
+                "pa_future_set_exception_value", "pa_future_add_callback",
+                "pa_future_result", "pa_future_exception",
+                "pa_asyncio_task_result", "pa_asyncio_task_exception"]
+GENERIC_RTS.append("pa_raise_own")
+GENERIC_RTS += ["pa_dyn_attr_get", "pa_dyn_attr_get_f", "pa_dyn_get_attr_or",
+                "pa_dyn_get_attr_need", "pa_dyn_has_attr", "pa_dyn_set_attr",
+                "pa_dyn_resolve_site", "pa_dyn_call_kw"]
+
+
+def dyn_field_entry(off: int, ty: str) -> int:
+    if ty == "int":
+        return off | (1 << 56)
+    if ty == "float":
+        return off | (2 << 56)
+    if ty == "bool":
+        return off | (3 << 56)
+    return off
+
+
+def dyn_named_method(ci: int, name: str, fn: Func, fl: int) -> list[int]:
+    # class_info 的 call_sig 排除接收者；参数个数不能由 ABI 参数总数代替。
+    cl: Cls = CLASSES[ci]
+    j: int = idx_in_list(name, cl.methods)
+    if j < 0:
+        fail("missing dynamic method declaration: " + name)
+    sig: list[int] = cl.method_meta[j]
+    n: int = sig[0]
+    minimum: int = n
+    if sig[1] != 0:
+        fl = fl | 8
+    if sig[2] != 0:
+        fl = fl | 4
+    if sig[3] != 0:
+        fl = fl | 16
+    if is_class_factory_method(cl.method_defs[j]) == 1:
+        fl = fl | (2 << 6)
+    i: int = 0
+    while i < n:
+        if sig[4 + i] != 0:
+            minimum -= 1
+        if i < 5 and is_fp_ty(fn.params[i + 1].ty) == 1:
+            fl = fl | (1 << (8 + i))
+        i += 1
+    return [minimum, n, fl]
+
+
+def emit_dict_release(m: Module, st: EmitState, ci: int, symbol: str) -> None:
+    if m.cls_dict_off[ci] == 0:
+        return
+    emit2(st, "movq", str(m.cls_dict_off[ci]) + "(%rbx)", "%rdi")
+    emit2(st, "testq", "%rdi", "%rdi")
+    emit1(st, "je", "1f")
+    emit1(st, "call", symbol)
+    emit(st, "1:")
+
+
 def ir_method_name(irname: str, cname: str) -> str:
     pre: str = cname + "_"
     if len(irname) <= len(pre) or irname[0:len(pre)] != pre:
@@ -235,7 +318,8 @@ def ty_norm_asm(t: str) -> str:
 def field_heap_of(m: Module, t: str) -> int:
     # 字段类型 → 析构与 GC 的所有权位；仅对已知布局发射。
     tt: str = ty_norm_asm(ty_strip_optional(t))  # R63 B02：Optional[T] 按 T 定堆位
-    if tt == "int" or tt == "bool" or tt == "float":
+    if (tt == "int" or tt == "bool" or tt == "float" or tt == "u64" or
+            tt == "i8" or tt == "i16" or tt == "i32" or tt == "u8" or tt == "u16" or tt == "u32"):
         # R39：float 字段在 -O0 里就是 8 字节原始字（field.get/set 都 movq，
         # double 位模式直接搬），dtor/gcrel 口径与 int 相同（非堆）。
         return 0
@@ -350,6 +434,9 @@ def apply_gen_meta(m: Module) -> None:
                 k += 1
         m.gen_kinds.append(ks)
         i += 1
+
+GENERIC_RTS += ["pa_vt_spawn", "pa_vt_join", "pa_vt_sleep", "pa_chan_new",
+                "pa_chan_send", "pa_chan_recv", "pa_chan_send_f", "pa_chan_recv_f"]
 
 # R78：固定参数的运行时入口；JSON 的 float 参数/返回值使用整数位模式。
 GENERIC_RTS += ["pa_class_ctor", "pa_exc_info", "pa_json_loads", "pa_json_parse", "pa_json_op",

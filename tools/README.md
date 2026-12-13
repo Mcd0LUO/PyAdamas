@@ -109,12 +109,17 @@ bash tools/bootstrap_fixedpoint2.sh --selftest                 # harness 机制�
 - 缓存键 = 本脚本 sha + stage0/rt.o/L5 sha + mode/o-level/链接工具链版本 + 等价参数；**只缓存 verified**
   （失败每次重跑可见），`--inject-diff` 自测永不读写缓存。
 
-### 无回退验收（R78）
+<a id="无回退验收r78"></a>
+
+<a id="无回退验收r79"></a>
+
+### 无回退验收（R80）
 
 `checkall.sh --fixedpoint` 及 T4/T5 的固定点步骤会传 `--standalone`，用当次构建的 stage1
-做两路 `-O2` 回归，不读取已安装 seed。默认检查 49 个 `tests/run` 程序、N 皇后、动态变量重绑定、
-跨模块标签、直接 C 缓冲区调用和继承类工厂；另测循环反例的 `--opt=pipe`。必测源码、标准库 `.py`、`.cpya`、
-C 胶水和测试器的指纹进入固定点缓存键。
+做两路 `-O2` 回归，不读取已安装 seed。默认检查 117 个 `tests/run` 程序和 8 个附加例（N 皇后、变量重绑定、
+跨模块标签、C 缓冲区、继承工厂、线程捕获、静态字段反射、动态闭包转发），另测 `295_intloop_thread` 的 `--opt=pipe`。
+固定期望按 `run_tests.sh` 的 `2>&1` 顺序比对，包含线程退出时的错误流；其余程序按参考 stdout 和退出码比对。
+必测源码、标准库 `.py`、`.cpya`、C 胶水和测试器的指纹进入固定点缓存键。
 
 没有 stage0 时，包装器的 `build/run` 使用配套种子的 `build` 递归编译并链接依赖；原生 seed 也支持
 `-O0` 和 `-O2`。必须一起更新包装器、种子及 `stdlib/`。`as`、`cc` 和 `rt.o` 仍是必需品。
@@ -124,23 +129,23 @@ C 胶水和测试器的指纹进入固定点缓存键。
 
 ```bash
 # 在私有目录装配，不启用；仅已有候选时可跳过第一步
-bash tools/selfhost_switch.sh --build --root build/r78-test --stage0 build/lead/pyadamas
-pkg=build/r78-test/artifacts
+bash tools/selfhost_switch.sh --build --root build/r80-test --stage0 build/lead/pyadamas
+pkg=build/r80-test/artifacts
 python3 tools/selfhost_standalone.py --seed "$pkg/bin/pyadamas-selfhost" --rt-o "$pkg/bin/rt.o"
-# 全语料：另起 stage0 进程只给附加例提供参考输出，不给被测安装包提供 stage0
+# 全语料：另起 stage0 进程只给非固定语料提供参考输出，不给被测安装包提供 stage0
 python3 tools/selfhost_standalone.py --seed "$pkg/bin/pyadamas-selfhost" --rt-o "$pkg/bin/rt.o" \
-  --all --stage0 "$pkg/bin/pyadamas-stage0" --opt 2 --json build/r78-test/standalone.json
+  --all --stage0 "$pkg/bin/pyadamas-stage0" --opt 2 --json build/r80-test/standalone.json
 # 正式交付路径（等价闸与回退照常）；0 表示两档均不抽样
-python3 tools/selfhost_switch_verify.py --artifacts "$pkg" --tests-run-target 0 --json build/r78-test/delivery.json
+python3 tools/selfhost_switch_verify.py --artifacts "$pkg" --tests-run-target 0 --json build/r80-test/delivery.json
 # 冷/热缓存、声明失效和非法 ABI 检查（--work 用新目录；--asan 冒烟另外需要 rt_asan.o）
 PYADAMAS_RT_ASAN_O="$PWD/build/lead/rt_asan.o" python3 tools/selfhost_cli_e2e.py \
-  --seed "$pkg/bin/pyadamas-selfhost" --stage0 "$pkg/bin/pyadamas-stage0" --work build/r78-test/cli
+  --seed "$pkg/bin/pyadamas-selfhost" --stage0 "$pkg/bin/pyadamas-stage0" --work build/r80-test/cli
 ```
 
 `--all` 允许非必测例明确拒编（`reject` / `module_reject`）；汇编或链接失败、错值、运行错误、超时、
 参考失败或必测例失败均返回非零。用 `--opt 0` 测另一档，用 `--require-all` 要求每例独立通过。
 默认交付看 `selfhost_pass`、`fallback_reasons`，不要把含回退的 `pass` 当作独立覆盖率。
-详见 [R78 工厂与标准库](../docs/arch/180-r78-factories.md)、[R77 C 绑定](../docs/arch/179-r77-cimport.md)、[R76 模块链](../docs/arch/178-r76-module-link.md) 和 [R75 基线](../docs/arch/177-r75-standalone.md)。
+详见 [R80 异步与动态类型](../docs/arch/182-r80-async.md)、[R79 虚拟线程与模式匹配](../docs/arch/181-r79-threads.md)、[R78 工厂与标准库](../docs/arch/180-r78-factories.md)、[R77 C 绑定](../docs/arch/179-r77-cimport.md)、[R76 模块链](../docs/arch/178-r76-module-link.md) 和 [R75 基线](../docs/arch/177-r75-standalone.md)。
 
 失败诊断：打印「哪一步失败」（[1/8] L5 拼合 / [2/8] stage1 构建 / [4/8] stage1 自编译被拒 /
 [6/8] stage2 自编译 / [7/8] fixed point / [9/9] 行为等价），P1!=P2 时给出 **首差行 + section/函数 +

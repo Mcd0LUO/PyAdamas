@@ -82,6 +82,32 @@ def any_arith_code(op: str) -> int:
     return -1
 
 
+def any_big_binary_code(op: str) -> int:
+    # stage0 expr_ops lower_any_big_binary 的 opcode（PA_ANY_BIG_*，rt_any.c）：
+    # & | ^ ** << >> 在 unknown 域走 pa_any_big_binary（needs_dynamic_big 时）。
+    if op == "&":
+        return 0
+    if op == "|":
+        return 1
+    if op == "^":
+        return 2
+    if op == "**":
+        return 3
+    if op == "<<":
+        return 4
+    if op == ">>":
+        return 5
+    return -1
+
+
+def any_big_desc(t: str) -> int:
+    # stage0 lower_any_big_binary 的 desc：u64 操作数用 'u'（无符号语义），其余
+    # 与 any_desc 同口径（该常量只影响 -O0 IR 形态；asm 侧 tag 按 vreg 类型重算）。
+    if t == "u64":
+        return 117
+    return any_desc_of(t)
+
+
 def any_cmp_code(kind: str) -> int:
     # stage0 compare_ops.cpp any_cmp_op（Eq/Ne/Lt/Le/Gt/Ge → 0..5）。
     if kind == "eq":
@@ -116,6 +142,169 @@ def any_desc_of(t: str) -> int:
     if is_heap(t) == 1:
         return 111
     return 105
+
+
+# ── R79：用户类/模块类的运算符 dunder（静态类型面）───────────────────────────
+# stage0 typecheck/operators.cpp 的 dunder_binop_ret / dunder_unary_ret：类实例
+# 有一元/二元 dunder 时，表达式静态类型 = 方法声明的返回类型。降级层
+# （lower_op.gen_dunder_binop / gen_dunder_unary）用同一套判据发 vcall。
+def dunder_binop_names(op: str) -> list[str]:
+    # [正向名, 反射名]（stage0 dunder_binop_ret 的 tbl：+ - * / // % **）。
+    if op == "+":
+        return ["__add__", "__radd__"]
+    if op == "-":
+        return ["__sub__", "__rsub__"]
+    if op == "*":
+        return ["__mul__", "__rmul__"]
+    if op == "/":
+        return ["__truediv__", "__rtruediv__"]
+    if op == "//":
+        return ["__floordiv__", "__rfloordiv__"]
+    if op == "%":
+        return ["__mod__", "__rmod__"]
+    if op == "**":
+        return ["__pow__", "__rpow__"]
+    return []
+
+
+def dunder_lk_sig_ok(ci: Cls, mi: int, nargs: int) -> int:
+    # stage0 dunder_call 的签名判据（普通方法、无 *args/**kwargs、位置形参个数
+    # = self + nargs）；返回类型是否可用由调用方判。
+    ow: int = ci.lk_owner[mi]
+    oi: int = ci.lk_own[mi]
+    if ow < 0 or oi < 0 or ow >= len(CLASSES):
+        return 0
+    if oi >= len(CLASSES[ow].method_meta):
+        return 0
+    meta: list[int] = CLASSES[ow].method_meta[oi]
+    if len(meta) < 4:
+        return 0
+    if meta[0] != nargs or meta[1] != 0 or meta[2] != 0 or meta[3] != 0:
+        return 0
+    if len(ci.lk_ptys[mi]) != nargs + 1:
+        return 0
+    return 1
+
+
+def pm_cls_assignable_ty(pt: str, aty: str) -> int:
+    # stage0 assignable 的模块类单继承子集（形参类 ← 实参类沿基类链可达）。
+    if pt == aty:
+        return 1
+    ci: int = pymodcls_by_ty(aty)
+    if ci < 0:
+        return 0
+    mod: str = PM_C_MOD[ci]
+    cur: int = ci
+    while cur >= 0:
+        if PM_C_NAME[cur] == pt:
+            return 1
+        if PM_C_BASE[cur] == "":
+            return 0
+        cur = pymodcls_find(pymodcls_key(mod, PM_C_BASE[cur]))
+    return 0
+
+
+def dunder_arg_ok(pt: str, aty: str) -> int:
+    # stage0 dunder_call 的实参可赋值判据：形参是具体类时实参必须可赋值，
+    # unknown/未类型化放行（由用户保证）；非类形参不做检查。
+    # R80：形参是显式联合（"Q | float"，落在 unknown 值域）时 stage0 直接放行
+    # （dunder_call 的判据只看 TyKind::Class，联合不是类 → continue），装箱由
+    # 调用点的 coerce 负责（union → unknown：float 走 pa_any_from_f64）。
+    if pt != "unknown" and ty_union_domain(pt) == 1:
+        return 1
+    if cls_find(pt) >= 0:
+        if aty == "unknown" or aty == "":
+            return 1
+        if cls_find(aty) < 0:
+            return 0
+        return cls_assignable_ty(pt, aty)
+    if pymodcls_by_ty(pt) >= 0:
+        if aty == "unknown" or aty == "":
+            return 1
+        return pm_cls_assignable_ty(pt, aty)
+    return 1
+
+
+def dunder_side_ret(st: str, ot: str, name: str) -> str:
+    # 一类一侧的 dunder 可用性 + 返回类型；"" = 该侧没有可用实现。
+    ci: int = cls_find(st)
+    if ci >= 0:
+        if CLASSES[ci].is_exc == 1:
+            return ""
+        mi: int = cls_lk_find(CLASSES[ci], name)
+        if mi < 0 or dunder_lk_sig_ok(CLASSES[ci], mi, 1) == 0:
+            return ""
+        if dunder_arg_ok(CLASSES[ci].lk_ptys[mi][1], ot) == 0:
+            return ""
+        r: str = CLASSES[ci].lk_rets[mi]
+        if r == "":
+            return "unknown"
+        return r
+    pci: int = pymodcls_by_ty(st)
+    if pci >= 0:
+        row: int = pymodcls_method_row(pci, name)
+        if row < 0 or PM_M_KIND[row] != 0:
+            return ""
+        if len(PM_M_PTYS[row]) != 1:
+            return ""
+        if PM_M_PTYS[row][0][0:1] == "*":
+            return ""
+        if dunder_arg_ok(PM_M_PTYS[row][0], ot) == 0:
+            return ""
+        if PM_M_RET[row] == "":
+            return ""
+        return PM_M_RET[row]
+    return ""
+
+
+def dunder_binop_ret(op: str, lt: str, rt: str) -> str:
+    # stage0 dunder_binop_ret：先左操作数的正向 dunder，再右操作数的反射版。
+    nm: list[str] = dunder_binop_names(op)
+    if len(nm) == 0:
+        return ""
+    r: str = dunder_side_ret(lt, rt, nm[0])
+    if r != "":
+        return r
+    return dunder_side_ret(rt, lt, nm[1])
+
+
+def dunder_unary_name(op: str) -> str:
+    # stage0 lower_unary / typecheck UnaryOp 的指派（not 不走 dunder）。
+    if op == "-":
+        return "__neg__"
+    if op == "+":
+        return "__pos__"
+    if op == "~":
+        return "__invert__"
+    return ""
+
+
+def dunder_unary_ret(name: str, t: str) -> str:
+    # stage0 dunder_unary_ret：self 之外无位置形参的一元 dunder 的返回类型。
+    if name == "":
+        return ""
+    ci: int = cls_find(t)
+    if ci >= 0:
+        if CLASSES[ci].is_exc == 1:
+            return ""
+        mi: int = cls_lk_find(CLASSES[ci], name)
+        if mi < 0 or dunder_lk_sig_ok(CLASSES[ci], mi, 0) == 0:
+            return ""
+        r: str = CLASSES[ci].lk_rets[mi]
+        if r == "":
+            return "unknown"
+        return r
+    pci: int = pymodcls_by_ty(t)
+    if pci >= 0:
+        row: int = pymodcls_method_row(pci, name)
+        if row < 0 or PM_M_KIND[row] != 0 or len(PM_M_PTYS[row]) != 0:
+            return ""
+        if PM_M_RET[row] == "":
+            return ""
+        return PM_M_RET[row]
+    return ""
+
+
 def gen_compare(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     if len(n.labels) != 1 or len(n.kids) != 2:
         unsup("chained comparison")

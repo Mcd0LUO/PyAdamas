@@ -438,6 +438,9 @@ def minmax_ret_ty(m: IrMod, env: Env, n: Node) -> str:
             unsup("min/max(key=) on unknown element domain")
         return e
     if len(args) == 1:
+        # min/max([]) 必抛 ValueError，不会读出元素；给归约槽一个确定类型。
+        if is_empty_list_lit(args[0]) == 1:
+            return IR_INT
         ty = expr_type(m, env, args[0])
         e = seq_elem_ty_l(ty)
         if e == "unknown":

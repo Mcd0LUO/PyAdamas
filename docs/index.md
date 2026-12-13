@@ -42,6 +42,8 @@
 | [R76 自举模块链接](arch/178-r76-module-link.md) | 去掉 stage0 后能独立交付多少？模块闭包、类型标签、引用计数反例和后续缺口 | `selfhost/pc_mod.py` `tools/selfhost_standalone.py` |
 | [R77 自举 C 绑定](arch/179-r77-cimport.md) | 哪些 C 声明、数值和缓冲区调用能脱离 stage0？ABI 限制、模块缓存与完整语料结果 | `selfhost/lower_cimport.py` `selfhost/asm_data.py` `tools/selfhost_cli_e2e.py` |
 | [R78 类工厂与标准库](arch/180-r78-factories.md) | 继承工厂、归档、JSON、队列和异常回溯的独立运行结果与回退差异 | `selfhost/lower_methodargs.py` `selfhost/lower_json.py` `tools/selfhost_standalone.py` |
+| [R79 虚拟线程与模式匹配](arch/181-r79-threads.md) | 无 stage0 双档 531/791；生成器帧、捕获提交、并发复验和多调度器偏差 | `selfhost/lower_vthread.py` `selfhost/lower_match.py` `tools/selfhost_standalone.py` |
+| [R80 异步与动态类型](arch/182-r80-async.md) | 无 stage0 双档 575/791；异步生成器关闭、动态方法与实例字典、装箱所有权和回退边界 | `selfhost/lower_coro.py` `selfhost/lower_with.py` `tools/selfhost_standalone.py` |
 | [nightly-summary.md](nightly-summary.md) | 2026-11-22/23 夜间迭代 + 白天语义审计的总账：模块化、性能两张表、向量化覆盖、bug 清单、剩余工作 | — |
 | [big-landing.md](big-landing.md) | 定宽大整数 `big` 怎么落地？静态/动态接入与剩余缺口 | `src/typecheck/` `runtime/rt_big.c` |
 | [testing.md](testing.md) | 全闸门怎么跑：checkall 三种模式、并行度、性能基线与并发安全 | `tools/checkall.sh` `tests/` |

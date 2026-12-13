@@ -269,7 +269,7 @@ def container_elem_ty(ty: str) -> str:
     if ty_is_list_ty(ty) == 1 and len(ty) > 6:
         inner: str = list_inner_ty(ty)
         # R59 T-COV cov-unk：函数值是堆对象，可以作为 list 元素类型。
-        if inner[0:5] == "func(":
+        if inner[0:5] == "func(" or inner == "vthread" or inner[0:5] == "chan[":
             return inner
         if ty_is_cls(inner) == 1 or ty_is_list_ty(inner) == 1 or ty_is_dict_ty(inner) == 1 or ty_is_tuple_ty(inner) == 1 or inner == "bytes":
             return inner
@@ -282,6 +282,8 @@ def container_elem_ty(ty: str) -> str:
 
 def sup_ty(t: str) -> int:
     # R35：类成员（字段/方法签名）允许的类型集合（与顶层函数口径一致）。
+    if t == "vthread" or t[0:5] == "chan[":
+        return 1
     if t == IR_INT or t == IR_BOOL or t == IR_STR or t == IR_NONE or t == IR_FLOAT:
         return 1
     # R69 B02：显式联合类型签名面（stage0 Unknown+成员表；值面走 unknown 域）。

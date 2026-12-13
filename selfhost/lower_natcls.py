@@ -622,7 +622,6 @@ def natcls_modfn_gen(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str
     row: str = natcls_modfn_row(mod, member)
     if row == "":
         unsup("原生模块函数 " + mod + "." + member + " 未建模")
-        return -1
     p: list[str] = natcls_row_parts(row)
     sym: str = p[2]
     kinds: list[str] = mod_csv(p[3])
@@ -641,19 +640,22 @@ def natcls_modfn_gen(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str
         k: str = kinds[i]
         if len(k) > 1 and k[len(k) - 1] == "0":
             argv.append(e_const_int(m, f, 0))
-        elif len(k) == 0:
-            unsup(mod + "." + member + "() 实参不足")
         else:
             unsup(mod + "." + member + "() 实参不足")
         i += 1
     if len(p[5]) > 1 and p[5][0:1] == "#":
         argv.append(e_const_int(m, f, int(p[5][1:len(p[5])])))
+    if mod == "re" and member == "findall" and re_lit_group_count(args[0]) >= 2:
+        sym = "pa_re_findall_groups_str"
+        ret = re_findall_ret_ty(m, env, n)
     v: int = e_call_rt(m, f, sym, ret, argv)
     natcls_push_ret(m, f, v, ret)
     return v
 
 
-def natcls_modfn_ret_ty(mod: str, member: str) -> str:
+def natcls_modfn_ret_ty(m: IrMod, env: Env, n: Node, mod: str, member: str) -> str:
+    if mod == "re" and member == "findall":
+        return re_findall_ret_ty(m, env, n)
     row: str = natcls_modfn_row(mod, member)
     if row == "":
         return ""
@@ -1136,7 +1138,7 @@ def natcls_callee_ret(m: IrMod, env: Env, n: Node, fn0: Node) -> str:
         return natcls_ir_ty(mod_node_module(fn0.kids[0]),
                             fn0.head[11:len(fn0.head) - 1])
     if k == 2:
-        return natcls_modfn_ret_ty(mod_node_module(fn0.kids[0]),
+        return natcls_modfn_ret_ty(m, env, n, mod_node_module(fn0.kids[0]),
                                    fn0.head[11:len(fn0.head) - 1])
     if k == 3:
         return coll_ret_ty(m, env, n, fn0.head[11:len(fn0.head) - 1])
@@ -1156,7 +1158,7 @@ def natcls_imp_call_ty(m: IrMod, env: Env, n: Node, cnm: str) -> str:
         return natcls_ir_ty(NAT_IMP_M[ci], NAT_IMP_C[ci])
     fi: int = natcls_imp_fn_find(cnm)
     if fi >= 0:
-        return natcls_modfn_ret_ty(NAT_IMP_FN_M[fi], NAT_IMP_FN_N[fi])
+        return natcls_modfn_ret_ty(m, env, n, NAT_IMP_FN_M[fi], NAT_IMP_FN_N[fi])
     return ""
 
 

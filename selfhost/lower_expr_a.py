@@ -132,6 +132,8 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         unsup("expr leaf " + h)
     if k == "BIN":
         h = n.head
+        if h == "Go":
+            return vt_go(m, f, env, n)
         if h == "Await":
             return gen_await(m, f, env, n)
         # R69 B02：walrus 表达式 (name := value)：先求值 value，再按普通赋值
@@ -146,7 +148,8 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if h == "Subscript":
             bt: str = ty_opt_strip(expr_type(m, env, n.kids[0]))  # R63 B02
             if (len(n.kids) >= 1 and n.kids[0].kind == "SEQ" and
-                    n.kids[0].head == "List" and len(n.kids[0].kids) == 0):
+                    n.kids[0].head == "List" and len(n.kids[0].kids) == 0 and
+                    is_slice_node(n.kids[1]) == 0):
                 # R57 R-COV：stage0 空 list 字面量下标：list.new{} (list[unknown])
                 # → index.get 出 unknown 值（借自容器）。
                 eb0: int = e_list_new(m, f, [], "list[unknown]")

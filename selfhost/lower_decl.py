@@ -268,7 +268,7 @@ def precompute_stmts(m: IrMod, stmts: list[Node], top: int) -> None:
             if len(names) != len(ptypes):
                 unsup("parameter annotation count mismatch: " + nm)
             pmeta: list[int] = abi_param_meta(st)
-            _check_func_stream(st)
+            _check_func_stream(m, st)
             # R57 T-COV async：协程占两个函数槽（stage0 compile_suspendable_function
             # 先 add_func(label+"$resume")、再 add_func(label)）。协程返回类型在
             # fn_rets 里存 coroutine[元素类型]；函数体里的嵌套 def 由 async_body_ok
@@ -278,9 +278,27 @@ def precompute_stmts(m: IrMod, stmts: list[Node], top: int) -> None:
                 asy0 = 1
             rtx0: str = inf_ret_or_empty(st)
             if asy0 == 1:
-                if rtx0 == "":
-                    async_unsup()
-                rtx0 = "coroutine[" + rtx0 + "]"
+                body0: list[Node] = grp(st, "body:")
+                if rtx0 == "" and cov_has_yield_block(body0) == 0:
+                    if async_ret_missing_none(body0) == 1:
+                        # 无返回注解且没有带值 return：stage0 推断为 None。
+                        rtx0 = IR_NONE
+                    else:
+                        # 未注解/裸容器注解：按带值 return 的 join 推断。
+                        rtx0 = async_infer_ret(m, st, body0)
+                        if rtx0 == "":
+                            async_unsup()
+                rtx0 = async_ret_fill(rtx0)
+                # R80 asyncgen：体内有 yield → 异步生成器（返回 asyncgen[Y]，
+                # stage0 info->ret = mk_async_generator(Y)，frame_kind=2）；
+                # 否则是按注解的协程 coroutine[元素类型]。
+                agd0: list[str] = agen_detect(m, st, top, rtx0)
+                if len(agd0) > 0:
+                    rtx0 = agd0[0]
+                else:
+                    if rtx0 == "":
+                        async_unsup()
+                    rtx0 = "coroutine[" + rtx0 + "]"
             # R59 T-COV B08：生成器与协程一样占两个函数槽（stage0
             # compile_suspendable_function 先 add_func(label+"$resume")、再
             # add_func(label)）。fn_rets 存 generator[Y]（Y = 返回注解里
@@ -969,20 +987,20 @@ def async_prim_heap(t: str) -> int:
     return 0
 
 
-def _check_func_stream(n: Node) -> None:
+def _check_func_stream(m: IrMod, n: Node) -> None:
     # R57 T-COV covinf：precompute 期的结构检查（默认值/async/装饰器）保留；
     # 形参/返回的类型支持面检查推迟到 infer_validate（缺注解要等推断回填）。
     # R62 T-COV B12：默认参数值在调用点补（stage0 bind_args 的 default_of 口径）；
     # 这里不再整函数拒绝，只要求默认值形态可发射（字面量或模块级全局名）。
     if n.head.find(" async") >= 0:
-        async_body_ok(n)
+        async_body_ok(m, n)
     if len(n.dec_exprs) > 0:
         unsup("decorator")
 
 
-def _check_func_body(n: Node) -> None:
+def _check_func_body(m: IrMod, n: Node) -> None:
     # 兼容旧调用点：结构 + 已注解部分的类型面（缺注解跳过，交给 infer_validate）。
-    _check_func_stream(n)
+    _check_func_stream(m, n)
     i: int = 0
     while i < len(n.args_info):
         a: ArgRec = n.args_info[i]

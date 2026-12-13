@@ -774,7 +774,7 @@ def call_emit_default(m: IrMod, f: IrFn, env: Env, n: Node, pname: str, want: st
 
 
 def gen_call_bind(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, fi: int,
-                  cnm: str) -> int:
+                  cnm: str, spawn: int) -> int:
     # stage0 bind_args：callee 先求值，再位置实参、关键字实参、默认值、coerce。
     want: list[str] = m.fn_params[fi - 1]
     pn: list[str] = fn_pnames_of(m, fi)
@@ -1024,6 +1024,8 @@ def gen_call_bind(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, fi: int,
             kwd = e_call_rt(m, f, "pa_dict_new", kdty, [d1, d2, d3, dm1, dm2])
             rc_temp_push(m, f, kwd)
         argvs.append(kwd)
+    if spawn == 1:
+        return vt_spawn(m, f, fi, callee, argvs)
     rtyv: str = m.fn_call_rets[fi - 1]
     res: int = 0
     if abi_same == 1 and f.is_coro == 0 and rtyv == m.fn_rets[fi - 1]:

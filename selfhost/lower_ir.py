@@ -717,6 +717,7 @@ class Env:
         # R73 P0：显式标注名集合（for 目标重绑定下保持声明类型；stage0 口径）。
         self.ann: list[str] = []
         self.class_receiver: str = ""  # 仅裸 @classmethod 的首个形参
+        self.declared_globals: list[str] = []  # 匹配成功后判定写回目的地
 
     def find(self, name: str) -> int:
         j: int = self.idx.get(name, -1)

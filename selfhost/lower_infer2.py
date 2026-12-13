@@ -29,7 +29,8 @@ def store_field_unknown(m: IrMod, f: IrFn, obj: int, off: int, v: int,
         f.rc_pushes -= 1
         moved = 1
     if moved == 0:
-        if vty == "unknown" or vty == "":
+        # 字段写前可能已把 float 装成 unknown，不能再按原标量跳过 retain。
+        if ty_union_domain(fn_vty(f, v)) == 1 or vty == "":
             rc_inc_unknown(m, f, v)
         elif is_heap(vty) == True:
             rc_inc(m, f, v)

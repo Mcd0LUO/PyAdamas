@@ -377,6 +377,14 @@ def emit_cleanup_exits(m: IrMod, f: IrFn, env: Env, down_to: int) -> None:
         elif k == "handler":
             e_call_rt_void(m, f, "pa_handler_discard",
                            [e_load_slot(m, f, f.ck_slot[i], IR_INT)])
+        elif k == "awith":
+            e_call_rt_void(m, f, "pa_handler_discard",
+                           [e_load_slot(m, f, f.ck_slot[i], IR_INT)])
+            # 已经弹出的 handler 不得再进入本次 await 的恢复快照。
+            prior: list[str] = f.ck_kind
+            f.ck_kind = prior[0:i]
+            awith_exit(m, f, f.ck_mgr[i], f.ck_exit[i], f.ck_ret[i], f.ck_nargs[i], -1, -1)
+            f.ck_kind = prior
         elif k == "with":
             # stage0 emit_cleanup_exits 的 With 分支：先弹 handler 再调 __exit__
             #（__exit__ 自己抛的异常应交给外层，不能被本 with 再抓一次）。

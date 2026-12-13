@@ -1,0 +1,221 @@
+# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
+# 本文件：lower_coro.py —— R80 新增段：异步生成器（async def + yield）的返回类型判定
+# 与元素类型推断（stage0 compile_suspendable_function frame_kind=2 的 lower 侧入口：
+# 返回 asyncgen[Y]，Y = body 里各 yield 值静态类型的 join；注解已是 asyncgen[T] 时直接用 T）。
+# 顺序契约：lower_for_cls.py → lower_coro.py → lower_with.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
+# ── R43-SPLIT-HEADER 结束 ──
+def agen_join(a: str, b: str) -> str:
+    # 异步生成器元素类型的 join（stage0 typecheck 的 yield 值类型 join 窄面）：
+    # 合不出时取 unknown（frame 槽按引用域，运行期值自带类型）。
+    if a == "":
+        return b
+    if b == "":
+        return a
+    if a == b:
+        return a
+    if a == "unknown" or b == "unknown":
+        return "unknown"
+    if is_num_ty(a) == 1 and is_num_ty(b) == 1:
+        if a == IR_FLOAT or b == IR_FLOAT:
+            return IR_FLOAT
+        return IR_INT
+    return "unknown"
+
+
+def agen_infer_y(m: IrMod, n: Node, body: list[Node]) -> str:
+    # 异步生成器元素类型 Y = body 里各 yield 值静态类型的 join。先用形参注解 +
+    # infer_stmts 建局部类型环境（await/调用/循环变量与降级期同一份推断），
+    # 再逐个 yield 值定型；任何一步失败返回 ""（调用方退回 unknown）。
+    env: Env = Env()
+    i: int = 0
+    while i < len(n.args_info):
+        a: ArgRec = n.args_info[i]
+        if a.kind == "posonly" or a.kind == "arg":
+            t: str = ann_ty(a.ann)
+            if t == "":
+                t = "unknown"
+            env.set(a.name, t)
+        i += 1
+    try:
+        infer_stmts(m, env, body)
+    except ValueError:
+        return ""
+    ys: list[Node] = []
+    gen_yields_collect(body, ys)
+    acc: str = ""
+    i = 0
+    while i < len(ys):
+        t: str = IR_NONE
+        if len(ys[i].kids) > 0:
+            try:
+                t = expr_type(m, env, ys[i].kids[0])
+            except ValueError:
+                return ""
+        if t == "":
+            t = "unknown"
+        acc = agen_join(acc, t)
+        i += 1
+    return acc
+
+
+def agen_detect(m: IrMod, n: Node, top: int, rtx: str) -> list[str]:
+    # async def 体内有 yield → 异步生成器：返回类型 asyncgen[Y]（stage0 的
+    # info->ret = mk_async_generator(Y)）。注解已是 asyncgen[T] 时直接用 T；
+    # 否则按 yield 值域推；推不出取 unknown（值面运行期自带类型）。
+    body: list[Node] = grp(n, "body:")
+    if cov_has_yield_block(body) == 0:
+        return []
+    y: str = asyncgen_inner(rtx)
+    if y == "":
+        y = agen_infer_y(m, n, body)
+    if y == "":
+        y = "unknown"
+    return ["asyncgen[" + y + "]", "0"]
+
+def asyncgen_inner(t: str) -> str:
+    # "asyncgen[T]" -> "T"（非异步生成器返回 ""）。asyncgen[ 长度 9。
+    if t[0:9] == "asyncgen[" and t[len(t) - 1:len(t)] == "]":
+        return t[9:len(t) - 1]
+    return ""
+
+
+def ty_is_asyncgen(t: str) -> int:
+    # 异步生成器类型判定（gen_kind==3 / frame_kind==2 的类型侧标记）。
+    if t == "asyncgen" or t[0:9] == "asyncgen[":
+        return 1
+    return 0
+
+def async_ret_fill(r: str) -> str:
+    # 裸容器返回注解在 stage0 里是「洞」：按元素未知降级（值面运行期自带类型）。
+    if r == "list":
+        return "list[unknown]"
+    if r == "dict":
+        return "dict[unknown, unknown]"
+    if r == "set":
+        return "set[unknown]"
+    if r == "tuple":
+        return "tuple[unknown]"
+    return r
+
+
+def async_has_value_return(n: Node) -> int:
+    # 语句子树里是否有带值 return（`return None` 不算；嵌套 def/class/lambda 不算）。
+    if n.kind == "BIN" and n.head == "Return":
+        if len(n.kids) == 0:
+            return 0
+        e: Node = n.kids[0]
+        if e.kind == "LEAF" and e.head == "Constant(None)":
+            return 0
+        return 1
+    if n.kind == "FUNCDEF" or n.kind == "CLASSDEF" or n.kind == "LAMBDA":
+        return 0
+    i: int = 0
+    while i < len(n.kids):
+        if async_has_value_return(n.kids[i]) == 1:
+            return 1
+        i += 1
+    j: int = 0
+    while j < len(n.groups):
+        k: int = 0
+        while k < len(n.groups[j].kids):
+            if async_has_value_return(n.groups[j].kids[k]) == 1:
+                return 1
+            k += 1
+        j += 1
+    return 0
+
+
+def async_ret_missing_none(body: list[Node]) -> int:
+    # 无返回注解的 async def：body 里没有带值 return 时 stage0 推断为 None。
+    i: int = 0
+    while i < len(body):
+        if async_has_value_return(body[i]) == 1:
+            return 0
+        i += 1
+    return 1
+
+
+def asyncio_run_vreg_ty(cty: str) -> str:
+    # IR 值面的结果类型：float 由运行期按机器字（double 位模式）返回，vreg 只能标
+    # unknown（stage0 call_asyncio.cpp 同口径）；静态表达式类型报 float，print 的
+    # 调用点据此按 double 传参（位模式即真值）。
+    t: str = asyncio_run_ret_ty(cty)
+    if t == IR_FLOAT:
+        return "unknown"
+    return t
+
+
+def async_returns_collect(stmts: list[Node], out: list[Node]) -> None:
+    # 收集带值 return 的表达式（嵌套 def/class/lambda 属于别的作用域，不下探）。
+    i: int = 0
+    while i < len(stmts):
+        async_returns_collect_node(stmts[i], out)
+        i += 1
+
+
+def async_returns_collect_node(n: Node, out: list[Node]) -> None:
+    if n.kind == "BIN" and n.head == "Return":
+        if len(n.kids) > 0:
+            out.append(n.kids[0])
+        return
+    if n.kind == "FUNCDEF" or n.kind == "CLASSDEF" or n.kind == "LAMBDA":
+        return
+    i: int = 0
+    while i < len(n.kids):
+        async_returns_collect_node(n.kids[i], out)
+        i += 1
+    j: int = 0
+    while j < len(n.groups):
+        async_returns_collect(n.groups[j].kids, out)
+        j += 1
+
+
+def async_infer_ret(m: IrMod, n: Node, body: list[Node]) -> str:
+    # 未注解/裸容器注解的 async def 返回值类型 = 各带值 return 表达式的 join
+    # （stage0 infer_returns 的窄面）。推不出返回 ""（调用方 fail-closed）。
+    env: Env = Env()
+    i: int = 0
+    while i < len(n.args_info):
+        a: ArgRec = n.args_info[i]
+        if a.kind == "posonly" or a.kind == "arg":
+            t: str = ann_ty(a.ann)
+            if t == "":
+                t = "unknown"
+            env.set(a.name, t)
+        i += 1
+    try:
+        infer_stmts(m, env, body)
+    except ValueError:
+        return ""
+    rs: list[Node] = []
+    async_returns_collect(body, rs)
+    acc: str = ""
+    i = 0
+    while i < len(rs):
+        try:
+            t = expr_type(m, env, rs[i])
+        except ValueError:
+            return ""
+        if t == "":
+            return ""
+        acc = agen_join(acc, t)
+        i += 1
+    return acc
+
+
+def async_retype_rets(m: IrMod) -> None:
+    # 返回注解洞填充（ret_hole_fill）按内层类型重写 m.fn_rets，不认识协程/异步
+    # 生成器的外壳；这里按 fn_async 标记 + body 是否有 yield 补回外壳（幂等）。
+    fi: int = 0
+    while fi < len(m.fn_rets):
+        if fi < len(m.fn_async) and m.fn_async[fi] == 1 and m.fn_gen[fi] == 0:
+            r: str = m.fn_rets[fi]
+            if ty_is_asyncgen(r) == 0 and ty_is_coroutine(r) == 0:
+                body: list[Node] = grp(m.fn_nodes[fi], "body:")
+                if cov_has_yield_block(body) == 1:
+                    m.fn_rets[fi] = "asyncgen[" + async_ret_fill(r) + "]"
+                else:
+                    m.fn_rets[fi] = "coroutine[" + async_ret_fill(r) + "]"
+                m.fn_call_rets[fi] = m.fn_rets[fi]
+        fi += 1

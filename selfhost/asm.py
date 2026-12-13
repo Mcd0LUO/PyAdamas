@@ -157,6 +157,13 @@ def build_class_meta(m: Module, src: Src) -> None:
         pre_n: int = 0
         if i < len(CLASSES):
             pre_n = CLASSES[i].pre_field_n
+        dynamic: int = 0
+        dict_off: int = 0
+        if i < len(CLASSES):
+            dynamic = CLASSES[i].dyn_meta
+            if CLASSES[i].needs_dict == 1:
+                dict_off = 8 * (1 + m.cls_nfields[i])
+        m.cls_dict_off.append(dict_off)
         if len(fields) + pre_n != m.cls_nfields[i]:
             fail("class field count mismatch: " + cname)
         vt: list[int] = m.cls_vtables[i]
@@ -244,6 +251,11 @@ def build_class_meta(m: Module, src: Src) -> None:
                 fl = fl | 2
             if len(f.params) - 1 > 5:
                 fl = fl | 32
+            if dynamic == 1:
+                sig: list[int] = dyn_named_method(i, mn, f, fl)
+                ns_min[mi] = sig[0]
+                ns_max[mi] = sig[1]
+                fl = sig[2]
             ns_flags.append(fl)
             mi += 1
         # own_slots 的顺序来自 class_lower.cpp 的 std::map<string, SlotPlan>
@@ -292,7 +304,10 @@ def build_class_meta(m: Module, src: Src) -> None:
         fi3: int = 0
         while fi3 < len(fields):
             nf_names.append(fields[fi3])
-            nf_offs.append(8 * (1 + pre_n + fi3))
+            off: int = 8 * (1 + pre_n + fi3)
+            if dynamic == 1:
+                off = dyn_field_entry(off, src.cls_field_tys[i][fi3])
+            nf_offs.append(off)
             fi3 += 1
         m.nf_names.append(nf_names)
         m.nf_offs.append(nf_offs)
@@ -308,7 +323,7 @@ def build_class_meta(m: Module, src: Src) -> None:
             heapv.append(field_heap_of(m, tys[fi4]))
             fi4 += 1
         m.cls_field_heap.append(heapv)
-        hd: int = 0
+        hd: int = 1 if dict_off != 0 else 0
         fi5: int = 0
         while fi5 < len(heapv):
             if heapv[fi5] != 0:
@@ -333,7 +348,7 @@ def emit_class_meta(m: Module, st: EmitState) -> None:
         emit(st, q(".Lvt" + str(i)))
         emit(st, q(".Lvtown" + str(i)))
         emit(st, q(".Lcname" + str(i)))
-        emit(st, "\t.quad 0")
+        emit(st, q(str(m.cls_dict_off[i])))
         emit(st, q(".Lvtdun" + str(i)))
         emit(st, q(str(m.cls_ids[i])))
         # 0.694：元数据第 9/10 字是该类的 dtor/gcrel；无堆字段时为 0。
@@ -542,6 +557,7 @@ def emit_class_dtors(m: Module, st: EmitState) -> None:
                 else:
                     emit(st, "\tcall pa_rc_dec")
             f += 1
+        emit_dict_release(m, st, i, "pa_rc_dec")
         emit(st, "\tpopq %rbx")
         emit(st, "\t.cfi_def_cfa_offset 8")
         emit(st, "\t.cfi_restore %rbx")
@@ -565,6 +581,7 @@ def emit_class_dtors(m: Module, st: EmitState) -> None:
                 else:
                     emit(st, "\tcall pa_gc_unref_child")
             f += 1
+        emit_dict_release(m, st, i, "pa_gc_unref_child")
         emit(st, "\tpopq %rbx")
         emit(st, "\t.cfi_def_cfa_offset 8")
         emit(st, "\t.cfi_restore %rbx")
@@ -1062,6 +1079,23 @@ def emit_module(m: Module) -> list[str]:
     emit(st, "\t.file 1 \"" + asm_escape(path) + "\"")
     # R57 T-COV async：生成器帧释放函数（gcrel）在函数之前发射（stage0
     # backend/codegen.cpp 同一位置；槽种类/顺序来自 lower 的 gen_meta 侧通道）。
+    # R79：opt 管线可能在 resume 里追加临时槽（如 join 物化），而 gen_meta 是
+    # lower 期快照。帧尺寸按 resume 声明的实际槽数取大值，并把晚加的堆槽补登记
+    # 进 gcrel（否则 pa_gen_new 少分配 → resume 越界读写）。
+    gi4: int = 0
+    while gi4 < len(m.gen_n_slots):
+        ridx: int = m.gen_resume[gi4]
+        if ridx >= 0 and ridx < len(m.funcs):
+            rf: Func = m.funcs[ridx]
+            if rf.n_named > m.gen_n_slots[gi4]:
+                sx: int = m.gen_n_slots[gi4]
+                while sx < rf.n_named:
+                    if is_heap(rf.slot_ty[sx]):
+                        m.gen_kinds[gi4].append(sx)
+                        m.gen_kinds[gi4].append(1)
+                    sx += 1
+                m.gen_n_slots[gi4] = rf.n_named
+        gi4 += 1
     gi3: int = 0
     while gi3 < len(m.gen_n_slots):
         emit(st, "")

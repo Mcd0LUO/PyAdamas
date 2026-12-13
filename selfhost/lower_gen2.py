@@ -160,6 +160,23 @@ def gen_yfrom_src_ok(itn: Node) -> int:
         return 0
     return gen_expr_ok(itn)
 
+def refine_genexpr_y(m: IrMod, i: int) -> None:
+    node: Node = m.fn_nodes[i]
+    env: Env = Env()
+    pn: list[str] = abi_param_names(node)
+    pt: list[str] = m.fn_params[i]
+    k: int = 0
+    while k < len(pn) and k < len(pt):
+        if pt[k] == "":
+            return
+        env.set(pn[k], pt[k])
+        k += 1
+    y: str = gen_infer_elem_ty_env(m, env, grp(node, "body:"))
+    if y != "" and y != "unknown":
+        m.fn_rets[i] = "generator[" + y + "]"
+        m.fn_call_rets[i] = m.fn_rets[i]
+
+
 def gen_finalize_y(m: IrMod) -> None:
     # infer_missing_annot 之后：未注解 Generator[...] 的生成器按回填后的形参类型
     # 重算元素类型（stage0 typecheck 的 return hole 细化；调用点类型快照保留
@@ -190,9 +207,6 @@ def gen_finalize_y(m: IrMod) -> None:
                 else:
                     m.fn_call_rets[i] = m.fn_rets[i]
         i += 1
-    i = 0
-    while i < len(m.fn_names):
-        i += 1
 
 def emit_yield_v(m: IrMod, f: IrFn, v: int, vt: str) -> int:
     # stage0 Lowerer::emit_yield（lower_yield/lower_yield_from 共用）。
@@ -209,6 +223,7 @@ def emit_yield_v(m: IrMod, f: IrFn, v: int, vt: str) -> int:
     f.gen_states.append(sid)
     f.gen_cont.append(cont)
     gen_snap_capture(f)
+    gen_ck_capture(f)
     fn_emit(m, f, "gen.yield", "gen.yield " + vs(v) + ", state=" + str(sid))
     fn_switch(f, cont)
     return fn_def(m, f, "unknown", "gen.sent")
@@ -397,11 +412,12 @@ def compile_gen_method(m: IrMod, ci: Cls, j: int, fi: int) -> int:
     if gen_decl_elem_ty(gty) == "":
         gen_unsup("generator element type " + gty)
     compile_gen_pair(m, label, fi, gty, grp(ci.method_defs[j], "body:"),
-                     ci.method_pnames[j], ci.method_ptys[j])
+                     ci.method_pnames[j], ci.method_ptys[j], [], [])
     return fi + 1
 
 def compile_gen_pair(m: IrMod, label: str, fidx: int, gty: str, body: list[Node],
-                     pn: list[str], pt: list[str]) -> None:
+                     pn: list[str], pt: list[str], caps: list[str],
+                     captys: list[str]) -> None:
     # stage0 compile_suspendable_function(frame_kind=0) 的逐句复刻：先 append resume
     #（fidx），再 append 创建包装（fidx+1）；槽/块/vreg 的分配顺序与 stage0 一致。
     # 模块级生成器与生成器方法共用这一份（方法只是 label = Cls_meth_<fidx> 且
@@ -417,6 +433,7 @@ def compile_gen_pair(m: IrMod, label: str, fidx: int, gty: str, body: list[Node]
     # stage0 的 state id 从 1 起（0 保留给「未启动」的隐式状态）。
     resume.gen_state_next = 1
     gen_state_snap_init(resume)
+    gen_ck_init(resume)
     entry: int = fn_new_block(resume, "g.entry")
     start: int = fn_new_block(resume, "g.start")
     fn_switch(resume, start)
@@ -431,6 +448,19 @@ def compile_gen_pair(m: IrMod, label: str, fidx: int, gty: str, body: list[Node]
         env.set(pn[i], pt[i])
         env_ann_add(env, pn[i])
         i += 1
+    # R79：嵌套生成器的闭包环境槽（stage0 gen_suspend.cpp:98-104：resume 分配
+    # env 槽、irf->env_slot 保持 -1；env 指针由创建包装 gen.set 进同号帧槽）。
+    # 槽归帧所有（slot_owned=1 → gen_meta kd=2，出口/GC 按注册表 dec）。
+    if len(caps) > 0:
+        es: int = fn_slot_new(resume, "unknown")
+        resume.env_slot = es
+        resume.slot_owned[es] = 1
+        resume.caps = caps
+        resume.cap_tys = captys
+        i = 0
+        while i < len(caps):
+            env.set(caps[i], captys[i])
+            i += 1
     hn: list[str] = []
     hoist_collect(body, hn)
     gnames: list[str] = []
@@ -492,7 +522,7 @@ def compile_gen_pair(m: IrMod, label: str, fidx: int, gty: str, body: list[Node]
     # 再统一 close.default。
     close_blocks: list[int] = []
     close_states: list[int] = []
-    gen_close_handler_blocks(m, resume, close_blocks, close_states)
+    gen_close_replay(m, resume, env, close_blocks, close_states)
     close_default: int = fn_new_block(resume, "g.close.default")
     fn_switch(resume, close_default)
     cleanup_gen_mark(m, resume)
@@ -524,7 +554,7 @@ def compile_gen_pair(m: IrMod, label: str, fidx: int, gty: str, body: list[Node]
     fn_emit(m, resume, "gen.rethrow", "gen.rethrow")
     # close 分发：有 handler 快照的挂起点走 g.close 块。
     gen_dispatch_close(m, resume, st_v, close_disp, close_states, close_blocks,
-                       close_default)
+                         close_default)
     # 创建包装：槽表与 resume 完全一致（stage0 cw->params/cw->slot_ty 拷贝）。
     i = 0
     while i < len(resume.slot_ty):
@@ -554,6 +584,16 @@ def compile_gen_pair(m: IrMod, label: str, fidx: int, gty: str, body: list[Node]
             rc_inc_unknown(m, wrapper, pv)
         fn_emit(m, wrapper, "gen.set", "gen.set " + vs(gv) + ", s" + str(s2) + ", " + vs(pv))
         i += 1
+    if resume.env_slot >= 0:
+        # 闭包环境：wrapper 从 %r10（mark_env_funcs 判定的 env 槽）取出，retain
+        # 一份写进帧；resume 从同号槽读（这份引用归帧所有）。
+        # wrapper.env_slot 同步登记：asm 侧经 lower_env_slots() 显式通道拿到该槽
+        #（生成器包装的形参常是 unknown，文本推断会与 unknown 形参歧义）。
+        wrapper.env_slot = resume.env_slot
+        ev: int = e_load_slot(m, wrapper, resume.env_slot, "unknown")
+        rc_inc_unknown(m, wrapper, ev)
+        fn_emit(m, wrapper, "gen.set",
+                "gen.set " + vs(gv) + ", s" + str(resume.env_slot) + ", " + vs(ev))
     e_return(m, wrapper, gv)
     # asm 侧通道：gen.new 的 n_slots/resume/frame_kind(0) + gcrel 的槽释放种类。
     ks: str = ""
@@ -611,3 +651,99 @@ def gen_method_ret_ty2(attr: str, bty: str) -> str:
         return IR_NONE
     unsup("generator method ." + attr)
     return ""
+
+# ── R80：生成器 close 真实语义（stage0 src/lower/gen_suspend.cpp close 路径）──
+# 挂起点除 handler 记录外还要快照「编译期 cleanup 栈」：finally 体（close 时按
+# 内到外重放进 finally 体）、with 的 __exit__ 调用信息、handler 槽。close 路径
+# 逐层重放后再释放摘下的 handler 记录、清水位/帧槽/异常上下文并 gen.done。
+# 快照按 f.idx/state 下标存放（与 GEN_STATE_HS 同构）；条目字段放全局扁平表，
+# 快照只存条目下标——避免深层嵌套容器类型在自举侧的类型面歧义。
+GEN_CK_ENT: list[list[list[int]]] = []
+GEN_CK_EK: list[str] = []
+GEN_CK_ES: list[int] = []
+GEN_CK_EB: list[list[Node]] = []
+GEN_CK_EM: list[int] = []
+GEN_CK_EX: list[int] = []
+GEN_CK_ER: list[str] = []
+GEN_CK_EN: list[int] = []
+
+def gen_ck_grow(f: IrFn) -> None:
+    while len(GEN_CK_ENT) <= f.idx:
+        GEN_CK_ENT.append([])
+
+def gen_ck_init(f: IrFn) -> None:
+    gen_ck_grow(f)
+    GEN_CK_ENT[f.idx] = []
+
+def gen_ck_capture(f: IrFn) -> None:
+    # 挂起点成立时快照当前 cleanup 栈（stage0 gs.cleanups 口径）。
+    gen_ck_grow(f)
+    es: list[int] = []
+    i: int = 0
+    while i < len(f.ck_kind):
+        e: int = len(GEN_CK_EK)
+        GEN_CK_EK.append(f.ck_kind[i])
+        GEN_CK_ES.append(f.ck_slot[i])
+        GEN_CK_EB.append(f.ck_body[i])
+        GEN_CK_EM.append(f.ck_mgr[i])
+        GEN_CK_EX.append(f.ck_exit[i])
+        GEN_CK_ER.append(f.ck_ret[i])
+        GEN_CK_EN.append(f.ck_nargs[i])
+        es.append(e)
+        i += 1
+    GEN_CK_ENT[f.idx].append(es)
+
+def gen_ck_ents(f: IrFn, i: int) -> list[int]:
+    gen_ck_grow(f)
+    if i < len(GEN_CK_ENT[f.idx]):
+        return GEN_CK_ENT[f.idx][i]
+    return []
+
+def gen_close_replay(m: IrMod, f: IrFn, env: Env, close_blocks: list[int],
+                     close_states: list[int]) -> None:
+    # stage0 gen_suspend close 路径：对每个挂起点按 cleanup 快照内到外重放
+    # with.__exit__ / finally 体，再统一释放摘下的 handler 记录并收尾。
+    i: int = 0
+    while i < len(f.gen_states):
+        es: list[int] = gen_ck_ents(f, i)
+        j: int = 0
+        has_act: int = 0
+        while j < len(es):
+            if ck_runtime_handler(GEN_CK_EK[es[j]]) == 1:
+                has_act = 1
+            j += 1
+        if has_act == 0:
+            i += 1
+            continue
+        cb: int = fn_new_block(f, "g.close")
+        fn_switch(f, cb)
+        GEN_CLOSE_REPLAY[0] = 1
+        j = len(es) - 1
+        while j >= 0:
+            e: int = es[j]
+            k: str = GEN_CK_EK[e]
+            if k == "awith":
+                unsup("async with across generator close")
+            if k == "with":
+                if GEN_CK_EX[e] < 0:
+                    with_emit_file_close(m, f, GEN_CK_EM[e])
+                else:
+                    with_emit_exit_call(m, f, GEN_CK_EM[e], GEN_CK_EX[e],
+                                        GEN_CK_ER[e], GEN_CK_EN[e], 0)
+            elif k == "finally":
+                gen_stmts(m, f, env, GEN_CK_EB[e])
+            j -= 1
+        GEN_CLOSE_REPLAY[0] = 0
+        j = 0
+        while j < len(es):
+            if ck_runtime_handler(GEN_CK_EK[es[j]]) == 1:
+                e_call_rt_void(m, f, "pa_handler_free",
+                               [e_load_slot(m, f, GEN_CK_ES[es[j]], IR_INT)])
+            j += 1
+        cleanup_gen_mark(m, f)
+        release_heap_slots(m, f)
+        exc_leave_coro(m, f)
+        fn_emit(m, f, "gen.done", "gen.done")
+        close_blocks.append(cb)
+        close_states.append(f.gen_states[i])
+        i += 1

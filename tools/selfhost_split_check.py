@@ -71,6 +71,8 @@ GROUPS = [
       "lower_native_a.py",
       "lower_native2.py",
       "lower_json.py",
+      "lower_vthread.py",
+      "lower_match.py",
       "lower_pymod.py",
       "lower_pymod_a.py",
       "lower_pymodimp.py",
@@ -104,6 +106,7 @@ GROUPS = [
       "lower_infer.py",
       "lower_infer2.py",
       "lower_for_cls.py",
+      "lower_coro.py",
       "lower_with.py",
       "lower_exc.py",
       "lower_mod.py",
@@ -204,7 +207,8 @@ POST_SPLIT_EDITS = {
               "R75: IR 快速加载支持 super 动态分派",
               "R76: 自举 CLI 两档模块闭包、安装路径、标签协商与缓存隔离",
               "R77: CLI 标准库 C 绑定链接、声明指纹与缓存热重链、IR 快加载",
-              "958883035d9e67f1"),
+              "R79: 线程隔离设置纳入模块缓存键",
+              "cab804c12b1c5549"),
     # R75 realign-misc：weakref 底层原语的内建名/返回类型登记（typecheck 组此前
     # 与 72e5bb81 基线逐字节相同，这是该组第一条后置改动）。
     "typecheck": ("R75 realign-misc: tc_decl.builtin_names 补 _weakref_new/_weakref_get/"
@@ -552,7 +556,9 @@ POST_SPLIT_EDITS = {
                "R76: 返回注解嵌套洞、变长元组与跨模块标签模式",
                "R77: 受限 .cpya 接口解析与外部调用、bytes(n)、文件方法与动态选项校验；lower_call 切段",
                "R78: 类工厂和构造绑定、动态容器所有权、JSON、异常信息与文件定向打印",
-               "ee2071fdc88fd408"),
+               "R79: 虚拟线程、匹配、类运算符、反射、嵌套生成器及容器推断",
+               "R80: 异步迭代与清理、任务回调、动态方法和字段、装箱与数值域",
+               "9bd369dd941782e4"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -816,7 +822,9 @@ POST_SPLIT_EDITS = {
                "R76: O2 动态下标和调用点标签、堆索引及整数实参活跃性",
                "R77: SysV 标量、借用缓冲区的 call.extern 编组与 bytes 零填充",
                "R78: tuple 堆字段、字典融合、类构造及 JSON/异常调用约定",
-               "18cc898f6aa5df0b"),
+               "R79: 线程调用、无符号格式化与闭包生成器帧和环境槽",
+               "R80: 挂起帧标签、实例字典与动态 ABI、闭包转发及 u64 浮点转换",
+               "3085d9eb49e8e841"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环
@@ -834,7 +842,8 @@ POST_SPLIT_EDITS = {
                 "append 改 COW）；exc_types 补显式字段声明（隐式字段初值推断只认"
                 "字面量/形参/局部名）。L5 自编译一次省 ~500 万次空列表分配；产物逐字节不变",
                 "7a86651d49b9255e",
-                "8c859de65bebdd33"),
+                "R79: 模式字面量引号及守卫表达式",
+                "6d8caf941251d344"),
 }
 
 
