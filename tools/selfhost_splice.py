@@ -151,7 +151,10 @@ MODULES = collections.OrderedDict([
                              selfhost_manifest.group_files("ir") +
                              selfhost_manifest.group_files("opt") +
                              selfhost_manifest.group_files("pc")),
-                      cut_main=["asm.py"],
+                      # R73：asm 组入口 main（def main + sys.exit(main())）尾段切到
+                      # asm_main.py（保 asm.py <=1200 行），入口裁剪按新段名同步；
+                      # 旧 asm.py 无 main 时 cut_tail_main 为 no-op，两者都列兼容。
+                      cut_main=["asm.py", "asm_main.py"],
                       # R57 prodspeed：pa_compiler.py 的 def main 跨到 pc_tail.py
                       # 继续（纯文本切片），必须先把 pc 组剩余文件拼上再整段裁尾。
                       cut_main_join=["pa_compiler.py"],

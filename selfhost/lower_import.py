@@ -1,15 +1,3 @@
-# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
-# 本文件：lower_import.py —— selfhost/lower_base.py 第 3/3 段（原行 1763-2727，按原行序纯文本切片，无逻辑改动）。
-# 顺序契约：lower_base.py → lower_ir.py → lower_import.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
-# 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
-# ── R43-SPLIT-HEADER 结束 ──
-        # 引用它时类型还不知道 -> fail-closed。
-        unsup("class attribute type not inferred: " + owner.name + "." + name)
-    gi: int = cls_cattr_global(m, owner, name)
-    return e_load_global(m, f, gi, ty)
-
-
-def cls_cattr_store(m: IrMod, f: IrFn, ci: Cls, name: str, v: int, vty: str) -> None:
     # 只建模「声明类自己写自己那份」。继承属性的 COW 写（子类建自己那份 +
     # __pa_cattr_own_<Cls>_<name> 标志）未建模 -> fail-closed。
     di: int = cls_cattr_decl(ci, name)

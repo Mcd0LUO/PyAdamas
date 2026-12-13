@@ -113,6 +113,16 @@ GENERIC_RTS.append("pa_percent_format")
 # ClassNameAny / ClassRepr；%rdi 实参、%rax 返回 str*）。
 GENERIC_RTS.append("pa_class_name_any")
 GENERIC_RTS.append("pa_class_repr")
+# R73 B13：itertools.chain.from_iterable 的运行期入口（stage0 RtFn::ChainFromIterable，
+# 普通 ABI：list* -> list*）。lower_itertools 早已发射该调用，asm 侧漏注册导致
+# canonical 前端 IR 通过、发射期 fail-closed（unsupported call.rt）。
+GENERIC_RTS.append("pa_iter_chain_from_iterable")
+# R73 B17：元组 repr/str（stage0 RtFn::ReprTuple，普通 ABI：(list*, kind) -> str*）。
+GENERIC_RTS.append("pa_repr_tuple")
+# R73 B17：complex 值面（stage0 RtFn::ComplexNew/ComplexStr；普通 ABI：
+# (f64, f64) -> complex* / (complex*) -> str*）。
+GENERIC_RTS.append("pa_complex_new")
+GENERIC_RTS.append("pa_complex_str")
 def build_class_meta(m: Module, src: Src) -> None:
     if len(m.cls_names) != len(src.cls_names):
         fail("class count mismatch: IR=" + str(len(m.cls_names)) + " src=" +
@@ -1125,33 +1135,3 @@ NATIVE_RT_PREFIXES += ["pa_subprocess_", "pa_popen_"]
 GENERIC_RTS += ["pa_str_wrap_list", "pa_file_fileno"]
 
 
-def main() -> int:
-    args: list[str] = sys.argv
-    if len(args) < 3:
-        sys.stderr.write("usage: asm <ir.txt> <source.py>\n")
-        return 2
-    irpath: str = args[1]
-    srcpath: str = args[2]
-    m: Module = parse_ir(irpath)
-    src: Src = parse_ir_source(srcpath)
-    m.srcpath = srcpath
-    m.defnames = src.names
-    m.deflines = src.lines
-    build_class_meta(m, src)
-    while len(CLASS_TYPE_NAMES) > 0:
-        CLASS_TYPE_NAMES.pop()
-    i: int = 0
-    while i < len(m.cls_names):
-        CLASS_TYPE_NAMES.append(m.cls_names[i])
-        i += 1
-    if len(m.funcs) == 0:
-        fail("no functions in IR")
-    mark_env_funcs(m)
-    for f in m.funcs:
-        analyze_func(m, f)
-    lines: list[str] = emit_module(m)
-    sys.stdout.write("\n".join(lines) + "\n")
-    return 0
-
-
-sys.exit(main())

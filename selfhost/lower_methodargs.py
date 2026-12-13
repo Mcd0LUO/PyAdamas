@@ -25,12 +25,34 @@ def meth_meta(b: Node) -> list[int]:
             hk = 1
         i += 1
     out: list[int] = [npos, nkw, hv, hk]
+    # R73 B12：**合成的 FUNCDEF**（@dataclass 注入的 __init__/__repr__/__eq__）
+    # 由 desugar 直接构造，没有 parser 产出的 labels（'pos'/'posd'/... 标记）。
+    # 不补标记时，带字段默认值的 dataclass 构造在调用点被误判为「无默认值」
+    # 而报 constructor argument count mismatch。按 stage0 合成形态补：位置
+    # 形参里**尾随 len(defaults)** 个带默认值；kwonly 里尾随 len(kw_defaults)
+    # 个带默认值（与 parser 的 'posd'/'kwd' 同口径）。
+    npos_def: int = len(b.defaults)
+    if npos_def > npos:
+        npos_def = npos
+    nkw_def: int = len(b.kw_defaults)
+    if nkw_def > nkw:
+        nkw_def = nkw
+    pos_seen: int = 0
+    kw_seen: int = 0
     i = 1
     while i < len(b.args_info):
         a = b.args_info[i]
         kind: str = ""
         if i < len(b.labels):
             kind = b.labels[i]
+        elif a.kind == "posonly" or a.kind == "arg":
+            if pos_seen >= npos - npos_def:
+                kind = "posd"
+            pos_seen += 1
+        elif a.kind == "kwonly":
+            if kw_seen >= nkw - nkw_def:
+                kind = "kwd"
+            kw_seen += 1
         if a.kind == "posonly" or a.kind == "arg":
             out.append(1 if kind == "posd" else 0)
         elif a.kind == "kwonly":
@@ -418,4 +440,3 @@ def meth_call_abi(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, ci: Cls,
     if is_heap(rty):
         rc_temp_push(m, f, res)
     return res
-

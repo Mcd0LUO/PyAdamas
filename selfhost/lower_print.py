@@ -3,6 +3,62 @@
 # 顺序契约：lower_expr.py → lower_op.py → lower_print.py → lower_op_method.py → lower_call.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+def print_cls_one_dunder(m: IrMod, f: IrFn, v: int, ci: Cls, nm: str) -> int:
+    # stage0 lower/expr_dunder.cpp dunder_str 的单方法探测（dunder_call 口径）：
+    # 方法必须在继承展开表里、槽已分配、返回类型精确 str，否则视为「没有实现」
+    #（调用点退回 class_default_str）。VCall 的堆返回进临时栈（def_heap 同口径）。
+    mi: int = cls_lk_find(ci, nm)
+    if mi < 0:
+        return -1
+    slot: int = ci.lk_slots[mi]
+    if slot < 0:
+        return -1
+    if ci.lk_rets[mi] != IR_STR:
+        return -1
+    res: int = e_vcall(m, f, slot, IR_STR, [v])
+    rc_temp_push(m, f, res)
+    return res
+
+
+def print_cls_dunder_v(m: IrMod, f: IrFn, v: int, ty: str, prefer_repr: int) -> int:
+    # dunder_str(prefer_repr=0)：__str__ → __repr__；prefer_repr=1：只用 __repr__。
+    lci: int = cls_find(ty)
+    if lci < 0:
+        return -1
+    ci: Cls = CLASSES[lci]
+    if prefer_repr == 0:
+        s1: int = print_cls_one_dunder(m, f, v, ci, "__str__")
+        if s1 >= 0:
+            return s1
+    return print_cls_one_dunder(m, f, v, ci, "__repr__")
+
+
+def print_cls_default_str(m: IrMod, f: IrFn, ty: str) -> int:
+    # stage0 class_default_str 的普通类分支：常量 "<Name object>"（interned）。
+    lci: int = cls_find(ty)
+    nm: str = "object"
+    if lci >= 0:
+        nm = CLASSES[lci].name
+    return e_const_str(m, f, intern_str(m, "<" + nm + " object>"))
+
+
+def print_cls_str_v(m: IrMod, f: IrFn, v: int, ty: str, prefer_repr: int) -> int:
+    s: int = print_cls_dunder_v(m, f, v, ty, prefer_repr)
+    if s >= 0:
+        return s
+    return print_cls_default_str(m, f, ty)
+
+
+def print_cls_ok(ty: str) -> int:
+    # 用户类打印面：非异常类（异常值走 is_exc_name / pymodcls 的异常分支），
+    # 且类定义在本模块的 CLASSES 表里。
+    if is_exc_ty_text(ty) == 1:
+        return 0
+    if cls_find(ty) >= 0:
+        return 1
+    return 0
+
+
 def gen_print(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     # R49：sep=/end=/flush= 关键字（stage0 lower/print_call.cpp -O0 口径）；
     # file= 未建模（fail-closed）。
@@ -66,6 +122,11 @@ def gen_print(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             bs: int = e_call_rt(m, f, "pa_big_str", IR_STR, [v])
             rc_temp_push(m, f, bs)
             e_call_rt_void(m, f, "pa_print_str", [bs])
+        elif aty == "complex":
+            # R73 B17：stage0 print_value 的 Complex 分支（pa_complex_str）。
+            cs: int = e_call_rt(m, f, "pa_complex_str", IR_STR, [v])
+            rc_temp_push(m, f, cs)
+            e_call_rt_void(m, f, "pa_print_str", [cs])
         elif ty_is_tuple_ty(aty) == 1 or ty_is_list_ty(aty) == 1:
             gen_print_seq(m, f, v, aty, ty_is_tuple_ty(aty))
         elif ty_is_dict_ty(aty) == 1:
@@ -140,6 +201,12 @@ def gen_print(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 dunder_p = "__repr__"
             psv: int = pymodcls_dunder_str_v(m, f, v, aty, dunder_p)
             e_call_rt_void(m, f, "pa_print_str", [psv])
+        elif print_cls_ok(aty) == 1:
+            # R73 B17：stage0 print_value 的**用户类**分支（expr_dunder.cpp
+            # dunder_str）：有 __str__/__repr__ 就 vcall，否则按 CPython 形状打
+            # "<ClassName object>"（class_default_str）。此前统一 fail-closed。
+            pcs: int = print_cls_str_v(m, f, v, aty, 0)
+            e_call_rt_void(m, f, "pa_print_str", [pcs])
         else:
             unsup("print(" + aty + ")")
         e_store_slot(m, f, first, e_const_int(m, f, 0))
@@ -229,6 +296,19 @@ def gen_print_elem(m: IrMod, f: IrFn, ev: int, ety: str) -> None:
         if ety == "bytes":
             e_call_rt_void(m, f, "pa_print_bytes", [ev])
             return
+        if print_cls_ok(ety) == 1:
+            # R73 B17：stage0 print_elem 的类分支（repr 语义：只 __repr__，
+            # 没有就走 class_default_str）。容器里放用户类实例（含异构容器）。
+            pce: int = print_cls_str_v(m, f, ev, ety, 1)
+            e_call_rt_void(m, f, "pa_print_str", [pce])
+            return
+        if ety == "complex":
+            # R73 B17：容器元素里的 complex（stage0 print_elem → print_value 的
+            # TyKind::Complex 分支）。
+            pce2: int = e_call_rt(m, f, "pa_complex_str", IR_STR, [ev])
+            rc_temp_push(m, f, pce2)
+            e_call_rt_void(m, f, "pa_print_str", [pce2])
+            return
     if mode == "repr":
         # CPython 打印容器用元素 repr：字符串带引号。
         rs: int = e_call_rt(m, f, "pa_repr_str", IR_STR, [ev])
@@ -273,6 +353,10 @@ def print_elem_ok(ety: str) -> int:
         return 1
     if ety == IR_NONE or ety == "bytes":
         return 1
+    if print_cls_ok(ety) == 1:
+        return 1
+    if ety == "complex":
+        return 1
     return 0
 
 
@@ -303,11 +387,21 @@ def gen_print_val(m: IrMod, f: IrFn, v: int, aty: str) -> None:
     if aty == "bytes":
         e_call_rt_void(m, f, "pa_print_bytes", [v])
         return
+    if aty == "complex":
+        cv2: int = e_call_rt(m, f, "pa_complex_str", IR_STR, [v])
+        rc_temp_push(m, f, cv2)
+        e_call_rt_void(m, f, "pa_print_str", [cv2])
+        return
     if ty_is_tuple_ty(aty) == 1 or ty_is_list_ty(aty) == 1:
         gen_print_seq(m, f, v, aty, ty_is_tuple_ty(aty))
         return
     if ty_is_dict_ty(aty) == 1:
         gen_print_dict(m, f, v, aty)
+        return
+    if print_cls_ok(aty) == 1:
+        # R73 B17：Optional 内层的用户类（stage0 print_value 递归，str 语义）。
+        pcv: int = print_cls_str_v(m, f, v, aty, 0)
+        e_call_rt_void(m, f, "pa_print_str", [pcv])
         return
     unsup("print(" + aty + ")")
 

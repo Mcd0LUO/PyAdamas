@@ -240,7 +240,22 @@ def precompute_stmts(m: IrMod, stmts: list[Node], top: int) -> None:
             # 函数下标不占位；普通类 = 自有方法 + ctor 包装（继承方法不重编）。
             # R56 T-COV-2：类方法整块占下标；方法体里的嵌套 def 未建模。
             if CLASSES[ci].is_exc == 0:
-                m.fn_scan_count += ci_fn_slots(CLASSES[ci]) + 1
+                # R73 B12：方法体里的嵌套 def/lambda 也要按**编译序**占槽：
+                # stage0 降级类体时逐个编译方法（async/生成器 = 2 槽），方法体
+                # 里遇到的 def/lambda 就地 append mod_.funcs（实测 f1 init、
+                # f2 lambda、f3 run、f4 ctor wrapper）。这里按同一顺序交错
+                # 扫描方法体，再补 ctor 包装的 1 槽。
+                mi_c: int = 0
+                while mi_c < len(CLASSES[ci].methods):
+                    if (method_is_async(CLASSES[ci], mi_c) == 1 or
+                            CLASSES[ci].method_gen[mi_c] == 1):
+                        m.fn_scan_count += 2
+                    else:
+                        m.fn_scan_count += 1
+                        precompute_stmts(
+                            m, grp(CLASSES[ci].method_defs[mi_c], "body:"), 0)
+                    mi_c += 1
+                m.fn_scan_count += 1
             elif CLASSES[ci].rich == 1:
                 # R57 R-COV：富异常编方法但无 ctor 包装（stage0 class_lower 的
                 # rich 分支不 compile_ctor_wrapper）。
@@ -1168,30 +1183,3 @@ def cls_cattr_global(m: IrMod, owner: Cls, name: str) -> int:
     return gi
 
 
-def cls_cattr_dyn_ok(ci: Cls, name: str) -> int:
-    # 实例读类属性时 stage0 按运行期类号派发（class_attr_load_dyn）：只要某个
-    # 本地派生类重新声明了同名属性，静态读就不等价。窄子集遇到即 fail-closed。
-    i: int = 0
-    while i < len(CLASSES):
-        k: Cls = CLASSES[i]
-        if k.cid != ci.cid and cls_cattr_decl(k, name) >= 0:
-            q: int = k.base_cid
-            while q >= 0:
-                if q == ci.cid:
-                    return 0
-                q = CLASSES[q].base_cid
-        i += 1
-    return 1
-
-
-def cls_cattr_load(m: IrMod, f: IrFn, ci: Cls, name: str) -> int:
-    if cls_cattr_dyn_ok(ci, name) == 0:
-        unsup("class attribute dynamic dispatch " + ci.name + "." + name)
-    oi: int = cls_cattr_owner(ci, name)
-    if oi < 0:
-        unsup("class attribute not declared: " + ci.name + "." + name)
-    owner: Cls = CLASSES[oi]
-    di: int = cls_cattr_decl(owner, name)
-    ty: str = owner.class_attr_tys[di]
-    if ty == "":
-        # 非字面量类属性值延迟到类体求值点定型：方法体（先于类体求值编译）

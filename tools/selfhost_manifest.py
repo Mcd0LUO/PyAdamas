@@ -60,8 +60,13 @@ GROUPS = collections.OrderedDict([
              "asm_emit_alu.py", "asm_emit.py", "asm_func.py", "asm.py",
              # R73 模块编译链：模块 .s 发射（__pa_init/ready/roots/类导出；入口 main
              # 包装器原样移入）与模块模式状态（MOD_*）。asm.py 之后（函数运行时解析）。
-             "asm_mod.py"]),
-    ("lower", ["lower_base.py", "lower_base_a.py", "lower_ir.py", "lower_decl.py", "lower_import.py", "lower_native.py",
+             "asm_mod.py",
+             # R73：asm 组入口 main（sys.exit(main())）尾段切出保每段 <=1200 行。
+             "asm_main.py"]),
+    ("lower", ["lower_base.py", "lower_base_a.py", "lower_ir.py", "lower_decl.py",
+              # R73：lower_decl 尾段（类属性读/存降级）切出保 <=1200 行。
+              "lower_decl_a.py",
+              "lower_import.py", "lower_native.py",
               # R61 T-COV B04：native 成员余项专路径（operator.index/length_hint、os.makedirs、
               # native 表统一实参绑定）；依赖 lower_native 的 mod_* 表与 lower_ir 发射原语。
               "lower_native2.py",
@@ -82,7 +87,8 @@ GROUPS = collections.OrderedDict([
               "lower_inherit.py",
               "lower_expr.py", "lower_expr_a.py", "lower_expr2.py", "lower_op.py", "lower_op_eq.py", "lower_print.py",
               "lower_op_method.py",
-              "lower_call.py", "lower_call_a.py", "lower_call2.py", "lower_fill.py", "lower_stmt.py", "lower_stmt_a.py", "lower_stmt_z.py", "lower_raise.py",
+              # R73：lower_call 头部（repr(tuple)/str(tuple) 助手 + 构造降级）切出保 <=1200 行。
+              "lower_call_b.py", "lower_call.py", "lower_call_a.py", "lower_call2.py", "lower_fill.py", "lower_stmt.py", "lower_stmt_a.py", "lower_stmt_z.py", "lower_raise.py",
               # R63 B02：assert 语句降级（stage0 lower/exc.cpp lower_assert）。
               "lower_assert.py",
               "lower_stmt2.py",

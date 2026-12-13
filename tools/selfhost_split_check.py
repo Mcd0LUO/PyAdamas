@@ -52,16 +52,18 @@ GROUPS = [
       "asm_o2_vec.py",
       "asm_emit_alu.py", "asm_emit.py", "asm_func.py", "asm.py",
       # R73 模块编译链：模块 .s 发射段（asm.py 之后；函数运行时解析）。
-      "asm_mod.py"]),
+      "asm_mod.py",
+      # R73：asm 组入口 main 尾段切出（保每段 <=1200 行）。
+      "asm_main.py"]),
     ("lower", "72e5bb81", "lower.py",
      ["lower_base.py", "lower_expr.py", "lower_stmt.py"],
      [
-      "lower_base.py", "lower_base_a.py", "lower_ir.py", "lower_decl.py", "lower_import.py", "lower_native.py",
+      "lower_base.py", "lower_base_a.py", "lower_ir.py", "lower_decl.py", "lower_decl_a.py", "lower_import.py", "lower_native.py",
       "lower_native2.py",
       "lower_pymod.py", "lower_pymodimp.py", "lower_pymodcls.py", "lower_natcls.py", "lower_itertools.py", "lower_methodargs.py",
       # R68 T-COV B05：多继承段（自 lower_expr 切出 dataclass 展开段保行限）。
       "lower_inherit.py", "lower_expr.py", "lower_expr_a.py", "lower_expr2.py",
-      "lower_op.py", "lower_op_eq.py", "lower_print.py", "lower_op_method.py", "lower_call.py", "lower_call_a.py", "lower_call2.py",
+      "lower_op.py", "lower_op_eq.py", "lower_print.py", "lower_op_method.py", "lower_call_b.py", "lower_call.py", "lower_call_a.py", "lower_call2.py",
       "lower_fill.py", "lower_stmt.py", "lower_stmt_a.py", "lower_stmt_z.py", "lower_raise.py", "lower_assert.py", "lower_stmt2.py", "lower_infer.py",
       "lower_infer2.py", "lower_for_cls.py", "lower_with.py", "lower_mod.py", "lower_mod_a.py", "lower_mod2.py", "lower_async.py",
      "lower_async2.py", "lower_gen.py", "lower_gen2.py", "lower_closure.py", "lower_builtin2.py", "lower_builtin3.py", "lower_set.py",
@@ -437,7 +439,8 @@ POST_SPLIT_EDITS = {
                "（ret_slot 走 store_slot 所有权）+ 挂起点 handler 快照（suspend/rearm/close 块）"
                "+ sig_heap_ok 签名面 + 模块异常别名 except；153_traceback/"
                "fd_wait_invalid_range/568_asyncio_timeout_error IR+asm 逐字节",
-               "854b2324b9077ef5"),
+               "R73 cov-m1: lower_decl_a.py（类属性读/存降级尾段）与 lower_call_b.py（repr/str(tuple) 助手 + 构造降级头段）切出；B17/B13/B12 扩展",
+               "c2c80446fa96f042"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -665,7 +668,8 @@ POST_SPLIT_EDITS = {
                "R73 T-COV B07/B08: 挂起点 handler rt（pa_handler_suspend/rearm/free）与"
                "pa_gen_throw 注册 + 生成器终结指令（gen.yield/await/rethrow/done）CFG 后继"
                "口径修正（与 stage0 regalloc.cpp succ 同口径）",
-               "0e2d87bcd775b017"),
+               "R73 cov-m1: asm_main.py 入口 main 尾段切出；cov-m1 的打印/内建 asm 注册",
+               "6adeb1a26fe909e4"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环
