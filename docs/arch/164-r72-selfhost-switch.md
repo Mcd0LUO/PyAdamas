@@ -26,7 +26,7 @@
 | 构建耗时 | seed 链 **48s**（L5 拼合 32.4s + seed 构建 20.4s 冷 cache；共享机负载窗口） |
 | state root | 本树 `build/r72-switch/sw`（`--root` 可换）；artifacts 里 wrapper sha256 `2ca3c14e…`（15,530B） |
 | TMPDIR | `build/r72-switch/tmp`（磁盘卷；`/tmp` 是 tmpfs，沿用 R69 事故防护） |
-| 语料 | `tests/selfhost/asm_cases` 572 例、`e2e_cases` 34 + `io_cases` 12、`tests/run` 767 例 |
+| 语料 | `tests/selfhost/asm_cases` 572 例、`e2e_cases` 36 + `io_cases` 10、`tests/run` 767 例 |
 
 路径契约：L5 绝对路径进产物，**seed sha 随 `--out` 路径变化**（同路径重建 sha 稳定：本树两次 `--build` 均为 `521ff3c3…`）；跨机器复现需固定路径（与 162 §1 同口径）。
 
