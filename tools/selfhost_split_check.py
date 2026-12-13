@@ -439,8 +439,12 @@ POST_SPLIT_EDITS = {
                "（ret_slot 走 store_slot 所有权）+ 挂起点 handler 快照（suspend/rearm/close 块）"
                "+ sig_heap_ok 签名面 + 模块异常别名 except；153_traceback/"
                "fd_wait_invalid_range/568_asyncio_timeout_error IR+asm 逐字节",
-               "R73 cov-m1: lower_decl_a.py（类属性读/存降级尾段）与 lower_call_b.py（repr/str(tuple) 助手 + 构造降级头段）切出；B17/B13/B12 扩展",
-               "c2c80446fa96f042"),
+              "R73 cov-m1: lower_decl_a.py（类属性读/存降级尾段）与 lower_call_b.py（repr/str(tuple) 助手 + 构造降级头段）切出；B17/B13/B12 扩展",
+               "R74 p0-c: lower_builtin3 聚合归约（sum/any/all）临时槽所有权口径修正——"
+               "堆槽 store 改走 store_tmp_slot（fresh 值 rc_temp_take；不 take 时语句水位"
+               "残留导致出口 fn_mark cleanup 与槽释放双 dec，sum([], 0.5)/any([]) rc139），"
+               "并把 sum/any/all 的空 list 字面量实参按 typed literal list[unknown] 定型",
+               "3dced4f01af74520"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
