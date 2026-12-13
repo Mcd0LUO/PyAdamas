@@ -107,16 +107,17 @@ if [ -z "${PROBE:-}" ] || [ ! -f "$PROBE" ]; then
   echo "selfhost_asm_diff: no probe case under $CASE_DIR" >&2
   exit 2
 fi
-if ! "$PYADAMAS" ir -O0 "$PROBE" 2>/dev/null | grep -q '  ; @'; then
+if [ "${SELFHOST_CANON_SINGLE:-0}" != 1 ] && ! "$PYADAMAS" ir -O0 "$PROBE" 2>/dev/null | grep -q '  ; @'; then
   echo "selfhost_asm_diff: stage0 的 IR dump 没有行号注解（'  ; @N'）。" >&2
   echo "  本脚本要求 R29 版 stage0（src/ir/ir.cpp dump_ir 的行号改动）；" >&2
   echo "  请重建 stage0（例如私有构建目录 build/asm2）后重跑。" >&2
   exit 2
 fi
 
+PC_BIN="$TMP/pa_compiler"
 if [ "${SELFHOST_CANON_SINGLE:-0}" = "1" ] && [ -x "${SELFHOST_PA_REUSE:-/nonexistent}" ]; then
   # 并行 canonical 子进程：复用父进程已构建/缓存的 pa_compiler（R60）。
-  cp "$SELFHOST_PA_REUSE" "$TMP/pa_compiler"
+  PC_BIN="$SELFHOST_PA_REUSE"
   echo "[build] pa compiler: reuse"
 elif [ "$MODE" = "canonical" ] || [ "$MODE" = "corpus" ]; then
   # R43：拼接顺序的唯一来源 = tools/selfhost_manifest.py（显式文件列表，禁止 glob）。
@@ -126,10 +127,16 @@ elif [ "$MODE" = "canonical" ] || [ "$MODE" = "corpus" ]; then
   # 每次 canonical/micro 闸门的主要固定开销）。
   PC_CACHE=${SELFHOST_PA_CACHE_DIR:-$ROOT/build/selfhost/pa-cache}
   mkdir -p "$PC_CACHE" 2>/dev/null || true
-  PC_KEY=$( (cat "$TMP/pa_compiler_src.py"; sha256sum "$PYADAMAS" 2>/dev/null | cut -d' ' -f1) | sha256sum | cut -d' ' -f1)
+  # 同一 stage0 可以重新链接不同的 rt.o。不能让旧运行库的编译器验证新候选。
+  PC_KEY=$( (cat "$TMP/pa_compiler_src.py"; sha256sum "$PYADAMAS" "$(dirname "$PYADAMAS")/rt.o" 2>/dev/null;
+             env | LC_ALL=C sort | grep -E '^(PYADAMAS_|CANON_)') | sha256sum | cut -d' ' -f1)
   PC_CACHED="$PC_CACHE/pa_compiler_$PC_KEY"
-  if [ -x "$PC_CACHED" ]; then
-    cp "$PC_CACHED" "$TMP/pa_compiler"
+  if [ -d "$PC_CACHE" ]; then
+    exec {pc_lock}>"$PC_CACHED.lock" && flock "$pc_lock" || exit 2
+  fi
+  if [ -x "$PC_CACHED" ] && [ -s "$PC_CACHED.sha" ] &&
+     [ "$(sha256sum < "$PC_CACHED")" = "$(<"$PC_CACHED.sha")" ]; then
+    cp "$PC_CACHED" "$PC_BIN" || exit 2
     echo "[build] pa compiler: cache hit ($PC_KEY)"
   else
     if ! "$PYADAMAS" build -O1 -o "$TMP/pa_compiler" "$TMP/pa_compiler_src.py" 2> "$TMP/build.err"; then
@@ -137,8 +144,12 @@ elif [ "$MODE" = "canonical" ] || [ "$MODE" = "corpus" ]; then
       head -10 "$TMP/build.err" >&2
       exit 1
     fi
-    cp "$TMP/pa_compiler" "$PC_CACHED" 2>/dev/null || true
+    if [ -d "$PC_CACHE" ]; then
+      cp "$PC_BIN" "$PC_CACHED.tmp.$$" && sha256sum < "$PC_CACHED.tmp.$$" > "$PC_CACHED.sha" &&
+        mv -f "$PC_CACHED.tmp.$$" "$PC_CACHED" || echo "WARN: pa cache write failed" >&2
+    fi
   fi
+  if [ -n "${pc_lock:-}" ]; then exec {pc_lock}>&-; fi
 else
   echo "[build] pa asm emitter = selfhost_manifest --emit asm_ir（asm 8 段显式顺序）"
   python3 "$ROOT/tools/selfhost_manifest.py" --emit asm_ir > "$TMP/pa_asm_src.py" || exit 2
@@ -150,6 +161,15 @@ else
   fi
 fi
 
+if [ "$MODE" = canonical ] && [ "${SELFHOST_CANON_SINGLE:-0}" != 1 ]; then
+  unset SELFHOST_TRAIN_PACK
+  if [ -n "${PYADAMAS_TRAIN_REF_CACHE:-}" ]; then
+    python3 "$ROOT/tools/selfhost_refs.py" --stage0 "$PYADAMAS" --cases "$CASE_DIR" \
+      --cache "$PYADAMAS_TRAIN_REF_CACHE" --jobs "$JOBS" --opt 0 --out "$TMP/pack" || exit 2
+    export SELFHOST_TRAIN_PACK="$TMP/pack"
+  fi
+fi
+
 if [ "$MODE" = "canonical" ] && [ "${SELFHOST_CANON_SINGLE:-0}" != "1" ] &&
    [ "${SELFHOST_CANON_SEQ:-0}" != "1" ] && [ "$JOBS" -gt 1 ]; then
   # R60：canonical 用例级并行（每个用例独立临时目录 + 复用 pa_compiler）。
@@ -157,18 +177,20 @@ if [ "$MODE" = "canonical" ] && [ "${SELFHOST_CANON_SINGLE:-0}" != "1" ] &&
   echo "[parallel] canonical: $(ls "$CASE_DIR"/*.py | wc -l) 例 × jobs=$JOBS（复用 pa_compiler）"
   PARDIR="$TMP/par"; mkdir -p "$PARDIR"
   i=0
+  : > "$PARDIR/list"
   for f in "$CASE_DIR"/*.py; do
-    d="$PARDIR/$i"; mkdir -p "$d"; cp "$f" "$d/" 2>/dev/null || ln -s "$(cd "$(dirname "$f")" && pwd)/$(basename "$f")" "$d/$(basename "$f")"
+    # 保留原始路径（含相对导入和行号），序号决定全局运行抽样，不能每个子进程从 0 起。
+    printf '%s\0%s\0' "$i" "$f" >> "$PARDIR/list" || exit 2
     i=$((i + 1))
   done
   export SELFHOST_CANON_SINGLE=1
   export SELFHOST_PA_REUSE="$TMP/pa_compiler"
-  if [ -f "$CASE_DIR/params_add.py" ]; then
-    export SELFHOST_ASM_PROBE="$(cd "$CASE_DIR" && pwd)/params_add.py"
-  fi
-  find "$PARDIR" -mindepth 1 -maxdepth 1 -type d -print0 |
-    xargs -0 -P "$JOBS" -I{} bash -c 'bash "$1" "$2" "$3" --canonical --run-sample "$4" > "$3.log" 2>&1' _ \
-      "$0" "$PYADAMAS" {} "$RUN_SAMPLE"
+  export SELFHOST_ASM_PROBE="$PROBE"
+  xargs -0 -P "$JOBS" -n 2 bash -c '
+    SELFHOST_CASE_OFFSET="$6" SELFHOST_CASE_PATH="$7" bash "$1" "$2" "$3" --canonical \
+      --run-sample "$4" > "$5/$6.log" 2>&1' _ \
+    "$0" "$PYADAMAS" "$CASE_DIR" "$RUN_SAMPLE" "$PARDIR" < "$PARDIR/list"
+  par_rc=$?
   unset SELFHOST_CANON_SINGLE SELFHOST_PA_REUSE SELFHOST_ASM_PROBE
   cat "$PARDIR"/*.log > "$TMP/par.log" 2>/dev/null || true
   [ -n "${SELFHOST_ASM_KEEP:-}" ] && cp "$TMP/par.log" "$SELFHOST_ASM_KEEP" 2>/dev/null || true
@@ -181,6 +203,10 @@ if [ "$MODE" = "canonical" ] && [ "${SELFHOST_CANON_SINGLE:-0}" != "1" ] &&
   total_lines=$(grep '^  OK ' "$TMP/par.log" | sed -n 's/.*(\([0-9]*\) asm lines.*/\1/p' | awk '{s+=$1} END{print s+0}')
   nskip=$(grep -c '^  SKIP ' "$TMP/par.log" || true)
   failed_cases=$(grep '^  FAIL ' "$TMP/par.log" | awk '{print $2}' | tr '\n' ' ')
+  if [ $((pass + fail + nskip)) -ne "$i" ] || { [ "$par_rc" -ne 0 ] && [ "$fail" = 0 ]; }; then
+    echo "canonical 子进程失败或用例不全: rc=$par_rc expected=$i pass=$pass fail=$fail skip=$nskip" >&2
+    exit 1
+  fi
   echo
   echo "selfhost lower canonical: pass=$pass fail=$fail skip=$nskip ir_ok=$irpass runtime_ok=$rpass runtime_skip=$rskip runtime_sampled=$rsample total_asm_lines=$total_lines"
   if [ "$fail" != "0" ]; then
@@ -228,18 +254,25 @@ cases_seen=0
 rsample=0
 
 shopt -s nullglob
-for f in "$CASE_DIR"/*.py; do
+if [ "${SELFHOST_CANON_SINGLE:-0}" = 1 ] && [ -n "${SELFHOST_CASE_PATH:-}" ]; then
+  cases=("$SELFHOST_CASE_PATH"); cases_seen=$SELFHOST_CASE_OFFSET
+else
+  cases=("$CASE_DIR"/*.py)
+fi
+for f in "${cases[@]}"; do
   cases_seen=$((cases_seen + 1))
   src=$(cd "$(dirname "$f")" && pwd)/$(basename "$f")
   name=$(basename "$f" .py)
   rm -f "$TMP/case.ir" "$TMP/case.mine" "$TMP/case.mine2"
-  if ! "$PYADAMAS" ir -O0 "$src" > "$TMP/case.ir" 2> "$TMP/ir.err"; then
+  if [ -n "${SELFHOST_TRAIN_PACK:-}" ] && [ "$MODE" = canonical ]; then
+    cp "$SELFHOST_TRAIN_PACK/$name.py.ir" "$TMP/case.ir" || exit 2
+  elif ! "$PYADAMAS" ir -O0 "$src" > "$TMP/case.ir" 2> "$TMP/ir.err"; then
     echo "  SKIP $name (stage0 ir failed)"
     continue
   fi
   if [ "$MODE" = "canonical" ]; then
     # 全链：源码 -> (lower -> IR) -> asm.py；中间 IR 落在 <out>.ir
-    if ! "$TMP/pa_compiler" "$src" "$TMP/case.mine" --mode=canonical 2> "$TMP/emit.err"; then
+    if ! "$PC_BIN" "$src" "$TMP/case.mine" --mode=canonical 2> "$TMP/emit.err"; then
       echo "  FAIL $name (canonical compiler: $(head -1 "$TMP/emit.err"))"
       fail=$((fail + 1)); failed_cases="$failed_cases $name"; continue
     fi
@@ -255,7 +288,9 @@ for f in "$CASE_DIR"/*.py; do
       fail=$((fail + 1)); failed_cases="$failed_cases $name"; continue
     fi
   fi
-  if ! "$PYADAMAS" asm -O0 "$src" > "$TMP/case.ref" 2> "$TMP/asm.err"; then
+  if [ -n "${SELFHOST_TRAIN_PACK:-}" ] && [ "$MODE" = canonical ]; then
+    cp "$SELFHOST_TRAIN_PACK/$name.py.asm" "$TMP/case.ref" || exit 2
+  elif ! "$PYADAMAS" asm -O0 "$src" > "$TMP/case.ref" 2> "$TMP/asm.err"; then
     echo "  SKIP $name (stage0 asm failed)"
     continue
   fi
@@ -277,7 +312,7 @@ for f in "$CASE_DIR"/*.py; do
   if [ "${SELFHOST_ASM_QL:-0}" = "1" ]; then
     :
   elif [ "$MODE" = "canonical" ]; then
-    "$TMP/pa_compiler" "$src" "$TMP/case.mine2" --mode=canonical 2>/dev/null
+    "$PC_BIN" "$src" "$TMP/case.mine2" --mode=canonical 2>/dev/null
   else
     "$TMP/pa_asm" "$TMP/case.ir" "$src" > "$TMP/case.mine2" 2>/dev/null
   fi

@@ -81,6 +81,10 @@ def method_ret_ty(m: IrMod, env: Env, attr: str, rty: str) -> str:
             return container_elem_ty(rty)
         if attr == "insert":
             return IR_NONE
+    # R74 cov：list[unknown]（元素洞）的 insert 不分元素类型（返回值恒 None，
+    # 元素所有权交运行期 pa_list_prep 定型）。
+    if ty_is_list_ty(rty) == 1 and list_inner_ty(rty) == "unknown" and attr == "insert":
+        return IR_NONE
     # R57 T-COV：dict.items()/keys()/values()（stage0 method_containers 物化为
     # 新 list：items = list[tuple[K, V]]，keys/values = 同序 list[K]/list[V]）。
     if ty_is_dict_ty(rty) == 1:
@@ -624,8 +628,13 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
     # 堆元素补 rc_inc + 登记临时栈（del 会释放容器那份引用），再删；insert 对
     # 堆值先 retain 再带元素种类调 pa_list_insert。
     ety14: str = container_elem_ty(rty)
+    # R74 cov：list[unknown] 的 insert 走通用预协定型路径（ety=unknown）。
+    if ety14 == "" and ty_is_list_ty(rty) == 1 and list_inner_ty(rty) == "unknown":
+        ety14 = "unknown"
     if ety14 != "":
         if attr == "pop":
+            if ety14 == "unknown":
+                unsup("pop on list[unknown]")
             m_arity(attr, args, 0, 1)
             recv11: int = gen_expr(m, f, env, fn0.kids[0])
             idx11: int = -1
@@ -656,9 +665,11 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
             vv12: int = gen_expr(m, f, env, args[1])
             m.expect = exp12
             vv12 = coerce(m, f, vv12, vt12, ety14)
-            if is_heap(ety14) == 1:
-                retain_elem(m, f, vv12)
-            kd12: int = e_const_int(m, f, own_kind_of(ety14))
+            # stage0：move_fresh → store_list_elem（pa_list_prep/retain）→
+            # ListInsert(..., heap_arg(et))。
+            owned12: int = take_owned_fresh(m, f, vv12, ety14, vt12)
+            store_list_elem_pa(m, f, recv12, rty, vv12, vt12, owned12)
+            kd12: int = e_const_int(m, f, heap_arg_of(ety14))
             e_call_rt_void(m, f, "pa_list_insert", [recv12, idx12, vv12, kd12])
             return e_const_none(m, f)
     # R55 cover2：list.clear() / dict.clear()（stage0 method_containers.cpp）：
@@ -685,6 +696,9 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
         seq_is_list = 1
         if seq_et == "" and list_inner_ty(rty) == "unknown":
             seq_et = "unknown"
+        # R74 cov：list[big] 的 index/count/remove/sort（key_kind 4 = big 按值比较）。
+        if seq_et == "" and list_inner_ty(rty) == "big":
+            seq_et = "big"
     if seq_et == "" and ty_is_tuple_ty(rty) == 1:
         tes_l: list[str] = tuple_elem_tys(rty)
         if len(tes_l) > 0 and tes_l[0] != "...":
@@ -1118,35 +1132,3 @@ def refine_stmts(m: IrMod, env: Env, stmts: list[Node]) -> None:
                 if lab3[0:7] == "except " or lab3 == "finally:":
                     refine_stmts(m, env, st.groups[j].kids)
                 j += 1
-            refine_stmts(m, env, st.elsebody)
-        elif k == "WITH":
-            j = 0
-            while j < len(st.kids):
-                refine_expr(m, env, st.kids[j])
-                j += 1
-            j = 0
-            while j < len(st.groups):
-                refine_stmts(m, env, st.groups[j].kids)
-                j += 1
-        elif k == "FUNCDEF" or k == "CLASSDEF":
-            pass
-        else:
-            j = 0
-            while j < len(st.groups):
-                refine_expr(m, env, st.groups[j].kids[0])
-                j += 1
-            # ExprStmt / Return / Raise 这类语句的表达式在 kids 里（parser
-            # 的 BIN 语句节点），也要走一遍细化证据扫描。
-            j = 0
-            while j < len(st.kids):
-                refine_expr(m, env, st.kids[j])
-                j += 1
-        i += 1
-
-
-def refine_empty_globals(m: IrMod, env: Env, stmts: list[Node]) -> None:
-    # 按模块级语句顺序收集 list[unknown] 全局的细化证据（stage0 typecheck 的
-    # 洞回填口径：append/insert/extend 的元素类型、已知 list[T] 形参的实参、
-    # 下标写/重绑定的值类型）。无证据时保持 list[unknown]（542_bisect_accept
-    # 里 `b = []` 只被未知签名函数消费，stage0 就停在 list[unknown]）。
-    refine_stmts(m, env, stmts)

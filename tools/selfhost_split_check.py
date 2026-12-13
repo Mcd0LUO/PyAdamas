@@ -457,7 +457,12 @@ POST_SPLIT_EDITS = {
                "（1200 行硬限）；dict 字面量值域放开 unknown（dict[str, unknown]"
                " val_own=2 的写点注册表 retain）；None 赋值按 stage0 assigning_none"
                " 保持已有类型（修 72_sorted_key tuple 全局被误退化成 unknown）",
-               "908121d7cc2eddb8"),
+               "R74 T-COV: list[big]/range/bytes contains + file 方法余项 + list[unknown].insert\n"
+               "+ unknown->big/big->定宽 + u64 混合比较 + big set 字面量 + ifexp unknown join\n"
+               "+ 容器元素级加宽 promote_container（list/set→big）+ sum big/定宽槽所有权修复；\n"
+               "accepted 458->466、IR 逐字节 372->374、asm 360->363（全量零回退）；\n"
+               "线限再切：lower_base/lower_op/lower_op_method/lower_call 尾段挪入后继段",
+               "b95be2a071922c8a"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -709,7 +714,9 @@ POST_SPLIT_EDITS = {
                "PYADAMAS_NO_RA 门控：未设置=生产默认档、=1=旧频次路径/契约 env）+ "
                "asm_analysis 槽提升分支/as​m_o2_fpslot 候选选择分支接线 + "
                "asm_o2_ra.py caller 池生产档默认开",
-               "b8cd06e990e25b36"),
+               "R74 T-COV: GENERIC_RTS 注册 file 方法余项/pa_range_contains/pa_any_to_big\n"
+               "（普通 ABI 直调；canonical 契约档产物逐字节不变）",
+               "3f24e8d06adb93e8"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

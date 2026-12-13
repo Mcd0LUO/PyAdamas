@@ -1188,10 +1188,3 @@ def big_to(m: IrMod, f: IrFn, v: int, to_ty: str) -> int:
     # stage0 convert_to 的 big 来源分支：出 big 不是机器字直通。
     if to_ty == IR_INT or to_ty == IR_BOOL:
         return e_call_rt(m, f, "pa_big_to_i64", IR_INT, [v])
-    if to_ty == "u64":
-        w: int = e_call_rt(m, f, "pa_big_to_i64", IR_INT, [v])
-        return fn_def(m, f, "u64", "convert " + vs(w))
-    if to_ty == IR_FLOAT:
-        return e_call_rt(m, f, "pa_big_to_f64", IR_FLOAT, [v])
-    if to_ty == IR_STR:
-        r: int = e_call_rt(m, f, "pa_big_str", IR_STR, [v])

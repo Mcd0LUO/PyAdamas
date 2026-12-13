@@ -3,6 +3,18 @@
 # 顺序契约：lower_base.py → lower_base_a.py → lower_ir.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+    # R74 cov：定宽整数目标 = BigToI64 再按目标宽度 convert（stage0：
+    # BigToI64 后 is_fixed_int(to) 再 convert_to int→to）。
+    if is_fixed_wide_ty(to_ty) == 1:
+        w0: int = e_call_rt(m, f, "pa_big_to_i64", IR_INT, [v])
+        return fn_def(m, f, to_ty, "convert " + vs(w0))
+    if to_ty == "u64":
+        w: int = e_call_rt(m, f, "pa_big_to_i64", IR_INT, [v])
+        return fn_def(m, f, "u64", "convert " + vs(w))
+    if to_ty == IR_FLOAT:
+        return e_call_rt(m, f, "pa_big_to_f64", IR_FLOAT, [v])
+    if to_ty == IR_STR:
+        r: int = e_call_rt(m, f, "pa_big_str", IR_STR, [v])
         rc_temp_push(m, f, r)
         return r
     if to_ty == "big":
@@ -97,10 +109,11 @@ def coerce(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
         if from_ty == "unknown" and to_ty == IR_FLOAT:
             return e_call_rt(m, f, "pa_any_to_f64", IR_FLOAT, [v])
         if to_ty == "big":
-            # R67 B02 负结论：unknown → big 需要 stage0 的 pa_any_to_big（动态
-            # i64/f64/str 分派），但 selfhost asm 侧未注册该 rt 名（asm_* 属另一
-            # 轨），lower 侧单点发射会在 asm 阶段 fail —— 保持 fail-closed。
-            unsup("coerce " + from_ty + " -> big")
+            # R74 cov：unknown → big = stage0 AnyToBig（运行期按 i64/f64/str 标签
+            # 分派）→ push_temp + fresh（def_heap + push_temp 同口径）。
+            ab: int = e_call_rt(m, f, "pa_any_to_big", "big", [v])
+            rc_temp_push(m, f, ab)
+            return ab
         return v
     # R39 G10（P3 big）：stage0 convert_to 的 big 目标/来源分支。
     if to_ty == "big":
@@ -112,9 +125,9 @@ def coerce(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
             return big_from_i64(m, f, v)
         if from_ty == IR_STR:
             # R67 B02：str → big 按十进制解析（stage0：RtFn::BigFromStr(v, 10)，
-            # def_heap 产物 = 新堆值直接拥有，不进临时栈）。
+            # def_heap 产物进临时栈 + fresh_vregs）。
             bs: int = e_call_rt(m, f, "pa_big_from_str", "big", [v, e_const_int(m, f, 10)])
-            fresh_add(f, bs)
+            rc_temp_push(m, f, bs)
             return bs
         unsup("coerce " + from_ty + " -> big @line " + str(m.cur_line))
     if from_ty == "big":

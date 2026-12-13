@@ -452,6 +452,12 @@ def gen_assign_to(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> No
     if s >= 0:
         ty2: str = f.slot_ty[s]
         dyn_assign_check(m, f, v, vty, ty2)
+        # R74 cov：容器元素跨数值域（list[int] -> list[big] 等）逐元素重建
+        # （stage0 expr_assign_target 的 bad_elem + promote_container）。
+        if bad_elem_ty(vty, ty2) == 1:
+            pcv0: int = promote_container_pa(m, f, v, vty, ty2)
+            if pcv0 >= 0:
+                v = pcv0
         v = coerce(m, f, v, vty, ty2)
         # stage0 impl_slots.cpp P3-1b：unknown/堆值流入「已升级的非堆槽」→
         # 特化失效回退 unknown（槽声明类型随之改动，记 slot_unknown）。之后
@@ -526,12 +532,19 @@ def gen_assign_to(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> No
     if gi < 0:
         unsup("assignment to unknown global " + nm)
     dyn_assign_check(m, f, v, vty, m.globals_t[gi])
+    # R74 cov：容器元素跨数值域的全局写入同样逐元素重建。
+    if bad_elem_ty(vty, m.globals_t[gi]) == 1:
+        pcv1: int = promote_container_pa(m, f, v, vty, m.globals_t[gi])
+        if pcv1 >= 0:
+            v = pcv1
     v = coerce(m, f, v, vty, m.globals_t[gi])
     # R69 B02：联合类型全局（stage0 文本 "A | B"，全局表在本轮按 unknown 口径
     # 存储/释放）与 unknown 全局走同一 store 路径。
     if m.globals_t[gi] == "unknown" or ty_union_domain(m.globals_t[gi]) == 1:
         # R50：unknown 全局按源类型决定 retain 口径（stage0 store_global）。
-        store_global_src(m, f, gi, v, vty)
+        # R74 cov：源类型口径取 **coerce 后 vreg 的静态类型**（stage0 用
+        # vreg_ty(v)）：float 装箱成 unknown、big 保持 big 等场合与 AST 类型不同。
+        store_global_src(m, f, gi, v, fn_vty(f, v))
     else:
         store_global(m, f, gi, v)
 

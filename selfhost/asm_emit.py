@@ -259,6 +259,12 @@ GENERIC_RTS: list[str] = ["pa_str_concat", "pa_list_append", "pa_str_method",
                         # R38 G8：open/配置/读/行读/关/刷 + sys.exit(str)。
                         "pa_file_open", "pa_file_config", "pa_file_read",
                         "pa_file_readline", "pa_file_readlines", "pa_file_close", "pa_file_flush",
+                        # R74 cov：file 方法余项（seek/tell/truncate/fileno/
+                        # isatty/readable/writable/seekable/writelines；普通 ABI：
+                        # 文件指针/整型实参进 %rdi..，int/bool/void 返回 %rax）。
+                        "pa_file_seek", "pa_file_tell", "pa_file_truncate", "pa_file_fileno",
+                        "pa_file_isatty", "pa_file_readable", "pa_file_writable",
+                        "pa_file_seekable", "pa_file_writelines",
                         "pa_sys_exit_str",
                         # R39 G2：str->float 是普通 ABI 调用（double 返回在 %xmm0）。
                         "pa_str_to_f64",
@@ -438,6 +444,9 @@ GENERIC_RTS.append("pa_dict_pop_last")
 # R61 T-COV B14：方法面扩批的普通 ABI 运行时入口（实参 %rdi.. 按序、返回值 %rax；gen_rt_iN 分组）。
 GENERIC_RTS += ["pa_list_sort", "pa_list_count", "pa_str_partition"]
 GENERIC_RTS += ["pa_bytes_method", "pa_bytes_hex"]
+# R74 cov：`x in range(...)`（RangeContains i2）、unknown→big（AnyToBig i1，
+# 指针返回在 %rax）——普通 ABI 直调。
+GENERIC_RTS += ["pa_range_contains", "pa_any_to_big"]
 GENERIC_RTS += ["pa_int_as_integer_ratio", "pa_int_to_bytes"]
 GENERIC_RTS += ["pa_dict_get_opt"]
 GENERIC_RTS.append("pa_gen_close")

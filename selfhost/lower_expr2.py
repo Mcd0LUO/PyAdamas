@@ -986,3 +986,154 @@ def retain_elem_kind(m: IrMod, f: IrFn, v: int, kind: int, vty: str) -> None:
         return
     if vty == "unknown" or vty == "":
         rc_inc_unknown(m, f, v)
+
+# ── R74 cov：容器元素级加宽（stage0 lower/expr_promote.cpp promote_container 的
+# list/set → big 分支 + expr.cpp bad_elem）───────────────────────────────
+def cont_kind(ty: str) -> int:
+    if ty_is_list_ty(ty) == 1:
+        return 1
+    if ty_is_tuple_ty(ty) == 1:
+        return 2
+    if ty_is_dict_ty(ty) == 1:
+        return 3
+    if ty_is_set_ty(ty) == 1:
+        return 4
+    return 0
+
+
+def elem_domain_diff(a: str, b: str) -> int:
+    # stage0 bad_elem 的 diff：float/big 的槽表示域不同就要逐元素转换。
+    if a == "" or b == "" or a == "unknown" or b == "unknown":
+        return 0
+    af: int = 0
+    if a == IR_FLOAT:
+        af = 1
+    bf: int = 0
+    if b == IR_FLOAT:
+        bf = 1
+    ab: int = 0
+    if a == "big":
+        ab = 1
+    bb: int = 0
+    if b == "big":
+        bb = 1
+    if af != bf or ab != bb:
+        return 1
+    return 0
+
+
+def bad_elem_ty(from_ty: str, to_ty: str) -> int:
+    fk: int = cont_kind(from_ty)
+    tk: int = cont_kind(to_ty)
+    if fk == 0 or fk != tk:
+        return 0
+    if fk == 2:
+        # 元组由 coerce 的重建分支逐元素转换。
+        return 0
+    if fk == 1:
+        se: str = list_inner_ty(from_ty)
+        de: str = list_inner_ty(to_ty)
+        if se == "" or de == "":
+            return 0
+        if elem_domain_diff(se, de) == 1:
+            return 1
+        sk: int = cont_kind(se)
+        if sk != 0 and sk == cont_kind(de) and (sk == 1 or sk == 2):
+            return bad_elem_ty(se, de)
+        return 0
+    if fk == 3:
+        if elem_domain_diff(dict_key_ty(from_ty), dict_key_ty(to_ty)) == 1:
+            return 1
+        return elem_domain_diff(dict_val_ty(from_ty), dict_val_ty(to_ty))
+    return elem_domain_diff(set_elem_ty(from_ty), set_elem_ty(to_ty))
+
+
+def promote_container_pa(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
+    # stage0 Lowerer::promote_container：list[int|bool|float|str] → list[big] 与
+    # set[...] → set[big] 的拷贝循环（新容器逐元素 convert_to + retain + 写入）。
+    fk: int = cont_kind(from_ty)
+    tk: int = cont_kind(to_ty)
+    if fk == 1 and tk == 1:
+        de: str = list_inner_ty(to_ty)
+        if de != "big":
+            return -1
+        se: str = list_inner_ty(from_ty)
+        if se != IR_INT and se != IR_BOOL and se != IR_FLOAT and se != IR_STR:
+            return -1
+        out: int = e_call_rt(m, f, "pa_list_new", to_ty,
+                            [e_const_int(m, f, 0), e_const_int(m, f, seq_list_kind(to_ty))])
+        rc_temp_push_borrowed(m, f, out)
+        out_slot: int = fn_slot_new(f, to_ty)
+        store_tmp_slot(m, f, out_slot, out, to_ty)
+        src_slot: int = fn_slot_new(f, from_ty)
+        store_tmp_slot(m, f, src_slot, v, from_ty)
+        n_slot: int = fn_slot_new(f, IR_INT)
+        store_tmp_slot(m, f, n_slot, e_len(m, f, e_load_slot(m, f, src_slot, from_ty)), IR_INT)
+        i_slot: int = fn_slot_new(f, IR_INT)
+        store_tmp_slot(m, f, i_slot, e_const_int(m, f, 0), IR_INT)
+        cond: int = fn_new_block(f, "promote.list.cond")
+        body: int = fn_new_block(f, "promote.list.body")
+        end: int = fn_new_block(f, "promote.list.end")
+        e_jump(m, f, cond)
+        fn_switch(f, cond)
+        cc: int = e_cmp(m, f, "lt", e_load_slot(m, f, i_slot, IR_INT),
+                       e_load_slot(m, f, n_slot, IR_INT))
+        e_branch(m, f, cc, body, end)
+        fn_switch(f, body)
+        ev: int = e_index_get(m, f, e_load_slot(m, f, src_slot, from_ty),
+                             e_load_slot(m, f, i_slot, IR_INT), se)
+        ce: int = coerce(m, f, ev, se, de)
+        rc_inc(m, f, ce)
+        e_call_rt_void(m, f, "pa_list_append",
+                       [e_load_slot(m, f, out_slot, to_ty), ce, e_const_int(m, f, own_kind_of(de))])
+        inc: int = e_bin_ty(m, f, "add", IR_INT, e_load_slot(m, f, i_slot, IR_INT),
+                           e_const_int(m, f, 1))
+        e_store_slot(m, f, i_slot, inc)
+        e_jump(m, f, cond)
+        fn_switch(f, end)
+        return e_load_slot(m, f, out_slot, to_ty)
+    if fk == 4 and tk == 4:
+        de2: str = set_elem_ty(to_ty)
+        if de2 != "big":
+            return -1
+        se2: str = set_elem_ty(from_ty)
+        if se2 != IR_INT and se2 != IR_BOOL and se2 != IR_FLOAT and se2 != IR_STR:
+            return -1
+        out2: int = e_call_rt(m, f, "pa_dict_new", to_ty, set_ctor_args(m, f, de2))
+        rc_temp_push_borrowed(m, f, out2)
+        out_slot2: int = fn_slot_new(f, to_ty)
+        store_tmp_slot(m, f, out_slot2, out2, to_ty)
+        src_slot2: int = fn_slot_new(f, from_ty)
+        store_tmp_slot(m, f, src_slot2, v, from_ty)
+        keys_ty: str = "list[" + se2 + "]"
+        keys: int = e_call_rt(m, f, "pa_dict_keys", keys_ty,
+                              [e_load_slot(m, f, src_slot2, from_ty)])
+        rc_temp_push_borrowed(m, f, keys)
+        keys_slot: int = fn_slot_new(f, keys_ty)
+        store_tmp_slot(m, f, keys_slot, keys, keys_ty)
+        n_slot2: int = fn_slot_new(f, IR_INT)
+        store_tmp_slot(m, f, n_slot2, e_len(m, f, e_load_slot(m, f, keys_slot, keys_ty)), IR_INT)
+        i_slot2: int = fn_slot_new(f, IR_INT)
+        store_tmp_slot(m, f, i_slot2, e_const_int(m, f, 0), IR_INT)
+        cond2: int = fn_new_block(f, "promote.set.cond")
+        body2: int = fn_new_block(f, "promote.set.body")
+        end2: int = fn_new_block(f, "promote.set.end")
+        e_jump(m, f, cond2)
+        fn_switch(f, cond2)
+        cc2: int = e_cmp(m, f, "lt", e_load_slot(m, f, i_slot2, IR_INT),
+                        e_load_slot(m, f, n_slot2, IR_INT))
+        e_branch(m, f, cc2, body2, end2)
+        fn_switch(f, body2)
+        kv: int = e_index_get(m, f, e_load_slot(m, f, keys_slot, keys_ty),
+                             e_load_slot(m, f, i_slot2, IR_INT), se2)
+        nk: int = coerce(m, f, kv, se2, de2)
+        rc_inc(m, f, nk)
+        e_call_rt_void(m, f, "pa_dict_set",
+                       [e_load_slot(m, f, out_slot2, to_ty), nk, e_const_int(m, f, 0)])
+        inc2: int = e_bin_ty(m, f, "add", IR_INT, e_load_slot(m, f, i_slot2, IR_INT),
+                            e_const_int(m, f, 1))
+        e_store_slot(m, f, i_slot2, inc2)
+        e_jump(m, f, cond2)
+        fn_switch(f, end2)
+        return e_load_slot(m, f, out_slot2, to_ty)
+    return -1

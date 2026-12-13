@@ -162,6 +162,66 @@ def gen_file_close(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) -
     return e_const_none(m, f)
 
 
+def gen_file_misc(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) -> int:
+    # R74 cov：file 方法余项（stage0 method_misc.cpp::lower_method_file）：
+    # tell/fileno/seek/truncate/isatty/readable/writable/seekable/writelines。
+    args: list[Node] = maybe_grp(n, "args:")
+    recv: int = gen_expr(m, f, env, fn0.kids[0])
+    if attr == "tell" or attr == "fileno":
+        if len(args) != 0:
+            unsup("file." + attr + " argument count")
+        rtn: str = "pa_file_tell"
+        if attr == "fileno":
+            rtn = "pa_file_fileno"
+        return e_call_rt(m, f, rtn, IR_INT, [recv])
+    if attr == "seek":
+        if len(args) < 1 or len(args) > 2:
+            unsup("file.seek argument count")
+        ot: str = expr_type(m, env, args[0])
+        ov: int = gen_expr(m, f, env, args[0])
+        ov = coerce(m, f, ov, ot, IR_INT)
+        wv: int = 0
+        if len(args) > 1:
+            wt: str = expr_type(m, env, args[1])
+            wv = gen_expr(m, f, env, args[1])
+            wv = coerce(m, f, wv, wt, IR_INT)
+        else:
+            wv = e_const_int(m, f, 0)
+        return e_call_rt(m, f, "pa_file_seek", IR_INT, [recv, ov, wv])
+    if attr == "truncate":
+        if len(args) > 1:
+            unsup("file.truncate argument count")
+        sv: int = e_const_int(m, f, -1)
+        if len(args) == 1:
+            st: str = expr_type(m, env, args[0])
+            sv = gen_expr(m, f, env, args[0])
+            sv = coerce(m, f, sv, st, IR_INT)
+        return e_call_rt(m, f, "pa_file_truncate", IR_INT, [recv, sv])
+    if (attr == "isatty" or attr == "readable" or attr == "writable" or
+            attr == "seekable"):
+        if len(args) != 0:
+            unsup("file." + attr + " argument count")
+        rfn: str = "pa_file_isatty"
+        if attr == "readable":
+            rfn = "pa_file_readable"
+        elif attr == "writable":
+            rfn = "pa_file_writable"
+        elif attr == "seekable":
+            rfn = "pa_file_seekable"
+        return e_call_rt(m, f, rfn, IR_BOOL, [recv])
+    if attr == "writelines":
+        if len(args) != 1:
+            unsup("file.writelines argument count")
+        lt: str = expr_type(m, env, args[0])
+        if ty_is_list_ty(lt) == 0 and ty_is_tuple_ty(lt) == 0:
+            unsup("file.writelines(" + lt + ")")
+        lv: int = gen_expr(m, f, env, args[0])
+        e_call_rt_void(m, f, "pa_file_writelines", [recv, lv])
+        return e_const_none(m, f)
+    unsup("file method ." + attr)
+    return e_const_int(m, f, 0)
+
+
 OPEN_PARAMS: list[str] = ["file", "mode", "buffering", "encoding", "errors",
                           "newline", "closefd", "opener"]
 
@@ -417,7 +477,7 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 return gen_file_read(m, f, env, n, fn0, attr)
             if attr == "close" or attr == "flush":
                 return gen_file_close(m, f, env, n, fn0, attr)
-            unsup("file method ." + attr)
+            return gen_file_misc(m, f, env, n, fn0, attr)
         if bty4 == "bytes" and attr == "decode":
             # stage0：recv 先求值，encoding/errors 实参照常求值后丢弃，
             # pa_bytes_decode 只吃接收者。
@@ -1121,55 +1181,3 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                     hask8 = 1
                     ig8 += 1
                     continue
-                if gl != "keyword reverse:":
-                    unsup("sorted keyword")
-                kv: list[Node] = n.groups[ig8].kids
-                if len(kv) != 1:
-                    unsup("sorted keyword reverse shape")
-                ktxt: str = kv[0].head
-                if ktxt == "Constant(True)":
-                    rev8 = 1
-                elif ktxt == "Constant(False)":
-                    rev8 = 0
-                else:
-                    unsup("sorted reverse value")
-            ig8 += 1
-        sv8: int = sorted_src_value(m, f, env, args8[0], st8)
-        if hask8 == 1:
-            # R62 T-COV B17：sorted(key=) —— 先按 key 建键表，再 pa_list_sorted_by。
-            et8: str = sk_seq_elem_ty(st8n)
-            if et8 == "":
-                unsup("sorted on " + st8)
-            out8: str = st8n
-            if ty_is_list_ty(st8n) == 0:
-                out8 = "list[" + et8 + "]"
-            kinfo8: list[str] = ["unknown", "unknown", "-1", "0"]
-            sk_key_info(m, env, keyn8, et8, kinfo8)
-            sop8: int = -1
-            if kinfo8[2] != "-1":
-                sop8 = int(kinfo8[2])
-            keys8: int = sk_build_keys(m, f, env, sv8, et8, keyn8, kinfo8[0],
-                                       kinfo8[1], sop8, int(kinfo8[3]))
-            # stage0 builtin_seq.cpp：key= 路径的 reverse 用 ~kind 编码（负数 =
-            # 按键降序，相等键仍按原下标升序），不再排完再 pa_list_reverse。
-            kav8: int = seq_sort_kind(kinfo8[0])
-            if rev8 == 1:
-                kav8 = -kav8 - 1
-            kdv8: int = e_const_int(m, f, kav8)
-            dcs8: int = e_const_str(m, f, intern_str(m, seq_sort_desc(kinfo8[0])))
-            r8k: int = e_call_rt(m, f, "pa_list_sorted_by", out8,
-                                 [sv8, keys8, kdv8, dcs8])
-            rc_temp_push_borrowed(m, f, r8k)
-            return r8k
-        kind8: int = 0
-        keytxt8: str = ""
-        out8b: str = st8n
-        if ty_is_list_ty(st8n) == 1:
-            kind8 = sorted_kind_ty(st8n)
-            keytxt8 = sorted_key_text(st8n)
-        elif ty_is_tuple_ty(st8) == 1:
-            # R62 T-COV B17：sorted(tuple) —— stage0 seq_as_list 直接把 tuple
-            # 交给 pa_sorted_list（运行期 tuple/list 同表示），结果 list[元素]。
-            et8t: str = sk_seq_elem_ty(st8)
-            if et8t == "":
-                unsup("sorted on " + st8)
