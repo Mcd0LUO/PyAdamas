@@ -25,6 +25,8 @@ RA_CALLER_ENV_READ: list[int] = [0]
 
 def ra_caller_on() -> int:
     # 懒读环境变量一次：只有 -O2 分析期才会调到，-O0 路径零成本（不触发 getenv）。
+    # R74 实测核对：stage0 regalloc_temp.cpp 的 ra_caller_on 只认 PYADAMAS_RA_CALLER=1，
+    # **默认关**（R64 后的实际代码，R40/140 号文档「默认开」已过时）；pa 保持同口径。
     if RA_CALLER_ENV_READ[0] == 1:
         return RA_CALLER_ON[0]
     RA_CALLER_ENV_READ[0] = 1

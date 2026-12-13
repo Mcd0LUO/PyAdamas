@@ -47,7 +47,8 @@ GROUPS = [
     ("asm", "72e5bb81", "asm.py",
      ["asm_parse.py", "asm_analysis.py", "asm_emit.py", "asm.py"],
      ["asm_parse_meta.py", "asm_parse.py", "asm_sort.py", "asm_analysis.py",
-      "asm_o2a.py", "asm_o2.py", "asm_nn.py", "asm_o2_ra.py", "asm_o2_devirt.py", "asm_o2_layout.py",
+      "asm_o2a.py", "asm_o2.py", "asm_nn.py", "asm_o2_ra.py", "asm_o2_ra2.py",
+      "asm_o2_devirt.py", "asm_o2_layout.py",
       "asm_o2_pin.py", "asm_o2_fpslot.py", "asm_o2_idx.py", "asm_o2_append.py",
       "asm_o2_vec.py",
       "asm_emit_alu.py", "asm_emit.py", "asm_func.py", "asm.py",
@@ -669,7 +670,13 @@ POST_SPLIT_EDITS = {
                "pa_gen_throw 注册 + 生成器终结指令（gen.yield/await/rethrow/done）CFG 后继"
                "口径修正（与 stage0 regalloc.cpp succ 同口径）",
                "R73 cov-m1: asm_main.py 入口 main 尾段切出；cov-m1 的打印/内建 asm 注册",
-               "6adeb1a26fe909e4"),
+               "R74 M4 RA: 新增 asm_o2_ra2.py 段（stage0 backend/regalloc_scan.cpp "
+               "assign_slot_regs_linear + regalloc.cpp build_slot_liveness + "
+               "regalloc_report.cpp linear_scan_pool 整型池/浮点池线性扫描；"
+               "PYADAMAS_NO_RA 门控：未设置=生产默认档、=1=旧频次路径/契约 env）+ "
+               "asm_analysis 槽提升分支/as​m_o2_fpslot 候选选择分支接线 + "
+               "asm_o2_ra.py caller 池生产档默认开",
+               "969021e0e368384c"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环

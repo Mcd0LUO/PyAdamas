@@ -565,8 +565,16 @@ def m4_temp_reg_op_ok(f: Func, ins: Inst) -> int:
 
 
 def m4_is_float_or_unk(f: Func, v: int) -> int:
+    # stage0 regalloc_temp.cpp 跨块 vreg 提升/块内临时寄存器候选排除
+    # kind = Float / Unknown / Optional。R74：自举 IR 文本里显式联合/可选类型写成
+    # "A | B" / "T | None"（不是 "optional[...]"），必须按同一 TyKind 口径排除，
+    # 否则这些 vreg 会抢走寄存器（r60_it_zip_longest 的 %96/%189 = "int | None"）。
     t: str = m4_ty_of(f, v)
     if t == "float" or t == "unknown":
+        return 1
+    if m4_is_optional_ty(t) == 1:
+        return 1
+    if ty_union_domain(t) == 1:
         return 1
     if len(t) >= 8 and t[0:8] == "optional":
         return 1
@@ -612,11 +620,15 @@ def o2_assign_global_vregs(m: Module, f: Func) -> None:
                 if r >= 0 and r < nv:
                     weight[r] += w
         b += 1
+    # R74 M4：生产档 RA_SLOTALIAS（只读槽 load 别名，stage0 默认开）。
+    aliased: list[int] = ra2_slot_alias(f)
     cand_v: list[int] = []
     cand_w: list[int] = []
     v = 0
     while v < nv:
         skip: int = 0
+        if aliased[v] == 1:
+            skip = 1
         if f.cross_block[v] == 0:
             skip = 1
         if f.gimm_val[v] != BIG:
@@ -737,10 +749,7 @@ def o2_assign_global_vregs(m: Module, f: Func) -> None:
                 f.o2_vreg_reg[fc_v[k9]] = FP_SLOT_REGS[fp_base + used_fp]
                 used_fp += 1
                 k9 += 1
-    # ── caller-saved 变量池（stage0 PYADAMAS_RA_CALLER；默认关，见 asm_o2_ra.py）──
-    # callee-saved 池排满后，单定义 int/bool 跨块 vreg 若整条活跃区段的每条路径
-    # 都没有写 %r11 的指令，就放 %r11（caller-saved 变量池）而不落栈。
-    # 门控在 ra_caller_assign 内部（ra_caller_on 懒读 PYADAMAS_RA_CALLER；默认关）。
+    # caller-saved 变量池（stage0 PYADAMAS_RA_CALLER，默认关；门控在 ra_caller_assign 内）。
     ra_caller_assign(f, cand_v, ci)
     f.o2_block_pool = pool
     if nxt != f.n_saved:

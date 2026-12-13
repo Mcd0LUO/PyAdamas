@@ -88,39 +88,49 @@ def o2_fpslot_analyze(m: Module, f: Func) -> None:
             if wrote == 1 and readv == 1:
                 hz[s0] = 1
             s0 += 1
-    # ── 3. 热浮点槽排序（score 降序、槽号升序；stage0 hotter 同口径）──
+    # ── 3. 候选选择：生产档（PYADAMAS_NO_RA 未设置）走线性扫描（stage0
+    # assign_slot_regs 的浮点池 linear_scan_pool；两套池独立扫描），否则保留
+    # hot_fp 频次路径（PYADAMAS_NO_RA=1 契约 env 口径，逐字节不变）。──
     hot_s: list[int] = []
-    hot_n: list[int] = []
-    s: int = 0
-    while s < ns:
-        if score[s] > 0 and hz[s] == 0 and addr_taken[s] == 0:
-            # R36/R62：形参入口寄存器直通的槽不参与提升（同整型路径）。
-            if f.pin_entry[s] == "":
-                if is_fp_ty(f.slot_ty[s]) == 1:
-                    hot_s.append(s)
-                    hot_n.append(score[s])
-        s += 1
-    i: int = 1
-    while i < len(hot_s):
-        j: int = i
-        while j > 0:
-            a3: int = j - 1
-            swap2: int = 0
-            if hot_n[j] > hot_n[a3]:
-                swap2 = 1
-            elif hot_n[j] == hot_n[a3] and hot_s[j] < hot_s[a3]:
-                swap2 = 1
-            if swap2 == 1:
-                tn: int = hot_n[j]
-                hot_n[j] = hot_n[a3]
-                hot_n[a3] = tn
-                tv: int = hot_s[j]
-                hot_s[j] = hot_s[a3]
-                hot_s[a3] = tv
-                j -= 1
-            else:
-                j = 0
-        i += 1
+    hot_r: list[int] = []
+    lin: int = 0
+    if f.is_gen == 0 and ra2_linear_on() == 1:
+        lin = 1
+    if lin == 1:
+        hot_s = ra2_fp_slots(m, f, addr_taken, hz)
+        hot_r = ra2_fp_regidx(f, hot_s)
+    else:
+        hot_n: list[int] = []
+        s: int = 0
+        while s < ns:
+            if score[s] > 0 and hz[s] == 0 and addr_taken[s] == 0:
+                # R36/R62：形参入口寄存器直通的槽不参与提升（同整型路径）。
+                if f.pin_entry[s] == "":
+                    if is_fp_ty(f.slot_ty[s]) == 1:
+                        hot_s.append(s)
+                        hot_n.append(score[s])
+            s += 1
+        i: int = 1
+        while i < len(hot_s):
+            j: int = i
+            while j > 0:
+                a3: int = j - 1
+                swap2: int = 0
+                if hot_n[j] > hot_n[a3]:
+                    swap2 = 1
+                elif hot_n[j] == hot_n[a3] and hot_s[j] < hot_s[a3]:
+                    swap2 = 1
+                if swap2 == 1:
+                    tn: int = hot_n[j]
+                    hot_n[j] = hot_n[a3]
+                    hot_n[a3] = tn
+                    tv: int = hot_s[j]
+                    hot_s[j] = hot_s[a3]
+                    hot_s[a3] = tv
+                    j -= 1
+                else:
+                    j = 0
+            i += 1
     kf: int = len(hot_s)
     if kf > len(FP_SLOT_REGS):
         kf = len(FP_SLOT_REGS)
@@ -130,7 +140,10 @@ def o2_fpslot_analyze(m: Module, f: Func) -> None:
     j = 0
     while j < kf:
         f.fp_slots.append(hot_s[j])
-        f.slot_reg[hot_s[j]] = FP_SLOT_REGS[j]
+        regi: int = j
+        if lin == 1:
+            regi = hot_r[j]
+        f.slot_reg[hot_s[j]] = FP_SLOT_REGS[regi]
         fpidx[hot_s[j]] = j
         j += 1
     # ── 4. 块级活跃性（stage0 build_fp_liveness；只在提升槽上算位）──
