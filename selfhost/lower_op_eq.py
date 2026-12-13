@@ -5,6 +5,38 @@
 # 顺序契约：lower_expr.py → lower_op.py → lower_op_eq.py → lower_print.py → lower_op_method.py → lower_call.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+    # stage0 lower/expr_container.cpp lower_ifexp：先分配借槽（new_borrow_slot），
+    # 再求 test、发 branch；两分支 coerce 到 join 类型后 store.slot，end 块
+    # load.slot。块名与 stage0 完全一致（IR 逐字节契约的一部分）。
+    test: Node = grp(n, "test:")[0]
+    body: Node = grp(n, "body:")[0]
+    orelse: Node = grp(n, "orelse:")[0]
+    ty: str = ifexp_join(expr_type(m, env, body), expr_type(m, env, orelse))
+    tmp: int = fn_slot_new(f, ty)
+    # R42：ifexp 的 join 槽是 new_borrow_slot（借用槽），不是 owned 局部槽。
+    # 必须登记到 f.borrow_slots，否则 release_heap_slots 会在函数出口对**借用值**
+    # 再发一次 load/dec -> 双重释放（stage2 自举时 SIGSEGV/refcount panic：
+    # 源码里 `x if cond else y` 的堆结果就是这个形态）。stage0 出口对借用槽
+    # 一条指令都不发（连 load/dec/清零都没有），这里与 stage0 对齐。
+    f.borrow_slots.append(tmp)
+    c: int = gen_expr(m, f, env, test)
+    c = truth_val(m, f, env, c, expr_type(m, env, test))
+    then_b: int = fn_new_block(f, "ifexp.then")
+    else_b: int = fn_new_block(f, "ifexp.else")
+    end_b: int = fn_new_block(f, "ifexp.end")
+    e_branch(m, f, c, then_b, else_b)
+    fn_switch(f, then_b)
+    bv: int = gen_expr(m, f, env, body)
+    bv = ifexp_coerce(m, f, env, body, bv, ty)
+    e_store_slot(m, f, tmp, bv)
+    e_jump(m, f, end_b)
+    fn_switch(f, else_b)
+    ov: int = gen_expr(m, f, env, orelse)
+    ov = ifexp_coerce(m, f, env, orelse, ov, ty)
+    e_store_slot(m, f, tmp, ov)
+    e_jump(m, f, end_b)
+    fn_switch(f, end_b)
+    return e_load_slot(m, f, tmp, ty)
 def fmt_fn_for(ty: str) -> str:
     if ty == IR_INT:
         return "pa_fmt_i64"

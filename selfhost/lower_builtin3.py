@@ -161,23 +161,27 @@ def gen_sum_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     # 通用标量回路（stage0：临时槽 seq/n/idx/acc + sum.cond/body/incr/end 四块）。
     seqv2: int = gen_expr(m, f, env, args[0])
     seq_slot: int = fn_slot_new(f, seq_ty)
-    e_store_slot(m, f, seq_slot, seqv2)
+    # R74 cov：临时槽按 stage0 new_temp_slot + store_slot 的所有权口径（fresh
+    # take / 非 fresh retain + 旧值释放）——裸 store 会与临时栈水位双释放。
+    store_tmp_slot(m, f, seq_slot, seqv2, seq_ty)
     nv: int = e_len(m, f, seqv2)
     n_slot: int = fn_slot_new(f, IR_INT)
     e_store_slot(m, f, n_slot, nv)
     idx_slot: int = fn_slot_new(f, IR_INT)
     e_store_slot(m, f, idx_slot, e_const_int(m, f, 0))
     acc_slot: int = fn_slot_new(f, acc_ty)
-    startv2: int = e_const_int(m, f, 0)
+    startv2: int = 0
     if acc_ty == IR_FLOAT:
         startv2 = e_const_float(m, f, 0.0)
     elif acc_ty == "big":
         startv2 = e_const_big(m, f, "0")
+    else:
+        startv2 = e_const_int(m, f, 0)
     if len(args) == 2:
         st2b: str = expr_type(m, env, args[1])
         sv2b: int = gen_expr(m, f, env, args[1])
         startv2 = coerce(m, f, sv2b, st2b, acc_ty)
-    e_store_slot(m, f, acc_slot, startv2)
+    store_tmp_slot(m, f, acc_slot, startv2, acc_ty)
     cond: int = fn_new_block(f, "sum.cond")
     body: int = fn_new_block(f, "sum.body")
     incr: int = fn_new_block(f, "sum.incr")
@@ -196,7 +200,7 @@ def gen_sum_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     if acc_ty == "big":
         bcur: int = e_load_slot(m, f, acc_slot, acc_ty)
         badd: int = e_call_rt(m, f, "pa_big_add", "big", [bcur, evc])
-        e_store_slot(m, f, acc_slot, badd)
+        store_tmp_slot(m, f, acc_slot, badd, acc_ty)
     else:
         cur: int = e_load_slot(m, f, acc_slot, acc_ty)
         addv: int = e_bin_ty(m, f, "add", acc_ty, cur, evc)

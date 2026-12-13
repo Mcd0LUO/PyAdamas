@@ -440,7 +440,12 @@ POST_SPLIT_EDITS = {
                "+ sig_heap_ok 签名面 + 模块异常别名 except；153_traceback/"
                "fd_wait_invalid_range/568_asyncio_timeout_error IR+asm 逐字节",
                "R73 cov-m1: lower_decl_a.py（类属性读/存降级尾段）与 lower_call_b.py（repr/str(tuple) 助手 + 构造降级头段）切出；B17/B13/B12 扩展",
-               "c2c80446fa96f042"),
+               "R74 T-COV: list[big]/range/bytes contains + file 方法余项 + list[unknown].insert\n"
+               "+ unknown->big/big->定宽 + u64 混合比较 + big set 字面量 + ifexp unknown join\n"
+               "+ 容器元素级加宽 promote_container（list/set→big）+ sum big/定宽槽所有权修复；\n"
+               "accepted 458->466、IR 逐字节 372->374、asm 360->363（全量零回退）；\n"
+               "线限再切：lower_base/lower_op/lower_op_method/lower_call 尾段挪入后继段",
+               "766b235d9911a08a"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -669,7 +674,9 @@ POST_SPLIT_EDITS = {
                "pa_gen_throw 注册 + 生成器终结指令（gen.yield/await/rethrow/done）CFG 后继"
                "口径修正（与 stage0 regalloc.cpp succ 同口径）",
                "R73 cov-m1: asm_main.py 入口 main 尾段切出；cov-m1 的打印/内建 asm 注册",
-               "6adeb1a26fe909e4"),
+               "R74 T-COV: GENERIC_RTS 注册 file 方法余项/pa_range_contains/pa_any_to_big\n"
+               "（普通 ABI 直调；canonical 契约档产物逐字节不变）",
+               "791eccdd65b5b2c7"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环
