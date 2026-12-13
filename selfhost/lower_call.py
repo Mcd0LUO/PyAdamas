@@ -102,7 +102,6 @@ def gen_cls_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
     if is_heap(rty):
         rc_temp_push(m, f, res)
     return res
-
 def gen_sys_exit(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     # stage0 import_native.cpp：sys.exit(int|str|None|无参) → pa_sys_exit[_str]。
     ig: int = 0
@@ -148,7 +147,6 @@ def gen_time_perf_counter(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     if len(args) > 0:
         unsup("time.perf_counter argument count")
     return e_call_rt(m, f, "pa_time_perf_counter", IR_FLOAT, [])
-
 def gen_file_write(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
     # stage0 method_misc.cpp：file.write(str|unknown) → recv → 实参 → pa_file_write。
     ig: int = 0
@@ -613,19 +611,22 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     if cnm == "range":
         return gen_range_call(m, f, env, n)
     if cnm == "type":
-        # R57 R-COV：type(e)（stage0 builtin_reflect.cpp 的异常分支）：
-        # ev = expr(e); s = call.rt pa_exc_value_type_name(ev); rc_temp(s);
-        # 返回 mov s → "type"（retype 到 TypeObj）。
+        # R57 R-COV：type(e)（stage0 builtin_reflect.cpp 异常分支）：pa_exc_value_type_name + mov。
         argst: list[Node] = maybe_grp(n, "args:")
         if len(argst) != 1:
             unsup("type argument count")
         tty: str = expr_type(m, env, argst[0])
-        if is_exc_value_ty(tty) != 1:
+        if is_exc_value_ty(tty) == 1:
+            evt: int = gen_expr(m, f, env, argst[0])
+            stv: int = e_call_rt(m, f, "pa_exc_value_type_name", IR_STR, [evt])
+            rc_temp_push(m, f, stv)
+            return e_mov(m, f, stv, "type")
+        # R73 B13：非异常值 → const.str(类型名) + mov（类/未建模域 fail-closed）。
+        tnv: str = ty_tag_name(tty)
+        if tnv == "":
             unsup("type() on " + tty)
-        evt: int = gen_expr(m, f, env, argst[0])
-        stv: int = e_call_rt(m, f, "pa_exc_value_type_name", IR_STR, [evt])
-        rc_temp_push(m, f, stv)
-        return e_mov(m, f, stv, "type")
+        gen_expr(m, f, env, argst[0])
+        return gen_type_value(m, f, tnv)
     if cnm == "len_bytes":
         # R39：len_bytes(str/bytes) → pa_len_bytes（UTF-8 字节数，O(1)）。
         args4b: list[Node] = maybe_grp(n, "args:")
@@ -706,6 +707,17 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         unsup("next() on " + gtn)
     if cnm == "int":
         args9: list[Node] = maybe_grp(n, "args:")
+        if len(args9) == 2:
+            # stage0 builtin_text.cpp：int(str, base) → pa_str_to_i64(s, base)；
+            # 首参非 str 由 typecheck 报错，这里 fail-closed（先求值 s 再 base）。
+            at9b: str = expr_type(m, env, args9[0])
+            if at9b != IR_STR:
+                unsup("int(x, base) requires a string first argument")
+            av9b: int = gen_expr(m, f, env, args9[0])
+            bt9: str = expr_type(m, env, args9[1])
+            bv9: int = gen_expr(m, f, env, args9[1])
+            bv9 = coerce(m, f, bv9, bt9, IR_INT)
+            return e_call_rt(m, f, "pa_str_to_i64", IR_INT, [av9b, bv9])
         if len(args9) != 1:
             unsup("int argument count")
         at9: str = expr_type(m, env, args9[0])
@@ -874,6 +886,9 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             rvu: int = e_call_rt(m, f, "pa_str_any", IR_STR, [avu])
             rc_temp_push_borrowed(m, f, rvu)
             return rvu
+        if ty_is_tuple_ty(at11) == 1:
+            # stage0 builtin_text.cpp：str(tuple) 与 repr(tuple) 同形 → tuple_text。
+            return gen_tuple_text(m, f, env, args11[0], at11)
         # R62 T-COV B18：定宽 u64 的 str()（stage0 convert_to U64→Str：IR 是
         # convert 到 str，asm 侧 gen_convert 走 pa_str_from_u64）。
         if (at11 != IR_STR and at11 != IR_FLOAT and at11 != IR_INT and
@@ -953,6 +968,8 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         av5: int = gen_expr(m, f, env, args5[0])
         if at5 == IR_FLOAT:
             return e_call_rt(m, f, "pa_math_fabs", IR_FLOAT, [av5])
+        if at5 == "big":
+            return big_abs_call(m, f, av5)
         if at5 != IR_INT and at5 != IR_BOOL:
             unsup("abs on " + at5)
         return e_call_rt(m, f, "pa_abs_i64", IR_INT, [av5])
@@ -1001,20 +1018,8 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             return explicit_convert(m, f, rvr, IR_FLOAT, IR_INT)
         return rvr
     if cnm == "sum":
-        args6: list[Node] = maybe_grp(n, "args:")
-        if len(args6) != 1:
-            unsup("sum argument count")
-        st6: str = expr_type(m, env, args6[0])
-        if st6 == "list[int]":
-            sv6: int = gen_expr(m, f, env, args6[0])
-            zero6: int = e_const_int(m, f, 0)
-            return e_call_rt(m, f, "pa_list_sum_i64", IR_INT, [sv6, zero6])
-        if st6 == "list[float]":
-            # R56 covunk：stage0 sum(list[float]) → pa_list_sum_f64(list, 0.0)。
-            sv6f: int = gen_expr(m, f, env, args6[0])
-            zero6f: int = e_const_float(m, f, 0.0)
-            return e_call_rt(m, f, "pa_list_sum_f64", IR_FLOAT, [sv6f, zero6f])
-        unsup("sum on " + st6)
+        # R73 B13：sum(iterable[, start])（实现见 lower_builtin3.gen_sum_call）。
+        return gen_sum_call(m, f, env, n)
     if cnm == "repr":
         args7: list[Node] = maybe_grp(n, "args:")
         if len(args7) != 1:
@@ -1070,6 +1075,9 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             r7r: int = e_vcall(m, f, CLASSES[lci7].method_slots[mi7], IR_STR, [rv7r])
             rc_temp_push(m, f, r7r)
             return r7r
+        if ty_is_tuple_ty(rt7) == 1:
+            # stage0 builtin_text.cpp：repr(tuple) → tuple_text。
+            return gen_tuple_text(m, f, env, args7[0], rt7)
         if rt7 != IR_STR:
             unsup("repr on " + rt7)
         rv7: int = gen_expr(m, f, env, args7[0])
@@ -1077,8 +1085,10 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         rc_temp_push_borrowed(m, f, r7)
         return r7
     if cnm == "format":
-        # R37 G13：format(v, spec) → pa_fmt_*(v, spec)（def_heap：写槽 take）。
+        # R37 G13：format(v[, spec]) → pa_fmt_*(v, spec)（def_heap：写槽 take）。
         argsf: list[Node] = maybe_grp(n, "args:")
+        if len(argsf) == 1:
+            return format_one_arg(m, f, env, argsf[0])
         if len(argsf) != 2:
             unsup("format argument count")
         atf: str = expr_type(m, env, argsf[0])
@@ -1119,6 +1129,8 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if len(args8) != 1:
             unsup("sorted argument count")
         st8: str = sorted_input_ty(m, env, args8[0])
+        # R73 B13：sorted(str)/sorted(unknown) 按 seq_as_list 物化后的类型排序。
+        st8n: str = sorted_norm_ty(st8)
         rev8: int = 0
         keyn8: Node = Node()
         hask8: int = 0
@@ -1147,14 +1159,14 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 else:
                     unsup("sorted reverse value")
             ig8 += 1
-        sv8: int = sorted_input_val(m, f, env, args8[0])
+        sv8: int = sorted_src_value(m, f, env, args8[0], st8)
         if hask8 == 1:
             # R62 T-COV B17：sorted(key=) —— 先按 key 建键表，再 pa_list_sorted_by。
-            et8: str = sk_seq_elem_ty(st8)
+            et8: str = sk_seq_elem_ty(st8n)
             if et8 == "":
                 unsup("sorted on " + st8)
-            out8: str = st8
-            if ty_is_list_ty(st8) == 0:
+            out8: str = st8n
+            if ty_is_list_ty(st8n) == 0:
                 out8 = "list[" + et8 + "]"
             kinfo8: list[str] = ["unknown", "unknown", "-1", "0"]
             sk_key_info(m, env, keyn8, et8, kinfo8)
@@ -1176,10 +1188,10 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             return r8k
         kind8: int = 0
         keytxt8: str = ""
-        out8b: str = st8
-        if ty_is_list_ty(st8) == 1:
-            kind8 = sorted_kind_ty(st8)
-            keytxt8 = sorted_key_text(st8)
+        out8b: str = st8n
+        if ty_is_list_ty(st8n) == 1:
+            kind8 = sorted_kind_ty(st8n)
+            keytxt8 = sorted_key_text(st8n)
         elif ty_is_tuple_ty(st8) == 1:
             # R62 T-COV B17：sorted(tuple) —— stage0 seq_as_list 直接把 tuple
             # 交给 pa_sorted_list（运行期 tuple/list 同表示），结果 list[元素]。

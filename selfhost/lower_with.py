@@ -344,3 +344,74 @@ def gen_with_item(m: IrMod, f: IrFn, env: Env, n: Node, idx: int,
         e_call_rt_void(m, f, "pa_reraise", [])
         end_unreachable(f)
     fn_switch(f, endb)
+
+def ty_sort_desc_d(t: str, depth: int) -> str:
+    if depth > 12:
+        return ""
+    if t == IR_INT or t == IR_BOOL or t == IR_NONE:
+        return "i"
+    if t == "u64":
+        return "u"
+    if t == IR_FLOAT:
+        return "f"
+    if t == IR_STR:
+        return "s"
+    if t == "big":
+        return "b"
+    if ty_is_list_ty(t) == 1:
+        inner: str = list_inner_ty(t)
+        if inner == "":
+            inner = "unknown"
+        sub: str = ty_sort_desc_d(inner, depth + 1)
+        if sub == "":
+            return ""
+        return "l" + sub
+    if ty_is_tuple_ty(t) == 1:
+        ets: list[str] = tuple_elem_tys(t)
+        if len(ets) == 2 and ets[1] == "...":
+            # 变长 tuple：stage0 按 list 形态编码（'l' + 元素描述）。
+            sub2: str = ty_sort_desc_d(ets[0], depth + 1)
+            if sub2 == "":
+                return ""
+            return "l" + sub2
+        if len(ets) == 0:
+            # 裸/空 tuple：stage0 按变长形态（'l' + unknown 的 'x'）。
+            return "lx"
+        # stage0 backend：tuple 描述串 = "t" + 元素个数（1 字节原始值）+ 各元素描述。
+        s: str = "t" + chr(len(ets))
+        i: int = 0
+        while i < len(ets):
+            d: str = ty_sort_desc_d(ets[i], depth + 1)
+            if d == "":
+                return ""
+            s += d
+            i += 1
+        return s
+    # 定宽整数/类/bytes/unknown 等：stage0 default 编码 x（机器字比较）。
+    return "x"
+
+
+def sorted_norm_ty(st: str) -> str:
+    # R73 B13：sorted(str)/sorted(unknown) 的排序输入类型 = stage0 seq_as_list
+    # 物化后的 list[str]/list[unknown]（其余类型原样）。
+    if st == IR_STR:
+        return "list[str]"
+    if st == "unknown":
+        return "list[unknown]"
+    return st
+
+
+def sorted_src_value(m: IrMod, f: IrFn, env: Env, arg: Node, st: str) -> int:
+    # sorted 输入求值：str/unknown 先物化成 list（新堆 list 进临时栈）；其余沿用
+    # lower_set.sorted_input_val（set → keys 列表）。
+    if st == IR_STR:
+        v: int = gen_expr(m, f, env, arg)
+        r: int = e_call_rt(m, f, "pa_str_to_list", "list[str]", [v])
+        rc_temp_push_borrowed(m, f, r)
+        return r
+    if st == "unknown":
+        v2: int = gen_expr(m, f, env, arg)
+        r2: int = e_call_rt(m, f, "pa_any_iter_list", "list[unknown]", [v2])
+        rc_temp_push_borrowed(m, f, r2)
+        return r2
+    return sorted_input_val(m, f, env, arg)

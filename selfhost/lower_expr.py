@@ -832,14 +832,12 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             if cnm == "range":
                 return range_call_ty(m, env, n)
             if cnm == "type":
-                # R57 R-COV：type(e) → type（TyKind::TypeObj；当前只建模异常值）。
+                # R57 R-COV / R73 B13：type(x) → type（TyKind::TypeObj，IR 文本 "type"）。
+                # 值面（异常值运行期类名 / 非异常值 const 类型名）由 lower_call 分派。
                 tb0: list[Node] = maybe_grp(n, "args:")
                 if len(tb0) != 1:
                     unsup("type argument count")
-                tt0: str = expr_type(m, env, tb0[0])
-                if is_exc_value_ty(tt0) == 1:
-                    return "type"
-                unsup("type() on " + tt0)
+                return "type"
             if cnm == "print":
                 return IR_NONE
             if cnm == "len" or cnm == "len_bytes":
@@ -890,21 +888,20 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             if cnm == "str":
                 return IR_STR
             if cnm == "sum":
-                sm0: list[Node] = maybe_grp(n, "args:")
-                if len(sm0) != 1:
-                    unsup("sum argument count")
-                stm0: str = expr_type(m, env, sm0[0])
-                if stm0 == "list[float]":
-                    # R56 covunk：sum(list[float]) → float（pa_list_sum_f64）。
-                    return IR_FLOAT
-                if stm0 != "list[int]":
-                    unsup("sum on " + stm0)
-                return IR_INT
+                # R73 B13：sum(iterable[, start]) 的静态结果类型
+                # （stage0 typecheck builtin.cpp；实现见 lower_builtin3）。
+                return sum_builtin_ret_ty(m, env, n)
             if cnm == "sorted":
                 sd0: list[Node] = maybe_grp(n, "args:")
                 if len(sd0) != 1:
                     unsup("sorted argument count")
                 std0: str = sorted_input_ty(m, env, sd0[0])
+                # R73 B13：sorted(str) → list[str]、sorted(unknown) → list[unknown]
+                #（stage0 seq_as_list 的物化口径；元素洞在运行时按 unknown 比较）。
+                if std0 == "unknown":
+                    return "list[unknown]"
+                if std0 == IR_STR:
+                    return "list[str]"
                 # R56 covunk：sorted 的结果类型 = 实参列表类型（元素 kind 按
                 # sorted_kind_ty 补第 2 实参）。
                 # R62 T-COV B17：tuple 入参（运行期同表示）结果类型 list[元素]。

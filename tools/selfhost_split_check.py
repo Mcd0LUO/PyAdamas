@@ -429,7 +429,11 @@ POST_SPLIT_EDITS = {
                "顶层作用域判定 mod_is_toplevel_label）；lower_mod2 顶层函数入口走 mod_* "
                "助手；lower_base/lower_op 类限定名/类 id 用模块运行时名；"
                "入口单文件口径 IR 逐字节不变",
-               "f488914ff7126910"),
+               "R73 cov-b13: 内建面扩展（id()/tuple()/hash()/any()/all()/sum 2 参与 tuple·big·定宽/"
+               "type(x) 非异常/repr+str(tuple)/sorted(str,unknown)/min·max(big)/abs(big)/format(big)）；"
+               "新增扩展实现于 lower_builtin3 段尾、sorted 物化助手于 lower_with 段尾（新顶层名，"
+               "基线名保持原序）；线限切段后 rebuilt sha 更新",
+               "01f823d8888b8bb7"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -652,7 +656,9 @@ POST_SPLIT_EDITS = {
                "（unknown 槽）按位 movq、float 返回类型 + unknown vreg 的 %xmm0 位搬"
                "（原 any_callback_float_ret 的 movsd 操作数类型错误）；asm_emit 行限："
                "压缩既有注释回 1198 行（不搬段）",
-               "cc3c0acda1584d92"),
+               "R73 cov-b13: pa_repr_tuple/pa_hash_value 进 GENERIC_RTS + pa_hash_f64 的 GenRtF1"
+               "编组（id(float)）；asm_emit.py 保持 1200 行硬限",
+               "795e7c8ceca4e688"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环
