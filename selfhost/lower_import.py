@@ -3,6 +3,13 @@
 # 顺序契约：lower_base.py → lower_ir.py → lower_import.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+    # 只建模「声明类自己写自己那份」。继承属性的 COW 写（子类建自己那份 +
+    # __pa_cattr_own_<Cls>_<name> 标志）未建模 -> fail-closed。
+    di: int = cls_cattr_decl(ci, name)
+    if di < 0:
+        unsup("class attribute assignment to inherited " + ci.name + "." + name)
+    ty: str = ci.class_attr_tys[di]
+    if ty == "":
         # 首次（类体）求值：值静态类型即类属性类型（stage0 typecheck 同口径）。
         ci.class_attr_tys[di] = vty
         ty = vty

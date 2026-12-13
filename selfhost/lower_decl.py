@@ -4,6 +4,12 @@
 # 顺序契约：lower_ir.py → lower_decl.py → lower_import.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+    while len(OWNED_OFF) > 0:
+        OWNED_OFF.pop()
+    i: int = 0
+    while i < len(m.funcs):
+        OWNED_OFF.append(len(OWNED_FLAT))
+        of: IrFn = m.funcs[i]
         s: int = 0
         while s < len(of.slot_ty):
             own: int = 0
@@ -1189,10 +1195,3 @@ def cls_cattr_load(m: IrMod, f: IrFn, ci: Cls, name: str) -> int:
 
 
 def cls_cattr_store(m: IrMod, f: IrFn, ci: Cls, name: str, v: int, vty: str) -> None:
-    # 只建模「声明类自己写自己那份」。继承属性的 COW 写（子类建自己那份 +
-    # __pa_cattr_own_<Cls>_<name> 标志）未建模 -> fail-closed。
-    di: int = cls_cattr_decl(ci, name)
-    if di < 0:
-        unsup("class attribute assignment to inherited " + ci.name + "." + name)
-    ty: str = ci.class_attr_tys[di]
-    if ty == "":

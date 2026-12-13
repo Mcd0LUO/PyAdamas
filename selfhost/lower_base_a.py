@@ -3,6 +3,12 @@
 # 顺序契约：lower_base.py → lower_base_a.py → lower_ir.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+        rc_temp_push(m, f, r)
+        return r
+    if to_ty == "big":
+        return v
+    unsup("big -> " + to_ty + " conversion")
+    return v
 def ty_opt_inner(ty: str) -> str:
     # stage0 TypeKind::Optional 的文本形态 "X | None" → X；非 Optional 返回空串。
     if len(ty) > 7 and ty[len(ty) - 7:] == " | None":
@@ -143,8 +149,20 @@ def explicit_convert(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int
         return v
     return fn_def(m, f, to_ty, "convert " + vs(v))
 
+VS_CACHE: list[str] = []
 def vs(v: int) -> str:
-    return "%" + str(v)
+    n: int = len(VS_CACHE)
+    if v >= 0 and v < n:
+        s: str = VS_CACHE[v]
+        if s != "":
+            return s
+    else:
+        while len(VS_CACHE) <= v:
+            VS_CACHE.append("")
+    w: str = "%" + str(v)
+    if v >= 0:
+        VS_CACHE[v] = w
+    return w
 
 
 # ── IR 发射原语 ──────────────────────────────────────────────────────

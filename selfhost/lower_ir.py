@@ -705,11 +705,16 @@ class Env:
     def __init__(self) -> None:
         self.names: list[str] = []
         self.tys: list[str] = []
+        self.idx: dict[str, int] = {}
 
     def find(self, name: str) -> int:
+        j: int = self.idx.get(name, -1)
+        if j >= 0 and j < len(self.names) and self.names[j] == name:
+            return j
         i: int = 0
         while i < len(self.names):
             if self.names[i] == name:
+                self.idx[name] = i
                 return i
             i += 1
         return -1
@@ -723,6 +728,7 @@ class Env:
     def set(self, name: str, ty: str) -> None:
         i: int = self.find(name)
         if i < 0:
+            self.idx[name] = len(self.names)
             self.names.append(name)
             self.tys.append(ty)
             return
@@ -1189,9 +1195,3 @@ def lower_owned_pool_fill(m: IrMod) -> None:
     # 槽超出池长时回退文本启发式（见 asm_o2.o2_frame_owned_overrides）。
     while len(OWNED_FLAT) > 0:
         OWNED_FLAT.pop()
-    while len(OWNED_OFF) > 0:
-        OWNED_OFF.pop()
-    i: int = 0
-    while i < len(m.funcs):
-        OWNED_OFF.append(len(OWNED_FLAT))
-        of: IrFn = m.funcs[i]

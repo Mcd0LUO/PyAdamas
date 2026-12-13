@@ -386,7 +386,9 @@ POST_SPLIT_EDITS = {
                "（type[C] 槽/全局签名、__name__→pa_class_name_any、print/str/repr→"
                "pa_class_repr、类值构造、类目标 isinstance/issubclass 折叠；"
                "lower_call 尾段切至 lower_call_a 保 <=1200 行）；accepted 423->425",
-               "44cc0f2186c3bb77"),
+               "R71 T-SPEED: lower 期线性查找缓存（gfind/intern_str/cls_find 名字->下标（带下标/名字校验，跨模块安全）；vs 的 %N 文本缓存；is_exc_name 改集合查表）。L5 自编译同窗口 A/B（2 轮交错 min）：同输入 65,037.5->57,971.9 ms（-7.07s/-10.9%），生产形态 -6.12s/-9.41%；同输入产物 .s 逐字节相同",
+               "R71 T-SPEED: Env.find 查表缓存（lower_ir.py 仅 Env 类：idx dict + 下标/名字校验，set 新名同步；行数 1188->1194）。同输入 A/B（2 轮 min）：57,593.5->56,667.9 ms（-0.93s/-1.6%；r1 -1.61s）；同输入 .s 逐字节相同",
+               "36208e79c4cff62f"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -574,7 +576,10 @@ POST_SPLIT_EDITS = {
                "直调 tag 数组写栈实参之后 + leaq %r11/call \$pt 入口、unknown 返回 %rdx 带 tag"
                "并在直调点读回（门控 tags_on(m)；type_tags 口径同形保留）。corpus asm 逐字节"
                "330->335（list_sort_key/stable_reverse_keys/sort_key_str_method/163/402）",
-               "31e8c7fd714135b0"),
+               "R71 classobj: pa_class_name_any/pa_class_repr 普通 ABI 注册"
+               "（type[C] 值面 print/str/repr/__name__ 与 isinstance 类目标）；"
+               "accepted 423->425",
+               "2b9b4b4fb1111af9"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环
