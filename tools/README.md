@@ -210,6 +210,27 @@ bash tools/selfhost_switch.sh --build --dry-run        # 只打印计划，不�
 另带 `bin/pyadamas-selfhost`（seed）、`bin/pyadamas-stage0`（回退）、`bin/rt.o`、`manifest.json`；
 `DIR` 默认 `build/selfhost-switch/artifacts`。不带 flag 时行为与切换前完全一致（单 C++ 前端包）。
 
+## selfhost_fallback_matrix.py —— 自举默认+自动回退覆盖矩阵 / 回退演练 / P0 清单（R72）
+
+口径/背景见 `docs/arch/165-r72-fallback-matrix.md`。只读分析：不构建 stage0、不改 selfhost/ 与编译器行为；
+扫 `tests/run` 767 例，对比 C++ stage0 与自举 seed 的接受面 / 拒绝 B 桶 / 可运行产物的 stdout+rc，并做回退等价演练。
+
+```bash
+python3 tools/selfhost_fallback_matrix.py matrix   --work build/r72-fallback   # 767 例矩阵（本树 ~15s）
+python3 tools/selfhost_fallback_matrix.py matrix --pa-extra='--opt-level=2' --work build/r72-fallback-opt2
+python3 tools/selfhost_fallback_matrix.py fallback --work build/r72-fallback --samples 48 --link-samples 16
+python3 tools/selfhost_fallback_matrix.py bugs     --work build/r72-fallback   # P0 串行复核 + contract 口径归因
+python3 tools/selfhost_fallback_matrix.py summary  --work build/r72-fallback
+```
+
+- 前置：本树 stage0 构建 + `tools/selfhost_seed.sh` 产 seed（默认 `build/r72-fallback-matrix/{pyadamas,seed/seed,rt.o}`）。
+- `matrix`：逐例记录 canonical rc / cc 链接 / 运行 / 首差 / B 桶，产 `matrix.json` + `matrix-summary.txt`。
+- `fallback`：先 pa、失败/超时/链接失败才回退 stage0 的驱动语义，验证回退产物 stdout+rc == 纯 C++；
+  `--link-samples` 覆盖「canonical 接受但链接失败」（R72 实测 98/767，回退触发必须含 as/cc）。
+- `bugs`：对 matrix 的 P0 候选串行复核（3 次重复查不确定性），并用 contract ENV 区分
+  `lowering_divergence`（pa lower 自身语义不同）与 `contract_mask`（契约口径掩盖生产默认语义）。
+- 退出码：0 正常（矩阵差异是数据不是失败）；`fallback` 抽样有不等为 1；环境/参数错误 2。
+
 ## prodbin_pipeline.py —— 生产二进制管线（T-PROD / 战役 M3 前哨，R56）
 
 口径与判据草案见 `docs/arch/122-selfhost-o2-bootstrap-draft.md`。只读使用 stage0（`build/lead/pyadamas`），
