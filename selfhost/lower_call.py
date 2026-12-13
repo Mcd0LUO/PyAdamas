@@ -706,6 +706,17 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         unsup("next() on " + gtn)
     if cnm == "int":
         args9: list[Node] = maybe_grp(n, "args:")
+        if len(args9) == 2:
+            # R73 B17：int(str, base)（stage0 builtin_text.cpp：第一个实参必须是
+            # str，base 按 int coerce）→ pa_str_to_i64(s, base)。
+            at90: str = expr_type(m, env, args9[0])
+            if at90 != IR_STR:
+                unsup("int argument type " + at90)
+            av90: int = gen_expr(m, f, env, args9[0])
+            bt90: str = expr_type(m, env, args9[1])
+            bv90: int = gen_expr(m, f, env, args9[1])
+            bv90 = coerce(m, f, bv90, bt90, IR_INT)
+            return e_call_rt(m, f, "pa_str_to_i64", IR_INT, [av90, bv90])
         if len(args9) != 1:
             unsup("int argument count")
         at9: str = expr_type(m, env, args9[0])
@@ -735,6 +746,11 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if at10 == "big":
             av10b: int = gen_expr(m, f, env, args10[0])
             return e_call_rt(m, f, "pa_big_to_f64", IR_FLOAT, [av10b])
+        if is_fixed_wide_ty(at10) == 1:
+            # R73 B17：定宽整数（u64 等）→ float（stage0 convert_to 的
+            # is_fixed_int(from) 分支发 Convert）。
+            av10w: int = gen_expr(m, f, env, args10[0])
+            return explicit_convert(m, f, av10w, at10, IR_FLOAT)
         if at10 != IR_INT and at10 != IR_BOOL and at10 != IR_FLOAT:
             # R39 G2：str→float 在 stage0 是 pa_str_to_f64 运行时调用。
             if at10 != IR_STR:
@@ -762,6 +778,10 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if len(argsi64) != 1:
             unsup("cast_i64 argument count")
         ati64: str = expr_type(m, env, argsi64[0])
+        if ati64 == "big":
+            # R73 B17：cast_i64(big) = stage0 convert_to big→int（pa_big_to_i64）。
+            avi64b: int = gen_expr(m, f, env, argsi64[0])
+            return coerce(m, f, avi64b, "big", IR_INT)
         if ati64 != IR_INT and ati64 != IR_BOOL and ati64 != "u64" and ati64 != IR_FLOAT:
             unsup("cast_i64(" + ati64 + ")")
         avi64: int = gen_expr(m, f, env, argsi64[0])
@@ -951,6 +971,11 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             unsup("abs argument count")
         at5: str = expr_type(m, env, args5[0])
         av5: int = gen_expr(m, f, env, args5[0])
+        if at5 == "big":
+            # R73 B17：abs(big) = pa_big_abs（stage0 RtFn::BigAbs，新堆 big）。
+            r5b: int = e_call_rt(m, f, "pa_big_abs", "big", [av5])
+            rc_temp_push(m, f, r5b)
+            return r5b
         if at5 == IR_FLOAT:
             return e_call_rt(m, f, "pa_math_fabs", IR_FLOAT, [av5])
         if at5 != IR_INT and at5 != IR_BOOL:
