@@ -211,9 +211,11 @@ def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
                                 ck2: Node = tg2.kids[tk2]
                                 if ck2.kind == "LEAF" and ck2.head[0:5] == "Name(":
                                     gk2: int = gfind(m, head_args(ck2.head))
-                                    if gk2 >= 0 and m.globals_t[gk2] == "":
-                                        m.globals_t[gk2] = tt2[tk2]
-                                        env.set(head_args(ck2.head), tt2[tk2])
+                                    if gk2 >= 0:
+                                        jk2: str = mod_assign_join(m, head_args(ck2.head), m.globals_t[gk2], tt2[tk2])
+                                        if jk2 != m.globals_t[gk2]:
+                                            m.globals_t[gk2] = jk2
+                                            env.set(head_args(ck2.head), jk2)
                                 tk2 += 1
                             j += 1
                             continue
@@ -226,7 +228,7 @@ def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
                                 if holeg == 1:
                                     empty_glob_add(nm2)
                             elif gi2 >= 0:
-                                jt2: str = infer_join(m.globals_t[gi2], vty)
+                                jt2: str = mod_assign_join(m, nm2, m.globals_t[gi2], vty)
                                 m.globals_t[gi2] = jt2
                                 env.set(nm2, jt2)
                     j += 1
@@ -408,6 +410,7 @@ def setup_globals(m: IrMod, body: list[Node]) -> Env:
             m.globals_t.append("")
         i += 1
     env: Env = Env()
+    ann_scan_locals(body, env)  # R73 P0：模块级显式标注名预扫（for 目标 pin）
     i = 0
     while i < len(names):
         gi: int = gfind(m, names[i])

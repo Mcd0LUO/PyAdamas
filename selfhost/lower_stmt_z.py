@@ -3,6 +3,101 @@
 # 顺序契约：lower_stmt.py → lower_stmt_z.py → lower_raise.py → lower_stmt2.py。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译。
 # ── R43-SPLIT-HEADER 结束 ──
+# ── R73 P0：显式标注类型在 for 目标重绑定下的保持（stage0 typecheck 口径）──
+# stage0 里 `x: float` 的声明类型在一次 for 目标赋值后不变（store 点按声明类型
+# coerce）；未标注变量被不同类型重绑定才降级 unknown。infer/gen 期把「显式标注」
+# 名字记进 env.ann / FOR_HOLE_NAMES，for 目标写入时据此 pin。
+FOR_HOLE_NAMES: list[str] = []
+
+def for_hole_reset() -> None:
+    while len(FOR_HOLE_NAMES) > 0:
+        FOR_HOLE_NAMES.pop()
+
+def for_hole_add(nm: str) -> None:
+    i: int = 0
+    while i < len(FOR_HOLE_NAMES):
+        if FOR_HOLE_NAMES[i] == nm:
+            return
+        i += 1
+    FOR_HOLE_NAMES.append(nm)
+
+def for_hole_has(nm: str) -> int:
+    i: int = 0
+    while i < len(FOR_HOLE_NAMES):
+        if FOR_HOLE_NAMES[i] == nm:
+            return 1
+        i += 1
+    return 0
+
+def env_ann_add(env: Env, nm: str) -> None:
+    i: int = 0
+    while i < len(env.ann):
+        if env.ann[i] == nm:
+            return
+        i += 1
+    env.ann.append(nm)
+
+def env_ann_has(env: Env, nm: str) -> int:
+    i: int = 0
+    while i < len(env.ann):
+        if env.ann[i] == nm:
+            return 1
+        i += 1
+    return 0
+
+def ann_name_has(stmts: list[Node], nm: str) -> int:
+    # 作用域内（跳过嵌套 def/class）是否有该名的显式注解（stage0 hoist 口径）。
+    i: int = 0
+    while i < len(stmts):
+        st: Node = stmts[i]
+        k: str = st.kind
+        if k == "FUNCDEF" or k == "CLASSDEF":
+            i += 1
+            continue
+        if k == "LABELED" and st.head == "AnnAssign":
+            tg: list[Node] = maybe_grp(st, "target:")
+            if len(tg) == 1 and tg[0].kind == "LEAF" and tg[0].head[0:5] == "Name(":
+                if head_args(tg[0].head) == nm:
+                    return 1
+        elif k == "IF" or k == "WHILE" or k == "FOR" or k == "TRY" or k == "WITH":
+            j: int = 0
+            while j < len(st.groups):
+                lab: str = st.groups[j].label
+                if (lab == "body:" or lab == "orelse:" or lab[0:7] == "except " or
+                        lab == "finally:"):
+                    if ann_name_has(st.groups[j].kids, nm) == 1:
+                        return 1
+                j += 1
+            if k == "TRY" and ann_name_has(st.elsebody, nm) == 1:
+                return 1
+        i += 1
+    return 0
+
+def ann_scan_locals(stmts: list[Node], env: Env) -> None:
+    # 函数体/模块体（跳过嵌套 def/class）的显式标注名预扫进 env.ann。
+    i: int = 0
+    while i < len(stmts):
+        st: Node = stmts[i]
+        k: str = st.kind
+        if k == "FUNCDEF" or k == "CLASSDEF":
+            i += 1
+            continue
+        if k == "LABELED" and st.head == "AnnAssign":
+            tg: list[Node] = maybe_grp(st, "target:")
+            if len(tg) == 1 and tg[0].kind == "LEAF" and tg[0].head[0:5] == "Name(":
+                env_ann_add(env, head_args(tg[0].head))
+        elif k == "IF" or k == "WHILE" or k == "FOR" or k == "TRY" or k == "WITH":
+            j: int = 0
+            while j < len(st.groups):
+                lab: str = st.groups[j].label
+                if (lab == "body:" or lab == "orelse:" or lab[0:7] == "except " or
+                        lab == "finally:"):
+                    ann_scan_locals(st.groups[j].kids, env)
+                j += 1
+            if k == "TRY":
+                ann_scan_locals(st.elsebody, env)
+        i += 1
+
 def for_target_ok(tg: Node) -> int:
     # R60：for 目标面 = 单名或元组解包（元素递归，只收名字/元组）。stage0
     # assign_to 还收下标/属性目标，但循环变量窄化不覆盖它们，本子集 fail-closed。
@@ -115,7 +210,12 @@ def for_target_infer(m: IrMod, env: Env, tg: Node, ty: str) -> None:
             i3 += 1
         return
     if tg.kind == "LEAF" and tg.head[0:5] == "Name(":
-        env.set(head_args(tg.head), ty)
+        nmf: str = head_args(tg.head)
+        if env_ann_has(env, nmf) == 1 and env.find(nmf) >= 0:
+            # R73 P0：显式标注的声明类型不被 for 目标覆盖（stage0 typecheck 的
+            # 标注变量赋值走 coerce，槽类型不变；body 内按声明类型检查）。
+            return
+        env.set(nmf, ty)
         return
     unsup("non-name for target")
 
@@ -161,6 +261,9 @@ def for_target_set_env(m: IrMod, f: IrFn, env: Env, tg: Node, ty: str,
     if tg.kind == "LEAF" and tg.head[0:5] == "Name(":
         nm: str = head_args(tg.head)
         if local_only == 1 and fn_slot_find(f, nm) < 0:
+            return
+        if env_ann_has(env, nm) == 1 and env.find(nm) >= 0:
+            # R73 P0：显式标注目标：body 内按声明类型（store 点已按槽类型 coerce）。
             return
         env.set(nm, ty)
         return
@@ -211,7 +314,15 @@ def for_target_infer_globals(m: IrMod, env: Env, tg: Node, ty: str) -> None:
             if cur == "":
                 m.globals_t[gi] = ty
                 env.set(nm, ty)
+                if ty == "unknown":
+                    # R73 P0：迭代源还是洞（list[unknown]）→ 记洞，供 refine_stmts
+                    # 在洞细化后回填；类型冲突导致的 unknown 不在此列（不得回填）。
+                    for_hole_add(nm)
             elif cur != ty:
+                # R73 P0：显式标注的全局声明类型固定（stage0 typecheck 口径）。
+                if ann_name_has(m.mod_body, nm) == 1:
+                    env.set(nm, cur)
+                    return
                 # stage0 declare：同名循环目标跨轮绑定不同具体类型 → 槽退化
                 # unknown（循环体仍按本轮元素类型检查）。
                 if cur != "unknown" and ty != "unknown" and cur != IR_NONE and ty != IR_NONE:

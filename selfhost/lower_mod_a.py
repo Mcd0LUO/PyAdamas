@@ -39,6 +39,7 @@ def compile_method(m: IrMod, ci: Cls, j: int, fi: int) -> None:
         f.params.append(s)
         f.param_ty.append(pt[i])
         env.set(pn[i], pt[i])
+        env_ann_add(env, pn[i])
         i += 1
     body: list[Node] = grp(n, "body:")
     hn: list[str] = []

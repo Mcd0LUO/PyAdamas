@@ -766,6 +766,8 @@ def loc_hole_ev_stmts(m: IrMod, env: Env, stmts: list[Node], cand: list[str],
 
 
 def refine_empty_locals(m: IrMod, env: Env, stmts: list[Node], skip: list[str]) -> None:
+    # R73 P0：函数体显式标注名预扫（for 目标重绑定保持声明类型）。
+    ann_scan_locals(stmts, env)
     # 局部空 list 洞按 append 证据回填（无证据/冲突/unknown 保持原默认）。
     cand: list[str] = []
     dirty: list[str] = []

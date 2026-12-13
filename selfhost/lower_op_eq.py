@@ -200,6 +200,15 @@ def chain_all_x(c: str) -> int:
     return 1
 
 
+def chain_has_x(c: str) -> int:
+    i: int = 0
+    while i < len(c):
+        if c[i] == "x":
+            return 1
+        i += 1
+    return 0
+
+
 def container_eq_chain(lt: str, rt: str) -> str:
     # stage0 lower_container_eq 的元素链合并：链相同直接用；不同时一侧全 x
     # （信息缺失）→ 两边都降级成 x；真冲突 → 返回空串（调用方退回通用 Cmp）。
@@ -210,6 +219,10 @@ def container_eq_chain(lt: str, rt: str) -> str:
     if chain_all_x(lc) == 1 and chain_all_x(rc) == 1:
         return ""
     if chain_all_x(lc) == 1 or chain_all_x(rc) == 1:
+        return "x"
+    # R73 P0：一侧链里带 unknown（信息缺失的嵌套容器，如 list[list[unknown]]
+    # 对 list[str]）→ 退化成逐元素 unknown 运行期分派，而不是浅比较兜底。
+    if chain_has_x(lc) == 1 or chain_has_x(rc) == 1:
         return "x"
     return ""
 

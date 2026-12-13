@@ -399,7 +399,9 @@ POST_SPLIT_EDITS = {
                "R71 T-SPEED: lower 期线性查找缓存（gfind/intern_str/cls_find 名字->下标（带下标/名字校验，跨模块安全）；vs 的 %N 文本缓存；is_exc_name 改集合查表）。L5 自编译同窗口 A/B（2 轮交错 min）：同输入 65,037.5->57,971.9 ms（-7.07s/-10.9%），生产形态 -6.12s/-9.41%；同输入产物 .s 逐字节相同",
                "R71 T-SPEED: Env.find 查表缓存（lower_ir.py 仅 Env 类：idx dict + 下标/名字校验，set 新名同步；行数 1188->1194）。同输入 A/B（2 轮 min）：57,593.5->56,667.9 ms（-0.93s/-1.6%；r1 -1.61s）；同输入 .s 逐字节相同",
                "运行时审计：迭代参数检查、零次 product、deque 显式上限、生成器 send 标志与异常变长 args",
-               "f62d7094c4056698"),
+               "R73 P0 lowering_divergence：for 目标重绑定下显式标注/形参声明类型保持（Env.ann + FOR_HOLE_NAMES + for_target 三处 pin；模块级重复赋值/异构 list 字面量 join 退化 unknown；"
+               "list 字面量 float 与异构元素 join 退化 unknown；list[unknown] 的 in 双重装箱修复）",
+               "5d27f0c517db2c2c"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
