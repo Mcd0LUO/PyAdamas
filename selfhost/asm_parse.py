@@ -938,9 +938,9 @@ def parse_ir(path: str) -> Module:
             continue
         i += 1
     m: Module = Module(globals_, strings, pubs, funcs)
-    # R59 m4-parity：canonical 路径的下一次 parse 前 lower 已判定 lang_gaps；
-    # 同步 asm 侧的 P2（type_tags）构建标志（纯 IR 模式恒 0）。
-    m.type_tags = lower_lang_gaps()
+    # R59 m4-parity：canonical 路径的下一次 parse 前 lower 已判定 type_tags
+    #（lang_gaps 强制开 / stage0 按需开）；纯 IR 模式恒 0。
+    m.type_tags = lower_type_tags()
     ASM_TYPE_TAGS[0] = m.type_tags
     m.global_tys = globals_tys
     m.cls_names = cls_names

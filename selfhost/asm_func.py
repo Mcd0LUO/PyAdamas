@@ -253,6 +253,10 @@ def gen_call_indirect(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         else:
             emit2(st, "movq", src_mop(f, st, u), ARG_REGS[i])
         i += 1
+    # R73 P0：type_tags 间接调用按静态签名传 tag 数组（asm_sort.emit_indirect_ptag）。
+    rtag: int = 0
+    if ASM_TYPE_TAGS[0] == 1:
+        rtag = emit_indirect_ptag(st, f, ins)
     # R50 setjmp1：unknown 结果按 unknown 域收 —— 先告诉 shim 把 float 返回值装箱
     # （stage0 backend/call_inst.cpp 的 pa_dyn_boxret；只对间接调用点发射）。
     unk_ret: int = 0
@@ -266,6 +270,8 @@ def gen_call_indirect(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     emit1(st, "call", "*(%r11)")
     if unk_ret == 1:
         emit2(st, "movq", "$0", "%fs:pa_dyn_boxret@tpoff")
+    if ASM_TYPE_TAGS[0] == 1:
+        emit_ptag_call_post(st)
     if ins.dst >= 0 and f.use_count[ins.dst] > 0:
         dty: str = ""
         if ins.dst < len(f.vtypes):
@@ -276,6 +282,9 @@ def gen_call_indirect(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
             move_fp(st, d, "%xmm0")
         else:
             move_to(st, d, "%rax")
+            # R73 P0：unknown 返回的 tag 在被调 %rdx（shim 重排不碰时可读）。
+            if rtag == 1 and dty == "unknown" and vreg_tagged(f, ins.dst) == 1:
+                emit2(st, "movq", "%rdx", tag_mem(f, ins.dst))
 
 def gen_inst(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     if ins.op == "const.int" or ins.op == "const.none":

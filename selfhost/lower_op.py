@@ -228,6 +228,18 @@ def exc_isinstance_class_name(tn: Node) -> str:
     return pymodcls_exc_of_node(tn)
 
 
+def tt_type_code(nm: str) -> int:
+    # stage0 common/tag_defs.h PaTypeCode：isinstance 目标的运行期类型码
+    #（pa_any_type_is 第三实参）。下标序 = PaTypeCode 值序；未建模名字 -1。
+    codes: list[str] = ["bool", "int", "float", "str", "bytes",
+                        "list", "dict", "tuple", "set"]
+    i: int = 0
+    while i < len(codes):
+        if codes[i] == nm:
+            return i + 1
+        i += 1
+    return -1
+
 def gen_builtin_isinstance(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     # R57 T-COV：内建 isinstance(x, T)（stage0 builtin_reflect 的 -O0 常量折叠）：
     # 静态类型可判定时**不求值实参**，直接 const bool（与 stage0 -O0 逐字节同形）。
@@ -314,6 +326,17 @@ def gen_builtin_isinstance(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if st == "":
             unsup("isinstance of " + st)
         if ty_union_domain(st) == 1:
+            # R73 P0（生产 type_tags 档）：stage0 builtin_reflect 的 P2 分支 ——
+            # unknown 值域的内建目标改走运行期标签判定 pa_any_type_is(v, 0, code)，
+            # 而非 TYPE_TAGS=0 契约档的探针/const false 口径（后者对 int/bool/
+            # bytes/None/tuple/set 静默恒假，见 docs/arch/165 §4.4）。
+            if lower_type_tags() == 1:
+                code: int = tt_type_code(nm)
+                if code >= 0:
+                    vtt: int = gen_expr(m, f, env, ia[0])
+                    return e_call_rt(m, f, "pa_any_type_is", IR_BOOL,
+                                     [vtt, e_const_int(m, f, 0),
+                                      e_const_int(m, f, code)])
             # R69 B02：unknown 值域（含显式联合）静态类型 —— stage0 builtin_reflect
             # 在 TYPE_TAGS 关闭（canonical 口径）下的分支：可运行期探针的内建走
             # pa_is_str/pa_is_seq/pa_is_dict/pa_is_complex/pa_any_is_float（求值实参）；

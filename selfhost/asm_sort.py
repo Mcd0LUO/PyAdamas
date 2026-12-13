@@ -915,3 +915,146 @@ def emit_call_dst_tag_direct(st: EmitState, m: Module, f: Func, ins: Inst,
             ins.func >= 0 and ins.func < len(m.funcs) and
             func_ret_tag(m, m.funcs[ins.func]) == 1):
         emit2(st, "movq", "%rdx", tag_mem(f, ins.dst))
+
+
+# ── R73 P0：P2 类型内省 rt 入口的 tag 变体（stage0 backend/call_inst.cpp）──
+# type_tags 构建下，带平行 tag 字的 unknown 操作数换带 tag 入口（否则
+# repr/print_repr/迭代物化/isinstance 走 TYPE_TAGS=0 探针口径：None/bool/
+# bytes/tuple/set 静默错值，见 docs/arch/165 §4.4）。返回 1 = 已发射。
+def tag_rt_call(st: EmitState, f: Func, ins: Inst) -> int:
+    if ASM_TYPE_TAGS[0] == 0 or len(ins.uses) == 0:
+        return 0
+    u0: int = ins.uses[0]
+    tg: int = vreg_tagged(f, u0)
+    rt: str = ins.rt
+    if rt == "pa_any_type_is" and len(ins.uses) == 3:
+        tv: str = src_mop(f, st, ins.uses[1])
+        if tg == 1:
+            tv = tag_src(f, u0)
+        emit2(st, "movq", src_mop(f, st, u0), ARG_REGS[0])
+        emit2(st, "movq", tv, ARG_REGS[1])
+        emit2(st, "movq", src_mop(f, st, ins.uses[2]), ARG_REGS[2])
+        emit1(st, "call", "pa_any_type_is")
+        if ins.dst >= 0 and f.use_count[ins.dst] > 0:
+            d0: str = dst_mop(f, st, ins.dst)
+            if d0 != "%rax":
+                emit2(st, "movq", "%rax", d0)
+        return 1
+    if rt == "pa_any_dict_items" and len(ins.uses) == 2:
+        tv2: str = src_mop(f, st, ins.uses[1])
+        if tg == 1:
+            tv2 = tag_src(f, u0)
+        emit2(st, "movq", src_mop(f, st, u0), ARG_REGS[0])
+        emit2(st, "movq", tv2, ARG_REGS[1])
+        emit1(st, "call", "pa_any_dict_items")
+        if ins.dst >= 0 and f.use_count[ins.dst] > 0:
+            d1: str = dst_mop(f, st, ins.dst)
+            if d1 != "%rax":
+                emit2(st, "movq", "%rax", d1)
+        return 1
+    if tg == 0:
+        return 0
+    if rt == "pa_repr_any" and len(ins.uses) == 1:
+        emit2(st, "movq", src_mop(f, st, u0), ARG_REGS[0])
+        emit2(st, "movq", tag_src(f, u0), ARG_REGS[1])
+        emit1(st, "call", "pa_repr_any_t")
+        if ins.dst >= 0 and f.use_count[ins.dst] > 0:
+            d2: str = dst_mop(f, st, ins.dst)
+            if d2 != "%rax":
+                emit2(st, "movq", "%rax", d2)
+        return 1
+    if rt == "pa_print_any_repr" and len(ins.uses) == 1:
+        emit2(st, "movq", src_mop(f, st, u0), ARG_REGS[0])
+        emit2(st, "movq", tag_src(f, u0), ARG_REGS[1])
+        emit1(st, "call", "pa_print_any_repr_t")
+        return 1
+    if rt == "pa_any_iter_list" and len(ins.uses) == 1:
+        emit2(st, "movq", src_mop(f, st, u0), ARG_REGS[0])
+        emit2(st, "movq", tag_src(f, u0), ARG_REGS[1])
+        emit1(st, "call", "pa_any_iter_list_t")
+        if ins.dst >= 0 and f.use_count[ins.dst] > 0:
+            d3: str = dst_mop(f, st, ins.dst)
+            if d3 != "%rax":
+                emit2(st, "movq", "%rax", d3)
+        return 1
+    return 0
+
+
+def emit_indirect_ptag(st: EmitState, f: Func, ins: Inst) -> int:
+    # R73 P0：type_tags 间接调用（函数值/模块全局导出函数）的 tag 数组 ——
+    # stage0 call_inst.cpp gen_call：按**静态函数签名**每形参一字写 pa_ptag_in
+    # 侧信道；含浮点形参 / 变参 / 实参个数不符则不传（清一对）。返回 1 =
+    # 返回值的 tag 可读（签名返回 unknown 且无浮点，shim 重排不碰 %rdx）。
+    cty: str = f.vtypes[ins.uses[0]] if ins.uses[0] < len(f.vtypes) else ""
+    fpt: list[str] = ty_func_parts(cty)
+    ret_tag: int = 0
+    if len(fpt) > 1 and cty.find("=?") < 0 and cty.find("**") < 0:
+        fsig: int = 1
+        kk: int = 0
+        while kk < len(fpt) - 1:
+            if is_fp_ty(fpt[kk]) == 1:
+                fsig = 0
+            kk += 1
+        if fsig == 1 and len(fpt) - 1 == len(ins.uses) - 1:
+            ptw: int = len(fpt) - 1
+            nst: int = len(ins.uses) - 1 - 6
+            if nst < 0:
+                nst = 0
+            kb: int = 8 * nst
+            kk = 0
+            while kk < ptw:
+                ts: str = tag_src(f, ins.uses[kk + 1])
+                mo: str = str(kb + 8 * kk) + "(%rsp)"
+                if ts[0:1] == "$":
+                    emit2(st, "movq", ts, mo)
+                else:
+                    emit2(st, "movq", ts, "%rax")
+                    emit2(st, "movq", "%rax", mo)
+                kk += 1
+            emit2(st, "leaq", str(kb) + "(%rsp)", "%r10")
+            emit2(st, "movq", "%r10", TLS_PTAG_IN)
+            emit2(st, "movq", "$" + str(ptw), TLS_PTAG_LEN)
+            if is_fp_ty(fpt[len(fpt) - 1]) == 0 and fpt[len(fpt) - 1] == "unknown":
+                ret_tag = 1
+            return ret_tag
+    emit2(st, "movq", "$0", TLS_PTAG_IN)
+    emit2(st, "movq", "$0", TLS_PTAG_LEN)
+    return 0
+
+
+def gen_rc_unknown_tagged(st: EmitState, f: Func, ins: Inst) -> None:
+    # backend/tag.cpp gen_rc_unknown_tagged：
+    #   tag==0(UNK) -> 旧 pa_rc_*_unknown（探针）；tag<3 -> 非堆标量跳过；
+    #   tag>=3 -> 堆指针，直接 pa_rc_inc/dec/temp（免探针）。
+    # R73：type_tags 构建堆判定 = 3..5 或 >=8；6/7（NONE/BOOL）非堆跳过
+    # （stage0 同口径；漏判会把 0/1 当指针 dec -> SIGSEGV）。
+    v: int = ins.uses[0]
+    fb: str = fresh_label(st, "rcut_fb")
+    done: str = fresh_label(st, "rcut_done")
+    heap: str = ""
+    if ASM_TYPE_TAGS[0] == 1:
+        heap = fresh_label(st, "rcut_heap")
+    emit2(st, "movq", tag_mem(f, v), "%rax")
+    emit1(st, "testq", "%rax, %rax")
+    emit1(st, "je", fb)
+    emit2(st, "cmpq", "$3", "%rax")
+    emit1(st, "jl", done)
+    if ASM_TYPE_TAGS[0] == 1:
+        emit2(st, "cmpq", "$6", "%rax")
+        emit1(st, "jl", heap)
+        emit2(st, "cmpq", "$8", "%rax")
+        emit1(st, "jl", done)
+        emit1(st, "jmp", heap)
+        emit(st, heap + ":")
+    emit2(st, "movq", src_mop(f, st, v), ARG_REGS[0])
+    fast: str = "pa_rc_inc"
+    if ins.rt == "pa_rc_dec_unknown":
+        fast = "pa_rc_dec"
+    elif ins.rt == "pa_rc_temp_unknown":
+        fast = "pa_rc_temp"
+    emit1(st, "call", fast)
+    emit1(st, "jmp", done)
+    emit(st, fb + ":")
+    emit2(st, "movq", src_mop(f, st, v), ARG_REGS[0])
+    emit1(st, "call", ins.rt)
+    emit(st, done + ":")
