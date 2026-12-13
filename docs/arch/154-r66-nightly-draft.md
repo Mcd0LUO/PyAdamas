@@ -9,6 +9,11 @@
 > **R70 防护**：`/tmp` 可能是 tmpfs（本机 36G），多轨临时件可累积写满（R69 曾因 ENOSPC 导致 T5 批量链接失败）。
 > nightly 默认 `TMPDIR=$ROOT/build/tmp`（磁盘卷，`NIGHTLY_TMPDIR` 可覆盖）；dry-run 会打印实际值。CI 同样建议固定 TMPDIR + 定期清理 /tmp。
 
+> **R73 自举 lane（可选）**：`NIGHTLY_SELFHOST=1` 时 nightly 在 T5 之后追加 `tools/nightly_selfhost.sh --lane`——
+> seed 构建 + 切换验收（canonical/e2e/tests-run 抽样）+ 回退矩阵/P0 趋势（`build/nightly/selfhost/`，本机实测约 90s）。
+> 默认关闭（不改变现有 T5 时长/判据）；失败会记 `[FAIL] selfhost-*` 并使 verdict=fail，证据复制到 `failure/selfhost-lane/`。
+> 趋势基线：`build/nightly/selfhost/p0-baseline.txt`（P0 只降不升；`--strict-matrix` 才判失败）。
+
 ## 0. 结论（先看这个）
 
 1. **一条命令可跑**：`bash tools/nightly_t5.sh` 就是一次完整 T5（`checkall.sh --merge --full`）的薄包装；

@@ -213,6 +213,18 @@ bash tools/selfhost_switch.sh --build --dry-run        # 只打印计划，不�
 另带 `bin/pyadamas-selfhost`（seed）、`bin/pyadamas-stage0`（回退）、`bin/rt.o`、`manifest.json`；
 `DIR` 默认 `build/selfhost-switch/artifacts`。不带 flag 时行为与切换前完全一致（单 C++ 前端包）。
 
+## nightly_selfhost.sh —— 自举前端夜间闸门（R73）
+
+把「seed 构建 + 切换验收 + 回退矩阵/P0 趋势」固化成可每夜跑的独立闸门；nightly_t5.sh 以 `NIGHTLY_SELFHOST=1` 调用（`--lane` 输出 `[PASS]`/`[FAIL]` 行），也可单独 cron。
+
+```bash
+bash tools/nightly_selfhost.sh --quick --matrix   # seed 构建 + 快速验收 + 矩阵/P0（~90s）
+bash tools/nightly_selfhost.sh --lane            # checkall 风格 gate 行（nightly 集成用）
+bash tools/nightly_selfhost.sh --strict-matrix   # P0 超过基线则判失败
+```
+
+产物 `build/nightly/selfhost/run-<ts>/{lane.log,result.json}` + `latest`；退出码 0/1/2。详见 154 号文档。
+
 ## selfhost_fallback_matrix.py —— 自举默认+自动回退覆盖矩阵 / 回退演练 / P0 清单（R72）
 
 口径/背景见 `docs/arch/165-r72-fallback-matrix.md`。只读分析：不构建 stage0、不改 selfhost/ 与编译器行为；

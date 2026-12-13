@@ -56,6 +56,10 @@ PUSH_CMD=${NIGHTLY_PUSH_CMD:-}
 BIN=${PYADAMAS_BIN:-$ROOT/build/lead/pyadamas}
 SUITE_BUILD_DIR_REAL=${SUITE_BUILD_DIR:-$ROOT/build/gfix}
 STRICT_GIT=${CHECKALL_STRICT_GIT:-0}
+# R73：可选自举前端 lane（nightly_selfhost.sh：seed 构建 + 切换验收 + 回退矩阵趋势）。
+SELFHOST_LANE=${NIGHTLY_SELFHOST:-0}
+SELFHOST_LANE_QUICK=${NIGHTLY_SELFHOST_QUICK:-0}
+SELFHOST_LANE_MATRIX=${NIGHTLY_SELFHOST_MATRIX:-1}
 # R70：/tmp 常是 tmpfs（本机 36G），历史多轨临时件可累积写满（R69 曾 ENOSPC）；
 # nightly 默认把 TMPDIR 固定到磁盘卷 build/tmp（NIGHTLY_TMPDIR 可覆盖）。
 NIGHTLY_TMPDIR=${NIGHTLY_TMPDIR:-$ROOT/build/tmp}
@@ -114,6 +118,8 @@ usage() {
 环境变量: NIGHTLY_DIR / NIGHTLY_JOBS / BUILD_JOBS / NIGHTLY_BASE / NIGHTLY_LOCK_WAIT /
           NIGHTLY_KEEP_DAYS / NIGHTLY_TRANSFER / NIGHTLY_PUSH_CMD / PYADAMAS_BIN /
           SUITE_BUILD_DIR / CHECKALL_STRICT_GIT（以及 checkall 自身的 CHECKALL_* 开关）
+          NIGHTLY_SELFHOST=1（追加自举前端 lane；NIGHTLY_SELFHOST_QUICK=1 快速验收、
+          NIGHTLY_SELFHOST_MATRIX=0 跳过回退矩阵）
 
 退出码: 0=通过；1=有闸门失败；2=用法/环境错误；4=闸门通过但传输/推送失败；
         75=锁被占用（定时任务可当 skip，不算失败）。
@@ -226,6 +232,7 @@ nightly_t5: DRY-RUN（只打印计划：不建目录、不取锁、不跑闸门�
   传输/推送     : $deliver_desc
   保留策略      : 清理 ${KEEP_DAYS} 天前的 run-*（0=不清理；成功/失败都按此保留）
   并行度        : jobs=$JOBS，build_jobs=$BUILD_JOBS
+  自举 lane     : $([ "$SELFHOST_LANE" -eq 1 ] && echo "开（nightly_selfhost.sh；quick=$SELFHOST_LANE_QUICK matrix=$SELFHOST_LANE_MATRIX）" || echo "关（NIGHTLY_SELFHOST=1 开启）")
   临时目录      : ${TMPDIR:-（未设置）}（避免 /tmp tmpfs 写满；NIGHTLY_TMPDIR 可覆盖）
   预计时长      : $MODE_EST
   判据          : checkall 退出码 0 → PASS；非 0 → FAIL/ERROR（SKIP 不算失败，见 result.json）
@@ -506,6 +513,26 @@ RUN_DURATION=$(awk -v a="$START_EPOCH" -v b="$RUN_END_EPOCH" 'BEGIN{printf "%.1f
     echo "# ended_at=$RUN_END_ISO exit_code=$RC duration_s=$RUN_DURATION loadavg_end=$(loadavg)"
 } >>"$LOG"
 
+# ── 自举前端 lane（可选；R73）──────────────────────────────────
+LANE_RC=0
+if [ "$SELFHOST_LANE" -eq 1 ]; then
+    LANE_ARGS=(--lane)
+    [ "$SELFHOST_LANE_QUICK" -eq 1 ] && LANE_ARGS+=(--quick)
+    [ "$SELFHOST_LANE_MATRIX" -eq 1 ] && LANE_ARGS+=(--matrix)
+    log_line "# ======== selfhost lane 开始 ========"
+    log_line "# cmd=bash tools/nightly_selfhost.sh ${LANE_ARGS[*]}"
+    if TMPDIR="${TMPDIR:-$ROOT/build/tmp}" bash "$ROOT/tools/nightly_selfhost.sh" "${LANE_ARGS[@]}" >>"$LOG" 2>&1; then
+        log_line "# selfhost lane: PASS"
+    else
+        LANE_RC=$?
+        [ "$LANE_RC" -eq 0 ] && LANE_RC=1
+        log_line "# selfhost lane: FAIL rc=$LANE_RC"
+        # checkall 已失败时失败项行已被占用；仅当 checkall 通过时补一行
+        [ "$RC" -eq 0 ] && log_line "失败项：selfhost"
+    fi
+    { echo "# ======== selfhost lane 结束 ========"; echo "# lane_rc=$LANE_RC"; } >>"$LOG"
+fi
+
 # ── 失败留证：checkall 下次运行会 rm -rf build/checkall/t5，先复制 ──
 if [ "$RC" -ne 0 ]; then
     FAIL_DIR="$RUN_DIR/failure"
@@ -517,6 +544,9 @@ if [ "$RC" -ne 0 ]; then
         [ -f "$f" ] || continue
         cp -a "$f" "$FAIL_DIR/" 2>/dev/null || true
     done < <(grep -oE '/tmp/checkall-[A-Za-z0-9._-]+' "$LOG" 2>/dev/null | sort -u || true)
+    if [ "$LANE_RC" -ne 0 ] && [ -d "$ROOT/build/nightly/selfhost/latest" ]; then
+        cp -a "$ROOT/build/nightly/selfhost/latest" "$FAIL_DIR/selfhost-lane" 2>/dev/null || true
+    fi
     if [ -z "$(ls -A "$FAIL_DIR" 2>/dev/null || true)" ]; then
         rmdir "$FAIL_DIR" 2>/dev/null || true
     else
@@ -528,7 +558,7 @@ fi
 VERDICT=fail
 if [ "$INTERRUPTED" -eq 1 ]; then
     VERDICT=interrupted
-elif [ "$RC" -eq 0 ]; then
+elif [ "$RC" -eq 0 ] && [ "$LANE_RC" -eq 0 ]; then
     VERDICT=pass
 elif [ "$RC" -eq 2 ]; then
     VERDICT=error
