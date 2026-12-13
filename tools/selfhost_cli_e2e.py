@@ -199,6 +199,17 @@ def main(argv=None):
              os.path.join(cases_dir, "01_basics.py")], timeout=120, cwd=ROOT, env=env)
     meta("-O2 fail-closed 非零且 stderr 有说明", r["rc"] != 0 and b"-O2" in r["err"],
          "rc=" + str(r["rc"]) + " " + firstline(r["err"]))
+    asan_bin = os.path.join(bin_dir, "asan")
+    r = run([seed, "build", "--asan", "-O0", "-o", asan_bin,
+             os.path.join(cases_dir, "01_basics.py")], timeout=180, cwd=ROOT, env=env)
+    asan_ok = r["rc"] == 0 and os.path.isfile(asan_bin)
+    if asan_ok:
+        env_asan = dict(env)
+        env_asan["ASAN_OPTIONS"] = "detect_leaks=0"
+        ar = run([asan_bin], timeout=120, cwd=ROOT, env=env_asan, stdin_data=b"")
+        asan_ok = ar["rc"] == 0
+    meta("--asan build+run rc=0（rt_asan.o 同目录）", asan_ok,
+         "rc=" + str(r["rc"]) + " " + firstline(r["err"]))
 
     print("")
     print("[1/4] 扫描语料（找 seed-canonical accepted/rejected 样本，scan-cap=" +
