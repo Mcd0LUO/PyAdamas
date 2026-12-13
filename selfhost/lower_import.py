@@ -1062,15 +1062,47 @@ def imp_infer_holes(m: IrMod, body: list[Node], ext: list[str]) -> None:
 #   * asm 按 type_tags 形态发射（ptag 侧信道等）。
 # 本段只做 lower 侧可复刻的前三件事；asm 的 type_tags 发射见 R59 报告。
 LANG_GAPS: list[int] = [0]
+TYPE_TAGS: list[int] = [0]
 LG_FUNC_TY: str = "func(unknown=?, **unknown) -> unknown"
 LG_DC_NAME: str = "dataclass"
 
 def lg_on() -> int:
     return LANG_GAPS[0]
 
-def lower_lang_gaps() -> int:
-    # asm 侧（parse_ir）取 lower 的 lang_gaps 判定（进程内交接；canonical 单模块）。
-    return LANG_GAPS[0]
+def lower_type_tags() -> int:
+    # asm 侧（parse_ir / IR 快加载）取 lower 的 type_tags 判定（进程内交接；
+    # canonical 单模块）。含 lang_gaps 强制开与 stage0 的按需开两种来源。
+    return TYPE_TAGS[0]
+
+def tt_env() -> int:
+    # stage0 main.cpp 的 PYADAMAS_TYPE_TAGS 三态：1 强制开 / 0 强制关 / 未设 -1。
+    v = os.getenv("PYADAMAS_TYPE_TAGS")
+    if v == None:
+        return -1
+    # 收窄成 str 再比字面量：L5 自身由 stage0 -O2 编译，Optional[str] == 字面量
+    # 的 IR 形态（str | None 的 cmp.eq）会走指针比较（C++ 契约档语义），
+    # 静态 str 才走内容比较。
+    v2: str = v
+    if v2 == "1":
+        return 1
+    if v2 == "0":
+        return 0
+    return -1
+
+def tt_compute(srcpath: str) -> int:
+    # stage0 prepare_program 的 type_tags 优先级复刻（canonical 单模块 = p.order
+    # 单元素口径）：lang_gaps 强制开 > env=1 > env=0 > 源码按需。
+    # 按需判据与 stage0 program_wants_type_tags 一致：**源码包含** isinstance
+    #（不看 AST，注释/字符串命中同样开启 —— 误报代价只是 unknown 值多一个 tag 字）。
+    if LANG_GAPS[0] == 1:
+        return 1
+    e: int = tt_env()
+    if e >= 0:
+        return e
+    src: str = read_source(srcpath)
+    if src.find("isinstance") >= 0:
+        return 1
+    return 0
 
 def lg_is_dc_dec(d: Node) -> int:
     # 装饰器表达式 → 是否 dataclass（stage0 decorator_is_dataclass 同口径：
@@ -1106,6 +1138,7 @@ def lg_module_uses_dataclass(body: list[Node]) -> int:
 def lg_setup(body: list[Node], srcpath: str) -> None:
     dynbig_scan_stmts(body)
     LANG_GAPS[0] = lg_module_uses_dataclass(body)
+    TYPE_TAGS[0] = tt_compute(srcpath)
 
 def lg_func_ty() -> str:
     return LG_FUNC_TY

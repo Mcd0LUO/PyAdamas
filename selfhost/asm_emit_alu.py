@@ -279,12 +279,23 @@ def gen_const(st: EmitState, f: Func, ins: Inst) -> None:
     d: str = dst_mop(f, st, ins.dst)
     if ins.op == "const.none":
         move_to(st, d, "$0")
-        # R51 P3：None 在 unknown 域仍是裸 0，tag 落 INT（type_tags=0 口径）。
-        emit_tag_imm(st, f, ins.dst, 1)
+        # R51 P3：None 在 unknown 域仍是裸 0。R73（type_tags 构建）：stage0
+        # ops.cpp ConstNone 给专 tag NONE(6)（repr/isinstance 才能区分）；
+        # 契约档（TYPE_TAGS=0）沿用 INT(1)（与 0 不可分）。
+        if ASM_TYPE_TAGS[0] == 1:
+            emit_tag_imm(st, f, ins.dst, 6)
+        else:
+            emit_tag_imm(st, f, ins.dst, 1)
         return
     v: int = ins.ival
     # R51 P3：tag 先写（stage0 ops.cpp gen_const_int 同一发射顺序）。
-    emit_tag_imm(st, f, ins.dst, 1)
+    # R73：bool 常量（True/False 降级成 const.int ty=bool）在 type_tags 构建
+    # 发 BOOL(7) tag（stage0 gen_const_int 的 ct->kind==Bool 判据）。
+    t: int = 1
+    if ASM_TYPE_TAGS[0] == 1 and ins.dst >= 0 and ins.dst < len(f.vtypes):
+        if f.vtypes[ins.dst] == "bool":
+            t = 7
+    emit_tag_imm(st, f, ins.dst, t)
     if v >= -2147483648 and v <= 2147483647:
         emit2(st, "movq", "$" + str(v), d)
     else:

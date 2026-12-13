@@ -721,9 +721,10 @@ def irf_load_module(text: str) -> Module:
         i += 1
     m: Module = Module(globals_, strings, pubs, funcs)
     # R59 m4-parity：asm.parse_ir 的 P2（type_tags）交接在快加载路径上同样要做 ——
-    # 否则 lang_gaps 构建的 ptag/模块 stub 发射被静默跳过（fixedpoint stage2
-    # 链接会因 import.module 的模块符号无定义而失败）。
-    m.type_tags = lower_lang_gaps()
+    # 否则 type_tags 构建的 ptag/模块 stub 发射被静默跳过（fixedpoint stage2
+    # 链接会因 import.module 的模块符号无定义而失败）。R73：判定源扩到
+    # lang_gaps 强制开 + stage0 按需开（lower.type_tags）。
+    m.type_tags = lower_type_tags()
     ASM_TYPE_TAGS[0] = m.type_tags
     m.global_tys = globals_tys
     m.cls_names = cls_names
@@ -796,8 +797,8 @@ def irf_from_lower(im: IrMod) -> Module:
         funcs.append(Func(fi, f.label, f.ret, params, slot_ty, blocks))
         fi += 1
     m: Module = Module(globals_, strings, pubs, funcs)
-    # 与 irf_load_module 同源的隐藏副作用（漏做 → lang_gaps 的 ptag 发射静默失效）。
-    m.type_tags = lower_lang_gaps()
+    # 与 irf_load_module 同源的隐藏副作用（漏做 → ptag 发射静默失效）。
+    m.type_tags = lower_type_tags()
     ASM_TYPE_TAGS[0] = m.type_tags
     m.global_tys = globals_tys
     cls_names: list[str] = []

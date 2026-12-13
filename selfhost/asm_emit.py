@@ -720,31 +720,6 @@ def gen_any_tagged(st: EmitState, f: Func, ins: Inst) -> None:
         else:
             emit2(st, "movq", "%rax", d3)
 
-def gen_rc_unknown_tagged(st: EmitState, f: Func, ins: Inst) -> None:
-    # backend/tag.cpp gen_rc_unknown_tagged（type_tags=0 口径）：
-    #   tag==0(UNK) -> 旧 pa_rc_*_unknown（探针）；tag<3 -> 非堆标量跳过；
-    #   tag>=3 -> 堆指针，直接 pa_rc_inc/dec/temp（免探针）。
-    v: int = ins.uses[0]
-    fb: str = fresh_label(st, "rcut_fb")
-    done: str = fresh_label(st, "rcut_done")
-    emit2(st, "movq", tag_mem(f, v), "%rax")
-    emit1(st, "testq", "%rax, %rax")
-    emit1(st, "je", fb)
-    emit2(st, "cmpq", "$3", "%rax")
-    emit1(st, "jl", done)
-    emit2(st, "movq", src_mop(f, st, v), ARG_REGS[0])
-    fast: str = "pa_rc_inc"
-    if ins.rt == "pa_rc_dec_unknown":
-        fast = "pa_rc_dec"
-    elif ins.rt == "pa_rc_temp_unknown":
-        fast = "pa_rc_temp"
-    emit1(st, "call", fast)
-    emit1(st, "jmp", done)
-    emit(st, fb + ":")
-    emit2(st, "movq", src_mop(f, st, v), ARG_REGS[0])
-    emit1(st, "call", ins.rt)
-    emit(st, done + ":")
-
 def emit_call_dst_tag(st: EmitState, f: Func, ins: Inst) -> None:
     # backend/tag.cpp emit_call_dst_tag：调用返回的 unknown dst 落 tag
     # （AnyFromF64 -> FBOX(3)、StrAny -> STR(4)，其余 UNK 探针回退）。
@@ -762,6 +737,8 @@ def emit_call_dst_tag(st: EmitState, f: Func, ins: Inst) -> None:
     emit_tag_imm(st, f, ins.dst, t)
 
 def gen_call_rt(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
+    if tag_rt_call(st, f, ins) == 1:
+        return
     if ins.rt == "pa_dict_try_get":
         gen_dict_tryget(st, m, f, ins)
         return
@@ -780,12 +757,10 @@ def gen_call_rt(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     if ins.rt == "pa_rc_mark":
         emit_rc_mark(st, f, ins)
         return
-    # R48 P0：unknown 域 RC 三入口（call_rt.cpp 普通编组：单实参 %rdi，void）。
     if (ins.rt == "pa_rc_inc_unknown" or ins.rt == "pa_rc_dec_unknown" or
             ins.rt == "pa_rc_temp_unknown"):
-        # R51 P3：tag 判别内联（stage0 backend/call_rc.cpp gen_rc_inline →
-        # gen_rc_unknown_tagged）：tag==0 回退探针；tag 3..5/>=8 直接调
-        # pa_rc_inc/dec/temp；type_tags=0 时 1..2 非堆跳过。
+        # R51 P3：tag 判别内联（call_rc.cpp gen_rc_inline → gen_rc_unknown_tagged）：
+        # tag==0 回退探针；tag 3..5/>=8 直接调 pa_rc_inc/dec/temp；非堆跳过。
         if vreg_tagged(f, ins.uses[0]) == 1:
             gen_rc_unknown_tagged(st, f, ins)
             return
