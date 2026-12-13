@@ -178,6 +178,15 @@ def gen_try(m: IrMod, f: IrFn, env: Env, n: Node, inside_fin: int = 0) -> None:
         gen_finally(m, f, env, n)
         f.zc_depth = depth
         return
+    gen_try_legacy(m, f, env, n, hnames, hbodies, htypes, pf)
+    f.zc_depth = depth
+
+
+def gen_try_legacy(m: IrMod, f: IrFn, env: Env, n: Node, hnames: list[str],
+                   hbodies: list[list[Node]], htypes: list[Node],
+                   pf: int) -> None:
+    # stage0 lower_try 的老 setjmp 路径（无 finally 或已在 finally 体内）：
+    # handler 保护区 + landing 块交给 lower_except_dispatch 分发。
     hs: int = e_push_handler(m, f)
     sj: int = e_setjmp_handler(m, f, hs)
     body_b: int = fn_new_block(f, "try.body")
@@ -199,7 +208,19 @@ def gen_try(m: IrMod, f: IrFn, env: Env, n: Node, inside_fin: int = 0) -> None:
     fn_switch(f, land)
     e_call_rt_void(m, f, "pa_handler_leave", [e_load_slot(m, f, hs, IR_INT)])
     gen_except_dispatch(m, f, env, n, end, else_b, hnames, hbodies, htypes, pf)
-    f.zc_depth = depth
+
+
+def gen_exceptional_finally(m: IrMod, f: IrFn, env: Env,
+                            fin: list[Node]) -> None:
+    # stage0 lower_try_zero_cost 的异常 finally 段：清理代码能再进入 try/except，
+    # 不能把待重抛异常留在共享 pending 槽；建立活动异常，正常落下就裸重抛。
+    ev: int = e_call_rt(m, f, "pa_exc_accept", IR_STR, [])
+    rc_dec(m, f, ev)
+    clean_push(f, "done", -1, [])
+    gen_stmts(m, f, env, fin)
+    clean_pop(f)
+    if not fn_term(f):
+        e_call_rt_void(m, f, "pa_reraise", [])
 
 
 def gen_except_dispatch(m: IrMod, f: IrFn, env: Env, n: Node, end: int,
@@ -441,13 +462,7 @@ def gen_try_zc(m: IrMod, f: IrFn, env: Env, n: Node, has_fin: int,
                             hnames, hbodies, htypes, pf)
         return
     # 异常路径：先建立活动异常，允许 finally 自己捕获异常或裸重抛。
-    ev2: int = e_call_rt(m, f, "pa_exc_accept", IR_STR, [])
-    rc_dec(m, f, ev2)
-    clean_push(f, "done", -1, [])
-    gen_stmts(m, f, env, maybe_grp(n, "finally:"))
-    clean_pop(f)
-    if not fn_term(f):
-        e_call_rt_void(m, f, "pa_reraise", [])
+    gen_exceptional_finally(m, f, env, maybe_grp(n, "finally:"))
     fn_switch(f, fin_block)
     gen_stmts(m, f, env, maybe_grp(n, "finally:"))
     if not fn_term(f):

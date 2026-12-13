@@ -60,6 +60,13 @@ def ir_remap_bb_text(text: str, to_new: list[int]) -> str:
     return text
 
 
+def ir_relocate_early_fin(f: IrFn) -> None:
+    # R75：stage0 删除 relocate_early_fin_blocks（零开销 finally 改由外层
+    # lower_finally 承担，不再把 finalbody 内联进早退块）。自举侧保留同名空
+    # 实现，只为维持拆分段顶层名字序列（tools/selfhost_split_check.py 口径）。
+    return
+
+
 def raise_cause_v(m: IrMod, f: IrFn, env: Env, c: Node) -> int:
     # stage0 lower_cause：先求 cause 表达式（副作用/求值序），显式 None 用哨兵
     # const.int 1（0 = 省略 from，保留旧 cause）。
@@ -72,18 +79,10 @@ def raise_cause_v(m: IrMod, f: IrFn, env: Env, c: Node) -> int:
     return v
 
 
-def raise_msg_bad_ty(aty: str) -> int:
-    # stage0 exc_raise.cpp：消息位实参不能是容器/类/函数（诊断错误而非静默）。
-    if aty[0:5] == "list[" or aty[0:6] == "tuple[" or aty[0:5] == "dict[" or aty[0:4] == "set[":
-        return 1
-    if aty[0:4] == "func":
-        return 1
-    if cls_find(aty) >= 0:
-        return 1
-    return 0
-
 
 def gen_raise(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
+    # stage0 Lowerer::lower_raise：先异常对象、后 cause；富异常实例 / 扁平异常值 /
+    # 按注册名抛出三条路径（形状判据见 lower_raise.gen_raise_ctor/_exc_mod）。
     kids: list[Node] = n.kids
     if len(kids) == 0:
         # 裸 raise：直接 pa_[eh_]reraise（当前异常由运行时维护）。
@@ -111,10 +110,8 @@ def gen_raise(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         nv0: int = e_const_str(m, f, intern_str(m, ty))
         e_call_rt_void(m, f, "pa_raise_instance", [inst, nv0])
         return
-    # 扁平异常值：内建异常构造（typecheck 给 Exception）/ Exception 变量 /
-    # 平自定义异常实例。C++ flat_value 的判据 = xt 是 Exception，或 xt 是平
-    # 异常类且名字形态不是异常类名（实例变量）；裸类名/直接构造仍按注册名抛出。
-    # 先求异常对象，再求 cause。
+    # 扁平异常值：xt 是 Exception，或 xt 是平异常类且名字形态不是异常类名
+    # （实例变量）；裸类名/直接构造仍按注册名抛出。
     flat_val: int = 0
     if ty == IR_EXC or is_exc_name(ty) == 1:
         flat_val = 1
@@ -136,67 +133,10 @@ def gen_raise(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             if named == 0:
                 flat_val = 1
     if flat_val == 1:
-        v0: int = gen_expr(m, f, env, exc)
-        cv0: int = e_const_int(m, f, 0)
-        if has_cause == 1:
-            cv0 = raise_cause_v(m, f, env, cause)
-        e_call_rt_void(m, f, raise_rt_name(f), [v0, cv0])
+        gen_raise_ctor(m, f, env, exc, has_cause, cause)
         return
-    # 按注册名抛出：裸类名 / 直接构造 / 模块属性异常名。
-    ename: list[str] = [""]
-    msg: int = -1
-    if exc.kind == "LEAF" and exc.head[0:5] == "Name(":
-        nm1: str = head_args(exc.head)
-        if exc_type_name_self(m, f, nm1, ename) != 1:
-            unsup("raise requires an exception name or instance")
-    elif exc.kind == "BIN" and exc.head[0:11] == "Attribute(.":
-        en1: str = pymodcls_exc_of_node(exc)
-        if en1 == "":
-            unsup("raise requires an exception name or instance")
-        ename[0] = en1
-    elif exc.kind == "CALL":
-        fk: list[Node] = maybe_grp(exc, "func:")
-        if len(fk) != 1:
-            unsup("raise func shape")
-        fn: Node = fk[0]
-        if fn.kind == "LEAF" and fn.head[0:5] == "Name(":
-            if exc_type_name_self(m, f, head_args(fn.head), ename) != 1:
-                unsup("raise requires an exception name or instance")
-        elif fn.kind == "BIN" and fn.head[0:11] == "Attribute(.":
-            en2: str = pymodcls_exc_of_node(fn)
-            if en2 == "":
-                unsup("raise requires an exception name or instance")
-            ename[0] = en2
-        else:
-            unsup("raise requires an exception name or instance")
-        if has_group(exc, "keywords:") == 1:
-            unsup("raise does not accept keyword arguments")
-        args: list[Node] = maybe_grp(exc, "args:")
-        if len(args) > 1:
-            gen_raise_args_multi(m, f, env, args, ename[0], has_cause, cause)
-            return
-        if len(args) == 1:
-            aty: str = expr_type(m, env, args[0])
-            if raise_msg_bad_ty(aty) == 1:
-                unsup("exception message must be a string or scalar")
-            av: int = gen_expr(m, f, env, args[0])
-            msg = convert_to_str(m, f, av, aty)
-    else:
-        unsup("raise requires an exception name or instance")
-    if msg < 0:
-        msg = e_const_int(m, f, 0)
-    if has_cause == 1:
-        tv: int = e_const_str(m, f, intern_str(m, ename[0]))
-        it: int = e_call_rt(m, f, "pa_exc_value_new", ename[0], [tv, msg])
-        rc_temp_push(m, f, it)
-        cv2: int = raise_cause_v(m, f, env, cause)
-        e_call_rt_void(m, f, raise_rt_name(f), [it, cv2])
-        return
-    tv2: int = e_const_str(m, f, intern_str(m, ename[0]))
-    nm_rt: str = "pa_raise"
-    if f.zc_depth > 0:
-        nm_rt = "pa_eh_raise"
-    e_call_rt_void(m, f, nm_rt, [tv2, msg])
+    gen_raise_exc_mod(m, f, env, exc, has_cause, cause)
+
 
 def store_exc_slot(m: IrMod, f: IrFn, s: int, v: int, ty: str) -> None:
     # stage0 store_slot（堆槽）：retain 一份 → 读旧值 → 写 → dec 旧值。

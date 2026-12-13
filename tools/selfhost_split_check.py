@@ -65,9 +65,10 @@ GROUPS = [
       "lower_inherit.py", "lower_expr.py", "lower_expr_a.py", "lower_expr2.py",
       "lower_op.py", "lower_op_eq.py", "lower_print.py", "lower_op_method.py", "lower_call_b.py", "lower_call.py", "lower_call_a.py", "lower_call2.py",
       "lower_fill.py", "lower_stmt.py", "lower_stmt_a.py", "lower_stmt_z.py", "lower_raise.py",
+"lower_assert.py", "lower_stmt2.py", "lower_infer.py",
+      "lower_infer2.py", "lower_for_cls.py", "lower_with.py",
       # R75 realign-exc：异常展开重写移植段（lower_exc.py；stage0 lower/exc.cpp）。
-      "lower_exc.py", "lower_assert.py", "lower_stmt2.py", "lower_infer.py",
-      "lower_infer2.py", "lower_for_cls.py", "lower_with.py", "lower_mod.py", "lower_mod_a.py", "lower_mod2.py", "lower_async.py",
+      "lower_exc.py", "lower_mod.py", "lower_mod_a.py", "lower_mod2.py", "lower_async.py",
      "lower_async2.py", "lower_gen.py", "lower_gen2.py", "lower_closure.py", "lower_builtin2.py", "lower_builtin3.py", "lower_set.py",
      "lower_borrow.py", "lower_io.py", "lower_fixed.py", "lower_subprocess.py",
      # R66 B10：推导式表达式级降级（新增尾段）。
@@ -442,7 +443,9 @@ POST_SPLIT_EDITS = {
                "+ sig_heap_ok 签名面 + 模块异常别名 except；153_traceback/"
                "fd_wait_invalid_range/568_asyncio_timeout_error IR+asm 逐字节",
                "R73 cov-m1: lower_decl_a.py（类属性读/存降级尾段）与 lower_call_b.py（repr/str(tuple) 助手 + 构造降级头段）切出；B17/B13/B12 扩展",
-               "c2c80446fa96f042"),
+               "c2c80446fa96f042",
+               "R75 realign-exc: 新增 lower_exc.py 段（stage0 lower/exc.cpp 异常展开重写移植：collect_zero_cost_tries 形状判定 + lower_try 分派 + lower_except_dispatch + lower_finally 双变体 + lower_try_zero_cost）；lower_raise/lower_stmt2 的 raise 重写与 emit_cleanup_exits 新口径；删除 early_fin_blocks/relocate_early_fin；lower_mod 异常段移出",
+               "2083d86dd19f85c3"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module
@@ -671,7 +674,9 @@ POST_SPLIT_EDITS = {
                "pa_gen_throw 注册 + 生成器终结指令（gen.yield/await/rethrow/done）CFG 后继"
                "口径修正（与 stage0 regalloc.cpp succ 同口径）",
                "R73 cov-m1: asm_main.py 入口 main 尾段切出；cov-m1 的打印/内建 asm 注册",
-               "6adeb1a26fe909e4"),
+               "6adeb1a26fe909e4",
+               "R75 realign-exc: frame-record owned_unknown 推导补 slot_unknown 历史位（堆槽出口释放为 pa_rc_dec_unknown 时 → orq $1）",
+               "6d73c587d22fce1a"),
     # R48 P0（p0ir）：模块级 try 的 except-as 绑定名占 unknown 全局 + 出口
     # release_globals/release_heap_slots 口径；`b = []` 的 list[unknown] 洞与
     # 使用点细化（refine walker 从 lower_mod 移到 lower_op）；for-range 循环
