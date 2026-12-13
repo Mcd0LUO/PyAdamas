@@ -3,8 +3,8 @@
 # 顺序契约：lower_stmt.py → lower_mod.py → lower_mod2.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
-        unsup("class global missing: " + ci.name)
-    store_global(m, f, gci, obj)
+            unsup("class global missing: " + ci.name)
+        store_global(m, f, gci, obj)
 
 # ── 模块级全局扫描（复刻 lower hoist_globals / scan_globals）──────────────
 def scan_add_name(tg: Node, out: list[str]) -> None:

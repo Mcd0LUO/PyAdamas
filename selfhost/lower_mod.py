@@ -459,12 +459,12 @@ def gen_class_decos(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     ci0: int = cls_find(cn)
     if ci0 < 0 or len(CLASSES[ci0].dec_nodes) == 0:
         return
-    cgi: int = gfind(m, "__pyadamas$class$" + cn)
-    if cgi < 0:
-        unsup("class global missing: " + cn)
-    dgi: int = gadd(m, "__pyadamas$classdeco$" + cn, "unknown")
+    dgi: int = gfind(m, "__pyadamas$classdeco$" + cn)
+    if dgi < 0:
+        unsup("classdeco global missing: " + cn)
     decs: list[Node] = CLASSES[ci0].dec_nodes
     i: int = len(decs) - 1
+    val: int = -1
     while i >= 0:
         dn: Node = decs[i]
         fi: int = -1
@@ -481,9 +481,15 @@ def gen_class_decos(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         res: int = e_call_direct(m, f, m.fn_expected[fi - 1], rty, [arg0])
         rc_temp_push_unknown(m, f, res)
         store_global_src(m, f, dgi, res, "unknown")
+        val = res
         i -= 1
-    val: int = e_load_global(m, f, dgi, "unknown")
-    store_global_src(m, f, cgi, val, "unknown")
+    # R74 P0：装饰器链结果存类全局（stage0 store_global 口径：unknown 源走
+    # rc_inc_unknown/rc_dec_unknown；class 全局此时才登记，全局编号顺序同 stage0）。
+    rc_inc_unknown(m, f, val)
+    cgi: int = gadd(m, "__pyadamas$class$" + cn, "type[" + cn + "]")
+    oldv: int = e_load_global(m, f, cgi, "type[" + cn + "]")
+    e_store_global_raw(m, f, cgi, val)
+    rc_dec_unknown(m, f, oldv)
 
 
 def class_val_ty(m: IrMod, env: Env, n: Node) -> str:

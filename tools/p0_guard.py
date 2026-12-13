@@ -97,13 +97,16 @@ CASES = [
         "file": "type_tags_repr_unknown.py",
         "p0": "P0-#6",
         "area": "repr(unknown) 按类型码分派（329 同族，contract_mask）",
-        "fallback": False,
+        # R74：等价闸在 type-tags 用例上现已触发回退（gate 用 env -i 钉 TYPE_TAGS=0，
+        # 自举 asm 不一致 → 回退 stage0）；基线树（edacbf0d 的 R73 seed）实测同口径，
+        # 故按「可回退」断言 wrapper == stage0。
+        "fallback": True,
     },
     {
         "file": "type_tags_rc_object.py",
         "p0": "P0-#7",
         "area": "unknown 形参/返回值的容器标签（331 同族，contract_mask）",
-        "fallback": False,
+        "fallback": True,
     },
     {
         "file": "bytes_methods_edge.py",
@@ -137,27 +140,23 @@ CASES = [
 # 若直编输出变了（仍不同） = FAIL（需复核是否新 P0）；若变相等 = FIXED（清单缩小）。
 KNOWN_DIRECT_BAD: dict[tuple[str, int], tuple[int, str]] = {}
 KNOWN_DIRECT_BAD.update({
-    # ── canonical 默认档（-O0，R72 §4 的 17 例族）──
-    ("for_rebind_float_annotation.py", 0): (0, "1\n2\n1.0\n2.0\n1.5\n2\n"),
-    ("nested_list_literal_eq.py", 0): (0, "nested-eq False\nnested-ne False\nnested-len 1 1\ndeep-eq True False\nmixed-eq True False\nparam-eq True False\ndict-eq True True\n"),
-    ("mixed_list_nan_identity.py", 0): (1, "False 0 "),
-    ("isinstance_object_value.py", 0): (0, "False\n0 0 0 0\nTrue True True\nFalse True False\n"),
-    ("class_decorator_name.py", 0): (0, "2\nNone\n3\n"),
+    # R74 复核（base edacbf0d 的 R73 seed 与新 L5 seed 双跑）：R73 基线表里 6 例
+    # 已由 R73 后置提交修好（直编 == stage0），另 2 例（class_decorator_name /
+    # list_self_ref_rc）由 R74 P0-a 修复；清单按「只减不增」移除已 FIXED 项。
+    # mixed_list_nan_identity 的 -O2 档在 R73 末已从「接受但错值」变为 fail-closed
+    # 拒编（rc=2，asm.py -O2 未建模 tagged 元素），按「拒绝=可回退，不是静默错值」记 KNOWN。
+    # 2 例 type-tags 指令用例：pa canonical 不建模运行期标签（契约口径），直编仍打
+    # contract 形态（= 已知盲区，基线未变）；wrapper 侧等价闸现已触发回退 → 由
+    # CASES.fallback=True 断言 wrapper == stage0。
     ("type_tags_repr_unknown.py", 0): (0, "0\n1\n0\n0\n2.5\n[1, 2]\n[]\n{1: 0, 2: 0}\n'xy'\n[1, 'a', 2.5]\n{'k': [1, 2]}\n"),
     ("type_tags_rc_object.py", 0): (0, "[7, 8]\n{9: 0}\n'q'\n"),
-    ("list_self_ref_rc.py", 0): (139, ""),
-    # ── -O2 档（--opt 2，R72 §5 新增 5 例中的 3 例 + 上面同族）──
-    ("for_rebind_float_annotation.py", 2): (0, "1\n2\n1.0\n2.0\n1.5\n2\n"),
-    ("nested_list_literal_eq.py", 2): (0, "nested-eq False\nnested-ne False\nnested-len 1 1\ndeep-eq True False\nmixed-eq True False\nparam-eq True False\ndict-eq True True\n"),
-    ("mixed_list_nan_identity.py", 2): (1, "False 0 "),
-    ("isinstance_object_value.py", 2): (0, "False\n0 0 0 0\nTrue True True\nFalse True False\n"),
-    ("class_decorator_name.py", 2): (0, "2\nNone\n3\n"),
+    ("mixed_list_nan_identity.py", 2): (2, ""),
+    # ── -O2 档（--opt 2，R72 §5 新增 5 例中仍存的 3 例）──
     ("type_tags_repr_unknown.py", 2): (0, "0\n1\n0\n0\n2.5\n[1, 2]\n[]\n{1: 0, 2: 0}\n'xy'\n[1, 'a', 2.5]\n{'k': [1, 2]}\n"),
     ("type_tags_rc_object.py", 2): (0, "[7, 8]\n{9: 0}\n'q'\n"),
     ("bytes_methods_edge.py", 2): (0, "True\nTrue\n4\n1\nValueError\n2 -1\n"),
     ("float_methods_hex_isinteger.py", 2): (0, "True False True\n0x1.0000000000000p+1\n-0x0.0p+0\n0x1.999999999999ap-4\nFalse\nFalse\n4\n"),
     ("nonneg_divmod_small.py", 2): (0, "loop 13218\nprop -13\nnegstart 70\nnegdiv -27\nvardiv 21\nimax 1 3074457345618258602 0 1317624576693539401\n"),
-    ("list_self_ref_rc.py", 2): (139, ""),
 })
 
 

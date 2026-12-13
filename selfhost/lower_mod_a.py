@@ -436,6 +436,14 @@ def gen_classdef(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     obj: int = e_call_rt(m, f, "pa_class_new", cty, [cidv, ctor, vtable, namev])
     rc_temp_push_borrowed(m, f, obj)
     # R60：类对象全局在类体求值之后创建（隐藏全局顺序 = stage0）。
-    gadd(m, "__pyadamas$class$" + ci.name, cty)
-    gci: int = gfind(m, "__pyadamas$class$" + ci.name)
-    if gci < 0:
+    # R74 P0：有类装饰器时类对象先绑隐藏全局 __pyadamas$classdeco$C（stage0
+    # bind_name_value(hidden) 口径；classdeco 全局先于 class 全局登记），装饰器链
+    # 结果最后由 gen_class_decos 存 __pyadamas$class$C。
+    gci: int = -1
+    if len(ci.dec_nodes) > 0:
+        gdi: int = gadd(m, "__pyadamas$classdeco$" + ci.name, "unknown")
+        store_global_src(m, f, gdi, obj, cty)
+    else:
+        gadd(m, "__pyadamas$class$" + ci.name, cty)
+        gci = gfind(m, "__pyadamas$class$" + ci.name)
+        if gci < 0:

@@ -543,7 +543,16 @@ def loc_hole_sub_evidence(m: IrMod, env: Env, st: Node, cand: list[str],
                 if base.kind == "LEAF" and base.head[0:5] == "Name(":
                     ci: int = idx_in_list(head_args(base.head), cand)
                     if ci >= 0:
-                        loc_hole_join_ev(evs, ci, vt)
+                        # R74 P0：切片赋值 a[l:r] = <list> 的元素证据 = 右值
+                        # list 的元素类型（stage0 merge_elem(ot->sub[0], value->sub[0])
+                        # 口径）；把整个 list 类型当元素证据会污染成 unknown。
+                        ix: Node = tg.kids[1]
+                        et: str = vt
+                        if ix.kind == "LABELED" and ix.head == "Slice":
+                            et = ""
+                            if vt[0:5] == "list[" and vt[5:len(vt) - 1] != "unknown":
+                                et = vt[5:len(vt) - 1]
+                        loc_hole_join_ev(evs, ci, et)
         j += 1
 
 
@@ -1181,5 +1190,4 @@ def cls_cattr_global(m: IrMod, owner: Cls, name: str) -> int:
                   owner.class_attr_tys[di])
         owner.class_attr_gis[di] = gi
     return gi
-
 
