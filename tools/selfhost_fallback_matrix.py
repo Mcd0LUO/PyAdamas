@@ -305,7 +305,7 @@ def scan_one(job):
     s0_ok = (rc == 0 and os.path.isfile(s0_bin))
 
     # 2) 自举 seed canonical 是否接受
-    rc, _out, err, ms, timed = run_cmd([seed, src, pa_s, '--mode=canonical'],
+    rc, _out, err, ms, timed = run_cmd([seed, src, pa_s, '--mode=canonical'] + cfg.get('pa_extra', []),
                                        cfg['compile_timeout'], ROOT, env)
     rec['pa'].update(canon_rc=rc, canon_ms=ms, canon_timed_out=timed,
                      canon_err='' if rc == 0 else (first_line(err) + ' | ' + last_line(err))[:500])
@@ -526,6 +526,7 @@ def cmd_matrix(args):
         gaps=gaps,
         parity=not args.no_parity,
         verbose=args.verbose,
+        pa_extra=(args.pa_extra.split() if args.pa_extra else []),
     )
     for key, label in (('stage0', 'stage0'), ('seed', 'seed'), ('rt_o', 'rt.o')):
         if not os.path.isfile(cfg[key]):
@@ -1009,6 +1010,7 @@ def main(argv):
     m.add_argument('--compile-timeout', type=int, default=120)
     m.add_argument('--no-parity', action='store_true', help='只跑接受矩阵，不出可执行/对拍')
     m.add_argument('--verbose', action='store_true', help='每例打印状态')
+    m.add_argument('--pa-extra', default='', help='额外传给 seed canonical 的参数（空格分隔），如 --opt-level=2')
     f = sub.add_parser('fallback', help='回退演练：C++ 接受/pa 拒绝样本的自动回退等价比对')
     f.add_argument('--stage0', default='')
     f.add_argument('--seed', default='')
