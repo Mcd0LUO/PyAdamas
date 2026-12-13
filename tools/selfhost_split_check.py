@@ -131,7 +131,7 @@ POST_SPLIT_EDITS = {
                      "一律 fail-closed）；pa_compiler.py 的 main 改调 cli_main + cli_usage（原 usage "
                      "文本移入新段、行限保持 1200）；L5 splice 的 full driver 前置 cli 分派并把 check "
                      "探针改名 check_probe。canonical 发射路径零改动（572 逐字节不变）",
-               "96762a773fb6c5c2"),
+               "d68a08b7fc9091ba"),
     # R45 gateway：lower 组新增 lower_native.py 段（native 模块成员表 + import/
     # from-import 降级），并接入 lower_mod/lower_expr/lower_call。
     # R46 pymod：lower 组新增 lower_pymod.py 段（纯 Python stdlib 源模块编译管线：
