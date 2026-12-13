@@ -1024,7 +1024,12 @@ def dict_literal_ty_full(m: IrMod, env: Env, n: Node) -> str:
         if ekt != IR_STR and ekt != IR_INT and ekt != IR_FLOAT:
             unsup("dict key type " + ekt)
         # R38 heapval：值面放宽到堆类型（dict[str, 类] / list[...] / dict[...]）。
-        if evt != IR_INT and evt != IR_STR and evt != IR_FLOAT and is_heap(evt) == 0:
+        # R74 P0 deep_nest：unknown 值（模块级全局跨 list/dict 重赋值后类型
+        # join 成 unknown）也是合法值域 —— stage0 dict[str, unknown] 字面量
+        # （val_own=2，写点按注册表 retain）。此前 fail-closed 把这族拒绝在
+        # canonical 之外；own_kind_of/retain_elem_kind 的 unknown 分支已就绪。
+        if (evt != IR_INT and evt != IR_STR and evt != IR_FLOAT and
+                evt != "unknown" and is_heap(evt) == 0):
             unsup("dict value type " + evt)
         kt = ekt if seen == 0 else join_elem_ty(kt, ekt)
         vt = evt if seen == 0 else join_elem_ty(vt, evt)
@@ -1067,3 +1072,85 @@ def dict_fromkeys_ret_ty(m: IrMod, env: Env, n: Node) -> str:
 def set_to_list_ty(ty: str) -> str:
     # R61 T-COV B14：list(set) 的静态结果类型（stage0 typecheck：list[元素]）。
     return "list[" + set_elem_ty(ty) + "]"
+
+# -- R74 P0 deep_nest: module-level global reassignment type join (stage0 declare semantics) --
+# moved from lower_op_method.py tail (1200-line hard limit); resolved by name at runtime.
+def container_family(ty: str) -> int:
+    # 容器族编号（list=1/dict=2/set=3/tuple=4；非容器 0）。用于 stage0
+    # declare 的 join 判据：跨族/容器 vs 非容器冲突会退化成 unknown。
+    if ty_is_list_ty(ty) == 1:
+        return 1
+    if ty_is_dict_ty(ty) == 1:
+        return 2
+    if ty_is_set_ty(ty) == 1:
+        return 3
+    if ty_is_tuple_ty(ty) == 1:
+        return 4
+    return 0
+
+
+def mod_assign_join(m: IrMod, nm: str, cur: str, vty: str) -> str:
+    # R73 P0：模块级重复赋值的全局槽类型（stage0 hoist_globals 取收尾符号类型）。
+    # 兼容的小集合外一律退化成 unknown —— 语义等同 stage0 typecheck 把变量
+    # 类型提升为 unknown（`_ = str` 后 `_ = int` 等）。
+    if cur == "":
+        return vty
+    if cur == vty or vty == "":
+        return cur
+    if ann_name_has(m.mod_body, nm) == 1:
+        # R73 P0：显式标注全局的声明类型固定（stage0 typecheck 对标注变量
+        # 赋值走 coerce，槽类型不变；`g: float = 1.5; g = 2` 仍是 float）。
+        return cur
+    # R74 P0 deep_nest：stage0 declare 的顺序是「sym 为 None/unknown → 直接换型」，
+    # 之后才是 assignable/join。此前 cur==unknown 保持 unknown 会把后续具体值
+    # 挡掉（C++ 会换成具体类型）。
+    if cur == "None":
+        return vty
+    if cur == "unknown":
+        return vty
+    if vty == "unknown":
+        return "unknown"
+    if (cur == IR_INT and vty == IR_BOOL) or (cur == IR_BOOL and vty == IR_INT):
+        return IR_INT
+    if ty_is_cls(cur) == 1 and ty_is_cls(vty) == 1:
+        return cur
+    if cur[0:5] == "func(" and vty[0:5] == "func(":
+        return cur
+    # R74 P0 deep_nest：容器族冲突（list <-> dict/set/tuple）或容器 vs 非容器
+    # 的未标注全局。stage0 declare 落到 join(...) = unknown；此前保持旧容器
+    # 类型（注释里的「容器/类/func 冲突保持旧类型」）会让 store/load 的 RC
+    # 口径错位 —— deep_nest 的 node 跨 list/dict/int 重赋值后运行期
+    # double-free。同族不同元素（list[unknown] vs list[list[unknown]]）仍按
+    # assignable 保持旧类型（stage0 同口径）。
+    cf: int = container_family(cur)
+    vf: int = container_family(vty)
+    if (cf != 0 or vf != 0) and cf != vf:
+        return "unknown"
+    if idx_in_list(nm, EMPTY_GLOB_NAMES) >= 0:
+        return cur
+    if cur[0:5] == "list[" and vty[0:5] == "list[":
+        if cur[5:len(cur) - 1] == vty[5:len(vty) - 1]:
+            return cur
+    if cur[0:5] == "dict[" and vty[0:5] == "dict[":
+        if dict_key_ty(cur) == dict_key_ty(vty) and dict_val_ty(cur) == dict_val_ty(vty):
+            return cur
+    # R73 P0：只有标量域互斥（str/bytes vs int/float/bool，如 `_ = str` 后
+    # `_ = int`）才退化成 unknown；类/func 冲突保持旧类型（stage0 拒绝
+    # 或走各自专路径，激进 unknown 会打断既有的 append/dict 降级）。
+    sc: int = 0
+    if (cur == IR_INT or cur == IR_BOOL or cur == IR_FLOAT or cur == IR_STR or
+            cur == "bytes"):
+        sc += 1
+    if (vty == IR_INT or vty == IR_BOOL or vty == IR_FLOAT or vty == IR_STR or
+            vty == "bytes"):
+        sc += 1
+    if sc == 2:
+        ni: int = 0
+        if cur == IR_INT or cur == IR_BOOL or cur == IR_FLOAT:
+            ni += 1
+        if vty == IR_INT or vty == IR_BOOL or vty == IR_FLOAT:
+            ni += 1
+        if ni != 2:
+            return "unknown"
+    return cur
+

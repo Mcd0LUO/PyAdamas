@@ -885,54 +885,6 @@ def empty_glob_del(nm: str) -> None:
         i += 1
 
 
-def mod_assign_join(m: IrMod, nm: str, cur: str, vty: str) -> str:
-    # R73 P0：模块级重复赋值的全局槽类型（stage0 hoist_globals 取收尾符号类型）。
-    # 兼容的小集合外一律退化成 unknown —— 语义等同 stage0 typecheck 把变量
-    # 类型提升为 unknown（`_ = str` 后 `_ = int` 等）。
-    if cur == "":
-        return vty
-    if cur == vty or vty == "":
-        return cur
-    if ann_name_has(m.mod_body, nm) == 1:
-        # R73 P0：显式标注全局的声明类型固定（stage0 typecheck 对标注变量
-        # 赋值走 coerce，槽类型不变；`g: float = 1.5; g = 2` 仍是 float）。
-        return cur
-    if cur == "unknown" or vty == "unknown":
-        return "unknown"
-    if (cur == IR_INT and vty == IR_BOOL) or (cur == IR_BOOL and vty == IR_INT):
-        return IR_INT
-    if ty_is_cls(cur) == 1 and ty_is_cls(vty) == 1:
-        return cur
-    if cur[0:5] == "func(" and vty[0:5] == "func(":
-        return cur
-    if idx_in_list(nm, EMPTY_GLOB_NAMES) >= 0:
-        return cur
-    if cur[0:5] == "list[" and vty[0:5] == "list[":
-        if cur[5:len(cur) - 1] == vty[5:len(vty) - 1]:
-            return cur
-    if cur[0:5] == "dict[" and vty[0:5] == "dict[":
-        if dict_key_ty(cur) == dict_key_ty(vty) and dict_val_ty(cur) == dict_val_ty(vty):
-            return cur
-    # R73 P0：只有标量域互斥（str/bytes vs int/float/bool，如 `_ = str` 后
-    # `_ = int`）才退化成 unknown；容器/类/func 冲突保持旧类型（stage0 拒绝
-    # 或走各自专路径，激进 unknown 会打断既有的 append/dict 降级）。
-    sc: int = 0
-    if (cur == IR_INT or cur == IR_BOOL or cur == IR_FLOAT or cur == IR_STR or
-            cur == "bytes"):
-        sc += 1
-    if (vty == IR_INT or vty == IR_BOOL or vty == IR_FLOAT or vty == IR_STR or
-            vty == "bytes"):
-        sc += 1
-    if sc == 2:
-        ni: int = 0
-        if cur == IR_INT or cur == IR_BOOL or cur == IR_FLOAT:
-            ni += 1
-        if vty == IR_INT or vty == IR_BOOL or vty == IR_FLOAT:
-            ni += 1
-        if ni != 2:
-            return "unknown"
-    return cur
-
 
 def empty_glob_add(nm: str) -> None:
     i: int = 0
