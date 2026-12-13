@@ -292,10 +292,18 @@ command -v cc >/dev/null 2>&1 || fallback "缺少 cc（自举产物需要链接�
 if [ -z "$RT_O" ] || [ ! -f "$RT_O" ]; then fallback "找不到 rt.o（PYADAMAS_RT_O / 自举二进制同目录）" 2; fi
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/pyadamas-sh.XXXXXX") || fallback "mktemp 失败" 2
 
+# R75：**种子编译器也必须跑在契约 env 下**（与下面的 stage0 参考一致）。
+# 否则种子按生产默认发射、参考按契约 env 发射，等价闸对所有程序都会失败，
+# 自举路径退化成 100% 回退（R74 实测 -O2 接管率仅 2% 的根因）。
+CONTRACT_ENV="PYADAMAS_NO_RA=1 PYADAMAS_FWD_TEMP=0 PYADAMAS_SLOT_FWD=0 PYADAMAS_FWD_GLOBAL=0"
+CONTRACT_ENV="$CONTRACT_ENV PYADAMAS_CALL_LEA=0 PYADAMAS_INT_TESTFUSE=0 PYADAMAS_STG_FWD=0"
+CONTRACT_ENV="$CONTRACT_ENV PYADAMAS_LEN_CMP=0 PYADAMAS_IDX_FAST=0 PYADAMAS_RA_SLOTALIAS=0"
+CONTRACT_ENV="$CONTRACT_ENV PYADAMAS_EXIT_DEC_ELIDE=0 PYADAMAS_STR_INT_INLINE=1 PYADAMAS_I2S_RANGE=0"
+CONTRACT_ENV="$CONTRACT_ENV CANON_IR_TEXT=1"
 if [ "$OPTLEVEL" = "2" ]; then
-  "$SELFHOST_BIN" canonical "$SRC_ABS" "$TMP/prog.s" --opt-level=2 > "$TMP/seed.out" 2> "$TMP/seed.err"
+  env $CONTRACT_ENV "$SELFHOST_BIN" canonical "$SRC_ABS" "$TMP/prog.s" --opt-level=2 > "$TMP/seed.out" 2> "$TMP/seed.err"
 else
-  "$SELFHOST_BIN" canonical "$SRC_ABS" "$TMP/prog.s" > "$TMP/seed.out" 2> "$TMP/seed.err"
+  env $CONTRACT_ENV "$SELFHOST_BIN" canonical "$SRC_ABS" "$TMP/prog.s" > "$TMP/seed.out" 2> "$TMP/seed.err"
 fi
 SH_RC=$?
 if [ "$SH_RC" -ne 0 ]; then
@@ -311,11 +319,6 @@ fi
 # 对含 isinstance 的程序按需开标签，pa 未建模标签路径 → 这类程序会因 asm 不一致回退。
 # 关闭闸门（只看自举接受/拒绝）：PYADAMAS_SELFHOST_UNGATED=1。
 if [ "${PYADAMAS_SELFHOST_UNGATED:-0}" != "1" ] && stage0_available; then
-  CONTRACT_ENV="PYADAMAS_NO_RA=1 PYADAMAS_FWD_TEMP=0 PYADAMAS_SLOT_FWD=0 PYADAMAS_FWD_GLOBAL=0"
-  CONTRACT_ENV="$CONTRACT_ENV PYADAMAS_CALL_LEA=0 PYADAMAS_INT_TESTFUSE=0 PYADAMAS_STG_FWD=0"
-  CONTRACT_ENV="$CONTRACT_ENV PYADAMAS_LEN_CMP=0 PYADAMAS_IDX_FAST=0 PYADAMAS_RA_SLOTALIAS=0"
-  CONTRACT_ENV="$CONTRACT_ENV PYADAMAS_EXIT_DEC_ELIDE=0 PYADAMAS_STR_INT_INLINE=1 PYADAMAS_I2S_RANGE=0"
-  CONTRACT_ENV="$CONTRACT_ENV CANON_IR_TEXT=1"
   if env -i PATH="$PATH" $CONTRACT_ENV "$STAGE0_BIN" asm "-O$OPTLEVEL" "$SRC_ABS" > "$TMP/ref.s" 2> "$TMP/ref.err"; then
     if ! cmp -s "$TMP/prog.s" "$TMP/ref.s"; then
       fallback "自举 asm 与 stage0 -O$OPTLEVEL（契约 env）不一致：pa 未逐字节复刻该程序，为避免静默错值回退（PYADAMAS_SELFHOST_UNGATED=1 可关闭闸门）" 2
