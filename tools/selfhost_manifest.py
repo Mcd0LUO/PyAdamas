@@ -160,7 +160,11 @@ GROUPS = collections.OrderedDict([
     # 必须在 pa_compiler 之前，供 compile_canonical 调用）。
     # R66 T-SPEED：pc_irfast.py 热路径微优化（首字符/字符判据替代逐行切片、note 与
     # call 实参快路径、块 insts 缓存）——只改本段实现，不增删段/不改顺序；产物逐字节不变。
-    ("pc", ["pc_base.py", "pc_irfast.py", "pc_native.py", "pa_compiler.py", "pc_tail.py"]),
+    # R72 CLI：pc_cli.py = 自举编译器的用户 CLI（build/run/asm/check/deps/--help）。
+    # 必须排在 pc_native 之前（class Native 的类体跨 pc_native.py -> pa_compiler.py
+    # 两段，新段插在中间会把类体切断）；函数体对 compile_canonical 的调用在运行时
+    # 解析（pa_compiler.py 在后），模块加载期无前向依赖。
+    ("pc", ["pc_base.py", "pc_irfast.py", "pc_cli.py", "pc_native.py", "pa_compiler.py", "pc_tail.py"]),
 ])
 
 # canonical 编译器拼接 = parser（段尾 main 裁掉）+ desugar + asm（段尾 main 裁掉）+ lower + ir + opt + pc（含 main）。

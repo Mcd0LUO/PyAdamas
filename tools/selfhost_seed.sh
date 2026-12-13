@@ -15,8 +15,11 @@
 #
 # 产物布局（build/seed/，已被 .gitignore 的 build/ 覆盖；L5 绝对路径进产物，
 # 跨机器复现须保持同路径）：
-#   L5_full.py / seed / manifest.json
+#   L5_full.py / seed / rt.o（+ rt_asan.o，若 stage0 同目录存在）/ manifest.json
 #   --verify 追加：P1.s / P2.s / stage2 / stage3
+#
+# R72 CLI（docs/arch/164-r72-selfhost-cli.md）：seed 同时是用户前端（build/run/asm/
+# check/deps/--help）；rt.o 放在 seed 同目录后 `seed build/run` 默认可定位运行时。
 #
 # 用法：bash tools/selfhost_seed.sh [--dry-run|--verify] [选项]
 #   --stage0 PATH       C++ 编译器（默认 PYADAMAS_STAGE0 → build/lead/pyadamas → 主树同路径）
@@ -145,6 +148,8 @@ dry_run() {
   say "[2/5] python3 $SELFHOST_SPLICE gen --work $WORK/l5gen && cp $WORK/l5gen/amal/L5_full.py $L5"
   say "[3/5] ( cd $ROOT && PYADAMAS_CACHE_DIR=$CACHE0 $STAGE0 build $OLEVEL -o $SEED $L5 )"
   say "      smoke: $SEED $SMOKE $WORK/smoke.s --mode=canonical"
+  say "      cli  : $SEED --help；$SEED deps --json /dev/stdin <<< 'x = 1'"
+  say "      rt.o : cp $RT_O $OUT/rt.o（自举 build/run 的默认运行时对象）"
   if [ "$VERIFY" = "1" ]; then
     say "[4/5] $SEED $L5 $OUT/P1.s --mode=canonical"
     say "      as --64 -o $WORK/gen/prog.o $OUT/P1.s && cc -O0 -o $OUT/stage2 $WORK/gen/prog.o $RT_O -lm -lpthread -ldl"
@@ -246,6 +251,14 @@ SEED_SHA=$(sha "$SEED")
 seed_run "$SEED" "$SMOKE" "$WORK/smoke.s" --mode=canonical > "$WORK/smoke.out" 2> "$WORK/smoke.err" || { tail -5 "$WORK/smoke.err" >&2; failrun "seed 冒烟失败（canonical 发射 rec_fact）"; }
 [ -s "$WORK/smoke.s" ] || failrun "seed 冒烟产物为空"
 say "      smoke：canonical accepted（$(wc -l < "$WORK/smoke.s") 行 asm）"
+# R72 CLI：seed 同目录放 rt.o（自举 build/run 默认查找）；rt_asan.o 存在时一并复制（--asan）。
+cp "$RT_O" "$OUT/rt.o" || failrun "cannot copy rt.o next to seed"
+ASAN_RT="$(dirname "$RT_O")/rt_asan.o"
+if [ -f "$ASAN_RT" ]; then cp "$ASAN_RT" "$OUT/rt_asan.o" || failrun "cannot copy rt_asan.o next to seed"; fi
+seed_run "$SEED" --help > "$WORK/cli_help.out" 2> "$WORK/cli_help.err" || failrun "seed --help 失败"
+seed_run "$SEED" deps --json /dev/stdin <<< 'x = 1' > "$WORK/cli_deps.json" 2> "$WORK/cli_deps.err" || failrun "seed deps --json 失败"
+CLI_VERSION=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert isinstance(d.get("compiler"), dict); print(d["compiler"].get("version", ""))' "$WORK/cli_deps.json") || failrun "seed deps --json 不是合法 JSON"
+say "      cli  ：--help ok；deps --json ok（version=$CLI_VERSION，rt.o 已复制）"
 say "      seed sha256=$(printf %s "$SEED_SHA" | short)..."
 say ""
 

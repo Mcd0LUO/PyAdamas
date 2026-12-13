@@ -1190,11 +1190,11 @@ def main() -> int:
             sys.stderr.write("batch: failures=" + str(bfail) + " of " + str(bn) + chr(10))
             return 1
         return 0
+    # R72：用户 CLI（build/run/asm/check/deps/--help）在 pc_cli.py；本函数只做分派：
+    # >=0 = CLI 已处理；-1 = 不是 CLI 子命令 -> 走下面的 legacy <src> <out> 路径。
+    cli_rc: int = cli_main(args)
+    if cli_rc >= 0:
+        return cli_rc
     if len(args) < 3:
-        sys.stderr.write("usage: pa_compiler <src.py> <out.s> [--stats] " +
-                         "[--mode=native|canonical|auto] " +
-                         "[--opt=fold|inline|licm|ifconv|ilv|bce|all|pipe|none] " +
-                         "[--opt-level=1|2] [--opt-report] [--opt-strict] [--emit-level=o0|o2]\n" +
-                         "       pa_compiler batch <src.py> <out.s> [<src.py> <out.s> ...]\n")
-        return 2
+        return cli_usage()
     srcpath: str = args[1]

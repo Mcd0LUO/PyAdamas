@@ -282,7 +282,10 @@ DRIVERS = collections.OrderedDict([
         # driver 兼作多模探针：tokens/ast/check 供 tests/run 全语料对拍（复用 L0..L4 口径），
         # ir/canonical/native 直接走编译器主体（canonical 产物 = <out>.s + <out>.s.ir）；
         # 未命中探针模式时回退 pa_compiler CLI（<src> <out> [--mode=...] [--stats]）。
-        modes=[("tokens", ["tokens"]), ("ast", ["ast"]), ("check", ["check"])],
+        # R72：check 探针改名 check_probe —— 用户 CLI（pc_cli.py）接管 `check <src>`
+        # 的可编译性检查语义；L5 基线回归（selfhost_splice.py l5base/check_diff）
+        # 显式走 check_probe，输出/rc 口径与旧 check 完全一致。
+        modes=[("tokens", ["tokens"]), ("ast", ["ast"]), ("check_probe", ["check_probe"])],
         lines=[
             "",
             "# R61 B1：L5 生产 driver 的 -O2 入口（与 selfhost/pa_compiler.py main 的 opt_cli_parse 同口径）。",
@@ -309,8 +312,13 @@ DRIVERS = collections.OrderedDict([
             "    return 0",
             "def main() -> int:",
             "    args: list[str] = sys.argv",
+            "    # R72：用户 CLI（build/run/asm/check/deps/--help）先行；>=0 = 已处理，",
+            "    # -1 = 不是 CLI 子命令 -> 落到下面的探针/legacy 模式。",
+            "    crc: int = @compiler.cli_main@(args)",
+            "    if crc >= 0:",
+            "        return crc",
             "    if len(args) < 3:",
-            "        sys.stderr.write(" + Q + "usage: stage1full <tokens|ast|check|ir|canonical|native|batch> <src> [out] [--opt-level=1|2] [--opt-report] [--opt-strict]" + Q + " + chr(10))",
+            "        sys.stderr.write(" + Q + "usage: stage1full <tokens|ast|check_probe|ir|canonical|native|batch> <src> [out] [--opt-level=1|2] [--opt-report] [--opt-strict]" + Q + " + chr(10))",
             "        return 2",
             "    mode: str = args[1]",
             "    path: str = args[2]",
@@ -324,7 +332,7 @@ DRIVERS = collections.OrderedDict([
             "        @desugar.desugar_module@(mod)",
             "        @parser.dump_module@(mod)",
             "        return 0",
-            "    if mode == " + Q + "check" + Q + ":",
+            "    if mode == " + Q + "check_probe" + Q + ":",
             "        f = open(path, 'r')",
             "        src: str = f.read()",
             "        f.close()",
@@ -446,7 +454,14 @@ MODE_META = collections.OrderedDict([
                  note="stage0 ast 逐字节")),
     ("check", dict(ref="check", semantic=True,
                    note="stage0 check 规范化（rc 类别 + 首条 error 行号）逐字节")),
+    # R72：L5 驱动的 check 探针改名（用户 CLI 的 check 由 selfhost/pc_cli.py 接管；
+    # 探针输出/rc 与旧 check 完全一致，供 l5base/check_diff 基线对拍）。
+    ("check_probe", dict(ref="check", semantic=True,
+                         note="L5 驱动 check 探针（R72 改名；check_match 口径同上）")),
 ])
+
+# L5 驱动的探针模式（l5base/报告用；check_probe 是 R72 前 check 的原样口径）。
+L5_PROBE_MODES = ("tokens", "ast", "check_probe")
 
 LAYERS = collections.OrderedDict([
     ("L0_lexer", dict(modules=["lexer"], driver="tokens",
@@ -2378,12 +2393,13 @@ def l5_acceptance_summary(base, l5):
     """
     gates = collections.OrderedDict()
     l5base = ((base or {}).get("layers") or {}).get("L5_full") or {}
-    for mode in ("tokens", "ast", "check"):
+    for mode in L5_PROBE_MODES:
         c = l5base.get(mode)
         if not c:
             continue
-        gates[mode] = dict(ok=c["ok"], ref=c["ref"], bad=c["bad"],
-                           pass_=(c["bad"] == 0 and c["ref"] > 0))
+        gate_name = "check" if mode == "check_probe" else mode
+        gates[gate_name] = dict(ok=c["ok"], ref=c["ref"], bad=c["bad"],
+                                pass_=(c["bad"] == 0 and c["ref"] > 0))
     canon = (l5 or {}).get("counts") or {}
     if canon:
         gates["ir"] = dict(ok=canon.get("ir_ok", 0), ref=canon.get("ref_ok", 0),
@@ -2707,9 +2723,10 @@ def build_markdown(summary):
         lc5 = l5s["counts"]
         lines.append("| 口径 | 结果 |")
         lines.append("|---|---|")
-        for mode in ("tokens", "ast", "check"):
+        for mode in L5_PROBE_MODES:
             c = base["layers"]["L5_full"][mode]
-            lines.append("| L5 " + mode + "（tests/run，逐字节） | " + str(c["ok"]) +
+            label = "check" if mode == "check_probe" else mode
+            lines.append("| L5 " + label + "（tests/run，逐字节） | " + str(c["ok"]) +
                          "/" + str(c["ref"]) +
                          ("（100%）" if c["bad"] == 0 else "；bad=" + str(c["bad"])) +
                          " |")
@@ -2994,7 +3011,7 @@ def cmd_l5base(args):
     if args.check_diff:
         say("  check_diff（tests/run + tests/fail + tests/strict）...")
         l5["check_diff"] = check_diff_extended(stage0, exe, args.corpus_limit,
-                                               jobs, prefix=["check"])
+                                               jobs, prefix=["check_probe"])
         cd = l5["check_diff"]["counts"]
         say("  check_diff checked=%-4d agree=%-4d (%5.1f%%) pos=%d/%d neg=%d/%d "
             "line=%d/%d fp=%d fn=%d" % (
@@ -3128,7 +3145,7 @@ def cmd_stage1(args):
         say("  L5 canonical baseline_ok = " + str(lc["baseline_ok"]))
         if args.l5_check_diff:
             l5cd = check_diff_extended(stage0, bins["L5_full"]["exe"],
-                                       args.corpus_limit, jobs, prefix=["check"])
+                                       args.corpus_limit, jobs, prefix=["check_probe"])
             l5["check_diff"] = l5cd
             cd = l5cd["counts"]
             say("  check_diff checked=%-4d agree=%-4d (%5.1f%%) pos=%d/%d neg=%d/%d "

@@ -148,8 +148,11 @@ bash tools/selfhost_seed.sh --verify --no-rebuild  # 复用已有 L5/seed 直接
 ```
 
 - 产物：`build/seed/{L5_full.py,seed,manifest.json}`；`--verify` 另加 `P1.s/P2.s/stage2/stage3`。
+  R72 起另把 rt.o（stage0 同目录存在 rt_asan.o 时一并）复制到 seed 同目录，并追加 CLI 冒烟
+  `seed --help` / `seed deps --json`（自举前端默认经编译器同目录定位运行时对象）。
 - 判据：seed = stage0 -O2 编 L5（即 `bootstrap_fixedpoint2.sh` 的 stage1）；`--verify` 断言 P1==P2（asm 逐字节）
   + stage2==stage3（二进制逐字节），与 bfp2 主/次判据同口径。
+- R72 起 seed 同时是用户前端（`build/run/asm/check/deps/--help`；见 `docs/arch/164-r72-selfhost-cli.md`）。
 - manifest 记录 stage0/rt.o/L5/seed/P1/P2/stage2/stage3 的 sha256、版本、host、命令；L5 绝对路径进产物
   （跨机器复现需固定路径，见文档 §6）。
 - 退出码：0 成功/固定点成立；1 校验失败；2 环境/参数/构建错误。
@@ -230,6 +233,23 @@ python3 tools/selfhost_fallback_matrix.py summary  --work build/r72-fallback
 - `bugs`：对 matrix 的 P0 候选串行复核（3 次重复查不确定性），并用 contract ENV 区分
   `lowering_divergence`（pa lower 自身语义不同）与 `contract_mask`（契约口径掩盖生产默认语义）。
 - 退出码：0 正常（矩阵差异是数据不是失败）；`fallback` 抽样有不等为 1；环境/参数错误 2。
+
+## selfhost_cli_e2e.py —— 自举前端用户 CLI 端到端验收（R72）
+
+口径见 `docs/arch/164-r72-selfhost-cli.md`。对 seed（stage0 编 L5 得到的自举二进制）验证用户 CLI：
+accepted 子集（tests/run 中 seed canonical 接受）`asm/build/run` 的 stdout/rc 与 C++ stage0 `build -O0`
+产物逐字节一致；rejected 子集 `check/build/run` 必须非零退出且有诊断；`deps --json` 可 `json.loads`；
+`--help`/`--version`/未知选项/`-O2` fail-closed/`--asan` 元检查。纯 Python stdlib 模块 import 的用例
+记为 `skipped_module`（自举只发单文件 .s，CLI 按设计 rc=3 回退 stage0）；build/run 成功但与 C++ 输出
+不一致的用例记为 `divergences`（canonical 语义面质量债，单独列出）。
+
+```bash
+python3 tools/selfhost_cli_e2e.py --seed build/seed/seed --stage0 build/lead/pyadamas \
+    --work build/selfhost-cli-e2e --json build/selfhost-cli-e2e.json
+```
+
+- 退出码：0 = accepted_pass >= --min-accepted（默认 20）且无 CLI 过程性失败；1 = 未达标；2 = 环境/参数。
+- 典型耗时：~20s（240 例扫描 + 24 例 accepted + 3 例 rejected；共享机实测 20.2s）。
 
 ## prodbin_pipeline.py —— 生产二进制管线（T-PROD / 战役 M3 前哨，R56）
 
