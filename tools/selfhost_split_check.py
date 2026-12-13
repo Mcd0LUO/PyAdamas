@@ -375,7 +375,12 @@ POST_SPLIT_EDITS = {
                "（IrMod.fn_ret_null 标记 + infer_returns_mod/gen_finalize_y/fn_fty 三处口径）；"
                "另：inc_params 的 unknown 域判定纳入显式联合（TyKind::Unknown）；"
                "262 IR+asm 逐字节、corpus IR 341->342",
-               "2bfa1d6735aff0bb"),
+               "R71 qdebt: 联合类型族逐字节（narrow_walrus_isinstance/isinstance_neg_branch/"
+               "571_union_types）+ del_method：形参联合域入口 load 类型/出口 release、"
+               "联合全局 IR 声明类型归一 unknown（finalize_globals 移入 lower_borrow）、"
+               "合成 ctor 泄漏 EarlyReleaseSite 复刻、store_field retain_for_store 口径；"
+               "lower_ir/lower_mod2 行限回收（1201/1211 -> 1197/1196）",
+               "29e2117a850ad44b"),
     # R45 gateway：asm_emit.py 增补 native 模块成员调用的 SysV 编组与 math.sqrt
     # 内联 fast path（IR/asm 逐字节契约）。
     # R46 pymod：asm_parse/asm_analysis/asm_emit/asm_func/asm.py 增补 import.module

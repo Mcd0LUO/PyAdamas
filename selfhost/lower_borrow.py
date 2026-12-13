@@ -881,13 +881,17 @@ def borrow_readonly_slots_fn(f: IrFn) -> None:
 EARLY_BLOCKS: list[int] = []
 EARLY_FNS: list[int] = []
 EARLY_OWNED: list[str] = []
+# R71 qdebt：stage0 compile_ctor_wrapper（class_lower.cpp）在 emit_return 之后
+# **不调用** fixup_early_releases —— 它 emit_return 时记录的 EarlyReleaseSite
+# 留在 Lowerer::rc_state_ 里，被**下一个** compile_function_body 的
+# fixup_early_releases 消费：按新函数自己的最终 slot_owned 给 site.blk 补
+# load.slot + pa_rc_dec_unknown。这是 stage0 既有行为（571_union_types 的
+# take_box_int 比声明多一对 s0 释放就是这条泄漏），IR 逐字节必须复刻。
+LEAK_BLOCKS: list[int] = []
+LEAK_OWNED: list[str] = []
 
 
-def record_early_site(m: IrMod, f: IrFn) -> None:
-    if f.is_coro != 0:
-        return
-    EARLY_BLOCKS.append(f.cur)
-    EARLY_FNS.append(f.idx)
+def owned_snapshot(f: IrFn) -> str:
     snap: str = ""
     i: int = 0
     while i < len(f.slot_owned):
@@ -896,7 +900,37 @@ def record_early_site(m: IrMod, f: IrFn) -> None:
         else:
             snap += "0"
         i += 1
-    EARLY_OWNED.append(snap)
+    return snap
+
+
+def record_early_site(m: IrMod, f: IrFn) -> None:
+    if f.is_coro != 0:
+        return
+    EARLY_BLOCKS.append(f.cur)
+    EARLY_FNS.append(f.idx)
+    EARLY_OWNED.append(owned_snapshot(f))
+
+
+def leak_early_site(f: IrFn) -> None:
+    # 合成 ctor 的 emit_return 站点：不就地 fixup，挂起给下一个函数（stage0）。
+    if f.is_coro != 0:
+        return
+    LEAK_BLOCKS.append(f.cur)
+    LEAK_OWNED.append(owned_snapshot(f))
+
+
+def consume_leaks(m: IrMod, f: IrFn) -> None:
+    # 下一个 compile_function_body 等价物开始：接管挂起的 ctor 泄漏站点。
+    i: int = 0
+    while i < len(LEAK_BLOCKS):
+        EARLY_BLOCKS.append(LEAK_BLOCKS[i])
+        EARLY_FNS.append(f.idx)
+        EARLY_OWNED.append(LEAK_OWNED[i])
+        i += 1
+    while len(LEAK_BLOCKS) > 0:
+        LEAK_BLOCKS.pop()
+    while len(LEAK_OWNED) > 0:
+        LEAK_OWNED.pop()
 
 
 def fixup_early_releases(m: IrMod) -> None:
@@ -919,7 +953,8 @@ def fixup_early_releases(m: IrMod) -> None:
         s: int = 0
         while s < len(f.slot_ty):
             skip: int = 0
-            if f.slot_ty[s] != "unknown":
+            # R71 qdebt：unknown 域（含显式联合，stage0 同为 TyKind::Unknown）。
+            if ty_union_domain(f.slot_ty[s]) == 0:
                 skip = 1
             if s >= len(f.slot_owned) or f.slot_owned[s] != 1:
                 skip = 1
@@ -932,12 +967,12 @@ def fixup_early_releases(m: IrMod) -> None:
                 k += 1
             if skip == 0:
                 v: int = fn_alloc(f)
-                f.vtypes[v] = "unknown"
+                f.vtypes[v] = f.slot_ty[s]
                 ld: Rec = Rec()
                 ld.op = "load.slot"
                 ld.text = vs(v) + " = load.slot s" + str(s)
                 ld.dst = v
-                ld.typ = "unknown"
+                ld.typ = f.slot_ty[s]
                 ld.line = line
                 extra.append(ld)
                 dc: Rec = Rec()

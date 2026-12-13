@@ -423,7 +423,17 @@ def store_field(m: IrMod, f: IrFn, fty: str, obj: int, off: int, v: int, vty: st
     if fty == "unknown":
         return store_field_unknown(m, f, obj, off, v, vty)
     if is_heap(fty):
-        retain_elem(m, f, v)
+        # R71 qdebt：stage0 store_field = move_fresh + retain_for_store（堆目
+        # 标：堆源 rc_inc / unknown 源 rc_inc_unknown / 标量与 None 源不 retain），
+        # 不是无条件 retain（del_method 的 Optional[类] 字段写 None 多发了一条
+        # pa_rc_inc）。
+        if fresh_take(f, v) == 1:
+            rc_temp_take(m, f, v)
+            f.rc_pushes -= 1
+        elif is_heap(vty) == 1:
+            rc_inc(m, f, v)
+        elif vty == "unknown" or vty == "":
+            rc_inc_unknown(m, f, v)
         old: int = e_field_get(m, f, obj, off, fty)
         e_field_set(m, f, obj, off, v)
         rc_dec(m, f, old)
@@ -642,9 +652,12 @@ def release_heap_slots(m: IrMod, f: IrFn) -> None:
     s: int = 0
     while s < len(f.slot_ty):
         ty: str = f.slot_ty[s]
-        if ty == "unknown":
-            # R52 cover1：stage0 release_slots 的 unknown 槽分支——只释放写过
-            # （slot_owned）的槽，按注册表 dec，再清零（共享 const.int 0）。
+        # R71 qdebt：stage0 release_slots 的 unknown 域分支按 TyKind::Unknown 判定，
+        # 显式联合（"A | B"，stage0 也是 Unknown + 成员表）同属该域：只释放写过
+        # （slot_owned）的槽，按注册表 dec，再清零（共享 const.int 0）；load.slot
+        # 的 IR 类型仍是槽自身文本（联合文本），与 stage0 逐字节一致。
+        if ty_union_domain(ty) == 1:
+            # R52 cover1：unknown 槽分支——只释放写过的槽。
             if s < len(f.slot_owned) and f.slot_owned[s] == 1:
                 v0: int = e_load_slot(m, f, s, ty)
                 rc_dec_unknown(m, f, v0)

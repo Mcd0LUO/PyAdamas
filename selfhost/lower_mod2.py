@@ -425,6 +425,17 @@ def setup_globals(m: IrMod, body: list[Node]) -> Env:
         if gi >= 0 and m.globals_t[gi] == "":
             m.globals_t[gi] = "unknown"
         i += 1
+    # R71 qdebt：显式联合类型全局的 IR 声明类型按 stage0 归一成 unknown
+    #（stage0 全局表里联合 = TyKind::Unknown + 成员表，IR dump 是
+    # "global gN x : unknown"）；env 仍保留联合文本，供表达式定型/联合域
+    # 判定使用。load.global / store.global / release_globals 都按 unknown 口径。
+    i = 0
+    while i < len(names):
+        gi = gfind(m, names[i])
+        if m.globals_t[gi] != "" and m.globals_t[gi] != "unknown":
+            if ty_union_domain(m.globals_t[gi]) == 1:
+                m.globals_t[gi] = "unknown"
+        i += 1
     i = 0
     while i < len(names):
         gi = gfind(m, names[i])
