@@ -692,11 +692,16 @@ class Env:
     def __init__(self) -> None:
         self.names: list[str] = []
         self.tys: list[str] = []
+        self.idx: dict[str, int] = {}
 
     def find(self, name: str) -> int:
+        j: int = self.idx.get(name, -1)
+        if j >= 0 and j < len(self.names) and self.names[j] == name:
+            return j
         i: int = 0
         while i < len(self.names):
             if self.names[i] == name:
+                self.idx[name] = i
                 return i
             i += 1
         return -1
@@ -710,6 +715,7 @@ class Env:
     def set(self, name: str, ty: str) -> None:
         i: int = self.find(name)
         if i < 0:
+            self.idx[name] = len(self.names)
             self.names.append(name)
             self.tys.append(ty)
             return
