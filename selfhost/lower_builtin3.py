@@ -393,6 +393,9 @@ def builtin_misc_ty_ext(m: IrMod, env: Env, n: Node, cnm: str) -> str:
         return "unknown"
     if cnm == "_weakref_count":
         return IR_INT
+    it0: str = intrin_ret_ty(cnm)
+    if it0 != "":
+        return it0
     if cnm == "id":
         return IR_INT
     if cnm == "tuple":
@@ -412,6 +415,8 @@ def gen_builtin_misc_ext(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str) -> int:
         return gen_weakref_get(m, f, env, n)
     if cnm == "_weakref_count":
         return gen_weakref_count(m, f, env, n)
+    if intrin_ret_ty(cnm) != "":
+        return gen_intrin_call(m, f, env, n, cnm)
     if cnm == "id":
         return gen_id_call(m, f, env, n)
     if cnm == "tuple":
@@ -605,3 +610,113 @@ def format_one_arg(m: IrMod, f: IrFn, env: Env, arg: Node) -> int:
     rv: int = e_call_rt(m, f, "pa_big_str", IR_STR, [av])
     rc_temp_push(m, f, rv)
     return rv
+# ── R74 模块链：stdlib 内部 intrinsic（stage0 lower/builtin 的 __pa_* 专用名）──
+# 这些名字只在 stdlib 源码里出现（base64/hashlib/string/pprint/traceback/contextlib），
+# stage0 在 typecheck/lower 按名字特判并 call_runtime 到固定 rt 入口；本段复刻同一
+# 组发射形态（普通 ABI：整型寄存器实参、%rax 返回；堆返回进临时栈 = borrowed）。
+def intrin_ret_ty(cnm: str) -> str:
+    if cnm == "__pa_any_items":
+        return "list[unknown]"
+    if cnm == "__pa_b64encode" or cnm == "__pa_b64decode" or cnm == "__pa_sha256":
+        return "bytes"
+    if cnm == "__pa_sha256_hex" or cnm == "__pa_capwords":
+        return IR_STR
+    if cnm == "__pa_exc_is_a":
+        return IR_BOOL
+    if cnm == "__pa_close":
+        return IR_NONE
+    if cnm == "__pa_tb_frames":
+        return "list[tuple[" + IR_STR + ", " + IR_INT + ", " + IR_STR + "]]"
+    # R74 模块链：weakref 底层原语（stage0 builtin_reflect；_weakref_new/get 结果
+    # 类型 unknown，_weakref_count 为 int）。
+    if cnm == "_weakref_new" or cnm == "_weakref_get":
+        return "unknown"
+    if cnm == "_weakref_count":
+        return IR_INT
+    return ""
+
+def gen_intrin_call(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str) -> int:
+    args: list[Node] = maybe_grp(n, "args:")
+    if cnm == "__pa_any_items":
+        if len(args) != 1:
+            unsup("__pa_any_items() takes exactly one argument")
+        a0: int = gen_expr(m, f, env, args[0])
+        r0: int = e_call_rt(m, f, "pa_any_dict_items", "list[unknown]",
+                           [a0, e_const_int(m, f, 0)])
+        rc_temp_push_borrowed(m, f, r0)
+        return r0
+    if cnm == "__pa_b64encode":
+        if len(args) != 2:
+            unsup("__pa_b64encode() takes exactly two arguments")
+        b0: int = gen_expr(m, f, env, args[0])
+        b1: int = coerce(m, f, gen_expr(m, f, env, args[1]),
+                        expr_type(m, env, args[1]), IR_INT)
+        rb: int = e_call_rt(m, f, "pa_b64encode", "bytes", [b0, b1])
+        rc_temp_push_borrowed(m, f, rb)
+        return rb
+    if cnm == "__pa_b64decode":
+        if len(args) != 1:
+            unsup("__pa_b64decode() takes exactly one argument")
+        c0: int = gen_expr(m, f, env, args[0])
+        rc: int = e_call_rt(m, f, "pa_b64decode", "bytes", [c0])
+        rc_temp_push_borrowed(m, f, rc)
+        return rc
+    if cnm == "__pa_sha256" or cnm == "__pa_sha256_hex":
+        if len(args) != 1:
+            unsup(cnm + "() takes exactly one argument")
+        d0: int = gen_expr(m, f, env, args[0])
+        rd: int = -1
+        if cnm == "__pa_sha256":
+            rd = e_call_rt(m, f, "pa_sha256_digest", "bytes", [d0])
+        else:
+            rd = e_call_rt(m, f, "pa_sha256_hex", IR_STR, [d0])
+        rc_temp_push_borrowed(m, f, rd)
+        return rd
+    if cnm == "__pa_capwords":
+        if len(args) != 1:
+            unsup("__pa_capwords() takes exactly one argument")
+        e0: int = gen_expr(m, f, env, args[0])
+        re0: int = e_call_rt(m, f, "pa_str_capwords", IR_STR, [e0])
+        rc_temp_push_borrowed(m, f, re0)
+        return re0
+    if cnm == "__pa_tb_frames":
+        if len(args) != 1:
+            unsup("__pa_tb_frames() takes exactly one argument")
+        t0: int = gen_expr(m, f, env, args[0])
+        rt0: int = e_call_rt(m, f, "pa_tb_frames", intrin_ret_ty(cnm), [t0])
+        rc_temp_push_borrowed(m, f, rt0)
+        return rt0
+    if cnm == "__pa_exc_is_a":
+        if len(args) != 2:
+            unsup("__pa_exc_is_a() takes exactly two arguments")
+        x0: int = gen_expr(m, f, env, args[0])
+        x1: int = gen_expr(m, f, env, args[1])
+        return e_call_rt(m, f, "pa_exc_class_is_a", IR_BOOL, [x0, x1])
+    if cnm == "__pa_close":
+        if len(args) != 1:
+            unsup("__pa_close() takes exactly one argument")
+        o0: int = gen_expr(m, f, env, args[0])
+        mn: int = e_const_str(m, f, intern_str(m, "close"))
+        e_call_rt_void(m, f, "pa_method_call0", [o0, mn])
+        return e_const_none(m, f)
+    if cnm == "_weakref_new":
+        if len(args) < 1 or len(args) > 2:
+            unsup("_weakref_new() takes one or two arguments")
+        a0w: int = gen_expr(m, f, env, args[0])
+        sh: int = e_const_int(m, f, 1)
+        if len(args) == 2:
+            sh = gen_expr(m, f, env, args[1])
+            sh = coerce(m, f, sh, expr_type(m, env, args[1]), IR_INT)
+        rn: int = e_call_rt(m, f, "pa_weakref_new", "unknown", [a0w, sh])
+        rc_temp_push_unknown(m, f, rn)
+        fresh_add(f, rn)
+        return rn
+    if cnm == "_weakref_get" or cnm == "_weakref_count":
+        if len(args) != 1:
+            unsup(cnm + "() takes exactly one argument")
+        r0: int = gen_expr(m, f, env, args[0])
+        if cnm == "_weakref_count":
+            return e_call_rt(m, f, "pa_weakref_count", IR_INT, [r0])
+        return e_call_rt(m, f, "pa_weakref_get", "unknown", [r0])
+    unsup("intrinsic " + cnm)
+    return 0

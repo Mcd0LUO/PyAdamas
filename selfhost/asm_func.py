@@ -3,6 +3,19 @@
 # 顺序契约：asm_func.py → asm.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+    emit1(st, "jne", slow)
+    emit1(st, "cmpl", "$0, pa_diag_rc_on(%rip)")
+    emit1(st, "jne", slow)
+    emit1(st, "movq", "%fs:pa_tuple_itup_pool@tpoff, %rax")
+    emit1(st, "testq", "%rax, %rax")
+    emit(st, "jz " + full)  # stage0 这两条 jz 不带缩进（逐字节契约）
+    emit1(st, "movq", "(%rax), %r10")
+    emit1(st, "movq", "%r10, %fs:pa_tuple_itup_pool@tpoff")
+    emit1(st, "decl", "%fs:pa_tuple_itup_pool_count@tpoff")
+    emit1(st, "movl", "$1, 16(%rax)")
+    emit2(st, "movq", "$" + str(n), "32(%rax)")
+    ai = 0
+    while ai < n:
         emit2(st, "movq", ARG_REGS[2 + ai], str(80 + 8 * ai) + "(%rax)")
         ai += 1
     emit1(st, "jmp", finish)
@@ -1070,6 +1083,10 @@ def field_heap_of(m: Module, t: str) -> int:
         return 0
     if tt == "str":
         return 1
+    # R74 模块链：bytes/file 字段是 RC 堆指针（io.BytesIO.data / 文件对象字段；
+    # dtor/gcrel 口径与 str 同）。
+    if tt == "bytes" or tt == "file":
+        return 1
     if tt == "big":
         # R39 G10：big 字段是 8 字节 RC 堆指针（dtor/gcrel 口径与 str 同）。
         return 1
@@ -1178,23 +1195,3 @@ def apply_gen_meta(m: Module) -> None:
 
 # ── R59 B07：asyncio 模块成员表 / Task·Future 方法集的 asm 侧（段尾，避开
 # canonical splice 的 asm.py 裁尾）──────────────────────────────────────
-# stage0 ir/rtfn.def 的分组：i1/i2/none 走普通 ABI（GENERIC_RTS）。pa_queue_new 在
-# stage0 声明成 i1（IR 的第二实参 result_kind 按 gen_rt_args_n 截断丢弃）；f1 的
-# pa_timeout_new 与 i1f1 的 pa_asyncio_wait_for 走浮点编组，单独发射。
-GENERIC_RTS += [
-    "pa_asyncio_future_new", "pa_event_new", "pa_lock_new", "pa_sem_new",
-    "pa_taskgroup_new", "pa_asyncio_gather", "pa_asyncio_create_task",
-    "pa_asyncio_wait_fd", "pa_asyncio_task_done", "pa_asyncio_task_cancel",
-    "pa_asyncio_task_cancelled", "pa_future_done", "pa_future_cancel",
-    "pa_future_cancelled", "pa_queue_new",
-]
-# R60 covasync3：asyncio 原语实例方法（Event/Lock/Semaphore/Queue）的 rt 入口
-# （stage0 ir/rtfn.def：i1/i2/none 全走普通 ABI；float 编组只用于 timeout 类）。
-GENERIC_RTS += [
-    "pa_event_set", "pa_event_is_set", "pa_event_wait",
-    "pa_lock_acquire", "pa_lock_release", "pa_lock_locked",
-    "pa_sem_acquire", "pa_sem_release", "pa_sem_locked",
-    "pa_queue_put", "pa_queue_get", "pa_queue_qsize", "pa_queue_empty",
-    "pa_queue_full", "pa_queue_join", "pa_queue_task_done",
-    "pa_queue_put_nowait", "pa_queue_get_nowait", "pa_gen_next", "pa_gen_send",
-    "pa_gen_throw", "pa_handler_rearm", "pa_handler_free", "pa_handler_suspend",

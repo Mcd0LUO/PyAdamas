@@ -316,6 +316,9 @@ def mod_special_ret_ty(m: IrMod, env: Env, n: Node, mod: str, member: str) -> st
             return IR_INT
         if member == "setitem" or member == "delitem":
             return IR_NONE
+    # R74 模块链：random 的 rng 首参成员（类型信息在 mod_call_special 发射）。
+    if mod == "random" and (member == "getrandbits" or member == "randrange"):
+        return IR_INT
     return ""
 
 
@@ -332,4 +335,36 @@ def mod_call_special(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str
             return op_setitem_call(m, f, env, n, 0)
     if mod == "os" and member == "makedirs":
         return os_makedirs_call(m, f, env, n)
+    if mod == "random" and member == "getrandbits":
+        # R74 模块链：stage0 import_native.cpp 的 randrange/getrandbits 手工装配
+        #（rt 签名带 rng 首参哨兵 0；stdlib/secrets.py 用它当随机源）。
+        ar: list[Node] = maybe_grp(n, "args:")
+        if len(ar) != 1:
+            unsup("random.getrandbits() takes exactly one argument")
+        atr: str = expr_type(m, env, ar[0])
+        kv: int = gen_expr(m, f, env, ar[0])
+        kv = coerce(m, f, kv, atr, IR_INT)
+        return e_call_rt(m, f, "pa_random_getrandbits", IR_INT,
+                         [e_const_int(m, f, 0), kv])
+    if mod == "random" and member == "randrange":
+        # 同 stage0：1/2/3 个实参 → RandRange(0, a, b, step)（rng 首参 0）。
+        ar2: list[Node] = maybe_grp(n, "args:")
+        if len(ar2) < 1 or len(ar2) > 3:
+            unsup("random.randrange() takes 1 to 3 arguments")
+        a0: int = e_const_int(m, f, 0)
+        b0: int = e_const_int(m, f, 0)
+        st0: int = e_const_int(m, f, 1)
+        if len(ar2) == 1:
+            b0 = coerce(m, f, gen_expr(m, f, env, ar2[0]),
+                        expr_type(m, env, ar2[0]), IR_INT)
+        else:
+            a0 = coerce(m, f, gen_expr(m, f, env, ar2[0]),
+                        expr_type(m, env, ar2[0]), IR_INT)
+            b0 = coerce(m, f, gen_expr(m, f, env, ar2[1]),
+                        expr_type(m, env, ar2[1]), IR_INT)
+            if len(ar2) == 3:
+                st0 = coerce(m, f, gen_expr(m, f, env, ar2[2]),
+                             expr_type(m, env, ar2[2]), IR_INT)
+        return e_call_rt(m, f, "pa_random_randrange", IR_INT,
+                         [e_const_int(m, f, 0), a0, b0, st0])
     return -1

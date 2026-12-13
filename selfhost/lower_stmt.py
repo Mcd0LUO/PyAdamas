@@ -883,6 +883,21 @@ def gen_augassign(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         if op != "+=" and op != "*=":
             unsup("augassign on bytes: " + op)
         if tg.kind != "LEAF":
+            # R74 模块链：属性目标 self.buf += data（hashlib SHA256）——stage0
+            # lower_aug_assign 同形：expr(target)=field.get 旧值 → expr(rhs) →
+            # BytesConcat/BytesRepeat → assign_to（属性分支 store_field 的
+            # retain/旧值释放口径）。
+            if tg.kind == "BIN" and tg.head[0:11] == "Attribute(.":
+                ab0: int = gen_expr(m, f, env, tg)
+                bb0: int = gen_expr(m, f, env, val)
+                vb0: int = -1
+                if op == "*=":
+                    bb0 = coerce(m, f, bb0, vty, IR_INT)
+                    vb0 = e_call_rt(m, f, "pa_bytes_repeat", "bytes", [ab0, bb0])
+                else:
+                    vb0 = e_call_rt(m, f, "pa_bytes_concat", "bytes", [ab0, bb0])
+                gen_assign_to(m, f, env, tg, vb0, "bytes")
+                return
             unsup("bytes augassign on non-name target")
         nmb: str = head_args(tg.head)
         if op == "+=":
@@ -1180,18 +1195,3 @@ def gen_while(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     if lower_append_fill_idiom(m, f, env, n) == 1:
         return
     # R56 covmod：while i<N: dst.append(src[i]); i+=1 → pa_list_copy_range
-    #（stage0 lower_copy_range_while_idiom；匹配失败退回通用 while）。
-    if lower_copy_range_while_idiom(m, f, env, n) == 1:
-        return
-    cond: int = fn_new_block(f, "while.cond")
-    body: int = fn_new_block(f, "while.body")
-    end: int = fn_new_block(f, "while.end")
-    og: list[Node] = maybe_grp(n, "orelse:")
-    orelse: int = end
-    if len(og) > 0:
-        orelse = fn_new_block(f, "while.else")
-    # 循环水位 mark（stage0 lower_while）：body 入口 + orelse/end 各一次 cleanup；
-    # 条件与循环体都不产生临时堆值时整条脚手架删除（只留 vreg 空洞）。
-    loop_mark: list[int] = coro_loop_mark_emit(m, f)
-    e_jump(m, f, cond)
-    fn_switch(f, cond)

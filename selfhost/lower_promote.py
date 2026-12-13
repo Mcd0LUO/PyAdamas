@@ -1,0 +1,187 @@
+# ── R43-SPLIT-HEADER 开始（拼接顺序契约；tools/selfhost_split_check.py 校验时整块删除）──
+# 本文件：lower_promote.py —— R74 新增段（lower 组尾）：容器元素域转换（stage0
+# Lowerer::bad_elem / promote_container 的 list[int]->list[float] 拷贝循环）与
+# 实参绑定统一入口 bind_coerce_ty（bind_args 两遍序：promote 后 coerce）。
+# 顺序契约：lower_modmode.py → lower_promote.py（lower 组尾；各 harness 用显式
+# 文件列表按序 cat，禁止 glob 排序）。
+# 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
+# ── R43-SPLIT-HEADER 结束 ──
+# ── R74 模块链：容器元素域转换（stage0 Lowerer::bad_elem / promote_container）──
+# 背景：`list[int]` 传给 `list[float]` 形参（statistics.quantiles(list(range(..)))）
+# 时 stage0 在 bind_args 里逐元素重建新列表；直接机器字直通会把 int 位模式当
+# double 读（5e-324 一类的静默错值）。此处按同一判据发射拷贝循环。
+def bad_elem1(from_ty: str, to_ty: str) -> int:
+    # 单元素域比较（stage0 bad_elem 的 diff lambda）：float/big 域不同 = 要转换。
+    if from_ty == "" or to_ty == "" or from_ty == "unknown" or to_ty == "unknown":
+        return 0
+    if (from_ty == IR_FLOAT) != (to_ty == IR_FLOAT):
+        return 1
+    if (from_ty == "big") != (to_ty == "big"):
+        return 1
+    return 0
+
+def bad_elem_container(from_ty: str, to_ty: str) -> int:
+    # stage0 Lowerer::bad_elem：同 kind 容器且元素域不同 → 1（需 promote）。
+    if ty_is_list_ty(from_ty) == 1 and ty_is_list_ty(to_ty) == 1:
+        fe: str = list_inner_ty(from_ty)
+        te: str = list_inner_ty(to_ty)
+        if bad_elem1(fe, te) == 1:
+            return 1
+        if ty_is_list_ty(fe) == 1 and ty_is_list_ty(te) == 1:
+            return bad_elem_container(fe, te)
+        return 0
+    if ty_is_dict_ty(from_ty) == 1 and ty_is_dict_ty(to_ty) == 1:
+        if (bad_elem1(dict_key_ty(from_ty), dict_key_ty(to_ty)) == 1 or
+                bad_elem1(dict_val_ty(from_ty), dict_val_ty(to_ty)) == 1):
+            return 1
+        return 0
+    if ty_is_set_ty(from_ty) == 1 and ty_is_set_ty(to_ty) == 1:
+        return bad_elem1(set_elem_ty(from_ty), set_elem_ty(to_ty))
+    return 0
+
+def promote_container(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
+    # 返回 -1 = 该形态未建模（调用方 fail-closed）。子集：list[int|bool] ->
+    # list[float]（隐式数值加宽；stage0 promote_container 的 promote.cond 循环）。
+    if ty_is_list_ty(from_ty) == 1 and ty_is_list_ty(to_ty) == 1:
+        fe: str = list_inner_ty(from_ty)
+        te: str = list_inner_ty(to_ty)
+        if (fe == IR_INT or fe == IR_BOOL) and te == IR_FLOAT:
+            return promote_list_i2f(m, f, v, from_ty, to_ty, fe, te)
+    return -1
+
+def promote_list_i2f(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str,
+                     fe: str, te: str) -> int:
+    # 拷贝循环：out = pa_list_new(0, list_kind(list[float])) → for i in 0..len(src):
+    #   append(out, convert(src[i]))。所有权：out 是新堆值进临时栈（stage0
+    # push_temp 同口径），append 的 float 元素非堆（heap_arg(4)）。
+    lk: int = seq_list_kind(to_ty)
+    z0: int = e_const_int(m, f, 0)
+    out: int = e_call_rt(m, f, "pa_list_new", to_ty, [z0, e_const_int(m, f, lk)])
+    rc_temp_push(m, f, out)
+    out_s: int = fn_slot_new(f, to_ty)
+    # out 槽在函数出口按 owned 堆槽释放（release_heap_slots），槽要自己持有一份
+    # 引用：创建值 +1 归临时栈，这里再 retain 一份给槽。
+    rc_inc(m, f, out)
+    e_store_slot(m, f, out_s, out)
+    src_s: int = fn_slot_new(f, from_ty)
+    # 源列表槽同口径（槽在出口释放）：retain 一份给槽，借用/临时那份照旧由
+    # 表达式侧清理。
+    rc_inc(m, f, v)
+    e_store_slot(m, f, src_s, v)
+    n_s: int = fn_slot_new(f, IR_INT)
+    e_store_slot(m, f, n_s, e_len(m, f, e_load_slot(m, f, src_s, from_ty)))
+    i_s: int = fn_slot_new(f, IR_INT)
+    e_store_slot(m, f, i_s, e_const_int(m, f, 0))
+    cond: int = fn_new_block(f, "promote.list.cond")
+    body: int = fn_new_block(f, "promote.list.body")
+    end: int = fn_new_block(f, "promote.list.end")
+    e_jump(m, f, cond)
+    fn_switch(f, cond)
+    c1: int = e_cmp(m, f, "lt", e_load_slot(m, f, i_s, IR_INT),
+                    e_load_slot(m, f, n_s, IR_INT))
+    e_branch(m, f, c1, body, end)
+    fn_switch(f, body)
+    ev: int = e_index_get(m, f, e_load_slot(m, f, src_s, from_ty),
+                         e_load_slot(m, f, i_s, IR_INT), fe)
+    cv: int = coerce(m, f, ev, fe, te)
+    e_call_rt_void(m, f, "pa_list_append",
+                   [e_load_slot(m, f, out_s, to_ty), cv,
+                    e_const_int(m, f, heap_arg_of(te))])
+    inc: int = e_bin(m, f, "add", e_load_slot(m, f, i_s, IR_INT),
+                     e_const_int(m, f, 1))
+    e_store_slot(m, f, i_s, inc)
+    e_jump(m, f, cond)
+    fn_switch(f, end)
+    return e_load_slot(m, f, out_s, to_ty)
+
+def bind_coerce_ty(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
+    # stage0 bind_args 的实参转换两步：容器元素域不同先 promote_container，
+    # 再做标量/洞 coerce（coerce 对同 kind 容器是空操作）。
+    if bad_elem_container(from_ty, to_ty) == 1:
+        pc: int = promote_container(m, f, v, from_ty, to_ty)
+        if pc < 0:
+            unsup("argument element conversion not supported: " + from_ty +
+                  " -> " + to_ty)
+        v = pc
+    return coerce(m, f, v, from_ty, to_ty)
+# ── R74 模块链：super() 方法调用（stage0 lower 的基类直调口径）───────────────
+# 只建模 `super().__init__(...)` / `super().<m>(...)` 形态（stdlib/configparser.py
+# 的 `super().__init__(None, strict=strict)`）：零参 super() 的接收者是当前类的
+# 直接基类（MRO[1]），方法按**基类实现**直接调用（不是 vtable 分派，避免回到
+# 派生类覆写）。实参绑定沿用 meth_bind_args（默认值/关键字）。
+def is_super_receiver(n: Node) -> int:
+    if n.kind != "CALL":
+        return 0
+    fk: list[Node] = maybe_grp(n, "func:")
+    if len(fk) != 1:
+        return 0
+    if fk[0].kind != "LEAF" or fk[0].head != "Name(super)":
+        return 0
+    if len(maybe_grp(n, "args:")) != 0:
+        return 0
+    i: int = 0
+    while i < len(n.groups):
+        if n.groups[i].label[0:8] == "keyword ":
+            return 0
+        i += 1
+    return 1
+
+def super_base_of(f: IrFn) -> int:
+    # 当前方法的类（形参 0 的静态类型）与其直接基类（MRO[1]）；-1 = 不可判定。
+    if len(f.param_ty) == 0:
+        return -1
+    cur: int = cls_find(f.param_ty[0])
+    if cur < 0:
+        return -1
+    if len(CLASSES[cur].mro) > 1:
+        return CLASSES[cur].mro[1]
+    return CLASSES[cur].base_cid
+
+def super_method_ret_ty(m: IrMod, f: IrFn, fn0: Node) -> str:
+    b: int = super_base_of(f)
+    if b < 0:
+        return ""
+    attr: str = fn0.head[11:len(fn0.head) - 1]
+    mi: int = cls_lk_find(CLASSES[b], attr)
+    if mi < 0:
+        return ""
+    return CLASSES[b].lk_rets[mi]
+
+def gen_super_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
+    b: int = super_base_of(f)
+    if b < 0:
+        unsup("super() outside a class method")
+    attr: str = fn0.head[11:len(fn0.head) - 1]
+    mi: int = cls_lk_find(CLASSES[b], attr)
+    if mi < 0:
+        unsup("super() has no method " + attr)
+    own_c: int = CLASSES[b].lk_owner[mi]
+    own_j: int = CLASSES[b].lk_own[mi]
+    oci: Cls = CLASSES[own_c]
+    fidx: int = oci.method_fidx[own_j]
+    if fidx < 0:
+        unsup("super() method not compiled: " + attr)
+    want0: list[str] = CLASSES[b].lk_ptys[mi]
+    pn0: list[str] = CLASSES[b].lk_pnames[mi]
+    want: list[str] = []
+    pnames: list[str] = []
+    k: int = 1
+    while k < len(pn0):
+        pnames.append(pn0[k])
+        want.append(want0[k])
+        k += 1
+    recv: int = e_load_slot(m, f, f.params[0], f.param_ty[0])
+    avs: list[int] = meth_bind_args(m, f, env, n, want, pnames,
+                                   oci.method_meta[own_j],
+                                   oci.method_defs[own_j],
+                                   meth_nposonly(oci.method_defs[own_j], 1))
+    argv: list[int] = [recv]
+    k = 0
+    while k < len(avs):
+        argv.append(avs[k])
+        k += 1
+    rty: str = CLASSES[b].lk_rets[mi]
+    res: int = e_call_direct(m, f, fidx, rty, argv)
+    if is_heap(rty):
+        rc_temp_push(m, f, res)
+    return res

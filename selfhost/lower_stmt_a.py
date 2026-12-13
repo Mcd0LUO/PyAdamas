@@ -3,6 +3,21 @@
 # 顺序契约：lower_stmt.py → lower_stmt_a.py → lower_stmt_z.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
+    #（stage0 lower_copy_range_while_idiom；匹配失败退回通用 while）。
+    if lower_copy_range_while_idiom(m, f, env, n) == 1:
+        return
+    cond: int = fn_new_block(f, "while.cond")
+    body: int = fn_new_block(f, "while.body")
+    end: int = fn_new_block(f, "while.end")
+    og: list[Node] = maybe_grp(n, "orelse:")
+    orelse: int = end
+    if len(og) > 0:
+        orelse = fn_new_block(f, "while.else")
+    # 循环水位 mark（stage0 lower_while）：body 入口 + orelse/end 各一次 cleanup；
+    # 条件与循环体都不产生临时堆值时整条脚手架删除（只留 vreg 空洞）。
+    loop_mark: list[int] = coro_loop_mark_emit(m, f)
+    e_jump(m, f, cond)
+    fn_switch(f, cond)
     m.cur_line = n.line
     pushes_before_cond: int = f.rc_pushes
     c: int = gen_expr(m, f, env, grp(n, "cond:")[0])

@@ -68,16 +68,22 @@ GROUPS = collections.OrderedDict([
              "asm_mod.py",
              # R73：asm 组入口 main（sys.exit(main())）尾段切出保每段 <=1200 行。
              "asm_main.py"]),
-    ("lower", ["lower_base.py", "lower_base_a.py", "lower_ir.py", "lower_decl.py",
+    ("lower", ["lower_base.py", "lower_base_a.py", "lower_ir.py",
+              # R74 模块链：注解解码表/ann_* 助手/sup_ty 类型面从 lower_ir 尾段
+              # 切出（模块源码注解面扩 file 等类型后触发行限）。
+              "lower_ir_a.py", "lower_decl.py",
               # R73：lower_decl 尾段（类属性读/存降级）切出保 <=1200 行。
               "lower_decl_a.py",
               "lower_import.py", "lower_native.py",
+              # R74 模块链：deque/range 长度与 rng-首参成员余项从 lower_native 尾段
+              # 切出（模块源码接入后触发行限）。
+              "lower_native_a.py",
               # R61 T-COV B04：native 成员余项专路径（operator.index/length_hint、os.makedirs、
               # native 表统一实参绑定）；依赖 lower_native 的 mod_* 表与 lower_ir 发射原语。
               "lower_native2.py",
               # R66 B03：纯 Python 模块 from-import 收尾段（函数内绑定局部槽 + *args
               # 变长模块函数接口/调用点打包；从 lower_pymod 尾段切出保 <=1200 行）。
-              "lower_pymod.py", "lower_pymodimp.py", "lower_pymodcls.py",
+              "lower_pymod.py", "lower_pymod_a.py", "lower_pymodimp.py", "lower_pymodcls.py",
               # R57 T-COV covmisc1：原生模块类（datetime/pathlib/re/collections.deque）
               # 构造/方法/属性/模块函数的 rt 直调表（stage0 lower/module + lower/method 口径）；
               # 依赖 lower_native（mod_* 表）与 lower_ir/lower_base 发射原语，被 lower_expr/
@@ -90,10 +96,14 @@ GROUPS = collections.OrderedDict([
               # R68 T-COV B05：多继承基类解析/MRO/布局基类/字段前缀/vtable 合并
               #（自 lower_expr 切出 dataclass 展开段保行限；放在 lower_expr 之前）。
               "lower_inherit.py",
-              "lower_expr.py", "lower_expr_a.py", "lower_expr2.py", "lower_op.py", "lower_op_eq.py", "lower_print.py",
+              "lower_expr.py", "lower_expr_a.py", "lower_expr2.py", "lower_op.py",
+              # R74 模块链：big/通用 compare/contains/truth/boolop/ifexp 从 lower_op
+              # 尾段切出（tuple in / isinstance set 后触发行限）。
+              "lower_op_a.py", "lower_op_eq.py", "lower_print.py",
               "lower_op_method.py",
+              "lower_op_method_a.py",
               # R73：lower_call 头部（repr(tuple)/str(tuple) 助手 + 构造降级）切出保 <=1200 行。
-              "lower_call_b.py", "lower_call.py", "lower_call_a.py", "lower_call2.py", "lower_fill.py", "lower_stmt.py", "lower_stmt_a.py", "lower_stmt_z.py", "lower_raise.py",
+              "lower_call_b.py", "lower_call.py", "lower_call_c.py", "lower_call_a.py", "lower_call2.py", "lower_fill.py", "lower_stmt.py", "lower_stmt_a.py", "lower_stmt_z.py", "lower_raise.py",
               # R63 B02：assert 语句降级（stage0 lower/exc.cpp lower_assert）。
               "lower_assert.py",
               "lower_stmt2.py",
@@ -128,7 +138,7 @@ GROUPS = collections.OrderedDict([
               # R56 T-COV-2：嵌套函数/闭包子集（新增段；顺序契约见文件头）。
               "lower_closure.py",
               # R58 T-COV（B13）：isinstance/type/zip/min/max/divmod + 类型名方法。
-              "lower_builtin2.py", "lower_builtin3.py",
+              "lower_builtin2.py", "lower_builtin2_a.py", "lower_builtin3.py",
               # R60 cov-set：set/frozenset 容器面 + dict 方法余项（新增尾段；
               # 被 lower_expr/lower_op/lower_builtin2/lower_op_method/lower_print/
               # lower_stmt 调用，须排在它们之后）。
@@ -157,7 +167,10 @@ GROUPS = collections.OrderedDict([
               "lower_comp.py",
               # R73 模块编译链：被导入模块的 lower 分支（__pa_init/None/模块名/出口
               # 清理分派/顶层判定；lower 组尾，函数运行时解析）。
-              "lower_modmode.py"]),
+              "lower_modmode.py",
+              # R74 模块链：容器元素域转换（bad_elem/promote_container）与实参
+              # 绑定统一入口（bind_args 两遍序）——lower 组尾（纯新增段）。
+              "lower_promote.py"]),
     # R45 irframe：结构化 IR 框架（IR 文本 <-> Module/Func/Block/Inst 对象模型 +
     # pass 注册/遍历/CFG/use-def/字符串池）。opt_fold 迁移到该框架之上；默认路径
     # （不加 --opt）零调用。顺序 = lower -> ir -> opt -> pc。

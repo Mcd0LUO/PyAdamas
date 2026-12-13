@@ -338,6 +338,19 @@ GENERIC_RTS += ["pa_str_any", "pa_repr_any", "pa_repr_set", "pa_repr_tuple", "pa
 # 门控置位、类方法名→槽登记、运行期 isinstance 探针、bytes 的 lang_gaps repr。
 GENERIC_RTS += ["pa_lang_gaps_enable", "pa_method_register"]
 GENERIC_RTS += ["pa_is_instance_of", "pa_repr_bytes"]
+# R74 模块链：stdlib 内部 intrinsic 的 rt 入口（普通 ABI：整型寄存器实参、%rax
+# 返回；堆返回进临时栈 = 调用方压栈口径）——base64/hashlib/pprint/string/
+# traceback/contextlib 的 __pa_* 专用名。
+GENERIC_RTS += ["pa_b64encode", "pa_b64decode", "pa_sha256_digest",
+                "pa_sha256_hex", "pa_str_capwords", "pa_any_dict_items",
+                "pa_tb_frames", "pa_exc_class_is_a", "pa_method_call0"]
+# R74 模块链：file 对象属性入口（stage0 RtFn::File*，普通 ABI：文件指针进 %rdi）。
+GENERIC_RTS += ["pa_file_name", "pa_file_mode", "pa_file_encoding",
+                "pa_file_errors", "pa_file_closed"]
+# R74 模块链：内建异常类当值 → 运行期类对象单例（stage0 RtFn::ExcClassObj）。
+GENERIC_RTS += ["pa_exc_class_obj"]
+# R74 模块链：weakref 底层原语（stage0 RtFn::WeakNew/WeakGet/WeakCount，普通 ABI）。
+GENERIC_RTS += ["pa_weakref_new", "pa_weakref_get", "pa_weakref_count"]
 # R59 m4-parity：容器相等（dataclass __eq__ 的字段比较）普通 ABI 直调。
 GENERIC_RTS += ["pa_list_eq", "pa_dict_eq", "pa_any_index"]  # R69 qdebt: unknown 基座下标（stage0 RtFn::AnyIndex，普通 ABI）
 # R49：dict 打印（键/值列表物化 + 异构 dict 的运行期 repr）。
@@ -1182,16 +1195,3 @@ def gen_tuple_new_inline(st: EmitState, f: Func, ins: Inst, d: str, n: int) -> N
         emit2(st, "movq", src_mop(f, st, ins.uses[ai]), ARG_REGS[2 + ai])
         ai += 1
     emit1(st, "cmpl", "$0, gc_need_check(%rip)")
-    emit1(st, "jne", slow)
-    emit1(st, "cmpl", "$0, pa_diag_rc_on(%rip)")
-    emit1(st, "jne", slow)
-    emit1(st, "movq", "%fs:pa_tuple_itup_pool@tpoff, %rax")
-    emit1(st, "testq", "%rax, %rax")
-    emit(st, "jz " + full)  # stage0 这两条 jz 不带缩进（逐字节契约）
-    emit1(st, "movq", "(%rax), %r10")
-    emit1(st, "movq", "%r10, %fs:pa_tuple_itup_pool@tpoff")
-    emit1(st, "decl", "%fs:pa_tuple_itup_pool_count@tpoff")
-    emit1(st, "movl", "$1, 16(%rax)")
-    emit2(st, "movq", "$" + str(n), "32(%rax)")
-    ai = 0
-    while ai < n:

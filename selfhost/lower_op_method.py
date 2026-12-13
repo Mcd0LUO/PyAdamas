@@ -85,6 +85,10 @@ def method_ret_ty(m: IrMod, env: Env, attr: str, rty: str) -> str:
     # 元素所有权交运行期 pa_list_prep 定型）。
     if ty_is_list_ty(rty) == 1 and list_inner_ty(rty) == "unknown" and attr == "insert":
         return IR_NONE
+    # R74 模块链：list[unknown].pop() 的结果静态类型 = unknown（stage0 元素域
+    # 未知时 index.get 的 IR 类型就是 unknown；queue.py 的 deque 后台列表）。
+    if ty_is_list_ty(rty) == 1 and attr == "pop":
+        return "unknown"
     # R57 T-COV：dict.items()/keys()/values()（stage0 method_containers 物化为
     # 新 list：items = list[tuple[K, V]]，keys/values = 同序 list[K]/list[V]）。
     if ty_is_dict_ty(rty) == 1:
@@ -629,7 +633,9 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
     # 堆值先 retain 再带元素种类调 pa_list_insert。
     ety14: str = container_elem_ty(rty)
     # R74 cov：list[unknown] 的 insert 走通用预协定型路径（ety=unknown）。
-    if ety14 == "" and ty_is_list_ty(rty) == 1 and list_inner_ty(rty) == "unknown":
+    # R74 模块链：list[unknown] 的 pop（queue.py 的 self._items.pop()）——
+    # 元素域未知时返回 unknown，运行时按注册表 retain/临时栈（stage0 同形）。
+    if ety14 == "" and ty_is_list_ty(rty) == 1:
         ety14 = "unknown"
     if ety14 != "":
         if attr == "pop":
@@ -651,6 +657,9 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
                 rc_inc(m, f, ev11)
                 e_call_rt_void(m, f, "pa_rc_temp", [ev11])
                 f.rc_pushes += 1
+            elif ety14 == "unknown":
+                rc_inc_unknown(m, f, ev11)
+                rc_temp_push_unknown(m, f, ev11)
             e_call_rt_void(m, f, "pa_list_del_index", [recv11, idx11])
             return ev11
         if attr == "insert":
@@ -1132,3 +1141,12 @@ def refine_stmts(m: IrMod, env: Env, stmts: list[Node]) -> None:
                 if lab3[0:7] == "except " or lab3 == "finally:":
                     refine_stmts(m, env, st.groups[j].kids)
                 j += 1
+            refine_stmts(m, env, st.elsebody)
+        elif k == "WITH":
+            j = 0
+            while j < len(st.kids):
+                refine_expr(m, env, st.kids[j])
+                j += 1
+            j = 0
+            while j < len(st.groups):
+                refine_stmts(m, env, st.groups[j].kids)

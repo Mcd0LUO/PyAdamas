@@ -993,7 +993,8 @@ def gen_call_bind(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, fi: int,
     # 逐项 coerce 到 ABI 形参类型（stage0 的最终循环）。
     i = 0
     while i < nb:
-        bound[i] = coerce(m, f, bound[i], bty[i], want[i])
+        # R74 模块链：容器元素域不同的实参先 promote_container（stage0 同序）。
+        bound[i] = bind_coerce_ty(m, f, bound[i], bty[i], want[i])
         i += 1
     argvs: list[int] = []
     abi_same: int = 1

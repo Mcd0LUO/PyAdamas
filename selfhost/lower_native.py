@@ -585,6 +585,10 @@ def mod_resolve_attr(n: Node) -> int:
             return 1
         if nm == "setitem" or nm == "delitem":
             return 1
+    # R74 模块链：random 的 rng 首参成员（stage0 import_native 手工装配；
+    # 实参在 mod_call_special 发射，返回类型 int/float）。
+    if mod == "random" and (nm == "getrandbits" or nm == "randrange"):
+        return 1
     return 2
 
 
@@ -1184,17 +1188,3 @@ def dq_meth_gen(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) -> i
         v7: int = e_call_rt(m, f, sym7, IR_INT, [recv7, xv, kv])
         return v7
     if attr == "copy":
-        if len(args) != 0:
-            unsup("deque.copy 实参数")
-        recv8: int = gen_expr(m, f, env, fn0.kids[0])
-        v8: int = e_call_rt(m, f, "pa_deque_copy", "collections.deque", [recv8])
-        rc_temp_push_borrowed(m, f, v8)
-        return v8
-    unsup("原生模块类 collections.deque 没有方法 " + attr)
-    return -1
-def seq_len_gen(m: IrMod, f: IrFn, env: Env, an: Node, ty: str) -> int:
-    # len(range)/len(deque) 的 rt 直调（stage0 builtin_seq）。
-    v: int = gen_expr(m, f, env, an)
-    if ty == "collections.deque":
-        return e_call_rt(m, f, "pa_deque_len", IR_INT, [v])
-    return e_call_rt(m, f, "pa_range_len", IR_INT, [v])

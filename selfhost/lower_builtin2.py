@@ -44,12 +44,22 @@ def gen_type_value(m: IrMod, f: IrFn, nm: str) -> int:
 def unresolved_name_ty(m: IrMod, env: Env, nm: str) -> str:
     if type_value_name(nm) != "":
         return "type"
+    # R74 模块链：内建异常类在值位置（stage0 lang_gaps 的 ExcClassObj 分支；
+    # stdlib/calendar.py 的 `error: Any = ValueError`）。静态类型 type[<名>]。
+    if is_exc_name(nm) == 1:
+        return "type[" + nm + "]"
     unsup("unknown name " + nm)
     return ""
 
 def gen_unresolved_name(m: IrMod, f: IrFn, nm: str) -> int:
     if type_value_name(nm) != "":
         return gen_type_value(m, f, nm)
+    # R74 模块链：内建异常类当值 → 运行期按名字取类对象单例（+1，临时栈）。
+    if is_exc_name(nm) == 1:
+        ecv: int = e_const_str(m, f, intern_str(m, nm))
+        eco: int = e_call_rt(m, f, "pa_exc_class_obj", "type[" + nm + "]", [ecv])
+        rc_temp_push(m, f, eco)
+        return eco
     unsup("unknown name " + nm)
     return 0
 
@@ -943,8 +953,28 @@ def scan_add_target(tg: Node, out: list[str]) -> None:
 def infer_tuple_targets(m: IrMod, env: Env, tg: Node, ty: str) -> None:
     # 函数内元组解包目标的类型推断（stage0 typecheck 逐元素定型）。
     ttys: list[str] = tuple_elem_tys(ty)
+    # R74 模块链：list[str] 源解包（urllib.parse 的 `name, value =
+    # field.split("=", 1)`）—— 逐元素类型 = 列表元素类型（stage0 同口径；
+    # gen_tuple_unpack 的 list 分支已按元素类型取值，这里补齐推断侧）。
+    if ty_is_list_ty(ty) == 1:
+        le0: str = list_inner_ty(ty)
+        if le0 == "":
+            le0 = "unknown"
+        k0: int = 0
+        while k0 < len(tg.kids):
+            ck0: Node = tg.kids[k0]
+            if ck0.kind != "LEAF" or ck0.head[0:5] != "Name(":
+                unsup("non-name assignment target")
+            nm0: str = head_args(ck0.head)
+            if env.find(nm0) < 0:
+                env.set(nm0, le0)
+            else:
+                env.set(nm0, infer_join(env.get(nm0), le0))
+            k0 += 1
+        return
     if len(ttys) != len(tg.kids):
-        unsup("tuple unpack arity mismatch")
+        unsup("tuple unpack arity mismatch: " + str(len(ttys)) + " vs " +
+              str(len(tg.kids)) + " ty=" + ty)
     k: int = 0
     while k < len(tg.kids):
         ck: Node = tg.kids[k]
@@ -1158,42 +1188,3 @@ def countable_ty(sty: str) -> int:
         return 1
     if sty[0:4] == "set[" and sty[len(sty) - 1] == "]":
         return 1
-    return 0
-
-
-def builtin_name_free(m: IrMod, f: IrFn, nm: str) -> int:
-    # stage0 is_builtin：名字没有被用户函数/局部槽/全局绑定遮蔽。
-    if fn_find(m, nm) > 0:
-        return 0
-    if fn_slot_find(f, nm) >= 0:
-        return 0
-    if gfind(m, nm) >= 0:
-        return 0
-    return 1
-
-
-def gen_enumerate_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # stage0 builtin_seq.cpp enumerate：start 先求值，再物化源为 list，最后
-    # pa_enumerate_list[_start]（结果 list[tuple[int, elem]]）。
-    args: list[Node] = maybe_grp(n, "args:")
-    if len(args) < 1 or len(args) > 2:
-        unsup("enumerate() takes 1 or 2 arguments")
-    estart: int = e_const_int(m, f, 0)
-    if len(args) == 2:
-        st: str = expr_type(m, env, args[1])
-        if st != IR_INT and st != IR_BOOL:
-            unsup("enumerate() start must be an int")
-        sv: int = gen_expr(m, f, env, args[1])
-        estart = coerce(m, f, sv, st, IR_INT)
-    se: list[str] = [""]
-    # 空 list 字面量作 enumerate 实参时 stage0 保持元素洞 list[unknown]（typed
-    # literal；与 zip 的 zip_seq_lower 同口径），否则会按外层 expect 定型成
-    # list[int]，导致 enumerate/list() 结果元素类型与 print 路径全段 IR 漂移。
-    x: int = 0
-    if args[0].kind == "SEQ" and args[0].head == "List" and len(args[0].kids) == 0:
-        ex0: str = m.expect
-        m.expect = "list[unknown]"
-        x = seq_as_list_lower(m, f, env, args[0], se)
-        m.expect = ex0
-    else:
-        x = seq_as_list_lower(m, f, env, args[0], se)

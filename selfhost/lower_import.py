@@ -174,6 +174,10 @@ def imp_rhs_ty(n: Node, pn: list[str], pt: list[str], ns: list[str],
                 cnm: str = head_args(fk[0].head)
                 if ty_is_cls(cnm) == 1:
                     return cnm
+                # R74 模块链：返回 unknown 的内建原语当隐式字段初值（weakref.py
+                # 的 self._t = _weakref_new(obj) → stage0 字段类型 unknown）。
+                if intrin_ret_ty(cnm) == "unknown":
+                    return "unknown"
         unsup("implicit field " + ctx + " initializer call (非类构造未建模)")
     if k == "BIN" and n.head[0:11] == "Attribute(.":
         at: str = attr_self_name(n)
@@ -959,6 +963,10 @@ def imp_hole_scan_stmts(stmts: list[Node], pn: list[str], pt: list[str],
                     tty = IR_STR
                 else:
                     tty = container_elem_ty(ity)
+                # R74 模块链：bytes 迭代元素是单字节 int（hashlib/hmac 的
+                # `for b in data: self.data.append(b)` 隐式字段洞证据）。
+                if ity == "bytes":
+                    tty = IR_INT
             tgs = maybe_grp(st, "target:")
             if len(tgs) == 1 and tgs[0].kind == "LEAF" and tgs[0].head[0:5] == "Name(":
                 imp_env_set(ns, ts, head_args(tgs[0].head), tty)

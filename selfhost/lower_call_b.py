@@ -3,30 +3,6 @@
 # 顺序契约：lower_op_method.py → lower_call_b.py（各 harness 用显式文件列表按序 cat，禁止 glob 排序）。
 # 注意：本文件不是独立可编译单元；必须按顺序拼接后由 stage0 编译（见 selfhost/README.md §1）。
 # ── R43-SPLIT-HEADER 结束 ──
-            refine_stmts(m, env, st.elsebody)
-        elif k == "WITH":
-            j = 0
-            while j < len(st.kids):
-                refine_expr(m, env, st.kids[j])
-                j += 1
-            j = 0
-            while j < len(st.groups):
-                refine_stmts(m, env, st.groups[j].kids)
-                j += 1
-        elif k == "FUNCDEF" or k == "CLASSDEF":
-            pass
-        else:
-            j = 0
-            while j < len(st.groups):
-                refine_expr(m, env, st.groups[j].kids[0])
-                j += 1
-            # ExprStmt / Return / Raise 这类语句的表达式在 kids 里（parser
-            # 的 BIN 语句节点），也要走一遍细化证据扫描。
-            j = 0
-            while j < len(st.kids):
-                refine_expr(m, env, st.kids[j])
-                j += 1
-        i += 1
 
 
 def refine_empty_globals(m: IrMod, env: Env, stmts: list[Node]) -> None:

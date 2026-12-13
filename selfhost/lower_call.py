@@ -35,9 +35,35 @@ def gen_cls_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
             aty = expr_type(m, env, args[i])
             av = gen_expr(m, f, env, args[i])
         m.expect = expw
-        if aty != want[i + 1]:
-            if not (aty == IR_BOOL and want[i + 1] == IR_INT):
-                unsup("method argument type mismatch: " + attr)
+        # R74 模块链：实参转换按 stage0 bind_args 口径 —— 容器元素域不同先
+        # promote_container（list[int] → list[float] / list[T] → list[unknown]
+        # 洞），标量交给 coerce；只有「既非数值、也非洞、也非可 promote」的
+        # 组合才是真不匹配（保持 fail-closed）。
+        wv0: str = want[i + 1]
+        if bad_elem_container(aty, wv0) == 1:
+            pcm: int = promote_container(m, f, av, aty, wv0)
+            if pcm < 0:
+                unsup("method argument type mismatch: " + attr +
+                      " want=" + wv0 + " got=" + aty)
+            av = pcm
+        elif aty != wv0:
+            hole: int = 0
+            if aty == "unknown" or wv0 == "unknown" or aty == "" or wv0 == "":
+                hole = 1
+            elif (is_num_ty(aty) == 1 and is_num_ty(wv0) == 1) or (aty == IR_BOOL and wv0 == IR_INT):
+                hole = 1
+            elif ty_is_list_ty(aty) == 1 and ty_is_list_ty(wv0) == 1:
+                hole = 1
+            elif ty_is_dict_ty(aty) == 1 and ty_is_dict_ty(wv0) == 1:
+                hole = 1
+            elif ty_is_set_ty(aty) == 1 and ty_is_set_ty(wv0) == 1:
+                hole = 1
+            elif ty_is_tuple_ty(aty) == 1 and ty_is_tuple_ty(wv0) == 1:
+                hole = 1
+            if hole == 0:
+                unsup("method argument type mismatch: " + attr +
+                      " want=" + wv0 + " got=" + aty)
+        av = coerce(m, f, av, aty, wv0)
         argv.append(av)
         i += 1
     rty: str = ci.lk_rets[mi]
@@ -415,6 +441,9 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         # R60 T-COV B04：itertools.chain.from_iterable（语法形态特判）。
         if it_is_fromiter(fn0) == 1:
             return it_fromiter_gen(m, f, env, n)
+        # R74 模块链：super().<m>(...) → 基类实现直接调用（stdlib/configparser）。
+        if is_super_receiver(fn0.kids[0]) == 1:
+            return gen_super_method_call(m, f, env, n, fn0)
         ncg: int = natcls_callee_gen(m, f, env, n, fn0)
         if ncg >= 0:
             return ncg
@@ -742,6 +771,11 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if at9 == "big":
             # stage0 builtin_text.cpp：int(big) 是恒等（big 类型原样返回）。
             return gen_expr(m, f, env, args9[0])
+        # R74 模块链：int(unknown) → pa_any_to_i64（stage0 AnyToI64 解盒；
+        # stdlib/struct.py 的 int(code)）。
+        if at9 == "unknown" or at9 == "":
+            avu9: int = gen_expr(m, f, env, args9[0])
+            return e_call_rt(m, f, "pa_any_to_i64", IR_INT, [avu9])
         if at9 != IR_INT and at9 != IR_BOOL and at9 != IR_FLOAT:
             unsup("int() on " + at9)
         av9: int = gen_expr(m, f, env, args9[0])
@@ -765,6 +799,11 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             # is_fixed_int(from) 分支发 Convert）。
             av10w: int = gen_expr(m, f, env, args10[0])
             return explicit_convert(m, f, av10w, at10, IR_FLOAT)
+        # R74 模块链：float(unknown) → pa_any_to_f64（stage0 builtin_text 的
+        # AnyToF64 解盒；stdlib/statistics.py 的 float(mu)）。
+        if at10 == "unknown" or at10 == "":
+            av10u: int = gen_expr(m, f, env, args10[0])
+            return e_call_rt(m, f, "pa_any_to_f64", IR_FLOAT, [av10u])
         if at10 != IR_INT and at10 != IR_BOOL and at10 != IR_FLOAT:
             # R39 G2：str→float 在 stage0 是 pa_str_to_f64 运行时调用。
             if at10 != IR_STR:
@@ -825,6 +864,13 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if len(argsl) != 1:
             unsup("list argument count")
         atl: str = expr_type(m, env, argsl[0])
+        # R74 模块链：list(unknown) → 运行期按种类物化 pa_any_iter_list
+        #（stage0 builtin_container 的 AnyIterList 分支；stdlib/difflib.py）。
+        if atl == "unknown":
+            au0: int = gen_expr(m, f, env, argsl[0])
+            rl0: int = e_call_rt(m, f, "pa_any_iter_list", "list[unknown]", [au0])
+            rc_temp_push_borrowed(m, f, rl0)
+            return rl0
         if atl == IR_STR:
             avl: int = gen_expr(m, f, env, argsl[0])
             rvl: int = e_call_rt(m, f, "pa_str_to_list", "list[str]", [avl])
@@ -899,6 +945,12 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if pymodcls_by_ty(at11) >= 0:
             # R48：str(模块类实例) → vcall __str__（stage0 convert_to 的类分支）。
             return pymodcls_dunder_str(m, f, env, args11[0], at11, "__str__")
+        # R74 模块链：str(本模块用户类实例) → stage0 convert_to 的 Class 分支
+        #（dunder_str：__str__ → __repr__ → class_default_str；stdlib/uuid.py 的
+        # str(UUID)）。发射形态与 print(类实例) 同一助手（lower_print）。
+        if print_cls_ok(at11) == 1:
+            av11p: int = gen_expr(m, f, env, args11[0])
+            return print_cls_str_v(m, f, av11p, at11, 0)
         if ty_is_tuple_ty(at11) == 1:
             # R73 B17：str(tuple) 与 repr(tuple) 相同（stage0 builtin_text.cpp）。
             sv11: int = gen_expr(m, f, env, args11[0])
@@ -1143,41 +1195,3 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         ato: str = expr_type(m, env, argso[0])
         if ato != IR_STR:
             unsup("ord(" + ato + ")")
-        avo: int = gen_expr(m, f, env, argso[0])
-        # 返回值是 int：stage0 不 push_temp。
-        return e_call_rt(m, f, "pa_ord", IR_INT, [avo])
-    if cnm == "chr":
-        argsc: list[Node] = maybe_grp(n, "args:")
-        if len(argsc) != 1:
-            unsup("chr argument count")
-        atc: str = expr_type(m, env, argsc[0])
-        if atc != IR_INT and atc != IR_BOOL:
-            unsup("chr(" + atc + ")")
-        avc: int = gen_expr(m, f, env, argsc[0])
-        avc = coerce(m, f, avc, atc, IR_INT)
-        # 返回值是新串：stage0 只 push_temp（不登记 fresh）。
-        rvc: int = e_call_rt(m, f, "pa_chr", IR_STR, [avc])
-        rc_temp_push_borrowed(m, f, rvc)
-        return rvc
-    if cnm == "sorted":
-        args8: list[Node] = maybe_grp(n, "args:")
-        if len(args8) != 1:
-            unsup("sorted argument count")
-        st8: str = sorted_input_ty(m, env, args8[0])
-        # R73 B13：sorted(str)/sorted(unknown) 按 seq_as_list 物化后的类型排序。
-        st8n: str = sorted_norm_ty(st8)
-        rev8: int = 0
-        keyn8: Node = Node()
-        hask8: int = 0
-        ig8: int = 0
-        while ig8 < len(n.groups):
-            gl: str = n.groups[ig8].label
-            if gl[0:8] == "keyword " and gl != "args:":
-                if gl == "keyword key:":
-                    kws8: list[Node] = n.groups[ig8].kids
-                    if len(kws8) != 1:
-                        unsup("sorted key shape")
-                    keyn8 = kws8[0]
-                    hask8 = 1
-                    ig8 += 1
-                    continue
